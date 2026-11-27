@@ -1,0 +1,978 @@
+#!/usr/bin/env node
+/**
+ * @file audit-ledger.mjs
+ * @description Deterministic, SHA-256 incremental per-file audit queue and bug-triage ledger.
+ *              Persists scan state and verified findings outside the target repo to survive context loss.
+ */
+
+import { createHash } from 'node:crypto';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import os from 'node:os';
+import path, { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { collectAndDetectStack } from './lib/stack-detector.mjs';
+
+export const CODE_LANGUAGES = new Set([
+  'javascript',
+  'typescript',
+  'python',
+  'go',
+  'rust',
+  'c_cpp',
+  'csharp',
+  'java',
+  'web',
+  'sql',
+  'shell',
+  'ci_container',
+]);
+
+export const VALID_PRIORITIES = new Set(['P0', 'P1', 'P2']);
+export const VALID_FINDING_STATUSES = new Set([
+  'raw',
+  'verified',
+  'false_positive',
+  'fixed',
+  'tested',
+  'wontfix',
+]);
+export const VALID_CATEGORIES = new Set([
+  'bug',
+  'race',
+  'leak',
+  'error_handling',
+  'security',
+  'contract',
+  'test_flaw',
+]);
+
+const RETRYABLE_WIN_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const SLEEP_ARR = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
+
+function sleepSync(ms) {
+  const waitMs = Math.max(1, Math.min(500, Math.floor(ms)));
+  if (SLEEP_ARR) {
+    try {
+      Atomics.wait(SLEEP_ARR, 0, 0, waitMs);
+      return;
+    } catch {}
+  }
+  const end = Date.now() + waitMs;
+  while (Date.now() < end) {
+    // busy wait fallback when SharedArrayBuffer is unavailable
+  }
+}
+
+function positiveInt(val, fallback) {
+  const n = Number(val);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+}
+
+function normalizePrefixList(raw) {
+  if (!raw) return [];
+  const arr = Array.isArray(raw) ? raw : String(raw).split(',');
+  return arr
+    .map((s) => String(s || '').trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, ''))
+    .filter(Boolean);
+}
+
+function matchesAnyPrefix(relPosix, prefixes) {
+  for (const p of prefixes) {
+    if (relPosix === p || relPosix.startsWith(`${p}/`)) return true;
+  }
+  return false;
+}
+
+export function sha256Text(text = '') {
+  return createHash('sha256').update(String(text), 'utf8').digest('hex');
+}
+
+export function resolveDefaultLedgerPath(targetDir, options = {}) {
+  if (typeof options.ledgerPath === 'string' && options.ledgerPath.trim()) {
+    return resolve(options.ledgerPath.trim());
+  }
+  const absTarget = resolve(targetDir || process.cwd());
+  const normKey = process.platform === 'win32' ? absTarget.toLowerCase() : absTarget;
+  const hash = createHash('sha256').update(normKey, 'utf8').digest('hex').slice(0, 12);
+  const envDir =
+    (typeof options.envDir === 'string' && options.envDir.trim()) ||
+    (typeof process.env.AUDIT_LEDGER_DIR === 'string' && process.env.AUDIT_LEDGER_DIR.trim()) ||
+    join(os.homedir(), '.cache', 'deep-stress-auditor', 'ledgers');
+  return join(resolve(envDir), `${hash}.json`);
+}
+
+export function safeNormalizeRelPath(targetDir, rawFile) {
+  if (typeof rawFile !== 'string' || !rawFile.trim()) {
+    throw new Error('File path must be a non-empty string');
+  }
+  const absRoot = resolve(targetDir || process.cwd());
+  const cleaned = rawFile.trim().replace(/\\/g, '/');
+  const absFile = isAbsolute(cleaned) ? resolve(cleaned) : resolve(absRoot, cleaned);
+  const rel = relative(absRoot, absFile);
+  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || rel.startsWith('../') || isAbsolute(rel)) {
+    throw new Error(`Path escapes targetRoot (${absRoot}): ${rawFile}`);
+  }
+  return rel.replace(/\\/g, '/');
+}
+
+export function withLedgerLock(ledgerPath, fn, options = {}) {
+  const timeoutMs = positiveInt(options.timeoutMs, 8000);
+  const staleMs = positiveInt(options.staleMs, 30000);
+  const lockDir = `${ledgerPath}.lock`;
+  mkdirSync(dirname(ledgerPath), { recursive: true });
+
+  const deadline = Date.now() + timeoutMs;
+  let acquired = false;
+  while (Date.now() <= deadline) {
+    try {
+      mkdirSync(lockDir);
+      acquired = true;
+      break;
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err;
+      try {
+        const st = statSync(lockDir);
+        if (Date.now() - st.mtimeMs > staleMs) {
+          rmSync(lockDir, { recursive: true, force: true, maxRetries: 2, retryDelay: 20 });
+          continue;
+        }
+      } catch {}
+      sleepSync(20);
+    }
+  }
+  if (!acquired) {
+    throw new Error(`Timed out waiting for ledger lock: ${lockDir}`);
+  }
+
+  try {
+    return fn();
+  } finally {
+    try {
+      rmSync(lockDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 25 });
+    } catch {}
+  }
+}
+
+export function atomicWriteLedger(ledgerPath, data) {
+  const dir = dirname(ledgerPath);
+  mkdirSync(dir, { recursive: true });
+  const payload = JSON.stringify(data, null, 2) + '\n';
+  const tmpPath = `${ledgerPath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    writeFileSync(tmpPath, payload, 'utf8');
+    let lastErr = null;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      try {
+        renameSync(tmpPath, ledgerPath);
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (!RETRYABLE_WIN_CODES.has(err?.code) || attempt === 5) break;
+        sleepSync(20 * (attempt + 1));
+      }
+    }
+    if (lastErr) {
+      // Fallback if Windows antivirus temporarily holds rename target
+      if (RETRYABLE_WIN_CODES.has(lastErr?.code)) {
+        writeFileSync(ledgerPath, payload, 'utf8');
+        try { unlinkSync(tmpPath); } catch {}
+      } else {
+        throw lastErr;
+      }
+    }
+  } catch (err) {
+    try { if (existsSync(tmpPath)) unlinkSync(tmpPath); } catch {}
+    throw err;
+  }
+}
+
+function readLedgerOrNull(ledgerPath) {
+  if (!existsSync(ledgerPath)) return null;
+  try {
+    const raw = readFileSync(ledgerPath, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || parsed.schemaVersion !== 1 || typeof parsed.files !== 'object') {
+      return null;
+    }
+    if (!Array.isArray(parsed.findings)) parsed.findings = [];
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function requireLedger(ledgerPath) {
+  const ledger = readLedgerOrNull(ledgerPath);
+  if (!ledger) {
+    throw new Error(`Audit ledger not found or invalid at ${ledgerPath}. Run "init" first.`);
+  }
+  return ledger;
+}
+
+function createEmptyLedger(absRoot, config) {
+  const now = new Date().toISOString();
+  return {
+    schemaVersion: 1,
+    targetRoot: absRoot,
+    createdAt: now,
+    updatedAt: now,
+    config,
+    nextFindingSeq: 1,
+    files: {},
+    findings: [],
+  };
+}
+
+function countLines(text = '') {
+  if (!text) return 0;
+  return text.split(/\r?\n/).length;
+}
+
+export function buildPendingBatches(ledger, options = {}) {
+  const cfg = ledger?.config || {};
+  const claimTtlMs = positiveInt(options.claimTtlMs ?? cfg.claimTtlMs, 1800000);
+  const largeFileLines = positiveInt(options.largeFileLines ?? cfg.largeFileLines, 400);
+  const batchSize = positiveInt(options.batchSize ?? cfg.batchSize, 3);
+  const maxBatchLines = positiveInt(options.maxBatchLines ?? cfg.maxBatchLines, 700);
+  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+
+  const candidates = [];
+  for (const entry of Object.values(ledger.files || {})) {
+    if (!entry) continue;
+    if (entry.status === 'pending') {
+      candidates.push(entry);
+    } else if (entry.status === 'in_progress') {
+      const claimedMs = entry.claimedAt ? Date.parse(entry.claimedAt) : 0;
+      if (!Number.isFinite(claimedMs) || nowMs - claimedMs >= claimTtlMs) {
+        candidates.push(entry);
+      }
+    }
+  }
+
+  const dirOf = (rel) => {
+    const idx = rel.lastIndexOf('/');
+    return idx === -1 ? '.' : rel.slice(0, idx);
+  };
+
+  candidates.sort((a, b) => {
+    const tDiff = Number(Boolean(a.isTestFile)) - Number(Boolean(b.isTestFile));
+    if (tDiff !== 0) return tDiff;
+    const dDiff = dirOf(a.relPath).localeCompare(dirOf(b.relPath));
+    if (dDiff !== 0) return dDiff;
+    return a.relPath.localeCompare(b.relPath);
+  });
+
+  const batches = [];
+  let curGroup = [];
+  let curLines = 0;
+  let curDir = '';
+
+  const flushGroup = () => {
+    if (curGroup.length === 0) return;
+    batches.push({
+      batchId: '',
+      totalLines: curLines,
+      files: curGroup.map((e) => ({
+        relPath: e.relPath,
+        absPath: resolve(ledger.targetRoot, e.relPath),
+        lines: e.lines,
+        sha256: e.sha256,
+        language: e.language,
+        isTestFile: Boolean(e.isTestFile),
+      })),
+    });
+    curGroup = [];
+    curLines = 0;
+    curDir = '';
+  };
+
+  for (const entry of candidates) {
+    if (entry.lines >= largeFileLines) {
+      flushGroup();
+      batches.push({
+        batchId: '',
+        totalLines: entry.lines,
+        files: [
+          {
+            relPath: entry.relPath,
+            absPath: resolve(ledger.targetRoot, entry.relPath),
+            lines: entry.lines,
+            sha256: entry.sha256,
+            language: entry.language,
+            isTestFile: Boolean(entry.isTestFile),
+          },
+        ],
+      });
+      continue;
+    }
+    const entryDir = dirOf(entry.relPath);
+    if (
+      curGroup.length > 0 &&
+      (curGroup.length >= batchSize ||
+        curLines + entry.lines > maxBatchLines ||
+        curDir !== entryDir ||
+        Boolean(curGroup[0].isTestFile) !== Boolean(entry.isTestFile))
+    ) {
+      flushGroup();
+    }
+    curGroup.push(entry);
+    curLines += entry.lines;
+    curDir = entryDir;
+  }
+  flushGroup();
+
+  return batches.map((b, idx) => ({
+    ...b,
+    batchId: `B${String(idx + 1).padStart(3, '0')}`,
+  }));
+}
+
+export function initLedger(targetDir, options = {}) {
+  const absRoot = resolve(targetDir || process.cwd());
+  const ledgerPath = resolveDefaultLedgerPath(absRoot, options);
+  const config = {
+    excludeTests: Boolean(options.excludeTests),
+    allFiles: Boolean(options.allFiles),
+    include: normalizePrefixList(options.include),
+    exclude: normalizePrefixList(options.exclude),
+    largeFileLines: positiveInt(options.largeFileLines, 400),
+    batchSize: positiveInt(options.batchSize, 3),
+    maxBatchLines: positiveInt(options.maxBatchLines, 700),
+    claimTtlMs: positiveInt(options.claimTtlMs, 1800000),
+  };
+
+  const stack = collectAndDetectStack(absRoot, {
+    skipFileText: false,
+    maxFiles: positiveInt(options.maxFiles, 5000),
+  });
+
+  const activeFiles = [];
+  for (const f of stack.files || []) {
+    if (!f || f.readError) continue;
+    if (!config.allFiles && !CODE_LANGUAGES.has(f.language)) continue;
+    if (config.excludeTests && f.isTestFile) continue;
+    const rel = String(f.relPath || '').replace(/\\/g, '/');
+    if (!rel) continue;
+    if (config.include.length > 0 && !matchesAnyPrefix(rel, config.include)) continue;
+    if (config.exclude.length > 0 && matchesAnyPrefix(rel, config.exclude)) continue;
+    activeFiles.push({
+      relPath: rel,
+      language: f.language || 'text',
+      isTestFile: Boolean(f.isTestFile),
+      lines: countLines(f.text || ''),
+      bytes: Number(f.size) || Buffer.byteLength(f.text || '', 'utf8'),
+      sha256: sha256Text(f.text || ''),
+    });
+  }
+
+  return withLedgerLock(ledgerPath, () => {
+    const prev = options.fresh ? null : readLedgerOrNull(ledgerPath);
+    const ledger = prev || createEmptyLedger(absRoot, config);
+    const now = new Date().toISOString();
+    ledger.targetRoot = absRoot;
+    ledger.updatedAt = now;
+    ledger.config = config;
+
+    let added = 0;
+    let requeuedChanged = 0;
+    let unchangedScanned = 0;
+    let removed = 0;
+    const seen = new Set();
+
+    for (const item of activeFiles) {
+      seen.add(item.relPath);
+      const existing = ledger.files[item.relPath];
+      if (!existing) {
+        ledger.files[item.relPath] = {
+          ...item,
+          status: 'pending',
+          revision: 1,
+          claimedAt: null,
+          scannedAt: null,
+          scannedSha256: null,
+        };
+        added++;
+      } else if (existing.sha256 === item.sha256 && existing.status === 'scanned') {
+        ledger.files[item.relPath] = {
+          ...existing,
+          ...item,
+          status: 'scanned',
+          claimedAt: null,
+        };
+        unchangedScanned++;
+      } else if (
+        existing.sha256 === item.sha256 &&
+        (existing.status === 'pending' || existing.status === 'in_progress')
+      ) {
+        ledger.files[item.relPath] = {
+          ...existing,
+          ...item,
+          status: existing.status,
+        };
+      } else {
+        ledger.files[item.relPath] = {
+          ...existing,
+          ...item,
+          status: 'pending',
+          revision: (Number(existing.revision) || 1) + 1,
+          claimedAt: null,
+        };
+        for (const fnd of ledger.findings) {
+          if (fnd.file === item.relPath && (fnd.status === 'raw' || fnd.status === 'verified')) {
+            fnd.staleFileChanged = true;
+            fnd.updatedAt = now;
+          }
+        }
+        requeuedChanged++;
+      }
+    }
+
+    for (const [rel, entry] of Object.entries(ledger.files)) {
+      if (!seen.has(rel) && entry.status !== 'removed') {
+        entry.status = 'removed';
+        entry.claimedAt = null;
+        removed++;
+      }
+    }
+
+    atomicWriteLedger(ledgerPath, ledger);
+    const stats = summarizeLedger(ledger);
+    return {
+      ledgerPath,
+      targetRoot: absRoot,
+      added,
+      requeuedChanged,
+      unchangedScanned,
+      removed,
+      ...stats.files,
+      batchesRemaining: buildPendingBatches(ledger).length,
+    };
+  });
+}
+
+export function nextBatches(targetDir, options = {}) {
+  const absRoot = resolve(targetDir || process.cwd());
+  const ledgerPath = resolveDefaultLedgerPath(absRoot, options);
+  const count = positiveInt(options.count, 1);
+  const claim = Boolean(options.claim);
+  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  return withLedgerLock(ledgerPath, () => {
+    const ledger = requireLedger(ledgerPath);
+    const allBatches = buildPendingBatches(ledger, { nowMs });
+    const selected = allBatches.slice(0, count);
+
+    if (claim && selected.length > 0) {
+      for (const batch of selected) {
+        for (const f of batch.files) {
+          const entry = ledger.files[f.relPath];
+          if (entry && entry.status !== 'removed') {
+            entry.status = 'in_progress';
+            entry.claimedAt = nowIso;
+          }
+        }
+      }
+      ledger.updatedAt = nowIso;
+      atomicWriteLedger(ledgerPath, ledger);
+    }
+
+    return {
+      ledgerPath,
+      claimed: claim,
+      remainingBatchesAfter: Math.max(0, allBatches.length - selected.length),
+      batches: selected,
+    };
+  });
+}
+
+function normalizeTitleTokens(title = '') {
+  return new Set(
+    String(title)
+      .toLowerCase()
+      .replace(/[^a-zа-яё0-9_]+/gi, ' ')
+      .trim()
+      .split(/\s+/)
+      .filter((t) => t.length >= 2)
+  );
+}
+
+function isDuplicateFinding(existing, candidate) {
+  if (existing.file !== candidate.file) return false;
+  if (Math.abs((existing.lineStart || 0) - (candidate.lineStart || 0)) > 5) return false;
+  const exTitle = String(existing.title || '').trim().toLowerCase();
+  const caTitle = String(candidate.title || '').trim().toLowerCase();
+  if (exTitle && exTitle === caTitle) return true;
+  if (existing.category !== candidate.category) return false;
+  const a = normalizeTitleTokens(exTitle);
+  const b = normalizeTitleTokens(caTitle);
+  if (a.size === 0 || b.size === 0) return false;
+  let overlap = 0;
+  for (const tok of a) {
+    if (b.has(tok)) overlap++;
+  }
+  const union = new Set([...a, ...b]).size;
+  return union > 0 && overlap / union >= 0.5;
+}
+
+function normalizePriority(raw) {
+  const p = String(raw || 'P2').trim().toUpperCase();
+  return VALID_PRIORITIES.has(p) ? p : 'P2';
+}
+
+function normalizeCategory(raw) {
+  const c = String(raw || 'bug').trim().toLowerCase();
+  return VALID_CATEGORIES.has(c) ? c : 'bug';
+}
+
+export function recordScanResult(targetDir, options = {}) {
+  const absRoot = resolve(targetDir || process.cwd());
+  const ledgerPath = resolveDefaultLedgerPath(absRoot, options);
+  const files = Array.isArray(options.files) ? options.files : [];
+  const findings = Array.isArray(options.findings) ? options.findings : [];
+
+  return withLedgerLock(ledgerPath, () => {
+    const ledger = requireLedger(ledgerPath);
+    const now = new Date().toISOString();
+    const recordedFiles = [];
+
+    for (const rawFile of files) {
+      const rel = safeNormalizeRelPath(absRoot, rawFile);
+      const entry = ledger.files[rel];
+      if (entry && entry.status !== 'removed') {
+        entry.status = 'scanned';
+        entry.scannedAt = now;
+        entry.scannedSha256 = entry.sha256;
+        entry.claimedAt = null;
+        recordedFiles.push(rel);
+      }
+    }
+
+    const addedIds = [];
+    let deduplicated = 0;
+
+    for (const raw of findings) {
+      if (!raw || typeof raw !== 'object') continue;
+      const relFile = safeNormalizeRelPath(absRoot, raw.file);
+      const lineStart = positiveInt(raw.lineStart ?? raw.line_start ?? raw.line, 1);
+      const lineEnd = Math.max(lineStart, positiveInt(raw.lineEnd ?? raw.line_end ?? lineStart, lineStart));
+      const candidate = {
+        file: relFile,
+        lineStart,
+        lineEnd,
+        priority: normalizePriority(raw.priority),
+        category: normalizeCategory(raw.category),
+        title: String(raw.title || 'Unspecified issue').trim(),
+        scenario: String(raw.scenario || '').trim(),
+        fixHint: String(raw.fixHint ?? raw.fix_hint ?? '').trim(),
+        evidence: String(raw.evidence || '').trim(),
+      };
+
+      if (ledger.findings.some((ex) => isDuplicateFinding(ex, candidate))) {
+        deduplicated++;
+        continue;
+      }
+
+      const id = `AUD-${String(ledger.nextFindingSeq || 1).padStart(3, '0')}`;
+      ledger.nextFindingSeq = (Number(ledger.nextFindingSeq) || 1) + 1;
+      ledger.findings.push({
+        id,
+        ...candidate,
+        status: 'raw',
+        fileSha256: ledger.files[relFile]?.sha256 || '',
+        staleFileChanged: false,
+        verifyNote: '',
+        testRef: '',
+        createdAt: now,
+        updatedAt: now,
+      });
+      addedIds.push(id);
+    }
+
+    ledger.updatedAt = now;
+    atomicWriteLedger(ledgerPath, ledger);
+    return {
+      ledgerPath,
+      recordedFiles,
+      addedFindings: addedIds.length,
+      addedIds,
+      deduplicated,
+    };
+  });
+}
+
+export function triageFindings(targetDir, options = {}) {
+  const absRoot = resolve(targetDir || process.cwd());
+  const ledgerPath = resolveDefaultLedgerPath(absRoot, options);
+  const updates = Array.isArray(options.updates) ? options.updates : [];
+
+  return withLedgerLock(ledgerPath, () => {
+    const ledger = requireLedger(ledgerPath);
+    const now = new Date().toISOString();
+    const byId = new Map(ledger.findings.map((f) => [f.id, f]));
+    let updatedCount = 0;
+    const notFoundIds = [];
+
+    for (const upd of updates) {
+      if (!upd || typeof upd !== 'object' || !upd.id) continue;
+      const target = byId.get(String(upd.id).trim());
+      if (!target) {
+        notFoundIds.push(String(upd.id));
+        continue;
+      }
+      if (upd.status) {
+        const st = String(upd.status).trim().toLowerCase();
+        if (!VALID_FINDING_STATUSES.has(st)) {
+          throw new Error(`Invalid finding status "${upd.status}". Allowed: ${[...VALID_FINDING_STATUSES].join(', ')}`);
+        }
+        target.status = st;
+      }
+      if (upd.priority) {
+        target.priority = normalizePriority(upd.priority);
+      }
+      if (typeof upd.note === 'string' && upd.note.trim()) {
+        target.verifyNote = upd.note.trim();
+      }
+      if (typeof upd.testRef === 'string' && upd.testRef.trim()) {
+        target.testRef = upd.testRef.trim();
+      }
+      target.updatedAt = now;
+      updatedCount++;
+    }
+
+    ledger.updatedAt = now;
+    atomicWriteLedger(ledgerPath, ledger);
+    return { ledgerPath, updatedCount, notFoundIds };
+  });
+}
+
+const PRIORITY_RANK = { P0: 0, P1: 1, P2: 2 };
+
+export function listFindings(targetDir, options = {}) {
+  const absRoot = resolve(targetDir || process.cwd());
+  const ledgerPath = resolveDefaultLedgerPath(absRoot, options);
+  const ledger = requireLedger(ledgerPath);
+
+  const filterStatus = options.status ? new Set(String(options.status).split(',').map((s) => s.trim().toLowerCase())) : null;
+  const filterPrio = options.priority ? new Set(String(options.priority).split(',').map((s) => s.trim().toUpperCase())) : null;
+  const filterFile = options.file ? String(options.file).replace(/\\/g, '/').replace(/^\.\//, '') : '';
+  const includeStale = options.includeStale !== false;
+
+  return ledger.findings
+    .filter((f) => {
+      if (filterStatus && !filterStatus.has(f.status)) return false;
+      if (filterPrio && !filterPrio.has(f.priority)) return false;
+      if (filterFile && f.file !== filterFile && !f.file.startsWith(`${filterFile}/`)) return false;
+      if (!includeStale && f.staleFileChanged) return false;
+      return true;
+    })
+    .slice()
+    .sort((a, b) => {
+      const p = (PRIORITY_RANK[a.priority] ?? 9) - (PRIORITY_RANK[b.priority] ?? 9);
+      if (p !== 0) return p;
+      const f = a.file.localeCompare(b.file);
+      if (f !== 0) return f;
+      return (a.lineStart || 0) - (b.lineStart || 0);
+    });
+}
+
+function summarizeLedger(ledger) {
+  const files = { total: 0, pending: 0, inProgress: 0, scanned: 0, removed: 0 };
+  for (const entry of Object.values(ledger.files || {})) {
+    if (entry.status === 'removed') {
+      files.removed++;
+      continue;
+    }
+    files.total++;
+    if (entry.status === 'pending') files.pending++;
+    else if (entry.status === 'in_progress') files.inProgress++;
+    else if (entry.status === 'scanned') files.scanned++;
+  }
+
+  const byStatus = { raw: 0, verified: 0, false_positive: 0, fixed: 0, tested: 0, wontfix: 0 };
+  const activeByPriority = { P0: 0, P1: 0, P2: 0 };
+  for (const f of ledger.findings || []) {
+    byStatus[f.status] = (byStatus[f.status] || 0) + 1;
+    if (f.status !== 'false_positive' && f.status !== 'wontfix') {
+      activeByPriority[f.priority] = (activeByPriority[f.priority] || 0) + 1;
+    }
+  }
+
+  return { files, findings: { total: ledger.findings.length, byStatus, activeByPriority } };
+}
+
+export function getLedgerStatus(targetDir, options = {}) {
+  const absRoot = resolve(targetDir || process.cwd());
+  const ledgerPath = resolveDefaultLedgerPath(absRoot, options);
+  const ledger = requireLedger(ledgerPath);
+  const stats = summarizeLedger(ledger);
+  const batchesRemaining = buildPendingBatches(ledger).length;
+
+  let recommendedNextStep = 'report';
+  if (stats.files.pending > 0 || stats.files.inProgress > 0) {
+    recommendedNextStep = 'next --claim (continue scanning pending files)';
+  } else if (stats.findings.byStatus.raw > 0) {
+    recommendedNextStep = 'list --status raw (verify raw findings against callers)';
+  } else if (stats.findings.byStatus.verified > 0) {
+    recommendedNextStep = 'list --status verified (fix verified findings)';
+  }
+
+  return {
+    ledgerPath,
+    targetRoot: ledger.targetRoot,
+    updatedAt: ledger.updatedAt,
+    ...stats,
+    batchesRemaining,
+    recommendedNextStep,
+  };
+}
+
+function subsystemOf(relPath = '') {
+  const idx = relPath.indexOf('/');
+  return idx === -1 ? '(root)' : relPath.slice(0, idx);
+}
+
+export function renderMarkdownReport(targetDir, options = {}) {
+  const absRoot = resolve(targetDir || process.cwd());
+  const ledgerPath = resolveDefaultLedgerPath(absRoot, options);
+  const ledger = requireLedger(ledgerPath);
+  const stats = summarizeLedger(ledger);
+  const includeFp = Boolean(options.includeFalsePositives);
+
+  const visible = ledger.findings
+    .filter((f) => includeFp || f.status !== 'false_positive')
+    .slice()
+    .sort((a, b) => {
+      const p = (PRIORITY_RANK[a.priority] ?? 9) - (PRIORITY_RANK[b.priority] ?? 9);
+      if (p !== 0) return p;
+      const f = a.file.localeCompare(b.file);
+      if (f !== 0) return f;
+      return (a.lineStart || 0) - (b.lineStart || 0);
+    });
+
+  const lines = [
+    '# Per-File Deep Audit Report',
+    '',
+    `- **Target:** \`${ledger.targetRoot}\``,
+    `- **Ledger:** \`${ledgerPath}\``,
+    `- **Updated:** ${ledger.updatedAt}`,
+    `- **Files:** ${stats.files.scanned}/${stats.files.total} scanned (${stats.files.pending} pending, ${stats.files.inProgress} in_progress, ${stats.files.removed} removed)`,
+    `- **Findings:** total=${stats.findings.total} | raw=${stats.findings.byStatus.raw} | verified=${stats.findings.byStatus.verified} | false_positive=${stats.findings.byStatus.false_positive} | fixed=${stats.findings.byStatus.fixed} | tested=${stats.findings.byStatus.tested}`,
+    '',
+  ];
+
+  for (const prio of ['P0', 'P1', 'P2']) {
+    const group = visible.filter((f) => f.priority === prio);
+    if (group.length === 0) continue;
+    lines.push(`## ${prio} (${group.length})`);
+    lines.push('');
+
+    const bySub = new Map();
+    for (const item of group) {
+      const sub = subsystemOf(item.file);
+      if (!bySub.has(sub)) bySub.set(sub, []);
+      bySub.get(sub).push(item);
+    }
+
+    for (const [sub, items] of bySub.entries()) {
+      lines.push(`### ${sub}`);
+      lines.push('');
+      for (const f of items) {
+        const range = f.lineEnd && f.lineEnd !== f.lineStart ? `${f.lineStart}-${f.lineEnd}` : `${f.lineStart}`;
+        const staleTag = f.staleFileChanged ? ' [STALE-FILE-CHANGED]' : '';
+        lines.push(`- **[${f.id}] [${f.status}]${staleTag}** \`${f.file}:${range}\` (${f.category}) — ${f.title}`);
+        if (f.scenario) lines.push(`  - Scenario: ${f.scenario}`);
+        if (f.fixHint) lines.push(`  - Fix: ${f.fixHint}`);
+        if (f.evidence) lines.push(`  - Evidence: \`${f.evidence}\``);
+        if (f.verifyNote) lines.push(`  - Verification: ${f.verifyNote}`);
+        if (f.testRef) lines.push(`  - Test: ${f.testRef}`);
+      }
+      lines.push('');
+    }
+  }
+
+  if (visible.length === 0) {
+    lines.push('_No active findings recorded._', '');
+  }
+
+  const markdown = lines.join('\n');
+  if (typeof options.outPath === 'string' && options.outPath.trim()) {
+    const outAbs = resolve(options.outPath.trim());
+    mkdirSync(dirname(outAbs), { recursive: true });
+    writeFileSync(outAbs, markdown, 'utf8');
+  }
+  return markdown;
+}
+
+export function resetLedger(targetDir, options = {}) {
+  const absRoot = resolve(targetDir || process.cwd());
+  const ledgerPath = resolveDefaultLedgerPath(absRoot, options);
+  if (!existsSync(ledgerPath)) {
+    return { ledgerPath, reset: false, mode: options.pendingOnly ? 'pending_only' : 'delete' };
+  }
+  if (options.pendingOnly) {
+    return withLedgerLock(ledgerPath, () => {
+      const ledger = requireLedger(ledgerPath);
+      let reclaimed = 0;
+      for (const entry of Object.values(ledger.files || {})) {
+        if (entry.status === 'in_progress') {
+          entry.status = 'pending';
+          entry.claimedAt = null;
+          reclaimed++;
+        }
+      }
+      ledger.updatedAt = new Date().toISOString();
+      atomicWriteLedger(ledgerPath, ledger);
+      return { ledgerPath, reset: true, mode: 'pending_only', reclaimed };
+    });
+  }
+  withLedgerLock(ledgerPath, () => {
+    rmSync(ledgerPath, { force: true, maxRetries: 3, retryDelay: 25 });
+  });
+  return { ledgerPath, reset: true, mode: 'delete' };
+}
+
+function parseCliArgs(argv) {
+  const cmd = argv[0] && !argv[0].startsWith('-') ? argv[0] : 'status';
+  const positional = [];
+  const flags = {};
+  const startIdx = argv[0] && !argv[0].startsWith('-') ? 1 : 0;
+
+  for (let i = startIdx; i < argv.length; i++) {
+    const tok = argv[i];
+    if (!tok.startsWith('-')) {
+      positional.push(tok);
+      continue;
+    }
+    const eqIdx = tok.indexOf('=');
+    const key = (eqIdx === -1 ? tok : tok.slice(0, eqIdx)).replace(/^--?/, '');
+    const inlineVal = eqIdx === -1 ? null : tok.slice(eqIdx + 1);
+    const nextVal = inlineVal !== null ? inlineVal : argv[i + 1] && !argv[i + 1].startsWith('-') ? argv[++i] : true;
+    flags[key] = nextVal;
+  }
+  return { cmd, targetDir: positional[0] || process.cwd(), flags };
+}
+
+function readJsonPayloadFromFlags(flags) {
+  if (flags.stdin) {
+    const raw = readFileSync(0, 'utf8').trim();
+    return raw ? JSON.parse(raw) : {};
+  }
+  if (typeof flags['findings-file'] === 'string') {
+    return JSON.parse(readFileSync(resolve(flags['findings-file']), 'utf8'));
+  }
+  if (typeof flags['batch-file'] === 'string') {
+    return JSON.parse(readFileSync(resolve(flags['batch-file']), 'utf8'));
+  }
+  if (typeof flags['findings-json'] === 'string') {
+    return JSON.parse(flags['findings-json']);
+  }
+  return null;
+}
+
+function runCli() {
+  const { cmd, targetDir, flags } = parseCliArgs(process.argv.slice(2));
+  const ledgerPath = typeof flags.ledger === 'string' ? flags.ledger : '';
+  const asJson = Boolean(flags.json);
+
+  let out;
+  if (cmd === 'init') {
+    out = initLedger(targetDir, {
+      ledgerPath,
+      excludeTests: Boolean(flags['exclude-tests'] || flags['no-tests']),
+      allFiles: Boolean(flags['all-files']),
+      include: flags.include,
+      exclude: flags.exclude,
+      largeFileLines: flags['large-lines'],
+      batchSize: flags['batch-size'],
+      maxBatchLines: flags['max-batch-lines'],
+      fresh: Boolean(flags.fresh),
+    });
+  } else if (cmd === 'status') {
+    out = getLedgerStatus(targetDir, { ledgerPath });
+  } else if (cmd === 'next') {
+    out = nextBatches(targetDir, {
+      ledgerPath,
+      count: flags.count || 1,
+      claim: Boolean(flags.claim),
+    });
+  } else if (cmd === 'record') {
+    const payload = readJsonPayloadFromFlags(flags) || {};
+    const files = Array.isArray(payload.scanned_files)
+      ? payload.scanned_files
+      : Array.isArray(payload.files)
+        ? payload.files
+        : typeof flags.files === 'string'
+          ? flags.files.split(',').map((s) => s.trim()).filter(Boolean)
+          : [];
+    const findings = Array.isArray(payload) ? payload : Array.isArray(payload.findings) ? payload.findings : [];
+    out = recordScanResult(targetDir, { ledgerPath, files, findings });
+  } else if (cmd === 'triage') {
+    const payload = readJsonPayloadFromFlags(flags);
+    let updates = [];
+    if (Array.isArray(payload)) {
+      updates = payload;
+    } else if (payload && Array.isArray(payload.verdicts)) {
+      updates = payload.verdicts;
+    } else if (payload && Array.isArray(payload.updates)) {
+      updates = payload.updates;
+    } else if (typeof flags.id === 'string') {
+      updates = [
+        {
+          id: flags.id,
+          status: flags.status,
+          priority: flags.priority,
+          note: flags.note,
+          testRef: flags.test,
+        },
+      ];
+    }
+    out = triageFindings(targetDir, { ledgerPath, updates });
+  } else if (cmd === 'list') {
+    out = listFindings(targetDir, {
+      ledgerPath,
+      status: flags.status,
+      priority: flags.priority,
+      file: flags.file,
+      includeStale: !flags['exclude-stale'],
+    });
+  } else if (cmd === 'report') {
+    const md = renderMarkdownReport(targetDir, {
+      ledgerPath,
+      includeFalsePositives: Boolean(flags['include-fp']),
+      outPath: typeof flags.out === 'string' ? flags.out : '',
+    });
+    if (asJson) {
+      out = { ledgerPath: resolveDefaultLedgerPath(targetDir, { ledgerPath }), markdown: md };
+    } else {
+      process.stdout.write(md);
+      return;
+    }
+  } else if (cmd === 'reset') {
+    out = resetLedger(targetDir, { ledgerPath, pendingOnly: Boolean(flags['pending-only']) });
+  } else {
+    throw new Error(`Unknown command: ${cmd}. Use: init|status|next|record|triage|list|report|reset`);
+  }
+
+  process.stdout.write(JSON.stringify(out, null, 2) + '\n');
+}
+
+const isMain = process.argv[1] && resolve(fileURLToPath(import.meta.url)) === resolve(process.argv[1]);
+if (isMain) {
+  try {
+    runCli();
+  } catch (err) {
+    process.stderr.write(`${err?.message || err}\n`);
+    process.exit(1);
+  }
+}

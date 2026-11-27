@@ -1,6 +1,6 @@
 ---
 name: deep-stress-auditor
-description: Repo-agnostic polyglot static, security, concurrency, contract, and sandboxed fuzzing audit engine (scripts/run-stress-audit.mjs --fuzz/--deep). Use when running deep code audits, stress tests, bottleneck analysis, CWE taint scans, or UI-API contract checks.
+description: Repo-agnostic polyglot static, security, concurrency, fuzzing, and stateful SHA-256 per-file audit engine (scripts/run-stress-audit.mjs, scripts/audit-ledger.mjs). Use for deep code audits, resumable whole-repo bug hunts, CWE scans, or stress tests.
 ---
 
 # Universal Polyglot Deep Stress Auditor (SOTA 2026)
@@ -29,3 +29,13 @@ Use `--json` or pipe noisy legacy output through `core/obs-masker.mjs --stdin` /
 ## Two-Phase Neuro-Symbolic Protocol
 1. **Discover**: Run `run-stress-audit.mjs [targetDir] --fuzz` (or `--deep`) to gather ranked `[CRITICAL / HIGH / MEDIUM / INFO]` candidates with `file:line`, CWE tags, `minimalRepro`, and `Top Blast Radius Hubs`.
 2. **Verify & Fix**: Slice flagged `file:line` symbols via `ram_slice` or `skills/program-slicer-ocd/scripts/slice-variable.mjs`, prune upstream-sanitized false positives, check sister hubs from `Top Blast Radius Hubs`, store temporary repros strictly under `<artifactDir>/scratch/`, patch via `edit_file`, and re-run `run-stress-audit.mjs` to confirm `status: PASSED`.
+
+## Stateful Per-File Deep Audit (Resumable)
+Check `scripts/audit-ledger.mjs status` before starting a whole-repo bug hunt so context compaction or new sessions resume from exact SHA-256 checkpoints instead of re-scanning finished files or fixing unverified `raw` noise:
+```bash
+node <pluginRoot>/skills/deep-stress-auditor/scripts/audit-ledger.mjs init [targetDir] --json
+node <pluginRoot>/skills/deep-stress-auditor/scripts/audit-ledger.mjs status [targetDir] --json
+node <pluginRoot>/skills/deep-stress-auditor/scripts/audit-ledger.mjs report [targetDir] [--out report.md]
+```
+- **Automated fan-out**: Invoke `run_workflow` with `ScriptPath` set to `scripts/run-file-audit.py` to scan 1–3 file batches in durable waves, verify all `P0`/`P1`/`P2` findings against real callers (`raw -> verified | false_positive -> fixed -> tested`), and output the grouped report.
+- **Full CLI & lifecycle reference**: Read [references/file-audit-protocol.md](references/file-audit-protocol.md) for batch flags, stale-claim recovery, and finding triage commands.
