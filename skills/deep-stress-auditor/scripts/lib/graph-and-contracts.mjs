@@ -204,7 +204,7 @@ function computeTransitiveExports(relPath, relMap, resolvedEdges, visiting = new
   }
 }
 
-function findCircularDependencies(adjMap) {
+export function findCircularDependencies(adjMap) {
   // Tarjan SCC + canonical shortest cycle extraction per SCC
   let index = 0;
   const indices = new Map();
@@ -774,7 +774,7 @@ export function analyzeCrossFileAndContracts({ rootDir, dirEntriesCache, manifes
     }
   }
 
-  return { findings, blastRadiusHubs };
+  return { findings, blastRadiusHubs, adjMap };
 }
 
 /**

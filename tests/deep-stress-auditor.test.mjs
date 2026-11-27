@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runStressAudit } from '../skills/deep-stress-auditor/scripts/run-stress-audit.mjs';
+import { parseAuditCliArgs, runStressAudit } from '../skills/deep-stress-auditor/scripts/run-stress-audit.mjs';
+import { parseAllowList } from '../skills/deep-stress-auditor/scripts/lib/deslop-lint.mjs';
 import { inspectBufferEncoding } from '../skills/deep-stress-auditor/scripts/lib/stack-detector.mjs';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -403,6 +404,75 @@ test('5. Batch 7A fixes: CRLF import line accuracy, inline type imports, $ taint
     assert.equal(crlfBroken?.line, 6);
     const sevSum = report.summary.CRITICAL + report.summary.HIGH + report.summary.MEDIUM + report.summary.INFO;
     assert.equal(sevSum, report.summary.total);
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('6. Deslop structural linter (--deslop + .allow): detects module-cycle, tangle, shallow-module, wide-directory, long-file & baseline suppression', async () => {
+  const cli = parseAuditCliArgs(['.', '--deslop', '--allow', '.deslop.allow', '--update-allow']);
+  assert.equal(cli.deslop, true);
+  assert.equal(cli.updateAllow, true);
+  assert.ok(cli.allowPath.endsWith('.deslop.allow'));
+
+  assert.equal(parseAllowList('# comment\nlong-file src/big.mjs\nwide-directory src/flat\n').ok, true);
+  assert.equal(parseAllowList('unknown-lint foo\n').ok, false);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsa-deslop-'));
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ name: 'dsa-deslop', type: 'module', dependencies: {} }, null, 2), 'utf8');
+    // 1. Directory-level module-cycle (modA <-> modB) WITHOUT a file-level cycle
+    fs.mkdirSync(path.join(tmpDir, 'modA'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'modB'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'modA', 'a1.mjs'), "import { b1 } from '../modB/b1.mjs';\nexport function a1() { return b1(); }\n", 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'modA', 'a2.mjs'), 'export function a2() { return 2; }\n', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'modB', 'b1.mjs'), 'export function b1() { return 1; }\n', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'modB', 'b2.mjs'), "import { a2 } from '../modA/a2.mjs';\nexport function b2() { return a2(); }\n", 'utf8');
+
+    // 2. Parent-child tangle (kernel <-> kernel/timers)
+    fs.mkdirSync(path.join(tmpDir, 'kernel', 'timers'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'kernel', 'tasks.mjs'), "import { tick } from './timers/clock.mjs';\nexport function runTasks() { return tick(); }\n", 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'kernel', 'state.mjs'), 'export function getState() { return 0; }\n', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'kernel', 'timers', 'clock.mjs'), "import { getState } from '../state.mjs';\nexport function tick() { return getState(); }\n", 'utf8');
+
+    // 3. Shallow module (wide-API exposing 8 functions, 0 internal)
+    fs.mkdirSync(path.join(tmpDir, 'shallow'), { recursive: true });
+    const shallowLines = Array.from({ length: 8 }, (_, i) => `export function op${i}(x) { return x + ${i}; }`).join('\n') + '\n';
+    fs.writeFileSync(path.join(tmpDir, 'shallow', 'wideApi.mjs'), shallowLines, 'utf8');
+
+    // 4. Wide directory (16 code files > limit 15)
+    fs.mkdirSync(path.join(tmpDir, 'crowded'), { recursive: true });
+    for (let i = 0; i < 16; i++) {
+      fs.writeFileSync(path.join(tmpDir, 'crowded', `f${String(i).padStart(2, '0')}.mjs`), `export const v${i} = ${i};\n`, 'utf8');
+    }
+
+    // 5. Long file (2005 lines > limit 2000)
+    const longBody = Array.from({ length: 2005 }, (_, i) => `const line_${i} = ${i};`).join('\n') + '\nexport const total = line_0;\n';
+    fs.writeFileSync(path.join(tmpDir, 'giant.mjs'), longBody, 'utf8');
+
+    const allowFile = path.join(tmpDir, '.deslop.allow');
+    const first = await runStressAudit(tmpDir, { deslop: true, allowPath: allowFile, updateAllow: true, shutdownPool: false });
+    const rules = new Set(first.findings.map((f) => f.ruleId));
+    assert.ok(rules.has('DESLOP_MODULE_CYCLE'), `Missing DESLOP_MODULE_CYCLE in ${JSON.stringify([...rules])}`);
+    assert.ok(rules.has('DESLOP_TANGLE'), `Missing DESLOP_TANGLE in ${JSON.stringify([...rules])}`);
+    assert.ok(rules.has('DESLOP_SHALLOW_MODULE'), `Missing DESLOP_SHALLOW_MODULE in ${JSON.stringify([...rules])}`);
+    assert.ok(rules.has('DESLOP_WIDE_DIRECTORY'), `Missing DESLOP_WIDE_DIRECTORY in ${JSON.stringify([...rules])}`);
+    assert.ok(rules.has('DESLOP_LONG_FILE'), `Missing DESLOP_LONG_FILE in ${JSON.stringify([...rules])}`);
+    assert.equal(fs.existsSync(allowFile), true);
+
+    // Re-run with .allow baseline -> all 5 deslop findings suppressed
+    const second = await runStressAudit(tmpDir, { deslop: true, allowPath: allowFile, shutdownPool: false });
+    const remainingDeslop = second.findings.filter((f) => f.ruleId.startsWith('DESLOP_'));
+    assert.equal(remainingDeslop.length, 0, `Expected 0 unsuppressed deslop findings, got ${JSON.stringify(remainingDeslop)}`);
+    assert.ok(second.deslopSuppressed >= 5);
+
+    // Add a brand-new long file NOT in .allow -> must be reported while old ones stay suppressed
+    fs.writeFileSync(path.join(tmpDir, 'giant2.mjs'), longBody, 'utf8');
+    const third = await runStressAudit(tmpDir, { deslop: true, allowPath: allowFile, shutdownPool: true });
+    const newDeslop = third.findings.filter((f) => f.ruleId.startsWith('DESLOP_'));
+    assert.equal(newDeslop.length, 1);
+    assert.equal(newDeslop[0].ruleId, 'DESLOP_LONG_FILE');
+    assert.equal(newDeslop[0].file, 'giant2.mjs');
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
   }

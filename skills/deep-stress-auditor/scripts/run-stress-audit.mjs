@@ -10,6 +10,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { runCpuBatch, shutdownCpuPool } from '../../../core/cpu-worker-pool.mjs';
+import { filterWithAllowList, readAllowListFile, runDeslopLint, writeAllowListFile } from './lib/deslop-lint.mjs';
 import { auditFileItem } from './lib/file-worker-tasks.mjs';
 import { analyzeCrossFileAndContracts } from './lib/graph-and-contracts.mjs';
 import { runNativeCheckers } from './lib/native-runners.mjs';
@@ -38,16 +39,33 @@ export function parseAuditCliArgs(argv = []) {
   let maxFiles = 0;
   let ratchetPath = '';
   let updateRatchet = false;
+  let deslop = false;
+  let allowPath = '';
+  let updateAllow = false;
 
   for (let i = 0; i < safeArgv.length; i++) {
     const arg = safeArgv[i];
     if (!arg) continue;
     if (arg === '--help' || arg === '-h') help = true;
     else if (arg === '--fuzz') fuzz = true;
-    else if (arg === '--deep') {
+    else if (arg === '--deslop') deslop = true;
+    else if (arg === '--update-allow') {
+      updateAllow = true;
+      deslop = true;
+    } else if (arg.startsWith('--allow=')) {
+      const val = arg.slice('--allow='.length);
+      if (val) {
+        allowPath = resolve(val);
+        deslop = true;
+      }
+    } else if (arg === '--allow' && i + 1 < safeArgv.length && !safeArgv[i + 1].startsWith('-')) {
+      allowPath = resolve(safeArgv[++i]);
+      deslop = true;
+    } else if (arg === '--deep') {
       deep = true;
       fuzz = true;
       native = true;
+      deslop = true;
     } else if (arg === '--native') native = true;
     else if (arg === '--json') json = true;
     else if (arg === '--update-ratchet') updateRatchet = true;
@@ -77,7 +95,7 @@ export function parseAuditCliArgs(argv = []) {
       dirSet = true;
     }
   }
-  return { targetDir: resolve(targetDir), fuzz, deep, native, json, help, failOn, output, maxFiles, ratchetPath, updateRatchet };
+  return { targetDir: resolve(targetDir), fuzz, deep, native, deslop, allowPath, updateAllow, json, help, failOn, output, maxFiles, ratchetPath, updateRatchet };
 }
 
 /**
@@ -233,6 +251,44 @@ export async function runStressAudit(targetDir, options = {}) {
   });
   allFindings.push(...crossRes.findings);
 
+  // 3b. [T2] Ousterhout structural linter (deslop-please: module-cycle, tangle, shallow-module, wide-directory, long-file + .allow)
+  const deslopEnabled = Boolean(options.deslop || options.deep || options.allowPath || options.updateAllow);
+  let deslopSuppressed = 0;
+  if (deslopEnabled) {
+    const deslopRes = runDeslopLint({
+      fileResults,
+      adjMap: crossRes.adjMap,
+      thresholds: options.deslopThresholds,
+    });
+    const effectiveAllowPath = options.allowPath || (options.updateAllow ? resolve(workspace.rootDir, '.deslop.allow') : '');
+    if (options.updateAllow && effectiveAllowPath) {
+      writeAllowListFile(effectiveAllowPath, deslopRes.findings);
+    }
+    if (effectiveAllowPath && !options.updateAllow) {
+      const parsedAllow = readAllowListFile(effectiveAllowPath);
+      if (!parsedAllow.ok) {
+        allFindings.push({
+          tier: 'T1',
+          ruleId: 'INVALID_ALLOWLIST',
+          severity: 'MEDIUM',
+          cwe: 'CWE-1006',
+          confidence: 0.99,
+          file: effectiveAllowPath,
+          line: parsedAllow.invalidLine || 1,
+          message: `Invalid .allow baseline entry at line ${parsedAllow.invalidLine || 1}`,
+          evidence: parsedAllow.error || 'expected "<lint> <key>"',
+        });
+        allFindings.push(...deslopRes.findings);
+      } else {
+        const filtered = filterWithAllowList(deslopRes.findings, parsedAllow.entries);
+        deslopSuppressed = filtered.suppressedCount;
+        allFindings.push(...filtered.kept);
+      }
+    } else {
+      allFindings.push(...deslopRes.findings);
+    }
+  }
+
   // 4. Contour B (optional/auto on --deep): native compilers/linters
   let nativeTools = [];
   if (nativeEnabled) {
@@ -275,6 +331,9 @@ export async function runStressAudit(targetDir, options = {}) {
     rawFindings: allFindings,
     failOn,
   });
+  if (deslopSuppressed > 0) {
+    report.deslopSuppressed = deslopSuppressed;
+  }
 
   if (options.shutdownPool !== false) {
     await shutdownCpuPool();
@@ -293,7 +352,7 @@ if (isMain) {
   (async () => {
     const opts = parseAuditCliArgs(process.argv.slice(2));
     if (opts.help) {
-      console.log('Usage: node run-stress-audit.mjs [targetDir] [--fuzz] [--deep] [--native] [--json] [--output <path>] [--fail-on=critical|high|medium|none]');
+      console.log('Usage: node run-stress-audit.mjs [targetDir] [--deslop] [--allow <path>] [--update-allow] [--fuzz] [--deep] [--native] [--json] [--output <path>] [--fail-on=critical|high|medium|none]');
       process.exit(0);
     }
     try {
