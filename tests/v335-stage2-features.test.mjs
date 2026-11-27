@@ -122,6 +122,26 @@ test('1. Health-Doctor detects stale locks, orphan worktrees, offline Ollama, VR
     assert.equal(fixRes.applied, 5);
     assert.equal(fs.existsSync(lockFile), false, 'Stale .lock file must be removed');
     assert.deepEqual(savedPatch, { gpuChatModel: 'qwen3:4b' });
+
+    // Stale lock directory that throws EPERM on removal must report explicit failure instead of silent 0
+    const lockedDir = path.join(cacheDir, 'locked-zombie.json.lock');
+    fs.mkdirSync(lockedDir, { recursive: true });
+    fs.utimesSync(lockedDir, oldTime, oldTime);
+    const epermRes = await applyHealthDoctorFix({
+      fixAction: 'clean_stale_locks',
+      workspaceRoot: tmpDir,
+      cacheDir,
+      removeStaleItemFn: () => {
+        const err = new Error('EPERM: operation not permitted');
+        err.code = 'EPERM';
+        throw err;
+      },
+    });
+    assert.equal(epermRes.ok, true);
+    assert.equal(epermRes.applied, 0);
+    assert.equal(epermRes.log[0]?.ok, false);
+    assert.equal(epermRes.log[0]?.failed, 1);
+    assert.match(epermRes.log[0]?.messageRu || '', /заняты процессом ОС/i);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -4328,8 +4328,17 @@
         });
         const data = await res.json();
         if (res && res.ok && data && data.ok) {
-          renderSetupDoctorReport(_lastSetupDoctorData, data.health || _lastHealthDoctorData, Array.isArray(data.log) ? data.log : []);
-          flashStatus(L('Health-Doctor: выполнено исправлений ', 'Health-Doctor: fixes applied ') + Number(data.applied || 0) + ' ✓');
+          const logList = Array.isArray(data.log) ? data.log : [];
+          renderSetupDoctorReport(_lastSetupDoctorData, data.health || _lastHealthDoctorData, logList);
+          const appliedCount = Number(data.applied || 0);
+          const failedEntry = logList.find(function (entry) { return entry && entry.ok === false; });
+          const primaryEntry = failedEntry || (appliedCount === 0 ? logList[0] : null);
+          const entryMsg = primaryEntry ? L(primaryEntry.messageRu || primaryEntry.messageEn || '', primaryEntry.messageEn || primaryEntry.messageRu || '') : '';
+          if (entryMsg) {
+            flashStatus('Health-Doctor: ' + entryMsg);
+          } else {
+            flashStatus(L('Health-Doctor: выполнено исправлений ', 'Health-Doctor: fixes applied ') + appliedCount + ' ✓');
+          }
           await refreshAll({ silent: true });
         } else {
           flashStatus('Health-Doctor: ' + ((data && data.error) || L('не удалось выполнить', 'failed')));

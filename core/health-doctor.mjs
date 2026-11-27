@@ -57,6 +57,15 @@ function findStaleLockFiles(cacheDir, nowMs = Date.now()) {
       const fullPath = join(cacheDir, entry.name);
       try {
         if (isDir) {
+          // Skip Windows DELETE_PENDING / EPERM zombie lock directories already evicted by safe-json.mjs
+          if (!existsSync(fullPath)) continue;
+          try {
+            readdirSync(fullPath);
+          } catch (rdErr) {
+            if (rdErr?.code === 'EPERM' || rdErr?.code === 'EACCES' || rdErr?.code === 'ENOENT') {
+              continue;
+            }
+          }
           try {
             const ownerPath = join(fullPath, 'owner');
             if (existsSync(ownerPath)) {
@@ -269,23 +278,42 @@ export async function applyHealthDoctorFix(opts = {}) {
   for (const act of targets) {
     if (act === 'clean_stale_locks') {
       const stale = [...findStaleLockFiles(cacheDir, nowMs), ...findStaleTmpFiles(cacheDir, nowMs)];
-      let removed = 0;
-      for (const item of stale) {
-        try {
+      const removeItem = typeof safeOpts.removeStaleItemFn === 'function'
+        ? safeOpts.removeStaleItemFn
+        : (item) => {
           if (item.isDirectory || statSync(item.path).isDirectory()) {
-            rmSync(item.path, { recursive: true, force: true });
+            rmSync(item.path, { recursive: true, force: true, maxRetries: 3, retryDelay: 40 });
           } else {
             unlinkSync(item.path);
           }
+        };
+      let removed = 0;
+      let failed = 0;
+      for (const item of stale) {
+        try {
+          removeItem(item);
           removed += 1;
-        } catch {}
+        } catch {
+          failed += 1;
+        }
       }
       if (removed > 0) applied += 1;
+      const allLocked = failed > 0 && removed === 0;
       log.push({
         action: act,
-        ok: true,
-        messageRu: removed > 0 ? `Удалено зависших lock/tmp-файлов: ${removed}` : 'Зависших lock/tmp-файлов не обнаружено',
-        messageEn: removed > 0 ? `Removed stale .lock/.tmp files: ${removed}` : 'No stale .lock/.tmp files found',
+        ok: !allLocked,
+        removed,
+        failed,
+        messageRu: failed > 0
+          ? (removed > 0
+            ? `Удалено lock/tmp-файлов: ${removed}, заблокировано ОС: ${failed}`
+            : `Не удалось удалить lock/tmp-файлы (${failed}): заняты процессом ОС`)
+          : (removed > 0 ? `Удалено зависших lock/tmp-файлов: ${removed}` : 'Зависших lock/tmp-файлов не обнаружено'),
+        messageEn: failed > 0
+          ? (removed > 0
+            ? `Removed lock/tmp files: ${removed}, locked by OS: ${failed}`
+            : `Could not remove lock/tmp files (${failed}): locked by OS`)
+          : (removed > 0 ? `Removed stale .lock/.tmp files: ${removed}` : 'No stale .lock/.tmp files found'),
       });
     } else if (act === 'prune_orphan_worktrees') {
       const orphans = findOrphanWorktrees(worktrees, nowMs);
