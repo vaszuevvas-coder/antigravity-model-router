@@ -8,19 +8,39 @@ import json
 import os
 import subprocess
 
+
+def normalize_str_list(raw, default=None, upper=False):
+    """Normalize comma-separated strings or iterables into a clean list of strings."""
+    if raw is None or raw == "":
+        items = list(default or [])
+    elif isinstance(raw, str):
+        items = [part.strip() for part in raw.split(",")]
+    elif isinstance(raw, (list, tuple, set)):
+        items = [str(part).strip() for part in raw]
+    else:
+        items = [str(raw).strip()]
+    out = []
+    for item in items:
+        if not item:
+            continue
+        out.append(item.upper() if upper else item)
+    return out
+
+
 target_dir = args.get("target_dir") or (WORKSPACES[0] if WORKSPACES else os.getcwd())
 ledger_path = args.get("ledger_path") or ""
 exclude_tests = bool(args.get("exclude_tests", False))
 all_files = bool(args.get("all_files", False))
-include_prefixes = args.get("include") or []
-exclude_prefixes = args.get("exclude") or []
+include_prefixes = normalize_str_list(args.get("include"))
+exclude_prefixes = normalize_str_list(args.get("exclude"))
 large_lines = int(args.get("large_lines", 400))
 batch_size = int(args.get("batch_size", 1))
 concurrency = max(1, min(12, int(args.get("concurrency", 5))))
 max_batches = int(args.get("max_batches", 0))
 scan_model = args.get("scan_model") or "inherit"
+agent_type = str(args.get("agent_type") or "research").strip() or "research"
 verify_raw = bool(args.get("verify_raw", True))
-verify_priorities = set(args.get("verify_priorities") or ["P0", "P1", "P2"])
+verify_priorities = set(normalize_str_list(args.get("verify_priorities"), default=["P0", "P1", "P2"], upper=True))
 verify_batch_size = max(1, int(args.get("verify_batch_size", 6)))
 report_out = args.get("report_out") or ""
 
@@ -153,7 +173,7 @@ Inspect the files thoroughly (every branch, boundary condition, async/lock path,
 STRICT FILTER:
 - Do NOT report style nitpicks, refactoring preferences, missing comments, or impossible theoretical scenarios.
 - Do NOT edit any files.
-- Return exact JSON matching the schema with `scanned_files` listing the relative paths checked and `findings` (empty array if clean)."""
+- Return exact JSON matching the schema with `scanned_files` listing ONLY the primary target batch file(s) listed above (never list 1-hop imports/callers in `scanned_files`) and `findings` (empty array if clean)."""
 
 
 def build_verify_prompt(items):
@@ -174,6 +194,65 @@ For each finding ID:
 2. Mark `status`: `"verified"` if the bug/weakness is genuinely reachable/reproducible, or `"false_positive"` if upstream guards, callers, or invariants make it impossible.
 3. Confirm or adjust `priority` (`P0` crash/data loss/security, `P1` serious functional/race/leak, `P2` moderate edge-case).
 4. Provide a concise factual `note` citing the exact caller/line proof. Do NOT edit files."""
+
+
+VALID_VERDICT_STATUSES = {"verified", "false_positive"}
+VALID_PRIORITIES = {"P0", "P1", "P2"}
+
+
+def is_safe_finding_file(root_dir, raw_file):
+    """Return True iff raw_file is a non-empty path strictly inside root_dir."""
+    if not isinstance(raw_file, str):
+        return False
+    cleaned = raw_file.strip().replace("\\", "/")
+    if not cleaned or cleaned == ".":
+        return False
+    abs_root = os.path.abspath(root_dir or os.getcwd())
+    abs_file = os.path.abspath(cleaned) if os.path.isabs(cleaned) else os.path.abspath(os.path.join(abs_root, cleaned))
+    try:
+        common = os.path.commonpath([abs_root, abs_file])
+    except ValueError:
+        return False
+    return os.path.normcase(common) == os.path.normcase(abs_root) and os.path.normcase(abs_file) != os.path.normcase(abs_root)
+
+
+def sanitize_scan_findings(root_dir, raw_findings):
+    """Keep only dict findings whose file stays inside root_dir."""
+    if not isinstance(raw_findings, list):
+        return [], 1 if raw_findings else 0
+    valid = []
+    dropped = 0
+    for fnd in raw_findings:
+        if not isinstance(fnd, dict) or not is_safe_finding_file(root_dir, fnd.get("file")):
+            dropped += 1
+            continue
+        valid.append(fnd)
+    return valid, dropped
+
+
+def sanitize_verdicts(raw_verdicts):
+    """Keep only valid verdict dicts (non-empty id and allowed status)."""
+    if not isinstance(raw_verdicts, list):
+        return [], 1 if raw_verdicts else 0
+    valid = []
+    dropped = 0
+    for item in raw_verdicts:
+        if not isinstance(item, dict):
+            dropped += 1
+            continue
+        fid = str(item.get("id") or "").strip()
+        status = str(item.get("status") or "").strip().lower()
+        if not fid or status not in VALID_VERDICT_STATUSES:
+            dropped += 1
+            continue
+        cleaned = {"id": fid, "status": status}
+        prio = str(item.get("priority") or "").strip().upper()
+        if prio in VALID_PRIORITIES:
+            cleaned["priority"] = prio
+        if isinstance(item.get("note"), str) and item["note"].strip():
+            cleaned["note"] = item["note"].strip()
+        valid.append(cleaned)
+    return valid, dropped
 
 
 phase("Init / Resume Ledger")
@@ -209,6 +288,7 @@ while max_batches <= 0 or processed_batches < max_batches:
             build_scan_prompt(b),
             schema=SCAN_SCHEMA,
             role=f"Audit {b['batchId']} ({len(b['files'])}f)",
+            type_name=agent_type,
             model=scan_model,
         ),
     )
@@ -216,15 +296,22 @@ while max_batches <= 0 or processed_batches < max_batches:
     wave_added = 0
     for batch, res in zip(batches, results):
         expected_files = [f["relPath"] for f in batch["files"]]
-        scanned = res.get("scanned_files") or expected_files
-        # Ensure claimed batch files are marked scanned even if agent normalized differently
-        merged_files = sorted(set(expected_files) | set(scanned))
-        rec = run_ledger(
-            "record",
-            ["--stdin", "--json"],
-            stdin_obj={"scanned_files": merged_files, "findings": res.get("findings") or []},
-        )
-        wave_added += int(rec.get("addedFindings", 0))
+        if not isinstance(res, dict) or ("scanned_files" not in res and "findings" not in res):
+            log(f"Warning: skipping malformed scan result for {batch['batchId']} ({', '.join(expected_files)})")
+            continue
+        # Strictly record only the claimed batch files so 1-hop inspection never skips neighbor scans.
+        valid_findings, dropped_findings = sanitize_scan_findings(target_dir, res.get("findings") or [])
+        if dropped_findings:
+            log(f"Warning: dropped {dropped_findings} invalid finding(s) in {batch['batchId']}")
+        try:
+            rec = run_ledger(
+                "record",
+                ["--stdin", "--json"],
+                stdin_obj={"scanned_files": expected_files, "findings": valid_findings},
+            )
+            wave_added += int(rec.get("addedFindings", 0))
+        except Exception as exc:
+            log(f"Warning: record failed for {batch['batchId']}: {exc}")
     processed_batches += len(batches)
     log(f"Wave complete: +{len(batches)} batches ({processed_batches} total), +{wave_added} raw findings saved")
 
@@ -243,15 +330,25 @@ if verify_raw:
                 build_verify_prompt(ch),
                 schema=VERIFY_SCHEMA,
                 role=f"Verify {ch[0]['id']}..{ch[-1]['id']}",
+                type_name=agent_type,
                 model=scan_model,
             ),
         )
         all_verdicts = []
         for vr in ver_results:
-            all_verdicts.extend(vr.get("verdicts") or [])
+            if not isinstance(vr, dict):
+                log("Warning: skipping malformed verification response (non-dict)")
+                continue
+            clean_verdicts, dropped_verdicts = sanitize_verdicts(vr.get("verdicts") or [])
+            if dropped_verdicts:
+                log(f"Warning: dropped {dropped_verdicts} invalid verdict(s)")
+            all_verdicts.extend(clean_verdicts)
         if all_verdicts:
-            tri = run_ledger("triage", ["--stdin", "--json"], stdin_obj={"verdicts": all_verdicts})
-            log(f"Verified wave saved: updated={tri.get('updatedCount', 0)}")
+            try:
+                tri = run_ledger("triage", ["--stdin", "--json"], stdin_obj={"verdicts": all_verdicts})
+                log(f"Verified wave saved: updated={tri.get('updatedCount', 0)}")
+            except Exception as exc:
+                log(f"Warning: triage failed for verification wave: {exc}")
 
 phase("Final Report")
 status_res = run_ledger("status", ["--json"])

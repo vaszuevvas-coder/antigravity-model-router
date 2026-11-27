@@ -340,3 +340,66 @@ test('5. 1-hop graph context (imports/importers) and blastScore priority orderin
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('6. run-file-audit.py enforces type_name=research, expected_files only, input normalization, and malformed response isolation', () => {
+  const pyText = fs.readFileSync(WORKFLOW_PY, 'utf8');
+  assert.equal(pyText.includes('args.get("agent_type") or "research"'), true);
+  assert.equal(pyText.includes('type_name=agent_type'), true);
+  assert.equal(pyText.includes('set(expected_files) | set(scanned)'), false);
+  assert.equal(pyText.includes('stdin_obj={"scanned_files": expected_files, "findings": valid_findings}'), true);
+  assert.equal(pyText.includes('def normalize_str_list('), true);
+  assert.equal(pyText.includes('def is_safe_finding_file('), true);
+  assert.equal(pyText.includes('def sanitize_scan_findings('), true);
+  assert.equal(pyText.includes('def sanitize_verdicts('), true);
+  assert.equal(pyText.includes('if not isinstance(res, dict)'), true);
+  assert.equal(pyText.includes('if not isinstance(vr, dict)'), true);
+
+  const pyScript = [
+    'import ast, json, os, sys',
+    'src = open(sys.argv[1], "r", encoding="utf-8").read()',
+    'tree = ast.parse(src, filename=sys.argv[1])',
+    'wanted_fns = {"normalize_str_list", "is_safe_finding_file", "sanitize_scan_findings", "sanitize_verdicts"}',
+    'wanted_vars = {"VALID_VERDICT_STATUSES", "VALID_PRIORITIES"}',
+    'selected = []',
+    'for node in tree.body:',
+    '    if isinstance(node, ast.FunctionDef) and node.name in wanted_fns:',
+    '        selected.append(node)',
+    '    elif isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in wanted_vars for t in node.targets):',
+    '        selected.append(node)',
+    'mod = ast.Module(body=selected, type_ignores=[])',
+    'ns = {"os": os}',
+    'exec(compile(mod, sys.argv[1], "exec"), ns)',
+    'root = sys.argv[2]',
+    'assert ns["normalize_str_list"]("src, lib") == ["src", "lib"]',
+    'assert ns["normalize_str_list"](["core", " tests "]) == ["core", "tests"]',
+    'assert ns["normalize_str_list"]("p0, p1", upper=True) == ["P0", "P1"]',
+    'assert ns["is_safe_finding_file"](root, "core/safe-json.mjs") is True',
+    'assert ns["is_safe_finding_file"](root, "") is False',
+    'assert ns["is_safe_finding_file"](root, ".") is False',
+    'assert ns["is_safe_finding_file"](root, "../outside.mjs") is False',
+    'f_ok = {"file": "core/safe-json.mjs", "title": "Valid"}',
+    'f_bad = {"file": "../evil.mjs", "title": "Escapes"}',
+    'f_empty = {"file": "", "title": "Empty"}',
+    'clean_f, drop_f = ns["sanitize_scan_findings"](root, [f_ok, f_bad, f_empty, "raw-str"])',
+    'assert len(clean_f) == 1 and clean_f[0]["title"] == "Valid" and drop_f == 3',
+    'v_in = [{"id": "AUD-1", "status": "VERIFIED", "priority": "p1", "note": " ok "}, {"id": "AUD-2", "status": "bogus"}, {"id": "", "status": "verified"}, "bad"]',
+    'clean_v, drop_v = ns["sanitize_verdicts"](v_in)',
+    'assert clean_v == [{"id": "AUD-1", "status": "verified", "priority": "P1", "note": "ok"}] and drop_v == 3',
+    'print(json.dumps({"ok": True}))',
+  ].join('\n');
+
+  // Execute live Python helper assertions when a real Python interpreter is available
+  for (const pyBin of ['python3', 'py', 'python']) {
+    try {
+      const out = execFileSync(pyBin, ['-c', pyScript, WORKFLOW_PY, ROOT_DIR], {
+        encoding: 'utf8',
+        stdio: 'pipe',
+      });
+      assert.equal(JSON.parse(out.trim()).ok, true);
+      break;
+    } catch (err) {
+      if (err?.code === 'ENOENT' || err?.status === 9009) continue;
+      throw err;
+    }
+  }
+});
