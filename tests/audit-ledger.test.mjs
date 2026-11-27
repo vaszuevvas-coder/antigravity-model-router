@@ -67,11 +67,17 @@ test('2. initLedger includes tests by default, respects --exclude-tests, batches
     assert.equal(init1.pending, 4);
     assert.equal(init1.added, 4);
 
-    // Verify large file gets solo batch and smaller files share a batch
-    const claimAll = nextBatches(dir, { ledgerPath, count: 10, claim: false });
-    const bigBatch = claimAll.batches.find((b) => b.files.some((f) => f.relPath === 'src/big.mjs'));
+    // Verify 1-file-per-agent default (batchSize: 1) and batchSize: 2 grouping
+    const defaultBatches = nextBatches(dir, { ledgerPath, count: 10, claim: false });
+    assert.equal(defaultBatches.batches.length, 4);
+    assert.equal(defaultBatches.batches.every((b) => b.files.length === 1), true);
+
+    const groupedLedger = path.join(dir, '.grouped-ledger.json');
+    initLedger(dir, { ledgerPath: groupedLedger, batchSize: 3 });
+    const claimGrouped = nextBatches(dir, { ledgerPath: groupedLedger, count: 10, claim: false });
+    const bigBatch = claimGrouped.batches.find((b) => b.files.some((f) => f.relPath === 'src/big.mjs'));
     assert.equal(bigBatch.files.length, 1);
-    const smallSrcBatch = claimAll.batches.find((b) => b.files.some((f) => f.relPath === 'src/a.mjs'));
+    const smallSrcBatch = claimGrouped.batches.find((b) => b.files.some((f) => f.relPath === 'src/a.mjs'));
     assert.equal(smallSrcBatch.files.length, 2);
 
     // Mark src/a.mjs scanned and record a finding
@@ -121,7 +127,7 @@ test('3. Claim TTL recovery, finding deduplication, full triage lifecycle, and M
     fs.writeFileSync(path.join(dir, 'src', 'alpha.mjs'), 'export function run(x) { return x; }\n', 'utf8');
     fs.writeFileSync(path.join(dir, 'src', 'beta.mjs'), 'export function stop() {}\n', 'utf8');
 
-    initLedger(dir, { ledgerPath });
+    initLedger(dir, { ledgerPath, batchSize: 2 });
 
     // Claim batch 1 at t0
     const t0 = Date.parse('2026-01-01T00:00:00.000Z');
@@ -274,6 +280,7 @@ test('4. CLI end-to-end with stdin piping & run-file-audit.py syntax check', () 
     const pyText = fs.readFileSync(WORKFLOW_PY, 'utf8');
     assert.equal(pyText.includes('await parallel('), true);
     assert.equal(pyText.includes('audit-ledger.mjs'), true);
+    assert.equal(pyText.includes('1-hop callers/importers'), true);
     // Compile Python workflow with top-level await support if a real Python interpreter is available
     for (const pyBin of ['python3', 'py', 'python']) {
       try {
@@ -292,6 +299,43 @@ test('4. CLI end-to-end with stdin piping & run-file-audit.py syntax check', () 
         throw err;
       }
     }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('5. 1-hop graph context (imports/importers) and blastScore priority ordering', () => {
+  const { dir, ledgerPath } = makeTempProject();
+  try {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'src', 'hub.mjs'),
+      'export function coreFn(x) { if (x > 1) return x * 2; return x; }\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dir, 'src', 'caller1.mjs'),
+      "import { coreFn } from './hub.mjs';\nexport const c1 = () => coreFn(2);\n",
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dir, 'src', 'caller2.mjs'),
+      "import { coreFn } from './hub.mjs';\nexport const c2 = () => coreFn(3);\n",
+      'utf8'
+    );
+    fs.writeFileSync(path.join(dir, 'src', 'leaf.mjs'), 'export const leaf = 1;\n', 'utf8');
+
+    initLedger(dir, { ledgerPath });
+    const res = nextBatches(dir, { ledgerPath, count: 10, claim: false });
+    assert.equal(res.batches.length, 4);
+    // Highest blastScore hub (src/hub.mjs) is scheduled first with its 1-hop importers
+    const firstFile = res.batches[0].files[0];
+    assert.equal(firstFile.relPath, 'src/hub.mjs');
+    assert.equal(firstFile.blastScore > 0, true);
+    assert.deepEqual(firstFile.importers.slice().sort(), ['src/caller1.mjs', 'src/caller2.mjs']);
+
+    const caller1Batch = res.batches.find((b) => b.files[0].relPath === 'src/caller1.mjs');
+    assert.deepEqual(caller1Batch.files[0].imports, ['src/hub.mjs']);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -19,6 +19,8 @@ import {
 import os from 'node:os';
 import path, { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { auditFileItem } from './lib/file-worker-tasks.mjs';
+import { analyzeCrossFileAndContracts } from './lib/graph-and-contracts.mjs';
 import { collectAndDetectStack } from './lib/stack-detector.mjs';
 
 export const CODE_LANGUAGES = new Set([
@@ -242,7 +244,7 @@ export function buildPendingBatches(ledger, options = {}) {
   const cfg = ledger?.config || {};
   const claimTtlMs = positiveInt(options.claimTtlMs ?? cfg.claimTtlMs, 1800000);
   const largeFileLines = positiveInt(options.largeFileLines ?? cfg.largeFileLines, 400);
-  const batchSize = positiveInt(options.batchSize ?? cfg.batchSize, 3);
+  const batchSize = positiveInt(options.batchSize ?? cfg.batchSize, 1);
   const maxBatchLines = positiveInt(options.maxBatchLines ?? cfg.maxBatchLines, 700);
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
 
@@ -267,6 +269,8 @@ export function buildPendingBatches(ledger, options = {}) {
   candidates.sort((a, b) => {
     const tDiff = Number(Boolean(a.isTestFile)) - Number(Boolean(b.isTestFile));
     if (tDiff !== 0) return tDiff;
+    const bDiff = (Number(b.blastScore) || 0) - (Number(a.blastScore) || 0);
+    if (bDiff !== 0) return bDiff;
     const dDiff = dirOf(a.relPath).localeCompare(dirOf(b.relPath));
     if (dDiff !== 0) return dDiff;
     return a.relPath.localeCompare(b.relPath);
@@ -277,19 +281,24 @@ export function buildPendingBatches(ledger, options = {}) {
   let curLines = 0;
   let curDir = '';
 
+  const toBatchFile = (e) => ({
+    relPath: e.relPath,
+    absPath: resolve(ledger.targetRoot, e.relPath),
+    lines: e.lines,
+    sha256: e.sha256,
+    language: e.language,
+    isTestFile: Boolean(e.isTestFile),
+    blastScore: Number(e.blastScore) || 0,
+    imports: Array.isArray(e.imports) ? e.imports : [],
+    importers: Array.isArray(e.importers) ? e.importers : [],
+  });
+
   const flushGroup = () => {
     if (curGroup.length === 0) return;
     batches.push({
       batchId: '',
       totalLines: curLines,
-      files: curGroup.map((e) => ({
-        relPath: e.relPath,
-        absPath: resolve(ledger.targetRoot, e.relPath),
-        lines: e.lines,
-        sha256: e.sha256,
-        language: e.language,
-        isTestFile: Boolean(e.isTestFile),
-      })),
+      files: curGroup.map(toBatchFile),
     });
     curGroup = [];
     curLines = 0;
@@ -297,21 +306,12 @@ export function buildPendingBatches(ledger, options = {}) {
   };
 
   for (const entry of candidates) {
-    if (entry.lines >= largeFileLines) {
+    if (entry.lines >= largeFileLines || batchSize === 1) {
       flushGroup();
       batches.push({
         batchId: '',
         totalLines: entry.lines,
-        files: [
-          {
-            relPath: entry.relPath,
-            absPath: resolve(ledger.targetRoot, entry.relPath),
-            lines: entry.lines,
-            sha256: entry.sha256,
-            language: entry.language,
-            isTestFile: Boolean(entry.isTestFile),
-          },
-        ],
+        files: [toBatchFile(entry)],
       });
       continue;
     }
@@ -346,7 +346,7 @@ export function initLedger(targetDir, options = {}) {
     include: normalizePrefixList(options.include),
     exclude: normalizePrefixList(options.exclude),
     largeFileLines: positiveInt(options.largeFileLines, 400),
-    batchSize: positiveInt(options.batchSize, 3),
+    batchSize: positiveInt(options.batchSize, 1),
     maxBatchLines: positiveInt(options.maxBatchLines, 700),
     claimTtlMs: positiveInt(options.claimTtlMs, 1800000),
   };
@@ -355,6 +355,36 @@ export function initLedger(targetDir, options = {}) {
     skipFileText: false,
     maxFiles: positiveInt(options.maxFiles, 5000),
   });
+
+  // Compute 1-hop dependency graph & Blast Radius scores via shared stress-auditor analyzer
+  const importersByRel = new Map();
+  const importsByRel = new Map();
+  const blastByRel = new Map();
+  try {
+    const fileResults = (stack.files || []).map((f) => auditFileItem({ ...f, fuzzEnabled: false }));
+    const crossRes = analyzeCrossFileAndContracts({
+      rootDir: stack.rootDir || absRoot,
+      dirEntriesCache: stack.dirEntriesCache || new Map(),
+      manifests: stack.manifests || { packageJsonPaths: [], tsconfigPaths: [], envExamplePaths: [] },
+      rootPkg: stack.rootPkg || null,
+      fileResults,
+    });
+    if (crossRes?.adjMap instanceof Map) {
+      for (const [fromRel, targets] of crossRes.adjMap.entries()) {
+        const cleanTargets = Array.isArray(targets) ? targets.slice(0, 20) : [];
+        importsByRel.set(fromRel, cleanTargets);
+        for (const toRel of cleanTargets) {
+          if (!importersByRel.has(toRel)) importersByRel.set(toRel, []);
+          importersByRel.get(toRel).push(fromRel);
+        }
+      }
+    }
+    for (const hub of crossRes?.blastRadiusHubs || []) {
+      if (hub?.file) {
+        blastByRel.set(hub.file, Number(hub.score) || 0);
+      }
+    }
+  } catch {}
 
   const activeFiles = [];
   for (const f of stack.files || []) {
@@ -365,6 +395,7 @@ export function initLedger(targetDir, options = {}) {
     if (!rel) continue;
     if (config.include.length > 0 && !matchesAnyPrefix(rel, config.include)) continue;
     if (config.exclude.length > 0 && matchesAnyPrefix(rel, config.exclude)) continue;
+    const imps = (importersByRel.get(rel) || []).slice(0, 20);
     activeFiles.push({
       relPath: rel,
       language: f.language || 'text',
@@ -372,6 +403,9 @@ export function initLedger(targetDir, options = {}) {
       lines: countLines(f.text || ''),
       bytes: Number(f.size) || Buffer.byteLength(f.text || '', 'utf8'),
       sha256: sha256Text(f.text || ''),
+      blastScore: blastByRel.get(rel) || imps.length,
+      imports: importsByRel.get(rel) || [],
+      importers: imps,
     });
   }
 

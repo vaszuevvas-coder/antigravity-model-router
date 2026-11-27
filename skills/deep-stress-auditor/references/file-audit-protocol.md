@@ -5,7 +5,7 @@ Use this workflow when conducting a deep, multi-turn or whole-repository bug hun
 ## Ledger Location & Defaults
 - **Ledger path**: `~/.cache/deep-stress-auditor/ledgers/<sha256(absTarget).slice(0,12)>.json` (keeps target git working tree clean; override via `--ledger <path>` or `AUDIT_LEDGER_DIR`).
 - **Default scope**: All source files **including tests** (`excludeTests: false`). Pass `--exclude-tests` to skip tests or `--all-files` to include JSON/Markdown/config files.
-- **Batch sizing**: Files `>= 400` lines become solo batches; smaller files in the same directory group up to 3 files / 700 lines.
+- **Batch sizing & priority**: Defaults to `batchSize: 1` (1 file per agent for maximum depth) ordered by `blastScore` descending (highest-impact hubs first). Pass `--batch-size 3` to group small files in the same directory.
 
 ## CLI Reference (`scripts/audit-ledger.mjs`)
 ```bash

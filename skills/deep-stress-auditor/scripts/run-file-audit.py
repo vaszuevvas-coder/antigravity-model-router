@@ -15,7 +15,7 @@ all_files = bool(args.get("all_files", False))
 include_prefixes = args.get("include") or []
 exclude_prefixes = args.get("exclude") or []
 large_lines = int(args.get("large_lines", 400))
-batch_size = int(args.get("batch_size", 3))
+batch_size = int(args.get("batch_size", 1))
 concurrency = max(1, min(12, int(args.get("concurrency", 5))))
 max_batches = int(args.get("max_batches", 0))
 scan_model = args.get("scan_model") or "inherit"
@@ -130,11 +130,20 @@ VERIFY_SCHEMA = {
 
 
 def build_scan_prompt(batch):
-    file_lines = "\n".join(f"- {f['relPath']} ({f['lines']} lines, path: {f['absPath']})" for f in batch["files"])
+    chunks = []
+    for f in batch["files"]:
+        imps = ", ".join((f.get("imports") or [])[:12]) or "none"
+        callers = ", ".join((f.get("importers") or [])[:12]) or "none"
+        chunks.append(
+            f"- {f['relPath']} ({f['lines']} lines, blastScore={f.get('blastScore', 0)}, path: {f['absPath']})\n"
+            f"  1-hop imports: {imps}\n"
+            f"  1-hop callers/importers: {callers}"
+        )
+    file_lines = "\n".join(chunks)
     return f"""Perform a deep read-only bug & weakness audit of ONLY these files in `{target_dir}`:
 {file_lines}
 
-Inspect the files thoroughly (every branch, boundary condition, async/lock path, and catch block) for REAL defects:
+Inspect the files thoroughly (every branch, boundary condition, async/lock path, and catch block) AND check cross-module contracts with the 1-hop imports/callers listed above for REAL defects:
 - Logic bugs, off-by-one/wrong boundary conditions, broken state transitions.
 - Concurrency races, lock/file I/O flaws, Windows path/encoding/EPERM/EBUSY hazards.
 - Memory, timer, listener, stream, or child-process leaks.
