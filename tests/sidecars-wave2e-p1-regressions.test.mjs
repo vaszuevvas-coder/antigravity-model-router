@@ -4,6 +4,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 
 import {
@@ -303,4 +304,173 @@ test('AUD-030 & AUD-615 (middleware): /api/debug/export normalizes RAM/GPU shape
     if (prevCacheDir === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
   }
+});
+
+function extractJsBlock(src, startRe, endRe) {
+  const mStart = startRe.exec(src);
+  assert.ok(mStart, `Missing start marker ${startRe}`);
+  const rest = src.slice(mStart.index);
+  const mEnd = endRe.exec(rest);
+  assert.ok(mEnd, `Missing end marker ${endRe}`);
+  return rest.slice(0, mEnd.index);
+}
+
+test('AUD-578 & AUD-577: walkAndTranslateDom preserves dynamic attrs and setUiLanguage rolls back cleanly on save failure', async () => {
+  const uiHtml = fs.readFileSync(path.resolve('sidecars/panel/ui.html'), 'utf8');
+  const i18nSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/00-i18n.js'), 'utf8');
+  assert.ok(uiHtml.includes('I18N_LAST_APPLIED_ATTRS'), 'ui.html must include rebuilt 00-i18n.js');
+
+  function makeFakeNode(tagName, id = '', attrsInit = {}) {
+    const attrs = new Map(Object.entries(attrsInit));
+    return {
+      nodeType: 1,
+      tagName,
+      id,
+      childNodes: [],
+      classList: { toggle() {} },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      hasAttribute(k) { return attrs.has(k); },
+    };
+  }
+
+  const dynNode = makeFakeNode('SPAN', 'customDyn', { title: 'Ошибок: 3 (динамический текст)' });
+  const staticNode = makeFakeNode('BUTTON', 'staticBtn', { title: 'Переключить тему' });
+  const bodyNode = makeFakeNode('BODY', '', {});
+  bodyNode.childNodes = [dynNode, staticNode];
+
+  const ctx = vm.createContext({
+    WeakMap,
+    Set,
+    Object,
+    String,
+    Boolean,
+    document: { documentElement: makeFakeNode('HTML'), body: bodyNode, querySelectorAll: () => [], getElementById: () => null },
+    currentState: { uiLanguage: 'ru', panelUiScale: 'auto' },
+    lastPayloadCache: { state: { uiLanguage: 'ru' }, _uiLayoutOnly: true },
+    telemetryLastSig: 'sig',
+    _lastSkillsDomSig: 'sig',
+    flashes: [],
+    flashStatus(msg) { ctx.flashes.push(msg); },
+    renderPayload(p) {
+      ctx.currentState = p.state;
+      ctx.lastPayloadCache = p;
+    },
+    flushAllRendersForLanguageChange() {
+      dynNode.setAttribute('title', 'Errors: 3 (live render)');
+    },
+    async updateState(patch) {
+      // Simulate rollback snapshot captured at updateState entry: must still see 'ru', not 'en'
+      assert.equal(ctx.currentState.uiLanguage, 'ru');
+      return false;
+    },
+  });
+
+  vm.runInContext(
+    i18nSrc + "\nthis.__UI_RU_TO_EN_ATTR = UI_RU_TO_EN_ATTR;\nthis.__getUiLang = () => currentUiLanguage;",
+    ctx
+  );
+  // Override dictionary entry for staticBtn test
+  ctx.__UI_RU_TO_EN_ATTR['Переключить тему'] = 'Toggle theme';
+
+  const saved = await ctx.setUiLanguage('en');
+  assert.equal(saved, false);
+  assert.equal(ctx.currentState.uiLanguage, 'ru', 'Must roll back currentState.uiLanguage to ru');
+  assert.equal(ctx.__getUiLang(), 'ru', 'Must roll back currentUiLanguage to ru');
+  assert.equal(ctx.flashes.length, 1, 'Must not overwrite error status with success flash after failed save');
+
+  // Now verify successful EN switch does not overwrite JS-rendered dynNode title on pass 2
+  ctx.updateState = async () => true;
+  const savedOk = await ctx.setUiLanguage('en');
+  assert.equal(savedOk, true);
+  assert.equal(dynNode.getAttribute('title'), 'Errors: 3 (live render)');
+  assert.equal(staticNode.getAttribute('title'), 'Toggle theme');
+});
+
+test('AUD-580 & AUD-581: refreshSidecarOpenWorkspacesFast ignores late IPC after newer poll and selectPanelWorkspace aborts stale post-await hooks', async () => {
+  const wizSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/01-workspace-wizard.js'), 'utf8');
+
+  let resolveLateA = null;
+  let callNum = 0;
+  let composerCalls = 0;
+  let refreshCount = 0;
+  const localRagHistory = [{ role: 'user', content: 'old' }];
+
+  const ctx = vm.createContext({
+    Set,
+    Promise,
+    Date,
+    String,
+    Array,
+    Number,
+    Boolean,
+    Math,
+    setTimeout,
+    clearTimeout,
+    localStorage: { setItem() {} },
+    document: { body: { getAttribute: () => 'cockpit' }, getElementById: () => null },
+    WORKSPACE_SELECT_STORAGE_KEY: 'ws_key',
+    _selectedWorkspaceMode: '__auto__',
+    _cachedSidecarOpenWorkspaces: ['C:\\init'],
+    _lastOpenWorkspacesPollAt: 0,
+    _openWorkspacesInFlight: null,
+    _sidecarWsSubscribed: false,
+    _sidecarWsRefreshTimer: null,
+    _activeFallbackSidecarConvId: '',
+    _activeTurnDiffPreview: null,
+    _loadedPanelSections: new Set(),
+    _inFlightPanelSections: new Set(),
+    lastPayloadCache: { pitfalls: ['stale'], state: {} },
+    telemetryLastSig: 'old',
+    _localRagHistory: localRagHistory,
+    renderLocalRagMessages() {},
+    clearLocalRagChat() { localRagHistory.length = 0; },
+    syncWorkspaceSwitcherBadge() {},
+    getSelectedWorkspaceDisplayName() { return 'ws'; },
+    L(ru, en) { return en; },
+    flashStatus() {},
+    loadSmartComposerContext() { composerCalls += 1; },
+    normalizeSidecarWorkspaceUris(arr) { return Array.isArray(arr) ? arr : []; },
+    window: {
+      sidecar: {
+        onWorkspaceChange() {},
+        getWorkspaceUris() {
+          callNum += 1;
+          if (callNum === 1) {
+            return new Promise((r) => { resolveLateA = r; });
+          }
+          return Promise.resolve(['C:\\fresh-b']);
+        },
+      },
+    },
+    async refreshAll() {
+      refreshCount += 1;
+      const myCall = refreshCount;
+      await new Promise((r) => setTimeout(r, myCall === 1 ? 30 : 5));
+    },
+  });
+
+  const block1 = extractJsBlock(wizSrc, /let _openWorkspacesPollSeq = 0;/, /\n\s*void refreshSidecarOpenWorkspacesFast\(true\);/);
+  const block2 = extractJsBlock(wizSrc, /async function selectPanelWorkspace\(nextVal\)/, /\n\s*const nativeFetch =/);
+  vm.runInContext(block1 + '\n' + block2, ctx);
+
+  // AUD-580: Force poll #1 times out, poll #2 updates cache to C:\fresh-b, then late poll #1 resolves with C:\stale-a
+  ctx._cachedSidecarOpenWorkspaces = ['C:\\init'];
+  const p1 = ctx.refreshSidecarOpenWorkspacesFast(true);
+  await new Promise((r) => setTimeout(r, 380));
+  await p1;
+  ctx._openWorkspacesInFlight = null;
+  await ctx.refreshSidecarOpenWorkspacesFast(true);
+  assert.deepEqual(Array.from(ctx._cachedSidecarOpenWorkspaces), ['C:\\fresh-b']);
+  resolveLateA(['C:\\stale-a']);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(Array.from(ctx._cachedSidecarOpenWorkspaces), ['C:\\fresh-b'], 'Late IPC must not overwrite newer cache');
+
+  // AUD-581: Concurrent selectPanelWorkspace(A) superseded by selectPanelWorkspace(B)
+  const swA = ctx.selectPanelWorkspace('C:\\wsA');
+  const swB = ctx.selectPanelWorkspace('C:\\wsB');
+  await Promise.all([swA, swB]);
+  assert.equal(composerCalls, 1, 'Only the latest workspace switch B may trigger post-await loadSmartComposerContext()');
+  assert.equal(localRagHistory.length, 0);
+  assert.equal(ctx.lastPayloadCache.pitfalls, undefined, 'Workspace-scoped keys must be cleared from lastPayloadCache');
 });

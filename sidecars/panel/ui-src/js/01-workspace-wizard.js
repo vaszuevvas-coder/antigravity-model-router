@@ -24,12 +24,25 @@
         .slice(0, 24);
     }
 
+    let _openWorkspacesPollSeq = 0;
+    let _workspaceSwitchSeq = 0;
+
+    function getPanelWorkspaceEpoch() {
+      return typeof _workspaceSwitchSeq === 'number' ? _workspaceSwitchSeq : 0;
+    }
+
+    function bumpPanelWorkspaceEpoch() {
+      _workspaceSwitchSeq = (typeof _workspaceSwitchSeq === 'number' ? _workspaceSwitchSeq : 0) + 1;
+      return _workspaceSwitchSeq;
+    }
+
     function ensureSidecarWorkspaceSubscription() {
       if (_sidecarWsSubscribed) return;
       if (window.sidecar && typeof window.sidecar.onWorkspaceChange === 'function') {
         _sidecarWsSubscribed = true;
         try {
           window.sidecar.onWorkspaceChange(function (uris) {
+            _openWorkspacesPollSeq = (typeof _openWorkspacesPollSeq === 'number' ? _openWorkspacesPollSeq : 0) + 1;
             const nextList = normalizeSidecarWorkspaceUris(uris);
             const prevSig = _cachedSidecarOpenWorkspaces.join('|');
             const nextSig = nextList.join('|');
@@ -60,20 +73,32 @@
       }
       const TIMEOUT_MARK = {};
       const timeoutMs = _cachedSidecarOpenWorkspaces.length === 0 ? 900 : 350;
+      const pollSeq = (typeof _openWorkspacesPollSeq === 'number' ? _openWorkspacesPollSeq : 0) + 1;
+      _openWorkspacesPollSeq = pollSeq;
       _openWorkspacesInFlight = (async function () {
+        let raceTimer = null;
         try {
           if (window.sidecar && typeof window.sidecar.getWorkspaceUris === 'function') {
             const rawPromise = Promise.resolve(window.sidecar.getWorkspaceUris()).catch(function () { return null; });
             const res = await Promise.race([
               rawPromise,
-              new Promise(function (resolve) { setTimeout(function () { resolve(TIMEOUT_MARK); }, timeoutMs); })
+              new Promise(function (resolve) {
+                raceTimer = setTimeout(function () { resolve(TIMEOUT_MARK); }, timeoutMs);
+              })
             ]);
+            if (raceTimer) {
+              clearTimeout(raceTimer);
+              raceTimer = null;
+            }
             if (res !== TIMEOUT_MARK && Array.isArray(res)) {
-              _cachedSidecarOpenWorkspaces = normalizeSidecarWorkspaceUris(res);
-              _lastOpenWorkspacesPollAt = Date.now();
+              if (pollSeq === _openWorkspacesPollSeq) {
+                _cachedSidecarOpenWorkspaces = normalizeSidecarWorkspaceUris(res);
+                _lastOpenWorkspacesPollAt = Date.now();
+              }
             } else if (res === TIMEOUT_MARK) {
               // Preserve late IPC resolution so cold-start open workspaces still sync without waiting for next poll
               rawPromise.then(function (lateRes) {
+                if (typeof _openWorkspacesPollSeq === 'number' && pollSeq !== _openWorkspacesPollSeq) return;
                 if (!Array.isArray(lateRes)) return;
                 const nextList = normalizeSidecarWorkspaceUris(lateRes);
                 const prevSig = _cachedSidecarOpenWorkspaces.join('|');
@@ -92,7 +117,12 @@
               });
             }
           }
-        } catch {}
+        } catch {
+          if (raceTimer) {
+            clearTimeout(raceTimer);
+            raceTimer = null;
+          }
+        }
         return _cachedSidecarOpenWorkspaces;
       })();
       try {
@@ -297,6 +327,7 @@
     }
 
     async function selectPanelWorkspace(nextVal) {
+      const switchSeq = bumpPanelWorkspaceEpoch();
       const clean = String(nextVal || '').trim() || '__auto__';
       _selectedWorkspaceMode = clean;
       try {
@@ -305,11 +336,28 @@
       _activeFallbackSidecarConvId = '';
       _activeTurnDiffPreview = null;
       _loadedPanelSections.clear();
+      if (typeof _inFlightPanelSections !== 'undefined' && _inFlightPanelSections) {
+        _inFlightPanelSections.clear();
+      }
+      if (typeof lastPayloadCache !== 'undefined' && lastPayloadCache && typeof lastPayloadCache === 'object') {
+        const wsScopedKeys = [
+          'pitfalls', 'victoryRecipes', 'federatedPeers', 'knowledgeStats',
+          'checkpoints', 'turnCheckpoints', 'shadowWorktrees', 'sentinel',
+          'wiretapFaults', 'guardPulse', 'bayesian', 'circuitBreaker', 'compaction'
+        ];
+        for (let i = 0; i < wsScopedKeys.length; i++) {
+          delete lastPayloadCache[wsScopedKeys[i]];
+        }
+      }
       telemetryLastSig = '';
       if (typeof resetSentinelTransientState === 'function') resetSentinelTransientState();
       if (typeof resetGuardDockTransientState === 'function') resetGuardDockTransientState();
-      _localRagHistory.length = 0;
-      renderLocalRagMessages();
+      if (typeof clearLocalRagChat === 'function') {
+        clearLocalRagChat();
+      } else {
+        _localRagHistory.length = 0;
+        renderLocalRagMessages();
+      }
       const shieldBadgeEl = document.getElementById('agentShieldBadge');
       if (shieldBadgeEl) {
         shieldBadgeEl.textContent = L('Не проверено', 'Not checked');
@@ -354,6 +402,7 @@
         : (clean === '__auto__' ? L('Авто (активный чат)', 'Auto (active chat)') : getSelectedWorkspaceDisplayName());
       flashStatus(L('Переключение на «' + label + '»...', 'Switching to "' + label + '"...'));
       await refreshAll({ silent: true });
+      if (switchSeq !== getPanelWorkspaceEpoch()) return;
       loadSmartComposerContext();
       const activeFullTab = document.body ? (document.body.getAttribute('data-full-tab') || 'cockpit') : 'cockpit';
       if (activeFullTab === 'memory' && typeof loadProjectInstincts === 'function') {

@@ -4,6 +4,7 @@
     let currentUiLanguage = 'en';
     const I18N_ORIG_TEXT = new WeakMap();
     const I18N_ORIG_ATTRS = new WeakMap();
+    const I18N_LAST_APPLIED_ATTRS = new WeakMap();
     const I18N_ATTR_NAMES = ['title', 'placeholder', 'data-prompt', 'alt', 'aria-label'];
 
     function normalizeUiLanguage(raw) {
@@ -1379,7 +1380,14 @@
       'cpuUnitCapPct',
       'cpuUnitOpText',
       'ramCacheSubLine',
-      'gpuRamSectionLegend'
+      'gpuRamSectionLegend',
+      'sentinelLiveBadge',
+      'sentinelHealthVal',
+      'sentinelCardsVal',
+      'sentinelBugBotVal',
+      'sentinelSpecVal',
+      'quotaPacerBadge',
+      'topQuotaAlertPill'
     ]);
 
     function walkAndTranslateDom(node, lang) {
@@ -1406,27 +1414,48 @@
         return;
       }
 
+      const lastAttrsMap = (typeof I18N_LAST_APPLIED_ATTRS !== 'undefined') ? I18N_LAST_APPLIED_ATTRS : null;
       for (let i = 0; i < I18N_ATTR_NAMES.length; i++) {
         const attrName = I18N_ATTR_NAMES[i];
         if (typeof node.getAttribute !== 'function') break;
         const val = node.getAttribute(attrName);
         if (typeof val === 'string' && val.trim()) {
           let attrBag = I18N_ORIG_ATTRS.get(node);
+          let lastBag = lastAttrsMap ? lastAttrsMap.get(node) : null;
+          if (attrBag && Object.prototype.hasOwnProperty.call(attrBag, attrName)) {
+            const origAttr = attrBag[attrName];
+            const lastApplied = lastBag ? lastBag[attrName] : undefined;
+            if (val !== origAttr && (lastApplied === undefined || val !== lastApplied)) {
+              delete attrBag[attrName];
+              if (lastBag) delete lastBag[attrName];
+              continue;
+            }
+          }
           if (!attrBag || !Object.prototype.hasOwnProperty.call(attrBag, attrName)) {
             if (/[А-Яа-яЁё]/.test(val)) {
-              if (!attrBag) {
-                attrBag = {};
-                I18N_ORIG_ATTRS.set(node, attrBag);
+              const enCandidate = translateUiString(val, UI_RU_TO_EN_ATTR);
+              if (enCandidate !== val) {
+                if (!attrBag) {
+                  attrBag = {};
+                  I18N_ORIG_ATTRS.set(node, attrBag);
+                }
+                attrBag[attrName] = val;
               }
-              attrBag[attrName] = val;
             }
           }
           if (attrBag && Object.prototype.hasOwnProperty.call(attrBag, attrName)) {
             const origAttr = attrBag[attrName];
-            node.setAttribute(
-              attrName,
-              lang === 'ru' ? origAttr : translateUiString(origAttr, UI_RU_TO_EN_ATTR)
-            );
+            const nextAttr = lang === 'ru' ? origAttr : translateUiString(origAttr, UI_RU_TO_EN_ATTR);
+            if (val !== nextAttr) {
+              node.setAttribute(attrName, nextAttr);
+            }
+            if (lastAttrsMap) {
+              if (!lastBag) {
+                lastBag = {};
+                lastAttrsMap.set(node, lastBag);
+              }
+              lastBag[attrName] = nextAttr;
+            }
           }
         }
       }
@@ -1470,12 +1499,9 @@
       _lastAppliedUiLang = valid;
     }
 
-    async function setUiLanguage(lang) {
-      const valid = normalizeUiLanguage(lang);
+    function applyUiLanguageToRenderedPanel(validLang) {
+      const valid = normalizeUiLanguage(validLang);
       applyUiLanguageDom(valid, true);
-      if (typeof flashStatus === 'function') {
-        flashStatus(valid === 'ru' ? 'Язык интерфейса: Русский' : 'Interface language: English');
-      }
       if (currentState && typeof currentState === 'object') {
         currentState.uiLanguage = valid;
       }
@@ -1489,6 +1515,7 @@
         const nextPayload = (typeof lastPayloadCache !== 'undefined' && lastPayloadCache)
           ? Object.assign({}, lastPayloadCache, { state: Object.assign({}, lastPayloadCache.state || currentState, { uiLanguage: valid }) })
           : { state: currentState };
+        delete nextPayload._uiLayoutOnly;
         renderPayload(nextPayload);
       }
       if (typeof renderWorkspaceSwitcher === 'function') {
@@ -1548,8 +1575,25 @@
           document.title = valid === 'ru' ? 'Карта проекта · The Tunnel' : 'Project Map · The Tunnel';
         }
       }
-      await updateState({ uiLanguage: valid });
+    }
+
+    async function setUiLanguage(lang) {
+      const valid = normalizeUiLanguage(lang);
+      const prevLang = normalizeUiLanguage((typeof currentState === 'object' && currentState && currentState.uiLanguage) || currentUiLanguage);
+      const savePromise = typeof updateState === 'function'
+        ? updateState({ uiLanguage: valid }, { skipOptimistic: true })
+        : Promise.resolve(true);
+      applyUiLanguageToRenderedPanel(valid);
       if (typeof flashStatus === 'function') {
         flashStatus(valid === 'ru' ? 'Язык интерфейса: Русский' : 'Interface language: English');
       }
+      const saved = await savePromise;
+      if (saved === false) {
+        applyUiLanguageToRenderedPanel(prevLang);
+        return false;
+      }
+      if (typeof flashStatus === 'function') {
+        flashStatus(valid === 'ru' ? 'Язык интерфейса: Русский' : 'Interface language: English');
+      }
+      return true;
     }
