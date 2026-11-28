@@ -304,6 +304,19 @@ function analyzeHomogeneousArray(arr) {
  * @param {boolean} pruneEmpty
  * @returns {any}
  */
+function setOwnProp(obj, key, val) {
+  if (key === '__proto__') {
+    Object.defineProperty(obj, key, {
+      value: val,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  } else {
+    obj[key] = val;
+  }
+}
+
 function pruneObjectKeys(value, pruneEmpty) {
   if (!isPlainObject(value)) return value;
   const out = {};
@@ -312,7 +325,7 @@ function pruneObjectKeys(value, pruneEmpty) {
       if (v === null || v === undefined || v === '') continue;
       if (Array.isArray(v) && v.length === 0) continue;
     }
-    out[k] = isPlainObject(v) ? pruneObjectKeys(v, pruneEmpty) : v;
+    setOwnProp(out, k, isPlainObject(v) ? pruneObjectKeys(v, pruneEmpty) : v);
   }
   return out;
 }
@@ -585,7 +598,7 @@ export function crushStructuredPayload(rawText = '', { minChars = 500, sampleKee
           didStructuralCrush = true;
           continue;
         }
-        out[k] = transformed;
+        setOwnProp(out, k, transformed);
       }
       return out;
     }

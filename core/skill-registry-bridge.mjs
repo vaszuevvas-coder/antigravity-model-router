@@ -203,9 +203,11 @@ export async function searchSkillsCatalog(opts = {}) {
 }
 
 function sanitizeRelativeSkillPath(relPath = '') {
-  const norm = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '').trim();
-  if (!norm || norm.includes('..') || norm.includes('\0') || /^[a-zA-Z]:/.test(norm)) return '';
-  return norm;
+  const raw = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '').trim();
+  if (!raw || raw.includes('\0') || /^[a-zA-Z]:/.test(raw)) return '';
+  const parts = raw.split('/').filter((seg) => seg && seg !== '.');
+  if (parts.length === 0 || parts.includes('..')) return '';
+  return parts.join('/');
 }
 
 function collectFilesRecursive(dirAbs, baseAbs = dirAbs, depth = 0, out = [], opts = {}) {
@@ -556,11 +558,16 @@ export function installQuarantinedSkill(opts = {}) {
     }
   }
 
+  const resolvedTargetSkillsDir =
+    typeof targetSkillsDir === 'string' && targetSkillsDir.trim()
+      ? targetSkillsDir.trim()
+      : DEFAULT_SKILLS_ROOT;
+
   const audit = quarantineAndAuditSkillCandidate({
     slug: cleanSlug,
     skillMarkdown: md,
     extraFiles: mergedExtra,
-    existingSkillsRoot: existingSkillsRoot || targetSkillsDir,
+    existingSkillsRoot: existingSkillsRoot || resolvedTargetSkillsDir,
     cacheDir,
     lang,
   });
@@ -609,40 +616,46 @@ export function installQuarantinedSkill(opts = {}) {
     };
   }
 
-  const destDir = resolve(targetSkillsDir, cleanSlug);
-  const rootAbs = resolve(targetSkillsDir);
+  const destDir = resolve(resolvedTargetSkillsDir, cleanSlug);
+  const rootAbs = resolve(resolvedTargetSkillsDir);
   if (!destDir.startsWith(rootAbs + sep)) {
     cleanupQuarantine(audit.quarantineDir);
+    if (quarantineDir && resolve(quarantineDir) !== resolve(audit.quarantineDir)) {
+      cleanupQuarantine(quarantineDir);
+    }
     return { ok: false, installed: false, blocked: true, error: 'unsafe_target_path' };
   }
 
-  mkdirSync(destDir, { recursive: true });
-  const qRootAbs = resolve(audit.quarantineDir);
-  const destDirAbs = resolve(destDir);
-  const auditedFiles = Array.isArray(audit.auditedFiles) ? audit.auditedFiles : [];
-  for (const rel of auditedFiles) {
-    const safeRel = sanitizeRelativeSkillPath(rel);
-    if (!safeRel) continue;
-    const srcPath = resolve(qRootAbs, safeRel);
-    const dstPath = resolve(destDirAbs, safeRel);
-    if (!srcPath.startsWith(qRootAbs + sep) || !dstPath.startsWith(destDirAbs + sep)) continue;
-    try {
-      const lst = lstatSync(srcPath);
-      if (!lst.isFile() || lst.isSymbolicLink()) continue;
-      mkdirSync(dirname(dstPath), { recursive: true });
-      copyFileSync(srcPath, dstPath);
-    } catch {}
-  }
   try {
-    writeFileSync(
-      join(destDir, '.user-skill.json'),
-      JSON.stringify({ slug: cleanSlug, importedAt: new Date().toISOString(), source: String(source || 'external') }, null, 2),
-      'utf8'
-    );
-  } catch {}
-  cleanupQuarantine(audit.quarantineDir);
-  if (quarantineDir && resolve(quarantineDir) !== resolve(audit.quarantineDir)) {
-    cleanupQuarantine(quarantineDir);
+    mkdirSync(destDir, { recursive: true });
+    const qRootAbs = resolve(audit.quarantineDir);
+    const destDirAbs = resolve(destDir);
+    const auditedFiles = Array.isArray(audit.auditedFiles) ? audit.auditedFiles : [];
+    for (const rel of auditedFiles) {
+      const safeRel = sanitizeRelativeSkillPath(rel);
+      if (!safeRel) continue;
+      const srcPath = resolve(qRootAbs, safeRel);
+      const dstPath = resolve(destDirAbs, safeRel);
+      if (!srcPath.startsWith(qRootAbs + sep) || !dstPath.startsWith(destDirAbs + sep)) continue;
+      try {
+        const lst = lstatSync(srcPath);
+        if (!lst.isFile() || lst.isSymbolicLink()) continue;
+        mkdirSync(dirname(dstPath), { recursive: true });
+        copyFileSync(srcPath, dstPath);
+      } catch {}
+    }
+    try {
+      writeFileSync(
+        join(destDir, '.user-skill.json'),
+        JSON.stringify({ slug: cleanSlug, importedAt: new Date().toISOString(), source: String(source || 'external') }, null, 2),
+        'utf8'
+      );
+    } catch {}
+  } finally {
+    cleanupQuarantine(audit.quarantineDir);
+    if (quarantineDir && resolve(quarantineDir) !== resolve(audit.quarantineDir)) {
+      cleanupQuarantine(quarantineDir);
+    }
   }
 
   return {

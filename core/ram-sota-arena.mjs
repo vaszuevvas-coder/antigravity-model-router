@@ -434,6 +434,13 @@ export class ObservationWindowMemoizer {
     return `${convoId ?? 'default'}|${epoch ?? 0}|${toolName ?? ''}|${targetKey ?? ''}`;
   }
 
+  _parseStepIdx(raw) {
+    if (raw === null || raw === undefined || typeof raw === 'boolean') return -1;
+    if (typeof raw === 'string' && !raw.trim()) return -1;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : -1;
+  }
+
   /**
    * Checks whether an unchanged observation is already present in the active context window.
    */
@@ -444,10 +451,11 @@ export class ObservationWindowMemoizer {
       return { hit: false, retryBypass: false };
     }
 
+    const normStepIdx = this._parseStepIdx(stepIdx);
     const now = Date.now();
     const isImmediateRetry =
-      (stepIdx >= 0 && entry.lastBypassCheckStep === stepIdx) ||
-      (stepIdx < 0 && entry.lastHitTs > 0 && now - entry.lastHitTs < 1800);
+      (normStepIdx >= 0 && entry.lastBypassCheckStep === normStepIdx) ||
+      (normStepIdx < 0 && entry.lastHitTs > 0 && now - entry.lastHitTs < 1800);
 
     if (isImmediateRetry) {
       this.entries.delete(key);
@@ -457,7 +465,7 @@ export class ObservationWindowMemoizer {
     // Refresh LRU order on hit
     this.entries.delete(key);
     entry.lastHitTs = now;
-    entry.lastBypassCheckStep = stepIdx;
+    entry.lastBypassCheckStep = normStepIdx;
     this.entries.set(key, entry);
 
     this.hits += 1;
@@ -499,7 +507,7 @@ export class ObservationWindowMemoizer {
       toolName: String(toolName ?? ''),
       targetKey: String(targetKey ?? ''),
       contentSha1: String(contentSha1),
-      stepIdx: Number.isFinite(Number(stepIdx)) ? Number(stepIdx) : -1,
+      stepIdx: this._parseStepIdx(stepIdx),
       lastHitTs: 0,
       lastBypassCheckStep: -1,
       charLen: Math.max(0, Number(charLen) || 0),

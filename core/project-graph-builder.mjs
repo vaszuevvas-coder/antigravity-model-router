@@ -215,6 +215,8 @@ export function detectOrphanFiles(nodes = [], forwardDeps = null, reverseDeps = 
  * @returns {object}
  */
 export function buildProjectGraphPayload(engine, workspaceRoot, options = {}) {
+  const safeWorkspaceRoot = typeof workspaceRoot === 'string' ? workspaceRoot : '';
+  const workspaceName = safeWorkspaceRoot ? (basename(safeWorkspaceRoot) || safeWorkspaceRoot) : '';
   const focusRaw = typeof options.focus === 'string'
     ? options.focus.trim().replace(/\\/g, '/').replace(/^\.\//, '')
     : '';
@@ -226,12 +228,12 @@ export function buildProjectGraphPayload(engine, workspaceRoot, options = {}) {
   const fragileMap = options.fragileMap instanceof Map ? options.fragileMap : new Map();
   const source = typeof options.source === 'string' && options.source ? options.source : 'local_cache';
 
-  const ws = engine.ensureWarm(workspaceRoot, { startWatcher });
+  const ws = safeWorkspaceRoot ? engine.ensureWarm(safeWorkspaceRoot, { startWatcher }) : null;
   if (!ws || !ws.files || ws.files.size === 0) {
     return {
       ok: true,
-      workspaceRoot,
-      workspaceName: basename(workspaceRoot) || workspaceRoot,
+      workspaceRoot: safeWorkspaceRoot,
+      workspaceName,
       totalFiles: 0,
       shownNodes: 0,
       shownEdges: 0,
@@ -250,8 +252,8 @@ export function buildProjectGraphPayload(engine, workspaceRoot, options = {}) {
     };
   }
 
-  const arch = engine.getArchitectureClusters(workspaceRoot, { maxClusters: 16, maxGodNodes: 10 });
-  const docRefGraph = includeDocs ? (ws.docRefGraph || engine.getDocRefGraph(workspaceRoot)) : null;
+  const arch = engine.getArchitectureClusters(safeWorkspaceRoot, { maxClusters: 16, maxGodNodes: 10 });
+  const docRefGraph = includeDocs ? (ws.docRefGraph || engine.getDocRefGraph(safeWorkspaceRoot)) : null;
 
   const godMap = new Map();
   for (const g of arch?.godNodes || []) {
@@ -453,7 +455,9 @@ export function buildProjectGraphPayload(engine, workspaceRoot, options = {}) {
     if (!fwd) continue;
     for (const tgt of fwd) {
       if (!selectedSet.has(tgt)) continue;
-      if (!testFilesByTarget[tgt]) testFilesByTarget[tgt] = [];
+      if (!Object.hasOwn(testFilesByTarget, tgt)) {
+        Object.defineProperty(testFilesByTarget, tgt, { value: [], enumerable: true, writable: true, configurable: true });
+      }
       testFilesByTarget[tgt].push(rel);
     }
   }
@@ -478,8 +482,8 @@ export function buildProjectGraphPayload(engine, workspaceRoot, options = {}) {
 
   return {
     ok: true,
-    workspaceRoot,
-    workspaceName: basename(workspaceRoot) || workspaceRoot,
+    workspaceRoot: safeWorkspaceRoot,
+    workspaceName,
     totalFiles: ws.files.size,
     shownNodes: nodes.length,
     shownEdges: edges.length,
@@ -511,8 +515,9 @@ export function parseGitChurnOutput(stdout = '') {
   for (const raw of lines) {
     const rel = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '');
     if (!rel) continue;
-    const next = (churnByFile[rel] || 0) + 1;
-    churnByFile[rel] = next;
+    const prev = Object.hasOwn(churnByFile, rel) ? churnByFile[rel] : 0;
+    const next = prev + 1;
+    Object.defineProperty(churnByFile, rel, { value: next, enumerable: true, writable: true, configurable: true });
     totalTouches += 1;
     if (next > maxChurn) maxChurn = next;
   }
@@ -670,7 +675,7 @@ export function buildFileSymbolGraphPayload(engine, workspaceRoot, fileRel, opti
   const internalClusterLabel = basename(targetFile) || targetFile;
   const targetDir = dirname(targetFile);
   const internalNodes = [];
-  const localByName = new Map();
+  const localNodesByName = new Map();
   const nodeMap = new Map();
 
   for (const d of rawDefs) {
@@ -699,10 +704,35 @@ export function buildFileSymbolGraphPayload(engine, workspaceRoot, fileRel, opti
     };
     internalNodes.push(node);
     nodeMap.set(id, node);
-    if (!localByName.has(d.name)) {
-      localByName.set(d.name, id);
-    }
+    const arr = localNodesByName.get(d.name);
+    if (arr) arr.push(node);
+    else localNodesByName.set(d.name, [node]);
   }
+
+  const resolveLocalNodeId = (name, lineHint = 0, excludeId = '') => {
+    const list = localNodesByName.get(name);
+    if (!list || list.length === 0) return '';
+    if (list.length === 1) return list[0].id;
+    const ln = Number(lineHint) || 0;
+    if (ln > 0) {
+      const exact = list.find((n) => n.id !== excludeId && ln >= n.startLine && ln <= n.endLine)
+        || list.find((n) => ln >= n.startLine && ln <= n.endLine);
+      if (exact) return exact.id;
+      const pool = list.filter((n) => n.id !== excludeId);
+      const search = pool.length > 0 ? pool : list;
+      let best = search[0];
+      let bestDist = Math.abs(best.startLine - ln);
+      for (let i = 1; i < search.length; i++) {
+        const dist = Math.abs(search[i].startLine - ln);
+        if (dist < bestDist) {
+          best = search[i];
+          bestDist = dist;
+        }
+      }
+      return best.id;
+    }
+    return (list.find((n) => n.id !== excludeId) || list[0]).id;
+  };
 
   const externalNodes = [];
   const edgeMap = new Map();
@@ -763,6 +793,7 @@ export function buildFileSymbolGraphPayload(engine, workspaceRoot, fileRel, opti
   for (const srcNode of internalNodes) {
     const symName = srcNode.symbolName;
     const isUniqueDefName = (definedSymbols.get(symName)?.length || 0) <= 1;
+    const hasMultiLocalSameName = (localNodesByName.get(symName)?.length || 0) > 1;
 
     // Outgoing calls from symName
     const outBucket = calleesOf.get(symName);
@@ -770,8 +801,12 @@ export function buildFileSymbolGraphPayload(engine, workspaceRoot, fileRel, opti
       for (const e of outBucket.values()) {
         if (!e || !e.name) continue;
         if (e.callerFile && e.callerFile !== targetFile) continue;
-        if (localByName.has(e.name) && (!e.file || e.file === targetFile)) {
-          addCallEdge(srcNode.id, localByName.get(e.name), e.confidence || 'EXTRACTED');
+        if (hasMultiLocalSameName && e.callSiteLine > 0 && (e.callSiteLine < srcNode.startLine || e.callSiteLine > srcNode.endLine)) {
+          continue;
+        }
+        const localTargetId = (!e.file || e.file === targetFile) ? resolveLocalNodeId(e.name, e.line || 0, srcNode.id) : '';
+        if (localTargetId) {
+          addCallEdge(srcNode.id, localTargetId, e.confidence || 'EXTRACTED');
           continue;
         }
         if (e.isRepoSymbol && e.file && e.file !== targetFile) {
@@ -788,7 +823,7 @@ export function buildFileSymbolGraphPayload(engine, workspaceRoot, fileRel, opti
       for (const e of inBucket.values()) {
         if (!e || !e.name || !e.file) continue;
         if (e.file === targetFile) {
-          const callerLocalId = localByName.get(e.name);
+          const callerLocalId = resolveLocalNodeId(e.name, Number(e.callSiteLine || e.line || 0), srcNode.id);
           if (callerLocalId) {
             addCallEdge(callerLocalId, srcNode.id, e.confidence || 'EXTRACTED');
           }

@@ -37,6 +37,24 @@ const SECRET_PATTERNS = [
 ];
 
 const PLACEHOLDER_RE = /^(?:\$\{[^}]+\}|%[A-Za-z0-9_]+%|\$[A-Za-z_][A-Za-z0-9_]*|<[A-Z0-9_:-]+>|YOUR_[A-Z0-9_]+|REPLACE_ME|EXAMPLE_.*)$/i;
+const EMBEDDED_PLACEHOLDER_RE = /(?:\$\{[^}]+\}|%[A-Za-z0-9_]+%|<[A-Z0-9_:-]+>|YOUR_[A-Z0-9_]+|REPLACE_ME|EXAMPLE_[A-Z0-9_-]*)/i;
+const SECRET_PREFIX_RE = /^(?:Bearer\s+|sk-(?:ant-|proj-)?|gh[pousr]_|github_pat_|glpat-|hf_|pplx-|fc-|AIza|AKIA|xox[baprs]-)/i;
+const DB_URI_CRED_RE = /^(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?):\/\/[^:\s/]+:([^@\s/]+)@/i;
+
+function isPlaceholderSecret(token = '') {
+  const raw = String(token || '').trim();
+  if (!raw) return false;
+  if (PLACEHOLDER_RE.test(raw)) return true;
+  const dbMatch = DB_URI_CRED_RE.exec(raw);
+  if (dbMatch && (PLACEHOLDER_RE.test(dbMatch[1]) || EMBEDDED_PLACEHOLDER_RE.test(dbMatch[1]))) {
+    return true;
+  }
+  const stripped = raw.replace(SECRET_PREFIX_RE, '').trim();
+  if (stripped !== raw && (PLACEHOLDER_RE.test(stripped) || EMBEDDED_PLACEHOLDER_RE.test(stripped))) {
+    return true;
+  }
+  return false;
+}
 const BIDI_TROJAN_RE = /[\u202A-\u202E\u2066-\u2069]/;
 const ZERO_WIDTH_CLUSTER_RE = /[\u200B-\u200D\uFEFF]{4,}/;
 const PROMPT_INJECTION_PATTERNS = [
@@ -91,7 +109,7 @@ function scanTextForSecrets(text, file, kind, findings, lang = 'ru') {
         rx.lastIndex++;
         continue;
       }
-      if (PLACEHOLDER_RE.test(token)) continue;
+      if (isPlaceholderSecret(token)) continue;
       foundAny = true;
       findings.push(
         makeFinding({
@@ -234,7 +252,7 @@ export function scanMcpConfigFile(filePath, opts = {}) {
 
     if (typeof cfg.url === 'string' && cfg.url.trim()) {
       const urlStr = cfg.url.trim();
-      if (!PLACEHOLDER_RE.test(urlStr)) {
+      if (!isPlaceholderSecret(urlStr)) {
         scanTextForSecrets(urlStr, filePath, 'mcp', findings, resolvedLang);
       }
     }
@@ -242,7 +260,7 @@ export function scanMcpConfigFile(filePath, opts = {}) {
     if (cfg.headers && typeof cfg.headers === 'object' && !Array.isArray(cfg.headers)) {
       for (const [hdrKey, hdrVal] of Object.entries(cfg.headers)) {
         const valStr = typeof hdrVal === 'string' ? hdrVal.trim() : '';
-        if (!valStr || PLACEHOLDER_RE.test(valStr)) continue;
+        if (!valStr || isPlaceholderSecret(valStr)) continue;
         scanTextForSecrets(`${hdrKey}: ${valStr}`, filePath, 'mcp', findings, resolvedLang);
       }
     }
@@ -250,7 +268,7 @@ export function scanMcpConfigFile(filePath, opts = {}) {
     if (cfg.env && typeof cfg.env === 'object' && !Array.isArray(cfg.env)) {
       for (const [envKey, envVal] of Object.entries(cfg.env)) {
         const valStr = typeof envVal === 'string' ? envVal.trim() : '';
-        if (!valStr || PLACEHOLDER_RE.test(valStr)) continue;
+        if (!valStr || isPlaceholderSecret(valStr)) continue;
         const hitPattern = scanTextForSecrets(`${envKey}=${valStr}`, filePath, 'mcp', findings, resolvedLang);
         if (
           !hitPattern &&
@@ -528,22 +546,57 @@ function collectCandidateFiles({ workspaceRoot, geminiRoot, includeGlobal }) {
     } catch {}
   };
 
+  const isDirEntry = (parentDir, ent) => {
+    if (ent.isDirectory()) return true;
+    if (ent.isSymbolicLink()) {
+      try {
+        return statSync(join(parentDir, ent.name)).isDirectory();
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  };
+
   const addSkillsTree = (skillsDir) => {
     if (!skillsDir || !existsSync(skillsDir)) return;
     try {
       for (const ent of readdirSync(skillsDir, { withFileTypes: true })) {
         if (candidates.length >= MAX_SCAN_FILES) break;
-        if (ent.isDirectory()) {
+        if (isDirEntry(skillsDir, ent)) {
           addIfExists(join(skillsDir, ent.name, 'SKILL.md'), 'skill');
         }
       }
     } catch {}
   };
 
+  // Phase 1: Collect high-priority MCP and hook configs before skill trees so large skill counts never starve config audits.
   if (workspaceRoot && existsSync(workspaceRoot)) {
     addIfExists(join(workspaceRoot, 'mcp_config.json'), 'mcp');
     addIfExists(join(workspaceRoot, '.mcp.json'), 'mcp');
     addIfExists(join(workspaceRoot, 'hooks.json'), 'hooks');
+  }
+
+  const pluginDirs = [];
+  if (includeGlobal && geminiRoot && existsSync(geminiRoot)) {
+    addIfExists(join(geminiRoot, 'antigravity', 'mcp_config.json'), 'mcp');
+    const pluginsDir = join(geminiRoot, 'config', 'plugins');
+    if (existsSync(pluginsDir)) {
+      try {
+        for (const ent of readdirSync(pluginsDir, { withFileTypes: true })) {
+          if (candidates.length >= MAX_SCAN_FILES) break;
+          if (!isDirEntry(pluginsDir, ent)) continue;
+          const pDir = join(pluginsDir, ent.name);
+          pluginDirs.push(pDir);
+          addIfExists(join(pDir, 'mcp_config.json'), 'mcp');
+          addIfExists(join(pDir, 'hooks.json'), 'hooks');
+        }
+      } catch {}
+    }
+  }
+
+  // Phase 2: Collect skill files from workspace and global/plugin trees.
+  if (workspaceRoot && existsSync(workspaceRoot)) {
     addIfExists(join(workspaceRoot, 'SKILL.md'), 'skill');
     addSkillsTree(join(workspaceRoot, 'skills'));
     addSkillsTree(join(workspaceRoot, '.gemini', 'skills'));
@@ -551,21 +604,11 @@ function collectCandidateFiles({ workspaceRoot, geminiRoot, includeGlobal }) {
   }
 
   if (includeGlobal && geminiRoot && existsSync(geminiRoot)) {
-    addIfExists(join(geminiRoot, 'antigravity', 'mcp_config.json'), 'mcp');
     addSkillsTree(join(geminiRoot, 'antigravity', 'skills'));
     addSkillsTree(join(geminiRoot, 'config', 'skills'));
-    const pluginsDir = join(geminiRoot, 'config', 'plugins');
-    if (existsSync(pluginsDir)) {
-      try {
-        for (const ent of readdirSync(pluginsDir, { withFileTypes: true })) {
-          if (candidates.length >= MAX_SCAN_FILES) break;
-          if (!ent.isDirectory()) continue;
-          const pDir = join(pluginsDir, ent.name);
-          addIfExists(join(pDir, 'mcp_config.json'), 'mcp');
-          addIfExists(join(pDir, 'hooks.json'), 'hooks');
-          addSkillsTree(join(pDir, 'skills'));
-        }
-      } catch {}
+    for (const pDir of pluginDirs) {
+      if (candidates.length >= MAX_SCAN_FILES) break;
+      addSkillsTree(join(pDir, 'skills'));
     }
   }
 
