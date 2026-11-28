@@ -5,7 +5,7 @@
  * and re-read within the active context window, avoiding full-file re-reads.
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync, inflateSync } from 'node:zlib';
@@ -63,7 +63,7 @@ function removeOrphanBlobs(activeEntries = []) {
     }
     const files = readdirSync(dir);
     for (const f of files) {
-      if (!keepFiles.has(f) && f.endsWith('.zlib')) {
+      if (!keepFiles.has(f) && (f.endsWith('.zlib') || f.endsWith('.tmp'))) {
         try {
           const full = join(dir, f);
           const st = statSync(full);
@@ -105,7 +105,30 @@ export function saveReadSnapshot(params = {}, positionalText = undefined, positi
     const indexFile = getSnapshotIndexFile();
 
     withFileLockSync(indexFile, () => {
-      writeFileSync(snapshotBlobPath(sha1), compressed);
+      const blobPath = snapshotBlobPath(sha1);
+      let hasValidBlob = false;
+      try {
+        hasValidBlob = existsSync(blobPath) && statSync(blobPath).size > 0;
+      } catch {
+        hasValidBlob = false;
+      }
+      if (!hasValidBlob) {
+        const tmpPath = `${blobPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
+        try {
+          writeFileSync(tmpPath, compressed);
+          try {
+            renameSync(tmpPath, blobPath);
+          } catch (renameErr) {
+            if (!(existsSync(blobPath) && statSync(blobPath).size > 0)) {
+              throw renameErr;
+            }
+          }
+        } finally {
+          if (existsSync(tmpPath)) {
+            try { rmSync(tmpPath, { force: true }); } catch {}
+          }
+        }
+      }
 
       let activeEntries = [];
       updateJsonAtomicSync(indexFile, defaultSnapshotIndex, (state) => {

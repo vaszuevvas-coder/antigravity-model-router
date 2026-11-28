@@ -103,17 +103,30 @@ export function encodeToonTable(tableName = 'items', rows = [], columns = []) {
   };
 }
 
-function isAnomalyRow(obj) {
+function isNonEmptyAnomalyField(val) {
+  if (val === null || val === undefined) return false;
+  if (typeof val === 'string') return val.trim().length > 0;
+  if (Array.isArray(val)) return val.length > 0;
+  if (typeof val === 'object') return Object.keys(val).length > 0;
+  return Boolean(val);
+}
+
+const ANOMALY_KEY_FIELDS = ['error', 'err', 'errors', 'issues', 'brokenImports', 'exception', 'stack'];
+const ANOMALY_TEXT_STATUS_FIELDS = ['status', 'level', 'severity'];
+const ANOMALY_TEXT_STATUS_RE = /\berr\b|error|fail|warn|deny|denied|block|timeout|critical|fatal|panic|rejected/i;
+
+export function isAnomalyRow(obj) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
   if (obj.ok === false || obj.valid === false || obj.passed === false) return true;
-  if (typeof obj.status === 'number' && obj.status >= 400) return true;
-  const st = typeof obj.status === 'string' ? obj.status.toLowerCase() : '';
-  if (st === 'error' || st === 'failed' || st === 'fail' || st === 'err' || st === 'critical' || st === 'rejected') {
-    return true;
+  if (typeof obj.status === 'number' && Number.isFinite(obj.status) && obj.status >= 400) return true;
+  for (const key of ANOMALY_KEY_FIELDS) {
+    if (Object.hasOwn(obj, key) && isNonEmptyAnomalyField(obj[key])) return true;
   }
-  if (obj.error || obj.err || obj.exception || obj.stack) return true;
-  if (Array.isArray(obj.errors) && obj.errors.length > 0) return true;
-  if (Array.isArray(obj.issues) && obj.issues.length > 0) return true;
+  for (const key of ANOMALY_TEXT_STATUS_FIELDS) {
+    if (Object.hasOwn(obj, key) && obj[key] !== null && obj[key] !== undefined) {
+      if (ANOMALY_TEXT_STATUS_RE.test(String(obj[key]))) return true;
+    }
+  }
   return false;
 }
 

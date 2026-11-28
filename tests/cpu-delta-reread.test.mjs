@@ -298,3 +298,27 @@ test('recordCpuCompressionSaving updates all CPU compression telemetry counters 
   const afterMmr = recordCpuCompressionSaving({ kind: 'mmr', savedChars: 380, latencyMs: 0.4 });
   assert.equal(afterMmr.mmrFilteredSlices, (before.mmrFilteredSlices || 0) + 1);
 });
+
+test('AUD-202: saveReadSnapshot writes zlib blobs atomically without stray .tmp files and sweeps stale .tmp orphans', () => {
+  clearReadSnapshots();
+  const cacheDir = process.env.TUNNEL_CACHE_DIR || path.join(ROOT_DIR, '.cache');
+  const snapDir = path.join(cacheDir, 'read-snapshots');
+  try {
+    const sha1 = 'deadbeef'.repeat(5);
+    const body = Array.from({ length: 70 }, (_, i) => `export const row_${i} = ${i};`).join('\n');
+    assert.equal(saveReadSnapshot({ sha1, text: body, filePath: 'atomic.mjs' }), true);
+    assert.equal(loadReadSnapshot(sha1), body);
+
+    const staleTmp = path.join(snapDir, `${sha1}.zlib.99999.1.tmp`);
+    fs.writeFileSync(staleTmp, 'partial', 'utf8');
+    const oldDate = new Date(Date.now() - 20_000);
+    fs.utimesSync(staleTmp, oldDate, oldDate);
+
+    const sha2 = 'cafebabe'.repeat(5);
+    assert.equal(saveReadSnapshot({ sha1: sha2, text: body + '\n// v2', filePath: 'atomic2.mjs' }), true);
+    assert.equal(fs.existsSync(staleTmp), false, 'stale .tmp blob orphan must be swept by removeOrphanBlobs');
+    assert.equal(fs.readdirSync(snapDir).some((f) => f.endsWith('.tmp')), false);
+  } finally {
+    clearReadSnapshots();
+  }
+});

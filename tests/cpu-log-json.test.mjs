@@ -299,3 +299,33 @@ test('6. obs-masker Wave 2B P1 regressions (AUD-065..069): ANSI/CR order, failin
   assert.match(cliRes.stdout, /hello from obs-masker cli/);
 });
 
+test('7. AUD-245: JSON/auto and TOON crush modes retain identical anomaly records', () => {
+  const rows = [];
+  for (let i = 0; i < 12; i++) {
+    rows.push({ seq: i, status: 'ok', level: 'info', severity: 'low', passed: true, brokenImports: [], message: `row_${i}` });
+  }
+  rows.push({ seq: 101, status: 'CRITICAL_FAIL', level: 'info', severity: 'low', passed: true, brokenImports: [], message: 'crit_fail' });
+  rows.push({ seq: 102, status: 'ok', level: 'error', severity: 'low', passed: true, brokenImports: [], message: 'lvl_err' });
+  rows.push({ seq: 103, status: 'ok', level: 'info', severity: 'critical', passed: true, brokenImports: [], message: 'sev_crit' });
+  rows.push({ seq: 104, status: 'timeout', level: 'info', severity: 'low', passed: true, brokenImports: [], message: 'st_timeout' });
+  rows.push({ seq: 105, status: 'ok', level: 'info', severity: 'low', passed: true, brokenImports: ['./missing.mjs'], message: 'broken_imp' });
+  rows.push({ seq: 106, status: 500, level: 'info', severity: 'low', passed: true, brokenImports: [], message: 'http_500' });
+  rows.push({ seq: 107, status: 'ok', level: 'info', severity: 'low', passed: false, brokenImports: [], message: 'test_fail' });
+  rows.push({ seq: 108, status: 'ok', level: 'fatal', severity: 'low', passed: true, brokenImports: [], stack: 'Error: boom', message: 'fatal_stack' });
+
+  const autoRes = crushStructuredPayload(JSON.stringify(rows), { format: 'auto', sampleKeep: 2, maxAnomalies: 20 });
+  assert.equal(autoRes.wasCrushed, true);
+  assert.equal(autoRes.anomaliesKept, 8);
+  for (const tag of ['crit_fail', 'lvl_err', 'sev_crit', 'st_timeout', 'broken_imp', 'http_500', 'test_fail', 'fatal_stack']) {
+    assert.ok(autoRes.crushed.includes(tag), `auto mode dropped anomaly ${tag}`);
+  }
+
+  const toonRes = crushStructuredPayload(JSON.stringify(rows), { format: 'toon', sampleKeep: 2, maxAnomalies: 20 });
+  assert.equal(toonRes.wasCrushed, true);
+  assert.equal(toonRes.format, 'toon');
+  assert.equal(toonRes.anomaliesKept, 8);
+  for (const tag of ['crit_fail', 'lvl_err', 'sev_crit', 'st_timeout', 'broken_imp', 'http_500', 'test_fail', 'fatal_stack']) {
+    assert.ok(toonRes.crushed.includes(tag), `toon mode dropped anomaly ${tag}`);
+  }
+});
+

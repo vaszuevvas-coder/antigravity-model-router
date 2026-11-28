@@ -8,12 +8,9 @@
 
 import { performance } from 'node:perf_hooks';
 import { redactSecretsInText } from './security-guard.mjs';
-import { crushJsonArrayToToon } from './toon-formatter.mjs';
+import { crushJsonArrayToToon, isAnomalyRow } from './toon-formatter.mjs';
 
 const CRITICAL_FAULT_RE = /(?:\b(?:[A-Z][A-Za-z0-9]*Error|Error|[A-Z][A-Za-z0-9]*Exception|Exception|ERROR|FAIL|FATAL|PANIC)\b|ERR_)/;
-const ANOMALY_STATUS_RE = /error|fail|warn|deny|denied|block|timeout|critical/i;
-const ANOMALY_ERR_KEYS = ['error', 'err', 'errors', 'issues', 'brokenImports'];
-const ANOMALY_STATUS_KEYS = ['status', 'level', 'severity'];
 
 const ISO_TS_RE = /\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})?\b/g;
 const TIME_RE = /\b\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?\b/g;
@@ -260,16 +257,7 @@ function isNonEmptyValue(val) {
  */
 function isAnomalyObject(obj) {
   if (!isPlainObject(obj)) return false;
-  if (obj.ok === false || obj.valid === false) return true;
-  for (const key of ANOMALY_ERR_KEYS) {
-    if (key in obj && isNonEmptyValue(obj[key])) return true;
-  }
-  for (const key of ANOMALY_STATUS_KEYS) {
-    if (key in obj && obj[key] !== null && obj[key] !== undefined) {
-      if (ANOMALY_STATUS_RE.test(String(obj[key]))) return true;
-    }
-  }
-  return false;
+  return isAnomalyRow(obj);
 }
 
 /**
