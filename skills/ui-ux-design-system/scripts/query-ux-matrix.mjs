@@ -69,6 +69,34 @@ function tokenize(text = '') {
     .filter((t) => t.length >= 2);
 }
 
+const STACK_ALIASES = {
+  react: 'react',
+  reactjs: 'react',
+  next: 'nextjs',
+  nextjs: 'nextjs',
+  vue: 'vue',
+  vuejs: 'vue',
+  nuxt: 'vue',
+  svelte: 'svelte',
+  sveltekit: 'svelte',
+  tailwind: 'tailwind',
+  tailwindcss: 'tailwind',
+  vanilla: 'vanilla',
+  html: 'vanilla',
+  css: 'vanilla',
+};
+
+function matchStackGuidelines(stacks = [], rawStack = '', limit = 3) {
+  if (!Array.isArray(stacks) || stacks.length === 0) return [];
+  const rawTokens = tokenize(rawStack);
+  if (rawTokens.length === 0) return [];
+  const targetStacks = new Set();
+  for (const tok of rawTokens) {
+    targetStacks.add(STACK_ALIASES[tok] || tok);
+  }
+  return stacks.filter((s) => targetStacks.has(String(s?.stack || '').toLowerCase())).slice(0, limit);
+}
+
 function scoreItem(item, tokens, queryLower) {
   const hay = JSON.stringify(item).toLowerCase();
   let score = 0;
@@ -172,10 +200,7 @@ export function queryUxMatrix(opts = {}) {
     recommendedDials: { DESIGN_VARIANCE: 3, MOTION_INTENSITY: 3, VISUAL_DENSITY: 8 },
   };
 
-  const stackTokens = tokenize(stack || '');
-  const stackGuidelines = stackTokens.length > 0 && Array.isArray(matrix.stacks)
-    ? pickTop(matrix.stacks, stackTokens, String(stack || '').toLowerCase(), Math.min(3, safeLimit))
-    : [];
+  const stackGuidelines = matchStackGuidelines(matrix.stacks, stack || '', Math.min(3, safeLimit));
 
   const palettes = pickTop(
     matrix.palettes,
@@ -238,7 +263,12 @@ export function formatUxBrief(res = {}) {
     lines.push(`- Key UX Rules: ${res.uxGuidelines.slice(0, 3).map((u) => `[${u.category}] ${u.doRule}`).join(' | ')}`);
   }
   if (res.stackGuidelines?.length) {
-    lines.push(`- Stack Rules (${res.stackGuidelines[0].stack}): ${res.stackGuidelines.map((s) => s.doRule).join(' | ')}`);
+    const uniqueStacks = new Set(res.stackGuidelines.map((s) => String(s?.stack || 'unknown')));
+    if (uniqueStacks.size === 1) {
+      lines.push(`- Stack Rules (${res.stackGuidelines[0].stack}): ${res.stackGuidelines.map((s) => s.doRule).join(' | ')}`);
+    } else {
+      lines.push(`- Stack Rules: ${res.stackGuidelines.map((s) => `[${s.stack}] ${s.doRule}`).join(' | ')}`);
+    }
   }
   if (res.charts?.length) {
     lines.push(`- Chart Guidance: ${res.charts.slice(0, 2).map((c) => `${c.dataType} -> ${c.bestChart} (a11y: ${c.a11yFallback})`).join(' | ')}`);

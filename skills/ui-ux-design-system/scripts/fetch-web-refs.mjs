@@ -10,10 +10,12 @@
  */
 
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { normalizeLang, readActiveUiLanguage } from '../../../core/i18n.mjs';
 import {
@@ -75,6 +77,50 @@ function isPrivateOrLoopbackIpv4(host) {
   return false;
 }
 
+function parseIpv6Groups(rawHost = '') {
+  const noZone = String(rawHost || '').split('%')[0].toLowerCase();
+  if (!noZone.includes(':')) return null;
+  const dblParts = noZone.split('::');
+  if (dblParts.length > 2) return null;
+
+  const parseSegmentList = (segStr) => {
+    if (!segStr) return [];
+    const parts = segStr.split(':');
+    const out = [];
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      if (!p) return null;
+      if (p.includes('.')) {
+        if (i !== parts.length - 1) return null;
+        const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(p);
+        if (!m) return null;
+        const octs = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+        if (octs.some((o) => o > 255)) return null;
+        out.push((octs[0] << 8) | octs[1], (octs[2] << 8) | octs[3]);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(p)) return null;
+        out.push(parseInt(p, 16));
+      }
+    }
+    return out;
+  };
+
+  const head = parseSegmentList(dblParts[0]);
+  if (!head) return null;
+  if (dblParts.length === 1) {
+    return head.length === 8 ? head : null;
+  }
+  const tail = parseSegmentList(dblParts[1]);
+  if (!tail) return null;
+  const missing = 8 - (head.length + tail.length);
+  if (missing < 1) return null;
+  return [...head, ...Array(missing).fill(0), ...tail];
+}
+
+function groupsToIpv4(hi, lo) {
+  return `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+}
+
 function isPrivateOrLoopbackHost(rawHost = '') {
   const host = String(rawHost || '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (!host) return true;
@@ -88,19 +134,33 @@ function isPrivateOrLoopbackHost(rawHost = '') {
   }
   if (isPrivateOrLoopbackIpv4(host)) return true;
   if (host === '::1' || host === '::') return true;
-  if (host.startsWith('fc') || host.startsWith('fd') || /^fe[89ab][0-9a-f]:/.test(host)) return true;
-  const v6MappedOrCompat = /^::(?:ffff:)?([0-9a-f.:]+)$/.exec(host);
-  if (v6MappedOrCompat) {
-    const v4Part = v6MappedOrCompat[1];
-    if (isPrivateOrLoopbackIpv4(v4Part)) return true;
-    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(v4Part);
-    if (hexMatch) {
-      const hi = parseInt(hexMatch[1], 16);
-      const lo = parseInt(hexMatch[2], 16);
-      const dotted = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
-      if (isPrivateOrLoopbackIpv4(dotted)) return true;
+  const groups = parseIpv6Groups(host);
+  if (groups) {
+    const isZero6 = groups.slice(0, 7).every((g) => g === 0) && groups[7] <= 1;
+    if (isZero6) return true;
+    // ULA fc00::/7, link-local fe80::/10, multicast ff00::/8
+    if ((groups[0] & 0xfe00) === 0xfc00) return true;
+    if ((groups[0] & 0xffc0) === 0xfe80) return true;
+    if ((groups[0] & 0xff00) === 0xff00) return true;
+    // IPv4-compatible ::/96, IPv4-mapped ::ffff:0:0/96, IPv4-translated ::ffff:0:0:0/96
+    const p5 = groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0;
+    if (p5 && ((groups[4] === 0 && groups[5] === 0) || (groups[4] === 0 && groups[5] === 0xffff) || (groups[4] === 0xffff && groups[5] === 0))) {
+      if (isPrivateOrLoopbackIpv4(groupsToIpv4(groups[6], groups[7]))) return true;
     }
+    // NAT64 well-known 64:ff9b::/96 & local-use 64:ff9b:1::/48
+    if (groups[0] === 0x0064 && groups[1] === 0xff9b) {
+      if (groups[2] === 1) return true;
+      if (groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0) {
+        if (isPrivateOrLoopbackIpv4(groupsToIpv4(groups[6], groups[7]))) return true;
+      }
+    }
+    // 6to4 2002::/16 embedding IPv4 in groups[1], groups[2]
+    if (groups[0] === 0x2002) {
+      if (isPrivateOrLoopbackIpv4(groupsToIpv4(groups[1], groups[2]))) return true;
+    }
+    return false;
   }
+  if (host.startsWith('fc') || host.startsWith('fd') || /^fe[89ab][0-9a-f]:/.test(host)) return true;
   return false;
 }
 
@@ -157,7 +217,7 @@ export function detectAccessChallenge(opts = {}) {
   if (finalUrl) {
     try {
       const parsed = new URL(String(finalUrl));
-      if (/\/(?:login|signin|sign-in|auth|paywall|subscribe|account\/login|challenge|cdn-cgi\/challenge)/i.test(parsed.pathname)) {
+      if (/\/(?:login|signin|sign-in|auth|paywall|subscribe|account\/login|challenge|cdn-cgi\/challenge)(?:\/|$)/i.test(parsed.pathname)) {
         return { blocked: true, reason: 'auth_or_paywall' };
       }
     } catch {}
@@ -510,14 +570,42 @@ function detectImageExtensionFromBuffer(buf) {
   return '';
 }
 
-export async function readResponseBufferLimited(res, maxBytes) {
+export async function readResponseBufferLimited(res, maxBytes, opts = {}) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const timeoutMs = Number(safeOpts.timeoutMs) > 0 ? Math.floor(Number(safeOpts.timeoutMs)) : 0;
+  const externalSignal = safeOpts.signal || null;
+
   if (res?.body && typeof res.body.getReader === 'function') {
     const reader = res.body.getReader();
     const chunks = [];
     let total = 0;
+    let timedOut = false;
+    let timer = null;
+    const onAbort = () => {
+      timedOut = true;
+      void reader.cancel().catch(() => {});
+    };
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        await reader.cancel().catch(() => {});
+        const err = new Error('Response body read aborted');
+        err.name = 'AbortError';
+        throw err;
+      }
+      externalSignal.addEventListener('abort', onAbort, { once: true });
+    }
+    if (timeoutMs > 0) {
+      timer = setTimeout(onAbort, timeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
+    }
     try {
       while (true) {
         const { done, value } = await reader.read();
+        if (timedOut) {
+          const err = new Error('Response body read timed out');
+          err.name = 'AbortError';
+          throw err;
+        }
         if (done) break;
         if (!value || value.byteLength === 0) continue;
         const remaining = maxBytes - total;
@@ -535,28 +623,93 @@ export async function readResponseBufferLimited(res, maxBytes) {
         total += value.byteLength;
       }
     } finally {
+      if (timer) clearTimeout(timer);
+      if (externalSignal) externalSignal.removeEventListener('abort', onAbort);
       try { reader.releaseLock?.(); } catch {}
     }
     return Buffer.concat(chunks, total);
   }
-  const buf = Buffer.from(await res.arrayBuffer());
-  if (buf.length > maxBytes) {
-    return buf.subarray(0, maxBytes);
+
+  let timer = null;
+  const readPromise = Promise.resolve(res.arrayBuffer()).then((ab) => Buffer.from(ab));
+  const raceList = [readPromise];
+  if (timeoutMs > 0) {
+    raceList.push(
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          const err = new Error('Response body read timed out');
+          err.name = 'AbortError';
+          reject(err);
+        }, timeoutMs);
+        if (typeof timer.unref === 'function') timer.unref();
+      })
+    );
   }
-  return buf;
+  try {
+    const buf = await Promise.race(raceList);
+    if (buf.length > maxBytes) {
+      return buf.subarray(0, maxBytes);
+    }
+    return buf;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export async function readResponseJsonLimited(res, maxBytes = 2 * 1024 * 1024, opts = {}) {
+  if (!res?.body && typeof res?.arrayBuffer !== 'function' && typeof res?.text !== 'function' && typeof res?.json === 'function') {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const timeoutMs = Number(safeOpts.timeoutMs) > 0 ? Math.floor(Number(safeOpts.timeoutMs)) : 0;
+    let timer = null;
+    const race = [Promise.resolve(res.json())];
+    if (timeoutMs > 0) {
+      race.push(
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            const err = new Error('JSON response read timed out');
+            err.name = 'AbortError';
+            reject(err);
+          }, timeoutMs);
+          if (typeof timer.unref === 'function') timer.unref();
+        })
+      );
+    }
+    try {
+      return await Promise.race(race);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  const buf = await readResponseBufferLimited(res, maxBytes + 1, opts);
+  if (buf.length > maxBytes) {
+    await res?.body?.cancel?.().catch(() => {});
+    throw new Error('JSON response exceeds size limit');
+  }
+  return JSON.parse(buf.toString('utf8'));
 }
 
 export async function safeFetchWithRedirectGuard(rawUrl, rawOpts = {}) {
-  const { fetchImpl, timeoutMs, accept = '*/*', maxRedirects = 3 } =
-    rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
+  const safeOpts = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
+  const fetchImpl = safeOpts.fetchImpl !== undefined ? safeOpts.fetchImpl : globalThis.fetch;
+  const timeoutMs = Number(safeOpts.timeoutMs) > 0 ? Math.floor(Number(safeOpts.timeoutMs)) : 5000;
+  const accept = safeOpts.accept || '*/*';
+  const maxRedirects = Number.isFinite(Number(safeOpts.maxRedirects)) ? Math.max(0, Math.floor(Number(safeOpts.maxRedirects))) : 3;
+
+  if (typeof fetchImpl !== 'function') {
+    return { ok: false, blocked: false, reason: 'fetch_unavailable', status: 0, finalUrl: rawUrl, res: null };
+  }
+
   let currentUrl = rawUrl;
+  const overallDeadline = Date.now() + timeoutMs;
   for (let hop = 0; hop <= maxRedirects; hop++) {
     const v = validatePublicRefUrl(currentUrl);
     if (!v.ok) {
       return { ok: false, blocked: true, reason: v.reason || 'invalid_url', status: 0, finalUrl: currentUrl, res: null };
     }
+    const remainingMs = Math.max(1, overallDeadline - Date.now());
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timer = setTimeout(() => controller.abort(), remainingMs);
+    if (typeof timer.unref === 'function') timer.unref();
     let res;
     try {
       res = await fetchImpl(v.url, {
@@ -572,10 +725,10 @@ export async function safeFetchWithRedirectGuard(rawUrl, rawOpts = {}) {
       clearTimeout(timer);
       return { ok: false, blocked: false, reason: err?.name === 'AbortError' ? 'timeout' : 'network_error', status: 0, finalUrl: v.url, res: null };
     }
-    clearTimeout(timer);
 
     const status = Number(res?.status || 0);
     if (status >= 300 && status < 400) {
+      clearTimeout(timer);
       const loc = res?.headers?.get?.('location') || '';
       await res?.body?.cancel?.().catch(() => {});
       if (!loc || hop >= maxRedirects) {
@@ -599,10 +752,22 @@ export async function safeFetchWithRedirectGuard(rawUrl, rawOpts = {}) {
     if (res?.url) {
       const repValid = validatePublicRefUrl(reportedUrl);
       if (!repValid.ok) {
+        clearTimeout(timer);
+        await res?.body?.cancel?.().catch(() => {});
         return { ok: false, blocked: true, reason: repValid.reason || 'ssrf_redirect', status, finalUrl: reportedUrl, res: null };
       }
     }
-    return { ok: true, blocked: false, reason: '', status, finalUrl: reportedUrl, res };
+    return {
+      ok: true,
+      blocked: false,
+      reason: '',
+      status,
+      finalUrl: reportedUrl,
+      res,
+      signal: controller.signal,
+      remainingTimeoutMs: Math.max(1, overallDeadline - Date.now()),
+      clearDeadline: () => clearTimeout(timer),
+    };
   }
   return { ok: false, blocked: true, reason: 'redirect_loop', status: 0, finalUrl: currentUrl, res: null };
 }
@@ -616,36 +781,107 @@ function resolveAbsoluteCandidateUrl(candidate, baseUrl) {
   }
 }
 
-function tryCaptureHeadlessScreenshot(targetUrl, outPngPath) {
+export function buildSafeHeadlessScreenshotArgs({ hostname, resolvedIp, tmpProfileDir, outPngPath, targetUrl }) {
+  const hostRule = hostname && resolvedIp
+    ? `MAP ${hostname} ${resolvedIp}, MAP * ~NOTFOUND`
+    : 'MAP * ~NOTFOUND';
+  return [
+    '--headless',
+    '--disable-gpu',
+    '--hide-scrollbars',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--mute-audio',
+    '--blink-settings=scriptEnabled=false',
+    `--host-resolver-rules=${hostRule}`,
+    `--user-data-dir=${tmpProfileDir}`,
+    '--window-size=1280,800',
+    `--screenshot=${outPngPath}`,
+    targetUrl,
+  ];
+}
+
+async function tryCaptureHeadlessScreenshot(targetUrl, outPngPath, opts = {}) {
   const browserExe = findHeadlessBrowserExecutable();
   if (!browserExe) return false;
+  const v = validatePublicRefUrl(targetUrl);
+  if (!v.ok) return false;
+  let parsed;
+  try {
+    parsed = new URL(v.url);
+  } catch {
+    return false;
+  }
+  const cleanHost = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (!cleanHost || net.isIP(cleanHost) !== 0 || !/^[a-z0-9.-]+$/i.test(cleanHost)) {
+    return false;
+  }
+  const lookupFn = typeof opts.lookupImpl === 'function' ? opts.lookupImpl : (h) => dns.lookup(h, { all: true });
+  let resolvedIp = '';
+  try {
+    const records = await lookupFn(cleanHost);
+    const list = Array.isArray(records) ? records : [records];
+    if (list.length === 0) return false;
+    for (const rec of list) {
+      const addr = String(rec?.address || '').trim();
+      if (!addr || isPrivateOrLoopbackHost(addr)) return false;
+      if (!resolvedIp && net.isIPv4(addr)) resolvedIp = addr;
+    }
+    if (!resolvedIp) resolvedIp = String(list[0]?.address || '').trim();
+    if (!resolvedIp || isPrivateOrLoopbackHost(resolvedIp)) return false;
+  } catch {
+    return false;
+  }
+
   let tmpProfileDir = null;
+  let proc = null;
   try {
     tmpProfileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-webref-'));
-    execFileSync(
-      browserExe,
-      [
-        '--headless',
-        '--disable-gpu',
-        '--hide-scrollbars',
-        '--no-first-run',
-        '--no-default-browser-check',
-        '--mute-audio',
-        '--host-resolver-rules=MAP localhost ~NOTFOUND, MAP *.localhost ~NOTFOUND, MAP *.local ~NOTFOUND, MAP *.internal ~NOTFOUND',
-        `--user-data-dir=${tmpProfileDir}`,
-        '--window-size=1280,800',
-        `--screenshot=${outPngPath}`,
-        targetUrl,
-      ],
-      { timeout: 7000, stdio: 'ignore' }
-    );
-    return fs.existsSync(outPngPath) && fs.statSync(outPngPath).size > 1000;
+    const args = buildSafeHeadlessScreenshotArgs({
+      hostname: cleanHost,
+      resolvedIp,
+      tmpProfileDir,
+      outPngPath,
+      targetUrl: v.url,
+    });
+    const okExit = await new Promise((resolveDone) => {
+      let settled = false;
+      proc = spawn(browserExe, args, { stdio: 'ignore', windowsHide: true });
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try { proc.kill(); } catch {}
+        if (process.platform === 'win32' && proc.pid) {
+          try {
+            execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
+              stdio: 'ignore',
+              windowsHide: true,
+              timeout: 2000,
+            });
+          } catch {}
+        }
+        resolveDone(false);
+      }, 7000);
+      proc.once('error', () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolveDone(false);
+      });
+      proc.once('exit', (code) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolveDone(code === 0);
+      });
+    });
+    return okExit && fs.existsSync(outPngPath) && fs.statSync(outPngPath).size > 1000;
   } catch {
     return false;
   } finally {
     if (tmpProfileDir) {
       try {
-        fs.rmSync(tmpProfileDir, { recursive: true, force: true });
+        fs.rmSync(tmpProfileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 });
       } catch {}
     }
   }
@@ -788,12 +1024,20 @@ export async function fetchWebReferencesBatch(urls = [], rawOpts = {}) {
         timeoutMs: Math.min(timeoutMs, 3000),
         accept: 'application/json',
       });
-      if (oe.ok && oe.res?.ok) {
-        try {
-          const oeJson = await oe.res.json();
+      try {
+        if (oe.ok && oe.res?.ok) {
+          const oeJson = await readResponseJsonLimited(oe.res, 512 * 1024, {
+            timeoutMs: oe.remainingTimeoutMs || Math.min(timeoutMs, 3000),
+            signal: oe.signal,
+          });
           if (oeJson?.title) oembedTitle = String(oeJson.title).trim();
           if (oeJson?.thumbnail_url) oembedImage = String(oeJson.thumbnail_url).trim();
-        } catch {}
+        } else {
+          await oe.res?.body?.cancel?.().catch(() => {});
+        }
+      } catch {
+      } finally {
+        oe.clearDeadline?.();
       }
     }
 
@@ -816,11 +1060,16 @@ export async function fetchWebReferencesBatch(urls = [], rawOpts = {}) {
     const status = Number(pageFetch.status || pageFetch.res.status || 200);
     let html = '';
     try {
-      const htmlBuf = await readResponseBufferLimited(pageFetch.res, MAX_HTML_BYTES);
+      const htmlBuf = await readResponseBufferLimited(pageFetch.res, MAX_HTML_BYTES, {
+        timeoutMs: pageFetch.remainingTimeoutMs || timeoutMs,
+        signal: pageFetch.signal,
+      });
       html = htmlBuf.toString('utf8');
     } catch {
       skipped.push({ url: valid.url, reason: 'read_body_failed' });
       continue;
+    } finally {
+      pageFetch.clearDeadline?.();
     }
 
     const challenge = detectAccessChallenge({ status, html, finalUrl: pageFetch.finalUrl });
@@ -842,11 +1091,19 @@ export async function fetchWebReferencesBatch(urls = [], rawOpts = {}) {
           timeoutMs: Math.min(timeoutMs, 2500),
           accept: 'text/css,*/*;q=0.1',
         });
-        if (cssFetch.ok && cssFetch.res && cssFetch.status >= 200 && cssFetch.status < 300) {
-          try {
-            const cssBuf = await readResponseBufferLimited(cssFetch.res, MAX_CSS_BYTES);
+        try {
+          if (cssFetch.ok && cssFetch.res && cssFetch.status >= 200 && cssFetch.status < 300) {
+            const cssBuf = await readResponseBufferLimited(cssFetch.res, MAX_CSS_BYTES, {
+              timeoutMs: cssFetch.remainingTimeoutMs || Math.min(timeoutMs, 2500),
+              signal: cssFetch.signal,
+            });
             extracted = extractDesignTokensFromHtmlAndCss(html, cssBuf.toString('utf8'));
-          } catch {}
+          } else {
+            await cssFetch.res?.body?.cancel?.().catch(() => {});
+          }
+        } catch {
+        } finally {
+          cssFetch.clearDeadline?.();
         }
       }
     }
@@ -862,21 +1119,29 @@ export async function fetchWebReferencesBatch(urls = [], rawOpts = {}) {
         timeoutMs,
         accept: 'image/png,image/jpeg,image/webp,image/gif,*/*;q=0.5',
       });
-      if (imgFetch.ok && imgFetch.res && imgFetch.status >= 200 && imgFetch.status < 300) {
-        try {
-          const imgBuf = await readResponseBufferLimited(imgFetch.res, MAX_IMAGE_BYTES);
+      try {
+        if (imgFetch.ok && imgFetch.res && imgFetch.status >= 200 && imgFetch.status < 300) {
+          const imgBuf = await readResponseBufferLimited(imgFetch.res, MAX_IMAGE_BYTES, {
+            timeoutMs: imgFetch.remainingTimeoutMs || timeoutMs,
+            signal: imgFetch.signal,
+          });
           const ext = detectImageExtensionFromBuffer(imgBuf);
           if (ext) {
             savedImgPath = path.join(artifactDir, `ref-${idx}${ext}`);
             fs.writeFileSync(savedImgPath, imgBuf);
           }
-        } catch {}
+        } else {
+          await imgFetch.res?.body?.cancel?.().catch(() => {});
+        }
+      } catch {
+      } finally {
+        imgFetch.clearDeadline?.();
       }
     }
 
     if (!savedImgPath) {
       const pngTarget = path.join(artifactDir, `ref-${idx}.png`);
-      const captured = allowHeadlessFallback && !fastPng ? tryCaptureHeadlessScreenshot(pageFetch.finalUrl, pngTarget) : false;
+      const captured = allowHeadlessFallback && !fastPng ? await tryCaptureHeadlessScreenshot(pageFetch.finalUrl, pngTarget) : false;
       if (captured) {
         savedImgPath = pngTarget;
       } else {

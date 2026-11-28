@@ -8,11 +8,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readResponseBufferLimited, safeFetchWithRedirectGuard, validatePublicRefUrl } from './fetch-web-refs.mjs';
+import {
+  readResponseBufferLimited,
+  readResponseJsonLimited,
+  safeFetchWithRedirectGuard,
+  validatePublicRefUrl,
+} from './fetch-web-refs.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const MAX_MEDIA_BYTES = 15 * 1024 * 1024;
-const ALLOWED_MEDIA_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.svg', '.mp3', '.wav', '.ogg', '.flac']);
+const MAX_API_JSON_BYTES = 2 * 1024 * 1024;
+const ALLOWED_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.svg', '.gif']);
+const ALLOWED_AUDIO_EXTS = new Set(['.mp3', '.wav', '.ogg', '.flac', '.m4a', '.aac']);
+const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif', 'image/svg+xml']);
+const ALLOWED_AUDIO_MIMES = new Set(['audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav', 'audio/wave', 'audio/ogg', 'audio/flac', 'audio/x-flac', 'audio/mp4', 'audio/aac', 'audio/webm']);
 
 function slugifyFilePart(raw = '', fallback = 'media') {
   const clean = String(raw || '')
@@ -100,34 +109,99 @@ export function formatCreditsFooterLine(items = []) {
   return { footerLine, creditsMarkdown };
 }
 
-function inferMediaExt(rawUrl = '', contentType = '', mediaType = 'images') {
+function isAllowedMediaContentType(rawUrl = '', contentType = '', mediaType = 'images') {
+  const mime = String(contentType || '').split(';')[0].trim().toLowerCase();
+  const isAudio = mediaType === 'audio';
+  const allowMimes = isAudio ? ALLOWED_AUDIO_MIMES : ALLOWED_IMAGE_MIMES;
+  const allowExts = isAudio ? ALLOWED_AUDIO_EXTS : ALLOWED_IMAGE_EXTS;
+  if (mime) {
+    if (allowMimes.has(mime)) return true;
+    if (mime === 'application/octet-stream') {
+      try {
+        const ext = path.extname(new URL(rawUrl).pathname).toLowerCase();
+        return allowExts.has(ext);
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
   try {
     const ext = path.extname(new URL(rawUrl).pathname).toLowerCase();
-    if (ALLOWED_MEDIA_EXTS.has(ext)) return ext;
+    return allowExts.has(ext);
+  } catch {
+    return false;
+  }
+}
+
+async function releaseGuard(guard) {
+  try {
+    await guard?.res?.body?.cancel?.().catch(() => {});
+  } finally {
+    guard?.clearDeadline?.();
+  }
+}
+
+function inferMediaExt(rawUrl = '', contentType = '', mediaType = 'images') {
+  const isAudio = mediaType === 'audio';
+  const allowExts = isAudio ? ALLOWED_AUDIO_EXTS : ALLOWED_IMAGE_EXTS;
+  try {
+    const ext = path.extname(new URL(rawUrl).pathname).toLowerCase();
+    if (allowExts.has(ext)) return ext;
   } catch {}
-  const ct = String(contentType || '').toLowerCase();
+  const ct = String(contentType || '').split(';')[0].trim().toLowerCase();
   if (ct.includes('png')) return '.png';
   if (ct.includes('webp')) return '.webp';
   if (ct.includes('svg')) return '.svg';
+  if (ct.includes('gif')) return '.gif';
+  if (ct.includes('jpeg') || ct.includes('jpg')) return '.jpg';
+  if (ct.includes('flac')) return '.flac';
   if (ct.includes('wav')) return '.wav';
   if (ct.includes('ogg')) return '.ogg';
   if (ct.includes('mpeg') || ct.includes('mp3')) return '.mp3';
-  return mediaType === 'audio' ? '.mp3' : '.jpg';
+  return isAudio ? '.mp3' : '.jpg';
 }
 
-async function fetchWikimediaFallbackImages({ query, limit = 6, fetchImpl, timeoutMs }) {
-  const apiUrl = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(query)}&gsrlimit=${Math.max(1, Math.min(12, limit))}&prop=imageinfo&iiprop=url|size|extmetadata&format=json`;
+function matchesRequestedWikimediaLicense(itemLicense = '', requestedLicense = '') {
+  const reqTokens = String(requestedLicense || '')
+    .toLowerCase()
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (reqTokens.length === 0) return true;
+  const onlyPdOrCc0 = reqTokens.every((t) => t === 'cc0' || t === 'pdm');
+  if (!onlyPdOrCc0) return true;
+  return /(?:cc0|public\s*domain|pd-)/i.test(String(itemLicense || ''));
+}
+
+async function fetchWikimediaFallbackImages({ query, limit = 6, license = '', fetchImpl, timeoutMs }) {
+  const apiUrl = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(query)}&gsrlimit=${Math.max(1, Math.min(12, limit))}&prop=imageinfo&iiprop=url|size|mime|extmetadata&format=json`;
   const guard = await safeFetchWithRedirectGuard(apiUrl, { fetchImpl, timeoutMs, accept: 'application/json' });
-  if (!guard.ok || !guard.res?.ok) return [];
-  const data = await guard.res.json();
+  if (!guard.ok || !guard.res?.ok) {
+    await releaseGuard(guard);
+    return [];
+  }
+  let data;
+  try {
+    data = await readResponseJsonLimited(guard.res, MAX_API_JSON_BYTES, {
+      timeoutMs: guard.remainingTimeoutMs || timeoutMs,
+      signal: guard.signal,
+    });
+  } finally {
+    guard.clearDeadline?.();
+  }
   const pages = Object.values(data?.query?.pages || {});
   const out = [];
   for (const p of pages) {
     const info = Array.isArray(p?.imageinfo) ? p.imageinfo[0] : null;
     const urlCheck = validatePublicRefUrl(info?.url || '');
     if (!urlCheck.ok) continue;
+    const infoMime = String(info?.mime || '').toLowerCase();
+    if (infoMime && !ALLOWED_IMAGE_MIMES.has(infoMime)) continue;
+    if (!infoMime && !isAllowedMediaContentType(urlCheck.url, '', 'images')) continue;
     const meta = info?.extmetadata || {};
-    const license = String(meta.LicenseShortName?.value || 'CC').replace(/<[^>]+>/g, '').trim();
+    const itemLicense = String(meta.LicenseShortName?.value || 'CC').replace(/<[^>]+>/g, '').trim();
+    if (!matchesRequestedWikimediaLicense(itemLicense, license)) continue;
     const creator = String(meta.Artist?.value || 'Wikimedia Contributor').replace(/<[^>]+>/g, '').trim().slice(0, 80);
     const title = String(p?.title || 'Media').replace(/^File:/i, '').trim();
     out.push({
@@ -135,14 +209,14 @@ async function fetchWikimediaFallbackImages({ query, limit = 6, fetchImpl, timeo
       mediaType: 'images',
       title,
       creator,
-      license,
+      license: itemLicense,
       licenseUrl: validatePublicRefUrl(meta.LicenseUrl?.value || '').url || '',
       url: urlCheck.url,
       thumbnail: '',
       durationMs: 0,
       width: Number(info?.width || 0),
       height: Number(info?.height || 0),
-      attributionLine: `${title} by ${creator} (${license}, via Wikimedia Commons)`,
+      attributionLine: `${title} by ${creator} (${itemLicense}, via Wikimedia Commons)`,
     });
   }
   return out;
@@ -183,15 +257,24 @@ export async function searchOpenMedia(opts = {}) {
       timeoutMs,
       accept: 'application/json',
     });
-    if (guard.ok && guard.res?.ok) {
-      const json = await guard.res.json();
-      items = normalizeOpenverseResults(json, mediaType).slice(0, safeLimit);
+    try {
+      if (guard.ok && guard.res?.ok) {
+        const json = await readResponseJsonLimited(guard.res, MAX_API_JSON_BYTES, {
+          timeoutMs: guard.remainingTimeoutMs || timeoutMs,
+          signal: guard.signal,
+        });
+        items = normalizeOpenverseResults(json, mediaType).slice(0, safeLimit);
+      } else {
+        await guard.res?.body?.cancel?.().catch(() => {});
+      }
+    } finally {
+      guard.clearDeadline?.();
     }
   } catch {}
 
   if (items.length === 0 && mediaType !== 'audio') {
     try {
-      items = await fetchWikimediaFallbackImages({ query: cleanQuery, limit: safeLimit, fetchImpl, timeoutMs });
+      items = await fetchWikimediaFallbackImages({ query: cleanQuery, limit: safeLimit, license, fetchImpl, timeoutMs });
       if (items.length > 0) source = 'wikimedia_commons';
     } catch {}
   }
@@ -202,20 +285,34 @@ export async function searchOpenMedia(opts = {}) {
     fs.mkdirSync(absOut, { recursive: true });
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
+      let assetGuard = null;
       try {
-        const assetGuard = await safeFetchWithRedirectGuard(item.url, { fetchImpl, timeoutMs });
-        if (!assetGuard.ok || !assetGuard.res?.ok) continue;
+        assetGuard = await safeFetchWithRedirectGuard(item.url, { fetchImpl, timeoutMs });
+        if (!assetGuard.ok || !assetGuard.res?.ok) {
+          await releaseGuard(assetGuard);
+          continue;
+        }
         const ct = String(assetGuard.res.headers?.get?.('content-type') || '').toLowerCase();
-        if (/^(?:text\/html|application\/xhtml|application\/json)/i.test(ct)) continue;
-        const buf = await readResponseBufferLimited(assetGuard.res, MAX_MEDIA_BYTES + 1);
+        const resolvedUrl = assetGuard.finalUrl || item.url;
+        if (!isAllowedMediaContentType(resolvedUrl, ct, mediaType)) {
+          await releaseGuard(assetGuard);
+          continue;
+        }
+        const buf = await readResponseBufferLimited(assetGuard.res, MAX_MEDIA_BYTES + 1, {
+          timeoutMs: assetGuard.remainingTimeoutMs || timeoutMs,
+          signal: assetGuard.signal,
+        });
         if (buf.length === 0 || buf.length > MAX_MEDIA_BYTES) continue;
-        const ext = inferMediaExt(assetGuard.finalUrl || item.url, ct, mediaType);
+        const ext = inferMediaExt(resolvedUrl, ct, mediaType);
         const fileName = `${String(i + 1).padStart(2, '0')}-${slugifyFilePart(item.title, 'asset')}${ext}`;
         const destPath = path.join(absOut, fileName);
         fs.writeFileSync(destPath, buf);
         item.localPath = destPath;
         downloadedFiles.push(destPath);
-      } catch {}
+      } catch {
+      } finally {
+        assetGuard?.clearDeadline?.();
+      }
     }
   }
 

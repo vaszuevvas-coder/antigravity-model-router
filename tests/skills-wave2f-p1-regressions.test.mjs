@@ -20,6 +20,15 @@ import { evaluateComplexityRatchet, runStressAudit } from '../skills/deep-stress
 import { diffInteractiveSnapshots, extractCompactInteractiveRefTree } from '../skills/deep-stress-auditor/scripts/run-webapp-dogfood.mjs';
 import { formatUiAuditReport } from '../skills/ui-ux-design-system/scripts/audit-ui.mjs';
 import { generateShowroomHtml, generateShowroomVisualPreviews } from '../skills/ui-ux-design-system/scripts/build-showroom.mjs';
+import { searchOpenMedia } from '../skills/ui-ux-design-system/scripts/fetch-open-media.mjs';
+import {
+  buildSafeHeadlessScreenshotArgs,
+  detectAccessChallenge,
+  readResponseBufferLimited,
+  safeFetchWithRedirectGuard,
+  validatePublicRefUrl,
+} from '../skills/ui-ux-design-system/scripts/fetch-web-refs.mjs';
+import { formatUxBrief, queryUxMatrix } from '../skills/ui-ux-design-system/scripts/query-ux-matrix.mjs';
 
 function makeTmpDir(prefix = 'wave2f-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -486,4 +495,147 @@ test('Wave 2F Step 5: build-showroom script escaping/null guards/cleanup and aud
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('Wave 2F Step 6: fetch-web-refs IPv6 SSRF/auth/timeouts/headless, fetch-open-media MIME/streams/JSON, and query-ux-matrix stack lookup (AUD-413..415,419,465..467,421)', async () => {
+  // AUD-419: IPv4-translated, NAT64, and 6to4 private IPv4 addresses must be blocked
+  for (const ssrfUrl of [
+    'http://[::ffff:0:127.0.0.1]/',
+    'http://[64:ff9b::127.0.0.1]/',
+    'http://[64:ff9b:1::10.0.0.1]/',
+    'http://[2002:7f00:1::]/',
+    'http://[2002:c0a8:101::]/',
+  ]) {
+    const chk = validatePublicRefUrl(ssrfUrl);
+    assert.equal(chk.ok, false, `Expected SSRF block for ${ssrfUrl}, got ${JSON.stringify(chk)}`);
+  }
+
+  // AUD-414: legitimate paths starting with auth/login/challenge must NOT false-positive
+  assert.equal(detectAccessChallenge({ status: 200, finalUrl: 'https://21st.dev/components/login-form' }).blocked, false);
+  assert.equal(detectAccessChallenge({ status: 200, finalUrl: 'https://21st.dev/components/auth-card' }).blocked, false);
+  assert.equal(detectAccessChallenge({ status: 200, finalUrl: 'https://codepen.io/challenges/2026' }).blocked, false);
+  assert.equal(detectAccessChallenge({ status: 200, finalUrl: 'https://commons.wikimedia.org/wiki/File:Authentication_diagram.svg' }).blocked, true === false);
+  assert.equal(detectAccessChallenge({ status: 200, finalUrl: 'https://example.com/login' }).blocked, true);
+
+  // AUD-413: default options work + stalled body stream times out under deadline + stream cancelled on !repValid.ok
+  const noOptsRes = await safeFetchWithRedirectGuard('http://127.0.0.1:8080/test');
+  assert.equal(noOptsRes.ok, false);
+  assert.equal(noOptsRes.blocked, true);
+
+  let cancelledOnPrivateRepUrl = false;
+  const repRes = await safeFetchWithRedirectGuard('https://example.com/ok', {
+    fetchImpl: async () => ({
+      status: 200,
+      url: 'http://127.0.0.1/internal',
+      headers: new Map(),
+      body: { cancel: async () => { cancelledOnPrivateRepUrl = true; } },
+    }),
+  });
+  assert.equal(repRes.ok, false);
+  assert.equal(cancelledOnPrivateRepUrl, true);
+
+  const stalledStream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array([65, 66]));
+    },
+  });
+  await assert.rejects(
+    () => readResponseBufferLimited({ body: stalledStream }, 1024, { timeoutMs: 40 }),
+    /abort|timed out/i
+  );
+
+  // AUD-415: buildSafeHeadlessScreenshotArgs pins public IP & disables scripts
+  const ssArgs = buildSafeHeadlessScreenshotArgs({
+    hostname: 'example.com',
+    resolvedIp: '93.184.216.34',
+    tmpProfileDir: '/tmp/prof',
+    outPngPath: '/tmp/out.png',
+    targetUrl: 'https://example.com/',
+  });
+  assert.ok(ssArgs.includes('--blink-settings=scriptEnabled=false'));
+  assert.ok(ssArgs.includes('--host-resolver-rules=MAP example.com 93.184.216.34, MAP * ~NOTFOUND'));
+
+  // AUD-465, AUD-466, AUD-467: searchOpenMedia cancels non-2xx/disallowed MIME streams, rejects text/plain & pdf, supports flac
+  const tmpDir = makeTmpDir('wave2f-s6-media-');
+  try {
+    let cancelledBadMime = false;
+    const mediaRes = await searchOpenMedia({
+      query: 'ambient texture',
+      mediaType: 'images',
+      download: true,
+      outDir: tmpDir,
+      fetchImpl: async (u) => {
+        if (String(u).includes('api.openverse.org')) {
+          return new Response(
+            JSON.stringify({
+              results: [
+                { id: '1', title: 'Plain Text Spoof', creator: 'X', license: 'cc0', url: 'https://cdn.example.org/payload' },
+                { id: '2', title: 'Valid PNG', creator: 'Y', license: 'cc0', url: 'https://cdn.example.org/pic.png' },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        if (String(u).includes('/payload')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'content-type': 'text/plain' }),
+            body: { cancel: async () => { cancelledBadMime = true; }, getReader: () => { throw new Error('should not read body'); } },
+          };
+        }
+        return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        });
+      },
+    });
+    assert.equal(cancelledBadMime, true, 'Disallowed MIME response body must be cancelled');
+    assert.equal(mediaRes.downloadedFiles.length, 1);
+    assert.match(mediaRes.downloadedFiles[0], /\.png$/);
+
+    // AUD-466: audio/flac without .flac extension in URL still saves as .flac
+    const flacRes = await searchOpenMedia({
+      query: 'drum hit',
+      mediaType: 'audio',
+      download: true,
+      outDir: tmpDir,
+      fetchImpl: async (u) => {
+        if (String(u).includes('api.openverse.org')) {
+          return new Response(
+            JSON.stringify({
+              results: [{ id: 'f1', title: 'Snare', creator: 'Z', license: 'cc0', url: 'https://cdn.example.org/audio/123' }],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        return new Response(new Uint8Array([0x66, 0x4c, 0x61, 0x43, 0x00]), {
+          status: 200,
+          headers: { 'content-type': 'audio/flac' },
+        });
+      },
+    });
+    assert.equal(flacRes.downloadedFiles.length, 1);
+    assert.match(flacRes.downloadedFiles[0], /\.flac$/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // AUD-421: queryUxMatrix exact/alias stack matching without Svelte/Next.js leakage or fallback-to-all
+  const reactRes = queryUxMatrix({ domain: 'fintech', stack: 'react' });
+  assert.equal(reactRes.stackGuidelines.length, 1);
+  assert.equal(reactRes.stackGuidelines[0].stack, 'react');
+  const unknownRes = queryUxMatrix({ domain: 'fintech', stack: 'angular' });
+  assert.equal(unknownRes.stackGuidelines.length, 0);
+  const briefMulti = formatUxBrief({
+    ok: true,
+    query: 'test',
+    surfaceMode: { label: 'Operate', description: 'd' },
+    tasteDials: {},
+    stackGuidelines: [
+      { stack: 'react', doRule: 'Memoize lists' },
+      { stack: 'nextjs', doRule: 'Use Server Components' },
+    ],
+  });
+  assert.match(briefMulti, /\[react\] Memoize lists \| \[nextjs\] Use Server Components/);
 });
