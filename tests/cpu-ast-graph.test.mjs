@@ -721,3 +721,54 @@ test('10. pickBestCallTargetDef guards empty/invalid pools and normalizePosixRel
   );
   assert.equal(closest?.file, 'core/sub/target.mjs');
 });
+
+test('11. cpu-ast-graph-compressor Wave 2B P1 regressions (AUD-079..081): camelCase callee bonus, empty-symbols non-code skip, nested outer(inner()) calls', () => {
+  // AUD-080: camelCase callee of focus symbol receives +5 call-edge bonus in foldCodeWithKnapsack
+  const padLines = Array.from({ length: 24 }, (_, i) => `  const item_${i} = ${i};`);
+  const camelSrc = [
+    'function camelCalleeHelper(v) {',
+    ...padLines,
+    '  return v + 1;',
+    '}',
+    'function unrelatedPadOne(v) {',
+    ...padLines,
+    '  return v + 2;',
+    '}',
+    'function unrelatedPadTwo(v) {',
+    ...padLines,
+    '  return v + 3;',
+    '}',
+    'export function focusCallerEntry(x) {',
+    '  return camelCalleeHelper(x);',
+    '}',
+  ].join('\n');
+  const folded = foldCodeWithKnapsack(camelSrc, {
+    focusSymbol: 'focusCallerEntry',
+    query: '',
+    maxBudgetChars: 1100,
+    ext: '.mjs',
+  });
+  assert.equal(folded.ok, true);
+  // camelCalleeHelper gets +5 call-edge bonus (6 > unrelatedPadOne/Two score 1)
+  assert.ok(folded.expandedSymbols.includes('focusCallerEntry'));
+  assert.ok(folded.expandedSymbols.includes('camelCalleeHelper'));
+
+  // AUD-079: non-code RAM entries with symbols: [] are skipped by buildSymbolCallGraph
+  // AUD-081: nested calls like verifyJwt(parseToken(raw)) extract both outer and inner callees
+  const wsMap = new Map([
+    ['README.md', { ext: '.md', symbols: [], text: '# Docs\nCall verifyJwt(parseToken(raw)) here.\n' }],
+    ['core/auth.mjs', [
+      'export function parseToken(raw) { return raw.trim(); }',
+      'export function verifyJwt(tok) { return Boolean(tok); }',
+      'export function handleAuth(raw) {',
+      '  return verifyJwt(parseToken(raw));',
+      '}',
+    ].join('\n')],
+  ]);
+  const g = buildSymbolCallGraph(wsMap);
+  assert.equal(g.calleesOf.has('module:README.md'), false, 'Empty-symbols markdown must not emit module:README.md edges');
+  const handleEdges = Array.from(g.calleesOf.get('handleAuth')?.values() || []).map((e) => e.name);
+  assert.ok(handleEdges.includes('verifyJwt'), 'Must capture outer call verifyJwt');
+  assert.ok(handleEdges.includes('parseToken'), 'Must capture nested inner call parseToken');
+});
+

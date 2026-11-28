@@ -412,7 +412,7 @@ export function foldCodeWithKnapsack(
       }
     }
     if (!hasCallEdge && focusBodyLowerList.length > 0 && b.name.length >= 2) {
-      const callSelfRe = new RegExp(`\\b${escapeRegExp(b.name)}\\s*\\(`);
+      const callSelfRe = new RegExp(`\\b${escapeRegExp(b.name)}\\s*\\(`, 'i');
       for (const fb of focusBodyLowerList) {
         if (fb.name !== b.name && callSelfRe.test(fb.bodyLower)) {
           hasCallEdge = true;
@@ -751,7 +751,7 @@ export function buildSymbolCallGraph(filesMap) {
     const ext = (val && typeof val === 'object' && val.ext)
       ? String(val.ext).toLowerCase()
       : path.extname(relPath).toLowerCase();
-    if (!CODE_EXTENSIONS.has(ext) && !(val && typeof val === 'object' && Array.isArray(val.symbols))) {
+    if (!CODE_EXTENSIONS.has(ext) && !(val && typeof val === 'object' && Array.isArray(val.symbols) && val.symbols.length > 0)) {
       continue;
     }
     codeLowerMap.set(relPath.toLowerCase(), relPath);
@@ -799,7 +799,7 @@ export function buildSymbolCallGraph(filesMap) {
 
   const callersOf = new Map(); // callee -> Map<edgeKey, edgeObj>
   const calleesOf = new Map(); // caller -> Map<edgeKey, edgeObj>
-  const callRe = /(?:\.|^|[^A-Za-z0-9_$])([A-Za-z_$][A-Za-z0-9_$]{1,63})\s*\(/g;
+  const callRe = /(?<=^|\.|[^A-Za-z0-9_$])([A-Za-z_$][A-Za-z0-9_$]{1,63})\s*\(/g;
   const declLineRe = /^(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function|def|fn|func|class|interface)\b/;
 
   const addEdge = (map, key, edgeKey, edgeObj) => {
@@ -891,13 +891,13 @@ export function buildSymbolCallGraph(filesMap) {
         if (isDeclLine && calleeName === callerName) continue;
         if (calleeName === callerName) continue; // skip self-recursion noise
 
+        const isDotted = m.index > 0 && clean[m.index - 1] === '.';
         const isRepoSymbol = definedSymbols.has(calleeName);
         if (NOISE_BUILTIN_METHODS.has(calleeName)) {
           if (!isRepoSymbol) continue;
           // If it's a dotted call like arr.slice(...) (not this.slice/self.slice), skip builtin noise
-          const matchPrefix = m[0];
-          if (matchPrefix.startsWith('.')) {
-            const beforeDot = clean.slice(0, m.index).trimEnd();
+          if (isDotted) {
+            const beforeDot = clean.slice(0, m.index - 1).trimEnd();
             if (!/(?:this|self|engine|ram)$/i.test(beforeDot)) continue;
           }
         }
@@ -907,7 +907,6 @@ export function buildSymbolCallGraph(filesMap) {
         const chosenDef = sameFileDef || pickBestCallTargetDef(pf.relPath, targetDefs, importedFiles);
         const calleeFile = chosenDef?.file || '';
         const calleeLine = chosenDef?.startLine || 0;
-        const isDotted = m[0].startsWith('.');
         const importedTargetCount = targetDefs
           ? targetDefs.filter((d) => importedFiles.has(d.file)).length
           : 0;

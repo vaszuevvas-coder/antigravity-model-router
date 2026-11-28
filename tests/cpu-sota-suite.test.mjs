@@ -363,3 +363,93 @@ test('7. 64-Bit SimHash Clone Radar & Deterministic Session Fact Table', () => {
   assert.match(factMd, /cpu-sbfl-healer\.mjs/);
   assert.match(factMd, /computeBipartiteSymbolPPR/);
 });
+
+test('6. cpu-graph-contracts Wave 2B P1 regressions (AUD-145, AUD-147..149): co-change score alias, TS arrows/IIFE, root relative imports, masked call args', () => {
+  // AUD-145: queryCoChangePartners partner items include numeric score matching confidence
+  const tmpGit = makeTempDir('amr-cochange-score-');
+  try {
+    execFileSync('git', ['init'], { cwd: tmpGit, windowsHide: true });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpGit, windowsHide: true });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: tmpGit, windowsHide: true });
+    for (let i = 1; i <= 3; i++) {
+      fs.writeFileSync(path.join(tmpGit, 'alpha.mjs'), `export const a = ${i};\n`, 'utf8');
+      fs.writeFileSync(path.join(tmpGit, 'beta.mjs'), `export const b = ${i};\n`, 'utf8');
+      execFileSync('git', ['add', 'alpha.mjs', 'beta.mjs'], { cwd: tmpGit, windowsHide: true });
+      execFileSync('git', ['commit', '-m', `pair ${i}`], { cwd: tmpGit, windowsHide: true });
+    }
+    const coRes = queryCoChangePartners(tmpGit, 'alpha.mjs');
+    assert.equal(coRes.ok, true);
+    assert.equal(coRes.partners.length, 1);
+    assert.equal(coRes.partners[0].score, coRes.partners[0].confidence);
+    assert.ok(coRes.partners[0].score > 0.5);
+  } finally {
+    fs.rmSync(tmpGit, { recursive: true, force: true });
+  }
+
+  // AUD-149: TS callback param type `=>` must not drop minArgs; IIFE must not register; expr arrow must not steal next body's `arguments`
+  const tsLib = [
+    'export function runTask(cb: (x: number) => void, limit: number) {',
+    '  cb(limit);',
+    '}',
+    'export const makeOne = (function() { return (x: number) => x + 1; })();',
+    'export const doubleNum = (x: number): number => x * 2;',
+    'export function variadicLater() {',
+    '  return arguments.length;',
+    '}',
+  ].join('\n');
+  const tsCallers = [
+    {
+      file: 'app/consumer.ts',
+      text: [
+        "import { runTask, makeOne, doubleNum } from '../lib/mod.ts';",
+        'runTask((n) => console.log(n));', // missing 2nd arg!
+        'makeOne(10);', // IIFE: must NOT report arity_mismatch
+        'doubleNum(5, 99);', // expr arrow has maxArgs=1 (must NOT borrow arguments from variadicLater)
+      ].join('\n'),
+    },
+  ];
+  const tsRes = verifyExportArityAndKeyContracts('lib/mod.ts', tsLib, tsCallers);
+  assert.equal(tsRes.valid, false);
+  assert.equal(tsRes.issues.filter((i) => i.symbol === 'runTask').length, 1);
+  assert.equal(tsRes.issues.filter((i) => i.symbol === 'makeOne').length, 0);
+  assert.equal(tsRes.issues.filter((i) => i.symbol === 'doubleNum').length, 1);
+
+  // AUD-147: root-level relative imports never fall back to basename, and commented imports are ignored
+  const apiCode = 'export function doWork(a, b) { return a + b; }\n';
+  const rootFalseRes = verifyExportArityAndKeyContracts('api.mjs', apiCode, [
+    {
+      file: 'routes/login.mjs',
+      text: "import { doWork } from './api.mjs';\ndoWork(1);\n",
+    },
+    {
+      file: 'index.mjs',
+      text: "// import { doWork } from './api.mjs';\ndoWork(1);\n",
+    },
+  ]);
+  assert.equal(rootFalseRes.valid, true, `Unexpected root relative/comment mismatch: ${JSON.stringify(rootFalseRes.issues)}`);
+
+  const subFalseRes = verifyExportArityAndKeyContracts('core/api.mjs', apiCode, [
+    {
+      file: 'index.mjs',
+      text: "import { doWork } from './other/api.mjs';\ndoWork(1);\n",
+    },
+  ]);
+  assert.equal(subFalseRes.valid, true);
+
+  // AUD-148: comments/regexes with commas & string `'...'` never trigger false positives or bypass requiredKeys
+  const optLib = 'export function initCfg({ host, port }, mode) { return `${host}:${port}:${mode}`; }\n';
+  const okWithNoise = [
+    "import { initCfg } from './cfg.mjs';",
+    "initCfg({ /* note */ 'host': 'localhost', port: 8080 }, /a,b/.source);",
+  ].join('\n');
+  assert.equal(verifyExportArityAndKeyContracts('cfg.mjs', optLib, [{ file: 'ok.mjs', text: okWithNoise }]).valid, true);
+
+  const missingPortWithDotsInString = [
+    "import { initCfg } from './cfg.mjs';",
+    "initCfg({ host: 'localhost', note: '...' }, 'prod');",
+  ].join('\n');
+  const keyBypassCheck = verifyExportArityAndKeyContracts('cfg.mjs', optLib, [{ file: 'bad.mjs', text: missingPortWithDotsInString }]);
+  assert.equal(keyBypassCheck.valid, false);
+  assert.ok(keyBypassCheck.issues.some((i) => i.type === 'destructured_key_mismatch' && i.symbol === 'initCfg'));
+});
+
