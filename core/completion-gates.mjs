@@ -462,13 +462,30 @@ export function isVerificationTestCommand(commandLine = '') {
 
 export function parseTestPassFailCounts(output = '') {
   const str = String(output || '');
-  const pick = (re) => {
-    const m = re.exec(str);
-    return m ? Number(m[1]) : undefined;
+  const lastMatchNum = (text, re) => {
+    const flags = re.flags.includes('g') ? re.flags : `${re.flags}g`;
+    const globalRe = new RegExp(re.source, flags);
+    let last;
+    for (const m of text.matchAll(globalRe)) {
+      last = Number(m[1]);
+    }
+    return last;
   };
+  // Priority 1: line-anchored runner summary lines (Node --test / TAP)
+  const summaryPassed = lastMatchNum(str, /(?:^|\r?\n)\s*(?:ℹ|#)\s*pass\s+(\d+)\b/i);
+  const summaryFailed = lastMatchNum(str, /(?:^|\r?\n)\s*(?:ℹ|#)\s*fail\s+(\d+)\b/i);
+
+  // Priority 2: Jest/Vitest/Pytest/Cargo/Mocha summaries (skip individual test-case bullet/TAP lines)
+  const summaryOnlyText = str
+    .split(/\r?\n/)
+    .filter((ln) => !/^\s*(?:[✔✓✖✗×·•]|ok\s+\d+\b|not ok\s+\d+\b)/.test(ln))
+    .join('\n');
+  const fallbackPassed = lastMatchNum(summaryOnlyText, /\b(\d+)\s+(?:passed|passing)\b/i);
+  const fallbackFailed = lastMatchNum(summaryOnlyText, /\b(\d+)\s+(?:failed|failing)\b/i);
+
   return {
-    passed: pick(/(\d+)\s+(?:passed|passing)\b/i) ?? pick(/(?:ℹ|#)\s*pass\s+(\d+)\b/i),
-    failed: pick(/(\d+)\s+(?:failed|failing)\b/i) ?? pick(/(?:ℹ|#)\s*fail\s+(\d+)\b/i),
+    passed: summaryPassed ?? fallbackPassed,
+    failed: summaryFailed ?? fallbackFailed,
   };
 }
 

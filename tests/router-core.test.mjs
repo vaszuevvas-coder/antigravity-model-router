@@ -21,9 +21,11 @@ import { evaluateSelectorMatchForTask, isSubagentTranscriptFile, resolveEffectiv
 import { detectSwarmExecutionRole, parseSwarmStatsFromTranscriptLines } from '../core/swarm-controller.mjs';
 import {
   evaluateBayesianRoute,
+  evaluateTargetsFragility,
   extractDirKey,
   getBayesianSummary,
   recordModelOutcome,
+  resetBayesianPriors,
   sampleThompsonConfidence,
 } from '../core/bayesian-router.mjs';
 import { extractFileAllMetadata, verifyImportContracts, verifySemanticContracts } from '../core/repo-mapper.mjs';
@@ -2068,3 +2070,40 @@ test('v3.35.0 Regression Suite: dynamic TUNNEL_CACHE_DIR, linear friction prefix
     fs.rmSync(isoDir, { recursive: true, force: true });
   }
 });
+
+test('bayesian-router Wave 2B P1 regressions (AUD-132, AUD-133): tier-isolated gradePriors and fragility/lang propagation', () => {
+  const isoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-bayes-p1-'));
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  process.env.TUNNEL_CACHE_DIR = isoDir;
+  try {
+    resetBayesianPriors();
+
+    // AUD-132: 2 light failures on security M must NOT be masked by 10 mid/heavy successes on security M
+    for (let i = 0; i < 2; i++) {
+      recordModelOutcome({ domain: 'security', grade: 'M', modelTier: 'light', success: false, signalType: 'micro_test' });
+    }
+    const beforeStrong = evaluateBayesianRoute({ domain: 'security', grade: 'M', modelTier: 'light' });
+    for (let i = 0; i < 10; i++) {
+      recordModelOutcome({ domain: 'security', grade: 'M', modelTier: i % 2 === 0 ? 'mid' : 'heavy', success: true, firstPass: true });
+    }
+    const afterStrong = evaluateBayesianRoute({ domain: 'security', grade: 'M', modelTier: 'light' });
+    assert.ok(afterStrong.confidence <= beforeStrong.confidence + 0.01, `Expected light confidence isolated from mid/heavy (${beforeStrong.confidence} -> ${afterStrong.confidence})`);
+    assert.ok(afterStrong.confidence < 0.72, `Expected light confidence < 0.72, got ${afterStrong.confidence}`);
+
+    // AUD-133: evaluateTargetsFragility passes dependentsCount, fragilityScore, and lang='en' into evaluateBayesianRoute
+    const fragTargets = evaluateTargetsFragility({
+      matchedFiles: [{ file: 'core/auth-hub.mjs', dependentsCount: 6, lines: 450 }],
+      domain: 'security',
+      grade: 'M',
+      modelTier: 'light',
+      lang: 'en',
+    });
+    assert.ok(fragTargets.depthBoost >= 1);
+    assert.match(fragTargets.formattedHint, /Escalate cognitive depth|Prefer Orchestrator/);
+  } finally {
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+    fs.rmSync(isoDir, { recursive: true, force: true });
+  }
+});
+

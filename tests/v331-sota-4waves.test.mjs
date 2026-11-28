@@ -10,6 +10,7 @@ import {
   getSessionReuseSummary,
   getSessionVerificationFreshness,
   isVerificationTestCommand,
+  parseTestPassFailCounts,
   recordSessionCodeEdit,
   recordSessionReuseMetrics,
   recordSessionTestExecution,
@@ -171,6 +172,32 @@ test('Wave 1: Ponytail Shortcut Debt Ledger, Reuse % metrics, Stale-Test Gate & 
     });
     assert.equal(stopEval.shouldWarn, true);
     assert.ok(stopEval.warnings.some((w) => w.kind === 'stale_tests'));
+
+    // AUD-142: test title containing "2 failed" before trailing "ℹ fail 0" must not trip failing_tests
+    const nodeTestOut = [
+      '✔ handles 2 failed retries cleanly (1.1ms)',
+      '✔ ignores 1 failing case in mock (0.5ms)',
+      'ℹ tests 2',
+      'ℹ pass 2',
+      'ℹ fail 0',
+    ].join('\n');
+    const parsedNode = parseTestPassFailCounts(nodeTestOut);
+    assert.equal(parsedNode.passed, 2);
+    assert.equal(parsedNode.failed, 0);
+
+    recordSessionTestExecution({
+      conversationId: 'c-aud142',
+      commandLine: 'node --test',
+      output: nodeTestOut,
+      exitCode: 0,
+      stateFile,
+      nowMs: 3000,
+    });
+    assert.equal(getSessionVerificationFreshness({ conversationId: 'c-aud142', stateFile, nowMs: 3100 }).state, 'pass');
+
+    const jestFail = parseTestPassFailCounts('Tests: 1 failed, 4 passed, 5 total');
+    assert.equal(jestFail.failed, 1);
+    assert.equal(jestFail.passed, 4);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

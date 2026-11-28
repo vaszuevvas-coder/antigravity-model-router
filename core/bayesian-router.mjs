@@ -561,7 +561,7 @@ export function recordModelOutcome(opts = {}) {
     keysToUpdate.push(dirKey);
   }
   const tierKey = `${domainKey}::${tierBucket}`;
-  const gradeKey = `${domainKey}::${gradeBucket}`;
+  const gradeKey = `${domainKey}::${tierBucket}::${gradeBucket}`;
   // Symmetric anti-confounding: mid/heavy outcomes (both successes and failures) stay isolated in tierPriors/gradePriors/contextualModel
   // so strong-tier failures never poison light-tier domain/dir priors to ~0% while strong-tier successes are skipped.
   const isStrongTier = Boolean(modelTier && (tierBucket === 'mid' || tierBucket === 'heavy'));
@@ -657,9 +657,10 @@ export function evaluateBayesianRoute(opts = {}) {
     retries = 0,
     explore = false,
     lang = 'ru',
+    _state = null,
   } = (opts && typeof opts === 'object') ? opts : {};
   const isEn = normalizeLang(lang, 'ru') === 'en';
-  const state = loadPriorsState();
+  const state = _state || loadPriorsState();
   const domainKey = sanitizeKey(domain, 'general');
   const tierBucket = normalizeModelTierBucket(modelTier);
   const gradeBucket = normalizeGradeBucket(grade);
@@ -689,7 +690,7 @@ export function evaluateBayesianRoute(opts = {}) {
   if (state.tierPriors && Object.hasOwn(state.tierPriors, tierKey)) {
     pushPoolComponent(state.tierPriors[tierKey], 0.85, true);
   }
-  const gradeKey = `${domainKey}::${gradeBucket}`;
+  const gradeKey = `${domainKey}::${tierBucket}::${gradeBucket}`;
   if (state.gradePriors && Object.hasOwn(state.gradePriors, gradeKey)) {
     pushPoolComponent(state.gradePriors[gradeKey], 0.75, true);
   }
@@ -1193,6 +1194,7 @@ export function evaluateFileFragility(opts = {}) {
     workspaceRoot = '',
     dependentsCount = 0,
     linesCount = 0,
+    _state = null,
   } = (opts && typeof opts === 'object') ? opts : {};
   const { normRelFile, storageKey } = buildFragilityStorageKey(filePath, workspaceRoot);
   if (!normRelFile || !storageKey) {
@@ -1206,7 +1208,7 @@ export function evaluateFileFragility(opts = {}) {
     };
   }
 
-  const state = loadPriorsState();
+  const state = _state || loadPriorsState();
   const fragMap = state?.fileFragility && typeof state.fileFragility === 'object' ? state.fileFragility : {};
   const item = (Object.hasOwn(fragMap, storageKey) && typeof fragMap[storageKey]?.alpha === 'number')
     ? fragMap[storageKey]
@@ -1267,27 +1269,45 @@ export function evaluateTargetsFragility(opts = {}) {
     workspaceRoot = '',
     modelTier = 'light',
     grade = 'M',
+    lang = 'ru',
   } = (opts && typeof opts === 'object') ? opts : {};
   const safeFiles = Array.isArray(matchedFiles) ? matchedFiles : [];
   const firstFile = typeof safeFiles[0] === 'string' ? safeFiles[0] : (safeFiles[0]?.file || '');
-  const route = evaluateBayesianRoute({ domain, grade, filePath: firstFile, workspaceRoot, modelTier });
+  const sharedState = loadPriorsState();
   let maxFragilityScore = 0;
   let minFileReliability = 100;
+  let maxDependentsCount = 0;
   const fragileFiles = [];
 
   for (const mf of safeFiles.slice(0, 4)) {
     const fPath = typeof mf === 'string' ? mf : (mf?.file || '');
     if (!fPath) continue;
+    const fDeps = Number(mf?.dependentsCount || 0);
     const fRes = evaluateFileFragility({
       filePath: fPath,
       workspaceRoot,
-      dependentsCount: Number(mf?.dependentsCount || 0),
+      dependentsCount: fDeps,
       linesCount: Number(mf?.lines || 0),
+      _state: sharedState,
     });
     if (fRes.fragilityScore > maxFragilityScore) maxFragilityScore = fRes.fragilityScore;
     if (fRes.reliabilityPercent < minFileReliability) minFileReliability = fRes.reliabilityPercent;
+    if (fRes.dependentsCount > maxDependentsCount) maxDependentsCount = fRes.dependentsCount;
+    if (fDeps > maxDependentsCount) maxDependentsCount = fDeps;
     if (fRes.isFragile) fragileFiles.push(fRes);
   }
+
+  const route = evaluateBayesianRoute({
+    domain,
+    grade,
+    filePath: firstFile,
+    workspaceRoot,
+    modelTier,
+    dependentsCount: maxDependentsCount,
+    fragilityScore: maxFragilityScore,
+    lang,
+    _state: sharedState,
+  });
 
   let depthBoost = route.depthBoost || 0;
   if (minFileReliability < 65 || maxFragilityScore >= 72) {
