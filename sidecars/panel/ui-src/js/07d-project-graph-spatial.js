@@ -229,8 +229,12 @@
     const pgGlState = {
       gl: null,
       failed: false,
+      contextLost: false,
+      listenersCanvas: null,
       edgeProg: null,
       nodeProg: null,
+      edgeVao: null,
+      nodeVao: null,
       edgeBufPos: null,
       edgeBufCol: null,
       quadBuf: null,
@@ -240,6 +244,18 @@
       nodeInstArr: null,
       colorCache: new Map()
     };
+
+    function pgResetWebgl2Resources() {
+      pgGlState.gl = null;
+      pgGlState.edgeProg = null;
+      pgGlState.nodeProg = null;
+      pgGlState.edgeVao = null;
+      pgGlState.nodeVao = null;
+      pgGlState.edgeBufPos = null;
+      pgGlState.edgeBufCol = null;
+      pgGlState.quadBuf = null;
+      pgGlState.nodeInstBuf = null;
+    }
 
     const PG_GL_EDGE_VERT = `#version 300 es
       precision highp float;
@@ -388,8 +404,36 @@
     }
 
     function pgInitWebgl2Context(canvas) {
-      if (pgGlState.failed || !canvas || typeof canvas.getContext !== 'function') return null;
-      if (pgGlState.gl && pgGlState.edgeProg && pgGlState.nodeProg) return pgGlState;
+      if (pgGlState.failed || pgGlState.contextLost || !canvas || typeof canvas.getContext !== 'function') return null;
+      if (pgGlState.gl) {
+        if (typeof pgGlState.gl.isContextLost === 'function' && pgGlState.gl.isContextLost()) {
+          pgGlState.contextLost = true;
+          pgResetWebgl2Resources();
+          return null;
+        }
+        if (pgGlState.edgeProg && pgGlState.nodeProg) return pgGlState;
+      }
+
+      if (pgGlState.listenersCanvas !== canvas && typeof canvas.addEventListener === 'function') {
+        pgGlState.listenersCanvas = canvas;
+        canvas.addEventListener('webglcontextlost', function (ev) {
+          if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+          pgGlState.contextLost = true;
+          pgResetWebgl2Resources();
+          pgHideWebglCanvas();
+          if (typeof pgState === 'object' && pgState && pgState.open && typeof pgDrawGraph === 'function') {
+            pgDrawGraph();
+          }
+        });
+        canvas.addEventListener('webglcontextrestored', function () {
+          pgGlState.contextLost = false;
+          pgGlState.failed = false;
+          pgResetWebgl2Resources();
+          if (typeof pgState === 'object' && pgState && pgState.open && typeof pgDrawGraph === 'function') {
+            pgDrawGraph();
+          }
+        });
+      }
 
       let gl = null;
       try {
@@ -402,7 +446,7 @@
       } catch {
         gl = null;
       }
-      if (!gl || typeof gl.drawArraysInstanced !== 'function') {
+      if (!gl || typeof gl.drawArraysInstanced !== 'function' || (typeof gl.isContextLost === 'function' && gl.isContextLost())) {
         pgGlState.failed = true;
         return null;
       }
@@ -410,6 +454,8 @@
       const edgeProg = pgCompileGlProgram(gl, PG_GL_EDGE_VERT, PG_GL_EDGE_FRAG);
       const nodeProg = pgCompileGlProgram(gl, PG_GL_NODE_VERT, PG_GL_NODE_FRAG);
       if (!edgeProg || !nodeProg) {
+        if (edgeProg && typeof gl.deleteProgram === 'function') gl.deleteProgram(edgeProg);
+        if (nodeProg && typeof gl.deleteProgram === 'function') gl.deleteProgram(nodeProg);
         pgGlState.failed = true;
         return null;
       }
@@ -418,9 +464,12 @@
       gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
 
+      const hasVao = typeof gl.createVertexArray === 'function' && typeof gl.bindVertexArray === 'function';
       pgGlState.gl = gl;
       pgGlState.edgeProg = edgeProg;
       pgGlState.nodeProg = nodeProg;
+      pgGlState.edgeVao = hasVao ? gl.createVertexArray() : null;
+      pgGlState.nodeVao = hasVao ? gl.createVertexArray() : null;
       pgGlState.edgeBufPos = gl.createBuffer();
       pgGlState.edgeBufCol = gl.createBuffer();
       pgGlState.quadBuf = quadBuf;
@@ -432,7 +481,7 @@
       const glCanvas = document.getElementById('projectGraphWebglCanvas');
       if (glCanvas) {
         glCanvas.classList.remove('active');
-        if (pgGlState.gl) {
+        if (pgGlState.gl && !(typeof pgGlState.gl.isContextLost === 'function' && pgGlState.gl.isContextLost())) {
           pgGlState.gl.clearColor(0, 0, 0, 0);
           pgGlState.gl.clear(pgGlState.gl.COLOR_BUFFER_BIT);
         }
@@ -440,7 +489,7 @@
     }
 
     function pgShouldUseWebglRenderer(nodeCount) {
-      if (pgGlState.failed) return false;
+      if (pgGlState.failed || pgGlState.contextLost) return false;
       const mode = pgState.renderMode || 'auto';
       if (mode === '2d') return false;
       if (mode === 'webgl2') return true;
@@ -448,10 +497,15 @@
     }
 
     function pgRenderWebgl2Scene(scene) {
+      if (pgGlState.contextLost) return false;
       const glCanvas = document.getElementById('projectGraphWebglCanvas');
       if (!glCanvas || !scene || !Array.isArray(scene.nodes)) return false;
       const state = pgInitWebgl2Context(glCanvas);
-      if (!state) return false;
+      if (!state || !state.gl || (typeof state.gl.isContextLost === 'function' && state.gl.isContextLost())) {
+        pgResetWebgl2Resources();
+        pgHideWebglCanvas();
+        return false;
+      }
 
       const gl = state.gl;
       const dpr = scene.dpr || 1;
@@ -529,6 +583,8 @@
 
         if (eCount > 0) {
           const ep = state.edgeProg;
+          const useEdgeVao = Boolean(state.edgeVao && typeof gl.bindVertexArray === 'function');
+          if (useEdgeVao) gl.bindVertexArray(state.edgeVao);
           gl.useProgram(ep);
           gl.uniform2f(gl.getUniformLocation(ep, 'u_res'), scene.w, scene.h);
           gl.uniform2f(gl.getUniformLocation(ep, 'u_cam'), pgState.camX, pgState.camY);
@@ -539,17 +595,27 @@
 
           gl.bindBuffer(gl.ARRAY_BUFFER, state.edgeBufPos);
           gl.bufferData(gl.ARRAY_BUFFER, posArr.subarray(0, eCount * 4), gl.DYNAMIC_DRAW);
-          gl.enableVertexAttribArray(posLoc);
-          gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
-          gl.vertexAttribDivisor(posLoc, 0);
+          if (posLoc >= 0) {
+            gl.enableVertexAttribArray(posLoc);
+            gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
+            gl.vertexAttribDivisor(posLoc, 0);
+          }
 
           gl.bindBuffer(gl.ARRAY_BUFFER, state.edgeBufCol);
           gl.bufferData(gl.ARRAY_BUFFER, colArr.subarray(0, eCount * 8), gl.DYNAMIC_DRAW);
-          gl.enableVertexAttribArray(colLoc);
-          gl.vertexAttribPointer(colLoc, 4, gl.FLOAT, false, 0, 0);
-          gl.vertexAttribDivisor(colLoc, 0);
+          if (colLoc >= 0) {
+            gl.enableVertexAttribArray(colLoc);
+            gl.vertexAttribPointer(colLoc, 4, gl.FLOAT, false, 0, 0);
+            gl.vertexAttribDivisor(colLoc, 0);
+          }
 
           gl.drawArrays(gl.LINES, 0, eCount * 2);
+          if (useEdgeVao) {
+            gl.bindVertexArray(null);
+          } else if (typeof gl.disableVertexAttribArray === 'function') {
+            if (posLoc >= 0) gl.disableVertexAttribArray(posLoc);
+            if (colLoc >= 0) gl.disableVertexAttribArray(colLoc);
+          }
         }
       }
 
@@ -567,8 +633,28 @@
           if (!n._inView) continue;
 
           const baseCol = pgGetClusterColor(n.clusterId);
-          const hs = scene.hasHotspotsLens ? (pgState.hotspotScoreMap.get(n.id) || 0) : 0;
-          const ss = scene.hasSemanticHeat ? (pgState.semanticScores.get(n.id) || 0) : 0;
+          let hs = 0;
+          if (scene.hasHotspotsLens && pgState.hotspotScoreMap) {
+            if (n.isFolder && Array.isArray(n.fileIds)) {
+              for (let k = 0; k < n.fileIds.length; k++) {
+                const v = pgState.hotspotScoreMap.get(n.fileIds[k]) || 0;
+                if (v > hs) hs = v;
+              }
+            } else {
+              hs = pgState.hotspotScoreMap.get(n.isSymbol && n.file ? n.file : n.id) || 0;
+            }
+          }
+          let ss = 0;
+          if (scene.hasSemanticHeat && pgState.semanticScores) {
+            if (n.isFolder && Array.isArray(n.fileIds)) {
+              for (let k = 0; k < n.fileIds.length; k++) {
+                const v = pgState.semanticScores.get(n.fileIds[k]) || 0;
+                if (v > ss) ss = v;
+              }
+            } else {
+              ss = pgState.semanticScores.get(n.isSymbol && n.file ? n.file : n.id) || 0;
+            }
+          }
           const waveHop = scene.hasBlastWave ? pgState.blastWaveMap.get(n.id) : undefined;
           const isCycle = Boolean(scene.hasCycleLens && scene.activeCycleNodes && scene.activeCycleNodes.has(n.id));
           const isPath = Boolean(scene.hasPathLens && pgState.pathNodeSet && pgState.pathNodeSet.has(n.id));
@@ -617,6 +703,8 @@
 
         if (nCount > 0) {
           const np = state.nodeProg;
+          const useNodeVao = Boolean(state.nodeVao && typeof gl.bindVertexArray === 'function');
+          if (useNodeVao) gl.bindVertexArray(state.nodeVao);
           gl.useProgram(np);
           gl.uniform2f(gl.getUniformLocation(np, 'u_res'), scene.w, scene.h);
           gl.uniform2f(gl.getUniformLocation(np, 'u_cam'), pgState.camX, pgState.camY);
@@ -624,9 +712,11 @@
 
           const cornerLoc = gl.getAttribLocation(np, 'a_corner');
           gl.bindBuffer(gl.ARRAY_BUFFER, state.quadBuf);
-          gl.enableVertexAttribArray(cornerLoc);
-          gl.vertexAttribPointer(cornerLoc, 2, gl.FLOAT, false, 0, 0);
-          gl.vertexAttribDivisor(cornerLoc, 0);
+          if (cornerLoc >= 0) {
+            gl.enableVertexAttribArray(cornerLoc);
+            gl.vertexAttribPointer(cornerLoc, 2, gl.FLOAT, false, 0, 0);
+            gl.vertexAttribDivisor(cornerLoc, 0);
+          }
 
           gl.bindBuffer(gl.ARRAY_BUFFER, state.nodeInstBuf);
           gl.bufferData(gl.ARRAY_BUFFER, nArr.subarray(0, nCount * STRIDE_FLOATS), gl.DYNAMIC_DRAW);
@@ -659,11 +749,23 @@
           gl.vertexAttribDivisor(shpLoc, 1);
 
           gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, nCount);
-          gl.vertexAttribDivisor(posLoc, 0);
-          gl.vertexAttribDivisor(radLoc, 0);
-          gl.vertexAttribDivisor(fillLoc, 0);
-          gl.vertexAttribDivisor(ringLoc, 0);
-          gl.vertexAttribDivisor(shpLoc, 0);
+          if (useNodeVao) {
+            gl.bindVertexArray(null);
+          } else {
+            gl.vertexAttribDivisor(posLoc, 0);
+            gl.vertexAttribDivisor(radLoc, 0);
+            gl.vertexAttribDivisor(fillLoc, 0);
+            gl.vertexAttribDivisor(ringLoc, 0);
+            gl.vertexAttribDivisor(shpLoc, 0);
+            if (typeof gl.disableVertexAttribArray === 'function') {
+              if (cornerLoc >= 0) gl.disableVertexAttribArray(cornerLoc);
+              if (posLoc >= 0) gl.disableVertexAttribArray(posLoc);
+              if (radLoc >= 0) gl.disableVertexAttribArray(radLoc);
+              if (fillLoc >= 0) gl.disableVertexAttribArray(fillLoc);
+              if (ringLoc >= 0) gl.disableVertexAttribArray(ringLoc);
+              if (shpLoc >= 0) gl.disableVertexAttribArray(shpLoc);
+            }
+          }
         }
       }
       return true;

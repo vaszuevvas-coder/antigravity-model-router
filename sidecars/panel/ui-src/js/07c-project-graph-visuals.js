@@ -4,22 +4,31 @@
 
     function pgComputeBundleCentroids(nodes, isLayered) {
       if (!Array.isArray(nodes) || nodes.length === 0) return null;
+      const scale = pgState.camScale || 1;
+      const halfW = (pgState.width || 600) * 0.5;
+      const halfH = (pgState.height || 420) * 0.5;
       const groups = new Map();
       for (let i = 0; i < nodes.length; i++) {
         const n = nodes[i];
+        const sx = Number.isFinite(n._sx)
+          ? n._sx
+          : (Number.isFinite(n.x) ? ((n.x - pgState.camX) * scale + halfW) : NaN);
+        const sy = Number.isFinite(n._sy)
+          ? n._sy
+          : (Number.isFinite(n.y) ? ((n.y - pgState.camY) * scale + halfH) : NaN);
+        if (!Number.isFinite(sx) || !Number.isFinite(sy)) continue;
         const gk = n.subsystemKey || n.clusterId || 'root';
         let g = groups.get(gk);
         if (!g) {
           g = { sx: 0, sy: 0, count: 0 };
           groups.set(gk, g);
         }
-        g.sx += n._sx;
-        g.sy += n._sy;
+        g.sx += sx;
+        g.sy += sy;
         g.count += 1;
       }
-      const scale = pgState.camScale || 1;
-      const centerSx = (pgState.width || 600) * 0.5 - pgState.camX * scale;
-      const centerSy = (pgState.height || 420) * 0.5 - pgState.camY * scale;
+      const centerSx = halfW - pgState.camX * scale;
+      const centerSy = halfH - pgState.camY * scale;
       const centroids = new Map();
       groups.forEach(function (g, gk) {
         if (g.count > 0) {
@@ -90,7 +99,7 @@
         const dist = Math.sqrt(dx * dx + dy * dy) || 1;
         const nx = -dy / dist;
         const ny = dx / dist;
-        const bidirPush = e._isBidir ? (e.source.id < e.target.id ? 14 : -14) : 0;
+        const bidirPush = e._isBidir ? 14 : 0;
 
         let cx = mx + nx * bidirPush;
         let cy = my + ny * bidirPush;
@@ -267,13 +276,16 @@
       const target = typeof pgResolveFileTargetFromNode === 'function'
         ? pgResolveFileTargetFromNode(fileId)
         : String(fileId || '').trim();
-      if (!target || pgState.symbolLoading) return;
+      if (!target) return;
+      if (pgState.symbolLoading && pgState._pendingSymbolTarget === target) return;
 
+      const seq = (pgState.symbolSeq = (pgState.symbolSeq || 0) + 1);
+      const wasOpen = Boolean(pgState.open);
+      pgState._pendingSymbolTarget = target;
       if (pgState.viewLevel !== 'symbols') {
         pgState.symbolReturnLevel = (pgState.viewLevel === 'folders' && !pgState.drillFolder) ? 'folders' : 'files';
       }
       pgState.symbolLoading = true;
-      pgState.symbolFile = target;
       const emptyEl = document.getElementById('pgEmptyState');
       const emptyTitle = document.getElementById('pgEmptyTitle');
       const emptySub = document.getElementById('pgEmptySub');
@@ -288,12 +300,15 @@
         params.set('file', target);
         if (typeof pgAppendWorkspaceParam === 'function') pgAppendWorkspaceParam(params);
         const res = await panelFetch('/api/project-graph/symbols?' + params.toString());
+        if (seq !== pgState.symbolSeq || (wasOpen && !pgState.open)) return;
         const data = await res.json();
+        if (seq !== pgState.symbolSeq || (wasOpen && !pgState.open)) return;
         if (!data || !data.ok) {
           if (emptyEl) emptyEl.style.display = 'none';
           flashStatus((data && data.error) || L('Не удалось построить граф символов', 'Failed to build symbol graph'));
           return;
         }
+        pgState.symbolFile = target;
         pgState.viewLevel = 'symbols';
         pgState.activeClusterId = '';
         pgState.selectedNodeId = '';
@@ -302,6 +317,10 @@
           pgState.nodes = [];
           pgState.edges = [];
           pgState.graphData = data;
+          pgState.nodeById = new Map();
+          pgState.inNeighbors = new Map();
+          pgState.outNeighbors = new Map();
+          pgState.spatialTree = null;
           pgRenderToolbarAndStats();
           pgRenderClusterPills();
           pgRenderInspector();
@@ -316,10 +335,14 @@
         if (emptyEl) emptyEl.style.display = 'none';
         pgHydrateSimulation(data);
       } catch {
+        if (seq !== pgState.symbolSeq || (wasOpen && !pgState.open)) return;
         if (emptyEl) emptyEl.style.display = 'none';
         flashStatus(L('Ошибка загрузки AST-символов', 'Failed to load AST symbols'));
       } finally {
-        pgState.symbolLoading = false;
+        if (seq === pgState.symbolSeq) {
+          pgState.symbolLoading = false;
+          pgState._pendingSymbolTarget = '';
+        }
       }
     }
 
@@ -348,13 +371,31 @@
     function pgExitSymbolsLevel(targetLevel) {
       const prevFile = pgState.symbolFile || '';
       const dest = targetLevel === 'folders' ? 'folders' : 'files';
+      pgState.symbolSeq = (pgState.symbolSeq || 0) + 1;
+      pgState.symbolLoading = false;
+      pgState._pendingSymbolTarget = '';
       pgState.viewLevel = dest;
       pgState.symbolFile = '';
       pgState.symbolGraphData = null;
       pgState.activeClusterId = '';
-      pgState.selectedNodeId = (dest === 'files' && prevFile) ? prevFile : '';
+      if (dest === 'folders') {
+        pgState.drillFolder = '';
+        pgState.activeLayerTier = null;
+        pgState.hoveredLayerTier = null;
+        pgState.layerHeaderRects = [];
+        pgState.selectedNodeId = '';
+      } else {
+        pgState.selectedNodeId = prevFile ? prevFile : '';
+      }
       const emptyEl = document.getElementById('pgEmptyState');
       if (emptyEl) emptyEl.style.display = 'none';
+      if (dest === 'folders' && pgState.mode === 'local') {
+        pgState.mode = 'global';
+        pgState.focusFile = '';
+        pgRenderToolbarAndStats();
+        void pgLoadGraph({ silent: true });
+        return;
+      }
       if (pgState.rawGraphData) {
         pgHydrateSimulation(pgState.rawGraphData);
       } else {
@@ -366,6 +407,12 @@
       pgState.semanticSearchEnabled = !pgState.semanticSearchEnabled;
       pgRenderToolbarAndStats();
       if (!pgState.semanticSearchEnabled) {
+        if (pgState.semanticTimer) {
+          clearTimeout(pgState.semanticTimer);
+          pgState.semanticTimer = 0;
+        }
+        pgState.semanticSeq = (pgState.semanticSeq || 0) + 1;
+        pgState.semanticLoading = false;
         pgState.semanticScores = new Map();
         pgState.semanticQuery = '';
         pgState.semanticMode = '';
@@ -389,13 +436,21 @@
       }
       const clean = String(q || '').trim();
       if (!pgState.semanticSearchEnabled || clean.length < 2) {
+        pgState.semanticSeq = (pgState.semanticSeq || 0) + 1;
+        pgState.semanticLoading = false;
         pgState.semanticScores = new Map();
         pgState.semanticQuery = '';
+        pgState.semanticMode = '';
         if (typeof pgRenderLegendExtra === 'function') pgRenderLegendExtra();
+        pgRenderInspector();
+        pgStartLoop();
         return;
       }
+      const wasOpen = Boolean(pgState.open);
       pgState.semanticTimer = setTimeout(function () {
         pgState.semanticTimer = 0;
+        if ((wasOpen && !pgState.open) || !pgState.semanticSearchEnabled) return;
+        if (String(pgState.searchQuery || '').trim() !== clean) return;
         void pgRunSemanticSearch(clean);
       }, 240);
     }
@@ -403,9 +458,12 @@
     async function pgRunSemanticSearch(q) {
       const clean = String(q || '').trim();
       if (!pgState.semanticSearchEnabled || clean.length < 2) {
+        pgState.semanticSeq = (pgState.semanticSeq || 0) + 1;
+        pgState.semanticLoading = false;
         pgState.semanticScores = new Map();
         return;
       }
+      const wasOpen = Boolean(pgState.open);
       const seq = ++pgState.semanticSeq;
       pgState.semanticLoading = true;
       pgState.semanticQuery = clean;
@@ -414,8 +472,11 @@
         params.set('q', clean);
         if (typeof pgAppendWorkspaceParam === 'function') pgAppendWorkspaceParam(params);
         const res = await panelFetch('/api/project-graph/semantic-search?' + params.toString());
+        if (seq !== pgState.semanticSeq || !pgState.semanticSearchEnabled || (wasOpen && !pgState.open)) return;
         const data = await res.json();
-        if (seq !== pgState.semanticSeq || !pgState.semanticSearchEnabled) return;
+        if (seq !== pgState.semanticSeq || !pgState.semanticSearchEnabled || (wasOpen && !pgState.open)) return;
+        const curSearch = String(pgState.searchQuery || '').trim();
+        if (pgState.semanticQuery !== clean || (curSearch && curSearch !== clean)) return;
         const map = new Map();
         if (data && data.ok && data.scoresByFile && typeof data.scoresByFile === 'object') {
           Object.keys(data.scoresByFile).forEach(function (file) {

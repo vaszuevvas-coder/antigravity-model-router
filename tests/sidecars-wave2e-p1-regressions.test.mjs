@@ -1479,3 +1479,279 @@ test('AUD-624, AUD-623, AUD-625: git-diff/path async races and folder >20 files 
   ctx.pgToggleNodeInCart('folder:core');
   assert.equal(ctx.pgState.contextCart.size, 0, 'Second click on folder >20 files must untoggle it');
 });
+
+test('AUD-628, AUD-629, AUD-630, AUD-631, AUD-632: bundle centroids/bidir edges, symbol race, folder exit, and semantic clear race', async () => {
+  const visSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/07c-project-graph-visuals.js'), 'utf8');
+  const pgSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/07-project-graph.js'), 'utf8');
+
+  // Verify AUD-628 ordering in pgDrawGraph (projection loop precedes pgComputeBundleCentroids)
+  const projIdx = pgSrc.indexOf('n._sx = (n.x - pgState.camX) * scale + halfW;');
+  const centIdx = pgSrc.indexOf('pgComputeBundleCentroids(nodes, isLayered)');
+  assert.ok(projIdx > 0 && centIdx > projIdx, 'pgDrawGraph must project _sx/_sy before calling pgComputeBundleCentroids');
+
+  let resolveSymA = null;
+  let resolveSemA = null;
+  const emptyEl = { style: { display: 'none' } };
+
+  const ctx = vm.createContext({
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Math,
+    Map,
+    Set,
+    URLSearchParams,
+    Promise,
+    setTimeout,
+    clearTimeout,
+    pgState: {
+      open: true,
+      camX: 0,
+      camY: 0,
+      camScale: 1,
+      width: 800,
+      height: 600,
+      viewLevel: 'files',
+      mode: 'local',
+      focusFile: 'a.js',
+      drillFolder: 'core',
+      rawGraphData: { nodes: [{ id: 'a.js' }], edges: [] },
+      symbolFile: '',
+      symbolGraphData: null,
+      symbolLoading: false,
+      symbolSeq: 0,
+      symbolReturnLevel: 'files',
+      semanticSearchEnabled: true,
+      semanticLoading: false,
+      semanticQuery: 'auth',
+      semanticMode: '',
+      semanticScores: new Map(),
+      semanticTimer: 0,
+      semanticSeq: 0,
+      searchQuery: 'auth',
+      nodeById: new Map(),
+    },
+    document: { getElementById: (id) => (id === 'pgEmptyState' ? emptyEl : null) },
+    pgAppendWorkspaceParam() {},
+    pgResolveFileTargetFromNode: (x) => String(x || ''),
+    pgRenderToolbarAndStats() {},
+    pgRenderClusterPills() {},
+    pgRenderInspector() {},
+    pgDrawGraph() {},
+    pgStartLoop() {},
+    pgHydrateSimulation() {},
+    pgLoadGraph() {},
+    pgRenderLegendExtra() {},
+    flashStatus() {},
+    L: (ru, en) => en,
+    panelFetch(url) {
+      if (String(url).startsWith('/api/project-graph/symbols')) {
+        return new Promise((r) => {
+          resolveSymA = () => r({ ok: true, json: async () => ({ ok: true, nodes: [{ id: 'sym:a#f:1' }], edges: [] }) });
+        });
+      }
+      if (String(url).startsWith('/api/project-graph/semantic-search')) {
+        return new Promise((r) => {
+          resolveSemA = () => r({ ok: true, json: async () => ({ ok: true, scoresByFile: { 'a.js': 0.9 }, matches: [{ file: 'a.js' }] }) });
+        });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ ok: true }) });
+    },
+  });
+
+  const blockVis = extractJsBlock(visSrc, /function pgComputeBundleCentroids\(/, /\n\s*function pgBuildMermaidDiagram\(/);
+  vm.runInContext(blockVis, ctx);
+
+  // AUD-628: pgComputeBundleCentroids handles nodes without _sx/_sy using x/y projection
+  const cents = ctx.pgComputeBundleCentroids([
+    { id: 'n1', subsystemKey: 'core', x: 100, y: 50 },
+    { id: 'n2', subsystemKey: 'core', x: 200, y: 150 },
+  ], false);
+  const coreC = cents.get('core');
+  assert.ok(Number.isFinite(coreC.x) && Number.isFinite(coreC.y));
+  assert.equal(coreC.x, 550); // (100+400 + 200+400)/2 = 550
+  assert.equal(coreC.y, 400); // (50+300 + 150+300)/2 = 400
+
+  // AUD-629: bidir edges A->B and B->A in non-layered mode have distinct control points
+  const nodeA = { id: 'a', subsystemKey: 's1', _sr: 6 };
+  const nodeB = { id: 'b', subsystemKey: 's1', _sr: 6 };
+  const gAB = ctx.pgComputeBundledEdgeGeom({ source: nodeA, target: nodeB, _isBidir: true }, 100, 100, 300, 100, false, false, cents, false);
+  const gBA = ctx.pgComputeBundledEdgeGeom({ source: nodeB, target: nodeA, _isBidir: true }, 300, 100, 100, 100, false, false, cents, false);
+  assert.notEqual(gAB.cy, gBA.cy, 'Bidirectional edges must bow to opposite sides');
+
+  // AUD-630: pgOpenFileSymbols cancels/ignores stale response if modal closes or view switches, and leaves symbolFile intact on failure
+  const symP = ctx.pgOpenFileSymbols('bad.js');
+  assert.equal(ctx.pgState.symbolFile, '', 'symbolFile must not be polluted before fetch succeeds');
+  ctx.pgState.open = false;
+  resolveSymA();
+  await symP;
+  assert.equal(ctx.pgState.viewLevel, 'files', 'Stale symbols response after close must not hijack viewLevel');
+
+  // AUD-631: pgExitSymbolsLevel('folders') clears drillFolder and resets mode to global
+  ctx.pgState.open = true;
+  ctx.pgState.viewLevel = 'symbols';
+  ctx.pgState.drillFolder = 'core';
+  ctx.pgState.mode = 'local';
+  ctx.pgState.focusFile = 'a.js';
+  ctx.pgExitSymbolsLevel('folders');
+  assert.equal(ctx.pgState.drillFolder, '');
+  assert.equal(ctx.pgState.mode, 'global');
+  assert.equal(ctx.pgState.focusFile, '');
+
+  // AUD-632: clearing semantic search mid-flight prevents stale response from repopulating semanticScores
+  const semP = ctx.pgRunSemanticSearch('auth');
+  ctx.pgState.searchQuery = '';
+  ctx.pgScheduleSemanticSearch('');
+  resolveSemA();
+  await semP;
+  assert.equal(ctx.pgState.semanticScores.size, 0, 'Cleared semantic search must stay empty');
+});
+
+test('AUD-635, AUD-636, AUD-634: WebGL2 context loss fallback, VAO/attribute isolation, and folder/symbol heatmaps', () => {
+  const spatialSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/07d-project-graph-spatial.js'), 'utf8');
+
+  let contextLostFlag = false;
+  const enabledAttribs = new Set();
+  const divisors = new Map();
+  let boundVao = null;
+  let nextVaoId = 1;
+  const vaos = new Map();
+  let deletedPrograms = 0;
+
+  const mockGl = {
+    VERTEX_SHADER: 1,
+    FRAGMENT_SHADER: 2,
+    COMPILE_STATUS: 3,
+    LINK_STATUS: 4,
+    ARRAY_BUFFER: 5,
+    STATIC_DRAW: 6,
+    DYNAMIC_DRAW: 7,
+    COLOR_BUFFER_BIT: 8,
+    BLEND: 9,
+    ONE: 10,
+    ONE_MINUS_SRC_ALPHA: 11,
+    LINES: 12,
+    TRIANGLE_STRIP: 13,
+    FLOAT: 14,
+    isContextLost: () => contextLostFlag,
+    createShader: () => ({}),
+    shaderSource() {},
+    compileShader() {},
+    getShaderParameter: () => true,
+    deleteShader() {},
+    createProgram: () => ({}),
+    attachShader() {},
+    linkProgram() {},
+    getProgramParameter: () => true,
+    deleteProgram() { deletedPrograms += 1; },
+    createBuffer: () => ({}),
+    bindBuffer() {},
+    bufferData() {},
+    createVertexArray() { const id = { id: nextVaoId++ }; vaos.set(id, new Set()); return id; },
+    bindVertexArray(v) { boundVao = v; },
+    viewport() {},
+    clearColor() {},
+    clear() {},
+    enable() {},
+    blendFunc() {},
+    useProgram() {},
+    getUniformLocation: () => ({}),
+    uniform2f() {},
+    uniform1f() {},
+    getAttribLocation: (_, name) => ({ a_pos: 0, a_color: 1, a_corner: 0, a_nodePos: 1, a_radius: 2, a_fillColor: 3, a_ringColor: 4, a_shape: 5 }[name] ?? 0),
+    enableVertexAttribArray(loc) {
+      if (boundVao) vaos.get(boundVao).add(loc);
+      else enabledAttribs.add(loc);
+    },
+    disableVertexAttribArray(loc) {
+      if (boundVao) vaos.get(boundVao).delete(loc);
+      else enabledAttribs.delete(loc);
+    },
+    vertexAttribPointer() {},
+    vertexAttribDivisor(loc, d) { divisors.set(loc, d); },
+    drawArrays() {
+      // AUD-636: When edgeProg draws, either isolated edgeVao has <=2 attribs or default VAO has <=2 enabled
+      const activeSet = boundVao ? vaos.get(boundVao) : enabledAttribs;
+      assert.ok(activeSet.size <= 2, 'Edge pass must not inherit dangling node vertex attributes');
+    },
+    drawArraysInstanced() {},
+  };
+
+  const listeners = new Map();
+  const glCanvas = {
+    width: 0,
+    height: 0,
+    classList: { add() {}, remove() {} },
+    getContext: () => mockGl,
+    addEventListener: (ev, fn) => listeners.set(ev, fn),
+  };
+
+  let drawGraphCalls = 0;
+  const ctx = vm.createContext({
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Math,
+    Map,
+    Set,
+    Float32Array,
+    pgState: {
+      open: true,
+      camX: 0,
+      camY: 0,
+      camScale: 1,
+      renderMode: 'webgl2',
+      lens: 'hotspots',
+      selectedNodeId: '',
+      hoveredNodeId: '',
+      hotspotScoreMap: new Map([['core/a.js', 0.9]]),
+      semanticScores: new Map([['core/a.js', 0.8]]),
+      blastWaveMap: new Map(),
+      pathNodeSet: new Set(),
+      pathEdgeSet: new Set(),
+      contextCart: new Set(),
+    },
+    document: { getElementById: (id) => (id === 'projectGraphWebglCanvas' ? glCanvas : null) },
+    pgGetClusterColor: () => '#60a5fa',
+    pgGetHotspotColor: () => '#ff453a',
+    pgNodeMatchesFilters: () => true,
+    pgDrawGraph() { drawGraphCalls += 1; },
+  });
+
+  const blockSpatial = extractJsBlock(spatialSrc, /const pgGlState =/, /\n\s*\(function initProjectGraphStandaloneBoot/);
+  vm.runInContext(blockSpatial + '\nthis.__getGlState = () => pgGlState;', ctx);
+
+  const folderNode = { id: 'folder:core', isFolder: true, fileIds: ['core/a.js'], clusterId: 'c1', x: 0, y: 0, _inView: true, _bh: 36 };
+  const symNode = { id: 'sym:core/a.js#fn:1', isSymbol: true, file: 'core/a.js', clusterId: 'c1', x: 10, y: 10, _inView: true, _sr: 5 };
+  const scene = {
+    w: 800,
+    h: 600,
+    dpr: 1,
+    scale: 1,
+    edges: [{ source: folderNode, target: symNode }],
+    nodes: [folderNode, symNode],
+    hasHotspotsLens: true,
+    hasSemanticHeat: true,
+  };
+
+  // Frame 1 & Frame 2: AUD-636 VAO isolation passes on consecutive frames, and AUD-634 resolves folder/symbol hs & ss
+  assert.equal(ctx.pgRenderWebgl2Scene(scene), true);
+  assert.equal(ctx.pgRenderWebgl2Scene(scene), true);
+  const instArr = ctx.__getGlState().nodeInstArr;
+  // Both folderNode (idx 0) and symNode (idx 1) must have hotspot fill (#ff453a: r>0.9) and semantic ring (#10b981: g>0.7, a>0.9)
+  assert.ok(instArr[3] > 0.9 && instArr[8] > 0.7 && instArr[10] > 0.9, 'Folder node must resolve hotspot and semantic scores from n.fileIds in WebGL2');
+  assert.ok(instArr[12 + 3] > 0.9 && instArr[12 + 8] > 0.7 && instArr[12 + 10] > 0.9, 'Symbol node must resolve hotspot and semantic scores from n.file in WebGL2');
+
+  // AUD-635: WebGL2 context loss falls back cleanly (returns false so 2D fallback draws) and restores on webglcontextrestored
+  contextLostFlag = true;
+  assert.equal(ctx.pgRenderWebgl2Scene(scene), false, 'Lost WebGL2 context must return false for 2D fallback');
+  assert.equal(ctx.pgShouldUseWebglRenderer(2000), false);
+  listeners.get('webglcontextrestored')();
+  contextLostFlag = false;
+  assert.equal(ctx.pgShouldUseWebglRenderer(2000), true);
+  assert.ok(drawGraphCalls >= 1);
+});
