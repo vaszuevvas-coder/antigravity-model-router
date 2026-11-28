@@ -98,10 +98,15 @@ export class LspFrameDecoder {
 
     const messages = [];
     while (this.buffer.length > 0) {
-      let sepIdx = this.buffer.indexOf(HEADER_DELIM_CRLF);
-      let sepLen = 4;
-      if (sepIdx === -1) {
-        sepIdx = this.buffer.indexOf(HEADER_DELIM_LF);
+      const crlfIdx = this.buffer.indexOf(HEADER_DELIM_CRLF);
+      const lfIdx = this.buffer.indexOf(HEADER_DELIM_LF);
+      let sepIdx = -1;
+      let sepLen = 0;
+      if (crlfIdx !== -1 && (lfIdx === -1 || crlfIdx <= lfIdx)) {
+        sepIdx = crlfIdx;
+        sepLen = 4;
+      } else if (lfIdx !== -1) {
+        sepIdx = lfIdx;
         sepLen = 2;
       }
       if (sepIdx === -1) break;
@@ -418,6 +423,10 @@ export function applyWorkspaceEditToText(originalText = '', workspaceEdit = null
     if (text.charCodeAt(i) === 10) lineStarts.push(i + 1);
   }
   const posToOffset = (pos) => {
+    const rawLine = Number(pos?.line);
+    if (Number.isFinite(rawLine) && rawLine >= lineStarts.length) {
+      return text.length;
+    }
     const line = clampNum(pos?.line, 0, Math.max(0, lineStarts.length - 1), 0);
     const char = clampNum(pos?.character, 0, 100_000, 0);
     const lineStart = lineStarts[line] ?? text.length;
@@ -492,6 +501,7 @@ class LspSession {
     this.nextId = 1;
     this.pending = new Map(); // id -> { resolve, reject, timer }
     this.openDocs = new Map(); // normUri -> { uri, languageId, version, sha1, text, diagnostics, updatedAt }
+    this.unopenedDiagnostics = new Map(); // normUri -> { uri, diagnostics, updatedAt }
     this.diagWaiters = new Map(); // normUri -> Array<{ resolve, timer }>
     this.initPromise = null;
     this.initialized = false;
@@ -535,7 +545,7 @@ class LspSession {
       if (oldestKey === undefined) break;
       const evicted = this.openDocs.get(oldestKey);
       this.openDocs.delete(oldestKey);
-      if (evicted?.uri && this.initialized && this.proc && !this.proc.killed) {
+      if (evicted?.uri && evicted.version > 0 && this.initialized && this.proc && !this.proc.killed) {
         try {
           this.sendNotification('textDocument/didClose', { textDocument: { uri: evicted.uri } });
         } catch {}
@@ -662,19 +672,23 @@ class LspSession {
       if (msg.method === 'textDocument/publishDiagnostics' && msg.params?.uri) {
         const key = normalizeUriKey(msg.params.uri);
         const diags = Array.isArray(msg.params.diagnostics) ? msg.params.diagnostics : [];
-        const prev = this.openDocs.get(key) || {
-          uri: msg.params.uri,
-          languageId: '',
-          version: 0,
-          sha1: '',
-          text: '',
-          diagnostics: [],
-          updatedAt: Date.now(),
-        };
-        prev.diagnostics = diags;
-        prev.diagnosticsReceived = true;
-        prev.updatedAt = Date.now();
-        this._setOpenDoc(key, prev);
+        const existingOpen = this.openDocs.get(key);
+        if (existingOpen) {
+          existingOpen.diagnostics = diags;
+          existingOpen.diagnosticsReceived = true;
+          existingOpen.updatedAt = Date.now();
+        } else {
+          while (!this.unopenedDiagnostics.has(key) && this.unopenedDiagnostics.size >= 256) {
+            const oldestKey = this.unopenedDiagnostics.keys().next().value;
+            if (oldestKey === undefined) break;
+            this.unopenedDiagnostics.delete(oldestKey);
+          }
+          this.unopenedDiagnostics.set(key, {
+            uri: msg.params.uri,
+            diagnostics: diags,
+            updatedAt: Date.now(),
+          });
+        }
 
         const waiters = this.diagWaiters.get(key);
         if (waiters && waiters.length > 0) {
@@ -698,6 +712,7 @@ class LspSession {
     this.initPromise = null;
     if (prevProc) this._terminateProc(prevProc);
     this.openDocs.clear();
+    this.unopenedDiagnostics.clear();
     this.decoder.reset();
     for (const [, entry] of this.pending.entries()) {
       clearTimeout(entry.timer);
@@ -756,21 +771,23 @@ class LspSession {
     const existing = this.openDocs.get(key);
 
     if (!existing || existing.version === 0) {
+      const preDiag = this.unopenedDiagnostics.get(key);
+      if (preDiag) this.unopenedDiagnostics.delete(key);
       const doc = {
         uri,
         languageId,
         version: 1,
         sha1: nextSha1,
         text: nextText,
-        diagnostics: existing?.diagnostics || [],
-        diagnosticsReceived: false,
+        diagnostics: existing?.diagnostics || preDiag?.diagnostics || [],
+        diagnosticsReceived: Boolean(preDiag),
         updatedAt: Date.now(),
       };
       this._setOpenDoc(key, doc);
       this.sendNotification('textDocument/didOpen', {
         textDocument: { uri, languageId, version: 1, text: nextText },
       });
-      return { uri, key, version: 1, changed: true, diagnosticsReceived: false };
+      return { uri, key, version: 1, changed: true, diagnosticsReceived: Boolean(preDiag) };
     }
 
     if (existing.sha1 === nextSha1) {
@@ -804,7 +821,7 @@ class LspSession {
         const idx = waiter ? list.indexOf(waiter) : -1;
         if (idx !== -1) list.splice(idx, 1);
         if (list.length === 0) this.diagWaiters.delete(uriKey);
-        const cached = this.openDocs.get(uriKey)?.diagnostics || [];
+        const cached = this.openDocs.get(uriKey)?.diagnostics || this.unopenedDiagnostics.get(uriKey)?.diagnostics || [];
         resolveWait({ fresh: false, diagnostics: cached });
       }, Math.max(10, Number(waitMs) || 45));
       if (typeof timer.unref === 'function') timer.unref();

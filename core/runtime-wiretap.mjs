@@ -31,6 +31,13 @@ function asStr(val, maxLen = 4096) {
   return val.replace(/\0/g, '').slice(0, maxLen);
 }
 
+function parseOptionalExitCode(raw) {
+  if (raw === null || raw === undefined || typeof raw === 'boolean') return null;
+  if (typeof raw === 'string' && !raw.trim()) return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
 function normWsKey(wsPath = '') {
   const clean = asStr(wsPath, 1024).trim();
   if (!clean || BLOCKED_KEYS.has(clean)) return '';
@@ -97,7 +104,7 @@ function extractTopLocalFrame(wsRoot = '', cleanError = '') {
   const absRoot = wsRoot ? resolve(wsRoot) : process.cwd();
   const candidates = [];
   const lines = asStr(cleanError, 8000).split(/\r?\n/);
-  const jsRe = /(?:file:\/\/\/|\(|\s)([A-Za-z]:[\\/][^():\r\n]+\.[a-zA-Z0-9]+|[^()\s:]+\.[cm]?[jt]sx?):(\d+)(?::(\d+))?/;
+  const jsRe = /(?:^|\(|\s)(file:\/\/\/(?:[A-Za-z](?::|%3[Aa]))?[^():\r\n]+\.[a-zA-Z0-9]+|[A-Za-z]:[\\/][^():\r\n]+\.[a-zA-Z0-9]+|[^()\s:]+\.[cm]?[jt]sx?):(\d+)(?::(\d+))?/;
   const pyRe = /File\s+"([^"]+)",\s+line\s+(\d+)/;
 
   for (const line of lines) {
@@ -149,7 +156,7 @@ function extractHeadlineError(maskedText = '', lang = 'ru') {
   const lines = asStr(maskedText, 6000)
     .split(/\r?\n/)
     .map((l) => l.trim())
-    .filter(Boolean);
+    .filter((l) => Boolean(l) && !/^\[[^\]]*OBS-MASK[^\]]*\]/i.test(l));
   const errLine = lines.find((l) => /(?:Error|Exception|AssertionError|TypeError|ReferenceError|SyntaxError|FAIL|panic:)/i.test(l));
   const fallback = normalizeLang(lang, 'ru') === 'en' ? 'Unknown runtime error' : 'Неизвестная ошибка выполнения';
   return (errLine || lines[0] || fallback).slice(0, 220);
@@ -182,7 +189,8 @@ export function ingestRuntimeFault(opts = {}) {
   }
 
   const wsRoot = resolve(asStr(safeOpts.workspaceRoot, 1024).trim() || process.cwd());
-  const effExitCode = Number.isFinite(Number(safeOpts.exitCode)) ? Number(safeOpts.exitCode) : 1;
+  const parsedExitCode = parseOptionalExitCode(safeOpts.exitCode);
+  const effExitCode = parsedExitCode !== null ? parsedExitCode : 1;
   const ansiClean = redactSecretsInText(rawError.replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, ''));
   const frame = extractTopLocalFrame(wsRoot, ansiClean);
   const masked = maskTerminalOutput(rawError, effExitCode, {
@@ -219,7 +227,7 @@ export function ingestRuntimeFault(opts = {}) {
         ...prev,
         occurrences: Number(prev.occurrences || 1) + 1,
         lastSeenAt: nowIso,
-        exitCode: Number.isFinite(Number(safeOpts.exitCode)) ? Number(safeOpts.exitCode) : prev.exitCode,
+        exitCode: parsedExitCode !== null ? parsedExitCode : prev.exitCode,
         codeFrame: frame?.codeFrame || prev.codeFrame || '',
       };
       list.splice(existingIdx, 1);
@@ -234,7 +242,7 @@ export function ingestRuntimeFault(opts = {}) {
         line: frame?.line || 0,
         codeFrame: frame?.codeFrame || '',
         excerpt: cleanText.slice(0, 1200),
-        exitCode: Number.isFinite(Number(safeOpts.exitCode)) ? Number(safeOpts.exitCode) : 1,
+        exitCode: effExitCode,
         normHash,
         sim,
         occurrences: 1,
@@ -287,6 +295,14 @@ export function getLatestWiretapFaults(workspaceRoot = '', opts = {}) {
 export function clearWiretapFaults(workspaceRoot = '', opts = {}) {
   const safeOpts = asObj(opts);
   const wsKey = normWsKey(workspaceRoot);
+  const hasExplicitInput =
+    workspaceRoot !== '' &&
+    workspaceRoot !== undefined &&
+    workspaceRoot !== null &&
+    (typeof workspaceRoot !== 'string' || workspaceRoot.trim().length > 0);
+  if (hasExplicitInput && !wsKey) {
+    return { ok: false, cleared: false };
+  }
   const { file } = resolveWiretapFile(safeOpts.cacheDir);
   if (!existsSync(file)) return { ok: true, cleared: true };
   withFileLockSync(file, () => {
@@ -431,11 +447,13 @@ export function runAutomatedGitBisect(opts = {}) {
   const baseCache = asStr(safeOpts.cacheDir, 1024).trim() ? resolve(asStr(safeOpts.cacheDir, 1024).trim()) : getDefaultCacheDir();
   if (!existsSync(baseCache)) mkdirSync(baseCache, { recursive: true });
   const wtDir = join(baseCache, `bisect-wt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+  const gitEnv = { ...process.env, LC_ALL: 'C', LANG: 'C', LANGUAGE: 'C' };
 
   try {
     execFileSync('git', ['worktree', 'add', '--detach', wtDir, badSha], {
       cwd: repoRoot,
       encoding: 'utf8',
+      env: gitEnv,
       timeout: 15_000,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -444,6 +462,7 @@ export function runAutomatedGitBisect(opts = {}) {
     const startOut = String(execFileSync('git', ['bisect', 'start', badSha, goodSha], {
       cwd: wtDir,
       encoding: 'utf8',
+      env: gitEnv,
       timeout: 10_000,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -491,6 +510,7 @@ export function runAutomatedGitBisect(opts = {}) {
       const stepOut = String(execFileSync('git', ['bisect', mark], {
         cwd: wtDir,
         encoding: 'utf8',
+        env: gitEnv,
         timeout: 10_000,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -518,6 +538,7 @@ export function runAutomatedGitBisect(opts = {}) {
     const metaRaw = String(execFileSync('git', ['show', '--no-patch', '--format=%H%n%s%n%an', culpritCommit], {
       cwd: wtDir,
       encoding: 'utf8',
+      env: gitEnv,
       timeout: 5000,
       windowsHide: true,
     }) || '').trim();
@@ -525,6 +546,7 @@ export function runAutomatedGitBisect(opts = {}) {
     const filesRaw = String(execFileSync('git', ['-c', 'core.quotepath=false', 'diff-tree', '--no-commit-id', '--name-only', '-r', culpritCommit], {
       cwd: wtDir,
       encoding: 'utf8',
+      env: gitEnv,
       timeout: 5000,
       windowsHide: true,
     }) || '').trim();
@@ -546,11 +568,11 @@ export function runAutomatedGitBisect(opts = {}) {
   } finally {
     try {
       if (existsSync(wtDir)) {
-        execFileSync('git', ['bisect', 'reset'], { cwd: wtDir, windowsHide: true, stdio: 'ignore', timeout: 4000 });
+        execFileSync('git', ['bisect', 'reset'], { cwd: wtDir, env: gitEnv, windowsHide: true, stdio: 'ignore', timeout: 4000 });
       }
     } catch {}
     try {
-      execFileSync('git', ['worktree', 'remove', '--force', wtDir], { cwd: repoRoot, windowsHide: true, stdio: 'ignore', timeout: 6000 });
+      execFileSync('git', ['worktree', 'remove', '--force', wtDir], { cwd: repoRoot, env: gitEnv, windowsHide: true, stdio: 'ignore', timeout: 6000 });
     } catch {}
     try {
       if (existsSync(wtDir)) {
@@ -558,7 +580,7 @@ export function runAutomatedGitBisect(opts = {}) {
       }
     } catch {}
     try {
-      execFileSync('git', ['worktree', 'prune'], { cwd: repoRoot, windowsHide: true, stdio: 'ignore', timeout: 4000 });
+      execFileSync('git', ['worktree', 'prune'], { cwd: repoRoot, env: gitEnv, windowsHide: true, stdio: 'ignore', timeout: 4000 });
     } catch {}
   }
 }

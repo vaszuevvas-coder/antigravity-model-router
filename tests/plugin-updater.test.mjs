@@ -241,7 +241,11 @@ test('4. applyPluginUpdate downloads, extracts, installs, preserves router-state
         fs.mkdirSync(path.join(inner, 'core'), { recursive: true });
         fs.writeFileSync(
           path.join(inner, 'plugin.json'),
-          JSON.stringify({ name: 'antigravity-model-router', version: '3.38.0' }, null, 2),
+          JSON.stringify({
+            name: 'antigravity-model-router',
+            version: '3.38.0',
+            repository: { type: 'git', url: 'https://github.com/vaszuevvas-coder/antigravity-model-router.git' },
+          }, null, 2),
           'utf8'
         );
         fs.writeFileSync(
@@ -328,7 +332,11 @@ test('5. applyPluginUpdate streams body.getReader() chunks and tracks downloaded
         fs.mkdirSync(inner, { recursive: true });
         fs.writeFileSync(
           path.join(inner, 'plugin.json'),
-          JSON.stringify({ name: 'antigravity-model-router', version: '3.39.0' }, null, 2),
+          JSON.stringify({
+            name: 'antigravity-model-router',
+            version: '3.39.0',
+            repository: { type: 'git', url: 'https://github.com/vaszuevvas-coder/antigravity-model-router.git' },
+          }, null, 2),
           'utf8'
         );
       },
@@ -471,7 +479,11 @@ test('7. Transport fallback hooks (fallbackHttpFn & fallbackDownloadFn) recover 
         fs.mkdirSync(inner, { recursive: true });
         fs.writeFileSync(
           path.join(inner, 'plugin.json'),
-          JSON.stringify({ name: 'antigravity-model-router', version: '4.0.1' }, null, 2),
+          JSON.stringify({
+            name: 'antigravity-model-router',
+            version: '4.0.1',
+            repository: { type: 'git', url: 'https://github.com/vaszuevvas-coder/antigravity-model-router.git' },
+          }, null, 2),
           'utf8'
         );
       },
@@ -735,7 +747,15 @@ test('10. AUD-262 & AUD-263: normalized activeJobs keys, disk-first finished sta
       extractZipFn: async (_zipPath, destDir) => {
         const inner = path.join(destDir, 'antigravity-model-router-4.0.6');
         fs.mkdirSync(inner, { recursive: true });
-        fs.writeFileSync(path.join(inner, 'plugin.json'), JSON.stringify({ name: 'antigravity-model-router', version: '4.0.6' }), 'utf8');
+        fs.writeFileSync(
+          path.join(inner, 'plugin.json'),
+          JSON.stringify({
+            name: 'antigravity-model-router',
+            version: '4.0.6',
+            repository: { type: 'git', url: 'https://github.com/vaszuevvas-coder/antigravity-model-router.git' },
+          }),
+          'utf8'
+        );
       },
     });
 

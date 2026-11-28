@@ -16,7 +16,7 @@ import { arch, homedir, hostname, platform, release, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
-import { safeReadJsonSync } from './safe-json.mjs';
+import { safeReadJsonSync, sleepSync, withFileLockSync } from './safe-json.mjs';
 import { redactSecretsInText } from './security-guard.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -29,7 +29,7 @@ const MAX_ARRAY_ITEMS = 80;
 const MAX_OBJECT_KEYS = 80;
 const MAX_DEPTH = 6;
 const SENSITIVE_KEY_RE = /(?:token|secret|password|passwd|auth(?!or\b)|cookie|apikey|api_key|privatekey|credential)/i;
-const SAFE_NUMERIC_COUNT_KEY_RE = /(?:tokens|tokencount|tokenbudget|tokenlimit)$/i;
+const SAFE_NUMERIC_COUNT_KEY_RE = /(?:tokens|tokencount|tokenbudget|tokenlimit|tokenthreshold)$/i;
 
 function escapeRegexLiteral(str = '') {
   return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -205,15 +205,51 @@ export function sanitizeDebugPayload(value, opts = {}, depth = 0) {
   return String(value);
 }
 
+function parseStrictTimestampMs(raw) {
+  if (raw === null || raw === undefined || typeof raw === 'boolean') return null;
+  if (typeof raw === 'string' && !raw.trim()) return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || Math.abs(n) > 8.64e15) return null;
+  return n;
+}
+
+function parseStrictDurationMs(raw) {
+  if (raw === null || raw === undefined || typeof raw === 'boolean') return null;
+  if (typeof raw === 'string' && !raw.trim()) return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(0, Math.round(n));
+}
+
 function rotateLogIfNeeded(activePath, prevPath, maxBytes) {
   try {
     if (!existsSync(activePath)) return;
-    const st = statSync(activePath);
-    if (Number(st.size || 0) < maxBytes) return;
-    try {
-      if (existsSync(prevPath)) unlinkSync(prevPath);
-    } catch {}
-    renameSync(activePath, prevPath);
+    const preStat = statSync(activePath);
+    if (Number(preStat.size || 0) < maxBytes) return;
+
+    withFileLockSync(activePath, () => {
+      if (!existsSync(activePath)) return;
+      const lockedStat = statSync(activePath);
+      if (Number(lockedStat.size || 0) < maxBytes) return;
+
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          renameSync(activePath, prevPath);
+          return;
+        } catch (err) {
+          const code = err?.code;
+          if (code === 'EEXIST' || code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') {
+            if (!existsSync(activePath)) return;
+            try {
+              if (existsSync(prevPath)) unlinkSync(prevPath);
+            } catch {}
+            if (attempt < 3) sleepSync(15 * (attempt + 1));
+            continue;
+          }
+          return;
+        }
+      }
+    }, { retries: 10, retryDelayMs: 20 });
   } catch {}
 }
 
@@ -240,7 +276,8 @@ export function appendDebugLog(entry = {}, opts = {}) {
     const maxBytes = Math.max(1024, Number(safeOpts.maxBytes) || DEFAULT_MAX_LOG_BYTES);
     rotateLogIfNeeded(activePath, prevPath, maxBytes);
 
-    const nowMs = Number.isFinite(Number(safeEntry.ts)) ? Number(safeEntry.ts) : Date.now();
+    const parsedTs = parseStrictTimestampMs(safeEntry.ts);
+    const nowMs = parsedTs !== null ? parsedTs : Date.now();
     const record = {
       ts: nowMs,
       iso: new Date(nowMs).toISOString(),
@@ -249,8 +286,9 @@ export function appendDebugLog(entry = {}, opts = {}) {
       event: sanitizeDebugText(String(safeEntry.event || 'log'), { ...safeOpts, maxLen: 96 }),
       message: sanitizeDebugText(String(safeEntry.message || ''), { ...safeOpts, maxLen: 1200 }),
     };
-    if (Number.isFinite(Number(safeEntry.durationMs))) {
-      record.durationMs = Math.max(0, Math.round(Number(safeEntry.durationMs)));
+    const parsedDuration = parseStrictDurationMs(safeEntry.durationMs);
+    if (parsedDuration !== null) {
+      record.durationMs = parsedDuration;
     }
     if (safeEntry.meta !== undefined) {
       record.meta = sanitizeDebugPayload(safeEntry.meta, safeOpts);

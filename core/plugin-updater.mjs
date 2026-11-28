@@ -7,13 +7,16 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { setDefaultResultOrder } from 'node:dns';
 import {
+  closeSync,
   copyFileSync,
   cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
+  readSync,
   readdirSync,
   realpathSync,
   rmSync,
@@ -27,7 +30,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { isPidAlive } from './cache-dir.mjs';
 import { normalizeLang } from './i18n.mjs';
-import { atomicWriteJsonSync, safeReadJsonSync, updateJsonAtomicSync } from './safe-json.mjs';
+import { atomicWriteJsonSync, safeReadJsonSync, sleepSync, updateJsonAtomicSync } from './safe-json.mjs';
 import { appendDebugLog } from './debug-logger.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -1024,20 +1027,104 @@ export function resolveSafeInstallTarget(pluginRoot = '', explicitTargetDir = ''
 
 function findExtractedPluginRoot(extractDir) {
   const base = resolve(extractDir);
-  if (existsSync(join(base, 'plugin.json')) || existsSync(join(base, 'package.json'))) {
+  if (existsSync(join(base, 'plugin.json'))) {
     return base;
   }
   const entries = readdirSync(base, { withFileTypes: true }).filter((e) => e.isDirectory());
   for (const dirEntry of entries) {
     const candidate = join(base, dirEntry.name);
-    if (existsSync(join(candidate, 'plugin.json')) || existsSync(join(candidate, 'package.json'))) {
+    if (existsSync(join(candidate, 'plugin.json'))) {
       return candidate;
     }
   }
   throw new Error('Update archive missing plugin.json');
 }
 
+/**
+ * Inspects ZIP Central Directory entries before extraction to reject symlink entries and path traversal.
+ * @param {string} zipPath
+ * @returns {{ ok: boolean, entryCount: number }}
+ */
+export function validateZipArchivePreExtract(zipPath) {
+  if (!zipPath || !existsSync(zipPath)) {
+    throw new Error('Update archive does not exist');
+  }
+  const fileSize = statSync(zipPath).size;
+  if (fileSize < 22) {
+    return { ok: true, entryCount: 0 };
+  }
+  const fd = openSync(zipPath, 'r');
+  try {
+    const tailLen = Math.min(fileSize, 65557);
+    const tailOffset = fileSize - tailLen;
+    const tailBuf = Buffer.allocUnsafe(tailLen);
+    readSync(fd, tailBuf, 0, tailLen, tailOffset);
+
+    let eocdPos = -1;
+    for (let i = tailLen - 22; i >= 0; i--) {
+      if (tailBuf.readUInt32LE(i) === 0x06054b50) {
+        const commentLen = tailBuf.readUInt16LE(i + 20);
+        if (i + 22 + commentLen === tailLen) {
+          eocdPos = i;
+          break;
+        }
+      }
+    }
+    if (eocdPos === -1) {
+      return { ok: true, entryCount: 0 };
+    }
+
+    const cdSize = tailBuf.readUInt32LE(eocdPos + 12);
+    const cdOffset = tailBuf.readUInt32LE(eocdPos + 16);
+    if (cdSize === 0xffffffff || cdOffset === 0xffffffff || cdOffset + cdSize > fileSize || cdSize > 32 * 1024 * 1024) {
+      return { ok: true, entryCount: 0 };
+    }
+
+    const cdBuf = Buffer.allocUnsafe(cdSize);
+    readSync(fd, cdBuf, 0, cdSize, cdOffset);
+    let pos = 0;
+    let entryCount = 0;
+    while (pos + 46 <= cdBuf.length) {
+      if (cdBuf.readUInt32LE(pos) !== 0x02014b50) break;
+      const versionMadeBy = cdBuf.readUInt16LE(pos + 4);
+      const gpFlags = cdBuf.readUInt16LE(pos + 8);
+      const nameLen = cdBuf.readUInt16LE(pos + 28);
+      const extraLen = cdBuf.readUInt16LE(pos + 30);
+      const commentLen = cdBuf.readUInt16LE(pos + 32);
+      const externalAttrs = cdBuf.readUInt32LE(pos + 38);
+      const recEnd = pos + 46 + nameLen + extraLen + commentLen;
+      if (recEnd > cdBuf.length) break;
+
+      const entryName = cdBuf.subarray(pos + 46, pos + 46 + nameLen).toString((gpFlags & 0x0800) ? 'utf8' : 'latin1');
+      if (
+        !entryName ||
+        entryName.includes('\0') ||
+        entryName.startsWith('/') ||
+        entryName.startsWith('\\') ||
+        /^[A-Za-z]:/.test(entryName) ||
+        entryName.split(/[\\/]/).includes('..')
+      ) {
+        throw new Error(`Unsafe archive entry path: ${entryName}`);
+      }
+      const hostOs = versionMadeBy >>> 8;
+      const unixAttrs = externalAttrs >>> 16;
+      const unixFileType = unixAttrs & 0o170000;
+      if ((hostOs === 3 || hostOs === 19 || unixAttrs !== 0) && unixFileType === 0o120000) {
+        throw new Error(`Unsafe symlink in update archive: ${entryName}`);
+      }
+      entryCount += 1;
+      pos = recEnd;
+    }
+    return { ok: true, entryCount };
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {}
+  }
+}
+
 async function defaultExtractZip(zipPath, destDir, platform = process.platform) {
+  validateZipArchivePreExtract(zipPath);
   mkdirSync(destDir, { recursive: true });
   if (platform === 'win32') {
     const esc = (s) => `'${String(s || '').replace(/'/g, "''")}'`;
@@ -1174,6 +1261,9 @@ const REPLACEABLE_UPDATE_ENTRIES = [
   'rules',
   'agents',
   'scripts',
+  'assets',
+  'CHANGELOG.md',
+  'CHANGELOG.ru.md',
   'plugin.json',
   'package.json',
   'hooks.json',
@@ -1191,26 +1281,43 @@ function stageRollbackTree(installTarget, rollbackDir) {
 }
 
 function restoreRollbackTree(rollbackDir, installTarget) {
-  if (!rollbackDir || !existsSync(rollbackDir)) return;
+  if (!rollbackDir || !existsSync(rollbackDir)) return { ok: true, errors: [] };
   let entries = [];
   try {
     entries = readdirSync(rollbackDir, { withFileTypes: true });
-  } catch {
-    return;
+  } catch (err) {
+    return { ok: false, errors: [`readdir: ${err?.message || err}`] };
   }
   mkdirSync(installTarget, { recursive: true });
+  const errors = [];
   for (const entry of entries) {
     const src = join(rollbackDir, entry.name);
     const dst = join(installTarget, entry.name);
-    try {
-      if (entry.isDirectory() && existsSync(dst)) {
-        try {
-          rmSync(dst, { recursive: true, force: true });
-        } catch {}
+    let restored = false;
+    let lastErr = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        if (entry.isDirectory() && existsSync(dst)) {
+          rmSync(dst, { recursive: true, force: true, maxRetries: 4, retryDelay: 80 });
+        }
+        cpSync(src, dst, { recursive: true, force: true });
+        restored = true;
+        break;
+      } catch (err) {
+        lastErr = err;
+        const code = err?.code;
+        if ((code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') && attempt < 2) {
+          sleepSync(60 * (attempt + 1));
+          continue;
+        }
+        break;
       }
-      cpSync(src, dst, { recursive: true, force: true });
-    } catch {}
+    }
+    if (!restored && lastErr) {
+      errors.push(`${entry.name}: ${lastErr?.message || lastErr}`);
+    }
   }
+  return { ok: errors.length === 0, errors };
 }
 
 function copyFilteredTreeFallback(sourceDir, installTarget, depth = 0) {
@@ -1467,38 +1574,72 @@ export async function applyPluginUpdate(options = {}) {
       });
 
       let checksumVerified = false;
-      if (!effectiveExpectedSha256 && effectiveChecksumUrl && isAllowedPluginDownloadUrl(effectiveChecksumUrl, meta.repo)) {
+      if (!effectiveExpectedSha256 && effectiveChecksumUrl) {
+        if (!isAllowedPluginDownloadUrl(effectiveChecksumUrl, meta.repo)) {
+          try { if (existsSync(zipPath)) unlinkSync(zipPath); } catch {}
+          throw new Error(
+            isEn
+              ? 'Blocked untrusted checksum manifest URL'
+              : 'Отклонён недоверенный URL манифеста контрольной суммы'
+          );
+        }
+        const csFetchImpl = typeof fetchFn === 'function' ? fetchFn : globalThis.fetch;
+        if (typeof csFetchImpl !== 'function') {
+          try { if (existsSync(zipPath)) unlinkSync(zipPath); } catch {}
+          throw new Error(
+            isEn
+              ? 'Fetch API unavailable for SHA-256 checksum verification'
+              : 'Fetch API недоступен для проверки контрольной суммы SHA-256'
+          );
+        }
+        let csRes = null;
+        let csFetchErr = null;
         try {
-          const csFetchImpl = typeof fetchFn === 'function' ? fetchFn : globalThis.fetch;
-          let csRes = null;
-          if (typeof csFetchImpl === 'function') {
+          csRes = await csFetchImpl(effectiveChecksumUrl, {
+            headers: { 'User-Agent': `antigravity-model-router/${meta.version}` },
+            redirect: 'follow',
+            signal: AbortSignal.timeout(12000),
+          });
+        } catch (csErr) {
+          csFetchErr = csErr;
+          if (isRetryableNetworkError(csErr)) {
             try {
-              csRes = await csFetchImpl(effectiveChecksumUrl, {
-                headers: { 'User-Agent': `antigravity-model-router/${meta.version}` },
-                redirect: 'follow',
-                signal: AbortSignal.timeout(12000),
-              });
-            } catch (csErr) {
-              if (isRetryableNetworkError(csErr)) {
-                if (typeof fallbackHttpFn === 'function') {
-                  csRes = await fallbackHttpFn(effectiveChecksumUrl, { headers: { 'User-Agent': `antigravity-model-router/${meta.version}` }, timeoutMs: 12000, followRedirects: true });
-                } else if (typeof fetchFn !== 'function') {
-                  csRes = await defaultFallbackHttpGet(effectiveChecksumUrl, { headers: { 'User-Agent': `antigravity-model-router/${meta.version}` }, timeoutMs: 12000, followRedirects: true });
-                }
+              if (typeof fallbackHttpFn === 'function') {
+                csRes = await fallbackHttpFn(effectiveChecksumUrl, { headers: { 'User-Agent': `antigravity-model-router/${meta.version}` }, timeoutMs: 12000, followRedirects: true });
+              } else if (typeof fetchFn !== 'function') {
+                csRes = await defaultFallbackHttpGet(effectiveChecksumUrl, { headers: { 'User-Agent': `antigravity-model-router/${meta.version}` }, timeoutMs: 12000, followRedirects: true });
               }
+            } catch (fbErr) {
+              csFetchErr = fbErr;
             }
           }
-          if (csRes && csRes.ok && typeof csRes.text === 'function') {
-            const archiveName = (() => {
-              try {
-                return decodeURIComponent(new URL(effectiveDownloadUrl).pathname.split('/').pop() || '');
-              } catch {
-                return '';
-              }
-            })();
-            effectiveExpectedSha256 = extractChecksumFromManifestText(await csRes.text(), archiveName);
+        }
+        if (!csRes || !csRes.ok || typeof csRes.text !== 'function') {
+          try { if (existsSync(zipPath)) unlinkSync(zipPath); } catch {}
+          const csReason = csRes ? `HTTP ${csRes.status}` : compactUpdateError(csFetchErr || 'network error');
+          throw new Error(
+            isEn
+              ? `Failed to fetch SHA-256 checksum manifest (${csReason})`
+              : `Не удалось загрузить манифест контрольной суммы SHA-256 (${csReason})`
+          );
+        }
+        const archiveName = (() => {
+          try {
+            return decodeURIComponent(new URL(effectiveDownloadUrl).pathname.split('/').pop() || '');
+          } catch {
+            return '';
           }
-        } catch {}
+        })();
+        const manifestText = await csRes.text();
+        effectiveExpectedSha256 = extractChecksumFromManifestText(manifestText, archiveName);
+        if (!effectiveExpectedSha256) {
+          try { if (existsSync(zipPath)) unlinkSync(zipPath); } catch {}
+          throw new Error(
+            isEn
+              ? 'Checksum manifest did not contain a valid SHA-256 digest for the update archive'
+              : 'Манифест контрольных сумм не содержит корректный SHA-256 дайджест для архива обновления'
+          );
+        }
       }
 
       if (effectiveExpectedSha256) {
@@ -1531,18 +1672,44 @@ export async function applyPluginUpdate(options = {}) {
       validateExtractedTreeSafe(extractDir);
       const sourceDir = findExtractedPluginRoot(extractDir);
       const extractedManifest = safeReadJsonSync(join(sourceDir, 'plugin.json'), null, { selfHeal: false });
+      if (!extractedManifest || typeof extractedManifest !== 'object' || Array.isArray(extractedManifest)) {
+        throw new Error(isEn ? 'Invalid or missing plugin.json in update archive' : 'Некорректный или отсутствующий plugin.json в архиве обновления');
+      }
       const localManifest = safeReadJsonSync(join(root, 'plugin.json'), null, { selfHeal: false });
+      const localPkg = safeReadJsonSync(join(root, 'package.json'), null, { selfHeal: false });
       const expectedPluginName = typeof localManifest?.name === 'string' && localManifest.name.trim()
         ? localManifest.name.trim()
         : 'antigravity-model-router';
       const extractedName = typeof extractedManifest?.name === 'string' ? extractedManifest.name.trim() : '';
-      if (extractedName && extractedName !== expectedPluginName) {
-        throw new Error(isEn ? `Unexpected plugin name in archive: ${extractedName}` : `Неожиданное имя плагина в архиве: ${extractedName}`);
+      if (!extractedName || extractedName !== expectedPluginName) {
+        throw new Error(isEn ? `Unexpected plugin name in archive: ${extractedName || '(missing)'}` : `Неожиданное имя плагина в архиве: ${extractedName || '(отсутствует)'}`);
+      }
+      const extractedPkg = safeReadJsonSync(join(sourceDir, 'package.json'), null, { selfHeal: false });
+      const rawExtractedRepo =
+        extractedManifest?.repository?.url
+        || extractedManifest?.repository
+        || extractedManifest?.homepage
+        || extractedPkg?.repository?.url
+        || extractedPkg?.repository
+        || '';
+      const localHasExplicitRepo = Boolean(
+        localManifest?.repository?.url
+        || localManifest?.repository
+        || localManifest?.homepage
+        || localPkg?.repository?.url
+        || localPkg?.repository
+      );
+      if (typeof rawExtractedRepo === 'string' && rawExtractedRepo.trim()) {
+        const parsedExtractedRepo = parseGitHubRepoSlug(rawExtractedRepo);
+        if (!parsedExtractedRepo || parsedExtractedRepo.toLowerCase() !== meta.repo.toLowerCase()) {
+          throw new Error(isEn ? `Archive repository mismatch: ${parsedExtractedRepo || rawExtractedRepo}` : `Репозиторий в архиве не совпадает с плагином: ${parsedExtractedRepo || rawExtractedRepo}`);
+        }
+      } else if (rawExtractedRepo && typeof rawExtractedRepo === 'object') {
+        throw new Error(isEn ? 'Invalid repository metadata in archive plugin.json' : 'Некорректное поле repository в plugin.json архива');
+      } else if (localHasExplicitRepo || meta.repo.toLowerCase() !== DEFAULT_GITHUB_REPO.toLowerCase()) {
+        throw new Error(isEn ? 'Archive plugin.json is missing repository metadata' : 'В plugin.json архива отсутствует информация о репозитории');
       }
       const extractedMeta = readPluginMeta(sourceDir);
-      if (extractedMeta.repo.toLowerCase() !== meta.repo.toLowerCase()) {
-        throw new Error(isEn ? `Archive repository mismatch: ${extractedMeta.repo}` : `Репозиторий в архиве не совпадает с плагином: ${extractedMeta.repo}`);
-      }
       if (extractedMeta.version && !effectiveVersion) {
         effectiveVersion = extractedMeta.version;
       }
@@ -1603,10 +1770,21 @@ export async function applyPluginUpdate(options = {}) {
           copyFilteredTreeFallback(sourceDir, installTarget);
         }
       } catch (installErr) {
-        restoreRollbackTree(rollbackDir, installTarget);
+        const rbRes = restoreRollbackTree(rollbackDir, installTarget);
         try {
           restoreRouterStateIfNeeded();
         } catch {}
+        if (!rbRes.ok) {
+          const rbMsg = rbRes.errors.join('; ');
+          appendDebugLog({
+            level: 'error',
+            source: 'plugin-updater',
+            event: 'update_rollback_failed',
+            message: rbMsg,
+            meta: { targetVersion: effectiveVersion || meta.version },
+          }, { pluginRoot: root });
+          throw new Error(`${installErr?.message || installErr} (rollback failed: ${rbMsg})`);
+        }
         throw installErr;
       }
 

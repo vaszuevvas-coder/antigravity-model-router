@@ -5,9 +5,9 @@
  * local skills, project hygiene artifacts, and external MCP integrations.
  */
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { collectAndDetectStack } from '../skills/deep-stress-auditor/scripts/lib/stack-detector.mjs';
 import { normalizeLang } from './i18n.mjs';
@@ -23,10 +23,14 @@ function resolveCliScriptPath(...segments) {
   return /\s/.test(chosen) ? `"${chosen}"` : chosen;
 }
 
+function stripBom(raw = '') {
+  return typeof raw === 'string' && raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+}
+
 function readTextSafe(filePath, maxBytes = 128_000) {
   try {
     if (!filePath || !existsSync(filePath)) return '';
-    return readFileSync(filePath, 'utf8').slice(0, maxBytes);
+    return stripBom(readFileSync(filePath, 'utf8')).slice(0, maxBytes);
   } catch {
     return '';
   }
@@ -50,11 +54,14 @@ function collectDependencySignals(stackRes) {
   for (const pkgPath of manifests.packageJsonPaths || []) {
     if (subChecked >= 25) break;
     if (stackRes?.rootDir && resolve(pkgPath) === join(stackRes.rootDir, 'package.json')) continue;
-    const normPkg = String(pkgPath).replace(/\\/g, '/').toLowerCase();
-    if (/\/(?:docs?|docs_src|examples?|playground|__fixtures__|test-fixtures)\//.test(normPkg)) continue;
+    const relPkg = stackRes?.rootDir
+      ? relative(stackRes.rootDir, pkgPath).replace(/\\/g, '/').toLowerCase()
+      : String(pkgPath).replace(/\\/g, '/').toLowerCase();
+    if (/^(?:docs?|docs_src|examples?|playground|__fixtures__|test-fixtures)\/|\/(?:docs?|docs_src|examples?|playground|__fixtures__|test-fixtures)\//.test(relPkg)) continue;
     subChecked++;
     try {
-      const txt = readTextSafe(pkgPath, 64_000);
+      if (statSync(pkgPath).size > 2 * 1024 * 1024) continue;
+      const txt = stripBom(readFileSync(pkgPath, 'utf8'));
       if (txt) addPkgDeps(JSON.parse(txt));
     } catch {}
   }
@@ -83,6 +90,13 @@ export function recommendProjectSetup(opts = {}) {
   const isEnSetup = resolvedLang === 'en';
   const absRoot = resolve(workspaceRoot || process.cwd());
   if (!existsSync(absRoot)) {
+    return { ok: false, error: 'workspace_not_found', workspaceRoot: absRoot };
+  }
+  try {
+    if (!statSync(absRoot).isDirectory()) {
+      return { ok: false, error: 'workspace_not_directory', workspaceRoot: absRoot };
+    }
+  } catch {
     return { ok: false, error: 'workspace_not_found', workspaceRoot: absRoot };
   }
 
@@ -282,7 +296,7 @@ export function recommendProjectSetup(opts = {}) {
     externalIntegrations.push({
       id: 'context7',
       kind: 'installed_mcp',
-      name: isEnSetup ? 'Context7 MCP (already installed)' : 'Context7 MCP (уже установлен)',
+      name: 'Context7 MCP (уже установлен)',
       nameEn: 'Context7 MCP (already installed)',
       reasonRu: 'Найдены внешние фреймворки/ORM — проверяйте свежие API через Context7 перед написанием кода.',
       reasonEn: 'External frameworks/ORMs detected — verify up-to-date APIs via Context7 before coding.',
@@ -293,7 +307,7 @@ export function recommendProjectSetup(opts = {}) {
     externalIntegrations.push({
       id: 'sonarqube',
       kind: 'installed_skill',
-      name: isEnSetup ? 'SonarQube Skills (already installed)' : 'SonarQube Skills (уже установлен)',
+      name: 'SonarQube Skills (уже установлен)',
       nameEn: 'SonarQube Skills (already installed)',
       reasonRu: 'Найден sonar-project.properties — доступен авто-анализ Quality Gate и уязвимостей.',
       reasonEn: 'sonar-project.properties detected — Quality Gate and vulnerability analysis ready.',
@@ -304,7 +318,7 @@ export function recommendProjectSetup(opts = {}) {
     externalIntegrations.push({
       id: 'gemini-api',
       kind: 'installed_skill',
-      name: isEnSetup ? 'Gemini API Dev Skill (already installed)' : 'Gemini API Dev Skill (уже установлен)',
+      name: 'Gemini API Dev Skill (уже установлен)',
       nameEn: 'Gemini API Dev Skill (already installed)',
       reasonRu: 'Найден @google/genai — используйте актуальный Interactions API вместо устаревшего SDK.',
       reasonEn: '@google/genai detected — use the current Interactions API rather than legacy SDK patterns.',
@@ -315,7 +329,7 @@ export function recommendProjectSetup(opts = {}) {
     externalIntegrations.push({
       id: 'firecrawl',
       kind: 'env_detected',
-      name: isEnSetup ? 'Firecrawl API (key detected)' : 'Firecrawl API (ключ обнаружен)',
+      name: 'Firecrawl API (ключ обнаружен)',
       nameEn: 'Firecrawl API (key detected)',
       reasonRu: 'Обнаружен FIRECRAWL_API_KEY — доступен импорт документации в чистый Markdown.',
       reasonEn: 'FIRECRAWL_API_KEY detected — documentation import to clean Markdown is available.',
@@ -326,7 +340,7 @@ export function recommendProjectSetup(opts = {}) {
     externalIntegrations.push({
       id: 'perplexity',
       kind: 'env_detected',
-      name: isEnSetup ? 'Perplexity MCP (key detected)' : 'Perplexity MCP (ключ обнаружен)',
+      name: 'Perplexity MCP (ключ обнаружен)',
       nameEn: 'Perplexity MCP (key detected)',
       reasonRu: 'Обнаружен PERPLEXITY_API_KEY — доступен глубокий поиск с источниками через внешний MCP.',
       reasonEn: 'PERPLEXITY_API_KEY detected — grounded deep search is available via external MCP.',
