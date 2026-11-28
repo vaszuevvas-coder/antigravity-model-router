@@ -13,8 +13,10 @@ import {
   getTurnDiffSummary,
   listCheckpoints,
   listTurnCheckpoints,
+  rollbackCheckpoint,
   rollbackTurn,
 } from '../core/shadow-guard.mjs';
+import { resolveTunnelCacheDir } from '../core/cache-dir.mjs';
 import {
   createShadowWorktree,
   discardShadowWorktree,
@@ -188,5 +190,72 @@ test('2. Shadow Git Worktree creates isolated sandbox, runs tests, promotes veri
   } finally {
     try { fs.rmSync(tmpRepo, { recursive: true, force: true, maxRetries: 10, retryDelay: 60 }); } catch {}
     try { fs.rmSync(tmpCache, { recursive: true, force: true, maxRetries: 10, retryDelay: 60 }); } catch {}
+  }
+});
+
+test('3. Shadow Guard AUD-180/181/182: in-lock stat guard, lock-timeout contract, and no re-rollback on latest', () => {
+  const tmpDirWs = makeTempDir('amr-sg-dir-');
+  const tmpWs = makeTempDir('amr-sg-p1-');
+  const filePath = path.join(tmpWs, 'sample.mjs');
+  const dirPath = path.join(tmpDirWs, 'sub-dir');
+  const cacheDir = resolveTunnelCacheDir(process.cwd());
+  const indexLockDir = path.join(cacheDir, 'shadow-checkpoints', 'index.json.lock');
+  let createdLock = false;
+
+  try {
+    // AUD-180: directory target sets statOk=false -> backedUp=false without throwing
+    fs.mkdirSync(dirPath, { recursive: true });
+    const dirCp = createShadowCheckpoint({
+      filePath: dirPath,
+      workspaceRoot: tmpDirWs,
+      toolName: 'write_file',
+      turnId: 'turn_dir_test',
+    });
+    assert.ok(dirCp && dirCp.id);
+    assert.equal(dirCp.backedUp, false);
+
+    // AUD-182: rollbackCheckpoint('latest', ws) must NOT re-apply already-restored checkpoints
+    fs.writeFileSync(filePath, 'v1\n', 'utf8');
+    const cp1 = createShadowCheckpoint({
+      filePath,
+      workspaceRoot: tmpWs,
+      toolName: 'edit_file',
+      turnId: 'turn_latest_1',
+    });
+    assert.equal(cp1.backedUp, true);
+    fs.writeFileSync(filePath, 'v2\n', 'utf8');
+
+    const rb1 = rollbackCheckpoint('latest', tmpWs, { lang: 'en' });
+    assert.equal(rb1.ok, true);
+    assert.equal(fs.readFileSync(filePath, 'utf8'), 'v1\n');
+
+    fs.writeFileSync(filePath, 'v3-manual\n', 'utf8');
+    const rb2 = rollbackCheckpoint('latest', tmpWs, { lang: 'en' });
+    assert.equal(rb2.ok, false);
+    assert.match(String(rb2.error || ''), /unrestored/i);
+    assert.equal(fs.readFileSync(filePath, 'utf8'), 'v3-manual\n');
+
+    // AUD-181: active lock timeout returns { ok: false, error } without throwing
+    if (!fs.existsSync(indexLockDir)) {
+      fs.mkdirSync(indexLockDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(indexLockDir, 'owner'),
+        JSON.stringify({ pid: process.pid, ts: Date.now(), token: 'test-lock' }),
+        'utf8'
+      );
+      createdLock = true;
+      const lockedCpRes = rollbackCheckpoint('latest', tmpWs, { lang: 'en', maxWaitMs: 80 });
+      assert.equal(lockedCpRes.ok, false);
+      assert.ok(String(lockedCpRes.error || '').length > 0);
+      const lockedTurnRes = rollbackTurn('latest', tmpWs, { lang: 'en', maxWaitMs: 80 });
+      assert.equal(lockedTurnRes.ok, false);
+      assert.ok(String(lockedTurnRes.error || '').length > 0);
+    }
+  } finally {
+    if (createdLock) {
+      try { fs.rmSync(indexLockDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 }); } catch {}
+    }
+    try { fs.rmSync(tmpDirWs, { recursive: true, force: true, maxRetries: 10, retryDelay: 60 }); } catch {}
+    try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 10, retryDelay: 60 }); } catch {}
   }
 });

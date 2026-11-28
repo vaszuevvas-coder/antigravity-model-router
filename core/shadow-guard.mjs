@@ -218,25 +218,11 @@ export function createShadowCheckpoint(params = {}) {
   const effectiveWs = resolveEffectiveProjectRoot(absPath, workspaceRoot);
 
   let preExisted = false;
+  let statOk = false;
   let preSizeBytes = 0;
   let preMtimeMs = 0;
   let preBeforePreview = '';
   let preBeforeLines = 0;
-  try {
-    if (existsSync(absPath)) {
-      preExisted = true;
-      const st = statSync(absPath);
-      if (st.isFile()) {
-        preSizeBytes = st.size;
-        preMtimeMs = st.mtimeMs;
-        if (preSizeBytes <= 256 * 1024) {
-          const text = readFileSync(absPath, 'utf8');
-          preBeforePreview = text.slice(0, 400);
-          preBeforeLines = text ? text.split(/\r?\n/).length : 0;
-        }
-      }
-    }
-  } catch {}
 
   let checkpoint = null;
   let evicted = [];
@@ -244,8 +230,29 @@ export function createShadowCheckpoint(params = {}) {
   const indexFile = getIndexFile();
 
   withFileLockSync(indexFile, () => {
+    try {
+      if (existsSync(absPath)) {
+        preExisted = true;
+        const st = statSync(absPath);
+        if (st.isFile()) {
+          statOk = true;
+          preSizeBytes = st.size;
+          preMtimeMs = st.mtimeMs;
+          if (preSizeBytes <= 256 * 1024) {
+            try {
+              const text = readFileSync(absPath, 'utf8');
+              preBeforePreview = text.slice(0, 400);
+              preBeforeLines = text ? text.split(/\r?\n/).length : 0;
+            } catch {}
+          }
+        }
+      }
+    } catch {
+      statOk = false;
+    }
+
     const currentList = loadIndex();
-    if (preExisted && preSizeBytes > 0) {
+    if (preExisted && statOk && preSizeBytes > 0) {
       // Skip duplicate .bak copy only when the same turn already snapshotted exact size+mtime
       const latestSame = currentList.find((c) => {
         if (c.restored || !c.filePath) return false;
@@ -268,7 +275,7 @@ export function createShadowCheckpoint(params = {}) {
     const bakPath = join(checkpointsDir, `${id}.bak`);
     let backedUp = false;
 
-    if (preExisted && preSizeBytes <= MAX_BACKUP_SIZE_BYTES) {
+    if (preExisted && statOk && preSizeBytes <= MAX_BACKUP_SIZE_BYTES) {
       try {
         copyFileSync(absPath, bakPath);
         backedUp = true;
@@ -489,7 +496,7 @@ function computeLineDiffStats(beforeText = '', afterText = '') {
  * @param {string} [workspaceRoot=''] Опциональный фильтр по воркспейсу для 'latest'.
  * @returns {{ ok: boolean, checkpoint?: object, error?: string }} Результат отката.
  */
-export function rollbackCheckpoint(checkpointId = 'latest', workspaceRoot = '', { lang = 'ru' } = {}) {
+export function rollbackCheckpoint(checkpointId = 'latest', workspaceRoot = '', { lang = 'ru', maxWaitMs = 12000 } = {}) {
   const isEn = String(lang || '').trim().toLowerCase() === 'en';
   const cleanId = safeStr(checkpointId, 128).trim();
   const rawWs = safeStr(workspaceRoot, 1024).trim();
@@ -500,64 +507,72 @@ export function rollbackCheckpoint(checkpointId = 'latest', workspaceRoot = '', 
   ensureStorage();
   const checkpointsDir = getCheckpointsDir();
   const indexFile = getIndexFile();
-  const lockOutcome = withFileLockSync(indexFile, () => {
-    const list = loadIndex();
-    if (list.length === 0) {
-      return { ok: false, error: isEn ? 'Checkpoints list is empty' : 'Список чекпоинтов пуст' };
-    }
-
-    let checkpoint = null;
-    if (cleanId === 'latest') {
-      const candidates = cleanWs
-        ? list.filter((c) => matchesWorkspaceCheckpoint(c, cleanWs))
-        : list;
-      if (candidates.length === 0) {
-        return { ok: false, error: isEn ? 'No checkpoints found for current workspace' : 'Чекпоинты для текущего воркспейса не найдены' };
+  let lockOutcome;
+  try {
+    lockOutcome = withFileLockSync(indexFile, () => {
+      const list = loadIndex();
+      if (list.length === 0) {
+        return { ok: false, error: isEn ? 'Checkpoints list is empty' : 'Список чекпоинтов пуст' };
       }
-      checkpoint = candidates.find((c) => !c.restored) || candidates[0];
-    } else {
-      checkpoint = list.find((c) => c.id === cleanId);
-    }
 
-    if (!checkpoint) {
-      return { ok: false, error: isEn ? `Checkpoint not found: ${cleanId}` : `Чекпоинт не найден: ${cleanId}` };
-    }
-
-    try {
-      const hasBackup = checkpoint.backedUp !== undefined ? Boolean(checkpoint.backedUp) : Boolean(checkpoint.existed);
-      if (checkpoint.existed) {
-        if (!hasBackup) {
-          return {
-            ok: false,
-            error: isEn
-              ? `File ${checkpoint.fileName} exceeded shadow backup limit (>2 MB) or was locked during snapshot; rollback cancelled to protect data`
-              : `Файл ${checkpoint.fileName} превышал лимит теневой копии (>2 МБ) или был занят при создании снимка; откат отменён для защиты данных`,
-          };
+      let checkpoint = null;
+      if (cleanId === 'latest') {
+        const candidates = cleanWs
+          ? list.filter((c) => matchesWorkspaceCheckpoint(c, cleanWs))
+          : list;
+        if (candidates.length === 0) {
+          return { ok: false, error: isEn ? 'No checkpoints found for current workspace' : 'Чекпоинты для текущего воркспейса не найдены' };
         }
-        const bakPath = join(checkpointsDir, `${checkpoint.id}.bak`);
-        if (!existsSync(bakPath)) {
-          return { ok: false, error: isEn ? `Snapshot file ${checkpoint.id}.bak is missing` : `Файл снимка ${checkpoint.id}.bak отсутствует` };
+        checkpoint = candidates.find((c) => !c.restored) || null;
+        if (!checkpoint) {
+          return { ok: false, error: isEn ? 'No unrestored checkpoints available for rollback' : 'Нет неоткаченных чекпоинтов для отката' };
         }
-        mkdirSync(dirname(checkpoint.filePath), { recursive: true });
-        copyFileSync(bakPath, checkpoint.filePath);
       } else {
-        // Если файл был создан с нуля инструментом — аккуратно удаляем его
-        if (existsSync(checkpoint.filePath)) {
-          unlinkSync(checkpoint.filePath);
-        }
+        checkpoint = list.find((c) => c.id === cleanId);
       }
 
-      const restoredAt = new Date().toISOString();
-      const updated = list.map((c) => (
-        c.id === checkpoint.id ? { ...c, restored: true, restoredAt } : c
-      ));
-      atomicWriteJsonSync(indexFile, updated);
-      checkpoint = { ...checkpoint, restored: true, restoredAt };
-      return { ok: true, checkpoint };
-    } catch (err) {
-      return { ok: false, error: String(err?.message || err) };
-    }
-  });
+      if (!checkpoint) {
+        return { ok: false, error: isEn ? `Checkpoint not found: ${cleanId}` : `Чекпоинт не найден: ${cleanId}` };
+      }
+
+      try {
+        const hasBackup = checkpoint.backedUp !== undefined ? Boolean(checkpoint.backedUp) : Boolean(checkpoint.existed);
+        if (checkpoint.existed) {
+          if (!hasBackup) {
+            return {
+              ok: false,
+              error: isEn
+                ? `File ${checkpoint.fileName} exceeded shadow backup limit (>2 MB) or was locked during snapshot; rollback cancelled to protect data`
+                : `Файл ${checkpoint.fileName} превышал лимит теневой копии (>2 МБ) или был занят при создании снимка; откат отменён для защиты данных`,
+            };
+          }
+          const bakPath = join(checkpointsDir, `${checkpoint.id}.bak`);
+          if (!existsSync(bakPath)) {
+            return { ok: false, error: isEn ? `Snapshot file ${checkpoint.id}.bak is missing` : `Файл снимка ${checkpoint.id}.bak отсутствует` };
+          }
+          mkdirSync(dirname(checkpoint.filePath), { recursive: true });
+          copyFileSync(bakPath, checkpoint.filePath);
+        } else {
+          // Если файл был создан с нуля инструментом — аккуратно удаляем его
+          if (existsSync(checkpoint.filePath)) {
+            unlinkSync(checkpoint.filePath);
+          }
+        }
+
+        const restoredAt = new Date().toISOString();
+        const updated = list.map((c) => (
+          c.id === checkpoint.id ? { ...c, restored: true, restoredAt } : c
+        ));
+        atomicWriteJsonSync(indexFile, updated);
+        checkpoint = { ...checkpoint, restored: true, restoredAt };
+        return { ok: true, checkpoint };
+      } catch (err) {
+        return { ok: false, error: String(err?.message || err) };
+      }
+    }, { maxWaitMs: Math.max(50, Number(maxWaitMs) || 12000) });
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) };
+  }
 
   if (!lockOutcome.ok) {
     return lockOutcome;
@@ -772,7 +787,7 @@ export function getTurnDiffSummary(turnId = 'latest', workspaceRoot = '', opts =
  * @returns {object}
  */
 export function rollbackTurn(turnId = 'latest', workspaceRoot = '', opts = {}) {
-  const { lang = 'ru' } = opts && typeof opts === 'object' ? opts : {};
+  const { lang = 'ru', maxWaitMs = 12000 } = opts && typeof opts === 'object' ? opts : {};
   const isEn = String(lang || '').trim().toLowerCase() === 'en';
   const cleanTurnArg = safeStr(turnId, 128).trim();
   const rawWs = safeStr(workspaceRoot, 1024).trim();
@@ -784,99 +799,104 @@ export function rollbackTurn(turnId = 'latest', workspaceRoot = '', opts = {}) {
   ensureStorage();
   const checkpointsDir = getCheckpointsDir();
   const indexFile = getIndexFile();
-  const lockOutcome = withFileLockSync(indexFile, () => {
-    const list = loadIndex();
-    if (list.length === 0) {
-      return { ok: false, error: isEn ? 'Checkpoints list is empty' : 'Список чекпоинтов пуст' };
-    }
-    const candidates = cleanWs ? list.filter((c) => matchesWorkspaceCheckpoint(c, cleanWs)) : list;
-    if (candidates.length === 0) {
-      return { ok: false, error: isEn ? 'No checkpoints found for current workspace' : 'Чекпоинты для текущего воркспейса не найдены' };
-    }
-
-    let resolvedTurnId = cleanTurnArg;
-    if (resolvedTurnId === 'latest') {
-      const targetCp = candidates.find((c) => !c.restored) || candidates[0];
-      resolvedTurnId = safeStr(targetCp.turnId, 128).trim() || `single_${targetCp.id}`;
-    }
-
-    const turnCps = candidates.filter((c) => resolveTurnKeyMatch(c, resolvedTurnId));
-    if (turnCps.length === 0) {
-      return { ok: false, error: isEn ? `Turn not found: ${resolvedTurnId}` : `Ход не найден: ${resolvedTurnId}` };
-    }
-
-    // Group earliest checkpoint per unique filePath so repeated edits in one turn revert to pre-turn baseline
-    const baselineByFile = new Map();
-    for (let i = turnCps.length - 1; i >= 0; i--) {
-      const cp = turnCps[i];
-      if (!cp?.filePath || cp.restored) continue;
-      const fKey = normPathKey(cp.filePath);
-      if (!baselineByFile.has(fKey)) {
-        baselineByFile.set(fKey, cp);
+  let lockOutcome;
+  try {
+    lockOutcome = withFileLockSync(indexFile, () => {
+      const list = loadIndex();
+      if (list.length === 0) {
+        return { ok: false, error: isEn ? 'Checkpoints list is empty' : 'Список чекпоинтов пуст' };
       }
-    }
+      const candidates = cleanWs ? list.filter((c) => matchesWorkspaceCheckpoint(c, cleanWs)) : list;
+      if (candidates.length === 0) {
+        return { ok: false, error: isEn ? 'No checkpoints found for current workspace' : 'Чекпоинты для текущего воркспейса не найдены' };
+      }
 
-    if (baselineByFile.size === 0) {
-      return { ok: false, error: isEn ? `Turn ${resolvedTurnId} has already been rolled back` : `Ход ${resolvedTurnId} уже был откачен` };
-    }
+      let resolvedTurnId = cleanTurnArg;
+      if (resolvedTurnId === 'latest') {
+        const targetCp = candidates.find((c) => !c.restored) || candidates[0];
+        resolvedTurnId = safeStr(targetCp.turnId, 128).trim() || `single_${targetCp.id}`;
+      }
 
-    // Verify all backups exist before mutating disk (atomic safety)
-    for (const cp of baselineByFile.values()) {
-      const hasBackup = cp.backedUp !== undefined ? Boolean(cp.backedUp) : Boolean(cp.existed);
-      if (cp.existed) {
-        if (!hasBackup) {
-          return {
-            ok: false,
-            error: isEn
-              ? `File ${cp.fileName} exceeded shadow backup limit (>2 MB); turn rollback cancelled`
-              : `Файл ${cp.fileName} превышал лимит теневой копии (>2 МБ); откат хода отменён`,
-          };
-        }
-        const bakPath = join(checkpointsDir, `${cp.id}.bak`);
-        if (!existsSync(bakPath)) {
-          return { ok: false, error: isEn ? `Snapshot file ${cp.id}.bak is missing` : `Файл снимка ${cp.id}.bak отсутствует` };
+      const turnCps = candidates.filter((c) => resolveTurnKeyMatch(c, resolvedTurnId));
+      if (turnCps.length === 0) {
+        return { ok: false, error: isEn ? `Turn not found: ${resolvedTurnId}` : `Ход не найден: ${resolvedTurnId}` };
+      }
+
+      // Group earliest checkpoint per unique filePath so repeated edits in one turn revert to pre-turn baseline
+      const baselineByFile = new Map();
+      for (let i = turnCps.length - 1; i >= 0; i--) {
+        const cp = turnCps[i];
+        if (!cp?.filePath || cp.restored) continue;
+        const fKey = normPathKey(cp.filePath);
+        if (!baselineByFile.has(fKey)) {
+          baselineByFile.set(fKey, cp);
         }
       }
-    }
 
-    const restoredFiles = [];
-    const deletedFiles = [];
-    const primaryCp = turnCps[0];
-    try {
+      if (baselineByFile.size === 0) {
+        return { ok: false, error: isEn ? `Turn ${resolvedTurnId} has already been rolled back` : `Ход ${resolvedTurnId} уже был откачен` };
+      }
+
+      // Verify all backups exist before mutating disk (atomic safety)
       for (const cp of baselineByFile.values()) {
+        const hasBackup = cp.backedUp !== undefined ? Boolean(cp.backedUp) : Boolean(cp.existed);
         if (cp.existed) {
-          const bakPath = join(checkpointsDir, `${cp.id}.bak`);
-          mkdirSync(dirname(cp.filePath), { recursive: true });
-          copyFileSync(bakPath, cp.filePath);
-          restoredFiles.push(cp.filePath);
-        } else {
-          if (existsSync(cp.filePath)) {
-            unlinkSync(cp.filePath);
+          if (!hasBackup) {
+            return {
+              ok: false,
+              error: isEn
+                ? `File ${cp.fileName} exceeded shadow backup limit (>2 MB); turn rollback cancelled`
+                : `Файл ${cp.fileName} превышал лимит теневой копии (>2 МБ); откат хода отменён`,
+            };
           }
-          deletedFiles.push(cp.filePath);
+          const bakPath = join(checkpointsDir, `${cp.id}.bak`);
+          if (!existsSync(bakPath)) {
+            return { ok: false, error: isEn ? `Snapshot file ${cp.id}.bak is missing` : `Файл снимка ${cp.id}.bak отсутствует` };
+          }
         }
       }
 
-      const restoredAt = new Date().toISOString();
-      const targetIds = new Set(turnCps.map((c) => c.id));
-      const updated = list.map((c) => (
-        targetIds.has(c.id) ? { ...c, restored: true, restoredAt } : c
-      ));
-      atomicWriteJsonSync(indexFile, updated);
+      const restoredFiles = [];
+      const deletedFiles = [];
+      const primaryCp = turnCps[0];
+      try {
+        for (const cp of baselineByFile.values()) {
+          if (cp.existed) {
+            const bakPath = join(checkpointsDir, `${cp.id}.bak`);
+            mkdirSync(dirname(cp.filePath), { recursive: true });
+            copyFileSync(bakPath, cp.filePath);
+            restoredFiles.push(cp.filePath);
+          } else {
+            if (existsSync(cp.filePath)) {
+              unlinkSync(cp.filePath);
+            }
+            deletedFiles.push(cp.filePath);
+          }
+        }
 
-      return {
-        ok: true,
-        turnId: resolvedTurnId,
-        turnLabel: safeStr(primaryCp?.turnLabel, 120) || resolvedTurnId,
-        restoredFiles,
-        deletedFiles,
-        count: restoredFiles.length + deletedFiles.length,
-        primaryCheckpoint: primaryCp,
-      };
-    } catch (err) {
-      return { ok: false, error: String(err?.message || err) };
-    }
-  });
+        const restoredAt = new Date().toISOString();
+        const targetIds = new Set(turnCps.map((c) => c.id));
+        const updated = list.map((c) => (
+          targetIds.has(c.id) ? { ...c, restored: true, restoredAt } : c
+        ));
+        atomicWriteJsonSync(indexFile, updated);
+
+        return {
+          ok: true,
+          turnId: resolvedTurnId,
+          turnLabel: safeStr(primaryCp?.turnLabel, 120) || resolvedTurnId,
+          restoredFiles,
+          deletedFiles,
+          count: restoredFiles.length + deletedFiles.length,
+          primaryCheckpoint: primaryCp,
+        };
+      } catch (err) {
+        return { ok: false, error: String(err?.message || err) };
+      }
+    }, { maxWaitMs: Math.max(50, Number(maxWaitMs) || 12000) });
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) };
+  }
 
   if (!lockOutcome.ok) {
     return lockOutcome;
