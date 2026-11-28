@@ -1081,17 +1081,17 @@ function readBoundedLogHeadAndTail(filePath, maxHeadBytes = 512, maxTailBytes = 
     if (size > 0) {
       fd = openSync(filePath, 'r');
       const headLen = Math.min(size, maxHeadBytes);
-      const headBuf = Buffer.allocUnsafe(headLen);
-      readSync(fd, headBuf, 0, headLen, 0);
-      headText = headBuf.toString('utf-8');
+      const headBuf = Buffer.alloc(headLen);
+      const headRead = readSync(fd, headBuf, 0, headLen, 0);
+      headText = headRead > 0 ? headBuf.subarray(0, headRead).toString('utf-8') : '';
 
       if (size <= maxHeadBytes) {
         tailText = headText;
       } else {
         const tailLen = Math.min(size, maxTailBytes);
-        const tailBuf = Buffer.allocUnsafe(tailLen);
-        readSync(fd, tailBuf, 0, tailLen, size - tailLen);
-        tailText = tailBuf.toString('utf-8');
+        const tailBuf = Buffer.alloc(tailLen);
+        const tailRead = readSync(fd, tailBuf, 0, tailLen, Math.max(0, size - tailLen));
+        tailText = tailRead > 0 ? tailBuf.subarray(0, tailRead).toString('utf-8') : '';
         if (size > tailLen) {
           const nlIdx = tailText.indexOf('\n');
           if (nlIdx !== -1 && nlIdx < tailText.length - 1) {
@@ -1289,11 +1289,12 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
   if (!st.size) return { exists: true, mtimeMs: st.mtimeMs, size: 0, state: 'empty', stepKey: '' };
 
   const tailBytes = Math.min(st.size, 65536);
-  const buf = Buffer.allocUnsafe(tailBytes);
+  const buf = Buffer.alloc(tailBytes);
+  let bytesRead = 0;
   let fd = null;
   try {
     fd = openSync(transcriptPath, 'r');
-    readSync(fd, buf, 0, tailBytes, st.size - tailBytes);
+    bytesRead = readSync(fd, buf, 0, tailBytes, Math.max(0, st.size - tailBytes));
   } catch {
     return { exists: false };
   } finally {
@@ -1301,8 +1302,11 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
       try { closeSync(fd); } catch {}
     }
   }
+  if (bytesRead <= 0) {
+    return { exists: true, mtimeMs: st.mtimeMs, size: 0, state: 'empty', stepKey: '' };
+  }
 
-  const rawText = buf.toString('utf-8');
+  const rawText = buf.subarray(0, bytesRead).toString('utf-8');
   const rawLines = rawText.split('\n');
   const startIdx = st.size > tailBytes ? 1 : 0;
   const parsed = [];
@@ -1345,6 +1349,7 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
   const killedSwarmNames = new Set();
   const backgroundTasksMap = new Map();
   const pendingRunCommands = [];
+  const pendingInvokeRoles = [];
   let bgSeq = 0;
   let killedAllSubagents = false;
   let coordinatorPostedDone = false;
@@ -1443,7 +1448,7 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
           }
         }
       }
-      continue;
+      if (entry.type !== 'GENERIC') continue;
     }
     if (entry.type === 'PLANNER_RESPONSE' && Array.isArray(entry.tool_calls)) {
       for (const tc of entry.tool_calls) {
@@ -1461,6 +1466,8 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
         } else if (tName === 'invoke_subagent') {
           allSubagentsStoppedByRestart = false;
           killedAllSubagents = false;
+          const r = String(tArgs.Role || tArgs.role || '').trim();
+          if (r) pendingInvokeRoles.push(r);
         } else if (tName === 'manage_task') {
           const mtAct = String(tArgs.Action || tArgs.action || '').replace(/^["'\s]+|["'\s]+$/g, '').toLowerCase();
           const mtId = String(tArgs.TaskId || tArgs.taskId || '').replace(/^["'\s]+|["'\s]+$/g, '').trim();
@@ -1511,7 +1518,8 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
           }
         }
       }
-    } else if (entry.type === 'GENERIC' && typeof entry.content === 'string') {
+    }
+    if (entry.type === 'GENERIC' && typeof entry.content === 'string') {
       const { body: gBody, hasCompletedAt } = extractGenericToolOutputBody(entry.content);
       const isCodeDump = isCodeOrFileReadPayload(gBody);
       const entryStatusUpper = String(entry.status || '').toUpperCase();
@@ -1590,10 +1598,28 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
           }
         }
       }
+      if (pendingInvokeRoles.length > 0 && !isCodeDump) {
+        const cidMatches = [...entry.content.matchAll(/(?:conversationId["'\s:=]+|conversation:\/\/)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[a-zA-Z0-9_-]{6,64})/gi)];
+        if (cidMatches.length > 0) {
+          const seenInEntry = new Set();
+          let lastRole = pendingInvokeRoles[0];
+          for (let mIdx = 0; mIdx < cidMatches.length; mIdx++) {
+            const foundCid = normalizeConversationId(cidMatches[mIdx][1]);
+            if (!foundCid || seenInEntry.has(foundCid)) continue;
+            seenInEntry.add(foundCid);
+            const shifted = pendingInvokeRoles.length > 0 ? pendingInvokeRoles.shift() : '';
+            if (shifted) lastRole = shifted;
+            const roleForCid = shifted || lastRole;
+            if (roleForCid) {
+              spawnedSubagentRoles[foundCid] = roleForCid;
+              killedSubagentCids.delete(foundCid);
+            }
+          }
+        }
+      }
     }
   }
 
-  let pendingInvokeRoles = [];
   for (let i = Math.max(0, lastUserIdx + 1); i < parsed.length; i++) {
     const item = parsed[i];
     if (item?.type === 'PLANNER_RESPONSE' && Array.isArray(item.tool_calls) && item.tool_calls.length > 0) {
@@ -1605,7 +1631,6 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
       if (wsArg && typeof wsArg === 'string' && !isBrainOrTempWorkspacePath(wsArg)) {
         detectedWorkspace = sanitizeWorkspaceRoot(wsArg);
       }
-      const rolesBatch = [];
       for (const tc of item.tool_calls) {
         const tName = String(tc?.name || '');
         const tArgs = tc?.args && typeof tc.args === 'object' ? tc.args : {};
@@ -1658,23 +1683,7 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
             ranTestLabel = cmdMeta.title;
           }
         }
-        if (tName === 'invoke_subagent') {
-          const r = String(tArgs.Role || tArgs.role || '').trim();
-          if (r) rolesBatch.push(r);
-        }
       }
-      if (rolesBatch.length > 0) pendingInvokeRoles = rolesBatch;
-    } else if (pendingInvokeRoles.length > 0 && typeof item?.content === 'string') {
-      const cidMatches = [...item.content.matchAll(/(?:conversationId["'\s:=]+|conversation:\/\/)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[a-zA-Z0-9_-]{6,64})/gi)];
-      for (let mIdx = 0; mIdx < cidMatches.length; mIdx++) {
-        const foundCid = normalizeConversationId(cidMatches[mIdx][1]);
-        const roleForCid = pendingInvokeRoles[Math.min(mIdx, pendingInvokeRoles.length - 1)];
-        if (foundCid && roleForCid) {
-          spawnedSubagentRoles[foundCid] = roleForCid;
-          killedSubagentCids.delete(foundCid);
-        }
-      }
-      if (cidMatches.length > 0) pendingInvokeRoles = [];
     }
   }
 
@@ -1852,7 +1861,7 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
   }
 
   // Native Swarm worker parked on swarm_wait ("Waiting for a message...") -> sleeping on board (✓ in native UI)
-  if (lastPlannerIdx >= 0 && lastMeaningfulIdx > lastPlannerIdx) {
+  if (lastPlannerIdx >= 0 && lastPlannerIdx > lastUserIdx && lastMeaningfulIdx > lastPlannerIdx && lastMeaningful?.type !== 'USER_INPUT') {
     const lpTools = Array.isArray(parsed[lastPlannerIdx]?.tool_calls) ? parsed[lastPlannerIdx].tool_calls : [];
     if (lpTools.some((tc) => tc?.name === 'swarm_wait')) {
       const postModelSteps = parsed

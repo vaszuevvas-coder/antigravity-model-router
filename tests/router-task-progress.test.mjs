@@ -2778,3 +2778,259 @@ test('Batch 3 progress regressions: proto cid guard, worktree extractProjectName
   assert.equal(normalizeConversationId('__proto__'), 'default');
   assert.equal(extractProjectName('C:\\Users\\Dev\\.gemini\\antigravity\\worktrees\\parentcid123\\repo-swarm-1', ''), 'antigravity-model-router');
 });
+
+test('Wave 2C progress-parsers regressions: AUD-442, AUD-443, AUD-444, AUD-445', async () => {
+  const { inspectTranscriptTurnState } = await import('../core/progress/progress-parsers.mjs');
+  const tmpDir = makeTempDir('amr-w2c-pp-');
+  try {
+    // AUD-442: same-turn manage_subagents kill is preserved & multi-subagent roles map distinctly (even on source=SYSTEM GENERIC)
+    const tMulti = path.join(tmpDir, 'multi-sub.jsonl');
+    fs.writeFileSync(tMulti, [
+      JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Run two agents</USER_REQUEST>' }),
+      JSON.stringify({
+        step_index: 1,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [
+          { name: 'invoke_subagent', args: { Role: 'Alpha' } },
+          { name: 'invoke_subagent', args: { Role: 'Beta' } },
+        ],
+      }),
+      JSON.stringify({ step_index: 2, source: 'SYSTEM', type: 'GENERIC', status: 'DONE', content: 'Launched conversationId="sub-alpha-1" (conversation://sub-alpha-1)' }),
+      JSON.stringify({ step_index: 3, source: 'SYSTEM', type: 'GENERIC', status: 'DONE', content: 'Launched conversationId="sub-beta-2"' }),
+      JSON.stringify({
+        step_index: 4,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [
+          { name: 'manage_subagents', args: { Action: 'kill', ConversationIds: ['sub-alpha-1'] } },
+        ],
+      }),
+    ].join('\n') + '\n', 'utf8');
+    const multiInfo = inspectTranscriptTurnState(tMulti, Date.now());
+    assert.equal(multiInfo.spawnedSubagentRoles['sub-alpha-1'], 'Alpha');
+    assert.equal(multiInfo.spawnedSubagentRoles['sub-beta-2'], 'Beta');
+    assert.ok(multiInfo.killedSubagentCids.includes('sub-alpha-1'));
+    assert.ok(!multiInfo.killedSubagentCids.includes('sub-beta-2'));
+
+    // AUD-443: new USER_INPUT after swarm_wait park must not stay parked/completed
+    const tSwarm = path.join(tmpDir, 'swarm-reopen.jsonl');
+    fs.writeFileSync(tSwarm, [
+      JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Start task</USER_REQUEST>' }),
+      JSON.stringify({ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'swarm_wait', args: { reason: 'idle' } }] }),
+      JSON.stringify({ step_index: 2, source: 'MODEL', type: 'GENERIC', status: 'DONE', content: 'Waiting for a message...' }),
+      JSON.stringify({ step_index: 3, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Continue work</USER_REQUEST>' }),
+    ].join('\n') + '\n', 'utf8');
+    const swarmInfo = inspectTranscriptTurnState(tSwarm, Date.now());
+    assert.equal(swarmInfo.state, 'running');
+    assert.notEqual(swarmInfo.swarmParked, true);
+
+    // AUD-444 & AUD-445: zero-initialized Buffer.alloc + subarray(0, bytesRead) and empty file safety
+    const tEmpty = path.join(tmpDir, 'empty.jsonl');
+    fs.writeFileSync(tEmpty, '', 'utf8');
+    assert.equal(inspectTranscriptTurnState(tEmpty, Date.now()).state, 'empty');
+
+    const ppSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'progress', 'progress-parsers.mjs'), 'utf8');
+    assert.ok(!ppSrc.includes('Buffer.allocUnsafe('), 'progress-parsers.mjs must not use Buffer.allocUnsafe');
+    assert.ok(ppSrc.includes('subarray(0, headRead)') && ppSrc.includes('subarray(0, tailRead)') && ppSrc.includes('subarray(0, bytesRead)'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Wave 2C task-progress regressions: AUD-353, AUD-354, AUD-355, AUD-356, AUD-357', async () => {
+  const {
+    advanceTaskProgressOnPreTool,
+    estimateBgTaskProgressFromHistory,
+    filterVisibleBackgroundTasks,
+    finalizeTaskProgressOnStop,
+    getTaskProgressSnapshot,
+    initTaskProgressFromPrompt,
+    recordBgTaskDurationSample,
+    resetTaskProgress,
+  } = await import('../core/task-progress.mjs');
+
+  const tmpBrain = makeTempDir('amr-w2c-tp-');
+  resetTaskProgress();
+  try {
+    // AUD-353: prototype keys are safely rejected without TypeError; filterVisibleBackgroundTasks is strictly read-only
+    const bgCacheFile = path.join(tmpBrain, 'bg-durations-test.json');
+    const t0 = Date.now() - 20_000;
+    assert.equal(
+      recordBgTaskDurationSample({ id: 'bg-proto-1', status: 'done', commandPreview: '__proto__', startedAt: t0, updatedAt: t0 + 5000 }, { cacheFile: bgCacheFile }),
+      false
+    );
+    assert.equal(
+      recordBgTaskDurationSample({ id: 'bg-ctor-1', status: 'done', commandPreview: 'constructor', startedAt: t0, updatedAt: t0 + 5000 }, { cacheFile: bgCacheFile }),
+      false
+    );
+    assert.equal(
+      estimateBgTaskProgressFromHistory({ commandPreview: 'constructor', startedAt: t0 }, t0 + 2000, { cacheFile: bgCacheFile }),
+      null
+    );
+    assert.equal(
+      estimateBgTaskProgressFromHistory({ commandPreview: '__proto__', startedAt: t0 }, t0 + 2000, { cacheFile: bgCacheFile }),
+      null
+    );
+    const roBgFile = path.join(tmpBrain, 'ro-default-bg.json');
+    const vis = filterVisibleBackgroundTasks([
+      { id: 'bg-vis-1', status: 'done', label: 'Unit tests', commandPreview: 'npm test', startedAt: t0, updatedAt: t0 + 6000 },
+    ], { now: t0 + 7000 });
+    assert.equal(vis.length, 1);
+    assert.equal(fs.existsSync(roBgFile), false);
+
+    // AUD-354: auto-discovery in getTaskProgressSnapshot must not overwrite 'error' chats back to 'running'
+    const errCid = 'chat-err-1';
+    const errTPath = path.join(tmpBrain, errCid, '.system_generated', 'logs', 'transcript.jsonl');
+    fs.mkdirSync(path.dirname(errTPath), { recursive: true });
+    fs.writeFileSync(errTPath, [
+      JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Build project</USER_REQUEST>' }),
+      JSON.stringify({ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm run build' } }] }),
+    ].join('\n') + '\n', 'utf8');
+    initTaskProgressFromPrompt({
+      conversationId: errCid,
+      workspaceRoot: ROOT_DIR,
+      transcriptPath: errTPath,
+      userPrompt: 'Build project',
+      grade: 'S',
+      brainDirs: [tmpBrain],
+    });
+    finalizeTaskProgressOnStop({
+      conversationId: errCid,
+      workspaceRoot: ROOT_DIR,
+      transcriptPath: errTPath,
+      terminationReason: 'ERROR',
+      hasError: true,
+      brainDirs: [tmpBrain],
+    });
+    getTaskProgressSnapshot({ workspaceRoot: ROOT_DIR, brainDirs: [tmpBrain], now: Date.now() + 1000 });
+    const stateAfterErr = JSON.parse(fs.readFileSync(TASK_PROGRESS_FILE, 'utf8'));
+    assert.equal(stateAfterErr.chats[errCid]?.status, 'error');
+
+    // AUD-355: stale running chat expires cleanly when transcript is 'empty' (falls outside the 4 matched branches)
+    const staleCid = 'chat-stale-1';
+    const staleTPath = path.join(tmpBrain, staleCid, '.system_generated', 'logs', 'transcript.jsonl');
+    fs.mkdirSync(path.dirname(staleTPath), { recursive: true });
+    fs.writeFileSync(staleTPath, '', 'utf8');
+    initTaskProgressFromPrompt({
+      conversationId: staleCid,
+      workspaceRoot: ROOT_DIR,
+      transcriptPath: staleTPath,
+      userPrompt: 'Stale empty transcript task',
+      grade: 'S',
+      brainDirs: [tmpBrain],
+    });
+    const staleSnap = getTaskProgressSnapshot({ workspaceRoot: ROOT_DIR, brainDirs: [tmpBrain], now: Date.now() + 20 * 60 * 1000 });
+    assert.equal(staleSnap.activeChats.some((c) => c.conversationId === staleCid), false);
+    const stateAfterStale = JSON.parse(fs.readFileSync(TASK_PROGRESS_FILE, 'utf8'));
+    assert.equal(stateAfterStale.chats[staleCid]?.status, 'idle');
+
+    // AUD-356: USER_CANCELED transitions waiting_user -> idle (not completed) and cancels running bg tasks; ERROR breaks out of waiting_user
+    const cancelCid = 'chat-cancel-1';
+    const cancelTPath = path.join(tmpBrain, cancelCid, '.system_generated', 'logs', 'transcript.jsonl');
+    fs.mkdirSync(path.dirname(cancelTPath), { recursive: true });
+    fs.writeFileSync(cancelTPath, [
+      JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Run long task</USER_REQUEST>' }),
+      JSON.stringify({ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test', toolSummary: 'Tests' } }] }),
+      JSON.stringify({ step_index: 2, source: 'SYSTEM', type: 'GENERIC', status: 'DONE', content: 'Tool is running as a background task with task id: bg-cancel-1\nTask Description: npm test' }),
+    ].join('\n') + '\n', 'utf8');
+    initTaskProgressFromPrompt({
+      conversationId: cancelCid,
+      workspaceRoot: ROOT_DIR,
+      transcriptPath: cancelTPath,
+      userPrompt: 'Run long task',
+      grade: 'S',
+      brainDirs: [tmpBrain],
+    });
+    advanceTaskProgressOnPreTool({
+      conversationId: cancelCid,
+      workspaceRoot: ROOT_DIR,
+      transcriptPath: cancelTPath,
+      toolName: 'ask_question',
+      brainDirs: [tmpBrain],
+    });
+    finalizeTaskProgressOnStop({
+      conversationId: cancelCid,
+      workspaceRoot: ROOT_DIR,
+      transcriptPath: cancelTPath,
+      terminationReason: 'USER_CANCELED',
+      brainDirs: [tmpBrain],
+    });
+    const stateAfterCancel = JSON.parse(fs.readFileSync(TASK_PROGRESS_FILE, 'utf8'));
+    assert.equal(stateAfterCancel.chats[cancelCid]?.status, 'idle');
+    assert.equal(stateAfterCancel.chats[cancelCid]?.backgroundTasks?.[0]?.status, 'cancelled');
+
+    const wuErrCid = 'chat-wu-err-1';
+    initTaskProgressFromPrompt({
+      conversationId: wuErrCid,
+      workspaceRoot: ROOT_DIR,
+      userPrompt: 'Question error',
+      grade: 'S',
+      brainDirs: [tmpBrain],
+    });
+    advanceTaskProgressOnPreTool({
+      conversationId: wuErrCid,
+      workspaceRoot: ROOT_DIR,
+      toolName: 'ask_question',
+      brainDirs: [tmpBrain],
+    });
+    finalizeTaskProgressOnStop({
+      conversationId: wuErrCid,
+      workspaceRoot: ROOT_DIR,
+      terminationReason: 'ERROR',
+      hasError: true,
+      brainDirs: [tmpBrain],
+    });
+    const stateAfterWuErr = JSON.parse(fs.readFileSync(TASK_PROGRESS_FILE, 'utf8'));
+    assert.equal(stateAfterWuErr.chats[wuErrCid]?.status, 'error');
+
+    // AUD-357: subagent without workspaceRoot falls back to parent chat's workspaceRoot instead of state.workspaceRoot
+    const customWsDir = makeTempDir('amr-custom-ws-');
+    try {
+      const parentCid = 'chat-parent-ws';
+      const subCid = 'sub-inherit-ws';
+      const subTPath = path.join(tmpBrain, subCid, '.system_generated', 'logs', 'transcript.jsonl');
+      fs.mkdirSync(path.dirname(subTPath), { recursive: true });
+      fs.writeFileSync(subTPath, [
+        JSON.stringify({
+          step_index: 0,
+          source: 'SYSTEM',
+          type: 'SYSTEM_MESSAGE',
+          content: `[Message] sender=${parentCid} content=Check module`,
+        }),
+      ].join('\n') + '\n', 'utf8');
+      // Establish a different global state.workspaceRoot first
+      initTaskProgressFromPrompt({
+        conversationId: 'chat-global-other',
+        workspaceRoot: ROOT_DIR,
+        userPrompt: 'Global workspace chat',
+        grade: 'S',
+        brainDirs: [tmpBrain],
+      });
+      initTaskProgressFromPrompt({
+        conversationId: parentCid,
+        workspaceRoot: customWsDir,
+        userPrompt: 'Parent custom workspace chat',
+        grade: 'M',
+        brainDirs: [tmpBrain],
+      });
+      advanceTaskProgressOnPreTool({
+        conversationId: subCid,
+        workspaceRoot: '',
+        transcriptPath: subTPath,
+        toolName: 'read_file',
+        filePath: 'src/a.js',
+        isSubagent: true,
+        parentConversationId: parentCid,
+        brainDirs: [tmpBrain],
+      });
+      const stateAfterSub = JSON.parse(fs.readFileSync(TASK_PROGRESS_FILE, 'utf8'));
+      assert.equal(path.resolve(stateAfterSub.chats[subCid]?.workspaceRoot || ''), path.resolve(customWsDir));
+    } finally {
+      fs.rmSync(customWsDir, { recursive: true, force: true });
+    }
+  } finally {
+    resetTaskProgress();
+    fs.rmSync(tmpBrain, { recursive: true, force: true });
+  }
+});

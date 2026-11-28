@@ -555,6 +555,9 @@ function getBgDurationHistoryFile(cacheFile = '') {
   return cacheFile || join(ensureCacheDir(), 'bg-task-durations.json');
 }
 
+const UNSAFE_BG_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty']);
+const _recordedBgDurationIdsByFile = new Map();
+
 export function normalizeBgCommandSignature(commandPreview = '', label = '') {
   const raw = String(commandPreview || label || '').trim().toLowerCase();
   if (!raw) return '';
@@ -570,15 +573,35 @@ export function normalizeBgCommandSignature(commandPreview = '', label = '') {
     .split(' ')
     .filter((tok) => tok && !/^\d+(?:\.\d+)?$/.test(tok))
     .slice(0, 3);
-  return tokens.join(' ').slice(0, 64).trim();
+  const sig = tokens.join(' ').slice(0, 64).trim();
+  return !sig || UNSAFE_BG_KEYS.has(sig) ? '' : sig;
 }
 
 function readBgDurationStore(filePath) {
   const data = safeReadJsonSync(filePath, () => ({ entries: {}, recordedIds: [] }));
+  const safeEntries = Object.create(null);
+  if (data && data.entries && typeof data.entries === 'object' && !Array.isArray(data.entries)) {
+    for (const [k, v] of Object.entries(data.entries)) {
+      if (!UNSAFE_BG_KEYS.has(k)) safeEntries[k] = v;
+    }
+  }
   return {
-    entries: data && typeof data.entries === 'object' && !Array.isArray(data.entries) ? data.entries : {},
+    entries: safeEntries,
     recordedIds: Array.isArray(data?.recordedIds) ? data.recordedIds.map(String) : [],
   };
+}
+
+function trackRecordedBgId(filePath, taskId) {
+  let set = _recordedBgDurationIdsByFile.get(filePath);
+  if (!set) {
+    set = new Set();
+    _recordedBgDurationIdsByFile.set(filePath, set);
+  }
+  if (set.size > BG_DURATION_HISTORY_MAX_IDS * 2) {
+    const first = set.values().next().value;
+    if (first !== undefined) set.delete(first);
+  }
+  set.add(taskId);
 }
 
 export function recordBgTaskDurationSample(task = {}, opts = {}) {
@@ -591,49 +614,72 @@ export function recordBgTaskDurationSample(task = {}, opts = {}) {
   const durationMs = Math.round(updatedAt - startedAt);
   if (durationMs < BG_DURATION_MIN_MS || durationMs > BG_DURATION_MAX_MS) return false;
   const sig = normalizeBgCommandSignature(task.commandPreview, task.label);
-  if (!sig) return false;
+  if (!sig || UNSAFE_BG_KEYS.has(sig)) return false;
 
   const filePath = getBgDurationHistoryFile(opts.cacheFile || '');
+  if (_recordedBgDurationIdsByFile.get(filePath)?.has(taskId)) {
+    return false;
+  }
+  try {
+    const preStore = readBgDurationStore(filePath);
+    if (preStore.recordedIds.includes(taskId)) {
+      trackRecordedBgId(filePath, taskId);
+      return false;
+    }
+  } catch {}
+
   const now = Math.max(updatedAt, Number(opts.now || Date.now()));
   let recorded = false;
-  updateJsonAtomicSync(
-    filePath,
-    () => ({ entries: {}, recordedIds: [] }),
-    (prev) => {
-      const store = {
-        entries: prev?.entries && typeof prev.entries === 'object' && !Array.isArray(prev.entries) ? prev.entries : {},
-        recordedIds: Array.isArray(prev?.recordedIds) ? prev.recordedIds : [],
-      };
-      if (store.recordedIds.includes(taskId)) return prev || store;
-
-      const nextEntries = {};
-      for (const [k, v] of Object.entries(store.entries)) {
-        if (!v || typeof v !== 'object' || !Array.isArray(v.samples)) continue;
-        const upd = Number(v.updatedAt || 0);
-        if (upd > 0 && now - upd > BG_DURATION_HISTORY_TTL_MS) continue;
-        nextEntries[k] = {
-          samples: v.samples.map((n) => Math.round(Number(n))).filter((n) => Number.isFinite(n) && n >= BG_DURATION_MIN_MS && n <= BG_DURATION_MAX_MS).slice(-BG_DURATION_HISTORY_MAX_SAMPLES),
-          updatedAt: upd || now,
+  try {
+    updateJsonAtomicSync(
+      filePath,
+      () => ({ entries: {}, recordedIds: [] }),
+      (prev) => {
+        const store = {
+          entries: prev?.entries && typeof prev.entries === 'object' && !Array.isArray(prev.entries) ? prev.entries : {},
+          recordedIds: Array.isArray(prev?.recordedIds) ? prev.recordedIds : [],
         };
-      }
-      const existing = nextEntries[sig] || { samples: [], updatedAt: now };
-      existing.samples = [...existing.samples, durationMs].slice(-BG_DURATION_HISTORY_MAX_SAMPLES);
-      existing.updatedAt = now;
-      nextEntries[sig] = existing;
-
-      const sortedKeys = Object.keys(nextEntries).sort((a, b) => (nextEntries[b].updatedAt || 0) - (nextEntries[a].updatedAt || 0));
-      if (sortedKeys.length > BG_DURATION_HISTORY_MAX_SIGNATURES) {
-        for (const dropKey of sortedKeys.slice(BG_DURATION_HISTORY_MAX_SIGNATURES)) {
-          delete nextEntries[dropKey];
+        if (store.recordedIds.includes(taskId)) {
+          trackRecordedBgId(filePath, taskId);
+          return prev || store;
         }
-      }
 
-      const nextIds = [...store.recordedIds.filter((id) => id !== taskId), taskId].slice(-BG_DURATION_HISTORY_MAX_IDS);
-      recorded = true;
-      return { entries: nextEntries, recordedIds: nextIds };
-    },
-    { maxWaitMs: 1200, staleLockMs: 3500 }
-  );
+        const nextEntries = Object.create(null);
+        for (const [k, v] of Object.entries(store.entries)) {
+          if (UNSAFE_BG_KEYS.has(k) || !v || typeof v !== 'object' || !Array.isArray(v.samples)) continue;
+          const upd = Number(v.updatedAt || 0);
+          if (upd > 0 && now - upd > BG_DURATION_HISTORY_TTL_MS) continue;
+          nextEntries[k] = {
+            samples: v.samples.map((n) => Math.round(Number(n))).filter((n) => Number.isFinite(n) && n >= BG_DURATION_MIN_MS && n <= BG_DURATION_MAX_MS).slice(-BG_DURATION_HISTORY_MAX_SAMPLES),
+            updatedAt: upd || now,
+          };
+        }
+        const existing = Object.hasOwn(nextEntries, sig) ? nextEntries[sig] : { samples: [], updatedAt: now };
+        existing.samples = [...existing.samples, durationMs].slice(-BG_DURATION_HISTORY_MAX_SAMPLES);
+        existing.updatedAt = now;
+        nextEntries[sig] = existing;
+
+        const sortedKeys = Object.keys(nextEntries).sort((a, b) => (nextEntries[b].updatedAt || 0) - (nextEntries[a].updatedAt || 0));
+        if (sortedKeys.length > BG_DURATION_HISTORY_MAX_SIGNATURES) {
+          for (const dropKey of sortedKeys.slice(BG_DURATION_HISTORY_MAX_SIGNATURES)) {
+            delete nextEntries[dropKey];
+          }
+        }
+
+        const plainEntries = {};
+        for (const k of Object.keys(nextEntries)) {
+          if (!UNSAFE_BG_KEYS.has(k)) plainEntries[k] = nextEntries[k];
+        }
+        const nextIds = [...store.recordedIds.filter((id) => id !== taskId), taskId].slice(-BG_DURATION_HISTORY_MAX_IDS);
+        recorded = true;
+        return { entries: plainEntries, recordedIds: nextIds };
+      },
+      { maxWaitMs: 1200, staleLockMs: 3500 }
+    );
+    if (recorded) trackRecordedBgId(filePath, taskId);
+  } catch {
+    return false;
+  }
   return recorded;
 }
 
@@ -644,11 +690,11 @@ export function estimateBgTaskProgressFromHistory(task = {}, now = Date.now(), o
   const safeNow = Number(now || 0);
   if (startedAt <= 0 || safeNow < startedAt) return null;
   const sig = normalizeBgCommandSignature(task.commandPreview, task.label);
-  if (!sig) return null;
+  if (!sig || UNSAFE_BG_KEYS.has(sig)) return null;
 
   const filePath = getBgDurationHistoryFile(opts.cacheFile || '');
   const store = readBgDurationStore(filePath);
-  const entry = store.entries[sig];
+  const entry = Object.hasOwn(store.entries, sig) ? store.entries[sig] : null;
   if (!entry || !Array.isArray(entry.samples) || entry.samples.length === 0) return null;
   const valid = entry.samples
     .map((n) => Number(n))
@@ -681,6 +727,7 @@ function normalizeBackgroundTasksList(
   {
     forceFinishRunning = false,
     forceCancelRunning = false,
+    recordDurationSamples = false,
     now = 0,
     chatUpdatedAt = 0,
     staleBgTaskTtlMs = STALE_BG_TASK_TTL_MS,
@@ -730,8 +777,10 @@ function normalizeBackgroundTasksList(
     if (status === 'done') {
       progressMode = 'done';
       progressPct = 100;
-      if (!isDaemon && startedAt > 0 && updatedAt > startedAt) {
-        recordBgTaskDurationSample({ taskId, commandPreview, label, status, isDaemon, startedAt, updatedAt });
+      if (recordDurationSamples && !isDaemon && startedAt > 0 && updatedAt > startedAt) {
+        try {
+          recordBgTaskDurationSample({ taskId, commandPreview, label, status, isDaemon, startedAt, updatedAt });
+        } catch {}
       }
     } else if (status === 'error') {
       progressMode = 'error';
@@ -1556,7 +1605,10 @@ export function getTaskProgressSnapshot(opts = {}) {
         if (!d.isDirectory()) continue;
         const cid = normalizeConversationId(d.name);
         const existing = chatsMap[cid];
-        if (existing && (existing.status === 'running' || existing.status === 'waiting_user' || existing.status === 'completed')) {
+        if (
+          existing &&
+          (existing.status === 'running' || existing.status === 'waiting_user' || existing.status === 'completed' || existing.status === 'error')
+        ) {
           continue;
         }
         const tPath = join(bRoot, d.name, '.system_generated', 'logs', 'transcript.jsonl');
@@ -1965,6 +2017,10 @@ export function getTaskProgressSnapshot(opts = {}) {
             Object.assign(chat, expireChatToIdle(chat, tInfo.stepKey));
             dirty = true;
           }
+        }
+        if ((chat.status === 'running' || chat.status === 'waiting_user') && isStaleChatEntry(chat, now, tInfo.mtimeMs)) {
+          Object.assign(chat, expireChatToIdle(chat, tInfo.stepKey));
+          dirty = true;
         }
       } else {
         // Fallback when no transcript.jsonl exists on disk (e.g. demo or isolated synthetic session)
@@ -2447,7 +2503,9 @@ export function advanceTaskProgressOnPreTool({
     const parentProjHint = effectiveParentCid ? chatsMap[effectiveParentCid]?.projectName || '' : '';
     const prevChatWsRaw = sanitizeWorkspaceRoot(chatsMap[cid]?.workspaceRoot || '');
     const prevChatWs = prevChatWsRaw && !isBrainOrTempWorkspacePath(prevChatWsRaw) ? prevChatWsRaw : '';
-    const effectiveWs = cleanWs || prevChatWs || (effectiveIsSub ? sanitizeWorkspaceRoot(state.workspaceRoot || '') : '');
+    const parentWsRaw = effectiveParentCid ? sanitizeWorkspaceRoot(chatsMap[effectiveParentCid]?.workspaceRoot || '') : '';
+    const parentWsHint = parentWsRaw && !isBrainOrTempWorkspacePath(parentWsRaw) ? parentWsRaw : '';
+    const effectiveWs = cleanWs || prevChatWs || parentWsHint || (effectiveIsSub ? sanitizeWorkspaceRoot(state.workspaceRoot || '') : '');
     const isUnscopedChat = !effectiveIsSub && !effectiveWs;
     const projName = effectiveWs
       ? extractProjectName(effectiveWs, parentProjHint || chatsMap[cid]?.projectName || state.projectName || '')
@@ -3518,7 +3576,11 @@ export function finalizeTaskProgressOnStop({
       return hydrateStateWithPrimary(state, visible, projName, effectiveWs);
     }
 
-    if (existing.status === 'waiting_user') {
+    const termStr = String(terminationReason || '').trim();
+    const isErr = Boolean(hasError) || /^ERROR$/i.test(termStr);
+    const isCanceled = /^(?:USER_CANCELED|USER_CANCELLED|ABORTED)$/i.test(termStr);
+
+    if (existing.status === 'waiting_user' && !isErr && !isCanceled) {
       chatsMap[cid] = {
         ...existing,
         inFlightTool: false,
@@ -3531,12 +3593,7 @@ export function finalizeTaskProgressOnStop({
     }
 
     const totalSteps = Math.max(1, clampInt(existing.totalSteps || existing.steps?.length, 1, MAX_TIMELINE_STEPS, 3));
-    const termStr = String(terminationReason || '').trim();
-    const isErr = Boolean(hasError) || /^ERROR$/i.test(termStr);
-    const isCanceled = /^(?:USER_CANCELED|USER_CANCELLED|ABORTED)$/i.test(termStr);
-    const stopTranscript = (!isErr && !isCanceled)
-      ? resolveTranscriptPathForChat(cid, transcriptPath || existing.transcriptPath || '', brainDirs)
-      : '';
+    const stopTranscript = resolveTranscriptPathForChat(cid, transcriptPath || existing.transcriptPath || '', brainDirs);
     const stopTurnInfo = stopTranscript
       ? inspectTranscriptTurnState(stopTranscript, now, { hostBootAt: Number(state.hostBootAt || 0) })
       : { exists: false };
@@ -3619,6 +3676,32 @@ export function finalizeTaskProgressOnStop({
       return hydrateStateWithPrimary(state, visible, projName, effectiveWs);
     }
 
+    if (isCanceled) {
+      const canceledBgSource = stopTurnInfo?.exists ? stopTurnInfo.backgroundTasks : existing.backgroundTasks;
+      const canceledBgTasks = normalizeBackgroundTasksList(canceledBgSource, { forceCancelRunning: true });
+      const idleChat = expireChatToIdle(existing, stopTurnInfo?.stepKey || existing.lastHandledStepKey || '');
+      chatsMap[cid] = {
+        ...idleChat,
+        transcriptPath: stopTranscript || transcriptPath || existing.transcriptPath || '',
+        workspaceRoot: effectiveWs,
+        projectName: projName,
+        projectNameEn: isUnscopedChat ? UNSCOPED_CHAT_PROJECT_EN : projName,
+        ...(isUnscopedChat ? { isUnscopedChat: true } : {}),
+        pendingPlanHandoff: false,
+        orchestratorSession: Boolean(existing.orchestratorSession || isOrchestratorMode),
+        backgroundTasks: canceledBgTasks,
+        backgroundTasksTotalCount: stopTurnInfo?.exists
+          ? Math.max(Array.isArray(stopTurnInfo.backgroundTasks) ? stopTurnInfo.backgroundTasks.length : 0, Math.round(Number(stopTurnInfo.backgroundTasksTotalCount || 0)))
+          : Math.max(0, Math.round(Number(existing.backgroundTasksTotalCount || 0))),
+        lastStopReason: termStr,
+        fullyIdle: Boolean(fullyIdle),
+        updatedAt: now,
+      };
+      state.chats = chatsMap;
+      const visible = sweepAndBuildVisibleChats(chatsMap, state, cid, now, DEFAULT_COMPLETED_HOLD_MS, brainDirs, projName, effectiveWs);
+      return hydrateStateWithPrimary(state, visible, projName, effectiveWs);
+    }
+
     const nextStatus = isErr ? 'error' : 'completed';
     const nextPercent = isErr ? clampInt(existing.percent, 10, 99, 50) : 100;
     const nextStep = isErr ? clampInt(existing.currentStep, 1, totalSteps, 1) : totalSteps;
@@ -3680,6 +3763,7 @@ export function finalizeTaskProgressOnStop({
       inFlightToolName: '',
       lastStopReason: termStr,
       fullyIdle: Boolean(fullyIdle),
+      ...(isErr && stopTurnInfo?.stepKey ? { lastHandledStepKey: stopTurnInfo.stepKey } : {}),
       completedAt: isErr ? 0 : (existing.completedAt || now),
       updatedAt: now,
     };
