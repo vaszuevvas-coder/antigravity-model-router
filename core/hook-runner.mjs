@@ -41,8 +41,38 @@ export function resolveUserLanguage(state = {}) {
   return 'ru';
 }
 
+function extractWorkspacePath(payload = {}, fallback = process.cwd()) {
+  return (
+    payload?.workspacePaths?.[0] ||
+    payload?.workspacePath ||
+    payload?.workspaceRoot ||
+    payload?.cwd ||
+    fallback
+  );
+}
+
+function extractUserInput(payload = {}) {
+  return String(payload?.lastUserInput || payload?.prompt || payload?.userInput || payload?.userPrompt || '');
+}
+
+function extractToolArgs(payload = {}) {
+  const toolCall = payload?.toolCall || {};
+  return toolCall.args || payload?.toolArgs || payload?.args || {};
+}
+
+function extractFilePath(args = {}) {
+  return String(args?.Path || args?.TargetFile || args?.path || args?.filePath || '');
+}
+
+function resolvePrefixStabilityConvoId(payload = {}, swarmCtx = null) {
+  if (swarmCtx?.role === 'swarm_worker' && swarmCtx?.isolationKey) {
+    return String(swarmCtx.isolationKey);
+  }
+  return String(payload?.conversationId || 'default');
+}
+
 function resolveTaskProgressWorkspace(payload = {}) {
-  return payload.workspacePaths?.[0] || payload.workspacePath || payload.cwd || '';
+  return extractWorkspacePath(payload, '');
 }
 
 function buildStaticSessionStartHeader(state = {}) {
@@ -818,8 +848,7 @@ export function checkInstalledPluginDrift(rawOpts = {}) {
  */
 export async function handleSessionStart(payload = {}, rawState = {}) {
   const state = applyHookProfileOverrides(rawState);
-  const wsPath =
-    payload.workspacePaths?.[0] || payload.workspacePath || payload.cwd || process.cwd();
+  const wsPath = extractWorkspacePath(payload);
 
   await ensureHookDeps('SessionStart');
 
@@ -833,7 +862,7 @@ export async function handleSessionStart(payload = {}, rawState = {}) {
     process.env.TUNNEL_TEST_ISOLATE_INSTALLED === '1' ||
     Boolean(process.env.TUNNEL_TEST_STATE_PATH) ||
     Boolean(process.env.TUNNEL_CACHE_DIR);
-  const hasExplicitWsPayload = Boolean(payload && (payload.workspacePaths?.[0] || payload.workspacePath || payload.cwd));
+  const hasExplicitWsPayload = Boolean(extractWorkspacePath(payload, ''));
   if (
     !isEphemeralWs &&
     !isTestIsolated &&
@@ -992,9 +1021,9 @@ export async function handleSessionStart(payload = {}, rawState = {}) {
   if (effectiveState.quotaPacerEnabled !== false) {
     try {
       await loadDepsByNames(['quotaPacer']);
-      const startPrefix = injection?.injectSteps?.[0]?.systemMessage?.systemMessage || buildStaticSessionStartHeader(effectiveState).join('\n');
+      const startPrefix = buildStaticSessionStartHeader(effectiveState).join('\n');
       quotaPacerMod?.auditPrefixStability?.({
-        convoId: String(payload.conversationId || 'default'),
+        convoId: resolvePrefixStabilityConvoId(payload, swarmCtx),
         staticPrefix: String(startPrefix).slice(0, 6000),
         dynamicTail: '',
         lang: resolveUserLanguage(effectiveState),
@@ -1034,9 +1063,8 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
   let semanticSkills = [];
   let skillIndexWarm = false;
 
-  const wsPath =
-    payload.workspacePaths?.[0] || payload.workspacePath || payload.cwd || process.cwd();
-  const userInput = payload.lastUserInput || payload.prompt || payload.userInput || '';
+  const wsPath = extractWorkspacePath(payload);
+  const userInput = extractUserInput(payload);
 
   await loadDepsByNames(['swarmController', 'modelProfileMod']);
 
@@ -1842,7 +1870,7 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
       }
       if (isFirstStepOfTurn && quotaPacerMod?.auditPrefixStability) {
         quotaPacerMod.auditPrefixStability({
-          convoId,
+          convoId: resolvePrefixStabilityConvoId(payload, swarmCtx),
           staticPrefix: buildStaticSessionStartHeader(baseState).join('\n').slice(0, 6000),
           dynamicTail: thinkingBudgetHint,
           lang: resolveUserLanguage(baseState),
@@ -2321,11 +2349,10 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
   const state = applyHookProfileOverrides(rawState);
   const toolCall = payload.toolCall || {};
   const toolName = toolCall.name || payload.tool || payload.toolName || 'edit_file';
-  const args = toolCall.args || payload.args || {};
-  const filePath = args.Path || args.path || args.filePath || '';
+  const args = extractToolArgs(payload);
+  const filePath = extractFilePath(args);
   const absPath = filePath ? resolve(filePath) : '';
-  const wsPath =
-    payload.workspacePaths?.[0] || payload.workspacePath || payload.cwd || process.cwd();
+  const wsPath = extractWorkspacePath(payload);
 
   await ensureHookDeps('PreToolUse', toolName);
 
@@ -2499,7 +2526,7 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
   // 0b. Проверка безопасности доступа к секретным файлам (.env, ключи, .agentignore) и конфигам линтеров (Config Protection)
   if (state.securityGuard !== false && filePath && securityGuard?.checkFileSecurity) {
     try {
-      let lastTurnPrompt = String(payload.userPrompt || payload.lastUserInput || payload.prompt || '');
+      let lastTurnPrompt = extractUserInput(payload);
       const isEditTool = toolName === 'edit_file' || toolName === 'write_file';
       if (!lastTurnPrompt && isEditTool && state.configProtection !== false) {
         try {
@@ -2847,10 +2874,9 @@ export async function handlePostToolUse(payload = {}, rawState = {}) {
   const state = applyHookProfileOverrides(rawState);
   const toolCall = payload.toolCall || {};
   const toolName = toolCall.name || payload.tool || payload.toolName || '';
-  const args = toolCall.args || payload.args || {};
-  const filePath = args.Path || args.path || args.filePath || '';
-  const wsPath =
-    payload.workspacePaths?.[0] || payload.workspacePath || payload.cwd || process.cwd();
+  const args = extractToolArgs(payload);
+  const filePath = extractFilePath(args);
+  const wsPath = extractWorkspacePath(payload);
 
   await ensureHookDeps('PostToolUse', toolName);
   const isEphemeralPostWs = Boolean(sessionHandoff?.isEphemeralTestWorkspace?.(wsPath));
@@ -3893,8 +3919,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}) {
  */
 export async function handleStop(payload = {}, rawState = {}) {
   const state = applyHookProfileOverrides(rawState);
-  const wsPath =
-    payload.workspacePaths?.[0] || payload.workspacePath || payload.cwd || process.cwd();
+  const wsPath = extractWorkspacePath(payload);
   await ensureHookDeps('Stop');
 
   const stopConvoKey = swarmController?.resolveSwarmIsolationKey
@@ -3928,7 +3953,7 @@ export async function handleStop(payload = {}, rawState = {}) {
   }
 
   let touchedFiles = [];
-  if (swarmCtx.role === 'standalone' && state.sessionHandoff !== false && sessionHandoff?.getSessionHandoff) {
+  if (swarmCtx.role !== 'swarm_worker' && state.sessionHandoff !== false && sessionHandoff?.getSessionHandoff) {
     try {
       const hState = sessionHandoff.getSessionHandoff(wsPath, { createDir: false });
       const goals = Array.isArray(hState?.recentGoals) ? hState.recentGoals : [];
@@ -3968,7 +3993,7 @@ export async function handleStop(payload = {}, rawState = {}) {
   }
 
   if (
-    swarmCtx.role === 'standalone' &&
+    swarmCtx.role !== 'swarm_worker' &&
     !isEphemeralWs &&
     state.completionGates !== false &&
     payload.fullyIdle !== false &&
