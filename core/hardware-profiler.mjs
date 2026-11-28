@@ -12,7 +12,7 @@ import os from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
-import { atomicWriteJsonSync, safeReadJsonSync, updateJsonAtomicSync } from './safe-json.mjs';
+import { atomicWriteJsonSync, safeReadJsonSync, updateJsonAtomicSync, withFileLockSync } from './safe-json.mjs';
 import { normalizeLang } from './i18n.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -23,6 +23,9 @@ const GPU_PROBE_TTL_MS = 60 * 1000;
 let memoryGpuProbeCache = { ts: 0, key: '', data: null };
 
 function clampInt(val, min, max, fallback) {
+  if (val === null || val === undefined || typeof val === 'boolean' || (typeof val === 'string' && !val.trim())) {
+    return fallback;
+  }
   const n = Number(val);
   if (!Number.isFinite(n)) return fallback;
   return Math.max(min, Math.min(max, Math.round(n)));
@@ -310,13 +313,20 @@ export function probeAnyGpu(opts = {}) {
   const platform = opts.platformOverride || process.platform;
   const arch = opts.archOverride || process.arch;
   const execFn = opts.execProbeFn || execFileSync;
+  const hasOverrideOrMock = Boolean(
+    opts.execProbeFn ||
+    opts.nvidiaProbeFn ||
+    opts.platformOverride ||
+    opts.archOverride ||
+    opts.totalMemBytesOverride !== undefined ||
+    opts.linuxSysfsDir
+  );
   const cacheKey = `${platform}:${arch}:${opts.linuxSysfsDir || ''}`;
   const now = Date.now();
 
   if (
     !force &&
-    !opts.nvidiaProbeFn &&
-    !opts.execProbeFn &&
+    !hasOverrideOrMock &&
     memoryGpuProbeCache.data &&
     memoryGpuProbeCache.key === cacheKey &&
     now - memoryGpuProbeCache.ts < GPU_PROBE_TTL_MS
@@ -376,7 +386,7 @@ export function probeAnyGpu(opts = {}) {
         }
       }
       if (bestGpu) {
-        memoryGpuProbeCache = { ts: now, key: cacheKey, data: bestGpu };
+        if (!hasOverrideOrMock) memoryGpuProbeCache = { ts: now, key: cacheKey, data: bestGpu };
         return bestGpu;
       }
     }
@@ -401,7 +411,7 @@ export function probeAnyGpu(opts = {}) {
       tempC: 0,
       utilPct: 0,
     };
-    memoryGpuProbeCache = { ts: now, key: cacheKey, data: res };
+    if (!hasOverrideOrMock) memoryGpuProbeCache = { ts: now, key: cacheKey, data: res };
     return res;
   }
 
@@ -425,7 +435,7 @@ export function probeAnyGpu(opts = {}) {
           tempC: 0,
           utilPct: 0,
         };
-        memoryGpuProbeCache = { ts: now, key: cacheKey, data: res };
+        if (!hasOverrideOrMock) memoryGpuProbeCache = { ts: now, key: cacheKey, data: res };
         return res;
       }
     } catch {}
@@ -451,7 +461,7 @@ export function probeAnyGpu(opts = {}) {
           tempC: 0,
           utilPct: 0,
         };
-        memoryGpuProbeCache = { ts: now, key: cacheKey, data: res };
+        if (!hasOverrideOrMock) memoryGpuProbeCache = { ts: now, key: cacheKey, data: res };
         return res;
       }
     } catch {}
@@ -471,7 +481,7 @@ export function probeAnyGpu(opts = {}) {
     tempC: 0,
     utilPct: 0,
   };
-  memoryGpuProbeCache = { ts: now, key: cacheKey, data: fallback };
+  if (!hasOverrideOrMock) memoryGpuProbeCache = { ts: now, key: cacheKey, data: fallback };
   return fallback;
 }
 
@@ -911,7 +921,12 @@ export function recommendHardwareSettings({
 
 function readCachedGpuFast(pluginRoot = DEFAULT_PLUGIN_ROOT) {
   const now = Date.now();
-  if (memoryGpuProbeCache.data && now - memoryGpuProbeCache.ts < GPU_PROBE_TTL_MS) {
+  const hostCacheKey = `${process.platform}:${process.arch}:`;
+  if (
+    memoryGpuProbeCache.data &&
+    memoryGpuProbeCache.key === hostCacheKey &&
+    now - memoryGpuProbeCache.ts < GPU_PROBE_TTL_MS
+  ) {
     return memoryGpuProbeCache.data;
   }
   try {
@@ -1007,49 +1022,51 @@ export function syncMcpRamBudget(pluginRoot = DEFAULT_PLUGIN_ROOT, ramMaxBudgetM
   const resolveAbs = Boolean(options?.resolveAbsoluteEntry || isInstalledDir) && !isDevGitRepo;
   const hasGpuFlag = typeof options?.gpuEnabled === 'boolean';
   try {
-    const raw = safeReadJsonSync(mcpPath, () => null, { selfHeal: false });
-    const serverCfg = raw?.mcpServers?.['ram-memory'];
-    const args = serverCfg?.args;
-    if (!Array.isArray(args)) return false;
-    const absEntry = join(pluginRoot, 'core', 'ram-memory-mcp.mjs');
-    const nextArgs = args.map((arg) => {
-      if (typeof arg !== 'string') return arg;
-      if (arg.startsWith('--max-old-space-size=')) {
-        return `--max-old-space-size=${safeMb}`;
+    return withFileLockSync(mcpPath, () => {
+      const raw = safeReadJsonSync(mcpPath, () => null, { selfHeal: false });
+      const serverCfg = raw?.mcpServers?.['ram-memory'];
+      const args = serverCfg?.args;
+      if (!Array.isArray(args)) return false;
+      const absEntry = join(pluginRoot, 'core', 'ram-memory-mcp.mjs');
+      const nextArgs = args.map((arg) => {
+        if (typeof arg !== 'string') return arg;
+        if (arg.startsWith('--max-old-space-size=')) {
+          return `--max-old-space-size=${safeMb}`;
+        }
+        if (resolveAbs && /(?:^|[\\/])ram-memory-mcp\.mjs$/i.test(arg)) {
+          return absEntry;
+        }
+        return arg;
+      });
+      if (!nextArgs.some((a) => typeof a === 'string' && a.startsWith('--max-old-space-size='))) {
+        nextArgs.unshift(`--max-old-space-size=${safeMb}`);
       }
-      if (resolveAbs && /(?:^|[\\/])ram-memory-mcp\.mjs$/i.test(arg)) {
-        return absEntry;
-      }
-      return arg;
-    });
-    if (!nextArgs.some((a) => typeof a === 'string' && a.startsWith('--max-old-space-size='))) {
-      nextArgs.unshift(`--max-old-space-size=${safeMb}`);
-    }
-    const argsUnchanged = nextArgs.length === args.length && nextArgs.every((a, i) => a === args[i]);
+      const argsUnchanged = nextArgs.length === args.length && nextArgs.every((a, i) => a === args[i]);
 
-    let toolsChanged = false;
-    if (hasGpuFlag && serverCfg?.tools && typeof serverCfg.tools === 'object') {
-      const targetEager = options.gpuEnabled;
-      for (const gpuToolName of ['gpu_distill', 'gpu_semantic_search']) {
-        const curToolCfg = serverCfg.tools[gpuToolName];
-        if (curToolCfg && typeof curToolCfg === 'object') {
-          if (curToolCfg.eager !== targetEager) {
-            serverCfg.tools[gpuToolName] = { ...curToolCfg, eager: targetEager };
+      let toolsChanged = false;
+      if (hasGpuFlag && serverCfg?.tools && typeof serverCfg.tools === 'object') {
+        const targetEager = options.gpuEnabled;
+        for (const gpuToolName of ['gpu_distill', 'gpu_semantic_search']) {
+          const curToolCfg = serverCfg.tools[gpuToolName];
+          if (curToolCfg && typeof curToolCfg === 'object') {
+            if (curToolCfg.eager !== targetEager) {
+              serverCfg.tools[gpuToolName] = { ...curToolCfg, eager: targetEager };
+              toolsChanged = true;
+            }
+          } else {
+            serverCfg.tools[gpuToolName] = { eager: targetEager };
             toolsChanged = true;
           }
-        } else {
-          serverCfg.tools[gpuToolName] = { eager: targetEager };
-          toolsChanged = true;
         }
       }
-    }
 
-    if (argsUnchanged && !toolsChanged) {
+      if (argsUnchanged && !toolsChanged) {
+        return true;
+      }
+      raw.mcpServers['ram-memory'].args = nextArgs;
+      atomicWriteJsonSync(mcpPath, raw, { spaces: 2 });
       return true;
-    }
-    raw.mcpServers['ram-memory'].args = nextArgs;
-    atomicWriteJsonSync(mcpPath, raw, { spaces: 2 });
-    return true;
+    });
   } catch {
     return false;
   }
@@ -1132,12 +1149,22 @@ export async function ensureHardwareCalibratedOnce(opts = {}) {
     return { calibrated: false, reason: 'already_profiled' };
   }
   if (cur.onboardingCompleted === true) {
-    updateJsonAtomicSync(statePath, () => cur, (prev) => ({
-      ...prev,
-      hardwareProfiled: true,
-      subscriptionTier: prev.subscriptionTier === 'ultra' ? 'ultra' : 'pro',
-    }));
-    return { calibrated: false, reason: 'existing_user_preserved' };
+    return withFileLockSync(statePath, () => {
+      const prev = safeReadJsonSync(statePath, () => null, { selfHeal: false });
+      if (!prev || typeof prev !== 'object' || Array.isArray(prev)) {
+        return { calibrated: false, reason: 'corrupt_or_unreadable_state' };
+      }
+      if (prev.hardwareProfiled === true) {
+        return { calibrated: false, reason: 'already_profiled' };
+      }
+      const next = {
+        ...prev,
+        hardwareProfiled: true,
+        subscriptionTier: prev.subscriptionTier === 'ultra' ? 'ultra' : 'pro',
+      };
+      atomicWriteJsonSync(statePath, next, { spaces: 2 });
+      return { calibrated: false, reason: 'existing_user_preserved' };
+    });
   }
 
   const profile = await getHardwareProfile({
@@ -1147,18 +1174,42 @@ export async function ensureHardwareCalibratedOnce(opts = {}) {
   });
   const rec = profile.recommendation.recommendedPatch;
 
-  const updated = updateJsonAtomicSync(statePath, () => cur, (prev) => ({
-    ...prev,
-    ...rec,
-    hardwareProfiled: true,
-    updatedAt: new Date().toISOString(),
-  }));
-
-  syncMcpRamBudget(pluginRoot, updated.ramMaxBudgetMb, {
-    resolveAbsoluteEntry: true,
-    gpuEnabled: Boolean(updated.gpuEnabled),
+  const commitRes = withFileLockSync(statePath, () => {
+    const prev = safeReadJsonSync(statePath, () => null, { selfHeal: false });
+    if (!prev || typeof prev !== 'object' || Array.isArray(prev)) {
+      return { applied: false, reason: 'corrupt_or_unreadable_state', state: null };
+    }
+    if (prev.hardwareProfiled === true) {
+      return { applied: false, reason: 'already_profiled', state: prev };
+    }
+    if (prev.onboardingCompleted === true) {
+      const preserved = {
+        ...prev,
+        hardwareProfiled: true,
+        subscriptionTier: prev.subscriptionTier === 'ultra' ? 'ultra' : 'pro',
+      };
+      atomicWriteJsonSync(statePath, preserved, { spaces: 2 });
+      return { applied: false, reason: 'existing_user_preserved', state: preserved };
+    }
+    const next = {
+      ...prev,
+      ...rec,
+      hardwareProfiled: true,
+      updatedAt: new Date().toISOString(),
+    };
+    atomicWriteJsonSync(statePath, next, { spaces: 2 });
+    return { applied: true, reason: 'calibrated', state: next };
   });
-  return { calibrated: true, profile, state: updated };
+
+  if (!commitRes.applied) {
+    return { calibrated: false, reason: commitRes.reason };
+  }
+
+  syncMcpRamBudget(pluginRoot, commitRes.state.ramMaxBudgetMb, {
+    resolveAbsoluteEntry: true,
+    gpuEnabled: Boolean(commitRes.state.gpuEnabled),
+  });
+  return { calibrated: true, profile, state: commitRes.state };
 }
 
 /**

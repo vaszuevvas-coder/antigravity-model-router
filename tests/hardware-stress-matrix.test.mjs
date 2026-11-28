@@ -1032,3 +1032,109 @@ test('Contour 4 — End-to-end pipeline: Warm RAM + CPU Pool -> Context Pack -> 
     fs.rmSync(wsDir, { recursive: true, force: true });
   }
 });
+
+test('AUD-095..097: hardware-profiler mock GPU cache isolation, locked syncMcpRamBudget null clamp, and TOCTOU calibration guard', async () => {
+  const {
+    computeHardwareCeilings,
+    ensureHardwareCalibratedOnce,
+    probeAnyGpu,
+    syncMcpRamBudget,
+  } = await import('../core/hardware-profiler.mjs');
+
+  // AUD-096: mocked/override probeAnyGpu must not poison memoryGpuProbeCache or readCachedGpuFast
+  const tmpNoCache = makeTempDir('amr-hw-cache-');
+  try {
+    const fakeMacGpu = probeAnyGpu({
+      platformOverride: 'darwin',
+      archOverride: 'arm64',
+      totalMemBytesOverride: 24 * 1024 ** 3,
+      nvidiaProbeFn: () => ({ available: false }),
+    });
+    assert.equal(fakeMacGpu.vendor, 'apple');
+    if (process.platform !== 'darwin') {
+      const ceilings = computeHardwareCeilings({ pluginRoot: tmpNoCache });
+      assert.equal(ceilings.gpuName.includes('Unified Memory'), false, 'Mocked Apple GPU must not leak into host computeHardwareCeilings');
+    }
+  } finally {
+    fs.rmSync(tmpNoCache, { recursive: true, force: true });
+  }
+
+  // AUD-097: syncMcpRamBudget must guard null/'' against clamping to 512MB and update mcp_config.json safely
+  const tmpPlugin = makeTempDir('amr-hw-mcp-');
+  try {
+    const mcpPath = path.join(tmpPlugin, 'mcp_config.json');
+    fs.writeFileSync(
+      mcpPath,
+      JSON.stringify({
+        mcpServers: {
+          'ram-memory': {
+            command: 'node',
+            args: ['--max-old-space-size=2048', 'core/ram-memory-mcp.mjs'],
+            tools: { gpu_distill: { eager: false }, gpu_semantic_search: { eager: false } },
+          },
+        },
+      }),
+      'utf8'
+    );
+    assert.equal(syncMcpRamBudget(tmpPlugin, null, { forceInGitRepo: true }), true);
+    let parsedMcp = JSON.parse(fs.readFileSync(mcpPath, 'utf8'));
+    assert.ok(parsedMcp.mcpServers['ram-memory'].args.includes('--max-old-space-size=4096'));
+
+    assert.equal(syncMcpRamBudget(tmpPlugin, '', { forceInGitRepo: true, gpuEnabled: true }), true);
+    parsedMcp = JSON.parse(fs.readFileSync(mcpPath, 'utf8'));
+    assert.ok(parsedMcp.mcpServers['ram-memory'].args.includes('--max-old-space-size=4096'));
+    assert.equal(parsedMcp.mcpServers['ram-memory'].tools.gpu_distill.eager, true);
+  } finally {
+    fs.rmSync(tmpPlugin, { recursive: true, force: true });
+  }
+
+  // AUD-095: ensureHardwareCalibratedOnce must not overwrite concurrent onboarding or corrupt state across async probe
+  const tmpCalib = makeTempDir('amr-hw-calib-');
+  try {
+    const statePath = path.join(tmpCalib, 'router-state.json');
+    fs.writeFileSync(statePath, JSON.stringify({ onboardingCompleted: false, hardwareProfiled: false }), 'utf8');
+    const raceRes = await ensureHardwareCalibratedOnce({
+      pluginRoot: tmpCalib,
+      statePath,
+      nvidiaProbeFn: () => {
+        // Simulate concurrent user onboarding completing during async/hardware probe
+        fs.writeFileSync(
+          statePath,
+          JSON.stringify({ onboardingCompleted: true, hardwareProfiled: false, ramMaxBudgetMb: 12345, subscriptionTier: 'ultra' }),
+          'utf8'
+        );
+        return { available: false };
+      },
+      execProbeFn: () => { throw new Error('skip'); },
+    });
+    assert.equal(raceRes.calibrated, false);
+    assert.equal(raceRes.reason, 'existing_user_preserved');
+    const persisted = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    assert.equal(persisted.ramMaxBudgetMb, 12345);
+    assert.equal(persisted.hardwareProfiled, true);
+
+    // Corrupt state during probe must not be overwritten with stale pre-await cur
+    const tmpCorrupt = makeTempDir('amr-hw-corrupt-');
+    try {
+      const cStatePath = path.join(tmpCorrupt, 'router-state.json');
+      fs.writeFileSync(cStatePath, JSON.stringify({ onboardingCompleted: false, hardwareProfiled: false }), 'utf8');
+      const corruptRes = await ensureHardwareCalibratedOnce({
+        pluginRoot: tmpCorrupt,
+        statePath: cStatePath,
+        nvidiaProbeFn: () => {
+          fs.writeFileSync(cStatePath, '{corrupt', 'utf8');
+          return { available: false };
+        },
+        execProbeFn: () => { throw new Error('skip'); },
+      });
+      assert.equal(corruptRes.calibrated, false);
+      assert.equal(corruptRes.reason, 'corrupt_or_unreadable_state');
+      assert.equal(fs.readFileSync(cStatePath, 'utf8'), '{corrupt');
+    } finally {
+      fs.rmSync(tmpCorrupt, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(tmpCalib, { recursive: true, force: true });
+  }
+});
+
