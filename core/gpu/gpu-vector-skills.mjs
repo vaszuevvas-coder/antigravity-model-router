@@ -32,6 +32,7 @@ import {
   getCachedOrFetchOllamaTagMap,
   normalizeOllamaTag,
   probeNvidiaGpu,
+  reconcileLoadedModelsVram,
   unloadModelsExceedingBudget,
 } from './gpu-vram-runtime.mjs';
 
@@ -465,7 +466,21 @@ export function saveWorkspaceVectorStore(wsAbsRoot, store) {
   } catch {}
 }
 
-export function loadWorkspaceVectorStore(wsAbsRoot, embedModel, { cacheDir = '' } = {}) {
+function readFileWithWinRetry(filePath) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return readFileSync(filePath);
+    } catch (err) {
+      if ((err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES') && attempt < 2) {
+        sleepSync(25 * (attempt + 1));
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
+export function loadWorkspaceVectorStore(wsAbsRoot, embedModel, { cacheDir = '', forceReload = false, skipCache = false } = {}) {
   const normEmbed = normalizeOllamaTag(embedModel || DEFAULT_GPU_CONFIG.gpuEmbedModel);
   const normWs = process.platform === 'win32' ? wsAbsRoot.toLowerCase() : wsAbsRoot;
   const cacheKey = `${cacheDir ? `${cacheDir}::` : ''}${normWs}::${normEmbed}`;
@@ -484,8 +499,10 @@ export function loadWorkspaceVectorStore(wsAbsRoot, embedModel, { cacheDir = '' 
     }
   } catch {}
 
-  const mem = ramVectorCache.get(cacheKey);
-  if (mem && sameEmbedModel(mem.model, embedModel) && mem.metaMtimeMs === diskMetaMtimeMs) return mem;
+  if (!forceReload) {
+    const mem = ramVectorCache.get(cacheKey);
+    if (mem && sameEmbedModel(mem.model, embedModel) && mem.metaMtimeMs === diskMetaMtimeMs) return mem;
+  }
 
   const files = new Map();
   let totalChunks = 0;
@@ -493,50 +510,56 @@ export function loadWorkspaceVectorStore(wsAbsRoot, embedModel, { cacheDir = '' 
   let loadedFromBinary = false;
 
   if (existsSync(paths.metaPath) && existsSync(paths.binPath)) {
-    const meta = safeReadJsonSync(paths.metaPath, () => null, { selfHeal: false });
-    const cfg = loadGpuConfig();
-    const expectedMrlDim = /qwen3/i.test(embedModel || '') ? (cfg.gpuEmbedDim || 512) : 0;
-    const dimCompatible = !expectedMrlDim || !meta?.dim || meta.dim === expectedMrlDim;
-    if (meta && meta.format === 'i8bin-v2' && sameEmbedModel(meta.model, embedModel) && dimCompatible && meta.files && typeof meta.files === 'object') {
-      storedDim = Number(meta.dim || 0);
+    withFileLockSync(paths.metaPath, () => {
+      if (!existsSync(paths.metaPath) || !existsSync(paths.binPath)) return;
       try {
-        const binBuf = readFileSync(paths.binPath);
-        const ab = binBuf.buffer.slice(binBuf.byteOffset, binBuf.byteOffset + binBuf.byteLength);
-        const allInt8 = new Int8Array(ab);
-
-        for (const [rel, fData] of Object.entries(meta.files)) {
-          const tuples = fData?.c;
-          if (!fData || !Array.isArray(tuples)) continue;
-          const chunks = [];
-          for (const t of tuples) {
-            if (!Array.isArray(t) || t.length < 4) continue;
-            const [startLine, endLine, offset, len] = t;
-            if (offset < 0 || len <= 0 || offset + len > allInt8.length) continue;
-            if (!storedDim) storedDim = len;
-            chunks.push({
-              startLine,
-              endLine,
-              vec: allInt8.subarray(offset, offset + len),
-            });
-          }
-          if (chunks.length > 0) {
-            files.set(rel, { sha1: fData.s || '', chunks });
-            totalChunks += chunks.length;
-          }
-        }
-        loadedFromBinary = true;
-      } catch {
-        files.clear();
-        totalChunks = 0;
-      }
-    } else if (meta && (meta.format !== 'i8bin-v2' || !sameEmbedModel(meta.model, embedModel) || !dimCompatible)) {
-      // Stale vector store (old f32bin-v1, replaced embed model, or changed MRL dim): auto-purge so index rebuilds compact i8bin-v2
-      for (const oldPath of [paths.binPath, paths.metaPath]) {
+        diskMetaMtimeMs = statSync(paths.metaPath).mtimeMs;
+      } catch {}
+      const meta = safeReadJsonSync(paths.metaPath, () => null, { selfHeal: false });
+      const cfg = loadGpuConfig();
+      const expectedMrlDim = /qwen3/i.test(embedModel || '') ? (cfg.gpuEmbedDim || 512) : 0;
+      const dimCompatible = !expectedMrlDim || !meta?.dim || meta.dim === expectedMrlDim;
+      if (meta && meta.format === 'i8bin-v2' && sameEmbedModel(meta.model, embedModel) && dimCompatible && meta.files && typeof meta.files === 'object') {
+        storedDim = Number(meta.dim || 0);
         try {
-          if (existsSync(oldPath)) unlinkSync(oldPath);
-        } catch {}
+          const binBuf = readFileWithWinRetry(paths.binPath);
+          const ab = binBuf.buffer.slice(binBuf.byteOffset, binBuf.byteOffset + binBuf.byteLength);
+          const allInt8 = new Int8Array(ab);
+
+          for (const [rel, fData] of Object.entries(meta.files)) {
+            const tuples = fData?.c;
+            if (!fData || !Array.isArray(tuples)) continue;
+            const chunks = [];
+            for (const t of tuples) {
+              if (!Array.isArray(t) || t.length < 4) continue;
+              const [startLine, endLine, offset, len] = t;
+              if (offset < 0 || len <= 0 || offset + len > allInt8.length) continue;
+              if (!storedDim) storedDim = len;
+              chunks.push({
+                startLine,
+                endLine,
+                vec: allInt8.subarray(offset, offset + len),
+              });
+            }
+            if (chunks.length > 0) {
+              files.set(rel, { sha1: fData.s || '', chunks });
+              totalChunks += chunks.length;
+            }
+          }
+          loadedFromBinary = true;
+        } catch {
+          files.clear();
+          totalChunks = 0;
+        }
+      } else if (meta && (meta.format !== 'i8bin-v2' || !sameEmbedModel(meta.model, embedModel) || !dimCompatible)) {
+        // Stale vector store (old f32bin-v1, replaced embed model, or changed MRL dim): auto-purge so index rebuilds compact i8bin-v2
+        for (const oldPath of [paths.binPath, paths.metaPath]) {
+          try {
+            if (existsSync(oldPath)) unlinkSync(oldPath);
+          } catch {}
+        }
       }
-    }
+    });
   }
 
   if (!loadedFromBinary && existsSync(paths.legacyJsonPath)) {
@@ -556,8 +579,24 @@ export function loadWorkspaceVectorStore(wsAbsRoot, embedModel, { cacheDir = '' 
     legacyJsonPath: paths.legacyJsonPath,
   };
 
-  ramVectorCache.set(cacheKey, slot);
+  if (!skipCache) {
+    ramVectorCache.set(cacheKey, slot);
+  }
   return slot;
+}
+
+function mergeExternalDiskVectorEntries(store, wsAbsRoot, embedModel, { updatedRels = null, removedRels = null } = {}) {
+  try {
+    if (!store?.metaPath || !existsSync(store.metaPath)) return;
+    const curMtime = statSync(store.metaPath).mtimeMs;
+    if (curMtime === store.metaMtimeMs) return;
+    const diskStore = loadWorkspaceVectorStore(wsAbsRoot, embedModel, { forceReload: true, skipCache: true });
+    for (const [rel, val] of diskStore.files.entries()) {
+      if (updatedRels?.has(rel) || removedRels?.has(rel)) continue;
+      store.files.set(rel, val);
+    }
+    store.metaMtimeMs = diskStore.metaMtimeMs;
+  } catch {}
 }
 
 /**
@@ -579,13 +618,15 @@ export async function indexWorkspaceVectors(wsAbsRoot, ramFilesMap, options = {}
   const runPromise = prev
     .catch(() => {})
     .then(() => indexWorkspaceVectorsLocked(absRoot, ramFilesMap, options));
+  let lockTail;
   const tracked = runPromise.finally(() => {
-    if (inFlightWsVectorLocks.get(lockKey) === tracked) {
+    if (inFlightWsVectorLocks.get(lockKey) === lockTail) {
       inFlightWsVectorLocks.delete(lockKey);
     }
   });
-  inFlightWsVectorLocks.set(lockKey, tracked);
-  return runPromise;
+  lockTail = tracked.catch(() => {});
+  inFlightWsVectorLocks.set(lockKey, lockTail);
+  return tracked;
 }
 
 async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, { maxNewFiles = 200 } = {}) {
@@ -596,12 +637,11 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, { maxNewFiles =
   const store = loadWorkspaceVectorStore(absRoot, cfg.gpuEmbedModel);
   const isIgnoredVecRel = (rel) => /^(?:scratch|\.cache|\.git|\.agents|backups|\.shadow)[\\/]/i.test(rel);
 
-  // Удаляем из индекса удалённые или служебные файлы
-  let removed = 0;
+  // Collect stale/ignored entries without mutating store before persistence is ready
+  const toRemove = [];
   for (const rel of store.files.keys()) {
     if (!ramFilesMap.has(rel) || isIgnoredVecRel(rel)) {
-      store.files.delete(rel);
-      removed++;
+      toRemove.push(rel);
     }
   }
 
@@ -621,11 +661,28 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, { maxNewFiles =
     }
   }
 
-  if (pendingFiles.length === 0 && removed === 0) {
+  if (pendingFiles.length === 0 && toRemove.length === 0) {
     return {
       ok: true,
       model: cfg.gpuEmbedModel,
       indexedNow: 0,
+      totalFiles: store.files.size,
+      totalChunks: store.totalChunks,
+      cached: true,
+    };
+  }
+
+  if (pendingFiles.length === 0 && toRemove.length > 0) {
+    for (const rel of toRemove) store.files.delete(rel);
+    let totalChunks = 0;
+    for (const v of store.files.values()) totalChunks += v.chunks.length;
+    store.totalChunks = totalChunks;
+    saveWorkspaceVectorStore(absRoot, store);
+    return {
+      ok: true,
+      model: cfg.gpuEmbedModel,
+      indexedNow: 0,
+      removed: toRemove.length,
       totalFiles: store.files.size,
       totalChunks: store.totalChunks,
       cached: true,
@@ -650,6 +707,11 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, { maxNewFiles =
     return { ok: false, error: ready.error };
   }
 
+  let removed = 0;
+  for (const rel of toRemove) {
+    if (store.files.delete(rel)) removed++;
+  }
+
   // Filter live buffers after async yields (entries may have been evicted via removeEntry/evict)
   const livePending = [];
   for (const pf of pendingFiles) {
@@ -661,6 +723,7 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, { maxNewFiles =
 
   if (livePending.length === 0) {
     if (removed > 0) {
+      mergeExternalDiskVectorEntries(store, absRoot, cfg.gpuEmbedModel, { removedRels: new Set(toRemove) });
       let totalChunks = 0;
       for (const v of store.files.values()) totalChunks += v.chunks.length;
       store.totalChunks = totalChunks;
@@ -747,20 +810,26 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, { maxNewFiles =
     }
   }
 
+  const updatedRels = new Set();
+  const removedSet = new Set(toRemove);
   let indexedNow = 0;
   for (const [rel, data] of tempFileMap.entries()) {
     if (data.expectedCount === 0) {
       if (store.files.delete(rel)) removed += 1;
+      removedSet.add(rel);
     } else if (data.chunks.length > 0 && data.chunks.length === data.expectedCount) {
       store.files.set(rel, { sha1: data.sha1, chunks: data.chunks });
+      updatedRels.add(rel);
       indexedNow += 1;
     } else if (data.chunks.length > 0) {
       // Частичная индексация при сбое батча: сохраняем доступные чанки, но сбрасываем sha1 для переиндексации
       store.files.set(rel, { sha1: '', chunks: data.chunks });
+      updatedRels.add(rel);
       indexedNow += 1;
     }
   }
 
+  mergeExternalDiskVectorEntries(store, absRoot, cfg.gpuEmbedModel, { updatedRels, removedRels: removedSet });
   let totalChunks = 0;
   for (const v of store.files.values()) totalChunks += v.chunks.length;
   store.totalChunks = totalChunks;
@@ -855,6 +924,7 @@ export async function indexSingleFileVector(wsAbsRoot, relPath, bufOrText) {
         endLine: c.endLine,
         vec: quantizeUnitToInt8(res.embeddings[idx]),
       }));
+      mergeExternalDiskVectorEntries(store, absRoot, cfg.gpuEmbedModel, { updatedRels: new Set([cleanRel]) });
       store.files.set(cleanRel, { sha1, chunks: packedChunks });
       let totalChunks = 0;
       for (const v of store.files.values()) totalChunks += v.chunks.length;
@@ -870,13 +940,15 @@ export async function indexSingleFileVector(wsAbsRoot, relPath, bufOrText) {
 
       return { ok: true, file: cleanRel, indexedChunks: packedChunks.length, totalChunks };
     });
+  let lockTail;
   const tracked = runPromise.finally(() => {
-    if (inFlightWsVectorLocks.get(lockKey) === tracked) {
+    if (inFlightWsVectorLocks.get(lockKey) === lockTail) {
       inFlightWsVectorLocks.delete(lockKey);
     }
   });
-  inFlightWsVectorLocks.set(lockKey, tracked);
-  return runPromise;
+  lockTail = tracked.catch(() => {});
+  inFlightWsVectorLocks.set(lockKey, lockTail);
+  return tracked;
 }
 
 /**
@@ -996,14 +1068,24 @@ export async function ensureEmbedModelWarm({ minFreeVramMb = 1500, cfgOverride =
     return { ok: true, alreadyWarm: true, model: cfg.gpuEmbedModel };
   }
 
-  const hw = probeNvidiaGpu();
-  await unloadModelsExceedingBudget({
+  let hw = hwProbeFn ? hwProbeFn() : probeNvidiaGpu(true);
+  const preUnloadMb = reconcileLoadedModelsVram(loadedModels, gpuRuntime.ollamaTagsCache.map, hw).loadedVramMb || 0;
+  const unloadRes = await unloadModelsExceedingBudget({
     cfg,
     loadedModels,
     tagModels: gpuRuntime.ollamaTagsCache.map,
     hw,
     reserveForModel: { name: cfg.gpuEmbedModel, estVramMb: estEmbedMb, isEmbed: true },
   });
+  if (unloadRes?.unloaded?.length > 0) {
+    const nextHw = hwProbeFn ? hwProbeFn() : probeNvidiaGpu(true);
+    const freedMb = Math.max(0, preUnloadMb - (unloadRes.loadedVramMb || 0));
+    if (nextHw) {
+      hw = nextHw.freeMb === hw?.freeMb && freedMb > 0
+        ? { ...nextHw, freeMb: Math.min(Number(nextHw.totalMb || Infinity), (Number(nextHw.freeMb) || 0) + freedMb) }
+        : nextHw;
+    }
+  }
   if (hw?.available && hw.vramReliable && hw.freeMb < minFreeVramMb) {
     return { ok: false, skippedLowVram: true, error: `Insufficient free VRAM (${hw.freeMb}MB < ${minFreeVramMb}MB)` };
   }
@@ -1765,7 +1847,7 @@ export async function peekWarmSemanticBundle(
       cfg.gpuEndpoint
     );
     if (!res.ok || !Array.isArray(res.data?.embeddings) || res.data.embeddings.length === 0) {
-      if (!res.ok && /timeout/i.test(String(res.error || '')) && !gpuRuntime.bgEmbedWarmInFlight) {
+      if (!res.ok && /(?:timeout|deadline)/i.test(String(res.error || '')) && !gpuRuntime.bgEmbedWarmInFlight) {
         gpuRuntime.bgEmbedWarmInFlight = true;
         ensureEmbedModelWarm({ cfgOverride: cfg }).catch(() => {}).finally(() => {
           gpuRuntime.bgEmbedWarmInFlight = false;

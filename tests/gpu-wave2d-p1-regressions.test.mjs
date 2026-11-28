@@ -14,6 +14,15 @@ import {
   unloadAllModels,
   unloadModelsExceedingBudget,
 } from '../core/gpu/gpu-vram-runtime.mjs';
+import {
+  ensureEmbedModelWarm,
+  indexSingleFileVector,
+  indexWorkspaceVectors,
+  loadWorkspaceVectorStore,
+  peekWarmSemanticBundle,
+  saveWorkspaceVectorStore,
+} from '../core/gpu/gpu-vector-skills.mjs';
+import { gpuRuntime, ramVectorCache } from '../core/gpu/gpu-shared-state.mjs';
 
 registerSuiteLifecycle(test);
 
@@ -146,4 +155,201 @@ test('AUD-215: defaultDownloadFileWithRedirects closes file handle before resolv
     server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+async function withMockStateAndOllama(statePatch, handler, fn) {
+  const tmpDir = makeTempDir('amr-vec-state-');
+  const statePath = path.join(tmpDir, 'router-state.json');
+  const prevEnv = process.env.TUNNEL_TEST_STATE_PATH;
+  const server = http.createServer(handler);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  const endpoint = `http://127.0.0.1:${port}`;
+  fs.writeFileSync(
+    statePath,
+    JSON.stringify({
+      gpuEnabled: true,
+      gpuSemanticSearch: true,
+      gpuEndpoint: endpoint,
+      gpuChatModel: 'qwen3:4b',
+      gpuEmbedModel: 'qwen3-embedding:0.6b',
+      gpuMaxVramMb: 4096,
+      ...statePatch,
+    }),
+    'utf8'
+  );
+  process.env.TUNNEL_TEST_STATE_PATH = statePath;
+  gpuRuntime.ollamaOfflineUntilTs = 0;
+  gpuRuntime.ollamaOfflineEndpoint = '';
+  gpuRuntime.bgEmbedWarmInFlight = false;
+  try {
+    return await fn({ endpoint, tmpDir, statePath });
+  } finally {
+    if (prevEnv === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevEnv;
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+test('AUD-369: loadWorkspaceVectorStore reads atomically under lock and merges concurrent external writes', async () => {
+  const wsDir = makeTempDir('amr-vec-369-');
+  const cacheDir = makeTempDir('amr-vec-369-cache-');
+  const vecA = new Int8Array(512);
+  vecA[0] = 127;
+  const storeA = loadWorkspaceVectorStore(wsDir, 'qwen3-embedding:0.6b', { cacheDir });
+  storeA.files.set('a.mjs', { sha1: '111', chunks: [{ startLine: 1, endLine: 5, vec: vecA }] });
+  saveWorkspaceVectorStore(wsDir, storeA);
+
+  ramVectorCache.clear();
+  const reloaded = loadWorkspaceVectorStore(wsDir, 'qwen3-embedding:0.6b', { cacheDir });
+  assert.equal(reloaded.files.has('a.mjs'), true);
+  assert.equal(reloaded.totalChunks, 1);
+  assert.ok(reloaded.metaMtimeMs > 0);
+});
+
+test('AUD-371: indexWorkspaceVectors and indexSingleFileVector do not leak unhandled rejection from lock tail', async () => {
+  const wsDir = makeTempDir('amr-vec-371-');
+  const unhandled = [];
+  const onUnhandled = (err) => unhandled.push(err);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    await withMockStateAndOllama({}, (_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ models: [] }));
+    }, async () => {
+      await assert.rejects(
+        () => indexWorkspaceVectors(wsDir, { keys: () => { throw new Error('bad map'); } }),
+        /entries is not a function/
+      );
+      await assert.rejects(
+        () => indexSingleFileVector(wsDir, 'x.mjs', { toString: () => { throw new Error('bad buf'); } }),
+        /bad buf/
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    assert.equal(unhandled.length, 0);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});
+
+test('AUD-370: indexWorkspaceVectorsLocked persists file deletions on disk even when Ollama is offline', async () => {
+  const wsDir = makeTempDir('amr-vec-370-');
+  ramVectorCache.clear();
+  await withMockStateAndOllama({ gpuEndpoint: 'http://127.0.0.1:1' }, (_req, res) => {
+    res.writeHead(503);
+    res.end();
+  }, async () => {
+    const store = loadWorkspaceVectorStore(wsDir, 'qwen3-embedding:0.6b');
+    const vec = new Int8Array(512);
+    vec[0] = 127;
+    store.files.set('deleted.mjs', { sha1: 'dead', chunks: [{ startLine: 1, endLine: 3, vec }] });
+    store.files.set('kept.mjs', { sha1: 'keep', chunks: [{ startLine: 1, endLine: 3, vec }] });
+    saveWorkspaceVectorStore(wsDir, store);
+
+    const ramFiles = new Map([
+      ['kept.mjs', { ext: '.mjs', sizeBytes: 12, sha1: 'keep', buf: Buffer.from('const k = 1;\n') }],
+    ]);
+    const res = await indexWorkspaceVectors(wsDir, ramFiles);
+    assert.equal(res.ok, true);
+    assert.equal(res.removed, 1);
+    assert.equal(res.totalFiles, 1);
+    assert.equal(res.totalChunks, 1);
+
+    ramVectorCache.clear();
+    const diskReloaded = loadWorkspaceVectorStore(wsDir, 'qwen3-embedding:0.6b');
+    assert.equal(diskReloaded.files.has('deleted.mjs'), false);
+    assert.equal(diskReloaded.files.has('kept.mjs'), true);
+    assert.equal(diskReloaded.totalChunks, 1);
+  });
+});
+
+test('AUD-367 & AUD-368: ensureEmbedModelWarm uses hwProbeFn + post-unload VRAM and peekWarmSemanticBundle warms on deadline', async () => {
+  const wsDir = makeTempDir('amr-vec-367-');
+  ramVectorCache.clear();
+  let psLoaded = true;
+  let embedWarmCalled = 0;
+
+  await withMockStateAndOllama({}, (req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      if (req.url === '/api/tags') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ models: [{ name: 'qwen3-embedding:0.6b', size: 700 * 1024 * 1024 }] }));
+        return;
+      }
+      if (req.url === '/api/ps') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          models: psLoaded ? [{ name: 'huge:7b', size_vram: 3800 * 1024 * 1024 }] : [],
+        }));
+        return;
+      }
+      if (req.url === '/api/generate') {
+        psLoaded = false;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ done: true }));
+        return;
+      }
+      if (req.url === '/api/embed') {
+        const parsed = JSON.parse(body || '{}');
+        if (parsed.input === 'warmup') {
+          embedWarmCalled += 1;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ embeddings: [[1, 0]] }));
+          return;
+        }
+        // Delay to force deadline error in peekWarmSemanticBundle
+        setTimeout(() => {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ embeddings: [[1, 0]] }));
+        }, 400);
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  }, async ({ endpoint }) => {
+    const cfg = loadGpuConfig({
+      gpuEnabled: true,
+      gpuSemanticSearch: true,
+      gpuEndpoint: endpoint,
+      gpuMaxVramMb: 4096,
+      gpuEmbedModel: 'qwen3-embedding:0.6b',
+    });
+    const warmRes = await ensureEmbedModelWarm({
+      minFreeVramMb: 1500,
+      cfgOverride: cfg,
+      hwProbeFn: () => ({
+        available: true,
+        vramReliable: true,
+        totalMb: 8192,
+        freeMb: psLoaded ? 400 : 4200,
+        tempC: 50,
+        utilPct: 10,
+      }),
+    });
+    assert.equal(warmRes.ok, true);
+    assert.equal(embedWarmCalled, 1);
+
+    // Populate a store entry so peekWarmSemanticBundle sends /api/embed with short deadline
+    const store = loadWorkspaceVectorStore(wsDir, 'qwen3-embedding:0.6b');
+    const vec = new Int8Array(512);
+    vec[0] = 127;
+    store.files.set('demo.mjs', { sha1: 'abc', chunks: [{ startLine: 1, endLine: 2, vec }] });
+    saveWorkspaceVectorStore(wsDir, store);
+    psLoaded = true;
+
+    const beforeWarmCalls = embedWarmCalled;
+    const peekRes = await peekWarmSemanticBundle(wsDir, 'find semantic vector handler', {
+      timeoutMs: 120,
+      includeSkills: false,
+      includeCode: true,
+    });
+    assert.equal(peekRes.skillIndexWarm, false);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.ok(embedWarmCalled > beforeWarmCalls, 'Expected deadline error to trigger background ensureEmbedModelWarm');
+  });
 });
