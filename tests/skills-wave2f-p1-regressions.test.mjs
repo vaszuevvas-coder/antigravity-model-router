@@ -29,6 +29,8 @@ import {
   validatePublicRefUrl,
 } from '../skills/ui-ux-design-system/scripts/fetch-web-refs.mjs';
 import { formatUxBrief, queryUxMatrix } from '../skills/ui-ux-design-system/scripts/query-ux-matrix.mjs';
+import { auditSkill, evaluateSkillTriggers } from '../skills/skill-architect/scripts/audit-skill.mjs';
+import { aggregateEvalIteration, gradeOutputsAgainstAssertions } from '../skills/skill-architect/scripts/eval-skill-benchmark.mjs';
 
 function makeTmpDir(prefix = 'wave2f-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -638,4 +640,66 @@ test('Wave 2F Step 6: fetch-web-refs IPv6 SSRF/auth/timeouts/headless, fetch-ope
     ],
   });
   assert.match(briefMulti, /\[react\] Memoize lists \| \[nextjs\] Use Server Components/);
+});
+
+test('Wave 2F Step 7: audit-skill kebab tokens/win32 casing/sibling guard and eval-skill-benchmark grading/timing (AUD-169,170,172,404..407)', () => {
+  // AUD-172: kebab-case skill name matches spaced query words and '---' does not collide
+  const trigKebab = evaluateSkillTriggers({
+    targetSkill: { slug: 'deep-stress-auditor', name: 'deep-stress-auditor', description: 'Static security audit tool' },
+    siblingSkills: [{ slug: 'noise-skill', name: 'noise-skill', description: '---' }],
+    positivePrompts: ['deep stress auditor'],
+  });
+  assert.equal(trigKebab.recall, 1);
+  assert.equal(trigKebab.collisions.length, 0);
+
+  // AUD-170: omitting slug on targetSkill and siblingSkills still checks sibling collisions
+  const trigNoSlug = evaluateSkillTriggers({
+    targetSkill: { name: 'alpha-tool', description: 'Analyze database migrations and schema diffs carefully' },
+    siblingSkills: [{ name: 'beta-tool', description: 'Analyze database migrations and schema diffs carefully' }],
+  });
+  assert.equal(trigNoSlug.collisions.length, 1);
+
+  // AUD-169: Windows differently-cased skill slug does not self-collide or fail FM_NAME_DIR_MISMATCH
+  const archAudit = auditSkill(process.platform === 'win32' ? 'Skill-Architect' : 'skill-architect');
+  assert.equal(archAudit.findings.some((f) => f.id === 'FM_NAME_DIR_MISMATCH'), false);
+  assert.equal(archAudit.findings.some((f) => f.id === 'TRIG_SIBLING_COLLISION' && /skill-architect/i.test(f.message)), false);
+
+  const tmpDir = makeTmpDir('wave2f-s7-eval-');
+  try {
+    // AUD-404 & AUD-405: empty dir fails contains:/regex:, in-memory array works cleanly
+    const emptyDir = path.join(tmpDir, 'empty-out');
+    fs.mkdirSync(emptyDir, { recursive: true });
+    const emptyGrade = gradeOutputsAgainstAssertions(emptyDir, ['contains:', 'contains:foo', 'regex:', 'regex:.*', 'regex:^$']);
+    assert.equal(emptyGrade.passed_count, 0);
+    assert.equal(emptyGrade.pass_rate, 0);
+
+    const memGrade = gradeOutputsAgainstAssertions([{ name: 'out.txt', text: 'hello world', size: 11 }], ['contains:hello']);
+    assert.equal(memGrade.pass_rate, 1);
+
+    // AUD-406: >512 KB file (e.g. 650 KB) is still read for not_contains: & valid json
+    const bigDir = path.join(tmpDir, 'big-out');
+    fs.mkdirSync(bigDir, { recursive: true });
+    const bigPayload = JSON.stringify({ items: Array.from({ length: 60000 }, (_, i) => `row-${i}`), marker: 'TODO' });
+    assert.ok(Buffer.byteLength(bigPayload, 'utf8') > 512_000);
+    fs.writeFileSync(path.join(bigDir, 'data.json'), bigPayload, 'utf8');
+    const bigGrade = gradeOutputsAgainstAssertions(bigDir, ['not_contains:TODO', 'valid json']);
+    assert.equal(bigGrade.assertion_results[0].passed, false, 'not_contains:TODO must inspect >512KB files');
+    assert.equal(bigGrade.assertion_results[1].passed, true, 'valid json must parse >512KB JSON files');
+
+    // AUD-407: unpaired timing.json does not skew token_delta_pct / duration_delta_pct
+    const iterDir = path.join(tmpDir, 'iteration-1');
+    const c1 = path.join(iterDir, 'case-1');
+    const c2 = path.join(iterDir, 'case-2');
+    fs.mkdirSync(path.join(c1, 'with_skill'), { recursive: true });
+    fs.mkdirSync(path.join(c1, 'without_skill'), { recursive: true });
+    fs.mkdirSync(path.join(c2, 'with_skill'), { recursive: true });
+    fs.writeFileSync(path.join(c1, 'with_skill', 'timing.json'), JSON.stringify({ total_tokens: 100, duration_ms: 100 }));
+    fs.writeFileSync(path.join(c1, 'without_skill', 'timing.json'), JSON.stringify({ total_tokens: 100, duration_ms: 100 }));
+    fs.writeFileSync(path.join(c2, 'with_skill', 'timing.json'), JSON.stringify({ total_tokens: 4000, duration_ms: 5000 }));
+    const bench = aggregateEvalIteration(iterDir, { writeBenchmark: false });
+    assert.equal(bench.token_delta_pct, 0);
+    assert.equal(bench.duration_delta_pct, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

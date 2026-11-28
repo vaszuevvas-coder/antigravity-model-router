@@ -65,16 +65,34 @@ export function initSkillEvalsTemplate(skillDir, { overwrite = false } = {}) {
   return { ok: true, evalsPath, template };
 }
 
+const MAX_EVAL_TEXT_BYTES = 10 * 1024 * 1024;
+
 function collectOutputFiles(outputsDir) {
-  if (!outputsDir || !existsSync(outputsDir)) return [];
+  if (Array.isArray(outputsDir)) {
+    return outputsDir
+      .filter((f) => f && typeof f === 'object')
+      .map((f, i) => {
+        const text = typeof f.text === 'string' ? f.text : '';
+        const size = Number.isFinite(Number(f.size)) ? Number(f.size) : Buffer.byteLength(text, 'utf8');
+        return {
+          name: String(f.name || `output-${i}`),
+          full: typeof f.full === 'string' ? f.full : '',
+          size,
+          text,
+          truncated: Boolean(f.truncated) || size > MAX_EVAL_TEXT_BYTES,
+        };
+      });
+  }
+  if (typeof outputsDir !== 'string' || !outputsDir.trim() || !existsSync(outputsDir)) return [];
   const out = [];
   for (const name of readdirSync(outputsDir)) {
     const full = join(outputsDir, name);
     try {
       const st = statSync(full);
       if (st.isFile()) {
-        const text = st.size <= 512_000 ? readFileSync(full, 'utf8') : '';
-        out.push({ name, full, size: st.size, text });
+        const truncated = st.size > MAX_EVAL_TEXT_BYTES;
+        const text = !truncated ? readFileSync(full, 'utf8') : '';
+        out.push({ name, full, size: st.size, text, truncated });
       }
     } catch {}
   }
@@ -89,6 +107,7 @@ function collectOutputFiles(outputsDir) {
 export function gradeOutputsAgainstAssertions(outputsDir, assertions = []) {
   const files = collectOutputFiles(outputsDir);
   const combinedText = files.map((f) => f.text).join('\n');
+  const hasTruncatedFiles = files.some((f) => f.truncated);
   const results = [];
 
   for (const rawRule of assertions || []) {
@@ -108,10 +127,12 @@ export function gradeOutputsAgainstAssertions(outputsDir, assertions = []) {
       if (!hit) {
         passed = false;
         evidence = `JSON file "${target}" not found`;
+      } else if (hit.truncated) {
+        passed = false;
+        evidence = `JSON file "${hit.name}" exceeds 10MB cap (${hit.size}B)`;
       } else {
         try {
-          const jsonText = hit.text || (hit.size <= 10 * 1024 * 1024 ? readFileSync(hit.full, 'utf8') : '');
-          JSON.parse(jsonText);
+          JSON.parse(hit.text);
           passed = true;
           evidence = `Parsed valid JSON in ${hit.name} (${hit.size}B)`;
         } catch (err) {
@@ -121,32 +142,67 @@ export function gradeOutputsAgainstAssertions(outputsDir, assertions = []) {
       }
     } else if (rule.startsWith('contains:')) {
       const needle = rule.slice('contains:'.length);
-      passed = combinedText.includes(needle);
-      evidence = passed ? `Matched "${needle}" in outputs` : `Substring "${needle}" absent from outputs`;
+      if (!needle) {
+        passed = false;
+        evidence = 'Empty contains needle';
+      } else if (files.length === 0) {
+        passed = false;
+        evidence = 'No output files generated';
+      } else {
+        passed = combinedText.includes(needle);
+        evidence = passed ? `Matched "${needle}" in outputs` : `Substring "${needle}" absent from outputs`;
+      }
     } else if (rule.startsWith('not_contains:')) {
       const needle = rule.slice('not_contains:'.length);
-      passed = files.length > 0 && !combinedText.includes(needle);
-      evidence = files.length === 0 ? 'No output files generated' : passed ? `Verified "${needle}" absent` : `Forbidden "${needle}" present`;
-    } else if (rule.startsWith('regex:')) {
-      try {
-        const rx = new RegExp(rule.slice('regex:'.length), 'im');
-        const m = rx.exec(combinedText);
-        passed = Boolean(m);
-        evidence = m ? `Matched /${rx.source}/: "${String(m[0]).slice(0, 60)}"` : `Regex /${rx.source}/ did not match`;
-      } catch (rxErr) {
+      if (files.length === 0) {
         passed = false;
-        evidence = `Invalid regex pattern: ${rxErr.message}`;
+        evidence = 'No output files generated';
+      } else if (!needle) {
+        passed = false;
+        evidence = 'Empty not_contains needle';
+      } else if (combinedText.includes(needle)) {
+        passed = false;
+        evidence = `Forbidden "${needle}" present`;
+      } else if (hasTruncatedFiles) {
+        passed = false;
+        evidence = 'Output exceeds 10MB cap; cannot verify absence';
+      } else {
+        passed = true;
+        evidence = `Verified "${needle}" absent`;
+      }
+    } else if (rule.startsWith('regex:')) {
+      const pattern = rule.slice('regex:'.length);
+      if (!pattern) {
+        passed = false;
+        evidence = 'Empty regex pattern';
+      } else {
+        try {
+          const rx = new RegExp(pattern, 'im');
+          if (files.length === 0) {
+            passed = false;
+            evidence = 'No output files generated';
+          } else {
+            const m = rx.exec(combinedText);
+            passed = Boolean(m);
+            evidence = m ? `Matched /${rx.source}/: "${String(m[0]).slice(0, 60)}"` : `Regex /${rx.source}/ did not match`;
+          }
+        } catch (rxErr) {
+          passed = false;
+          evidence = `Invalid regex pattern: ${rxErr.message}`;
+        }
       }
     } else {
       if (/valid\s+json/i.test(rule)) {
         const jf = files.find((f) => f.name.endsWith('.json'));
         try {
-          if (jf) {
+          if (!jf) {
+            evidence = 'No .json file in outputs';
+          } else if (jf.truncated) {
+            evidence = `JSON file "${jf.name}" exceeds 10MB cap (${jf.size}B)`;
+          } else {
             JSON.parse(jf.text);
             passed = true;
             evidence = `Validated JSON in ${jf.name}`;
-          } else {
-            evidence = 'No .json file in outputs';
           }
         } catch {
           evidence = `Malformed JSON in ${jf?.name}`;
@@ -226,31 +282,36 @@ export function aggregateEvalIteration(iterationDir, { writeBenchmark = true } =
       return Number((p / g.assertion_results.length).toFixed(3));
     };
 
-    const toFinite = (v) => {
+    const toNonNegFiniteOrNull = (v) => {
+      if (v === null || v === undefined || typeof v === 'boolean' || v === '') return null;
       const n = Number(v);
-      return Number.isFinite(n) ? n : 0;
+      return Number.isFinite(n) && n >= 0 ? n : null;
     };
     const wRate = calcRate(withGrading);
     const bRate = calcRate(baseGrading);
-    const wTok = toFinite(withTiming?.total_tokens);
-    const bTok = toFinite(baseTiming?.total_tokens);
-    const wMs = toFinite(withTiming?.duration_ms);
-    const bMs = toFinite(baseTiming?.duration_ms);
+    const wTok = toNonNegFiniteOrNull(withTiming?.total_tokens);
+    const bTok = toNonNegFiniteOrNull(baseTiming?.total_tokens);
+    const wMs = toNonNegFiniteOrNull(withTiming?.duration_ms);
+    const bMs = toNonNegFiniteOrNull(baseTiming?.duration_ms);
 
     if (wRate !== null && bRate !== null) {
       pairedCount++;
       withPassSum += wRate;
       basePassSum += bRate;
     }
-    withTokSum += wTok;
-    baseTokSum += bTok;
-    withMsSum += wMs;
-    baseMsSum += bMs;
+    if (wTok !== null && bTok !== null) {
+      withTokSum += wTok;
+      baseTokSum += bTok;
+    }
+    if (wMs !== null && bMs !== null) {
+      withMsSum += wMs;
+      baseMsSum += bMs;
+    }
 
     cases.push({
       case: caseName,
-      with_skill: { pass_rate: wRate, total_tokens: wTok, duration_ms: wMs },
-      baseline: { pass_rate: bRate, total_tokens: bTok, duration_ms: bMs },
+      with_skill: { pass_rate: wRate, total_tokens: wTok ?? 0, duration_ms: wMs ?? 0 },
+      baseline: { pass_rate: bRate, total_tokens: bTok ?? 0, duration_ms: bMs ?? 0 },
     });
   }
 

@@ -7,7 +7,7 @@
  * BM25F + trigram Trigger & Sibling Collision metrics.
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -339,16 +339,35 @@ export function analyzeNegativeTransfer(content = '', skillDir = '') {
   };
 }
 
+function canonicalizeDirPath(dir) {
+  if (!dir) return '';
+  const abs = resolve(dir);
+  if (process.platform === 'win32' && existsSync(abs)) {
+    try {
+      return typeof realpathSync.native === 'function' ? realpathSync.native(abs) : realpathSync(abs);
+    } catch {}
+  }
+  return abs;
+}
+
 function tokenizeBilingual(text = '') {
   const rawTokens = String(text || '')
     .toLowerCase()
     .match(/[a-zа-яё0-9_-]{2,}/g);
   if (!rawTokens) return [];
   const out = new Set();
-  for (const tok of rawTokens) {
-    out.add(tok);
-    if (tok.length >= 6) {
-      out.add(tok.slice(0, 5));
+  for (const rawTok of rawTokens) {
+    const clean = rawTok.replace(/^[-_]+|[-_]+$/g, '');
+    if (!clean || !/[a-zа-яё0-9]/.test(clean)) continue;
+    const parts = clean.split(/[-_]+/).filter((p) => p.length >= 2);
+    for (const part of parts) {
+      out.add(part);
+      if (part.length >= 6) {
+        out.add(part.slice(0, 5));
+      }
+    }
+    if (parts.length > 1) {
+      out.add(clean);
     }
   }
   return Array.from(out);
@@ -428,6 +447,13 @@ function buildSyntheticProbes(targetSkill) {
  * @param {object} params
  * @returns {{ recall: number, specificity: number, falseNegatives: string[], falsePositives: string[], collisions: Array<{ slug: string, similarity: number }>, syntheticProbesUsed: boolean }}
  */
+function isSameSkillIdentity(a, b) {
+  const rawA = String(a?.slug || a?.name || '').trim();
+  const rawB = String(b?.slug || b?.name || '').trim();
+  if (!rawA || !rawB) return false;
+  return process.platform === 'win32' ? rawA.toLowerCase() === rawB.toLowerCase() : rawA === rawB;
+}
+
 export function evaluateSkillTriggers({
   targetSkill,
   siblingSkills = [],
@@ -441,12 +467,12 @@ export function evaluateSkillTriggers({
 
   const collisions = [];
   for (const sib of safeSiblings) {
-    if (sib.slug === safeTarget.slug) continue;
+    if (isSameSkillIdentity(sib, safeTarget)) continue;
     const sibTokens = new Set(tokenizeBilingual(`${sib.name || ''} ${sib.description || ''}`));
     const sibTrigrams = charTrigrams(sib.description || '');
     const sim = Number((0.6 * jaccardSets(targetDescTokens, sibTokens) + 0.4 * jaccardSets(targetTrigrams, sibTrigrams)).toFixed(3));
     if (sim >= 0.55) {
-      collisions.push({ slug: sib.slug, similarity: sim });
+      collisions.push({ slug: sib.slug || sib.name || '', similarity: sim });
     }
   }
   collisions.sort((a, b) => b.similarity - a.similarity);
@@ -460,7 +486,7 @@ export function evaluateSkillTriggers({
     const targetScore = computeBm25fSkillScore(prompt, safeTarget);
     let topSibScore = 0;
     for (const sib of safeSiblings) {
-      if (sib.slug === safeTarget.slug) continue;
+      if (isSameSkillIdentity(sib, safeTarget)) continue;
       const s = computeBm25fSkillScore(prompt, sib);
       if (s > topSibScore) topSibScore = s;
     }
@@ -474,7 +500,7 @@ export function evaluateSkillTriggers({
     const targetScore = computeBm25fSkillScore(prompt, safeTarget);
     let topSibScore = 0;
     for (const sib of safeSiblings) {
-      if (sib.slug === safeTarget.slug) continue;
+      if (isSameSkillIdentity(sib, safeTarget)) continue;
       const s = computeBm25fSkillScore(prompt, sib);
       if (s > topSibScore) topSibScore = s;
     }
@@ -496,7 +522,8 @@ export function evaluateSkillTriggers({
   };
 }
 
-function loadSkillMeta(skillDir) {
+function loadSkillMeta(rawSkillDir) {
+  const skillDir = canonicalizeDirPath(rawSkillDir);
   const skillMdPath = join(skillDir, 'SKILL.md');
   if (!existsSync(skillMdPath)) return null;
   const content = readFileSync(skillMdPath, 'utf-8');
@@ -520,9 +547,12 @@ function loadSkillMeta(skillDir) {
 function loadSiblingSkills(skillsRoot, excludeSlug = '') {
   if (!skillsRoot || !existsSync(skillsRoot)) return [];
   const list = [];
+  const normExcl = process.platform === 'win32' ? String(excludeSlug || '').toLowerCase() : String(excludeSlug || '');
   try {
     for (const entry of readdirSync(skillsRoot, { withFileTypes: true })) {
-      if (!entry.isDirectory() || entry.name === excludeSlug) continue;
+      if (!entry.isDirectory()) continue;
+      const entryName = process.platform === 'win32' ? entry.name.toLowerCase() : entry.name;
+      if (normExcl && entryName === normExcl) continue;
       const meta = loadSkillMeta(join(skillsRoot, entry.name));
       if (meta) list.push(meta);
     }
@@ -565,11 +595,11 @@ export function auditSkill(targetPathOrSlug, { skillsRoot = DEFAULT_SKILLS_ROOT,
   let skillDir = '';
 
   if (directCandidate && existsSync(join(directCandidate, 'SKILL.md'))) {
-    skillDir = directCandidate;
+    skillDir = canonicalizeDirPath(directCandidate);
   } else if (directCandidate && basename(directCandidate) === 'SKILL.md' && existsSync(directCandidate)) {
-    skillDir = dirname(directCandidate);
+    skillDir = canonicalizeDirPath(dirname(directCandidate));
   } else {
-    skillDir = join(resolve(skillsRoot), rawTarget);
+    skillDir = canonicalizeDirPath(join(resolve(skillsRoot), rawTarget));
   }
 
   const meta = loadSkillMeta(skillDir);
