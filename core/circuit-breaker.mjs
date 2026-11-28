@@ -111,7 +111,63 @@ function normalizeStore(raw) {
   };
 }
 
-let _cachedCircuitStore = { filePath: '', mtimeMs: -1, size: -1, checkedAt: 0, store: null };
+let _cachedCircuitStore = { filePath: '', mtimeMs: -1, size: -1, checkedAt: 0, nextExpiryAt: Infinity, store: null };
+
+function parseTsMs(rawTs) {
+  if (!rawTs) return 0;
+  const t = new Date(rawTs).getTime();
+  return Number.isFinite(t) && t > 0 ? t : 0;
+}
+
+function normTargetCompare(p = '') {
+  if (!p) return '';
+  try {
+    const abs = resolve(p);
+    return process.platform === 'win32' ? abs.toLowerCase() : abs;
+  } catch {
+    return String(p);
+  }
+}
+
+function resolveBucketCooldownAnchorMs(state) {
+  if (state.status === 'TRIPPED') {
+    const trippedTs = parseTsMs(state.trippedAt);
+    if (trippedTs > 0) return trippedTs;
+  }
+  const normTarget = normTargetCompare(state.targetFile || '');
+  let latestTs = parseTsMs(state.trippedAt);
+  for (const h of state.editHashes) {
+    if (normTarget && h?.filePath && normTargetCompare(h.filePath) !== normTarget) continue;
+    const t = parseTsMs(h?.ts);
+    if (t > latestTs) latestTs = t;
+  }
+  for (const ef of state.errorFingerprints) {
+    if (normTarget && ef?.filePath && normTargetCompare(ef.filePath) !== normTarget) continue;
+    const t = parseTsMs(ef?.ts);
+    if (t > latestTs) latestTs = t;
+  }
+  return latestTs;
+}
+
+function computeStoreNextExpiryAt(store) {
+  let nextExp = Infinity;
+  const buckets = store?.buckets && typeof store.buckets === 'object' ? Object.values(store.buckets) : [];
+  for (const b of buckets) {
+    if (!b || typeof b !== 'object') continue;
+    if (b.status === 'TRIPPED' || b.status === 'WARNING') {
+      const anchor = resolveBucketCooldownAnchorMs(b);
+      if (anchor > 0 && anchor + COOLDOWN_MS < nextExp) {
+        nextExp = anchor + COOLDOWN_MS;
+      }
+    } else {
+      const upd = parseTsMs(b.updatedAt);
+      if (upd > 0 && upd + BUCKET_TTL_MS < nextExp) {
+        nextExp = upd + BUCKET_TTL_MS;
+      }
+    }
+  }
+  return nextExp;
+}
 
 /**
  * Валидирует и нормализует состояние автомата, проверяя кулдаун.
@@ -119,6 +175,7 @@ let _cachedCircuitStore = { filePath: '', mtimeMs: -1, size: -1, checkedAt: 0, s
  * @returns {typeof DEFAULT_STATE}
  */
 function sanitizeState(raw) {
+  const now = Date.now();
   const state = {
     ...DEFAULT_STATE,
     ...(raw && typeof raw === 'object' ? raw : {}),
@@ -126,34 +183,40 @@ function sanitizeState(raw) {
     errorFingerprints: Array.isArray(raw?.errorFingerprints) ? raw.errorFingerprints : []
   };
 
+  // Age-prune stale editHashes and errorFingerprints past COOLDOWN_MS
+  state.editHashes = state.editHashes.filter((h) => {
+    const t = parseTsMs(h?.ts);
+    return t === 0 || now - t <= COOLDOWN_MS;
+  });
+  state.errorFingerprints = state.errorFingerprints.filter((ef) => {
+    const t = parseTsMs(ef?.ts);
+    return t === 0 || now - t <= COOLDOWN_MS;
+  });
+
   // Авто-восстановление (Auto-Cooldown & Self-Heal):
   // Если status === 'TRIPPED' или 'WARNING' и прошло более 5 минут — сбрасываем статус в 'CLOSED'
   if (state.status === 'TRIPPED' || state.status === 'WARNING') {
-    let latestTs = 0;
-    if (state.trippedAt) {
-      const t = new Date(state.trippedAt).getTime();
-      if (!isNaN(t)) latestTs = t;
-    }
-    for (const h of state.editHashes) {
-      if (h?.ts) {
-        const t = new Date(h.ts).getTime();
-        if (!isNaN(t) && t > latestTs) latestTs = t;
-      }
-    }
-    for (const ef of state.errorFingerprints) {
-      if (ef?.ts) {
-        const t = new Date(ef.ts).getTime();
-        if (!isNaN(t) && t > latestTs) latestTs = t;
-      }
-    }
-
-    const now = Date.now();
-    if (latestTs > 0 && now - latestTs > COOLDOWN_MS) {
+    const anchorTs = resolveBucketCooldownAnchorMs(state);
+    if (anchorTs > 0 && now - anchorTs > COOLDOWN_MS) {
+      const prevTargetNorm = normTargetCompare(state.targetFile || '');
       state.status = 'CLOSED';
       state.reason = '';
       state.trippedAt = null;
       state.targetFile = null;
       state.repeatCount = 0;
+      // Clear cooled failure history for the recovered target so the next retry starts fresh
+      state.editHashes = state.editHashes.filter((h) => {
+        const t = parseTsMs(h?.ts);
+        if (t > 0 && now - t > COOLDOWN_MS) return false;
+        if (prevTargetNorm && h?.filePath && normTargetCompare(h.filePath) === prevTargetNorm) return false;
+        return t > anchorTs;
+      });
+      state.errorFingerprints = state.errorFingerprints.filter((ef) => {
+        const t = parseTsMs(ef?.ts);
+        if (t > 0 && now - t > COOLDOWN_MS) return false;
+        if (prevTargetNorm && ef?.filePath && normTargetCompare(ef.filePath) === prevTargetNorm) return false;
+        return !prevTargetNorm ? false : t > anchorTs;
+      });
     }
   }
 
@@ -165,21 +228,28 @@ function sanitizeState(raw) {
  * @returns {typeof DEFAULT_STATE}
  */
 function invalidateCircuitStoreCache() {
-  _cachedCircuitStore = { filePath: '', mtimeMs: 0, size: -1, checkedAt: 0, store: null };
+  _cachedCircuitStore = { filePath: '', mtimeMs: -1, size: -1, checkedAt: 0, nextExpiryAt: Infinity, store: null };
 }
 
 function loadStore() {
   const circuitFile = getCircuitFile();
   const now = Date.now();
-  if (_cachedCircuitStore.store && _cachedCircuitStore.filePath === circuitFile && now - _cachedCircuitStore.checkedAt <= 250) {
-    return _cachedCircuitStore.store;
+  if (_cachedCircuitStore.store && _cachedCircuitStore.filePath === circuitFile) {
+    if (now > _cachedCircuitStore.nextExpiryAt) {
+      const renormalized = normalizeStore(_cachedCircuitStore.store);
+      _cachedCircuitStore.store = renormalized;
+      _cachedCircuitStore.nextExpiryAt = computeStoreNextExpiryAt(renormalized);
+    }
+    if (now - _cachedCircuitStore.checkedAt <= 250) {
+      return _cachedCircuitStore.store;
+    }
   }
   let st = null;
   try {
     st = statSync(circuitFile);
   } catch {
     const empty = createInitialStore();
-    _cachedCircuitStore = { filePath: circuitFile, mtimeMs: 0, size: 0, checkedAt: now, store: empty };
+    _cachedCircuitStore = { filePath: circuitFile, mtimeMs: 0, size: 0, checkedAt: now, nextExpiryAt: Infinity, store: empty };
     return empty;
   }
   if (
@@ -191,9 +261,19 @@ function loadStore() {
     _cachedCircuitStore.checkedAt = now;
     return _cachedCircuitStore.store;
   }
-  const raw = safeReadJsonSync(circuitFile, createInitialStore, { selfHeal: false });
+  const raw = safeReadJsonSync(circuitFile, () => ({ __readFailed: true }), { selfHeal: false });
+  if (raw && raw.__readFailed === true) {
+    return createInitialStore();
+  }
   const store = normalizeStore(raw);
-  _cachedCircuitStore = { filePath: circuitFile, mtimeMs: st.mtimeMs, size: st.size, checkedAt: now, store };
+  _cachedCircuitStore = {
+    filePath: circuitFile,
+    mtimeMs: st.mtimeMs,
+    size: st.size,
+    checkedAt: now,
+    nextExpiryAt: computeStoreNextExpiryAt(store),
+    store,
+  };
   return store;
 }
 
@@ -201,8 +281,10 @@ function loadState(scope = {}) {
   const store = loadStore();
   const rawWs = (scope && typeof scope.workspaceRoot === 'string') ? scope.workspaceRoot.trim() : '';
   const effectiveWs = rawWs === '__all__' ? '' : rawWs;
-  const hasConv = Boolean(scope && scope.conversationId);
-  const hasFile = Boolean(scope && scope.filePath);
+  const cleanConvId = (scope && typeof scope.conversationId === 'string') ? scope.conversationId.trim() : '';
+  const cleanFilePath = (scope && typeof scope.filePath === 'string') ? scope.filePath.trim() : '';
+  const hasConv = Boolean(cleanConvId);
+  const hasFile = Boolean(cleanFilePath);
 
   if (effectiveWs && !hasConv && !hasFile) {
     const wsPrefix = resolveBucketKey({ workspaceRoot: effectiveWs });
@@ -217,7 +299,7 @@ function loadState(scope = {}) {
   }
 
   if (effectiveWs || hasConv || hasFile) {
-    const key = resolveBucketKey({ ...scope, workspaceRoot: effectiveWs });
+    const key = resolveBucketKey({ ...scope, workspaceRoot: effectiveWs, conversationId: cleanConvId, filePath: cleanFilePath });
     return store.buckets[key] || createInitialState();
   }
   const list = Object.values(store.buckets);
@@ -499,8 +581,11 @@ export function resetCircuitBreaker(scope = null) {
   const circuitFile = getCircuitFile();
   const rawWs = (scope && typeof scope === 'object' && typeof scope.workspaceRoot === 'string') ? scope.workspaceRoot.trim() : '';
   const effectiveWs = rawWs === '__all__' ? '' : rawWs;
-  const hasConv = Boolean(scope && typeof scope === 'object' && scope.conversationId);
-  if (effectiveWs && !hasConv) {
+  const cleanConvId = (scope && typeof scope === 'object' && typeof scope.conversationId === 'string') ? scope.conversationId.trim() : '';
+  const cleanFilePath = (scope && typeof scope === 'object' && typeof scope.filePath === 'string') ? scope.filePath.trim() : '';
+  const hasConv = Boolean(cleanConvId);
+  const hasFile = Boolean(cleanFilePath);
+  if (effectiveWs && !hasConv && !hasFile) {
     const wsPrefix = resolveBucketKey({ workspaceRoot: effectiveWs });
     updateJsonAtomicSync(circuitFile, createInitialStore, (rawStore) => {
       const store = normalizeStore(rawStore);
@@ -512,8 +597,8 @@ export function resetCircuitBreaker(scope = null) {
       store.buckets[wsPrefix] = { ...createInitialState(), updatedAt: new Date().toISOString() };
       return store;
     }, { spaces: 0 });
-  } else if (effectiveWs || hasConv) {
-    const key = resolveBucketKey({ ...(scope || {}), workspaceRoot: effectiveWs });
+  } else if (effectiveWs || hasConv || hasFile) {
+    const key = resolveBucketKey({ ...(scope || {}), workspaceRoot: effectiveWs, conversationId: cleanConvId, filePath: cleanFilePath });
     updateJsonAtomicSync(circuitFile, createInitialStore, (rawStore) => {
       const store = normalizeStore(rawStore);
       store.buckets[key] = { ...createInitialState(), updatedAt: new Date().toISOString() };

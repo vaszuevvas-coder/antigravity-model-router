@@ -779,4 +779,88 @@ test('10. pitfall-ledger Wave 2B P1 regressions (AUD-128..130): mirror deduplica
   }
 });
 
+test('11. circuit-breaker Wave 2B P1 regressions (AUD-136..138): cooldown prune/starvation, cache expiry & read-failure bypass, scoped filePath reset', async () => {
+  const { recordErrorFingerprint } = await import('../core/circuit-breaker.mjs');
+  const tmpRoot = makeTempDir('amr-cb-p1-');
+  const cacheDir = path.join(tmpRoot, 'cache');
+  const wsA = path.join(tmpRoot, 'ws-a');
+  const wsB = path.join(tmpRoot, 'ws-b');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  fs.mkdirSync(wsA, { recursive: true });
+  fs.mkdirSync(wsB, { recursive: true });
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  process.env.TUNNEL_CACHE_DIR = cacheDir;
+
+  try {
+    resetCircuitBreaker();
+    const fileA = path.join(wsA, 'a.mjs');
+    const fileB = path.join(wsA, 'b.mjs');
+    const fileOtherWs = path.join(wsB, 'other.mjs');
+
+    // AUD-138: resetCircuitBreaker({ filePath }) resets only fileA's directory bucket, preserving wsB; whitespace conversationId resets ws prefix
+    recordEditStateHash({ filePath: fileOtherWs, content: 'x = 1;', workspaceRoot: wsB, conversationId: 'conv-b' });
+    recordEditStateHash({ filePath: fileOtherWs, content: 'x = 1;', workspaceRoot: wsB, conversationId: 'conv-b' });
+    recordEditStateHash({ filePath: fileOtherWs, content: 'x = 1;', workspaceRoot: wsB, conversationId: 'conv-b' });
+    assert.equal(getCircuitState({ workspaceRoot: wsB, conversationId: 'conv-b' }).status, 'TRIPPED');
+
+    recordEditStateHash({ filePath: fileA, content: 'y = 1;' });
+    recordEditStateHash({ filePath: fileA, content: 'y = 1;' });
+    recordEditStateHash({ filePath: fileA, content: 'y = 1;' });
+    assert.equal(getCircuitState({ filePath: fileA }).status, 'TRIPPED');
+
+    resetCircuitBreaker({ filePath: fileA });
+    assert.equal(getCircuitState({ filePath: fileA }).status, 'CLOSED');
+    assert.equal(getCircuitState({ workspaceRoot: wsB, conversationId: 'conv-b' }).status, 'TRIPPED');
+
+    resetCircuitBreaker({ workspaceRoot: wsB, conversationId: '   ' });
+    assert.equal(getCircuitState({ workspaceRoot: wsB, conversationId: 'conv-b' }).status, 'CLOSED');
+
+    // AUD-137 & AUD-136: expired trippedAt + fresher unrelated fileB edit still auto-recovers in cached loadStore(), and post-cooldown retry starts at count=1
+    resetCircuitBreaker();
+    recordEditStateHash({ filePath: fileA, content: 'loop;', workspaceRoot: wsA, conversationId: 'c1' });
+    recordEditStateHash({ filePath: fileA, content: 'loop;', workspaceRoot: wsA, conversationId: 'c1' });
+    recordEditStateHash({ filePath: fileA, content: 'loop;', workspaceRoot: wsA, conversationId: 'c1' });
+    // Edit unrelated fileB while tripped
+    recordEditStateHash({ filePath: fileB, content: 'b1;', workspaceRoot: wsA, conversationId: 'c1' });
+
+    const cbFile = path.join(cacheDir, 'circuit-breaker.json');
+    // Populate _cachedCircuitStore with an imminent expiry (trippedAt just shy of 5m ago), then wait ~30ms without touching file mtime
+    const almostExpiredIso = new Date(Date.now() - (5 * 60 * 1000 - 20)).toISOString();
+    const doc = JSON.parse(fs.readFileSync(cbFile, 'utf8'));
+    const bKey = Object.keys(doc.buckets)[0];
+    doc.buckets[bKey].trippedAt = almostExpiredIso;
+    for (const h of doc.buckets[bKey].editHashes) {
+      if (String(h.filePath).toLowerCase() === fileA.toLowerCase()) h.ts = almostExpiredIso;
+    }
+    fs.writeFileSync(cbFile, JSON.stringify(doc), 'utf8');
+    resetCircuitBreaker({ workspaceRoot: wsB, conversationId: 'dummy' }); // invalidates cache cleanly
+    assert.equal(getCircuitState({ workspaceRoot: wsA, conversationId: 'c1' }).status, 'TRIPPED');
+
+    await new Promise((r) => setTimeout(r, 40));
+    // AUD-136: cached store must re-run cooldown expiry even within 250ms & unchanged mtime/size
+    assert.equal(getCircuitState({ workspaceRoot: wsA, conversationId: 'c1' }).status, 'CLOSED');
+
+    // AUD-137: 1 retry after cooldown must NOT immediately re-trip
+    const retryAfterCooldown = recordEditStateHash({ filePath: fileA, content: 'loop;', workspaceRoot: wsA, conversationId: 'c1' });
+    assert.equal(retryAfterCooldown.tripped, false);
+    assert.equal(retryAfterCooldown.repeatCount, 1);
+
+    // AUD-136: corrupt JSON on disk must not poison _cachedCircuitStore once repaired
+    recordErrorFingerprint({ source: 'cmd', errorText: 'Fatal failure X', workspaceRoot: wsA, conversationId: 'c2' });
+    recordErrorFingerprint({ source: 'cmd', errorText: 'Fatal failure X', workspaceRoot: wsA, conversationId: 'c2' });
+    recordErrorFingerprint({ source: 'cmd', errorText: 'Fatal failure X', workspaceRoot: wsA, conversationId: 'c2' });
+    const savedValid = fs.readFileSync(cbFile, 'utf8');
+    fs.writeFileSync(cbFile, '{broken-json', 'utf8');
+    // Force cache miss via reset of unrelated scope? Wait: mtime/size changed on write, so loadStore reads broken json without caching it!
+    assert.equal(getCircuitState({ workspaceRoot: wsA, conversationId: 'c2' }).status, 'CLOSED');
+    fs.writeFileSync(cbFile, savedValid, 'utf8');
+    assert.equal(getCircuitState({ workspaceRoot: wsA, conversationId: 'c2' }).status, 'TRIPPED');
+  } finally {
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+
 
