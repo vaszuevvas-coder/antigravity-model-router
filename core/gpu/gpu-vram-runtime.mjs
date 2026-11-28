@@ -12,7 +12,7 @@ import os from 'node:os';
 import { join, resolve } from 'node:path';
 import { normalizeLang, pickLang, readActiveUiLanguage } from '../i18n.mjs';
 import { HF_GGUF_FALLBACK_MAP, buildGpuCascadeBundleForHardware, probeAnyGpu, resolveGpuModelPairForVramCap } from '../hardware-profiler.mjs';
-import { atomicWriteJsonSync, safeReadJsonSync } from '../safe-json.mjs';
+import { atomicWriteJsonSync, safeReadJsonSync, sleepSync } from '../safe-json.mjs';
 import {
   CACHE_DIR,
   DEFAULT_GPU_CONFIG,
@@ -543,19 +543,33 @@ export async function unloadModelsExceedingBudget({
   }
 
   const unloaded = [];
+  const actuallyUnloaded = new Set();
+  const actuallyUnloadedNorm = new Set();
   if (toUnload.size > 0) {
     await Promise.all(
       Array.from(toUnload).map(async (name) => {
-        await unloadSingleOllamaModel(name, cfg, callHttp);
-        unloaded.push(name);
+        const ok = await unloadSingleOllamaModel(name, cfg, callHttp);
+        if (ok) {
+          unloaded.push(name);
+          actuallyUnloaded.add(name);
+          const norm = normalizeOllamaTag(name);
+          if (norm) actuallyUnloadedNorm.add(norm);
+        }
       })
     );
   }
 
+  const isUnloaded = (rawName = '') => {
+    if (!rawName) return false;
+    if (actuallyUnloaded.has(rawName)) return true;
+    const norm = normalizeOllamaTag(rawName);
+    return Boolean(norm && actuallyUnloadedNorm.has(norm));
+  };
+
   const remainingRaw = Array.isArray(loadedModels)
-    ? loadedModels.filter((m) => !toUnload.has(m?.name || m?.model || ''))
+    ? loadedModels.filter((m) => !isUnloaded(m?.name || m?.model || ''))
     : [];
-  const remainingRec = rec.loadedModels.filter((m) => !toUnload.has(m.name));
+  const remainingRec = rec.loadedModels.filter((m) => !isUnloaded(m.name));
   return {
     unloaded,
     remainingRaw,
@@ -1088,22 +1102,26 @@ export async function warmGgufModelsInHostRam({
 /**
  * Принудительно выгружает все модели Ollama из видеопамяти (освобождает 100% VRAM под игры или рендер).
  */
-export async function unloadAllModels() {
-  const cfg = loadGpuConfig();
-  const psRes = await ollamaHttpJson('GET', '/api/ps', null, 1000, cfg.gpuEndpoint);
-  if (!psRes.ok) {
+export async function unloadAllModels({ cfgOverride = null, httpJsonFn = null } = {}) {
+  const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
+  const callHttp = httpJsonFn || ollamaHttpJson;
+  const psRes = await callHttp('GET', '/api/ps', null, 1000, cfg.gpuEndpoint);
+  if (!psRes?.ok) {
     return { ok: true, unloaded: [], note: 'Ollama already offline' };
   }
   const loaded = Array.isArray(psRes.data?.models) ? psRes.data.models : [];
-  const results = await Promise.all(
+  const unloaded = [];
+  const failed = [];
+  await Promise.all(
     loaded.map(async (m) => {
       const name = m?.name || m?.model;
-      if (!name) return null;
-      await unloadSingleOllamaModel(name, cfg);
-      return name;
+      if (!name) return;
+      const ok = await unloadSingleOllamaModel(name, cfg, callHttp);
+      if (ok) unloaded.push(name);
+      else failed.push(name);
     })
   );
-  return { ok: true, unloaded: results.filter(Boolean) };
+  return { ok: failed.length === 0, unloaded, ...(failed.length > 0 ? { failed } : {}) };
 }
 
 /**
@@ -1228,7 +1246,10 @@ const OLLAMA_INSTALLER_WIN_URL = 'https://ollama.com/download/OllamaSetup.exe';
 
 let activePullJob = {
   active: false,
+  starting: false,
   cancelRequested: false,
+  token: null,
+  loopPromise: null,
   childProc: null,
   status: {
     active: false,
@@ -1340,12 +1361,13 @@ export function getGpuPullJobStatus() {
 
 export function cancelGpuPullJob() {
   activePullJob.cancelRequested = true;
+  activePullJob.token = null;
   if (activePullJob.childProc && !activePullJob.childProc.killed) {
     try {
       activePullJob.childProc.kill();
     } catch {}
   }
-  if (activePullJob.active) {
+  if (activePullJob.active || activePullJob.starting) {
     activePullJob.status.cancelled = true;
     activePullJob.status.active = false;
     activePullJob.status.finishedAt = Date.now();
@@ -1379,7 +1401,10 @@ function isTransientPullError(errText = '') {
   const s = String(errText || '');
   if (!s) return false;
   if (/\b(?:401|403|404|not found|unauthorized|invalid|no space|manifest unknown)\b/i.test(s)) return false;
-  return /\b(?:timeout|timed out|eof|reset|broken pipe|tls|handshake|head\s+"https?:|get\s+"https?:|429|502|503|504|temporar|unreachable|wsarecv|обрыв|таймаут)\b/i.test(s);
+  if (/\b(?:timeout|timed out|eof|reset|broken pipe|tls|handshake|head\s+"https?:|get\s+"https?:|429|502|503|504|temporar|unreachable|wsarecv|interrupted|closed prematurely|truncated)\b/i.test(s)) {
+    return true;
+  }
+  return /(?<![a-zа-яё0-9_])(?:обрыв|таймаут|превышено\s+максимальное\s+время)(?![a-zа-яё0-9_])/i.test(s);
 }
 
 export { formatCompactPullError, isTransientPullError };
@@ -1682,10 +1707,18 @@ export async function pullSingleOllamaModelWithFallback(
   if (!SAFE_OLLAMA_TAG_RE.test(cleanName)) {
     return { ok: false, model: cleanName, hfAvailable: false, error: isEn ? 'Invalid model name' : 'Некорректное имя модели' };
   }
+  const cancelledMsg = isEn ? 'Cancelled by user' : 'Отменено пользователем';
+  const norm = normalizeOllamaTag(cleanName);
+  const hfMeta = HF_GGUF_FALLBACK_MAP[norm];
+  const hfTag = hfMeta?.hfTag || '';
+  const hfAvailable = Boolean(hfTag);
   let useHttpDaemon = false;
   if (!execStepFn) {
     const ready = await ensureOllamaRunning({ ...resolvedCfg, gpuEnabled: true, gpuAutoStart: true });
     useHttpDaemon = Boolean(ready?.ok);
+  }
+  if (checkCancelled?.()) {
+    return { ok: false, cancelled: true, model: cleanName, hfAvailable, error: cancelledMsg };
   }
   const runStep = execStepFn || ((args, opts) => (
     useHttpDaemon
@@ -1694,17 +1727,15 @@ export async function pullSingleOllamaModelWithFallback(
   ));
   const waitMs = Number.isFinite(retryDelayMs) ? Math.max(0, Number(retryDelayMs)) : (execStepFn ? 5 : 1800);
   const pauseBeforeRetry = () => new Promise((r) => setTimeout(r, waitMs));
-  const cancelledMsg = isEn ? 'Cancelled by user' : 'Отменено пользователем';
 
-  const norm = normalizeOllamaTag(cleanName);
-  const hfMeta = HF_GGUF_FALLBACK_MAP[norm];
-  const hfTag = hfMeta?.hfTag || '';
-  const hfAvailable = Boolean(hfTag);
   const mirrorPref = (preferMirror === 'huggingface' || preferMirror === 'auto')
     ? preferMirror
     : (resolvedCfg?.gpuPreferHfMirror ? 'huggingface' : 'auto');
 
   const tryOllamaRegistry = async (allowTransientRetry) => {
+    if (checkCancelled?.()) {
+      return { ok: false, cancelled: true, model: cleanName, hfAvailable, error: cancelledMsg };
+    }
     onProgress?.({
       percent: 0,
       source: 'ollama',
@@ -1783,6 +1814,9 @@ export async function pullSingleOllamaModelWithFallback(
       }
       if (attempt < maxAttempts && isTransientPullError(r2?.error)) {
         if (waitMs > 0) await pauseBeforeRetry();
+        if (checkCancelled?.()) {
+          return { ok: false, cancelled: true, model: cleanName, hfAvailable: true, error: cancelledMsg };
+        }
         continue;
       }
       break;
@@ -1861,118 +1895,132 @@ export async function startGpuCascadePull({
   execStepFn = null,
   awaitCompletion = false,
 } = {}) {
-  if (activePullJob.active) {
+  if (activePullJob.active || activePullJob.starting) {
     return { ...getGpuPullJobStatus(), alreadyRunning: true };
   }
+  activePullJob.starting = true;
 
-  const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
-  const pullLang = normalizeLang(lang || cfg.uiLanguage || readActiveUiLanguage(), 'en');
-  const isEnPull = pullLang === 'en';
-  const effectiveMirrorMode = (mirrorMode === 'huggingface' || mirrorMode === 'auto')
-    ? mirrorMode
-    : (cfg.gpuPreferHfMirror ? 'huggingface' : 'auto');
-  let candidateList = Array.isArray(models)
-    ? models.map((m) => String(m || '').trim()).filter((m) => SAFE_OLLAMA_TAG_RE.test(m))
-    : [];
-  if (candidateList.length === 0) {
-    const hwVram = Number(totalVramMb) || probeNvidiaGpu()?.totalMb || 0;
-    const bundle = buildGpuCascadeBundleForHardware(hwVram, {
-      mode: mode === 'active_only' ? 'active_only' : 'cascade',
-      selectedCapMb: Number(selectedCapMb) || cfg.gpuMaxVramMb || 4096,
+  let cfg;
+  let pullLang;
+  let isEnPull;
+  let effectiveMirrorMode;
+  let items;
+  let now;
+  try {
+    if (activePullJob.loopPromise) {
+      await activePullJob.loopPromise.catch(() => {});
+    }
+    cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
+    pullLang = normalizeLang(lang || cfg.uiLanguage || readActiveUiLanguage(), 'en');
+    isEnPull = pullLang === 'en';
+    effectiveMirrorMode = (mirrorMode === 'huggingface' || mirrorMode === 'auto')
+      ? mirrorMode
+      : (cfg.gpuPreferHfMirror ? 'huggingface' : 'auto');
+    let candidateList = Array.isArray(models)
+      ? models.map((m) => String(m || '').trim()).filter((m) => SAFE_OLLAMA_TAG_RE.test(m))
+      : [];
+    if (candidateList.length === 0) {
+      const hwVram = Number(totalVramMb) || probeNvidiaGpu()?.totalMb || 0;
+      const bundle = buildGpuCascadeBundleForHardware(hwVram, {
+        mode: mode === 'active_only' ? 'active_only' : 'cascade',
+        selectedCapMb: Number(selectedCapMb) || cfg.gpuMaxVramMb || 4096,
+      });
+      candidateList = bundle.models.map((m) => m.name);
+    }
+
+    const deduped = [];
+    const seen = new Set();
+    for (const m of candidateList.slice(0, 8)) {
+      const norm = normalizeOllamaTag(m);
+      if (!norm || seen.has(norm)) continue;
+      seen.add(norm);
+      deduped.push(m);
+    }
+
+    const installedSet = new Set();
+    if (Array.isArray(installedTags)) {
+      for (const t of installedTags) {
+        const norm = normalizeOllamaTag(typeof t === 'string' ? t : (t?.name || t?.model || ''));
+        if (norm) installedSet.add(norm);
+      }
+    } else if (!execStepFn) {
+      const tagsRes = await ollamaHttpJson('GET', '/api/tags', null, 800, cfg.gpuEndpoint);
+      const list = Array.isArray(tagsRes?.data?.models) ? tagsRes.data.models : [];
+      for (const t of list) {
+        const norm = normalizeOllamaTag(t?.name || t?.model || '');
+        if (norm) installedSet.add(norm);
+      }
+    }
+
+    items = deduped.map((name) => {
+      const isInstalled = installedSet.has(normalizeOllamaTag(name));
+      const hfAvailable = Boolean(HF_GGUF_FALLBACK_MAP[normalizeOllamaTag(name)]?.hfTag);
+      return {
+        name,
+        status: isInstalled ? 'skipped' : 'pending',
+        percent: isInstalled ? 100 : 0,
+        source: isInstalled ? 'installed' : '',
+        hfAvailable,
+        error: '',
+      };
     });
-    candidateList = bundle.models.map((m) => m.name);
-  }
 
-  const deduped = [];
-  const seen = new Set();
-  for (const m of candidateList.slice(0, 8)) {
-    const norm = normalizeOllamaTag(m);
-    if (!norm || seen.has(norm)) continue;
-    seen.add(norm);
-    deduped.push(m);
-  }
-
-  const installedSet = new Set();
-  if (Array.isArray(installedTags)) {
-    for (const t of installedTags) {
-      const norm = normalizeOllamaTag(typeof t === 'string' ? t : (t?.name || t?.model || ''));
-      if (norm) installedSet.add(norm);
+    now = Date.now();
+    const initialDone = items.filter((it) => it.status === 'skipped').length;
+    if (initialDone === items.length) {
+      const readyStatus = {
+        active: false,
+        pid: process.pid,
+        startedAt: now,
+        updatedAt: now,
+        finishedAt: now,
+        totalCount: items.length,
+        completedCount: items.length,
+        currentIndex: -1,
+        currentModel: '',
+        currentPercent: 100,
+        source: 'installed',
+        mirrorMode: effectiveMirrorMode,
+        statusText: isEnPull ? 'All cascade models are already installed ✓' : 'Все модели каскада уже установлены ✓',
+        statusTextRu: 'Все модели каскада уже установлены ✓',
+        statusTextEn: 'All cascade models are already installed ✓',
+        cancelled: false,
+        dismissed: false,
+        error: '',
+        items,
+      };
+      activePullJob.status = readyStatus;
+      persistPullStatus(activePullJob.status, true);
+      return getGpuPullJobStatus();
     }
-  } else if (!execStepFn) {
-    const tagsRes = await ollamaHttpJson('GET', '/api/tags', null, 800, cfg.gpuEndpoint);
-    const list = Array.isArray(tagsRes?.data?.models) ? tagsRes.data.models : [];
-    for (const t of list) {
-      const norm = normalizeOllamaTag(t?.name || t?.model || '');
-      if (norm) installedSet.add(norm);
-    }
-  }
 
-  const items = deduped.map((name) => {
-    const isInstalled = installedSet.has(normalizeOllamaTag(name));
-    const hfAvailable = Boolean(HF_GGUF_FALLBACK_MAP[normalizeOllamaTag(name)]?.hfTag);
-    return {
-      name,
-      status: isInstalled ? 'skipped' : 'pending',
-      percent: isInstalled ? 100 : 0,
-      source: isInstalled ? 'installed' : '',
-      hfAvailable,
-      error: '',
-    };
-  });
-
-  const now = Date.now();
-  const initialDone = items.filter((it) => it.status === 'skipped').length;
-  if (initialDone === items.length) {
-    const readyStatus = {
-      active: false,
+    activePullJob.active = true;
+    activePullJob.cancelRequested = false;
+    activePullJob.status = {
+      active: true,
       pid: process.pid,
       startedAt: now,
       updatedAt: now,
-      finishedAt: now,
+      finishedAt: 0,
       totalCount: items.length,
-      completedCount: items.length,
+      completedCount: initialDone,
       currentIndex: -1,
       currentModel: '',
-      currentPercent: 100,
-      source: 'installed',
+      currentPercent: 0,
+      source: effectiveMirrorMode === 'huggingface' ? 'huggingface' : '',
       mirrorMode: effectiveMirrorMode,
-      statusText: isEnPull ? 'All cascade models are already installed ✓' : 'Все модели каскада уже установлены ✓',
-      statusTextRu: 'Все модели каскада уже установлены ✓',
-      statusTextEn: 'All cascade models are already installed ✓',
+      statusText: isEnPull ? 'Preparing cascade model download...' : 'Подготовка каскадной загрузки моделей...',
+      statusTextRu: 'Подготовка каскадной загрузки моделей...',
+      statusTextEn: 'Preparing cascade model download...',
       cancelled: false,
       dismissed: false,
       error: '',
       items,
     };
-    activePullJob.status = readyStatus;
     persistPullStatus(activePullJob.status, true);
-    return getGpuPullJobStatus();
+  } finally {
+    activePullJob.starting = false;
   }
-
-  activePullJob.active = true;
-  activePullJob.cancelRequested = false;
-  activePullJob.status = {
-    active: true,
-    pid: process.pid,
-    startedAt: now,
-    updatedAt: now,
-    finishedAt: 0,
-    totalCount: items.length,
-    completedCount: initialDone,
-    currentIndex: -1,
-    currentModel: '',
-    currentPercent: 0,
-    source: effectiveMirrorMode === 'huggingface' ? 'huggingface' : '',
-    mirrorMode: effectiveMirrorMode,
-    statusText: isEnPull ? 'Preparing cascade model download...' : 'Подготовка каскадной загрузки моделей...',
-    statusTextRu: 'Подготовка каскадной загрузки моделей...',
-    statusTextEn: 'Preparing cascade model download...',
-    cancelled: false,
-    dismissed: false,
-    error: '',
-    items,
-  };
-  persistPullStatus(activePullJob.status, true);
 
   const jobToken = {};
   activePullJob.token = jobToken;
@@ -2064,7 +2112,14 @@ export async function startGpuCascadePull({
     }
   };
 
-  const loopPromise = runLoop().catch(() => {});
+  const loopPromise = runLoop()
+    .catch(() => {})
+    .finally(() => {
+      if (activePullJob.loopPromise === loopPromise) {
+        activePullJob.loopPromise = null;
+      }
+    });
+  activePullJob.loopPromise = loopPromise;
   if (awaitCompletion) {
     await loopPromise;
   }
@@ -2198,7 +2253,24 @@ function validateAndPrepareDir(rawDir, isEn, plat = process.platform) {
   }
 }
 
-function defaultDownloadFileWithRedirects(urlStr, destPath, { onProgress = null, redirectsLeft = 5, timeoutMs = 180000 } = {}) {
+export function defaultDownloadFileWithRedirects(urlStr, destPath, { onProgress = null, redirectsLeft = 5, timeoutMs = 180000 } = {}) {
+  const startedAt = Date.now();
+  const totalTimeoutMs = Math.max(100, Number(timeoutMs) || 180000);
+  const unlinkWithRetry = (p) => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        if (!existsSync(p)) return;
+        unlinkSync(p);
+        return;
+      } catch (err) {
+        if ((err?.code === 'EBUSY' || err?.code === 'EPERM' || err?.code === 'EACCES') && attempt < 2) {
+          sleepSync(20 * (attempt + 1));
+          continue;
+        }
+        return;
+      }
+    }
+  };
   return new Promise((resolvePromise) => {
     const isLoopbackHost = (h = '') => {
       const low = String(h || '').toLowerCase();
@@ -2221,6 +2293,7 @@ function defaultDownloadFileWithRedirects(urlStr, destPath, { onProgress = null,
     let fileStream = null;
     let hardTimer = null;
     let req = null;
+    let pendingSuccess = null;
     const finish = (res) => {
       if (settled) return;
       settled = true;
@@ -2228,21 +2301,44 @@ function defaultDownloadFileWithRedirects(urlStr, destPath, { onProgress = null,
         clearTimeout(hardTimer);
         hardTimer = null;
       }
-      if (fileStream) {
-        try { fileStream.destroy(); } catch {}
+      if (res?.ok) {
+        resolvePromise(res);
+        return;
       }
-      if (!res?.ok) {
-        try { if (existsSync(destPath)) unlinkSync(destPath); } catch {}
+      try {
+        if (req && !req.destroyed) req.destroy();
+      } catch {}
+      const finalizeFail = () => {
+        unlinkWithRetry(destPath);
+        resolvePromise(res);
+      };
+      if (fileStream && !fileStream.closed) {
+        let done = false;
+        const onceDone = () => {
+          if (done) return;
+          done = true;
+          finalizeFail();
+        };
+        const closeWait = setTimeout(onceDone, 300);
+        if (typeof closeWait.unref === 'function') closeWait.unref();
+        fileStream.once('close', () => {
+          clearTimeout(closeWait);
+          onceDone();
+        });
+        try { fileStream.destroy(); } catch { onceDone(); }
+      } else {
+        finalizeFail();
       }
-      resolvePromise(res);
     };
 
     hardTimer = setTimeout(() => {
       try { req?.destroy(new Error('OllamaSetup.exe download deadline exceeded')); } catch {}
-    }, Math.max(100, Number(timeoutMs) || 180000));
+      finish({ ok: false, error: 'OllamaSetup.exe download deadline exceeded' });
+    }, totalTimeoutMs);
     if (typeof hardTimer.unref === 'function') hardTimer.unref();
 
-    req = mod.get(parsed, { timeout: 30000 }, (res) => {
+    const idleTimeoutMs = Math.min(30000, totalTimeoutMs);
+    req = mod.get(parsed, { timeout: idleTimeoutMs }, (res) => {
       const code = Number(res.statusCode) || 0;
       if ((code === 301 || code === 302 || code === 303 || code === 307 || code === 308) && res.headers?.location) {
         res.resume();
@@ -2267,7 +2363,12 @@ function defaultDownloadFileWithRedirects(urlStr, destPath, { onProgress = null,
           hardTimer = null;
         }
         try { req.setTimeout(0); } catch {}
-        defaultDownloadFileWithRedirects(nextParsed.toString(), destPath, { onProgress, redirectsLeft: redirectsLeft - 1, timeoutMs }).then(resolvePromise);
+        const remainingMs = Math.max(100, totalTimeoutMs - (Date.now() - startedAt));
+        defaultDownloadFileWithRedirects(nextParsed.toString(), destPath, {
+          onProgress,
+          redirectsLeft: redirectsLeft - 1,
+          timeoutMs: remainingMs,
+        }).then(resolvePromise);
         return;
       }
       if (code < 200 || code >= 300) {
@@ -2297,13 +2398,24 @@ function defaultDownloadFileWithRedirects(urlStr, destPath, { onProgress = null,
           finish({ ok: false, error: 'Incomplete OllamaSetup.exe download' });
           return;
         }
-        finish({ ok: true, path: destPath, bytes: downloaded });
+        pendingSuccess = { ok: true, path: destPath, bytes: downloaded };
+        if (fileStream.closed) {
+          finish(pendingSuccess);
+        }
+      });
+      fileStream.on('close', () => {
+        if (pendingSuccess) {
+          finish(pendingSuccess);
+        } else if (!settled && !res.complete) {
+          finish({ ok: false, error: 'Download stream closed before completion' });
+        }
       });
       res.pipe(fileStream);
     });
 
-    req.setTimeout(timeoutMs, () => {
+    req.setTimeout(idleTimeoutMs, () => {
       try { req.destroy(new Error('OllamaSetup.exe download timeout')); } catch {}
+      finish({ ok: false, error: 'OllamaSetup.exe download timeout' });
     });
     req.on('error', (err) => finish({ ok: false, error: err?.message || 'Network download error' }));
   });
