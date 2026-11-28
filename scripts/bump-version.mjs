@@ -15,6 +15,9 @@ const DEFAULT_REPO_ROOT = path.resolve(__dirname, '..');
 
 const SEMVER_CORE_RE = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?$/;
 const SEMVER_PRERELEASE_PART_RE = /^[0-9A-Za-z-]+$/;
+const SEMVER_VERSION_RE_SRC = '\\d+\\.\\d+(?:\\.\\d+)?(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?';
+const SEMVER_SETUP_VERSION_RE_SRC = '\\d+\\.\\d+(?:\\.\\d+)?(?:-(?!Setup\\.exe\\b)[0-9A-Za-z]+(?:[.-](?!Setup\\.exe\\b)[0-9A-Za-z]+)*)?';
+const reVer = (prefix, suffix = '', flags = '') => new RegExp(`${prefix}${SEMVER_VERSION_RE_SRC}${suffix}`, flags);
 
 /**
  * Parses and validates a SemVer string (with optional leading `v`).
@@ -72,10 +75,10 @@ function readJsonObject(filePath, label) {
  * Keeps model names (e.g. `Flash 3.8`) and auth headers intact.
  */
 const PANEL_UI_VERSION_PATTERNS = [
-  [/(<title>[^<]*?The Tunnel[^<]*?\bv)\d+\.\d+(?:\.\d+)?([^<]*<\/title>)/, (v) => `$1${v}$2`],
-  [/(The Tunnel\s*·\s*Мастер\s+v)\d+\.\d+(?:\.\d+)?/g, (v) => `$1${v}`],
-  [/(The Tunnel(?:\s*·\s*Liquid Glass)?\s+v)\d+\.\d+(?:\.\d+)?/g, (v) => `$1${v}`],
-  [/(Обновлён режим The Tunnel\s+v)\d+\.\d+(?:\.\d+)?(:)/g, (v) => `$1${v}$2`],
+  [reVer('(<title>[^<]*?The Tunnel[^<]*?\\bv)', '([^<]*<\\/title>)'), (v) => `$1${v}$2`],
+  [reVer('(The Tunnel\\s*·\\s*Мастер\\s+v)', '', 'g'), (v) => `$1${v}`],
+  [reVer('(The Tunnel(?:\\s*·\\s*Liquid Glass)?\\s+v)', '', 'g'), (v) => `$1${v}`],
+  [reVer('(Обновлён режим The Tunnel\\s+v)', '(:)', 'g'), (v) => `$1${v}$2`],
 ];
 
 const COMPANION_VERSION_RULES = [
@@ -94,30 +97,30 @@ const COMPANION_VERSION_RULES = [
   {
     rel: 'sidecars/panel/server.mjs',
     patterns: [
-      [/(function getPluginVersion\(\)[\s\S]*?return\s+')\d+\.\d+(?:\.\d+)?(')/, (v) => `$1${v}$2`],
+      [reVer("(function getPluginVersion\\(\\)[\\s\\S]*?return\\s+')", "(')"), (v) => `$1${v}$2`],
     ],
   },
   {
     rel: 'sidecars/panel/sidecar.json',
-    patterns: [[/((?:пульт управления(?:\s+Liquid Glass)?|control panel(?:\s+Liquid Glass)?)\s+v)\d+\.\d+(?:\.\d+)?/i, (v) => `$1${v}`]],
+    patterns: [[reVer('((?:пульт управления(?:\\s+Liquid Glass)?|control panel(?:\\s+Liquid Glass)?)\\s+v)', '', 'i'), (v) => `$1${v}`]],
   },
   {
     rel: 'Установить плагин.bat',
-    patterns: [[/^(title\s+Установка\s+The Tunnel\s+v)\d+\.\d+(?:\.\d+)?/m, (v) => `$1${v}`]],
+    patterns: [[reVer('^(title\\s+Установка\\s+The Tunnel\\s+v)', '', 'm'), (v) => `$1${v}`]],
   },
   {
     rel: 'core/hook-runner.mjs',
     patterns: [
-      [/(# The Tunnel\s+v)\d+\.\d+(?:\.\d+)?/g, (v) => `$1${v}`],
-      [/(['`](?:Автопилот|Autopilot)\s+v)\d+\.\d+(?:\.\d+)?/g, (v) => `$1${v}`],
-      [/(Когнитивный ИИ-Автопилот\s+v)\d+\.\d+(?:\.\d+)?/, (v) => `$1${v}`],
+      [reVer('(# The Tunnel\\s+v)', '', 'g'), (v) => `$1${v}`],
+      [reVer("(['`](?:Автопилот|Autopilot)\\s+v)", '', 'g'), (v) => `$1${v}`],
+      [reVer('(Когнитивный ИИ-Автопилот\\s+v)'), (v) => `$1${v}`],
     ],
   },
   {
     rel: 'core/ag-cli.mjs',
     patterns: [
       [
-        /^║(  🚀 THE TUNNEL v)\d+\.\d+(?:\.\d+)?( — GEMINI 4 \+ 12GB RAM \+ LOCAL GPU CLI)\s*║$/m,
+        reVer('^║(  🚀 THE TUNNEL v)', '( — GEMINI 4 \\+ 12GB RAM \\+ LOCAL GPU CLI)\\s*║$', 'm'),
         (v) => (_m, p1, p2) => '║' + `${p1}${v}${p2}`.padEnd(76, ' ') + '║',
       ],
     ],
@@ -125,106 +128,106 @@ const COMPANION_VERSION_RULES = [
   {
     rel: 'core/router-cli.mjs',
     patterns: [
-      [/(@description Единый интерфейс командной строки \(CLI\) для The Tunnel\s+v)\d+\.\d+(?:\.\d+)?(\.)/, (v) => `$1${v}$2`],
-      [/(pluginMeta\?\.version \|\|\s*')\d+\.\d+(?:\.\d+)?(')/g, (v) => `$1${v}$2`],
+      [reVer('(@description Единый интерфейс командной строки \\(CLI\\) для The Tunnel\\s+v)', '(\\.)'), (v) => `$1${v}$2`],
+      [reVer("(pluginMeta\\?\\.version \\|\\|\\s*')", "(')", 'g'), (v) => `$1${v}$2`],
     ],
   },
   {
     rel: 'core/task-progress.mjs',
-    patterns: [[/(^\s*version:\s*')\d+\.\d+(?:\.\d+)?(',)/m, (v) => `$1${v}$2`]],
+    patterns: [[reVer("(^\\s*version:\\s*')", "(',)", 'm'), (v) => `$1${v}$2`]],
   },
   {
     rel: 'core/tool-pruner.mjs',
-    patterns: [[/(3D Cognitive Router\s+v)\d+\.\d+(?:\.\d+)?/, (v) => `$1${v}`]],
+    patterns: [[reVer('(3D Cognitive Router\\s+v)'), (v) => `$1${v}`]],
   },
   {
     rel: 'install.js',
     patterns: [
-      [/(srcManifest\?\.version \? String\(srcManifest\.version\) :\s*')\d+\.\d+(?:\.\d+)?(')/, (v) => `$1${v}$2`],
-      [/(The Tunnel\s+v)\d+\.\d+(?:\.\d+)?(:|\s+maintenance:)/g, (v) => `$1${v}$2`],
+      [reVer("(srcManifest\\?\\.version \\? String\\(srcManifest\\.version\\) :\\s*')", "(')"), (v) => `$1${v}$2`],
+      [reVer('(The Tunnel\\s+v)', '(:|\\s+maintenance:)', 'g'), (v) => `$1${v}$2`],
     ],
   },
   {
     rel: 'scripts/pack-release.mjs',
-    patterns: [[/(String\((?:pluginJson\.version \|\| pkgJson\.version \|\| |version \|\| )')\d+\.\d+(?:\.\d+)?(')/g, (v) => `$1${v}$2`]],
+    patterns: [[reVer("(String\\((?:pluginJson\\.version \\|\\| pkgJson\\.version \\|\\| |version \\|\\| )')", "(')", 'g'), (v) => `$1${v}$2`]],
   },
   {
     rel: 'scripts/run-mega-diagnostic.mjs',
-    patterns: [[/(@description Unified 6-contour 360-degree Mega-Diagnostic CLI for The Tunnel\s+v)\d+\.\d+(?:\.\d+)?(:)/, (v) => `$1${v}$2`]],
+    patterns: [[reVer('(@description Unified 6-contour 360-degree Mega-Diagnostic CLI for The Tunnel\\s+v)', '(:)'), (v) => `$1${v}$2`]],
   },
   {
     rel: 'rules/AGENTS.md',
     patterns: [
-      [/^(# The Tunnel\s+v)\d+\.\d+(?:\.\d+)?/m, (v) => `$1${v}`],
-      [/^(## 3\. Cache Hygiene & Guardrails \(v)\d+\.\d+(?:\.\d+)?(\))/m, (v) => `$1${v}$2`],
+      [reVer('^(# The Tunnel\\s+v)', '', 'm'), (v) => `$1${v}`],
+      [reVer('^(## 3\\. Cache Hygiene & Guardrails \\(v)', '(\\))', 'm'), (v) => `$1${v}$2`],
     ],
   },
   {
     rel: 'agents/router-verifier.md',
-    patterns: [[/((?:для|in) The Tunnel\s+v)\d+\.\d+(?:\.\d+)?(\.)/, (v) => `$1${v}$2`]],
+    patterns: [[reVer('((?:для|in) The Tunnel\\s+v)', '(\\.)'), (v) => `$1${v}$2`]],
   },
   {
     rel: 'skills/model-router/SKILL.md',
     patterns: [
-      [/((?:Стратегия маршрутизации моделей|Control protocol for) The Tunnel\s+v)\d+\.\d+(?:\.\d+)?/, (v) => `$1${v}`],
-      [/^(# The Tunnel\s+v)\d+\.\d+(?:\.\d+)?/m, (v) => `$1${v}`],
-      [/(^\s*-\s*\*\*v)\d+\.\d+(?:\.\d+)?(\s+3D Task Tensor)/m, (v) => `$1${v}$2`],
-      [/(## 2\. (?:Autopilot Guardrails|Guardrails & Coprocessors) \(v2\.0 -> v)\d+\.\d+(?:\.\d+)?(\))/m, (v) => `$1${v}$2`],
-      [/(3\. \*\*v3\.0–v)\d+\.\d+(?:\.\d+)?(\s+SOTA\*\*:)/m, (v) => `$1${v}$2`],
+      [reVer('((?:Стратегия маршрутизации моделей|Control protocol for) The Tunnel\\s+v)'), (v) => `$1${v}`],
+      [reVer('^(# The Tunnel\\s+v)', '', 'm'), (v) => `$1${v}`],
+      [reVer('(^\\s*-\\s*\\*\\*v)', '(\\s+3D Task Tensor)', 'm'), (v) => `$1${v}$2`],
+      [reVer('(## 2\\. (?:Autopilot Guardrails|Guardrails & Coprocessors) \\(v2\\.0 -> v)', '(\\))', 'm'), (v) => `$1${v}$2`],
+      [reVer('(3\\. \\*\\*v3\\.0–v)', '(\\s+SOTA\\*\\*:)', 'm'), (v) => `$1${v}$2`],
     ],
   },
   {
     rel: 'skills/context-fork/SKILL.md',
     patterns: [
-      [/((?:Протоколы экономии токенов и оркестрации|protocol for) The Tunnel\s+v)\d+\.\d+(?:\.\d+)?/, (v) => `$1${v}`],
-      [/^(# Context Fork & Token Economy(?: Runbook)? \(v)\d+\.\d+(?:\.\d+)?/m, (v) => `$1${v}`],
+      [reVer('((?:Протоколы экономии токенов и оркестрации|protocol for) The Tunnel\\s+v)'), (v) => `$1${v}`],
+      [reVer('^(# Context Fork & Token Economy(?: Runbook)? \\(v)', '', 'm'), (v) => `$1${v}`],
     ],
   },
   {
     rel: 'README.md',
     patterns: [
-      [/^(# The Tunnel\s+`v)\d+\.\d+(?:\.\d+)?(`)/m, (v) => `$1${v}$2`],
-      [/^(## Ключевые возможности\s+v)\d+\.\d+(?:\.\d+)?/m, (v) => `$1${v}`],
-      [/(Пульт(?: управления)?(?:\s+The Tunnel(?:\s*·)?)?(?:\s+Liquid Glass)?\s+`?v)\d+\.\d+(?:\.\d+)?(`?)/g, (v) => `$1${v}$2`],
-      [/(Манифест плагина The Tunnel \(v)\d+\.\d+(?:\.\d+)?(\))/, (v) => `$1${v}$2`],
-      [/(Plugin manifest \(The Tunnel v)\d+\.\d+(?:\.\d+)?(\))/, (v) => `$1${v}$2`],
-      [/(alt="The Tunnel v)\d+\.\d+(?:\.\d+)?(\s+—)/g, (v) => `$1${v}$2`],
-      [/(Полная история изменений \(v1\.0\.0 — v)\d+\.\d+(?:\.\d+)?(\))/, (v) => `$1${v}$2`],
-      [/(The-Tunnel-v)\d+\.\d+(?:\.\d+)?(-Setup\.exe|\.zip)/g, (v) => `$1${v}$2`],
-      [/(releases\/download\/v)\d+\.\d+(?:\.\d+)?(\/)/g, (v) => `$1${v}$2`],
-      [/(badge\/release-v)\d+\.\d+(?:\.\d+)?(-)/g, (v) => `$1${v}$2`],
-      [/(Release v)\d+\.\d+(?:\.\d+)?/g, (v) => `$1${v}`],
+      [reVer('^(# The Tunnel\\s+`v)', '(`)', 'm'), (v) => `$1${v}$2`],
+      [reVer('^(## Ключевые возможности\\s+v)', '', 'm'), (v) => `$1${v}`],
+      [reVer('(Пульт(?: управления)?(?:\\s+The Tunnel(?:\\s*·)?)?(?:\\s+Liquid Glass)?\\s+`?v)', '(`?)', 'g'), (v) => `$1${v}$2`],
+      [reVer('(Манифест плагина The Tunnel \\(v)', '(\\))'), (v) => `$1${v}$2`],
+      [reVer('(Plugin manifest \\(The Tunnel v)', '(\\))'), (v) => `$1${v}$2`],
+      [reVer('(alt="The Tunnel v)', '(\\s+—)', 'g'), (v) => `$1${v}$2`],
+      [reVer('(Полная история изменений \\(v1\\.0\\.0 — v)', '(\\))'), (v) => `$1${v}$2`],
+      [new RegExp(`(The-Tunnel-v)${SEMVER_SETUP_VERSION_RE_SRC}(-Setup\\.exe|\\.zip)`, 'g'), (v) => `$1${v}$2`],
+      [reVer('(releases\\/download\\/v)', '(\\/)', 'g'), (v) => `$1${v}$2`],
+      [reVer('(badge\\/release-v)', '(-)', 'g'), (v) => `$1${v}$2`],
+      [reVer('(Release v)', '', 'g'), (v) => `$1${v}`],
     ],
   },
   {
     rel: 'assets/banner.svg',
     patterns: [
-      [/(Диспетчер моделей ИИ \((?:Liquid Glass\s+)?v)\d+\.\d+(?:\.\d+)?(\))/g, (v) => `$1${v}$2`],
-      [/(панели The Tunnel \((?:Liquid Glass\s+)?v)\d+\.\d+(?:\.\d+)?(\))/g, (v) => `$1${v}$2`],
-      [/(THE TUNNEL\s+·\s+v)\d+\.\d+(?:\.\d+)?/g, (v) => `$1${v}`],
-      [/(<tspan fill="(?:#38bdf8|#f04848)">v)\d+\.\d+(?:\.\d+)?(<\/tspan>)/g, (v) => `$1${v}$2`],
-      [/(aria-label="The Tunnel v)\d+\.\d+(?:\.\d+)?(")/g, (v) => `$1${v}$2`],
+      [reVer('(Диспетчер моделей ИИ \\((?:Liquid Glass\\s+)?v)', '(\\))', 'g'), (v) => `$1${v}$2`],
+      [reVer('(панели The Tunnel \\((?:Liquid Glass\\s+)?v)', '(\\))', 'g'), (v) => `$1${v}$2`],
+      [reVer('(THE TUNNEL\\s+·\\s+v)', '', 'g'), (v) => `$1${v}`],
+      [reVer('(<tspan fill="(?:#38bdf8|#f04848)">v)', '(<\\/tspan>)', 'g'), (v) => `$1${v}$2`],
+      [reVer('(aria-label="The Tunnel v)', '(")', 'g'), (v) => `$1${v}$2`],
     ],
   },
   {
     rel: 'scripts/benchmark-token-roi.mjs',
-    patterns: [[/(\breturn\s+')\d+\.\d+(?:\.\d+)?(';)/, (v) => `$1${v}$2`]],
+    patterns: [[reVer("(\\breturn\\s+')", "(';)"), (v) => `$1${v}$2`]],
   },
   {
     rel: 'core/skill-registry-bridge.mjs',
-    patterns: [[/('User-Agent':\s*'antigravity-model-router\/)\d+\.\d+(?:\.\d+)?(')/, (v) => `$1${v}$2`]],
+    patterns: [[reVer("('User-Agent':\\s*'antigravity-model-router\\/)", "(')"), (v) => `$1${v}$2`]],
   },
   {
     rel: 'core/plugin-updater.mjs',
-    patterns: [[/(\|\|\s*')\d+\.\d+(?:\.\d+)?(')/g, (v) => `$1${v}$2`]],
+    patterns: [[reVer("(\\|\\|\\s*')", "(')", 'g'), (v) => `$1${v}$2`]],
   },
   {
     rel: 'core/debug-logger.mjs',
-    patterns: [[/(\|\|\s*')\d+\.\d+(?:\.\d+)?(')/g, (v) => `$1${v}$2`]],
+    patterns: [[reVer("(\\|\\|\\s*')", "(')", 'g'), (v) => `$1${v}$2`]],
   },
   {
     rel: '.github/ISSUE_TEMPLATE/bug_report.md',
-    patterns: [[/(\[e\.g\.,\s*v)\d+\.\d+(?:\.\d+)?(\])/, (v) => `$1${v}$2`]],
+    patterns: [[reVer('(\\[e\\.g\\.,\\s*v)', '(\\])'), (v) => `$1${v}$2`]],
   },
 ];
 
@@ -291,11 +294,11 @@ export function syncVersionFiles(options = {}) {
   if (!dryRun) {
     pkgJson.version = nextVersion;
     if (typeof pkgJson.description === 'string') {
-      pkgJson.description = pkgJson.description.replace(/((?:диспетчер моделей(?: ИИ)?|model router)\s+)v\d+\.\d+(?:\.\d+)?/i, `$1v${nextVersion}`);
+      pkgJson.description = pkgJson.description.replace(reVer('((?:диспетчер моделей(?: ИИ)?|model router)\\s+)v', '', 'i'), `$1v${nextVersion}`);
     }
     pluginJson.version = nextVersion;
     if (typeof pluginJson.description === 'string') {
-      pluginJson.description = pluginJson.description.replace(/(The Tunnel\s+)v\d+\.\d+(?:\.\d+)?/, `$1v${nextVersion}`);
+      pluginJson.description = pluginJson.description.replace(reVer('(The Tunnel\\s+)v'), `$1v${nextVersion}`);
     }
     fs.writeFileSync(pkgPath, JSON.stringify(pkgJson, null, 2) + '\n', 'utf8');
     fs.writeFileSync(pluginPath, JSON.stringify(pluginJson, null, 2) + '\n', 'utf8');

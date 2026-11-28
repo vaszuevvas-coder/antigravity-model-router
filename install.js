@@ -19,7 +19,11 @@ import {
 import { findOllamaBinary } from './core/local-gpu-engine.mjs';
 import { buildPanelUi } from './core/panel-ui-builder.mjs';
 import { detectOsLocale, normalizeLang } from './core/i18n.mjs';
-import { atomicWriteJsonSync, sleepSync, withFileLockSync } from './core/safe-json.mjs';
+import { atomicWriteJsonSync, safeReadJsonSync, sleepSync, withFileLockSync } from './core/safe-json.mjs';
+
+function stripBom(raw) {
+  return typeof raw === 'string' && raw.charCodeAt(0) === 0xFEFF ? raw.slice(1) : (typeof raw === 'string' ? raw : '');
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -322,8 +326,11 @@ export function maintainCacheDir(cacheDir) {
       let validI8 = false;
       let mtimeMs = 0;
       try {
-        const meta = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
-        const wsExists = !meta?.workspaceRoot || fs.existsSync(meta.workspaceRoot);
+        const meta = JSON.parse(stripBom(fs.readFileSync(fullPath, 'utf8')));
+        const wsDir = typeof meta?.workspace === 'string' && meta.workspace.trim()
+          ? meta.workspace
+          : (typeof meta?.workspaceRoot === 'string' && meta.workspaceRoot.trim() ? meta.workspaceRoot : '');
+        const wsExists = !wsDir || fs.existsSync(wsDir);
         if (meta?.format === 'i8bin-v2' && !/nomic-embed/i.test(String(meta?.model || '')) && fs.existsSync(binPath) && wsExists) {
           validI8 = true;
           mtimeMs = fs.statSync(binPath).mtimeMs || fs.statSync(fullPath).mtimeMs || 0;
@@ -428,7 +435,7 @@ export function maintainCacheDir(cacheDir) {
           if (!fs.existsSync(compFile)) return;
           let comp;
           try {
-            comp = JSON.parse(fs.readFileSync(compFile, 'utf8'));
+            comp = JSON.parse(stripBom(fs.readFileSync(compFile, 'utf8')));
           } catch (parseErr) {
             if (parseErr instanceof SyntaxError) {
               try {
@@ -438,19 +445,31 @@ export function maintainCacheDir(cacheDir) {
             }
             return;
           }
-          const epochs = comp?.epochs && typeof comp.epochs === 'object' ? comp.epochs : {};
-          const resets = comp?.resetTimestamps && typeof comp.resetTimestamps === 'object' ? comp.resetTimestamps : {};
-          const keys = Array.from(new Set([...Object.keys(epochs), ...Object.keys(resets)]));
+          const UNSAFE_COMPACTION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+          const epochs = comp?.epochs && typeof comp.epochs === 'object' && !Array.isArray(comp.epochs) ? comp.epochs : {};
+          const resets = comp?.resetTimestamps && typeof comp.resetTimestamps === 'object' && !Array.isArray(comp.resetTimestamps) ? comp.resetTimestamps : {};
+          const strategic = comp?.strategicNotifiedEpochs && typeof comp.strategicNotifiedEpochs === 'object' && !Array.isArray(comp.strategicNotifiedEpochs)
+            ? comp.strategicNotifiedEpochs
+            : {};
+          const keys = Array.from(new Set([...Object.keys(epochs), ...Object.keys(resets), ...Object.keys(strategic)]))
+            .filter((k) => k && !UNSAFE_COMPACTION_KEYS.has(k));
           keys.sort((a, b) => (Number(resets[b] || 0) || 0) - (Number(resets[a] || 0) || 0));
           const nextEp = {};
           const nextRs = {};
+          const nextStrategic = {};
           for (const k of keys.slice(0, 64)) {
             if (Object.hasOwn(epochs, k)) nextEp[k] = epochs[k];
             if (Object.hasOwn(resets, k)) nextRs[k] = resets[k];
+            if (Object.hasOwn(strategic, k)) nextStrategic[k] = strategic[k];
           }
           atomicWriteJsonSync(
             compFile,
-            { epochs: nextEp, resetTimestamps: nextRs, totalCompactions: Number(comp?.totalCompactions || 0) },
+            {
+              epochs: nextEp,
+              resetTimestamps: nextRs,
+              strategicNotifiedEpochs: nextStrategic,
+              totalCompactions: Number(comp?.totalCompactions || 0),
+            },
             { spaces: 0 }
           );
         },
@@ -582,7 +601,7 @@ function getExternalBackupPath(destRoot) {
 function safeParseJsonObject(filePath) {
   try {
     if (!filePath || !fs.existsSync(filePath)) return null;
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    const parsed = safeReadJsonSync(filePath, () => null, { selfHeal: false });
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       return parsed;
     }
@@ -697,7 +716,10 @@ function copyFileWithRetrySync(srcPath, destPath, retries = 3, delayMs = 150) {
 }
 
 function mergeAndWriteMcpConfigSync(srcPath, destPath, destRoot, options = {}) {
-  const mcpCfg = JSON.parse(fs.readFileSync(srcPath, 'utf8'));
+  const mcpCfg = safeReadJsonSync(srcPath, () => null, { selfHeal: false, throwOnIoError: true });
+  if (!mcpCfg || typeof mcpCfg !== 'object' || Array.isArray(mcpCfg)) {
+    throw new Error(`Invalid MCP config JSON in ${srcPath}`);
+  }
   return withFileLockSync(destPath, () => {
     const existingMcp = safeParseJsonObject(destPath);
     const installedStatePath = path.join(destRoot, 'router-state.json');
@@ -728,6 +750,19 @@ function mergeAndWriteMcpConfigSync(srcPath, destPath, destRoot, options = {}) {
   });
 }
 
+function removeIncompatibleTargetSync(targetPath, expectDir) {
+  let lst = null;
+  try {
+    lst = fs.lstatSync(targetPath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return;
+    throw err;
+  }
+  if (expectDir ? !lst.isDirectory() : (lst.isDirectory() || lst.isSymbolicLink())) {
+    fs.rmSync(targetPath, { recursive: true, force: true });
+  }
+}
+
 function copyRecursive(src, dest, destRoot = dest, options = {}, depth = 0, visitedRealDirs = new Set()) {
   let realSrc = path.resolve(src);
   try {
@@ -737,6 +772,7 @@ function copyRecursive(src, dest, destRoot = dest, options = {}, depth = 0, visi
   visitedRealDirs.add(realSrc);
 
   try {
+    removeIncompatibleTargetSync(dest, true);
     fs.mkdirSync(dest, { recursive: true });
     const activeExclude = depth === 0 ? EXCLUDE : NESTED_EXCLUDE;
     for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
@@ -764,11 +800,14 @@ function copyRecursive(src, dest, destRoot = dest, options = {}, depth = 0, visi
         copyRecursive(srcPath, destPath, destRoot, options, depth + 1, visitedRealDirs);
       } else if (entry.name === 'router-state.json') {
         // Сохраняем пользовательский router-state.json при обновлении, а для чистой установки калибруем лимиты под реальное железо ПК
+        removeIncompatibleTargetSync(destPath, false);
         calibrateOrMergeState(srcPath, destPath, options.fallbackExistingState || null);
       } else if (entry.name === 'mcp_config.json') {
         // Прописываем точный абсолютный путь к MCP-серверу RAM и безопасный бюджет памяти при установке, сохраняя eager-настройки пользователя
+        removeIncompatibleTargetSync(destPath, false);
         mergeAndWriteMcpConfigSync(srcPath, destPath, destRoot, options);
       } else {
+        removeIncompatibleTargetSync(destPath, false);
         copyFileWithRetrySync(srcPath, destPath);
       }
     }

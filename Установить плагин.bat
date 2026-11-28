@@ -22,7 +22,7 @@ if not defined NODE_EXE (
       call :FIND_NODE
     ) else (
       choice /C YN /M "Установить Node.js LTS автоматически через winget прямо сейчас?"
-      if not errorlevel 2 (
+      if !ERRORLEVEL! EQU 1 (
         winget install --id OpenJS.NodeJS.LTS -e --accept-package-agreements --accept-source-agreements
         call :FIND_NODE
       )

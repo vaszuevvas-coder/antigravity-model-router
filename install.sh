@@ -3,23 +3,67 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-for candidate in \
-  "${NVM_BIN:-}" \
-  "/opt/homebrew/bin" \
-  "/usr/local/bin" \
-  "$HOME/.volta/bin" \
-  "$HOME/.local/share/fnm/aliases/default/bin" \
-  "$HOME/.fnm/aliases/default/bin" \
-  "$HOME/.local/bin"
-do
-  if [ -n "$candidate" ] && [ -d "$candidate" ] && [[ ":$PATH:" != *":$candidate:"* ]]; then
-    export PATH="$candidate:$PATH"
+_node_major() {
+  local bin="$1"
+  local maj
+  maj=$("$bin" -p "Number(process.versions.node.split('.')[0])" 2>/dev/null || echo 0)
+  if [[ "$maj" =~ ^[0-9]+$ ]]; then
+    echo "$maj"
+  else
+    echo 0
   fi
-done
+}
 
-if ! command -v node >/dev/null 2>&1 && [ -s "${NVM_DIR:-$HOME/.nvm}/nvm.sh" ]; then
+_has_node_22() {
+  local cur
+  cur=$(command -v node 2>/dev/null || true)
+  [ -n "$cur" ] && [ "$(_node_major "$cur")" -ge 22 ]
+}
+
+_load_nvm() {
+  local nvm_script="${NVM_DIR:-$HOME/.nvm}/nvm.sh"
+  [ -s "$nvm_script" ] || return 0
+  set +euo pipefail
   # shellcheck disable=SC1090
-  . "${NVM_DIR:-$HOME/.nvm}/nvm.sh" >/dev/null 2>&1 || true
+  . "$nvm_script" >/dev/null 2>&1 || true
+  set -euo pipefail
+}
+
+if ! _has_node_22; then
+  for candidate in \
+    "${NVM_BIN:-}" \
+    "$HOME/.volta/bin" \
+    "$HOME/.local/share/fnm/aliases/default/bin" \
+    "$HOME/.fnm/aliases/default/bin" \
+    "/opt/homebrew/bin" \
+    "/usr/local/bin" \
+    "$HOME/.local/bin"
+  do
+    if [ -n "$candidate" ] && [ -x "$candidate/node" ] && [ "$(_node_major "$candidate/node")" -ge 22 ]; then
+      export PATH="$candidate:$PATH"
+      break
+    fi
+  done
+fi
+
+if ! _has_node_22; then
+  _load_nvm
+fi
+
+if ! command -v node >/dev/null 2>&1; then
+  for candidate in \
+    "${NVM_BIN:-}" \
+    "$HOME/.volta/bin" \
+    "$HOME/.local/share/fnm/aliases/default/bin" \
+    "$HOME/.fnm/aliases/default/bin" \
+    "/opt/homebrew/bin" \
+    "/usr/local/bin" \
+    "$HOME/.local/bin"
+  do
+    if [ -n "$candidate" ] && [ -d "$candidate" ] && [[ ":$PATH:" != *":$candidate:"* ]]; then
+      export PATH="$PATH:$candidate"
+    fi
+  done
 fi
 
 INSTALL_LANG="${TUNNEL_LANG:-}"
