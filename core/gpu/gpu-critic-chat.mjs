@@ -305,7 +305,7 @@ function collectDeclaredJsIdentifiers(strippedCode = '') {
   for (const m of strippedCode.matchAll(/\bcatch\s*\(\s*([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\)/g)) {
     addId(m[1]);
   }
-  for (const m of strippedCode.matchAll(/(?:^|\n)[ \t]*import(?:\s+type)?[ \t]+(?![('"])(\*[ \t]+as[ \t]+[a-zA-Z_$][a-zA-Z0-9_$]*|[a-zA-Z_$][a-zA-Z0-9_$]*(?:[ \t]*,[ \t]*(?:\{[^;{}]*\}|\*[ \t]+as[ \t]+[a-zA-Z_$][a-zA-Z0-9_$]*))?|\{[^;{}]*\})[ \t]+from[ \t]+['"]/g)) {
+  for (const m of strippedCode.matchAll(/(?:^|\n)[ \t]*import(?:\s+type)?[ \t]+(?![('"])(\*[ \t]+as[ \t]+[a-zA-Z_$][a-zA-Z0-9_$]*|[a-zA-Z_$][a-zA-Z0-9_$]*(?:[ \t]*,[ \t]*(?:\{[^;{}]*\}|\*[ \t]+as[ \t]+[a-zA-Z_$][a-zA-Z0-9_$]*))?|\{[^;{}]*\})[ \t]+from(?=[ \t]*(?:['";\n]|$|\bwith\b|\bassert\b))/g)) {
     const clause = m[1].replace(/\b[a-zA-Z_$][a-zA-Z0-9_$]*\s+as\s+/g, '');
     for (const id of clause.match(/\b[a-zA-Z_$][a-zA-Z0-9_$]*\b/g) || []) addId(id);
   }
@@ -396,14 +396,26 @@ export function scanAddedIdentifiersForRefBugs(oldText = '', newText = '', ext =
 
   const issues = [];
   const seenIssues = new Set();
+  let inMultiLineImportOrExport = false;
 
   for (let i = 0; i < strippedLines.length; i++) {
     const rawLine = rawNewLines[i] ?? '';
+    const line = strippedLines[i];
+    if (inMultiLineImportOrExport) {
+      if (line && (line.includes('}') || line.includes(';'))) {
+        inMultiLineImportOrExport = false;
+      }
+      continue;
+    }
+    if (line && /^\s*(?:import\b|export\s*\{)/.test(line)) {
+      if (line.includes('{') && !line.includes('}')) {
+        inMultiLineImportOrExport = true;
+      }
+      continue;
+    }
     if (oldText && oldLinesSet.has(rawLine)) continue;
 
-    const line = strippedLines[i];
     if (!line || !line.trim()) continue;
-    if (/^\s*(?:import|export\s+\{)/.test(line)) continue;
     const prevLine = i > 0 ? strippedLines[i - 1] : '';
     const prevEndedWithDot = /(?:\?\.|\.)\s*$/.test(prevLine);
 

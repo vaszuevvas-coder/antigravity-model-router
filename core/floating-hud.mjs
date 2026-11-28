@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { atomicWriteJsonSync, safeReadJsonSync } from './safe-json.mjs';
 import { normalizeLang, readActiveUiLanguage } from './i18n.mjs';
-import { resolveTunnelCacheDir } from './cache-dir.mjs';
+import { isPidAlive, resolveTunnelCacheDir } from './cache-dir.mjs';
 import {
   TASK_PROGRESS_FILE,
   getTaskProgressSnapshot,
@@ -35,7 +35,7 @@ function ensureCacheDir() {
   }
 }
 
-export { isPidAlive } from './cache-dir.mjs';
+export { isPidAlive };
 
 function isRunningUnderAutomatedTest() {
   if (process.env.NODE_TEST_CONTEXT) return true;

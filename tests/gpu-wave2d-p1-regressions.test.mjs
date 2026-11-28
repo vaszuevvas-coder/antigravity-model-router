@@ -358,13 +358,20 @@ test('AUD-367 & AUD-368: ensureEmbedModelWarm uses hwProbeFn + post-unload VRAM 
     psLoaded = true;
 
     const beforeWarmCalls = embedWarmCalled;
+    gpuRuntime.nvidiaProbeCache = {
+      ts: Date.now(),
+      data: { available: true, vendor: 'nvidia', isDiscrete: true, vramReliable: true, totalMb: 16384, freeMb: 12000, tempC: 45, utilPct: 5 },
+    };
     const peekRes = await peekWarmSemanticBundle(wsDir, 'find semantic vector handler', {
       timeoutMs: 120,
       includeSkills: false,
       includeCode: true,
     });
     assert.equal(peekRes.skillIndexWarm, false);
-    await new Promise((r) => setTimeout(r, 150));
+    const waitStart = Date.now();
+    while (embedWarmCalled <= beforeWarmCalls && (Date.now() - waitStart) < 1200) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
     assert.ok(embedWarmCalled > beforeWarmCalls, 'Expected deadline error to trigger background ensureEmbedModelWarm');
   });
 });
