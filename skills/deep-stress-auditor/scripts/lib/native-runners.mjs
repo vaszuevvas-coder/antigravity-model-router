@@ -33,7 +33,9 @@ function findCmdOnWinPath(cmdName) {
   const pathDirs = String(process.env.PATH || '').split(delimiter).filter(Boolean);
   for (const dir of pathDirs) {
     const candidate = join(dir, `${cmdName}.cmd`);
-    if (existsSync(candidate)) return candidate;
+    try {
+      if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
+    } catch {}
   }
   return '';
 }
@@ -290,11 +292,11 @@ export async function runNativeCheckers(opts = {}) {
           'files = json.loads(sys.stdin.read() or "[]")',
           'for p in files:',
           '  try:',
-          '    with open(p, "r", encoding="utf-8") as fh:',
+          '    with open(p, "rb") as fh:',
           '      ast.parse(fh.read(), filename=p)',
           '  except SyntaxError as e:',
           '    errs.append({"file": p, "line": e.lineno or 1, "msg": str(e.msg)})',
-          '  except OSError:',
+          '  except (UnicodeDecodeError, ValueError, OSError):',
           '    pass',
           'print(json.dumps(errs))',
         ].join('\n');

@@ -13,8 +13,10 @@ import {
 import { auditFileItem } from '../skills/deep-stress-auditor/scripts/lib/file-worker-tasks.mjs';
 import { analyzeCrossFileAndContracts } from '../skills/deep-stress-auditor/scripts/lib/graph-and-contracts.mjs';
 import { runDeslopLint } from '../skills/deep-stress-auditor/scripts/lib/deslop-lint.mjs';
+import { runNativeCheckers } from '../skills/deep-stress-auditor/scripts/lib/native-runners.mjs';
 import { collectAndDetectStack } from '../skills/deep-stress-auditor/scripts/lib/stack-detector.mjs';
 import { evaluateComplexityRatchet, runStressAudit } from '../skills/deep-stress-auditor/scripts/run-stress-audit.mjs';
+import { diffInteractiveSnapshots, extractCompactInteractiveRefTree } from '../skills/deep-stress-auditor/scripts/run-webapp-dogfood.mjs';
 
 function makeTmpDir(prefix = 'wave2f-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -268,4 +270,63 @@ test('Wave 2F Step 2: deslop bottom/CJS exports and file-worker-tasks JSX/ReDoS/
     ].join('\n'),
   });
   assert.equal(sanitizedTaint.findings.some((f) => f.ruleId === 'PATH_TRAVERSAL'), false);
+});
+
+test('Wave 2F Step 3: native-runners missing tools / python-ast binary decode and dogfood diff keys (AUD-452, AUD-454, AUD-389)', async () => {
+  const tmpDir = makeTmpDir('wave2f-s3-native-');
+  try {
+    // AUD-452: missing tools must NOT be pushed to tools[], and python ENOENT falls back to python3
+    const calls = [];
+    const mockExecFile = (bin, args, opts, cb) => {
+      calls.push({ bin, args, shell: opts?.shell });
+      if (bin === 'python3') {
+        cb(null, JSON.stringify([{ file: 'bad.py', line: 2, msg: 'invalid syntax' }]), '');
+        return { stdin: { on() {}, end() {} } };
+      }
+      const err = new Error(`spawn ${bin} ENOENT`);
+      err.code = 'ENOENT';
+      cb(err, '', '');
+      return { stdin: { on() {}, end() {} } };
+    };
+    const natRes = await runNativeCheckers({
+      rootDir: tmpDir,
+      stack: { languages: ['javascript', 'python'] },
+      manifests: { tsconfigPaths: [path.join(tmpDir, 'tsconfig.json')] },
+      files: [{ relPath: 'bad.py', language: 'python' }],
+      execFileImpl: mockExecFile,
+    });
+    assert.equal(natRes.tools.some((t) => t.tool === 'oxlint' || t.tool === 'tsc'), false);
+    assert.ok(natRes.tools.some((t) => t.tool === 'python-ast'));
+    assert.ok(natRes.findings.some((f) => f.ruleId === 'PYTHON_SYNTAX_ERROR' && f.file === 'bad.py'));
+    assert.equal(calls.every((c) => c.shell === false), true);
+
+    // AUD-454: real python-ast handles one CP1251/Latin-1 non-UTF8 file alongside a valid broken UTF-8 .py file
+    fs.writeFileSync(path.join(tmpDir, 'latin1.py'), Buffer.from([0x23, 0x20, 0xE9, 0xE0, 0x0A, 0x78, 0x20, 0x3D, 0x20, 0x31, 0x0A]));
+    fs.writeFileSync(path.join(tmpDir, 'broken_syntax.py'), 'def broken(:\n  pass\n', 'utf8');
+    const realPyRes = await runNativeCheckers({
+      rootDir: tmpDir,
+      stack: { languages: ['python'] },
+      manifests: {},
+      files: [
+        { relPath: 'latin1.py', language: 'python' },
+        { relPath: 'broken_syntax.py', language: 'python' },
+      ],
+    });
+    if (realPyRes.tools.some((t) => t.tool === 'python-ast')) {
+      assert.ok(
+        realPyRes.findings.some((f) => f.ruleId === 'PYTHON_SYNTAX_ERROR' && f.file === 'broken_syntax.py'),
+        'Non-UTF8 python file must not drop PYTHON_SYNTAX_ERROR for other files'
+      );
+    }
+
+    // AUD-389: multiple buttons without id/data-action must not collide in diffInteractiveSnapshots
+    const b1 = extractCompactInteractiveRefTree('<button>Save</button><button>Cancel</button>');
+    const b2 = extractCompactInteractiveRefTree('<button>Save</button><button>Cancel</button><button>Delete</button>');
+    const diff = diffInteractiveSnapshots(b1.refs, b2.refs);
+    assert.equal(diff.added.length, 1);
+    assert.equal(diff.added[0].label, 'Delete');
+    assert.equal(diff.removed.length, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

@@ -243,15 +243,20 @@ export function extractCompactInteractiveRefTree(html = '') {
  * @param {Array<object>} [afterRefs=[]]
  */
 export function diffInteractiveSnapshots(beforeRefs = [], afterRefs = []) {
-  const keyOf = (r) => `${r.tag}|${r.id || ''}|${r.action || ''}|${r.role || ''}`;
-  const beforeMap = new Map();
-  for (const r of Array.isArray(beforeRefs) ? beforeRefs : []) {
-    beforeMap.set(keyOf(r), r);
-  }
-  const afterMap = new Map();
-  for (const r of Array.isArray(afterRefs) ? afterRefs : []) {
-    afterMap.set(keyOf(r), r);
-  }
+  const baseKeyOf = (r) => `${r?.tag || ''}|${r?.id || ''}|${r?.action || ''}|${r?.role || ''}`;
+  const buildIndexedMap = (list) => {
+    const map = new Map();
+    const counts = new Map();
+    for (const r of Array.isArray(list) ? list : []) {
+      const base = baseKeyOf(r);
+      const occ = counts.get(base) || 0;
+      counts.set(base, occ + 1);
+      map.set(`${base}#${occ}`, r);
+    }
+    return map;
+  };
+  const beforeMap = buildIndexedMap(beforeRefs);
+  const afterMap = buildIndexedMap(afterRefs);
 
   const added = [];
   const removed = [];
@@ -261,7 +266,11 @@ export function diffInteractiveSnapshots(beforeRefs = [], afterRefs = []) {
     const before = beforeMap.get(k);
     if (!before) {
       added.push(after);
-    } else if (before.label !== after.label || Boolean(before.disabled) !== Boolean(after.disabled)) {
+    } else if (
+      before.label !== after.label ||
+      Boolean(before.disabled) !== Boolean(after.disabled) ||
+      (before.href || '') !== (after.href || '')
+    ) {
       changed.push({ before, after });
     }
   }
