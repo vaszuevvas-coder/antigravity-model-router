@@ -4,7 +4,7 @@
  *              [T3] .env.example drift, [T4] cross-file floating promises, and [T5] UI-API & DOM contract verifier.
  */
 
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { builtinModules } from 'node:module';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 
@@ -49,23 +49,42 @@ function getDirEntriesCaseSet(dirPath, dirEntriesCache) {
   return s;
 }
 
+function isExistingFile(p) {
+  try {
+    return statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function checkCaseExactPath(rootDir, absCandidate, dirEntriesCache) {
   const rel = relative(rootDir, absCandidate);
-  if (!rel || rel.startsWith('..')) return { exact: true };
+  if (!rel || rel.startsWith('..')) return { exact: true, canonicalRel: toPosixRel(rootDir, absCandidate) };
   const parts = rel.split(/[\\/]/).filter(Boolean);
+  const canonicalParts = [];
+  let firstMismatch = null;
   let cur = rootDir;
   for (const seg of parts) {
     const entries = getDirEntriesCaseSet(cur, dirEntriesCache);
     if (!entries.has(seg)) {
       const ciHit = Array.from(entries).find((e) => e.toLowerCase() === seg.toLowerCase());
       if (ciHit) {
-        return { exact: false, expected: ciHit, actual: seg };
+        if (!firstMismatch) firstMismatch = { expected: ciHit, actual: seg };
+        canonicalParts.push(ciHit);
+        cur = join(cur, ciHit);
+        continue;
       }
-      return { exact: true };
+      canonicalParts.push(seg);
+      cur = join(cur, seg);
+    } else {
+      canonicalParts.push(seg);
+      cur = join(cur, seg);
     }
-    cur = join(cur, seg);
   }
-  return { exact: true };
+  const canonicalRel = canonicalParts.join('/');
+  return firstMismatch
+    ? { exact: false, expected: firstMismatch.expected, actual: firstMismatch.actual, canonicalRel }
+    : { exact: true, canonicalRel };
 }
 
 function resolveRelativeTarget(rootDir, importerAbs, specifier, relMap, dirEntriesCache) {
@@ -93,9 +112,14 @@ function resolveRelativeTarget(rootDir, importerAbs, specifier, relMap, dirEntri
 
   for (const cand of candidates) {
     const relPosix = toPosixRel(rootDir, cand);
-    if (relMap.has(relPosix) || existsSync(cand)) {
+    if (relMap.has(relPosix) || isExistingFile(cand)) {
       const caseRes = checkCaseExactPath(rootDir, cand, dirEntriesCache);
-      return { resolvedAbs: cand, resolvedRel: relPosix, caseMismatch: caseRes.exact ? null : caseRes };
+      const canonicalRel = caseRes.canonicalRel || relPosix;
+      return {
+        resolvedAbs: resolve(rootDir, canonicalRel),
+        resolvedRel: canonicalRel,
+        caseMismatch: caseRes.exact ? null : { exact: false, expected: caseRes.expected, actual: caseRes.actual },
+      };
     }
   }
   return null;
@@ -114,7 +138,7 @@ function resolvePythonTarget(rootDir, importerAbs, specifier, relMap) {
 
   for (const cand of candidates) {
     const relPosix = toPosixRel(rootDir, cand);
-    if (relMap.has(relPosix) || existsSync(cand)) {
+    if (relMap.has(relPosix) || isExistingFile(cand)) {
       return { resolvedAbs: cand, resolvedRel: relPosix, caseMismatch: null };
     }
   }
@@ -196,7 +220,7 @@ function computeTransitiveExports(relPath, relMap, resolvedEdges, visiting = new
         }
       }
     }
-    const res = { named, hasDefault, isDynamic };
+    const res = hitCycle ? { named, hasDefault, isDynamic, _cycle: true } : { named, hasDefault, isDynamic };
     if (memoCache && !hitCycle) memoCache.set(relPath, res);
     return res;
   } finally {
@@ -654,6 +678,7 @@ export function analyzeCrossFileAndContracts({ rootDir, dirEntriesCache, manifes
         cyclomaticComplexity: cc,
         linesCount: f.linesCount || 0,
         hubScore,
+        score: hubScore,
       };
     })
     .filter((h) => h.reverseDeps > 0 || h.cyclomaticComplexity >= 15)

@@ -140,11 +140,24 @@ export function withLedgerLock(ledgerPath, fn, options = {}) {
       acquired = true;
       break;
     } catch (err) {
+      if (RETRYABLE_WIN_CODES.has(err?.code)) {
+        sleepSync(20);
+        continue;
+      }
       if (err?.code !== 'EEXIST') throw err;
       try {
         const st = statSync(lockDir);
         if (Date.now() - st.mtimeMs > staleMs) {
-          rmSync(lockDir, { recursive: true, force: true, maxRetries: 2, retryDelay: 20 });
+          const staleDir = `${lockDir}.stale.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
+          try {
+            renameSync(lockDir, staleDir);
+          } catch {
+            sleepSync(20);
+            continue;
+          }
+          try {
+            rmSync(staleDir, { recursive: true, force: true, maxRetries: 2, retryDelay: 20 });
+          } catch {}
           continue;
         }
       } catch {}
@@ -381,7 +394,7 @@ export function initLedger(targetDir, options = {}) {
     }
     for (const hub of crossRes?.blastRadiusHubs || []) {
       if (hub?.file) {
-        blastByRel.set(hub.file, Number(hub.score) || 0);
+        blastByRel.set(hub.file, Number(hub.hubScore ?? hub.score) || 0);
       }
     }
   } catch {}
@@ -403,7 +416,7 @@ export function initLedger(targetDir, options = {}) {
       lines: countLines(f.text || ''),
       bytes: Number(f.size) || Buffer.byteLength(f.text || '', 'utf8'),
       sha256: sha256Text(f.text || ''),
-      blastScore: blastByRel.get(rel) || imps.length,
+      blastScore: blastByRel.has(rel) ? blastByRel.get(rel) : imps.length,
       imports: importsByRel.get(rel) || [],
       importers: imps,
     });
@@ -876,7 +889,22 @@ export function resetLedger(targetDir, options = {}) {
   return { ledgerPath, reset: true, mode: 'delete' };
 }
 
-function parseCliArgs(argv) {
+const BOOLEAN_CLI_FLAGS = new Set([
+  'claim',
+  'json',
+  'stdin',
+  'fresh',
+  'all-files',
+  'exclude-tests',
+  'no-tests',
+  'exclude-stale',
+  'include-fp',
+  'pending-only',
+  'help',
+  'h',
+]);
+
+export function parseCliArgs(argv) {
   const cmd = argv[0] && !argv[0].startsWith('-') ? argv[0] : 'status';
   const positional = [];
   const flags = {};
@@ -891,8 +919,12 @@ function parseCliArgs(argv) {
     const eqIdx = tok.indexOf('=');
     const key = (eqIdx === -1 ? tok : tok.slice(0, eqIdx)).replace(/^--?/, '');
     const inlineVal = eqIdx === -1 ? null : tok.slice(eqIdx + 1);
-    const nextVal = inlineVal !== null ? inlineVal : argv[i + 1] && !argv[i + 1].startsWith('-') ? argv[++i] : true;
-    flags[key] = nextVal;
+    if (BOOLEAN_CLI_FLAGS.has(key)) {
+      flags[key] = inlineVal !== null ? !(inlineVal === 'false' || inlineVal === '0') : true;
+    } else {
+      const nextVal = inlineVal !== null ? inlineVal : argv[i + 1] && !argv[i + 1].startsWith('-') ? argv[++i] : true;
+      flags[key] = nextVal;
+    }
   }
   return { cmd, targetDir: positional[0] || process.cwd(), flags };
 }
