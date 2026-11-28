@@ -627,10 +627,12 @@ function parseSingleChatDelta(filePath, st) {
             accum.ramCalls.total += 1;
           }
         }
-        if (
-          (trimmed.includes('"swarm"') || trimmed.includes('"post_message"')) &&
-          accum.swarmLines.length < 1500
-        ) {
+        if (trimmed.includes('"swarm"') || trimmed.includes('"post_message"')) {
+          if (accum.swarmLines.length >= 1500) {
+            const dropIdx = accum.swarmLines.findIndex((ln) => !ln.includes('"swarm"'));
+            if (dropIdx >= 0) accum.swarmLines.splice(dropIdx, 1);
+            else accum.swarmLines.shift();
+          }
           accum.swarmLines.push(trimmed);
         }
       }
@@ -1247,16 +1249,17 @@ export function parseWorkspaceUriToPath(rawUri = '') {
   if (!rawUri || typeof rawUri !== 'string') return '';
   const trimmed = rawUri.trim();
   if (!trimmed || trimmed === '__all__' || trimmed === '__auto__') return '';
+  const fixWinDrive = (p) => (process.platform === 'win32' && /^[a-zA-Z]:$/.test(p)) ? `${p}\\` : p;
   if (/^file:\/\//i.test(trimmed)) {
     try {
-      return resolve(fileURLToPath(trimmed));
+      return resolve(fixWinDrive(fileURLToPath(trimmed)));
     } catch {
       try {
         let decoded = decodeURIComponent(trimmed.replace(/^file:\/\//i, ''));
         if (process.platform === 'win32' && /^\/[a-zA-Z]:/.test(decoded)) {
           decoded = decoded.slice(1);
         }
-        return decoded ? resolve(decoded) : '';
+        return decoded ? resolve(fixWinDrive(decoded)) : '';
       } catch {
         return '';
       }
@@ -2544,7 +2547,25 @@ export function invalidateGuardPulseCache(wsRoot = '', buckets = null) {
 
 export function primeGuardPulseShieldCache(wsRoot = '', shieldReport = null) {
   if (!shieldReport || typeof shieldReport !== 'object') return;
-  const key = normGuardWsKey(wsRoot);
+  const parsedWs = parseWorkspaceUriToPath(wsRoot);
+  const key = normGuardWsKey(parsedWs || wsRoot);
+
+  if (_guardPulseEpochs.has(key)) {
+    const existingEpoch = _guardPulseEpochs.get(key);
+    _guardPulseEpochs.delete(key);
+    _guardPulseEpochs.set(key, existingEpoch);
+  } else if (_guardPulseEpochs.size >= 32) {
+    const oldestEpochKey = _guardPulseEpochs.keys().next().value;
+    if (oldestEpochKey) _guardPulseEpochs.delete(oldestEpochKey);
+  }
+  const epochRec = _guardPulseEpochs.get(key) || { fast: 0, shield: 0, env: 0 };
+  epochRec.shield += 1;
+  _guardPulseEpochs.set(key, epochRec);
+
+  if (_guardPulseCache.size >= 12 && !_guardPulseCache.has(key)) {
+    const oldestKey = _guardPulseCache.keys().next().value;
+    if (oldestKey) _guardPulseCache.delete(oldestKey);
+  }
   const entry = _guardPulseCache.get(key) || { shieldTs: 0, shield: null, envTs: 0, env: null, fastTs: 0, fast: null };
   entry.shield = shieldReport;
   entry.shieldTs = Date.now();

@@ -500,6 +500,7 @@ export function computeFastRamAutocomplete(draft = '', context = {}) {
 }
 
 let autocompleteCtxCache = { ts: 0, wsRoot: '', stateSig: '', value: null };
+let autocompleteCtxEpoch = 0;
 
 const inFlightAutocompleteCtxByRoot = new Map();
 
@@ -519,7 +520,9 @@ export function getAutocompleteCtxRefreshQueue() {
 }
 
 export function invalidateAutocompleteContextCache() {
+  autocompleteCtxEpoch += 1;
   autocompleteCtxCache = { ts: 0, wsRoot: '', stateSig: '', value: null };
+  inFlightAutocompleteCtxByRoot.clear();
 }
 
 function readFastAutocompleteSyncSignature(wsRoot = '') {
@@ -646,12 +649,14 @@ function isExistingWorkspaceRelativeFile(wsRoot = '', relFile = '') {
 
 async function rebuildAutocompleteWorkspaceContext(wsRoot = '', stateSig = '') {
   const cacheKey = wsRoot || '__default__';
-  if (inFlightAutocompleteCtxByRoot.has(cacheKey)) {
-    return await inFlightAutocompleteCtxByRoot.get(cacheKey);
+  const startEpoch = autocompleteCtxEpoch;
+  const inflightKey = `${cacheKey}::${startEpoch}`;
+  if (inFlightAutocompleteCtxByRoot.has(inflightKey)) {
+    return await inFlightAutocompleteCtxByRoot.get(inflightKey);
   }
 
   const loadContextPromise = getAutocompleteCtxRefreshQueue().enqueue(
-    async () => {
+    async ({ signal } = {}) => {
       const loadHandoff = async () => {
         try {
           const hMod = await getSessionHandoffMod();
@@ -817,18 +822,20 @@ async function rebuildAutocompleteWorkspaceContext(wsRoot = '', stateSig = '') {
         cascadeAlert,
         chips,
       };
-      autocompleteCtxCache = { ts: Date.now(), wsRoot, stateSig: resolvedSig, value: ctxVal };
+      if (autocompleteCtxEpoch === startEpoch && !signal?.aborted) {
+        autocompleteCtxCache = { ts: Date.now(), wsRoot, stateSig: resolvedSig, value: ctxVal };
+      }
       return ctxVal;
     },
     { label: `ctx-sync:${cacheKey}`, groupKey: `ctx:${cacheKey}`, maxAgeMs: 5000, timeoutMs: 2500 }
   );
 
-  inFlightAutocompleteCtxByRoot.set(cacheKey, loadContextPromise);
+  inFlightAutocompleteCtxByRoot.set(inflightKey, loadContextPromise);
   try {
     return await loadContextPromise;
   } finally {
-    if (inFlightAutocompleteCtxByRoot.get(cacheKey) === loadContextPromise) {
-      inFlightAutocompleteCtxByRoot.delete(cacheKey);
+    if (inFlightAutocompleteCtxByRoot.get(inflightKey) === loadContextPromise) {
+      inFlightAutocompleteCtxByRoot.delete(inflightKey);
     }
   }
 }
@@ -851,7 +858,14 @@ export async function getAutocompleteWorkspaceContext(explicitRoot = '', { allow
   try {
     return await rebuildAutocompleteWorkspaceContext(wsRoot, liveSig);
   } catch (err) {
-    if (err?.code === 'QUEUE_TASK_TIMEOUT' || err?.timedOut) {
+    const isQueueDegradable =
+      err?.timedOut ||
+      err?.dropped === true ||
+      err?.code === 'QUEUE_TASK_TIMEOUT' ||
+      err?.code === 'QUEUE_TASK_EXPIRED' ||
+      err?.code === 'QUEUE_OVERFLOW' ||
+      err?.code === 'QUEUE_DISPOSED';
+    if (isQueueDegradable) {
       if (autocompleteCtxCache.value && autocompleteCtxCache.wsRoot === wsRoot) {
         return autocompleteCtxCache.value;
       }
@@ -1046,7 +1060,10 @@ function detectNewlyCreatedBrainConversationId(tStartMs, env = process.env) {
   return '';
 }
 
-function runAgentApiCliAsync(args, callEnv, env = process.env) {
+function runAgentApiCliAsync(args, callEnv, env = process.env, { signal = null } = {}) {
+  if (signal?.aborted) {
+    return Promise.resolve({ ok: false, aborted: true, parsed: null, error: 'Aborted' });
+  }
   const rawExe = typeof env?.ANTIGRAVITY_AGENTAPI_EXE === 'string' ? env.ANTIGRAVITY_AGENTAPI_EXE.trim() : '';
   const useDirectExe = Boolean(rawExe && isAbsolute(rawExe) && existsSync(rawExe));
   const exeFile = useDirectExe ? rawExe : 'agentapi';
@@ -1063,6 +1080,7 @@ function runAgentApiCliAsync(args, callEnv, env = process.env) {
         windowsHide: true,
         timeout: 15000,
         maxBuffer: 2 * 1024 * 1024,
+        ...(signal ? { signal } : {}),
       },
       (err, stdout, stderr) => {
         const outText = typeof stdout === 'string' ? stdout.trim() : '';
@@ -1079,6 +1097,7 @@ function runAgentApiCliAsync(args, callEnv, env = process.env) {
         if (err || rpcError) {
           resolveRun({
             ok: false,
+            aborted: Boolean(signal?.aborted || err?.name === 'AbortError' || err?.code === 'ABORT_ERR'),
             parsed,
             error: rpcError || errText || (err && err.message) || 'agentapi execution failed',
           });
@@ -1475,7 +1494,7 @@ export class Queue {
     }
   }
 
-  async processBatch(maxItems = this.parallelBatchSize) {
+  async processBatch(maxItems = this.parallelBatchSize, { suppressAutoSchedule = false } = {}) {
     if (this._disposed) {
       return { processed: 0, succeeded: 0, failed: 0, results: [], remaining: 0 };
     }
@@ -1529,7 +1548,7 @@ export class Queue {
       };
     } finally {
       this._processing = false;
-      if (!this._disposed && this.autoProcess && this.size > 0) {
+      if (!suppressAutoSchedule && !this._disposed && this.autoProcess && this.size > 0) {
         this._scheduleNextTick();
       }
     }
@@ -1542,23 +1561,30 @@ export class Queue {
     let totalFailed = 0;
     const maxWaves = this.maxSize + 4;
 
-    for (let wave = 0; wave < maxWaves; wave += 1) {
-      if (this._disposed || this.size === 0) break;
-      const batchRes = await this.processBatch(batchSize);
-      if (batchRes.busy || batchRes.processed === 0) break;
-      waveResults.push(batchRes);
-      totalProcessed += batchRes.processed;
-      totalSucceeded += batchRes.succeeded;
-      totalFailed += batchRes.failed;
-      if (this.size > 0) {
-        await new Promise((resolveYield) => {
-          if (typeof setImmediate === 'function') {
-            setImmediate(resolveYield);
-          } else {
-            const t = setTimeout(resolveYield, 0);
-            t.unref?.();
-          }
-        });
+    this._clearNextTick();
+    try {
+      for (let wave = 0; wave < maxWaves; wave += 1) {
+        if (this._disposed || this.size === 0) break;
+        const batchRes = await this.processBatch(batchSize, { suppressAutoSchedule: true });
+        if (batchRes.busy || batchRes.processed === 0) break;
+        waveResults.push(batchRes);
+        totalProcessed += batchRes.processed;
+        totalSucceeded += batchRes.succeeded;
+        totalFailed += batchRes.failed;
+        if (this.size > 0) {
+          await new Promise((resolveYield) => {
+            if (typeof setImmediate === 'function') {
+              setImmediate(resolveYield);
+            } else {
+              const t = setTimeout(resolveYield, 0);
+              t.unref?.();
+            }
+          });
+        }
+      }
+    } finally {
+      if (!this._disposed && this.autoProcess && this.size > 0 && !this._processing) {
+        this._scheduleNextTick();
       }
     }
 
@@ -1618,8 +1644,17 @@ export async function dispatchChatMessageFromSidecar({
   eventsDir = '',
   env = process.env,
   lang = '',
+  signal = null,
 } = {}) {
   const uiLang = lang ? normalizeLang(lang, getActivePanelLang()) : getActivePanelLang();
+  if (signal?.aborted) {
+    return {
+      ok: false,
+      aborted: true,
+      code: 'ABORTED',
+      error: pickLang(uiLang, 'Отправка отменена по таймауту', 'Chat dispatch aborted'),
+    };
+  }
   const cleanMessage = typeof message === 'string' ? message.trim() : '';
   if (!cleanMessage) {
     return { ok: false, code: 'EMPTY_MESSAGE', error: pickLang(uiLang, 'Пустой текст запроса', 'Prompt message is empty') };
@@ -1661,8 +1696,8 @@ export async function dispatchChatMessageFromSidecar({
   }
 
   const runner = typeof execAgentApiFn === 'function'
-    ? (cliArgs) => execAgentApiFn(cliArgs, callEnv)
-    : (cliArgs) => runAgentApiCliAsync(cliArgs, callEnv, env);
+    ? (cliArgs) => execAgentApiFn(cliArgs, callEnv, { signal })
+    : (cliArgs) => runAgentApiCliAsync(cliArgs, callEnv, env, { signal });
 
   if (cleanConvoId) {
     const sendArgs = ['send-message'];
@@ -1675,6 +1710,14 @@ export async function dispatchChatMessageFromSidecar({
         mode: 'existing_conversation',
         conversationId: cleanConvoId,
         projectId: targetProjectId,
+      };
+    }
+    if (signal?.aborted || sendRes?.aborted) {
+      return {
+        ok: false,
+        aborted: true,
+        code: 'ABORTED',
+        error: String(sendRes?.error || pickLang(uiLang, 'Отправка отменена по таймауту', 'Chat dispatch aborted')),
       };
     }
     const errStr = String(sendRes?.error || '');
@@ -1693,6 +1736,14 @@ export async function dispatchChatMessageFromSidecar({
       ok: false,
       code: 'NO_ACTIVE_CONVERSATION',
       error: pickLang(uiLang, 'Активный чат не выбран', 'No active chat selected'),
+    };
+  }
+  if (signal?.aborted) {
+    return {
+      ok: false,
+      aborted: true,
+      code: 'ABORTED',
+      error: pickLang(uiLang, 'Отправка отменена по таймауту', 'Chat dispatch aborted'),
     };
   }
 

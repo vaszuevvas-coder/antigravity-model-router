@@ -92,6 +92,7 @@ import {
   gpuStatusPanelCache,
   invalidateGuardPulseCache,
   mergeRamSavingsIntoTelemetry,
+  parseWorkspaceUriToPath,
   primeGuardPulseShieldCache,
   resolveActiveWorkspaceForPanel,
   safeCheckCompaction,
@@ -1202,9 +1203,11 @@ export async function startSidecarPanel(options = {}) {
     if (!isRouteAuthorized(req)) return { ok: false, status: 403, error: 'Forbidden origin' };
     const lang = normalizeLang(loadState()?.uiLanguage, 'en');
     try {
-      const root = (typeof data?.rootDir === 'string' && data.rootDir.trim())
-        ? data.rootDir.trim()
-        : await resolvePanelWorkspaceFromRequest(data, req);
+      const rawRoot = typeof data?.rootDir === 'string' ? data.rootDir.trim() : '';
+      const isAutoSentinel = !rawRoot || rawRoot === '__auto__' || rawRoot === '__all__';
+      const root = isAutoSentinel
+        ? await resolvePanelWorkspaceFromRequest({ ...(data && typeof data === 'object' ? data : {}), rootDir: '' }, req)
+        : parseWorkspaceUriToPath(rawRoot);
       if (!isValidWorkspaceDir(root)) {
         return { ok: false, status: 400, error: 'Invalid workspace directory' };
       }
@@ -1659,11 +1662,16 @@ export async function startSidecarPanel(options = {}) {
           const daemonRes = await postRamDaemonJson('/warm', { wsPath: targetWs }, 20000);
           if (daemonRes && daemonRes.ok) return daemonRes;
           const { RamMemoryEngine } = await import('../../core/ram-memory-engine.mjs');
-          const ram = new RamMemoryEngine();
+          const ram = new RamMemoryEngine({ startWatcher: false });
           try {
-            const warmRes = ram.warmWorkspace(targetWs);
+            const warmRes = ram.warmWorkspace(targetWs, { startWatcher: false });
             const count = Number(warmRes?.filesLoaded || warmRes?.filesCached || 0);
-            return { ok: true, filesLoaded: count, filesCached: count };
+            return {
+              ok: Boolean(warmRes?.ok),
+              filesLoaded: count,
+              filesCached: count,
+              ...(warmRes?.ok ? {} : { error: warmRes?.error || 'warm_failed' }),
+            };
           } finally {
             try { ram.evict('all'); } catch {}
           }
@@ -2646,11 +2654,25 @@ export async function startSidecarPanel(options = {}) {
         };
       }
 
+      const reqHdrs = activeReq?.headers || {};
+      const rawAuthHdr = reqHdrs.authorization || reqHdrs.Authorization || '';
+      const bearerToken = /^Bearer\s+/i.test(String(rawAuthHdr).trim())
+        ? String(rawAuthHdr).trim().replace(/^Bearer\s+/i, '').trim()
+        : '';
+      let queryToken = '';
+      if (typeof activeReq?.url === 'string' && activeReq.url.includes('token=')) {
+        try {
+          queryToken = String(new URL(activeReq.url, 'http://127.0.0.1').searchParams.get('token') || '').trim();
+        } catch {}
+      }
       const rawToken =
-        (activeReq?.headers && (activeReq.headers['x-sidecar-token'] || activeReq.headers['x-antigravity-token'])) ||
+        (reqHdrs['x-sidecar-token'] || reqHdrs['x-antigravity-token']) ||
+        bearerToken ||
+        queryToken ||
         (typeof data?.token === 'string' ? data.token : '') ||
         process.env.SIDECAR_TOKEN ||
         process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN ||
+        (typeof options?.expectedToken === 'string' ? options.expectedToken : '') ||
         '';
       const rawFocus = typeof data?.focus === 'string' ? data.focus.trim().replace(/\\/g, '/').replace(/^\.\//, '') : '';
       const cleanFocus = (
@@ -3642,7 +3664,7 @@ export async function startSidecarPanel(options = {}) {
       const rawCid = typeof data?.conversationId === 'string' ? data.conversationId.trim() : '';
       const groupKey = SAFE_SIDE_ID_RE.test(rawCid) ? rawCid : 'default';
       const result = await chatMessageQueue.enqueue(
-        async () =>
+        async ({ signal } = {}) =>
           await dispatchChatMessageFromSidecar({
             message: rawMessage,
             conversationId: data?.conversationId,
@@ -3652,6 +3674,7 @@ export async function startSidecarPanel(options = {}) {
             title: typeof data?.title === 'string' ? data.title : '',
             allowNewConversation: data?.allowNewConversation !== false,
             lang,
+            signal,
           }),
         { label: 'chat-send', groupKey, maxAgeMs: 45000, timeoutMs: 20000 }
       );
@@ -3807,11 +3830,11 @@ export async function startSidecarPanel(options = {}) {
       if (reqAbort.signal.aborted) return abortedResponse(false);
 
       const { RamMemoryEngine } = await import('../../core/ram-memory-engine.mjs');
-      const ram = new RamMemoryEngine();
+      const ram = new RamMemoryEngine({ startWatcher: false });
       try {
         const warmRes = await ram.warmWorkspaceAsync(wsRoot, { startWatcher: false });
         if (reqAbort.signal.aborted) return abortedResponse(false);
-        const ws = warmRes?.ok ? ram.ensureWarm(wsRoot) : null;
+        const ws = warmRes?.ok ? ram.ensureWarm(wsRoot, { startWatcher: false }) : null;
         if (!ws || !ws.files) {
           return { ok: false, answer: '', error: pickLang(lang, 'Рабочая папка проекта не найдена', 'Project workspace folder not found'), viaDaemon: false };
         }

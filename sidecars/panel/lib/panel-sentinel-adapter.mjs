@@ -3,7 +3,7 @@
  * @description Background Sentinel panel status adapter and finding normalization.
  */
 
-import { postRamDaemonJson } from './panel-state-skills.mjs';
+import { postRamDaemonJson, readRamDaemonCandidates } from './panel-state-skills.mjs';
 
 const SENTINEL_PANEL_CACHE_TTL_MS = 2200;
 
@@ -81,15 +81,23 @@ function buildDefaultSentinelSnapshot(currentState = {}) {
 }
 
 export function normalizeSentinelSnapshotPayload(rawSnap, currentState = {}) {
-  const base = buildDefaultSentinelSnapshot(currentState);
+  const st = currentState && typeof currentState === 'object' ? currentState : {};
+  const explicitDisabled = st.sentinelEnabled === false;
+  const hasExplicitShadowTests = typeof st.sentinelShadowTests === 'boolean';
+  const base = buildDefaultSentinelSnapshot(st);
   if (!rawSnap || typeof rawSnap !== 'object') return base;
   const src = rawSnap.sentinel && typeof rawSnap.sentinel === 'object' ? rawSnap.sentinel : rawSnap;
   return {
     ...base,
     ...src,
     ok: true,
-    currentTaskRu: (typeof src.currentTaskRu === 'string' && src.currentTaskRu.trim()) ? src.currentTaskRu : base.currentTaskRu,
-    currentTaskEn: (typeof src.currentTaskEn === 'string' && src.currentTaskEn.trim()) ? src.currentTaskEn : base.currentTaskEn,
+    ...(explicitDisabled ? { enabled: false, state: 'disabled' } : {}),
+    currentTaskRu: explicitDisabled
+      ? base.currentTaskRu
+      : ((typeof src.currentTaskRu === 'string' && src.currentTaskRu.trim()) ? src.currentTaskRu : base.currentTaskRu),
+    currentTaskEn: explicitDisabled
+      ? base.currentTaskEn
+      : ((typeof src.currentTaskEn === 'string' && src.currentTaskEn.trim()) ? src.currentTaskEn : base.currentTaskEn),
     shadowGuard: {
       ...base.shadowGuard,
       ...(src.shadowGuard && typeof src.shadowGuard === 'object' ? src.shadowGuard : {}),
@@ -105,8 +113,37 @@ export function normalizeSentinelSnapshotPayload(rawSnap, currentState = {}) {
     shadowTests: {
       ...base.shadowTests,
       ...(src.shadowTests && typeof src.shadowTests === 'object' ? src.shadowTests : {}),
+      ...(hasExplicitShadowTests ? { enabled: Boolean(st.sentinelShadowTests) } : {}),
     },
   };
+}
+
+function normDaemonWsKey(raw = '') {
+  const clean = String(raw || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  return process.platform === 'win32' ? clean.toLowerCase() : clean;
+}
+
+function prioritizeRamDaemonCandidatesForWorkspace(candidates = [], wsRoot = '') {
+  const list = Array.isArray(candidates) ? candidates : [];
+  const targetKey = normDaemonWsKey(wsRoot);
+  if (!targetKey || list.length <= 1) return list;
+  const matched = [];
+  const rest = [];
+  for (const inst of list) {
+    if (!inst || typeof inst !== 'object') continue;
+    const wsEntries = [];
+    if (Array.isArray(inst.workspaces)) {
+      for (const w of inst.workspaces) {
+        if (typeof w === 'string') wsEntries.push(w);
+        else if (w && typeof w === 'object') wsEntries.push(w.rootDir || w.workspaceRoot || w.path || '');
+      }
+    }
+    if (typeof inst.workspaceRoot === 'string') wsEntries.push(inst.workspaceRoot);
+    const ownsWs = wsEntries.some((entry) => normDaemonWsKey(entry) === targetKey);
+    if (ownsWs) matched.push(inst);
+    else rest.push(inst);
+  }
+  return matched.length > 0 ? [...matched, ...rest] : list;
 }
 
 export async function fetchSentinelPanelStatus(wsRoot, currentState = {}, { force = false } = {}) {
@@ -144,7 +181,8 @@ export async function fetchSentinelPanelStatus(wsRoot, currentState = {}, { forc
   const task = (async () => {
     if (!(process.env.TUNNEL_TEST_ISOLATE_INSTALLED === '1' && !process.env.TUNNEL_CACHE_DIR)) {
       try {
-        const daemonRes = await postRamDaemonJson('/sentinel/status', { wsPath: wsRoot }, 400);
+        const candidates = prioritizeRamDaemonCandidatesForWorkspace(readRamDaemonCandidates(), wsRoot);
+        const daemonRes = await postRamDaemonJson('/sentinel/status', { wsPath: wsRoot }, 400, { candidates });
         if (daemonRes && daemonRes.ok) {
           const normalized = normalizeSentinelSnapshotPayload(daemonRes, st);
           commitIfFresh(normalized);

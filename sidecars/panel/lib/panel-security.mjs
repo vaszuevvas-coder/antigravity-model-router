@@ -398,7 +398,13 @@ export function parseLoopbackHostPort(rawAddress = '') {
     let host = String(u.hostname || '').toLowerCase();
     if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
     if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1') return null;
-    const port = Number(u.port);
+    let port = Number(u.port);
+    if (!u.port) {
+      const authorityMatch = withScheme.match(/^[a-z][a-z0-9+.-]*:\/\/(?:\[[^\]]+\]|[^/?#:@]+):(\d+)(?:[/?#]|$)/i);
+      if (authorityMatch) {
+        port = Number(authorityMatch[1]);
+      }
+    }
     if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
     return { host, port };
   } catch {

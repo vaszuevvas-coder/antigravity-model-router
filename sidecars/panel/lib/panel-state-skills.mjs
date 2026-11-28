@@ -1329,13 +1329,14 @@ const projectProfileCache = new Map();
 
 // Авто-определение профиля проекта по файлам воркспейса (TTL 30с)
 export function detectProjectProfile(rootDir = process.cwd()) {
-  const key = resolve(rootDir || process.cwd());
+  const targetDir = (typeof rootDir === 'string' && rootDir.trim()) ? rootDir.trim() : process.cwd();
+  const key = resolve(targetDir);
   const now = Date.now();
   const cached = projectProfileCache.get(key);
   if (cached && now - cached.ts < PROJECT_PROFILE_TTL_MS) {
     return cached.value;
   }
-  const value = detectProjectProfileUncached(rootDir);
+  const value = detectProjectProfileUncached(targetDir);
   projectProfileCache.set(key, { ts: now, value });
   return value;
 }
@@ -1522,49 +1523,60 @@ function discoverSkillsUncached(activeWs = '') {
 }
 
 export async function querySingleRamDaemon(inst) {
-  if (!inst?.port || !inst?.token) return null;
+  const port = Number(inst?.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || !inst?.token) return null;
   if (inst.pid !== undefined && inst.pid !== null && !isPidAlive(inst.pid)) return null;
   return new Promise((resolveReq) => {
-    const req = http.request(
-      {
-        hostname: '127.0.0.1',
-        port: Number(inst.port),
-        path: '/health',
-        method: 'GET',
-        timeout: 900,
-        headers: { 'x-ram-token': String(inst.token) },
-      },
-      (r) => {
-        let raw = '';
-        let tooLarge = false;
-        r.setEncoding('utf8');
-        r.on('data', (c) => {
-          if (tooLarge) return;
-          if (raw.length + c.length > 16 * 1024 * 1024) {
-            tooLarge = true;
-            try { r.destroy(); } catch {}
-            resolveReq(null);
-            return;
-          }
-          raw += c;
-        });
-        r.on('error', () => resolveReq(null));
-        r.on('end', () => {
-          if (tooLarge) return;
-          try {
-            resolveReq(JSON.parse(raw));
-          } catch {
-            resolveReq(null);
-          }
-        });
-      }
-    );
-    req.on('timeout', () => {
-      try { req.destroy(); } catch {}
-      resolveReq(null);
-    });
-    req.on('error', () => resolveReq(null));
-    req.end();
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      resolveReq(val);
+    };
+    try {
+      const req = http.request(
+        {
+          hostname: '127.0.0.1',
+          port,
+          path: '/health',
+          method: 'GET',
+          timeout: 900,
+          headers: { 'x-ram-token': String(inst.token) },
+        },
+        (r) => {
+          let raw = '';
+          let tooLarge = false;
+          r.setEncoding('utf8');
+          r.on('data', (c) => {
+            if (tooLarge) return;
+            if (raw.length + c.length > 16 * 1024 * 1024) {
+              tooLarge = true;
+              try { r.destroy(); } catch {}
+              finish(null);
+              return;
+            }
+            raw += c;
+          });
+          r.on('error', () => finish(null));
+          r.on('end', () => {
+            if (tooLarge) return;
+            try {
+              finish(JSON.parse(raw));
+            } catch {
+              finish(null);
+            }
+          });
+        }
+      );
+      req.on('timeout', () => {
+        try { req.destroy(); } catch {}
+        finish(null);
+      });
+      req.on('error', () => finish(null));
+      req.end();
+    } catch {
+      finish(null);
+    }
   });
 }
 
@@ -1603,6 +1615,8 @@ export async function postRamDaemonJson(endpoint, body = {}, timeoutMs = 60000, 
     if (extSignal?.aborted) {
       return { ok: false, aborted: true, error: 'Request aborted' };
     }
+    const port = Number(inst?.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535 || !inst?.token) continue;
     if (inst.pid !== undefined && inst.pid !== null && !isPidAlive(inst.pid)) continue;
     const res = await new Promise((resolveReq) => {
       let settled = false;
@@ -1628,50 +1642,54 @@ export async function postRamDaemonJson(endpoint, body = {}, timeoutMs = 60000, 
         extSignal.addEventListener('abort', onAbort, { once: true });
       }
 
-      req = http.request(
-        {
-          hostname: '127.0.0.1',
-          port: Number(inst.port),
-          path: endpoint,
-          method: 'POST',
-          timeout: timeoutMs,
-          headers: {
-            'x-ram-token': String(inst.token),
-            'content-type': 'application/json',
-            'content-length': Buffer.byteLength(payload),
+      try {
+        req = http.request(
+          {
+            hostname: '127.0.0.1',
+            port,
+            path: endpoint,
+            method: 'POST',
+            timeout: timeoutMs,
+            headers: {
+              'x-ram-token': String(inst.token),
+              'content-type': 'application/json',
+              'content-length': Buffer.byteLength(payload),
+            },
           },
-        },
-        (r) => {
-          let raw = '';
-          let tooLarge = false;
-          r.setEncoding('utf8');
-          r.on('data', (c) => {
-            if (tooLarge) return;
-            if (raw.length + c.length > 16 * 1024 * 1024) {
-              tooLarge = true;
-              try { r.destroy(); } catch {}
-              finish(null);
-              return;
-            }
-            raw += c;
-          });
-          r.on('error', () => finish(extSignal?.aborted ? { ok: false, aborted: true, error: 'Request aborted' } : null));
-          r.on('end', () => {
-            if (tooLarge) return;
-            try {
-              finish(JSON.parse(raw));
-            } catch {
-              finish(null);
-            }
-          });
-        }
-      );
-      req.on('timeout', () => {
-        try { req.destroy(); } catch {}
-        finish({ __daemonTimedOut: true });
-      });
-      req.on('error', () => finish(extSignal?.aborted ? { ok: false, aborted: true, error: 'Request aborted' } : null));
-      req.end(payload);
+          (r) => {
+            let raw = '';
+            let tooLarge = false;
+            r.setEncoding('utf8');
+            r.on('data', (c) => {
+              if (tooLarge) return;
+              if (raw.length + c.length > 16 * 1024 * 1024) {
+                tooLarge = true;
+                try { r.destroy(); } catch {}
+                finish(null);
+                return;
+              }
+              raw += c;
+            });
+            r.on('error', () => finish(extSignal?.aborted ? { ok: false, aborted: true, error: 'Request aborted' } : null));
+            r.on('end', () => {
+              if (tooLarge) return;
+              try {
+                finish(JSON.parse(raw));
+              } catch {
+                finish(null);
+              }
+            });
+          }
+        );
+        req.on('timeout', () => {
+          try { req.destroy(); } catch {}
+          finish({ __daemonTimedOut: true });
+        });
+        req.on('error', () => finish(extSignal?.aborted ? { ok: false, aborted: true, error: 'Request aborted' } : null));
+        req.end(payload);
+      } catch {
+        finish(null);
+      }
     });
 
     if (extSignal?.aborted || res?.aborted) {
