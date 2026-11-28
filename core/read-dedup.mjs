@@ -305,7 +305,7 @@ export function checkAndRecordRead(opts = {}) {
   const tailResetTs = transcriptPath ? peekTranscriptCompactionTailTs(transcriptPath) : 0;
   const effectiveResetTs = Math.max(stateResetTs, tailResetTs);
 
-  const activeProfile = modelProfile || peekActiveModelFromTranscript(transcriptPath || '', conversationId === 'default' ? '' : conversationId);
+  const activeProfile = modelProfile || peekActiveModelFromTranscript(transcriptPath || '', baseConvoKey === 'default' ? '' : baseConvoKey);
   const dedupPolicy = resolveReadDedupPolicy(activeProfile);
   const activeWindowMs = dedupPolicy.activeWindowMs || ACTIVE_WINDOW_MS;
   const maxStepGap = dedupPolicy.maxStepGap || 18;
@@ -462,8 +462,9 @@ export function checkAndRecordRead(opts = {}) {
       };
     }
 
-    // Cap max entries
+    // Cap max entries by LRU timestamp (preserve freshest entries)
     if (entries.length > MAX_ENTRIES) {
+      entries.sort((a, b) => Number(a?.ts || 0) - Number(b?.ts || 0));
       entries = entries.slice(-MAX_ENTRIES);
     }
 
@@ -571,6 +572,6 @@ export function invalidateReadCacheForConvo(conversationId = 'default') {
  */
 export function resetReadDedupState() {
   ensureCacheDir();
-  atomicWriteJsonSync(getDedupFile(), createInitialState());
+  updateJsonAtomicSync(getDedupFile(), createInitialState, () => createInitialState());
   clearReadSnapshots();
 }

@@ -1227,7 +1227,7 @@ function applyTranscriptLiveSignalsToChat(chat, tInfo) {
   }
 
   if (chat.planStepsApplied || !Array.isArray(chat.steps) || chat.steps.length === 0) {
-    return false;
+    return changed;
   }
 
   const nextSteps = chat.steps.map((s) => ({ ...s }));
@@ -2351,6 +2351,9 @@ export function initTaskProgressFromPrompt({
         completedAt: 0,
         updatedAt: now,
       };
+      delete updatedChat.stepTitleEn;
+      delete updatedChat.stageLabelEn;
+      delete updatedChat.formattedTextEn;
       if (isUnscopedInit) updatedChat.isUnscopedChat = true;
       else delete updatedChat.isUnscopedChat;
       chatsMap[cid] = updatedChat;
@@ -2546,6 +2549,9 @@ export function advanceTaskProgressOnPreTool({
         highWaterStep: restoredStep,
         completedAt: 0,
       };
+      delete chat.stepTitleEn;
+      delete chat.stageLabelEn;
+      delete chat.formattedTextEn;
     } else if (!chat || chat.totalSteps <= 0 || chat.status === 'idle' || chat.status === 'completed') {
       const tailSnapshot = resolvedTranscript
       ? inspectTranscriptTurnState(resolvedTranscript, now, { hostBootAt: Number(state.hostBootAt || 0) })
@@ -3794,6 +3800,9 @@ export function dismissStaleChats({
   const targetWsKey = !targetCid && workspaceRoot ? normWsCompare(workspaceRoot) : '';
   const resetIdleFields = (c, stepKey = '', dismissedState = '') => ({
     ...expireChatToIdle(c, stepKey || c.lastHandledStepKey || ''),
+    orchestratorSession: false,
+    pendingPlanHandoff: false,
+    planHandedOffAt: 0,
     lastDismissedState: dismissedState || c.status || '',
     percent: 0,
     currentStep: 0,

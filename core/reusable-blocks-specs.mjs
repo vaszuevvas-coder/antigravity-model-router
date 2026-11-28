@@ -104,7 +104,9 @@ export function listReusableBlocks(opts = {}) {
   const q = String(query || '').trim().toLowerCase();
   const all = Object.values(bucket).filter((b) => b && b.name && b.command);
   if (!q) return all.sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0));
-  const tokens = q.split(/\s+/).filter((t) => t.length >= 2);
+  const rawTokens = q.split(/\s+/).filter(Boolean);
+  const longTokens = rawTokens.filter((t) => t.length >= 2);
+  const tokens = longTokens.length > 0 ? longTokens : [q];
   return all
     .filter((b) => {
       const hay = `${b.name} ${b.description || ''} ${(b.tags || []).join(' ')} ${b.command}`.toLowerCase();
@@ -141,7 +143,8 @@ export function upsertOpenSpecDelta(opts = {}) {
   }
   const cleanPhase = VALID_SPEC_PHASES.has(String(phase).toLowerCase()) ? String(phase).toLowerCase() : 'propose';
   const body = String(content || '').trim();
-  const byteLength = Buffer.byteLength(body, 'utf8');
+  const filePayload = `${body}\n`;
+  const byteLength = Buffer.byteLength(filePayload, 'utf8');
   if (byteLength > MAX_OPENSPEC_BYTES) {
     return {
       ok: false,
@@ -153,18 +156,22 @@ export function upsertOpenSpecDelta(opts = {}) {
   const dir = resolveSpecsDir(workspaceRoot, cacheDir);
   const metaPath = join(dir, `${slug}.meta.json`);
   const mdPath = join(dir, `${slug}.md`);
-  const meta = {
-    slug,
-    title: String(title || slug).trim().slice(0, 140),
-    phase: cleanPhase,
-    byteLength,
-    updatedAt: new Date(nowMs).toISOString(),
-    updatedAtMs: nowMs,
-  };
+  let savedMeta = null;
   withFileLockSync(metaPath, () => {
+    const existingMeta = existsSync(metaPath)
+      ? safeReadJsonSync(metaPath, () => null, { selfHeal: false })
+      : null;
+    savedMeta = {
+      slug,
+      title: String(title || existingMeta?.title || slug).trim().slice(0, 140),
+      phase: cleanPhase,
+      byteLength,
+      updatedAt: new Date(nowMs).toISOString(),
+      updatedAtMs: nowMs,
+    };
     const tmpMd = `${mdPath}.${process.pid}.${Date.now()}.tmp`;
     try {
-      writeFileSync(tmpMd, `${body}\n`, 'utf8');
+      writeFileSync(tmpMd, filePayload, 'utf8');
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
           renameSync(tmpMd, mdPath);
@@ -177,13 +184,13 @@ export function upsertOpenSpecDelta(opts = {}) {
           throw err;
         }
       }
-      atomicWriteJsonSync(metaPath, meta);
+      atomicWriteJsonSync(metaPath, savedMeta);
     } finally {
       try { if (existsSync(tmpMd)) unlinkSync(tmpMd); } catch {}
     }
   });
 
-  return { ok: true, spec: meta, mdPath };
+  return { ok: true, spec: savedMeta, mdPath };
 }
 
 export function listOpenSpecDeltas(opts = {}) {

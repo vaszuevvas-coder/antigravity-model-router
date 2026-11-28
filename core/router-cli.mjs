@@ -205,15 +205,17 @@ export function backupRouterProfile(backupPath = '', options = {}) {
 
     atomicWriteJsonSync(targetPath, snapshot);
 
-    // Также дублируем в ~/.gemini/router-profile-backup.json для защиты от очистки .cache
-    if (process.env.TUNNEL_TEST_ISOLATE_INSTALLED !== '1') {
+    // Также дублируем в ~/.gemini/router-profile-backup.json для защиты от очистки .cache (только для дефолтного пути)
+    if (!backupPath && process.env.TUNNEL_TEST_ISOLATE_INSTALLED !== '1') {
       try {
         const geminiDir = join(homedir(), '.gemini');
         if (!fs.existsSync(geminiDir)) {
           fs.mkdirSync(geminiDir, { recursive: true });
         }
         const homeBackupPath = join(geminiDir, 'router-profile-backup.json');
-        atomicWriteJsonSync(homeBackupPath, snapshot);
+        if (resolve(homeBackupPath) !== resolve(targetPath)) {
+          atomicWriteJsonSync(homeBackupPath, snapshot);
+        }
       } catch {}
     }
 
@@ -676,7 +678,7 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
       const slug = args[2];
       const existing = readOpenSpecDelta({ workspaceRoot: process.cwd(), slug });
       const body = args[3] || existing.content || `# Spec: ${slug}`;
-      console.log(JSON.stringify(upsertOpenSpecDelta({ workspaceRoot: process.cwd(), slug, phase: sub, content: body }), null, 2));
+      console.log(JSON.stringify(upsertOpenSpecDelta({ workspaceRoot: process.cwd(), slug, title: existing?.spec?.title || '', phase: sub, content: body }), null, 2));
     } else {
       console.error('Usage: node router-cli.mjs spec (list [--all] | show <slug> | propose|apply|archive <slug> ["markdown"])');
       process.exit(1);

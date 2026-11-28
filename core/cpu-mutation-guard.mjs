@@ -20,9 +20,16 @@ const MUTATION_RULES = [
   { rx: /(?<![<>])<=(?!=)/, original: '<=', mutated: '<' },
   { rx: /===/, original: '===', mutated: '!==' },
   { rx: /!==/, original: '!==', mutated: '===' },
-  { rx: /\+\s*1\b/, original: '+ 1', mutated: '- 1' },
+  { rx: /(?<![eE+])\+\s*1\b/, original: '+ 1', mutated: '- 1' },
   { rx: /&&/, original: '&&', mutated: '||' },
 ];
+
+function parseOptionalFiniteNum(val) {
+  if (val === null || val === undefined || val === '' || typeof val === 'boolean') return null;
+  if (typeof val === 'string' && !val.trim()) return null;
+  const num = Number(val);
+  return Number.isFinite(num) ? num : null;
+}
 
 function asObj(val) {
   return val && typeof val === 'object' && !Array.isArray(val) ? val : {};
@@ -41,39 +48,103 @@ function asStr(val, maxLen = 1024) {
  */
 export function generateBoundaryMutants(sourceCode = '', maxMutants = 4) {
   if (typeof sourceCode !== 'string' || !sourceCode.trim()) return [];
-  const cap = Number.isFinite(Number(maxMutants)) ? Math.max(1, Math.min(12, Math.round(Number(maxMutants)))) : 4;
+  const parsedCap = parseOptionalFiniteNum(maxMutants);
+  const cap = parsedCap !== null ? Math.max(1, Math.min(12, Math.round(parsedCap))) : 4;
   const lines = sourceCode.split(/\r?\n/);
   const mutants = [];
-  let inBlockComment = false;
+  const scanState = { inBlockComment: false, inTemplateLiteral: false };
 
   for (let i = 0; i < lines.length && mutants.length < cap; i++) {
     const rawLine = lines[i];
-    const trimmed = rawLine.trim();
-    if (!trimmed) continue;
-    if (inBlockComment) {
-      if (trimmed.includes('*/')) inBlockComment = false;
+    if (scanState.inTemplateLiteral) {
+      for (let j = 0; j < rawLine.length; j++) {
+        const ch = rawLine[j];
+        if (ch === '\\') { j++; continue; }
+        if (ch === '`') {
+          scanState.inTemplateLiteral = false;
+          break;
+        }
+      }
       continue;
     }
-    if (trimmed.startsWith('/*')) {
-      if (!trimmed.includes('*/')) inBlockComment = true;
+    if (scanState.inBlockComment) {
+      const endIdx = rawLine.indexOf('*/');
+      if (endIdx !== -1) {
+        scanState.inBlockComment = false;
+      }
       continue;
     }
-    if (trimmed.startsWith('//') || /^(?:import|export\s+\*|const\s+__|let\s+__|var\s+__)/.test(trimmed)) continue;
-    // Skip lines containing regex literals or purely string quotes to avoid syntax errors
-    if (/['"`]/.test(trimmed) || /\/[^\s/]+\/[gimuy]*/.test(trimmed)) continue;
+    if (!rawLine.trim()) continue;
+
+    // Mask comments with same-length spaces while tracking strings and multi-line template/block literals
+    const maskedChars = new Array(rawLine.length);
+    let hasQuotes = false;
+    let inStringQuote = '';
+    for (let j = 0; j < rawLine.length; j++) {
+      const ch = rawLine[j];
+      const next = rawLine[j + 1];
+      if (inStringQuote) {
+        maskedChars[j] = ch;
+        if (ch === '\\' && j + 1 < rawLine.length) {
+          maskedChars[++j] = rawLine[j];
+        } else if (ch === inStringQuote) {
+          inStringQuote = '';
+        }
+        continue;
+      }
+      if (scanState.inBlockComment) {
+        maskedChars[j] = ' ';
+        if (ch === '*' && next === '/') {
+          maskedChars[++j] = ' ';
+          scanState.inBlockComment = false;
+        }
+        continue;
+      }
+      if (ch === '/' && next === '/') {
+        for (let k = j; k < rawLine.length; k++) maskedChars[k] = ' ';
+        break;
+      }
+      if (ch === '/' && next === '*') {
+        maskedChars[j] = ' ';
+        maskedChars[++j] = ' ';
+        scanState.inBlockComment = true;
+        continue;
+      }
+      if (ch === '\'' || ch === '"') {
+        hasQuotes = true;
+        inStringQuote = ch;
+        maskedChars[j] = ch;
+        continue;
+      }
+      if (ch === '`') {
+        hasQuotes = true;
+        scanState.inTemplateLiteral = !scanState.inTemplateLiteral;
+        maskedChars[j] = ch;
+        continue;
+      }
+      maskedChars[j] = ch;
+    }
+
+    const codeMask = maskedChars.join('');
+    const codeTrimmed = codeMask.trim();
+    if (!codeTrimmed) continue;
+    if (/^(?:import|export\s+\*|const\s+__|let\s+__|var\s+__)/.test(codeTrimmed)) continue;
+    // Skip lines containing regex literals or quotes/templates to avoid syntax errors
+    if (hasQuotes || /\/[^\s/]+\/[gimuy]*/.test(codeTrimmed)) continue;
     // Focus on conditional / return / arithmetic logic lines
-    if (!/\b(?:if|return|while|for)\b|[<>!=]=|&&|\+\s*1\b/.test(trimmed)) continue;
+    if (!/\b(?:if|return|while|for)\b|[<>!=]=|&&|(?<![eE+])\+\s*1\b/.test(codeTrimmed)) continue;
 
     for (const rule of MUTATION_RULES) {
-      if (!rule.rx.test(rawLine)) continue;
-      const mutatedLine = rawLine.replace(rule.rx, rule.mutated);
+      const m = rule.rx.exec(codeMask);
+      if (!m) continue;
+      const mutatedLine = `${rawLine.slice(0, m.index)}${rule.mutated}${rawLine.slice(m.index + m[0].length)}`;
       if (mutatedLine === rawLine) continue;
       const cloneLines = [...lines];
       cloneLines[i] = mutatedLine;
       mutants.push({
         id: `mut_${mutants.length + 1}_L${i + 1}`,
         line: i + 1,
-        original: trimmed.slice(0, 120),
+        original: codeTrimmed.slice(0, 120),
         mutated: mutatedLine.trim().slice(0, 120),
         operator: `${rule.original} -> ${rule.mutated}`,
         mutatedCode: cloneLines.join('\n'),
@@ -216,21 +287,36 @@ export function runSemanticMutationGuard(opts = {}) {
   if (!relFile || relFile.startsWith('..') || isAbsolute(relFile) || !existsSync(absFile)) {
     return { ok: false, error: isEn ? 'Target file not found inside workspace root' : 'Целевой файл не найден в рабочей директории' };
   }
+  try {
+    const targetStat = statSync(absFile);
+    if (!targetStat.isFile()) {
+      return { ok: false, error: isEn ? 'Target filePath must be a regular file, not a directory' : 'Целевой filePath должен указывать на файл, а не на директорию' };
+    }
+  } catch (err) {
+    return { ok: false, error: isEn ? `Cannot stat target file: ${err?.message || 'stat error'}` : `Не удалось проверить целевой файл: ${err?.message || 'ошибка stat'}` };
+  }
 
   const relTest = resolveMatchingTestRelPath(wsRoot, relFile, asStr(safeOpts.testFilePath, 1024).trim());
   if (!relTest) {
     return { ok: false, error: isEn ? 'No matching test (*.test.mjs) found for mutation guard' : 'Не найден связанный тест (*.test.mjs) для мутационной проверки' };
   }
 
-  const origCode = readFileSync(absFile, 'utf8');
-  const maxMutants = Number.isFinite(Number(safeOpts.maxMutants)) ? Math.max(1, Math.min(6, Math.round(Number(safeOpts.maxMutants)))) : 4;
+  let origCode = '';
+  try {
+    origCode = readFileSync(absFile, 'utf8');
+  } catch (err) {
+    return { ok: false, error: isEn ? `Cannot read target file: ${err?.message || 'read error'}` : `Не удалось прочитать целевой файл: ${err?.message || 'ошибка чтения'}` };
+  }
+  const parsedMaxMutants = parseOptionalFiniteNum(safeOpts.maxMutants);
+  const maxMutants = parsedMaxMutants !== null ? Math.max(1, Math.min(6, Math.round(parsedMaxMutants))) : 4;
   const mutants = generateBoundaryMutants(origCode, maxMutants);
   if (mutants.length === 0) {
     return { ok: true, file: relFile.replace(/\\/g, '/'), totalMutants: 0, killed: 0, survived: 0, scorePct: 100, survivors: [] };
   }
 
-  const timeoutMs = Number.isFinite(Number(safeOpts.timeoutMs))
-    ? Math.max(1000, Math.min(30_000, Math.round(Number(safeOpts.timeoutMs))))
+  const parsedTimeoutMs = parseOptionalFiniteNum(safeOpts.timeoutMs);
+  const timeoutMs = parsedTimeoutMs !== null
+    ? Math.max(1000, Math.min(30_000, Math.round(parsedTimeoutMs)))
     : 15000;
   const cleanEnv = { ...process.env, AMR_MUTATION_SANDBOX: '1' };
   delete cleanEnv.NODE_TEST_CONTEXT;

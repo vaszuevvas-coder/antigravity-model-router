@@ -17,6 +17,7 @@ import {
   ollamaHttpJson,
   parseStrictBackgroundJson,
   readFreshTtlLruEntry,
+  stripReasoningTags,
 } from './gpu-shared-state.mjs';
 import {
   VRAM_CAP_TOLERANCE_MB,
@@ -125,7 +126,7 @@ function truncateAtFirstSentenceBoundary(text = '') {
  * @returns {boolean}
  */
 export function isAssistantAnswerContinuation(draft = '', candidate = '') {
-  const probe = String(candidate || '')
+  const probe = stripReasoningTags(String(candidate || ''))
     .trim()
     .replace(/^[—–\-:]+\s*/, '');
   if (!probe) return false;
@@ -1363,7 +1364,7 @@ export async function generatePromptContinuation({
   }
 
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
-  const contLang = normalizeLang(lang || cfg.uiLanguage || readActiveUiLanguage(), 'en');
+  const contLang = normalizeLang(lang || cfgOverride?.uiLanguage || cfg.uiLanguage || readActiveUiLanguage(), 'en');
   if (!cfg.gpuEnabled) {
     return { ok: false, skippedGpuDisabled: true, continuation: '', error: 'GPU engine disabled' };
   }
@@ -1519,7 +1520,7 @@ export async function generatePromptContinuation({
       ok: false,
       skippedVramCap: true,
       continuation: '',
-      error: (normalizeLang(lang || cfg.uiLanguage || readActiveUiLanguage(), 'en') === 'en')
+      error: contLang === 'en'
         ? (fit.reasonEn || fit.reasonRu || `Model ${requestedModel} exceeds the ${fit.capGb} GB VRAM limit`)
         : (fit.reasonRu || fit.reasonEn || `Модель ${requestedModel} превышает лимит ${fit.capGb} ГБ VRAM`),
     };
@@ -1667,13 +1668,14 @@ export async function generatePromptContinuation({
 
   let rawContent = String(chatRes.data?.message?.content || '');
   let continuation = sanitizeGhostContinuation(rawDraft, rawContent);
+  const strippedRawContent = stripReasoningTags(rawContent);
 
   // If the chat model slipped into assistant Q&A mode on a completed sentence/question, retry once with explicit negative steering
   if (
     !continuation &&
     followUpSentence &&
-    rawContent.trim() &&
-    isAssistantAnswerContinuation(rawDraft, rawContent) &&
+    strippedRawContent.trim() &&
+    isAssistantAnswerContinuation(rawDraft, strippedRawContent) &&
     (Date.now() - t0) < 1200 &&
     !signal?.aborted
   ) {
@@ -1681,7 +1683,7 @@ export async function generatePromptContinuation({
       ...body,
       messages: [
         ...body.messages,
-        { role: 'assistant', content: rawContent.trim().slice(0, 120) },
+        { role: 'assistant', content: strippedRawContent.trim().slice(0, 120) },
         {
           role: 'user',
           content: isEnCont
@@ -1747,6 +1749,42 @@ const MAX_LOCAL_VISION_IMAGE_BYTES = 4 * 1024 * 1024;
  * @param {object} [opts={}]
  * @returns {Promise<object>}
  */
+async function applyLiveFreeVramAndReserve({ cfg, targetModel, fit, loadedModels, tagSource, hw, callHttp }) {
+  let resolvedModel = targetModel;
+  const targetTag = normalizeOllamaTag(resolvedModel);
+  let targetEstVramMb = estimateModelVramMb(resolvedModel, tagSource, [], cfg.gpuEmbedModel);
+  const preWarmTarget = loadedModels.some((m) => normalizeOllamaTag(m?.name || m?.model || '') === targetTag);
+  if (!preWarmTarget && hw?.available && hw?.vramReliable && Number(hw.freeMb) > 0 && targetEstVramMb > 0) {
+    const recPre = reconcileLoadedModelsVram(loadedModels, tagSource, hw);
+    const reclaimableChatMb = recPre.loadedModels
+      .filter((m) => !isOllamaEmbedModel(m.name, cfg.gpuEmbedModel))
+      .reduce((sum, m) => sum + (Number(m.vramMb) || 0), 0);
+    const liveAvailMb = Number(hw.freeMb) + reclaimableChatMb + VRAM_CAP_TOLERANCE_MB;
+    if (targetEstVramMb > liveAvailMb && Array.isArray(fit.compatibleChatModels) && fit.compatibleChatModels.length > 0) {
+      const warmCompatible = fit.compatibleChatModels.find((cand) =>
+        loadedModels.some((m) => normalizeOllamaTag(m?.name || m?.model || '') === normalizeOllamaTag(cand.name))
+      );
+      const fittingCold = fit.compatibleChatModels.find(
+        (cand) => cand.estVramMb > 0 && cand.estVramMb <= liveAvailMb
+      );
+      const chosenLive = warmCompatible || fittingCold;
+      if (chosenLive?.name) {
+        resolvedModel = chosenLive.name;
+        targetEstVramMb = chosenLive.estVramMb || estimateModelVramMb(resolvedModel, tagSource, [], cfg.gpuEmbedModel);
+      }
+    }
+  }
+  await unloadModelsExceedingBudget({
+    cfg,
+    loadedModels,
+    tagModels: tagSource,
+    hw,
+    callHttp,
+    reserveForModel: { name: resolvedModel, estVramMb: targetEstVramMb, isEmbed: false },
+  }).catch(() => {});
+  return resolvedModel;
+}
+
 async function callChatWithThinkFallback(callHttp, body, timeoutMs, endpoint, reqOpts = {}) {
   const payload = { ...body };
   if (/qwen3|gemma4|deepseek/i.test(String(payload.model || ''))) {
@@ -1762,7 +1800,7 @@ async function callChatWithThinkFallback(callHttp, body, timeoutMs, endpoint, re
 
 export async function analyzeUiScreenshotLocally(opts = {}) {
   const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
-  const lang = normalizeLang(safeOpts.lang || safeOpts.uiLanguage, 'ru');
+  const lang = normalizeLang(safeOpts.lang || safeOpts.uiLanguage || safeOpts.cfgOverride?.uiLanguage, 'ru');
   const isEn = lang === 'en';
   const rawImg = typeof safeOpts.imageBase64 === 'string' ? safeOpts.imageBase64.trim() : '';
   if (!rawImg) {
@@ -1778,6 +1816,7 @@ export async function analyzeUiScreenshotLocally(opts = {}) {
   }
 
   const httpJsonFn = typeof safeOpts.httpJsonFn === 'function' ? safeOpts.httpJsonFn : null;
+  const hwProbeFn = typeof safeOpts.hwProbeFn === 'function' ? safeOpts.hwProbeFn : null;
   const cfg = safeOpts.cfgOverride ? loadGpuConfig(safeOpts.cfgOverride) : loadGpuConfig();
   if (!httpJsonFn && !cfg.gpuEnabled) {
     return { ok: false, skippedGpuDisabled: true, error: isEn ? 'Local GPU is disabled in settings' : 'Локальный GPU выключен в настройках' };
@@ -1785,15 +1824,20 @@ export async function analyzeUiScreenshotLocally(opts = {}) {
 
   const userHint = typeof safeOpts.userHint === 'string' ? safeOpts.userHint.trim().slice(0, 600) : '';
   let targetModel = cfg.gpuChatModel || DEFAULT_GPU_CONFIG.gpuChatModel;
-  if (!httpJsonFn) {
-    const ready = await ensureOllamaRunning(cfg).catch(() => ({ ok: false }));
-    if (!ready?.ok) {
-      return { ok: false, error: ready?.error || (isEn ? 'Ollama not reachable' : 'Ollama недоступна') };
+  if (!httpJsonFn || safeOpts.enforceVramGuard === true) {
+    const vramCallHttp = httpJsonFn || ollamaHttpJson;
+    if (!httpJsonFn) {
+      const ready = await ensureOllamaRunning(cfg).catch(() => ({ ok: false }));
+      if (!ready?.ok) {
+        return { ok: false, error: ready?.error || (isEn ? 'Ollama not reachable' : 'Ollama недоступна') };
+      }
     }
-    const hw = probeNvidiaGpu();
-    const psRes = await ollamaHttpJson('GET', '/api/ps', null, 800, cfg.gpuEndpoint).catch(() => null);
+    const hw = hwProbeFn ? hwProbeFn() : probeNvidiaGpu();
+    const psRes = await vramCallHttp('GET', '/api/ps', null, 800, cfg.gpuEndpoint).catch(() => null);
     const loadedModels = Array.isArray(psRes?.data?.models) ? psRes.data.models : [];
-    const tagSource = await getCachedOrFetchOllamaTagMap(cfg).catch(() => null);
+    const tagSource = httpJsonFn
+      ? await vramCallHttp('GET', '/api/tags', null, 800, cfg.gpuEndpoint).then((r) => (r?.ok && Array.isArray(r.data?.models) ? r.data.models : null)).catch(() => null)
+      : await getCachedOrFetchOllamaTagMap(cfg).catch(() => null);
     const fit = evaluateVramModelFit({ cfg: { ...cfg, gpuChatModel: targetModel }, tagModels: tagSource, loadedModels, hw });
     const tagKnown = Array.isArray(tagSource) || (tagSource instanceof Map && tagSource.size > 0);
     if (fit.selectedSizeFits && (!tagKnown || fit.selectedChatDownloaded)) {
@@ -1801,9 +1845,22 @@ export async function analyzeUiScreenshotLocally(opts = {}) {
     } else if (fit.bestFallbackChatModel) {
       targetModel = fit.bestFallbackChatModel;
     } else {
-      await unloadModelsExceedingBudget({ cfg, loadedModels, tagModels: tagSource, hw, callHttp: ollamaHttpJson }).catch(() => {});
-      return { ok: false, skippedVramCap: true, error: fit.reasonEn || fit.reasonRu || 'VRAM limit exceeded' };
+      await unloadModelsExceedingBudget({ cfg, loadedModels, tagModels: tagSource, hw, callHttp: vramCallHttp }).catch(() => {});
+      return {
+        ok: false,
+        skippedVramCap: true,
+        error: isEn ? (fit.reasonEn || fit.reasonRu || 'VRAM limit exceeded') : (fit.reasonRu || fit.reasonEn || 'Превышен лимит VRAM'),
+      };
     }
+    targetModel = await applyLiveFreeVramAndReserve({
+      cfg,
+      targetModel,
+      fit,
+      loadedModels,
+      tagSource,
+      hw,
+      callHttp: vramCallHttp,
+    });
   }
   const timeoutMs = clampInt(safeOpts.timeoutMs, 1500, 60_000, 18_000);
   const body = {
@@ -1932,19 +1989,25 @@ export async function generateLocalCommitSummary(opts = {}) {
   const safeDiff = redactSecretsInText(rawDiff.slice(0, 10_000));
   const fallback = buildDeterministicCommitFallback({ diffText: safeDiff, changedFiles, issuesCount, lang });
   const httpJsonFn = typeof safeOpts.httpJsonFn === 'function' ? safeOpts.httpJsonFn : null;
+  const hwProbeFn = typeof safeOpts.hwProbeFn === 'function' ? safeOpts.hwProbeFn : null;
   const cfg = safeOpts.cfgOverride ? loadGpuConfig(safeOpts.cfgOverride) : loadGpuConfig();
   if (!httpJsonFn && !cfg.gpuEnabled) {
     return fallback;
   }
 
   let targetModel = cfg.gpuChatModel || DEFAULT_GPU_CONFIG.gpuChatModel;
-  if (!httpJsonFn) {
-    const ready = await ensureOllamaRunning(cfg).catch(() => ({ ok: false }));
-    if (!ready?.ok) return fallback;
-    const hw = probeNvidiaGpu();
-    const psRes = await ollamaHttpJson('GET', '/api/ps', null, 800, cfg.gpuEndpoint).catch(() => null);
+  if (!httpJsonFn || safeOpts.enforceVramGuard === true) {
+    const vramCallHttp = httpJsonFn || ollamaHttpJson;
+    if (!httpJsonFn) {
+      const ready = await ensureOllamaRunning(cfg).catch(() => ({ ok: false }));
+      if (!ready?.ok) return fallback;
+    }
+    const hw = hwProbeFn ? hwProbeFn() : probeNvidiaGpu();
+    const psRes = await vramCallHttp('GET', '/api/ps', null, 800, cfg.gpuEndpoint).catch(() => null);
     const loadedModels = Array.isArray(psRes?.data?.models) ? psRes.data.models : [];
-    const tagSource = await getCachedOrFetchOllamaTagMap(cfg).catch(() => null);
+    const tagSource = httpJsonFn
+      ? await vramCallHttp('GET', '/api/tags', null, 800, cfg.gpuEndpoint).then((r) => (r?.ok && Array.isArray(r.data?.models) ? r.data.models : null)).catch(() => null)
+      : await getCachedOrFetchOllamaTagMap(cfg).catch(() => null);
     const fit = evaluateVramModelFit({ cfg: { ...cfg, gpuChatModel: targetModel }, tagModels: tagSource, loadedModels, hw });
     const tagKnown = Array.isArray(tagSource) || (tagSource instanceof Map && tagSource.size > 0);
     if (fit.selectedSizeFits && (!tagKnown || fit.selectedChatDownloaded)) {
@@ -1952,8 +2015,18 @@ export async function generateLocalCommitSummary(opts = {}) {
     } else if (fit.bestFallbackChatModel) {
       targetModel = fit.bestFallbackChatModel;
     } else {
+      await unloadModelsExceedingBudget({ cfg, loadedModels, tagModels: tagSource, hw, callHttp: vramCallHttp }).catch(() => {});
       return fallback;
     }
+    targetModel = await applyLiveFreeVramAndReserve({
+      cfg,
+      targetModel,
+      fit,
+      loadedModels,
+      tagSource,
+      hw,
+      callHttp: vramCallHttp,
+    });
   }
   const timeoutMs = clampInt(safeOpts.timeoutMs, 1000, 30_000, 12_000);
   const body = {
@@ -2033,6 +2106,7 @@ export async function structureVoiceTranscriptLocally(opts = {}) {
   const fallback = { ok: true, structuredPrompt: capitalized, viaGpu: false };
 
   const httpJsonFn = typeof safeOpts.httpJsonFn === 'function' ? safeOpts.httpJsonFn : null;
+  const hwProbeFn = typeof safeOpts.hwProbeFn === 'function' ? safeOpts.hwProbeFn : null;
   const cfg = safeOpts.cfgOverride ? loadGpuConfig(safeOpts.cfgOverride) : loadGpuConfig();
   if ((!httpJsonFn && !cfg.gpuEnabled) || cleaned.length < 8) {
     return fallback;
@@ -2042,13 +2116,18 @@ export async function structureVoiceTranscriptLocally(opts = {}) {
     ? safeOpts.workspaceFiles.map((f) => String(f || '').trim()).filter(Boolean).slice(0, 20)
     : [];
   let targetModel = cfg.gpuChatModel || DEFAULT_GPU_CONFIG.gpuChatModel;
-  if (!httpJsonFn) {
-    const ready = await ensureOllamaRunning(cfg).catch(() => ({ ok: false }));
-    if (!ready?.ok) return fallback;
-    const hw = probeNvidiaGpu();
-    const psRes = await ollamaHttpJson('GET', '/api/ps', null, 800, cfg.gpuEndpoint).catch(() => null);
+  if (!httpJsonFn || safeOpts.enforceVramGuard === true) {
+    const vramCallHttp = httpJsonFn || ollamaHttpJson;
+    if (!httpJsonFn) {
+      const ready = await ensureOllamaRunning(cfg).catch(() => ({ ok: false }));
+      if (!ready?.ok) return fallback;
+    }
+    const hw = hwProbeFn ? hwProbeFn() : probeNvidiaGpu();
+    const psRes = await vramCallHttp('GET', '/api/ps', null, 800, cfg.gpuEndpoint).catch(() => null);
     const loadedModels = Array.isArray(psRes?.data?.models) ? psRes.data.models : [];
-    const tagSource = await getCachedOrFetchOllamaTagMap(cfg).catch(() => null);
+    const tagSource = httpJsonFn
+      ? await vramCallHttp('GET', '/api/tags', null, 800, cfg.gpuEndpoint).then((r) => (r?.ok && Array.isArray(r.data?.models) ? r.data.models : null)).catch(() => null)
+      : await getCachedOrFetchOllamaTagMap(cfg).catch(() => null);
     const fit = evaluateVramModelFit({ cfg: { ...cfg, gpuChatModel: targetModel }, tagModels: tagSource, loadedModels, hw });
     const tagKnown = Array.isArray(tagSource) || (tagSource instanceof Map && tagSource.size > 0);
     if (fit.selectedSizeFits && (!tagKnown || fit.selectedChatDownloaded)) {
@@ -2056,8 +2135,18 @@ export async function structureVoiceTranscriptLocally(opts = {}) {
     } else if (fit.bestFallbackChatModel) {
       targetModel = fit.bestFallbackChatModel;
     } else {
+      await unloadModelsExceedingBudget({ cfg, loadedModels, tagModels: tagSource, hw, callHttp: vramCallHttp }).catch(() => {});
       return fallback;
     }
+    targetModel = await applyLiveFreeVramAndReserve({
+      cfg,
+      targetModel,
+      fit,
+      loadedModels,
+      tagSource,
+      hw,
+      callHttp: vramCallHttp,
+    });
   }
   const timeoutMs = clampInt(safeOpts.timeoutMs, 1000, 20_000, 8000);
   const body = {
