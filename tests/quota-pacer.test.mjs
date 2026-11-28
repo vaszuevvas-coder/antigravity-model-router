@@ -487,3 +487,51 @@ test('Regression 4: TUNNEL_CACHE_DIR isolates default cacheDir & sequential burs
     cleanupDir(tmpDir);
   }
 });
+
+test('Regression 5 (AUD-103..105): display-name cooldown canonicalization, past-first cooldowns, and local_ollama fallback retention', () => {
+  const tmpDir = makeTmpDir();
+  const nowMs = 1_795_200_000_000;
+  try {
+    // AUD-105: display names from Antigravity/swarm-controller match slug chains
+    recordComboProviderCooldown({ modelOrTier: 'Gemini 4 Neon (High)', reason: 'quota_429', cooldownMs: 60_000, nowMs, cacheDir: tmpDir });
+    recordComboProviderCooldown({ modelOrTier: 'Orchestrator (Neon)', reason: 'quota_429', cooldownMs: 60_000, nowMs, cacheDir: tmpDir });
+    const picked = resolveComboFailoverTarget({
+      customChain: ['orchestrator_neon', 'gemini-4-neon-high', 'gemini-4-hydrogen-medium'],
+      nowMs: nowMs + 1000,
+      cacheDir: tmpDir,
+    });
+    assert.equal(picked.selected, 'gemini-4-hydrogen-medium');
+    assert.equal(picked.skippedOnCooldown.length, 2);
+
+    // AUD-103: cooled tier past healthy chain[0] must remain onCooldown even when warmTier matches it
+    clearExpiredComboCooldowns({ cacheDir: tmpDir, resetAll: true });
+    recordComboProviderCooldown({ modelOrTier: 'neon', reason: 'quota_429', cooldownMs: 60_000, nowMs, cacheDir: tmpDir });
+    const scoredPastFirst = resolveScoreDrivenComboTarget({
+      customChain: ['gemini-4-hydrogen-medium', 'gemini-4-neon-high'],
+      warmTier: 'neon',
+      domainScores: { neon: 5.0 },
+      nowMs: nowMs + 1000,
+      cacheDir: tmpDir,
+    });
+    const neonCand = scoredPastFirst.scoredCandidates.find((c) => c.model === 'gemini-4-neon-high');
+    assert.equal(neonCand?.onCooldown, true);
+    assert.equal(scoredPastFirst.selected, 'gemini-4-hydrogen-medium');
+
+    // AUD-104: all cloud models exhausted on daily_coding + localGpuAvailable=true preserves 'local_ollama'
+    clearExpiredComboCooldowns({ cacheDir: tmpDir, resetAll: true });
+    for (const m of ['gemini-4-hydrogen-medium', 'orchestrator_neon', 'gemini-4-neon-medium', 'claude-sonnet-4-6', 'gpt-oss-120b-medium']) {
+      recordComboProviderCooldown({ modelOrTier: m, reason: 'quota_429', cooldownMs: 60_000, nowMs, cacheDir: tmpDir });
+    }
+    const allExhausted = resolveScoreDrivenComboTarget({
+      combo: 'daily_coding',
+      localGpuAvailable: true,
+      nowMs: nowMs + 1000,
+      cacheDir: tmpDir,
+    });
+    assert.equal(allExhausted.allExhausted, true);
+    assert.equal(allExhausted.selected, 'local_ollama');
+  } finally {
+    cleanupDir(tmpDir);
+  }
+});
+

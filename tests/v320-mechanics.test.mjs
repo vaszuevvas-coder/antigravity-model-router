@@ -435,3 +435,47 @@ test('CPU Telemetry Fixes: server reads cpuSavedTokensEstimate, obs-masker tags 
     fs.rmSync(tmpWs, { recursive: true, force: true });
   }
 });
+
+test('diff-patcher Wave 2B P1 regressions (AUD-122..124): missing ClassName throws, >120L Python replacement, CRLF & Append simulation', async () => {
+  const { simulateToolEditInMemory } = await import('../core/diff-patcher.mjs');
+
+  // AUD-122: MissingClass.render must throw not-found instead of falling back to top-level render()
+  const topAndClass = [
+    'export function render() { return "top"; }',
+    'export class Panel { draw() { return "ok"; } }',
+  ].join('\n');
+  assert.throws(
+    () => computeSymbolReplacement(topAndClass, 'MissingClass.render', 'render() { return "new"; }', 'ui.mjs'),
+    /not found/i
+  );
+
+  // AUD-123: >130-line Python function replacement leaves zero orphaned lines
+  const bigPy = [
+    'def giant_worker(x):',
+    ...Array.from({ length: 132 }, (_, i) => `    v_${i} = x + ${i}`),
+    '    return v_131',
+    '',
+    'def keep_after():',
+    '    return 1',
+  ].join('\n');
+  const pyReplaced = computeSymbolReplacement(bigPy, 'giant_worker', 'def giant_worker(x):\n    return x * 10', 'worker.py');
+  assert.doesNotMatch(pyReplaced.nextContent, /v_131/);
+  assert.match(pyReplaced.nextContent, /def keep_after\(\):/);
+
+  // AUD-124: simulateToolEditInMemory normalizes CRLF files against LF Target and accepts args.filePath
+  const tmpDir = makeTempDir('amr-diff-crlf-');
+  try {
+    const crlfFile = path.join(tmpDir, 'crlf.mjs');
+    fs.writeFileSync(crlfFile, 'export function add(a, b) {\r\n  return a + b;\r\n}\r\n', 'utf8');
+    const badSim = simulateToolEditInMemory('edit_file', {
+      filePath: crlfFile,
+      Target: 'export function add(a, b) {\n  return a + b;\n}',
+      Replacement: 'export function add(a, b) {\n  return a + ;\n}',
+    });
+    assert.equal(badSim.checked, true);
+    assert.equal(badSim.valid, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

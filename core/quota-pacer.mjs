@@ -72,6 +72,34 @@ function normalizeTierKey(rawTier = '') {
   return 'unknown';
 }
 
+function canonicalizeCooldownKey(rawModelOrTier = '') {
+  const trimmed = asStr(rawModelOrTier, 96).trim().toLowerCase();
+  if (!trimmed || BLOCKED_KEYS.has(trimmed)) return trimmed;
+  if (/^[a-z0-9_-]+$/.test(trimmed)) return trimmed;
+
+  const tier = normalizeTierKey(trimmed);
+  if (tier.startsWith('orchestrator')) return tier;
+
+  const think = normalizeThinkingKey('', trimmed);
+  if (trimmed.includes('flash')) {
+    return trimmed.includes('3.8') || trimmed.includes('3-8') || trimmed.includes('gemini')
+      ? 'gemini-3-8-flash'
+      : 'flash';
+  }
+  if (tier === 'hydrogen' || tier === 'neon' || tier === 'argon' || tier === 'carbon') {
+    if (trimmed.includes('gemini') || think) {
+      return `gemini-4-${tier}-${think || 'medium'}`;
+    }
+    return tier;
+  }
+
+  return trimmed
+    .replace(/[().·•/]+/g, ' ')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '') || trimmed;
+}
+
 function resolveCachePaths(cacheDir = '') {
   const baseCache = asStr(cacheDir, 1024).trim() ? resolve(asStr(cacheDir, 1024).trim()) : getDefaultCacheDir();
   if (!existsSync(baseCache)) mkdirSync(baseCache, { recursive: true });
@@ -351,8 +379,9 @@ export function recordComboProviderCooldown(opts = {}) {
     cacheDir = '',
     nowMs = Date.now(),
   } = asObj(opts);
-  const modelKey = asStr(modelOrTier, 96).trim().toLowerCase();
-  if (!modelKey || BLOCKED_KEYS.has(modelKey)) {
+  const rawModelKey = asStr(modelOrTier, 96).trim().toLowerCase();
+  const modelKey = canonicalizeCooldownKey(rawModelKey);
+  if (!rawModelKey || !modelKey || BLOCKED_KEYS.has(rawModelKey) || BLOCKED_KEYS.has(modelKey)) {
     return { ok: false, error: 'invalid_model_key' };
   }
   const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
@@ -435,7 +464,12 @@ export function resolveComboFailoverTarget(opts = {}) {
     const doc = safeReadJsonSync(comboFile, () => ({ cooldowns: {} }), { selfHeal: false });
     for (const [k, v] of Object.entries(doc?.cooldowns && typeof doc.cooldowns === 'object' ? doc.cooldowns : {})) {
       if (k && !BLOCKED_KEYS.has(k) && v && Number(v.until || 0) > safeNow) {
-        activeMap.set(k.toLowerCase(), v);
+        const rawLow = k.toLowerCase();
+        const canon = canonicalizeCooldownKey(rawLow);
+        activeMap.set(rawLow, v);
+        if (canon && !BLOCKED_KEYS.has(canon) && !activeMap.has(canon)) {
+          activeMap.set(canon, v);
+        }
       }
     }
   }
@@ -447,8 +481,9 @@ export function resolveComboFailoverTarget(opts = {}) {
     if (low === 'local_ollama' && !localGpuAvailable) {
       continue;
     }
+    const canon = canonicalizeCooldownKey(low);
     const tierKey = normalizeTierKey(low);
-    const hit = activeMap.get(low) || (tierKey !== 'unknown' ? activeMap.get(tierKey) : null);
+    const hit = activeMap.get(low) || activeMap.get(canon) || (tierKey !== 'unknown' ? activeMap.get(tierKey) : null);
     if (hit) {
       skippedOnCooldown.push({ model: candidate, reason: hit.reason || 'quota_429', until: hit.until });
       continue;
@@ -567,16 +602,34 @@ export function resolveScoreDrivenComboTarget(opts = {}) {
     localGpuAvailable,
     subscriptionTier,
   });
-  const cooledSet = new Set(base.skippedOnCooldown.map((s) => s.model.toLowerCase()));
+  const cooledSet = new Set();
+  const cooledFamilies = new Set();
+  for (const s of base.skippedOnCooldown || []) {
+    const low = String(s?.model || '').toLowerCase();
+    if (low) {
+      cooledSet.add(low);
+      cooledSet.add(canonicalizeCooldownKey(low));
+      const tk = normalizeTierKey(low);
+      if (tk !== 'unknown') cooledFamilies.add(tk);
+    }
+  }
+  for (const c of base.activeCooldowns || []) {
+    const rawM = String(c?.model || '').toLowerCase();
+    const canonM = canonicalizeCooldownKey(rawM);
+    if (rawM) cooledSet.add(rawM);
+    if (canonM) cooledSet.add(canonM);
+    const tk = normalizeTierKey(canonM || rawM);
+    if (tk !== 'unknown') cooledFamilies.add(tk);
+  }
   const warmKey = normalizeTierKey(warmTier);
-  const cooledFamilies = new Set(base.skippedOnCooldown.map((s) => normalizeTierKey(s.model)).filter((k) => k !== 'unknown'));
 
   const scored = base.chain
     .filter((m) => m.toLowerCase() !== 'local_ollama' || localGpuAvailable)
     .map((model, idx) => {
       const low = model.toLowerCase();
+      const canon = canonicalizeCooldownKey(low);
       const tier = normalizeTierKey(low);
-      const onCooldown = cooledSet.has(low);
+      const onCooldown = cooledSet.has(low) || cooledSet.has(canon) || (tier !== 'unknown' && cooledSet.has(tier));
       const siblingFamilyCooled = !onCooldown && tier !== 'unknown' && cooledFamilies.has(tier);
       const priorityBase = Math.max(0.1, 1.0 - idx * 0.14);
       const cacheAffinityBonus = warmKey && warmKey !== 'unknown' && tier === warmKey ? 0.22 : 0;
@@ -588,9 +641,14 @@ export function resolveScoreDrivenComboTarget(opts = {}) {
     })
     .sort((a, b) => b.score - a.score);
 
+  const hasHealthyCandidate = scored.some((s) => !s.onCooldown);
+  const selected = !hasHealthyCandidate && base.allExhausted && base.localOfflineFallback
+    ? base.localOfflineFallback
+    : (scored[0]?.model || base.selected);
+
   return {
     ...base,
-    selected: scored[0]?.model || base.selected,
+    selected,
     scoredCandidates: scored,
   };
 }

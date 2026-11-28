@@ -302,7 +302,8 @@ export function computeSymbolReplacement(originalContent, symbolName, replacemen
   }
 
   const ext = path.extname(String(filePath || 'file.mjs')).toLowerCase() || '.mjs';
-  const syms = extractFileSymbolsWithRanges(ext, originalContent) || [];
+  const totalLines = originalContent.split(/\r?\n/).length;
+  const syms = extractFileSymbolsWithRanges(ext, originalContent, { maxBlockLines: totalLines }) || [];
   let candidates = [];
 
   if (needle.includes('.')) {
@@ -312,12 +313,10 @@ export function computeSymbolReplacement(originalContent, symbolName, replacemen
       candidates = syms.filter(
         (s) => s.name === methName && s.startLine > cls.startLine && s.endLine <= cls.endLine
       );
-    } else {
-      const classRanges = syms.filter((s) => s.kind === 'class');
+    } else if (ext === '.go' || ext === '.rs') {
+      // Allow receiver-qualified matching (e.g. Server.handle) in Go/Rust where methods sit outside class blocks
       candidates = syms.filter(
-        (s) =>
-          s.name === methName &&
-          !classRanges.some((c) => s.startLine > c.startLine && s.endLine <= c.endLine)
+        (s) => s.name === methName && String(s.signature || '').includes(clsName)
       );
     }
   } else {
@@ -434,7 +433,7 @@ export function simulateToolEditInMemory(toolName, args = {}) {
     return { valid: true, checked: false, checker: 'none', error: null, simulatedContent: null };
   }
 
-  const filePath = args.Path || args.path || '';
+  const filePath = args.Path || args.path || args.filePath || '';
   if (isSystemCacheOrBrainPath(filePath, { allowBrainScratchCheck: true })) {
     return { valid: true, checked: false, simulatedContent: null };
   }
@@ -449,8 +448,18 @@ export function simulateToolEditInMemory(toolName, args = {}) {
     if (fs.existsSync(resolvedPath)) {
       try {
         const current = fs.readFileSync(resolvedPath, 'utf8');
+        let simulatedContent = null;
         if (current.includes(targetStr)) {
-          const simulatedContent = current.split(targetStr).join(String(args.Replacement));
+          simulatedContent = current.split(targetStr).join(String(args.Replacement));
+        } else if (current.includes('\r\n')) {
+          const normCurrent = current.replace(/\r\n/g, '\n');
+          const normTarget = targetStr.replace(/\r\n/g, '\n');
+          if (normCurrent.includes(normTarget)) {
+            const normRepl = String(args.Replacement).replace(/\r\n/g, '\n');
+            simulatedContent = normCurrent.split(normTarget).join(normRepl).replace(/\n/g, '\r\n');
+          }
+        }
+        if (simulatedContent !== null) {
           const verdict = verifyContentSyntax(simulatedContent, resolvedPath);
           return {
             ...verdict,
@@ -477,7 +486,15 @@ export function simulateToolEditInMemory(toolName, args = {}) {
       try {
         const existingContent = fs.readFileSync(resolvedPath, 'utf8');
         contentStr = existingContent + contentStr;
-      } catch {}
+      } catch (err) {
+        return {
+          valid: false,
+          checked: true,
+          checker: 'simulateToolEdit-fs',
+          error: err.message,
+          simulatedContent: null
+        };
+      }
     }
     const verdict = verifyContentSyntax(contentStr, resolvedPath);
     return {
