@@ -254,7 +254,6 @@
     }
 
     .lg-shell {
-      z-index: 1;
       width: auto;
       min-width: 0;
       max-width: var(--shell-max-w, 780px);
@@ -1159,6 +1158,11 @@
     }
 
     .mode-card {
+      display: block;
+      width: 100%;
+      text-align: left;
+      font: inherit;
+      color: inherit;
       background: var(--glass-inset) !important;
       border: 1px solid var(--border-hairline);
       border-radius: var(--r-md);
@@ -3824,8 +3828,7 @@
       .ag-progress-capsule .ag-hud-seg-group .ag-hud-pill-lbl {
         display: none;
       }
-      .ag-subagent-toggle-btn,
-      .ag-bgtask-toggle-btn {
+      .ag-subagent-toggle-btn {
         padding: 0 6px 0 4.5px;
       }
     }
@@ -3995,6 +3998,12 @@
       flex-shrink: 0;
       white-space: nowrap;
       transition: background 0.14s ease, color 0.14s ease;
+    }
+
+    @media (max-width: 460px) {
+      .ag-bgtask-toggle-btn {
+        padding: 0 6px 0 4.5px;
+      }
     }
 
     .ag-hud-meta-row.ag-hud-seg-group.is-both .ag-bgtask-toggle-btn {
@@ -4386,14 +4395,6 @@
         margin-left: 9px;
         padding-left: 9px;
       }
-      .hw-header-live-bar {
-        gap: 4px;
-      }
-      .hw-live-pill {
-        padding: 2.5px 5px;
-        font-size: 9.5px;
-        gap: 4px;
-      }
     }
 
     /* Footer Status Bar */
@@ -4716,6 +4717,17 @@
       transition: background var(--motion-micro) var(--ease-enter), color var(--motion-micro) var(--ease-enter), transform var(--motion-micro) var(--ease-enter);
       min-width: 0;
       overflow: hidden;
+    }
+
+    @media (max-width: 390px) {
+      .hw-header-live-bar {
+        gap: 4px;
+      }
+      .hw-live-pill {
+        padding: 2.5px 5px;
+        font-size: 9.5px;
+        gap: 4px;
+      }
     }
 
     .hw-live-pill:active {
@@ -9476,11 +9488,11 @@
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after {
         animation: none !important;
-        transition-property: opacity, color, background-color, border-color;
+        transition-property: opacity, color, background-color, border-color !important;
         transition-duration: 80ms !important;
       }
       .ag-custom-tooltip {
-        transition: none;
+        transition: none !important;
       }
       .hw-afterglow-fill,
       .ag-bloom-fill,
@@ -10807,6 +10819,7 @@
     }
 
     .bento-mode-sub {
+      display: block;
       font-size: 10.5px;
       color: var(--text-sub);
       line-height: 1.3;
@@ -10864,8 +10877,8 @@
       margin-top: 8px;
     }
 
-    .full-workspace-shell > .window-body .bento-toggle-tile {
-      display: flex !important;
+    .full-workspace-shell > .window-body .bento-toggle-tile:not([hidden]):not(.status-pill-hidden) {
+      display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;

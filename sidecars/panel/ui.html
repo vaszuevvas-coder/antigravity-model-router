@@ -264,7 +264,6 @@
     }
 
     .lg-shell {
-      z-index: 1;
       width: auto;
       min-width: 0;
       max-width: var(--shell-max-w, 780px);
@@ -1169,6 +1168,11 @@
     }
 
     .mode-card {
+      display: block;
+      width: 100%;
+      text-align: left;
+      font: inherit;
+      color: inherit;
       background: var(--glass-inset) !important;
       border: 1px solid var(--border-hairline);
       border-radius: var(--r-md);
@@ -3834,8 +3838,7 @@
       .ag-progress-capsule .ag-hud-seg-group .ag-hud-pill-lbl {
         display: none;
       }
-      .ag-subagent-toggle-btn,
-      .ag-bgtask-toggle-btn {
+      .ag-subagent-toggle-btn {
         padding: 0 6px 0 4.5px;
       }
     }
@@ -4005,6 +4008,12 @@
       flex-shrink: 0;
       white-space: nowrap;
       transition: background 0.14s ease, color 0.14s ease;
+    }
+
+    @media (max-width: 460px) {
+      .ag-bgtask-toggle-btn {
+        padding: 0 6px 0 4.5px;
+      }
     }
 
     .ag-hud-meta-row.ag-hud-seg-group.is-both .ag-bgtask-toggle-btn {
@@ -4396,14 +4405,6 @@
         margin-left: 9px;
         padding-left: 9px;
       }
-      .hw-header-live-bar {
-        gap: 4px;
-      }
-      .hw-live-pill {
-        padding: 2.5px 5px;
-        font-size: 9.5px;
-        gap: 4px;
-      }
     }
 
     /* Footer Status Bar */
@@ -4726,6 +4727,17 @@
       transition: background var(--motion-micro) var(--ease-enter), color var(--motion-micro) var(--ease-enter), transform var(--motion-micro) var(--ease-enter);
       min-width: 0;
       overflow: hidden;
+    }
+
+    @media (max-width: 390px) {
+      .hw-header-live-bar {
+        gap: 4px;
+      }
+      .hw-live-pill {
+        padding: 2.5px 5px;
+        font-size: 9.5px;
+        gap: 4px;
+      }
     }
 
     .hw-live-pill:active {
@@ -9486,11 +9498,11 @@
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after {
         animation: none !important;
-        transition-property: opacity, color, background-color, border-color;
+        transition-property: opacity, color, background-color, border-color !important;
         transition-duration: 80ms !important;
       }
       .ag-custom-tooltip {
-        transition: none;
+        transition: none !important;
       }
       .hw-afterglow-fill,
       .ag-bloom-fill,
@@ -10817,6 +10829,7 @@
     }
 
     .bento-mode-sub {
+      display: block;
       font-size: 10.5px;
       color: var(--text-sub);
       line-height: 1.3;
@@ -10874,8 +10887,8 @@
       margin-top: 8px;
     }
 
-    .full-workspace-shell > .window-body .bento-toggle-tile {
-      display: flex !important;
+    .full-workspace-shell > .window-body .bento-toggle-tile:not([hidden]):not(.status-pill-hidden) {
+      display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
@@ -11450,12 +11463,6 @@
       </div>
     </header>
 
-    <div class="plugin-update-toast" id="pluginUpdateToast" role="status" aria-live="polite" style="display: none;">
-      <span class="plugin-update-toast-dot" aria-hidden="true"></span>
-      <span class="plugin-update-toast-text" id="pluginUpdateToastText">Доступных обновлений нет</span>
-      <button type="button" class="plugin-update-toast-close" id="pluginUpdateToastCloseBtn" data-action="hidePluginUpdateToast" title="Закрыть уведомление" aria-label="Закрыть уведомление">✕</button>
-    </div>
-
     <div class="full-workspace-shell" id="fullWorkspaceShell">
       <!-- Левое вертикальное меню 7 категорий + Единый профиль -->
       <aside class="full-left-rail" id="fullTabsBar">
@@ -11602,29 +11609,29 @@
 
         <!-- Выбор режима 50/50 -->
         <div class="bento-mode-grid">
-          <div id="mode-advisor" class="mode-card" data-action="setAdvisorMode" data-arg="true">
-            <div class="card-head">
-              <div class="card-name" title="Что делает: перед началом правок оценивает масштаб задачи (S/M/L/XL), подбирает модель и при необходимости задаёт уточняющие вопросы.
+          <button type="button" id="mode-advisor" class="mode-card" data-action="setAdvisorMode" data-arg="true">
+            <span class="card-head">
+              <span class="card-name" title="Что делает: перед началом правок оценивает масштаб задачи (S/M/L/XL), подбирает модель и при необходимости задаёт уточняющие вопросы.
 Зачем: защищает от поспешных переделок на сложных задачах и перерасхода квоты.">
                 <span class="win-radio"></span>
                 <span>Интерактивный советник</span>
-              </div>
+              </span>
               <span class="badge">Рекомендуется</span>
-            </div>
-            <div class="bento-mode-sub">План и развилки до кода</div>
-          </div>
+            </span>
+            <span class="bento-mode-sub">План и развилки до кода</span>
+          </button>
 
-          <div id="mode-autopilot" class="mode-card" data-action="setAdvisorMode" data-arg="false">
-            <div class="card-head">
-              <div class="card-name" title="Что делает: агент сразу приступает к выполнению по выбранному профилю маршрутизации без стартовых вопросов.
+          <button type="button" id="mode-autopilot" class="mode-card" data-action="setAdvisorMode" data-arg="false">
+            <span class="card-head">
+              <span class="card-name" title="Что делает: агент сразу приступает к выполнению по выбранному профилю маршрутизации без стартовых вопросов.
 Зачем: удобно, когда вы хотите максимальную скорость без остановок на подтверждение плана.">
                 <span class="win-radio"></span>
                 <span>Тихий автопилот</span>
-              </div>
+              </span>
               <span class="badge badge-autopilot">Без вопросов</span>
-            </div>
-            <div class="bento-mode-sub">Сразу в работу по шаблону</div>
-          </div>
+            </span>
+            <span class="bento-mode-sub">Сразу в работу по шаблону</span>
+          </button>
         </div>
 
         <!-- Параметры выбранного режима (100% ширины) -->
@@ -12301,28 +12308,28 @@
             <span>Ollama Endpoint (loopback):</span>
             <input type="text" id="inp-gpuEndpoint" class="lg-input" placeholder="http://127.0.0.1:11434" />
           </label>
-          <label style="display:flex; flex-direction:column; gap:3px;">
-            <span title="Сколько времени модели остаются в VRAM после запроса (Keep-Alive) и размер контекста Ollama">Keep-Alive (Chat / Embed) и Контекст:</span>
+          <div style="display:flex; flex-direction:column; gap:3px;">
+            <label for="inp-gpuKeepAlive" title="Сколько времени модели остаются в VRAM после запроса (Keep-Alive) и размер контекста Ollama">Keep-Alive (Chat / Embed) и Контекст:</label>
             <div style="display:flex; gap:5px;">
-              <input type="text" id="inp-gpuKeepAlive" class="lg-input" placeholder="15m" title="Keep-Alive для Chat-модели" style="width:27%;" />
-              <input type="text" id="inp-gpuEmbedKeepAlive" class="lg-input" placeholder="90m" title="Keep-Alive для Embed-модели (gpuEmbedKeepAlive)" style="width:27%;" />
-              <input type="number" id="inp-gpuContextTokens" class="lg-input" min="2048" max="32768" step="1024" placeholder="4096" title="Окно контекста Ollama (gpuContextTokens)" style="width:46%;" />
+              <input type="text" id="inp-gpuKeepAlive" class="lg-input" placeholder="15m" aria-label="Keep-Alive для Chat-модели" title="Keep-Alive для Chat-модели" style="width:27%;" />
+              <input type="text" id="inp-gpuEmbedKeepAlive" class="lg-input" placeholder="90m" aria-label="Keep-Alive для Embed-модели (gpuEmbedKeepAlive)" title="Keep-Alive для Embed-модели (gpuEmbedKeepAlive)" style="width:27%;" />
+              <input type="number" id="inp-gpuContextTokens" class="lg-input" min="2048" max="32768" step="1024" placeholder="4096" aria-label="Окно контекста Ollama (gpuContextTokens)" title="Окно контекста Ollama (gpuContextTokens)" style="width:46%;" />
             </div>
-          </label>
-          <label style="grid-column: 1 / -1; display:flex; flex-direction:column; gap:3px;">
-            <span>Папка программы Ollama (<code>gpuOllamaDir</code>):</span>
+          </div>
+          <div style="grid-column: 1 / -1; display:flex; flex-direction:column; gap:3px;">
+            <label for="inp-gpuOllamaDir">Папка программы Ollama (<code>gpuOllamaDir</code>):</label>
             <div class="expert-dir-row">
               <input type="text" id="inp-gpuOllamaDir" class="lg-input" placeholder="По умолчанию (AppData / Program Files / PATH)" />
               <button type="button" class="win-btn expert-dir-pick-btn" id="btnPickExpertOllamaDir" data-action="pickGpuFolder" data-arg="ollama" title="Выбрать папку установки Ollama">Папка…</button>
             </div>
-          </label>
-          <label style="grid-column: 1 / -1; display:flex; flex-direction:column; gap:3px;">
-            <span>Папка моделей Ollama (<code>gpuModelsDir</code>):</span>
+          </div>
+          <div style="grid-column: 1 / -1; display:flex; flex-direction:column; gap:3px;">
+            <label for="inp-gpuModelsDir">Папка моделей Ollama (<code>gpuModelsDir</code>):</label>
             <div class="expert-dir-row">
               <input type="text" id="inp-gpuModelsDir" class="lg-input" placeholder="Авто (OLLAMA_MODELS / ~/.ollama/models)" />
               <button type="button" class="win-btn expert-dir-pick-btn" id="btnPickExpertModelsDir" data-action="pickGpuFolder" data-arg="models" title="Выбрать папку хранения моделей Ollama">Папка…</button>
             </div>
-          </label>
+          </div>
         </div>
         <div class="expert-gpu-actions">
           <button type="button" class="win-btn" data-action="saveExpertGpuConfig" title="Сохранить изменённые параметры Ollama, моделей и лимита In-RAM в настройки плагина">Применить параметры Ollama / RAM</button>
@@ -12536,15 +12543,15 @@
 
         <!-- Внутренний переключатель списков Багов -->
         <div class="bento-subtabs-bar" id="bugsSubTabsBar" role="tablist" aria-label="Списки диагностики">
-          <button type="button" class="win-btn active" data-bugs-tab="snaps" data-action="setBugsSubTab" data-arg="snaps" title="Резервные снимки файлов, откат ходов и Git-песочницы">
+          <button type="button" class="win-btn active" role="tab" aria-selected="true" data-bugs-tab="snaps" data-action="setBugsSubTab" data-arg="snaps" title="Резервные снимки файлов, откат ходов и Git-песочницы">
             <span>Снимки и откат</span>
             <span class="bento-tab-count" id="bugsTabCountSnaps"></span>
           </button>
-          <button type="button" class="win-btn" data-bugs-tab="fragile" data-action="setBugsSubTab" data-arg="fragile" title="Рейтинг файлов с повторными сбоями и отказами тестов (Bayesian v2)">
+          <button type="button" class="win-btn" role="tab" aria-selected="false" data-bugs-tab="fragile" data-action="setBugsSubTab" data-arg="fragile" title="Рейтинг файлов с повторными сбоями и отказами тестов (Bayesian v2)">
             <span>Хрупкие файлы</span>
             <span class="bento-tab-count" id="bugsTabCountFragile"></span>
           </button>
-          <button type="button" class="win-btn" data-bugs-tab="pitfalls" data-action="setBugsSubTab" data-arg="pitfalls" title="Журнал зафиксированных падений тестов и откатов (Pitfall Ledger)">
+          <button type="button" class="win-btn" role="tab" aria-selected="false" data-bugs-tab="pitfalls" data-action="setBugsSubTab" data-arg="pitfalls" title="Журнал зафиксированных падений тестов и откатов (Pitfall Ledger)">
             <span>Грабли сбоев</span>
             <span class="bento-tab-count" id="bugsTabCountPitfalls"></span>
           </button>
@@ -12791,9 +12798,9 @@
         <div class="bento-tile memory-hub-tile">
           <div class="bento-subtabs-head">
             <div class="bento-subtabs-bar" id="memorySubTabsBar" role="tablist" aria-label="Разделы базы опыта">
-              <button type="button" class="win-btn active" data-memory-tab="recipes" data-action="setMemorySubTab" data-arg="recipes" title="Успешные починки багов и прошлые эпизоды сессий">Рецепты побед</button>
-              <button type="button" class="win-btn" data-memory-tab="instincts" data-action="setMemorySubTab" data-arg="instincts" title="Повторяющиеся паттерны работы в проекте, готовые к превращению в постоянный навык SKILL.md">Инстинкты проекта</button>
-              <button type="button" class="win-btn" data-memory-tab="peers" data-action="setMemorySubTab" data-arg="peers" title="Связанные соседние репозитории для кросс-проектного поиска">Кросс-репо</button>
+              <button type="button" class="win-btn active" role="tab" aria-selected="true" data-memory-tab="recipes" data-action="setMemorySubTab" data-arg="recipes" title="Успешные починки багов и прошлые эпизоды сессий">Рецепты побед</button>
+              <button type="button" class="win-btn" role="tab" aria-selected="false" data-memory-tab="instincts" data-action="setMemorySubTab" data-arg="instincts" title="Повторяющиеся паттерны работы в проекте, готовые к превращению в постоянный навык SKILL.md">Инстинкты проекта</button>
+              <button type="button" class="win-btn" role="tab" aria-selected="false" data-memory-tab="peers" data-action="setMemorySubTab" data-arg="peers" title="Связанные соседние репозитории для кросс-проектного поиска">Кросс-репо</button>
             </div>
           </div>
 
@@ -13076,6 +13083,12 @@
     </div>
   </div>
 
+  <div class="plugin-update-toast" id="pluginUpdateToast" role="status" aria-live="polite" style="display: none;">
+    <span class="plugin-update-toast-dot" aria-hidden="true"></span>
+    <span class="plugin-update-toast-text" id="pluginUpdateToastText">Доступных обновлений нет</span>
+    <button type="button" class="plugin-update-toast-close" id="pluginUpdateToastCloseBtn" data-action="hidePluginUpdateToast" title="Закрыть уведомление" aria-label="Закрыть уведомление">✕</button>
+  </div>
+
   <!-- ИНТЕРАКТИВНАЯ КАРТА ПРОЕКТА (OBSIDIAN GRAPH + ИНЖЕНЕРНЫЙ ИНСПЕКТОР) -->
   <div class="pg-overlay" id="projectGraphModal" role="dialog" aria-modal="true" aria-labelledby="pgModalTitle">
     <div class="pg-header">
@@ -13313,7 +13326,7 @@
       <div class="tunnel-modal-head">
         <div class="tunnel-modal-title-group">
           <h3 class="tunnel-modal-title" id="changelogModalTitle">История изменений</h3>
-          <span class="tunnel-modal-pill" id="changelogCurrentBadge">v4.0.9</span>
+          <span class="tunnel-modal-pill" id="changelogCurrentBadge">v4.10.0</span>
         </div>
         <div class="tunnel-modal-head-actions">
           <a class="tunnel-modal-ext-link" id="changelogGithubLink" href="https://github.com/vaszuevvas-coder/antigravity-model-router/releases" target="_blank" rel="noopener noreferrer" title="Открыть страницу релизов на GitHub">GitHub ↗</a>
@@ -14851,8 +14864,9 @@
       }
     }
 
-    function applyUiLanguageDom(lang, force) {
+    function applyUiLanguageDom(lang, force, opts) {
       const valid = normalizeUiLanguage(lang);
+      const skipChangelog = Boolean(opts && opts.skipChangelogInvalidate);
       if (valid !== currentUiLanguage && typeof hideCustomTooltip === 'function') {
         hideCustomTooltip();
       }
@@ -14876,7 +14890,7 @@
       if (!alreadyApplied && document.body) {
         walkAndTranslateDom(document.body, valid);
       }
-      if (!alreadyApplied && typeof invalidateChangelogForLanguage === 'function') {
+      if (!alreadyApplied && !skipChangelog && typeof invalidateChangelogForLanguage === 'function') {
         invalidateChangelogForLanguage(valid);
       }
       _lastAppliedUiLang = valid;
@@ -14884,7 +14898,7 @@
 
     function applyUiLanguageToRenderedPanel(validLang) {
       const valid = normalizeUiLanguage(validLang);
-      applyUiLanguageDom(valid, true);
+      applyUiLanguageDom(valid, true, { skipChangelogInvalidate: true });
       if (currentState && typeof currentState === 'object') {
         currentState.uiLanguage = valid;
       }
@@ -14909,7 +14923,7 @@
       if (typeof flushAllRendersForLanguageChange === 'function') {
         flushAllRendersForLanguageChange();
       }
-      applyUiLanguageDom(valid, true);
+      applyUiLanguageDom(valid, true, { skipChangelogInvalidate: true });
       if (typeof applyPanelUiScaleDom === 'function') {
         applyPanelUiScaleDom((currentState && currentState.panelUiScale) || 'auto', false);
       }
@@ -14997,6 +15011,8 @@
     let _openWorkspacesInFlight = null;
     let _sidecarWsSubscribed = false;
     let _sidecarWsRefreshTimer = null;
+    let currentState = {};
+    let lastPayloadCache = null;
 
     function normalizeSidecarWorkspaceUris(res) {
       if (!Array.isArray(res)) return [];
@@ -15021,7 +15037,6 @@
     function ensureSidecarWorkspaceSubscription() {
       if (_sidecarWsSubscribed) return;
       if (window.sidecar && typeof window.sidecar.onWorkspaceChange === 'function') {
-        _sidecarWsSubscribed = true;
         try {
           window.sidecar.onWorkspaceChange(function (uris) {
             _openWorkspacesPollSeq = (typeof _openWorkspacesPollSeq === 'number' ? _openWorkspacesPollSeq : 0) + 1;
@@ -15030,7 +15045,7 @@
             const nextSig = nextList.join('|');
             _cachedSidecarOpenWorkspaces = nextList;
             _lastOpenWorkspacesPollAt = Date.now();
-            if (prevSig !== nextSig && _selectedWorkspaceMode === '__auto__' && lastPayloadCache) {
+            if (prevSig !== nextSig && _selectedWorkspaceMode === '__auto__' && typeof lastPayloadCache !== 'undefined' && lastPayloadCache) {
               if (_sidecarWsRefreshTimer) clearTimeout(_sidecarWsRefreshTimer);
               _sidecarWsRefreshTimer = setTimeout(function () {
                 _sidecarWsRefreshTimer = null;
@@ -15040,6 +15055,7 @@
               }, 25);
             }
           });
+          _sidecarWsSubscribed = true;
         } catch {}
       }
     }
@@ -15087,7 +15103,7 @@
                 const nextSig = nextList.join('|');
                 _cachedSidecarOpenWorkspaces = nextList;
                 _lastOpenWorkspacesPollAt = Date.now();
-                if (prevSig !== nextSig && _selectedWorkspaceMode === '__auto__' && lastPayloadCache) {
+                if (prevSig !== nextSig && _selectedWorkspaceMode === '__auto__' && typeof lastPayloadCache !== 'undefined' && lastPayloadCache) {
                   if (_sidecarWsRefreshTimer) clearTimeout(_sidecarWsRefreshTimer);
                   _sidecarWsRefreshTimer = setTimeout(function () {
                     _sidecarWsRefreshTimer = null;
@@ -15251,7 +15267,8 @@
         const sigParts = [getUiLanguage(), autoLabel, _selectedWorkspaceMode];
         for (let i = 0; i < list.length; i++) {
           const w = list[i];
-          sigParts.push([w.workspaceRoot, w.displayLabel || w.projectName, w.checkpointsCount || 0, w.status || ''].join(':'));
+          if (!w || !w.workspaceRoot) continue;
+          sigParts.push([w.workspaceRoot, w.displayLabel || w.projectName, w.checkpointsCount || 0, w.status || '', w.isOpenInIde ? 1 : 0].join(':'));
         }
         const nextSig = sigParts.join('|');
         if (sel.dataset.wsSig !== nextSig) {
@@ -15536,8 +15553,6 @@
       return nativeFetch(targetUrl, opts);
     }
 
-    let currentState = {};
-    let lastPayloadCache = null;
     let discoveredSkills = [];
     let currentSkillQuery = '';
     let detectedProjectInfo = null;
@@ -20928,7 +20943,7 @@
         _clientRamInactiveMisses = 0;
         return ramCache;
       }
-      if (ramCache && ramCache.active === true) {
+      if (ramCache && ramCache.active === true && !ramCache._isGraceSnap) {
         _lastActiveRamSnap = { ts: Date.now(), data: ramCache };
         _clientRamInactiveMisses = 0;
         return ramCache;
@@ -20940,10 +20955,14 @@
       ) {
         _clientRamInactiveMisses += 1;
         return Object.assign({}, _lastActiveRamSnap.data, {
+          _isGraceSnap: true,
           enabled: true,
           budgetMb: (ramCache && ramCache.budgetMb) || _lastActiveRamSnap.data.budgetMb,
           totalRamMb: (ramCache && ramCache.totalRamMb) || _lastActiveRamSnap.data.totalRamMb,
         });
+      }
+      if (ramCache && ramCache._isGraceSnap) {
+        return Object.assign({}, ramCache, { active: false, _isGraceSnap: false });
       }
       return ramCache;
     }
@@ -22023,12 +22042,22 @@
       }
       const chatSelect = document.getElementById('sel-gpuChatModel');
       const embedSelect = document.getElementById('sel-gpuEmbedModel');
+      const ctxInp = document.getElementById('inp-gpuContextTokens');
+      const rawCtxStr = String((ctxInp && ctxInp.value) ?? '').trim();
+      const rawCtxNum = rawCtxStr === '' ? NaN : Number(rawCtxStr);
+      const fallbackCtx = Number((currentState && currentState.gpuContextTokens) || 4096);
+      const safeCtxTokens = (Number.isFinite(rawCtxNum) && rawCtxNum > 0)
+        ? Math.max(2048, Math.min(32768, Math.round(rawCtxNum)))
+        : (Number.isFinite(fallbackCtx) && fallbackCtx >= 2048 ? Math.min(32768, Math.round(fallbackCtx)) : 4096);
+      if (ctxInp && (!Number.isFinite(rawCtxNum) || rawCtxNum <= 0)) {
+        ctxInp.value = String(safeCtxTokens);
+      }
       const patch = {
         gpuChatModel: String((chatSelect && chatSelect.value) || (currentState && currentState.gpuChatModel) || 'gemma4:12b').trim(),
         gpuEmbedModel: String((embedSelect && embedSelect.value) || (currentState && currentState.gpuEmbedModel) || 'qwen3-embedding:0.6b').trim(),
         gpuKeepAlive: String((document.getElementById('inp-gpuKeepAlive') || {}).value || '15m').trim(),
         gpuEmbedKeepAlive: String((document.getElementById('inp-gpuEmbedKeepAlive') || {}).value || '90m').trim(),
-        gpuContextTokens: Number((document.getElementById('inp-gpuContextTokens') || {}).value || 4096),
+        gpuContextTokens: safeCtxTokens,
         gpuOllamaDir: String((document.getElementById('inp-gpuOllamaDir') || {}).value || '').trim(),
         gpuModelsDir: String((document.getElementById('inp-gpuModelsDir') || {}).value || '').trim(),
       };
@@ -22188,6 +22217,10 @@
         menu.setAttribute('aria-hidden', 'true');
         const rect = menu.getBoundingClientRect ? menu.getBoundingClientRect() : null;
         if (rect && rect.height > 0 && typeof menu.animate === 'function' && !(typeof uiPrefersReducedMotion === 'function' && uiPrefersReducedMotion())) {
+          if (menu._lgSelAnim) {
+            try { menu._lgSelAnim.cancel(); } catch {}
+            menu._lgSelAnim = null;
+          }
           const seq = (menu._lgSelSeq || 0) + 1;
           menu._lgSelSeq = seq;
           const placeTop = menu.getAttribute('data-placement') === 'top';
@@ -22199,13 +22232,19 @@
               ],
               { duration: 130, easing: 'cubic-bezier(0.32, 0.72, 0, 1)' }
             );
+            menu._lgSelAnim = anim;
             anim.onfinish = function () {
+              if (menu._lgSelAnim === anim) menu._lgSelAnim = null;
               if (menu._lgSelSeq === seq && !menu.classList.contains('is-open')) {
                 menu.hidden = true;
                 menu.innerHTML = '';
               }
             };
+            anim.oncancel = function () {
+              if (menu._lgSelAnim === anim) menu._lgSelAnim = null;
+            };
           } catch {
+            menu._lgSelAnim = null;
             menu.hidden = true;
             menu.innerHTML = '';
           }
@@ -22314,6 +22353,10 @@
         menu.appendChild(emptyEl);
       }
 
+      if (menu._lgSelAnim) {
+        try { menu._lgSelAnim.cancel(); } catch {}
+        menu._lgSelAnim = null;
+      }
       menu._lgSelSeq = (menu._lgSelSeq || 0) + 1;
       menu.classList.remove('is-open');
       menu.hidden = false;
@@ -22424,10 +22467,26 @@
       const curEmbed = String((s && s.gpuEmbedModel) || (cfg && cfg.gpuEmbedModel) || 'qwen3-embedding:0.6b').trim();
       const loadedVramMb = Number((ollResolved && ollResolved.loadedVramMb) || 0);
 
+      const cfgEmbed = String((cfg && cfg.gpuEmbedModel) || 'qwen3-embedding:0.6b').trim();
+      const embedMatches = serverFit && serverFit.selectedEmbedModel !== undefined
+        ? String(serverFit.selectedEmbedModel || '') === curEmbed
+        : curEmbed === cfgEmbed;
+      const semMatches = (s && typeof s.gpuSemanticSearch === 'boolean' && cfg && typeof cfg.gpuSemanticSearch === 'boolean')
+        ? (s.gpuSemanticSearch === cfg.gpuSemanticSearch)
+        : !(s && s.gpuSemanticSearch === false && (!cfg || cfg.gpuSemanticSearch !== false));
+      const gpuEnabledMatches = (s && typeof s.gpuEnabled === 'boolean' && cfg && typeof cfg.gpuEnabled === 'boolean')
+        ? (s.gpuEnabled === cfg.gpuEnabled)
+        : true;
+      const loadedMatches = !serverFit || serverFit.loadedVramMb === undefined || Number(serverFit.loadedVramMb) === loadedVramMb;
+
       if (
         serverFit &&
         Number(serverFit.capMb) === capMb &&
-        String(serverFit.selectedChatModel || '') === curChat
+        String(serverFit.selectedChatModel || '') === curChat &&
+        embedMatches &&
+        semMatches &&
+        gpuEnabledMatches &&
+        loadedMatches
       ) {
         return serverFit;
       }
@@ -22962,35 +23021,46 @@
         }
         const chosen = data.dir || data.workspaceRoot || '';
         if (data.cancelled || !chosen) return;
+        const mInp = document.getElementById('inp-gpuModelsDir');
+        const oInp = document.getElementById('inp-gpuOllamaDir');
+        const prevModelsVal = mInp ? mInp.value : '';
+        const prevOllamaVal = oInp ? oInp.value : '';
+        let touchedModels = false;
+        let touchedOllama = false;
         const patch = {};
         if (cleanMode === 'models') {
           patch.gpuModelsDir = chosen;
-          const mInp = document.getElementById('inp-gpuModelsDir');
           if (mInp) {
             mInp.value = chosen;
             mInp.removeAttribute('data-dirty');
+            touchedModels = true;
           }
         } else {
           patch.gpuOllamaDir = chosen;
-          const oInp = document.getElementById('inp-gpuOllamaDir');
           if (oInp) {
             oInp.value = chosen;
             oInp.removeAttribute('data-dirty');
+            touchedOllama = true;
           }
-          const modelsInp = document.getElementById('inp-gpuModelsDir');
-          const curModels = String((modelsInp && modelsInp.value) || (currentState && currentState.gpuModelsDir) || '').trim();
+          const curModels = String((mInp && mInp.value) || (currentState && currentState.gpuModelsDir) || '').trim();
           const sep = chosen.indexOf('/') !== -1 && chosen.indexOf('\\') === -1 ? '/' : '\\';
           const derivedModels = chosen.replace(/[\\/]+$/, '') + sep + 'models';
           if (!curModels || curModels.toLowerCase().endsWith('\\models') || curModels.toLowerCase().endsWith('/models')) {
             patch.gpuModelsDir = derivedModels;
-            if (modelsInp) {
-              modelsInp.value = derivedModels;
-              modelsInp.removeAttribute('data-dirty');
+            if (mInp) {
+              mInp.value = derivedModels;
+              mInp.removeAttribute('data-dirty');
+              touchedModels = true;
             }
           }
         }
-        await updateState(patch);
-        flashStatus(L('Папка сохранена ✓', 'Folder saved ✓'));
+        const saved = await updateState(patch);
+        if (saved) {
+          flashStatus(L('Папка сохранена ✓', 'Folder saved ✓'));
+        } else {
+          if (touchedModels && mInp) mInp.value = prevModelsVal;
+          if (touchedOllama && oInp) oInp.value = prevOllamaVal;
+        }
       } catch {
         flashStatus(L('Ошибка выбора папки', 'Folder picker error'));
       }
@@ -23206,26 +23276,31 @@
             allowNewConversation: true,
           }),
         });
-        if (apiRes && apiRes.ok) {
-          const data = await apiRes.json();
-          if (data && data.ok) {
-            const targetCid = data.conversationId || directConvId || '';
-            if (data.mode === 'new_conversation') {
-              if (targetCid && shouldFocusNew) {
-                _activeFallbackSidecarConvId = targetCid;
-                focusSidecarConversationIfPossible(targetCid);
+        if (apiRes) {
+          let data = null;
+          try { data = await apiRes.json(); } catch {}
+          if (apiRes.ok) {
+            if (data && data.ok) {
+              const targetCid = data.conversationId || directConvId || '';
+              if (data.mode === 'new_conversation') {
+                if (targetCid && shouldFocusNew) {
+                  _activeFallbackSidecarConvId = targetCid;
+                  focusSidecarConversationIfPossible(targetCid);
+                }
+                const msgNew = newChatStatus || L('Открыт новый чат и отправлен запрос ✓', 'Opened a new chat and sent prompt ✓');
+                flashStatus(msgNew);
+                return { sent: true, copied: false, mode: 'new_conversation', conversationId: targetCid, statusText: msgNew, queue: data.queue || null };
               }
-              const msgNew = newChatStatus || L('Открыт новый чат и отправлен запрос ✓', 'Opened a new chat and sent prompt ✓');
-              flashStatus(msgNew);
-              return { sent: true, copied: false, mode: 'new_conversation', conversationId: targetCid, statusText: msgNew, queue: data.queue || null };
+              const msgSent = sentStatus || L('Запрос отправлен в активный чат ✓', 'Prompt sent to active chat ✓');
+              flashStatus(msgSent);
+              return { sent: true, copied: false, mode: 'existing_conversation', conversationId: targetCid, statusText: msgSent, queue: data.queue || null };
             }
-            const msgSent = sentStatus || L('Запрос отправлен в активный чат ✓', 'Prompt sent to active chat ✓');
-            flashStatus(msgSent);
-            return { sent: true, copied: false, mode: 'existing_conversation', conversationId: targetCid, statusText: msgSent, queue: data.queue || null };
-          }
-          if (data && data.error) lastErr = String(data.error);
-          if (data && data.dropped) {
-            return { sent: false, copied: false, dropped: true, mode: 'dropped', conversationId: '', statusText: lastErr || L('Старая задача сброшена очередью', 'Old queued task dropped'), error: lastErr, queue: data.queue || null };
+            if (data && data.error) lastErr = String(data.error);
+            if (data && data.dropped) {
+              return { sent: false, copied: false, dropped: true, mode: 'dropped', conversationId: '', statusText: lastErr || L('Старая задача сброшена очередью', 'Old queued task dropped'), error: lastErr, queue: data.queue || null };
+            }
+          } else {
+            lastErr = (data && data.error) ? String(data.error) : ('HTTP ' + apiRes.status);
           }
         }
       } catch (err) {
@@ -23234,13 +23309,21 @@
 
       // Direct client-side Sidecar SDK fallback (works even before server.mjs sidecar process restarts)
       if (canSendToSidecarChat()) {
-        try {
-          if (directConvId && typeof window.sidecar.agent.sendMessage === 'function') {
+        if (directConvId && typeof window.sidecar.agent.sendMessage === 'function') {
+          try {
             await window.sidecar.agent.sendMessage(promptText, directConvId);
             const msgDirect = sentStatus || L('Запрос отправлен в активный чат ✓', 'Prompt sent to active chat ✓');
             flashStatus(msgDirect);
             return { sent: true, copied: false, mode: 'existing_conversation', conversationId: directConvId, statusText: msgDirect };
+          } catch (sendErr) {
+            console.error(sendErr);
+            if (directConvId === _activeFallbackSidecarConvId) {
+              _activeFallbackSidecarConvId = '';
+            }
+            if (sendErr && sendErr.message) lastErr = String(sendErr.message);
           }
+        }
+        try {
           if (typeof window.sidecar.agent.startConversation === 'function') {
             const startRes = await window.sidecar.agent.startConversation(promptText);
             const startedCid = extractSidecarConvIdFromClientPayload(startRes, 0);
@@ -27544,17 +27627,9 @@
         }
       }
       const sig = gdComputeBugsSig();
-      if (list.length > 0) {
-        if (!_gdActiveTab.lite && sig !== _gdDismissedBugsSig) {
-          _gdActiveTab.lite = 'bugs';
-          _gdAutoOpenedBugsLite = true;
-        }
-      } else {
+      if (list.length === 0) {
         _gdDismissedBugsSig = '';
-        if (_gdActiveTab.lite === 'bugs' && _gdAutoOpenedBugsLite && !_latestWiretapFault) {
-          _gdActiveTab.lite = null;
-          _gdAutoOpenedBugsLite = false;
-        }
+        _gdAutoOpenedBugsLite = false;
       }
       renderGuardDock(null);
     }
@@ -27569,21 +27644,17 @@
 
     function toggleGuardTab(spec) {
       const parts = String(spec || '').split(':');
-      const surf = parts[0] === 'full' ? 'full' : 'lite';
-      const tab = parts[1] || 'bugs';
+      const surf = 'full';
+      const tab = (parts.length > 1 ? parts[1] : parts[0]) || 'bugs';
       if (GUARD_TABS.indexOf(tab) === -1) return;
       closeAllGuardMenus();
 
       let renderOpts = null;
       if (_gdActiveTab[surf] === tab) {
         _gdActiveTab[surf] = null;
-        if (surf === 'lite' && tab === 'bugs') {
-          _gdAutoOpenedBugsLite = false;
-          _gdDismissedBugsSig = gdComputeBugsSig();
-        }
       } else {
         _gdActiveTab[surf] = tab;
-        if (surf === 'full' && typeof closeSetupDoctor === 'function') {
+        if (typeof closeSetupDoctor === 'function') {
           const docBox = document.getElementById('setupDoctorBox');
           const docH = (docBox && docBox.style.display !== 'none')
             ? (typeof uiMeasureLayoutHeight === 'function'
@@ -27593,20 +27664,14 @@
           if (docH > 0) renderOpts = { prevHeightOverride: docH };
           closeSetupDoctor({ immediate: true });
         }
-        if (surf === 'lite' && tab === 'bugs') {
-          _gdAutoOpenedBugsLite = false;
-        }
       }
       renderGuardDock(null, renderOpts);
     }
 
-    function closeGuardDrawer(surface, opts) {
-      const surf = surface === 'full' ? 'full' : 'lite';
-      if (surf === 'lite' && _gdActiveTab.lite === 'bugs') {
-        _gdAutoOpenedBugsLite = false;
-        _gdDismissedBugsSig = gdComputeBugsSig();
-      }
-      _gdActiveTab[surf] = null;
+    function closeGuardDrawer(_surface, opts) {
+      _gdActiveTab.full = null;
+      _gdActiveTab.lite = null;
+      _gdAutoOpenedBugsLite = false;
       renderGuardDock(null, opts);
     }
 
@@ -27692,7 +27757,18 @@
           extraBtn = gdMakeActionBtn(L('↓ Щит', '↓ Shield'), 'jumpGuardFullSection', 'expertGuardrailsCard', '', L('Перейти к разделу AgentShield', 'Jump to AgentShield section'));
         }
         const list = Array.isArray(s.findings) ? s.findings : [];
-        if (list.length === 0) {
+        const shieldFailed = s.checked === false || Boolean(s.error);
+        if (shieldFailed && list.length === 0) {
+          const sErrTxt = s.error
+            ? String(s.error)
+            : L('Проверка AgentShield не выполнена — повторите сканирование.', 'AgentShield audit failed — retry scan.');
+          rows.push(
+            '<div class="gd-item-row">' +
+              '<div class="gd-item-left"><span class="gd-item-tag tone-warn">AgentShield</span><span class="gd-item-text" title="' + gdEsc(sErrTxt) + '">' + gdEsc(sErrTxt) + '</span></div>' +
+              '<div class="gd-item-btns">' + gdMakeActionBtn(L('Сканировать', 'Scan'), 'runGuardAudit', 'shield', '', L('Повторно проверить MCP, хуки и SKILL.md', 'Rescan MCP, hooks, and SKILL.md')) + '</div>' +
+            '</div>'
+          );
+        } else if (list.length === 0) {
           rows.push('<div class="gd-empty-note">' + L('✓ Конфиги MCP, хуки и SKILL.md чисты — утечек и инъекций нет.', '✓ MCP configs, hooks, and SKILL.md are clean — no leaks or injections.') + '</div>');
         } else {
           for (let i = 0; i < Math.min(4, list.length); i++) {
@@ -27838,6 +27914,17 @@
             '</div>'
           );
         }
+        if (Boolean(e.doctorError || e.error)) {
+          const eErrTxt = e.error
+            ? String(e.error)
+            : L('Ошибка проверки Health-Doctor — повторите проверку.', 'Health-Doctor check failed — retry check.');
+          rows.push(
+            '<div class="gd-item-row">' +
+              '<div class="gd-item-left"><span class="gd-item-tag tone-warn">' + L('Доктор', 'Doctor') + '</span><span class="gd-item-text" title="' + gdEsc(eErrTxt) + '">' + gdEsc(eErrTxt) + '</span></div>' +
+              '<div class="gd-item-btns">' + gdMakeActionBtn(L('Проверить', 'Check'), 'runGuardAudit', 'env', '', L('Перепроверить Health-Doctor, GATES.md и техдолг', 'Recheck Health-Doctor, GATES.md, and tech debt')) + '</div>' +
+            '</div>'
+          );
+        }
         if (rows.length === 0) {
           rows.push('<div class="gd-empty-note">' + L('✓ Службы RAM/GPU, GATES.md и техдолг shortcut: в порядке.', '✓ RAM/GPU runtime, GATES.md, and shortcut: tech debt are clean.') + '</div>');
         }
@@ -27882,7 +27969,7 @@
 
       const buckets = gdGetComputedBuckets();
       const model = gdBuildDrawerModel(activeTab, surf, buckets);
-      drawerEl.className = 'gd-drawer ' + (surf === 'lite' ? 'gd-lite-drawer' : 'gd-full-drawer') + ' tone-' + model.tone;
+      drawerEl.className = 'gd-drawer gd-full-drawer tone-' + model.tone;
       drawerEl.dataset.renderedTab = activeTab;
 
       headEl.innerHTML =
@@ -27893,19 +27980,7 @@
           '<button type="button" class="win-btn gd-mini-btn" data-action="closeGuardDrawer" data-arg="' + surf + '" aria-label="' + L('Закрыть карман', 'Close drawer') + '" title="' + L('Свернуть карман', 'Collapse drawer') + '">✕</button>' +
         '</div>';
 
-      if (surf === 'lite') {
-        const showSenNodes = activeTab === 'bugs';
-        if (liteSum) liteSum.style.display = showSenNodes ? 'block' : 'none';
-        if (liteFind) {
-          const hasSenItems = Array.isArray(_lastNormalizedSentinelFindings) && _lastNormalizedSentinelFindings.length > 0;
-          liteFind.style.display = (showSenNodes && hasSenItems) ? 'flex' : 'none';
-        }
-        // In lite bugs tab, skip empty-note if Sentinel findings are already displayed above
-        const skipEmptyForSen = showSenNodes && Array.isArray(_lastNormalizedSentinelFindings) && _lastNormalizedSentinelFindings.length > 0 && buckets.bugs.wiretapList.length === 0;
-        bodyEl.innerHTML = skipEmptyForSen ? '' : model.rows.join('');
-      } else {
-        bodyEl.innerHTML = model.rows.join('');
-      }
+      bodyEl.innerHTML = model.rows.join('');
 
       if (typeof animateDisclosurePanel === 'function') {
         animateDisclosurePanel(drawerEl, true, {
@@ -27952,10 +28027,11 @@
           body: JSON.stringify({ scope: targetScope }),
         });
         if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
-        const data = await res.json();
+        const data = res ? await res.json().catch(function () { return null; }) : null;
         if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
         if (!res || !res.ok || !data || data.ok === false) {
-          throw new Error((data && data.error) || L('Ошибка комплексной проверки', 'Guard audit failed'));
+          const statusSuffix = res && res.status ? (' (HTTP ' + res.status + ')') : '';
+          throw new Error((data && data.error) || (L('Ошибка комплексной проверки', 'Guard audit failed') + statusSuffix));
         }
         if (data.sentinel && typeof renderSentinelStatus === 'function') {
           if (lastPayloadCache) lastPayloadCache.sentinel = data.sentinel;
@@ -27969,8 +28045,7 @@
           if (lastPayloadCache) lastPayloadCache.guardPulse = data.guardPulse;
           _lastGuardPulse = data.guardPulse;
           if (targetScope !== 'all' && GUARD_TABS.indexOf(targetScope) >= 0) {
-            const isLiteNow = document.body && document.body.getAttribute('data-panel-view') === 'lite';
-            _gdActiveTab[isLiteNow ? 'lite' : 'full'] = targetScope;
+            _gdActiveTab.full = targetScope;
           }
           renderGuardDock(data.guardPulse);
         }
@@ -27994,9 +28069,10 @@
       try {
         const res = await panelFetch('/api/guard-pulse' + (force ? '?force=1' : ''), { method: 'GET' });
         if (typeof _gdResetEpoch === 'number' && (epoch !== _gdResetEpoch || reqSeq !== _gdPulseReqSeq)) return;
-        const data = await res.json();
+        if (!res || !res.ok) return;
+        const data = await res.json().catch(function () { return null; });
         if (typeof _gdResetEpoch === 'number' && (epoch !== _gdResetEpoch || reqSeq !== _gdPulseReqSeq)) return;
-        if (res && res.ok && data && data.ok && data.guardPulse) {
+        if (data && data.ok && data.guardPulse) {
           if (lastPayloadCache) lastPayloadCache.guardPulse = data.guardPulse;
           renderGuardDock(data.guardPulse);
         }
@@ -28013,10 +28089,11 @@
           body: '{}',
         });
         if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
-        const data = await res.json();
+        const data = res ? await res.json().catch(function () { return null; }) : null;
         if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
         if (!res || !res.ok || !data || data.ok === false) {
-          throw new Error((data && data.error) || L('Ошибка создания навыков', 'Evolution failed'));
+          const statusSuffix = res && res.status ? (' (HTTP ' + res.status + ')') : '';
+          throw new Error((data && data.error) || (L('Ошибка создания навыков', 'Evolution failed') + statusSuffix));
         }
         if (data.items && typeof renderProjectInstinctsList === 'function') {
           renderProjectInstinctsList(data.items);
@@ -28088,12 +28165,25 @@
         await runHealthDoctorFix(fixAction || 'fix_all');
       } else {
         try {
-          await panelFetch('/api/health-doctor/fix', {
+          const res = await panelFetch('/api/health-doctor/fix', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ fixAction: fixAction || 'fix_all' }),
           });
-        } catch {}
+          const data = res ? await res.json().catch(function () { return null; }) : null;
+          if (!res || !res.ok || !data || data.ok === false) {
+            const statusSuffix = res && res.status ? (' (HTTP ' + res.status + ')') : '';
+            throw new Error((data && data.error) || (L('Не удалось применить исправление Health-Doctor', 'Health-Doctor fix failed') + statusSuffix));
+          }
+          if (typeof flashStatus === 'function') {
+            flashStatus(L('Исправление Health-Doctor выполнено ✓', 'Health-Doctor fix completed ✓'));
+          }
+        } catch (err) {
+          console.error(err);
+          if (typeof flashStatus === 'function') {
+            flashStatus((err && err.message) || L('Ошибка исправления Health-Doctor', 'Health-Doctor fix error'));
+          }
+        }
       }
       await refreshGuardPulseSilent(true);
     }

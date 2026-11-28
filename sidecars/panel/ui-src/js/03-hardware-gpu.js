@@ -216,7 +216,7 @@
         _clientRamInactiveMisses = 0;
         return ramCache;
       }
-      if (ramCache && ramCache.active === true) {
+      if (ramCache && ramCache.active === true && !ramCache._isGraceSnap) {
         _lastActiveRamSnap = { ts: Date.now(), data: ramCache };
         _clientRamInactiveMisses = 0;
         return ramCache;
@@ -228,10 +228,14 @@
       ) {
         _clientRamInactiveMisses += 1;
         return Object.assign({}, _lastActiveRamSnap.data, {
+          _isGraceSnap: true,
           enabled: true,
           budgetMb: (ramCache && ramCache.budgetMb) || _lastActiveRamSnap.data.budgetMb,
           totalRamMb: (ramCache && ramCache.totalRamMb) || _lastActiveRamSnap.data.totalRamMb,
         });
+      }
+      if (ramCache && ramCache._isGraceSnap) {
+        return Object.assign({}, ramCache, { active: false, _isGraceSnap: false });
       }
       return ramCache;
     }
@@ -1311,12 +1315,22 @@
       }
       const chatSelect = document.getElementById('sel-gpuChatModel');
       const embedSelect = document.getElementById('sel-gpuEmbedModel');
+      const ctxInp = document.getElementById('inp-gpuContextTokens');
+      const rawCtxStr = String((ctxInp && ctxInp.value) ?? '').trim();
+      const rawCtxNum = rawCtxStr === '' ? NaN : Number(rawCtxStr);
+      const fallbackCtx = Number((currentState && currentState.gpuContextTokens) || 4096);
+      const safeCtxTokens = (Number.isFinite(rawCtxNum) && rawCtxNum > 0)
+        ? Math.max(2048, Math.min(32768, Math.round(rawCtxNum)))
+        : (Number.isFinite(fallbackCtx) && fallbackCtx >= 2048 ? Math.min(32768, Math.round(fallbackCtx)) : 4096);
+      if (ctxInp && (!Number.isFinite(rawCtxNum) || rawCtxNum <= 0)) {
+        ctxInp.value = String(safeCtxTokens);
+      }
       const patch = {
         gpuChatModel: String((chatSelect && chatSelect.value) || (currentState && currentState.gpuChatModel) || 'gemma4:12b').trim(),
         gpuEmbedModel: String((embedSelect && embedSelect.value) || (currentState && currentState.gpuEmbedModel) || 'qwen3-embedding:0.6b').trim(),
         gpuKeepAlive: String((document.getElementById('inp-gpuKeepAlive') || {}).value || '15m').trim(),
         gpuEmbedKeepAlive: String((document.getElementById('inp-gpuEmbedKeepAlive') || {}).value || '90m').trim(),
-        gpuContextTokens: Number((document.getElementById('inp-gpuContextTokens') || {}).value || 4096),
+        gpuContextTokens: safeCtxTokens,
         gpuOllamaDir: String((document.getElementById('inp-gpuOllamaDir') || {}).value || '').trim(),
         gpuModelsDir: String((document.getElementById('inp-gpuModelsDir') || {}).value || '').trim(),
       };
@@ -1476,6 +1490,10 @@
         menu.setAttribute('aria-hidden', 'true');
         const rect = menu.getBoundingClientRect ? menu.getBoundingClientRect() : null;
         if (rect && rect.height > 0 && typeof menu.animate === 'function' && !(typeof uiPrefersReducedMotion === 'function' && uiPrefersReducedMotion())) {
+          if (menu._lgSelAnim) {
+            try { menu._lgSelAnim.cancel(); } catch {}
+            menu._lgSelAnim = null;
+          }
           const seq = (menu._lgSelSeq || 0) + 1;
           menu._lgSelSeq = seq;
           const placeTop = menu.getAttribute('data-placement') === 'top';
@@ -1487,13 +1505,19 @@
               ],
               { duration: 130, easing: 'cubic-bezier(0.32, 0.72, 0, 1)' }
             );
+            menu._lgSelAnim = anim;
             anim.onfinish = function () {
+              if (menu._lgSelAnim === anim) menu._lgSelAnim = null;
               if (menu._lgSelSeq === seq && !menu.classList.contains('is-open')) {
                 menu.hidden = true;
                 menu.innerHTML = '';
               }
             };
+            anim.oncancel = function () {
+              if (menu._lgSelAnim === anim) menu._lgSelAnim = null;
+            };
           } catch {
+            menu._lgSelAnim = null;
             menu.hidden = true;
             menu.innerHTML = '';
           }
@@ -1602,6 +1626,10 @@
         menu.appendChild(emptyEl);
       }
 
+      if (menu._lgSelAnim) {
+        try { menu._lgSelAnim.cancel(); } catch {}
+        menu._lgSelAnim = null;
+      }
       menu._lgSelSeq = (menu._lgSelSeq || 0) + 1;
       menu.classList.remove('is-open');
       menu.hidden = false;
@@ -1712,10 +1740,26 @@
       const curEmbed = String((s && s.gpuEmbedModel) || (cfg && cfg.gpuEmbedModel) || 'qwen3-embedding:0.6b').trim();
       const loadedVramMb = Number((ollResolved && ollResolved.loadedVramMb) || 0);
 
+      const cfgEmbed = String((cfg && cfg.gpuEmbedModel) || 'qwen3-embedding:0.6b').trim();
+      const embedMatches = serverFit && serverFit.selectedEmbedModel !== undefined
+        ? String(serverFit.selectedEmbedModel || '') === curEmbed
+        : curEmbed === cfgEmbed;
+      const semMatches = (s && typeof s.gpuSemanticSearch === 'boolean' && cfg && typeof cfg.gpuSemanticSearch === 'boolean')
+        ? (s.gpuSemanticSearch === cfg.gpuSemanticSearch)
+        : !(s && s.gpuSemanticSearch === false && (!cfg || cfg.gpuSemanticSearch !== false));
+      const gpuEnabledMatches = (s && typeof s.gpuEnabled === 'boolean' && cfg && typeof cfg.gpuEnabled === 'boolean')
+        ? (s.gpuEnabled === cfg.gpuEnabled)
+        : true;
+      const loadedMatches = !serverFit || serverFit.loadedVramMb === undefined || Number(serverFit.loadedVramMb) === loadedVramMb;
+
       if (
         serverFit &&
         Number(serverFit.capMb) === capMb &&
-        String(serverFit.selectedChatModel || '') === curChat
+        String(serverFit.selectedChatModel || '') === curChat &&
+        embedMatches &&
+        semMatches &&
+        gpuEnabledMatches &&
+        loadedMatches
       ) {
         return serverFit;
       }
@@ -2250,35 +2294,46 @@
         }
         const chosen = data.dir || data.workspaceRoot || '';
         if (data.cancelled || !chosen) return;
+        const mInp = document.getElementById('inp-gpuModelsDir');
+        const oInp = document.getElementById('inp-gpuOllamaDir');
+        const prevModelsVal = mInp ? mInp.value : '';
+        const prevOllamaVal = oInp ? oInp.value : '';
+        let touchedModels = false;
+        let touchedOllama = false;
         const patch = {};
         if (cleanMode === 'models') {
           patch.gpuModelsDir = chosen;
-          const mInp = document.getElementById('inp-gpuModelsDir');
           if (mInp) {
             mInp.value = chosen;
             mInp.removeAttribute('data-dirty');
+            touchedModels = true;
           }
         } else {
           patch.gpuOllamaDir = chosen;
-          const oInp = document.getElementById('inp-gpuOllamaDir');
           if (oInp) {
             oInp.value = chosen;
             oInp.removeAttribute('data-dirty');
+            touchedOllama = true;
           }
-          const modelsInp = document.getElementById('inp-gpuModelsDir');
-          const curModels = String((modelsInp && modelsInp.value) || (currentState && currentState.gpuModelsDir) || '').trim();
+          const curModels = String((mInp && mInp.value) || (currentState && currentState.gpuModelsDir) || '').trim();
           const sep = chosen.indexOf('/') !== -1 && chosen.indexOf('\\') === -1 ? '/' : '\\';
           const derivedModels = chosen.replace(/[\\/]+$/, '') + sep + 'models';
           if (!curModels || curModels.toLowerCase().endsWith('\\models') || curModels.toLowerCase().endsWith('/models')) {
             patch.gpuModelsDir = derivedModels;
-            if (modelsInp) {
-              modelsInp.value = derivedModels;
-              modelsInp.removeAttribute('data-dirty');
+            if (mInp) {
+              mInp.value = derivedModels;
+              mInp.removeAttribute('data-dirty');
+              touchedModels = true;
             }
           }
         }
-        await updateState(patch);
-        flashStatus(L('Папка сохранена ✓', 'Folder saved ✓'));
+        const saved = await updateState(patch);
+        if (saved) {
+          flashStatus(L('Папка сохранена ✓', 'Folder saved ✓'));
+        } else {
+          if (touchedModels && mInp) mInp.value = prevModelsVal;
+          if (touchedOllama && oInp) oInp.value = prevOllamaVal;
+        }
       } catch {
         flashStatus(L('Ошибка выбора папки', 'Folder picker error'));
       }
@@ -2494,26 +2549,31 @@
             allowNewConversation: true,
           }),
         });
-        if (apiRes && apiRes.ok) {
-          const data = await apiRes.json();
-          if (data && data.ok) {
-            const targetCid = data.conversationId || directConvId || '';
-            if (data.mode === 'new_conversation') {
-              if (targetCid && shouldFocusNew) {
-                _activeFallbackSidecarConvId = targetCid;
-                focusSidecarConversationIfPossible(targetCid);
+        if (apiRes) {
+          let data = null;
+          try { data = await apiRes.json(); } catch {}
+          if (apiRes.ok) {
+            if (data && data.ok) {
+              const targetCid = data.conversationId || directConvId || '';
+              if (data.mode === 'new_conversation') {
+                if (targetCid && shouldFocusNew) {
+                  _activeFallbackSidecarConvId = targetCid;
+                  focusSidecarConversationIfPossible(targetCid);
+                }
+                const msgNew = newChatStatus || L('Открыт новый чат и отправлен запрос ✓', 'Opened a new chat and sent prompt ✓');
+                flashStatus(msgNew);
+                return { sent: true, copied: false, mode: 'new_conversation', conversationId: targetCid, statusText: msgNew, queue: data.queue || null };
               }
-              const msgNew = newChatStatus || L('Открыт новый чат и отправлен запрос ✓', 'Opened a new chat and sent prompt ✓');
-              flashStatus(msgNew);
-              return { sent: true, copied: false, mode: 'new_conversation', conversationId: targetCid, statusText: msgNew, queue: data.queue || null };
+              const msgSent = sentStatus || L('Запрос отправлен в активный чат ✓', 'Prompt sent to active chat ✓');
+              flashStatus(msgSent);
+              return { sent: true, copied: false, mode: 'existing_conversation', conversationId: targetCid, statusText: msgSent, queue: data.queue || null };
             }
-            const msgSent = sentStatus || L('Запрос отправлен в активный чат ✓', 'Prompt sent to active chat ✓');
-            flashStatus(msgSent);
-            return { sent: true, copied: false, mode: 'existing_conversation', conversationId: targetCid, statusText: msgSent, queue: data.queue || null };
-          }
-          if (data && data.error) lastErr = String(data.error);
-          if (data && data.dropped) {
-            return { sent: false, copied: false, dropped: true, mode: 'dropped', conversationId: '', statusText: lastErr || L('Старая задача сброшена очередью', 'Old queued task dropped'), error: lastErr, queue: data.queue || null };
+            if (data && data.error) lastErr = String(data.error);
+            if (data && data.dropped) {
+              return { sent: false, copied: false, dropped: true, mode: 'dropped', conversationId: '', statusText: lastErr || L('Старая задача сброшена очередью', 'Old queued task dropped'), error: lastErr, queue: data.queue || null };
+            }
+          } else {
+            lastErr = (data && data.error) ? String(data.error) : ('HTTP ' + apiRes.status);
           }
         }
       } catch (err) {
@@ -2522,13 +2582,21 @@
 
       // Direct client-side Sidecar SDK fallback (works even before server.mjs sidecar process restarts)
       if (canSendToSidecarChat()) {
-        try {
-          if (directConvId && typeof window.sidecar.agent.sendMessage === 'function') {
+        if (directConvId && typeof window.sidecar.agent.sendMessage === 'function') {
+          try {
             await window.sidecar.agent.sendMessage(promptText, directConvId);
             const msgDirect = sentStatus || L('Запрос отправлен в активный чат ✓', 'Prompt sent to active chat ✓');
             flashStatus(msgDirect);
             return { sent: true, copied: false, mode: 'existing_conversation', conversationId: directConvId, statusText: msgDirect };
+          } catch (sendErr) {
+            console.error(sendErr);
+            if (directConvId === _activeFallbackSidecarConvId) {
+              _activeFallbackSidecarConvId = '';
+            }
+            if (sendErr && sendErr.message) lastErr = String(sendErr.message);
           }
+        }
+        try {
           if (typeof window.sidecar.agent.startConversation === 'function') {
             const startRes = await window.sidecar.agent.startConversation(promptText);
             const startedCid = extractSidecarConvIdFromClientPayload(startRes, 0);

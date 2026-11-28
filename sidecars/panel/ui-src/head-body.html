@@ -238,12 +238,6 @@
       </div>
     </header>
 
-    <div class="plugin-update-toast" id="pluginUpdateToast" role="status" aria-live="polite" style="display: none;">
-      <span class="plugin-update-toast-dot" aria-hidden="true"></span>
-      <span class="plugin-update-toast-text" id="pluginUpdateToastText">Доступных обновлений нет</span>
-      <button type="button" class="plugin-update-toast-close" id="pluginUpdateToastCloseBtn" data-action="hidePluginUpdateToast" title="Закрыть уведомление" aria-label="Закрыть уведомление">✕</button>
-    </div>
-
     <div class="full-workspace-shell" id="fullWorkspaceShell">
       <!-- Левое вертикальное меню 7 категорий + Единый профиль -->
       <aside class="full-left-rail" id="fullTabsBar">
@@ -390,29 +384,29 @@
 
         <!-- Выбор режима 50/50 -->
         <div class="bento-mode-grid">
-          <div id="mode-advisor" class="mode-card" data-action="setAdvisorMode" data-arg="true">
-            <div class="card-head">
-              <div class="card-name" title="Что делает: перед началом правок оценивает масштаб задачи (S/M/L/XL), подбирает модель и при необходимости задаёт уточняющие вопросы.
+          <button type="button" id="mode-advisor" class="mode-card" data-action="setAdvisorMode" data-arg="true">
+            <span class="card-head">
+              <span class="card-name" title="Что делает: перед началом правок оценивает масштаб задачи (S/M/L/XL), подбирает модель и при необходимости задаёт уточняющие вопросы.
 Зачем: защищает от поспешных переделок на сложных задачах и перерасхода квоты.">
                 <span class="win-radio"></span>
                 <span>Интерактивный советник</span>
-              </div>
+              </span>
               <span class="badge">Рекомендуется</span>
-            </div>
-            <div class="bento-mode-sub">План и развилки до кода</div>
-          </div>
+            </span>
+            <span class="bento-mode-sub">План и развилки до кода</span>
+          </button>
 
-          <div id="mode-autopilot" class="mode-card" data-action="setAdvisorMode" data-arg="false">
-            <div class="card-head">
-              <div class="card-name" title="Что делает: агент сразу приступает к выполнению по выбранному профилю маршрутизации без стартовых вопросов.
+          <button type="button" id="mode-autopilot" class="mode-card" data-action="setAdvisorMode" data-arg="false">
+            <span class="card-head">
+              <span class="card-name" title="Что делает: агент сразу приступает к выполнению по выбранному профилю маршрутизации без стартовых вопросов.
 Зачем: удобно, когда вы хотите максимальную скорость без остановок на подтверждение плана.">
                 <span class="win-radio"></span>
                 <span>Тихий автопилот</span>
-              </div>
+              </span>
               <span class="badge badge-autopilot">Без вопросов</span>
-            </div>
-            <div class="bento-mode-sub">Сразу в работу по шаблону</div>
-          </div>
+            </span>
+            <span class="bento-mode-sub">Сразу в работу по шаблону</span>
+          </button>
         </div>
 
         <!-- Параметры выбранного режима (100% ширины) -->
@@ -1089,28 +1083,28 @@
             <span>Ollama Endpoint (loopback):</span>
             <input type="text" id="inp-gpuEndpoint" class="lg-input" placeholder="http://127.0.0.1:11434" />
           </label>
-          <label style="display:flex; flex-direction:column; gap:3px;">
-            <span title="Сколько времени модели остаются в VRAM после запроса (Keep-Alive) и размер контекста Ollama">Keep-Alive (Chat / Embed) и Контекст:</span>
+          <div style="display:flex; flex-direction:column; gap:3px;">
+            <label for="inp-gpuKeepAlive" title="Сколько времени модели остаются в VRAM после запроса (Keep-Alive) и размер контекста Ollama">Keep-Alive (Chat / Embed) и Контекст:</label>
             <div style="display:flex; gap:5px;">
-              <input type="text" id="inp-gpuKeepAlive" class="lg-input" placeholder="15m" title="Keep-Alive для Chat-модели" style="width:27%;" />
-              <input type="text" id="inp-gpuEmbedKeepAlive" class="lg-input" placeholder="90m" title="Keep-Alive для Embed-модели (gpuEmbedKeepAlive)" style="width:27%;" />
-              <input type="number" id="inp-gpuContextTokens" class="lg-input" min="2048" max="32768" step="1024" placeholder="4096" title="Окно контекста Ollama (gpuContextTokens)" style="width:46%;" />
+              <input type="text" id="inp-gpuKeepAlive" class="lg-input" placeholder="15m" aria-label="Keep-Alive для Chat-модели" title="Keep-Alive для Chat-модели" style="width:27%;" />
+              <input type="text" id="inp-gpuEmbedKeepAlive" class="lg-input" placeholder="90m" aria-label="Keep-Alive для Embed-модели (gpuEmbedKeepAlive)" title="Keep-Alive для Embed-модели (gpuEmbedKeepAlive)" style="width:27%;" />
+              <input type="number" id="inp-gpuContextTokens" class="lg-input" min="2048" max="32768" step="1024" placeholder="4096" aria-label="Окно контекста Ollama (gpuContextTokens)" title="Окно контекста Ollama (gpuContextTokens)" style="width:46%;" />
             </div>
-          </label>
-          <label style="grid-column: 1 / -1; display:flex; flex-direction:column; gap:3px;">
-            <span>Папка программы Ollama (<code>gpuOllamaDir</code>):</span>
+          </div>
+          <div style="grid-column: 1 / -1; display:flex; flex-direction:column; gap:3px;">
+            <label for="inp-gpuOllamaDir">Папка программы Ollama (<code>gpuOllamaDir</code>):</label>
             <div class="expert-dir-row">
               <input type="text" id="inp-gpuOllamaDir" class="lg-input" placeholder="По умолчанию (AppData / Program Files / PATH)" />
               <button type="button" class="win-btn expert-dir-pick-btn" id="btnPickExpertOllamaDir" data-action="pickGpuFolder" data-arg="ollama" title="Выбрать папку установки Ollama">Папка…</button>
             </div>
-          </label>
-          <label style="grid-column: 1 / -1; display:flex; flex-direction:column; gap:3px;">
-            <span>Папка моделей Ollama (<code>gpuModelsDir</code>):</span>
+          </div>
+          <div style="grid-column: 1 / -1; display:flex; flex-direction:column; gap:3px;">
+            <label for="inp-gpuModelsDir">Папка моделей Ollama (<code>gpuModelsDir</code>):</label>
             <div class="expert-dir-row">
               <input type="text" id="inp-gpuModelsDir" class="lg-input" placeholder="Авто (OLLAMA_MODELS / ~/.ollama/models)" />
               <button type="button" class="win-btn expert-dir-pick-btn" id="btnPickExpertModelsDir" data-action="pickGpuFolder" data-arg="models" title="Выбрать папку хранения моделей Ollama">Папка…</button>
             </div>
-          </label>
+          </div>
         </div>
         <div class="expert-gpu-actions">
           <button type="button" class="win-btn" data-action="saveExpertGpuConfig" title="Сохранить изменённые параметры Ollama, моделей и лимита In-RAM в настройки плагина">Применить параметры Ollama / RAM</button>
@@ -1324,15 +1318,15 @@
 
         <!-- Внутренний переключатель списков Багов -->
         <div class="bento-subtabs-bar" id="bugsSubTabsBar" role="tablist" aria-label="Списки диагностики">
-          <button type="button" class="win-btn active" data-bugs-tab="snaps" data-action="setBugsSubTab" data-arg="snaps" title="Резервные снимки файлов, откат ходов и Git-песочницы">
+          <button type="button" class="win-btn active" role="tab" aria-selected="true" data-bugs-tab="snaps" data-action="setBugsSubTab" data-arg="snaps" title="Резервные снимки файлов, откат ходов и Git-песочницы">
             <span>Снимки и откат</span>
             <span class="bento-tab-count" id="bugsTabCountSnaps"></span>
           </button>
-          <button type="button" class="win-btn" data-bugs-tab="fragile" data-action="setBugsSubTab" data-arg="fragile" title="Рейтинг файлов с повторными сбоями и отказами тестов (Bayesian v2)">
+          <button type="button" class="win-btn" role="tab" aria-selected="false" data-bugs-tab="fragile" data-action="setBugsSubTab" data-arg="fragile" title="Рейтинг файлов с повторными сбоями и отказами тестов (Bayesian v2)">
             <span>Хрупкие файлы</span>
             <span class="bento-tab-count" id="bugsTabCountFragile"></span>
           </button>
-          <button type="button" class="win-btn" data-bugs-tab="pitfalls" data-action="setBugsSubTab" data-arg="pitfalls" title="Журнал зафиксированных падений тестов и откатов (Pitfall Ledger)">
+          <button type="button" class="win-btn" role="tab" aria-selected="false" data-bugs-tab="pitfalls" data-action="setBugsSubTab" data-arg="pitfalls" title="Журнал зафиксированных падений тестов и откатов (Pitfall Ledger)">
             <span>Грабли сбоев</span>
             <span class="bento-tab-count" id="bugsTabCountPitfalls"></span>
           </button>
@@ -1579,9 +1573,9 @@
         <div class="bento-tile memory-hub-tile">
           <div class="bento-subtabs-head">
             <div class="bento-subtabs-bar" id="memorySubTabsBar" role="tablist" aria-label="Разделы базы опыта">
-              <button type="button" class="win-btn active" data-memory-tab="recipes" data-action="setMemorySubTab" data-arg="recipes" title="Успешные починки багов и прошлые эпизоды сессий">Рецепты побед</button>
-              <button type="button" class="win-btn" data-memory-tab="instincts" data-action="setMemorySubTab" data-arg="instincts" title="Повторяющиеся паттерны работы в проекте, готовые к превращению в постоянный навык SKILL.md">Инстинкты проекта</button>
-              <button type="button" class="win-btn" data-memory-tab="peers" data-action="setMemorySubTab" data-arg="peers" title="Связанные соседние репозитории для кросс-проектного поиска">Кросс-репо</button>
+              <button type="button" class="win-btn active" role="tab" aria-selected="true" data-memory-tab="recipes" data-action="setMemorySubTab" data-arg="recipes" title="Успешные починки багов и прошлые эпизоды сессий">Рецепты побед</button>
+              <button type="button" class="win-btn" role="tab" aria-selected="false" data-memory-tab="instincts" data-action="setMemorySubTab" data-arg="instincts" title="Повторяющиеся паттерны работы в проекте, готовые к превращению в постоянный навык SKILL.md">Инстинкты проекта</button>
+              <button type="button" class="win-btn" role="tab" aria-selected="false" data-memory-tab="peers" data-action="setMemorySubTab" data-arg="peers" title="Связанные соседние репозитории для кросс-проектного поиска">Кросс-репо</button>
             </div>
           </div>
 
@@ -1864,6 +1858,12 @@
     </div>
   </div>
 
+  <div class="plugin-update-toast" id="pluginUpdateToast" role="status" aria-live="polite" style="display: none;">
+    <span class="plugin-update-toast-dot" aria-hidden="true"></span>
+    <span class="plugin-update-toast-text" id="pluginUpdateToastText">Доступных обновлений нет</span>
+    <button type="button" class="plugin-update-toast-close" id="pluginUpdateToastCloseBtn" data-action="hidePluginUpdateToast" title="Закрыть уведомление" aria-label="Закрыть уведомление">✕</button>
+  </div>
+
   <!-- ИНТЕРАКТИВНАЯ КАРТА ПРОЕКТА (OBSIDIAN GRAPH + ИНЖЕНЕРНЫЙ ИНСПЕКТОР) -->
   <div class="pg-overlay" id="projectGraphModal" role="dialog" aria-modal="true" aria-labelledby="pgModalTitle">
     <div class="pg-header">
@@ -2101,7 +2101,7 @@
       <div class="tunnel-modal-head">
         <div class="tunnel-modal-title-group">
           <h3 class="tunnel-modal-title" id="changelogModalTitle">История изменений</h3>
-          <span class="tunnel-modal-pill" id="changelogCurrentBadge">v4.0.9</span>
+          <span class="tunnel-modal-pill" id="changelogCurrentBadge">v4.10.0</span>
         </div>
         <div class="tunnel-modal-head-actions">
           <a class="tunnel-modal-ext-link" id="changelogGithubLink" href="https://github.com/vaszuevvas-coder/antigravity-model-router/releases" target="_blank" rel="noopener noreferrer" title="Открыть страницу релизов на GitHub">GitHub ↗</a>

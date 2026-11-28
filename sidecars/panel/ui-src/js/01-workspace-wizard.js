@@ -15,6 +15,8 @@
     let _openWorkspacesInFlight = null;
     let _sidecarWsSubscribed = false;
     let _sidecarWsRefreshTimer = null;
+    let currentState = {};
+    let lastPayloadCache = null;
 
     function normalizeSidecarWorkspaceUris(res) {
       if (!Array.isArray(res)) return [];
@@ -39,7 +41,6 @@
     function ensureSidecarWorkspaceSubscription() {
       if (_sidecarWsSubscribed) return;
       if (window.sidecar && typeof window.sidecar.onWorkspaceChange === 'function') {
-        _sidecarWsSubscribed = true;
         try {
           window.sidecar.onWorkspaceChange(function (uris) {
             _openWorkspacesPollSeq = (typeof _openWorkspacesPollSeq === 'number' ? _openWorkspacesPollSeq : 0) + 1;
@@ -48,7 +49,7 @@
             const nextSig = nextList.join('|');
             _cachedSidecarOpenWorkspaces = nextList;
             _lastOpenWorkspacesPollAt = Date.now();
-            if (prevSig !== nextSig && _selectedWorkspaceMode === '__auto__' && lastPayloadCache) {
+            if (prevSig !== nextSig && _selectedWorkspaceMode === '__auto__' && typeof lastPayloadCache !== 'undefined' && lastPayloadCache) {
               if (_sidecarWsRefreshTimer) clearTimeout(_sidecarWsRefreshTimer);
               _sidecarWsRefreshTimer = setTimeout(function () {
                 _sidecarWsRefreshTimer = null;
@@ -58,6 +59,7 @@
               }, 25);
             }
           });
+          _sidecarWsSubscribed = true;
         } catch {}
       }
     }
@@ -105,7 +107,7 @@
                 const nextSig = nextList.join('|');
                 _cachedSidecarOpenWorkspaces = nextList;
                 _lastOpenWorkspacesPollAt = Date.now();
-                if (prevSig !== nextSig && _selectedWorkspaceMode === '__auto__' && lastPayloadCache) {
+                if (prevSig !== nextSig && _selectedWorkspaceMode === '__auto__' && typeof lastPayloadCache !== 'undefined' && lastPayloadCache) {
                   if (_sidecarWsRefreshTimer) clearTimeout(_sidecarWsRefreshTimer);
                   _sidecarWsRefreshTimer = setTimeout(function () {
                     _sidecarWsRefreshTimer = null;
@@ -269,7 +271,8 @@
         const sigParts = [getUiLanguage(), autoLabel, _selectedWorkspaceMode];
         for (let i = 0; i < list.length; i++) {
           const w = list[i];
-          sigParts.push([w.workspaceRoot, w.displayLabel || w.projectName, w.checkpointsCount || 0, w.status || ''].join(':'));
+          if (!w || !w.workspaceRoot) continue;
+          sigParts.push([w.workspaceRoot, w.displayLabel || w.projectName, w.checkpointsCount || 0, w.status || '', w.isOpenInIde ? 1 : 0].join(':'));
         }
         const nextSig = sigParts.join('|');
         if (sel.dataset.wsSig !== nextSig) {
@@ -554,8 +557,6 @@
       return nativeFetch(targetUrl, opts);
     }
 
-    let currentState = {};
-    let lastPayloadCache = null;
     let discoveredSkills = [];
     let currentSkillQuery = '';
     let detectedProjectInfo = null;

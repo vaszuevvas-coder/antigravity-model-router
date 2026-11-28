@@ -235,17 +235,9 @@
         }
       }
       const sig = gdComputeBugsSig();
-      if (list.length > 0) {
-        if (!_gdActiveTab.lite && sig !== _gdDismissedBugsSig) {
-          _gdActiveTab.lite = 'bugs';
-          _gdAutoOpenedBugsLite = true;
-        }
-      } else {
+      if (list.length === 0) {
         _gdDismissedBugsSig = '';
-        if (_gdActiveTab.lite === 'bugs' && _gdAutoOpenedBugsLite && !_latestWiretapFault) {
-          _gdActiveTab.lite = null;
-          _gdAutoOpenedBugsLite = false;
-        }
+        _gdAutoOpenedBugsLite = false;
       }
       renderGuardDock(null);
     }
@@ -260,21 +252,17 @@
 
     function toggleGuardTab(spec) {
       const parts = String(spec || '').split(':');
-      const surf = parts[0] === 'full' ? 'full' : 'lite';
-      const tab = parts[1] || 'bugs';
+      const surf = 'full';
+      const tab = (parts.length > 1 ? parts[1] : parts[0]) || 'bugs';
       if (GUARD_TABS.indexOf(tab) === -1) return;
       closeAllGuardMenus();
 
       let renderOpts = null;
       if (_gdActiveTab[surf] === tab) {
         _gdActiveTab[surf] = null;
-        if (surf === 'lite' && tab === 'bugs') {
-          _gdAutoOpenedBugsLite = false;
-          _gdDismissedBugsSig = gdComputeBugsSig();
-        }
       } else {
         _gdActiveTab[surf] = tab;
-        if (surf === 'full' && typeof closeSetupDoctor === 'function') {
+        if (typeof closeSetupDoctor === 'function') {
           const docBox = document.getElementById('setupDoctorBox');
           const docH = (docBox && docBox.style.display !== 'none')
             ? (typeof uiMeasureLayoutHeight === 'function'
@@ -284,20 +272,14 @@
           if (docH > 0) renderOpts = { prevHeightOverride: docH };
           closeSetupDoctor({ immediate: true });
         }
-        if (surf === 'lite' && tab === 'bugs') {
-          _gdAutoOpenedBugsLite = false;
-        }
       }
       renderGuardDock(null, renderOpts);
     }
 
-    function closeGuardDrawer(surface, opts) {
-      const surf = surface === 'full' ? 'full' : 'lite';
-      if (surf === 'lite' && _gdActiveTab.lite === 'bugs') {
-        _gdAutoOpenedBugsLite = false;
-        _gdDismissedBugsSig = gdComputeBugsSig();
-      }
-      _gdActiveTab[surf] = null;
+    function closeGuardDrawer(_surface, opts) {
+      _gdActiveTab.full = null;
+      _gdActiveTab.lite = null;
+      _gdAutoOpenedBugsLite = false;
       renderGuardDock(null, opts);
     }
 
@@ -383,7 +365,18 @@
           extraBtn = gdMakeActionBtn(L('↓ Щит', '↓ Shield'), 'jumpGuardFullSection', 'expertGuardrailsCard', '', L('Перейти к разделу AgentShield', 'Jump to AgentShield section'));
         }
         const list = Array.isArray(s.findings) ? s.findings : [];
-        if (list.length === 0) {
+        const shieldFailed = s.checked === false || Boolean(s.error);
+        if (shieldFailed && list.length === 0) {
+          const sErrTxt = s.error
+            ? String(s.error)
+            : L('Проверка AgentShield не выполнена — повторите сканирование.', 'AgentShield audit failed — retry scan.');
+          rows.push(
+            '<div class="gd-item-row">' +
+              '<div class="gd-item-left"><span class="gd-item-tag tone-warn">AgentShield</span><span class="gd-item-text" title="' + gdEsc(sErrTxt) + '">' + gdEsc(sErrTxt) + '</span></div>' +
+              '<div class="gd-item-btns">' + gdMakeActionBtn(L('Сканировать', 'Scan'), 'runGuardAudit', 'shield', '', L('Повторно проверить MCP, хуки и SKILL.md', 'Rescan MCP, hooks, and SKILL.md')) + '</div>' +
+            '</div>'
+          );
+        } else if (list.length === 0) {
           rows.push('<div class="gd-empty-note">' + L('✓ Конфиги MCP, хуки и SKILL.md чисты — утечек и инъекций нет.', '✓ MCP configs, hooks, and SKILL.md are clean — no leaks or injections.') + '</div>');
         } else {
           for (let i = 0; i < Math.min(4, list.length); i++) {
@@ -529,6 +522,17 @@
             '</div>'
           );
         }
+        if (Boolean(e.doctorError || e.error)) {
+          const eErrTxt = e.error
+            ? String(e.error)
+            : L('Ошибка проверки Health-Doctor — повторите проверку.', 'Health-Doctor check failed — retry check.');
+          rows.push(
+            '<div class="gd-item-row">' +
+              '<div class="gd-item-left"><span class="gd-item-tag tone-warn">' + L('Доктор', 'Doctor') + '</span><span class="gd-item-text" title="' + gdEsc(eErrTxt) + '">' + gdEsc(eErrTxt) + '</span></div>' +
+              '<div class="gd-item-btns">' + gdMakeActionBtn(L('Проверить', 'Check'), 'runGuardAudit', 'env', '', L('Перепроверить Health-Doctor, GATES.md и техдолг', 'Recheck Health-Doctor, GATES.md, and tech debt')) + '</div>' +
+            '</div>'
+          );
+        }
         if (rows.length === 0) {
           rows.push('<div class="gd-empty-note">' + L('✓ Службы RAM/GPU, GATES.md и техдолг shortcut: в порядке.', '✓ RAM/GPU runtime, GATES.md, and shortcut: tech debt are clean.') + '</div>');
         }
@@ -573,7 +577,7 @@
 
       const buckets = gdGetComputedBuckets();
       const model = gdBuildDrawerModel(activeTab, surf, buckets);
-      drawerEl.className = 'gd-drawer ' + (surf === 'lite' ? 'gd-lite-drawer' : 'gd-full-drawer') + ' tone-' + model.tone;
+      drawerEl.className = 'gd-drawer gd-full-drawer tone-' + model.tone;
       drawerEl.dataset.renderedTab = activeTab;
 
       headEl.innerHTML =
@@ -584,19 +588,7 @@
           '<button type="button" class="win-btn gd-mini-btn" data-action="closeGuardDrawer" data-arg="' + surf + '" aria-label="' + L('Закрыть карман', 'Close drawer') + '" title="' + L('Свернуть карман', 'Collapse drawer') + '">✕</button>' +
         '</div>';
 
-      if (surf === 'lite') {
-        const showSenNodes = activeTab === 'bugs';
-        if (liteSum) liteSum.style.display = showSenNodes ? 'block' : 'none';
-        if (liteFind) {
-          const hasSenItems = Array.isArray(_lastNormalizedSentinelFindings) && _lastNormalizedSentinelFindings.length > 0;
-          liteFind.style.display = (showSenNodes && hasSenItems) ? 'flex' : 'none';
-        }
-        // In lite bugs tab, skip empty-note if Sentinel findings are already displayed above
-        const skipEmptyForSen = showSenNodes && Array.isArray(_lastNormalizedSentinelFindings) && _lastNormalizedSentinelFindings.length > 0 && buckets.bugs.wiretapList.length === 0;
-        bodyEl.innerHTML = skipEmptyForSen ? '' : model.rows.join('');
-      } else {
-        bodyEl.innerHTML = model.rows.join('');
-      }
+      bodyEl.innerHTML = model.rows.join('');
 
       if (typeof animateDisclosurePanel === 'function') {
         animateDisclosurePanel(drawerEl, true, {
@@ -643,10 +635,11 @@
           body: JSON.stringify({ scope: targetScope }),
         });
         if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
-        const data = await res.json();
+        const data = res ? await res.json().catch(function () { return null; }) : null;
         if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
         if (!res || !res.ok || !data || data.ok === false) {
-          throw new Error((data && data.error) || L('Ошибка комплексной проверки', 'Guard audit failed'));
+          const statusSuffix = res && res.status ? (' (HTTP ' + res.status + ')') : '';
+          throw new Error((data && data.error) || (L('Ошибка комплексной проверки', 'Guard audit failed') + statusSuffix));
         }
         if (data.sentinel && typeof renderSentinelStatus === 'function') {
           if (lastPayloadCache) lastPayloadCache.sentinel = data.sentinel;
@@ -660,8 +653,7 @@
           if (lastPayloadCache) lastPayloadCache.guardPulse = data.guardPulse;
           _lastGuardPulse = data.guardPulse;
           if (targetScope !== 'all' && GUARD_TABS.indexOf(targetScope) >= 0) {
-            const isLiteNow = document.body && document.body.getAttribute('data-panel-view') === 'lite';
-            _gdActiveTab[isLiteNow ? 'lite' : 'full'] = targetScope;
+            _gdActiveTab.full = targetScope;
           }
           renderGuardDock(data.guardPulse);
         }
@@ -685,9 +677,10 @@
       try {
         const res = await panelFetch('/api/guard-pulse' + (force ? '?force=1' : ''), { method: 'GET' });
         if (typeof _gdResetEpoch === 'number' && (epoch !== _gdResetEpoch || reqSeq !== _gdPulseReqSeq)) return;
-        const data = await res.json();
+        if (!res || !res.ok) return;
+        const data = await res.json().catch(function () { return null; });
         if (typeof _gdResetEpoch === 'number' && (epoch !== _gdResetEpoch || reqSeq !== _gdPulseReqSeq)) return;
-        if (res && res.ok && data && data.ok && data.guardPulse) {
+        if (data && data.ok && data.guardPulse) {
           if (lastPayloadCache) lastPayloadCache.guardPulse = data.guardPulse;
           renderGuardDock(data.guardPulse);
         }
@@ -704,10 +697,11 @@
           body: '{}',
         });
         if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
-        const data = await res.json();
+        const data = res ? await res.json().catch(function () { return null; }) : null;
         if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
         if (!res || !res.ok || !data || data.ok === false) {
-          throw new Error((data && data.error) || L('Ошибка создания навыков', 'Evolution failed'));
+          const statusSuffix = res && res.status ? (' (HTTP ' + res.status + ')') : '';
+          throw new Error((data && data.error) || (L('Ошибка создания навыков', 'Evolution failed') + statusSuffix));
         }
         if (data.items && typeof renderProjectInstinctsList === 'function') {
           renderProjectInstinctsList(data.items);
@@ -779,12 +773,25 @@
         await runHealthDoctorFix(fixAction || 'fix_all');
       } else {
         try {
-          await panelFetch('/api/health-doctor/fix', {
+          const res = await panelFetch('/api/health-doctor/fix', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ fixAction: fixAction || 'fix_all' }),
           });
-        } catch {}
+          const data = res ? await res.json().catch(function () { return null; }) : null;
+          if (!res || !res.ok || !data || data.ok === false) {
+            const statusSuffix = res && res.status ? (' (HTTP ' + res.status + ')') : '';
+            throw new Error((data && data.error) || (L('Не удалось применить исправление Health-Doctor', 'Health-Doctor fix failed') + statusSuffix));
+          }
+          if (typeof flashStatus === 'function') {
+            flashStatus(L('Исправление Health-Doctor выполнено ✓', 'Health-Doctor fix completed ✓'));
+          }
+        } catch (err) {
+          console.error(err);
+          if (typeof flashStatus === 'function') {
+            flashStatus((err && err.message) || L('Ошибка исправления Health-Doctor', 'Health-Doctor fix error'));
+          }
+        }
       }
       await refreshGuardPulseSilent(true);
     }

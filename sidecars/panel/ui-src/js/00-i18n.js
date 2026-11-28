@@ -1468,8 +1468,9 @@
       }
     }
 
-    function applyUiLanguageDom(lang, force) {
+    function applyUiLanguageDom(lang, force, opts) {
       const valid = normalizeUiLanguage(lang);
+      const skipChangelog = Boolean(opts && opts.skipChangelogInvalidate);
       if (valid !== currentUiLanguage && typeof hideCustomTooltip === 'function') {
         hideCustomTooltip();
       }
@@ -1493,7 +1494,7 @@
       if (!alreadyApplied && document.body) {
         walkAndTranslateDom(document.body, valid);
       }
-      if (!alreadyApplied && typeof invalidateChangelogForLanguage === 'function') {
+      if (!alreadyApplied && !skipChangelog && typeof invalidateChangelogForLanguage === 'function') {
         invalidateChangelogForLanguage(valid);
       }
       _lastAppliedUiLang = valid;
@@ -1501,7 +1502,7 @@
 
     function applyUiLanguageToRenderedPanel(validLang) {
       const valid = normalizeUiLanguage(validLang);
-      applyUiLanguageDom(valid, true);
+      applyUiLanguageDom(valid, true, { skipChangelogInvalidate: true });
       if (currentState && typeof currentState === 'object') {
         currentState.uiLanguage = valid;
       }
@@ -1526,7 +1527,7 @@
       if (typeof flushAllRendersForLanguageChange === 'function') {
         flushAllRendersForLanguageChange();
       }
-      applyUiLanguageDom(valid, true);
+      applyUiLanguageDom(valid, true, { skipChangelogInvalidate: true });
       if (typeof applyPanelUiScaleDom === 'function') {
         applyPanelUiScaleDom((currentState && currentState.panelUiScale) || 'auto', false);
       }
