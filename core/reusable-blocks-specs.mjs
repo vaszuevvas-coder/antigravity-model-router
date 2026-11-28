@@ -8,11 +8,11 @@
  */
 
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureTunnelCacheDir, resolveTunnelCacheDir } from './cache-dir.mjs';
-import { atomicWriteJsonSync, safeReadJsonSync, updateJsonAtomicSync } from './safe-json.mjs';
+import { atomicWriteJsonSync, safeReadJsonSync, sleepSync, updateJsonAtomicSync, withFileLockSync } from './safe-json.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..');
@@ -161,8 +161,27 @@ export function upsertOpenSpecDelta(opts = {}) {
     updatedAt: new Date(nowMs).toISOString(),
     updatedAtMs: nowMs,
   };
-  writeFileSync(mdPath, `${body}\n`, 'utf8');
-  atomicWriteJsonSync(metaPath, meta);
+  withFileLockSync(metaPath, () => {
+    const tmpMd = `${mdPath}.${process.pid}.${Date.now()}.tmp`;
+    try {
+      writeFileSync(tmpMd, `${body}\n`, 'utf8');
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          renameSync(tmpMd, mdPath);
+          break;
+        } catch (err) {
+          if ((err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES') && attempt < 2) {
+            sleepSync(25 * (attempt + 1));
+            continue;
+          }
+          throw err;
+        }
+      }
+      atomicWriteJsonSync(metaPath, meta);
+    } finally {
+      try { if (existsSync(tmpMd)) unlinkSync(tmpMd); } catch {}
+    }
+  });
 
   return { ok: true, spec: meta, mdPath };
 }
@@ -196,9 +215,31 @@ export function readOpenSpecDelta(opts = {}) {
   if (!existsSync(metaPath) || !existsSync(mdPath)) {
     return { ok: false, error: 'spec_not_found' };
   }
-  const meta = safeReadJsonSync(metaPath, () => null, { selfHeal: false });
-  const content = readFileSync(mdPath, 'utf8');
-  return { ok: true, spec: meta, content };
+  return withFileLockSync(metaPath, () => {
+    if (!existsSync(metaPath) || !existsSync(mdPath)) {
+      return { ok: false, error: 'spec_not_found' };
+    }
+    const meta = safeReadJsonSync(metaPath, () => null, { selfHeal: false });
+    if (!meta || typeof meta !== 'object' || !meta.slug) {
+      return { ok: false, error: 'corrupt_spec_meta' };
+    }
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const content = readFileSync(mdPath, 'utf8');
+        return { ok: true, spec: meta, content };
+      } catch (err) {
+        if ((err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES') && attempt < 2) {
+          sleepSync(25 * (attempt + 1));
+          continue;
+        }
+        return {
+          ok: false,
+          error: err?.code === 'ENOENT' ? 'spec_not_found' : `spec_read_error: ${err?.message || 'unknown'}`,
+        };
+      }
+    }
+    return { ok: false, error: 'spec_read_error' };
+  });
 }
 
 export function formatActiveSpecsForHandoff(workspaceRoot = process.cwd(), opts = {}) {

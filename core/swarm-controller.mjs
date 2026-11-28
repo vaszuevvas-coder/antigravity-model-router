@@ -82,6 +82,15 @@ export function resolveSwarmIsolationKey(opts = {}) {
  * @param {string} transcriptPath
  * @returns {{ hasSwarmAdminCall: boolean, hasBoardWorkerTools: boolean, hasWorkerSystemTag: boolean, inferredWorkerKind: string }}
  */
+function unwrapTranscriptStringArg(val) {
+  if (val == null) return '';
+  let s = String(val).trim();
+  if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) {
+    s = s.slice(1, -1);
+  }
+  return s.replace(/\\(["'\\])/g, '$1').trim();
+}
+
 function peekSwarmSignalsFromTranscript(transcriptPath = '') {
   const empty = {
     hasSwarmAdminCall: false,
@@ -101,8 +110,8 @@ function peekSwarmSignalsFromTranscript(transcriptPath = '') {
     fd = openSync(transcriptPath, 'r');
     const headLen = Math.min(49_152, st.size);
     const headBuf = Buffer.allocUnsafe(headLen);
-    readSync(fd, headBuf, 0, headLen, 0);
-    let headStr = headBuf.toString('utf-8');
+    const headRead = readSync(fd, headBuf, 0, headLen, 0);
+    let headStr = headRead > 0 ? headBuf.subarray(0, headRead).toString('utf-8') : '';
     if (st.size > headLen) {
       const lastNl = headStr.lastIndexOf('\n');
       if (lastNl > 0) headStr = headStr.slice(0, lastNl);
@@ -112,8 +121,8 @@ function peekSwarmSignalsFromTranscript(transcriptPath = '') {
     if (st.size > headLen) {
       const tailLen = Math.min(49_152, st.size - headLen);
       const tailBuf = Buffer.allocUnsafe(tailLen);
-      readSync(fd, tailBuf, 0, tailLen, st.size - tailLen);
-      let tailStr = tailBuf.toString('utf-8');
+      const tailRead = readSync(fd, tailBuf, 0, tailLen, st.size - tailLen);
+      let tailStr = tailRead > 0 ? tailBuf.subarray(0, tailRead).toString('utf-8') : '';
       const firstNl = tailStr.indexOf('\n');
       if (firstNl >= 0) tailStr = tailStr.slice(firstNl + 1);
       sample += '\n' + tailStr;
@@ -135,6 +144,7 @@ function peekSwarmSignalsFromTranscript(transcriptPath = '') {
           }
           if (
             obj.source !== 'USER_EXPLICIT' &&
+            obj.source !== 'SYSTEM_SDK' &&
             (/<swarm_worker\b/.test(obj.content) ||
               /(?:^|\n)You are this swarm's (?:narrator|stall monitor)/m.test(obj.content) ||
               /Your assignment\s*\(recorded on the board as #\d+\s+for\s+@[a-zA-Z0-9_-]{1,48}\)/i.test(obj.content) ||
@@ -149,7 +159,7 @@ function peekSwarmSignalsFromTranscript(transcriptPath = '') {
         if (Array.isArray(obj.tool_calls)) {
           for (const tc of obj.tool_calls) {
             if (tc.name === 'swarm') {
-              const act = String(tc.args?.action || '').toLowerCase();
+              const act = unwrapTranscriptStringArg(tc.args?.action).toLowerCase();
               if (act === 'add' || act === 'title' || act === 'kill') {
                 hasSwarmAdminCall = true;
               }
@@ -541,25 +551,33 @@ export function parseSwarmStatsFromTranscriptLines(lines = []) {
         }
         if (tc.name !== 'swarm') continue;
         const args = tc.args || {};
-        const action = String(args.action || '').toLowerCase();
+        const action = unwrapTranscriptStringArg(args.action).toLowerCase();
+        const titleArg = unwrapTranscriptStringArg(args.title);
+        const nameArg = unwrapTranscriptStringArg(args.name);
+        const modelArg = unwrapTranscriptStringArg(args.model);
+        const workspaceArg = unwrapTranscriptStringArg(args.workspace);
+        const briefArg = unwrapTranscriptStringArg(args.brief);
+        const opArg = unwrapTranscriptStringArg(args.op).toLowerCase();
+        const channelArg = unwrapTranscriptStringArg(args.channel);
 
-        if (action === 'title' && args.title) {
+        if (action === 'title' && titleArg) {
           swarm.active = true;
-          swarm.title = String(args.title).trim();
-        } else if (action === 'add' && args.name) {
+          swarm.title = titleArg;
+        } else if (action === 'add' && nameArg) {
           swarm.active = true;
-          const baseName = String(args.name).trim().toLowerCase();
+          const baseName = nameArg.toLowerCase();
           const tasksLen = Array.isArray(args.tasks) ? args.tasks.length : 0;
-          const copies = tasksLen > 0 ? tasksLen : Math.max(1, Number(args.n || 1));
+          const nRaw = typeof args.n === 'string' ? Number(unwrapTranscriptStringArg(args.n)) : Number(args.n);
+          const copies = tasksLen > 0 ? tasksLen : Math.max(1, Number.isFinite(nRaw) ? nRaw : 1);
           if (copies > 1) {
             for (let i = 1; i <= copies; i++) {
-              registerMember(`${baseName}-${i}`, args.model, args.workspace, args.brief);
+              registerMember(`${baseName}-${i}`, modelArg, workspaceArg, briefArg);
             }
           } else {
-            registerMember(baseName, args.model, args.workspace, args.brief);
+            registerMember(baseName, modelArg, workspaceArg, briefArg);
           }
-        } else if (action === 'kill' && args.name) {
-          const target = String(args.name).trim().toLowerCase();
+        } else if (action === 'kill' && nameArg) {
+          const target = nameArg.toLowerCase();
           const escapedTarget = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
           const killTargetRe = new RegExp(`^${escapedTarget}(?:-\\d+)?$`);
           for (const [mName, info] of memberMap.entries()) {
@@ -569,11 +587,11 @@ export function parseSwarmStatsFromTranscriptLines(lines = []) {
           }
         } else if (action === 'model') {
           swarm.modelSwitches += 1;
-          const target = String(args.name || '').trim().toLowerCase();
-          if (target && args.model) {
+          const target = nameArg.toLowerCase();
+          if (target && modelArg) {
             const escapedTarget = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
             const modelTargetRe = new RegExp(`^${escapedTarget}(?:-\\d+)?$`);
-            const nextModel = String(args.model);
+            const nextModel = modelArg;
             const nextLower = nextModel.toLowerCase();
             const nextIsHydrogen = nextLower.includes('hydrogen') || nextLower.includes('flash');
             const nextIsNeon = nextLower.includes('neon');
@@ -584,11 +602,11 @@ export function parseSwarmStatsFromTranscriptLines(lines = []) {
                 info.isNeon = nextIsNeon;
               }
             }
-          } else if (!target && args.model) {
-            swarm.coordinatorModel = String(args.model);
+          } else if (!target && modelArg) {
+            swarm.coordinatorModel = modelArg;
           }
-        } else if (action === 'channel' && String(args.op || '').toLowerCase() === 'create' && args.channel) {
-          channels.add(String(args.channel).trim().toLowerCase());
+        } else if (action === 'channel' && opArg === 'create' && channelArg) {
+          channels.add(channelArg.toLowerCase());
         }
       }
     } catch {}

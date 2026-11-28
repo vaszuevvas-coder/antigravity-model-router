@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { runSemanticMutationGuard } from '../core/cpu-mutation-guard.mjs';
 import { checkAndRecordRead } from '../core/read-dedup.mjs';
+import { detectSwarmExecutionRole, parseSwarmStatsFromTranscriptLines } from '../core/swarm-controller.mjs';
+import { readOpenSpecDelta, upsertOpenSpecDelta } from '../core/reusable-blocks-specs.mjs';
 
 registerSuiteLifecycle(test);
 
@@ -100,4 +102,65 @@ test('AUD-331: read-dedup handles out-of-bounds and fractional startLine without
   });
   assert.equal(oobCold.allow, true);
   assert.equal(oobCold.duplicate, false);
+});
+
+test('AUD-346, AUD-345, AUD-347: swarm-controller bounds readSync, skips SYSTEM_SDK, and unwraps quoted tool args', () => {
+  const tmpDir = makeTempDir('amr-swarm-345-');
+  const trPath = path.join(tmpDir, 'transcript.jsonl');
+  const lines = [
+    JSON.stringify({
+      type: 'SYSTEM_MESSAGE',
+      source: 'SYSTEM_SDK',
+      content: 'Rules quoting <swarm_worker> should never mark coordinator as worker.',
+    }),
+    JSON.stringify({
+      type: 'ASSISTANT',
+      tool_calls: [
+        { name: 'swarm', args: { action: '"title"', title: '"Release Wave 2D"' } },
+        { name: 'swarm', args: { action: '"add"', name: '"author"', n: '"2"', model: '"gemini-4-hydrogen-medium"', workspace: '"share"' } },
+        { name: 'swarm', args: { action: '"model"', name: '"author-1"', model: '"gemini-4-neon-high"' } },
+        { name: 'swarm', args: { action: '"channel"', op: '"create"', channel: '"dev-sync"' } },
+      ],
+    }),
+  ];
+  fs.writeFileSync(trPath, lines.join('\n') + '\n', 'utf8');
+
+  const roleRes = detectSwarmExecutionRole({
+    conversationId: 'conv-345-coord',
+    workspaceRoot: tmpDir,
+    transcriptPath: trPath,
+  });
+  assert.equal(roleRes.role, 'coordinator');
+
+  const stats = parseSwarmStatsFromTranscriptLines(lines);
+  assert.equal(stats.active, true);
+  assert.equal(stats.title, 'Release Wave 2D');
+  assert.equal(stats.totalSpawned, 2);
+  assert.equal(stats.authors, 2);
+  assert.equal(stats.modelSwitches, 1);
+  assert.equal(stats.channelsCount, 1);
+});
+
+test('AUD-335 & AUD-336: reusable-blocks-specs atomically writes OpenSpec deltas and rejects corrupt metadata safely', () => {
+  const wsDir = makeTempDir('amr-spec-335-');
+  const cacheDir = makeTempDir('amr-spec-cache-');
+  const up = upsertOpenSpecDelta({
+    workspaceRoot: wsDir,
+    cacheDir,
+    slug: 'delta-auth',
+    title: 'Auth Delta',
+    phase: 'propose',
+    content: '# Auth Spec\n- Guard tokens\n',
+  });
+  assert.equal(up.ok, true);
+  const okRead = readOpenSpecDelta({ workspaceRoot: wsDir, cacheDir, slug: 'delta-auth' });
+  assert.equal(okRead.ok, true);
+  assert.equal(okRead.spec.slug, 'delta-auth');
+
+  // Corrupt metadata JSON must return ok:false error instead of ok:true with spec:null
+  const metaPath = up.mdPath.replace(/\.md$/, '.meta.json');
+  fs.writeFileSync(metaPath, '{broken json', 'utf8');
+  const corruptRead = readOpenSpecDelta({ workspaceRoot: wsDir, cacheDir, slug: 'delta-auth' });
+  assert.equal(corruptRead.ok, false);
+  assert.equal(corruptRead.error, 'corrupt_spec_meta');
 });
