@@ -1193,6 +1193,14 @@
       pgState.inNeighbors = inNeighbors;
       pgState.outNeighbors = outNeighbors;
       pgState.hoveredNodeId = '';
+      if (pgState.dragNode) {
+        pgState.dragNode.fx = null;
+        pgState.dragNode.fy = null;
+      }
+      pgState.dragMode = '';
+      pgState.dragNode = null;
+      pgState.dragLayerTier = null;
+      pgState.dragLayerOrigin = null;
       pgState.dragOriginPos = null;
       pgState.undoStack = [];
       pgState.redoStack = [];
@@ -3479,6 +3487,7 @@
       canvas.addEventListener('pointerdown', function (ev) {
         if (pgState.ctxMenuOpen) pgCloseNodeContextMenu();
         if (ev.button !== 0 && ev.pointerType === 'mouse') return;
+        if (pgState.dragMode) endPointerDrag(null);
         const rect = canvas.getBoundingClientRect();
         const sx = ev.clientX - rect.left;
         const sy = ev.clientY - rect.top;
@@ -3794,6 +3803,7 @@
       });
 
       canvas.addEventListener('wheel', function (ev) {
+        if (!ev.deltaY) return;
         if (pgState.ctxMenuOpen) pgCloseNodeContextMenu();
         ev.preventDefault();
         const rect = canvas.getBoundingClientRect();
@@ -4077,6 +4087,12 @@
       pgState.activeLayerTier = null;
       pgState.hoveredLayerTier = null;
       pgState.layerHeaderRects = [];
+      if (pgState.dragNode) {
+        pgState.dragNode.fx = null;
+        pgState.dragNode.fy = null;
+      }
+      pgState.dragMode = '';
+      pgState.dragNode = null;
       pgState.dragLayerTier = null;
       pgState.dragLayerOrigin = null;
       pgState.spatialTree = null;
@@ -4657,6 +4673,8 @@
           pgState.camX = firstHit.x;
           pgState.camY = firstHit.y;
           pgState.camScale = Math.max(pgState.camScale, 1.05);
+          if (pgState.lens === 'blast') pgState.blastUseGitDiff = false;
+          if (typeof pgRefreshLensState === 'function') pgRefreshLensState();
           pgRenderInspector();
         }
       }

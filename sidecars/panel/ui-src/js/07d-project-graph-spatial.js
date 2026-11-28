@@ -108,9 +108,13 @@
             let dy = b.y - target.y;
             let distSq = dx * dx + dy * dy;
             if (distSq < 1) {
-              dx = ((target._tier || 1) * 0.37) - 0.18;
-              dy = 0.65;
-              distSq = 1;
+              const tId = String(target.id || '');
+              const bId = String(b.id || '');
+              const sign = tId < bId ? -1 : (tId > bId ? 1 : (((target._tier || 1) & 1) ? 1 : -1));
+              const angleSeed = ((target._tier || 1) + (b._tier || 1)) * 0.73;
+              dx = sign * Math.cos(angleSeed);
+              dy = sign * Math.sin(angleSeed);
+              distSq = (dx * dx + dy * dy) || 1;
             }
             if (distSq <= maxDistSq) {
               const dist = Math.sqrt(distSq);
@@ -166,7 +170,9 @@
 
     function pgFindNodeQuadtree(tree, worldX, worldY, sx, sy, scale) {
       if (!tree) return null;
-      const worldSearchR = Math.max(24, 96 / Math.max(0.18, scale || 1));
+      const uiScale = typeof pgGetUiScale === 'function' ? Math.max(1, Number(pgGetUiScale()) || 1) : 1.45;
+      const screenSearchR = Math.max(112, Math.ceil(104 * uiScale));
+      const worldSearchR = Math.max(24, screenSearchR / Math.max(0.12, scale || 1));
       let best = null;
       let bestDist = Infinity;
       let sp = 0;

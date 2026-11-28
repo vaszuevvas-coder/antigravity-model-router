@@ -1950,6 +1950,10 @@
       if (ev.key !== 'Enter' && ev.key !== ' ') return;
       const target = ev.target && ev.target.closest ? ev.target.closest('[data-action="toggleStepChip"], [data-action="focusWaitingProgressChat"][role="button"]') : null;
       if (!target) return;
+      const nearestInteractive = ev.target && ev.target.closest
+        ? ev.target.closest('button, a, input, select, textarea, [data-action]')
+        : null;
+      if (nearestInteractive && nearestInteractive !== target) return;
       ev.preventDefault();
       dispatchPanelAction(target, ev);
     });

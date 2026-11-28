@@ -970,7 +970,12 @@
 
     async function clearWiretapFaults() {
       try {
-        await panelFetch('/api/wiretap/clear', { method: 'POST', body: '{}' });
+        const res = await panelFetch('/api/wiretap/clear', { method: 'POST', body: '{}' });
+        const data = res ? await res.json().catch(function () { return null; }) : null;
+        if (!res || !res.ok || (data && data.ok === false)) {
+          const statusSuffix = res && res.status ? (' (HTTP ' + res.status + ')') : '';
+          throw new Error((data && data.error) || (L('Не удалось очистить журнал Wiretap', 'Failed to clear Wiretap fault log') + statusSuffix));
+        }
         _latestWiretapFault = null;
         if (typeof lastPayloadCache !== 'undefined' && lastPayloadCache) lastPayloadCache.wiretapFaults = [];
         if (typeof _lastGuardPulse !== 'undefined' && _lastGuardPulse && _lastGuardPulse.bugs) {
@@ -981,15 +986,19 @@
           await refreshGuardPulseSilent(true);
         }
         flashStatus(L('Журнал сбоев Wiretap очищен ✓', 'Wiretap fault log cleared ✓'));
-      } catch {}
+      } catch (err) {
+        console.error(err);
+        flashStatus((err && err.message) || L('Ошибка очистки журнала Wiretap', 'Failed to clear Wiretap fault log'));
+      }
     }
 
     function dispatchPanelAction(actionEl, ev) {
       if (!actionEl) return;
       const action = actionEl.getAttribute('data-action');
       const arg = actionEl.getAttribute('data-arg');
-      if ((actionEl.id === 'mode-advisor' && ev.target.closest('#advisorBox'))
-          || (actionEl.id === 'mode-autopilot' && ev.target.closest('#autopilotBox'))) {
+      const targetEl = ev && ev.target && typeof ev.target.closest === 'function' ? ev.target : null;
+      if (targetEl && ((actionEl.id === 'mode-advisor' && targetEl.closest('#advisorBox'))
+          || (actionEl.id === 'mode-autopilot' && targetEl.closest('#autopilotBox')))) {
         return;
       }
       switch (action) {
@@ -2242,6 +2251,7 @@
     let _pluginUpdateToastState = null;
     let _pluginUpdateToastTimer = null;
     let _pluginUpdateOverlayDismissed = false;
+    let _pluginUpdateOpSeq = 0;
 
     function getDismissedUpdateVersion() {
       try {
@@ -2593,13 +2603,16 @@
     }
 
     async function pollPluginUpdateStatus() {
+      const seq = _pluginUpdateOpSeq;
       try {
         const res = await panelFetch('/api/plugin/update-status', { method: 'GET' });
+        if (seq !== _pluginUpdateOpSeq) return;
         if (!res || !res.ok) {
           clearPluginUpdatePollTimer();
           return;
         }
         const data = await res.json();
+        if (seq !== _pluginUpdateOpSeq) return;
         const st = (data && data.status) || null;
         renderPluginUpdateBanner(undefined, st);
         if (st && st.active) {
@@ -2614,7 +2627,7 @@
           }
         }
       } catch {
-        clearPluginUpdatePollTimer();
+        if (seq === _pluginUpdateOpSeq) clearPluginUpdatePollTimer();
       }
     }
 
@@ -2680,6 +2693,8 @@
     }
 
     async function applyPluginUpdateFromPanel() {
+      const seq = ++_pluginUpdateOpSeq;
+      clearPluginUpdatePollTimer();
       const info = _latestPluginUpdateCheck || {};
       setDismissedUpdateVersion('');
       _pluginUpdateOverlayDismissed = false;
@@ -2703,7 +2718,9 @@
             targetVersion: info.latestVersion || '',
           }),
         });
-        const data = await res.json();
+        if (seq !== _pluginUpdateOpSeq) return;
+        const data = res ? await res.json().catch(function () { return null; }) : null;
+        if (seq !== _pluginUpdateOpSeq) return;
         if (data && data.status) {
           renderPluginUpdateBanner(undefined, data.status);
           if (data.status.active) {
@@ -2717,7 +2734,7 @@
               flashStatus(L('Ошибка обновления: ', 'Update error: ') + (data.error || data.status.error));
             }
           }
-        } else if (!data || !data.ok) {
+        } else if (!res || !res.ok || !data || !data.ok) {
           const errMsg = (data && data.error) || L('сбой запуска обновления', 'failed to start update');
           renderPluginUpdateBanner(undefined, {
             ok: false,
@@ -2732,6 +2749,7 @@
           flashStatus(L('Ошибка обновления: ', 'Update error: ') + errMsg);
         }
       } catch {
+        if (seq !== _pluginUpdateOpSeq) return;
         const netMsg = L('Ошибка связи при установке обновления', 'Connection error installing update');
         renderPluginUpdateBanner(undefined, {
           ok: false,
@@ -2748,6 +2766,7 @@
     }
 
     async function dismissPluginUpdateBanner() {
+      _pluginUpdateOpSeq += 1;
       clearPluginUpdatePollTimer();
       _pluginUpdateOverlayDismissed = true;
       if (_latestPluginUpdateCheck && _latestPluginUpdateCheck.latestVersion) {
@@ -3470,6 +3489,8 @@
       }
     }
 
+    let _changelogReqSeq = 0;
+
     function invalidateChangelogForLanguage(nextLang) {
       const targetLang = normalizeUiLanguage(nextLang || getUiLanguage());
       if (_changelogData && _changelogDataLang !== targetLang) {
@@ -3485,8 +3506,14 @@
     async function openChangelogModal(preferredVersion) {
       const overlay = document.getElementById('changelogModalOverlay');
       if (!overlay) return;
+      const seq = ++_changelogReqSeq;
       const reqLang = normalizeUiLanguage(getUiLanguage());
       animateModalOverlayState(overlay, true, { display: 'flex', cardSelector: '.tunnel-modal-card' });
+      const curBadge = document.getElementById('changelogCurrentBadge');
+      const footerVer = document.getElementById('footerPluginVersion');
+      if (curBadge && footerVer && String(footerVer.textContent || '').trim()) {
+        curBadge.textContent = String(footerVer.textContent).trim();
+      }
       _changelogSearchQuery = '';
       _changelogError = '';
       if (_changelogData && _changelogDataLang !== reqLang) {
@@ -3504,6 +3531,7 @@
       renderChangelogModal();
       try {
         const res = await panelFetch('/api/plugin/changelog?lang=' + encodeURIComponent(reqLang), { method: 'GET' });
+        if (seq !== _changelogReqSeq) return;
         if (!res || !res.ok) {
           const stCode = res ? res.status : 0;
           _changelogError = stCode === 404
@@ -3515,6 +3543,7 @@
           return;
         }
         const data = await res.json();
+        if (seq !== _changelogReqSeq) return;
         if (data && data.ok) {
           if (normalizeUiLanguage(getUiLanguage()) !== reqLang) return;
           _changelogData = data;
@@ -3526,10 +3555,13 @@
           _changelogError = L('Некорректный ответ сервера при загрузке истории изменений.', 'Invalid server response loading changelog.');
         }
       } catch (err) {
+        if (seq !== _changelogReqSeq) return;
         _changelogError = (err && err.message) || L('Ошибка связи с сервером панели.', 'Panel server connection error.');
       } finally {
-        _changelogLoading = false;
-        renderChangelogModal();
+        if (seq === _changelogReqSeq) {
+          _changelogLoading = false;
+          renderChangelogModal();
+        }
       }
     }
 
@@ -3678,18 +3710,23 @@
       return L(fallbackRu, fallbackEn) + (code ? (' (HTTP ' + code + ')') : '');
     }
 
+    let _debugStatusSeq = 0;
+
     async function refreshDebugLogStatus(manual) {
+      const seq = ++_debugStatusSeq;
       _debugLastError = '';
       try {
         const url = '/api/debug/status?limit=80&level=' + encodeURIComponent(_debugLogFilter);
         const res = await panelFetch(url, { method: 'GET' });
+        if (seq !== _debugStatusSeq) return;
         if (!res || !res.ok) {
           _debugLastError = formatPanelApiHttpError(res, 'Ошибка загрузки дебаг-лога', 'Failed to load debug log');
           setDebugActionFeedback(_debugLastError);
           renderDebugLogModal();
           return;
         }
-        const data = await res.json();
+        const data = await res.json().catch(function () { return null; });
+        if (seq !== _debugStatusSeq) return;
         if (data && data.ok) {
           _debugLastStatus = data;
           _debugLastEntries = Array.isArray(data.entries) ? data.entries : [];
@@ -3697,8 +3734,13 @@
             setDebugActionFeedback(L('Лента обновлена ✓', 'Log refreshed ✓'));
           }
           renderDebugLogModal();
+        } else {
+          _debugLastError = (data && data.error) || L('Ошибка загрузки дебаг-лога', 'Failed to load debug log');
+          setDebugActionFeedback(_debugLastError);
+          renderDebugLogModal();
         }
       } catch (err) {
+        if (seq !== _debugStatusSeq) return;
         _debugLastError = (err && err.message) || L('Ошибка связи с сервером панели', 'Panel server connection error');
         setDebugActionFeedback(_debugLastError);
         renderDebugLogModal();
@@ -3729,11 +3771,14 @@
           body: JSON.stringify({ mode: cleanMode }),
         });
         if (!res || !res.ok) {
-          setDebugActionFeedback(formatPanelApiHttpError(res, 'Не удалось переключить режим', 'Failed to switch debug mode'));
+          _debugLastError = formatPanelApiHttpError(res, 'Не удалось переключить режим', 'Failed to switch debug mode');
+          setDebugActionFeedback(_debugLastError);
+          renderDebugLogModal();
           return;
         }
-        const data = await res.json();
+        const data = await res.json().catch(function () { return null; });
         if (data && data.ok) {
+          _debugLastError = '';
           if (currentState && typeof currentState === 'object') {
             currentState.debugLogMode = data.mode;
           }
@@ -3744,9 +3789,15 @@
               : (data.mode === 'off' ? L('Запись выключена', 'Logging turned off') : L('Режим: только ошибки', 'Mode: errors only'))
           );
           await refreshDebugLogStatus(false);
+        } else {
+          _debugLastError = (data && data.error) || L('Не удалось переключить режим', 'Failed to switch debug mode');
+          setDebugActionFeedback(_debugLastError);
+          renderDebugLogModal();
         }
       } catch (err) {
-        setDebugActionFeedback((err && err.message) || L('Ошибка переключения режима', 'Mode switch error'));
+        _debugLastError = (err && err.message) || L('Ошибка переключения режима', 'Mode switch error');
+        setDebugActionFeedback(_debugLastError);
+        renderDebugLogModal();
       }
     }
 

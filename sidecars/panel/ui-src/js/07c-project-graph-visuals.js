@@ -536,12 +536,20 @@
 
     async function pgExportMermaid() {
       const mmd = pgBuildMermaidDiagram();
+      let copied = false;
       try {
-        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        if (typeof copyTextToClipboardSafe === 'function') {
+          copied = Boolean(await copyTextToClipboardSafe(mmd));
+        } else if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
           await navigator.clipboard.writeText(mmd);
+          copied = true;
         }
-        flashStatus(L('Mermaid-диаграмма скопирована ✓', 'Mermaid diagram copied ✓'));
       } catch {
+        copied = false;
+      }
+      if (copied) {
+        flashStatus(L('Mermaid-диаграмма скопирована ✓', 'Mermaid diagram copied ✓'));
+      } else {
         flashStatus(L('Mermaid сформирован (' + mmd.split('\n').length + ' строк)', 'Mermaid built (' + mmd.split('\n').length + ' lines)'));
       }
       return mmd;

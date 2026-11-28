@@ -163,9 +163,12 @@
               expandedSeeds.push(fid);
             }
           }
-        } else if (rawNodeSet.has(s) && !seenSeed.has(s)) {
-          seenSeed.add(s);
-          expandedSeeds.push(s);
+        } else {
+          const resolvedId = rawNodeSet.has(s) ? s : pgResolveFileTargetFromNode(s);
+          if (resolvedId && rawNodeSet.has(resolvedId) && !seenSeed.has(resolvedId)) {
+            seenSeed.add(resolvedId);
+            expandedSeeds.push(resolvedId);
+          }
         }
       }
 
@@ -325,13 +328,14 @@
       pgState.churnSeq = seq;
       pgState.churnLoading = true;
       const reqDays = pgState.churnDays || 90;
+      let rendered = false;
       try {
         const params = new URLSearchParams();
         params.set('days', String(reqDays));
         if (forceRefresh) params.set('refresh', '1');
         if (typeof pgAppendWorkspaceParam === 'function') pgAppendWorkspaceParam(params);
         const res = await panelFetch('/api/project-graph/git-churn?' + params.toString());
-        const data = await res.json();
+        const data = res && res.ok ? await res.json().catch(function () { return null; }) : null;
         if (seq !== pgState.churnSeq) return;
         if (data && data.ok) {
           pgState.churnAvailable = Boolean(data.available);
@@ -342,12 +346,18 @@
           pgComputeHotspotScores();
           pgRefreshLensState();
           pgRenderInspector();
+          rendered = true;
           pgStartLoop();
+        } else {
+          pgState.churnAvailable = false;
         }
       } catch {
         if (seq === pgState.churnSeq) pgState.churnAvailable = false;
       } finally {
-        if (seq === pgState.churnSeq) pgState.churnLoading = false;
+        if (seq === pgState.churnSeq) {
+          pgState.churnLoading = false;
+          if (!rendered) pgRenderInspector();
+        }
       }
     }
 
@@ -356,8 +366,11 @@
       if (pgState.churnDays === next && pgState.churnLoaded) return;
       pgState.churnDays = next;
       pgState.churnLoaded = false;
+      pgState.hotspotScoreMap = new Map();
+      pgState.hotspotRankList = [];
+      const loadPromise = pgLoadGitChurn(true);
       pgRenderInspector();
-      void pgLoadGitChurn(true);
+      void loadPromise;
     }
 
     function pgAddTopHotspotsToCart() {
