@@ -871,3 +871,364 @@ test('AUD-602 & AUD-603: syncGuardDockFromSentinel updates _lastGuardPulse.bugs 
   await Promise.all([auditA, pulseA]);
   assert.equal(ctx.__getPulse(), null, 'Stale wsA responses must not repopulate _lastGuardPulse after workspace switch');
 });
+
+test('AUD-610, AUD-607, AUD-608, AUD-609: HUD RAF cleanup, completed active row dismiss, and :not(.closing) bg/group reconciliation', async () => {
+  const hudSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/05-progress-hud.js'), 'utf8');
+
+  let nextRafId = 1;
+  const activeRafs = new Map();
+  let hudPosts = [];
+  let timerId = 1;
+
+  function makeClassList(el) {
+    const set = new Set();
+    return {
+      add(c) { set.add(c); el._cls = Array.from(set).join(' '); },
+      remove(c) { set.delete(c); el._cls = Array.from(set).join(' '); },
+      contains(c) { return set.has(c); },
+      toggle(c, f) { if (f === undefined ? !set.has(c) : f) set.add(c); else set.delete(c); el._cls = Array.from(set).join(' '); },
+    };
+  }
+
+  function makeEl(tag = 'div', cls = '') {
+    const attrs = new Map();
+    const el = {
+      tagName: tag.toUpperCase(),
+      style: { setProperty() {} },
+      dataset: {},
+      children: [],
+      parentNode: null,
+      textContent: '',
+      _cls: cls,
+      get className() { return this._cls; },
+      set className(v) {
+        this._cls = String(v || '');
+        const parts = this._cls.split(/\s+/).filter(Boolean);
+        this.classList = makeClassList(this);
+        parts.forEach((p) => this.classList.add(p));
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      hasAttribute(k) { return attrs.has(k); },
+      removeAttribute(k) { attrs.delete(k); },
+      appendChild(c) { if (c) { c.parentNode = this; this.children.push(c); } return c; },
+      insertBefore(c, ref) {
+        if (!c) return c;
+        if (c.parentNode) {
+          const i = c.parentNode.children.indexOf(c);
+          if (i >= 0) c.parentNode.children.splice(i, 1);
+        }
+        c.parentNode = this;
+        const idx = ref ? this.children.indexOf(ref) : -1;
+        if (idx >= 0) this.children.splice(idx, 0, c);
+        else this.children.push(c);
+        return c;
+      },
+      remove() {
+        if (this.parentNode) {
+          const i = this.parentNode.children.indexOf(this);
+          if (i >= 0) this.parentNode.children.splice(i, 1);
+          this.parentNode = null;
+        }
+      },
+      get firstChild() { return this.children[0] || null; },
+      get nextSibling() {
+        if (!this.parentNode) return null;
+        const i = this.parentNode.children.indexOf(this);
+        return (i >= 0 && i + 1 < this.parentNode.children.length) ? this.parentNode.children[i + 1] : null;
+      },
+      getBoundingClientRect() { return { height: 24 }; },
+      animate() { return { cancel() {} }; },
+      addEventListener() {},
+      removeEventListener() {},
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const res = [];
+        const walk = (n) => {
+          for (const ch of n.children) {
+            if (matchesSel(ch, sel)) res.push(ch);
+            walk(ch);
+          }
+        };
+        walk(this);
+        return res;
+      },
+    };
+    el.className = cls;
+    return el;
+  }
+
+  function matchesSel(el, sel) {
+    const notClosing = sel.includes(':not(.closing)');
+    const clean = sel.replace(':not(.closing)', '');
+    if (notClosing && el.classList.contains('closing')) return false;
+    const clsMatch = clean.match(/^\.([a-zA-Z0-9_-]+)(?:\[([a-zA-Z0-9_-]+)="([^"]*)"\])?$/);
+    if (!clsMatch) return false;
+    if (!el.classList.contains(clsMatch[1])) return false;
+    if (clsMatch[2]) return el.getAttribute(clsMatch[2]) === clsMatch[3];
+    return true;
+  }
+
+  const stackEl = makeEl('div', 'ag-chats-stack');
+  const cardEl = makeEl('div', 'ag-progress-card');
+  const dockCardEl = makeEl('div', 'ag-dock-card');
+  const ctx = vm.createContext({
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Math,
+    Set,
+    Map,
+    JSON,
+    Promise,
+    Date,
+    CSS: { escape: (s) => String(s) },
+    performance: { now: () => 0 },
+    requestAnimationFrame(fn) { const id = nextRafId++; activeRafs.set(id, fn); return id; },
+    cancelAnimationFrame(id) { activeRafs.delete(id); },
+    setTimeout(fn, ms) { const id = timerId++; return id; },
+    clearTimeout() {},
+    uiPrefersReducedMotion: () => false,
+    uiMeasureLayoutHeight: () => 24,
+    getComputedStyle: () => ({ paddingTop: '0px', paddingBottom: '0px', marginBottom: '0px', borderTopWidth: '0px', borderBottomWidth: '0px' }),
+    syncFullLeftRailStickyOffset() {},
+    syncActiveChatsStackFade() {},
+    scheduleActiveChatsStackFadeSync() {},
+    isRu: () => false,
+    L: (ru, en) => en,
+    pickText: (o, k1, k2, fb) => (o && (o[k2] || o[k1])) || fb || '',
+    normalizeWsClientKey: (s) => String(s || '').trim().toLowerCase(),
+    flashStatus() {},
+    _agPctAnimFrameByChat: {},
+    _agDisplayedPctByChat: {},
+    _agExpandedSubagentsByChat: {},
+    _agExpandedBgTasksByChat: {},
+    _agShowAllBgTasksByChat: {},
+    _agExpandedStepsByChat: {},
+    AG_BG_TASKS_PREVIEW_LIMIT: 4,
+    AG_RECENT_COMPLETED_MAX: 8,
+    AG_COMPLETED_PIN_TTL_MS: 30000,
+    _agPinnedCompletedTask: null,
+    _agLastTrackedChatsByCid: {},
+    _agRecentCompletedTasks: [],
+    _agRecentCompletedOpen: false,
+    _agLastProgressPayload: null,
+    _selectedWorkspaceMode: '__auto__',
+    _autoWorkspaceResolved: '',
+    _activeWorkspaceResolved: 'C:\\ws',
+    document: {
+      addEventListener() {},
+      getElementById(id) {
+        if (id === 'agActiveChatsStack') return stackEl;
+        if (id === 'agLiveProgressWrap') return cardEl;
+        if (id === 'agProgressBarCard') return dockCardEl;
+        return null;
+      },
+      createElement(tag) { return makeEl(tag); },
+    },
+    async panelFetch(url, opts) {
+      hudPosts.push(JSON.parse((opts && opts.body) || '{}'));
+      return { ok: true, json: async () => ({ ok: true }) };
+    },
+  });
+
+  const blockHud = extractJsBlock(hudSrc, /function agCanSmoothHudMotion/, /\n\s*document\.addEventListener\('pointerdown'/);
+  vm.runInContext(
+    blockHud + '\nthis.__getRafMap = () => _agPctAnimFrameByChat;\nthis.__getPctMap = () => _agDisplayedPctByChat;\nthis.__setLastPayload = (p) => { _agLastProgressPayload = p; };\nthis.__getLastPayload = () => _agLastProgressPayload;',
+    ctx
+  );
+
+  // AUD-610: Morphing __primary_slot__ -> chat-1 -> __primary_slot__ cancels prior RAFs and leaves no stale loops
+  const numEl = makeEl('span', 'ag-pct-num');
+  ctx._agDisplayedPctByChat['__primary_slot__'] = 100;
+  ctx.animateChatPctNode('__primary_slot__', numEl, 0);
+  assert.equal(activeRafs.size, 1);
+  // Simulate morph cleanup when chat-1 takes over and completes at 0% (diff <= 1)
+  ctx.cancelChatPctAnim('__primary_slot__');
+  ctx.animateChatPctNode('chat-1', numEl, 0);
+  assert.equal(activeRafs.size, 0, 'Prior __primary_slot__ RAF must be cancelled on morph');
+
+  // AUD-608: syncBgTasksDrawerForChat skips .closing bg task rows and agSmoothCollapseAndRemoveNode is idempotent
+  const bgItem = makeEl('div', 'ag-bgtask-item is-done closing');
+  bgItem.setAttribute('data-task-id', 't-1');
+  const bgList = makeEl('div', 'ag-bgtasks-list');
+  const bgHead = makeEl('div', 'ag-bgtasks-header');
+  bgHead.appendChild(makeEl('span', 'ag-bgtasks-header-title'));
+  bgHead.appendChild(makeEl('span', 'ag-bgtasks-header-badge'));
+  bgList.appendChild(bgHead);
+  bgList.appendChild(bgItem);
+  const bgDrawer = makeEl('div', 'ag-bgtasks-drawer');
+  bgDrawer.appendChild(bgList);
+  const chatRow = makeEl('div', 'ag-chat-task-item');
+  chatRow.setAttribute('data-cid', 'c1');
+  const capEl = makeEl('div', 'ag-progress-capsule');
+  const metaRow = makeEl('div', 'ag-hud-meta-row');
+  const bgBtn = makeEl('button', 'ag-bgtask-toggle-btn');
+  bgBtn.appendChild(makeEl('span', 'ag-bgtask-count'));
+  bgBtn.appendChild(makeEl('span', 'ag-hud-pill-lbl'));
+  metaRow.appendChild(bgBtn);
+  capEl.appendChild(metaRow);
+  capEl.appendChild(makeEl('div', 'ag-bloom-dot'));
+  capEl.appendChild(makeEl('span', 'ag-chat-num-badge'));
+  capEl.appendChild(makeEl('span', 'ag-progress-title'));
+  const fill = makeEl('div', 'ag-bloom-fill');
+  capEl.appendChild(fill);
+  const pct = makeEl('span', 'ag-progress-pct');
+  pct.appendChild(makeEl('span', 'ag-pct-num'));
+  capEl.appendChild(pct);
+  chatRow.appendChild(capEl);
+  chatRow.appendChild(bgDrawer);
+  stackEl.appendChild(chatRow);
+  ctx.renderTaskProgressAndHud({
+    status: 'running',
+    activeChats: [{
+      conversationId: 'c1',
+      status: 'running',
+      percent: 40,
+      titleEn: 'Task',
+      backgroundTasks: [{ taskId: 't-1', status: 'running', labelEn: 'Build' }],
+      backgroundTasksTotalCount: 1,
+      backgroundTasksCount: 1,
+    }],
+  });
+  const liveBgItems = bgList.querySelectorAll('.ag-bgtask-item:not(.closing)');
+  assert.equal(liveBgItems.length, 1, 'Must create a fresh non-closing bg row instead of reusing .closing node');
+  assert.notEqual(liveBgItems[0], bgItem);
+
+  // AUD-609: multi-project group reconciliation skips .closing groups
+  assert.ok(hudSrc.includes(".ag-project-group[data-project=\"' + CSS.escape(grp.projectName) + '\"]:not(.closing)"));
+  assert.ok(hudSrc.includes("querySelectorAll('.ag-project-group:not(.closing)')"));
+
+  // AUD-607: dismissLastCompletedTask(cid) removes completed activeChats row and calls /api/hud dismiss_chat
+  ctx.__setLastPayload({
+    status: 'completed',
+    activeChats: [{ conversationId: 'conv-done-1', status: 'completed', percent: 100, titleEn: 'Done' }],
+  });
+  ctx._agLastTrackedChatsByCid['conv-done-1'] = { conversationId: 'conv-done-1', status: 'completed' };
+  ctx.dismissLastCompletedTask('conv-done-1');
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(ctx.__getLastPayload().activeChats.length, 0);
+  assert.equal(hudPosts.some((b) => b.action === 'dismiss_chat' && b.conversationId === 'conv-done-1'), true);
+});
+
+test('AUD-614, AUD-612, AUD-613, AUD-615: Smart Composer RAG clear race, @-menu race, ghost clear, and 4MB screenshot contract', async () => {
+  const compSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/06-smart-composer.js'), 'utf8');
+
+  let resolveRag = null;
+  let resolveAt = null;
+  const ragHistory = [];
+  const atMenuEl = { style: { display: 'none' }, innerHTML: '' };
+  const inputEl = {
+    value: 'Fix @foo',
+    selectionStart: 8,
+    style: { height: '' },
+    focus() {},
+    setSelectionRange(a, b) { this.selectionStart = a; },
+  };
+  const btnAsk = { disabled: false, textContent: 'Local' };
+
+  const ctx = vm.createContext({
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Math,
+    JSON,
+    Promise,
+    AbortController,
+    setTimeout,
+    clearTimeout,
+    RegExp,
+    _localRagBusy: false,
+    _localRagHistory: ragHistory,
+    _smartReqSeq: 0,
+    _smartFastTimer: null,
+    _smartGpuTimer: null,
+    _smartGpuAbortCtrl: null,
+    _smartGhostText: ':stale.mjs',
+    _smartGhostSource: 'gpu',
+    _smartLastDraft: 'Fix @foo',
+    _composerGrillArmed: false,
+    document: {
+      getElementById(id) {
+        if (id === 'smartComposerInput') return inputEl;
+        if (id === 'composerAtMenu') return atMenuEl;
+        if (id === 'btnAskLocalRag') return btnAsk;
+        return null;
+      },
+    },
+    L: (ru, en) => en,
+    isRu: () => false,
+    pickText: (o, a, b, fb) => (o && (o[b] || o[a])) || fb || '',
+    escapeHtml: (s) => String(s || ''),
+    flashComposerStatus() {},
+    updateComposerEngineBadge() {},
+    renderSmartComposerMirror() {},
+    scheduleSmartAutocomplete() {},
+    renderLocalRagMessages() {},
+    syncComposerGrillToggleUi() {},
+    enqueueSmartComposerMessage() {},
+    panelFetch(url) {
+      if (String(url) === '/api/local-chat') {
+        return new Promise((r) => {
+          resolveRag = () => r({ ok: true, json: async () => ({ ok: true, answer: 'stale answer' }) });
+        });
+      }
+      if (String(url) === '/api/composer/at-suggest') {
+        return new Promise((r) => {
+          resolveAt = () => r({ ok: true, json: async () => ({ ok: true, items: [{ token: '@file:foo.mjs', labelEn: 'foo' }] }) });
+        });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ ok: true }) });
+    },
+  });
+
+  const blockReq = extractJsBlock(compSrc, /function cancelSmartComposerPendingRequests\(\)/, /\n\s*function scheduleSmartAutocomplete\(/);
+  const blockRag = extractJsBlock(compSrc, /let _localRagEpoch = 0;/, /\n\s*function flashComposerStatus\(/);
+  const blockSend = extractJsBlock(compSrc, /function clearSmartComposer\(\)/, /\n\s*async function loadSmartComposerContext\(/);
+  const blockAt = extractJsBlock(compSrc, /let _composerAtTimer = null;/, /\n\s*function clearComposerScreenshot\(/);
+
+  vm.runInContext(
+    blockReq + '\n' + blockRag + '\n' + blockSend + '\n' + blockAt + '\nthis.__getGhost = () => _smartGhostText;\nthis.__getRagBusy = () => _localRagBusy;',
+    ctx
+  );
+
+  // AUD-614: clearLocalRagChat during in-flight /api/local-chat prevents orphaned answer resurrection
+  inputEl.value = 'Explain auth';
+  const ragP = ctx.askLocalRagChat();
+  assert.equal(ctx.__getRagBusy(), true);
+  ctx.clearLocalRagChat();
+  assert.equal(ctx.__getRagBusy(), false);
+  resolveRag();
+  await ragP;
+  assert.equal(ragHistory.length, 0, 'Stale /api/local-chat response must not resurrect cleared chat');
+
+  // AUD-612: deleting @foo before timer/response fires prevents stale @menu popup
+  inputEl.value = 'Fix @foo';
+  inputEl.selectionStart = 8;
+  ctx.checkSmartComposerAtTrigger(inputEl.value);
+  await new Promise((r) => setTimeout(r, 85));
+  inputEl.value = 'Fix ';
+  inputEl.selectionStart = 4;
+  ctx.checkSmartComposerAtTrigger(inputEl.value);
+  resolveAt();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(atMenuEl.style.display, 'none', 'Stale @-suggest response must not pop open menu after @token removed');
+
+  // AUD-613: selectComposerAtItem and insertRagSourceRef clear stale _smartGhostText
+  ctx._smartGhostText = ':stale.mjs';
+  inputEl.value = 'Fix @foo';
+  inputEl.selectionStart = 8;
+  ctx.selectComposerAtItem('@file:server.mjs');
+  assert.equal(ctx.__getGhost(), '', 'selectComposerAtItem must clear stale _smartGhostText');
+  ctx._smartGhostText = ':stale2.mjs';
+  ctx.insertRagSourceRef('@file:lib.mjs');
+  assert.equal(ctx.__getGhost(), '', 'insertRagSourceRef must clear stale _smartGhostText');
+
+  // AUD-615: safe JSON parse & size guard present in analyzeComposerScreenshot/attachComposerScreenshotFile
+  assert.ok(compSrc.includes('resultStr.length > 7.5 * 1024 * 1024'));
+  assert.ok(compSrc.includes("res.json().catch(function () { return null; })"));
+});

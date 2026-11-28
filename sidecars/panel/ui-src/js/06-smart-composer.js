@@ -137,6 +137,9 @@
         try { _smartGpuAbortCtrl.abort(); } catch {}
         _smartGpuAbortCtrl = null;
       }
+      if (typeof cancelComposerAtSuggest === 'function') {
+        cancelComposerAtSuggest(false);
+      }
     }
 
     function dismissSmartComposerGhost() {
@@ -452,10 +455,18 @@
       listEl.scrollTop = listEl.scrollHeight;
     }
 
+    let _localRagEpoch = 0;
+    let _localRagAbortCtrl = null;
+
     function insertRagSourceRef(refText) {
       const inputEl = document.getElementById('smartComposerInput');
       const ref = String(refText || '').trim();
       if (!inputEl || !ref) return;
+      if (typeof cancelComposerAtSuggest === 'function') cancelComposerAtSuggest(true);
+      cancelSmartComposerPendingRequests();
+      _smartReqSeq += 1;
+      _smartGhostText = '';
+      _smartGhostSource = '';
       const cur = inputEl.value || '';
       const sep = cur && !/\s$/.test(cur) ? ' ' : '';
       inputEl.value = cur + sep + ref + ' ';
@@ -470,6 +481,17 @@
     }
 
     function clearLocalRagChat() {
+      if (typeof _localRagEpoch === 'number') _localRagEpoch += 1;
+      if (typeof _localRagAbortCtrl !== 'undefined' && _localRagAbortCtrl) {
+        try { _localRagAbortCtrl.abort(); } catch {}
+        _localRagAbortCtrl = null;
+      }
+      if (typeof _localRagBusy === 'boolean') _localRagBusy = false;
+      const btnEl = document.getElementById('btnAskLocalRag');
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = L('Локально · 0 тк', 'Local · 0 tok');
+      }
       _localRagHistory.length = 0;
       const labelEl = document.getElementById('localRagMetaLabel');
       if (labelEl) labelEl.textContent = L('Локальный RAG-диалог · 0 тк', 'Local RAG Chat · 0 tok');
@@ -488,6 +510,8 @@
         return;
       }
 
+      if (typeof cancelComposerAtSuggest === 'function') cancelComposerAtSuggest(true);
+      if (typeof cancelComposerAtSuggest === 'function') cancelComposerAtSuggest(true);
       cancelSmartComposerPendingRequests();
       _smartReqSeq += 1;
       _smartGhostText = '';
@@ -509,6 +533,9 @@
       _localRagHistory.push({ role: 'user', content: text });
       renderLocalRagMessages();
 
+      const ragEpoch = typeof _localRagEpoch === 'number' ? _localRagEpoch : 0;
+      const ragAbortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+      if (typeof _localRagAbortCtrl !== 'undefined') _localRagAbortCtrl = ragAbortCtrl;
       _localRagBusy = true;
       if (btnEl) {
         btnEl.disabled = true;
@@ -517,11 +544,15 @@
       flashComposerStatus(L('Локальный RAG-поиск и ответ на GPU (0% квоты)…', 'Local RAG search & GPU answer (0% cloud quota)…'), 'info', 25000);
 
       try {
-        const res = await panelFetch('/api/local-chat', {
+        const fetchOpts = {
           method: 'POST',
           body: JSON.stringify({ message: text, messages: priorTurns }),
-        });
+        };
+        if (ragAbortCtrl) fetchOpts.signal = ragAbortCtrl.signal;
+        const res = await panelFetch('/api/local-chat', fetchOpts);
+        if (typeof _localRagEpoch === 'number' && ragEpoch !== _localRagEpoch) return;
         const data = res ? await res.json() : null;
+        if (typeof _localRagEpoch === 'number' && ragEpoch !== _localRagEpoch) return;
         if (data && data.ok && data.answer) {
           const tokText = data.contextTokensEst ? (data.contextTokensEst + L(' тк окна', ' ctx tok')) : '';
           const msText = data.latencyMs ? (Math.round(Number(data.latencyMs) / 100) / 10 + L(' с', ' s')) : '';
@@ -558,17 +589,23 @@
           flashComposerStatus('! ' + errText, 'err', 5500);
         }
       } catch (err) {
+        if (typeof _localRagEpoch === 'number' && ragEpoch !== _localRagEpoch) return;
         const errMsg = (err && err.message) ? String(err.message) : L('Сетевой сбой sidecar при обращении к /api/local-chat', 'Sidecar network error calling /api/local-chat');
         _localRagHistory.push({ role: 'assistant', content: errMsg, error: true });
         updateComposerEngineBadge('', L('RAM + GPU · 0 тк', 'RAM + GPU · 0 tok'));
         flashComposerStatus('! ' + errMsg, 'err', 5500);
       } finally {
-        _localRagBusy = false;
-        if (btnEl) {
-          btnEl.disabled = false;
-          btnEl.textContent = L('Локально · 0 тк', 'Local · 0 tok');
+        if (typeof _localRagAbortCtrl !== 'undefined' && _localRagAbortCtrl === ragAbortCtrl) {
+          _localRagAbortCtrl = null;
         }
-        renderLocalRagMessages();
+        if (typeof _localRagEpoch !== 'number' || ragEpoch === _localRagEpoch) {
+          _localRagBusy = false;
+          if (btnEl) {
+            btnEl.disabled = false;
+            btnEl.textContent = L('Локально · 0 тк', 'Local · 0 tok');
+          }
+          renderLocalRagMessages();
+        }
       }
     }
 
@@ -597,6 +634,8 @@
 
     function clearSmartComposer() {
       const inputEl = document.getElementById('smartComposerInput');
+      if (typeof cancelComposerAtSuggest === 'function') cancelComposerAtSuggest(true);
+      if (typeof cancelComposerAtSuggest === 'function') cancelComposerAtSuggest(true);
       cancelSmartComposerPendingRequests();
       _smartReqSeq += 1;
       _smartGhostText = '';
@@ -615,6 +654,7 @@
     function applyComposerChip(promptText) {
       const inputEl = document.getElementById('smartComposerInput');
       if (!inputEl) return;
+      if (typeof cancelComposerAtSuggest === 'function') cancelComposerAtSuggest(true);
       cancelSmartComposerPendingRequests();
       _smartGhostText = '';
       _smartGhostSource = '';
@@ -795,6 +835,7 @@
         _composerGrillArmed = false;
         syncComposerGrillToggleUi();
       }
+      if (typeof cancelComposerAtSuggest === 'function') cancelComposerAtSuggest(true);
       cancelSmartComposerPendingRequests();
       _smartReqSeq += 1;
       _smartGhostText = '';
@@ -825,8 +866,25 @@
     }
 
     let _composerAtTimer = null;
+    let _composerAtSeq = 0;
+    let _composerAtAbortCtrl = null;
     let _composerAttachedImageB64 = '';
     let _composerVoiceRec = null;
+
+    function cancelComposerAtSuggest(closeMenu) {
+      if (typeof _composerAtSeq === 'number') _composerAtSeq += 1;
+      if (_composerAtTimer) {
+        clearTimeout(_composerAtTimer);
+        _composerAtTimer = null;
+      }
+      if (typeof _composerAtAbortCtrl !== 'undefined' && _composerAtAbortCtrl) {
+        try { _composerAtAbortCtrl.abort(); } catch {}
+        _composerAtAbortCtrl = null;
+      }
+      if (closeMenu && typeof renderComposerAtMenu === 'function') {
+        renderComposerAtMenu([]);
+      }
+    }
 
     function renderComposerAtMenu(items) {
       const menuEl = document.getElementById('composerAtMenu');
@@ -856,30 +914,55 @@
       const beforeCaret = val.slice(0, caret);
       const m = /(?:^|\s)(@[A-Za-z0-9_:./-]*)$/.exec(beforeCaret);
       if (!m) {
-        renderComposerAtMenu([]);
+        cancelComposerAtSuggest(true);
         return;
       }
       const queryToken = m[1];
-      if (_composerAtTimer) clearTimeout(_composerAtTimer);
+      cancelComposerAtSuggest(false);
+      const atSeq = typeof _composerAtSeq === 'number' ? _composerAtSeq : 0;
       _composerAtTimer = setTimeout(async function () {
+        _composerAtTimer = null;
+        if (typeof _composerAtSeq === 'number' && atSeq !== _composerAtSeq) return;
+        const curVal = inputEl.value || '';
+        const curCaret = Number.isInteger(inputEl.selectionStart) ? inputEl.selectionStart : curVal.length;
+        const curMatch = /(?:^|\s)(@[A-Za-z0-9_:./-]*)$/.exec(curVal.slice(0, curCaret));
+        if (!curMatch || curMatch[1] !== queryToken) return;
+        const abortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+        if (typeof _composerAtAbortCtrl !== 'undefined') _composerAtAbortCtrl = abortCtrl;
         try {
-          const res = await panelFetch('/api/composer/at-suggest', {
+          const fetchOpts = {
             method: 'POST',
             body: JSON.stringify({ query: queryToken, limit: 8 }),
-          });
+          };
+          if (abortCtrl) fetchOpts.signal = abortCtrl.signal;
+          const res = await panelFetch('/api/composer/at-suggest', fetchOpts);
+          if (typeof _composerAtSeq === 'number' && atSeq !== _composerAtSeq) return;
           if (!res || !res.ok) return;
           const data = await res.json();
+          if (typeof _composerAtSeq === 'number' && atSeq !== _composerAtSeq) return;
+          const liveVal = inputEl.value || '';
+          const liveCaret = Number.isInteger(inputEl.selectionStart) ? inputEl.selectionStart : liveVal.length;
+          const liveMatch = /(?:^|\s)(@[A-Za-z0-9_:./-]*)$/.exec(liveVal.slice(0, liveCaret));
+          if (!liveMatch || liveMatch[1] !== queryToken) return;
           if (data && data.ok && Array.isArray(data.items)) {
             renderComposerAtMenu(data.items);
           }
-        } catch {}
+        } catch {} finally {
+          if (typeof _composerAtAbortCtrl !== 'undefined' && _composerAtAbortCtrl === abortCtrl) {
+            _composerAtAbortCtrl = null;
+          }
+        }
       }, 65);
     }
 
     function selectComposerAtItem(token) {
       const cleanToken = String(token || '').trim();
       const inputEl = document.getElementById('smartComposerInput');
-      renderComposerAtMenu([]);
+      cancelComposerAtSuggest(true);
+      cancelSmartComposerPendingRequests();
+      _smartReqSeq += 1;
+      _smartGhostText = '';
+      _smartGhostSource = '';
       if (!inputEl || !cleanToken) return;
       const val = inputEl.value || '';
       const caret = Number.isInteger(inputEl.selectionStart) ? inputEl.selectionStart : val.length;
@@ -918,6 +1001,10 @@
       reader.onload = function () {
         const resultStr = String(reader.result || '');
         if (!resultStr) return;
+        if (resultStr.length > 7.5 * 1024 * 1024) {
+          flashComposerStatus(L('Скриншот превышает допустимый размер запроса', 'Screenshot exceeds allowed request size'), 'warn', 4000);
+          return;
+        }
         _composerAttachedImageB64 = resultStr;
         const bar = document.getElementById('composerImagePreviewBar');
         const thumb = document.getElementById('composerImageThumb');
@@ -947,7 +1034,13 @@
             userHint: inputEl ? inputEl.value.trim() : '',
           }),
         });
-        const data = res ? await res.json() : null;
+        const data = (res && typeof res.json === 'function')
+          ? await res.json().catch(function () { return null; })
+          : null;
+        if (res && !res.ok && (!data || !data.error)) {
+          flashComposerStatus('! HTTP ' + res.status, 'err', 4500);
+          return;
+        }
         if (data && data.ok) {
           const defectsList = isRu()
             ? (Array.isArray(data.defectsRu) ? data.defectsRu : data.defectsEn)

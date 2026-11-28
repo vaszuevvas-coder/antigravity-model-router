@@ -20,7 +20,7 @@
     }
 
     function agSmoothCollapseAndRemoveNode(node, onDone) {
-      if (!node || !node.parentNode) return;
+      if (!node || !node.parentNode || (node.classList && node.classList.contains('closing'))) return;
       if (!agCanSmoothHudMotion(node)) {
         node.remove();
         if (typeof onDone === 'function') onDone();
@@ -220,9 +220,17 @@
       listEl.dataset.sig = '';
     }
 
+    function cancelChatPctAnim(key) {
+      if (!key || typeof _agPctAnimFrameByChat !== 'object' || !_agPctAnimFrameByChat) return;
+      if (_agPctAnimFrameByChat[key]) {
+        cancelAnimationFrame(_agPctAnimFrameByChat[key]);
+        delete _agPctAnimFrameByChat[key];
+      }
+    }
+
     function animateChatPctNode(cid, numEl, targetPct) {
       if (!numEl) return;
-      if (_agPctAnimFrameByChat[cid]) cancelAnimationFrame(_agPctAnimFrameByChat[cid]);
+      cancelChatPctAnim(cid);
       const startPct = Number.isFinite(_agDisplayedPctByChat[cid]) ? _agDisplayedPctByChat[cid] : targetPct;
       const diff = targetPct - startPct;
       if (Math.abs(diff) <= 1) {
@@ -233,6 +241,7 @@
       const duration = 460;
       const startTime = performance.now();
       function step(now) {
+        if (!_agPctAnimFrameByChat[cid]) return;
         const t = Math.min(1, (now - startTime) / duration);
         const eased = 1 - Math.pow(1 - t, 3);
         const cur = Math.round(startPct + diff * eased);
@@ -241,6 +250,7 @@
         if (t < 1) {
           _agPctAnimFrameByChat[cid] = requestAnimationFrame(step);
         } else {
+          delete _agPctAnimFrameByChat[cid];
           _agDisplayedPctByChat[cid] = targetPct;
           numEl.textContent = String(targetPct);
         }
@@ -431,8 +441,45 @@
       }
     }
 
-    function dismissLastCompletedTask() {
-      _agPinnedCompletedTask = null;
+    function dismissLastCompletedTask(cidArg) {
+      const targetCid = String(cidArg || '').trim();
+      if (!targetCid || (_agPinnedCompletedTask && _agPinnedCompletedTask.conversationId === targetCid)) {
+        _agPinnedCompletedTask = null;
+      }
+      const payload = _agLastProgressPayload;
+      const activeList = payload && Array.isArray(payload.activeChats) ? payload.activeChats : [];
+      let matched = null;
+      for (let i = 0; i < activeList.length; i++) {
+        const row = activeList[i];
+        if (!row) continue;
+        if (targetCid) {
+          if (String(row.conversationId || '') === targetCid && row.status === 'completed') {
+            matched = row;
+            break;
+          }
+        } else if (row.status === 'completed') {
+          matched = row;
+          break;
+        }
+      }
+      const dismissCid = matched ? String(matched.conversationId || targetCid || '') : '';
+      if (dismissCid) {
+        if (typeof _agLastTrackedChatsByCid === 'object' && _agLastTrackedChatsByCid) {
+          delete _agLastTrackedChatsByCid[dismissCid];
+        }
+        if (payload && Array.isArray(payload.activeChats)) {
+          _agLastProgressPayload = Object.assign({}, payload, {
+            activeChats: payload.activeChats.filter(function (row) {
+              return !row || String(row.conversationId || '') !== dismissCid;
+            }),
+          });
+        }
+        renderTaskProgressAndHud(_agLastProgressPayload || { status: 'idle', activeChats: [] });
+        if (typeof resetStaleProgressChats === 'function') {
+          void resetStaleProgressChats(dismissCid);
+        }
+        return;
+      }
       if (_agLastProgressPayload) {
         renderTaskProgressAndHud(_agLastProgressPayload);
       } else {
@@ -885,7 +932,10 @@
           if (listEl && listEl.children.length > 0) {
             Array.from(listEl.querySelectorAll('.ag-subagent-item')).forEach(function (subNode) {
               const sCid = subNode.getAttribute('data-sub-cid');
-              if (sCid) delete _agDisplayedPctByChat['sub:' + sCid];
+              if (sCid) {
+                cancelChatPctAnim('sub:' + sCid);
+                delete _agDisplayedPctByChat['sub:' + sCid];
+              }
               subNode.remove();
             });
           }
@@ -983,6 +1033,7 @@
         Array.from(listEl.querySelectorAll('.ag-subagent-item:not(.closing)')).forEach(function (subNode) {
           const sCid = subNode.getAttribute('data-sub-cid');
           if (!activeSubIds.has(sCid)) {
+            cancelChatPctAnim('sub:' + sCid);
             delete _agDisplayedPctByChat['sub:' + sCid];
             subNode.classList.add('closing');
             setTimeout(function () { if (subNode.parentNode) subNode.remove(); }, 220);
@@ -1121,7 +1172,7 @@
         if (headerBadge && headerBadge.textContent !== nextHeaderBadge) headerBadge.textContent = nextHeaderBadge;
 
         const existingByTaskId = Object.create(null);
-        Array.from(listEl.querySelectorAll('.ag-bgtask-item')).forEach(function (node) {
+        Array.from(listEl.querySelectorAll('.ag-bgtask-item:not(.closing)')).forEach(function (node) {
           const tid = node.getAttribute('data-task-id');
           if (tid) existingByTaskId[tid] = node;
         });
@@ -1336,6 +1387,7 @@
         let primaryEl = existingItems[0] || null;
         existingItems.slice(1).forEach(function (extraNode) {
           const oldCid = extraNode.getAttribute('data-cid');
+          cancelChatPctAnim(oldCid);
           delete _agDisplayedPctByChat[oldCid];
           delete _agExpandedSubagentsByChat[oldCid];
           delete _agExpandedBgTasksByChat[oldCid];
@@ -1351,6 +1403,8 @@
           const prevCid = primaryEl.getAttribute('data-cid');
           if (prevCid && prevCid !== '__primary_slot__') {
             morphedFromActive = true;
+            cancelChatPctAnim(prevCid);
+            cancelChatPctAnim('__primary_slot__');
             _agDisplayedPctByChat['__primary_slot__'] = _agDisplayedPctByChat[prevCid] || 0;
             delete _agDisplayedPctByChat[prevCid];
             delete _agExpandedSubagentsByChat[prevCid];
@@ -1413,6 +1467,7 @@
           if (pctWrapEl) pctWrapEl.classList.remove('is-idle');
           if (dismissBtn) {
             dismissBtn.style.display = 'inline-flex';
+            dismissBtn.setAttribute('data-cid', String(pinnedCompletedVisible.conversationId || ''));
             dismissBtn.title = L('Скрыть выполненную задачу', 'Dismiss completed task');
           }
           animateChatPctNode('__primary_slot__', numEl, 100);
@@ -1430,7 +1485,10 @@
             fillEl.className = 'ag-bloom-fill idle';
           }
           if (pctWrapEl) pctWrapEl.classList.add('is-idle');
-          if (dismissBtn) dismissBtn.style.display = 'none';
+          if (dismissBtn) {
+            dismissBtn.style.display = 'none';
+            dismissBtn.removeAttribute('data-cid');
+          }
           animateChatPctNode('__primary_slot__', numEl, 0);
         }
         if (stepsEl) {
@@ -1472,6 +1530,8 @@
           if (idleSlot) {
             itemEl = idleSlot;
             itemEl.setAttribute('data-cid', cid);
+            cancelChatPctAnim('__primary_slot__');
+            cancelChatPctAnim(cid);
             _agDisplayedPctByChat[cid] = 0;
           }
         }
@@ -1503,6 +1563,8 @@
         const rowDismissBtn = mainCap.querySelector('.ag-completed-dismiss-btn');
         if (rowDismissBtn) {
           rowDismissBtn.style.display = (c.status === 'completed') ? 'inline-flex' : 'none';
+          if (c.status === 'completed') rowDismissBtn.setAttribute('data-cid', cid);
+          else rowDismissBtn.removeAttribute('data-cid');
         }
 
         const chatNumLabel = pickText(c, 'chatLabel', 'chatLabelEn', '') || (L('Чат #', 'Chat #') + (c.chatNumber || (globalIdx + 1)));
@@ -1692,7 +1754,7 @@
 
         projectGroups.forEach(function (grp) {
           activeGroupNames.add(grp.projectName);
-          let grpEl = stackEl.querySelector('.ag-project-group[data-project="' + CSS.escape(grp.projectName) + '"]');
+          let grpEl = stackEl.querySelector('.ag-project-group[data-project="' + CSS.escape(grp.projectName) + '"]:not(.closing)');
           if (!grpEl) {
             grpEl = createProjectGroupElement(grp.projectName);
             stackEl.appendChild(grpEl);
@@ -1734,6 +1796,7 @@
         Array.from(stackEl.querySelectorAll('.ag-chat-task-item:not(.closing)')).forEach(function (node) {
           const cid = node.getAttribute('data-cid');
           if (!activeIds.has(cid)) {
+            cancelChatPctAnim(cid);
             delete _agDisplayedPctByChat[cid];
             delete _agExpandedSubagentsByChat[cid];
             delete _agExpandedBgTasksByChat[cid];
@@ -1743,7 +1806,7 @@
           }
         });
 
-        Array.from(stackEl.querySelectorAll('.ag-project-group')).forEach(function (grpNode) {
+        Array.from(stackEl.querySelectorAll('.ag-project-group:not(.closing)')).forEach(function (grpNode) {
           const pName = grpNode.getAttribute('data-project');
           if (!activeGroupNames.has(pName)) {
             agSmoothCollapseAndRemoveNode(grpNode);
@@ -1762,6 +1825,7 @@
         Array.from(stackEl.querySelectorAll('.ag-chat-task-item:not(.closing)')).forEach(function (node) {
           const cid = node.getAttribute('data-cid');
           if (!activeIds.has(cid)) {
+            cancelChatPctAnim(cid);
             delete _agDisplayedPctByChat[cid];
             delete _agExpandedSubagentsByChat[cid];
             delete _agExpandedBgTasksByChat[cid];
