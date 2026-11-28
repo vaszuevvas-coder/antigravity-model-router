@@ -197,3 +197,54 @@ test('6. subscriptionTier consistency in blueprint and fast bounded scanning on 
   const elapsedMs = performance.now() - t0;
   assert.ok(elapsedMs < 250, `Expected <250ms on 40KB adversarial input, got ${Math.round(elapsedMs)}ms`);
 });
+
+test('7. AUD-034, AUD-035, AUD-036: Cyrillic boundaries, EN non-edit gate exclusions, and no UI gate re-emission on A1 approval', () => {
+  // AUD-034: Cyrillic imperative opener, sproektiruĭ arch fork, and detailed interview Grill-Me triggers
+  const impSig = detectPromptIntentSignals('Исправь это, это какой-то баг или ошибка?');
+  assert.equal(impSig.isReadOnlyQuestion, false);
+
+  const archSig = detectPromptIntentSignals('Спроектируй архитектуру кэширования: выбрать Redis или SQLite?');
+  assert.equal(archSig.isReadOnlyQuestion, false);
+
+  const grillExplicit = detectGrillMeSignals('Проведи детальный опрос перед началом', null, {});
+  assert.equal(grillExplicit.active, true);
+  assert.equal(grillExplicit.mode, 'explicit');
+
+  const grillInterview = detectGrillMeSignals('Сделай подробное интервью по фиче', null, {});
+  assert.equal(grillInterview.active, true);
+  assert.equal(grillInterview.mode, 'explicit');
+
+  // AUD-035: EN non-editing / dry-run / contract-only options from buildAdaptive3DOptionsBlueprint must NOT set isApprovalFollowUp
+  for (const nonEdit of [
+    'A1: Diagnostics only (read-only): find exact root cause and show 2 patch options in chat without editing disk',
+    'A1: Dry-run first: preview complete replacement list before writing to disk',
+    'A1: Contract design & plan decomposition only first without modifying source files',
+  ]) {
+    const s = detectPromptIntentSignals(nonEdit);
+    assert.equal(s.isApprovalFollowUp, false, `AUD-035 must not treat non-edit option as approval: ${nonEdit}`);
+  }
+  assert.equal(
+    detectPromptIntentSignals('A1: (Recommended) Pinpoint root cause in core/safe-json.mjs, apply surgical fix').isApprovalFollowUp,
+    true
+  );
+
+  // AUD-036: A1 approval follow-up and [plan review due] must suppress UI/UX Design Preview Gate re-emission
+  const ruUiApproval = classifyTaskAndPruneTools(
+    'A1: (Recommended) Обнови дизайн карточек в ui.html',
+    { uiDesignPreviewGate: true, skillModes: {} },
+    { skillIndexWarm: false }
+  );
+  assert.equal(ruUiApproval.needsDesignPreviewGate, false);
+  assert.doesNotMatch(ruUiApproval.allowedHint, /UI\/UX Design Preview Gate/);
+
+  const enUiApproval = classifyTaskAndPruneTools(
+    'A1: (Recommended) Update css card design in ui.html',
+    { uiDesignPreviewGate: true, skillModes: {} },
+    {
+      skillIndexWarm: true,
+      semanticSkills: [{ slug: 'ui-ux-design-system', score: 0.9, deltaVsNone: 0.3, confident: true }],
+    }
+  );
+  assert.equal(enUiApproval.needsDesignPreviewGate, false);
+  assert.doesNotMatch(enUiApproval.allowedHint, /UI\/UX Design Preview Gate/);
+});

@@ -103,13 +103,13 @@ export function detectPromptIntentSignals(promptText = '') {
     };
   }
 
-  const hasMutationVerb = /(?:добав[ьи]|дополн[иим]|доработ[аей]|расшир[ьи]|внедр[иим]|реализуй|создай|напиши\s+(?:код|функц|модул|скрипт|тест|миграц|запрос|компонент|сервис|обработчик|конфигурац|воркфлоу|манифест|правил|руководств|документац|инструкци|гайд|справочник|стать|шпаргалк|генератор|парсер|валидатор|бенчмарк|алгоритм|плагин|шейдер|утилит)|переделай|исправ[ьи]|почини|обнови|измени|удали|подключи|сгенерируй|вырежи|смонтируй|русифицируй|оптимизируй|переименуй|замени|примени|включи|отключи|убери|сделай|сверстай|настрой|оформи|перекрас[ьи]|покрас[ьи]|составь|проведи|распакуй|пропатчь|локализуй|выдели|ускорь|упрости|вынеси|перепиши|давай\s+(?:добавим|дополним|сделаем|внедрим|починим|переделаем|обновим))|(?<![-\w])(?:implement|create|add|update|fix|refactor|remove|delete|write|build|patch|rename)(?![-\w])/i.test(clean);
+  const hasMutationVerb = /(?:добав[ьи]|дополн[иим]|доработ[аей]|расшир[ьи]|внедр[иим]|реализуй|создай|напиши\s+(?:код|функц|модул|скрипт|тест|миграц|запрос|компонент|сервис|обработчик|конфигурац|воркфлоу|манифест|правил|руководств|документац|инструкци|гайд|справочник|стать|шпаргалк|генератор|парсер|валидатор|бенчмарк|алгоритм|плагин|шейдер|утилит)|переделай|исправ[ьи]|почини|обнови|измени|удали|подключи|сгенерируй|вырежи|смонтируй|русифицируй|оптимизируй|переименуй|замени|примени|включи|отключи|убери|сделай|сверстай|настрой|оформи|перекрас[ьи]|покрас[ьи]|составь|проведи|распакуй|пропатчь|локализуй|выдели|ускорь|упрости|вынеси|перепиши|спроектируй|давай\s+(?:добавим|дополним|сделаем|внедрим|починим|переделаем|обновим))|(?<![-\w])(?:implement|create|add|update|fix|refactor|remove|delete|write|build|patch|rename)(?![-\w])/i.test(clean);
 
   const hasInquiryPattern = /(?:^\s*(?:почему|зачем|как\s+устроен|как\s+работает|как\s+правильно|какой\s+подход|какой\s+алгоритм|какой\s+способ|какой\s+уровень|какой\s+паттерн|какой\s+формат|какие\s+варианты|в\s+чём\s+разница|в\s+чём\s+отличие|что\s+делает|что\s+происходит|что\s+означает|объясни|расскажи|подскажи|составь\s+список\s+вопросов|покажи\s+список|сколько\s+будет|сколько\s+примерно|а\s+у\s+нас\s+всё|а\s+у\s+нас\s+в|а\s+если\s+пользователь|точно\s+больше\s+нет|точно\s+ли|есть\s+ли\s+в\s+нашем|есть\s+ли\s+разница|проверь\s+нет\s+ли.*покажи\s+список)|(?:\?(?:\s|$)))/i.test(clean);
 
   // Модально-аналитические вопросы живой речи («А как мы можем доработать/улучшить...?», «Стоит ли переделать...?», «Это баг или ошибка...?»),
   // где инфинитивы действия являются предметом обсуждения, а не императивным приказом менять код прямо сейчас
-  const hasDirectImperativeOpener = /^\s*(?:пожалуйста[,\s]+)?(?:сделай|напиши|реализуй|добав[ьи]|исправ[ьи]|почини|удали|обнови|переделай|внедр[иим]|сверстай|настрой|перекрас[ьи]|покрас[ьи]|запусти|проведи|переименуй|вырежи|смонтируй|русифицируй|поправь|устрани|создай|оптимизируй|перепиши|вынеси|проверь\s+(?:через|все\s+\d+|доступность|почему\s+баннер|баланс)|давай\s+(?:сделаем|внедрим|добавим|починим|реализуем|переделаем|обновим))\b/i.test(clean);
+  const hasDirectImperativeOpener = /^\s*(?:пожалуйста[,\s]+)?(?:сделай|напиши|реализуй|добав[ьи]|исправ[ьи]|почини|удали|обнови|переделай|внедр[иим]|сверстай|настрой|перекрас[ьи]|покрас[ьи]|запусти|проведи|переименуй|вырежи|смонтируй|русифицируй|поправь|устрани|создай|оптимизируй|перепиши|вынеси|спроектируй|проверь\s+(?:через|все\s+\d+|доступность|почему\s+баннер|баланс)|давай\s+(?:сделаем|внедрим|добавим|починим|реализуем|переделаем|обновим))(?=$|[^а-яёa-z0-9_])/i.test(clean);
   const isModalAnalyticalQuestion =
     !hasDirectImperativeOpener &&
     /\?(?:\s|$)/.test(clean) &&
@@ -117,7 +117,7 @@ export function detectPromptIntentSignals(promptText = '') {
 
   const isExplicitAuditOrTest = /(?:проведи|запусти|протестируй|стресс[-\s]?тест|большие\s+тесты|аудит\s+кода|проверь\s+всё|проверь\s+все\s+500)/i.test(clean);
   const isArchDesignFork =
-    /(?:(?:нужно|надо|хочу|требуется)\s+спроектир[а-яё]+|спроектируй\b|\bdesign\s+(?:a\s+)?new\s+arch)/i.test(clean) &&
+    /(?:(?:нужно|надо|хочу|требуется)\s+спроектир[а-яё]+|спроектируй(?=$|[^а-яёa-z0-9_])|\bdesign\s+(?:a\s+)?new\s+arch)/i.test(clean) &&
     /(?:архитектур|систем[уеы]|синхронизац|миграц|выбрат[ьи]|компромисс|вариант|redis|sqlite|ring\s*buffer|trade-?offs?)/i.test(clean);
   const isReadOnlyQuestion =
     hasInquiryPattern &&
@@ -149,13 +149,13 @@ export function detectPromptIntentSignals(promptText = '') {
   const a2Match = /(?:^|\r?\n)A2\s*:\s*([^\r\n]*)/i.exec(clean);
   const isGrillMeOptIn = Boolean(
     a2Match &&
-    /(?:^(?:\(Recommended\)\s*)?(?:да|yes)\b|блиц[-\s]?опрос|полный\s+grill-me|blitz\s+interview|full\s+grill-me)/i.test(a2Match[1].trim())
+    /(?:^(?:\(Recommended\)\s*)?(?:да(?=$|[^а-яёa-z0-9_])|yes\b)|блиц[-\s]?опрос|полный\s+grill-me|blitz\s+interview|full\s+grill-me)/i.test(a2Match[1].trim())
   );
   const isStructuredGateApproval = Boolean(
     a1Match &&
     clean.length <= 2400 &&
     !isGrillMeOptIn &&
-    !/(?:только\s+(?:read-only|диагностик|отч[её]т)|без\s+(?:изменен|записи|правок)|отмен[аи]|витрин[аеыу]|референс|прототип[аы]\s+a\/b\/c|пауз[аеыу].*модел|заверш(?:ить|и)\s+ход.*модел|смен[иыуть].*модел|переключ[иыуть].*модел|end\s+turn.*switch.*model|pause.*switch.*model)/i.test(a1Match[1])
+    !/(?:только\s+(?:read-only|диагностик|отч[её]т)|без\s+(?:изменен|записи|правок)|отмен[аи]|витрин[аеыу]|референс|прототип[аы]\s+a\/b\/c|пауз[аеыу].*модел|заверш(?:ить|и)\s+ход.*модел|смен[иыуть].*модел|переключ[иыуть].*модел|end\s+turn.*switch.*model|pause.*switch.*model|diagnostics\s+only|read-only|dry-run|without\s+(?:editing|modifying)|before\s+writing\s+to\s+disk|\bcancel\b|showroom|web\s+refs?)/i.test(a1Match[1])
   );
   const isArtifactDocApproval =
     /(?:^|\r?\n)The user has approved this document\.(?=\s*(?:\r?\n|$))/i.test(clean);
@@ -808,6 +808,8 @@ export function classifyTaskAndPruneTools(userPrompt = '', rawState = {}, rawCon
     state.uiDesignPreviewGate !== false &&
     isSkillEnabled('ui-ux-design-system') &&
     !signals.isReadOnlyQuestion &&
+    !signals.isApprovalFollowUp &&
+    !signals.isPlanReview &&
     (isSemanticUiDesign || (!context.skillIndexWarm && isLexicalUiDesign));
   const uiInspirationMode = (state.uiInspirationMode === 'showroom' || state.uiInspirationMode === 'web_refs')
     ? state.uiInspirationMode
@@ -1278,9 +1280,9 @@ export function detectGrillMeSignals(promptText = '', matrix3D = null, rawState 
   const a2Match = /(?:^|\r?\n)A2\s*:\s*([^\r\n]*)/i.exec(text);
   const a2GrillHit = Boolean(
     a2Match &&
-    /(?:^(?:\(Recommended\)\s*)?(?:да|yes)\b|блиц[-\s]?опрос|полный\s+grill-me|blitz\s+interview|full\s+grill-me)/i.test(a2Match[1].trim())
+    /(?:^(?:\(Recommended\)\s*)?(?:да(?=$|[^а-яёa-z0-9_])|yes\b)|блиц[-\s]?опрос|полный\s+grill-me|blitz\s+interview|full\s+grill-me)/i.test(a2Match[1].trim())
   );
-  const explicitHit = a2GrillHit || /\[grill-me[^\]]*\]|(?:^|\s)\/grill-me\b|детальн\w+\s+опрос|подробн\w+\s+интервью|расспроси\s+меня|задай\s+уточняющ/i.test(text);
+  const explicitHit = a2GrillHit || /\[grill-me[^\]]*\]|(?:^|\s)\/grill-me\b|детальн[а-яё]+\s+опрос|подробн[а-яё]+\s+интервью|расспроси\s+меня|задай\s+уточняющ/i.test(text);
   if (explicitHit) {
     return { active: true, mode: 'explicit', reason: 'explicit_prompt_trigger' };
   }
@@ -1296,7 +1298,7 @@ export function detectGrillMeSignals(promptText = '', matrix3D = null, rawState 
     Boolean(matrix3D?.isExploratory) ||
     grade === 'L' ||
     grade === 'XL' ||
-    /(?:с\s+нуля|нов(?:ую|ый|ое)\s+(?:фич|модул|систем|страниц|приложен)|спроектир\w+|придумай)/i.test(text);
+    /(?:с\s+нуля|нов(?:ую|ый|ое)\s+(?:фич|модул|систем|страниц|приложен)|спроектир[а-яё]+|придумай)/i.test(text);
   if (!isReadOnly && isFeatureOrExploratory) {
     return { active: true, mode: 'offer_in_gate', reason: 'auto_exploratory_or_large' };
   }
