@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -9,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
 
 import { diagnoseRuntimeHealth, applyHealthDoctorFix } from '../core/health-doctor.mjs';
+import { createShadowWorktree, listShadowWorktrees, discardShadowWorktree } from '../core/shadow-worktree.mjs';
 import { RamMemoryEngine } from '../core/ram-memory-engine.mjs';
 import { dispatchIpcRoute } from '../core/ram-memory-mcp.mjs';
 import { collectRoiTimeline } from '../sidecars/panel/lib/panel-telemetry-collectors.mjs';
@@ -402,6 +404,118 @@ test('5. Health-Doctor recognizes active RAM workspaces shape and IPC POST /warm
     assert.ok(ipcRes.body.filesCached >= 1);
   } finally {
     try { ram.close(); } catch {}
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 60 });
+  }
+});
+
+test('6. AUD-470 regression: Health-Doctor preserves live shadow-worktree entries (worktreePath + ISO createdAt) and prunes only expired/missing ones', async () => {
+  const tmpDir = makeTmpDir('amr-aud470-');
+  const repoDir = path.join(tmpDir, 'repo');
+  const cacheDir = path.join(tmpDir, 'cache');
+  try {
+    fs.mkdirSync(repoDir, { recursive: true });
+    fs.mkdirSync(cacheDir, { recursive: true });
+    execFileSync('git', ['init'], { cwd: repoDir, windowsHide: true });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir, windowsHide: true });
+    execFileSync('git', ['config', 'user.name', 'Tester'], { cwd: repoDir, windowsHide: true });
+    fs.writeFileSync(path.join(repoDir, 'a.txt'), 'init\n', 'utf8');
+    execFileSync('git', ['add', 'a.txt'], { cwd: repoDir, windowsHide: true });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir, windowsHide: true });
+
+    const wt = createShadowWorktree({ workspaceRoot: repoDir, cacheDir, label: 'live-wt' });
+    assert.equal(wt.ok, true);
+    const liveWts = listShadowWorktrees(repoDir, { cacheDir });
+    assert.equal(liveWts.length, 1);
+    assert.ok(typeof liveWts[0].worktreePath === 'string' && fs.existsSync(liveWts[0].worktreePath));
+
+    const liveDiag = diagnoseRuntimeHealth({
+      workspaceRoot: repoDir,
+      cacheDir,
+      state: { gpuEnabled: false, ramCacheEnabled: false },
+      worktrees: liveWts,
+    });
+    assert.equal(liveDiag.issues.some((i) => i.id === 'orphan_worktrees'), false);
+
+    let pruneCalled = false;
+    const fixLive = await applyHealthDoctorFix({
+      fixAction: 'fix_all',
+      workspaceRoot: repoDir,
+      cacheDir,
+      state: { gpuEnabled: false, ramCacheEnabled: false },
+      worktrees: liveWts,
+      pruneWorktreesFn: async (orphans) => {
+        pruneCalled = orphans.length > 0;
+        return { pruned: orphans.length };
+      },
+    });
+    assert.equal(fixLive.ok, true);
+    assert.equal(pruneCalled, false, 'Live shadow worktree must never be flagged as orphan');
+    assert.equal(fs.existsSync(wt.worktreePath), true, 'Live shadow worktree directory must remain on disk');
+
+    const futureNowMs = Date.now() + 25 * 60 * 60 * 1000;
+    const withNullAge = [{ ...liveWts[0], ageMs: null }];
+    const expiredDiag = diagnoseRuntimeHealth({
+      workspaceRoot: repoDir,
+      cacheDir,
+      state: { gpuEnabled: false, ramCacheEnabled: false },
+      worktrees: withNullAge,
+      nowMs: futureNowMs,
+    });
+    const expIssue = expiredDiag.issues.find((i) => i.id === 'orphan_worktrees');
+    assert.ok(expIssue, 'Expired ISO createdAt worktree must be flagged even when ageMs is null');
+    assert.equal(expIssue.meta.count, 1);
+
+    let capturedExpiredOrphans = [];
+    const fixExpired = await applyHealthDoctorFix({
+      fixAction: 'prune_orphan_worktrees',
+      workspaceRoot: repoDir,
+      cacheDir,
+      state: { gpuEnabled: false, ramCacheEnabled: false },
+      worktrees: withNullAge,
+      nowMs: futureNowMs,
+      pruneWorktreesFn: async (orphans) => {
+        capturedExpiredOrphans = orphans;
+        let pruned = 0;
+        for (const ow of orphans) {
+          const r = discardShadowWorktree({ id: ow.id, workspaceRoot: repoDir, cacheDir });
+          if (r?.ok) pruned += 1;
+        }
+        return { pruned };
+      },
+    });
+    assert.equal(fixExpired.ok, true);
+    assert.equal(fixExpired.applied, 1);
+    assert.equal(capturedExpiredOrphans.length, 1);
+    assert.equal(capturedExpiredOrphans[0].reason, 'expired');
+    assert.ok(capturedExpiredOrphans[0].ageMs > 24 * 60 * 60 * 1000);
+    assert.equal(fs.existsSync(wt.worktreePath), false, 'Expired shadow worktree must be pruned');
+
+    const missingWorktrees = [{ id: 'wt-missing', worktreePath: path.join(tmpDir, 'nonexistent-wt'), createdAt: new Date().toISOString() }];
+    const missingDiag = diagnoseRuntimeHealth({
+      workspaceRoot: repoDir,
+      cacheDir,
+      state: { gpuEnabled: false, ramCacheEnabled: false },
+      worktrees: missingWorktrees,
+    });
+    const missIssue = missingDiag.issues.find((i) => i.id === 'orphan_worktrees');
+    assert.ok(missIssue);
+    assert.equal(missIssue.meta.count, 1);
+    let capturedMissing = [];
+    await applyHealthDoctorFix({
+      fixAction: 'prune_orphan_worktrees',
+      workspaceRoot: repoDir,
+      cacheDir,
+      state: { gpuEnabled: false, ramCacheEnabled: false },
+      worktrees: missingWorktrees,
+      pruneWorktreesFn: async (orphans) => {
+        capturedMissing = orphans;
+        return { pruned: orphans.length };
+      },
+    });
+    assert.equal(capturedMissing.length, 1);
+    assert.equal(capturedMissing[0].reason, 'missing_dir');
+    assert.equal(capturedMissing[0].path, path.join(tmpDir, 'nonexistent-wt'));
+  } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 60 });
   }
 });

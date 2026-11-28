@@ -116,6 +116,10 @@ export function sanitizeMergedState(mergedState) {
 
 export function pruneRootOrphans(srcRoot, destRoot) {
   if (typeof srcRoot !== 'string' || !srcRoot || typeof destRoot !== 'string' || !destRoot || !fs.existsSync(destRoot)) return 0;
+  const fsRoot = path.parse(path.resolve(destRoot)).root;
+  if (isSamePath(destRoot, fsRoot) || isSamePath(destRoot, os.homedir()) || isSamePath(destRoot, srcRoot) || isSubPath(destRoot, srcRoot)) {
+    return 0;
+  }
   const ROOT_PRESERVE = new Set(['.cache', 'router-state.json', 'mcp_config.json']);
   let removed = 0;
   let entries = [];
@@ -983,10 +987,19 @@ export function runInstall(rawOpts = {}) {
   const srcManifest = safeParseJsonObject(path.join(resolvedSrc, 'plugin.json'));
   const version = srcManifest?.version ? String(srcManifest.version) : '4.10.0';
 
-  if (!inPlace && isSubPath(resolvedSrc, destRoot)) {
-    const msg = isRu
-      ? `[ОШИБКА] Целевая папка не может находиться внутри исходного каталога: ${destRoot}`
-      : `[ERROR] Target directory cannot be inside source directory: ${destRoot}`;
+  const fsRoot = path.parse(destRoot).root;
+  const isUnsafeTarget =
+    isSamePath(destRoot, fsRoot) ||
+    isSamePath(destRoot, os.homedir()) ||
+    (!inPlace && isSubPath(destRoot, resolvedSrc));
+  if (isUnsafeTarget || (!inPlace && isSubPath(resolvedSrc, destRoot))) {
+    const msg = isUnsafeTarget
+      ? (isRu
+          ? `[ОШИБКА] Отказ установки: небезопасная целевая папка (корень ФС, домашний каталог или предок исходников): ${destRoot}`
+          : `[ERROR] Refusing install into unsafe target directory (filesystem root, home directory, or ancestor of source): ${destRoot}`)
+      : (isRu
+          ? `[ОШИБКА] Целевая папка не может находиться внутри исходного каталога: ${destRoot}`
+          : `[ERROR] Target directory cannot be inside source directory: ${destRoot}`);
     errLog(msg);
     return {
       ok: false,

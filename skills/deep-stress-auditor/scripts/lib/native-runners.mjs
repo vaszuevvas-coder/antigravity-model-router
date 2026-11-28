@@ -5,50 +5,136 @@
  */
 
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve } from 'node:path';
-import { promisify } from 'node:util';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
-const execFileAsync = promisify(execFile);
+const SAFE_CMD_ARG_RE = /[\r\n\0&|<>^%!"]/;
 
-async function runToolSafe(cmd, args, cwd, timeoutMs = 6000) {
-  const execOnce = async (bin, useShell) => {
-    const safeBin = useShell && process.platform === 'win32' && /[\s&|()^]/.test(String(bin)) && !/^".*"$/.test(String(bin))
-      ? `"${bin}"`
-      : bin;
-    const res = await execFileAsync(safeBin, args, {
-      cwd,
-      timeout: timeoutMs,
-      encoding: 'utf8',
-      windowsHide: true,
-      shell: useShell,
-      maxBuffer: 2 * 1024 * 1024,
-    });
-    return { available: true, code: 0, stdout: res.stdout || '', stderr: res.stderr || '' };
-  };
-  const baseShell = process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(String(cmd || ''));
+function resolveNpmCmdShimNodeEntry(cmdPath) {
   try {
-    return await execOnce(cmd, baseShell);
+    if (!cmdPath || !existsSync(cmdPath)) return null;
+    const st = statSync(cmdPath);
+    if (!st.isFile() || st.size > 16384) return null;
+    const txt = readFileSync(cmdPath, 'utf8');
+    const m =
+      txt.match(/"(?:%_prog%|node(?:\.exe)?)"\s+(?:--[^\s"]+\s+)*"(?:%dp0%|%~dp0)[\\/]*([^"\r\n]+)"/i) ||
+      txt.match(/\bnode(?:\.exe)?\s+(?:--[^\s"]+\s+)*"(?:%dp0%|%~dp0)[\\/]*([^"\r\n]+)"/i);
+    if (!m || !m[1]) return null;
+    const entry = resolve(dirname(cmdPath), m[1].replace(/[\\/]+/g, sep));
+    if (existsSync(entry) && statSync(entry).isFile()) {
+      return { bin: process.execPath, prefixArgs: [entry] };
+    }
+  } catch {}
+  return null;
+}
+
+function findCmdOnWinPath(cmdName) {
+  if (process.platform !== 'win32' || !cmdName || /[\\/]/.test(cmdName)) return '';
+  const pathDirs = String(process.env.PATH || '').split(delimiter).filter(Boolean);
+  for (const dir of pathDirs) {
+    const candidate = join(dir, `${cmdName}.cmd`);
+    if (existsSync(candidate)) return candidate;
+  }
+  return '';
+}
+
+async function runToolSafe(cmd, args, cwd, timeoutMs = 6000, opts = {}) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const stdinText = safeOpts.stdinText ?? null;
+  const allowNpmCmdShim = Boolean(safeOpts.allowNpmCmdShim);
+  const execFileImpl = typeof safeOpts.execFileImpl === 'function' ? safeOpts.execFileImpl : execFile;
+
+  const execOnce = (bin, finalArgs, extraSpawnOpts = {}) =>
+    new Promise((resolvePromise, rejectPromise) => {
+      let child = null;
+      try {
+        child = execFileImpl(
+          bin,
+          finalArgs,
+          {
+            cwd,
+            timeout: timeoutMs,
+            encoding: 'utf8',
+            windowsHide: true,
+            shell: false,
+            maxBuffer: 2 * 1024 * 1024,
+            ...extraSpawnOpts,
+          },
+          (err, stdout, stderr) => {
+            if (err) {
+              err.stdout = stdout ?? err.stdout ?? '';
+              err.stderr = stderr ?? err.stderr ?? '';
+              rejectPromise(err);
+              return;
+            }
+            resolvePromise({
+              available: true,
+              code: 0,
+              stdout: stdout || '',
+              stderr: stderr || '',
+            });
+          }
+        );
+      } catch (spawnErr) {
+        rejectPromise(spawnErr);
+        return;
+      }
+      if (stdinText !== null && child?.stdin) {
+        try { child.stdin.on?.('error', () => {}); } catch {}
+        try { child.stdin.end(String(stdinText)); } catch {}
+      }
+    });
+
+  const runDirectOrShim = async (targetCmd) => {
+    const isWinBatch = process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(String(targetCmd || ''));
+    if (isWinBatch) {
+      const nodeShim = resolveNpmCmdShimNodeEntry(targetCmd);
+      if (nodeShim) {
+        return await execOnce(nodeShim.bin, [...nodeShim.prefixArgs, ...args]);
+      }
+      if (!allowNpmCmdShim || SAFE_CMD_ARG_RE.test(String(targetCmd)) || args.some((a) => SAFE_CMD_ARG_RE.test(String(a)))) {
+        const err = new Error('Unsafe Windows batch invocation');
+        err.code = 'EINVAL';
+        throw err;
+      }
+      const quoted = [targetCmd, ...args].map((a) => `"${String(a)}"`).join(' ');
+      return await execOnce(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${quoted}"`], {
+        windowsVerbatimArguments: true,
+      });
+    }
+    return await execOnce(targetCmd, args);
+  };
+
+  try {
+    return await runDirectOrShim(cmd);
   } catch (err) {
     if (
-      process.platform === 'win32'
-      && err?.code === 'ENOENT'
-      && !baseShell
-      && !/[\\/]/.test(String(cmd || ''))
-      && !/\.[a-z0-9]+$/i.test(String(cmd || ''))
+      process.platform === 'win32' &&
+      allowNpmCmdShim &&
+      err?.code === 'ENOENT' &&
+      !/[\\/]/.test(String(cmd || '')) &&
+      !/\.[a-z0-9]+$/i.test(String(cmd || ''))
     ) {
-      try {
-        return await execOnce(`${cmd}.cmd`, true);
-      } catch (retryErr) {
-        err = retryErr;
+      const pathCmd = findCmdOnWinPath(cmd);
+      const nodeShim = pathCmd ? resolveNpmCmdShimNodeEntry(pathCmd) : null;
+      if (nodeShim) {
+        try {
+          return await execOnce(nodeShim.bin, [...nodeShim.prefixArgs, ...args]);
+        } catch (retryErr) {
+          err = retryErr;
+        }
       }
     }
     if (err?.code === 'ENOENT' || err?.code === 'EINVAL' || err?.code === 'EACCES') {
       return { available: false, code: -1, stdout: '', stderr: '' };
     }
+    const exitCode = typeof err?.code === 'number' ? err.code : 1;
+    if (process.platform === 'win32' && exitCode === 9009 && !String(err?.stdout || '').trim()) {
+      return { available: false, code: -1, stdout: '', stderr: '' };
+    }
     return {
       available: true,
-      code: typeof err?.code === 'number' ? err.code : 1,
+      code: exitCode,
       stdout: String(err?.stdout || ''),
       stderr: String(err?.stderr || err?.message || ''),
     };
@@ -75,7 +161,13 @@ function normRel(rootDir, filePath) {
  * Runs detected Contour B native tools matching repository stack.
  */
 export async function runNativeCheckers(opts = {}) {
-  const { rootDir = process.cwd(), stack = {}, manifests = {}, files = [] } = opts && typeof opts === 'object' ? opts : {};
+  const {
+    rootDir = process.cwd(),
+    stack = {},
+    manifests = {},
+    files = [],
+    execFileImpl = execFile,
+  } = opts && typeof opts === 'object' ? opts : {};
   const safeManifests = manifests && typeof manifests === 'object' ? manifests : {};
   const safeFiles = Array.isArray(files) ? files : [];
   const findings = [];
@@ -88,7 +180,7 @@ export async function runNativeCheckers(opts = {}) {
     tasks.push((async () => {
       const localOxlint = join(rootDir, 'node_modules', '.bin', process.platform === 'win32' ? 'oxlint.cmd' : 'oxlint');
       const bin = existsSync(localOxlint) ? localOxlint : 'oxlint';
-      const r = await runToolSafe(bin, ['--format', 'json', '.'], rootDir, 5000);
+      const r = await runToolSafe(bin, ['--format', 'json', '.'], rootDir, 5000, { allowNpmCmdShim: true, execFileImpl });
       if (!r.available) return;
       tools.push({ tool: 'oxlint', exitCode: r.code });
       try {
@@ -114,7 +206,7 @@ export async function runNativeCheckers(opts = {}) {
       tasks.push((async () => {
         const localBiome = join(rootDir, 'node_modules', '.bin', process.platform === 'win32' ? 'biome.cmd' : 'biome');
         const bin = existsSync(localBiome) ? localBiome : 'biome';
-        const r = await runToolSafe(bin, ['check', '--reporter=json', '.'], rootDir, 5000);
+        const r = await runToolSafe(bin, ['check', '--reporter=json', '.'], rootDir, 5000, { allowNpmCmdShim: true, execFileImpl });
         if (!r.available) return;
         tools.push({ tool: 'biome', exitCode: r.code });
         try {
@@ -140,7 +232,7 @@ export async function runNativeCheckers(opts = {}) {
       tasks.push((async () => {
         const localTsc = join(rootDir, 'node_modules', '.bin', process.platform === 'win32' ? 'tsc.cmd' : 'tsc');
         const bin = existsSync(localTsc) ? localTsc : 'tsc';
-        const r = await runToolSafe(bin, ['--noEmit', '--pretty', 'false'], rootDir, 7000);
+        const r = await runToolSafe(bin, ['--noEmit', '--pretty', 'false'], rootDir, 7000, { allowNpmCmdShim: true, execFileImpl });
         if (!r.available) return;
         tools.push({ tool: 'tsc', exitCode: r.code });
         if (r.code !== 0) {
@@ -168,7 +260,7 @@ export async function runNativeCheckers(opts = {}) {
   // 2. Python: ruff + zero-mutation python ast.parse (writes 0 .pyc files)
   if (langs.has('python')) {
     tasks.push((async () => {
-      const r = await runToolSafe('ruff', ['check', '--output-format', 'json', '.'], rootDir, 5000);
+      const r = await runToolSafe('ruff', ['check', '--output-format', 'json', '.'], rootDir, 5000, { execFileImpl });
       if (!r.available) return;
       tools.push({ tool: 'ruff', exitCode: r.code });
       try {
@@ -195,16 +287,30 @@ export async function runNativeCheckers(opts = {}) {
         const pyScript = [
           'import ast, json, sys',
           'errs = []',
-          'for p in sys.argv[1:]:',
+          'files = json.loads(sys.stdin.read() or "[]")',
+          'for p in files:',
           '  try:',
           '    with open(p, "r", encoding="utf-8") as fh:',
           '      ast.parse(fh.read(), filename=p)',
           '  except SyntaxError as e:',
           '    errs.append({"file": p, "line": e.lineno or 1, "msg": str(e.msg)})',
+          '  except OSError:',
+          '    pass',
           'print(json.dumps(errs))',
         ].join('\n');
-        let r = await runToolSafe('python', ['-B', '-c', pyScript, ...pyFiles], rootDir, 5000);
-        if (!r.available) r = await runToolSafe('python3', ['-B', '-c', pyScript, ...pyFiles], rootDir, 5000);
+        const stdinJson = JSON.stringify(pyFiles);
+        let r = await runToolSafe('python', ['-B', '-c', pyScript], rootDir, 5000, {
+          stdinText: stdinJson,
+          allowNpmCmdShim: false,
+          execFileImpl,
+        });
+        if (!r.available) {
+          r = await runToolSafe('python3', ['-B', '-c', pyScript], rootDir, 5000, {
+            stdinText: stdinJson,
+            allowNpmCmdShim: false,
+            execFileImpl,
+          });
+        }
         if (!r.available) return;
         tools.push({ tool: 'python-ast', exitCode: r.code });
         try {
@@ -229,7 +335,7 @@ export async function runNativeCheckers(opts = {}) {
   // 3. Go: go vet
   if (langs.has('go') && safeManifests.goModPaths?.length > 0) {
     tasks.push((async () => {
-      const r = await runToolSafe('go', ['vet', './...'], rootDir, 7000);
+      const r = await runToolSafe('go', ['vet', './...'], rootDir, 7000, { execFileImpl });
       if (!r.available) return;
       tools.push({ tool: 'go-vet', exitCode: r.code });
       if (r.code !== 0) {
@@ -256,7 +362,7 @@ export async function runNativeCheckers(opts = {}) {
   // 4. Rust: cargo check
   if (langs.has('rust') && safeManifests.cargoTomlPaths?.length > 0) {
     tasks.push((async () => {
-      const r = await runToolSafe('cargo', ['check', '--message-format=json', '-q'], rootDir, 8000);
+      const r = await runToolSafe('cargo', ['check', '--message-format=json', '-q'], rootDir, 8000, { execFileImpl });
       if (!r.available) return;
       tools.push({ tool: 'cargo-check', exitCode: r.code });
       for (const line of r.stdout.split(/\r?\n/)) {

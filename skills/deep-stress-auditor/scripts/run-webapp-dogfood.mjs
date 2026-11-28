@@ -28,16 +28,44 @@ function readHtmlAttr(attrs = '', name = '') {
   return String(m[1] ?? m[2] ?? m[3] ?? '').trim();
 }
 
-function runAgentBrowserCli(spawnSyncImpl, args, opts = {}) {
-  const res = spawnSyncImpl('agent-browser', args, opts);
-  if (
-    process.platform === 'win32'
-    && (res?.error?.code === 'EINVAL' || res?.error?.code === 'ENOENT')
-    && !opts.shell
-  ) {
-    return spawnSyncImpl('agent-browser', args, { ...opts, shell: true });
+function resolveWindowsAgentBrowserEntry(envPath = process.env.PATH) {
+  if (process.platform !== 'win32') return null;
+  const dirs = String(envPath || '').split(path.delimiter).filter(Boolean);
+  for (const dir of dirs) {
+    const exePath = path.join(dir, 'agent-browser.exe');
+    try {
+      if (fs.existsSync(exePath) && fs.statSync(exePath).isFile()) {
+        return { bin: exePath, prefixArgs: [] };
+      }
+    } catch {}
+    const cmdPath = path.join(dir, 'agent-browser.cmd');
+    try {
+      if (fs.existsSync(cmdPath) && fs.statSync(cmdPath).size <= 16384) {
+        const txt = fs.readFileSync(cmdPath, 'utf8');
+        const m =
+          txt.match(/"(?:%_prog%|node(?:\.exe)?)"\s+(?:--[^\s"]+\s+)*"(?:%dp0%|%~dp0)[\\/]*([^"\r\n]+)"/i) ||
+          txt.match(/\bnode(?:\.exe)?\s+(?:--[^\s"]+\s+)*"(?:%dp0%|%~dp0)[\\/]*([^"\r\n]+)"/i);
+        if (m && m[1]) {
+          const entry = path.resolve(path.dirname(cmdPath), m[1].replace(/[\\/]+/g, path.sep));
+          if (fs.existsSync(entry) && fs.statSync(entry).isFile()) {
+            return { bin: process.execPath, prefixArgs: [entry] };
+          }
+        }
+      }
+    } catch {}
   }
-  return res;
+  return null;
+}
+
+function runAgentBrowserCli(spawnSyncImpl, args, opts = {}) {
+  const safeOpts = { ...opts, shell: false };
+  if (process.platform === 'win32' && spawnSyncImpl === spawnSync) {
+    const resolved = resolveWindowsAgentBrowserEntry();
+    if (resolved) {
+      return spawnSyncImpl(resolved.bin, [...resolved.prefixArgs, ...args], safeOpts);
+    }
+  }
+  return spawnSyncImpl('agent-browser', args, safeOpts);
 }
 
 /**
@@ -246,23 +274,56 @@ export function diffInteractiveSnapshots(beforeRefs = [], afterRefs = []) {
   return { added, removed, changed };
 }
 
-function isAllowedDogfoodUrl(raw = '') {
+function isBlockedMetadataIpv4(host) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return false;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  const c = Number(m[3]);
+  const d = Number(m[4]);
+  if (a > 255 || b > 255 || c > 255 || d > 255) return true;
+  if (a === 0) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 100 && b === 100 && c === 100 && d === 200) return true;
+  return false;
+}
+
+export function isAllowedDogfoodUrl(raw = '') {
+  if (typeof raw !== 'string' || /[\r\n\0]/.test(raw)) return false;
   try {
     const u = new URL(raw);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
-    const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    // Block cloud metadata SSRF IPs/hosts while explicitly allowing localhost/127.0.0.1 for local QA
+    const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+    if (!h) return false;
+    // Block cloud metadata / link-local SSRF IPs/hosts while explicitly allowing localhost/127.0.0.1/LAN for local QA
     if (
-      h === '169.254.169.254' ||
-      h.startsWith('169.254.') ||
-      h.startsWith('::ffff:169.254.') ||
-      h.startsWith('::ffff:a9fe:') ||
-      h === 'fd00:ec2::254' ||
-      h === '100.100.100.200' ||
       h === 'metadata.google.internal' ||
-      h === 'metadata.goog'
+      h.endsWith('.metadata.google.internal') ||
+      h === 'metadata.goog' ||
+      h.endsWith('.metadata.goog') ||
+      h === 'metadata' ||
+      h === 'instance-data' ||
+      h === 'metadata.azure.com' ||
+      h === 'metadata.tencentyun.com' ||
+      h === 'fd00:ec2::254' ||
+      h === '::' ||
+      /^(?:0+:){7}0+$/.test(h) ||
+      /^fe[89ab][0-9a-f]:/i.test(h)
     ) {
       return false;
+    }
+    if (isBlockedMetadataIpv4(h)) return false;
+    const v6Embedded = /^(?:(?:0+:){5}(?:0+|ffff):|::(?:ffff:)?|64:ff9b::)([0-9a-f.:]+)$/i.exec(h);
+    if (v6Embedded) {
+      const v4Part = v6Embedded[1];
+      if (isBlockedMetadataIpv4(v4Part)) return false;
+      const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(v4Part);
+      if (hexMatch) {
+        const hi = parseInt(hexMatch[1], 16);
+        const lo = parseInt(hexMatch[2], 16);
+        const dotted = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+        if (isBlockedMetadataIpv4(dotted)) return false;
+      }
     }
     return true;
   } catch {
@@ -300,9 +361,41 @@ export async function runWebappDogfoodAudit(opts = {}) {
   if (isUrl && useAgentBrowser) {
     const cli = detectAgentBrowserCli(spawnSyncImpl);
     if (cli.installed) {
+      let targetForBrowser = rawTarget;
+      if (typeof fetchImpl === 'function') {
+        try {
+          let curUrl = rawTarget;
+          for (let hop = 0; hop <= 3; hop++) {
+            if (!isAllowedDogfoodUrl(curUrl)) {
+              return { ok: false, error: 'blocked_target_url', engine: 'none', interactiveCount: 0, refs: [], issues: [] };
+            }
+            const probeResp = await fetchImpl(curUrl, { redirect: 'manual', signal: AbortSignal.timeout(3000) });
+            const probeStatus = Number(probeResp?.status ?? (probeResp?.ok ? 200 : 0));
+            if (probeStatus >= 300 && probeStatus < 400) {
+              const loc = probeResp?.headers?.get?.('location') || '';
+              await probeResp?.body?.cancel?.().catch(() => {});
+              if (!loc || hop >= 3) {
+                return { ok: false, error: 'redirect_blocked', engine: 'none', interactiveCount: 0, refs: [], issues: [] };
+              }
+              curUrl = new URL(loc, curUrl).href;
+              if (!isAllowedDogfoodUrl(curUrl)) {
+                return { ok: false, error: 'blocked_target_url', engine: 'none', interactiveCount: 0, refs: [], issues: [] };
+              }
+              continue;
+            }
+            await probeResp?.body?.cancel?.().catch(() => {});
+            if (probeResp?.url && !isAllowedDogfoodUrl(String(probeResp.url))) {
+              return { ok: false, error: 'blocked_target_url', engine: 'none', interactiveCount: 0, refs: [], issues: [] };
+            }
+            targetForBrowser = curUrl;
+            break;
+          }
+        } catch {}
+      }
+
       const safeSession = (sessionName || `dogfood-${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 48);
       try {
-        const openRes = runAgentBrowserCli(spawnSyncImpl, ['--session', safeSession, 'open', rawTarget], {
+        const openRes = runAgentBrowserCli(spawnSyncImpl, ['--session', safeSession, 'open', targetForBrowser], {
           windowsHide: true,
           timeout: 12000,
           encoding: 'utf8',

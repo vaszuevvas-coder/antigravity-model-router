@@ -571,12 +571,10 @@ async function synthesizeGoogleFallbackSegment({ text, outMp3Path }) {
   };
 }
 
-function synthesizeWinRtFallbackSegment({ text, outMp3Path }) {
-  const baseOut = /\.mp3$/i.test(outMp3Path) ? outMp3Path.replace(/\.mp3$/i, '') : outMp3Path;
-  const wavPath = `${baseOut}.tmp.wav`;
-  const txtPath = `${baseOut}.tmp.txt`;
-  fs.writeFileSync(txtPath, text, 'utf8');
-  const psScript = `
+export function buildWinRtTtsPowerShellScript(txtPath, wavPath) {
+  const safeTxt = String(txtPath || '').replace(/'/g, "''");
+  const safeWav = String(wavPath || '').replace(/'/g, "''");
+  return `
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null = [Windows.Media.SpeechSynthesis.SpeechSynthesizer, Windows.Media.SpeechSynthesis, ContentType = WindowsRuntime]
@@ -585,21 +583,34 @@ $pavel = $synth.AllVoices | Where-Object { $_.Language -eq 'ru-RU' -and $_.Gende
 if (-not $pavel) { $pavel = $synth.AllVoices | Where-Object { $_.Language -like 'ru*' } | Select-Object -First 1 }
 if ($pavel) { $synth.Voice = $pavel }
 $synth.Options.SpeakingRate = 1.15
-$text = Get-Content -Raw -Encoding UTF8 '${txtPath.replace(/'/g, "''")}'
-$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.IsGenericMethod })[0]
+$text = Get-Content -Raw -Encoding UTF8 '${safeTxt}'
+$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.IsGenericMethod -and $_.GetGenericArguments().Count -eq 1 })[0]
 $op = $synth.SynthesizeTextToStreamAsync($text)
 $task = $asTask.MakeGenericMethod([Windows.Media.SpeechSynthesis.SpeechSynthesisStream]).Invoke($null, @($op))
 $stream = $task.GetAwaiter().GetResult()
 $reader = New-Object Windows.Storage.Streams.DataReader($stream)
-$null = $reader.LoadAsync([uint32]$stream.Size).GetAwaiter().GetResult()
+$loadOp = $reader.LoadAsync([uint32]$stream.Size)
+$loadTask = $asTask.MakeGenericMethod([uint32]).Invoke($null, @($loadOp))
+$null = $loadTask.GetAwaiter().GetResult()
 $bytes = New-Object byte[] $stream.Size
 $reader.ReadBytes($bytes)
-[System.IO.File]::WriteAllBytes('${wavPath.replace(/'/g, "''")}', $bytes)
+[System.IO.File]::WriteAllBytes('${safeWav}', $bytes)
 `;
-  execFileSync('powershell', ['-NoProfile', '-Command', psScript], { windowsHide: true, stdio: 'ignore' });
-  execFileSync('ffmpeg', ['-y', '-i', wavPath, '-codec:a', 'libmp3lame', '-b:a', '96k', outMp3Path], { windowsHide: true, stdio: 'ignore' });
-  try { fs.unlinkSync(wavPath); } catch {}
-  try { fs.unlinkSync(txtPath); } catch {}
+}
+
+function synthesizeWinRtFallbackSegment({ text, outMp3Path }) {
+  const baseOut = /\.mp3$/i.test(outMp3Path) ? outMp3Path.replace(/\.mp3$/i, '') : outMp3Path;
+  const wavPath = `${baseOut}.tmp.wav`;
+  const txtPath = `${baseOut}.tmp.txt`;
+  fs.writeFileSync(txtPath, text, 'utf8');
+  const psScript = buildWinRtTtsPowerShellScript(txtPath, wavPath);
+  try {
+    execFileSync('powershell', ['-NoProfile', '-Command', psScript], { windowsHide: true, stdio: 'ignore' });
+    execFileSync('ffmpeg', ['-y', '-i', wavPath, '-codec:a', 'libmp3lame', '-b:a', '96k', outMp3Path], { windowsHide: true, stdio: 'ignore' });
+  } finally {
+    try { fs.unlinkSync(wavPath); } catch {}
+    try { fs.unlinkSync(txtPath); } catch {}
+  }
   const durMs = Math.round(probeAudioDurationSec(outMp3Path) * 1000);
   return {
     engine: 'winrt-pavel-fallback',

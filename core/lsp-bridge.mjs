@@ -508,9 +508,15 @@ class LspSession {
 
   _terminateProc(proc) {
     if (!proc) return;
+    const noop = () => {};
+    try { proc.stdin?.removeAllListeners?.(); } catch {}
     try { proc.stdout?.removeAllListeners?.(); } catch {}
     try { proc.stderr?.removeAllListeners?.(); } catch {}
     try { proc.removeAllListeners?.(); } catch {}
+    try { proc.on?.('error', noop); } catch {}
+    try { proc.stdin?.on?.('error', noop); } catch {}
+    try { proc.stdout?.on?.('error', noop); } catch {}
+    try { proc.stderr?.on?.('error', noop); } catch {}
     try { proc.stdin?.destroy?.(); } catch {}
     try { proc.stdout?.destroy?.(); } catch {}
     try { proc.stderr?.destroy?.(); } catch {}
@@ -558,6 +564,10 @@ class LspSession {
           windowsVerbatimArguments: useWinCmd,
           env: { ...process.env, ...(this.serverCmd.env || {}) },
         });
+        const noopStreamErr = () => {};
+        try { proc?.stdin?.on?.('error', noopStreamErr); } catch {}
+        try { proc?.stdout?.on?.('error', noopStreamErr); } catch {}
+        try { proc?.stderr?.on?.('error', noopStreamErr); } catch {}
         if (!proc || !proc.stdin || !proc.stdout) {
           if (proc) this._terminateProc(proc);
           this.initPromise = null;

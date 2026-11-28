@@ -436,7 +436,76 @@ test('install.js safety guards: uninstall refuses unmarked dir, install blocks s
 });
 
 test('Batch 6 regressions: edge-tts-v2 NaN guard & media script isMain guards', async () => {
-  const { generateSecMsGecV2 } = await import('../scripts/lib/edge-tts-v2.mjs');
+  const { generateSecMsGecV2, buildWinRtTtsPowerShellScript } = await import('../scripts/lib/edge-tts-v2.mjs');
   assert.match(generateSecMsGecV2(NaN), /^[0-9A-F]{16}-[0-9A-F]{64}$/);
   await assert.doesNotReject(import('../scripts/render-promo-video.mjs'));
+
+  // AUD-490: WinRT DataReader.LoadAsync must be wrapped via AsTask<uint32>
+  const psScript = buildWinRtTtsPowerShellScript("C:\\tmp\\o'clock.tmp.txt", "C:\\tmp\\o'clock.tmp.wav");
+  assert.match(psScript, /\$asTask\.MakeGenericMethod\(\[uint32\]\)\.Invoke\(\$null, @\(\$loadOp\)\)/);
+  assert.equal(psScript.includes('.LoadAsync([uint32]$stream.Size).GetAwaiter()'), false);
+  assert.ok(psScript.includes("C:\\tmp\\o''clock.tmp.txt"));
+  assert.ok(psScript.includes("C:\\tmp\\o''clock.tmp.wav"));
+
+  if (process.platform === 'win32') {
+    const tmpTts = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-aud490-'));
+    try {
+      const txtPath = path.join(tmpTts, "sample o'clock.tmp.txt");
+      const wavPath = path.join(tmpTts, "sample o'clock.tmp.wav");
+      fs.writeFileSync(txtPath, 'Тест синтеза речи', 'utf8');
+      const livePs = buildWinRtTtsPowerShellScript(txtPath, wavPath);
+      execFileSync('powershell', ['-NoProfile', '-Command', livePs], {
+        windowsHide: true,
+        encoding: 'utf8',
+        timeout: 15000,
+      });
+      const wavBuf = fs.readFileSync(wavPath);
+      assert.ok(wavBuf.length > 44, 'WinRT synthesis must produce non-empty WAV');
+      assert.equal(wavBuf.subarray(0, 4).toString('ascii'), 'RIFF');
+    } finally {
+      fs.rmSync(tmpTts, { recursive: true, force: true });
+    }
+  }
+});
+
+test('AUD-234 regression: runInstall and pruneRootOrphans reject fsRoot, homedir, and ancestor targets without deleting files', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-aud234-'));
+  try {
+    const parentDir = path.join(tmpRoot, 'parent');
+    const srcRoot = path.join(parentDir, 'src');
+    const siblingDir = path.join(parentDir, 'sibling-dir');
+    const keepFile = path.join(parentDir, 'keep.txt');
+    const siblingFile = path.join(siblingDir, 'data.txt');
+
+    fs.mkdirSync(srcRoot, { recursive: true });
+    fs.mkdirSync(siblingDir, { recursive: true });
+    fs.writeFileSync(path.join(srcRoot, 'plugin.json'), JSON.stringify({ name: 'antigravity-model-router', version: '4.10.0' }), 'utf8');
+    fs.writeFileSync(path.join(srcRoot, 'router-state.json'), JSON.stringify({ uiLanguage: 'ru' }), 'utf8');
+    fs.writeFileSync(keepFile, 'keep-me', 'utf8');
+    fs.writeFileSync(siblingFile, 'sibling-data', 'utf8');
+
+    const ancestorRes = runInstall({ srcRoot, targetDir: parentDir, silent: true });
+    assert.equal(ancestorRes.ok, false);
+    assert.equal(fs.existsSync(srcRoot), true);
+    assert.equal(fs.readFileSync(keepFile, 'utf8'), 'keep-me');
+    assert.equal(fs.readFileSync(siblingFile, 'utf8'), 'sibling-data');
+
+    const dryAncestorRes = runInstall({ srcRoot, targetDir: parentDir, dryRun: true, silent: true });
+    assert.equal(dryAncestorRes.ok, false);
+
+    const homeRes = runInstall({ srcRoot, targetDir: os.homedir(), silent: true });
+    assert.equal(homeRes.ok, false);
+
+    const rootRes = runInstall({ srcRoot, targetDir: path.parse(tmpRoot).root, silent: true });
+    assert.equal(rootRes.ok, false);
+
+    assert.equal(pruneRootOrphans(srcRoot, parentDir), 0);
+    assert.equal(pruneRootOrphans(srcRoot, os.homedir()), 0);
+    assert.equal(pruneRootOrphans(srcRoot, path.parse(tmpRoot).root), 0);
+    assert.equal(fs.existsSync(srcRoot), true);
+    assert.equal(fs.readFileSync(keepFile, 'utf8'), 'keep-me');
+    assert.equal(fs.readFileSync(siblingFile, 'utf8'), 'sibling-data');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });

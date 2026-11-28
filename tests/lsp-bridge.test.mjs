@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -270,5 +271,73 @@ test('3. MCP tools registration, executeMcpTool & IPC /ipc/lsp-diagnostics and /
   } finally {
     await lspBridge.shutdownAll();
     try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); } catch {}
+  }
+});
+
+test('4. AUD-256 regression: async EPIPE/ENOENT stream and proc errors during write and after _terminateProc never crash host', async () => {
+  const tmpWs = makeTempDir('amr-lsp-epipe-');
+  const spawnedProcs = [];
+  const spawnMock = () => {
+    const proc = new EventEmitter();
+    const stdin = new EventEmitter();
+    const stdout = new EventEmitter();
+    const stderr = new EventEmitter();
+    stdin.destroyed = false;
+    stdin.write = (buf) => {
+      const text = Buffer.isBuffer(buf) ? buf.toString('utf8') : String(buf);
+      const sep = text.indexOf('\r\n\r\n');
+      if (sep !== -1) {
+        const msg = JSON.parse(text.slice(sep + 4));
+        if (msg.method === 'initialize') {
+          queueMicrotask(() => {
+            stdout.emit('data', encodeLspMessage({ jsonrpc: '2.0', id: msg.id, result: { capabilities: {} } }));
+          });
+        } else if (msg.method === 'textDocument/didOpen') {
+          queueMicrotask(() => {
+            const err = new Error('write EPIPE');
+            err.code = 'EPIPE';
+            stdin.emit('error', err);
+            stdout.emit('error', new Error('stdout ECONNRESET'));
+            stderr.emit('error', new Error('stderr EPIPE'));
+          });
+        }
+      }
+      return true;
+    };
+    stdin.destroy = () => { stdin.destroyed = true; };
+    stdout.destroy = () => {};
+    stderr.destroy = () => {};
+    proc.stdin = stdin;
+    proc.stdout = stdout;
+    proc.stderr = stderr;
+    proc.killed = false;
+    proc.kill = () => { proc.killed = true; };
+    spawnedProcs.push(proc);
+    return proc;
+  };
+
+  const mgr = new LspBridgeManager({
+    spawnFn: spawnMock,
+    serverCmdOverride: { tsserver: { serverName: 'mock-ts', command: 'mock-ts', args: [] } },
+  });
+
+  try {
+    fs.writeFileSync(path.join(tmpWs, 'app.ts'), 'export const x = 1;\n', 'utf8');
+    await mgr.checkFileDiagnostics(tmpWs, 'app.ts', 'export const x = 1;\n', { timeoutMs: 50 });
+    assert.equal(spawnedProcs.length, 1);
+
+    await mgr.shutdownAll();
+    const p = spawnedProcs[0];
+    assert.doesNotThrow(() => {
+      const enoent = new Error('spawn ENOENT');
+      enoent.code = 'ENOENT';
+      p.emit('error', enoent);
+      p.stdin.emit('error', new Error('late EPIPE'));
+      p.stdout.emit('error', new Error('late stdout error'));
+      p.stderr.emit('error', new Error('late stderr error'));
+    });
+  } finally {
+    await mgr.shutdownAll();
+    fs.rmSync(tmpWs, { recursive: true, force: true });
   }
 });

@@ -9,7 +9,7 @@ import { evaluateComplexityRatchet } from '../skills/deep-stress-auditor/scripts
 import { auditFileItem } from '../skills/deep-stress-auditor/scripts/lib/file-worker-tasks.mjs';
 import { analyzeCrossFileAndContracts } from '../skills/deep-stress-auditor/scripts/lib/graph-and-contracts.mjs';
 import { runNativeCheckers } from '../skills/deep-stress-auditor/scripts/lib/native-runners.mjs';
-import { extractCompactInteractiveRefTree, runWebappDogfoodAudit } from '../skills/deep-stress-auditor/scripts/run-webapp-dogfood.mjs';
+import { extractCompactInteractiveRefTree, isAllowedDogfoodUrl, runWebappDogfoodAudit } from '../skills/deep-stress-auditor/scripts/run-webapp-dogfood.mjs';
 import { auditGithubPublish, checkMarkdownLinks } from '../skills/github-publish-guard/scripts/audit-github-publish.mjs';
 import { runCodemod } from '../skills/ast-codemod-refactor/scripts/run-codemod.mjs';
 import { sliceSourceCode } from '../skills/program-slicer-ocd/scripts/slice-variable.mjs';
@@ -374,4 +374,158 @@ test('15. Batch 7B fixes: SSRF IP/trailing-dot hardening, responsive min-width &
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('16. AUD-453 regression: native-runners never uses shell:true or .cmd retry for python and passes pyFiles via stdin JSON', async () => {
+  const calls = [];
+  const maliciousFile = 'evil&calc|whoami%PATH%.py';
+  const mockExecFile = (bin, args, opts, cb) => {
+    let stdinData = '';
+    const child = {
+      stdin: {
+        on() {},
+        end(chunk) { stdinData += String(chunk || ''); },
+      },
+    };
+    calls.push({ bin, args, shell: opts?.shell, getStdin: () => stdinData });
+    queueMicrotask(() => {
+      if (bin === 'python' || bin === 'ruff') {
+        const err = new Error('ENOENT');
+        err.code = 'ENOENT';
+        cb(err, '', '');
+      } else if (bin === 'python3') {
+        cb(null, JSON.stringify([{ file: maliciousFile, line: 2, msg: 'invalid syntax' }]), '');
+      } else {
+        cb(null, '', '');
+      }
+    });
+    return child;
+  };
+
+  const res = await runNativeCheckers({
+    rootDir: process.cwd(),
+    stack: { languages: ['python'] },
+    files: [{ relPath: maliciousFile, language: 'python', readError: false }],
+    execFileImpl: mockExecFile,
+  });
+
+  assert.ok(calls.length >= 2);
+  for (const c of calls) {
+    assert.equal(c.shell, false, `Must never use shell:true for ${c.bin}`);
+    assert.equal(c.bin.endsWith('.cmd'), false, `Must never retry .cmd shim for ${c.bin}`);
+    assert.equal(c.args.some((a) => String(a).includes(maliciousFile)), false, 'Repo filename must not be passed in argv');
+  }
+  const py3Call = calls.find((c) => c.bin === 'python3');
+  assert.ok(py3Call);
+  assert.deepEqual(JSON.parse(py3Call.getStdin()), [maliciousFile]);
+  assert.equal(res.findings.length, 1);
+  assert.equal(res.findings[0].ruleId, 'PYTHON_SYNTAX_ERROR');
+  assert.equal(res.findings[0].file, maliciousFile);
+
+  // Live Python integration check with spaces & shell metacharacters in filename (when python is installed)
+  const tmpPy = makeTmpDir('amr-aud453-py-');
+  try {
+    const badName = 'bad & syntax.py';
+    const goodName = 'safe & space.py';
+    fs.writeFileSync(path.join(tmpPy, badName), 'def broken(:\n  pass\n', 'utf8');
+    fs.writeFileSync(path.join(tmpPy, goodName), 'def ok():\n  return 1\n', 'utf8');
+    const liveRes = await runNativeCheckers({
+      rootDir: tmpPy,
+      stack: { languages: ['python'] },
+      files: [
+        { relPath: goodName, language: 'python', readError: false },
+        { relPath: badName, language: 'python', readError: false },
+      ],
+    });
+    if (liveRes.tools.some((t) => t.tool === 'python-ast' && t.exitCode === 0)) {
+      assert.ok(liveRes.findings.some((f) => f.ruleId === 'PYTHON_SYNTAX_ERROR' && f.file === badName));
+      assert.equal(liveRes.findings.some((f) => f.file === goodName), false);
+    }
+  } finally {
+    fs.rmSync(tmpPy, { recursive: true, force: true });
+  }
+});
+
+test('17. AUD-387 & AUD-388 regressions: run-webapp-dogfood forbids shell:true fallback and blocks trailing-dot/IPv6 metadata SSRF', async () => {
+  // AUD-387: never fall back to shell:true on ENOENT/EINVAL and keep shell:false when invoking agent-browser
+  const enoentCalls = [];
+  await runWebappDogfoodAudit({
+    target: 'https://example.com/?a=1&calc',
+    useAgentBrowser: true,
+    spawnSyncImpl: (cmd, args, opts) => {
+      enoentCalls.push({ cmd, args, shell: opts?.shell });
+      return { error: Object.assign(new Error('ENOENT'), { code: 'ENOENT' }), status: null, stdout: '', stderr: '' };
+    },
+    fetchImpl: async () => ({ ok: true, status: 200, text: async () => '<button id="ok">Go</button>' }),
+  });
+  assert.equal(enoentCalls.length, 1);
+  assert.equal(enoentCalls[0].shell, false);
+
+  const openCalls = [];
+  const abRes = await runWebappDogfoodAudit({
+    target: 'https://example.com/?a=1&calc',
+    useAgentBrowser: true,
+    spawnSyncImpl: (cmd, args, opts) => {
+      openCalls.push({ cmd, args, shell: opts?.shell });
+      if (args[0] === '--version') return { status: 0, stdout: '1.0.0', stderr: '' };
+      if (args.includes('snapshot')) return { status: 0, stdout: JSON.stringify({ refs: [{ ref: '@e1', role: 'button', name: 'Go' }] }), stderr: '' };
+      return { status: 0, stdout: '', stderr: '' };
+    },
+    fetchImpl: async () => ({ ok: true, status: 200, body: { cancel: async () => {} } }),
+  });
+  assert.equal(abRes.ok, true);
+  assert.equal(abRes.engine, 'agent-browser');
+  for (const c of openCalls) {
+    assert.equal(c.shell, false, 'agent-browser must always run with shell:false');
+  }
+  const openCall = openCalls.find((c) => c.args.includes('open'));
+  assert.ok(openCall && openCall.args[openCall.args.length - 1] === 'https://example.com/?a=1&calc');
+
+  // AUD-388: block trailing dots, IPv4-compatible/NAT64/link-local IPv6, and SSRF redirects before agent-browser
+  for (const ssrfUrl of [
+    'http://metadata.google.internal./',
+    'http://metadata.goog./',
+    'http://[::169.254.169.254]/',
+    'http://[::a9fe:a9fe]/',
+    'http://[::ffff:169.254.169.254]/',
+    'http://[64:ff9b::169.254.169.254]/',
+    'http://[fe80::1]/',
+    'http://0.0.0.0/',
+    'http://[fd00:ec2::254]/',
+    'http://100.100.100.200/',
+  ]) {
+    assert.equal(isAllowedDogfoodUrl(ssrfUrl), false, `Must block metadata SSRF URL: ${ssrfUrl}`);
+    const blocked = await runWebappDogfoodAudit({ target: ssrfUrl, useAgentBrowser: false });
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.error, 'blocked_target_url');
+  }
+
+  for (const safeUrl of [
+    'http://127.0.0.1:3000/',
+    'http://localhost:8080/app',
+    'http://[::1]:5173/',
+    'http://192.168.1.10:3000/',
+    'https://example.com/?a=1&b=2',
+  ]) {
+    assert.equal(isAllowedDogfoodUrl(safeUrl), true, `Must allow QA URL: ${safeUrl}`);
+  }
+
+  const browserSpawnOnRedirect = [];
+  const redirectBlock = await runWebappDogfoodAudit({
+    target: 'https://example.com/start',
+    useAgentBrowser: true,
+    spawnSyncImpl: (_cmd, args) => {
+      browserSpawnOnRedirect.push(args);
+      return { status: 0, stdout: '1.0.0', stderr: '' };
+    },
+    fetchImpl: async () => ({
+      ok: false,
+      status: 302,
+      headers: { get: (k) => (k.toLowerCase() === 'location' ? 'http://metadata.google.internal./computeMetadata/v1/' : '') },
+      body: { cancel: async () => {} },
+    }),
+  });
+  assert.equal(redirectBlock.ok, false);
+  assert.equal(redirectBlock.error, 'blocked_target_url');
+  assert.equal(browserSpawnOnRedirect.some((a) => a.includes('open')), false, 'agent-browser open must never run on SSRF redirect');
 });

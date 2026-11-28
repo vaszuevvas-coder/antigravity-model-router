@@ -92,16 +92,35 @@ function findStaleTmpFiles(cacheDir, nowMs = Date.now()) {
   return findStaleFilesBySuffix(cacheDir, '.tmp', nowMs);
 }
 
+function parseTimestampMs(val) {
+  if (typeof val === 'number') {
+    return Number.isFinite(val) && val > 0 ? val : 0;
+  }
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed) return 0;
+    const asNum = Number(trimmed);
+    if (Number.isFinite(asNum) && asNum > 0) return asNum;
+    const parsed = Date.parse(trimmed);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }
+  return 0;
+}
+
 function findOrphanWorktrees(worktrees = [], nowMs = Date.now()) {
   if (!Array.isArray(worktrees)) return [];
   const orphans = [];
   for (const wt of worktrees) {
     if (!wt || typeof wt !== 'object') continue;
-    const wtPath = typeof wt.path === 'string' ? wt.path : '';
-    const existsFlag = wt.exists !== undefined ? Boolean(wt.exists) : (wtPath ? existsSync(wtPath) : false);
-    const ts = Number(wt.createdAt || wt.updatedAt || 0);
-    const ageMs = Number.isFinite(Number(wt.ageMs))
-      ? Number(wt.ageMs)
+    const wtPath = typeof wt.path === 'string' && wt.path.trim()
+      ? wt.path.trim()
+      : (typeof wt.worktreePath === 'string' && wt.worktreePath.trim() ? wt.worktreePath.trim() : '');
+    const existsFlag = typeof wt.exists === 'boolean'
+      ? wt.exists
+      : (wtPath ? existsSync(wtPath) : false);
+    const ts = parseTimestampMs(wt.createdAt) || parseTimestampMs(wt.updatedAt);
+    const ageMs = typeof wt.ageMs === 'number' && Number.isFinite(wt.ageMs)
+      ? Math.max(0, wt.ageMs)
       : (ts > 0 ? Math.max(0, nowMs - ts) : 0);
     if (!existsFlag || ageMs > ORPHAN_WORKTREE_AGE_MS) {
       orphans.push({

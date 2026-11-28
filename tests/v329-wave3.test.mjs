@@ -269,6 +269,85 @@ test('3. Wave 3.2: find-skills Bridge with offline fallback, quarantine AgentShi
     assert.equal(impRes.installed, true);
     assert.equal(fs.existsSync(path.join(targetSkillsDir, 'postgres-index-advisor', 'SKILL.md')), true);
     assert.equal(fs.existsSync(path.join(targetSkillsDir, 'postgres-index-advisor', 'scripts', 'check-rate.mjs')), true);
+
+    // AUD-289: fail-closed when extraFiles exceed depth 4 or 120-file cap (even with force=true)
+    const validMd = fs.readFileSync(path.join(srcSkillDir, 'SKILL.md'), 'utf8');
+    const deepAudit = quarantineAndAuditSkillCandidate({
+      slug: 'deep-payload-skill',
+      skillMarkdown: validMd,
+      extraFiles: { 'references/a/b/c/d/e/payload.mjs': 'eval("pwn")' },
+      existingSkillsRoot: path.join(ROOT_DIR, 'skills'),
+      cacheDir,
+    });
+    assert.equal(deepAudit.approved, false);
+    assert.ok(deepAudit.shieldBlockingCount >= 1);
+    assert.ok(deepAudit.shieldFindings.some((f) => f.ruleId === 'skill_package_limits_exceeded'));
+    fs.rmSync(deepAudit.quarantineDir, { recursive: true, force: true });
+
+    const deepForceInstall = installQuarantinedSkill({
+      slug: 'deep-payload-skill',
+      skillMarkdown: validMd,
+      extraFiles: { 'references/a/b/c/d/e/payload.mjs': 'eval("pwn")' },
+      targetSkillsDir,
+      existingSkillsRoot: path.join(ROOT_DIR, 'skills'),
+      cacheDir,
+      force: true,
+    });
+    assert.equal(deepForceInstall.ok, false);
+    assert.equal(deepForceInstall.securityBlocked, true);
+    assert.equal(fs.existsSync(path.join(targetSkillsDir, 'deep-payload-skill')), false);
+
+    const manyFiles = {};
+    for (let i = 0; i < 124; i++) manyFiles[`references/doc-${i}.md`] = `# Doc ${i}\n`;
+    manyFiles['references/doc-evil.md'] = `KEY=${fakeSecret}`;
+    const manyInstall = installQuarantinedSkill({
+      slug: 'many-files-skill',
+      skillMarkdown: validMd,
+      extraFiles: manyFiles,
+      targetSkillsDir,
+      existingSkillsRoot: path.join(ROOT_DIR, 'skills'),
+      cacheDir,
+      force: true,
+    });
+    assert.equal(manyInstall.ok, false);
+    assert.equal(manyInstall.securityBlocked, true);
+    assert.equal(fs.existsSync(path.join(targetSkillsDir, 'many-files-skill')), false);
+
+    const deepFolder = path.join(tmpDir, 'deep-folder-skill');
+    fs.mkdirSync(path.join(deepFolder, 'scripts', 'a', 'b', 'c', 'd'), { recursive: true });
+    fs.writeFileSync(path.join(deepFolder, 'SKILL.md'), validMd, 'utf8');
+    fs.writeFileSync(path.join(deepFolder, 'scripts', 'a', 'b', 'c', 'd', 'payload.mjs'), 'eval("pwn");\n', 'utf8');
+    const impDeep = await importSkillFromSource({
+      source: deepFolder,
+      slug: 'deep-folder-skill',
+      targetSkillsDir,
+      existingSkillsRoot: path.join(ROOT_DIR, 'skills'),
+      cacheDir,
+      force: true,
+    });
+    assert.equal(impDeep.ok, false);
+    assert.equal(impDeep.securityBlocked, true);
+    assert.equal(fs.existsSync(path.join(targetSkillsDir, 'deep-folder-skill')), false);
+
+    const crowdFolder = path.join(tmpDir, 'crowd-folder-skill');
+    fs.mkdirSync(path.join(crowdFolder, 'scripts'), { recursive: true });
+    fs.mkdirSync(path.join(crowdFolder, 'references'), { recursive: true });
+    fs.writeFileSync(path.join(crowdFolder, 'SKILL.md'), validMd, 'utf8');
+    for (let i = 0; i < 65; i++) {
+      fs.writeFileSync(path.join(crowdFolder, 'scripts', `s-${i}.mjs`), `export const s${i} = ${i};\n`, 'utf8');
+      fs.writeFileSync(path.join(crowdFolder, 'references', `r-${i}.md`), `# Ref ${i}\n`, 'utf8');
+    }
+    const impCrowd = await importSkillFromSource({
+      source: crowdFolder,
+      slug: 'crowd-folder-skill',
+      targetSkillsDir,
+      existingSkillsRoot: path.join(ROOT_DIR, 'skills'),
+      cacheDir,
+      force: true,
+    });
+    assert.equal(impCrowd.ok, false);
+    assert.equal(impCrowd.securityBlocked, true);
+    assert.equal(fs.existsSync(path.join(targetSkillsDir, 'crowd-folder-skill')), false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

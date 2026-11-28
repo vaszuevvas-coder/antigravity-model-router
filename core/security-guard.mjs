@@ -293,90 +293,401 @@ export function checkFileSecurity(opts = {}) {
 
 const WIN_PATH_IN_QUOTE_RE = /[A-Za-z]:\\|^\\\\|\.[\\/]/;
 const AFTER_QUOTE_CTRL_RE = /^\s*(?:[|;&\r\n]|--[a-z]|-[A-Za-z]\b|\b(?:reset|clean|checkout|restore|push|rm|del|Remove-Item)\b|$)/i;
+const SAFE_LITERAL_COMMANDS = new Set([
+  'rg',
+  'grep',
+  'egrep',
+  'fgrep',
+  'findstr',
+  'select-string',
+  'sls',
+  'echo',
+  'write-output',
+  'write-host',
+  'printf',
+]);
+const LITERAL_VALUE_FLAGS = new Set([
+  '-m',
+  '--message',
+  '--grep',
+  '--author',
+  '--format',
+  '--pretty',
+  '-pattern',
+  '--pattern',
+  '--title',
+  '--body',
+  '--description',
+  '--note',
+  '--notes',
+  '--subject',
+  '--git-dir',
+  '--work-tree',
+  '--namespace',
+  '-e',
+  '--regexp',
+]);
+const SAFE_INLINE_WORD_RE = /^[-+./\\:@A-Za-z0-9_=]+$/;
+
+function findSingleQuoteEnd(str, openIdx) {
+  const len = str.length;
+  let j = openIdx + 1;
+  while (j < len) {
+    if (str[j] === "'") {
+      if (j + 1 < len && str[j + 1] === "'") {
+        j += 2;
+        continue;
+      }
+      return j;
+    }
+    j += 1;
+  }
+  return -1;
+}
+
+function findDoubleQuoteEnd(str, openIdx) {
+  const len = str.length;
+  let j = openIdx + 1;
+  while (j < len) {
+    if (str[j] === '`' && j + 1 < len && (str[j + 1] === '"' || str[j + 1] === '`')) {
+      j += 2;
+      continue;
+    }
+    if (str[j] === '"') {
+      let bsCount = 0;
+      let k = j - 1;
+      while (k > openIdx && str[k] === '\\') {
+        bsCount += 1;
+        k -= 1;
+      }
+      if (bsCount % 2 === 0) {
+        return j;
+      }
+      const inner = str.slice(openIdx + 1, j);
+      const rest = str.slice(j + 1);
+      const hasLaterClosingQuote = /^[^|;&\r\n]*"\s*(?:$|[|;&\r\n])/.test(rest);
+      if (
+        (WIN_PATH_IN_QUOTE_RE.test(inner) && /^(?:\s|$|[|;&\r\n])/.test(rest)) ||
+        (AFTER_QUOTE_CTRL_RE.test(rest) && !hasLaterClosingQuote)
+      ) {
+        return j;
+      }
+    }
+    j += 1;
+  }
+  return -1;
+}
+
+function unescapeDoubleQuotedInner(innerRaw) {
+  let out = '';
+  for (let i = 0; i < innerRaw.length; i++) {
+    const ch = innerRaw[i];
+    if (ch === '`' && i + 1 < innerRaw.length && (innerRaw[i + 1] === '"' || innerRaw[i + 1] === '`')) {
+      out += innerRaw[i + 1];
+      i += 1;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < innerRaw.length && innerRaw[i + 1] === '"') {
+      out += '"';
+      i += 1;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function splitCommandSegmentsWinSafe(trimmed = '') {
+  if (!trimmed || typeof trimmed !== 'string') return [];
+  const segments = [];
+  const len = trimmed.length;
+  let cur = '';
+  let i = 0;
+
+  while (i < len) {
+    const ch = trimmed[i];
+    if (ch === "'") {
+      const end = findSingleQuoteEnd(trimmed, i);
+      if (end !== -1) {
+        cur += trimmed.slice(i, end + 1);
+        i = end + 1;
+        continue;
+      }
+    } else if (ch === '"') {
+      const end = findDoubleQuoteEnd(trimmed, i);
+      if (end !== -1) {
+        cur += trimmed.slice(i, end + 1);
+        i = end + 1;
+        continue;
+      }
+    } else if (ch === '\r' || ch === '\n' || ch === ';' || ch === '|' || ch === '&') {
+      if (ch === '&' && i > 0 && trimmed[i - 1] === '>') {
+        cur += ch;
+        i += 1;
+        continue;
+      }
+      let sep = ch;
+      if (ch === '\r' && i + 1 < len && trimmed[i + 1] === '\n') {
+        sep = '\r\n';
+        i += 1;
+      } else if ((ch === '|' || ch === '&') && i + 1 < len && trimmed[i + 1] === ch) {
+        sep = ch + ch;
+        i += 1;
+      }
+      segments.push({ text: cur, sep });
+      cur = '';
+      i += 1;
+      continue;
+    }
+    cur += ch;
+    i += 1;
+  }
+  if (cur.length > 0 || segments.length === 0) {
+    segments.push({ text: cur, sep: '' });
+  }
+  return segments;
+}
+
+function tokenizeShellSegmentWinSafe(segmentStr = '') {
+  if (!segmentStr || typeof segmentStr !== 'string') return [];
+  const tokens = [];
+  const len = segmentStr.length;
+  let i = 0;
+
+  while (i < len) {
+    while (i < len && /\s/.test(segmentStr[i])) i += 1;
+    if (i >= len) break;
+
+    const start = i;
+    let unquoted = '';
+    let hasQuotes = false;
+
+    while (i < len && !/\s/.test(segmentStr[i])) {
+      const ch = segmentStr[i];
+      if (ch === "'") {
+        const end = findSingleQuoteEnd(segmentStr, i);
+        if (end !== -1) {
+          hasQuotes = true;
+          unquoted += segmentStr.slice(i + 1, end).replace(/''/g, "'");
+          i = end + 1;
+          continue;
+        }
+      } else if (ch === '"') {
+        const end = findDoubleQuoteEnd(segmentStr, i);
+        if (end !== -1) {
+          hasQuotes = true;
+          unquoted += unescapeDoubleQuotedInner(segmentStr.slice(i + 1, end));
+          i = end + 1;
+          continue;
+        }
+      }
+      unquoted += ch;
+      i += 1;
+    }
+
+    tokens.push({
+      raw: segmentStr.slice(start, i),
+      unquoted,
+      hasQuotes,
+    });
+  }
+
+  return tokens;
+}
+
+function resolveSegmentCommandHead(tokens = []) {
+  const wrappers = new Set(['env', 'command', 'sudo', 'nohup', 'time']);
+  let idx = 0;
+  while (idx < tokens.length) {
+    const u = tokens[idx].unquoted;
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(u)) {
+      idx += 1;
+      continue;
+    }
+    const base = u.replace(/^.*[\\/]/, '').toLowerCase().replace(/\.exe$/i, '');
+    if (wrappers.has(base) && idx + 1 < tokens.length) {
+      idx += 1;
+      continue;
+    }
+    return { index: idx, head: base };
+  }
+  return { index: -1, head: '' };
+}
 
 /**
- * Deterministically masks quoted string literals while preventing Windows/PowerShell
- * trailing-backslash firewall bypasses (e.g. `"C:\dir\" && git reset --hard` or `'a\' && ...`).
+ * Context-aware quote masking: preserves quoted commands, subcommands, flags,
+ * and pipe targets (AUD-023) while still masking literal search/message strings
+ * so safe commands like `rg "git reset --hard"` or `git commit -m "..."` do not false-positive.
  *
  * @param {string} trimmed
  * @returns {string}
  */
 function maskQuotedCommandLiterals(trimmed = '') {
   if (!trimmed || typeof trimmed !== 'string') return '';
-  const len = trimmed.length;
-  let out = '';
-  let i = 0;
+  const segments = splitCommandSegmentsWinSafe(trimmed);
+  const outParts = [];
 
-  while (i < len) {
-    const ch = trimmed[i];
+  for (const seg of segments) {
+    const tokens = tokenizeShellSegmentWinSafe(seg.text);
+    const { index: headIdx, head: cmdHead } = resolveSegmentCommandHead(tokens);
+    const isSafeLiteralCmd = SAFE_LITERAL_COMMANDS.has(cmdHead);
+    const isGitCommitOrTag =
+      cmdHead === 'git' &&
+      headIdx >= 0 &&
+      tokens[headIdx + 1] &&
+      /^(?:commit|tag)$/i.test(tokens[headIdx + 1].unquoted);
 
-    if (ch === "'") {
-      let j = i + 1;
-      let closed = false;
-      while (j < len) {
-        if (trimmed[j] === "'") {
-          if (j + 1 < len && trimmed[j + 1] === "'") {
-            j += 2;
-            continue;
-          }
-          closed = true;
-          break;
-        }
-        j += 1;
-      }
-      if (closed) {
-        out += "''";
-        i = j + 1;
-      } else {
-        out += ch;
-        i += 1;
-      }
-      continue;
-    }
+    const rendered = [];
+    let maskNextLiteral = false;
 
-    if (ch === '"') {
-      let j = i + 1;
-      let closed = false;
-      while (j < len) {
-        if (trimmed[j] === '`' && j + 1 < len && (trimmed[j + 1] === '"' || trimmed[j + 1] === '`')) {
-          j += 2;
+    for (let idx = 0; idx < tokens.length; idx++) {
+      const tok = tokens[idx];
+      const u = tok.unquoted;
+
+      if (maskNextLiteral) {
+        maskNextLiteral = false;
+        if (tok.hasQuotes) {
+          rendered.push('""');
           continue;
         }
-        if (trimmed[j] === '"') {
-          let bsCount = 0;
-          let k = j - 1;
-          while (k > i && trimmed[k] === '\\') {
-            bsCount += 1;
-            k -= 1;
-          }
-          if (bsCount % 2 === 0) {
-            closed = true;
-            break;
-          }
-          const inner = trimmed.slice(i + 1, j);
-          const rest = trimmed.slice(j + 1);
-          if (WIN_PATH_IN_QUOTE_RE.test(inner) || AFTER_QUOTE_CTRL_RE.test(rest)) {
-            closed = true;
-            break;
-          }
+      }
+
+      const lowerU = u.toLowerCase();
+      if (
+        LITERAL_VALUE_FLAGS.has(lowerU) ||
+        u === '-C' ||
+        (isGitCommitOrTag && /^-[a-z]*m$/i.test(u))
+      ) {
+        maskNextLiteral = true;
+        rendered.push(u);
+        continue;
+      }
+
+      if (isSafeLiteralCmd && idx > headIdx && tok.hasQuotes) {
+        rendered.push('""');
+        continue;
+      }
+
+      const eqMatch = tok.raw.match(/^(--?(?:message|grep|author|format|pretty|pattern|title|body|description|note|notes|subject|git-dir|work-tree|namespace|regexp)[:=])(["'].*["'])$/i);
+      if (eqMatch) {
+        rendered.push(`${eqMatch[1]}""`);
+        continue;
+      }
+      if (isGitCommitOrTag && /^-[a-z]*m["']/i.test(tok.raw)) {
+        rendered.push(`${tok.raw.slice(0, tok.raw.search(/["']/))}""`);
+        continue;
+      }
+
+      if (!tok.hasQuotes) {
+        rendered.push(tok.raw);
+        continue;
+      }
+
+      if (u && SAFE_INLINE_WORD_RE.test(u)) {
+        if (idx === headIdx && /[\\/]/.test(u)) {
+          rendered.push(u.replace(/^.*[\\/]/, '').replace(/\.exe$/i, ''));
+        } else {
+          rendered.push(u);
         }
-        j += 1;
+        continue;
       }
-      if (closed) {
-        out += '""';
-        i = j + 1;
-      } else {
-        out += ch;
-        i += 1;
+
+      if (idx === headIdx && /[\\/]/.test(u)) {
+        const base = u.replace(/^.*[\\/]/, '').replace(/\.exe$/i, '');
+        rendered.push(SAFE_INLINE_WORD_RE.test(base) ? base : '""');
+        continue;
       }
-      continue;
+
+      rendered.push('""');
     }
 
-    out += ch;
-    i += 1;
+    outParts.push(rendered.join(' '));
+    if (seg.sep) outParts.push(seg.sep === '\r\n' ? '\n' : ` ${seg.sep} `);
   }
 
-  return out;
+  return outParts.join('').trim();
+}
+
+function extractNestedShellPayload(tokens = [], headIdx = 0, cmdHead = '') {
+  if (headIdx < 0 || !cmdHead) return '';
+  if (cmdHead === 'powershell' || cmdHead === 'pwsh') {
+    for (let i = headIdx + 1; i < tokens.length; i++) {
+      const u = tokens[i].unquoted;
+      if (/^-(?:c|co|com|comm|comma|comman|command)$/i.test(u)) {
+        if (i + 1 >= tokens.length) return '';
+        const rest = tokens.slice(i + 1);
+        return rest.length === 1 && rest[0].hasQuotes ? rest[0].unquoted : rest.map((t) => t.raw).join(' ');
+      }
+      const inlineColon = u.match(/^-(?:c|co|com|comm|comma|comman|command):([\s\S]+)$/i);
+      if (inlineColon) {
+        const tail = tokens.slice(i + 1).map((t) => t.raw).join(' ');
+        return tail ? `${inlineColon[1]} ${tail}` : inlineColon[1];
+      }
+    }
+    return '';
+  }
+  if (cmdHead === 'cmd') {
+    for (let i = headIdx + 1; i < tokens.length; i++) {
+      const u = tokens[i].unquoted;
+      if (/^\/[ck]$/i.test(u)) {
+        if (i + 1 >= tokens.length) return '';
+        const rest = tokens.slice(i + 1);
+        return rest.length === 1 && rest[0].hasQuotes ? rest[0].unquoted : rest.map((t) => t.raw).join(' ');
+      }
+    }
+    return '';
+  }
+  if (cmdHead === 'bash' || cmdHead === 'sh' || cmdHead === 'zsh' || cmdHead === 'dash' || cmdHead === 'ash') {
+    for (let i = headIdx + 1; i < tokens.length; i++) {
+      const u = tokens[i].unquoted;
+      if (/^-[a-z]*c$/i.test(u) && i + 1 < tokens.length) {
+        return tokens[i + 1].unquoted;
+      }
+    }
+    return '';
+  }
+  return '';
+}
+
+function checkFileReadArgTail(argTail = '', workspaceRoot = '') {
+  const tokens = tokenizeShellSegmentWinSafe(argTail);
+  let prevFlag = '';
+  for (const tokObj of tokens) {
+    let tok = tokObj.unquoted.trim();
+    if (!tok) continue;
+    if (/^-(?:pattern|-?regexp|e)[:=]/i.test(tok)) {
+      prevFlag = '';
+      continue;
+    }
+    if (/^-[A-Za-z0-9_-]+$/.test(tok)) {
+      prevFlag = tok.toLowerCase();
+      continue;
+    }
+    if (prevFlag === '-pattern' || prevFlag === '--regexp' || prevFlag === '-e') {
+      prevFlag = '';
+      continue;
+    }
+    prevFlag = '';
+    if (/^-[A-Za-z0-9_-]+[:=]/.test(tok)) {
+      tok = tok.replace(/^-[A-Za-z0-9_-]+[:=]/, '').replace(/^['"]|['"]$/g, '');
+    }
+    tok = tok.replace(/^[(\s]+|[)\s]+$/g, '').replace(/^\d*[<>]+/, '').replace(/^['"]|['"]$/g, '');
+    if (!tok) continue;
+    for (const piece of tok.split(/[<>]+/)) {
+      const cleanedPiece = piece.replace(/^['"]|['"]$/g, '').trim();
+      if (!cleanedPiece) continue;
+      const fileCheck = checkFileSecurity({ filePath: cleanedPiece, workspaceRoot, toolName: 'run_command' });
+      if (!fileCheck.allow) {
+        return {
+          allow: false,
+          category: fileCheck.category,
+          reason: fileCheck.reason,
+          suggestedCmd: ''
+        };
+      }
+    }
+  }
+  return null;
 }
 
 /**
@@ -451,6 +762,23 @@ function checkCommandSecurityImpl(opts = {}, positionalWorkspaceRoot = '') {
     }
   }
 
+  const segments = splitCommandSegmentsWinSafe(trimmed);
+
+  // Recursively inspect nested shell invocations (powershell -Command / cmd /c / bash -c)
+  if (depth < 2) {
+    for (const seg of segments) {
+      const segTokens = tokenizeShellSegmentWinSafe(seg.text);
+      const { index: headIdx, head: cmdHead } = resolveSegmentCommandHead(segTokens);
+      const nestedPayload = extractNestedShellPayload(segTokens, headIdx, cmdHead);
+      if (nestedPayload) {
+        const subRes = checkCommandSecurityImpl({ commandLine: nestedPayload, workspaceRoot, _depth: depth + 1 });
+        if (!subRes.allow) {
+          return subRes;
+        }
+      }
+    }
+  }
+
   // Mask quoted string literals so safe searches like `rg "git reset --hard"` or commit messages do not false-positive
   const unquoted = maskQuotedCommandLiterals(trimmed);
 
@@ -458,46 +786,65 @@ function checkCommandSecurityImpl(opts = {}, positionalWorkspaceRoot = '') {
   const fileReadSegRe = /(?:^|[|;&\r\n]|(?:^|[|;&\s])\/c\s+)\s*(?:cat|type|Get-Content|gc|more|head|tail|Select-String|sls|rg|grep|findstr|Copy-Item|cp|copy|Move-Item|mv|Get-Item|gi|Import-Csv)\b([^|;&\r\n]*)/gi;
   let segMatch;
   while ((segMatch = fileReadSegRe.exec(trimmed)) !== null) {
-    const argTail = segMatch[1] || '';
-    const tokens = argTail.match(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s]+/g) || [];
-    let prevFlag = '';
-    for (const rawTok of tokens) {
-      let tok = rawTok.replace(/^['"]|['"]$/g, '');
-      if (!tok) continue;
-      if (/^-[A-Za-z0-9_-]+$/.test(tok)) {
-        prevFlag = tok.toLowerCase();
-        continue;
+    const blockedRead = checkFileReadArgTail(segMatch[1] || '', workspaceRoot);
+    if (blockedRead) return blockedRead;
+  }
+
+  // Embedded PowerShell file reads (including multi-flag `Get-Content -Path .env` or `sls -Path .env -Pattern KEY`)
+  for (const seg of segments) {
+    const segTokens = tokenizeShellSegmentWinSafe(seg.text);
+    const { head: cmdHead } = resolveSegmentCommandHead(segTokens);
+    if (SAFE_LITERAL_COMMANDS.has(cmdHead)) continue;
+
+    if (cmdHead === 'powershell' || cmdHead === 'pwsh' || /\b(?:powershell|pwsh)(?:\.exe)?\b/i.test(seg.text)) {
+      const psCmdletRe = /\b(?:Get-Content|gc|cat|type|Select-String|sls|Get-Item|gi|Copy-Item|cp|Move-Item|mv|Import-Csv)\b([^|;&\r\n]*)/gi;
+      let psReadMatch;
+      while ((psReadMatch = psCmdletRe.exec(seg.text)) !== null) {
+        const blockedPsRead = checkFileReadArgTail(psReadMatch[1] || '', workspaceRoot);
+        if (blockedPsRead) return blockedPsRead;
       }
-      if (prevFlag === '-pattern' || prevFlag === '--regexp' || prevFlag === '-e') {
-        prevFlag = '';
-        continue;
+    }
+
+    if (cmdHead === 'curl') {
+      const curlAtRe = /(?:^|[\s"'=])@([^\s|;&>'"`;)]+)/g;
+      let curlMatch;
+      while ((curlMatch = curlAtRe.exec(seg.text)) !== null) {
+        const fileArg = String(curlMatch[1] || '').split(';')[0].replace(/^['"]|['"]$/g, '').trim();
+        if (fileArg && !fileArg.startsWith('-')) {
+          const fileCheck = checkFileSecurity({ filePath: fileArg, workspaceRoot, toolName: 'run_command' });
+          if (!fileCheck.allow) {
+            return {
+              allow: false,
+              category: fileCheck.category,
+              reason: fileCheck.reason,
+              suggestedCmd: ''
+            };
+          }
+        }
       }
-      prevFlag = '';
-      if (/^-[A-Za-z]+[:=]/.test(tok)) {
-        tok = tok.replace(/^-[A-Za-z]+[:=]/, '').replace(/^['"]|['"]$/g, '');
-      }
-      tok = tok.replace(/^\d*[<>]+/, '').replace(/^['"]|['"]$/g, '');
-      if (!tok) continue;
-      for (const piece of tok.split(/[<>]+/)) {
-        const cleanedPiece = piece.replace(/^['"]|['"]$/g, '').trim();
-        if (!cleanedPiece) continue;
-        const fileCheck = checkFileSecurity({ filePath: cleanedPiece, workspaceRoot, toolName: 'run_command' });
-        if (!fileCheck.allow) {
-          return {
-            allow: false,
-            category: fileCheck.category,
-            reason: fileCheck.reason,
-            suggestedCmd: ''
-          };
+      const curlUploadRe = /(?:^|\s)(?:-T|--upload-file)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|([^\s|;&>]+))/gi;
+      let uploadMatch;
+      while ((uploadMatch = curlUploadRe.exec(seg.text)) !== null) {
+        const fileArg = String(uploadMatch[1] ?? uploadMatch[2] ?? uploadMatch[3] ?? '').trim();
+        if (fileArg && !fileArg.startsWith('-')) {
+          const fileCheck = checkFileSecurity({ filePath: fileArg, workspaceRoot, toolName: 'run_command' });
+          if (!fileCheck.allow) {
+            return {
+              allow: false,
+              category: fileCheck.category,
+              reason: fileCheck.reason,
+              suggestedCmd: ''
+            };
+          }
         }
       }
     }
   }
 
-  const inlineReadRe = /(?:readFileSync|readFile|ReadAllText|ReadAllLines|ReadAllBytes)\s*\(\s*['"]([^'"]+)['"]|\bcurl\b[^\r\n]*?(?:\s|-[A-Za-z]+)@(['"]?[^\s|;&>'"]+['"]?)|\b(?:powershell|pwsh)(?:\.exe)?\b[^\r\n]*?\b(?:Get-Content|gc|cat|type|Select-String|sls)\s+(['"]?[^\s"'|;&\)]+['"]?)/gi;
+  const inlineReadRe = /(?:readFileSync|readFile|ReadAllText|ReadAllLines|ReadAllBytes)\s*\(\s*['"]([^'"]+)['"]/gi;
   let readMatch;
   while ((readMatch = inlineReadRe.exec(trimmed)) !== null) {
-    const rawArg = (readMatch[1] || readMatch[2] || readMatch[3] || '').replace(/^['"]|['"]$/g, '');
+    const rawArg = (readMatch[1] || '').replace(/^['"]|['"]$/g, '');
     if (rawArg && !rawArg.startsWith('-')) {
       const fileCheck = checkFileSecurity({ filePath: rawArg, workspaceRoot, toolName: 'run_command' });
       if (!fileCheck.allow) {
@@ -618,9 +965,9 @@ function checkCommandSecurityImpl(opts = {}, positionalWorkspaceRoot = '') {
     const tok = String(rawTok).trim().replace(/^['"]|['"]$/g, '');
     if (!tok) return false;
     if (/^(?:\/+\*?|\.[\\/*]*)$/.test(tok)) return true;
-    if (tok.startsWith('..') && /^[.\\/]+$/.test(tok)) {
+    if (tok.startsWith('..') && /^[.\\/*]+$/.test(tok)) {
       const segs = tok.split(/[\\/]+/);
-      if (segs.every((s, idx) => s === '..' || (idx === segs.length - 1 && s === ''))) return true;
+      if (segs.every((s, idx) => s === '..' || (idx === segs.length - 1 && (s === '' || s === '*')))) return true;
     }
     if (/^~(?:[\\/]+\*?)?$/.test(tok)) return true;
     if (/^(?:\$HOME|\$\{HOME\}|\$env:USERPROFILE|\$env:SystemDrive|%USERPROFILE%|%SYSTEMDRIVE%)(?:[\\/]+\*?)?$/i.test(tok)) return true;
@@ -630,25 +977,37 @@ function checkCommandSecurityImpl(opts = {}, positionalWorkspaceRoot = '') {
   };
 
   let isDestructiveRootWipe = false;
-  for (const seg of trimmed.split(/[|;&\r\n]+/)) {
+  for (const segObj of segments) {
+    const seg = segObj.text;
     const cmdM = seg.match(/(?:^|\s|\/c\s+)(Remove-Item|rmdir|rd|erase|del|rm|ri)\b([\s\S]*)$/i);
     if (!cmdM) continue;
     const rawCmdHead = cmdM[1].toLowerCase();
     const isWinDeleteCmd = rawCmdHead === 'rd' || rawCmdHead === 'rmdir' || rawCmdHead === 'del' || rawCmdHead === 'erase';
-    const tokens = (cmdM[2] || '').match(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s]+/g) || [];
-    const hasRecursive = tokens.some((t) =>
-      /^-[a-z]*r[a-z]*$/i.test(t) || /^--recursive$/i.test(t) || /^-Recurse$/i.test(t) || (isWinDeleteCmd && /^\/s$/i.test(t))
-    );
+    const tokens = tokenizeShellSegmentWinSafe(cmdM[2] || '');
+    const hasRecursive = tokens.some((tokObj) => {
+      const t = tokObj.unquoted;
+      return (
+        /^-[a-z]*r[a-z]*$/i.test(t) ||
+        /^--recursive$/i.test(t) ||
+        /^-Recurse(?::(?:\$?true|1))?$/i.test(t) ||
+        (isWinDeleteCmd && /^\/[a-z0-9:/]*$/i.test(t) && /(?:^|\/)s(?=\/|$)/i.test(t))
+      );
+    });
     if (!hasRecursive) continue;
 
     const targets = [];
     for (let i = 0; i < tokens.length; i++) {
-      const t = tokens[i];
+      const t = tokens[i].unquoted;
       if (/^-(?:Path|LiteralPath)$/i.test(t) && i + 1 < tokens.length) {
-        targets.push(tokens[++i]);
+        targets.push(tokens[++i].unquoted);
         continue;
       }
-      if (isWinDeleteCmd && /^\/[a-z0-9:]+$/i.test(t)) {
+      const pathAssignM = t.match(/^-(?:Path|LiteralPath)[:=](.+)$/i);
+      if (pathAssignM) {
+        targets.push(pathAssignM[1]);
+        continue;
+      }
+      if (isWinDeleteCmd && /^(?:\/[a-z](?::[a-z0-9_-]*)?)+$/i.test(t)) {
         continue;
       }
       if (/^-/.test(t)) {

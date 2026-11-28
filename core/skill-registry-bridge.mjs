@@ -5,7 +5,7 @@
  * and Skill-Architect Negative Transfer & sibling collision checks before any SKILL.md lands in `skills/`.
  */
 
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scanSkillFile } from './agent-shield.mjs';
@@ -20,6 +20,8 @@ const SKILL_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const REPO_SLUG_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty']);
 const MAX_QUARANTINE_FILE_BYTES = 512 * 1024;
+const MAX_QUARANTINE_FILES = 120;
+const MAX_QUARANTINE_DEPTH = 4;
 const FORBIDDEN_BINARY_EXT_RE = /\.(?:exe|dll|so|dylib|bat|cmd|ps1|bin|wasm|node|zip|tar|gz)$/i;
 const LOCAL_SKILL_MD_CACHE = new Map();
 const MAX_SKILL_MD_CACHE = 128;
@@ -206,8 +208,25 @@ function sanitizeRelativeSkillPath(relPath = '') {
   return norm;
 }
 
-function collectFilesRecursive(dirAbs, baseAbs = dirAbs, depth = 0, out = []) {
-  if (depth > 4 || out.length >= 120 || !existsSync(dirAbs)) return out;
+function collectFilesRecursive(dirAbs, baseAbs = dirAbs, depth = 0, out = [], opts = {}) {
+  const maxDepth = Number.isInteger(opts?.maxDepth) ? opts.maxDepth : MAX_QUARANTINE_DEPTH;
+  const maxFiles = Number.isInteger(opts?.maxFiles) ? opts.maxFiles : MAX_QUARANTINE_FILES;
+  const meta = opts && typeof opts.meta === 'object' ? opts.meta : null;
+  if (!existsSync(dirAbs)) return out;
+  if (depth > maxDepth) {
+    if (meta) {
+      meta.truncated = true;
+      meta.maxDepthExceeded = true;
+    }
+    return out;
+  }
+  if (out.length >= maxFiles) {
+    if (meta) {
+      meta.truncated = true;
+      meta.maxFilesExceeded = true;
+    }
+    return out;
+  }
   let entries = [];
   try {
     entries = readdirSync(dirAbs, { withFileTypes: true });
@@ -215,12 +234,19 @@ function collectFilesRecursive(dirAbs, baseAbs = dirAbs, depth = 0, out = []) {
     return out;
   }
   for (const ent of entries) {
-    if (out.length >= 120) break;
     if (typeof ent.isSymbolicLink === 'function' && ent.isSymbolicLink()) continue;
     const full = join(dirAbs, ent.name);
     if (ent.isDirectory()) {
-      collectFilesRecursive(full, baseAbs, depth + 1, out);
+      collectFilesRecursive(full, baseAbs, depth + 1, out, opts);
+      if (meta?.truncated) break;
     } else if (ent.isFile()) {
+      if (out.length >= maxFiles) {
+        if (meta) {
+          meta.truncated = true;
+          meta.maxFilesExceeded = true;
+        }
+        break;
+      }
       const rel = relative(baseAbs, full).replace(/\\/g, '/');
       if (rel) out.push({ fullPath: full, relPath: rel });
     }
@@ -306,10 +332,36 @@ export function quarantineAndAuditSkillCandidate(opts = {}) {
     const skillMdPath = join(qDir, 'SKILL.md');
     writeFileSync(skillMdPath, mdText.slice(0, MAX_QUARANTINE_FILE_BYTES), 'utf8');
 
+    let stagedFilesCount = 1; // SKILL.md
+    let limitExceeded = false;
+    const pushLimitsExceededFinding = (excerpt = '') => {
+      if (limitExceeded) return;
+      limitExceeded = true;
+      shieldFindings.push({
+        file: excerpt || qDir,
+        kind: 'skill',
+        severity: 'critical',
+        ruleId: 'skill_package_limits_exceeded',
+        message: isEn
+          ? `Skill package exceeds safety limits (max ${MAX_QUARANTINE_FILES} files, max depth ${MAX_QUARANTINE_DEPTH})`
+          : `Пакет навыка превышает безопасные лимиты (макс. ${MAX_QUARANTINE_FILES} файлов, макс. глубина ${MAX_QUARANTINE_DEPTH})`,
+        excerpt: excerpt || '',
+      });
+    };
+
     if (extraFiles && typeof extraFiles === 'object' && !Array.isArray(extraFiles)) {
       for (const [rawRel, content] of Object.entries(extraFiles)) {
         const safeRel = sanitizeRelativeSkillPath(rawRel);
         if (!safeRel || safeRel.toUpperCase() === 'SKILL.MD') continue;
+        const relDepth = safeRel.split('/').length - 1;
+        if (relDepth > MAX_QUARANTINE_DEPTH) {
+          pushLimitsExceededFinding(safeRel);
+          continue;
+        }
+        if (stagedFilesCount >= MAX_QUARANTINE_FILES) {
+          pushLimitsExceededFinding(safeRel);
+          break;
+        }
         if (FORBIDDEN_BINARY_EXT_RE.test(safeRel)) {
           shieldFindings.push({
             file: safeRel,
@@ -357,11 +409,20 @@ export function quarantineAndAuditSkillCandidate(opts = {}) {
         if (!dest.startsWith(resolve(qDir) + sep)) continue;
         mkdirSync(dirname(dest), { recursive: true });
         writeFileSync(dest, rawText, 'utf8');
+        stagedFilesCount += 1;
       }
     }
 
-    // Scan ALL quarantined files (SKILL.md + scripts/* + references/* + evals/*), never SKILL.md alone
-    const allQuarantinedFiles = collectFilesRecursive(qDir);
+    // Scan ALL quarantined files (SKILL.md + scripts/* + references/* + evals/*), fail closed if limits exceeded
+    const scanMeta = { truncated: false, maxDepthExceeded: false, maxFilesExceeded: false };
+    const allQuarantinedFiles = collectFilesRecursive(qDir, qDir, 0, [], {
+      maxDepth: MAX_QUARANTINE_DEPTH,
+      maxFiles: MAX_QUARANTINE_FILES,
+      meta: scanMeta,
+    });
+    if (scanMeta.truncated) {
+      pushLimitsExceededFinding();
+    }
     for (const qFile of allQuarantinedFiles) {
       shieldFindings.push(...scanSkillFile(qFile.fullPath, { lang: isEn ? 'en' : 'ru' }));
     }
@@ -403,6 +464,7 @@ export function quarantineAndAuditSkillCandidate(opts = {}) {
       approved,
       slug: cleanSlug,
       quarantineDir: qDir,
+      auditedFiles: allQuarantinedFiles.map((f) => f.relPath),
       shieldFindings,
       shieldBlockingCount: shieldBlocking.length,
       skillAudit,
@@ -439,13 +501,41 @@ export function installQuarantinedSkill(opts = {}) {
     return { ok: false, installed: false, blocked: true, error: 'invalid_skill_slug' };
   }
 
+  const cleanupQuarantine = (dir) => {
+    try {
+      if (dir && existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+    } catch {}
+  };
+  const isEn = String(lang || '').trim().toLowerCase() === 'en';
+
   let md = typeof skillMarkdown === 'string' ? skillMarkdown : '';
   const mergedExtra =
     extraFiles && typeof extraFiles === 'object' && !Array.isArray(extraFiles) ? { ...extraFiles } : {};
   if (!md && quarantineDir && existsSync(join(quarantineDir, 'SKILL.md'))) {
     md = readFileSync(join(quarantineDir, 'SKILL.md'), 'utf8');
     if (Object.keys(mergedExtra).length === 0) {
-      for (const f of collectFilesRecursive(quarantineDir)) {
+      const qMeta = { truncated: false, maxDepthExceeded: false, maxFilesExceeded: false };
+      const qFiles = collectFilesRecursive(quarantineDir, quarantineDir, 0, [], {
+        maxDepth: MAX_QUARANTINE_DEPTH,
+        maxFiles: MAX_QUARANTINE_FILES,
+        meta: qMeta,
+      });
+      if (qMeta.truncated) {
+        cleanupQuarantine(quarantineDir);
+        return {
+          ok: false,
+          installed: false,
+          blocked: true,
+          securityBlocked: true,
+          error: 'skill_package_limits_exceeded',
+          reasons: [
+            isEn
+              ? `Skill package exceeds safety limits (max ${MAX_QUARANTINE_FILES} files, max depth ${MAX_QUARANTINE_DEPTH})`
+              : `Пакет навыка превышает безопасные лимиты (макс. ${MAX_QUARANTINE_FILES} файлов, макс. глубина ${MAX_QUARANTINE_DEPTH})`,
+          ],
+        };
+      }
+      for (const f of qFiles) {
         if (f.relPath.toUpperCase() === 'SKILL.MD') continue;
         try {
           const st = statSync(f.fullPath);
@@ -467,12 +557,6 @@ export function installQuarantinedSkill(opts = {}) {
     cacheDir,
     lang,
   });
-
-  const cleanupQuarantine = (dir) => {
-    try {
-      if (dir && existsSync(dir)) rmSync(dir, { recursive: true, force: true });
-    } catch {}
-  };
 
   if (!audit.ok) {
     cleanupQuarantine(audit.quarantineDir);
@@ -526,7 +610,22 @@ export function installQuarantinedSkill(opts = {}) {
   }
 
   mkdirSync(destDir, { recursive: true });
-  cpSync(audit.quarantineDir, destDir, { recursive: true, force: true });
+  const qRootAbs = resolve(audit.quarantineDir);
+  const destDirAbs = resolve(destDir);
+  const auditedFiles = Array.isArray(audit.auditedFiles) ? audit.auditedFiles : [];
+  for (const rel of auditedFiles) {
+    const safeRel = sanitizeRelativeSkillPath(rel);
+    if (!safeRel) continue;
+    const srcPath = resolve(qRootAbs, safeRel);
+    const dstPath = resolve(destDirAbs, safeRel);
+    if (!srcPath.startsWith(qRootAbs + sep) || !dstPath.startsWith(destDirAbs + sep)) continue;
+    try {
+      const lst = lstatSync(srcPath);
+      if (!lst.isFile() || lst.isSymbolicLink()) continue;
+      mkdirSync(dirname(dstPath), { recursive: true });
+      copyFileSync(srcPath, dstPath);
+    } catch {}
+  }
   try {
     writeFileSync(
       join(destDir, '.user-skill.json'),
@@ -596,19 +695,41 @@ export async function importSkillFromSource(opts = {}) {
     const md = readFileSync(skillMdFile, 'utf8');
     const extraFiles = {};
     if (st.isDirectory()) {
+      const srcMeta = { truncated: false, maxDepthExceeded: false, maxFilesExceeded: false };
+      const collectedExtra = [];
       for (const sub of ['scripts', 'references', 'evals', 'examples', 'resources']) {
         const subDir = join(localAbs, sub);
         if (!existsSync(subDir)) continue;
-        for (const f of collectFilesRecursive(subDir, localAbs)) {
-          try {
-            const fst = statSync(f.fullPath);
-            if (FORBIDDEN_BINARY_EXT_RE.test(f.relPath) || fst.size > MAX_QUARANTINE_FILE_BYTES) {
-              extraFiles[f.relPath] = { oversizedOrBinary: true };
-            } else {
-              extraFiles[f.relPath] = readFileSync(f.fullPath);
-            }
-          } catch {}
-        }
+        collectFilesRecursive(subDir, localAbs, 1, collectedExtra, {
+          maxDepth: MAX_QUARANTINE_DEPTH,
+          maxFiles: MAX_QUARANTINE_FILES - 1,
+          meta: srcMeta,
+        });
+        if (srcMeta.truncated) break;
+      }
+      if (srcMeta.truncated) {
+        return {
+          ok: false,
+          installed: false,
+          blocked: true,
+          securityBlocked: true,
+          error: 'skill_package_limits_exceeded',
+          reasons: [
+            isEn
+              ? `Skill package exceeds safety limits (max ${MAX_QUARANTINE_FILES} files, max depth ${MAX_QUARANTINE_DEPTH})`
+              : `Пакет навыка превышает безопасные лимиты (макс. ${MAX_QUARANTINE_FILES} файлов, макс. глубина ${MAX_QUARANTINE_DEPTH})`,
+          ],
+        };
+      }
+      for (const f of collectedExtra) {
+        try {
+          const fst = statSync(f.fullPath);
+          if (FORBIDDEN_BINARY_EXT_RE.test(f.relPath) || fst.size > MAX_QUARANTINE_FILE_BYTES) {
+            extraFiles[f.relPath] = { oversizedOrBinary: true };
+          } else {
+            extraFiles[f.relPath] = readFileSync(f.fullPath);
+          }
+        } catch {}
       }
     }
     return installQuarantinedSkill({
