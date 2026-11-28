@@ -9,7 +9,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import path, { extname, join, relative, resolve } from 'node:path';
-import { parseAgentIgnore } from './security-guard.mjs';
+import { checkFileSecurity } from './security-guard.mjs';
 
 const DEFAULT_MAX_FILES = 4000;
 const MAX_FILE_BYTES = 256 * 1024;
@@ -18,7 +18,7 @@ const SKIP_DIR_RE = /(?:^|\/)(?:node_modules|\.git|dist|build|out|vendor|venv|\.
 const SKIP_TEST_FILE_RE = /(?:^|\/)(?:test_[^/]*|[^/]*(?:_test|\.test|\.spec|\.gen|\.min|\.d)\.[a-z0-9]+)$/i;
 const SOURCE_EXT_RE = /\.(?:[cm]?[jt]sx?|py|go|rs|rb|java|kt|kts|scala|c|cc|cpp|h|hpp|cs|swift|php|lua|sh|ps1|sql|vue|svelte|css|scss|yaml|yml|toml)$/i;
 
-const TRIGGER_HINT_RE = /\b(?:when|if|once|after|above|beyond|over|exceeds?|reaches?|at\s+\d|switch\s+to|upgrade\s+to|replace\s+with|migrate\s+to|use\s+\w+\s+(?:if|when)|когда|если|при\s+|после\s+|свыше|больше|перейти\s+на|заменить\s+на)\b|[><=]\s*\d/i;
+const TRIGGER_HINT_RE = /(?<![a-zA-Zа-яА-ЯёЁ0-9_])(?:when|if|once|after|above|beyond|over|exceeds?|reaches?|at\s+\d|switch\s+to|upgrade\s+to|replace\s+with|migrate\s+to|use\s+\w+\s+(?:if|when)|когда|если|при\s+|после\s+|свыше|больше|перейти\s+на|заменить\s+на)(?![a-zA-Zа-яА-ЯёЁ0-9_])|[><=]\s*\d/i;
 
 function escapeRegex(str = '') {
   return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -76,7 +76,7 @@ export function parseShortcutCommentBody(rawBody = '') {
 
   const hasTrigger = Boolean(
     (upgradeTrigger && upgradeTrigger.length >= 4 && TRIGGER_HINT_RE.test(`${ceiling} ${upgradeTrigger}`)) ||
-    (upgradeTrigger && /^(?:use|switch|upgrade|replace|migrate|pass|move|перейти|заменить|использовать)\b/i.test(upgradeTrigger))
+    (upgradeTrigger && /^(?:use|switch|upgrade|replace|migrate|pass|move|перейти|заменить|использовать)(?![a-zA-Zа-яА-ЯёЁ0-9_])/i.test(upgradeTrigger))
   );
 
   return {
@@ -201,7 +201,6 @@ export function scanShortcutDebt(workspaceRoot = process.cwd(), options = {}) {
   }
 
   const absRoot = resolve(workspaceRoot);
-  const agentIgnore = parseAgentIgnore(absRoot);
   const candidates = listWorkspaceCandidateFiles(absRoot, maxFiles);
   const items = [];
   const byFile = {};
@@ -212,9 +211,10 @@ export function scanShortcutDebt(workspaceRoot = process.cwd(), options = {}) {
     if (!SOURCE_EXT_RE.test(rel)) continue;
     if (SKIP_DIR_RE.test(rel)) continue;
     if (!includeTests && SKIP_TEST_FILE_RE.test(rel)) continue;
-    if (agentIgnore?.ignores?.(rel)) continue;
 
     const absFile = join(absRoot, rel);
+    const sec = checkFileSecurity({ filePath: absFile, workspaceRoot: absRoot });
+    if (!sec.allow) continue;
     try {
       const st = lstatSync(absFile);
       if (!st.isFile() || st.size > MAX_FILE_BYTES) continue;

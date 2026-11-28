@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { safeReadJsonSync, updateJsonAtomicSync, atomicWriteJsonSync, withFileLockSync } from './safe-json.mjs';
+import { safeReadJsonSync, sleepSync, updateJsonAtomicSync, atomicWriteJsonSync, withFileLockSync } from './safe-json.mjs';
 import { ensureTunnelCacheDir, resolveTunnelCacheDir } from './cache-dir.mjs';
 import { listPitfalls } from './pitfall-ledger.mjs';
 import { matchSkillsAi } from './local-gpu-engine.mjs';
@@ -17,7 +17,29 @@ export const GLOBAL_SKILLS_DIR = join(homedir(), '.gemini', 'config', 'skills');
 export const LEGACY_GLOBAL_SKILLS_DIR = join(homedir(), '.gemini', 'antigravity', 'skills');
 export const MAX_BODY_LINES = 80;
 export const MAX_LEARNED_PATTERNS = 15;
-export const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty']);
+export const UNSAFE_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  'tolocalestring',
+  '__definegetter__',
+  '__definesetter__',
+  '__lookupgetter__',
+  '__lookupsetter__',
+]);
+
+function writeTextAtomicUnlocked(targetPath, text) {
+  const dir = dirname(targetPath);
+  if (!existsSync(dir)) {
+    mkdirSync(dir, { recursive: true });
+  }
+  atomicWriteJsonSync(targetPath, String(text ?? ''));
+}
 
 function writeTextAtomicLocked(targetPath, text) {
   const dir = dirname(targetPath);
@@ -27,6 +49,24 @@ function writeTextAtomicLocked(targetPath, text) {
   withFileLockSync(targetPath, () => {
     atomicWriteJsonSync(targetPath, String(text ?? ''));
   });
+}
+
+function readTextWithWinRetry(filePath) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return { ok: true, content: readFileSync(filePath, 'utf-8') };
+    } catch (err) {
+      if (err?.code === 'ENOENT') {
+        return { ok: false, notFound: true, error: err };
+      }
+      if ((err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES') && attempt < 2) {
+        sleepSync(25 * (attempt + 1));
+        continue;
+      }
+      return { ok: false, notFound: false, error: err };
+    }
+  }
+  return { ok: false, notFound: false, error: new Error('read_failed') };
 }
 
 function resolveCrystallizerCacheDir() {
@@ -160,7 +200,12 @@ function parseSkillSections(content) {
       if (m) invariants.push(m[1].trim());
     } else if (currentSection === 'recipe') {
       const m = trimmed.match(/^(?:\d+\.|\*|-)\s*(.+)$/);
-      if (m) recipeSteps.push(m[1].trim());
+      if (m) {
+        const stepText = m[1].trim();
+        if (!/^Extended invariants & full recipe:\s*\[references\/extended-recipes\.md\]/i.test(stepText)) {
+          recipeSteps.push(stepText);
+        }
+      }
     } else if (currentSection === 'verify') {
       const codeMatch = trimmed.match(/^`{1,3}([^`]+)`{1,3}$/);
       if (codeMatch && !verifyCmd) {
@@ -172,6 +217,36 @@ function parseSkillSections(content) {
   }
 
   return { frontmatter, triggers, invariants, recipeSteps, verifyCmd };
+}
+
+function parseExtendedRecipes(extContent = '') {
+  const invariants = [];
+  const recipeSteps = [];
+  let currentSection = '';
+  for (const line of String(extContent || '').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (/^##\s*Full Invariants/i.test(trimmed)) {
+      currentSection = 'invariants';
+      continue;
+    }
+    if (/^##\s*Complete Step-by-Step Recipe/i.test(trimmed)) {
+      currentSection = 'recipe';
+      continue;
+    }
+    if (/^##\s+/.test(trimmed)) {
+      currentSection = 'other';
+      continue;
+    }
+    if (!trimmed) continue;
+    if (currentSection === 'invariants') {
+      const m = trimmed.match(/^[-*]\s*(.+)$/);
+      if (m) invariants.push(m[1].trim());
+    } else if (currentSection === 'recipe') {
+      const m = trimmed.match(/^(?:\d+\.|\*|-)\s*(.+)$/);
+      if (m) recipeSteps.push(m[1].trim());
+    }
+  }
+  return { invariants, recipeSteps };
 }
 
 export function synthesizeTriggerDescription(opts = {}) {
@@ -530,9 +605,22 @@ export function listCrystallizedSkills(customRoot = '', options = {}) {
 export function findMatchingExistingSkill(slug, triggers = [], customRoot = '', options = {}) {
   const skills = listCrystallizedSkills(customRoot);
   const targetSlug = sanitizeSlug(slug);
+  const matchesSlug = (skillObj, candSlug) => {
+    const rawCand = String(candSlug || '').trim().toLowerCase();
+    if (!rawCand) return false;
+    const normCand = sanitizeSlug(candSlug);
+    const sSlugLower = String(skillObj.slug || '').toLowerCase();
+    const sNameLower = String(skillObj.name || '').toLowerCase();
+    return (
+      sSlugLower === rawCand ||
+      sNameLower === rawCand ||
+      sanitizeSlug(skillObj.slug) === normCand ||
+      sanitizeSlug(skillObj.name) === normCand
+    );
+  };
 
   // 1. Exact slug match
-  const exact = skills.find(s => s.slug.toLowerCase() === targetSlug.toLowerCase());
+  const exact = skills.find((s) => matchesSlug(s, targetSlug));
   if (exact) {
     return { matchType: 'exact', skill: exact };
   }
@@ -540,7 +628,7 @@ export function findMatchingExistingSkill(slug, triggers = [], customRoot = '', 
   // 2. Semantic match passed from qwen3-embedding:0.6b / gemma4:12b judge
   const semanticSlug = String(options?.semanticSlug || '').trim().toLowerCase();
   if (semanticSlug) {
-    const semMatch = skills.find(s => s.slug.toLowerCase() === semanticSlug);
+    const semMatch = skills.find((s) => matchesSlug(s, semanticSlug));
     if (semMatch) {
       return { matchType: 'semantic', skill: semMatch };
     }
@@ -550,7 +638,7 @@ export function findMatchingExistingSkill(slug, triggers = [], customRoot = '', 
       s => s?.slug && s.confident !== false && (s.score ?? 1) >= 0.46
     );
     if (bestCandidate) {
-      const semMatch = skills.find(s => s.slug.toLowerCase() === String(bestCandidate.slug).toLowerCase());
+      const semMatch = skills.find((s) => matchesSlug(s, bestCandidate.slug));
       if (semMatch) {
         return { matchType: 'semantic', skill: semMatch };
       }
@@ -647,25 +735,49 @@ export function crystallizeSkill({
   const isIsolatedTarget = Boolean(targetDir && String(targetDir).trim());
   const match = findMatchingExistingSkill(sanitizedSlug, triggers, targetDir, { semanticSlug, semanticSkills });
 
-  const effectiveSlug = match ? match.skill.slug : sanitizedSlug;
+  const rawEffectiveSlug = match ? match.skill.slug : sanitizedSlug;
+  const effectiveSlug = UNSAFE_KEYS.has(String(rawEffectiveSlug || '').trim().toLowerCase())
+    ? sanitizedSlug
+    : rawEffectiveSlug;
   const skillDir = isIsolatedTarget
     ? join(resolve(targetDir), effectiveSlug)
     : (match ? match.skill.path : join(GLOBAL_SKILLS_DIR, effectiveSlug));
   const skillPath = join(skillDir, 'SKILL.md');
 
+  if (!existsSync(skillDir)) {
+    mkdirSync(skillDir, { recursive: true });
+  }
+
   let content = '';
   let overflowMd = '';
   let mergeMode = 'capsule';
+  let readFailure = null;
 
-  if (match) {
+  withFileLockSync(skillPath, () => {
     let existingContent = '';
-    try {
-      if (existsSync(skillPath)) {
-        existingContent = readFileSync(skillPath, 'utf-8');
-      } else if (match.skill?.path && existsSync(join(match.skill.path, 'SKILL.md'))) {
-        existingContent = readFileSync(join(match.skill.path, 'SKILL.md'), 'utf-8');
+    let resolvedExtDir = skillDir;
+    const primaryExists = existsSync(skillPath);
+    if (primaryExists) {
+      const readRes = readTextWithWinRetry(skillPath);
+      if (!readRes.ok && !readRes.notFound) {
+        readFailure = readRes.error || new Error('Failed to read existing SKILL.md');
+        return;
       }
-    } catch {}
+      if (readRes.ok) existingContent = readRes.content;
+    } else if (match?.skill?.path) {
+      const altSkillPath = join(match.skill.path, 'SKILL.md');
+      if (existsSync(altSkillPath)) {
+        const altRes = readTextWithWinRetry(altSkillPath);
+        if (!altRes.ok && !altRes.notFound) {
+          readFailure = altRes.error || new Error('Failed to read matched SKILL.md');
+          return;
+        }
+        if (altRes.ok) {
+          existingContent = altRes.content;
+          resolvedExtDir = match.skill.path;
+        }
+      }
+    }
 
     if (!forceCapsule && existingContent && !isCapsuleSkill(existingContent)) {
       mergeMode = 'rich_append';
@@ -675,8 +787,25 @@ export function crystallizeSkill({
         recipeSteps,
         verifyCmd
       });
-    } else {
+    } else if (existingContent) {
       const parsed = parseSkillSections(existingContent);
+      const extPath = join(resolvedExtDir, 'references', 'extended-recipes.md');
+      if (existsSync(extPath)) {
+        const extRes = readTextWithWinRetry(extPath);
+        if (extRes.ok && extRes.content) {
+          const extParsed = parseExtendedRecipes(extRes.content);
+          for (const inv of extParsed.invariants) {
+            if (inv && !parsed.invariants.some((x) => x.toLowerCase() === inv.toLowerCase())) {
+              parsed.invariants.push(inv);
+            }
+          }
+          for (const st of extParsed.recipeSteps) {
+            if (st && !parsed.recipeSteps.some((x) => x.toLowerCase() === st.toLowerCase())) {
+              parsed.recipeSteps.push(st);
+            }
+          }
+        }
+      }
 
       const mergedTriggers = [...parsed.triggers];
       for (const t of triggers) {
@@ -710,7 +839,7 @@ export function crystallizeSkill({
 
       const finalDesc = synthesizeTriggerDescription({
         slug: effectiveSlug,
-        description: (description && description.trim()) || parsed.frontmatter.description || match.skill.description,
+        description: (description && description.trim()) || parsed.frontmatter.description || match?.skill?.description || '',
         triggers: mergedTriggers,
         invariants: mergedInvariants,
         recipeSteps: mergedSteps
@@ -727,31 +856,42 @@ export function crystallizeSkill({
       });
       content = bundle.md;
       overflowMd = bundle.overflowMd;
+    } else {
+      const finalDesc = synthesizeTriggerDescription({
+        slug: effectiveSlug,
+        description,
+        triggers,
+        invariants,
+        recipeSteps
+      });
+      const bundle = buildSkillBundle({
+        slug: effectiveSlug,
+        description: finalDesc,
+        triggers,
+        invariants,
+        recipeSteps,
+        verifyCmd
+      });
+      content = bundle.md;
+      overflowMd = bundle.overflowMd;
     }
-  } else {
-    const finalDesc = synthesizeTriggerDescription({
-      slug: effectiveSlug,
-      description,
-      triggers,
-      invariants,
-      recipeSteps
-    });
-    const bundle = buildSkillBundle({
-      slug: effectiveSlug,
-      description: finalDesc,
-      triggers,
-      invariants,
-      recipeSteps,
-      verifyCmd
-    });
-    content = bundle.md;
-    overflowMd = bundle.overflowMd;
-  }
 
-  // Write SKILL.md (and optional references overflow) atomically under per-file lock
-  writeTextAtomicLocked(skillPath, content);
-  if (overflowMd) {
-    writeTextAtomicLocked(join(skillDir, 'references', 'extended-recipes.md'), overflowMd);
+    // Write SKILL.md inside the outer lock and overflow reference atomically
+    writeTextAtomicUnlocked(skillPath, content);
+    if (overflowMd) {
+      writeTextAtomicLocked(join(skillDir, 'references', 'extended-recipes.md'), overflowMd);
+    }
+  });
+
+  if (readFailure) {
+    return {
+      ok: false,
+      action: 'error',
+      mode: mergeMode,
+      slug: effectiveSlug,
+      skillPath,
+      error: `Failed to read existing skill: ${readFailure.message || 'IO error'}`,
+    };
   }
 
   const absSkillDir = resolve(skillDir);
@@ -809,7 +949,8 @@ export function crystallizeSkill({
         if (!current.skills || typeof current.skills !== 'object') {
           current.skills = {};
         }
-        current.skills[effectiveSlug] = {
+        const stateKey = UNSAFE_KEYS.has(String(effectiveSlug).toLowerCase()) ? sanitizedSlug : effectiveSlug;
+        current.skills[stateKey] = {
           slug: effectiveSlug,
           action: match ? 'merged' : 'created',
           mode: mergeMode,

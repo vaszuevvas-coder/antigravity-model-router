@@ -7,6 +7,8 @@ import { runSemanticMutationGuard } from '../core/cpu-mutation-guard.mjs';
 import { checkAndRecordRead } from '../core/read-dedup.mjs';
 import { detectSwarmExecutionRole, parseSwarmStatsFromTranscriptLines } from '../core/swarm-controller.mjs';
 import { readOpenSpecDelta, upsertOpenSpecDelta } from '../core/reusable-blocks-specs.mjs';
+import { crystallizeSkill, findMatchingExistingSkill } from '../core/skill-crystallizer.mjs';
+import { parseShortcutCommentBody, scanShortcutDebt } from '../core/shortcut-debt-ledger.mjs';
 
 registerSuiteLifecycle(test);
 
@@ -163,4 +165,90 @@ test('AUD-335 & AUD-336: reusable-blocks-specs atomically writes OpenSpec deltas
   const corruptRead = readOpenSpecDelta({ workspaceRoot: wsDir, cacheDir, slug: 'delta-auth' });
   assert.equal(corruptRead.ok, false);
   assert.equal(corruptRead.error, 'corrupt_spec_meta');
+});
+
+test('AUD-430, AUD-432, AUD-431: skill-crystallizer preserves overflow recipes, normalizes slugs, and locks read-modify-write', () => {
+  const skillsDir = makeTempDir('amr-crys-430-');
+  // Create >80-line capsule so overflow moves to references/extended-recipes.md
+  const manyInvs = Array.from({ length: 30 }, (_, i) => `Invariant rule alpha-${i}: validate token boundary ${i} strictly`);
+  const manySteps = Array.from({ length: 55 }, (_, i) => `Step operation beta-${i}: execute check ${i} before proceeding`);
+  const first = crystallizeSkill({
+    slug: 'overflow-capsule',
+    description: 'Capsule with many steps',
+    triggers: ['overflow check'],
+    invariants: manyInvs,
+    recipeSteps: manySteps,
+    targetDir: skillsDir,
+    forceCapsule: true,
+  });
+  assert.equal(first.ok, true);
+  const extPath = path.join(skillsDir, 'overflow-capsule', 'references', 'extended-recipes.md');
+  assert.equal(fs.existsSync(extPath), true);
+
+  // Second merge must preserve all prior overflowed invariants/steps and NOT ingest the overflow link as a step
+  const second = crystallizeSkill({
+    slug: 'overflow-capsule',
+    triggers: ['overflow check'],
+    invariants: ['Invariant rule gamma-final: keep boundary intact'],
+    recipeSteps: ['Step operation gamma-final: run verify'],
+    targetDir: skillsDir,
+    forceCapsule: true,
+  });
+  assert.equal(second.ok, true);
+  const extAfter = fs.readFileSync(extPath, 'utf8');
+  assert.match(extAfter, /Step operation beta-54/);
+  assert.match(extAfter, /Step operation gamma-final/);
+  assert.doesNotMatch(extAfter, /Extended invariants & full recipe:/);
+
+  // AUD-432: non-kebab folder name with underscore/mixed case matches normalized slug & semanticSlug
+  const underscoreDir = path.join(skillsDir, 'My_Custom_Skill');
+  fs.mkdirSync(underscoreDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(underscoreDir, 'SKILL.md'),
+    '---\nname: my-custom-skill\ndescription: Custom skill\n---\n# Rich content\n',
+    'utf8'
+  );
+  const exactMatch = findMatchingExistingSkill('my-custom-skill', [], skillsDir);
+  assert.equal(exactMatch?.matchType, 'exact');
+  assert.equal(exactMatch?.skill?.slug, 'My_Custom_Skill');
+
+  const semMatch = findMatchingExistingSkill('unrelated', [], skillsDir, { semanticSlug: 'my-custom-skill' });
+  assert.equal(semMatch?.matchType, 'semantic');
+  assert.equal(semMatch?.skill?.slug, 'My_Custom_Skill');
+
+  // AUD-431: rich skill append under lock preserves rich sections
+  const richAppend = crystallizeSkill({
+    slug: 'my-custom-skill',
+    triggers: ['custom trigger'],
+    invariants: ['Preserve authorial content'],
+    recipeSteps: ['Run custom check'],
+    targetDir: skillsDir,
+  });
+  assert.equal(richAppend.ok, true);
+  assert.equal(richAppend.mode, 'rich_append');
+  const richContent = fs.readFileSync(path.join(underscoreDir, 'SKILL.md'), 'utf8');
+  assert.match(richContent, /# Rich content/);
+  assert.match(richContent, /Preserve authorial content/);
+});
+
+test('AUD-427 & AUD-426: shortcut-debt-ledger detects Cyrillic triggers and enforces .agentignore via checkFileSecurity', () => {
+  const r1 = parseShortcutCommentBody('временный кэш, заменить на SQLite');
+  assert.equal(r1.hasTrigger, true);
+  const r2 = parseShortcutCommentBody('линейный обход, когда элементов станет много');
+  assert.equal(r2.hasTrigger, true);
+  const r3 = parseShortcutCommentBody('вручную; использовать AST');
+  assert.equal(r3.hasTrigger, true);
+
+  const wsDir = makeTempDir('amr-debt-426-');
+  fs.writeFileSync(path.join(wsDir, '.agentignore'), 'ignored_dir/\n*.secret.js\n', 'utf8');
+  fs.mkdirSync(path.join(wsDir, 'ignored_dir'), { recursive: true });
+  fs.writeFileSync(path.join(wsDir, 'ignored_dir', 'skip.js'), '// shortcut: limit 10, expand later\n', 'utf8');
+  fs.writeFileSync(path.join(wsDir, 'app.secret.js'), '// shortcut: limit 10, expand later\n', 'utf8');
+  fs.writeFileSync(path.join(wsDir, 'visible.js'), '// shortcut: cap 50, заменить на индекс\n', 'utf8');
+
+  const scan = scanShortcutDebt(wsDir);
+  assert.equal(scan.ok, true);
+  assert.equal(scan.totalMarkers, 1);
+  assert.equal(scan.items[0].file, 'visible.js');
+  assert.equal(scan.noTriggerCount, 0);
 });
