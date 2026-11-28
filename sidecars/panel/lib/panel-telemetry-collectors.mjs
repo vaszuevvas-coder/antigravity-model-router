@@ -2152,6 +2152,10 @@ export function collectRoiTimeline(options = {}) {
     : rawDoc;
 
   const prevTotals = doc?.lastTotals && typeof doc.lastTotals === 'object' ? doc.lastTotals : { ram: 0, cpu: 0, gpu: 0 };
+  const rawPrevRam = toFiniteNonNeg(prevTotals.ram, 0);
+  const rawPrevCpu = toFiniteNonNeg(prevTotals.cpu, 0);
+  const rawPrevGpu = toFiniteNonNeg(prevTotals.gpu, 0);
+  const isFreshBaseline = needsMigration || (rawPrevRam === 0 && rawPrevCpu === 0 && rawPrevGpu === 0);
   const rawSlots = Array.isArray(doc?.slots) ? doc.slots : [];
   const slotMap = new Map();
   const maxAgeMs = 31 * 24 * 60 * 60 * 1000;
@@ -2170,7 +2174,7 @@ export function collectRoiTimeline(options = {}) {
 
   // Seed historical slots strictly from transcripts where extension tools actually ran (never plain pre-install chats)
   let seededFromTranscripts = false;
-  if (slotMap.size === 0 && safeOpts.seedFromTranscripts !== false) {
+  if (slotMap.size === 0 && isFreshBaseline && safeOpts.seedFromTranscripts !== false) {
     const geminiRoot = join(homedir(), '.gemini');
     const brainDirs = Array.isArray(safeOpts.brainDirs)
       ? safeOpts.brainDirs.filter((p) => existsSync(p))
@@ -2241,9 +2245,6 @@ export function collectRoiTimeline(options = {}) {
     slotSumCpu += Number(sl?.cpu || 0);
     slotSumGpu += Number(sl?.gpu || 0);
   }
-  const rawPrevRam = toFiniteNonNeg(prevTotals.ram, 0);
-  const rawPrevCpu = toFiniteNonNeg(prevTotals.cpu, 0);
-  const rawPrevGpu = toFiniteNonNeg(prevTotals.gpu, 0);
   const prevRam = rawPrevRam > Math.max(curRam, slotSumRam) * 1.5 + 100_000 ? curRam : rawPrevRam;
   const prevCpu = rawPrevCpu > Math.max(curCpu, slotSumCpu) * 1.5 + 100_000 ? curCpu : rawPrevCpu;
   const prevGpu = rawPrevGpu > Math.max(curGpu, slotSumGpu) * 1.5 + 100_000 ? curGpu : rawPrevGpu;
@@ -2259,7 +2260,7 @@ export function collectRoiTimeline(options = {}) {
   const curHourKey = formatHourBucketKey(nowMs);
   const activeSlot = slotMap.get(curHourKey) || { hourKey: curHourKey, ts: nowMs, ram: 0, cpu: 0, gpu: 0 };
   if (!seededFromTranscripts) {
-    if (slotMap.size === 0 && (curRam + curCpu + curGpu) > 0) {
+    if (slotMap.size === 0 && isFreshBaseline && (curRam + curCpu + curGpu) > 0) {
       activeSlot.ram += curRam;
       activeSlot.cpu += curCpu;
       activeSlot.gpu += curGpu;

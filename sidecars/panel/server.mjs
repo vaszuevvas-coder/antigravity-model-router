@@ -64,7 +64,14 @@ import {
   safeGetCachedRepoMap,
   saveState,
 } from './lib/panel-state-skills.mjs';
-import { fetchSentinelPanelStatus, getBackgroundSentinelMod, normalizeSentinelSnapshotPayload, sentinelPanelCache } from './lib/panel-sentinel-adapter.mjs';
+import {
+  fetchSentinelPanelStatus,
+  getBackgroundSentinelMod,
+  invalidateSentinelPanelCache,
+  normalizeSentinelSnapshotPayload,
+  sentinelPanelCache,
+  writeSentinelPanelCache,
+} from './lib/panel-sentinel-adapter.mjs';
 import {
   ALLOWED_SLASH_COMMANDS,
   DEFAULT_CHAT_QUEUE_MAX_SIZE,
@@ -844,7 +851,7 @@ export async function startSidecarPanel(options = {}) {
       }
       const hasSentinelPatch = patchKeys.some((k) => k.startsWith('sentinel')) || Boolean(data && typeof data === 'object' && Object.hasOwn(data, 'hookProfile'));
       if (hasSentinelPatch) {
-        sentinelPanelCache.ts = 0;
+        invalidateSentinelPanelCache();
       }
       const touchesEnvDoctorSettings = Boolean(
         data &&
@@ -1001,7 +1008,7 @@ export async function startSidecarPanel(options = {}) {
   app.api('/api/sentinel', async (data, req) => {
     if (!isRouteAuthorized(req)) return { ok: false, status: 403, error: 'Forbidden origin' };
     try {
-      sentinelPanelCache.ts = 0;
+      invalidateSentinelPanelCache();
       const wsRoot = await resolvePanelWorkspaceFromRequest(data, req);
       const curState = loadState();
       const ALLOWED_SENTINEL_ACTIONS = new Set(['run_now', 'clear_findings', 'speculative_warm', 'preempt', 'prepare_commit']);
@@ -1022,13 +1029,7 @@ export async function startSidecarPanel(options = {}) {
         : await postRamDaemonJson('/sentinel/action', actionPayload, 25000);
       if (daemonRes && daemonRes.ok) {
         const normalized = normalizeSentinelSnapshotPayload(daemonRes, curState);
-        Object.assign(sentinelPanelCache, {
-          ts: Date.now(),
-          wsKey: String(wsRoot || ''),
-          enabled: curState.sentinelEnabled !== false,
-          shadowTests: Boolean(curState.sentinelShadowTests),
-          value: normalized,
-        });
+        writeSentinelPanelCache(wsRoot, curState, normalized);
         return { ok: true, sentinel: normalized, ...(daemonRes.preCommit ? { preCommit: daemonRes.preCommit } : {}) };
       }
 
@@ -1045,13 +1046,7 @@ export async function startSidecarPanel(options = {}) {
       }
       if (res) {
         const normalized = normalizeSentinelSnapshotPayload(res, curState);
-        Object.assign(sentinelPanelCache, {
-          ts: Date.now(),
-          wsKey: String(wsRoot || ''),
-          enabled: curState.sentinelEnabled !== false,
-          shadowTests: Boolean(curState.sentinelShadowTests),
-          value: normalized,
-        });
+        writeSentinelPanelCache(wsRoot, curState, normalized);
         return { ok: true, sentinel: normalized, ...(res.preCommit ? { preCommit: res.preCommit } : {}) };
       }
 
@@ -1456,7 +1451,7 @@ export async function startSidecarPanel(options = {}) {
 
       let sentinel = null;
       if (scope === 'all' || scope === 'bugs') {
-        sentinelPanelCache.ts = 0;
+        invalidateSentinelPanelCache();
         const actionPayload = {
           action: 'run_now',
           mode: 'all',
@@ -1484,13 +1479,7 @@ export async function startSidecarPanel(options = {}) {
             ? normalizeSentinelSnapshotPayload(res, curState)
             : await fetchSentinelPanelStatus(activeWs, curState, { force: true });
         }
-        Object.assign(sentinelPanelCache, {
-          ts: Date.now(),
-          wsKey: String(activeWs || ''),
-          enabled: curState.sentinelEnabled !== false,
-          shadowTests: Boolean(curState.sentinelShadowTests),
-          value: sentinel,
-        });
+        writeSentinelPanelCache(activeWs, curState, sentinel);
       } else {
         sentinel = await fetchSentinelPanelStatus(activeWs, curState);
       }
@@ -3027,7 +3016,7 @@ export async function startSidecarPanel(options = {}) {
         const res = cli.restoreRouterProfile('');
         if (res?.ok) {
           gpuStatusPanelCache.ts = 0;
-          sentinelPanelCache.ts = 0;
+          invalidateSentinelPanelCache();
           invalidateGuardPulseCache('', ['env', 'fast']);
           if (panelRuntime?.discoverSkillsCache) {
             panelRuntime.discoverSkillsCache.ts = 0;
@@ -4364,13 +4353,34 @@ export async function startSidecarPanel(options = {}) {
         logServerErr('debug_export_health_failed', healthErr);
       }
       const updateStatus = getPluginUpdateStatus(pluginRoot, getUpdateRuntimeCtx());
+      const ramWsFilesCount = Array.isArray(ramStatus?.workspaces)
+        ? ramStatus.workspaces.reduce((acc, w) => acc + Number(w?.files || w?.filesCount || 0), 0)
+        : 0;
+      const normalizedRamForBundle = ramStatus
+        ? {
+            ...ramStatus,
+            daemonRunning: Boolean(ramStatus.daemonRunning ?? ramStatus.active ?? ramStatus.running),
+            filesCount: Number(ramStatus.filesCount ?? ramStatus.cachedFiles ?? ramWsFilesCount),
+            usedMb: Number(ramStatus.usedMb ?? ramStatus.cacheUsedMb ?? 0),
+            budgetMb: Number(ramStatus.budgetMb ?? ramStatus.maxBudgetMb ?? ramStatus.ramMaxBudgetMb ?? 0),
+          }
+        : null;
+      const normalizedGpuForBundle = gpuStatus
+        ? {
+            ...gpuStatus,
+            reachable: Boolean(gpuStatus.reachable ?? gpuStatus.ollama?.running),
+            chatModel: String(gpuStatus.chatModel || gpuStatus.config?.gpuChatModel || ''),
+            embedModel: String(gpuStatus.embedModel || gpuStatus.config?.gpuEmbedModel || ''),
+            error: String(gpuStatus.error || gpuStatus.pullStatus?.error || gpuStatus.ollamaInstallStatus?.error || ''),
+          }
+        : null;
       const bundle = buildDiagnosticBundle({
         pluginRoot,
         state,
         healthReport,
         updateStatus,
-        ramStatus,
-        gpuStatus,
+        ramStatus: normalizedRamForBundle,
+        gpuStatus: normalizedGpuForBundle,
         limit: 400,
       });
       const markdownSummary = formatDiagnosticBundleSummary(bundle, lang);
@@ -4427,7 +4437,10 @@ export async function startSidecarPanel(options = {}) {
   const server = runResult || app?.server || app?._server || null;
   if (server && typeof server === 'object') {
     activeHttpServer = server;
-    attachSidecarSecurityMiddleware(server, { expectedToken: options?.expectedToken });
+    attachSidecarSecurityMiddleware(server, {
+      expectedToken: options?.expectedToken,
+      routeMaxBodyBytes: { '/api/composer/vision': 8 * 1024 * 1024 },
+    });
     securityMiddlewareActive = true;
     if (typeof server.once === 'function') {
       server.once('close', cleanupPanelResources);

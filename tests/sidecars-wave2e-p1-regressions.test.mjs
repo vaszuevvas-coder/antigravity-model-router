@@ -14,6 +14,15 @@ import {
   attachSidecarSecurityMiddleware,
 } from '../sidecars/panel/lib/panel-security.mjs';
 import { clampSafeInt } from '../sidecars/panel/lib/panel-state-skills.mjs';
+import {
+  sentinelPanelCache,
+  fetchSentinelPanelStatus,
+  invalidateSentinelPanelCache,
+  writeSentinelPanelCache,
+  getBackgroundSentinelMod,
+} from '../sidecars/panel/lib/panel-sentinel-adapter.mjs';
+import { collectRoiTimeline } from '../sidecars/panel/lib/panel-telemetry-collectors.mjs';
+import { startSidecarPanel } from '../sidecars/panel/server.mjs';
 
 registerSuiteLifecycle(test);
 
@@ -143,4 +152,155 @@ test('AUD-075: clampSafeInt rejects null, empty/whitespace string, boolean, and 
   }
   assert.equal(clampSafeInt('8192', 512, 65536, 4096), 8192);
   assert.equal(clampSafeInt(100, 512, 65536, 4096), 512);
+});
+
+test('AUD-503: invalidateSentinelPanelCache/writeSentinelPanelCache prevent stale fetchSentinelPanelStatus overwrites', async () => {
+  const prevIsolate = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
+  const prevCacheDir = process.env.TUNNEL_CACHE_DIR;
+  process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+  delete process.env.TUNNEL_CACHE_DIR;
+  try {
+    invalidateSentinelPanelCache();
+    const mod = await getBackgroundSentinelMod();
+    assert.ok(mod);
+
+    // Concurrent mutation during in-flight fetch bumps epoch; late fallback must not overwrite newer snapshot
+    const ws = 'C:\\fake\\ws-aud503';
+    const freshSnap = { ok: true, state: 'idle', shadowGuard: { errorCount: 0, warnCount: 0, issues: [] } };
+    const p1 = fetchSentinelPanelStatus(ws, { sentinelEnabled: true }, { force: true });
+    writeSentinelPanelCache(ws, { sentinelEnabled: true }, freshSnap);
+    const epochAfterWrite = sentinelPanelCache.epoch;
+    await p1;
+    assert.equal(sentinelPanelCache.value, freshSnap);
+    assert.equal(sentinelPanelCache.epoch, epochAfterWrite);
+
+    invalidateSentinelPanelCache();
+    assert.equal(sentinelPanelCache.value, null);
+    assert.equal(sentinelPanelCache.ts, 0);
+  } finally {
+    if (prevIsolate === undefined) delete process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
+    else process.env.TUNNEL_TEST_ISOLATE_INSTALLED = prevIsolate;
+    if (prevCacheDir === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
+  }
+});
+
+test('AUD-292: collectRoiTimeline does not re-add lifetime totals when all 31-day slots expire', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-roi-292-'));
+  try {
+    const nowMs = Date.UTC(2026, 10, 28, 12, 0, 0);
+    const expiredTs = nowMs - 40 * 24 * 60 * 60 * 1000;
+    const timelinePath = path.join(tmpDir, 'roi-timeline.json');
+    fs.writeFileSync(
+      timelinePath,
+      JSON.stringify({
+        schemaVersion: 3,
+        lastTotals: { ram: 50000, cpu: 12000, gpu: 8000 },
+        slots: [{ hourKey: '2026-10-01T00', ts: expiredTs, ram: 50000, cpu: 12000, gpu: 8000 }],
+      }),
+      'utf8'
+    );
+    const out = collectRoiTimeline({
+      cacheDir: tmpDir,
+      nowMs,
+      seedFromTranscripts: false,
+      currentTelemetry: { savingsBreakdown: { ram: 50000, cpu: 12000, gpu: 8000 } },
+    });
+    const totalInWindow = out.scales.day.reduce((s, x) => s + x.ram + x.cpu + x.gpu, 0);
+    assert.equal(totalInWindow, 0, 'Expired 31-day slots must not dump lifetime totals into current hour');
+
+    // Delta above lastTotals still gets added cleanly
+    const outDelta = collectRoiTimeline({
+      cacheDir: tmpDir,
+      nowMs: nowMs + 61_000,
+      seedFromTranscripts: false,
+      currentTelemetry: { savingsBreakdown: { ram: 51500, cpu: 12500, gpu: 8000 } },
+    });
+    const deltaSum = outDelta.scales.day.reduce((s, x) => s + x.ram + x.cpu + x.gpu, 0);
+    assert.equal(deltaSum, 2000);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AUD-030 & AUD-615 (middleware): /api/debug/export normalizes RAM/GPU shapes and /api/composer/vision permits >1MB JSON', async () => {
+  const prevIsolate = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
+  const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
+  const prevCacheDir = process.env.TUNNEL_CACHE_DIR;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-srv-2e-'));
+  process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+  process.env.TUNNEL_TEST_STATE_PATH = path.join(tmpDir, 'router-state.json');
+  process.env.TUNNEL_CACHE_DIR = path.join(tmpDir, '.cache');
+  fs.writeFileSync(process.env.TUNNEL_TEST_STATE_PATH, JSON.stringify({ uiLanguage: 'en', gpuEnabled: false }), 'utf8');
+
+  let app = null;
+  try {
+    // Verify server.mjs debug export route maps nested shapes cleanly and middleware allows 2MB on /api/composer/vision
+    const serverSrc = fs.readFileSync(path.resolve('sidecars/panel/server.mjs'), 'utf8');
+    assert.ok(serverSrc.includes('normalizedRamForBundle'), 'server.mjs must normalize ramStatus for buildDiagnosticBundle');
+    assert.ok(serverSrc.includes('normalizedGpuForBundle'), 'server.mjs must normalize gpuStatus for buildDiagnosticBundle');
+    assert.ok(serverSrc.includes("'/api/composer/vision': 8 * 1024 * 1024"), 'server.mjs must allow 8MB for /api/composer/vision');
+
+    let server = null;
+    server = http.createServer((req, res) => {
+      req.on('data', () => {});
+      req.on('end', () => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+      });
+    });
+    attachSidecarSecurityMiddleware(server, { routeMaxBodyBytes: { '/api/composer/vision': 8 * 1024 * 1024 } });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const bigPayload = JSON.stringify({ imageBase64: 'data:image/png;base64,' + 'A'.repeat(1500000) });
+    try {
+      const visionRes = await fetch(`http://127.0.0.1:${port}/api/composer/vision`, {
+        method: 'POST',
+        headers: { origin: `http://127.0.0.1:${port}`, 'x-router-panel': 'antigravity-v38', 'content-type': 'application/json' },
+        body: bigPayload,
+      });
+      assert.equal(visionRes.status, 200);
+
+      const updateRes = await fetch(`http://127.0.0.1:${port}/api/update`, {
+        method: 'POST',
+        headers: { origin: `http://127.0.0.1:${port}`, 'x-router-panel': 'antigravity-v38', 'content-type': 'application/json' },
+        body: bigPayload,
+      }).catch(() => ({ status: 413 }));
+      assert.equal(updateRes.status, 413);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+
+    // Exercise real /api/debug/export handler
+    class MiniApp {
+      constructor() {
+        this._routes = new Map();
+      }
+      page() {}
+      html() {}
+      api(routePath, handler, method = 'GET') {
+        if (!this._routes.has(routePath)) this._routes.set(routePath, new Map());
+        this._routes.get(routePath).set(String(method).toUpperCase(), handler);
+      }
+      error() {}
+      async run() { return null; }
+      async close() {}
+    }
+    app = await startSidecarPanel({ SidecarAppClass: MiniApp });
+    const exportHandler = app._routes.get('/api/debug/export')?.get('GET');
+    assert.equal(typeof exportHandler, 'function');
+    const expRes = await exportHandler({}, { method: 'GET', headers: { origin: 'http://127.0.0.1:43210', 'x-router-panel': 'antigravity-v38' } });
+    assert.equal(expRes.ok, true);
+    assert.ok(expRes.bundle?.runtime?.ram !== undefined);
+    assert.ok(expRes.bundle?.runtime?.gpu !== undefined);
+  } finally {
+    await app?.close?.().catch(() => {});
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    if (prevIsolate === undefined) delete process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
+    else process.env.TUNNEL_TEST_ISOLATE_INSTALLED = prevIsolate;
+    if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
+    if (prevCacheDir === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
+  }
 });

@@ -7,7 +7,27 @@ import { postRamDaemonJson } from './panel-state-skills.mjs';
 
 const SENTINEL_PANEL_CACHE_TTL_MS = 2200;
 
-export const sentinelPanelCache = { ts: 0, wsKey: '', enabled: null, shadowTests: null, value: null };
+export const sentinelPanelCache = { ts: 0, epoch: 0, wsKey: '', enabled: null, shadowTests: null, value: null };
+const inFlightSentinelFetches = new Map();
+
+export function invalidateSentinelPanelCache() {
+  sentinelPanelCache.epoch = (Number(sentinelPanelCache.epoch) || 0) + 1;
+  sentinelPanelCache.ts = 0;
+  sentinelPanelCache.value = null;
+  inFlightSentinelFetches.clear();
+}
+
+export function writeSentinelPanelCache(wsRoot, currentState = {}, value = null) {
+  const st = currentState && typeof currentState === 'object' ? currentState : {};
+  sentinelPanelCache.epoch = (Number(sentinelPanelCache.epoch) || 0) + 1;
+  Object.assign(sentinelPanelCache, {
+    ts: Date.now(),
+    wsKey: String(wsRoot || ''),
+    enabled: st.sentinelEnabled !== false,
+    shadowTests: Boolean(st.sentinelShadowTests),
+    value,
+  });
+}
 
 let coreBackgroundSentinel = null;
 
@@ -106,34 +126,62 @@ export async function fetchSentinelPanelStatus(wsRoot, currentState = {}, { forc
     return sentinelPanelCache.value;
   }
 
-  if (!(process.env.TUNNEL_TEST_ISOLATE_INSTALLED === '1' && !process.env.TUNNEL_CACHE_DIR)) {
-    try {
-      const daemonRes = await postRamDaemonJson('/sentinel/status', { wsPath: wsRoot }, 400);
-      if (daemonRes && daemonRes.ok) {
-        const normalized = normalizeSentinelSnapshotPayload(daemonRes, st);
-        Object.assign(sentinelPanelCache, { ts: Date.now(), wsKey, enabled, shadowTests, value: normalized });
-        return normalized;
-      }
-    } catch {}
+  const startEpoch = Number(sentinelPanelCache.epoch) || 0;
+  const startTs = Number(sentinelPanelCache.ts) || 0;
+  const inflightKey = `${wsKey}|${enabled}|${shadowTests}|${startEpoch}`;
+  if (!force && inFlightSentinelFetches.has(inflightKey)) {
+    return inFlightSentinelFetches.get(inflightKey);
   }
 
-  try {
-    const sentinelMod = await getBackgroundSentinelMod();
-    const reader =
-      sentinelMod?.readCachedSentinelSnapshot ||
-      sentinelMod?.default?.readCachedSentinelSnapshot ||
-      sentinelMod?.sentinel?.readCachedSentinelSnapshot;
-    if (typeof reader === 'function') {
-      const cachedSnap = await reader(wsRoot, st);
-      if (cachedSnap && typeof cachedSnap === 'object') {
-        const normalized = normalizeSentinelSnapshotPayload(cachedSnap, st);
-        Object.assign(sentinelPanelCache, { ts: Date.now(), wsKey, enabled, shadowTests, value: normalized });
-        return normalized;
-      }
+  const commitIfFresh = (value) => {
+    const curEpoch = Number(sentinelPanelCache.epoch) || 0;
+    const curTs = Number(sentinelPanelCache.ts) || 0;
+    if (curEpoch === startEpoch && (startTs === 0 ? curTs === 0 : curTs === startTs)) {
+      Object.assign(sentinelPanelCache, { ts: Date.now(), wsKey, enabled, shadowTests, value });
     }
-  } catch {}
+  };
 
-  const fallback = buildDefaultSentinelSnapshot(st);
-  Object.assign(sentinelPanelCache, { ts: Date.now(), wsKey, enabled, shadowTests, value: fallback });
-  return fallback;
+  const task = (async () => {
+    if (!(process.env.TUNNEL_TEST_ISOLATE_INSTALLED === '1' && !process.env.TUNNEL_CACHE_DIR)) {
+      try {
+        const daemonRes = await postRamDaemonJson('/sentinel/status', { wsPath: wsRoot }, 400);
+        if (daemonRes && daemonRes.ok) {
+          const normalized = normalizeSentinelSnapshotPayload(daemonRes, st);
+          commitIfFresh(normalized);
+          return normalized;
+        }
+      } catch {}
+    }
+
+    try {
+      const sentinelMod = await getBackgroundSentinelMod();
+      const reader =
+        sentinelMod?.readCachedSentinelSnapshot ||
+        sentinelMod?.default?.readCachedSentinelSnapshot ||
+        sentinelMod?.sentinel?.readCachedSentinelSnapshot;
+      if (typeof reader === 'function') {
+        const cachedSnap = await reader(wsRoot, st);
+        if (cachedSnap && typeof cachedSnap === 'object') {
+          const normalized = normalizeSentinelSnapshotPayload(cachedSnap, st);
+          commitIfFresh(normalized);
+          return normalized;
+        }
+      }
+    } catch {}
+
+    const fallback = buildDefaultSentinelSnapshot(st);
+    commitIfFresh(fallback);
+    return fallback;
+  })();
+
+  if (!force) {
+    inFlightSentinelFetches.set(inflightKey, task);
+  }
+  try {
+    return await task;
+  } finally {
+    if (!force && inFlightSentinelFetches.get(inflightKey) === task) {
+      inFlightSentinelFetches.delete(inflightKey);
+    }
+  }
 }
