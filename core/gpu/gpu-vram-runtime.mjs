@@ -9,15 +9,15 @@ import fsPromises from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
 import os from 'node:os';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { normalizeLang, pickLang, readActiveUiLanguage } from '../i18n.mjs';
 import { HF_GGUF_FALLBACK_MAP, buildGpuCascadeBundleForHardware, probeAnyGpu, resolveGpuModelPairForVramCap } from '../hardware-profiler.mjs';
 import { atomicWriteJsonSync, safeReadJsonSync, sleepSync } from '../safe-json.mjs';
 import {
-  CACHE_DIR,
   DEFAULT_GPU_CONFIG,
-  GPU_PULL_STATUS_FILE,
-  OLLAMA_INSTALL_STATUS_FILE,
+  getGpuCacheDir,
+  getGpuPullStatusFile,
+  getOllamaInstallStatusFile,
   HOST_RAM_WARM_COOLDOWN_MS,
   OLLAMA_BIN_TTL_MS,
   OLLAMA_SPAWN_COOLDOWN_MS,
@@ -1004,99 +1004,113 @@ export async function warmGgufModelsInHostRam({
   if (!force && gpuRuntime.lastHostRamWarmTs > 0 && (now - gpuRuntime.lastHostRamWarmTs) < HOST_RAM_WARM_COOLDOWN_MS) {
     return { ok: false, skippedReason: 'cooldown', freeRamMb };
   }
-
-  const modelsDir = modelsDirOverride || resolveDefaultGpuModelsDir(cfg.gpuModelsDir);
-  if (!modelsDir) {
-    return { ok: false, skippedReason: 'no_models_dir', freeRamMb, blobsWarmed: 0, warmedMb: 0 };
+  if (gpuRuntime.hostRamWarmInFlight) {
+    return { ok: false, skippedReason: 'in_progress', freeRamMb };
   }
 
-  const blobsDir = join(modelsDir, 'blobs');
-  let dirents;
+  gpuRuntime.hostRamWarmInFlight = true;
   try {
-    dirents = await fsPromises.readdir(blobsDir, { withFileTypes: true });
-  } catch {
-    return { ok: false, skippedReason: 'no_blobs_dir', freeRamMb, blobsWarmed: 0, warmedMb: 0 };
-  }
+    const modelsDir = modelsDirOverride || resolveDefaultGpuModelsDir(cfg.gpuModelsDir);
+    if (!modelsDir) {
+      return { ok: false, skippedReason: 'no_models_dir', freeRamMb, blobsWarmed: 0, warmedMb: 0 };
+    }
 
-  const priorityMap = resolveOllamaManifestBlobPriority(modelsDir, [
-    { model: cfg.gpuChatModel, priority: 2 },
-    { model: cfg.gpuEmbedModel, priority: 1 },
-  ]);
-
-  const minBytes = Math.max(1, Number(minBlobBytes) || (100 * 1024 * 1024));
-  const candidates = [];
-  for (const d of dirents) {
-    if (!d.isFile()) continue;
-    const fullPath = join(blobsDir, d.name);
+    const blobsDir = join(modelsDir, 'blobs');
+    let dirents;
     try {
-      const st = await fsPromises.stat(fullPath);
-      if (st.isFile() && st.size >= minBytes) {
-        candidates.push({
-          name: d.name,
-          path: fullPath,
-          size: st.size,
-          mtimeMs: st.mtimeMs,
-          priority: priorityMap.get(d.name) || 0,
-        });
-      }
-    } catch {}
-  }
+      dirents = await fsPromises.readdir(blobsDir, { withFileTypes: true });
+    } catch {
+      return { ok: false, skippedReason: 'no_blobs_dir', freeRamMb, blobsWarmed: 0, warmedMb: 0 };
+    }
 
-  candidates.sort((a, b) => (b.priority - a.priority) || (b.mtimeMs - a.mtimeMs) || (b.size - a.size));
+    const priorityMap = resolveOllamaManifestBlobPriority(modelsDir, [
+      { model: cfg.gpuChatModel, priority: 2 },
+      { model: cfg.gpuEmbedModel, priority: 1 },
+    ]);
 
-  const t0 = Date.now();
-  const safeChunkBytes = Math.max(4096, Math.min(64 * 1024 * 1024, Number(chunkBytes) || (4 * 1024 * 1024)));
-  const maxBytes = Math.max(0, Number(maxBytesToWarm) || (12 * 1024 * 1024 * 1024));
-  const buf = Buffer.allocUnsafe(safeChunkBytes);
-  let totalBytesWarmed = 0;
-  let blobsWarmed = 0;
-  let bytesSinceYield = 0;
-  const warmedFiles = [];
+    const minBytes = Math.max(1, Number(minBlobBytes) || (100 * 1024 * 1024));
+    const candidates = [];
+    for (const d of dirents) {
+      if (!d.isFile()) continue;
+      const fullPath = join(blobsDir, d.name);
+      try {
+        const st = await fsPromises.stat(fullPath);
+        if (st.isFile() && st.size >= minBytes) {
+          candidates.push({
+            name: d.name,
+            path: fullPath,
+            size: st.size,
+            mtimeMs: st.mtimeMs,
+            priority: priorityMap.get(d.name) || 0,
+          });
+        }
+      } catch {}
+    }
 
-  for (const blob of candidates) {
-    if (totalBytesWarmed >= maxBytes) break;
-    let fh = null;
-    let blobBytesRead = 0;
-    try {
-      fh = await fsPromises.open(blob.path, 'r');
-      let offset = 0;
-      while (totalBytesWarmed < maxBytes) {
-        const remaining = maxBytes - totalBytesWarmed;
-        const toRead = Math.min(safeChunkBytes, remaining);
-        const { bytesRead } = await fh.read(buf, 0, toRead, offset);
-        if (!bytesRead) break;
-        offset += bytesRead;
-        blobBytesRead += bytesRead;
-        totalBytesWarmed += bytesRead;
-        bytesSinceYield += bytesRead;
-        if (bytesSinceYield >= 16 * 1024 * 1024) {
-          bytesSinceYield = 0;
-          await new Promise((resolve) => setImmediate(resolve));
+    candidates.sort((a, b) => (b.priority - a.priority) || (b.mtimeMs - a.mtimeMs) || (b.size - a.size));
+
+    const t0 = Date.now();
+    const safeChunkBytes = Math.max(4096, Math.min(64 * 1024 * 1024, Number(chunkBytes) || (4 * 1024 * 1024)));
+    const hasExplicitMaxBytes =
+      maxBytesToWarm !== undefined &&
+      maxBytesToWarm !== null &&
+      typeof maxBytesToWarm !== 'boolean' &&
+      !(typeof maxBytesToWarm === 'string' && !maxBytesToWarm.trim()) &&
+      Number.isFinite(Number(maxBytesToWarm));
+    const maxBytes = hasExplicitMaxBytes ? Math.max(0, Number(maxBytesToWarm)) : (12 * 1024 * 1024 * 1024);
+    const buf = Buffer.allocUnsafe(safeChunkBytes);
+    let totalBytesWarmed = 0;
+    let blobsWarmed = 0;
+    let bytesSinceYield = 0;
+    const warmedFiles = [];
+
+    for (const blob of candidates) {
+      if (totalBytesWarmed >= maxBytes) break;
+      let fh = null;
+      let blobBytesRead = 0;
+      try {
+        fh = await fsPromises.open(blob.path, 'r');
+        let offset = 0;
+        while (totalBytesWarmed < maxBytes) {
+          const remaining = maxBytes - totalBytesWarmed;
+          const toRead = Math.min(safeChunkBytes, remaining);
+          const { bytesRead } = await fh.read(buf, 0, toRead, offset);
+          if (!bytesRead) break;
+          offset += bytesRead;
+          blobBytesRead += bytesRead;
+          totalBytesWarmed += bytesRead;
+          bytesSinceYield += bytesRead;
+          if (bytesSinceYield >= 16 * 1024 * 1024) {
+            bytesSinceYield = 0;
+            await new Promise((resolve) => setImmediate(resolve));
+          }
+        }
+        if (blobBytesRead > 0) {
+          blobsWarmed++;
+          warmedFiles.push(blob.name);
+        }
+      } catch {
+        // Skip unreadable or vanished blob safely
+      } finally {
+        if (fh) {
+          try { await fh.close(); } catch {}
         }
       }
-      if (blobBytesRead > 0) {
-        blobsWarmed++;
-        warmedFiles.push(blob.name);
-      }
-    } catch {
-      // Skip unreadable or vanished blob safely
-    } finally {
-      if (fh) {
-        try { await fh.close(); } catch {}
-      }
     }
+
+    gpuRuntime.lastHostRamWarmTs = Date.now();
+    const warmedMb = Number((totalBytesWarmed / (1024 * 1024)).toFixed(3));
+    const elapsedMs = Date.now() - t0;
+
+    recordGpuTelemetryPatch((cur) => ({
+      ...cur,
+      hostRamWarmedMb: warmedMb,
+    }));
+
+    return { ok: true, blobsWarmed, warmedMb, elapsedMs, warmedFiles };
+  } finally {
+    gpuRuntime.hostRamWarmInFlight = false;
   }
-
-  gpuRuntime.lastHostRamWarmTs = Date.now();
-  const warmedMb = Number((totalBytesWarmed / (1024 * 1024)).toFixed(3));
-  const elapsedMs = Date.now() - t0;
-
-  recordGpuTelemetryPatch((cur) => ({
-    ...cur,
-    hostRamWarmedMb: warmedMb,
-  }));
-
-  return { ok: true, blobsWarmed, warmedMb, elapsedMs, warmedFiles };
 }
 
 /**
@@ -1300,8 +1314,9 @@ function persistPullStatus(statusObj, force = false) {
     items: Array.isArray(statusObj.items) ? statusObj.items.map((it) => ({ ...it })) : [],
   };
   try {
-    if (!existsSync(CACHE_DIR)) mkdirSync(CACHE_DIR, { recursive: true });
-    atomicWriteJsonSync(GPU_PULL_STATUS_FILE, clean, { spaces: 0 });
+    const cacheDir = getGpuCacheDir();
+    if (!existsSync(cacheDir)) mkdirSync(cacheDir, { recursive: true });
+    atomicWriteJsonSync(getGpuPullStatusFile(), clean, { spaces: 0 });
   } catch {}
 }
 
@@ -1339,7 +1354,7 @@ export function getGpuPullJobStatus() {
       items: activePullJob.status.items.map((it) => ({ ...it })),
     };
   }
-  const disk = safeReadJsonSync(GPU_PULL_STATUS_FILE, () => null, { selfHeal: false });
+  const disk = safeReadJsonSync(getGpuPullStatusFile(), () => null, { selfHeal: false });
   if (disk && typeof disk === 'object') {
     if (disk.active) {
       const stale = (Date.now() - Number(disk.updatedAt || 0)) > 15 * 60 * 1000 || (disk.pid && !isProcessAliveSafe(disk.pid));
@@ -1544,10 +1559,15 @@ async function execDefaultOllamaHttpStep(
           if (res.complete && res.statusCode >= 200 && res.statusCode < 300 && sawSuccess && !lastErrorLine) {
             finish({ ok: true, code: 0 });
           } else {
+            const non2xx = !(res.statusCode >= 200 && res.statusCode < 300);
             finish({
               ok: false,
               code: res.statusCode || 1,
-              error: lastErrorLine || (!res.complete ? 'Ollama pull stream truncated' : (!sawSuccess ? 'Ollama pull did not confirm success' : `HTTP ${res.statusCode}`)),
+              error:
+                lastErrorLine ||
+                (non2xx
+                  ? `HTTP ${res.statusCode}`
+                  : (!res.complete ? 'Ollama pull stream truncated' : 'Ollama pull did not confirm success')),
             });
           }
         });
@@ -2173,8 +2193,9 @@ function persistInstallStatus(statusObj, force = false) {
     dismissed: Boolean(statusObj.dismissed),
   };
   try {
-    if (!existsSync(CACHE_DIR)) mkdirSync(CACHE_DIR, { recursive: true });
-    atomicWriteJsonSync(OLLAMA_INSTALL_STATUS_FILE, clean, { spaces: 0 });
+    const cacheDir = getGpuCacheDir();
+    if (!existsSync(cacheDir)) mkdirSync(cacheDir, { recursive: true });
+    atomicWriteJsonSync(getOllamaInstallStatusFile(), clean, { spaces: 0 });
   } catch {}
 }
 
@@ -2182,7 +2203,7 @@ export function getOllamaInstallJobStatus() {
   if (activeInstallJob.active) {
     return { ...activeInstallJob.status };
   }
-  const disk = safeReadJsonSync(OLLAMA_INSTALL_STATUS_FILE, () => null, { selfHeal: false });
+  const disk = safeReadJsonSync(getOllamaInstallStatusFile(), () => null, { selfHeal: false });
   if (disk && typeof disk === 'object') {
     if (disk.active) {
       const stale = (Date.now() - Number(disk.updatedAt || 0)) > 20 * 60 * 1000 || (disk.pid && !isProcessAliveSafe(disk.pid));
@@ -2538,9 +2559,19 @@ export async function startOllamaInstallJob({
       );
 
       let binPath = checkBin();
+      const isInsideInstallDir = (candidateBin, targetDir) => {
+        if (!candidateBin || !targetDir) return false;
+        const absTarget = resolve(candidateBin);
+        const absBase = resolve(targetDir);
+        const rel = relative(
+          process.platform === 'win32' ? absBase.toLowerCase() : absBase,
+          process.platform === 'win32' ? absTarget.toLowerCase() : absTarget
+        );
+        return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+      };
       const customTargetMissing = Boolean(
         cleanInstallDir &&
-        (!binPath || !resolve(binPath).toLowerCase().startsWith(resolve(cleanInstallDir).toLowerCase()))
+        (!binPath || !isInsideInstallDir(binPath, cleanInstallDir))
       );
 
       if (!binPath || customTargetMissing) {

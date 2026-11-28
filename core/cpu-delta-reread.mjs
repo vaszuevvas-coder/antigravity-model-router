@@ -138,7 +138,7 @@ export function saveReadSnapshot(params = {}, positionalText = undefined, positi
         );
 
         const idx = entries.findIndex(
-          (e) => e.sha1 === sha1 && (!normPath || e.normPath === normPath) && (!convoKey || e.convoKey === convoKey)
+          (e) => e.sha1 === sha1 && e.normPath === normPath && e.convoKey === convoKey
         );
         const record = {
           sha1,
@@ -184,6 +184,10 @@ export function loadReadSnapshot(sha1OrOpts = '') {
 
   const sha1 = sanitizeSha1(opts.sha1);
   if (!sha1) return null;
+  const reqNormPath = opts.normPath
+    ? String(opts.normPath).toLowerCase()
+    : normalizePathSafe(opts.filePath || '');
+  const reqConvoKey = String(opts.convoKey || opts.conversationId || '');
 
   const blobFile = snapshotBlobPath(sha1);
   if (!existsSync(blobFile)) return null;
@@ -192,7 +196,13 @@ export function loadReadSnapshot(sha1OrOpts = '') {
   const indexFile = getSnapshotIndexFile();
   const index = safeReadJsonSync(indexFile, defaultSnapshotIndex, { selfHeal: false });
   const entries = Array.isArray(index?.entries) ? index.entries : [];
-  const matching = entries.find((e) => e && e.sha1 === sha1);
+  const matchesEntry = (e) => (
+    e &&
+    e.sha1 === sha1 &&
+    (!reqNormPath || e.normPath === reqNormPath) &&
+    (!reqConvoKey || e.convoKey === reqConvoKey)
+  );
+  const matching = entries.find(matchesEntry);
   if (!matching || (now - (matching.ts || 0) > SNAPSHOT_TTL_MS)) {
     return null;
   }
@@ -205,7 +215,7 @@ export function loadReadSnapshot(sha1OrOpts = '') {
         updateJsonAtomicSync(indexFile, defaultSnapshotIndex, (state) => {
           const list = Array.isArray(state?.entries) ? state.entries : [];
           for (const e of list) {
-            if (e && e.sha1 === sha1) {
+            if (matchesEntry(e)) {
               e.ts = Date.now();
             }
           }
@@ -232,8 +242,14 @@ export function clearReadSnapshots(filter = {}) {
     : normalizePathSafe(filter?.filePath || '');
   const rawConvo = filter?.convoKey || filter?.conversationId || '';
   const targetSha1 = filter?.sha1 ? sanitizeSha1(filter.sha1) : '';
+  const hasExplicitFilter = Boolean(
+    filter &&
+    typeof filter === 'object' &&
+    ('filePath' in filter || 'normPath' in filter || 'conversationId' in filter || 'convoKey' in filter || 'sha1' in filter)
+  );
 
   if (!targetNorm && !rawConvo && !targetSha1) {
+    if (hasExplicitFilter) return;
     try {
       withFileLockSync(indexFile, () => {
         if (!existsSync(snapshotDir)) return;
@@ -286,10 +302,10 @@ function runBoundedMyersMiddle(A, B, prefix, maxD) {
   const M = B.length;
   if (N === 0 && M === 0) return [];
   if (N === 0) {
-    return B.map((line, j) => ({ type: 'add', newIdx: prefix + j, line }));
+    return B.map((line, j) => ({ type: 'add', oldIdx: prefix, newIdx: prefix + j, line }));
   }
   if (M === 0) {
-    return A.map((line, i) => ({ type: 'del', oldIdx: prefix + i, line }));
+    return A.map((line, i) => ({ type: 'del', oldIdx: prefix + i, newIdx: prefix, line }));
   }
 
   const offset = maxD;
@@ -348,7 +364,7 @@ function runBoundedMyersMiddle(A, B, prefix, maxD) {
     if (d > 0) {
       if (x === prevX) {
         y--;
-        revOps.push({ type: 'add', newIdx: prefix + y, line: B[y] });
+        revOps.push({ type: 'add', oldIdx: prefix + x, newIdx: prefix + y, line: B[y] });
       } else {
         x--;
         revOps.push({ type: 'del', oldIdx: prefix + x, newIdx: prefix + y, line: A[x] });
@@ -429,10 +445,12 @@ function formatDiffHunks(prevSlice, nextSlice, prefix, suffix, middleOps, effSta
         body.push(` ${op.line}`);
       } else if (op.type === 'del') {
         if (firstOld === null) firstOld = op.oldIdx;
+        if (firstNew === null && typeof op.newIdx === 'number') firstNew = op.newIdx;
         oldCount++;
         body.push(`-${op.line}`);
       } else if (op.type === 'add') {
         if (firstNew === null) firstNew = op.newIdx;
+        if (firstOld === null && typeof op.oldIdx === 'number') firstOld = op.oldIdx;
         newCount++;
         body.push(`+${op.line}`);
       }

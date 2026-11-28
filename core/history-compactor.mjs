@@ -6,7 +6,7 @@
  * сохраняя 100% стабильность префикса между эпохами без мутирующих вставок.
  */
 
-import { closeSync, existsSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -137,6 +137,22 @@ function saveCompactionState(state) {
   try {
     atomicWriteJsonSync(getStateFile(), state, { spaces: 0 });
   } catch {}
+}
+
+function atomicWriteTextSync(filePath, text) {
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
+  try {
+    writeFileSync(tmpPath, text, 'utf-8');
+    try {
+      renameSync(tmpPath, filePath);
+    } catch {
+      copyFileSync(tmpPath, filePath);
+    }
+  } finally {
+    if (existsSync(tmpPath)) {
+      try { unlinkSync(tmpPath); } catch {}
+    }
+  }
 }
 
 function pruneCompactionDigests(maxKeep = 10) {
@@ -624,7 +640,7 @@ export function buildCompactionDigest(transcriptPath, conversationId = '', works
   ].join('\n');
 
   try {
-    writeFileSync(digestPath, digestMarkdown, 'utf-8');
+    atomicWriteTextSync(digestPath, digestMarkdown);
     pruneCompactionDigests(10);
   } catch (err) {
     console.error('[compactor] Failed to write compaction digest:', err);
@@ -747,7 +763,7 @@ export async function enrichCompactionDigestWithGpu(digestRes, { timeoutMs = 450
       const updatedMarkdown = `${digestRes.digestMarkdown}\n\n### 🎮 Local GPU Technical Summary (${gpuRes.model}):\n${gpuRes.summary}\n`;
       if (digestRes.digestPath) {
         try {
-          writeFileSync(digestRes.digestPath, updatedMarkdown, 'utf-8');
+          atomicWriteTextSync(digestRes.digestPath, updatedMarkdown);
         } catch {}
       }
       return {
@@ -840,11 +856,18 @@ export async function checkHistoryCompaction(rawOpts = {}) {
         { spaces: 0 }
       );
       try { invalidateReadCacheForConvo(convoId); } catch {}
+      if (state.strategicNotifiedEpochs && typeof state.strategicNotifiedEpochs === 'object') {
+        delete state.strategicNotifiedEpochs[convoId];
+        if (safeRawConvoId !== convoId) {
+          delete state.strategicNotifiedEpochs[safeRawConvoId];
+        }
+      }
     }
     savedEpoch = currentEpoch;
   }
 
   let needsCompaction = false;
+  let epochHandledByConcurrentRacer = false;
   let strategicCompactionSuggested = false;
   let digestPath = null;
   let compactionNotice = null;
@@ -948,12 +971,14 @@ export async function checkHistoryCompaction(rawOpts = {}) {
             `AUTONOMOUS ACTION: At the very end of your Russian reply, add 1 concise friendly line advising the user that this chat has grown large (~${Math.round(lastStepPromptTokens / 1000)}k tok) and they can open a fresh chat (Session Handoff will auto-restore goals & touched files) or run /compact.`,
             `AUTONOMOUS ACTION: At the very end of your English reply, add 1 concise friendly line advising the user that this chat has grown large (~${Math.round(lastStepPromptTokens / 1000)}k tok) and they can open a fresh chat (Session Handoff will auto-restore goals & touched files) or run /compact.`
           );
+      } else {
+        epochHandledByConcurrentRacer = true;
       }
     }
   }
 
   // Фазовая («стратегическая») компакция между естественными границами этапов до жёсткого переполнения эпохи
-  if (!needsCompaction && cleanPhase && effectiveThreshold > 0) {
+  if (!needsCompaction && !epochHandledByConcurrentRacer && cleanPhase && effectiveThreshold > 0) {
     const minRatio = Math.max(0.25, Math.min(0.95, Number(strategicMinFillRatio ?? 0.55) || 0.55));
     const alreadyStrategicEpoch = Object.hasOwn(state.strategicNotifiedEpochs, convoId)
       ? Number(state.strategicNotifiedEpochs[convoId])

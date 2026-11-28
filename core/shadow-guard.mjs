@@ -28,6 +28,50 @@ function getIndexFile() {
 const MAX_CHECKPOINTS_PER_WORKSPACE = 60;
 const MAX_TOTAL_CHECKPOINTS = 300;
 const MAX_BACKUP_SIZE_BYTES = 2 * 1024 * 1024; // Лимит размера для бэкапа — 2 МБ
+const WIN_RETRYABLE_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
+
+function sleepRetryMs(ms = 20) {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {}
+}
+
+function copyFileWithRetrySync(src, dest, maxRetries = 5) {
+  let lastErr;
+  for (let i = 0; i <= maxRetries; i++) {
+    try {
+      copyFileSync(src, dest);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (i < maxRetries && WIN_RETRYABLE_CODES.has(err?.code)) {
+        sleepRetryMs(20);
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
+}
+
+function unlinkWithRetrySync(targetPath, maxRetries = 5) {
+  let lastErr;
+  for (let i = 0; i <= maxRetries; i++) {
+    try {
+      unlinkSync(targetPath);
+      return;
+    } catch (err) {
+      if (err?.code === 'ENOENT') return;
+      lastErr = err;
+      if (i < maxRetries && WIN_RETRYABLE_CODES.has(err?.code)) {
+        sleepRetryMs(20);
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
+}
 const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const PROJECT_ROOT_MARKERS = [
   '.git',
@@ -551,11 +595,11 @@ export function rollbackCheckpoint(checkpointId = 'latest', workspaceRoot = '', 
             return { ok: false, error: isEn ? `Snapshot file ${checkpoint.id}.bak is missing` : `Файл снимка ${checkpoint.id}.bak отсутствует` };
           }
           mkdirSync(dirname(checkpoint.filePath), { recursive: true });
-          copyFileSync(bakPath, checkpoint.filePath);
+          copyFileWithRetrySync(bakPath, checkpoint.filePath);
         } else {
           // Если файл был создан с нуля инструментом — аккуратно удаляем его
           if (existsSync(checkpoint.filePath)) {
-            unlinkSync(checkpoint.filePath);
+            unlinkWithRetrySync(checkpoint.filePath);
           }
         }
 
@@ -734,21 +778,44 @@ export function getTurnDiffSummary(turnId = 'latest', workspaceRoot = '', opts =
   let totalRemoved = 0;
   for (const cp of baselineByFile.values()) {
     let beforeText = '';
+    let beforeReadable = !cp.existed;
     if (cp.existed) {
       const bakPath = join(checkpointsDir, `${cp.id}.bak`);
-      if (cp.backedUp && existsSync(bakPath)) {
-        try { beforeText = readFileSync(bakPath, 'utf8'); } catch {}
+      const hasBackup = cp.backedUp !== undefined ? Boolean(cp.backedUp) : true;
+      if (hasBackup && existsSync(bakPath)) {
+        try {
+          beforeText = readFileSync(bakPath, 'utf8');
+          beforeReadable = true;
+        } catch {}
       }
     }
     const existsNow = existsSync(cp.filePath);
     let afterText = '';
+    let afterReadable = !existsNow;
     if (existsNow) {
       try {
         const stNow = statSync(cp.filePath);
         if (stNow.isFile() && stNow.size <= MAX_BACKUP_SIZE_BYTES) {
           afterText = readFileSync(cp.filePath, 'utf8');
+          afterReadable = true;
         }
       } catch {}
+    }
+
+    if (!beforeReadable || !afterReadable) {
+      const status = !cp.existed && existsNow
+        ? 'created'
+        : (cp.existed && !existsNow ? 'deleted' : 'modified');
+      files.push({
+        fileName: cp.fileName || basename(cp.filePath),
+        filePath: cp.filePath,
+        status,
+        addedLines: 0,
+        removedLines: 0,
+        diffUnavailable: true,
+        diffUnavailableReason: !beforeReadable ? 'backup_unavailable' : 'file_too_large',
+      });
+      continue;
     }
 
     let status = 'modified';
@@ -864,11 +931,11 @@ export function rollbackTurn(turnId = 'latest', workspaceRoot = '', opts = {}) {
           if (cp.existed) {
             const bakPath = join(checkpointsDir, `${cp.id}.bak`);
             mkdirSync(dirname(cp.filePath), { recursive: true });
-            copyFileSync(bakPath, cp.filePath);
+            copyFileWithRetrySync(bakPath, cp.filePath);
             restoredFiles.push(cp.filePath);
           } else {
             if (existsSync(cp.filePath)) {
-              unlinkSync(cp.filePath);
+              unlinkWithRetrySync(cp.filePath);
             }
             deletedFiles.push(cp.filePath);
           }

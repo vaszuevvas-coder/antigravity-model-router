@@ -1121,7 +1121,7 @@ export class BackgroundSentinel {
         }
       }
     } else if (ext === '.js' || ext === '.mjs' || ext === '.cjs') {
-      const usesEsmOrAwait = ext === '.mjs' || /\b(?:import|export|await)\b/.test(text);
+      const usesEsmOrAwait = ext === '.mjs' || (ext !== '.cjs' && /\b(?:import|export|await)\b/.test(text));
       if (!usesEsmOrAwait) {
         try {
           new vm.Script(text, { filename: relPath });
@@ -1171,6 +1171,8 @@ export class BackgroundSentinel {
     const coChangeAlerts = [];
     const dirtySet = new Set(wsState.dirtyFiles);
     const checkAllSyntax = filesMap.size <= 36;
+    let coldEsmSubprocChecks = 0;
+    const MAX_COLD_ESM_SUBPROC_CHECKS = 48;
 
     // 1. Syntax + Broken Relative Imports
     for (const [relPath, entry] of filesMap.entries()) {
@@ -1178,7 +1180,13 @@ export class BackgroundSentinel {
       const text = getEntryText(entry);
       if (!text) continue;
 
-      if (ext === '.json' || checkAllSyntax || dirtySet.has(relPath) || !/\b(?:import|export|await)\b/.test(text)) {
+      const needsEsmSubproc = ext === '.mjs' || (ext !== '.cjs' && /\b(?:import|export|await)\b/.test(text));
+      const isCachedSyntax = needsEsmSubproc && this.syntaxSha1Cache.has(sha1Hex(`${ext}::${text}`));
+      const canRunBoundedColdEsm = needsEsmSubproc && coldEsmSubprocChecks < MAX_COLD_ESM_SUBPROC_CHECKS;
+      if (ext === '.json' || checkAllSyntax || dirtySet.has(relPath) || !needsEsmSubproc || isCachedSyntax || canRunBoundedColdEsm) {
+        if (!checkAllSyntax && !dirtySet.has(relPath) && needsEsmSubproc && !isCachedSyntax) {
+          coldEsmSubprocChecks += 1;
+        }
         const syn = this._checkSyntaxCached(relPath, ext, text);
         if (!syn.valid) {
           issues.push({

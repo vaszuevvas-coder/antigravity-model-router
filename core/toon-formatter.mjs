@@ -19,7 +19,16 @@ export function encodeToonValue(val) {
   if (typeof val === 'object') {
     if (Array.isArray(val)) {
       if (val.length === 0) return '[]';
-      const inner = val.slice(0, 6).map((x) => (x && typeof x === 'object' ? JSON.stringify(x) : String(x ?? '')));
+      const inner = val.slice(0, 6).map((x) => {
+        if (x && typeof x === 'object') {
+          try {
+            return JSON.stringify(x);
+          } catch {
+            return String(x);
+          }
+        }
+        return String(x ?? '');
+      });
       str = `[${inner.join('|')}${val.length > 6 ? `|+${val.length - 6}` : ''}]`;
     } else {
       try {
@@ -79,7 +88,9 @@ export function encodeToonTable(tableName = 'items', rows = [], columns = []) {
   const header = `${safeName}[${list.length}]{${cols.join(',')}}:`;
   const lines = [header];
   for (const row of list) {
-    const cells = cols.map((col) => encodeToonValue(row && typeof row === 'object' ? row[col] : ''));
+    const cells = cols.map((col) =>
+      encodeToonValue(row && typeof row === 'object' && Object.hasOwn(row, col) ? row[col] : '')
+    );
     lines.push(`  ${cells.join(',')}`);
   }
   const toon = lines.join('\n');
@@ -139,8 +150,21 @@ export function isAnomalyRow(obj) {
 export function crushJsonArrayToToon(input, options = {}) {
   const opts = options && typeof options === 'object' ? options : {};
   const tableName = typeof opts.tableName === 'string' && opts.tableName ? opts.tableName : 'items';
-  const sampleKeep = opts.sampleKeep ?? 3;
-  const maxAnomalies = opts.maxAnomalies ?? 12;
+  const parseNonNegInt = (raw, fallback) => {
+    if (raw === undefined || raw === null || typeof raw === 'boolean') return fallback;
+    if (typeof raw === 'string' && !raw.trim()) return fallback;
+    const n = Number(raw);
+    return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : fallback;
+  };
+  const safeJsonStr = (val) => {
+    try {
+      return JSON.stringify(val);
+    } catch {
+      return String(val ?? '[]');
+    }
+  };
+  const sampleKeep = parseNonNegInt(opts.sampleKeep, 3);
+  const maxAnomalies = parseNonNegInt(opts.maxAnomalies, 12);
   let arr = input;
   let originalChars = 0;
   if (typeof input === 'string') {
@@ -160,7 +184,8 @@ export function crushJsonArrayToToon(input, options = {}) {
 
   const objRows = arr.filter((x) => x && typeof x === 'object' && !Array.isArray(x));
   if (objRows.length < arr.length * 0.7) {
-    return { ok: false, wasCrushed: false, toon: typeof input === 'string' ? input : JSON.stringify(arr), originalChars, toonChars: originalChars, savedChars: 0, savedTokensEstimate: 0, anomaliesKept: 0 };
+    const rawFallback = typeof input === 'string' ? input : safeJsonStr(arr);
+    return { ok: false, wasCrushed: false, toon: rawFallback, originalChars, toonChars: rawFallback.length, savedChars: 0, savedTokensEstimate: 0, anomaliesKept: 0 };
   }
 
   const keyFreq = new Map();
@@ -172,10 +197,24 @@ export function crushJsonArrayToToon(input, options = {}) {
   const columns = Array.from(keyFreq.keys());
   if (arr.length < 4) {
     const tbl = encodeToonTable(tableName, objRows, columns);
+    const wasCrushed = originalChars > 0 ? tbl.toonChars < originalChars : true;
+    if (!wasCrushed) {
+      const rawFallback = typeof input === 'string' ? input : safeJsonStr(arr);
+      return {
+        ok: true,
+        wasCrushed: false,
+        toon: rawFallback,
+        originalChars,
+        toonChars: rawFallback.length,
+        savedChars: 0,
+        savedTokensEstimate: 0,
+        anomaliesKept: objRows.filter(isAnomalyRow).length,
+      };
+    }
     const savedChars = Math.max(0, originalChars - tbl.toonChars);
     return {
       ok: true,
-      wasCrushed: savedChars > 0,
+      wasCrushed: true,
       toon: tbl.toon,
       originalChars,
       toonChars: tbl.toonChars,
@@ -192,22 +231,41 @@ export function crushJsonArrayToToon(input, options = {}) {
     else normals.push(row);
   }
 
-  const keptNormals = normals.slice(0, Math.max(1, sampleKeep));
-  const keptAnomalies = anomalies.slice(0, Math.max(1, maxAnomalies));
+  const keptNormals = normals.slice(0, sampleKeep);
+  const keptAnomalies = anomalies.slice(0, maxAnomalies);
   const selected = [...keptNormals, ...keptAnomalies];
-  const omittedCount = Math.max(0, objRows.length - selected.length);
+  const omittedNormals = Math.max(0, normals.length - keptNormals.length);
+  const omittedAnomalies = Math.max(0, anomalies.length - keptAnomalies.length);
+  const omittedCount = omittedNormals + omittedAnomalies;
 
   const tbl = encodeToonTable(tableName, selected, columns);
   const lines = [tbl.toon];
   if (omittedCount > 0) {
-    lines.push(`# omitted: ${omittedCount} normal rows (total ${objRows.length}, anomalies ${anomalies.length})`);
+    const omittedLabel = omittedAnomalies > 0
+      ? `${omittedNormals} normal rows, ${omittedAnomalies} anomaly rows`
+      : `${omittedNormals} normal rows`;
+    lines.push(`# omitted: ${omittedLabel} (total ${objRows.length}, anomalies ${anomalies.length})`);
   }
   const toon = lines.join('\n');
   const toonChars = toon.length;
+  const wasCrushed = originalChars > 0 ? toonChars < originalChars : true;
+  if (!wasCrushed) {
+    const rawFallback = typeof input === 'string' ? input : safeJsonStr(arr);
+    return {
+      ok: true,
+      wasCrushed: false,
+      toon: rawFallback,
+      originalChars,
+      toonChars: rawFallback.length,
+      savedChars: 0,
+      savedTokensEstimate: 0,
+      anomaliesKept: keptAnomalies.length,
+    };
+  }
   const savedChars = Math.max(0, originalChars - toonChars);
   return {
     ok: true,
-    wasCrushed: toonChars < originalChars,
+    wasCrushed: true,
     toon,
     originalChars,
     toonChars,
@@ -262,7 +320,7 @@ function sortObjectKeysRecursive(val, seen = new WeakSet()) {
     if (proto !== null && proto !== Object.prototype) {
       return val;
     }
-    const out = {};
+    const out = Object.create(null);
     const keys = Object.keys(val).sort();
     for (const k of keys) {
       out[k] = sortObjectKeysRecursive(val[k], seen);
@@ -291,16 +349,22 @@ export function canonicalizeJson(value, space = 0) {
  * @returns {string}
  */
 export function toPosixRelPath(filePath = '', workspaceRoot = '') {
-  const cleanFile = String(filePath || '').trim().replace(/\\/g, '/');
-  if (!cleanFile) return '';
-  const rawWs = String(workspaceRoot || '').trim().replace(/\\/g, '/');
-  const cleanWs = rawWs === '/' ? '/' : rawWs.replace(/\/+$/, '');
+  const rawFile = String(filePath || '').trim();
+  if (!rawFile) return '';
+  const collapseSlashes = (s) => (s.startsWith('//') ? `//${s.slice(2).replace(/\/{2,}/g, '/')}` : s.replace(/\/{2,}/g, '/'));
+  const cleanFile = collapseSlashes(rawFile.replace(/\\/g, '/'));
+  const rawWs = String(workspaceRoot || '').trim();
+  const normWs = collapseSlashes(rawWs.replace(/\\/g, '/'));
+  const cleanWs = normWs === '/' ? '/' : normWs.replace(/\/+$/, '');
   if (cleanWs) {
-    const fileLower = cleanFile.toLowerCase();
-    const wsPrefixLower = cleanWs === '/' ? '/' : `${cleanWs.toLowerCase()}/`;
-    if (fileLower === cleanWs.toLowerCase()) return '.';
-    if (fileLower.startsWith(wsPrefixLower)) {
-      return cleanFile.slice(wsPrefixLower.length);
+    const isWinLike = (s) => /^[a-zA-Z]:[\\/]/.test(s) || s.includes('\\');
+    const caseInsensitive = isWinLike(rawFile) || isWinLike(rawWs);
+    const fileCmp = caseInsensitive ? cleanFile.toLowerCase() : cleanFile;
+    const wsCmp = caseInsensitive ? cleanWs.toLowerCase() : cleanWs;
+    const wsPrefixCmp = wsCmp === '/' ? '/' : `${wsCmp}/`;
+    if (fileCmp === wsCmp) return '.';
+    if (fileCmp.startsWith(wsPrefixCmp)) {
+      return cleanFile.slice(wsPrefixCmp.length);
     }
   }
   return cleanFile;
@@ -314,7 +378,9 @@ export function toPosixRelPath(filePath = '', workspaceRoot = '') {
  */
 export function flattenNestedConfigToDotPaths(input, options = {}) {
   const opts = options && typeof options === 'object' ? options : {};
-  const maxEntries = opts.maxEntries ?? 60;
+  const hasMax = opts.maxEntries !== undefined && opts.maxEntries !== null && typeof opts.maxEntries !== 'boolean' && !(typeof opts.maxEntries === 'string' && !opts.maxEntries.trim());
+  const parsedMax = hasMax ? Number(opts.maxEntries) : NaN;
+  const maxEntries = Number.isFinite(parsedMax) ? Math.max(0, Math.floor(parsedMax)) : 60;
   const prefix = opts.prefix ?? '';
   let obj = input;
   let originalChars = 0;
@@ -327,7 +393,16 @@ export function flattenNestedConfigToDotPaths(input, options = {}) {
     }
   }
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
-    const rawStr = typeof input === 'string' ? input : JSON.stringify(obj ?? {});
+    let rawStr;
+    if (typeof input === 'string') {
+      rawStr = input;
+    } else {
+      try {
+        rawStr = JSON.stringify(obj ?? {});
+      } catch {
+        rawStr = String(obj ?? '');
+      }
+    }
     return { ok: false, text: rawStr, entryCount: 0, savedChars: 0, savedTokensEstimate: 0 };
   }
   if (!originalChars) {
@@ -339,31 +414,66 @@ export function flattenNestedConfigToDotPaths(input, options = {}) {
   }
 
   const lines = [];
-  const cap = Math.max(1, Number(maxEntries) || 60);
+  const cap = maxEntries;
   let truncatedCount = 0;
   const seen = new WeakSet();
 
+  const emitLine = (line) => {
+    if (lines.length < cap) lines.push(line);
+    else truncatedCount++;
+  };
+
   function walk(node, pathPrefix) {
     if (node === null || node === undefined || typeof node !== 'object') {
-      if (lines.length < cap) {
-        const rendered = typeof node === 'string' ? node.replace(/\r?\n/g, ' ').trim() : String(node);
-        lines.push(`${pathPrefix}=${rendered}`);
-      } else {
-        truncatedCount++;
-      }
+      const rendered = typeof node === 'string' ? node.replace(/\r?\n/g, ' ').trim() : String(node);
+      emitLine(`${pathPrefix}=${rendered}`);
       return;
     }
-    if (seen.has(node)) return;
+    if (seen.has(node)) {
+      emitLine(`${pathPrefix}=[Circular]`);
+      return;
+    }
     seen.add(node);
     try {
+      if (node instanceof Date) {
+        emitLine(`${pathPrefix}=${Number.isNaN(node.getTime()) ? 'Invalid Date' : node.toISOString()}`);
+        return;
+      }
+      if (node instanceof RegExp) {
+        emitLine(`${pathPrefix}=${node.toString()}`);
+        return;
+      }
+      if (node instanceof Set) {
+        const items = Array.from(node);
+        if (items.length === 0 && pathPrefix) {
+          emitLine(`${pathPrefix}=[]`);
+          return;
+        }
+        const allPrim = items.every((x) => x === null || typeof x !== 'object');
+        if (allPrim && items.length <= 12) {
+          emitLine(`${pathPrefix}=[${items.map((x) => (typeof x === 'string' ? x.replace(/\r?\n/g, ' ').trim() : String(x ?? 'null'))).join(', ')}]`);
+        } else {
+          for (let i = 0; i < items.length; i++) {
+            walk(items[i], `${pathPrefix}[${i}]`);
+          }
+        }
+        return;
+      }
+      if (node instanceof Map) {
+        if (node.size === 0 && pathPrefix) {
+          emitLine(`${pathPrefix}={}`);
+          return;
+        }
+        for (const [mk, mv] of node.entries()) {
+          const cleanK = String(mk).replace(/\r?\n/g, ' ').trim();
+          walk(mv, pathPrefix ? `${pathPrefix}.${cleanK}` : cleanK);
+        }
+        return;
+      }
       if (Array.isArray(node)) {
         const allPrim = node.every((x) => x === null || typeof x !== 'object');
         if (allPrim && node.length <= 12) {
-          if (lines.length < cap) {
-            lines.push(`${pathPrefix}=[${node.map((x) => String(x ?? 'null')).join(', ')}]`);
-          } else {
-            truncatedCount++;
-          }
+          emitLine(`${pathPrefix}=[${node.map((x) => (typeof x === 'string' ? x.replace(/\r?\n/g, ' ').trim() : String(x ?? 'null'))).join(', ')}]`);
         } else {
           for (let i = 0; i < node.length; i++) {
             walk(node[i], `${pathPrefix}[${i}]`);
@@ -373,8 +483,7 @@ export function flattenNestedConfigToDotPaths(input, options = {}) {
       }
       const keys = Object.keys(node).sort();
       if (keys.length === 0 && pathPrefix) {
-        if (lines.length < cap) lines.push(`${pathPrefix}={}`);
-        else truncatedCount++;
+        emitLine(`${pathPrefix}={}`);
         return;
       }
       for (const k of keys) {
@@ -387,6 +496,7 @@ export function flattenNestedConfigToDotPaths(input, options = {}) {
   }
 
   walk(obj, String(prefix || '').trim());
+  const entryCount = lines.length;
   if (truncatedCount > 0) {
     lines.push(`# ... +${truncatedCount} more entries omitted`);
   }
@@ -395,7 +505,7 @@ export function flattenNestedConfigToDotPaths(input, options = {}) {
   return {
     ok: true,
     text,
-    entryCount: lines.length,
+    entryCount,
     originalChars,
     flattenedChars: text.length,
     savedChars,

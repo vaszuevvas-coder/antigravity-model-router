@@ -995,13 +995,16 @@ export function updateProjectPassport(rawOpts = {}) {
       decisions: []
     };
 
+    const curEntrypoints = Array.isArray(current.entrypoints) ? current.entrypoints : [];
+    const curInvariants = Array.isArray(current.invariants) ? current.invariants : [];
+
     const mergedEntrypoints = Array.isArray(entrypoints) && entrypoints.length > 0
-      ? Array.from(new Set([...(current.entrypoints || []), ...entrypoints])).slice(0, 5)
-      : (current.entrypoints || []).slice(0, 5);
+      ? Array.from(new Set([...curEntrypoints, ...entrypoints])).slice(0, 5)
+      : curEntrypoints.slice(0, 5);
 
     const mergedInvariants = Array.isArray(invariants) && invariants.length > 0
-      ? Array.from(new Set([...(current.invariants || []), ...invariants])).slice(0, 5)
-      : (current.invariants || []).slice(0, 5);
+      ? Array.from(new Set([...curInvariants, ...invariants])).slice(0, 5)
+      : curInvariants.slice(0, 5);
 
     return {
       version: current.version || 1,
@@ -1015,17 +1018,22 @@ export function updateProjectPassport(rawOpts = {}) {
   });
 }
 
-function truncateCleanly(text = '', maxLen = 140) {
-  const raw = String(text || '').replace(/\s+/g, ' ').trim();
+function truncateCleanly(text = '', maxLen = 140, { preserveNewlines = false } = {}) {
+  const raw = preserveNewlines
+    ? String(text || '').replace(/\r\n/g, '\n').replace(/[ \t]+/g, ' ').trim()
+    : String(text || '').replace(/\s+/g, ' ').trim();
   const cap = Math.max(16, Number(maxLen) || 140);
   if (raw.length <= cap) return raw;
   const slice = raw.slice(0, cap - 3);
-  const lastBreak = Math.max(slice.lastIndexOf(' '), slice.lastIndexOf(','), slice.lastIndexOf(';'));
+  const lastBreak = preserveNewlines
+    ? Math.max(slice.lastIndexOf('\n'), slice.lastIndexOf(' '), slice.lastIndexOf(','), slice.lastIndexOf(';'))
+    : Math.max(slice.lastIndexOf(' '), slice.lastIndexOf(','), slice.lastIndexOf(';'));
   let head = (lastBreak > Math.floor(cap * 0.5) ? slice.slice(0, lastBreak) : slice).trim();
   const openBrackets = (head.match(/\[/g) || []).length;
   const closeBrackets = (head.match(/\]/g) || []).length;
-  if (openBrackets > closeBrackets) {
-    head = `${head}...]`;
+  const unclosed = Math.max(0, openBrackets - closeBrackets);
+  if (unclosed > 0) {
+    head = `${head}...${']'.repeat(unclosed)}`;
     return head;
   }
   return `${head}...`;
@@ -1045,9 +1053,23 @@ export function formatHandoffForSessionStart(workspaceRoot = '', currentConversa
     const validWs = resolveValidWorkspaceDir(workspaceRoot);
     if (!validWs) return '';
     const wsHandoffPath = join(validWs, '.agents', 'session-handoff.json');
-    const wsHasLocalState = existsSync(wsHandoffPath);
+    const wsPassportPath = join(validWs, '.agents', 'project-passport.json');
+    const wsHasLocalState = existsSync(wsHandoffPath) || existsSync(wsPassportPath);
     const detection = detectProjectPassport(validWs);
+    let hasMirrorEntry = false;
     if (!wsHasLocalState && !detection.detected) {
+      const mirrorFile = getMirrorFile();
+      if (existsSync(mirrorFile)) {
+        const mirrorDoc = safeReadJsonSync(mirrorFile, () => null, { selfHeal: false });
+        const targetNorm = normWsPath(validWs);
+        const wsMap = mirrorDoc?.workspaces && typeof mirrorDoc.workspaces === 'object' ? mirrorDoc.workspaces : null;
+        hasMirrorEntry = Boolean(
+          (wsMap && Object.hasOwn(wsMap, targetNorm)) ||
+          (mirrorDoc?.workspaceRoot && normWsPath(mirrorDoc.workspaceRoot) === targetNorm)
+        );
+      }
+    }
+    if (!wsHasLocalState && !detection.detected && !hasMirrorEntry) {
       return '';
     }
   }
@@ -1138,7 +1160,7 @@ export function formatHandoffForSessionStart(workspaceRoot = '', currentConversa
 
   let text = lines.join('\n');
   if (text.length > 760) {
-    text = truncateCleanly(text, 760);
+    text = truncateCleanly(text, 760, { preserveNewlines: true });
   }
 
   return text;
@@ -1187,7 +1209,7 @@ export function clearSessionHandoff(workspaceRoot = '') {
 
   const primaryPath = getStoragePath(workspaceRoot);
   ensureCacheDir();
-  atomicWriteJsonSync(primaryPath, emptyState);
+  updateJsonAtomicSync(primaryPath, createInitialState, () => emptyState);
   if (primaryPath !== mirrorFile && existsSync(mirrorFile)) {
     updateJsonAtomicSync(mirrorFile, createInitialState, (cur) => {
       const prevMap = cur && cur.workspaces && typeof cur.workspaces === 'object' && !Array.isArray(cur.workspaces)

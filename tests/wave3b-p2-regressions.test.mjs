@@ -27,6 +27,7 @@ import {
   getGpuTelemetry,
   getGpuTelemetryFile,
   getOllamaInstallStatusFile,
+  gpuRuntime,
   probeNvidiaGpu,
   recordGpuTelemetryPatch,
 } from '../core/gpu/gpu-shared-state.mjs';
@@ -691,4 +692,364 @@ test('AUD-151 & AUD-152: ru-en-lexicon emits lowercase enTerms and suppresses fa
   assert.equal(exp.matchedStems.includes('доступ'), false);
   assert.equal(exp.enTerms.includes('role'), true);
   assert.equal(exp.enTerms.includes('crash'), false);
+});
+
+// =============================================================================
+// Subgroup 3: AUD-177..179, 183..190, 199..201, 203..204, 209..211, 216..218
+// =============================================================================
+
+import http from 'node:http';
+import {
+  canonicalizeJson,
+  crushJsonArrayToToon,
+  encodeToonTable,
+  encodeToonValue,
+  flattenNestedConfigToDotPaths,
+  toPosixRelPath,
+} from '../core/toon-formatter.mjs';
+import { checkHistoryCompaction } from '../core/history-compactor.mjs';
+import { createShadowCheckpoint, getTurnDiffSummary } from '../core/shadow-guard.mjs';
+import {
+  clearReadSnapshots,
+  computeMyersLineDelta,
+  loadReadSnapshot,
+  saveReadSnapshot,
+} from '../core/cpu-delta-reread.mjs';
+import {
+  pullSingleOllamaModelWithFallback,
+  startOllamaInstallJob,
+  warmGgufModelsInHostRam,
+} from '../core/gpu/gpu-vram-runtime.mjs';
+import {
+  clearSessionHandoff,
+  formatHandoffForSessionStart,
+  recordHandoffGoal,
+  updateProjectPassport,
+} from '../core/session-handoff.mjs';
+import { BackgroundSentinel } from '../core/background-sentinel.mjs';
+
+test('AUD-185..190: toon-formatter prototype safety, special types, crushing, POSIX paths, BigInt/circular & maxEntries=0', () => {
+  // AUD-185: __proto__ preserved cleanly & encodeToonTable ignores inherited properties
+  const protoObj = JSON.parse('{"__proto__": {"admin": true}, "z": 1, "a": 2}');
+  const canon = canonicalizeJson(protoObj);
+  assert.ok(canon.includes('"__proto__":{"admin":true}'));
+  const tbl = encodeToonTable('rows', [{ a: 1 }], ['a', 'toString']);
+  assert.equal(tbl.toon.includes('function toString'), false);
+
+  // AUD-186 & AUD-190: Date, RegExp, Set, Map, circular ref, newline in array, entryCount & maxEntries=0
+  const nested = {
+    when: new Date('2026-01-02T03:04:05.000Z'),
+    rx: /abc/i,
+    tags: new Set(['one\ntwo', 'three']),
+    kv: new Map([['k1', 'v1']]),
+  };
+  nested.self = nested;
+  const flat = flattenNestedConfigToDotPaths(nested, { maxEntries: 6 });
+  assert.equal(flat.ok, true);
+  assert.equal(flat.entryCount, 5);
+  assert.ok(flat.text.includes('when=2026-01-02T03:04:05.000Z'));
+  assert.ok(flat.text.includes('rx=/abc/i'));
+  assert.ok(flat.text.includes('tags=[one two, three]'));
+  assert.ok(flat.text.includes('kv.k1=v1'));
+  assert.ok(flat.text.includes('self=[Circular]'));
+
+  const flatCapped = flattenNestedConfigToDotPaths(nested, { maxEntries: 3 });
+  assert.equal(flatCapped.entryCount, 3);
+  assert.match(flatCapped.text, /\+2 more entries omitted/);
+
+  const flatZero = flattenNestedConfigToDotPaths({ a: 1, b: 2 }, { maxEntries: 0 });
+  assert.equal(flatZero.entryCount, 0);
+  assert.match(flatZero.text, /\+2 more entries omitted/);
+
+  // AUD-187 & AUD-189: BigInt/circular safety, sampleKeep=0/maxAnomalies=0, bloated fallback
+  const bigCirc = { n: 1n };
+  bigCirc.self = bigCirc;
+  assert.equal(typeof encodeToonValue([bigCirc]), 'string');
+
+  const rows = [
+    { id: 1, ok: true },
+    { id: 2, ok: true },
+    { id: 3, ok: false, error: 'e1' },
+    { id: 4, ok: false, error: 'e2' },
+  ];
+  const crushedZero = crushJsonArrayToToon(rows, { sampleKeep: 0, maxAnomalies: 0 });
+  assert.equal(crushedZero.ok, true);
+  assert.equal(crushedZero.anomaliesKept, 0);
+  if (crushedZero.wasCrushed) {
+    assert.match(crushedZero.toon, /2 normal rows, 2 anomaly rows/);
+  }
+  const tinyNoCrush = crushJsonArrayToToon([{ a: 1 }]);
+  assert.equal(tinyNoCrush.wasCrushed, false);
+
+  // AUD-188: POSIX case-sensitivity & duplicate slash collapsing
+  assert.equal(toPosixRelPath('/Src/App.js', '/src'), '/Src/App.js');
+  assert.equal(toPosixRelPath('/src//core///app.js', '/src/'), 'core/app.js');
+  assert.equal(toPosixRelPath('C:\\Repo\\\\core\\a.mjs', 'c:/repo'), 'core/a.mjs');
+});
+
+test('AUD-177, AUD-178, AUD-179: history-compactor resets strategicNotifiedEpochs in memory, guards concurrent epoch & uses atomic digest writes', async () => {
+  const tmpDir = makeTempDir('amr-w3b-hc-');
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  process.env.TUNNEL_CACHE_DIR = tmpDir;
+  try {
+    const trPath = path.join(tmpDir, 'transcript.jsonl');
+    const convoId = 'w3b-hc-convo';
+    // Seed state: saved epoch=2, already notified strategic epoch=0
+    fs.writeFileSync(
+      path.join(tmpDir, 'compaction-state.json'),
+      JSON.stringify({ epochs: { [convoId]: 2 }, resetTimestamps: {}, strategicNotifiedEpochs: { [convoId]: 0 }, totalCompactions: 1 }),
+      'utf8'
+    );
+    // Transcript has <CONTEXT_SUMMARY> reset and input_tokens in epoch 0 (70% of 100k = 70k)
+    fs.writeFileSync(
+      trPath,
+      JSON.stringify({ type: 'checkpoint', content: '<CONTEXT_SUMMARY>' }) + '\n' +
+      JSON.stringify({ input_tokens: 70000 }) + '\n',
+      'utf8'
+    );
+    const res = await checkHistoryCompaction({
+      conversationId: convoId,
+      transcriptPath: trPath,
+      thresholdTokens: 100000,
+      phaseTransition: 'verify_passed',
+      strategicMinFillRatio: 0.55,
+    });
+    // AUD-177: strategic compaction must NOT be suppressed on the reset turn
+    assert.equal(res.strategicCompactionSuggested, true);
+
+    const hcSrc = fs.readFileSync(path.resolve('core/history-compactor.mjs'), 'utf8');
+    assert.match(hcSrc, /atomicWriteTextSync/);
+    assert.match(hcSrc, /epochHandledByConcurrentRacer/);
+  } finally {
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AUD-183 & AUD-184: shadow-guard reports diffUnavailable for >2MB/missing backup & uses retry helpers', () => {
+  const tmpDir = makeTempDir('amr-w3b-sg-');
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  process.env.TUNNEL_CACHE_DIR = tmpDir;
+  try {
+    const ws = path.join(tmpDir, 'ws');
+    fs.mkdirSync(ws, { recursive: true });
+    const bigFile = path.join(ws, 'large.bin');
+    fs.writeFileSync(bigFile, Buffer.alloc(2 * 1024 * 1024 + 512, 65));
+    const cp = createShadowCheckpoint({ filePath: bigFile, workspaceRoot: ws, turnId: 'turn-big' });
+    assert.ok(cp && cp.id);
+    assert.equal(cp.backedUp, false);
+
+    const diff = getTurnDiffSummary('turn-big', ws);
+    assert.equal(diff.ok, true);
+    assert.equal(diff.files.length, 1);
+    assert.equal(diff.files[0].status, 'modified');
+    assert.equal(diff.files[0].diffUnavailable, true);
+    assert.equal(diff.files[0].addedLines, 0);
+
+    const sgSrc = fs.readFileSync(path.resolve('core/shadow-guard.mjs'), 'utf8');
+    assert.match(sgSrc, /copyFileWithRetrySync/);
+    assert.match(sgSrc, /unlinkWithRetrySync/);
+  } finally {
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AUD-201, AUD-203, AUD-204: cpu-delta-reread protects clear filter, scopes load/save by normPath+convoKey & emits accurate 0-ctx hunk lines', () => {
+  const tmpDir = makeTempDir('amr-w3b-dr-');
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  process.env.TUNNEL_CACHE_DIR = tmpDir;
+  try {
+    const content = Array.from({ length: 65 }, (_, i) => `const line${i} = ${i};`).join('\n') + '\n';
+    const sha1 = '1234567890abcdef';
+    assert.equal(saveReadSnapshot({ sha1, filePath: 'src/a.mjs', convoKey: 'c1', text: content, lines: 65 }), true);
+    // AUD-203: saving without filePath/different convo must not clobber src/a.mjs entry
+    assert.equal(saveReadSnapshot({ sha1, filePath: '', convoKey: 'c2', text: content, lines: 65 }), true);
+
+    // AUD-201: explicit filter with invalid sha1 or empty filePath must NOT wipe snapshots
+    clearReadSnapshots({ sha1: 'short' });
+    clearReadSnapshots({ filePath: '' });
+    assert.equal(loadReadSnapshot({ sha1, filePath: 'src/a.mjs', convoKey: 'c1' }), content);
+    assert.equal(loadReadSnapshot({ sha1, filePath: 'src/other.mjs', convoKey: 'c1' }), null);
+
+    // AUD-204: contextLines: 0 pure add / pure del hunks after unchanged prefix emit accurate line numbers
+    const baseLines = Array.from({ length: 16 }, (_, i) => `const row_${i} = ${i};`).join('\n') + '\n';
+    const addLines = baseLines.replace('const row_4 = 4;\n', 'const INSERTED = 99;\nconst row_4 = 4;\n');
+    const addDelta = computeMyersLineDelta(baseLines, addLines, { contextLines: 0 });
+    assert.equal(addDelta.canUseDelta, true);
+    assert.match(addDelta.diffText, /@@ -5,0 \+5,1 @@/);
+    const delDelta = computeMyersLineDelta(addLines, baseLines, { contextLines: 0 });
+    assert.equal(delDelta.canUseDelta, true);
+    assert.match(delDelta.diffText, /@@ -5,1 \+5,0 @@/);
+  } finally {
+    clearReadSnapshots();
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AUD-216, AUD-217, AUD-218: gpu-vram-runtime HTTP status error, installDir separator check & maxBytesToWarm=0 / concurrency lock', async () => {
+  const tmpDir = makeTempDir('amr-w3b-gv-');
+  // AUD-216: non-2xx with empty body surfaces HTTP 404
+  const srv = http.createServer((req, res) => {
+    if (req.url === '/api/tags') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ models: [] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const port = srv.address().port;
+  try {
+    const pullRes = await pullSingleOllamaModelWithFallback('custom-missing-model:latest', {
+      cfg: {
+        gpuEndpoint: `http://127.0.0.1:${port}`,
+        gpuEnabled: true,
+        gpuAutoStart: false,
+        gpuPreferHfMirror: false,
+      },
+      hfMaxAttempts: 1,
+      retryDelayMs: 0,
+      preferMirror: 'auto',
+    });
+    assert.equal(pullRes.ok, false);
+    assert.match(pullRes.error, /HTTP 404/);
+
+    // AUD-217: sibling dir with matching prefix must NOT satisfy custom installDir check
+    const installDir = path.join(tmpDir, 'ollama');
+    const siblingBin = path.join(tmpDir, 'ollama-other', 'ollama.exe');
+    let execCalled = false;
+    const instRes = await startOllamaInstallJob({
+      installDir,
+      modelsDir: path.join(tmpDir, 'models'),
+      allowInTests: true,
+      awaitCompletion: true,
+      verifyBinaryFn: () => (execCalled ? path.join(installDir, 'ollama.exe') : siblingBin),
+      downloadFn: async (_url, destPath) => {
+        fs.mkdirSync(path.dirname(destPath), { recursive: true });
+        fs.writeFileSync(destPath, 'stub', 'utf8');
+        return { ok: true };
+      },
+      execInstallFn: async () => {
+        execCalled = true;
+        return { ok: true, code: 0 };
+      },
+      ensureRunningFn: async () => ({ ok: true, running: true }),
+      platform: 'win32',
+    });
+    assert.equal(execCalled, true);
+    assert.equal(instRes.ok, true);
+
+    // AUD-218: maxBytesToWarm: 0 must warm 0 bytes (not 12 GB)
+    const modelsDir = path.join(tmpDir, 'warm-models');
+    const blobsDir = path.join(modelsDir, 'blobs');
+    fs.mkdirSync(blobsDir, { recursive: true });
+    fs.writeFileSync(path.join(blobsDir, 'sha256-test'), Buffer.alloc(4096, 1));
+    const warmZero = await warmGgufModelsInHostRam({
+      cfgOverride: { gpuEnabled: true, gpuWarmHostRamCache: true },
+      freeRamMbOverride: 32768,
+      modelsDirOverride: modelsDir,
+      minBlobBytes: 1024,
+      maxBytesToWarm: 0,
+      force: true,
+    });
+    assert.equal(warmZero.ok, true);
+    assert.equal(warmZero.warmedMb, 0);
+    assert.equal(warmZero.blobsWarmed, 0);
+
+    gpuRuntime.hostRamWarmInFlight = true;
+    try {
+      const inProg = await warmGgufModelsInHostRam({
+        cfgOverride: { gpuEnabled: true, gpuWarmHostRamCache: true },
+        freeRamMbOverride: 32768,
+        modelsDirOverride: modelsDir,
+        force: true,
+      });
+      assert.equal(inProg.ok, false);
+      assert.equal(inProg.skippedReason, 'in_progress');
+    } finally {
+      gpuRuntime.hostRamWarmInFlight = false;
+    }
+  } finally {
+    await new Promise((r) => srv.close(r));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AUD-209, AUD-210, AUD-211: session-handoff non-manifest mirror fallback, balanced multi-brackets & locked clearSessionHandoff', () => {
+  const tmpDir = makeTempDir('amr-w3b-sh-');
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  process.env.TUNNEL_CACHE_DIR = tmpDir;
+  try {
+    // Non-manifest repo (no .git, no package.json, no .agents/session-handoff.json)
+    const plainWs = path.join(tmpDir, 'plain-ws');
+    fs.mkdirSync(plainWs, { recursive: true });
+    recordHandoffGoal({ workspaceRoot: plainWs, userPrompt: 'Track plain workspace goal with [unclosed [nested brackets '.repeat(12) });
+    // Remove local .agents/session-handoff.json so only mirror remains
+    const localHandoff = path.join(plainWs, '.agents', 'session-handoff.json');
+    if (fs.existsSync(localHandoff)) fs.unlinkSync(localHandoff);
+
+    // AUD-209: mirror entry still surfaces handoff for non-manifest repo
+    const formatted = formatHandoffForSessionStart(plainWs);
+    assert.ok(formatted.includes('Auto-Handoff'));
+    // AUD-210: newlines preserved & brackets balanced
+    assert.ok(formatted.includes('\n'));
+    const openB = (formatted.match(/\[/g) || []).length;
+    const closeB = (formatted.match(/\]/g) || []).length;
+    assert.equal(openB, closeB);
+
+    // AUD-210: updateProjectPassport guards non-array entrypoints/invariants on disk
+    const passportPath = path.join(plainWs, '.agents', 'project-passport.json');
+    fs.mkdirSync(path.dirname(passportPath), { recursive: true });
+    fs.writeFileSync(passportPath, JSON.stringify({ version: 1, stack: 'Node', entrypoints: 'corrupt', invariants: 42 }), 'utf8');
+    const updated = updateProjectPassport({ workspaceRoot: plainWs, entrypoints: ['app.mjs'] });
+    assert.deepEqual(updated.entrypoints, ['app.mjs']);
+    assert.deepEqual(updated.invariants, []);
+
+    // AUD-211: clearSessionHandoff uses updateJsonAtomicSync
+    clearSessionHandoff(plainWs);
+    const shSrc = fs.readFileSync(path.resolve('core/session-handoff.mjs'), 'utf8');
+    assert.match(shSrc, /updateJsonAtomicSync\(primaryPath,\s*createInitialState/);
+  } finally {
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AUD-199 & AUD-200: background-sentinel checks ESM syntax in >36-file repos with empty dirtySet and parses .cjs in CJS mode', async () => {
+  const tmpDir = makeTempDir('amr-w3b-bs-');
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  process.env.TUNNEL_CACHE_DIR = tmpDir;
+  const sentinel = new BackgroundSentinel({ pluginRoot: path.resolve('.') });
+  try {
+    const ws = path.join(tmpDir, 'repo');
+    fs.mkdirSync(ws, { recursive: true });
+    const filesMap = new Map();
+    for (let i = 0; i < 40; i++) {
+      const name = `mod-${i}.mjs`;
+      const code = i === 38 ? 'export const broken = ;\n' : `export const ok${i} = ${i};\n`;
+      fs.writeFileSync(path.join(ws, name), code, 'utf8');
+      filesMap.set(name, { ext: '.mjs', text: code });
+    }
+    // AUD-200: .cjs file with 'import/export/await' inside comment must still pass CJS check
+    const cjsCode = '// comment mentioning import export await\nmodule.exports = { ok: true };\n';
+    fs.writeFileSync(path.join(ws, 'legacy.cjs'), cjsCode, 'utf8');
+    filesMap.set('legacy.cjs', { ext: '.cjs', text: cjsCode });
+
+    const mockRam = { getOrCreateWorkspace: () => ({ files: filesMap, symbolGraph: null }) };
+    const res = await sentinel.runShadowGuardPass(ws, mockRam);
+    assert.equal(res.issues.some((i) => i.file === 'mod-38.mjs' && i.type === 'syntax_error'), true);
+    assert.equal(res.issues.some((i) => i.file === 'legacy.cjs'), false);
+  } finally {
+    sentinel.preempt();
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
