@@ -1,7 +1,7 @@
 import { makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -398,4 +398,146 @@ test('AUD-341, AUD-342, AUD-340: router-cli refuses missing explicit backup fall
     if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prevCache;
   }
+});
+
+test('AUD-526 & AUD-527: ag-cli gold prints formattedHint with maxSlices and gpu search avoids background reindex wipe', () => {
+  const wsDir = makeTempDir('aud-526-');
+  const srcDir = path.join(wsDir, 'src');
+  fs.mkdirSync(srcDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(srcDir, 'alpha.mjs'),
+    [
+      'export function uniqueWave2dGoldSymbol(input) {',
+      '  return Number(input || 0) + 100;',
+      '}',
+      'export function semanticSearchTargetFn(val) {',
+      '  return uniqueWave2dGoldSymbol(val) * 2;',
+      '}',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+  for (let i = 0; i < 10; i++) {
+    fs.writeFileSync(
+      path.join(srcDir, `f${i}.mjs`),
+      `export const helperFiller_${i} = 'wave2d-filler-module-padding-${i}-abcdef';\n`,
+      'utf8',
+    );
+  }
+
+  const stateFile = path.join(wsDir, '.isolated-state.json');
+  const cacheDir = path.join(wsDir, '.isolated-cache');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  fs.writeFileSync(stateFile, JSON.stringify({ gpuEnabled: false, gpuSemanticSearch: false }), 'utf8');
+
+  const env = {
+    ...process.env,
+    TUNNEL_TEST_ISOLATE_INSTALLED: '1',
+    TUNNEL_TEST_STATE_PATH: stateFile,
+    TUNNEL_CACHE_DIR: cacheDir,
+  };
+  const agCli = path.resolve('core', 'ag-cli.mjs');
+
+  const goldOut = execFileSync(process.execPath, [agCli, 'gold', 'uniqueWave2dGoldSymbol', wsDir], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.ok(goldOut.includes('uniqueWave2dGoldSymbol'), `expected uniqueWave2dGoldSymbol in gold output:\n${goldOut}`);
+  assert.notEqual(goldOut.trim(), 'No matching slices found.');
+
+  const searchOut = execFileSync(process.execPath, [agCli, 'gpu', 'search', 'semanticSearchTargetFn', wsDir], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.ok(searchOut.includes('semanticSearchTargetFn'), `expected semanticSearchTargetFn in search output:\n${searchOut}`);
+
+  const agCliSource = fs.readFileSync(agCli, 'utf8');
+  assert.match(agCliSource, /indexWorkspaceVectors\(ws\.absRoot,\s*new Map\(ws\.files\)/);
+  assert.match(agCliSource, /sub === 'search'[\s\S]*reindexMissing:\s*false/);
+});
+
+test('AUD-529 & AUD-528: ag-cli watch handles empty/quoted cmds, Win32 ComSpec guards, and flushes all stderr before close', () => {
+  const wsDir = makeTempDir('aud-529-');
+  const cacheDir = path.join(wsDir, 'cache');
+  const stateFile = path.join(wsDir, 'state.json');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  fs.writeFileSync(stateFile, JSON.stringify({ runtimeWiretapEnabled: true, uiLanguage: 'en' }), 'utf8');
+
+  const env = {
+    ...process.env,
+    TUNNEL_TEST_ISOLATE_INSTALLED: '1',
+    TUNNEL_TEST_STATE_PATH: stateFile,
+    TUNNEL_CACHE_DIR: cacheDir,
+  };
+  const agCli = path.resolve('core', 'ag-cli.mjs');
+
+  // AUD-529a: whitespace-only command must exit 1 with Usage without invoking spawn('')
+  const emptyRes = spawnSync(process.execPath, [agCli, 'watch', '   '], { encoding: 'utf8', env });
+  assert.equal(emptyRes.status, 1);
+  assert.match(emptyRes.stderr, /Usage:/);
+
+  // AUD-529b: single-string command preserves embedded quotes like --grep="a b"
+  const quotedRes = spawnSync(
+    process.execPath,
+    [agCli, 'watch', 'node -e "console.log(process.argv[1])" -- --grep="a b"'],
+    { encoding: 'utf8', env },
+  );
+  assert.equal(quotedRes.status, 0, quotedRes.stderr);
+  assert.equal(quotedRes.stdout.trim(), '--grep=a b');
+
+  // AUD-529c: Windows ComSpec metacharacters blocked & .cmd args preserved without "" mangling
+  if (process.platform === 'win32') {
+    const blockedRes = spawnSync(
+      process.execPath,
+      [agCli, 'watch', 'nonexistent_script_tool', 'foo%OS%bar'],
+      { encoding: 'utf8', env },
+    );
+    assert.equal(blockedRes.status, 1);
+    assert.match(blockedRes.stderr, /Security Guard blocked/i);
+
+    const cmdPath = path.join(wsDir, 'echo-args.cmd');
+    fs.writeFileSync(
+      cmdPath,
+      '@echo off\r\n"%NODE_EXE%" -e "console.log(JSON.stringify(process.argv.slice(1)))" -- %*\r\n',
+      'utf8',
+    );
+    const batchRes = spawnSync(process.execPath, [agCli, 'watch', cmdPath, '--grep=a b'], {
+      encoding: 'utf8',
+      env: { ...env, NODE_EXE: process.execPath },
+    });
+    assert.equal(batchRes.status, 0, batchRes.stderr);
+    assert.ok(batchRes.stdout.includes('"--grep=a b"'), `unexpected batch stdout: ${batchRes.stdout}`);
+  }
+
+  // AUD-528: multi-chunk stderr + true exitCode captured on child close
+  const failScript = path.join(wsDir, 'fail-multi.mjs');
+  fs.writeFileSync(
+    failScript,
+    [
+      'process.stderr.write("Error: chunk-one-partial\\n");',
+      'setTimeout(() => {',
+      '  process.stderr.write("TypeError: chunk-two-final\\n");',
+      '  process.exit(7);',
+      '}, 60);',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+  const watchRes = spawnSync(process.execPath, [agCli, 'watch', 'node', failScript], {
+    cwd: wsDir,
+    encoding: 'utf8',
+    env,
+  });
+  assert.equal(watchRes.status, 7);
+  assert.match(watchRes.stderr, /chunk-one-partial/);
+  assert.match(watchRes.stderr, /chunk-two-final/);
+
+  const wiretapPath = path.join(cacheDir, 'runtime-wiretap.json');
+  assert.ok(fs.existsSync(wiretapPath), 'expected runtime-wiretap.json to be written');
+  const db = JSON.parse(fs.readFileSync(wiretapPath, 'utf8'));
+  const wsEntries = Object.values(db.workspaces || {}).flat();
+  assert.ok(wsEntries.length >= 1);
+  const latestFault = wsEntries[0];
+  assert.equal(latestFault.exitCode, 7);
+  assert.ok(JSON.stringify(latestFault).includes('chunk-two-final'), `missing chunk-two-final in ${JSON.stringify(latestFault)}`);
 });

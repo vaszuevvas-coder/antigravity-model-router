@@ -249,8 +249,8 @@ async function main() {
       console.error('Usage: node ag-cli.mjs gold "<search query or prompt>" [dir]');
       process.exit(1);
     }
-    const res = extractGoldContextSlices(rootDir, query, { maxFiles: 4, maxTotalChars: 4500 });
-    console.log(typeof res === 'string' ? res : (res?.formatted || 'No matching slices found.'));
+    const res = extractGoldContextSlices(rootDir, query, { maxSlices: 4, maxTotalChars: 4500 });
+    console.log(typeof res === 'string' ? res : (res?.formattedHint || res?.formatted || 'No matching slices found.'));
     return;
   }
 
@@ -571,7 +571,20 @@ async function main() {
       }
       const ram = new RamMemoryEngine();
       try {
-        const res = await ram.searchSemantic(dir, query, { maxResults: 6, contextLines: 2 });
+        const ws = ram.ensureWarm(dir);
+        if (!ws) {
+          console.error(`Invalid workspace: ${dir}`);
+          process.exit(1);
+        }
+        const gpuCfg = loadGpuConfig();
+        if (gpuCfg.gpuEnabled && gpuCfg.gpuSemanticSearch) {
+          await indexWorkspaceVectors(ws.absRoot, new Map(ws.files), { maxNewFiles: 20 }).catch(() => null);
+        }
+        const res = await ram.searchSemantic(dir, query, {
+          maxResults: 6,
+          contextLines: 2,
+          reindexMissing: false,
+        });
         const header = res.ok ? formatSemanticSearchHeader(res) : '';
         console.log(res.formatted ? `${header}${res.formatted}` : JSON.stringify(res, null, 2));
       } finally {
@@ -674,7 +687,7 @@ async function main() {
   }
 
   if (cmd === 'watch') {
-    const rawCmdParts = args.slice(1).filter(Boolean);
+    const rawCmdParts = args.slice(1).filter((s) => String(s ?? '').trim().length > 0);
     if (rawCmdParts.length === 0) {
       console.error('Usage: node ag-cli.mjs watch <command...>');
       process.exit(1);
@@ -685,11 +698,75 @@ async function main() {
       console.error(`Security Guard blocked watch command: ${sec.reason}`);
       process.exit(1);
     }
-    const tokens = rawCmdParts.length === 1
-      ? rawCmdParts[0].match(/"[^"]*"|'[^']*'|\S+/g)?.map((t) => t.replace(/^["']|["']$/g, '')) || []
-      : rawCmdParts;
-    let bin = tokens[0] || '';
-    if (/^node(?:\.exe)?$/i.test(bin)) bin = process.execPath;
+    const parseWatchCommandTokens = (input) => {
+      const s = String(input || '').trim();
+      const out = [];
+      let cur = '';
+      let quote = null;
+      let hasToken = false;
+      for (let i = 0; i < s.length; i++) {
+        const ch = s[i];
+        if (!quote && /\s/.test(ch)) {
+          if (hasToken) {
+            out.push(cur);
+            cur = '';
+            hasToken = false;
+          }
+          continue;
+        }
+        if (!quote && (ch === '"' || ch === "'")) {
+          quote = ch;
+          hasToken = true;
+          continue;
+        }
+        if (quote && ch === quote) {
+          quote = null;
+          continue;
+        }
+        if (quote === '"' && ch === '\\' && s[i + 1] === '"') {
+          cur += '"';
+          hasToken = true;
+          i++;
+          continue;
+        }
+        cur += ch;
+        hasToken = true;
+      }
+      if (hasToken) out.push(cur);
+      return out;
+    };
+    const tokens = rawCmdParts.length === 1 ? parseWatchCommandTokens(rawCmdParts[0]) : rawCmdParts;
+    let bin = String(tokens[0] || '').trim();
+    if (!bin) {
+      console.error('Usage: node ag-cli.mjs watch <command...>');
+      process.exit(1);
+    }
+    if (/^node(?:\.exe)?$/i.test(bin)) {
+      bin = process.execPath;
+    } else if (process.platform === 'win32' && !/\.(?:exe|com)$/i.test(bin)) {
+      const tryExeCandidates = (base) => {
+        for (const ext of ['.exe', '.com']) {
+          const cand = `${base}${ext}`;
+          try {
+            if (fs.statSync(cand).isFile()) return cand;
+          } catch {}
+        }
+        return '';
+      };
+      if (/[/\\]/.test(bin)) {
+        const resolved = tryExeCandidates(path.resolve(bin));
+        if (resolved) bin = resolved;
+      } else {
+        const pathDirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
+        for (const dir of pathDirs) {
+          const resolved = tryExeCandidates(path.join(dir, bin));
+          if (resolved) {
+            bin = resolved;
+            break;
+          }
+        }
+      }
+    }
     const childArgs = tokens.slice(1);
     let capturedErr = '';
     const faultRx = /(?:Error|Exception|AssertionError|TypeError|ReferenceError|SyntaxError|Unhandled|FATAL|panic:)/i;
@@ -709,15 +786,37 @@ async function main() {
       } catch {}
     };
 
+    const useWinComSpec =
+      process.platform === 'win32' &&
+      bin !== process.execPath &&
+      !/\.(?:exe|com)$/i.test(bin);
+    if (useWinComSpec && [bin, ...childArgs].some((arg) => /[&|<>^%\r\n]/.test(String(arg)))) {
+      console.error('Security Guard blocked unsafe shell metacharacters in watch command.');
+      process.exit(1);
+    }
+
     await new Promise((resolveWatch) => {
-      const useWinComSpec =
-        process.platform === 'win32' &&
-        bin !== process.execPath &&
-        !/\.(?:exe|com)$/i.test(bin) &&
-        !/[&|<>^%\r\n]/.test(bin);
+      let settledWatch = false;
+      const finishWatch = () => {
+        if (settledWatch) return;
+        settledWatch = true;
+        resolveWatch();
+      };
+      const quoteWinCmdArg = (val, isBin = false) => {
+        const s = String(val ?? '');
+        if (!s) return '""';
+        if (!/[\s"]/.test(s)) return s;
+        const escaped = s.replace(/(\\*)"/g, isBin ? '$1' : '$1$1\\"').replace(/(\\+)$/, '$1$1');
+        return `"${escaped}"`;
+      };
       const spawnBin = useWinComSpec ? (process.env.ComSpec || 'cmd.exe') : bin;
       const spawnArgs = useWinComSpec
-        ? ['/d', '/s', '/c', `"${[bin, ...childArgs].map((a) => `"${String(a).replace(/"/g, '""')}"`).join(' ')}"`]
+        ? [
+            '/d',
+            '/s',
+            '/c',
+            `"${[quoteWinCmdArg(bin, true), ...childArgs.map((a) => quoteWinCmdArg(a, false))].join(' ')}"`,
+          ]
         : childArgs;
       const child = spawn(spawnBin, spawnArgs, {
         cwd: process.cwd(),
@@ -737,22 +836,21 @@ async function main() {
         const txt = chunk.toString('utf8');
         process.stderr.write(txt);
         capturedErr = `${capturedErr}\n${txt}`.slice(-8000);
-        if (faultRx.test(txt)) {
-          recordFaultOnce(capturedErr, 1);
-        }
       });
-      child.on('exit', (code) => {
+      child.on('close', (code) => {
+        if (settledWatch) return;
         watchExitCode = typeof code === 'number' ? code : 1;
         if (watchExitCode !== 0 && capturedErr.trim()) {
           recordFaultOnce(capturedErr, watchExitCode);
         }
-        resolveWatch();
+        finishWatch();
       });
       child.on('error', (err) => {
+        if (settledWatch) return;
         watchExitCode = 1;
         recordFaultOnce(err?.stack || err?.message || String(err), 1);
         console.error(err?.message || err);
-        resolveWatch();
+        finishWatch();
       });
     });
     if (watchExitCode !== 0) {
