@@ -1,6 +1,10 @@
 import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 registerSuiteLifecycle(test);
 import { compressLogsDrain3, crushStructuredPayload } from '../core/cpu-log-json-compressor.mjs';
@@ -209,3 +213,89 @@ test('5. obs-masker Integration: re-exports, contracts preserved, Drain3/Crusher
   assert.match(smartJson.masked, /#schema:/);
   assert.ok(smartJson.masked.includes('ValidationError'));
 });
+
+test('6. obs-masker Wave 2B P1 regressions (AUD-065..069): ANSI/CR order, failing RTK tail, >28L RTK, CCR alignment, Win32 CLI entry', async () => {
+  // AUD-067: ANSI reset/clear after \r must not erase progress line, and ANSI inside secrets must not bypass redaction
+  const progressRaw = 'Downloading 100%\r\x1B[0m\nStill here';
+  const progressRes = maskTerminalOutput(progressRaw, 0);
+  assert.match(progressRes.masked, /Downloading 100%/);
+  const splitSecret = ['sk', '1234567890abcdefghijklmnop'].join('-');
+  const ansiSecretRaw = `Authorization: Bearer \x1B[31m${splitSecret}\x1B[0m done`;
+  const ansiSecretRes = maskTerminalOutput(ansiSecretRaw, 0);
+  assert.equal(ansiSecretRes.masked.includes(splitSecret), false);
+  assert.match(ansiSecretRes.masked, /\[REDACTED_SECRET\]/);
+
+  // AUD-065: failing command (exitCode !== 0) with >20 kept RTK lines retains trailing npm ERR! / TAP YAML after blank line
+  const npmNoise = Array.from({ length: 12 }, (_, i) => `npm http fetch GET 200 https://registry.npmjs.org/pkg-${i} 15ms`);
+  const npmWarnings = Array.from({ length: 24 }, (_, i) => `npm warn deprecated legacy-pkg-${i}@1.0.0: update soon`);
+  const pkgFailRaw = [...npmNoise, ...npmWarnings, 'npm ERR! code ERESOLVE', 'npm ERR! root-cause: peer dep conflict on vite@6'].join('\n');
+  const pkgFailMasked = maskTerminalOutput(pkgFailRaw, 1, { commandLine: 'npm install' });
+  assert.match(pkgFailMasked.masked, /npm ERR! root-cause: peer dep conflict on vite@6/);
+
+  const tapFailRaw = [
+    ...Array.from({ length: 8 }, (_, i) => `✔ passing step ${i + 1}`),
+    '✖ broken assertion',
+    '  AssertionError: expected 1 to equal 2',
+    '',
+    '  at file:///tmp/demo.test.mjs:44:5',
+    ...Array.from({ length: 42 }, (_, i) => `ℹ extra diag line ${i}`),
+    'Error: final trailing failure reason',
+  ].join('\n');
+  const tapFailMasked = maskTerminalOutput(tapFailRaw, 1, { commandLine: 'node --test' });
+  assert.match(tapFailMasked.masked, /final trailing failure reason/);
+  assert.match(tapFailMasked.masked, /AssertionError: expected 1 to equal 2/);
+
+  // AUD-066: exitCode === 0 RTK git_diff with 25 files (>28 lines) preserves RTK summary instead of falling back to 3 tail lines
+  const diffChunks = [];
+  for (let i = 0; i < 25; i++) {
+    diffChunks.push(
+      `diff --git a/src/mod${i}.mjs b/src/mod${i}.mjs`,
+      '--- a/src/mod' + i + '.mjs',
+      '+++ b/src/mod' + i + '.mjs',
+      '@@ -1,2 +1,2 @@',
+      '-const oldVal = 1;',
+      '+const newVal = 2;'
+    );
+  }
+  const bigDiffMasked = maskTerminalOutput(diffChunks.join('\n'), 0, { commandLine: 'git diff' });
+  assert.equal(bigDiffMasked.rtkProfile, 'git_diff');
+  assert.match(bigDiffMasked.masked, /\[⚡ RTK-GitDiff: 25 files/);
+  assert.match(bigDiffMasked.masked, /src\/mod0\.mjs/);
+
+  // AUD-068: maskTerminalOutputSmart aligns CCR breadcrumb with maskTerminalOutput & skips CCR when enableCcr: false
+  const ccrRecords = [];
+  const fakeHub = {
+    storeCcrBlob(entry) {
+      ccrRecords.push(entry);
+      return { ok: true, hash: 'deadbeef' };
+    },
+  };
+  const bigOkLog = Array.from({ length: 220 }, (_, i) => `step-${i}: processed batch item_${i} ok`).join('\n');
+  const disabledCcr = await maskTerminalOutputSmart(bigOkLog, 0, { useGpu: false, enableCcr: false, ccrHub: fakeHub });
+  assert.equal(ccrRecords.length, 0);
+  assert.doesNotMatch(disabledCcr.masked, /CCR #/);
+
+  const autoCcr = await maskTerminalOutputSmart(bigOkLog, 0, { useGpu: false, ccrHub: fakeHub });
+  assert.equal(ccrRecords.length, 1);
+  assert.equal(autoCcr.ccrHash, 'deadbeef');
+  assert.match(autoCcr.masked, /CCR #deadbeef/);
+
+  // AUD-068 (@file guard): @file: single-line >1500 chars with enableCcr must not crash or trigger local file read when GPU disabled
+  const atFileLine = `@file:${path.join(os.tmpdir(), 'nonexistent-ccr-probe.log')} ${'x'.repeat(1600)}`;
+  const atFileRes = await maskTerminalOutputSmart(atFileLine, 1, { useGpu: false });
+  assert.equal(atFileRes.gpuDistilled, false);
+
+  // AUD-069: CLI entrypoint works even if argv[1] uses alternate case on Windows
+  const rawScriptPath = path.resolve('core/obs-masker.mjs');
+  const cliPath = process.platform === 'win32'
+    ? rawScriptPath.replace(/^([a-z]):/i, (_, d) => `${d === d.toLowerCase() ? d.toUpperCase() : d.toLowerCase()}:`)
+    : rawScriptPath;
+  const cliRes = spawnSync(process.execPath, [cliPath, '--stdin', '--no-gpu', '--force'], {
+    input: 'hello from obs-masker cli\n',
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  assert.equal(cliRes.status, 0);
+  assert.match(cliRes.stdout, /hello from obs-masker cli/);
+});
+

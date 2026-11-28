@@ -6,7 +6,7 @@
  * и выставляет флаг эскалации triage для объёмных стектрейсов.
  */
 
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { checkFileSecurity, redactSecretsInText } from './security-guard.mjs';
@@ -42,6 +42,30 @@ const SUCCESS_SUMMARY_PATTERNS = [
   /\bup\s+to\s+date\b/i
 ];
 
+const RTK_FAULT_LINE_RE = /(?:error\b|exception\b|fail(?:ed|ure)?\b|fatal:|err!|panic:|assertionerror|typeerror|referenceerror|syntaxerror|not ok\b|✖|✗|●\s+)/i;
+
+function sliceRtkLines(arr, cap, isFail) {
+  if (!Array.isArray(arr) || arr.length <= cap) return arr || [];
+  if (!isFail) return arr.slice(0, cap);
+
+  const selected = new Set();
+  const headCap = Math.min(4, Math.floor(cap * 0.2));
+  for (let i = 0; i < headCap; i++) selected.add(i);
+
+  const faultIndices = [];
+  for (let i = headCap; i < arr.length; i++) {
+    if (RTK_FAULT_LINE_RE.test(arr[i])) faultIndices.push(i);
+  }
+  // Keep latest fault lines first so root-cause tail errors are never dropped
+  for (let k = faultIndices.length - 1; k >= 0 && selected.size < cap; k--) {
+    selected.add(faultIndices[k]);
+  }
+  for (let i = arr.length - 1; i >= headCap && selected.size < cap; i--) {
+    selected.add(i);
+  }
+  return Array.from(selected).sort((a, b) => a - b).map((idx) => arr[idx]);
+}
+
 /**
  * RTK-Shield specialized command output compressor for TAP/test runners and large git diffs.
  * Collapses noisy passing assertions and summarizes git diffs before Drain3/generic fallback.
@@ -55,6 +79,7 @@ export function compressRtkCommandOutput(cleanText = '', exitCode = 0, cmdHint =
   if (!text || text.length < 300) {
     return { matched: false, profile: 'none', compressed: text, savedChars: 0 };
   }
+  const isFailure = Number(exitCode) !== 0;
   const lines = text.split('\n');
 
   // 1. TAP / Test Runner profile (>= 8 passing test lines)
@@ -71,7 +96,8 @@ export function compressRtkCommandOutput(cleanText = '', exitCode = 0, cmdHint =
   if (tapPasses >= 8 || (tapPasses >= 4 && tapFails > 0)) {
     const kept = [];
     let inFailBlock = false;
-    for (const l of lines) {
+    for (let idx = 0; idx < lines.length; idx++) {
+      const l = lines[idx];
       if (tapFailRx.test(l)) {
         inFailBlock = true;
         kept.push(l);
@@ -81,18 +107,29 @@ export function compressRtkCommandOutput(cleanText = '', exitCode = 0, cmdHint =
         inFailBlock = false;
         continue;
       }
-      if (tapMetaRx.test(l) || /^\s*(?:AssertionError|ReferenceError|TypeError|SyntaxError|Error:|FAIL\b)/i.test(l)) {
+      if (tapMetaRx.test(l) || /^\s*(?:AssertionError|ReferenceError|TypeError|SyntaxError|Error:|FAIL\b)/i.test(l) || (isFailure && RTK_FAULT_LINE_RE.test(l))) {
         inFailBlock = /^\s*(?:AssertionError|ReferenceError|TypeError|SyntaxError|Error:|FAIL\b)/i.test(l);
         kept.push(l);
         continue;
       }
       if (inFailBlock) {
-        if (/^\s*$/.test(l)) inFailBlock = false;
+        if (/^\s*$/.test(l)) {
+          let nextNonEmpty = '';
+          for (let j = idx + 1; j < lines.length; j++) {
+            if (lines[j].trim()) {
+              nextNonEmpty = lines[j];
+              break;
+            }
+          }
+          const continuesFail = /^\s+\S/.test(nextNonEmpty) || /^(?:AssertionError|ReferenceError|TypeError|SyntaxError|Error:|---|\.\.\.|at\s+)/i.test(nextNonEmpty.trim());
+          if (!continuesFail) inFailBlock = false;
+        }
         kept.push(l);
       }
     }
     const header = `[✓ RTK-Test Summary: ${tapPasses} passed, ${tapFails} failed across ${lines.length}L${cmdHint ? ` (${String(cmdHint).slice(0, 40)})` : ''}]`;
-    const compressed = [header, ...kept.slice(0, 35)].join('\n');
+    const slicedKept = sliceRtkLines(kept, 35, isFailure);
+    const compressed = [header, ...slicedKept].join('\n');
     if (compressed.length < text.length) {
       return {
         matched: true,
@@ -104,7 +141,7 @@ export function compressRtkCommandOutput(cleanText = '', exitCode = 0, cmdHint =
   }
 
   // 2. Large Git Diff profile (> 40 lines with diff --git headers)
-  if (lines.length > 40 && text.includes('diff --git ')) {
+  if (!isFailure && lines.length > 40 && text.includes('diff --git ')) {
     const fileStats = [];
     let cur = null;
     const sampleHunks = [];
@@ -146,7 +183,7 @@ export function compressRtkCommandOutput(cleanText = '', exitCode = 0, cmdHint =
 
   // 3. Large Git Status profile (>= 18 porcelain/status file rows)
   const gitStatusRx = /^(?:\s*(?:modified:|new file:|deleted:|renamed:)\s+.+|[ MADRCU?!]?[MADRCU?!]\s+\S+|[MADRCU?!][ MADRCU?!]\s+\S+)/;
-  const statusRows = lines.filter((l) => gitStatusRx.test(l));
+  const statusRows = !isFailure ? lines.filter((l) => gitStatusRx.test(l)) : [];
   if (statusRows.length >= 18) {
     const byDir = new Map();
     for (const r of statusRows) {
@@ -183,7 +220,7 @@ export function compressRtkCommandOutput(cleanText = '', exitCode = 0, cmdHint =
     else if (suiteFailRx.test(l)) sFails += 1;
   }
   if (sPasses >= 8) {
-    const kept = lines.filter((l) => !suitePassRx.test(l)).slice(0, 40);
+    const kept = sliceRtkLines(lines.filter((l) => !suitePassRx.test(l)), 40, isFailure);
     const compressed = [
       `[✓ RTK-Suite Summary: ${sPasses} passed, ${sFails} failed across ${lines.length}L]`,
       ...kept,
@@ -199,7 +236,7 @@ export function compressRtkCommandOutput(cleanText = '', exitCode = 0, cmdHint =
   }
 
   // 5. Git Log verbose history profile (>= 6 commits -> compact hash | subject table)
-  if (/^commit\s+[0-9a-f]{7,40}\b/m.test(text) && lines.length >= 24) {
+  if (!isFailure && /^commit\s+[0-9a-f]{7,40}\b/m.test(text) && lines.length >= 24) {
     const commits = [];
     let curHash = '';
     let curAuthor = '';
@@ -275,8 +312,10 @@ export function compressRtkCommandOutput(cleanText = '', exitCode = 0, cmdHint =
       const kept = lines.filter((l) => l.trim() && !prof.stripRx.test(l));
       const dropped = lines.length - kept.length;
       if (dropped >= 8) {
-        const sliced = kept.slice(0, prof.maxKept);
-        const tailNote = kept.length > prof.maxKept ? [`... (+${kept.length - prof.maxKept} lines omitted)`] : [];
+        const sliced = sliceRtkLines(kept, prof.maxKept, isFailure);
+        const tailNote = !isFailure && kept.length > prof.maxKept
+          ? [`... (+${kept.length - prof.maxKept} lines omitted)`]
+          : (isFailure && kept.length > prof.maxKept ? [`... (+${kept.length - sliced.length} earlier lines omitted)`] : []);
         const compressed = [
           `[⚡ RTK-${prof.name}: stripped ${dropped} noise lines (${lines.length}L -> ${sliced.length}L)]`,
           ...sliced,
@@ -304,7 +343,12 @@ export function compressRtkCommandOutput(cleanText = '', exitCode = 0, cmdHint =
       .replace(/\s{2,}/g, ' ')
       .trim();
     if (stripped.length < text.length * 0.65) {
-      const preview = stripped.length > 1600 ? `${stripped.slice(0, 1600)}\n... (+${stripped.length - 1600} chars stripped HTML)` : stripped;
+      let preview = stripped;
+      if (stripped.length > 1600) {
+        preview = isFailure
+          ? `${stripped.slice(0, 700)}\n... (+${stripped.length - 1500} chars omitted) ...\n${stripped.slice(-800)}`
+          : `${stripped.slice(0, 1600)}\n... (+${stripped.length - 1600} chars stripped HTML)`;
+      }
       const compressed = `[⚡ RTK-HTML: ${text.length}c -> ${preview.length}c (scripts/styles/svgs stripped)]\n${preview}`;
       return {
         matched: true,
@@ -339,6 +383,12 @@ function normalizeTerminalRawText(rawOutput) {
     .join('\n');
 }
 
+function cleanTerminalRawText(rawOutput) {
+  const noAnsi = String(rawOutput ?? '').replace(ANSI_REGEX, '');
+  const normalizedRaw = normalizeTerminalRawText(noAnsi);
+  return redactSecretsInText(normalizedRaw);
+}
+
 const LINE_FRAME_RE = /(?:^|[\s(])(file:\/\/\/[^\s:()]{1,260}|[A-Za-z]:[\\/][^\s:()]{1,220}|[^\s:()]{1,220}\.(?:[cm]?[jt]sx?|py)):(\d{1,6})(?::\d{1,5})?/;
 
 /**
@@ -352,10 +402,12 @@ const LINE_FRAME_RE = /(?:^|[\s(])(file:\/\/\/[^\s:()]{1,260}|[A-Za-z]:[\\/][^\s
 export function extractTopFaultCodePin(rawText = '', workspaceRoot = '') {
   const clean = String(rawText || '');
   if (!clean) return '';
-  const lines = clean.slice(0, 12000).split(/\r?\n/);
-  const limit = Math.min(lines.length, 40);
-  for (let i = 0; i < limit; i++) {
-    const ln = lines[i];
+  const headLines = clean.slice(0, 12000).split(/\r?\n/).slice(0, 40);
+  const candidateLines = clean.length > 12000
+    ? [...headLines, ...clean.slice(-16000).split(/\r?\n/).slice(-60)]
+    : (clean.split(/\r?\n/).length > 40 ? [...headLines, ...clean.split(/\r?\n/).slice(-60)] : headLines);
+  for (let i = 0; i < candidateLines.length; i++) {
+    const ln = candidateLines[i];
     if (!ln || ln.length > 400 || !ln.includes(':')) continue;
     const m = LINE_FRAME_RE.exec(ln);
     if (!m) continue;
@@ -417,10 +469,8 @@ export function maskTerminalOutput(rawOutput = '', exitCode = 0, options = {}) {
   options = safeOptions;
   const maxErrorLines = safeOptions.maxErrorLines || 25;
 
-  const normalizedRaw = normalizeTerminalRawText(rawOutput);
-
-  // Очистка секретов и ANSI-символов цветов/форматирования
-  const clean = redactSecretsInText(normalizedRaw).replace(ANSI_REGEX, '');
+  // Strip ANSI before normalizing \r progress lines and secret matching
+  const clean = cleanTerminalRawText(rawOutput);
   const allLines = clean.split('\n');
   const originalLines = allLines.length;
   const originalChars = clean.length;
@@ -478,8 +528,18 @@ export function maskTerminalOutput(rawOutput = '', exitCode = 0, options = {}) {
     // Успешное выполнение
     if (originalLines <= 12 && !cpuCompressed) {
       masked = clean.trim();
-    } else if (cpuCompressed && (wasCrushed || workingLines.length <= 28)) {
-      const displayLines = workingLines.length <= 28 ? workingLines : workingLines.slice(0, 28);
+    } else if (cpuCompressed) {
+      const maxCompressedLines = rtkProfile !== 'none' ? 48 : 36;
+      let displayLines = workingLines;
+      if (workingLines.length > maxCompressedLines) {
+        const headCount = Math.max(4, maxCompressedLines - 4);
+        const omitted = workingLines.length - headCount - 3;
+        displayLines = [
+          ...workingLines.slice(0, headCount),
+          `... (+${omitted} compressed lines omitted) ...`,
+          ...workingLines.slice(-3),
+        ];
+      }
       const displayText = displayLines.join('\n');
       const hiddenLines = Math.max(0, originalLines - displayLines.length);
       const hiddenChars = Math.max(0, originalChars - displayText.length);
@@ -677,14 +737,16 @@ export async function maskTerminalOutputSmart(rawOutput = '', exitCode = 0, opti
     if (!cfg.gpuEnabled || !cfg.gpuAutoDistillLogs) {
       return { ...base, gpuDistilled: false };
     }
+    const cleanForGpu = cleanTerminalRawText(rawOutput);
     const gpuRes = await distillText({
-      text: redactSecretsInText(rawOutput),
+      text: cleanForGpu,
       query: options.query || '',
       mode: exitCode !== 0 ? 'error_log' : 'general',
       maxOutputTokens: options.maxOutputTokens || 360,
       timeoutMs: options.gpuTimeoutMs || (options.hookMode ? 4500 : 12000),
       minFreeVramMb: options.minFreeVramMb ?? 5500,
       strictTimeout: Boolean(options.hookMode),
+      _skipAtFile: true,
     });
     if (gpuRes.ok && gpuRes.summary) {
       const header = exitCode !== 0
@@ -695,12 +757,12 @@ export async function maskTerminalOutputSmart(rawOutput = '', exitCode = 0, opti
         : '';
       let masked = `${header}\n${gpuRes.summary}${verbatimFault}`;
       let ccrHash = base.ccrHash || '';
-      const ccrActive = Boolean(options.enableCcr || options.ccrHub);
+      const ccrActive = options.enableCcr !== false && (Boolean(options.enableCcr || options.ccrHub) || base.originalChars >= 10000);
       if (ccrActive && !ccrHash && base.originalChars >= 1200) {
         try {
           const hub = options.ccrHub || knowledgeHub;
           const stored = hub?.storeCcrBlob?.({
-            text: redactSecretsInText(normalizeTerminalRawText(rawOutput)).replace(ANSI_REGEX, ''),
+            text: cleanForGpu,
             workspaceRoot: options.workspaceRoot || '',
             source: options.source || 'gpu_distill',
             commandHint: options.commandLine || options.query || '',
@@ -725,7 +787,7 @@ export async function maskTerminalOutputSmart(rawOutput = '', exitCode = 0, opti
         gpuDistilled: true,
         gpuModel: gpuRes.model,
         gpuLatencyMs: gpuRes.latencyMs,
-        ...(ccrHash ? { ccrHash } : {}),
+        ...(ccrActive && ccrHash ? { ccrHash } : {}),
       };
     }
   } catch {}
@@ -733,8 +795,23 @@ export async function maskTerminalOutputSmart(rawOutput = '', exitCode = 0, opti
   return { ...base, gpuDistilled: false };
 }
 
+function isObsMaskerMainEntry() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  const norm = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  let resolvedArg = path.resolve(entry);
+  let selfFile = fileURLToPath(import.meta.url);
+  try {
+    resolvedArg = realpathSync(resolvedArg);
+  } catch {}
+  try {
+    selfFile = realpathSync(selfFile);
+  } catch {}
+  return norm(resolvedArg) === norm(selfFile);
+}
+
 // Поддержка запуска из CLI: cmd 2>&1 | node core/obs-masker.mjs --stdin [--gpu|--no-gpu] [--force]
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isObsMaskerMainEntry()) {
   const cliArgs = process.argv.slice(2);
   const noGpuFlag = cliArgs.includes('--no-gpu');
   const forceMask = cliArgs.includes('--force');
