@@ -1,8 +1,11 @@
+import { ROOT_DIR, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+
+registerSuiteLifecycle(test);
 import {
   buildDocConfigReferenceGraph,
   buildSymbolCallGraph,
@@ -186,7 +189,7 @@ test('3. selectDiverseSlicesMMR filters overlapping and near-duplicate slices wh
 
 test('4. RamMemoryEngine lazy symbolGraph invalidation, getContextPack RepoGraph hint & ram_slice({ skeleton: true })', async () => {
   const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-ast-graph-'));
-  const ram = new RamMemoryEngine({ budgetMb: 128 });
+  const ram = new RamMemoryEngine({ budgetMb: 128, sqliteKnowledgeEnabled: false });
   try {
     const bigFile = makeBig400LineModule();
     fs.writeFileSync(path.join(tmpWs, 'budget.mjs'), bigFile, 'utf8');
@@ -440,7 +443,7 @@ test('7. detectArchitectureClusters partitions modules deterministically, comput
 
 test('8. RamMemoryEngine E2E: Blast Radius docRefs, Arch Graph in ContextPack, cache invalidation, and lazy ram_graph_query MCP', async () => {
   const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-graphify-e2e-'));
-  const ram = new RamMemoryEngine({ budgetMb: 128 });
+  const ram = new RamMemoryEngine({ budgetMb: 128, sqliteKnowledgeEnabled: false });
   try {
     fs.mkdirSync(path.join(tmpWs, 'core'), { recursive: true });
     fs.mkdirSync(path.join(tmpWs, 'auth'), { recursive: true });
@@ -534,7 +537,7 @@ test('8. RamMemoryEngine E2E: Blast Radius docRefs, Arch Graph in ContextPack, c
     for (const key of ['title', 'readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint']) {
       assert.ok(key in (graphTool.annotations || {}), `Missing annotation ${key}`);
     }
-    const repoMcpCfg = JSON.parse(fs.readFileSync(path.resolve('mcp_config.json'), 'utf8'));
+    const repoMcpCfg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'mcp_config.json'), 'utf8'));
     assert.equal(repoMcpCfg?.mcpServers?.['ram-memory']?.tools?.ram_graph_query?.eager, false);
 
     // executeMcpTool modes: path, clusters, god_nodes, doc_refs, explain
@@ -681,11 +684,26 @@ test('10. detectArchitectureClusters & findSurprisingConnections validate srcRel
     assert.equal(arch.ok, true);
     assert.ok(warnings.some((w) => w.includes('dupFn') && w.includes('expected 1, got 2')));
     assert.ok(warnings.some((w) => w.includes('ghostFn') && w.includes('expected 1, got 0')));
+    assert.equal(
+      arch.clusters.flatMap((c) => c.files || []).some((f) => String(f).includes('..')),
+      false,
+      'Clusters must reject traversal paths'
+    );
 
     const beforeBridgesWarnCount = warnings.length;
     const bridges = findSurprisingConnections(filesMap, arch, symbolGraph, null, { topN: 6 });
     assert.ok(Array.isArray(bridges));
     assert.ok(warnings.length > beforeBridgesWarnCount, 'findSurprisingConnections must also log callerDefs mismatch');
+    assert.equal(
+      bridges.some(
+        (b) =>
+          b.fromSymbol === 'badPathFn' ||
+          String(b.fromFile || '').includes('..') ||
+          String(b.toFile || '').includes('..')
+      ),
+      false,
+      'Bridges must reject badPathFn / traversal paths'
+    );
   } finally {
     console.warn = origWarn;
   }

@@ -1,11 +1,25 @@
-import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
+import { SUITE_CACHE_DIR, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-registerSuiteLifecycle(test);
+const prevTestStatePath = process.env.TUNNEL_TEST_STATE_PATH;
+const isoStatePath = path.join(SUITE_CACHE_DIR, 'ram-sota-router-state.json');
+fs.mkdirSync(SUITE_CACHE_DIR, { recursive: true });
+fs.writeFileSync(
+  isoStatePath,
+  JSON.stringify({
+    ramSotaEngines: true,
+    cpuMulticoreEnabled: true,
+    cpuMaxThreads: 4,
+    hardwareProfiled: true,
+    onboardingCompleted: true,
+  }),
+  'utf8'
+);
+process.env.TUNNEL_TEST_STATE_PATH = isoStatePath;
 
 import {
   CsrInvertedIndex,
@@ -22,6 +36,16 @@ import {
   shutdownCpuPool,
 } from '../core/cpu-worker-pool.mjs';
 import { RamMemoryEngine } from '../core/ram-memory-engine.mjs';
+
+registerSuiteLifecycle(test, {
+  cleanupFns: [
+    shutdownCpuPool,
+    () => {
+      if (prevTestStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+      else process.env.TUNNEL_TEST_STATE_PATH = prevTestStatePath;
+    },
+  ],
+});
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -283,7 +307,7 @@ test('4. EpisodicRepairIndex (RepairKV): archives pre-compaction facts and recal
 
   const recall = repair.recallFacts({
     convoId: 'conv-42',
-    wsPath: 'c:/repo/app',
+    wsPath: process.platform === 'win32' ? 'c:/repo/app' : 'C:/repo/app',
     query: 'Why did verifySessionToken fail with TypeError in authGuard.mjs?',
     topK: 3,
   });
@@ -296,6 +320,7 @@ test('4. EpisodicRepairIndex (RepairKV): archives pre-compaction facts and recal
 
 test('5. RamMemoryEngine integration: warmWorkspaceAsync zero-copy, speculative prefetch, prefix-stable slices & sota telemetry', async () => {
   const tmpWs = makeTempDir('ram-sota-arena-');
+  let ram = null;
   try {
     fs.mkdirSync(path.join(tmpWs, 'core'), { recursive: true });
     fs.mkdirSync(path.join(tmpWs, 'ui'), { recursive: true });
@@ -361,7 +386,7 @@ test('5. RamMemoryEngine integration: warmWorkspaceAsync zero-copy, speculative 
       ]
     );
 
-    const ram = new RamMemoryEngine({ budgetMb: 512 });
+    ram = new RamMemoryEngine({ budgetMb: 512 });
     const warmRes = await ram.warmWorkspaceAsync(tmpWs, { startWatcher: false });
     assert.equal(warmRes.ok, true);
     assert.ok(warmRes.filesLoaded >= 26);
@@ -371,9 +396,15 @@ test('5. RamMemoryEngine integration: warmWorkspaceAsync zero-copy, speculative 
     assert.equal(schedRes.ok, true);
     assert.equal(schedRes.scheduled, true);
 
-    await new Promise((r) => setTimeout(r, 90));
-
     const ws = ram.getOrCreateWorkspace(tmpWs);
+    const deadline = Date.now() + 1500;
+    while (
+      Date.now() < deadline &&
+      !(ws.symbolGraph && ws.simHashIndex?.has('core/baseContract.mjs') && ws.speculativeSkeletonCache.has('ui/checkoutView.mjs'))
+    ) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
     assert.ok(ws.symbolGraph, 'speculative prefetch must warm symbolGraph');
     assert.ok(ws.simHashIndex?.has('core/baseContract.mjs'), 'speculative prefetch must update simHashIndex');
     assert.ok(ws.speculativeSkeletonCache.has('ui/checkoutView.mjs'), 'speculative prefetch must cache reverseDep skeleton');
@@ -437,6 +468,7 @@ test('5. RamMemoryEngine integration: warmWorkspaceAsync zero-copy, speculative 
     assert.equal(afterEvictStats.sota.arenaBytes, 0);
     assert.equal(afterEvictStats.sota.csrBytes, 0);
   } finally {
+    try { ram?.close?.(); } catch {}
     await shutdownCpuPool();
     fs.rmSync(tmpWs, { recursive: true, force: true });
   }

@@ -1,3 +1,4 @@
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
@@ -6,6 +7,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+
+registerSuiteLifecycle(test);
 
 import {
   atomicWriteJsonSync,
@@ -284,9 +287,18 @@ test('6. LSP Bridge terminates spawned child process on initialize timeout', asy
 
 test('7 & 14. SqliteKnowledgeHub fallback locks, Sentinel merge, Quota migration, ShadowWorktree partial rollback', async () => {
   const tmpDir = mkTmp('amr-daemons-');
+  const prevCacheEnv = process.env.TUNNEL_CACHE_DIR;
+  process.env.TUNNEL_CACHE_DIR = tmpDir;
+  let hub = null;
+  let sentinel = null;
   try {
     // SqliteKnowledgeHub fallback + ReDoS deadline safety
-    const hub = new SqliteKnowledgeHub({ dbPath: path.join(tmpDir, 'hub.sqlite') });
+    hub = new SqliteKnowledgeHub({ dbPath: path.join(tmpDir, 'hub.sqlite') });
+    hub._ensureDb = () => {
+      hub.backend = 'json_fallback';
+      hub.db = null;
+      return null;
+    };
     hub.backend = 'json_fallback';
     hub.db = null;
     const stored = hub.storeCcrBlob({
@@ -296,6 +308,8 @@ test('7 & 14. SqliteKnowledgeHub fallback locks, Sentinel merge, Quota migration
     assert.equal(stored.ok, true);
     const ccr = hub.retrieveCcrBlob({ hash: stored.hash, query: 're:(a|a)+$' });
     assert.equal(ccr.ok, true);
+    assert.equal(hub.backend, 'json_fallback');
+    assert.equal(fs.existsSync(hub.jsonFallbackPath), true);
     hub.close();
 
     // Quota pacer legacy migration under lock
@@ -307,7 +321,7 @@ test('7 & 14. SqliteKnowledgeHub fallback locks, Sentinel merge, Quota migration
     assert.equal(rec.ok, true);
 
     // BackgroundSentinel symbol cards merge preserves concurrent additions
-    const sentinel = new BackgroundSentinel({ cacheDir: tmpDir });
+    sentinel = new BackgroundSentinel({ cacheDir: tmpDir });
     const cardsDir = path.join(tmpDir, 'sentinel');
     fs.mkdirSync(cardsDir, { recursive: true });
     // Smoke check merge behavior by ensuring runIdleSymbolCardsPass handles empty workspace cleanly
@@ -339,7 +353,11 @@ test('7 & 14. SqliteKnowledgeHub fallback locks, Sentinel merge, Quota migration
     assert.equal(listed.length, 1);
     discardShadowWorktree({ id: wt.id, workspaceRoot: repoDir, cacheDir: tmpDir });
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    try { sentinel?.stopDaemonLoop?.(); } catch {}
+    try { hub?.close?.(); } catch {}
+    if (prevCacheEnv === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCacheEnv;
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   }
 });
 

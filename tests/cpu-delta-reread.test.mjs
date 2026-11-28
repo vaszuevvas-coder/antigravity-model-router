@@ -241,15 +241,17 @@ test('PostToolUse edit_file preserves snapshot via markFileEditedForDelta & inva
     });
     assert.equal(r1.allow, true);
 
-    const v2 = editFourLines(v1);
+    const origStat = fs.statSync(targetFile);
+    const v2 = v1.replace('hk1_step_25', 'HK2_STEP_25');
+    assert.equal(Buffer.byteLength(v2, 'utf8'), Buffer.byteLength(v1, 'utf8'));
     fs.writeFileSync(targetFile, v2, 'utf8');
+    fs.utimesSync(targetFile, origStat.atime, origStat.mtime);
 
     await handlePostToolUse(
       {
-        toolName: 'edit_file',
-        toolArgs: { TargetFile: targetFile },
+        toolCall: { name: 'edit_file', args: { Path: targetFile } },
         conversationId: convoId,
-        workspaceRoot: tmpDir,
+        workspacePaths: [tmpDir],
       },
       { readDedup: true, selfVerify: false, testImpact: false, blastRadius: false, skillCrystallize: false }
     );
@@ -262,7 +264,9 @@ test('PostToolUse edit_file preserves snapshot via markFileEditedForDelta & inva
       stepIdx: 2,
     });
     assert.equal(r2.allow, false);
+    assert.equal(r2.duplicate, false);
     assert.equal(r2.deltaCompressed, true);
+    assert.ok(r2.reason.includes('HK2_STEP_25'));
 
     // Explicit invalidation must remove snapshot & cache
     invalidateReadCacheForFile(targetFile);

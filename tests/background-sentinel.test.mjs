@@ -1,4 +1,4 @@
-import { ROOT_DIR, makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
+import { ROOT_DIR, SUITE_CACHE_DIR, makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -6,8 +6,30 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { atomicWriteJsonSync, withFileLockSync } from '../core/safe-json.mjs';
 
 registerSuiteLifecycle(test);
+
+function cleanupTurnCacheEntries(turnCachePath, matchFn) {
+  try {
+    if (!fs.existsSync(turnCachePath)) return;
+    withFileLockSync(turnCachePath, () => {
+      if (!fs.existsSync(turnCachePath)) return;
+      const cur = JSON.parse(fs.readFileSync(turnCachePath, 'utf8'));
+      if (!cur?.turns || typeof cur.turns !== 'object') return;
+      let removed = false;
+      for (const k of Object.keys(cur.turns)) {
+        if (matchFn(k)) {
+          delete cur.turns[k];
+          removed = true;
+        }
+      }
+      if (removed) {
+        atomicWriteJsonSync(turnCachePath, cur);
+      }
+    });
+  } catch {}
+}
 
 import { estimateTaskGradeAndThinkingBudget, detectPromptIntentSignals } from '../core/tool-pruner.mjs';
 import { handlePreInvocation, handlePreToolUse } from '../core/hook-runner.mjs';
@@ -77,7 +99,7 @@ test('1. Two-Phase ask_question Gate: prevAskQuestionCalled false vs true vs und
 
   // 1d) Full E2E hook-runner flow: Read-Only -> Short Approval (Two-Phase Gate) -> ask_question -> Short Approval (Execute)
   const convoId = `conv-two-phase-${process.pid}-${Date.now()}`;
-  const turnCachePath = path.join(ROOT_DIR, '.cache', 'pre-invocation-turn.json');
+  const turnCachePath = path.join(SUITE_CACHE_DIR, 'pre-invocation-turn.json');
   const tmpWs = makeTempDir('amr-twophase-ws-');
   fs.writeFileSync(path.join(tmpWs, 'app.mjs'), 'export const x = 1;\n', 'utf8');
   const getInjectedMsg = (res) =>
@@ -143,17 +165,7 @@ test('1. Two-Phase ask_question Gate: prevAskQuestionCalled false vs true vs und
     assert.match(getInjectedMsg(turn3), /\[Plan Approved Follow-Up/);
   } finally {
     fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
-    try {
-      if (fs.existsSync(turnCachePath)) {
-        const cur = JSON.parse(fs.readFileSync(turnCachePath, 'utf8'));
-        if (cur?.turns && typeof cur.turns === 'object') {
-          for (const k of Object.keys(cur.turns)) {
-            if (k.includes(convoId)) delete cur.turns[k];
-          }
-          fs.writeFileSync(turnCachePath, JSON.stringify(cur, null, 2), 'utf8');
-        }
-      }
-    } catch {}
+    cleanupTurnCacheEntries(turnCachePath, (k) => k.includes(convoId));
   }
 });
 
@@ -1012,7 +1024,7 @@ test('10. Orchestrator Synergy Persistence: Carbon Medium M/L/XL selector tips &
   // 2) Multi-step PreInvocation retains Post-Scout Orchestrator reminder across 3+ scout steps until ask_question is called
   const tmpWs = makeTempDir('amr-orch-carry-');
   const convoId = `conv-orch-carry-${process.pid}-${Date.now()}`;
-  const turnCachePath = path.join(ROOT_DIR, '.cache', 'pre-invocation-turn.json');
+  const turnCachePath = path.join(SUITE_CACHE_DIR, 'pre-invocation-turn.json');
   fs.writeFileSync(path.join(tmpWs, 'modA.mjs'), 'export const a = 1;\n', 'utf8');
   fs.writeFileSync(path.join(tmpWs, 'modB.mjs'), 'export const b = 2;\n', 'utf8');
 
@@ -1080,17 +1092,7 @@ test('10. Orchestrator Synergy Persistence: Carbon Medium M/L/XL selector tips &
     assert.doesNotMatch(postAskEph, /\[Post-Scout AI Triage/);
   } finally {
     try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 10, retryDelay: 60 }); } catch {}
-    try {
-      if (fs.existsSync(turnCachePath)) {
-        const cur = JSON.parse(fs.readFileSync(turnCachePath, 'utf8'));
-        if (cur?.turns && typeof cur.turns === 'object') {
-          for (const k of Object.keys(cur.turns)) {
-            if (k.startsWith(convoId)) delete cur.turns[k];
-          }
-          fs.writeFileSync(turnCachePath, JSON.stringify(cur, null, 2), 'utf8');
-        }
-      }
-    } catch {}
+    cleanupTurnCacheEntries(turnCachePath, (k) => k.startsWith(convoId));
   }
 });
 
@@ -1155,6 +1157,7 @@ test('11. Shadow Guard surfaces structured clonePairs details for SimHash duplic
 test('12. Engine A: Co-Change alerts fire only for uncommitted git files and stay clean after commit', async () => {
   const tmpWs = makeTempDir('amr-sentinel-cochange-');
   const tmpCache = makeTempDir('amr-sentinel-cochange-cache-');
+  let s = null;
 
   try {
     execFileSync('git', ['init'], { cwd: tmpWs, windowsHide: true });
@@ -1172,7 +1175,7 @@ test('12. Engine A: Co-Change alerts fire only for uncommitted git files and sta
 
     // Uncommitted edit to module-a.mjs without module-b.mjs MUST trigger a Co-Change alert
     fs.writeFileSync(fileA, 'export const verA = 4;\n', 'utf8');
-    const s = new BackgroundSentinel({ cacheDir: tmpCache });
+    s = new BackgroundSentinel({ cacheDir: tmpCache });
     s.notifyFileChanged(tmpWs, 'module-a.mjs');
     const dirtyRes = await s.runShadowGuardPass(tmpWs);
     assert.equal(dirtyRes.coChangeAlerts.length, 1);
@@ -1190,6 +1193,7 @@ test('12. Engine A: Co-Change alerts fire only for uncommitted git files and sta
     assert.equal(cleanRes.warnCount, 0);
     assert.equal(cleanRes.status, 'clean');
   } finally {
+    try { s?.stopDaemonLoop?.(); } catch {}
     try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 10, retryDelay: 60 }); } catch {}
     try { fs.rmSync(tmpCache, { recursive: true, force: true, maxRetries: 10, retryDelay: 60 }); } catch {}
   }

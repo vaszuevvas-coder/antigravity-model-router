@@ -27,20 +27,31 @@ import { RamMemoryEngine } from '../core/ram-memory-engine.mjs';
 import { collectAndDetectStack } from '../skills/deep-stress-auditor/scripts/lib/stack-detector.mjs';
 import { runStressAudit } from '../skills/deep-stress-auditor/scripts/run-stress-audit.mjs';
 
-const TURN_CACHE_FILE = path.join(SUITE_CACHE_DIR, 'turn-context.json');
-const SWARM_ROLES_FILE = path.join(ROOT_DIR, '.cache', 'swarm-roles.json');
+import { atomicWriteJsonSync, withFileLockSync } from '../core/safe-json.mjs';
+
+const TURN_CACHE_FILE = path.join(SUITE_CACHE_DIR, 'pre-invocation-turn.json');
+const SWARM_ROLES_FILE = path.join(SUITE_CACHE_DIR, 'swarm-roles.json');
 
 function cleanupConvoCache(prefix) {
   for (const cacheFile of [TURN_CACHE_FILE, SWARM_ROLES_FILE]) {
     try {
       if (!fs.existsSync(cacheFile)) continue;
-      const parsed = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
-      const bucketKey = parsed?.turns ? 'turns' : parsed?.roles ? 'roles' : '';
-      if (!bucketKey) continue;
-      for (const k of Object.keys(parsed[bucketKey])) {
-        if (k.includes(prefix)) delete parsed[bucketKey][k];
-      }
-      fs.writeFileSync(cacheFile, JSON.stringify(parsed, null, 2), 'utf8');
+      withFileLockSync(cacheFile, () => {
+        if (!fs.existsSync(cacheFile)) return;
+        const parsed = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+        const bucketKey = parsed?.turns ? 'turns' : parsed?.roles ? 'roles' : '';
+        if (!bucketKey) return;
+        let removed = false;
+        for (const k of Object.keys(parsed[bucketKey])) {
+          if (k.includes(prefix)) {
+            delete parsed[bucketKey][k];
+            removed = true;
+          }
+        }
+        if (removed) {
+          atomicWriteJsonSync(cacheFile, parsed);
+        }
+      });
     } catch {}
   }
 }
@@ -95,6 +106,19 @@ test('1. Pre-Task Gates: confirmThreshold=ALL overrides synergy, 2nd edit stays 
     assert.equal(deny1.decision, 'deny');
     assert.equal(deny2.decision, 'deny');
 
+    const exitDenyBeforeAsk = await handlePreToolUse(
+      {
+        conversationId: cAll,
+        workspacePaths: [tmpWs],
+        modelName: 'Orchestrator (Neon)',
+        toolName: 'exit_plan_mode',
+        args: { plan: 'Stage 1' },
+      },
+      { confirmBeforeRun: true, confirmThreshold: 'ALL', orchestratorSmartSynergy: true }
+    );
+    assert.equal(exitDenyBeforeAsk.decision, 'deny');
+    assert.match(exitDenyBeforeAsk.reason, /Pre-Task Gate Guard \(Orchestrator\)/);
+
     await handlePreToolUse(
       {
         conversationId: cAll,
@@ -115,6 +139,18 @@ test('1. Pre-Task Gates: confirmThreshold=ALL overrides synergy, 2nd edit stays 
     );
     assert.equal(allowAfter.decision, 'allow');
 
+    const exitAllowAfterAsk = await handlePreToolUse(
+      {
+        conversationId: cAll,
+        workspacePaths: [tmpWs],
+        modelName: 'Orchestrator (Neon)',
+        toolName: 'exit_plan_mode',
+        args: { plan: 'Stage 1' },
+      },
+      { confirmBeforeRun: true, confirmThreshold: 'ALL', orchestratorSmartSynergy: true }
+    );
+    assert.equal(exitAllowAfterAsk.decision, 'allow');
+
     // Orchestrator [plan review due] allows exit_plan_mode without extra gate
     const cReview = `${tag}-review`;
     await handlePreInvocation(
@@ -125,12 +161,16 @@ test('1. Pre-Task Gates: confirmThreshold=ALL overrides synergy, 2nd edit stays 
         lastUserInput: '[plan review due] Продолжай этап 2',
         modelName: 'Orchestrator (Neon)',
       },
-      { confirmBeforeRun: true, confirmThreshold: 'ALL', orchestratorSmartSynergy: false, ramCacheEnabled: false }
+      { confirmBeforeRun: true, confirmThreshold: 'ALL', orchestratorSmartSynergy: false, ramCacheEnabled: false, thinkingLimiter: true }
     );
+    const turnCacheAfterReview = JSON.parse(fs.readFileSync(TURN_CACHE_FILE, 'utf8'));
+    const reviewTurnEntry = Object.entries(turnCacheAfterReview?.turns || {}).find(([k]) => k === cReview || k.startsWith(`${cReview}__`))?.[1];
+    assert.equal(reviewTurnEntry?.isPlanReview, true);
     const allowReviewExit = await handlePreToolUse(
       {
         conversationId: cReview,
         workspacePaths: [tmpWs],
+        lastUserInput: '[plan review due] Продолжай этап 2',
         toolName: 'exit_plan_mode',
         args: { plan: 'Stage 2' },
       },
