@@ -1,10 +1,11 @@
+import { ROOT_DIR, SUITE_CACHE_DIR, makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+
+registerSuiteLifecycle(test);
 
 import {
   evaluateSelectorMatchForTask,
@@ -20,13 +21,7 @@ import { estimateTaskGradeAndThinkingBudget } from '../core/tool-pruner.mjs';
 import { checkCommandSecurity, checkFileSecurity, redactSecretsInText } from '../core/security-guard.mjs';
 import { DEPRECATED_STATE_KEYS, stripDeprecatedStateKeys } from '../core/router-cli.mjs';
 import { buildWpfFloatingHudScript, isPidAlive } from '../core/floating-hud.mjs';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT_DIR = path.resolve(__dirname, '..');
-
-function makeTempDir(prefix = 'amr-sec-depth-') {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
+import { DEFAULT_STATE } from '../sidecars/panel/lib/panel-state-skills.mjs';
 
 const ORCHESTRATOR_EXPLICIT_DEPTH_RE = /^Orchestrator\s*\(\s*(?:Neon|Carbon|Argon)\s*·\s*(?:Низкий|Средний|Высокий|XHigh)(?:\/(?:Низкий|Средний|Высокий|XHigh))?(?:\s*\/\s*(?:Neon|Carbon|Argon)\s*·\s*(?:Низкий|Средний|Высокий|XHigh)(?:\/(?:Низкий|Средний|Высокий|XHigh))?)*\s*\)$/i;
 
@@ -444,11 +439,18 @@ test('Suite C: ag-cli.mjs subcommands, router-cli stripDeprecatedStateKeys & flo
       'utf8'
     );
 
+    const cliStatePath = path.join(repoDir, '.isolated-router-state.json');
     const runCli = (args) =>
       execFileSync(process.execPath, [agCliPath, ...args], {
         cwd: repoDir,
         encoding: 'utf8',
         timeout: 15000,
+        env: {
+          ...process.env,
+          TUNNEL_CACHE_DIR: SUITE_CACHE_DIR,
+          TUNNEL_TEST_ISOLATE_INSTALLED: '1',
+          TUNNEL_TEST_STATE_PATH: cliStatePath,
+        },
       });
 
     const repomapOut = runCli(['repomap', repoDir]);
@@ -499,6 +501,7 @@ test('Suite C: ag-cli.mjs subcommands, router-cli stripDeprecatedStateKeys & flo
     runtimeFile: "C:\\O'Brien\\runtime.json",
     positionFile: "C:\\O'Brien\\position.json",
     panelTheme: 'studio_titanium',
+    lang: 'ru',
   });
   assert.ok(fallbackDarkScript.startsWith('\uFEFF'), 'WPF script must start with UTF-8 BOM');
   assert.match(fallbackDarkScript, /\$ProgressFile = 'C:\\O''Brien\\progress\.json'/);
@@ -512,6 +515,7 @@ test('Suite C: ag-cli.mjs subcommands, router-cli stripDeprecatedStateKeys & flo
     runtimeFile: 'C:\\tmp\\r.json',
     positionFile: 'C:\\tmp\\pos.json',
     panelTheme: 'glass_teal',
+    lang: 'ru',
   });
   assert.ok(darkScript.startsWith('\uFEFF'));
   assert.match(darkScript, /#E81E202B/);
@@ -782,21 +786,40 @@ test('Suite C: Security Firewall env-exfil, Config Protection router-state.json,
   const rtkFlood = checkCommandSecurity({ commandLine: 'Get-ChildItem -Recurse' });
   assert.equal(rtkFlood.allow, false);
 
-  // 4. Sub: Pro / Optimal consistency when subscriptionTier is omitted or 'pro'
+  // 4. Sub: Pro / Optimal consistency for Pro, legacy omitted subscriptionTier, and DEFAULT_STATE
   const proTriage = estimateTaskGradeAndThinkingBudget(
     'Проведи рефакторинг core/hook-runner.mjs, core/tool-pruner.mjs, core/model-profile.mjs и core/swarm-controller.mjs',
     { subscriptionTier: 'pro', uiLanguage: 'ru', confirmBeforeRun: true, confirmThreshold: 'M' },
     { wsPath: ROOT_DIR }
   );
   assert.match(proTriage.budgetHint, /Sub: Pro \(max: Neon, no Carbon\)/);
-  assert.doesNotMatch(proTriage.budgetHint, /Sub: Pro \(max: Neon, no Carbon\)[^\n]*Optimal:[^\n]*Carbon/);
+  assert.doesNotMatch(proTriage.selectorEval.recommendedRu, /\bCarbon\b/i);
+  assert.doesNotMatch(proTriage.optionsBlueprint?.formattedBlueprint || '', /\bCarbon\b/i);
+  const proHintRecommendations = proTriage.budgetHint
+    .replace(/Sub: Pro \(max: Neon, no Carbon\)/g, '')
+    .replace(/NEVER recommend Carbon on Pro/g, '');
+  assert.doesNotMatch(proHintRecommendations, /\bCarbon\b/i);
 
   const defaultOmittedTriage = estimateTaskGradeAndThinkingBudget(
     'Проведи рефакторинг core/hook-runner.mjs, core/tool-pruner.mjs, core/model-profile.mjs и core/swarm-controller.mjs',
     { uiLanguage: 'ru', confirmBeforeRun: true, confirmThreshold: 'M' },
     { wsPath: ROOT_DIR }
   );
-  assert.doesNotMatch(defaultOmittedTriage.budgetHint, /Sub: Pro \(max: Neon, no Carbon\)[^\n]*Optimal:[^\n]*Carbon/);
+  assert.match(defaultOmittedTriage.budgetHint, /Sub: Ultra/);
+  assert.doesNotMatch(defaultOmittedTriage.budgetHint, /Sub: Pro/);
+  assert.match(defaultOmittedTriage.selectorEval.recommendedRu, /\bCarbon\b/i);
+
+  assert.equal(DEFAULT_STATE.subscriptionTier, 'pro');
+  const freshDefaultTriage = estimateTaskGradeAndThinkingBudget(
+    'Проведи рефакторинг core/hook-runner.mjs, core/tool-pruner.mjs, core/model-profile.mjs и core/swarm-controller.mjs',
+    { ...DEFAULT_STATE, uiLanguage: 'ru', confirmBeforeRun: true, confirmThreshold: 'M' },
+    { wsPath: ROOT_DIR }
+  );
+  assert.match(freshDefaultTriage.budgetHint, /Sub: Pro \(max: Neon, no Carbon\)/);
+  const freshHintRecommendations = freshDefaultTriage.budgetHint
+    .replace(/Sub: Pro \(max: Neon, no Carbon\)/g, '')
+    .replace(/NEVER recommend Carbon on Pro/g, '');
+  assert.doesNotMatch(freshHintRecommendations, /\bCarbon\b/i);
 
   // 5. Subagent Model enum guard denies invalid model names like "hydrogen"
   const { handlePreToolUse } = await import('../core/hook-runner.mjs');

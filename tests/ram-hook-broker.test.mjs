@@ -380,6 +380,10 @@ test('6. IPC /gpu/chat client disconnect abort & postRamDaemonJson signal/stopOn
 
   let observedSignal = null;
   let chatFinished = false;
+  let resolveChatStarted;
+  const chatStarted = new Promise((r) => { resolveChatStarted = r; });
+  let resolveChatDone;
+  const chatDone = new Promise((r) => { resolveChatDone = r; });
   const engine = new RamMemoryEngine({ budgetMb: 64 });
   await engine.warmWorkspaceAsync(tmpWs, { startWatcher: false });
 
@@ -390,8 +394,10 @@ test('6. IPC /gpu/chat client disconnect abort & postRamDaemonJson signal/stopOn
       runLocalProjectChatFn: ({ signal }) =>
         new Promise((resolve) => {
           observedSignal = signal;
+          resolveChatStarted();
           const finish = (val) => {
             chatFinished = true;
+            resolveChatDone();
             resolve(val);
           };
           if (signal?.aborted) return finish({ ok: false, aborted: true, answer: '' });
@@ -405,6 +411,10 @@ test('6. IPC /gpu/chat client disconnect abort & postRamDaemonJson signal/stopOn
   let d1Hits = 0;
   let d2Hits = 0;
   let d1ClosedEarly = false;
+  let resolveD1Ready;
+  const d1Ready = new Promise((r) => { resolveD1Ready = r; });
+  let resolveD1Closed;
+  const d1Closed = new Promise((r) => { resolveD1Closed = r; });
   const daemon1 = http.createServer((req, res) => {
     d1Hits += 1;
     let body = '';
@@ -412,8 +422,12 @@ test('6. IPC /gpu/chat client disconnect abort & postRamDaemonJson signal/stopOn
     req.on('end', () => {
       if (d1Hits === 1) {
         res.on('close', () => {
-          if (!res.writableEnded) d1ClosedEarly = true;
+          if (!res.writableEnded) {
+            d1ClosedEarly = true;
+            resolveD1Closed();
+          }
         });
+        resolveD1Ready();
         const t = setTimeout(() => {
           if (!res.destroyed && !res.writableEnded) {
             res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -440,31 +454,25 @@ test('6. IPC /gpu/chat client disconnect abort & postRamDaemonJson signal/stopOn
 
     // 6a) Disconnecting HTTP client on /gpu/chat must abort signal inside runLocalProjectChatFn
     const payload = JSON.stringify({ wsPath: tmpWs, query: 'ping' });
-    await new Promise((resolveDone) => {
-      const req = http.request({
-        hostname: '127.0.0.1',
-        port: server.address().port,
-        path: '/gpu/chat',
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Content-Length': Buffer.byteLength(payload),
-        },
-      });
-      req.on('error', () => {});
-      req.write(payload);
-      req.end(() => {
-        setTimeout(() => {
-          try { req.destroy(); } catch {}
-          resolveDone();
-        }, 35);
-      });
+    const req = http.request({
+      hostname: '127.0.0.1',
+      port: server.address().port,
+      path: '/gpu/chat',
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(payload),
+      },
     });
+    req.on('error', () => {});
+    req.write(payload);
+    req.end();
 
-    for (let i = 0; i < 40 && !chatFinished; i++) {
-      await new Promise((r) => setTimeout(r, 15));
-    }
+    await Promise.race([chatStarted, new Promise((r) => setTimeout(r, 2000))]);
+    try { req.destroy(); } catch {}
+    await Promise.race([chatDone, new Promise((r) => setTimeout(r, 1500))]);
     assert.ok(observedSignal, 'runLocalProjectChatFn must receive AbortSignal');
+    assert.equal(chatFinished, true, 'runLocalProjectChatFn must finish on client disconnect');
     assert.equal(observedSignal.aborted, true, 'Disconnecting client must abort /gpu/chat signal');
 
     // 6b) postRamDaemonJson with AbortSignal stops immediately and never falls through to daemon2
@@ -473,14 +481,15 @@ test('6. IPC /gpu/chat client disconnect abort & postRamDaemonJson signal/stopOn
       { pid: process.pid, port: daemon2.address().port, token: 't2' },
     ];
     const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), 35);
-    const abortRes = await postRamDaemonJson('/gpu/chat', { query: 'test' }, 5000, {
+    const abortPromise = postRamDaemonJson('/gpu/chat', { query: 'test' }, 5000, {
       signal: ac.signal,
       stopOnResponse: true,
       candidates,
     });
-    clearTimeout(timer);
-    await new Promise((r) => setTimeout(r, 25));
+    await Promise.race([d1Ready, new Promise((r) => setTimeout(r, 2000))]);
+    ac.abort();
+    const abortRes = await abortPromise;
+    await Promise.race([d1Closed, new Promise((r) => setTimeout(r, 1500))]);
     assert.equal(abortRes?.aborted, true);
     assert.equal(d1Hits, 1);
     assert.equal(d2Hits, 0, 'Aborted postRamDaemonJson must not query second daemon');
@@ -495,10 +504,15 @@ test('6. IPC /gpu/chat client disconnect abort & postRamDaemonJson signal/stopOn
     assert.equal(errRes?.error, 'Ollama down');
     assert.equal(d2Hits, 0, 'stopOnResponse must not retry second daemon on structured ok:false');
   } finally {
-    try { engine.evict('all'); } catch {}
-    try { server.closeAllConnections?.(); server.close(); } catch {}
-    try { daemon1.closeAllConnections?.(); daemon1.close(); } catch {}
-    try { daemon2.closeAllConnections?.(); daemon2.close(); } catch {}
+    try { engine.close(); } catch {}
+    try { server.closeAllConnections?.(); } catch {}
+    try { daemon1.closeAllConnections?.(); } catch {}
+    try { daemon2.closeAllConnections?.(); } catch {}
+    await Promise.all([
+      new Promise((r) => server.close(() => r())),
+      new Promise((r) => daemon1.close(() => r())),
+      new Promise((r) => daemon2.close(() => r())),
+    ]);
     fs.rmSync(tmpWs, { recursive: true, force: true });
   }
 });

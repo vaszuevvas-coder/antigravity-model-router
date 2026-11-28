@@ -1095,23 +1095,39 @@ test('57. Adaptive GPU Model Cascade: VRAM tier pairs, HF fallback download, aut
     assert.match(path.basename(p06.binPath), /^gpu-vectors-[a-f0-9]+\.bin$/);
     assert.match(path.basename(p4b.binPath), /^gpu-vectors-[a-f0-9]+\.bin$/);
 
+    const testDim = loadGpuConfig().gpuEmbedDim || 512;
+    const vec06 = new Int8Array(testDim);
+    vec06[0] = 10;
+    vec06[1] = 20;
     const store06 = loadWorkspaceVectorStore(tmpWs, 'qwen3-embedding:0.6b', { cacheDir: tmpCache });
-    store06.dim = 4;
-    store06.files.set('a.mjs', { sha1: 's1', chunks: [{ startLine: 1, endLine: 2, vec: new Int8Array([10, 20, 30, 40]) }] });
+    store06.dim = testDim;
+    store06.files.set('a.mjs', { sha1: 's1', chunks: [{ startLine: 1, endLine: 2, vec: vec06 }] });
     saveWorkspaceVectorStore(tmpWs, store06);
 
+    const vec4b = new Int8Array(testDim);
+    vec4b[0] = 50;
+    vec4b[1] = 60;
     const store4b = loadWorkspaceVectorStore(tmpWs, 'qwen3-embedding:4b', { cacheDir: tmpCache });
     assert.equal(store4b.files.size, 0);
-    store4b.dim = 4;
-    store4b.files.set('b.mjs', { sha1: 's2', chunks: [{ startLine: 1, endLine: 3, vec: new Int8Array([50, 60, 70, 80]) }] });
+    store4b.dim = testDim;
+    store4b.files.set('b.mjs', { sha1: 's2', chunks: [{ startLine: 1, endLine: 3, vec: vec4b }] });
     saveWorkspaceVectorStore(tmpWs, store4b);
 
-    const reloaded06 = loadWorkspaceVectorStore(tmpWs, 'qwen3-embedding:0.6b', { cacheDir: tmpCache });
-    const reloaded4b = loadWorkspaceVectorStore(tmpWs, 'qwen3-embedding:4b', { cacheDir: tmpCache });
+    assert.equal(fs.existsSync(path.join(tmpCache, path.basename(p06.metaPath))), true);
+    assert.equal(fs.existsSync(path.join(tmpCache, path.basename(p06.binPath))), true);
+    assert.equal(fs.existsSync(path.join(tmpCache, path.basename(p4b.metaPath))), true);
+    assert.equal(fs.existsSync(path.join(tmpCache, path.basename(p4b.binPath))), true);
+
+    const reloaded06 = loadWorkspaceVectorStore(tmpWs, 'qwen3-embedding:0.6b', { cacheDir: tmpCache, forceReload: true });
+    const reloaded4b = loadWorkspaceVectorStore(tmpWs, 'qwen3-embedding:4b', { cacheDir: tmpCache, forceReload: true });
+    assert.notEqual(reloaded06, store06);
+    assert.notEqual(reloaded4b, store4b);
     assert.equal(reloaded06.files.has('a.mjs'), true);
     assert.equal(reloaded06.files.has('b.mjs'), false);
+    assert.equal(reloaded06.files.get('a.mjs')?.chunks?.[0]?.vec?.[0], 10);
     assert.equal(reloaded4b.files.has('b.mjs'), true);
     assert.equal(reloaded4b.files.has('a.mjs'), false);
+    assert.equal(reloaded4b.files.get('b.mjs')?.chunks?.[0]?.vec?.[0], 50);
   } finally {
     fs.rmSync(tmpWs, { recursive: true, force: true });
     fs.rmSync(tmpCache, { recursive: true, force: true });
@@ -1247,12 +1263,15 @@ test('50. Wave 3 GPU & Ollama: HF mirror preference, persistent pull errors, cus
     fs.mkdirSync(path.join(wsDir, 'src'), { recursive: true });
     fs.writeFileSync(path.join(wsDir, 'src', 'auth.mjs'), 'export function verifyJwtToken(tok) {\n  return Boolean(tok);\n}\n', 'utf8');
     fs.writeFileSync(path.join(wsDir, 'src', 'routes.mjs'), "import { verifyJwtToken } from './auth.mjs';\nexport const ok = verifyJwtToken('x');\n", 'utf8');
-    const ram = new RamMemoryEngine();
-    ram.warmWorkspace(wsDir, { startWatcher: false });
-    const pack = ram.buildGroundedChatPack(wsDir, 'Объясни работу модуля и риски', { focusFile: 'src/auth.mjs' });
-    assert.ok(pack.sources.some((s) => s.file === 'src/auth.mjs'), 'focusFile must be included in grounded RAG sources');
-    assert.ok(pack.formatted.includes('src/auth.mjs'), 'focusFile code slice must be embedded in RAG context');
-    ram.close();
+    const ram = new RamMemoryEngine({ startWatcher: false });
+    try {
+      ram.warmWorkspace(wsDir, { startWatcher: false });
+      const pack = ram.buildGroundedChatPack(wsDir, 'Объясни работу модуля и риски', { focusFile: 'src/auth.mjs' });
+      assert.ok(pack.sources.some((s) => s.file === 'src/auth.mjs'), 'focusFile must be included in grounded RAG sources');
+      assert.ok(pack.formatted.includes('src/auth.mjs'), 'focusFile code slice must be embedded in RAG context');
+    } finally {
+      ram.close();
+    }
   } finally {
     fs.rmSync(customRoot, { recursive: true, force: true });
   }

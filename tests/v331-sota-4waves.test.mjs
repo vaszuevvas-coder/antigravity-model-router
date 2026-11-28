@@ -1,8 +1,11 @@
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+
+registerSuiteLifecycle(test);
 
 import {
   computeDiffReuseMetrics,
@@ -241,13 +244,14 @@ test('Wave 2: Graphify v2 EXTRACTED/INFERRED/AMBIGUOUS confidence, topologyHash,
     const h2 = computeGraphTopologyHash(['b', 'a'], ['0->1'], { ambiguousScale: 0.25 });
     assert.equal(h1, h2);
 
-    const ram = new RamMemoryEngine({ budgetMb: 128 });
+    const ram = new RamMemoryEngine({ budgetMb: 128, sqliteKnowledgeEnabled: false, startWatcher: false });
     try {
-      const report = ram.queryKnowledgeGraph(tmpWs, { mode: 'report' });
+      const report = ram.queryKnowledgeGraph(tmpWs, { mode: 'report', startWatcher: false });
       assert.equal(report.ok, true);
       assert.match(report.topologyHash, /^v1:[0-9a-f]{24}$/);
 
-      const symGraph = buildSymbolCallGraph(ram.ensureWarm(tmpWs).files);
+      const ws = ram.ensureWarm(tmpWs, { startWatcher: false });
+      const symGraph = buildSymbolCallGraph(ws.files);
       const checkoutEdges = symGraph.calleesOf.get('runCheckout');
       assert.ok(checkoutEdges);
       const edgeList = Array.from(checkoutEdges.values());
@@ -256,15 +260,15 @@ test('Wave 2: Graphify v2 EXTRACTED/INFERRED/AMBIGUOUS confidence, topologyHash,
       assert.equal(jwtEdge?.confidence, 'EXTRACTED');
       assert.equal(ambigEdge?.confidence, 'AMBIGUOUS');
 
-      const arch = detectArchitectureClusters(ram.ensureWarm(tmpWs).files, ram.ensureWarm(tmpWs).forwardDeps, ram.ensureWarm(tmpWs).reverseDeps, {
+      const arch = detectArchitectureClusters(ws.files, ws.forwardDeps, ws.reverseDeps, {
         symbolGraph: symGraph,
       });
-      const bridges = findSurprisingConnections(ram.ensureWarm(tmpWs).files, arch, symGraph, ram.ensureWarm(tmpWs).forwardDeps);
+      const bridges = findSurprisingConnections(ws.files, arch, symGraph, ws.forwardDeps);
       assert.ok(bridges.length >= 1);
       const qs = suggestArchitectureQuestions(arch, bridges);
       assert.ok(Array.isArray(qs));
 
-      const affected = queryAffectedBlastGraph(ram.ensureWarm(tmpWs).files, 'auth/token.mjs', {
+      const affected = queryAffectedBlastGraph(ws.files, 'auth/token.mjs', {
         symbolGraph: symGraph,
         maxDepth: 4,
       });
@@ -428,7 +432,10 @@ test('Wave 4: agentskills.io Spec Validator, A/B Eval Benchmark Harness, Caveman
     const enDebt = scanShortcutDebt(tmpDir, { lang: 'en' });
     assert.match(enDebt.formatted, /Shortcut Debt Ledger/);
 
-    const badRegexGrade = gradeOutputsAgainstAssertions([{ name: 'out.txt', text: 'hello', size: 5 }], ['regex:[unclosed']);
+    const badRegexDir = path.join(tmpDir, 'bad-regex-out');
+    fs.mkdirSync(badRegexDir, { recursive: true });
+    fs.writeFileSync(path.join(badRegexDir, 'out.txt'), 'hello', 'utf8');
+    const badRegexGrade = gradeOutputsAgainstAssertions(badRegexDir, ['regex:[unclosed']);
     assert.equal(badRegexGrade.pass_rate, 0);
     assert.match(badRegexGrade.assertion_results[0].evidence, /Invalid regex pattern/);
 

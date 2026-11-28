@@ -527,10 +527,10 @@ export async function critiqueEditedDiffLocally(opts = {}) {
     chatModel = cfg.gpuChatModel;
   } else if (fit.bestFallbackChatModel) {
     chatModel = fit.bestFallbackChatModel;
-  } else if (httpJsonFn) {
-    chatModel = cfg.gpuChatModel || 'qwen3:4b';
   } else if (fit.chatVramBudgetMb >= 2600) {
     chatModel = 'qwen3:4b';
+  } else if (httpJsonFn) {
+    chatModel = cfg.gpuChatModel || 'qwen3:4b';
   }
   if (!chatModel) {
     return { ok: true, hasBug: false, source: 'vram_cap_skip', issues: [], alert: '' };

@@ -1472,20 +1472,57 @@ test('43. Read-Only advisory rule & Modal Analytical Question complexity/selecto
   assert.doesNotMatch(modalRes.budgetHint, /\[Pre-Task Gate: ON/);
 
   const { handlePreInvocation } = await import('../core/hook-runner.mjs');
-  const preModal = await handlePreInvocation(
-    {
-      hookEventName: 'PreInvocation',
-      conversationId: 'chat-pre-modal-ro',
-      workspacePaths: [ROOT_DIR],
-      prompt: 'Можем ли мы добавить новый модуль в нескольких файлах и устранить утечку памяти?',
-      _forceFullPreInvocation: true,
-    },
-    { showBadge: true, confirmBeforeRun: true, confirmThreshold: 'M', ramCacheEnabled: false }
-  );
-  const modalHasBadge = (preModal.injectSteps || []).some(
-    (s) => s?.systemMessage?.systemMessage === '' && typeof s?.systemMessage?.metadata?.user_markdown === 'string'
-  );
-  assert.equal(modalHasBadge, false, 'Modal read-only question must not emit coding badge');
+  const turnCacheFile = path.join(SUITE_CACHE_DIR, 'pre-invocation-turn.json');
+  try {
+    const preModal = await handlePreInvocation(
+      {
+        hookEventName: 'PreInvocation',
+        conversationId: 'chat-pre-modal-ro',
+        workspacePaths: [ROOT_DIR],
+        prompt: 'Можем ли мы добавить новый модуль в нескольких файлах и устранить утечку памяти?',
+        _forceFullPreInvocation: true,
+      },
+      { showBadge: true, experimentalUserMarkdownBadge: true, confirmBeforeRun: true, confirmThreshold: 'M', ramCacheEnabled: false }
+    );
+    const modalHasBadge = (preModal.injectSteps || []).some(
+      (s) => s?.systemMessage?.systemMessage === '' && typeof s?.systemMessage?.metadata?.user_markdown === 'string'
+    );
+    assert.equal(modalHasBadge, false, 'Modal read-only question must not emit coding badge');
+
+    // Positive control: coding turn with experimentalUserMarkdownBadge: true DOES emit user_markdown badge
+    const preCoding = await handlePreInvocation(
+      {
+        hookEventName: 'PreInvocation',
+        conversationId: 'chat-pre-coding-badge',
+        workspacePaths: [ROOT_DIR],
+        prompt: 'Отрефактори функцию парсинга в core/tool-pruner.mjs',
+        _forceFullPreInvocation: true,
+      },
+      { showBadge: true, experimentalUserMarkdownBadge: true, confirmBeforeRun: true, confirmThreshold: 'M', ramCacheEnabled: false }
+    );
+    const codingHasBadge = (preCoding.injectSteps || []).some(
+      (s) => s?.systemMessage?.systemMessage === '' && typeof s?.systemMessage?.metadata?.user_markdown === 'string'
+    );
+    assert.equal(codingHasBadge, true, 'Non-read-only coding turn with experimentalUserMarkdownBadge:true must emit coding badge');
+  } finally {
+    try {
+      if (fs.existsSync(turnCacheFile)) {
+        withFileLockSync(turnCacheFile, () => {
+          if (!fs.existsSync(turnCacheFile)) return;
+          const cur = JSON.parse(fs.readFileSync(turnCacheFile, 'utf8'));
+          if (!cur?.turns || typeof cur.turns !== 'object') return;
+          let removed = false;
+          for (const k of Object.keys(cur.turns)) {
+            if (k.startsWith('chat-pre-modal-ro') || k.startsWith('chat-pre-coding-badge')) {
+              delete cur.turns[k];
+              removed = true;
+            }
+          }
+          if (removed) atomicWriteJsonSync(turnCacheFile, cur);
+        });
+      }
+    } catch {}
+  }
 
   const agentsMd = fs.readFileSync(path.join(ROOT_DIR, 'rules', 'AGENTS.md'), 'utf8');
   assert.match(agentsMd, /Direct Q \/ Read-Only.*S\/M\/L\/XL.*affected files.*recommended model/i);
@@ -1983,7 +2020,42 @@ test('Stage 1B: PreInvocation suppresses spurious Gold Context on conversational
   const tmpCache = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-conv-noise-cache-'));
   const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-conv-noise-ws-'));
   process.env.TUNNEL_CACHE_DIR = tmpCache;
+  let daemonHits = 0;
+  const stubServer = http.createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      if (req.method === 'POST' && req.url === '/hook/pre-invocation') {
+        daemonHits += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ok: true,
+          goldContextHint: '🎯 [Zero-Turn Gold Context | RAM] app.mjs:1-1\nexport const demo = 1;',
+          semanticFiles: [],
+          semanticSkills: [],
+          skillIndexWarm: false,
+        }));
+        return;
+      }
+      res.writeHead(404);
+      res.end('{}');
+    });
+  });
   try {
+    fs.writeFileSync(path.join(tmpWs, 'app.mjs'), 'export const demo = 1;\n', 'utf8');
+    await new Promise((r) => stubServer.listen(0, '127.0.0.1', r));
+    const { port } = stubServer.address();
+    fs.writeFileSync(
+      path.join(tmpCache, 'ram-daemon.json'),
+      JSON.stringify({
+        pid: process.pid,
+        port,
+        token: 'stage1b-tok',
+        startedAt: new Date().toISOString(),
+        workspaces: [tmpWs],
+      }),
+      'utf8'
+    );
+
     const convA = `conv-noise-${process.pid}-${Date.now()}`;
     const res = await handlePreInvocation(
       {
@@ -2000,11 +2072,13 @@ test('Stage 1B: PreInvocation suppresses spurious Gold Context on conversational
         sessionHandoff: false,
       }
     );
+    assert.ok(daemonHits >= 1, 'Stub RAM daemon must be queried so Stage 1B suppression is actually exercised');
     const joined = (res?.injectSteps || [])
       .map((s) => s?.ephemeralMessage || s?.systemMessage?.systemMessage || '')
       .join('\n');
     assert.doesNotMatch(joined, /Zero-Turn Gold Context/);
   } finally {
+    await new Promise((r) => stubServer.close(r));
     if (prevCacheEnv === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prevCacheEnv;
     fs.rmSync(tmpCache, { recursive: true, force: true });

@@ -329,18 +329,22 @@ test('Module 6 (Post-Edit Diff Critic): zero false positives across core/*.mjs, 
 
   // Cascade fallback when qwen3-embedding:4b leaves tight chat VRAM budget (8192 MB)
   let capturedPrompt = '';
+  let capturedModel = '';
   const cascadeCritic = await critiqueEditedDiffLocally({
     filePath: 'demo.mjs',
     oldText: 'export function processUser(uid) {\n  return uid;\n}\n',
     newText: 'export function processUser(uid) {\n  const normalized = String(uid || "").trim();\n  return normalized;\n}\n',
     cfgOverride: { gpuEnabled: true, gpuPostEditCritic: true, gpuMaxVramMb: 8192, gpuChatModel: 'gemma4:12b', gpuEmbedModel: 'qwen3-embedding:4b' },
     httpJsonFn: async (_m, _p, body) => {
+      capturedModel = body?.model || '';
       capturedPrompt = body?.messages?.[0]?.content || '';
       return { ok: true, data: { message: { content: 'OK' } } };
     },
   });
   assert.equal(cascadeCritic.ok, true);
   assert.equal(cascadeCritic.hasBug, false);
+  assert.equal(capturedModel, 'qwen3:4b');
+  assert.equal(cascadeCritic.source, 'qwen3:4b');
   assert.match(capturedPrompt, /Enclosing scope: export function processUser\(uid\)/);
 });
 
@@ -393,9 +397,10 @@ test('CPU Telemetry Fixes: server reads cpuSavedTokensEstimate, obs-masker tags 
 
   try {
     const { readCpuTelemetry, recordCpuCompressionSaving } = await import('../core/cpu-worker-pool.mjs');
+    const beforeTokens = readCpuTelemetry().cpuSavedTokensEstimate || 0;
     recordCpuCompressionSaving({ kind: 'json', savedChars: 1900, latencyMs: 1.0 });
     const telAfterJson = readCpuTelemetry();
-    assert.ok(telAfterJson.cpuSavedTokensEstimate >= 500, 'Expected cpuSavedTokensEstimate >= 500');
+    assert.equal(telAfterJson.cpuSavedTokensEstimate, beforeTokens + 500, 'Expected exact +500 cpuSavedTokensEstimate');
 
     const chatLog = path.join(tmpBrain, 'chat-cpu', '.system_generated', 'logs', 'transcript.jsonl');
     fs.mkdirSync(path.dirname(chatLog), { recursive: true });
@@ -405,7 +410,7 @@ test('CPU Telemetry Fixes: server reads cpuSavedTokensEstimate, obs-masker tags 
       'utf8'
     );
     const serverTel = collectTelemetry(120000, { brainDirs: [tmpBrain], skipGlobalGpuTelemetry: false });
-    assert.ok(serverTel.cpuSavedTokens >= 500, `Expected serverTel.cpuSavedTokens >= 500, got ${serverTel.cpuSavedTokens}`);
+    assert.equal(serverTel.cpuSavedTokens, telAfterJson.cpuSavedTokensEstimate);
     assert.equal(serverTel.savingsBreakdown.cpu, serverTel.cpuSavedTokens);
 
     const jsonItems = Array.from({ length: 18 }, (_, i) => ({ id: i, status: 'ok', message: 'repeated item payload' }));
