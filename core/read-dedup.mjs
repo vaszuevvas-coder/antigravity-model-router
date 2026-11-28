@@ -209,8 +209,8 @@ export function checkAndRecordRead(opts = {}) {
   const curStep = Number(stepIdx) || 0;
   ensureCacheDir();
 
-  const effStart = Math.max(1, Number(startLine) || 1);
-  const rawEnd = Number(endLine);
+  const effStart = Math.max(1, Math.trunc(Number(startLine) || 1));
+  const rawEnd = Number.isFinite(Number(endLine)) ? Math.trunc(Number(endLine)) : 0;
 
   // Zero-disk-read fast-path when file mtime + size are unchanged since last SHA-1 computation
   const preState = safeReadJsonSync(getDedupFile(), createInitialState, { selfHeal: false });
@@ -240,6 +240,9 @@ export function checkAndRecordRead(opts = {}) {
   if (canUseMetaFastPath) {
     sha1 = preEntry.sha1;
     totalLines = preEntry.totalLines;
+    if (effStart > totalLines) {
+      return { allow: true, duplicate: false, savedBytes: 0, sha1: sha1.slice(0, 8), reason: '' };
+    }
     effEnd = Math.max(
       effStart,
       Math.min(
@@ -261,6 +264,9 @@ export function checkAndRecordRead(opts = {}) {
     sha1 = createHash('sha1').update(content).digest('hex');
     const lines = content.split('\n');
     totalLines = lines.length;
+    if (effStart > totalLines) {
+      return { allow: true, duplicate: false, savedBytes: 0, sha1: sha1.slice(0, 8), reason: '' };
+    }
     // IDE read_file enforces BOTH 800 lines and 46,080 bytes per call
     const maxLineEnd = Math.max(
       effStart,
@@ -272,7 +278,7 @@ export function checkAndRecordRead(opts = {}) {
     );
     let cumBytes = 0;
     let actualEnd = effStart - 1;
-    for (let i = effStart - 1; i < maxLineEnd; i++) {
+    for (let i = effStart - 1; i < maxLineEnd && i < lines.length; i++) {
       const lineBytes = Buffer.byteLength(lines[i], 'utf-8') + (i > effStart - 1 ? 1 : 0);
       if (cumBytes + lineBytes > IDE_MAX_READ_BYTES) {
         break;

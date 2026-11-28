@@ -87,24 +87,35 @@ export function generateBoundaryMutants(sourceCode = '', maxMutants = 4) {
 function copyWorkspaceSubsetToTemp(wsRoot, tempRoot, priorityRelPaths = []) {
   let copiedCount = 0;
   const maxCopyFiles = 1500;
+  const maxWalkEntries = 20000;
   const copiedRelSet = new Set();
-  for (const rawRel of priorityRelPaths) {
-    if (!rawRel || typeof rawRel !== 'string') continue;
-    const src = resolve(wsRoot, rawRel);
-    const rel = relative(wsRoot, src);
-    if (!rel || rel.startsWith('..') || isAbsolute(rel) || !existsSync(src)) continue;
+  const copyOneRel = (src, rel) => {
+    if (!rel || copiedRelSet.has(rel) || copiedCount >= maxCopyFiles) return false;
     const dst = join(tempRoot, rel);
     try {
       mkdirSync(dirname(dst), { recursive: true });
       copyFileSync(src, dst);
       copiedRelSet.add(rel);
       copiedCount += 1;
-    } catch {}
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  for (const rawRel of priorityRelPaths) {
+    if (!rawRel || typeof rawRel !== 'string') continue;
+    const src = resolve(wsRoot, rawRel);
+    const rel = relative(wsRoot, src);
+    if (!rel || rel.startsWith('..') || isAbsolute(rel) || !existsSync(src)) continue;
+    copyOneRel(src, rel);
   }
+  const codeOrPkgCandidates = [];
+  const supportCandidates = [];
   const queue = [wsRoot];
   let qHead = 0;
+  let walked = 0;
 
-  while (qHead < queue.length && copiedCount < maxCopyFiles) {
+  while (qHead < queue.length && walked < maxWalkEntries) {
     const dir = queue[qHead++];
     let entries = [];
     try {
@@ -113,31 +124,38 @@ function copyWorkspaceSubsetToTemp(wsRoot, tempRoot, priorityRelPaths = []) {
       continue;
     }
     for (const ent of entries) {
-      if (copiedCount >= maxCopyFiles) break;
+      if (walked >= maxWalkEntries) break;
+      walked += 1;
       if (ent.isDirectory()) {
         if (!SKIP_DIRS.has(ent.name)) queue.push(join(dir, ent.name));
       } else if (ent.isFile()) {
         const ext = extname(ent.name).toLowerCase();
         if (BINARY_SKIP_EXTS.has(ext)) continue;
-        const isCodeOrPkg = MUTABLE_EXTS.has(ext) || ent.name === 'package.json';
         const src = join(dir, ent.name);
-        if (!isCodeOrPkg) {
+        const rel = relative(wsRoot, src);
+        if (!rel || copiedRelSet.has(rel)) continue;
+        const isCodeOrPkg = MUTABLE_EXTS.has(ext) || ent.name === 'package.json';
+        if (isCodeOrPkg) {
+          codeOrPkgCandidates.push({ src, rel });
+        } else {
           try {
             if (statSync(src).size > MAX_SUPPORT_FILE_BYTES) continue;
           } catch {
             continue;
           }
+          supportCandidates.push({ src, rel });
         }
-        const rel = relative(wsRoot, src);
-        if (copiedRelSet.has(rel)) continue;
-        const dst = join(tempRoot, rel);
-        try {
-          mkdirSync(dirname(dst), { recursive: true });
-          copyFileSync(src, dst);
-          copiedCount += 1;
-        } catch {}
       }
     }
+  }
+
+  for (const cand of codeOrPkgCandidates) {
+    if (copiedCount >= maxCopyFiles) break;
+    copyOneRel(cand.src, cand.rel);
+  }
+  for (const cand of supportCandidates) {
+    if (copiedCount >= maxCopyFiles) break;
+    copyOneRel(cand.src, cand.rel);
   }
 
   const nmSrc = join(wsRoot, 'node_modules');
@@ -156,6 +174,7 @@ function resolveMatchingTestRelPath(wsRoot, relSource, explicitTestPath = '') {
     if (relT && !relT.startsWith('..') && !isAbsolute(relT) && existsSync(absT)) {
       return relT.replace(/\\/g, '/');
     }
+    return '';
   }
   const stem = basename(relSource, extname(relSource));
   const candidates = [
@@ -178,6 +197,13 @@ function resolveMatchingTestRelPath(wsRoot, relSource, explicitTestPath = '') {
 export function runSemanticMutationGuard(opts = {}) {
   const safeOpts = asObj(opts);
   const isEn = String(safeOpts.lang || '').trim().toLowerCase() === 'en';
+  if (process.env.AMR_MUTATION_SANDBOX === '1') {
+    return {
+      ok: false,
+      skippedInSandbox: true,
+      error: isEn ? 'Mutation guard skipped inside AMR_MUTATION_SANDBOX' : 'Мутационная проверка пропущена внутри AMR_MUTATION_SANDBOX',
+    };
+  }
   const rawWs = asStr(safeOpts.workspaceRoot, 1024).trim();
   const rawFile = asStr(safeOpts.filePath, 1024).trim();
   if (!rawWs || rawWs.startsWith('-') || !existsSync(rawWs) || !rawFile || BLOCKED_KEYS.has(rawFile)) {
