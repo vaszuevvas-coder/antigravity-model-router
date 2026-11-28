@@ -18,6 +18,8 @@ import { runSandboxedPropertyFuzz } from '../skills/deep-stress-auditor/scripts/
 import { collectAndDetectStack } from '../skills/deep-stress-auditor/scripts/lib/stack-detector.mjs';
 import { evaluateComplexityRatchet, runStressAudit } from '../skills/deep-stress-auditor/scripts/run-stress-audit.mjs';
 import { diffInteractiveSnapshots, extractCompactInteractiveRefTree } from '../skills/deep-stress-auditor/scripts/run-webapp-dogfood.mjs';
+import { formatUiAuditReport } from '../skills/ui-ux-design-system/scripts/audit-ui.mjs';
+import { generateShowroomHtml, generateShowroomVisualPreviews } from '../skills/ui-ux-design-system/scripts/build-showroom.mjs';
 
 function makeTmpDir(prefix = 'wave2f-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -418,6 +420,69 @@ test('Wave 2F Step 4: fuzz-worker sandbox & isolation and sandbox-fuzzer lifecyc
     assert.ok(slowFindings.some((f) => f.ruleId === 'FUZZ_RANGE_OR_STACK'));
     const slowIssue = slowFindings.find((f) => f.ruleId === 'FUZZ_RANGE_OR_STACK');
     assert.equal(String(slowIssue.evidence || '').includes('ddmin:'), false, 'Timeout in ddmin must not emit bogus minimal reproducer');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Wave 2F Step 5: build-showroom script escaping/null guards/cleanup and audit-ui overflow/emptySections/cleanup (AUD-191..AUD-193, AUD-307..AUD-309)', () => {
+  const tmpDir = makeTmpDir('wave2f-s5-ui-');
+  try {
+    // AUD-193: opening <script> tag inside variant.html must be neutralized so REPLAY/SPEED script stays intact
+    const htmlRes = generateShowroomHtml({
+      variants: [
+        null,
+        { id: 'A', label: 'With Script', html: '<div>Hi</div><script>window.__xss=1</script>' },
+      ],
+      references: [null, { label: 'Ref1', notes: 'ok' }],
+    });
+    assert.equal(htmlRes.ok, true);
+    assert.equal(htmlRes.variantCount, 2);
+    assert.equal(htmlRes.variants[0] && typeof htmlRes.variants[0] === 'object', true);
+    // In srcdoc, both <script and </script must be double-escaped (&amp;lt;script / &amp;lt;/script)
+    assert.equal(/&amp;lt;script/i.test(htmlRes.html), true);
+    assert.equal(/&amp;lt;\/script/i.test(htmlRes.html), true);
+    assert.equal(htmlRes.html.includes('applyPlaybackRate'), true);
+
+    // AUD-191 & AUD-192: null entries in variants do not crash generateShowroomVisualPreviews and temp profile dirs do not leak
+    const beforeProfs = new Set(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('agy-showroom-shot-')));
+    const outDir = path.join(tmpDir, 'showroom-out');
+    const prevRes = generateShowroomVisualPreviews(
+      { variants: [null, { id: 'B', label: 'Clean', html: '<div>Box</div>' }] },
+      outDir,
+      { fastPng: true }
+    );
+    assert.equal(prevRes.ok, true);
+    assert.equal(prevRes.screenshots.length, 2);
+    const afterProfs = new Set(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('agy-showroom-shot-')));
+    assert.equal(afterProfs.size, beforeProfs.size);
+
+    // AUD-193: verify buildSnapshotStandaloneHtml & headless sandbox flags exist in source
+    const showroomSrc = fs.readFileSync('skills/ui-ux-design-system/scripts/build-showroom.mjs', 'utf8');
+    assert.match(showroomSrc, /Content-Security-Policy/);
+    assert.match(showroomSrc, /--host-resolver-rules=MAP \* ~NOTFOUND/);
+
+    // AUD-307: formatUiAuditReport uses overflowPx > 2 and reports emptySections
+    const repText = formatUiAuditReport({
+      ok: false,
+      filesScanned: 1,
+      averageScore: 18,
+      findings: [],
+      viewports: {
+        ok: false,
+        skipped: false,
+        results: [{ width: 375, overflowPx: 24, brokenImages: 1, emptySections: 2, ok: false }],
+      },
+    });
+    assert.match(repText, /overflow=true \(24px\)/);
+    assert.match(repText, /brokenImgs=1/);
+    assert.match(repText, /emptySections=2/);
+
+    // AUD-308 & AUD-309: verify auditUiViewports polls /json/list, waits for document.readyState, and cleans Windows child tree
+    const auditUiSrc = fs.readFileSync('skills/ui-ux-design-system/scripts/audit-ui.mjs', 'utf8');
+    assert.match(auditUiSrc, /document\.readyState === 'complete'/);
+    assert.match(auditUiSrc, /Browser\.close/);
+    assert.match(auditUiSrc, /taskkill/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { collectFilesByExt, findHeadlessBrowserExecutable } from './build-showroom.mjs';
 
@@ -305,7 +305,9 @@ export function formatUiAuditReport(report = {}) {
     const failedVp = vpResults.filter((r) => !r.ok);
     lines.push(`  📐 Viewports: ${vpResults.length} checked, ${failedVp.length} failed`);
     for (const r of failedVp.slice(0, 6)) {
-      lines.push(`    - [${r.width}px] overflow=${Boolean(r.hasHorizontalOverflow)} brokenImgs=${r.brokenImages ?? 0}`);
+      const overflowPx = Number(r.overflowPx ?? 0);
+      const hasOverflow = Boolean(r.hasHorizontalOverflow) || overflowPx > 2;
+      lines.push(`    - [${r.width}px] overflow=${hasOverflow} (${overflowPx}px) brokenImgs=${r.brokenImages ?? 0} emptySections=${r.emptySections ?? 0}`);
     }
   }
   return lines.join('\n');
@@ -465,9 +467,18 @@ export async function auditUiViewports(targetUrlOrHtmlPath = '', rawOpts = {}) {
     proc.on('error', () => {});
 
     const httpBase = wsBaseUrl.replace(/^ws:/i, 'http:').replace(/\/devtools\/browser\/.*$/, '');
-    const targetsRes = await fetch(`${httpBase}/json/list`, { signal: AbortSignal.timeout(3000) });
-    const targets = await targetsRes.json();
-    const pageTarget = (Array.isArray(targets) ? targets : []).find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+    let pageTarget = null;
+    const targetDeadline = Date.now() + Math.min(3000, timeoutMs);
+    while (Date.now() <= targetDeadline) {
+      try {
+        const targetsRes = await fetch(`${httpBase}/json/list`, { signal: AbortSignal.timeout(1500) });
+        const targets = await targetsRes.json();
+        pageTarget = (Array.isArray(targets) ? targets : []).find((t) => t.type === 'page' && t.webSocketDebuggerUrl) || null;
+        if (pageTarget) break;
+      } catch {}
+      if (proc.exitCode !== null || proc.signalCode !== null) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
     if (!pageTarget) {
       return { ok: true, skipped: true, reason: 'no_page_target', target: targetUrl, results: [] };
     }
@@ -482,7 +493,17 @@ export async function auditUiViewports(targetUrlOrHtmlPath = '', rawOpts = {}) {
     let seq = 1;
     await sendCdpCommand(ws, seq++, 'Page.enable');
     await sendCdpCommand(ws, seq++, 'Runtime.enable');
-    await new Promise((r) => setTimeout(r, 350));
+    const loadDeadline = Date.now() + Math.min(2500, timeoutMs);
+    while (Date.now() <= loadDeadline) {
+      try {
+        const readyRes = await sendCdpCommand(ws, seq++, 'Runtime.evaluate', {
+          returnByValue: true,
+          expression: `(() => document.readyState === 'complete' && Array.from(document.images).every((im) => im.complete))()`,
+        });
+        if (readyRes?.result?.value === true) break;
+      } catch {}
+      await new Promise((r) => setTimeout(r, 100));
+    }
 
     const results = [];
     for (const width of widths) {
@@ -527,19 +548,39 @@ export async function auditUiViewports(targetUrlOrHtmlPath = '', rawOpts = {}) {
       results: [],
     };
   } finally {
+    if (ws && ws.readyState === 1) {
+      try {
+        await Promise.race([
+          sendCdpCommand(ws, 9999, 'Browser.close'),
+          new Promise((r) => setTimeout(r, 300)),
+        ]);
+      } catch {}
+    }
     try { ws?.close(); } catch {}
-    if (proc) {
+    if (proc && proc.exitCode === null && proc.signalCode === null) {
       try { proc.kill(); } catch {}
       await new Promise((res) => {
-        const timer = setTimeout(res, 250);
-        if (typeof timer.unref === 'function') timer.unref();
+        if (proc.exitCode !== null || proc.signalCode !== null) {
+          res();
+          return;
+        }
+        const timer = setTimeout(res, 400);
         proc.once('exit', () => {
           clearTimeout(timer);
           res();
         });
       });
+      if (process.platform === 'win32' && proc.pid && proc.exitCode === null && proc.signalCode === null) {
+        try {
+          execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
+            stdio: 'ignore',
+            windowsHide: true,
+            timeout: 2000,
+          });
+        } catch {}
+      }
     }
-    try { fs.rmSync(tmpProfile, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch {}
+    try { fs.rmSync(tmpProfile, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 }); } catch {}
   }
 }
 

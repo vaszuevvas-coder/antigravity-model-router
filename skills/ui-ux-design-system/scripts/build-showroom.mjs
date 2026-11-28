@@ -107,7 +107,7 @@ function buildVariantDocument(variant = {}) {
   const fallbackStageHtml = refImgSrc
     ? `<img src="${escapeHtml(refImgSrc)}" alt="${escapeHtml(variant.label || 'Design Reference')}" style="max-width:100%;max-height:100%;object-fit:contain;border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.35);" />`
     : '<div class="demo-box">Variant Preview</div>';
-  const html = String(variant.html || fallbackStageHtml).replace(/<\/script/gi, '&lt;/script');
+  const html = String(variant.html || fallbackStageHtml).replace(/<(\/?)script\b/gi, '&lt;$1script');
   const js = String(variant.js || '').replace(/<\/script/gi, '<\\/script');
 
   return `<!DOCTYPE html>
@@ -255,8 +255,11 @@ export function generateShowroomHtml(spec = {}, options = {}) {
               }
             ]);
 
-  const cardsHtml = rawVariants.slice(0, 6).map((rawV, idx) => {
-    const v = rawV && typeof rawV === 'object' ? rawV : {};
+  const normalizedVariants = rawVariants.slice(0, 6).map((rawV) => (
+    rawV && typeof rawV === 'object' && !Array.isArray(rawV) ? rawV : {}
+  ));
+
+  const cardsHtml = normalizedVariants.map((v, idx) => {
     const theme = inferVariantVisualTheme(v, idx);
     const badge = escapeHtml(v.id || String.fromCharCode(65 + idx));
     const label = escapeHtml(v.label || `${isEn ? 'Variant' : 'Вариант'} ${badge}`);
@@ -301,7 +304,8 @@ export function generateShowroomHtml(spec = {}, options = {}) {
   <section class="ref-strip-section">
     <div class="ref-strip-title">🌐 ${isEn ? 'Source web references' : 'Исходные веб-референсы'}</div>
     <div class="ref-strip-grid">
-      ${spec.references.slice(0, 6).map((r, rIdx) => {
+      ${spec.references.slice(0, 6).map((rawR, rIdx) => {
+        const r = rawR && typeof rawR === 'object' && !Array.isArray(rawR) ? rawR : {};
         const rLabel = escapeHtml(r.label || `${isEn ? 'Reference' : 'Референс'} ${rIdx + 1}`);
         const rImg = resolveReferenceImageSrc(r.referenceImage);
         const rUrl = sanitizeExternalUrl(r.sourceUrl);
@@ -463,8 +467,8 @@ export function generateShowroomHtml(spec = {}, options = {}) {
   return {
     ok: true,
     html: fullHtml,
-    variantCount: rawVariants.slice(0, 6).length,
-    variants: rawVariants.slice(0, 6)
+    variantCount: normalizedVariants.length,
+    variants: normalizedVariants
   };
 }
 
@@ -1180,6 +1184,17 @@ export function collectFilesByExt(
   return acc;
 }
 
+function sanitizeSnapshotHtml(raw = '') {
+  return String(raw || '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
+    .replace(/<\/?script\b[^>]*>/gi, '')
+    .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe\s*>/gi, '')
+    .replace(/<(?:iframe|object|embed)\b[^>]*\/?>/gi, '')
+    .replace(/<object\b[^>]*>[\s\S]*?<\/object\s*>/gi, '')
+    .replace(/\bon[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/javascript\s*:/gi, 'blocked:');
+}
+
 function buildSnapshotStandaloneHtml(rawVariant = {}, idx = 0, lang = '') {
   const variant = rawVariant && typeof rawVariant === 'object' ? rawVariant : {};
   const isEnSnap = normalizeLang(lang || variant.lang || readActiveUiLanguage(), 'en') === 'en';
@@ -1194,7 +1209,7 @@ function buildSnapshotStandaloneHtml(rawVariant = {}, idx = 0, lang = '') {
   const fallbackStageHtml = refImgSrc
     ? `<img src="${escapeHtml(refImgSrc)}" alt="${label}" style="max-width:100%;max-height:100%;object-fit:contain;border-radius:8px;" />`
     : '<div class="demo-box">Variant Preview</div>';
-  const html = String(variant.html || fallbackStageHtml);
+  const html = sanitizeSnapshotHtml(variant.html || fallbackStageHtml);
   const stageBgCss = escapeHtml(theme.stageBgCss || '#12100e');
   const accentHex = escapeHtml(theme.accentHex || '#3b82f6');
   const stageTextColor = theme.isLightStage ? '#1c1917' : '#e6edf3';
@@ -1206,6 +1221,7 @@ function buildSnapshotStandaloneHtml(rawVariant = {}, idx = 0, lang = '') {
 <html lang="${isEnSnap ? 'en' : 'ru'}">
 <head>
 <meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;">
 <style>
   *, *::before, *::after {
     box-sizing: border-box;
@@ -1269,7 +1285,9 @@ export function generateShowroomVisualPreviews(spec = {}, outputDir, options = {
   if (!res.ok) return { ok: false, screenshots: [], overviewScreenshot: '', carouselMarkdown: '' };
 
   fs.mkdirSync(outputDir, { recursive: true });
-  const variants = res.variants || [];
+  const variants = (res.variants || []).map((rawV) => (
+    rawV && typeof rawV === 'object' && !Array.isArray(rawV) ? rawV : {}
+  ));
   const screenshots = [];
   const browserExe = safeOpts.fastPng ? null : findHeadlessBrowserExecutable();
   let tmpProfileDir = null;
@@ -1282,17 +1300,60 @@ export function generateShowroomVisualPreviews(spec = {}, outputDir, options = {
     }
   }
 
-  for (let i = 0; i < variants.length; i++) {
-    const v = variants[i];
-    const badge = String(v.id || String.fromCharCode(65 + i)).replace(/[^a-zA-Z0-9_-]/g, '') || String(i + 1);
-    const pngPath = path.join(outputDir, `variant-${badge}.png`);
-    let capturedByBrowser = false;
+  const overviewPath = path.join(outputDir, 'showroom-overview.png');
+  try {
+    for (let i = 0; i < variants.length; i++) {
+      const v = variants[i] && typeof variants[i] === 'object' ? variants[i] : {};
+      const badge = String(v.id || String.fromCharCode(65 + i)).replace(/[^a-zA-Z0-9_-]/g, '') || String(i + 1);
+      const pngPath = path.join(outputDir, `variant-${badge}.png`);
+      let capturedByBrowser = false;
 
+      if (browserExe && tmpProfileDir) {
+        try {
+          const snapHtmlPath = path.join(tmpProfileDir, `snap-${badge}.html`);
+          fs.writeFileSync(snapHtmlPath, buildSnapshotStandaloneHtml(v, i, prevLang), 'utf8');
+          const fileUrl = pathToFileURL(snapHtmlPath).href;
+          execFileSync(
+            browserExe,
+            [
+              '--headless',
+              '--disable-gpu',
+              '--hide-scrollbars',
+              '--no-first-run',
+              '--no-default-browser-check',
+              '--host-resolver-rules=MAP * ~NOTFOUND',
+              `--user-data-dir=${path.join(tmpProfileDir, `prof-${i}`)}`,
+              '--window-size=600,340',
+              `--screenshot=${pngPath}`,
+              fileUrl
+            ],
+            { timeout: 6000, stdio: 'ignore', windowsHide: true }
+          );
+          if (fs.existsSync(pngPath) && fs.statSync(pngPath).size > 500) {
+            capturedByBrowser = true;
+          }
+        } catch {}
+      }
+
+      if (!capturedByBrowser) {
+        const pngBuf = renderVariantPreviewPngBuffer(v, i, 600, 340, prevLang);
+        fs.writeFileSync(pngPath, pngBuf);
+      }
+      screenshots.push(pngPath);
+    }
+
+    let overviewCapturedByBrowser = false;
     if (browserExe && tmpProfileDir) {
       try {
-        const snapHtmlPath = path.join(tmpProfileDir, `snap-${badge}.html`);
-        fs.writeFileSync(snapHtmlPath, buildSnapshotStandaloneHtml(v, i, prevLang), 'utf8');
-        const fileUrl = pathToFileURL(snapHtmlPath).href;
+        const overviewSnapHtml = res.html
+          .replace(/--anim-scale:\s*1;/g, '--anim-scale: 0.0001;')
+          .replace(
+            '<style>',
+            '<style>*, *::before, *::after { animation-delay: -60s !important; animation-duration: 0.001s !important; transition-duration: 0.001s !important; } .grid { grid-template-columns: repeat(3, 1fr) !important; }'
+          );
+        const overviewHtmlPath = path.join(tmpProfileDir, 'snap-overview.html');
+        fs.writeFileSync(overviewHtmlPath, overviewSnapHtml, 'utf8');
+        const fileUrl = pathToFileURL(overviewHtmlPath).href;
         execFileSync(
           browserExe,
           [
@@ -1301,68 +1362,29 @@ export function generateShowroomVisualPreviews(spec = {}, outputDir, options = {
             '--hide-scrollbars',
             '--no-first-run',
             '--no-default-browser-check',
-            `--user-data-dir=${path.join(tmpProfileDir, `prof-${i}`)}`,
-            '--window-size=600,340',
-            `--screenshot=${pngPath}`,
+            '--host-resolver-rules=MAP * ~NOTFOUND',
+            `--user-data-dir=${path.join(tmpProfileDir, 'prof-overview')}`,
+            '--window-size=1440,420',
+            `--screenshot=${overviewPath}`,
             fileUrl
           ],
-          { timeout: 6000, stdio: 'ignore' }
+          { timeout: 7000, stdio: 'ignore', windowsHide: true }
         );
-        if (fs.existsSync(pngPath) && fs.statSync(pngPath).size > 500) {
-          capturedByBrowser = true;
+        if (fs.existsSync(overviewPath) && fs.statSync(overviewPath).size > 1000) {
+          overviewCapturedByBrowser = true;
         }
       } catch {}
     }
-
-    if (!capturedByBrowser) {
-      const pngBuf = renderVariantPreviewPngBuffer(v, i, 600, 340, prevLang);
-      fs.writeFileSync(pngPath, pngBuf);
+    if (!overviewCapturedByBrowser) {
+      const overviewBuf = renderOverviewGridPngBuffer(variants, 560, 340, prevLang);
+      fs.writeFileSync(overviewPath, overviewBuf);
     }
-    screenshots.push(pngPath);
-  }
-
-  const overviewPath = path.join(outputDir, 'showroom-overview.png');
-  let overviewCapturedByBrowser = false;
-  if (browserExe && tmpProfileDir) {
-    try {
-      const overviewSnapHtml = res.html
-        .replace(/--anim-scale:\s*1;/g, '--anim-scale: 0.0001;')
-        .replace(
-          '<style>',
-          '<style>*, *::before, *::after { animation-delay: -60s !important; animation-duration: 0.001s !important; transition-duration: 0.001s !important; } .grid { grid-template-columns: repeat(3, 1fr) !important; }'
-        );
-      const overviewHtmlPath = path.join(tmpProfileDir, 'snap-overview.html');
-      fs.writeFileSync(overviewHtmlPath, overviewSnapHtml, 'utf8');
-      const fileUrl = pathToFileURL(overviewHtmlPath).href;
-      execFileSync(
-        browserExe,
-        [
-          '--headless',
-          '--disable-gpu',
-          '--hide-scrollbars',
-          '--no-first-run',
-          '--no-default-browser-check',
-          `--user-data-dir=${path.join(tmpProfileDir, 'prof-overview')}`,
-          '--window-size=1440,420',
-          `--screenshot=${overviewPath}`,
-          fileUrl
-        ],
-        { timeout: 7000, stdio: 'ignore' }
-      );
-      if (fs.existsSync(overviewPath) && fs.statSync(overviewPath).size > 1000) {
-        overviewCapturedByBrowser = true;
-      }
-    } catch {}
-  }
-  if (!overviewCapturedByBrowser) {
-    const overviewBuf = renderOverviewGridPngBuffer(variants, 560, 340, prevLang);
-    fs.writeFileSync(overviewPath, overviewBuf);
-  }
-
-  if (tmpProfileDir) {
-    try {
-      fs.rmSync(tmpProfileDir, { recursive: true, force: true });
-    } catch {}
+  } finally {
+    if (tmpProfileDir) {
+      try {
+        fs.rmSync(tmpProfileDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+      } catch {}
+    }
   }
 
   const toArtifactImgPath = (p) => {
@@ -1370,7 +1392,8 @@ export function generateShowroomVisualPreviews(spec = {}, outputDir, options = {
     return clean.startsWith('/') ? clean : `/${clean}`;
   };
 
-  const slides = variants.map((v, i) => {
+  const slides = variants.map((rawV, i) => {
+    const v = rawV && typeof rawV === 'object' ? rawV : {};
     const badge = String(v.id || String.fromCharCode(65 + i));
     const label = v.label || `${isEnPrev ? 'Variant' : 'Вариант'} ${badge}`;
     const sub = v.subtitle ? ` — ${v.subtitle}` : '';
