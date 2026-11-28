@@ -72,7 +72,7 @@ test('1. Local Vision screenshot analysis, Commit Summary fallback & Voice struc
   });
   assert.equal(voiceOffline.ok, true);
   assert.equal(voiceOffline.viaGpu, false);
-  assert.doesNotMatch(voiceOffline.structuredPrompt, /\b(?:короче|типа|ээ)\b/i);
+  assert.doesNotMatch(voiceOffline.structuredPrompt, /(?<![А-Яа-яЁёA-Za-z0-9_])(?:короче|типа|ээ)(?![А-Яа-яЁёA-Za-z0-9_])/i);
   assert.match(voiceOffline.structuredPrompt, /server\.mjs/);
 
   // Null fuzz safety

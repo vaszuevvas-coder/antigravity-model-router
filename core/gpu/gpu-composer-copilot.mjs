@@ -864,7 +864,6 @@ export function matchesKnownRepoFile(refPath = '', knownFilesNorm = []) {
     if (kLower === refNorm) return true;
     if (refHasSlash) {
       if (kLower.endsWith(`/${refNorm}`)) return true;
-      if (!kLower.includes('/') && kLower === refBase) return true;
     } else if (getPosixBasename(kLower) === refNorm) {
       return true;
     }
@@ -1166,13 +1165,24 @@ export function verifyGhostContinuationGrounding(draft = '', continuation = '', 
   let bm;
   while ((bm = btRe.exec(joinedText)) !== null) {
     const inner = bm[1].trim();
-    if (!inner || inner.includes('/') || inner.includes('\\') || inner.startsWith('-') || /\s/.test(inner)) {
+    if (!inner || inner.includes('/') || inner.includes('\\') || inner.startsWith('-')) {
+      continue;
+    }
+    if (/\s/.test(inner)) {
+      if (/^(?:node|npm|npx|git|python|pytest|cargo|go|docker|bash|sh|pwsh)\b/i.test(inner)) {
+        continue;
+      }
+      for (const m of inner.matchAll(/\bnew\s+([A-Za-z_$][A-Za-z0-9_$]{2,})/g)) pushExtractedSym(m[1]);
+      for (const m of inner.matchAll(/\b([A-Za-z_$][A-Za-z0-9_$]{2,})\s*\(/g)) pushExtractedSym(m[1]);
+      for (const m of inner.matchAll(/\b([a-z]+[A-Z][A-Za-z0-9_]*)\b/g)) pushExtractedSym(m[1]);
+      for (const m of inner.matchAll(/\b([A-Z][a-z0-9]+[A-Z][A-Za-z0-9_]*)\b/g)) pushExtractedSym(m[1]);
+      for (const m of inner.matchAll(/\b([a-z]{2,}_[a-z0-9_]{2,})\b/g)) pushExtractedSym(m[1]);
       continue;
     }
     if (/\.[A-Za-z]{2,4}$/.test(inner) && knownFileBaseLower.has(inner.toLowerCase())) {
       continue;
     }
-    const termIdent = extractTerminalIdentifierFromExpr(inner, { allowArgs: false });
+    const termIdent = extractTerminalIdentifierFromExpr(inner, { allowArgs: true });
     if (termIdent) {
       pushExtractedSym(termIdent);
     }
@@ -1737,6 +1747,19 @@ const MAX_LOCAL_VISION_IMAGE_BYTES = 4 * 1024 * 1024;
  * @param {object} [opts={}]
  * @returns {Promise<object>}
  */
+async function callChatWithThinkFallback(callHttp, body, timeoutMs, endpoint, reqOpts = {}) {
+  const payload = { ...body };
+  if (/qwen3|gemma4|deepseek/i.test(String(payload.model || ''))) {
+    payload.think = false;
+  }
+  let res = await callHttp('POST', '/api/chat', payload, timeoutMs, endpoint, reqOpts);
+  if (!res?.ok && Object.hasOwn(payload, 'think') && /think/i.test(String(res?.error || ''))) {
+    delete payload.think;
+    res = await callHttp('POST', '/api/chat', payload, timeoutMs, endpoint, reqOpts);
+  }
+  return res;
+}
+
 export async function analyzeUiScreenshotLocally(opts = {}) {
   const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const lang = normalizeLang(safeOpts.lang || safeOpts.uiLanguage, 'ru');
@@ -1786,7 +1809,6 @@ export async function analyzeUiScreenshotLocally(opts = {}) {
   const body = {
     model: targetModel,
     stream: false,
-    think: false,
     format: 'json',
     keep_alive: cfg.gpuKeepAlive,
     messages: [
@@ -1817,7 +1839,7 @@ export async function analyzeUiScreenshotLocally(opts = {}) {
 
   try {
     const callHttp = httpJsonFn || ollamaHttpJson;
-    const res = await callHttp('POST', '/api/chat', body, timeoutMs, cfg.gpuEndpoint, {
+    const res = await callChatWithThinkFallback(callHttp, body, timeoutMs, cfg.gpuEndpoint, {
       priority: 'foreground',
       workInfoOverride: { op: 'local_vision', model: targetModel, detail: isEn ? 'Inspect UI screenshot' : 'Разбор UI-скриншота' },
     });
@@ -1937,7 +1959,6 @@ export async function generateLocalCommitSummary(opts = {}) {
   const body = {
     model: targetModel,
     stream: false,
-    think: false,
     format: 'json',
     keep_alive: cfg.gpuKeepAlive,
     messages: [
@@ -1957,7 +1978,7 @@ export async function generateLocalCommitSummary(opts = {}) {
 
   try {
     const callHttp = httpJsonFn || ollamaHttpJson;
-    const res = await callHttp('POST', '/api/chat', body, timeoutMs, cfg.gpuEndpoint, {
+    const res = await callChatWithThinkFallback(callHttp, body, timeoutMs, cfg.gpuEndpoint, {
       priority: 'foreground',
       workInfoOverride: { op: 'local_commit', model: targetModel, detail: isEn ? 'Generate commit message' : 'Генерация сообщения коммита' },
     });
@@ -1998,7 +2019,7 @@ export async function structureVoiceTranscriptLocally(opts = {}) {
   const isEn = lang === 'en';
   const rawText = typeof safeOpts.rawTranscript === 'string' ? safeOpts.rawTranscript : '';
   const cleaned = rawText
-    .replace(/\b(?:ээ+|мм+|аа+|ну типа|типа|короче|как бы|в общем|это самое|значит)\b/gi, ' ')
+    .replace(/(?<![А-Яа-яЁёA-Za-z0-9_])(?:ээ+|мм+|аа+|ну\s+типа|типа|короче|как\s+бы|в\s+общем|это\s+самое|значит)(?![А-Яа-яЁёA-Za-z0-9_])/gi, ' ')
     .replace(/\s+([,.;!?])/g, '$1')
     .replace(/,{2,}/g, ',')
     .replace(/\s{2,}/g, ' ')
@@ -2042,7 +2063,6 @@ export async function structureVoiceTranscriptLocally(opts = {}) {
   const body = {
     model: targetModel,
     stream: false,
-    think: false,
     format: 'json',
     keep_alive: cfg.gpuKeepAlive,
     messages: [
@@ -2062,7 +2082,7 @@ export async function structureVoiceTranscriptLocally(opts = {}) {
 
   try {
     const callHttp = httpJsonFn || ollamaHttpJson;
-    const res = await callHttp('POST', '/api/chat', body, timeoutMs, cfg.gpuEndpoint, {
+    const res = await callChatWithThinkFallback(callHttp, body, timeoutMs, cfg.gpuEndpoint, {
       priority: 'foreground',
       workInfoOverride: { op: 'local_voice', model: targetModel, detail: isEn ? 'Structure voice prompt' : 'Структурирование голоса' },
     });

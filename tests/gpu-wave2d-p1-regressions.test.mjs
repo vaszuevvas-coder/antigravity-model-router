@@ -22,6 +22,13 @@ import {
   peekWarmSemanticBundle,
   saveWorkspaceVectorStore,
 } from '../core/gpu/gpu-vector-skills.mjs';
+import {
+  analyzeUiScreenshotLocally,
+  generateLocalCommitSummary,
+  matchesKnownRepoFile,
+  structureVoiceTranscriptLocally,
+  verifyGhostContinuationGrounding,
+} from '../core/gpu/gpu-composer-copilot.mjs';
 import { gpuRuntime, ramVectorCache } from '../core/gpu/gpu-shared-state.mjs';
 
 registerSuiteLifecycle(test);
@@ -352,4 +359,82 @@ test('AUD-367 & AUD-368: ensureEmbedModelWarm uses hwProbeFn + post-unload VRAM 
     await new Promise((r) => setTimeout(r, 150));
     assert.ok(embedWarmCalled > beforeWarmCalls, 'Expected deadline error to trigger background ensureEmbedModelWarm');
   });
+});
+
+test('AUD-361: matchesKnownRepoFile rejects fabricated directory prefixes for root-level files', () => {
+  const known = ['install.js', 'core/ag-cli.mjs'];
+  assert.equal(matchesKnownRepoFile('install.js', known), true);
+  assert.equal(matchesKnownRepoFile('ag-cli.mjs', known), true);
+  assert.equal(matchesKnownRepoFile('fake/dir/install.js', known), false);
+});
+
+test('AUD-362: verifyGhostContinuationGrounding flags hallucinated symbols inside backticked calls with args or spaces', () => {
+  const ctx = {
+    repoFiles: ['core/ag-cli.mjs'],
+    symbols: ['runRouter'],
+    symbolsByFile: { 'core/ag-cli.mjs': ['runRouter'] },
+  };
+  const callWithArgs = verifyGhostContinuationGrounding('', 'Use `inventedHelper(x)` to proceed', ctx);
+  assert.equal(callWithArgs.valid, false);
+  assert.equal(callWithArgs.reason, 'hallucinated_symbol');
+  assert.ok(callWithArgs.unverified.includes('inventedHelper'));
+
+  const spacedExpr = verifyGhostContinuationGrounding('', 'Initialize `new FakeService()` now', ctx);
+  assert.equal(spacedExpr.valid, false);
+  assert.equal(spacedExpr.reason, 'hallucinated_symbol');
+  assert.ok(spacedExpr.unverified.includes('FakeService'));
+});
+
+test('AUD-363 & AUD-360: vision/commit/voice gate think:false with retry and strip Cyrillic filler words', async () => {
+  const seenPayloads = [];
+  const mockHttp = async (_m, _ep, body) => {
+    seenPayloads.push({ model: body.model, hasThink: Object.hasOwn(body, 'think') });
+    if (Object.hasOwn(body, 'think') && body.model === 'qwen3-custom:4b') {
+      return { ok: false, error: 'think parameter is not supported by this model' };
+    }
+    return {
+      ok: true,
+      data: {
+        message: {
+          content: JSON.stringify({
+            analysisRu: 'Ок',
+            defectsRu: [],
+            promptPatchRu: 'Поправить отступ',
+            commitMessage: 'fix(core): clean',
+            summaryRu: 'Готово',
+            structuredPrompt: 'Проверь авторизацию в server.mjs',
+          }),
+        },
+      },
+    };
+  };
+
+  // Non-reasoning model llava should NOT receive think:false
+  const visRes = await analyzeUiScreenshotLocally({
+    imageBase64: 'AAAA',
+    cfgOverride: { gpuEnabled: true, gpuChatModel: 'llava:7b' },
+    httpJsonFn: mockHttp,
+  });
+  assert.equal(visRes.ok, true);
+  assert.equal(seenPayloads[0].hasThink, false);
+
+  // Reasoning model failing on think retries without think
+  const commitRes = await generateLocalCommitSummary({
+    diffText: '+const a = 1;\n',
+    changedFiles: ['core/a.mjs'],
+    cfgOverride: { gpuEnabled: true, gpuChatModel: 'qwen3-custom:4b' },
+    httpJsonFn: mockHttp,
+  });
+  assert.equal(commitRes.viaGpu, true);
+  assert.equal(seenPayloads[1].hasThink, true);
+  assert.equal(seenPayloads[2].hasThink, false);
+
+  // Offline voice strips Cyrillic filler words without ASCII \b bug
+  const voiceRes = await structureVoiceTranscriptLocally({
+    rawTranscript: 'ээ ну типа короче проверь авторизацию, как бы, и в общем почини кэш, значит',
+    cfgOverride: { gpuEnabled: false },
+  });
+  assert.equal(voiceRes.ok, true);
+  assert.doesNotMatch(voiceRes.structuredPrompt, /(?<![А-Яа-яЁёA-Za-z0-9_])(?:ээ+|ну\s+типа|короче|как\s+бы|в\s+общем|значит)(?![А-Яа-яЁёA-Za-z0-9_])/i);
+  assert.match(voiceRes.structuredPrompt, /Проверь авторизацию/i);
 });
