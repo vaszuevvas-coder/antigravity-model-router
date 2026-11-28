@@ -265,21 +265,34 @@ async function runBatchTaskLocally(type, items = []) {
   if (type === 'syntaxCheckBatch') {
     const out = [];
     for (const item of items) {
+      if (!item || typeof item !== 'object') {
+        out.push({ file: '', ok: false, error: 'Invalid syntax check item' });
+        continue;
+      }
       const file = String(item.file || '');
       const ext = extname(file).toLowerCase();
-      const code = resolveWorkerItemText(item, 'code');
       try {
-        const isEsmSyntax = ext === '.mjs' || /\b(?:import|export)\b|\bawait\b/.test(code);
+        const code = resolveWorkerItemText(item, 'code');
         if (/\.d\.[cm]?ts$/i.test(file)) {
           out.push({ file, ok: true });
-        } else if (!isEsmSyntax) {
-          new Script(code, { filename: file });
-          out.push({ file, ok: true });
-        } else if (typeof nodeModule.stripTypeScriptTypes === 'function') {
-          nodeModule.stripTypeScriptTypes(code, { mode: 'strip' });
-          out.push({ file, ok: true });
-        } else {
+        } else if (ext === '.jsx' || ext === '.tsx') {
           out.push({ file, ok: null, needsSubprocessCheck: true });
+        } else {
+          const isTsExt = ext === '.ts' || ext === '.mts' || ext === '.cts';
+          const isEsmSyntax = ext === '.mjs' || isTsExt || /\b(?:import|export)\b|\bawait\b/.test(code);
+          if (!isEsmSyntax) {
+            new Script(code, { filename: file });
+            out.push({ file, ok: true });
+          } else if (typeof nodeModule.stripTypeScriptTypes === 'function') {
+            const stripped = nodeModule.stripTypeScriptTypes(code, { mode: 'strip' });
+            if (!isTsExt && stripped !== code) {
+              out.push({ file, ok: false, error: 'TypeScript syntax is not valid in JavaScript file' });
+            } else {
+              out.push({ file, ok: true });
+            }
+          } else {
+            out.push({ file, ok: null, needsSubprocessCheck: true });
+          }
         }
       } catch (err) {
         if (err?.code === 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX') {
@@ -315,7 +328,7 @@ async function runBatchTaskLocally(type, items = []) {
     }
     return items.map((item) => {
       try {
-        const text = String(item?.text || '');
+        const text = resolveWorkerItemText(item, 'text');
         const mode = String(item?.mode || '').toLowerCase();
         if (mode === 'json' && lazyCompressLogsMod?.crushStructuredPayload) {
           return {
@@ -397,7 +410,7 @@ async function runBatchTaskLocally(type, items = []) {
         return {
           relPath: String(item?.relPath || ''),
           ...lazySbflHealerMod.skimAstBranchesWithBraceBalance(
-            String(item?.text || ''),
+            resolveWorkerItemText(item, 'text'),
             String(item?.query || ''),
             item?.opts || {}
           ),

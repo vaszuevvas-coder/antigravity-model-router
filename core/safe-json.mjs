@@ -204,54 +204,61 @@ export function withFileLockSync(targetPath, fn, options = {}) {
           const st = statSync(activeLockDir);
           if (!st.isDirectory()) {
             const corruptPath = `${activeLockDir}.stale.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
+            let removedCorrupt = false;
             try {
               renameSync(activeLockDir, corruptPath);
+              removedCorrupt = true;
               removePathWithRetry(corruptPath, { recursive: false });
             } catch {
-              removePathWithRetry(activeLockDir, { recursive: false });
+              removedCorrupt = removePathWithRetry(activeLockDir, { recursive: false });
             }
-            continue;
-          }
-          let effectiveStaleMs = staleLockMs;
-          try {
-            const ownerRaw = readFileSync(activeOwnerFile, 'utf-8');
-            const parts = String(ownerRaw || '').split(':');
-            const ownerPid = Number(parts[0]);
-            const ownerTs = Number(parts[1]) || st.mtimeMs;
-            if (Number.isInteger(ownerPid) && ownerPid > 0) {
-              try {
-                process.kill(ownerPid, 0);
-                effectiveStaleMs = Math.max(staleLockMs, 60000);
-              } catch (killErr) {
-                if (killErr?.code === 'ESRCH') {
-                  effectiveStaleMs = Math.min(staleLockMs, 50);
-                } else if (killErr?.code === 'EPERM') {
-                  if (Date.now() - ownerTs < 15000) {
-                    effectiveStaleMs = Math.max(staleLockMs, 60000);
+            if (removedCorrupt) {
+              continue;
+            }
+            if (!firstZombieProbeAt) firstZombieProbeAt = Date.now();
+            staleEvictFailCount++;
+          } else {
+            let effectiveStaleMs = staleLockMs;
+            try {
+              const ownerRaw = readFileSync(activeOwnerFile, 'utf-8');
+              const parts = String(ownerRaw || '').split(':');
+              const ownerPid = Number(parts[0]);
+              const ownerTs = Number(parts[1]) || st.mtimeMs;
+              if (Number.isInteger(ownerPid) && ownerPid > 0) {
+                try {
+                  process.kill(ownerPid, 0);
+                  effectiveStaleMs = Math.max(staleLockMs, 60000);
+                } catch (killErr) {
+                  if (killErr?.code === 'ESRCH') {
+                    effectiveStaleMs = Math.min(staleLockMs, 50);
+                  } else if (killErr?.code === 'EPERM') {
+                    if (Date.now() - ownerTs < 15000) {
+                      effectiveStaleMs = Math.max(staleLockMs, 60000);
+                    }
                   }
                 }
               }
-            }
-          } catch (ownerErr) {
-            if (ownerErr?.code === 'ENOENT') {
-              effectiveStaleMs = Math.min(staleLockMs, 350);
-            } else if (ownerErr?.code === 'EPERM' || ownerErr?.code === 'EACCES') {
-              if (!firstZombieProbeAt) firstZombieProbeAt = Date.now();
-              zombieProbeCount++;
-            }
-          }
-          if (Date.now() - st.mtimeMs > effectiveStaleMs) {
-            // Atomically claim stale lock before removal to prevent TOCTOU double-eviction
-            const stalePath = `${activeLockDir}.stale.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
-            try {
-              renameSync(activeLockDir, stalePath);
-              removePathWithRetry(stalePath, { recursive: true });
-              sweepOrphanArtifacts(targetPath, Math.max(staleLockMs, 30000));
-              continue;
-            } catch (evictErr) {
-              if (evictErr && (evictErr.code === 'EPERM' || evictErr.code === 'EACCES' || evictErr.code === 'EBUSY')) {
+            } catch (ownerErr) {
+              if (ownerErr?.code === 'ENOENT') {
+                effectiveStaleMs = Math.min(staleLockMs, 350);
+              } else if (ownerErr?.code === 'EPERM' || ownerErr?.code === 'EACCES') {
                 if (!firstZombieProbeAt) firstZombieProbeAt = Date.now();
-                staleEvictFailCount++;
+                zombieProbeCount++;
+              }
+            }
+            if (Date.now() - st.mtimeMs > effectiveStaleMs) {
+              // Atomically claim stale lock before removal to prevent TOCTOU double-eviction
+              const stalePath = `${activeLockDir}.stale.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
+              try {
+                renameSync(activeLockDir, stalePath);
+                removePathWithRetry(stalePath, { recursive: true });
+                sweepOrphanArtifacts(targetPath, Math.max(staleLockMs, 30000));
+                continue;
+              } catch (evictErr) {
+                if (evictErr && (evictErr.code === 'EPERM' || evictErr.code === 'EACCES' || evictErr.code === 'EBUSY')) {
+                  if (!firstZombieProbeAt) firstZombieProbeAt = Date.now();
+                  staleEvictFailCount++;
+                }
               }
             }
           }
@@ -513,7 +520,7 @@ export function safeReadJsonSync(filePath, defaultFactory, options = {}) {
         }
 
         const def = resolveDefault(defaultFactory);
-        atomicWriteJsonSync(filePath, def);
+        atomicWriteJsonSync(filePath, def, { raw: false });
         return def;
       },
       { maxWaitMs: lockWaitMs, createDir: false }
@@ -538,13 +545,14 @@ export function atomicWriteJsonSync(filePath, data, options = {}) {
   }
   const opts = options && typeof options === 'object' ? options : {};
   const spaces = opts.spaces !== undefined ? opts.spaces : 2;
+  const rawMode = opts.raw !== false;
   const dir = dirname(filePath);
   try {
     mkdirSync(dir, { recursive: true });
   } catch {}
 
   const payload = data === undefined ? null : data;
-  let jsonStr = typeof payload === 'string' ? payload : JSON.stringify(payload, null, spaces);
+  let jsonStr = rawMode && typeof payload === 'string' ? payload : JSON.stringify(payload, null, spaces);
   if (jsonStr === undefined) {
     jsonStr = 'null';
   }
@@ -605,7 +613,7 @@ export function updateJsonAtomicSync(filePath, defaultFactory, mutatorFn, option
         throw new TypeError('updateJsonAtomicSync requires a synchronous mutatorFn');
       }
       const updated = rawNext !== undefined ? rawNext : current;
-      atomicWriteJsonSync(filePath, updated, options);
+      atomicWriteJsonSync(filePath, updated, { ...options, raw: false });
       return updated;
     },
     { maxWaitMs: options?.maxWaitMs, staleLockMs: options?.staleLockMs, createDir: options?.createDir }

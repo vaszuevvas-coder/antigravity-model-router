@@ -1771,14 +1771,23 @@ export function generateRepoMap(rootDir, options = {}) {
 
     const footer = `\n\n*(RepoMap capped at ${maxChars} chars)*`;
     const sections = [];
-    let curLen = 140 + footer.length;
+    const headerReserve = 48 + footer.length;
+    let curLen = headerReserve;
     let includedCount = 0;
     let includedSymbols = 0;
 
     for (const entry of fileEntries) {
       const text = entry.skipped ? `### \`${entry.relPath}\`\n${entry.skipReason}` : entry.sectionText;
       const secLen = text.length + 2;
-      if (curLen + secLen > maxChars && sections.length > 0) {
+      if (curLen + secLen > maxChars) {
+        if (sections.length === 0) {
+          const avail = Math.max(24, maxChars - curLen - 6);
+          const clipped = text.length > avail ? `${text.slice(0, avail)}\n...` : text;
+          sections.push(clipped);
+          curLen += clipped.length + 2;
+          includedCount++;
+          includedSymbols += entry.symbolsCount;
+        }
         break;
       }
       sections.push(text);
@@ -2528,8 +2537,10 @@ export function extractGoldContextSlices(rootDir, queryText = '', options = {}) 
       if (slices.length >= maxSlices) break;
 
       const startIdx = Math.max(0, sym.startLine - 1);
+      if (startIdx >= lines.length) continue;
       const sliceEndLine = Math.min(sym.endLine, sym.startLine + maxLinesPerSlice - 1);
       const endIdx = Math.min(lines.length, sliceEndLine);
+      if (endIdx <= startIdx) continue;
 
       const numberedLines = [];
       for (let l = startIdx + 1; l <= endIdx; l++) {
@@ -2540,7 +2551,7 @@ export function extractGoldContextSlices(rootDir, queryText = '', options = {}) 
       touchedFiles.add(absPath);
       snippetBytes += Buffer.byteLength(codeStr, 'utf8');
 
-      const fullSymBody = lines.slice(Math.max(0, sym.startLine - 1), Math.min(lines.length, sym.endLine)).join('\n');
+      const fullSymBody = lines.slice(startIdx, Math.min(lines.length, sym.endLine)).join('\n');
       const xray = extractFunctionXRay(fullSymBody);
 
       slices.push({
@@ -2548,7 +2559,7 @@ export function extractGoldContextSlices(rootDir, queryText = '', options = {}) 
         symbolName: sym.name,
         signature: sym.signature,
         startLine: sym.startLine,
-        endLine: sliceEndLine,
+        endLine: endIdx,
         linesCount: endIdx - startIdx,
         lang,
         code: codeStr,
@@ -2633,7 +2644,7 @@ export function getCompactRankedRepoMap(rootDir, maxChars = 4000) {
   let includedCount = 0;
   const sections = [];
   const generatedAt = cachedData.generatedAt || new Date().toISOString();
-  let currentLength = 140 + footerLen;
+  let currentLength = 48 + footerLen;
 
   // Two-Tier Hierarchical Skeleton: reserve up to 75% of maxChars for full symbol sections when sortedFiles.length > 6
   const maxFullChars = sortedFiles.length > 6 ? Math.floor(maxChars * 0.75) : maxChars;
@@ -2654,7 +2665,15 @@ export function getCompactRankedRepoMap(rootDir, maxChars = 4000) {
     const secText = lines.join('\n');
     const secLen = secText.length + 2;
 
-    if (currentLength + secLen > maxFullChars && sections.length > 0) {
+    if (currentLength + secLen > maxFullChars) {
+      if (sections.length === 0) {
+        const avail = Math.max(24, maxChars - currentLength - 6);
+        const clipped = secText.length > avail ? `${secText.slice(0, avail)}\n...` : secText;
+        sections.push(clipped);
+        currentLength += clipped.length + 2;
+        includedCount++;
+        totalSymbols += (fileObj.symbolsWithRanges ? fileObj.symbolsWithRanges.length : 0);
+      }
       break;
     }
 
@@ -3054,8 +3073,8 @@ export function diffRepoChronos(rootDir, { resetBaseline = false } = {}) {
   }
 
   const absRoot = path.resolve(rootDir);
-  const cached = getCachedRepoMap(absRoot);
-  const filesIndex = (cached && Array.isArray(cached.filesIndex)) ? cached.filesIndex : [];
+  const liveMap = generateRepoMap(absRoot);
+  const filesIndex = (liveMap && Array.isArray(liveMap.filesIndex)) ? liveMap.filesIndex : [];
 
   const currentSnapshot = {};
   for (const entry of filesIndex) {
@@ -3099,7 +3118,16 @@ export function diffRepoChronos(rootDir, { resetBaseline = false } = {}) {
         next[rootHash] = currentSnapshot;
         return next;
       });
-    } catch {}
+    } catch (err) {
+      return {
+        ok: false,
+        error: err?.message || 'baseline_write_failed',
+        addedSymbols: [],
+        removedSymbols: [],
+        modifiedSignatures: [],
+        formatted: '⏱️ [Chronos] Failed to initialize baseline snapshot.'
+      };
+    }
     return {
       ok: true,
       addedSymbols: [],
@@ -3170,7 +3198,7 @@ export function findDeadExports(rootDir) {
   }
 
   const absRoot = path.resolve(rootDir);
-  const map = getCachedRepoMap(absRoot);
+  const map = generateRepoMap(absRoot);
   const relFiles = walkProjectFiles(absRoot, absRoot);
 
   const fileTokenSets = new Map();

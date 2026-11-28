@@ -61,8 +61,9 @@ export function detectOsLocale(env = process.env, argv = process.argv) {
 
   for (const key of ['LC_ALL', 'LC_MESSAGES', 'LANG']) {
     const val = typeof envObj[key] === 'string' ? envObj[key].trim().toLowerCase() : '';
-    if (!val || val === 'c' || val === 'posix') continue;
-    return val.startsWith('ru') ? 'ru' : 'en';
+    const baseLocale = val.split(/[.@]/)[0];
+    if (!baseLocale || baseLocale === 'c' || baseLocale === 'posix') continue;
+    return baseLocale.startsWith('ru') ? 'ru' : 'en';
   }
 
   try {
@@ -118,6 +119,12 @@ export function detectTextLanguage(text, fallback = 'en') {
   return latCount > 0 ? 'en' : normalizeLang(fallback, 'en');
 }
 
+function sameResolvedPath(a, b) {
+  const pa = path.resolve(a || '');
+  const pb = path.resolve(b || '');
+  return process.platform === 'win32' ? pa.toLowerCase() === pb.toLowerCase() : pa === pb;
+}
+
 /**
  * Reads `uiLanguage` from `router-state.json` under `pluginRoot` (defaults to `'en'` when missing).
  * @param {string} [pluginRoot=DEFAULT_PLUGIN_ROOT]
@@ -125,7 +132,7 @@ export function detectTextLanguage(text, fallback = 'en') {
  */
 export function readActiveUiLanguage(pluginRoot = DEFAULT_PLUGIN_ROOT) {
   const resolvedRoot = path.resolve(pluginRoot || DEFAULT_PLUGIN_ROOT);
-  const isDefaultRoot = resolvedRoot === path.resolve(DEFAULT_PLUGIN_ROOT);
+  const isDefaultRoot = sameResolvedPath(resolvedRoot, DEFAULT_PLUGIN_ROOT);
   const envTestState = isDefaultRoot && typeof process.env.TUNNEL_TEST_STATE_PATH === 'string'
     ? process.env.TUNNEL_TEST_STATE_PATH.trim()
     : '';
@@ -151,7 +158,7 @@ export function readActiveUiLanguage(pluginRoot = DEFAULT_PLUGIN_ROOT) {
   ) {
     try {
       const installedState = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'antigravity-model-router', 'router-state.json');
-      if (path.resolve(installedState) !== path.resolve(statePath) && fs.existsSync(installedState)) {
+      if (!sameResolvedPath(installedState, statePath) && fs.existsSync(installedState)) {
         const instParsed = safeReadJsonSync(installedState, () => null, { selfHeal: false });
         if (typeof instParsed?.uiLanguage === 'string') {
           return normalizeLang(instParsed.uiLanguage, 'en');

@@ -129,12 +129,17 @@ function matchesPattern(relPath, base, pattern) {
 
   if (!pat || pat.length > 256) return false;
 
+  const isWin = process.platform === 'win32';
+  const relCmp = isWin ? relPath.toLowerCase() : relPath;
+  const baseCmp = isWin ? base.toLowerCase() : base;
+  const patCmp = isWin ? pat.toLowerCase() : pat;
+
   if (isDir) {
-    if (relPath.startsWith(pat + '/') || relPath.includes('/' + pat + '/')) return true;
+    if (relCmp.startsWith(patCmp + '/') || relCmp.includes('/' + patCmp + '/')) return true;
   } else {
-    if (relPath === pat || base === pat) return true;
-    if (relPath.startsWith(pat + '/')) return true;
-    if (relPath.includes('/' + pat + '/') || relPath.endsWith('/' + pat)) return true;
+    if (relCmp === patCmp || baseCmp === patCmp) return true;
+    if (relCmp.startsWith(patCmp + '/')) return true;
+    if (relCmp.includes('/' + patCmp + '/') || relCmp.endsWith('/' + patCmp)) return true;
   }
 
   if (pat.includes('*') || pat.includes('?')) {
@@ -148,8 +153,10 @@ function matchesPattern(relPath, base, pattern) {
         .replace(/\*/g, '[^/]*')
         .replace(/\x00GLOBSTAR\x00/g, '.*')
         .replace(/\?/g, '[^/]');
-      const regex = new RegExp(`(?:^|/)${regStr}(?:/|$)`, 'i');
-      if (regex.test(relPath) || regex.test(base)) {
+      const regex = isDir
+        ? new RegExp(`(?:^|/)${regStr}/`, 'i')
+        : new RegExp(`(?:^|/)${regStr}(?:/|$)`, 'i');
+      if (isDir ? regex.test(relPath) : (regex.test(relPath) || regex.test(base))) {
         return true;
       }
     } catch {
@@ -262,13 +269,21 @@ export function checkFileSecurity(opts = {}) {
       if (relPath.startsWith('./')) {
         relPath = relPath.slice(2);
       }
+      let cleanRelPath = relPath;
+      if (adsStrippedBase && adsStrippedBase !== rawBaseSeg) {
+        const lastSlash = relPath.lastIndexOf('/');
+        const relBase = lastSlash >= 0 ? relPath.slice(lastSlash + 1) : relPath;
+        if (relBase === rawBaseSeg) {
+          cleanRelPath = lastSlash >= 0 ? `${relPath.slice(0, lastSlash + 1)}${adsStrippedBase}` : adsStrippedBase;
+        }
+      }
 
       for (const pat of patterns) {
-        if (matchesPattern(relPath, base, pat)) {
+        if (matchesPattern(cleanRelPath, base, pat)) {
           return {
             allow: false,
             category: 'agentignore',
-            reason: `🔒 [Security Guard] File '${relPath || filePath}' is protected by .agentignore/.rooignore.`
+            reason: `🔒 [Security Guard] File '${cleanRelPath || filePath}' is protected by .agentignore/.rooignore.`
           };
         }
       }
@@ -360,6 +375,12 @@ function findDoubleQuoteEnd(str, openIdx) {
   let j = openIdx + 1;
   while (j < len) {
     if (str[j] === '`' && j + 1 < len && (str[j + 1] === '"' || str[j + 1] === '`')) {
+      if (str[j + 1] === '"') {
+        const restAfter = str.slice(j + 2);
+        if (AFTER_QUOTE_CTRL_RE.test(restAfter) || /^\s*[><$`]/.test(restAfter)) {
+          return j + 1;
+        }
+      }
       j += 2;
       continue;
     }

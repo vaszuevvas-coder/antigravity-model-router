@@ -661,7 +661,7 @@ export class RamMemoryEngine {
     const ws = this.getOrCreateWorkspace(rootDir);
     if (!ws || typeof filePath !== 'string' || !filePath) return null;
 
-    if (rebuildDeps !== false) {
+    if (rebuildDeps !== false && ws.warmedAt > 0) {
       ws.partialLazyLoad = false;
     }
 
@@ -1359,14 +1359,26 @@ export class RamMemoryEngine {
       }
 
       for (const f of changedFiles) {
+        let liveStat = null;
+        try {
+          liveStat = fs.statSync(f.fullPath);
+          if (!liveStat.isFile()) {
+            this.removeEntry(ws, f.relPath);
+            continue;
+          }
+        } catch {
+          this.removeEntry(ws, f.relPath);
+          continue;
+        }
         const curKey = this._resolveCanonicalRel(ws, f.relPath);
         const cur = ws.files.get(curKey);
-        if (cur && cur.mtimeMs > f.stat.mtimeMs) continue;
+        if (cur && cur.mtimeMs > liveStat.mtimeMs) continue;
+        const unchangedSinceRead = liveStat.mtimeMs === f.stat.mtimeMs && liveStat.size === f.stat.size;
         this.upsertFile(ws.absRoot, f.fullPath, {
           rebuildDeps: false,
-          precomputedMeta: metaByRel.get(f.relPath) || null,
-          preloadedBuf: f.buf,
-          preloadedStat: f.stat,
+          precomputedMeta: unchangedSinceRead ? (metaByRel.get(f.relPath) || null) : null,
+          preloadedBuf: unchangedSinceRead ? f.buf : null,
+          preloadedStat: liveStat,
           cpuCfg,
         });
       }
