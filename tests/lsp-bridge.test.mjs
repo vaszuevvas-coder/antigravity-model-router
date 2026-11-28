@@ -341,3 +341,114 @@ test('4. AUD-256 regression: async EPIPE/ENOENT stream and proc errors during wr
     fs.rmSync(tmpWs, { recursive: true, force: true });
   }
 });
+
+test('5. AUD-253/254/255/257 regressions: waiter cleanup on timeout, shutdown/exit frames, crash reset, and %3A URI normalization', async () => {
+  const tmpWs = makeTempDir('amr-lsp-2c-');
+  const receivedMethods = [];
+  let spawnCount = 0;
+  let activeProc = null;
+
+  const spawnMock = () => {
+    spawnCount += 1;
+    const proc = new EventEmitter();
+    const stdin = new EventEmitter();
+    const stdout = new EventEmitter();
+    const stderr = new EventEmitter();
+    stdin.destroyed = false;
+    stdin.write = (buf) => {
+      const text = Buffer.isBuffer(buf) ? buf.toString('utf8') : String(buf);
+      const sep = text.indexOf('\r\n\r\n');
+      if (sep !== -1) {
+        const msg = JSON.parse(text.slice(sep + 4));
+        receivedMethods.push(msg.method);
+        if (msg.method === 'initialize') {
+          queueMicrotask(() => {
+            stdout.emit('data', encodeLspMessage({ jsonrpc: '2.0', id: msg.id, result: { capabilities: {} } }));
+          });
+        } else if (msg.method === 'textDocument/didOpen') {
+          const rawUri = String(msg.params?.textDocument?.uri || '');
+          // AUD-257: simulate vscode-uri emitting lowercase percent-encoded drive colon (file:///c%3A/...)
+          const pctUri = rawUri.replace(/^file:\/\/\/([A-Za-z]):/, (_, d) => `file:///${d.toLowerCase()}%3A`);
+          if (String(msg.params?.textDocument?.text || '').includes('WITH_DIAG')) {
+            queueMicrotask(() => {
+              stdout.emit('data', encodeLspMessage({
+                jsonrpc: '2.0',
+                method: 'textDocument/publishDiagnostics',
+                params: { uri: pctUri, diagnostics: [{ severity: 1, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } }, message: 'err' }] },
+              }));
+            });
+          }
+        } else if (msg.method === 'shutdown') {
+          queueMicrotask(() => {
+            stdout.emit('data', encodeLspMessage({ jsonrpc: '2.0', id: msg.id, result: null }));
+          });
+        } else if (msg.method === 'exit') {
+          queueMicrotask(() => {
+            proc.emit('exit', 0);
+          });
+        }
+      }
+      return true;
+    };
+    stdin.destroy = () => { stdin.destroyed = true; };
+    stdout.destroy = () => {};
+    stderr.destroy = () => {};
+    proc.stdin = stdin;
+    proc.stdout = stdout;
+    proc.stderr = stderr;
+    proc.killed = false;
+    proc.kill = () => { proc.killed = true; proc.emit('exit', 0); };
+    activeProc = proc;
+    return proc;
+  };
+
+  const mgr = new LspBridgeManager({
+    spawnFn: spawnMock,
+    serverCmdOverride: { tsserver: { serverName: 'mock-ts', command: 'mock-ts', args: [] } },
+  });
+
+  try {
+    // AUD-257: applyWorkspaceEditToText matches file:///c%3A/... with file:///C:/...
+    const editRes = applyWorkspaceEditToText(
+      'const x = 1;\n',
+      { changes: { 'file:///c%3A/repo/app.ts': [{ range: { start: { line: 0, character: 6 }, end: { line: 0, character: 7 } }, newText: 'y' }] } },
+      'file:///C:/repo/app.ts'
+    );
+    assert.equal(editRes.ok, true);
+    assert.equal(editRes.text, 'const y = 1;\n');
+
+    // AUD-257: publishDiagnostics with %3A resolves checkFileDiagnostics
+    const fileA = path.join(tmpWs, 'app.ts');
+    fs.writeFileSync(fileA, 'const WITH_DIAG = 1;\n', 'utf8');
+    const diagRes = await mgr.checkFileDiagnostics(tmpWs, 'app.ts', 'const WITH_DIAG = 1;\n', { timeoutMs: 200, waitFresh: true });
+    assert.equal(diagRes.errorCount, 1);
+
+    // AUD-253: waitForDiagnostics timeout removes waiter from session.diagWaiters
+    const fileB = path.join(tmpWs, 'silent.ts');
+    fs.writeFileSync(fileB, 'const SILENT = 1;\n', 'utf8');
+    await mgr.checkFileDiagnostics(tmpWs, 'silent.ts', 'const SILENT = 1;\n', { timeoutMs: 30, waitFresh: true });
+    const session = Array.from(mgr.sessions.values())[0];
+    assert.equal(session.diagWaiters.size, 0);
+
+    // AUD-255: unexpected process exit clears openDocs and resets decoder buffer, then re-opens on next call
+    session.decoder.push(Buffer.from('Content-Length: 999\r\n\r\npartial'));
+    assert.ok(session.decoder.buffer.length > 0);
+    activeProc.emit('exit', 1);
+    assert.equal(session.openDocs.size, 0);
+    assert.equal(session.decoder.buffer.length, 0);
+
+    const openCountBefore = receivedMethods.filter((m) => m === 'textDocument/didOpen').length;
+    await mgr.checkFileDiagnostics(tmpWs, 'silent.ts', 'const SILENT = 1;\n', { timeoutMs: 30, waitFresh: false });
+    const openCountAfter = receivedMethods.filter((m) => m === 'textDocument/didOpen').length;
+    assert.equal(openCountAfter, openCountBefore + 1);
+    assert.equal(spawnCount, 2);
+
+    // AUD-254: shutdown sends LSP shutdown and exit frames
+    await mgr.shutdownAll();
+    assert.ok(receivedMethods.includes('shutdown'));
+    assert.ok(receivedMethods.includes('exit'));
+  } finally {
+    await mgr.shutdownAll();
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+  }
+});

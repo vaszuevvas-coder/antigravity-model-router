@@ -40,10 +40,15 @@ function sha1Short(text = '') {
 function normalizeUriKey(uri = '') {
   const s = asStr(uri).trim();
   if (!s) return '';
-  if (process.platform === 'win32') {
-    return s.replace(/^file:\/\/\/([A-Z]):/i, (_, d) => `file:///${d.toLowerCase()}:`);
+  const decodedDrive = s.replace(/^file:\/\/\/([a-z])(?:%3a|:)/i, (_, d) => `file:///${d.toLowerCase()}:`);
+  if (process.platform === 'win32' && /^file:\/\//i.test(decodedDrive)) {
+    try {
+      return pathToFileURL(fileURLToPath(decodedDrive)).href.toLowerCase();
+    } catch {
+      return decodedDrive.toLowerCase();
+    }
   }
-  return s;
+  return decodedDrive;
 }
 
 function filePathToUri(absPath) {
@@ -491,6 +496,7 @@ class LspSession {
     this.initPromise = null;
     this.initialized = false;
     this.disposed = false;
+    this.shuttingDown = false;
     this.lastActivityAt = Date.now();
     this.idleTimer = null;
     this._touchIdle();
@@ -499,7 +505,7 @@ class LspSession {
   _touchIdle() {
     this.lastActivityAt = Date.now();
     if (this.idleTimer) clearTimeout(this.idleTimer);
-    if (this.disposed) return;
+    if (this.disposed || this.shuttingDown) return;
     this.idleTimer = setTimeout(() => {
       this.shutdown().catch(() => {});
     }, this.idleUnloadMs);
@@ -690,6 +696,8 @@ class LspSession {
     this.proc = null;
     this.initPromise = null;
     if (prevProc) this._terminateProc(prevProc);
+    this.openDocs.clear();
+    this.decoder.reset();
     for (const [, entry] of this.pending.entries()) {
       clearTimeout(entry.timer);
       entry.reject(new Error('LSP exited'));
@@ -704,8 +712,8 @@ class LspSession {
     this.diagWaiters.clear();
   }
 
-  _writeFrame(payload) {
-    if (!this.proc?.stdin || this.proc.stdin.destroyed || this.disposed) return false;
+  _writeFrame(payload, { allowDuringShutdown = false } = {}) {
+    if (!this.proc?.stdin || this.proc.stdin.destroyed || (this.disposed && !allowDuringShutdown)) return false;
     try {
       this.proc.stdin.write(encodeLspMessage(payload));
       return true;
@@ -719,8 +727,9 @@ class LspSession {
     return this._writeFrame({ jsonrpc: '2.0', method, params });
   }
 
-  sendRequest(method, params = {}, timeoutMs = 450) {
-    this._touchIdle();
+  sendRequest(method, params = {}, timeoutMs = 450, opts = {}) {
+    const allowDuringShutdown = Boolean(opts?.allowDuringShutdown);
+    if (!allowDuringShutdown) this._touchIdle();
     const id = this.nextId++;
     return new Promise((resolveReq, rejectReq) => {
       const timer = setTimeout(() => {
@@ -730,7 +739,7 @@ class LspSession {
       if (typeof timer.unref === 'function') timer.unref();
 
       this.pending.set(id, { resolve: resolveReq, reject: rejectReq, timer });
-      if (!this._writeFrame({ jsonrpc: '2.0', id, method, params })) {
+      if (!this._writeFrame({ jsonrpc: '2.0', id, method, params }, { allowDuringShutdown })) {
         clearTimeout(timer);
         this.pending.delete(id);
         rejectReq(new Error('LSP stdin closed'));
@@ -780,9 +789,10 @@ class LspSession {
 
   waitForDiagnostics(uriKey, waitMs = 45) {
     return new Promise((resolveWait) => {
+      let waiter = null;
       const timer = setTimeout(() => {
         const list = this.diagWaiters.get(uriKey) || [];
-        const idx = list.findIndex((x) => x.resolve === resolveWait);
+        const idx = waiter ? list.indexOf(waiter) : -1;
         if (idx !== -1) list.splice(idx, 1);
         if (list.length === 0) this.diagWaiters.delete(uriKey);
         const cached = this.openDocs.get(uriKey)?.diagnostics || [];
@@ -790,19 +800,21 @@ class LspSession {
       }, Math.max(10, Number(waitMs) || 45));
       if (typeof timer.unref === 'function') timer.unref();
 
-      const arr = this.diagWaiters.get(uriKey) || [];
-      arr.push({
+      waiter = {
         timer,
         resolve: (diags) => {
           resolveWait({ fresh: diags !== null, diagnostics: Array.isArray(diags) ? diags : [] });
         },
-      });
+      };
+      const arr = this.diagWaiters.get(uriKey) || [];
+      arr.push(waiter);
       this.diagWaiters.set(uriKey, arr);
     });
   }
 
   async shutdown() {
-    if (this.disposed) return;
+    if (this.disposed || this.shuttingDown) return;
+    this.shuttingDown = true;
     this.disposed = true;
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
@@ -819,8 +831,9 @@ class LspSession {
         });
       });
       try {
-        await this._raceTimeout(this.sendRequest('shutdown', null, 150).catch(() => {}), 150, null);
-        this._writeFrame({ jsonrpc: '2.0', method: 'exit', params: null });
+        await this._raceTimeout(this.sendRequest('shutdown', null, 150, { allowDuringShutdown: true }).catch(() => {}), 150, null);
+        this._writeFrame({ jsonrpc: '2.0', method: 'exit', params: null }, { allowDuringShutdown: true });
+        await this._raceTimeout(waitExit, 80, null);
       } catch {}
       try {
         if (!proc.killed) proc.kill();
@@ -828,6 +841,7 @@ class LspSession {
       await waitExit;
     }
     this._handleProcessExit();
+    this.shuttingDown = false;
     this.onDispose();
   }
 }
