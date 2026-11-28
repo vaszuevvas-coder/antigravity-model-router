@@ -672,6 +672,7 @@ class LspSession {
           updatedAt: Date.now(),
         };
         prev.diagnostics = diags;
+        prev.diagnosticsReceived = true;
         prev.updatedAt = Date.now();
         this._setOpenDoc(key, prev);
 
@@ -762,29 +763,37 @@ class LspSession {
         sha1: nextSha1,
         text: nextText,
         diagnostics: existing?.diagnostics || [],
+        diagnosticsReceived: false,
         updatedAt: Date.now(),
       };
       this._setOpenDoc(key, doc);
       this.sendNotification('textDocument/didOpen', {
         textDocument: { uri, languageId, version: 1, text: nextText },
       });
-      return { uri, key, version: 1, changed: true };
+      return { uri, key, version: 1, changed: true, diagnosticsReceived: false };
     }
 
     if (existing.sha1 === nextSha1) {
-      return { uri: existing.uri, key, version: existing.version, changed: false };
+      return {
+        uri: existing.uri,
+        key,
+        version: existing.version,
+        changed: false,
+        diagnosticsReceived: Boolean(existing.diagnosticsReceived),
+      };
     }
 
     const nextVer = existing.version + 1;
     existing.version = nextVer;
     existing.sha1 = nextSha1;
     existing.text = nextText;
+    existing.diagnosticsReceived = false;
     existing.updatedAt = Date.now();
     this.sendNotification('textDocument/didChange', {
       textDocument: { uri: existing.uri, version: nextVer },
       contentChanges: [{ text: nextText }],
     });
-    return { uri: existing.uri, key, version: nextVer, changed: true };
+    return { uri: existing.uri, key, version: nextVer, changed: true, diagnosticsReceived: false };
   }
 
   waitForDiagnostics(uriKey, waitMs = 45) {
@@ -833,7 +842,7 @@ class LspSession {
       try {
         await this._raceTimeout(this.sendRequest('shutdown', null, 150, { allowDuringShutdown: true }).catch(() => {}), 150, null);
         this._writeFrame({ jsonrpc: '2.0', method: 'exit', params: null }, { allowDuringShutdown: true });
-        await this._raceTimeout(waitExit, 80, null);
+        await this._raceTimeout(waitExit, 150, null);
       } catch {}
       try {
         if (!proc.killed) proc.kill();
@@ -978,7 +987,7 @@ export class LspBridgeManager {
     const remainingMs = Math.max(12, timeoutMs - (Date.now() - t0));
 
     let rawDiags;
-    if (synced.changed || safeOpts.waitFresh === true) {
+    if (synced.changed || (safeOpts.waitFresh === true && !synced.diagnosticsReceived)) {
       const waitRes = await session.waitForDiagnostics(synced.key, remainingMs);
       rawDiags = waitRes.diagnostics;
     } else {

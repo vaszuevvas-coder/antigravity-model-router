@@ -149,11 +149,33 @@ test('6. Core modules emit zero Cyrillic in EN mode (hooks, model-profile, setup
     fs.writeFileSync(path.join(tmpWs, 'package.json'), JSON.stringify({ name: 'sample-app', dependencies: {} }), 'utf8');
 
     const pre = await handlePreInvocation(
-      { workspacePath: tmpWs, conversationId: 'i18n-pre-en', userPrompt: 'Explain how router works in one file' },
-      { uiLanguage: 'en', showBadge: true, confirmBeforeRun: false }
+      { hookEventName: 'PreInvocation', workspacePath: tmpWs, conversationId: 'i18n-pre-en', lastUserInput: 'Explain how router works in one file' },
+      { uiLanguage: 'en', showBadge: true, confirmBeforeRun: false, thinkingLimiter: true, ramCacheEnabled: false }
     );
-    const preCtx = String(pre?.additionalContext || pre?.systemMessage || '');
+    assert.ok(Array.isArray(pre?.injectSteps) && pre.injectSteps.length > 0, 'PreInvocation EN must emit injectSteps');
+    const preCtx = pre.injectSteps
+      .map((s) => s?.ephemeralMessage || s?.systemMessage?.systemMessage || s?.systemMessage?.metadata?.user_markdown || '')
+      .filter(Boolean)
+      .join('\n');
+    assert.ok(preCtx.trim().length > 0, 'PreInvocation EN injectSteps text must be non-empty');
     assert.doesNotMatch(preCtx, CYRILLIC_RE);
+
+    const preCoding = await handlePreInvocation(
+      {
+        hookEventName: 'PreInvocation',
+        workspacePath: tmpWs,
+        conversationId: 'i18n-pre-en-coding',
+        lastUserInput: 'Refactor authentication middleware across server.mjs and auth.mjs',
+      },
+      { uiLanguage: 'en', showBadge: true, confirmBeforeRun: true, confirmThreshold: 'M', thinkingLimiter: true, ramCacheEnabled: false }
+    );
+    assert.ok(Array.isArray(preCoding?.injectSteps) && preCoding.injectSteps.length > 0, 'PreInvocation EN coding must emit injectSteps');
+    const preCodingCtx = preCoding.injectSteps
+      .map((s) => s?.ephemeralMessage || s?.systemMessage?.systemMessage || s?.systemMessage?.metadata?.user_markdown || '')
+      .filter(Boolean)
+      .join('\n');
+    assert.ok(preCodingCtx.trim().length > 0, 'PreInvocation EN coding injectSteps text must be non-empty');
+    assert.doesNotMatch(preCodingCtx, CYRILLIC_RE);
 
     const profile = resolveActiveModelProfile({ modelName: 'Gemini 3.1 Pro (High)', lang: 'en' });
     assert.ok(profile?.displayEn);

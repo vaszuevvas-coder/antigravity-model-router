@@ -423,7 +423,8 @@ test('Batch 4 regressions: update_steps allows fast-path, SessionStart/PreInvoca
     const stepsJson = parseStrictSingleJsonStdout(stepsRes.stdout, 'PreToolUse update_steps');
     assert.equal(stepsJson.decision, 'allow');
 
-    fs.writeFileSync(sampleFile, 'export function greet() { return "$&$1$$"; }\n', 'utf8');
+    const dollarFile = path.join(wsDir, 'dollar-pattern.mjs');
+    fs.writeFileSync(dollarFile, 'export function greet() { return UNDECLARED_DOLLAR_BUG + "$&$1$$"; }\n', 'utf8');
     const postRes = await runHookSubprocess(
       'PostToolUse',
       JSON.stringify({
@@ -433,9 +434,9 @@ test('Batch 4 regressions: update_steps allows fast-path, SessionStart/PreInvoca
         toolCall: {
           name: 'edit_file',
           args: {
-            Path: sampleFile,
-            Target: 'return "old";',
-            Replacement: 'return "$&$1$$";',
+            Path: dollarFile,
+            Target: 'return "$&$1$$";',
+            Replacement: 'return UNDECLARED_DOLLAR_BUG + "$&$1$$";',
           },
         },
       }),
@@ -443,6 +444,15 @@ test('Batch 4 regressions: update_steps allows fast-path, SessionStart/PreInvoca
     );
     assert.equal(postRes.code, 0, `PostToolUse $-pattern stderr: ${postRes.stderr}`);
     parseStrictSingleJsonStdout(postRes.stdout, 'PostToolUse $-pattern');
+    const hintsPath = path.join(cacheDir, 'post-cmd-hints.json');
+    assert.equal(fs.existsSync(hintsPath), true, 'PostToolUse must persist post-cmd-hints.json for $-pattern diff critic');
+    const hintsData = JSON.parse(fs.readFileSync(hintsPath, 'utf8'));
+    const convoQueueKey = Object.keys(hintsData?.queues || {}).find((k) => k === convoId || k.startsWith(`${convoId}__`));
+    const convoHints = (convoQueueKey ? hintsData?.queues?.[convoQueueKey] : []) || [];
+    assert.ok(
+      convoHints.some((h) => String(h?.text || h).includes('Post-Edit Critic') && String(h?.text || h).includes('UNDECLARED_DOLLAR_BUG')),
+      `Expected Post-Edit Critic hint with UNDECLARED_DOLLAR_BUG, got ${JSON.stringify(hintsData)}`
+    );
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
@@ -527,21 +537,31 @@ test('PreToolUse burst concurrency (6 parallel hooks) and broken/zombie .lock re
     assert.equal(fs.existsSync(tpLock), false, 'Orphan .lock dir should be evicted');
 
     // 2c. Unrenameable stale .lock directory (open owner handle on Windows forces fallback to .lock.fb)
-    fs.mkdirSync(tpLock, { recursive: true });
-    const ownerPath = path.join(tpLock, 'owner');
+    const zombieCacheDir = path.join(tmpRoot, 'cache-zombie');
+    fs.mkdirSync(zombieCacheDir, { recursive: true });
+    const zombieTpLock = path.join(zombieCacheDir, 'task-progress.json.lock');
+    fs.mkdirSync(zombieTpLock, { recursive: true });
+    const ownerPath = path.join(zombieTpLock, 'owner');
     fs.writeFileSync(ownerPath, '999999:1:dead', 'utf8');
     const back15s = new Date(Date.now() - 15_000);
-    fs.utimesSync(tpLock, back15s, back15s);
+    fs.utimesSync(zombieTpLock, back15s, back15s);
     const heldFd = fs.openSync(ownerPath, 'r');
     try {
-      const zombieRes = await runHookSubprocess('PreToolUse', makeReadPayload('zombie'), { cacheDir, timeoutMs: 5000 });
+      const zombieRes = await runHookSubprocess('PreToolUse', makeReadPayload('zombie'), { cacheDir: zombieCacheDir, timeoutMs: 5000 });
       assert.equal(zombieRes.code, 0, zombieRes.stderr);
       assert.equal(parseStrictSingleJsonStdout(zombieRes.stdout, 'zombie .lock').decision, 'allow');
       assert.ok(zombieRes.elapsedMs < 2500, `Zombie .lock fallback took ${zombieRes.elapsedMs.toFixed(1)}ms`);
-      assert.equal(fs.existsSync(path.join(cacheDir, 'task-progress.json')), true, 'task-progress.json must still update via fallback');
+      const zombieProgressFile = path.join(zombieCacheDir, 'task-progress.json');
+      assert.equal(fs.existsSync(zombieProgressFile), true, 'task-progress.json must be created via .lock.fb fallback');
+      const zombieProgressJson = JSON.parse(fs.readFileSync(zombieProgressFile, 'utf8'));
+      assert.equal(
+        Boolean(zombieProgressJson?.chats?.['lock-zombie'] || JSON.stringify(zombieProgressJson).includes('lock-zombie')),
+        true,
+        'task-progress.json must contain lock-zombie session written under fallback lock'
+      );
     } finally {
       try { fs.closeSync(heldFd); } catch {}
-      fs.rmSync(tpLock, { recursive: true, force: true });
+      fs.rmSync(zombieTpLock, { recursive: true, force: true });
     }
 
     // 2d. Live-PID-held .lock respects bounded maxWaitMs (never hangs >= 5000ms)

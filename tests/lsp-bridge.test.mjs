@@ -1,9 +1,12 @@
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+
+registerSuiteLifecycle(test);
 
 import {
   LspBridgeManager,
@@ -20,13 +23,20 @@ function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-function writeMockLspServerScript(dirPath) {
+function writeMockLspServerScript(dirPath, { logPath = '' } = {}) {
   const scriptPath = path.join(dirPath, 'mock-lsp-server.mjs');
   const scriptSrc = `
+import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
+const LOG_PATH = ${JSON.stringify(logPath || '')};
 let buf = Buffer.alloc(0);
 const docs = new Map();
+
+function logMethod(method) {
+  if (!LOG_PATH) return;
+  try { fs.appendFileSync(LOG_PATH, method + '\\n', 'utf8'); } catch {}
+}
 
 function send(msg) {
   const body = Buffer.from(JSON.stringify(msg), 'utf8');
@@ -52,9 +62,11 @@ function handle(msg) {
     return send({ jsonrpc: '2.0', id: msg.id, result: { capabilities: { textDocumentSync: 1, hoverProvider: true, referencesProvider: true, codeActionProvider: true } } });
   }
   if (msg.method === 'shutdown') {
+    logMethod('shutdown');
     return send({ jsonrpc: '2.0', id: msg.id, result: null });
   }
   if (msg.method === 'exit') {
+    logMethod('exit');
     process.exit(0);
   }
   if (msg.method === 'textDocument/didOpen') {
@@ -157,7 +169,8 @@ test('1. LspFrameDecoder handles multi-byte UTF-8, split chunks, and coalesced f
 
 test('2. LspBridgeManager live stdio diagnostics, references/hover, code actions & graceful unavailable fallback', async () => {
   const tmpWs = makeTempDir('amr-lsp-bridge-');
-  const scriptPath = writeMockLspServerScript(tmpWs);
+  const logPath = path.join(tmpWs, 'lsp-methods.log');
+  const scriptPath = writeMockLspServerScript(tmpWs, { logPath });
   const manager = new LspBridgeManager({
     idleUnloadMs: 60_000,
     serverCmdOverride: {
@@ -216,6 +229,11 @@ test('2. LspBridgeManager live stdio diagnostics, references/hover, code actions
     // Pure helpers tolerate null / unknown extensions safely
     assert.equal(detectLanguageForFile(null), null);
     assert.equal(applyWorkspaceEditToText('abc', null).ok, false);
+
+    await manager.shutdownAll();
+    const methodsLog = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8') : '';
+    assert.match(methodsLog, /^shutdown$/m, 'LSP session must send JSON-RPC shutdown');
+    assert.match(methodsLog, /^exit$/m, 'LSP session must send JSON-RPC exit');
   } finally {
     await manager.shutdownAll();
     try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); } catch {}
@@ -230,7 +248,8 @@ test('3. MCP tools registration, executeMcpTool & IPC /ipc/lsp-diagnostics and /
   }
 
   const tmpWs = makeTempDir('amr-lsp-mcp-');
-  const scriptPath = writeMockLspServerScript(tmpWs);
+  const logPath = path.join(tmpWs, 'lsp-methods.log');
+  const scriptPath = writeMockLspServerScript(tmpWs, { logPath });
   const override = {
     tsserver: {
       serverName: 'mock-tsserver',
@@ -260,14 +279,32 @@ test('3. MCP tools registration, executeMcpTool & IPC /ipc/lsp-diagnostics and /
     const parsedRefs = JSON.parse(mcpRefs.text);
     assert.equal(parsedRefs.references.length, 2);
 
+    const tCached = performance.now();
     const ipcRes = await dispatchIpcRoute(
       'POST',
       '/ipc/lsp-diagnostics',
       { wsPath: tmpWs, filePath: 'mod.ts', timeoutMs: 800, waitFresh: true },
       { lspServerCmdOverride: override, settings: { enabled: true, lspBridgeEnabled: true } }
     );
+    const cachedElapsedMs = performance.now() - tCached;
     assert.equal(ipcRes.status, 200);
     assert.equal(ipcRes.body.errorCount, 1);
+    assert.ok(cachedElapsedMs < 350, `Unchanged waitFresh query must not stall 800ms (took ${cachedElapsedMs.toFixed(1)}ms)`);
+
+    fs.writeFileSync(path.join(tmpWs, 'mod.ts'), 'const OK_TYPE = 1;\n', 'utf8');
+    const ipcFresh = await dispatchIpcRoute(
+      'POST',
+      '/ipc/lsp-diagnostics',
+      { wsPath: tmpWs, filePath: 'mod.ts', timeoutMs: 800, waitFresh: true },
+      { lspServerCmdOverride: override, settings: { enabled: true, lspBridgeEnabled: true } }
+    );
+    assert.equal(ipcFresh.status, 200);
+    assert.equal(ipcFresh.body.errorCount, 0);
+
+    await lspBridge.shutdownAll();
+    const methodsLog = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8') : '';
+    assert.match(methodsLog, /^shutdown$/m, 'Shared lspBridge must send JSON-RPC shutdown');
+    assert.match(methodsLog, /^exit$/m, 'Shared lspBridge must send JSON-RPC exit');
   } finally {
     await lspBridge.shutdownAll();
     try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); } catch {}

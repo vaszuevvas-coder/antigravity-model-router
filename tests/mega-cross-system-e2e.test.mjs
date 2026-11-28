@@ -1,3 +1,4 @@
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -6,6 +7,9 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import '../core/hook-runner.mjs';
+
+registerSuiteLifecycle(test);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -406,7 +410,7 @@ test('Mega Cross-System E2E (Missions M1-M8): RAM + CPU + GPU + Sentinel + Hooks
       handleStop,
     },
     { BackgroundSentinel },
-    { SqliteKnowledgeHub },
+    { SqliteKnowledgeHub, knowledgeHub },
     { getCircuitState },
     { redactSecretsInText },
     { evaluateStopCompletionGates },
@@ -888,16 +892,16 @@ test('Mega Cross-System E2E (Missions M1-M8): RAM + CPU + GPU + Sentinel + Hooks
     assert.equal(raceOut.every((r) => r.status === 200), true, 'All 20 concurrent IPC and Sidecar requests must return 200');
   } finally {
     try { await app?.close?.(); } catch {}
-    try { sentinel?.stop?.(); } catch {}
-    try { engine.evict(mainWs); } catch {}
-    try { engine.evict(peerWs); } catch {}
+    try { sentinel?.stopDaemonLoop?.(); } catch {}
+    try { engine?.close?.(); } catch {}
     try { hub?.close?.(); } catch {}
+    try { knowledgeHub?.close?.(); } catch {}
     try { await shutdownCpuPool(); } catch {}
     try { destroyOllamaKeepAliveAgents(); } catch {}
     for (const [k, v] of Object.entries(prevEnv)) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
-    try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch {}
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

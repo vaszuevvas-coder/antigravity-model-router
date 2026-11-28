@@ -26,6 +26,7 @@ import {
 } from '../core/ram-sota-arena.mjs';
 import { RamMemoryEngine } from '../core/ram-memory-engine.mjs';
 import { handleIpcHttpRequest } from '../core/ram-memory-mcp.mjs';
+import { lspBridge } from '../core/lsp-bridge.mjs';
 import {
   beginCpuLiveWork,
   endCpuLiveWork,
@@ -269,7 +270,7 @@ test('Contour 1C — Multi-Context & Bilingual/Adversarial RAM Query Matrix + Mu
     handleIpcHttpRequest(req, res, {
       skipAuth: true,
       engine: ram,
-      settings: { enabled: true, budgetMb: 512, autoWarm: false, ramSotaEngines: true, gpuWarmHostRamCache: false },
+      settings: { enabled: true, budgetMb: 512, autoWarm: false, ramSotaEngines: true, gpuWarmHostRamCache: false, lspBridgeEnabled: false },
     })
   );
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -425,6 +426,7 @@ test('Contour 1C — Multi-Context & Bilingual/Adversarial RAM Query Matrix + Mu
     );
     assert.deepEqual(csr.intersectTerms(['ram', 'arena']), ['b.mjs']);
   } finally {
+    try { await lspBridge.shutdownAll(); } catch {}
     await new Promise((r) => server.close(r));
     ram.close();
     fs.rmSync(wsAlpha, { recursive: true, force: true });
@@ -513,11 +515,6 @@ test('Contour 2B — Int8 MRL Coarse-to-Fine Vector Search (>96 chunks), Concurr
     req.on('data', (c) => { body += c; });
     req.on('end', () => {
       res.setHeader('Content-Type', 'application/json');
-      if (forceServerError) {
-        res.writeHead(500);
-        res.end(JSON.stringify({ error: 'Simulated VRAM OOM' }));
-        return;
-      }
       if (req.method === 'GET' && req.url === '/api/ps') {
         res.writeHead(200);
         res.end(JSON.stringify({ models: [{ name: 'qwen3:4b', size_vram: 2.5 * 1024 ** 3 }] }));
@@ -530,6 +527,11 @@ test('Contour 2B — Int8 MRL Coarse-to-Fine Vector Search (>96 chunks), Concurr
       }
       if (req.method === 'POST' && req.url === '/api/chat') {
         chatNetworkHits += 1;
+        if (forceServerError) {
+          res.writeHead(500);
+          res.end(JSON.stringify({ error: 'Simulated VRAM OOM' }));
+          return;
+        }
         setTimeout(() => {
           res.writeHead(200);
           res.end(JSON.stringify({
@@ -580,6 +582,7 @@ test('Contour 2B — Int8 MRL Coarse-to-Fine Vector Search (>96 chunks), Concurr
 
     // Fault injection: HTTP 500 VRAM OOM returns clean { ok: false } without uncaught throw
     forceServerError = true;
+    const hitsBeforeOom = chatNetworkHits;
     const oomRes = await distillText({
       text: `Uncached fresh failure payload ${nonce}-${Math.random()}\n`.repeat(15),
       mode: 'docs',
@@ -587,6 +590,8 @@ test('Contour 2B — Int8 MRL Coarse-to-Fine Vector Search (>96 chunks), Concurr
       hwProbeFn: () => ({ available: true, freeMb: 6000, totalMb: 8192 }),
     });
     assert.equal(oomRes.ok, false);
+    assert.equal(chatNetworkHits, hitsBeforeOom + 1, 'OOM fault injection must reach POST /api/chat');
+    assert.match(String(oomRes.error || ''), /500|VRAM OOM/i);
   } finally {
     await new Promise((r) => mockOllamaServer.close(r));
   }

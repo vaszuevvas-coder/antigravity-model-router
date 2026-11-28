@@ -1,3 +1,4 @@
+import { ROOT_DIR, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -5,7 +6,9 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
+
+registerSuiteLifecycle(test);
 
 import {
   safeReadJsonSync,
@@ -13,9 +16,8 @@ import {
   updateJsonAtomicSync,
   withFileLockSync,
 } from '../core/safe-json.mjs';
+import { handlePreInvocation } from '../core/hook-runner.mjs';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT_DIR = path.resolve(__dirname, '..');
 const SAFE_JSON_URL = pathToFileURL(path.join(ROOT_DIR, 'core', 'safe-json.mjs')).href;
 
 function makeTempDir(prefix) {
@@ -217,8 +219,6 @@ test('4. Abrupt daemon socket drop resilience handles ECONNRESET without unhandl
     );
 
     process.env.TUNNEL_CACHE_DIR = tmpCache;
-    const hookRunnerUrl = `${pathToFileURL(path.join(ROOT_DIR, 'core', 'hook-runner.mjs')).href}?dropTest=${Date.now()}`;
-    const { handlePreInvocation } = await import(hookRunnerUrl);
 
     const startedAt = Date.now();
     const hookRes = await handlePreInvocation(
@@ -258,8 +258,8 @@ test('4. Abrupt daemon socket drop resilience handles ECONNRESET without unhandl
     if (prevCacheEnv === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prevCacheEnv;
     await new Promise((resolveClose) => server.close(resolveClose));
-    fs.rmSync(tmpCache, { recursive: true, force: true });
-    fs.rmSync(tmpWs, { recursive: true, force: true });
+    try { fs.rmSync(tmpCache, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
+    try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 });
 
@@ -313,30 +313,33 @@ test('5. safeReadJsonSync handles UTF-8 BOM, invalid args, EISDIR fast-fail, and
   }
 });
 
-test('6. safeReadJsonSync retries torn writes, never resurrects deleted files, respects lockWaitMs, and sweeps old orphans', async () => {
+test('6. safeReadJsonSync retries torn writes, never resurrects deleted files, respects lockWaitMs, and sweeps old orphans', async (t) => {
   const tmpDir = makeTempDir('amr-safe-read-races-');
   try {
-    // 6a. Torn write recovery: partial JSON completed by concurrent process within retry window
+    // 6a. Torn write recovery: deterministic partial read followed by completed atomic JSON on retry
     const tornFile = path.join(tmpDir, 'torn.json');
-    const writer = runNodeChild(
-      `
-        import fs from 'node:fs';
-        const target = process.argv[1];
-        fs.writeFileSync(target, '{"ok":', 'utf8');
-        setTimeout(() => {
-          fs.writeFileSync(target, '{"ok":true,"recovered":7}', 'utf8');
-        }, 12);
-      `,
-      [tornFile]
-    );
-    const tornReadyDeadline = Date.now() + 3000;
-    while (!fs.existsSync(tornFile) && Date.now() < tornReadyDeadline) {
-      sleepSync(2);
+    fs.writeFileSync(tornFile, '{"ok":', 'utf8');
+    const origReadFileSync = fs.readFileSync;
+    let tornReads = 0;
+    let tornRes;
+    t.mock.method(fs, 'readFileSync', (p, ...rest) => {
+      if (path.resolve(String(p)) === path.resolve(tornFile)) {
+        tornReads += 1;
+        if (tornReads === 1) {
+          return '{"ok":';
+        }
+        if (tornReads === 2) {
+          fs.writeFileSync(tornFile, '{"ok":true,"recovered":7}', 'utf8');
+        }
+      }
+      return origReadFileSync.call(fs, p, ...rest);
+    });
+    try {
+      tornRes = safeReadJsonSync(tornFile, () => ({ healed: true }), { selfHeal: true });
+    } finally {
+      t.mock.restoreAll();
     }
-    assert.equal(fs.existsSync(tornFile), true, 'Child should create torn file');
-    const tornRes = safeReadJsonSync(tornFile, () => ({ healed: true }), { selfHeal: true });
-    const writerOut = await writer;
-    assert.equal(writerOut.code, 0, writerOut.stderr);
+    assert.ok(tornReads >= 2, `safeReadJsonSync must retry after torn read (reads=${tornReads})`);
     assert.deepEqual(tornRes, { ok: true, recovered: 7 });
     assert.deepEqual(JSON.parse(fs.readFileSync(tornFile, 'utf8')), { ok: true, recovered: 7 });
 
