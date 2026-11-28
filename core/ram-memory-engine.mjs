@@ -1110,6 +1110,11 @@ export class RamMemoryEngine {
         this.removeEntry(ws, relPath);
         continue;
       }
+      const secCheck = checkFileSecurity({ filePath: fullPath, workspaceRoot: ws.absRoot, toolName: 'ram_memory' });
+      if (secCheck && secCheck.allow === false) {
+        this.removeEntry(ws, relPath);
+        continue;
+      }
       const prevKey = this._resolveCanonicalRel(ws, relPath);
       const prev = ws.files.get(prevKey);
       if (prev && prevKey === relPath && prev.mtimeMs === stat.mtimeMs && prev.sizeBytes === stat.size) {
@@ -1228,6 +1233,11 @@ export class RamMemoryEngine {
           continue;
         }
         if (!this.shouldIndexFile(relPath, stat.size)) {
+          this.removeEntry(ws, relPath);
+          continue;
+        }
+        const secCheck = checkFileSecurity({ filePath: fullPath, workspaceRoot: ws.absRoot, toolName: 'ram_memory' });
+        if (secCheck && secCheck.allow === false) {
           this.removeEntry(ws, relPath);
           continue;
         }

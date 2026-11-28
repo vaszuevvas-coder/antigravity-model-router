@@ -630,3 +630,57 @@ test('Batch 2 audit regressions: partialLazyLoad, blocked-file eviction, slice e
     fs.rmSync(tmpWs, { recursive: true, force: true });
   }
 });
+
+test('AUD-010: warmWorkspace & warmWorkspaceAsync skip security-blocked files before reading or persisting SQLite AST metadata', async () => {
+  const tmpDir = makeTempDir('ram-sec-warm-');
+  const wsDir = path.join(tmpDir, 'ws');
+  const dbPath = path.join(tmpDir, 'hub.sqlite');
+  fs.mkdirSync(path.join(wsDir, '.docker'), { recursive: true });
+  fs.mkdirSync(path.join(wsDir, 'secrets'), { recursive: true });
+
+  fs.writeFileSync(path.join(wsDir, '.agentignore'), 'secrets/*.mjs\n', 'utf8');
+  fs.writeFileSync(path.join(wsDir, 'credentials.json'), '{"secret":"super_token_123"}\n', 'utf8');
+  fs.writeFileSync(path.join(wsDir, '.docker', 'config.json'), '{"auths":{}}\n', 'utf8');
+  fs.writeFileSync(path.join(wsDir, 'secrets', 'secret-mod.mjs'), 'export function leakSecret() { return 1; }\n', 'utf8');
+  fs.writeFileSync(path.join(wsDir, 'ok.mjs'), 'export function safePublic() { return 42; }\n', 'utf8');
+
+  const hub1 = new SqliteKnowledgeHub({ dbPath });
+  const eng1 = new RamMemoryEngine({ budgetMb: 128, knowledgeHub: hub1 });
+  try {
+    eng1.warmWorkspace(wsDir, { startWatcher: false });
+    const ws1 = eng1.getOrCreateWorkspace(wsDir);
+    assert.equal(ws1.files.has('ok.mjs'), true);
+    assert.equal(ws1.files.has('credentials.json'), false);
+    assert.equal(ws1.files.has('.docker/config.json'), false);
+    assert.equal(ws1.files.has('secrets/secret-mod.mjs'), false);
+    const ast1 = hub1.loadAstMetaMap(wsDir);
+    assert.equal(ast1.has('ok.mjs'), true);
+    assert.equal(ast1.has('secrets/secret-mod.mjs'), false);
+    assert.equal(ast1.has('credentials.json'), false);
+    assert.equal(ast1.has('.docker/config.json'), false);
+  } finally {
+    eng1.close();
+    hub1.close();
+  }
+
+  const dbPath2 = path.join(tmpDir, 'hub2.sqlite');
+  const hub2 = new SqliteKnowledgeHub({ dbPath: dbPath2 });
+  const eng2 = new RamMemoryEngine({ budgetMb: 128, knowledgeHub: hub2 });
+  try {
+    await eng2.warmWorkspaceAsync(wsDir, { startWatcher: false });
+    const ws2 = eng2.getOrCreateWorkspace(wsDir);
+    assert.equal(ws2.files.has('ok.mjs'), true);
+    assert.equal(ws2.files.has('credentials.json'), false);
+    assert.equal(ws2.files.has('.docker/config.json'), false);
+    assert.equal(ws2.files.has('secrets/secret-mod.mjs'), false);
+    const ast2 = hub2.loadAstMetaMap(wsDir);
+    assert.equal(ast2.has('ok.mjs'), true);
+    assert.equal(ast2.has('secrets/secret-mod.mjs'), false);
+    assert.equal(ast2.has('credentials.json'), false);
+    assert.equal(ast2.has('.docker/config.json'), false);
+  } finally {
+    eng2.close();
+    hub2.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
