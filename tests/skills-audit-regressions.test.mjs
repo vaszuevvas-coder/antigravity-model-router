@@ -529,3 +529,57 @@ test('17. AUD-387 & AUD-388 regressions: run-webapp-dogfood forbids shell:true f
   assert.equal(redirectBlock.error, 'blocked_target_url');
   assert.equal(browserSpawnOnRedirect.some((a) => a.includes('open')), false, 'agent-browser open must never run on SSRF redirect');
 });
+
+test('14. AUD-288: skill-registry-bridge stages quarantine in nested slug dir without self-collision or FM_NAME_DIR_MISMATCH', async () => {
+  const { quarantineAndAuditSkillCandidate, installQuarantinedSkill } = await import('../core/skill-registry-bridge.mjs');
+  const tmpDir = makeTmpDir('skills-reg-288-');
+  const cacheDir = path.join(tmpDir, '.cache');
+  const targetSkillsDir = path.join(tmpDir, 'skills');
+  const slug = 'schema-checker';
+  const skillMd = [
+    '---',
+    `name: ${slug}`,
+    'description: Validates OpenAPI and JSON schema payloads against local workspace contract fixtures. Use when checking API schemas.',
+    '---',
+    '# Schema Checker',
+    '',
+    '## Steps',
+    '1. Read schema files from the active workspace.',
+    '2. Validate required keys and emit structured diagnostics.',
+  ].join('\n');
+
+  try {
+    fs.mkdirSync(path.join(targetSkillsDir, slug), { recursive: true });
+    fs.writeFileSync(path.join(targetSkillsDir, slug, 'SKILL.md'), skillMd, 'utf8');
+
+    const qa = quarantineAndAuditSkillCandidate({
+      slug,
+      skillMarkdown: skillMd,
+      existingSkillsRoot: targetSkillsDir,
+      cacheDir,
+      lang: 'en',
+    });
+    assert.equal(qa.ok, true);
+    assert.equal(qa.approved, true);
+    assert.equal(path.basename(qa.quarantineDir), slug);
+    assert.equal(qa.skillAudit?.findings?.some((f) => f.id === 'FM_NAME_DIR_MISMATCH'), false);
+    assert.ok(qa.maxCollision < 0.55);
+
+    const inst = installQuarantinedSkill({
+      quarantineDir: qa.quarantineDir,
+      slug,
+      targetSkillsDir,
+      existingSkillsRoot: targetSkillsDir,
+      cacheDir,
+      force: false,
+      lang: 'en',
+    });
+    assert.equal(inst.ok, true);
+    assert.equal(inst.installed, true);
+    const qRoot = path.join(cacheDir, 'skill-quarantine');
+    const leftover = fs.existsSync(qRoot) ? fs.readdirSync(qRoot) : [];
+    assert.equal(leftover.length, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

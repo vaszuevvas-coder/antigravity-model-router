@@ -6,7 +6,7 @@
  */
 
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scanSkillFile } from './agent-shield.mjs';
 import { ensureTunnelCacheDir, resolveTunnelCacheDir } from './cache-dir.mjs';
@@ -310,7 +310,8 @@ export function quarantineAndAuditSkillCandidate(opts = {}) {
   const baseCache = ensureTunnelCacheDir(cacheDir ? resolve(cacheDir) : resolveTunnelCacheDir(PLUGIN_ROOT));
   const quarantineRoot = join(baseCache, 'skill-quarantine');
   pruneStaleQuarantineDirs(quarantineRoot);
-  const qDir = join(quarantineRoot, `${cleanSlug}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+  const runDir = join(quarantineRoot, `q-${cleanSlug}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+  const qDir = join(runDir, cleanSlug);
   mkdirSync(qDir, { recursive: true });
 
   try {
@@ -464,6 +465,7 @@ export function quarantineAndAuditSkillCandidate(opts = {}) {
       approved,
       slug: cleanSlug,
       quarantineDir: qDir,
+      quarantineRunDir: runDir,
       auditedFiles: allQuarantinedFiles.map((f) => f.relPath),
       shieldFindings,
       shieldBlockingCount: shieldBlocking.length,
@@ -473,7 +475,7 @@ export function quarantineAndAuditSkillCandidate(opts = {}) {
     };
   } catch (err) {
     try {
-      rmSync(qDir, { recursive: true, force: true });
+      rmSync(runDir, { recursive: true, force: true });
     } catch {}
     throw err;
   }
@@ -503,7 +505,12 @@ export function installQuarantinedSkill(opts = {}) {
 
   const cleanupQuarantine = (dir) => {
     try {
-      if (dir && existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+      if (!dir) return;
+      if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+      const parent = dirname(resolve(dir));
+      if (basename(parent).startsWith('q-') && basename(dirname(parent)) === 'skill-quarantine' && existsSync(parent)) {
+        rmSync(parent, { recursive: true, force: true });
+      }
     } catch {}
   };
   const isEn = String(lang || '').trim().toLowerCase() === 'en';

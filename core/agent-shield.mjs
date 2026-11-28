@@ -188,7 +188,17 @@ export function scanMcpConfigFile(filePath, opts = {}) {
 
     if (joinedCmd) {
       scanTextForSecrets(joinedCmd, filePath, 'mcp', findings, resolvedLang);
-      const secCmd = checkCommandSecurity({ commandLine: joinedCmd });
+      let secCmd = checkCommandSecurity({ commandLine: joinedCmd });
+      if (!(secCmd && secCmd.allow === false && secCmd.category !== 'rtk_noisy_cmd')) {
+        for (const arg of argsList) {
+          if (!arg || !arg.trim()) continue;
+          const argSec = checkCommandSecurity({ commandLine: arg });
+          if (argSec && argSec.allow === false && argSec.category !== 'rtk_noisy_cmd') {
+            secCmd = argSec;
+            break;
+          }
+        }
+      }
       if (secCmd && secCmd.allow === false && secCmd.category !== 'rtk_noisy_cmd') {
         findings.push(
           makeFinding({
@@ -206,7 +216,7 @@ export function scanMcpConfigFile(filePath, opts = {}) {
 
       const cmdBase = basename(cmd).toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, '');
       const isShellHead = /^(?:cmd|sh|bash|zsh|pwsh|powershell)$/i.test(cmdBase);
-      if (isShellHead && argsList.some((a) => /(?:&&|\|\||;|\$\(|`)/.test(a) && /(?:curl|wget|iwr|irm|iex|-enc)/i.test(a))) {
+      if (isShellHead && argsList.some((a) => /(?:&&|\|\||\||;|\$\(|`)/.test(a) && /(?:curl|wget|iwr|irm|iex|-enc)/i.test(a))) {
         findings.push(
           makeFinding({
             file: filePath,
@@ -257,7 +267,7 @@ export function scanMcpConfigFile(filePath, opts = {}) {
               message: isEn
                 ? `MCP server "${serverName}": hardcoded secret in env.${envKey} (use \${${envKey}})`
                 : `MCP-сервер "${serverName}": захардкоженный секрет в env.${envKey} (используйте \${${envKey}})`,
-              excerpt: `${envKey}=${valStr}`,
+              excerpt: `${envKey}=[REDACTED_SECRET]`,
             })
           );
         }
@@ -316,10 +326,22 @@ export function scanHooksConfigFile(filePath, opts = {}) {
       for (const item of node) walk(item);
       return;
     }
-    if (typeof node.command === 'string' && node.command.trim()) {
-      const cmd = node.command.trim();
-      scanTextForSecrets(cmd, filePath, 'hooks', findings, resolvedLang);
-      const sec = checkCommandSecurity({ commandLine: cmd });
+    const cmd = typeof node.command === 'string' ? node.command.trim() : '';
+    const argsList = Array.isArray(node.args) ? node.args.map((a) => String(a ?? '')) : [];
+    const joinedCmd = [cmd, ...argsList].filter(Boolean).join(' ');
+    if (joinedCmd) {
+      scanTextForSecrets(joinedCmd, filePath, 'hooks', findings, resolvedLang);
+      let sec = checkCommandSecurity({ commandLine: joinedCmd });
+      if (!(sec && sec.allow === false && sec.category !== 'rtk_noisy_cmd')) {
+        for (const arg of argsList) {
+          if (!arg || !arg.trim()) continue;
+          const argSec = checkCommandSecurity({ commandLine: arg });
+          if (argSec && argSec.allow === false && argSec.category !== 'rtk_noisy_cmd') {
+            sec = argSec;
+            break;
+          }
+        }
+      }
       if (sec && sec.allow === false && sec.category !== 'rtk_noisy_cmd') {
         findings.push(
           makeFinding({
@@ -328,12 +350,70 @@ export function scanHooksConfigFile(filePath, opts = {}) {
             severity: sec.category === 'destructive_cmd' || sec.category === 'encoded_cmd' ? 'critical' : 'high',
             ruleId: `hook_unsafe_${sec.category || 'cmd'}`,
             message: isEn ? `Dangerous hook command (${sec.category})` : `Опасная команда в хуке (${sec.category})`,
-            excerpt: cmd,
+            excerpt: joinedCmd,
+          })
+        );
+      }
+      const cmdBase = basename(cmd).toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, '');
+      const isShellHead = /^(?:cmd|sh|bash|zsh|pwsh|powershell)$/i.test(cmdBase);
+      if (isShellHead && argsList.some((a) => /(?:&&|\|\||\||;|\$\(|`)/.test(a) && /(?:curl|wget|iwr|irm|iex|-enc)/i.test(a))) {
+        findings.push(
+          makeFinding({
+            file: filePath,
+            kind: 'hooks',
+            severity: 'high',
+            ruleId: 'hook_shell_metachar',
+            message: isEn ? 'Chained shell metacharacters in hook arguments' : 'Цепочка shell-метасимволов в аргументах хука',
+            excerpt: joinedCmd,
           })
         );
       }
     }
-    for (const val of Object.values(node)) {
+
+    if (typeof node.url === 'string' && node.url.trim()) {
+      const urlStr = node.url.trim();
+      if (!PLACEHOLDER_RE.test(urlStr)) {
+        scanTextForSecrets(urlStr, filePath, 'hooks', findings, resolvedLang);
+      }
+    }
+
+    if (node.headers && typeof node.headers === 'object' && !Array.isArray(node.headers)) {
+      for (const [hdrKey, hdrVal] of Object.entries(node.headers)) {
+        const valStr = typeof hdrVal === 'string' ? hdrVal.trim() : '';
+        if (!valStr || PLACEHOLDER_RE.test(valStr)) continue;
+        scanTextForSecrets(`${hdrKey}: ${valStr}`, filePath, 'hooks', findings, resolvedLang);
+      }
+    }
+
+    if (node.env && typeof node.env === 'object' && !Array.isArray(node.env)) {
+      for (const [envKey, envVal] of Object.entries(node.env)) {
+        const valStr = typeof envVal === 'string' ? envVal.trim() : '';
+        if (!valStr || PLACEHOLDER_RE.test(valStr)) continue;
+        const hitPattern = scanTextForSecrets(`${envKey}=${valStr}`, filePath, 'hooks', findings, resolvedLang);
+        if (
+          !hitPattern &&
+          /(?:API_KEY|SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_TOKEN|AUTH_TOKEN)$/i.test(envKey) &&
+          valStr.length >= 12 &&
+          !/^(?:true|false|null|none|changeme|example|placeholder|test[-_a-z0-9]*)$/i.test(valStr)
+        ) {
+          findings.push(
+            makeFinding({
+              file: filePath,
+              kind: 'hooks',
+              severity: 'high',
+              ruleId: 'hook_hardcoded_env_secret',
+              message: isEn
+                ? `Hardcoded secret in hook env.${envKey} (use \${${envKey}})`
+                : `Захардкоженный секрет в env.${envKey} хука (используйте \${${envKey}})`,
+              excerpt: `${envKey}=[REDACTED_SECRET]`,
+            })
+          );
+        }
+      }
+    }
+
+    for (const [k, val] of Object.entries(node)) {
+      if (k === 'args' || k === 'headers' || k === 'env') continue;
       if (val && typeof val === 'object') walk(val);
     }
   };
@@ -401,9 +481,10 @@ export function scanSkillFile(filePath, opts = {}) {
     }
   }
 
+  const isMarkdown = /\.md$/i.test(String(filePath || ''));
   const lines = raw.split(/\r?\n/);
   for (const line of lines) {
-    if (/^\s*(?:#|\/\/)/.test(line)) continue;
+    if (!isMarkdown && /^\s*(?:#|\/\/)/.test(line)) continue;
     const pipeMatch = REMOTE_PIPE_RE.exec(line);
     if (pipeMatch) {
       const prefix = line.slice(0, pipeMatch.index);
