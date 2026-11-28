@@ -132,15 +132,23 @@ function createIsolatedSidecarAppClass() {
   };
 }
 
-function killBrowser(proc) {
+export function killBrowser(proc) {
   if (!proc) return;
-  try { if (!proc.killed) proc.kill('SIGKILL'); } catch {}
   if (process.platform === 'win32' && proc.pid) {
-    try { execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { stdio: 'ignore', timeout: 5000 }); } catch {}
+    try {
+      execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
+        stdio: 'ignore',
+        timeout: 5000,
+        windowsHide: true,
+      });
+    } catch {}
   }
+  try {
+    if (!proc.killed) proc.kill('SIGKILL');
+  } catch {}
 }
 
-async function launchBrowserCdp(browserExe, userDataDir) {
+export async function launchBrowserCdp(browserExe, userDataDir) {
   const proc = spawn(browserExe, [
     '--headless=new',
     '--disable-gpu',
@@ -153,100 +161,193 @@ async function launchBrowserCdp(browserExe, userDataDir) {
     'about:blank',
   ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
 
-  const { cdpPort } = await new Promise((resolveUrl, rejectUrl) => {
-    let logs = '';
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (!settled) { settled = true; rejectUrl(new Error(`CDP startup timeout:\n${logs}`)); }
-    }, 15000);
-    const onData = (chunk) => {
-      if (settled) return;
-      logs += chunk.toString('utf8');
-      const m = logs.match(/DevTools listening on (ws:\/\/127\.0\.0\.1:(\d+)\/[^\s\r\n]+)/i);
-      if (m) { settled = true; clearTimeout(timer); resolveUrl({ cdpPort: Number(m[2]) }); }
-    };
-    proc.stderr?.on('data', onData);
-    proc.stdout?.on('data', onData);
-    proc.once('error', (err) => { if (!settled) { settled = true; clearTimeout(timer); rejectUrl(err); } });
-  });
+  let ws = null;
+  try {
+    const { cdpPort } = await new Promise((resolveUrl, rejectUrl) => {
+      let logs = '';
+      let settled = false;
+      const cleanupListeners = () => {
+        clearTimeout(timer);
+        proc.stderr?.off('data', onData);
+        proc.stdout?.off('data', onData);
+        proc.off('error', onError);
+        proc.off('exit', onExit);
+      };
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        cleanupListeners();
+        rejectUrl(err);
+      };
+      const timer = setTimeout(() => {
+        fail(new Error(`CDP startup timeout:\n${logs}`));
+      }, 15000);
+      const onData = (chunk) => {
+        if (settled) return;
+        logs += chunk.toString('utf8');
+        const m = logs.match(/DevTools listening on (ws:\/\/127\.0\.0\.1:(\d+)\/[^\s\r\n]+)/i);
+        if (m) {
+          settled = true;
+          cleanupListeners();
+          resolveUrl({ cdpPort: Number(m[2]) });
+        }
+      };
+      const onError = (err) => fail(err);
+      const onExit = (code, signal) => fail(new Error(`Browser exited early (${code ?? signal}):\n${logs}`));
+      proc.stderr?.on('data', onData);
+      proc.stdout?.on('data', onData);
+      proc.once('error', onError);
+      proc.once('exit', onExit);
+    });
 
-  let pageWsUrl = null;
-  const deadline = Date.now() + 8000;
-  while (Date.now() < deadline && !pageWsUrl) {
-    try {
-      const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
-      if (res.ok) {
-        const list = await res.json();
-        const t = Array.isArray(list) ? list.find((x) => x?.type === 'page' && x?.webSocketDebuggerUrl) : null;
-        if (t) pageWsUrl = t.webSocketDebuggerUrl;
+    let pageWsUrl = null;
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline && !pageWsUrl && proc.exitCode === null) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
+        if (res.ok) {
+          const list = await res.json();
+          const t = Array.isArray(list) ? list.find((x) => x?.type === 'page' && x?.webSocketDebuggerUrl) : null;
+          if (t) pageWsUrl = t.webSocketDebuggerUrl;
+        }
+      } catch {}
+      if (!pageWsUrl && proc.exitCode === null) await new Promise((r) => setTimeout(r, 80));
+    }
+    if (!pageWsUrl) {
+      throw new Error('No CDP page target found');
+    }
+
+    ws = new WebSocket(pageWsUrl);
+    await new Promise((resolveOpen, rejectOpen) => {
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        ws.removeEventListener('open', onOpen);
+        ws.removeEventListener('error', onErr);
+        ws.removeEventListener('close', onClose);
+      };
+      const onOpen = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolveOpen();
+      };
+      const onErr = (e) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        rejectOpen(e?.error || new Error('CDP WS error'));
+      };
+      const onClose = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        rejectOpen(new Error('CDP WS closed during handshake'));
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        rejectOpen(new Error('CDP WS open timeout'));
+      }, 10000);
+      ws.addEventListener('open', onOpen, { once: true });
+      ws.addEventListener('error', onErr, { once: true });
+      ws.addEventListener('close', onClose, { once: true });
+    });
+
+    let nextId = 1;
+    let closed = false;
+    const pending = new Map();
+    const waiters = new Set();
+
+    const failAll = (reasonErr) => {
+      if (closed) return;
+      closed = true;
+      for (const [id, entry] of pending.entries()) {
+        pending.delete(id);
+        clearTimeout(entry.timer);
+        entry.reject(reasonErr);
       }
-    } catch {}
-    if (!pageWsUrl) await new Promise((r) => setTimeout(r, 80));
-  }
-  if (!pageWsUrl) { killBrowser(proc); throw new Error('No CDP page target found'); }
+      for (const w of Array.from(waiters)) {
+        waiters.delete(w);
+        clearTimeout(w.timer);
+        w.reject(reasonErr);
+      }
+    };
 
-  const ws = new WebSocket(pageWsUrl);
-  await new Promise((resolveOpen, rejectOpen) => {
-    const timer = setTimeout(() => rejectOpen(new Error('CDP WS open timeout')), 10000);
-    ws.addEventListener('open', () => { clearTimeout(timer); resolveOpen(); }, { once: true });
-    ws.addEventListener('error', (e) => { clearTimeout(timer); rejectOpen(e?.error || new Error('CDP WS error')); }, { once: true });
-  });
-
-  let nextId = 1;
-  const pending = new Map();
-  const waiters = new Set();
-
-  ws.addEventListener('message', (ev) => {
-    let msg;
-    try { msg = JSON.parse(String(ev.data)); } catch { return; }
-    if (msg.id && pending.has(msg.id)) {
-      const { resolve, reject, timer } = pending.get(msg.id);
-      pending.delete(msg.id);
-      clearTimeout(timer);
-      if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
-      else resolve(msg.result);
-    } else if (msg.method) {
-      for (const w of [...waiters]) {
-        if (w.method === msg.method) {
-          waiters.delete(w);
-          clearTimeout(w.timer);
-          w.resolve(msg.params);
+    ws.addEventListener('close', () => failAll(new Error('CDP WebSocket closed')));
+    ws.addEventListener('error', (e) => failAll(e?.error || new Error('CDP WebSocket error')));
+    ws.addEventListener('message', (ev) => {
+      let msg;
+      try { msg = JSON.parse(String(ev.data)); } catch { return; }
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve, reject, timer } = pending.get(msg.id);
+        pending.delete(msg.id);
+        clearTimeout(timer);
+        if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+        else resolve(msg.result);
+      } else if (msg.method) {
+        for (const w of [...waiters]) {
+          if (w.method === msg.method) {
+            waiters.delete(w);
+            clearTimeout(w.timer);
+            w.resolve(msg.params);
+          }
         }
       }
-    }
-  });
+    });
 
-  const send = (method, params = {}, timeoutMs = 20000) => new Promise((resolve, reject) => {
-    const id = nextId++;
-    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`CDP timeout: ${method}`)); }, timeoutMs);
-    pending.set(id, { resolve, reject, timer });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
+    const send = (method, params = {}, timeoutMs = 20000) => new Promise((resolve, reject) => {
+      if (closed || ws.readyState !== WebSocket.OPEN) {
+        reject(new Error(`CDP socket not open for ${method}`));
+        return;
+      }
+      const id = nextId++;
+      const timer = setTimeout(() => { pending.delete(id); reject(new Error(`CDP timeout: ${method}`)); }, timeoutMs);
+      pending.set(id, { resolve, reject, timer });
+      try {
+        ws.send(JSON.stringify({ id, method, params }));
+      } catch (sendErr) {
+        pending.delete(id);
+        clearTimeout(timer);
+        reject(sendErr);
+      }
+    });
 
-  const waitForEvent = (method, timeoutMs = 15000) => new Promise((resolve, reject) => {
-    const w = { method, resolve, timer: null };
-    w.timer = setTimeout(() => { waiters.delete(w); reject(new Error(`CDP event timeout: ${method}`)); }, timeoutMs);
-    waiters.add(w);
-  });
+    const waitForEvent = (method, timeoutMs = 15000) => new Promise((resolve, reject) => {
+      if (closed || ws.readyState !== WebSocket.OPEN) {
+        reject(new Error(`CDP socket not open for event ${method}`));
+        return;
+      }
+      const w = { method, resolve, reject, timer: null };
+      w.timer = setTimeout(() => { waiters.delete(w); reject(new Error(`CDP event timeout: ${method}`)); }, timeoutMs);
+      waiters.add(w);
+    });
 
-  const evaluate = async (fn, ...args) => {
-    const expression = `(${fn.toString()})(...${JSON.stringify(args)})`;
-    const res = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, 25000);
-    if (res?.exceptionDetails) {
-      throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'CDP eval error');
-    }
-    return res?.result?.value;
-  };
+    const evaluate = async (fn, ...args) => {
+      const expression = `(${fn.toString()})(...${JSON.stringify(args)})`;
+      const res = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, 25000);
+      if (res?.exceptionDetails) {
+        throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'CDP eval error');
+      }
+      return res?.result?.value;
+    };
 
-  return {
-    send,
-    waitForEvent,
-    evaluate,
-    close() {
-      try { ws.close(); } catch {}
-      killBrowser(proc);
-    },
-  };
+    return {
+      send,
+      waitForEvent,
+      evaluate,
+      close() {
+        failAll(new Error('CDP client closed'));
+        try { ws.close(); } catch {}
+        killBrowser(proc);
+      },
+    };
+  } catch (err) {
+    try { ws?.close?.(); } catch {}
+    killBrowser(proc);
+    throw err;
+  }
 }
 
 function encodeGifFromFrames(framesDir, outGif, { fps = 12, width = 960, maxColors = 192 } = {}) {
@@ -339,26 +440,42 @@ async function animateMapCamera(cdp, framesDir, startIdx, {
   return idx;
 }
 
-async function measureRealEngineTelemetry() {
+export async function measureRealEngineTelemetry() {
   const { RamMemoryEngine } = await import('../core/ram-memory-engine.mjs');
   const { estimateTaskGradeAndThinkingBudget } = await import('../core/tool-pruner.mjs');
 
   const engine = new RamMemoryEngine({ budgetMb: 512, startWatcher: false });
-  const tWarm0 = performance.now();
-  engine.warmWorkspace(ROOT_DIR, { startWatcher: false });
-  const warmMs = Math.round(performance.now() - tWarm0);
+  let warmMs = 0;
+  let searchRes = null;
+  let searchMs = 0;
+  let sliceRes = null;
+  let sliceMs = 0;
+  let stats = null;
+  let wsStats = {};
+  try {
+    const tWarm0 = performance.now();
+    engine.warmWorkspace(ROOT_DIR, { startWatcher: false });
+    warmMs = Math.round(performance.now() - tWarm0);
 
-  const tSearch0 = performance.now();
-  const searchRes = engine.search(ROOT_DIR, 'blast radius project graph', { maxResults: 5 });
-  const searchMs = Number((performance.now() - tSearch0).toFixed(2));
+    const tSearch0 = performance.now();
+    searchRes = engine.search(ROOT_DIR, 'blast radius project graph', { maxResults: 5 });
+    searchMs = Number((performance.now() - tSearch0).toFixed(2));
 
-  const tSlice0 = performance.now();
-  const sliceRes = engine.slice(ROOT_DIR, 'core/ram-memory-engine.mjs', { startLine: 1, endLine: 80 });
-  const sliceMs = Number((performance.now() - tSlice0).toFixed(2));
+    const tSlice0 = performance.now();
+    sliceRes = engine.slice(ROOT_DIR, 'core/ram-memory-engine.mjs', { startLine: 1, endLine: 80 });
+    sliceMs = Number((performance.now() - tSlice0).toFixed(2));
 
-  const stats = engine.getStats();
-  const wsStats = stats?.workspaces?.[0] || {};
-  engine.evict('all');
+    stats = engine.getStats();
+    wsStats = stats?.workspaces?.[0] || {};
+  } finally {
+    engine.evict('all');
+  }
+
+  const sliceFormatted = typeof sliceRes?.formatted === 'string' ? sliceRes.formatted : '';
+  const sliceRangeMatch = /^\/\/ \[RAM Lines (\d+)-(\d+)\//.exec(sliceFormatted);
+  const sliceLines = sliceRangeMatch
+    ? Math.max(0, Number(sliceRangeMatch[2]) - Number(sliceRangeMatch[1]) + 1)
+    : (sliceFormatted ? sliceFormatted.split('\n').filter((line) => /^L\d+:/.test(line)).length : 0);
 
   const triageS = estimateTaskGradeAndThinkingBudget('Fix typo in README badge', { subscriptionTier: 'pro' });
   const triageL = estimateTaskGradeAndThinkingBudget('Refactor multi-file In-RAM search, slicing and blast-radius contracts across core/ram/', { subscriptionTier: 'ultra' });
@@ -378,17 +495,17 @@ async function measureRealEngineTelemetry() {
     version: JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8')).version,
     counts: { topCore, totalCore, testSuites, builtInSkills, guardrails: 59 },
     ramEngine: {
-      cachedFiles: wsStats.filesCount || stats?.totalFiles || 239,
+      cachedFiles: Number.isFinite(wsStats.files) ? wsStats.files : 0,
       warmMs,
       searchMs: Math.max(0.2, searchMs),
-      searchHits: searchRes?.results?.length || 5,
+      searchHits: searchRes?.results?.length ?? 0,
       sliceMs: Math.max(0.1, sliceMs),
-      sliceLines: sliceRes?.lines?.length || 80,
+      sliceLines,
     },
     triageExamples: {
-      S: { grade: triageS?.grade || 'S', label: triageS?.recommendedModel || 'Hydrogen · Medium' },
-      L: { grade: triageL?.grade || 'L', label: triageL?.recommendedModel || 'Orchestrator (Neon · High)' },
-      XL: { grade: triageXL?.grade || 'XL', label: triageXL?.recommendedModel || 'Orchestrator (Neon · XHigh)' },
+      S: { grade: triageS?.grade || 'S', label: triageS?.selectorEval?.recommendedEn || triageS?.selectorEval?.recommendedRu || 'Hydrogen · Medium' },
+      L: { grade: triageL?.grade || 'L', label: triageL?.selectorEval?.recommendedEn || triageL?.selectorEval?.recommendedRu || 'Orchestrator (Neon · High)' },
+      XL: { grade: triageXL?.grade || 'XL', label: triageXL?.selectorEval?.recommendedEn || triageXL?.selectorEval?.recommendedRu || 'Orchestrator (Neon · XHigh)' },
     },
   };
 }
@@ -397,62 +514,64 @@ async function main() {
   const browserExe = findBrowserExecutable();
   if (!browserExe) throw new Error('Headless Chromium/Edge binary not found');
 
-  fs.mkdirSync(OUT_MEDIA_DIR, { recursive: true });
-  console.log('[1/4] Measuring real engine telemetry...');
-  const telemetry = await measureRealEngineTelemetry();
-
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunnel-promo-cap-'));
-  const isoStatePath = path.join(tmpDir, 'router-state.json');
-  const isoCacheDir = path.join(tmpDir, 'cache');
-  const promoFramesRoot = path.join(ROOT_DIR, '.cache', 'promo-frames');
-  const graphFramesDir = path.join(promoFramesRoot, 'map');
-  const cockpitFramesDir = path.join(promoFramesRoot, 'cockpit');
-  fs.rmSync(promoFramesRoot, { recursive: true, force: true });
-  fs.mkdirSync(isoCacheDir, { recursive: true });
-  fs.mkdirSync(graphFramesDir, { recursive: true });
-  fs.mkdirSync(cockpitFramesDir, { recursive: true });
-
-  const baseState = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'router-state.json'), 'utf8'));
-  const demoState = {
-    ...baseState,
-    uiLanguage: 'en',
-    panelTheme: 'glass_teal',
-    panelViewMode: 'full',
-    panelFullTab: 'cockpit',
-    hardwareProfiled: true,
-    onboardingCompleted: true,
-    subscriptionTier: 'ultra',
-    ramCacheEnabled: true,
-    ramMaxBudgetMb: 16384,
-    cpuMulticoreEnabled: true,
-    cpuMaxThreads: 16,
-    gpuEnabled: true,
-    gpuMaxVramMb: 12288,
-    sentinelEnabled: true,
-    quotaPacerEnabled: true,
-    autoSpecMode: 'auto',
-    autoSpecOutput: 'thinking',
-    debugLogMode: 'errors',
-  };
-  fs.writeFileSync(isoStatePath, JSON.stringify(demoState, null, 2), 'utf8');
-
   const prevEnv = {
     TUNNEL_TEST_STATE_PATH: process.env.TUNNEL_TEST_STATE_PATH,
     TUNNEL_CACHE_DIR: process.env.TUNNEL_CACHE_DIR,
     TUNNEL_TEST_ISOLATE_INSTALLED: process.env.TUNNEL_TEST_ISOLATE_INSTALLED,
   };
-  process.env.TUNNEL_TEST_STATE_PATH = isoStatePath;
-  process.env.TUNNEL_CACHE_DIR = isoCacheDir;
-  process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
-
-  const { startSidecarPanel } = await import('../sidecars/panel/server.mjs');
-  const { destroyOllamaKeepAliveAgents } = await import('../core/gpu/gpu-shared-state.mjs');
-  const { shutdownCpuPool } = await import('../core/cpu-worker-pool.mjs');
-
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunnel-promo-cap-'));
   let app = null;
   let cdp = null;
+  let shutdownCpuPool = null;
+  let destroyOllamaKeepAliveAgents = null;
 
   try {
+    fs.mkdirSync(OUT_MEDIA_DIR, { recursive: true });
+    const isoStatePath = path.join(tmpDir, 'router-state.json');
+    const isoCacheDir = path.join(tmpDir, 'cache');
+    const promoFramesRoot = path.join(ROOT_DIR, '.cache', 'promo-frames');
+    const graphFramesDir = path.join(promoFramesRoot, 'map');
+    const cockpitFramesDir = path.join(promoFramesRoot, 'cockpit');
+    fs.rmSync(promoFramesRoot, { recursive: true, force: true });
+    fs.mkdirSync(isoCacheDir, { recursive: true });
+    fs.mkdirSync(graphFramesDir, { recursive: true });
+    fs.mkdirSync(cockpitFramesDir, { recursive: true });
+
+    const baseState = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'router-state.json'), 'utf8'));
+    const demoState = {
+      ...baseState,
+      uiLanguage: 'en',
+      panelTheme: 'glass_teal',
+      panelViewMode: 'full',
+      panelFullTab: 'cockpit',
+      hardwareProfiled: true,
+      onboardingCompleted: true,
+      subscriptionTier: 'ultra',
+      ramCacheEnabled: true,
+      ramMaxBudgetMb: 16384,
+      cpuMulticoreEnabled: true,
+      cpuMaxThreads: 16,
+      gpuEnabled: true,
+      gpuMaxVramMb: 12288,
+      sentinelEnabled: true,
+      quotaPacerEnabled: true,
+      autoSpecMode: 'auto',
+      autoSpecOutput: 'thinking',
+      debugLogMode: 'errors',
+    };
+    fs.writeFileSync(isoStatePath, JSON.stringify(demoState, null, 2), 'utf8');
+
+    process.env.TUNNEL_TEST_STATE_PATH = isoStatePath;
+    process.env.TUNNEL_CACHE_DIR = isoCacheDir;
+    process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+
+    console.log('[1/4] Measuring real engine telemetry...');
+    const telemetry = await measureRealEngineTelemetry();
+
+    const { startSidecarPanel } = await import('../sidecars/panel/server.mjs');
+    ({ destroyOllamaKeepAliveAgents } = await import('../core/gpu/gpu-shared-state.mjs'));
+    ({ shutdownCpuPool } = await import('../core/cpu-worker-pool.mjs'));
+
     console.log('[2/4] Booting real sidecar panel & headless Edge CDP...');
     const SidecarAppCls = createIsolatedSidecarAppClass();
     app = await startSidecarPanel({ port: 0, SidecarAppClass: SidecarAppCls });
@@ -465,6 +584,7 @@ async function main() {
     // === CAPTURE A: REAL SIDECAR CONTROL PANEL (820x700 normal working width -> native 780px .lg-shell @ DPR 2) ===
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 820, height: 700, deviceScaleFactor: 2, mobile: false });
     const load1 = cdp.waitForEvent('Page.loadEventFired', 15000);
+    load1.catch(() => {});
     await cdp.send('Page.navigate', { url: `${originUrl}/` });
     await load1;
 
@@ -1047,13 +1167,13 @@ async function main() {
   } finally {
     try { cdp?.close?.(); } catch {}
     try { await app?.close?.(); } catch {}
-    try { await shutdownCpuPool(); } catch {}
-    try { destroyOllamaKeepAliveAgents(); } catch {}
+    try { await shutdownCpuPool?.(); } catch {}
+    try { destroyOllamaKeepAliveAgents?.(); } catch {}
     for (const [k, v] of Object.entries(prevEnv)) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
-    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 }); } catch {}
   }
 }
 

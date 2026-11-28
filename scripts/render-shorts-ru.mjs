@@ -114,15 +114,23 @@ function findBrowserExecutable() {
   return candidates.find((p) => p && fs.existsSync(p)) || null;
 }
 
-function killBrowser(proc) {
+export function killBrowser(proc) {
   if (!proc) return;
-  try { if (!proc.killed) proc.kill('SIGKILL'); } catch {}
   if (process.platform === 'win32' && proc.pid) {
-    try { execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { stdio: 'ignore', timeout: 5000 }); } catch {}
+    try {
+      execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
+        stdio: 'ignore',
+        timeout: 5000,
+        windowsHide: true,
+      });
+    } catch {}
   }
+  try {
+    if (!proc.killed) proc.kill('SIGKILL');
+  } catch {}
 }
 
-async function launchCdp(browserExe, userDataDir) {
+export async function launchCdp(browserExe, userDataDir) {
   const proc = spawn(browserExe, [
     '--headless=new',
     '--disable-gpu',
@@ -135,93 +143,311 @@ async function launchCdp(browserExe, userDataDir) {
     'about:blank',
   ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
 
-  const { cdpPort } = await new Promise((resolveUrl, rejectUrl) => {
-    let logs = '';
-    let settled = false;
-    const timer = setTimeout(() => { if (!settled) { settled = true; rejectUrl(new Error('CDP timeout')); } }, 15000);
-    proc.once('error', (err) => {
-      if (!settled) { settled = true; clearTimeout(timer); rejectUrl(err); }
+  let ws = null;
+  try {
+    const { cdpPort } = await new Promise((resolveUrl, rejectUrl) => {
+      let logs = '';
+      let settled = false;
+      const cleanupListeners = () => {
+        clearTimeout(timer);
+        proc.stderr?.off('data', onData);
+        proc.stdout?.off('data', onData);
+        proc.off('error', onError);
+        proc.off('exit', onExit);
+      };
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        cleanupListeners();
+        rejectUrl(err);
+      };
+      const timer = setTimeout(() => fail(new Error(`CDP timeout:\n${logs}`)), 15000);
+      const onError = (err) => fail(err);
+      const onExit = (code, signal) => fail(new Error(`Browser exited early (${code ?? signal}):\n${logs}`));
+      const onData = (chunk) => {
+        if (settled) return;
+        logs += chunk.toString('utf8');
+        const m = logs.match(/DevTools listening on (ws:\/\/127\.0\.0\.1:(\d+)\/[^\s\r\n]+)/i);
+        if (m) {
+          settled = true;
+          cleanupListeners();
+          resolveUrl({ cdpPort: Number(m[2]) });
+        }
+      };
+      proc.stderr?.on('data', onData);
+      proc.stdout?.on('data', onData);
+      proc.once('error', onError);
+      proc.once('exit', onExit);
     });
-    const onData = (chunk) => {
-      if (settled) return;
-      logs += chunk.toString('utf8');
-      const m = logs.match(/DevTools listening on (ws:\/\/127\.0\.0\.1:(\d+)\/[^\s\r\n]+)/i);
-      if (m) { settled = true; clearTimeout(timer); resolveUrl({ cdpPort: Number(m[2]) }); }
-    };
-    proc.stderr?.on('data', onData);
-    proc.stdout?.on('data', onData);
-  });
 
-  let pageWsUrl = null;
-  const dl = Date.now() + 8000;
-  while (Date.now() < dl && !pageWsUrl) {
-    try {
-      const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
-      const list = await res.json();
-      pageWsUrl = list.find((x) => x?.type === 'page' && x?.webSocketDebuggerUrl)?.webSocketDebuggerUrl || null;
-    } catch {}
-    if (!pageWsUrl) await new Promise((r) => setTimeout(r, 80));
-  }
-  if (!pageWsUrl) {
-    killBrowser(proc);
-    throw new Error('No CDP page target found');
-  }
-
-  const ws = new WebSocket(pageWsUrl);
-  await new Promise((res, rej) => {
-    ws.addEventListener('open', res, { once: true });
-    ws.addEventListener('error', rej, { once: true });
-  });
-
-  let nextId = 1;
-  const pending = new Map();
-  const waiters = new Set();
-  ws.addEventListener('message', (ev) => {
-    let msg = null;
-    try {
-      msg = JSON.parse(String(ev.data));
-    } catch {
-      return;
+    let pageWsUrl = null;
+    const dl = Date.now() + 8000;
+    while (Date.now() < dl && !pageWsUrl && proc.exitCode === null) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
+        const list = await res.json();
+        pageWsUrl = list.find((x) => x?.type === 'page' && x?.webSocketDebuggerUrl)?.webSocketDebuggerUrl || null;
+      } catch {}
+      if (!pageWsUrl && proc.exitCode === null) await new Promise((r) => setTimeout(r, 80));
     }
-    if (!msg || typeof msg !== 'object') return;
-    if (msg.id && pending.has(msg.id)) {
-      const { resolve, reject, timer } = pending.get(msg.id);
-      pending.delete(msg.id);
-      clearTimeout(timer);
-      if (msg.error) reject(new Error(msg.error.message || 'CDP error'));
-      else resolve(msg.result);
-    } else if (msg.method) {
-      for (const w of [...waiters]) {
-        if (w.method === msg.method) {
-          waiters.delete(w);
-          clearTimeout(w.timer);
-          w.resolve(msg.params);
+    if (!pageWsUrl) {
+      throw new Error('No CDP page target found');
+    }
+
+    ws = new WebSocket(pageWsUrl);
+    await new Promise((res, rej) => {
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        ws.removeEventListener('open', onOpen);
+        ws.removeEventListener('error', onErr);
+        ws.removeEventListener('close', onClose);
+      };
+      const onOpen = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        res();
+      };
+      const onErr = (e) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        rej(e?.error || new Error('CDP WS error'));
+      };
+      const onClose = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        rej(new Error('CDP WS closed during handshake'));
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        rej(new Error('CDP WS open timeout'));
+      }, 10000);
+      ws.addEventListener('open', onOpen, { once: true });
+      ws.addEventListener('error', onErr, { once: true });
+      ws.addEventListener('close', onClose, { once: true });
+    });
+
+    let nextId = 1;
+    let closed = false;
+    const pending = new Map();
+    const waiters = new Set();
+
+    const failAll = (reasonErr) => {
+      if (closed) return;
+      closed = true;
+      for (const [id, entry] of pending.entries()) {
+        pending.delete(id);
+        clearTimeout(entry.timer);
+        entry.reject(reasonErr);
+      }
+      for (const w of Array.from(waiters)) {
+        waiters.delete(w);
+        clearTimeout(w.timer);
+        w.reject(reasonErr);
+      }
+    };
+
+    ws.addEventListener('close', () => failAll(new Error('CDP WebSocket closed')));
+    ws.addEventListener('error', (e) => failAll(e?.error || new Error('CDP WebSocket error')));
+    ws.addEventListener('message', (ev) => {
+      let msg = null;
+      try {
+        msg = JSON.parse(String(ev.data));
+      } catch {
+        return;
+      }
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve, reject, timer } = pending.get(msg.id);
+        pending.delete(msg.id);
+        clearTimeout(timer);
+        if (msg.error) reject(new Error(msg.error.message || 'CDP error'));
+        else resolve(msg.result);
+      } else if (msg.method) {
+        for (const w of [...waiters]) {
+          if (w.method === msg.method) {
+            waiters.delete(w);
+            clearTimeout(w.timer);
+            w.resolve(msg.params);
+          }
         }
       }
+    });
+
+    const send = (method, params = {}, timeoutMs = 20000) => new Promise((resolve, reject) => {
+      if (closed || ws.readyState !== WebSocket.OPEN) {
+        reject(new Error(`CDP socket not open for ${method}`));
+        return;
+      }
+      const id = nextId++;
+      const timer = setTimeout(() => { pending.delete(id); reject(new Error(`CDP timeout: ${method}`)); }, timeoutMs);
+      pending.set(id, { resolve, reject, timer });
+      try {
+        ws.send(JSON.stringify({ id, method, params }));
+      } catch (sendErr) {
+        pending.delete(id);
+        clearTimeout(timer);
+        reject(sendErr);
+      }
+    });
+
+    const waitForEvent = (method, timeoutMs = 15000) => new Promise((resolve, reject) => {
+      if (closed || ws.readyState !== WebSocket.OPEN) {
+        reject(new Error(`CDP socket not open for event ${method}`));
+        return;
+      }
+      const w = { method, resolve, reject, timer: null };
+      w.timer = setTimeout(() => { waiters.delete(w); reject(new Error(`Event timeout: ${method}`)); }, timeoutMs);
+      waiters.add(w);
+    });
+
+    return {
+      send,
+      waitForEvent,
+      close() {
+        failAll(new Error('CDP client closed'));
+        try { ws.close(); } catch {}
+        killBrowser(proc);
+      },
+    };
+  } catch (err) {
+    try { ws?.close?.(); } catch {}
+    killBrowser(proc);
+    throw err;
+  }
+}
+
+export function createFfmpegPipeController(ff) {
+  let ffStderr = '';
+  let settled = false;
+  let exited = false;
+  let exitCode = null;
+  let fatalErr = null;
+  const drainWaiters = new Set();
+
+  const failDrainWaiters = (err) => {
+    for (const w of Array.from(drainWaiters)) {
+      drainWaiters.delete(w);
+      w.cleanup();
+      w.reject(err);
     }
-  });
-
-  const send = (method, params = {}, timeoutMs = 20000) => new Promise((resolve, reject) => {
-    const id = nextId++;
-    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`CDP timeout: ${method}`)); }, timeoutMs);
-    pending.set(id, { resolve, reject, timer });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-
-  const waitForEvent = (method, timeoutMs = 15000) => new Promise((resolve, reject) => {
-    const w = { method, resolve, timer: null };
-    w.timer = setTimeout(() => { waiters.delete(w); reject(new Error(`Event timeout: ${method}`)); }, timeoutMs);
-    waiters.add(w);
-  });
-
-  return {
-    send,
-    waitForEvent,
-    close() {
-      try { ws.close(); } catch {}
-      killBrowser(proc);
-    },
   };
+
+  const closePromise = new Promise((resolve, reject) => {
+    const finishOk = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    const finishErr = (err) => {
+      if (settled) return;
+      settled = true;
+      fatalErr = fatalErr || err;
+      failDrainWaiters(err);
+      reject(err);
+    };
+
+    ff.stderr?.on('data', (c) => {
+      ffStderr += c.toString('utf8');
+    });
+    ff.once('error', (err) => {
+      exited = true;
+      finishErr(err instanceof Error ? err : new Error(String(err)));
+    });
+    ff.stdin?.on('error', (err) => {
+      const wrapped = err instanceof Error ? err : new Error(String(err));
+      fatalErr = fatalErr || wrapped;
+      failDrainWaiters(wrapped);
+    });
+    ff.once('close', (code, signal) => {
+      exited = true;
+      exitCode = code;
+      if (code === 0 && !fatalErr) {
+        failDrainWaiters(new Error('FFmpeg exited during write'));
+        finishOk();
+      } else {
+        const reason = fatalErr || new Error(`FFmpeg failed (${code ?? signal}): ${ffStderr.slice(-600)}`);
+        finishErr(reason);
+      }
+    });
+  });
+  closePromise.catch(() => {});
+
+  const writeFrame = async (buf) => {
+    if (fatalErr) throw fatalErr;
+    if (exited || !ff.stdin || ff.stdin.destroyed || ff.stdin.writableEnded) {
+      throw fatalErr || new Error(`FFmpeg stdin closed early (${exitCode}): ${ffStderr.slice(-600)}`);
+    }
+    let ok = false;
+    try {
+      ok = ff.stdin.write(buf);
+    } catch (err) {
+      fatalErr = fatalErr || err;
+      throw err;
+    }
+    if (ok) return;
+    if (fatalErr) throw fatalErr;
+    if (exited || ff.stdin.destroyed || ff.stdin.writableEnded) {
+      throw fatalErr || new Error(`FFmpeg exited during backpressure (${exitCode}): ${ffStderr.slice(-600)}`);
+    }
+    await new Promise((resolve, reject) => {
+      const waiter = {
+        reject,
+        cleanup() {
+          ff.stdin?.off('drain', onDrain);
+          ff.stdin?.off('close', onStdinClose);
+        },
+      };
+      function onDrain() {
+        drainWaiters.delete(waiter);
+        waiter.cleanup();
+        resolve();
+      }
+      function onStdinClose() {
+        drainWaiters.delete(waiter);
+        waiter.cleanup();
+        reject(fatalErr || new Error(`FFmpeg stdin closed while draining (${exitCode}): ${ffStderr.slice(-600)}`));
+      }
+      drainWaiters.add(waiter);
+      ff.stdin.once('drain', onDrain);
+      ff.stdin.once('close', onStdinClose);
+    });
+  };
+
+  const finish = async () => {
+    if (fatalErr) throw fatalErr;
+    try {
+      if (ff.stdin && !ff.stdin.destroyed && !ff.stdin.writableEnded) {
+        ff.stdin.end();
+      }
+    } catch (err) {
+      fatalErr = fatalErr || err;
+    }
+    await closePromise;
+  };
+
+  const abort = () => {
+    try { ff.stdin?.destroy?.(); } catch {}
+    if (process.platform === 'win32' && ff.pid) {
+      try {
+        execFileSync('taskkill', ['/PID', String(ff.pid), '/T', '/F'], {
+          stdio: 'ignore',
+          timeout: 5000,
+          windowsHide: true,
+        });
+      } catch {}
+    }
+    try {
+      if (!ff.killed && ff.exitCode === null) ff.kill('SIGKILL');
+    } catch {}
+  };
+
+  return { writeFrame, finish, abort, getStderr: () => ffStderr };
 }
 
 /**
@@ -1321,6 +1547,7 @@ async function main() {
   const ttsDir = path.join(tmpDir, 'tts');
   let staticSrv = null;
   let cdp = null;
+  let ffCtrl = null;
 
   try {
     console.log('[1/4] Синтез русской нейро-озвучки (ru-RU-DmitryNeural) и калибровка таймингов под 25.00с...');
@@ -1475,6 +1702,7 @@ async function main() {
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false });
 
     const loaded = cdp.waitForEvent('Page.loadEventFired', 15000);
+    loaded.catch(() => {});
     await cdp.send('Page.navigate', { url: `http://127.0.0.1:${staticSrv.port}/demo/shorts-ru.html?capture=1` });
     await loaded;
 
@@ -1493,23 +1721,20 @@ async function main() {
       rawMp4Path,
     ], { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true });
 
-    let ffStderr = '';
-    ff.stderr.on('data', (c) => { ffStderr += c.toString('utf8'); });
+    ffCtrl = createFfmpegPipeController(ff);
 
     for (let f = 0; f < TOTAL_FRAMES; f++) {
       const tSec = Number((f / FPS).toFixed(4));
       await cdp.send('Runtime.evaluate', { expression: `window.__seekAsync(${tSec})`, awaitPromise: true });
       const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
       const buf = Buffer.from(shot.data, 'base64');
-      if (!ff.stdin.write(buf)) await new Promise((r) => ff.stdin.once('drain', r));
+      await ffCtrl.writeFrame(buf);
       if ((f + 1) % 150 === 0 || f === TOTAL_FRAMES - 1) {
         console.log(`      Отрендерено ${f + 1}/${TOTAL_FRAMES} кадров (${tSec.toFixed(1)}с)`);
       }
     }
-    ff.stdin.end();
-    await new Promise((resolve, reject) => {
-      ff.once('exit', (code) => (code === 0 ? resolve() : reject(new Error(`FFmpeg failed (${code}): ${ffStderr.slice(-600)}`))));
-    });
+    await ffCtrl.finish();
+    ffCtrl = null;
 
     console.log('[4/4] Мастеринг -14 LUFS аудио и финальная сборка MP4...');
     execFileSync('ffmpeg', [
@@ -1523,9 +1748,10 @@ async function main() {
     const sizeMb = (fs.statSync(finalMp4Path).size / (1024 * 1024)).toFixed(2);
     console.log(`✓ Готово: ${finalMp4Path} (${sizeMb} MB)`);
   } finally {
+    try { ffCtrl?.abort?.(); } catch {}
     try { cdp?.close?.(); } catch {}
     try { staticSrv?.server?.close?.(); } catch {}
-    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 }); } catch {}
   }
 }
 

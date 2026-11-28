@@ -116,15 +116,23 @@ function createIsolatedSidecarAppClass() {
   };
 }
 
-function killBrowser(proc) {
+export function killBrowser(proc) {
   if (!proc) return;
-  try { if (!proc.killed) proc.kill('SIGKILL'); } catch {}
   if (process.platform === 'win32' && proc.pid) {
-    try { execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { stdio: 'ignore', timeout: 5000 }); } catch {}
+    try {
+      execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
+        stdio: 'ignore',
+        timeout: 5000,
+        windowsHide: true,
+      });
+    } catch {}
   }
+  try {
+    if (!proc.killed) proc.kill('SIGKILL');
+  } catch {}
 }
 
-async function launchBrowserCdp(browserExe, userDataDir) {
+export async function launchBrowserCdp(browserExe, userDataDir) {
   const proc = spawn(browserExe, [
     '--headless=new',
     '--disable-gpu',
@@ -137,102 +145,193 @@ async function launchBrowserCdp(browserExe, userDataDir) {
     'about:blank',
   ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
 
-  const { cdpPort } = await new Promise((resolveUrl, rejectUrl) => {
-    let logs = '';
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (!settled) { settled = true; rejectUrl(new Error(`CDP timeout:\n${logs}`)); }
-    }, 15000);
-    proc.once('error', (err) => {
-      if (!settled) { settled = true; clearTimeout(timer); rejectUrl(err); }
+  let ws = null;
+  try {
+    const { cdpPort } = await new Promise((resolveUrl, rejectUrl) => {
+      let logs = '';
+      let settled = false;
+      const cleanupListeners = () => {
+        clearTimeout(timer);
+        proc.stderr?.off('data', onData);
+        proc.stdout?.off('data', onData);
+        proc.off('error', onError);
+        proc.off('exit', onExit);
+      };
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        cleanupListeners();
+        rejectUrl(err);
+      };
+      const timer = setTimeout(() => {
+        fail(new Error(`CDP timeout:\n${logs}`));
+      }, 15000);
+      const onError = (err) => fail(err);
+      const onExit = (code, signal) => fail(new Error(`Browser exited early (${code ?? signal}):\n${logs}`));
+      const onData = (chunk) => {
+        if (settled) return;
+        logs += chunk.toString('utf8');
+        const m = logs.match(/DevTools listening on (ws:\/\/127\.0\.0\.1:(\d+)\/[^\s\r\n]+)/i);
+        if (m) {
+          settled = true;
+          cleanupListeners();
+          resolveUrl({ cdpPort: Number(m[2]) });
+        }
+      };
+      proc.stderr?.on('data', onData);
+      proc.stdout?.on('data', onData);
+      proc.once('error', onError);
+      proc.once('exit', onExit);
     });
-    const onData = (chunk) => {
-      if (settled) return;
-      logs += chunk.toString('utf8');
-      const m = logs.match(/DevTools listening on (ws:\/\/127\.0\.0\.1:(\d+)\/[^\s\r\n]+)/i);
-      if (m) { settled = true; clearTimeout(timer); resolveUrl({ cdpPort: Number(m[2]) }); }
-    };
-    proc.stderr?.on('data', onData);
-    proc.stdout?.on('data', onData);
-  });
 
-  let pageWsUrl = null;
-  const deadline = Date.now() + 8000;
-  while (Date.now() < deadline && !pageWsUrl) {
-    try {
-      const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
-      if (res.ok) {
-        const list = await res.json();
-        const t = Array.isArray(list) ? list.find((x) => x?.type === 'page' && x?.webSocketDebuggerUrl) : null;
-        if (t) pageWsUrl = t.webSocketDebuggerUrl;
+    let pageWsUrl = null;
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline && !pageWsUrl && proc.exitCode === null) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
+        if (res.ok) {
+          const list = await res.json();
+          const t = Array.isArray(list) ? list.find((x) => x?.type === 'page' && x?.webSocketDebuggerUrl) : null;
+          if (t) pageWsUrl = t.webSocketDebuggerUrl;
+        }
+      } catch {}
+      if (!pageWsUrl && proc.exitCode === null) await new Promise((r) => setTimeout(r, 80));
+    }
+    if (!pageWsUrl) {
+      throw new Error('No CDP page target found');
+    }
+
+    ws = new WebSocket(pageWsUrl);
+    await new Promise((resolveOpen, rejectOpen) => {
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        ws.removeEventListener('open', onOpen);
+        ws.removeEventListener('error', onErr);
+        ws.removeEventListener('close', onClose);
+      };
+      const onOpen = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolveOpen();
+      };
+      const onErr = (e) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        rejectOpen(e?.error || new Error('CDP WS error'));
+      };
+      const onClose = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        rejectOpen(new Error('CDP WS closed during handshake'));
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        rejectOpen(new Error('CDP WS open timeout'));
+      }, 10000);
+      ws.addEventListener('open', onOpen, { once: true });
+      ws.addEventListener('error', onErr, { once: true });
+      ws.addEventListener('close', onClose, { once: true });
+    });
+
+    let nextId = 1;
+    let closed = false;
+    const pending = new Map();
+    const waiters = new Set();
+
+    const failAll = (reasonErr) => {
+      if (closed) return;
+      closed = true;
+      for (const [id, entry] of pending.entries()) {
+        pending.delete(id);
+        clearTimeout(entry.timer);
+        entry.reject(reasonErr);
       }
-    } catch {}
-    if (!pageWsUrl) await new Promise((r) => setTimeout(r, 80));
-  }
-  if (!pageWsUrl) { killBrowser(proc); throw new Error('No CDP page target found'); }
+      for (const w of Array.from(waiters)) {
+        waiters.delete(w);
+        clearTimeout(w.timer);
+        w.reject(reasonErr);
+      }
+    };
 
-  const ws = new WebSocket(pageWsUrl);
-  await new Promise((resolveOpen, rejectOpen) => {
-    const timer = setTimeout(() => rejectOpen(new Error('CDP WS open timeout')), 10000);
-    ws.addEventListener('open', () => { clearTimeout(timer); resolveOpen(); }, { once: true });
-    ws.addEventListener('error', (e) => { clearTimeout(timer); rejectOpen(e?.error || new Error('CDP WS error')); }, { once: true });
-  });
-
-  let nextId = 1;
-  const pending = new Map();
-  const waiters = new Set();
-
-  ws.addEventListener('message', (ev) => {
-    let msg;
-    try { msg = JSON.parse(String(ev.data)); } catch { return; }
-    if (msg.id && pending.has(msg.id)) {
-      const { resolve, reject, timer } = pending.get(msg.id);
-      pending.delete(msg.id);
-      clearTimeout(timer);
-      if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
-      else resolve(msg.result);
-    } else if (msg.method) {
-      for (const w of [...waiters]) {
-        if (w.method === msg.method) {
-          waiters.delete(w);
-          clearTimeout(w.timer);
-          w.resolve(msg.params);
+    ws.addEventListener('close', () => failAll(new Error('CDP WebSocket closed')));
+    ws.addEventListener('error', (e) => failAll(e?.error || new Error('CDP WebSocket error')));
+    ws.addEventListener('message', (ev) => {
+      let msg;
+      try { msg = JSON.parse(String(ev.data)); } catch { return; }
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve, reject, timer } = pending.get(msg.id);
+        pending.delete(msg.id);
+        clearTimeout(timer);
+        if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+        else resolve(msg.result);
+      } else if (msg.method) {
+        for (const w of [...waiters]) {
+          if (w.method === msg.method) {
+            waiters.delete(w);
+            clearTimeout(w.timer);
+            w.resolve(msg.params);
+          }
         }
       }
-    }
-  });
+    });
 
-  const send = (method, params = {}, timeoutMs = 20000) => new Promise((resolve, reject) => {
-    const id = nextId++;
-    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`CDP timeout: ${method}`)); }, timeoutMs);
-    pending.set(id, { resolve, reject, timer });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
+    const send = (method, params = {}, timeoutMs = 20000) => new Promise((resolve, reject) => {
+      if (closed || ws.readyState !== WebSocket.OPEN) {
+        reject(new Error(`CDP socket not open for ${method}`));
+        return;
+      }
+      const id = nextId++;
+      const timer = setTimeout(() => { pending.delete(id); reject(new Error(`CDP timeout: ${method}`)); }, timeoutMs);
+      pending.set(id, { resolve, reject, timer });
+      try {
+        ws.send(JSON.stringify({ id, method, params }));
+      } catch (sendErr) {
+        pending.delete(id);
+        clearTimeout(timer);
+        reject(sendErr);
+      }
+    });
 
-  const waitForEvent = (method, timeoutMs = 15000) => new Promise((resolve, reject) => {
-    const w = { method, resolve, timer: null };
-    w.timer = setTimeout(() => { waiters.delete(w); reject(new Error(`CDP event timeout: ${method}`)); }, timeoutMs);
-    waiters.add(w);
-  });
+    const waitForEvent = (method, timeoutMs = 15000) => new Promise((resolve, reject) => {
+      if (closed || ws.readyState !== WebSocket.OPEN) {
+        reject(new Error(`CDP socket not open for event ${method}`));
+        return;
+      }
+      const w = { method, resolve, reject, timer: null };
+      w.timer = setTimeout(() => { waiters.delete(w); reject(new Error(`CDP event timeout: ${method}`)); }, timeoutMs);
+      waiters.add(w);
+    });
 
-  const evaluate = async (fn, ...args) => {
-    const expression = `(${fn.toString()})(...${JSON.stringify(args)})`;
-    const res = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, 25000);
-    if (res?.exceptionDetails) {
-      throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'CDP eval error');
-    }
-    return res?.result?.value;
-  };
+    const evaluate = async (fn, ...args) => {
+      const expression = `(${fn.toString()})(...${JSON.stringify(args)})`;
+      const res = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, 25000);
+      if (res?.exceptionDetails) {
+        throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'CDP eval error');
+      }
+      return res?.result?.value;
+    };
 
-  return {
-    send,
-    waitForEvent,
-    evaluate,
-    close() {
-      try { ws.close(); } catch {}
-      killBrowser(proc);
-    },
-  };
+    return {
+      send,
+      waitForEvent,
+      evaluate,
+      close() {
+        failAll(new Error('CDP client closed'));
+        try { ws.close(); } catch {}
+        killBrowser(proc);
+      },
+    };
+  } catch (err) {
+    try { ws?.close?.(); } catch {}
+    killBrowser(proc);
+    throw err;
+  }
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -302,58 +401,60 @@ async function main() {
   const browserExe = findBrowserExecutable();
   if (!browserExe) throw new Error('Headless Chromium/Edge binary not found');
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunnel-shorts-ru-cap-'));
-  const isoStatePath = path.join(tmpDir, 'router-state.json');
-  const isoCacheDir = path.join(tmpDir, 'cache');
-  const cockpitFramesDir = path.join(OUT_ROOT, 'cockpit');
-  const graphFramesDir = path.join(OUT_ROOT, 'map');
-
-  fs.rmSync(OUT_ROOT, { recursive: true, force: true });
-  fs.mkdirSync(isoCacheDir, { recursive: true });
-  fs.mkdirSync(cockpitFramesDir, { recursive: true });
-  fs.mkdirSync(graphFramesDir, { recursive: true });
-
-  const baseState = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'router-state.json'), 'utf8'));
-  const demoState = {
-    ...baseState,
-    uiLanguage: 'ru',
-    panelTheme: 'glass_teal',
-    panelViewMode: 'full',
-    panelFullTab: 'cockpit',
-    hardwareProfiled: true,
-    onboardingCompleted: true,
-    subscriptionTier: 'ultra',
-    ramCacheEnabled: true,
-    ramMaxBudgetMb: 16384,
-    cpuMulticoreEnabled: true,
-    cpuMaxThreads: 16,
-    gpuEnabled: true,
-    gpuMaxVramMb: 12288,
-    sentinelEnabled: true,
-    quotaPacerEnabled: true,
-    autoSpecMode: 'auto',
-    autoSpecOutput: 'thinking',
-    debugLogMode: 'errors',
-  };
-  fs.writeFileSync(isoStatePath, JSON.stringify(demoState, null, 2), 'utf8');
-
   const prevEnv = {
     TUNNEL_TEST_STATE_PATH: process.env.TUNNEL_TEST_STATE_PATH,
     TUNNEL_CACHE_DIR: process.env.TUNNEL_CACHE_DIR,
     TUNNEL_TEST_ISOLATE_INSTALLED: process.env.TUNNEL_TEST_ISOLATE_INSTALLED,
   };
-  process.env.TUNNEL_TEST_STATE_PATH = isoStatePath;
-  process.env.TUNNEL_CACHE_DIR = isoCacheDir;
-  process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
-
-  const { startSidecarPanel } = await import('../sidecars/panel/server.mjs');
-  const { destroyOllamaKeepAliveAgents } = await import('../core/gpu/gpu-shared-state.mjs');
-  const { shutdownCpuPool } = await import('../core/cpu-worker-pool.mjs');
-
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunnel-shorts-ru-cap-'));
   let app = null;
   let cdp = null;
+  let shutdownCpuPool = null;
+  let destroyOllamaKeepAliveAgents = null;
 
   try {
+    const isoStatePath = path.join(tmpDir, 'router-state.json');
+    const isoCacheDir = path.join(tmpDir, 'cache');
+    const cockpitFramesDir = path.join(OUT_ROOT, 'cockpit');
+    const graphFramesDir = path.join(OUT_ROOT, 'map');
+
+    fs.rmSync(OUT_ROOT, { recursive: true, force: true });
+    fs.mkdirSync(isoCacheDir, { recursive: true });
+    fs.mkdirSync(cockpitFramesDir, { recursive: true });
+    fs.mkdirSync(graphFramesDir, { recursive: true });
+
+    const baseState = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'router-state.json'), 'utf8'));
+    const demoState = {
+      ...baseState,
+      uiLanguage: 'ru',
+      panelTheme: 'glass_teal',
+      panelViewMode: 'full',
+      panelFullTab: 'cockpit',
+      hardwareProfiled: true,
+      onboardingCompleted: true,
+      subscriptionTier: 'ultra',
+      ramCacheEnabled: true,
+      ramMaxBudgetMb: 16384,
+      cpuMulticoreEnabled: true,
+      cpuMaxThreads: 16,
+      gpuEnabled: true,
+      gpuMaxVramMb: 12288,
+      sentinelEnabled: true,
+      quotaPacerEnabled: true,
+      autoSpecMode: 'auto',
+      autoSpecOutput: 'thinking',
+      debugLogMode: 'errors',
+    };
+    fs.writeFileSync(isoStatePath, JSON.stringify(demoState, null, 2), 'utf8');
+
+    process.env.TUNNEL_TEST_STATE_PATH = isoStatePath;
+    process.env.TUNNEL_CACHE_DIR = isoCacheDir;
+    process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+
+    const { startSidecarPanel } = await import('../sidecars/panel/server.mjs');
+    ({ destroyOllamaKeepAliveAgents } = await import('../core/gpu/gpu-shared-state.mjs'));
+    ({ shutdownCpuPool } = await import('../core/cpu-worker-pool.mjs'));
+
     console.log('[1/3] Запуск изолированной панели в русском интерфейсе (RU) и Edge CDP...');
     const SidecarAppCls = createIsolatedSidecarAppClass();
     app = await startSidecarPanel({ port: 0, SidecarAppClass: SidecarAppCls });
@@ -365,6 +466,7 @@ async function main() {
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 880, height: 740, deviceScaleFactor: 1, mobile: false });
 
     const load1 = cdp.waitForEvent('Page.loadEventFired', 15000);
+    load1.catch(() => {});
     await cdp.send('Page.navigate', { url: `${originUrl}/` });
     await load1;
 
@@ -782,13 +884,13 @@ async function main() {
   } finally {
     try { cdp?.close?.(); } catch {}
     try { await app?.close?.(); } catch {}
-    try { await shutdownCpuPool(); } catch {}
-    try { destroyOllamaKeepAliveAgents(); } catch {}
+    try { await shutdownCpuPool?.(); } catch {}
+    try { destroyOllamaKeepAliveAgents?.(); } catch {}
     for (const [k, v] of Object.entries(prevEnv)) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
-    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 }); } catch {}
   }
 }
 

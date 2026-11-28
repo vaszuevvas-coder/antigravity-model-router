@@ -202,19 +202,23 @@ function createIsolatedSidecarAppClass() {
   };
 }
 
-function killBrowserProc(proc) {
+export function killBrowserProc(proc) {
   if (!proc) return;
+  if (process.platform === 'win32' && proc.pid) {
+    try {
+      execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
+        stdio: 'ignore',
+        timeout: 5000,
+        windowsHide: true,
+      });
+    } catch {}
+  }
   try {
     if (!proc.killed) proc.kill('SIGKILL');
   } catch {}
-  if (process.platform === 'win32' && proc.pid) {
-    try {
-      execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { stdio: 'ignore', timeout: 5000 });
-    } catch {}
-  }
 }
 
-async function launchBrowserCdp(browserExe, userDataDir) {
+export async function launchBrowserCdp(browserExe, userDataDir) {
   const proc = spawn(
     browserExe,
     [
@@ -230,148 +234,227 @@ async function launchBrowserCdp(browserExe, userDataDir) {
     { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
   );
 
-  const cdpPort = await new Promise((resolvePort, rejectPort) => {
-    let logs = '';
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      rejectPort(new Error(`CDP launch timeout:\n${logs}`));
-    }, 15000);
-    const onData = (chunk) => {
-      if (settled) return;
-      logs += chunk.toString('utf8');
-      const m = logs.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//i);
-      if (m) {
-        settled = true;
+  let ws = null;
+  try {
+    const cdpPort = await new Promise((resolvePort, rejectPort) => {
+      let logs = '';
+      let settled = false;
+      const cleanupListeners = () => {
         clearTimeout(timer);
-        resolvePort(Number(m[1]));
+        proc.stderr?.off('data', onData);
+        proc.stdout?.off('data', onData);
+        proc.off('error', onError);
+        proc.off('exit', onExit);
+      };
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        cleanupListeners();
+        rejectPort(err);
+      };
+      const timer = setTimeout(() => {
+        fail(new Error(`CDP launch timeout:\n${logs}`));
+      }, 15000);
+      const onData = (chunk) => {
+        if (settled) return;
+        logs += chunk.toString('utf8');
+        const m = logs.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//i);
+        if (m) {
+          settled = true;
+          cleanupListeners();
+          resolvePort(Number(m[1]));
+        }
+      };
+      const onError = (err) => fail(err);
+      const onExit = (code, signal) => fail(new Error(`Browser exited early (${code ?? signal}):\n${logs}`));
+      proc.stderr?.on('data', onData);
+      proc.stdout?.on('data', onData);
+      proc.once('error', onError);
+      proc.once('exit', onExit);
+    });
+
+    let pageWsUrl = '';
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline && !pageWsUrl && proc.exitCode === null) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
+        if (res.ok) {
+          const list = await res.json();
+          const page = Array.isArray(list) ? list.find((it) => it?.type === 'page' && it?.webSocketDebuggerUrl) : null;
+          if (page) pageWsUrl = page.webSocketDebuggerUrl;
+        }
+      } catch {}
+      if (!pageWsUrl && proc.exitCode === null) await new Promise((r) => setTimeout(r, 80));
+    }
+    if (!pageWsUrl) {
+      throw new Error('Could not discover CDP page WebSocket URL');
+    }
+
+    ws = new WebSocket(pageWsUrl);
+    await new Promise((resolveOpen, rejectOpen) => {
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        ws.removeEventListener('open', onOpen);
+        ws.removeEventListener('error', onErr);
+        ws.removeEventListener('close', onClose);
+      };
+      const onOpen = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolveOpen();
+      };
+      const onErr = (err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        rejectOpen(err?.error || new Error('WS error'));
+      };
+      const onClose = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        rejectOpen(new Error('WS closed during handshake'));
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        rejectOpen(new Error('WebSocket CDP connect timeout'));
+      }, 10000);
+      ws.addEventListener('open', onOpen, { once: true });
+      ws.addEventListener('error', onErr, { once: true });
+      ws.addEventListener('close', onClose, { once: true });
+    });
+
+    let nextId = 1;
+    let closed = false;
+    const pending = new Map();
+    const eventWaiters = new Set();
+    const runtimeErrors = [];
+    const httpErrors = [];
+
+    const failAll = (reasonErr) => {
+      if (closed) return;
+      closed = true;
+      for (const [id, entry] of pending.entries()) {
+        pending.delete(id);
+        clearTimeout(entry.timer);
+        entry.reject(reasonErr);
+      }
+      for (const w of Array.from(eventWaiters)) {
+        eventWaiters.delete(w);
+        clearTimeout(w.timer);
+        w.reject(reasonErr);
       }
     };
-    proc.stderr?.on('data', onData);
-    proc.stdout?.on('data', onData);
-    proc.once('error', (err) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      rejectPort(err);
-    });
-  });
 
-  let pageWsUrl = '';
-  const deadline = Date.now() + 8000;
-  while (Date.now() < deadline && !pageWsUrl) {
-    try {
-      const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
-      if (res.ok) {
-        const list = await res.json();
-        const page = Array.isArray(list) ? list.find((it) => it?.type === 'page' && it?.webSocketDebuggerUrl) : null;
-        if (page) pageWsUrl = page.webSocketDebuggerUrl;
+    ws.addEventListener('close', () => failAll(new Error('CDP WebSocket closed')));
+    ws.addEventListener('error', (err) => failAll(err?.error || new Error('CDP WebSocket error')));
+    ws.addEventListener('message', (event) => {
+      let msg;
+      try { msg = JSON.parse(String(event.data)); } catch { return; }
+      if (typeof msg.id === 'number' && pending.has(msg.id)) {
+        const entry = pending.get(msg.id);
+        pending.delete(msg.id);
+        clearTimeout(entry.timer);
+        if (msg.error) entry.reject(new Error(`CDP ${entry.method}: ${msg.error.message}`));
+        else entry.resolve(msg.result || {});
+        return;
       }
-    } catch {}
-    if (!pageWsUrl) await new Promise((r) => setTimeout(r, 80));
-  }
-  if (!pageWsUrl) {
-    killBrowserProc(proc);
-    throw new Error('Could not discover CDP page WebSocket URL');
-  }
-
-  const ws = new WebSocket(pageWsUrl);
-  await new Promise((resolveOpen, rejectOpen) => {
-    const timer = setTimeout(() => rejectOpen(new Error('WebSocket CDP connect timeout')), 10000);
-    ws.addEventListener('open', () => { clearTimeout(timer); resolveOpen(); }, { once: true });
-    ws.addEventListener('error', (err) => { clearTimeout(timer); rejectOpen(err?.error || new Error('WS error')); }, { once: true });
-  });
-
-  let nextId = 1;
-  const pending = new Map();
-  const eventWaiters = new Set();
-  const runtimeErrors = [];
-  const httpErrors = [];
-
-  ws.addEventListener('message', (event) => {
-    let msg;
-    try { msg = JSON.parse(String(event.data)); } catch { return; }
-    if (typeof msg.id === 'number' && pending.has(msg.id)) {
-      const entry = pending.get(msg.id);
-      pending.delete(msg.id);
-      clearTimeout(entry.timer);
-      if (msg.error) entry.reject(new Error(`CDP ${entry.method}: ${msg.error.message}`));
-      else entry.resolve(msg.result || {});
-      return;
-    }
-    if (msg.method === 'Runtime.exceptionThrown') {
-      const desc = msg.params?.exceptionDetails?.exception?.description || msg.params?.exceptionDetails?.text || 'Runtime exception';
-      runtimeErrors.push(desc);
-    } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params?.type === 'error') {
-      const txt = (msg.params?.args || []).map((a) => a?.value || a?.description || '').join(' ').trim();
-      if (txt) runtimeErrors.push(`console.error: ${txt}`);
-    } else if (msg.method === 'Network.responseReceived') {
-      const status = Number(msg.params?.response?.status || 0);
-      const url = String(msg.params?.response?.url || '');
-      if (status >= 400 && !url.includes('favicon.ico')) {
-        httpErrors.push(`${status} ${url}`);
-      }
-    }
-    if (msg.method) {
-      for (const w of Array.from(eventWaiters)) {
-        if (w.method === msg.method && (!w.predicate || w.predicate(msg.params || {}))) {
-          eventWaiters.delete(w);
-          clearTimeout(w.timer);
-          w.resolve(msg.params || {});
+      if (msg.method === 'Runtime.exceptionThrown') {
+        const desc = msg.params?.exceptionDetails?.exception?.description || msg.params?.exceptionDetails?.text || 'Runtime exception';
+        runtimeErrors.push(desc);
+      } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params?.type === 'error') {
+        const txt = (msg.params?.args || []).map((a) => a?.value || a?.description || '').join(' ').trim();
+        if (txt) runtimeErrors.push(`console.error: ${txt}`);
+      } else if (msg.method === 'Network.responseReceived') {
+        const status = Number(msg.params?.response?.status || 0);
+        const url = String(msg.params?.response?.url || '');
+        if (status >= 400 && !url.includes('favicon.ico')) {
+          httpErrors.push(`${status} ${url}`);
         }
       }
-    }
-  });
-
-  const send = (method, params = {}, timeoutMs = 15000) => {
-    const id = nextId++;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        pending.delete(id);
-        reject(new Error(`CDP ${method} timed out`));
-      }, timeoutMs);
-      pending.set(id, { method, resolve, reject, timer });
-      ws.send(JSON.stringify({ id, method, params }));
-    });
-  };
-
-  const waitForEvent = (method, predicate = null, timeoutMs = 15000) =>
-    new Promise((resolve, reject) => {
-      const w = {
-        method,
-        predicate,
-        resolve,
-        reject,
-        timer: setTimeout(() => {
-          eventWaiters.delete(w);
-          reject(new Error(`CDP event ${method} timed out`));
-        }, timeoutMs),
-      };
-      eventWaiters.add(w);
+      if (msg.method) {
+        for (const w of Array.from(eventWaiters)) {
+          if (w.method === msg.method && (!w.predicate || w.predicate(msg.params || {}))) {
+            eventWaiters.delete(w);
+            clearTimeout(w.timer);
+            w.resolve(msg.params || {});
+          }
+        }
+      }
     });
 
-  const evaluate = async (fn, ...args) => {
-    const expression = `(${fn.toString()})(${args.map((a) => JSON.stringify(a)).join(',')})`;
-    const res = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
-    if (res.exceptionDetails) {
-      throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'Runtime.evaluate error');
-    }
-    return res.result?.value;
-  };
+    const send = (method, params = {}, timeoutMs = 15000) => {
+      return new Promise((resolve, reject) => {
+        if (closed || ws.readyState !== WebSocket.OPEN) {
+          reject(new Error(`CDP socket not open for ${method}`));
+          return;
+        }
+        const id = nextId++;
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          reject(new Error(`CDP ${method} timed out`));
+        }, timeoutMs);
+        pending.set(id, { method, resolve, reject, timer });
+        try {
+          ws.send(JSON.stringify({ id, method, params }));
+        } catch (sendErr) {
+          pending.delete(id);
+          clearTimeout(timer);
+          reject(sendErr);
+        }
+      });
+    };
 
-  return {
-    proc,
-    send,
-    waitForEvent,
-    evaluate,
-    runtimeErrors,
-    httpErrors,
-    close: () => {
-      try { ws.close(); } catch {}
-      killBrowserProc(proc);
-    },
-  };
+    const waitForEvent = (method, predicate = null, timeoutMs = 15000) =>
+      new Promise((resolve, reject) => {
+        if (closed || ws.readyState !== WebSocket.OPEN) {
+          reject(new Error(`CDP socket not open for event ${method}`));
+          return;
+        }
+        const w = {
+          method,
+          predicate,
+          resolve,
+          reject,
+          timer: setTimeout(() => {
+            eventWaiters.delete(w);
+            reject(new Error(`CDP event ${method} timed out`));
+          }, timeoutMs),
+        };
+        eventWaiters.add(w);
+      });
+
+    const evaluate = async (fn, ...args) => {
+      const expression = `(${fn.toString()})(${args.map((a) => JSON.stringify(a)).join(',')})`;
+      const res = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+      if (res.exceptionDetails) {
+        throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'Runtime.evaluate error');
+      }
+      return res.result?.value;
+    };
+
+    return {
+      proc,
+      send,
+      waitForEvent,
+      evaluate,
+      runtimeErrors,
+      httpErrors,
+      close: () => {
+        failAll(new Error('CDP client closed'));
+        try { ws.close(); } catch {}
+        killBrowserProc(proc);
+      },
+    };
+  } catch (err) {
+    try { ws?.close?.(); } catch {}
+    killBrowserProc(proc);
+    throw err;
+  }
 }
 
 async function runContour5LiveGpu() {
@@ -478,36 +561,38 @@ async function runContour6LiveCdp(screenshotsDir = '') {
     return { ok: false, elapsedMs: Date.now() - t0, error: 'No Chromium/Edge binary found for CDP walkthrough' };
   }
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-mega-cdp-'));
-  const isoStatePath = path.join(tmpDir, 'router-state.json');
-  const isoCacheDir = path.join(tmpDir, 'cache');
-  fs.mkdirSync(isoCacheDir, { recursive: true });
-
-  const baseState = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'router-state.json'), 'utf8'));
-  fs.writeFileSync(
-    isoStatePath,
-    JSON.stringify({ ...baseState, uiLanguage: 'ru', panelViewMode: 'full', panelTheme: 'glass_teal', onboardingCompleted: true }, null, 2),
-    'utf8'
-  );
-
   const prevEnv = {
     TUNNEL_TEST_STATE_PATH: process.env.TUNNEL_TEST_STATE_PATH,
     TUNNEL_CACHE_DIR: process.env.TUNNEL_CACHE_DIR,
     TUNNEL_TEST_ISOLATE_INSTALLED: process.env.TUNNEL_TEST_ISOLATE_INSTALLED,
   };
-  process.env.TUNNEL_TEST_STATE_PATH = isoStatePath;
-  process.env.TUNNEL_CACHE_DIR = isoCacheDir;
-  process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
-
-  const { startSidecarPanel } = await import('../sidecars/panel/server.mjs');
-  const { destroyOllamaKeepAliveAgents } = await import('../core/gpu/gpu-shared-state.mjs');
-  const { shutdownCpuPool } = await import('../core/cpu-worker-pool.mjs');
-
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-mega-cdp-'));
   let app = null;
   let cdp = null;
+  let shutdownCpuPool = null;
+  let destroyOllamaKeepAliveAgents = null;
   const capturedScreenshots = [];
 
   try {
+    const isoStatePath = path.join(tmpDir, 'router-state.json');
+    const isoCacheDir = path.join(tmpDir, 'cache');
+    fs.mkdirSync(isoCacheDir, { recursive: true });
+
+    const baseState = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'router-state.json'), 'utf8'));
+    fs.writeFileSync(
+      isoStatePath,
+      JSON.stringify({ ...baseState, uiLanguage: 'ru', panelViewMode: 'full', panelTheme: 'glass_teal', onboardingCompleted: true }, null, 2),
+      'utf8'
+    );
+
+    process.env.TUNNEL_TEST_STATE_PATH = isoStatePath;
+    process.env.TUNNEL_CACHE_DIR = isoCacheDir;
+    process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+
+    const { startSidecarPanel } = await import('../sidecars/panel/server.mjs');
+    ({ destroyOllamaKeepAliveAgents } = await import('../core/gpu/gpu-shared-state.mjs'));
+    ({ shutdownCpuPool } = await import('../core/cpu-worker-pool.mjs'));
+
     const SidecarAppCls = createIsolatedSidecarAppClass();
     app = await startSidecarPanel({ port: 0, SidecarAppClass: SidecarAppCls });
     const originUrl = `http://127.0.0.1:${app.port}`;
@@ -519,6 +604,7 @@ async function runContour6LiveCdp(screenshotsDir = '') {
 
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 420, height: 860, deviceScaleFactor: 1, mobile: false });
     const loadDone = cdp.waitForEvent('Page.loadEventFired', null, 15000);
+    loadDone.catch(() => {});
     await cdp.send('Page.navigate', { url: `${originUrl}/` });
     await loadDone;
 
@@ -635,13 +721,13 @@ async function runContour6LiveCdp(screenshotsDir = '') {
   } finally {
     try { cdp?.close?.(); } catch {}
     try { await app?.close?.(); } catch {}
-    try { await shutdownCpuPool(); } catch {}
-    try { destroyOllamaKeepAliveAgents(); } catch {}
+    try { await shutdownCpuPool?.(); } catch {}
+    try { destroyOllamaKeepAliveAgents?.(); } catch {}
     for (const [k, v] of Object.entries(prevEnv)) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
-    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 }); } catch {}
   }
 }
 

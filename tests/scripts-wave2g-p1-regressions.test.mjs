@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -522,4 +522,129 @@ test('AUD-492, AUD-493, AUD-494: edge-tts-v2 handles clean socket close, ENOENT 
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('AUD-545 & AUD-547: capture-live-media reads real engine telemetry fields and isolates env before measuring', async () => {
+  const { measureRealEngineTelemetry } = await import('../scripts/capture-live-media.mjs');
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-wave2g-telemetry-'));
+  const prevEnv = {
+    TUNNEL_TEST_STATE_PATH: process.env.TUNNEL_TEST_STATE_PATH,
+    TUNNEL_CACHE_DIR: process.env.TUNNEL_CACHE_DIR,
+    TUNNEL_TEST_ISOLATE_INSTALLED: process.env.TUNNEL_TEST_ISOLATE_INSTALLED,
+  };
+  try {
+    const isoStatePath = path.join(tmpRoot, 'router-state.json');
+    const isoCacheDir = path.join(tmpRoot, 'cache');
+    fs.mkdirSync(isoCacheDir, { recursive: true });
+    fs.copyFileSync(path.join(ROOT_DIR, 'router-state.json'), isoStatePath);
+    process.env.TUNNEL_TEST_STATE_PATH = isoStatePath;
+    process.env.TUNNEL_CACHE_DIR = isoCacheDir;
+    process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+
+    const telemetry = await measureRealEngineTelemetry();
+    assert.ok(Number.isInteger(telemetry.ramEngine.cachedFiles) && telemetry.ramEngine.cachedFiles > 0);
+    assert.equal(telemetry.ramEngine.sliceLines, 80);
+    assert.equal(typeof telemetry.ramEngine.searchHits, 'number');
+    assert.match(telemetry.triageExamples.S.label, /Hydrogen|Orchestrator|Neon|Flash/i);
+    assert.match(telemetry.triageExamples.L.label, /Orchestrator|Neon|Carbon/i);
+    assert.match(telemetry.triageExamples.XL.label, /Orchestrator|Neon|Carbon/i);
+
+    const src = fs.readFileSync(path.join(ROOT_DIR, 'scripts', 'capture-live-media.mjs'), 'utf8');
+    const envSetIdx = src.indexOf("process.env.TUNNEL_CACHE_DIR = isoCacheDir;");
+    const measureCallIdx = src.indexOf('const telemetry = await measureRealEngineTelemetry();');
+    assert.ok(envSetIdx > 0 && measureCallIdx > envSetIdx, 'TUNNEL_CACHE_DIR must be isolated before measureRealEngineTelemetry()');
+  } finally {
+    try {
+      const { knowledgeHub } = await import('../core/sqlite-knowledge-hub.mjs');
+      knowledgeHub.close();
+    } catch {}
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
+  }
+});
+
+test('AUD-546, AUD-550..552, AUD-557, AUD-560, AUD-563..565: CDP scripts fail fast on early exit, kill tree before SIGKILL, and clean WS/timers', async () => {
+  const cdpFiles = [
+    'scripts/capture-live-media.mjs',
+    'scripts/capture-shorts-ru-media.mjs',
+    'scripts/run-mega-diagnostic.mjs',
+    'scripts/render-promo-video.mjs',
+    'scripts/render-shorts-ru.mjs',
+  ];
+  for (const rel of cdpFiles) {
+    const text = fs.readFileSync(path.join(ROOT_DIR, rel), 'utf8');
+    const taskkillIdx = text.indexOf("'taskkill'");
+    const sigkillIdx = text.indexOf("proc.kill('SIGKILL')");
+    assert.ok(taskkillIdx > 0 && sigkillIdx > taskkillIdx, `${rel}: taskkill /T /F must run before proc.kill('SIGKILL')`);
+    assert.match(text, /maxRetries:\s*5/);
+    assert.match(text, /proc\.once\('exit'/);
+    assert.match(text, /ws\.addEventListener\('close'/);
+    assert.match(text, /\.catch\(\(\) => \{\}\);/);
+  }
+
+  const { launchBrowserCdp: launchMegaCdp } = await import('../scripts/run-mega-diagnostic.mjs');
+  const { launchBrowserCdp: launchLiveCdp } = await import('../scripts/capture-live-media.mjs');
+  const { launchBrowserCdp: launchShortsCdp } = await import('../scripts/capture-shorts-ru-media.mjs');
+  const { launchCdp: launchPromoCdp } = await import('../scripts/render-promo-video.mjs');
+  const { launchCdp: launchRuCdp } = await import('../scripts/render-shorts-ru.mjs');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-wave2g-cdp-'));
+  try {
+    for (const launcher of [launchMegaCdp, launchLiveCdp, launchShortsCdp, launchPromoCdp, launchRuCdp]) {
+      const t0 = Date.now();
+      await assert.rejects(
+        launcher(path.join(tmpRoot, 'nonexistent-browser-bin.exe'), path.join(tmpRoot, 'profile')),
+        /ENOENT|spawn|exited early/i
+      );
+      assert.ok(Date.now() - t0 < 3000, 'Missing browser binary must fail fast without waiting 15s');
+
+      // Early exit using node.exe (ignores chromium flags and exits non-zero immediately)
+      const t1 = Date.now();
+      await assert.rejects(
+        launcher(process.execPath, path.join(tmpRoot, 'profile')),
+        /exited early|CDP/i
+      );
+      assert.ok(Date.now() - t1 < 3000, 'Immediate process exit must fail fast without 15s timeout');
+    }
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('AUD-558 & AUD-559: FFmpeg pipe controllers handle ENOENT, early exit without drain deadlock, and idempotent abort()', async () => {
+  const { createFfmpegPipeController: createPromoFf } = await import('../scripts/render-promo-video.mjs');
+  const { createFfmpegPipeController: createShortsFf } = await import('../scripts/render-shorts-ru.mjs');
+
+  for (const createCtrl of [createPromoFf, createShortsFf]) {
+    // 1) ENOENT spawn must reject cleanly via controller without uncaught 'error' event
+    const missingProc = spawn('__nonexistent_ffmpeg_wave2g_bin__', [], {
+      stdio: ['pipe', 'ignore', 'pipe'],
+      windowsHide: true,
+    });
+    const ctrlMissing = createCtrl(missingProc);
+    await assert.rejects(ctrlMissing.finish(), /ENOENT|FFmpeg/i);
+    assert.doesNotThrow(() => ctrlMissing.abort());
+
+    // 2) Child exits immediately with code 1 during stdin writes — must reject cleanly without hanging
+    const failingProc = spawn(process.execPath, ['-e', 'process.exit(1)'], {
+      stdio: ['pipe', 'ignore', 'pipe'],
+      windowsHide: true,
+    });
+    const ctrlFail = createCtrl(failingProc);
+    await assert.rejects(
+      (async () => {
+        for (let i = 0; i < 40; i++) {
+          await ctrlFail.writeFrame(Buffer.alloc(65536, 0xaa));
+          await new Promise((r) => setTimeout(r, 15));
+        }
+        await ctrlFail.finish();
+      })(),
+      /FFmpeg|EPIPE|closed|exited/i
+    );
+    assert.doesNotThrow(() => ctrlFail.abort());
+  }
+});
+
 
