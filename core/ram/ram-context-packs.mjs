@@ -838,7 +838,14 @@ export function buildGroundedChatPackImpl(
 
   const qTermsLower = splitIdentifierSubtokens(effectiveQuery).filter((t) => t.length >= 3 && !COMPOSER_STOPWORDS.has(t));
   for (const expRel of new Set([...explicitQueryFiles, ...contextFiles])) {
-    const alreadyHasFile = Array.from(mergedMap.values()).some((m) => m.file === expRel);
+    const minScore = explicitQueryFiles.has(expRel) ? 0.35 : 0.12;
+    let alreadyHasFile = false;
+    for (const m of mergedMap.values()) {
+      if (m.file === expRel) {
+        alreadyHasFile = true;
+        m.rrfScore = Math.max(Number(m.rrfScore || 0), minScore);
+      }
+    }
     if (alreadyHasFile) continue;
     const entry = ws.files.get(expRel);
     if (!entry) continue;
@@ -897,10 +904,42 @@ export function buildGroundedChatPackImpl(
       }
     }
   }
+  const findOrBuildExplicitSlice = (rel) => {
+    const inPool = pool.find((p) => (p.file || p.relPath) === rel);
+    if (inPool) return inPool;
+    const inMerged = Array.from(mergedMap.values()).find((m) => (m.file || m.relPath) === rel);
+    if (inMerged && inMerged.entry?.buf && inMerged.entry.lineOffsets) {
+      return {
+        ...inMerged,
+        snippetText: inMerged.snippetText || sliceBufferLines(inMerged.entry.buf, inMerged.entry.lineOffsets, inMerged.startLine || 1, inMerged.endLine || Math.min(inMerged.entry.lineCount, 19)),
+      };
+    }
+    const entry = ws.files.get(rel);
+    if (!entry || !entry.buf || !entry.lineOffsets) return null;
+    const endL = Math.min(entry.lineCount || 1, 19);
+    return {
+      sliceKey: `${rel}:1-${endL}`,
+      entry,
+      file: rel,
+      relPath: rel,
+      line: 1,
+      startLine: 1,
+      endLine: endL,
+      similarity: 0,
+      rrfScore: 0.35,
+      bm25fScore: 0,
+      reverseDepsCount: ws.reverseDeps.get(rel)?.size || 0,
+      symbols: entry.symbols || [],
+      exportedSymbols: entry.exportedSymbols || [],
+      snippetText: sliceBufferLines(entry.buf, entry.lineOffsets, 1, endL),
+      hybridScore: 1,
+    };
+  };
+
   if (explicitQueryFiles.size > 0) {
     for (const expRel of Array.from(explicitQueryFiles).slice(0, capFiles)) {
-      if (!selected.some((s) => s.file === expRel)) {
-        const found = pool.find((p) => p.file === expRel);
+      if (!selected.some((s) => (s.file || s.relPath) === expRel)) {
+        const found = findOrBuildExplicitSlice(expRel);
         if (found) {
           selected = [found, ...selected.slice(0, Math.max(0, capFiles - 1))];
         }
@@ -910,7 +949,11 @@ export function buildGroundedChatPackImpl(
 
   let orderedSlices = [...selected, ...pool.filter((p) => !selected.includes(p))];
   if (resolvedFocusRel) {
-    const focusSlices = orderedSlices.filter((s) => (s.file || s.relPath) === resolvedFocusRel);
+    let focusSlices = orderedSlices.filter((s) => (s.file || s.relPath) === resolvedFocusRel);
+    if (focusSlices.length === 0) {
+      const builtFocus = findOrBuildExplicitSlice(resolvedFocusRel);
+      if (builtFocus) focusSlices = [builtFocus];
+    }
     const otherSlices = orderedSlices.filter((s) => (s.file || s.relPath) !== resolvedFocusRel);
     if (focusSlices.length > 0) {
       orderedSlices = [...focusSlices, ...otherSlices];

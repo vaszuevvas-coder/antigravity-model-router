@@ -111,6 +111,19 @@ test('AUD-447: searchWorkspaceSemantic snapshots ws.files and skips background r
   );
   process.env.TUNNEL_TEST_STATE_PATH = statePath;
   gpuRuntime.ollamaOfflineUntilTs = 0;
+  gpuRuntime.nvidiaProbeCache = {
+    ts: Date.now(),
+    data: {
+      available: true,
+      vendor: 'nvidia',
+      isDiscrete: true,
+      vramReliable: true,
+      totalMb: 16384,
+      freeMb: 12000,
+      tempC: 45,
+      utilPct: 5,
+    },
+  };
   ramVectorCache.clear();
 
   // Seed disk vector store so a race with cleared ws.files would wipe it if unguarded
@@ -137,5 +150,45 @@ test('AUD-447: searchWorkspaceSemantic snapshots ws.files and skips background r
     else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
     server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('AUD-480: buildGroundedChatPack preserves focusFile and explicitQueryFiles when >25 symbol matches exist', () => {
+  const wsDir = makeTempDir('amr-ram-480-');
+  for (let i = 0; i < 30; i++) {
+    fs.writeFileSync(
+      path.join(wsDir, `sym-${String(i).padStart(2, '0')}.mjs`),
+      `export function sharedTargetSym${i}() {\n  return ${i};\n}\n`,
+      'utf8'
+    );
+  }
+  fs.writeFileSync(
+    path.join(wsDir, 'focus-only.mjs'),
+    'export function anchorHandler() {\n  return "focus-ok";\n}\n',
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(wsDir, 'explicit-note.mjs'),
+    'export function noteEntry() {\n  return "explicit-ok";\n}\n',
+    'utf8'
+  );
+
+  const ram = new RamMemoryEngine();
+  try {
+    ram.ensureWarm(wsDir);
+    const pack = ram.buildGroundedChatPack(
+      wsDir,
+      'Explain sharedTargetSym and check explicit-note.mjs',
+      {
+        focusFile: 'focus-only.mjs',
+        maxFiles: 5,
+        maxChars: 8000,
+      }
+    );
+    const sourceFiles = (pack.sources || []).map((s) => s.file);
+    assert.ok(sourceFiles.includes('focus-only.mjs'), `Expected focus-only.mjs in sources, got ${sourceFiles.join(', ')}`);
+    assert.ok(sourceFiles.includes('explicit-note.mjs'), `Expected explicit-note.mjs in sources, got ${sourceFiles.join(', ')}`);
+  } finally {
+    ram.close();
   }
 });
