@@ -46,7 +46,7 @@ export function isSafeCreatableFolderPath(rawPath = '') {
   if (typeof rawPath !== 'string') return false;
   const trimmed = rawPath.trim();
   if (!trimmed || trimmed.length > 512 || trimmed.startsWith('-')) return false;
-  if (/^(?:\\\\|\/\/)/.test(trimmed)) return false;
+  if (/^[\\/]{2}/.test(trimmed)) return false;
   if (/^[A-Za-z]:(?![\\/])/.test(trimmed)) return false;
   if (/[\r\n\0<>|"?*:]/.test(trimmed.replace(/^[A-Za-z]:/, ''))) return false;
   const parts = trimmed.split(/[\\/]/).filter(Boolean);
@@ -60,16 +60,23 @@ export function isValidWorkspaceDir(dir = '') {
   if (!trimmed || trimmed.length > 512 || trimmed.includes('\0') || trimmed.startsWith('-')) {
     return false;
   }
-  if (/^(?:\\\\|\/\/)/.test(trimmed)) return false;
+  if (/^[\\/]{2}/.test(trimmed)) return false;
   if (/^[A-Za-z]:(?![\\/])/.test(trimmed)) return false;
   const parts = trimmed.split(/[\\/]/).filter(Boolean);
   if (parts.some((p) => BLOCKED_PROTO_KEYS.has(p))) return false;
   try {
     const resolved = resolve(trimmed);
+    if (/^[\\/]{2}/.test(resolved)) return false;
     return existsSync(resolved) && statSync(resolved).isDirectory();
   } catch {
     return false;
   }
+}
+
+function isValidPortStr(portStr = '') {
+  if (!/^\d{1,5}$/.test(portStr)) return false;
+  const n = Number(portStr);
+  return Number.isInteger(n) && n >= 1 && n <= 65535;
 }
 
 export function isAllowedLoopbackHost(hostHeader = '') {
@@ -80,10 +87,18 @@ export function isAllowedLoopbackHost(hostHeader = '') {
   if (trimmed.startsWith('[')) {
     const closing = trimmed.indexOf(']');
     if (closing === -1) return false;
+    const after = trimmed.slice(closing + 1);
+    if (after !== '' && (!after.startsWith(':') || !isValidPortStr(after.slice(1)))) {
+      return false;
+    }
     hostname = trimmed.slice(1, closing);
   } else {
     const colonIdx = trimmed.indexOf(':');
-    if (colonIdx !== -1) hostname = trimmed.slice(0, colonIdx);
+    if (colonIdx !== -1) {
+      const portStr = trimmed.slice(colonIdx + 1);
+      if (!isValidPortStr(portStr)) return false;
+      hostname = trimmed.slice(0, colonIdx);
+    }
   }
   hostname = hostname.replace(/\.$/, '');
   return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1';
@@ -99,12 +114,17 @@ function parseHostPortHeader(rawHost) {
     const after = trimmed.slice(closing + 1);
     if (!after) return { port: '' };
     const m = /^:(\d{1,5})$/.exec(after);
-    return m ? { port: m[1] } : null;
+    return m && isValidPortStr(m[1]) ? { port: m[1] } : null;
   }
   const colonIdx = trimmed.indexOf(':');
   if (colonIdx === -1) return { port: '' };
   const portStr = trimmed.slice(colonIdx + 1);
-  return /^\d{1,5}$/.test(portStr) ? { port: portStr } : null;
+  return isValidPortStr(portStr) ? { port: portStr } : null;
+}
+
+function resolveExpectedSidecarToken(options = {}) {
+  if (typeof options.expectedToken === 'string') return options.expectedToken.trim();
+  return String(process.env.SIDECAR_TOKEN || process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN || '').trim();
 }
 
 export function validateRequestOrigin(req, options = {}) {
@@ -134,9 +154,7 @@ export function validateRequestOrigin(req, options = {}) {
   }
   const hasValidPanelHdr = panelHdrStr === 'antigravity-v38' || panelHdrStr === 'antigravity-v37';
   const secFetchSite = String(getHdr('sec-fetch-site') || '').trim().toLowerCase();
-  const expectedToken = typeof options.expectedToken === 'string'
-    ? options.expectedToken.trim()
-    : String(process.env.SIDECAR_TOKEN || '').trim();
+  const expectedToken = resolveExpectedSidecarToken(options);
   const rawAuthHdr = getHdr('authorization');
   const bearerToken = rawAuthHdr !== undefined && rawAuthHdr !== null
     ? String(rawAuthHdr).trim().replace(/^Bearer\s+/i, '')
@@ -175,9 +193,11 @@ export function validateRequestOrigin(req, options = {}) {
     proto === 'electron:' ||
     proto === 'file:';
 
-  const hostPortInfo = parseHostPortHeader(getHdr('host'));
+  const rawHostHdr = getHdr('host');
+  const hasRawHostHdr = rawHostHdr !== undefined && rawHostHdr !== null && String(rawHostHdr).trim() !== '';
+  const hostPortInfo = parseHostPortHeader(rawHostHdr);
   const isMatchingLoopbackPort = (u) => {
-    if (!hostPortInfo) return true;
+    if (!hostPortInfo) return !hasRawHostHdr;
     const reqPort = u.port || (u.protocol === 'https:' ? '443' : '80');
     if (hostPortInfo.port) return reqPort === hostPortInfo.port;
     return !u.port || u.port === '80' || u.port === '443';
@@ -285,15 +305,21 @@ export function attachSidecarSecurityMiddleware(server, options = {}) {
       res.end(JSON.stringify({ ok: false, error: 'Forbidden origin' }));
       return;
     }
-    const sidecarToken = typeof options.expectedToken === 'string' && options.expectedToken.trim()
-      ? options.expectedToken.trim()
-      : String(process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN || '').trim();
+    const sidecarToken = resolveExpectedSidecarToken(options);
     if (isExchangeAuth && req.method === 'POST' && sidecarToken && !req.headers?.['x-sidecar-token']) {
       req.headers['x-sidecar-token'] = sidecarToken;
     }
 
+    const routeMaxBytes = (
+      options.routeMaxBodyBytes &&
+      typeof options.routeMaxBodyBytes === 'object' &&
+      Object.hasOwn(options.routeMaxBodyBytes, pathname)
+    )
+      ? Math.max(1024, Number(options.routeMaxBodyBytes[pathname]) || maxBodyBytes)
+      : maxBodyBytes;
+
     const contentLength = Number(req.headers?.['content-length']);
-    if (Number.isFinite(contentLength) && contentLength > maxBodyBytes) {
+    if (Number.isFinite(contentLength) && contentLength > routeMaxBytes) {
       res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8', Connection: 'close' });
       res.end(JSON.stringify({ ok: false, error: 'Payload Too Large' }));
       try { req.destroy(); } catch {}
@@ -314,7 +340,7 @@ export function attachSidecarSecurityMiddleware(server, options = {}) {
             ? Buffer.from(args[0].buffer, args[0].byteOffset, args[0].byteLength)
             : Buffer.from(String(args[0]), 'utf8');
         receivedBytes += chunkBuf.length;
-        if (receivedBytes > maxBodyBytes) {
+        if (receivedBytes > routeMaxBytes) {
           payloadRejected = true;
           if (!res.headersSent) {
             res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8', Connection: 'close' });

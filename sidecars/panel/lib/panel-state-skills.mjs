@@ -444,6 +444,12 @@ const VALID_HOOK_PROFILES = new Set(['minimal', 'standard', 'strict']);
 const VALID_DEBUG_LOG_MODES = new Set(['off', 'errors', 'verbose']);
 
 export function clampSafeInt(val, min, max, fallback) {
+  if (val === null || val === undefined || typeof val === 'boolean' || typeof val === 'object') {
+    return fallback;
+  }
+  if (typeof val === 'string' && !val.trim()) {
+    return fallback;
+  }
   const n = Number(val);
   if (!Number.isFinite(n)) return fallback;
   return Math.max(min, Math.min(max, Math.round(n)));

@@ -551,6 +551,7 @@ test('7. open-window reads ANTIGRAVITY_SIDECAR_* env vars & launchStandaloneGrap
       headers: {
         origin: 'http://127.0.0.1:43210',
         'x-router-panel': 'antigravity-v38',
+        'x-sidecar-token': 'ag-ui-secret-999',
       },
     };
     const res = await openWindowHandler({ rootDir: tmpWs, dryRun: true }, authReq);
@@ -560,7 +561,14 @@ test('7. open-window reads ANTIGRAVITY_SIDECAR_* env vars & launchStandaloneGrap
     const authCode = parsedUrl.searchParams.get('authCode');
     assert.ok(authCode && /^[0-9a-f]{16,}$/i.test(authCode));
 
-    const exRes = await exchangeHandler({ authCode }, authReq);
+    const exchangeReq = {
+      method: 'POST',
+      headers: {
+        origin: 'http://127.0.0.1:43210',
+        'x-router-panel': 'antigravity-v38',
+      },
+    };
+    const exRes = await exchangeHandler({ authCode }, exchangeReq);
     assert.equal(exRes.ok, true);
     assert.equal(exRes.token, 'ag-ui-secret-999');
 
