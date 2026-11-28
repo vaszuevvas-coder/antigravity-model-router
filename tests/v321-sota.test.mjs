@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 registerSuiteLifecycle(test);
 
 import { critiqueEditedDiffLocally, decodeTextBufferAutoUtf } from '../core/local-gpu-engine.mjs';
+import { gpuRuntime } from '../core/gpu/gpu-shared-state.mjs';
 import { buildCacheAlignedInjection, resolveTestPitfallsFromCommand } from '../core/hook-runner.mjs';
 import { listPitfalls, recordContrastiveLesson, recordPitfall, clearPitfalls } from '../core/pitfall-ledger.mjs';
 import { formatHandoffForSessionStart, recordHandoffAction, recordHandoffGoal, clearSessionHandoff } from '../core/session-handoff.mjs';
@@ -78,20 +79,40 @@ test('1. decodeTextBufferAutoUtf decodes UTF-16LE (BOM & BOM-less), UTF-16BE, UT
 });
 
 test('2. critiqueEditedDiffLocally cascades on tight VRAM and injects enclosing function header', async () => {
+  const prevTagsMap = new Map(gpuRuntime.ollamaTagsCache.map);
+  const prevFetchedAt = gpuRuntime.ollamaTagsCache.fetchedAt;
+  const prevEndpoint = gpuRuntime.ollamaTagsCache.endpoint;
+
+  gpuRuntime.ollamaTagsCache.map = new Map([
+    ['gemma4:12b', Math.round(10.2 * 1024 ** 3)],
+    ['qwen3:4b', Math.round(2.6 * 1024 ** 3)],
+    ['qwen3-embedding:4b', Math.round(2.5 * 1024 ** 3)],
+  ]);
+  gpuRuntime.ollamaTagsCache.fetchedAt = Date.now();
+
   let sentBody = null;
-  const res = await critiqueEditedDiffLocally({
-    filePath: 'sample.mjs',
-    oldText: 'export async function fetchUser(userId, opts = {}) {\n  return userId;\n}\n',
-    newText: 'export async function fetchUser(userId, opts = {}) {\n  const normalized = String(userId || "").trim();\n  return { id: normalized, opts };\n}\n',
-    cfgOverride: { gpuEnabled: true, gpuPostEditCritic: true, gpuMaxVramMb: 8192, gpuChatModel: 'gemma4:12b', gpuEmbedModel: 'qwen3-embedding:4b' },
-    httpJsonFn: async (_m, _p, body) => {
-      sentBody = body;
-      return { ok: true, data: { message: { content: 'OK' } } };
-    },
-  });
-  assert.equal(res.ok, true);
-  assert.equal(res.hasBug, false);
-  assert.ok(sentBody?.messages?.[0]?.content.includes('Enclosing scope: export async function fetchUser(userId, opts = {})'));
+  try {
+    const res = await critiqueEditedDiffLocally({
+      filePath: 'sample.mjs',
+      oldText: 'export async function fetchUser(userId, opts = {}) {\n  return userId;\n}\n',
+      newText: 'export async function fetchUser(userId, opts = {}) {\n  const normalized = String(userId || "").trim();\n  return { id: normalized, opts };\n}\n',
+      cfgOverride: { gpuEnabled: true, gpuPostEditCritic: true, gpuMaxVramMb: 8192, gpuChatModel: 'gemma4:12b', gpuEmbedModel: 'qwen3-embedding:4b' },
+      httpJsonFn: async (_m, _p, body) => {
+        sentBody = body;
+        return { ok: true, data: { message: { content: 'OK' } } };
+      },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.hasBug, false);
+    assert.notEqual(res.source, 'vram_cap_skip');
+    assert.notEqual(sentBody?.model, 'gemma4:12b', 'Oversized chat model must cascade on 8192MB VRAM');
+    assert.equal(sentBody?.model, 'qwen3:4b', 'Tight VRAM must cascade to fitting qwen3:4b fallback');
+    assert.ok(sentBody?.messages?.[0]?.content.includes('Enclosing scope: export async function fetchUser(userId, opts = {})'));
+  } finally {
+    gpuRuntime.ollamaTagsCache.map = prevTagsMap;
+    gpuRuntime.ollamaTagsCache.fetchedAt = prevFetchedAt;
+    gpuRuntime.ollamaTagsCache.endpoint = prevEndpoint;
+  }
 });
 
 test('3. resolveTestPitfallsFromCommand partially clears passing test files while keeping failing test file + ReasoningBank', async () => {

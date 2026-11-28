@@ -7,7 +7,8 @@ import path from 'node:path';
 
 registerSuiteLifecycle(test);
 
-import { SqliteKnowledgeHub } from '../core/sqlite-knowledge-hub.mjs';
+import { knowledgeHub, SqliteKnowledgeHub } from '../core/sqlite-knowledge-hub.mjs';
+import { isEphemeralTestWorkspace } from '../core/session-handoff.mjs';
 import { maskTerminalOutput } from '../core/obs-masker.mjs';
 import { executeMcpTool, MCP_TOOLS } from '../core/ram-memory-mcp.mjs';
 import {
@@ -174,12 +175,32 @@ test('2. 3-Layer Episodic Memory (claude-mem + RooFlow): dedup, index/timeline/d
     assert.ok(startIdx.includes('Episodic Memory Index'));
     assert.ok(startIdx.length <= 480);
 
-    // Verify Stop + SessionStart hooks remain fast and non-throwing with custom non-ephemeral workspace
-    const stopRes = await handleStop({ workspacePath: wsDir, conversationId: 'chat-ui-2', fullyIdle: true }, {});
-    assert.equal(typeof stopRes, 'object');
-    const startRes = await handleSessionStart({ workspacePath: wsDir, conversationId: 'chat-next' }, {});
-    assert.ok(startRes);
+    // Verify Stop + SessionStart hooks exercise non-ephemeral episodic memory injection without polluting disk
+    const nonEphemeralWs = process.platform === 'win32'
+      ? 'C:\\workspace-sim\\billing-app'
+      : '/opt/workspace-sim/billing-app';
+    assert.equal(isEphemeralTestWorkspace(nonEphemeralWs), false);
+    const seededEp = knowledgeHub.recordSessionEpisode({
+      workspaceRoot: nonEphemeralWs,
+      conversationId: 'chat-ui-non-eph',
+      title: 'Harden billing-app session memory',
+      kind: 'session',
+      summary: 'Verified episodic memory index injection on SessionStart',
+      touchedFiles: ['src/billing.mjs'],
+    });
+    assert.equal(seededEp.ok, true);
+
+    const stopRes = await handleStop({ workspacePath: nonEphemeralWs, conversationId: 'chat-ui-non-eph', fullyIdle: true }, {});
+    assert.ok(stopRes !== null && typeof stopRes === 'object');
+    const startRes = await handleSessionStart({ workspacePath: nonEphemeralWs, conversationId: 'chat-next' }, {});
+    assert.ok(startRes !== null && typeof startRes === 'object');
+    assert.ok(Array.isArray(startRes.injectSteps) && startRes.injectSteps.length > 0, 'SessionStart must return injectSteps');
+    const startSysMsg = startRes.injectSteps
+      .map((step) => String(step?.systemMessage?.systemMessage || ''))
+      .join('\n');
+    assert.ok(startSysMsg.includes('Episodic Memory Index'), 'Non-ephemeral SessionStart must inject Episodic Memory Index');
   } finally {
+    try { knowledgeHub.close(); } catch {}
     hub.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

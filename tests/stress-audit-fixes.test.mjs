@@ -200,34 +200,55 @@ test('5. Fix #7: Sync warmWorkspace builds CSR + populates SQLite AST cache so w
 });
 
 test('6. Fix #8: CpuWorkerPool worker watchdog timeout terminates hung/slow batches and recovers cleanly', async () => {
-  // Large varied log burst takes >100ms in JS, guaranteeing deterministic trigger at timeoutMs=25 without sleeping
-  const heavyLogs = Array.from({ length: 12 }, (_, idx) => ({
-    id: `heavy_${idx}`,
-    text: Array.from({ length: 15000 }, (__, j) => `2026-11-20T03:00:${String(j % 60).padStart(2, '0')}Z INFO worker=${idx} seq=${j} status=${j % 7}`).join('\n'),
-  }));
-
-  await assert.rejects(
-    () => runCpuBatch('compressLogsBatch', heavyLogs, { minItemsForWorkers: 1, maxWorkers: 2, timeoutMs: 25, skipTelemetry: true }),
-    /timed out/i
+  const tmpStateDir = makeTempDir('amr-fix-cpu-st-');
+  const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
+  const isoStatePath = path.join(tmpStateDir, 'router-state.json');
+  fs.writeFileSync(
+    isoStatePath,
+    JSON.stringify({
+      cpuMulticoreEnabled: true,
+      cpuMaxThreads: 4,
+      hardwareProfiled: true,
+      onboardingCompleted: true,
+    }),
+    'utf8'
   );
+  process.env.TUNNEL_TEST_STATE_PATH = isoStatePath;
 
-  const statsAfterTimeout = getCpuPoolStats();
-  assert.ok(statsAfterTimeout.workerTimeouts >= 1, `Expected workerTimeouts >= 1, got ${JSON.stringify(statsAfterTimeout)}`);
+  try {
+    // Large varied log burst takes >100ms in JS, guaranteeing deterministic trigger at timeoutMs=25 without sleeping
+    const heavyLogs = Array.from({ length: 12 }, (_, idx) => ({
+      id: `heavy_${idx}`,
+      text: Array.from({ length: 15000 }, (__, j) => `2026-11-20T03:00:${String(j % 60).padStart(2, '0')}Z INFO worker=${idx} seq=${j} status=${j % 7}`).join('\n'),
+    }));
 
-  // Pool must recover cleanly and drain subsequent normal jobs
-  const normalBatch = Array.from({ length: 6 }, (_, i) => ({
-    relPath: `ok_${i}.mjs`,
-    ext: '.mjs',
-    text: `export function ok_${i}(n) { return n + ${i}; }\n`,
-  }));
-  const recovered = await runCpuBatch('parseMetadataBatch', normalBatch, {
-    minItemsForWorkers: 1,
-    maxWorkers: 2,
-    timeoutMs: 15000,
-    skipTelemetry: true,
-  });
-  assert.equal(recovered.length, 6);
-  await shutdownCpuPool();
+    await assert.rejects(
+      () => runCpuBatch('compressLogsBatch', heavyLogs, { minItemsForWorkers: 1, maxWorkers: 2, timeoutMs: 25, skipTelemetry: true }),
+      /timed out/i
+    );
+
+    const statsAfterTimeout = getCpuPoolStats();
+    assert.ok(statsAfterTimeout.workerTimeouts >= 1, `Expected workerTimeouts >= 1, got ${JSON.stringify(statsAfterTimeout)}`);
+
+    // Pool must recover cleanly and drain subsequent normal jobs
+    const normalBatch = Array.from({ length: 6 }, (_, i) => ({
+      relPath: `ok_${i}.mjs`,
+      ext: '.mjs',
+      text: `export function ok_${i}(n) { return n + ${i}; }\n`,
+    }));
+    const recovered = await runCpuBatch('parseMetadataBatch', normalBatch, {
+      minItemsForWorkers: 1,
+      maxWorkers: 2,
+      timeoutMs: 15000,
+      skipTelemetry: true,
+    });
+    assert.equal(recovered.length, 6);
+  } finally {
+    await shutdownCpuPool();
+    if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
+    fs.rmSync(tmpStateDir, { recursive: true, force: true });
+  }
 });
 
 test('7. Fix #4: ddmin-runner CLI supports lowercase {file} and rejects missing placeholder or broken always-fail oracle', () => {

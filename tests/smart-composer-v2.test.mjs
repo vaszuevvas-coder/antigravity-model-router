@@ -72,8 +72,16 @@ test('1. Local Vision screenshot analysis, Commit Summary fallback & Voice struc
   });
   assert.equal(voiceOffline.ok, true);
   assert.equal(voiceOffline.viaGpu, false);
+  assert.equal(voiceOffline.structuredPrompt, 'Проверь авторизацию в server.mjs, и почини кэш');
   assert.doesNotMatch(voiceOffline.structuredPrompt, /(?<![А-Яа-яЁёA-Za-z0-9_])(?:короче|типа|ээ)(?![А-Яа-яЁёA-Za-z0-9_])/i);
   assert.match(voiceOffline.structuredPrompt, /server\.mjs/);
+
+  const boundaryVoice = await structureVoiceTranscriptLocally({
+    rawTranscript: 'типа проверь антипатии в коде',
+    cfgOverride: { gpuEnabled: false },
+  });
+  assert.equal(boundaryVoice.ok, true);
+  assert.equal(boundaryVoice.structuredPrompt, 'Проверь антипатии в коде');
 
   // Null fuzz safety
   assert.equal((await analyzeUiScreenshotLocally(null)).ok, false);

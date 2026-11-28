@@ -1,8 +1,11 @@
+import { makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+
+registerSuiteLifecycle(test);
 
 import {
   buildGraphUncertaintyNote,
@@ -22,7 +25,7 @@ import {
 } from '../skills/cli-anything-harness/scripts/scaffold-cli-harness.mjs';
 
 function makeTmpDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return makeTempDir(prefix);
 }
 
 test('Wave A1: tsconfig.json @/* & package.json #imports alias resolution in RamMemoryEngine', () => {
@@ -53,14 +56,14 @@ test('Wave A1: tsconfig.json @/* & package.json #imports alias resolution in Ram
     assert.equal(resolveImportRel('src/components/Card.tsx', '@/utils/format', filesMap, { jsAliases: rules }), 'src/utils/format.ts');
     assert.equal(resolveImportRel('src/components/Card.tsx', '#utils/format', filesMap, { jsAliases: rules }), 'src/utils/format.ts');
 
-    const ram = new RamMemoryEngine({ budgetMb: 64 });
+    const ram = new RamMemoryEngine({ budgetMb: 64, sqliteKnowledgeEnabled: false });
     try {
       ram.warmWorkspace(dir, { startWatcher: false });
       const ws = ram.getOrCreateWorkspace(dir);
       const rev = ws.reverseDeps.get('src/utils/format.ts');
       assert.ok(rev && rev.has('src/components/Card.tsx'), 'reverseDeps should link @/ alias importer');
     } finally {
-      ram.evict('all');
+      ram.close();
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -90,7 +93,7 @@ test('Wave A2: Markdown section slicing skips fenced code blocks and returns TOC
   assert.ok(!hit.availableHeadings.some((h) => h.title.includes('Fake Heading')));
 
   const dir = makeTmpDir('tunnel-v336-mdsec-');
-  const ram = new RamMemoryEngine({ budgetMb: 64 });
+  const ram = new RamMemoryEngine({ budgetMb: 64, sqliteKnowledgeEnabled: false });
   try {
     fs.writeFileSync(path.join(dir, 'GUIDE.md'), md);
     const sliced = ram.slice(dir, 'GUIDE.md', { section: 'Deployment' });
@@ -104,14 +107,14 @@ test('Wave A2: Markdown section slicing skips fenced code blocks and returns TOC
     assert.ok(miss.formatted.includes('Available headings'));
     assert.ok(miss.formatted.includes('Architecture Overview'));
   } finally {
-    ram.evict('all');
+    ram.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
 test('Wave A3: Honest Graph Uncertainty Markers attach only on 0-hit graph queries', () => {
   const dir = makeTmpDir('tunnel-v336-uncert-');
-  const ram = new RamMemoryEngine({ budgetMb: 64 });
+  const ram = new RamMemoryEngine({ budgetMb: 64, sqliteKnowledgeEnabled: false });
   try {
     fs.writeFileSync(path.join(dir, 'standalone.js'), 'export const ping = () => 1;\n');
     fs.writeFileSync(path.join(dir, 'other.py'), 'def run():\n    return 2\n');
@@ -130,7 +133,7 @@ test('Wave A3: Honest Graph Uncertainty Markers attach only on 0-hit graph queri
     assert.equal(pMiss.found, false);
     assert.ok(pMiss.uncertaintyNote && pMiss.formatted.includes('Graph Uncertainty'));
   } finally {
-    ram.evict('all');
+    ram.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

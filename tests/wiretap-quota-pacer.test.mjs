@@ -1,9 +1,12 @@
+import { makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+
+registerSuiteLifecycle(test);
 
 import {
   clearWiretapFaults,
@@ -18,10 +21,6 @@ import {
   recordQuotaTurnSample,
 } from '../core/quota-pacer.mjs';
 import { checkCommandSecurity } from '../core/security-guard.mjs';
-
-function makeTempDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
 
 test('1. Runtime Wiretap redacts secrets, extracts ±6 lines codeFrame, deduplicates SimHash64 & formats Composer prompt', () => {
   const tmpWs = makeTempDir('amr-wiretap-ws-');
@@ -92,6 +91,7 @@ test('1. Runtime Wiretap redacts secrets, extracts ±6 lines codeFrame, deduplic
     // Null / fuzz safety
     assert.equal(ingestRuntimeFault(null).ok, false);
     assert.equal(clearWiretapFaults(null, null).ok, true);
+    assert.equal(clearWiretapFaults(null, { cacheDir: tmpCache }).ok, true);
     assert.equal(formatFaultForComposer(null), '');
   } finally {
     try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 10, retryDelay: 60 }); } catch {}

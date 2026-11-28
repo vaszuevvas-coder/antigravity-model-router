@@ -1,3 +1,4 @@
+import { makeTempDir, registerSuiteLifecycle, SUITE_CACHE_DIR } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -6,6 +7,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+
+registerSuiteLifecycle(test);
 
 import { runCodemod } from '../skills/ast-codemod-refactor/scripts/run-codemod.mjs';
 import { minimizeChunks } from '../skills/delta-bug-minimizer/scripts/ddmin-runner.mjs';
@@ -17,10 +20,6 @@ const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 
-function makeTempDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
-
 async function runCliScript(scriptRelPath, args = [], opts = {}) {
   const scriptPath = path.join(ROOT_DIR, scriptRelPath);
   try {
@@ -28,6 +27,12 @@ async function runCliScript(scriptRelPath, args = [], opts = {}) {
       cwd: opts.cwd || ROOT_DIR,
       windowsHide: true,
       timeout: opts.timeout || 20_000,
+      env: {
+        ...process.env,
+        TUNNEL_CACHE_DIR: SUITE_CACHE_DIR,
+        TUNNEL_TEST_ISOLATE_INSTALLED: '1',
+        ...(opts.env || {}),
+      },
     });
     return { code: 0, stdout, stderr };
   } catch (err) {

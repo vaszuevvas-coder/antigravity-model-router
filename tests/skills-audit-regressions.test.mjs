@@ -141,22 +141,27 @@ test('6. audit-github-publish handles malformed % in MD links and nested cache d
 
 test('7. ddmin-runner cleans up tmp files on exit 1 and accepts quoted "{FILE}"', () => {
   const tmpDir = makeTmpDir('skills-ddmin-clean-');
+  const ddminTmp = path.join(tmpDir, 'ddmin-tmp');
+  fs.mkdirSync(ddminTmp, { recursive: true });
   try {
     const inp = path.join(tmpDir, 'in.txt');
     fs.writeFileSync(inp, 'ok_line\n', 'utf8');
-    const beforeFiles = new Set(fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('ddmin-')));
     let exitCode = 0;
     try {
       execFileSync(
         process.execPath,
         [path.resolve('skills/delta-bug-minimizer/scripts/ddmin-runner.mjs'), '--input', inp, '--cmd', 'node -e "process.exit(0)" "{FILE}"'],
-        { encoding: 'utf8', windowsHide: true }
+        {
+          encoding: 'utf8',
+          windowsHide: true,
+          env: { ...process.env, TMP: ddminTmp, TEMP: ddminTmp, TMPDIR: ddminTmp },
+        }
       );
     } catch (err) {
       exitCode = err.status ?? 1;
     }
     assert.equal(exitCode, 1);
-    const afterFiles = fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('ddmin-') && !beforeFiles.has(f));
+    const afterFiles = fs.readdirSync(ddminTmp).filter((f) => f.startsWith('ddmin-'));
     assert.equal(afterFiles.length, 0);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
