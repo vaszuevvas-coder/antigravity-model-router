@@ -31,19 +31,64 @@ export function parseSearchReplaceBlocks(patchText) {
   }
 
   const blocks = [];
-  // Anchor markers to standalone lines so inline "=======" literals inside code cannot split blocks
-  const blockPattern = /^<{7}[ \t]*SEARCH[ \t]*\r?\n([\s\S]*?)\r?\n>{7}[ \t]*REPLACE[ \t]*$/gm;
-  const splitPattern = /^(?:([\s\S]*?)\r?\n)?={7}[ \t]*(?:\r?\n([\s\S]*))?$/;
-  let match;
+  const lineParts = patchText.split(/(\r?\n)/);
+  const searchMarkerRe = /^<{7}[ \t]*SEARCH[ \t]*$/;
+  const sepMarkerRe = /^={7}[ \t]*$/;
+  const replaceMarkerRe = /^>{7}[ \t]*REPLACE[ \t]*$/;
 
-  while ((match = blockPattern.exec(patchText)) !== null) {
-    const inner = match[1];
-    const parts = splitPattern.exec(inner);
-    if (!parts) continue;
-    blocks.push({
-      search: parts[1] ?? '',
-      replace: parts[2] ?? ''
-    });
+  let state = 'IDLE'; // 'IDLE' | 'IN_SEARCH' | 'IN_REPLACE'
+  let searchChunks = [];
+  let replaceChunks = [];
+  let searchLineCount = 0;
+
+  for (let i = 0; i < lineParts.length; i += 2) {
+    const line = lineParts[i] ?? '';
+    const eol = lineParts[i + 1] ?? '';
+
+    if (searchMarkerRe.test(line)) {
+      if (state !== 'IDLE') {
+        throw new Error('Malformed SEARCH/REPLACE block: nested SEARCH marker before closing REPLACE');
+      }
+      state = 'IN_SEARCH';
+      searchChunks = [];
+      replaceChunks = [];
+      searchLineCount = 0;
+      continue;
+    }
+
+    if (state === 'IN_SEARCH') {
+      if (sepMarkerRe.test(line)) {
+        state = 'IN_REPLACE';
+        continue;
+      }
+      if (replaceMarkerRe.test(line)) {
+        throw new Error('Malformed SEARCH/REPLACE block: missing ======= separator before REPLACE');
+      }
+      if (searchLineCount > 0) searchChunks.push(lineParts[i - 1] ?? '\n');
+      searchChunks.push(line);
+      searchLineCount += 1;
+      continue;
+    }
+
+    if (state === 'IN_REPLACE') {
+      if (replaceMarkerRe.test(line)) {
+        blocks.push({
+          search: searchChunks.join(''),
+          replace: replaceChunks.join(''),
+        });
+        state = 'IDLE';
+        searchChunks = [];
+        replaceChunks = [];
+        searchLineCount = 0;
+        continue;
+      }
+      if (replaceChunks.length > 0) replaceChunks.push(lineParts[i - 1] ?? '\n');
+      replaceChunks.push(line);
+    }
+  }
+
+  if (state !== 'IDLE') {
+    throw new Error('Malformed SEARCH/REPLACE block: unclosed block missing >>>>>>> REPLACE');
   }
 
   return blocks;
@@ -261,7 +306,7 @@ export function applySearchReplace(filePath, patchText) {
       } catch {
         // Резервный путь для Windows при блокировках антивирусом
         fs.copyFileSync(tempPath, resolvedPath);
-        fs.unlinkSync(tempPath);
+        try { fs.unlinkSync(tempPath); } catch {}
       }
     } catch (err) {
       if (fs.existsSync(tempPath)) {
@@ -381,7 +426,7 @@ export function applySymbolReplacement(targetPath, symbolName, replacementCode) 
         fs.renameSync(tempPath, resolvedPath);
       } catch {
         fs.copyFileSync(tempPath, resolvedPath);
-        fs.unlinkSync(tempPath);
+        try { fs.unlinkSync(tempPath); } catch {}
       }
     } catch (err) {
       if (fs.existsSync(tempPath)) {
@@ -518,26 +563,28 @@ export function checkOverwriteGuard(toolName, args = {}, state = {}) {
     return { decision: 'allow' };
   }
 
-  if (toolName === 'write_file' && args && args.Overwrite === true && args.Path) {
-    const normPath = String(args.Path).replace(/\\/g, '/');
+  const rawPath = args && typeof args === 'object' ? (args.Path || args.path || args.filePath || '') : '';
+  const isOverwrite = Boolean(args && typeof args === 'object' && (args.Overwrite === true || args.overwrite === true));
+  if (toolName === 'write_file' && isOverwrite && rawPath) {
+    const normPath = String(rawPath).replace(/\\/g, '/');
     const wsRoot = state?.workspaceRoot || args.WorkspaceRoot || '';
 
     // Пропускаем системные артефакты brain, кэш и локальный scratch/ текущего воркспейса
-    if (isSystemCacheOrBrainPath(normPath, { allowBrainScratchCheck: false }) || isProjectScratchPath(args.Path, wsRoot)) {
+    if (isSystemCacheOrBrainPath(normPath, { allowBrainScratchCheck: false }) || isProjectScratchPath(rawPath, wsRoot)) {
       return { decision: 'allow', overLimit: false };
     }
 
     const maxLines = Math.max(20, Number(state.diffOnlyMaxLines) || 50);
 
     try {
-      if (fs.existsSync(args.Path)) {
-        const content = fs.readFileSync(args.Path, 'utf8');
+      if (fs.existsSync(rawPath)) {
+        const content = fs.readFileSync(rawPath, 'utf8');
         const lineCount = content.split(/\r?\n/).length;
 
         if (lineCount > maxLines) {
           let resolvedKey = normPath.toLowerCase();
           try {
-            resolvedKey = path.resolve(args.Path).toLowerCase();
+            resolvedKey = path.resolve(rawPath).toLowerCase();
           } catch {}
           const now = Date.now();
           let confirmedRetry = false;
@@ -567,7 +614,7 @@ export function checkOverwriteGuard(toolName, args = {}, state = {}) {
               decision: 'deny',
               overLimit: true,
               lineCount,
-              reason: `⚠️ [Diff-Only Guard] File ${path.basename(args.Path)} has ${lineCount}L (>${maxLines}L). Use edit_file / diff-patcher instead of full write_file(Overwrite:true), or retry write_file once within 3 min to confirm full replacement.`,
+              reason: `⚠️ [Diff-Only Guard] File ${path.basename(rawPath)} has ${lineCount}L (>${maxLines}L). Use edit_file / diff-patcher instead of full write_file(Overwrite:true), or retry write_file once within 3 min to confirm full replacement.`,
             };
           }
 

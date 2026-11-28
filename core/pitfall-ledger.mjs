@@ -16,10 +16,21 @@ const UNSAFE_WORKSPACE_NAMES = new Set(['__proto__', 'constructor', 'prototype',
 
 function normWs(ws = '') {
   if (!ws || typeof ws !== 'string') return '';
+  const trimmed = ws.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith('-') ||
+    basename(trimmed).startsWith('-') ||
+    trimmed.includes('\0') ||
+    UNSAFE_WORKSPACE_NAMES.has(trimmed) ||
+    UNSAFE_WORKSPACE_NAMES.has(basename(trimmed))
+  ) {
+    return '';
+  }
   try {
-    return resolve(ws).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    return resolve(trimmed).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
   } catch {
-    return ws.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    return trimmed.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
   }
 }
 

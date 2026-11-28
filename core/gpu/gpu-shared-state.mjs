@@ -18,6 +18,13 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 
 export const PLUGIN_ROOT = join(__dirname, '..', '..');
 
+export const getGpuCacheDir = () => resolveTunnelCacheDir(PLUGIN_ROOT);
+export const getGpuTelemetryFile = () => join(getGpuCacheDir(), 'gpu-telemetry.json');
+export const getGpuLiveActivityFile = () => join(getGpuCacheDir(), 'gpu-live-activity.json');
+export const getGpuPullStatusFile = () => join(getGpuCacheDir(), 'gpu-pull-status.json');
+export const getOllamaInstallStatusFile = () => join(getGpuCacheDir(), 'ollama-install-status.json');
+export const getGpuDistillCacheFile = () => join(getGpuCacheDir(), 'gpu-distill-cache.json');
+
 export const CACHE_DIR = resolveTunnelCacheDir(PLUGIN_ROOT);
 
 const STATE_FILE = join(PLUGIN_ROOT, 'router-state.json');
@@ -244,7 +251,7 @@ export function probeNvidiaGpu(force = false) {
       return data;
     }
   } catch {}
-  const anyGpu = probeAnyGpu({ force: false });
+  const anyGpu = probeAnyGpu({ force: Boolean(force) });
   if (anyGpu && anyGpu.vendor && anyGpu.vendor !== 'none') {
     gpuRuntime.nvidiaProbeCache = { ts: now, data: anyGpu };
     return anyGpu;
@@ -417,10 +424,10 @@ export function classifyOllamaWorkRequest(method, urlPath, bodyObj = null) {
   };
 }
 
-export function beginGpuLiveWork({ op = 'inference', model = '', detail = '', activityFile = GPU_LIVE_ACTIVITY_FILE } = {}) {
+export function beginGpuLiveWork({ op = 'inference', model = '', detail = '', activityFile = '' } = {}) {
   const now = Date.now();
   const jobId = `${process.pid}-${now}-${Math.random().toString(36).slice(2, 7)}`;
-  const targetFile = activityFile || GPU_LIVE_ACTIVITY_FILE;
+  const targetFile = activityFile || getGpuLiveActivityFile();
   const targetDir = dirname(targetFile);
   try {
     if (!existsSync(targetDir)) mkdirSync(targetDir, { recursive: true });
@@ -447,9 +454,9 @@ export function beginGpuLiveWork({ op = 'inference', model = '', detail = '', ac
   return { jobId, startedAt: now };
 }
 
-export function endGpuLiveWork(jobId, { op = '', model = '', detail = '', latencyMs = 0, activityFile = GPU_LIVE_ACTIVITY_FILE } = {}) {
+export function endGpuLiveWork(jobId, { op = '', model = '', detail = '', latencyMs = 0, activityFile = '' } = {}) {
   const now = Date.now();
-  const targetFile = activityFile || GPU_LIVE_ACTIVITY_FILE;
+  const targetFile = activityFile || getGpuLiveActivityFile();
   const targetDir = dirname(targetFile);
   try {
     if (!existsSync(targetDir)) mkdirSync(targetDir, { recursive: true });
@@ -477,8 +484,8 @@ export function endGpuLiveWork(jobId, { op = '', model = '', detail = '', latenc
   } catch {}
 }
 
-export function getGpuLiveActivity({ now = Date.now(), afterglowMs = 2400, activityFile = GPU_LIVE_ACTIVITY_FILE } = {}) {
-  const targetFile = activityFile || GPU_LIVE_ACTIVITY_FILE;
+export function getGpuLiveActivity({ now = Date.now(), afterglowMs = 2400, activityFile = '' } = {}) {
+  const targetFile = activityFile || getGpuLiveActivityFile();
   try {
     if (!existsSync(targetFile)) {
       return {
@@ -503,10 +510,11 @@ export function getGpuLiveActivity({ now = Date.now(), afterglowMs = 2400, activ
     const lastCompletedAt = Number(raw.lastCompletedAt || 0);
     const msSinceLast = lastCompletedAt > 0 ? Math.max(0, now - lastCompletedAt) : null;
     const isWorking = activeJobs.length > 0;
-    const isAfterglow = !isWorking && msSinceLast !== null && msSinceLast <= afterglowMs;
+    const safeAfterglowMs = Number.isFinite(Number(afterglowMs)) ? Math.max(0, Number(afterglowMs)) : 2400;
+    const isAfterglow = !isWorking && safeAfterglowMs > 0 && msSinceLast !== null && msSinceLast <= safeAfterglowMs;
     const afterglowRatio = isWorking
       ? 1
-      : (isAfterglow ? Number(Math.max(0, 1 - msSinceLast / afterglowMs).toFixed(3)) : 0);
+      : (isAfterglow ? Number(Math.max(0, 1 - msSinceLast / safeAfterglowMs).toFixed(3)) : 0);
     const headJob = activeJobs[activeJobs.length - 1] || null;
     return {
       inFlightCount: activeJobs.length,
@@ -754,7 +762,7 @@ export function defaultGpuTelemetry() {
 export function getGpuTelemetry() {
   const base = defaultGpuTelemetry();
   const stored = safeReadJsonSync(
-    GPU_TELEMETRY_FILE,
+    getGpuTelemetryFile(),
     () => base,
     { selfHeal: true }
   );
@@ -767,8 +775,9 @@ export function getGpuTelemetry() {
 
 export function recordGpuTelemetryPatch(mutator) {
   try {
-    if (!existsSync(CACHE_DIR)) mkdirSync(CACHE_DIR, { recursive: true });
-    updateJsonAtomicSync(GPU_TELEMETRY_FILE, () => getGpuTelemetry(), (cur) => mutator(cur));
+    const cacheDir = getGpuCacheDir();
+    if (!existsSync(cacheDir)) mkdirSync(cacheDir, { recursive: true });
+    updateJsonAtomicSync(getGpuTelemetryFile(), () => getGpuTelemetry(), (cur) => mutator(cur));
   } catch {}
 }
 

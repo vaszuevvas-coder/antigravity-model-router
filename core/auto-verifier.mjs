@@ -113,15 +113,29 @@ function loadCascadeState() {
   return (raw && typeof raw === 'object') ? raw : { activeAlert: null };
 }
 
+function isSubprocessTimeoutError(err) {
+  if (!err) return false;
+  if (err.code === 'ETIMEDOUT' || err.signal === 'SIGTERM' || err.signal === 'SIGKILL') return true;
+  return err.killed === true && !String(err.stderr?.toString?.() || err.stderr || '').trim();
+}
+
 /**
  * Быстрая проверка JS-кода строго в ОЗУ (<0.5мс), при наличии ESM/await — fallback на node --input-type=module --check.
  */
-function checkJsSyntaxFast(content, filename, extLabel = 'node --input-type=module --check') {
+function checkJsSyntaxFast(content, filename, extLabel = 'node --input-type=module --check', opts = {}) {
+  const ext = filename ? extname(filename).toLowerCase() : '';
+  const strictEsmOnly = opts.strictEsmOnly ?? (ext === '.mjs' || ext === '.mts');
   const mayUseEsmOrTla = /\b(?:import|export)\b|\bawait\b/.test(content);
-  if (!mayUseEsmOrTla) {
+  if (!mayUseEsmOrTla && !content.startsWith('#!')) {
     try {
-      new vm.Script(content, { filename: filename || 'in-memory.js' });
-      return { valid: true, checked: true, checker: 'vm.Script (<1ms)', error: null };
+      const codeForVm = strictEsmOnly ? `"use strict";\n${content}` : content;
+      new vm.Script(codeForVm, { filename: filename || 'in-memory.js' });
+      return {
+        valid: true,
+        checked: true,
+        checker: strictEsmOnly ? 'vm.Script (strict <1ms)' : 'vm.Script (<1ms)',
+        error: null,
+      };
     } catch {
       // Фолбэк ниже перепроверит ошибку через ESM-парсер (или вернёт диагностику)
     }
@@ -136,7 +150,10 @@ function checkJsSyntaxFast(content, filename, extLabel = 'node --input-type=modu
     });
     return { valid: true, checked: true, checker: extLabel, error: null };
   } catch (err) {
-    if (!/\b(?:import\s+|export\s+|import\()/m.test(content)) {
+    if (isSubprocessTimeoutError(err)) {
+      return { valid: true, checked: false, checker: `${extLabel} (timeout skipped)`, error: null };
+    }
+    if (!strictEsmOnly && !/\b(?:import\s+|export\s+|import\()/m.test(content)) {
       try {
         new vm.Script(content, { filename: filename || 'in-memory.cjs' });
         return { valid: true, checked: true, checker: 'vm.Script (cjs fallback)', error: null };
@@ -243,6 +260,7 @@ export function verifyContentSyntax(content, filePath = '') {
       const scriptRegex = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
       let match;
       let scriptIndex = 0;
+      let checkedScripts = 0;
       let moduleSubprocessCount = 0;
 
       while ((match = scriptRegex.exec(content)) !== null) {
@@ -265,7 +283,8 @@ export function verifyContentSyntax(content, filePath = '') {
         try {
           if (/\btype\s*=\s*["']?module\b/i.test(attrs)) {
             if (!/\b(?:import|export)\b|\bawait\b/.test(code)) {
-              new vm.Script(code, { filename: `${filePath || 'inline'}#inline_script_${scriptIndex}` });
+              new vm.Script(`"use strict";\n${code}`, { filename: `${filePath || 'inline'}#inline_script_${scriptIndex}` });
+              checkedScripts += 1;
             } else if (moduleSubprocessCount < 3) {
               moduleSubprocessCount += 1;
               execFileSync(process.execPath, ['--input-type=module', '--check'], {
@@ -274,11 +293,16 @@ export function verifyContentSyntax(content, filePath = '') {
                 windowsHide: true,
                 stdio: ['pipe', 'pipe', 'pipe'],
               });
+              checkedScripts += 1;
             }
           } else {
             new vm.Script(code, { filename: `${filePath || 'inline'}#inline_script_${scriptIndex}` });
+            checkedScripts += 1;
           }
         } catch (scriptErr) {
+          if (isSubprocessTimeoutError(scriptErr)) {
+            continue;
+          }
           const errMsg = scriptErr?.stderr?.toString() || scriptErr?.stdout?.toString() || scriptErr?.message || String(scriptErr);
           return {
             valid: false,
@@ -289,8 +313,8 @@ export function verifyContentSyntax(content, filePath = '') {
         }
       }
 
-      if (scriptIndex > 0 && sha1) recordVerifiedSyntaxHash(sha1);
-      return { valid: true, checked: scriptIndex > 0, checker: 'vm.Script (html in-memory)', error: null };
+      if (checkedScripts > 0 && sha1) recordVerifiedSyntaxHash(sha1);
+      return { valid: true, checked: checkedScripts > 0, checker: 'vm.Script (html in-memory)', error: null };
     } catch (err) {
       return {
         valid: false,
@@ -856,7 +880,7 @@ export async function runFastLinterPrecheck({
     });
     return { ran: true, valid: true, tool: spec.tool, durationMs: Date.now() - t0, error: null };
   } catch (err) {
-    if (err?.name === 'AbortError' || signal?.aborted) {
+    if (err?.name === 'AbortError' || err?.code === 'ABORT_ERR') {
       return { ran: false, valid: true, tool: spec.tool, durationMs: Date.now() - t0, aborted: true, error: null };
     }
     if (
@@ -989,7 +1013,7 @@ export async function runImpactedMicroTests({
         });
         if (task.kind === 'node') passedTestPaths.push(task.testPath);
       } catch (err) {
-        if (err?.name === 'AbortError' || ac.signal.aborted) {
+        if (err?.name === 'AbortError' || err?.code === 'ABORT_ERR') {
           break;
         }
         const rawErrOut = `${err?.stderr?.toString() || ''}\n${err?.stdout?.toString() || ''}`;

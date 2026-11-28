@@ -199,17 +199,22 @@ export async function localizeFaultWithV8Sbfl(opts = {}) {
     editedFile = '',
     timeoutMs = 2400,
   } = opts && typeof opts === 'object' ? opts : {};
-  if (!failingTestPath || !existsSync(failingTestPath)) {
+  const absRoot = path.resolve(rootDir || '.');
+  const resolveTestPath = (p) => {
+    if (!p || typeof p !== 'string') return '';
+    return path.isAbsolute(p) ? p : path.resolve(absRoot, p);
+  };
+  const resolvedFailPath = resolveTestPath(failingTestPath);
+  if (!resolvedFailPath || !existsSync(resolvedFailPath)) {
     return { ok: false, suspects: [], formattedPin: '' };
   }
   const t0 = performance.now();
-  const absRoot = path.resolve(rootDir || '.');
   const covRoot = mkdtempSync(path.join(os.tmpdir(), 'amr-sbfl-'));
   const lineCache = new Map();
 
   const candidates = [
-    { path: failingTestPath, expectedFail: true },
-    ...(Array.isArray(passingTestPaths) ? passingTestPaths.slice(0, 2) : []).map((p) => ({ path: p, expectedFail: false })),
+    { path: resolvedFailPath, expectedFail: true },
+    ...(Array.isArray(passingTestPaths) ? passingTestPaths.slice(0, 2) : []).map((p) => ({ path: resolveTestPath(p), expectedFail: false })),
   ].filter((c) => c.path && existsSync(c.path));
 
   try {
@@ -523,6 +528,13 @@ export function skimAstBranchesWithBraceBalance(codeText = '', query = '', { max
     if (declMatch) cur.declaredVars.add(declMatch[1]);
     for (const id of clean.match(/[A-Za-z_$][A-Za-z0-9_$]{2,}/g) || []) cur.usedVars.add(id);
 
+    if (depth < baseDepth) {
+      regions.push(cur);
+      baseDepth = Math.max(0, depth);
+      cur = { start: i + 1, lines: [], declaredVars: new Set(), usedVars: new Set(), score: 0, braceDelta: 0 };
+      continue;
+    }
+
     let nextTrim = '';
     for (let k = i + 1; k < tailStart; k++) {
       if (lines[k].trim()) {
@@ -566,13 +578,15 @@ export function skimAstBranchesWithBraceBalance(codeText = '', query = '', { max
 
   const ranked = [...regions].sort((a, b) => b.score - a.score || a.start - b.start);
   const keepSet = new Set();
+  let remaining = Math.max(4, budget - headerEnd - (lines.length - tailStart));
   for (const reg of regions) {
     if (reg.braceDelta !== 0) {
       keepSet.add(reg.start);
+      remaining -= reg.lines.length;
     }
   }
-  let remaining = Math.max(4, budget - headerEnd - (lines.length - tailStart));
   for (const reg of ranked) {
+    if (keepSet.has(reg.start)) continue;
     if (reg.score <= 0 && keepSet.size > 0) continue;
     if (reg.lines.length <= remaining || keepSet.size === 0) {
       keepSet.add(reg.start);

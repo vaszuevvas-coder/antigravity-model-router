@@ -46,13 +46,32 @@ function asStr(val, maxLen = 1024) {
   return val.replace(/\0/g, '').slice(0, maxLen);
 }
 
-function normalizeThinkingKey(rawThinking = '', fallbackStr = '') {
-  const s = `${asStr(rawThinking, 32)} ${asStr(fallbackStr, 96)}`.toLowerCase();
-  if (/(?:^|[^a-zа-яё])(xhigh|x-high|extra[\s_-]*high|extra|max|сверхвысокий)(?=$|[^a-zа-яё])/i.test(s)) return 'xhigh';
-  if (/(?:^|[^a-zа-яё])(high|высокий)(?=$|[^a-zа-яё])/i.test(s)) return 'high';
-  if (/(?:^|[^a-zа-яё])(low|minimal|низкий)(?=$|[^a-zа-яё])/i.test(s)) return 'low';
-  if (/(?:^|[^a-zа-яё])(medium|средний)(?=$|[^a-zа-яё])/i.test(s)) return 'medium';
+function parseValidTimestamp(raw, fallback = Date.now()) {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw > 0 ? raw : fallback;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return fallback;
+    const n = Number(trimmed);
+    return Number.isFinite(n) && n > 0 ? n : fallback;
+  }
+  return fallback;
+}
+
+function matchThinkingToken(str = '') {
+  if (!str) return '';
+  if (/(?:^|[^a-zа-яё])(xhigh|x-high|extra[\s_-]*high|extra|max|сверхвысокий)(?=$|[^a-zа-яё])/i.test(str)) return 'xhigh';
+  if (/(?:^|[^a-zа-яё])(high|высокий)(?=$|[^a-zа-яё])/i.test(str)) return 'high';
+  if (/(?:^|[^a-zа-яё])(low|minimal|низкий)(?=$|[^a-zа-яё])/i.test(str)) return 'low';
+  if (/(?:^|[^a-zа-яё])(medium|средний)(?=$|[^a-zа-яё])/i.test(str)) return 'medium';
   return '';
+}
+
+function normalizeThinkingKey(rawThinking = '', fallbackStr = '') {
+  const primary = matchThinkingToken(asStr(rawThinking, 32).toLowerCase());
+  if (primary) return primary;
+  return matchThinkingToken(asStr(fallbackStr, 96).toLowerCase());
 }
 
 function normalizeTierKey(rawTier = '') {
@@ -100,9 +119,9 @@ function canonicalizeCooldownKey(rawModelOrTier = '') {
     .replace(/^-|-$/g, '') || trimmed;
 }
 
-function resolveCachePaths(cacheDir = '') {
+function resolveCachePaths(cacheDir = '', { createDir = true } = {}) {
   const baseCache = asStr(cacheDir, 1024).trim() ? resolve(asStr(cacheDir, 1024).trim()) : getDefaultCacheDir();
-  if (!existsSync(baseCache)) mkdirSync(baseCache, { recursive: true });
+  if (createDir && !existsSync(baseCache)) mkdirSync(baseCache, { recursive: true });
   return {
     quotaFile: join(baseCache, 'quota-pacer.json'),
     prefixFile: join(baseCache, 'prefix-stability.json'),
@@ -129,7 +148,7 @@ const QUOTA_WINDOW_MS = QUOTA_WINDOW_HOURS * 60 * 60 * 1000;
 export function recordQuotaTurnSample(opts = {}) {
   const safeOpts = asObj(opts);
   const { quotaFile } = resolveCachePaths(safeOpts.cacheDir);
-  const nowMs = Number.isFinite(Number(safeOpts.ts)) ? Number(safeOpts.ts) : Date.now();
+  const nowMs = parseValidTimestamp(safeOpts.ts, Date.now());
   const rawModelRef = safeOpts.tier || safeOpts.modelTier || safeOpts.modelName || 'hydrogen';
   const tier = normalizeTierKey(rawModelRef);
   const thinkingLevel = normalizeThinkingKey(safeOpts.thinkingLevel, safeOpts.modelName || '');
@@ -161,7 +180,7 @@ export function recordQuotaTurnSample(opts = {}) {
  */
 export function computeQuotaBurnForecast(eventsOrSamples = null, state = {}) {
   const safeState = asObj(state);
-  const nowMs = Number.isFinite(Number(safeState.nowMs)) ? Number(safeState.nowMs) : Date.now();
+  const nowMs = parseValidTimestamp(safeState.nowMs, Date.now());
   let samples = [];
 
   if (Array.isArray(eventsOrSamples)) {
@@ -323,7 +342,7 @@ export function auditPrefixStability(opts = {}) {
   let streakTurns = 1;
   let driftCount = 0;
 
-  const prefixNowMs = Number.isFinite(Number(safeOpts.nowMs)) ? Number(safeOpts.nowMs) : Date.now();
+  const prefixNowMs = parseValidTimestamp(safeOpts.nowMs, Date.now());
   withFileLockSync(prefixFile, () => {
     const doc = safeReadJsonSync(prefixFile, () => ({ convos: {} }), { selfHeal: false });
     const rawConvos = doc?.convos && typeof doc.convos === 'object' ? doc.convos : {};
@@ -384,7 +403,7 @@ export function recordComboProviderCooldown(opts = {}) {
   if (!rawModelKey || !modelKey || BLOCKED_KEYS.has(rawModelKey) || BLOCKED_KEYS.has(modelKey)) {
     return { ok: false, error: 'invalid_model_key' };
   }
-  const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const safeNow = parseValidTimestamp(nowMs, Date.now());
   const safeCooldownMs = Math.max(1000, Math.min(24 * 60 * 60 * 1000, Number(cooldownMs) || 15 * 60 * 1000));
   const until = safeNow + safeCooldownMs;
   const cleanReason = asStr(reason, 64).trim() || 'quota_429';
@@ -408,8 +427,8 @@ export function recordComboProviderCooldown(opts = {}) {
  * Clears expired (or all, when resetAll=true) provider cooldown entries.
  */
 export function clearExpiredComboCooldowns({ cacheDir = '', nowMs = Date.now(), resetAll = false } = {}) {
-  const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
-  const { comboFile } = resolveCachePaths(cacheDir);
+  const safeNow = parseValidTimestamp(nowMs, Date.now());
+  const { comboFile } = resolveCachePaths(cacheDir, { createDir: false });
   if (!existsSync(comboFile)) {
     return { ok: true, activeCooldowns: [], clearedCount: 0 };
   }
@@ -447,7 +466,7 @@ export function resolveComboFailoverTarget(opts = {}) {
     localGpuAvailable = false,
     subscriptionTier = '',
   } = asObj(opts);
-  const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const safeNow = parseValidTimestamp(nowMs, Date.now());
   const comboName = asStr(combo, 48).trim() || 'daily_coding';
   const isProSub = asStr(subscriptionTier, 16).trim().toLowerCase() === 'pro';
   const rawChain = Array.isArray(customChain) && customChain.length > 0
@@ -546,9 +565,9 @@ export function resolveStatelessTurnEffort(opts = {}) {
 export function computeCacheWarmthStatus(opts = {}) {
   const safeOpts = asObj(opts);
   const convoId = asStr(safeOpts.convoId, 96).trim() || 'default';
-  const safeNow = Number.isFinite(Number(safeOpts.nowMs)) ? Number(safeOpts.nowMs) : Date.now();
+  const safeNow = parseValidTimestamp(safeOpts.nowMs, Date.now());
   const ttlMs = Math.max(30_000, Number(safeOpts.ttlMs) || 5 * 60 * 1000);
-  const { prefixFile } = resolveCachePaths(safeOpts.cacheDir);
+  const { prefixFile } = resolveCachePaths(safeOpts.cacheDir, { createDir: false });
 
   if (!existsSync(prefixFile)) {
     return { ok: true, status: 'cold', remainingSeconds: 0, streakTurns: 0, driftCount: 0 };
@@ -558,14 +577,15 @@ export function computeCacheWarmthStatus(opts = {}) {
   let entry = Object.hasOwn(convos, convoId) ? convos[convoId] : null;
   if (!entry && convoId === 'default') {
     const newest = Object.values(convos)
-      .filter((v) => v && Number.isFinite(Number(v.ts)))
-      .sort((a, b) => Number(b.ts) - Number(a.ts))[0];
+      .filter((v) => v && parseValidTimestamp(v.ts, 0) > 0)
+      .sort((a, b) => parseValidTimestamp(b.ts, 0) - parseValidTimestamp(a.ts, 0))[0];
     if (newest) entry = newest;
   }
-  if (!entry || !entry.ts) {
+  const entryTs = parseValidTimestamp(entry?.ts, 0);
+  if (!entry || entryTs <= 0) {
     return { ok: true, status: 'cold', remainingSeconds: 0, streakTurns: 0, driftCount: 0 };
   }
-  const elapsedMs = Math.max(0, safeNow - Number(entry.ts));
+  const elapsedMs = Math.max(0, safeNow - entryTs);
   const remainingMs = Math.max(0, ttlMs - elapsedMs);
   const remainingSeconds = Math.round(remainingMs / 1000);
   const status = remainingSeconds <= 0 ? 'cold' : remainingSeconds <= 60 ? 'cooling' : 'warm';

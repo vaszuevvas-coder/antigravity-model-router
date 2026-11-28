@@ -19,6 +19,17 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PLUGIN_ROOT = join(__dirname, '..');
 const PROFILE_CACHE_TTL_MS = 10 * 60 * 1000;
 const GPU_PROBE_TTL_MS = 60 * 1000;
+const MIN_USABLE_VRAM_MB = 3500;
+
+function isSameDirPath(a = '', b = '') {
+  try {
+    const ra = resolve(String(a || ''));
+    const rb = resolve(String(b || ''));
+    return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+  } catch {
+    return false;
+  }
+}
 
 let memoryGpuProbeCache = { ts: 0, key: '', data: null };
 
@@ -64,13 +75,14 @@ export function computeRecommendedRamBudgetMb(totalRamMb) {
  */
 export function computeRecommendedCpuThreads(logicalCores) {
   const cores = Math.max(1, Math.round(Number(logicalCores) || 4));
-  if (cores <= 4) return 2;
-  if (cores <= 8) return 4;
-  if (cores <= 12) return 6;
-  if (cores <= 16) return 10;
-  if (cores <= 20) return 12;
-  if (cores <= 24) return 16;
-  return Math.min(24, cores - 8);
+  let raw = Math.min(24, cores - 8);
+  if (cores <= 4) raw = 2;
+  else if (cores <= 8) raw = 4;
+  else if (cores <= 12) raw = 6;
+  else if (cores <= 16) raw = 10;
+  else if (cores <= 20) raw = 12;
+  else if (cores <= 24) raw = 16;
+  return Math.min(raw, computeMaxCpuThreads(cores));
 }
 
 /**
@@ -97,7 +109,7 @@ export function computeMaxRamBudgetMb(totalRamMb) {
  */
 export function computeMaxVramCapMb(gpu = null) {
   const totalMb = Math.max(0, Number(gpu?.totalMb) || 0);
-  const isUsable = Boolean(gpu && (gpu.available || gpu.isDiscrete || gpu.vendor === 'apple') && totalMb >= 3500);
+  const isUsable = Boolean(gpu && (gpu.available || gpu.isDiscrete || gpu.vendor === 'apple') && totalMb >= MIN_USABLE_VRAM_MB);
   if (!isUsable) return 4096;
   if (totalMb >= 30720) return 32768; // ~32+ GB
   if (totalMb >= 22528) return 24576; // ~24 GB
@@ -189,12 +201,13 @@ function probeWindowsWmiAndRegistryGpu(execFn) {
     'Get-ItemProperty "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*" | ForEach-Object {',
     '  $n=$_."DriverDesc"; $q=$_."HardwareInformation.qwMemorySize"; [int64]$b=0;',
     '  if($q -is [byte[]]){ if($q.Length -ge 8){ $b=[BitConverter]::ToInt64($q,0) } elseif($q.Length -ge 4){ $b=[int64][BitConverter]::ToUInt32($q,0) } }',
+    '  elseif($q -is [int32]){ $b=[int64][BitConverter]::ToUInt32([BitConverter]::GetBytes($q),0) }',
     '  elseif($null -ne $q){ $b=[int64]($q -as [int64]) };',
     '  if($n){ $reg += [PSCustomObject]@{ name=[string]$n; bytes=$b } }',
     '};',
     'if($reg.Count -eq 0){',
     '  Get-CimInstance Win32_VideoController | ForEach-Object {',
-    '    if($_.Name){ $reg += [PSCustomObject]@{ name=[string]$_.Name; bytes=[int64]($_.AdapterRAM -as [int64]) } }',
+    '    if($_.Name){ $ab=[int64]0; if($_.AdapterRAM -is [int32]){ $ab=[int64][BitConverter]::ToUInt32([BitConverter]::GetBytes($_.AdapterRAM),0) } elseif($null -ne $_.AdapterRAM){ $ab=[int64]($_.AdapterRAM -as [int64]) }; $reg += [PSCustomObject]@{ name=[string]$_.Name; bytes=$ab } }',
     '  }',
     '};',
     '$reg | ConvertTo-Json -Compress',
@@ -257,15 +270,14 @@ function probeLinuxSysfsGpu(sysfsDir = '/sys/class/drm', execFn = execFileSync) 
         continue;
       }
 
-      const meta = classifyGpuAdapterName(label, totalMb);
       adapters.push({
         name: label,
         totalMb,
         usedMb,
         freeMb: totalMb > usedMb ? totalMb - usedMb : 0,
         vendor,
-        isDiscrete: meta.isDiscrete || totalMb >= 4096,
-        backendHint: meta.backendHint,
+        isDiscrete: totalMb >= 4096,
+        backendHint: 'cpu',
         vramReliable: totalMb > 0,
       });
     } catch {}
@@ -277,20 +289,37 @@ function probeLinuxSysfsGpu(sysfsDir = '/sys/class/drm', execFn = execFileSync) 
       const vgaLines = String(lspciOut || '')
         .split(/\r?\n/)
         .filter((l) => /(?:VGA compatible controller|3D controller|Display controller)/i.test(l));
+      const usedLineIndices = new Set();
       for (const ad of adapters) {
-        const matchLine = vgaLines.find((l) =>
-          (ad.vendor === 'amd' && /AMD|ATI|Radeon/i.test(l)) ||
-          (ad.vendor === 'intel' && /Intel/i.test(l))
+        const lineIdx = vgaLines.findIndex((l, idx) =>
+          !usedLineIndices.has(idx) &&
+          (
+            (ad.vendor === 'amd' && /AMD|ATI|Radeon/i.test(l)) ||
+            (ad.vendor === 'intel' && /Intel/i.test(l)) ||
+            (ad.vendor === 'nvidia' && /NVIDIA/i.test(l))
+          )
         );
-        if (matchLine) {
-          const cleanName = matchLine.replace(/^[^:]+:\s*[^:]+:\s*/, '').trim();
+        if (lineIdx !== -1) {
+          usedLineIndices.add(lineIdx);
+          const cleanName = vgaLines[lineIdx].replace(/^[^:]+:\s*[^:]+:\s*/, '').trim();
           if (cleanName) ad.name = cleanName;
         }
       }
     } catch {}
   }
 
-  return adapters;
+  return adapters
+    .map((ad) => {
+      const meta = classifyGpuAdapterName(ad.name, ad.totalMb);
+      return {
+        ...ad,
+        vendor: meta.vendor !== 'other' ? meta.vendor : ad.vendor,
+        isDiscrete: meta.isDiscrete || ad.totalMb >= 4096,
+        backendHint: meta.backendHint,
+        isVirtual: meta.isVirtual,
+      };
+    })
+    .filter((ad) => !ad.isVirtual);
 }
 
 function pickBestAdapter(adapters = []) {
@@ -421,7 +450,7 @@ export function probeAnyGpu(opts = {}) {
       const adapters = probeWindowsWmiAndRegistryGpu(execFn);
       const best = pickBestAdapter(adapters);
       if (best) {
-        const usable = Boolean(best.isDiscrete && best.totalMb >= 3500);
+        const usable = Boolean(best.isDiscrete && best.totalMb >= MIN_USABLE_VRAM_MB);
         const res = {
           available: usable,
           vendor: best.vendor,
@@ -447,7 +476,7 @@ export function probeAnyGpu(opts = {}) {
       const adapters = probeLinuxSysfsGpu(opts.linuxSysfsDir || '/sys/class/drm', execFn);
       const best = pickBestAdapter(adapters);
       if (best) {
-        const usable = Boolean(best.isDiscrete && best.totalMb >= 3500);
+        const usable = Boolean(best.isDiscrete && best.totalMb >= MIN_USABLE_VRAM_MB);
         const res = {
           available: usable,
           vendor: best.vendor,
@@ -457,7 +486,9 @@ export function probeAnyGpu(opts = {}) {
           name: best.name,
           totalMb: best.totalMb,
           usedMb: best.usedMb || 0,
-          freeMb: best.freeMb || (usable ? Math.max(0, best.totalMb - 1024) : 0),
+          freeMb: (typeof best.freeMb === 'number' && Number.isFinite(best.freeMb) && best.vramReliable)
+            ? best.freeMb
+            : (usable ? Math.max(0, best.totalMb - 1024) : 0),
           tempC: 0,
           utilPct: 0,
         };
@@ -741,9 +772,10 @@ export function recommendHardwareSettings({
   ollama = { installed: false, running: false, downloadedModels: [] },
   subscriptionTier = 'pro',
 } = {}) {
+  const sys = (system && typeof system === 'object') ? system : detectCpuAndRam();
   const cleanSub = subscriptionTier === 'ultra' ? 'ultra' : 'pro';
   const vramMb = Math.max(0, Number(gpu?.totalMb) || 0);
-  const isUsableGpu = Boolean(gpu?.available && (gpu?.isDiscrete || gpu?.vendor === 'apple') && vramMb >= 4096);
+  const isUsableGpu = Boolean(gpu?.available && (gpu?.isDiscrete || gpu?.vendor === 'apple') && vramMb >= MIN_USABLE_VRAM_MB);
   const downloaded = Array.isArray(ollama?.downloadedModels) ? ollama.downloadedModels : [];
   const downloadedSet = new Set(downloaded.map((m) => normProfilerOllamaTag(m?.name || m?.model || '')).filter(Boolean));
 
@@ -796,9 +828,9 @@ export function recommendHardwareSettings({
       gpuAutoDistillLogs: true,
       gpuSemanticSearch: true,
     };
-  } else if (isUsableGpu && vramMb >= 4096) {
+  } else if (isUsableGpu && vramMb >= MIN_USABLE_VRAM_MB) {
     tierId = 'entry_gpu_4_6gb';
-    const vramGb = Math.round(vramMb / 1024);
+    const vramGb = Math.max(4, Math.round(vramMb / 1024));
     tierLabelRu = `Начальная GPU (${vramGb} ГБ VRAM) · Компактный индекс 0.6B + 4B`;
     tierLabelEn = `Entry GPU (${vramGb} GB VRAM) · Compact 0.6B + 4B pipeline`;
     gpuPreset = {
@@ -816,6 +848,8 @@ export function recommendHardwareSettings({
   const maxModelSizeGb = Math.max(1.5, (gpuPreset.gpuMaxVramMb - 1024) / 1024);
   const matchingPulledChat = downloaded.find(
     (m) =>
+      m &&
+      typeof m.name === 'string' &&
       m.name &&
       !/embed/i.test(m.name) &&
       m.sizeGb > 0.5 &&
@@ -875,14 +909,14 @@ export function recommendHardwareSettings({
           orchestratorSmartSynergy: true,
         };
 
-  const cpuAutoEnable = !system.isLowPowerCpu;
+  const cpuAutoEnable = !sys.isLowPowerCpu;
 
   const recommendedPatch = {
     ...subPreset,
-    ramCacheEnabled: system.totalRamMb >= 6000,
-    ramMaxBudgetMb: system.recommendedRamBudgetMb,
+    ramCacheEnabled: Number(sys.totalRamMb || 0) >= 6000,
+    ramMaxBudgetMb: sys.recommendedRamBudgetMb,
     cpuMulticoreEnabled: cpuAutoEnable,
-    cpuMaxThreads: system.recommendedCpuThreads,
+    cpuMaxThreads: sys.recommendedCpuThreads,
     gpuEnabled: gpuAutoEnable,
     gpuMaxVramMb: gpuPreset.gpuMaxVramMb,
     gpuChatModel: gpuPreset.gpuChatModel,
@@ -899,7 +933,7 @@ export function recommendHardwareSettings({
     downloadedModels: downloaded,
   });
 
-  const ceilings = computeHardwareCeilings({ system, gpu });
+  const ceilings = computeHardwareCeilings({ system: sys, gpu });
 
   return {
     tierId,
@@ -930,7 +964,7 @@ function readCachedGpuFast(pluginRoot = DEFAULT_PLUGIN_ROOT) {
     return memoryGpuProbeCache.data;
   }
   try {
-    const baseCache = resolve(pluginRoot) === resolve(DEFAULT_PLUGIN_ROOT)
+    const baseCache = isSameDirPath(pluginRoot, DEFAULT_PLUGIN_ROOT)
       ? resolveTunnelCacheDir(pluginRoot)
       : join(pluginRoot, '.cache');
     const cacheFile = join(baseCache, 'hardware-profile.json');
@@ -955,7 +989,7 @@ export function computeHardwareCeilings({ system = null, gpu = undefined, plugin
   const logicalCores = Math.max(1, Math.round(Number(sys?.logicalCores) || 4));
   const gpuTotalVramMb = Math.max(0, Number(gpuInfo?.totalMb) || 0);
   const gpuAvailable = Boolean(
-    gpuInfo && (gpuInfo.available || gpuInfo.isDiscrete || gpuInfo.vendor === 'apple') && gpuTotalVramMb >= 3500
+    gpuInfo && (gpuInfo.available || gpuInfo.isDiscrete || gpuInfo.vendor === 'apple') && gpuTotalVramMb >= MIN_USABLE_VRAM_MB
   );
   return {
     totalRamMb,
@@ -1002,7 +1036,15 @@ export function clampSettingsToHardwareCeilings(settings = {}, ceilings = null) 
  */
 export function isActivePluginInstallDir(dirPath = '') {
   if (!dirPath || typeof dirPath !== 'string') return false;
-  const norm = dirPath.replace(/\\/g, '/').replace(/\/+$/, '');
+  const trimmed = dirPath.trim();
+  if (!trimmed) return false;
+  let target = trimmed;
+  try {
+    target = resolve(trimmed);
+  } catch {
+    target = trimmed;
+  }
+  const norm = target.replace(/\\/g, '/').replace(/\/+$/, '');
   return /(?:^|\/)(?:\.gemini\/(?:config|antigravity)\/plugins|\.?agents?\/plugins)\/[^/]+$/i.test(norm);
 }
 
@@ -1078,7 +1120,7 @@ export function syncMcpRamBudget(pluginRoot = DEFAULT_PLUGIN_ROOT, ramMaxBudgetM
  */
 export async function getHardwareProfile(opts = {}) {
   const pluginRoot = opts.pluginRoot || DEFAULT_PLUGIN_ROOT;
-  const cacheDir = resolve(pluginRoot) === resolve(DEFAULT_PLUGIN_ROOT)
+  const cacheDir = isSameDirPath(pluginRoot, DEFAULT_PLUGIN_ROOT)
     ? resolveTunnelCacheDir(pluginRoot)
     : join(pluginRoot, '.cache');
   const cacheFile = join(cacheDir, 'hardware-profile.json');
@@ -1219,11 +1261,13 @@ export async function ensureHardwareCalibratedOnce(opts = {}) {
  * @param {object} [currentState={}]
  */
 export function buildAiHardwareTuningPrompt(profile = {}, currentState = {}, opts = {}) {
-  const isEn = normalizeLang(opts?.lang ?? currentState?.uiLanguage, 'ru') === 'en';
-  const sys = profile.system || {};
-  const gpu = profile.gpu || {};
-  const oll = profile.ollama || {};
-  const sub = currentState.subscriptionTier === 'ultra'
+  const safeProfile = profile && typeof profile === 'object' ? profile : {};
+  const safeState = currentState && typeof currentState === 'object' ? currentState : {};
+  const isEn = normalizeLang(opts?.lang ?? safeState?.uiLanguage, 'ru') === 'en';
+  const sys = safeProfile.system || {};
+  const gpu = safeProfile.gpu || {};
+  const oll = safeProfile.ollama || {};
+  const sub = safeState.subscriptionTier === 'ultra'
     ? 'Ultra / Max'
     : (isEn ? 'Pro (preserve quota)' : 'Pro (беречь квоту)');
 
@@ -1238,7 +1282,7 @@ export function buildAiHardwareTuningPrompt(profile = {}, currentState = {}, opt
     ram: {
       totalGb: sys.totalRamGb || Math.round((sys.totalRamMb || 8192) / 1024),
       freeMb: sys.freeRamMb || 0,
-      currentRamBudgetMb: currentState.ramMaxBudgetMb || sys.recommendedRamBudgetMb || 4096,
+      currentRamBudgetMb: safeState.ramMaxBudgetMb || sys.recommendedRamBudgetMb || 4096,
     },
     gpu: {
       name: isEn ? (gpu.nameEn || gpu.name || 'Unknown') : (gpu.name || 'Unknown'),
@@ -1250,7 +1294,9 @@ export function buildAiHardwareTuningPrompt(profile = {}, currentState = {}, opt
     ollama: {
       installed: Boolean(oll.installed),
       running: Boolean(oll.running),
-      downloadedModels: Array.isArray(oll.downloadedModels) ? oll.downloadedModels.map((m) => `${m.name} (${m.sizeGb}GB)`) : [],
+      downloadedModels: Array.isArray(oll.downloadedModels)
+        ? oll.downloadedModels.filter((m) => m && m.name).map((m) => `${m.name} (${m.sizeGb}GB)`)
+        : [],
     },
   };
 
@@ -1289,9 +1335,11 @@ export function buildAiHardwareTuningPrompt(profile = {}, currentState = {}, opt
  * @param {object|null} [gpuSnapshot=null]
  */
 function buildOllamaModelPromptContext(profile = {}, currentState = {}, gpuSnapshot = null) {
-  const sys = profile.system || {};
-  const gpu = gpuSnapshot?.hardware?.available ? gpuSnapshot.hardware : (profile.gpu || {});
-  const oll = gpuSnapshot?.ollama || profile.ollama || {};
+  const safeProfile = profile && typeof profile === 'object' ? profile : {};
+  const safeState = currentState && typeof currentState === 'object' ? currentState : {};
+  const sys = safeProfile.system || {};
+  const gpu = gpuSnapshot?.hardware?.available ? gpuSnapshot.hardware : (safeProfile.gpu || {});
+  const oll = gpuSnapshot?.ollama || safeProfile.ollama || {};
   const downloadedRaw = Array.isArray(oll.downloadedModels) ? oll.downloadedModels : [];
   const loadedRaw = Array.isArray(oll.loadedModels) ? oll.loadedModels : [];
 
@@ -1302,9 +1350,9 @@ function buildOllamaModelPromptContext(profile = {}, currentState = {}, gpuSnaps
     .filter((m) => m && m.name)
     .map((m) => (m.vramMb ? `${m.name} (${(m.vramMb / 1024).toFixed(1)} GB VRAM)` : String(m.name)));
 
-  const currentChat = String(currentState.gpuChatModel || gpuSnapshot?.config?.gpuChatModel || 'gemma4:12b').trim();
-  const currentEmbed = String(currentState.gpuEmbedModel || gpuSnapshot?.config?.gpuEmbedModel || 'qwen3-embedding:0.6b').trim();
-  const vramCapMb = Number(currentState.gpuMaxVramMb || gpuSnapshot?.config?.gpuMaxVramMb || 4096);
+  const currentChat = String(safeState.gpuChatModel || gpuSnapshot?.config?.gpuChatModel || 'gemma4:12b').trim();
+  const currentEmbed = String(safeState.gpuEmbedModel || gpuSnapshot?.config?.gpuEmbedModel || 'qwen3-embedding:0.6b').trim();
+  const vramCapMb = Number(safeState.gpuMaxVramMb || gpuSnapshot?.config?.gpuMaxVramMb || 4096);
   const capGb = Math.max(2, Math.round(vramCapMb / 1024));
 
   const summary = {
@@ -1329,10 +1377,11 @@ function buildOllamaModelPromptContext(profile = {}, currentState = {}, gpuSnaps
 }
 
 export function buildAiModelSearchPrompt(profile = {}, currentState = {}, gpuSnapshot = null, opts = {}) {
-  const isEn = normalizeLang(opts?.lang ?? currentState?.uiLanguage, 'ru') === 'en';
+  const safeState = currentState && typeof currentState === 'object' ? currentState : {};
+  const isEn = normalizeLang(opts?.lang ?? safeState?.uiLanguage, 'ru') === 'en';
   const { summary, installedModels, currentChat, currentEmbed, capGb } = buildOllamaModelPromptContext(
     profile,
-    currentState,
+    safeState,
     gpuSnapshot
   );
 
@@ -1365,10 +1414,11 @@ export function buildAiModelSearchPrompt(profile = {}, currentState = {}, gpuSna
 }
 
 export function buildVramFitModelPrompt(profile = {}, currentState = {}, gpuSnapshot = null, opts = {}) {
-  const isEn = normalizeLang(opts?.lang ?? currentState?.uiLanguage, 'ru') === 'en';
+  const safeState = currentState && typeof currentState === 'object' ? currentState : {};
+  const isEn = normalizeLang(opts?.lang ?? safeState?.uiLanguage, 'ru') === 'en';
   const { summary, installedModels, currentChat, currentEmbed, vramCapMb, capGb } = buildOllamaModelPromptContext(
     profile,
-    currentState,
+    safeState,
     gpuSnapshot
   );
   const vramFit = gpuSnapshot?.vramFit || null;
