@@ -22,6 +22,7 @@ import {
   resolveStateLanguage,
   pickLang,
   detectTextLanguage,
+  readActiveUiLanguage,
 } from '../core/i18n.mjs';
 import { resolveUserLanguage, handleSessionStart, handlePreInvocation } from '../core/hook-runner.mjs';
 import { estimateTaskGradeAndThinkingBudget } from '../core/tool-pruner.mjs';
@@ -266,4 +267,59 @@ test('8. Panel UI 00-i18n engine translates all static DOM strings & attributes 
 
   assert.deepEqual(missingTexts, [], `Untranslated static DOM text segments in ui.html: ${missingTexts.slice(0, 5).join(' | ')}`);
   assert.deepEqual(missingAttrs, [], `Untranslated static DOM attributes in ui.html: ${missingAttrs.slice(0, 5).join(' | ')}`);
+});
+
+test('9. AUD-008: readActiveUiLanguage isolates statePath and installedState read/parse failures', (t) => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-i18n-home-'));
+  const installedDir = path.join(tmpHome, '.gemini', 'config', 'plugins', 'antigravity-model-router');
+  const installedState = path.join(installedDir, 'router-state.json');
+  const prevIsolate = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
+  const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
+
+  try {
+    fs.mkdirSync(installedDir, { recursive: true });
+    delete process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
+    delete process.env.TUNNEL_TEST_STATE_PATH;
+
+    t.mock.method(os, 'homedir', () => tmpHome);
+
+    // Case 1: repo router-state.json throws EBUSY -> must still fall back to installedState ('ru')
+    fs.writeFileSync(installedState, JSON.stringify({ uiLanguage: 'ru', hardwareProfiled: true }), 'utf8');
+    const repoState = path.resolve(ROOT_DIR, 'router-state.json');
+    const origReadFileSync = fs.readFileSync;
+    const origExistsSync = fs.existsSync;
+    t.mock.method(fs, 'existsSync', (p) => {
+      if (path.resolve(String(p)) === repoState) return true;
+      return origExistsSync.call(fs, p);
+    });
+    t.mock.method(fs, 'readFileSync', (p, ...rest) => {
+      if (path.resolve(String(p)) === repoState) {
+        const err = new Error('EBUSY locked');
+        err.code = 'EBUSY';
+        throw err;
+      }
+      return origReadFileSync.call(fs, p, ...rest);
+    });
+    assert.equal(readActiveUiLanguage(ROOT_DIR), 'ru');
+
+    // Case 2: repo state has valid uiLanguage ('ru', onboardingCompleted:false, hardwareProfiled:false),
+    // while installedState is corrupt JSON -> must preserve parsed uiLanguage ('ru') instead of returning 'en'
+    t.mock.restoreAll();
+    t.mock.method(os, 'homedir', () => tmpHome);
+    fs.writeFileSync(installedState, '{broken-installed-json', 'utf8');
+    t.mock.method(fs, 'readFileSync', (p, ...rest) => {
+      if (path.resolve(String(p)) === repoState) {
+        return JSON.stringify({ uiLanguage: 'ru', onboardingCompleted: false, hardwareProfiled: false });
+      }
+      return origReadFileSync.call(fs, p, ...rest);
+    });
+    assert.equal(readActiveUiLanguage(ROOT_DIR), 'ru');
+  } finally {
+    t.mock.restoreAll();
+    if (prevIsolate === undefined) delete process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
+    else process.env.TUNNEL_TEST_ISOLATE_INSTALLED = prevIsolate;
+    if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
 });

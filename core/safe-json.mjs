@@ -5,7 +5,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import {
+import fs, {
   existsSync,
   mkdirSync,
   readdirSync,
@@ -46,7 +46,7 @@ function stripUtf8Bom(raw) {
   return raw.charCodeAt(0) === 0xFEFF ? raw.slice(1) : raw;
 }
 
-function removePathWithRetry(targetPath, { recursive = false } = {}) {
+export function removePathWithRetry(targetPath, { recursive = false } = {}) {
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       if (recursive) {
@@ -383,6 +383,7 @@ function coerceParsedWithDefault(parsed, defaultFactory) {
  * @param {T | (() => T)} defaultFactory Фабрика или объект по умолчанию
  * @param {object} [options]
  * @param {boolean} [options.selfHeal=true] Перезаписать ли битый/пустой файл значением по умолчанию
+ * @param {boolean} [options.throwOnIoError=false] Пробрасывать ли ошибки OS I/O вместо возврата значения по умолчанию
  * @param {number} [options.lockWaitMs=750] Максимальное время ожидания замка при самоисцелении
  * @param {boolean} [options.backupCorrupt=false] Сохранить ли резервную копию `.corrupt` перед перезаписью битого JSON
  * @returns {T}
@@ -390,6 +391,7 @@ function coerceParsedWithDefault(parsed, defaultFactory) {
 export function safeReadJsonSync(filePath, defaultFactory, options = {}) {
   const opts = options && typeof options === 'object' ? options : {};
   const selfHeal = opts.selfHeal !== undefined ? Boolean(opts.selfHeal) : true;
+  const throwOnIoError = Boolean(opts.throwOnIoError);
   const backupCorrupt = Boolean(opts.backupCorrupt);
   const lockWaitMs = Number.isFinite(Number(opts.lockWaitMs)) && Number(opts.lockWaitMs) > 0
     ? Math.min(5000, Math.round(Number(opts.lockWaitMs)))
@@ -406,11 +408,13 @@ export function safeReadJsonSync(filePath, defaultFactory, options = {}) {
   const maxAttempts = 5;
   let readOk = false;
   let ioError = false;
+  let lastReadErr = null;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const raw = readFileSync(filePath, 'utf-8');
+      const raw = fs.readFileSync(filePath, 'utf-8');
       readOk = true;
       ioError = false;
+      lastReadErr = null;
       const cleaned = stripUtf8Bom(raw);
       if (cleaned.trim()) {
         try {
@@ -421,11 +425,16 @@ export function safeReadJsonSync(filePath, defaultFactory, options = {}) {
         }
       }
     } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        return resolveDefault(defaultFactory);
+      }
       if (err && NON_RETRYABLE_READ_CODES.has(err.code)) {
+        if (throwOnIoError) throw err;
         return resolveDefault(defaultFactory);
       }
       // Transient EPERM/EBUSY/EACCES during atomic rename or AV scan on Windows
       ioError = true;
+      lastReadErr = err;
     }
     if (attempt < maxAttempts) {
       sleepSync(4 * attempt);
@@ -433,7 +442,13 @@ export function safeReadJsonSync(filePath, defaultFactory, options = {}) {
   }
 
   // Never self-heal onto disk if read failed due to transient OS lock (EBUSY/EPERM/EACCES)
-  if (!readOk || ioError || !selfHeal) {
+  if (!readOk || ioError) {
+    if (throwOnIoError) {
+      throw lastReadErr || new Error(`Transient I/O error reading ${filePath}`);
+    }
+    return resolveDefault(defaultFactory);
+  }
+  if (!selfHeal) {
     return resolveDefault(defaultFactory);
   }
 
@@ -452,15 +467,22 @@ export function safeReadJsonSync(filePath, defaultFactory, options = {}) {
 
         let latestRaw = '';
         let latestReadOk = false;
+        let lastLockReadErr = null;
         for (let attempt = 1; attempt <= 3; attempt++) {
           try {
-            latestRaw = readFileSync(filePath, 'utf-8');
+            latestRaw = fs.readFileSync(filePath, 'utf-8');
             latestReadOk = true;
+            lastLockReadErr = null;
             break;
           } catch (err) {
-            if (err && NON_RETRYABLE_READ_CODES.has(err.code)) {
+            if (err && err.code === 'ENOENT') {
               return resolveDefault(defaultFactory);
             }
+            if (err && NON_RETRYABLE_READ_CODES.has(err.code)) {
+              if (throwOnIoError) throw err;
+              return resolveDefault(defaultFactory);
+            }
+            lastLockReadErr = err;
             if (attempt < 3) {
               sleepSync(4 * attempt);
             }
@@ -469,6 +491,9 @@ export function safeReadJsonSync(filePath, defaultFactory, options = {}) {
 
         // Never overwrite disk if re-read under lock failed with an OS I/O error
         if (!latestReadOk) {
+          if (throwOnIoError) {
+            throw lastLockReadErr || new Error(`Transient I/O error reading ${filePath} under lock`);
+          }
           return resolveDefault(defaultFactory);
         }
 
@@ -493,7 +518,10 @@ export function safeReadJsonSync(filePath, defaultFactory, options = {}) {
       },
       { maxWaitMs: lockWaitMs, createDir: false }
     );
-  } catch {
+  } catch (err) {
+    if (throwOnIoError) {
+      throw err;
+    }
     return resolveDefault(defaultFactory);
   }
 }
@@ -568,7 +596,10 @@ export function updateJsonAtomicSync(filePath, defaultFactory, mutatorFn, option
   return withFileLockSync(
     filePath,
     () => {
-      const current = safeReadJsonSync(filePath, defaultFactory, { selfHeal: true });
+      const current = safeReadJsonSync(filePath, defaultFactory, {
+        selfHeal: true,
+        throwOnIoError: options?.throwOnIoError !== false,
+      });
       const rawNext = mutatorFn(current);
       if (rawNext !== null && (typeof rawNext === 'object' || typeof rawNext === 'function') && typeof rawNext.then === 'function') {
         throw new TypeError('updateJsonAtomicSync requires a synchronous mutatorFn');

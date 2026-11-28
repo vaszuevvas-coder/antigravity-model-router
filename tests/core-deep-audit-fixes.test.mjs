@@ -482,3 +482,55 @@ test('16. Batch 1 audit regressions: bayesian, security file://, verifyImportCon
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('17. AUD-020: updateJsonAtomicSync propagates transient I/O errors without wiping persisted JSON, while keeping selfHeal on corrupt JSON', (t) => {
+  const tmpDir = mkTmp('amr-safejson-io-');
+  try {
+    const target = path.join(tmpDir, 'priors.json');
+    const initial = { priors: { backend: { alpha: 9, beta: 1 } } };
+    fs.writeFileSync(target, JSON.stringify(initial), 'utf8');
+
+    // 1. Simulated EBUSY across all 5 read attempts must throw and leave disk untouched
+    let mutatorCalled = false;
+    const origReadFileSync = fs.readFileSync;
+    t.mock.method(fs, 'readFileSync', (p, ...rest) => {
+      if (path.resolve(String(p)) === path.resolve(target)) {
+        const err = new Error('EBUSY: resource busy or locked');
+        err.code = 'EBUSY';
+        throw err;
+      }
+      return origReadFileSync.call(fs, p, ...rest);
+    });
+
+    assert.throws(
+      () => updateJsonAtomicSync(target, () => ({ priors: {} }), (cur) => {
+        mutatorCalled = true;
+        return cur;
+      }),
+      (err) => err && err.code === 'EBUSY'
+    );
+    assert.equal(mutatorCalled, false);
+    t.mock.restoreAll();
+    assert.deepEqual(JSON.parse(fs.readFileSync(target, 'utf8')), initial);
+
+    // 2. Non-ENOENT fatal read error (EISDIR) must also throw in updateJsonAtomicSync
+    const dirTarget = path.join(tmpDir, 'dir-as-json');
+    fs.mkdirSync(dirTarget);
+    assert.throws(
+      () => updateJsonAtomicSync(dirTarget, () => ({}), (cur) => cur),
+      (err) => err && (err.code === 'EISDIR' || err.code === 'EPERM' || err.code === 'EACCES')
+    );
+
+    // 3. safeReadJsonSync without throwOnIoError still returns default on missing/unreadable
+    assert.deepEqual(safeReadJsonSync(dirTarget, () => ({ ok: true })), { ok: true });
+
+    // 4. Truly corrupt JSON (read succeeds, parse fails) still self-heals via defaultFactory
+    const corruptFile = path.join(tmpDir, 'corrupt.json');
+    fs.writeFileSync(corruptFile, '{broken-json', 'utf8');
+    const healed = updateJsonAtomicSync(corruptFile, () => ({ healed: true }), (cur) => ({ ...cur, count: 1 }));
+    assert.deepEqual(healed, { healed: true, count: 1 });
+    assert.deepEqual(JSON.parse(fs.readFileSync(corruptFile, 'utf8')), { healed: true, count: 1 });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
