@@ -17,8 +17,10 @@ import {
   extractDeterministicFactTable,
   healSearchBlockBitapAst,
   localizeFaultWithV8Sbfl,
+  offsetToLine1,
   skimAstBranchesWithBraceBalance,
 } from '../core/cpu-sbfl-healer.mjs';
+import { expandQueryBilingualStems, rerankCandidates } from '../core/cpu-reranker.mjs';
 import { computePatchedContent } from '../core/diff-patcher.mjs';
 import { runImpactedMicroTests } from '../core/auto-verifier.mjs';
 import { RamMemoryEngine } from '../core/ram-memory-engine.mjs';
@@ -452,4 +454,60 @@ test('6. cpu-graph-contracts Wave 2B P1 regressions (AUD-145, AUD-147..149): co-
   assert.equal(keyBypassCheck.valid, false);
   assert.ok(keyBypassCheck.issues.some((i) => i.type === 'destructured_key_mismatch' && i.symbol === 'initCfg'));
 });
+
+test('7. cpu-reranker & cpu-sbfl-healer Wave 2B P1 regressions (AUD-086, AUD-087, AUD-118, AUD-119)', () => {
+  // AUD-086: mixed-case EN terms from expandRuQueryToEnTerms are lowercased for reranker matching
+  const qLock = expandQueryBilingualStems('блокировка мьютексом файла состояния');
+  assert.ok(qLock.synonymTerms.every((t) => t === t.toLowerCase()), 'synonymTerms must all be lowercase');
+  assert.ok(qLock.allConcepts.includes('withfilelocksync'), `Expected lowercased withfilelocksync in ${JSON.stringify(qLock.allConcepts)}`);
+
+  const qGpu = expandQueryBilingualStems('видеопамять оллама лимит');
+  assert.ok(qGpu.allConcepts.includes('gpumaxvrammb'));
+  const ranked = rerankCandidates('ключ apiKey отмена запроса', [
+    { relPath: 'core/other.mjs', line: 1, snippet: 'export const noop = 1;', score: 1 },
+    { relPath: 'core/client.mjs', line: 10, snippet: 'const ctrl = new AbortController(); const k = apiKey;', score: 1 },
+  ], { skipTelemetry: true });
+  assert.equal(ranked.ok, true);
+  assert.equal(ranked.results[0].relPath, 'core/client.mjs');
+
+  // AUD-087: 25+ word RU prompt still retains EN synonyms in allConcepts and code identifiers in rawIdentifiers
+  const longRuPrompt = 'Пожалуйста проверь аккуратно все модули системы маршрутизации кэша памяти безопасности и телеметрии на наличие скрытых ошибок блокировки и утечек состояния внутри функции withFileLockSync';
+  const qLong = expandQueryBilingualStems(longRuPrompt);
+  assert.ok(qLong.allConcepts.length <= 40);
+  assert.ok(qLong.synonymTerms.length > 0 && qLong.synonymTerms.some((t) => qLong.allConcepts.includes(t)), 'Long prompt must not starve synonymTerms');
+  assert.ok(qLong.rawIdentifiers.includes('withfilelocksync'), `Expected code identifier preserved in rawIdentifiers: ${JSON.stringify(qLong.rawIdentifiers)}`);
+
+  // AUD-118: offsetToLine1 accepts Int32Array lineOffsets from ram-index-helpers
+  const offsets = Int32Array.from([0, 10, 25, 40]);
+  assert.equal(offsetToLine1(offsets, 0), 1);
+  assert.equal(offsetToLine1(offsets, 27), 3);
+  assert.equal(offsetToLine1(offsets, 45), 4);
+
+  // AUD-119: URL 'https://' inside string before '{' must not break brace balance in skimAstBranchesWithBraceBalance
+  const bigFnLines = [
+    'export function fetchWithUrlCheck(url, items) {',
+    "  if (url.startsWith('https://')) {",
+    '    const secureTag = 1;',
+    ...Array.from({ length: 24 }, (_, i) => `    const pad_${i} = ${i};`),
+    '    const keepVal = items.length + secureTag;',
+    '    return keepVal;',
+    '  }',
+    ...Array.from({ length: 30 }, (_, i) => `  const tail_${i} = ${i};`),
+    '  return 0;',
+    '}',
+  ].join('\n');
+  const skimmed = skimAstBranchesWithBraceBalance(bigFnLines, 'keepVal', { maxLines: 22 });
+  assert.equal(skimmed.ok, true);
+  assert.equal(skimmed.braceBalanced, true);
+  // Count real braces ignoring folded marker comments
+  const cleanedLines = skimmed.formatted
+    .split('\n')
+    .filter((l) => !/folded \(brace-balanced\)/.test(l))
+    .join('\n')
+    .replace(/'[^']*'/g, '""');
+  const openCount = (cleanedLines.match(/\{/g) || []).length;
+  const closeCount = (cleanedLines.match(/\}/g) || []).length;
+  assert.equal(openCount, closeCount, `Brace mismatch after skim: {=${openCount} vs }=${closeCount}`);
+});
+
 

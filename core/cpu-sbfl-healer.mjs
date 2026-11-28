@@ -130,7 +130,7 @@ function buildOffsetToLineLookup(filePath, cache) {
 }
 
 export function offsetToLine1(offsets, byteOrCharOffset) {
-  if (!Array.isArray(offsets) || offsets.length === 0) return 1;
+  if ((!Array.isArray(offsets) && !ArrayBuffer.isView(offsets)) || !offsets.length) return 1;
   const target = Number(byteOrCharOffset) || 0;
   let lo = 0;
   let hi = offsets.length - 1;
@@ -434,9 +434,23 @@ export function healSearchBlockBitapAst(
 // ============================================================================
 
 function stripStringsAndLineComments(line = '') {
-  return String(line || '')
-    .replace(/\/\/.*$/, '')
-    .replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/g, '""');
+  return String(line || '').replace(
+    /'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|\/\*[\s\S]*?\*\/|\/\/.*$/g,
+    (m) => (m.startsWith('/') ? '' : '""')
+  );
+}
+
+function countBraceDelta(lineArr = []) {
+  let delta = 0;
+  for (const l of lineArr) {
+    if (/^\s*\/\*\s*\.\.\.\s*\[lines\s+\d+-\d+\s+folded/.test(l)) continue;
+    const clean = stripStringsAndLineComments(l);
+    for (const ch of clean) {
+      if (ch === '{') delta++;
+      else if (ch === '}') delta--;
+    }
+  }
+  return delta;
 }
 
 /**
@@ -593,6 +607,19 @@ export function skimAstBranchesWithBraceBalance(codeText = '', query = '', { max
   for (let i = tailStart; i < lines.length; i++) out.push(lines[i]);
 
   const formatted = out.join('\n');
+  const origDelta = countBraceDelta(lines);
+  const outDelta = countBraceDelta(out);
+  if (origDelta !== outDelta) {
+    return {
+      ok: true,
+      skimmed: false,
+      originalLines: lines.length,
+      keptLines: lines.length,
+      savedChars: 0,
+      braceBalanced: true,
+      formatted: raw,
+    };
+  }
   return {
     ok: true,
     skimmed: true,

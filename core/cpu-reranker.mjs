@@ -71,44 +71,70 @@ export function expandQueryBilingualStems(query = '') {
 
   const synonymTerms = [];
   const seenSyn = new Set();
+  const pushSynTerm = (rawTerm) => {
+    const low = String(rawTerm || '').trim().toLowerCase();
+    if (!low || seenSub.has(low) || seenSyn.has(low)) return;
+    seenSyn.add(low);
+    synonymTerms.push(low);
+  };
   for (const [re, enWords] of RU_EN_CONCEPTS) {
     if (re.test(rawLower)) {
-      for (const w of enWords) {
-        if (!seenSub.has(w) && !seenSyn.has(w)) {
-          seenSyn.add(w);
-          synonymTerms.push(w);
-        }
-      }
+      for (const w of enWords) pushSynTerm(w);
     }
   }
   const lexExp = expandRuQueryToEnTerms(rawLower, { maxTerms: 24 });
   for (const w of lexExp.enTerms) {
-    if (!seenSub.has(w) && !seenSyn.has(w)) {
-      seenSyn.add(w);
-      synonymTerms.push(w);
-    }
+    pushSynTerm(w);
   }
 
+  // Reserve slots across subTokens, stems, and synonymTerms so long prompts never starve EN synonyms
   const allConcepts = [];
   const seenConcept = new Set();
-  for (const group of [subTokens, stems, synonymTerms]) {
-    for (const c of group) {
+  const addCapped = (arr, limit) => {
+    let added = 0;
+    for (const c of arr) {
+      if (allConcepts.length >= 40 || added >= limit) break;
       if (!seenConcept.has(c)) {
         seenConcept.add(c);
         allConcepts.push(c);
+        added++;
       }
     }
+  };
+  addCapped(subTokens, 16);
+  addCapped(stems, 10);
+  addCapped(synonymTerms, 14);
+  for (const group of [subTokens, synonymTerms, stems]) {
+    addCapped(group, 40);
   }
 
-  // Exact identifier-like terms (>= 3 chars) from the raw query for exact signature match bonus
-  const rawIdentifiers = (rawLower.match(/[a-zа-яё0-9_]{3,}/g) || []).slice(0, 12);
+  // Exact identifier-like terms (>= 3 chars) from the raw query; prioritize code identifiers over plain prose words
+  const uniqueRawIds = [];
+  const seenRawIds = new Set();
+  for (const tok of rawLower.match(/[a-zа-яё0-9_]{3,}/g) || []) {
+    if (!seenRawIds.has(tok)) {
+      seenRawIds.add(tok);
+      uniqueRawIds.push(tok);
+    }
+  }
+  const hasCyrillic = /[а-яё]/.test(rawLower);
+  const rawIdentifiers = uniqueRawIds.length <= 12
+    ? uniqueRawIds
+    : uniqueRawIds
+        .map((tok, idx) => {
+          const isCodeLike = /_|\d/.test(tok) || (hasCyrillic && /^[a-z0-9_]+$/.test(tok));
+          return { tok, idx, prio: (isCodeLike ? 100 : 0) + Math.min(24, tok.length) };
+        })
+        .sort((a, b) => b.prio - a.prio || a.idx - b.idx)
+        .slice(0, 12)
+        .map((x) => x.tok);
   return {
     rawLower,
     rawIdentifiers,
     subTokens: subTokens.slice(0, 24),
     stems: stems.slice(0, 24),
     synonymTerms: synonymTerms.slice(0, 28),
-    allConcepts: allConcepts.slice(0, 40),
+    allConcepts,
   };
 }
 
