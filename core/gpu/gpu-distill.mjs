@@ -4,7 +4,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { hashShingle64 } from '../cpu-graph-contracts.mjs';
 import { atomicWriteJsonSync, safeReadJsonSync } from '../safe-json.mjs';
@@ -405,6 +405,7 @@ export async function distillText(rawParams = {}) {
 
     const targetTag = normalizeOllamaTag(targetModel);
     const targetEstVramMb = estimateModelVramMb(targetModel, tagSource, [], cfg.gpuEmbedModel);
+    const preUnloadOllamaMb = reconcileLoadedModelsVram(loadedModels, tagSource, hw).loadedVramMb || 0;
     const unloadRes = await unloadModelsExceedingBudget({
       cfg,
       loadedModels,
@@ -415,17 +416,34 @@ export async function distillText(rawParams = {}) {
     });
     loadedModels = unloadRes.remainingRaw;
     const ollamaLoadedMb = unloadRes.loadedVramMb;
+    const freedVramMb = Math.max(0, preUnloadOllamaMb - ollamaLoadedMb);
+    let effectiveHw = hw;
+    if (unloadRes.unloaded?.length > 0 && hw?.available) {
+      if (!hwProbeFn) {
+        const reprobed = probeNvidiaGpu(true);
+        const creditedFree = Math.min(Number(hw.totalMb || Infinity), (Number(hw.freeMb) || 0) + freedVramMb);
+        effectiveHw = {
+          ...(reprobed?.available ? reprobed : hw),
+          freeMb: Math.max(Number(reprobed?.freeMb || 0), creditedFree),
+        };
+      } else if (freedVramMb > 0) {
+        effectiveHw = {
+          ...hw,
+          freeMb: Math.min(Number(hw.totalMb || Infinity), (Number(hw.freeMb) || 0) + freedVramMb),
+        };
+      }
+    }
     const isModelWarm = loadedModels.some((m) => normalizeOllamaTag(m?.name || m?.model || '') === targetTag);
 
-    if (minFreeVramMb > 0 && !isModelWarm && hw?.available && (hw.freeMb + ollamaLoadedMb) < minFreeVramMb) {
+    if (minFreeVramMb > 0 && !isModelWarm && effectiveHw?.available && (effectiveHw.freeMb + ollamaLoadedMb) < minFreeVramMb) {
       return {
         ok: false,
         skippedLowVram: true,
-        error: `Insufficient free VRAM (${hw.freeMb}MB + ${ollamaLoadedMb}MB < ${minFreeVramMb}MB)`,
+        error: `Insufficient free VRAM (${effectiveHw.freeMb}MB + ${ollamaLoadedMb}MB < ${minFreeVramMb}MB)`,
       };
     }
 
-    const numCtx = computeSafeNumCtx(cfg, hw, loadedModels, rawText.length + (query?.length || 0), tagSource);
+    const numCtx = computeSafeNumCtx(cfg, effectiveHw, loadedModels, rawText.length + (query?.length || 0), tagSource);
     const effectiveTimeoutMs = strictTimeout
       ? clampInt(timeoutMs, 1500, 60000, 11500)
       : (isModelWarm ? Math.max(timeoutMs, 20000) : Math.max(timeoutMs, 55000));
@@ -659,14 +677,22 @@ export async function distillLocalFile(rawOpts = {}) {
     return { ok: false, blocked: true, error: sec.reason || 'Access denied by Security Guard' };
   }
 
+  let realAbsPath = absPath;
   let st;
   try {
     if (!existsSync(absPath)) {
       return { ok: false, error: `File not found: ${absPath}` };
     }
-    st = statSync(absPath);
+    realAbsPath = realpathSync(absPath);
+    if (realAbsPath !== absPath) {
+      const realSec = checkFileSecurity({ filePath: realAbsPath, workspaceRoot: wsRoot, toolName: 'gpu_distill' });
+      if (!realSec.allow) {
+        return { ok: false, blocked: true, error: realSec.reason || 'Access denied by Security Guard' };
+      }
+    }
+    st = statSync(realAbsPath);
     if (!st.isFile()) {
-      return { ok: false, error: `Not a regular file: ${absPath}` };
+      return { ok: false, error: `Not a regular file: ${realAbsPath}` };
     }
   } catch (err) {
     return { ok: false, error: `Cannot stat file: ${err.message}` };
@@ -677,7 +703,7 @@ export async function distillLocalFile(rawOpts = {}) {
   let lineStartOffset = 1;
   try {
     if (st.size <= MAX_FULL_READ_BYTES) {
-      const buf = readFileSync(absPath);
+      const buf = readFileSync(realAbsPath);
       const decoded = decodeTextBufferAutoUtf(buf, 4096);
       if (!decoded.ok) {
         return { ok: false, error: decoded.error || 'Binary file detected (NUL bytes in header); distillation skipped' };
@@ -687,11 +713,19 @@ export async function distillLocalFile(rawOpts = {}) {
       const wantSlice = Number(startLine) > 0 || Number(endLine) > 0;
       const headBytes = 512 * 1024;
       const tailBytes = 1536 * 1024;
-      const fd = openSync(absPath, 'r');
+      const fd = openSync(realAbsPath, 'r');
       try {
-        if (wantSlice && Number(startLine) >= 1) {
-          const sReq = Math.max(1, Number(startLine) || 1);
-          const eReq = Number(endLine) > 0 ? Math.max(sReq, Number(endLine)) : sReq + 500;
+        let chunkedSliceAttempted = false;
+        let sliceOutOfRange = false;
+        let sliceRangeLabel = '';
+        if (wantSlice) {
+          const sReq = Math.max(1, Math.trunc(Number(startLine) || 1));
+          const hasEnd = Number(endLine) > 0;
+          const eReq = hasEnd ? Math.trunc(Number(endLine)) : sReq + 500;
+          if (hasEnd && sReq > eReq) {
+            return { ok: false, error: `Invalid line range: startLine (${sReq}) > endLine (${eReq})` };
+          }
+          sliceRangeLabel = `L${sReq}-L${eReq}`;
           const CHUNK_SIZE = 256 * 1024;
           const readBuf = Buffer.alloc(CHUNK_SIZE);
           let pos = 0;
@@ -704,8 +738,9 @@ export async function distillLocalFile(rawOpts = {}) {
           if (!probeRes.ok) {
             return { ok: false, error: probeRes.error || 'Binary file detected (NUL bytes in header); distillation skipped' };
           }
-          if (probeRes.encoding === 'utf8' || probeRes.encoding === 'utf8bom') {
-            pos = probeRes.encoding === 'utf8bom' ? 3 : 0;
+          if (probeRes.encoding === 'utf8' || probeRes.encoding === 'utf8-bom') {
+            chunkedSliceAttempted = true;
+            pos = probeRes.encoding === 'utf8-bom' ? 3 : 0;
             while (pos < st.size && curLine <= eReq && collectedBytes < MAX_FULL_READ_BYTES) {
               const n = readSync(fd, readBuf, 0, Math.min(CHUNK_SIZE, st.size - pos), pos);
               if (n <= 0) break;
@@ -725,11 +760,18 @@ export async function distillLocalFile(rawOpts = {}) {
             if (carry && curLine >= sReq && curLine <= eReq && collectedBytes < MAX_FULL_READ_BYTES) {
               collected.push(carry);
             }
-            rawText = collected.join('\n');
-            lineStartOffset = sReq;
+            if (collected.length === 0) {
+              sliceOutOfRange = true;
+            } else {
+              rawText = collected.join('\n');
+              lineStartOffset = sReq;
+            }
           }
         }
-        if (!rawText) {
+        if (chunkedSliceAttempted && sliceOutOfRange) {
+          return { ok: false, error: `Line range ${sliceRangeLabel} is out of bounds` };
+        }
+        if (!chunkedSliceAttempted && !rawText) {
           const headBuf = Buffer.alloc(headBytes);
           const headRead = readSync(fd, headBuf, 0, headBytes, 0);
           const headDecoded = decodeTextBufferAutoUtf(headBuf.subarray(0, headRead), 4096);
@@ -755,15 +797,21 @@ export async function distillLocalFile(rawOpts = {}) {
 
   if (st.size <= MAX_FULL_READ_BYTES && (Number(startLine) > 0 || Number(endLine) > 0)) {
     const allLines = rawText.split(/\r?\n/);
-    const s = Math.max(1, Number(startLine) || 1);
-    const e = Math.min(allLines.length, Number(endLine) > 0 ? Number(endLine) : allLines.length);
-    if (s <= e) {
-      rawText = allLines.slice(s - 1, e).join('\n');
-      lineStartOffset = s;
+    const s = Math.max(1, Math.trunc(Number(startLine) || 1));
+    const hasEnd = Number(endLine) > 0;
+    const eRaw = hasEnd ? Math.trunc(Number(endLine)) : allLines.length;
+    if (hasEnd && s > eRaw) {
+      return { ok: false, error: `Invalid line range: startLine (${s}) > endLine (${eRaw})` };
     }
+    if (s > allLines.length) {
+      return { ok: false, error: `Line range L${s}-L${eRaw} is out of bounds (file has ${allLines.length} lines)` };
+    }
+    const e = Math.min(allLines.length, eRaw);
+    rawText = allLines.slice(s - 1, e).join('\n');
+    lineStartOffset = s;
   }
 
-  const ext = path.extname(absPath).toLowerCase();
+  const ext = path.extname(realAbsPath).toLowerCase();
   let effectiveMode = mode && mode !== 'general' ? mode : 'general';
   if (effectiveMode === 'general') {
     if (['.log', '.err', '.out'].includes(ext)) effectiveMode = 'error_log';

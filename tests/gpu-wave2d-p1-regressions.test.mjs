@@ -29,6 +29,14 @@ import {
   structureVoiceTranscriptLocally,
   verifyGhostContinuationGrounding,
 } from '../core/gpu/gpu-composer-copilot.mjs';
+import { distillLocalFile, distillText } from '../core/gpu/gpu-distill.mjs';
+import {
+  critiqueEditedDiffLocally,
+  generateIdleModuleSymbolCard,
+  reviewGitDiffHunkLocally,
+  runLocalProjectChat,
+  scanAddedIdentifiersForRefBugs,
+} from '../core/gpu/gpu-critic-chat.mjs';
 import { gpuRuntime, ramVectorCache } from '../core/gpu/gpu-shared-state.mjs';
 
 registerSuiteLifecycle(test);
@@ -437,4 +445,217 @@ test('AUD-363 & AUD-360: vision/commit/voice gate think:false with retry and str
   assert.equal(voiceRes.ok, true);
   assert.doesNotMatch(voiceRes.structuredPrompt, /(?<![А-Яа-яЁёA-Za-z0-9_])(?:ээ+|ну\s+типа|короче|как\s+бы|в\s+общем|значит)(?![А-Яа-яЁёA-Za-z0-9_])/i);
   assert.match(voiceRes.structuredPrompt, /Проверь авторизацию/i);
+});
+
+test('AUD-437: distillText credits freed VRAM after unloadModelsExceedingBudget', async () => {
+  const res = await distillText({
+    text: 'Error: connection reset\n'.repeat(30),
+    query: 'why error?',
+    minFreeVramMb: 5500,
+    cfgOverride: { gpuEnabled: true, gpuMaxVramMb: 4096, gpuChatModel: 'qwen3:4b' },
+    hwProbeFn: () => ({ available: true, vramReliable: true, totalMb: 16384, freeMb: 2000, tempC: 50, utilPct: 10 }),
+    httpJsonFn: async (method, ep) => {
+      if (method === 'GET' && ep === '/api/ps') {
+        return { ok: true, data: { models: [{ name: 'heavy:14b', size_vram: 9000 * 1024 * 1024 }] } };
+      }
+      if (method === 'GET' && ep === '/api/tags') {
+        return { ok: true, data: { models: [{ name: 'qwen3:4b', size: 2600 * 1024 * 1024 }] } };
+      }
+      if (method === 'POST' && ep === '/api/generate') {
+        return { ok: true, data: { done: true } };
+      }
+      if (method === 'POST' && ep === '/api/chat') {
+        return { ok: true, data: { message: { content: 'Connection reset summary' } } };
+      }
+      return { ok: true, data: {} };
+    },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.skippedLowVram, undefined);
+});
+
+test('AUD-440, AUD-436, AUD-435: distillLocalFile checks symlink realpath, handles endLine-only/OOB, and slices UTF-8 BOM >2MB', async () => {
+  const wsDir = makeTempDir('amr-distill-ws-');
+  const secretEnv = path.join(wsDir, '.env');
+  fs.writeFileSync(secretEnv, 'SECRET_TOKEN=supersecret\n', 'utf8');
+  const linkPath = path.join(wsDir, 'innocent.log');
+  let symlinkCreated = false;
+  try {
+    fs.symlinkSync(secretEnv, linkPath, 'file');
+    symlinkCreated = true;
+  } catch {}
+  if (symlinkCreated) {
+    const blocked = await distillLocalFile({ filePath: 'innocent.log', workspaceRoot: wsDir });
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.blocked, true);
+  }
+
+  // Small file out-of-bounds and inverted range must return explicit error (not full file)
+  const smallPath = path.join(wsDir, 'small.log');
+  fs.writeFileSync(smallPath, 'L1\nL2\nL3\n', 'utf8');
+  const oobSmall = await distillLocalFile({ filePath: 'small.log', workspaceRoot: wsDir, startLine: 100 });
+  assert.equal(oobSmall.ok, false);
+  assert.match(oobSmall.error, /out of bounds/i);
+  const invSmall = await distillLocalFile({ filePath: 'small.log', workspaceRoot: wsDir, startLine: 3, endLine: 1 });
+  assert.equal(invSmall.ok, false);
+  assert.match(invSmall.error, /startLine.*endLine/i);
+
+  // >2MB UTF-8 BOM file: endLine-only slice & OOB check
+  const bigBomPath = path.join(wsDir, 'big-bom.log');
+  const bom = Buffer.from([0xEF, 0xBB, 0xBF]);
+  const line = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n';
+  const linesCount = 36000; // ~2.3MB
+  const fd = fs.openSync(bigBomPath, 'w');
+  fs.writeSync(fd, bom);
+  const chunk = Buffer.from(line.repeat(1000), 'utf8');
+  for (let i = 0; i < 36; i++) fs.writeSync(fd, chunk);
+  fs.closeSync(fd);
+
+  let capturedPrompt = '';
+  const sliceBom = await distillLocalFile({
+    filePath: 'big-bom.log',
+    workspaceRoot: wsDir,
+    endLine: 4,
+    cfgOverride: { gpuEnabled: true, gpuChatModel: 'qwen3:4b' },
+    httpJsonFn: async (method, ep, body) => {
+      if (method === 'GET' && ep === '/api/ps') return { ok: true, data: { models: [] } };
+      if (method === 'GET' && ep === '/api/tags') return { ok: true, data: { models: [{ name: 'qwen3:4b', size: 2600 * 1024 * 1024 }] } };
+      capturedPrompt = body?.messages?.[1]?.content || '';
+      return { ok: true, data: { message: { content: 'Bom slice summary' } } };
+    },
+  });
+  assert.equal(sliceBom.ok, true);
+  assert.doesNotMatch(capturedPrompt, /TRUNCATED LARGE FILE/);
+
+  const oobBom = await distillLocalFile({ filePath: 'big-bom.log', workspaceRoot: wsDir, startLine: linesCount + 500 });
+  assert.equal(oobBom.ok, false);
+  assert.match(oobBom.error, /out of bounds/i);
+});
+
+test('AUD-476: scanAddedIdentifiersForRefBugs catches undeclared calls, ASI imports, and re-exports', () => {
+  const code = [
+    "import './init.mjs'",
+    'undeclaredCall(1);',
+    "import { realDep } from './dep.mjs';",
+    "export { foo as barAlias } from './other.mjs';",
+    'class Demo {',
+    '  validMethod(a) {',
+    '    return a + realDep();',
+    '  }',
+    '}',
+    'const x = barAlias();',
+  ].join('\n');
+  const res = scanAddedIdentifiersForRefBugs('', code, '.mjs');
+  assert.equal(res.ok, false);
+  const joinedIssues = res.issues.join('\n');
+  assert.match(joinedIssues, /"undeclaredCall"/);
+  assert.match(joinedIssues, /"barAlias"/);
+  assert.doesNotMatch(joinedIssues, /"validMethod"/);
+});
+
+test('AUD-477, AUD-474, AUD-475: critic/chat handle tag check, think fallback, 2nd-hop preservation, and keptHistoryTokens', async () => {
+  const prevTags = new Map(gpuRuntime.ollamaTagsCache.map);
+  const prevEndpoint = gpuRuntime.ollamaTagsCache.endpoint;
+  gpuRuntime.ollamaTagsCache = {
+    ts: Date.now(),
+    endpoint: 'http://127.0.0.1:11434',
+    map: new Map([['qwen3:4b', 2500 * 1024 * 1024]]),
+  };
+  try {
+    // AUD-477: critiqueEditedDiffLocally skips unpulled model and retries on think error
+    const criticCalls = [];
+    const criticRes = await critiqueEditedDiffLocally({
+      oldText: 'const a = 1;\n',
+      newText: 'const a = 1;\nconst b = a + 2;\nconst c = b * 3;\n',
+      filePath: 'demo.mjs',
+      cfgOverride: { gpuEnabled: true, gpuChatModel: 'unpulled:14b', gpuMaxVramMb: 16384 },
+      httpJsonFn: async (_m, _ep, body) => {
+        criticCalls.push({ model: body.model, hasThink: Object.hasOwn(body, 'think') });
+        if (Object.hasOwn(body, 'think')) return { ok: false, error: 'think not supported' };
+        return { ok: true, data: { message: { content: 'OK' } } };
+      },
+    });
+    assert.equal(criticRes.ok, true);
+    assert.equal(criticCalls[0].model, 'qwen3:4b');
+    assert.equal(criticCalls[0].hasThink, true);
+    assert.equal(criticCalls[1].hasThink, false);
+
+    // AUD-477: symbolCard & bugbot gate think on reasoning models and retry on think error
+    let cardRetries = 0;
+    const cardRes = await generateIdleModuleSymbolCard({
+      relPath: 'a.mjs',
+      codeText: 'export function alpha() { return 1; }\n',
+      cfgOverride: { gpuEnabled: true, gpuChatModel: 'qwen3:4b' },
+      httpJsonFn: async (_m, _ep, body) => {
+        cardRetries += 1;
+        if (Object.hasOwn(body, 'think')) return { ok: false, error: 'think unsupported' };
+        return { ok: true, data: { message: { content: '{"purposeRu":"А","purposeEn":"A","keyContracts":"alpha"}' } } };
+      },
+    });
+    assert.equal(cardRes.ok, true);
+    assert.equal(cardRetries, 2);
+
+    let bugRetries = 0;
+    const bugRes = await reviewGitDiffHunkLocally({
+      relPath: 'a.mjs',
+      diffText: '+export function beta() { return 1; }\n',
+      cfgOverride: { gpuEnabled: true, gpuChatModel: 'qwen3:4b' },
+      httpJsonFn: async (_m, _ep, body) => {
+        bugRetries += 1;
+        if (Object.hasOwn(body, 'think')) return { ok: false, error: 'think unsupported' };
+        return { ok: true, data: { message: { content: '{"findings":[]}' } } };
+      },
+    });
+    assert.equal(bugRes.ok, true);
+    assert.equal(bugRetries, 2);
+  } finally {
+    gpuRuntime.ollamaTagsCache = { ts: 0, endpoint: prevEndpoint, map: prevTags };
+  }
+
+  // AUD-474 & AUD-475 & AUD-477 in runLocalProjectChat
+  const chatBodies = [];
+  const hugeRag = 'const fillerLine = 1;\n'.repeat(600);
+  const longHistory = [
+    { role: 'user', content: 'H'.repeat(3000) },
+    { role: 'assistant', content: 'A'.repeat(3000) },
+  ];
+  const chatRes = await runLocalProjectChat({
+    query: 'Explain helperTarget',
+    ragContext: hugeRag,
+    ragSources: [{ file: 'core/a.mjs', startLine: 1, endLine: 20, score: 0.9 }],
+    repoFiles: ['core/a.mjs', 'core/b.mjs'],
+    repoSymbols: ['helperTarget', 'secondHopSym'],
+    symbolsByFile: { 'core/a.mjs': ['helperTarget'], 'core/b.mjs': ['secondHopSym'] },
+    messages: longHistory,
+    enableThinking: false,
+    enableClaimVerifier: true,
+    cfgOverride: { gpuEnabled: true, gpuChatModel: 'qwen3:4b', gpuContextTokens: 4096 },
+    fetchExtraSlicesFn: async () => [
+      { file: 'core/b.mjs', startLine: 10, endLine: 15, symbol: 'secondHopSym', snippetText: 'export function secondHopSym() { return 42; }' },
+    ],
+    httpJsonFn: async (method, ep, body) => {
+      if (method === 'GET' && ep === '/api/ps') return { ok: true, data: { models: [] } };
+      if (method === 'GET' && ep === '/api/tags') return { ok: true, data: { models: [{ name: 'qwen3:4b', size: 2500 * 1024 * 1024 }] } };
+      chatBodies.push(body);
+      if (Object.hasOwn(body, 'think')) return { ok: false, error: 'think unsupported' };
+      if (chatBodies.length === 2) {
+        return { ok: true, data: { message: { content: 'Call `secondHopSym()` in `core/a.mjs`' } } };
+      }
+      if (body?.format) {
+        return { ok: true, data: { message: { content: '{"verified":true,"unsupportedClaims":[]}' } } };
+      }
+      return { ok: true, data: { message: { content: 'Found `secondHopSym` in `core/b.mjs`' } } };
+    },
+  });
+  assert.equal(chatRes.ok, true);
+  // Hop 2 & claim verifier must contain 2nd-hop slice even with large base RAG
+  const hop2Req = chatBodies.find((b) => String(b?.messages?.at(-1)?.content || '').includes('secondHopSym() { return 42; }'));
+  assert.ok(hop2Req, 'Expected 2nd-hop slice to survive capStringByCharsOnLine in hopTurnContent');
+  // Hop 2 num_ctx must account for keptHistoryTokens (not underestimate below Hop 1 num_ctx)
+  assert.ok(hop2Req.options.num_ctx >= chatBodies[0].options.num_ctx);
+  // Verifier request must also receive 2nd-hop slice
+  const verifierReq = chatBodies.find((b) => b?.format && String(b?.messages?.[1]?.content || '').includes('secondHopSym() { return 42; }'));
+  assert.ok(verifierReq, 'Expected verifyChatClaimsLocally to receive 2nd-hop slice');
+  // Once think failed in Hop 1, Hop 2 should not re-add think
+  assert.equal(Object.hasOwn(hop2Req, 'think'), false);
 });

@@ -302,17 +302,10 @@ function collectDeclaredJsIdentifiers(strippedCode = '') {
   for (const m of strippedCode.matchAll(/\b(?:function\s*\*?|class)\s+([a-zA-Z_$][a-zA-Z0-9_$]*)/g)) {
     addId(m[1]);
   }
-  for (const m of strippedCode.matchAll(/(?:^|\n)[ \t]*(?:static[ \t]+)?(?:async[ \t]+)?(?:get[ \t]+|set[ \t]+|\*[ \t]*)?([a-zA-Z_$][a-zA-Z0-9_$]*)[ \t]*\(/g)) {
-    addId(m[1]);
-  }
   for (const m of strippedCode.matchAll(/\bcatch\s*\(\s*([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\)/g)) {
     addId(m[1]);
   }
-  for (const m of strippedCode.matchAll(/(?:^|\n)\s*import(?:\s+|[ \t]*(?=[{*]))([^;]*?)\s+from\s+/g)) {
-    const clause = m[1].replace(/\b[a-zA-Z_$][a-zA-Z0-9_$]*\s+as\s+/g, '');
-    for (const id of clause.match(/\b[a-zA-Z_$][a-zA-Z0-9_$]*\b/g) || []) addId(id);
-  }
-  for (const m of strippedCode.matchAll(/(?:^|\n)\s*export\s*\{([^;]*?)\}\s*from\s+/g)) {
+  for (const m of strippedCode.matchAll(/(?:^|\n)[ \t]*import(?:\s+type)?[ \t]+(?![('"])(\*[ \t]+as[ \t]+[a-zA-Z_$][a-zA-Z0-9_$]*|[a-zA-Z_$][a-zA-Z0-9_$]*(?:[ \t]*,[ \t]*(?:\{[^;{}]*\}|\*[ \t]+as[ \t]+[a-zA-Z_$][a-zA-Z0-9_$]*))?|\{[^;{}]*\})[ \t]+from[ \t]+['"]/g)) {
     const clause = m[1].replace(/\b[a-zA-Z_$][a-zA-Z0-9_$]*\s+as\s+/g, '');
     for (const id of clause.match(/\b[a-zA-Z_$][a-zA-Z0-9_$]*\b/g) || []) addId(id);
   }
@@ -360,8 +353,16 @@ function collectDeclaredJsIdentifiers(strippedCode = '') {
       const after = strippedCode.slice(j, j + 24);
       if (/^\s*(?:=>|\{)/.test(after)) {
         const prefix = strippedCode.slice(Math.max(0, i - 24), i);
-        if (!/\b(?:if|while|for|switch|with)\s*$/.test(prefix)) {
+        if (!/\b(?:if|while|for|switch|with|catch)\s*$/.test(prefix)) {
           extractBindingNames(strippedCode.slice(i + 1, j - 1));
+          if (/^\s*\{/.test(after)) {
+            const lineStart = strippedCode.lastIndexOf('\n', i - 1) + 1;
+            const head = strippedCode.slice(lineStart, i);
+            const methodMatch = /^[ \t]*(?:static[ \t]+)?(?:async[ \t]+)?(?:get[ \t]+|set[ \t]+|\*[ \t]*)?([a-zA-Z_$][a-zA-Z0-9_$]*)[ \t]*$/.exec(head);
+            if (methodMatch && !/^(?:if|while|for|switch|with|catch|function)$/.test(methodMatch[1])) {
+              addId(methodMatch[1]);
+            }
+          }
         }
       }
     }
@@ -507,9 +508,10 @@ export async function critiqueEditedDiffLocally(opts = {}) {
 
   const callHttp = httpJsonFn || ollamaHttpJson;
   const cachedTags = gpuRuntime.ollamaTagsCache.map.size > 0 ? gpuRuntime.ollamaTagsCache.map : null;
+  const tagInventoryKnown = Boolean(cachedTags && cachedTags.size > 0);
   const fit = evaluateVramModelFit({ cfg, tagModels: cachedTags });
   let chatModel = '';
-  if (fit.selectedSizeFits) {
+  if (fit.selectedSizeFits && (!tagInventoryKnown || fit.selectedChatDownloaded)) {
     chatModel = cfg.gpuChatModel;
   } else if (fit.bestFallbackChatModel) {
     chatModel = fit.bestFallbackChatModel;
@@ -567,7 +569,7 @@ export async function critiqueEditedDiffLocally(opts = {}) {
     const criticBody = {
       model: chatModel,
       stream: false,
-      think: false,
+      ...(isReasoningOllamaModel(chatModel) ? { think: false } : {}),
       keep_alive: cfg.gpuKeepAlive,
       ...(!httpJsonFn ? { format: criticSchema } : {}),
       messages: [{ role: 'user', content: prompt }],
@@ -575,6 +577,10 @@ export async function critiqueEditedDiffLocally(opts = {}) {
     };
     const effectiveCriticTimeout = Math.max(400, Number(timeoutMs) || 1500);
     let res = await callHttp('POST', '/api/chat', criticBody, effectiveCriticTimeout, cfg.gpuEndpoint);
+    if (!res?.ok && Object.hasOwn(criticBody, 'think') && /think/i.test(String(res?.error || ''))) {
+      delete criticBody.think;
+      res = await callHttp('POST', '/api/chat', criticBody, effectiveCriticTimeout, cfg.gpuEndpoint);
+    }
     if (!res?.ok && Object.hasOwn(criticBody, 'format') && /format|schema/i.test(String(res?.error || ''))) {
       const plainBody = { ...criticBody };
       delete plainBody.format;
@@ -618,6 +624,23 @@ export async function critiqueEditedDiffLocally(opts = {}) {
   } catch {}
 
   return { ok: true, hasBug: false, source: chatModel, issues: [], alert: '' };
+}
+
+function isReasoningOllamaModel(model = '') {
+  return /qwen3|gemma4|deepseek/i.test(String(model || ''));
+}
+
+function packRagWithExtraBlocks(baseRag = '', extraStr = '', charBudget = 0) {
+  const limit = Math.max(0, Math.floor(Number(charBudget) || 0));
+  const cleanExtra = String(extraStr || '').trim();
+  const cleanBase = String(baseRag || '').trim();
+  if (!cleanExtra) return capStringByCharsOnLine(cleanBase, limit);
+  if (!cleanBase || limit <= 0) return capStringByCharsOnLine(cleanExtra, limit);
+  const reservedExtra = Math.min(cleanExtra.length, Math.max(400, Math.floor(limit * 0.55)));
+  const cappedExtra = capStringByCharsOnLine(cleanExtra, reservedExtra);
+  const baseBudget = Math.max(200, limit - cappedExtra.length - 4);
+  const cappedBase = capStringByCharsOnLine(cleanBase, baseBudget);
+  return cappedBase ? `${cappedBase}\n\n${cappedExtra}` : cappedExtra;
 }
 
 function estimateTokensApprox(str = '') {
@@ -1106,12 +1129,16 @@ export async function verifyChatClaimsLocally(rawOpts = {}) {
       num_ctx: Math.min(8192, clampInt(cfg.gpuContextTokens, 4096, 32768, 8192)),
     },
   };
-  if (/qwen3|gemma4|deepseek/i.test(payload.model)) {
+  if (isReasoningOllamaModel(payload.model)) {
     payload.think = false;
   }
 
   try {
     let res = await callHttp('POST', '/api/chat', payload, Math.max(2500, Number(timeoutMs) || 8000), cfg.gpuEndpoint, { signal });
+    if (!res?.ok && Object.hasOwn(payload, 'think') && /think/i.test(String(res?.error || ''))) {
+      delete payload.think;
+      res = await callHttp('POST', '/api/chat', payload, Math.max(2500, Number(timeoutMs) || 8000), cfg.gpuEndpoint, { signal });
+    }
     if (!res?.ok && typeof payload.format === 'object' && /format|schema/i.test(String(res?.error || ''))) {
       res = await callHttp('POST', '/api/chat', { ...payload, format: 'json' }, Math.max(2500, Number(timeoutMs) || 8000), cfg.gpuEndpoint, { signal });
     }
@@ -1362,9 +1389,10 @@ export async function runLocalProjectChat(rawOpts = {}) {
   }
   const keptHistory = keptHistoryRev.reverse();
 
+  const keptHistoryTokens = keptHistory.reduce((acc, m) => acc + estimateTokensApprox(m.content) + 12, 0);
   const usedInputTokens =
     estimateTokensApprox(systemPrompt) +
-    keptHistory.reduce((acc, m) => acc + estimateTokensApprox(m.content) + 12, 0) +
+    keptHistoryTokens +
     fixedTurnTokens;
   const numCtxUsed = Math.min(
     ctxCap,
@@ -1405,12 +1433,14 @@ export async function runLocalProjectChat(rawOpts = {}) {
   let chatRes = null;
   let rawReply = '';
   let answer = '';
+  let thinkUnsupported = false;
   try {
     chatRes = await callHttp('POST', '/api/chat', body, effectiveTimeoutMs, cfg.gpuEndpoint, reqOpts);
     if (signal?.aborted || chatRes?.aborted) {
       return { ok: false, aborted: true, answer: '', error: 'Ollama request aborted' };
     }
     if (!chatRes.ok && Object.hasOwn(body, 'think') && /think/i.test(String(chatRes.error || ''))) {
+      thinkUnsupported = true;
       delete body.think;
       chatRes = await callHttp('POST', '/api/chat', body, effectiveTimeoutMs, cfg.gpuEndpoint, reqOpts);
       if (signal?.aborted || chatRes?.aborted) {
@@ -1424,6 +1454,7 @@ export async function runLocalProjectChat(rawOpts = {}) {
       if (
         !answer &&
         useThinking &&
+        !thinkUnsupported &&
         (chatRes.data?.message?.thinking || /<(?:think|thought)|<\|thought\|/i.test(rawReply)) &&
         !signal?.aborted
       ) {
@@ -1435,7 +1466,12 @@ export async function runLocalProjectChat(rawOpts = {}) {
             num_predict: predictTokens,
           },
         };
-        const fallbackRes = await callHttp('POST', '/api/chat', noThinkBody, effectiveTimeoutMs, cfg.gpuEndpoint, reqOpts);
+        let fallbackRes = await callHttp('POST', '/api/chat', noThinkBody, effectiveTimeoutMs, cfg.gpuEndpoint, reqOpts);
+        if (!fallbackRes?.ok && /think/i.test(String(fallbackRes?.error || ''))) {
+          thinkUnsupported = true;
+          delete noThinkBody.think;
+          fallbackRes = await callHttp('POST', '/api/chat', noThinkBody, effectiveTimeoutMs, cfg.gpuEndpoint, reqOpts);
+        }
         if (signal?.aborted || fallbackRes?.aborted) {
           return { ok: false, aborted: true, answer: '', error: 'Ollama request aborted' };
         }
@@ -1471,6 +1507,7 @@ export async function runLocalProjectChat(rawOpts = {}) {
     };
   }
 
+  let extraRagBlocksStr = '';
   let effectiveRagRaw = safeRagRaw;
   const effectiveRagSources = Array.isArray(ragSources) ? [...ragSources] : [];
   let groundingContextStr = safeManifestRaw ? `${safeManifestRaw}\n${effectiveRagRaw}` : effectiveRagRaw;
@@ -1504,20 +1541,25 @@ export async function runLocalProjectChat(rawOpts = {}) {
           }
         }
         if (extraBlocks.length > 0) {
-          effectiveRagRaw = `${effectiveRagRaw ? `${effectiveRagRaw}\n\n` : ''}${extraBlocks.join('\n\n')}`;
+          extraRagBlocksStr = extraBlocks.join('\n\n');
+          effectiveRagRaw = `${effectiveRagRaw ? `${effectiveRagRaw}\n\n` : ''}${extraRagBlocksStr}`;
           groundingContextStr = safeManifestRaw ? `${safeManifestRaw}\n${effectiveRagRaw}` : effectiveRagRaw;
-          const expandedCappedRag = capStringByCharsOnLine(
-            effectiveRagRaw,
+          const expandedCappedRag = packRagWithExtraBlocks(
+            cappedRag || safeRagRaw,
+            extraRagBlocksStr,
             Math.floor(inputBudgetTokens * Math.min(0.68, ragBudgetShare + 0.12)) * 3.2
           );
           const hopTurnContent = buildUserTurn(expandedCappedRag);
           const hopCtx = Math.min(
             ctxCap,
-            Math.max(numCtxUsed, Math.ceil((estimateTokensApprox(systemPrompt) + estimateTokensApprox(hopTurnContent) + predictTokens + 256) / 512) * 512)
+            Math.max(
+              numCtxUsed,
+              Math.ceil((estimateTokensApprox(systemPrompt) + keptHistoryTokens + estimateTokensApprox(hopTurnContent) + predictTokens + 256) / 512) * 512
+            )
           );
           const hopBody = {
             ...body,
-            ...(isReasoningModel ? { think: false } : {}),
+            ...(isReasoningModel && !thinkUnsupported ? { think: false } : {}),
             messages: [
               { role: 'system', content: systemPrompt },
               ...keptHistory,
@@ -1534,7 +1576,12 @@ export async function runLocalProjectChat(rawOpts = {}) {
           if (remHopMs >= 3000) {
             gpuRuntime.activeLocalChatCount += 1;
             try {
-              const hopRes = await callHttp('POST', '/api/chat', hopBody, Math.min(20000, remHopMs), cfg.gpuEndpoint, reqOpts);
+              let hopRes = await callHttp('POST', '/api/chat', hopBody, Math.min(20000, remHopMs), cfg.gpuEndpoint, reqOpts);
+              if (!hopRes?.ok && Object.hasOwn(hopBody, 'think') && /think/i.test(String(hopRes?.error || ''))) {
+                thinkUnsupported = true;
+                delete hopBody.think;
+                hopRes = await callHttp('POST', '/api/chat', hopBody, Math.min(20000, remHopMs), cfg.gpuEndpoint, reqOpts);
+              }
               if (signal?.aborted || hopRes?.aborted) {
                 return { ok: false, aborted: true, answer: '', error: 'Ollama request aborted' };
               }
@@ -1617,17 +1664,22 @@ export async function runLocalProjectChat(rawOpts = {}) {
           : 'Answer the [USER QUESTION] again cleanly in Russian, strictly removing every unverified file/symbol/line citation and using ONLY symbols present in [VERIFIED PROJECT MANIFEST] and [PROJECT RAG CONTEXT]. If information is missing, state "В предоставленных срезах кода этого нет".',
       ].filter(Boolean).join('\n');
 
-      const retryTurnContent = `${buildUserTurn(capStringByCharsOnLine(effectiveRagRaw, Math.floor(inputBudgetTokens * ragBudgetShare) * 3.2))}\n\n${correctionBlock}`;
+      const packedRetryRag = packRagWithExtraBlocks(
+        cappedRag || safeRagRaw,
+        extraRagBlocksStr,
+        Math.floor(inputBudgetTokens * ragBudgetShare) * 3.2
+      );
+      const retryTurnContent = `${buildUserTurn(packedRetryRag)}\n\n${correctionBlock}`;
       const retryCtx = Math.min(
         ctxCap,
         Math.max(
           numCtxUsed,
-          Math.ceil((estimateTokensApprox(systemPrompt) + estimateTokensApprox(retryTurnContent) + predictTokens + 256) / 512) * 512
+          Math.ceil((estimateTokensApprox(systemPrompt) + keptHistoryTokens + estimateTokensApprox(retryTurnContent) + predictTokens + 256) / 512) * 512
         )
       );
       const correctiveBody = {
         ...body,
-        ...(isReasoningModel ? { think: false } : {}),
+        ...(isReasoningModel && !thinkUnsupported ? { think: false } : {}),
         messages: [
           { role: 'system', content: systemPrompt },
           ...keptHistory,
@@ -1643,7 +1695,7 @@ export async function runLocalProjectChat(rawOpts = {}) {
 
       gpuRuntime.activeLocalChatCount += 1;
       try {
-        const retryRes = await callHttp(
+        let retryRes = await callHttp(
           'POST',
           '/api/chat',
           correctiveBody,
@@ -1651,6 +1703,18 @@ export async function runLocalProjectChat(rawOpts = {}) {
           cfg.gpuEndpoint,
           reqOpts
         );
+        if (!retryRes?.ok && Object.hasOwn(correctiveBody, 'think') && /think/i.test(String(retryRes?.error || ''))) {
+          thinkUnsupported = true;
+          delete correctiveBody.think;
+          retryRes = await callHttp(
+            'POST',
+            '/api/chat',
+            correctiveBody,
+            Math.min(20000, Math.max(4000, remainingBudgetMs)),
+            cfg.gpuEndpoint,
+            reqOpts
+          );
+        }
         if (signal?.aborted || retryRes?.aborted) {
           return { ok: false, aborted: true, answer: '', error: 'Ollama request aborted' };
         }
@@ -1694,9 +1758,12 @@ export async function runLocalProjectChat(rawOpts = {}) {
     (effectiveTimeoutMs - (Date.now() - t0)) >= 4000 &&
     !signal?.aborted
   ) {
+    const claimRagContext = extraRagBlocksStr
+      ? packRagWithExtraBlocks(cappedRag || safeRagRaw, extraRagBlocksStr, 7500)
+      : effectiveRagRaw;
     claimVerification = await verifyChatClaimsLocally({
       answer,
-      ragContext: effectiveRagRaw,
+      ragContext: claimRagContext,
       model: targetModel,
       timeoutMs: Math.min(10000, effectiveTimeoutMs - (Date.now() - t0)),
       cfgOverride: cfg,
@@ -1812,7 +1879,7 @@ export async function generateIdleModuleSymbolCard(rawOpts = {}) {
     const body = {
       model: targetModel,
       stream: false,
-      think: false,
+      ...(isReasoningOllamaModel(targetModel) ? { think: false } : {}),
       format: 'json',
       keep_alive: cfg.gpuKeepAlive,
       messages: [
@@ -1834,7 +1901,7 @@ export async function generateIdleModuleSymbolCard(rawOpts = {}) {
     };
 
     const callHttp = httpJsonFn || ollamaHttpJson;
-    const res = await callHttp('POST', '/api/chat', body, timeoutMs, cfg.gpuEndpoint, {
+    const reqOptsCard = {
       priority: 'background',
       signal: bgCtrl.signal,
       _skipBgRegister: true,
@@ -1843,7 +1910,12 @@ export async function generateIdleModuleSymbolCard(rawOpts = {}) {
         model: body.model,
         detail: (readActiveUiLanguage() === 'en') ? `Module Card ${path.basename(cleanRel)}` : `Паспорт модуля ${path.basename(cleanRel)}`,
       },
-    });
+    };
+    let res = await callHttp('POST', '/api/chat', body, timeoutMs, cfg.gpuEndpoint, reqOptsCard);
+    if (!res?.ok && Object.hasOwn(body, 'think') && /think/i.test(String(res?.error || '')) && !bgCtrl.signal.aborted && !signal?.aborted) {
+      delete body.think;
+      res = await callHttp('POST', '/api/chat', body, timeoutMs, cfg.gpuEndpoint, reqOptsCard);
+    }
 
     if (bgCtrl.signal.aborted || signal?.aborted || res?.aborted) {
       return { ok: false, aborted: true, error: 'Ollama request aborted' };
@@ -1966,7 +2038,7 @@ export async function reviewGitDiffHunkLocally(rawOpts = {}) {
     const body = {
       model: targetModel,
       stream: false,
-      think: false,
+      ...(isReasoningOllamaModel(targetModel) ? { think: false } : {}),
       format: 'json',
       keep_alive: cfg.gpuKeepAlive,
       messages: [
@@ -1992,7 +2064,7 @@ export async function reviewGitDiffHunkLocally(rawOpts = {}) {
     };
 
     const callHttp = httpJsonFn || ollamaHttpJson;
-    const res = await callHttp('POST', '/api/chat', body, timeoutMs, cfg.gpuEndpoint, {
+    const reqOptsBug = {
       priority: 'background',
       signal: bgCtrl.signal,
       _skipBgRegister: true,
@@ -2003,7 +2075,12 @@ export async function reviewGitDiffHunkLocally(rawOpts = {}) {
           ? (relPath ? `Local BugBot (${path.basename(relPath)})` : 'Local diff BugBot')
           : (relPath ? `Локальный BugBot (${path.basename(relPath)})` : 'Локальный BugBot диффа'),
       },
-    });
+    };
+    let res = await callHttp('POST', '/api/chat', body, timeoutMs, cfg.gpuEndpoint, reqOptsBug);
+    if (!res?.ok && Object.hasOwn(body, 'think') && /think/i.test(String(res?.error || '')) && !bgCtrl.signal.aborted && !signal?.aborted) {
+      delete body.think;
+      res = await callHttp('POST', '/api/chat', body, timeoutMs, cfg.gpuEndpoint, reqOptsBug);
+    }
 
     if (bgCtrl.signal.aborted || signal?.aborted || res?.aborted) {
       return { ok: false, aborted: true, findings: [], error: 'Ollama request aborted' };
