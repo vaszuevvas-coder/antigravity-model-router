@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -702,6 +703,111 @@ test('9. Security hardening: repo-pinned download URL, SHA-256 verification & ma
     assert.equal(okRes.checksumVerified, true);
   } finally {
     fs.rmSync(installedRoot, { recursive: true, force: true });
+  }
+});
+
+test('10. AUD-262 & AUD-263: normalized activeJobs keys, disk-first finished state, cross-root same-PID guard, and unacquired claimedLocks preservation', async () => {
+  const devRoot = makeFakePluginRoot('4.0.5', { withGit: true });
+  const targetRoot = makeFakePluginRoot('4.0.5', { withGit: false });
+  const payloadBytes = Buffer.from('PK\x03\x04valid-zip-bytes');
+  let child = null;
+
+  try {
+    // AUD-262 (1): finished job must not shadow external disk status updates, and casing differences must share state
+    let releaseDownload;
+    const downloadGate = new Promise((res) => { releaseDownload = res; });
+    const inFlightPromise = applyPluginUpdate({
+      pluginRoot: targetRoot,
+      downloadUrl: 'https://codeload.github.com/vaszuevvas-coder/antigravity-model-router/zip/refs/tags/v4.0.6',
+      targetVersion: '4.0.6',
+      awaitCompletion: true,
+      lang: 'en',
+      fetchFn: async () => {
+        await downloadGate;
+        return {
+          ok: true,
+          status: 200,
+          url: 'https://codeload.github.com/vaszuevvas-coder/antigravity-model-router/zip/refs/tags/v4.0.6',
+          headers: { get: () => String(payloadBytes.length) },
+          arrayBuffer: async () => payloadBytes.buffer.slice(payloadBytes.byteOffset, payloadBytes.byteOffset + payloadBytes.byteLength),
+        };
+      },
+      extractZipFn: async (_zipPath, destDir) => {
+        const inner = path.join(destDir, 'antigravity-model-router-4.0.6');
+        fs.mkdirSync(inner, { recursive: true });
+        fs.writeFileSync(path.join(inner, 'plugin.json'), JSON.stringify({ name: 'antigravity-model-router', version: '4.0.6' }), 'utf8');
+      },
+    });
+
+    // Wait a tick until activeJobs registers targetRoot
+    await new Promise((r) => setTimeout(r, 40));
+
+    // AUD-262 (2): concurrent same-PID call via devRoot targeting same targetRoot (and alt drive casing on win32) must return alreadyRunning: true
+    const altDevRoot = process.platform === 'win32'
+      ? devRoot.replace(/^[A-Za-z]:/, (d) => (d[0] === d[0].toUpperCase() ? d.toLowerCase() : d.toUpperCase()))
+      : devRoot;
+    const dupSamePid = await applyPluginUpdate({
+      pluginRoot: altDevRoot,
+      targetDir: targetRoot,
+      downloadUrl: 'https://codeload.github.com/vaszuevvas-coder/antigravity-model-router/zip/refs/tags/v4.0.6',
+      targetVersion: '4.0.6',
+      lang: 'en',
+    });
+    assert.equal(dupSamePid.alreadyRunning, true);
+
+    releaseDownload();
+    const firstDone = await inFlightPromise;
+    assert.equal(firstDone.ok, true);
+
+    // External disk change after finish must NOT be shadowed by stale activeJobs entry
+    const targetStatusFile = path.join(targetRoot, '.cache', 'plugin-update-status.json');
+    fs.writeFileSync(
+      targetStatusFile,
+      JSON.stringify({ ok: true, active: false, phase: 'done', targetVersion: '4.0.99', needsRestart: true }, null, 2),
+      'utf8'
+    );
+    const altTargetRoot = process.platform === 'win32'
+      ? targetRoot.replace(/^[A-Za-z]:/, (d) => (d[0] === d[0].toUpperCase() ? d.toLowerCase() : d.toUpperCase()))
+      : targetRoot;
+    const readStatus = getPluginUpdateStatus(altTargetRoot);
+    assert.equal(readStatus.targetVersion, '4.0.99');
+
+    // AUD-263: when statusPathsToClaim[0] fails lock acquisition and [1] hits lockConflict, [0] must NOT be overwritten
+    child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000)'], { windowsHide: true, stdio: 'ignore' });
+    const otherPid = child.pid;
+    assert.ok(Number.isInteger(otherPid) && otherPid > 0);
+
+    fs.mkdirSync(path.join(targetRoot, '.cache'), { recursive: true });
+    fs.writeFileSync(targetStatusFile, JSON.stringify({ active: true, sentinel: 'keep-target' }), 'utf8');
+    const targetLockDir = `${targetStatusFile}.lock`;
+    fs.mkdirSync(targetLockDir, { recursive: true });
+    fs.writeFileSync(path.join(targetLockDir, 'owner'), JSON.stringify({ pid: otherPid, ts: Date.now(), token: 'other' }), 'utf8');
+
+    const devStatusFile = path.join(devRoot, '.cache', 'plugin-update-status.json');
+    fs.mkdirSync(path.join(devRoot, '.cache'), { recursive: true });
+    fs.writeFileSync(
+      devStatusFile,
+      JSON.stringify({ active: true, appliedByPid: otherPid, updatedAt: Date.now(), targetVersion: '9.9.9' }),
+      'utf8'
+    );
+
+    const conflictRes = await applyPluginUpdate({
+      pluginRoot: devRoot,
+      targetDir: targetRoot,
+      downloadUrl: 'https://codeload.github.com/vaszuevvas-coder/antigravity-model-router/zip/refs/tags/v4.0.6',
+      targetVersion: '4.0.6',
+      lang: 'en',
+    });
+    assert.equal(conflictRes.alreadyRunning, true);
+    assert.equal(conflictRes.targetVersion, '9.9.9');
+    const preservedTarget = JSON.parse(fs.readFileSync(targetStatusFile, 'utf8'));
+    assert.equal(preservedTarget.sentinel, 'keep-target');
+  } finally {
+    if (child) {
+      try { child.kill(); } catch {}
+    }
+    fs.rmSync(devRoot, { recursive: true, force: true });
+    fs.rmSync(targetRoot, { recursive: true, force: true });
   }
 });
 

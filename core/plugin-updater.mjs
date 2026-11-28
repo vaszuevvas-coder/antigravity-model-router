@@ -61,6 +61,15 @@ export const PRESERVED_ROOT_ENTRIES = new Set([
 
 const activeJobs = new Map();
 
+function normJobKey(p = '') {
+  try {
+    const abs = resolve(String(p || ''));
+    return process.platform === 'win32' ? abs.toLowerCase() : abs;
+  } catch {
+    return String(p || '');
+  }
+}
+
 function resolvePluginRoot(pluginRoot = '') {
   const clean = typeof pluginRoot === 'string' ? pluginRoot.trim() : '';
   return clean ? resolve(clean) : DEFAULT_PLUGIN_ROOT;
@@ -616,11 +625,8 @@ function isRestartAlreadyCompleted(status, runtimeCtx = {}) {
  */
 export function getPluginUpdateStatus(pluginRoot = '', runtimeCtx = {}) {
   const root = resolvePluginRoot(pluginRoot);
-  const mem = activeJobs.get(root);
-  if (mem?.status) {
-    if (!mem.active && isRestartAlreadyCompleted(mem.status, runtimeCtx)) {
-      return clearPluginUpdateStatus(root);
-    }
+  const mem = activeJobs.get(normJobKey(root));
+  if (mem?.active === true && mem?.status) {
     return { ...mem.status };
   }
   const disk = safeReadJsonSync(getStatusFilePath(root), null, { selfHeal: false });
@@ -648,17 +654,23 @@ export function getPluginUpdateStatus(pluginRoot = '', runtimeCtx = {}) {
  */
 export function clearPluginUpdateStatus(pluginRoot = '') {
   const root = resolvePluginRoot(pluginRoot);
+  const rootKey = normJobKey(root);
   const idle = { ...createIdleStatus(root), dismissed: true, updatedAt: Date.now() };
-  const mem = activeJobs.get(root);
+  const mem = activeJobs.get(rootKey);
   if (mem && !mem.active) {
-    activeJobs.delete(root);
+    activeJobs.delete(rootKey);
   }
   try {
     atomicWriteJsonSync(getStatusFilePath(root), idle);
   } catch {}
   try {
     const safeTarget = resolveSafeInstallTarget(root);
-    if (safeTarget && resolve(safeTarget) !== resolve(root)) {
+    if (safeTarget && normJobKey(safeTarget) !== rootKey) {
+      const targetKey = normJobKey(safeTarget);
+      const targetMem = activeJobs.get(targetKey);
+      if (targetMem && !targetMem.active) {
+        activeJobs.delete(targetKey);
+      }
       atomicWriteJsonSync(getStatusFilePath(safeTarget), { ...idle, pluginRoot: safeTarget });
     }
   } catch {}
@@ -1244,7 +1256,10 @@ export async function applyPluginUpdate(options = {}) {
   const effectiveAppliedByPid = Number.isInteger(appliedByPid) && appliedByPid > 0 ? appliedByPid : process.pid;
 
   const root = resolvePluginRoot(pluginRoot);
-  const existingJob = activeJobs.get(root);
+  const installTarget = resolveSafeInstallTarget(root, targetDir);
+  const rootKey = normJobKey(root);
+  const targetKey = normJobKey(installTarget);
+  const existingJob = activeJobs.get(rootKey) || activeJobs.get(targetKey);
   if (existingJob?.active) {
     return { ...existingJob.status, alreadyRunning: true };
   }
@@ -1252,7 +1267,6 @@ export async function applyPluginUpdate(options = {}) {
   const cleanLang = normalizeLang(lang, 'ru');
   const isEn = cleanLang === 'en';
   const meta = readPluginMeta(root);
-  const installTarget = resolveSafeInstallTarget(root, targetDir);
 
   let effectiveDownloadUrl = typeof downloadUrl === 'string' ? downloadUrl.trim() : '';
   let effectiveVersion = typeof targetVersion === 'string' ? (parseSemver(targetVersion)?.version || targetVersion.trim()) : '';
@@ -1260,6 +1274,7 @@ export async function applyPluginUpdate(options = {}) {
   let effectiveChecksumUrl = typeof checksumUrl === 'string' ? checksumUrl.trim() : '';
 
   const now = Date.now();
+  const attemptId = `upd_${now}_${Math.random().toString(36).slice(2, 8)}`;
   const job = {
     active: true,
     status: {
@@ -1268,6 +1283,7 @@ export async function applyPluginUpdate(options = {}) {
       active: true,
       phase: 'downloading',
       percent: 10,
+      attemptId,
       installedTarget: installTarget,
       targetVersion: effectiveVersion || meta.version,
       appliedByPid: effectiveAppliedByPid,
@@ -1279,7 +1295,14 @@ export async function applyPluginUpdate(options = {}) {
       dismissed: false,
     },
   };
-  activeJobs.set(root, job);
+  activeJobs.set(rootKey, job);
+  if (targetKey !== rootKey) {
+    activeJobs.set(targetKey, job);
+  }
+  const releaseJobKeys = () => {
+    if (activeJobs.get(rootKey) === job) activeJobs.delete(rootKey);
+    if (activeJobs.get(targetKey) === job) activeJobs.delete(targetKey);
+  };
 
   const normStatusKey = (p) => (process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p));
   const targetStatusPath = getStatusFilePath(installTarget);
@@ -1291,6 +1314,7 @@ export async function applyPluginUpdate(options = {}) {
   let lockConflict = null;
   for (const statusPath of statusPathsToClaim) {
     let prevSnapshot = null;
+    let claimed = false;
     try {
       updateJsonAtomicSync(
         statusPath,
@@ -1308,22 +1332,31 @@ export async function applyPluginUpdate(options = {}) {
             lockConflict = { ...cur };
             return cur;
           }
+          claimed = true;
           return { ...job.status };
         }
       );
     } catch {
       // Safe fallback if lock path is temporarily unavailable
+      claimed = false;
     }
     if (lockConflict) {
       for (const prev of claimedLocks) {
         try {
-          atomicWriteJsonSync(prev.statusPath, prev.prevSnapshot || createIdleStatus(root));
+          updateJsonAtomicSync(
+            prev.statusPath,
+            () => createIdleStatus(root),
+            (cur) => (cur?.attemptId === attemptId ? (prev.prevSnapshot || createIdleStatus(root)) : cur)
+          );
         } catch {}
       }
-      activeJobs.delete(root);
+      job.active = false;
+      releaseJobKeys();
       return { ...lockConflict, alreadyRunning: true };
     }
-    claimedLocks.push({ statusPath, prevSnapshot });
+    if (claimed) {
+      claimedLocks.push({ statusPath, prevSnapshot });
+    }
   }
 
   const persistAllStatus = (nextStatus) => {
@@ -1638,6 +1671,7 @@ export async function applyPluginUpdate(options = {}) {
       return { ...job.status };
     } finally {
       job.active = false;
+      releaseJobKeys();
       if (tempWorkDir) {
         try {
           rmSync(tempWorkDir, { recursive: true, force: true });
