@@ -129,14 +129,19 @@ test('1. Guard Dock API (/api/guard-pulse, /api/guard-audit, /api/instincts/evol
 
   // Seed a promotable project instinct (3 observations -> readyForPromotion)
   const pattern = 'Always run buildPanelUi after editing ui-src templates';
+  let lastInstinct = null;
   for (let i = 0; i < 3; i++) {
-    knowledgeHub.recordInstinct({
+    lastInstinct = knowledgeHub.recordInstinct({
       workspaceRoot: wsDir,
       pattern,
-      category: 'workflow',
-      confidenceDelta: 0.25,
+      category: 'recipe',
+      deltaConfidence: 0.25,
     });
+    assert.equal(lastInstinct.ok, true);
   }
+  assert.equal(lastInstinct.category, 'recipe');
+  assert.ok(lastInstinct.confidence >= 0.75, `Expected confidence >= 0.75, got ${lastInstinct.confidence}`);
+  assert.equal(lastInstinct.evidenceCount, 3);
 
   invalidateGuardPulseCache();
 
@@ -430,10 +435,17 @@ test('5. /api/telemetry detects Health-Doctor issues even when sec.hw=false & in
     );
 
     // 5e. Re-enable ramCacheEnabled and call /api/health-doctor/fix
-    await reqJson(baseUrl, '/api/state', 'POST', { ramCacheEnabled: true, fast: true });
+    const reenableRes = await reqJson(baseUrl, '/api/state', 'POST', { ramCacheEnabled: true, fast: true });
+    assert.equal(reenableRes.status, 200);
+    assert.equal(reenableRes.data.ok, true);
     const fixRes = await reqJson(baseUrl, '/api/health-doctor/fix', 'POST', { fixAction: 'warm_ram_cache', rootDir: wsDir });
     assert.equal(fixRes.status, 200);
     assert.equal(fixRes.data.ok, true);
+    assert.ok(fixRes.data.applied >= 1, `Expected applied >= 1 for warm_ram_cache, got ${JSON.stringify(fixRes.data)}`);
+    assert.ok(
+      Array.isArray(fixRes.data.log) && fixRes.data.log.some((entry) => entry.action === 'warm_ram_cache' && entry.ok === true),
+      `Expected warm_ram_cache log entry ok:true, got ${JSON.stringify(fixRes.data.log)}`
+    );
   } finally {
     try { knowledgeHub.close(); } catch {}
     if (app) await app.close();

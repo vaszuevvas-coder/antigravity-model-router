@@ -160,9 +160,6 @@ function createTestSidecarAppClass() {
 
 function killBrowserProcess(proc) {
   if (!proc) return;
-  try {
-    if (!proc.killed) proc.kill('SIGKILL');
-  } catch {}
   if (process.platform === 'win32' && proc.pid) {
     try {
       execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
@@ -171,6 +168,9 @@ function killBrowserProcess(proc) {
       });
     } catch {}
   }
+  try {
+    if (!proc.killed) proc.kill('SIGKILL');
+  } catch {}
 }
 
 async function launchHeadlessBrowser(browserExe, userDataDir) {
@@ -188,63 +188,85 @@ async function launchHeadlessBrowser(browserExe, userDataDir) {
     windowsHide: true,
   });
 
-  const cdpPort = await new Promise((resolvePort, rejectPort) => {
-    let logs = '';
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      rejectPort(new Error(`Timed out waiting for DevTools URL:\n${logs}`));
-    }, 15000);
-    const onData = (chunk) => {
-      if (settled) return;
-      logs += chunk.toString('utf8');
-      const m = logs.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//i);
-      if (m) {
+  try {
+    const cdpPort = await new Promise((resolvePort, rejectPort) => {
+      let logs = '';
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        rejectPort(new Error(`Timed out waiting for DevTools URL:\n${logs}`));
+      }, 15000);
+      const onData = (chunk) => {
+        if (settled) return;
+        logs += chunk.toString('utf8');
+        const m = logs.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//i);
+        if (m) {
+          settled = true;
+          clearTimeout(timer);
+          resolvePort(Number(m[1]));
+        }
+      };
+      proc.stderr?.on('data', onData);
+      proc.stdout?.on('data', onData);
+      proc.once('error', (err) => {
+        if (settled) return;
         settled = true;
         clearTimeout(timer);
-        resolvePort(Number(m[1]));
-      }
-    };
-    proc.stderr?.on('data', onData);
-    proc.stdout?.on('data', onData);
-    proc.once('exit', (code) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      rejectPort(new Error(`Browser exited early (${code}):\n${logs}`));
+        rejectPort(err);
+      });
+      proc.once('exit', (code) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        rejectPort(new Error(`Browser exited early (${code}):\n${logs}`));
+      });
     });
-  });
 
-  let pageWsUrl = null;
-  for (let i = 0; i < 50 && !pageWsUrl; i++) {
-    try {
-      const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
-      if (res.ok) {
-        const targets = await res.json();
-        const page = Array.isArray(targets) ? targets.find((item) => item?.type === 'page' && item?.webSocketDebuggerUrl) : null;
-        if (page) {
-          pageWsUrl = page.webSocketDebuggerUrl;
-          break;
+    let pageWsUrl = null;
+    for (let i = 0; i < 50 && !pageWsUrl; i++) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
+        if (res.ok) {
+          const targets = await res.json();
+          const page = Array.isArray(targets) ? targets.find((item) => item?.type === 'page' && item?.webSocketDebuggerUrl) : null;
+          if (page) {
+            pageWsUrl = page.webSocketDebuggerUrl;
+            break;
+          }
         }
-      }
-    } catch {}
-    await new Promise((r) => setTimeout(r, 80));
-  }
-  if (!pageWsUrl) {
+      } catch {}
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    if (!pageWsUrl) {
+      throw new Error('Could not discover CDP page webSocketDebuggerUrl');
+    }
+    return { proc, pageWsUrl };
+  } catch (err) {
     killBrowserProcess(proc);
-    throw new Error('Could not discover CDP page webSocketDebuggerUrl');
+    throw err;
   }
-  return { proc, pageWsUrl };
 }
 
 async function connectCdp(wsUrl) {
   const ws = new WebSocket(wsUrl);
-  await new Promise((resolveOpen, rejectOpen) => {
-    const timer = setTimeout(() => rejectOpen(new Error('CDP connect timeout')), 10000);
-    ws.addEventListener('open', () => { clearTimeout(timer); resolveOpen(); }, { once: true });
-    ws.addEventListener('error', (err) => { clearTimeout(timer); rejectOpen(err?.error || new Error('CDP ws error')); }, { once: true });
-  });
+  try {
+    await new Promise((resolveOpen, rejectOpen) => {
+      const timer = setTimeout(() => {
+        try { ws.close(); } catch {}
+        rejectOpen(new Error('CDP connect timeout'));
+      }, 10000);
+      ws.addEventListener('open', () => { clearTimeout(timer); resolveOpen(); }, { once: true });
+      ws.addEventListener('error', (err) => {
+        clearTimeout(timer);
+        try { ws.close(); } catch {}
+        rejectOpen(err?.error || new Error('CDP ws error'));
+      }, { once: true });
+    });
+  } catch (err) {
+    try { ws.close(); } catch {}
+    throw err;
+  }
 
   let nextId = 1;
   const pending = new Map();
@@ -830,7 +852,7 @@ test('7. Regression: panel-telemetry-collectors hardening (error honesty, ISO da
   const prevPitfalls = panelRuntime.corePitfalls;
   const prevBayesian = panelRuntime.coreBayesian;
   const prevCompactor = panelRuntime.coreCompactor;
-  const prevShadowGuard = panelRuntime.coreShadowGuard;
+  const prevShadow = panelRuntime.coreShadow;
   const prevUserProfile = process.env.USERPROFILE;
   const prevHome = process.env.HOME;
 
@@ -919,10 +941,17 @@ test('7. Regression: panel-telemetry-collectors hardening (error honesty, ISO da
     }));
     process.env.USERPROFILE = fakeHome;
     process.env.HOME = fakeHome;
-    panelRuntime.coreShadowGuard = {};
+    panelRuntime.coreShadow = {
+      listCheckpoints: () => {
+        throw new Error('forced fallback test');
+      },
+    };
 
     const scopedZero = await safeListCheckpoints(8, projA);
     assert.deepEqual(scopedZero, [], 'Fallback must not leak proj-a-other or foreign checkpoints when proj-a has 0 checkpoints');
+    const scopedOther = await safeListCheckpoints(8, projOther);
+    assert.equal(scopedOther.length, 1, 'Fallback must return matching proj-a-other checkpoint');
+    assert.equal(scopedOther[0].id, 'cp-other');
     const limitZero = await safeListCheckpoints(0, projOther);
     assert.deepEqual(limitZero, [], 'limit=0 must return empty array');
 
@@ -1022,7 +1051,7 @@ test('7. Regression: panel-telemetry-collectors hardening (error honesty, ISO da
     panelRuntime.corePitfalls = prevPitfalls;
     panelRuntime.coreBayesian = prevBayesian;
     panelRuntime.coreCompactor = prevCompactor;
-    panelRuntime.coreShadowGuard = prevShadowGuard;
+    panelRuntime.coreShadow = prevShadow;
     if (prevUserProfile === undefined) delete process.env.USERPROFILE;
     else process.env.USERPROFILE = prevUserProfile;
     if (prevHome === undefined) delete process.env.HOME;

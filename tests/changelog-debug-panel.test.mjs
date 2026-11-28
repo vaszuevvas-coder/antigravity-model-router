@@ -21,9 +21,25 @@ import {
 } from '../core/debug-logger.mjs';
 import { startSidecarPanel } from '../sidecars/panel/server.mjs';
 import { buildPanelUi } from '../core/panel-ui-builder.mjs';
+import { knowledgeHub } from '../core/sqlite-knowledge-hub.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
+
+function assertNoHomedirLeak(serialized) {
+  const home = os.homedir();
+  const variants = new Set([
+    home,
+    JSON.stringify(home).slice(1, -1),
+    home.replace(/\\/g, '/'),
+  ]);
+  const haystack = process.platform === 'win32' ? String(serialized).toLowerCase() : String(serialized);
+  for (const v of variants) {
+    if (!v) continue;
+    const needle = process.platform === 'win32' ? v.toLowerCase() : v;
+    assert.equal(haystack.includes(needle), false, `Serialized payload leaked homedir variant: ${v}`);
+  }
+}
 
 function createMiniSidecarAppClass() {
   return class MiniSidecarApp {
@@ -50,9 +66,13 @@ function createMiniSidecarAppClass() {
       return this._server;
     }
     async close() {
-      if (this._server) {
-        await new Promise((resolve) => this._server.close(resolve));
-        this._server = null;
+      const srv = this._server;
+      this._server = null;
+      if (srv) {
+        if (typeof srv.closeAllConnections === 'function') {
+          try { srv.closeAllConnections(); } catch {}
+        }
+        await new Promise((resolve) => srv.close(resolve));
       }
     }
   };
@@ -174,6 +194,7 @@ test('2. debug-logger respects modes, rotates files, and redacts secrets & user 
     assert.equal(serialized.includes('ghp_' + '123456'), false);
     assert.equal(serialized.includes('should-redact'), false);
     assert.equal(serialized.includes(os.homedir()), false);
+    assertNoHomedirLeak(serialized);
     assert.ok(serialized.includes('<HOME>'));
     assert.ok(serialized.includes('[REDACTED]'));
 
@@ -297,21 +318,21 @@ test('3. Panel API routes (/api/plugin/changelog, /api/debug/*) and UI parity', 
     const exportText = JSON.stringify(exportRes.bundle);
     assert.equal(exportText.includes('abcdefghijklmnopqrstuvwxyz123456'), false);
     assert.equal(exportText.includes(os.homedir()), false);
+    assertNoHomedirLeak(exportText);
 
     const clearRes = await app._routes.get('/api/debug/clear').get('POST')({}, reqPost);
     assert.equal(clearRes.ok, true);
     assert.equal(clearRes.status.totalEntries, 0);
   } finally {
     if (app) await app.close();
+    try { knowledgeHub.close(); } catch {}
     if (prevIso === undefined) delete process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
     else process.env.TUNNEL_TEST_ISOLATE_INSTALLED = prevIso;
     if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
     else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
     if (prevCacheDir === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
-    try {
-      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 80 });
-    } catch {}
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 80 });
   }
 });
 

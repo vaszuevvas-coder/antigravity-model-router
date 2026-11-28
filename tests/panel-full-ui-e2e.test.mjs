@@ -1010,21 +1010,23 @@ test('1. Full Panel E2E: UI DOM click-through for themes, wizard, workspace, com
   const peerRel = path.relative(tmpRepo, peerRepo);
 
   const TestSidecarApp = createTestSidecarAppClass();
-  const app = await startSidecarPanel({ SidecarAppClass: TestSidecarApp, pluginRoot: e2ePluginDir });
-  assert.ok(app && app.port > 0);
-  const originUrl = `http://127.0.0.1:${app.port}`;
-
-  // Fetch live compiled HTML directly over HTTP from SidecarApp
-  const pageRes = await globalThis.fetch(`${originUrl}/`);
-  assert.equal(pageRes.status, 200);
-  const html = await pageRes.text();
-  assert.ok(html.includes('The Tunnel'));
-
-  const dom = createPanelDomHarness(html, originUrl, 'e2e-token', {
-    workspaceUris: [tmpRepo],
-  });
+  let app = null;
+  let dom = null;
 
   try {
+    app = await startSidecarPanel({ SidecarAppClass: TestSidecarApp, pluginRoot: e2ePluginDir });
+    assert.ok(app && app.port > 0);
+    const originUrl = `http://127.0.0.1:${app.port}`;
+
+    // Fetch live compiled HTML directly over HTTP from SidecarApp
+    const pageRes = await globalThis.fetch(`${originUrl}/`);
+    assert.equal(pageRes.status, 200);
+    const html = await pageRes.text();
+    assert.ok(html.includes('The Tunnel'));
+
+    dom = createPanelDomHarness(html, originUrl, 'e2e-token', {
+      workspaceUris: [tmpRepo],
+    });
     // Wait for initial init() -> refreshAll() -> renderPayload()
     await waitFor(() => dom.doc.getElementById('footerPluginVersion').textContent.includes(PKG_VERSION));
 
@@ -1234,7 +1236,9 @@ test('1. Full Panel E2E: UI DOM click-through for themes, wizard, workspace, com
     offBtn.click();
     await waitFor(() => loadState().skillModes?.[firstSkillId] === 'off');
     const prunedWithOff = classifyTaskAndPruneTools('Помоги по проекту', loadState(), { skillIndexWarm: false, semanticSkills: [] });
-    assert.ok(prunedWithOff.allowedHint.includes(firstSkillId));
+    const escapedSkillId = firstSkillId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    assert.match(prunedWithOff.allowedHint, new RegExp(`\\[Disabled Skills:[^\\]]*(?:[,\\s:])${escapedSkillId}(?=[,\\s\\]])`));
+    assert.doesNotMatch(prunedWithOff.allowedHint, new RegExp(`\\[(?:Semantic )?Skill Match:[^\\]]*${escapedSkillId}(?=[\\s\\](])`));
 
     dom.doc.querySelector('[data-action="resetAllSkillsToAuto"]').click();
     await waitFor(() => Object.keys(loadState().skillModes || {}).length === 0);
@@ -1633,7 +1637,7 @@ test('1. Full Panel E2E: UI DOM click-through for themes, wizard, workspace, com
     await dom.waitIdle();
   } finally {
     if (dom) dom.destroy();
-    await app.close();
+    if (app) await app.close();
   }
 });
 
@@ -1644,12 +1648,14 @@ test('1. Full Panel E2E: UI DOM click-through for themes, wizard, workspace, com
 test('2. All 56 Boolean Toggles: UI checkbox sync, server persistence & real downstream module effects', async () => {
   const tmpRepo = makeTempGitRepo('amr-e2e-toggles-');
   const TestSidecarApp = createTestSidecarAppClass();
-  const app = await startSidecarPanel({ SidecarAppClass: TestSidecarApp, pluginRoot: e2ePluginDir });
-  const originUrl = `http://127.0.0.1:${app.port}`;
-  const html = fs.readFileSync(UI_HTML_PATH, 'utf8');
-  const dom = createPanelDomHarness(html, originUrl, 'e2e-token-2', { workspaceUris: [tmpRepo] });
+  let app = null;
+  let dom = null;
 
   try {
+    app = await startSidecarPanel({ SidecarAppClass: TestSidecarApp, pluginRoot: e2ePluginDir });
+    const originUrl = `http://127.0.0.1:${app.port}`;
+    const html = fs.readFileSync(UI_HTML_PATH, 'utf8');
+    dom = createPanelDomHarness(html, originUrl, 'e2e-token-2', { workspaceUris: [tmpRepo] });
     await waitFor(
       () => Boolean(vm.runInContext('Boolean(lastPayloadCache && currentState && typeof currentState.showBadge === "boolean")', dom.ctx)),
       5000,
@@ -1814,7 +1820,7 @@ test('2. All 56 Boolean Toggles: UI checkbox sync, server persistence & real dow
     assert.equal(dom.doc.getElementById('safetyContoursCountBadge').textContent, '11/12');
   } finally {
     if (dom) dom.destroy();
-    await app.close();
+    if (app) await app.close();
   }
 });
 
@@ -1860,18 +1866,20 @@ test('3. Multi-Chat Stats Aggregation: collectTelemetry sums multiple chat trans
 test('4. Audit v3.32.1 regression: updateState merges panelCollapsedCards patches and rolls back to pre-optimistic snapshot on HTTP 500', async () => {
   const tmpRepo = makeTempGitRepo('amr-e2e-rollback-');
   const TestSidecarApp = createTestSidecarAppClass();
-  const app = await startSidecarPanel({ SidecarAppClass: TestSidecarApp, pluginRoot: e2ePluginDir });
-  assert.ok(app && app.port > 0);
-  const originUrl = `http://127.0.0.1:${app.port}`;
-  const htmlRes = await globalThis.fetch(`${originUrl}/`);
-  assert.equal(htmlRes.status, 200);
-  const html = await htmlRes.text();
-
-  const dom = createPanelDomHarness(html, originUrl, 'e2e-token-4', {
-    workspaceUris: [tmpRepo],
-  });
+  let app = null;
+  let dom = null;
 
   try {
+    app = await startSidecarPanel({ SidecarAppClass: TestSidecarApp, pluginRoot: e2ePluginDir });
+    assert.ok(app && app.port > 0);
+    const originUrl = `http://127.0.0.1:${app.port}`;
+    const htmlRes = await globalThis.fetch(`${originUrl}/`);
+    assert.equal(htmlRes.status, 200);
+    const html = await htmlRes.text();
+
+    dom = createPanelDomHarness(html, originUrl, 'e2e-token-4', {
+      workspaceUris: [tmpRepo],
+    });
     await waitFor(
       () => Boolean(vm.runInContext('Boolean(lastPayloadCache && currentState && typeof currentState.showBadge === "boolean")', dom.ctx)),
       5000,
@@ -1929,7 +1937,7 @@ test('4. Audit v3.32.1 regression: updateState merges panelCollapsedCards patche
     assert.equal(vm.runInContext('currentState.panelViewMode', dom.ctx), 'full');
   } finally {
     if (dom) dom.destroy();
-    await app.close();
+    if (app) await app.close();
   }
 });
 
@@ -1940,19 +1948,21 @@ test('4. Audit v3.32.1 regression: updateState merges panelCollapsedCards patche
 test('5. Panel Full-only lock: no Lite/Full switcher, adaptive Full telemetry & Crimson Rail active button contrast', async () => {
   const tmpRepo = makeTempGitRepo('amr-e2e-full-lock-');
   const TestSidecarApp = createTestSidecarAppClass();
-  const app = await startSidecarPanel({ SidecarAppClass: TestSidecarApp, pluginRoot: e2ePluginDir });
-  assert.ok(app && app.port > 0);
-  const originUrl = `http://127.0.0.1:${app.port}`;
-
-  const htmlRes = await globalThis.fetch(`${originUrl}/`);
-  assert.equal(htmlRes.status, 200);
-  const html = await htmlRes.text();
-
-  const dom = createPanelDomHarness(html, originUrl, 'e2e-token-5', {
-    workspaceUris: [tmpRepo],
-  });
+  let app = null;
+  let dom = null;
 
   try {
+    app = await startSidecarPanel({ SidecarAppClass: TestSidecarApp, pluginRoot: e2ePluginDir });
+    assert.ok(app && app.port > 0);
+    const originUrl = `http://127.0.0.1:${app.port}`;
+
+    const htmlRes = await globalThis.fetch(`${originUrl}/`);
+    assert.equal(htmlRes.status, 200);
+    const html = await htmlRes.text();
+
+    dom = createPanelDomHarness(html, originUrl, 'e2e-token-5', {
+      workspaceUris: [tmpRepo],
+    });
     await waitFor(
       () => Boolean(vm.runInContext('Boolean(lastPayloadCache && currentState && typeof currentState.showBadge === "boolean")', dom.ctx)),
       5000,
@@ -2001,7 +2011,7 @@ test('5. Panel Full-only lock: no Lite/Full switcher, adaptive Full telemetry & 
     );
   } finally {
     if (dom) dom.destroy();
-    await app.close();
+    if (app) await app.close();
   }
 });
 
@@ -2012,19 +2022,21 @@ test('5. Panel Full-only lock: no Lite/Full switcher, adaptive Full telemetry & 
 test('6. Wave 1 UX: card header drag vs click collapse, Setup Doctor rescan & auto-collapse, adaptive UI scale 1080p/2K/4K', async () => {
   const tmpRepo = makeTempGitRepo('amr-e2e-wave1-');
   const TestSidecarApp = createTestSidecarAppClass();
-  const app = await startSidecarPanel({ SidecarAppClass: TestSidecarApp, pluginRoot: e2ePluginDir });
-  assert.ok(app && app.port > 0);
-  const originUrl = `http://127.0.0.1:${app.port}`;
-
-  const htmlRes = await globalThis.fetch(`${originUrl}/`);
-  assert.equal(htmlRes.status, 200);
-  const html = await htmlRes.text();
-
-  const dom = createPanelDomHarness(html, originUrl, 'e2e-token-6', {
-    workspaceUris: [tmpRepo],
-  });
+  let app = null;
+  let dom = null;
 
   try {
+    app = await startSidecarPanel({ SidecarAppClass: TestSidecarApp, pluginRoot: e2ePluginDir });
+    assert.ok(app && app.port > 0);
+    const originUrl = `http://127.0.0.1:${app.port}`;
+
+    const htmlRes = await globalThis.fetch(`${originUrl}/`);
+    assert.equal(htmlRes.status, 200);
+    const html = await htmlRes.text();
+
+    dom = createPanelDomHarness(html, originUrl, 'e2e-token-6', {
+      workspaceUris: [tmpRepo],
+    });
     await waitFor(
       () => Boolean(vm.runInContext('Boolean(lastPayloadCache && currentState && typeof currentState.showBadge === "boolean")', dom.ctx)),
       5000,
@@ -2131,7 +2143,7 @@ test('6. Wave 1 UX: card header drag vs click collapse, Setup Doctor rescan & au
     assert.equal(dom.doc.documentElement.style.getPropertyValue('--panel-ui-scale'), '1.15');
   } finally {
     if (dom) dom.destroy();
-    await app.close();
+    if (app) await app.close();
   }
 });
 
@@ -2205,17 +2217,19 @@ test('7. Wave 2 UX: banner workspace switcher, unscoped "Без проекта" 
 
   // 3. Panel DOM: workspace switcher in #smartProjectBanner, unscoped chats visible when pinned, waiting_user jump
   const TestSidecarApp = createTestSidecarAppClass();
-  const app = await startSidecarPanel({ SidecarAppClass: TestSidecarApp, pluginRoot: e2ePluginDir });
-  assert.ok(app && app.port > 0);
-  const originUrl = `http://127.0.0.1:${app.port}`;
-  const htmlRes = await globalThis.fetch(`${originUrl}/`);
-  const html = await htmlRes.text();
-
-  const dom = createPanelDomHarness(html, originUrl, 'e2e-token-w2', {
-    workspaceUris: [pathToFileURL(tmpRepoA).href, pathToFileURL(tmpRepoB).href],
-  });
+  let app = null;
+  let dom = null;
 
   try {
+    app = await startSidecarPanel({ SidecarAppClass: TestSidecarApp, pluginRoot: e2ePluginDir });
+    assert.ok(app && app.port > 0);
+    const originUrl = `http://127.0.0.1:${app.port}`;
+    const htmlRes = await globalThis.fetch(`${originUrl}/`);
+    const html = await htmlRes.text();
+
+    dom = createPanelDomHarness(html, originUrl, 'e2e-token-w2', {
+      workspaceUris: [pathToFileURL(tmpRepoA).href, pathToFileURL(tmpRepoB).href],
+    });
     await waitFor(
       () => Boolean(vm.runInContext('Boolean(lastPayloadCache && currentState && typeof currentState.showBadge === "boolean")', dom.ctx)),
       5000,
@@ -2325,7 +2339,7 @@ test('7. Wave 2 UX: banner workspace switcher, unscoped "Без проекта" 
     assert.equal(toggledCids.length, 2, 'Clicking normal running chat row must not call toggleConversation');
   } finally {
     if (dom) dom.destroy();
-    await app.close();
+    if (app) await app.close();
   }
 });
 

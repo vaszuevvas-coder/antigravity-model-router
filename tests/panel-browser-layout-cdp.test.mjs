@@ -183,9 +183,6 @@ function createTestSidecarAppClass() {
 
 function killBrowserProcess(proc) {
   if (!proc) return;
-  try {
-    if (!proc.killed) proc.kill('SIGKILL');
-  } catch {}
   if (process.platform === 'win32' && proc.pid) {
     try {
       execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
@@ -194,6 +191,9 @@ function killBrowserProcess(proc) {
       });
     } catch {}
   }
+  try {
+    if (!proc.killed) proc.kill('SIGKILL');
+  } catch {}
 }
 
 async function launchHeadlessBrowser(browserExe, userDataDir) {
@@ -213,77 +213,81 @@ async function launchHeadlessBrowser(browserExe, userDataDir) {
     windowsHide: true,
   });
 
-  const devToolsUrl = await new Promise((resolveUrl, rejectUrl) => {
-    let logs = '';
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      rejectUrl(new Error(`Timed out waiting for DevTools listening URL. Output:\n${logs}`));
-    }, 15000);
+  try {
+    const devToolsUrl = await new Promise((resolveUrl, rejectUrl) => {
+      let logs = '';
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        rejectUrl(new Error(`Timed out waiting for DevTools listening URL. Output:\n${logs}`));
+      }, 15000);
 
-    const onData = (chunk) => {
-      if (settled) return;
-      logs += chunk.toString('utf8');
-      const m = logs.match(/DevTools listening on (ws:\/\/127\.0\.0\.1:(\d+)\/[^\s\r\n]+)/i);
-      if (m) {
+      const onData = (chunk) => {
+        if (settled) return;
+        logs += chunk.toString('utf8');
+        const m = logs.match(/DevTools listening on (ws:\/\/127\.0\.0\.1:(\d+)\/[^\s\r\n]+)/i);
+        if (m) {
+          settled = true;
+          clearTimeout(timer);
+          resolveUrl({ wsBrowserUrl: m[1], cdpPort: Number(m[2]) });
+        }
+      };
+
+      proc.stderr?.on('data', onData);
+      proc.stdout?.on('data', onData);
+      proc.once('error', (err) => {
+        if (settled) return;
         settled = true;
         clearTimeout(timer);
-        resolveUrl({ wsBrowserUrl: m[1], cdpPort: Number(m[2]) });
-      }
-    };
-
-    proc.stderr?.on('data', onData);
-    proc.stdout?.on('data', onData);
-    proc.once('error', (err) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      rejectUrl(err);
+        rejectUrl(err);
+      });
+      proc.once('exit', (code, signal) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        rejectUrl(new Error(`Browser exited early (code=${code}, signal=${signal}). Output:\n${logs}`));
+      });
     });
-    proc.once('exit', (code, signal) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      rejectUrl(new Error(`Browser exited early (code=${code}, signal=${signal}). Output:\n${logs}`));
-    });
-  });
 
-  const listUrl = `http://127.0.0.1:${devToolsUrl.cdpPort}/json/list`;
-  let pageWsUrl = null;
-  const deadline = Date.now() + 8000;
-  while (Date.now() < deadline && !pageWsUrl) {
-    try {
-      const res = await fetch(listUrl);
-      if (res.ok) {
-        const targets = await res.json();
-        const pageTarget = Array.isArray(targets)
-          ? targets.find((item) => item?.type === 'page' && item?.webSocketDebuggerUrl)
-          : null;
-        if (pageTarget) {
-          pageWsUrl = pageTarget.webSocketDebuggerUrl;
-          break;
+    const listUrl = `http://127.0.0.1:${devToolsUrl.cdpPort}/json/list`;
+    let pageWsUrl = null;
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline && !pageWsUrl) {
+      try {
+        const res = await fetch(listUrl);
+        if (res.ok) {
+          const targets = await res.json();
+          const pageTarget = Array.isArray(targets)
+            ? targets.find((item) => item?.type === 'page' && item?.webSocketDebuggerUrl)
+            : null;
+          if (pageTarget) {
+            pageWsUrl = pageTarget.webSocketDebuggerUrl;
+            break;
+          }
         }
-      }
-    } catch {}
-    await new Promise((r) => setTimeout(r, 80));
-  }
-
-  if (!pageWsUrl) {
-    const newRes = await fetch(`http://127.0.0.1:${devToolsUrl.cdpPort}/json/new?about:blank`, { method: 'PUT' })
-      .catch(() => fetch(`http://127.0.0.1:${devToolsUrl.cdpPort}/json/new?about:blank`));
-    if (newRes?.ok) {
-      const target = await newRes.json();
-      pageWsUrl = target?.webSocketDebuggerUrl || null;
+      } catch {}
+      await new Promise((r) => setTimeout(r, 80));
     }
-  }
 
-  if (!pageWsUrl) {
+    if (!pageWsUrl) {
+      const newRes = await fetch(`http://127.0.0.1:${devToolsUrl.cdpPort}/json/new?about:blank`, { method: 'PUT' })
+        .catch(() => fetch(`http://127.0.0.1:${devToolsUrl.cdpPort}/json/new?about:blank`));
+      if (newRes?.ok) {
+        const target = await newRes.json();
+        pageWsUrl = target?.webSocketDebuggerUrl || null;
+      }
+    }
+
+    if (!pageWsUrl) {
+      throw new Error('Could not discover CDP page webSocketDebuggerUrl');
+    }
+
+    return { proc, cdpPort: devToolsUrl.cdpPort, pageWsUrl };
+  } catch (err) {
     killBrowserProcess(proc);
-    throw new Error('Could not discover CDP page webSocketDebuggerUrl');
+    throw err;
   }
-
-  return { proc, cdpPort: devToolsUrl.cdpPort, pageWsUrl };
 }
 
 async function connectCdpClient(wsUrl) {
@@ -1031,6 +1035,12 @@ test('Real Headless Chromium/Edge CDP: narrow 320x700 panel layout, scroll, coll
     assert.equal(ramMissAudit.afterMissSnap.ramPct, ramMissAudit.activeSnap.ramPct, 'Transient active:false must preserve RAM pct');
 
     // Phase 2 Variant C: verify left mini-rail 4 Full tabs + All, embedded progress & draggable Guard Dock/Preset bar fit 320px viewport
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 320,
+      height: 720,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
     const phase2LayoutAudit = await cdp.evaluate(async () => {
       const cw = document.documentElement.clientWidth;
       const tabs = ['cockpit', 'behavior', 'economy', 'hardware', 'bugs', 'memory', 'settings'];
@@ -1059,6 +1069,7 @@ test('Real Headless Chromium/Edge CDP: narrow 320x700 panel layout, scroll, coll
     assert.equal(phase2LayoutAudit.presetParentId, 'fullTabsBar', '#unifiedPresetBar must be pinned in #fullTabsBar');
     assert.equal(phase2LayoutAudit.guardDragHandle, false, '#fullGuardRailWrap must NOT have drag handle when pinned');
     assert.equal(phase2LayoutAudit.presetDragHandle, false, '#unifiedPresetBar must NOT have drag handle when pinned');
+    assert.equal(phase2LayoutAudit.cw, 320, 'phase2LayoutAudit must run at 320px viewport width');
     assert.ok(phase2LayoutAudit.railRight <= phase2LayoutAudit.cw + 2, `Left rail overflowed 320px: ${phase2LayoutAudit.railRight}`);
     for (const m of phase2LayoutAudit.tabMetrics) {
       assert.equal(m.bodyTab, m.tab, `Tab button must switch data-full-tab to ${m.tab}`);
@@ -1259,7 +1270,7 @@ test('Real Headless Chromium/Edge CDP: narrow 320x700 panel layout, scroll, coll
     }
 
     try {
-      fs.rmSync(tmpUserDataDir, { recursive: true, force: true });
+      fs.rmSync(tmpUserDataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 80 });
     } catch {}
   }
 });

@@ -1322,25 +1322,73 @@ test('21. Migrated Stress Contracts: v3.7 P0/P1 Sidecar/GPU/Security & v3.8 CPU 
 
 test('discoverSkills filters disabled/unregistered plugins, translates migrate-agent-settings & backup counts state keys', async () => {
   const { discoverSkills } = await import('../sidecars/panel/server.mjs');
+  const { panelRuntime } = await import('../sidecars/panel/lib/panel-state-skills.mjs');
   const { backupRouterProfile } = await import('../core/router-cli.mjs');
 
-  const skills = discoverSkills(ROOT_DIR);
-  assert.ok(Array.isArray(skills) && skills.length > 0);
-  const migrateSkill = skills.find((s) => s.id === 'migrate-agent-settings');
-  if (migrateSkill) {
-    assert.notEqual(migrateSkill.title, 'migrate-agent-settings');
-  }
-  const untranslatedBuiltin = skills.filter((s) => s.source === 'Встроенный' && s.title === s.id);
-  assert.deepEqual(untranslatedBuiltin, []);
-  assert.equal(skills.some((s) => s.id === 'cinecode-filmmaker'), false);
-
+  const fakeHome = makeTempDir('amr-skills-home-');
+  const prevUserProfile = process.env.USERPROFILE;
+  const prevHome = process.env.HOME;
   const tmpBackup = path.join(os.tmpdir(), `amr-backup-test-${process.pid}-${Date.now()}.json`);
   try {
+    fs.mkdirSync(path.join(fakeHome, '.gemini', 'config', 'plugins', 'disabled-plug', 'skills', 'cinecode-filmmaker'), { recursive: true });
+    fs.mkdirSync(path.join(fakeHome, '.gemini', 'config', 'plugins', 'unregistered-plug', 'skills', 'unregistered-skill'), { recursive: true });
+    fs.mkdirSync(path.join(fakeHome, '.gemini', 'antigravity', 'builtin', 'skills', 'migrate-agent-settings'), { recursive: true });
+    fs.writeFileSync(
+      path.join(fakeHome, '.gemini', 'config', 'config.json'),
+      JSON.stringify({ plugins: { 'disabled-plug': { enabled: false }, 'enabled-plug': { enabled: true } } }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(fakeHome, '.gemini', 'config', 'plugins', 'disabled-plug', 'plugin.json'),
+      JSON.stringify({ name: 'disabled-plug' }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(fakeHome, '.gemini', 'config', 'plugins', 'disabled-plug', 'skills', 'cinecode-filmmaker', 'SKILL.md'),
+      '---\nname: cinecode-filmmaker\ndescription: Disabled plugin skill\n---\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(fakeHome, '.gemini', 'config', 'plugins', 'unregistered-plug', 'plugin.json'),
+      JSON.stringify({ name: 'unregistered-plug' }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(fakeHome, '.gemini', 'config', 'plugins', 'unregistered-plug', 'skills', 'unregistered-skill', 'SKILL.md'),
+      '---\nname: unregistered-skill\ndescription: Unregistered plugin skill\n---\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(fakeHome, '.gemini', 'antigravity', 'builtin', 'skills', 'migrate-agent-settings', 'SKILL.md'),
+      '---\nname: migrate-agent-settings\ndescription: Migrate settings\n---\n',
+      'utf8'
+    );
+
+    process.env.USERPROFILE = fakeHome;
+    process.env.HOME = fakeHome;
+    panelRuntime.discoverSkillsCache = { ts: 0, ws: '', value: null };
+
+    const skills = discoverSkills(ROOT_DIR);
+    assert.ok(Array.isArray(skills) && skills.length > 0);
+    const migrateSkill = skills.find((s) => s.id === 'migrate-agent-settings');
+    assert.ok(migrateSkill, 'migrate-agent-settings must be discovered in isolated fakeHome');
+    assert.notEqual(migrateSkill.title, 'migrate-agent-settings');
+    const untranslatedBuiltin = skills.filter((s) => s.source === 'Встроенный' && s.title === s.id);
+    assert.deepEqual(untranslatedBuiltin, []);
+    assert.equal(skills.some((s) => s.id === 'cinecode-filmmaker'), false);
+    assert.equal(skills.some((s) => s.id === 'unregistered-skill'), false);
+
     const bRes = backupRouterProfile(tmpBackup, { allowArbitraryPath: true });
     assert.equal(bRes.ok, true);
     assert.ok(bRes.keysSaved >= 50, `Expected keysSaved >= 50, got ${bRes.keysSaved}`);
     assert.ok((bRes.sectionsSaved || 0) >= 1);
   } finally {
+    panelRuntime.discoverSkillsCache = { ts: 0, ws: '', value: null };
+    if (prevUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = prevUserProfile;
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    fs.rmSync(fakeHome, { recursive: true, force: true });
     if (fs.existsSync(tmpBackup)) fs.rmSync(tmpBackup, { force: true });
   }
 });

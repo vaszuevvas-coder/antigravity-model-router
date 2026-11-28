@@ -1,3 +1,4 @@
+import { makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -7,21 +8,22 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
-
 import { diagnoseRuntimeHealth, applyHealthDoctorFix } from '../core/health-doctor.mjs';
 import { createShadowWorktree, listShadowWorktrees, discardShadowWorktree } from '../core/shadow-worktree.mjs';
 import { RamMemoryEngine } from '../core/ram-memory-engine.mjs';
 import { dispatchIpcRoute } from '../core/ram-memory-mcp.mjs';
+import { knowledgeHub } from '../core/sqlite-knowledge-hub.mjs';
 import { collectRoiTimeline } from '../sidecars/panel/lib/panel-telemetry-collectors.mjs';
 import { startSidecarPanel, DEFAULT_STATE } from '../sidecars/panel/server.mjs';
 import { buildPanelUi } from '../core/panel-ui-builder.mjs';
+
+registerSuiteLifecycle(test);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 
 function makeTmpDir(prefix = 'amr-s2-') {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return makeTempDir(prefix);
 }
 
 function createTestSidecarAppClass() {
@@ -264,17 +266,18 @@ test('3. Sidecar /api/state (roiTimeline), /api/health-doctor, /api/health-docto
   const prevState = process.env.TUNNEL_TEST_STATE_PATH;
   const prevCache = process.env.TUNNEL_CACHE_DIR;
   const prevIso = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
-  const statePath = path.join(tmpDir, 'router-state.json');
-  const cacheDir = path.join(tmpDir, '.cache');
-  fs.mkdirSync(cacheDir, { recursive: true });
-  fs.writeFileSync(path.join(tmpDir, 'plugin.json'), JSON.stringify({ name: 'antigravity-model-router', version: '4.0.9' }), 'utf8');
-  fs.writeFileSync(statePath, JSON.stringify({ ...DEFAULT_STATE, onboardingCompleted: true }, null, 2));
-  process.env.TUNNEL_TEST_STATE_PATH = statePath;
-  process.env.TUNNEL_CACHE_DIR = cacheDir;
-  process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
-
-  const app = await startSidecarPanel({ port: 0, SidecarAppClass: createTestSidecarAppClass(), pluginRoot: tmpDir });
+  let app = null;
   try {
+    const statePath = path.join(tmpDir, 'router-state.json');
+    const cacheDir = path.join(tmpDir, '.cache');
+    fs.mkdirSync(cacheDir, { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'plugin.json'), JSON.stringify({ name: 'antigravity-model-router', version: '4.0.9' }), 'utf8');
+    fs.writeFileSync(statePath, JSON.stringify({ ...DEFAULT_STATE, onboardingCompleted: true }, null, 2));
+    process.env.TUNNEL_TEST_STATE_PATH = statePath;
+    process.env.TUNNEL_CACHE_DIR = cacheDir;
+    process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+
+    app = await startSidecarPanel({ port: 0, SidecarAppClass: createTestSidecarAppClass(), pluginRoot: tmpDir });
     const baseUrl = `http://127.0.0.1:${app.port}`;
     const headers = { 'Content-Type': 'application/json', 'X-Router-Panel': 'antigravity-v38' };
 
@@ -306,7 +309,10 @@ test('3. Sidecar /api/state (roiTimeline), /api/health-doctor, /api/health-docto
     assert.equal(fixJson.ok, true);
     assert.ok(Array.isArray(fixJson.log));
   } finally {
-    await app.close();
+    if (app) {
+      try { await app.close(); } catch {}
+    }
+    try { knowledgeHub.close(); } catch {}
     if (prevState === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
     else process.env.TUNNEL_TEST_STATE_PATH = prevState;
     if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
@@ -359,13 +365,26 @@ test('4. Health-Doctor cleans stale .tmp files & build-showroom strips UTF-8 BOM
 
 test('5. Health-Doctor recognizes active RAM workspaces shape and IPC POST /warm warms daemon', async () => {
   const tmpDir = makeTmpDir('amr-s2-ram-warm-');
-  const ram = new RamMemoryEngine({ budgetMb: 512 });
+  const prevState = process.env.TUNNEL_TEST_STATE_PATH;
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  const ram = new RamMemoryEngine({ budgetMb: 512, sqliteKnowledgeEnabled: false });
   try {
+    const cacheDir = path.join(tmpDir, '.cache');
+    const statePath = path.join(tmpDir, 'router-state.json');
+    fs.mkdirSync(cacheDir, { recursive: true });
+    fs.writeFileSync(
+      statePath,
+      JSON.stringify({ ...DEFAULT_STATE, gpuEnabled: false, gpuSemanticSearch: false, ramCacheEnabled: true }, null, 2),
+      'utf8'
+    );
+    process.env.TUNNEL_TEST_STATE_PATH = statePath;
+    process.env.TUNNEL_CACHE_DIR = cacheDir;
+
     fs.writeFileSync(path.join(tmpDir, 'sample.mjs'), 'export const hello = (x) => x + 1;\n', 'utf8');
 
     const warmDiag = diagnoseRuntimeHealth({
       workspaceRoot: tmpDir,
-      cacheDir: tmpDir,
+      cacheDir,
       state: { ramCacheEnabled: true, gpuEnabled: false },
       ramStatus: { enabled: true, active: true, workspaces: [{ workspace: tmpDir, files: 120 }] },
     });
@@ -374,7 +393,7 @@ test('5. Health-Doctor recognizes active RAM workspaces shape and IPC POST /warm
 
     const coldDiag = diagnoseRuntimeHealth({
       workspaceRoot: tmpDir,
-      cacheDir: tmpDir,
+      cacheDir,
       state: { ramCacheEnabled: true, gpuEnabled: false },
       ramStatus: { enabled: true, active: true, workspaces: [] },
     });
@@ -384,7 +403,7 @@ test('5. Health-Doctor recognizes active RAM workspaces shape and IPC POST /warm
     const fixRes = await applyHealthDoctorFix({
       fixAction: 'warm_ram_cache',
       workspaceRoot: tmpDir,
-      cacheDir: tmpDir,
+      cacheDir,
       state: { ramCacheEnabled: true, gpuEnabled: false },
       warmRamFn: async () => ({ ok: true, filesLoaded: 42 }),
     });
@@ -404,6 +423,11 @@ test('5. Health-Doctor recognizes active RAM workspaces shape and IPC POST /warm
     assert.ok(ipcRes.body.filesCached >= 1);
   } finally {
     try { ram.close(); } catch {}
+    try { knowledgeHub.close(); } catch {}
+    if (prevState === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevState;
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 60 });
   }
 });
