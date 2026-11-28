@@ -1232,3 +1232,250 @@ test('AUD-614, AUD-612, AUD-613, AUD-615: Smart Composer RAG clear race, @-menu 
   assert.ok(compSrc.includes('resultStr.length > 7.5 * 1024 * 1024'));
   assert.ok(compSrc.includes("res.json().catch(function () { return null; })"));
 });
+
+test('AUD-617, AUD-618, AUD-616: project graph force redraw when settled, empty-nodes state clear, and sym: focus unwrapping', async () => {
+  const pgSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/07-project-graph.js'), 'utf8');
+
+  let drawCalls = 0;
+  let loadCalls = 0;
+  let fetchMode = 'empty';
+  const emptyEl = { style: { display: 'none' } };
+  const emptyTitle = { textContent: '' };
+  const emptySub = { textContent: '' };
+
+  const ctx = vm.createContext({
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Math,
+    Map,
+    Set,
+    URLSearchParams,
+    Promise,
+    JSON,
+    pgState: {
+      open: true,
+      layoutMode: 'force',
+      alpha: 0,
+      rafId: 0,
+      dragMode: '',
+      lens: 'arch',
+      edges: [{ source: { id: 'a' }, target: { id: 'b' } }],
+      nodes: [{ id: 'a', label: 'a' }],
+      nodeById: new Map([['a', { id: 'a', label: 'a' }], ['sym:src/app.js#run:10', { id: 'sym:src/app.js#run:10', isSymbol: true, file: 'src/app.js' }]]),
+      inNeighbors: new Map([['a', []]]),
+      outNeighbors: new Map([['a', []]]),
+      selectedNodeId: 'a',
+      hoveredNodeId: 'a',
+      layeredColumns: [[{ id: 'a' }]],
+      layerHeaderRects: [{ tier: 0 }],
+      spatialTree: { root: {} },
+      viewLevel: 'symbols',
+      symbolReturnLevel: 'files',
+      symbolFile: 'src/app.js',
+      symbolGraphData: { nodes: [] },
+      symbolLoading: true,
+      symbolSeq: 0,
+      fetchSeq: 0,
+      mode: 'global',
+      focusFile: '',
+      drillFolder: '',
+      rawGraphData: null,
+      graphData: null,
+      workspaceRoot: 'C:\\ws',
+      autoWorkspace: '',
+      includeTests: true,
+      includeDocs: false,
+      maxNodes: 220,
+      edgeBundling: true,
+      gitDiffLoaded: true,
+      churnLoaded: true,
+    },
+    pgPrefersReducedMotion: () => false,
+    pgDrawGraph() { drawCalls += 1; },
+    pgStopLoop() { ctx.pgState.rafId = 0; },
+    pgTickFrame() {},
+    pgRenderToolbarAndStats() {},
+    pgRenderClusterPills() {},
+    pgRenderInspector() {},
+    pgAppendWorkspaceParam() {},
+    pgHydrateSimulation() {},
+    pgResolveFileTargetFromNode(id) {
+      const n = ctx.pgState.nodeById.get(id);
+      return (n && n.isSymbol) ? n.file : id;
+    },
+    flashStatus() {},
+    L: (ru, en) => en,
+    document: {
+      visibilityState: 'visible',
+      getElementById(id) {
+        if (id === 'pgEmptyState') return emptyEl;
+        if (id === 'pgEmptyTitle') return emptyTitle;
+        if (id === 'pgEmptySub') return emptySub;
+        return null;
+      },
+    },
+    requestAnimationFrame() { return 1; },
+    panelFetch() {
+      loadCalls += 1;
+      if (fetchMode === 'empty') {
+        return Promise.resolve({ ok: true, json: async () => ({ ok: true, nodes: [], edges: [], workspaceRoot: 'C:\\ws' }) });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ ok: true, nodes: [{ id: 'src/app.js' }], edges: [] }) });
+    },
+  });
+
+  const blockLoop = extractJsBlock(pgSrc, /function pgHasActivePulses\(/, /\n\s*function pgWorldToScreen\(/);
+  const blockLoad = extractJsBlock(pgSrc, /async function pgLoadGraph\(/, /\n\s*function pgApplyNodeMoveSnapshot\(/);
+  const blockMode = extractJsBlock(pgSrc, /function pgSetGraphMode\(/, /\n\s*function pgSetViewLevel\(/);
+  const blockFocus = extractJsBlock(pgSrc, /function pgFocusSelectedNode\(/, /\n\s*function pgRefreshGraph\(/);
+
+  vm.runInContext(blockLoop + '\n' + blockLoad + '\n' + blockMode + '\n' + blockFocus, ctx);
+
+  // AUD-617: settled force mode repaints immediately when pgStartLoop() is called
+  ctx.pgState.selectedNodeId = '';
+  ctx.pgState.hoveredNodeId = '';
+  ctx.pgStartLoop();
+  assert.equal(drawCalls, 1, 'Settled force mode must call pgDrawGraph() inside pgStartLoop()');
+  ctx.pgState.selectedNodeId = 'a';
+  ctx.pgState.hoveredNodeId = 'a';
+
+  // AUD-618: empty nodes clears nodeById, selectedNodeId, hoveredNodeId, spatialTree, and exits symbols viewLevel
+  await ctx.pgLoadGraph({ silent: true });
+  assert.equal(ctx.pgState.nodeById.size, 0);
+  assert.equal(ctx.pgState.selectedNodeId, '');
+  assert.equal(ctx.pgState.hoveredNodeId, '');
+  assert.equal(ctx.pgState.spatialTree, null);
+  assert.equal(ctx.pgState.viewLevel, 'files');
+
+  // AUD-616: pgSetGraphMode('local') and pgFocusSelectedNode() unwrap symbol node.file instead of sym:...
+  fetchMode = 'ok';
+  ctx.pgState.nodeById.set('sym:src/app.js#run:10', { id: 'sym:src/app.js#run:10', isSymbol: true, file: 'src/app.js' });
+  ctx.pgState.selectedNodeId = 'sym:src/app.js#run:10';
+  ctx.pgState.viewLevel = 'symbols';
+  ctx.pgFocusSelectedNode();
+  assert.equal(ctx.pgState.focusFile, 'src/app.js');
+  assert.equal(ctx.pgState.mode, 'local');
+
+  ctx.pgState.mode = 'global';
+  ctx.pgState.focusFile = '';
+  ctx.pgState.selectedNodeId = 'sym:src/app.js#run:10';
+  ctx.pgSetGraphMode('local');
+  assert.equal(ctx.pgState.focusFile, 'src/app.js');
+});
+
+test('AUD-624, AUD-623, AUD-625: git-diff/path async races and folder >20 files cart untoggle', async () => {
+  const lensSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/07b-project-graph-lenses.js'), 'utf8');
+
+  let resolveDiffA = null;
+  let resolvePathA = null;
+  let diffCall = 0;
+  let pathCall = 0;
+
+  const folder25 = {
+    id: 'folder:core',
+    isFolder: true,
+    fileIds: Array.from({ length: 25 }, (_, i) => `core/f${i}.mjs`),
+  };
+
+  const ctx = vm.createContext({
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Math,
+    Map,
+    Set,
+    URLSearchParams,
+    Promise,
+    pgState: {
+      lens: 'blast',
+      viewLevel: 'files',
+      mode: 'global',
+      drillFolder: '',
+      rawGraphData: null,
+      selectedNodeId: '',
+      gitDiffLoading: false,
+      gitDiffLoaded: false,
+      gitDiffAvailable: true,
+      gitDiffFiles: [],
+      gitDiffSeq: 0,
+      blastUseGitDiff: false,
+      pathFrom: '',
+      pathTo: '',
+      pathLoading: false,
+      pathResult: null,
+      pathSeq: 0,
+      contextCart: new Set(),
+      nodeById: new Map([['folder:core', folder25]]),
+    },
+    pgAppendWorkspaceParam() {},
+    pgRefreshLensState() {},
+    pgRenderInspector() {},
+    pgRenderToolbarAndStats() {},
+    pgRenderContextCart() {},
+    pgDrawGraph() {},
+    pgStartLoop() {},
+    pgHydrateSimulation() {},
+    pgResolveFileTargetFromNode: (id) => id,
+    flashStatus() {},
+    L: (ru, en) => en,
+    panelFetch(url) {
+      if (String(url).startsWith('/api/project-graph/git-diff')) {
+        diffCall += 1;
+        if (diffCall === 1) {
+          return new Promise((r) => {
+            resolveDiffA = () => r({ ok: true, json: async () => ({ ok: true, available: true, changedFiles: ['stale-wsA.js'] }) });
+          });
+        }
+        return Promise.resolve({ ok: true, json: async () => ({ ok: false }) });
+      }
+      if (String(url).startsWith('/api/project-graph/path')) {
+        pathCall += 1;
+        if (pathCall === 1) {
+          return new Promise((r) => {
+            resolvePathA = () => r({ ok: true, json: async () => ({ ok: true, found: true, hops: 2, path: ['a', 'b'] }) });
+          });
+        }
+        return Promise.resolve({ ok: true, json: async () => ({ ok: true, found: true, hops: 1, path: ['a', 'c'] }) });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ ok: true }) });
+    },
+  });
+
+  const blockLenses = extractJsBlock(lensSrc, /async function pgLoadGitDiff\(/, /\n\s*function pgRemoveFromCart\(/);
+  vm.runInContext(blockLenses, ctx);
+
+  // AUD-624: forceRefresh overrides in-flight, seq invalidates stale response, and failure clears gitDiffLoading & blastUseGitDiff
+  const diffA = ctx.pgLoadGitDiff(false);
+  ctx.pgState.blastUseGitDiff = true;
+  const diffB = ctx.pgLoadGitDiff(true);
+  await diffB;
+  resolveDiffA();
+  await diffA;
+  assert.deepEqual(Array.from(ctx.pgState.gitDiffFiles), [], 'Stale git-diff A must not overwrite newer request B');
+  assert.equal(ctx.pgState.gitDiffLoading, false);
+  assert.equal(ctx.pgState.blastUseGitDiff, false);
+
+  // AUD-623: stale path A does not overwrite cleared/newer path; fromFile===toFile clears pathLoading
+  const pA = ctx.pgQueryGraphPath('a.js', 'b.js');
+  assert.equal(ctx.pgState.pathLoading, true);
+  ctx.pgClearPath();
+  assert.equal(ctx.pgState.pathLoading, false);
+  resolvePathA();
+  await pA;
+  assert.equal(ctx.pgState.pathResult, null, 'Stale path A must not resurrect cleared pathResult');
+
+  ctx.pgState.pathLoading = true;
+  await ctx.pgQueryGraphPath('a.js', 'a.js');
+  assert.equal(ctx.pgState.pathLoading, false);
+
+  // AUD-625: folder with 25 files adds 20 on 1st click and removes all on 2nd click
+  ctx.pgToggleNodeInCart('folder:core');
+  assert.equal(ctx.pgState.contextCart.size, 20);
+  ctx.pgToggleNodeInCart('folder:core');
+  assert.equal(ctx.pgState.contextCart.size, 0, 'Second click on folder >20 files must untoggle it');
+});

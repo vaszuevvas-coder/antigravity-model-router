@@ -67,6 +67,7 @@
       gitDiffAvailable: true,
       gitDiffLoaded: false,
       gitDiffLoading: false,
+      gitDiffSeq: 0,
       cycles: [],
       cycleNodeSet: new Set(),
       cycleEdgeSet: new Set(),
@@ -80,6 +81,7 @@
       pathTo: '',
       pathResult: null,
       pathLoading: false,
+      pathSeq: 0,
       pathFileSequence: [],
       pathNodeSet: new Set(),
       pathEdgeSet: new Set(),
@@ -90,6 +92,7 @@
       symbolFile: '',
       symbolGraphData: null,
       symbolLoading: false,
+      symbolSeq: 0,
       symbolReturnLevel: 'files',
       churnDays: 90,
       churnLoaded: false,
@@ -309,6 +312,8 @@
       }
       if (!pgState.rafId && (pgState.alpha >= 0.008 || pgState.dragMode === 'node' || pgHasActivePulses())) {
         pgState.rafId = requestAnimationFrame(pgTickFrame);
+      } else if (!pgState.rafId) {
+        pgDrawGraph();
       }
     }
 
@@ -1483,9 +1488,6 @@
       const hasSemanticHeat = Boolean(pgState.semanticSearchEnabled && pgState.semanticScores && pgState.semanticScores.size > 0);
       const isSymbolsView = Boolean(pgState.graphData?.isSymbolsView || pgState.viewLevel === 'symbols');
       const lodTier = scale < 0.55 ? 0 : (scale < 1.35 ? 1 : 2);
-      const bundleCentroids = (pgState.edgeBundling && typeof pgComputeBundleCentroids === 'function')
-        ? pgComputeBundleCentroids(nodes, isLayered)
-        : null;
       const halfW = w * 0.5;
       const halfH = h * 0.5;
 
@@ -1537,6 +1539,9 @@
           }
         }
       }
+      const bundleCentroids = (pgState.edgeBundling && typeof pgComputeBundleCentroids === 'function')
+        ? pgComputeBundleCentroids(nodes, isLayered)
+        : null;
 
       // Draw Combo Swimlanes (1) + Focus Lane Highlight (2) + Node-Bounding Layer Frames (3); sticky headers draw after nodes
       pgState.layerHeaderRects = [];
@@ -3286,9 +3291,26 @@
         }
 
         if (!Array.isArray(data.nodes) || data.nodes.length === 0) {
+          pgStopLoop();
           pgState.nodes = [];
           pgState.edges = [];
           pgState.graphData = data;
+          pgState.rawGraphData = data;
+          pgState.nodeById = new Map();
+          pgState.inNeighbors = new Map();
+          pgState.outNeighbors = new Map();
+          pgState.selectedNodeId = '';
+          pgState.hoveredNodeId = '';
+          pgState.layeredColumns = [];
+          pgState.layerHeaderRects = [];
+          pgState.spatialTree = null;
+          if (pgState.viewLevel === 'symbols') {
+            pgState.viewLevel = pgState.symbolReturnLevel === 'folders' ? 'folders' : 'files';
+            pgState.symbolFile = '';
+            pgState.symbolGraphData = null;
+            pgState.symbolLoading = false;
+            pgState.symbolSeq = (pgState.symbolSeq || 0) + 1;
+          }
           pgRenderToolbarAndStats();
           pgRenderClusterPills();
           pgRenderInspector();
@@ -4061,8 +4083,10 @@
       pgState.symbolFile = '';
       pgState.symbolGraphData = null;
       pgState.symbolLoading = false;
+      pgState.symbolSeq = (pgState.symbolSeq || 0) + 1;
       pgState.gitDiffLoaded = false;
       pgState.gitDiffLoading = false;
+      pgState.gitDiffSeq = (pgState.gitDiffSeq || 0) + 1;
       pgState.gitDiffFiles = [];
       pgState.gitDiffSet = new Set();
       pgState.blastUseGitDiff = false;
@@ -4082,6 +4106,7 @@
       pgState.pathTo = '';
       pgState.pathResult = null;
       pgState.pathLoading = false;
+      pgState.pathSeq = (pgState.pathSeq || 0) + 1;
       pgState.pathFileSequence = [];
       pgState.pathNodeSet = new Set();
       pgState.pathEdgeSet = new Set();
@@ -4098,6 +4123,10 @@
       pgState.semanticQuery = '';
       pgState.semanticMode = '';
       pgState.semanticLoading = false;
+      if (pgState.semanticTimer) {
+        clearTimeout(pgState.semanticTimer);
+        pgState.semanticTimer = 0;
+      }
       pgState.semanticSeq = (pgState.semanticSeq || 0) + 1;
       pgState.contextCart = new Set();
     }
@@ -4357,6 +4386,14 @@
         }
       }
       pgState.open = false;
+      pgState.symbolSeq = (pgState.symbolSeq || 0) + 1;
+      pgState.symbolLoading = false;
+      if (pgState.semanticTimer) {
+        clearTimeout(pgState.semanticTimer);
+        pgState.semanticTimer = 0;
+      }
+      pgState.semanticSeq = (pgState.semanticSeq || 0) + 1;
+      pgState.semanticLoading = false;
       pgStopLoop();
       pgCloseNodeContextMenu();
       pgUpdateHoverTooltip(null, 0, 0);
@@ -4366,9 +4403,16 @@
       const next = mode === 'local' ? 'local' : 'global';
       if (next === 'local') {
         const selNode = pgState.selectedNodeId ? pgState.nodeById.get(pgState.selectedNodeId) : null;
-        const candidate = (selNode && selNode.isFolder)
-          ? (selNode.topHubFile || (selNode.fileIds && selNode.fileIds[0]) || '')
-          : (pgState.selectedNodeId || pgState.focusFile || (pgState.rawGraphData?.nodes?.[0]?.id || ''));
+        let candidate = '';
+        if (selNode && selNode.isFolder) {
+          candidate = selNode.topHubFile || (selNode.fileIds && selNode.fileIds[0]) || '';
+        } else if (selNode && selNode.isSymbol) {
+          candidate = selNode.file || pgState.symbolFile || '';
+        } else if (typeof pgState.selectedNodeId === 'string' && pgState.selectedNodeId.indexOf('sym:') === 0) {
+          candidate = pgState.symbolFile || pgState.focusFile || (pgState.rawGraphData?.nodes?.[0]?.id || '');
+        } else {
+          candidate = pgState.selectedNodeId || pgState.focusFile || (pgState.rawGraphData?.nodes?.[0]?.id || '');
+        }
         if (!candidate) {
           flashStatus(L('Сначала выберите файл для локального режима', 'Select a file first for local mode'));
           return;
@@ -4376,6 +4420,10 @@
         pgState.focusFile = candidate;
         pgState.viewLevel = 'files';
         pgState.drillFolder = '';
+        pgState.symbolFile = '';
+        pgState.symbolGraphData = null;
+        pgState.symbolLoading = false;
+        pgState.symbolSeq = (pgState.symbolSeq || 0) + 1;
       } else {
         pgState.focusFile = '';
       }
@@ -4392,6 +4440,8 @@
         return;
       }
       const next = level === 'files' ? 'files' : 'folders';
+      pgState.symbolSeq = (pgState.symbolSeq || 0) + 1;
+      pgState.symbolLoading = false;
       if (pgState.viewLevel === 'symbols') {
         pgState.symbolFile = '';
         pgState.symbolGraphData = null;
@@ -4437,6 +4487,10 @@
     function pgDrillIntoFolder(folderKey) {
       const key = String(folderKey || '').trim();
       if (!key) return;
+      pgState.symbolSeq = (pgState.symbolSeq || 0) + 1;
+      pgState.symbolLoading = false;
+      pgState.symbolFile = '';
+      pgState.symbolGraphData = null;
       pgState.drillFolder = key;
       pgState.viewLevel = 'files';
       pgState.activeClusterId = '';
@@ -4484,6 +4538,10 @@
     }
 
     function pgExitToMainView() {
+      pgState.symbolSeq = (pgState.symbolSeq || 0) + 1;
+      pgState.symbolLoading = false;
+      pgState.symbolFile = '';
+      pgState.symbolGraphData = null;
       pgState.mode = 'global';
       pgState.focusFile = '';
       pgState.drillFolder = '';
@@ -4504,10 +4562,20 @@
         pgDrillIntoFolder(selNode.folderKey);
         return;
       }
-      pgState.focusFile = pgState.selectedNodeId;
+      const targetFile = (selNode && selNode.isSymbol)
+        ? (selNode.file || pgState.symbolFile || '')
+        : (typeof pgResolveFileTargetFromNode === 'function'
+            ? pgResolveFileTargetFromNode(pgState.selectedNodeId)
+            : pgState.selectedNodeId);
+      if (!targetFile) return;
+      pgState.focusFile = targetFile;
       pgState.mode = 'local';
       pgState.viewLevel = 'files';
       pgState.drillFolder = '';
+      pgState.symbolFile = '';
+      pgState.symbolGraphData = null;
+      pgState.symbolLoading = false;
+      pgState.symbolSeq = (pgState.symbolSeq || 0) + 1;
       pgRenderToolbarAndStats();
       void pgLoadGraph({ silent: true });
     }

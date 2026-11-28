@@ -484,7 +484,8 @@
     }
 
     async function pgLoadGitDiff(forceRefresh) {
-      if (pgState.gitDiffLoading) return;
+      if (pgState.gitDiffLoading && !forceRefresh) return;
+      const seq = (pgState.gitDiffSeq = (pgState.gitDiffSeq || 0) + 1);
       pgState.gitDiffLoading = true;
       try {
         const params = new URLSearchParams();
@@ -492,7 +493,10 @@
         if (typeof pgAppendWorkspaceParam === 'function') pgAppendWorkspaceParam(params);
         const q = params.toString();
         const res = await panelFetch('/api/project-graph/git-diff' + (q ? '?' + q : ''));
+        if (seq !== pgState.gitDiffSeq) return;
         const data = await res.json();
+        if (seq !== pgState.gitDiffSeq) return;
+        pgState.gitDiffLoading = false;
         if (data && data.ok) {
           pgState.gitDiffAvailable = Boolean(data.available);
           pgState.gitDiffFiles = Array.isArray(data.changedFiles) ? data.changedFiles : [];
@@ -503,11 +507,29 @@
           pgRefreshLensState();
           pgRenderInspector();
           pgStartLoop();
+        } else {
+          pgState.gitDiffAvailable = false;
+          if (!Array.isArray(pgState.gitDiffFiles) || pgState.gitDiffFiles.length === 0) {
+            pgState.blastUseGitDiff = false;
+          }
+          pgRefreshLensState();
+          pgRenderInspector();
+          pgStartLoop();
         }
       } catch {
-        pgState.gitDiffAvailable = false;
-      } finally {
+        if (seq !== pgState.gitDiffSeq) return;
         pgState.gitDiffLoading = false;
+        pgState.gitDiffAvailable = false;
+        if (!Array.isArray(pgState.gitDiffFiles) || pgState.gitDiffFiles.length === 0) {
+          pgState.blastUseGitDiff = false;
+        }
+        pgRefreshLensState();
+        pgRenderInspector();
+        pgStartLoop();
+      } finally {
+        if (seq === pgState.gitDiffSeq) {
+          pgState.gitDiffLoading = false;
+        }
       }
     }
 
@@ -595,6 +617,7 @@
       const toFile = pgResolveFileTargetFromNode(toId);
       if (!fromFile || !toFile) return;
 
+      const seq = (pgState.pathSeq = (pgState.pathSeq || 0) + 1);
       pgState.pathFrom = fromFile;
       pgState.pathTo = toFile;
       pgState.lens = 'path';
@@ -605,6 +628,7 @@
       }
 
       if (fromFile === toFile) {
+        pgState.pathLoading = false;
         pgState.pathResult = {
           ok: true,
           found: true,
@@ -633,16 +657,21 @@
         params.set('direction', 'both');
         if (typeof pgAppendWorkspaceParam === 'function') pgAppendWorkspaceParam(params);
         const res = await panelFetch('/api/project-graph/path?' + params.toString());
+        if (seq !== pgState.pathSeq) return;
         const data = await res.json();
+        if (seq !== pgState.pathSeq) return;
         pgState.pathResult = data || { ok: false, found: false };
       } catch (err) {
+        if (seq !== pgState.pathSeq) return;
         pgState.pathResult = { ok: false, found: false, error: err && err.message ? err.message : 'Path query error' };
       } finally {
-        pgState.pathLoading = false;
-        pgRefreshLensState();
-        pgRenderToolbarAndStats();
-        pgRenderInspector();
-        pgStartLoop();
+        if (seq === pgState.pathSeq) {
+          pgState.pathLoading = false;
+          pgRefreshLensState();
+          pgRenderToolbarAndStats();
+          pgRenderInspector();
+          pgStartLoop();
+        }
       }
     }
 
@@ -654,6 +683,8 @@
         void pgQueryGraphPath(pgState.pathFrom, sel);
         return;
       }
+      pgState.pathSeq = (pgState.pathSeq || 0) + 1;
+      pgState.pathLoading = false;
       pgState.pathFrom = sel;
       pgState.pathTo = '';
       pgState.pathResult = null;
@@ -677,6 +708,8 @@
       if (pgState.pathFrom && pgState.pathTo) {
         void pgQueryGraphPath(pgState.pathFrom, pgState.pathTo);
       } else {
+        pgState.pathSeq = (pgState.pathSeq || 0) + 1;
+        pgState.pathLoading = false;
         pgRefreshLensState();
         pgRenderInspector();
         pgStartLoop();
@@ -684,6 +717,7 @@
     }
 
     function pgClearPath() {
+      pgState.pathSeq = (pgState.pathSeq || 0) + 1;
       pgState.pathFrom = '';
       pgState.pathTo = '';
       pgState.pathResult = null;
@@ -698,14 +732,18 @@
       if (!rawId) return;
       const node = pgState.nodeById.get(rawId);
       if (node && node.isFolder && Array.isArray(node.fileIds) && node.fileIds.length > 0) {
-        const allIn = node.fileIds.every(function (fid) { return pgState.contextCart.has(fid); });
-        if (allIn) {
+        const anyIn = node.fileIds.some(function (fid) { return pgState.contextCart.has(fid); });
+        if (anyIn) {
           for (let i = 0; i < node.fileIds.length; i++) pgState.contextCart.delete(node.fileIds[i]);
           flashStatus(L('Папка убрана из пакета', 'Folder removed from cart'));
         } else {
           const cap = Math.min(node.fileIds.length, 20);
-          for (let i = 0; i < cap; i++) pgState.contextCart.add(node.fileIds[i]);
-          flashStatus(L('Добавлено файлов из папки: ', 'Added files from folder: ') + cap);
+          let added = 0;
+          for (let i = 0; i < cap; i++) {
+            if (!pgState.contextCart.has(node.fileIds[i])) added += 1;
+            pgState.contextCart.add(node.fileIds[i]);
+          }
+          flashStatus(L('Добавлено файлов из папки: ', 'Added files from folder: ') + added);
         }
       } else {
         const fileId = pgResolveFileTargetFromNode(rawId);
