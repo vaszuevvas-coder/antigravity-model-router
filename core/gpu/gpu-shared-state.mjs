@@ -565,6 +565,25 @@ export function ollamaHttpJson(method, urlPath, bodyObj = null, timeoutMs = 1500
       preemptBackgroundGpuWork('p0_ollama_foreground');
     }
 
+    const rawTimeout = Number(timeoutMs);
+    const safeTimeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0
+      ? Math.max(50, Math.min(2_147_483_647, Math.round(rawTimeout)))
+      : 5000;
+
+    let payloadStr = '';
+    let headers = {};
+    if (bodyObj !== null && bodyObj !== undefined) {
+      try {
+        payloadStr = JSON.stringify(bodyObj);
+        if (typeof payloadStr !== 'string') {
+          return resolve({ ok: false, error: 'Ollama request body is not JSON-serializable' });
+        }
+        headers = { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payloadStr, 'utf8') };
+      } catch (serErr) {
+        return resolve({ ok: false, error: `Invalid Ollama request body: ${serErr?.message || String(serErr)}` });
+      }
+    }
+
     let bgController = null;
     let unregisterBg = null;
     let onExtAbort = null;
@@ -590,10 +609,6 @@ export function ollamaHttpJson(method, urlPath, bodyObj = null, timeoutMs = 1500
     const liveTicket = workInfo ? beginGpuLiveWork(workInfo) : null;
     const isHttps = url.protocol === 'https:';
     const mod = isHttps ? https : http;
-    const payloadStr = bodyObj !== null ? JSON.stringify(bodyObj) : '';
-    const headers = bodyObj !== null
-      ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payloadStr, 'utf8') }
-      : {};
 
     let settled = false;
     let onAbort = null;
@@ -627,84 +642,89 @@ export function ollamaHttpJson(method, urlPath, bodyObj = null, timeoutMs = 1500
       resolve(val);
     };
 
-    hardTimer = setTimeout(() => {
-      try { reqRef?.destroy(); } catch {}
-      finish({ ok: false, error: `Ollama request deadline (${timeoutMs}ms)` });
-    }, Math.max(50, Number(timeoutMs) || 5000));
-    if (typeof hardTimer.unref === 'function') hardTimer.unref();
+    try {
+      hardTimer = setTimeout(() => {
+        try { reqRef?.destroy(); } catch {}
+        finish({ ok: false, error: `Ollama request deadline (${safeTimeoutMs}ms)` });
+      }, safeTimeoutMs);
+      if (typeof hardTimer.unref === 'function') hardTimer.unref();
 
-    const req = mod.request(
-      {
-        hostname: url.hostname,
-        port: Number(url.port) || (isHttps ? 443 : 80),
-        path: url.pathname + url.search,
-        method,
-        agent: isHttps ? keepAliveHttpsAgent : keepAliveHttpAgent,
-        headers,
-        timeout: timeoutMs,
-      },
-      (res) => {
-        gpuRuntime.ollamaOfflineUntilTs = 0;
-        gpuRuntime.ollamaOfflineEndpoint = '';
-        let raw = '';
-        let rawBytes = 0;
-        const MAX_OLLAMA_JSON_BYTES = 32 * 1024 * 1024;
-        res.setEncoding('utf8');
-        res.on('data', (chunk) => {
-          rawBytes += Buffer.byteLength(chunk, 'utf8');
-          if (rawBytes > MAX_OLLAMA_JSON_BYTES) {
-            try { req.destroy(); } catch {}
-            finish({ ok: false, status: res.statusCode, error: 'Ollama response exceeded 32MB limit' });
-            return;
-          }
-          raw += chunk;
-        });
-        res.on('error', (err) => {
-          finish({ ok: false, status: res.statusCode, error: err?.message || 'Ollama response stream error' });
-        });
-        res.on('close', () => {
-          if (!settled && !res.complete) {
-            finish({ ok: false, status: res.statusCode, error: 'Ollama response closed prematurely' });
-          }
-        });
-        res.on('end', () => {
-          try {
-            const parsed = raw ? JSON.parse(raw) : {};
-            if (res.statusCode >= 200 && res.statusCode < 300) {
-              finish({ ok: true, status: res.statusCode, data: parsed });
-            } else {
-              finish({ ok: false, status: res.statusCode, error: parsed?.error || `HTTP ${res.statusCode}` });
+      const req = mod.request(
+        {
+          hostname: url.hostname,
+          port: Number(url.port) || (isHttps ? 443 : 80),
+          path: url.pathname + url.search,
+          method,
+          agent: isHttps ? keepAliveHttpsAgent : keepAliveHttpAgent,
+          headers,
+          timeout: safeTimeoutMs,
+        },
+        (res) => {
+          gpuRuntime.ollamaOfflineUntilTs = 0;
+          gpuRuntime.ollamaOfflineEndpoint = '';
+          let raw = '';
+          let rawBytes = 0;
+          const MAX_OLLAMA_JSON_BYTES = 32 * 1024 * 1024;
+          res.setEncoding('utf8');
+          res.on('data', (chunk) => {
+            rawBytes += Buffer.byteLength(chunk, 'utf8');
+            if (rawBytes > MAX_OLLAMA_JSON_BYTES) {
+              try { req.destroy(); } catch {}
+              finish({ ok: false, status: res.statusCode, error: 'Ollama response exceeded 32MB limit' });
+              return;
             }
-          } catch (err) {
-            finish({ ok: false, status: res.statusCode, error: `Invalid JSON: ${err.message}` });
-          }
-        });
-      }
-    );
-    reqRef = req;
+            raw += chunk;
+          });
+          res.on('error', (err) => {
+            finish({ ok: false, status: res.statusCode, error: err?.message || 'Ollama response stream error' });
+          });
+          res.on('close', () => {
+            if (!settled && !res.complete) {
+              finish({ ok: false, status: res.statusCode, error: 'Ollama response closed prematurely' });
+            }
+          });
+          res.on('end', () => {
+            try {
+              const parsed = raw ? JSON.parse(raw) : {};
+              if (res.statusCode >= 200 && res.statusCode < 300) {
+                finish({ ok: true, status: res.statusCode, data: parsed });
+              } else {
+                finish({ ok: false, status: res.statusCode, error: parsed?.error || `HTTP ${res.statusCode}` });
+              }
+            } catch (err) {
+              finish({ ok: false, status: res.statusCode, error: `Invalid JSON: ${err.message}` });
+            }
+          });
+        }
+      );
+      reqRef = req;
 
-    if (signal) {
-      onAbort = () => {
+      if (signal) {
+        onAbort = () => {
+          try { req.destroy(); } catch {}
+          finish({ ok: false, aborted: true, error: 'Ollama request aborted' });
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      req.on('timeout', () => {
         try { req.destroy(); } catch {}
-        finish({ ok: false, aborted: true, error: 'Ollama request aborted' });
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
+        finish({ ok: false, error: `Ollama request timeout (${safeTimeoutMs}ms)` });
+      });
+      req.on('error', (err) => {
+        if (err?.code === 'ECONNREFUSED' || /ECONNREFUSED/i.test(String(err?.message || ''))) {
+          gpuRuntime.ollamaOfflineUntilTs = Date.now() + OLLAMA_OFFLINE_BACKOFF_MS;
+          gpuRuntime.ollamaOfflineEndpoint = url.origin;
+        }
+        finish({ ok: false, code: err?.code, error: err.message });
+      });
+
+      if (payloadStr) req.write(payloadStr);
+      req.end();
+    } catch (reqErr) {
+      try { reqRef?.destroy(); } catch {}
+      finish({ ok: false, code: reqErr?.code, error: reqErr?.message || String(reqErr) });
     }
-
-    req.on('timeout', () => {
-      try { req.destroy(); } catch {}
-      finish({ ok: false, error: `Ollama request timeout (${timeoutMs}ms)` });
-    });
-    req.on('error', (err) => {
-      if (err?.code === 'ECONNREFUSED' || /ECONNREFUSED/i.test(String(err?.message || ''))) {
-        gpuRuntime.ollamaOfflineUntilTs = Date.now() + OLLAMA_OFFLINE_BACKOFF_MS;
-        gpuRuntime.ollamaOfflineEndpoint = url.origin;
-      }
-      finish({ ok: false, code: err?.code, error: err.message });
-    });
-
-    if (payloadStr) req.write(payloadStr);
-    req.end();
   });
 }
 

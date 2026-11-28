@@ -1326,7 +1326,7 @@ export function inferEffectiveSymbolEndLine(entry, syms, symStart, rawSymEnd, fa
   }
 
   const scanEnd = Math.min(totalLines, nextBoundary, symStart + 360);
-  if (scanEnd > symStart && buf && lineOffsets) {
+  if (scanEnd >= symStart && buf && lineOffsets) {
     const startByte = lineOffsets[symStart - 1] || 0;
     const endByte = scanEnd < totalLines
       ? Math.max(startByte, lineOffsets[scanEnd] - 1)
@@ -1337,13 +1337,14 @@ export function inferEffectiveSymbolEndLine(entry, syms, symStart, rawSymEnd, fa
 
     if (entry?.ext === '.py') {
       let sawColon = /:\s*(?:#.*)?$/.test(firstLine);
+      const hasInlinePyBody = /:\s*\S/.test(firstLine.replace(/#.*$/, ''));
       let lastBodyIdx = 0;
       for (let i = 1; i < chunkLines.length; i++) {
         const ln = chunkLines[i];
         const trimmed = ln.trim();
         if (!trimmed || trimmed.startsWith('#')) continue;
         const lineIndent = ln.match(/^[ \t]*/)?.[0].length || 0;
-        if (!sawColon) {
+        if (!sawColon && !hasInlinePyBody) {
           if (/:\s*(?:#.*)?$/.test(ln)) sawColon = true;
           lastBodyIdx = i;
           continue;
@@ -1356,26 +1357,120 @@ export function inferEffectiveSymbolEndLine(entry, syms, symStart, rawSymEnd, fa
       if (lastBodyIdx > 0) {
         return Math.min(totalLines, symStart + lastBodyIdx);
       }
+      if (hasInlinePyBody && lastBodyIdx === 0) {
+        return symStart;
+      }
     } else {
+      const stripCodeLine = (rawLn, blockState) => {
+        let out = '';
+        let i = 0;
+        while (i < rawLn.length) {
+          const ch = rawLn[i];
+          const nx = rawLn[i + 1] || '';
+          if (blockState.inBlock) {
+            if (ch === '*' && nx === '/') {
+              blockState.inBlock = false;
+              i += 2;
+              continue;
+            }
+            i++;
+            continue;
+          }
+          if (ch === '/' && nx === '*') {
+            blockState.inBlock = true;
+            i += 2;
+            continue;
+          }
+          if (ch === '/' && nx === '/') break;
+          if (ch === '\'' || ch === '"' || ch === '`') {
+            const q = ch;
+            i++;
+            while (i < rawLn.length) {
+              if (rawLn[i] === '\\') { i += 2; continue; }
+              if (rawLn[i] === q) { i++; break; }
+              i++;
+            }
+            out += ' ';
+            continue;
+          }
+          out += ch;
+          i++;
+        }
+        return out;
+      };
+
       const closeBraceRe = declIndent === 0
         ? /^}\s*;?\s*$/
         : new RegExp(`^[ \\t]{0,${declIndent}}}\\s*;?\\s*$`);
 
-      let sawOpenBrace = firstLine.includes('{');
+      const blockState = { inBlock: false };
+      const cleanFirst = stripCodeLine(firstLine, blockState);
+      let openBraces = 0;
+      let braceDepth = 0;
+      let parenDepth = 0;
+      let bracketDepth = 0;
+      for (const ch of cleanFirst) {
+        if (ch === '{') { openBraces++; braceDepth++; }
+        else if (ch === '}') braceDepth--;
+        else if (ch === '(') parenDepth++;
+        else if (ch === ')') parenDepth--;
+        else if (ch === '[') bracketDepth++;
+        else if (ch === ']') bracketDepth--;
+      }
+
+      // Single-line braced symbol: e.g. `export function f() { return 1; }`
+      if (openBraces > 0 && braceDepth <= 0 && parenDepth <= 0) {
+        return symStart;
+      }
+
+      // Single-line expression arrow or unbraced declaration (e.g. `export const f = (x) => x * 2;`)
+      if (openBraces === 0 && parenDepth <= 0 && bracketDepth <= 0) {
+        const trimmedFirst = cleanFirst.trim();
+        const endsWithSemicolon = trimmedFirst.endsWith(';');
+        const hasSingleLineArrow = trimmedFirst.includes('=>') && !/(?:=>|\(|\[|\{|,|\?|:|\+|-|\*|\/|&&|\|\||\?\?)\s*$/.test(trimmedFirst);
+        if (endsWithSemicolon) {
+          return symStart;
+        }
+        if (hasSingleLineArrow) {
+          let nextNonEmptyIndent = -1;
+          for (let j = 1; j < chunkLines.length; j++) {
+            if (chunkLines[j].trim()) {
+              nextNonEmptyIndent = chunkLines[j].match(/^[ \t]*/)?.[0].length || 0;
+              break;
+            }
+          }
+          if (nextNonEmptyIndent === -1 || nextNonEmptyIndent <= declIndent) {
+            return symStart;
+          }
+        }
+      }
+
+      let sawOpenBrace = openBraces > 0;
       for (let i = 1; i < chunkLines.length; i++) {
         const ln = chunkLines[i];
-        if (!sawOpenBrace && ln.includes('{')) {
-          sawOpenBrace = true;
+        const cleanLn = stripCodeLine(ln, blockState);
+        for (const ch of cleanLn) {
+          if (ch === '{') {
+            sawOpenBrace = true;
+            braceDepth++;
+          } else if (ch === '}') {
+            braceDepth--;
+          }
         }
-        if (sawOpenBrace && closeBraceRe.test(ln)) {
+        if (sawOpenBrace && (braceDepth <= 0 || closeBraceRe.test(ln))) {
           return Math.min(totalLines, symStart + i);
         }
       }
     }
   }
 
-  const minTarget = Math.max(Number(fallbackEndHint) || symStart, symStart + cap - 1);
-  return Math.max(symStart, Math.min(totalLines, nextBoundary, minTarget));
+  const hintNum = Number(fallbackEndHint) || 0;
+  if (hintNum > symStart) {
+    const cappedTarget = Math.min(hintNum, symStart + cap - 1);
+    return Math.max(symStart, Math.min(totalLines, nextBoundary, cappedTarget));
+  }
+  const safeRawEnd = Number(rawSymEnd) >= symStart ? Number(rawSymEnd) : symStart;
+  return Math.max(symStart, Math.min(totalLines, nextBoundary, safeRawEnd));
 }
 
 export function expandSliceToWholeAstSymbol(entry, rawStart, rawEnd, focusLine = 0, query = '', maxSliceLines = 55) {

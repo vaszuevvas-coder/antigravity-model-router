@@ -684,3 +684,38 @@ test('AUD-010: warmWorkspace & warmWorkspaceAsync skip security-blocked files be
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('AUD-153: inferEffectiveSymbolEndLine never inflates single-line braced or arrow symbols while preserving multi-line params', () => {
+  const code = [
+    'export function oneLineBraced() { return 1; }',
+    'export const cfg = {',
+    ...Array.from({ length: 70 }, (_, i) => `  k${i}: ${i},`),
+    '};',
+    'export const oneLineArrow = (x) => x * 2;',
+    'export function multiParam({',
+    '  alpha,',
+    '  beta,',
+    '}) {',
+    '  return alpha + beta;',
+    '}',
+  ].join('\n');
+  const buf = Buffer.from(code, 'utf8');
+  const lineOffsets = [0];
+  for (let i = 0; i < buf.length; i++) {
+    if (buf[i] === 10) lineOffsets.push(i + 1);
+  }
+  const entry = { ext: '.mjs', buf, lineCount: lineOffsets.length, lineOffsets };
+  const allLines = code.split('\n');
+  const arrowLine = allLines.findIndex((l) => l.includes('oneLineArrow')) + 1;
+  const multiLine = allLines.findIndex((l) => l.includes('multiParam')) + 1;
+  const syms = [
+    { name: 'oneLineBraced', kind: 'function', startLine: 1, endLine: 1 },
+    { name: 'oneLineArrow', kind: 'function', startLine: arrowLine, endLine: arrowLine },
+    { name: 'multiParam', kind: 'function', startLine: multiLine, endLine: multiLine },
+  ];
+
+  assert.equal(inferEffectiveSymbolEndLine(entry, syms, 1, 1, 0, 120), 1);
+  assert.equal(inferEffectiveSymbolEndLine(entry, syms, arrowLine, arrowLine, 0, 120), arrowLine);
+  assert.equal(inferEffectiveSymbolEndLine(entry, syms, multiLine, multiLine, 0, 120), multiLine + 5);
+});
+
