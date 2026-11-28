@@ -853,7 +853,7 @@ export const IGNORED_MULTI_TURN_IDS = new Set([
   'math', 'json', 'date', 'buffer', 'settimeout', 'cleartimeout', 'setinterval', 'clearinterval',
 ]);
 
-const FILE_MENTION_RE = /[A-Za-z0-9_./-]+\.(?:mjs|cjs|js|ts|tsx|jsx|json|md|html|css|py|go|rs|toml|yaml|yml)\b/gi;
+const FILE_MENTION_RE = /[A-Za-z0-9_./\\-]+\.(?:mjs|cjs|js|ts|tsx|jsx|json|md|html|css|py|go|rs|toml|yaml|yml)\b/gi;
 
 /**
  * Enriches a follow-up chat query with up to `maxExtraTerms` file paths and code identifiers
@@ -875,10 +875,11 @@ export function enrichMultiTurnChatQuery(query = '', messages = [], { maxExtraTe
 
   const pushCandidate = (raw, isFile = false) => {
     if (extraTerms.length >= limit) return;
-    const cleaned = String(raw || '')
+    let cleaned = String(raw || '')
       .trim()
       .replace(/^[`'"]+|[`'":;,.)\]]+$/g, '')
       .replace(/^\.\//, '');
+    if (isFile) cleaned = cleaned.replace(/\\/g, '/').replace(/^\.\//, '');
     if (!cleaned || cleaned.length < 3 || cleaned.length > 88) return;
     if (/^https?:\/\//i.test(cleaned) || /^\d+$/.test(cleaned)) return;
     const lower = cleaned.toLowerCase();
@@ -1184,6 +1185,7 @@ export function augmentJsMethodSymbols(ext, text, baseSymbols = []) {
       let retBrace = 0;
       let retBracket = 0;
       let sawTypeColon = false;
+      let expectingTypeStart = false;
       let bQuote = '';
       let bEscaped = false;
       let bBlock = false;
@@ -1220,24 +1222,46 @@ export function augmentJsMethodSymbols(ext, text, baseSymbols = []) {
           if (/\s/.test(ch)) continue;
           if (ch === ':' && !sawTypeColon && retParen === 0 && retBrace === 0 && retAngle === 0 && retBracket === 0) {
             sawTypeColon = true;
+            expectingTypeStart = true;
             continue;
           }
           if (sawTypeColon) {
-            if (ch === '<') { retAngle++; continue; }
-            if (ch === '>') {
-              if (c > 0 && ln[c - 1] === '=') continue; // => inside type
-              retAngle = Math.max(0, retAngle - 1);
+            if (ch === '<') {
+              retAngle++;
+              if (retBrace === 0) expectingTypeStart = true;
               continue;
             }
-            if (ch === '(') { retParen++; continue; }
-            if (ch === ')') { retParen = Math.max(0, retParen - 1); continue; }
-            if (ch === '[') { retBracket++; continue; }
-            if (ch === ']') { retBracket = Math.max(0, retBracket - 1); continue; }
+            if (ch === '>') {
+              if (c > 0 && ln[c - 1] === '=') {
+                if (retBrace === 0) expectingTypeStart = true;
+                continue; // => inside type
+              }
+              retAngle = Math.max(0, retAngle - 1);
+              if (retBrace === 0 && retAngle === 0) expectingTypeStart = false;
+              continue;
+            }
+            if (ch === '(') {
+              retParen++;
+              if (retBrace === 0) expectingTypeStart = true;
+              continue;
+            }
+            if (ch === ')') {
+              retParen = Math.max(0, retParen - 1);
+              if (retBrace === 0 && retParen === 0) expectingTypeStart = false;
+              continue;
+            }
+            if (ch === '[') {
+              retBracket++;
+              if (retBrace === 0) expectingTypeStart = true;
+              continue;
+            }
+            if (ch === ']') {
+              retBracket = Math.max(0, retBracket - 1);
+              if (retBrace === 0 && retBracket === 0) expectingTypeStart = false;
+              continue;
+            }
             if (ch === '{') {
-              // Inside TS object return type only if previous non-space token was ':' or type operator, OR check if matching '}' precedes '{'
-              const restOnLine = ln.slice(c + 1);
-              const looksLikeTsReturnObj = !/^\s*(?:\/\/.*)?$/.test(restOnLine) && !/\breturn\b/.test(restOnLine);
-              if (retBrace === 0 && !looksLikeTsReturnObj) {
+              if (retBrace === 0 && retAngle === 0 && retParen === 0 && retBracket === 0 && !expectingTypeStart) {
                 foundBody = true;
                 done = true;
                 break;
@@ -1247,11 +1271,32 @@ export function augmentJsMethodSymbols(ext, text, baseSymbols = []) {
             }
             if (ch === '}') {
               retBrace = Math.max(0, retBrace - 1);
+              if (retBrace === 0 && retAngle === 0 && retParen === 0 && retBracket === 0) {
+                expectingTypeStart = false;
+              }
               continue;
             }
-            if (ch === ';' && retBrace === 0 && retParen === 0) {
+            if (ch === ';' && retBrace === 0 && retParen === 0 && retAngle === 0 && retBracket === 0) {
               done = true;
               break;
+            }
+            if (retBrace === 0) {
+              if (ch === '|' || ch === '&' || ch === ',' || ch === '?' || ch === ':') {
+                expectingTypeStart = true;
+              } else if (/[A-Za-z0-9_$]/.test(ch)) {
+                let endWord = c + 1;
+                while (endWord < ln.length && /[A-Za-z0-9_$]/.test(ln[endWord])) endWord++;
+                const word = ln.slice(c, endWord);
+                c = endWord - 1;
+                expectingTypeStart = (
+                  word === 'is' ||
+                  word === 'asserts' ||
+                  word === 'keyof' ||
+                  word === 'typeof' ||
+                  word === 'infer' ||
+                  word === 'readonly'
+                );
+              }
             }
           } else {
             if (ch === '{') {

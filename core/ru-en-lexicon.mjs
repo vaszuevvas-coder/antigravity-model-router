@@ -15,7 +15,7 @@ export const RU_EN_STEM_ENTRIES = [
   ['авториз', ['auth', 'authorize', 'login', 'session']],
   ['аутентиф', ['auth', 'authenticate', 'verify', 'credential']],
   ['парол', ['password', 'hash', 'argon2', 'bcrypt']],
-  ['ключ', ['key', 'token', 'secret', 'apiKey']],
+  ['ключ', ['key', 'token', 'secret', 'apikey']],
   ['доступ', ['access', 'permission', 'rbac', 'acl']],
   ['разреш', ['allow', 'permission', 'grant', 'scope']],
   ['запрет', ['deny', 'block', 'forbid', 'guard']],
@@ -65,10 +65,10 @@ export const RU_EN_STEM_ENTRIES = [
   ['взаимоблок', ['deadlock', 'lock', 'stale', 'timeout']],
   ['дедлок', ['deadlock', 'lock', 'wait', 'timeout']],
   ['очеред', ['queue', 'fifo', 'enqueue', 'drain']],
-  ['мьютекс', ['mutex', 'lock', 'withFileLockSync', 'atomic']],
+  ['мьютекс', ['mutex', 'lock', 'withfilelocksync', 'atomic']],
   ['блокиров', ['lock', 'mutex', 'flock', 'stale']],
   ['таймаут', ['timeout', 'deadline', 'abort', 'ttl']],
-  ['отмен', ['cancel', 'abort', 'AbortController', 'signal']],
+  ['отмен', ['cancel', 'abort', 'abortcontroller', 'signal']],
   ['планиров', ['schedule', 'cron', 'timer', 'dispatcher']],
   ['таймер', ['timer', 'interval', 'timeout', 'debounce']],
 
@@ -220,7 +220,7 @@ export const RU_EN_STEM_ENTRIES = [
   ['символ', ['symbol', 'function', 'class', 'export']],
   ['экспорт', ['export', 'module', 'dead', 'public']],
   ['импорт', ['import', 'require', 'dep', 'dependency']],
-  ['зависим', ['dependency', 'deps', 'reverseDeps', 'import']],
+  ['зависим', ['dependency', 'deps', 'reversedeps', 'import']],
   ['контракт', ['contract', 'interface', 'signature', 'schema']],
   ['сигнатур', ['signature', 'params', 'args', 'skeleton']],
   ['скелет', ['skeleton', 'fold', 'knapsack', 'outline']],
@@ -241,7 +241,7 @@ export const RU_EN_STEM_ENTRIES = [
   ['событи', ['event', 'emit', 'listener', 'hook']],
   ['слушател', ['listener', 'handler', 'subscribe', 'on']],
   ['подписчик', ['subscriber', 'listener', 'observer', 'hook']],
-  ['хук', ['hook', 'preToolUse', 'postToolUse', 'lifecycle']],
+  ['хук', ['hook', 'pretooluse', 'posttooluse', 'lifecycle']],
   ['перехват', ['intercept', 'hook', 'guard', 'proxy']],
   ['троттл', ['throttle', 'rate', 'limit', 'cooldown']],
   ['дебаунс', ['debounce', 'delay', 'coalesce', 'timer']],
@@ -312,7 +312,7 @@ export const RU_EN_STEM_ENTRIES = [
   ['статист', ['stats', 'metrics', 'telemetry', 'count']],
   ['лог', ['log', 'logs', 'drain3', 'output']],
   ['дамп', ['dump', 'payload', 'json', 'log']],
-  ['маскир', ['mask', 'obsMask', 'redact', 'hide']],
+  ['маскир', ['mask', 'obsmask', 'redact', 'hide']],
   ['перевод', ['translate', 'locale', 'ru', 'i18n']],
   ['локализа', ['localize', 'locale', 'i18n', 'ru']],
   ['кирилл', ['cyrillic', 'ru', 'utf8', 'tokenizer']],
@@ -320,7 +320,7 @@ export const RU_EN_STEM_ENTRIES = [
   // 17. VideoCard & Hardware
   ['видеокарт', ['gpu', 'vram', 'cuda', 'nvidia', 'ollama']],
   ['гпу', ['gpu', 'vram', 'ollama', 'embed']],
-  ['видеопам', ['vram', 'gpuMaxVramMb', 'nvidia', 'fit']],
+  ['видеопам', ['vram', 'gpumaxvrammb', 'nvidia', 'fit']],
   ['оллам', ['ollama', 'serve', 'pull', 'gguf']],
   ['желез', ['hardware', 'profiler', 'probe', 'cpu', 'gpu']],
   ['скачив', ['pull', 'download', 'fetch', 'hf']],
@@ -382,22 +382,36 @@ export function expandRuQueryToEnTerms(query = '', options = {}) {
         if (subBucket) candidateBuckets.push({ bucket: subBucket, headMatch: false });
       }
     }
+    const tokCandidates = [];
+    const seenCandidateStems = new Set();
     for (const { bucket, headMatch } of candidateBuckets) {
       for (const [stem, terms] of bucket) {
+        if (seenCandidateStems.has(stem)) continue;
         const matched = headMatch ? (tok.startsWith(stem) || (stem.length >= 4 && tok.includes(stem))) : (stem.length >= 4 && tok.includes(stem));
         if (matched) {
-          if (!seenStems.has(stem)) {
-            seenStems.add(stem);
-            matchedStems.push(stem);
-          }
-          for (const en of terms) {
-            if (!seenEn.has(en)) {
-              seenEn.add(en);
-              enTerms.push(en);
-              if (enTerms.length >= cap) {
-                return { matchedStems, enTerms };
-              }
-            }
+          seenCandidateStems.add(stem);
+          tokCandidates.push({ stem, terms, headMatch });
+        }
+      }
+    }
+    tokCandidates.sort((a, b) => Number(b.headMatch) - Number(a.headMatch) || b.stem.length - a.stem.length);
+    const acceptedStemsForTok = [];
+    for (const { stem, terms } of tokCandidates) {
+      if (acceptedStemsForTok.some((accepted) => accepted.includes(stem))) {
+        continue;
+      }
+      acceptedStemsForTok.push(stem);
+      if (!seenStems.has(stem)) {
+        seenStems.add(stem);
+        matchedStems.push(stem);
+      }
+      for (const rawEn of terms) {
+        const en = String(rawEn).toLowerCase();
+        if (!seenEn.has(en)) {
+          seenEn.add(en);
+          enTerms.push(en);
+          if (enTerms.length >= cap) {
+            return { matchedStems, enTerms };
           }
         }
       }

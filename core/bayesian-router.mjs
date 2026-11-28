@@ -590,21 +590,24 @@ export function recordModelOutcome(opts = {}) {
       nowIso: now,
     };
 
+    const isValidPrior = (p) =>
+      Boolean(p && typeof p === 'object' && typeof p.alpha === 'number' && Number.isFinite(p.alpha) && typeof p.beta === 'number' && Number.isFinite(p.beta));
+
     if (!isStrongTier) {
       for (const key of keysToUpdate) {
-        if (!Object.hasOwn(state.priors, key) || typeof state.priors[key]?.alpha !== 'number') {
+        if (!Object.hasOwn(state.priors, key) || !isValidPrior(state.priors[key])) {
           state.priors[key] = createDefaultPrior();
         }
         applyBetaOutcomeUpdate(state.priors[key], updatePayload);
       }
     }
 
-    if (!Object.hasOwn(state.tierPriors, tierKey) || typeof state.tierPriors[tierKey]?.alpha !== 'number') {
+    if (!Object.hasOwn(state.tierPriors, tierKey) || !isValidPrior(state.tierPriors[tierKey])) {
       state.tierPriors[tierKey] = createDefaultPrior();
     }
     applyBetaOutcomeUpdate(state.tierPriors[tierKey], updatePayload);
 
-    if (!Object.hasOwn(state.gradePriors, gradeKey) || typeof state.gradePriors[gradeKey]?.alpha !== 'number') {
+    if (!Object.hasOwn(state.gradePriors, gradeKey) || !isValidPrior(state.gradePriors[gradeKey])) {
       state.gradePriors[gradeKey] = createDefaultPrior();
     }
     applyBetaOutcomeUpdate(state.gradePriors[gradeKey], updatePayload);
@@ -664,13 +667,15 @@ export function evaluateBayesianRoute(opts = {}) {
   const domainKey = sanitizeKey(domain, 'general');
   const tierBucket = normalizeModelTierBucket(modelTier);
   const gradeBucket = normalizeGradeBucket(grade);
-  const domainPrior = (state.priors && Object.hasOwn(state.priors, domainKey) && typeof state.priors[domainKey]?.alpha === 'number')
+  const isValidPrior = (p) =>
+    Boolean(p && typeof p === 'object' && typeof p.alpha === 'number' && Number.isFinite(p.alpha) && typeof p.beta === 'number' && Number.isFinite(p.beta));
+  const domainPrior = (state.priors && Object.hasOwn(state.priors, domainKey) && isValidPrior(state.priors[domainKey]))
     ? state.priors[domainKey]
     : createDefaultPrior();
 
   const poolComponents = [];
   const pushPoolComponent = (prior, scale = 1.0, requireRuns = false) => {
-    if (!prior || typeof prior.alpha !== 'number' || typeof prior.beta !== 'number') return;
+    if (!isValidPrior(prior)) return;
     if (requireRuns && Number(prior.runs || 0) <= 0) return;
     const a = Math.max(0.05, prior.alpha);
     const b = Math.max(0.05, prior.beta);
@@ -693,6 +698,9 @@ export function evaluateBayesianRoute(opts = {}) {
   const gradeKey = `${domainKey}::${tierBucket}::${gradeBucket}`;
   if (state.gradePriors && Object.hasOwn(state.gradePriors, gradeKey)) {
     pushPoolComponent(state.gradePriors[gradeKey], 0.75, true);
+  }
+  if (poolComponents.length === 0) {
+    pushPoolComponent(createDefaultPrior(), 1.0, false);
   }
 
   let totalPrec = 0;
@@ -843,12 +851,17 @@ export function getBayesianSummary(workspaceRoot = '') {
     const std = computeBetaStd(prior.alpha, prior.beta);
     const lcbPercent = Math.round(Math.max(0, p - 0.15 * std) * 100);
     const confidencePercent = Math.round(p * 100);
-    const runs = Number(prior.runs || 0);
-    const successes = Number(prior.successes || 0);
-    const firstPassCount = typeof prior.firstPassSuccesses === 'number'
-      ? prior.firstPassSuccesses
-      : successes;
-    const retries = Number(prior.totalRetries || 0);
+    const midPrior = state.tierPriors?.[`${key}::mid`] || null;
+    const heavyPrior = state.tierPriors?.[`${key}::heavy`] || null;
+    const metricBuckets = [prior, midPrior, heavyPrior].filter((b) => b && typeof b === 'object');
+    const runs = metricBuckets.reduce((acc, b) => acc + Number(b.runs || 0), 0);
+    const failures = metricBuckets.reduce((acc, b) => acc + Number(b.failures || 0), 0);
+    const successes = metricBuckets.reduce((acc, b) => acc + Number(b.successes || 0), 0);
+    const firstPassCount = metricBuckets.reduce((acc, b) => {
+      const bSucc = Number(b.successes || 0);
+      return acc + (typeof b.firstPassSuccesses === 'number' ? b.firstPassSuccesses : bSucc);
+    }, 0);
+    const retries = metricBuckets.reduce((acc, b) => acc + Number(b.totalRetries || 0), 0);
     totalSuccesses += successes;
     totalFirstPassSuccesses += firstPassCount;
     totalRetries += retries;
@@ -891,7 +904,7 @@ export function getBayesianSummary(workspaceRoot = '') {
       alpha: Number(prior.alpha.toFixed(2)),
       beta: Number(prior.beta.toFixed(2)),
       runs,
-      failures: prior.failures || 0,
+      failures,
       firstPassPercent,
       expectedTurnsEstimate,
       tierConfidence,

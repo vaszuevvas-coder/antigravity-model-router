@@ -79,14 +79,16 @@ function createInitialStore() {
   };
 }
 
-function normalizeStore(raw) {
+function normalizeStore(raw, protectedKeys = null) {
   if (!raw || typeof raw !== 'object') return createInitialStore();
   if (raw.buckets && typeof raw.buckets === 'object' && !Array.isArray(raw.buckets)) {
     const now = Date.now();
-    const sanitizedMap = {};
+    const sanitizedMap = Object.create(null);
     for (const [k, b] of Object.entries(raw.buckets)) {
+      if (!k || UNSAFE_CONVO_KEYS.has(k)) continue;
       sanitizedMap[k] = sanitizeState(b);
     }
+    const protectedSet = new Set(Array.isArray(protectedKeys) ? protectedKeys : []);
     const cleaned = pruneObjectMapByTimestamp(sanitizedMap, {
       maxEntries: MAX_BUCKETS,
       maxAgeMs: BUCKET_TTL_MS,
@@ -98,7 +100,7 @@ function normalizeStore(raw) {
         }
         return 0;
       },
-      keepPredicate: (_k, b) => Boolean(b?.status && b.status !== 'CLOSED'),
+      keepPredicate: (k, b) => Boolean((b?.status && b.status !== 'CLOSED') || protectedSet.has(k)),
     });
     return { version: 2, buckets: cleaned };
   }
@@ -372,6 +374,7 @@ export function recordEditStateHash(opts = {}) {
 
     const fileEdits = state.editHashes
       .filter((e) => {
+        if (!e || typeof e.filePath !== 'string' || !e.filePath.trim()) return false;
         const ep = resolve(e.filePath);
         return (process.platform === 'win32' ? ep.toLowerCase() : ep) === normTarget;
       })
@@ -390,11 +393,16 @@ export function recordEditStateHash(opts = {}) {
       state.repeatCount = 2;
       state.reason = `Warning: repeated file state (2x) in ${basename(absPath)}`;
       state.targetFile = absPath;
+    } else if (state.status === 'WARNING') {
+      state.status = 'CLOSED';
+      state.repeatCount = count;
+      state.reason = '';
+      state.targetFile = '';
     }
 
     store.buckets[bucketKey] = state;
     bucketSnapshot = state;
-    return normalizeStore(store);
+    return normalizeStore(store, [bucketKey]);
   }, { spaces: 0 });
   invalidateCircuitStoreCache();
 
@@ -486,7 +494,7 @@ export function recordErrorFingerprint(opts = {}) {
 
     store.buckets[bucketKey] = state;
     bucketSnapshot = state;
-    return normalizeStore(store);
+    return normalizeStore(store, [bucketKey]);
   }, { spaces: 0 });
   invalidateCircuitStoreCache();
 
@@ -566,7 +574,7 @@ export function recordCleanSuccess(filePathOrOpts = '') {
 
     store.buckets[bucketKey] = state;
     bucketSnapshot = state;
-    return normalizeStore(store);
+    return normalizeStore(store, [bucketKey]);
   }, { spaces: 0 });
   invalidateCircuitStoreCache();
   return bucketSnapshot;
@@ -713,21 +721,46 @@ export function buildCleanRestartOverlay(bucketOrOpts = {}) {
 // --- OmniRoute Stalled Tool-Loop Guard (`agenticLoopGuard` pattern) ---
 // Catches silent non-error loops where identical (tool, canonicalArgs) -> result pairs repeat across consecutive rounds.
 
-function canonicalizeStableValue(val) {
-  if (Array.isArray(val)) return `[${val.map(canonicalizeStableValue).join(',')}]`;
-  if (val && typeof val === 'object') {
-    const keys = Object.keys(val).filter((k) => k !== 'toolSummary' && k !== 'WaitMsBeforeAsync').sort();
-    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalizeStableValue(val[k])}`).join(',')}}`;
+function canonicalizeStableValue(val, seen = new WeakSet()) {
+  if (val === null || val === undefined) return 'null';
+  if (typeof val === 'bigint') return JSON.stringify(val.toString());
+  if (typeof val !== 'object') {
+    try {
+      return JSON.stringify(val) ?? 'null';
+    } catch {
+      return 'null';
+    }
   }
-  return JSON.stringify(val) ?? 'null';
+  if (seen.has(val)) return '"[Circular]"';
+  seen.add(val);
+  try {
+    if (Array.isArray(val)) return `[${val.map((item) => canonicalizeStableValue(item, seen)).join(',')}]`;
+    const keys = Object.keys(val).filter((k) => k !== 'toolSummary' && k !== 'WaitMsBeforeAsync').sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalizeStableValue(val[k], seen)}`).join(',')}}`;
+  } catch {
+    return '"{}"';
+  } finally {
+    seen.delete(val);
+  }
 }
 
 function getToolLoopFile(customCacheDir = '') {
-  const dir = customCacheDir ? resolve(customCacheDir) : ensureTunnelCacheDir(getCacheDir());
+  const trimmed = typeof customCacheDir === 'string' ? customCacheDir.trim() : '';
+  const dir = trimmed ? resolve(trimmed) : ensureTunnelCacheDir(getCacheDir());
   return join(dir, 'stalled-tool-loops.json');
 }
 
-const UNSAFE_CONVO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const UNSAFE_CONVO_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'toString',
+  'valueOf',
+  'hasOwnProperty',
+  'isPrototypeOf',
+  'propertyIsEnumerable',
+  'toLocaleString',
+]);
 
 function sanitizeConvoKey(conversationId = 'default') {
   const raw = String(conversationId || 'default').trim().slice(0, 120) || 'default';
@@ -737,8 +770,8 @@ function sanitizeConvoKey(conversationId = 'default') {
 export function resetToolRoundHistory(opts = {}) {
   const { conversationId = 'default', cacheDir = '' } = opts && typeof opts === 'object' ? opts : {};
   const convoKey = sanitizeConvoKey(conversationId);
-  const filePath = getToolLoopFile(cacheDir);
   try {
+    const filePath = getToolLoopFile(cacheDir);
     updateJsonAtomicSync(filePath, () => ({ convos: {} }), (doc) => {
       const convos = doc?.convos && typeof doc.convos === 'object' ? { ...doc.convos } : {};
       delete convos[convoKey];
@@ -769,21 +802,20 @@ export function recordAndCheckStalledToolRound(opts = {}) {
     return { stalled: false, reason: '', formattedAlert: '' };
   }
   const convoKey = sanitizeConvoKey(conversationId);
-  const callSig = createHash('sha1')
-    .update(`${cleanTool}|${canonicalizeStableValue(args)}`)
-    .digest('hex')
-    .slice(0, 16);
-  const resHash = createHash('sha1')
-    .update(String(resultText || '').slice(0, 16384))
-    .digest('hex')
-    .slice(0, 16);
-
-  const filePath = getToolLoopFile(cacheDir);
   let stalled = false;
   let reason = '';
   let repeatRounds = 1;
 
   try {
+    const callSig = createHash('sha1')
+      .update(`${cleanTool}|${canonicalizeStableValue(args)}`)
+      .digest('hex')
+      .slice(0, 16);
+    const resHash = createHash('sha1')
+      .update(String(resultText || '').slice(0, 16384))
+      .digest('hex')
+      .slice(0, 16);
+    const filePath = getToolLoopFile(cacheDir);
     updateJsonAtomicSync(filePath, () => ({ convos: {} }), (doc) => {
       const rawConvos = doc?.convos && typeof doc.convos === 'object' ? doc.convos : {};
       const convos = pruneObjectMapByTimestamp(rawConvos, {

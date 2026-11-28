@@ -420,14 +420,14 @@ export function queryCoChangePartners(
     Array.from(excludeStaticImporters || []).map((f) => toPosixRel(f, absRoot).toLowerCase())
   );
   const raw = graph.pairs.get(normTarget) || [];
-  const partners = raw.filter((p) => p.coCommits >= minSupport && p.confidence >= minConfidence).slice(0, topK * 2);
-  const implicitPartners = partners.filter((p) => !excludeSet.has(p.file.toLowerCase())).slice(0, topK);
+  const qualified = raw.filter((p) => p.coCommits >= minSupport && p.confidence >= minConfidence);
+  const implicitPartners = qualified.filter((p) => !excludeSet.has(p.file.toLowerCase())).slice(0, topK);
 
   const formattedHint = implicitPartners.length > 0
     ? `🔗 [Git Co-Change] Implicitly coupled with ${path.posix.basename(normTarget)}: ${implicitPartners.map((p) => `${p.file} (${Math.round(p.confidence * 100)}%)`).join(', ')}`
     : '';
 
-  return { ok: true, partners: partners.slice(0, topK), implicitPartners, formattedHint };
+  return { ok: true, partners: qualified.slice(0, topK), implicitPartners, formattedHint };
 }
 
 // ============================================================================
@@ -999,8 +999,10 @@ export function verifyExportArityAndKeyContracts(editedRelPath = '', editedText 
 
 function normalizeFunctionTokens(bodyText = '') {
   const cleaned = bodyText
-    .replace(/\/\*[\s\S]*?\*\/|\/\/.*$|#.*$/gm, ' ')
-    .replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/g, ' $str ')
+    .replace(
+      /('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`)|(\/\*[\s\S]*?\*\/|\/\/.*$|#.*$)/gm,
+      (_m, strLit) => (strLit ? ' $str ' : ' ')
+    )
     .replace(/\b\d+(?:\.\d+)?\b/g, ' $num ');
 
   const rawTokens = cleaned.match(/[A-Za-z_$][A-Za-z0-9_$]*|===|!==|=>|&&|\|\||\?\?|\?\.|[{}()[\];:+*/<>=-]/g) || [];
@@ -1108,11 +1110,12 @@ export function buildWorkspaceSimHashIndex(filesMap) {
   if (!filesMap) return byFile;
   const entries = filesMap instanceof Map ? filesMap.entries() : Object.entries(filesMap);
   for (const [relPath, entry] of entries) {
-    if (/(?:^|\/)(?:tests?|__tests__|scratch)\/|(?:\.test\.|\.spec\.)/i.test(relPath)) continue;
+    const normRel = toPosixRel(relPath);
+    if (!normRel || /(?:^|\/)(?:tests?|__tests__|scratch)\/|(?:\.test\.|\.spec\.)/i.test(normRel)) continue;
     const text = typeof entry === 'string' ? entry : (entry?.text ?? (entry?.buf ? entry.buf.toString('utf8') : ''));
-    const ext = entry?.ext || path.extname(relPath).toLowerCase();
-    const hashes = computeFileSimHashes({ relPath, ext, text, symbols: entry?.symbols });
-    if (hashes.length > 0) byFile.set(relPath, hashes);
+    const ext = entry?.ext || path.extname(normRel).toLowerCase();
+    const hashes = computeFileSimHashes({ relPath: normRel, ext, text, symbols: entry?.symbols });
+    if (hashes.length > 0) byFile.set(normRel, hashes);
   }
   return byFile;
 }
@@ -1133,7 +1136,7 @@ export function findNearDuplicateFunctions(simHashIndex, editedRelPath = '', edi
   for (const cand of editedHashes) {
     let best = null;
     for (const [otherFile, otherList] of simHashIndex.entries()) {
-      if (otherFile === normEdited) continue;
+      if (toPosixRel(otherFile) === normEdited) continue;
       for (const target of otherList) {
         if (target.lineCount < cand.lineCount * 0.65 || target.lineCount > cand.lineCount * 1.5) continue;
         const dist = hammingDistance64(cand.hi, cand.lo, target.hi, target.lo);

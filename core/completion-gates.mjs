@@ -319,9 +319,6 @@ export function scanConstraintWeakeningInDiff(oldText = '', newText = '', filePa
 
   const nextStr = typeof newText === 'string' ? newText : String(newText || '');
   const prevStr = typeof oldText === 'string' ? oldText : '';
-  if (!nextStr.trim()) {
-    return { ok: true, skipped: false, issues: [] };
-  }
 
   const prevCounts = new Map();
   if (prevStr.length > 0) {
@@ -333,28 +330,30 @@ export function scanConstraintWeakeningInDiff(oldText = '', newText = '', filePa
   }
 
   const issues = [];
-  const nextLines = nextStr.split(/\r?\n/);
-  for (let i = 0; i < nextLines.length; i++) {
-    const trimmed = nextLines[i].trim();
-    if (!trimmed) continue;
+  if (nextStr.trim()) {
+    const nextLines = nextStr.split(/\r?\n/);
+    for (let i = 0; i < nextLines.length; i++) {
+      const trimmed = nextLines[i].trim();
+      if (!trimmed) continue;
 
-    const prevCount = prevCounts.get(trimmed) || 0;
-    if (prevCount > 0) {
-      prevCounts.set(trimmed, prevCount - 1);
-      continue;
-    }
-
-    for (const pat of CONSTRAINT_SUPPRESSION_PATTERNS) {
-      if (pat.rx.test(trimmed)) {
-        issues.push({
-          line: i + 1,
-          kind: pat.kind,
-          excerpt: trimmed.slice(0, 120),
-        });
-        break;
+      const prevCount = prevCounts.get(trimmed) || 0;
+      if (prevCount > 0) {
+        prevCounts.set(trimmed, prevCount - 1);
+        continue;
       }
+
+      for (const pat of CONSTRAINT_SUPPRESSION_PATTERNS) {
+        if (pat.rx.test(trimmed)) {
+          issues.push({
+            line: i + 1,
+            kind: pat.kind,
+            excerpt: trimmed.slice(0, 120),
+          });
+          break;
+        }
+      }
+      if (issues.length >= 8) break;
     }
-    if (issues.length >= 8) break;
   }
 
   // In test files, flag when an edit removes assertions without replacing them
@@ -442,7 +441,7 @@ export function recordSessionFileStubs(opts = {}) {
     } else {
       delete files[targetFile];
     }
-    convos[cid] = { wsKey, files, updatedAt: nowMs };
+    convos[cid] = { wsKey: wsKey || existing.wsKey || '', files, updatedAt: nowMs };
     return {
       conversations: convos,
       stopBlocks: pruneMapByTs(cur?.stopBlocks, nowMs),
@@ -571,7 +570,11 @@ export function recordSessionTestExecution(opts = {}) {
 function pickSessionEntry(mapObj, cid, wsKey = '', nowMs = Date.now()) {
   const obj = mapObj && typeof mapObj === 'object' ? mapObj : {};
   const direct = Object.hasOwn(obj, cid) ? obj[cid] : null;
-  if (direct && (nowMs - Number(direct.updatedAt || 0)) < STUB_STATE_TTL_MS && (!wsKey || !direct.wsKey || direct.wsKey === wsKey)) {
+  if (
+    direct &&
+    (nowMs - Number(direct.updatedAt || 0)) < STUB_STATE_TTL_MS &&
+    (!wsKey || direct.wsKey === wsKey || (cid !== 'default' && !direct.wsKey))
+  ) {
     return direct;
   }
   if (cid !== 'default') return null;
@@ -617,8 +620,8 @@ export function getSessionVerificationFreshness(opts = {}) {
 }
 
 export function clearSessionFileStubs(opts = {}) {
-  const { conversationId = 'default', filePath = '', stateFile = '' } = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
-  return recordSessionFileStubs({ conversationId, filePath, issues: [], stateFile });
+  const { conversationId = 'default', workspaceRoot = '', filePath = '', stateFile = '' } = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  return recordSessionFileStubs({ conversationId, workspaceRoot, filePath, issues: [], stateFile });
 }
 
 export function getSessionStubSummary(opts = {}) {
