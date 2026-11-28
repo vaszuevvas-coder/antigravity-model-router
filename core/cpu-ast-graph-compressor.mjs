@@ -449,7 +449,8 @@ export function foldCodeWithKnapsack(
       if (gapText) {
         const rawGap = lines.slice(cursorLine - 1, b.startLine - 1).join('\n');
         const hasClassDecl = /^\s*(?:export\s+(?:default\s+)?)?class\s+/m.test(rawGap);
-        segments.push({ type: 'gap', text: gapText, isTopHeader: i === 0, hasClassDecl });
+        const hasClosingBrace = /^\s*\}\s*;?\s*$/m.test(rawGap);
+        segments.push({ type: 'gap', text: gapText, isTopHeader: i === 0, hasClassDecl, hasClosingBrace });
       }
     }
     segments.push({ type: 'block', blockIndex: i, block: b });
@@ -461,7 +462,11 @@ export function foldCodeWithKnapsack(
       ext: normExt,
       compactGaps,
     });
-    if (tailGap) segments.push({ type: 'gap', text: tailGap, isTopHeader: false, hasClassDecl: false });
+    if (tailGap) {
+      const rawTailGap = lines.slice(cursorLine - 1, totalLines).join('\n');
+      const hasClosingBrace = /^\s*\}\s*;?\s*$/m.test(rawTailGap);
+      segments.push({ type: 'gap', text: tailGap, isTopHeader: false, hasClassDecl: false, hasClosingBrace });
+    }
   }
 
   const computeSkeletonChars = (collapsedSet) => {
@@ -476,7 +481,7 @@ export function foldCodeWithKnapsack(
           total += 58;
           count++;
         }
-      } else if (seg.type === 'gap' && inRun && !seg.isTopHeader && !seg.hasClassDecl) {
+      } else if (seg.type === 'gap' && inRun && !seg.isTopHeader && !seg.hasClassDecl && !seg.hasClosingBrace) {
         // Check if next block is also collapsed; if so, swallow this intermediate gap into the run
         const nextSeg = segments[si + 1];
         if (nextSeg && nextSeg.type === 'block' && collapsedSet.has(nextSeg.blockIndex)) {
@@ -604,6 +609,7 @@ export function foldCodeWithKnapsack(
         collapsedRunCount > 0 &&
         !seg.isTopHeader &&
         !seg.hasClassDecl &&
+        !seg.hasClosingBrace &&
         nextSeg &&
         nextSeg.type === 'block' &&
         collapsedSkeletonIndices.has(nextSeg.blockIndex)
@@ -819,7 +825,7 @@ export function buildSymbolCallGraph(filesMap) {
     const lines = pf.text.split(/\r?\n/);
     const syms = pf.fileSyms;
     const importedIdents = new Set();
-    for (const im of pf.text.matchAll(/(?:import\s+([\s\S]{1,220}?)\s+from\s+['"]|(?:const|let|var)\s+\{([^}]{1,200})\}\s*=\s*require\()/g)) {
+    for (const im of pf.text.matchAll(/(?:import\s+([^;]{1,4000}?)\s+from\s+['"]|(?:const|let|var)\s+\{([^}]{1,4000})\}\s*=\s*require\()/g)) {
       const clause = im[1] || im[2] || '';
       for (const idm of clause.matchAll(/\b([A-Za-z_$][A-Za-z0-9_$]*)\b/g)) {
         if (idm[1] !== 'as' && idm[1] !== 'type') importedIdents.add(idm[1]);
@@ -1338,6 +1344,7 @@ export function findShortestGraphPath(
       if (callees) {
         const sorted = Array.from(callees.values()).sort((a, b) => a.name.localeCompare(b.name));
         for (const e of sorted) {
+          if (!e.isRepoSymbol) continue;
           neighbors.push({ next: e.name, relation: 'AST_CALL', provenance: 'EXTRACTED' });
         }
       }
@@ -1496,6 +1503,7 @@ export function findShortestGraphPath(
       const callees = graph?.calleesOf?.get(symName);
       if (callees) {
         for (const e of Array.from(callees.values()).sort((a, b) => a.name.localeCompare(b.name))) {
+          if (!e.isRepoSymbol) continue;
           out.push({ nextId: `sym:${e.name}`, relation: 'AST_CALL', provenance: 'EXTRACTED' });
         }
       }
@@ -2654,21 +2662,46 @@ export function queryAffectedBlastGraph(
   };
 
   for (const [rel, txt] of fileTexts.entries()) {
-    const lines = txt.split(/\r?\n/);
-    for (let i = 0; i < lines.length; i++) {
-      const ln = lines[i];
-      if (!ln.includes('import') && !ln.includes('export') && !ln.includes('require')) continue;
-      for (const dm of ln.matchAll(/\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g)) {
-        const resolved = resolveRelativeModuleCandidate(rel, dm[1], codeLowerMap);
-        if (resolved) pushIncoming(resolved, rel, 'dynamic_import', i + 1, 'EXTRACTED');
+    const ext = path.posix.extname(rel).toLowerCase();
+    if (!CODE_EXTENSIONS.has(ext)) continue;
+    const masked = ext === '.py'
+      ? txt.replace(/#[^\n]*/g, '')
+      : txt
+          .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
+          .replace(/\/\/[^\n]*/g, '');
+    const lineStarts = [0];
+    for (let p = 0; p < masked.length; p++) {
+      if (masked.charCodeAt(p) === 10) lineStarts.push(p + 1);
+    }
+    const lineAt = (offset) => {
+      let lo = 0;
+      let hi = lineStarts.length - 1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (lineStarts[mid] <= offset) lo = mid + 1;
+        else hi = mid - 1;
       }
-      for (const rm of ln.matchAll(/^\s*export\s+(?:\*|\{[^}]*\})\s+from\s+['"]([^'"]+)['"]/g)) {
-        const resolved = resolveRelativeModuleCandidate(rel, rm[1], codeLowerMap);
-        if (resolved) pushIncoming(resolved, rel, 're_exports', i + 1, 'EXTRACTED');
-      }
-      for (const sm of ln.matchAll(/(?:^\s*import\s+[\s\S]*?\bfrom\s+['"]([^'"]+)['"]|\brequire\s*\(\s*['"]([^'"]+)['"]\s*\))/g)) {
-        const resolved = resolveRelativeModuleCandidate(rel, sm[1] || sm[2], codeLowerMap);
-        if (resolved) pushIncoming(resolved, rel, 'imports', i + 1, 'EXTRACTED');
+      return hi + 1;
+    };
+    for (const dm of masked.matchAll(/\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+      const resolved = resolveRelativeModuleCandidate(rel, dm[1], codeLowerMap);
+      if (resolved) pushIncoming(resolved, rel, 'dynamic_import', lineAt(dm.index), 'EXTRACTED');
+    }
+    for (const rm of masked.matchAll(/(?:^|\n)\s*export\s+(?:\*|\{[^}]{0,4000}\})\s+from\s+['"]([^'"]+)['"]/g)) {
+      const resolved = resolveRelativeModuleCandidate(rel, rm[1], codeLowerMap);
+      if (resolved) pushIncoming(resolved, rel, 're_exports', lineAt(rm.index + (rm[0].startsWith('\n') ? 1 : 0)), 'EXTRACTED');
+    }
+    for (const sm of masked.matchAll(/(?:(?:^|\n)\s*import\s+[^;]{1,4000}?\bfrom\s+['"]([^'"]+)['"]|\brequire\s*\(\s*['"]([^'"]+)['"]\s*\))/g)) {
+      const resolved = resolveRelativeModuleCandidate(rel, sm[1] || sm[2], codeLowerMap);
+      if (resolved) pushIncoming(resolved, rel, 'imports', lineAt(sm.index + (sm[0].startsWith('\n') ? 1 : 0)), 'EXTRACTED');
+    }
+  }
+
+  if (forwardDeps) {
+    for (const [rawImporter, targets] of iterMapOrObjectEntries(forwardDeps)) {
+      const impRel = normalizePosixRel(rawImporter);
+      for (const rawTgt of toArrayIter(targets)) {
+        pushIncoming(normalizePosixRel(rawTgt), impRel, 'imports', 1, 'EXTRACTED');
       }
     }
   }

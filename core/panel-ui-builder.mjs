@@ -3,10 +3,12 @@
  * @description Deterministic compiler for `sidecars/panel/ui-src/*` -> single CSP-clean `sidecars/panel/ui.html`.
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { sleepSync } from './safe-json.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -14,11 +16,11 @@ const DEFAULT_REPO_ROOT = path.resolve(__dirname, '..');
 
 const STYLES_PLACEHOLDER = '/*__PANEL_STYLES__*/';
 const SCRIPT_PLACEHOLDER = '/*__PANEL_SCRIPT__*/';
-const INLINE_HANDLER_RE = /\bon(?:click|change|input|keydown|keyup)\s*=/i;
+const INLINE_HANDLER_ATTR_RE = /<[a-z][^>]*\s+on[a-z]{2,24}\s*=/i;
 
 /**
  * Compiles modular `sidecars/panel/ui-src` assets into `sidecars/panel/ui.html`.
- * Safely skips when `ui-src/head-body.html` is absent (e.g. installed plugin or release archive).
+ * Safely skips when `ui-src` directory itself is absent (e.g. installed plugin or release archive).
  * @param {{ repoRoot?: string, checkOnly?: boolean }} [options={}]
  */
 export function buildPanelUi(opts = {}) {
@@ -31,8 +33,15 @@ export function buildPanelUi(opts = {}) {
   const jsDir = path.join(srcDir, 'js');
   const outPath = path.join(panelDir, 'ui.html');
 
-  if (!fs.existsSync(templatePath) || !fs.existsSync(stylesPath) || !fs.existsSync(jsDir)) {
+  if (!fs.existsSync(srcDir)) {
     return { ok: true, skipped: true, reason: 'ui_src_absent', outPath };
+  }
+  const missing = [];
+  if (!fs.existsSync(templatePath)) missing.push('head-body.html');
+  if (!fs.existsSync(stylesPath)) missing.push('styles.css');
+  if (!fs.existsSync(jsDir)) missing.push('js/');
+  if (missing.length > 0) {
+    throw new Error(`Incomplete ui-src directory: missing ${missing.join(', ')}`);
   }
 
   const template = fs.readFileSync(templatePath, 'utf8').replace(/\r\n/g, '\n');
@@ -40,7 +49,19 @@ export function buildPanelUi(opts = {}) {
     throw new Error('ui-src/head-body.html missing required /*__PANEL_STYLES__*/ or /*__PANEL_SCRIPT__*/ placeholder');
   }
 
+  const htmlMarkupOnly = template
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<style\b[\s\S]*?<\/style>/gi, '')
+    .replace(/<script\b[\s\S]*?<\/script>/gi, '');
+  if (INLINE_HANDLER_ATTR_RE.test(htmlMarkupOnly)) {
+    throw new Error('Compiled ui.html violated CSP guard: inline on* handler detected in HTML template');
+  }
+
   const styles = fs.readFileSync(stylesPath, 'utf8').replace(/\r\n/g, '\n').replace(/\n$/, '');
+  if (/<\/style\b/i.test(styles)) {
+    throw new Error('ui-src/styles.css contains forbidden </style> breakout tag');
+  }
+
   const jsFiles = fs
     .readdirSync(jsDir)
     .filter((f) => f.endsWith('.js'))
@@ -53,17 +74,16 @@ export function buildPanelUi(opts = {}) {
     fs.readFileSync(path.join(jsDir, fileName), 'utf8').replace(/\r\n/g, '\n').replace(/\n$/, '')
   );
   const combinedScript = scriptParts.join('\n');
+  if (/<\/script\b/i.test(combinedScript)) {
+    throw new Error('ui-src/js contains forbidden </script> breakout tag');
+  }
 
   // Validate compiled JS syntax & CSP hygiene before emitting ui.html
   new vm.Script(combinedScript, { filename: 'sidecars/panel/ui.html' });
 
-  const compiled = template
-    .replace(STYLES_PLACEHOLDER, () => styles)
-    .replace(SCRIPT_PLACEHOLDER, () => combinedScript);
-
-  if (INLINE_HANDLER_RE.test(compiled)) {
-    throw new Error('Compiled ui.html violated CSP guard: inline on* handler detected');
-  }
+  const compiled = template.replace(/\/\*__PANEL_(?:STYLES|SCRIPT)__\*\//g, (tok) =>
+    tok === STYLES_PLACEHOLDER ? styles : combinedScript
+  );
 
   const existing = fs.existsSync(outPath) ? fs.readFileSync(outPath, 'utf8').replace(/\r\n/g, '\n') : '';
   const changed = existing !== compiled;
@@ -81,7 +101,29 @@ export function buildPanelUi(opts = {}) {
   }
 
   if (changed) {
-    fs.writeFileSync(outPath, compiled, 'utf8');
+    const tmpPath = `${outPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    let renamed = false;
+    try {
+      fs.writeFileSync(tmpPath, compiled, 'utf8');
+      let lastErr = null;
+      for (let attempt = 1; attempt <= 12; attempt++) {
+        try {
+          fs.renameSync(tmpPath, outPath);
+          renamed = true;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (attempt < 12) sleepSync(Math.min(50, 5 * attempt));
+        }
+      }
+      if (!renamed) {
+        throw lastErr || new Error(`Atomic rename failed for ${outPath}`);
+      }
+    } finally {
+      if (!renamed && fs.existsSync(tmpPath)) {
+        try { fs.unlinkSync(tmpPath); } catch {}
+      }
+    }
   }
 
   return {

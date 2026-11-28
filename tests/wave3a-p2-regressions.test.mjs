@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { execFileSync } from 'node:child_process';
 
 import { ROOT_DIR, makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import { runCpuBatch, shutdownCpuPool } from '../core/cpu-worker-pool.mjs';
@@ -32,6 +33,15 @@ import {
   resetStdioClientWorkspaceForTest,
 } from '../core/ram-memory-mcp.mjs';
 import { handlePostToolUse, handlePreInvocation, handlePreToolUse, handleStop } from '../core/hook-runner.mjs';
+import { extractTopFaultCodePin, maskTerminalOutput, maskTerminalOutputSmart } from '../core/obs-masker.mjs';
+import {
+  buildSymbolCallGraph,
+  findShortestGraphPath,
+  foldCodeWithKnapsack,
+  queryAffectedBlastGraph,
+} from '../core/cpu-ast-graph-compressor.mjs';
+import { buildPanelUi } from '../core/panel-ui-builder.mjs';
+import { expandQueryBilingualStems, rerankCandidates } from '../core/cpu-reranker.mjs';
 
 const cleanupFns = [async () => { await shutdownCpuPool().catch(() => {}); }];
 registerSuiteLifecycle(test, { cleanupFns });
@@ -554,4 +564,223 @@ test('AUD-060, AUD-061 & AUD-062: hook-runner modelSwitchPending exit_plan_mode,
   const keys = Object.keys(convMap);
   assert.ok(keys.includes(tpCid), `Expected raw conversationId key in task-progress, got: ${keys.join(', ')}`);
 });
+
+// =============================================================================
+// Subgroup 3: AUD-070..AUD-094
+// =============================================================================
+
+test('AUD-070..AUD-074: obs-masker fault pin >40L, negative maxErrorLines, CLI BOM/state/numeric arg', async () => {
+  const wsDir = makeTempDir('amr-obs-p2-');
+  cleanupFns.push(() => fs.rmSync(wsDir, { recursive: true, force: true }));
+  const srcFile = path.join(wsDir, 'app.mjs');
+  fs.writeFileSync(srcFile, 'const ok = 1;\nthrow new Error("deep failure");\nconst tail = 3;\n', 'utf8');
+
+  // AUD-070: fault frame at line 55 (past 40L head, before tail) is still pinned
+  const headNoise = Array.from({ length: 50 }, (_, i) => `log line ${i}`).join('\n');
+  const tailNoise = Array.from({ length: 70 }, (_, i) => `after line ${i}`).join('\n');
+  const bigErrLog = `${headNoise}\nError: boom\n    at main (${srcFile}:2:1)\n${tailNoise}`;
+  const pin = extractTopFaultCodePin(bigErrLog, wsDir);
+  assert.match(pin, /deep failure/);
+
+  // AUD-072: negative maxErrorLines falls back to 25 instead of dropping all error lines
+  const maskedNeg = maskTerminalOutput(bigErrLog, 1, { maxErrorLines: -5, workspaceRoot: wsDir });
+  assert.match(maskedNeg.masked, /deep failure|Error: boom/);
+
+  // AUD-073 & AUD-074: CLI honors TUNNEL_TEST_STATE_PATH with UTF-8 BOM and handles single numeric arg without stdin hang
+  const statePath = path.join(wsDir, 'state-bom.json');
+  fs.writeFileSync(statePath, '\uFEFF' + JSON.stringify({ obsMasking: false }), 'utf8');
+  const cliOut = execFileSync(
+    process.execPath,
+    [path.join(ROOT_DIR, 'core', 'obs-masker.mjs'), '--no-gpu', '404'],
+    {
+      cwd: wsDir,
+      env: { ...process.env, TUNNEL_TEST_STATE_PATH: statePath },
+      encoding: 'utf8',
+      input: '',
+      timeout: 5000,
+    }
+  ).trim();
+  assert.equal(cliOut, '404');
+
+  // AUD-071: maskTerminalOutputSmart preserves Fault Pin / tail when base.masked > 650 chars (via mocked fetch)
+  const prevFetch = globalThis.fetch;
+  const prevTestState = process.env.TUNNEL_TEST_STATE_PATH;
+  const gpuStatePath = path.join(wsDir, 'gpu-on.json');
+  fs.writeFileSync(gpuStatePath, JSON.stringify({ gpuEnabled: true, gpuAutoDistillLogs: true, obsMasking: true }), 'utf8');
+  process.env.TUNNEL_TEST_STATE_PATH = gpuStatePath;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/api/tags')) {
+      return { ok: true, json: async () => ({ models: [{ name: 'qwen3.5:9b' }] }) };
+    }
+    if (u.includes('/api/ps')) {
+      return { ok: true, json: async () => ({ models: [{ name: 'qwen3.5:9b', size_vram: 4e9 }] }) };
+    }
+    if (u.includes('/api/generate') || u.includes('/api/chat')) {
+      return {
+        ok: true,
+        json: async () => ({ response: 'Distilled summary', message: { content: 'Distilled summary' }, eval_count: 10 }),
+      };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+  try {
+    const hugeErr = Array.from({ length: 45 }, (_, i) => `ERR_LINE_${i}: ${'x'.repeat(30)}`).join('\n') + `\n    at main (${srcFile}:2:1)\n`;
+    const smartRes = await maskTerminalOutputSmart(hugeErr, 1, {
+      workspaceRoot: wsDir,
+      minFreeVramMb: 0,
+      maxErrorLines: 45,
+    });
+    if (smartRes.gpuDistilled) {
+      assert.match(smartRes.masked, /deep failure/);
+    } else {
+      assert.match(smartRes.masked, /deep failure/);
+    }
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevTestState === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevTestState;
+  }
+});
+
+test('AUD-082..AUD-085: cpu-ast-graph-compressor skips stdlib bridges, keeps class closing braces, multi-line imports, and forwardDeps', () => {
+  // AUD-082 & AUD-085: stdlib readFileSync must not bridge A -> B; >220-char multi-line import gets EXTRACTED
+  const files = new Map([
+    [
+      'core/a.mjs',
+      `import {\n  veryLongHelperIdentifierOne,\n  veryLongHelperIdentifierTwo,\n  veryLongHelperIdentifierThree,\n  veryLongHelperIdentifierFour,\n  veryLongHelperIdentifierFive,\n  veryLongHelperIdentifierSix,\n  veryLongHelperIdentifierSeven,\n  sharedTarget\n} from './c.mjs';\nexport function fnA() {\n  readFileSync('x');\n  return sharedTarget();\n}\n`,
+    ],
+    [
+      'core/b.mjs',
+      `export function fnB() {\n  readFileSync('y');\n  return 2;\n}\n`,
+    ],
+    [
+      'core/c.mjs',
+      `export function sharedTarget() { return 42; }\n`,
+    ],
+  ]);
+  const symGraph = buildSymbolCallGraph(files);
+  const stdlibBridge = findShortestGraphPath(symGraph, 'fnA', 'fnB', { maxDepth: 4 });
+  assert.equal(stdlibBridge.found, false);
+
+  const aEdges = Array.from(symGraph.calleesOf.get('fnA')?.values() || []);
+  const sharedEdge = aEdges.find((e) => e.name === 'sharedTarget');
+  assert.ok(sharedEdge);
+  assert.equal(sharedEdge.confidence, 'EXTRACTED');
+
+  // AUD-083: folding class methods + trailing function must not swallow closing brace `}` of the class
+  const classCode = [
+    'export class BigBox {',
+    ...Array.from({ length: 12 }, (_, i) => `  method${i}() {\n    const a${i} = ${i};\n    return a${i};\n  }`),
+    '}',
+    'export function focusTarget() {',
+    '  return 999;',
+    '}',
+    ...Array.from({ length: 10 }, (_, i) => `export function trailing${i}() {\n  return ${i};\n}`),
+  ].join('\n');
+  const folded = foldCodeWithKnapsack(classCode, { query: 'focusTarget', maxChars: 650, ext: '.mjs' });
+  const withoutComments = folded.formatted
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\n]*/g, '');
+  const opens = (withoutComments.match(/\{/g) || []).length;
+  const closes = (withoutComments.match(/\}/g) || []).length;
+  assert.equal(opens, closes, `Brace imbalance in foldedCode: {=${opens} vs }=${closes}`);
+
+  // AUD-084: multi-line import/export-from, ignoring .md docs, and honoring forwardDeps
+  const blastFiles = new Map([
+    ['core/base.mjs', 'export const x = 1;\nexport const y = 2;\n'],
+    ['core/consumer.mjs', 'import {\n  x,\n  y\n} from "./base.mjs";\nexport { x } from "./base.mjs";\n'],
+    ['docs/guide.md', '```js\nimport { x } from "../core/base.mjs";\n```\n'],
+    ['core/fwd-only.mjs', '// linked only via forwardDeps\n'],
+  ]);
+  const blastRes = queryAffectedBlastGraph(blastFiles, 'core/base.mjs', {
+    forwardDeps: new Map([['core/fwd-only.mjs', new Set(['core/base.mjs'])]]),
+  });
+  const hitFiles = blastRes.affected.map((h) => h.file);
+  assert.ok(hitFiles.includes('core/consumer.mjs'));
+  assert.ok(hitFiles.includes('core/fwd-only.mjs'));
+  assert.equal(hitFiles.includes('docs/guide.md'), false);
+});
+
+test('AUD-088..AUD-090: cpu-reranker NaN clamping, word boundaries on RU_EN_CONCEPTS, and token+stem group dedup', () => {
+  // AUD-089: 'params', 'trigram', 'программа', 'система' must not falsely trigger ram/theme synonyms
+  const q1 = expandQueryBilingualStems('params trigram программа система');
+  assert.equal(q1.synonymTerms.includes('cache'), false);
+  assert.equal(q1.synonymTerms.includes('panel'), false);
+
+  // AUD-090: single token + its own stem share one concept group ID (not 2 distinct concepts with minSpan=0)
+  const q2 = expandQueryBilingualStems('caching');
+  const uniqueGroups = new Set(q2.conceptGroupIds);
+  assert.equal(uniqueGroups.size <= 1 || q2.conceptGroupIds[0] === q2.conceptGroupIds[1], true);
+
+  // AUD-088: NaN / negative reverseDepsCount must never produce NaN rerankScore or corrupt sort
+  const ranked = rerankCandidates(
+    'caching',
+    [
+      { relPath: 'a.mjs', rrfScore: Number.NaN, bm25fScore: -5, similarity: Number.NaN, reverseDepsCount: -2, snippetText: 'const a = 1;' },
+      { relPath: 'b.mjs', rrfScore: 0.5, bm25fScore: 1.2, similarity: 0.8, reverseDepsCount: 3, snippetText: 'function caching() { return 1; }' },
+    ],
+    { skipTelemetry: true }
+  );
+  assert.equal(ranked.ok, true);
+  assert.equal(Number.isFinite(ranked.results[0].rerankScore), true);
+  assert.equal(Number.isFinite(ranked.results[1].rerankScore), true);
+  assert.equal(ranked.results[0].relPath, 'b.mjs');
+});
+
+test('AUD-091..AUD-094: panel-ui-builder rejects </script>, </style>, inline onload=, incomplete ui-src, and allows JS el.onclick', () => {
+  const makeUiSandbox = ({ html, css, js }) => {
+    const dir = makeTempDir('amr-uibld-');
+    cleanupFns.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const src = path.join(dir, 'sidecars', 'panel', 'ui-src');
+    fs.mkdirSync(path.join(src, 'js'), { recursive: true });
+    if (html !== null) fs.writeFileSync(path.join(src, 'head-body.html'), html, 'utf8');
+    if (css !== null) fs.writeFileSync(path.join(src, 'styles.css'), css, 'utf8');
+    if (js !== null) fs.writeFileSync(path.join(src, 'js', '00-main.js'), js, 'utf8');
+    return dir;
+  };
+
+  // Valid JS with `el.onclick = ...` (AUD-093 false positive fix) compiles cleanly & atomically
+  const okDir = makeUiSandbox({
+    html: '<!doctype html><html><head><style>/*__PANEL_STYLES__*/</style></head><body><button id="b">Hi</button><script>/*__PANEL_SCRIPT__*/</script></body></html>',
+    css: 'body { color: #111; }',
+    js: 'document.getElementById("b").onclick = function () { return 1; };',
+  });
+  const okRes = buildPanelUi({ repoRoot: okDir });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.skipped, false);
+
+  // AUD-092: </script> inside JS string rejected
+  const badScriptDir = makeUiSandbox({
+    html: '<html><head><style>/*__PANEL_STYLES__*/</style></head><body><script>/*__PANEL_SCRIPT__*/</script></body></html>',
+    css: 'body{}',
+    js: 'const s = "</script><script>alert(1)";',
+  });
+  assert.throws(() => buildPanelUi({ repoRoot: badScriptDir }), /<\/script>/i);
+
+  // AUD-092: </style> inside CSS rejected
+  const badCssDir = makeUiSandbox({
+    html: '<html><head><style>/*__PANEL_STYLES__*/</style></head><body><script>/*__PANEL_SCRIPT__*/</script></body></html>',
+    css: 'body{} </style><script>alert(1)</script>',
+    js: 'const x = 1;',
+  });
+  assert.throws(() => buildPanelUi({ repoRoot: badCssDir }), /<\/style>/i);
+
+  // AUD-093: inline onload= in HTML rejected
+  const badHtmlDir = makeUiSandbox({
+    html: '<html><head><style>/*__PANEL_STYLES__*/</style></head><body onload="evil()"><script>/*__PANEL_SCRIPT__*/</script></body></html>',
+    css: 'body{}',
+    js: 'const x = 1;',
+  });
+  assert.throws(() => buildPanelUi({ repoRoot: badHtmlDir }), /CSP guard/i);
+
+  // AUD-094: incomplete ui-src (missing styles.css) throws instead of silent skip
+  const partialDir = makeUiSandbox({
+    html: '<html><head><style>/*__PANEL_STYLES__*/</style></head><body><script>/*__PANEL_SCRIPT__*/</script></body></html>',
+    css: null,
+    js: 'const x = 1;',
+  });
+  assert.throws(() => buildPanelUi({ repoRoot: partialDir }), /Incomplete ui-src/i);
+});
+
 

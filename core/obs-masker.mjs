@@ -402,10 +402,10 @@ const LINE_FRAME_RE = /(?:^|[\s(])(file:\/\/\/[^\s:()]{1,260}|[A-Za-z]:[\\/][^\s
 export function extractTopFaultCodePin(rawText = '', workspaceRoot = '') {
   const clean = String(rawText || '');
   if (!clean) return '';
-  const headLines = clean.slice(0, 12000).split(/\r?\n/).slice(0, 40);
-  const candidateLines = clean.length > 12000
-    ? [...headLines, ...clean.slice(-16000).split(/\r?\n/).slice(-60)]
-    : (clean.split(/\r?\n/).length > 40 ? [...headLines, ...clean.split(/\r?\n/).slice(-60)] : headLines);
+  const bounded = clean.length > 131072
+    ? `${clean.slice(0, 65536)}\n${clean.slice(-65536)}`
+    : clean;
+  const candidateLines = bounded.split(/\r?\n/).slice(0, 2000);
   for (let i = 0; i < candidateLines.length; i++) {
     const ln = candidateLines[i];
     if (!ln || ln.length > 400 || !ln.includes(':')) continue;
@@ -467,7 +467,8 @@ export function extractTopFaultCodePin(rawText = '', workspaceRoot = '') {
 export function maskTerminalOutput(rawOutput = '', exitCode = 0, options = {}) {
   const safeOptions = options && typeof options === 'object' ? options : {};
   options = safeOptions;
-  const maxErrorLines = safeOptions.maxErrorLines || 25;
+  const rawMaxErr = Number(safeOptions.maxErrorLines);
+  const maxErrorLines = Number.isFinite(rawMaxErr) && rawMaxErr >= 1 ? Math.floor(rawMaxErr) : 25;
 
   // Strip ANSI before normalizing \r progress lines and secret matching
   const clean = cleanTerminalRawText(rawOutput);
@@ -653,7 +654,8 @@ export function maskTerminalOutput(rawOutput = '', exitCode = 0, options = {}) {
     const header = `[✗ OBS-MASK] Exit ${exitCode}:`;
     const faultPin = options.disableFaultPin
       ? ''
-      : extractTopFaultCodePin(clean, options.workspaceRoot || '');
+      : (extractTopFaultCodePin(finalLines.join('\n'), options.workspaceRoot || '') ||
+         extractTopFaultCodePin(clean, options.workspaceRoot || ''));
     masked = `${header}\n${finalLines.join('\n')}${faultPin ? `\n${faultPin}` : ''}`;
 
     // Если исходный лог превышает 3500 символов (и CPU-компрессия не ужала его ниже порога), рекомендуем Flash-Lite Triage
@@ -752,8 +754,19 @@ export async function maskTerminalOutputSmart(rawOutput = '', exitCode = 0, opti
       const header = exitCode !== 0
         ? `[🎮 GPU-MASK] Exit ${exitCode} distilled (${gpuRes.model}, ${gpuRes.latencyMs}ms, -${gpuRes.savedTokensEstimate} tok):`
         : `[🎮 GPU-MASK] OK distilled (${gpuRes.model}, ${gpuRes.latencyMs}ms, -${gpuRes.savedTokensEstimate} tok):`;
-      const verbatimFault = exitCode !== 0 && base.masked
-        ? `\n--- Verbatim Fault/Tail ---\n${base.masked.slice(0, 650)}`
+      let verbatimBody = '';
+      if (exitCode !== 0 && base.masked) {
+        if (base.masked.length <= 650) {
+          verbatimBody = base.masked;
+        } else {
+          const tailSlice = base.masked.slice(-480);
+          const nl = tailSlice.indexOf('\n');
+          const cleanTail = nl >= 0 && nl < 120 ? tailSlice.slice(nl + 1) : tailSlice;
+          verbatimBody = `${base.masked.slice(0, 150).trimEnd()}\n...\n${cleanTail}`;
+        }
+      }
+      const verbatimFault = verbatimBody
+        ? `\n--- Verbatim Fault/Tail ---\n${verbatimBody}`
         : '';
       let masked = `${header}\n${gpuRes.summary}${verbatimFault}`;
       let ccrHash = base.ccrHash || '';
@@ -812,6 +825,7 @@ function isObsMaskerMainEntry() {
 
 // Поддержка запуска из CLI: cmd 2>&1 | node core/obs-masker.mjs --stdin [--gpu|--no-gpu] [--force]
 if (isObsMaskerMainEntry()) {
+  const MAX_CLI_STDIN_BYTES = 4 * 1024 * 1024;
   const cliArgs = process.argv.slice(2);
   const noGpuFlag = cliArgs.includes('--no-gpu');
   const forceMask = cliArgs.includes('--force');
@@ -819,26 +833,41 @@ if (isObsMaskerMainEntry()) {
   let exitCode = 0;
   let numArgUsed = '';
 
+  const positionalArgs = cliArgs.filter((a) => (
+    a !== '--stdin' && a !== '--gpu' && a !== '--no-gpu' && a !== '--force' && !a.startsWith('--exit-code=')
+  ));
+
   if (exitCodeArg) {
-    exitCode = parseInt(exitCodeArg.split('=')[1], 10) || 0;
-  } else {
-    const numArg = cliArgs.find(a => /^\d+$/.test(a));
+    const parsed = parseInt(exitCodeArg.split('=')[1], 10);
+    exitCode = Number.isFinite(parsed) ? parsed : 0;
+  } else if (positionalArgs.length >= 2) {
+    const numArg = positionalArgs.find(a => /^\d+$/.test(a));
     if (numArg) {
       exitCode = parseInt(numArg, 10);
       numArgUsed = numArg;
     }
+  } else if (
+    positionalArgs.length === 1 &&
+    /^\d+$/.test(positionalArgs[0]) &&
+    cliArgs.includes('--stdin')
+  ) {
+    exitCode = parseInt(positionalArgs[0], 10);
+    numArgUsed = positionalArgs[0];
   }
 
-  const rawPositional = cliArgs.find((a) => (
-    a !== '--stdin' && a !== '--gpu' && a !== '--no-gpu' && a !== '--force' && !a.startsWith('--exit-code=') && a !== numArgUsed
-  )) || '';
+  const rawPositional = positionalArgs.find((a) => a !== numArgUsed) || '';
   const isStdin = cliArgs.includes('--stdin') || (!rawPositional && !process.stdin.isTTY);
   let maskEnabled = true;
   if (!forceMask) {
     try {
-      const statePath = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'router-state.json');
+      const envTestState = typeof process.env.TUNNEL_TEST_STATE_PATH === 'string'
+        ? process.env.TUNNEL_TEST_STATE_PATH.trim()
+        : '';
+      const statePath = envTestState
+        ? path.resolve(envTestState)
+        : path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'router-state.json');
       if (existsSync(statePath)) {
-        const st = JSON.parse(readFileSync(statePath, 'utf8'));
+        const st = JSON.parse(readFileSync(statePath, 'utf8').replace(/^\uFEFF/, ''));
         if (st && st.obsMasking === false) maskEnabled = false;
       }
     } catch {}
@@ -851,25 +880,53 @@ if (isObsMaskerMainEntry()) {
   };
 
   if (isStdin) {
-    let input = '';
-    process.stdin.setEncoding('utf8');
-    process.stdin.on('data', chunk => { input += chunk; });
-    process.stdin.on('end', async () => {
+    const chunks = [];
+    let totalBytes = 0;
+    let truncated = false;
+    let finished = false;
+    const finalizeStdin = async () => {
+      if (finished) return;
+      finished = true;
+      let input = Buffer.concat(chunks).toString('utf8');
+      if (truncated) input += '\n... [stdin truncated at 4MB]';
       const res = await runMask(input);
       if (exitCode !== 0) {
         try {
           const { recordErrorFingerprint } = await import('./circuit-breaker.mjs');
-          recordErrorFingerprint({ source: 'terminal', errorText: res.masked });
+          recordErrorFingerprint({ source: 'terminal', errorText: res.masked, workspaceRoot: process.cwd() });
         } catch {}
       }
       console.log(res.masked);
+    };
+    process.stdin.on('data', (chunk) => {
+      if (truncated) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+      const remaining = MAX_CLI_STDIN_BYTES - totalBytes;
+      if (remaining <= 0) {
+        truncated = true;
+        return;
+      }
+      if (buf.length > remaining) {
+        chunks.push(buf.subarray(0, remaining));
+        totalBytes += remaining;
+        truncated = true;
+      } else {
+        chunks.push(buf);
+        totalBytes += buf.length;
+      }
+    });
+    process.stdin.on('error', () => {
+      void finalizeStdin();
+    });
+    process.stdin.on('end', () => {
+      void finalizeStdin();
     });
   } else {
     const res = await runMask(rawPositional);
     if (exitCode !== 0) {
       try {
         const { recordErrorFingerprint } = await import('./circuit-breaker.mjs');
-        recordErrorFingerprint({ source: 'terminal', errorText: res.masked });
+        recordErrorFingerprint({ source: 'terminal', errorText: res.masked, workspaceRoot: process.cwd() });
       } catch {}
     }
     console.log(res.masked);

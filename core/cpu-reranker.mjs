@@ -10,22 +10,22 @@ import { loadCpuConfig, recordCpuInstantWork, recordCpuTelemetryPatch } from './
 import { expandRuQueryToEnTerms } from './ru-en-lexicon.mjs';
 
 const RU_EN_CONCEPTS = [
-  [/(?:безопас|защит|фаервол|секрет|утеч|токен|env)/i, ['security', 'guard', 'firewall', 'secret', 'redact', 'env']],
-  [/(?:кэш|памят|буфер|рам|ram|озу)/i, ['cache', 'memory', 'ram', 'buffer', 'evict', 'slice']],
-  [/(?:поток|воркер|ядр|пул|параллел|многопоточ)/i, ['worker', 'thread', 'pool', 'cpu', 'parallel', 'batch']],
-  [/(?:вектор|семант|смысл|эмбед|чанк)/i, ['vector', 'embed', 'semantic', 'chunk', 'int8', 'qwen']],
-  [/(?:тест|проверк|синтакс|линтер|фазз|аудит)/i, ['test', 'verify', 'syntax', 'lint', 'fuzz', 'audit']],
-  [/(?:состояни|настрой|конфиг|сохран|перезап)/i, ['state', 'config', 'save', 'patch', 'diff', 'overwrite']],
-  [/(?:маршрут|модел|байес|довери|откат|хрупк)/i, ['route', 'model', 'bayesian', 'confidence', 'decay', 'fragility']],
-  [/(?:ошибк|сбо[йя]|откат|чекпоинт|снимок|трасс)/i, ['error', 'rollback', 'checkpoint', 'shadow', 'pitfall', 'trace']],
-  [/(?:панел|интерфейс|тем|кнопк|окн)/i, ['panel', 'ui', 'theme', 'server', 'sidecar']],
-  [/(?:поиск|индекс|триграмм|ранжир|реранк|релевант)/i, ['search', 'index', 'trigram', 'bm25', 'rerank', 'rrf']],
-  [/(?:сжати|компакц|дистилл|саммар)/i, ['compact', 'distill', 'summary', 'digest', 'compress']],
-  [/(?:галлюцинац|заземлен|верификац|цитат|выдум)/i, ['hallucination', 'grounding', 'verify', 'audit', 'citation', 'unverified']],
-  [/(?:чат|диалог|ответ|промпт|контекст|манифест)/i, ['chat', 'answer', 'prompt', 'context', 'rag', 'manifest']],
-  [/(?:вероятност|калибровк|бандит|квантил|интервал|дисперс)/i, ['probability', 'calibration', 'bandit', 'quantile', 'lcb', 'posterior', 'variance']],
-  [/(?:схем|формат|json|парс|грамматик)/i, ['schema', 'format', 'json', 'parse', 'grammar']],
-  [/(?:таймер|таймаут|ретрай|повтор|отмен|фоллбэк)/i, ['timeout', 'retry', 'abort', 'signal', 'fallback']],
+  [/(?<![a-zа-яё0-9_])(?:безопас|защит|фаервол|секрет|утеч|токен|env(?![a-zа-яё0-9_]))/i, ['security', 'guard', 'firewall', 'secret', 'redact', 'env']],
+  [/(?<![a-zа-яё0-9_])(?:кэш|памят|буфер|рам(?![а-яё])|ram(?![a-zа-яё0-9_])|озу(?![а-яё]))/i, ['cache', 'memory', 'ram', 'buffer', 'evict', 'slice']],
+  [/(?<![a-zа-яё0-9_])(?:поток|воркер|ядр|пул|параллел|многопоточ)/i, ['worker', 'thread', 'pool', 'cpu', 'parallel', 'batch']],
+  [/(?<![a-zа-яё0-9_])(?:вектор|семант|смысл|эмбед|чанк)/i, ['vector', 'embed', 'semantic', 'chunk', 'int8', 'qwen']],
+  [/(?<![a-zа-яё0-9_])(?:тест|проверк|синтакс|линтер|фазз|аудит)/i, ['test', 'verify', 'syntax', 'lint', 'fuzz', 'audit']],
+  [/(?<![a-zа-яё0-9_])(?:состояни|настрой|конфиг|сохран|перезап)/i, ['state', 'config', 'save', 'patch', 'diff', 'overwrite']],
+  [/(?<![a-zа-яё0-9_])(?:маршрут|модел|байес|довери|откат|хрупк)/i, ['route', 'model', 'bayesian', 'confidence', 'decay', 'fragility']],
+  [/(?<![a-zа-яё0-9_])(?:ошибк|сбо[йя]|откат|чекпоинт|снимок|трасс)/i, ['error', 'rollback', 'checkpoint', 'shadow', 'pitfall', 'trace']],
+  [/(?<![a-zа-яё0-9_])(?:панел|интерфейс|тем(?:а|ы|у|е|ой|ою|ам|ами|ах)?(?![а-яё])|кнопк|окн)/i, ['panel', 'ui', 'theme', 'server', 'sidecar']],
+  [/(?<![a-zа-яё0-9_])(?:поиск|индекс|триграмм|ранжир|реранк|релевант)/i, ['search', 'index', 'trigram', 'bm25', 'rerank', 'rrf']],
+  [/(?<![a-zа-яё0-9_])(?:сжати|компакц|дистилл|саммар)/i, ['compact', 'distill', 'summary', 'digest', 'compress']],
+  [/(?<![a-zа-яё0-9_])(?:галлюцинац|заземлен|верификац|цитат|выдум)/i, ['hallucination', 'grounding', 'verify', 'audit', 'citation', 'unverified']],
+  [/(?<![a-zа-яё0-9_])(?:чат|диалог|ответ|промпт|контекст|манифест)/i, ['chat', 'answer', 'prompt', 'context', 'rag', 'manifest']],
+  [/(?<![a-zа-яё0-9_])(?:вероятност|калибровк|бандит|квантил|интервал|дисперс)/i, ['probability', 'calibration', 'bandit', 'quantile', 'lcb', 'posterior', 'variance']],
+  [/(?<![a-zа-яё0-9_])(?:схем|формат|json(?![a-zа-яё0-9_])|парс|грамматик)/i, ['schema', 'format', 'json', 'parse', 'grammar']],
+  [/(?<![a-zа-яё0-9_])(?:таймер|таймаут|ретрай|повтор|отмен|фоллбэк)/i, ['timeout', 'retry', 'abort', 'signal', 'fallback']],
 ];
 
 const NON_TEST_QUERY_GUARD = /\b(?:test|spec|fuzz|audit|e2e|benchmark|ddmin|verify)\b|тест|аудит|бенчмарк/i;
@@ -55,17 +55,23 @@ export function expandQueryBilingualStems(query = '') {
   const seenSub = new Set();
   const stems = [];
   const seenStem = new Set();
+  const conceptGroupByTerm = new Map();
 
   for (const tok of splitIdentifierSubtokens(raw)) {
     if (tok.length > 48) continue;
+    const st = stemWord(tok);
+    const groupKey = st && st.length >= 3 ? `g:${st}` : `t:${tok}`;
     if (!seenSub.has(tok)) {
       seenSub.add(tok);
       subTokens.push(tok);
+      conceptGroupByTerm.set(tok, groupKey);
     }
-    const st = stemWord(tok);
     if (st && st.length >= 3 && !seenStem.has(st)) {
       seenStem.add(st);
       stems.push(st);
+      if (!conceptGroupByTerm.has(st)) {
+        conceptGroupByTerm.set(st, groupKey);
+      }
     }
   }
 
@@ -89,7 +95,18 @@ export function expandQueryBilingualStems(query = '') {
 
   // Reserve slots across subTokens, stems, and synonymTerms so long prompts never starve EN synonyms
   const allConcepts = [];
+  const conceptGroupIds = [];
   const seenConcept = new Set();
+  const groupNumMap = new Map();
+  const getGroupId = (term) => {
+    const gk = conceptGroupByTerm.get(term) || `c:${term}`;
+    let gid = groupNumMap.get(gk);
+    if (gid === undefined) {
+      gid = groupNumMap.size;
+      groupNumMap.set(gk, gid);
+    }
+    return gid;
+  };
   const addCapped = (arr, limit) => {
     let added = 0;
     for (const c of arr) {
@@ -97,6 +114,7 @@ export function expandQueryBilingualStems(query = '') {
       if (!seenConcept.has(c)) {
         seenConcept.add(c);
         allConcepts.push(c);
+        conceptGroupIds.push(getGroupId(c));
         added++;
       }
     }
@@ -107,6 +125,7 @@ export function expandQueryBilingualStems(query = '') {
   for (const group of [subTokens, synonymTerms, stems]) {
     addCapped(group, 40);
   }
+  const uniqueConceptGroupCount = new Set(conceptGroupIds).size;
 
   // Exact identifier-like terms (>= 3 chars) from the raw query; prioritize code identifiers over plain prose words
   const uniqueRawIds = [];
@@ -135,6 +154,8 @@ export function expandQueryBilingualStems(query = '') {
     stems: stems.slice(0, 24),
     synonymTerms: synonymTerms.slice(0, 28),
     allConcepts,
+    conceptGroupIds,
+    uniqueConceptGroupCount,
   };
 }
 
@@ -165,11 +186,22 @@ export function rerankCandidates(query = '', candidates = [], options = {}) {
   const qInfo = expandQueryBilingualStems(query);
   const queryWantsTests = NON_TEST_QUERY_GUARD.test(query);
 
+  const finiteNonNeg = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+  const finiteUnit = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0;
+  };
+
   let maxRrf = 0;
   let maxBm25 = 0;
   for (const c of slice) {
-    if ((c.rrfScore || c.hybridScore || 0) > maxRrf) maxRrf = c.rrfScore || c.hybridScore || 0;
-    if ((c.bm25fScore || 0) > maxBm25) maxBm25 = c.bm25fScore || 0;
+    const rrfCand = finiteNonNeg(c.rrfScore !== undefined ? c.rrfScore : c.hybridScore);
+    const bm25Cand = finiteNonNeg(c.bm25fScore);
+    if (rrfCand > maxRrf) maxRrf = rrfCand;
+    if (bm25Cand > maxBm25) maxBm25 = bm25Cand;
   }
 
   const scored = slice.map((c) => {
@@ -184,18 +216,22 @@ export function rerankCandidates(query = '', candidates = [], options = {}) {
     const snippetLower = snippetLines.join('\n').toLowerCase();
 
     // 1. First-stage fused base score (0 .. 0.35)
-    const rrfNorm = maxRrf > 0 ? ((c.rrfScore || c.hybridScore || 0) / maxRrf) : 0;
-    const simNorm = Math.max(0, Math.min(1, Number(c.similarity) || 0));
-    const bmNorm = maxBm25 > 0 ? ((c.bm25fScore || 0) / maxBm25) : 0;
+    const rawRrf = finiteNonNeg(c.rrfScore !== undefined ? c.rrfScore : c.hybridScore);
+    const rrfNorm = maxRrf > 0 ? (rawRrf / maxRrf) : 0;
+    const simNorm = finiteUnit(c.similarity);
+    const rawBm25 = finiteNonNeg(c.bm25fScore);
+    const bmNorm = maxBm25 > 0 ? (rawBm25 / maxBm25) : 0;
     const baseSignal = (rrfNorm * 0.16) + (simNorm * 0.11) + (bmNorm * 0.08);
 
     // 2. Span proximity & exact phrase density across candidate snippet lines (0 .. 0.28)
     const conceptPositions = new Map();
-    const matchedConcepts = new Set();
+    const matchedGroups = new Set();
+    const groupIds = Array.isArray(qInfo.conceptGroupIds) ? qInfo.conceptGroupIds : [];
     for (let li = 0; li < snippetLines.length; li++) {
       const lineLower = snippetLines[li].toLowerCase();
       for (let ci = 0; ci < qInfo.allConcepts.length; ci++) {
         const concept = qInfo.allConcepts[ci];
+        const gid = groupIds[ci] ?? ci;
         let matched = false;
         if (concept.length <= 3) {
           let idx = lineLower.indexOf(concept);
@@ -213,9 +249,9 @@ export function rerankCandidates(query = '', candidates = [], options = {}) {
           matched = lineLower.includes(concept);
         }
         if (matched) {
-          matchedConcepts.add(concept);
-          if (!conceptPositions.has(ci)) conceptPositions.set(ci, []);
-          conceptPositions.get(ci).push(li);
+          matchedGroups.add(gid);
+          if (!conceptPositions.has(gid)) conceptPositions.set(gid, []);
+          conceptPositions.get(gid).push(li);
         }
       }
     }
@@ -266,24 +302,29 @@ export function rerankCandidates(query = '', candidates = [], options = {}) {
     }
     if (exactIdMatched) astScore += 0.14;
 
-    let symPathHits = 0;
-    for (const sub of qInfo.allConcepts) {
-      if (symSubTokens.has(sub) || pathSubTokens.has(sub)) symPathHits += 1;
+    const matchedAstGroups = new Set();
+    for (let ci = 0; ci < qInfo.allConcepts.length; ci++) {
+      const sub = qInfo.allConcepts[ci];
+      const gid = groupIds[ci] ?? ci;
+      if (symSubTokens.has(sub) || pathSubTokens.has(sub)) matchedAstGroups.add(gid);
     }
-    if (qInfo.allConcepts.length > 0 && symPathHits > 0) {
-      astScore += Math.min(0.11, (symPathHits / Math.min(qInfo.allConcepts.length, 4)) * 0.11);
+    const groupPoolCount = qInfo.uniqueConceptGroupCount || qInfo.allConcepts.length;
+    if (groupPoolCount > 0 && matchedAstGroups.size > 0) {
+      astScore += Math.min(0.11, (matchedAstGroups.size / Math.min(groupPoolCount, 4)) * 0.11);
     }
     astScore = Math.min(0.25, astScore);
 
     // 4. Morphological root & bilingual concept coverage (0 .. 0.18)
     const coveragePool = qInfo.allConcepts.length > 0 ? qInfo.allConcepts : [];
-    for (const sub of coveragePool) {
-      if (!matchedConcepts.has(sub) && (pathLower.includes(sub) || symLabels.includes(sub))) {
-        matchedConcepts.add(sub);
+    for (let ci = 0; ci < coveragePool.length; ci++) {
+      const sub = coveragePool[ci];
+      const gid = groupIds[ci] ?? ci;
+      if (!matchedGroups.has(gid) && (pathLower.includes(sub) || symLabels.includes(sub))) {
+        matchedGroups.add(gid);
       }
     }
-    const coverageRatio = coveragePool.length > 0
-      ? Math.min(1, matchedConcepts.size / Math.min(coveragePool.length, 6))
+    const coverageRatio = groupPoolCount > 0
+      ? Math.min(1, matchedGroups.size / Math.min(groupPoolCount, 6))
       : 0;
     const morphSignal = coverageRatio * 0.18;
 
@@ -294,12 +335,13 @@ export function rerankCandidates(query = '', candidates = [], options = {}) {
       qInfo.rawIdentifiers.some((id) => ex.includes(id)) ||
       qInfo.subTokens.some((sub) => ex.includes(sub))
     );
-    const revCount = Number(c.reverseDepsCount) || 0;
+    const revCount = finiteNonNeg(c.reverseDepsCount);
     const graphBonus = (hasExportMatch ? 0.06 : 0) + Math.min(0.08, Math.log1p(revCount) * 0.025);
     const isTestOrScratch = /(?:^|\/)(?:scratch|test|tests|__tests__|fixtures)\/|\.(?:test|spec)\./i.test(relLower);
     const testPenalty = (!queryWantsTests && isTestOrScratch) ? -0.04 : 0;
 
-    const totalScore = Math.max(0, baseSignal + proximitySignal + astScore + morphSignal + graphBonus + testPenalty);
+    const rawTotal = baseSignal + proximitySignal + astScore + morphSignal + graphBonus + testPenalty;
+    const totalScore = Number.isFinite(rawTotal) ? Math.max(0, rawTotal) : 0;
 
     return {
       ...c,
@@ -308,8 +350,8 @@ export function rerankCandidates(query = '', candidates = [], options = {}) {
   });
 
   scored.sort((a, b) =>
-    b.rerankScore - a.rerankScore
-    || (b.hybridScore || 0) - (a.hybridScore || 0)
+    (b.rerankScore - a.rerankScore)
+    || (finiteNonNeg(b.hybridScore) - finiteNonNeg(a.hybridScore))
     || String(a.relPath || a.file || '').localeCompare(String(b.relPath || b.file || ''))
   );
 
