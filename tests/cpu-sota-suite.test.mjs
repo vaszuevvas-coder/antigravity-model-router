@@ -453,6 +453,15 @@ test('6. cpu-graph-contracts Wave 2B P1 regressions (AUD-145, AUD-147..149): co-
   const keyBypassCheck = verifyExportArityAndKeyContracts('cfg.mjs', optLib, [{ file: 'bad.mjs', text: missingPortWithDotsInString }]);
   assert.equal(keyBypassCheck.valid, false);
   assert.ok(keyBypassCheck.issues.some((i) => i.type === 'destructured_key_mismatch' && i.symbol === 'initCfg'));
+
+  // Ensure second object arg cannot supply missing requiredKey of first object arg
+  const twoObjCall = [
+    "import { initCfg } from './cfg.mjs';",
+    "initCfg({ host: 'localhost' }, { port: 8080 });",
+  ].join('\n');
+  const twoObjCheck = verifyExportArityAndKeyContracts('cfg.mjs', optLib, [{ file: 'two.mjs', text: twoObjCall }]);
+  assert.equal(twoObjCheck.valid, false);
+  assert.ok(twoObjCheck.issues.some((i) => i.type === 'destructured_key_mismatch' && i.symbol === 'initCfg'));
 });
 
 test('7. cpu-reranker & cpu-sbfl-healer Wave 2B P1 regressions (AUD-086, AUD-087, AUD-118, AUD-119)', () => {

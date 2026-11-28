@@ -960,8 +960,11 @@ export function verifyExportArityAndKeyContracts(editedRelPath = '', editedText 
           const firstArgMasked = args[0].trim();
           if (firstArgMasked.startsWith('{') && firstArgMasked.endsWith('}') && !firstArgMasked.includes('...')) {
             const firstArgSliceStart = maskedCode.indexOf('{', openIdx + 1);
-            const firstArgCommentFree = firstArgSliceStart !== -1 && firstArgSliceStart < closeIdx
-              ? commentFree.slice(firstArgSliceStart + 1, maskedCode.lastIndexOf('}', closeIdx)).trim()
+            const firstArgSliceEnd = firstArgSliceStart !== -1 && firstArgSliceStart < closeIdx
+              ? findMatchingDelimiter(maskedCode, firstArgSliceStart, '{', '}')
+              : -1;
+            const firstArgCommentFree = firstArgSliceStart !== -1 && firstArgSliceEnd !== -1 && firstArgSliceEnd <= closeIdx
+              ? commentFree.slice(firstArgSliceStart + 1, firstArgSliceEnd).trim()
               : firstArgMasked.slice(1, -1).trim();
             const presentKeys = new Set();
             for (const entry of splitTopLevel(firstArgCommentFree, ',')) {
