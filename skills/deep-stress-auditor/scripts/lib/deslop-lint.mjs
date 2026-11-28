@@ -57,18 +57,61 @@ function isParentChildDir(a, b) {
  * Counts top-level / module-level function & class definitions (total vs exported)
  * in JS/TS/Python/Go/Rust for Ousterhout shallow-module break-even analysis.
  */
-function countInternalVsExportedSymbols(text = '', language = '') {
+function countInternalVsExportedSymbols(text = '', language = '', namedExports = []) {
   if (!text) return { totalWorking: 0, exportedCount: 0, internalCount: 0 };
   let totalWorking = 0;
   let exportedCount = 0;
 
   if (language === 'javascript' || language === 'typescript') {
-    const fnRe = /^[ \t]*(export\s+(?:default\s+)?)?(?:async\s+)?(?:function\s+[A-Za-z_$][\w$]*|class\s+[A-Za-z_$][\w$]*|(?:const|let)\s+[A-Za-z_$][\w$]*\s*=\s*(?:async\s*)?\([^)]*\)\s*=>)/gm;
+    const fnRe = /^[ \t]*(export\s+(?:default\s+)?)?(?:async\s+)?(?:function\s*\*?\s*([A-Za-z_$][\w$]*)|class\s+([A-Za-z_$][\w$]*)|(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>)/gm;
+    const definedNames = new Set();
+    const exportedDefinedNames = new Set();
     let m;
     while ((m = fnRe.exec(text)) !== null) {
+      const symName = m[2] || m[3] || m[4];
       totalWorking++;
-      if (m[1]) exportedCount++;
+      if (symName) definedNames.add(symName);
+      if (m[1]) {
+        exportedCount++;
+        if (symName) exportedDefinedNames.add(symName);
+      }
     }
+
+    const markExported = (name) => {
+      if (name && definedNames.has(name)) exportedDefinedNames.add(name);
+    };
+
+    const bottomRe = /^[ \t]*export\s*\{([^}]+)\}(?!\s*from\b)/gm;
+    while ((m = bottomRe.exec(text)) !== null) {
+      for (const spec of m[1].split(',')) {
+        const local = spec.trim().split(/\s+as\s+/i)[0].trim();
+        markExported(local);
+      }
+    }
+
+    const cjsObjRe = /module\.exports\s*=\s*\{([^}]+)\}/g;
+    while ((m = cjsObjRe.exec(text)) !== null) {
+      for (const entry of m[1].split(',')) {
+        const parts = entry.split(':');
+        const val = (parts.length > 1 ? parts[1] : parts[0]).trim();
+        if (/^[A-Za-z_$][\w$]*$/.test(val)) markExported(val);
+      }
+    }
+
+    const cjsAssignRe = /(?:^|\n)[ \t]*(?:module\.)?exports(?:\.[A-Za-z_$][\w$]*)?\s*=\s*([A-Za-z_$][\w$]*)\s*;?/g;
+    while ((m = cjsAssignRe.exec(text)) !== null) {
+      markExported(m[1]);
+    }
+
+    if (Array.isArray(namedExports)) {
+      for (const ne of namedExports) {
+        if (typeof ne === 'string') markExported(ne);
+      }
+    }
+
+    exportedCount = Math.max(exportedCount, exportedDefinedNames.size);
+    const internalCount = Math.max(0, totalWorking - exportedCount);
+    return { totalWorking, exportedCount, internalCount };
   } else if (language === 'python') {
     const pyRe = /^(?:async\s+)?(?:def|class)\s+([A-Za-z_][\w]*)/gm;
     let m;
@@ -374,7 +417,7 @@ export function runDeslopLint({ fileResults = [], adjMap = new Map(), thresholds
     }
 
     // 3b. Wide-interface ratio: exposes >= minShallowExports AND hides fewer internal helpers than it exposes
-    const sym = countInternalVsExportedSymbols(rawText, fr.language);
+    const sym = countInternalVsExportedSymbols(rawText, fr.language, fr.exports?.namedExports || []);
     const exportCount = Math.max(sym.exportedCount, Array.isArray(fr.exports?.namedExports) ? fr.exports.namedExports.length : 0);
     if (
       exportCount >= cfg.minShallowExports &&

@@ -414,6 +414,121 @@ function isGitSymlinkStub(file, code) {
   }
 }
 
+function stripJsLiteralsAndComments(code) {
+  let out = '';
+  let state = 'code';
+  let escaped = false;
+  let inRegexClass = false;
+  let lastNonWs = '';
+
+  for (let i = 0; i < code.length; i++) {
+    const ch = code[i];
+    const next = code[i + 1];
+
+    if (state === 'line_comment') {
+      if (ch === '\n') {
+        state = 'code';
+        out += '\n';
+      } else {
+        out += ' ';
+      }
+      continue;
+    }
+    if (state === 'block_comment') {
+      if (ch === '*' && next === '/') {
+        state = 'code';
+        out += '  ';
+        i++;
+      } else {
+        out += ch === '\n' ? '\n' : ' ';
+      }
+      continue;
+    }
+    if (state === 'single' || state === 'double' || state === 'template') {
+      const q = state === 'single' ? '\'' : state === 'double' ? '"' : '`';
+      if (escaped) {
+        escaped = false;
+        out += ch === '\n' ? '\n' : ' ';
+      } else if (ch === '\\') {
+        escaped = true;
+        out += ' ';
+      } else if (ch === q) {
+        state = 'code';
+        out += ' ';
+        lastNonWs = q;
+      } else {
+        out += ch === '\n' ? '\n' : ' ';
+      }
+      continue;
+    }
+    if (state === 'regex') {
+      if (escaped) {
+        escaped = false;
+        out += ' ';
+      } else if (ch === '\\') {
+        escaped = true;
+        out += ' ';
+      } else if (ch === '[') {
+        inRegexClass = true;
+        out += ' ';
+      } else if (ch === ']') {
+        inRegexClass = false;
+        out += ' ';
+      } else if (ch === '/' && !inRegexClass) {
+        state = 'code';
+        out += ' ';
+        lastNonWs = '/';
+      } else if (ch === '\n') {
+        state = 'code';
+        inRegexClass = false;
+        out += '\n';
+      } else {
+        out += ' ';
+      }
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      state = 'line_comment';
+      out += '  ';
+      i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      state = 'block_comment';
+      out += '  ';
+      i++;
+      continue;
+    }
+    if (ch === '\'') {
+      state = 'single';
+      out += ' ';
+      continue;
+    }
+    if (ch === '"') {
+      state = 'double';
+      out += ' ';
+      continue;
+    }
+    if (ch === '`') {
+      state = 'template';
+      out += ' ';
+      continue;
+    }
+    if (ch === '/') {
+      if (!lastNonWs || '=(,:!&|?+~^;{}['.includes(lastNonWs) || /\b(?:return|throw|case|in|of|typeof|delete|void|await|yield|else)$/.test(code.slice(Math.max(0, i - 16), i).trimEnd())) {
+        state = 'regex';
+        inRegexClass = false;
+        out += ' ';
+        continue;
+      }
+    }
+    out += ch;
+    if (!/\s/.test(ch)) lastNonWs = ch;
+  }
+  return out;
+}
+
 function checkJsTsSyntax(file, ext, code, findings, relPath = file) {
   if (isIntentionalErrorFixture(relPath) || isGitSymlinkStub(file, code)) {
     return { syntaxOk: true, needsSubprocessCheck: false };
@@ -421,9 +536,10 @@ function checkJsTsSyntax(file, ext, code, findings, relPath = file) {
   const isModuleLike = ext === '.mjs' || ext === '.mts' || ext === '.ts' || ext === '.tsx' ||
     (ext === '.js' && /\b(?:import|export)\b|\bawait\b/.test(code));
 
+  const codeForJsxScan = ext === '.js' ? stripJsLiteralsAndComments(code) : '';
   const hasJsxMarkup = ext === '.js' && (
-    /<\/[A-Za-z][A-Za-z0-9.]*>|<>|<\/>/.test(code) ||
-    /(?:return\s*\(\s*|=>\s*\(?|[\s(=:?])<[A-Z][A-Za-z0-9.]*(?:\s|\/?>)/.test(code)
+    /<\/[A-Za-z][A-Za-z0-9.]*>|<>|<\/>/.test(codeForJsxScan) ||
+    /(?:return\s*\(\s*|=>\s*\(?|[\s(=:?])<[A-Z][A-Za-z0-9.]*(?:\s|\/?>)/.test(codeForJsxScan)
   );
 
   if (ext === '.cjs' || (ext === '.js' && !isModuleLike)) {
@@ -1567,6 +1683,25 @@ function scanSecretsAndEnv(item, cleanCode, findings) {
   return envVars;
 }
 
+function unescapeJsStringLiteral(raw) {
+  return String(raw || '').replace(
+    /\\(x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f]+\}|u[0-9A-Fa-f]{4}|[nrtbfv0\\'"]|[\s\S])/g,
+    (_, esc) => {
+      if (esc === 'n') return '\n';
+      if (esc === 'r') return '\r';
+      if (esc === 't') return '\t';
+      if (esc === 'b') return '\b';
+      if (esc === 'f') return '\f';
+      if (esc === 'v') return '\v';
+      if (esc === '0') return '\0';
+      if (esc.startsWith('x') && esc.length === 3) return String.fromCharCode(parseInt(esc.slice(1), 16));
+      if (esc.startsWith('u{')) return String.fromCodePoint(parseInt(esc.slice(2, -1), 16));
+      if (esc.startsWith('u') && esc.length === 5) return String.fromCharCode(parseInt(esc.slice(1), 16));
+      return esc;
+    }
+  );
+}
+
 function buildAdversarialProbe(pattern) {
   if (pattern.includes('\\s')) return 'a' + ' '.repeat(34) + '\x00!';
   if (pattern.includes('\\d') || pattern.includes('0-9')) return '0'.repeat(34) + 'X!';
@@ -1631,7 +1766,7 @@ function scanRedos(item, cleanCode, fuzzEnabled, findings) {
     }
     const ctorRe = /new\s+RegExp\s*\(\s*(['"])((?:\\.|(?!\1).)+)\1(?:\s*,\s*(['"])([dgimsuvy]*)\3)?/g;
     while ((m = ctorRe.exec(line)) !== null) {
-      candidates.push({ pattern: m[2], flags: m[4] || '' });
+      candidates.push({ pattern: unescapeJsStringLiteral(m[2]), flags: m[4] || '' });
     }
 
     for (const cand of candidates) {
@@ -1761,12 +1896,12 @@ function scanTaintAndSecurity(item, cleanCode, findings) {
           if (/^[A-Za-z0-9_$]+$/.test(v)) taintedVars.add(v);
         }
       }
-      const assign = trimmed.match(/^(?:const|let|var\s+)?([A-Za-z0-9_$]+)\s*(?::?=)\s*(.+)/);
+      const assign = trimmed.match(/^(?:(?:const|let|var)\s+)?([A-Za-z0-9_$]+)\s*(?::?=)\s*(.+)/);
       if (assign && !SANITIZER_RE.test(assign[2])) {
         taintedVars.add(assign[1]);
       }
     } else {
-      const assign = trimmed.match(/^(?:const|let|var\s+)?([A-Za-z0-9_$]+)\s*(?::?=)\s*(.+)/);
+      const assign = trimmed.match(/^(?:(?:const|let|var)\s+)?([A-Za-z0-9_$]+)\s*(?::?=)\s*(.+)/);
       if (assign) {
         const rhs = assign[2];
         if (SANITIZER_RE.test(rhs)) {

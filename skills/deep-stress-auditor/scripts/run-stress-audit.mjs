@@ -5,7 +5,7 @@
  */
 
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -114,10 +114,25 @@ export function evaluateComplexityRatchet(fileResults = [], baselinePath = '', {
   }
 
   const findings = [];
+  if (updateBaseline && baselinePath) {
+    mkdirSync(dirname(baselinePath), { recursive: true });
+    writeFileSync(
+      baselinePath,
+      JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), files: currentMap }, null, 2) + '\n',
+      'utf8'
+    );
+    return { ok: true, updated: true, trackedFiles: Object.keys(currentMap).length, findings: [] };
+  }
+
   if (baselinePath && existsSync(baselinePath)) {
     try {
-      const prevDoc = JSON.parse(readFileSync(baselinePath, 'utf8'));
-      const prevFiles = prevDoc?.files && typeof prevDoc.files === 'object' ? prevDoc.files : {};
+      const raw = readFileSync(baselinePath, 'utf8');
+      const cleanRaw = raw.charCodeAt(0) === 0xFEFF ? raw.slice(1) : raw;
+      const prevDoc = JSON.parse(cleanRaw);
+      if (!prevDoc || typeof prevDoc !== 'object' || Array.isArray(prevDoc) || !prevDoc.files || typeof prevDoc.files !== 'object' || Array.isArray(prevDoc.files)) {
+        throw new Error('Baseline JSON must contain a plain "files" object');
+      }
+      const prevFiles = prevDoc.files;
       for (const [rel, cc] of Object.entries(currentMap)) {
         const prevCc = Object.hasOwn(prevFiles, rel) ? Number(prevFiles[rel]) : null;
         if (prevCc !== null && cc > prevCc) {
@@ -146,16 +161,19 @@ export function evaluateComplexityRatchet(fileResults = [], baselinePath = '', {
           });
         }
       }
-    } catch {}
-  }
-
-  if (updateBaseline && baselinePath) {
-    mkdirSync(dirname(baselinePath), { recursive: true });
-    writeFileSync(
-      baselinePath,
-      JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), files: currentMap }, null, 2) + '\n',
-      'utf8'
-    );
+    } catch (err) {
+      findings.push({
+        tier: 'T1',
+        ruleId: 'INVALID_RATCHET_BASELINE',
+        severity: 'HIGH',
+        cwe: 'CWE-1006',
+        confidence: 0.99,
+        file: baselinePath,
+        line: 1,
+        message: 'Failed to read or parse complexity ratchet baseline',
+        evidence: String(err?.message || 'invalid baseline JSON').slice(0, 140),
+      });
+    }
   }
 
   return { ok: findings.length === 0, trackedFiles: Object.keys(currentMap).length, findings };
@@ -173,7 +191,14 @@ export async function runStressAudit(targetDir, options = {}) {
   const failOn = options.failOn || 'high';
   const profile = deepEnabled ? 'deep' : (fuzzEnabled ? 'fuzz' : (nativeEnabled ? 'native' : 'fast'));
 
-  if (!existsSync(absTarget)) {
+  let isDir = false;
+  try {
+    isDir = existsSync(absTarget) && statSync(absTarget).isDirectory();
+  } catch {
+    isDir = false;
+  }
+  if (!existsSync(absTarget) || !isDir) {
+    const missing = !existsSync(absTarget);
     return buildAuditReport({
       targetDir: absTarget,
       profile,
@@ -181,12 +206,12 @@ export async function runStressAudit(targetDir, options = {}) {
       scannedFiles: 0,
       rawFindings: [{
         tier: 'T0',
-        ruleId: 'TARGET_NOT_FOUND',
+        ruleId: missing ? 'TARGET_NOT_FOUND' : 'TARGET_NOT_DIRECTORY',
         severity: 'CRITICAL',
         confidence: 1,
         file: absTarget,
         line: 1,
-        message: `Target directory does not exist: ${absTarget}`,
+        message: missing ? `Target directory does not exist: ${absTarget}` : `Target path is not a directory: ${absTarget}`,
       }],
       failOn,
     });
@@ -311,8 +336,9 @@ export async function runStressAudit(targetDir, options = {}) {
   }
 
   // 5b. Optional Complexity Ratchet baseline comparison
-  if (options.ratchetPath) {
-    const ratchetRes = evaluateComplexityRatchet(fileResults, options.ratchetPath, {
+  const effectiveRatchetPath = options.ratchetPath || (options.updateRatchet ? resolve(workspace.rootDir, '.complexity-ratchet.json') : '');
+  if (effectiveRatchetPath) {
+    const ratchetRes = evaluateComplexityRatchet(fileResults, effectiveRatchetPath, {
       updateBaseline: Boolean(options.updateRatchet),
     });
     allFindings.push(...ratchetRes.findings);
@@ -353,7 +379,8 @@ if (isMain) {
     const opts = parseAuditCliArgs(process.argv.slice(2));
     if (opts.help) {
       console.log('Usage: node run-stress-audit.mjs [targetDir] [--deslop] [--allow <path>] [--update-allow] [--fuzz] [--deep] [--native] [--json] [--output <path>] [--fail-on=critical|high|medium|none]');
-      process.exit(0);
+      process.exitCode = 0;
+      return;
     }
     try {
       const report = await runStressAudit(opts.targetDir, opts);
@@ -364,11 +391,11 @@ if (isMain) {
       } else {
         console.log(rendered);
       }
-      process.exit(report.status === 'PASSED' ? 0 : 1);
+      process.exitCode = report.status === 'PASSED' ? 0 : 1;
     } catch (err) {
       await shutdownCpuPool().catch(() => {});
       console.error(JSON.stringify({ status: 'FAILED', error: String(err?.message || err) }));
-      process.exit(1);
+      process.exitCode = 1;
     }
   })();
 }

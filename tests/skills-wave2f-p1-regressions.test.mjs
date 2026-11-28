@@ -12,7 +12,9 @@ import {
 } from '../skills/deep-stress-auditor/scripts/audit-ledger.mjs';
 import { auditFileItem } from '../skills/deep-stress-auditor/scripts/lib/file-worker-tasks.mjs';
 import { analyzeCrossFileAndContracts } from '../skills/deep-stress-auditor/scripts/lib/graph-and-contracts.mjs';
+import { runDeslopLint } from '../skills/deep-stress-auditor/scripts/lib/deslop-lint.mjs';
 import { collectAndDetectStack } from '../skills/deep-stress-auditor/scripts/lib/stack-detector.mjs';
+import { evaluateComplexityRatchet, runStressAudit } from '../skills/deep-stress-auditor/scripts/run-stress-audit.mjs';
 
 function makeTmpDir(prefix = 'wave2f-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -121,4 +123,149 @@ test('Wave 2F Step 1: graph-and-contracts directory vs index resolution, case ca
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('Wave 2F Step 2: run-stress-audit ratchet BOM/corrupt/update, file targetDir, and stdout exitCode (AUD-156..AUD-159)', async () => {
+  const tmpDir = makeTmpDir('wave2f-s2-audit-');
+  try {
+    const baseline = path.join(tmpDir, 'ratchet.json');
+    // AUD-156: corrupt baseline fails with INVALID_RATCHET_BASELINE
+    fs.writeFileSync(baseline, '{bad json', 'utf8');
+    const corruptRes = evaluateComplexityRatchet([{ relPath: 'a.mjs', cyclomatic: 5 }], baseline);
+    assert.equal(corruptRes.ok, false);
+    assert.equal(corruptRes.findings[0].ruleId, 'INVALID_RATCHET_BASELINE');
+
+    // AUD-156: BOM-prefixed baseline parses cleanly
+    fs.writeFileSync(baseline, '\uFEFF' + JSON.stringify({ version: 1, files: { 'a.mjs': 4 } }), 'utf8');
+    const bomReg = evaluateComplexityRatchet([{ relPath: 'a.mjs', cyclomatic: 6 }], baseline);
+    assert.equal(bomReg.ok, false);
+    assert.equal(bomReg.findings[0].ruleId, 'COMPLEXITY_RATCHET_REGRESSION');
+
+    // AUD-157: updateBaseline refreshes without emitting regression simultaneously
+    const updRes = evaluateComplexityRatchet([{ relPath: 'a.mjs', cyclomatic: 7 }], baseline, { updateBaseline: true });
+    assert.equal(updRes.ok, true);
+    assert.equal(updRes.findings.length, 0);
+    assert.equal(JSON.parse(fs.readFileSync(baseline, 'utf8')).files['a.mjs'], 7);
+
+    // AUD-157: --update-ratchet without --ratchet creates default .complexity-ratchet.json
+    const repoDir = path.join(tmpDir, 'repo');
+    fs.mkdirSync(repoDir, { recursive: true });
+    fs.writeFileSync(path.join(repoDir, 'mod.mjs'), 'export function fn(x) { return x ? 1 : 2; }\n', 'utf8');
+    const repUpd = await runStressAudit(repoDir, { updateRatchet: true, shutdownPool: false });
+    assert.equal(repUpd.status, 'PASSED');
+    assert.equal(fs.existsSync(path.join(repoDir, '.complexity-ratchet.json')), true);
+
+    // AUD-158: passing regular file as targetDir fails with TARGET_NOT_DIRECTORY
+    const regularFile = path.join(repoDir, 'mod.mjs');
+    const fileReport = await runStressAudit(regularFile, { shutdownPool: false });
+    assert.equal(fileReport.status, 'FAILED');
+    assert.equal(fileReport.findings[0].ruleId, 'TARGET_NOT_DIRECTORY');
+
+    // AUD-159: CLI JSON output is complete and not truncated on piped stdout
+    const cliOut = execFileSync(
+      process.execPath,
+      ['skills/deep-stress-auditor/scripts/run-stress-audit.mjs', repoDir, '--json'],
+      { encoding: 'utf8' }
+    );
+    const parsedCli = JSON.parse(cliOut);
+    assert.equal(parsedCli.status, 'PASSED');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Wave 2F Step 2: deslop bottom/CJS exports and file-worker-tasks JSX/ReDoS/taint fixes (AUD-450, AUD-393..AUD-395)', () => {
+  const tmpDir = makeTmpDir('wave2f-s2-deslop-');
+  try {
+    // AUD-450: bottom export { ... } and module.exports = { ... } count as exported
+    const bottomSrc = Array.from({ length: 8 }, (_, i) => `function fn${i}(x) { return x + ${i}; }`).join('\n') +
+      '\nexport { ' + Array.from({ length: 8 }, (_, i) => `fn${i}`).join(', ') + ' };\n';
+    const bottomPath = path.join(tmpDir, 'wide-bottom.mjs');
+    fs.writeFileSync(bottomPath, bottomSrc, 'utf8');
+    const bottomItem = auditFileItem({
+      relPath: 'src/wide-bottom.mjs',
+      file: bottomPath,
+      ext: '.mjs',
+      language: 'javascript',
+      text: bottomSrc,
+    });
+    const deslopRes = runDeslopLint({ fileResults: [bottomItem], adjMap: new Map([['src/wide-bottom.mjs', []]]) });
+    assert.ok(deslopRes.findings.some((f) => f.deslopLint === 'shallow-module' && f.message.includes('8 of 8')), 'Bottom export { ... } must trigger DESLOP_SHALLOW_MODULE');
+
+    const cjsSrc = Array.from({ length: 8 }, (_, i) => `const cfn${i} = (x) => x + ${i};`).join('\n') +
+      '\nmodule.exports = { ' + Array.from({ length: 8 }, (_, i) => `cfn${i}`).join(', ') + ' };\n';
+    const cjsPath = path.join(tmpDir, 'wide-cjs.cjs');
+    fs.writeFileSync(cjsPath, cjsSrc, 'utf8');
+    const cjsItem = auditFileItem({
+      relPath: 'src/wide-cjs.cjs',
+      file: cjsPath,
+      ext: '.cjs',
+      language: 'javascript',
+      text: cjsSrc,
+    });
+    const deslopCjs = runDeslopLint({ fileResults: [cjsItem], adjMap: new Map([['src/wide-cjs.cjs', []]]) });
+    assert.ok(deslopCjs.findings.some((f) => f.deslopLint === 'shallow-module' && f.message.includes('8 of 8')), 'module.exports = { ... } must trigger DESLOP_SHALLOW_MODULE');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // AUD-394: HTML closing tags inside JS string/comment must NOT bypass syntax checks
+  const badJsWithHtmlStr = auditFileItem({
+    relPath: 'src/broken.js',
+    file: 'C:/fake/src/broken.js',
+    ext: '.js',
+    language: 'javascript',
+    text: 'const html = "<div>hello</div>";\nconst broken = ;\n',
+  });
+  assert.equal(badJsWithHtmlStr.syntaxOk, false);
+  assert.ok(badJsWithHtmlStr.findings.some((f) => f.ruleId === 'SYNTAX_ERROR'));
+
+  // AUD-395: new RegExp("(\\s+)+$") unescapes \\s so dynamic ReDoS probe detects backtracking
+  const redosItem = auditFileItem({
+    relPath: 'src/redos.mjs',
+    file: 'C:/fake/src/redos.mjs',
+    ext: '.mjs',
+    language: 'javascript',
+    text: 'export function check(s) {\n  const r = new RegExp("(\\\\s+)+$");\n  return r.test(s);\n}\n',
+  });
+  assert.ok(
+    redosItem.findings.some((f) => f.ruleId === 'REDOS_TIMEOUT' || f.ruleId === 'REDOS_VULNERABILITY'),
+    'Expected dynamic ReDoS finding (REDOS_TIMEOUT or REDOS_VULNERABILITY) for new RegExp("(\\\\s+)+$")'
+  );
+
+  // AUD-393: const/let taint assignment & propagation across lines
+  const taintItem = auditFileItem({
+    relPath: 'src/taint.mjs',
+    file: 'C:/fake/src/taint.mjs',
+    ext: '.mjs',
+    language: 'javascript',
+    text: [
+      'import fs from "node:fs";',
+      'import path from "node:path";',
+      'export function readUserFile(req) {',
+      '  const rawName = req.query.file;',
+      '  const targetPath = path.join("/var/data", rawName);',
+      '  return fs.readFileSync(targetPath, "utf8");',
+      '}',
+    ].join('\n'),
+  });
+  const pathTrav = taintItem.findings.find((f) => f.ruleId === 'PATH_TRAVERSAL');
+  assert.ok(pathTrav, 'Expected PATH_TRAVERSAL on propagated const targetPath');
+  assert.equal(pathTrav.confidence, 0.87);
+
+  const sanitizedTaint = auditFileItem({
+    relPath: 'src/taint-clean.mjs',
+    file: 'C:/fake/src/taint-clean.mjs',
+    ext: '.mjs',
+    language: 'javascript',
+    text: [
+      'import fs from "node:fs";',
+      'export function readSafe(req) {',
+      '  let userId = req.query.id;',
+      '  userId = parseInt(userId, 10);',
+      '  return fs.readFileSync(String(userId), "utf8");',
+      '}',
+    ].join('\n'),
+  });
+  assert.equal(sanitizedTaint.findings.some((f) => f.ruleId === 'PATH_TRAVERSAL'), false);
 });
