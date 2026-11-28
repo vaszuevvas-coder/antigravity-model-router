@@ -1,9 +1,12 @@
+import { makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+
+registerSuiteLifecycle(test);
 
 import {
   computeBipartiteSymbolPPR,
@@ -24,10 +27,6 @@ import { expandQueryBilingualStems, rerankCandidates } from '../core/cpu-reranke
 import { computePatchedContent } from '../core/diff-patcher.mjs';
 import { runImpactedMicroTests } from '../core/auto-verifier.mjs';
 import { RamMemoryEngine } from '../core/ram-memory-engine.mjs';
-
-function makeTempDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
 
 test('1. Multi-Signal Bipartite Symbol PPR surfaces 2..3-hop bridge nodes absent from query', () => {
   const filesMap = new Map([
@@ -92,7 +91,7 @@ test('2. Git Co-Change Coupling uncovers implicit HTML<->Server pairing in Blast
     assert.equal(res.ok, true);
     assert.ok(res.implicitPartners.some((p) => p.file === 'ui/panel.html' && p.confidence >= 0.8));
 
-    const ram = new RamMemoryEngine({ budgetMb: 64 });
+    const ram = new RamMemoryEngine({ budgetMb: 64, sqliteKnowledgeEnabled: false });
     try {
       ram.ensureWarm(tmpGit);
       const blast = ram.getFastBlastRadius(tmpGit, 'api/server.mjs');
@@ -208,7 +207,7 @@ test('4. Cross-File Arity & Destructured-Key Guard catches broken signatures in 
   assert.match(res.formattedAlert, /\[CPU Arity\/Contract Guard\]/);
 
   const tmpWs = makeTempDir('amr-sota-arity-');
-  const ram = new RamMemoryEngine({ budgetMb: 64 });
+  const ram = new RamMemoryEngine({ budgetMb: 64, sqliteKnowledgeEnabled: false });
   try {
     fs.writeFileSync(path.join(tmpWs, 'lib.mjs'), libText, 'utf8');
     fs.writeFileSync(path.join(tmpWs, 'caller.mjs'), badCaller, 'utf8');
@@ -339,7 +338,7 @@ test('7. 64-Bit SimHash Clone Radar & Deterministic Session Fact Table', () => {
   assert.match(dup.formattedHint, /\[CPU SimHash Reuse Radar\]/);
 
   const tmpWs = makeTempDir('amr-sota-simhash-');
-  const ram = new RamMemoryEngine({ budgetMb: 64 });
+  const ram = new RamMemoryEngine({ budgetMb: 64, sqliteKnowledgeEnabled: false });
   try {
     fs.writeFileSync(path.join(tmpWs, 'lock-a.mjs'), fnA, 'utf8');
     fs.writeFileSync(path.join(tmpWs, 'lock-b.mjs'), fnB, 'utf8');

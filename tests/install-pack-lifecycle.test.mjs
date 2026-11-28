@@ -24,6 +24,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 const REPO_ROUTER_STATE_PATH = path.join(ROOT_DIR, 'router-state.json');
+const REPO_UI_HTML_PATH = path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html');
 
 function snapshotFile(filePath) {
   const existed = fs.existsSync(filePath);
@@ -103,8 +104,16 @@ function readZipEntryBuffer(zipBuf, entry) {
   throw new Error(`Unsupported ZIP compression method ${entry.method} for ${entry.name}`);
 }
 
+test('buildPanelUi({ checkOnly: true }) reports ui.html in sync with ok: true', () => {
+  const res = buildPanelUi({ repoRoot: ROOT_DIR, checkOnly: true });
+  assert.equal(res.ok, true);
+  assert.equal(res.skipped, false);
+  assert.equal(res.inSync, true);
+});
+
 test('install.js clean install, status/CLI, dryRun, drift check, state upgrade, and purge uninstall', () => {
   const routerStateSnap = snapshotFile(REPO_ROUTER_STATE_PATH);
+  const uiHtmlSnap = snapshotFile(REPO_UI_HTML_PATH);
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-install-life-'));
   const tmpTarget = path.join(tmpRoot, 'antigravity-model-router');
 
@@ -229,6 +238,7 @@ test('install.js clean install, status/CLI, dryRun, drift check, state upgrade, 
     assert.equal(getInstallStatus({ targetDir: tmpTarget }).installed, false);
   } finally {
     assertFileUnchanged(routerStateSnap);
+    assertFileUnchanged(uiHtmlSnap);
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
@@ -267,15 +277,9 @@ test('maintainCacheDir migrates legacy priors/ledgers and purges 0-byte and lega
   }
 });
 
-test('buildPanelUi({ checkOnly: true }) reports ui.html in sync with ok: true', () => {
-  const res = buildPanelUi({ repoRoot: ROOT_DIR, checkOnly: true });
-  assert.equal(res.ok, true);
-  assert.equal(res.skipped, false);
-  assert.equal(res.inSync, true);
-});
-
 test('buildReleasePackages({ zipOnly: true }) emits verified ZIP, SHA256SUMS.txt, release-manifest.json, and sanitized state', () => {
   const routerStateSnap = snapshotFile(REPO_ROUTER_STATE_PATH);
+  const uiHtmlSnap = snapshotFile(REPO_UI_HTML_PATH);
   const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-pack-life-'));
 
   try {
@@ -340,6 +344,7 @@ test('buildReleasePackages({ zipOnly: true }) emits verified ZIP, SHA256SUMS.txt
     assert.equal(packagedState.gpuModelsDir, '');
   } finally {
     assertFileUnchanged(routerStateSnap);
+    assertFileUnchanged(uiHtmlSnap);
     fs.rmSync(tmpOut, { recursive: true, force: true });
   }
 });

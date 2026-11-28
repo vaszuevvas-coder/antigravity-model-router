@@ -1,8 +1,11 @@
+import { makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+
+registerSuiteLifecycle(test);
 
 import { buildDocConfigReferenceGraph } from '../core/cpu-ast-graph-compressor.mjs';
 import { RamMemoryEngine } from '../core/ram-memory-engine.mjs';
@@ -10,10 +13,6 @@ import { recommendProjectSetup } from '../core/project-setup-recommender.mjs';
 import { runStressAudit } from '../skills/deep-stress-auditor/scripts/run-stress-audit.mjs';
 import { extractCompactInteractiveRefTree } from '../skills/deep-stress-auditor/scripts/run-webapp-dogfood.mjs';
 import { extractDesignTokensFromWorkspace } from '../skills/ui-ux-design-system/scripts/extract-design-md.mjs';
-
-function makeTempDir(prefix = 'tunnel-mega-test-') {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
 
 test('1. buildDocConfigReferenceGraph & RamMemoryEngine.getContextPack stay fast on large synthetic workspaces', () => {
   const filesMap = new Map();
@@ -228,7 +227,7 @@ test('4. Setup Doctor avoids Python express false positive & detects monorepo pa
 test('5. Audit v3.32.1 fixes: RamMemoryEngine.evict() clears maps/watchers, Python/Go import edges, and translated docs ranking', () => {
   const tmpPy = makeTempDir('tunnel-mega-py-imp-');
   const tmpGo = makeTempDir('tunnel-mega-go-imp-');
-  const engine = new RamMemoryEngine({ budgetMb: 128 });
+  const engine = new RamMemoryEngine({ budgetMb: 128, sqliteKnowledgeEnabled: false });
   try {
     // Python workspace: absolute import `from myapp.routing import Router` + localized docs noise
     fs.mkdirSync(path.join(tmpPy, 'myapp'), { recursive: true });

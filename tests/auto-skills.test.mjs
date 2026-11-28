@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -216,26 +217,113 @@ test('auto-skills: indexSkillVectors & scoreSkillVectorsWithQueryVec propagate s
 test('auto-skills: peekWarmSemanticBundle returns skillIndexWarm=false when embed times out or Ollama is offline', async () => {
   const prevOfflineUntil = gpuRuntime.ollamaOfflineUntilTs;
   const prevOfflineEndpoint = gpuRuntime.ollamaOfflineEndpoint;
+  const prevSyncCheckTs = gpuRuntime.lastSkillSyncCheckTs;
+  const prevBgEmbedWarm = gpuRuntime.bgEmbedWarmInFlight;
+  const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
+  const prevIsolate = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
   const cacheSnapshot = new Map(ramSkillVectorCache);
 
+  const tmpDir = makeTempDir('amr-autoskills-timeout-');
+  const statePath = path.join(tmpDir, 'router-state.json');
+  let embedCalls = 0;
+  const timers = new Set();
+  const mockServer = http.createServer((req, res) => {
+    if (req.url === '/api/embed') {
+      embedCalls += 1;
+      const t = setTimeout(() => {
+        timers.delete(t);
+        if (!res.writableEnded) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ embeddings: [[1, 0, 0, 0]] }));
+        }
+      }, 250);
+      timers.add(t);
+      return;
+    }
+    res.writeHead(404);
+    res.end('{}');
+  });
+
   try {
-    // Seed a warm-looking store in memory so hasSkills=true, then force offline/unreachable embed
+    await new Promise((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+    const port = mockServer.address().port;
+    fs.writeFileSync(
+      statePath,
+      JSON.stringify({
+        gpuEnabled: true,
+        gpuSemanticSearch: true,
+        gpuEndpoint: `http://127.0.0.1:${port}`,
+        gpuEmbedModel: 'qwen3-embedding:4b',
+      }),
+      'utf8'
+    );
+    process.env.TUNNEL_TEST_STATE_PATH = statePath;
+    process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+
+    // Seed a warm store in memory so hasSkills=true, then exercise real embed timeout & offline short-circuit
     ramSkillVectorCache.clear();
+    ramSkillVectorCache.set('__default__::qwen3-embedding:4b', {
+      cacheKey: '__default__::qwen3-embedding:4b',
+      storePath: '',
+      model: 'qwen3-embedding:4b',
+      dim: 4,
+      metaMtimeMs: 0,
+      skillsCount: 1,
+      entries: new Map([
+        [
+          'ui-ux-design-system',
+          {
+            slug: 'ui-ux-design-system',
+            skillFile: 'SKILL.md',
+            sha1: 'seed-sha1',
+            chunks: [{ kind: 'desc', vec: new Float32Array([1, 0, 0, 0]) }],
+          },
+        ],
+      ]),
+    });
+
+    gpuRuntime.ollamaOfflineUntilTs = 0;
+    gpuRuntime.ollamaOfflineEndpoint = '';
+    gpuRuntime.lastSkillSyncCheckTs = Date.now();
+    gpuRuntime.bgEmbedWarmInFlight = true;
+
+    const timeoutBundle = await peekWarmSemanticBundle('', 'Обнови дизайн карточки', {
+      includeCode: false,
+      includeSkills: true,
+      timeoutMs: 60,
+    });
+    assert.equal(embedCalls, 1, 'Expected real /api/embed request before timeout');
+    assert.equal(timeoutBundle.skillIndexWarm, false);
+    assert.deepEqual(timeoutBundle.semanticSkills, []);
+
+    // Offline cache must short-circuit before hitting network again
     gpuRuntime.ollamaOfflineUntilTs = Date.now() + 60_000;
     const offlineBundle = await peekWarmSemanticBundle('', 'Обнови дизайн карточки', {
       includeCode: false,
       includeSkills: true,
       timeoutMs: 50,
     });
+    assert.equal(embedCalls, 1, 'Offline guard must short-circuit without calling /api/embed');
     assert.equal(offlineBundle.skillIndexWarm, false);
     assert.deepEqual(offlineBundle.semanticSkills, []);
   } finally {
+    for (const t of timers) clearTimeout(t);
+    timers.clear();
+    try { mockServer.closeAllConnections?.(); } catch {}
+    await new Promise((resolve) => mockServer.close(() => resolve()));
     gpuRuntime.ollamaOfflineUntilTs = prevOfflineUntil;
     gpuRuntime.ollamaOfflineEndpoint = prevOfflineEndpoint;
+    gpuRuntime.lastSkillSyncCheckTs = prevSyncCheckTs;
+    gpuRuntime.bgEmbedWarmInFlight = prevBgEmbedWarm;
+    if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
+    if (prevIsolate === undefined) delete process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
+    else process.env.TUNNEL_TEST_ISOLATE_INSTALLED = prevIsolate;
     ramSkillVectorCache.clear();
     for (const [k, v] of cacheSnapshot.entries()) {
       ramSkillVectorCache.set(k, v);
     }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 

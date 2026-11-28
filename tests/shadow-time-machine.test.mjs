@@ -183,10 +183,19 @@ test('2. Shadow Git Worktree creates isolated sandbox, runs tests, promotes veri
     assert.equal(disc.ok, true);
     assert.equal(fs.readFileSync(calcFile, 'utf8'), 'export function sum(a, b) { return Number(a) + Number(b); }\n');
 
-    // Fuzz safety on null/malicious inputs
+    // Fuzz safety on null/malicious inputs against a LIVE worktree
     assert.equal(createShadowWorktree(null).ok, false);
     assert.equal(promoteShadowWorktree('__proto__').ok, false);
-    assert.equal(runInShadowWorktree({ id: wt1.id, cacheDir: tmpCache, command: 'rm -rf /' }).ok, false);
+    const wtMal = createShadowWorktree({ workspaceRoot: tmpRepo, cacheDir: tmpCache, label: 'Security guard check' });
+    assert.equal(wtMal.ok, true);
+    try {
+      const malRes = runInShadowWorktree({ id: wtMal.id, cacheDir: tmpCache, command: 'rm -rf /', lang: 'en' });
+      assert.equal(malRes.ok, false);
+      assert.match(String(malRes.error || ''), /security|blocked|denied|forbidden|заблок|опасн/i);
+      assert.doesNotMatch(String(malRes.error || ''), /not found/i);
+    } finally {
+      discardShadowWorktree({ id: wtMal.id, workspaceRoot: tmpRepo, cacheDir: tmpCache });
+    }
   } finally {
     try { fs.rmSync(tmpRepo, { recursive: true, force: true, maxRetries: 10, retryDelay: 60 }); } catch {}
     try { fs.rmSync(tmpCache, { recursive: true, force: true, maxRetries: 10, retryDelay: 60 }); } catch {}

@@ -12,6 +12,7 @@ import {
   runUninstall,
 } from '../install.js';
 import { buildReleasePackages, createSanitizedDefaultState, createSanitizedMcpConfig } from '../scripts/pack-release.mjs';
+import { computeMaxRamBudgetMb, detectCpuAndRam } from '../core/hardware-profiler.mjs';
 
 registerSuiteLifecycle(test);
 
@@ -127,8 +128,10 @@ test('15. Release Packaging & Auto-Installer Lifecycle (install, backup, uninsta
     const stateAfter2 = JSON.parse(fs.readFileSync(statePath, 'utf8'));
     assert.equal(stateAfter2.strategy, 'pro_architect');
     assert.equal(stateAfter2.onboardingCompleted, true);
+    const expectedRamBudgetMb = Math.min(8192, computeMaxRamBudgetMb(detectCpuAndRam().totalRamMb));
+    assert.equal(stateAfter2.ramMaxBudgetMb, expectedRamBudgetMb);
     const mcpAfter2 = JSON.parse(fs.readFileSync(path.join(tmpTarget, 'mcp_config.json'), 'utf8'));
-    assert.equal(mcpAfter2.mcpServers['ram-memory'].args[0], '--max-old-space-size=8192');
+    assert.equal(mcpAfter2.mcpServers['ram-memory'].args[0], `--max-old-space-size=${expectedRamBudgetMb}`);
 
     // 3. Проверка статуса, удаления с внешним бэкапом и восстановления при переустановке
     const stInstalled = getInstallStatus({ targetDir: tmpTarget });

@@ -1,3 +1,4 @@
+import { makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -8,9 +9,7 @@ import { SqliteKnowledgeHub } from '../core/sqlite-knowledge-hub.mjs';
 import { RamMemoryEngine } from '../core/ram-memory-engine.mjs';
 import { executeMcpTool } from '../core/ram-memory-mcp.mjs';
 
-function makeTempDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
+registerSuiteLifecycle(test);
 
 test('1. SqliteKnowledgeHub persists RepairKV snapshots & SHA-1 AST cache across restarts (<50ms)', async () => {
   const tmpDir = makeTempDir('amr-sqlite-hub-');
@@ -139,7 +138,21 @@ test('3. Cross-Repo Federation links frontend <-> backend and serves federated r
 
   const hub = new SqliteKnowledgeHub({ dbPath });
   const ram = new RamMemoryEngine({ budgetMb: 128, knowledgeHub: hub });
+  const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
+  const isoStatePath = path.join(tmpDir, 'router-state.json');
   try {
+    fs.writeFileSync(
+      isoStatePath,
+      JSON.stringify({
+        gpuEnabled: false,
+        gpuSemanticSearch: false,
+        ramCacheEnabled: true,
+        hardwareProfiled: true,
+        onboardingCompleted: true,
+      }),
+      'utf8'
+    );
+    process.env.TUNNEL_TEST_STATE_PATH = isoStatePath;
     const fedSet = hub.setFederatedWorkspaces(frontendDir, [backendDir, frontendDir]);
     assert.equal(fedSet.ok, true);
     assert.equal(fedSet.peers.length, 1);
@@ -159,6 +172,8 @@ test('3. Cross-Repo Federation links frontend <-> backend and serves federated r
     assert.equal(mcpOut.isError, false);
     assert.match(mcpOut.text, /\[Federated: backend\]/);
   } finally {
+    if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
     ram.close();
     hub.close();
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 }); } catch {}

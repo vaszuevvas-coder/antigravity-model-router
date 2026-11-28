@@ -26,6 +26,15 @@ function makeTempDir(prefix = 'ram-refactor-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+async function waitUntil(pred, timeoutMs = 2000, stepMs = 10, label = 'condition') {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (pred()) return;
+    await new Promise((r) => setTimeout(r, stepMs));
+  }
+  assert.ok(pred(), `Timed out waiting for ${label} after ${timeoutMs}ms`);
+}
+
 test('1. Zero-copy entry.buf getter survives SharedRamArena compaction & frees cleanly on evict', () => {
   const tmpWs = makeTempDir('ram-zerocopy-');
   const engine = new RamMemoryEngine({ budgetMb: 512, sqliteKnowledgeEnabled: false });
@@ -112,8 +121,16 @@ test('3. scheduleSpeculativePrefetch skips full graph build on >1500 files & cap
     engine.warmWorkspace(tmpWs, { startWatcher: false });
     const ws = engine.getOrCreateWorkspace(tmpWs);
 
+    const prevPrefetches = engine.sotaStats.speculativePrefetches;
     engine.scheduleSpeculativePrefetch(tmpWs, 'p0/f_0.mjs');
-    await new Promise((r) => setTimeout(r, 80));
+    await waitUntil(
+      () => ws.prefetchTimer === null && engine.sotaStats.speculativePrefetches > prevPrefetches,
+      2000,
+      10,
+      'speculative prefetch guard completion'
+    );
+    assert.equal(ws.prefetchTimer, null);
+    assert.ok(engine.sotaStats.speculativePrefetches > prevPrefetches);
     assert.equal(ws.symbolGraph ?? null, null, 'Should not build full symbolGraph synchronously on >1500 files');
     assert.equal(ws.simHashIndex ?? null, null, 'Should not build full simHashIndex synchronously on >1500 files');
 
@@ -490,8 +507,15 @@ test('9. Cross-subsystem contracts: maxBudgetMb/startWatcher, resolveWorkspaceEn
     // scheduleSpeculativePrefetch must also refresh dirty symbolGraph when <=1500 files
     coldWs.symbolGraph = staleGraphSnapshot;
     coldWs.symbolGraphDirty = new Set(['src/AlphaItem.mjs']);
+    const prevPrefetches9 = engine.sotaStats.speculativePrefetches;
     engine.scheduleSpeculativePrefetch(tmpWs, './src\\AlphaItem.mjs');
-    await new Promise((r) => setTimeout(r, 70));
+    await waitUntil(
+      () => coldWs.prefetchTimer === null && engine.sotaStats.speculativePrefetches > prevPrefetches9 && coldWs.symbolGraphDirty.size === 0,
+      2000,
+      10,
+      'speculative prefetch symbolGraph rebuild'
+    );
+    assert.equal(coldWs.prefetchTimer, null);
     assert.equal(coldWs.symbolGraphDirty.size, 0);
     assert.ok(coldWs.symbolGraph?.definedSymbols?.has('freshGraphSym'));
   } finally {

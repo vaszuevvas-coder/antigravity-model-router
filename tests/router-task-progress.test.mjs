@@ -253,7 +253,12 @@ test('24. Auto-Digest & Handoff: intra-epoch fillPercent, CHECKPOINT compaction 
   const transcriptPath = path.join(tmpBrain, cid, '.system_generated', 'logs', 'transcript.jsonl');
   const sampleFile = path.join(tmpBrain, 'sample-check.txt');
   fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
-  fs.writeFileSync(sampleFile, 'hello world\nline two\n', 'utf8');
+  fs.writeFileSync(
+    sampleFile,
+    'hello world\nline two\n' + 'sample content line for read-once dedup guard threshold (>=600 bytes)\n'.repeat(16),
+    'utf8'
+  );
+  assert.ok(fs.statSync(sampleFile).size >= 600, 'Sample file must meet >=600B read-dedup threshold');
 
   const lines = [
     JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'Refactor compaction meter' }),
@@ -299,18 +304,27 @@ test('24. Auto-Digest & Handoff: intra-epoch fillPercent, CHECKPOINT compaction 
     assert.equal(dupCheck.needsCompaction, false);
     assert.equal(dupCheck.compactionNotice, null);
 
-    // Record a read BEFORE compaction checkpoint (backdated slightly before CHECKPOINT)
+    // Record a read AFTER hook1 (Epoch #1) and BEFORE CHECKPOINT
+    const baseNow = Date.now();
     const preRead = checkAndRecordRead({
       filePath: sampleFile,
       conversationId: `${cid}__395fdc0f`,
       stepIdx: 1,
       transcriptPath,
-      nowMs: Date.now() - 5000,
+      nowMs: baseNow + 100,
     });
     assert.equal(preRead.allow, true);
+    const dupBeforeCompaction = checkAndRecordRead({
+      filePath: sampleFile,
+      conversationId: `${cid}__395fdc0f`,
+      stepIdx: 2,
+      transcriptPath,
+      nowMs: baseNow + 200,
+    });
+    assert.equal(dupBeforeCompaction.duplicate, true, 'Read-Once Guard must flag duplicate before compaction');
 
     // 4) IDE compaction emits CHECKPOINT with pre-compaction cache_read_tokens -> must reset to Epoch #0
-    const cpTs = new Date(Date.now() - 1000).toISOString();
+    const cpTs = new Date(baseNow + 500).toISOString();
     fs.appendFileSync(
       transcriptPath,
       JSON.stringify({
@@ -348,9 +362,9 @@ test('24. Auto-Digest & Handoff: intra-epoch fillPercent, CHECKPOINT compaction 
     const postRead = checkAndRecordRead({
       filePath: sampleFile,
       conversationId: `${cid}__395fdc0f`,
-      stepIdx: 2,
+      stepIdx: 3,
       transcriptPath,
-      nowMs: Date.now(),
+      nowMs: baseNow + 1000,
     });
     assert.equal(postRead.allow, true);
     assert.equal(postRead.duplicate, false);
