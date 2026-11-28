@@ -33,6 +33,8 @@ import { auditSkill, evaluateSkillTriggers } from '../skills/skill-architect/scr
 import { aggregateEvalIteration, gradeOutputsAgainstAssertions } from '../skills/skill-architect/scripts/eval-skill-benchmark.mjs';
 import { sliceSourceCode } from '../skills/program-slicer-ocd/scripts/slice-variable.mjs';
 import { auditGithubPublish, scanTextForSecrets } from '../skills/github-publish-guard/scripts/audit-github-publish.mjs';
+import { lintVideoCompositionContent } from '../skills/programmatic-video-studio/scripts/lint-video-composition.mjs';
+import { buildFfmpegMixArgs, resolveCueAudioAsset } from '../skills/programmatic-video-studio/scripts/compose-video-sfx.mjs';
 
 function makeTmpDir(prefix = 'wave2f-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -794,4 +796,72 @@ test('Wave 2F Step 8a: slice-variable scope/decl, ddmin-runner oracle/tmp errors
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('Wave 2F Step 8b: video-studio gsap.timeline/seek-only snapshot and earshot safety/ffmpeg apad (AUD-301,302,400,401)', () => {
+  // AUD-302: nested parens inside paused timeline pass; second unpaused timeline fails
+  const nestedPausedHtml = `
+    <div data-composition-id="demo" data-duration="5"></div>
+    <script>
+      const tl1 = gsap.timeline({ onComplete: () => done(), paused: true });
+      window.__timelines = { demo: tl1 };
+    </script>
+  `;
+  const res1 = lintVideoCompositionContent(nestedPausedHtml, 'demo.html');
+  assert.equal(res1.findings.some((f) => f.ruleId === 'hyperframes-unpaused-timeline'), false);
+
+  const secondUnpausedHtml = `
+    <div data-composition-id="demo" data-duration="5"></div>
+    <script>
+      const tl1 = gsap.timeline({ paused: true });
+      const tl2 = gsap.timeline({ repeat: 0 });
+      window.__timelines = { demo: tl1 };
+    </script>
+  `;
+  const res2 = lintVideoCompositionContent(secondUnpausedHtml, 'demo.html');
+  assert.equal(res2.findings.some((f) => f.ruleId === 'hyperframes-unpaused-timeline'), true);
+
+  // AUD-301: captureHtmlTimelineSnapshots guards typeof tl.pause === 'function'
+  const lintSrc = fs.readFileSync('skills/programmatic-video-studio/scripts/lint-video-composition.mjs', 'utf8');
+  assert.match(lintSrc, /typeof tl\.pause==='function'/);
+
+  // AUD-400: resolveCueAudioAsset never sets shell:true and sanitizes command metacharacters
+  const tmpDir = makeTmpDir('wave2f-s8b-sfx-');
+  try {
+    const spawnCalls = [];
+    const mockSpawn = (bin, args, opts) => {
+      spawnCalls.push({ bin, args, opts });
+      if (args.includes('--version')) return { status: 0, error: null };
+      return { status: 1, error: null };
+    };
+    const sfxRes = resolveCueAudioAsset(
+      { label: 'hit & echo | whoami > evil.txt', kind: 'hit', timeSec: 0.5 },
+      { outDir: tmpDir, preferEarshot: true, spawnSyncImpl: mockSpawn }
+    );
+    assert.equal(sfxRes.ok, true);
+    assert.equal(spawnCalls.every((c) => c.opts?.shell === false), true);
+    const makeCall = spawnCalls.find((c) => Array.isArray(c.args) && c.args.includes('make'));
+    if (makeCall) {
+      const promptArg = makeCall.args[makeCall.args.indexOf('make') + 1];
+      assert.equal(/[&|<>^%!"]/.test(promptArg), false, `Unsanitized shell chars in prompt: ${promptArg}`);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // AUD-401: buildFfmpegMixArgs adds apad when muxing video with -shortest, omits apad for WAV-only output
+  const videoMix = buildFfmpegMixArgs({
+    videoPath: 'in.mp4',
+    outputVideoPath: 'out.mp4',
+    cueFiles: [{ filePath: 'c1.wav', timeSec: 1.5 }],
+  });
+  const fcVideo = videoMix.args[videoMix.args.indexOf('-filter_complex') + 1];
+  assert.match(fcVideo, /,apad\[sfxout\]$/);
+
+  const wavOnlyMix = buildFfmpegMixArgs({
+    outputWavPath: 'sfx.wav',
+    cueFiles: [{ filePath: 'c1.wav', timeSec: 1.5 }],
+  });
+  const fcWav = wavOnlyMix.args[wavOnlyMix.args.indexOf('-filter_complex') + 1];
+  assert.equal(fcWav.includes('apad'), false);
 });

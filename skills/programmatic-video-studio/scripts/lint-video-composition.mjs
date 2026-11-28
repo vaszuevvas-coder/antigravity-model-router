@@ -97,9 +97,33 @@ export function lintVideoCompositionContent(content = '', filePath = 'compositio
   }
 
   if (mode === 'hyperframes') {
-    const tlMatch = /gsap\.timeline\s*\(([^)]*)\)/.exec(text);
-    if (tlMatch && !/paused\s*:\s*true/.test(tlMatch[1])) {
-      add('high', 'hyperframes-unpaused-timeline', tlMatch.index, 'HyperFrames requires gsap.timeline({ paused: true }) so the renderer controls exact seek time.');
+    const tlRe = /\bgsap\.timeline\s*\(/g;
+    let tlm;
+    while ((tlm = tlRe.exec(text)) !== null) {
+      let depth = 1;
+      let idx = tlm.index + tlm[0].length;
+      let inStr = null;
+      let esc = false;
+      while (idx < text.length && depth > 0) {
+        const ch = text[idx];
+        if (inStr) {
+          if (esc) esc = false;
+          else if (ch === '\\') esc = true;
+          else if (ch === inStr) inStr = null;
+        } else if (ch === '\'' || ch === '"' || ch === '`') {
+          inStr = ch;
+        } else if (ch === '(') {
+          depth += 1;
+        } else if (ch === ')') {
+          depth -= 1;
+        }
+        idx += 1;
+      }
+      const callArgs = text.slice(tlm.index + tlm[0].length, Math.max(tlm.index + tlm[0].length, idx - 1));
+      if (!/\bpaused\s*:\s*true\b/.test(callArgs)) {
+        add('high', 'hyperframes-unpaused-timeline', tlm.index, 'HyperFrames requires gsap.timeline({ paused: true }) so the renderer controls exact seek time.');
+        break;
+      }
     }
     if (/gsap\.(?:timeline|to|from|fromTo)\s*\(/.test(text) && !/window\.__timelines\b/.test(text)) {
       add('high', 'hyperframes-missing-registry', 0, 'Register your GSAP timeline on window.__timelines[compositionId] for HyperFrames frame stepping.');
@@ -195,7 +219,7 @@ export function captureHtmlTimelineSnapshots(
       const withBaseHtml = /<head[^>]*>/i.test(rawHtml)
         ? rawHtml.replace(/<head[^>]*>/i, (m) => `${m}${baseTag}`)
         : `${baseTag}\n${rawHtml}`;
-      const inject = `<script>window.addEventListener('DOMContentLoaded',function(){try{var map=window.__timelines||{};for(var k in map){if(map[k]&&typeof map[k].seek==='function'){map[k].pause(${t});map[k].seek(${t});}}}catch(e){}});</script>`;
+      const inject = `<script>window.addEventListener('DOMContentLoaded',function(){try{var map=window.__timelines||{};for(var k in map){var tl=map[k];if(tl&&typeof tl.seek==='function'){try{if(typeof tl.pause==='function')tl.pause(${t});tl.seek(${t});}catch(_e){}}}}catch(e){}});</script>`;
       const bodyCloseIdx = withBaseHtml.toLowerCase().lastIndexOf('</body>');
       const injectedHtml = bodyCloseIdx !== -1
         ? `${withBaseHtml.slice(0, bodyCloseIdx)}${inject}${withBaseHtml.slice(bodyCloseIdx)}`

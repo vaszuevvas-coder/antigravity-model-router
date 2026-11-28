@@ -334,6 +334,38 @@ export function analyzeWavBufferAcousticMetrics(wavBuffer) {
   };
 }
 
+const SAFE_CMD_ARG_RE = /[\r\n\0&|<>^%!"]/;
+
+function findWinBatchOnPath(cmdName) {
+  if (process.platform !== 'win32' || !cmdName || /[\\/]/.test(cmdName)) return '';
+  for (const dir of String(process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+    for (const ext of ['.cmd', '.bat']) {
+      const candidate = path.join(dir, `${cmdName}${ext}`);
+      try {
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate;
+      } catch {}
+    }
+  }
+  return '';
+}
+
+function resolveNodeNpmShim(cmdPath) {
+  try {
+    const st = fs.statSync(cmdPath);
+    if (!st.isFile() || st.size > 16384) return null;
+    const txt = fs.readFileSync(cmdPath, 'utf8');
+    const m =
+      txt.match(/"(?:%_prog%|node(?:\.exe)?)"\s+(?:--[^\s"]+\s+)*"(?:%dp0%|%~dp0)[\\/]*([^"\r\n]+)"/i) ||
+      txt.match(/\bnode(?:\.exe)?\s+(?:--[^\s"]+\s+)*"(?:%dp0%|%~dp0)[\\/]*([^"\r\n]+)"/i);
+    if (!m || !m[1]) return null;
+    const entry = path.resolve(path.dirname(cmdPath), m[1].replace(/[\\/]+/g, path.sep));
+    if (fs.existsSync(entry) && fs.statSync(entry).isFile()) {
+      return { bin: process.execPath, prefixArgs: [entry] };
+    }
+  } catch {}
+  return null;
+}
+
 /**
  * Resolves a single audio cue either via external `earshot` CLI (if installed) or built-in procedural PCM synthesis.
  */
@@ -350,20 +382,54 @@ export function resolveCueAudioAsset(cue = {}, { outDir = process.cwd(), preferE
 
   if (preferEarshot && typeof spawnSyncImpl === 'function') {
     try {
-      let useShell = false;
-      let probe = spawnSyncImpl('earshot', ['--version'], { windowsHide: true, timeout: 1500, encoding: 'utf8' });
+      const sanitizedPrompt = String(cue.label || kind)
+        .replace(/[^a-zA-Z0-9 _-]+/g, ' ')
+        .replace(/[_-]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim() || kind;
+      let runTarget = { bin: 'earshot', prefixArgs: [], verbatimCmd: false };
+      let probe = spawnSyncImpl('earshot', ['--version'], { windowsHide: true, timeout: 1500, encoding: 'utf8', shell: false });
       if (process.platform === 'win32' && probe?.error?.code === 'EINVAL') {
-        useShell = true;
-        probe = spawnSyncImpl('earshot', ['--version'], { windowsHide: true, timeout: 1500, encoding: 'utf8', shell: true });
+        const batchPath = findWinBatchOnPath('earshot');
+        if (batchPath) {
+          const nodeShim = resolveNodeNpmShim(batchPath);
+          if (nodeShim) {
+            runTarget = { bin: nodeShim.bin, prefixArgs: nodeShim.prefixArgs, verbatimCmd: false };
+            probe = spawnSyncImpl(runTarget.bin, [...runTarget.prefixArgs, '--version'], { windowsHide: true, timeout: 1500, encoding: 'utf8', shell: false });
+          } else if (!SAFE_CMD_ARG_RE.test(batchPath) && !SAFE_CMD_ARG_RE.test(sanitizedPrompt) && !SAFE_CMD_ARG_RE.test(outWav)) {
+            runTarget = { bin: batchPath, prefixArgs: [], verbatimCmd: true };
+            const quotedProbe = `"${batchPath}" --version`;
+            probe = spawnSyncImpl(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${quotedProbe}"`], {
+              windowsHide: true,
+              timeout: 1500,
+              encoding: 'utf8',
+              shell: false,
+              windowsVerbatimArguments: true,
+            });
+          }
+        }
       }
       if (probe?.status === 0) {
-        const prompt = String(cue.label || kind).replace(/[_-]+/g, ' ');
-        const gen = spawnSyncImpl('earshot', ['make', prompt, '-o', outWav], {
-          windowsHide: true,
-          timeout: 15000,
-          encoding: 'utf8',
-          ...(useShell ? { shell: true } : {}),
-        });
+        let gen;
+        if (runTarget.verbatimCmd) {
+          if (!SAFE_CMD_ARG_RE.test(runTarget.bin) && !SAFE_CMD_ARG_RE.test(sanitizedPrompt) && !SAFE_CMD_ARG_RE.test(outWav)) {
+            const quotedGen = `"${runTarget.bin}" make "${sanitizedPrompt}" -o "${outWav}"`;
+            gen = spawnSyncImpl(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${quotedGen}"`], {
+              windowsHide: true,
+              timeout: 15000,
+              encoding: 'utf8',
+              shell: false,
+              windowsVerbatimArguments: true,
+            });
+          }
+        } else {
+          gen = spawnSyncImpl(runTarget.bin, [...runTarget.prefixArgs, 'make', sanitizedPrompt, '-o', outWav], {
+            windowsHide: true,
+            timeout: 15000,
+            encoding: 'utf8',
+            shell: false,
+          });
+        }
         if (gen?.status === 0 && fs.existsSync(outWav)) {
           return { ok: true, engine: 'earshot_cli', kind, timeSec: Number(cue.timeSec) || 0, filePath: outWav };
         }
@@ -401,9 +467,11 @@ export function buildFfmpegMixArgs(opts = {}) {
 
   if (mixLabels.length > 0) {
     const normLufs = Math.max(-24, Math.min(-10, Number(targetLufs) || -16));
-    filterChains.push(`${mixLabels.join('')}amix=inputs=${mixLabels.length}:normalize=0,loudnorm=I=${normLufs}:TP=-1.5:LRA=11[sfxout]`);
+    const isVideoMux = Boolean(videoPath && outputVideoPath);
+    const padSuffix = isVideoMux ? ',apad' : '';
+    filterChains.push(`${mixLabels.join('')}amix=inputs=${mixLabels.length}:normalize=0,loudnorm=I=${normLufs}:TP=-1.5:LRA=11${padSuffix}[sfxout]`);
     args.push('-filter_complex', filterChains.join(';'));
-    if (videoPath && outputVideoPath) {
+    if (isVideoMux) {
       args.push('-map', '0:v', '-map', '[sfxout]', '-c:v', 'copy', '-c:a', 'aac', '-shortest', outputVideoPath);
     } else {
       args.push('-map', '[sfxout]', '-ar', '48000', '-c:a', 'pcm_s16le', outputWavPath);
