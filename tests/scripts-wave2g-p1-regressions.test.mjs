@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { EventEmitter } from 'node:events';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -11,6 +12,8 @@ import {
   runInstall,
 } from '../install.js';
 import { syncVersionFiles } from '../scripts/bump-version.mjs';
+import { buildInstallerCSharpSource } from '../scripts/pack-release.mjs';
+import { synthesizeEdgeNeuralSegment } from '../scripts/lib/edge-tts-v2.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -270,3 +273,253 @@ test('AUD-487: bump-version handles SemVer prerelease suffixes cleanly across al
     fs.rmSync(repo, { recursive: true, force: true });
   }
 });
+
+function buildServerWsFrame(opcode, payloadBuf) {
+  const len = payloadBuf.length;
+  let header;
+  if (len < 126) {
+    header = Buffer.from([0x80 | opcode, len]);
+  } else if (len < 65536) {
+    header = Buffer.alloc(4);
+    header[0] = 0x80 | opcode;
+    header[1] = 126;
+    header.writeUInt16BE(len, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x80 | opcode;
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(len), 2);
+  }
+  return Buffer.concat([header, payloadBuf]);
+}
+
+function buildAudioBinaryPayload(bytesLen) {
+  const hdr = Buffer.from('Path:audio\r\nContent-Type:audio/mpeg\r\n\r\n', 'utf8');
+  const out = Buffer.alloc(2 + hdr.length + bytesLen);
+  out.writeUInt16BE(hdr.length, 0);
+  hdr.copy(out, 2);
+  Buffer.alloc(bytesLen, 0x55).copy(out, 2 + hdr.length);
+  return out;
+}
+
+function createMockEdgeSocket() {
+  const sock = new EventEmitter();
+  sock.writable = true;
+  sock.destroyed = false;
+  sock.writes = [];
+  sock.writesAfterEnd = 0;
+  sock.ended = false;
+  sock.write = (buf) => {
+    if (sock.ended) {
+      sock.writesAfterEnd++;
+      const err = new Error('write after end');
+      err.code = 'ERR_STREAM_WRITE_AFTER_END';
+      throw err;
+    }
+    sock.writes.push(Buffer.isBuffer(buf) ? buf : Buffer.from(String(buf), 'utf8'));
+    return true;
+  };
+  sock.end = () => {
+    sock.ended = true;
+    sock.writable = false;
+  };
+  sock.destroy = () => {
+    sock.destroyed = true;
+    sock.writable = false;
+  };
+  return sock;
+}
+
+test('AUD-382, AUD-383, AUD-384, AUD-385: pack-release C# helpers handle trailing slashes, CRT quoting, quoted PATH, and FormClosing safety', () => {
+  const csSource = buildInstallerCSharpSource('4.10.0');
+  assert.match(csSource, /OnFormClosing\(FormClosingEventArgs e\)/);
+  assert.match(csSource, /SafeUiInvoke\(Action action\)/);
+  assert.match(csSource, /IsHandleCreated/);
+  assert.match(csSource, /catch \(ObjectDisposedException\)/);
+  assert.match(csSource, /catch \(InvalidOperationException\)/);
+
+  if (process.platform !== 'win32') return;
+  const winDir = process.env.WINDIR || 'C:\\Windows';
+  const cscPath = [
+    path.join(winDir, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
+    path.join(winDir, 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe'),
+  ].find((p) => fs.existsSync(p));
+  assert.ok(cscPath, 'Expected .NET 4.x csc.exe on Windows');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-wave2g-cs-'));
+  try {
+    const csFile = path.join(tmpRoot, 'Installer.cs');
+    const driverFile = path.join(tmpRoot, 'Driver.cs');
+    const testExe = path.join(tmpRoot, 'Wave2GSetupTest.exe');
+    fs.writeFileSync(csFile, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(csSource, 'utf8')]));
+
+    const driverCs = `using System;
+using System.IO;
+using AntigravityModelRouterSetup;
+
+internal static class Wave2GSetupTest
+{
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        string tmpBase = args[0];
+        // AUD-383: CRT quoting with trailing backslash and embedded quotes
+        string q1 = Program.QuoteArg("C:\\\\tmp\\\\plugin\\\\");
+        if (q1 != "\\"C:\\\\tmp\\\\plugin\\\\\\\\\\"") throw new Exception("QuoteArg trailing backslash failed: " + q1);
+        string q2 = Program.QuoteArg("a \\"b\\"\\\\");
+        if (q2 != "\\"a \\\\\\"b\\\\\\"\\\\\\\\\\"") throw new Exception("QuoteArg embedded quote failed: " + q2);
+
+        // AUD-382: NormalizeTargetPath trims trailing slash except root
+        string norm = Program.NormalizeTargetPath(Path.Combine(tmpBase, "antigravity-model-router") + "\\\\");
+        if (norm.EndsWith("\\\\")) throw new Exception("NormalizeTargetPath kept trailing slash: " + norm);
+        string driveRoot = Path.GetPathRoot(tmpBase);
+        if (Program.NormalizeTargetPath(driveRoot) != driveRoot) throw new Exception("Root normalization changed drive root");
+
+        // AUD-384: Quoted and malformed PATH entries must not throw in FindNodeExecutable / HasWinget
+        string quotedNodeDir = Path.Combine(tmpBase, "quoted node bin");
+        Directory.CreateDirectory(quotedNodeDir);
+        string fakeNode = Path.Combine(quotedNodeDir, "node.exe");
+        File.WriteAllText(fakeNode, "stub");
+        Environment.SetEnvironmentVariable("PATH", "\\"" + quotedNodeDir + "\\";\\"C:\\\\bad|path<>\\";");
+        string foundNode = Program.FindNodeExecutable();
+        if (!string.Equals(foundNode, fakeNode, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new Exception("FindNodeExecutable failed on quoted PATH: " + foundNode);
+        }
+        Program.HasWinget();
+
+        // AUD-382: UninstallFallbackWithoutNode with trailing backslash preserves backup in parent dir
+        string parentDir = Path.Combine(tmpBase, "uninstall-parent");
+        string pluginDir = Path.Combine(parentDir, "antigravity-model-router");
+        Directory.CreateDirectory(pluginDir);
+        File.WriteAllText(Path.Combine(pluginDir, "plugin.json"), "{\\"name\\":\\"antigravity-model-router\\"}");
+        File.WriteAllText(Path.Combine(pluginDir, "router-state.json"), "{\\"uiLanguage\\":\\"ru\\"}");
+        int uninstCode = Program.UninstallFallbackWithoutNode(pluginDir + "\\\\", null);
+        if (uninstCode != 0) throw new Exception("UninstallFallbackWithoutNode returned: " + uninstCode);
+        if (Directory.Exists(pluginDir)) throw new Exception("Plugin dir still exists after uninstall");
+        string backupFile = Path.Combine(parentDir, "antigravity-model-router-state.backup.json");
+        if (!File.Exists(backupFile)) throw new Exception("Backup file was deleted or missing: " + backupFile);
+
+        Console.WriteLine("CS_TEST_OK");
+        return 0;
+    }
+}
+`;
+    fs.writeFileSync(driverFile, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(driverCs, 'utf8')]));
+
+    execFileSync(
+      cscPath,
+      [
+        '/nologo',
+        `/out:${testExe}`,
+        '/main:Wave2GSetupTest',
+        '/r:System.dll',
+        '/r:System.Core.dll',
+        '/r:System.Drawing.dll',
+        '/r:System.Windows.Forms.dll',
+        '/r:System.IO.Compression.dll',
+        '/r:System.IO.Compression.FileSystem.dll',
+        csFile,
+        driverFile,
+      ],
+      { encoding: 'utf8', timeout: 30000 }
+    );
+
+    const runOut = execFileSync(testExe, [tmpRoot], { encoding: 'utf8', timeout: 15000, windowsHide: true });
+    assert.match(runOut, /CS_TEST_OK/);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('AUD-492, AUD-493, AUD-494: edge-tts-v2 handles clean socket close, ENOENT write errors, premature 0x8, and post-turn.end Ping', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-wave2g-tts-'));
+  try {
+    // 1) AUD-492: Clean server disconnect (end/close) before turn.end rejects promptly without 18s stall
+    const sock492 = createMockEdgeSocket();
+    const t0 = Date.now();
+    const p492 = synthesizeEdgeNeuralSegment({
+      text: 'Проверка разрыва',
+      outMp3Path: path.join(tmpRoot, 'a.mp3'),
+      serverUnixSec: 1700000000,
+      timeoutMs: 4000,
+      connectFn: () => sock492,
+    });
+    queueMicrotask(() => {
+      sock492.emit('connect');
+      sock492.emit('data', Buffer.from('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n', 'utf8'));
+      sock492.emit('end');
+      sock492.emit('close');
+    });
+    await assert.rejects(p492, /closed before turn\.end|403/i);
+    assert.ok(Date.now() - t0 < 1500, 'Clean disconnect must fail fast without waiting for socket timeout');
+
+    // 2) AUD-493: writeFileSync ENOENT rejects Promise instead of crashing process
+    const sock493 = createMockEdgeSocket();
+    const missingDirOut = path.join(tmpRoot, 'missing-subdir', 'out.mp3');
+    const p493 = synthesizeEdgeNeuralSegment({
+      text: 'Проверка записи',
+      outMp3Path: missingDirOut,
+      serverUnixSec: 1700000000,
+      timeoutMs: 4000,
+      connectFn: () => sock493,
+    });
+    queueMicrotask(() => {
+      sock493.emit('connect');
+      sock493.emit('data', Buffer.concat([
+        Buffer.from('HTTP/1.1 101 Switching Protocols\r\n\r\n', 'utf8'),
+        buildServerWsFrame(0x2, buildAudioBinaryPayload(320)),
+        buildServerWsFrame(0x1, Buffer.from('Path:turn.end\r\n\r\n{}', 'utf8')),
+      ]));
+    });
+    await assert.rejects(p493, (err) => err && err.code === 'ENOENT');
+
+    // 3) AUD-494 (part 1): Premature WS 0x8 Close with >=256 audio bytes but no Path:turn.end rejects
+    const sock494a = createMockEdgeSocket();
+    const truncatedOut = path.join(tmpRoot, 'truncated.mp3');
+    const p494a = synthesizeEdgeNeuralSegment({
+      text: 'Проверка обрыва',
+      outMp3Path: truncatedOut,
+      serverUnixSec: 1700000000,
+      timeoutMs: 4000,
+      connectFn: () => sock494a,
+    });
+    queueMicrotask(() => {
+      sock494a.emit('connect');
+      sock494a.emit('data', Buffer.concat([
+        Buffer.from('HTTP/1.1 101 Switching Protocols\r\n\r\n', 'utf8'),
+        buildServerWsFrame(0x2, buildAudioBinaryPayload(320)),
+        buildServerWsFrame(0x8, Buffer.alloc(0)),
+      ]));
+    });
+    await assert.rejects(p494a, /closed before turn\.end/i);
+    assert.equal(fs.existsSync(truncatedOut), false);
+
+    // 4) AUD-494 (part 2): Path:turn.end followed by 0x9 Ping in the same chunk must NOT call sock.write after sock.end()
+    const sock494b = createMockEdgeSocket();
+    const okOut = path.join(tmpRoot, 'ok.mp3');
+    const p494b = synthesizeEdgeNeuralSegment({
+      text: 'Успешный синтез',
+      outMp3Path: okOut,
+      serverUnixSec: 1700000000,
+      timeoutMs: 4000,
+      connectFn: () => sock494b,
+    });
+    queueMicrotask(() => {
+      sock494b.emit('connect');
+      sock494b.emit('data', Buffer.concat([
+        Buffer.from('HTTP/1.1 101 Switching Protocols\r\n\r\n', 'utf8'),
+        buildServerWsFrame(0x2, buildAudioBinaryPayload(320)),
+        buildServerWsFrame(0x1, Buffer.from('Path:turn.end\r\n\r\n{}', 'utf8')),
+        buildServerWsFrame(0x9, Buffer.from('ping', 'utf8')),
+      ]));
+    });
+    const resOk = await p494b;
+    assert.equal(resOk.bytes, 320);
+    assert.equal(fs.existsSync(okOut), true);
+    assert.equal(sock494b.writesAfterEnd, 0);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+

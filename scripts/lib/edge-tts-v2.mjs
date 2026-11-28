@@ -360,6 +360,8 @@ export async function synthesizeEdgeNeuralSegment(rawOpts = {}) {
     rate = '+10%',
     pitch = '+0Hz',
     serverUnixSec = null,
+    timeoutMs = 18000,
+    connectFn = null,
   } = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
   if (!String(text || '').trim() || typeof outMp3Path !== 'string' || !outMp3Path.trim()) {
     throw new Error('synthesizeEdgeNeuralSegment requires non-empty text and outMp3Path');
@@ -369,48 +371,65 @@ export async function synthesizeEdgeNeuralSegment(rawOpts = {}) {
   const connId = crypto.randomUUID().replace(/-/g, '');
   const muid = crypto.randomBytes(16).toString('hex').toUpperCase();
   const wsPath = `/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=${TRUSTED_CLIENT_TOKEN}&Sec-MS-GEC=${secMsGec}&Sec-MS-GEC-Version=${SEC_MS_GEC_VERSION}&ConnectionId=${connId}`;
+  const effectiveTimeoutMs = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : 18000;
 
   return new Promise((resolve, reject) => {
-    const sock = tls.connect(443, 'speech.platform.bing.com', {
-      servername: 'speech.platform.bing.com',
-      ALPNProtocols: ['http/1.1'],
-    });
-    const timeout = setTimeout(() => {
-      try { sock.destroy(); } catch {}
-      reject(new Error('Edge TTS WebSocket timeout'));
-    }, 18000);
+    const sock = typeof connectFn === 'function'
+      ? connectFn()
+      : tls.connect(443, 'speech.platform.bing.com', {
+          servername: 'speech.platform.bing.com',
+          ALPNProtocols: ['http/1.1'],
+        });
 
     let upgraded = false;
     let headerBuf = Buffer.alloc(0);
     const audioChunks = [];
     const wordTimings = [];
     let settled = false;
+    let turnEnded = false;
+
+    const timeout = setTimeout(() => {
+      finish(new Error('Edge TTS WebSocket timeout'));
+    }, effectiveTimeoutMs);
 
     const finish = (err) => {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
-      try { sock.end(); } catch {}
       if (err) {
+        try { sock.destroy(); } catch {}
         reject(err);
-      } else {
-        const audioBuf = Buffer.concat(audioChunks);
-        if (audioBuf.length < 256) {
-          reject(new Error('Edge TTS returned empty audio'));
-          return;
-        }
-        fs.writeFileSync(outMp3Path, audioBuf);
-        resolve({ engine: 'edge-neural-v2', audioPath: outMp3Path, words: wordTimings, bytes: audioBuf.length });
+        return;
       }
+      try { sock.end(); } catch {}
+      const audioBuf = Buffer.concat(audioChunks);
+      if (audioBuf.length < 256) {
+        reject(new Error('Edge TTS returned empty audio'));
+        return;
+      }
+      try {
+        fs.writeFileSync(outMp3Path, audioBuf);
+      } catch (writeErr) {
+        reject(writeErr);
+        return;
+      }
+      resolve({ engine: 'edge-neural-v2', audioPath: outMp3Path, words: wordTimings, bytes: audioBuf.length });
     };
 
     const feedWs = createWsFrameParser((opcode, payload) => {
+      if (settled) return;
       if (opcode === 0x8) {
-        finish(audioChunks.length > 0 ? null : new Error('WebSocket closed before turn.end'));
+        finish(turnEnded ? null : new Error('WebSocket closed before turn.end'));
         return;
       }
       if (opcode === 0x9) {
-        sock.write(buildMaskedWsClientFrame(0xA, payload));
+        if (!settled && !sock.destroyed && sock.writable !== false) {
+          try {
+            sock.write(buildMaskedWsClientFrame(0xA, payload));
+          } catch (writeErr) {
+            finish(writeErr);
+          }
+        }
         return;
       }
       if (opcode === 0x1) {
@@ -432,6 +451,7 @@ export async function synthesizeEdgeNeuralSegment(rawOpts = {}) {
             } catch {}
           }
         } else if (msg.includes('Path:turn.end')) {
+          turnEnded = true;
           finish(null);
         }
       } else if (opcode === 0x2) {
@@ -449,26 +469,32 @@ export async function synthesizeEdgeNeuralSegment(rawOpts = {}) {
     });
 
     sock.on('connect', () => {
+      if (settled) return;
       const wsKey = crypto.randomBytes(16).toString('base64');
-      sock.write([
-        `GET ${wsPath} HTTP/1.1`,
-        'Host: speech.platform.bing.com',
-        'Upgrade: websocket',
-        'Connection: Upgrade',
-        `Sec-WebSocket-Key: ${wsKey}`,
-        'Sec-WebSocket-Version: 13',
-        'Pragma: no-cache',
-        'Cache-Control: no-cache',
-        'Accept-Encoding: identity',
-        'Accept-Language: en-US,en;q=0.9',
-        `Cookie: muid=${muid};`,
-        'Origin: chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold',
-        `User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROMIUM_MAJOR_VERSION}.0.0.0 Safari/537.36 Edg/${CHROMIUM_MAJOR_VERSION}.0.0.0`,
-        '', '',
-      ].join('\r\n'));
+      try {
+        sock.write([
+          `GET ${wsPath} HTTP/1.1`,
+          'Host: speech.platform.bing.com',
+          'Upgrade: websocket',
+          'Connection: Upgrade',
+          `Sec-WebSocket-Key: ${wsKey}`,
+          'Sec-WebSocket-Version: 13',
+          'Pragma: no-cache',
+          'Cache-Control: no-cache',
+          'Accept-Encoding: identity',
+          'Accept-Language: en-US,en;q=0.9',
+          `Cookie: muid=${muid};`,
+          'Origin: chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold',
+          `User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROMIUM_MAJOR_VERSION}.0.0.0 Safari/537.36 Edg/${CHROMIUM_MAJOR_VERSION}.0.0.0`,
+          '', '',
+        ].join('\r\n'));
+      } catch (writeErr) {
+        finish(writeErr);
+      }
     });
 
     sock.on('data', (chunk) => {
+      if (settled) return;
       if (!upgraded) {
         headerBuf = Buffer.concat([headerBuf, chunk]);
         const idx = headerBuf.indexOf('\r\n\r\n');
@@ -492,22 +518,33 @@ export async function synthesizeEdgeNeuralSegment(rawOpts = {}) {
               },
             },
           });
-        sock.write(buildMaskedWsClientFrame(0x1, Buffer.from(speechCfg, 'utf8')));
+        try {
+          sock.write(buildMaskedWsClientFrame(0x1, Buffer.from(speechCfg, 'utf8')));
 
-        const reqId = crypto.randomUUID().replace(/-/g, '');
-        const ssmlBody = `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='ru-RU'><voice name='${voice}'><prosody pitch='${pitch}' rate='${rate}'>${escapeXml(text)}</prosody></voice></speak>`;
-        const ssmlMsg = `X-RequestId:${reqId}\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:${tsStr}\r\nPath:ssml\r\n\r\n${ssmlBody}`;
-        sock.write(buildMaskedWsClientFrame(0x1, Buffer.from(ssmlMsg, 'utf8')));
+          const reqId = crypto.randomUUID().replace(/-/g, '');
+          const ssmlBody = `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='ru-RU'><voice name='${voice}'><prosody pitch='${pitch}' rate='${rate}'>${escapeXml(text)}</prosody></voice></speak>`;
+          const ssmlMsg = `X-RequestId:${reqId}\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:${tsStr}\r\nPath:ssml\r\n\r\n${ssmlBody}`;
+          sock.write(buildMaskedWsClientFrame(0x1, Buffer.from(ssmlMsg, 'utf8')));
+        } catch (writeErr) {
+          finish(writeErr);
+          return;
+        }
 
         const rest = headerBuf.subarray(idx + 4);
         headerBuf = Buffer.alloc(0);
-        if (rest.length > 0) feedWs(rest);
+        if (rest.length > 0 && !settled) feedWs(rest);
       } else {
         feedWs(chunk);
       }
     });
 
     sock.on('error', (err) => finish(err));
+    sock.once('end', () => {
+      if (!settled) finish(new Error('Edge TTS socket closed before turn.end'));
+    });
+    sock.once('close', () => {
+      if (!settled) finish(new Error('Edge TTS socket closed before turn.end'));
+    });
   });
 }
 

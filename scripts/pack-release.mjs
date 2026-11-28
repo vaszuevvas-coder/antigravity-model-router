@@ -598,7 +598,7 @@ function findCscCompiler() {
   return '';
 }
 
-function buildInstallerCSharpSource(version) {
+export function buildInstallerCSharpSource(version) {
   const safeVersion = String(version || '4.10.0').replace(/[^0-9A-Za-z._-]/g, '');
   // Строго C# 5.0 (без $"" интерполяции, ?., ??=, nameof, auto-property initializers)
   return `using System;
@@ -726,14 +726,53 @@ namespace AntigravityModelRouterSetup
             return opts;
         }
 
+        internal static string NormalizeTargetPath(string rawPath)
+        {
+            string full = Path.GetFullPath(rawPath);
+            string root = Path.GetPathRoot(full) ?? "";
+            if (full.Length > root.Length)
+            {
+                full = full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (full.Length < root.Length)
+                {
+                    full = root;
+                }
+            }
+            return full;
+        }
+
         internal static string ResolveTargetDir(string customTarget)
         {
             if (!string.IsNullOrWhiteSpace(customTarget))
             {
-                return Path.GetFullPath(customTarget);
+                return NormalizeTargetPath(customTarget);
             }
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            return Path.Combine(home, ".gemini", "config", "plugins", PluginName);
+            return NormalizeTargetPath(Path.Combine(home, ".gemini", "config", "plugins", PluginName));
+        }
+
+        internal static string CleanEnvPathEntry(string rawEntry)
+        {
+            if (string.IsNullOrWhiteSpace(rawEntry)) return "";
+            return rawEntry.Trim().Trim('"').Trim();
+        }
+
+        private static void TryAddNodeCandidate(List<string> candidates, params string[] parts)
+        {
+            if (candidates == null || parts == null || parts.Length == 0) return;
+            try
+            {
+                for (int i = 0; i < parts.Length; i++)
+                {
+                    if (string.IsNullOrWhiteSpace(parts[i])) return;
+                }
+                string combined = parts.Length == 1 ? parts[0] : Path.Combine(parts);
+                if (!string.IsNullOrEmpty(combined))
+                {
+                    candidates.Add(combined);
+                }
+            }
+            catch { }
         }
 
         internal static string FindNodeExecutable()
@@ -743,24 +782,28 @@ namespace AntigravityModelRouterSetup
             string[] pathDirs = pathEnv.Split(new char[] { ';' }, StringSplitOptions.RemoveEmptyEntries);
             foreach (string dir in pathDirs)
             {
-                candidates.Add(Path.Combine(dir.Trim(), "node.exe"));
+                string cleanDir = CleanEnvPathEntry(dir);
+                if (!string.IsNullOrEmpty(cleanDir))
+                {
+                    TryAddNodeCandidate(candidates, cleanDir, "node.exe");
+                }
             }
-            candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "nodejs", "node.exe"));
-            candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "nodejs", "node.exe"));
-            candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "nodejs", "node.exe"));
-            string nvmSymlink = Environment.GetEnvironmentVariable("NVM_SYMLINK");
+            TryAddNodeCandidate(candidates, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "nodejs", "node.exe");
+            TryAddNodeCandidate(candidates, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "nodejs", "node.exe");
+            TryAddNodeCandidate(candidates, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "nodejs", "node.exe");
+            string nvmSymlink = CleanEnvPathEntry(Environment.GetEnvironmentVariable("NVM_SYMLINK"));
             if (!string.IsNullOrEmpty(nvmSymlink))
             {
-                candidates.Add(Path.Combine(nvmSymlink, "node.exe"));
+                TryAddNodeCandidate(candidates, nvmSymlink, "node.exe");
             }
-            string voltaHome = Environment.GetEnvironmentVariable("VOLTA_HOME");
+            string voltaHome = CleanEnvPathEntry(Environment.GetEnvironmentVariable("VOLTA_HOME"));
             if (!string.IsNullOrEmpty(voltaHome))
             {
-                candidates.Add(Path.Combine(voltaHome, "bin", "node.exe"));
+                TryAddNodeCandidate(candidates, voltaHome, "bin", "node.exe");
             }
             string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            candidates.Add(Path.Combine(userProfile, "scoop", "apps", "nodejs", "current", "node.exe"));
-            candidates.Add(Path.Combine(userProfile, "scoop", "apps", "nodejs-lts", "current", "node.exe"));
+            TryAddNodeCandidate(candidates, userProfile, "scoop", "apps", "nodejs", "current", "node.exe");
+            TryAddNodeCandidate(candidates, userProfile, "scoop", "apps", "nodejs-lts", "current", "node.exe");
 
             foreach (string c in candidates)
             {
@@ -803,14 +846,27 @@ namespace AntigravityModelRouterSetup
 
         internal static bool HasWinget()
         {
-            string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            string wingetApp = Path.Combine(localApp, "Microsoft", "WindowsApps", "winget.exe");
-            if (File.Exists(wingetApp)) return true;
+            try
+            {
+                string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                if (!string.IsNullOrWhiteSpace(localApp))
+                {
+                    string wingetApp = Path.Combine(localApp, "Microsoft", "WindowsApps", "winget.exe");
+                    if (File.Exists(wingetApp)) return true;
+                }
+            }
+            catch { }
             string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
             string[] dirs = pathEnv.Split(new char[] { ';' }, StringSplitOptions.RemoveEmptyEntries);
             foreach (string d in dirs)
             {
-                if (File.Exists(Path.Combine(d.Trim(), "winget.exe"))) return true;
+                string cleanDir = CleanEnvPathEntry(d);
+                if (string.IsNullOrEmpty(cleanDir)) continue;
+                try
+                {
+                    if (File.Exists(Path.Combine(cleanDir, "winget.exe"))) return true;
+                }
+                catch { }
             }
             return false;
         }
@@ -899,7 +955,38 @@ namespace AntigravityModelRouterSetup
         internal static string QuoteArg(string val)
         {
             if (string.IsNullOrEmpty(val)) return "\\"\\"";
-            return "\\"" + val.Replace("\\"", "\\\\\\"") + "\\"";
+            StringBuilder sb = new StringBuilder();
+            sb.Append('"');
+            int backslashes = 0;
+            for (int i = 0; i < val.Length; i++)
+            {
+                char ch = val[i];
+                if (ch == '\\\\')
+                {
+                    backslashes++;
+                }
+                else if (ch == '"')
+                {
+                    sb.Append('\\\\', backslashes * 2 + 1);
+                    sb.Append('"');
+                    backslashes = 0;
+                }
+                else
+                {
+                    if (backslashes > 0)
+                    {
+                        sb.Append('\\\\', backslashes);
+                        backslashes = 0;
+                    }
+                    sb.Append(ch);
+                }
+            }
+            if (backslashes > 0)
+            {
+                sb.Append('\\\\', backslashes * 2);
+            }
+            sb.Append('"');
+            return sb.ToString();
         }
 
         internal static int ExecuteInstallOrUninstall(SetupOptions opts, Action<string> log)
@@ -979,20 +1066,26 @@ namespace AntigravityModelRouterSetup
 
         internal static int UninstallFallbackWithoutNode(string targetDir, Action<string> log)
         {
-            if (!Directory.Exists(targetDir))
+            if (string.IsNullOrWhiteSpace(targetDir))
             {
-                if (log != null) log(T("[i] Плагин не найден в: ", "[i] Plugin was not found at: ") + targetDir);
-                return 0;
-            }
-            if (!IsSafeUninstallTarget(targetDir))
-            {
-                if (log != null) log(T("[ОШИБКА] Отказ удаления: каталог не распознан как установка плагина: ", "[ERROR] Refusing to remove unsafe uninstall target: ") + targetDir);
+                if (log != null) log(T("[ОШИБКА] Отказ удаления: пустой путь назначения.", "[ERROR] Refusing to remove empty uninstall target."));
                 return 1;
             }
-            string statePath = Path.Combine(targetDir, "router-state.json");
+            string normalizedTarget = NormalizeTargetPath(targetDir);
+            if (!Directory.Exists(normalizedTarget))
+            {
+                if (log != null) log(T("[i] Плагин не найден в: ", "[i] Plugin was not found at: ") + normalizedTarget);
+                return 0;
+            }
+            if (!IsSafeUninstallTarget(normalizedTarget))
+            {
+                if (log != null) log(T("[ОШИБКА] Отказ удаления: каталог не распознан как установка плагина: ", "[ERROR] Refusing to remove unsafe uninstall target: ") + normalizedTarget);
+                return 1;
+            }
+            string statePath = Path.Combine(normalizedTarget, "router-state.json");
             if (File.Exists(statePath))
             {
-                string parentDir = Path.GetDirectoryName(targetDir);
+                string parentDir = Path.GetDirectoryName(normalizedTarget);
                 if (!string.IsNullOrEmpty(parentDir))
                 {
                     string backupPath = Path.Combine(parentDir, PluginName + "-state.backup.json");
@@ -1000,8 +1093,8 @@ namespace AntigravityModelRouterSetup
                     if (log != null) log(T("[✓] Резервная копия настроек сохранена: ", "[OK] Settings backup saved: ") + backupPath);
                 }
             }
-            Directory.Delete(targetDir, true);
-            if (log != null) log(T("[✓] Плагин удалён из: ", "[OK] Plugin removed from: ") + targetDir);
+            Directory.Delete(normalizedTarget, true);
+            if (log != null) log(T("[✓] Плагин удалён из: ", "[OK] Plugin removed from: ") + normalizedTarget);
             return 0;
         }
 
@@ -1041,6 +1134,7 @@ namespace AntigravityModelRouterSetup
         private Button _btnOpenDir;
         private Button _btnClose;
         private bool _busy;
+        private volatile bool _closing;
 
         public int ExitCode;
 
@@ -1237,19 +1331,53 @@ namespace AntigravityModelRouterSetup
             _btnUninstall.Enabled = !busy && Directory.Exists(_targetDir);
         }
 
-        private void AppendLog(string line)
+        protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            if (IsDisposed) return;
-            if (InvokeRequired)
+            if (_busy && e.CloseReason == CloseReason.UserClosing)
             {
-                BeginInvoke((Action)(() => AppendLog(line)));
+                e.Cancel = true;
                 return;
             }
-            if (_txtLog.TextLength > 0)
+            _closing = true;
+            base.OnFormClosing(e);
+        }
+
+        private void SafeUiInvoke(Action action)
+        {
+            if (action == null || _closing || IsDisposed || Disposing || !IsHandleCreated) return;
+            if (!InvokeRequired)
             {
-                _txtLog.AppendText(Environment.NewLine);
+                action();
+                return;
             }
-            _txtLog.AppendText(line);
+            try
+            {
+                BeginInvoke((Action)(() =>
+                {
+                    if (_closing || IsDisposed || Disposing) return;
+                    try
+                    {
+                        action();
+                    }
+                    catch (ObjectDisposedException) { }
+                    catch (InvalidOperationException) { }
+                }));
+            }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+
+        private void AppendLog(string line)
+        {
+            SafeUiInvoke(() =>
+            {
+                if (_txtLog == null || _txtLog.IsDisposed) return;
+                if (_txtLog.TextLength > 0)
+                {
+                    _txtLog.AppendText(Environment.NewLine);
+                }
+                _txtLog.AppendText(line ?? "");
+            });
         }
 
         private void StartInstallFlow()
@@ -1323,37 +1451,34 @@ namespace AntigravityModelRouterSetup
                     AppendLog(Program.T("[ОШИБКА] ", "[ERROR] ") + ex.Message);
                 }
                 ExitCode = code;
-                if (!IsDisposed)
+                SafeUiInvoke(() =>
                 {
-                    BeginInvoke((Action)(() =>
+                    SetBusy(false);
+                    RefreshDiagnostics();
+                    if (code == 0)
                     {
-                        SetBusy(false);
-                        RefreshDiagnostics();
-                        if (code == 0)
-                        {
-                            MessageBox.Show(
-                                this,
-                                Program.T(
-                                    "Плагин The Tunnel успешно установлен.\\nПерезапустите Google Antigravity для применения изменений.",
-                                    "The Tunnel plugin has been installed.\\nRestart Google Antigravity to apply changes."
-                                ),
-                                Program.T("Установка завершена", "Installation complete"),
-                                MessageBoxButtons.OK,
-                                MessageBoxIcon.Information
-                            );
-                        }
-                        else
-                        {
-                            MessageBox.Show(
-                                this,
-                                Program.T("Установка завершилась с ошибкой (код ", "Installation failed (exit code ") + code + Program.T("). Подробности смотрите в журнале.", "). Check the log for details."),
-                                Program.T("Ошибка установки", "Installation error"),
-                                MessageBoxButtons.OK,
-                                MessageBoxIcon.Error
-                            );
-                        }
-                    }));
-                }
+                        MessageBox.Show(
+                            this,
+                            Program.T(
+                                "Плагин The Tunnel успешно установлен.\\nПерезапустите Google Antigravity для применения изменений.",
+                                "The Tunnel plugin has been installed.\\nRestart Google Antigravity to apply changes."
+                            ),
+                            Program.T("Установка завершена", "Installation complete"),
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Information
+                        );
+                    }
+                    else
+                    {
+                        MessageBox.Show(
+                            this,
+                            Program.T("Установка завершилась с ошибкой (код ", "Installation failed (exit code ") + code + Program.T("). Подробности смотрите в журнале.", "). Check the log for details."),
+                            Program.T("Ошибка установки", "Installation error"),
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Error
+                        );
+                    }
+                });
             });
             worker.IsBackground = true;
             worker.Start();
@@ -1393,14 +1518,11 @@ namespace AntigravityModelRouterSetup
                     AppendLog(Program.T("[ОШИБКА] ", "[ERROR] ") + ex.Message);
                 }
                 ExitCode = code;
-                if (!IsDisposed)
+                SafeUiInvoke(() =>
                 {
-                    BeginInvoke((Action)(() =>
-                    {
-                        SetBusy(false);
-                        RefreshDiagnostics();
-                    }));
-                }
+                    SetBusy(false);
+                    RefreshDiagnostics();
+                });
             });
             worker.IsBackground = true;
             worker.Start();
