@@ -300,10 +300,20 @@ export async function applyHealthDoctorFix(opts = {}) {
       const removeItem = typeof safeOpts.removeStaleItemFn === 'function'
         ? safeOpts.removeStaleItemFn
         : (item) => {
-          if (item.isDirectory || statSync(item.path).isDirectory()) {
-            rmSync(item.path, { recursive: true, force: true, maxRetries: 3, retryDelay: 40 });
-          } else {
-            unlinkSync(item.path);
+          let isDir = Boolean(item.isDirectory);
+          if (!isDir) {
+            try {
+              isDir = statSync(item.path).isDirectory();
+            } catch (err) {
+              if (err?.code === 'ENOENT') return;
+              throw err;
+            }
+          }
+          try {
+            rmSync(item.path, { recursive: isDir, force: true, maxRetries: 3, retryDelay: 40 });
+          } catch (err) {
+            if (err?.code === 'ENOENT') return;
+            throw err;
           }
         };
       let removed = 0;
@@ -338,12 +348,20 @@ export async function applyHealthDoctorFix(opts = {}) {
       const orphans = findOrphanWorktrees(worktrees, nowMs);
       let pruned = 0;
       let errMsg = '';
-      if (typeof safeOpts.pruneWorktreesFn === 'function') {
-        try {
-          const res = await safeOpts.pruneWorktreesFn(orphans);
-          pruned = Number(res?.pruned ?? orphans.length);
-        } catch (err) {
-          errMsg = err?.message || 'prune failed';
+      if (orphans.length > 0) {
+        if (typeof safeOpts.pruneWorktreesFn !== 'function') {
+          errMsg = 'pruneWorktreesFn handler unavailable';
+        } else {
+          try {
+            const res = await safeOpts.pruneWorktreesFn(orphans);
+            const rawPruned = Number(res?.pruned);
+            pruned = Number.isFinite(rawPruned) ? Math.max(0, Math.floor(rawPruned)) : 0;
+            if (pruned === 0) {
+              errMsg = String(res?.error || '').trim() || 'no orphaned worktrees could be pruned';
+            }
+          } catch (err) {
+            errMsg = err?.message || 'prune failed';
+          }
         }
       }
       if (pruned > 0) applied += 1;
@@ -402,19 +420,23 @@ export async function applyHealthDoctorFix(opts = {}) {
     } else if (act === 'warm_ram_cache') {
       let ok = false;
       let filesCount = 0;
+      let errMsg = '';
       if (typeof safeOpts.warmRamFn === 'function') {
         try {
           const r = await safeOpts.warmRamFn(workspaceRoot);
           ok = Boolean(r?.ok ?? r);
           filesCount = Number(r?.filesLoaded || r?.filesCached || r?.cachedFiles || 0);
-        } catch {}
+          if (!ok && r?.error) errMsg = String(r.error);
+        } catch (err) {
+          errMsg = err?.message || 'warm failed';
+        }
       }
       if (ok) applied += 1;
       log.push({
         action: act,
         ok,
-        messageRu: ok ? `In-RAM буфер прогрет (${filesCount} ф.)` : 'Не удалось прогреть In-RAM буфер',
-        messageEn: ok ? `Warmed In-RAM buffer (${filesCount} files)` : 'Failed to warm In-RAM buffer',
+        messageRu: ok ? `In-RAM буфер прогрет (${filesCount} ф.)` : `Не удалось прогреть In-RAM буфер${errMsg ? `: ${errMsg}` : ''}`,
+        messageEn: ok ? `Warmed In-RAM buffer (${filesCount} files)` : `Failed to warm In-RAM buffer${errMsg ? `: ${errMsg}` : ''}`,
       });
     }
   }

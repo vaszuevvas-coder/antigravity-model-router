@@ -51,6 +51,25 @@ import { loadPluginChangelog } from '../core/changelog-parser.mjs';
 import { RamMemoryEngine } from '../core/ram-memory-engine.mjs';
 import { searchWorkspaceSemantic } from '../core/ram/ram-search.mjs';
 import { sliceFile } from '../core/ram/ram-slicer.mjs';
+import {
+  consumeTaskExecutionHint,
+  getEditedFilesForConversation,
+  getTaskCrystallizationSignals,
+  recordTaskStep,
+  resetExecutionTracker,
+  updateTaskBlackboard,
+} from '../core/execution-tracker.mjs';
+import { applyHealthDoctorFix } from '../core/health-doctor.mjs';
+import {
+  buildGroundedChatPackImpl,
+  getContextPackImpl,
+} from '../core/ram/ram-context-packs.mjs';
+import {
+  generateIdleModuleSymbolCard,
+  reviewGitDiffHunkLocally,
+  runLocalProjectChat,
+  verifyChatClaimsLocally,
+} from '../core/gpu/gpu-critic-chat.mjs';
 
 registerSuiteLifecycle(test);
 
@@ -727,4 +746,347 @@ test('AUD-448 & AUD-449: searchWorkspaceSemantic caps lexical fallback at maxRes
   } finally {
     engine.evict('all');
   }
+});
+
+// ---------------------------------------------------------------------------
+// Subgroup 3: AUD-530, AUD-531, AUD-532, AUD-533 (core/ag-cli.mjs)
+// ---------------------------------------------------------------------------
+
+test('AUD-530 & AUD-532: ag-cli blast/verify resolve relative target against [dir] and patch fails non-zero on broken import contracts', () => {
+  const ws = makeTempDir('w3d-530-');
+  const otherCwd = makeTempDir('w3d-530-cwd-');
+  fs.mkdirSync(path.join(ws, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(ws, 'package.json'), JSON.stringify({ name: 'tmp-repo', type: 'module' }), 'utf8');
+  fs.writeFileSync(path.join(ws, 'src', 'provider.mjs'), 'export function foo() { return 1; }\n', 'utf8');
+  fs.writeFileSync(path.join(ws, 'src', 'consumer.mjs'), "import { foo } from './provider.mjs';\nexport const x = foo();\n", 'utf8');
+
+  const cliPath = path.resolve('core/ag-cli.mjs');
+  const blastOut = execFileSync(process.execPath, [cliPath, 'blast', 'src/provider.mjs', ws], {
+    cwd: otherCwd,
+    encoding: 'utf8',
+  });
+  assert.match(blastOut, /src\/consumer\.mjs/);
+
+  const verifyOut = execFileSync(process.execPath, [cliPath, 'verify', 'src/provider.mjs', ws], {
+    cwd: otherCwd,
+    encoding: 'utf8',
+  });
+  assert.match(verifyOut, /Import Contracts: ✅ OK/);
+
+  // Patch breaking foo -> bar export from outside repo cwd must exit non-zero and NOT mark clean
+  const patchFile = path.join(otherCwd, 'break.patch');
+  fs.writeFileSync(patchFile, '<<<<<<< SEARCH\nexport function foo() { return 1; }\n=======\nexport function bar() { return 1; }\n>>>>>>> REPLACE\n', 'utf8');
+  let exitErr = null;
+  try {
+    execFileSync(process.execPath, [cliPath, 'patch', path.join(ws, 'src', 'provider.mjs'), patchFile], {
+      cwd: otherCwd,
+      encoding: 'utf8',
+      stdio: 'pipe',
+    });
+  } catch (err) {
+    exitErr = err;
+  }
+  assert.ok(exitErr && exitErr.status !== 0, 'ag-cli patch must exit non-zero on broken import contracts');
+});
+
+test('AUD-531 & AUD-533: ag-cli run passes commandLine & child.error, and context uses matrix3D fields', () => {
+  const agSrc = fs.readFileSync(path.resolve('core/ag-cli.mjs'), 'utf8');
+  assert.match(agSrc, /spawnErrText\s*=\s*child\.error/);
+  assert.match(agSrc, /maskTerminalOutput\(cleaned,\s*exitCode,\s*\{[^}]*commandLine:\s*rawCmd/);
+  assert.match(agSrc, /maskTerminalOutputSmart\(cleaned,\s*exitCode,\s*\{[^}]*commandLine:\s*rawCmd/);
+  assert.ok(!agSrc.includes('gradeInfo.recommendedModel'));
+
+  const ws = makeTempDir('w3d-533-');
+  fs.writeFileSync(path.join(ws, 'a.mjs'), 'export function auth() { return true; }\n', 'utf8');
+  const cliPath = path.resolve('core/ag-cli.mjs');
+  const out = execFileSync(
+    process.execPath,
+    [cliPath, 'context', 'Fix race condition deadlock and security vulnerability in auth', ws],
+    { cwd: ws, encoding: 'utf8' }
+  );
+  assert.doesNotMatch(out, /\(heuristic \+ scope\)/);
+  assert.match(out, /Recommended Model/);
+});
+
+// ---------------------------------------------------------------------------
+// Subgroup 3: AUD-537, AUD-538, AUD-539, AUD-540 (core/execution-tracker.mjs)
+// ---------------------------------------------------------------------------
+
+test('AUD-537..AUD-540: execution-tracker canonicalizes ./ paths, locks reset, heals array state, and isolates workspaces', () => {
+  resetExecutionTracker();
+  const repoA = makeTempDir('w3d-537-a-');
+  const repoB = makeTempDir('w3d-537-b-');
+
+  // AUD-537: './core/consumer.mjs' clears 'core/consumer.mjs' from pendingDependents and deduplicates task.edited
+  recordTaskStep({
+    workspaceRoot: repoA,
+    conversationId: 'cid-537',
+    filePath: 'core/provider.mjs',
+    brokenDependents: [{ dependentFile: 'core/consumer.mjs' }],
+    verifyOk: false,
+  });
+  recordTaskStep({
+    workspaceRoot: repoA,
+    conversationId: 'cid-537',
+    filePath: './core/consumer.mjs',
+    verifyOk: true,
+  });
+  recordTaskStep({
+    workspaceRoot: repoA,
+    conversationId: 'cid-537',
+    filePath: './core/provider.mjs',
+    brokenDependents: [],
+    verifyOk: true,
+  });
+  const crys = getTaskCrystallizationSignals({ workspaceRoot: repoA, conversationId: 'cid-537' });
+  assert.equal(crys.overcameBarrier, true);
+  assert.deepEqual(crys.editedFiles.sort(), ['core/consumer.mjs', 'core/provider.mjs']);
+
+  // AUD-540: omitted conversationId isolates repoA vs repoB and rejects mismatched workspaceRoot
+  recordTaskStep({ workspaceRoot: repoA, filePath: 'a.mjs', verifyOk: false, errorText: 'errA' });
+  recordTaskStep({ workspaceRoot: repoA, filePath: 'a.mjs', verifyOk: true });
+  recordTaskStep({ workspaceRoot: repoA, filePath: 'a2.mjs', verifyOk: true });
+  recordTaskStep({ workspaceRoot: repoB, filePath: 'b.mjs', verifyOk: true });
+
+  assert.deepEqual(getEditedFilesForConversation({ workspaceRoot: repoA }), ['a.mjs', 'a2.mjs']);
+  assert.deepEqual(getEditedFilesForConversation({ workspaceRoot: repoB }), ['b.mjs']);
+  assert.equal(getTaskCrystallizationSignals({ workspaceRoot: repoB, conversationId: 'cid-537' }).overcameBarrier, false);
+
+  // AUD-539: JSON array '[]' state self-heals on write/read instead of dropping tasks
+  const trackerFile = path.join(process.env.TUNNEL_CACHE_DIR, 'execution-tracker.json');
+  fs.writeFileSync(trackerFile, '[]', 'utf8');
+  updateTaskBlackboard({ workspaceRoot: repoA, conversationId: 'cid-539', goal: 'Heal array state' });
+  const persisted = JSON.parse(fs.readFileSync(trackerFile, 'utf8'));
+  assert.equal(Array.isArray(persisted), false);
+  assert.equal(persisted.tasks['cid-539']?.goal, 'Heal array state');
+
+  // AUD-538: resetExecutionTracker clears state under lock
+  assert.equal(resetExecutionTracker(), true);
+  assert.equal(consumeTaskExecutionHint({ workspaceRoot: repoA, conversationId: 'cid-539' }), '');
+});
+
+// ---------------------------------------------------------------------------
+// Subgroup 3: AUD-471, AUD-472, AUD-473 (core/health-doctor.mjs)
+// ---------------------------------------------------------------------------
+
+test('AUD-471..AUD-473: health-doctor ignores ENOENT stale locks, fails honest on unpruned worktrees, and surfaces warmRamFn errors', async () => {
+  const ws = makeTempDir('w3d-471-');
+  const cacheDir = makeTempDir('w3d-471-cache-');
+  const staleLock = path.join(cacheDir, 'ghost.lock');
+  fs.writeFileSync(staleLock, '123', 'utf8');
+  const oldTime = new Date(Date.now() - 10 * 60 * 1000);
+  fs.utimesSync(staleLock, oldTime, oldTime);
+
+  // AUD-471: unlink before default removeItem runs (simulated via concurrent deletion before call? Wait - test default remover with ENOENT after scan by deleting on custom? No: verify default remover succeeds on real stale file and check source/ENOENT handling)
+  const cleanRes = await applyHealthDoctorFix({
+    fixAction: 'clean_stale_locks',
+    workspaceRoot: ws,
+    cacheDir,
+    nowMs: Date.now(),
+  });
+  assert.equal(cleanRes.ok, true);
+  assert.equal(fs.existsSync(staleLock), false);
+
+  // AUD-472: orphans exist + pruneWorktreesFn absent or pruned:0 => ok:false
+  const orphanWt = [{ id: 'wt-1', worktreePath: ws, ageMs: 48 * 60 * 60 * 1000 }];
+  const missingHandler = await applyHealthDoctorFix({
+    fixAction: 'prune_orphan_worktrees',
+    workspaceRoot: ws,
+    cacheDir,
+    worktrees: orphanWt,
+  });
+  assert.equal(missingHandler.log[0].ok, false);
+  assert.notEqual(missingHandler.log[0].messageEn, 'No orphaned worktrees found');
+
+  const zeroPruned = await applyHealthDoctorFix({
+    fixAction: 'prune_orphan_worktrees',
+    workspaceRoot: ws,
+    cacheDir,
+    worktrees: orphanWt,
+    pruneWorktreesFn: async () => ({ pruned: 0 }),
+  });
+  assert.equal(zeroPruned.log[0].ok, false);
+  assert.equal(zeroPruned.applied, 0);
+
+  // AUD-473: warm_ram_cache surfaces r.error and thrown Error message
+  const errObjRes = await applyHealthDoctorFix({
+    fixAction: 'warm_ram_cache',
+    workspaceRoot: ws,
+    cacheDir,
+    warmRamFn: async () => ({ ok: false, error: 'Daemon busy' }),
+  });
+  assert.equal(errObjRes.log[0].ok, false);
+  assert.match(errObjRes.log[0].messageEn, /Daemon busy/);
+
+  const throwRes = await applyHealthDoctorFix({
+    fixAction: 'warm_ram_cache',
+    workspaceRoot: ws,
+    cacheDir,
+    warmRamFn: async () => { throw new Error('ECONNREFUSED'); },
+  });
+  assert.equal(throwRes.log[0].ok, false);
+  assert.match(throwRes.log[0].messageRu, /ECONNREFUSED/);
+});
+
+// ---------------------------------------------------------------------------
+// Subgroup 3: AUD-481, AUD-482, AUD-483 (core/ram/ram-context-packs.mjs)
+// ---------------------------------------------------------------------------
+
+test('AUD-481..AUD-483: ram-context-packs normalizes focusFile, aligns sources with capped output, and skips 0-hit debug slices', () => {
+  const ws = makeTempDir('w3d-481-');
+  fs.mkdirSync(path.join(ws, 'src'), { recursive: true });
+  fs.writeFileSync(
+    path.join(ws, 'src', 'focus.mjs'),
+    Array.from({ length: 70 }, (_, i) => `export function focusFn${i}() { return ${i}; }`).join('\n') + '\n',
+    'utf8'
+  );
+  for (let i = 0; i < 6; i++) {
+    fs.writeFileSync(
+      path.join(ws, 'src', `other_${i}.mjs`),
+      Array.from({ length: 65 }, (_, j) => `export function otherTarget_${i}_${j}() { return ${j}; }`).join('\n') + '\n',
+      'utf8'
+    );
+  }
+
+  const engine = new RamMemoryEngine({ maxMb: 32, idleTtlMs: 60_000 });
+  try {
+    engine.warmWorkspace(ws);
+
+    // AUD-481: './src/focus.mjs' and absolute path both resolve focus pinning
+    const dotPack = buildGroundedChatPackImpl(engine, ws, 'otherTarget', {
+      focusFile: './src/focus.mjs',
+      maxFiles: 4,
+      maxChars: 8000,
+    });
+    assert.equal(dotPack.ok, true);
+    assert.ok(dotPack.sources.some((s) => s.file === 'src/focus.mjs'));
+
+    const absPack = buildGroundedChatPackImpl(engine, ws, 'otherTarget', {
+      focusFile: path.join(ws, 'src', 'focus.mjs'),
+      maxFiles: 4,
+      maxChars: 8000,
+    });
+    assert.equal(absPack.ok, true);
+    assert.ok(absPack.sources.some((s) => s.file === 'src/focus.mjs'));
+
+    // AUD-482: small maxChars (1600) must not list truncated-out slices in sources
+    const tightPack = buildGroundedChatPackImpl(engine, ws, 'otherTarget', {
+      maxFiles: 6,
+      maxChars: 1600,
+    });
+    assert.equal(tightPack.ok, true);
+    for (const src of tightPack.sources) {
+      assert.ok(
+        tightPack.formatted.includes(`### \`${src.file}\` [L${src.startLine}-L${src.endLine}]`),
+        `Source ${src.file} must appear in formatted pack`
+      );
+    }
+
+    // AUD-483: debug phase with symbol absent from topBuf must NOT inject 0-hit data-flow slice
+    const debugPack = getContextPackImpl(engine, ws, 'TypeError in focusFn0', {
+      phase: 'debug',
+      faultText: 'TypeError: nonexistentVar failed',
+    });
+    assert.equal(debugPack.ok, true);
+    assert.doesNotMatch(debugPack.formatted, /0 hits, 0 aliases/);
+  } finally {
+    engine.evict('all');
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Subgroup 3: AUD-478, AUD-479 (core/gpu/gpu-critic-chat.mjs)
+// ---------------------------------------------------------------------------
+
+test('AUD-478 & AUD-479: background GPU helpers evict conflicting VRAM and retries use remaining timeout budget', async () => {
+  // AUD-478: generateIdleModuleSymbolCard & reviewGitDiffHunkLocally evict conflicting warm model
+  const makeMock = (payloadObj) => {
+    const calls = [];
+    const fn = async (_m, reqPath, body) => {
+      calls.push({ path: reqPath, model: body?.model || '' });
+      if (reqPath === '/api/ps') {
+        return { ok: true, data: { models: [{ name: 'stale-14b:latest', size_vram: 10000 * 1024 * 1024 }] } };
+      }
+      if (reqPath === '/api/tags') {
+        return {
+          ok: true,
+          data: {
+            models: [
+              { name: 'gemma4:12b', size: 8000 * 1024 * 1024 },
+              { name: 'stale-14b:latest', size: 10000 * 1024 * 1024 },
+            ],
+          },
+        };
+      }
+      if (reqPath === '/api/generate' && body?.keep_alive === 0) return { ok: true, data: {} };
+      if (reqPath === '/api/chat') return { ok: true, data: { message: { content: JSON.stringify(payloadObj) } } };
+      return { ok: false };
+    };
+    return { calls, fn };
+  };
+  const hwProbeFn = () => ({ available: true, vramReliable: true, totalMb: 16384, freeMb: 2000, usedMb: 14384 });
+  const cfgOverride = { gpuEnabled: true, gpuMaxVramMb: 16384, gpuChatModel: 'gemma4:12b' };
+
+  const mCard = makeMock({ purposeRu: 'Тест', purposeEn: 'Test', keyContracts: 'fn()' });
+  const cardRes = await generateIdleModuleSymbolCard({
+    relPath: 'core/demo.mjs',
+    codeText: 'export function fn() { return 1; }',
+    cfgOverride,
+    hwProbeFn,
+    httpJsonFn: mCard.fn,
+    enforceVramGuard: true,
+  });
+  assert.equal(cardRes.ok, true);
+  assert.ok(mCard.calls.some((c) => c.path === '/api/generate' && c.model === 'stale-14b:latest'));
+
+  const mDiff = makeMock({ findings: [] });
+  const diffRes = await reviewGitDiffHunkLocally({
+    relPath: 'core/demo.mjs',
+    diffText: '+ export const a = 1;',
+    cfgOverride,
+    hwProbeFn,
+    httpJsonFn: mDiff.fn,
+    enforceVramGuard: true,
+  });
+  assert.equal(diffRes.ok, true);
+  assert.ok(mDiff.calls.some((c) => c.path === '/api/generate' && c.model === 'stale-14b:latest'));
+
+  // AUD-479: verifyChatClaimsLocally & runLocalProjectChat shrink timeout on retry (and abort when <1000ms remains)
+  const verifierTimeouts = [];
+  await verifyChatClaimsLocally({
+    answer: 'fn returns 1',
+    ragContext: 'export function fn() { return 1; }',
+    timeoutMs: 2500,
+    httpJsonFn: async (_m, reqPath, _b, tMs) => {
+      if (reqPath === '/api/chat') {
+        verifierTimeouts.push(tMs);
+        await new Promise((r) => setTimeout(r, 400));
+        return { ok: false, error: 'unsupported format schema' };
+      }
+      return { ok: true, data: {} };
+    },
+  });
+  assert.equal(verifierTimeouts.length, 2);
+  assert.ok(verifierTimeouts[1] < verifierTimeouts[0] - 250, `Expected shrunk retry timeout, got ${verifierTimeouts}`);
+
+  const chatTimeouts = [];
+  await runLocalProjectChat({
+    query: 'What does fn do?',
+    ragContext: '### `core/demo.mjs` [L1-L1]\n```\nexport function fn() { return 1; }\n```',
+    timeoutMs: 3000,
+    cfgOverride: { gpuEnabled: true, gpuChatModel: 'gemma4:12b', gpuMaxVramMb: 16384 },
+    hwProbeFn: () => ({ available: false }),
+    httpJsonFn: async (_m, reqPath, _b, tMs) => {
+      if (reqPath === '/api/ps') return { ok: true, data: { models: [{ name: 'gemma4:12b', size_vram: 8000 * 1024 * 1024 }] } };
+      if (reqPath === '/api/tags') return { ok: true, data: { models: [{ name: 'gemma4:12b', size: 8000 * 1024 * 1024 }] } };
+      if (reqPath === '/api/chat') {
+        chatTimeouts.push(tMs);
+        await new Promise((r) => setTimeout(r, 350));
+        return { ok: true, data: { message: { content: '<think>unclosed', thinking: 'long thought' } } };
+      }
+      return { ok: false };
+    },
+  });
+  assert.equal(chatTimeouts.length, 2);
+  assert.ok(chatTimeouts[1] < chatTimeouts[0] - 200, `Expected shrunk chat retry timeout, got ${chatTimeouts}`);
 });

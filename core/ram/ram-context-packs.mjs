@@ -26,6 +26,7 @@ import {
   inferEffectiveSymbolEndLine,
   setBoundedRepoMapCache,
   sliceBufferLines,
+  toRelPath,
 } from './ram-index-helpers.mjs';
 import { buildHybridGoldContextImpl, fuseHybridCandidates, mergeHybridSourcesIntoMap, searchWorkspace } from './ram-search.mjs';
 import { skeletonizeFile } from './ram-slicer.mjs';
@@ -218,7 +219,7 @@ export function getContextPackImpl(
           focusLine: topHit.line || topHit.startLine || 0,
           maxLines: 30,
         });
-        if (dfSlice?.formatted) {
+        if (Number(dfSlice?.matchedCount) > 0 && dfSlice?.formatted) {
           parts.push(`## 🔬 Debug Data-Flow Slice (${topFile}#${focusSym})\n${dfSlice.formatted.slice(0, 900)}`);
         }
       } catch {
@@ -679,8 +680,20 @@ export function buildGroundedChatPackImpl(
   });
 
   let resolvedFocusRel = '';
-  const rawFocus = String(focusFile || '').replace(/\\/g, '/').replace(/^\/+/, '').trim();
-  if (rawFocus && !rawFocus.includes('..') && !rawFocus.includes('\0')) {
+  const rawFocusInput = String(focusFile || '').trim();
+  let rawFocus = '';
+  if (rawFocusInput && !rawFocusInput.includes('\0')) {
+    if (path.isAbsolute(rawFocusInput)) {
+      rawFocus = toRelPath(ws.absRoot, path.resolve(rawFocusInput));
+    } else {
+      rawFocus = rawFocusInput
+        .replace(/\\/g, '/')
+        .replace(/^(?:\.\/)+/, '')
+        .replace(/^\/+/, '')
+        .trim();
+    }
+  }
+  if (rawFocus && !rawFocus.startsWith('..') && !rawFocus.includes('/../') && !path.isAbsolute(rawFocus)) {
     if (ws.files.has(rawFocus)) {
       resolvedFocusRel = rawFocus;
     } else {
@@ -1050,24 +1063,33 @@ export function buildGroundedChatPackImpl(
   const verifiedManifest = manifestLines.join('\n');
 
   const parts = [];
+  const includedSlices = [];
   if (expandedSlices.length > 0) {
-    const renderedSlices = expandedSlices
-      .map((s) => {
-        const symTag = s.symbol ? ` (\`${s.symbol}\`)` : '';
-        return `### \`${s.file}\` [L${s.startLine}-L${s.endLine}]${symTag}\n\`\`\`\n${s.snippetText}\n\`\`\``;
-      })
-      .join('\n\n');
-    parts.push(`## ⚡ Grounded AST-RAG Code Slices\n${renderedSlices}`);
+    const sliceHeaderPrefix = '## ⚡ Grounded AST-RAG Code Slices\n';
+    const renderedBlocks = [];
+    let sliceChars = sliceHeaderPrefix.length;
+    for (const s of expandedSlices) {
+      const symTag = s.symbol ? ` (\`${s.symbol}\`)` : '';
+      const block = `### \`${s.file}\` [L${s.startLine}-L${s.endLine}]${symTag}\n\`\`\`\n${s.snippetText}\n\`\`\``;
+      const addedLen = (renderedBlocks.length > 0 ? 2 : 0) + block.length;
+      if (renderedBlocks.length > 0 && sliceChars + addedLen > budgetChars) {
+        break;
+      }
+      renderedBlocks.push(block);
+      includedSlices.push(s);
+      sliceChars += addedLen;
+    }
+    parts.push(`${sliceHeaderPrefix}${renderedBlocks.join('\n\n')}`);
 
-    const blast = getFastBlastRadiusImpl(engine, ws.absRoot, expandedSlices[0].file);
+    const blast = getFastBlastRadiusImpl(engine, ws.absRoot, includedSlices[0].file);
     if (blast?.formattedHint) {
       parts.push(blast.formattedHint);
     }
-    const egoHint = getEgoGraphHintForResultsImpl(engine, ws.absRoot, expandedSlices, effectiveQuery);
+    const egoHint = getEgoGraphHintForResultsImpl(engine, ws.absRoot, includedSlices, effectiveQuery);
     if (egoHint?.edgesFound > 0 && egoHint.formattedHint) {
       parts.push(egoHint.formattedHint);
     }
-    const twoHop = getTwoHopContractStripImpl(engine, ws.absRoot, expandedSlices);
+    const twoHop = getTwoHopContractStripImpl(engine, ws.absRoot, includedSlices);
     if (twoHop?.formattedHint) {
       parts.push(twoHop.formattedHint);
     }
@@ -1083,7 +1105,10 @@ export function buildGroundedChatPackImpl(
   }
   combined = capPackMarkdownSafely(combined, budgetChars, 'Grounded AST-RAG Pack');
 
-  const sources = expandedSlices.map((s) => ({
+  const deliveredSlices = includedSlices.filter((s) =>
+    combined.includes(`### \`${s.file}\` [L${s.startLine}-L${s.endLine}]`)
+  );
+  const sources = (deliveredSlices.length > 0 ? deliveredSlices : includedSlices.slice(0, 1)).map((s) => ({
     file: s.file,
     startLine: s.startLine,
     endLine: s.endLine,

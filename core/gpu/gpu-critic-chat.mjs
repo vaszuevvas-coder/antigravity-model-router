@@ -1145,14 +1145,24 @@ export async function verifyChatClaimsLocally(rawOpts = {}) {
     payload.think = false;
   }
 
+  const t0 = Date.now();
+  const budgetMs = Math.max(2500, Number(timeoutMs) || 8000);
+  const remainingBudgetMs = () => budgetMs - (Date.now() - t0);
+
   try {
-    let res = await callHttp('POST', '/api/chat', payload, Math.max(2500, Number(timeoutMs) || 8000), cfg.gpuEndpoint, { signal });
+    let res = await callHttp('POST', '/api/chat', payload, budgetMs, cfg.gpuEndpoint, { signal });
     if (!res?.ok && Object.hasOwn(payload, 'think') && /think/i.test(String(res?.error || ''))) {
-      delete payload.think;
-      res = await callHttp('POST', '/api/chat', payload, Math.max(2500, Number(timeoutMs) || 8000), cfg.gpuEndpoint, { signal });
+      const rem = remainingBudgetMs();
+      if (!signal?.aborted && rem >= 1000) {
+        delete payload.think;
+        res = await callHttp('POST', '/api/chat', payload, rem, cfg.gpuEndpoint, { signal });
+      }
     }
     if (!res?.ok && typeof payload.format === 'object' && /format|schema/i.test(String(res?.error || ''))) {
-      res = await callHttp('POST', '/api/chat', { ...payload, format: 'json' }, Math.max(2500, Number(timeoutMs) || 8000), cfg.gpuEndpoint, { signal });
+      const rem = remainingBudgetMs();
+      if (!signal?.aborted && rem >= 1000) {
+        res = await callHttp('POST', '/api/chat', { ...payload, format: 'json' }, rem, cfg.gpuEndpoint, { signal });
+      }
     }
     if (!res?.ok) {
       return { ok: false, verified: true, unsupportedClaims: [], error: res?.error || 'Verifier failed' };
@@ -1441,6 +1451,7 @@ export async function runLocalProjectChat(rawOpts = {}) {
   };
 
   const t0 = Date.now();
+  const remainingMs = () => effectiveTimeoutMs - (Date.now() - t0);
   gpuRuntime.activeLocalChatCount += 1;
   let chatRes = null;
   let rawReply = '';
@@ -1452,22 +1463,27 @@ export async function runLocalProjectChat(rawOpts = {}) {
       return { ok: false, aborted: true, answer: '', error: 'Ollama request aborted' };
     }
     if (!chatRes.ok && Object.hasOwn(body, 'think') && /think/i.test(String(chatRes.error || ''))) {
-      thinkUnsupported = true;
-      delete body.think;
-      chatRes = await callHttp('POST', '/api/chat', body, effectiveTimeoutMs, cfg.gpuEndpoint, reqOpts);
-      if (signal?.aborted || chatRes?.aborted) {
-        return { ok: false, aborted: true, answer: '', error: 'Ollama request aborted' };
+      const rem = remainingMs();
+      if (rem >= 1000 && !signal?.aborted) {
+        thinkUnsupported = true;
+        delete body.think;
+        chatRes = await callHttp('POST', '/api/chat', body, rem, cfg.gpuEndpoint, reqOpts);
+        if (signal?.aborted || chatRes?.aborted) {
+          return { ok: false, aborted: true, answer: '', error: 'Ollama request aborted' };
+        }
       }
     }
     if (chatRes?.ok) {
       rawReply = String(chatRes.data?.message?.content || chatRes.data?.response || '');
       answer = stripReasoningTags(rawReply);
       // Fallback if CoT consumed the entire num_predict budget without closing the thought block
+      const remForNoThink = remainingMs();
       if (
         !answer &&
         useThinking &&
         !thinkUnsupported &&
         (chatRes.data?.message?.thinking || /<(?:think|thought)|<\|thought\|/i.test(rawReply)) &&
+        remForNoThink >= 1000 &&
         !signal?.aborted
       ) {
         const noThinkBody = {
@@ -1478,11 +1494,14 @@ export async function runLocalProjectChat(rawOpts = {}) {
             num_predict: predictTokens,
           },
         };
-        let fallbackRes = await callHttp('POST', '/api/chat', noThinkBody, effectiveTimeoutMs, cfg.gpuEndpoint, reqOpts);
+        let fallbackRes = await callHttp('POST', '/api/chat', noThinkBody, remForNoThink, cfg.gpuEndpoint, reqOpts);
         if (!fallbackRes?.ok && /think/i.test(String(fallbackRes?.error || ''))) {
-          thinkUnsupported = true;
-          delete noThinkBody.think;
-          fallbackRes = await callHttp('POST', '/api/chat', noThinkBody, effectiveTimeoutMs, cfg.gpuEndpoint, reqOpts);
+          const remNested = remainingMs();
+          if (remNested >= 1000 && !signal?.aborted) {
+            thinkUnsupported = true;
+            delete noThinkBody.think;
+            fallbackRes = await callHttp('POST', '/api/chat', noThinkBody, remNested, cfg.gpuEndpoint, reqOpts);
+          }
         }
         if (signal?.aborted || fallbackRes?.aborted) {
           return { ok: false, aborted: true, answer: '', error: 'Ollama request aborted' };
@@ -1816,6 +1835,42 @@ export async function runLocalProjectChat(rawOpts = {}) {
   };
 }
 
+async function applyLiveVramGuardAndEvict({ cfg, targetModel, fit, loadedModels, tagSource, hw, callHttp }) {
+  let resolvedModel = targetModel;
+  const targetTag = normalizeOllamaTag(resolvedModel);
+  let targetEstVramMb = estimateModelVramMb(resolvedModel, tagSource, [], cfg.gpuEmbedModel);
+  const preWarmTarget = loadedModels.some((m) => normalizeOllamaTag(m?.name || m?.model || '') === targetTag);
+  if (!preWarmTarget && hw?.available && hw?.vramReliable && Number(hw.freeMb) > 0 && targetEstVramMb > 0) {
+    const recPre = reconcileLoadedModelsVram(loadedModels, tagSource, hw);
+    const reclaimableChatMb = recPre.loadedModels
+      .filter((m) => !isOllamaEmbedModel(m.name, cfg.gpuEmbedModel))
+      .reduce((sum, m) => sum + (Number(m.vramMb) || 0), 0);
+    const liveAvailMb = Number(hw.freeMb) + reclaimableChatMb + VRAM_CAP_TOLERANCE_MB;
+    if (targetEstVramMb > liveAvailMb && Array.isArray(fit.compatibleChatModels) && fit.compatibleChatModels.length > 0) {
+      const warmCompatible = fit.compatibleChatModels.find((cand) =>
+        loadedModels.some((m) => normalizeOllamaTag(m?.name || m?.model || '') === normalizeOllamaTag(cand.name))
+      );
+      const fittingCold = fit.compatibleChatModels.find(
+        (cand) => cand.estVramMb > 0 && cand.estVramMb <= liveAvailMb
+      );
+      const chosenLive = warmCompatible || fittingCold;
+      if (chosenLive?.name) {
+        resolvedModel = chosenLive.name;
+        targetEstVramMb = chosenLive.estVramMb || estimateModelVramMb(resolvedModel, tagSource, [], cfg.gpuEmbedModel);
+      }
+    }
+  }
+  await unloadModelsExceedingBudget({
+    cfg,
+    loadedModels,
+    tagModels: tagSource,
+    hw,
+    callHttp,
+    reserveForModel: { name: resolvedModel, estVramMb: targetEstVramMb, isEmbed: false },
+  }).catch(() => {});
+  return resolvedModel;
+}
+
 /**
  * Generates a compact bilingual Symbol Card for a module during GPU idle windows.
  * Automatically yields (<5ms) on P0 foreground GPU preemption.
@@ -1868,11 +1923,14 @@ export async function generateIdleModuleSymbolCard(rawOpts = {}) {
 
   try {
     let targetModel = cfg.gpuChatModel || DEFAULT_GPU_CONFIG.gpuChatModel;
-    if (!httpJsonFn) {
-      const hw = probeNvidiaGpu();
-      const psRes = await ollamaHttpJson('GET', '/api/ps', null, 800, cfg.gpuEndpoint).catch(() => null);
+    if (!httpJsonFn || rawOpts?.enforceVramGuard === true) {
+      const vramCallHttp = httpJsonFn || ollamaHttpJson;
+      const hw = typeof rawOpts?.hwProbeFn === 'function' ? rawOpts.hwProbeFn() : probeNvidiaGpu();
+      const psRes = await vramCallHttp('GET', '/api/ps', null, 800, cfg.gpuEndpoint).catch(() => null);
       const loadedModels = Array.isArray(psRes?.data?.models) ? psRes.data.models : [];
-      const tagSource = await getCachedOrFetchOllamaTagMap(cfg).catch(() => null);
+      const tagSource = httpJsonFn
+        ? await vramCallHttp('GET', '/api/tags', null, 800, cfg.gpuEndpoint).then((r) => (r?.ok && Array.isArray(r.data?.models) ? r.data.models : null)).catch(() => null)
+        : await getCachedOrFetchOllamaTagMap(cfg).catch(() => null);
       const fit = evaluateVramModelFit({ cfg: { ...cfg, gpuChatModel: targetModel }, tagModels: tagSource, loadedModels, hw });
       const tagKnown = Array.isArray(tagSource) || (tagSource instanceof Map && tagSource.size > 0);
       if (fit.selectedSizeFits && (!tagKnown || fit.selectedChatDownloaded)) {
@@ -1880,9 +1938,18 @@ export async function generateIdleModuleSymbolCard(rawOpts = {}) {
       } else if (fit.bestFallbackChatModel) {
         targetModel = fit.bestFallbackChatModel;
       } else {
-        await unloadModelsExceedingBudget({ cfg, loadedModels, tagModels: tagSource, hw, callHttp: ollamaHttpJson }).catch(() => {});
+        await unloadModelsExceedingBudget({ cfg, loadedModels, tagModels: tagSource, hw, callHttp: vramCallHttp }).catch(() => {});
         return { ok: false, aborted: false, skippedVramCap: true, error: fit.reasonEn || fit.reasonRu || 'VRAM limit exceeded' };
       }
+      targetModel = await applyLiveVramGuardAndEvict({
+        cfg,
+        targetModel,
+        fit,
+        loadedModels,
+        tagSource,
+        hw,
+        callHttp: vramCallHttp,
+      });
     }
     const safeSnippet = redactSecretsInText(cleanCode.slice(0, 5600));
     const exportsStr = Array.isArray(exportedSymbols) && exportedSymbols.length > 0
@@ -2029,11 +2096,14 @@ export async function reviewGitDiffHunkLocally(rawOpts = {}) {
 
   try {
     let targetModel = cfg.gpuChatModel || DEFAULT_GPU_CONFIG.gpuChatModel;
-    if (!httpJsonFn) {
-      const hw = probeNvidiaGpu();
-      const psRes = await ollamaHttpJson('GET', '/api/ps', null, 800, cfg.gpuEndpoint).catch(() => null);
+    if (!httpJsonFn || rawOpts?.enforceVramGuard === true) {
+      const vramCallHttp = httpJsonFn || ollamaHttpJson;
+      const hw = typeof rawOpts?.hwProbeFn === 'function' ? rawOpts.hwProbeFn() : probeNvidiaGpu();
+      const psRes = await vramCallHttp('GET', '/api/ps', null, 800, cfg.gpuEndpoint).catch(() => null);
       const loadedModels = Array.isArray(psRes?.data?.models) ? psRes.data.models : [];
-      const tagSource = await getCachedOrFetchOllamaTagMap(cfg).catch(() => null);
+      const tagSource = httpJsonFn
+        ? await vramCallHttp('GET', '/api/tags', null, 800, cfg.gpuEndpoint).then((r) => (r?.ok && Array.isArray(r.data?.models) ? r.data.models : null)).catch(() => null)
+        : await getCachedOrFetchOllamaTagMap(cfg).catch(() => null);
       const fit = evaluateVramModelFit({ cfg: { ...cfg, gpuChatModel: targetModel }, tagModels: tagSource, loadedModels, hw });
       const tagKnown = Array.isArray(tagSource) || (tagSource instanceof Map && tagSource.size > 0);
       if (fit.selectedSizeFits && (!tagKnown || fit.selectedChatDownloaded)) {
@@ -2041,9 +2111,18 @@ export async function reviewGitDiffHunkLocally(rawOpts = {}) {
       } else if (fit.bestFallbackChatModel) {
         targetModel = fit.bestFallbackChatModel;
       } else {
-        await unloadModelsExceedingBudget({ cfg, loadedModels, tagModels: tagSource, hw, callHttp: ollamaHttpJson }).catch(() => {});
+        await unloadModelsExceedingBudget({ cfg, loadedModels, tagModels: tagSource, hw, callHttp: vramCallHttp }).catch(() => {});
         return { ok: false, aborted: false, skippedVramCap: true, findings: [], error: fit.reasonEn || fit.reasonRu || 'VRAM limit exceeded' };
       }
+      targetModel = await applyLiveVramGuardAndEvict({
+        cfg,
+        targetModel,
+        fit,
+        loadedModels,
+        tagSource,
+        hw,
+        callHttp: vramCallHttp,
+      });
     }
     const safeDiff = redactSecretsInText(cleanDiff.slice(0, 12000));
     const safeContracts = redactSecretsInText(String(neighborContracts || '').trim().slice(0, 2400));

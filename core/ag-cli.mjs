@@ -79,6 +79,31 @@ function mapModelToGemini4Route(grade, recommendedModel = '', { batch = false } 
   };
 }
 
+function resolveRepoRootForFile(targetPath, fallbackDir = process.cwd()) {
+  const absTarget = path.resolve(targetPath);
+  let cur = path.dirname(absTarget);
+  for (let i = 0; i < 16; i++) {
+    if (fs.existsSync(path.join(cur, '.git')) || fs.existsSync(path.join(cur, 'package.json'))) {
+      return cur;
+    }
+    const parent = path.dirname(cur);
+    if (!parent || parent === cur) break;
+    cur = parent;
+  }
+  const absFallback = path.resolve(fallbackDir);
+  const rel = path.relative(absFallback, absTarget);
+  if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+    return absFallback;
+  }
+  return path.dirname(absTarget);
+}
+
+function resolveTargetAgainstRoot(targetFile, rootDir) {
+  if (path.isAbsolute(targetFile)) return path.resolve(targetFile);
+  const candidate = path.resolve(rootDir, targetFile);
+  return fs.existsSync(candidate) ? candidate : path.resolve(targetFile);
+}
+
 function printHelp() {
   console.log(`
 ╔════════════════════════════════════════════════════════════════════════════╗
@@ -170,7 +195,12 @@ async function main() {
     }
 
     const gradeInfo = estimateTaskGradeAndThinkingBudget(prompt, { heavyThreshold: 'L' }, { wsPath: rootDir });
-    const route = mapModelToGemini4Route(gradeInfo.grade, gradeInfo.recommendedModel, { batch: isBatch });
+    const shouldEscalatePro = Boolean(
+      gradeInfo.matrix3D?.isDeepAuditOrArch ||
+      gradeInfo.matrix3D?.depth === 'deep' ||
+      gradeInfo.matrix3D?.risk === 'critical_blast'
+    );
+    const route = mapModelToGemini4Route(gradeInfo.grade, shouldEscalatePro ? 'pro' : '', { batch: isBatch });
     const comboName = gradeInfo.grade === 'XL' || gradeInfo.grade === 'L' ? 'deep_architect' : (gradeInfo.grade === 'S' ? 'budget_fast' : 'daily_coding');
     let localGpuAvailable = false;
     let subscriptionTier = 'pro';
@@ -204,8 +234,9 @@ async function main() {
     const pitfalls = formatPitfallsForSessionStart(rootDir);
     const handoff = formatHandoffForSessionStart(rootDir);
 
+    const complexityReason = gradeInfo.matrix3D?.tensorId || gradeInfo.selectorEval?.optimalLabel || gradeInfo.scope?.reason || 'heuristic + scope';
     console.log(`# 🎯 Gemini 4 Route & Zero-Turn Context${isBatch ? ' (Batch API -50%)' : ''}`);
-    console.log(`- **Task Complexity**: ${gradeInfo.grade} (${gradeInfo.reason || 'heuristic + scope'})`);
+    console.log(`- **Task Complexity**: ${gradeInfo.grade} (${complexityReason})`);
     console.log(`- **Recommended Model**: ${route.primary}`);
     console.log(`- **Failover Combo (${comboPick.combo})**: ${comboPick.selected} (chain: ${comboPick.chain.join(' -> ')})`);
     if (safeGateway) {
@@ -294,8 +325,9 @@ async function main() {
       console.error('Usage: node ag-cli.mjs blast <file> [dir]');
       process.exit(1);
     }
-    const rev = findReverseImporters(rootDir, path.resolve(file), 12);
-    const contracts = verifyImportContracts(rootDir, path.resolve(file));
+    const resolvedTarget = resolveTargetAgainstRoot(file, rootDir);
+    const rev = findReverseImporters(rootDir, resolvedTarget, 12);
+    const contracts = verifyImportContracts(rootDir, resolvedTarget);
     console.log(`💥 [Blast Radius] Target: ${file}`);
     console.log(`Reverse dependents (${rev.dependents?.length || 0}):`);
     for (const d of rev.dependents || []) {
@@ -341,11 +373,23 @@ async function main() {
     try {
       // 2. Apply transactional SEARCH/REPLACE (includes in-RAM syntax check)
       const res = applySearchReplace(resolvedTarget, patchText);
-      // 3. Verify import contracts
-      const contracts = verifyImportContracts(process.cwd(), resolvedTarget);
-      recordCleanSuccess(resolvedTarget);
+      // 3. Verify import contracts against the target file's repository root
+      const targetWsRoot = resolveRepoRootForFile(resolvedTarget, process.cwd());
+      const contracts = verifyImportContracts(targetWsRoot, resolvedTarget);
+      if (contracts.valid) {
+        recordCleanSuccess(resolvedTarget);
+      } else {
+        const brokenSummary = (contracts.brokenImports || [])
+          .map((b) => `${b.dependentFile} expects ${(b.missingSymbols || []).join(', ')}`)
+          .join('; ');
+        recordErrorFingerprint({
+          source: 'edit',
+          errorText: `Broken import contracts: ${brokenSummary || 'contract mismatch'}`,
+          filePath: resolvedTarget,
+        });
+      }
       recordHandoffAction({
-        workspaceRoot: process.cwd(),
+        workspaceRoot: targetWsRoot,
         filePath: resolvedTarget,
         toolName: 'ag-cli:patch',
         verifyOk: Boolean(contracts.valid),
@@ -359,6 +403,7 @@ async function main() {
           `⚠️ [Contract Warning] Broken imports detected:\n` +
           (contracts.brokenImports || []).map((b) => `  - ${b.dependentFile} expects ${(b.missingSymbols || []).join(', ')}`).join('\n')
         );
+        process.exit(1);
       }
     } catch (err) {
       recordErrorFingerprint({ source: 'edit', errorText: err.message, filePath: resolvedTarget });
@@ -383,14 +428,27 @@ async function main() {
     const cp = createShadowCheckpoint({ filePath: resolvedTarget, toolName: 'ag-cli:patch-symbol' });
     try {
       const res = applySymbolReplacement(resolvedTarget, symbolName, replacementCode);
-      const contracts = verifyImportContracts(process.cwd(), resolvedTarget);
-      recordCleanSuccess(resolvedTarget);
+      const targetWsRoot = resolveRepoRootForFile(resolvedTarget, process.cwd());
+      const contracts = verifyImportContracts(targetWsRoot, resolvedTarget);
+      if (contracts.valid) {
+        recordCleanSuccess(resolvedTarget);
+      } else {
+        const brokenSummary = (contracts.brokenImports || [])
+          .map((b) => `${b.dependentFile} expects ${(b.missingSymbols || []).join(', ')}`)
+          .join('; ');
+        recordErrorFingerprint({
+          source: 'edit',
+          errorText: `Broken import contracts: ${brokenSummary || 'contract mismatch'}`,
+          filePath: resolvedTarget,
+        });
+      }
       console.log(`✅ [Symbol Patch OK] Replaced ${res.symbol} [L${res.startLine}-${res.endLine}] in ${path.basename(resolvedTarget)} (${res.oldBytes}->${res.newBytes}B).`);
       if (cp?.id) {
         console.log(`🛡️ [Shadow Checkpoint] ID: ${cp.id}`);
       }
       if (!contracts.valid) {
         console.warn(`⚠️ [Contract Warning] Broken imports: ${(contracts.brokenImports || []).length}`);
+        process.exit(1);
       }
     } catch (err) {
       recordErrorFingerprint({ source: 'edit', errorText: err.message, filePath: resolvedTarget });
@@ -407,7 +465,7 @@ async function main() {
       console.error('Usage: node ag-cli.mjs verify <file> [dir]');
       process.exit(1);
     }
-    const resolvedTarget = path.resolve(targetFile);
+    const resolvedTarget = resolveTargetAgainstRoot(targetFile, rootDir);
     const syn = verifyFileSyntax(resolvedTarget);
     const contracts = verifyImportContracts(rootDir, resolvedTarget);
     const tests = await runImpactedMicroTests({ rootDir, filePath: resolvedTarget, timeoutMs: 4000 });
@@ -463,12 +521,15 @@ async function main() {
       maxBuffer: 10 * 1024 * 1024
     });
 
-    const combined = `${child.stdout || ''}\n${child.stderr || ''}`.trim();
-    const exitCode = child.status ?? 1;
+    const spawnErrText = child.error
+      ? `[spawn ${child.error.code || 'ERROR'}] ${child.error.message || String(child.error)}`
+      : '';
+    const combined = `${child.stdout || ''}\n${child.stderr || ''}${spawnErrText ? `\n${spawnErrText}` : ''}`.trim();
+    const exitCode = child.error ? (child.status || 1) : (child.status ?? 1);
     const cleaned = redactSecretsInText(combined);
     const masked = noGpu
-      ? maskTerminalOutput(cleaned, exitCode, { recordToBreaker: false, enableCcr: true, workspaceRoot: process.cwd() })
-      : await maskTerminalOutputSmart(cleaned, exitCode, { recordToBreaker: false, enableCcr: true, workspaceRoot: process.cwd(), query: rawCmd.slice(0, 160) });
+      ? maskTerminalOutput(cleaned, exitCode, { recordToBreaker: false, enableCcr: true, workspaceRoot: process.cwd(), commandLine: rawCmd })
+      : await maskTerminalOutputSmart(cleaned, exitCode, { recordToBreaker: false, enableCcr: true, workspaceRoot: process.cwd(), commandLine: rawCmd, query: rawCmd.slice(0, 160) });
 
     if (exitCode !== 0) {
       const cb = recordErrorFingerprint({ source: 'cmd', errorText: masked.masked });

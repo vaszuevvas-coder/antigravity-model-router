@@ -67,6 +67,42 @@ function createInitialState() {
   };
 }
 
+function normalizeTrackerState(state) {
+  if (!state || typeof state !== 'object' || Array.isArray(state)) {
+    return createInitialState();
+  }
+  const tasks = state.tasks && typeof state.tasks === 'object' && !Array.isArray(state.tasks)
+    ? state.tasks
+    : {};
+  return { ...state, tasks };
+}
+
+function resolveScopeKey(conversationId = '', workspaceRoot = '') {
+  const rawCid = typeof conversationId === 'string' ? conversationId.trim() : '';
+  if (rawCid && rawCid !== 'default') {
+    return sanitizeKey(rawCid);
+  }
+  const rawWs = typeof workspaceRoot === 'string' ? workspaceRoot.trim() : '';
+  if (rawWs) {
+    const normWs = resolve(rawWs).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    return `ws_${createHash('sha1').update(normWs).digest('hex').slice(0, 12)}`;
+  }
+  return 'default';
+}
+
+function canonicalizeTrackedRelPath(rawPath, root) {
+  const s = String(rawPath || '').trim();
+  if (!s) return '';
+  const abs = isAbsolute(s) ? resolve(s) : resolve(root, s);
+  return relative(resolve(root), abs).replace(/\\/g, '/');
+}
+
+function sameTrackedPath(a, b) {
+  const na = String(a || '').replace(/\\/g, '/');
+  const nb = String(b || '').replace(/\\/g, '/');
+  return process.platform === 'win32' ? na.toLowerCase() === nb.toLowerCase() : na === nb;
+}
+
 /**
  * Sanitizes scope key to avoid prototype pollution and path traversal.
  * @param {string} key
@@ -236,7 +272,7 @@ function extractExportedContracts(fullPath) {
  */
 export function recordTaskStep({
   workspaceRoot = '',
-  conversationId = 'default',
+  conversationId = '',
   filePath = '',
   dependents = [],
   brokenDependents = [],
@@ -244,14 +280,14 @@ export function recordTaskStep({
   brokenContractAlert = '',
   errorText = '',
 } = {}) {
-  const scopeKey = sanitizeKey(conversationId || workspaceRoot || 'default');
+  const scopeKey = resolveScopeKey(conversationId, workspaceRoot);
   const root = workspaceRoot || process.cwd();
   ensureCacheDir();
 
-  return updateJsonAtomicSync(getTrackerFile(), createInitialState, (state) => {
-    if (!state || typeof state !== 'object') state = createInitialState();
+  return updateJsonAtomicSync(getTrackerFile(), createInitialState, (rawState) => {
+    const state = normalizeTrackerState(rawState);
     const now = Date.now();
-    state.tasks = pruneTrackerTasks(state.tasks || {}, now);
+    state.tasks = pruneTrackerTasks(state.tasks, now);
 
     const existingTask = Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null;
     const task = existingTask || {
@@ -292,27 +328,32 @@ export function recordTaskStep({
       ) {
         return state;
       }
-      const relFile = isAbsolute(filePath)
-        ? relative(root, filePath).replace(/\\/g, '/')
-        : filePath.replace(/\\/g, '/');
+      const relFile = canonicalizeTrackedRelPath(filePath, root);
       currentRelFile = relFile;
 
+      for (const prevKey of Object.keys(task.edited)) {
+        if (prevKey !== relFile && sameTrackedPath(prevKey, relFile)) {
+          delete task.edited[prevKey];
+        }
+      }
       task.edited[relFile] = {
         verifyOk: Boolean(verifyOk),
         ts: now,
       };
 
-      const prevOwnedByRel = new Set(
-        Object.hasOwn(task.brokenDependentsByProvider, relFile) && Array.isArray(task.brokenDependentsByProvider[relFile])
-          ? task.brokenDependentsByProvider[relFile]
-          : []
-      );
+      const ownedKey = Object.keys(task.brokenDependentsByProvider).find((k) => sameTrackedPath(k, relFile)) || relFile;
+      const prevOwnedByRel = Array.isArray(task.brokenDependentsByProvider[ownedKey])
+        ? task.brokenDependentsByProvider[ownedKey]
+        : [];
+      if (ownedKey !== relFile) {
+        delete task.brokenDependentsByProvider[ownedKey];
+      }
       for (const [provKey, depArr] of Object.entries(task.brokenDependentsByProvider)) {
         if (!Array.isArray(depArr)) {
           delete task.brokenDependentsByProvider[provKey];
           continue;
         }
-        const filtered = depArr.filter((d) => d !== relFile);
+        const filtered = depArr.filter((d) => !sameTrackedPath(d, relFile));
         if (filtered.length > 0) task.brokenDependentsByProvider[provKey] = filtered;
         else delete task.brokenDependentsByProvider[provKey];
       }
@@ -323,10 +364,8 @@ export function recordTaskStep({
       for (const dep of depsToQueue) {
         const rawDep = typeof dep === 'string' ? dep : dep?.dependentFile || dep?.file;
         if (!rawDep || typeof rawDep !== 'string') continue;
-        const depRel = isAbsolute(rawDep)
-          ? relative(root, rawDep).replace(/\\/g, '/')
-          : rawDep.replace(/\\/g, '/');
-        if (depRel !== relFile && !nextOwned.includes(depRel)) {
+        const depRel = canonicalizeTrackedRelPath(rawDep, root);
+        if (!sameTrackedPath(depRel, relFile) && !nextOwned.some((x) => sameTrackedPath(x, depRel))) {
           nextOwned.push(depRel);
         }
       }
@@ -336,10 +375,12 @@ export function recordTaskStep({
         delete task.brokenDependentsByProvider[relFile];
       }
 
-      const rebuiltPending = (task.pendingDependents || []).filter((d) => d !== relFile && !prevOwnedByRel.has(d));
+      const rebuiltPending = (task.pendingDependents || []).filter(
+        (d) => !sameTrackedPath(d, relFile) && !prevOwnedByRel.some((p) => sameTrackedPath(p, d))
+      );
       for (const depArr of Object.values(task.brokenDependentsByProvider)) {
         for (const depRel of depArr) {
-          if (depRel !== relFile && !rebuiltPending.includes(depRel)) {
+          if (!sameTrackedPath(depRel, relFile) && !rebuiltPending.some((x) => sameTrackedPath(x, depRel))) {
             rebuiltPending.push(depRel);
           }
         }
@@ -402,16 +443,16 @@ export function recordTaskStep({
  * @param {string} [options.conversationId='default']
  * @returns {string} Formatted hint string or empty string
  */
-export function consumeTaskExecutionHint({ workspaceRoot = '', conversationId = 'default' } = {}) {
+export function consumeTaskExecutionHint({ workspaceRoot = '', conversationId = '' } = {}) {
   const trackerFile = getTrackerFile();
   if (!existsSync(trackerFile)) return '';
-  const scopeKey = sanitizeKey(conversationId || workspaceRoot || 'default');
+  const scopeKey = resolveScopeKey(conversationId, workspaceRoot);
   let hint = '';
 
-  updateJsonAtomicSync(trackerFile, createInitialState, (state) => {
-    if (!state || typeof state !== 'object') state = createInitialState();
+  updateJsonAtomicSync(trackerFile, createInitialState, (rawState) => {
+    const state = normalizeTrackerState(rawState);
     const now = Date.now();
-    state.tasks = pruneTrackerTasks(state.tasks || {}, now);
+    state.tasks = pruneTrackerTasks(state.tasks, now);
 
     const task = Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null;
     if (!task || !task.dirty) return state;
@@ -468,20 +509,20 @@ export function consumeTaskExecutionHint({ workspaceRoot = '', conversationId = 
  */
 export function updateTaskBlackboard({
   workspaceRoot = '',
-  conversationId = 'default',
+  conversationId = '',
   goal = '',
   inspectedFiles = [],
   activeContracts = [],
   invariants = [],
 } = {}) {
-  const scopeKey = sanitizeKey(conversationId || workspaceRoot || 'default');
+  const scopeKey = resolveScopeKey(conversationId, workspaceRoot);
   ensureCacheDir();
 
   let updatedTask = null;
-  updateJsonAtomicSync(getTrackerFile(), createInitialState, (state) => {
-    if (!state || typeof state !== 'object') state = createInitialState();
+  updateJsonAtomicSync(getTrackerFile(), createInitialState, (rawState) => {
+    const state = normalizeTrackerState(rawState);
     const now = Date.now();
-    state.tasks = pruneTrackerTasks(state.tasks || {}, now);
+    state.tasks = pruneTrackerTasks(state.tasks, now);
 
     const task = (Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null) || {
       edited: {},
@@ -559,12 +600,12 @@ export function updateTaskBlackboard({
  * @returns {string} Compact blackboard markdown string (<=450 chars) or empty string
  */
 export function formatBlackboardForSubagent(opts = {}) {
-  const { workspaceRoot = '', conversationId = 'default' } = opts && typeof opts === 'object' ? opts : {};
+  const { workspaceRoot = '', conversationId = '' } = opts && typeof opts === 'object' ? opts : {};
   const trackerFile = getTrackerFile();
   if (!existsSync(trackerFile)) return '';
-  const scopeKey = sanitizeKey(conversationId || workspaceRoot || 'default');
-  const state = safeReadJsonSync(trackerFile, createInitialState);
-  if (!state?.tasks) return '';
+  const scopeKey = resolveScopeKey(conversationId, workspaceRoot);
+  const state = normalizeTrackerState(safeReadJsonSync(trackerFile, createInitialState));
+  if (!state.tasks) return '';
 
   const now = Date.now();
   let task = Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null;
@@ -634,7 +675,7 @@ export function formatBlackboardForSubagent(opts = {}) {
  */
 export function getTaskCrystallizationSignals({
   workspaceRoot = '',
-  conversationId = 'default',
+  conversationId = '',
   consume = false,
 } = {}) {
   const empty = {
@@ -647,14 +688,17 @@ export function getTaskCrystallizationSignals({
   const trackerFile = getTrackerFile();
   if (!existsSync(trackerFile)) return empty;
 
-  const scopeKey = sanitizeKey(conversationId || workspaceRoot || 'default');
+  const scopeKey = resolveScopeKey(conversationId, workspaceRoot);
   let result = empty;
 
-  updateJsonAtomicSync(trackerFile, createInitialState, (state) => {
-    if (!state || typeof state !== 'object' || !state.tasks) return state;
+  updateJsonAtomicSync(trackerFile, createInitialState, (rawState) => {
+    const state = normalizeTrackerState(rawState);
     const now = Date.now();
     const task = Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null;
     if (!task || now - (task.ts || 0) > TTL_MS) return state;
+    if (workspaceRoot && task.workspaceRoot && resolve(workspaceRoot).toLowerCase() !== resolve(task.workspaceRoot).toLowerCase()) {
+      return state;
+    }
 
     const editedEntries = Object.entries(task.edited || {});
     const verifiedFiles = editedEntries.filter(([, st]) => st && st.verifyOk).map(([f]) => f);
@@ -699,13 +743,13 @@ export function getTaskCrystallizationSignals({
  * @returns {string[]}
  */
 export function getEditedFilesForConversation(rawOpts = {}) {
-  const { conversationId = 'default', workspaceRoot = '' } =
+  const { conversationId = '', workspaceRoot = '' } =
     rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
   const trackerFile = getTrackerFile();
   if (!existsSync(trackerFile)) return [];
-  const state = safeReadJsonSync(trackerFile, createInitialState, { selfHeal: false });
-  const scopeKey = sanitizeKey(conversationId || workspaceRoot || 'default');
-  const task = state?.tasks && Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null;
+  const state = normalizeTrackerState(safeReadJsonSync(trackerFile, createInitialState, { selfHeal: false }));
+  const scopeKey = resolveScopeKey(conversationId, workspaceRoot);
+  const task = state.tasks && Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null;
   if (!task || !task.edited || typeof task.edited !== 'object') return [];
   if (Date.now() - (task.ts || 0) > TTL_MS) return [];
   if (workspaceRoot && task.workspaceRoot && resolve(workspaceRoot).toLowerCase() !== resolve(task.workspaceRoot).toLowerCase()) {
@@ -720,6 +764,6 @@ export function getEditedFilesForConversation(rawOpts = {}) {
  */
 export function resetExecutionTracker() {
   ensureCacheDir();
-  atomicWriteJsonSync(getTrackerFile(), createInitialState(), { spaces: 0 });
+  updateJsonAtomicSync(getTrackerFile(), createInitialState, () => createInitialState(), { spaces: 0 });
   return true;
 }
