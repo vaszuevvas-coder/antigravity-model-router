@@ -232,11 +232,15 @@ export function queryKnowledgeGraphImpl(
     if (ws.files.has(clean)) return clean;
     const posix = clean.replace(/\\/g, '/').replace(/^\.\//, '');
     if (ws.files.has(posix)) return posix;
+    let candidate = posix;
     if (path.isAbsolute(clean)) {
       const relAbs = toRelPath(ws.absRoot, path.resolve(clean));
       if (ws.files.has(relAbs)) return relAbs;
+      if (relAbs && !relAbs.startsWith('..') && !path.isAbsolute(relAbs)) {
+        candidate = relAbs;
+      }
     }
-    const low = posix.toLowerCase();
+    const low = candidate.toLowerCase();
     for (const k of ws.files.keys()) {
       if (k.toLowerCase() === low) return k;
     }
@@ -312,17 +316,18 @@ export function queryKnowledgeGraphImpl(
     if (!tgt) {
       return { ok: false, mode: 'affected', formatted: 'ram_graph_query(mode="affected") requires "target".' };
     }
-    const aff = queryAffectedBlastGraph(ws.files, tgt, {
+    const resolvedTgt = resolveTargetRel(tgt) || tgt;
+    const aff = queryAffectedBlastGraph(ws.files, resolvedTgt, {
       forwardDeps: ws.forwardDeps,
       reverseDeps: ws.reverseDeps,
       symbolGraph,
       maxDepth,
     });
-    engine.recordCompletedOp('ram_graph_query', { target: `affected:${tgt}`, latencyMs: elapsedNow() });
+    engine.recordCompletedOp('ram_graph_query', { target: `affected:${resolvedTgt}`, latencyMs: elapsedNow() });
     const affectedCount = Array.isArray(aff?.affected) ? aff.affected.length : 0;
     const uNote = buildGraphUncertaintyNote({
       mode: 'affected',
-      target: resolveTargetRel(tgt) || tgt,
+      target: resolvedTgt,
       ws,
       resultCount: affectedCount,
     });

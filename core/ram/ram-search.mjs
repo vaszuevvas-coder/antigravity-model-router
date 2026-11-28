@@ -260,14 +260,30 @@ export function fuseHybridCandidates(
 
   chosen.sort((a, b) => b.hybridScore - a.hybridScore || a.relPath.localeCompare(b.relPath));
 
+  let rerankPool = chosen.slice(0, 25);
+  if (explicitFiles?.size > 0 && chosen.length > 25) {
+    const inWindow = new Set(rerankPool);
+    const missingExplicit = chosen.filter((c) => !inWindow.has(c) && explicitFiles.has(c.relPath));
+    if (missingExplicit.length > 0) {
+      rerankPool = [...rerankPool.slice(0, Math.max(1, 25 - missingExplicit.length)), ...missingExplicit];
+    }
+  }
+
   let pool = chosen.slice(0, poolCap);
+  if (explicitFiles?.size > 0 && chosen.length > poolCap) {
+    const inPool = new Set(pool);
+    const missingExplicit = chosen.filter((c) => !inPool.has(c) && explicitFiles.has(c.relPath));
+    if (missingExplicit.length > 0) {
+      pool = [...missingExplicit, ...pool.slice(0, Math.max(0, poolCap - missingExplicit.length))];
+    }
+  }
   let rerankElapsedMs = 0;
   let usedRerank = false;
   const activeRerankQuery = rerankQuery || query;
   if (useRerank && activeRerankQuery && chosen.length > 1) {
-    const reranked = rerankCandidates(activeRerankQuery, chosen.slice(0, 25), {
+    const reranked = rerankCandidates(activeRerankQuery, rerankPool, {
       topK: poolCap,
-      maxCandidates: 25,
+      maxCandidates: rerankPool.length,
       ...(skipRerankTelemetry ? { skipTelemetry: true } : {}),
     });
     if (Array.isArray(reranked?.results) && reranked.results.length > 0) {
@@ -697,9 +713,9 @@ export async function searchWorkspaceSemantic(
   let indexMeta = null;
   let semRes = null;
   try {
-    if (reindexMissing) {
+    if (reindexMissing && ws.files.size > 0) {
       const fgCap = blockingFullIndex ? 220 : Math.max(1, Math.min(32, Number(maxForegroundIndexFiles) || 8));
-      indexMeta = await indexWorkspaceVectors(ws.absRoot, ws.files, { maxNewFiles: fgCap });
+      indexMeta = await indexWorkspaceVectors(ws.absRoot, new Map(ws.files), { maxNewFiles: fgCap });
       if (
         !blockingFullIndex &&
         engine.workspaces.get(ws.wsKey) === ws &&
@@ -711,7 +727,12 @@ export async function searchWorkspaceSemantic(
       ) {
         ws.bgVectorWarmInFlight = true;
         Promise.resolve()
-          .then(() => indexWorkspaceVectors(ws.absRoot, ws.files, { maxNewFiles: 220 }))
+          .then(() => {
+            if (engine.workspaces.get(ws.wsKey) !== ws || ws.epoch !== startEpoch || ws.files.size === 0) {
+              return null;
+            }
+            return indexWorkspaceVectors(ws.absRoot, new Map(ws.files), { maxNewFiles: 220 });
+          })
           .catch(() => {
             if (engine.errorStats) engine.errorStats.prefetch += 1;
           })
