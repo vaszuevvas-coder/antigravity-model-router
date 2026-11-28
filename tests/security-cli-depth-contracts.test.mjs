@@ -832,3 +832,57 @@ test('Suite C: Security Firewall env-exfil, Config Protection router-state.json,
   }
 });
 
+test('Suite E: AUD-027 & AUD-024 (relative/ADS cloud credentials and PowerShell -EncodedCommand segment scoping)', () => {
+  const ws = makeTempDir('amr-sec-p1-');
+  try {
+    // AUD-027: relative cloud cred paths & NTFS ADS suffixes must be blocked
+    for (const p of [
+      '.aws/credentials',
+      './.aws/credentials',
+      '.kube/config',
+      '.docker/config.json',
+      'C:\\Users\\u\\.aws\\credentials::$DATA',
+      'C:\\Users\\u\\.kube\\config:Zone.Identifier',
+      'C:\\Users\\u\\.docker\\config.json::$DATA',
+    ]) {
+      const res = checkFileSecurity({ filePath: p, workspaceRoot: ws });
+      assert.equal(res.allow, false, `AUD-027 must block cloud credential path: ${p}`);
+      assert.equal(res.category, 'secret_file');
+    }
+
+    // Safe sibling filenames with similar names must remain allowed
+    assert.equal(checkFileSecurity({ filePath: 'docs/credentials.md', workspaceRoot: ws }).allow, true);
+    assert.equal(checkFileSecurity({ filePath: 'src/config.json', workspaceRoot: ws }).allow, true);
+
+    // AUD-024: inner -e flags after -Command/-c or in chained segments must NOT trigger encoded_cmd
+    for (const cmd of [
+      `pwsh -c "node -e 'console.log(1)'"`,
+      'powershell -NoProfile -Command "rg -e foo src/"',
+      'powershell -Command "echo ok" && node -e "1+1"',
+      'rg "powershell -e foo" src/',
+    ]) {
+      const res = checkCommandSecurity({ commandLine: cmd, workspaceRoot: ws });
+      assert.equal(res.allow, true, `AUD-024 must allow safe command: ${cmd} (got: ${res.reason})`);
+    }
+
+    // Real malformed or dangerous PowerShell -EncodedCommand payloads must still be blocked
+    const badEnc1 = checkCommandSecurity({ commandLine: 'powershell -enc not_base64!', workspaceRoot: ws });
+    assert.equal(badEnc1.allow, false);
+    assert.equal(badEnc1.category, 'encoded_cmd');
+
+    const badEnc2 = checkCommandSecurity({ commandLine: 'pwsh -e bad', workspaceRoot: ws });
+    assert.equal(badEnc2.allow, false);
+    assert.equal(badEnc2.category, 'encoded_cmd');
+
+    const evilPayloadB64 = Buffer.from('cat .env', 'utf16le').toString('base64');
+    const badEnc3 = checkCommandSecurity({ commandLine: `powershell -EncodedCommand:${evilPayloadB64}`, workspaceRoot: ws });
+    assert.equal(badEnc3.allow, false);
+
+    const nestedEvil = checkCommandSecurity({ commandLine: 'powershell -Command "powershell -enc !bad!"', workspaceRoot: ws });
+    assert.equal(nestedEvil.allow, false);
+    assert.equal(nestedEvil.category, 'encoded_cmd');
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
+  }
+});
+

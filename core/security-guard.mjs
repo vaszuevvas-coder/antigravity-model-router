@@ -217,6 +217,16 @@ export function checkFileSecurity(opts = {}) {
 
   const safeTemplates = new Set(['.env.example', '.env.sample', '.env.template', '.env.test']);
   const normFullLower = slashNormPath.toLowerCase();
+  const slashStrippedPath = (adsStrippedBase && adsStrippedBase !== rawBaseSeg)
+    ? (() => {
+        const lastSlash = slashNormPath.lastIndexOf('/');
+        return lastSlash >= 0
+          ? `${slashNormPath.slice(0, lastSlash + 1)}${adsStrippedBase}`
+          : adsStrippedBase;
+      })()
+    : slashNormPath;
+  const normFullStrippedLower = slashStrippedPath.toLowerCase();
+  const cloudCredRe = /(?:^|\/)(?:\.aws\/credentials|\.kube\/config|\.docker\/config\.json)$/;
 
   // 1. Check secret/credential files
   for (const candBase of baseCandidates) {
@@ -224,7 +234,7 @@ export function checkFileSecurity(opts = {}) {
     if (safeTemplates.has(lowerCand)) continue;
     const isEnv = /^\.env(?:\..+)?$/i.test(candBase);
     const isKeyOrConfig = /^(?:id_rsa|id_ed25519|id_ecdsa|id_dsa|authorized_keys|known_hosts|\.npmrc|\.pypirc|\.netrc|\.git-credentials|kubeconfig|credentials\.json)$/i.test(candBase);
-    const isCloudCredPath = /\/(?:\.aws\/credentials|\.kube\/config|\.docker\/config\.json)$/.test(normFullLower);
+    const isCloudCredPath = cloudCredRe.test(normFullLower) || cloudCredRe.test(normFullStrippedLower);
     const isCertExt = /\.(?:pem|key|pfx|p12|kdbx|tfstate)$/i.test(candBase);
 
     if (isEnv || isKeyOrConfig || isCloudCredPath || isCertExt) {
@@ -721,48 +731,71 @@ function checkCommandSecurityImpl(opts = {}, positionalWorkspaceRoot = '') {
     return { allow: true, category: 'clean', reason: '', suggestedCmd: '' };
   }
 
-  // Decode and inspect PowerShell -EncodedCommand payloads to prevent Base64 secret/firewall bypass
-  const psEncodedRe = /\b(?:powershell|pwsh)(?:\.exe)?\b[^\r\n]*?\s-(?:ec|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?)(?=\s|:)(?:\s+|:)(?:"([^"]*)"|'([^']*)'|([^\s|;&]+))/gi;
+  const segments = splitCommandSegmentsWinSafe(trimmed);
+
+  // Decode and inspect PowerShell -EncodedCommand payloads per segment, stopping at -Command/-c/-File
   const isPrintableDecodedText = (s) => Boolean(s) && !/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFD\uD800-\uDFFF]/.test(s);
-  let psEncMatch;
-  while ((psEncMatch = psEncodedRe.exec(trimmed)) !== null) {
-    const rawB64 = String(psEncMatch[1] ?? psEncMatch[2] ?? psEncMatch[3] ?? '').trim();
-    if (!rawB64 || rawB64.length < 4 || !/^[A-Za-z0-9+/=]+$/.test(rawB64)) {
-      return {
-        allow: false,
-        category: 'encoded_cmd',
-        reason: '🔒 [Security Firewall] Blocked malformed or obfuscated PowerShell -EncodedCommand payload.',
-        suggestedCmd: ''
-      };
-    }
-    let decoded = '';
-    try {
-      const buf = Buffer.from(rawB64, 'base64');
-      const utf16Cand = buf.toString('utf16le').replace(/\0/g, '').trim();
-      if (isPrintableDecodedText(utf16Cand)) {
-        decoded = utf16Cand;
-      } else {
-        const utf8Alt = buf.toString('utf8').replace(/\0/g, '').trim();
-        if (isPrintableDecodedText(utf8Alt)) decoded = utf8Alt;
+  const psEncodedFlagRe = /^-(?:ec|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?)$/i;
+  const psEncodedColonRe = /^-(?:ec|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?):([\s\S]*)$/i;
+  const psStopScanFlagRe = /^-(?:c|co|com|comm|comma|comman|command|f|fi|fil|file)(?::[\s\S]*)?$/i;
+
+  for (const seg of segments) {
+    const segTokens = tokenizeShellSegmentWinSafe(seg.text);
+    const effectiveTokens = segTokens[0]?.unquoted === '&' ? segTokens.slice(1) : segTokens;
+    const { index: headIdx, head: cmdHead } = resolveSegmentCommandHead(effectiveTokens);
+    if (cmdHead !== 'powershell' && cmdHead !== 'pwsh') continue;
+
+    for (let i = headIdx + 1; i < effectiveTokens.length; i++) {
+      const u = effectiveTokens[i].unquoted.trim();
+      if (!u) continue;
+      if (psStopScanFlagRe.test(u)) {
+        break;
       }
-    } catch {}
-    if (!decoded) {
-      return {
-        allow: false,
-        category: 'encoded_cmd',
-        reason: '🔒 [Security Firewall] Blocked unreadable PowerShell -EncodedCommand payload.',
-        suggestedCmd: ''
-      };
-    }
-    if (depth < 2) {
-      const subRes = checkCommandSecurityImpl({ commandLine: decoded, workspaceRoot, _depth: depth + 1 });
-      if (!subRes.allow) {
-        return subRes;
+      let rawB64 = null;
+      const colonMatch = psEncodedColonRe.exec(u);
+      if (colonMatch) {
+        rawB64 = colonMatch[1].trim();
+      } else if (psEncodedFlagRe.test(u)) {
+        rawB64 = (i + 1 < effectiveTokens.length ? effectiveTokens[i + 1].unquoted : '').trim();
+        i += 1;
+      }
+      if (rawB64 === null) continue;
+
+      if (!rawB64 || rawB64.length < 4 || !/^[A-Za-z0-9+/=]+$/.test(rawB64)) {
+        return {
+          allow: false,
+          category: 'encoded_cmd',
+          reason: '🔒 [Security Firewall] Blocked malformed or obfuscated PowerShell -EncodedCommand payload.',
+          suggestedCmd: ''
+        };
+      }
+      let decoded = '';
+      try {
+        const buf = Buffer.from(rawB64, 'base64');
+        const utf16Cand = buf.toString('utf16le').replace(/\0/g, '').trim();
+        if (isPrintableDecodedText(utf16Cand)) {
+          decoded = utf16Cand;
+        } else {
+          const utf8Alt = buf.toString('utf8').replace(/\0/g, '').trim();
+          if (isPrintableDecodedText(utf8Alt)) decoded = utf8Alt;
+        }
+      } catch {}
+      if (!decoded) {
+        return {
+          allow: false,
+          category: 'encoded_cmd',
+          reason: '🔒 [Security Firewall] Blocked unreadable PowerShell -EncodedCommand payload.',
+          suggestedCmd: ''
+        };
+      }
+      if (depth < 2) {
+        const subRes = checkCommandSecurityImpl({ commandLine: decoded, workspaceRoot, _depth: depth + 1 });
+        if (!subRes.allow) {
+          return subRes;
+        }
       }
     }
   }
-
-  const segments = splitCommandSegmentsWinSafe(trimmed);
 
   // Recursively inspect nested shell invocations (powershell -Command / cmd /c / bash -c)
   if (depth < 2) {
