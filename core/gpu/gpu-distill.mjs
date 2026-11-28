@@ -6,6 +6,7 @@
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { hashShingle64 } from '../cpu-graph-contracts.mjs';
 import { atomicWriteJsonSync, safeReadJsonSync } from '../safe-json.mjs';
 import { checkFileSecurity, redactSecretsInText } from '../security-guard.mjs';
@@ -178,12 +179,18 @@ export function computeSafeNumCtx(cfg = {}, hw = null, loadedModels = [], estima
  */
 function prepareBoundedInput(rawText, query, maxChars) {
   const text = String(rawText || '');
-  if (text.length <= maxChars) return { text, truncated: false };
+  const safeMaxChars = Number.isFinite(Number(maxChars)) && Number(maxChars) > 0
+    ? Math.floor(Number(maxChars))
+    : 4000;
+  if (text.length <= safeMaxChars) return { text, truncated: false };
 
   const lines = text.split(/\r?\n/);
-  const headBudget = Math.floor(maxChars * 0.25);
-  const tailBudget = Math.floor(maxChars * 0.45);
-  const midBudget = maxChars - headBudget - tailBudget;
+  // Reserve headroom for section markers so tail is never clipped
+  const markerOverhead = 68;
+  const effectiveBudget = Math.max(0, safeMaxChars - markerOverhead);
+  const headBudget = Math.floor(effectiveBudget * 0.25);
+  const tailBudget = Math.floor(effectiveBudget * 0.45);
+  const midBudget = Math.max(0, effectiveBudget - headBudget - tailBudget);
 
   const head = text.slice(0, headBudget);
   const tail = text.slice(text.length - tailBudget);
@@ -194,18 +201,19 @@ function prepareBoundedInput(rawText, query, maxChars) {
   let midLen = 0;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (midLen >= midBudget) break;
     const isImportant = /(?:error|exception|fail|failed|fatal|warn|traceback|at\s+\S+:\d+)/i.test(line)
       || (keywords.length > 0 && keywords.some((k) => line.toLowerCase().includes(k)));
     if (isImportant) {
       const tagged = `L${i + 1}: ${line.slice(0, 260)}`;
+      const extra = (midMatches.length > 0 ? 1 : 0) + tagged.length;
+      if (midLen + extra > midBudget) break;
       midMatches.push(tagged);
-      midLen += tagged.length + 1;
+      midLen += extra;
     }
   }
 
   const combined = `${head}\n\n... [KEY LINES SAMPLED: ${midMatches.length}] ...\n${midMatches.join('\n')}\n\n... [TAIL] ...\n${tail}`;
-  return { text: combined.slice(0, maxChars), truncated: true };
+  return { text: combined.length > safeMaxChars ? combined.slice(0, safeMaxChars) : combined, truncated: true };
 }
 
 function buildDistillSystemPrompt(mode = 'general') {
@@ -334,9 +342,12 @@ export async function distillText(rawParams = {}) {
     }
   }
 
+  const safeMaxOutputTokens = clampInt(maxOutputTokens, 64, 2048, 450);
+  const safeMinFreeVramMb = Math.max(0, Number(minFreeVramMb) || 0);
+  const safeTimeoutMs = Number.isFinite(Number(timeoutMs)) ? Math.round(Number(timeoutMs)) : 35000;
   const rawHash = createHash('sha1').update(rawText).digest('hex');
   const dedupKey = createHash('sha1')
-    .update(`${requestedTag}|${cfg.gpuMaxVramMb}|${cfg.gpuEndpoint || ''}|${mode}|${maxOutputTokens}|${query}|${rawText.length}|${rawHash}`)
+    .update(`${requestedTag}|${cfg.gpuMaxVramMb}|${cfg.gpuEndpoint || ''}|${mode}|${safeMaxOutputTokens}|${safeMinFreeVramMb}|${Boolean(strictTimeout)}|${Boolean(skipThermalGuard)}|${safeTimeoutMs}|${query}|${rawText.length}|${rawHash}`)
     .digest('hex')
     .slice(0, 20);
   if (!httpJsonFn && inFlightDistillMap.has(dedupKey)) {
@@ -447,7 +458,7 @@ export async function distillText(rawParams = {}) {
     const effectiveTimeoutMs = strictTimeout
       ? clampInt(timeoutMs, 1500, 60000, 11500)
       : (isModelWarm ? Math.max(timeoutMs, 20000) : Math.max(timeoutMs, 55000));
-    const maxInputChars = Math.max(4000, Math.floor((numCtx - maxOutputTokens - 500) * 2.6));
+    const maxInputChars = Math.max(4000, Math.floor((numCtx - safeMaxOutputTokens - 500) * 2.6));
     const bounded = prepareBoundedInput(rawText, query, maxInputChars);
 
     const userMsg = query && query.trim()
@@ -464,7 +475,7 @@ export async function distillText(rawParams = {}) {
       ],
       options: {
         num_ctx: numCtx,
-        num_predict: clampInt(maxOutputTokens, 64, 2048, 450),
+        num_predict: safeMaxOutputTokens,
         temperature: 0.1,
       },
     };
@@ -741,11 +752,13 @@ export async function distillLocalFile(rawOpts = {}) {
           if (probeRes.encoding === 'utf8' || probeRes.encoding === 'utf8-bom') {
             chunkedSliceAttempted = true;
             pos = probeRes.encoding === 'utf8-bom' ? 3 : 0;
+            const decoder = new StringDecoder('utf8');
             while (pos < st.size && curLine <= eReq && collectedBytes < MAX_FULL_READ_BYTES) {
               const n = readSync(fd, readBuf, 0, Math.min(CHUNK_SIZE, st.size - pos), pos);
               if (n <= 0) break;
               pos += n;
-              const str = carry + readBuf.subarray(0, n).toString('utf8');
+              const chunkStr = decoder.write(readBuf.subarray(0, n)) + (pos >= st.size ? decoder.end() : '');
+              const str = carry + chunkStr;
               const parts = str.split(/\r?\n/);
               carry = pos < st.size ? (parts.pop() ?? '') : '';
               for (const ln of parts) {
@@ -757,6 +770,8 @@ export async function distillLocalFile(rawOpts = {}) {
                 curLine++;
               }
             }
+            const trailing = decoder.end();
+            if (trailing) carry += trailing;
             if (carry && curLine >= sReq && curLine <= eReq && collectedBytes < MAX_FULL_READ_BYTES) {
               collected.push(carry);
             }

@@ -457,12 +457,19 @@ export function sliceFile(
 
   const totalLines = Math.max(1, entry.lineCount || 1);
   const safeStart = Math.max(1, Math.min(totalLines, Math.floor(Number(startLine) || 1)));
-  const isUnsetEnd = endLine === undefined || endLine === null || endLine === '';
+  const isUnsetEnd = endLine === undefined || endLine === null || endLine === '' || typeof endLine === 'boolean';
   const rawEndNum = isUnsetEnd ? (safeStart + 119) : Number(endLine);
-  const boundedEnd = Math.max(
-    safeStart,
-    Math.min(totalLines, Number.isFinite(rawEndNum) && rawEndNum > 0 ? Math.floor(rawEndNum) : totalLines)
-  );
+  let resolvedEnd;
+  if (rawEndNum === Infinity) {
+    resolvedEnd = totalLines;
+  } else if (!Number.isFinite(rawEndNum)) {
+    resolvedEnd = safeStart + 119;
+  } else if (rawEndNum <= 0) {
+    resolvedEnd = safeStart;
+  } else {
+    resolvedEnd = Math.floor(rawEndNum);
+  }
+  const boundedEnd = Math.max(safeStart, Math.min(totalLines, resolvedEnd));
   let effectiveStart = safeStart;
   let foldedHeadPrefix = '';
   if (foldBoilerplateHead && safeStart === 1 && !symbol && entry.lineCount > 24) {

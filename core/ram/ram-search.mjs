@@ -773,9 +773,22 @@ export async function searchWorkspaceSemantic(
   });
 
   if (!semRes.ok || !Array.isArray(semRes.hits) || semRes.hits.length === 0) {
-    const fullLex = contextLines === 0
-      ? lexRes
-      : buildReSlicedLexFallback(engine, ws, lexRes, maxResults, contextLines);
+    let fullLex;
+    if (contextLines === 0) {
+      const cappedResults = (lexRes.results || []).slice(0, maxResults);
+      const formattedBlocks = cappedResults.map((r) => {
+        const sL = Number(r.startLine || r.line || 1) || 1;
+        const eL = Number(r.endLine || sL) || sL;
+        return `### \`${r.file}\` [L${sL}-L${eL}]\n\`\`\`\n${r.snippet || ''}\n\`\`\``;
+      });
+      fullLex = {
+        ...lexRes,
+        results: cappedResults,
+        formatted: formattedBlocks.length > 0 ? formattedBlocks.join('\n\n') : lexRes.formatted,
+      };
+    } else {
+      fullLex = buildReSlicedLexFallback(engine, ws, lexRes, maxResults, contextLines);
+    }
     if (fullLex.results?.length > 0) engine.stats.hits += 1;
     else engine.stats.misses += 1;
     return {

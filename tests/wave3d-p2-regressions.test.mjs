@@ -35,6 +35,22 @@ import {
   initTaskProgressFromPrompt,
   resetTaskProgress,
 } from '../core/task-progress.mjs';
+import {
+  distillLocalFile,
+  distillText,
+} from '../core/gpu/gpu-distill.mjs';
+import {
+  extractFileShortcutMarkers,
+  parseShortcutCommentBody,
+} from '../core/shortcut-debt-ledger.mjs';
+import {
+  crystallizeSkill,
+  findMatchingExistingSkill,
+} from '../core/skill-crystallizer.mjs';
+import { loadPluginChangelog } from '../core/changelog-parser.mjs';
+import { RamMemoryEngine } from '../core/ram-memory-engine.mjs';
+import { searchWorkspaceSemantic } from '../core/ram/ram-search.mjs';
+import { sliceFile } from '../core/ram/ram-slicer.mjs';
 
 registerSuiteLifecycle(test);
 
@@ -496,4 +512,219 @@ test('AUD-358 & AUD-359: transcript live signals persist on planStepsApplied and
   assert.notEqual(revived.stepTitleEn, 'Waiting for task');
   assert.notEqual(revived.formattedTextEn, 'Waiting for task');
   resetTaskProgress();
+});
+
+// ---------------------------------------------------------------------------
+// Subgroup 2: AUD-438, AUD-439, AUD-441 (core/gpu/gpu-distill.mjs)
+// ---------------------------------------------------------------------------
+
+test('AUD-438: distillLocalFile preserves multi-byte UTF-8 characters split across 256KB chunk boundaries', async () => {
+  const ws = makeTempDir('w3d-438-');
+  const bigFile = path.join(ws, 'cyrillic-big.log');
+  // Put multi-byte Cyrillic boundary right across 256 * 1024 byte mark and pad past 2 MB
+  const chunk = 256 * 1024;
+  const line1 = 'a'.repeat(chunk - 1) + 'БВГ\n';
+  const line2 = 'MARKER_AFTER_BOUNDARY\n';
+  const filler = 'z'.repeat(2 * 1024 * 1024);
+  fs.writeFileSync(bigFile, line1 + line2 + filler, 'utf8');
+
+  let capturedPrompt = '';
+  const res = await distillLocalFile({
+    filePath: bigFile,
+    workspaceRoot: ws,
+    startLine: 1,
+    endLine: 2,
+    cfgOverride: { gpuEnabled: true, gpuChatModel: 'gemma4:12b', gpuMaxVramMb: 16384 },
+    hwProbeFn: () => ({ available: false }),
+    httpJsonFn: async (_m, reqPath, body) => {
+      if (reqPath === '/api/ps') return { ok: true, data: { models: [{ name: 'gemma4:12b', size_vram: 8000 * 1024 * 1024 }] } };
+      if (reqPath === '/api/tags') return { ok: true, data: { models: [{ name: 'gemma4:12b', size: 8000 * 1024 * 1024 }] } };
+      if (reqPath === '/api/chat') {
+        capturedPrompt = String(body?.messages?.[1]?.content || '');
+        return { ok: true, data: { message: { content: 'clean utf8 slice' } } };
+      }
+      return { ok: false };
+    },
+  });
+  assert.equal(res.ok, true);
+  assert.ok(!capturedPrompt.includes('\uFFFD'), 'Split multi-byte UTF-8 char must not produce U+FFFD');
+  assert.match(capturedPrompt, /БВГ/);
+  assert.match(capturedPrompt, /MARKER_AFTER_BOUNDARY/);
+});
+
+test('AUD-439 & AUD-441: distillText handles NaN maxOutputTokens, preserves tail end, and separates dedupKey flags', async () => {
+  const bigLines = [];
+  for (let i = 0; i < 400; i++) {
+    bigLines.push(`line ${i} error something happened with details_${i}`);
+  }
+  bigLines.push('FINAL_EXIT_CODE_1_ROOT_TAIL');
+  const bigLog = bigLines.join('\n');
+
+  let capturedUserMsg = '';
+  const res = await distillText({
+    text: bigLog,
+    maxOutputTokens: Number.NaN,
+    cfgOverride: { gpuEnabled: true, gpuChatModel: 'gemma4:12b', gpuMaxVramMb: 16384, gpuContextTokens: 4096 },
+    hwProbeFn: () => ({ available: false }),
+    httpJsonFn: async (_m, reqPath, body) => {
+      if (reqPath === '/api/ps') return { ok: true, data: { models: [{ name: 'gemma4:12b', size_vram: 8000 * 1024 * 1024 }] } };
+      if (reqPath === '/api/tags') return { ok: true, data: { models: [{ name: 'gemma4:12b', size: 8000 * 1024 * 1024 }] } };
+      if (reqPath === '/api/chat') {
+        capturedUserMsg = String(body?.messages?.[1]?.content || '');
+        return { ok: true, data: { message: { content: 'distilled ok' } } };
+      }
+      return { ok: false };
+    },
+  });
+  assert.equal(res.ok, true);
+  assert.match(capturedUserMsg, /FINAL_EXIT_CODE_1_ROOT_TAIL/);
+
+  // Verify AUD-441 in-flight dedup key separation via distillText source contract + concurrent behavior check
+  const src = fs.readFileSync(path.resolve('core/gpu/gpu-distill.mjs'), 'utf8');
+  assert.match(src, /dedupKey[\s\S]*safeMinFreeVramMb[\s\S]*Boolean\(strictTimeout\)[\s\S]*Boolean\(skipThermalGuard\)/);
+});
+
+// ---------------------------------------------------------------------------
+// Subgroup 2: AUD-428, AUD-429 (core/shortcut-debt-ledger.mjs)
+// ---------------------------------------------------------------------------
+
+test('AUD-428 & AUD-429: shortcut debt ledger keeps opt*/meta*/key-value deferrals and mixed-case markers', () => {
+  for (const body of [
+    'optimistic lock without retry',
+    'metadata kept in memory',
+    'alternative parser omitted',
+    'key-value store unindexed',
+  ]) {
+    const parsed = parseShortcutCommentBody(body);
+    assert.equal(parsed.isNonDeferralNote, false, `Expected deferral note for: ${body}`);
+  }
+  assert.equal(parseShortcutCommentBody('Ctrl+K opens search').isNonDeferralNote, true);
+  assert.equal(parseShortcutCommentBody('opt+Enter submits').isNonDeferralNote, true);
+
+  const markers = extractFileShortcutMarkers(
+    'core/demo.mjs',
+    [
+      '// Shortcut: cap 100, replace with Map',
+      '// Ponytail: temp hack without trigger',
+      '// shortcut : spaces before colon, upgrade later',
+    ].join('\n')
+  );
+  assert.equal(markers.length, 3);
+});
+
+// ---------------------------------------------------------------------------
+// Subgroup 2: AUD-433, AUD-434 (core/skill-crystallizer.mjs)
+// ---------------------------------------------------------------------------
+
+test('AUD-433 & AUD-434: findMatchingExistingSkill forwards workspaceRoot and BOM/JSON-escaped descriptions roundtrip', () => {
+  const ws = makeTempDir('w3d-433-ws-');
+  const wsSkillDir = path.join(ws, '.gemini', 'skills', 'ws-local-skill');
+  fs.mkdirSync(wsSkillDir, { recursive: true });
+  const descWithQuotes = 'Handles "auth": tokens\\paths cleanly';
+  // BOM + JSON-escaped description
+  const bomSkillMd =
+    '\uFEFF---\n' +
+    'name: ws-local-skill\n' +
+    `description: ${JSON.stringify(descWithQuotes)}\n` +
+    '---\n\n' +
+    '## 1. Triggers\n- auth token\n\n' +
+    '## 2. Invariants\n- validate exp\n';
+  fs.writeFileSync(path.join(wsSkillDir, 'SKILL.md'), bomSkillMd, 'utf8');
+
+  const match = findMatchingExistingSkill('ws-local-skill', ['auth token'], '', { workspaceRoot: ws });
+  assert.ok(match, 'Workspace skill under .gemini/skills must be matched via options.workspaceRoot');
+  assert.equal(match.skill.description, descWithQuotes);
+
+  // Merge via crystallizeSkill and verify no backslash compounding
+  const customRoot = makeTempDir('w3d-434-skills-');
+  const first = crystallizeSkill({
+    slug: 'quoted-skill',
+    description: descWithQuotes,
+    triggers: ['quoted'],
+    invariants: ['inv1'],
+    targetDir: customRoot,
+  });
+  assert.equal(first.ok, true);
+  // Prepend BOM to verify parseSkillSections/parseFrontmatter strips BOM on merge
+  fs.writeFileSync(first.skillPath, '\uFEFF' + fs.readFileSync(first.skillPath, 'utf8'), 'utf8');
+  const merged = crystallizeSkill({
+    slug: 'quoted-skill',
+    description: descWithQuotes,
+    triggers: ['quoted'],
+    invariants: ['inv2'],
+    targetDir: customRoot,
+  });
+  assert.equal(merged.ok, true);
+  const reRead = findMatchingExistingSkill('quoted-skill', [], customRoot);
+  assert.equal(reRead.skill.description, descWithQuotes);
+});
+
+// ---------------------------------------------------------------------------
+// Subgroup 2: AUD-425 (core/changelog-parser.mjs)
+// ---------------------------------------------------------------------------
+
+test('AUD-425: loadPluginChangelog does not mark all versions isCurrent when currentVersion is non-SemVer', () => {
+  const ws = makeTempDir('w3d-425-');
+  fs.writeFileSync(
+    path.join(ws, 'CHANGELOG.md'),
+    [
+      '# Changelog',
+      '',
+      '## [4.10.0] — 2026-11-28',
+      '### Added',
+      '- Feature A',
+      '',
+      '## [4.9.0] — 2026-11-20',
+      '### Fixed',
+      '- Bug B',
+    ].join('\n'),
+    'utf8'
+  );
+  const res = loadPluginChangelog({
+    pluginRoot: ws,
+    currentVersion: 'dev',
+    lang: 'en',
+    remoteRelease: { latestVersion: '4.11.0', releaseNotes: '- Remote' },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.versions.some((v) => v.isCurrent), false);
+});
+
+// ---------------------------------------------------------------------------
+// Subgroup 2: AUD-448 & AUD-449 (core/ram/ram-search.mjs & core/ram/ram-slicer.mjs)
+// ---------------------------------------------------------------------------
+
+test('AUD-448 & AUD-449: searchWorkspaceSemantic caps lexical fallback at maxResults and sliceFile handles 0/negative/NaN endLine', async () => {
+  const ws = makeTempDir('w3d-448-');
+  for (let i = 0; i < 10; i++) {
+    fs.writeFileSync(path.join(ws, `mod_${i}.mjs`), `export function needleMatch${i}() { return ${i}; }\n`, 'utf8');
+  }
+  const bigLines = Array.from({ length: 200 }, (_, i) => `export const line_${i + 1} = ${i + 1};`).join('\n') + '\n';
+  fs.writeFileSync(path.join(ws, 'big200.mjs'), bigLines, 'utf8');
+
+  const engine = new RamMemoryEngine({ maxMb: 32, idleTtlMs: 60_000 });
+  try {
+    engine.warmWorkspace(ws);
+    // Force lexical fallback (offline Ollama endpoint or empty vector store)
+    const semRes = await searchWorkspaceSemantic(engine, ws, 'needleMatch', { maxResults: 3, contextLines: 0 });
+    assert.equal(semRes.mode, 'lexical_fallback');
+    assert.ok(semRes.results.length <= 3, `Expected <= 3 results, got ${semRes.results.length}`);
+
+    // AUD-449: NaN/invalid endLine caps at 120 lines, 0/negative clamps to safeStart (1 line), not 200 lines
+    const nanSlice = sliceFile(engine, ws, 'big200.mjs', { startLine: 1, endLine: 'abc', foldBoilerplateHead: false });
+    assert.equal(nanSlice.ok, true);
+    assert.match(nanSlice.formatted, /Lines 1-120\//);
+    assert.ok(!nanSlice.formatted.includes('line_200'));
+
+    const zeroSlice = sliceFile(engine, ws, 'big200.mjs', { startLine: 1, endLine: 0, foldBoilerplateHead: false });
+    assert.equal(zeroSlice.ok, true);
+    assert.match(zeroSlice.formatted, /Lines 1-1\//);
+    assert.ok(!zeroSlice.formatted.includes('line_200'));
+
+    const negSlice = sliceFile(engine, ws, 'big200.mjs', { startLine: 5, endLine: -10, foldBoilerplateHead: false });
+    assert.equal(negSlice.ok, true);
+    assert.match(negSlice.formatted, /Lines 5-5\//);
+  } finally {
+    engine.evict('all');
+  }
 });

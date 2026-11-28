@@ -7,7 +7,13 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizeLang, pickLang, readActiveUiLanguage } from './i18n.mjs';
-import { compareSemver, isAllowedGitHubUrl, readPluginMeta } from './plugin-updater.mjs';
+import { compareSemver, isAllowedGitHubUrl, parseSemver, readPluginMeta } from './plugin-updater.mjs';
+
+function isSameChangelogVersion(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  return Boolean(parseSemver(a) && parseSemver(b)) && compareSemver(a, b) === 0;
+}
 
 const _changelogMemCache = new Map();
 const MAX_CHANGELOG_CACHE = 8;
@@ -282,7 +288,7 @@ export function loadPluginChangelog(options = {}) {
       parsed = parseChangelogMarkdown(rawMd, { lang });
       versions = parsed.versions.map((v) => ({
         ...v,
-        isCurrent: compareSemver(v.version, resolvedCurrent) === 0 || v.version === resolvedCurrent,
+        isCurrent: isSameChangelogVersion(v.version, resolvedCurrent),
         isRemotePending: false,
         releaseUrl: `${meta.homepage}/releases/tag/v${v.version}`,
       }));
@@ -297,7 +303,7 @@ export function loadPluginChangelog(options = {}) {
     parsed = parseChangelogMarkdown(rawMd, { lang });
     versions = parsed.versions.map((v) => ({
       ...v,
-      isCurrent: compareSemver(v.version, resolvedCurrent) === 0 || v.version === resolvedCurrent,
+      isCurrent: isSameChangelogVersion(v.version, resolvedCurrent),
       isRemotePending: false,
       releaseUrl: `${meta.homepage}/releases/tag/v${v.version}`,
     }));
@@ -334,7 +340,7 @@ export function loadPluginChangelog(options = {}) {
       date: publishedDate,
       sections,
       itemCount,
-      isCurrent: compareSemver(remoteVer, resolvedCurrent) === 0 || remoteVer === resolvedCurrent,
+      isCurrent: isSameChangelogVersion(remoteVer, resolvedCurrent),
       isRemotePending: true,
       releaseUrl: typeof remote.releaseUrl === 'string' && remote.releaseUrl.trim() && isAllowedGitHubUrl(remote.releaseUrl.trim())
         ? remote.releaseUrl.trim()

@@ -51,7 +51,7 @@ export function parseShortcutCommentBody(rawBody = '') {
   }
 
   // Skip false-positive UI comments about keyboard shortcuts (e.g. `// shortcut: Ctrl+K opens search`)
-  if (/^(?:ctrl|cmd|alt|shift|meta|opt|key|hotkey|горяч[а-яё]+\s+клавиш)/i.test(cleaned) && !TRIGGER_HINT_RE.test(cleaned)) {
+  if (/^(?:(?:ctrl|cmd|alt|shift|meta|opt)\s*[+-]|(?:key|hotkey)(?![a-zA-Z0-9_]|-value\b)|горяч[а-яё]+\s+клавиш)/i.test(cleaned) && !TRIGGER_HINT_RE.test(cleaned)) {
     return { ceiling: '', upgradeTrigger: '', hasTrigger: false, isNonDeferralNote: true };
   }
 
@@ -97,7 +97,7 @@ export function extractFileShortcutMarkers(relFile = '', content = '', { marker 
   const text = typeof content === 'string' ? content : '';
   if (!text) return [];
   const cleanMark = String(marker || '').trim().toLowerCase();
-  if (!cleanMark && !text.includes('shortcut:') && !text.includes('ponytail:') && !text.includes('SHORTCUT:') && !text.includes('PONYTAIL:')) {
+  if (!cleanMark && !/\b(?:shortcut|ponytail)\s*:/i.test(text)) {
     return [];
   }
 

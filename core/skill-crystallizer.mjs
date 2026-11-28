@@ -118,7 +118,8 @@ export function sanitizeSlug(raw = '') {
 }
 
 function parseFrontmatter(content) {
-  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  const cleanContent = String(content || '').replace(/^\uFEFF/, '');
+  const match = cleanContent.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   if (!match) return { name: '', description: '' };
   const raw = match[1];
   let name = '';
@@ -147,8 +148,16 @@ function parseFrontmatter(content) {
       }
       i = j - 1;
       val = folded ? block.filter(Boolean).join(' ').replace(/\s+/g, ' ').trim() : block.join('\n').trim();
+    } else if (rawVal.startsWith('"') && rawVal.endsWith('"') && rawVal.length >= 2) {
+      try {
+        val = String(JSON.parse(rawVal)).trim();
+      } catch {
+        val = rawVal.slice(1, -1).trim();
+      }
+    } else if (rawVal.startsWith("'") && rawVal.endsWith("'") && rawVal.length >= 2) {
+      val = rawVal.slice(1, -1).replace(/''/g, "'").trim();
     } else {
-      val = rawVal.replace(/^['"]|['"]$/g, '').trim();
+      val = rawVal.trim();
     }
     if (key === 'name') name = val;
     if (key === 'description') description = val;
@@ -157,8 +166,9 @@ function parseFrontmatter(content) {
 }
 
 function parseSkillSections(content) {
-  const frontmatter = parseFrontmatter(content);
-  const body = content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '');
+  const cleanContent = String(content || '').replace(/^\uFEFF/, '');
+  const frontmatter = parseFrontmatter(cleanContent);
+  const body = cleanContent.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '');
 
   const triggers = [];
   const invariants = [];
@@ -603,7 +613,7 @@ export function listCrystallizedSkills(customRoot = '', options = {}) {
  * @returns {{ matchType: 'exact'|'semantic'|'overlap', skill: object } | null}
  */
 export function findMatchingExistingSkill(slug, triggers = [], customRoot = '', options = {}) {
-  const skills = listCrystallizedSkills(customRoot);
+  const skills = listCrystallizedSkills(customRoot, options);
   const targetSlug = sanitizeSlug(slug);
   const matchesSlug = (skillObj, candSlug) => {
     const rawCand = String(candSlug || '').trim().toLowerCase();
