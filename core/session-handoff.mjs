@@ -20,10 +20,13 @@ const getMirrorFile = () => join(getCacheDir(), 'session-handoff.json');
 
 function normWsPath(ws = '') {
   if (!ws || typeof ws !== 'string') return '';
+  const isWin = process.platform === 'win32';
   try {
-    return resolve(ws).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    const normalized = resolve(ws).replace(/\\/g, '/').replace(/\/+$/, '');
+    return isWin ? normalized.toLowerCase() : normalized;
   } catch {
-    return ws.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    const normalized = ws.replace(/\\/g, '/').replace(/\/+$/, '');
+    return isWin ? normalized.toLowerCase() : normalized;
   }
 }
 
@@ -165,13 +168,39 @@ function normalizeDisplayPath(filePath, workspaceRoot = '') {
   if (!filePath) return '';
   if (workspaceRoot) {
     try {
-      const rel = relative(workspaceRoot, filePath).replace(/\\/g, '/');
+      const targetPath = isAbsolute(filePath) ? filePath : resolve(workspaceRoot, filePath);
+      const rel = relative(workspaceRoot, targetPath).replace(/\\/g, '/');
       if (!rel.startsWith('..') && !isAbsolute(rel)) {
-        return rel;
+        return rel || basename(filePath);
       }
     } catch {}
   }
   return basename(filePath);
+}
+
+function hydrateStateFromMirror(state, mirror) {
+  if (!mirror || typeof mirror !== 'object') return state;
+  const s = state && typeof state === 'object' ? state : createInitialState();
+  return {
+    ...mirror,
+    ...s,
+    workspaceRoot: s.workspaceRoot || mirror.workspaceRoot || '',
+    lastConvoId: s.lastConvoId || mirror.lastConvoId || '',
+    lastDomain: (s.lastDomain && s.lastDomain !== 'general') ? s.lastDomain : (mirror.lastDomain || s.lastDomain || 'general'),
+    updatedAt: s.updatedAt || mirror.updatedAt || null,
+    recentGoals: Array.isArray(s.recentGoals) && s.recentGoals.length > 0
+      ? s.recentGoals
+      : (Array.isArray(mirror.recentGoals) ? mirror.recentGoals : []),
+    touchedFiles: Array.isArray(s.touchedFiles) && s.touchedFiles.length > 0
+      ? s.touchedFiles
+      : (Array.isArray(mirror.touchedFiles) ? mirror.touchedFiles : []),
+    rationales: Array.isArray(s.rationales) && s.rationales.length > 0
+      ? s.rationales
+      : (Array.isArray(mirror.rationales) ? mirror.rationales : []),
+    pinnedDecisions: Array.isArray(s.pinnedDecisions) && s.pinnedDecisions.length > 0
+      ? s.pinnedDecisions
+      : (Array.isArray(mirror.pinnedDecisions) ? mirror.pinnedDecisions : []),
+  };
 }
 
 function isLiveNonEphemeralWorkspace(wsPath = '') {
@@ -312,6 +341,9 @@ export function recordHandoffGoal(opts = {}) {
   ) {
     return getSessionHandoff(workspaceRoot, { createDir: false });
   }
+  if (workspaceRoot && !resolveValidWorkspaceDir(workspaceRoot)) {
+    return createInitialState();
+  }
 
   let cleanPrompt = redactSecretsInText(userPrompt)
     .replace(/\r?\n/g, ' ')
@@ -331,8 +363,8 @@ export function recordHandoffGoal(opts = {}) {
     let state = current && typeof current === 'object' ? current : createInitialState();
     if ((!state.recentGoals || state.recentGoals.length === 0) && primaryPath !== mirrorFile) {
       const mirror = readWorkspaceMirrorFallback(normWs);
-      if (mirror?.recentGoals?.length > 0) {
-        state = { ...mirror, ...state };
+      if (mirror) {
+        state = hydrateStateFromMirror(state, mirror);
       }
     }
 
@@ -397,6 +429,9 @@ export function recordHandoffAction(rawOpts = {}) {
   ) {
     return getSessionHandoff(workspaceRoot, { createDir: false });
   }
+  if (workspaceRoot && !resolveValidWorkspaceDir(workspaceRoot)) {
+    return createInitialState();
+  }
   const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf']);
   if (UNSAFE_KEYS.has(filePath.trim())) return;
 
@@ -420,8 +455,8 @@ export function recordHandoffAction(rawOpts = {}) {
     let state = current && typeof current === 'object' ? current : createInitialState();
     if ((!state.touchedFiles || state.touchedFiles.length === 0) && primaryPath !== mirrorFile) {
       const mirror = readWorkspaceMirrorFallback(normWs);
-      if (mirror?.touchedFiles?.length > 0 || mirror?.rationales?.length > 0) {
-        state = { ...mirror, ...state };
+      if (mirror) {
+        state = hydrateStateFromMirror(state, mirror);
       }
     }
 
@@ -544,6 +579,9 @@ export function recordUserDecision(rawOpts = {}) {
   ) {
     return getSessionHandoff(workspaceRoot, { createDir: false });
   }
+  if (workspaceRoot && !resolveValidWorkspaceDir(workspaceRoot)) {
+    return createInitialState();
+  }
   const now = new Date().toISOString();
   const decisionItem = {
     category: cleanCat,
@@ -560,6 +598,12 @@ export function recordUserDecision(rawOpts = {}) {
 
   const updater = (current) => {
     let state = current && typeof current === 'object' ? current : createInitialState();
+    if ((!state.pinnedDecisions || state.pinnedDecisions.length === 0) && primaryPath !== mirrorFile) {
+      const mirror = readWorkspaceMirrorFallback(normWs);
+      if (mirror) {
+        state = hydrateStateFromMirror(state, mirror);
+      }
+    }
     let decisions = Array.isArray(state.pinnedDecisions) ? state.pinnedDecisions : [];
     decisions = decisions.filter((d) => d && String(d.question || '').trim().toLowerCase() !== normQ);
     decisions.unshift(decisionItem);
@@ -634,7 +678,7 @@ export function getPinnedDecisions(workspaceRoot = '') {
  */
 export function getSessionHandoff(workspaceRoot = '', { createDir = true } = {}) {
   const isEphemeral = isEphemeralTestWorkspace(workspaceRoot);
-  if (workspaceRoot && !isEphemeral && !resolveValidWorkspaceDir(workspaceRoot)) {
+  if (workspaceRoot && !resolveValidWorkspaceDir(workspaceRoot)) {
     return createInitialState();
   }
 
@@ -644,6 +688,12 @@ export function getSessionHandoff(workspaceRoot = '', { createDir = true } = {})
   let state = safeReadJsonSync(primaryPath, createInitialState);
 
   if (
+    primaryPath === mirrorFile &&
+    normWs &&
+    normWsPath(state?.workspaceRoot || '') !== normWs
+  ) {
+    state = readWorkspaceMirrorFallback(normWs) || createInitialState();
+  } else if (
     !isEphemeral &&
     primaryPath === mirrorFile &&
     state?.workspaceRoot &&
@@ -830,6 +880,17 @@ function detectProjectPassport(targetDir) {
  * @returns {{ version: number, name: string, stack: string, entrypoints: string[], invariants: string[], updatedAt: string|null }}
  */
 export function getOrBuildProjectPassport(workspaceRoot = '', { createDir = true } = {}) {
+  if (workspaceRoot && !resolveValidWorkspaceDir(workspaceRoot)) {
+    return {
+      version: 1,
+      name: '',
+      stack: '',
+      entrypoints: [],
+      invariants: [],
+      decisions: [],
+      updatedAt: new Date().toISOString()
+    };
+  }
   const passportPath = getPassportPath(workspaceRoot, { createDir });
   const existing = safeReadJsonSync(passportPath, null);
   if (existing && existing.stack) {
@@ -904,6 +965,17 @@ export function getOrBuildProjectPassport(workspaceRoot = '', { createDir = true
 export function updateProjectPassport(rawOpts = {}) {
   const { workspaceRoot = '', stack = '', entrypoints = [], invariants = [] } =
     rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
+  if (workspaceRoot && !resolveValidWorkspaceDir(workspaceRoot)) {
+    return {
+      version: 1,
+      name: '',
+      stack: '',
+      entrypoints: [],
+      invariants: [],
+      decisions: [],
+      updatedAt: new Date().toISOString()
+    };
+  }
   const targetDir = workspaceRoot || process.cwd();
   if (!isEphemeralTestWorkspace(targetDir) && Boolean(process.env.NODE_TEST_CONTEXT)) {
     return getOrBuildProjectPassport(workspaceRoot);
@@ -1077,11 +1149,44 @@ export function formatHandoffForSessionStart(workspaceRoot = '', currentConversa
  * @param {string} [workspaceRoot='']
  */
 export function clearSessionHandoff(workspaceRoot = '') {
-  const primaryPath = getStoragePath(workspaceRoot);
   const mirrorFile = getMirrorFile();
   const normWs = normWsPath(workspaceRoot);
-  ensureCacheDir();
   const emptyState = createInitialState();
+  const validWs = workspaceRoot ? resolveValidWorkspaceDir(workspaceRoot) : '';
+
+  if (workspaceRoot && !validWs) {
+    if (existsSync(mirrorFile)) {
+      updateJsonAtomicSync(mirrorFile, createInitialState, (cur) => {
+        const prevMap = cur && cur.workspaces && typeof cur.workspaces === 'object' && !Array.isArray(cur.workspaces)
+          ? { ...cur.workspaces }
+          : {};
+        if (normWs) delete prevMap[normWs];
+        for (const k of Object.keys(prevMap)) {
+          if (isEphemeralTestWorkspace(k) && !existsSync(k)) {
+            delete prevMap[k];
+          }
+        }
+        if (
+          cur &&
+          cur.workspaceRoot &&
+          normWsPath(cur.workspaceRoot) !== normWs &&
+          resolveValidWorkspaceDir(cur.workspaceRoot)
+        ) {
+          const preservedTop = { ...cur };
+          delete preservedTop.workspaces;
+          return { ...preservedTop, workspaces: prevMap };
+        }
+        const bestReal = Object.values(prevMap)
+          .filter((w) => w && typeof w === 'object' && isLiveNonEphemeralWorkspace(w.workspaceRoot))
+          .sort((a, b) => Date.parse(b?.updatedAt || '') - Date.parse(a?.updatedAt || ''))[0];
+        return bestReal ? { ...bestReal, workspaces: prevMap } : { ...emptyState, workspaces: prevMap };
+      });
+    }
+    return;
+  }
+
+  const primaryPath = getStoragePath(workspaceRoot);
+  ensureCacheDir();
   atomicWriteJsonSync(primaryPath, emptyState);
   if (primaryPath !== mirrorFile && existsSync(mirrorFile)) {
     updateJsonAtomicSync(mirrorFile, createInitialState, (cur) => {

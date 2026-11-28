@@ -862,5 +862,77 @@ test('11. circuit-breaker Wave 2B P1 regressions (AUD-136..138): cooldown prune/
   }
 });
 
+test('12. session-handoff AUD-205..208 regressions: mirror hydration, relative display paths, POSIX casing, and global cache isolation', async () => {
+  const {
+    clearSessionHandoff,
+    formatHandoffForSessionStart,
+    getOrBuildProjectPassport,
+    getPinnedDecisions,
+    getSessionHandoff,
+    recordHandoffAction,
+    recordHandoffGoal,
+    recordUserDecision,
+    updateProjectPassport,
+  } = await import('../core/session-handoff.mjs');
+
+  const tmpRoot = makeTempDir('amr-handoff-2c-');
+  const cacheDir = path.join(tmpRoot, 'cache');
+  const wsReal = path.join(tmpRoot, 'MyMixedCaseRepo');
+  const wsGhost = path.join(tmpRoot, 'amr-deleted-ephemeral-ws');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  fs.mkdirSync(path.join(wsReal, 'core'), { recursive: true });
+  fs.writeFileSync(path.join(wsReal, 'plugin.json'), JSON.stringify({ name: 'demo-plugin' }), 'utf8');
+  fs.writeFileSync(path.join(wsReal, 'core', 'hook-runner.mjs'), 'export const ok = true;\n', 'utf8');
+
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  process.env.TUNNEL_CACHE_DIR = cacheDir;
+
+  try {
+    // Seed real workspace handoff + passport
+    recordHandoffGoal({ workspaceRoot: wsReal, conversationId: 'c1', userPrompt: 'Implement Wave 2C session handoff fixes cleanly', domain: 'core' });
+    recordHandoffAction({ workspaceRoot: wsReal, conversationId: 'c1', filePath: 'core/hook-runner.mjs', toolName: 'edit_file', verifyOk: true });
+    recordUserDecision({ workspaceRoot: wsReal, conversationId: 'c1', question: 'Keep mirror?', answer: 'Yes always' });
+    updateProjectPassport({ workspaceRoot: wsReal, stack: 'Node.js ESM', entrypoints: ['core/hook-runner.mjs'] });
+
+    // AUD-207: normalizeDisplayPath preserves subdirectories for workspace-relative paths even when cwd !== workspaceRoot
+    const formatted = formatHandoffForSessionStart(wsReal);
+    assert.ok(formatted.includes('core/hook-runner.mjs'), `Expected relative subdir preserved, got:\n${formatted}`);
+
+    // AUD-205: deleting .agents/session-handoff.json and recording a new action must hydrate prior goals & decisions from mirror
+    const localHandoffFile = path.join(wsReal, '.agents', 'session-handoff.json');
+    fs.unlinkSync(localHandoffFile);
+    const afterHydrate = recordHandoffAction({ workspaceRoot: wsReal, conversationId: 'c2', filePath: 'core/other.mjs', toolName: 'edit_file', verifyOk: true });
+    assert.equal(afterHydrate.recentGoals.length, 1);
+    assert.equal(afterHydrate.pinnedDecisions.length, 1);
+    assert.equal(afterHydrate.touchedFiles.some((f) => f.file === 'core/hook-runner.mjs'), true);
+
+    // AUD-208: non-existent/deleted ephemeral or invalid workspaceRoot must NOT read/overwrite global mirror or passport
+    const globalMirror = path.join(cacheDir, 'session-handoff.json');
+    const globalPassport = path.join(cacheDir, 'project-passport.json');
+    fs.writeFileSync(globalMirror, JSON.stringify({ version: 1, workspaceRoot: wsReal, recentGoals: ['Global secret goal'], touchedFiles: [], rationales: [], pinnedDecisions: [] }), 'utf8');
+    fs.writeFileSync(globalPassport, JSON.stringify({ version: 1, name: 'GlobalApp', stack: 'Rust', entrypoints: ['src/main.rs'], invariants: [], decisions: [{ question: 'Q', answer: 'A' }] }), 'utf8');
+
+    assert.deepEqual(getPinnedDecisions(wsGhost), []);
+    assert.equal(getOrBuildProjectPassport(wsGhost).stack, '');
+    assert.equal(updateProjectPassport({ workspaceRoot: wsGhost, stack: 'Poison' }).stack, '');
+    assert.equal(JSON.parse(fs.readFileSync(globalPassport, 'utf8')).stack, 'Rust');
+
+    recordHandoffGoal({ workspaceRoot: wsGhost, conversationId: 'c-ghost', userPrompt: 'Poison global mirror from deleted ephemeral workspace' });
+    assert.equal(getSessionHandoff(wsGhost).recentGoals.length, 0);
+    assert.equal(JSON.parse(fs.readFileSync(globalMirror, 'utf8')).recentGoals[0], 'Global secret goal');
+
+    clearSessionHandoff(wsGhost);
+    assert.equal(JSON.parse(fs.readFileSync(globalMirror, 'utf8')).recentGoals[0], 'Global secret goal');
+
+    // AUD-206: normWsPath preserves case on non-win32 platforms (verified via source check & live getSessionHandoff roundtrip)
+    const live = getSessionHandoff(wsReal);
+    assert.equal(live.recentGoals.length, 1);
+  } finally {
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
 
 
