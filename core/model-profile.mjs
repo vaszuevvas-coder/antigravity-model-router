@@ -664,12 +664,13 @@ export function peekOrchestratorAnnotationState(transcriptPath = '', conversatio
 }
 
 function scanTranscriptModelState(lines, scanState) {
+  if (scanState.stoppedAtPriorStandaloneSwitch) return;
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i].trim();
     if (!line) continue;
     if (
       /"name"\s*:\s*"exit_plan_mode"/.test(line) ||
-      (line.includes('[plan review') &&
+      (/\[plan review(?:\s+due)?\]/i.test(line) &&
         (line.includes('"SYSTEM_MESSAGE"') || line.includes('"USER_INPUT"') || line.includes('"EPHEMERAL_MESSAGE"')))
     ) {
       scanState.sawPlanExecuteMarker = true;
@@ -702,7 +703,8 @@ function scanTranscriptModelState(lines, scanState) {
       const found = extractModelSelectionFromText(step.content);
       if (found) {
         const parsed = normalizeModelProfile(found);
-        if (!scanState.latestParsed) {
+        const hadLatest = Boolean(scanState.latestParsed);
+        if (!hadLatest) {
           scanState.latestSelectionRaw = found;
           scanState.latestParsed = parsed;
         }
@@ -711,6 +713,11 @@ function scanTranscriptModelState(lines, scanState) {
             scanState.sawHydrogenUnderPlanner = true;
           }
           scanState.pendingHydrogenStep = false;
+        }
+        if (hadLatest && !parsed.isOrchestrator && (parsed.isHydrogen || parsed.isFlash)) {
+          scanState.pendingHydrogenStep = false;
+          scanState.stoppedAtPriorStandaloneSwitch = true;
+          break;
         }
       }
     } catch {}
@@ -807,6 +814,7 @@ export function peekActiveModelFromTranscript(transcriptPath = '', conversationI
       sawPlanExecuteMarker: false,
       pendingHydrogenStep: false,
       sawHydrogenUnderPlanner: false,
+      stoppedAtPriorStandaloneSwitch: false,
     };
     const shouldStopEarly = () =>
       Boolean(
@@ -815,7 +823,8 @@ export function peekActiveModelFromTranscript(transcriptPath = '', conversationI
             scanState.latestParsed.isOrchestrator ||
             !(scanState.latestParsed.isNeon || scanState.latestParsed.isCarbon || scanState.latestParsed.isArgon) ||
             scanState.sawPlanExecuteMarker ||
-            scanState.sawHydrogenUnderPlanner)
+            scanState.sawHydrogenUnderPlanner ||
+            scanState.stoppedAtPriorStandaloneSwitch)
       );
 
     // Bounded reverse tail scan (<= 512KB) + 64KB head fallback for very long sessions
@@ -861,7 +870,7 @@ export function peekActiveModelFromTranscript(transcriptPath = '', conversationI
 
     const isOrchSession = annState.exists
       ? annState.planExecute === true
-      : Boolean(scanState.sawPlanExecuteMarker || scanState.sawHydrogenUnderPlanner || scanState.pendingHydrogenStep);
+      : Boolean(scanState.sawPlanExecuteMarker || scanState.sawHydrogenUnderPlanner);
 
     let resolvedProfile = normalizeModelProfile('');
     if (scanState.latestParsed) {
@@ -1158,6 +1167,13 @@ export function resolveEffectivePreTaskGatePolicy({
   }
 
   const rawThr = String(state.confirmThreshold || 'M').toUpperCase();
+  if (rawThr === 'OFF') {
+    return {
+      shouldAskModelGate: false,
+      effectiveThreshold: 'OFF',
+      orchestratorBypassSM: false,
+    };
+  }
   const gradeRank = { S: 1, M: 2, L: 3, XL: 4 };
   const thrRankMap = { ALL: 1, S: 1, M: 2, L: 3, XL: 4 };
 

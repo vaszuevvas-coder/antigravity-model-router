@@ -13,6 +13,7 @@ import {
   peekActiveModelFromTranscript,
   peekOrchestratorAnnotationState,
   resolveActiveModelProfile,
+  resolveEffectivePreTaskGatePolicy,
   resolveOptimalModelTargetRu,
 } from '../core/model-profile.mjs';
 import { estimateTaskGradeAndThinkingBudget } from '../core/tool-pruner.mjs';
@@ -881,6 +882,76 @@ test('Suite E: AUD-027 & AUD-024 (relative/ADS cloud credentials and PowerShell 
     const nestedEvil = checkCommandSecurity({ commandLine: 'powershell -Command "powershell -enc !bad!"', workspaceRoot: ws });
     assert.equal(nestedEvil.allow, false);
     assert.equal(nestedEvil.category, 'encoded_cmd');
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('Suite F: AUD-046 & AUD-047 (prevent false Orchestrator promotion and respect confirmThreshold=OFF)', () => {
+  const ws = makeTempDir('amr-mp-p1-');
+  try {
+    const sel = (fromModel, toModel) =>
+      `<USER_SETTINGS_CHANGE>\nThe user changed setting \`Model Selection\` from ${fromModel} to ${toModel}. No need to comment.\n</USER_SETTINGS_CHANGE>`;
+
+    // AUD-046 Case 1: earlier standalone Hydrogen PLANNER_RESPONSE without initial USER_SETTINGS_CHANGE
+    // followed by USER_SETTINGS_CHANGE -> Gemini 4 Neon (High) must NOT promote Neon to Orchestrator
+    const tr1 = path.join(ws, 'transcript-standalone-switch.jsonl');
+    fs.writeFileSync(tr1, [
+      JSON.stringify({ type: 'PLANNER_RESPONSE', model: 'gemini-4-hydrogen' }),
+      JSON.stringify({ type: 'USER_INPUT', content: sel('None', 'Gemini 4 Neon (High)') }),
+      JSON.stringify({ type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-high' }),
+    ].join('\n') + '\n', 'utf8');
+    const prof1 = peekActiveModelFromTranscript(tr1);
+    assert.equal(prof1.isNeon, true);
+    assert.equal(prof1.isOrchestrator, false, 'Earlier standalone Hydrogen must not promote later standalone Neon to Orchestrator');
+
+    // AUD-046 Case 2: earlier Orchestrator turn separated by standalone Hydrogen switch must NOT promote later standalone Neon
+    const tr2 = path.join(ws, 'transcript-orch-then-standalone.jsonl');
+    fs.writeFileSync(tr2, [
+      JSON.stringify({ type: 'TOOL_CALL', name: 'exit_plan_mode' }),
+      JSON.stringify({ type: 'USER_INPUT', content: sel('None', 'Gemini 4 Hydrogen (Medium)') }),
+      JSON.stringify({ type: 'PLANNER_RESPONSE', model: 'gemini-4-hydrogen' }),
+      JSON.stringify({ type: 'USER_INPUT', content: sel('Gemini 4 Hydrogen (Medium)', 'Gemini 4 Neon (High)') }),
+      JSON.stringify({ type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-high' }),
+    ].join('\n') + '\n', 'utf8');
+    const prof2 = peekActiveModelFromTranscript(tr2);
+    assert.equal(prof2.isNeon, true);
+    assert.equal(prof2.isOrchestrator, false, 'Older Orchestrator marker before standalone Hydrogen switch must not promote newer standalone Neon');
+
+    // AUD-046 Case 3: non-marker substring '[plan review notes]' in SYSTEM_MESSAGE must NOT promote
+    const tr3 = path.join(ws, 'transcript-false-marker.jsonl');
+    fs.writeFileSync(tr3, [
+      JSON.stringify({ type: 'SYSTEM_MESSAGE', content: 'Look at [plan review notes] section' }),
+      JSON.stringify({ type: 'USER_INPUT', content: sel('None', 'Gemini 4 Carbon (High)') }),
+    ].join('\n') + '\n', 'utf8');
+    const prof3 = peekActiveModelFromTranscript(tr3);
+    assert.equal(prof3.isCarbon, true);
+    assert.equal(prof3.isOrchestrator, false);
+
+    // Positive control: genuine Orchestrator (Neon planner + Hydrogen executor) still detected as Orchestrator
+    const tr4 = path.join(ws, 'transcript-real-orch.jsonl');
+    fs.writeFileSync(tr4, [
+      JSON.stringify({ type: 'USER_INPUT', content: sel('None', 'Gemini 4 Neon (High)') }),
+      JSON.stringify({ type: 'PLANNER_RESPONSE', model: 'gemini-4-hydrogen' }),
+    ].join('\n') + '\n', 'utf8');
+    const prof4 = peekActiveModelFromTranscript(tr4);
+    assert.equal(prof4.isOrchestrator, true);
+    assert.equal(prof4.plannerTier, 'neon');
+
+    // AUD-047: confirmThreshold='OFF' with confirmBeforeRun=true must disable Pre-Task Gate across S/M/L/XL
+    const orchProf = normalizeModelProfile('Orchestrator (Neon · High)');
+    for (const grade of ['S', 'M', 'L', 'XL']) {
+      const pol = resolveEffectivePreTaskGatePolicy({
+        state: { confirmBeforeRun: true, confirmThreshold: 'OFF', orchestratorSmartSynergy: true },
+        modelProfile: orchProf,
+        grade,
+      });
+      assert.deepEqual(pol, {
+        shouldAskModelGate: false,
+        effectiveThreshold: 'OFF',
+        orchestratorBypassSM: false,
+      });
+    }
   } finally {
     fs.rmSync(ws, { recursive: true, force: true });
   }
