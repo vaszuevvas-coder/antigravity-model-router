@@ -733,3 +733,141 @@ test('AUD-588 & AUD-589: resolvePanelOllamaVram skips inflation on server-reconc
   await Promise.all([pLow, pHigh]);
   assert.equal(gpuApiCalls.includes('unload'), false, 'Stale 4096 MB cap call must never unload model valid under 8192 MB cap');
 });
+
+test('AUD-596: reportClientDebugError prevents unhandledrejection loop and re-entrancy when sidecar is offline', async () => {
+  const layoutSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/04-sentinel-layout.js'), 'utf8');
+  let fetchCalls = 0;
+  let unhandledFired = 0;
+  let rejectFetch = null;
+
+  const ctx = vm.createContext({
+    Date,
+    String,
+    JSON,
+    Promise,
+    _clientErrorWindowStart: 0,
+    _clientErrorLogCount: 0,
+    panelFetch() {
+      fetchCalls += 1;
+      return new Promise((_, reject) => {
+        rejectFetch = reject;
+      });
+    },
+  });
+
+  const blockErr = extractJsBlock(layoutSrc, /let _clientErrorReporting = false;/, /\n\s*\(function initChangelogAndDebugModals/);
+  vm.runInContext(blockErr, ctx);
+
+  const onUnhandled = () => { unhandledFired += 1; };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    ctx.reportClientDebugError('window_error', 'boom 1');
+    // Second call while first is in flight must be ignored by re-entrancy guard
+    ctx.reportClientDebugError('unhandled_rejection', 'boom 2');
+    assert.equal(fetchCalls, 1);
+    rejectFetch(new Error('Sidecar offline'));
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(unhandledFired, 0, 'Offline /api/debug/client-log failure must never emit unhandledRejection');
+
+    // After settling, reporting is unblocked again
+    ctx.reportClientDebugError('window_error', 'boom 3');
+    assert.equal(fetchCalls, 2);
+    rejectFetch(new Error('Still offline'));
+    await new Promise((r) => setTimeout(r, 20));
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});
+
+test('AUD-602 & AUD-603: syncGuardDockFromSentinel updates _lastGuardPulse.bugs and workspace switch resets Guard Dock epoch & busy flag', async () => {
+  const dockSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/04b-guard-dock.js'), 'utf8');
+
+  let resolveAuditA = null;
+  let resolvePulseA = null;
+  const ctx = vm.createContext({
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Math,
+    JSON,
+    Promise,
+    console,
+    document: {
+      body: { getAttribute: () => 'full' },
+      getElementById: () => null,
+      querySelectorAll: () => [],
+    },
+    _lastNormalizedSentinelFindings: [{ id: 's1', severity: 'error' }],
+    _lastSentinelAlertCounts: { errs: 1, warns: 0, bugbot: 0 },
+    _latestWiretapFault: null,
+    _sentinelActionBusy: false,
+    currentState: {},
+    lastPayloadCache: {
+      wiretapFaults: [],
+      guardPulse: { bugs: { sentinelErrors: 1, sentinelWarnings: 0, bugBotCount: 0, wiretapCount: 0 } },
+    },
+    L(ru, en) { return en; },
+    flashStatus() {},
+    renderSentinelStatus() {},
+    renderWiretapAndQuota() {},
+    syncFullLeftRailStickyOffset() {},
+    gdBuildDrawerModel() { return { title: 'Bugs', count: 0, rows: [] }; },
+    renderGuardDrawer() {},
+    syncFullGuardActivePill() {},
+    panelFetch(url) {
+      if (String(url).startsWith('/api/guard-audit')) {
+        return new Promise((r) => {
+          resolveAuditA = () => r({
+            ok: true,
+            json: async () => ({
+              ok: true,
+              guardPulse: { bugs: { sentinelErrors: 9, sentinelWarnings: 0, bugBotCount: 0, wiretapCount: 0 } },
+            }),
+          });
+        });
+      }
+      if (String(url).startsWith('/api/guard-pulse')) {
+        return new Promise((r) => {
+          resolvePulseA = () => r({
+            ok: true,
+            json: async () => ({
+              ok: true,
+              guardPulse: { bugs: { sentinelErrors: 7, sentinelWarnings: 0, bugBotCount: 0, wiretapCount: 0 } },
+            }),
+          });
+        });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ ok: true }) });
+    },
+  });
+
+  const blockHead = extractJsBlock(dockSrc, /const GUARD_TABS =/, /\n\s*function gdMakeActionBtn/);
+  const blockActions = extractJsBlock(dockSrc, /async function runGuardAudit\(scope\)/, /\n\s*function fixGuardItemInChat/);
+  vm.runInContext(
+    blockHead + '\n' + blockActions + '\nthis.__getAuditBusy = () => _gdAuditBusy;\nthis.__getPulse = () => _lastGuardPulse;\nthis.__setPulse = (p) => { _lastGuardPulse = p; };',
+    ctx
+  );
+
+  // AUD-602: clearing Sentinel findings syncs _lastGuardPulse.bugs counts so Bugs bucket drops to 0 immediately
+  ctx.__setPulse({ bugs: { sentinelErrors: 2, sentinelWarnings: 1, bugBotCount: 1, wiretapCount: 1 } });
+  ctx._lastNormalizedSentinelFindings = [];
+  ctx._lastSentinelAlertCounts = { errs: 0, warns: 0, bugbot: 0 };
+  ctx.syncGuardDockFromSentinel([], { errs: 0, warns: 0, bugbot: 0 });
+  const buckets = ctx.gdGetComputedBuckets();
+  assert.equal(buckets.bugs.count, 0, 'Bugs count must drop to 0 immediately after Sentinel clear');
+
+  // AUD-603: Workspace switch resets _gdAuditBusy and discards stale wsA audit & pulse responses
+  const auditA = ctx.runGuardAudit('bugs');
+  assert.equal(ctx.__getAuditBusy(), true);
+  const pulseA = ctx.refreshGuardPulseSilent(true);
+
+  ctx.resetGuardDockTransientState();
+  assert.equal(ctx.__getAuditBusy(), false, 'Workspace switch must clear _gdAuditBusy');
+
+  resolveAuditA();
+  resolvePulseA();
+  await Promise.all([auditA, pulseA]);
+  assert.equal(ctx.__getPulse(), null, 'Stale wsA responses must not repopulate _lastGuardPulse after workspace switch');
+});

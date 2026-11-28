@@ -1062,7 +1062,7 @@
         case 'toggleBgTasksList': toggleBgTasksList(arg, actionEl); break;
         case 'toggleBgTasksShowAll': toggleBgTasksShowAll(arg, actionEl); break;
         case 'resetStaleProgressChats': resetStaleProgressChats(arg); break;
-        case 'dismissLastCompletedTask': dismissLastCompletedTask(); break;
+        case 'dismissLastCompletedTask': dismissLastCompletedTask(actionEl.getAttribute('data-cid') || arg); break;
         case 'toggleRecentCompletedPopover': toggleRecentCompletedPopover(actionEl); break;
         case 'clearRecentCompletedTasks': clearRecentCompletedTasks(); break;
         case 'focusWaitingProgressChat': focusWaitingProgressChat(actionEl.getAttribute('data-cid') || arg); break;
@@ -3848,7 +3848,10 @@
       }
     }
 
+    let _clientErrorReporting = false;
+
     function reportClientDebugError(eventName, errMsg, metaObj) {
+      if (typeof _clientErrorReporting === 'boolean' && _clientErrorReporting) return;
       const now = Date.now();
       if (now - _clientErrorWindowStart > 60000) {
         _clientErrorWindowStart = now;
@@ -3856,8 +3859,9 @@
       }
       if (_clientErrorLogCount >= 10) return;
       _clientErrorLogCount += 1;
+      if (typeof _clientErrorReporting === 'boolean') _clientErrorReporting = true;
       try {
-        void panelFetch('/api/debug/client-log', {
+        Promise.resolve(panelFetch('/api/debug/client-log', {
           method: 'POST',
           body: JSON.stringify({
             level: 'error',
@@ -3865,8 +3869,14 @@
             message: String(errMsg || 'Unknown UI error').slice(0, 600),
             meta: metaObj || undefined,
           }),
-        });
-      } catch {}
+        }))
+          .catch(function () {})
+          .finally(function () {
+            if (typeof _clientErrorReporting === 'boolean') _clientErrorReporting = false;
+          });
+      } catch {
+        if (typeof _clientErrorReporting === 'boolean') _clientErrorReporting = false;
+      }
     }
 
     (function initChangelogAndDebugModals() {

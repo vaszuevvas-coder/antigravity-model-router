@@ -8,6 +8,8 @@
     let _gdDismissedBugsSig = '';
     let _gdAuditBusy = false;
     let _gdOpenMenu = null;
+    let _gdResetEpoch = 0;
+    let _gdPulseReqSeq = 0;
 
     function gdEsc(str) {
       return typeof escapeHtml === 'function'
@@ -212,6 +214,26 @@
 
     function syncGuardDockFromSentinel(normalizedFindings, counts) {
       const list = Array.isArray(normalizedFindings) ? normalizedFindings : [];
+      const cObj = (counts && typeof counts === 'object')
+        ? counts
+        : ((typeof _lastSentinelAlertCounts === 'object' && _lastSentinelAlertCounts) ? _lastSentinelAlertCounts : { errs: 0, warns: 0, bugbot: 0 });
+      if (_lastGuardPulse && typeof _lastGuardPulse === 'object') {
+        if (!_lastGuardPulse.bugs || typeof _lastGuardPulse.bugs !== 'object') {
+          _lastGuardPulse.bugs = {};
+        }
+        _lastGuardPulse.bugs.sentinelErrors = Math.max(0, Number(cObj.errs || 0));
+        _lastGuardPulse.bugs.sentinelWarnings = Math.max(0, Number(cObj.warns || 0));
+        _lastGuardPulse.bugs.bugBotCount = Math.max(0, Number(cObj.bugbot || 0));
+        if (
+          typeof lastPayloadCache === 'object' &&
+          lastPayloadCache &&
+          Array.isArray(lastPayloadCache.wiretapFaults) &&
+          lastPayloadCache.wiretapFaults.length === 0 &&
+          (typeof _latestWiretapFault === 'undefined' || !_latestWiretapFault)
+        ) {
+          _lastGuardPulse.bugs.wiretapCount = 0;
+        }
+      }
       const sig = gdComputeBugsSig();
       if (list.length > 0) {
         if (!_gdActiveTab.lite && sig !== _gdDismissedBugsSig) {
@@ -280,6 +302,9 @@
     }
 
     function resetGuardDockTransientState() {
+      if (typeof _gdResetEpoch === 'number') _gdResetEpoch += 1;
+      if (typeof _gdPulseReqSeq === 'number') _gdPulseReqSeq += 1;
+      _gdAuditBusy = false;
       _lastGuardPulse = null;
       _gdDismissedBugsSig = '';
       _gdAutoOpenedBugsLite = false;
@@ -603,6 +628,7 @@
 
     async function runGuardAudit(scope) {
       if (_gdAuditBusy) return;
+      const epoch = typeof _gdResetEpoch === 'number' ? _gdResetEpoch : 0;
       const targetScope = (typeof scope === 'string' && scope.trim()) ? scope.trim().toLowerCase() : 'all';
       closeAllGuardMenus();
       _gdAuditBusy = true;
@@ -616,7 +642,9 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ scope: targetScope }),
         });
+        if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
         const data = await res.json();
+        if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
         if (!res || !res.ok || !data || data.ok === false) {
           throw new Error((data && data.error) || L('Ошибка комплексной проверки', 'Guard audit failed'));
         }
@@ -639,18 +667,26 @@
         }
         flashStatus(L('Проверка защиты завершена ✓', 'Guard audit completed ✓'));
       } catch (err) {
+        if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
         console.error(err);
         flashStatus(L('Ошибка проверки защиты!', 'Guard audit error!'));
       } finally {
-        _gdAuditBusy = false;
-        syncGuardScanButtons();
+        if (typeof _gdResetEpoch !== 'number' || epoch === _gdResetEpoch) {
+          _gdAuditBusy = false;
+          syncGuardScanButtons();
+        }
       }
     }
 
     async function refreshGuardPulseSilent(force) {
+      const epoch = typeof _gdResetEpoch === 'number' ? _gdResetEpoch : 0;
+      const reqSeq = (typeof _gdPulseReqSeq === 'number' ? _gdPulseReqSeq : 0) + 1;
+      if (typeof _gdPulseReqSeq === 'number') _gdPulseReqSeq = reqSeq;
       try {
         const res = await panelFetch('/api/guard-pulse' + (force ? '?force=1' : ''), { method: 'GET' });
+        if (typeof _gdResetEpoch === 'number' && (epoch !== _gdResetEpoch || reqSeq !== _gdPulseReqSeq)) return;
         const data = await res.json();
+        if (typeof _gdResetEpoch === 'number' && (epoch !== _gdResetEpoch || reqSeq !== _gdPulseReqSeq)) return;
         if (res && res.ok && data && data.ok && data.guardPulse) {
           if (lastPayloadCache) lastPayloadCache.guardPulse = data.guardPulse;
           renderGuardDock(data.guardPulse);
@@ -659,6 +695,7 @@
     }
 
     async function evolveAllInstinctsFromDock() {
+      const epoch = typeof _gdResetEpoch === 'number' ? _gdResetEpoch : 0;
       try {
         flashStatus(L('Создаём навыки из готовых инстинктов…', 'Promoting ready instincts to skills…'));
         const res = await panelFetch('/api/instincts/evolve-all', {
@@ -666,7 +703,9 @@
           headers: { 'Content-Type': 'application/json' },
           body: '{}',
         });
+        if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
         const data = await res.json();
+        if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
         if (!res || !res.ok || !data || data.ok === false) {
           throw new Error((data && data.error) || L('Ошибка создания навыков', 'Evolution failed'));
         }
@@ -679,9 +718,11 @@
         } else {
           await refreshGuardPulseSilent(true);
         }
+        if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
         flashStatus(L('Создано навыков из инстинктов: ' + Number(data.promotedCount || 0) + ' ✓', 'Skills promoted from instincts: ' + Number(data.promotedCount || 0) + ' ✓'));
         if (typeof refreshAll === 'function') void refreshAll({ silent: true });
       } catch (err) {
+        if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
         flashStatus((err && err.message) || L('Не удалось создать навыки из инстинктов', 'Failed to promote ready instincts'));
       }
     }
