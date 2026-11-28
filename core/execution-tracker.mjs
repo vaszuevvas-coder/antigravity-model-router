@@ -29,9 +29,16 @@ export const UNSAFE_KEYS = new Set([
   '__proto__',
   'constructor',
   'prototype',
-  'toString',
-  'valueOf',
-  'hasOwnProperty',
+  'tostring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  'tolocalestring',
+  '__definegetter__',
+  '__definesetter__',
+  '__lookupgetter__',
+  '__lookupsetter__',
 ]);
 
 /**
@@ -90,7 +97,7 @@ export function extractFaultFrame(errorText = '', workspaceRoot = '') {
 
   const pyPattern = /File\s+"([^"]+)",\s+line\s+(\d+)/i;
   const jsPattern =
-    /(?:(?:at\s+.*?\(?|in\s+|[\s(])|^)(?:file:\/\/\/)?([a-zA-Z]:[\\/][^\s():]+|\.?[\\/][^\s():]+|[a-zA-Z0-9_.\-\/\\]+\.(?:mjs|cjs|js|ts|tsx|py|go|rs|json)):(\d+)(?::\d+)?\)?/i;
+    /(?:(?:at\s+.*?\(?|in\s+|[\s(])|^)((?:file:\/\/(?:\/?[a-zA-Z]:)?[^\s():]+)|(?:[a-zA-Z]:[\\/][^\s():]+)|(?:\.?[\\/][^\s():]+)|(?:[a-zA-Z0-9_.\-\/\\]+\.(?:mjs|cjs|js|ts|tsx|py|go|rs|json))):(\d+)(?::\d+)?\)?/i;
 
   const lines = errorText.split(/\r?\n/);
   for (const line of lines) {
@@ -246,9 +253,11 @@ export function recordTaskStep({
     const now = Date.now();
     state.tasks = pruneTrackerTasks(state.tasks || {}, now);
 
-    const task = state.tasks[scopeKey] || {
+    const existingTask = Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null;
+    const task = existingTask || {
       edited: {},
       pendingDependents: [],
+      brokenDependentsByProvider: {},
       brokenContractAlert: '',
       faultFrame: '',
       dirty: false,
@@ -267,6 +276,9 @@ export function recordTaskStep({
     if (!Array.isArray(task.inspectedFiles)) task.inspectedFiles = [];
     if (!Array.isArray(task.invariants)) task.invariants = [];
     if (!Array.isArray(task.failedFiles)) task.failedFiles = [];
+    if (!task.brokenDependentsByProvider || typeof task.brokenDependentsByProvider !== 'object' || Array.isArray(task.brokenDependentsByProvider)) {
+      task.brokenDependentsByProvider = {};
+    }
     if (typeof task.goal !== 'string') task.goal = '';
     if (typeof task.lastBarrierSummary !== 'string') task.lastBarrierSummary = '';
 
@@ -290,21 +302,49 @@ export function recordTaskStep({
         ts: now,
       };
 
-      task.pendingDependents = (task.pendingDependents || []).filter((d) => d !== relFile);
+      const prevOwnedByRel = new Set(
+        Object.hasOwn(task.brokenDependentsByProvider, relFile) && Array.isArray(task.brokenDependentsByProvider[relFile])
+          ? task.brokenDependentsByProvider[relFile]
+          : []
+      );
+      for (const [provKey, depArr] of Object.entries(task.brokenDependentsByProvider)) {
+        if (!Array.isArray(depArr)) {
+          delete task.brokenDependentsByProvider[provKey];
+          continue;
+        }
+        const filtered = depArr.filter((d) => d !== relFile);
+        if (filtered.length > 0) task.brokenDependentsByProvider[provKey] = filtered;
+        else delete task.brokenDependentsByProvider[provKey];
+      }
 
       // Only add dependents that actually have broken import contracts to pendingDependents
       const depsToQueue = Array.isArray(brokenDependents) && brokenDependents.length > 0 ? brokenDependents : [];
+      const nextOwned = [];
       for (const dep of depsToQueue) {
         const rawDep = typeof dep === 'string' ? dep : dep?.dependentFile || dep?.file;
         if (!rawDep || typeof rawDep !== 'string') continue;
         const depRel = isAbsolute(rawDep)
           ? relative(root, rawDep).replace(/\\/g, '/')
           : rawDep.replace(/\\/g, '/');
-        if (depRel !== relFile && !task.pendingDependents.includes(depRel)) {
-          task.pendingDependents.push(depRel);
+        if (depRel !== relFile && !nextOwned.includes(depRel)) {
+          nextOwned.push(depRel);
         }
       }
-      task.pendingDependents = task.pendingDependents.slice(0, 8);
+      if (nextOwned.length > 0) {
+        task.brokenDependentsByProvider[relFile] = nextOwned;
+      } else {
+        delete task.brokenDependentsByProvider[relFile];
+      }
+
+      const rebuiltPending = (task.pendingDependents || []).filter((d) => d !== relFile && !prevOwnedByRel.has(d));
+      for (const depArr of Object.values(task.brokenDependentsByProvider)) {
+        for (const depRel of depArr) {
+          if (depRel !== relFile && !rebuiltPending.includes(depRel)) {
+            rebuiltPending.push(depRel);
+          }
+        }
+      }
+      task.pendingDependents = rebuiltPending.slice(0, 8);
 
       const fullPath = isAbsolute(filePath) ? filePath : resolve(root, filePath);
       if (/\.(?:mjs|cjs|js|ts|tsx)$/i.test(fullPath) && existsSync(fullPath)) {
@@ -320,7 +360,9 @@ export function recordTaskStep({
       }
     }
 
-    task.brokenContractAlert = brokenContractAlert || '';
+    if (filePath || brokenContractAlert) {
+      task.brokenContractAlert = brokenContractAlert || '';
+    }
 
     const hasBrokenDeps = Array.isArray(brokenDependents) && brokenDependents.length > 0;
     if (errorText || !verifyOk || hasBrokenDeps) {
@@ -371,7 +413,7 @@ export function consumeTaskExecutionHint({ workspaceRoot = '', conversationId = 
     const now = Date.now();
     state.tasks = pruneTrackerTasks(state.tasks || {}, now);
 
-    const task = state.tasks[scopeKey];
+    const task = Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null;
     if (!task || !task.dirty) return state;
 
     if (workspaceRoot && task.workspaceRoot && resolve(workspaceRoot).toLowerCase() !== resolve(task.workspaceRoot).toLowerCase()) {
@@ -441,9 +483,10 @@ export function updateTaskBlackboard({
     const now = Date.now();
     state.tasks = pruneTrackerTasks(state.tasks || {}, now);
 
-    const task = state.tasks[scopeKey] || {
+    const task = (Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null) || {
       edited: {},
       pendingDependents: [],
+      brokenDependentsByProvider: {},
       brokenContractAlert: '',
       faultFrame: '',
       dirty: false,
@@ -524,7 +567,7 @@ export function formatBlackboardForSubagent(opts = {}) {
   if (!state?.tasks) return '';
 
   const now = Date.now();
-  let task = state.tasks[scopeKey];
+  let task = Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null;
   if (!task && workspaceRoot) {
     const normWs = resolve(workspaceRoot).toLowerCase();
     let latestTs = 0;
@@ -610,7 +653,7 @@ export function getTaskCrystallizationSignals({
   updateJsonAtomicSync(trackerFile, createInitialState, (state) => {
     if (!state || typeof state !== 'object' || !state.tasks) return state;
     const now = Date.now();
-    const task = state.tasks[scopeKey];
+    const task = Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null;
     if (!task || now - (task.ts || 0) > TTL_MS) return state;
 
     const editedEntries = Object.entries(task.edited || {});
@@ -662,7 +705,7 @@ export function getEditedFilesForConversation(rawOpts = {}) {
   if (!existsSync(trackerFile)) return [];
   const state = safeReadJsonSync(trackerFile, createInitialState, { selfHeal: false });
   const scopeKey = sanitizeKey(conversationId || workspaceRoot || 'default');
-  const task = state?.tasks?.[scopeKey];
+  const task = state?.tasks && Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null;
   if (!task || !task.edited || typeof task.edited !== 'object') return [];
   if (Date.now() - (task.ts || 0) > TTL_MS) return [];
   if (workspaceRoot && task.workspaceRoot && resolve(workspaceRoot).toLowerCase() !== resolve(task.workspaceRoot).toLowerCase()) {

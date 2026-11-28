@@ -10,7 +10,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { atomicWriteJsonSync, safeReadJsonSync } from './safe-json.mjs';
+import { atomicWriteJsonSync, safeReadJsonSync, updateJsonAtomicSync, withFileLockSync } from './safe-json.mjs';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
 import { sanitizeStatePatch } from '../sidecars/panel/lib/panel-state-skills.mjs';
 import { diffRepoChronos, findDeadExports, findSymbolUsagesAcrossRepo } from './repo-mapper.mjs';
@@ -248,6 +248,7 @@ export function restoreRouterProfile(backupPath = '', options = {}) {
   try {
     let sourcePath = '';
     const candidates = [];
+    const cacheDir = getCacheDir();
     if (backupPath) {
       const pathCheck = resolveSafeBackupPath(backupPath, options);
       if (!pathCheck.ok) {
@@ -260,12 +261,12 @@ export function restoreRouterProfile(backupPath = '', options = {}) {
         };
       }
       candidates.push(pathCheck.path);
+    } else {
+      if (process.env.TUNNEL_TEST_ISOLATE_INSTALLED !== '1') {
+        candidates.push(join(homedir(), '.gemini', 'router-profile-backup.json'));
+      }
+      candidates.push(join(cacheDir, 'router-profile-backup.json'));
     }
-    if (process.env.TUNNEL_TEST_ISOLATE_INSTALLED !== '1') {
-      candidates.push(join(homedir(), '.gemini', 'router-profile-backup.json'));
-    }
-    const cacheDir = getCacheDir();
-    candidates.push(join(cacheDir, 'router-profile-backup.json'));
 
     for (const cand of candidates) {
       if (fs.existsSync(cand)) {
@@ -307,7 +308,7 @@ export function restoreRouterProfile(backupPath = '', options = {}) {
     const cacheFiles = snapshot.cacheFiles && typeof snapshot.cacheFiles === 'object' && !Array.isArray(snapshot.cacheFiles)
       ? snapshot.cacheFiles
       : {};
-    for (const key of Object.keys(cacheFiles)) {
+    for (const [key, data] of Object.entries(cacheFiles)) {
       if (basename(key) !== key || key.includes('..') || key.includes('/') || key.includes('\\') || !ALLOWED_RESTORE_CACHE_MAP.has(key)) {
         return {
           ok: false,
@@ -317,20 +318,31 @@ export function restoreRouterProfile(backupPath = '', options = {}) {
           formatted: `❌ [Profile Restore Blocked] Unsafe cache key '${key}' in backup snapshot.`
         };
       }
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        return {
+          ok: false,
+          path: sourcePath,
+          restoredKeys: 0,
+          error: `Invalid cacheFiles entry for '${key}': expected plain object`,
+          formatted: `❌ [Profile Restore] Invalid cache entry '${key}' in backup snapshot.`
+        };
+      }
     }
 
     let sectionsRestored = 0;
     let stateKeysRestored = 0;
     if (snapshot.state && typeof snapshot.state === 'object' && !Array.isArray(snapshot.state)) {
       const stateFile = getRouterStateFile();
-      const prevState = stripDeprecatedStateKeys(safeReadJsonSync(stateFile, {}, { selfHeal: false }));
       const cleanPatch = sanitizeStatePatch(snapshot.state);
-      const safeMerged = sanitizeStatePatch({ ...prevState, ...cleanPatch });
-      atomicWriteJsonSync(stateFile, {
-        ...safeMerged,
-        updatedAt: new Date().toISOString(),
+      updateJsonAtomicSync(stateFile, () => ({}), (prevRaw) => {
+        const prevState = stripDeprecatedStateKeys(prevRaw && typeof prevRaw === 'object' && !Array.isArray(prevRaw) ? prevRaw : {});
+        const safeMerged = sanitizeStatePatch({ ...prevState, ...cleanPatch });
+        stateKeysRestored = Object.keys(safeMerged).length;
+        return {
+          ...safeMerged,
+          updatedAt: new Date().toISOString(),
+        };
       });
-      stateKeysRestored = Object.keys(safeMerged).length;
       sectionsRestored++;
     }
 
@@ -340,7 +352,10 @@ export function restoreRouterProfile(backupPath = '', options = {}) {
 
     for (const [key, data] of Object.entries(cacheFiles)) {
       const targetName = ALLOWED_RESTORE_CACHE_MAP.get(key);
-      atomicWriteJsonSync(join(cacheDir, targetName), data);
+      const targetPath = join(cacheDir, targetName);
+      withFileLockSync(targetPath, () => {
+        atomicWriteJsonSync(targetPath, data);
+      });
       sectionsRestored++;
     }
 
@@ -398,8 +413,17 @@ export function getRouterStatusSummary(workspaceRoot = process.cwd()) {
   };
 }
 
+function canonicalCliPath(p = '') {
+  if (!p) return '';
+  let resolved = resolve(p);
+  try {
+    resolved = fs.realpathSync(resolved);
+  } catch {}
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
 // Диспетчер командной строки CLI
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fileURLToPath(import.meta.url))) {
   const rawArgs = process.argv.slice(2);
   let explicitLang = '';
   const args = [];

@@ -1,14 +1,23 @@
 import { makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { runSemanticMutationGuard } from '../core/cpu-mutation-guard.mjs';
 import { checkAndRecordRead } from '../core/read-dedup.mjs';
 import { detectSwarmExecutionRole, parseSwarmStatsFromTranscriptLines } from '../core/swarm-controller.mjs';
 import { readOpenSpecDelta, upsertOpenSpecDelta } from '../core/reusable-blocks-specs.mjs';
 import { crystallizeSkill, findMatchingExistingSkill } from '../core/skill-crystallizer.mjs';
 import { parseShortcutCommentBody, scanShortcutDebt } from '../core/shortcut-debt-ledger.mjs';
+import {
+  extractFaultFrame,
+  recordTaskStep,
+  consumeTaskExecutionHint,
+  getTaskCrystallizationSignals,
+} from '../core/execution-tracker.mjs';
+import { restoreRouterProfile } from '../core/router-cli.mjs';
 
 registerSuiteLifecycle(test);
 
@@ -251,4 +260,142 @@ test('AUD-427 & AUD-426: shortcut-debt-ledger detects Cyrillic triggers and enfo
   assert.equal(scan.totalMarkers, 1);
   assert.equal(scan.items[0].file, 'visible.js');
   assert.equal(scan.noTriggerCount, 0);
+});
+
+test('AUD-534, AUD-535, AUD-536: execution-tracker guards prototype scope keys, file:// fault frames, and stale brokenDependents', () => {
+  const wsDir = makeTempDir('aud-534-');
+  const spacedDir = path.join(wsDir, 'my dir');
+  fs.mkdirSync(spacedDir, { recursive: true });
+  const targetFile = path.join(spacedDir, 'mod a.mjs');
+  fs.writeFileSync(targetFile, 'export const a = 1;\nexport const b = 2;\nexport const c = 3;\n', 'utf8');
+
+  // AUD-535: file:/// URL with spaces and percent-encoding
+  const fileUrl = pathToFileURL(targetFile).href;
+  const frame = extractFaultFrame(`TypeError: boom\n    at fn (${fileUrl}:2:5)`, wsDir);
+  assert.ok(frame.includes('my dir/mod a.mjs'), `expected my dir/mod a.mjs in ${frame}`);
+  assert.ok(frame.includes('>L2: export const b = 2;'), `expected >L2 marker in ${frame}`);
+
+  // AUD-534: conversationId matching Object.prototype key ('toString')
+  recordTaskStep({
+    workspaceRoot: wsDir,
+    conversationId: 'toString',
+    filePath: targetFile,
+    verifyOk: true,
+  });
+  assert.equal(typeof ({}).toString, 'function');
+  const protoHint = consumeTaskExecutionHint({ workspaceRoot: wsDir, conversationId: 'toString' });
+  assert.equal(typeof protoHint, 'string');
+  assert.ok(protoHint.includes('mod a.mjs'));
+  const protoSignals = getTaskCrystallizationSignals({ workspaceRoot: wsDir, conversationId: 'toString', consume: true });
+  assert.equal(protoSignals.verifiedFilesCount, 1);
+
+  // AUD-536: re-editing provider with empty brokenDependents clears stale dependent, fileless step preserves brokenContractAlert
+  const convId = 'conv-536';
+  const providerFile = path.join(wsDir, 'provider.mjs');
+  const consumerFile = path.join(wsDir, 'consumer.mjs');
+  fs.writeFileSync(providerFile, 'export const p = 1;\n', 'utf8');
+  fs.writeFileSync(consumerFile, 'export const c = 1;\n', 'utf8');
+
+  recordTaskStep({
+    workspaceRoot: wsDir,
+    conversationId: convId,
+    filePath: providerFile,
+    dependents: ['consumer.mjs'],
+    brokenDependents: ['consumer.mjs'],
+    brokenContractAlert: 'consumer.mjs broken export',
+    verifyOk: false,
+    errorText: 'Contract mismatch in consumer.mjs',
+  });
+
+  // Fileless step with empty brokenContractAlert must NOT wipe existing alert
+  recordTaskStep({
+    workspaceRoot: wsDir,
+    conversationId: convId,
+    brokenContractAlert: '',
+    verifyOk: false,
+  });
+  const sigBeforeFix = getTaskCrystallizationSignals({ workspaceRoot: wsDir, conversationId: convId, consume: false });
+  assert.equal(sigBeforeFix.overcameBarrier, false);
+  const hintBeforeFix = consumeTaskExecutionHint({ workspaceRoot: wsDir, conversationId: convId });
+  assert.ok(hintBeforeFix.includes('consumer.mjs broken export'), `expected preserved alert in ${hintBeforeFix}`);
+
+  // Re-editing provider with brokenDependents: [] clears stale consumer.mjs
+  recordTaskStep({
+    workspaceRoot: wsDir,
+    conversationId: convId,
+    filePath: providerFile,
+    dependents: ['consumer.mjs'],
+    brokenDependents: [],
+    brokenContractAlert: '',
+    verifyOk: true,
+  });
+  const sigAfterFix = getTaskCrystallizationSignals({ workspaceRoot: wsDir, conversationId: convId, consume: false });
+  assert.equal(sigAfterFix.overcameBarrier, true);
+  assert.equal(sigAfterFix.recoveredFilesCount, 1);
+});
+
+test('AUD-341, AUD-342, AUD-340: router-cli refuses missing explicit backup fallback, validates cacheFiles atomically, and runs via lowercase Win32 path', () => {
+  const tempRoot = makeTempDir('aud-340-');
+  const stateFile = path.join(tempRoot, 'router-state.json');
+  const cacheDir = path.join(tempRoot, 'cache');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  fs.writeFileSync(stateFile, JSON.stringify({ subscriptionTier: 'pro', uiLanguage: 'ru' }, null, 2), 'utf8');
+  fs.writeFileSync(path.join(cacheDir, 'router-profile-backup.json'), JSON.stringify({ state: { subscriptionTier: 'free' } }), 'utf8');
+
+  const prevState = process.env.TUNNEL_TEST_STATE_PATH;
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  process.env.TUNNEL_TEST_STATE_PATH = stateFile;
+  process.env.TUNNEL_CACHE_DIR = cacheDir;
+
+  try {
+    // AUD-341: explicit missing backupPath must NOT fall back to cacheDir/router-profile-backup.json
+    const missingRes = restoreRouterProfile(path.join(tempRoot, 'does-not-exist.json'), { allowArbitraryPath: true });
+    assert.equal(missingRes.ok, false);
+    assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).subscriptionTier, 'pro');
+
+    // AUD-342: invalid non-object cacheFiles entry must fail validation before clobbering state
+    const badBackup = path.join(tempRoot, 'bad-backup.json');
+    fs.writeFileSync(
+      badBackup,
+      JSON.stringify({
+        state: { subscriptionTier: 'ultra' },
+        cacheFiles: { 'pitfall-ledger.json': ['not-an-object'] },
+      }),
+      'utf8',
+    );
+    const badRes = restoreRouterProfile(badBackup, { allowArbitraryPath: true });
+    assert.equal(badRes.ok, false);
+    assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).subscriptionTier, 'pro');
+
+    // AUD-342: valid backup restores state and cacheFiles atomically
+    const goodBackup = path.join(tempRoot, 'good-backup.json');
+    fs.writeFileSync(
+      goodBackup,
+      JSON.stringify({
+        state: { subscriptionTier: 'ultra', uiLanguage: 'ru' },
+        cacheFiles: { 'pitfall-ledger.json': { entries: [{ id: 'p1' }] } },
+      }),
+      'utf8',
+    );
+    const goodRes = restoreRouterProfile(goodBackup, { allowArbitraryPath: true });
+    assert.equal(goodRes.ok, true);
+    assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).subscriptionTier, 'ultra');
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(cacheDir, 'pitfalls-ledger.json'), 'utf8')), {
+      entries: [{ id: 'p1' }],
+    });
+
+    // AUD-340: CLI entry guard handles case-mismatched Win32 paths
+    const cliPath = path.resolve('core', 'router-cli.mjs');
+    const cliArg = process.platform === 'win32' ? cliPath.toLowerCase() : cliPath;
+    const stdout = execFileSync(process.execPath, [cliArg, 'status'], {
+      encoding: 'utf8',
+      env: { ...process.env, TUNNEL_TEST_STATE_PATH: stateFile, TUNNEL_CACHE_DIR: cacheDir },
+    });
+    assert.match(stdout, /\[Router Status\]/);
+  } finally {
+    if (prevState === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevState;
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+  }
 });
