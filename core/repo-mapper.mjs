@@ -190,7 +190,7 @@ function parseJsArrowDecl(lines, i, line, totalLines) {
   return { name: openArrow[1], params: bal.params };
 }
 
-function scanJsTsSymbols(lines, { withRanges = false, imports = null } = {}) {
+function scanJsTsSymbols(lines, { withRanges = false, imports = null, maxBlockLines = null } = {}) {
   const totalLines = lines.length;
   const items = [];
   const braceState = { braceDepth: 0, classBraceStack: [], pendingClassOpen: false };
@@ -260,7 +260,7 @@ function scanJsTsSymbols(lines, { withRanges = false, imports = null } = {}) {
         }
 
         if (!matched) {
-          const funcMatch = line.match(/^(?:export\s+)?(?:default\s+)?(?:async\s+)?function(?:\s+([A-Za-z0-9_$]+))?(?:\s*<.*>)?\s*\(/);
+          const funcMatch = line.match(/^(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?(?:\s+([A-Za-z0-9_$]+))?(?:\s*<.*>)?\s*\(/);
           if (funcMatch) {
             const name = funcMatch[1] || 'anonymous';
             const openIdx = line.indexOf('(', funcMatch[0].length - 1);
@@ -308,7 +308,7 @@ function scanJsTsSymbols(lines, { withRanges = false, imports = null } = {}) {
     kind: it.kind,
     signature: it.signature,
     startLine: it.lineIdx + 1,
-    endLine: computeBraceEndLine(lines, it.lineIdx, totalLines)
+    endLine: computeBraceEndLine(lines, it.lineIdx, totalLines, maxBlockLines ?? totalLines)
   }));
 }
 
@@ -502,18 +502,17 @@ function maskBlockComments(content) {
  * @param {number} totalLines Общее количество строк в файле
  * @returns {number} 1-based номер строки окончания блока
  */
-function computeBraceEndLine(rawLines, startLineIndex, totalLines) {
+function computeBraceEndLine(rawLines, startLineIndex, totalLines, maxBlockLines = totalLines) {
   let depth = 0;
   let parenDepth = 0;
   let started = false;
-  const maxLine = Math.min(totalLines, startLineIndex + 120);
+  const limit = Number.isFinite(Number(maxBlockLines)) && Number(maxBlockLines) > 0
+    ? Math.round(Number(maxBlockLines))
+    : totalLines;
+  const maxLine = Math.min(totalLines, startLineIndex + limit);
 
   for (let i = startLineIndex; i < maxLine; i++) {
-    let line = rawLines[i];
-    // Убираем однострочные комментарии //
-    line = line.replace(/\/\/.*$/, '');
-    // Убираем строковые литералы '', "", `` чтобы скобки внутри строк не ломали баланс
-    line = line.replace(/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`/g, '""');
+    const line = sanitizeCodeLineForBraces(rawLines[i]);
 
     for (let j = 0; j < line.length; j++) {
       const ch = line[j];
@@ -542,7 +541,7 @@ function computeBraceEndLine(rawLines, startLineIndex, totalLines) {
     }
   }
 
-  return started ? Math.min(totalLines, startLineIndex + 120) : startLineIndex + 1;
+  return started ? maxLine : startLineIndex + 1;
 }
 
 /**
@@ -552,12 +551,15 @@ function computeBraceEndLine(rawLines, startLineIndex, totalLines) {
  * @param {number} totalLines Общее количество строк в файле
  * @returns {number} 1-based номер строки окончания блока
  */
-function computePythonEndLine(rawLines, startLineIndex, totalLines, signatureEndIndex = startLineIndex) {
+function computePythonEndLine(rawLines, startLineIndex, totalLines, signatureEndIndex = startLineIndex, maxBlockLines = totalLines) {
   const startLine = rawLines[startLineIndex];
   const startIndentMatch = startLine.match(/^(\s*)/);
   const startIndent = startIndentMatch ? startIndentMatch[1].length : 0;
   const searchStart = Math.max(startLineIndex + 1, signatureEndIndex + 1);
-  const maxLine = Math.min(totalLines, startLineIndex + 120);
+  const limit = Number.isFinite(Number(maxBlockLines)) && Number(maxBlockLines) > 0
+    ? Math.round(Number(maxBlockLines))
+    : totalLines;
+  const maxLine = Math.min(totalLines, startLineIndex + limit);
 
   let lastContentLine = searchStart;
 
@@ -583,20 +585,24 @@ function computePythonEndLine(rawLines, startLineIndex, totalLines, signatureEnd
  * Индексирует символы файла с точными диапазонами строк [startLine, endLine]
  * @param {string} ext Расширение файла
  * @param {string} content Текстовое содержимое файла
+ * @param {{ maxBlockLines?: number }} [options={}]
  * @returns {Array<{ name: string, kind: string, signature: string, startLine: number, endLine: number }>}
  */
-export function extractFileSymbolsWithRanges(ext, content) {
+export function extractFileSymbolsWithRanges(ext, content, options = {}) {
   if (!content || typeof content !== 'string') return [];
 
   const cleanContent = maskBlockComments(content);
   const rawLines = cleanContent.split(/\r?\n/);
   const totalLines = rawLines.length;
+  const maxBlockLines = Number.isFinite(Number(options?.maxBlockLines)) && Number(options.maxBlockLines) > 0
+    ? Math.round(Number(options.maxBlockLines))
+    : totalLines;
   const results = [];
 
   const jsTsExts = ['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.mts', '.cts'];
 
   if (jsTsExts.includes(ext)) {
-    results.push(...scanJsTsSymbols(rawLines, { withRanges: true }));
+    results.push(...scanJsTsSymbols(rawLines, { withRanges: true, maxBlockLines }));
   } else if (ext === '.py') {
     for (let i = 0; i < totalLines; i++) {
       const line = rawLines[i].trim();
@@ -608,7 +614,7 @@ export function extractFileSymbolsWithRanges(ext, content) {
         const name = classMatch[1];
         const baseStr = classMatch[2] ? `(${classMatch[2]})` : '';
         const startLine = i + 1;
-        const endLine = computePythonEndLine(rawLines, i, totalLines);
+        const endLine = computePythonEndLine(rawLines, i, totalLines, i, maxBlockLines);
         results.push({
           name,
           kind: 'class',
@@ -645,7 +651,7 @@ export function extractFileSymbolsWithRanges(ext, content) {
           }
           params = paramBuf.replace(/\s+/g, ' ').trim();
         }
-        const endLine = computePythonEndLine(rawLines, i, totalLines, defEndIndex);
+        const endLine = computePythonEndLine(rawLines, i, totalLines, defEndIndex, maxBlockLines);
         results.push({
           name,
           kind: 'function',
@@ -666,7 +672,7 @@ export function extractFileSymbolsWithRanges(ext, content) {
         const name = typeMatch[1];
         const kind = typeMatch[2];
         const startLine = i + 1;
-        const endLine = computeBraceEndLine(rawLines, i, totalLines);
+        const endLine = computeBraceEndLine(rawLines, i, totalLines, maxBlockLines);
         results.push({
           name,
           kind: 'type',
@@ -683,7 +689,7 @@ export function extractFileSymbolsWithRanges(ext, content) {
         const name = funcMatch[2];
         const params = funcMatch[3].replace(/\s+/g, ' ').trim();
         const startLine = i + 1;
-        const endLine = computeBraceEndLine(rawLines, i, totalLines);
+        const endLine = computeBraceEndLine(rawLines, i, totalLines, maxBlockLines);
         results.push({
           name,
           kind: 'function',
@@ -702,7 +708,7 @@ export function extractFileSymbolsWithRanges(ext, content) {
       if (structMatch) {
         const name = structMatch[1];
         const startLine = i + 1;
-        const endLine = computeBraceEndLine(rawLines, i, totalLines);
+        const endLine = computeBraceEndLine(rawLines, i, totalLines, maxBlockLines);
         results.push({
           name,
           kind: 'type',
@@ -718,7 +724,7 @@ export function extractFileSymbolsWithRanges(ext, content) {
         const name = fnMatch[1];
         const params = fnMatch[2].replace(/\s+/g, ' ').trim();
         const startLine = i + 1;
-        const endLine = computeBraceEndLine(rawLines, i, totalLines);
+        const endLine = computeBraceEndLine(rawLines, i, totalLines, maxBlockLines);
         results.push({
           name,
           kind: 'function',
@@ -1198,7 +1204,7 @@ function buildDependencyGraph(filesIndex, absRootDir) {
     for (let k = 0; k < parts.length; k++) {
       const suf = parts.slice(k).join('/');
       addBucket(suffixToNodes, suf, i);
-      const noExtSuf = suf.replace(/\.(js|mjs|cjs|ts|tsx)$/i, '');
+      const noExtSuf = suf.replace(/\.(js|mjs|cjs|ts|tsx|mts|cts|jsx)$/i, '');
       if (noExtSuf !== suf) {
         addBucket(suffixToNodes, noExtSuf, i);
       }
@@ -1212,11 +1218,11 @@ function buildDependencyGraph(filesIndex, absRootDir) {
 
     for (const imp of item.imports || []) {
       if (!imp || typeof imp !== 'string') continue;
-      const cleanImp = imp.trim().replace(/\\/g, '/');
+      const cleanImp = imp.split('?')[0].split('#')[0].trim().replace(/\\/g, '/');
       if (!cleanImp || cleanImp.startsWith('node:')) continue;
 
       // 1. Относительный импорт (./ или ../)
-      if (cleanImp.startsWith('.')) {
+      if (cleanImp.startsWith('./') || cleanImp.startsWith('../') || cleanImp === '.' || cleanImp === '..') {
         const absImp = path.resolve(uDir, cleanImp).replace(/\\/g, '/');
         const relImp = path.relative(absRootDir, absImp).replace(/\\/g, '/');
         if (!relImp || relImp.startsWith('..') || path.isAbsolute(relImp)) {
@@ -1230,23 +1236,44 @@ function buildDependencyGraph(filesIndex, absRootDir) {
           relImp + '.cjs',
           relImp + '.ts',
           relImp + '.tsx',
+          relImp + '.mts',
+          relImp + '.cts',
+          relImp + '.d.ts',
           relImp + '/index.js',
           relImp + '/index.ts',
-          relImp + '/index.mjs'
+          relImp + '/index.tsx',
+          relImp + '/index.mjs',
+          relImp + '/index.mts',
+          relImp + '/index.cts'
         ];
+        if (/\.(?:[cm]?js|jsx)$/i.test(relImp)) {
+          const stem = relImp.replace(/\.(?:[cm]?js|jsx)$/i, '');
+          candidates.push(
+            stem + '.ts',
+            stem + '.tsx',
+            stem + '.mts',
+            stem + '.cts',
+            stem + '.d.ts',
+            stem + '.d.mts',
+            stem + '.d.cts',
+            stem + '.jsx',
+            stem + '/index.ts',
+            stem + '/index.tsx',
+            stem + '/index.mts',
+            stem + '/index.cts'
+          );
+        }
 
-        let matched = false;
         for (const cand of candidates) {
           if (fileToNode.has(cand)) {
             const v = fileToNode.get(cand);
             if (v !== u) {
               adj[u].add(v);
-              matched = true;
               break;
             }
           }
         }
-        if (matched) continue;
+        continue;
       }
 
       // 2. Неотносительный импорт: O(1) сопоставление по базовому имени или пути-суффиксу
@@ -1511,7 +1538,7 @@ function extractExportedSymbolsFromLines(ext, cleanContent, lines) {
       const line = rawLine.trim();
       if (!line || line.startsWith('//')) continue;
 
-      const fnMatch = line.match(/^export\s+(?:default\s+)?(?:async\s+)?function(?:\s+([A-Za-z0-9_$]+))?(?:\s*<.*>)?/);
+      const fnMatch = line.match(/^export\s+(?:default\s+)?(?:async\s+)?function\s*\*?(?:\s+([A-Za-z0-9_$]+))?(?:\s*<.*>)?/);
       if (fnMatch && fnMatch[1]) {
         symbols.add(fnMatch[1]);
         continue;
@@ -1959,7 +1986,7 @@ export function extractExportedSymbols(ext, content) {
       if (!line || line.startsWith('//')) continue;
 
       // export [default] [async] function name (с поддержкой TS дженериков)
-      const fnMatch = line.match(/^export\s+(?:default\s+)?(?:async\s+)?function(?:\s+([A-Za-z0-9_$]+))?(?:\s*<.*>)?/);
+      const fnMatch = line.match(/^export\s+(?:default\s+)?(?:async\s+)?function\s*\*?(?:\s+([A-Za-z0-9_$]+))?(?:\s*<.*>)?/);
       if (fnMatch && fnMatch[1]) {
         symbols.add(fnMatch[1]);
         continue;
@@ -2117,6 +2144,7 @@ function doesImportMatchTarget(
     if (endsWithPath(normTarget, '/index' + targetExt) && samePath(resolvedImp, normTarget.slice(0, -(targetExt.length + 6)))) {
       return true;
     }
+    return false;
   }
 
   // Б) Проверка совпадения по относительному пути или базовому имени
@@ -2787,8 +2815,8 @@ export function verifyImportContracts(rootDir, editedFilePath, options = {}) {
     }
   } catch {}
 
-  // b) export [async] (function|const|let|var|class|type|interface|enum) name
-  const exportDeclRegex = /export\s+(?:async\s+)?(?:function|const|let|var|class|type|interface|enum)\s+([A-Za-z0-9_$]+)/g;
+  // b) export [default] [async] (function[*]|const|let|var|class|type|interface|enum) name
+  const exportDeclRegex = /export\s+(?:default\s+)?(?:async\s+)?(?:function\s*\*?|const|let|var|class|type|interface|enum)\s+([A-Za-z0-9_$]+)/g;
   let declMatch;
   while ((declMatch = exportDeclRegex.exec(cleanEdited)) !== null) {
     if (declMatch[1]) exportedNames.add(declMatch[1].trim());
@@ -2840,33 +2868,60 @@ export function verifyImportContracts(rootDir, editedFilePath, options = {}) {
     while ((impMatch = importRegex.exec(depContent)) !== null) {
       const importBody = impMatch[1];
       const specifier = impMatch[2].trim();
-      const cleanSpec = specifier.replace(/\\/g, '/');
+      const cleanSpec = specifier.split('?')[0].split('#')[0].trim().replace(/\\/g, '/');
 
       let matchesTarget = false;
-      if (cleanSpec.startsWith('.')) {
+      if (cleanSpec.startsWith('./') || cleanSpec.startsWith('../') || cleanSpec === '.' || cleanSpec === '..') {
         const resolvedSpec = normCase(path.resolve(depDir, cleanSpec).replace(/\\/g, '/'));
         if (
           resolvedSpec === normEditedCmp ||
           resolvedSpec + ext === normEditedCmp ||
           resolvedSpec + '.js' === normEditedCmp ||
           resolvedSpec + '.mjs' === normEditedCmp ||
+          resolvedSpec + '.cjs' === normEditedCmp ||
           resolvedSpec + '.ts' === normEditedCmp ||
           resolvedSpec + '.tsx' === normEditedCmp ||
+          resolvedSpec + '.mts' === normEditedCmp ||
+          resolvedSpec + '.cts' === normEditedCmp ||
+          resolvedSpec + '.d.ts' === normEditedCmp ||
           resolvedSpec + '/index.mjs' === normEditedCmp ||
           resolvedSpec + '/index.js' === normEditedCmp ||
           resolvedSpec + '/index.ts' === normEditedCmp ||
-          resolvedSpec + '/index.tsx' === normEditedCmp
+          resolvedSpec + '/index.tsx' === normEditedCmp ||
+          resolvedSpec + '/index.mts' === normEditedCmp ||
+          resolvedSpec + '/index.cts' === normEditedCmp
         ) {
           matchesTarget = true;
+        } else if (/\.(?:[cm]?js|jsx)$/i.test(resolvedSpec)) {
+          const stem = resolvedSpec.replace(/\.(?:[cm]?js|jsx)$/i, '');
+          for (const tsExt of ['.ts', '.tsx', '.mts', '.cts', '.d.ts', '.d.mts', '.d.cts', '.jsx']) {
+            if (stem + tsExt === normEditedCmp) {
+              matchesTarget = true;
+              break;
+            }
+          }
+          if (!matchesTarget) {
+            for (const idxExt of ['/index.ts', '/index.tsx', '/index.mts', '/index.cts']) {
+              if (stem + idxExt === normEditedCmp) {
+                matchesTarget = true;
+                break;
+              }
+            }
+          }
         }
       } else {
-        const specBase = path.basename(cleanSpec, path.extname(cleanSpec));
-        const specBaseWithExt = path.basename(cleanSpec);
+        const specCmp = normCase(cleanSpec);
+        const specNoJs = normCase(cleanSpec.replace(/\.(?:[cm]?js|jsx)$/i, ''));
+        const specBase = normCase(path.basename(cleanSpec, path.extname(cleanSpec)));
+        const specBaseWithExt = normCase(path.basename(cleanSpec));
+        const tgtBaseCmp = normCase(targetBaseName);
+        const tgtFileCmp = normCase(targetFileWithExt);
         if (
-          specBase === targetBaseName ||
-          specBaseWithExt === targetFileWithExt ||
-          cleanSpec.endsWith('/' + targetFileWithExt) ||
-          cleanSpec.endsWith('/' + targetBaseName)
+          specBase === tgtBaseCmp ||
+          specBaseWithExt === tgtFileCmp ||
+          specCmp.endsWith('/' + tgtFileCmp) ||
+          specCmp.endsWith('/' + tgtBaseCmp) ||
+          specNoJs.endsWith('/' + tgtBaseCmp)
         ) {
           matchesTarget = true;
         }
@@ -3180,16 +3235,23 @@ function splitTopLevelCommas(str) {
   let depth = 0;
   let inStr = false;
   let sChar = '';
+  let escaped = false;
   for (let i = 0; i < str.length; i++) {
     const ch = str[i];
-    const prev = str[i - 1];
     if (inStr) {
-      if (ch === sChar && prev !== '\\') inStr = false;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === sChar) {
+        inStr = false;
+      }
       cur += ch;
     } else {
       if (ch === '"' || ch === "'" || ch === '`') {
         inStr = true;
         sChar = ch;
+        escaped = false;
         cur += ch;
       } else if (ch === '{' || ch === '[' || ch === '(') {
         depth++;
@@ -3207,6 +3269,109 @@ function splitTopLevelCommas(str) {
   }
   if (cur.trim()) parts.push(cur.trim());
   return parts;
+}
+
+function extractBalancedBraceBody(src, openBraceEndIndex) {
+  let depth = 1;
+  let inString = false;
+  let stringChar = '';
+  let escaped = false;
+  let inComment = false;
+  let blockCommentStart = -1;
+
+  for (let idx = openBraceEndIndex; idx < src.length; idx++) {
+    const ch = src[idx];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === stringChar) {
+        inString = false;
+      }
+    } else if (inComment === 'line') {
+      if (ch === '\n') inComment = false;
+    } else if (inComment === 'block') {
+      if (ch === '/' && idx >= blockCommentStart + 3 && src[idx - 1] === '*') {
+        inComment = false;
+      }
+    } else {
+      if (ch === '"' || ch === "'" || ch === '`') {
+        inString = true;
+        stringChar = ch;
+        escaped = false;
+      } else if (ch === '/' && src[idx + 1] === '/') {
+        inComment = 'line';
+      } else if (ch === '/' && src[idx + 1] === '*') {
+        inComment = 'block';
+        blockCommentStart = idx;
+      } else if (ch === '{') {
+        depth++;
+      } else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          return { body: src.slice(openBraceEndIndex, idx), endIndex: idx };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function maskCommentsAndStringsSameLength(src) {
+  const out = [];
+  let inString = false;
+  let stringChar = '';
+  let escaped = false;
+  let inComment = false;
+  let blockCommentStart = -1;
+
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+        out.push(ch === '\n' ? '\n' : ' ');
+      } else if (ch === '\\') {
+        escaped = true;
+        out.push(' ');
+      } else if (ch === stringChar) {
+        inString = false;
+        out.push(ch);
+      } else {
+        out.push(ch === '\n' ? '\n' : ' ');
+      }
+    } else if (inComment === 'line') {
+      if (ch === '\n') {
+        inComment = false;
+        out.push('\n');
+      } else {
+        out.push(' ');
+      }
+    } else if (inComment === 'block') {
+      if (ch === '/' && i >= blockCommentStart + 3 && src[i - 1] === '*') {
+        inComment = false;
+      }
+      out.push(ch === '\n' ? '\n' : ' ');
+    } else {
+      if (ch === '"' || ch === "'" || ch === '`') {
+        inString = true;
+        stringChar = ch;
+        escaped = false;
+        out.push(ch);
+      } else if (ch === '/' && src[i + 1] === '/') {
+        inComment = 'line';
+        out.push(' ');
+      } else if (ch === '/' && src[i + 1] === '*') {
+        inComment = 'block';
+        blockCommentStart = i;
+        out.push(' ');
+      } else {
+        out.push(ch);
+      }
+    }
+  }
+  return out.join('');
 }
 
 /**
@@ -3345,18 +3510,17 @@ export function verifySemanticContracts(rootDir, editedFilePath, options = {}) {
     const editedContent = readText(absEdited) || '';
 
     if (editedContent) {
-      // Ищем export [async] function name({ k1, k2, ... } = {})
+      // Ищем export [async] function[*] name({ k1, k2, ... } = {}) с балансом вложенных {}
       const destructuredFunctions = new Map();
-      const fnDeclRegex = /export\s+(?:async\s+)?function\s+([A-Za-z0-9_$]+)\s*\(\s*\{([^}]+)\}/g;
+      const maskedEdited = maskCommentsAndStringsSameLength(editedContent);
+      const fnDeclRegex = /export\s+(?:async\s+)?function\s*\*?\s+([A-Za-z0-9_$]+)\s*\(\s*\{/g;
       let fnMatch;
-      while ((fnMatch = fnDeclRegex.exec(editedContent)) !== null) {
+      while ((fnMatch = fnDeclRegex.exec(maskedEdited)) !== null) {
         const fnName = fnMatch[1];
-        const innerParams = fnMatch[2];
-
-        // Игнорируем функции с rest параметрами (...)
-        if (innerParams.includes('...')) {
-          continue;
-        }
+        const openBraceEnd = fnMatch.index + fnMatch[0].length;
+        const balanced = extractBalancedBraceBody(editedContent, openBraceEnd);
+        if (!balanced) continue;
+        const innerParams = balanced.body;
 
         const pieces = splitTopLevelCommas(innerParams);
         const paramKeys = new Set();
@@ -3365,16 +3529,15 @@ export function verifySemanticContracts(rootDir, editedFilePath, options = {}) {
         for (const piece of pieces) {
           const p = piece.trim();
           if (!p) continue;
-          if (p.includes('...')) {
+          if (p.startsWith('...')) {
             hasRest = true;
             break;
           }
-          let key = p;
-          if (key.includes('=')) {
-            key = key.split('=')[0].trim();
-          }
-          if (key.includes(':')) {
-            key = key.split(':')[0].trim();
+          const eqIdx = p.indexOf('=');
+          let key = eqIdx !== -1 ? p.slice(0, eqIdx).trim() : p;
+          const colIdx = key.indexOf(':');
+          if (colIdx !== -1) {
+            key = key.slice(0, colIdx).trim();
           }
           const cleanKey = key.replace(/[^A-Za-z0-9_$]/g, '');
           if (cleanKey) {
@@ -3398,51 +3561,22 @@ export function verifySemanticContracts(rootDir, editedFilePath, options = {}) {
           const depAbs = path.resolve(absRoot, depRel);
           const depContent = readText(depAbs);
           if (depContent === null) continue;
+          const maskedDep = maskCommentsAndStringsSameLength(depContent);
 
           for (const [funcName, allowedKeys] of destructuredFunctions.entries()) {
             if (!depContent.includes(funcName)) continue;
 
             const escapedFn = funcName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            const callRegex = new RegExp(`(?<![A-Za-z0-9_$])${escapedFn}\\s*\\(\\s*\\{`, 'g');
+            const callRegex = new RegExp(`(?<![A-Za-z0-9_$.])${escapedFn}\\s*\\(\\s*\\{`, 'g');
             let callMatch;
-            while ((callMatch = callRegex.exec(depContent)) !== null) {
+            while ((callMatch = callRegex.exec(maskedDep)) !== null) {
+              const beforeMatch = maskedDep.slice(Math.max(0, callMatch.index - 32), callMatch.index);
+              if (/\bfunction\s*\*?\s*$/.test(beforeMatch)) continue;
+
               const startIndex = callRegex.lastIndex;
-              let depth = 1;
-              let inString = false;
-              let stringChar = '';
-              let inComment = false;
-              let endIndex = -1;
-
-              for (let idx = startIndex; idx < depContent.length; idx++) {
-                const ch = depContent[idx];
-                const prev = depContent[idx - 1];
-                if (inString) {
-                  if (ch === stringChar && prev !== '\\') inString = false;
-                } else if (inComment) {
-                  if (inComment === 'line' && ch === '\n') inComment = false;
-                  else if (inComment === 'block' && ch === '/' && prev === '*') inComment = false;
-                } else {
-                  if (ch === '"' || ch === "'" || ch === '`') {
-                    inString = true;
-                    stringChar = ch;
-                  } else if (ch === '/' && depContent[idx + 1] === '/') {
-                    inComment = 'line';
-                  } else if (ch === '/' && depContent[idx + 1] === '*') {
-                    inComment = 'block';
-                  } else if (ch === '{') {
-                    depth++;
-                  } else if (ch === '}') {
-                    depth--;
-                    if (depth === 0) {
-                      endIndex = idx;
-                      break;
-                    }
-                  }
-                }
-              }
-
-              if (endIndex === -1) continue;
-              const objBody = depContent.slice(startIndex, endIndex);
+              const balanced = extractBalancedBraceBody(depContent, startIndex);
+              if (!balanced) continue;
+              const objBody = balanced.body;
 
               const props = splitTopLevelCommas(objBody);
               for (const prop of props) {
