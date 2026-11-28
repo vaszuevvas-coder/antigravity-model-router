@@ -220,10 +220,18 @@ export function queryKnowledgeGraphImpl(
     return { ok: false, mode: qMode, formatted: 'RAM Knowledge Graph error: workspace is empty or invalid.' };
   }
 
-  const symbolGraph = ensureSymbolGraph(ws, { maxFullFiles: 2500 });
-  if (!ws.docRefGraph) {
-    ws.docRefGraph = buildDocConfigReferenceGraph(ws.files);
-  }
+  let cachedSymGraph = null;
+  const getSymbolGraph = (seedFiles = []) => {
+    if (cachedSymGraph) return cachedSymGraph;
+    cachedSymGraph = ensureSymbolGraph(ws, { ...(seedFiles.length > 0 ? { seedFiles } : {}), maxFullFiles: 2500 });
+    return cachedSymGraph;
+  };
+  const ensureDocRefGraph = () => {
+    if (!ws.docRefGraph) {
+      ws.docRefGraph = buildDocConfigReferenceGraph(ws.files);
+    }
+    return ws.docRefGraph;
+  };
   const elapsedNow = () => Number((performance.now() - t0).toFixed(2));
 
   const resolveTargetRel = (raw) => {
@@ -264,7 +272,16 @@ export function queryKnowledgeGraphImpl(
     }
     const pathRes = findGraphPathImpl(engine, ws.absRoot, srcStr, dstStr, { maxDepth, direction });
     if (!pathRes.found) {
-      const uNote = buildGraphUncertaintyNote({ mode: 'path', target: resolveTargetRel(srcStr) || srcStr, ws, resultCount: 0 });
+      let noteTarget = resolveTargetRel(srcStr);
+      if (!noteTarget) {
+        const symGraph = getSymbolGraph();
+        const symClean = srcStr.includes('#') ? srcStr.split('#').pop().trim() : srcStr.replace(/\(\)$/, '');
+        const defs = symGraph?.definedSymbols?.get(symClean);
+        if (defs?.length > 0 && defs[0]?.file) {
+          noteTarget = defs[0].file;
+        }
+      }
+      const uNote = buildGraphUncertaintyNote({ mode: 'path', target: noteTarget || srcStr, ws, resultCount: 0 });
       return {
         ...pathRes,
         mode: 'path',
@@ -286,7 +303,7 @@ export function queryKnowledgeGraphImpl(
 
   if (qMode === 'surprising_bridges' || qMode === 'bridges') {
     const arch = getArchitectureClustersImpl(engine, ws.absRoot, { maxClusters, maxGodNodes });
-    const bridges = findSurprisingConnections(ws.files, arch, symbolGraph, ws.forwardDeps, { topN: 8 });
+    const bridges = findSurprisingConnections(ws.files, arch, getSymbolGraph(), ws.forwardDeps, { topN: 8 });
     engine.recordCompletedOp('ram_graph_query', { target: 'surprising_bridges', latencyMs: elapsedNow() });
     const lines = [
       `🌉 [Surprising Cross-Cluster Bridges | ${bridges.length} found | topo:${arch.topologyHash || 'v1'}]`,
@@ -299,7 +316,7 @@ export function queryKnowledgeGraphImpl(
 
   if (qMode === 'questions') {
     const arch = getArchitectureClustersImpl(engine, ws.absRoot, { maxClusters, maxGodNodes });
-    const bridges = findSurprisingConnections(ws.files, arch, symbolGraph, ws.forwardDeps, { topN: 8 });
+    const bridges = findSurprisingConnections(ws.files, arch, getSymbolGraph(), ws.forwardDeps, { topN: 8 });
     const questions = suggestArchitectureQuestions(arch, bridges, { maxQuestions: 6 });
     engine.recordCompletedOp('ram_graph_query', { target: 'questions', latencyMs: elapsedNow() });
     const lines = [
@@ -320,14 +337,14 @@ export function queryKnowledgeGraphImpl(
     const aff = queryAffectedBlastGraph(ws.files, resolvedTgt, {
       forwardDeps: ws.forwardDeps,
       reverseDeps: ws.reverseDeps,
-      symbolGraph,
+      symbolGraph: getSymbolGraph(),
       maxDepth,
     });
     engine.recordCompletedOp('ram_graph_query', { target: `affected:${resolvedTgt}`, latencyMs: elapsedNow() });
     const affectedCount = Array.isArray(aff?.affected) ? aff.affected.length : 0;
     const uNote = buildGraphUncertaintyNote({
       mode: 'affected',
-      target: resolvedTgt,
+      target: aff?.seedFile || resolvedTgt,
       ws,
       resultCount: affectedCount,
     });
@@ -340,7 +357,7 @@ export function queryKnowledgeGraphImpl(
 
   if (qMode === 'report') {
     const arch = getArchitectureClustersImpl(engine, ws.absRoot, { maxClusters, maxGodNodes });
-    const bridges = findSurprisingConnections(ws.files, arch, symbolGraph, ws.forwardDeps, { topN: 6 });
+    const bridges = findSurprisingConnections(ws.files, arch, getSymbolGraph(), ws.forwardDeps, { topN: 6 });
     const questions = suggestArchitectureQuestions(arch, bridges, { maxQuestions: 5 });
     engine.recordCompletedOp('ram_graph_query', { target: 'report', latencyMs: elapsedNow() });
     const reportLines = [
@@ -416,17 +433,18 @@ export function queryKnowledgeGraphImpl(
     if (!tgt) {
       return { ok: false, mode: 'doc_refs', formatted: 'ram_graph_query(mode="doc_refs") requires "target".' };
     }
+    const docRefGraph = ensureDocRefGraph();
     const rel = resolveTargetRel(tgt) || tgt.replace(/\\/g, '/').replace(/^\.\//, '');
     engine.recordCompletedOp('ram_graph_query', { target: rel, latencyMs: elapsedNow() });
-    if (ws.docRefGraph.codeFromDoc?.has(rel)) {
-      const outRefs = ws.docRefGraph.codeFromDoc.get(rel) || [];
+    if (docRefGraph.codeFromDoc?.has(rel)) {
+      const outRefs = docRefGraph.codeFromDoc.get(rel) || [];
       const lines = [
         `📎 [Doc/Config Outgoing Refs | DOC_REF] \`${rel}\` references ${outRefs.length} code module(s):`,
         ...outRefs.map((r) => `- \`${r.codeFile}\` [${r.kind}] (${r.evidence})`),
       ];
       return { ok: true, mode: 'doc_refs', target: rel, outgoing: outRefs, formatted: lines.join('\n') };
     }
-    const docRes = queryDocRefsForFile(ws.docRefGraph, rel, { maxRefs: 16, includeChangelog: true });
+    const docRes = queryDocRefsForFile(docRefGraph, rel, { maxRefs: 16, includeChangelog: true });
     if (docRes.refs.length === 0) {
       const uNote = buildGraphUncertaintyNote({ mode: 'doc_refs', target: rel, ws, resultCount: 0 });
       return {
@@ -450,12 +468,16 @@ export function queryKnowledgeGraphImpl(
     if (!tgt) {
       return { ok: false, mode: 'explain', formatted: 'ram_graph_query(mode="explain") requires "target".' };
     }
+    const hashIdx = tgt.indexOf('#');
+    const filePart = hashIdx >= 0 ? tgt.slice(0, hashIdx).trim() : tgt;
+    const symPart = hashIdx >= 0 ? tgt.slice(hashIdx + 1).trim() : '';
     const arch = getArchitectureClustersImpl(engine, ws.absRoot, { maxClusters, maxGodNodes });
-    const rel = resolveTargetRel(tgt);
-    const activeSymGraph = ensureSymbolGraph(ws, { seedFiles: rel ? [rel] : [], maxFullFiles: 2500 });
+    const docRefGraph = ensureDocRefGraph();
+    const rel = filePart ? resolveTargetRel(filePart) : '';
+    const activeSymGraph = getSymbolGraph(rel ? [rel] : []);
     engine.recordCompletedOp('ram_graph_query', { target: rel || tgt, latencyMs: elapsedNow() });
 
-    if (rel && ws.files.has(rel)) {
+    if (!symPart && rel && ws.files.has(rel)) {
       const entry = ws.files.get(rel);
       const imports = Array.from(ws.forwardDeps.get(rel) || []).sort();
       const importedBy = Array.from(ws.reverseDeps.get(rel) || []).sort();
@@ -467,11 +489,11 @@ export function queryKnowledgeGraphImpl(
       }
       lines.push(`- Imports [EXTRACTED | IMPORT] (${imports.length}): ${imports.length > 0 ? imports.slice(0, 8).join(', ') : 'none'}`);
       lines.push(`- Imported By [EXTRACTED | IMPORTED_BY] (${importedBy.length}): ${importedBy.length > 0 ? importedBy.slice(0, 8).join(', ') : 'none'}`);
-      if (ws.docRefGraph.codeFromDoc?.has(rel)) {
-        const outRefs = ws.docRefGraph.codeFromDoc.get(rel) || [];
+      if (docRefGraph.codeFromDoc?.has(rel)) {
+        const outRefs = docRefGraph.codeFromDoc.get(rel) || [];
         lines.push(`- References Code [DOC_REF] (${outRefs.length}): ${outRefs.slice(0, 8).map((r) => `${r.codeFile} (${r.evidence})`).join(', ')}`);
       } else {
-        const docRes = queryDocRefsForFile(ws.docRefGraph, rel, { maxRefs: 8, includeChangelog: true });
+        const docRes = queryDocRefsForFile(docRefGraph, rel, { maxRefs: 8, includeChangelog: true });
         if (docRes.refs.length > 0) {
           lines.push(`- Referenced By Docs/Configs [DOC_REF] (${docRes.totalRefs}): ${docRes.refs.slice(0, 6).map((r) => `${r.docFile} (${r.kind}: ${r.evidence})`).join(', ')}`);
         }
@@ -497,7 +519,7 @@ export function queryKnowledgeGraphImpl(
       return { ok: true, mode: 'explain', target: rel, found: true, formatted: lines.join('\n') };
     }
 
-    const symClean = tgt.includes('#') ? tgt.split('#').pop() : tgt;
+    const symClean = symPart || tgt;
     let symMatches = [];
     if (activeSymGraph?.definedSymbols?.has(symClean) || activeSymGraph?.callersOf?.has(symClean) || activeSymGraph?.calleesOf?.has(symClean)) {
       symMatches = [symClean];
@@ -508,15 +530,17 @@ export function queryKnowledgeGraphImpl(
     if (symMatches.length > 0 && activeSymGraph) {
       const primary = symMatches[0];
       const defs = activeSymGraph.definedSymbols?.get(primary) || [];
+      const primaryDef = (rel && defs.find((d) => d.file === rel)) || defs[0] || null;
       const ego = querySymbolEgoGraph(activeSymGraph, primary, { maxCallers: 5, maxCallees: 5 });
       const lines = [`🧭 [GraphExplain | Symbol] \`${primary}\``];
       if (defs.length > 0) {
         lines.push(`- Defined In [EXTRACTED]: ${defs.map((d) => `${d.file}:${d.startLine}`).join(', ')}`);
-        const defCluster = arch.fileToCluster?.get(defs[0].file);
+        const defFile = primaryDef?.file || defs[0].file;
+        const defCluster = arch.fileToCluster?.get(defFile);
         if (defCluster) {
           lines.push(`- Cluster: **${defCluster.label}** (\`${defCluster.id}\`, hub: \`${defCluster.hubFile}\`)`);
         }
-        const docRes = queryDocRefsForFile(ws.docRefGraph, defs[0].file, { maxRefs: 5, includeChangelog: true });
+        const docRes = queryDocRefsForFile(docRefGraph, defFile, { maxRefs: 5, includeChangelog: true });
         if (docRes.refs.length > 0) {
           lines.push(`- ${docRes.formattedHint}`);
         }
@@ -728,6 +752,7 @@ export function verifyContractsInRamImpl(engine, rootDir, editedFilePath) {
     return { ok: false, valid: true, alert: '', brokenImports: [], semanticIssues: [], cloneWarning: '' };
   }
   const relEdited = typeof engine._resolveCanonicalRel === 'function' ? engine._resolveCanonicalRel(ws, rawRelEdited) : rawRelEdited;
+  const canonicalAbsEdited = path.resolve(ws.absRoot, relEdited);
   const textCache = new Map();
 
   const getFileText = (targetPath) => {
@@ -748,11 +773,13 @@ export function verifyContractsInRamImpl(engine, rootDir, editedFilePath) {
   const listSiblingFiles = (dirAbsPath) => {
     const relDir = toRelPath(ws.absRoot, path.resolve(dirAbsPath));
     const prefix = relDir && relDir !== '.' ? `${relDir}/` : '';
+    const prefixLower = prefix.toLowerCase();
+    const isWin = process.platform === 'win32';
     const out = [];
     for (const fRel of ws.files.keys()) {
       if (prefix === '') {
         if (!fRel.includes('/')) out.push(fRel);
-      } else if (fRel.startsWith(prefix)) {
+      } else if (isWin ? fRel.toLowerCase().startsWith(prefixLower) : fRel.startsWith(prefix)) {
         const rest = fRel.slice(prefix.length);
         if (rest && !rest.includes('/')) out.push(rest);
       }
@@ -763,8 +790,8 @@ export function verifyContractsInRamImpl(engine, rootDir, editedFilePath) {
   const precomputedDependents = Array.from(ws.reverseDeps.get(relEdited) || []);
   const opts = { getFileText, listSiblingFiles, precomputedDependents };
 
-  const impCheck = verifyImportContracts(ws.absRoot, absEdited, opts) || { valid: true, brokenImports: [], formattedAlert: '' };
-  const semCheck = verifySemanticContracts(ws.absRoot, absEdited, opts) || { valid: true, issues: [], formattedAlert: '' };
+  const impCheck = verifyImportContracts(ws.absRoot, canonicalAbsEdited, opts) || { valid: true, brokenImports: [], formattedAlert: '' };
+  const semCheck = verifySemanticContracts(ws.absRoot, canonicalAbsEdited, opts) || { valid: true, issues: [], formattedAlert: '' };
   const alerts = [impCheck.formattedAlert, semCheck.formattedAlert].filter(Boolean);
   const semanticIssues = [...(semCheck.issues || [])];
   let arityValid = true;
@@ -772,7 +799,7 @@ export function verifyContractsInRamImpl(engine, rootDir, editedFilePath) {
 
   try {
     if (loadCpuConfig().cpuSotaEngines !== false) {
-      const editedText = getFileText(absEdited);
+      const editedText = getFileText(canonicalAbsEdited);
       if (editedText) {
         const depEntries = precomputedDependents
           .map((dRel) => ({ file: dRel, text: getFileText(path.resolve(ws.absRoot, dRel)) || '' }))
@@ -788,25 +815,30 @@ export function verifyContractsInRamImpl(engine, rootDir, editedFilePath) {
             } catch {}
           }
         }
-        if (!ws.simHashIndex) {
-          ws.simHashIndex = buildWorkspaceSimHashIndex(ws.files);
-        }
-        const curHashes = computeFileSimHashes({
-          relPath: relEdited,
-          ext: path.extname(relEdited).toLowerCase(),
-          text: editedText,
-        });
-        if (curHashes.length > 0) {
-          ws.simHashIndex.set(relEdited, curHashes);
-          const cloneRes = findNearDuplicateFunctions(ws.simHashIndex, relEdited, editedText);
-          if (cloneRes?.formattedHint) {
-            cloneWarning = cloneRes.formattedHint;
-            try {
-              recordCpuCompressionSaving({ kind: 'simhash', savedChars: 900, latencyMs: 0.6 });
-            } catch {}
-          }
+        const isTestOrScratchFile = /(?:^|\/)(?:tests?|__tests__|scratch)\/|(?:\.test\.|\.spec\.)/i.test(relEdited);
+        if (isTestOrScratchFile) {
+          ws.simHashIndex?.delete(relEdited);
         } else {
-          ws.simHashIndex.delete(relEdited);
+          if (!ws.simHashIndex) {
+            ws.simHashIndex = buildWorkspaceSimHashIndex(ws.files);
+          }
+          const curHashes = computeFileSimHashes({
+            relPath: relEdited,
+            ext: path.extname(relEdited).toLowerCase(),
+            text: editedText,
+          });
+          if (curHashes.length > 0) {
+            ws.simHashIndex.set(relEdited, curHashes);
+            const cloneRes = findNearDuplicateFunctions(ws.simHashIndex, relEdited, editedText);
+            if (cloneRes?.formattedHint) {
+              cloneWarning = cloneRes.formattedHint;
+              try {
+                recordCpuCompressionSaving({ kind: 'simhash', savedChars: 900, latencyMs: 0.6 });
+              } catch {}
+            }
+          } else {
+            ws.simHashIndex.delete(relEdited);
+          }
         }
       } else {
         ws.simHashIndex?.delete(relEdited);

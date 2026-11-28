@@ -18,6 +18,7 @@ import {
   gpuRuntime,
   loadGpuConfig,
   ollamaHttpJson,
+  parseStrictBackgroundJson,
   ramSkillVectorCache,
   ramVectorCache,
   recordGpuTelemetryPatch,
@@ -441,6 +442,8 @@ export function saveWorkspaceVectorStore(wsAbsRoot, store) {
             workspace: wsAbsRoot,
             model: store.model,
             dim: firstVecDim || store.dim || 0,
+            nativeDim: store.nativeDim || 0,
+            configuredDim: Number(loadGpuConfig().gpuEmbedDim || 0) || 0,
             updatedAt: new Date().toISOString(),
             files: metaFiles,
           },
@@ -480,7 +483,7 @@ function readFileWithWinRetry(filePath) {
   }
 }
 
-export function loadWorkspaceVectorStore(wsAbsRoot, embedModel, { cacheDir = '', forceReload = false, skipCache = false } = {}) {
+export function loadWorkspaceVectorStore(wsAbsRoot, embedModel, { cacheDir = '', forceReload = false, skipCache = false, cfgOverride = null } = {}) {
   const normEmbed = normalizeOllamaTag(embedModel || DEFAULT_GPU_CONFIG.gpuEmbedModel);
   const normWs = process.platform === 'win32' ? wsAbsRoot.toLowerCase() : wsAbsRoot;
   const cacheKey = `${cacheDir ? `${cacheDir}::` : ''}${normWs}::${normEmbed}`;
@@ -507,6 +510,7 @@ export function loadWorkspaceVectorStore(wsAbsRoot, embedModel, { cacheDir = '',
   const files = new Map();
   let totalChunks = 0;
   let storedDim = 0;
+  let storedNativeDim = 0;
   let loadedFromBinary = false;
 
   if (existsSync(paths.metaPath) && existsSync(paths.binPath)) {
@@ -516,11 +520,19 @@ export function loadWorkspaceVectorStore(wsAbsRoot, embedModel, { cacheDir = '',
         diskMetaMtimeMs = statSync(paths.metaPath).mtimeMs;
       } catch {}
       const meta = safeReadJsonSync(paths.metaPath, () => null, { selfHeal: false });
-      const cfg = loadGpuConfig();
+      const cfg = cfgOverride || loadGpuConfig();
       const expectedMrlDim = /qwen3/i.test(embedModel || '') ? (cfg.gpuEmbedDim || 512) : 0;
-      const dimCompatible = !expectedMrlDim || !meta?.dim || meta.dim === expectedMrlDim;
+      const resolvedExpectedDim = meta?.nativeDim > 0
+        ? resolveMrlTargetDim(Number(meta.nativeDim), embedModel, cfg)
+        : expectedMrlDim;
+      const dimCompatible =
+        !expectedMrlDim ||
+        !meta?.dim ||
+        meta.dim === resolvedExpectedDim ||
+        (Number(meta?.configuredDim || 0) === expectedMrlDim);
       if (meta && meta.format === 'i8bin-v2' && sameEmbedModel(meta.model, embedModel) && dimCompatible && meta.files && typeof meta.files === 'object') {
         storedDim = Number(meta.dim || 0);
+        storedNativeDim = Number(meta.nativeDim || 0);
         try {
           const binBuf = readFileWithWinRetry(paths.binPath);
           const ab = binBuf.buffer.slice(binBuf.byteOffset, binBuf.byteOffset + binBuf.byteLength);
@@ -571,6 +583,7 @@ export function loadWorkspaceVectorStore(wsAbsRoot, embedModel, { cacheDir = '',
   const slot = {
     model: embedModel,
     dim: storedDim,
+    nativeDim: storedNativeDim,
     metaMtimeMs: diskMetaMtimeMs,
     files,
     totalChunks,
@@ -787,6 +800,9 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, { maxNewFiles =
     if (res.ok && res.embeddings.length === slice.length) {
       for (let k = 0; k < slice.length; k++) {
         const job = slice[k];
+        if (!store.nativeDim && res.embeddings[k]?.length > 0) {
+          store.nativeDim = res.embeddings[k].length;
+        }
         tempFileMap.get(job.rel).chunks.push({
           startLine: job.chunk.startLine,
           endLine: job.chunk.endLine,
@@ -799,6 +815,9 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, { maxNewFiles =
       for (const job of slice) {
         const single = await embedTexts([job.chunk.textForEmbed.slice(0, 3500)], 'document', { model: cfg.gpuEmbedModel, timeoutMs: 10000 });
         if (single.ok && single.embeddings[0]) {
+          if (!store.nativeDim && single.embeddings[0].length > 0) {
+            store.nativeDim = single.embeddings[0].length;
+          }
           tempFileMap.get(job.rel).chunks.push({
             startLine: job.chunk.startLine,
             endLine: job.chunk.endLine,
@@ -900,8 +919,16 @@ export async function indexSingleFileVector(wsAbsRoot, relPath, bufOrText) {
           error: singleGuard.message,
         };
       }
-      if (hw?.available && hw.freeMb < 1200) {
-        return { ok: false, skippedLowVram: true, error: 'Insufficient free VRAM for single-file indexing' };
+      if (hw?.available && hw.vramReliable && hw.freeMb < 1200) {
+        let alreadyResident = false;
+        try {
+          const psRes = await ollamaHttpJson('GET', '/api/ps', null, 800, cfg.gpuEndpoint);
+          const loadedModels = Array.isArray(psRes?.data?.models) ? psRes.data.models : [];
+          alreadyResident = loadedModels.some((m) => sameEmbedModel(m?.name || m?.model || '', cfg.gpuEmbedModel));
+        } catch {}
+        if (!alreadyResident) {
+          return { ok: false, skippedLowVram: true, error: 'Insufficient free VRAM for single-file indexing' };
+        }
       }
 
       const chunks = chunkFileForVectors(cleanRel, buf.toString('utf8'));
@@ -917,6 +944,9 @@ export async function indexSingleFileVector(wsAbsRoot, relPath, bufOrText) {
       const res = await embedTexts(chunks.map((c) => c.textForEmbed), 'document', { model: cfg.gpuEmbedModel, timeoutMs: 12000 });
       if (!res.ok || res.embeddings.length !== chunks.length) {
         return { ok: false, error: res.error || 'Single-file embed failed' };
+      }
+      if (!store.nativeDim && res.embeddings[0]?.length > 0) {
+        store.nativeDim = res.embeddings[0].length;
       }
 
       const packedChunks = chunks.map((c, idx) => ({
@@ -1399,18 +1429,29 @@ export function discoverSkillSemanticEntries(customRoot = '', options = {}) {
   return Array.from(bySlug.values());
 }
 
-function getSkillVectorStoreMeta(embedModel, customRoot = '') {
+function getSkillVectorStoreMeta(embedModel, customRoot = '', wsAbsRoot = '') {
   const normTag = normalizeOllamaTag(embedModel);
-  const scopeKey = customRoot ? path.resolve(customRoot) : '__default__';
+  let scopeKey = '__default__';
+  let wsHash = '';
+  if (customRoot) {
+    scopeKey = path.resolve(customRoot);
+  } else if (wsAbsRoot) {
+    const absWs = path.resolve(wsAbsRoot);
+    const normWs = process.platform === 'win32' ? absWs.toLowerCase() : absWs;
+    scopeKey = `ws::${normWs}`;
+    wsHash = createHash('sha1').update(normWs).digest('hex').slice(0, 10);
+  }
   const cacheScope = process.platform === 'win32' ? scopeKey.toLowerCase() : scopeKey;
   const cacheKey = `${cacheScope}::${normTag}`;
   if (customRoot) {
-    return { cacheKey, storePath: '' };
+    return { cacheKey, scopeKey: cacheScope, storePath: '' };
   }
   const modelHash = createHash('sha1').update(normTag || 'default').digest('hex').slice(0, 12);
+  const fileSuffix = wsHash ? `-${wsHash}` : '';
   return {
     cacheKey,
-    storePath: join(CACHE_DIR, `gpu-skill-vectors-${modelHash}.json`),
+    scopeKey: cacheScope,
+    storePath: join(CACHE_DIR, `gpu-skill-vectors-${modelHash}${fileSuffix}.json`),
   };
 }
 
@@ -1422,9 +1463,9 @@ function countRealSkills(entriesMap) {
   return count;
 }
 
-function loadSkillVectorStore(embedModel, customRoot = '') {
-  const cfg = loadGpuConfig();
-  const { cacheKey, storePath } = getSkillVectorStoreMeta(embedModel, customRoot);
+function loadSkillVectorStore(embedModel, customRoot = '', { wsAbsRoot = '', cfgOverride = null } = {}) {
+  const cfg = cfgOverride || loadGpuConfig();
+  const { cacheKey, scopeKey, storePath } = getSkillVectorStoreMeta(embedModel, customRoot, wsAbsRoot);
   let diskMtimeMs = 0;
   if (storePath && existsSync(storePath)) {
     try {
@@ -1439,12 +1480,21 @@ function loadSkillVectorStore(embedModel, customRoot = '') {
 
   const entries = new Map();
   let dim = 0;
+  let nativeDim = 0;
   if (storePath && existsSync(storePath)) {
     const raw = safeReadJsonSync(storePath, () => null, { selfHeal: false });
     const expectedDim = /qwen3/i.test(embedModel || '') ? (cfg.gpuEmbedDim || 512) : 0;
-    const dimOk = !expectedDim || !raw?.dim || raw.dim === expectedDim;
+    const resolvedExpectedDim = raw?.nativeDim > 0
+      ? resolveMrlTargetDim(Number(raw.nativeDim), embedModel, cfg)
+      : expectedDim;
+    const dimOk =
+      !expectedDim ||
+      !raw?.dim ||
+      raw.dim === resolvedExpectedDim ||
+      (Number(raw?.configuredDim || 0) === expectedDim);
     if (raw && raw.format === 'skill-i8-v1' && sameEmbedModel(raw.model, embedModel) && dimOk && raw.entries && typeof raw.entries === 'object') {
       dim = Number(raw.dim || 0);
+      nativeDim = Number(raw.nativeDim || 0);
       for (const [slug, val] of Object.entries(raw.entries)) {
         if (!val || !Array.isArray(val.chunks)) continue;
         const hydratedChunks = [];
@@ -1469,9 +1519,12 @@ function loadSkillVectorStore(embedModel, customRoot = '') {
 
   const slot = {
     cacheKey,
+    scopeKey,
     storePath,
     model: embedModel,
     dim,
+    nativeDim,
+    configuredDim: Number(cfg.gpuEmbedDim || 0) || 0,
     metaMtimeMs: diskMtimeMs,
     skillsCount: countRealSkills(entries),
     entries,
@@ -1501,6 +1554,8 @@ function saveSkillVectorStore(store) {
         format: 'skill-i8-v1',
         model: store.model,
         dim: store.dim || 0,
+        nativeDim: store.nativeDim || 0,
+        configuredDim: Number(store.configuredDim || loadGpuConfig().gpuEmbedDim || 0) || 0,
         updatedAt: new Date().toISOString(),
         entries: serialized,
       },
@@ -1549,7 +1604,8 @@ export async function indexSkillVectors({
   }
 
   const skillEntries = discoverSkillSemanticEntries(customRoot, { wsAbsRoot, ...(discoveryOptions || {}) });
-  const store = loadSkillVectorStore(cfg.gpuEmbedModel, customRoot);
+  const store = loadSkillVectorStore(cfg.gpuEmbedModel, customRoot, { wsAbsRoot, cfgOverride: cfg });
+  store.configuredDim = Number(cfg.gpuEmbedDim || 0) || 0;
 
   if (skillEntries.length === 0) {
     const hadEntries = store.entries.size > 0;
@@ -1644,6 +1700,9 @@ export async function indexSkillVectors({
     for (let i = 0; i < flatItems.length; i++) {
       const metaItem = flatItems[i];
       const rawEmb = rawEmbeddings[i];
+      if (!store.nativeDim && rawEmb?.length > 0) {
+        store.nativeDim = rawEmb.length;
+      }
       const normVec = normalizeVector(rawEmb, resolveMrlTargetDim(rawEmb?.length || 0, cfg.gpuEmbedModel, cfg));
       if (!store.dim && normVec.length > 0) store.dim = normVec.length;
       const qVec = quantizeUnitToInt8(normVec);
@@ -1796,21 +1855,34 @@ export async function peekWarmSemanticBundle(
     }
 
     const codeStore = includeCode && wsAbsRoot
-      ? loadWorkspaceVectorStore(path.resolve(wsAbsRoot), cfg.gpuEmbedModel)
+      ? loadWorkspaceVectorStore(path.resolve(wsAbsRoot), cfg.gpuEmbedModel, { cfgOverride: cfg })
       : null;
-    const skillStore = includeSkills ? loadSkillVectorStore(cfg.gpuEmbedModel) : null;
+    const skillStore = includeSkills ? loadSkillVectorStore(cfg.gpuEmbedModel, '', { wsAbsRoot, cfgOverride: cfg }) : null;
 
-    if (includeSkills && !gpuRuntime.bgSkillIndexInFlight) {
-      const nowTs = Date.now();
-      const needsEmptyWarm = !skillStore || skillStore.skillsCount === 0;
-      const shouldCheckDrift = needsEmptyWarm || (nowTs - (gpuRuntime.lastSkillSyncCheckTs || 0) >= SKILL_SYNC_CHECK_TTL_MS);
-      if (shouldCheckDrift) {
-        gpuRuntime.lastSkillSyncCheckTs = nowTs;
-        if (needsEmptyWarm || hasSkillIndexDrift(skillStore, { wsAbsRoot })) {
-          gpuRuntime.bgSkillIndexInFlight = true;
-          indexSkillVectors({ wsAbsRoot, cfgOverride: cfg }).catch(() => {}).finally(() => {
-            gpuRuntime.bgSkillIndexInFlight = false;
-          });
+    if (includeSkills && skillStore) {
+      const scopeKey = skillStore.scopeKey || skillStore.cacheKey || '__default__';
+      if (!(gpuRuntime.lastSkillSyncCheckByScope instanceof Map)) {
+        gpuRuntime.lastSkillSyncCheckByScope = new Map();
+      }
+      if (!(gpuRuntime.bgSkillIndexInFlightByScope instanceof Map)) {
+        gpuRuntime.bgSkillIndexInFlightByScope = new Map();
+      }
+      if (!gpuRuntime.bgSkillIndexInFlightByScope.get(scopeKey)) {
+        const nowTs = Date.now();
+        const lastCheckTs = gpuRuntime.lastSkillSyncCheckByScope.get(scopeKey) || 0;
+        const needsEmptyWarm = skillStore.skillsCount === 0;
+        const shouldCheckDrift = needsEmptyWarm || (nowTs - lastCheckTs >= SKILL_SYNC_CHECK_TTL_MS);
+        if (shouldCheckDrift) {
+          gpuRuntime.lastSkillSyncCheckByScope.set(scopeKey, nowTs);
+          gpuRuntime.lastSkillSyncCheckTs = nowTs;
+          if (needsEmptyWarm || hasSkillIndexDrift(skillStore, { wsAbsRoot })) {
+            gpuRuntime.bgSkillIndexInFlightByScope.set(scopeKey, true);
+            gpuRuntime.bgSkillIndexInFlight = true;
+            indexSkillVectors({ wsAbsRoot, cfgOverride: cfg }).catch(() => {}).finally(() => {
+              gpuRuntime.bgSkillIndexInFlightByScope.delete(scopeKey);
+              gpuRuntime.bgSkillIndexInFlight = gpuRuntime.bgSkillIndexInFlightByScope.size > 0;
+            });
+          }
         }
       }
     }
@@ -2055,13 +2127,12 @@ export async function classifySkillWithLlm(
   }
 
   const rawContent = String(chatRes.data?.message?.content || chatRes.data?.response || '').trim();
-  const jsonMatch = rawContent.match(/\{[\s\S]*\}/);
-  if (!jsonMatch) {
+  const parsed = parseStrictBackgroundJson(rawContent);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return { ok: false, slug: '', confidence: 0, error: 'Malformed JSON from LLM classifier' };
   }
 
   try {
-    const parsed = JSON.parse(jsonMatch[0]);
     const rawSlug = String(parsed?.slug || '').trim().toLowerCase();
     const confidence = Number(parsed?.confidence ?? 0);
     if (!rawSlug || rawSlug === 'none') {
@@ -2091,6 +2162,7 @@ export async function matchSkillsAi(
   queryText,
   {
     customRoot = '',
+    wsAbsRoot = '',
     allowLlmFallback = true,
     topK = 3,
     embedTimeoutMs = 5000,
@@ -2101,7 +2173,7 @@ export async function matchSkillsAi(
   } = {}
 ) {
   const cleanQuery = String(queryText || '').trim();
-  const skills = discoverSkillSemanticEntries(customRoot);
+  const skills = discoverSkillSemanticEntries(customRoot, { wsAbsRoot });
   if (!cleanQuery || skills.length === 0) {
     return { ok: true, source: 'empty', bestSlug: '', candidates: [] };
   }
@@ -2112,6 +2184,7 @@ export async function matchSkillsAi(
   try {
     const idxRes = await indexSkillVectors({
       customRoot,
+      wsAbsRoot,
       cfgOverride: cfg,
       timeoutMs: embedTimeoutMs,
       embedBatchFn,

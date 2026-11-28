@@ -23,10 +23,23 @@ const PLUGIN_ROOT = join(__dirname, '..');
 const getCacheDir = () => resolveTunnelCacheDir(PLUGIN_ROOT);
 const getHudRuntimeFile = () => join(getCacheDir(), 'floating-hud.json');
 const getHudPositionFile = () => join(getCacheDir(), 'hud-position.json');
-const CACHE_DIR = join(PLUGIN_ROOT, '.cache');
+const CACHE_DIR = resolveTunnelCacheDir(PLUGIN_ROOT);
 export const HUD_RUNTIME_FILE = join(CACHE_DIR, 'floating-hud.json');
 export const HUD_POSITION_FILE = join(CACHE_DIR, 'hud-position.json');
 export const HUD_PS1_SCRIPT_FILE = join(CACHE_DIR, 'floating-hud-host.ps1');
+
+const activeDemoTimers = new Set();
+let demoRunSeq = 0;
+
+function clearFloatingHudDemoTimers() {
+  demoRunSeq += 1;
+  for (const t of activeDemoTimers) {
+    try {
+      clearTimeout(t);
+    } catch {}
+  }
+  activeDemoTimers.clear();
+}
 
 function ensureCacheDir() {
   const dir = getCacheDir();
@@ -46,21 +59,16 @@ function isRunningUnderAutomatedTest() {
  * Generates the Windows PowerShell WPF script with UTF-8 BOM for proper Cyrillic rendering.
  */
 export function buildWpfFloatingHudScript(opts = {}) {
-  const {
-    progressFile = TASK_PROGRESS_FILE,
-    runtimeFile = HUD_RUNTIME_FILE,
-    positionFile = HUD_POSITION_FILE,
-    lang = '',
-  } = opts && typeof opts === 'object' ? opts : {};
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const progressFile = safeOpts.progressFile ?? join(getCacheDir(), 'task-progress.json');
+  const runtimeFile = safeOpts.runtimeFile ?? getHudRuntimeFile();
+  const positionFile = safeOpts.positionFile ?? getHudPositionFile();
+  const lang = safeOpts.lang ?? '';
   const esc = (p) => String(p).replace(/'/g, "''");
-  let resolvedLangRaw = String(lang || '').trim().toLowerCase();
-  if (resolvedLangRaw !== 'en' && resolvedLangRaw !== 'ru') {
-    try {
-      const st = safeReadJsonSync(join(PLUGIN_ROOT, 'router-state.json'), null, { selfHeal: false });
-      if (!resolvedLangRaw) resolvedLangRaw = String(st?.uiLanguage || '').trim().toLowerCase();
-    } catch {}
-  }
-  const hudLang = normalizeLang(resolvedLangRaw || readActiveUiLanguage(PLUGIN_ROOT), 'en');
+  const rawLang = String(lang || '').trim().toLowerCase();
+  const hudLang = rawLang === 'en' || rawLang === 'ru'
+    ? rawLang
+    : normalizeLang(readActiveUiLanguage(PLUGIN_ROOT), 'en');
   const isEnHud = hudLang === 'en';
   const palette = {
     outerBg: '#E81E202B',
@@ -360,9 +368,15 @@ $timer.Add_Tick({
           $p = Get-Content -Path $ProgressFile -Raw -Encoding UTF8 | ConvertFrom-Json
           if ($null -ne $p) {
             $script:targetPct = [double]($p.percent)
-            if ($p.formattedText) {
+            ${isEnHud
+              ? `if ($p.formattedTextEn) {
+              $StageText.Text = [string]$p.formattedTextEn
+            } elseif ($p.formattedText) {
               $StageText.Text = [string]$p.formattedText
-            }
+            }`
+              : `if ($p.formattedText) {
+              $StageText.Text = [string]$p.formattedText
+            }`}
             $st = [string]$p.status
             $script:statusMode = $st
             if ($st -eq "completed") {
@@ -405,7 +419,7 @@ export function getFloatingHudStatus() {
   const pos = safeReadJsonSync(getHudPositionFile(), () => null);
   const progress = getTaskProgressSnapshot();
   const pid = Number(rt?.pid || 0);
-  const running = pid > 0 && isPidAlive(pid);
+  const running = pid > 0 && pid !== process.pid && isPidAlive(pid);
 
   return {
     supported: process.platform === 'win32',
@@ -420,22 +434,27 @@ export function getFloatingHudStatus() {
 /**
  * Ensures the Floating HUD overlay process is running on Windows if enabled.
  */
-export function ensureFloatingHudRunning({
-  forceRestart = false,
-  allowInTests = false,
-  state = null,
-} = {}) {
-  if (state?.floatingHudEnabled === false) {
-    stopFloatingHud();
-    return { ok: true, supported: true, running: false, disabledByState: true };
-  }
-  ensureCacheDir();
+export function ensureFloatingHudRunning(opts = {}) {
+  const {
+    forceRestart = false,
+    allowInTests = false,
+    state = null,
+  } = opts && typeof opts === 'object' ? opts : {};
   if (process.platform !== 'win32') {
     return { ok: false, supported: false, running: false, reason: 'Windows WPF required' };
   }
-  if (isRunningUnderAutomatedTest() && !allowInTests) {
+  const inAutomatedTest = isRunningUnderAutomatedTest() && !allowInTests;
+  if (state?.floatingHudEnabled === false) {
+    if (inAutomatedTest) {
+      return { ok: true, supported: true, running: false, disabledByState: true, skippedInTest: true };
+    }
+    stopFloatingHud();
+    return { ok: true, supported: true, running: false, disabledByState: true };
+  }
+  if (inAutomatedTest) {
     return { ok: true, supported: true, running: false, skippedInTest: true };
   }
+  ensureCacheDir();
 
   const current = getFloatingHudStatus();
   if (current.running && !forceRestart) {
@@ -455,6 +474,7 @@ export function ensureFloatingHudRunning({
  * Stops the Floating HUD overlay process cleanly.
  */
 export function stopFloatingHud() {
+  clearFloatingHudDemoTimers();
   ensureCacheDir();
   const runtimeFile = getHudRuntimeFile();
   const rt = safeReadJsonSync(runtimeFile, () => ({ pid: 0 }));
@@ -467,13 +487,13 @@ export function stopFloatingHud() {
     updatedAt: Date.now(),
   });
 
-  if (pid > 0 && isPidAlive(pid)) {
+  if (pid > 0 && pid !== process.pid && isPidAlive(pid)) {
     try {
       process.kill(pid);
     } catch {}
   }
 
-  return { ok: true, running: false, stoppedPid: pid };
+  return { ok: true, running: false, stoppedPid: pid === process.pid ? 0 : pid };
 }
 
 /**
@@ -492,7 +512,11 @@ export function resetFloatingHudPosition() {
 /**
  * Runs a smooth 4-stage demo animation across the status bar so the user can preview the bloom & step transitions.
  */
-export function runFloatingHudDemo({ stepIntervalMs = 850, lang = '' } = {}) {
+export function runFloatingHudDemo(opts = {}) {
+  const { stepIntervalMs = 850, lang = '' } = opts && typeof opts === 'object' ? opts : {};
+  const intervalMs = Math.max(50, Math.min(10_000, Number(stepIntervalMs) || 850));
+  clearFloatingHudDemoTimers();
+  const runSeq = demoRunSeq;
   const isEn = normalizeLang(lang || readActiveUiLanguage(PLUGIN_ROOT), 'en') === 'en';
   const demoSteps = isEn
     ? [
@@ -518,11 +542,16 @@ export function runFloatingHudDemo({ stepIntervalMs = 850, lang = '' } = {}) {
   });
 
   const scheduleStep = (delayMs, fn) => {
-    const t = setTimeout(fn, delayMs);
+    const t = setTimeout(() => {
+      activeDemoTimers.delete(t);
+      if (runSeq !== demoRunSeq) return;
+      fn();
+    }, delayMs);
+    activeDemoTimers.add(t);
     if (typeof t.unref === 'function') t.unref();
   };
 
-  scheduleStep(stepIntervalMs, () => {
+  scheduleStep(intervalMs, () => {
     setExplicitTaskProgress({
       currentStep: 2,
       totalSteps: 4,
@@ -555,7 +584,7 @@ export function runFloatingHudDemo({ stepIntervalMs = 850, lang = '' } = {}) {
     });
   });
 
-  scheduleStep(stepIntervalMs * 2, () => {
+  scheduleStep(intervalMs * 2, () => {
     setExplicitTaskProgress({
       currentStep: 3,
       totalSteps: 4,
@@ -588,7 +617,7 @@ export function runFloatingHudDemo({ stepIntervalMs = 850, lang = '' } = {}) {
     });
   });
 
-  scheduleStep(stepIntervalMs * 3, () => {
+  scheduleStep(intervalMs * 3, () => {
     setExplicitTaskProgress({
       conversationId: 'demo-sub-2',
       parentConversationId: 'default',

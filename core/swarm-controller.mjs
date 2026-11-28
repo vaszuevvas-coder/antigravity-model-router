@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { sanitizeSwarmWorkerTierForSubscription } from './model-profile.mjs';
+import { normalizeSubscriptionTier, sanitizeSwarmWorkerTierForSubscription } from './model-profile.mjs';
 import { recordComboProviderCooldown, resolveComboFailoverTarget } from './quota-pacer.mjs';
 import { safeReadJsonSync, updateJsonAtomicSync } from './safe-json.mjs';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
@@ -22,26 +22,31 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..');
 const getSwarmRolesCacheFile = () => join(resolveTunnelCacheDir(PLUGIN_ROOT), 'swarm-roles.json');
 const ROLE_TTL_MS = 12 * 60 * 60 * 1000;
+const BLOCKED_ROLE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function readPinnedSwarmRole(isolationKey) {
-  if (!isolationKey || isolationKey === 'default') return null;
+  if (!isolationKey || isolationKey === 'default' || BLOCKED_ROLE_KEYS.has(isolationKey)) return null;
   const data = safeReadJsonSync(getSwarmRolesCacheFile(), () => ({ roles: {} }), { selfHeal: false });
-  const entry = data?.roles?.[isolationKey];
+  const rolesObj = data?.roles;
+  if (!rolesObj || typeof rolesObj !== 'object' || !Object.hasOwn(rolesObj, isolationKey)) return null;
+  const entry = rolesObj[isolationKey];
   if (!entry || Date.now() - (entry.ts || 0) > ROLE_TTL_MS) return null;
   return entry;
 }
 
 export function pinSwarmRole(isolationKey, role, workerKind = '') {
-  if (!isolationKey || isolationKey === 'default') return;
+  if (!isolationKey || isolationKey === 'default' || BLOCKED_ROLE_KEYS.has(isolationKey)) return;
   try {
     updateJsonAtomicSync(
       getSwarmRolesCacheFile(),
       () => ({ roles: {} }),
       (cur) => {
-        const roles = cur && typeof cur.roles === 'object' ? { ...cur.roles } : {};
+        const rawRoles = cur && typeof cur.roles === 'object' && !Array.isArray(cur.roles) ? cur.roles : {};
+        const roles = {};
         const now = Date.now();
-        for (const [k, v] of Object.entries(roles)) {
-          if (now - (v?.ts || 0) > ROLE_TTL_MS) delete roles[k];
+        for (const [k, v] of Object.entries(rawRoles)) {
+          if (!k || BLOCKED_ROLE_KEYS.has(k) || now - (v?.ts || 0) > ROLE_TTL_MS) continue;
+          roles[k] = v;
         }
         roles[isolationKey] = { role, workerKind, ts: now };
         return { roles };
@@ -58,6 +63,7 @@ const QUOTA_SIGNAL_RE = /\[quota\]|quota[\s_-]*exhausted|out of quota|resource_e
 const SWARM_WORKER_TAG_RE = /<swarm_worker\b|You are this swarm's (?:narrator|stall monitor)|Load the swarm_(?:narrator|monitor) skill/i;
 const VERIFIER_NAME_RE = /^(?:verifier|review|auditor|qa|tester|check)(?:-\d+)?$/i;
 const SUPPORT_NAME_RE = /^(?:narrator|monitor)(?:-\d+)?$/i;
+const VERIFIER_ROLE_ASSIGN_RE = /(?:you are(?:\s+the|\s+this\s+swarm's)?\s+(?:@?verifier|read-only\s+(?:verifier|auditor|reviewer))|role\s*[:=]\s*verifier\b|\b(?:only job is to check|verify diffs|read-only audit|do not edit files)\b|(?<!@)\bverifier\s+(?:worker|role|agent)\b)/i;
 
 /**
  * Создаёт изолированный ключ состояния для параллельных воркеров в разных workspace:"share" / "branch".
@@ -176,7 +182,7 @@ function peekSwarmSignalsFromTranscript(transcriptPath = '') {
       inferredWorkerKind = 'narrator';
     } else if (/^You are this swarm's stall monitor/m.test(firstUserPrompt)) {
       inferredWorkerKind = 'monitor';
-    } else if (hasWorkerSystemTag && /\b(?:verifier|only job is to check|verify diffs)\b/i.test(firstUserPrompt)) {
+    } else if (hasWorkerSystemTag && VERIFIER_ROLE_ASSIGN_RE.test(firstUserPrompt)) {
       inferredWorkerKind = 'verifier';
     }
 
@@ -250,7 +256,7 @@ export function detectSwarmExecutionRole(rawPayload = {}) {
       workerKind = 'narrator';
     } else if (/swarm_monitor|You are this swarm's stall monitor/i.test(combinedText)) {
       workerKind = 'monitor';
-    } else if (workerKind === 'author' && /\b(?:verifier|read-only audit|do not edit files|check #\d+)\b/i.test(userInput)) {
+    } else if (workerKind === 'author' && VERIFIER_ROLE_ASSIGN_RE.test(userInput)) {
       workerKind = 'verifier';
     }
 
@@ -343,9 +349,9 @@ export function evaluateSwarmRoutingDirective(rawOpts = {}) {
   const swarmMode = SWARM_MODES.has(rawMode) ? rawMode : 'auto_xl';
   const rawTier = String(state.swarmWorkerTier || 'hydrogen_auto').toLowerCase();
   const baseWorkerTier = SWARM_WORKER_TIERS.has(rawTier) ? rawTier : 'hydrogen_auto';
-  const explicitSub = state?.subscriptionTier === 'pro' ? 'pro' : (state?.subscriptionTier === 'ultra' ? 'ultra' : null);
-  const workerTier = explicitSub === 'pro' ? sanitizeSwarmWorkerTierForSubscription('pro', baseWorkerTier) : baseWorkerTier;
-  const failoverSubTier = explicitSub || 'ultra';
+  const resolvedSubTier = normalizeSubscriptionTier(state?.subscriptionTier);
+  const workerTier = sanitizeSwarmWorkerTierForSubscription(resolvedSubTier, baseWorkerTier);
+  const failoverSubTier = resolvedSubTier;
   const autoVerifier = state.swarmAutoVerifier !== false;
   const quotaFailover = state.swarmQuotaFailover !== false;
   const primaryWorkerModelByTier = {
@@ -391,28 +397,15 @@ export function evaluateSwarmRoutingDirective(rawOpts = {}) {
     };
   }
 
-  // 2. Автоматическое спасение Роя при исчерпании квоты (Quota Failover с учётом общих корзин квот)
-  if (swarmCtx?.hasQuotaSignal && quotaFailover && (swarmCtx.role === 'coordinator' || swarmMode !== 'off')) {
-    const stalledModel = swarmCtx.failedModel || primaryWorkerModelByTier[workerTier] || 'gemini-4-hydrogen-medium';
-    try {
-      recordComboProviderCooldown({ modelOrTier: stalledModel, reason: 'quota_429', cacheDir });
-    } catch {}
-    const comboPick = resolveComboFailoverTarget({ combo: 'swarm_worker', localGpuAvailable: gpuEnabled, cacheDir, subscriptionTier: failoverSubTier });
-    const nextTarget = comboPick?.selected || 'gemini-4-neon-medium';
-    directives.push(
-      `🛟 [Swarm Quota Failover Active] Quota alert detected: call swarm{action:"models"} to check live quota_remaining/quota_resets across buckets, then hot-swap any stalled waiting worker via swarm{action:"model", name:"<worker>", model:"${nextTarget}"} (fallback: "claude-sonnet-4-6" or "gpt-oss-120b-medium" if shared Gemini bucket is 0%). NEVER kill+add on quota exhaustion so worker memory is preserved. Combo chain next: "${nextTarget}".`
-    );
-  }
-
   if (isReadOnlyQuestion) {
     return {
       shouldActivateSwarm: false,
       swarmMode,
-      directiveEn: directives.join('\n'),
+      directiveEn: '',
     };
   }
 
-  // 3. Определяем, уместен ли Рой на текущей задаче
+  // 2. Определяем, уместен ли Рой на текущей задаче
   const isActiveCoordinator = swarmCtx?.role === 'coordinator';
   const isExplicit = Boolean(swarmCtx?.explicitSwarmRequest);
 
@@ -439,6 +432,19 @@ export function evaluateSwarmRoutingDirective(rawOpts = {}) {
       (grade === 'XL' && (matchedFilesCount >= 4 || subsystemHits >= 3));
   }
 
+  // 3. Автоматическое спасение Роя при исчерпании квоты (только в активном Рое / координаторе)
+  if (swarmCtx?.hasQuotaSignal && quotaFailover && (isActiveCoordinator || shouldActivateSwarm)) {
+    const stalledModel = swarmCtx.failedModel || primaryWorkerModelByTier[workerTier] || 'gemini-4-hydrogen-medium';
+    try {
+      recordComboProviderCooldown({ modelOrTier: stalledModel, reason: 'quota_429', cacheDir });
+    } catch {}
+    const comboPick = resolveComboFailoverTarget({ combo: 'swarm_worker', localGpuAvailable: gpuEnabled, cacheDir, subscriptionTier: failoverSubTier });
+    const nextTarget = comboPick?.selected || 'gemini-4-neon-medium';
+    directives.push(
+      `🛟 [Swarm Quota Failover Active] Quota alert detected: call swarm{action:"models"} to check live quota_remaining/quota_resets across buckets, then hot-swap any stalled waiting worker via swarm{action:"model", name:"<worker>", model:"${nextTarget}"} (fallback: "claude-sonnet-4-6" or "gpt-oss-120b-medium" if shared Gemini bucket is 0%). NEVER kill+add on quota exhaustion so worker memory is preserved. Combo chain next: "${nextTarget}".`
+    );
+  }
+
   if (!shouldActivateSwarm) {
     return {
       shouldActivateSwarm: false,
@@ -450,7 +456,7 @@ export function evaluateSwarmRoutingDirective(rawOpts = {}) {
   // 4. Формируем профессиональный протокол Tiered Swarm с явной санкцией настроек пользователя
   let modelPinRule = 'Keep worker model unset (inherit active selector) unless a specific worker hits quota, using workspace:"share" for concurrent authors.';
   if (workerTier === 'hydrogen_auto') {
-    modelPinRule = explicitSub === 'pro'
+    modelPinRule = resolvedSubTier === 'pro'
       ? 'User-configured Swarm Auto-Tiering is ON (router-state.json -> swarmWorkerTier:"hydrogen_auto"): pin parallel coding authors to model:"gemini-4-hydrogen-medium" (or "gemini-4-hydrogen-high" for intricate logic) with workspace:"share" so Pro/Neon quota is preserved!'
       : 'User-configured Swarm Auto-Tiering is ON (router-state.json -> swarmWorkerTier:"hydrogen_auto"): pin parallel coding authors to model:"gemini-4-hydrogen-medium" (or "gemini-4-hydrogen-high" for intricate logic) with workspace:"share" so Carbon/Pro quota is preserved!';
   } else if (workerTier === 'neon_auto') {
@@ -621,8 +627,8 @@ export function parseSwarmStatsFromTranscriptLines(lines = []) {
       else swarm.authors += 1;
 
       if (info.isHydrogen) swarm.hydrogenWorkers += 1;
+      else if (info.isNeon) swarm.neonWorkers += 1;
       else swarm.proOrInheritWorkers += 1;
-      if (info.isNeon) swarm.neonWorkers += 1;
     } else {
       swarm.killedWorkers += 1;
     }

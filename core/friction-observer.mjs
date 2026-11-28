@@ -6,6 +6,7 @@
  *   3. Strictly non-destructive: never edits SKILL.md directly until explicit promotion via evolveReadyInstincts.
  */
 
+import { existsSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +20,11 @@ const PLUGIN_ROOT = join(__dirname, '..');
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty']);
 const CHURN_TTL_MS = 30 * 60 * 1000;
 const MAX_EDIT_EVENTS_PER_CONVO = 12;
+const MIN_BLOCK_OVERLAP_LEN = 12;
+
+function normChurnFileKey(cleanFile = '') {
+  return process.platform === 'win32' ? cleanFile.toLowerCase() : cleanFile;
+}
 
 const USER_CORRECTION_PATTERNS = [
   /(?:^|[\s,.!?;:])(?:нет|неа|стоп|подожди)[,\s]+(?:не\s+так|так\s+не\s+надо|не\s+нужно|не\s+трогай|не\s+меняй|переделай)/i,
@@ -112,6 +118,7 @@ export function detectEditChurnFriction(opts = {}) {
   if (!targetNorm && !replaceNorm) return empty;
 
   const cid = normConvoKey(conversationId);
+  const cleanFileKey = normChurnFileKey(cleanFile);
   const winPath = getChurnWindowPath(stateFile);
   let detectedReason = '';
 
@@ -125,16 +132,27 @@ export function detectEditChurnFriction(opts = {}) {
 
     const prevEvents = Array.isArray(nextWins[cid]?.events) ? nextWins[cid].events : [];
     const recentSameFile = prevEvents.filter(
-      (e) => e && e.file === cleanFile && (nowMs - Number(e.ts || 0)) <= 3 * 60 * 1000
+      (e) => e && normChurnFileKey(e.file) === cleanFileKey && (nowMs - Number(e.ts || 0)) <= 3 * 60 * 1000
     );
 
-    const hasRevertOscillation = Boolean(
-      replaceNorm &&
-      recentSameFile.some((e) => e.targetNorm && e.targetNorm === replaceNorm && e.replaceNorm === targetNorm)
-    );
-    const rapidBlockEdits = recentSameFile.length >= 2 && targetNorm && recentSameFile.some(
-      (e) => e.replaceNorm && (e.replaceNorm.includes(targetNorm.slice(0, 48)) || targetNorm.includes(e.replaceNorm.slice(0, 48)))
-    );
+    const hasRevertOscillation =
+      targetNorm !== replaceNorm &&
+      recentSameFile.some(
+        (e) =>
+          (e.targetNorm || e.replaceNorm) &&
+          e.targetNorm !== e.replaceNorm &&
+          e.targetNorm === replaceNorm &&
+          e.replaceNorm === targetNorm
+      );
+    const rapidBlockEdits =
+      recentSameFile.length >= 2 &&
+      targetNorm.length >= MIN_BLOCK_OVERLAP_LEN &&
+      recentSameFile.some(
+        (e) =>
+          e.replaceNorm &&
+          e.replaceNorm.length >= MIN_BLOCK_OVERLAP_LEN &&
+          (e.replaceNorm.includes(targetNorm.slice(0, 48)) || targetNorm.includes(e.replaceNorm.slice(0, 48)))
+      );
 
     if (hasRevertOscillation) {
       detectedReason = 'undo_redo_oscillation';
@@ -143,7 +161,7 @@ export function detectEditChurnFriction(opts = {}) {
     }
 
     const updatedEvents = detectedReason
-      ? prevEvents.filter((e) => e && e.file !== cleanFile && (nowMs - Number(e.ts || 0)) < CHURN_TTL_MS).slice(-MAX_EDIT_EVENTS_PER_CONVO)
+      ? prevEvents.filter((e) => e && normChurnFileKey(e.file) !== cleanFileKey && (nowMs - Number(e.ts || 0)) < CHURN_TTL_MS).slice(-MAX_EDIT_EVENTS_PER_CONVO)
       : [
           ...prevEvents.filter((e) => e && (nowMs - Number(e.ts || 0)) < CHURN_TTL_MS),
           { file: cleanFile, targetNorm, replaceNorm, ts: nowMs },
@@ -182,24 +200,28 @@ const CLI_ERROR_CLASSIFIERS = [
 
 function extractBaseCliCommand(rawCmd = '') {
   let cleaned = String(rawCmd || '').trim();
-  const posixAssignRe = /^[A-Za-z_][A-Za-z0-9_]*=\S+\s+/;
-  const psAssignRe = /^\$env:[A-Za-z_][A-Za-z0-9_]*=\S+;\s*/i;
+  const posixAssignRe = /^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)\s+/;
+  const psAssignRe = /^\$env:[A-Za-z_][A-Za-z0-9_]*\s*=\s*(?:"[^"]*"|'[^']*'|\S+)(?:\s*;\s*|\s+)/i;
   for (let i = 0; i < 16; i++) {
     if (posixAssignRe.test(cleaned)) {
-      cleaned = cleaned.replace(posixAssignRe, '');
+      cleaned = cleaned.replace(posixAssignRe, '').trimStart();
     } else if (psAssignRe.test(cleaned)) {
-      cleaned = cleaned.replace(psAssignRe, '');
+      cleaned = cleaned.replace(psAssignRe, '').trimStart();
     } else {
       break;
     }
   }
-  const parts = cleaned.split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return '';
-  const first = basename(parts[0].replace(/^["']|["']$/g, '')).replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase();
-  if ((first === 'npx' || first === 'npm' || first === 'pnpm' || first === 'yarn' || first === 'git' || first === 'node' || first === 'python' || first === 'python3' || first === 'cargo' || first === 'go') && parts[1] && !parts[1].startsWith('-')) {
-    return `${first} ${parts[1].toLowerCase()}`;
+  cleaned = cleaned.replace(/^&\s+/, '');
+  const rawParts = cleaned.match(/"[^"]*"|'[^']*'|\S+/g) || [];
+  if (rawParts.length === 0) return '';
+  const stripQuotes = (s) => String(s || '').replace(/^["']|["']$/g, '');
+  const headPath = stripQuotes(rawParts[0]);
+  const headBase = (headPath.split(/[\\/]/).pop() || headPath).replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase();
+  const subArg = rawParts[1] ? stripQuotes(rawParts[1]) : '';
+  if ((headBase === 'npx' || headBase === 'npm' || headBase === 'pnpm' || headBase === 'yarn' || headBase === 'git' || headBase === 'node' || headBase === 'python' || headBase === 'python3' || headBase === 'cargo' || headBase === 'go') && subArg && !subArg.startsWith('-')) {
+    return `${headBase} ${subArg.toLowerCase()}`;
   }
-  return first;
+  return headBase;
 }
 
 function classifyCliError(errorOutput = '') {
@@ -231,11 +253,19 @@ export function detectCliFailRecoveryFriction(opts = {}) {
   const empty = { detected: false, signalType: 'none', errorType: '', baseCommand: '', wrongCmd: '', rightCmd: '', candidatePattern: '' };
   if (!cmd || cmd.length < 3) return empty;
 
-  const baseCommand = extractBaseCliCommand(cmd);
+  const baseCommand = extractBaseCliCommand(commandLine);
   if (!baseCommand) return empty;
 
   const cid = normConvoKey(conversationId);
   const winPath = getChurnWindowPath(stateFile);
+  const isSuccessRun = Number(exitCode) === 0;
+  if (isSuccessRun) {
+    if (!existsSync(winPath)) return empty;
+    const preRead = safeReadJsonSync(winPath, () => ({ windows: {}, cliFails: {} }), { selfHeal: false });
+    const pendingList = preRead?.cliFails?.[cid]?.events;
+    if (!Array.isArray(pendingList) || pendingList.length === 0) return empty;
+  }
+
   let matchedFail = null;
 
   updateJsonAtomicSync(winPath, () => ({ windows: {}, cliFails: {} }), (cur) => {
@@ -249,7 +279,7 @@ export function detectCliFailRecoveryFriction(opts = {}) {
     const prevList = Array.isArray(nextFails[cid]?.events) ? nextFails[cid].events : [];
     const freshList = prevList.filter((e) => e && (nowMs - Number(e.ts || 0)) <= 5 * 60 * 1000);
 
-    if (Number(exitCode) !== 0) {
+    if (!isSuccessRun) {
       const errorType = classifyCliError(errorOutput);
       const updated = [
         ...freshList,
@@ -261,11 +291,17 @@ export function detectCliFailRecoveryFriction(opts = {}) {
         const ev = freshList[i];
         if (ev.baseCommand === baseCommand && ev.cmd !== cmd) {
           matchedFail = ev;
-          freshList.splice(i, 1);
           break;
         }
       }
-      nextFails[cid] = { updatedAt: nowMs, events: freshList };
+      const remaining = matchedFail
+        ? freshList.filter((e) => e.baseCommand !== baseCommand)
+        : freshList;
+      if (remaining.length > 0) {
+        nextFails[cid] = { updatedAt: nowMs, events: remaining };
+      } else {
+        delete nextFails[cid];
+      }
     }
 
     return {

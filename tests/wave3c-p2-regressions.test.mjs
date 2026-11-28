@@ -49,6 +49,37 @@ import {
 } from '../core/skill-registry-bridge.mjs';
 import { crushStructuredPayload } from '../core/cpu-log-json-compressor.mjs';
 import { ObservationWindowMemoizer } from '../core/ram-sota-arena.mjs';
+import {
+  buildWpfFloatingHudScript,
+  ensureFloatingHudRunning,
+  getFloatingHudStatus,
+  runFloatingHudDemo,
+  stopFloatingHud,
+} from '../core/floating-hud.mjs';
+import {
+  detectCliFailRecoveryFriction,
+  detectEditChurnFriction,
+} from '../core/friction-observer.mjs';
+import {
+  queryKnowledgeGraphImpl,
+  verifyContractsInRamImpl,
+} from '../core/ram/ram-graph-queries.mjs';
+import {
+  detectSwarmExecutionRole,
+  evaluateSwarmRoutingDirective,
+  parseSwarmStatsFromTranscriptLines,
+  pinSwarmRole,
+} from '../core/swarm-controller.mjs';
+import {
+  classifySkillWithLlm,
+  indexSkillVectors,
+  indexSingleFileVector,
+  loadWorkspaceVectorStore,
+  peekWarmSemanticBundle,
+  saveWorkspaceVectorStore,
+} from '../core/gpu/gpu-vector-skills.mjs';
+import { gpuRuntime, ramSkillVectorCache, ramVectorCache } from '../core/gpu/gpu-shared-state.mjs';
+import { atomicWriteJsonSync } from '../core/safe-json.mjs';
 
 registerSuiteLifecycle(test);
 
@@ -742,4 +773,369 @@ test('Subgroup 2.5 (AUD-277): ObservationWindowMemoizer does not coerce null/emp
     stepIdx: 0,
   });
   assert.equal(Array.from(memo.entries.values()).find((e) => e.convoId === 'c2').stepIdx, 0);
+});
+
+test('Subgroup 3.1 (AUD-320..325): floating-hud language/cache env respect, self-PID guard, guard ordering & timer cleanup', () => {
+  const tmpCache = makeTempDir('amr-w3c-hudcache-');
+  const tmpStateFile = path.join(makeTempDir('amr-w3c-hudst-'), 'router-state.json');
+  fs.writeFileSync(tmpStateFile, JSON.stringify({ uiLanguage: 'ru' }), 'utf8');
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  const prevState = process.env.TUNNEL_TEST_STATE_PATH;
+  process.env.TUNNEL_CACHE_DIR = tmpCache;
+  process.env.TUNNEL_TEST_STATE_PATH = tmpStateFile;
+
+  try {
+    // AUD-320 + AUD-321 + AUD-322: TUNNEL_TEST_STATE_PATH & TUNNEL_CACHE_DIR respected; EN prefers formattedTextEn
+    const ruScript = buildWpfFloatingHudScript();
+    assert.ok(ruScript.includes(tmpCache));
+    assert.equal(ruScript.includes('formattedTextEn'), false);
+
+    fs.writeFileSync(tmpStateFile, JSON.stringify({ uiLanguage: 'en' }), 'utf8');
+    const enScript = buildWpfFloatingHudScript();
+    assert.match(enScript, /\$p\.formattedTextEn/);
+
+    // AUD-323: stopFloatingHud & getFloatingHudStatus never kill/report own process.pid
+    fs.writeFileSync(
+      path.join(tmpCache, 'floating-hud.json'),
+      JSON.stringify({ enabled: true, stopRequested: false, pid: process.pid, updatedAt: Date.now() }),
+      'utf8'
+    );
+    const st = getFloatingHudStatus();
+    assert.equal(st.running, false);
+    const stopRes = stopFloatingHud();
+    assert.equal(stopRes.ok, true);
+    assert.equal(stopRes.stoppedPid, 0);
+
+    // AUD-324: ensureFloatingHudRunning honors floatingHudEnabled===false without calling stopFloatingHud in tests & handles null
+    const hudJsonPath = path.join(tmpCache, 'floating-hud.json');
+    fs.writeFileSync(
+      hudJsonPath,
+      JSON.stringify({ enabled: true, sentinel: 'untouched', pid: 999999 }),
+      'utf8'
+    );
+    const guardRes = ensureFloatingHudRunning({ state: { floatingHudEnabled: false } });
+    assert.equal(guardRes.ok, process.platform === 'win32');
+    if (process.platform === 'win32') {
+      assert.equal(guardRes.disabledByState, true);
+      assert.equal(guardRes.skippedInTest, true);
+      assert.equal(guardRes.running, false);
+      const afterGuard = JSON.parse(fs.readFileSync(hudJsonPath, 'utf8'));
+      assert.equal(afterGuard.sentinel, 'untouched');
+    } else {
+      assert.equal(guardRes.supported, false);
+    }
+    assert.equal(ensureFloatingHudRunning(null).ok, process.platform === 'win32');
+
+    // AUD-325: runFloatingHudDemo handles null options, clamps interval & stops cleanly on overlap/stop
+    const snap = runFloatingHudDemo(null);
+    assert.ok(snap && typeof snap === 'object');
+    runFloatingHudDemo({ stepIntervalMs: 10, lang: 'en' });
+    stopFloatingHud();
+  } finally {
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+    if (prevState === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevState;
+  }
+});
+
+test('Subgroup 3.2 (AUD-326..330): friction-observer quoted/multiline CLI parse, insert-delete oscillation, min length, win32 case & zero-write recovery', () => {
+  const dir = makeTempDir('amr-w3c-fric-');
+  const stateFile = path.join(dir, 'friction.json');
+
+  // AUD-330: clean exitCode===0 with no prior failures must NOT create stateFile
+  const cleanNoop = detectCliFailRecoveryFriction({
+    conversationId: 'c-clean',
+    commandLine: 'node --version',
+    exitCode: 0,
+    stateFile,
+    nowMs: 1000,
+  });
+  assert.equal(cleanNoop.detected, false);
+  assert.equal(fs.existsSync(stateFile), false);
+
+  // AUD-326 + AUD-330: quoted spaced path + multiline PowerShell env + purge all stale fails on recovery
+  const f1 = detectCliFailRecoveryFriction({
+    conversationId: 'c-cli',
+    commandLine: '$env:FOO="1"\n"C:\\Program Files\\nodejs\\node.exe" app.mjs --bad',
+    exitCode: 1,
+    errorOutput: 'unknown option --bad',
+    stateFile,
+    nowMs: 2000,
+  });
+  assert.equal(f1.detected, false);
+  const f2 = detectCliFailRecoveryFriction({
+    conversationId: 'c-cli',
+    commandLine: '$env:FOO="1"; "C:\\Program Files\\nodejs\\node.exe" app.mjs --bad2',
+    exitCode: 1,
+    errorOutput: 'unknown option --bad2',
+    stateFile,
+    nowMs: 2500,
+  });
+  assert.equal(f2.detected, false);
+  const rec = detectCliFailRecoveryFriction({
+    conversationId: 'c-cli',
+    commandLine: '"C:\\Program Files\\nodejs\\node.exe" app.mjs --good',
+    exitCode: 0,
+    stateFile,
+    nowMs: 3000,
+  });
+  assert.equal(rec.detected, true);
+  assert.equal(rec.baseCommand, 'node app.mjs');
+  const postState = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  assert.equal(postState.cliFails['c-cli'], undefined);
+
+  // AUD-327: insert-then-delete oscillation ('' -> X then X -> '')
+  const ins = detectEditChurnFriction({
+    conversationId: 'c-edit',
+    filePath: 'src/App.mjs',
+    targetText: '',
+    replacementText: 'console.log("debug");',
+    stateFile,
+    nowMs: 4000,
+  });
+  assert.equal(ins.detected, false);
+  const del = detectEditChurnFriction({
+    conversationId: 'c-edit',
+    filePath: process.platform === 'win32' ? 'src/app.mjs' : 'src/App.mjs', // AUD-329: case-insensitive on win32
+    targetText: 'console.log("debug");',
+    replacementText: '',
+    stateFile,
+    nowMs: 5000,
+  });
+  assert.equal(del.detected, true);
+
+  // AUD-328: short snippet < 12 chars must NOT trigger rapid_block_reedit
+  for (let i = 0; i < 3; i++) {
+    const shortRes = detectEditChurnFriction({
+      conversationId: 'c-short',
+      filePath: 'src/short.mjs',
+      targetText: 'return;',
+      replacementText: `return ${i};`,
+      stateFile,
+      nowMs: 6000 + i * 500,
+    });
+    assert.equal(shortRes.detected, false);
+  }
+});
+
+test('Subgroup 3.3 (AUD-376, 377, 379..381): ram-graph-queries lazy graphs, #symbol explain, valid-symbol uncertainty & simHash test exclusion', () => {
+  const ws = makeTempDir('amr-w3c-rgq-');
+  fs.mkdirSync(path.join(ws, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(ws, 'tests'), { recursive: true });
+  fs.writeFileSync(path.join(ws, 'src', 'a.mjs'), 'export function dupFn() { return 1; }\n', 'utf8');
+  fs.writeFileSync(path.join(ws, 'src', 'b.mjs'), 'import { dupFn as aDup } from "./a.mjs";\nexport function dupFn() { return aDup() + 1; }\nexport function soloFn() { return 42; }\n', 'utf8');
+  fs.writeFileSync(path.join(ws, 'README.md'), 'See `src/b.mjs` for details.\n', 'utf8');
+  fs.writeFileSync(
+    path.join(ws, 'tests', 'dup.test.mjs'),
+    'export function duplicateHelperOne(a, b, c) {\n  const x = a + b;\n  const y = x * c;\n  return y + 10;\n}\n',
+    'utf8'
+  );
+
+  const engine = new RamMemoryEngine();
+  try {
+    const wsObj = engine.ensureWarm(ws, { startWatcher: false });
+
+    // AUD-381: doc_refs must not eagerly build ws.symbolGraph
+    assert.equal(wsObj.symbolGraph, null);
+    const docRes = queryKnowledgeGraphImpl(engine, ws, { mode: 'doc_refs', target: 'src/b.mjs', startWatcher: false });
+    assert.equal(docRes.ok, true);
+    assert.equal(wsObj.symbolGraph, null);
+
+    // AUD-379: affected on valid symbol with 0 dependents must NOT claim symbol is missing from warm RAM index
+    const affRes = queryKnowledgeGraphImpl(engine, ws, { mode: 'affected', target: 'soloFn', startWatcher: false });
+    assert.equal(affRes.ok, true);
+    assert.equal((affRes.uncertaintyNote || '').includes('not in the warm RAM index'), false);
+
+    // AUD-380: explain with file#symbol strips #symbol before resolveTargetRel and picks definition in b.mjs
+    const expRes = queryKnowledgeGraphImpl(engine, ws, { mode: 'explain', target: 'src/b.mjs#dupFn', startWatcher: false });
+    assert.equal(expRes.ok, true);
+    assert.equal(expRes.found, true);
+    assert.match(expRes.formatted, /Defined In \[EXTRACTED\]:.*src\/b\.mjs:2/);
+
+    // AUD-376 & AUD-377: verifyContractsInRamImpl handles Windows casing and skips simHashIndex for tests/
+    const altPath = process.platform === 'win32'
+      ? path.join(ws, 'SRC', 'b.mjs')
+      : path.join(ws, 'src', 'b.mjs');
+    const verCode = verifyContractsInRamImpl(engine, ws, altPath);
+    assert.equal(verCode.ok, true);
+    assert.equal(verCode.valid, true);
+
+    const verTest = verifyContractsInRamImpl(engine, ws, path.join(ws, 'tests', 'dup.test.mjs'));
+    assert.equal(verTest.ok, true);
+    assert.equal(wsObj.simHashIndex?.has('tests/dup.test.mjs') || false, false);
+  } finally {
+    engine.stopAllWatchers?.();
+    engine.clearWorkspace?.(ws);
+  }
+});
+
+test('Subgroup 3.4 (AUD-348..352): swarm-controller proto guard, standalone quota isolation, pro sub default, stats & verifier regex', () => {
+  const cacheDir = makeTempDir('amr-w3c-swcache-');
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  process.env.TUNNEL_CACHE_DIR = cacheDir;
+  try {
+    // AUD-348: __proto__ isolationKey must not pollute Object.prototype or read prototype props
+    pinSwarmRole('__proto__', 'coordinator', '');
+    assert.equal(Object.prototype.role, undefined);
+    const protoRole = detectSwarmExecutionRole({ conversationId: '__proto__', workspaceRoot: '' });
+    assert.equal(protoRole.role, 'standalone');
+
+    // AUD-349: standalone or read-only prompt mentioning quota must NOT write cooldown or emit failover directive
+    const roQuota = evaluateSwarmRoutingDirective({
+      state: { swarmMode: 'auto_xl', swarmQuotaFailover: true },
+      grade: 'S',
+      isReadOnlyQuestion: true,
+      swarmCtx: { role: 'standalone', hasQuotaSignal: true },
+      cacheDir,
+    });
+    assert.equal(roQuota.shouldActivateSwarm, false);
+    assert.equal(roQuota.directiveEn, '');
+    assert.equal(fs.existsSync(path.join(cacheDir, 'combo-cooldowns.json')), false);
+
+    const standaloneQuota = evaluateSwarmRoutingDirective({
+      state: { swarmMode: 'auto_xl', swarmQuotaFailover: true },
+      grade: 'S',
+      matchedFilesCount: 1,
+      isReadOnlyQuestion: false,
+      swarmCtx: { role: 'standalone', hasQuotaSignal: true },
+      cacheDir,
+    });
+    assert.equal(standaloneQuota.shouldActivateSwarm, false);
+    assert.equal(standaloneQuota.directiveEn, '');
+
+    // AUD-350: omitted or mixed-case subscriptionTier defaults to 'pro' and clamps carbon_auto -> neon_auto
+    const clamped = evaluateSwarmRoutingDirective({
+      state: { swarmMode: 'auto_all', swarmWorkerTier: 'carbon_auto' },
+      grade: 'XL',
+      matchedFilesCount: 5,
+      subsystemHits: 3,
+      cacheDir,
+    });
+    assert.equal(clamped.shouldActivateSwarm, true);
+    assert.match(clamped.directiveEn, /gemini-4-neon-medium/);
+    assert.equal(clamped.directiveEn.includes('carbon'), false);
+
+    // AUD-351: parseSwarmStatsFromTranscriptLines must not count Neon worker in proOrInheritWorkers
+    const stats = parseSwarmStatsFromTranscriptLines([
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [
+          { name: 'swarm', args: { action: 'add', name: 'w-neon', model: 'gemini-4-neon-medium', workspace: 'share' } },
+          { name: 'swarm', args: { action: 'add', name: 'w-hyd', model: 'gemini-4-hydrogen-medium', workspace: 'share' } },
+          { name: 'swarm', args: { action: 'add', name: 'w-claude', model: 'claude-sonnet-4-6', workspace: 'share' } },
+        ],
+      }),
+    ]);
+    assert.equal(stats.neonWorkers, 1);
+    assert.equal(stats.hydrogenWorkers, 1);
+    assert.equal(stats.proOrInheritWorkers, 1);
+
+    // AUD-352: author brief mentioning @verifier and check #2 must remain 'author'
+    const authorRole = detectSwarmExecutionRole({
+      conversationId: 'auth-w1',
+      workspaceRoot: cacheDir,
+      systemPrompt: '<swarm_worker name="author-1"/>',
+      lastUserInput: 'Implement parser fixes, run check #2, and hand off to @verifier when ready.',
+    });
+    assert.equal(authorRole.role, 'swarm_worker');
+    assert.equal(authorRole.workerKind, 'author');
+
+    const verifierRole = detectSwarmExecutionRole({
+      conversationId: 'ver-w1',
+      workspaceRoot: cacheDir,
+      systemPrompt: '<swarm_worker name="verifier-1"/>',
+      lastUserInput: 'You are the verifier for this swarm. Only job is to check diffs in read-only mode.',
+    });
+    assert.equal(verifierRole.role, 'swarm_worker');
+    assert.equal(verifierRole.workerKind, 'verifier');
+  } finally {
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+  }
+});
+
+test('Subgroup 3.5 (AUD-372..375): gpu-vector-skills vramReliable/resident check, reasoning JSON parse, MRL nativeDim compat & per-workspace skill cache', async () => {
+  const prevState = process.env.TUNNEL_TEST_STATE_PATH;
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  const cacheDir = makeTempDir('amr-w3c-gpucache-');
+  const statePath = path.join(makeTempDir('amr-w3c-gpust-'), 'router-state.json');
+  fs.writeFileSync(
+    statePath,
+    JSON.stringify({ gpuEnabled: true, gpuSemanticSearch: true, gpuEmbedModel: 'qwen3-embedding:0.6b', gpuEmbedDim: 4096 }),
+    'utf8'
+  );
+  process.env.TUNNEL_CACHE_DIR = cacheDir;
+  process.env.TUNNEL_TEST_STATE_PATH = statePath;
+
+  try {
+    ramVectorCache.clear();
+    ramSkillVectorCache.clear();
+
+    // AUD-373: classifySkillWithLlm ignores <think>...</think> JSON braces via parseStrictBackgroundJson
+    const llmRes = await classifySkillWithLlm(
+      'Run static audit',
+      [{ slug: 'deep-stress-auditor', description: 'Run deep audit' }],
+      {
+        cfgOverride: { gpuEnabled: true, gpuChatModel: 'gemma4:12b', gpuMaxVramMb: 16384 },
+        hwProbeFn: () => ({ available: false }),
+        chatHttpFn: async () => ({
+          ok: true,
+          data: {
+            message: {
+              content: '<think>Consider {"slug":"none"} vs auditor</think>\n{"slug":"deep-stress-auditor","confidence":0.92}',
+            },
+          },
+        }),
+      }
+    );
+    assert.equal(llmRes.ok, true);
+    assert.equal(llmRes.slug, 'deep-stress-auditor');
+
+    // AUD-374: store with nativeDim=1024 and dim=1024 is NOT purged when gpuEmbedDim=4096
+    const wsVec = makeTempDir('amr-w3c-vecws-');
+    const store = loadWorkspaceVectorStore(wsVec, 'qwen3-embedding:0.6b');
+    store.nativeDim = 1024;
+    store.dim = 1024;
+    store.files.set('a.mjs', {
+      sha1: '1111222233334444',
+      chunks: [{ startLine: 1, endLine: 5, vec: new Int8Array(1024).fill(1) }],
+    });
+    saveWorkspaceVectorStore(wsVec, store);
+    ramVectorCache.clear();
+    const reloaded = loadWorkspaceVectorStore(wsVec, 'qwen3-embedding:0.6b');
+    assert.equal(reloaded.files.has('a.mjs'), true);
+    assert.equal(reloaded.dim, 1024);
+
+    // AUD-375: per-workspace skill caches do not collide across two wsAbsRoot workspaces
+    const ws1 = makeTempDir('amr-w3c-skws1-');
+    const ws2 = makeTempDir('amr-w3c-skws2-');
+    fs.mkdirSync(path.join(ws1, '.agents', 'skills', 'alpha-ws1'), { recursive: true });
+    fs.writeFileSync(path.join(ws1, '.agents', 'skills', 'alpha-ws1', 'SKILL.md'), '---\nname: alpha-ws1\ndescription: ws1 skill\n---\n', 'utf8');
+    fs.mkdirSync(path.join(ws2, '.agents', 'skills', 'beta-ws2'), { recursive: true });
+    fs.writeFileSync(path.join(ws2, '.agents', 'skills', 'beta-ws2', 'SKILL.md'), '---\nname: beta-ws2\ndescription: ws2 skill\n---\n', 'utf8');
+
+    const fakeEmbed = async (texts) => texts.map(() => new Array(1024).fill(0.03));
+    const idx1 = await indexSkillVectors({ wsAbsRoot: ws1, embedBatchFn: fakeEmbed });
+    const idx2 = await indexSkillVectors({ wsAbsRoot: ws2, embedBatchFn: fakeEmbed });
+    assert.equal(idx1.store.entries.has('alpha-ws1'), true);
+    assert.equal(idx1.store.entries.has('beta-ws2'), false);
+    assert.equal(idx2.store.entries.has('beta-ws2'), true);
+    assert.equal(idx2.store.entries.has('alpha-ws1'), false);
+    assert.notEqual(idx1.store.storePath, idx2.store.storePath);
+
+    // AUD-372: verify indexSingleFileVector checks hw.vramReliable and /api/ps residency
+    const vecSrc = fs.readFileSync(path.resolve('core/gpu/gpu-vector-skills.mjs'), 'utf8');
+    assert.match(vecSrc, /hw\?\.available\s*&&\s*hw\.vramReliable\s*&&\s*hw\.freeMb\s*<\s*1200/);
+    assert.match(vecSrc, /alreadyResident/);
+    assert.equal(typeof indexSingleFileVector, 'function');
+    assert.equal(typeof peekWarmSemanticBundle, 'function');
+  } finally {
+    gpuRuntime.lastSkillSyncCheckByScope?.clear?.();
+    gpuRuntime.bgSkillIndexInFlightByScope?.clear?.();
+    if (prevState === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevState;
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+  }
 });
