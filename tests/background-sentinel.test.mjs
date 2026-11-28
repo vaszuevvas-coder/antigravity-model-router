@@ -1194,3 +1194,88 @@ test('12. Engine A: Co-Change alerts fire only for uncommitted git files and sta
     try { fs.rmSync(tmpCache, { recursive: true, force: true, maxRetries: 10, retryDelay: 60 }); } catch {}
   }
 });
+
+test('13. AUD-196/197/198: partialLazyLoad triggers full warm, concurrent passes/preempt stay isolated, and prepare_commit drops stale BugBot blockers', async () => {
+  const tmpWs = makeTempDir('amr-sentinel-2c-');
+  const tmpCache = makeTempDir('amr-sentinel-2c-cache-');
+
+  try {
+    execFileSync('git', ['init'], { cwd: tmpWs, windowsHide: true });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpWs, windowsHide: true });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: tmpWs, windowsHide: true });
+    fs.writeFileSync(path.join(tmpWs, 'a.mjs'), 'export function fnA() { return 1; }\n', 'utf8');
+    fs.writeFileSync(path.join(tmpWs, 'b.mjs'), 'export function fnB() { return 2; }\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: tmpWs, windowsHide: true });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: tmpWs, windowsHide: true });
+
+    // AUD-196: partialLazyLoad workspace must trigger warmWorkspaceAsync instead of exposing 1-file partial map
+    const ramEng = new RamMemoryEngine({ budgetMb: 32 });
+    try {
+      const wsObj = ramEng.getOrCreateWorkspace(tmpWs);
+      wsObj.partialLazyLoad = true;
+      wsObj.files.set('a.mjs', { relPath: 'a.mjs', symbols: [], lines: 1, ext: '.mjs' });
+
+      const sentinel = new BackgroundSentinel({ cacheDir: tmpCache });
+      const snapBefore = sentinel.getStatusSnapshot(tmpWs, ramEng);
+      assert.equal(snapBefore.symbolCards.totalEligibleFiles, 0, 'getStatusSnapshot must ignore partialLazyLoad 1-file map');
+
+      const resolved = await sentinel._resolveWorkspaceFiles(tmpWs, ramEng);
+      assert.equal(resolved.filesMap.has('b.mjs'), true, '_resolveWorkspaceFiles must warm full workspace when partialLazyLoad=true');
+
+      // AUD-198: concurrent _beginWorking controllers stay abortable by preempt() & early exit keeps state='working' until both finish
+      const ac1 = new AbortController();
+      const ac2 = new AbortController();
+      sentinel._beginWorking('Task 1', ac1);
+      sentinel._beginWorking('Task 2', ac2);
+      sentinel._endWorking(ac2);
+      assert.equal(sentinel.currentState, 'working', 'First task still active so state must remain working');
+      const pRes = sentinel.preempt('test_p0');
+      assert.equal(pRes.preempted, true);
+      assert.equal(ac1.signal.aborted, true, 'Remaining controller must be aborted by preempt()');
+
+      // AUD-197: stale high BugBot finding in sentinel-bugbot.json must NOT block prepare_commit when diffSlice is empty or BugBot disabled
+      const bugBotFile = path.join(tmpCache, 'sentinel-bugbot.json');
+      const wsKey = process.platform === 'win32' ? path.resolve(tmpWs).toLowerCase() : path.resolve(tmpWs);
+      fs.writeFileSync(
+        bugBotFile,
+        JSON.stringify({
+          workspaces: {
+            [wsKey]: {
+              reviewedDiffHash: 'stale_hash_123',
+              findingsCount: 1,
+              findings: [{ severity: 'high', file: 'a.mjs', issueEn: 'Stale blocker' }],
+              lastRunAt: new Date().toISOString(),
+            },
+          },
+        }),
+        'utf8'
+      );
+
+      // Case 1: clean git diff (empty diffSlice)
+      const prepClean = await sentinel.runAction({
+        action: 'prepare_commit',
+        wsPath: tmpWs,
+        cfgOverride: { sentinelEnabled: true, sentinelLocalBugBot: true },
+        lang: 'en',
+      });
+      assert.equal(prepClean.preCommit.readyToCommit, true);
+      assert.equal(prepClean.preCommit.blockers.some((b) => b.includes('Stale blocker')), false);
+
+      // Case 2: non-empty diff, but BugBot disabled
+      fs.writeFileSync(path.join(tmpWs, 'a.mjs'), 'export function fnA() { return 42; }\n', 'utf8');
+      const prepDisabled = await sentinel.runAction({
+        action: 'prepare_commit',
+        wsPath: tmpWs,
+        cfgOverride: { sentinelEnabled: true, sentinelLocalBugBot: false },
+        lang: 'en',
+      });
+      assert.equal(prepDisabled.preCommit.readyToCommit, true);
+      assert.equal(prepDisabled.preCommit.blockers.some((b) => b.includes('Stale blocker')), false);
+    } finally {
+      try { ramEng.close(); } catch {}
+    }
+  } finally {
+    try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 10, retryDelay: 60 }); } catch {}
+    try { fs.rmSync(tmpCache, { recursive: true, force: true, maxRetries: 10, retryDelay: 60 }); } catch {}
+  }
+});

@@ -802,8 +802,13 @@ export class BackgroundSentinel {
     this.speculativeHits = 0;
     this.currentState = 'idle';
     this.currentTaskRu = '';
+    this.currentTaskEn = '';
     this.activeAbortController = null;
+    this.activeAbortControllers = new Set();
     this.activeChildProc = null;
+    this.activeChildProcs = new Set();
+    this._activeTasks = new Map();
+    this._passLockChain = Promise.resolve();
     this.ramEngineRef = null;
     this.workspaces = new Map(); // wsKey -> { absRoot, dirtyFiles: Set, shadowGuardDirty, bugBotDirty, symbolCardsDirty, shadowTestsDirty, shadowDebounceTimer, specDebounceTimer, specDebounceSeq }
     this.syntaxSha1Cache = new Map(); // sha1 -> { valid, error }
@@ -901,7 +906,7 @@ export class BackgroundSentinel {
     if (eng) {
       try {
         let ws = typeof eng.getOrCreateWorkspace === 'function' ? eng.getOrCreateWorkspace(absRoot) : null;
-        if (ws && ws.files && ws.files.size === 0 && typeof eng.warmWorkspaceAsync === 'function') {
+        if ((!ws || !ws.files || ws.files.size === 0 || ws.partialLazyLoad === true) && typeof eng.warmWorkspaceAsync === 'function') {
           const warmRes = await eng.warmWorkspaceAsync(absRoot, { startWatcher: false });
           ws = warmRes?.files
             ? warmRes
@@ -909,7 +914,7 @@ export class BackgroundSentinel {
                 ? eng.getOrCreateWorkspace(absRoot)
                 : null);
         }
-        if (ws && ws.files && ws.files.size > 0) {
+        if (ws && ws.files && ws.files.size > 0 && !ws.partialLazyLoad) {
           return { ws, filesMap: ws.files };
         }
       } catch {}
@@ -917,7 +922,39 @@ export class BackgroundSentinel {
     return { ws: null, filesMap: scanWorkspaceFilesFallback(absRoot) };
   }
 
+  _withPassLock(fn) {
+    const prev = this._passLockChain || Promise.resolve();
+    let release;
+    const next = new Promise((res) => { release = res; });
+    this._passLockChain = prev.then(() => next, () => next);
+    return prev.then(
+      async () => {
+        try {
+          return await fn();
+        } finally {
+          release();
+        }
+      },
+      async () => {
+        try {
+          return await fn();
+        } finally {
+          release();
+        }
+      }
+    );
+  }
+
   _beginWorking(taskRu, abortController = null, taskEn = '') {
+    const token = abortController || '__default__';
+    if (abortController) {
+      this.activeAbortControllers.add(abortController);
+    }
+    this._activeTasks.set(token, {
+      taskRu,
+      taskEn: taskEn || taskRu,
+      ctrl: abortController,
+    });
     this.currentState = 'working';
     this.currentTaskRu = taskRu;
     this.currentTaskEn = taskEn || taskRu;
@@ -934,7 +971,20 @@ export class BackgroundSentinel {
   }
 
   _endWorking(ctrl) {
-    if (this.activeAbortController === ctrl) {
+    const token = ctrl || '__default__';
+    if (ctrl) {
+      this.activeAbortControllers.delete(ctrl);
+    }
+    this._activeTasks.delete(token);
+    if (this._activeTasks.size > 0) {
+      const remaining = Array.from(this._activeTasks.values());
+      const latest = remaining[remaining.length - 1];
+      this.activeAbortController = latest?.ctrl || null;
+      this.currentTaskRu = latest?.taskRu || this.currentTaskRu;
+      this.currentTaskEn = latest?.taskEn || this.currentTaskEn;
+      return;
+    }
+    if (this.activeAbortController === ctrl || !ctrl) {
       this.activeAbortController = null;
     }
     if (this.currentState === 'working') {
@@ -958,17 +1008,35 @@ export class BackgroundSentinel {
    */
   preempt(reason = 'foreground_p0') {
     this.lastActivityTs = Date.now();
+    const hasActiveCtrl =
+      (this.activeAbortController && !this.activeAbortController.signal.aborted) ||
+      Array.from(this.activeAbortControllers).some((c) => c && !c.signal.aborted);
     const hadLocalActive =
       this.currentState === 'working' ||
-      Boolean(this.activeAbortController && !this.activeAbortController.signal.aborted) ||
+      this._activeTasks.size > 0 ||
+      hasActiveCtrl ||
+      this.activeChildProcs.size > 0 ||
       Boolean(this.activeChildProc);
 
+    for (const ctrl of this.activeAbortControllers) {
+      try {
+        ctrl.abort(reason);
+      } catch {}
+    }
+    this.activeAbortControllers.clear();
+    this._activeTasks.clear();
     if (this.activeAbortController) {
       try {
         this.activeAbortController.abort(reason);
       } catch {}
       this.activeAbortController = null;
     }
+    for (const proc of this.activeChildProcs) {
+      try {
+        proc.kill();
+      } catch {}
+    }
+    this.activeChildProcs.clear();
     if (this.activeChildProc) {
       try {
         this.activeChildProc.kill();
@@ -1944,6 +2012,7 @@ export class BackgroundSentinel {
     const shortName = path.basename(targetTests[0]);
     this._beginWorking(`Теневой прогон теста ${shortName}`, ac, `Shadow test run: ${shortName}`);
 
+    let spawnedChild = null;
     try {
       const childEnv = { ...process.env };
       delete childEnv.NODE_TEST_CONTEXT;
@@ -1957,9 +2026,12 @@ export class BackgroundSentinel {
           timeout: Math.max(250, Number(opts.timeoutMs) || 6000),
           windowsHide: true,
           onChildSpawn: (child) => {
+            spawnedChild = child;
+            this.activeChildProcs.add(child);
             this.activeChildProc = child;
           },
           onChildExit: (child) => {
+            this.activeChildProcs.delete(child);
             if (this.activeChildProc === child) {
               this.activeChildProc = null;
             }
@@ -1998,7 +2070,12 @@ export class BackgroundSentinel {
       this._saveShadowTestsState(wsState.wsKey, finalRec);
       return { ok: runRes.ok, ...finalRec };
     } finally {
-      this.activeChildProc = null;
+      if (spawnedChild) {
+        this.activeChildProcs.delete(spawnedChild);
+        if (this.activeChildProc === spawnedChild) {
+          this.activeChildProc = null;
+        }
+      }
       this._endWorking(ac);
     }
   }
@@ -2038,7 +2115,7 @@ export class BackgroundSentinel {
     if (totalEligibleFiles === 0 && eng && typeof eng.getOrCreateWorkspace === 'function') {
       try {
         const ws = eng.getOrCreateWorkspace(resolve(targetWs));
-        if (ws?.files?.size > 0) {
+        if (ws?.files?.size > 0 && !ws.partialLazyLoad) {
           let elig = 0;
           for (const [rel, ent] of ws.files.entries()) {
             const ext = ent?.ext || extname(rel).toLowerCase();
@@ -2132,126 +2209,137 @@ export class BackgroundSentinel {
     }
 
     if (action === 'prepare_commit') {
-      const cfg = this._getConfig(cfgOverride);
-      const sgRes = await this.runShadowGuardPass(targetWs, ramEngine || this.ramEngineRef);
-      let rawDiff = '';
-      let statusOut = '';
-      try {
-        statusOut = String(execFileSync('git', ['-c', 'core.quotepath=false', 'status', '--porcelain'], { cwd: targetWs, encoding: 'utf8', timeout: 4000, windowsHide: true }) || '');
-      } catch {}
-      try {
-        rawDiff = String(execFileSync('git', ['-c', 'core.quotepath=false', 'diff', 'HEAD'], { cwd: targetWs, encoding: 'utf8', timeout: 5000, windowsHide: true }) || '');
-      } catch {
+      return this._withPassLock(async () => {
+        const cfg = this._getConfig(cfgOverride);
+        const sgRes = await this.runShadowGuardPass(targetWs, ramEngine || this.ramEngineRef);
+        let rawDiff = '';
+        let statusOut = '';
         try {
-          rawDiff = String(execFileSync('git', ['-c', 'core.quotepath=false', 'diff', '--cached'], { cwd: targetWs, encoding: 'utf8', timeout: 5000, windowsHide: true }) || '');
+          statusOut = String(execFileSync('git', ['-c', 'core.quotepath=false', 'status', '--porcelain'], { cwd: targetWs, encoding: 'utf8', timeout: 4000, windowsHide: true }) || '');
         } catch {}
-      }
-      const { diffSlice, touchedFiles } = filterLockfilesFromGitDiff(rawDiff);
-      const changedFiles = touchedFiles.length > 0
-        ? touchedFiles
-        : statusOut.split(/\r?\n/).filter((l) => l.length >= 4).map((l) => l.slice(3).trim().replace(/^"|"$/g, '')).filter(Boolean);
+        try {
+          rawDiff = String(execFileSync('git', ['-c', 'core.quotepath=false', 'diff', 'HEAD'], { cwd: targetWs, encoding: 'utf8', timeout: 5000, windowsHide: true }) || '');
+        } catch {
+          try {
+            rawDiff = String(execFileSync('git', ['-c', 'core.quotepath=false', 'diff', '--cached'], { cwd: targetWs, encoding: 'utf8', timeout: 5000, windowsHide: true }) || '');
+          } catch {}
+        }
+        const { diffSlice, touchedFiles } = filterLockfilesFromGitDiff(rawDiff);
+        const changedFiles = touchedFiles.length > 0
+          ? touchedFiles
+          : statusOut.split(/\r?\n/).filter((l) => l.length >= 4).map((l) => l.slice(3).trim().replace(/^"|"$/g, '')).filter(Boolean);
 
-      const blockers = [];
-      const warnings = [];
-      if (sgRes && Number(sgRes.errorCount || 0) > 0) {
-        blockers.push(
-          isEn
-            ? `Syntax/type errors detected (${sgRes.errorCount})`
-            : `Найдены ошибки синтаксиса/типов (${sgRes.errorCount})`
-        );
-      }
-      // Scan added diff lines only for leaked tokens/keys
-      const addedLines = diffSlice.split(/\r?\n/).filter((l) => /^\+[^+]/.test(l)).join('\n');
-      const secretRx = /(?:ghp_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9]{20,}|AIza[A-Za-z0-9_-]{20,}|-----BEGIN (?:RSA|EC|OPENSSH) PRIVATE KEY-----)/;
-      if (secretRx.test(addedLines) || (addedLines && redactSecretsInText(addedLines) !== addedLines)) {
-        blockers.push(
-          isEn
-            ? 'Possible secret key or token detected in diff (+ lines)'
-            : 'Обнаружен возможный секретный ключ или токен в диффе (+ строки)'
-        );
-      }
+        const blockers = [];
+        const warnings = [];
+        if (sgRes && Number(sgRes.errorCount || 0) > 0) {
+          blockers.push(
+            isEn
+              ? `Syntax/type errors detected (${sgRes.errorCount})`
+              : `Найдены ошибки синтаксиса/типов (${sgRes.errorCount})`
+          );
+        }
+        // Scan added diff lines only for leaked tokens/keys
+        const addedLines = diffSlice.split(/\r?\n/).filter((l) => /^\+[^+]/.test(l)).join('\n');
+        const secretRx = /(?:ghp_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9]{20,}|AIza[A-Za-z0-9_-]{20,}|-----BEGIN (?:RSA|EC|OPENSSH) PRIVATE KEY-----)/;
+        if (secretRx.test(addedLines) || (addedLines && redactSecretsInText(addedLines) !== addedLines)) {
+          blockers.push(
+            isEn
+              ? 'Possible secret key or token detected in diff (+ lines)'
+              : 'Обнаружен возможный секретный ключ или токен в диффе (+ строки)'
+          );
+        }
 
-      if (cfg.sentinelLocalBugBot !== false && diffSlice) {
-        await this.runIdleLocalBugBotPass(targetWs, ramEngine || this.ramEngineRef, {
-          force: Boolean(force),
+        const expectedDiffHash = diffSlice.trim() ? sha256Hex(diffSlice) : '';
+        let bugBotRes = null;
+        if (cfg.sentinelLocalBugBot !== false && expectedDiffHash) {
+          bugBotRes = await this.runIdleLocalBugBotPass(targetWs, ramEngine || this.ramEngineRef, {
+            force: Boolean(force),
+            httpJsonFn,
+            cfgOverride,
+          });
+        }
+        const snap = this.getStatusSnapshot(targetWs, ramEngine);
+        const canUseBugBot =
+          cfg.sentinelLocalBugBot !== false &&
+          Boolean(expectedDiffHash) &&
+          bugBotRes?.ok === true &&
+          snap?.bugBot?.reviewedDiffHash === expectedDiffHash;
+        const bbFindings = canUseBugBot && Array.isArray(snap?.bugBot?.findings) ? snap.bugBot.findings : [];
+        for (const bf of bbFindings) {
+          const bfText = isEn ? (bf.issueEn || bf.issueRu || bf.file || 'risk') : (bf.issueRu || bf.issueEn || bf.file || 'риск');
+          if (bf?.severity === 'high') blockers.push(`BugBot: ${bfText}`);
+          else if (bf?.issueRu || bf?.issueEn) warnings.push(`BugBot: ${bfText}`);
+        }
+        if (Number(sgRes?.warnCount || 0) > 0) {
+          warnings.push(
+            isEn
+              ? `Shadow Guard / contract warnings (${sgRes.warnCount})`
+              : `Предупреждения Shadow Guard / контрактов (${sgRes.warnCount})`
+          );
+        }
+
+        const commitMeta = await generateLocalCommitSummary({
+          diffText: diffSlice || addedLines,
+          changedFiles,
+          issuesCount: blockers.length + warnings.length,
+          httpJsonFn,
+          cfgOverride,
+          lang: resolvedLang,
+        });
+
+        const defaultMsg = changedFiles.length
+          ? (isEn ? `chore: update ${changedFiles[0]}` : `chore: обновить ${changedFiles[0]}`)
+          : '';
+        const summaryRu = commitMeta?.summaryRu || commitMeta?.error || 'Изменения не обнаружены';
+        const summaryEn = commitMeta?.summaryEn || commitMeta?.summaryRu || commitMeta?.error || 'No changes detected';
+
+        return {
+          ...snap,
+          preCommit: {
+            ok: true,
+            readyToCommit: blockers.length === 0,
+            blockers,
+            warnings,
+            changedFiles,
+            commitMessage: commitMeta?.commitMessage || defaultMsg,
+            summaryRu,
+            summaryEn,
+            viaGpu: Boolean(commitMeta?.viaGpu),
+          },
+        };
+      });
+    }
+
+    // Default: 'run_now'
+    return this._withPassLock(async () => {
+      const cfg = this._getConfig(cfgOverride);
+      const forceRun = Boolean(force);
+      if ((mode === 'all' && cfg.sentinelShadowGuard !== false) || mode === 'shadow_guard') {
+        await this.runShadowGuardPass(targetWs, ramEngine || this.ramEngineRef);
+      }
+      if ((mode === 'all' && cfg.sentinelSymbolCards !== false) || mode === 'symbol_cards') {
+        await this.runIdleSymbolCardsPass(targetWs, ramEngine || this.ramEngineRef, {
+          force: forceRun || mode === 'symbol_cards',
           httpJsonFn,
           cfgOverride,
         });
       }
-      const snap = this.getStatusSnapshot(targetWs, ramEngine);
-      const bbFindings = Array.isArray(snap?.bugBot?.findings) ? snap.bugBot.findings : [];
-      for (const bf of bbFindings) {
-        const bfText = isEn ? (bf.issueEn || bf.issueRu || bf.file || 'risk') : (bf.issueRu || bf.issueEn || bf.file || 'риск');
-        if (bf?.severity === 'high') blockers.push(`BugBot: ${bfText}`);
-        else if (bf?.issueRu || bf?.issueEn) warnings.push(`BugBot: ${bfText}`);
+      if ((mode === 'all' && cfg.sentinelLocalBugBot !== false) || mode === 'bugbot') {
+        await this.runIdleLocalBugBotPass(targetWs, ramEngine || this.ramEngineRef, {
+          force: forceRun || mode === 'bugbot',
+          httpJsonFn,
+          cfgOverride,
+        });
       }
-      if (Number(sgRes?.warnCount || 0) > 0) {
-        warnings.push(
-          isEn
-            ? `Shadow Guard / contract warnings (${sgRes.warnCount})`
-            : `Предупреждения Shadow Guard / контрактов (${sgRes.warnCount})`
-        );
+      if (mode === 'shadow_tests' || (mode === 'all' && cfg.sentinelShadowTests)) {
+        await this.runIdleShadowMicroTests(targetWs, {
+          force: forceRun || mode === 'shadow_tests',
+          cfgOverride,
+        });
       }
 
-      const commitMeta = await generateLocalCommitSummary({
-        diffText: diffSlice || addedLines,
-        changedFiles,
-        issuesCount: blockers.length + warnings.length,
-        httpJsonFn,
-        cfgOverride,
-        lang: resolvedLang,
-      });
-
-      const defaultMsg = changedFiles.length
-        ? (isEn ? `chore: update ${changedFiles[0]}` : `chore: обновить ${changedFiles[0]}`)
-        : '';
-      const summaryRu = commitMeta?.summaryRu || commitMeta?.error || 'Изменения не обнаружены';
-      const summaryEn = commitMeta?.summaryEn || commitMeta?.summaryRu || commitMeta?.error || 'No changes detected';
-
-      return {
-        ...snap,
-        preCommit: {
-          ok: true,
-          readyToCommit: blockers.length === 0,
-          blockers,
-          warnings,
-          changedFiles,
-          commitMessage: commitMeta?.commitMessage || defaultMsg,
-          summaryRu,
-          summaryEn,
-          viaGpu: Boolean(commitMeta?.viaGpu),
-        },
-      };
-    }
-
-    // Default: 'run_now'
-    const cfg = this._getConfig(cfgOverride);
-    const forceRun = Boolean(force);
-    if ((mode === 'all' && cfg.sentinelShadowGuard !== false) || mode === 'shadow_guard') {
-      await this.runShadowGuardPass(targetWs, ramEngine || this.ramEngineRef);
-    }
-    if ((mode === 'all' && cfg.sentinelSymbolCards !== false) || mode === 'symbol_cards') {
-      await this.runIdleSymbolCardsPass(targetWs, ramEngine || this.ramEngineRef, {
-        force: forceRun || mode === 'symbol_cards',
-        httpJsonFn,
-        cfgOverride,
-      });
-    }
-    if ((mode === 'all' && cfg.sentinelLocalBugBot !== false) || mode === 'bugbot') {
-      await this.runIdleLocalBugBotPass(targetWs, ramEngine || this.ramEngineRef, {
-        force: forceRun || mode === 'bugbot',
-        httpJsonFn,
-        cfgOverride,
-      });
-    }
-    if (mode === 'shadow_tests' || (mode === 'all' && cfg.sentinelShadowTests)) {
-      await this.runIdleShadowMicroTests(targetWs, {
-        force: forceRun || mode === 'shadow_tests',
-        cfgOverride,
-      });
-    }
-
-    return this.getStatusSnapshot(targetWs, ramEngine);
+      return this.getStatusSnapshot(targetWs, ramEngine);
+    });
   }
 
   /**
@@ -2279,43 +2367,45 @@ export class BackgroundSentinel {
 
       this.tickInFlight = true;
       try {
-        for (const wsState of this.workspaces.values()) {
-          if (Date.now() - this.lastActivityTs < 2500) break;
+        await this._withPassLock(async () => {
+          for (const wsState of this.workspaces.values()) {
+            if (Date.now() - this.lastActivityTs < 2500) break;
 
-          if (effectiveIdleMs >= 2500 && cfg.sentinelShadowGuard && wsState.shadowGuardDirty) {
-            await this.runShadowGuardPass(wsState.absRoot, this.ramEngineRef);
-            try {
-              if (this.ramEngineRef?.repairIndex?.buckets) {
-                knowledgeHub.saveRepairKvBuckets(wsState.absRoot, this.ramEngineRef.repairIndex.buckets);
-              }
-            } catch {}
-          }
-
-          if (
-            Date.now() - this.lastActivityTs >= 15_000 &&
-            getMsSinceLastForegroundGpu() >= 15_000
-          ) {
-            if (cfg.sentinelSymbolCards && wsState.symbolCardsDirty) {
-              await this.runIdleSymbolCardsPass(wsState.absRoot, this.ramEngineRef, { maxFiles: 2 });
+            if (effectiveIdleMs >= 2500 && cfg.sentinelShadowGuard && wsState.shadowGuardDirty) {
+              await this.runShadowGuardPass(wsState.absRoot, this.ramEngineRef);
+              try {
+                if (this.ramEngineRef?.repairIndex?.buckets) {
+                  knowledgeHub.saveRepairKvBuckets(wsState.absRoot, this.ramEngineRef.repairIndex.buckets);
+                }
+              } catch {}
             }
+
             if (
               Date.now() - this.lastActivityTs >= 15_000 &&
-              getMsSinceLastForegroundGpu() >= 15_000 &&
-              cfg.sentinelLocalBugBot &&
-              wsState.bugBotDirty
+              getMsSinceLastForegroundGpu() >= 15_000
             ) {
-              await this.runIdleLocalBugBotPass(wsState.absRoot, this.ramEngineRef);
+              if (cfg.sentinelSymbolCards && wsState.symbolCardsDirty) {
+                await this.runIdleSymbolCardsPass(wsState.absRoot, this.ramEngineRef, { maxFiles: 2 });
+              }
+              if (
+                Date.now() - this.lastActivityTs >= 15_000 &&
+                getMsSinceLastForegroundGpu() >= 15_000 &&
+                cfg.sentinelLocalBugBot &&
+                wsState.bugBotDirty
+              ) {
+                await this.runIdleLocalBugBotPass(wsState.absRoot, this.ramEngineRef);
+              }
+            }
+
+            if (
+              Date.now() - this.lastActivityTs >= 35_000 &&
+              cfg.sentinelShadowTests &&
+              wsState.shadowTestsDirty
+            ) {
+              await this.runIdleShadowMicroTests(wsState.absRoot);
             }
           }
-
-          if (
-            Date.now() - this.lastActivityTs >= 35_000 &&
-            cfg.sentinelShadowTests &&
-            wsState.shadowTestsDirty
-          ) {
-            await this.runIdleShadowMicroTests(wsState.absRoot);
-          }
-        }
+        });
       } catch {} finally {
         this.tickInFlight = false;
       }
