@@ -474,3 +474,262 @@ test('AUD-580 & AUD-581: refreshSidecarOpenWorkspacesFast ignores late IPC after
   assert.equal(localRagHistory.length, 0);
   assert.equal(ctx.lastPayloadCache.pitfalls, undefined, 'Workspace-scoped keys must be cleared from lastPayloadCache');
 });
+
+test('AUD-587, AUD-586, AUD-584, AUD-585: telemetry races, knowledge cache sync, _uiLayoutOnly non-stickiness, and rollback snapshot integrity', async () => {
+  const telSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/02-telemetry-cards.js'), 'utf8');
+
+  let wsEpoch = 1;
+  let resolveSlowSection = null;
+  let resolveSlowPoll = null;
+  const renderedPayloads = [];
+  const knowledgeCalls = [];
+  const hwRenders = [];
+  let pendingFailSave = false;
+
+  const ctx = vm.createContext({
+    Set,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Promise,
+    Date,
+    console,
+    setTimeout,
+    clearTimeout,
+    AbortController,
+    document: {
+      visibilityState: 'visible',
+      body: { getAttribute: () => 'full' },
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    },
+    TELEMETRY_POLL_MS: 10000,
+    _agHasLiveTasks: false,
+    _hwHasLiveActivity: false,
+    telemetryPollInFlight: false,
+    telemetryPollTimer: null,
+    _loadedPanelSections: new Set(),
+    _inFlightPanelSections: new Set(),
+    _activeWorkspaceResolved: 'C:\\wsA',
+    _selectedWorkspaceMode: 'C:\\wsA',
+    currentState: { gpuEnabled: true, shadowWorktreeEnabled: true, panelFullTab: 'cockpit', skillModes: {} },
+    lastPayloadCache: {
+      state: { gpuEnabled: true, shadowWorktreeEnabled: true, panelFullTab: 'cockpit', skillModes: {} },
+      gpu: { ok: true },
+      pitfalls: [],
+      victoryRecipes: [{ id: 'r1' }],
+      federatedPeers: ['C:\\peer1'],
+      knowledgeStats: { count: 1 },
+    },
+    telemetryLastSig: '',
+    _batchRollbackSnap: null,
+    _pendingUpdatePatch: null,
+    _updateBatchWaiters: [],
+    _updateFlushInFlight: false,
+    _lastHwRenderCtx: null,
+    currentHardwareProfile: null,
+    currentHardwareCeilings: null,
+    renderedPayloads,
+    hwRenders,
+    L(ru, en) { return en; },
+    flashStatus() {},
+    getPanelWorkspaceEpoch() { return wsEpoch; },
+    bumpPanelWorkspaceEpoch() { wsEpoch += 1; return wsEpoch; },
+    normalizeWsClientKey(p) { return String(p || '').toLowerCase(); },
+    computeActiveTelemetrySections() { return ['core']; },
+    scheduleBlockRender(id, fn) { fn(); },
+    scheduleHwBlockRender(g, r, s, c) { hwRenders.push({ g, r, s, c }); },
+    renderPitfalls() {},
+    renderKnowledgeHub(recipes, peers, stats) { knowledgeCalls.push({ recipes, peers, stats }); },
+    renderSkills() {},
+    renderCheckpoints() {},
+    renderBayesian() {},
+    renderCircuitBreaker() {},
+    updateAutopilotLiveText() {},
+    renderCompaction() {},
+    renderSentinelStatus() {},
+    syncTogglePresetsUi() {},
+    syncLoadedSectionsFromPayload() {},
+    syncFooterPluginVersion() {},
+    renderWorkspaceSwitcher() {},
+    syncWorkspaceSwitcherBadge() {},
+    applyUiLanguageDom() {},
+    ensureBlockMoveControls() {},
+    applyPanelBlockOrder() {},
+    applyAllCollapsedCardsState() {},
+    applyAllSpoilersOpenState() {},
+    syncSentinelCheckboxes() {},
+    applyHookProfileOverridesToUi() {},
+    syncHwHeaderSummaryBadge() {},
+    applyPanelFullTabDom(t) { return t; },
+    refreshBlockVisibilityObserver() {},
+    flushVisibleBlockRenders() {},
+    scheduleTelemetryPoll() {},
+    buildTelemetrySignature(d) { return JSON.stringify(d && d.telemetry || {}); },
+    mergeStatePatches(a, b) { return Object.assign({}, a || {}, b || {}); },
+    cloneRollbackSnap(s) { return JSON.parse(JSON.stringify(s || {})); },
+    panelFetch(url, opts) {
+      if (String(url).startsWith('/api/panel-sections')) {
+        return new Promise((r) => {
+          resolveSlowSection = () => r({ ok: true, json: async () => ({ ok: true, pitfalls: ['wsA'], victoryRecipes: [{ id: 'fromSec' }], federatedPeers: ['C:\\pSec'], knowledgeStats: { count: 2 }, includedSections: ['memory'] }) });
+        });
+      }
+      if (String(url).startsWith('/api/telemetry')) {
+        return new Promise((r) => {
+          resolveSlowPoll = () => r({ ok: true, json: async () => ({ ok: true, activeWorkspace: 'C:\\wsA', telemetry: { totalSavedTokens: 999 } }) });
+        });
+      }
+      if (String(url).startsWith('/api/update')) {
+        if (pendingFailSave) {
+          return Promise.resolve({ ok: false, status: 500, json: async () => ({ ok: false, error: 'HTTP 500' }) });
+        }
+        const body = JSON.parse((opts && opts.body) || '{}');
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ ok: true, fast: true, state: Object.assign({}, ctx.currentState, body) }),
+        });
+      }
+      if (String(url) === '/api/knowledge/recipes') {
+        return Promise.resolve({ ok: true, json: async () => ({ ok: true, recipes: [], stats: { count: 0 } }) });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ ok: true }) });
+    },
+  });
+
+  const blockSeq = extractJsBlock(telSrc, /let _refreshAllSeq = 0;/, /\n\s*function maybeLoadMissingSectionsForBlock/);
+  const blockRender = extractJsBlock(telSrc, /function renderPayload\(payload\)/, /\n\s*const isAdvisor =/);
+  const blockPoll = extractJsBlock(telSrc, /async function pollTelemetryTick\(\)/, /\n\s*let flashStatusTimer =/);
+  const blockUpd = extractJsBlock(telSrc, /async function flushPendingStateUpdates\(\)/, /\n\s*let _agentModeLastAdvisor =/);
+  const blockTab = extractJsBlock(telSrc, /function setPanelFullTab\(tab, opts\)/, /\n\s*const PANEL_UI_SCALE_STORAGE_KEY =/);
+  const blockToggle = extractJsBlock(telSrc, /function toggleOption\(key, val\)/, /\n\s*async function refreshAll\(/);
+  const blockRecipes = extractJsBlock(telSrc, /async function clearVictoryRecipes\(\)/, /\n\s*const HOOK_PROFILE_UI_OVERRIDES =/);
+
+  // Build minimal renderPayload stub that delegates _uiLayoutOnly check and updates currentState
+  vm.runInContext(
+    blockSeq + '\n' +
+    blockPoll + '\n' +
+    blockUpd + '\n' +
+    blockTab.replace(/const valid = applyPanelFullTabDom\([^\n]+\);/, 'const valid = tab;') + '\n' +
+    blockToggle + '\n' +
+    blockRecipes + '\n' +
+    `function renderPayload(payload) {
+      if (payload && payload.state && (payload.telemetry || payload.gpu || payload.skills || payload.includedSections)) {
+        const mergedCache = lastPayloadCache ? Object.assign({}, lastPayloadCache, payload) : Object.assign({}, payload);
+        delete mergedCache._uiLayoutOnly;
+        lastPayloadCache = mergedCache;
+      }
+      currentState = (payload && payload.state) ? payload.state : (payload || {});
+      renderedPayloads.push(payload);
+      if (!(payload && payload._uiLayoutOnly === true)) {
+        hwRenders.push({ gpu: payload.gpu || (lastPayloadCache && lastPayloadCache.gpu) });
+      }
+    }
+    function applyLiveTelemetry(d) { lastPayloadCache.telemetry = d.telemetry; }`,
+    ctx
+  );
+
+  // 1. AUD-587: ensurePanelSectionsLoaded & pollTelemetryTick discard stale workspace responses
+  const secPromise = ctx.ensurePanelSectionsLoaded(['memory']);
+  const pollPromise = ctx.pollTelemetryTick();
+  wsEpoch = 2; // workspace switched
+  resolveSlowSection();
+  resolveSlowPoll();
+  await Promise.all([secPromise, pollPromise]);
+  assert.equal(ctx._loadedPanelSections.has('memory'), false, 'Stale section load must not mark new workspace section loaded');
+  assert.equal(ctx.lastPayloadCache.telemetry, undefined, 'Stale telemetry poll must not overwrite new workspace cache');
+
+  // 2. AUD-586: clearVictoryRecipes syncs lastPayloadCache.victoryRecipes & knowledgeStats
+  await ctx.clearVictoryRecipes();
+  assert.deepEqual(Array.from(ctx.lastPayloadCache.victoryRecipes), []);
+  assert.equal(ctx.lastPayloadCache.knowledgeStats.count, 0);
+
+  // 3. AUD-584: layout-only update must NOT stick _uiLayoutOnly on lastPayloadCache
+  await ctx.updateState({ panelFullTab: 'hardware' });
+  assert.equal(ctx.lastPayloadCache._uiLayoutOnly, undefined, '_uiLayoutOnly must never persist on lastPayloadCache');
+  const hwBefore = hwRenders.length;
+  await ctx.updateState({ gpuEnabled: false });
+  assert.ok(hwRenders.length > hwBefore, 'Subsequent non-layout update must render hardware block');
+
+  // 4. AUD-585: toggleOption must not pre-mutate currentState before updateState captures rollback snapshot
+  pendingFailSave = true;
+  ctx.currentState = { shadowWorktreeEnabled: true };
+  ctx.toggleOption('shadowWorktreeEnabled', false);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(ctx.currentState.shadowWorktreeEnabled, true, 'Failed toggleOption must roll back to pre-edit value');
+});
+
+test('AUD-588 & AUD-589: resolvePanelOllamaVram skips inflation on server-reconciled partial offload and setGpuVramCap prevents stale unload race', async () => {
+  const gpuSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/03-hardware-gpu.js'), 'utf8');
+
+  const gpuApiCalls = [];
+  let resolveFirstCapUpdate = null;
+  let updateCallIdx = 0;
+
+  const ctx = vm.createContext({
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Math,
+    Promise,
+    JSON,
+    document: { querySelectorAll: () => [] },
+    currentHardwareCeilings: { maxVramMb: 16384 },
+    currentState: { gpuMaxVramMb: 4096, gpuEnabled: true },
+    lastPayloadCache: {
+      gpu: {
+        config: {},
+        ollama: { loadedModels: [{ name: 'qwen3.5:9b', vramMb: 6144, rawVramMb: 6144, reconciledVram: false }], loadedVramMb: 6144 },
+        hardware: {},
+      },
+    },
+    clearExpertGpuInputsDirty() {},
+    computeClientVramFit() { return { needsModelDownload: false }; },
+    async refreshAll() {},
+    async updateState(patch) {
+      updateCallIdx += 1;
+      const idx = updateCallIdx;
+      if (idx === 1) {
+        await new Promise((r) => { resolveFirstCapUpdate = r; });
+        ctx.currentState.gpuMaxVramMb = patch.gpuMaxVramMb;
+        return true;
+      }
+      ctx.currentState.gpuMaxVramMb = patch.gpuMaxVramMb;
+      return true;
+    },
+    async panelFetch(url, opts) {
+      const body = JSON.parse((opts && opts.body) || '{}');
+      gpuApiCalls.push(body.action);
+      if (body.action === 'enforce_cap') {
+        return { ok: true, json: async () => ({ ok: true, gpu: { ollama: { loadedVramMb: 6144 } } }) };
+      }
+      return { ok: true, json: async () => ({ ok: true }) };
+    },
+  });
+
+  const blockVram = extractJsBlock(gpuSrc, /function resolvePanelOllamaVram\(/, /\n\s*function computeClientMaxRamMb\(/);
+  const blockCap = extractJsBlock(gpuSrc, /let _gpuVramCapSeq = 0;/, /\n\s*function setRamBudget\(/);
+  const capBody = blockCap.split('const postGpu = ')[0] + '\n    }';
+  vm.runInContext(blockVram + '\n' + capBody, ctx);
+
+  // AUD-588: 8 GB model partially offloaded (4 GB VRAM, server already inspected -> reconciledVram: false, rawVramMb: 4096)
+  const partial = ctx.resolvePanelOllamaVram(
+    {
+      downloadedModels: [{ name: 'model:8b', sizeGb: 8 }],
+      loadedModels: [{ name: 'model:8b', vramMb: 4096, rawVramMb: 4096, reconciledVram: false }],
+    },
+    { vramReliable: false }
+  );
+  assert.equal(partial.loadedVramMb, 4096, 'Server-inspected partial offload must not be inflated to 12288 MB');
+
+  // AUD-589: User clicks 4096 then quickly 8192; stale 4096 call must not fire enforce_cap/unload
+  const pLow = ctx.setGpuVramCap(4096);
+  const pHigh = ctx.setGpuVramCap(8192);
+  resolveFirstCapUpdate();
+  await Promise.all([pLow, pHigh]);
+  assert.equal(gpuApiCalls.includes('unload'), false, 'Stale 4096 MB cap call must never unload model valid under 8192 MB cap');
+});

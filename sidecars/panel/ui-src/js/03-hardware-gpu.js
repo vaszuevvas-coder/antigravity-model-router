@@ -31,11 +31,13 @@
         const rawVramMb = Math.max(0, Number((m && m.rawVramMb !== undefined ? m.rawVramMb : m && m.vramMb) || 0));
         let vramMb = Math.max(0, Number((m && m.vramMb) || 0));
         let isReconciledCandidate = Boolean(m && m.reconciledVram);
-        if (!isReconciledCandidate && vramMb > 0) {
+        const serverAlreadyReconciled = Boolean(m && (m.rawVramMb !== undefined || typeof m.reconciledVram === 'boolean'));
+        if (!isReconciledCandidate && !serverAlreadyReconciled && vramMb > 0) {
           const lower = name.trim().toLowerCase();
           const normName = lower.indexOf(':') >= 0 ? lower : (lower + ':latest');
           const tagMb = tagMbMap[normName] || 0;
-          if (tagMb > 0 && vramMb < tagMb * 0.85) {
+          const psSizeMb = Number(m && m.psSize) > 0 ? Math.round(Number(m.psSize) / (1024 * 1024)) : vramMb;
+          if (tagMb > 0 && psSizeMb < tagMb * 0.85) {
             vramMb = Math.round(tagMb + vramMb);
             isReconciledCandidate = vramMb > rawVramMb;
           }
@@ -1220,7 +1222,11 @@
       card.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
 
+    let _gpuVramCapSeq = 0;
+
     async function setGpuVramCap(mb) {
+      const capSeq = (typeof _gpuVramCapSeq === 'number' ? _gpuVramCapSeq : 0) + 1;
+      if (typeof _gpuVramCapSeq === 'number') _gpuVramCapSeq = capSeq;
       const rawMb = Number(mb || 4096);
       const maxVram = currentHardwareCeilings && currentHardwareCeilings.maxVramMb ? Number(currentHardwareCeilings.maxVramMb) : 32768;
       const targetMb = Math.max(2048, Math.min(maxVram, rawMb));
@@ -1230,6 +1236,7 @@
       // Skip intermediate optimistic render so mismatched previous chat model does not flash a transient VRAM alert
       if (typeof clearExpertGpuInputsDirty === 'function') clearExpertGpuInputsDirty();
       const saved = await updateState({ gpuMaxVramMb: targetMb }, { skipOptimistic: true });
+      if (typeof _gpuVramCapSeq === 'number' && capSeq !== _gpuVramCapSeq) return;
       if (!saved) {
         const rollbackMb = Number((currentState && currentState.gpuMaxVramMb) || 4096);
         document.querySelectorAll('#gpuVramCapGroup button').forEach((btn) => {
@@ -1237,6 +1244,7 @@
         });
         return;
       }
+      if (currentState && Number(currentState.gpuMaxVramMb) !== targetMb) return;
       const capGb = Math.max(2, Math.round(targetMb / 1024));
       const snapGpu = (lastPayloadCache && lastPayloadCache.gpu) || null;
       const snapOll = (snapGpu && snapGpu.ollama) || {};
@@ -1248,7 +1256,11 @@
             method: 'POST',
             body: JSON.stringify({ action: 'enforce_cap' }),
           });
+          if (typeof _gpuVramCapSeq === 'number' && capSeq !== _gpuVramCapSeq) return;
+          if (currentState && Number(currentState.gpuMaxVramMb) !== targetMb) return;
           const data = res && res.ok ? await res.json() : null;
+          if (typeof _gpuVramCapSeq === 'number' && capSeq !== _gpuVramCapSeq) return;
+          if (currentState && Number(currentState.gpuMaxVramMb) !== targetMb) return;
           const afterLoaded = Number((data && data.gpu && data.gpu.ollama && data.gpu.ollama.loadedVramMb) || 0);
           if (afterLoaded > targetMb + 128) {
             await panelFetch('/api/gpu', {
@@ -1256,7 +1268,9 @@
               body: JSON.stringify({ action: 'unload' }),
             });
           }
+          if (typeof _gpuVramCapSeq === 'number' && capSeq !== _gpuVramCapSeq) return;
           await refreshAll();
+          if (typeof _gpuVramCapSeq === 'number' && capSeq !== _gpuVramCapSeq) return;
         } catch {}
       }
       const postGpu = (lastPayloadCache && lastPayloadCache.gpu) || null;

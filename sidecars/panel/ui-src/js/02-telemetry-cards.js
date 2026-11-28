@@ -1091,6 +1091,14 @@
       }
     }
 
+    let _refreshAllSeq = 0;
+    let _refreshAllAbortCtrl = null;
+    let _telemetryPollSeq = 0;
+
+    function getWsEpochSafe() {
+      return typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
+    }
+
     async function ensurePanelSectionsLoaded(sectionNames) {
       if (!Array.isArray(sectionNames) || sectionNames.length === 0) return null;
       const missing = [];
@@ -1100,13 +1108,16 @@
         if (missing.indexOf(sec) === -1) missing.push(sec);
       }
       if (missing.length === 0) return null;
+      const wsEpoch = getWsEpochSafe();
       for (let i = 0; i < missing.length; i++) {
         _inFlightPanelSections.add(missing[i]);
       }
       try {
         const res = await panelFetch('/api/panel-sections?sections=' + encodeURIComponent(missing.join(',')), { method: 'GET' });
+        if (wsEpoch !== getWsEpochSafe()) return null;
         if (!res || !res.ok) return null;
         const data = await res.json();
+        if (wsEpoch !== getWsEpochSafe()) return null;
         if (!data || data.ok === false) return null;
         for (let i = 0; i < missing.length; i++) {
           _loadedPanelSections.add(missing[i]);
@@ -1124,6 +1135,9 @@
         if (data.turnCheckpoints !== undefined) lastPayloadCache.turnCheckpoints = data.turnCheckpoints;
         if (data.shadowWorktrees !== undefined) lastPayloadCache.shadowWorktrees = data.shadowWorktrees;
         if (data.pitfalls !== undefined) lastPayloadCache.pitfalls = data.pitfalls;
+        if (data.victoryRecipes !== undefined) lastPayloadCache.victoryRecipes = data.victoryRecipes;
+        if (data.federatedPeers !== undefined) lastPayloadCache.federatedPeers = data.federatedPeers;
+        if (data.knowledgeStats !== undefined) lastPayloadCache.knowledgeStats = data.knowledgeStats;
         if (data.bayesian !== undefined) lastPayloadCache.bayesian = data.bayesian;
         if (data.circuitBreaker !== undefined) lastPayloadCache.circuitBreaker = data.circuitBreaker;
         if (data.compaction !== undefined) lastPayloadCache.compaction = data.compaction;
@@ -1195,8 +1209,10 @@
       } catch (e) {
         return null;
       } finally {
-        for (let i = 0; i < missing.length; i++) {
-          _inFlightPanelSections.delete(missing[i]);
+        if (wsEpoch === getWsEpochSafe()) {
+          for (let i = 0; i < missing.length; i++) {
+            _inFlightPanelSections.delete(missing[i]);
+          }
         }
       }
     }
@@ -1277,7 +1293,9 @@
 
     function renderPayload(payload) {
       if (payload && payload.state && (payload.telemetry || payload.gpu || payload.skills || payload.includedSections)) {
-        lastPayloadCache = lastPayloadCache ? Object.assign({}, lastPayloadCache, payload) : payload;
+        const mergedCache = lastPayloadCache ? Object.assign({}, lastPayloadCache, payload) : Object.assign({}, payload);
+        delete mergedCache._uiLayoutOnly;
+        lastPayloadCache = mergedCache;
       }
       syncLoadedSectionsFromPayload(payload);
       if (payload && payload.pluginVersion) {
@@ -1931,8 +1949,10 @@
         !_autoWorkspaceRefreshInFlight
       ) {
         _autoWorkspaceRefreshInFlight = true;
+        if (typeof bumpPanelWorkspaceEpoch === 'function') bumpPanelWorkspaceEpoch();
         _activeTurnDiffPreview = null;
         _loadedPanelSections.clear();
+        if (typeof _inFlightPanelSections !== 'undefined' && _inFlightPanelSections) _inFlightPanelSections.clear();
         telemetryLastSig = '';
         Promise.resolve(refreshAll()).finally(function () {
           _autoWorkspaceRefreshInFlight = false;
@@ -2034,14 +2054,20 @@
     async function pollTelemetryTick() {
       if (telemetryPollInFlight || document.visibilityState === 'hidden') return;
       telemetryPollInFlight = true;
+      const wsEpoch = typeof getWsEpochSafe === 'function' ? getWsEpochSafe() : 0;
+      const pollSeq = (typeof _telemetryPollSeq === 'number' ? _telemetryPollSeq : 0) + 1;
+      if (typeof _telemetryPollSeq === 'number') _telemetryPollSeq = pollSeq;
       try {
         if (typeof refreshSidecarOpenWorkspacesFast === 'function') {
           await refreshSidecarOpenWorkspacesFast(false);
         }
+        if (wsEpoch !== (typeof getWsEpochSafe === 'function' ? getWsEpochSafe() : 0)) return;
         const activeSections = computeActiveTelemetrySections();
         const res = await panelFetch('/api/telemetry?sections=' + encodeURIComponent(activeSections.join(',')), { method: 'GET' });
+        if (wsEpoch !== (typeof getWsEpochSafe === 'function' ? getWsEpochSafe() : 0) || (typeof _telemetryPollSeq === 'number' && pollSeq !== _telemetryPollSeq)) return;
         if (res && res.ok) {
           const data = await res.json();
+          if (wsEpoch !== (typeof getWsEpochSafe === 'function' ? getWsEpochSafe() : 0) || (typeof _telemetryPollSeq === 'number' && pollSeq !== _telemetryPollSeq)) return;
           if (data && data.telemetry) {
             applyLiveTelemetry(data);
           }
@@ -2222,12 +2248,16 @@
             _batchRollbackSnap = cloneRollbackSnap(updated.state);
             const sentKeys = patchToSend && typeof patchToSend === 'object' ? Object.keys(patchToSend) : [];
             const isLayoutOnlySent = isUiLayoutOnlyPatch(patchToSend);
-            const payloadForRender = updated.fast === true && lastPayloadCache
-              ? Object.assign({}, lastPayloadCache, updated, isLayoutOnlySent ? { _uiLayoutOnly: true } : null)
-              : Object.assign({}, updated, (updated.fast === true && isLayoutOnlySent) ? { _uiLayoutOnly: true } : null);
+            const baseCache = updated.fast === true && lastPayloadCache
+              ? Object.assign({}, lastPayloadCache, updated)
+              : Object.assign({}, updated);
+            delete baseCache._uiLayoutOnly;
             if (updated.fast === true && lastPayloadCache) {
-              lastPayloadCache = payloadForRender;
+              lastPayloadCache = baseCache;
             }
+            const payloadForRender = (updated.fast === true && isLayoutOnlySent)
+              ? Object.assign({}, baseCache, { _uiLayoutOnly: true })
+              : baseCache;
             if (!_pendingUpdatePatch) {
               renderPayload(payloadForRender);
               if (!(sentKeys.length === 1 && sentKeys[0] === 'panelFullTab')) {
@@ -2279,6 +2309,7 @@
       }
       if (!skipOptimistic) {
         const optPayload = Object.assign({}, lastPayloadCache || {}, { state: optimistic });
+        delete optPayload._uiLayoutOnly;
         if (isUiLayoutOnlyPatch(patch)) {
           optPayload._uiLayoutOnly = true;
         }
@@ -2703,9 +2734,6 @@
         const wbScroller = document.querySelector('.full-workspace-shell > .window-body');
         if (wbScroller) wbScroller.scrollTop = 0;
       }
-      if (currentState && typeof currentState === 'object') {
-        currentState.panelFullTab = valid;
-      }
       void updateState({ panelFullTab: valid });
       if (typeof refreshBlockVisibilityObserver === 'function') refreshBlockVisibilityObserver();
       if (typeof flushVisibleBlockRenders === 'function') flushVisibleBlockRenders();
@@ -2829,9 +2857,6 @@
 
     function setPanelUiScale(mode) {
       const valid = applyPanelUiScaleDom(mode, true);
-      if (currentState && typeof currentState === 'object') {
-        currentState.panelUiScale = valid;
-      }
       void updateState({ panelUiScale: valid });
       const label = valid === 'auto'
         ? L('Авто (', 'Auto (') + Math.round(computeAutoUiScale() * 100) + '%)'
@@ -2888,22 +2913,20 @@
     }
 
     function applyOptimisticHwToggle(patch, chkId, chkVal) {
-      if (currentState && typeof currentState === 'object') {
-        Object.assign(currentState, patch);
-      }
+      const nextState = mergeStatePatches(currentState, patch);
       if (chkId) {
         const chkEl = document.getElementById(chkId);
         if (chkEl) chkEl.checked = Boolean(chkVal);
       }
       if (typeof syncTogglePresetsUi === 'function') {
-        syncTogglePresetsUi(currentState);
+        syncTogglePresetsUi(nextState);
       }
       if (_lastHwRenderCtx && typeof updateLiveHardwareOpticalUi === 'function') {
         updateLiveHardwareOpticalUi(
           _lastHwRenderCtx.gpu,
           _lastHwRenderCtx.ollResolved,
           _lastHwRenderCtx.ramCache,
-          currentState,
+          nextState,
           _lastHwRenderCtx.capGb,
           _lastHwRenderCtx.ramBudgetMb,
           _lastHwRenderCtx.cpu
@@ -2935,25 +2958,16 @@
     }
 
     function toggleOption(key, val) {
-      if (currentState && typeof currentState === 'object') {
-        currentState[key] = Boolean(val);
-      }
-      if (typeof syncTogglePresetsUi === 'function') {
-        syncTogglePresetsUi(currentState);
-      }
       const patch = {};
       patch[key] = val;
+      const nextState = mergeStatePatches(currentState, patch);
+      if (typeof syncTogglePresetsUi === 'function') {
+        syncTogglePresetsUi(nextState);
+      }
       void updateState(patch);
     }
 
     function setSkillMode(skillId, mode) {
-      const nextModes = Object.assign({}, currentState.skillModes || {});
-      if (mode === 'auto') {
-        delete nextModes[skillId];
-      } else {
-        nextModes[skillId] = mode;
-      }
-      currentState.skillModes = nextModes;
       const patch = { skillModes: {} };
       patch.skillModes[skillId] = mode;
       void updateState(patch);
@@ -2961,13 +2975,32 @@
 
     async function refreshAll(opts) {
       const silent = Boolean(opts && opts.silent);
+      const wsEpoch = typeof getWsEpochSafe === 'function' ? getWsEpochSafe() : 0;
+      const reqSeq = (typeof _refreshAllSeq === 'number' ? _refreshAllSeq : 0) + 1;
+      if (typeof _refreshAllSeq === 'number') _refreshAllSeq = reqSeq;
+      if (typeof _refreshAllAbortCtrl !== 'undefined' && _refreshAllAbortCtrl) {
+        try { _refreshAllAbortCtrl.abort(); } catch {}
+        _refreshAllAbortCtrl = null;
+      }
+      const abortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+      if (typeof _refreshAllAbortCtrl !== 'undefined') _refreshAllAbortCtrl = abortCtrl;
       try {
         if (typeof refreshSidecarOpenWorkspacesFast === 'function') {
           await refreshSidecarOpenWorkspacesFast(false);
         }
+        if (wsEpoch !== (typeof getWsEpochSafe === 'function' ? getWsEpochSafe() : 0) || (typeof _refreshAllSeq === 'number' && reqSeq !== _refreshAllSeq)) {
+          return;
+        }
         _loadedPanelSections.clear();
-        const res = await panelFetch('/api/state?adaptive=1', { method: 'GET' });
+        const fetchOpts = abortCtrl ? { method: 'GET', signal: abortCtrl.signal } : { method: 'GET' };
+        const res = await panelFetch('/api/state?adaptive=1', fetchOpts);
+        if (wsEpoch !== (typeof getWsEpochSafe === 'function' ? getWsEpochSafe() : 0) || (typeof _refreshAllSeq === 'number' && reqSeq !== _refreshAllSeq)) {
+          return;
+        }
         const data = await res.json();
+        if (wsEpoch !== (typeof getWsEpochSafe === 'function' ? getWsEpochSafe() : 0) || (typeof _refreshAllSeq === 'number' && reqSeq !== _refreshAllSeq)) {
+          return;
+        }
         if (!res || !res.ok || !data || typeof data !== 'object' || data.error || data.ok === false) {
           throw new Error((data && data.error) ? data.error : L('Ошибка ответа сервера', 'Server response error'));
         }
@@ -2980,8 +3013,13 @@
           flashStatus(L('Телеметрия, ROI и скиллы обновлены ✓', 'Telemetry, ROI & skills updated ✓'));
         }
       } catch (e) {
-        console.error('Refresh error:', e);
+        if (!e || e.name !== 'AbortError') {
+          console.error('Refresh error:', e);
+        }
       } finally {
+        if (typeof _refreshAllAbortCtrl !== 'undefined' && _refreshAllAbortCtrl === abortCtrl) {
+          _refreshAllAbortCtrl = null;
+        }
         scheduleTelemetryPoll();
       }
     }
@@ -3300,6 +3338,10 @@
         });
         const result = await res.json();
         if (res && res.ok && result && result.ok) {
+          if (lastPayloadCache && typeof lastPayloadCache === 'object') {
+            lastPayloadCache.victoryRecipes = result.recipes || [];
+            if (result.stats !== undefined) lastPayloadCache.knowledgeStats = result.stats;
+          }
           renderKnowledgeHub(result.recipes || [], undefined, result.stats);
           flashStatus(L('Рецепты побед очищены ✓', 'Win recipes cleared ✓'));
         }
@@ -3322,6 +3364,10 @@
         const result = await res.json();
         if (res && res.ok && result && result.ok) {
           if (inp) inp.value = '';
+          if (lastPayloadCache && typeof lastPayloadCache === 'object') {
+            lastPayloadCache.federatedPeers = result.peers || [];
+            if (result.stats !== undefined) lastPayloadCache.knowledgeStats = result.stats;
+          }
           renderKnowledgeHub(undefined, result.peers || [], result.stats);
           flashStatus(L('Репозиторий связан ✓', 'Repository linked ✓'));
         } else {
@@ -3342,6 +3388,10 @@
         });
         const result = await res.json();
         if (res && res.ok && result && result.ok) {
+          if (lastPayloadCache && typeof lastPayloadCache === 'object') {
+            lastPayloadCache.federatedPeers = result.peers || [];
+            if (result.stats !== undefined) lastPayloadCache.knowledgeStats = result.stats;
+          }
           renderKnowledgeHub(undefined, result.peers || [], result.stats);
           flashStatus(L('Связь удалена ✓', 'Link removed ✓'));
         } else {
@@ -3844,9 +3894,7 @@
         TOGGLE_PRESET_GROUPS.safety.presets[def.safety],
         { hookProfile: def.hookProfile }
       );
-      if (currentState && typeof currentState === 'object') {
-        Object.assign(currentState, patch);
-      }
+      const nextState = mergeStatePatches(currentState, patch);
       const patchKeys = Object.keys(patch);
       for (let i = 0; i < patchKeys.length; i++) {
         const k = patchKeys[i];
@@ -3878,13 +3926,13 @@
           );
         }
       }
-      applyHookProfileOverridesToUi(def.hookProfile, currentState);
+      applyHookProfileOverridesToUi(def.hookProfile, nextState);
       if (typeof syncSentinelCheckboxes === 'function') {
-        syncSentinelCheckboxes(currentState);
+        syncSentinelCheckboxes(nextState);
       } else {
-        syncTogglePresetsUi(currentState);
+        syncTogglePresetsUi(nextState);
       }
-      syncUnifiedPresetUi(currentState);
+      syncUnifiedPresetUi(nextState);
       void updateState(patch);
       if (typeof flashStatus === 'function') {
         flashStatus(L('Профиль «' + def.labelRu + '» применён ✓', 'Profile "' + def.labelEn + '" applied ✓'));
@@ -3908,9 +3956,7 @@
         patch.hookProfile = 'standard';
       }
 
-      if (currentState && typeof currentState === 'object') {
-        Object.assign(currentState, patch);
-      }
+      const nextState = mergeStatePatches(currentState, patch);
 
       for (let i = 0; i < patchKeys.length; i++) {
         const k = patchKeys[i];
@@ -3932,15 +3978,15 @@
             '"Standard" profile: uses your individual contour toggles below.'
           );
         }
-        applyHookProfileOverridesToUi('standard', currentState);
+        applyHookProfileOverridesToUi('standard', nextState);
       } else {
-        applyHookProfileOverridesToUi(activeHookProf, currentState);
+        applyHookProfileOverridesToUi(activeHookProf, nextState);
       }
 
       if (gKey === 'sentinel' && typeof syncSentinelCheckboxes === 'function') {
-        syncSentinelCheckboxes(currentState);
+        syncSentinelCheckboxes(nextState);
       } else {
-        syncTogglePresetsUi(currentState);
+        syncTogglePresetsUi(nextState);
       }
 
       void updateState(patch);
