@@ -103,9 +103,13 @@ function loadIndex(indexFile) {
 function findEntry(opts = {}) {
   const safeOpts = asObj(opts);
   const paths = resolvePaths(safeOpts.cacheDir);
-  const id = validateSafeWorktreeId(safeOpts.id);
-  const wsFilter = normWsKey(safeOpts.workspaceRoot);
+  const rawId = asStr(safeOpts.id, 80).trim();
+  const id = validateSafeWorktreeId(rawId);
   const entries = loadIndex(paths.indexFile);
+  if (rawId && !id) {
+    return { paths, entries, entry: null };
+  }
+  const wsFilter = normWsKey(safeOpts.workspaceRoot);
   let match = null;
   if (id) {
     match = entries.find((e) => e?.id === id) || null;
@@ -249,6 +253,81 @@ export function listShadowWorktrees(workspaceRoot = '', opts = {}) {
   );
 }
 
+function resolveWinExecutable(bin, cwd = '') {
+  if (process.platform !== 'win32' || !bin) return '';
+  const hasSep = bin.includes('/') || bin.includes('\\');
+  const pathext = String(process.env.PATHEXT || '.EXE;.COM;.BAT;.CMD')
+    .split(';')
+    .map((e) => e.trim())
+    .filter(Boolean);
+  const hasKnownExt = /\.[a-z0-9]{1,8}$/i.test(bin);
+  const tryCandidate = (cand) => {
+    try {
+      if (existsSync(cand) && statSync(cand).isFile()) return cand;
+    } catch {}
+    return '';
+  };
+  const checkWithExts = (basePath) => {
+    if (hasKnownExt) {
+      const hit = tryCandidate(basePath);
+      if (hit) return hit;
+    }
+    for (const ext of pathext) {
+      const hit = tryCandidate(basePath + ext);
+      if (hit) return hit;
+    }
+    return '';
+  };
+  if (hasSep) {
+    const abs = isAbsolute(bin) ? resolve(bin) : resolve(cwd || process.cwd(), bin);
+    return checkWithExts(abs);
+  }
+  const pathDirs = [
+    dirname(process.execPath),
+    ...String(process.env.PATH || '').split(';').map((d) => d.trim()).filter(Boolean),
+  ];
+  for (const dir of pathDirs) {
+    const hit = checkWithExts(join(dir, bin));
+    if (hit) return hit;
+  }
+  return '';
+}
+
+function unquoteGitPorcelainPath(raw = '') {
+  const s = String(raw || '').trim();
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+    return s.slice(1, -1).replace(/\\(["\\])/g, '$1');
+  }
+  return s;
+}
+
+function splitGitRenamePaths(rest = '') {
+  let inQuotes = false;
+  let escaped = false;
+  for (let i = 0; i <= rest.length - 4; i++) {
+    const ch = rest[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (inQuotes && ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (!inQuotes && rest.slice(i, i + 4) === ' -> ') {
+      return {
+        oldPath: unquoteGitPorcelainPath(rest.slice(0, i)),
+        newPath: unquoteGitPorcelainPath(rest.slice(i + 4)),
+      };
+    }
+  }
+  return null;
+}
+
 /**
  * Запускает команду (тесты/линтер/скрипт) внутри изолированной Git-песочницы без влияния на основной проект.
  * @param {object} [opts={}]
@@ -271,14 +350,30 @@ export function runInShadowWorktree(opts = {}) {
     return { ok: false, exitCode: 1, stdout: '', stderr: '', error: isEn ? 'Command is not specified' : 'Команда не указана' };
   }
 
+  let bin = tokens[0];
+  const cmdArgs = tokens.slice(1);
+  if (/[\r\n\0]/.test(bin) || cmdArgs.some((a) => /[\r\n\0]/.test(a))) {
+    return {
+      ok: false,
+      exitCode: 1,
+      stdout: '',
+      stderr: '',
+      error: isEn ? 'Control characters (CR/LF/NUL) are not allowed in worktree commands' : 'Управляющие символы (CR/LF/NUL) запрещены в командах песочницы',
+    };
+  }
+
   const fullCmdStr = tokens.join(' ');
   const sec = checkCommandSecurity(fullCmdStr, entry.worktreePath);
   if (sec && sec.allowed === false) {
     return { ok: false, exitCode: 1, stdout: '', stderr: '', error: sec.reason || (isEn ? 'Command blocked by Security Guard' : 'Команда заблокирована Security Guard') };
   }
+  for (const arg of explicitArgs) {
+    const argSec = checkCommandSecurity(arg, entry.worktreePath);
+    if (argSec && argSec.allowed === false) {
+      return { ok: false, exitCode: 1, stdout: '', stderr: '', error: argSec.reason || (isEn ? 'Command argument blocked by Security Guard' : 'Аргумент команды заблокирован Security Guard') };
+    }
+  }
 
-  let bin = tokens[0];
-  const cmdArgs = tokens.slice(1);
   if (/^node(?:\.exe)?$/i.test(bin)) {
     bin = process.execPath;
   }
@@ -287,15 +382,37 @@ export function runInShadowWorktree(opts = {}) {
     ? Math.max(500, Math.min(120_000, Math.round(Number(safeOpts.timeoutMs))))
     : 30_000;
 
-  const useWinComSpec =
-    process.platform === 'win32' &&
-    bin !== process.execPath &&
-    !/\.(?:exe|com)$/i.test(bin) &&
-    !/[&|<>^%\r\n]/.test(bin);
-  const spawnBin = useWinComSpec ? (process.env.ComSpec || 'cmd.exe') : bin;
-  const spawnArgs = useWinComSpec
-    ? ['/d', '/s', '/c', `"${[bin, ...cmdArgs].map((a) => `"${String(a).replace(/"/g, '""')}"`).join(' ')}"`]
-    : cmdArgs;
+  let spawnBin = bin;
+  let spawnArgs = cmdArgs;
+  let useWinComSpec = false;
+
+  if (process.platform === 'win32' && bin !== process.execPath) {
+    const resolvedExe = resolveWinExecutable(bin, entry.worktreePath);
+    if (resolvedExe && /\.(?:exe|com)$/i.test(resolvedExe)) {
+      spawnBin = resolvedExe;
+      spawnArgs = cmdArgs;
+    } else if (/\.(?:exe|com)$/i.test(bin)) {
+      spawnBin = bin;
+      spawnArgs = cmdArgs;
+    } else {
+      const cmdTarget = resolvedExe || bin;
+      const unsafeCmdMeta = /[&|<>^%\r\n"!]|\\$/;
+      if (unsafeCmdMeta.test(cmdTarget) || cmdArgs.some((a) => unsafeCmdMeta.test(String(a)))) {
+        return {
+          ok: false,
+          exitCode: 1,
+          stdout: '',
+          stderr: '',
+          error: isEn
+            ? 'Shell metacharacters or trailing backslashes are blocked for batch/cmd execution on Windows'
+            : 'Метасимволы shell и хвостовой обратный слэш запрещены при запуске batch/cmd на Windows',
+        };
+      }
+      useWinComSpec = true;
+      spawnBin = process.env.ComSpec || 'cmd.exe';
+      spawnArgs = ['/d', '/s', '/c', `"${[cmdTarget, ...cmdArgs].map((a) => `"${String(a)}"`).join(' ')}"`];
+    }
+  }
 
   const res = spawnSync(spawnBin, spawnArgs, {
     cwd: entry.worktreePath,
@@ -306,9 +423,9 @@ export function runInShadowWorktree(opts = {}) {
     windowsVerbatimArguments: useWinComSpec,
   });
 
-  const exitCode = Number.isInteger(res.status) ? res.status : (res.error ? 1 : 0);
+  const exitCode = Number.isInteger(res.status) ? res.status : 1;
   const rawOut = String(res.stdout || '');
-  const rawErr = String(res.stderr || res.error?.message || '');
+  const rawErr = String(res.stderr || res.error?.message || (res.signal ? `Terminated by signal ${res.signal}` : ''));
   const stdoutRes = rawOut
     ? maskTerminalOutput(rawOut, exitCode, { workspaceRoot: entry.worktreePath, enableCcr: false })
     : null;
@@ -318,9 +435,10 @@ export function runInShadowWorktree(opts = {}) {
   const stdout = typeof stdoutRes === 'string' ? stdoutRes.slice(0, 4000) : String(stdoutRes?.masked || '').slice(0, 4000);
   const stderr = typeof stderrRes === 'string' ? stderrRes.slice(0, 4000) : String(stderrRes?.masked || '').slice(0, 4000);
   return {
-    ok: exitCode === 0 && !res.error,
+    ok: exitCode === 0 && !res.error && !res.signal,
     id: entry.id,
     exitCode,
+    ...(res.signal ? { signal: res.signal } : {}),
     stdout,
     stderr,
   };
@@ -349,9 +467,30 @@ export function getShadowWorktreeDiff(opts = {}) {
   for (const rawLine of lines) {
     if (!rawLine || rawLine.length < 4) continue;
     const code = rawLine.slice(0, 2);
-    let rel = rawLine.slice(3).trim();
-    if (rel.includes(' -> ')) rel = rel.split(' -> ').pop().trim();
-    rel = rel.replace(/^"|"$/g, '');
+    const rawRest = rawLine.slice(3).trim();
+    const isRename = code[0] === 'R' || code[1] === 'R';
+    if (isRename && rawRest.includes(' -> ')) {
+      const pair = splitGitRenamePaths(rawRest);
+      if (pair) {
+        const oldSafe = validateSafeRelPath(pair.oldPath);
+        const newSafe = validateSafeRelPath(pair.newPath);
+        if (oldSafe && newSafe && oldSafe !== newSafe) {
+          changedFiles.push({ path: oldSafe, status: 'deleted' });
+          changedFiles.push({ path: newSafe, status: 'created' });
+          continue;
+        }
+        if (newSafe) {
+          changedFiles.push({ path: newSafe, status: 'modified' });
+          continue;
+        }
+      }
+    }
+    let rel = rawRest;
+    if (rel.includes(' -> ')) {
+      const pair = splitGitRenamePaths(rel);
+      rel = pair ? pair.newPath : rel.split(' -> ').pop().trim();
+    }
+    rel = unquoteGitPorcelainPath(rel);
     const safeRel = validateSafeRelPath(rel);
     if (!safeRel) continue;
     const isDeleted = code.includes('D');
@@ -392,7 +531,7 @@ export function promoteShadowWorktree(opts = {}) {
   const promotedFiles = [];
   const deletedFiles = [];
   const failedFiles = [];
-  const promoteTurnId = `wt_promote_${entry.id}`;
+  const promoteTurnId = `wt_promote_${entry.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
   for (const item of diff.changedFiles) {
     const targetAbs = resolve(entry.repoRoot, item.path);
@@ -444,9 +583,17 @@ export function promoteShadowWorktree(opts = {}) {
   }
 
   if (failedFiles.length > 0) {
-    try {
-      rollbackTurn(promoteTurnId, entry.repoRoot, { lang: safeOpts.lang });
-    } catch {}
+    const hasMutated = promotedFiles.length > 0 || deletedFiles.length > 0;
+    let rollbackRes = { ok: true };
+    if (hasMutated) {
+      try {
+        rollbackRes = rollbackTurn(promoteTurnId, entry.repoRoot, { lang: safeOpts.lang }) || { ok: false, error: 'Rollback returned empty result' };
+      } catch (err) {
+        rollbackRes = { ok: false, error: String(err?.message || err) };
+      }
+    }
+    const rolledBack = Boolean(rollbackRes?.ok);
+    const rollbackError = rolledBack ? '' : String(rollbackRes?.error || (isEn ? 'Rollback failed' : 'Ошибка отката'));
     return {
       ok: false,
       id: entry.id,
@@ -456,9 +603,15 @@ export function promoteShadowWorktree(opts = {}) {
       failedFiles,
       count: 0,
       cleanedUp: false,
-      error: isEn
-        ? `Failed to promote ${failedFiles.length} file(s); changes rolled back`
-        : `Не удалось перенести файлов: ${failedFiles.length}; изменения откачены`,
+      rolledBack,
+      ...(rollbackError ? { rollbackError } : {}),
+      error: rolledBack
+        ? (isEn
+            ? `Failed to promote ${failedFiles.length} file(s); changes rolled back`
+            : `Не удалось перенести файлов: ${failedFiles.length}; изменения откачены`)
+        : (isEn
+            ? `Failed to promote ${failedFiles.length} file(s); rollback incomplete: ${rollbackError}`
+            : `Не удалось перенести файлов: ${failedFiles.length}; неполный откат: ${rollbackError}`),
     };
   }
 
