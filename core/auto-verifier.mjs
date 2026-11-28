@@ -9,7 +9,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import * as nodeModule from 'node:module';
-import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import vm from 'node:vm';
@@ -438,13 +438,22 @@ function normalizeCascadeStore(raw) {
 }
 
 export function recordVerifyAndCheckCascade(opts = {}) {
-  const { filePath = '', conversationId = '', modelName = '' } = opts && typeof opts === 'object' ? opts : {};
+  const {
+    filePath = '',
+    conversationId = '',
+    modelName = '',
+    workspaceRoot = '',
+    rootDir = '',
+  } = opts && typeof opts === 'object' ? opts : {};
   const cleanFile = typeof filePath === 'string' ? filePath.trim() : '';
   if (!cleanFile) {
     return { valid: true, checked: false, checker: 'skip', error: null, escalated: false };
   }
-  const result = verifyFileSyntax(cleanFile);
-  const absPath = resolve(cleanFile);
+  const baseRoot = typeof workspaceRoot === 'string' && workspaceRoot.trim()
+    ? workspaceRoot.trim()
+    : (typeof rootDir === 'string' && rootDir.trim() ? rootDir.trim() : '');
+  const absPath = isAbsolute(cleanFile) ? resolve(cleanFile) : (baseRoot ? resolve(baseRoot, cleanFile) : resolve(cleanFile));
+  const result = verifyFileSyntax(absPath);
   const convKey = String(conversationId || 'default').trim() || 'default';
 
   if (!result.valid) {
@@ -729,6 +738,25 @@ function hasDeclaredPackageDep(absRoot, depNames = []) {
   return false;
 }
 
+function isCommandOnPath(cmdName = '') {
+  if (!cmdName || typeof cmdName !== 'string') return false;
+  const pathEntries = String(process.env.PATH || '').split(delimiter).filter(Boolean);
+  if (pathEntries.length === 0) return false;
+  const hasExt = Boolean(extname(cmdName));
+  const exts = process.platform === 'win32' && !hasExt
+    ? String(process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)
+    : [''];
+  for (const dir of pathEntries) {
+    for (const ext of exts) {
+      const candidate = join(dir, hasExt ? cmdName : `${cmdName}${ext}`);
+      try {
+        if (existsSync(candidate)) return true;
+      } catch {}
+    }
+  }
+  return false;
+}
+
 /**
  * Detects local multi-threaded oxlint or biome binary in workspace (cached 60s).
  * @param {string} rootDir
@@ -744,8 +772,10 @@ export function detectWorkspaceFastLinter(rootDir = process.cwd()) {
   }
 
   const isWin = process.platform === 'win32';
-  const oxBin = join(absRoot, 'node_modules', '.bin', isWin ? 'oxlint.cmd' : 'oxlint');
-  const biomeBin = join(absRoot, 'node_modules', '.bin', isWin ? 'biome.cmd' : 'biome');
+  const oxBare = isWin ? 'oxlint.cmd' : 'oxlint';
+  const biomeBare = isWin ? 'biome.cmd' : 'biome';
+  const oxBin = join(absRoot, 'node_modules', '.bin', oxBare);
+  const biomeBin = join(absRoot, 'node_modules', '.bin', biomeBare);
   const hasOxConfig =
     existsSync(join(absRoot, '.oxlintrc.json')) ||
     existsSync(join(absRoot, '.oxlintrc.jsonc')) ||
@@ -757,12 +787,12 @@ export function detectWorkspaceFastLinter(rootDir = process.cwd()) {
 
   if (existsSync(oxBin) && hasOxDeclared && isInsideWorkspaceRealpath(absRoot, oxBin)) {
     spec = { tool: 'oxlint', bin: oxBin };
-  } else if (hasOxConfig) {
-    spec = { tool: 'oxlint', bin: isWin ? 'oxlint.cmd' : 'oxlint' };
+  } else if (hasOxConfig && isCommandOnPath(oxBare)) {
+    spec = { tool: 'oxlint', bin: oxBare };
   } else if (existsSync(biomeBin) && hasBiomeDeclared && isInsideWorkspaceRealpath(absRoot, biomeBin)) {
     spec = { tool: 'biome', bin: biomeBin };
-  } else if (hasBiomeConfig) {
-    spec = { tool: 'biome', bin: isWin ? 'biome.cmd' : 'biome' };
+  } else if (hasBiomeConfig && isCommandOnPath(biomeBare)) {
+    spec = { tool: 'biome', bin: biomeBare };
   }
 
   if (fastLinterDetectCache.has(cacheKey)) {
@@ -829,7 +859,23 @@ export async function runFastLinterPrecheck({
     if (err?.name === 'AbortError' || signal?.aborted) {
       return { ran: false, valid: true, tool: spec.tool, durationMs: Date.now() - t0, aborted: true, error: null };
     }
-    if (err?.code === 'ENOENT') {
+    if (
+      err?.killed ||
+      err?.signal === 'SIGTERM' ||
+      err?.signal === 'SIGKILL' ||
+      err?.code === 'ETIMEDOUT' ||
+      /timed?\s*out/i.test(String(err?.message || ''))
+    ) {
+      return { ran: false, valid: true, tool: spec.tool, durationMs: Date.now() - t0, timedOut: true, error: null };
+    }
+    const errText = `${err?.stderr?.toString?.() || ''} ${err?.message || ''}`;
+    const missingWinCmd =
+      isWinCmd &&
+      (err?.code === 9009 ||
+        err?.status === 9009 ||
+        /not recognized as an internal or external command|не является внутренней или внешней командой|cannot find the path specified/i.test(errText) ||
+        (!isAbsolute(spec.bin) && !existsSync(join(rootDir, spec.bin)) && !isCommandOnPath(spec.bin)));
+    if (err?.code === 'ENOENT' || missingWinCmd) {
       return { ran: false, valid: true, tool: null, durationMs: Date.now() - t0, error: null };
     }
     return {

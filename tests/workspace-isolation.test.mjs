@@ -728,3 +728,55 @@ test('9. Read-only /graph/* IPC routes and makeActive:false never hijack active 
   }
 });
 
+test('10. pitfall-ledger Wave 2B P1 regressions (AUD-128..130): mirror deduplication, missing-workspace isolation, and locked clearPitfalls', async () => {
+  const { clearPitfalls, listPitfalls, recordPitfall, resolvePitfallsForFile } = await import('../core/pitfall-ledger.mjs');
+  const tmpRoot = makeTempDir('amr-pitfall-iso-');
+  const validWs = path.join(tmpRoot, 'valid-ws');
+  const otherWs = path.join(tmpRoot, 'other-ws');
+  const ghostWs = path.join(tmpRoot, 'deleted-ghost-ws');
+  fs.mkdirSync(validWs, { recursive: true });
+  fs.mkdirSync(otherWs, { recursive: true });
+
+  const cacheDir = path.join(tmpRoot, 'cache');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  process.env.TUNNEL_CACHE_DIR = cacheDir;
+
+  try {
+    // AUD-128: repeated recordPitfall in valid workspace must replace rather than duplicate in mirror file
+    clearPitfalls(validWs);
+    clearPitfalls(otherWs);
+    recordPitfall({ type: 'syntax_abort', fileName: 'app.mjs', summary: 'Unexpected token at L1', workspaceRoot: validWs });
+    recordPitfall({ type: 'syntax_abort', fileName: 'app.mjs', summary: 'Unexpected token at L2', workspaceRoot: validWs });
+    recordPitfall({ type: 'syntax_abort', fileName: 'shared.mjs', summary: 'Other ws error', workspaceRoot: otherWs });
+
+    const mirrorFile = path.join(cacheDir, 'pitfalls-ledger.json');
+    const mirrorAfterValid = JSON.parse(fs.readFileSync(mirrorFile, 'utf8'));
+    const validNorm = path.resolve(validWs).replace(/\\/g, '/').toLowerCase();
+    assert.equal(mirrorAfterValid.filter((x) => x.workspaceRoot === validNorm).length, 1);
+
+    // AUD-129: missing/deleted workspaceRoot falls back to mirror without truncating or resolving other workspaces
+    for (let i = 0; i < 16; i++) {
+      recordPitfall({ type: 'test_failure', fileName: `f${i}.mjs`, summary: `err ${i}`, workspaceRoot: ghostWs });
+    }
+    const afterGhostOther = listPitfalls(15, otherWs);
+    assert.equal(afterGhostOther.length, 1, 'Mirror fallback cap must not evict otherWs pitfalls');
+
+    recordPitfall({ type: 'syntax_abort', fileName: 'shared.mjs', summary: 'Ghost shared error', workspaceRoot: ghostWs });
+    const resolvedGhost = resolvePitfallsForFile({ fileName: 'shared.mjs', workspaceRoot: ghostWs });
+    assert.equal(resolvedGhost.removed, 1);
+    assert.equal(listPitfalls(15, otherWs).length, 1, 'resolvePitfallsForFile on mirror fallback must not delete otherWs pitfall');
+
+    // AUD-130: clearPitfalls on mirror fallback clears only ghostWs without wiping otherWs or validWs
+    clearPitfalls(ghostWs);
+    assert.equal(listPitfalls(15, ghostWs).length, 0);
+    assert.equal(listPitfalls(15, otherWs).length, 1);
+    assert.equal(listPitfalls(15, validWs).length, 1);
+  } finally {
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+

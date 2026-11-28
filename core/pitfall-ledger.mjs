@@ -189,9 +189,12 @@ export function recordPitfall(rawOpts = {}) {
     normKey
   };
 
+  const isMirrorPrimary = primaryPath === getMirrorFile();
+  const isSameWsItem = (item) => (normalizedWs ? item?.workspaceRoot === normalizedWs : !item?.workspaceRoot);
+
   const updatedList = updateJsonAtomicSync(primaryPath, () => [], (existing) => {
     let list = Array.isArray(existing) ? existing : [];
-    if (list.length === 0 && primaryPath !== getMirrorFile()) {
+    if (list.length === 0 && !isMirrorPrimary) {
       const mirrorList = loadFromFile(getMirrorFile()).filter(
         (item) => !normalizedWs || (Boolean(item.workspaceRoot) && item.workspaceRoot === normalizedWs)
       );
@@ -199,12 +202,21 @@ export function recordPitfall(rawOpts = {}) {
     }
 
     const curTime = Date.now();
-    list = list.filter((item) => {
+    const isNotExpired = (item) => {
       if (!item || !item.createdAt) return true;
       const ts = new Date(item.createdAt).getTime();
       if (isNaN(ts)) return true;
       return curTime - ts <= PITFALL_TTL_MS;
-    });
+    };
+    list = list.filter(isNotExpired);
+
+    if (isMirrorPrimary && normalizedWs) {
+      const sameWs = list.filter((item) => item && isSameWsItem(item) && item.normKey !== normKey);
+      const otherWs = list.filter((item) => item && !isSameWsItem(item));
+      sameWs.unshift(newEntry);
+      const cappedSame = sameWs.slice(0, MAX_PITFALLS);
+      return [...cappedSame, ...otherWs].slice(0, MAX_PITFALLS * 4);
+    }
 
     // Дедупликация: удаляем старый дубликат при наличии
     list = list.filter((item) => item.normKey !== normKey);
@@ -218,12 +230,13 @@ export function recordPitfall(rawOpts = {}) {
     return list;
   });
 
-  if (primaryPath !== getMirrorFile()) {
+  if (!isMirrorPrimary) {
     updateJsonAtomicSync(getMirrorFile(), () => [], (mirrorExisting) => {
       const others = Array.isArray(mirrorExisting)
-        ? mirrorExisting.filter((item) => item && (!item.workspaceRoot || item.workspaceRoot !== normWs))
+        ? mirrorExisting.filter((item) => item && (!item.workspaceRoot || item.workspaceRoot !== normalizedWs))
         : [];
-      return [...updatedList, ...others].slice(0, MAX_PITFALLS * 4);
+      const sameWsList = updatedList.slice(0, MAX_PITFALLS);
+      return [...sameWsList, ...others].slice(0, MAX_PITFALLS * 4);
     });
   }
 
@@ -269,10 +282,26 @@ export function listPitfalls(limit = 15, workspaceRoot = '') {
  * @returns {{ ok: boolean }}
  */
 export function clearPitfalls(workspaceRoot = '') {
-  const primaryPath = getStoragePath(workspaceRoot);
-  saveToFile(primaryPath, []);
-  if (primaryPath !== getMirrorFile()) {
-    const normalizedWs = normWs(workspaceRoot);
+  const primaryPath = getStoragePath(workspaceRoot, { createDir: false });
+  const normalizedWs = normWs(workspaceRoot);
+  const isMirrorPrimary = primaryPath === getMirrorFile();
+
+  if (isMirrorPrimary) {
+    if (existsSync(primaryPath)) {
+      updateJsonAtomicSync(primaryPath, () => [], (existing) => {
+        const list = Array.isArray(existing) ? existing : [];
+        return normalizedWs
+          ? list.filter((item) => item && item.workspaceRoot !== normalizedWs)
+          : [];
+      });
+    }
+    return { ok: true };
+  }
+
+  if (existsSync(primaryPath)) {
+    updateJsonAtomicSync(primaryPath, () => [], () => []);
+  }
+  if (existsSync(getMirrorFile())) {
     updateJsonAtomicSync(getMirrorFile(), () => [], (existing) => {
       const list = Array.isArray(existing) ? existing : [];
       return normalizedWs
@@ -304,9 +333,12 @@ export function resolvePitfallsForFile(opts = {}) {
   if (typeSet.size === 0) return { removed: 0 };
 
   const primaryPath = getStoragePath(workspaceRoot, { createDir: false });
+  const isMirrorPrimary = primaryPath === getMirrorFile();
   const normalizedWs = normWs(workspaceRoot);
+  const isSameWs = (item) => (!normalizedWs ? !item?.workspaceRoot : item?.workspaceRoot === normalizedWs);
   const matchesResolved = (item) => {
     if (!item || !typeSet.has(item.type)) return false;
+    if (isMirrorPrimary && normalizedWs && !isSameWs(item)) return false;
     const itemBase = String(item.fileName || '').toLowerCase();
     const itemRule = String(item.rule || '').toLowerCase();
     return itemBase === cleanBase || itemRule.includes(`(${cleanBase})`);
@@ -315,7 +347,7 @@ export function resolvePitfallsForFile(opts = {}) {
   const primaryPreview = loadFromFile(primaryPath);
   const hasPrimaryMatch = primaryPreview.some(matchesResolved);
   let hasMirrorMatch = false;
-  if (primaryPath !== getMirrorFile() && existsSync(getMirrorFile())) {
+  if (!isMirrorPrimary && existsSync(getMirrorFile())) {
     const mirrorPreview = loadFromFile(getMirrorFile());
     hasMirrorMatch = mirrorPreview.some(
       (item) => (!normalizedWs || item.workspaceRoot === normalizedWs) && matchesResolved(item)
@@ -340,7 +372,7 @@ export function resolvePitfallsForFile(opts = {}) {
     });
   }
 
-  if (hasMirrorMatch && primaryPath !== getMirrorFile()) {
+  if (hasMirrorMatch && !isMirrorPrimary) {
     updateJsonAtomicSync(getMirrorFile(), () => [], (existing) => {
       const list = Array.isArray(existing) ? existing : [];
       return list.filter((item) => {

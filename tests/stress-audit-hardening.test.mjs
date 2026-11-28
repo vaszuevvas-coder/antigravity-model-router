@@ -888,6 +888,67 @@ test('9. Security audit hardening: SIDECAR_TOKEN non-bypass, same-port loopback,
     if (process.platform === 'win32') {
       assert.equal(precheckRes.skippedUnsafePath, true);
     }
+
+    // 6) AUD-113: config without installed/PATH binary returns null from detectWorkspaceFastLinter & skips missing .cmd or timeout
+    const noBinWs = makeTempDir('amr-lint-nobin-');
+    try {
+      fs.writeFileSync(path.join(noBinWs, '.oxlintrc.json'), '{}\n', 'utf8');
+      fs.writeFileSync(path.join(noBinWs, 'mod.mjs'), 'export const a = 1;\n', 'utf8');
+      const prevPath = process.env.PATH;
+      process.env.PATH = noBinWs;
+      try {
+        assert.equal(detectWorkspaceFastLinter(noBinWs), null);
+      } finally {
+        process.env.PATH = prevPath;
+      }
+
+      const missingCmdRes = await runFastLinterPrecheck({
+        rootDir: noBinWs,
+        filePath: 'mod.mjs',
+        linterSpec: { tool: 'oxlint', bin: process.platform === 'win32' ? 'oxlint-missing-9009.cmd' : 'oxlint-missing-9009' },
+      });
+      assert.equal(missingCmdRes.ran, false);
+      assert.equal(missingCmdRes.valid, true);
+
+      // Simulate slow linter exceeding timeoutMs -> timedOut skip, not valid:false escalation
+      const slowBin = path.join(noBinWs, process.platform === 'win32' ? 'slow.cmd' : 'slow');
+      fs.writeFileSync(
+        slowBin,
+        process.platform === 'win32'
+          ? '@ping -n 4 127.0.0.1 >nul\r\n'
+          : '#!/bin/sh\nsleep 2\n',
+        'utf8'
+      );
+      if (process.platform !== 'win32') fs.chmodSync(slowBin, 0o755);
+      const timeoutRes = await runFastLinterPrecheck({
+        rootDir: noBinWs,
+        filePath: 'mod.mjs',
+        timeoutMs: 150,
+        linterSpec: { tool: 'oxlint', bin: slowBin },
+      });
+      assert.equal(timeoutRes.ran, false);
+      assert.equal(timeoutRes.valid, true);
+      assert.equal(timeoutRes.timedOut, true);
+    } finally {
+      try { fs.rmSync(noBinWs, { recursive: true, force: true, maxRetries: 12, retryDelay: 60 }); } catch {}
+    }
+
+    // 7) AUD-114: recordVerifyAndCheckCascade resolves relative filePath against workspaceRoot when cwd differs
+    const { recordVerifyAndCheckCascade } = await import('../core/auto-verifier.mjs');
+    const wsCascade = makeTempDir('amr-cascade-ws-');
+    try {
+      fs.mkdirSync(path.join(wsCascade, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(wsCascade, 'src', 'ok.mjs'), 'export const ok = 1;\n', 'utf8');
+      const cascadeRes = recordVerifyAndCheckCascade({
+        filePath: 'src/ok.mjs',
+        workspaceRoot: wsCascade,
+        conversationId: 'aud114-test',
+      });
+      assert.equal(cascadeRes.valid, true);
+      assert.equal(cascadeRes.escalated, false);
+    } finally {
+      fs.rmSync(wsCascade, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(tmpLinterWs, { recursive: true, force: true });
   }
