@@ -533,7 +533,10 @@ export function aggregateSemanticGraphHits(semRes, query = '', source = 'local_c
   for (const r of rawResults) {
     const rel = String(r?.file || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
     if (!rel) continue;
-    const rawScore = Math.max(0.001, Number(r?.rrfScore || r?.score || r?.similarity || 0.5));
+    const validScore = [r?.rrfScore, r?.score, r?.similarity]
+      .map((v) => (v === null || v === undefined || v === '' ? NaN : Number(v)))
+      .find((n) => Number.isFinite(n) && n > 0);
+    const rawScore = validScore !== undefined ? Math.max(0.001, validScore) : 0.5;
     if (rawScore > maxRaw) maxRaw = rawScore;
     const prev = byFile.get(rel);
     if (!prev || rawScore > prev.rawScore) {
@@ -556,7 +559,8 @@ export function aggregateSemanticGraphHits(semRes, query = '', source = 'local_c
     .sort((a, b) => b.score - a.score);
 
   return {
-    ok: true,
+    ok: semRes?.ok !== false,
+    ...(semRes?.error ? { error: String(semRes.error) } : {}),
     query,
     mode: semRes?.mode || 'hybrid_gpu',
     gpuError: semRes?.gpuError || '',
@@ -765,6 +769,7 @@ export function buildFileSymbolGraphPayload(engine, workspaceRoot, fileRel, opti
     if (outBucket instanceof Map) {
       for (const e of outBucket.values()) {
         if (!e || !e.name) continue;
+        if (e.callerFile && e.callerFile !== targetFile) continue;
         if (localByName.has(e.name) && (!e.file || e.file === targetFile)) {
           addCallEdge(srcNode.id, localByName.get(e.name), e.confidence || 'EXTRACTED');
           continue;

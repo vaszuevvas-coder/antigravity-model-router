@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 registerSuiteLifecycle(test);
 
 import { buildPanelUi } from '../core/panel-ui-builder.mjs';
-import { buildFileSymbolGraphPayload, buildProjectGraphPayload, parseGitChurnOutput } from '../core/project-graph-builder.mjs';
+import { aggregateSemanticGraphHits, buildFileSymbolGraphPayload, buildProjectGraphPayload, parseGitChurnOutput } from '../core/project-graph-builder.mjs';
 import { RamMemoryEngine } from '../core/ram-memory-engine.mjs';
 import { dispatchIpcRoute } from '../core/ram-memory-mcp.mjs';
 import { knowledgeHub } from '../core/sqlite-knowledge-hub.mjs';
@@ -6317,6 +6317,41 @@ test('37. Project Map Ctrl+click multi-select chips, RMB bundle submenu & compre
     for (const id of Array.from(activeTimers)) {
       safeClearTimeout(id);
     }
+  }
+});
+
+test('AUD-268 & AUD-270: aggregateSemanticGraphHits propagates semRes.ok/error with finite scores and buildFileSymbolGraphPayload filters calleesOf by callerFile', async () => {
+  // AUD-270: semRes.ok === false must not be masked as ok: true, and NaN score strings must fall back to 0.5
+  const errWrapped = aggregateSemanticGraphHits({ ok: false, error: 'daemon_unavailable', results: [] }, 'init');
+  assert.equal(errWrapped.ok, false);
+  assert.equal(errWrapped.error, 'daemon_unavailable');
+
+  const nanSafe = aggregateSemanticGraphHits({
+    ok: true,
+    results: [{ file: 'core/a.mjs', score: 'not-a-number', line: 5 }],
+  }, 'a');
+  assert.equal(nanSafe.ok, true);
+  assert.equal(Number.isFinite(nanSafe.scoresByFile['core/a.mjs']), true);
+  assert.equal(nanSafe.matches[0].score > 0, true);
+
+  // AUD-268: two files defining `init` must not leak file B's outgoing calls into file A's symbol graph
+  const tmpWs = makeTmpDir('tunnel-pg-268-');
+  const engine = new RamMemoryEngine({ maxBudgetMb: 64 });
+  try {
+    fs.mkdirSync(path.join(tmpWs, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(tmpWs, 'src', 'helper.mjs'), 'export function helperA() { return 1; }\nexport function helperB() { return 2; }\n', 'utf8');
+    fs.writeFileSync(path.join(tmpWs, 'src', 'a.mjs'), "import { helperA, helperB } from './helper.mjs';\nexport function init() { return helperA(); }\n", 'utf8');
+    fs.writeFileSync(path.join(tmpWs, 'src', 'b.mjs'), "import { helperB } from './helper.mjs';\nexport function init() { return helperB(); }\n", 'utf8');
+
+    await engine.warmWorkspaceAsync(tmpWs, { startWatcher: false });
+    const payloadA = buildFileSymbolGraphPayload(engine, tmpWs, 'src/a.mjs');
+    assert.equal(payloadA.ok, true);
+    const nodeLabels = payloadA.nodes.map((n) => n.label || n.symbolName || n.id);
+    assert.equal(nodeLabels.some((l) => String(l).includes('helperB')), false, 'helperB called only by src/b.mjs init() must not leak into src/a.mjs symbol graph');
+    assert.equal(nodeLabels.some((l) => String(l).includes('helperA')), true);
+  } finally {
+    engine.close();
+    fs.rmSync(tmpWs, { recursive: true, force: true });
   }
 });
 
