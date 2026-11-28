@@ -260,7 +260,7 @@ function scanJsTsSymbols(lines, { withRanges = false, imports = null, maxBlockLi
         }
 
         if (!matched) {
-          const funcMatch = line.match(/^(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?(?:\s+([A-Za-z0-9_$]+))?(?:\s*<.*>)?\s*\(/);
+          const funcMatch = line.match(/^(?:export\s+)?(?:default\s+)?(?:async\s+)?function(?:(?:\s*\*\s*|\s+)([A-Za-z0-9_$]+)|\s*\*?)?(?:\s*<.*>)?\s*\(/);
           if (funcMatch) {
             const name = funcMatch[1] || 'anonymous';
             const openIdx = line.indexOf('(', funcMatch[0].length - 1);
@@ -1538,7 +1538,7 @@ function extractExportedSymbolsFromLines(ext, cleanContent, lines) {
       const line = rawLine.trim();
       if (!line || line.startsWith('//')) continue;
 
-      const fnMatch = line.match(/^export\s+(?:default\s+)?(?:async\s+)?function\s*\*?(?:\s+([A-Za-z0-9_$]+))?(?:\s*<.*>)?/);
+      const fnMatch = line.match(/^export\s+(?:default\s+)?(?:async\s+)?function(?:\s*\*\s*|\s+)([A-Za-z0-9_$]+)(?:\s*<.*>)?/);
       if (fnMatch && fnMatch[1]) {
         symbols.add(fnMatch[1]);
         continue;
@@ -1986,7 +1986,7 @@ export function extractExportedSymbols(ext, content) {
       if (!line || line.startsWith('//')) continue;
 
       // export [default] [async] function name (с поддержкой TS дженериков)
-      const fnMatch = line.match(/^export\s+(?:default\s+)?(?:async\s+)?function\s*\*?(?:\s+([A-Za-z0-9_$]+))?(?:\s*<.*>)?/);
+      const fnMatch = line.match(/^export\s+(?:default\s+)?(?:async\s+)?function(?:\s*\*\s*|\s+)([A-Za-z0-9_$]+)(?:\s*<.*>)?/);
       if (fnMatch && fnMatch[1]) {
         symbols.add(fnMatch[1]);
         continue;
@@ -2816,7 +2816,7 @@ export function verifyImportContracts(rootDir, editedFilePath, options = {}) {
   } catch {}
 
   // b) export [default] [async] (function[*]|const|let|var|class|type|interface|enum) name
-  const exportDeclRegex = /export\s+(?:default\s+)?(?:async\s+)?(?:function\s*\*?|const|let|var|class|type|interface|enum)\s+([A-Za-z0-9_$]+)/g;
+  const exportDeclRegex = /(?:export\s+(?:default\s+)?(?:async\s+)?(?:(?:function(?:\s*\*\s*|\s+))|(?:(?:const|let|var|class|type|interface|enum)\s+)))([A-Za-z0-9_$]+)/g;
   let declMatch;
   while ((declMatch = exportDeclRegex.exec(cleanEdited)) !== null) {
     if (declMatch[1]) exportedNames.add(declMatch[1].trim());
@@ -3513,7 +3513,7 @@ export function verifySemanticContracts(rootDir, editedFilePath, options = {}) {
       // Ищем export [async] function[*] name({ k1, k2, ... } = {}) с балансом вложенных {}
       const destructuredFunctions = new Map();
       const maskedEdited = maskCommentsAndStringsSameLength(editedContent);
-      const fnDeclRegex = /export\s+(?:async\s+)?function\s*\*?\s+([A-Za-z0-9_$]+)\s*\(\s*\{/g;
+      const fnDeclRegex = /export\s+(?:async\s+)?function(?:\s*\*\s*|\s+)([A-Za-z0-9_$]+)\s*\(\s*\{/g;
       let fnMatch;
       while ((fnMatch = fnDeclRegex.exec(maskedEdited)) !== null) {
         const fnName = fnMatch[1];

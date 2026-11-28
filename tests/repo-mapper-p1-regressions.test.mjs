@@ -122,15 +122,21 @@ test('AUD-015: verifyImportContracts, buildDependencyGraph, and extractExportedS
 
     const typesTs = path.join(ws, 'core', 'types.ts');
     const serviceTs = path.join(ws, 'src', 'service.ts');
-    fs.writeFileSync(typesTs, 'export type ActiveUser = { id: string };\nexport function* genIds() { yield 1; }\n', 'utf8');
+    fs.writeFileSync(
+      typesTs,
+      'export type ActiveUser = { id: string };\nexport function normalFn() { return 1; }\nexport function* genIds() { yield 1; }\nexport function*genCompact() { yield 2; }\n',
+      'utf8'
+    );
     fs.writeFileSync(
       serviceTs,
-      "import { MissingUser, genIds } from '../core/types.js?worker';\nexport const u = [MissingUser, genIds];\n",
+      "import { MissingUser, normalFn, genIds, genCompact } from '../core/types.js?worker';\nexport const u = [MissingUser, normalFn, genIds, genCompact];\n",
       'utf8'
     );
 
     const exported = extractExportedSymbols('.ts', fs.readFileSync(typesTs, 'utf8'));
+    assert.ok(exported.includes('normalFn'));
     assert.ok(exported.includes('genIds'));
+    assert.ok(exported.includes('genCompact'));
 
     const ic = verifyImportContracts(ws, typesTs);
     assert.equal(ic.valid, false);
