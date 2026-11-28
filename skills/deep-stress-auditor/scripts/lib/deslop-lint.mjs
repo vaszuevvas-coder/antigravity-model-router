@@ -11,7 +11,7 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, posix } from 'node:path';
-import { detectShallowPassThroughModule, findCircularDependencies } from './graph-and-contracts.mjs';
+import { detectShallowPassThroughModule } from './graph-and-contracts.mjs';
 
 export const DEFAULT_DESLOP_THRESHOLDS = Object.freeze({
   maxDirMembers: 15,     // deslop-please layout.rs MOST_MEMBERS
@@ -322,15 +322,90 @@ export function runDeslopLint({ fileResults = [], adjMap = new Map(), thresholds
     dirAdjMap.set(d, Array.from(set).sort());
   }
 
-  // 2a. module-cycle (directory-level SCCs, excluding parent-child tangles handled separately)
-  const dirCycles = findCircularDependencies(dirAdjMap);
+  // 2a. module-cycle (directory-level SCCs, excluding pure 2-node parent-child tangles handled separately)
+  const findDirSccs = (adj) => {
+    let idx = 0;
+    const indices = new Map();
+    const lowlink = new Map();
+    const stack = [];
+    const onStack = new Set();
+    const sccs = [];
+    const strongConnect = (v) => {
+      indices.set(v, idx);
+      lowlink.set(v, idx);
+      idx++;
+      stack.push(v);
+      onStack.add(v);
+      for (const w of adj.get(v) || []) {
+        if (!indices.has(w)) {
+          strongConnect(w);
+          lowlink.set(v, Math.min(lowlink.get(v), lowlink.get(w)));
+        } else if (onStack.has(w)) {
+          lowlink.set(v, Math.min(lowlink.get(v), indices.get(w)));
+        }
+      }
+      if (lowlink.get(v) === indices.get(v)) {
+        const comp = [];
+        while (true) {
+          const w = stack.pop();
+          onStack.delete(w);
+          comp.push(w);
+          if (w === v) break;
+        }
+        if (comp.length >= 2) sccs.push(comp);
+      }
+    };
+    for (const node of adj.keys()) {
+      if (!indices.has(node)) strongConnect(node);
+    }
+    return sccs;
+  };
+
+  const buildSccRepresentativeChain = (comp, adj) => {
+    const compSet = new Set(comp);
+    const sorted = comp.slice().sort();
+    let bestChain = null;
+    for (const start of sorted) {
+      const queue = [[start]];
+      const seen = new Set([start]);
+      while (queue.length > 0) {
+        const pathArr = queue.shift();
+        const tail = pathArr[pathArr.length - 1];
+        for (const nxt of adj.get(tail) || []) {
+          if (!compSet.has(nxt)) continue;
+          if (nxt === start && pathArr.length >= 2) {
+            const candidate = [...pathArr, start];
+            if (!bestChain || pathArr.length > new Set(bestChain).size) {
+              bestChain = candidate;
+            }
+            if (pathArr.length >= 3) return candidate;
+            continue;
+          }
+          if (!seen.has(nxt)) {
+            seen.add(nxt);
+            queue.push([...pathArr, nxt]);
+          }
+        }
+      }
+    }
+    return bestChain || [...sorted, sorted[0]];
+  };
+
+  const dirSccs = findDirSccs(dirAdjMap);
   const reportedCyclePairs = new Set();
-  for (const chain of dirCycles) {
-    const uniqueDirs = Array.from(new Set(chain));
+  for (const comp of dirSccs) {
+    const uniqueDirs = comp.slice().sort();
     if (uniqueDirs.length < 2) continue;
-    // Skip pure 2-node parent-child pair here so it is reported specifically as `tangle`
+    // Skip pure 2-node parent-child SCC so it is reported specifically as `tangle`
     if (uniqueDirs.length === 2 && isParentChildDir(uniqueDirs[0], uniqueDirs[1])) continue;
-    const sortedKey = uniqueDirs.slice().sort().join(' <-> ');
+
+    const chain = buildSccRepresentativeChain(uniqueDirs, dirAdjMap);
+    const chainUniqueCount = new Set(chain).size;
+    const evidence = chainUniqueCount < uniqueDirs.length
+      ? `${chain.join(' -> ')} (SCC: ${uniqueDirs.join(', ')})`
+      : chain.join(' -> ');
+
+    const sortedKey = uniqueDirs.join(' <-> ');
     for (let i = 0; i < uniqueDirs.length; i++) {
       for (let j = i + 1; j < uniqueDirs.length; j++) {
         reportedCyclePairs.add([uniqueDirs[i], uniqueDirs[j]].sort().join(' <-> '));
@@ -347,7 +422,7 @@ export function runDeslopLint({ fileResults = [], adjMap = new Map(), thresholds
       file: uniqueDirs[0],
       line: 1,
       message: `Module/directory dependency cycle (${chain.length - 1} hops): define a clear layer hierarchy`,
-      evidence: chain.join(' -> '),
+      evidence,
     });
   }
 

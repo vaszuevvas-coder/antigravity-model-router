@@ -104,8 +104,10 @@ export function runCodemod(options = {}) {
     const rolledBack = [];
     const rollbackFailed = [];
     const backupSnapshot = {};
+    const pendingWrites = [];
     let syntaxVerified = 0;
 
+    // Pass 1: compute replacements and verify syntax in memory before touching disk
     for (const filePath of allFiles) {
       let content;
       try {
@@ -130,40 +132,23 @@ export function runCodemod(options = {}) {
         continue;
       }
 
-      backupSnapshot[filePath] = content;
-
-      try {
-        fs.writeFileSync(filePath, newContent, 'utf8');
-      } catch (writeErr) {
-        delete backupSnapshot[filePath];
-        rolledBack.push({ path: filePath, reason: `Write failure: ${writeErr.message}` });
+      const verdict = verifyContentSyntax(newContent, filePath);
+      if (verdict && !verdict.valid) {
+        rolledBack.push({ path: filePath, reason: (verdict.error || 'Syntax check failed').trim() });
         continue;
       }
 
-      const ext = path.extname(filePath).toLowerCase();
-      if (['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.json'].includes(ext)) {
-        const verdict = verifyContentSyntax(newContent, filePath);
-        if (!verdict.valid) {
-          try {
-            fs.writeFileSync(filePath, content, 'utf8');
-            delete backupSnapshot[filePath];
-            rolledBack.push({ path: filePath, reason: (verdict.error || 'Syntax check failed').trim() });
-          } catch (rbErr) {
-            rollbackFailed.push({
-              path: filePath,
-              reason: `Syntax check failed (${(verdict.error || 'invalid').trim()}); rollback write failed: ${rbErr.message}`,
-            });
-          }
-          continue;
-        }
-        if (verdict.checked) syntaxVerified++;
-      }
-
-      modifiedFiles.push({ path: filePath, originalSize: content.length, newSize: newContent.length });
+      backupSnapshot[filePath] = content;
+      pendingWrites.push({
+        filePath,
+        content,
+        newContent,
+        verified: Boolean(verdict?.checked),
+      });
     }
 
-    // Persist backup for rollback safety
-    if (!dryRun && Object.keys(backupSnapshot).length > 0) {
+    // Persist backup snapshot BEFORE mutating any target files on disk
+    if (!dryRun && pendingWrites.length > 0) {
       try {
         const baseBackupDir = fs.statSync(targetDir).isFile() ? path.dirname(targetDir) : targetDir;
         const cacheDir = path.join(baseBackupDir, '.cache');
@@ -172,6 +157,19 @@ export function runCodemod(options = {}) {
       } catch {
         // Non-fatal backup persistence
       }
+    }
+
+    // Pass 2: write pre-verified edits to disk
+    for (const entry of pendingWrites) {
+      const { filePath, content, newContent, verified } = entry;
+      try {
+        fs.writeFileSync(filePath, newContent, 'utf8');
+      } catch (writeErr) {
+        rolledBack.push({ path: filePath, reason: `Write failure: ${writeErr.message}` });
+        continue;
+      }
+      if (verified) syntaxVerified++;
+      modifiedFiles.push({ path: filePath, originalSize: content.length, newSize: newContent.length });
     }
 
     return {
@@ -204,6 +202,7 @@ const isMain = (() => {
 if (isMain) {
   const args = process.argv.slice(2);
   let rootDir = process.cwd();
+  let rootDirSet = false;
   let find = '';
   let replace = '';
   let isRegex = false;
@@ -248,8 +247,16 @@ if (isMain) {
         process.exit(1);
       }
       extensions = args[++i].split(',').map((s) => s.trim()).filter(Boolean);
-    } else if (!arg.startsWith('-')) {
+    } else if (arg.startsWith('-')) {
+      console.log(JSON.stringify({ ok: false, error: `Unknown flag: ${arg}` }, null, 2));
+      process.exit(1);
+    } else {
+      if (rootDirSet) {
+        console.log(JSON.stringify({ ok: false, error: `Unexpected positional argument: ${arg}` }, null, 2));
+        process.exit(1);
+      }
       rootDir = arg;
+      rootDirSet = true;
     }
   }
 

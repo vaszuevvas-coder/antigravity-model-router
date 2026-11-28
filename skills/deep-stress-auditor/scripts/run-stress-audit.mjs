@@ -20,10 +20,7 @@ import { collectAndDetectStack } from './lib/stack-detector.mjs';
 
 const execFileAsync = promisify(execFile);
 
-process.removeAllListeners('warning');
-process.on('warning', (w) => {
-  if (w?.name !== 'ExperimentalWarning') console.warn(w);
-});
+let activeAuditPoolUsers = 0;
 
 export function parseAuditCliArgs(argv = []) {
   const safeArgv = Array.isArray(argv) ? argv : [];
@@ -228,143 +225,149 @@ export async function runStressAudit(targetDir, options = {}) {
   });
 
   // 2. Contour A: Parallel per-file analysis via CpuWorkerPool (or local when < 20 files)
-  const batchPayload = workspace.files.map((f) => ({
-    ...f,
-    fuzzEnabled,
-  }));
-
-  const fileResults = batchPayload.length >= 20
-    ? await runCpuBatch('auditFileBatch', batchPayload, { minItemsForWorkers: 20, skipTelemetry: true })
-    : batchPayload.map((item) => auditFileItem(item));
-
-  const allFindings = [];
-  const subprocPending = [];
-  for (const fr of fileResults) {
-    if (Array.isArray(fr?.findings)) allFindings.push(...fr.findings);
-    if (fr?.needsSubprocessCheck && fr?.file) {
-      subprocPending.push(fr);
-    }
-  }
-  for (let i = 0; i < subprocPending.length; i += 4) {
-    const chunk = subprocPending.slice(i, i + 4);
-    await Promise.all(chunk.map(async (fr) => {
-      try {
-        await execFileAsync(process.execPath, ['--check', fr.file], { encoding: 'utf8', timeout: 4000, windowsHide: true });
-      } catch (err) {
-        allFindings.push({
-          tier: 'T1',
-          ruleId: 'SYNTAX_ERROR',
-          severity: 'CRITICAL',
-          cwe: 'CWE-1006',
-          confidence: 0.99,
-          file: fr.relPath,
-          line: 1,
-          message: 'Node syntax check failed',
-          evidence: String(err?.stderr || err?.message || err).slice(0, 160),
-        });
-      }
+  const shouldShutdownPool = options.shutdownPool !== false;
+  activeAuditPoolUsers++;
+  try {
+    const batchPayload = workspace.files.map((f) => ({
+      ...f,
+      fuzzEnabled,
     }));
-  }
 
-  // 3. Cross-file graph, exports, cycles, orphans, Blast Radius, .env drift & UI-API contracts
-  const crossRes = analyzeCrossFileAndContracts({
-    rootDir: workspace.rootDir,
-    dirEntriesCache: workspace.dirEntriesCache,
-    manifests: workspace.manifests,
-    rootPkg: workspace.rootPkg,
-    fileResults,
-  });
-  allFindings.push(...crossRes.findings);
+    const fileResults = batchPayload.length >= 20
+      ? await runCpuBatch('auditFileBatch', batchPayload, { minItemsForWorkers: 20, skipTelemetry: true })
+      : batchPayload.map((item) => auditFileItem(item));
 
-  // 3b. [T2] Ousterhout structural linter (deslop-please: module-cycle, tangle, shallow-module, wide-directory, long-file + .allow)
-  const deslopEnabled = Boolean(options.deslop || options.deep || options.allowPath || options.updateAllow);
-  let deslopSuppressed = 0;
-  if (deslopEnabled) {
-    const deslopRes = runDeslopLint({
-      fileResults,
-      adjMap: crossRes.adjMap,
-      thresholds: options.deslopThresholds,
-    });
-    const effectiveAllowPath = options.allowPath || (options.updateAllow ? resolve(workspace.rootDir, '.deslop.allow') : '');
-    if (options.updateAllow && effectiveAllowPath) {
-      writeAllowListFile(effectiveAllowPath, deslopRes.findings);
-    }
-    if (effectiveAllowPath && !options.updateAllow) {
-      const parsedAllow = readAllowListFile(effectiveAllowPath);
-      if (!parsedAllow.ok) {
-        allFindings.push({
-          tier: 'T1',
-          ruleId: 'INVALID_ALLOWLIST',
-          severity: 'MEDIUM',
-          cwe: 'CWE-1006',
-          confidence: 0.99,
-          file: effectiveAllowPath,
-          line: parsedAllow.invalidLine || 1,
-          message: `Invalid .allow baseline entry at line ${parsedAllow.invalidLine || 1}`,
-          evidence: parsedAllow.error || 'expected "<lint> <key>"',
-        });
-        allFindings.push(...deslopRes.findings);
-      } else {
-        const filtered = filterWithAllowList(deslopRes.findings, parsedAllow.entries);
-        deslopSuppressed = filtered.suppressedCount;
-        allFindings.push(...filtered.kept);
+    const allFindings = [];
+    const subprocPending = [];
+    for (const fr of fileResults) {
+      if (Array.isArray(fr?.findings)) allFindings.push(...fr.findings);
+      if (fr?.needsSubprocessCheck && fr?.file) {
+        subprocPending.push(fr);
       }
-    } else {
-      allFindings.push(...deslopRes.findings);
+    }
+    for (let i = 0; i < subprocPending.length; i += 4) {
+      const chunk = subprocPending.slice(i, i + 4);
+      await Promise.all(chunk.map(async (fr) => {
+        try {
+          await execFileAsync(process.execPath, ['--check', fr.file], { encoding: 'utf8', timeout: 4000, windowsHide: true });
+        } catch (err) {
+          allFindings.push({
+            tier: 'T1',
+            ruleId: 'SYNTAX_ERROR',
+            severity: 'CRITICAL',
+            cwe: 'CWE-1006',
+            confidence: 0.99,
+            file: fr.relPath,
+            line: 1,
+            message: 'Node syntax check failed',
+            evidence: String(err?.stderr || err?.message || err).slice(0, 160),
+          });
+        }
+      }));
+    }
+
+    // 3. Cross-file graph, exports, cycles, orphans, Blast Radius, .env drift & UI-API contracts
+    const crossRes = analyzeCrossFileAndContracts({
+      rootDir: workspace.rootDir,
+      dirEntriesCache: workspace.dirEntriesCache,
+      manifests: workspace.manifests,
+      rootPkg: workspace.rootPkg,
+      fileResults,
+    });
+    allFindings.push(...crossRes.findings);
+
+    // 3b. [T2] Ousterhout structural linter (deslop-please: module-cycle, tangle, shallow-module, wide-directory, long-file + .allow)
+    const deslopEnabled = Boolean(options.deslop || options.deep || options.allowPath || options.updateAllow);
+    let deslopSuppressed = 0;
+    if (deslopEnabled) {
+      const deslopRes = runDeslopLint({
+        fileResults,
+        adjMap: crossRes.adjMap,
+        thresholds: options.deslopThresholds,
+      });
+      const effectiveAllowPath = options.allowPath || (options.updateAllow ? resolve(workspace.rootDir, '.deslop.allow') : '');
+      if (options.updateAllow && effectiveAllowPath) {
+        writeAllowListFile(effectiveAllowPath, deslopRes.findings);
+      }
+      if (effectiveAllowPath && !options.updateAllow) {
+        const parsedAllow = readAllowListFile(effectiveAllowPath);
+        if (!parsedAllow.ok) {
+          allFindings.push({
+            tier: 'T1',
+            ruleId: 'INVALID_ALLOWLIST',
+            severity: 'MEDIUM',
+            cwe: 'CWE-1006',
+            confidence: 0.99,
+            file: effectiveAllowPath,
+            line: parsedAllow.invalidLine || 1,
+            message: `Invalid .allow baseline entry at line ${parsedAllow.invalidLine || 1}`,
+            evidence: parsedAllow.error || 'expected "<lint> <key>"',
+          });
+          allFindings.push(...deslopRes.findings);
+        } else {
+          const filtered = filterWithAllowList(deslopRes.findings, parsedAllow.entries);
+          deslopSuppressed = filtered.suppressedCount;
+          allFindings.push(...filtered.kept);
+        }
+      } else {
+        allFindings.push(...deslopRes.findings);
+      }
+    }
+
+    // 4. Contour B (optional/auto on --deep): native compilers/linters
+    let nativeTools = [];
+    if (nativeEnabled) {
+      const natRes = await runNativeCheckers({
+        rootDir: workspace.rootDir,
+        stack: workspace.stack,
+        manifests: workspace.manifests,
+        files: workspace.files,
+      });
+      nativeTools = natRes.tools;
+      allFindings.push(...natRes.findings);
+    }
+
+    // 5. [T6] Isolated zero-mutation property-fuzzing + ddmin auto-minimization
+    if (fuzzEnabled) {
+      const fuzzFindings = await runSandboxedPropertyFuzz(fileResults, {
+        maxModules: deepEnabled ? 120 : 60,
+      });
+      allFindings.push(...fuzzFindings);
+    }
+
+    // 5b. Optional Complexity Ratchet baseline comparison
+    const effectiveRatchetPath = options.ratchetPath || (options.updateRatchet ? resolve(workspace.rootDir, '.complexity-ratchet.json') : '');
+    if (effectiveRatchetPath) {
+      const ratchetRes = evaluateComplexityRatchet(fileResults, effectiveRatchetPath, {
+        updateBaseline: Boolean(options.updateRatchet),
+      });
+      allFindings.push(...ratchetRes.findings);
+    }
+
+    const report = buildAuditReport({
+      targetDir: workspace.rootDir,
+      profile,
+      elapsedMs: performance.now() - t0,
+      scannedFiles: workspace.files.length,
+      truncated: Boolean(workspace.truncated),
+      maxFiles: workspace.maxFiles,
+      stack: workspace.stack,
+      blastRadiusHubs: crossRes.blastRadiusHubs,
+      nativeTools,
+      rawFindings: allFindings,
+      failOn,
+    });
+    if (deslopSuppressed > 0) {
+      report.deslopSuppressed = deslopSuppressed;
+    }
+
+    return report;
+  } finally {
+    activeAuditPoolUsers = Math.max(0, activeAuditPoolUsers - 1);
+    if (shouldShutdownPool && activeAuditPoolUsers === 0) {
+      await shutdownCpuPool().catch(() => {});
     }
   }
-
-  // 4. Contour B (optional/auto on --deep): native compilers/linters
-  let nativeTools = [];
-  if (nativeEnabled) {
-    const natRes = await runNativeCheckers({
-      rootDir: workspace.rootDir,
-      stack: workspace.stack,
-      manifests: workspace.manifests,
-      files: workspace.files,
-    });
-    nativeTools = natRes.tools;
-    allFindings.push(...natRes.findings);
-  }
-
-  // 5. [T6] Isolated zero-mutation property-fuzzing + ddmin auto-minimization
-  if (fuzzEnabled) {
-    const fuzzFindings = await runSandboxedPropertyFuzz(fileResults, {
-      maxModules: deepEnabled ? 120 : 60,
-    });
-    allFindings.push(...fuzzFindings);
-  }
-
-  // 5b. Optional Complexity Ratchet baseline comparison
-  const effectiveRatchetPath = options.ratchetPath || (options.updateRatchet ? resolve(workspace.rootDir, '.complexity-ratchet.json') : '');
-  if (effectiveRatchetPath) {
-    const ratchetRes = evaluateComplexityRatchet(fileResults, effectiveRatchetPath, {
-      updateBaseline: Boolean(options.updateRatchet),
-    });
-    allFindings.push(...ratchetRes.findings);
-  }
-
-  const report = buildAuditReport({
-    targetDir: workspace.rootDir,
-    profile,
-    elapsedMs: performance.now() - t0,
-    scannedFiles: workspace.files.length,
-    truncated: Boolean(workspace.truncated),
-    maxFiles: workspace.maxFiles,
-    stack: workspace.stack,
-    blastRadiusHubs: crossRes.blastRadiusHubs,
-    nativeTools,
-    rawFindings: allFindings,
-    failOn,
-  });
-  if (deslopSuppressed > 0) {
-    report.deslopSuppressed = deslopSuppressed;
-  }
-
-  if (options.shutdownPool !== false) {
-    await shutdownCpuPool();
-  }
-  return report;
 }
 
 const isMain = (() => {
@@ -375,6 +378,10 @@ const isMain = (() => {
 })();
 
 if (isMain) {
+  process.removeAllListeners('warning');
+  process.on('warning', (w) => {
+    if (w?.name !== 'ExperimentalWarning') console.warn(w);
+  });
   (async () => {
     const opts = parseAuditCliArgs(process.argv.slice(2));
     if (opts.help) {

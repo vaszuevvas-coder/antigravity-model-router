@@ -28,6 +28,54 @@ function readHtmlAttr(attrs = '', name = '') {
   return String(m[1] ?? m[2] ?? m[3] ?? '').trim();
 }
 
+function hasHiddenHtmlAttr(attrs = '') {
+  const attrRe = /([A-Za-z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  let am;
+  while ((am = attrRe.exec(String(attrs || ''))) !== null) {
+    if (am[1].toLowerCase() !== 'hidden') continue;
+    const val = am[2] ?? am[3] ?? am[4];
+    if (val === undefined || val === '' || val.toLowerCase() === 'hidden' || val.toLowerCase() === 'until-found') {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function readResponseTextBounded(resp, maxBytes = 2 * 1024 * 1024) {
+  if (resp?.body && typeof resp.body.getReader === 'function') {
+    const reader = resp.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        const remaining = maxBytes - total;
+        if (value.byteLength >= remaining) {
+          chunks.push(value.subarray(0, remaining));
+          total += remaining;
+          await reader.cancel().catch(() => {});
+          break;
+        }
+        chunks.push(value);
+        total += value.byteLength;
+      }
+    } finally {
+      try { reader.releaseLock?.(); } catch {}
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const c of chunks) {
+      merged.set(c, offset);
+      offset += c.byteLength;
+    }
+    return new TextDecoder('utf-8', { fatal: false }).decode(merged);
+  }
+  const txt = typeof resp?.text === 'function' ? await resp.text() : '';
+  return String(txt || '').slice(0, maxBytes);
+}
+
 function resolveWindowsAgentBrowserEntry(envPath = process.env.PATH) {
   if (process.platform !== 'win32') return null;
   const dirs = String(envPath || '').split(path.delimiter).filter(Boolean);
@@ -150,7 +198,7 @@ export function extractCompactInteractiveRefTree(html = '') {
     if (tag === 'input' && typeAttr === 'hidden') {
       continue;
     }
-    if (/(?:^|\s)hidden(?:\s*=\s*(?:""|''|"hidden"|'hidden'|hidden)|(?=\s|$))/i.test(attrs) && !/\btype\s*=\s*["']?hidden/i.test(attrs)) {
+    if (hasHiddenHtmlAttr(attrs)) {
       continue;
     }
     if (readHtmlAttr(attrs, 'aria-hidden').toLowerCase() === 'true' && readHtmlAttr(attrs, 'tabindex').trim() === '-1') {
@@ -181,12 +229,16 @@ export function extractCompactInteractiveRefTree(html = '') {
     let labelFromElement = id ? (labelForMap.get(id) || '') : '';
     if (!labelFromElement && (tag === 'input' || tag === 'select' || tag === 'textarea')) {
       const beforeChunk = cleanHtml.slice(Math.max(0, m.index - 400), m.index);
-      const lastOpenLabel = beforeChunk.lastIndexOf('<label');
-      const lastCloseLabel = beforeChunk.lastIndexOf('</label');
+      const lowerBefore = beforeChunk.toLowerCase();
+      const lastOpenLabel = lowerBefore.lastIndexOf('<label');
+      const lastCloseLabel = lowerBefore.lastIndexOf('</label');
       if (lastOpenLabel !== -1 && lastOpenLabel > lastCloseLabel) {
-        const afterEnd = cleanHtml.indexOf('</label>', m.index + m[0].length);
+        const afterEnd = cleanHtml.toLowerCase().indexOf('</label>', m.index + m[0].length);
         if (afterEnd !== -1 && afterEnd - m.index < 600) {
-          labelFromElement = stripTagsAndSpaces(cleanHtml.slice(m.index + m[0].length, afterEnd));
+          const openCloseIdx = beforeChunk.indexOf('>', lastOpenLabel);
+          const leadingText = openCloseIdx !== -1 ? stripTagsAndSpaces(beforeChunk.slice(openCloseIdx + 1)) : '';
+          const trailingText = stripTagsAndSpaces(cleanHtml.slice(m.index + m[0].length, afterEnd));
+          labelFromElement = [leadingText, trailingText].filter(Boolean).join(' ').trim();
         }
       }
     }
@@ -468,14 +520,16 @@ export async function runWebappDogfoodAudit(opts = {}) {
             continue;
           }
           if (resp?.url && !isAllowedDogfoodUrl(String(resp.url))) {
+            await resp?.body?.cancel?.().catch(() => {});
             return { ok: false, error: 'blocked_target_url', engine, interactiveCount: 0, refs: [], issues: [] };
           }
           break;
         }
         if (!resp?.ok) {
+          await resp?.body?.cancel?.().catch(() => {});
           return { ok: false, error: `http_${resp?.status || 'failed'}`, engine, interactiveCount: 0, refs: [], issues: [] };
         }
-        html = await resp.text();
+        html = await readResponseTextBounded(resp);
       } catch (err) {
         return { ok: false, error: err?.message || 'fetch_failed', engine, interactiveCount: 0, refs: [], issues: [] };
       }

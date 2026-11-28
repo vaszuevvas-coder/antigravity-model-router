@@ -625,7 +625,18 @@ export function recordScanResult(targetDir, options = {}) {
         evidence: String(raw.evidence || '').trim(),
       };
 
-      if (ledger.findings.some((ex) => isDuplicateFinding(ex, candidate))) {
+      const currentFileSha = ledger.files[relFile]?.sha256 || '';
+      const existingActive = ledger.findings.find(
+        (ex) => ex.status !== 'fixed' && ex.status !== 'tested' && isDuplicateFinding(ex, candidate)
+      );
+      if (existingActive) {
+        if (existingActive.status === 'raw' || existingActive.status === 'verified') {
+          if (existingActive.staleFileChanged) existingActive.staleFileChanged = false;
+          if (currentFileSha && existingActive.fileSha256 !== currentFileSha) {
+            existingActive.fileSha256 = currentFileSha;
+          }
+          existingActive.updatedAt = now;
+        }
         deduplicated++;
         continue;
       }
@@ -636,7 +647,7 @@ export function recordScanResult(targetDir, options = {}) {
         id,
         ...candidate,
         status: 'raw',
-        fileSha256: ledger.files[relFile]?.sha256 || '',
+        fileSha256: currentFileSha,
         staleFileChanged: false,
         verifyNote: '',
         testRef: '',

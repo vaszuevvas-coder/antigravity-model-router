@@ -48,7 +48,7 @@ export function probeAppForCliHarness(targetDir = process.cwd()) {
   const dataFormats = new Set();
   const commandCandidates = [];
   const walk = (dir, depth = 0) => {
-    if (depth > 3 || commandCandidates.length >= 25) return;
+    if (depth > 3) return;
     let ents = [];
     try {
       ents = fs.readdirSync(dir, { withFileTypes: true });
@@ -60,14 +60,14 @@ export function probeAppForCliHarness(targetDir = process.cwd()) {
       const full = path.join(dir, ent.name);
       const rel = path.relative(absRoot, full).replace(/\\/g, '/');
       if (ent.isDirectory()) {
-        if (/(?:^|\/)(?:cli|commands?|bin|scripts|actions?)$/i.test(rel)) {
+        if (/(?:^|\/)(?:cli|commands?|bin|scripts|actions?)$/i.test(rel) && commandCandidates.length < 25) {
           commandCandidates.push(rel);
         }
         walk(full, depth + 1);
       } else {
         const ext = path.extname(ent.name).toLowerCase();
         if (DATA_FORMAT_EXTS.has(ext)) dataFormats.add(ext);
-        if (/(?:cli|cmd|main|harness|repl)\.(?:py|mjs|js|ts|go|rs)$/i.test(ent.name)) {
+        if (/(?:cli|cmd|main|harness|repl)\.(?:py|mjs|js|ts|go|rs)$/i.test(ent.name) && commandCandidates.length < 25) {
           commandCandidates.push(rel);
         }
       }
@@ -107,6 +107,13 @@ export function validateCliHarness(harnessDir = process.cwd()) {
   let hasTests = false;
   let hasSkillMd = false;
   const scannedCode = [];
+  const codeCandidates = [];
+  const TEST_CODE_EXT_RE = /\.(?:py|mjs|cjs|mts|cts|js|ts|jsx|tsx|go|rs|sh|bats)$/i;
+  const CODE_FILE_EXT_RE = /\.(?:py|mjs|cjs|mts|cts|js|ts|go|rs)$/i;
+  const CLI_ENTRY_NAME_RE = /(?:^|[-_.])(?:cli|cmd|main|harness|repl|bin|entry|index)\./i;
+  const CLI_ENTRY_DIR_RE = /(?:^|\/)(?:bin|cli|commands?|scripts)\//i;
+  const JSON_CONTRACT_RE = /(?:--json\b|\bjson_output\b|\basJson\b|format\s*===?\s*['"]json['"]|['"]--json['"])/i;
+  const HELP_CONTRACT_RE = /(?:--help\b|\busage:|(?:import\s+argparse|from\s+argparse\s+import|\bargparse\.ArgumentParser\b)|(?:import\s+click|from\s+click\s+import|@click\.)|(?:from\s+['"]commander['"]|require\(\s*['"]commander['"]\s*\))|(?:from\s+['"]yargs['"]|require\(\s*['"]yargs['"]\s*\))|(?:import\s+typer|from\s+typer\s+import|@typer\.)|\bparseArgs\b)/i;
 
   const walk = (dir, depth = 0) => {
     if (depth > 4) return;
@@ -116,32 +123,47 @@ export function validateCliHarness(harnessDir = process.cwd()) {
     } catch {
       return;
     }
+    ents.sort((a, b) => a.name.localeCompare(b.name));
     for (const ent of ents) {
       if (SKIP_DIRS.has(ent.name)) continue;
       const full = path.join(dir, ent.name);
       const rel = path.relative(absDir, full).replace(/\\/g, '/');
       if (ent.isDirectory()) {
-        if (/^(?:tests?|__tests__)$/i.test(ent.name)) hasTests = true;
         walk(full, depth + 1);
       } else {
         if (/^SKILL\.md$/i.test(ent.name)) hasSkillMd = true;
-        const isTestFile = /(?:\.test\.|\.spec\.|_test\.|^test_)/i.test(ent.name)
-          || /(?:^|\/)(?:tests?|__tests__)\//i.test(rel);
+        const isTestFile = TEST_CODE_EXT_RE.test(ent.name) && (
+          /(?:\.test\.|\.spec\.|_test\.|^test_)/i.test(ent.name) ||
+          /(?:^|\/)(?:tests?|__tests__)\//i.test(rel)
+        );
         if (isTestFile) hasTests = true;
-        if (!isTestFile && /\.(?:py|mjs|cjs|mts|cts|js|ts|go|rs)$/i.test(ent.name) && scannedCode.length < 40) {
-          scannedCode.push(rel);
-          try {
-            const st = fs.statSync(full);
-            if (!st.isFile() || st.size > 2 * 1024 * 1024) continue;
-            const raw = fs.readFileSync(full, 'utf8').slice(0, 64 * 1024);
-            if (/--json|['"]json['"]|json_output/i.test(raw)) hasJsonFlag = true;
-            if (/--help|\busage:|\bargparse\b|\bclick\b|\bcommander\b|\byargs\b/i.test(raw)) hasHelpFlag = true;
-          } catch {}
+        if (!isTestFile && CODE_FILE_EXT_RE.test(ent.name)) {
+          codeCandidates.push({ full, rel, name: ent.name, depth });
         }
       }
     }
   };
   walk(absDir, 0);
+
+  codeCandidates.sort((a, b) => {
+    const rankA = (CLI_ENTRY_NAME_RE.test(a.name) || CLI_ENTRY_DIR_RE.test(a.rel)) ? 0 : 1;
+    const rankB = (CLI_ENTRY_NAME_RE.test(b.name) || CLI_ENTRY_DIR_RE.test(b.rel)) ? 0 : 1;
+    if (rankA !== rankB) return rankA - rankB;
+    if (a.depth !== b.depth) return a.depth - b.depth;
+    return a.rel.localeCompare(b.rel);
+  });
+
+  for (const cand of codeCandidates) {
+    if (scannedCode.length >= 40) break;
+    try {
+      const st = fs.statSync(cand.full);
+      if (!st.isFile() || st.size > 2 * 1024 * 1024) continue;
+      const raw = fs.readFileSync(cand.full, 'utf8');
+      scannedCode.push(cand.rel);
+      if (JSON_CONTRACT_RE.test(raw)) hasJsonFlag = true;
+      if (HELP_CONTRACT_RE.test(raw)) hasHelpFlag = true;
+    } catch {}
+  }
 
   const checks = [
     { id: 'json_contract', passed: hasJsonFlag, detail: '--json machine-readable output support' },
