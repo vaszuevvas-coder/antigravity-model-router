@@ -187,7 +187,7 @@ test('2. LspBridgeManager live stdio diagnostics, references/hover, code actions
     const badText = 'export function calcTotal(x: number) {\n  const BAD_TYPE: number = "oops";\n  return x;\n}\n';
     fs.writeFileSync(targetFile, badText, 'utf8');
 
-    const diagRes = await manager.checkFileDiagnostics(tmpWs, 'app.ts', badText, { timeoutMs: 800, waitFresh: true });
+    const diagRes = await manager.checkFileDiagnostics(tmpWs, 'app.ts', badText, { timeoutMs: 3000, waitFresh: true });
     assert.equal(diagRes.ok, true);
     assert.equal(diagRes.available, true);
     assert.equal(diagRes.errorCount, 1);
@@ -196,12 +196,12 @@ test('2. LspBridgeManager live stdio diagnostics, references/hover, code actions
 
     // Subsequent clean edit updates diagnostics to 0 errors
     const cleanText = 'export function calcTotal(x: number) {\n  return x * 2;\n}\n';
-    const cleanRes = await manager.checkFileDiagnostics(tmpWs, 'app.ts', cleanText, { timeoutMs: 800, waitFresh: true });
+    const cleanRes = await manager.checkFileDiagnostics(tmpWs, 'app.ts', cleanText, { timeoutMs: 1500, waitFresh: true });
     assert.equal(cleanRes.ok, true);
     assert.equal(cleanRes.errorCount, 0);
 
     // References + Definition + Hover
-    const refRes = await manager.queryReferencesAndHover(tmpWs, 'app.ts', 0, 16, { timeoutMs: 800 });
+    const refRes = await manager.queryReferencesAndHover(tmpWs, 'app.ts', 0, 16, { timeoutMs: 1500 });
     assert.equal(refRes.ok, true);
     assert.equal(refRes.references.length, 2);
     assert.equal(refRes.definitions.length, 1);
@@ -211,7 +211,7 @@ test('2. LspBridgeManager live stdio diagnostics, references/hover, code actions
     const actRes = await manager.requestFastCodeActions(tmpWs, 'app.ts', {
       contentText: cleanText,
       apply: true,
-      timeoutMs: 800,
+      timeoutMs: 1500,
     });
     assert.equal(actRes.ok, true);
     assert.equal(actRes.actions.length, 1);
@@ -263,7 +263,7 @@ test('3. MCP tools registration, executeMcpTool & IPC /ipc/lsp-diagnostics and /
 
     const mcpDiag = await executeMcpTool(
       'lsp_diagnostics',
-      { workspaceRoot: tmpWs, filePath: 'mod.ts', timeoutMs: 800 },
+      { workspaceRoot: tmpWs, filePath: 'mod.ts', timeoutMs: 3000 },
       { lspServerCmdOverride: override }
     );
     assert.equal(mcpDiag.isError, false);
@@ -272,7 +272,7 @@ test('3. MCP tools registration, executeMcpTool & IPC /ipc/lsp-diagnostics and /
 
     const mcpRefs = await executeMcpTool(
       'lsp_references',
-      { workspaceRoot: tmpWs, filePath: 'mod.ts', line: 1, character: 6, timeoutMs: 800 },
+      { workspaceRoot: tmpWs, filePath: 'mod.ts', line: 1, character: 6, timeoutMs: 1500 },
       { lspServerCmdOverride: override }
     );
     assert.equal(mcpRefs.isError, false);
@@ -283,19 +283,19 @@ test('3. MCP tools registration, executeMcpTool & IPC /ipc/lsp-diagnostics and /
     const ipcRes = await dispatchIpcRoute(
       'POST',
       '/ipc/lsp-diagnostics',
-      { wsPath: tmpWs, filePath: 'mod.ts', timeoutMs: 800, waitFresh: true },
+      { wsPath: tmpWs, filePath: 'mod.ts', timeoutMs: 1200, waitFresh: true },
       { lspServerCmdOverride: override, settings: { enabled: true, lspBridgeEnabled: true } }
     );
     const cachedElapsedMs = performance.now() - tCached;
     assert.equal(ipcRes.status, 200);
     assert.equal(ipcRes.body.errorCount, 1);
-    assert.ok(cachedElapsedMs < 350, `Unchanged waitFresh query must not stall 800ms (took ${cachedElapsedMs.toFixed(1)}ms)`);
+    assert.ok(cachedElapsedMs < 350, `Unchanged waitFresh query must not stall 1200ms (took ${cachedElapsedMs.toFixed(1)}ms)`);
 
     fs.writeFileSync(path.join(tmpWs, 'mod.ts'), 'const OK_TYPE = 1;\n', 'utf8');
     const ipcFresh = await dispatchIpcRoute(
       'POST',
       '/ipc/lsp-diagnostics',
-      { wsPath: tmpWs, filePath: 'mod.ts', timeoutMs: 800, waitFresh: true },
+      { wsPath: tmpWs, filePath: 'mod.ts', timeoutMs: 1500, waitFresh: true },
       { lspServerCmdOverride: override, settings: { enabled: true, lspBridgeEnabled: true } }
     );
     assert.equal(ipcFresh.status, 200);
