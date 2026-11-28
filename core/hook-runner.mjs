@@ -1441,7 +1441,7 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
       try {
         if (taskProgress?.initTaskProgressFromPrompt) {
           taskProgress.initTaskProgressFromPrompt({
-            conversationId: convoId,
+            conversationId: String(payload.conversationId || 'default'),
             workspaceRoot: resolveTaskProgressWorkspace(payload),
             transcriptPath: payload.transcriptPath || '',
             userPrompt: userInput,
@@ -2442,6 +2442,15 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
           const mustBlock = prev.preTaskGateRequired === true || (prev.wasReadOnly === false && Boolean(policy?.shouldAskModelGate));
           if (mustBlock) {
             const isEnHook = resolveUserLanguage(state) === 'en';
+            if (prev.modelSwitchPending === true) {
+              const targetRec = prev.selectorRecommended || (isEnHook ? 'the recommended model' : 'рекомендуемую модель');
+              return {
+                decision: 'deny',
+                reason: isEnHook
+                  ? `⏸️ [Model-Switch Gate Guard (AGY 2.35+)] A model switch to ${targetRec} is pending. Do NOT call exit_plan_mode or edit files in this turn (selector changes apply on the next turn) — output the concise plan and prompt the user to switch the model, then END the turn.`
+                  : `⏸️ [Model-Switch Gate Guard (AGY 2.35+)] Ожидается переключение модели на ${targetRec}. Не вызывайте exit_plan_mode и не вносите правки в этом ходе (смена модели вступит в силу со следующего хода) — выведите краткий план и попросите пользователя переключить модель, затем ЗАВЕРШИТЕ ход.`,
+              };
+            }
             return {
               decision: 'deny',
               reason: isEnHook
@@ -3509,9 +3518,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}) {
                         ? `🚧 [Unlazy Stub Check (${basename(filePath)})] New stubs/TODOs detected: ${locList}. Finish the implementation before final reply.`
                         : `🚧 [Unlazy Stub Check (${basename(filePath)})] Обнаружены новые заглушки/TODO: ${locList}. Доведите реализацию до конца до финального ответа.`)
               );
-            } else if (toolName === 'write_file') {
-              completionGates.clearSessionFileStubs?.({ conversationId: postConvoKey, filePath });
-            } else if (toolName === 'edit_file') {
+            } else if (toolName === 'write_file' || toolName === 'edit_file') {
               const prevStubSnap = completionGates.getSessionStubSummary?.({ conversationId: postConvoKey });
               const normTarget = String(filePath).replace(/\\/g, '/');
               const prevEntry = prevStubSnap?.files?.find((f) => f.filePath === normTarget);
@@ -3940,7 +3947,7 @@ export async function handleStop(payload = {}, rawState = {}) {
   try {
     if (taskProgress?.finalizeTaskProgressOnStop) {
       taskProgress.finalizeTaskProgressOnStop({
-        conversationId: stopConvoKey,
+        conversationId: String(payload.conversationId || 'default'),
         workspaceRoot: resolveTaskProgressWorkspace(payload),
         transcriptPath: payload.transcriptPath || '',
         terminationReason: termReason,

@@ -14,6 +14,7 @@ import os from 'node:os';
 import path, { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { computeMaxRamBudgetMb } from './hardware-profiler.mjs';
+import { resolveTunnelCacheDir } from './cache-dir.mjs';
 import { enrichMultiTurnChatQuery, RamMemoryEngine } from './ram-memory-engine.mjs';
 import {
   distillLocalFile,
@@ -51,16 +52,16 @@ import { runSemanticMutationGuard } from './cpu-mutation-guard.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..');
-const CACHE_DIR = join(PLUGIN_ROOT, '.cache');
+const getCacheDir = () => resolveTunnelCacheDir(PLUGIN_ROOT);
 const STATE_FILE = join(PLUGIN_ROOT, 'router-state.json');
-const DAEMON_INFO_FILE = join(CACHE_DIR, 'ram-daemon.json');
+const getDaemonInfoFile = () => join(getCacheDir(), 'ram-daemon.json');
 const SENTINEL_MODULE_PATH = join(__dirname, 'background-sentinel.mjs');
 const MAX_HTTP_BODY_BYTES = 8 * 1024 * 1024;
 const PAYLOAD_TOO_LARGE = Symbol('PAYLOAD_TOO_LARGE');
 
 try {
   if (typeof nodeModule.enableCompileCache === 'function') {
-    nodeModule.enableCompileCache(join(CACHE_DIR, 'v8-compile-cache'));
+    nodeModule.enableCompileCache(join(getCacheDir(), 'v8-compile-cache'));
   }
 } catch {}
 
@@ -278,8 +279,10 @@ export function resolveDefaultWorkspace(explicitWs, targetRelFile = '') {
 function writeDaemonRegistration() {
   if (!ipcPort) return;
   try {
-    if (!existsSync(CACHE_DIR)) {
-      mkdirSync(CACHE_DIR, { recursive: true });
+    const cacheDir = getCacheDir();
+    const daemonInfoFile = getDaemonInfoFile();
+    if (!existsSync(cacheDir)) {
+      mkdirSync(cacheDir, { recursive: true });
     }
     const entry = {
       pid: process.pid,
@@ -289,7 +292,7 @@ function writeDaemonRegistration() {
       startedAt: ipcStartedAt,
       workspaces: Array.from(registeredWorkspaces.values()),
     };
-    updateJsonAtomicSync(DAEMON_INFO_FILE, () => ({ instances: {} }), (cur) => {
+    updateJsonAtomicSync(daemonInfoFile, () => ({ instances: {} }), (cur) => {
       const prevInst = cur?.instances && typeof cur.instances === 'object' ? cur.instances : {};
       const nextInst = {};
       for (const [k, v] of Object.entries(prevInst)) {
@@ -304,7 +307,7 @@ function writeDaemonRegistration() {
       };
     });
     try {
-      chmodSync(DAEMON_INFO_FILE, 0o600);
+      chmodSync(daemonInfoFile, 0o600);
     } catch {}
   } catch {}
 }
@@ -342,9 +345,15 @@ export function registerDaemonWorkspace(wsRoot, options = {}) {
         }
       }
       while (registeredWorkspaces.size > MAX_REGISTERED_WORKSPACES) {
-        const oldestKey = registeredWorkspaces.keys().next().value;
-        if (oldestKey === undefined) break;
-        registeredWorkspaces.delete(oldestKey);
+        let evictKey = undefined;
+        for (const k of registeredWorkspaces.keys()) {
+          if (k !== norm) {
+            evictKey = k;
+            break;
+          }
+        }
+        if (evictKey === undefined) break;
+        registeredWorkspaces.delete(evictKey);
       }
       writeDaemonRegistration();
     }
@@ -650,7 +659,7 @@ function scheduleDebouncedFileReindex(wsAbsRoot, entry, targetEngine = engine, d
   } catch {}
 }
 
-function scheduleWarm(wsPath) {
+function scheduleWarm(wsPath, targetEngine = engine) {
   if (!wsPath || typeof wsPath !== 'string') return;
   let absPath = '';
   try {
@@ -663,8 +672,10 @@ function scheduleWarm(wsPath) {
   warmingWorkspaces.add(key);
   setImmediate(async () => {
     try {
-      refreshBudgetFromState();
-      await engine.warmWorkspaceAsync(absPath);
+      if (targetEngine === engine) {
+        refreshBudgetFromState();
+      }
+      await targetEngine.warmWorkspaceAsync(absPath);
       scheduleBackgroundGpuWarm(absPath, 400);
     } catch (err) {
       process.stderr.write(`[ram-memory] warm error: ${err.message}\n`);
@@ -754,6 +765,7 @@ function finalizePreInvocationHint(baseHint = '', repairKvHint = '', sentinelAle
 
 export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
   const targetEngine = opts.engine || engine;
+  const targetKnowledgeHub = opts.knowledgeHub || knowledgeHub;
   const st = opts.settings || refreshBudgetFromState();
   const sentinel = opts.sentinel !== undefined ? opts.sentinel : (loadedSentinel || await ensureSentinelLoaded());
 
@@ -827,7 +839,7 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
       });
       return { status: 200, body: { ok: true, warm: true, repoMapMarkdown: map?.markdown || '', files: ws.files.size } };
     }
-    if (st.autoWarm) scheduleWarm(wsPath);
+    if (st.autoWarm) scheduleWarm(wsPath, targetEngine);
     return { status: 200, body: { ok: true, warm: false, warming: true } };
   }
 
@@ -894,7 +906,7 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
       fallbackArchiveCompactionFacts(archiveArgs);
       if (st.sqliteKnowledgeEnabled !== false && archiveArgs.wsPath) {
         try {
-          knowledgeHub.saveRepairKvBuckets(archiveArgs.wsPath, fallbackRepairMap);
+          targetKnowledgeHub.saveRepairKvBuckets(archiveArgs.wsPath, fallbackRepairMap);
         } catch {}
       }
     }
@@ -1074,7 +1086,7 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
     }
 
     if (!ws || ws.files.size === 0 || ws.partialLazyLoad) {
-      if (st.autoWarm) scheduleWarm(wsPath);
+      if (st.autoWarm) scheduleWarm(wsPath, targetEngine);
       let skillTimer = null;
       const skillRes = body.includeSemantic === false
         ? { semanticSkills: [], skillIndexWarm: false }
@@ -1627,8 +1639,9 @@ ipcServer.on('error', (err) => {
 ipcServer.requestTimeout = 95000;
 
 function startIpcServer() {
-  if (!existsSync(CACHE_DIR)) {
-    mkdirSync(CACHE_DIR, { recursive: true });
+  const cacheDir = getCacheDir();
+  if (!existsSync(cacheDir)) {
+    mkdirSync(cacheDir, { recursive: true });
   }
   ipcServer.listen(0, '127.0.0.1', () => {
     const addr = ipcServer.address();
@@ -1651,7 +1664,7 @@ function startIpcServer() {
   ipcServer.unref();
 }
 
-export function cleanupDaemonFile(daemonInfoFile = DAEMON_INFO_FILE) {
+export function cleanupDaemonFile(daemonInfoFile = getDaemonInfoFile()) {
   daemonShuttingDown = true;
   for (const t of activeGpuWarmTimers) {
     try { clearTimeout(t); } catch {}
@@ -1665,7 +1678,7 @@ export function cleanupDaemonFile(daemonInfoFile = DAEMON_INFO_FILE) {
     loadedSentinel?.stopDaemonLoop?.();
   } catch {}
   let remainingLiveCount = 0;
-  const targetFile = typeof daemonInfoFile === 'string' && daemonInfoFile.trim() ? daemonInfoFile : DAEMON_INFO_FILE;
+  const targetFile = typeof daemonInfoFile === 'string' && daemonInfoFile.trim() ? daemonInfoFile : getDaemonInfoFile();
   try {
     if (existsSync(targetFile)) {
       withFileLockSync(

@@ -61,6 +61,11 @@ function clampInt(val, min, max, fallback) {
   return Math.max(min, Math.min(max, Math.floor(n)));
 }
 
+function finiteNum(val, fallback) {
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 function normWsKey(wsPath = '') {
   const raw = asStr(wsPath).trim();
   if (!raw || UNSAFE_KEYS.has(raw)) return '';
@@ -374,6 +379,11 @@ export class SqliteKnowledgeHub {
         if (UNSAFE_KEYS.has(m.bucketKey)) continue;
         doc.repairBuckets[wsKey][m.bucketKey] = { items: m.items, updatedAt: now };
       }
+      const entries = Object.entries(doc.repairBuckets[wsKey]);
+      if (entries.length > this.maxBucketsPerWs) {
+        entries.sort((a, b) => finiteNum(b[1]?.updatedAt, 0) - finiteNum(a[1]?.updatedAt, 0));
+        doc.repairBuckets[wsKey] = Object.fromEntries(entries.slice(0, this.maxBucketsPerWs));
+      }
       return doc;
     });
     if (!persisted) return { ok: false, savedBuckets: 0 };
@@ -451,6 +461,8 @@ export class SqliteKnowledgeHub {
     }
     if (cleanRows.length === 0) return { ok: true, saved: 0 };
 
+    const toSave = cleanRows.slice(0, this.maxAstRowsPerWs);
+
     const db = this._ensureDb();
     if (db) {
       try {
@@ -462,17 +474,24 @@ export class SqliteKnowledgeHub {
             meta_json = excluded.meta_json,
             updated_at = excluded.updated_at
         `);
+        const pruneStmt = db.prepare(`
+          DELETE FROM ast_meta_cache
+          WHERE ws_key = ? AND rel_path NOT IN (
+            SELECT rel_path FROM ast_meta_cache WHERE ws_key = ? ORDER BY updated_at DESC LIMIT ?
+          )
+        `);
         db.exec('BEGIN IMMEDIATE;');
         try {
-          for (const row of cleanRows.slice(0, this.maxAstRowsPerWs)) {
+          for (const row of toSave) {
             stmt.run(wsKey, row.relPath, row.sha1, row.metaJson, now);
           }
+          pruneStmt.run(wsKey, wsKey, this.maxAstRowsPerWs);
           db.exec('COMMIT;');
         } catch (err) {
           try { db.exec('ROLLBACK;'); } catch {}
           throw err;
         }
-        return { ok: true, saved: cleanRows.length };
+        return { ok: true, saved: toSave.length };
       } catch {
         return { ok: false, saved: 0 };
       }
@@ -482,13 +501,18 @@ export class SqliteKnowledgeHub {
       if (!doc.astMeta[wsKey] || typeof doc.astMeta[wsKey] !== 'object' || Array.isArray(doc.astMeta[wsKey])) {
         doc.astMeta[wsKey] = {};
       }
-      for (const row of cleanRows) {
+      for (const row of toSave) {
         doc.astMeta[wsKey][row.relPath] = { sha1: row.sha1, meta: JSON.parse(row.metaJson), updatedAt: now };
+      }
+      const entries = Object.entries(doc.astMeta[wsKey]);
+      if (entries.length > this.maxAstRowsPerWs) {
+        entries.sort((a, b) => finiteNum(b[1]?.updatedAt, 0) - finiteNum(a[1]?.updatedAt, 0));
+        doc.astMeta[wsKey] = Object.fromEntries(entries.slice(0, this.maxAstRowsPerWs));
       }
       return doc;
     });
     if (!persisted) return { ok: false, saved: 0 };
-    return { ok: true, saved: cleanRows.length };
+    return { ok: true, saved: toSave.length };
   }
 
   loadAstMetaMap(wsPath = '') {
@@ -500,7 +524,7 @@ export class SqliteKnowledgeHub {
     if (db) {
       try {
         const rows = db
-          .prepare('SELECT rel_path, sha1, meta_json FROM ast_meta_cache WHERE ws_key = ? LIMIT ?')
+          .prepare('SELECT rel_path, sha1, meta_json FROM ast_meta_cache WHERE ws_key = ? ORDER BY updated_at DESC LIMIT ?')
           .all(wsKey, this.maxAstRowsPerWs);
         for (const r of rows) {
           try {
@@ -831,10 +855,19 @@ export class SqliteKnowledgeHub {
     }
     for (const ep of extraRaw) {
       const s = asStr(ep).trim();
-      const k = normWsKey(s);
-      if (k && k !== primaryKey && existsSync(s) && !peersMap.has(k)) {
-        peersMap.set(k, { path: resolve(s), label: basename(resolve(s)) });
+      if (!s || UNSAFE_KEYS.has(s) || /[\r\n\0]/.test(s)) continue;
+      let absPeer = '';
+      try {
+        absPeer = isAbsolute(s) ? resolve(s) : resolve(primaryWs, s);
+      } catch {
+        continue;
       }
+      const k = normWsKey(absPeer);
+      try {
+        if (k && k !== primaryKey && existsSync(absPeer) && statSync(absPeer).isDirectory() && !peersMap.has(k)) {
+          peersMap.set(k, { path: absPeer, label: basename(absPeer) || absPeer });
+        }
+      } catch {}
     }
 
     const peers = Array.from(peersMap.values());
@@ -895,19 +928,22 @@ export class SqliteKnowledgeHub {
   // --------------------------------------------------------------------------
 
   _computeDecayedConfidence(confidence, updatedAtMs, nowMs = Date.now()) {
-    const base = Math.max(0, Math.min(0.95, Number(confidence ?? 0.35)));
-    const ageDays = Math.max(0, (Number(nowMs || Date.now()) - Number(updatedAtMs || nowMs)) / (1000 * 60 * 60 * 24));
+    const base = Math.max(0, Math.min(0.95, finiteNum(confidence, 0.35)));
+    const safeNow = finiteNum(nowMs, Date.now());
+    const safeUpdated = finiteNum(updatedAtMs, safeNow);
+    const ageDays = Math.max(0, (safeNow - safeUpdated) / (1000 * 60 * 60 * 24));
     return Number(Math.max(0, Math.min(0.95, base * Math.pow(0.5, ageDays / 14))).toFixed(4));
   }
 
   _normalizeInstinctRow(row, nowMs = Date.now()) {
     const promotedSkill = asStr(row.promoted_skill ?? row.promotedSkill);
-    const rawConfidence = Number(row.confidence ?? 0.35);
-    const updatedAt = Number(row.updated_at ?? row.updatedAt ?? nowMs);
+    const rawConfidence = Math.max(0, Math.min(0.95, finiteNum(row.confidence, 0.35)));
+    const safeNow = finiteNum(nowMs, Date.now());
+    const updatedAt = finiteNum(row.updated_at ?? row.updatedAt, safeNow);
     const effectiveConfidence = promotedSkill
       ? Number(Math.min(0.95, rawConfidence).toFixed(4))
-      : this._computeDecayedConfidence(rawConfidence, updatedAt, nowMs);
-    const evidenceCount = Number(row.evidence_count ?? row.evidenceCount ?? 1);
+      : this._computeDecayedConfidence(rawConfidence, updatedAt, safeNow);
+    const evidenceCount = Math.max(1, Math.floor(finiteNum(row.evidence_count ?? row.evidenceCount, 1)));
     let stems = [];
     if (Array.isArray(row.stems)) {
       stems = row.stems;
@@ -929,7 +965,7 @@ export class SqliteKnowledgeHub {
       evidenceCount,
       promotedSkill,
       stems: Array.isArray(stems) ? stems : [],
-      createdAt: Number(row.created_at ?? row.createdAt ?? updatedAt),
+      createdAt: finiteNum(row.created_at ?? row.createdAt, updatedAt),
       updatedAt,
       readyForPromotion: !promotedSkill && effectiveConfidence >= 0.75 && evidenceCount >= 3,
     };
@@ -940,7 +976,8 @@ export class SqliteKnowledgeHub {
     pattern = '',
     category = 'recipe',
     initialConfidence = 0.35,
-    deltaConfidence = 0.2,
+    deltaConfidence = undefined,
+    confidenceDelta = undefined,
     nowMs = Date.now(),
   } = {}) {
     const wsKey = normWsKey(workspaceRoot);
@@ -952,9 +989,10 @@ export class SqliteKnowledgeHub {
     const normKey = createHash('sha1').update(cleanPattern.toLowerCase()).digest('hex').slice(0, 16);
     const id = createHash('sha1').update(`${wsKey}|${normKey}`).digest('hex').slice(0, 20);
     const stems = extractSearchStems(cleanPattern);
-    const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
-    const stepDelta = Math.max(0.05, Math.min(0.5, Number(deltaConfidence ?? 0.2) || 0.2));
-    const initConf = Number(Math.max(0.1, Math.min(0.95, Number(initialConfidence ?? 0.35) || 0.35)).toFixed(4));
+    const now = finiteNum(nowMs, Date.now());
+    const rawDelta = deltaConfidence !== undefined ? deltaConfidence : confidenceDelta;
+    const stepDelta = Math.max(0.05, Math.min(0.5, finiteNum(rawDelta, 0.2)));
+    const initConf = Number(Math.max(0.1, Math.min(0.95, finiteNum(initialConfidence, 0.35))).toFixed(4));
 
     const db = this._ensureDb();
     if (db) {
@@ -1004,9 +1042,12 @@ export class SqliteKnowledgeHub {
             db.prepare(`
               DELETE FROM project_instincts
               WHERE ws_key = ? AND promoted_skill = '' AND id NOT IN (
-                SELECT id FROM project_instincts WHERE ws_key = ? ORDER BY promoted_skill != '' DESC, confidence DESC, updated_at DESC LIMIT ?
+                SELECT id FROM project_instincts
+                WHERE ws_key = ? AND promoted_skill = ''
+                ORDER BY (id = ?) DESC, confidence DESC, updated_at DESC
+                LIMIT ?
               )
-            `).run(wsKey, wsKey, this.maxInstinctsPerWs);
+            `).run(wsKey, wsKey, id, this.maxInstinctsPerWs);
 
             txRes = {
               ok: true,
@@ -1085,8 +1126,14 @@ export class SqliteKnowledgeHub {
         updatedAt: now,
       };
       list.push(item);
-      list.sort((a, b) => Number(Boolean(b.promotedSkill)) - Number(Boolean(a.promotedSkill)) || Number(b.confidence || 0) - Number(a.confidence || 0) || Number(b.updatedAt || 0) - Number(a.updatedAt || 0));
-      doc.projectInstincts[wsKey] = list.slice(0, this.maxInstinctsPerWs);
+      const promotedList = list.filter((it) => Boolean(it?.promotedSkill));
+      const unpromotedList = list.filter((it) => !it?.promotedSkill);
+      unpromotedList.sort((a, b) =>
+        (b.id === id ? 1 : 0) - (a.id === id ? 1 : 0) ||
+        finiteNum(b.confidence, 0) - finiteNum(a.confidence, 0) ||
+        finiteNum(b.updatedAt, 0) - finiteNum(a.updatedAt, 0)
+      );
+      doc.projectInstincts[wsKey] = [...promotedList, ...unpromotedList.slice(0, this.maxInstinctsPerWs)];
       outcome = {
         ok: true,
         id,
@@ -1114,9 +1161,9 @@ export class SqliteKnowledgeHub {
     nowMs = Date.now(),
   } = {}) {
     const wsKey = normWsKey(workspaceRoot);
-    const minConf = Math.max(0, Math.min(1, Number(minConfidence ?? 0.2)));
+    const minConf = Math.max(0, Math.min(1, finiteNum(minConfidence, 0.2)));
     const maxItems = clampInt(limit, 1, 200, 30);
-    const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+    const now = finiteNum(nowMs, Date.now());
     let rawRows = [];
 
     const db = this._ensureDb();
@@ -1251,8 +1298,8 @@ export class SqliteKnowledgeHub {
 
   decayInstincts({ workspaceRoot = '', minKeepConfidence = 0.15, nowMs = Date.now() } = {}) {
     const wsKey = normWsKey(workspaceRoot);
-    const minKeep = Math.max(0.01, Math.min(0.9, Number(minKeepConfidence ?? 0.15)));
-    const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+    const minKeep = Math.max(0.01, Math.min(0.9, finiteNum(minKeepConfidence, 0.15)));
+    const now = finiteNum(nowMs, Date.now());
     let removed = 0;
 
     const db = this._ensureDb();

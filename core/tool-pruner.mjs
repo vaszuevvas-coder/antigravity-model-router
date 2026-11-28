@@ -223,24 +223,20 @@ export function estimateCodebaseScope(userPrompt = '', rawOptions = {}) {
 
   if (wsPath && repoMapper && typeof repoMapper.rankRepoByPageRank === 'function') {
     try {
+      const pathKey = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
       const semMap = new Map();
-      const semLowerMap = new Map();
       for (const sf of (Array.isArray(semanticFiles) ? semanticFiles : [])) {
         if (!sf || typeof sf.file !== 'string' || !sf.file.trim()) continue;
         const score = Number(sf.score);
         if (!Number.isFinite(score) || score < 0.50) continue;
         const normSem = normalizeRelPath(sf.file.trim());
-        const prev = semMap.get(normSem) ?? -1;
-        if (score > prev) semMap.set(normSem, score);
-        const lowKey = normSem.toLowerCase();
-        if (!semLowerMap.has(lowKey) || score > semLowerMap.get(lowKey)) {
-          semLowerMap.set(lowKey, score);
+        const key = pathKey(normSem);
+        const prev = semMap.get(key);
+        if (!prev || score > prev.score) {
+          semMap.set(key, { file: normSem, score });
         }
       }
-      const getSemScore = (normPath) => {
-        if (semMap.has(normPath)) return semMap.get(normPath);
-        return process.platform === 'win32' ? semLowerMap.get(normPath.toLowerCase()) : undefined;
-      };
+      const getSemScore = (normPath) => semMap.get(pathKey(normPath))?.score;
 
       const ranked = repoMapper.rankRepoByPageRank(wsPath, promptText, { topK: 8 });
       const cached = typeof repoMapper.getCachedRepoMap === 'function' ? repoMapper.getCachedRepoMap(wsPath) : null;
@@ -295,30 +291,36 @@ export function estimateCodebaseScope(userPrompt = '', rawOptions = {}) {
       const mergedMap = new Map();
       for (const rf of filteredLexical.slice(0, 4)) {
         const normF = normalizeRelPath(rf.file.trim());
-        mergedMap.set(normF, { ...rf, file: normF });
+        const mKey = pathKey(normF);
+        if (!mergedMap.has(mKey)) {
+          mergedMap.set(mKey, { ...rf, file: normF });
+        }
       }
       // Гибридное обогащение целями от локального GPU-индекса: не раздуваем одиночную правку до 4 файлов (wide/XL) документацией, тестами и слабым семантическим хвостом
       if (explicitFileNames.length === 0 || hasMultiFilePhrase) {
         const wantsDocsOrTests = /\b(?:tests?|spec|readme|changelog|docs?|skills?)\b|(?:тест|документац|ридми|чейнджлог|скилл|навык)/i.test(explicitScan);
-        const semEntries = Array.from(semMap.entries())
-          .filter(([semFile]) => {
+        const semEntries = Array.from(semMap.values())
+          .filter(({ file: semFile }) => {
             if (wantsDocsOrTests) return true;
             if (/\.(?:md|txt)$/i.test(semFile)) return false;
             if (/(?:^|\/)(?:tests?|__tests__)\//i.test(semFile) || /\.(?:test|spec)\.[mc]?[jt]sx?$/i.test(semFile)) return false;
             return true;
           })
-          .sort((a, b) => b[1] - a[1]);
-        const maxSemScore = semEntries.reduce((mx, [, sc]) => Math.max(mx, sc), 0);
+          .sort((a, b) => b.score - a.score);
+        const maxSemScore = semEntries.reduce((mx, item) => Math.max(mx, item.score), 0);
         const hasLexicalLead = filteredLexical.length > 0 && !hasMultiFilePhrase;
         const semCap = hasMultiFilePhrase ? 4 : (hasLexicalLead ? Math.min(3, filteredLexical.length + 1) : 3);
         const minSemThreshold = hasLexicalLead ? Math.max(0.68, maxSemScore - 0.06) : Math.max(0.56, maxSemScore - 0.08);
         const hasIndexFilter = fileMap.size > 0;
 
-        for (const [semFile, semScore] of semEntries) {
+        for (const { file: semFile, score: semScore } of semEntries) {
           if (mergedMap.size >= semCap) break;
-          if (!mergedMap.has(semFile) && semScore >= minSemThreshold && (!hasIndexFilter || Boolean(getFileMeta(semFile)))) {
-            mergedMap.set(semFile, {
-              file: semFile,
+          const idxMeta = getFileMeta(semFile);
+          const canonFile = idxMeta?.file ? normalizeRelPath(idxMeta.file.trim()) : semFile;
+          const mKey = pathKey(canonFile);
+          if (!mergedMap.has(mKey) && semScore >= minSemThreshold && (!hasIndexFilter || Boolean(idxMeta))) {
+            mergedMap.set(mKey, {
+              file: canonFile,
               score: semScore,
               seedHits: 1,
               directScore: 6,
@@ -1481,7 +1483,7 @@ export function estimateTaskGradeAndThinkingBudget(userPrompt = '', rawState = {
       grade: effectiveFollowGrade,
     });
     const prevMatrix = context.prevTurnMatrix || matrix3D;
-    if (followGatePolicy.shouldAskModelGate) {
+    if (followGatePolicy.shouldAskModelGate || Boolean(prevMatrix?.isDeepAuditOrArch)) {
       return {
         grade: effectiveFollowGrade,
         phase: 'standard',

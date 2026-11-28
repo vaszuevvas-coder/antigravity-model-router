@@ -582,9 +582,25 @@ export function inspectSubagentTranscriptMeta(filePath) {
       return fallbackSubagent;
     }
 
-    // Raw head fallback when step 0 exceeded 64 KB without newline boundary
-    if (!head.includes('"USER_EXPLICIT"') && !head.includes('<USER_REQUEST>') && !head.includes('"SYSTEM_SDK"')) {
-      const rawSender = head.match(/\[Message\][\s\S]*?\bsender\s*=\s*["']?([a-zA-Z0-9_-]{1,128})["']?/);
+    // Raw head/tail fallback when a step exceeds 64 KB without newline boundary
+    const isTruncatedTail = st.size > len && lines.length > 1;
+    const rawTarget = isTruncatedTail ? lines[lines.length - 1] : head;
+    const allowRawFallback = isTruncatedTail
+      ? (!rawTarget.includes('"USER_EXPLICIT"') && !rawTarget.includes('<USER_REQUEST>') && !rawTarget.includes('"SYSTEM_SDK"'))
+      : (parsedCount === 0 && !head.includes('"USER_EXPLICIT"') && !head.includes('<USER_REQUEST>') && !head.includes('"SYSTEM_SDK"'));
+    if (allowRawFallback) {
+      const boardBriefRaw = rawTarget.match(/Your assignment\s*\(recorded on the board as #\d+\s+for\s+@([a-zA-Z0-9_-]{1,48})\)/i);
+      if (boardBriefRaw) {
+        const res = {
+          isSubagent: true,
+          parentConversationId: pendingSwarmParent,
+          agentKind: 'swarm_worker',
+          agentHint: boardBriefRaw[1],
+        };
+        setSubagentMetaCache(stableKey, { size: st.size, conclusive: true, value: res });
+        return res;
+      }
+      const rawSender = rawTarget.match(/\[Message\][\s\S]*?\bsender\s*=\s*(?:\\?["'])?([a-zA-Z0-9_-]{1,128})/);
       if (rawSender && rawSender[1] && rawSender[1].toLowerCase() !== 'system') {
         const res = {
           isSubagent: true,
@@ -595,10 +611,10 @@ export function inspectSubagentTranscriptMeta(filePath) {
         setSubagentMetaCache(stableKey, { size: st.size, conclusive: true, value: res });
         return res;
       }
-      if (/<swarm_worker\b/.test(head)) {
+      if (/<swarm_worker\b/.test(rawTarget)) {
         const res = {
           isSubagent: true,
-          parentConversationId: '',
+          parentConversationId: pendingSwarmParent,
           agentKind: 'swarm_worker',
           agentHint: '',
         };
@@ -679,10 +695,14 @@ function scanTranscriptModelState(lines, scanState) {
       try {
         const step = JSON.parse(line);
         if (step?.type === 'PLANNER_RESPONSE' && typeof step.model === 'string') {
+          const trimmedModel = step.model.trim();
+          if (trimmedModel && !scanState.latestAnyPlannerModelRaw) {
+            scanState.latestAnyPlannerModelRaw = trimmedModel;
+          }
           if (/gemini-4-hydrogen/i.test(step.model)) {
             scanState.pendingHydrogenStep = true;
-          } else if (!scanState.latestPlannerModelRaw && step.model.trim()) {
-            scanState.latestPlannerModelRaw = step.model.trim();
+          } else if (!scanState.latestPlannerModelRaw && trimmedModel) {
+            scanState.latestPlannerModelRaw = trimmedModel;
           }
         }
       } catch {}
@@ -811,6 +831,7 @@ export function peekActiveModelFromTranscript(transcriptPath = '', conversationI
       latestSelectionRaw: '',
       latestParsed: null,
       latestPlannerModelRaw: '',
+      latestAnyPlannerModelRaw: '',
       sawPlanExecuteMarker: false,
       pendingHydrogenStep: false,
       sawHydrogenUnderPlanner: false,
@@ -832,11 +853,14 @@ export function peekActiveModelFromTranscript(transcriptPath = '', conversationI
       const readLen = Math.min(chunkSize, pos - floorPos);
       pos -= readLen;
 
-      const buf = Buffer.allocUnsafe(readLen + carryBuf.length);
-      readSync(fd, buf, 0, readLen, pos);
-      if (carryBuf.length > 0) {
-        carryBuf.copy(buf, readLen);
+      const chunkBuf = Buffer.allocUnsafe(readLen);
+      const bytesRead = readSync(fd, chunkBuf, 0, readLen, pos);
+      if (bytesRead <= 0) {
+        carryBuf = Buffer.alloc(0);
+        break;
       }
+      const validChunk = bytesRead < readLen ? chunkBuf.subarray(0, bytesRead) : chunkBuf;
+      const buf = carryBuf.length > 0 ? Buffer.concat([validChunk, carryBuf]) : validChunk;
 
       let sliceStr = '';
       if (pos > floorPos) {
@@ -883,10 +907,19 @@ export function peekActiveModelFromTranscript(transcriptPath = '', conversationI
       } else {
         resolvedProfile = scanState.latestParsed;
       }
-    } else if (annState.exists && annState.planExecute === true && scanState.latestPlannerModelRaw) {
-      const fallback = normalizeModelProfile(scanState.latestPlannerModelRaw);
+    } else if (isOrchSession && (scanState.latestPlannerModelRaw || scanState.latestAnyPlannerModelRaw)) {
+      const rawCand = scanState.latestPlannerModelRaw || scanState.latestAnyPlannerModelRaw;
+      const fallback = normalizeModelProfile(rawCand);
       if (fallback.isNeon || fallback.isCarbon || fallback.isArgon) {
-        resolvedProfile = normalizeModelProfile(`Orchestrator ${scanState.latestPlannerModelRaw}`);
+        resolvedProfile = normalizeModelProfile(`Orchestrator ${rawCand}`);
+      } else if (fallback.family !== 'unknown') {
+        resolvedProfile = fallback;
+      }
+    } else if (scanState.latestAnyPlannerModelRaw || scanState.latestPlannerModelRaw) {
+      const rawCand = scanState.latestAnyPlannerModelRaw || scanState.latestPlannerModelRaw;
+      const fallback = normalizeModelProfile(rawCand);
+      if (fallback.family !== 'unknown') {
+        resolvedProfile = fallback;
       }
     }
 

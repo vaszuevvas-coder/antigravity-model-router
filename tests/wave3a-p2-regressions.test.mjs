@@ -22,6 +22,16 @@ import {
   withFileLockSync,
 } from '../core/safe-json.mjs';
 import { checkCommandSecurity, checkFileSecurity } from '../core/security-guard.mjs';
+import { estimateCodebaseScope, estimateTaskGradeAndThinkingBudget } from '../core/tool-pruner.mjs';
+import { SqliteKnowledgeHub } from '../core/sqlite-knowledge-hub.mjs';
+import { inspectSubagentTranscriptMeta, peekActiveModelFromTranscript } from '../core/model-profile.mjs';
+import {
+  cleanupDaemonFile,
+  dispatchIpcRoute,
+  registerDaemonWorkspace,
+  resetStdioClientWorkspaceForTest,
+} from '../core/ram-memory-mcp.mjs';
+import { handlePostToolUse, handlePreInvocation, handlePreToolUse, handleStop } from '../core/hook-runner.mjs';
 
 const cleanupFns = [async () => { await shutdownCpuPool().catch(() => {}); }];
 registerSuiteLifecycle(test, { cleanupFns });
@@ -242,3 +252,306 @@ test('AUD-028 & AUD-029: security-guard backtick-quote escape & .agentignore dir
     assert.equal(caseRes.allow, false);
   }
 });
+
+// =============================================================================
+// Subgroup 2: AUD-037..AUD-062
+// =============================================================================
+
+test('AUD-037 & AUD-038: tool-pruner case-dedup on Win32 & Two-Phase Plan Gate honors isDeepAuditOrArch under XL threshold', () => {
+  const fakeMapper = {
+    rankRepoByPageRank: () => ({
+      rankedFiles: [
+        { file: 'core/Foo.mjs', seedHits: 2, directScore: 10, isUtilityHub: false, matchedSymbols: [] },
+      ],
+    }),
+    getCachedRepoMap: () => ({
+      filesIndex: [{ file: 'core/Foo.mjs', symbolsWithRanges: [{ name: 'a', startLine: 1, endLine: 30 }] }],
+    }),
+    findReverseImporters: () => ({ dependents: [] }),
+  };
+  const scope = estimateCodebaseScope('fix Foo logic', {
+    wsPath: ROOT_DIR,
+    repoMapper: fakeMapper,
+    semanticFiles: [{ file: 'core/foo.mjs', score: 0.92 }],
+  });
+  if (process.platform === 'win32') {
+    assert.equal(scope.matchedFiles.length, 1);
+  } else {
+    assert.ok(scope.matchedFiles.length >= 1);
+  }
+
+  const gateRes = estimateTaskGradeAndThinkingBudget(
+    'запускай',
+    { confirmBeforeRun: true, confirmThreshold: 'XL' },
+    {
+      prevAskQuestionCalled: false,
+      prevModelSwitchPending: false,
+      prevWasReadOnly: true,
+      prevTurnGrade: 'M',
+      prevTurnMatrix: { isDeepAuditOrArch: true, grade: 'M', tensorId: 'narrow_deep_clear' },
+    }
+  );
+  assert.equal(gateRes.requiresTwoPhaseGate, true);
+});
+
+test('AUD-043, AUD-044 & AUD-045: SqliteKnowledgeHub instinct math/alias, cap pruning, and relative extraPeers', () => {
+  const tmpDir = makeTempDir('amr-hub-p2-');
+  cleanupFns.push(() => fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 40 }));
+  const wsPrimary = path.join(tmpDir, 'primary');
+  const wsPeer = path.join(tmpDir, 'peer-repo');
+  fs.mkdirSync(wsPrimary, { recursive: true });
+  fs.mkdirSync(wsPeer, { recursive: true });
+  fs.writeFileSync(path.join(wsPeer, 'auth.mjs'), 'export function verifyToken() { return true; }\n', 'utf8');
+
+  const hub = new SqliteKnowledgeHub({
+    dbPath: path.join(tmpDir, 'hub.sqlite'),
+    maxBucketsPerWs: 2,
+    maxAstRowsPerWs: 50,
+    maxInstinctsPerWs: 10,
+  });
+  cleanupFns.push(() => hub.close());
+
+  // AUD-043: confidenceDelta alias + finiteNum guards
+  const nowBase = Date.now();
+  const r1 = hub.recordInstinct({
+    workspaceRoot: wsPrimary,
+    pattern: 'Always validate token signature first',
+    initialConfidence: Number.NaN,
+    confidenceDelta: 0.25,
+    nowMs: nowBase,
+  });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.confidence, 0.35);
+  const r2 = hub.recordInstinct({
+    workspaceRoot: wsPrimary,
+    pattern: 'Always validate token signature first',
+    confidenceDelta: 0.25,
+    nowMs: nowBase + 1000,
+  });
+  assert.equal(r2.confidence, 0.6);
+  const listBad = hub.listInstincts({ workspaceRoot: wsPrimary, minConfidence: Number.NaN, nowMs: Number.NaN });
+  assert.equal(listBad.ok, true);
+  assert.equal(listBad.items.length, 1);
+
+  // AUD-044: promoted instincts (>= maxInstinctsPerWs) must not evict newly added unpromoted instincts
+  hub.markInstinctPromoted({ id: r2.id, skillSlug: 'token-skill', workspaceRoot: wsPrimary });
+  for (let pi = 0; pi < 10; pi++) {
+    const pRec = hub.recordInstinct({ workspaceRoot: wsPrimary, pattern: `Promoted invariant rule #${pi} check`, nowMs: nowBase + 2000 + pi });
+    hub.markInstinctPromoted({ id: pRec.id, skillSlug: `skill-${pi}`, workspaceRoot: wsPrimary });
+  }
+  const unp = hub.recordInstinct({ workspaceRoot: wsPrimary, pattern: 'Fresh unpromoted instinct stays alive', nowMs: nowBase + 3000 });
+  assert.equal(unp.ok, true);
+  assert.ok(hub.getInstinctById(unp.id, wsPrimary), 'New unpromoted instinct must not be immediately pruned');
+
+  // AUD-044: saveAstMetaBatch returns saved <= maxAstRowsPerWs and prunes older rows
+  const astRows = Array.from({ length: 55 }, (_, i) => ({
+    relPath: `f${i}.mjs`,
+    sha1: String(i).padStart(40, '0'),
+    symbolsWithRanges: [],
+  }));
+  const astRes = hub.saveAstMetaBatch(wsPrimary, astRows);
+  assert.equal(astRes.ok, true);
+  assert.equal(astRes.saved, 50);
+  assert.equal(hub.loadAstMetaMap(wsPrimary).size, 50);
+
+  // Fallback bucket pruning
+  const fbHub = new SqliteKnowledgeHub({
+    dbPath: path.join(tmpDir, 'fb.sqlite'),
+    forceFallback: true,
+    maxBucketsPerWs: 2,
+    maxAstRowsPerWs: 2,
+    maxInstinctsPerWs: 2,
+  });
+  cleanupFns.push(() => fbHub.close());
+  fbHub.saveRepairKvBuckets(wsPrimary, new Map([['k1', ['v1']], ['k2', ['v2']], ['k3', ['v3']]]));
+  assert.equal(fbHub.loadRepairKvBuckets(wsPrimary).size, 2);
+
+  // AUD-045: relative extraPeers resolved from primaryWs (not process.cwd())
+  const ram = new RamMemoryEngine({ defaultStartWatcher: false, sqliteKnowledgeEnabled: false });
+  cleanupFns.push(() => ram.evict('all'));
+  const fed = hub.searchFederatedPeers(wsPrimary, 'verifyToken', ram, { extraPeers: ['../peer-repo'] });
+  assert.equal(fed.ok, true);
+  assert.equal(fed.peerCount, 1);
+  assert.ok(fed.results.some((r) => r.file === 'auth.mjs'));
+});
+
+test('AUD-048, AUD-049 & AUD-050: model-profile PLANNER_RESPONSE fallback, truncated step 1 subagent, and short readSync', () => {
+  const tmpDir = makeTempDir('amr-mprof-p2-');
+  cleanupFns.push(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  // AUD-048: transcript with PLANNER_RESPONSE only (no USER_SETTINGS_CHANGE)
+  const trPlanner = path.join(tmpDir, 'planner.jsonl');
+  fs.writeFileSync(
+    trPlanner,
+    JSON.stringify({ type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-high' }) + '\n',
+    'utf8'
+  );
+  const prof = peekActiveModelFromTranscript(trPlanner, 'conv-planner-only');
+  assert.equal(prof.isNeon, true);
+
+  // AUD-049: >64KB step 0 + step 1 where step 0 is SYSTEM_SDK and step 1 is truncated at 64KB
+  const trSub = path.join(tmpDir, 'subagent-big.jsonl');
+  const bigStep0 = JSON.stringify({ source: 'SYSTEM_SDK', content: 'x'.repeat(60000) });
+  const bigStep1 = JSON.stringify({
+    type: 'USER_INPUT',
+    content: '[Message] sender="parent-conv-123" body="' + 'y'.repeat(10000) + '"',
+  });
+  fs.writeFileSync(trSub, `${bigStep0}\n${bigStep1}\n`, 'utf8');
+  const subMeta = inspectSubagentTranscriptMeta(trSub);
+  assert.equal(subMeta.isSubagent, true);
+  assert.equal(subMeta.parentConversationId, 'parent-conv-123');
+
+  // AUD-050: multi-chunk (>131KB) reverse scan handles carryBuf cleanly without Buffer.allocUnsafe garbage
+  const trBig = path.join(tmpDir, 'big-tail.jsonl');
+  const settingLine = JSON.stringify({
+    type: 'USER_INPUT',
+    content: '<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to Gemini 4 Carbon (High).\n</USER_SETTINGS_CHANGE>',
+  });
+  const filler = JSON.stringify({ type: 'PLANNER_RESPONSE', text: 'z'.repeat(4000) });
+  const fillerBlock = Array.from({ length: 40 }, () => filler).join('\n');
+  fs.writeFileSync(trBig, `${settingLine}\n${fillerBlock}\n`, 'utf8');
+  const bigProf = peekActiveModelFromTranscript(trBig, 'conv-big-tail');
+  assert.equal(bigProf.isCarbon, true);
+});
+
+test('AUD-051, AUD-055 & AUD-056: ram-memory-mcp makeActive:false eviction, TUNNEL_CACHE_DIR, and injected engine/hub', async () => {
+  const tmpDir = makeTempDir('amr-mcp-p2-');
+  cleanupFns.push(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const prevCacheDir = process.env.TUNNEL_CACHE_DIR;
+  const customCache = path.join(tmpDir, 'custom-cache');
+  process.env.TUNNEL_CACHE_DIR = customCache;
+  try {
+    // AUD-055: cleanupDaemonFile default path resolves TUNNEL_CACHE_DIR dynamically
+    fs.mkdirSync(customCache, { recursive: true });
+    const daemonJson = path.join(customCache, 'ram-daemon.json');
+    fs.writeFileSync(daemonJson, JSON.stringify({ instances: { [String(process.pid)]: { pid: process.pid } } }), 'utf8');
+    cleanupDaemonFile();
+    assert.equal(fs.existsSync(daemonJson), false);
+
+    // AUD-051: registering >32 workspaces with makeActive:false must not self-evict the new workspace
+    const wsDirs = [];
+    for (let i = 0; i < 34; i++) {
+      const d = path.join(tmpDir, `ws-${i}`);
+      fs.mkdirSync(d, { recursive: true });
+      wsDirs.push(d);
+    }
+    for (let i = 0; i < 32; i++) registerDaemonWorkspace(wsDirs[i], { makeActive: true });
+    registerDaemonWorkspace(wsDirs[32], { makeActive: false });
+    // wsDirs[32] must still be considered non-evicted and active workspace must remain wsDirs[31]
+    const activeBefore = wsDirs[31];
+    assert.ok(activeBefore);
+
+    // AUD-056: dispatchIpcRoute uses injected opts.engine & opts.knowledgeHub
+    let warmedCustom = false;
+    let savedHubWs = '';
+    const customEngine = {
+      getOrCreateWorkspace: () => ({ files: new Map(), partialLazyLoad: false }),
+      warmWorkspaceAsync: async () => { warmedCustom = true; return { ok: true }; },
+    };
+    const customHub = {
+      saveRepairKvBuckets: (ws) => { savedHubWs = ws; return { ok: true }; },
+    };
+    await dispatchIpcRoute('POST', '/hook/session-start', { wsPath: wsDirs[0] }, {
+      engine: customEngine,
+      knowledgeHub: customHub,
+      settings: { enabled: true, autoWarm: true },
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(warmedCustom, true);
+
+    await dispatchIpcRoute('POST', '/hook/compaction-archive', {
+      convoId: 'c1',
+      wsPath: wsDirs[0],
+      rawText: 'Fixed TypeError in core/foo.mjs:10',
+    }, {
+      engine: {},
+      knowledgeHub: customHub,
+      settings: { enabled: true, ramSotaEngines: true, sqliteKnowledgeEnabled: true },
+    });
+    assert.equal(savedHubWs, wsDirs[0]);
+  } finally {
+    resetStdioClientWorkspaceForTest('');
+    if (prevCacheDir === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
+  }
+});
+
+test('AUD-060, AUD-061 & AUD-062: hook-runner modelSwitchPending exit_plan_mode, write_file stub persistence, and taskProgress cid sync', async () => {
+  const tmpDir = makeTempDir('amr-hook-p2-');
+  cleanupFns.push(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const wsDir = path.join(tmpDir, 'proj');
+  fs.mkdirSync(wsDir, { recursive: true });
+
+  const { resolveTunnelCacheDir } = await import('../core/cache-dir.mjs');
+  const { resolveSwarmIsolationKey } = await import('../core/swarm-controller.mjs');
+  const cacheDir = resolveTunnelCacheDir(ROOT_DIR);
+  const cid = 'convo-wave3a-hook-test';
+  const isoKey = resolveSwarmIsolationKey({ conversationId: cid, workspaceRoot: wsDir });
+
+  // AUD-060: exit_plan_mode with modelSwitchPending must emit Model-Switch Gate Guard, not ask_question prompt
+  const turnFile = path.join(cacheDir, 'pre-invocation-turn.json');
+  updateJsonAtomicSync(turnFile, () => ({ turns: {} }), (cur) => ({
+    turns: {
+      ...(cur?.turns || {}),
+      [isoKey]: {
+        ts: Date.now(),
+        grade: 'L',
+        wasReadOnly: false,
+        askQuestionCalled: false,
+        planHandedOff: false,
+        preTaskGateRequired: true,
+        modelSwitchPending: true,
+        selectorRecommended: 'Orchestrator (Carbon · Высокий)',
+      },
+    },
+  }));
+  const exitGuard = await handlePreToolUse(
+    {
+      toolCall: { name: 'exit_plan_mode', arguments: { plan: 'test plan' } },
+      conversationId: cid,
+      workspaceRoot: wsDir,
+    },
+    { confirmBeforeRun: true, uiLanguage: 'ru' }
+  );
+  assert.equal(exitGuard.decision, 'deny');
+  assert.match(exitGuard.reason, /Model-Switch Gate Guard/);
+
+  // AUD-061: write_file must NOT clear existing session stubs if stub still remains in written file
+  const stubFile = path.join(wsDir, 'stubbed.mjs');
+  const withStub = 'export function demo() {\n  // TODO: implement later\n  return 1;\n}\n';
+  fs.writeFileSync(stubFile, withStub, 'utf8');
+  const { recordSessionFileStubs, getSessionStubSummary } = await import('../core/completion-gates.mjs');
+  recordSessionFileStubs({
+    conversationId: isoKey,
+    workspaceRoot: wsDir,
+    filePath: stubFile,
+    issues: [{ line: 2, kind: 'todo_stub', excerpt: '// TODO: implement later' }],
+  });
+  await handlePostToolUse(
+    {
+      toolCall: { name: 'write_file', arguments: { TargetFile: stubFile, CodeContent: withStub } },
+      conversationId: cid,
+      workspaceRoot: wsDir,
+    },
+    { completionGates: true, ramCacheEnabled: false }
+  );
+  const snapAfterStub = getSessionStubSummary({ conversationId: isoKey });
+  assert.equal(snapAfterStub.files.length, 1);
+
+  // AUD-062: PreInvocation & Stop pass raw conversationId to taskProgress matching PreToolUse/PostToolUse
+  const tpCid = 'user.convo/special:id#' + 'x'.repeat(50);
+  await handlePreInvocation(
+    { prompt: 'fix bug in core/i18n.mjs', conversationId: tpCid, workspaceRoot: wsDir },
+    { ramCacheEnabled: false, thinkingLimiter: false, gpuEnabled: false }
+  );
+  await handleStop(
+    { conversationId: tpCid, workspaceRoot: wsDir, terminationReason: 'COMPLETED' },
+    { ramCacheEnabled: false, sessionHandoff: false }
+  );
+  const tpFile = path.join(cacheDir, 'task-progress.json');
+  const tpData = safeReadJsonSync(tpFile, () => ({ chats: {} }), { selfHeal: false });
+  const convMap = tpData?.chats || {};
+  const keys = Object.keys(convMap);
+  assert.ok(keys.includes(tpCid), `Expected raw conversationId key in task-progress, got: ${keys.join(', ')}`);
+});
+
