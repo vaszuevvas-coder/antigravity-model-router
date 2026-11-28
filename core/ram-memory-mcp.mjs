@@ -39,7 +39,7 @@ import {
   warmGgufModelsInHostRam,
 } from './local-gpu-engine.mjs';
 import * as localGpuNs from './local-gpu-engine.mjs';
-import { safeReadJsonSync, updateJsonAtomicSync } from './safe-json.mjs';
+import { atomicWriteJsonSync, removePathWithRetry, safeReadJsonSync, updateJsonAtomicSync, withFileLockSync } from './safe-json.mjs';
 import { getCpuStatusSnapshot } from './cpu-worker-pool.mjs';
 import { canonicalizeJson } from './toon-formatter.mjs';
 import { lspBridge } from './lsp-bridge.mjs';
@@ -56,6 +56,7 @@ const STATE_FILE = join(PLUGIN_ROOT, 'router-state.json');
 const DAEMON_INFO_FILE = join(CACHE_DIR, 'ram-daemon.json');
 const SENTINEL_MODULE_PATH = join(__dirname, 'background-sentinel.mjs');
 const MAX_HTTP_BODY_BYTES = 8 * 1024 * 1024;
+const PAYLOAD_TOO_LARGE = Symbol('PAYLOAD_TOO_LARGE');
 
 try {
   if (typeof nodeModule.enableCompileCache === 'function') {
@@ -695,7 +696,7 @@ function readHttpJson(req, res) {
           res.end(JSON.stringify({ ok: false, error: 'Payload too large (max 8MB)' }));
         }
         try { req.destroy(); } catch {}
-        finish(null);
+        finish(PAYLOAD_TOO_LARGE);
         return;
       }
       chunks.push(buf);
@@ -704,7 +705,8 @@ function readHttpJson(req, res) {
       if (settled) return;
       try {
         const raw = chunks.length > 0 ? Buffer.concat(chunks, totalBytes).toString('utf8') : '';
-        finish(raw ? JSON.parse(raw) : {});
+        const parsed = raw ? JSON.parse(raw) : {};
+        finish(parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {});
       } catch {
         finish({});
       }
@@ -1585,11 +1587,13 @@ export async function handleIpcHttpRequest(req, res, opts = {}) {
     let body = {};
     if (req.method === 'POST') {
       body = await readHttpJson(req, res);
-      if (body === null || reqAbort.signal.aborted) return;
+      if (body === PAYLOAD_TOO_LARGE || reqAbort.signal.aborted) return;
     }
 
     const out = await dispatchIpcRoute(req.method, req.url, body, { ...opts, signal: reqAbort.signal });
     return sendJson(out.status, out.body);
+  } catch (err) {
+    sendJson(500, { ok: false, error: err?.message || 'Internal IPC error' });
   } finally {
     if (typeof res.off === 'function') {
       res.off('close', onResClose);
@@ -1602,7 +1606,23 @@ export async function handleIpcHttpRequest(req, res, opts = {}) {
   }
 }
 
-const ipcServer = http.createServer((req, res) => handleIpcHttpRequest(req, res));
+export const ipcServer = http.createServer((req, res) => {
+  Promise.resolve(handleIpcHttpRequest(req, res)).catch((err) => {
+    try {
+      if (!res.destroyed && !res.headersSent) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: err?.message || 'Internal IPC error' }));
+      }
+    } catch {}
+  });
+});
+
+ipcServer.on('error', (err) => {
+  ipcPort = 0;
+  try {
+    process.stderr.write(`[ram-memory-mcp] IPC server error (degraded to stdio-only): ${err?.code || err?.message || err}\n`);
+  } catch {}
+});
 
 ipcServer.requestTimeout = 95000;
 
@@ -1631,7 +1651,7 @@ function startIpcServer() {
   ipcServer.unref();
 }
 
-function cleanupDaemonFile() {
+export function cleanupDaemonFile(daemonInfoFile = DAEMON_INFO_FILE) {
   daemonShuttingDown = true;
   for (const t of activeGpuWarmTimers) {
     try { clearTimeout(t); } catch {}
@@ -1645,30 +1665,36 @@ function cleanupDaemonFile() {
     loadedSentinel?.stopDaemonLoop?.();
   } catch {}
   let remainingLiveCount = 0;
+  const targetFile = typeof daemonInfoFile === 'string' && daemonInfoFile.trim() ? daemonInfoFile : DAEMON_INFO_FILE;
   try {
-    if (existsSync(DAEMON_INFO_FILE)) {
-      let removeWholeFile = false;
-      updateJsonAtomicSync(DAEMON_INFO_FILE, () => ({ instances: {} }), (cur) => {
-        const prevInst = cur?.instances && typeof cur.instances === 'object' ? cur.instances : {};
-        const nextInst = {};
-        for (const [k, v] of Object.entries(prevInst)) {
-          if (k === String(process.pid)) continue;
-          if (v && Number(v.pid) !== process.pid && isPidAlive(v.pid)) {
-            nextInst[k] = v;
+    if (existsSync(targetFile)) {
+      withFileLockSync(
+        targetFile,
+        () => {
+          if (!existsSync(targetFile)) return;
+          const cur = safeReadJsonSync(targetFile, () => ({ instances: {} }), { selfHeal: false });
+          const prevInst = cur?.instances && typeof cur.instances === 'object' ? cur.instances : {};
+          const nextInst = {};
+          for (const [k, v] of Object.entries(prevInst)) {
+            if (k === String(process.pid)) continue;
+            if (v && Number(v.pid) !== process.pid && isPidAlive(v.pid)) {
+              nextInst[k] = v;
+            }
           }
-        }
-        const liveList = Object.values(nextInst);
-        remainingLiveCount = liveList.length;
-        if (liveList.length === 0) {
-          removeWholeFile = true;
-          return { instances: {} };
-        }
-        const primary = liveList[0];
-        return { ...primary, instances: nextInst };
-      });
-      if (removeWholeFile && existsSync(DAEMON_INFO_FILE)) {
-        try { unlinkSync(DAEMON_INFO_FILE); } catch {}
-      }
+          const liveList = Object.values(nextInst);
+          remainingLiveCount = liveList.length;
+          if (liveList.length === 0) {
+            const removed = removePathWithRetry(targetFile, { recursive: false });
+            if (!removed && existsSync(targetFile)) {
+              atomicWriteJsonSync(targetFile, { instances: {} });
+            }
+          } else {
+            const primary = liveList[0];
+            atomicWriteJsonSync(targetFile, { ...primary, instances: nextInst });
+          }
+        },
+        { createDir: false }
+      );
     }
   } catch {}
   try {
