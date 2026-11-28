@@ -333,15 +333,16 @@ async function runCli() {
 
     const lines = readFileSync(inputFile, 'utf8').split(/\r?\n/);
     const threadsUsed = resolveCpuThreadBudget();
-    const slotTmpFiles = new Map();
+    const leftoverTmpFiles = new Set();
+    let attemptSeq = 0;
     let steps = 0;
 
     const testFn = async (subset, signal, slot = 0) => {
       steps++;
-      const tmpFile = join(tmpdir(), `ddmin-${process.pid}-${slot}.tmp`);
-      slotTmpFiles.set(slot, tmpFile);
+      const tmpFile = join(tmpdir(), `ddmin-${process.pid}-${slot}-${++attemptSeq}.tmp`);
+      leftoverTmpFiles.add(tmpFile);
+      writeFileSync(tmpFile, subset.join('\n'), 'utf8');
       try {
-        writeFileSync(tmpFile, subset.join('\n'), 'utf8');
         const cmd = cmdTemplate.replace(/(["']?)\{file\}\1/gi, (_m, q) => {
           if (q === "'" && process.platform === 'win32') return `"${tmpFile}"`;
           return q ? `${q}${tmpFile}${q}` : `"${tmpFile}"`;
@@ -352,7 +353,16 @@ async function runCli() {
         return false;
       } catch (err) {
         if (err?.name === 'AbortError' || signal?.aborted) return false;
-        return true;
+        if (typeof err?.code === 'number' && err.code !== 0) return true;
+        if (err?.killed) return true;
+        throw err;
+      } finally {
+        try {
+          if (existsSync(tmpFile)) {
+            rmSync(tmpFile, { force: true, maxRetries: 3, retryDelay: 25 });
+          }
+          leftoverTmpFiles.delete(tmpFile);
+        } catch {}
       }
     };
 
@@ -372,9 +382,9 @@ async function runCli() {
       const minimized = await minimizeChunksParallel(lines, testFn, { concurrency: threadsUsed });
       emitOutput({ ok: true, minimized, steps, threadsUsed });
     } finally {
-      for (const fp of slotTmpFiles.values()) {
+      for (const fp of leftoverTmpFiles) {
         try {
-          if (existsSync(fp)) rmSync(fp, { force: true });
+          if (existsSync(fp)) rmSync(fp, { force: true, maxRetries: 3, retryDelay: 25 });
         } catch {}
       }
     }

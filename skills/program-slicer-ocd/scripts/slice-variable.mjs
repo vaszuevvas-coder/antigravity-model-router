@@ -12,16 +12,20 @@ function isCommentOnlyLine(trimmed) {
 }
 
 function findEnclosingScopeLine(lines, matchIdx) {
-  const scopePattern = /^\s*(?:(?:export\s+)?(?:default\s+)?(?:async\s+)?function\b|(?:export\s+)?class\b|(?:const|let|var)\s+[A-Za-z0-9_$]+\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z0-9_$]+)\s*=>|(?!(?:if|for|while|switch|catch|else)\b)(?:async\s+)?[A-Za-z0-9_$]+\s*\([^)]*\)\s*\{)/;
+  const scopePattern = /^\s*(?:(?:export\s+)?(?:default\s+)?(?:async\s+)?function\b|(?:export\s+)?class\b|(?:const|let|var)\s+[A-Za-z0-9_$]+\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z0-9_$]+)\s*=>|(?!(?:if|for|while|switch|catch|else)\b)(?:async\s+)?[A-Za-z0-9_$]+\s*\([^)]*\)\s*\{?)/;
   let depth = 0;
   let inBlockComment = false;
+  let inTemplate = false;
+  const templateExprBraceDepths = [];
   let pendingScope = null;
+  let pendingParenDepth = 0;
   const scopeStack = [];
 
   for (let i = 0; i <= matchIdx && i < lines.length; i++) {
     const rawLine = lines[i];
-    if (scopePattern.test(rawLine)) {
+    if (!inBlockComment && !inTemplate && scopePattern.test(rawLine)) {
       pendingScope = { lineNum: i + 1, code: rawLine.trim() };
+      pendingParenDepth = 0;
     }
     let scopeAtMatch = scopeStack.length > 0 ? scopeStack[scopeStack.length - 1] : null;
     let inQuote = null;
@@ -34,6 +38,21 @@ function findEnclosingScopeLine(lines, matchIdx) {
         if (ch === '*' && next === '/') {
           inBlockComment = false;
           j++;
+        }
+        continue;
+      }
+      if (inTemplate) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '$' && next === '{') {
+          templateExprBraceDepths.push(depth);
+          depth++;
+          inTemplate = false;
+          j++;
+        } else if (ch === '`') {
+          inTemplate = false;
         }
         continue;
       }
@@ -75,19 +94,36 @@ function findEnclosingScopeLine(lines, matchIdx) {
           continue;
         }
       }
-      if (ch === '\'' || ch === '"' || ch === '`') {
+      if (ch === '`') {
+        inTemplate = true;
+        continue;
+      }
+      if (ch === '\'' || ch === '"') {
         inQuote = ch;
         continue;
       }
+      if (pendingScope) {
+        if (ch === '(') pendingParenDepth++;
+        else if (ch === ')') pendingParenDepth = Math.max(0, pendingParenDepth - 1);
+        else if (ch === ';' && pendingParenDepth === 0) {
+          pendingScope = null;
+        }
+      }
       if (ch === '{') {
         depth++;
-        if (pendingScope) {
+        if (pendingScope && pendingParenDepth === 0) {
           const entry = { openDepth: depth, lineNum: pendingScope.lineNum, code: pendingScope.code };
           scopeStack.push(entry);
           pendingScope = null;
           scopeAtMatch = entry;
         }
       } else if (ch === '}') {
+        if (templateExprBraceDepths.length > 0 && depth - 1 === templateExprBraceDepths[templateExprBraceDepths.length - 1]) {
+          templateExprBraceDepths.pop();
+          depth = Math.max(0, depth - 1);
+          inTemplate = true;
+          continue;
+        }
         while (scopeStack.length > 0 && scopeStack[scopeStack.length - 1].openDepth >= depth) {
           scopeStack.pop();
         }
@@ -99,7 +135,13 @@ function findEnclosingScopeLine(lines, matchIdx) {
       const top = scopeStack.length > 0 ? scopeStack[scopeStack.length - 1] : scopeAtMatch;
       return top ? { lineNum: top.lineNum, code: top.code } : null;
     }
-    if (pendingScope && !/[,(\\]\s*$/.test(rawLine.trim()) && i > pendingScope.lineNum - 1) {
+    if (
+      pendingScope &&
+      pendingParenDepth === 0 &&
+      !/[,(\\)>:=\s]\s*$/.test(rawLine.trim()) &&
+      !/\)\s*$/.test(rawLine.trim()) &&
+      i > pendingScope.lineNum - 1
+    ) {
       pendingScope = null;
     }
   }
@@ -113,12 +155,18 @@ function makeIdentRegex(escapedSym, flags = '') {
 function detectRole(line, symbolName) {
   const sym = escapeRegex(symbolName);
   const idPat = `(?<![A-Za-z0-9_$])${sym}(?![A-Za-z0-9_$])`;
-  const declPattern = new RegExp(`(?:\\b(?:const|let|var)\\b[\\s\\S]*?${idPat}|\\bfunction\\s*\\w*\\s*\\([^)]*?${idPat})`, 'i');
+  const idRe = new RegExp(idPat);
+  const fnDeclPattern = new RegExp(`(?:\\bfunction\\s*\\*?\\s*${idPat}|\\bfunction\\s*\\*?\\s*\\w*\\s*\\([^)]*?${idPat}|\\bclass\\s+${idPat})`);
   const returnPattern = new RegExp(`\\breturn\\b[\\s\\S]*?${idPat}`);
-  const branchPattern = new RegExp(`\\b(?:if|else\\s+if|switch|while)\\s*\\([\\s\\S]*?${idPat}`);
+  const branchPattern = new RegExp(`\\b(?:if|else\\s+if|switch|while|for)\\s*\\([\\s\\S]*?${idPat}`);
   const mutatePattern = new RegExp(`${idPat}(?:\\.[A-Za-z0-9_$]+)?\\s*(?:(?<![!<>=])=(?![=>])|\\+=|-=|\\*=|\\/=|%=|\\+\\+|--|\\.(?:push|set|delete|splice|shift|unshift|add|clear)\\()`);
 
-  if (declPattern.test(line)) return 'decl';
+  if (fnDeclPattern.test(line)) return 'decl';
+  const varDeclRe = /\b(?:const|let|var)\s+([^=;]+?)(?:\s*=|;|$)/g;
+  let vm;
+  while ((vm = varDeclRe.exec(line)) !== null) {
+    if (idRe.test(vm[1])) return 'decl';
+  }
   if (mutatePattern.test(line)) return 'mutate';
   if (returnPattern.test(line)) return 'return';
   if (branchPattern.test(line)) return 'branch';

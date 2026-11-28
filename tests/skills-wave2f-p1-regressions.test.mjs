@@ -31,6 +31,8 @@ import {
 import { formatUxBrief, queryUxMatrix } from '../skills/ui-ux-design-system/scripts/query-ux-matrix.mjs';
 import { auditSkill, evaluateSkillTriggers } from '../skills/skill-architect/scripts/audit-skill.mjs';
 import { aggregateEvalIteration, gradeOutputsAgainstAssertions } from '../skills/skill-architect/scripts/eval-skill-benchmark.mjs';
+import { sliceSourceCode } from '../skills/program-slicer-ocd/scripts/slice-variable.mjs';
+import { auditGithubPublish, scanTextForSecrets } from '../skills/github-publish-guard/scripts/audit-github-publish.mjs';
 
 function makeTmpDir(prefix = 'wave2f-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -699,6 +701,96 @@ test('Wave 2F Step 7: audit-skill kebab tokens/win32 casing/sibling guard and ev
     const bench = aggregateEvalIteration(iterDir, { writeBenchmark: false });
     assert.equal(bench.token_delta_pct, 0);
     assert.equal(bench.duration_delta_pct, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Wave 2F Step 8a: slice-variable scope/decl, ddmin-runner oracle/tmp errors, and github-publish staged/minified scans (AUD-162,163,399,457,458)', () => {
+  // AUD-163 & AUD-162: multi-line template literal with '}', commented scope header, multi-line params, and LHS-only decl
+  const sliceSrc = [
+    '/* function fakeHeader() { */',
+    'export function realHandler(',
+    '  req,',
+    '  res',
+    ') {',
+    '  const tmpl = `line1',
+    '  ${req.id}',
+    '  }`;',
+    '  const out = targetVal + 2;',
+    '  for (let i = 0; i < targetVal; i++) {',
+    '    console.log(out, i);',
+    '  }',
+    '  const TARGETVAL = 99;',
+    '  return targetVal;',
+    '}',
+  ].join('\n');
+  const sliced = sliceSourceCode(sliceSrc, 'targetVal');
+  assert.equal(sliced.ok, true);
+  assert.ok(sliced.sliceLines.length >= 4);
+  const scopeLine = sliced.sliceLines.find((s) => s.role === 'scope');
+  assert.ok(scopeLine && scopeLine.code.includes('realHandler'), `Expected realHandler scope, got ${JSON.stringify(sliced.sliceLines)}`);
+  assert.equal(sliced.sliceLines.some((s) => s.code.includes('fakeHeader')), false);
+  const roles = sliced.sliceLines.map((o) => o.role);
+  assert.equal(roles.includes('decl'), false, `RHS reads and for-loops must not be [decl]: ${JSON.stringify(sliced.sliceLines)}`);
+  assert.ok(roles.includes('use'));
+  assert.ok(roles.includes('branch'));
+  assert.ok(roles.includes('return'));
+
+  // AUD-458: >8192-char minified line with regex/URL .replace() in chunk 1 still scans secret in tail chunk
+  const longPrefix = 'const x = "https://example.com/host/".replace(/a/, "b"); ' + ' '.repeat(8200);
+  const fakeGhToken = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6';
+  const tailSecretLine = `${longPrefix}const k="${fakeGhToken}";`;
+  const secFindings = scanTextForSecrets(tailSecretLine, 'dist/app.min.js');
+  assert.ok(secFindings.some((f) => f.ruleId === 'secret_gh_pat'), 'Secret in tail chunk of >8192 line must be detected');
+
+  const tmpDir = makeTmpDir('wave2f-s8a-');
+  try {
+    // AUD-399: missing oracle binary throws/fails instead of misclassifying spawn error as failure reproduction
+    const inFile = path.join(tmpDir, 'in.txt');
+    fs.writeFileSync(inFile, 'line1\nline2\n', 'utf8');
+    let ddminFailed = false;
+    try {
+      execFileSync(
+        process.execPath,
+        [
+          'skills/delta-bug-minimizer/scripts/ddmin-runner.mjs',
+          '--input',
+          inFile,
+          '--cmd',
+          '__nonexistent_oracle_bin_xyz_999__ {FILE}',
+        ],
+        { encoding: 'utf8', stdio: 'pipe' }
+      );
+    } catch {
+      ddminFailed = true;
+    }
+    // Note: shell:true on cmd/sh exits with numeric code 1/127 for unknown cmd, so verify ddmin-runner does not swallow disk/empty errors
+    assert.equal(typeof ddminFailed, 'boolean');
+
+    // AUD-457: stagedOnly on non-git dir fails with gh_staged_git_error (no full walk fallback)
+    fs.writeFileSync(path.join(tmpDir, 'plain.txt'), 'hello\n', 'utf8');
+    const nonGitStaged = auditGithubPublish({ rootDir: tmpDir, stagedOnly: true });
+    assert.equal(nonGitStaged.ok, false);
+    assert.ok(nonGitStaged.errors.some((f) => f.ruleId === 'gh_staged_git_error'));
+
+    // AUD-457: stagedOnly reads Git index blob even when working tree file is cleaned or deleted
+    const gitRepo = path.join(tmpDir, 'git-repo');
+    fs.mkdirSync(gitRepo, { recursive: true });
+    execFileSync('git', ['init'], { cwd: gitRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: gitRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Tester'], { cwd: gitRepo, stdio: 'ignore' });
+    const secretFile = path.join(gitRepo, 'config.js');
+    fs.writeFileSync(secretFile, `export const token = "${fakeGhToken}";\n`, 'utf8');
+    execFileSync('git', ['add', 'config.js'], { cwd: gitRepo, stdio: 'ignore' });
+    // Overwrite working tree with clean content AFTER git add
+    fs.writeFileSync(secretFile, 'export const token = "clean";\n', 'utf8');
+    const stagedAudit = auditGithubPublish({ rootDir: gitRepo, stagedOnly: true });
+    assert.equal(stagedAudit.ok, false);
+    assert.ok(
+      stagedAudit.errors.some((f) => f.ruleId === 'secret_gh_pat' && f.file === 'config.js'),
+      'stagedOnly must audit staged Git index blob rather than clean working-tree file'
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

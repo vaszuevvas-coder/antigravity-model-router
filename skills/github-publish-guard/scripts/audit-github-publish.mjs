@@ -113,9 +113,9 @@ function isPlaceholderUser(userSegment) {
 }
 
 function looksLikeRegexLiteralLine(line) {
-  const trimmed = String(line || '').trim();
+  const trimmed = String(line || '').replace(/https?:\/\/\S+/gi, '').trim();
   return (
-    /\/[^/\n]+\/[gimsuy]*/.test(trimmed)
+    /(?:^|[=(,:!&|?+~^;{}\[\s])\/(?!\/)[^/\n]+\/[gimsuy]*/.test(trimmed)
     && (trimmed.includes('RegExp') || trimmed.includes('_RE') || trimmed.includes('.test(') || trimmed.includes('.match(') || trimmed.includes('.replace('))
   );
 }
@@ -140,8 +140,9 @@ function runCmdSafe(bin, args, cwd, timeoutMs = 8000) {
 }
 
 function collectFilesToAudit(rootDir, stagedOnly = false) {
-  const isGit = fs.existsSync(path.join(rootDir, '.git'));
-  if (isGit) {
+  const hasGitDir = fs.existsSync(path.join(rootDir, '.git'));
+  const isGitRepo = hasGitDir || runCmdSafe('git', ['rev-parse', '--is-inside-work-tree'], rootDir).ok;
+  if (isGitRepo) {
     const args = stagedOnly
       ? ['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z']
       : ['ls-files', '-z'];
@@ -157,8 +158,13 @@ function collectFilesToAudit(rootDir, stagedOnly = false) {
           }
         }
       }
-      return { isGit: true, files };
+      return { isGit: true, files, stagedError: '' };
     }
+    if (stagedOnly) {
+      return { isGit: false, files: [], stagedError: res.stderr || 'Failed to read staged files from Git index' };
+    }
+  } else if (stagedOnly) {
+    return { isGit: false, files: [], stagedError: 'Target directory is not a Git repository (--staged requires Git index)' };
   }
   // Fallback walker for non-git directories
   const files = [];
@@ -173,7 +179,7 @@ function collectFilesToAudit(rootDir, stagedOnly = false) {
     }
   }
   walk(rootDir);
-  return { isGit: false, files };
+  return { isGit: false, files, stagedError: '' };
 }
 
 function chunkAuditLine(line, chunkSize = 8192, overlap = 256) {
@@ -206,9 +212,9 @@ export function scanTextForFingerprints(text, relPath, {
     if (!line) continue;
     const lineNum = i + 1;
     const seenOffsets = new Set();
+    const isRegexLine = line.length <= 4000 && looksLikeRegexLiteralLine(line);
 
     for (const { text: chunk, offset } of chunkAuditLine(line)) {
-      const isRegexLine = chunk.length <= 4000 && looksLikeRegexLiteralLine(chunk);
 
       // 1. Windows absolute user paths: C:\Users\<name>
       WIN_USER_PATH_RE.lastIndex = 0;
@@ -325,8 +331,8 @@ export function scanTextForSecrets(text, relPath) {
     const line = lines[i];
     if (!line) continue;
     const seenOffsets = new Set();
+    if (line.length <= 4000 && looksLikeRegexLiteralLine(line)) continue;
     for (const { text: chunk, offset } of chunkAuditLine(line)) {
-      if (chunk.length <= 4000 && looksLikeRegexLiteralLine(chunk)) continue;
       for (const rule of SECRET_RULES) {
         rule.re.lastIndex = 0;
         let m;
@@ -847,7 +853,17 @@ export function auditGithubPublish({
   const resolvedHost = currentHostname || os.hostname() || '';
 
   const allFindings = [];
-  const { isGit, files } = collectFilesToAudit(absRoot, stagedOnly);
+  const { isGit, files, stagedError } = collectFilesToAudit(absRoot, stagedOnly);
+  if (stagedOnly && stagedError) {
+    allFindings.push({
+      severity: 'error',
+      category: 'github_rules',
+      ruleId: 'gh_staged_git_error',
+      file: '.',
+      line: 1,
+      message: stagedError,
+    });
+  }
 
   // Gate 2a: Required repository hygiene files
   if (!stagedOnly) {
@@ -885,38 +901,51 @@ export function auditGithubPublish({
 
   let scannedFiles = 0;
   for (const relPath of files) {
-    const absPath = path.join(absRoot, relPath);
-    if (!fs.existsSync(absPath)) continue;
-    let stat;
-    try {
-      stat = fs.lstatSync(absPath);
-    } catch {
-      continue;
+    let fileSize = 0;
+    if (stagedOnly && isGit) {
+      const lsRes = runCmdSafe('git', ['ls-files', '-s', '--', relPath], absRoot);
+      if (!lsRes.ok || !lsRes.stdout) continue;
+      const mode = lsRes.stdout.split(/\s+/)[0];
+      if (mode !== '100644' && mode !== '100755') continue; // skip submodules/symlinks
+      const szRes = runCmdSafe('git', ['cat-file', '-s', `:${relPath}`], absRoot);
+      if (!szRes.ok) continue;
+      fileSize = Number(szRes.stdout);
+      if (!Number.isFinite(fileSize)) continue;
+    } else {
+      const absPath = path.join(absRoot, relPath);
+      if (!fs.existsSync(absPath)) continue;
+      let stat;
+      try {
+        stat = fs.lstatSync(absPath);
+      } catch {
+        continue;
+      }
+      if (!stat.isFile()) continue;
+      fileSize = stat.size;
     }
-    if (!stat.isFile()) continue;
     scannedFiles += 1;
 
     const base = path.basename(relPath);
     const ext = path.extname(relPath).toLowerCase();
 
     // Gate 2b: GitHub blob size limits
-    if (stat.size > GH_MAX_BYTES) {
+    if (fileSize > GH_MAX_BYTES) {
       allFindings.push({
         severity: 'error',
         category: 'github_rules',
         ruleId: 'gh_file_over_100mb',
         file: relPath,
         line: 1,
-        message: `File exceeds GitHub 100 MB hard limit (${(stat.size / MB).toFixed(1)} MB)`,
+        message: `File exceeds GitHub 100 MB hard limit (${(fileSize / MB).toFixed(1)} MB)`,
       });
-    } else if (stat.size > GH_WARN_BYTES) {
+    } else if (fileSize > GH_WARN_BYTES) {
       allFindings.push({
         severity: 'warn',
         category: 'github_rules',
         ruleId: 'gh_file_over_50mb',
         file: relPath,
         line: 1,
-        message: `File exceeds GitHub 50 MB recommended limit (${(stat.size / MB).toFixed(1)} MB)`,
+        message: `File exceeds GitHub 50 MB recommended limit (${(fileSize / MB).toFixed(1)} MB)`,
       });
     }
 
@@ -953,10 +982,18 @@ export function auditGithubPublish({
     }
 
     // Gate 1: Text content scan for fingerprints & secrets
-    if (BINARY_EXTS.has(ext) || stat.size > MAX_TEXT_SCAN_BYTES) continue;
+    if (BINARY_EXTS.has(ext) || fileSize > MAX_TEXT_SCAN_BYTES) continue;
     let text = '';
     try {
-      const buf = fs.readFileSync(absPath);
+      const buf = stagedOnly && isGit
+        ? execFileSync('git', ['show', `:${relPath}`], {
+            cwd: absRoot,
+            maxBuffer: MAX_TEXT_SCAN_BYTES + 1024 * 1024,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            timeout: 8000,
+            windowsHide: true,
+          })
+        : fs.readFileSync(path.join(absRoot, relPath));
       if (buf.includes(0)) continue; // skip binary content
       text = buf.toString('utf8');
     } catch {
