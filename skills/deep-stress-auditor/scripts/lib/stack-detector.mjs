@@ -64,6 +64,7 @@ const CODE_AND_TEXT_EXTENSIONS = new Set([
   '.json', '.jsonc', '.yaml', '.yml', '.toml', '.ini', '.cfg', '.conf',
   '.sql',
   '.sh', '.bash', '.zsh', '.bat', '.cmd', '.ps1',
+  '.glsl', '.frag', '.vert', '.isf', '.ofx',
   '.md', '.txt',
 ]);
 
@@ -111,6 +112,11 @@ const LANGUAGE_BY_EXT = {
   '.bat': 'shell',
   '.cmd': 'shell',
   '.ps1': 'shell',
+  '.glsl': 'shader',
+  '.frag': 'shader',
+  '.vert': 'shader',
+  '.isf': 'shader',
+  '.ofx': 'shader',
 };
 
 const JS_FRAMEWORK_DEPS = [
@@ -169,10 +175,18 @@ function matchesGitignore(relPosix, baseName, isDir, rules) {
     const pat = r.anchored ? r.raw.slice(1) : r.raw;
     if (!pat) continue;
     if (!pat.includes('/') && !pat.includes('*')) {
-      if (baseName === pat) return true;
+      if (r.anchored) {
+        if (relPosix === pat || relPosix.startsWith(`${pat}/`)) return true;
+      } else if (baseName === pat) {
+        return true;
+      }
     } else if (pat.startsWith('*.')) {
       const suffix = pat.slice(1);
-      if (baseName.endsWith(suffix)) return true;
+      if (r.anchored) {
+        if (!relPosix.includes('/') && baseName.endsWith(suffix)) return true;
+      } else if (baseName.endsWith(suffix)) {
+        return true;
+      }
     } else if (!pat.includes('*')) {
       if (relPosix === pat || relPosix.startsWith(`${pat}/`)) return true;
     }
@@ -246,7 +260,7 @@ function classifyFileKind(relPosix, baseName, ext) {
 export function collectAndDetectStack(targetDir, options = {}) {
   const absRoot = resolve(targetDir || process.cwd());
   const maxDepth = Number.isFinite(options.maxDepth) ? options.maxDepth : 10;
-  const maxFiles = Number.isFinite(options.maxFiles) ? options.maxFiles : 5000;
+  const maxFiles = Math.max(1, Number.isFinite(options.maxFiles) ? Math.floor(options.maxFiles) : 5000);
   const maxBytesPerFile = Number.isFinite(options.maxBytesPerFile) ? options.maxBytesPerFile : 1500000;
   const skipFileText = Boolean(options.skipFileText);
 
@@ -311,10 +325,6 @@ export function collectAndDetectStack(targetDir, options = {}) {
     const childDirs = [];
     // Process all files in current directory BEFORE descending into subdirectories
     for (const entry of entries) {
-      if (files.length >= maxFiles) {
-        truncatedByCap = true;
-        break;
-      }
       const name = entry.name;
       const fullPath = join(dir, name);
       const relPosix = relative(absRoot, fullPath).replace(/\\/g, '/');
@@ -355,6 +365,10 @@ export function collectAndDetectStack(targetDir, options = {}) {
       if (st.size > maxBytesPerFile) {
         skippedFiles.push({ relPath: relPosix, reason: `size>${maxBytesPerFile}` });
         continue;
+      }
+      if (files.length >= maxFiles) {
+        truncatedByCap = true;
+        break;
       }
 
       let enc = { encoding: 'utf8', hasUtf8Bom: false, hasUtf16Bom: false, hasNullBytes: false, text: '' };
@@ -425,6 +439,11 @@ export function collectAndDetectStack(targetDir, options = {}) {
       }
     }
   }
+  if (!truncatedByCap && files.length >= maxFiles && (pHead < primaryQueue.length || lHead < lowPriQueue.length)) {
+    truncatedByCap = true;
+  }
+
+  const parseJsonStripBom = (filePath) => JSON.parse(readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
 
   const rootPkgJson = join(absRoot, 'package.json');
   let rootPkg = null;
@@ -442,7 +461,7 @@ export function collectAndDetectStack(targetDir, options = {}) {
   };
   if (existsSync(rootPkgJson)) {
     try {
-      rootPkg = JSON.parse(readFileSync(rootPkgJson, 'utf8'));
+      rootPkg = parseJsonStripBom(rootPkgJson);
       traits.add('nodejs');
       if (rootPkg?.type === 'module') traits.add('esm');
       else if (rootPkg?.type === 'commonjs') traits.add('cjs');
@@ -458,8 +477,9 @@ export function collectAndDetectStack(targetDir, options = {}) {
     if (/^(?:docs?|docs_src|examples?|playground|__fixtures__|test-fixtures)\//.test(relPkg)) continue;
     subPkgChecked++;
     try {
+      const subPkg = parseJsonStripBom(pkgPath);
       traits.add('nodejs');
-      collectPkgFrameworks(JSON.parse(readFileSync(pkgPath, 'utf8')));
+      collectPkgFrameworks(subPkg);
     } catch {}
   }
 

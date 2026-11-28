@@ -11,6 +11,11 @@ import { runStressAudit } from '../skills/deep-stress-auditor/scripts/run-stress
 import { extractCompactInteractiveRefTree, runWebappDogfoodAudit } from '../skills/deep-stress-auditor/scripts/run-webapp-dogfood.mjs';
 import { initLedger, recordScanResult } from '../skills/deep-stress-auditor/scripts/audit-ledger.mjs';
 import { runDeslopLint } from '../skills/deep-stress-auditor/scripts/lib/deslop-lint.mjs';
+import { collectAndDetectStack } from '../skills/deep-stress-auditor/scripts/lib/stack-detector.mjs';
+import { auditFileItem } from '../skills/deep-stress-auditor/scripts/lib/file-worker-tasks.mjs';
+import { analyzeCrossFileAndContracts, detectShallowPassThroughModule } from '../skills/deep-stress-auditor/scripts/lib/graph-and-contracts.mjs';
+import { runSandboxedPropertyFuzz } from '../skills/deep-stress-auditor/scripts/lib/sandbox-fuzzer.mjs';
+import { runNativeCheckers } from '../skills/deep-stress-auditor/scripts/lib/native-runners.mjs';
 
 const execFileAsync = promisify(execFile);
 const tempDirs = [];
@@ -299,4 +304,251 @@ test('AUD-451: deslop-lint reports 3-dir SCC module-cycle even when 2 of the dir
   const modCycles = res.findings.filter((f) => f.ruleId === 'DESLOP_MODULE_CYCLE');
   assert.equal(modCycles.length, 1);
   assert.ok(modCycles[0].allowKey.includes('utils'));
+});
+
+test('AUD-230/231/232/233: stack-detector handles dir-boundary truncation, shader extensions, root-anchored gitignore & UTF-8 BOM package.json', () => {
+  // AUD-230: directory boundary with queued subdirectories reports truncated: true
+  const dirCap = mkTmp('w3f1-sd-cap-');
+  fs.mkdirSync(path.join(dirCap, 'aaa_sub'), { recursive: true });
+  fs.writeFileSync(path.join(dirCap, 'aaa_sub', 'inner.mjs'), 'export const x = 1;\n', 'utf8');
+  fs.writeFileSync(path.join(dirCap, 'b1.mjs'), 'export const b1 = 1;\n', 'utf8');
+  fs.writeFileSync(path.join(dirCap, 'b2.mjs'), 'export const b2 = 2;\n', 'utf8');
+  const capRes = collectAndDetectStack(dirCap, { maxFiles: 2 });
+  assert.equal(capRes.files.length, 2);
+  assert.equal(capRes.truncated, true);
+  assert.equal(capRes.stack.truncated, true);
+
+  // AUD-231: shader extensions included
+  const dirShader = mkTmp('w3f1-sd-shader-');
+  fs.writeFileSync(path.join(dirShader, 'fx.glsl'), 'void main() {}\n', 'utf8');
+  fs.writeFileSync(path.join(dirShader, 'fx.frag'), 'void main() {}\n', 'utf8');
+  fs.writeFileSync(path.join(dirShader, 'fx.isf'), '{}\n', 'utf8');
+  const shaderRes = collectAndDetectStack(dirShader, { skipFileText: true });
+  assert.equal(shaderRes.files.length, 3);
+  assert.ok(shaderRes.stack.languages.includes('shader'));
+
+  // AUD-232: root-anchored .gitignore rules (/lib, /*.log) do not ignore nested src/lib or sub/app.log
+  const dirGi = mkTmp('w3f1-sd-gi-');
+  fs.writeFileSync(path.join(dirGi, '.gitignore'), '/lib\n/*.txt\n', 'utf8');
+  fs.mkdirSync(path.join(dirGi, 'lib'), { recursive: true });
+  fs.mkdirSync(path.join(dirGi, 'src', 'lib'), { recursive: true });
+  fs.writeFileSync(path.join(dirGi, 'root.txt'), 'ignored\n', 'utf8');
+  fs.writeFileSync(path.join(dirGi, 'lib', 'rootlib.mjs'), 'export const r = 1;\n', 'utf8');
+  fs.writeFileSync(path.join(dirGi, 'src', 'lib', 'nested.mjs'), 'export const n = 1;\n', 'utf8');
+  fs.writeFileSync(path.join(dirGi, 'src', 'keep.txt'), 'kept\n', 'utf8');
+  const giRes = collectAndDetectStack(dirGi, { skipFileText: true });
+  const giRels = new Set(giRes.files.map((f) => f.relPath));
+  assert.equal(giRels.has('root.txt'), false);
+  assert.equal(giRels.has('lib/rootlib.mjs'), false);
+  assert.equal(giRels.has('src/lib/nested.mjs'), true);
+  assert.equal(giRels.has('src/keep.txt'), true);
+
+  // AUD-233: UTF-8 BOM in package.json is stripped before JSON.parse
+  const dirBom = mkTmp('w3f1-sd-bom-');
+  fs.writeFileSync(
+    path.join(dirBom, 'package.json'),
+    '\uFEFF' + JSON.stringify({ name: 'bom-pkg', type: 'module', dependencies: { express: '^4.0.0' } }),
+    'utf8'
+  );
+  const bomRes = collectAndDetectStack(dirBom, { skipFileText: true });
+  assert.ok(bomRes.rootPkg);
+  assert.ok(bomRes.stack.traits.includes('nodejs'));
+  assert.ok(bomRes.stack.traits.includes('esm'));
+  assert.ok(bomRes.stack.frameworks.includes('express'));
+});
+
+test('AUD-396/397/398: file-worker-tasks fixes ReDoS group, C++14/C# string bracket balance & normalizes item.ext', () => {
+  // AUD-396: repeated character classes like [a-z]+.*[a-z]+ are flagged
+  const redosItem = auditFileItem({
+    relPath: 'src/re.mjs',
+    language: 'javascript',
+    text: 'export const rx = /[a-z]+x[a-z]+/;\n',
+  });
+  assert.ok(redosItem.findings.some((f) => f.ruleId === 'REDOS_PATTERN_RISK'));
+
+  // AUD-397: C++14 digit separators and C# verbatim strings with trailing backslash do not emit UNBALANCED_DELIMITER
+  const cppItem = auditFileItem({
+    relPath: 'src/main.cpp',
+    language: 'c_cpp',
+    text: "int main() {\n  int x = 1'000;\n  return 0;\n}\n",
+  });
+  assert.equal(cppItem.findings.some((f) => f.ruleId === 'UNBALANCED_DELIMITER'), false);
+
+  const csItem = auditFileItem({
+    relPath: 'src/App.cs',
+    language: 'csharp',
+    text: 'class C {\n  string p = @"C:\\dir\\";\n  void M() {}\n}\n',
+  });
+  assert.equal(csItem.findings.some((f) => f.ruleId === 'UNBALANCED_DELIMITER'), false);
+
+  // AUD-398: omitted or uppercase item.ext still triggers extension-gated checks like INVALID_JSON
+  const brokenJsonItem = auditFileItem({
+    relPath: 'src/cfg.JSON',
+    text: '{ broken json',
+  });
+  assert.ok(brokenJsonItem.findings.some((f) => f.ruleId === 'INVALID_JSON'));
+});
+
+test('AUD-227/228/229: graph-and-contracts reads HTML contents for orphan check, detects non-pass-through exports & Next.js [id] routes', () => {
+  const dir = mkTmp('w3f1-gc-');
+  const htmlPath = path.join(dir, 'index.html');
+  const widgetPath = path.join(dir, 'widget.mjs');
+  const apiPath = path.join(dir, 'app', 'api', 'users', '[id]', 'route.ts');
+  const uiPath = path.join(dir, 'ui.mjs');
+  fs.mkdirSync(path.dirname(apiPath), { recursive: true });
+  fs.writeFileSync(htmlPath, '<html><body><script type="module" src="./widget.mjs"></script></body></html>\n', 'utf8');
+  fs.writeFileSync(widgetPath, 'export function mount() { return 1; }\n', 'utf8');
+  fs.writeFileSync(apiPath, 'export async function GET() { return new Response("ok"); }\n', 'utf8');
+  fs.writeFileSync(uiPath, 'export async function load() { return fetch("/api/users/42"); }\n', 'utf8');
+
+  const stack = collectAndDetectStack(dir);
+  const fileResults = stack.files.map((f) => auditFileItem(f));
+  const cross = analyzeCrossFileAndContracts({
+    rootDir: dir,
+    dirEntriesCache: stack.dirEntriesCache,
+    manifests: stack.manifests,
+    rootPkg: stack.rootPkg,
+    fileResults,
+  });
+
+  // AUD-227: widget.mjs referenced in index.html must NOT be flagged as ORPHAN_MODULE
+  assert.equal(cross.findings.some((f) => f.ruleId === 'ORPHAN_MODULE' && f.file === 'widget.mjs'), false);
+
+  // AUD-229: fetch('/api/users/42') matches Next.js app/api/users/[id]/route.ts
+  assert.equal(cross.findings.some((f) => f.ruleId === 'BROKEN_API_CONTRACT'), false);
+
+  // AUD-228: 2 small wrapper exports + 1 real >220 char function or default export is NOT shallow
+  const mixedMod = [
+    'export function w1(a) { return inner1(a); }',
+    'export function w2(b) { return inner2(b); }',
+    'export default function realWork(input) {',
+    '  const a = String(input || "").trim();',
+    '  const b = a.split(",").map((x) => x.trim()).filter(Boolean);',
+    '  if (b.length === 0) { return []; }',
+    '  const out = [];',
+    '  for (let idx = 0; idx < b.length; idx++) {',
+    '    out.push(b[idx].toUpperCase() + ":" + idx);',
+    '  }',
+    '  return out;',
+    '}',
+    'export function longNamed(x) {',
+    '  const pad = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";',
+    '  const extra = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";',
+    '  const more = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";',
+    '  return String(x) + pad + extra + more;',
+    '}',
+  ].join('\n');
+  const shallowRes = detectShallowPassThroughModule(mixedMod, 'src/mixed.mjs');
+  assert.equal(shallowRes.isShallow, false);
+});
+
+test('AUD-516/517/518 & AUD-645/646: sandbox-fuzzer self-excludes root paths & fuzz-worker handles non-Promise thenables and fd/FileHandle reads', async () => {
+  // AUD-518: root-relative sandbox-fuzzer.mjs is excluded without spawning worker against itself
+  const sfPath = path.resolve('skills/deep-stress-auditor/scripts/lib/sandbox-fuzzer.mjs');
+  const sfFindings = await runSandboxedPropertyFuzz([
+    {
+      relPath: 'sandbox-fuzzer.mjs',
+      file: sfPath,
+      syntaxOk: true,
+      fuzzMeta: { safeToImportInSandbox: true, fuzzCandidates: ['runSandboxedPropertyFuzz'] },
+    },
+  ]);
+  assert.equal(sfFindings.length, 0);
+
+  // AUD-645 & AUD-646: thenable without .catch() and fs.readFileSync(fd) / fsPromises.readFile(handle) do not emit false errors
+  const dir = mkTmp('w3f1-fuzz-');
+  const dataFile = path.join(dir, 'sample.txt');
+  fs.writeFileSync(dataFile, 'hello', 'utf8');
+  const modFile = path.join(dir, 'safe-mod.mjs');
+  fs.writeFileSync(
+    modFile,
+    `import fs from 'node:fs';
+import fsPromises from 'node:fs/promises';
+export function returnThenable(x) {
+  if (typeof x !== 'string') return null;
+  return { then(resolve) { resolve(x.length); } };
+}
+export async function readViaFdAndHandle(x) {
+  if (typeof x !== 'string') return null;
+  const fd = fs.openSync(${JSON.stringify(dataFile)}, 'r');
+  try { fs.readFileSync(fd, 'utf8'); } finally { fs.closeSync(fd); }
+  const handle = await fsPromises.open(${JSON.stringify(dataFile)}, 'r');
+  try { await fsPromises.readFile(handle, 'utf8'); } finally { await handle.close(); }
+  return true;
+}
+`,
+    'utf8'
+  );
+  const item = auditFileItem({
+    relPath: 'safe-mod.mjs',
+    file: modFile,
+    ext: '.mjs',
+    language: 'javascript',
+    text: fs.readFileSync(modFile, 'utf8'),
+    fuzzEnabled: true,
+  });
+  const fuzzRes = await runSandboxedPropertyFuzz([item]);
+  assert.equal(
+    fuzzRes.some((f) => f.ruleId === 'FUZZ_UNHANDLED_TYPE_ERROR' || f.ruleId === 'FUZZ_WORKER_CRASH'),
+    false,
+    `Unexpected fuzz errors: ${JSON.stringify(fuzzRes)}`
+  );
+
+  // AUD-516 & AUD-517 source-level behavioral sanity checks
+  const sfSrc = fs.readFileSync(sfPath, 'utf8');
+  assert.match(sfSrc, /try\s*\{\s*port\.postMessage\(\{\s*id,\s*cmd,\s*payload\s*\}\)/);
+  assert.match(sfSrc, /if\s*\(phaseAReduced\)/);
+});
+
+test('AUD-455/456: native-runners filters oxlint errors before slicing and parses tsc paths with parentheses', async () => {
+  const dir = mkTmp('w3f1-nat-');
+  const warnings = Array.from({ length: 35 }, (_, i) => ({
+    severity: 'warning',
+    code: `W${i}`,
+    filename: 'src/a.ts',
+    message: 'warn',
+    labels: [{ span: { line: 1 } }],
+  }));
+  const oxlintPayload = JSON.stringify({
+    diagnostics: [
+      ...warnings,
+      { severity: 'error', code: 'no-undef', filename: 'src/b.ts', message: 'real err', labels: [{ span: { line: 12 } }] },
+    ],
+  });
+  const tscStdout = 'src/app/(auth)/login.tsx(19,5): error TS2322: Type string is not assignable\n';
+
+  const mockExecFile = (cmd, args, opts, cb) => {
+    const callback = typeof opts === 'function' ? opts : cb;
+    const c = String(cmd || '').toLowerCase();
+    if (c.includes('oxlint')) {
+      return callback(null, oxlintPayload, '');
+    }
+    if (c.includes('tsc')) {
+      const err = new Error('tsc failed');
+      err.code = 1;
+      err.stdout = tscStdout;
+      err.stderr = '';
+      return callback(err, tscStdout, '');
+    }
+    const missing = new Error('ENOENT');
+    missing.code = 'ENOENT';
+    return callback(missing);
+  };
+
+  const res = await runNativeCheckers({
+    rootDir: dir,
+    stack: { languages: ['typescript'] },
+    manifests: { tsconfigPaths: [path.join(dir, 'tsconfig.json')] },
+    files: [],
+    execFileImpl: mockExecFile,
+  });
+
+  const oxlintErr = res.findings.find((f) => f.ruleId === 'OXLINT_no_undef');
+  assert.ok(oxlintErr, 'Oxlint error after 35 warnings must not be truncated');
+  assert.equal(oxlintErr.line, 12);
+
+  const tscErr = res.findings.find((f) => f.ruleId === 'TSC_TS2322');
+  assert.ok(tscErr, 'tsc path with parentheses must match');
+  assert.equal(tscErr.file, 'src/app/(auth)/login.tsx');
+  assert.equal(tscErr.line, 19);
 });

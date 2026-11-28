@@ -187,8 +187,8 @@ export async function runNativeCheckers(opts = {}) {
       tools.push({ tool: 'oxlint', exitCode: r.code });
       try {
         const parsed = JSON.parse(r.stdout || '{}');
-        for (const d of (parsed.diagnostics || []).slice(0, 30)) {
-          if (d.severity !== 'error' && d.severity !== 'deny') continue;
+        const errDiags = (parsed.diagnostics || []).filter((d) => d?.severity === 'error' || d?.severity === 'deny');
+        for (const d of errDiags.slice(0, 30)) {
           findings.push({
             tier: 'NATIVE',
             ruleId: `OXLINT_${String(d.code || 'ERROR').replace(/[^A-Za-z0-9_]/g, '_')}`,
@@ -239,7 +239,7 @@ export async function runNativeCheckers(opts = {}) {
         tools.push({ tool: 'tsc', exitCode: r.code });
         if (r.code !== 0) {
           for (const line of `${r.stdout}\n${r.stderr}`.split(/\r?\n/).slice(0, 25)) {
-            const m = line.match(/^([^(]+)\((\d+),\d+\):\s*error\s+(TS\d+):\s*(.+)/);
+            const m = line.match(/^(.+?)\((\d+),\d+\):\s*error\s+(TS\d+):\s*(.+)/);
             if (m) {
               findings.push({
                 tier: 'NATIVE',

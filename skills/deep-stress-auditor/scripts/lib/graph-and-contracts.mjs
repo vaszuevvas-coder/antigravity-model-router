@@ -310,10 +310,24 @@ function matchBackendRoute(frontRoute, backendEntries) {
   const cleanFront = frontRoute.split('?')[0];
   for (const br of backendEntries) {
     if (br.isPrefix && cleanFront.startsWith(br.route)) return true;
-    const normBackend = br.route.replace(/:[A-Za-z0-9_]+|\{[A-Za-z0-9_]+\}|\*/g, '[^/]+');
     if (br.route === cleanFront) return true;
+    let pattern = String(br.route || '');
+    const tokens = [];
+    const pushTok = (rxFrag) => {
+      const idx = tokens.length;
+      tokens.push(rxFrag);
+      return `__DSA_ROUTE_TOK_${idx}__`;
+    };
+    pattern = pattern
+      .replace(/\/\[\[\.\.\.[^\]]+\]\]/g, () => pushTok('(?:/.*)?'))
+      .replace(/\[\[\.\.\.[^\]]+\]\]/g, () => pushTok('.*'))
+      .replace(/\[\.\.\.[^\]]+\]/g, () => pushTok('.+'))
+      .replace(/\[[^\]]+\]/g, () => pushTok('[^/]+'))
+      .replace(/:[A-Za-z0-9_]+|\{[A-Za-z0-9_]+\}|\*/g, () => pushTok('[^/]+'));
+    pattern = pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    pattern = pattern.replace(/__DSA_ROUTE_TOK_(\d+)__/g, (_, i) => tokens[Number(i)]);
     try {
-      const re = new RegExp(`^${normBackend}/?$`);
+      const re = new RegExp(`^${pattern}/?$`);
       if (re.test(cleanFront)) return true;
     } catch {}
     // Fastify/Express sub-router relative prefix match if route ends with /
@@ -612,8 +626,16 @@ export function analyzeCrossFileAndContracts({ rootDir, dirEntriesCache, manifes
     .join('\n');
   const htmlRawText = fileResults
     .filter((f) => f.ext === '.html' || f.ext === '.htm')
-    .map((f) => `${f.relPath} `)
-    .join('\n');
+    .map((f) => {
+      try {
+        const content = f.file && existsSync(f.file) ? readFileSync(f.file, 'utf8') : '';
+        return `${f.relPath}\n${content}`;
+      } catch {
+        return `${f.relPath} `;
+      }
+    })
+    .join('\n')
+    .toLowerCase();
 
   for (const fr of fileResults) {
     if (fr.isTestFile) continue;
@@ -864,6 +886,39 @@ export function detectShallowPassThroughModule(content = '', relPath = '') {
   while ((m = arrowExportRe.exec(text)) !== null) {
     const body = m[3] !== undefined ? m[3] : m[4];
     parsedExports.push({ name: m[1], isPassThrough: checkPassThroughBody(m[2], body, m[3] === undefined) });
+  }
+
+  const matchedNames = new Set(parsedExports.map((e) => e.name));
+  if (/\bexport\s+default\b/.test(text) && !matchedNames.has('default')) {
+    matchedNames.add('default');
+    parsedExports.push({ name: 'default', isPassThrough: false });
+  }
+  const anyExportFnRe = /\bexport\s+(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\b/g;
+  while ((m = anyExportFnRe.exec(text)) !== null) {
+    if (!matchedNames.has(m[1])) {
+      matchedNames.add(m[1]);
+      parsedExports.push({ name: m[1], isPassThrough: false });
+    }
+  }
+  const anyExportVarRe = /\bexport\s+(?:const|let|var)\s+([A-Za-z_$][\w$]*)\b/g;
+  while ((m = anyExportVarRe.exec(text)) !== null) {
+    if (!matchedNames.has(m[1])) {
+      matchedNames.add(m[1]);
+      parsedExports.push({ name: m[1], isPassThrough: false });
+    }
+  }
+  const namedExportListRe = /\bexport\s*\{([^}]+)\}(?!\s*from\b)/g;
+  while ((m = namedExportListRe.exec(text)) !== null) {
+    for (const part of m[1].split(',')) {
+      const cleanPart = part.trim();
+      if (!cleanPart) continue;
+      const asParts = cleanPart.split(/\s+as\s+/i);
+      const expName = (asParts[1] || asParts[0]).trim();
+      if (expName && !matchedNames.has(expName)) {
+        matchedNames.add(expName);
+        parsedExports.push({ name: expName, isPassThrough: false });
+      }
+    }
   }
 
   if (parsedExports.length < 2) {

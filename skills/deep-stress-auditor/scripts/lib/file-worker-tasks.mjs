@@ -29,7 +29,7 @@ const DANGEROUS_REDOS_PATTERNS = [
   /\([^)]*[+*][^)]*\)[+*]/,
   /\([^)]*\|[^)]*\)[+*]/,
   /\(\.\*[^)]*\)[+*{]/,
-  /\[[^\]]+\][+*][^/]*\1|\(\[[^\]]+\][+*]\)[+*]/,
+  /(\[[^\]]+\])[+*][^/]*\1|\(\[[^\]]+\][+*]\)[+*]/,
 ];
 
 function isSuspiciousRedosPattern(pattern) {
@@ -344,6 +344,31 @@ function stripStringsAndRegexesPreservingLines(codeNoComments, language = 'javas
       out += '`';
       continue;
     }
+    if (language === 'csharp' && ch === '@' && codeNoComments[i + 1] === '"') {
+      out += '@"';
+      i += 2;
+      while (i < n) {
+        const c = codeNoComments[i];
+        if (c === '"' && codeNoComments[i + 1] === '"') {
+          i += 2;
+          continue;
+        }
+        if (c === '\n') out += '\n';
+        i++;
+        if (c === '"') break;
+      }
+      out += '"';
+      continue;
+    }
+    if (language === 'c_cpp' && ch === "'") {
+      const prevSlice = codeNoComments.slice(Math.max(0, i - 32), i);
+      const nextCh = codeNoComments[i + 1] || '';
+      if (/(?:^|[^A-Za-z0-9_])(?:0[xX][0-9A-Fa-f']+|[0-9][0-9']*)$/.test(prevSlice) && /[0-9A-Fa-f]/.test(nextCh)) {
+        out += ch;
+        i++;
+        continue;
+      }
+    }
     if (ch === '"' || ch === "'" || ch === '`') {
       const q = ch;
       out += q;
@@ -351,10 +376,25 @@ function stripStringsAndRegexesPreservingLines(codeNoComments, language = 'javas
       while (i < n) {
         const c = codeNoComments[i];
         if (c === '\\' && i + 1 < n) {
+          if (codeNoComments[i + 1] === '\n') {
+            out += '\n';
+            i += 2;
+            continue;
+          }
+          if (codeNoComments[i + 1] === '\r' && codeNoComments[i + 2] === '\n') {
+            out += '\n';
+            i += 3;
+            continue;
+          }
           i += 2;
           continue;
         }
-        if (c === '\n') out += '\n';
+        if (c === '\n') {
+          out += '\n';
+          i++;
+          if (q === "'" || q === '"') break;
+          continue;
+        }
         i++;
         if (c === q) break;
       }
@@ -2436,25 +2476,26 @@ export function auditFileItem(item) {
   const relPath = item.relPath || '';
   const ext = (item.ext || extname(relPath)).toLowerCase();
   const text = String(item.text || '');
+  const normItem = { ...item, relPath, ext, text };
   const fuzzEnabled = Boolean(item.fuzzEnabled);
 
   // [T1] Encoding, BOM & config checks
-  checkConfigAndEncoding(item, findings);
+  checkConfigAndEncoding(normItem, findings);
 
   let syntaxOk = true;
   let needsSubprocessCheck = false;
   if (SCRIPT_CHECK_EXTS.has(ext) || ext === '.jsx' || ext === '.tsx') {
-    const syn = checkJsTsSyntax(item.file || relPath, ext, text, findings, relPath);
+    const syn = checkJsTsSyntax(normItem.file || relPath, ext, text, findings, relPath);
     syntaxOk = syn.syntaxOk;
     needsSubprocessCheck = syn.needsSubprocessCheck;
   } else if (ext === '.html' || ext === '.htm') {
     checkHtmlSyntax(relPath, text, findings);
   }
 
-  const cleanCode = maskCommentsPreservingLines(text, item.language);
+  const cleanCode = maskCommentsPreservingLines(text, normItem.language);
 
-  if (['go', 'rust', 'c_cpp', 'csharp', 'java'].includes(item.language) && !item.isTestFile) {
-    const stripped = stripStringsAndRegexesPreservingLines(cleanCode, item.language);
+  if (['go', 'rust', 'c_cpp', 'csharp', 'java'].includes(normItem.language) && !normItem.isTestFile) {
+    const stripped = stripStringsAndRegexesPreservingLines(cleanCode, normItem.language);
     checkBracketBalance(relPath, stripped, findings);
   }
 
@@ -2468,27 +2509,27 @@ export function auditFileItem(item) {
   };
   if (JS_TS_EXTS.has(ext)) {
     graphMeta = extractJsTsImportsAndExports(relPath, cleanCode, findings);
-  } else if (item.language === 'python') {
+  } else if (normItem.language === 'python') {
     graphMeta = extractPythonMeta(cleanCode);
   }
 
   // [T3] Secrets, Env Vars, ReDoS & Intra-procedural Source->Sink Taint
-  const envVars = scanSecretsAndEnv(item, cleanCode, findings);
-  scanRedos(item, cleanCode, fuzzEnabled, findings);
-  if (['javascript', 'typescript', 'python', 'go'].includes(item.language)) {
-    scanTaintAndSecurity(item, cleanCode, findings);
+  const envVars = scanSecretsAndEnv(normItem, cleanCode, findings);
+  scanRedos(normItem, cleanCode, fuzzEnabled, findings);
+  if (['javascript', 'typescript', 'python', 'go'].includes(normItem.language)) {
+    scanTaintAndSecurity(normItem, cleanCode, findings);
   }
 
   // [T4] Concurrency, Async & Resource Leaks
-  const concurrencyMeta = ['javascript', 'typescript', 'python', 'go'].includes(item.language)
-    ? scanConcurrencyAndLeaks(item, cleanCode, graphMeta.asyncFunctions, findings)
+  const concurrencyMeta = ['javascript', 'typescript', 'python', 'go'].includes(normItem.language)
+    ? scanConcurrencyAndLeaks(normItem, cleanCode, graphMeta.asyncFunctions, findings)
     : { bareCalls: [] };
 
   // [T5] UI-API & DOM signals
-  const uiApi = extractUiApiSignals(item, cleanCode);
+  const uiApi = extractUiApiSignals(normItem, cleanCode);
 
   // [T6] Sandbox fuzz eligibility
-  const fuzzMeta = detectSafeSandboxFuzzCandidates(item, cleanCode, graphMeta.exports);
+  const fuzzMeta = detectSafeSandboxFuzzCandidates(normItem, cleanCode, graphMeta.exports);
 
   return {
     relPath,

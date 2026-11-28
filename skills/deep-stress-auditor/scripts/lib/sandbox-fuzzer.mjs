@@ -110,7 +110,11 @@ class IsolatedFuzzWorker {
       this.activeCall = { worker: w, settle };
       port.on('message', onMsg);
       if (typeof port.unref === 'function') port.unref();
-      port.postMessage({ id, cmd, payload });
+      try {
+        port.postMessage({ id, cmd, payload });
+      } catch (postErr) {
+        settle({ timedOut: false, ok: false, error: String(postErr?.message || postErr) });
+      }
     });
   }
 
@@ -155,6 +159,7 @@ async function minimizeFailingStringPayload(runner, file, fnName, rawStr, maxDur
     let chunks = lines;
     let n = 2;
     let guard = 0;
+    let phaseAReduced = false;
     while (chunks.length >= 2 && guard++ < 40 && withinBudget()) {
       if (n > chunks.length) n = chunks.length;
       const stepSize = Math.max(1, Math.ceil(chunks.length / n));
@@ -165,6 +170,7 @@ async function minimizeFailingStringPayload(runner, file, fnName, rawStr, maxDur
           chunks = sub;
           n = Math.max(2, n - 1);
           reduced = true;
+          phaseAReduced = true;
           break;
         }
       }
@@ -175,6 +181,7 @@ async function minimizeFailingStringPayload(runner, file, fnName, rawStr, maxDur
           chunks = comp;
           n = Math.max(2, n - 1);
           reduced = true;
+          phaseAReduced = true;
           break;
         }
       }
@@ -182,7 +189,9 @@ async function minimizeFailingStringPayload(runner, file, fnName, rawStr, maxDur
       if (n < chunks.length) n = Math.min(chunks.length, n * 2);
       else break;
     }
-    current = chunks.join('\n');
+    if (phaseAReduced) {
+      current = chunks.join('\n');
+    }
   }
 
   // Phase B: char-chunk minimization when string is still > 24 chars
@@ -190,6 +199,7 @@ async function minimizeFailingStringPayload(runner, file, fnName, rawStr, maxDur
     let chars = Array.from(current);
     let n = 2;
     let guard = 0;
+    let phaseBReduced = false;
     while (chars.length >= 4 && guard++ < 40 && withinBudget()) {
       if (n > chars.length) n = chars.length;
       const stepSize = Math.max(1, Math.ceil(chars.length / n));
@@ -200,6 +210,7 @@ async function minimizeFailingStringPayload(runner, file, fnName, rawStr, maxDur
           chars = sub;
           n = Math.max(2, n - 1);
           reduced = true;
+          phaseBReduced = true;
           break;
         }
       }
@@ -210,6 +221,7 @@ async function minimizeFailingStringPayload(runner, file, fnName, rawStr, maxDur
             chars = comp;
             n = Math.max(2, n - 1);
             reduced = true;
+            phaseBReduced = true;
             break;
           }
         }
@@ -218,7 +230,9 @@ async function minimizeFailingStringPayload(runner, file, fnName, rawStr, maxDur
       if (n < chars.length) n = Math.min(chars.length, n * 2);
       else break;
     }
-    current = chars.join('');
+    if (phaseBReduced) {
+      current = chars.join('');
+    }
   }
 
   // Also ensure ddmin-runner helper works cleanly for structural array baseline
@@ -238,7 +252,7 @@ export async function runSandboxedPropertyFuzz(fileResults, { maxModules = 80, t
         return false;
       }
       const norm = String(f.relPath || f.file || '').replace(/\\/g, '/').toLowerCase();
-      if (norm.endsWith('/fuzz-worker.mjs') || norm.endsWith('/sandbox-fuzzer.mjs')) return false;
+      if (/(?:^|\/)(?:fuzz-worker|sandbox-fuzzer)\.mjs$/.test(norm)) return false;
       return true;
     })
     .slice(0, maxModules);

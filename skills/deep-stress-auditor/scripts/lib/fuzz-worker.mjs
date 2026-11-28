@@ -102,6 +102,8 @@ function installZeroMutationSandbox() {
     (Buffer.isBuffer(p) && p.length > 0 && !p.includes(0)) ||
     (p instanceof URL && p.protocol === 'file:' && !p.pathname.includes('%00'))
   );
+  const isValidFd = (p) => typeof p === 'number' && Number.isInteger(p) && p >= 0;
+  const isValidFileHandle = (p) => Boolean(p && typeof p === 'object' && typeof p.fd === 'number' && Number.isInteger(p.fd) && p.fd >= 0);
   const assertValidFsPathArg = (p) => {
     if (!isValidFsPathArg(p)) {
       const err = new TypeError('The "path" argument must be a non-empty string, Buffer, or file URL without null bytes');
@@ -113,6 +115,9 @@ function installZeroMutationSandbox() {
     if (typeof fs[m] === 'function') {
       const origFn = fs[m].bind(fs);
       fs[m] = (pathArg, ...rest) => {
+        if (m === 'readFileSync' && isValidFd(pathArg)) {
+          return origFn(pathArg, ...rest);
+        }
         assertValidFsPathArg(pathArg);
         return origFn(pathArg, ...rest);
       };
@@ -129,6 +134,9 @@ function installZeroMutationSandbox() {
     if (typeof fsPromises[m] === 'function') {
       const origAsyncFn = fsPromises[m].bind(fsPromises);
       fsPromises[m] = async (pathArg, ...rest) => {
+        if (m === 'readFile' && isValidFileHandle(pathArg)) {
+          return origAsyncFn(pathArg, ...rest);
+        }
         assertValidFsPathArg(pathArg);
         return origAsyncFn(pathArg, ...rest);
       };
@@ -297,7 +305,11 @@ async function invokeWithTimeoutCheck(fn, arg, asyncTimeoutMs = 80) {
   try {
     const out = fn(arg);
     if (out && typeof out.then === 'function') {
-      out.catch(() => {});
+      if (typeof out.catch === 'function') {
+        out.catch(() => {});
+      } else {
+        Promise.resolve(out).catch(() => {});
+      }
       let timer;
       const timeoutPromise = new Promise((_, reject) => {
         timer = origSetTimeout(() => {
