@@ -164,3 +164,75 @@ test('3. Cross-Repo Federation links frontend <-> backend and serves federated r
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 }); } catch {}
   }
 });
+
+test('4. AUD-042, AUD-040, AUD-039, AUD-041: json_fallback latch, write error propagation, victory IDs & episode uniqueness', () => {
+  const tmpDir = makeTempDir('amr-sqlite-p1-');
+  const dbPath = path.join(tmpDir, 'hub.sqlite');
+  const wsA = path.join(tmpDir, 'ws-a');
+  const wsB = path.join(tmpDir, 'ws-b');
+  fs.mkdirSync(wsA, { recursive: true });
+  fs.mkdirSync(wsB, { recursive: true });
+
+  const fbHub = new SqliteKnowledgeHub({ dbPath });
+  const sqlHub = new SqliteKnowledgeHub({ dbPath: path.join(tmpDir, 'main.sqlite') });
+  try {
+    // AUD-042: setting backend='json_fallback' latches and writes to .fallback.json without reopening SQLite
+    fbHub.backend = 'json_fallback';
+    fbHub.db = null;
+    const ccr = fbHub.storeCcrBlob({ text: 'alpha\nbeta\ngamma', workspaceRoot: wsA });
+    assert.equal(ccr.ok, true);
+    assert.equal(fbHub.backend, 'json_fallback');
+    assert.equal(fbHub.db, null);
+    assert.equal(fs.existsSync(`${dbPath}.fallback.json`), true);
+
+    const vrFb = fbHub.recordVictoryRecipe({ workspaceRoot: wsA, errorExcerpt: 'TypeError: x', fixSummary: 'Check x' });
+    assert.equal(vrFb.ok, true);
+    assert.equal(fbHub.backend, 'json_fallback');
+
+    // AUD-040: all 12 fallback write methods return ok:false when _updateFallbackDoc fails
+    const failHub = new SqliteKnowledgeHub({ dbPath: path.join(tmpDir, 'fail.sqlite'), forceFallback: true });
+    failHub._updateFallbackDoc = () => false;
+    assert.equal(failHub.saveRepairKvBuckets(wsA, new Map([['b1', ['fact']]])).ok, false);
+    assert.equal(failHub.saveAstMetaBatch(wsA, [{ relPath: 'a.mjs', sha1: '1'.repeat(40), symbolsWithRanges: [] }]).ok, false);
+    assert.equal(failHub.recordVictoryRecipe({ workspaceRoot: wsA, errorExcerpt: 'Err1', fixSummary: 'Fix1' }).ok, false);
+    assert.equal(failHub.clearVictoryRecipes(wsA).ok, false);
+    assert.equal(failHub.setFederatedWorkspaces(wsA, [wsB]).ok, false);
+    assert.equal(failHub.recordInstinct({ workspaceRoot: wsA, pattern: 'Always guard null options safely' }).ok, false);
+    assert.equal(failHub.markInstinctPromoted({ id: 'abc', skillSlug: 'test-skill', workspaceRoot: wsA }).ok, false);
+    assert.equal(failHub.deleteInstinct({ id: 'abc', workspaceRoot: wsA }).ok, false);
+    assert.equal(failHub.decayInstincts({ workspaceRoot: wsA }).ok, false);
+    assert.equal(failHub.storeCcrBlob({ text: 'hello world', workspaceRoot: wsA }).ok, false);
+    assert.equal(failHub.pruneExpiredCcrBlobs().ok, false);
+    assert.equal(failHub.recordSessionEpisode({ workspaceRoot: wsA, title: 'Ep 1', summary: 'Done' }).ok, false);
+    failHub.close();
+
+    // AUD-039: two workspaces recording identical errorExcerpt + fixSummary must not collide on victory_recipes.id
+    const rA = sqlHub.recordVictoryRecipe({ workspaceRoot: wsA, errorExcerpt: 'SyntaxError: unexpected token', fixSummary: 'Fix syntax' });
+    const rB = sqlHub.recordVictoryRecipe({ workspaceRoot: wsB, errorExcerpt: 'SyntaxError: unexpected token', fixSummary: 'Fix syntax' });
+    assert.equal(rA.ok, true);
+    assert.equal(rB.ok, true);
+    assert.notEqual(rA.recipe.id, rB.recipe.id);
+    assert.equal(sqlHub.listVictoryRecipes(wsA).length, 1);
+    assert.equal(sqlHub.listVictoryRecipes(wsB).length, 1);
+
+    // AUD-041: two non-session episodes at identical nowMs must both succeed with distinct IDs
+    const fixedNow = 1790000000000;
+    const ep1 = sqlHub.recordSessionEpisode({ workspaceRoot: wsA, title: 'Same bugfix', kind: 'bugfix', summary: 'Fixed race', nowMs: fixedNow });
+    const ep2 = sqlHub.recordSessionEpisode({ workspaceRoot: wsA, title: 'Same bugfix', kind: 'bugfix', summary: 'Fixed race', nowMs: fixedNow });
+    assert.equal(ep1.ok, true);
+    assert.equal(ep2.ok, true);
+    assert.notEqual(ep1.id, ep2.id);
+
+    // Repeated instinct & victory recipe increments cleanly inside transaction
+    const i1 = sqlHub.recordInstinct({ workspaceRoot: wsA, pattern: 'Always run targeted unit tests first', nowMs: fixedNow });
+    const i2 = sqlHub.recordInstinct({ workspaceRoot: wsA, pattern: 'Always run targeted unit tests first', nowMs: fixedNow + 10 });
+    assert.equal(i1.ok, true);
+    assert.equal(i2.ok, true);
+    assert.equal(i2.updated, true);
+    assert.equal(i2.evidenceCount, 2);
+  } finally {
+    fbHub.close();
+    sqlHub.close();
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 }); } catch {}
+  }
+});

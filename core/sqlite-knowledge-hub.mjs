@@ -6,7 +6,7 @@
  *   3. Cross-Repo Federation (`repo_federation`): links companion repositories (e.g. frontend <-> backend) for federated search.
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,6 +42,8 @@ const UNSAFE_KEYS = new Set([
   '__lookupGetter__',
   '__lookupSetter__',
 ]);
+
+let episodeIdSeq = 0;
 
 function asObj(val) {
   return val && typeof val === 'object' && !Array.isArray(val) ? val : {};
@@ -105,7 +107,8 @@ export class SqliteKnowledgeHub {
     this.maxBucketsPerWs = clampInt(safeOpts.maxBucketsPerWs, 2, 100, 24);
     this.maxInstinctsPerWs = clampInt(safeOpts.maxInstinctsPerWs, 10, 500, 80);
     this.db = null;
-    this.backend = DatabaseSyncCtor ? 'sqlite_wal' : 'json_fallback';
+    this._forceFallback = Boolean(safeOpts.forceFallback) || !DatabaseSyncCtor;
+    this.backend = this._forceFallback ? 'json_fallback' : 'sqlite_wal';
     this._closed = false;
   }
 
@@ -119,6 +122,9 @@ export class SqliteKnowledgeHub {
       }
       this.dbPath = nextDb;
       this.jsonFallbackPath = `${nextDb}.fallback.json`;
+      if (!this._forceFallback && DatabaseSyncCtor) {
+        this.backend = 'sqlite_wal';
+      }
     }
   }
 
@@ -126,7 +132,7 @@ export class SqliteKnowledgeHub {
     this._syncDefaultPathIfNeeded();
     if (this._closed) this._closed = false;
     if (this.db) return this.db;
-    if (!DatabaseSyncCtor) {
+    if (!DatabaseSyncCtor || this._forceFallback || this.backend === 'json_fallback') {
       this.backend = 'json_fallback';
       return null;
     }
@@ -360,7 +366,7 @@ export class SqliteKnowledgeHub {
       }
     }
 
-    this._updateFallbackDoc((doc) => {
+    const persisted = this._updateFallbackDoc((doc) => {
       if (!doc.repairBuckets[wsKey] || typeof doc.repairBuckets[wsKey] !== 'object' || Array.isArray(doc.repairBuckets[wsKey])) {
         doc.repairBuckets[wsKey] = {};
       }
@@ -370,6 +376,7 @@ export class SqliteKnowledgeHub {
       }
       return doc;
     });
+    if (!persisted) return { ok: false, savedBuckets: 0 };
     return { ok: true, savedBuckets: matched.length };
   }
 
@@ -471,7 +478,7 @@ export class SqliteKnowledgeHub {
       }
     }
 
-    this._updateFallbackDoc((doc) => {
+    const persisted = this._updateFallbackDoc((doc) => {
       if (!doc.astMeta[wsKey] || typeof doc.astMeta[wsKey] !== 'object' || Array.isArray(doc.astMeta[wsKey])) {
         doc.astMeta[wsKey] = {};
       }
@@ -480,6 +487,7 @@ export class SqliteKnowledgeHub {
       }
       return doc;
     });
+    if (!persisted) return { ok: false, saved: 0 };
     return { ok: true, saved: cleanRows.length };
   }
 
@@ -539,43 +547,60 @@ export class SqliteKnowledgeHub {
       .slice(0, 16);
     const stems = extractSearchStems(`${rawErr} ${rawFix}`, touchedFiles);
     const now = Date.now();
-    const id = `vr_${normKey}`;
+    const id = `vr_${createHash('sha1').update(`${wsKey}|${normKey}`).digest('hex').slice(0, 16)}`;
 
     const db = this._ensureDb();
     if (db) {
       try {
-        const existing = db
-          .prepare('SELECT id, hits FROM victory_recipes WHERE ws_key = ? AND norm_key = ? LIMIT 1')
-          .get(wsKey, normKey);
-        if (existing) {
-          db.prepare('UPDATE victory_recipes SET fix_summary = ?, touched_files_json = ?, stems_json = ?, hits = hits + 1, updated_at = ? WHERE id = ?')
-            .run(rawFix || rawErr, JSON.stringify(touchedFiles), JSON.stringify(stems), now, existing.id);
-        } else {
-          db.prepare(`
-            INSERT INTO victory_recipes (id, ws_key, norm_key, error_excerpt, touched_files_json, fix_summary, stems_json, hits, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
-          `).run(id, wsKey, normKey, rawErr, JSON.stringify(touchedFiles), rawFix || rawErr, JSON.stringify(stems), now);
+        let outId = id;
+        db.exec('BEGIN IMMEDIATE;');
+        try {
+          const existing = db
+            .prepare('SELECT id, hits FROM victory_recipes WHERE ws_key = ? AND norm_key = ? LIMIT 1')
+            .get(wsKey, normKey);
+          if (existing) {
+            outId = String(existing.id || id);
+            db.prepare('UPDATE victory_recipes SET fix_summary = ?, touched_files_json = ?, stems_json = ?, hits = hits + 1, updated_at = ? WHERE id = ?')
+              .run(rawFix || rawErr, JSON.stringify(touchedFiles), JSON.stringify(stems), now, outId);
+          } else {
+            db.prepare(`
+              INSERT INTO victory_recipes (id, ws_key, norm_key, error_excerpt, touched_files_json, fix_summary, stems_json, hits, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+              ON CONFLICT(id) DO UPDATE SET
+                fix_summary = excluded.fix_summary,
+                touched_files_json = excluded.touched_files_json,
+                stems_json = excluded.stems_json,
+                hits = victory_recipes.hits + 1,
+                updated_at = excluded.updated_at
+            `).run(id, wsKey, normKey, rawErr, JSON.stringify(touchedFiles), rawFix || rawErr, JSON.stringify(stems), now);
 
-          db.prepare(`
-            DELETE FROM victory_recipes
-            WHERE ws_key = ? AND id NOT IN (
-              SELECT id FROM victory_recipes WHERE ws_key = ? ORDER BY updated_at DESC LIMIT ?
-            )
-          `).run(wsKey, wsKey, this.maxRecipesPerWs);
+            db.prepare(`
+              DELETE FROM victory_recipes
+              WHERE ws_key = ? AND id NOT IN (
+                SELECT id FROM victory_recipes WHERE ws_key = ? ORDER BY updated_at DESC LIMIT ?
+              )
+            `).run(wsKey, wsKey, this.maxRecipesPerWs);
+          }
+          db.exec('COMMIT;');
+        } catch (err) {
+          try { db.exec('ROLLBACK;'); } catch {}
+          throw err;
         }
         return {
           ok: true,
-          recipe: { id, errorExcerpt: rawErr, touchedFiles, fixSummary: rawFix || rawErr, updatedAt: new Date(now).toISOString() },
+          recipe: { id: outId, errorExcerpt: rawErr, touchedFiles, fixSummary: rawFix || rawErr, updatedAt: new Date(now).toISOString() },
         };
       } catch {
         return { ok: false, error: 'SQLite error' };
       }
     }
 
-    this._updateFallbackDoc((doc) => {
+    let outId = id;
+    const persisted = this._updateFallbackDoc((doc) => {
       const list = Array.isArray(doc.victoryRecipes[wsKey]) ? [...doc.victoryRecipes[wsKey]] : [];
       const found = list.find((r) => r.normKey === normKey);
       if (found) {
+        outId = String(found.id || id);
         found.fixSummary = rawFix || rawErr;
         found.touchedFiles = touchedFiles;
         found.stems = stems;
@@ -596,9 +621,10 @@ export class SqliteKnowledgeHub {
       doc.victoryRecipes[wsKey] = list.slice(0, this.maxRecipesPerWs);
       return doc;
     });
+    if (!persisted) return { ok: false, error: 'fallback_write_error' };
     return {
       ok: true,
-      recipe: { id, errorExcerpt: rawErr, touchedFiles, fixSummary: rawFix || rawErr, updatedAt: new Date(now).toISOString() },
+      recipe: { id: outId, errorExcerpt: rawErr, touchedFiles, fixSummary: rawFix || rawErr, updatedAt: new Date(now).toISOString() },
     };
   }
 
@@ -655,11 +681,12 @@ export class SqliteKnowledgeHub {
     }
 
     let prev = 0;
-    this._updateFallbackDoc((doc) => {
+    const persisted = this._updateFallbackDoc((doc) => {
       prev = Array.isArray(doc.victoryRecipes[wsKey]) ? doc.victoryRecipes[wsKey].length : 0;
       delete doc.victoryRecipes[wsKey];
       return doc;
     });
+    if (!persisted) return { ok: false, removed: 0 };
     return { ok: true, removed: prev };
   }
 
@@ -757,10 +784,11 @@ export class SqliteKnowledgeHub {
       }
     }
 
-    this._updateFallbackDoc((doc) => {
+    const persisted = this._updateFallbackDoc((doc) => {
       doc.federation[primaryKey] = cleanPeers;
       return doc;
     });
+    if (!persisted) return { ok: false, peers: [] };
     return { ok: true, peers: cleanPeers };
   }
 
@@ -931,66 +959,82 @@ export class SqliteKnowledgeHub {
     const db = this._ensureDb();
     if (db) {
       try {
-        const existing = db
-          .prepare('SELECT id, confidence, evidence_count, promoted_skill, created_at, updated_at FROM project_instincts WHERE ws_key = ? AND norm_key = ?')
-          .get(wsKey, normKey);
-        if (existing) {
-          const decayedPrev = existing.promoted_skill
-            ? Number(existing.confidence || 0.35)
-            : this._computeDecayedConfidence(existing.confidence, existing.updated_at, now);
-          const nextConf = Number(Math.min(0.95, decayedPrev + stepDelta).toFixed(4));
-          const nextEvidence = Number(existing.evidence_count || 1) + 1;
-          db.prepare(
-            'UPDATE project_instincts SET pattern = ?, category = ?, confidence = ?, evidence_count = ?, stems_json = ?, updated_at = ? WHERE id = ?'
-          ).run(cleanPattern, cleanCategory, nextConf, nextEvidence, JSON.stringify(stems), now, existing.id);
-          const promotedSkill = asStr(existing.promoted_skill);
-          return {
-            ok: true,
-            id: asStr(existing.id),
-            wsKey,
-            pattern: cleanPattern,
-            category: cleanCategory,
-            confidence: nextConf,
-            effectiveConfidence: nextConf,
-            evidenceCount: nextEvidence,
-            promotedSkill,
-            readyForPromotion: !promotedSkill && nextConf >= 0.75 && nextEvidence >= 3,
-            updated: true,
-          };
+        let txRes = null;
+        db.exec('BEGIN IMMEDIATE;');
+        try {
+          const existing = db
+            .prepare('SELECT id, confidence, evidence_count, promoted_skill, created_at, updated_at FROM project_instincts WHERE ws_key = ? AND norm_key = ?')
+            .get(wsKey, normKey);
+          if (existing) {
+            const decayedPrev = existing.promoted_skill
+              ? Number(existing.confidence || 0.35)
+              : this._computeDecayedConfidence(existing.confidence, existing.updated_at, now);
+            const nextConf = Number(Math.min(0.95, decayedPrev + stepDelta).toFixed(4));
+            const nextEvidence = Number(existing.evidence_count || 1) + 1;
+            db.prepare(
+              'UPDATE project_instincts SET pattern = ?, category = ?, confidence = ?, evidence_count = ?, stems_json = ?, updated_at = ? WHERE id = ?'
+            ).run(cleanPattern, cleanCategory, nextConf, nextEvidence, JSON.stringify(stems), now, existing.id);
+            const promotedSkill = asStr(existing.promoted_skill);
+            txRes = {
+              ok: true,
+              id: asStr(existing.id),
+              wsKey,
+              pattern: cleanPattern,
+              category: cleanCategory,
+              confidence: nextConf,
+              effectiveConfidence: nextConf,
+              evidenceCount: nextEvidence,
+              promotedSkill,
+              readyForPromotion: !promotedSkill && nextConf >= 0.75 && nextEvidence >= 3,
+              updated: true,
+            };
+          } else {
+            db.prepare(`
+              INSERT INTO project_instincts (id, ws_key, norm_key, pattern, category, confidence, evidence_count, promoted_skill, stems_json, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, 1, '', ?, ?, ?)
+              ON CONFLICT(id) DO UPDATE SET
+                pattern = excluded.pattern,
+                category = excluded.category,
+                confidence = MIN(0.95, project_instincts.confidence + ?),
+                evidence_count = project_instincts.evidence_count + 1,
+                stems_json = excluded.stems_json,
+                updated_at = excluded.updated_at
+            `).run(id, wsKey, normKey, cleanPattern, cleanCategory, initConf, JSON.stringify(stems), now, now, stepDelta);
+
+            db.prepare(`
+              DELETE FROM project_instincts
+              WHERE ws_key = ? AND promoted_skill = '' AND id NOT IN (
+                SELECT id FROM project_instincts WHERE ws_key = ? ORDER BY promoted_skill != '' DESC, confidence DESC, updated_at DESC LIMIT ?
+              )
+            `).run(wsKey, wsKey, this.maxInstinctsPerWs);
+
+            txRes = {
+              ok: true,
+              id,
+              wsKey,
+              pattern: cleanPattern,
+              category: cleanCategory,
+              confidence: initConf,
+              effectiveConfidence: initConf,
+              evidenceCount: 1,
+              promotedSkill: '',
+              readyForPromotion: false,
+              updated: false,
+            };
+          }
+          db.exec('COMMIT;');
+        } catch (err) {
+          try { db.exec('ROLLBACK;'); } catch {}
+          throw err;
         }
-
-        db.prepare(`
-          INSERT INTO project_instincts (id, ws_key, norm_key, pattern, category, confidence, evidence_count, promoted_skill, stems_json, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, 1, '', ?, ?, ?)
-        `).run(id, wsKey, normKey, cleanPattern, cleanCategory, initConf, JSON.stringify(stems), now, now);
-
-        db.prepare(`
-          DELETE FROM project_instincts
-          WHERE ws_key = ? AND promoted_skill = '' AND id NOT IN (
-            SELECT id FROM project_instincts WHERE ws_key = ? ORDER BY promoted_skill != '' DESC, confidence DESC, updated_at DESC LIMIT ?
-          )
-        `).run(wsKey, wsKey, this.maxInstinctsPerWs);
-
-        return {
-          ok: true,
-          id,
-          wsKey,
-          pattern: cleanPattern,
-          category: cleanCategory,
-          confidence: initConf,
-          effectiveConfidence: initConf,
-          evidenceCount: 1,
-          promotedSkill: '',
-          readyForPromotion: false,
-          updated: false,
-        };
+        return txRes;
       } catch (err) {
         return { ok: false, error: err?.message || 'sqlite_instinct_error' };
       }
     }
 
     let outcome = null;
-    this._updateFallbackDoc((doc) => {
+    const persisted = this._updateFallbackDoc((doc) => {
       const list = Array.isArray(doc.projectInstincts[wsKey]) ? [...doc.projectInstincts[wsKey]] : [];
       const idx = list.findIndex((it) => it && it.normKey === normKey);
       if (idx !== -1) {
@@ -1058,6 +1102,7 @@ export class SqliteKnowledgeHub {
       };
       return doc;
     });
+    if (!persisted) return { ok: false, error: 'fallback_instinct_error' };
     return outcome || { ok: false, error: 'fallback_instinct_error' };
   }
 
@@ -1152,7 +1197,7 @@ export class SqliteKnowledgeHub {
     }
 
     let updated = false;
-    this._updateFallbackDoc((doc) => {
+    const persisted = this._updateFallbackDoc((doc) => {
       const keys = wsKey ? [wsKey] : Object.keys(doc.projectInstincts);
       for (const k of keys) {
         const arr = Array.isArray(doc.projectInstincts[k]) ? [...doc.projectInstincts[k]] : [];
@@ -1166,6 +1211,7 @@ export class SqliteKnowledgeHub {
       }
       return doc;
     });
+    if (!persisted) return { ok: false, id: cleanId, skillSlug: cleanSlug };
     return { ok: updated, id: cleanId, skillSlug: cleanSlug };
   }
 
@@ -1186,7 +1232,7 @@ export class SqliteKnowledgeHub {
       }
     }
     let deleted = false;
-    this._updateFallbackDoc((doc) => {
+    const persisted = this._updateFallbackDoc((doc) => {
       const keys = wsKey ? [wsKey] : Object.keys(doc.projectInstincts);
       for (const k of keys) {
         const arr = Array.isArray(doc.projectInstincts[k]) ? doc.projectInstincts[k] : [];
@@ -1199,6 +1245,7 @@ export class SqliteKnowledgeHub {
       }
       return doc;
     });
+    if (!persisted) return { ok: false, deleted: false, id: cleanId };
     return { ok: deleted, deleted, id: cleanId };
   }
 
@@ -1234,7 +1281,7 @@ export class SqliteKnowledgeHub {
       }
     }
 
-    this._updateFallbackDoc((doc) => {
+    const persisted = this._updateFallbackDoc((doc) => {
       const keys = wsKey ? [wsKey] : Object.keys(doc.projectInstincts);
       for (const k of keys) {
         const arr = Array.isArray(doc.projectInstincts[k]) ? doc.projectInstincts[k] : [];
@@ -1252,6 +1299,7 @@ export class SqliteKnowledgeHub {
       }
       return doc;
     });
+    if (!persisted) return { ok: false, removed: 0 };
     return { ok: true, removed };
   }
 
@@ -1339,7 +1387,7 @@ export class SqliteKnowledgeHub {
       }
     }
 
-    this._updateFallbackDoc((doc) => {
+    const persisted = this._updateFallbackDoc((doc) => {
       const map = asObj(doc.ccrBlobs);
       for (const [k, v] of Object.entries(map)) {
         if (!v || Number(v.expiresAt || 0) < now) delete map[k];
@@ -1369,6 +1417,7 @@ export class SqliteKnowledgeHub {
       doc.ccrBlobs = kept;
       return doc;
     });
+    if (!persisted) return { ok: false, error: 'fallback_ccr_store_error' };
     return { ok: true, hash, originalChars, originalLines, compressedChars: compChars, expiresAt };
   }
 
@@ -1559,7 +1608,7 @@ export class SqliteKnowledgeHub {
       }
     }
     let removed = 0;
-    this._updateFallbackDoc((doc) => {
+    const persisted = this._updateFallbackDoc((doc) => {
       const entries = Object.values(asObj(doc.ccrBlobs));
       const alive = entries
         .filter((e) => e && Number(e.expiresAt || 0) >= now)
@@ -1570,6 +1619,7 @@ export class SqliteKnowledgeHub {
       doc.ccrBlobs = kept;
       return doc;
     });
+    if (!persisted) return { ok: false, removed: 0 };
     return { ok: true, removed };
   }
 
@@ -1664,47 +1714,64 @@ export class SqliteKnowledgeHub {
     const estTokens = Math.max(12, Math.ceil((finalTitle.length + cleanSummary.length + decisionsJson.length) / 3.8));
     const seed = cleanConvo && cleanKind === 'session'
       ? `${wsKey}|session|${cleanConvo}`
-      : `${wsKey}|${cleanKind}|${cleanConvo}|${finalTitle}|${now}`;
+      : `${wsKey}|${cleanKind}|${cleanConvo}|${finalTitle}|${now}|${++episodeIdSeq}|${randomBytes(3).toString('hex')}`;
     const id = createHash('sha1').update(seed).digest('hex').slice(0, 16);
 
     const db = this._ensureDb();
     if (db) {
       try {
-        let existingId = '';
-        if (cleanConvo && cleanKind === 'session') {
-          const hit = db
-            .prepare("SELECT id FROM session_episodes WHERE ws_key = ? AND conversation_id = ? AND kind = 'session' LIMIT 1")
-            .get(wsKey, cleanConvo);
-          if (hit?.id) existingId = asStr(hit.id);
-        }
-        if (existingId) {
-          db.prepare(`
-            UPDATE session_episodes
-            SET title = ?, summary = ?, decisions_json = ?, touched_files_json = ?, stems_json = ?, est_tokens = ?, updated_at = ?
-            WHERE id = ?
-          `).run(finalTitle, cleanSummary, decisionsJson, filesJson, stemsJson, estTokens, now, existingId);
-          return { ok: true, id: existingId, updated: true };
-        }
+        let txOutcome = null;
+        db.exec('BEGIN IMMEDIATE;');
+        try {
+          let existingId = '';
+          if (cleanConvo && cleanKind === 'session') {
+            const hit = db
+              .prepare("SELECT id FROM session_episodes WHERE ws_key = ? AND conversation_id = ? AND kind = 'session' LIMIT 1")
+              .get(wsKey, cleanConvo);
+            if (hit?.id) existingId = asStr(hit.id);
+          }
+          if (existingId) {
+            db.prepare(`
+              UPDATE session_episodes
+              SET title = ?, summary = ?, decisions_json = ?, touched_files_json = ?, stems_json = ?, est_tokens = ?, updated_at = ?
+              WHERE id = ?
+            `).run(finalTitle, cleanSummary, decisionsJson, filesJson, stemsJson, estTokens, now, existingId);
+            txOutcome = { ok: true, id: existingId, updated: true };
+          } else {
+            db.prepare(`
+              INSERT INTO session_episodes (id, ws_key, conversation_id, title, kind, summary, decisions_json, touched_files_json, stems_json, est_tokens, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ON CONFLICT(id) DO UPDATE SET
+                title = excluded.title,
+                summary = excluded.summary,
+                decisions_json = excluded.decisions_json,
+                touched_files_json = excluded.touched_files_json,
+                stems_json = excluded.stems_json,
+                est_tokens = excluded.est_tokens,
+                updated_at = excluded.updated_at
+            `).run(id, wsKey, cleanConvo, finalTitle, cleanKind, cleanSummary, decisionsJson, filesJson, stemsJson, estTokens, now, now);
 
-        db.prepare(`
-          INSERT INTO session_episodes (id, ws_key, conversation_id, title, kind, summary, decisions_json, touched_files_json, stems_json, est_tokens, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(id, wsKey, cleanConvo, finalTitle, cleanKind, cleanSummary, decisionsJson, filesJson, stemsJson, estTokens, now, now);
-
-        db.prepare(`
-          DELETE FROM session_episodes
-          WHERE ws_key = ? AND id NOT IN (
-            SELECT id FROM session_episodes WHERE ws_key = ? ORDER BY updated_at DESC LIMIT 120
-          )
-        `).run(wsKey, wsKey);
-        return { ok: true, id, updated: false };
+            db.prepare(`
+              DELETE FROM session_episodes
+              WHERE ws_key = ? AND id NOT IN (
+                SELECT id FROM session_episodes WHERE ws_key = ? ORDER BY updated_at DESC LIMIT 120
+              )
+            `).run(wsKey, wsKey);
+            txOutcome = { ok: true, id, updated: false };
+          }
+          db.exec('COMMIT;');
+        } catch (err) {
+          try { db.exec('ROLLBACK;'); } catch {}
+          throw err;
+        }
+        return txOutcome;
       } catch (err) {
         return { ok: false, error: err?.message || 'sqlite_episode_error' };
       }
     }
 
     let outcome = null;
-    this._updateFallbackDoc((doc) => {
+    const persisted = this._updateFallbackDoc((doc) => {
       const list = Array.isArray(doc.sessionEpisodes[wsKey]) ? [...doc.sessionEpisodes[wsKey]] : [];
       const existingIdx = cleanConvo && cleanKind === 'session'
         ? list.findIndex((it) => it && it.conversationId === cleanConvo && it.kind === 'session')
@@ -1744,6 +1811,7 @@ export class SqliteKnowledgeHub {
       outcome = { ok: true, id, updated: false };
       return doc;
     });
+    if (!persisted) return { ok: false, error: 'fallback_episode_error' };
     return outcome || { ok: false, error: 'fallback_episode_error' };
   }
 
