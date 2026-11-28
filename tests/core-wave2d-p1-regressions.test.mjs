@@ -367,22 +367,39 @@ test('AUD-341, AUD-342, AUD-340: router-cli refuses missing explicit backup fall
     assert.equal(badRes.ok, false);
     assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).subscriptionTier, 'pro');
 
-    // AUD-342: valid backup restores state and cacheFiles atomically
+    // AUD-342: array passed for object-only cache file (domain-priors.json) must also be rejected
+    const badObjOnlyBackup = path.join(tempRoot, 'bad-obj-only-backup.json');
+    fs.writeFileSync(
+      badObjOnlyBackup,
+      JSON.stringify({
+        state: { subscriptionTier: 'ultra' },
+        cacheFiles: { 'domain-priors.json': [{ bad: true }] },
+      }),
+      'utf8',
+    );
+    const badObjOnlyRes = restoreRouterProfile(badObjOnlyBackup, { allowArbitraryPath: true });
+    assert.equal(badObjOnlyRes.ok, false);
+    assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).subscriptionTier, 'pro');
+
+    // AUD-342: valid backup restores state and cacheFiles atomically (including pitfalls-ledger array of objects)
     const goodBackup = path.join(tempRoot, 'good-backup.json');
     fs.writeFileSync(
       goodBackup,
       JSON.stringify({
         state: { subscriptionTier: 'ultra', uiLanguage: 'ru' },
-        cacheFiles: { 'pitfall-ledger.json': { entries: [{ id: 'p1' }] } },
+        cacheFiles: {
+          'pitfalls-ledger.json': [{ id: 'p1', rule: 'check array schema' }],
+          'domain-priors.json': { code_generation: { alpha: 2, beta: 1 } },
+        },
       }),
       'utf8',
     );
     const goodRes = restoreRouterProfile(goodBackup, { allowArbitraryPath: true });
     assert.equal(goodRes.ok, true);
     assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).subscriptionTier, 'ultra');
-    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(cacheDir, 'pitfalls-ledger.json'), 'utf8')), {
-      entries: [{ id: 'p1' }],
-    });
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(cacheDir, 'pitfalls-ledger.json'), 'utf8')), [
+      { id: 'p1', rule: 'check array schema' },
+    ]);
 
     // AUD-340: CLI entry guard handles case-mismatched Win32 paths
     const cliPath = path.resolve('core', 'router-cli.mjs');

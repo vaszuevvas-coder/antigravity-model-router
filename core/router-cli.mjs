@@ -318,12 +318,17 @@ export function restoreRouterProfile(backupPath = '', options = {}) {
           formatted: `❌ [Profile Restore Blocked] Unsafe cache key '${key}' in backup snapshot.`
         };
       }
-      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      const isPlainObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+      const isPitfallKey = key === 'pitfall-ledger.json' || key === 'pitfalls-ledger.json';
+      const isValidCacheData = isPitfallKey
+        ? (isPlainObj(data) || (Array.isArray(data) && data.every((el) => isPlainObj(el))))
+        : isPlainObj(data);
+      if (!isValidCacheData) {
         return {
           ok: false,
           path: sourcePath,
           restoredKeys: 0,
-          error: `Invalid cacheFiles entry for '${key}': expected plain object`,
+          error: `Invalid cacheFiles entry for '${key}': expected ${isPitfallKey ? 'object or array of objects' : 'plain object'}`,
           formatted: `❌ [Profile Restore] Invalid cache entry '${key}' in backup snapshot.`
         };
       }
