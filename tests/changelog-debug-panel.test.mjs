@@ -16,6 +16,7 @@ import {
   getDebugLogStatus,
   readDebugLogEntries,
   resolveDebugLogMode,
+  sanitizeDebugPayload,
   sanitizeDebugText,
 } from '../core/debug-logger.mjs';
 import { startSidecarPanel } from '../sidecars/panel/server.mjs';
@@ -311,5 +312,69 @@ test('3. Panel API routes (/api/plugin/changelog, /api/debug/*) and UI parity', 
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 80 });
     } catch {}
+  }
+});
+
+test('4. AUD-247/248/249 regressions: secret redaction across 1200-char boundary, full bundle entries/state, and RAM/GPU shapes', () => {
+  const tmpPlugin = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-dbg-2c-'));
+  const prevCacheEnv = process.env.TUNNEL_CACHE_DIR;
+  process.env.TUNNEL_CACHE_DIR = path.join(tmpPlugin, '.cache');
+
+  try {
+    fs.writeFileSync(path.join(tmpPlugin, 'plugin.json'), JSON.stringify({ name: 'antigravity-model-router', version: '4.0.4' }), 'utf8');
+
+    // AUD-249: secret crossing index 1200 in message & Error.stack must be redacted before truncation
+    const pad = 'a'.repeat(1192);
+    const credUrl = 'https://alice:superSecretPass99@example.com/api';
+    const errObj = new Error('boom');
+    errObj.stack = `${pad}${credUrl}\n  at test (app.mjs:1:1)`;
+    const sanErr = sanitizeDebugPayload(errObj);
+    assert.equal(sanErr.stack.includes('superSecretPass99'), false);
+    assert.equal(sanErr.stack.includes('https://alice:'), false);
+
+    appendDebugLog(
+      { level: 'error', source: 'test', event: 'boundary', message: `${pad}${credUrl}` },
+      { pluginRoot: tmpPlugin, state: { debugLogMode: 'errors' } }
+    );
+    const readBack = readDebugLogEntries({ pluginRoot: tmpPlugin, limit: 10 });
+    assert.equal(readBack.entries[0].message.includes('superSecretPass99'), false);
+
+    // AUD-247: >100 entries keep newest entries, >95 state keys keep trailing keys
+    for (let i = 0; i < 110; i++) {
+      appendDebugLog(
+        { level: i === 109 ? 'error' : 'info', source: 'bulk', event: `ev_${i}`, message: `msg_${i}` },
+        { pluginRoot: tmpPlugin, state: { debugLogMode: 'verbose' } }
+      );
+    }
+    const wideState = {};
+    for (let k = 0; k < 105; k++) wideState[`key_${k}`] = k;
+    wideState.debugLogMode = 'verbose';
+    wideState.updatedAt = '2026-11-28T00:00:00Z';
+
+    // AUD-248: real safeGetRamCacheStatus & getGpuStatusSnapshot shapes map properly
+    const bundle = buildDiagnosticBundle({
+      pluginRoot: tmpPlugin,
+      state: wideState,
+      limit: 200,
+      ramStatus: { active: true, cacheUsedMb: 42.5, budgetMb: 8192, workspaces: [{ files: 12 }, { files: 8 }] },
+      gpuStatus: { ollama: { running: true }, config: { gpuChatModel: 'gemma4:12b', gpuEmbedModel: 'qwen3-embedding:4b' }, pullStatus: { error: 'disk low' } },
+    });
+
+    assert.ok(bundle.entries.length >= 110);
+    assert.equal(bundle.entries[bundle.entries.length - 1].event, 'ev_109');
+    assert.equal(bundle.state.debugLogMode, 'verbose');
+    assert.equal(bundle.state.updatedAt, '2026-11-28T00:00:00Z');
+    assert.equal(bundle.runtime.ram.daemonRunning, true);
+    assert.equal(bundle.runtime.ram.filesCount, 20);
+    assert.equal(bundle.runtime.ram.usedMb, 42.5);
+    assert.equal(bundle.runtime.ram.budgetMb, 8192);
+    assert.equal(bundle.runtime.gpu.reachable, true);
+    assert.equal(bundle.runtime.gpu.chatModel, 'gemma4:12b');
+    assert.equal(bundle.runtime.gpu.embedModel, 'qwen3-embedding:4b');
+    assert.equal(bundle.runtime.gpu.error, 'disk low');
+  } finally {
+    if (prevCacheEnv === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCacheEnv;
+    fs.rmSync(tmpPlugin, { recursive: true, force: true });
   }
 });

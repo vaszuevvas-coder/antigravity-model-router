@@ -152,8 +152,11 @@ export function sanitizeDebugText(text = '', opts = {}) {
     );
   }
 
-  if (out.length > MAX_STRING_LEN) {
-    return `${out.slice(0, MAX_STRING_LEN)}…[truncated]`;
+  const limit = Number.isFinite(Number(opts?.maxLen)) && Number(opts.maxLen) > 0
+    ? Math.round(Number(opts.maxLen))
+    : MAX_STRING_LEN;
+  if (out.length > limit) {
+    return `${out.slice(0, limit)}…[truncated]`;
   }
   return out;
 }
@@ -161,7 +164,7 @@ export function sanitizeDebugText(text = '', opts = {}) {
 /**
  * Recursively sanitizes structured metadata for safe persistence and export.
  * @param {any} value
- * @param {{ homedir?: string, username?: string, hostname?: string }} [opts={}]
+ * @param {{ homedir?: string, username?: string, hostname?: string, maxArrayItems?: number, maxObjectKeys?: number }} [opts={}]
  * @param {number} [depth=0]
  */
 export function sanitizeDebugPayload(value, opts = {}, depth = 0) {
@@ -172,16 +175,22 @@ export function sanitizeDebugPayload(value, opts = {}, depth = 0) {
     return {
       name: sanitizeDebugText(value.name || 'Error', opts),
       message: sanitizeDebugText(value.message || '', opts),
-      stack: sanitizeDebugText(String(value.stack || '').slice(0, 1200), opts),
+      stack: sanitizeDebugText(String(value.stack || ''), { ...opts, maxLen: 1200 }),
     };
   }
   if (depth >= MAX_DEPTH) return '[max-depth]';
+  const maxArr = Number.isFinite(Number(opts?.maxArrayItems)) && Number(opts.maxArrayItems) > 0
+    ? Math.round(Number(opts.maxArrayItems))
+    : MAX_ARRAY_ITEMS;
+  const maxKeys = Number.isFinite(Number(opts?.maxObjectKeys)) && Number(opts.maxObjectKeys) > 0
+    ? Math.round(Number(opts.maxObjectKeys))
+    : MAX_OBJECT_KEYS;
   if (Array.isArray(value)) {
-    return value.slice(0, MAX_ARRAY_ITEMS).map((item) => sanitizeDebugPayload(item, opts, depth + 1));
+    return value.slice(0, maxArr).map((item) => sanitizeDebugPayload(item, opts, depth + 1));
   }
   if (typeof value === 'object') {
     const out = {};
-    const keys = Object.keys(value).slice(0, MAX_OBJECT_KEYS);
+    const keys = Object.keys(value).slice(0, maxKeys);
     for (const k of keys) {
       if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
       const v = value[k];
@@ -236,9 +245,9 @@ export function appendDebugLog(entry = {}, opts = {}) {
       ts: nowMs,
       iso: new Date(nowMs).toISOString(),
       level,
-      source: sanitizeDebugText(String(safeEntry.source || 'core').slice(0, 64), safeOpts),
-      event: sanitizeDebugText(String(safeEntry.event || 'log').slice(0, 96), safeOpts),
-      message: sanitizeDebugText(String(safeEntry.message || '').slice(0, 1200), safeOpts),
+      source: sanitizeDebugText(String(safeEntry.source || 'core'), { ...safeOpts, maxLen: 64 }),
+      event: sanitizeDebugText(String(safeEntry.event || 'log'), { ...safeOpts, maxLen: 96 }),
+      message: sanitizeDebugText(String(safeEntry.message || ''), { ...safeOpts, maxLen: 1200 }),
     };
     if (Number.isFinite(Number(safeEntry.durationMs))) {
       record.durationMs = Math.max(0, Math.round(Number(safeEntry.durationMs)));
@@ -411,27 +420,43 @@ export function buildDiagnosticBundle(options = {}) {
       fileSizeBytes: logStats.fileSizeBytes,
       lastEntryAt: logStats.lastEntryAt,
     },
-    state: rawState,
+    state: {},
     health: opts.healthReport || null,
     runtime: {
       updateStatus: opts.updateStatus || null,
-      ram: opts.ramStatus ? {
-        daemonRunning: Boolean(opts.ramStatus.daemonRunning),
-        filesCount: Number(opts.ramStatus.filesCount || 0),
-        usedMb: Number(opts.ramStatus.usedMb || 0),
-        budgetMb: Number(opts.ramStatus.budgetMb || 0),
-      } : null,
-      gpu: opts.gpuStatus ? {
-        reachable: Boolean(opts.gpuStatus.reachable),
-        chatModel: opts.gpuStatus.chatModel || '',
-        embedModel: opts.gpuStatus.embedModel || '',
-        error: opts.gpuStatus.error || '',
-      } : null,
+      ram: opts.ramStatus ? (() => {
+        const r = opts.ramStatus;
+        const wsFilesSum = Array.isArray(r.workspaces)
+          ? r.workspaces.reduce((acc, w) => acc + Number(w?.files || w?.filesCount || 0), 0)
+          : 0;
+        return {
+          daemonRunning: Boolean(r.daemonRunning ?? r.active ?? r.running),
+          filesCount: Number(r.filesCount ?? r.cachedFiles ?? wsFilesSum),
+          usedMb: Number(r.usedMb ?? r.cacheUsedMb ?? 0),
+          budgetMb: Number(r.budgetMb ?? r.maxBudgetMb ?? r.ramMaxBudgetMb ?? 0),
+        };
+      })() : null,
+      gpu: opts.gpuStatus ? (() => {
+        const g = opts.gpuStatus;
+        return {
+          reachable: Boolean(g.reachable ?? g.ollama?.running),
+          chatModel: g.chatModel || g.config?.gpuChatModel || '',
+          embedModel: g.embedModel || g.config?.gpuEmbedModel || '',
+          error: g.error || g.pullStatus?.error || g.ollamaInstallStatus?.error || '',
+        };
+      })() : null,
     },
-    entries: logStats.entries,
+    entries: [],
   };
 
-  return sanitizeDebugPayload(rawBundle, opts);
+  const sanitizedBundle = sanitizeDebugPayload(rawBundle, opts);
+  sanitizedBundle.state = sanitizeDebugPayload(
+    rawState,
+    { ...opts, maxObjectKeys: Math.max(256, Object.keys(rawState).length + 16) },
+    1
+  );
+  sanitizedBundle.entries = logStats.entries.map((entry) => sanitizeDebugPayload(entry, opts, 1));
+  return sanitizedBundle;
 }
 
 /**
