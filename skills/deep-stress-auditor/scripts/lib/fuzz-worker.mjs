@@ -75,7 +75,8 @@ async function denyAsync() {
 function installZeroMutationSandbox() {
   const blockedSyncFs = [
     'writeFileSync', 'appendFileSync', 'rmSync', 'rmdirSync', 'unlinkSync',
-    'mkdirSync', 'renameSync', 'copyFileSync', 'cpSync', 'chmodSync', 'chownSync',
+    'mkdirSync', 'mkdtempSync', 'renameSync', 'copyFileSync', 'cpSync',
+    'chmodSync', 'lchmodSync', 'chownSync', 'lchownSync', 'utimesSync', 'lutimesSync',
     'truncateSync', 'symlinkSync', 'linkSync', 'createWriteStream', 'watch', 'watchFile',
   ];
   for (const m of blockedSyncFs) {
@@ -84,11 +85,16 @@ function installZeroMutationSandbox() {
   if (typeof fs.unwatchFile === 'function') fs.unwatchFile = () => {};
   const blockedAsyncFs = [
     'writeFile', 'appendFile', 'rm', 'rmdir', 'unlink',
-    'mkdir', 'rename', 'copyFile', 'cp', 'chmod', 'chown', 'truncate', 'symlink', 'link',
+    'mkdir', 'mkdtemp', 'rename', 'copyFile', 'cp',
+    'chmod', 'lchmod', 'chown', 'lchown', 'utimes', 'lutimes',
+    'truncate', 'symlink', 'link',
   ];
   for (const m of blockedAsyncFs) {
     if (typeof fsPromises[m] === 'function') fsPromises[m] = denyAsync;
     if (typeof fs[m] === 'function') fs[m] = denyCallback;
+  }
+  if (typeof fsPromises.watch === 'function') {
+    fsPromises.watch = denySync;
   }
 
   const isValidFsPathArg = (p) => (
@@ -176,8 +182,11 @@ function installZeroMutationSandbox() {
     };
   }
 
-  for (const m of ['exec', 'execSync', 'execFile', 'execFileSync', 'spawn', 'spawnSync', 'fork']) {
+  for (const m of ['execSync', 'execFileSync', 'spawn', 'spawnSync', 'fork']) {
     if (typeof childProcess[m] === 'function') childProcess[m] = denySync;
+  }
+  for (const m of ['exec', 'execFile']) {
+    if (typeof childProcess[m] === 'function') childProcess[m] = denyCallback;
   }
   if (workerThreads && typeof workerThreads === 'object') {
     try {
@@ -208,6 +217,7 @@ function installZeroMutationSandbox() {
   // Prevent blocking sync lock-retry loops from stalling worker thread
   Atomics.wait = () => 'not-equal';
   process.on('unhandledRejection', () => {});
+  process.on('uncaughtException', () => {});
   process.exit = (code) => {
     const err = new Error(`ERR_SANDBOX_EXIT_BLOCKED (${code})`);
     err.code = 'ERR_SANDBOX_EXIT_BLOCKED';
@@ -254,7 +264,7 @@ const FUZZ_MATRIX = [
   { id: 'nan', kind: 'number', value: Number.NaN },
   { id: 'infinity', kind: 'number', value: Number.POSITIVE_INFINITY },
   { id: 'max_safe', kind: 'number', value: Number.MAX_SAFE_INTEGER },
-  { id: 'empty_buf', kind: 'buffer', value: Buffer.alloc(0) },
+  { id: 'empty_buf', kind: 'buffer', makeValue: () => Buffer.alloc(0) },
   { id: 'empty_str', kind: 'string', value: '' },
   { id: 'null_byte_str', kind: 'string', value: 'sample\x00injected' },
   { id: 'surrogate_rtl_emoji', kind: 'string', value: '\uD800\u202E👨‍👩‍👧‍👦\uDEAD' },
@@ -262,8 +272,8 @@ const FUZZ_MATRIX = [
   { id: 'proto_str', kind: 'string', value: '__proto__' },
   { id: 'constructor_str', kind: 'string', value: 'constructor' },
   { id: 'prototype_str', kind: 'string', value: 'prototype' },
-  { id: 'proto_obj', kind: 'object', value: buildProtoPayloadObj() },
-  { id: 'deep_obj_60', kind: 'object', value: buildDeepObject(60) },
+  { id: 'proto_obj', kind: 'object', makeValue: () => buildProtoPayloadObj() },
+  { id: 'deep_obj_60', kind: 'object', makeValue: () => buildDeepObject(60) },
   { id: 'long_50kb_str', kind: 'string', value: `${'line_safe_0\n'.repeat(2000)}a`.repeat(2) },
   { id: 'null', kind: 'nullish', value: null },
   { id: 'undefined', kind: 'nullish', value: undefined },
@@ -343,15 +353,17 @@ async function runModuleFuzz({ file, relPath, candidates }) {
     for (const p of FUZZ_MATRIX) {
       if (performance.now() - modStart > 1100) break;
       delete Object.prototype.__auditPolluted__;
+      const arg = typeof p.makeValue === 'function' ? p.makeValue() : p.value;
+      const safePayload = typeof arg === 'string' ? arg : null;
       try {
-        await invokeWithTimeoutCheck(fn, p.value);
+        await invokeWithTimeoutCheck(fn, arg);
         if (Object.prototype.__auditPolluted__ === true) {
           delete Object.prototype.__auditPolluted__;
           issues.push({
             kind: 'PROTOTYPE_POLLUTION',
             fnName,
             payloadId: p.id,
-            payload: p.value,
+            payload: safePayload,
             message: `${fnName}() polluted Object.prototype when fed '${p.id}'`,
           });
           break;
@@ -363,7 +375,7 @@ async function runModuleFuzz({ file, relPath, candidates }) {
             kind: 'PROTOTYPE_POLLUTION',
             fnName,
             payloadId: p.id,
-            payload: p.value,
+            payload: safePayload,
             message: `${fnName}() polluted Object.prototype`,
           });
           break;
@@ -380,7 +392,7 @@ async function runModuleFuzz({ file, relPath, candidates }) {
             kind: crashKind,
             fnName,
             payloadId: p.id,
-            payload: p.value,
+            payload: safePayload,
             message: `${fnName}() threw ${err?.name || 'Error'} on '${p.id}': ${String(err?.message || err).slice(0, 120)}`,
           });
           break;
@@ -391,7 +403,7 @@ async function runModuleFuzz({ file, relPath, candidates }) {
               kind: crashKind,
               fnName,
               payloadId: p.id,
-              payload: p.value,
+              payload: safePayload,
               message: `${fnName}() crashed with unhandled TypeError on '${p.id}': ${String(err?.message || err).slice(0, 120)}`,
             });
             break;
@@ -401,7 +413,7 @@ async function runModuleFuzz({ file, relPath, candidates }) {
               kind: 'NULLISH_GUARD_MISSING',
               fnName,
               payloadId: p.id,
-              payload: p.value,
+              payload: safePayload,
               message: `${fnName}() lacks nullish guard on '${p.id}': ${String(err?.message || err).slice(0, 120)}`,
             });
             break;

@@ -14,6 +14,7 @@ import { auditFileItem } from '../skills/deep-stress-auditor/scripts/lib/file-wo
 import { analyzeCrossFileAndContracts } from '../skills/deep-stress-auditor/scripts/lib/graph-and-contracts.mjs';
 import { runDeslopLint } from '../skills/deep-stress-auditor/scripts/lib/deslop-lint.mjs';
 import { runNativeCheckers } from '../skills/deep-stress-auditor/scripts/lib/native-runners.mjs';
+import { runSandboxedPropertyFuzz } from '../skills/deep-stress-auditor/scripts/lib/sandbox-fuzzer.mjs';
 import { collectAndDetectStack } from '../skills/deep-stress-auditor/scripts/lib/stack-detector.mjs';
 import { evaluateComplexityRatchet, runStressAudit } from '../skills/deep-stress-auditor/scripts/run-stress-audit.mjs';
 import { diffInteractiveSnapshots, extractCompactInteractiveRefTree } from '../skills/deep-stress-auditor/scripts/run-webapp-dogfood.mjs';
@@ -326,6 +327,97 @@ test('Wave 2F Step 3: native-runners missing tools / python-ast binary decode an
     assert.equal(diff.added.length, 1);
     assert.equal(diff.added[0].label, 'Delete');
     assert.equal(diff.removed.length, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Wave 2F Step 4: fuzz-worker sandbox & isolation and sandbox-fuzzer lifecycle & ddmin timeout handling (AUD-642..AUD-644, AUD-514, AUD-515)', async () => {
+  const tmpDir = makeTmpDir('wave2f-s4-fuzz-');
+  try {
+    // AUD-643 + AUD-644 + AUD-642:
+    const modA = path.join(tmpDir, 'modA.mjs');
+    fs.writeFileSync(
+      modA,
+      [
+        'import fs from "node:fs";',
+        'import os from "node:os";',
+        'import path from "node:path";',
+        'export function parseMutating(input) {',
+        '  if (typeof input === "string") {',
+        '    setTimeout(() => { throw new Error("deferred timer crash"); }, 5);',
+        '    fs.mkdtempSync(path.join(os.tmpdir(), "should-never-exist-"));',
+        '    return input.length;',
+        '  }',
+        '  if (input && typeof input === "object" && "nested" in input) {',
+        '    input.nonCloneable = () => 123;',
+        '    throw new TypeError("Cannot read properties of undefined (reading x)");',
+        '  }',
+        '  return 0;',
+        '}',
+      ].join('\n'),
+      'utf8'
+    );
+    const modB = path.join(tmpDir, 'modB.mjs');
+    fs.writeFileSync(
+      modB,
+      [
+        'export function inspectClean(input) {',
+        '  if (input && typeof input === "object" && typeof input.nonCloneable === "function") {',
+        '    throw new RangeError("Shared payload was mutated by previous module!");',
+        '  }',
+        '  return 1;',
+        '}',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const beforeTmp = new Set(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('should-never-exist-')));
+    const findings = await runSandboxedPropertyFuzz([
+      {
+        file: modA,
+        relPath: 'modA.mjs',
+        fuzzMeta: { safeToImportInSandbox: true, fuzzCandidates: ['parseMutating'] },
+      },
+      {
+        file: modB,
+        relPath: 'modB.mjs',
+        fuzzMeta: { safeToImportInSandbox: true, fuzzCandidates: ['inspectClean'] },
+      },
+    ]);
+    await new Promise((r) => setTimeout(r, 30));
+    const afterTmp = new Set(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('should-never-exist-')));
+    assert.equal(afterTmp.size, beforeTmp.size, 'mkdtempSync must be blocked in fuzz-worker');
+    assert.equal(findings.some((f) => f.ruleId === 'FUZZ_WORKER_CRASH'), false, `Unexpected crash: ${JSON.stringify(findings)}`);
+    assert.ok(findings.some((f) => f.file === 'modA.mjs' && f.ruleId === 'FUZZ_UNHANDLED_TYPE_ERROR'));
+    assert.equal(findings.some((f) => f.file === 'modB.mjs' && f.ruleId === 'FUZZ_RANGE_OR_STACK'), false);
+
+    // AUD-515: slow >250ms string parser crash must NOT produce bogus ddmin reduction from timeout
+    const modSlow = path.join(tmpDir, 'modSlow.mjs');
+    fs.writeFileSync(
+      modSlow,
+      [
+        'export function slowFail(s) {',
+        '  if (typeof s === "string" && s.length > 5000) {',
+        '    const until = Date.now() + 600;',
+        '    while (Date.now() < until) {}',
+        '    throw new RangeError("Maximum call stack size exceeded");',
+        '  }',
+        '  return 0;',
+        '}',
+      ].join('\n'),
+      'utf8'
+    );
+    const slowFindings = await runSandboxedPropertyFuzz([
+      {
+        file: modSlow,
+        relPath: 'modSlow.mjs',
+        fuzzMeta: { safeToImportInSandbox: true, fuzzCandidates: ['slowFail'] },
+      },
+    ]);
+    assert.ok(slowFindings.some((f) => f.ruleId === 'FUZZ_RANGE_OR_STACK'));
+    const slowIssue = slowFindings.find((f) => f.ruleId === 'FUZZ_RANGE_OR_STACK');
+    assert.equal(String(slowIssue.evidence || '').includes('ddmin:'), false, 'Timeout in ddmin must not emit bogus minimal reproducer');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

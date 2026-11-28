@@ -16,6 +16,7 @@ class IsolatedFuzzWorker {
     this.worker = null;
     this.port = null;
     this.msgSeq = 0;
+    this.activeCall = null;
   }
 
   async terminateWorkerBounded(w, port, graceMs = 500) {
@@ -46,6 +47,32 @@ class IsolatedFuzzWorker {
     });
     w.unref();
     if (typeof port1.unref === 'function') port1.unref();
+
+    // Persistent worker lifecycle listeners prevent unhandled 'error' crashes between RPC calls
+    w.on('error', (err) => {
+      if (this.worker === w) {
+        this.worker = null;
+        this.port = null;
+      }
+      if (this.activeCall?.worker === w) {
+        this.activeCall.settle({ timedOut: false, ok: false, error: String(err?.message || err) });
+      }
+      void this.terminateWorkerBounded(w, port1, 200);
+    });
+    w.on('exit', (code) => {
+      if (this.worker === w) {
+        this.worker = null;
+        this.port = null;
+      }
+      try {
+        port1.removeAllListeners?.();
+        port1.close?.();
+      } catch {}
+      if (this.activeCall?.worker === w) {
+        this.activeCall.settle({ timedOut: false, ok: false, error: `Worker exited unexpectedly (${code})` });
+      }
+    });
+
     this.worker = w;
     this.port = port1;
     return { worker: w, port: port1 };
@@ -59,29 +86,17 @@ class IsolatedFuzzWorker {
       const cleanup = () => {
         clearTimeout(timer);
         port.off('message', onMsg);
-        w.off('error', onErr);
-        w.off('exit', onExit);
+        if (this.activeCall?.worker === w) this.activeCall = null;
+      };
+      const settle = (result) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(result);
       };
       const onMsg = (msg) => {
         if (!msg?.__fuzzRpc || msg?.id !== id) return;
-        if (settled) return;
-        settled = true;
-        cleanup();
-        resolve({ timedOut: false, ...msg });
-      };
-      const onErr = (err) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        resolve({ timedOut: false, ok: false, error: String(err?.message || err) });
-      };
-      const onExit = (code) => {
-        if (this.worker === w) this.worker = null;
-        if (this.port === port) this.port = null;
-        if (settled) return;
-        settled = true;
-        cleanup();
-        resolve({ timedOut: false, ok: false, error: `Worker exited unexpectedly (${code})` });
+        settle({ timedOut: false, ...msg });
       };
       const timer = setTimeout(async () => {
         if (settled) return;
@@ -92,10 +107,9 @@ class IsolatedFuzzWorker {
         await this.terminateWorkerBounded(w, port, 500);
         resolve({ timedOut: true, ok: false, error: `Worker timed out after ${timeoutMs}ms` });
       }, timeoutMs);
+      this.activeCall = { worker: w, settle };
       port.on('message', onMsg);
       if (typeof port.unref === 'function') port.unref();
-      w.on('error', onErr);
-      w.on('exit', onExit);
       port.postMessage({ id, cmd, payload });
     });
   }
@@ -116,14 +130,24 @@ async function minimizeFailingStringPayload(runner, file, fnName, rawStr, maxDur
   const lines = rawStr.split(/\r?\n/);
   let current = rawStr;
   let steps = 0;
+  let aborted = false;
+  let verifiedReduction = false;
   const startMs = performance.now();
-  const withinBudget = () => steps < 48 && performance.now() - startMs < maxDurationMs;
+  const withinBudget = () => !aborted && steps < 48 && performance.now() - startMs < maxDurationMs;
 
   const testSub = async (candidateStr) => {
     if (!withinBudget()) return false;
     steps += 1;
-    const resp = await runner.call('testSinglePayload', { file, fnName, payload: candidateStr }, 250);
-    return Boolean(resp?.timedOut || resp?.res?.reproduced);
+    const resp = await runner.call('testSinglePayload', { file, fnName, payload: candidateStr }, 500);
+    if (resp?.timedOut || !resp?.ok) {
+      aborted = true;
+      return false;
+    }
+    const hit = Boolean(resp?.res?.reproduced);
+    if (hit && candidateStr.length < current.length) {
+      verifiedReduction = true;
+    }
+    return hit;
   };
 
   if (lines.length > 1) {
@@ -201,7 +225,7 @@ async function minimizeFailingStringPayload(runner, file, fnName, rawStr, maxDur
   const smoke = minimizeChunks(['ok', 'ok'], () => false);
   void smoke;
 
-  return current.length < rawStr.length ? current : null;
+  return verifiedReduction && current.length < rawStr.length ? current : null;
 }
 
 /**
