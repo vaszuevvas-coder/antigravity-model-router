@@ -24,6 +24,7 @@ import { lintVideoCompositionContent } from '../skills/programmatic-video-studio
 import {
   generateLyriaSoundtrack,
   resolveGeminiApiKey,
+  synthesizeSingleTakeRussianMonologue,
   synthesizeStudioRussianVoiceover,
 } from './lib/gemini-media-engine.mjs';
 
@@ -45,66 +46,61 @@ const HEIGHT = 1920;
 const SCRIPT_SEGMENTS = [
   {
     id: 's1',
-    rate: '+15%',
-    pitch: '+3Hz',
-    style: 'Urgent, intrigued, punchy hook with a sharp questioning lift at the end, brisk modern YouTube Shorts pace',
-    ttsText: 'Нейросеть сжирает твою недельную квоту за пару часов?',
+    rate: '+6%',
+    pitch: '+1Hz',
+    style: 'energetic friendly conversational podcast',
+    ttsText: 'Сливаешь недельную квоту за пару часов?',
     displayGroups: [
-      { words: ['Нейросеть', 'сжирает'], ttsCount: 2, accent: 'pain' },
-      { words: ['твою', 'недельную'], ttsCount: 2 },
+      { words: ['Сливаешь', 'недельную'], ttsCount: 2, accent: 'pain' },
       { words: ['квоту', 'за', 'пару', 'часов?'], ttsCount: 4, accent: 'pain' },
     ],
   },
   {
     id: 's2',
-    rate: '+17%',
-    pitch: '-2Hz',
-    style: 'Tense, frustrated, crisp articulation emphasizing wasted quota and broken neighbor code, brisk pace',
-    ttsText: 'Тяжёлая модель грузит файлы целиком <short pause> лимит пустой, а соседний код сломан.',
+    rate: '+6%',
+    pitch: '-1Hz',
+    style: 'energetic friendly conversational podcast',
+    ttsText: '<breath> Тяжёлая модель читает файлы целиком — лимит пустой, а соседний код сломан.',
     displayGroups: [
       { words: ['Тяжёлая', 'модель'], ttsCount: 2, accent: 'pain' },
-      { words: ['грузит', 'файлы', 'целиком'], ttsCount: 3 },
+      { words: ['читает', 'файлы', 'целиком —'], ttsCount: 3 },
       { words: ['лимит', 'пустой,'], ttsCount: 2, accent: 'pain' },
       { words: ['а', 'соседний', 'код', 'сломан.'], ttsCount: 4, accent: 'pain' },
     ],
   },
   {
     id: 's3',
-    rate: '+16%',
-    pitch: '+2Hz',
-    style: 'Confident, energetic, crisp tech-creator reveal, clear emphasis on thirty-five percent',
-    ttsText: 'Включи Зэ Таннел для Антигравити: <short pause> автопилот сам подберёт модель и сэкономит тридцать пять процентов токенов!',
+    rate: '+6%',
+    pitch: '+1Hz',
+    style: 'energetic friendly conversational podcast',
+    ttsText: 'Плагин Таннел сам подберёт лёгкую модель и сбережёт треть токенов.',
     displayGroups: [
-      { words: ['Включи', 'The', 'Tunnel'], ttsCount: 4, accent: 'teal' },
-      { words: ['для', 'Antigravity:'], ttsCount: 2, accent: 'teal' },
-      { words: ['автопилот', 'сам', 'подберёт'], ttsCount: 3 },
-      { words: ['модель', 'и', 'сэкономит'], ttsCount: 3 },
-      { words: ['−35%', 'токенов!'], ttsCount: 4, accent: 'amber' },
+      { words: ['Плагин', 'The', 'Tunnel'], ttsCount: 2, accent: 'teal' },
+      { words: ['сам', 'подберёт', 'лёгкую', 'модель'], ttsCount: 4 },
+      { words: ['и', 'сбережёт', '−35%', 'токенов.'], ttsCount: 4, accent: 'amber' },
     ],
   },
   {
     id: 's4',
-    rate: '+17%',
-    pitch: '+2Hz',
-    style: 'Fast, dynamic, impressed and crystal-clear tech delivery',
-    ttsText: 'Срезы из оперативки за миллисекунду <short pause> и живая карта волны влияния до правки.',
+    rate: '+6%',
+    pitch: '+1Hz',
+    style: 'energetic friendly conversational podcast',
+    ttsText: '<breath> Срез из памяти за миллисекунду и карта связей до правки.',
     displayGroups: [
-      { words: ['Срезы', 'из', 'оперативки'], ttsCount: 3, accent: 'teal' },
+      { words: ['Срез', 'из', 'памяти'], ttsCount: 3, accent: 'teal' },
       { words: ['за', 'миллисекунду'], ttsCount: 2, accent: 'amber' },
-      { words: ['и', 'живая', 'карта'], ttsCount: 3 },
-      { words: ['волны', 'влияния', 'до', 'правки.'], ttsCount: 4, accent: 'teal' },
+      { words: ['и', 'карта', 'связей', 'до', 'правки.'], ttsCount: 5, accent: 'teal' },
     ],
   },
   {
     id: 's5',
-    rate: '+14%',
-    pitch: '+3Hz',
-    style: 'Warm, upbeat, forward-leaning unfinished cliffhanger intonation that bridges directly into the next sentence without dropping pitch',
-    ttsText: 'Поставь бесплатно в один клик <short pause> и ты забудешь, как',
+    rate: '+5%',
+    pitch: '+1Hz',
+    style: 'energetic friendly conversational podcast',
+    ttsText: 'Бесплатно в один клик — и ты забудешь, как...',
     displayGroups: [
-      { words: ['Поставь', 'бесплатно'], ttsCount: 2, accent: 'teal' },
-      { words: ['в', '1', 'клик'], ttsCount: 3, accent: 'amber' },
-      { words: ['и', 'ты', 'забудешь,', 'как…'], ttsCount: 4 },
+      { words: ['Бесплатно', 'в', '1', 'клик —'], ttsCount: 4, accent: 'amber' },
+      { words: ['и', 'ты', 'забудешь,', 'как…'], ttsCount: 4, accent: 'teal' },
     ],
   },
 ];
@@ -644,6 +640,7 @@ function buildSubtitleTimeline(alignedSegments) {
 export function buildAtempoFilters(rawRatio) {
   const ratio = Number(rawRatio);
   if (!Number.isFinite(ratio) || ratio <= 0) return [];
+  if (Math.abs(ratio - 1.0) <= 0.015) return [];
   const filters = [];
   let rem = ratio;
   while (rem > 2.0) {
@@ -661,36 +658,70 @@ export function buildAtempoFilters(rawRatio) {
 }
 
 /**
- * Decodes voice segments into 48kHz PCM, applies studio broadcast presence EQ,
- * merges either Lyria 3.5 stereo soundtrack or an evolving 3-act non-repetitive stereo score,
- * sidechain-ducks -10dB under speech, and layers round-robin Haas 3D SFX cues.
+ * Decodes voice segments (or unbroken single-take monologue) into 48kHz PCM, applies warm
+ * de-harsh podcast EQ (-1.8 dB @ 3.35 kHz, +1.6 dB @ 160 Hz), merges Lyria 3.5 / 3-act
+ * stereo soundtrack, sidechain-ducks -12dB under speech, and layers round-robin Haas 3D SFX cues.
  */
 function buildMasterAudioWav({ alignedSegments, chapters, sfxCues, lyriaResult, tmpDir, outWavPath }) {
   const totalSamples = Math.round(DURATION_SEC * SAMPLE_RATE);
   const voiceTrack = new Float64Array(totalSamples);
+  const voiceEqChain = [
+    'highpass=f=78',
+    'equalizer=f=160:t=q:w=1.1:g=1.6',
+    'equalizer=f=3350:t=q:w=1.4:g=-1.8',
+    'equalizer=f=7200:t=q:w=1.5:g=-1.2',
+    'acompressor=threshold=-19dB:ratio=2.1:attack=18:release=120:makeup=1.8dB',
+    'aresample=48000',
+  ];
 
-  for (const seg of alignedSegments) {
-    const cleanWav = path.join(tmpDir, `${seg.id}-48k.wav`);
+  const isSingleTake = alignedSegments.length > 0 && alignedSegments[0]?.singleTake === true;
+  if (isSingleTake) {
+    const mono = alignedSegments[0];
+    const cleanWav = path.join(tmpDir, 'monologue-48k.wav');
+    const trimDur = Math.max(0.5, (mono.monologueTrimEndSec - mono.monologueTrimStartSec) / Math.max(0.5, mono.atempo || 1));
+    const fadeOutStart = Math.max(0.05, trimDur - 0.04);
     const filters = [
-      `atrim=start=${seg.trimStartSec.toFixed(3)}:end=${seg.trimEndSec.toFixed(3)}`,
+      `atrim=start=${mono.monologueTrimStartSec.toFixed(3)}:end=${mono.monologueTrimEndSec.toFixed(3)}`,
       'asetpts=PTS-STARTPTS',
-      ...buildAtempoFilters(seg.atempo),
-      'highpass=f=85',
-      'equalizer=f=3100:t=q:w=1.2:g=2.6',
-      'acompressor=threshold=-18dB:ratio=3.0:attack=8:release=70:makeup=2.8dB',
-      'aresample=48000',
+      ...buildAtempoFilters(mono.atempo),
+      `afade=t=in:st=0:d=0.02`,
+      `afade=t=out:st=${fadeOutStart.toFixed(3)}:d=0.04`,
+      ...voiceEqChain,
     ].join(',');
     execFileSync('ffmpeg', [
-      '-y', '-i', seg.audioPath,
+      '-y', '-i', mono.audioPath,
       '-af', filters,
       '-ac', '1', '-ar', String(SAMPLE_RATE), '-c:a', 'pcm_s16le',
       cleanWav,
     ], { stdio: 'ignore', windowsHide: true });
 
     const samples = decodeMonoWavSamples(fs.readFileSync(cleanWav));
-    const startSample = Math.max(0, Math.round(seg.startSec * SAMPLE_RATE));
+    const insertSec = Number.isFinite(mono.monologueInsertSec) ? mono.monologueInsertSec : 0.12;
+    const startSample = Math.max(0, Math.round(insertSec * SAMPLE_RATE));
     for (let i = 0; i < samples.length && startSample + i < totalSamples; i++) {
-      voiceTrack[startSample + i] += samples[i] * 1.15;
+      voiceTrack[startSample + i] += samples[i] * 1.18;
+    }
+  } else {
+    for (const seg of alignedSegments) {
+      const cleanWav = path.join(tmpDir, `${seg.id}-48k.wav`);
+      const filters = [
+        `atrim=start=${seg.trimStartSec.toFixed(3)}:end=${seg.trimEndSec.toFixed(3)}`,
+        'asetpts=PTS-STARTPTS',
+        ...buildAtempoFilters(seg.atempo),
+        ...voiceEqChain,
+      ].join(',');
+      execFileSync('ffmpeg', [
+        '-y', '-i', seg.audioPath,
+        '-af', filters,
+        '-ac', '1', '-ar', String(SAMPLE_RATE), '-c:a', 'pcm_s16le',
+        cleanWav,
+      ], { stdio: 'ignore', windowsHide: true });
+
+      const samples = decodeMonoWavSamples(fs.readFileSync(cleanWav));
+      const startSample = Math.max(0, Math.round(seg.startSec * SAMPLE_RATE));
+      for (let i = 0; i < samples.length && startSample + i < totalSamples; i++) {
+        voiceTrack[startSample + i] += samples[i] * 1.15;
+      }
     }
   }
 
@@ -725,7 +756,7 @@ function buildMasterAudioWav({ alignedSegments, chapters, sfxCues, lyriaResult, 
       const actGain = t < act1End ? 0.58 : (t < act2End ? 0.78 : (t < DURATION_SEC - 0.55 ? 0.92 : Math.max(0.25, (DURATION_SEC - t) / 0.55)));
       const bL = i < bed.left.length ? bed.left[i] : 0;
       const bR = i < bed.right.length ? bed.right[i] : 0;
-      const duckGain = Math.max(0.26, 1.0 - Math.min(0.74, voiceEnv[i] * 6.8));
+      const duckGain = Math.max(0.20, 1.0 - Math.min(0.80, voiceEnv[i] * 7.5));
       left[i] = bL * 0.42 * actGain * duckGain + voiceTrack[i] * 0.96;
       right[i] = bR * 0.42 * actGain * duckGain + voiceTrack[i] * 0.96;
     }
@@ -838,7 +869,7 @@ function buildMasterAudioWav({ alignedSegments, chapters, sfxCues, lyriaResult, 
 
       const musicL = lpL + arpL + percL;
       const musicR = lpR + arpR + percR;
-      const duckGain = Math.max(0.24, 1.0 - Math.min(0.76, voiceEnv[i] * 6.8));
+      const duckGain = Math.max(0.20, 1.0 - Math.min(0.80, voiceEnv[i] * 7.5));
       left[i] = (musicL * duckGain + voiceTrack[i] * 0.96) * masterEnv;
       right[i] = (musicR * duckGain + voiceTrack[i] * 0.96) * masterEnv;
     }
@@ -1707,6 +1738,64 @@ function startStaticServer(docsDir, framesRoot) {
 }
 
 export function alignShortsTimeline(rawTts, scriptSegments = SCRIPT_SEGMENTS, durationSec = DURATION_SEC) {
+  const isSingleTake = Array.isArray(rawTts)
+    && rawTts.length > 0
+    && rawTts.every((t) => t?.singleTake === true && t?.audioPath && t.audioPath === rawTts[0].audioPath);
+
+  if (isSingleTake) {
+    const first = rawTts[0];
+    const last = rawTts[rawTts.length - 1];
+    const spanStartMs = Number.isFinite(first.monologueSpeechStartMs) ? first.monologueSpeechStartMs : (first.speechStartMs || 0);
+    const spanEndMs = Number.isFinite(last.monologueSpeechEndMs) ? last.monologueSpeechEndMs : (last.speechEndMs || 18000);
+    const totalMonoDur = Number(first.monologueDurationSec || first.durationSec || (spanEndMs / 1000));
+    const monoTrimStartSec = Math.max(0, (spanStartMs - 45) / 1000);
+    const monoTrimEndSec = Math.min(totalMonoDur, (spanEndMs + 140) / 1000);
+    const rawSpeechSum = Math.max(0.5, monoTrimEndSec - monoTrimStartSec);
+
+    const introLead = 0.12;
+    const outroTail = 0.24;
+    const maxWindow = Math.max(1.0, durationSec - introLead - outroTail);
+    const tempoRatio = rawSpeechSum <= maxWindow ? 1.0 : Math.min(1.06, rawSpeechSum / maxWindow);
+
+    const alignedSegments = scriptSegments.map((def, i) => {
+      const tts = rawTts[i] || first;
+      const segStartMs = Number.isFinite(tts.speechStartMs) ? tts.speechStartMs : spanStartMs;
+      const segEndMs = Number.isFinite(tts.speechEndMs) ? tts.speechEndMs : Math.max(segStartMs + 500, spanEndMs);
+      const startSec = Math.max(0, introLead + ((segStartMs / 1000 - monoTrimStartSec) / tempoRatio));
+      const scaledDur = Math.max(0.35, ((segEndMs - segStartMs) / 1000) / tempoRatio);
+      const scaledWords = (tts.words || []).map((w) => ({
+        text: w.text,
+        offsetMs: Math.max(0, Math.round((w.offsetMs - segStartMs) / tempoRatio)),
+        durationMs: Math.round(Math.max(60, w.durationMs || 160) / tempoRatio),
+      }));
+      return {
+        id: def.id,
+        singleTake: i === 0,
+        audioPath: tts.audioPath,
+        engine: tts.engine,
+        monologueTrimStartSec: monoTrimStartSec,
+        monologueTrimEndSec: monoTrimEndSec,
+        monologueInsertSec: introLead,
+        trimStartSec: Math.max(0, segStartMs / 1000),
+        trimEndSec: Math.min(totalMonoDur, segEndMs / 1000),
+        atempo: tempoRatio,
+        startSec: Number(startSec.toFixed(3)),
+        durationSec: Number(scaledDur.toFixed(3)),
+        endSec: Number((startSec + scaledDur).toFixed(3)),
+        words: scaledWords,
+        displayGroups: def.displayGroups,
+      };
+    });
+
+    const chapters = alignedSegments.map((seg, i) => ({
+      id: seg.id,
+      start: i === 0 ? 0.0 : Number(((alignedSegments[i - 1].endSec + seg.startSec) * 0.5).toFixed(3)),
+      end: i === alignedSegments.length - 1 ? durationSec : Number(((seg.endSec + alignedSegments[i + 1].startSec) * 0.5).toFixed(3)),
+    }));
+    for (let i = 0; i < chapters.length - 1; i++) chapters[i].end = chapters[i + 1].start;
+    return { alignedSegments, chapters, rawSpeechSum, tempoRatio };
+  }
+
   const trimmedMeta = rawTts.map((tts) => {
     const words = Array.isArray(tts?.words) ? tts.words : [];
     const firstW = words[0];
@@ -1726,7 +1815,7 @@ export function alignShortsTimeline(rawTts, scriptSegments = SCRIPT_SEGMENTS, du
   const outroTail = 0.28;
   const targetSpeechWindow = Math.max(1.0, durationSec - introLead - outroTail - totalGaps);
   const rawSpeechSum = trimmedMeta.reduce((acc, m) => acc + m.trimmedDur, 0);
-  const tempoRatio = Math.max(0.95, Math.min(1.42, rawSpeechSum / targetSpeechWindow));
+  const tempoRatio = rawSpeechSum <= targetSpeechWindow ? 1.0 : Math.min(1.42, rawSpeechSum / targetSpeechWindow);
 
   const alignedSegments = [];
   let cursorSec = introLead;
@@ -1796,8 +1885,8 @@ async function main() {
   let ffCtrl = null;
 
   try {
-    console.log(`[1/4] Синтез русской озвучки (${hasGeminiKey ? 'Gemini 3.8 Flash TTS + Transcribe 3.5' : 'Edge Neural TTS v2 fallback'}) и калибровка под ${DURATION_SEC.toFixed(2)}с...`);
-    const rawTts = await synthesizeStudioRussianVoiceover(
+    console.log(`[1/4] Синтез русской озвучки (${hasGeminiKey ? 'Gemini 3.8 Flash TTS · Single-Take 1.00x + Transcribe 3.5' : 'Edge Neural TTS v2 fallback'}) и калибровка под ${DURATION_SEC.toFixed(2)}с...`);
+    const rawTts = await synthesizeSingleTakeRussianMonologue(
       SCRIPT_SEGMENTS.map((s) => ({
         id: s.id,
         ttsText: s.ttsText,
@@ -1806,7 +1895,11 @@ async function main() {
         pitch: s.pitch,
       })),
       ttsDir,
-      { voice: 'ru-RU-DmitryNeural' }
+      {
+        voice: 'ru-RU-DmitryNeural',
+        baseVoice: 'ru-ru-concierge-1',
+        monologueStyle: 'energetic friendly conversational podcast',
+      }
     );
 
     const { alignedSegments, chapters, rawSpeechSum, tempoRatio } = alignShortsTimeline(rawTts, SCRIPT_SEGMENTS, DURATION_SEC);

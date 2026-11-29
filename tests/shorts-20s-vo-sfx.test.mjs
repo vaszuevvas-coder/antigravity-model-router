@@ -11,14 +11,16 @@ import {
 } from '../skills/programmatic-video-studio/scripts/compose-video-sfx.mjs';
 import { normalizeRussianVoiceoverText, stripTtsMarkersForPlainText } from '../scripts/lib/edge-tts-v2.mjs';
 import {
+  alignMonologueWordsToSegments,
   detectPcmWavSpeechBoundsMs,
   ensureDesignedChannelVoice,
   extractWordsFromTranscribeResponse,
   generateLyriaSoundtrack,
   prepareGeminiTranscript,
   synthesizeGemini38Segment,
+  synthesizeSingleTakeRussianMonologue,
 } from '../scripts/lib/gemini-media-engine.mjs';
-import { alignShortsTimeline } from '../scripts/render-shorts-ru.mjs';
+import { alignShortsTimeline, buildAtempoFilters } from '../scripts/render-shorts-ru.mjs';
 
 test('Shorts Russian TTS normalization restores mandatory ё and loanword phonetics', () => {
   const raw = 'Тяжелая модель для Antigravity и The Tunnel еще не подберет WebGL2 в RAM';
@@ -171,5 +173,86 @@ test('alignShortsTimeline locks 5 beats into exact 20.00s contiguous chapters', 
   for (let i = 0; i < res.chapters.length - 1; i++) {
     assert.equal(res.chapters[i].end, res.chapters[i + 1].start);
     assert.ok(res.chapters[i].start < res.chapters[i].end);
+  }
+});
+
+test('single-take Russian monologue + Voice Remixing preserves 1.000x zero time-stretch', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gemini-monologue-test-'));
+  try {
+    const monoWav = synthesizeProceduralWavBuffer('chime', { durationSec: 18.0 });
+    let ttsCalls = 0;
+    let transcribeCalls = 0;
+    let postedBaseVoice = '';
+
+    const segs = [
+      { id: 's1', ttsText: 'Сливаешь квоту?' },
+      { id: 's2', ttsText: 'Модель грузит лишнее.' },
+      { id: 's3', ttsText: 'Плагин сбережёт токены.' },
+      { id: 's4', ttsText: 'Срез за миллисекунду.' },
+      { id: 's5', ttsText: 'Бесплатно и быстро.' },
+    ];
+
+    const fakeWords = [
+      { word: 'Сливаешь', start_time: '0.10s', end_time: '0.90s' },
+      { word: 'квоту?', start_time: '0.90s', end_time: '1.80s' },
+      { word: 'Модель', start_time: '2.20s', end_time: '3.20s' },
+      { word: 'грузит', start_time: '3.20s', end_time: '4.10s' },
+      { word: 'лишнее.', start_time: '4.10s', end_time: '5.50s' },
+      { word: 'Плагин', start_time: '6.00s', end_time: '7.20s' },
+      { word: 'сбережёт', start_time: '7.20s', end_time: '8.40s' },
+      { word: 'токены.', start_time: '8.40s', end_time: '9.80s' },
+      { word: 'Срез', start_time: '10.20s', end_time: '11.40s' },
+      { word: 'за', start_time: '11.40s', end_time: '11.90s' },
+      { word: 'миллисекунду.', start_time: '11.90s', end_time: '13.60s' },
+      { word: 'Бесплатно', start_time: '14.10s', end_time: '15.40s' },
+      { word: 'и', start_time: '15.40s', end_time: '15.80s' },
+      { word: 'быстро.', start_time: '15.80s', end_time: '17.40s' },
+    ];
+
+    const mockFetch = async (url, init = {}) => {
+      if (String(url).endsWith('/voices') && init.method === 'POST') {
+        const body = JSON.parse(init.body || '{}');
+        postedBaseVoice = body?.voice?.prompted?.base_voice || '';
+        return new Response(JSON.stringify({ id: 'voice_remixed_ru_1', display_name: 'RU Remixed' }), { status: 200 });
+      }
+      if (String(url).endsWith('/interactions')) {
+        const body = JSON.parse(init.body || '{}');
+        if (body.model === 'gemini-3.8-flash-tts') {
+          ttsCalls++;
+          return new Response(JSON.stringify({
+            steps: [{ type: 'model_output', content: [{ type: 'audio', data: monoWav.toString('base64'), mime_type: 'audio/wav' }] }],
+          }), { status: 200 });
+        }
+        if (body.model === 'gemini-3.5-transcribe') {
+          transcribeCalls++;
+          return new Response(JSON.stringify({
+            steps: [{ type: 'model_output', content: [{ type: 'text', annotations: fakeWords }] }],
+          }), { status: 200 });
+        }
+      }
+      return new Response('not found', { status: 404 });
+    };
+
+    const monoRes = await synthesizeSingleTakeRussianMonologue(segs, tmpDir, {
+      apiKey: 'TEST_MOCK_KEY_ONLY',
+      baseVoice: 'ru-ru-concierge-1',
+      fetchImpl: mockFetch,
+    });
+
+    assert.equal(postedBaseVoice, 'ru-ru-concierge-1');
+    assert.equal(ttsCalls, 1, 'Must synthesize one unbroken monologue call');
+    assert.equal(transcribeCalls, 1, 'Must transcribe once for word alignment');
+    assert.equal(monoRes.length, 5);
+    assert.equal(monoRes.every((r) => r.singleTake === true && r.audioPath === monoRes[0].audioPath), true);
+
+    const aligned = alignShortsTimeline(monoRes, segs.map((s) => ({ ...s, displayGroups: [{ words: [s.ttsText], ttsCount: 1 }] })), 20.0);
+    assert.equal(aligned.tempoRatio, 1.0, 'Speech under 19.6s must lock at 1.000x zero time-stretch');
+    assert.deepEqual(buildAtempoFilters(aligned.tempoRatio), [], '1.000x must inject zero ffmpeg atempo filters');
+    assert.equal(aligned.chapters[0].start, 0);
+    assert.equal(aligned.chapters[4].end, 20);
+    const directMap = alignMonologueWordsToSegments(fakeWords.map((w) => ({ text: w.word, offsetMs: parseFloat(w.start_time) * 1000, durationMs: 400 })), segs.map((s) => s.ttsText));
+    assert.equal(directMap[2].words[0].text, 'Плагин');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

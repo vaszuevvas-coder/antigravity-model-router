@@ -289,7 +289,7 @@
       </div>
 
       <!-- SCENE 0: HOOK -->
-      <section class="scene" id="scene0" data-start="0.00" data-duration="2.79">
+      <section class="scene" id="scene0" data-start="0.00" data-duration="2.42">
         <div class="s0-wrap">
           <div class="kicker">⚠ Недельная квота ИИ</div>
           <div class="quota-ring-box" id="s0RingBox">
@@ -312,7 +312,7 @@
       </section>
 
       <!-- SCENE 1: PAIN -->
-      <section class="scene" id="scene1" data-start="2.79" data-duration="4.05">
+      <section class="scene" id="scene1" data-start="2.42" data-duration="4.75">
         <div class="s1-wrap">
           <div class="kicker">Почему падает код и лимит</div>
           <h2 class="h2-title">Тяжёлая модель <span>грузит всё подряд</span></h2>
@@ -334,7 +334,7 @@
       </section>
 
       <!-- SCENE 2: SOLUTION 1 (GLASS_TEAL COCKPIT) -->
-      <section class="scene" id="scene2" data-start="6.84" data-duration="5.81">
+      <section class="scene" id="scene2" data-start="7.17" data-duration="4.40">
         <div class="s2-wrap">
           <div class="kicker">Решение · 3D-триаж моделей</div>
           <h2 class="h2-title">Точная модель <span>и −35% токенов</span></h2>
@@ -357,7 +357,7 @@
       </section>
 
       <!-- SCENE 3: SOLUTION 2 (LIVE WEBGL2 MAP + <1 MS RAM) -->
-      <section class="scene" id="scene3" data-start="12.65" data-duration="3.83">
+      <section class="scene" id="scene3" data-start="11.57" data-duration="3.50">
         <div class="s3-wrap">
           <div class="kicker">RAM-срезы &lt;1 мс · Карта связей</div>
           <h2 class="h2-title">Волна влияния <span>до первой правки</span></h2>
@@ -390,7 +390,7 @@
       </section>
 
       <!-- SCENE 4: PAYOFF + SEAMLESS LOOP -->
-      <section class="scene" id="scene4" data-start="16.49" data-duration="3.51">
+      <section class="scene" id="scene4" data-start="15.07" data-duration="4.93">
         <div class="s4-wrap">
           <svg width="148" height="148" viewBox="0 0 128 128" id="s4Logo">
             <rect x="8" y="8" width="112" height="112" rx="24" fill="#0b1417" stroke="#2dd4bf" stroke-width="3.5"/>
@@ -433,8 +433,8 @@
   <script>
     (function () {
       const DURATION = 20;
-      const CHAPTERS = [{"id":"s1","start":0,"end":2.794},{"id":"s2","start":2.794,"end":6.845},{"id":"s3","start":6.845,"end":12.655},{"id":"s4","start":12.655,"end":16.486},{"id":"s5","start":16.486,"end":20}];
-      const SUBTITLES = [{"segId":"s1","accent":"pain","startMs":60,"endMs":924,"words":[{"text":"Нейросеть","startMs":100,"endMs":532},{"text":"сжирает","startMs":532,"endMs":963}]},{"segId":"s1","accent":"","startMs":924,"endMs":1552,"words":[{"text":"твою","startMs":964,"endMs":1278},{"text":"недельную","startMs":1278,"endMs":1592}]},{"segId":"s1","accent":"pain","startMs":1552,"endMs":2787,"words":[{"text":"квоту","startMs":1592,"endMs":1867},{"text":"за","startMs":1867,"endMs":2142},{"text":"пару","startMs":2142,"endMs":2417},{"text":"часов?","startMs":2417,"endMs":2692}]},{"segId":"s2","accent":"pain","startMs":2910,"endMs":3538,"words":[{"text":"Тяжёлая","startMs":2950,"endMs":3264},{"text":"модель","startMs":3264,"endMs":3578}]},{"segId":"s2","accent":"","startMs":3538,"endMs":4537,"words":[{"text":"грузит","startMs":3578,"endMs":3866},{"text":"файлы","startMs":3866,"endMs":4154},{"text":"целиком","startMs":4154,"endMs":4442}]},{"segId":"s2","accent":"pain","startMs":4873,"endMs":5715,"words":[{"text":"лимит","startMs":4913,"endMs":5267},{"text":"пустой,","startMs":5267,"endMs":5620}]},{"segId":"s2","accent":"pain","startMs":5815,"endMs":6815,"words":[{"text":"а","startMs":5855,"endMs":6071},{"text":"соседний","startMs":6071,"endMs":6288},{"text":"код","startMs":6288,"endMs":6504},{"text":"сломан.","startMs":6504,"endMs":6720}]},{"segId":"s3","accent":"teal","startMs":6961,"endMs":7903,"words":[{"text":"Включи","startMs":7001,"endMs":7394},{"text":"The","startMs":7394,"endMs":7786},{"text":"Tunnel","startMs":7786,"endMs":8179}]},{"segId":"s3","accent":"teal","startMs":7903,"endMs":8924,"words":[{"text":"для","startMs":7943,"endMs":8689},{"text":"Antigravity:","startMs":8689,"endMs":9435}]},{"segId":"s3","accent":"","startMs":8924,"endMs":9709,"words":[{"text":"автопилот","startMs":8964,"endMs":9357},{"text":"сам","startMs":9357,"endMs":9749},{"text":"подберёт","startMs":9749,"endMs":10142}]},{"segId":"s3","accent":"","startMs":9709,"endMs":10495,"words":[{"text":"модель","startMs":9749,"endMs":10194},{"text":"и","startMs":10194,"endMs":10640},{"text":"сэкономит","startMs":10640,"endMs":11085}]},{"segId":"s3","accent":"amber","startMs":10495,"endMs":12672,"words":[{"text":"−35%","startMs":10535,"endMs":11556},{"text":"токенов!","startMs":11556,"endMs":12577}]},{"segId":"s4","accent":"teal","startMs":12849,"endMs":13634,"words":[{"text":"Срезы","startMs":12889,"endMs":13151},{"text":"из","startMs":13151,"endMs":13413},{"text":"оперативки","startMs":13413,"endMs":13675}]},{"segId":"s4","accent":"amber","startMs":13634,"endMs":14420,"words":[{"text":"за","startMs":13674,"endMs":14067},{"text":"миллисекунду","startMs":14067,"endMs":14460}]},{"segId":"s4","accent":"","startMs":14420,"endMs":15284,"words":[{"text":"и","startMs":14460,"endMs":14748},{"text":"живая","startMs":14748,"endMs":15036},{"text":"карта","startMs":15036,"endMs":15324}]},{"segId":"s4","accent":"teal","startMs":15284,"endMs":16439,"words":[{"text":"волны","startMs":15324,"endMs":15579},{"text":"влияния","startMs":15579,"endMs":15834},{"text":"до","startMs":15834,"endMs":16089},{"text":"правки.","startMs":16089,"endMs":16344}]},{"segId":"s5","accent":"teal","startMs":16602,"endMs":17308,"words":[{"text":"Поставь","startMs":16642,"endMs":16996},{"text":"бесплатно","startMs":16996,"endMs":17349}]},{"segId":"s5","accent":"amber","startMs":17308,"endMs":17915,"words":[{"text":"в","startMs":17348,"endMs":17505},{"text":"1","startMs":17505,"endMs":17663},{"text":"клик","startMs":17663,"endMs":17820}]},{"segId":"s5","accent":"","startMs":18251,"endMs":19642,"words":[{"text":"и","startMs":18291,"endMs":18605},{"text":"ты","startMs":18605,"endMs":18919},{"text":"забудешь,","startMs":18919,"endMs":19233},{"text":"как…","startMs":19233,"endMs":19547}]}];
+      const CHAPTERS = [{"id":"s1","start":0,"end":2.42},{"id":"s2","start":2.42,"end":7.17},{"id":"s3","start":7.17,"end":11.57},{"id":"s4","start":11.57,"end":15.07},{"id":"s5","start":15.07,"end":20}];
+      const SUBTITLES = [{"segId":"s1","accent":"pain","startMs":180,"endMs":1080,"words":[{"text":"Сливаешь","startMs":220,"endMs":670},{"text":"недельную","startMs":670,"endMs":1120}]},{"segId":"s1","accent":"pain","startMs":1080,"endMs":2315,"words":[{"text":"квоту","startMs":1120,"endMs":1395},{"text":"за","startMs":1395,"endMs":1670},{"text":"пару","startMs":1670,"endMs":1945},{"text":"часов?","startMs":1945,"endMs":2220}]},{"segId":"s2","accent":"pain","startMs":2580,"endMs":3280,"words":[{"text":"Тяжёлая","startMs":2620,"endMs":2970},{"text":"модель","startMs":2970,"endMs":3320}]},{"segId":"s2","accent":"","startMs":3280,"endMs":4680,"words":[{"text":"читает","startMs":3320,"endMs":3787},{"text":"файлы","startMs":3787,"endMs":4253},{"text":"целиком —","startMs":4253,"endMs":4720}]},{"segId":"s2","accent":"pain","startMs":4680,"endMs":5680,"words":[{"text":"лимит","startMs":4720,"endMs":5220},{"text":"пустой,","startMs":5220,"endMs":5720}]},{"segId":"s2","accent":"pain","startMs":5680,"endMs":7015,"words":[{"text":"а","startMs":5720,"endMs":6020},{"text":"соседний","startMs":6020,"endMs":6320},{"text":"код","startMs":6320,"endMs":6620},{"text":"сломан.","startMs":6620,"endMs":6920}]},{"segId":"s3","accent":"teal","startMs":7380,"endMs":8080,"words":[{"text":"Плагин","startMs":7420,"endMs":7653},{"text":"The","startMs":7653,"endMs":7887},{"text":"Tunnel","startMs":7887,"endMs":8120}]},{"segId":"s3","accent":"","startMs":8080,"endMs":9680,"words":[{"text":"сам","startMs":8120,"endMs":8520},{"text":"подберёт","startMs":8520,"endMs":8920},{"text":"лёгкую","startMs":8920,"endMs":9320},{"text":"модель","startMs":9320,"endMs":9720}]},{"segId":"s3","accent":"amber","startMs":9680,"endMs":11415,"words":[{"text":"и","startMs":9720,"endMs":10120},{"text":"сбережёт","startMs":10120,"endMs":10520},{"text":"−35%","startMs":10520,"endMs":10920},{"text":"токенов.","startMs":10920,"endMs":11320}]},{"segId":"s4","accent":"teal","startMs":11780,"endMs":12180,"words":[{"text":"Срез","startMs":11820,"endMs":12053},{"text":"из","startMs":12053,"endMs":12287},{"text":"памяти","startMs":12287,"endMs":12520}]},{"segId":"s4","accent":"amber","startMs":12180,"endMs":12680,"words":[{"text":"за","startMs":12220,"endMs":12820},{"text":"миллисекунду","startMs":12820,"endMs":13420}]},{"segId":"s4","accent":"teal","startMs":12680,"endMs":15080,"words":[{"text":"и","startMs":12720,"endMs":13180},{"text":"карта","startMs":13180,"endMs":13640},{"text":"связей","startMs":13640,"endMs":14100},{"text":"до","startMs":14100,"endMs":14560},{"text":"правки.","startMs":14560,"endMs":15020}]},{"segId":"s5","accent":"amber","startMs":15080,"endMs":16580,"words":[{"text":"Бесплатно","startMs":15120,"endMs":15495},{"text":"в","startMs":15495,"endMs":15870},{"text":"1","startMs":15870,"endMs":16245},{"text":"клик —","startMs":16245,"endMs":16620}]},{"segId":"s5","accent":"teal","startMs":16580,"endMs":17915,"words":[{"text":"и","startMs":16620,"endMs":16920},{"text":"ты","startMs":16920,"endMs":17220},{"text":"забудешь,","startMs":17220,"endMs":17520},{"text":"как…","startMs":17520,"endMs":17820}]}];
       const CLIPS = {"cockpitCount":77,"cockpitMilestones":{"composerEndFrame":27,"behaviorStartFrame":28,"hardwareStartFrame":45,"guardStartFrame":62},"mapCount":136,"mapMilestones":{"blastStartFrame":45,"hotspotsStartFrame":79,"symbolsStartFrame":102}};
 
       const isCapture = new URLSearchParams(location.search).get('capture') === '1';

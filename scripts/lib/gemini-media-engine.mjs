@@ -9,6 +9,7 @@
  *   - Offline fallback to `edge-tts-v2.mjs` when `GEMINI_API_KEY` is absent.
  */
 
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -20,12 +21,31 @@ import {
 } from './edge-tts-v2.mjs';
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+let cachedWinRegistryKey;
 
 export function resolveGeminiApiKey(explicitKey = '') {
+  if (explicitKey === null) return '';
   const fromArg = typeof explicitKey === 'string' ? explicitKey.trim() : '';
   if (fromArg) return fromArg;
   const fromEnv = typeof process.env.GEMINI_API_KEY === 'string' ? process.env.GEMINI_API_KEY.trim() : '';
-  return fromEnv;
+  if (fromEnv) return fromEnv;
+  if (process.platform === 'win32' && !process.env.NODE_TEST_CONTEXT) {
+    if (cachedWinRegistryKey === undefined) {
+      cachedWinRegistryKey = '';
+      try {
+        const raw = execFileSync('reg', ['query', 'HKCU\\Environment', '/v', 'GEMINI_API_KEY'], {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+          timeout: 3000,
+          windowsHide: true,
+        });
+        const match = /GEMINI_API_KEY\s+REG_(?:EXPAND_)?SZ\s+([^\r\n]+)/i.exec(raw);
+        if (match && match[1]) cachedWinRegistryKey = match[1].trim();
+      } catch {}
+    }
+    return cachedWinRegistryKey;
+  }
+  return '';
 }
 
 export function prepareGeminiTranscript(text = '') {
@@ -270,8 +290,9 @@ export async function ensureDesignedChannelVoice({
   displayName = 'The Tunnel RU Tech Host',
   gender = 'male',
   languageCode = 'ru-RU',
+  baseVoice = '',
   prompt = 'A charismatic, confident Russian software engineer and tech creator in his early 30s with a warm, studio-clean baritone, crisp articulation, and lively natural pacing without announcer stiffness.',
-  fallbackVoice = 'Charon',
+  fallbackVoice = 'ru-ru-concierge-1',
   fetchImpl = fetch,
 } = {}) {
   const resolvedKey = resolveGeminiApiKey(apiKey);
@@ -280,11 +301,19 @@ export async function ensureDesignedChannelVoice({
   }
   const absCache = path.resolve(cacheDir || path.join(process.cwd(), '.cache', 'shorts-gemini'));
   fs.mkdirSync(absCache, { recursive: true });
+  const profileHash = crypto
+    .createHash('sha1')
+    .update(`${baseVoice}|${languageCode}|${prompt}`)
+    .digest('hex')
+    .slice(0, 8);
+  const hashedProfilePath = path.join(absCache, `voice-profile-${profileHash}.json`);
   const profilePath = path.join(absCache, 'voice-profile.json');
+  const candidatePaths = baseVoice ? [hashedProfilePath] : [hashedProfilePath, profilePath];
 
-  if (fs.existsSync(profilePath)) {
+  for (const pPath of candidatePaths) {
+    if (!fs.existsSync(pPath)) continue;
     try {
-      const cached = JSON.parse(fs.readFileSync(profilePath, 'utf8'));
+      const cached = JSON.parse(fs.readFileSync(pPath, 'utf8'));
       if (cached?.voiceId && cached.voiceId.startsWith('voice_')) {
         const check = await fetchImpl(`${GEMINI_API_BASE}/voices/${encodeURIComponent(cached.voiceId)}`, {
           headers: { 'x-goog-api-key': resolvedKey },
@@ -297,36 +326,52 @@ export async function ensureDesignedChannelVoice({
     } catch {}
   }
 
-  const localeCandidates = languageCode === 'en-US' ? ['en-US'] : [languageCode, 'en-US'];
+  const localeCandidates = baseVoice
+    ? [languageCode]
+    : (languageCode === 'en-US' ? ['en-US'] : [languageCode, 'en-US']);
   for (const loc of localeCandidates) {
     try {
+      const voiceSpec = baseVoice
+        ? {
+            model: 'gemini-3.8-flash-tts',
+            type: 'prompted',
+            display_name: displayName,
+            prompted: {
+              base_voice: baseVoice,
+              input: prompt,
+            },
+          }
+        : {
+            model: 'gemini-3.8-flash-tts',
+            type: 'prompted',
+            display_name: displayName,
+            gender,
+            language_code: loc,
+            prompted: { input: prompt },
+          };
       const created = await postGeminiJson('/voices', {
         store: true,
-        voice: {
-          model: 'gemini-3.8-flash-tts',
-          type: 'prompted',
-          display_name: displayName,
-          gender,
-          language_code: loc,
-          prompted: { input: prompt },
-        },
+        voice: voiceSpec,
       }, { apiKey: resolvedKey, timeoutMs: 45000, fetchImpl });
 
       if (created?.id) {
         let sampleAudioPath = '';
         if (created.sample_audio?.data) {
-          sampleAudioPath = path.join(absCache, 'voice-preview.wav');
+          sampleAudioPath = path.join(absCache, `voice-preview-${profileHash}.wav`);
           fs.writeFileSync(sampleAudioPath, Buffer.from(created.sample_audio.data, 'base64'));
         }
         const profile = {
-          engine: 'gemini-voice-design',
+          engine: baseVoice ? 'gemini-voice-remix' : 'gemini-voice-design',
+          baseVoice: baseVoice || undefined,
           voiceId: created.id,
           displayName: created.display_name || displayName,
           languageCode: loc,
           sampleAudioPath,
           createdAt: new Date().toISOString(),
         };
-        fs.writeFileSync(profilePath, JSON.stringify(profile, null, 2), 'utf8');
+        const serialized = JSON.stringify(profile, null, 2);
+        fs.writeFileSync(hashedProfilePath, serialized, 'utf8');
+        fs.writeFileSync(profilePath, serialized, 'utf8');
         return { ...profile, cached: false };
       }
     } catch {}
@@ -334,13 +379,16 @@ export async function ensureDesignedChannelVoice({
 
   const fallbackProfile = {
     engine: 'gemini-prebuilt-voice',
-    voiceId: fallbackVoice,
-    displayName: fallbackVoice,
+    baseVoice: baseVoice || undefined,
+    voiceId: fallbackVoice || baseVoice || 'ru-ru-concierge-1',
+    displayName: fallbackVoice || baseVoice || 'ru-ru-concierge-1',
     languageCode,
     sampleAudioPath: '',
     createdAt: new Date().toISOString(),
   };
-  fs.writeFileSync(profilePath, JSON.stringify(fallbackProfile, null, 2), 'utf8');
+  const serializedFallback = JSON.stringify(fallbackProfile, null, 2);
+  fs.writeFileSync(hashedProfilePath, serializedFallback, 'utf8');
+  fs.writeFileSync(profilePath, serializedFallback, 'utf8');
   return { ...fallbackProfile, cached: false };
 }
 
@@ -654,4 +702,228 @@ export async function synthesizeStudioRussianVoiceover(segments, outDir, rawOpts
   }
 
   return results;
+}
+
+function normalizeRussianWordStem(token = '') {
+  return String(token || '')
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+function extractPlainSpokenTokens(rawText = '') {
+  const clean = stripTtsMarkersForPlainText(String(rawText || '').replace(/<[^>]+>/g, ' '));
+  return clean.split(/\s+/).filter((t) => normalizeRussianWordStem(t).length > 0);
+}
+
+/**
+ * Aligns continuous word timestamps from one unbroken studio monologue take back onto
+ * ordered script segments using monotonic stem matching and proportional guards.
+ */
+export function alignMonologueWordsToSegments(transcribedWords = [], segmentTexts = [], bounds = null) {
+  const segCount = Array.isArray(segmentTexts) ? segmentTexts.length : 0;
+  if (segCount === 0) return [];
+
+  const allWords = Array.isArray(transcribedWords)
+    ? transcribedWords.filter((w) => w && typeof w.text === 'string' && Number.isFinite(w.offsetMs))
+    : [];
+  const segTokensList = segmentTexts.map((txt) => extractPlainSpokenTokens(txt));
+  const totalSegTokens = Math.max(1, segTokensList.reduce((acc, arr) => acc + arr.length, 0));
+
+  const speechStart = Number.isFinite(bounds?.speechStartMs) ? bounds.speechStartMs : (allWords[0]?.offsetMs ?? 0);
+  const speechEnd = Number.isFinite(bounds?.speechEndMs)
+    ? bounds.speechEndMs
+    : (allWords.length > 0 ? allWords[allWords.length - 1].offsetMs + allWords[allWords.length - 1].durationMs : speechStart + 18000);
+
+  if (allWords.length === 0) {
+    let cur = speechStart;
+    return segTokensList.map((toks, i) => {
+      const dur = Math.max(400, Math.round(((Math.max(1, toks.length)) / totalSegTokens) * Math.max(1000, speechEnd - speechStart)));
+      const end = i === segCount - 1 ? speechEnd : cur + dur;
+      const slice = buildWeightedFallbackTimings(segmentTexts[i], cur, end);
+      cur = end;
+      return { speechStartMs: slice[0]?.offsetMs ?? cur, speechEndMs: end, words: slice };
+    });
+  }
+
+  const normTranscribed = allWords.map((w) => normalizeRussianWordStem(w.text));
+  const aligned = [];
+  let cursor = 0;
+  let cumTokens = 0;
+
+  for (let i = 0; i < segCount; i++) {
+    const segTokens = segTokensList[i];
+    cumTokens += segTokens.length;
+
+    if (i === segCount - 1) {
+      const slice = allWords.slice(cursor);
+      const startMs = slice[0]?.offsetMs ?? (aligned[i - 1]?.speechEndMs ?? speechStart);
+      const lastW = slice[slice.length - 1];
+      const endMs = Math.max(lastW ? lastW.offsetMs + Math.max(100, lastW.durationMs) : startMs + 500, speechEnd);
+      aligned.push({ speechStartMs: startMs, speechEndMs: endMs, words: slice });
+      break;
+    }
+
+    const remainingSegs = segCount - 1 - i;
+    const maxEnd = Math.max(cursor + 1, allWords.length - remainingSegs);
+    const expectedEnd = Math.min(
+      maxEnd,
+      Math.max(cursor + 1, Math.round((cumTokens / totalSegTokens) * allWords.length))
+    );
+
+    const targetLastStem = normalizeRussianWordStem(segTokens[segTokens.length - 1] || '');
+    const nextFirstStem = normalizeRussianWordStem(segTokensList[i + 1]?.[0] || '');
+
+    let bestIdx = expectedEnd;
+    let bestScore = -1;
+    const winStart = Math.max(cursor + 1, expectedEnd - 3);
+    const winEnd = Math.min(maxEnd, expectedEnd + 3);
+    for (let cand = winStart; cand <= winEnd; cand++) {
+      let score = 0;
+      const prevStem = normTranscribed[cand - 1] || '';
+      const nextStem = normTranscribed[cand] || '';
+      if (targetLastStem && prevStem && (prevStem === targetLastStem || prevStem.slice(0, 4) === targetLastStem.slice(0, 4))) {
+        score += 3;
+      }
+      if (nextFirstStem && nextStem && (nextStem === nextFirstStem || nextStem.slice(0, 4) === nextFirstStem.slice(0, 4))) {
+        score += 4;
+      }
+      if (score > bestScore || (score === bestScore && Math.abs(cand - expectedEnd) < Math.abs(bestIdx - expectedEnd))) {
+        bestScore = score;
+        bestIdx = cand;
+      }
+    }
+
+    const slice = allWords.slice(cursor, bestIdx);
+    const startMs = i === 0
+      ? Math.min(slice[0]?.offsetMs ?? speechStart, speechStart)
+      : (slice[0]?.offsetMs ?? aligned[i - 1]?.speechEndMs ?? speechStart);
+    const lastW = slice[slice.length - 1];
+    const endMs = lastW ? lastW.offsetMs + Math.max(90, lastW.durationMs) : startMs + 600;
+    aligned.push({ speechStartMs: startMs, speechEndMs: Math.max(startMs + 250, endMs), words: slice });
+    cursor = bestIdx;
+  }
+
+  return aligned;
+}
+
+/**
+ * Generates one unbroken single-take Russian studio monologue via Gemini 3.8 TTS +
+ * Voice Remixing over a native ru-RU voice, aligns words back to segments via
+ * Gemini 3.5 Transcribe, and preserves continuous natural human breathing & cadence.
+ */
+export async function synthesizeSingleTakeRussianMonologue(segments, outDir, rawOpts = {}) {
+  const options = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
+  const apiKey = resolveGeminiApiKey(options.apiKey);
+  if (!apiKey) {
+    return synthesizeRussianVoiceover(segments, outDir, options);
+  }
+
+  const segList = (Array.isArray(segments) ? segments : []).filter((s) => s && typeof s === 'object' && s.id);
+  const absOutDir = path.resolve(outDir);
+  fs.mkdirSync(absOutDir, { recursive: true });
+  const fetchImpl = options.fetchImpl || fetch;
+  const pacingDelayMs = Number.isFinite(Number(options.pacingDelayMs))
+    ? Math.max(0, Number(options.pacingDelayMs))
+    : (fetchImpl === fetch ? 650 : 0);
+
+  const baseVoice = options.baseVoice ?? 'ru-ru-concierge-1';
+  const voiceProfile = options.voiceId
+    ? { voiceId: options.voiceId, engine: 'explicit-voice', baseVoice }
+    : await ensureDesignedChannelVoice({
+        cacheDir: absOutDir,
+        apiKey,
+        baseVoice,
+        displayName: options.voiceDisplayName || 'Tunnel RU Natural Podcaster',
+        gender: options.voiceGender || 'male',
+        languageCode: options.voiceLanguageCode || 'ru-RU',
+        prompt: options.voicePrompt || 'Make the voice sound like a 32-year-old native Russian software developer speaking casually into a warm studio podcast microphone. Lively natural conversational flow, relaxed human cadence, natural breaths, zero TV-announcer stiffness.',
+        fallbackVoice: baseVoice || 'ru-ru-concierge-1',
+        fetchImpl,
+      });
+
+  const normalizedSegments = segList.map((seg) => prepareGeminiTranscript(seg.ttsText || seg.text || ''));
+  const fullTranscript = normalizedSegments.join(' ').replace(/\s+/g, ' ').trim();
+  const monologueStyle = String(options.monologueStyle || options.defaultStyle || 'energetic friendly conversational podcast').trim();
+
+  const cacheKey = crypto
+    .createHash('sha1')
+    .update(`single-take-v2|${voiceProfile.voiceId}|${monologueStyle}|${fullTranscript}`)
+    .digest('hex')
+    .slice(0, 12);
+  const wavPath = path.join(absOutDir, `monologue-${cacheKey}.wav`);
+  const metaPath = path.join(absOutDir, `monologue-${cacheKey}.json`);
+
+  if (!options.refreshTts && fs.existsSync(wavPath) && fs.existsSync(metaPath)) {
+    try {
+      const cached = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+      if (Array.isArray(cached) && cached.length === segList.length) {
+        return cached.map((item) => ({ ...item, audioPath: wavPath, cached: true }));
+      }
+    } catch {}
+  }
+
+  const synth = await synthesizeGemini38Segment({
+    text: fullTranscript,
+    style: monologueStyle,
+    voiceId: voiceProfile.voiceId,
+    outWavPath: wavPath,
+    apiKey,
+    model: options.ttsModel || 'gemini-3.8-flash-tts',
+    fetchImpl,
+  });
+
+  if (pacingDelayMs > 0) {
+    await new Promise((r) => setTimeout(r, pacingDelayMs));
+  }
+
+  const tr = await transcribeGeminiWordTimings({
+    wavPath,
+    fallbackText: fullTranscript,
+    speechBounds: {
+      durationMs: Math.round(synth.durationSec * 1000),
+      speechStartMs: synth.speechStartMs,
+      speechEndMs: synth.speechEndMs,
+    },
+    apiKey,
+    fetchImpl,
+  });
+
+  const perSegment = alignMonologueWordsToSegments(
+    tr.words,
+    segList.map((s) => s.ttsText || s.text || ''),
+    {
+      durationMs: Math.round(synth.durationSec * 1000),
+      speechStartMs: synth.speechStartMs,
+      speechEndMs: synth.speechEndMs,
+    }
+  );
+
+  const records = segList.map((seg, i) => {
+    const al = perSegment[i] || { speechStartMs: synth.speechStartMs, speechEndMs: synth.speechEndMs, words: [] };
+    return {
+      id: String(seg.id).trim(),
+      singleTake: true,
+      displayText: seg.displayText || seg.text,
+      ttsText: String(seg.ttsText || seg.text || '').trim(),
+      transcript: normalizedSegments[i],
+      style: monologueStyle,
+      engine: synth.engine,
+      voiceId: voiceProfile.voiceId,
+      voiceEngine: voiceProfile.engine,
+      audioPath: wavPath,
+      durationSec: synth.durationSec,
+      monologueDurationSec: synth.durationSec,
+      monologueSpeechStartMs: synth.speechStartMs,
+      monologueSpeechEndMs: synth.speechEndMs,
+      speechStartMs: al.speechStartMs,
+      speechEndMs: al.speechEndMs,
+      wordTimingSource: tr.source,
+      words: al.words,
+      bytes: synth.bytes,
+    };
+  });
+
+  fs.writeFileSync(metaPath, JSON.stringify(records, null, 2), 'utf8');
+  return records.map((r) => ({ ...r, cached: false }));
 }
