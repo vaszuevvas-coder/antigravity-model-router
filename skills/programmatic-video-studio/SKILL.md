@@ -17,22 +17,27 @@ Build deterministic, frame-accurate 16:9 and 9:16 motion graphics, SaaS UI promo
 - **HyperFrames GSAP + Physics Contract**: Initialize `gsap.timeline({ paused: true })`, register it on `window.__timelines[compositionId]` and `window.__seekAsync(sec)` matching `data-composition-id`, and use deterministic helpers in `motion-rig-kit.mjs` (`evaluateSpring`, `evaluateAnticipationOvershoot`, `evaluateSquashStretch`, `evaluateStaggerWave`, `computeVelocityBlurPx`) with zero `Math.random()` or `Date.now()`.
 - **Remotion Frame Purity & Compositor Safety**: Derive every Remotion value from `useCurrentFrame()` / `spring({ frame, fps })` and animate GPU-safe `transform` / `opacity` rather than `width`, `height`, `top`, or `left`.
 
-## 3. Motion Choreography, Storyboard Compiler, Two-Stage QA & Chat Preview
-- Consult [references/motion-choreography-camera.md](references/motion-choreography-camera.md) for the 8 SaaS UI moves and physics helpers, [references/archetypes-catalog.md](references/archetypes-catalog.md) & [references/editorial-doc-motion.md](references/editorial-doc-motion.md) for 4×4 scene archetypes, [references/data-viz-popups-annotations.md](references/data-viz-popups-annotations.md) for deterministic data charts (`data-chart-morph`, `Vizzu`, `D3`), popup beams (`ui-popup-stack`), and fixed-seed marker callouts (`editorial-callout-board`, `Rough Notation`), [references/webgl-shaders-svg-morph.md](references/webgl-shaders-svg-morph.md) for seek-locked `#version 300 es` WebGL2 shaders, [references/director-storyboard-schema.md](references/director-storyboard-schema.md) for dual-aspect Storyboard IR, and [references/vlm-qa-rubric.md](references/vlm-qa-rubric.md) for the 5-axis BIRCH VLM QA gate.
-- Compile one Storyboard JSON into `16:9` + `9:16` targets, preview inline in chat via `<agent-embed>` (`<= 450px`, `16:9 ↔ 9:16` toggle, scrubber, `safeZone` masks), and run Level A CDP + `node:zlib` keyframe QA / Level B `--vlm-rubric` before MP4 encode:
+## 3. Motion Choreography, Storyboard Compiler, Two-Stage QA & Deterministic Render
+- Consult [references/motion-choreography-camera.md](references/motion-choreography-camera.md) for the 8 SaaS UI moves and physics helpers, [references/archetypes-catalog.md](references/archetypes-catalog.md) & [references/editorial-doc-motion.md](references/editorial-doc-motion.md) for scene archetypes (including `live-ui-capture` with `focusRect` zoom and `frameless-kinetic`), [references/data-viz-popups-annotations.md](references/data-viz-popups-annotations.md) for deterministic data charts (`data-chart-morph`, `Vizzu`, `D3`), popup beams (`ui-popup-stack`), and fixed-seed marker callouts (`editorial-callout-board`, `Rough Notation`), [references/webgl-shaders-svg-morph.md](references/webgl-shaders-svg-morph.md) for seek-locked `#version 300 es` WebGL2 shaders, [references/director-storyboard-schema.md](references/director-storyboard-schema.md) for dual-aspect Storyboard IR, and [references/vlm-qa-rubric.md](references/vlm-qa-rubric.md) for the 5-axis BIRCH VLM QA gate.
+- **Mandatory Gated Pipeline (NEVER write custom/ad-hoc render scripts from scratch)**: Always run the exact sequence `director-storyboard.mjs --strict` → `build-video-preview.mjs` (wait for user approval in chat) → `render-video.mjs --pilot-sec 8 --scale 0.5` → final `render-video.mjs --quality master`:
 ```bash
-node "<skill_dir>/scripts/director-storyboard.mjs" --sample viral-shorts --out-dir ./build --estimate-cost --json
-node "<skill_dir>/scripts/motion-rig-kit.mjs" --scaffold apple-bento-morph --format 16:9 --theme tactile-editorial-2026 --out ./demo.html --sfx-out ./cues.json --json
+node "<skill_dir>/scripts/director-storyboard.mjs" --input ./storyboard.json --out-dir ./build --strict --estimate-cost --json
 node "<skill_dir>/scripts/build-video-preview.mjs" --storyboard-dir ./build --out ./build/preview-embed.html --json
+node "<skill_dir>/scripts/render-video.mjs" ./storyboard.json --out ./build/pilot.mp4 --pilot-sec 8 --scale 0.5 --fps 30 --json
+node "<skill_dir>/scripts/render-video.mjs" ./storyboard.json --out ./build/final.mp4 --quality master --fps 60 --voiceover ./vo.wav --music ./bed.wav --sfx-pack ./sfx-pack --json
+```
+- Standalone inspection / lint tools (`cleanCanvas: true` is default for `16:9`, `cinema-promo`, and `product-demo` — never leak template placeholders or `.window-bar` chrome):
+```bash
+node "<skill_dir>/scripts/motion-rig-kit.mjs" --scaffold live-ui-capture --format 16:9 --theme tactile-editorial-2026 --out ./demo.html --sfx-out ./cues.json --json
 node "<skill_dir>/scripts/inspect-video-keyframes.mjs" ./build/16-9.html --timestamps 0,0.8,1.6,2.4 --out-dir ./build/qa --vlm-rubric --json
 node "<skill_dir>/scripts/lint-video-composition.mjs" ./build/16-9.html [--vlm-rubric] [--snapshot 0,1.5,3 --out-dir <dir>] [--json]
 ```
 
-## 4. Frame-Accurate Sound Design & Critique (`real-sfx` + `earshot`)
-- Extract HyperFrames (`data-start`/GSAP) or Remotion (`<Sequence from={...}>`) cues (or use cues emitted by `motion-rig-kit.mjs`), synthesize/resolve real WAV effects (`earshot` CLI if installed, otherwise zero-dep PCM synthesis), mix via FFmpeg at `-16 LUFS`, and audit peaks/silence so rendered videos never ship mute or clipped:
+## 4. Frame-Accurate 3-Bus Sound Design & Critique (`real-sfx` + `earshot` + `--sfx-pack`)
+- Extract HyperFrames (`data-start`/GSAP) or Remotion (`<Sequence from={...}>`) cues (or `cues.json`), resolve round-robin CC0 WAVs via `--sfx-pack <dir>` with automatic 3D stereo procedural PCM fallback (`stereo: true`, `variantIndex`, `pan`, `gain`), mix 3 buses (`--voiceover` + sidechain-ducked `--music` at `-10..-12 dB` + SFX) via FFmpeg (`--preset shorts` -> `-14 LUFS / -1.2 dBTP`, `--preset cinema` -> `-16 LUFS / -1.5 dBTP`), and enforce `auditSfxCueVariety(cues)`:
 ```bash
-node "<skill_dir>/scripts/compose-video-sfx.mjs" --cues <composition> --out-dir ./sfx [--render <video.mp4>] [--json]
-node "<skill_dir>/scripts/compose-video-sfx.mjs" --synth success --out ./sfx/success.wav --json
+node "<skill_dir>/scripts/compose-video-sfx.mjs" --cues ./build/cues.json --out-dir ./sfx [--sfx-pack ./cc0-wav] [--voiceover ./vo.wav] [--music ./bed.wav] [--preset shorts|cinema] [--render <video.mp4>] [--json]
+node "<skill_dir>/scripts/compose-video-sfx.mjs" --synth success --stereo --out ./sfx/success.wav --json
 node "<skill_dir>/scripts/compose-video-sfx.mjs" --critique ./sfx/success.wav --json
 ```
 

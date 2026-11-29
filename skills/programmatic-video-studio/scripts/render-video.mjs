@@ -1,0 +1,700 @@
+#!/usr/bin/env node
+/**
+ * @file render-video.mjs
+ * @description Single-command deterministic HTML/Storyboard -> MP4 renderer:
+ *   Pre-Render Gate (lintVideoCompositionContent + Level A inspectVideoKeyframes)
+ *   -> single-session headless Chromium CDP frame capture piped into FFmpeg image2pipe
+ *   -> 3-bus audio mix (VO + sidechain-ducked music + round-robin 3D SFX) + loudnorm.
+ */
+
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { sendCdpCommand } from '../../ui-ux-design-system/scripts/audit-ui.mjs';
+import { findHeadlessBrowserExecutable } from '../../ui-ux-design-system/scripts/build-showroom.mjs';
+import {
+  analyzeWavBufferAcousticMetrics,
+  auditSfxCueVariety,
+  auditVoiceoverAudio,
+  buildFfmpegMixArgs,
+  extractTimelineAudioCues,
+  resolveCueAudioAsset,
+} from './compose-video-sfx.mjs';
+import { compileStoryboardToTargets } from './director-storyboard.mjs';
+import { buildCdpChromiumArgs, inspectVideoKeyframes } from './inspect-video-keyframes.mjs';
+import { lintVideoCompositionContent } from './lint-video-composition.mjs';
+import { FORMATS, resolveFormatSpec } from './motion-rig-kit.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+
+function clamp(val, min, max) {
+  return Math.min(max, Math.max(min, val));
+}
+
+function round(val, digits = 3) {
+  const f = 10 ** digits;
+  return Math.round(val * f) / f;
+}
+
+/**
+ * Parses CLI arguments for render-video.mjs.
+ * @param {string[]} argv
+ */
+export function parseRenderCliArgs(argv = []) {
+  const args = Array.isArray(argv) ? argv : [];
+  const getArg = (flag) => {
+    const eq = args.find((a) => a.startsWith(`${flag}=`));
+    if (eq) return eq.slice(flag.length + 1);
+    const idx = args.indexOf(flag);
+    return idx >= 0 && args[idx + 1] && !args[idx + 1].startsWith('-') ? args[idx + 1] : '';
+  };
+
+  const valueFlags = new Set([
+    '--out', '--format', '--fps', '--quality', '--pilot-sec', '--scale',
+    '--cues', '--voiceover', '--music', '--sfx-pack', '--preset', '--out-dir',
+  ]);
+  let inputPath = '';
+  for (let i = 0; i < args.length; i++) {
+    const tok = args[i];
+    if (tok.startsWith('-')) {
+      if (valueFlags.has(tok) && args[i + 1] && !args[i + 1].startsWith('-')) i += 1;
+      continue;
+    }
+    if (!inputPath) inputPath = tok;
+  }
+
+  const rawFps = Number(getArg('--fps')) || 30;
+  const fps = rawFps >= 45 ? 60 : 30;
+  const rawQuality = String(getArg('--quality') || 'web').toLowerCase();
+  const quality = rawQuality === 'master' ? 'master' : 'web';
+  const rawScale = Number(getArg('--scale'));
+  const scale = Number.isFinite(rawScale) && rawScale > 0 ? clamp(rawScale, 0.25, 1.0) : 1.0;
+  const rawPilot = Number(getArg('--pilot-sec'));
+  const pilotSec = Number.isFinite(rawPilot) && rawPilot > 0 ? rawPilot : 0;
+  const formatArg = getArg('--format');
+  const format = formatArg ? resolveFormatSpec(formatArg).id : '';
+
+  return {
+    help: args.includes('--help') || args.includes('-h'),
+    asJson: args.includes('--json'),
+    inputPath,
+    outputMp4: getArg('--out') || '',
+    format,
+    fps,
+    quality,
+    pilotSec,
+    scale,
+    cuesPath: getArg('--cues') || '',
+    voiceoverPath: getArg('--voiceover') || '',
+    musicPath: getArg('--music') || '',
+    sfxPackDir: getArg('--sfx-pack') || '',
+    preset: getArg('--preset') || '',
+    mute: args.includes('--mute'),
+    force: args.includes('--force'),
+    strict: args.includes('--strict'),
+    outDir: getArg('--out-dir') || '',
+  };
+}
+
+/**
+ * Generates 6-8 deterministic QA checkpoints covering 0.0s, beat transitions, zoom/click peaks, and finale.
+ */
+export function buildKeyframeCheckpoints(durationSec = 6.0, beats = [], targetCount = 8) {
+  const dur = Math.max(0.5, Number(durationSec) || 6.0);
+  const count = clamp(Math.round(Number(targetCount) || 8), 6, 8);
+  const pts = new Set([0]);
+
+  let cursor = 0;
+  if (Array.isArray(beats) && beats.length > 0) {
+    for (const b of beats) {
+      const bDur = Math.max(0.2, Number(b?.durationSec) || 2.0);
+      const start = cursor;
+      const mid = start + bDur * 0.5;
+      const peak = start + bDur * 0.65;
+      cursor += bDur;
+      if (start > 0.02 && start < dur) pts.add(round(Math.min(dur - 0.05, start + 0.1), 2));
+      if (mid < dur) pts.add(round(mid, 2));
+      if (peak < dur) pts.add(round(peak, 2));
+    }
+  }
+
+  for (let i = 1; i < count; i++) {
+    const t = (i / count) * Math.max(0.2, dur - 0.08);
+    pts.add(round(t, 2));
+  }
+  pts.add(round(Math.max(0, dur - 0.08), 2));
+
+  const sorted = Array.from(pts).filter((n) => n >= 0 && n <= dur).sort((a, b) => a - b);
+  if (sorted.length <= count) return sorted;
+
+  const picked = [sorted[0]];
+  const step = (sorted.length - 1) / (count - 1);
+  for (let i = 1; i < count - 1; i++) {
+    picked.push(sorted[Math.round(i * step)]);
+  }
+  picked.push(sorted[sorted.length - 1]);
+  return Array.from(new Set(picked)).sort((a, b) => a - b);
+}
+
+/**
+ * Builds deterministic FFmpeg arguments for image2pipe PNG -> MP4 encoding.
+ */
+export function buildRenderFfmpegArgs({
+  fps = 30,
+  width = 1920,
+  height = 1080,
+  scale = 1.0,
+  quality = 'web',
+  audioPath = '',
+  outputMp4 = 'output.mp4',
+} = {}) {
+  const safeFps = Number(fps) >= 45 ? 60 : 30;
+  const effScale = clamp(Number(scale) || 1.0, 0.25, 1.0);
+  const outWidth = Math.max(64, Math.floor((Math.max(64, Number(width) || 1920) * effScale) / 2) * 2);
+  const outHeight = Math.max(64, Math.floor((Math.max(64, Number(height) || 1080) * effScale) / 2) * 2);
+  const isMaster = String(quality || 'web').toLowerCase() === 'master';
+  const crf = isMaster ? '16' : '18';
+  const preset = isMaster ? 'slow' : 'medium';
+
+  const args = [
+    '-y',
+    '-f', 'image2pipe',
+    '-vcodec', 'png',
+    '-framerate', String(safeFps),
+    '-i', 'pipe:0',
+  ];
+
+  const hasAudio = Boolean(String(audioPath || '').trim());
+  if (hasAudio) {
+    args.push('-i', path.resolve(audioPath));
+  }
+
+  args.push(
+    '-vf', `scale=${outWidth}:${outHeight}:flags=lanczos`,
+    '-c:v', 'libx264',
+    '-pix_fmt', 'yuv420p',
+    '-crf', crf,
+    '-preset', preset,
+    '-r', String(safeFps),
+    '-movflags', '+faststart'
+  );
+
+  if (hasAudio) {
+    args.push('-map', '0:v:0', '-map', '1:a:0', '-c:a', 'aac', '-b:a', '192k', '-shortest');
+  } else {
+    args.push('-an');
+  }
+
+  args.push(path.resolve(outputMp4));
+  return {
+    args,
+    outWidth,
+    outHeight,
+    fps: safeFps,
+    crf: Number(crf),
+    preset,
+    hasAudio,
+  };
+}
+
+function sanitizeGateForReport(gate = {}) {
+  const kq = gate?.keyframeQa;
+  const cleanKq = kq
+    ? {
+        ok: kq.ok,
+        skipped: kq.skipped,
+        reason: kq.reason,
+        totalFrames: kq.totalFrames,
+        uniqueCount: kq.uniqueCount,
+        dedupedCount: kq.dedupedCount,
+        findings: kq.findings || [],
+      }
+    : null;
+  return {
+    ok: Boolean(gate?.ok),
+    stage: gate?.stage || 'unknown',
+    forced: Boolean(gate?.forced),
+    lint: gate?.lint || null,
+    keyframeQa: cleanKq,
+  };
+}
+
+/**
+ * Executes Pre-Render Gate: static composition lint + Level A CDP keyframe QA.
+ */
+export async function runPreRenderGate({
+  htmlPath,
+  htmlContent,
+  format = '16:9',
+  durationSec = 6.0,
+  beats = [],
+  force = false,
+  browserExe = undefined,
+  outDir = '',
+} = {}) {
+  const lint = lintVideoCompositionContent(htmlContent, htmlPath);
+  if (!lint.ok && !force) {
+    return sanitizeGateForReport({
+      ok: false,
+      stage: 'lint',
+      forced: false,
+      lint,
+      keyframeQa: null,
+    });
+  }
+
+  const checkpoints = buildKeyframeCheckpoints(durationSec, beats, 8);
+  const keyframeQa = await inspectVideoKeyframes(htmlPath, {
+    format,
+    timestampsSec: checkpoints,
+    maxDriftPx: 1.5,
+    savePngs: false,
+    outDir: outDir || undefined,
+    browserExe,
+  });
+
+  const qaFailed = !keyframeQa.skipped && !keyframeQa.ok;
+  if (qaFailed && !force) {
+    return sanitizeGateForReport({
+      ok: false,
+      stage: 'keyframe_qa',
+      forced: false,
+      lint,
+      keyframeQa,
+    });
+  }
+
+  return sanitizeGateForReport({
+    ok: true,
+    stage: 'passed',
+    forced: Boolean(force && (!lint.ok || qaFailed)),
+    lint,
+    keyframeQa,
+  });
+}
+
+function inferHtmlCompositionMeta(rawHtml = '', fallbackFormat = '16:9') {
+  const fmtMatch = /data-width\s*=\s*["'](\d+)["'][^>]*data-height\s*=\s*["'](\d+)["']/i.exec(rawHtml);
+  let format = fallbackFormat && FORMATS[fallbackFormat] ? fallbackFormat : '';
+  if (!format && fmtMatch) {
+    format = Number(fmtMatch[2]) > Number(fmtMatch[1]) ? '9:16' : '16:9';
+  }
+  if (!format) {
+    format = /\bwidth\s*:\s*1080px\s*;[^}]*\bheight\s*:\s*1920px/i.test(rawHtml) ? '9:16' : '16:9';
+  }
+  const durMatch = /data-duration\s*=\s*["']([0-9]+(?:\.[0-9]+)?)["']/i.exec(rawHtml);
+  const durationSec = durMatch ? Math.max(0.5, Number(durMatch[1])) : 6.0;
+  return { format, durationSec };
+}
+
+function checkFfmpegAvailable() {
+  try {
+    const res = spawnSync('ffmpeg', ['-version'], { windowsHide: true, timeout: 4000, encoding: 'utf8' });
+    return res?.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+async function captureCdpFramesToFfmpeg({
+  htmlPath,
+  browserExe,
+  width,
+  height,
+  scale,
+  fps,
+  durationSec,
+  ffmpegArgs,
+  timeoutMs = 60000,
+}) {
+  const totalFrames = Math.max(1, Math.round(durationSec * fps));
+  const tmpProfile = fs.mkdtempSync(path.join(os.tmpdir(), 'pvs-render-cdp-'));
+  const targetUrl = pathToFileURL(htmlPath).href;
+  let proc = null;
+  let ws = null;
+  let ff = null;
+
+  try {
+    proc = spawn(
+      browserExe,
+      buildCdpChromiumArgs({ targetUrl, width, height, profileDir: tmpProfile }),
+      { detached: false, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] }
+    );
+
+    const wsBaseUrl = await new Promise((resolveUrl, rejectUrl) => {
+      let buf = '';
+      let settled = false;
+      const done = (fn, val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        fn(val);
+      };
+      const timer = setTimeout(() => done(rejectUrl, new Error('devtools_listen_timeout')), 8000);
+      proc.stderr?.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        const m = /DevTools listening on (ws:\/\/[^\s]+)/i.exec(buf);
+        if (m) done(resolveUrl, m[1]);
+      });
+      proc.once('exit', (code) => done(rejectUrl, new Error(`browser_exited_${code}`)));
+      proc.once('error', (err) => done(rejectUrl, err || new Error('browser_spawn_error')));
+    });
+
+    const httpBase = wsBaseUrl.replace(/^ws:/i, 'http:').replace(/\/devtools\/browser\/.*$/, '');
+    let pageTarget = null;
+    const deadline = Date.now() + 5000;
+    while (Date.now() <= deadline) {
+      try {
+        const res = await fetch(`${httpBase}/json/list`, { signal: AbortSignal.timeout(1500) });
+        const targets = await res.json();
+        pageTarget = (Array.isArray(targets) ? targets : []).find((t) => t.type === 'page' && t.webSocketDebuggerUrl) || null;
+        if (pageTarget) break;
+      } catch {}
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    if (!pageTarget) throw new Error('no_cdp_page_target');
+
+    ws = new globalThis.WebSocket(pageTarget.webSocketDebuggerUrl);
+    await new Promise((res, rej) => {
+      const t = setTimeout(() => rej(new Error('ws_open_timeout')), 4000);
+      ws.addEventListener('open', () => { clearTimeout(t); res(); }, { once: true });
+      ws.addEventListener('error', (e) => { clearTimeout(t); rej(e?.error || new Error('ws_error')); }, { once: true });
+    });
+
+    let seq = 1;
+    await sendCdpCommand(ws, seq++, 'Page.enable');
+    await sendCdpCommand(ws, seq++, 'Runtime.enable');
+    await sendCdpCommand(ws, seq++, 'Emulation.setDeviceMetricsOverride', {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+
+    const loadDeadline = Date.now() + 5000;
+    while (Date.now() <= loadDeadline) {
+      const ready = await sendCdpCommand(ws, seq++, 'Runtime.evaluate', {
+        returnByValue: true,
+        expression: `document.readyState === 'complete'`,
+      });
+      if (ready?.result?.value === true) break;
+      await new Promise((r) => setTimeout(r, 60));
+    }
+
+    ff = spawn('ffmpeg', ffmpegArgs, { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] });
+    let ffStderr = '';
+    ff.stderr?.on('data', (chunk) => {
+      ffStderr += chunk.toString('utf8');
+      if (ffStderr.length > 16384) ffStderr = ffStderr.slice(-8192);
+    });
+    const ffExitPromise = new Promise((resolveExit, rejectExit) => {
+      const killTimer = setTimeout(() => {
+        try { ff.kill('SIGKILL'); } catch {}
+        rejectExit(new Error('ffmpeg_render_timeout'));
+      }, timeoutMs);
+      ff.once('error', (err) => { clearTimeout(killTimer); rejectExit(err); });
+      ff.once('close', (code) => {
+        clearTimeout(killTimer);
+        if (code === 0) resolveExit();
+        else rejectExit(new Error(`ffmpeg_exit_${code}: ${ffStderr.trim()}`));
+      });
+    });
+
+    let capturedFrames = 0;
+    for (let frame = 0; frame < totalFrames; frame++) {
+      const t = Math.min(durationSec, frame / fps);
+      await sendCdpCommand(ws, seq++, 'Runtime.evaluate', {
+        awaitPromise: true,
+        returnByValue: true,
+        expression: `(() => {
+          if (typeof window.__seekAsync === 'function') return Promise.resolve(window.__seekAsync(${t.toFixed(6)})).then(() => true);
+          const tls = window.__timelines ? Object.values(window.__timelines) : [];
+          if (tls[0] && typeof tls[0].seek === 'function') tls[0].seek(${t.toFixed(6)});
+          return true;
+        })()`,
+      });
+
+      const shot = await sendCdpCommand(ws, seq++, 'Page.captureScreenshot', {
+        format: 'png',
+        clip: { x: 0, y: 0, width, height, scale },
+      });
+      if (!shot?.data) throw new Error(`empty_screenshot_at_frame_${frame}`);
+      const pngBuf = Buffer.from(shot.data, 'base64');
+      const canContinue = ff.stdin.write(pngBuf);
+      if (!canContinue) {
+        await new Promise((resolveDrain) => ff.stdin.once('drain', resolveDrain));
+      }
+      capturedFrames += 1;
+    }
+
+    ff.stdin.end();
+    await ffExitPromise;
+
+    return {
+      totalFrames: capturedFrames,
+      droppedFrames: Math.max(0, totalFrames - capturedFrames),
+    };
+  } finally {
+    try { ws?.close(); } catch {}
+    try { if (proc && proc.exitCode === null) proc.kill(); } catch {}
+    try { if (ff && ff.exitCode === null) ff.kill(); } catch {}
+    try { fs.rmSync(tmpProfile, { recursive: true, force: true }); } catch {}
+  }
+}
+
+/**
+ * Runs full gated render pipeline: Storyboard/HTML -> Lint -> Level A Keyframe QA -> 3-bus Audio -> MP4.
+ */
+export async function renderVideoComposition(opts = {}) {
+  const startedAt = Date.now();
+  const absInput = path.resolve(String(opts.inputPath || ''));
+  if (!absInput || !fs.existsSync(absInput)) {
+    return { ok: false, error: 'input_not_found', inputPath: absInput };
+  }
+
+  const tmpWork = fs.mkdtempSync(path.join(os.tmpdir(), 'pvs-render-work-'));
+  try {
+    const isJson = absInput.toLowerCase().endsWith('.json');
+    let targetFormat = opts.format ? resolveFormatSpec(opts.format).id : '';
+    let htmlPath = absInput;
+    let htmlContent = '';
+    let durationSec = 6.0;
+    let beats = [];
+    let rawCues = [];
+
+    if (isJson) {
+      const storyboard = JSON.parse(fs.readFileSync(absInput, 'utf8'));
+      targetFormat = targetFormat || '16:9';
+      const compiled = compileStoryboardToTargets(storyboard, {
+        formats: [targetFormat],
+        strict: Boolean(opts.strict),
+      });
+      if (!compiled.ok) {
+        return { ok: false, error: 'storyboard_validation_failed', validation: compiled.validation };
+      }
+      const target = compiled.targets[targetFormat];
+      htmlPath = path.join(tmpWork, `${targetFormat.replace(':', '-')}.html`);
+      htmlContent = target.html;
+      fs.writeFileSync(htmlPath, htmlContent, 'utf8');
+      durationSec = target.durationSec;
+      beats = Array.isArray(storyboard.beats) ? storyboard.beats : [];
+      rawCues = compiled.sfxCues || [];
+    } else {
+      htmlContent = fs.readFileSync(absInput, 'utf8');
+      const inferred = inferHtmlCompositionMeta(htmlContent, targetFormat);
+      targetFormat = inferred.format;
+      durationSec = inferred.durationSec;
+      rawCues = extractTimelineAudioCues(htmlContent, absInput).cues;
+    }
+
+    if (opts.cuesPath) {
+      const absCues = path.resolve(opts.cuesPath);
+      if (fs.existsSync(absCues)) {
+        rawCues = extractTimelineAudioCues(fs.readFileSync(absCues, 'utf8'), absCues).cues;
+      }
+    }
+
+    const fmtSpec = resolveFormatSpec(targetFormat);
+    const fps = Number(opts.fps) >= 45 ? 60 : 30;
+    const scale = clamp(Number(opts.scale) || 1.0, 0.25, 1.0);
+    const quality = String(opts.quality || 'web').toLowerCase() === 'master' ? 'master' : 'web';
+    const effectiveDurationSec = Number(opts.pilotSec) > 0
+      ? Math.min(durationSec, Number(opts.pilotSec))
+      : durationSec;
+
+    const browserExe = opts.browserExe !== undefined ? opts.browserExe : findHeadlessBrowserExecutable();
+    const gate = await runPreRenderGate({
+      htmlPath,
+      htmlContent,
+      format: fmtSpec.id,
+      durationSec: effectiveDurationSec,
+      beats,
+      force: Boolean(opts.force),
+      browserExe,
+      outDir: opts.outDir || '',
+    });
+
+    if (!gate.ok) {
+      return {
+        ok: false,
+        error: `pre_render_gate_failed:${gate.stage}`,
+        gate,
+      };
+    }
+
+    if (!browserExe || typeof globalThis.WebSocket !== 'function') {
+      return { ok: false, error: 'headless_browser_unavailable', gate };
+    }
+    if (!checkFfmpegAvailable()) {
+      return { ok: false, error: 'ffmpeg_unavailable', gate };
+    }
+
+    // Prepare 3-bus master audio (unless --mute)
+    const isMuted = Boolean(opts.mute);
+    let masterAudioPath = '';
+    let audioReport = {
+      muted: isMuted,
+      cueCount: 0,
+      varietyAudit: { ok: true, totalCues: 0, distinctKinds: [], duplicateAdjacencies: [], issues: [] },
+      voiceoverAudit: null,
+      metrics: null,
+    };
+
+    if (!isMuted) {
+      const sfxDir = path.join(tmpWork, 'sfx');
+      const kindCounts = new Map();
+      const filteredCues = rawCues.filter((c) => Number(c.timeSec) <= effectiveDurationSec);
+      const resolvedCues = filteredCues.map((c, idx) => {
+        const k = String(c.kind || c.label || 'click');
+        const cnt = kindCounts.get(k) || 0;
+        kindCounts.set(k, cnt + 1);
+        const variantIndex = Number.isFinite(Number(c.variantIndex)) ? Math.trunc(Number(c.variantIndex)) : (cnt % 6);
+        return resolveCueAudioAsset(c, {
+          outDir: sfxDir,
+          seed: idx + 1,
+          sfxPackDir: opts.sfxPackDir || '',
+          variantIndex,
+          stereo: typeof c.stereo === 'boolean' ? c.stereo : true,
+          pan: Number.isFinite(Number(c.pan)) ? Number(c.pan) : 0,
+          gain: Number.isFinite(Number(c.gain)) ? Number(c.gain) : 1.0,
+        });
+      });
+
+      const varietyAudit = auditSfxCueVariety(resolvedCues);
+      const voiceoverAudit = opts.voiceoverPath ? auditVoiceoverAudio(opts.voiceoverPath) : null;
+      if (voiceoverAudit && !voiceoverAudit.ok && !opts.force) {
+        return { ok: false, error: 'voiceover_audit_failed', gate, voiceoverAudit };
+      }
+
+      const audioPreset = opts.preset || (fmtSpec.id === '9:16' ? 'shorts' : 'cinema');
+      masterAudioPath = path.join(tmpWork, 'master-audio.wav');
+      const mixPlan = buildFfmpegMixArgs({
+        cueFiles: resolvedCues,
+        voiceoverPath: opts.voiceoverPath ? path.resolve(opts.voiceoverPath) : '',
+        musicPath: opts.musicPath ? path.resolve(opts.musicPath) : '',
+        outputWavPath: masterAudioPath,
+        preset: audioPreset,
+        durationSec: effectiveDurationSec,
+        mute: false,
+      });
+
+      if (!mixPlan.ok) {
+        return { ok: false, error: 'silent_output_without_mute', gate };
+      }
+
+      const mixExec = spawnSync('ffmpeg', mixPlan.args, { windowsHide: true, timeout: 30000, encoding: 'utf8' });
+      if (mixExec?.status !== 0 || !fs.existsSync(masterAudioPath)) {
+        return {
+          ok: false,
+          error: `audio_mix_failed: ${String(mixExec?.stderr || mixExec?.error?.message || '').trim()}`,
+          gate,
+        };
+      }
+      const wavMetrics = analyzeWavBufferAcousticMetrics(fs.readFileSync(masterAudioPath));
+      audioReport = {
+        muted: false,
+        preset: audioPreset,
+        targetLufs: mixPlan.targetLufs,
+        truePeakDb: mixPlan.truePeakDb,
+        cueCount: resolvedCues.length,
+        varietyAudit,
+        voiceoverAudit,
+        metrics: wavMetrics,
+      };
+    }
+
+    const outputMp4 = path.resolve(
+      opts.outputMp4 || path.join(path.dirname(absInput), `${path.basename(absInput, path.extname(absInput))}-${fmtSpec.alias}.mp4`)
+    );
+    fs.mkdirSync(path.dirname(outputMp4), { recursive: true });
+
+    const ffmpegPlan = buildRenderFfmpegArgs({
+      fps,
+      width: fmtSpec.width,
+      height: fmtSpec.height,
+      scale,
+      quality,
+      audioPath: masterAudioPath,
+      outputMp4,
+    });
+
+    const captureStats = await captureCdpFramesToFfmpeg({
+      htmlPath,
+      browserExe,
+      width: fmtSpec.width,
+      height: fmtSpec.height,
+      scale,
+      fps,
+      durationSec: effectiveDurationSec,
+      ffmpegArgs: ffmpegPlan.args,
+      timeoutMs: Math.max(60000, Math.round(effectiveDurationSec * fps * 350)),
+    });
+
+    const renderTimeMs = Date.now() - startedAt;
+    const fileSize = fs.existsSync(outputMp4) ? fs.statSync(outputMp4).size : 0;
+
+    return {
+      ok: fileSize > 0 && captureStats.droppedFrames === 0,
+      outputMp4,
+      fileSizeBytes: fileSize,
+      format: fmtSpec.id,
+      width: ffmpegPlan.outWidth,
+      height: ffmpegPlan.outHeight,
+      scale,
+      fps,
+      quality,
+      crf: ffmpegPlan.crf,
+      pilotSec: Number(opts.pilotSec) > 0 ? effectiveDurationSec : 0,
+      durationSec: round(effectiveDurationSec, 3),
+      totalFrames: captureStats.totalFrames,
+      droppedFrames: captureStats.droppedFrames,
+      renderTimeMs,
+      gate: {
+        ok: gate.ok,
+        stage: gate.stage,
+        forced: gate.forced,
+        lintFindings: gate.lint?.findings || [],
+        keyframeFindings: gate.keyframeQa?.findings || [],
+        checkpointsChecked: gate.keyframeQa?.totalFrames || 0,
+      },
+      audio: audioReport,
+    };
+  } finally {
+    try { fs.rmSync(tmpWork, { recursive: true, force: true }); } catch {}
+  }
+}
+
+function isMainEntry() {
+  if (!process.argv[1]) return false;
+  const selfPath = path.resolve(__filename);
+  const entryPath = path.resolve(process.argv[1]);
+  return process.platform === 'win32'
+    ? selfPath.toLowerCase() === entryPath.toLowerCase()
+    : selfPath === entryPath;
+}
+
+if (isMainEntry()) {
+  const cli = parseRenderCliArgs(process.argv.slice(2));
+  if (cli.help || !cli.inputPath) {
+    console.log(
+      'Usage: node render-video.mjs <composition.html|storyboard.json> [--out <out.mp4>] [--format 16:9|9:16] ' +
+      '[--fps 30|60] [--quality master|web] [--pilot-sec <N>] [--scale <0.25..1>] ' +
+      '[--cues <cues.json>] [--voiceover <vo.wav>] [--music <bed.wav>] [--sfx-pack <dir>] ' +
+      '[--preset shorts|cinema] [--mute] [--strict] [--force] [--json]'
+    );
+    process.exit(cli.help ? 0 : 1);
+  }
+
+  const report = await renderVideoComposition(cli);
+  if (cli.asJson) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    console.log(
+      `🎬 [RenderVideo] ok=${report.ok} | frames=${report.totalFrames ?? 0} (dropped=${report.droppedFrames ?? 0}) | ` +
+      `${report.renderTimeMs ?? 0}ms -> ${report.outputMp4 || report.error || 'failed'}`
+    );
+  }
+  if (!report.ok) process.exit(1);
+}

@@ -203,11 +203,12 @@ function stripCommentsPreservingLines(src = '') {
  * @param {string} content
  * @param {string} [filePath='composition.html']
  */
-export function lintVideoCompositionContent(content = '', filePath = 'composition.html') {
+export function lintVideoCompositionContent(content = '', filePath = 'composition.html', options = {}) {
   const rawText = typeof content === 'string' ? content : String(content || '');
   const text = stripCommentsPreservingLines(rawText);
   const mode = detectCompositionMode(text, filePath);
   const findings = [];
+  const opts = options && typeof options === 'object' ? options : {};
 
   const add = (severity, ruleId, index, message) => {
     findings.push({
@@ -332,6 +333,38 @@ export function lintVideoCompositionContent(content = '', filePath = 'compositio
             'Linear/none ease on hero UI or camera motion feels robotic; use spring, cubic-out, or anticipation-overshoot.'
           );
         }
+        if (
+          linearEaseHit &&
+          !/\bonUpdate\s*:/i.test(objSlice) &&
+          !/(?:progress|bar|scrub|marquee|ticker|spin|rotate|proxy)/i.test(targetArg)
+        ) {
+          add(
+            'medium',
+            'repetitive-easing-or-static-hold',
+            gtm.index + gtm[0].length + braceStart + linearEaseHit.index,
+            'Linear/none easing on UI/scene tween looks mechanical; use easeOutCubic, power3.out, or spring.'
+          );
+        }
+        if (/^\s*\{\s*\}\s*$/.test(targetArg.trim())) {
+          const holdDur = /\bduration\s*:\s*(\d+(?:\.\d+)?)/.exec(objSlice);
+          if (holdDur && Number(holdDur[1]) > 2.5) {
+            add(
+              'medium',
+              'repetitive-easing-or-static-hold',
+              gtm.index + gtm[0].length + braceStart + holdDur.index,
+              `Static empty tween hold (${holdDur[1]}s > 2.5s) stalls retention; add micro-drift or cut to next beat.`
+            );
+          }
+        }
+        const posRelHit = /['"]\+=(\d+(?:\.\d+)?)['"]/.exec(tweenBody);
+        if (posRelHit && Number(posRelHit[1]) > 2.5) {
+          add(
+            'medium',
+            'repetitive-easing-or-static-hold',
+            gtm.index + gtm[0].length + posRelHit.index,
+            `Timeline gap (+=${posRelHit[1]}s > 2.5s) leaves scene frozen too long; keep visual shifts under 2.5s.`
+          );
+        }
       }
     }
   } else if (mode === 'remotion') {
@@ -428,6 +461,46 @@ export function lintVideoCompositionContent(content = '', filePath = 'compositio
             'WebGL/Three.js stage calls requestAnimationFrame() without a seek-mode guard; drive rendering from window.__seekAsync(t) / uTime for frame-accurate capture.'
           );
         }
+      }
+    }
+
+    const staticHoldAttr = /data-static-hold-sec\s*=\s*["'](\d+(?:\.\d+)?)["']/i.exec(text);
+    if (staticHoldAttr && Number(staticHoldAttr[1]) > 2.5) {
+      add(
+        'medium',
+        'repetitive-easing-or-static-hold',
+        staticHoldAttr.index,
+        `Static hold (${staticHoldAttr[1]}s > 2.5s) stalls visual pacing; keep camera drift or motion active.`
+      );
+    }
+
+    const placeholderHit =
+      /(?:APPLE BENTO\s*·\s*TACTILE RIG|\bPrimary Core\b|\bZero Drift\b|\bInspect Motion\b|\bLorem ipsum\b|\bTODO\b(?:\s*[:\-])?)/.exec(text);
+    if (placeholderHit) {
+      add(
+        'high',
+        'template-placeholder-leak',
+        placeholderHit.index,
+        `Template placeholder leaked into composition ("${placeholderHit[0]}"); replace with real beat data.`
+      );
+    }
+
+    const cleanCanvasActive = typeof opts.cleanCanvas === 'boolean'
+      ? opts.cleanCanvas
+      : /\bdata-clean-canvas\s*=\s*["']true["']/i.test(text);
+    if (cleanCanvasActive) {
+      const markupNoStyle = text.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, (m) => ' '.repeat(m.length));
+      const dirtyChromeHit =
+        /(?:class\s*=\s*["'][^"']*\b(?:window-bar|cursor-badge|click-badge|overlay-timer|hud-timer|timecode-hud)\b|id\s*=\s*["']cursorBadge["']|data-role\s*=\s*["']timer-overlay["'])/i.exec(
+          markupNoStyle
+        );
+      if (dirtyChromeHit) {
+        add(
+          'high',
+          'dirty-cinema-chrome',
+          dirtyChromeHit.index,
+          `Clean cinema frame forbids decorative chrome/timers/click-badges ("${dirtyChromeHit[0].slice(0, 48)}").`
+        );
       }
     }
 

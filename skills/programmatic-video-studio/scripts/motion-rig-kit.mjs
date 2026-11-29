@@ -106,6 +106,17 @@ export const ARCHETYPES = Object.freeze([
   ...EXTRA_ARCHETYPES,
 ]);
 
+export const TRANSITION_TYPES = Object.freeze([
+  'cut',
+  'whip-pan',
+  'cross-scale',
+  'directional-wipe',
+  'depth-zoom',
+  'j-cut',
+  'l-cut',
+  'match-cut',
+]);
+
 const MOTION_EVENT_SFX_MAP = Object.freeze({
   scene_impact: { kind: 'sub_drop', gain: 0.78 },
   camera_zoom: { kind: 'whoosh', gain: 0.62 },
@@ -365,6 +376,132 @@ export function sampleQuadraticBezierCursor(from = { x: 0, y: 0 }, to = { x: 100
 }
 
 /**
+ * Deterministic subtle camera micro-drift & parallax offset so frames never freeze statically between beats.
+ */
+export function evaluateCameraDrift(
+  t = 0,
+  { amplitudeX = 8, amplitudeY = 5, zoomBreath = 0.012, freq = 0.75, phase = 0 } = {}
+) {
+  const sec = Math.max(0, Number(t) || 0);
+  const w = Math.max(0.05, Number(freq) || 0.75) * Math.PI * 2;
+  const p = Number(phase) || 0;
+  const dx = Math.sin(sec * w * 0.55 + p) * (Number(amplitudeX) || 0);
+  const dy = Math.cos(sec * w * 0.42 + p * 0.7) * (Number(amplitudeY) || 0);
+  const dz = Math.sin(sec * w * 0.35 + p) * (Number(zoomBreath) || 0);
+  return {
+    dx: round(dx, 2),
+    dy: round(dy, 2),
+    dz: round(dz, 4),
+    parallaxBgX: round(-dx * 0.45, 2),
+    parallaxBgY: round(-dy * 0.45, 2),
+  };
+}
+
+/**
+ * Computes deterministic inter-beat transition geometry (cross-scale, directional-wipe, depth-zoom, whip-pan).
+ */
+export function evaluateBeatTransition(progress = 1, type = 'cross-scale', { direction = 'left' } = {}) {
+  const p = clamp(Number(progress) || 0, 0, 1);
+  const ease = 1 - Math.pow(1 - p, 3);
+  const kind = String(type || 'cross-scale').toLowerCase();
+
+  if (kind === 'cut') {
+    const vis = p > 0 ? 1 : 0;
+    return { opacity: vis, scale: 1, translateX: 0, translateY: 0, clipPath: 'none', cssTransform: 'none' };
+  }
+  if (kind === 'whip-pan') {
+    const sign = direction === 'right' ? -1 : 1;
+    const tx = round((1 - ease) * 180 * sign, 2);
+    return {
+      opacity: round(ease, 3),
+      scale: 1,
+      translateX: tx,
+      translateY: 0,
+      clipPath: 'none',
+      cssTransform: `translate3d(${tx}px, 0, 0)`,
+    };
+  }
+  if (kind === 'directional-wipe') {
+    const pct = round((1 - ease) * 100, 2);
+    const clipPath = direction === 'right'
+      ? `inset(0 0 0 ${pct}%)`
+      : direction === 'up'
+        ? `inset(${pct}% 0 0 0)`
+        : `inset(0 ${pct}% 0 0)`;
+    return {
+      opacity: 1,
+      scale: 1,
+      translateX: 0,
+      translateY: 0,
+      clipPath,
+      cssTransform: 'translate3d(0, 0, 0)',
+    };
+  }
+  if (kind === 'depth-zoom') {
+    const sc = round(0.88 + 0.12 * ease, 4);
+    const ty = round((1 - ease) * 26, 2);
+    return {
+      opacity: round(ease, 3),
+      scale: sc,
+      translateX: 0,
+      translateY: ty,
+      clipPath: 'none',
+      cssTransform: `translate3d(0, ${ty}px, 0) scale(${sc})`,
+    };
+  }
+  // cross-scale (default)
+  const sc = round(0.95 + 0.05 * ease, 4);
+  return {
+    opacity: round(ease, 3),
+    scale: sc,
+    translateX: 0,
+    translateY: 0,
+    clipPath: 'none',
+    cssTransform: `scale(${sc})`,
+  };
+}
+
+/**
+ * Computes camera target & zoom from a focusRect ({ x, y, w, h }, normalized 0..1 or pixels).
+ */
+export function computeFocusRectTransform(
+  focusRect = null,
+  stageWidth = 1920,
+  stageHeight = 1080,
+  { paddingRatio = 0.14, maxZoom = 2.4 } = {}
+) {
+  const sw = Math.max(1, Number(stageWidth) || 1920);
+  const sh = Math.max(1, Number(stageHeight) || 1080);
+  if (!focusRect || typeof focusRect !== 'object') {
+    return computeCameraTransform({ stageWidth: sw, stageHeight: sh, zoom: 1 });
+  }
+  const rawX = Number(focusRect.x) || 0;
+  const rawY = Number(focusRect.y) || 0;
+  const rawW = Number(focusRect.w) || 0;
+  const rawH = Number(focusRect.h) || 0;
+  const isNorm = rawX >= 0 && rawX <= 1 && rawY >= 0 && rawY <= 1 && rawW > 0 && rawW <= 1 && rawH > 0 && rawH <= 1;
+  const x = isNorm ? rawX * sw : rawX;
+  const y = isNorm ? rawY * sh : rawY;
+  const w = Math.max(24, isNorm ? rawW * sw : rawW || sw * 0.45);
+  const h = Math.max(24, isNorm ? rawH * sh : rawH || sh * 0.45);
+  const pad = clamp(Number(paddingRatio) || 0.14, 0, 0.4);
+  const fitZoom = Math.min((sw * (1 - pad * 2)) / w, (sh * (1 - pad * 2)) / h);
+  const zoom = clamp(fitZoom, 1.0, Math.max(1.0, Number(maxZoom) || 2.4));
+  return {
+    ...computeCameraTransform({
+      stageWidth: sw,
+      stageHeight: sh,
+      targetX: x + w / 2,
+      targetY: y + h / 2,
+      zoom,
+    }),
+    targetX: round(x + w / 2, 2),
+    targetY: round(y + h / 2, 2),
+    zoom: round(zoom, 4),
+  };
+}
+
+/**
  * Converts choreography motion events into stereo 3D SFX cues compatible with compose-video-sfx.mjs
  * and guaranteed to vary round-robin variantIndex across repeated kinds.
  */
@@ -513,6 +650,28 @@ export function getArchetypePresetEvents(archetype = 'ui-spotlight', format = '1
     ];
   }
 
+  if (arch === 'live-ui-capture') {
+    return [
+      { timeSec: 0.05, type: 'scene_impact', x: w * 0.5, label: 'live_capture_in' },
+      { timeSec: 0.70, type: 'camera_zoom', x: w * 0.45, label: 'focus_rect_zoom' },
+      { timeSec: 1.65, type: 'callout_reveal', x: w * 0.55, label: 'reticle_lock' },
+      { timeSec: 2.45, type: 'cursor_click', x: w * 0.58, label: 'live_action_click' },
+      { timeSec: 3.55, type: 'metric_lock', x: w * 0.5, label: 'live_state_confirm' },
+      { timeSec: 4.65, type: 'camera_pullback', x: w * 0.5, label: 'live_pullback' },
+    ];
+  }
+
+  if (arch === 'frameless-kinetic') {
+    return [
+      { timeSec: 0.05, type: 'scene_impact', x: w * 0.5, label: 'kinetic_impact' },
+      { timeSec: 0.65, type: 'pop_out', x: w * 0.32, label: 'kinetic_metric_1' },
+      { timeSec: 1.45, type: 'whip_pan', x: w * 0.55, label: 'kinetic_shift' },
+      { timeSec: 2.35, type: 'callout_reveal', x: w * 0.68, label: 'kinetic_metric_2' },
+      { timeSec: 3.45, type: 'metric_lock', x: w * 0.5, label: 'kinetic_lock' },
+      { timeSec: 4.60, type: 'camera_pullback', x: w * 0.5, label: 'kinetic_out' },
+    ];
+  }
+
   // Default: ui-spotlight
   return [
     { timeSec: 0.05, type: 'scene_impact', x: w * 0.5, label: 'hero_3d_enter' },
@@ -563,8 +722,24 @@ export function generateMotionScaffoldHtml({
   archetype = 'ui-spotlight',
   format = '16:9',
   theme = 'dark-tech-glass',
+  formatArchetype = '',
+  cleanCanvas = undefined,
+  windowChrome = false,
+  eyebrow = '',
+  cards = null,
+  metrics = null,
+  ctaLabel = '',
+  mediaSrc = '',
+  brollSrc = '',
+  focusRect = null,
+  compare = null,
+  transitionType = 'cross-scale',
+  cameraDrift = true,
+  calloutLabel = '',
+  showCaption = undefined,
   title = 'The Tunnel · Smart 3D Router',
   subtitle = 'Zero-bloat RAM slicing & instant model routing',
+  visualMetaphor = '',
   durationSec = 6.0,
   fps = 30,
   compositionId = '',
@@ -580,6 +755,10 @@ export function generateMotionScaffoldHtml({
   const isPortrait = fmt.id === '9:16';
   const safeGsapSrc = sanitizeOptionalScriptSrc(gsapSrc);
   const cursorEnabled = typeof showCursor === 'boolean' ? showCursor : arch === 'ui-spotlight';
+  const cleanCanvasFlag = typeof cleanCanvas === 'boolean'
+    ? cleanCanvas
+    : (fmt.id === '16:9' || formatArchetype === 'cinema-promo' || formatArchetype === 'product-demo');
+  const captionEnabled = typeof showCaption === 'boolean' ? showCaption : !cleanCanvasFlag;
 
   const events = getArchetypePresetEvents(arch, fmt.id);
   const sfxCues = buildSyncedMotionSfxCues(events, { stageWidth: fmt.width });
@@ -593,7 +772,11 @@ export function generateMotionScaffoldHtml({
     durationSec: dur,
     fps: safeFps,
     isPortrait,
+    cleanCanvas: cleanCanvasFlag,
     showCursor: cursorEnabled,
+    transitionType: String(transitionType || 'cross-scale').toLowerCase(),
+    cameraDrift: Boolean(cameraDrift),
+    focusRect: focusRect && typeof focusRect === 'object' ? focusRect : null,
     safeZone: fmt.safeZone,
     captionZone: fmt.captionZone,
   };
@@ -601,13 +784,36 @@ export function generateMotionScaffoldHtml({
   const uiMarkup = buildArchetypeMarkup(arch, {
     title: escapeHtml(title),
     subtitle: escapeHtml(subtitle),
+    visualMetaphor: escapeHtml(visualMetaphor),
     isPortrait,
+    cleanCanvas: cleanCanvasFlag,
+    windowChrome: Boolean(windowChrome),
+    eyebrow,
+    cards,
+    metrics,
+    ctaLabel,
+    mediaSrc,
+    brollSrc,
+    focusRect,
+    compare,
+    showCursor: cursorEnabled,
   });
 
   const optionalGsapTag = safeGsapSrc ? `  <script src="${escapeHtml(safeGsapSrc)}"></script>\n` : '';
   const dataSfxTags = sfxCues
     .map((c) => `      <span data-start="${c.timeSec}" data-sfx="${escapeHtml(c.kind)}" data-label="${escapeHtml(c.label)}"></span>`)
     .join('\n');
+
+  const safeCalloutLabel = escapeHtml(calloutLabel || ctaLabel || '');
+  const calloutHtml = safeCalloutLabel
+    ? `      <svg class="callout-svg" viewBox="0 0 ${fmt.width} ${fmt.height}" fill="none">
+        <path id="callout-line" d="M 0 0 L 0 0" stroke="${th.accent}" stroke-width="3" stroke-linecap="round" stroke-dasharray="320" stroke-dashoffset="320" />
+      </svg>
+      <div id="callout-pill" class="callout-pill">${safeCalloutLabel}</div>\n`
+    : '';
+  const captionHtml = captionEnabled
+    ? `      <div id="caption-pill" class="caption-pill">${escapeHtml(title)}</div>\n`
+    : '';
 
   const html = `<!doctype html>
 <html lang="en">
@@ -892,24 +1098,19 @@ ${getExtraArchetypeCss(isPortrait)}
   </style>
 ${optionalGsapTag}</head>
 <body>
-  <div id="root" class="stage-frame" data-composition-id="${escapeHtml(compId)}" data-start="0" data-duration="${dur}" data-width="${fmt.width}" data-height="${fmt.height}" data-fps="${safeFps}">
+  <div id="root" class="stage-frame" data-composition-id="${escapeHtml(compId)}" data-start="0" data-duration="${dur}" data-width="${fmt.width}" data-height="${fmt.height}" data-fps="${safeFps}" data-clean-canvas="${cleanCanvasFlag ? 'true' : 'false'}">
     <div id="camera" class="camera-rig">
 ${uiMarkup}
       <div id="click-ripple" class="click-ripple"></div>
       <div id="cursor-anchor-pin" style="position:absolute;left:0;top:0;width:1px;height:1px;pointer-events:none;opacity:0;"></div>
     </div>
     <div id="hud" class="hud-layer">
-      <svg class="callout-svg" viewBox="0 0 ${fmt.width} ${fmt.height}" fill="none">
-        <path id="callout-line" d="M 0 0 L 0 0" stroke="${th.accent}" stroke-width="3" stroke-linecap="round" stroke-dasharray="320" stroke-dashoffset="320" />
-      </svg>
-      <div id="callout-pill" class="callout-pill">Instant 3D Routing</div>
-      <div id="cursor" class="cursor-wrap">
+${calloutHtml}      <div id="cursor" class="cursor-wrap">
         <svg width="38" height="38" viewBox="0 0 38 38" fill="none">
           <path d="M5 4L31 15L19 19L15 31L5 4Z" fill="#ffffff" stroke="#0f172a" stroke-width="2.5" stroke-linejoin="round" />
         </svg>
       </div>
-      <div id="caption-pill" class="caption-pill">${escapeHtml(title)}</div>
-    </div>
+${captionHtml}    </div>
     <div class="sfx-manifest">
 ${dataSfxTags}
     </div>
@@ -987,8 +1188,20 @@ ${getExtraArchetypeRuntimeJs()}
         const enterP = easeOutCubic(t / 0.75);
         const titleP = easeOutCubic((t - 0.12) / 0.55);
         if (shellEl) {
-          shellEl.style.opacity = enterP.toFixed(3);
-          shellEl.style.transform = \`translate3d(0, \${((1 - enterP) * 44).toFixed(2)}px, 0) scale(\${(0.94 + 0.06 * enterP).toFixed(4)})\`;
+          const tr = CFG.transitionType || 'cross-scale';
+          if (tr === 'directional-wipe') {
+            shellEl.style.opacity = '1';
+            shellEl.style.clipPath = \`inset(0 \${((1 - enterP) * 100).toFixed(2)}% 0 0)\`;
+            shellEl.style.transform = 'translate3d(0, 0, 0)';
+          } else if (tr === 'depth-zoom') {
+            shellEl.style.opacity = enterP.toFixed(3);
+            shellEl.style.clipPath = 'none';
+            shellEl.style.transform = \`translate3d(0, \${((1 - enterP) * 32).toFixed(2)}px, 0) scale(\${(0.88 + 0.12 * enterP).toFixed(4)})\`;
+          } else {
+            shellEl.style.opacity = enterP.toFixed(3);
+            shellEl.style.clipPath = 'none';
+            shellEl.style.transform = \`translate3d(0, \${((1 - enterP) * 44).toFixed(2)}px, 0) scale(\${(0.94 + 0.06 * enterP).toFixed(4)})\`;
+          }
         }
         if (titleEl) {
           titleEl.style.transform = \`translate3d(0, \${((1 - titleP) * 105).toFixed(2)}%, 0)\`;
@@ -998,11 +1211,16 @@ ${getExtraArchetypeRuntimeJs()}
         const pushIn = easeInOutCubic((t - 0.95) / 0.85);
         const pullBack = easeInOutCubic((t - 4.65) / 0.85);
         const zoomMax = CFG.isPortrait ? 1.52 : 1.72;
-        const activeZoom = lerp(1, zoomMax, pushIn) - (zoomMax - 1) * pullBack;
+        const driftDx = CFG.cameraDrift !== false ? Math.sin(t * 2.1) * 7 : 0;
+        const driftDy = CFG.cameraDrift !== false ? Math.cos(t * 1.6) * 4 : 0;
+        const driftDz = CFG.cameraDrift !== false ? Math.sin(t * 1.3) * 0.012 : 0;
+        const activeZoom = Math.max(1.0, lerp(1, zoomMax, pushIn) - (zoomMax - 1) * pullBack + driftDz);
         const rx = lerp(8, 0, enterP);
         const ry = lerp(-9, 0, enterP);
 
-        const hudPt = applyCamera(activeZoom, rx, ry);
+        const baseTx = clamp(anchorX - targetX * activeZoom + driftDx, CFG.width * (1 - activeZoom), 0);
+        const baseTy = clamp(anchorY - targetY * activeZoom + driftDy, CFG.height * (1 - activeZoom), 0);
+        const hudPt = applyCamera(activeZoom, rx, ry, baseTx, baseTy);
 
         if (scrimEl) {
           const scrimAmt = clamp(pushIn - pullBack, 0, 1) * 0.85;
@@ -1021,10 +1239,13 @@ ${getExtraArchetypeRuntimeJs()}
           sheenEl.style.transform = \`translate3d(\${lerp(-120, 130, sheenP).toFixed(1)}%, 0, 0)\`;
         }
 
-        if (kpiEl) {
+        if (kpiEl && kpiEl.getAttribute('data-animate-pct') === 'true') {
           const countP = easeOutCubic((t - 2.45) / 1.3);
-          const val = Math.round(lerp(0, 35, countP));
-          kpiEl.textContent = \`-\${val}%\`;
+          const targetPct = Number(kpiEl.getAttribute('data-target-pct'));
+          if (Number.isFinite(targetPct)) {
+            const val = Math.round(lerp(0, targetPct, countP));
+            kpiEl.textContent = \`\${val > 0 ? '+' : ''}\${val}%\`;
+          }
         }
 
         if (afterEl && dividerEl) {
@@ -1044,7 +1265,7 @@ ${getExtraArchetypeRuntimeJs()}
         }
 
         // Bezier cursor arc + click ripple on Layer 4 (only for interactive UI scenes with CFG.showCursor)
-        if (CFG.showCursor) {
+        if (CFG.showCursor && cursorEl && rippleEl) {
           let clickHudPt = hudPt;
           let rippleStageX = targetX;
           let rippleStageY = targetY;
@@ -1057,8 +1278,14 @@ ${getExtraArchetypeRuntimeJs()}
                 y: (bRect.top + bRect.height * 0.5 - fRect.top) * (rootEl.offsetHeight / fRect.height),
               };
             }
-            rippleStageX = ctaEl.offsetLeft + ctaEl.offsetWidth * 0.5;
-            rippleStageY = ctaEl.offsetTop + ctaEl.offsetHeight * 0.5;
+            const cRect = cameraEl ? cameraEl.getBoundingClientRect() : fRect;
+            if (cRect.width > 0 && activeZoom > 0) {
+              rippleStageX = (bRect.left + bRect.width * 0.5 - cRect.left) / activeZoom;
+              rippleStageY = (bRect.top + bRect.height * 0.5 - cRect.top) / activeZoom;
+            }
+          }
+          if (anchorPinEl) {
+            anchorPinEl.style.transform = \`translate3d(\${rippleStageX.toFixed(2)}px, \${rippleStageY.toFixed(2)}px, 0)\`;
           }
           const curMoveP = easeInOutCubic((t - 1.70) / 0.65);
           const curVis = clamp((t - 1.55) / 0.2, 0, 1) * (1 - clamp((t - 4.45) / 0.3, 0, 1));
@@ -1077,18 +1304,20 @@ ${getExtraArchetypeRuntimeJs()}
           rippleEl.style.opacity = (ripP > 0 && ripP < 1 ? (1 - ripP) * 0.9 : 0).toFixed(3);
           rippleEl.style.transform = \`translate3d(\${rippleStageX.toFixed(2)}px, \${rippleStageY.toFixed(2)}px, 0) scale(\${lerp(0.3, 2.2, ripP).toFixed(3)})\`;
         } else {
-          cursorEl.style.opacity = '0';
-          rippleEl.style.opacity = '0';
+          if (cursorEl) cursorEl.style.opacity = '0';
+          if (rippleEl) rippleEl.style.opacity = '0';
         }
 
-        // Floating Callout + SVG leader draw
-        const callP = easeOutCubic((t - 2.85) / 0.45) * (1 - easeOutCubic((t - 4.55) / 0.3));
-        const pillX = clamp(hudPt.x - (CFG.isPortrait ? 180 : 120), CFG.safeZone.xMin, CFG.safeZone.xMax - 300);
-        const pillY = clamp(hudPt.y - 160, CFG.safeZone.yMin, CFG.safeZone.yMax - 80);
-        calloutPillEl.style.opacity = callP.toFixed(3);
-        calloutPillEl.style.transform = \`translate3d(\${pillX.toFixed(2)}px, \${(pillY + (1 - callP) * 18).toFixed(2)}px, 0) scale(\${(0.92 + 0.08 * callP).toFixed(4)})\`;
-        calloutLineEl.setAttribute('d', \`M \${hudPt.x.toFixed(1)} \${hudPt.y.toFixed(1)} L \${(pillX + 120).toFixed(1)} \${(pillY + 46).toFixed(1)}\`);
-        calloutLineEl.style.strokeDashoffset = (320 * (1 - callP)).toFixed(1);
+        // Floating Callout + SVG leader draw (only when calloutLabel is explicitly provided)
+        if (calloutPillEl && calloutLineEl) {
+          const callP = easeOutCubic((t - 2.85) / 0.45) * (1 - easeOutCubic((t - 4.55) / 0.3));
+          const pillX = clamp(hudPt.x - (CFG.isPortrait ? 180 : 120), CFG.safeZone.xMin, CFG.safeZone.xMax - 300);
+          const pillY = clamp(hudPt.y - 160, CFG.safeZone.yMin, CFG.safeZone.yMax - 80);
+          calloutPillEl.style.opacity = callP.toFixed(3);
+          calloutPillEl.style.transform = \`translate3d(\${pillX.toFixed(2)}px, \${(pillY + (1 - callP) * 18).toFixed(2)}px, 0) scale(\${(0.92 + 0.08 * callP).toFixed(4)})\`;
+          calloutLineEl.setAttribute('d', \`M \${hudPt.x.toFixed(1)} \${hudPt.y.toFixed(1)} L \${(pillX + 120).toFixed(1)} \${(pillY + 46).toFixed(1)}\`);
+          calloutLineEl.style.strokeDashoffset = (320 * (1 - callP)).toFixed(1);
+        }
 
         if (captionEl) {
           const capP = easeOutCubic(t / 0.45);
@@ -1149,6 +1378,7 @@ ${getExtraArchetypeRuntimeJs()}
     width: fmt.width,
     height: fmt.height,
     theme: th.id,
+    cleanCanvas: cleanCanvasFlag,
     durationSec: dur,
     fps: safeFps,
     sfxCues,
@@ -1156,25 +1386,82 @@ ${getExtraArchetypeRuntimeJs()}
   };
 }
 
-function buildArchetypeMarkup(arch, { title, subtitle }) {
+function renderScaffoldChrome({ cleanCanvas = true, windowChrome = false, eyebrow = '' } = {}) {
+  const safeEyebrow = escapeHtml(eyebrow || '');
+  if (!cleanCanvas && windowChrome) {
+    const chipHtml = safeEyebrow ? `\n          <span class="badge-chip">${safeEyebrow}</span>` : '';
+    return `        <div class="window-bar">
+          <div class="dots"><span class="dot active"></span><span class="dot"></span><span class="dot"></span></div>${chipHtml}
+        </div>\n`;
+  }
+  return safeEyebrow ? `        <div class="eyebrow-label">${safeEyebrow}</div>\n` : '';
+}
+
+function buildArchetypeMarkup(
+  arch,
+  {
+    title = '',
+    subtitle = '',
+    visualMetaphor = '',
+    cleanCanvas = true,
+    windowChrome = false,
+    eyebrow = '',
+    cards = null,
+    metrics = null,
+    ctaLabel = '',
+    mediaSrc = '',
+    brollSrc = '',
+    focusRect = null,
+    compare = null,
+    showCursor = false,
+  } = {}
+) {
+  if (EXTRA_ARCHETYPES.includes(arch)) {
+    return buildExtraArchetypeMarkup(arch, {
+      title,
+      subtitle,
+      visualMetaphor,
+      cleanCanvas,
+      windowChrome,
+      eyebrow,
+      cards,
+      metrics,
+      ctaLabel,
+      mediaSrc,
+      brollSrc,
+      focusRect,
+      compare,
+      showCursor,
+    });
+  }
+
+  const topChrome = renderScaffoldChrome({ cleanCanvas, windowChrome, eyebrow });
+  const metricList = Array.isArray(metrics) ? metrics : [];
+  const cardList = Array.isArray(cards) ? cards : [];
+
   if (arch === 'before-after') {
+    const cmp = compare && typeof compare === 'object' ? compare : {};
+    const mBefore = metricList[0] || {};
+    const mAfter = metricList[1] || {};
+    const beforeLabel = escapeHtml(cmp.beforeLabel || mBefore.label || '');
+    const beforeValue = escapeHtml(cmp.beforeValue ?? mBefore.value ?? '');
+    const beforeDesc = escapeHtml(cmp.beforeDesc || '') || visualMetaphor;
+    const afterLabel = escapeHtml(cmp.afterLabel || mAfter.label || '');
+    const afterValue = escapeHtml(cmp.afterValue ?? mAfter.value ?? '');
+    const afterDesc = escapeHtml(cmp.afterDesc || '') || subtitle;
     return `      <section id="ui-shell" class="ui-shell">
-        <div class="window-bar">
-          <div class="dots"><span class="dot active"></span><span class="dot"></span><span class="dot"></span></div>
-          <span class="badge-chip">BEFORE / AFTER</span>
-        </div>
-        <div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>
-        <p class="hero-sub">${subtitle}</p>
+${topChrome}        <div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>
+        ${subtitle ? `<p class="hero-sub">${subtitle}</p>` : ''}
         <div class="compare-stage">
           <div class="compare-layer compare-before">
-            <span class="badge-chip">Legacy Full-File Prompting</span>
-            <div class="kpi-value" style="color: #ef4444;">100%</div>
-            <div class="kpi-label">Quota burned on heavy context reads</div>
+            ${beforeLabel ? `<span class="badge-chip">${beforeLabel}</span>` : ''}
+            ${beforeValue ? `<div class="kpi-value" style="color: #ef4444;">${beforeValue}</div>` : ''}
+            ${beforeDesc ? `<div class="kpi-label">${beforeDesc}</div>` : ''}
           </div>
           <div id="compare-after" class="compare-layer compare-after">
-            <span class="badge-chip">RAM Slice + 3D Router</span>
-            <div id="kpi-counter" class="kpi-value">-35%</div>
-            <div class="kpi-label">Verified token & quota savings</div>
+            ${afterLabel ? `<span class="badge-chip">${afterLabel}</span>` : ''}
+            ${afterValue ? `<div id="kpi-counter" class="kpi-value">${afterValue}</div>` : ''}
+            ${afterDesc ? `<div class="kpi-label">${afterDesc}</div>` : ''}
           </div>
           <div id="compare-divider" class="compare-divider"></div>
         </div>
@@ -1182,57 +1469,62 @@ function buildArchetypeMarkup(arch, { title, subtitle }) {
   }
 
   if (arch === 'feature-tour') {
+    const tourItems = cardList.length > 0
+      ? cardList.slice(0, 4).map((c) => ({
+          badge: escapeHtml(c?.eyebrow || c?.badge || ''),
+          value: escapeHtml(c?.value ?? c?.title ?? ''),
+          label: escapeHtml(c?.label || ''),
+        }))
+      : (metricList.length > 0
+          ? metricList.slice(0, 4).map((m) => ({
+              badge: '',
+              value: escapeHtml(m?.value ?? ''),
+              label: escapeHtml(m?.label || ''),
+            }))
+          : [{ badge: '', value: title, label: visualMetaphor || subtitle || '' }]);
+    const tourHtml = tourItems
+      .map((item, idx) => {
+        const kpiId = idx === tourItems.length - 1 ? ' id="kpi-counter"' : '';
+        return `          <article class="tour-card">
+            ${item.badge ? `<span class="badge-chip" data-steps="true">${item.badge}</span>` : ''}
+            ${item.value ? `<div${kpiId} class="kpi-value">${item.value}</div>` : ''}
+            ${item.label ? `<div class="kpi-label">${item.label}</div>` : ''}
+          </article>`;
+      })
+      .join('\n');
     return `      <section id="ui-shell" class="ui-shell">
-        <div class="window-bar">
-          <div class="dots"><span class="dot active"></span><span class="dot"></span><span class="dot"></span></div>
-          <span class="badge-chip">FEATURE TOUR · WHIP-PAN</span>
-        </div>
-        <div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>
-        <p class="hero-sub">${subtitle}</p>
+${topChrome}        <div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>
+        ${subtitle ? `<p class="hero-sub">${subtitle}</p>` : ''}
         <div id="tour-track" class="tour-track">
-          <article class="tour-card">
-            <span class="badge-chip" data-steps="true">01 · 3D Triage</span>
-            <div class="kpi-value">S / M / L</div>
-            <div class="kpi-label">Automatic depth & model matching</div>
-          </article>
-          <article class="tour-card">
-            <span class="badge-chip" data-steps="true">02 · RAM Slicer</span>
-            <div class="kpi-value">&lt;15 ms</div>
-            <div class="kpi-label">Zero-disk AST symbol & slice retrieval</div>
-          </article>
-          <article class="tour-card">
-            <span class="badge-chip" data-steps="true">03 · Guardrails</span>
-            <div id="kpi-counter" class="kpi-value">-35%</div>
-            <div class="kpi-label">Blast-radius protection & quota economy</div>
-          </article>
+${tourHtml}
         </div>
       </section>`;
   }
 
-  if (EXTRA_ARCHETYPES.includes(arch)) {
-    return buildExtraArchetypeMarkup(arch, { title, subtitle });
-  }
-
   // Default: ui-spotlight
+  const m0 = metricList[0] || cardList[0] || {};
+  const primaryBadge = escapeHtml(m0?.eyebrow || m0?.badge || '');
+  const primaryVal = escapeHtml(m0?.value ?? '');
+  const primaryLabel = escapeHtml(m0?.label || '') || visualMetaphor || subtitle;
+  const actionCard = cardList[1] || {};
+  const actionBadge = escapeHtml(actionCard?.eyebrow || actionCard?.badge || '');
+  const actionLabel = escapeHtml(actionCard?.label || '');
+  const safeCta = escapeHtml(ctaLabel || actionCard?.ctaLabel || '') || title;
   return `      <section id="ui-shell" class="ui-shell">
         <div id="spotlight-scrim" class="spotlight-scrim"></div>
-        <div class="window-bar">
-          <div class="dots"><span class="dot active"></span><span class="dot"></span><span class="dot"></span></div>
-          <span class="badge-chip">UI SPOTLIGHT · 3D RIG</span>
-        </div>
-        <div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>
-        <p class="hero-sub">${subtitle}</p>
+${topChrome}        <div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>
+        ${subtitle ? `<p class="hero-sub">${subtitle}</p>` : ''}
         <div class="card-grid">
           <div class="panel-card">
-            <span class="badge-chip">Live Telemetry</span>
-            <div id="kpi-counter" class="kpi-value">-35%</div>
-            <div class="kpi-label">Cloud token & quota reduction</div>
+            ${primaryBadge ? `<span class="badge-chip">${primaryBadge}</span>` : ''}
+            ${primaryVal ? `<div id="kpi-counter" class="kpi-value">${primaryVal}</div>` : ''}
+            ${primaryLabel ? `<div class="kpi-label">${primaryLabel}</div>` : ''}
           </div>
           <div class="panel-card">
-            <span class="badge-chip">One-Click Action</span>
-            <div class="kpi-label">Spring Pop-Out Control</div>
+            ${actionBadge ? `<span class="badge-chip">${actionBadge}</span>` : ''}
+            ${actionLabel ? `<div class="kpi-label">${actionLabel}</div>` : ''}
             <button id="cta-btn" class="pop-btn" type="button">
-              <span>Enable Autopilot</span>
+              <span>${safeCta}</span>
               <span id="cta-sheen" class="pop-btn-sheen"></span>
             </button>
           </div>

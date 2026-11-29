@@ -13,6 +13,8 @@ export const EXTRA_ARCHETYPES = Object.freeze([
   'data-chart-morph',
   'ui-popup-stack',
   'editorial-callout-board',
+  'live-ui-capture',
+  'frameless-kinetic',
 ]);
 
 function escapeHtmlSafe(raw = '') {
@@ -357,19 +359,137 @@ export function getExtraArchetypeCss(isPortrait = false) {
       width: 100%;
       height: 14px;
       pointer-events: none;
+    }
+    .ui-shell.ui-shell--frameless {
+      background: transparent;
+      border: none;
+      box-shadow: none;
+      border-radius: 0;
+      padding: ${isPortrait ? '24px 12px' : '16px 24px'};
+    }
+    .eyebrow-label {
+      font-size: ${isPortrait ? '16px' : '15px'};
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--accent);
+    }
+    .live-media-stage {
+      position: relative;
+      flex: 1;
+      border-radius: 20px;
+      overflow: hidden;
+      background: rgba(5, 10, 18, 0.45);
+      box-shadow: var(--shadow);
+      transform-origin: 0 0;
+      z-index: 3;
+    }
+    .live-media-el {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform-origin: 0 0;
+      will-change: transform, opacity;
+    }
+    .live-focus-svg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 5;
+    }
+    .frameless-stage {
+      position: relative;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: ${isPortrait ? '36px' : '44px'};
+      z-index: 3;
+    }
+    .frameless-kpis {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(${isPortrait ? '260px' : '300px'}, 1fr));
+      gap: ${isPortrait ? '28px' : '48px'};
+      align-items: end;
+    }
+    .frameless-kpi-item {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      will-change: transform, opacity;
+    }
+    .frameless-kpi-num {
+      font-size: ${isPortrait ? '84px' : '112px'};
+      font-weight: 900;
+      line-height: 0.95;
+      letter-spacing: -0.04em;
+      color: var(--accent);
+      font-variant-numeric: tabular-nums;
+    }
+    .frameless-kpi-caption {
+      font-size: ${isPortrait ? '24px' : '26px'};
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .frameless-compare {
+      display: grid;
+      grid-template-columns: ${isPortrait ? '1fr' : '1fr auto 1fr'};
+      align-items: center;
+      gap: ${isPortrait ? '28px' : '48px'};
+    }
+    .frameless-compare-item {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      will-change: transform, opacity;
+    }
+    .frameless-compare-divider {
+      width: ${isPortrait ? '100%' : '2px'};
+      height: ${isPortrait ? '2px' : '160px'};
+      background: linear-gradient(180deg, transparent, var(--accent), transparent);
+      opacity: 0.65;
     }`;
+}
+
+function renderTopChrome({ cleanCanvas = true, windowChrome = false, eyebrow = '' } = {}) {
+  const safeEyebrow = escapeHtmlSafe(eyebrow || '');
+  if (!cleanCanvas && windowChrome) {
+    const chipHtml = safeEyebrow ? `\n          <span class="badge-chip">${safeEyebrow}</span>` : '';
+    return `        <div class="window-bar">
+          <div class="dots"><span class="dot active"></span><span class="dot"></span><span class="dot"></span></div>${chipHtml}
+        </div>\n`;
+  }
+  return safeEyebrow ? `        <div class="eyebrow-label">${safeEyebrow}</div>\n` : '';
+}
+
+function isVideoMediaPath(src = '') {
+  return /\.(?:mp4|webm|mov|m4v|ogg)(?:[?#].*)?$/i.test(String(src || '').trim());
 }
 
 /**
  * Builds clean semantic HTML markup for the modular 2026 scene archetypes.
- * All caller-provided strings (`title`, `subtitle`, `visualMetaphor`, `brollSrc`) must already be HTML-escaped.
- * Nested `chartData`, `popups`, and `annotations` arrays/objects are HTML-escaped internally.
+ * All caller-provided strings (`title`, `subtitle`, `visualMetaphor`, `brollSrc`) may already be HTML-escaped.
+ * Nested `cards`, `metrics`, `chartData`, `popups`, `compare`, and `annotations` are HTML-escaped internally.
  * @param {string} arch
  * @param {{
  *   title?: string,
  *   subtitle?: string,
  *   visualMetaphor?: string,
  *   brollSrc?: string,
+ *   mediaSrc?: string,
+ *   cleanCanvas?: boolean,
+ *   windowChrome?: boolean,
+ *   eyebrow?: string,
+ *   ctaLabel?: string,
+ *   showCursor?: boolean,
+ *   focusRect?: { x: number, y: number, w: number, h: number } | null,
+ *   cards?: Array<{ badge?: string, eyebrow?: string, title?: string, value?: string|number, label?: string, ctaLabel?: string }>,
+ *   metrics?: Array<{ label?: string, value?: string|number, highlight?: boolean }>,
+ *   compare?: { beforeLabel?: string, beforeValue?: string, afterLabel?: string, afterValue?: string },
  *   chartData?: Array<{ label: string, value: number|string, pct?: number, highlight?: boolean }>,
  *   popups?: Array<{ title: string, meta?: string, badge?: string, accent?: boolean }>,
  *   annotations?: { lead?: string, highlight?: string, metricLabel?: string, metricValue?: string, takeaway?: string }
@@ -383,50 +503,103 @@ export function buildExtraArchetypeMarkup(
     subtitle = '',
     visualMetaphor = '',
     brollSrc = '',
+    mediaSrc = '',
+    cleanCanvas = true,
+    windowChrome = false,
+    eyebrow = '',
+    ctaLabel = '',
+    showCursor = false,
+    focusRect = null,
+    cards = null,
+    metrics = null,
+    compare = null,
     chartData = null,
     popups = null,
     annotations = null,
   } = {}
 ) {
+  const topChrome = renderTopChrome({ cleanCanvas, windowChrome, eyebrow });
+  const metricList = Array.isArray(metrics) ? metrics : [];
+  const cardList = Array.isArray(cards) ? cards : [];
+
   if (arch === 'apple-bento-morph') {
+    const cells = [];
+    if (cardList.length > 0) {
+      cardList.slice(0, 4).forEach((card, idx) => {
+        const cBadge = escapeHtmlSafe(card?.eyebrow || card?.badge || '');
+        const cTitle = escapeHtmlSafe(card?.title || '');
+        const cVal = escapeHtmlSafe(card?.value ?? '');
+        const cLabel = escapeHtmlSafe(card?.label || '');
+        const cCta = escapeHtmlSafe(card?.ctaLabel || '');
+        const heroCls = idx === 0 ? ' bento-hero' : '';
+        const kpiId = idx === 0 ? ' id="kpi-counter"' : '';
+        const badgePart = cBadge ? `\n            <span class="badge-chip">${cBadge}</span>` : '';
+        const titlePart = cTitle ? `\n            <div class="popup-card-title">${cTitle}</div>` : '';
+        const valPart = cVal !== '' ? `\n            <div${kpiId} class="kpi-value">${cVal}</div>` : '';
+        const labelPart = cLabel ? `\n            <div class="kpi-label">${cLabel}</div>` : '';
+        const btnPart = cCta
+          ? `\n            <button id="cta-btn" class="pop-btn" type="button"><span>${cCta}</span><span id="cta-sheen" class="pop-btn-sheen"></span></button>`
+          : '';
+        cells.push(`          <div class="bento-cell${heroCls}" data-bento-idx="${idx}">${badgePart}${titlePart}${valPart}${labelPart}${btnPart}
+          </div>`);
+      });
+    } else if (metricList.length > 0) {
+      metricList.slice(0, 3).forEach((m, idx) => {
+        const mLabel = escapeHtmlSafe(m?.label || '');
+        const mVal = escapeHtmlSafe(m?.value ?? '');
+        const heroCls = idx === 0 ? ' bento-hero' : '';
+        const kpiId = idx === 0 ? ' id="kpi-counter"' : '';
+        cells.push(`          <div class="bento-cell${heroCls}" data-bento-idx="${idx}">
+            <div${kpiId} class="kpi-value">${mVal}</div>
+            <div class="kpi-label">${mLabel}</div>
+          </div>`);
+      });
+      if (ctaLabel || showCursor) {
+        const safeCta = escapeHtmlSafe(ctaLabel || title);
+        cells.push(`          <div class="bento-cell" data-bento-idx="${cells.length}">
+            <button id="cta-btn" class="pop-btn" type="button"><span>${safeCta}</span><span id="cta-sheen" class="pop-btn-sheen"></span></button>
+          </div>`);
+      }
+    } else {
+      const heroNote = visualMetaphor || subtitle || '';
+      cells.push(`          <div class="bento-cell bento-hero" data-bento-idx="0">
+            <div class="kpi-label">${heroNote}</div>
+          </div>`);
+      if (ctaLabel || showCursor) {
+        const safeCta = escapeHtmlSafe(ctaLabel || title);
+        cells.push(`          <div class="bento-cell" data-bento-idx="1">
+            <button id="cta-btn" class="pop-btn" type="button"><span>${safeCta}</span><span id="cta-sheen" class="pop-btn-sheen"></span></button>
+          </div>`);
+      } else if (subtitle && visualMetaphor) {
+        cells.push(`          <div class="bento-cell" data-bento-idx="1">
+            <div class="kpi-label">${subtitle}</div>
+          </div>`);
+      }
+    }
+    const subHtml = subtitle ? `\n        <p class="hero-sub">${subtitle}</p>` : '';
     return `      <section id="ui-shell" class="ui-shell">
         <div id="film-grain" class="film-grain"></div>
-        <div class="window-bar">
-          <div class="dots"><span class="dot active"></span><span class="dot"></span><span class="dot"></span></div>
-          <span class="badge-chip">APPLE BENTO · TACTILE RIG</span>
-        </div>
-        <div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>
-        <p class="hero-sub">${subtitle}</p>
+${topChrome}        <div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>${subHtml}
         <div id="bento-grid" class="bento-grid">
-          <div class="bento-cell bento-hero" data-bento-idx="0">
-            <span class="badge-chip">Primary Core</span>
-            <div id="kpi-counter" class="kpi-value">60 FPS</div>
-            <div class="kpi-label">${visualMetaphor || 'Spring-coupled tactile bento surface'}</div>
-          </div>
-          <div class="bento-cell" data-bento-idx="1">
-            <span class="badge-chip">Zero Drift</span>
-            <div class="kpi-value">0.00 px</div>
-            <div class="kpi-label">World-Space highlight lock</div>
-          </div>
-          <div class="bento-cell" data-bento-idx="2">
-            <span class="badge-chip">Action Beat</span>
-            <button id="cta-btn" class="pop-btn" type="button">
-              <span>Inspect Motion</span>
-              <span id="cta-sheen" class="pop-btn-sheen"></span>
-            </button>
-          </div>
+${cells.join('\n')}
         </div>
       </section>`;
   }
 
   if (arch === 'editorial-doc-map') {
+    const primaryMetric = metricList[0];
+    const metricVal = primaryMetric ? escapeHtmlSafe(primaryMetric.value ?? '') : '';
+    const metricLabel = primaryMetric ? escapeHtmlSafe(primaryMetric.label || '') : (visualMetaphor || subtitle || '');
+    const metricBlock = metricVal
+      ? `            <div>
+              ${metricLabel ? `<span class="badge-chip">${metricLabel}</span>` : ''}
+              <div id="kpi-counter" class="kpi-value">${metricVal}</div>
+            </div>`
+      : '';
+    const noteText = metricVal ? (visualMetaphor || '') : metricLabel;
     return `      <section id="ui-shell" class="ui-shell">
-        <div class="window-bar">
-          <div class="dots"><span class="dot active"></span><span class="dot"></span><span class="dot"></span></div>
-          <span class="badge-chip">EDITORIAL DOC · PARALLAX MAP</span>
-        </div>
-        <div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>
-        <p class="hero-sub">${subtitle}</p>
+${topChrome}        <div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>
+        ${subtitle ? `<p class="hero-sub">${subtitle}</p>` : ''}
         <div class="doc-map-stage">
           <div id="doc-layer-bg" class="doc-layer doc-layer-bg"></div>
           <div id="doc-layer-mid" class="doc-layer doc-layer-mid">
@@ -437,33 +610,28 @@ export function buildExtraArchetypeMarkup(
             <div id="doc-pin" class="doc-pin"></div>
           </div>
           <div id="doc-layer-fg" class="doc-layer doc-layer-fg">
-            <div>
-              <span class="badge-chip">Trajectory Delta</span>
-              <div id="kpi-counter" class="kpi-value">+240%</div>
-            </div>
-            <div class="kpi-label">${visualMetaphor || 'Multi-layer SVG parallax route'}</div>
+${metricBlock}
+            ${noteText ? `<div class="kpi-label">${noteText}</div>` : ''}
           </div>
         </div>
       </section>`;
   }
 
   if (arch === 'webgl-shader-stage') {
+    const m0 = metricList[0];
+    const mVal = m0 ? escapeHtmlSafe(m0.value ?? '') : '';
+    const mLabel = m0 ? escapeHtmlSafe(m0.label || '') : (visualMetaphor || '');
     return `      <section id="ui-shell" class="ui-shell">
-        <div class="window-bar">
-          <div class="dots"><span class="dot active"></span><span class="dot"></span><span class="dot"></span></div>
-          <span class="badge-chip">WEBGL2 SHADER · SEEK LOCKED</span>
-        </div>
-        <div class="shader-stage">
+${topChrome}        <div class="shader-stage">
           <canvas id="shader-canvas" class="shader-canvas" width="1280" height="720"></canvas>
           <div class="shader-hud">
             <div>
               <div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>
-              <p class="hero-sub">${subtitle}</p>
+              ${subtitle ? `<p class="hero-sub">${subtitle}</p>` : ''}
             </div>
             <div>
-              <span class="badge-chip">Procedural Aurora</span>
-              <div id="kpi-counter" class="kpi-value">uTime</div>
-              <div class="kpi-label">${visualMetaphor || 'Deterministic GLSL #version 300 es'}</div>
+              ${mVal ? `<div id="kpi-counter" class="kpi-value">${mVal}</div>` : ''}
+              ${mLabel ? `<div class="kpi-label">${mLabel}</div>` : ''}
             </div>
           </div>
         </div>
@@ -471,24 +639,33 @@ export function buildExtraArchetypeMarkup(
   }
 
   if (arch === 'data-chart-morph') {
+    const derivedFromMetrics = metricList.slice(0, 6).map((m, idx, arr) => {
+      const num = parseFloat(String(m?.value ?? '').replace(/[^0-9.-]+/g, ''));
+      const pct = Number.isFinite(num) ? Math.max(10, Math.min(100, Math.abs(num))) : 35 + idx * 20;
+      return {
+        label: escapeHtmlSafe(m?.label || String(idx + 1)),
+        value: pct,
+        display: escapeHtmlSafe(String(m?.value ?? `${pct}`)),
+        highlight: Boolean(m?.highlight ?? idx === arr.length - 1),
+      };
+    });
     const fallbackBars = [
-      { label: 'Q1 Baseline', value: 28, display: '28%', highlight: false },
-      { label: 'Q2 Slice', value: 49, display: '49%', highlight: false },
-      { label: 'Q3 Cache', value: 74, display: '74%', highlight: false },
-      { label: 'Q4 Autopilot', value: 96, display: '96%', highlight: true },
+      { label: 'S1', value: 28, display: '28', highlight: false },
+      { label: 'S2', value: 52, display: '52', highlight: false },
+      { label: 'S3', value: 94, display: '94', highlight: true },
     ];
     const items = Array.isArray(chartData) && chartData.length > 0
-      ? chartData.slice(0, 6).map((row) => {
+      ? chartData.slice(0, 6).map((row, idx) => {
           const num = Number(row?.value);
           const pct = Number.isFinite(Number(row?.pct)) ? Number(row.pct) : (Number.isFinite(num) ? num : 60);
           return {
-            label: escapeHtmlSafe(row?.label || 'Metric'),
+            label: escapeHtmlSafe(row?.label || String(idx + 1)),
             value: Math.max(8, Math.min(100, pct)),
             display: escapeHtmlSafe(row?.display ?? String(row?.value ?? `${pct}%`)),
             highlight: Boolean(row?.highlight),
           };
         })
-      : fallbackBars;
+      : (derivedFromMetrics.length > 0 ? derivedFromMetrics : fallbackBars);
     const maxVal = Math.max(1, ...items.map((r) => r.value));
     const barsHtml = items
       .map((item, idx) => {
@@ -511,17 +688,16 @@ export function buildExtraArchetypeMarkup(
         return `${idx === 0 ? 'M' : 'L'} ${px} ${py}`;
       })
       .join(' ');
+    const leadItem = items.find((i) => i.highlight) || items[items.length - 1];
+    const leadDisplay = leadItem ? leadItem.display : '';
+    const stageCaption = visualMetaphor || subtitle || '';
     return `      <section id="ui-shell" class="ui-shell">
-        <div class="window-bar">
-          <div class="dots"><span class="dot active"></span><span class="dot"></span><span class="dot"></span></div>
-          <span class="badge-chip">DATA CHART · DETERMINISTIC</span>
-        </div>
-        <div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>
-        <p class="hero-sub">${subtitle}</p>
+${topChrome}        <div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>
+        ${subtitle ? `<p class="hero-sub">${subtitle}</p>` : ''}
         <div class="chart-stage">
           <div style="display:flex;justify-content:space-between;align-items:center;">
-            <span class="kpi-label">${visualMetaphor || 'Frame-locked SVG + CSS bar trajectory'}</span>
-            <div id="kpi-counter" class="kpi-value">+96%</div>
+            ${stageCaption ? `<span class="kpi-label">${stageCaption}</span>` : '<span></span>'}
+            ${leadDisplay ? `<div id="kpi-counter" class="kpi-value">${leadDisplay}</div>` : ''}
           </div>
           <div class="chart-plot">
 ${barsHtml}
@@ -534,40 +710,37 @@ ${barsHtml}
   }
 
   if (arch === 'ui-popup-stack') {
-    const fallbackPopups = [
-      { badge: 'Trigger', title: 'Context Threshold Reached', meta: 'RAM Slicer isolates 3 symbols in 12 ms', accent: false },
-      { badge: 'Guardrail', title: 'Zero-Regression Lock Active', meta: 'Blast-radius verified across 8 dependents', accent: false },
-      { badge: 'Outcome', title: 'Autopilot Render Complete', meta: '16:9 + 9:16 exports pass 0 lint findings', accent: true },
-    ];
-    const cards = Array.isArray(popups) && popups.length > 0
-      ? popups.slice(0, 4).map((p, idx) => ({
-          badge: escapeHtmlSafe(p?.badge || `Event ${idx + 1}`),
-          title: escapeHtmlSafe(p?.title || 'Popup Notification'),
-          meta: escapeHtmlSafe(p?.meta || ''),
-          accent: Boolean(p?.accent),
-        }))
-      : fallbackPopups;
+    const sourcePopups = Array.isArray(popups) && popups.length > 0
+      ? popups
+      : (cardList.length > 0
+          ? cardList.map((c) => ({ badge: c?.eyebrow || c?.badge || '', title: c?.title || c?.label || '', meta: c?.label || '', value: c?.value, accent: Boolean(c?.accent) }))
+          : [{ badge: eyebrow || '', title: title || '', meta: visualMetaphor || subtitle || '', accent: true }]);
+    const cards = sourcePopups.slice(0, 4).map((p, idx) => ({
+      badge: escapeHtmlSafe(p?.badge || ''),
+      title: escapeHtmlSafe(p?.title || ''),
+      meta: escapeHtmlSafe(p?.meta || ''),
+      value: escapeHtmlSafe(p?.value ?? ''),
+      accent: Boolean(p?.accent),
+    }));
     const cardsHtml = cards
       .map((card, idx) => {
         const cls = card.accent ? 'popup-card is-accent' : 'popup-card';
         const kpiAttr = idx === cards.length - 1 ? ' id="kpi-counter"' : '';
+        const badgeHtml = card.badge ? `<span class="badge-chip" data-steps="true">${card.badge}</span>` : '';
+        const valHtml = card.value !== '' ? `<div${kpiAttr} class="kpi-value">${card.value}</div>` : '';
         return `          <article class="${cls}" data-role="popup-card" data-popup-idx="${idx}">
             <div>
-              <span class="badge-chip" data-steps="true">${card.badge}</span>
+              ${badgeHtml}
               <h2 class="popup-card-title">${card.title}</h2>
-              <p class="popup-card-meta">${card.meta}</p>
+              ${card.meta ? `<p class="popup-card-meta">${card.meta}</p>` : ''}
             </div>
-            <div${kpiAttr} class="kpi-value">${idx === cards.length - 1 ? 'OK' : `+${idx + 1}`}</div>
+            ${valHtml}
           </article>`;
       })
       .join('\n');
     return `      <section id="ui-shell" class="ui-shell">
-        <div class="window-bar">
-          <div class="dots"><span class="dot active"></span><span class="dot"></span><span class="dot"></span></div>
-          <span class="badge-chip">POPUP STACK · ANIMATED BEAM</span>
-        </div>
-        <div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>
-        <p class="hero-sub">${subtitle}</p>
+${topChrome}        <div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>
+        ${subtitle ? `<p class="hero-sub">${subtitle}</p>` : ''}
         <div class="popup-stage">
           <svg class="popup-beam-svg" viewBox="0 0 900 480" fill="none" preserveAspectRatio="none">
             <path d="M 110 70 C 110 180, 110 300, 110 410" stroke="var(--border)" stroke-width="4" stroke-dasharray="8 8" />
@@ -582,66 +755,147 @@ ${cardsHtml}
 
   if (arch === 'editorial-callout-board') {
     const ann = annotations && typeof annotations === 'object' ? annotations : {};
-    const lead = escapeHtmlSafe(ann.lead || 'Every scene stays');
-    const highlight = escapeHtmlSafe(ann.highlight || '100% seek-deterministic');
-    const metricLabel = escapeHtmlSafe(ann.metricLabel || 'Frame drift tolerance');
-    const metricValue = escapeHtmlSafe(ann.metricValue || '0.00 px');
-    const takeaway = escapeHtmlSafe(ann.takeaway || visualMetaphor || 'Fixed-seed SVG highlighter, circle & underline strokes.');
-    return `      <section id="ui-shell" class="ui-shell">
-        <div class="window-bar">
-          <div class="dots"><span class="dot active"></span><span class="dot"></span><span class="dot"></span></div>
-          <span class="badge-chip">EDITORIAL CALLOUT · ROUGH SVG</span>
-        </div>
-        <div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>
-        <p class="hero-sub">${subtitle}</p>
-        <div class="callout-stage">
-          <p class="callout-quote">
-            ${lead}
-            <span class="callout-mark-wrap">
+    const m0 = metricList[0] || {};
+    const lead = ann.lead !== undefined ? escapeHtmlSafe(ann.lead) : title;
+    const highlight = ann.highlight !== undefined ? escapeHtmlSafe(ann.highlight) : escapeHtmlSafe(eyebrow || '');
+    const metricLabel = ann.metricLabel !== undefined ? escapeHtmlSafe(ann.metricLabel) : escapeHtmlSafe(m0.label || '');
+    const metricValue = ann.metricValue !== undefined ? escapeHtmlSafe(ann.metricValue) : escapeHtmlSafe(m0.value ?? '');
+    const takeaway = ann.takeaway !== undefined ? escapeHtmlSafe(ann.takeaway) : (visualMetaphor || subtitle || '');
+    const highlightHtml = highlight
+      ? `<span class="callout-mark-wrap">
               <span class="callout-highlight-bg" data-role="rough-highlight"></span>
               <span>${highlight}</span>
-            </span>
-          </p>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:24px;flex-wrap:wrap;">
-            <span class="kpi-label">${metricLabel}</span>
-            <div class="callout-circle-wrap">
+            </span>`
+      : '';
+    const metricRowHtml = (metricLabel || metricValue)
+      ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:24px;flex-wrap:wrap;">
+            ${metricLabel ? `<span class="kpi-label">${metricLabel}</span>` : '<span></span>'}
+            ${metricValue ? `<div class="callout-circle-wrap">
               <div id="kpi-counter" class="kpi-value">${metricValue}</div>
               <svg class="callout-rough-svg" viewBox="0 0 260 110" fill="none" preserveAspectRatio="none">
                 <path data-role="rough-circle" d="M 18 56 C 14 20, 78 10, 144 12 C 216 14, 248 34, 244 60 C 240 88, 178 98, 114 96 C 46 94, 16 78, 22 48" stroke="var(--accent-alt)" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="620" stroke-dashoffset="620" />
               </svg>
-            </div>
-          </div>
-          <div>
+            </div>` : ''}
+          </div>`
+      : '';
+    return `      <section id="ui-shell" class="ui-shell">
+${topChrome}        <div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>
+        ${subtitle ? `<p class="hero-sub">${subtitle}</p>` : ''}
+        <div class="callout-stage">
+          <p class="callout-quote">
+            ${lead}
+            ${highlightHtml}
+          </p>
+          ${metricRowHtml}
+          ${takeaway ? `<div>
             <span class="callout-underline-wrap">
               <span>${takeaway}</span>
               <svg class="callout-underline-svg" viewBox="0 0 480 18" fill="none" preserveAspectRatio="none">
                 <path data-role="rough-underline" d="M 4 12 Q 120 4, 240 11 T 476 9" stroke="var(--accent)" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="520" stroke-dashoffset="520" />
               </svg>
             </span>
-          </div>
+          </div>` : ''}
+        </div>
+      </section>`;
+  }
+
+  if (arch === 'live-ui-capture') {
+    const rawMedia = String(mediaSrc || brollSrc || '').trim();
+    const safeMedia = escapeHtmlSafe(rawMedia);
+    const focusAttr = escapeHtmlSafe(JSON.stringify(focusRect && typeof focusRect === 'object' ? focusRect : null));
+    let mediaNode = '';
+    if (rawMedia && isVideoMediaPath(rawMedia)) {
+      mediaNode = `<video id="live-media-video" data-role="live-media-video" class="live-media-el" src="${safeMedia}" muted playsinline preload="auto"></video>`;
+    } else if (rawMedia) {
+      mediaNode = `<img id="live-media-img" data-role="live-media-img" class="live-media-el" src="${safeMedia}" alt="${title}" />`;
+    } else {
+      mediaNode = `<svg class="live-media-el live-ui-fallback-svg" viewBox="0 0 1280 720" fill="none" preserveAspectRatio="xMidYMid slice">
+            <rect width="1280" height="720" fill="var(--surface-elevated)" />
+            <rect x="72" y="64" width="1136" height="592" rx="18" stroke="var(--border)" stroke-width="2" />
+            <circle cx="640" cy="360" r="140" stroke="var(--accent)" stroke-width="2" stroke-dasharray="10 10" />
+          </svg>`;
+    }
+    const headerBlock = (eyebrow || title || subtitle)
+      ? `<div style="display:flex;flex-direction:column;gap:6px;">
+          ${eyebrow ? `<div class="eyebrow-label">${escapeHtmlSafe(eyebrow)}</div>` : ''}
+          ${title ? `<div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>` : ''}
+          ${subtitle ? `<p class="hero-sub">${subtitle}</p>` : ''}
+        </div>`
+      : '';
+    return `      <section id="ui-shell" class="ui-shell ui-shell--frameless">
+        ${headerBlock}
+        <div class="live-media-stage" data-role="live-media-stage" data-focus-rect="${focusAttr}">
+          ${mediaNode}
+          <svg class="live-focus-svg" viewBox="0 0 1280 720" fill="none" preserveAspectRatio="none">
+            <rect data-role="live-focus-box" x="420" y="210" width="440" height="260" rx="16" stroke="var(--accent)" stroke-width="3.5" stroke-dasharray="1600" stroke-dashoffset="1600" />
+          </svg>
+        </div>
+      </section>`;
+  }
+
+  if (arch === 'frameless-kinetic') {
+    const safeEyebrow = eyebrow ? `<div class="eyebrow-label">${escapeHtmlSafe(eyebrow)}</div>` : '';
+    let bodyHtml = '';
+    if (compare && typeof compare === 'object') {
+      const bLabel = escapeHtmlSafe(compare.beforeLabel || '');
+      const bVal = escapeHtmlSafe(compare.beforeValue || '');
+      const aLabel = escapeHtmlSafe(compare.afterLabel || '');
+      const aVal = escapeHtmlSafe(compare.afterValue || '');
+      bodyHtml = `          <div class="frameless-compare" data-role="frameless-compare">
+            <div class="frameless-compare-item" data-role="kinetic-item">
+              ${bLabel ? `<div class="frameless-kpi-caption">${bLabel}</div>` : ''}
+              <div class="frameless-kpi-num" style="color:var(--muted);">${bVal}</div>
+            </div>
+            <div class="frameless-compare-divider"></div>
+            <div class="frameless-compare-item" data-role="kinetic-item">
+              ${aLabel ? `<div class="frameless-kpi-caption">${aLabel}</div>` : ''}
+              <div id="kpi-counter" class="frameless-kpi-num">${aVal}</div>
+            </div>
+          </div>`;
+    } else if (metricList.length > 0) {
+      const kpiItems = metricList.slice(0, 3).map((m, idx) => {
+        const kpiId = idx === 0 ? ' id="kpi-counter"' : '';
+        return `            <div class="frameless-kpi-item" data-role="kinetic-item" data-kinetic-idx="${idx}">
+              <div${kpiId} class="frameless-kpi-num">${escapeHtmlSafe(m?.value ?? '')}</div>
+              <div class="frameless-kpi-caption">${escapeHtmlSafe(m?.label || '')}</div>
+            </div>`;
+      }).join('\n');
+      bodyHtml = `          <div class="frameless-kpis">
+${kpiItems}
+          </div>`;
+    } else if (visualMetaphor) {
+      bodyHtml = `          <div class="frameless-kpi-item" data-role="kinetic-item">
+            <div class="frameless-kpi-caption">${visualMetaphor}</div>
+          </div>`;
+    }
+    return `      <section id="ui-shell" class="ui-shell ui-shell--frameless">
+        <div class="frameless-stage">
+          ${safeEyebrow}
+          <div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>
+          ${subtitle ? `<p class="hero-sub">${subtitle}</p>` : ''}
+${bodyHtml}
         </div>
       </section>`;
   }
 
   // hybrid-broll-overlay
-  const srcAttr = brollSrc ? ` src="${brollSrc}"` : '';
+  const rawBroll = brollSrc || escapeHtmlSafe(mediaSrc || '');
+  const srcAttr = rawBroll ? ` src="${rawBroll}"` : '';
+  const m0 = metricList[0];
+  const brollMetricVal = m0 ? escapeHtmlSafe(m0.value ?? '') : '';
+  const brollMetricLabel = m0 ? escapeHtmlSafe(m0.label || '') : (visualMetaphor || '');
   return `      <section id="ui-shell" class="ui-shell">
-        <div class="window-bar">
-          <div class="dots"><span class="dot active"></span><span class="dot"></span><span class="dot"></span></div>
-          <span class="badge-chip">HYBRID B-ROLL · VECTOR HUD</span>
-        </div>
-        <div class="broll-stage">
+${topChrome}        <div class="broll-stage">
           <video id="broll-video" class="broll-video"${srcAttr} muted playsinline preload="auto"></video>
           <div class="broll-scrim"></div>
           <div id="broll-overlay" class="broll-overlay">
             <div>
               <div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>
-              <p class="hero-sub">${subtitle}</p>
+              ${subtitle ? `<p class="hero-sub">${subtitle}</p>` : ''}
             </div>
             <div>
-              <span class="badge-chip">Alpha Composite</span>
-              <div id="kpi-counter" class="kpi-value">1.00x</div>
-              <div class="kpi-label">${visualMetaphor || 'Frame-synced B-roll under crisp vector HUD'}</div>
+              ${brollMetricVal ? `<div id="kpi-counter" class="kpi-value">${brollMetricVal}</div>` : ''}
+              ${brollMetricLabel ? `<div class="kpi-label">${brollMetricLabel}</div>` : ''}
             </div>
           </div>
         </div>
@@ -697,14 +951,27 @@ export function getExtraArchetypeRuntimeJs() {
       }
 
       async function syncBrollVideo(sec) {
-        if (!brollVideoEl || !Number.isFinite(brollVideoEl.duration) || brollVideoEl.duration <= 0) return;
-        const target = Math.max(0, Math.min(brollVideoEl.duration - 0.04, Number(sec) || 0));
-        if (Math.abs(brollVideoEl.currentTime - target) > 0.015) {
-          await new Promise((resolve) => {
-            const done = () => { brollVideoEl.removeEventListener('seeked', done); resolve(); };
-            brollVideoEl.addEventListener('seeked', done, { once: true });
-            brollVideoEl.currentTime = target;
-          });
+        const vids = Array.from(document.querySelectorAll('#broll-video, #live-media-video, [data-role="live-media-video"]'));
+        for (const vid of vids) {
+          if (!vid || !Number.isFinite(vid.duration) || vid.duration <= 0) continue;
+          const beatLayer = vid.closest('[data-beat-start]');
+          const beatStart = beatLayer ? (Number(beatLayer.getAttribute('data-beat-start')) || 0) : 0;
+          const localSec = Math.max(0, (Number(sec) || 0) - beatStart);
+          const target = Math.max(0, Math.min(vid.duration - 0.04, localSec));
+          if (Math.abs(vid.currentTime - target) > 0.015) {
+            await new Promise((resolve) => {
+              let done = false;
+              const finish = () => {
+                if (done) return;
+                done = true;
+                vid.removeEventListener('seeked', finish);
+                resolve();
+              };
+              setTimeout(finish, 300);
+              vid.addEventListener('seeked', finish, { once: true });
+              vid.currentTime = target;
+            });
+          }
         }
       }
 
@@ -811,6 +1078,51 @@ export function getExtraArchetypeRuntimeJs() {
             const up = easeInOutCubic((t - 2.15) / 0.85);
             ulEl.style.strokeDashoffset = (520 * (1 - up)).toFixed(1);
           }
+          return;
+        }
+        if (arch === 'live-ui-capture') {
+          const mediaStage = document.querySelector('[data-role="live-media-stage"]');
+          const mediaEl = document.querySelector('.live-media-el');
+          const focusBox = document.querySelector('[data-role="live-focus-box"]');
+          let focusRect = null;
+          try {
+            const raw = mediaStage ? mediaStage.getAttribute('data-focus-rect') : '';
+            if (raw && raw !== 'null') focusRect = JSON.parse(raw);
+          } catch {}
+          if (mediaEl) {
+            const zoomP = easeInOutCubic((t - 0.4) / 1.4);
+            if (focusRect && Number.isFinite(Number(focusRect.w)) && Number(focusRect.w) > 0) {
+              const stageW = mediaStage ? (mediaStage.clientWidth || 1280) : 1280;
+              const stageH = mediaStage ? (mediaStage.clientHeight || 720) : 720;
+              const fx = Number(focusRect.x) <= 1 && Number(focusRect.w) <= 1 ? Number(focusRect.x) * stageW : Number(focusRect.x);
+              const fy = Number(focusRect.y) <= 1 && Number(focusRect.h) <= 1 ? Number(focusRect.y) * stageH : Number(focusRect.y);
+              const fw = Number(focusRect.w) <= 1 ? Number(focusRect.w) * stageW : Number(focusRect.w);
+              const fh = Number(focusRect.h) <= 1 ? Number(focusRect.h) * stageH : Number(focusRect.h);
+              const zTarget = clamp(Math.min((stageW * 0.72) / Math.max(40, fw), (stageH * 0.72) / Math.max(40, fh)), 1.0, 2.2);
+              const z = lerp(1.0, zTarget, zoomP);
+              const cx = fx + fw * 0.5;
+              const cy = fy + fh * 0.5;
+              const tx = clamp(stageW * 0.5 - cx * z, stageW * (1 - z), 0);
+              const ty = clamp(stageH * 0.5 - cy * z, stageH * (1 - z), 0);
+              mediaEl.style.transform = \`translate3d(\${tx.toFixed(2)}px, \${ty.toFixed(2)}px, 0) scale(\${z.toFixed(4)})\`;
+            } else {
+              const z = lerp(1.0, 1.06, zoomP);
+              mediaEl.style.transform = \`scale(\${z.toFixed(4)})\`;
+            }
+          }
+          if (focusBox) {
+            const fp = easeOutCubic((t - 0.35) / 0.85);
+            focusBox.style.strokeDashoffset = (1600 * (1 - fp)).toFixed(1);
+          }
+          return;
+        }
+        if (arch === 'frameless-kinetic') {
+          const items = Array.from(document.querySelectorAll('[data-role="kinetic-item"]'));
+          items.forEach((item, idx) => {
+            const kp = easeOutCubic((t - (0.25 + idx * 0.18)) / 0.55);
+            item.style.opacity = clamp(kp * 1.3, 0, 1).toFixed(3);
+            item.style.transform = \`translate3d(0, \${((1 - kp) * 28).toFixed(2)}px, 0) scale(\${(0.95 + 0.05 * kp).toFixed(4)})\`;
+          });
         }
       }`;
 }

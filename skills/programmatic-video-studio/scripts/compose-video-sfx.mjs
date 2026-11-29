@@ -47,6 +47,39 @@ function normalizeCueKind(raw = '') {
  */
 export function extractTimelineAudioCues(sourceText = '', filePath = '') {
   const text = typeof sourceText === 'string' ? sourceText : String(sourceText || '');
+  const trimmed = text.trim();
+  if ((String(filePath || '').toLowerCase().endsWith('.json') || trimmed.startsWith('{') || trimmed.startsWith('[')) && trimmed) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      const rawArr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.cues) ? parsed.cues : null);
+      if (rawArr) {
+        const fps = Math.max(12, Math.min(120, Number(parsed?.fps) || 30));
+        const kindCounters = new Map();
+        const cues = rawArr
+          .filter((c) => c && typeof c === 'object')
+          .map((c, idx) => {
+            const kind = normalizeCueKind(c.kind || c.label || 'click');
+            const count = kindCounters.get(kind) || 0;
+            const variantIndex = Number.isFinite(Number(c.variantIndex)) ? Math.trunc(Number(c.variantIndex)) : (count % 6);
+            kindCounters.set(kind, count + 1);
+            return {
+              timeSec: Math.max(0, Number(c.timeSec) || 0),
+              kind,
+              label: String(c.label || `${kind}_${idx + 1}`).trim(),
+              source: String(c.source || 'json_cues'),
+              stereo: typeof c.stereo === 'boolean' ? c.stereo : true,
+              pan: Number.isFinite(Number(c.pan)) ? Number(c.pan) : 0,
+              gain: Number.isFinite(Number(c.gain)) ? Number(c.gain) : 1.0,
+              variantIndex,
+              ...(c.file ? { file: c.file } : {}),
+            };
+          })
+          .sort((a, b) => a.timeSec - b.timeSec);
+        return { fps, filePath: filePath || '', cues };
+      }
+    } catch {}
+  }
+
   const cues = [];
   const fpsMatch = /\bfps\s*[:=]\s*(\d{2,3})\b/i.exec(text);
   const fps = fpsMatch ? Math.max(12, Math.min(120, Number(fpsMatch[1]))) : 30;
@@ -204,7 +237,9 @@ export function synthesizeProceduralWavBuffer(kind = 'click', options = {}) {
     pitchSemitones = 0,
     pan = 0,
     haasDelayMs = 0,
+    gain = 1.0,
   } = options && typeof options === 'object' ? options : {};
+  const effGain = Math.max(0.05, Math.min(1.5, Number.isFinite(Number(gain)) ? Number(gain) : 1.0));
   const k = normalizeCueKind(kind);
   const defaultDurs = {
     click: 0.055,
@@ -356,10 +391,10 @@ export function synthesizeProceduralWavBuffer(kind = 'click', options = {}) {
     const a = Math.abs(out[i]);
     if (a > peak) peak = a;
   }
-  const targetPeak = 0.707; // -3 dBFS
+  const targetPeak = Math.min(0.95, 0.707 * effGain); // -3 dBFS scaled by cue gain, capped below 0 dBFS
   if (peak > 1e-6) {
-    const gain = targetPeak / peak;
-    for (let i = 0; i < n; i++) out[i] *= gain;
+    const normGain = targetPeak / peak;
+    for (let i = 0; i < n; i++) out[i] *= normGain;
   }
 
   if (!stereo) {
@@ -589,10 +624,107 @@ function resolveNodeNpmShim(cmdPath) {
 }
 
 /**
- * Resolves a single audio cue either via external `earshot` CLI (if installed) or built-in procedural PCM synthesis.
+ * Finds a real CC0 WAV sample inside `sfxPackDir` by kind with deterministic round-robin selection.
  */
-export function resolveCueAudioAsset(cue = {}, { outDir = process.cwd(), preferEarshot = true, spawnSyncImpl = spawnSync, seed = 1 } = {}) {
+export function findSfxPackSample(sfxPackDir = '', kind = 'click', variantIndex = 0) {
+  const dir = String(sfxPackDir || '').trim();
+  if (!dir) return '';
+  const absDir = path.resolve(dir);
+  try {
+    if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) return '';
+  } catch {
+    return '';
+  }
+
+  const k = normalizeCueKind(kind);
+  const candidates = [];
+  const collect = (targetDir) => {
+    try {
+      for (const entry of fs.readdirSync(targetDir, { withFileTypes: true })) {
+        if (!entry.isFile() || !/\.wav$/i.test(entry.name)) continue;
+        const base = entry.name.toLowerCase();
+        if (base === `${k}.wav` || base.startsWith(`${k}_`) || base.startsWith(`${k}-`)) {
+          candidates.push(path.join(targetDir, entry.name));
+        }
+      }
+    } catch {}
+  };
+  collect(absDir);
+  collect(path.join(absDir, k));
+
+  if (candidates.length === 0) return '';
+  candidates.sort((a, b) => a.localeCompare(b));
+  const idx = Number.isFinite(Number(variantIndex)) ? Math.trunc(Number(variantIndex)) : 0;
+  const pick = ((idx % candidates.length) + candidates.length) % candidates.length;
+  return candidates[pick];
+}
+
+/**
+ * Audits voiceover WAV audio to verify zero clipping and compliant WSOLA tempo <= 1.02.
+ */
+export function auditVoiceoverAudio(voWavPath = '', { expectedAtempo = 1.0 } = {}) {
+  const absVo = voWavPath ? path.resolve(String(voWavPath)) : '';
+  const issues = [];
+  if (!absVo || !fs.existsSync(absVo)) {
+    return { ok: false, filePath: absVo, expectedAtempo, metrics: null, issues: ['missing_voiceover_file'] };
+  }
+  const atempo = Number(expectedAtempo);
+  if (Number.isFinite(atempo) && atempo > 1.02) {
+    issues.push('vo_atempo_exceeded');
+  }
+  let metrics = null;
+  if (/\.wav$/i.test(absVo)) {
+    const buf = fs.readFileSync(absVo);
+    metrics = analyzeWavBufferAcousticMetrics(buf);
+    if (!metrics.ok) {
+      for (const iss of metrics.issues || []) {
+        if (!issues.includes(iss)) issues.push(iss);
+      }
+    }
+    if (metrics.clippingSamples > 0 && !issues.includes('vo_clipping')) issues.push('vo_clipping');
+    if (metrics.peakDb > -0.3 && !issues.includes('vo_peak_too_hot')) issues.push('vo_peak_too_hot');
+  } else {
+    try {
+      const st = fs.statSync(absVo);
+      if (st.size <= 0) issues.push('empty_voiceover_file');
+    } catch {
+      issues.push('missing_voiceover_file');
+    }
+  }
+  return { ok: issues.length === 0, filePath: absVo, expectedAtempo: Number.isFinite(atempo) ? atempo : 1.0, metrics, issues };
+}
+
+/**
+ * Resolves a single audio cue via explicit file, CC0 `--sfx-pack` round-robin WAV, external `earshot` CLI,
+ * or built-in 3D stereo procedural PCM synthesis.
+ */
+export function resolveCueAudioAsset(
+  cue = {},
+  {
+    outDir = process.cwd(),
+    preferEarshot = true,
+    spawnSyncImpl = spawnSync,
+    seed = 1,
+    sfxPackDir = '',
+    variantIndex,
+    stereo = true,
+    pan,
+    gain,
+  } = {}
+) {
   const kind = normalizeCueKind(cue.kind || cue.label || 'click');
+  const effVariant = Number.isFinite(Number(variantIndex))
+    ? Math.trunc(Number(variantIndex))
+    : (Number.isFinite(Number(cue.variantIndex)) ? Math.trunc(Number(cue.variantIndex)) : 0);
+  const effStereo = typeof stereo === 'boolean'
+    ? stereo
+    : (typeof cue.stereo === 'boolean' ? cue.stereo : true);
+  const effPan = Number.isFinite(Number(pan))
+    ? Number(pan)
+    : (Number.isFinite(Number(cue.pan)) ? Number(cue.pan) : 0);
+  const effGain = Number.isFinite(Number(gain))
+    ? Number(gain)
+    : (Number.isFinite(Number(cue.gain)) ? Number(cue.gain) : 1.0);
   const absOut = path.resolve(outDir);
   fs.mkdirSync(absOut, { recursive: true });
   const safeBase = String(cue.label || kind)
@@ -603,13 +735,38 @@ export function resolveCueAudioAsset(cue = {}, { outDir = process.cwd(), preferE
   const ms = Math.round((Number(cue.timeSec) || 0) * 1000);
   const disambig = crypto
     .createHash('sha1')
-    .update(`${String(cue.label || '')}|${kind}|${ms}|${seed}`)
+    .update(`${String(cue.label || '')}|${kind}|${ms}|${seed}|${effVariant}|${effPan}|${effStereo}`)
     .digest('hex')
     .slice(0, 6);
   const outWav = path.join(absOut, `${safeBase}-${kind}-${ms}ms-${disambig}.wav`);
 
   if (cue.file && fs.existsSync(path.resolve(cue.file))) {
-    return { ok: true, engine: 'local_file', kind, timeSec: Number(cue.timeSec) || 0, filePath: path.resolve(cue.file) };
+    return {
+      ok: true,
+      engine: 'local_file',
+      kind,
+      timeSec: Number(cue.timeSec) || 0,
+      filePath: path.resolve(cue.file),
+      stereo: effStereo,
+      variantIndex: effVariant,
+      pan: effPan,
+      gain: effGain,
+    };
+  }
+
+  const packSample = findSfxPackSample(sfxPackDir, kind, effVariant);
+  if (packSample) {
+    return {
+      ok: true,
+      engine: 'sfx_pack',
+      kind,
+      timeSec: Number(cue.timeSec) || 0,
+      filePath: packSample,
+      stereo: effStereo,
+      variantIndex: effVariant,
+      pan: effPan,
+      gain: effGain,
+    };
   }
 
   if (preferEarshot && typeof spawnSyncImpl === 'function') {
@@ -669,39 +826,144 @@ export function resolveCueAudioAsset(cue = {}, { outDir = process.cwd(), preferE
     } catch {}
   }
 
-  const wavBuf = synthesizeProceduralWavBuffer(kind, { seed });
+  const wavBuf = synthesizeProceduralWavBuffer(kind, {
+    seed,
+    stereo: effStereo,
+    variantIndex: effVariant,
+    pan: effPan,
+    gain: effGain,
+  });
   fs.writeFileSync(outWav, wavBuf);
   const metrics = analyzeWavBufferAcousticMetrics(wavBuf);
-  return { ok: true, engine: 'builtin_pcm_synth', kind, timeSec: Number(cue.timeSec) || 0, filePath: outWav, metrics };
+  return {
+    ok: true,
+    engine: 'builtin_pcm_synth',
+    kind,
+    timeSec: Number(cue.timeSec) || 0,
+    filePath: outWav,
+    stereo: effStereo,
+    variantIndex: effVariant,
+    pan: effPan,
+    gain: effGain,
+    metrics,
+  };
 }
 
 /**
- * Builds deterministic FFmpeg filtergraph arguments for frame-locked adelay + amix + -16 LUFS loudnorm.
+ * Builds deterministic FFmpeg filtergraph arguments for frame-locked 3-bus audio (VO + sidechain-ducked Music + SFX) + loudnorm.
  */
 export function buildFfmpegMixArgs(opts = {}) {
   const safe = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
-  const { videoPath = '', cueFiles = [], outputWavPath = 'sfx-track.wav', outputVideoPath = '', targetLufs = -16 } = safe;
+  const {
+    videoPath = '',
+    cueFiles = [],
+    voiceoverPath = '',
+    musicPath = '',
+    outputWavPath = 'sfx-track.wav',
+    outputVideoPath = '',
+    targetLufs,
+    truePeakDb,
+    preset = '',
+    musicDuckDb = -11,
+    musicFadeInSec = 0.6,
+    musicFadeOutSec = 1.2,
+    durationSec = 0,
+    mute = false,
+  } = safe;
+
+  const isShortsPreset = String(preset || '').toLowerCase() === 'shorts';
+  const defaultLufs = isShortsPreset ? -14 : -16;
+  const defaultTp = isShortsPreset ? -1.2 : -1.5;
+  const normLufs = Math.max(-24, Math.min(-10, Number.isFinite(Number(targetLufs)) ? Number(targetLufs) : defaultLufs));
+  const tpDb = Number.isFinite(Number(truePeakDb)) ? Number(truePeakDb) : defaultTp;
+
+  if (mute) {
+    return {
+      ok: true,
+      muted: true,
+      args: [],
+      cueCount: 0,
+      hasVoiceover: false,
+      hasMusic: false,
+      targetLufs: normLufs,
+      truePeakDb: tpDb,
+    };
+  }
+
   const validCues = Array.isArray(cueFiles) ? cueFiles.filter((c) => c && c.filePath) : [];
+  const hasVo = Boolean(String(voiceoverPath || '').trim());
+  const hasMusic = Boolean(String(musicPath || '').trim());
   const args = ['-y'];
-  if (videoPath) args.push('-i', videoPath);
+  let inputIdx = 0;
+
+  if (videoPath) {
+    args.push('-i', videoPath);
+    inputIdx += 1;
+  }
+  const voIdx = hasVo ? inputIdx++ : -1;
+  if (hasVo) args.push('-i', voiceoverPath);
+  const musIdx = hasMusic ? inputIdx++ : -1;
+  if (hasMusic) args.push('-i', musicPath);
+  const cueOffsetIdx = inputIdx;
   for (const c of validCues) {
     args.push('-i', c.filePath);
   }
-  const offsetIdx = videoPath ? 1 : 0;
+
   const filterChains = [];
-  const mixLabels = [];
+  const sfxLabels = [];
   for (let i = 0; i < validCues.length; i++) {
     const delayMs = Math.max(0, Math.round((Number(validCues[i].timeSec) || 0) * 1000));
     const lbl = `s${i}`;
-    filterChains.push(`[${i + offsetIdx}:a]adelay=${delayMs}|${delayMs},aformat=sample_rates=48000:channel_layouts=stereo[${lbl}]`);
-    mixLabels.push(`[${lbl}]`);
+    const cueGain = Number(validCues[i].gain);
+    const hasCustomGain = Number.isFinite(cueGain) && Math.abs(cueGain - 1) > 0.005;
+    const volFilter = hasCustomGain ? `,volume=${Math.max(0.05, Math.min(1.5, cueGain)).toFixed(3)}` : '';
+    filterChains.push(`[${i + cueOffsetIdx}:a]adelay=${delayMs}|${delayMs},aformat=sample_rates=48000:channel_layouts=stereo${volFilter}[${lbl}]`);
+    sfxLabels.push(`[${lbl}]`);
   }
 
-  if (mixLabels.length > 0) {
-    const normLufs = Math.max(-24, Math.min(-10, Number(targetLufs) || -16));
-    const isVideoMux = Boolean(videoPath && outputVideoPath);
-    const padSuffix = isVideoMux ? ',apad' : '';
-    filterChains.push(`${mixLabels.join('')}amix=inputs=${mixLabels.length}:normalize=0,loudnorm=I=${normLufs}:TP=-1.5:LRA=11${padSuffix}[sfxout]`);
+  const isVideoMux = Boolean(videoPath && outputVideoPath);
+  const padSuffix = isVideoMux ? ',apad' : '';
+  const hasThreeBus = hasVo || hasMusic;
+
+  if (!hasThreeBus && sfxLabels.length > 0) {
+    filterChains.push(`${sfxLabels.join('')}amix=inputs=${sfxLabels.length}:normalize=0,loudnorm=I=${normLufs}:TP=${tpDb}:LRA=11${padSuffix}[sfxout]`);
+  } else if (hasThreeBus) {
+    const busLabels = [];
+    if (hasVo) {
+      if (hasMusic) {
+        filterChains.push(`[${voIdx}:a]aformat=sample_rates=48000:channel_layouts=stereo,asplit=2[vo_mix][vo_sc]`);
+      } else {
+        filterChains.push(`[${voIdx}:a]aformat=sample_rates=48000:channel_layouts=stereo[vo_mix]`);
+      }
+      busLabels.push('[vo_mix]');
+    }
+    if (hasMusic) {
+      const duckDb = Math.max(-12, Math.min(-10, Number(musicDuckDb) || -11));
+      const fadeIn = Math.max(0, Number(musicFadeInSec) || 0.6);
+      const fadeOut = Math.max(0, Number(musicFadeOutSec) || 1.2);
+      const dur = Math.max(0, Number(durationSec) || 0);
+      const fadeParts = [];
+      if (fadeIn > 0) fadeParts.push(`afade=t=in:st=0:d=${fadeIn.toFixed(2)}`);
+      if (fadeOut > 0 && dur > fadeOut) fadeParts.push(`afade=t=out:st=${(dur - fadeOut).toFixed(2)}:d=${fadeOut.toFixed(2)}`);
+      const fadeStr = fadeParts.length ? `,${fadeParts.join(',')}` : '';
+      const bedGain = Math.pow(10, (hasVo ? duckDb : -8) / 20).toFixed(3);
+      if (hasVo) {
+        filterChains.push(`[${musIdx}:a]aformat=sample_rates=48000:channel_layouts=stereo${fadeStr},volume=0.85[mus_pre]`);
+        filterChains.push(`[mus_pre][vo_sc]sidechaincompress=threshold=0.04:ratio=6:attack=15:release=240:makeup=1:level_sc=${Math.min(1, Number(bedGain) * 3).toFixed(3)}[mus_duck]`);
+      } else {
+        filterChains.push(`[${musIdx}:a]aformat=sample_rates=48000:channel_layouts=stereo${fadeStr},volume=${bedGain}[mus_duck]`);
+      }
+      busLabels.push('[mus_duck]');
+    }
+    if (sfxLabels.length > 0) {
+      filterChains.push(`${sfxLabels.join('')}amix=inputs=${sfxLabels.length}:normalize=0[sfxbus]`);
+      busLabels.push('[sfxbus]');
+    }
+    filterChains.push(`${busLabels.join('')}amix=inputs=${busLabels.length}:duration=longest:normalize=0,loudnorm=I=${normLufs}:TP=${tpDb}:LRA=11${padSuffix}[sfxout]`);
+  }
+
+  const hasAnyAudio = filterChains.length > 0;
+  if (hasAnyAudio) {
     args.push('-filter_complex', filterChains.join(';'));
     if (isVideoMux) {
       args.push('-map', '0:v', '-map', '[sfxout]', '-c:v', 'copy', '-c:a', 'aac', '-shortest', outputVideoPath);
@@ -709,7 +971,16 @@ export function buildFfmpegMixArgs(opts = {}) {
       args.push('-map', '[sfxout]', '-ar', '48000', '-c:a', 'pcm_s16le', outputWavPath);
     }
   }
-  return { ok: mixLabels.length > 0, args, cueCount: mixLabels.length };
+  return {
+    ok: hasAnyAudio,
+    muted: false,
+    args,
+    cueCount: sfxLabels.length,
+    hasVoiceover: hasVo,
+    hasMusic,
+    targetLufs: normLufs,
+    truePeakDb: tpDb,
+  };
 }
 
 const isMain = (() => {
@@ -721,10 +992,15 @@ const isMain = (() => {
 if (isMain) {
   const args = process.argv.slice(2);
   if (args.includes('--help') || args.includes('-h')) {
-    console.log('Usage: node compose-video-sfx.mjs (--cues <composition> [--out-dir <dir>] [--render <video.mp4>] | --synth <kind> [--out <wav>] | --critique <wav>) [--json]');
+    console.log(
+      'Usage: node compose-video-sfx.mjs (--cues <composition|cues.json> [--out-dir <dir>] [--sfx-pack <dir>] ' +
+      '[--voiceover <vo.wav>] [--music <bed.wav>] [--preset shorts|cinema] [--mute] [--render <video.mp4>] ' +
+      '| --synth <kind> [--out <wav>] | --critique <wav>) [--json]'
+    );
     process.exit(0);
   }
   const asJson = args.includes('--json');
+  const isMuted = args.includes('--mute');
   const getArg = (flag) => {
     const eq = args.find((a) => a.startsWith(`${flag}=`));
     if (eq) return eq.slice(flag.length + 1);
@@ -738,10 +1014,15 @@ if (isMain) {
   const outPath = getArg('--out');
   const outDir = getArg('--out-dir') || path.resolve('sfx-output');
   const renderVideo = getArg('--render');
+  const sfxPackDir = getArg('--sfx-pack');
+  const voiceoverPath = getArg('--voiceover');
+  const musicPath = getArg('--music');
+  const preset = getArg('--preset');
+  const durationSec = Number(getArg('--duration')) || 0;
 
   let result = { ok: false, error: 'missing_mode' };
   if (synthKind) {
-    const wav = synthesizeProceduralWavBuffer(synthKind);
+    const wav = synthesizeProceduralWavBuffer(synthKind, { stereo: args.includes('--stereo') });
     const dest = path.resolve(outPath || `${normalizeCueKind(synthKind)}.wav`);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.writeFileSync(dest, wav);
@@ -765,36 +1046,63 @@ if (isMain) {
     } else {
       const srcText = fs.readFileSync(absSrc, 'utf8');
       const parsed = extractTimelineAudioCues(srcText, absSrc);
-      const resolvedCues = parsed.cues.map((c, idx) => resolveCueAudioAsset(c, { outDir, seed: idx + 1 }));
+      const kindCounts = new Map();
+      const resolvedCues = isMuted
+        ? []
+        : parsed.cues.map((c, idx) => {
+            const k = normalizeCueKind(c.kind || c.label || 'click');
+            const cnt = kindCounts.get(k) || 0;
+            kindCounts.set(k, cnt + 1);
+            const variantIndex = Number.isFinite(Number(c.variantIndex)) ? Math.trunc(Number(c.variantIndex)) : (cnt % 6);
+            return resolveCueAudioAsset(c, {
+              outDir,
+              seed: idx + 1,
+              sfxPackDir,
+              variantIndex,
+              stereo: typeof c.stereo === 'boolean' ? c.stereo : true,
+              pan: Number.isFinite(Number(c.pan)) ? Number(c.pan) : 0,
+              gain: Number.isFinite(Number(c.gain)) ? Number(c.gain) : 1.0,
+            });
+          });
+      const varietyAudit = isMuted ? { ok: true, totalCues: 0, distinctKinds: [], duplicateAdjacencies: [], issues: [] } : auditSfxCueVariety(resolvedCues);
+      const voiceoverAudit = voiceoverPath ? auditVoiceoverAudio(voiceoverPath) : null;
       const mixPlan = buildFfmpegMixArgs({
         videoPath: renderVideo ? path.resolve(renderVideo) : '',
         cueFiles: resolvedCues,
+        voiceoverPath: voiceoverPath ? path.resolve(voiceoverPath) : '',
+        musicPath: musicPath ? path.resolve(musicPath) : '',
         outputWavPath: path.join(path.resolve(outDir), 'sfx-track.wav'),
         outputVideoPath: renderVideo ? path.join(path.resolve(outDir), 'with-sfx.mp4') : '',
+        preset,
+        durationSec,
+        mute: isMuted,
       });
       let ffmpegRendered = false;
       let renderError = '';
-      if (renderVideo) {
-        if (!mixPlan.ok) {
-          renderError = 'no_cues_to_render';
-        } else {
-          try {
-            const ff = spawnSync('ffmpeg', mixPlan.args, { windowsHide: true, timeout: 30000, encoding: 'utf8' });
-            ffmpegRendered = ff?.status === 0;
-            if (!ffmpegRendered) {
-              renderError = String(ff?.stderr || ff?.error?.message || 'ffmpeg_failed').trim();
-            }
-          } catch (err) {
-            renderError = String(err?.message || 'ffmpeg_failed').trim();
+      if (!isMuted && !mixPlan.ok) {
+        renderError = renderVideo ? 'no_cues_to_render' : 'silent_output_without_mute';
+      } else if (voiceoverAudit && !voiceoverAudit.ok) {
+        renderError = voiceoverAudit.issues.join(',');
+      } else if (renderVideo && !isMuted) {
+        try {
+          const ff = spawnSync('ffmpeg', mixPlan.args, { windowsHide: true, timeout: 30000, encoding: 'utf8' });
+          ffmpegRendered = ff?.status === 0;
+          if (!ffmpegRendered) {
+            renderError = String(ff?.stderr || ff?.error?.message || 'ffmpeg_failed').trim();
           }
+        } catch (err) {
+          renderError = String(err?.message || 'ffmpeg_failed').trim();
         }
       }
-      const cuesOk = renderVideo ? ffmpegRendered : true;
+      const cuesOk = !renderError && (renderVideo && !isMuted ? ffmpegRendered : true);
       result = {
         ok: cuesOk,
         mode: 'cues',
+        muted: isMuted,
         ...parsed,
         resolvedCues,
+        varietyAudit,
+        ...(voiceoverAudit ? { voiceoverAudit } : {}),
         mixPlan,
         ffmpegRendered,
         ...(renderError ? { error: renderError } : {}),

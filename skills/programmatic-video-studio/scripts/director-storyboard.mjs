@@ -250,38 +250,68 @@ export function createSampleStoryboard(formatArchetype = 'viral-shorts') {
         formatArchetype: 'product-demo',
         aesthetic: 'apple_bento',
         theme: 'light-editorial',
+        cleanCanvas: true,
         fps: 30,
       },
       voiceover: {
         language: 'ru',
         targetWps: 2.2,
-        script: 'Выбирайте нужную модель до старта правок и экономьте до трети квоты на каждом цикле.',
+        script: 'Выбирайте нужную модель до старта правок, фокусируйтесь на живом интерфейсе и экономьте треть квоты.',
       },
       beats: [
         {
-          id: 'spotlight-cta',
-          archetype: 'ui-spotlight',
-          durationSec: 2.6,
-          title: 'Точный 3D-триаж',
-          subtitle: 'Подбор модели по сложности кода',
-          visualMetaphor: 'Фокус камеры приближает кнопку запуска с пружинным откликом',
-          targetXNorm: 0.62,
-          targetYNorm: 0.56,
-          zoom: 1.55,
-          rotateX: 6,
-          rotateY: -7,
+          id: 'live-capture-triage',
+          archetype: 'live-ui-capture',
+          contentType: 'live_ui',
+          durationSec: 2.4,
+          title: 'Живой 3D-триаж',
+          subtitle: 'Оценка охвата и риска до первой правки',
+          visualMetaphor: 'Камера плавно наезжает на панель выбора модели в интерфейсе',
+          eyebrow: 'Живой интерфейс',
+          focusRect: { x: 0.16, y: 0.18, w: 0.62, h: 0.56 },
+          targetXNorm: 0.48,
+          targetYNorm: 0.48,
+          zoom: 1.42,
+          rotateX: 2,
+          rotateY: -3,
           tier: 'tier1',
           transition: { type: 'j-cut', audioLeadMs: 280, audioTailMs: 0 },
           sfx: [{ offsetSec: 0.05, type: 'scene_impact', label: 'demo_open' }],
           broll: { provider: 'none', durationSec: 0, src: '', prompt: '' },
         },
         {
+          id: 'spotlight-cta',
+          archetype: 'ui-spotlight',
+          contentType: 'live_ui',
+          durationSec: 2.4,
+          title: 'Запуск в один клик',
+          subtitle: 'Подбор модели по сложности кода',
+          visualMetaphor: 'Фокус камеры приближает кнопку запуска с пружинным откликом',
+          ctaLabel: 'Запустить триаж',
+          metrics: [{ label: 'Сокращение токенов', value: '-35%' }],
+          targetXNorm: 0.62,
+          targetYNorm: 0.56,
+          zoom: 1.55,
+          rotateX: 5,
+          rotateY: -6,
+          tier: 'tier1',
+          transition: { type: 'cross-scale', audioLeadMs: 0, audioTailMs: 0 },
+          sfx: [{ offsetSec: 0.85, type: 'cursor_click', label: 'demo_click' }],
+          broll: { provider: 'none', durationSec: 0, src: '', prompt: '' },
+        },
+        {
           id: 'tour-steps',
           archetype: 'feature-tour',
-          durationSec: 2.8,
+          contentType: 'motion_graphic',
+          durationSec: 2.4,
           title: 'Три шага проверки',
           subtitle: 'Триаж, срез и защита контрактов',
           visualMetaphor: 'Горизонтальный пролёт камеры по карточкам возможностей',
+          cards: [
+            { value: 'S / M / L', label: 'Точный выбор глубины' },
+            { value: '<15 мс', label: 'Поиск символов в RAM' },
+            { value: '0 ошибок', label: 'Проверка контрактов' },
+          ],
           targetXNorm: 0.5,
           targetYNorm: 0.54,
           zoom: 1.38,
@@ -295,18 +325,44 @@ export function createSampleStoryboard(formatArchetype = 'viral-shorts') {
         {
           id: 'savings-proof',
           archetype: 'before-after',
-          durationSec: 2.6,
+          contentType: 'motion_graphic',
+          durationSec: 1.8,
           title: 'До и после среза',
           subtitle: 'Минус 35% расхода без потерь',
           visualMetaphor: 'Шторка сравнения с одометром экономии токенов',
+          compare: {
+            beforeLabel: 'Полные файлы',
+            beforeValue: '100%',
+            afterLabel: 'Точечный срез',
+            afterValue: '-35%',
+          },
           targetXNorm: 0.65,
           targetYNorm: 0.55,
           zoom: 1.42,
           rotateX: 0,
           rotateY: 0,
           tier: 'tier1',
+          transition: { type: 'directional-wipe', audioLeadMs: 0, audioTailMs: 0 },
+          sfx: [{ offsetSec: 0.75, type: 'flip_morph', label: 'demo_wipe' }],
+          broll: { provider: 'none', durationSec: 0, src: '', prompt: '' },
+        },
+        {
+          id: 'kinetic-summary',
+          archetype: 'frameless-kinetic',
+          contentType: 'kinetic_type',
+          durationSec: 1.6,
+          title: 'Чистый результат',
+          subtitle: 'Быстрый пилот без лишних затрат',
+          visualMetaphor: 'Крупная типографика фиксирует ключевую метрику',
+          metrics: [{ label: 'Экономия квоты', value: '-35%' }],
+          targetXNorm: 0.5,
+          targetYNorm: 0.5,
+          zoom: 1.15,
+          rotateX: 0,
+          rotateY: 0,
+          tier: 'tier1',
           transition: { type: 'l-cut', audioLeadMs: 0, audioTailMs: 300 },
-          sfx: [{ offsetSec: 1.15, type: 'metric_lock', label: 'demo_kpi_lock' }],
+          sfx: [{ offsetSec: 0.55, type: 'metric_lock', label: 'demo_kpi_lock' }],
           broll: { provider: 'none', durationSec: 0, src: '', prompt: '' },
         },
       ],
@@ -384,17 +440,39 @@ export function createSampleStoryboard(formatArchetype = 'viral-shorts') {
   };
 }
 
+function inferBeatContentType(beat = {}) {
+  const explicit = String(beat?.contentType || '').trim().toLowerCase();
+  if (explicit === 'live_ui' || explicit === 'motion_graphic' || explicit === 'kinetic_type') {
+    return explicit;
+  }
+  const arch = resolveArchetype(beat?.archetype || 'ui-spotlight');
+  if (arch === 'live-ui-capture' || arch === 'ui-spotlight' || String(beat?.mediaSrc || '').trim()) {
+    return 'live_ui';
+  }
+  if (arch === 'frameless-kinetic' || arch === 'editorial-callout-board') {
+    return 'kinetic_type';
+  }
+  return 'motion_graphic';
+}
+
 /**
  * Validates Storyboard JSON structure, visual metaphors, retention beat budgets, and VO atempo <= 1.02.
  * @param {object} storyboard
+ * @param {{ strict?: boolean }} [options]
  */
-export function validateStoryboard(storyboard = {}) {
+export function validateStoryboard(storyboard = {}, options = {}) {
+  const strict = Boolean(options && typeof options === 'object' && options.strict);
   const errors = [];
   const warnings = [];
+  const pushRuleIssue = (issue) => {
+    if (strict) errors.push(issue);
+    else warnings.push(issue);
+  };
 
   if (!storyboard || typeof storyboard !== 'object' || Array.isArray(storyboard)) {
     return {
       ok: false,
+      strict,
       errors: [{ code: 'invalid_storyboard', message: 'Storyboard must be a JSON object.' }],
       warnings,
       metrics: { totalDurationSec: 0, beatCount: 0, wordCount: 0, estimatedWps: 0, estimatedAtempo: 1 },
@@ -414,6 +492,10 @@ export function validateStoryboard(storyboard = {}) {
 
   const holdLimit = FORMAT_HOLD_LIMIT_SEC[formatArchetype] || 3.2;
   let totalDurationSec = 0;
+  const contentDurations = { live_ui: 0, motion_graphic: 0, kinetic_type: 0 };
+  let prevSig = '';
+  let stagnationStreak = 0;
+  let stagnationReported = false;
 
   beats.forEach((beat, idx) => {
     const dur = Number(beat?.durationSec);
@@ -422,6 +504,32 @@ export function validateStoryboard(storyboard = {}) {
       return;
     }
     totalDurationSec += dur;
+    contentDurations[inferBeatContentType(beat)] += dur;
+
+    const beatArch = resolveArchetype(beat?.archetype || 'ui-spotlight');
+    const camSig = [
+      beatArch,
+      Number(beat?.zoom ?? 1.35).toFixed(2),
+      Number(beat?.rotateX ?? 0).toFixed(1),
+      Number(beat?.rotateY ?? 0).toFixed(1),
+      String(beat?.transition?.type || 'cut').toLowerCase(),
+      JSON.stringify(beat?.focusRect || null),
+    ].join('|');
+    if (camSig === prevSig) {
+      stagnationStreak += 1;
+      if (stagnationStreak >= 3 && !stagnationReported) {
+        stagnationReported = true;
+        pushRuleIssue({
+          code: 'slideshow-stagnation',
+          beatIndex: idx,
+          beatId: beat?.id || `beat-${idx}`,
+          message: `3+ consecutive beats share identical archetype & camera motion (${beatArch}); vary archetype or camera trajectory.`,
+        });
+      }
+    } else {
+      prevSig = camSig;
+      stagnationStreak = 1;
+    }
 
     if (!String(beat?.visualMetaphor || '').trim()) {
       warnings.push({
@@ -433,7 +541,7 @@ export function validateStoryboard(storyboard = {}) {
     }
 
     if (dur > holdLimit) {
-      warnings.push({
+      pushRuleIssue({
         code: 'retention-beat-too-long',
         beatIndex: idx,
         beatId: beat?.id || `beat-${idx}`,
@@ -441,6 +549,25 @@ export function validateStoryboard(storyboard = {}) {
       });
     }
   });
+
+  const contentMix = totalDurationSec > 0
+    ? {
+        live_ui: round(contentDurations.live_ui / totalDurationSec, 3),
+        motion_graphic: round(contentDurations.motion_graphic / totalDurationSec, 3),
+        kinetic_type: round(contentDurations.kinetic_type / totalDurationSec, 3),
+      }
+    : { live_ui: 0, motion_graphic: 0, kinetic_type: 0 };
+
+  if (formatArchetype === 'product-demo' && beats.length >= 3 && totalDurationSec > 0) {
+    if (contentMix.live_ui < 0.4 || contentMix.motion_graphic < 0.35 || contentMix.kinetic_type > 0.25) {
+      pushRuleIssue({
+        code: 'product-demo-balance-violation',
+        message:
+          `product-demo mix (${Math.round(contentMix.live_ui * 100)}% live_ui / ${Math.round(contentMix.motion_graphic * 100)}% motion_graphic / ${Math.round(contentMix.kinetic_type * 100)}% kinetic_type) ` +
+          'violates >=40% live_ui, >=35% motion_graphic, <=25% kinetic_type balance.',
+      });
+    }
+  }
 
   const vo = storyboard.voiceover && typeof storyboard.voiceover === 'object' ? storyboard.voiceover : {};
   const scriptText = String(vo.script || '').trim();
@@ -454,7 +581,7 @@ export function validateStoryboard(storyboard = {}) {
     : 1.0;
 
   if (wordCount > 0 && estimatedAtempo > 1.02) {
-    warnings.push({
+    pushRuleIssue({
       code: 'vo-atempo-exceeded',
       message: `Voiceover needs atempo=${estimatedAtempo} (>1.02 WSOLA limit); trim ~${Math.ceil(wordCount - totalDurationSec * targetWps)} words or extend beat duration.`,
     });
@@ -462,6 +589,7 @@ export function validateStoryboard(storyboard = {}) {
 
   return {
     ok: errors.length === 0,
+    strict,
     errors,
     warnings,
     metrics: {
@@ -470,6 +598,7 @@ export function validateStoryboard(storyboard = {}) {
       wordCount,
       estimatedWps,
       estimatedAtempo,
+      contentMix,
     },
   };
 }
@@ -545,12 +674,29 @@ export function estimateStoryboardCostAndVram(storyboard = {}) {
   };
 }
 
-function buildStoryboardBeatMarkup(beat, beatIdx, isPortrait) {
+function renderBeatChrome({ cleanCanvas = true, windowChrome = false, eyebrow = '' } = {}) {
+  const safeEyebrow = escapeHtml(eyebrow || '');
+  if (!cleanCanvas && windowChrome) {
+    const chipHtml = safeEyebrow ? `\n          <span class="badge-chip">${safeEyebrow}</span>` : '';
+    return `        <div class="window-bar">
+          <div class="dots"><span class="dot active"></span><span class="dot"></span><span class="dot"></span></div>${chipHtml}
+        </div>\n`;
+  }
+  return safeEyebrow ? `        <div class="eyebrow-label">${safeEyebrow}</div>\n` : '';
+}
+
+function buildStoryboardBeatMarkup(beat, beatIdx, isPortrait, cleanCanvas = true, startSec = 0) {
   const arch = resolveArchetype(beat?.archetype || 'ui-spotlight');
-  const title = escapeHtml(beat?.title || `Beat ${beatIdx + 1}`);
+  const title = escapeHtml(beat?.title || '');
   const subtitle = escapeHtml(beat?.subtitle || '');
   const metaphor = escapeHtml(beat?.visualMetaphor || '');
   const brollSrc = escapeHtml(beat?.broll?.src || '');
+  const beatClean = typeof beat?.cleanCanvas === 'boolean' ? beat.cleanCanvas : cleanCanvas;
+  const windowChrome = Boolean(beat?.windowChrome);
+  const showCursor = typeof beat?.cursor === 'boolean' ? beat.cursor : arch === 'ui-spotlight';
+  const metricList = Array.isArray(beat?.metrics) ? beat.metrics : [];
+  const cardList = Array.isArray(beat?.cards) ? beat.cards : [];
+  const topChrome = renderBeatChrome({ cleanCanvas: beatClean, windowChrome, eyebrow: beat?.eyebrow || '' });
 
   let innerHtml = '';
   if (EXTRA_ARCHETYPES.includes(arch)) {
@@ -559,78 +705,102 @@ function buildStoryboardBeatMarkup(beat, beatIdx, isPortrait) {
       subtitle,
       visualMetaphor: metaphor,
       brollSrc,
+      mediaSrc: beat?.mediaSrc || '',
+      cleanCanvas: beatClean,
+      windowChrome,
+      eyebrow: beat?.eyebrow || '',
+      ctaLabel: beat?.ctaLabel || '',
+      showCursor,
+      focusRect: beat?.focusRect || null,
+      cards: beat?.cards || null,
+      metrics: beat?.metrics || null,
+      compare: beat?.compare || null,
       chartData: beat?.chartData,
       popups: beat?.popups,
       annotations: beat?.annotations,
     });
   } else if (arch === 'before-after') {
+    const cmp = beat?.compare && typeof beat.compare === 'object' ? beat.compare : {};
+    const mBefore = metricList[0] || {};
+    const mAfter = metricList[1] || {};
+    const beforeLabel = escapeHtml(cmp.beforeLabel || mBefore.label || '');
+    const beforeValue = escapeHtml(cmp.beforeValue ?? mBefore.value ?? '');
+    const beforeDesc = escapeHtml(cmp.beforeDesc || '') || metaphor;
+    const afterLabel = escapeHtml(cmp.afterLabel || mAfter.label || '');
+    const afterValue = escapeHtml(cmp.afterValue ?? mAfter.value ?? '');
+    const afterDesc = escapeHtml(cmp.afterDesc || '') || subtitle;
     innerHtml = `      <section id="ui-shell" class="ui-shell">
-        <div class="window-bar">
-          <div class="dots"><span class="dot active"></span><span class="dot"></span><span class="dot"></span></div>
-          <span class="badge-chip">BEFORE / AFTER</span>
-        </div>
-        <div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>
-        <p class="hero-sub">${subtitle}</p>
+${topChrome}        <div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>
+        ${subtitle ? `<p class="hero-sub">${subtitle}</p>` : ''}
         <div class="compare-stage">
           <div class="compare-layer compare-before">
-            <span class="badge-chip">Baseline</span>
-            <div class="kpi-value" style="color:#ef4444;">100%</div>
-            <div class="kpi-label">${metaphor || 'Full context cost'}</div>
+            ${beforeLabel ? `<span class="badge-chip">${beforeLabel}</span>` : ''}
+            ${beforeValue ? `<div class="kpi-value" style="color:#ef4444;">${beforeValue}</div>` : ''}
+            ${beforeDesc ? `<div class="kpi-label">${beforeDesc}</div>` : ''}
           </div>
           <div id="compare-after" class="compare-layer compare-after">
-            <span class="badge-chip">Optimized</span>
-            <div id="kpi-counter" class="kpi-value">-35%</div>
-            <div class="kpi-label">Verified reduction</div>
+            ${afterLabel ? `<span class="badge-chip">${afterLabel}</span>` : ''}
+            ${afterValue ? `<div id="kpi-counter" class="kpi-value">${afterValue}</div>` : ''}
+            ${afterDesc ? `<div class="kpi-label">${afterDesc}</div>` : ''}
           </div>
           <div id="compare-divider" class="compare-divider"></div>
         </div>
       </section>`;
   } else if (arch === 'feature-tour') {
+    const tourItems = cardList.length > 0
+      ? cardList.slice(0, 4).map((c) => ({
+          badge: escapeHtml(c?.eyebrow || c?.badge || ''),
+          value: escapeHtml(c?.value ?? c?.title ?? ''),
+          label: escapeHtml(c?.label || ''),
+        }))
+      : (metricList.length > 0
+          ? metricList.slice(0, 4).map((m) => ({
+              badge: '',
+              value: escapeHtml(m?.value ?? ''),
+              label: escapeHtml(m?.label || ''),
+            }))
+          : [{ badge: '', value: title, label: metaphor || subtitle || '' }]);
+    const tourHtml = tourItems
+      .map((item, idx) => {
+        const kpiId = idx === tourItems.length - 1 ? ' id="kpi-counter"' : '';
+        return `          <article class="tour-card">
+            ${item.badge ? `<span class="badge-chip" data-steps="true">${item.badge}</span>` : ''}
+            ${item.value ? `<div${kpiId} class="kpi-value">${item.value}</div>` : ''}
+            ${item.label ? `<div class="kpi-label">${item.label}</div>` : ''}
+          </article>`;
+      })
+      .join('\n');
     innerHtml = `      <section id="ui-shell" class="ui-shell">
-        <div class="window-bar">
-          <div class="dots"><span class="dot active"></span><span class="dot"></span><span class="dot"></span></div>
-          <span class="badge-chip">FEATURE TOUR · WHIP-PAN</span>
-        </div>
-        <div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>
-        <p class="hero-sub">${subtitle}</p>
+${topChrome}        <div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>
+        ${subtitle ? `<p class="hero-sub">${subtitle}</p>` : ''}
         <div id="tour-track" class="tour-track">
-          <article class="tour-card">
-            <span class="badge-chip" data-steps="true">01 · Triage</span>
-            <div class="kpi-value">S / M / L</div>
-            <div class="kpi-label">${metaphor || 'Automatic depth match'}</div>
-          </article>
-          <article class="tour-card">
-            <span class="badge-chip" data-steps="true">02 · Slicer</span>
-            <div class="kpi-value">&lt;15 ms</div>
-            <div class="kpi-label">AST symbol retrieval</div>
-          </article>
-          <article class="tour-card">
-            <span class="badge-chip" data-steps="true">03 · Verify</span>
-            <div id="kpi-counter" class="kpi-value">-35%</div>
-            <div class="kpi-label">Zero-regression guard</div>
-          </article>
+${tourHtml}
         </div>
       </section>`;
   } else {
+    const m0 = metricList[0] || cardList[0] || {};
+    const primaryBadge = escapeHtml(m0?.eyebrow || m0?.badge || '');
+    const primaryVal = escapeHtml(m0?.value ?? '');
+    const primaryLabel = escapeHtml(m0?.label || '') || metaphor || subtitle;
+    const actionCard = cardList[1] || {};
+    const actionBadge = escapeHtml(actionCard?.eyebrow || actionCard?.badge || '');
+    const actionLabel = escapeHtml(actionCard?.label || '');
+    const safeCta = escapeHtml(beat?.ctaLabel || actionCard?.ctaLabel || '') || title;
     innerHtml = `      <section id="ui-shell" class="ui-shell">
         <div id="spotlight-scrim" class="spotlight-scrim"></div>
-        <div class="window-bar">
-          <div class="dots"><span class="dot active"></span><span class="dot"></span><span class="dot"></span></div>
-          <span class="badge-chip">UI SPOTLIGHT · 3D RIG</span>
-        </div>
-        <div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>
-        <p class="hero-sub">${subtitle}</p>
+${topChrome}        <div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>
+        ${subtitle ? `<p class="hero-sub">${subtitle}</p>` : ''}
         <div class="card-grid">
           <div class="panel-card">
-            <span class="badge-chip">Live Telemetry</span>
-            <div id="kpi-counter" class="kpi-value">-35%</div>
-            <div class="kpi-label">${metaphor || 'Token & quota reduction'}</div>
+            ${primaryBadge ? `<span class="badge-chip">${primaryBadge}</span>` : ''}
+            ${primaryVal ? `<div id="kpi-counter" class="kpi-value">${primaryVal}</div>` : ''}
+            ${primaryLabel ? `<div class="kpi-label">${primaryLabel}</div>` : ''}
           </div>
           <div class="panel-card">
-            <span class="badge-chip">Action Beat</span>
-            <div class="kpi-label">Spring Control</div>
+            ${actionBadge ? `<span class="badge-chip">${actionBadge}</span>` : ''}
+            ${actionLabel ? `<div class="kpi-label">${actionLabel}</div>` : ''}
             <button id="cta-btn" class="pop-btn" type="button">
-              <span>Run Stage</span>
+              <span>${safeCta}</span>
               <span id="cta-sheen" class="pop-btn-sheen"></span>
             </button>
           </div>
@@ -640,7 +810,7 @@ function buildStoryboardBeatMarkup(beat, beatIdx, isPortrait) {
 
   // Scope element IDs to data-role attributes so multi-beat documents avoid duplicate IDs
   const scoped = innerHtml.replace(/\bid="([\w-]+)"/g, (_, idVal) => `id="b${beatIdx}-${idVal}" data-role="${idVal}"`);
-  return `      <div class="beat-layer" id="beat-layer-${beatIdx}" data-beat-idx="${beatIdx}" data-archetype="${arch}" data-portrait="${isPortrait ? '1' : '0'}">
+  return `      <div class="beat-layer" id="beat-layer-${beatIdx}" data-beat-idx="${beatIdx}" data-beat-start="${startSec}" data-archetype="${arch}" data-portrait="${isPortrait ? '1' : '0'}">
 ${scoped}
       </div>`;
 }
@@ -653,6 +823,9 @@ function buildSingleTargetHtml(storyboard, formatKey, gsapSrc, sfxCues) {
   const fps = clamp(Math.round(Number(meta.fps) || 30), 12, 120);
   const safeGsapSrc = sanitizeOptionalScriptSrc(gsapSrc);
   const compId = `${String(meta.id || 'storyboard').replace(/[^a-zA-Z0-9_-]+/g, '-').toLowerCase()}-${isPortrait ? '9x16' : '16x9'}`;
+  const defaultCleanCanvas = fmt.id === '16:9' || meta.formatArchetype === 'cinema-promo' || meta.formatArchetype === 'product-demo';
+  const cleanCanvas = typeof meta.cleanCanvas === 'boolean' ? meta.cleanCanvas : defaultCleanCanvas;
+  const showCaptions = typeof meta.showCaptions === 'boolean' ? meta.showCaptions : !cleanCanvas;
 
   let cursorSec = 0;
   const compiledBeats = (storyboard.beats || []).map((b, idx) => {
@@ -680,12 +853,15 @@ function buildSingleTargetHtml(storyboard, formatKey, gsapSrc, sfxCues) {
       maxZoom: round(maxZoom, 3),
       rotateX: clamp(Number(b?.rotateX) || 0, -15, 15),
       rotateY: clamp(Number(b?.rotateY) || 0, -15, 15),
-      transitionType: String(b?.transition?.type || 'cut').toLowerCase(),
+      focusRect: b?.focusRect && typeof b.focusRect === 'object' ? b.focusRect : null,
+      transitionType: String(b?.transition?.type || 'cross-scale').toLowerCase(),
     };
   });
 
   const totalDur = round(Math.max(0.5, cursorSec), 3);
-  const beatMarkup = (storyboard.beats || []).map((b, idx) => buildStoryboardBeatMarkup(b, idx, isPortrait)).join('\n');
+  const beatMarkup = (storyboard.beats || [])
+    .map((b, idx) => buildStoryboardBeatMarkup(b, idx, isPortrait, cleanCanvas, compiledBeats[idx]?.startSec || 0))
+    .join('\n');
   const dataSfxTags = sfxCues
     .map((c) => `      <span data-start="${c.timeSec}" data-sfx="${escapeHtml(c.kind)}" data-label="${escapeHtml(c.label)}"></span>`)
     .join('\n');
@@ -698,9 +874,14 @@ function buildSingleTargetHtml(storyboard, formatKey, gsapSrc, sfxCues) {
     durationSec: totalDur,
     fps,
     isPortrait,
+    cleanCanvas,
     safeZone: fmt.safeZone,
     beats: compiledBeats,
   };
+
+  const captionMarkup = showCaptions
+    ? `      <div id="caption-pill" class="caption-pill">${escapeHtml(meta.title || compId)}</div>\n`
+    : '';
 
   const optionalGsapTag = safeGsapSrc ? `  <script src="${escapeHtml(safeGsapSrc)}"></script>\n` : '';
   const hasWebglBeat = compiledBeats.some((b) => b.archetype === 'webgl-shader-stage');
@@ -872,7 +1053,7 @@ ${getExtraArchetypeCss(isPortrait)}
   </style>
 ${optionalGsapTag}</head>
 <body>
-  <div id="root" class="stage-frame" data-composition-id="${escapeHtml(compId)}" data-start="0" data-duration="${totalDur}" data-width="${fmt.width}" data-height="${fmt.height}" data-fps="${fps}">
+  <div id="root" class="stage-frame" data-composition-id="${escapeHtml(compId)}" data-start="0" data-duration="${totalDur}" data-width="${fmt.width}" data-height="${fmt.height}" data-fps="${fps}" data-clean-canvas="${cleanCanvas ? 'true' : 'false'}">
     <div id="camera" class="camera-rig">
 ${beatMarkup}
       <div id="click-ripple" class="click-ripple"></div>
@@ -884,8 +1065,7 @@ ${beatMarkup}
           <path d="M5 4L31 15L19 19L15 31L5 4Z" fill="#ffffff" stroke="#0f172a" stroke-width="2.5" stroke-linejoin="round" />
         </svg>
       </div>
-      <div id="caption-pill" class="caption-pill">${escapeHtml(meta.title || compId)}</div>
-    </div>
+${captionMarkup}    </div>
     <div class="sfx-manifest">
 ${dataSfxTags}
     </div>
@@ -1035,6 +1215,42 @@ ${dataSfxTags}
           const up = easeInOutCubic((localT - 1.15) / 0.7);
           roughUl.style.strokeDashoffset = (520 * (1 - up)).toFixed(1);
         }
+        const mediaStage = beatEl.querySelector('[data-role="live-media-stage"]');
+        if (mediaStage) {
+          const mediaEl = mediaStage.querySelector('.live-media-el');
+          const focusBox = mediaStage.querySelector('[data-role="live-focus-box"]');
+          if (mediaEl) {
+            const zoomP = easeInOutCubic(clamp((p - 0.1) / 0.65, 0, 1));
+            const fr = beat.focusRect;
+            if (fr && Number.isFinite(Number(fr.w)) && Number(fr.w) > 0) {
+              const stageW = mediaStage.clientWidth || 1280;
+              const stageH = mediaStage.clientHeight || 720;
+              const fx = Number(fr.x) <= 1 && Number(fr.w) <= 1 ? Number(fr.x) * stageW : Number(fr.x);
+              const fy = Number(fr.y) <= 1 && Number(fr.h) <= 1 ? Number(fr.y) * stageH : Number(fr.y);
+              const fw = Number(fr.w) <= 1 ? Number(fr.w) * stageW : Number(fr.w);
+              const fh = Number(fr.h) <= 1 ? Number(fr.h) * stageH : Number(fr.h);
+              const zTarget = clamp(Math.min((stageW * 0.72) / Math.max(40, fw), (stageH * 0.72) / Math.max(40, fh)), 1.0, 2.2);
+              const z = lerp(1.0, zTarget, zoomP);
+              const txM = clamp(stageW * 0.5 - (fx + fw * 0.5) * z, stageW * (1 - z), 0);
+              const tyM = clamp(stageH * 0.5 - (fy + fh * 0.5) * z, stageH * (1 - z), 0);
+              mediaEl.style.transform = \`translate3d(\${txM.toFixed(2)}px, \${tyM.toFixed(2)}px, 0) scale(\${z.toFixed(4)})\`;
+            } else {
+              mediaEl.style.transform = \`scale(\${lerp(1.0, 1.06, zoomP).toFixed(4)})\`;
+            }
+          }
+          if (focusBox) {
+            const fp = easeOutCubic(clamp(localT / 0.75, 0, 1));
+            focusBox.style.strokeDashoffset = (1600 * (1 - fp)).toFixed(1);
+          }
+        }
+        const kineticItems = beatEl.querySelectorAll('[data-role="kinetic-item"]');
+        if (kineticItems.length > 0) {
+          kineticItems.forEach((item, idx) => {
+            const kp = easeOutCubic((localT - idx * 0.16) / 0.45);
+            item.style.opacity = clamp(kp * 1.3, 0, 1).toFixed(3);
+            item.style.transform = \`translate3d(0, \${((1 - kp) * 24).toFixed(2)}px, 0) scale(\${(0.95 + 0.05 * kp).toFixed(4)})\`;
+          });
+        }
       }
 
       function applyFrameAt(rawSec) {
@@ -1052,16 +1268,43 @@ ${dataSfxTags}
           const isActive = b.id === activeBeat.id;
           const localT = clamp(t - b.startSec, 0, b.durationSec);
           const fadeIn = easeOutCubic(localT / 0.25);
-          el.style.opacity = isActive ? fadeIn.toFixed(3) : '0';
-          const slideX = isActive && b.transitionType === 'whip-pan' ? (1 - fadeIn) * 180 : 0;
-          el.style.transform = \`translate3d(\${slideX.toFixed(2)}px, 0, 0)\`;
-          if (isActive) applyBeatInternal(el, b, localT);
+          if (!isActive) {
+            el.style.opacity = '0';
+            el.style.clipPath = 'none';
+            return;
+          }
+          const tr = b.transitionType || 'cross-scale';
+          if (tr === 'whip-pan') {
+            el.style.opacity = fadeIn.toFixed(3);
+            el.style.clipPath = 'none';
+            el.style.transform = \`translate3d(\${((1 - fadeIn) * 180).toFixed(2)}px, 0, 0)\`;
+          } else if (tr === 'directional-wipe') {
+            el.style.opacity = '1';
+            el.style.clipPath = \`inset(0 \${((1 - fadeIn) * 100).toFixed(2)}% 0 0)\`;
+            el.style.transform = 'translate3d(0, 0, 0)';
+          } else if (tr === 'depth-zoom') {
+            el.style.opacity = fadeIn.toFixed(3);
+            el.style.clipPath = 'none';
+            el.style.transform = \`translate3d(0, \${((1 - fadeIn) * 24).toFixed(2)}px, 0) scale(\${(0.88 + 0.12 * fadeIn).toFixed(4)})\`;
+          } else if (tr === 'cut') {
+            el.style.opacity = '1';
+            el.style.clipPath = 'none';
+            el.style.transform = 'translate3d(0, 0, 0)';
+          } else {
+            el.style.opacity = fadeIn.toFixed(3);
+            el.style.clipPath = 'none';
+            el.style.transform = \`scale(\${(0.95 + 0.05 * fadeIn).toFixed(4)})\`;
+          }
+          applyBeatInternal(el, b, localT);
         });
 
         const localP = clamp((t - activeBeat.startSec) / Math.max(0.1, activeBeat.durationSec), 0, 1);
-        const z = lerp(1.0, activeBeat.maxZoom, easeInOutCubic(clamp(localP / 0.65, 0, 1)));
-        const tx = clamp(anchorX - activeBeat.targetX * z, CFG.width * (1 - z), 0);
-        const ty = clamp(anchorY - activeBeat.targetY * z, CFG.height * (1 - z), 0);
+        const driftDx = Math.sin(t * 2.1) * 6;
+        const driftDy = Math.cos(t * 1.6) * 4;
+        const driftDz = Math.sin(t * 1.3) * 0.01;
+        const z = Math.max(1.0, lerp(1.0, activeBeat.maxZoom, easeInOutCubic(clamp(localP / 0.65, 0, 1))) + driftDz);
+        const tx = clamp(anchorX - activeBeat.targetX * z + driftDx, CFG.width * (1 - z), 0);
+        const ty = clamp(anchorY - activeBeat.targetY * z + driftDy, CFG.height * (1 - z), 0);
         const rx = lerp(activeBeat.rotateX, 0, easeOutCubic(localP));
         const ry = lerp(activeBeat.rotateY, 0, easeOutCubic(localP));
         const tilt = (rx !== 0 || ry !== 0) ? \` perspective(1400px) rotateX(\${rx.toFixed(2)}deg) rotateY(\${ry.toFixed(2)}deg)\` : '';
@@ -1070,9 +1313,21 @@ ${dataSfxTags}
         if (activeBeat.showCursor) {
           const activeBeatEl = beatEls[activeBeat.idx];
           const ctaBtn = activeBeatEl?.querySelector('[data-role="cta-btn"]');
-          let hudPt = projectStagePointToHud(activeBeat.targetX, activeBeat.targetY, z, tx, ty);
           let rippleStageX = activeBeat.targetX;
           let rippleStageY = activeBeat.targetY;
+          if (ctaBtn) {
+            let sx = ctaBtn.offsetWidth * 0.5;
+            let sy = ctaBtn.offsetHeight * 0.5;
+            let node = ctaBtn;
+            while (node && node !== cameraEl) {
+              sx += node.offsetLeft || 0;
+              sy += node.offsetTop || 0;
+              node = node.offsetParent;
+            }
+            rippleStageX = sx;
+            rippleStageY = sy;
+          }
+          let hudPt = projectStagePointToHud(rippleStageX, rippleStageY, z, tx, ty);
           if (ctaBtn && rootEl) {
             const fRect = rootEl.getBoundingClientRect();
             const bRect = ctaBtn.getBoundingClientRect();
@@ -1082,8 +1337,6 @@ ${dataSfxTags}
                 y: (bRect.top + bRect.height * 0.5 - fRect.top) * (rootEl.offsetHeight / fRect.height),
               };
             }
-            rippleStageX = ctaBtn.offsetLeft + ctaBtn.offsetWidth * 0.5;
-            rippleStageY = ctaBtn.offsetTop + ctaBtn.offsetHeight * 0.5;
           }
           const curMove = easeInOutCubic(clamp((localP - 0.15) / 0.45, 0, 1));
           const curX = lerp(CFG.width * 0.82, hudPt.x, curMove);
@@ -1133,11 +1386,21 @@ ${dataSfxTags}
         const videos = document.querySelectorAll('video');
         for (const vid of videos) {
           if (Number.isFinite(vid.duration) && vid.duration > 0) {
-            const target = Math.max(0, Math.min(vid.duration - 0.04, Number(sec) || 0));
+            const beatLayer = vid.closest('[data-beat-start]');
+            const beatStart = beatLayer ? (Number(beatLayer.getAttribute('data-beat-start')) || 0) : 0;
+            const localSec = Math.max(0, (Number(sec) || 0) - beatStart);
+            const target = Math.max(0, Math.min(vid.duration - 0.04, localSec));
             if (Math.abs(vid.currentTime - target) > 0.015) {
               await new Promise((resolve) => {
-                const done = () => { vid.removeEventListener('seeked', done); resolve(); };
-                vid.addEventListener('seeked', done, { once: true });
+                let done = false;
+                const finish = () => {
+                  if (done) return;
+                  done = true;
+                  vid.removeEventListener('seeked', finish);
+                  resolve();
+                };
+                setTimeout(finish, 300);
+                vid.addEventListener('seeked', finish, { once: true });
                 vid.currentTime = target;
               });
             }
@@ -1167,10 +1430,10 @@ ${dataSfxTags}
 /**
  * Compiles one declarative Storyboard JSON into dual-aspect (16:9 + 9:16) compositions + unified stereo SFX cues.
  * @param {object} storyboard
- * @param {{ formats?: string[], gsapSrc?: string }} [options]
+ * @param {{ formats?: string[], gsapSrc?: string, strict?: boolean }} [options]
  */
-export function compileStoryboardToTargets(storyboard = {}, { formats = ['16:9', '9:16'], gsapSrc = '' } = {}) {
-  const validation = validateStoryboard(storyboard);
+export function compileStoryboardToTargets(storyboard = {}, { formats = ['16:9', '9:16'], gsapSrc = '', strict = false } = {}) {
+  const validation = validateStoryboard(storyboard, { strict });
   const costEstimate = estimateStoryboardCostAndVram(storyboard);
   if (!validation.ok) {
     return { ok: false, validation, costEstimate, targets: {}, sfxCues: [] };
@@ -1257,12 +1520,13 @@ if (isMainEntry()) {
   if (args.length === 0 || args.includes('--help') || args.includes('-h')) {
     console.log(
       'Usage: node director-storyboard.mjs (--input <storyboard.json> | --sample <product-demo|viral-shorts|youtube-essay|cinema-promo>) ' +
-      '[--formats 16:9,9:16] [--out-dir <dir>] [--estimate-cost] [--json]'
+      '[--formats 16:9,9:16] [--out-dir <dir>] [--strict] [--estimate-cost] [--json]'
     );
     process.exit(0);
   }
 
   const asJson = args.includes('--json');
+  const strict = args.includes('--strict');
   const getArg = (flag) => {
     const eq = args.find((a) => a.startsWith(`${flag}=`));
     if (eq) return eq.slice(flag.length + 1);
@@ -1281,7 +1545,7 @@ if (isMainEntry()) {
     ? formatsArg.split(',').map((s) => s.trim()).filter(Boolean)
     : ['16:9', '9:16'];
 
-  const compiled = compileStoryboardToTargets(storyboard, { formats });
+  const compiled = compileStoryboardToTargets(storyboard, { formats, strict });
   const outDir = getArg('--out-dir');
   const writtenFiles = [];
 
