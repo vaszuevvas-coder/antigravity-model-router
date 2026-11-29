@@ -311,8 +311,8 @@ export function readPluginMeta(pluginRoot = '') {
 
   const rawVer = (typeof pluginManifest?.version === 'string' && pluginManifest.version.trim())
     || (typeof pkgManifest?.version === 'string' && pkgManifest.version.trim())
-    || '4.10.0';
-  const version = parseSemver(rawVer)?.version || '4.10.0';
+    || '4.11.0';
+  const version = parseSemver(rawVer)?.version || '4.11.0';
 
   const rawRepo =
     pluginManifest?.repository?.url

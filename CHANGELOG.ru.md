@@ -4,7 +4,20 @@
 
 Все заметные изменения в **The Tunnel** (`antigravity-model-router`) документируются в этом файле в формате [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/) и [SemVer](https://semver.org/lang/ru/).
 
-> Хронология с `v3.8.0` по `v4.10.0` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`59` основных / `71` всего ESM-модулей ядра, `59` защитных контуров `GUARDRAIL_KEYS`, `15` навыков и `60` наборов автотестов).
+> Хронология с `v3.8.0` по `v4.11.0` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`59` основных / `71` всего ESM-модулей ядра, `59` защитных контуров `GUARDRAIL_KEYS`, `15` навыков и `78` наборов автотестов).
+
+---
+
+## [4.11.0] — 2026-11-29
+
+### Аудит, усиление и исправления (Полный аудит 196/196 файлов — 821 исправление, 9 краевых QA-фиксов панели и 78 наборов тестов)
+- **Полный пофайловый аудит 196/196 файлов кодовой базы и устранение находок (`821` подтверждённое исправление: `11 P0`, `351 P1`, `459 P2`)**:
+  - **Критическое усиление `P0` ([core/safe-json.mjs](core/safe-json.mjs), [core/security-guard.mjs](core/security-guard.mjs), [sidecars/panel/lib/panel-security.mjs](sidecars/panel/lib/panel-security.mjs), [skills/deep-stress-auditor/scripts/run-file-audit.py](skills/deep-stress-auditor/scripts/run-file-audit.py))**: усилены файловые блокировки, защита от SSRF/редиректов, границы path traversal, изоляция демонов/worktree и оркестрация `run-file-audit.py`.
+  - **Волны исправлений `P1` и `P2` (`2A`–`2I`, `3A`–`3I`)**: усилены контракты, конкурентность, пути Win32, обработка ошибок и освобождение ресурсов в `core/`, `sidecars/panel/`, `skills/`, `scripts/` и `tests/`, добавлено `+18` наборов регрессионных тестов (всего `60` -> `78` наборов автотестов).
+- **Усиление пост-аудитных ворот и Publish Guard (`3224517`)**:
+  - Устранено `110` ложных срабатываний ReDoS в [skills/deep-stress-auditor/scripts/lib/file-worker-tasks.mjs](skills/deep-stress-auditor/scripts/lib/file-worker-tasks.mjs), замаскированы синтетические `sk-`-литералы в [tests/wave3c-p2-regressions.test.mjs](tests/wave3c-p2-regressions.test.mjs) и синхронизированы счётчики тест-сьютов.
+- **Глубокие QA-исправления краевых случаев панели ([76aca7a])**:
+  - Исправлено `9` краевых QA-багов в Умном чате ([sidecars/panel/ui-src/js/06-smart-composer.js](sidecars/panel/ui-src/js/06-smart-composer.js)), локализации RU/EN ([sidecars/panel/ui-src/js/00-i18n.js](sidecars/panel/ui-src/js/00-i18n.js)), голосовом GPU-помощнике ([core/gpu/gpu-composer-copilot.mjs](core/gpu/gpu-composer-copilot.mjs)) и подробном логировании ([sidecars/panel/server.mjs](sidecars/panel/server.mjs)), добавлен набор тестов [tests/panel-deep-qa-edge-cases.test.mjs](tests/panel-deep-qa-edge-cases.test.mjs).
 
 ---
 

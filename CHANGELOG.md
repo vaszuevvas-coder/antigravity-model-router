@@ -4,7 +4,20 @@
 
 All notable changes to **The Tunnel** (`antigravity-model-router`) are documented in this file in accordance with [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [SemVer](https://semver.org/).
 
-> The timeline from `v3.8.0` to `v4.10.0` was reconstructed from development logs and verified against the codebase (`59` primary / `71` total core ESM modules, `59` `GUARDRAIL_KEYS` contours, `15` built-in skills, and `60` automated test suites).
+> The timeline from `v3.8.0` to `v4.11.0` was reconstructed from development logs and verified against the codebase (`59` primary / `71` total core ESM modules, `59` `GUARDRAIL_KEYS` contours, `15` built-in skills, and `78` automated test suites).
+
+---
+
+## [4.11.0] — 2026-11-29
+
+### Audited, Hardened & Fixed (Full 196/196 Deep Codebase Audit — 821 Fixes, 9 Panel QA Edge Cases & 78 Test Suites)
+- **Full 196/196 Per-File Deep Codebase Audit & Remediation (`821` verified fixes: `11 P0`, `351 P1`, `459 P2`)**:
+  - **`P0` Critical Hardening ([core/safe-json.mjs](core/safe-json.mjs), [core/security-guard.mjs](core/security-guard.mjs), [sidecars/panel/lib/panel-security.mjs](sidecars/panel/lib/panel-security.mjs), [skills/deep-stress-auditor/scripts/run-file-audit.py](skills/deep-stress-auditor/scripts/run-file-audit.py))**: Hardened file locks, SSRF/redirect guards, path traversal boundaries, daemon/worktree isolation, and `run-file-audit.py` orchestration.
+  - **`P1` & `P2` Remediation Waves (`2A`–`2I`, `3A`–`3I`)**: Hardened contracts, concurrency, Win32 paths, error handling, and resource cleanup across `core/`, `sidecars/panel/`, `skills/`, `scripts/`, and `tests/`, adding `+18` regression test suites (`60` -> `78` total automated test suites).
+- **Post-Audit Gate & Publish-Guard Hardening (`3224517`)**:
+  - Eliminated `110` ReDoS false positives in [skills/deep-stress-auditor/scripts/lib/file-worker-tasks.mjs](skills/deep-stress-auditor/scripts/lib/file-worker-tasks.mjs), masked synthetic `sk-` test literals in [tests/wave3c-p2-regressions.test.mjs](tests/wave3c-p2-regressions.test.mjs), and synchronized test-suite metrics.
+- **Deep Panel QA Edge-Case Fixes (`76aca7a`)**:
+  - Resolved `9` deep QA edge cases across Smart Composer ([sidecars/panel/ui-src/js/06-smart-composer.js](sidecars/panel/ui-src/js/06-smart-composer.js)), RU/EN localization ([sidecars/panel/ui-src/js/00-i18n.js](sidecars/panel/ui-src/js/00-i18n.js)), voice GPU copilot ([core/gpu/gpu-composer-copilot.mjs](core/gpu/gpu-composer-copilot.mjs)), and verbose logging ([sidecars/panel/server.mjs](sidecars/panel/server.mjs)), with regression suite [tests/panel-deep-qa-edge-cases.test.mjs](tests/panel-deep-qa-edge-cases.test.mjs).
 
 ---
 
