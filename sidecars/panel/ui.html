@@ -12160,8 +12160,35 @@
     body[data-panel-theme="swiss_mono_light"] .pg-toggle-pill.active,
     body[data-panel-theme="swiss_mono_light"] .pg-seg-btn.active,
     body[data-panel-theme="swiss_mono_light"] .pg-cluster-chip.active,
-    body[data-panel-theme="swiss_mono_light"] .skill-btn.active-auto {
+    body[data-panel-theme="swiss_mono_light"] .skill-btn.active-auto,
+    body[data-panel-theme="swiss_mono_light"] .lang-pill-btn.active,
+    body[data-panel-theme="swiss_mono_light"] .roi-scale-btn.active,
+    body[data-panel-theme="swiss_mono_light"] .stats-u3-lens-btn.active,
+    body[data-panel-theme="swiss_mono_light"] .gd-tile.is-active,
+    body[data-panel-theme="swiss_mono_light"] .gd-tile.is-active * {
       color: #fafafa !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .composer-kbd-hint {
+      background: #ffffff;
+      color: #18181b;
+      border-color: rgba(9, 9, 11, 0.22);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .composer-ghost-kbd {
+      background: #ffffff;
+      color: #dc2626;
+      border-color: rgba(9, 9, 11, 0.22);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .pg-search-clear {
+      background: #e4e4e7;
+      color: #09090b;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .gd-rail-split {
+      background: #ffffff;
+      border-color: var(--border-subtle);
     }
 
     body[data-panel-theme="swiss_mono_light"] .win-btn-group:not(.has-sliding-pill) > button.win-btn.active,
@@ -18621,6 +18648,9 @@
       const activeLangEarly = normalizeUiLanguage(s.uiLanguage);
       if (typeof applyUiLanguageDom === 'function') {
         applyUiLanguageDom(activeLangEarly);
+      }
+      if (typeof maybeAutoStartMascotTour === 'function') {
+        maybeAutoStartMascotTour(s);
       }
       ensureBlockMoveControls();
       applyPanelBlockOrder(s.panelBlockOrder, Array.isArray(s.panelBlockOrder));
@@ -42985,6 +43015,8 @@
       prevMemorySubTab: 'recipes',
       prevBotLeft: null,
       blurredEls: [],
+      autoStartChecked: false,
+      autoStartTimer: 0,
       listenersBound: false,
       resizeObserver: null,
       rafId: 0,
@@ -43031,6 +43063,12 @@
     }
 
     function mtGetLang() {
+      if (typeof currentState === 'object' && currentState && typeof currentState.uiLanguage === 'string' && currentState.uiLanguage.trim()) {
+        if (typeof normalizeUiLanguage === 'function') {
+          return normalizeUiLanguage(currentState.uiLanguage) === 'en' ? 'en' : 'ru';
+        }
+        return currentState.uiLanguage.trim().toLowerCase() === 'en' ? 'en' : 'ru';
+      }
       if (typeof currentUiLanguage === 'string' && currentUiLanguage === 'en') return 'en';
       if (typeof document !== 'undefined' && document.body && document.body.getAttribute('data-ui-language') === 'en') return 'en';
       return 'ru';
@@ -43556,6 +43594,14 @@
           localStorage.setItem(MASCOT_TOUR_STORAGE_KEY, '1');
         }
       } catch {}
+      try {
+        if (typeof currentState === 'object' && currentState && currentState.onboardingCompleted !== true) {
+          currentState.onboardingCompleted = true;
+          if (typeof updateState === 'function') {
+            void updateState({ onboardingCompleted: true }, { skipOptimistic: true });
+          }
+        }
+      } catch {}
     }
 
     function openMascotTour(courseArg) {
@@ -43681,13 +43727,18 @@
       }
     }
 
-    function maybeAutoStartMascotTour() {
+    function maybeAutoStartMascotTour(stateObj) {
       try {
+        if (_mascotTourState.autoStartChecked) return;
+        const st = (stateObj && typeof stateObj === 'object')
+          ? stateObj
+          : (typeof currentState === 'object' && currentState ? currentState : null);
+        if (!st || typeof st.onboardingCompleted !== 'boolean') return;
+        _mascotTourState.autoStartChecked = true;
+        if (st.onboardingCompleted === true) return;
         if (typeof window === 'undefined' || typeof document === 'undefined') return;
         if (typeof navigator !== 'undefined' && navigator.webdriver) return;
         if (typeof window.requestAnimationFrame !== 'function') return;
-        if (typeof localStorage === 'undefined' || typeof localStorage.getItem !== 'function') return;
-        if (localStorage.getItem(MASCOT_TOUR_STORAGE_KEY)) return;
         if (_mascotTourState.open) return;
 
         const ch = document.getElementById('changelogModalOverlay');
@@ -43696,16 +43747,21 @@
         if ((ch && ch.style.display === 'flex') || (dbg && dbg.style.display === 'flex') || (pg && pg.classList.contains('is-open'))) {
           return;
         }
-        openMascotTour();
+        if (_mascotTourState.autoStartTimer && typeof clearTimeout === 'function') {
+          clearTimeout(_mascotTourState.autoStartTimer);
+        }
+        if (typeof setTimeout === 'function') {
+          _mascotTourState.autoStartTimer = setTimeout(function () {
+            _mascotTourState.autoStartTimer = 0;
+            if (_mascotTourState.open) return;
+            if (typeof currentState === 'object' && currentState && currentState.onboardingCompleted === true) return;
+            openMascotTour();
+          }, 320);
+        } else {
+          openMascotTour();
+        }
       } catch {}
     }
-
-    (function scheduleMascotTourAutoStart() {
-      if (typeof window === 'undefined' || typeof document === 'undefined') return;
-      if (typeof navigator !== 'undefined' && navigator.webdriver) return;
-      if (typeof setTimeout !== 'function') return;
-      setTimeout(maybeAutoStartMascotTour, 900);
-    })();
   </script>
 </body>
 </html>

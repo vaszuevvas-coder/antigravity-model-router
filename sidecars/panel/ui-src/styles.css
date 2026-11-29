@@ -12150,8 +12150,35 @@
     body[data-panel-theme="swiss_mono_light"] .pg-toggle-pill.active,
     body[data-panel-theme="swiss_mono_light"] .pg-seg-btn.active,
     body[data-panel-theme="swiss_mono_light"] .pg-cluster-chip.active,
-    body[data-panel-theme="swiss_mono_light"] .skill-btn.active-auto {
+    body[data-panel-theme="swiss_mono_light"] .skill-btn.active-auto,
+    body[data-panel-theme="swiss_mono_light"] .lang-pill-btn.active,
+    body[data-panel-theme="swiss_mono_light"] .roi-scale-btn.active,
+    body[data-panel-theme="swiss_mono_light"] .stats-u3-lens-btn.active,
+    body[data-panel-theme="swiss_mono_light"] .gd-tile.is-active,
+    body[data-panel-theme="swiss_mono_light"] .gd-tile.is-active * {
       color: #fafafa !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .composer-kbd-hint {
+      background: #ffffff;
+      color: #18181b;
+      border-color: rgba(9, 9, 11, 0.22);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .composer-ghost-kbd {
+      background: #ffffff;
+      color: #dc2626;
+      border-color: rgba(9, 9, 11, 0.22);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .pg-search-clear {
+      background: #e4e4e7;
+      color: #09090b;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .gd-rail-split {
+      background: #ffffff;
+      border-color: var(--border-subtle);
     }
 
     body[data-panel-theme="swiss_mono_light"] .win-btn-group:not(.has-sliding-pill) > button.win-btn.active,
