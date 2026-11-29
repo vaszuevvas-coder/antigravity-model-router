@@ -162,3 +162,38 @@ test('lintVideoCompositionContent emits soft medium/low warnings for GSAP layout
   assert.ok(res.findings.some((f) => f.ruleId === 'gsap-layout-property' && f.severity === 'medium'));
   assert.ok(res.findings.some((f) => f.ruleId === 'camera-missing-transform-origin' && f.severity === 'low'));
 });
+
+test('lintVideoCompositionContent detects 3D-tilt 2D projection drift, cursor-badge clutter, and static-screenshot-only stage cleanly', () => {
+  const dirtyHtml = `<!doctype html>
+  <div id="root" data-composition-id="drift-test" data-duration="5" style="transform-origin:0 0">
+    <div id="camera" style="transform: perspective(1400px) rotateY(-8deg) scale(1.4)">
+      <img src="shot.png" />
+    </div>
+    <div class="cursor-badge" id="cursorBadge">Click</div>
+  </div>
+  <script>
+    function stageToHud(sx, sy, cam) { return { x: sx * cam.zoom + cam.tx, y: sy * cam.zoom + cam.ty }; }
+    window.__timelines = { 'drift-test': { seek() {} } };
+  </script>`;
+  const dirtyRes = lintVideoCompositionContent(dirtyHtml, 'drift-test.html');
+  assert.equal(dirtyRes.ok, true);
+  assert.ok(dirtyRes.findings.some((f) => f.ruleId === 'hud-2d-projection-under-3d-tilt' && f.severity === 'low'));
+  assert.ok(dirtyRes.findings.some((f) => f.ruleId === 'cursor-badge-clutter' && f.severity === 'low'));
+  assert.ok(dirtyRes.findings.some((f) => f.ruleId === 'static-screenshot-only-stage' && f.severity === 'low'));
+
+  const cleanWorldSpaceHtml = `<!doctype html>
+  <div id="root" data-composition-id="clean-cinema" data-duration="5" style="transform-origin:0 0">
+    <div id="camera" style="transform: perspective(1400px) rotateY(-8deg) scale(1.4)">
+      <video src="live-map.webm"></video>
+      <div id="worldHoverRing"></div>
+      <div id="cursorAnchorPin"></div>
+    </div>
+  </div>
+  <script>
+    function projectPin(el) { return el.getBoundingClientRect(); }
+    window.__timelines = { 'clean-cinema': { seek() {} } };
+  </script>`;
+  const cleanRes = lintVideoCompositionContent(cleanWorldSpaceHtml, 'clean-cinema.html');
+  assert.equal(cleanRes.ok, true);
+  assert.equal(cleanRes.findings.length, 0, `Expected 0 findings on clean World-Space live video, got ${JSON.stringify(cleanRes.findings)}`);
+});

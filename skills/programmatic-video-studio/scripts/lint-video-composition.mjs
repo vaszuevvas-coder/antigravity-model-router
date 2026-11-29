@@ -358,6 +358,39 @@ export function lintVideoCompositionContent(content = '', filePath = 'compositio
         'Camera/stage zoom (>1.15x) lacks explicit transform-origin/transformOrigin; set "0 0" or an explicit focal pivot so 16:9 and 9:16 zoom targets stay aligned.'
       );
     }
+
+    // Cinema Live-Motion & Zero-Drift advisory checks (severity: 'low')
+    const tilt3dMatch = /\brotate[XY]\s*\(/i.exec(text);
+    const hud2dProjMatch = /\b(?:stageToHud|hudX\s*=\s*\w+\s*\*\s*(?:Z|cam\.zoom)|sx\s*\*\s*cam\.zoom\s*\+\s*cam\.tx)\b/.exec(text);
+    if (tilt3dMatch && hud2dProjMatch && !/\bgetBoundingClientRect\s*\(/.test(text)) {
+      add(
+        'low',
+        'hud-2d-projection-under-3d-tilt',
+        hud2dProjMatch.index,
+        'Naive 2D HUD projection (stageToHud / * cam.zoom + cam.tx) drifts under 3D rotateX/rotateY and pull-backs; place highlights inside #liveStage World-Space and project the cursor via anchorPin.getBoundingClientRect().'
+      );
+    }
+
+    const cursorBadgeMatch = /cursor-badge|id\s*=\s*["']cursorBadge["']/.exec(text);
+    if (cursorBadgeMatch) {
+      add(
+        'low',
+        'cursor-badge-clutter',
+        cursorBadgeMatch.index,
+        'Avoid floating click-text badges (.cursor-badge) beside the pointer; rely on clean bloom highlight + ripple in World-Space.'
+      );
+    }
+
+    const hasStaticImg = /<img\b/i.test(text);
+    const hasLiveMotionMedia = /<(?:video|canvas|svg)\b/i.test(text);
+    if (hasStaticImg && !hasLiveMotionMedia) {
+      add(
+        'low',
+        'static-screenshot-only-stage',
+        text.search(/<img\b/i),
+        'Stage relies solely on static <img> captures without <video>, <canvas>, or animated <svg>; record live interactive UI/WebGL2 clips or add bespoke motion graphics.'
+      );
+    }
   }
 
   return {

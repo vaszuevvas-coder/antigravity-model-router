@@ -15,17 +15,17 @@ Use this reference when designing SaaS product demos, extension showcases, UI wa
 Never scale or pan the root composition element directly — camera transforms collide with responsive framing and blow up HUD text/cursor sizes. Always isolate four layers:
 
 ```text
-Layer 1: Stage Frame (1920x1080 or 1080x1920) — backdrop, subtle grid, ambient glow
+Layer 1: Stage Frame (1920x1080 or 1080x1920) — obsidian studio aurora, film grain
  └─ Layer 2: Camera Rig (transform-origin: 0 0; perspective + translate3d + scale + rotateX/Y)
-     └─ Layer 3: Live UI Stage (app window, skill cards, buttons, terminal, data widgets)
- └─ Layer 4: Unscaled HUD Overlay (outside Camera Rig!) — cursor, callout badges, SVG leader arrows, captions
+     └─ Layer 3: Live UI Stage & World-Space Markers (app UI/<video>, button highlights, click ripples, radar rings, scan bars, cursorAnchorPin)
+ └─ Layer 4: Unscaled HUD Overlay (outside Camera Rig!) — ONLY crisp 1.0x cursor pointer (+ optional 9:16 karaoke captions)
 ```
 
 - **Exact Focal Alignment Math (`transform-origin: 0 0`)**: To center stage point `(targetX, targetY)` on viewport anchor `(anchorX, anchorY)` at zoom `Z`:
   - `tx = anchorX - targetX * Z`
   - `ty = anchorY - targetY * Z`
   - Clamp `tx` to `[stageW * (1 - Z), 0]` and `ty` to `[stageH * (1 - Z), 0]` when `clampToBounds: true` so zoom-ins never expose empty margins.
-- **Unscaled Cursor Projection**: Convert stage target `(targetX, targetY)` to HUD coordinates via `hudX = targetX * Z + tx`, `hudY = targetY * Z + ty` so the cursor remains crisp `1.0x` even during a `1.85x` zoom.
+- **World-Space Highlights & Exact 3D Cursor Projection (Zero Drift Guarantee)**: NEVER draw button focus rings or click ripples on Layer 4 via 2D `hudX = targetX * Z + tx` because `perspective() + rotateX/Y()` and camera pull-backs shift the 3D surface off 2D coordinates. Place ALL button highlight rings and click ripples inside **Layer 3 (World-Space)** so CSS transforms lock them `0.00 px` onto target buttons, and project ONLY the Layer 4 cursor via a hidden `1×1` `#cursorAnchorPin` inside `#liveStage` measured with `anchorPin.getBoundingClientRect()` (see [cinema-live-motion-playbook.md](cinema-live-motion-playbook.md) Section 1).
 
 ## 3. Eight Core SaaS & UI Motion Moves
 
