@@ -829,7 +829,7 @@ export function detectWorkspaceFastLinter(rootDir = process.cwd()) {
   return spec;
 }
 
-const UNSAFE_WIN_CMD_META_RE = /[&|;<>^%!`\r\n"]/;
+const UNSAFE_WIN_CMD_META_RE = /[&|;<>^%!`\r\n"]|\\$/;
 
 /**
  * Runs fast local multi-threaded oxlint/biome precheck on edited file (<= 1200ms).

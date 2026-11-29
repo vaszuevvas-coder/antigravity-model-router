@@ -22,6 +22,7 @@ import {
   readPluginMeta,
 } from '../../core/plugin-updater.mjs';
 import { loadPluginChangelog } from '../../core/changelog-parser.mjs';
+import { extractOrBuildPanelCsp } from '../../core/panel-ui-builder.mjs';
 import {
   appendDebugLog,
   buildDiagnosticBundle,
@@ -331,24 +332,33 @@ export async function startSidecarPanel(options = {}) {
       : securityMiddlewareActive;
   };
 
-  let uiHtmlCache = { key: '', html: '' };
+  let uiHtmlCache = { key: '', html: '', csp: '' };
   const servePanelHtmlPage = () => {
     try {
       const st = statSync(UI_HTML_PATH);
       const cacheKey = `${Math.round(st.mtimeMs)}-${st.size}`;
       if (uiHtmlCache.key !== cacheKey || !uiHtmlCache.html) {
-        uiHtmlCache = { key: cacheKey, html: readFileSync(UI_HTML_PATH, 'utf-8') };
+        const html = readFileSync(UI_HTML_PATH, 'utf-8');
+        uiHtmlCache = { key: cacheKey, html, csp: extractOrBuildPanelCsp(html) };
       }
       return new Response(uiHtmlCache.html, {
         contentType: 'text/html; charset=utf-8',
-        headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate' },
+        headers: {
+          'Cache-Control': 'no-store, no-cache, must-revalidate',
+          'Content-Security-Policy': uiHtmlCache.csp,
+          'X-Content-Type-Options': 'nosniff',
+        },
       });
     } catch (err) {
       logServerErr('serve_ui_html_failed', err, 'error');
       return new Response('<!doctype html><html><body><h1>Panel UI unavailable</h1></body></html>', {
         status: 503,
         contentType: 'text/html; charset=utf-8',
-        headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate' },
+        headers: {
+          'Cache-Control': 'no-store, no-cache, must-revalidate',
+          'Content-Security-Policy': "default-src 'none'",
+          'X-Content-Type-Options': 'nosniff',
+        },
       });
     }
   };

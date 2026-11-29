@@ -280,6 +280,38 @@ export class RamMemoryEngine {
     return normRel;
   }
 
+  _resolveSafeRealPathInWorkspace(ws, targetAbs) {
+    if (!ws || !targetAbs) return null;
+    try {
+      const realWs = fs.realpathSync(ws.absRoot);
+      let realTarget = '';
+      if (fs.existsSync(targetAbs)) {
+        realTarget = fs.realpathSync(targetAbs);
+      } else {
+        let cur = path.dirname(targetAbs);
+        const tail = [path.basename(targetAbs)];
+        for (let i = 0; i < 64; i++) {
+          if (fs.existsSync(cur)) {
+            realTarget = path.resolve(fs.realpathSync(cur), ...tail.reverse());
+            break;
+          }
+          const p = path.dirname(cur);
+          if (!p || p === cur) break;
+          tail.push(path.basename(cur));
+          cur = p;
+        }
+      }
+      if (!realTarget) return null;
+      const realRel = toRelPath(realWs, realTarget);
+      if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) {
+        return null;
+      }
+      return { realWs, realTarget, realRel };
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * Checks whether a workspace is already cached in RAM with at least one indexed file.
    * @param {string} rootDir
@@ -669,8 +701,17 @@ export class RamMemoryEngine {
     const relPath = toRelPath(ws.absRoot, absPath);
     if (!relPath || relPath.startsWith('..') || path.isAbsolute(relPath)) return null;
 
+    const realInfo = this._resolveSafeRealPathInWorkspace(ws, absPath);
+    if (!realInfo) {
+      this.removeEntry(ws, relPath);
+      return null;
+    }
+
     const secCheck = checkFileSecurity({ filePath: absPath, workspaceRoot: ws.absRoot, toolName: 'ram_memory' });
-    if (!secCheck.allow) {
+    const realSecCheck = realInfo.realTarget !== absPath
+      ? checkFileSecurity({ filePath: realInfo.realTarget, workspaceRoot: ws.absRoot, toolName: 'ram_memory' })
+      : { allow: true };
+    if (!secCheck.allow || !realSecCheck.allow) {
       this.removeEntry(ws, relPath);
       return null;
     }
@@ -1506,9 +1547,19 @@ export class RamMemoryEngine {
     if (!relPath || relPath.startsWith('..') || path.isAbsolute(relPath)) {
       return { ok: false, formatted: 'Access denied: filePath is outside the workspace boundary.' };
     }
+    const realInfo = this._resolveSafeRealPathInWorkspace(ws, absTarget);
+    if (!realInfo) {
+      return { ok: false, formatted: 'Access denied: symlink target escapes the workspace boundary.' };
+    }
     const secCheck = checkFileSecurity({ filePath: absTarget, workspaceRoot: ws.absRoot, toolName });
+    const realSecCheck = realInfo.realTarget !== absTarget
+      ? checkFileSecurity({ filePath: realInfo.realTarget, workspaceRoot: ws.absRoot, toolName })
+      : { allow: true, reason: '' };
     if (!secCheck.allow) {
       return { ok: false, formatted: secCheck.reason || 'Access denied by Security Guard.' };
+    }
+    if (!realSecCheck.allow) {
+      return { ok: false, formatted: realSecCheck.reason || 'Access denied by Security Guard.' };
     }
     const canonicalRel = this._resolveCanonicalRel(ws, relPath);
     let entry = ws.files.get(canonicalRel);

@@ -192,6 +192,7 @@ export function formatTriageEmbedInput(text, kind = 'query', model = '') {
  * @returns {Record<string, Float32Array>}
  */
 export function buildClassCentroids(items = []) {
+  if (!Array.isArray(items)) return {};
   const sums = new Map();
   const counts = new Map();
   for (const item of items) {
@@ -375,12 +376,13 @@ export function loadSemanticTriageStore(embedModel = '', { cacheDir = '', forceR
  * Embeds all SEMANTIC_TRIAGE_PROTOTYPES via local Ollama /api/embed and persists the store atomically.
  * @param {object} [opts={}]
  */
-export async function warmSemanticTriagePrototypes({
-  cfgOverride = null,
-  cacheDir = '',
-  timeoutMs = 15000,
-  httpFn = null,
-} = {}) {
+export async function warmSemanticTriagePrototypes(rawOpts = {}) {
+  const {
+    cfgOverride = null,
+    cacheDir = '',
+    timeoutMs = 15000,
+    httpFn = null,
+  } = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
   if (!httpFn && (!cfg.gpuEnabled || !cfg.gpuSemanticSearch)) {
     return { ok: false, error: 'GPU semantic search disabled' };

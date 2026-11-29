@@ -16,7 +16,34 @@ const DEFAULT_REPO_ROOT = path.resolve(__dirname, '..');
 
 const STYLES_PLACEHOLDER = '/*__PANEL_STYLES__*/';
 const SCRIPT_PLACEHOLDER = '/*__PANEL_SCRIPT__*/';
+const CSP_PLACEHOLDER = '/*__PANEL_CSP__*/';
 const INLINE_HANDLER_ATTR_RE = /<[a-z][^>]*\s+on[a-z]{2,24}\s*=/i;
+
+export function buildPanelCspHeader(scriptSha256 = '') {
+  const scriptSrc = scriptSha256
+    ? `script-src 'self' 'sha256-${scriptSha256}'`
+    : "script-src 'self'";
+  return `default-src 'self'; ${scriptSrc}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'`;
+}
+
+export function extractOrBuildPanelCsp(html = '') {
+  const text = typeof html === 'string' ? html : '';
+  const metaMatch = /<meta\s+http-equiv=(["'])Content-Security-Policy\1\s+content=(["'])((?:(?!\2)[\s\S])+)\2/i.exec(text);
+  if (metaMatch && metaMatch[3] && !metaMatch[3].includes(CSP_PLACEHOLDER)) {
+    return metaMatch[3];
+  }
+  const hashes = [];
+  const inlineScriptRe = /<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi;
+  let m;
+  while ((m = inlineScriptRe.exec(text)) !== null) {
+    if (m[1]) {
+      const h = crypto.createHash('sha256').update(m[1], 'utf8').digest('base64');
+      hashes.push(`'sha256-${h}'`);
+    }
+  }
+  const scriptSrc = hashes.length > 0 ? `script-src 'self' ${hashes.join(' ')}` : "script-src 'self'";
+  return `default-src 'self'; ${scriptSrc}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'`;
+}
 
 /**
  * Compiles modular `sidecars/panel/ui-src` assets into `sidecars/panel/ui.html`.
@@ -81,9 +108,13 @@ export function buildPanelUi(opts = {}) {
   // Validate compiled JS syntax & CSP hygiene before emitting ui.html
   new vm.Script(combinedScript, { filename: 'sidecars/panel/ui.html' });
 
-  const compiled = template.replace(/\/\*__PANEL_(?:STYLES|SCRIPT)__\*\//g, (tok) =>
+  const withAssets = template.replace(/\/\*__PANEL_(?:STYLES|SCRIPT)__\*\//g, (tok) =>
     tok === STYLES_PLACEHOLDER ? styles : combinedScript
   );
+  const cspHeader = extractOrBuildPanelCsp(withAssets);
+  const compiled = withAssets.includes(CSP_PLACEHOLDER)
+    ? withAssets.replace(CSP_PLACEHOLDER, () => cspHeader)
+    : withAssets;
 
   const existing = fs.existsSync(outPath) ? fs.readFileSync(outPath, 'utf8').replace(/\r\n/g, '\n') : '';
   const changed = existing !== compiled;

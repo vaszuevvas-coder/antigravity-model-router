@@ -7,7 +7,7 @@
 
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { delimiter, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -222,8 +222,25 @@ function resolveNodeModuleBinScript(startDir, pkgName, binName = '') {
           binRel = pkg.bin[binName] || pkg.bin[pkgName] || Object.values(pkg.bin)[0] || '';
         }
         if (binRel) {
-          const fullBin = resolve(pkgDir, binRel);
-          if (existsSync(fullBin)) return fullBin;
+          const absPkgDir = resolve(pkgDir);
+          const fullBin = resolve(absPkgDir, binRel);
+          const relBin = relative(absPkgDir, fullBin);
+          if (!relBin || relBin.startsWith('..') || isAbsolute(relBin)) {
+            return '';
+          }
+          if (existsSync(fullBin)) {
+            try {
+              const realPkg = realpathSync(absPkgDir);
+              const realBin = realpathSync(fullBin);
+              const realRel = relative(realPkg, realBin);
+              if (!realRel || realRel.startsWith('..') || isAbsolute(realRel)) {
+                return '';
+              }
+              return realBin;
+            } catch {
+              return '';
+            }
+          }
         }
       } catch {}
     }
@@ -564,19 +581,24 @@ class LspSession {
     this.initPromise = (async () => {
       let spawnedProc = null;
       try {
-        const useWinCmd =
-          process.platform === 'win32' &&
-          Boolean(this.serverCmd.shell) &&
-          !/[&|<>^%\r\n]/.test(String(this.serverCmd.command || ''));
+        const rawCmd = String(this.serverCmd.command || '');
+        const rawArgs = Array.isArray(this.serverCmd.args) ? this.serverCmd.args : [];
+        const hasWinShell = process.platform === 'win32' && Boolean(this.serverCmd.shell);
+        const batBadButRe = /[&|<>^%\r\n"!]|\\$/;
+        if (hasWinShell && (batBadButRe.test(rawCmd) || rawArgs.some((a) => batBadButRe.test(String(a ?? ''))))) {
+          this.initPromise = null;
+          return false;
+        }
+        const useWinCmd = hasWinShell;
         const spawnBin = useWinCmd ? (process.env.ComSpec || 'cmd.exe') : this.serverCmd.command;
         const spawnArgs = useWinCmd
-          ? ['/d', '/s', '/c', `"${[this.serverCmd.command, ...(this.serverCmd.args || [])].map((a) => `"${String(a).replace(/"/g, '""')}"`).join(' ')}"`]
-          : (this.serverCmd.args || []);
+          ? ['/d', '/s', '/c', `"${[rawCmd, ...rawArgs].map((a) => `"${String(a).replace(/"/g, '""')}"`).join(' ')}"`]
+          : rawArgs;
         const proc = this.spawnFn(spawnBin, spawnArgs, {
           cwd: this.wsRoot,
           stdio: ['pipe', 'pipe', 'pipe'],
           windowsHide: true,
-          shell: useWinCmd ? false : Boolean(this.serverCmd.shell),
+          shell: process.platform === 'win32' ? false : Boolean(this.serverCmd.shell),
           windowsVerbatimArguments: useWinCmd,
           env: { ...process.env, ...(this.serverCmd.env || {}) },
         });
@@ -1251,3 +1273,4 @@ export class LspBridgeManager {
 }
 
 export const lspBridge = new LspBridgeManager();
+export { LspSession, resolveNodeModuleBinScript };

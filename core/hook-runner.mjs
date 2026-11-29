@@ -61,7 +61,7 @@ function extractToolArgs(payload = {}) {
 }
 
 function extractFilePath(args = {}) {
-  return String(args?.Path || args?.TargetFile || args?.path || args?.filePath || '');
+  return String(args?.Path || args?.TargetFile || args?.AbsolutePath || args?.TargetPath || args?.path || args?.filePath || '');
 }
 
 function resolvePrefixStabilityConvoId(payload = {}, swarmCtx = null) {
@@ -491,6 +491,7 @@ export function applyHookProfileOverrides(rawState = {}, env = process.env) {
       ...base,
       hookProfile: 'strict',
       securityGuard: true,
+      securityMode: base.securityMode === 'audit_only' ? 'audit_only' : 'strict',
       configProtection: true,
       selfVerify: true,
       cascadeVerify: true,
@@ -2553,54 +2554,140 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
     return { decision: 'allow' };
   }
 
+  const effectiveSecurityMode = state.securityMode === 'audit_only'
+    ? 'audit_only'
+    : (state.securityMode === 'strict' ? 'strict' : 'balanced');
+  const activeSecGuard = Object.hasOwn(args?._runtimeOverrides || {}, 'securityGuard')
+    ? args._runtimeOverrides.securityGuard
+    : securityGuard;
+
   // 0a. Проверка безопасности команд терминала и RTK-фильтра (run_command)
   if (toolName === 'run_command') {
     recordReadBatchActivity({ convoId: convoKey, toolName });
-    if (state.securityGuard !== false && securityGuard?.checkCommandSecurity) {
-      try {
-        const cmdLine = args.CommandLine || args.command || args.cmd || '';
-        const secCmd = securityGuard.checkCommandSecurity({ commandLine: cmdLine, workspaceRoot: wsPath });
-        if (secCmd && secCmd.allow === false) {
-          return { decision: 'deny', reason: secCmd.reason };
+    if (state.securityGuard !== false) {
+      if (!activeSecGuard?.checkCommandSecurity) {
+        if (effectiveSecurityMode === 'audit_only') {
+          appendDebugLog({
+            level: 'warn',
+            source: 'security-guard',
+            event: 'PreToolUse:audit_only',
+            message: 'Command security module unavailable',
+            meta: { toolName },
+          }, { state, pluginRoot: PLUGIN_ROOT });
+        } else {
+          return { decision: 'deny', reason: '🔒 [Security Guard · Fail-Closed] Command security module is unavailable.' };
         }
-      } catch (err) {
-        console.error('[hook] securityGuard.checkCommandSecurity failed in PreToolUse:', err);
+      } else {
+        try {
+          const cmdLine = args.CommandLine || args.command || args.cmd || '';
+          const secCmd = activeSecGuard.checkCommandSecurity({ commandLine: cmdLine, workspaceRoot: wsPath });
+          if (secCmd && secCmd.allow === false) {
+            if (effectiveSecurityMode === 'audit_only') {
+              appendDebugLog({
+                level: 'warn',
+                source: 'security-guard',
+                event: 'PreToolUse:audit_only',
+                message: secCmd.reason || 'Command blocked in audit_only',
+                meta: { toolName, category: secCmd.category || '' },
+              }, { state, pluginRoot: PLUGIN_ROOT });
+            } else {
+              return { decision: 'deny', reason: secCmd.reason };
+            }
+          }
+        } catch (err) {
+          console.error('[hook] securityGuard.checkCommandSecurity failed in PreToolUse:', err);
+          if (effectiveSecurityMode === 'audit_only') {
+            appendDebugLog({
+              level: 'warn',
+              source: 'security-guard',
+              event: 'PreToolUse:audit_only',
+              message: err?.message || String(err),
+              meta: { toolName },
+            }, { state, pluginRoot: PLUGIN_ROOT });
+          } else {
+            return { decision: 'deny', reason: '🔒 [Security Guard · Fail-Closed] Command security check failed with internal error.' };
+          }
+        }
       }
     }
     return { decision: 'allow' };
   }
 
   // 0b. Проверка безопасности доступа к секретным файлам (.env, ключи, .agentignore) и конфигам линтеров (Config Protection)
-  if (state.securityGuard !== false && filePath && securityGuard?.checkFileSecurity) {
-    try {
-      let lastTurnPrompt = extractUserInput(payload);
-      const isEditTool = toolName === 'edit_file' || toolName === 'write_file';
-      if (!lastTurnPrompt && isEditTool && state.configProtection !== false) {
-        try {
-          const turnFile = join(getCacheDir(), 'pre-invocation-turn.json');
-          if (existsSync(turnFile)) {
-            const cachedTurns = safeReadJsonSync(turnFile, () => ({ turns: {} }), { selfHeal: false });
-            const prev = cachedTurns?.turns && Object.hasOwn(cachedTurns.turns, convoKey)
-              ? cachedTurns.turns[convoKey]
-              : null;
-            if (prev && typeof prev.lastUserPrompt === 'string') {
-              lastTurnPrompt = prev.lastUserPrompt;
+  const isFileSecurityTool =
+    toolName === 'read_file' ||
+    toolName === 'edit_file' ||
+    toolName === 'write_file' ||
+    Boolean(filePath);
+  if (state.securityGuard !== false && isFileSecurityTool) {
+    if (!activeSecGuard?.checkFileSecurity) {
+      if (effectiveSecurityMode === 'audit_only') {
+        appendDebugLog({
+          level: 'warn',
+          source: 'security-guard',
+          event: 'PreToolUse:audit_only',
+          message: 'File security module unavailable',
+          meta: { toolName, filePath },
+        }, { state, pluginRoot: PLUGIN_ROOT });
+      } else {
+        return { decision: 'deny', reason: '🔒 [Security Guard · Fail-Closed] File security module is unavailable.' };
+      }
+    } else if (filePath) {
+      try {
+        let lastTurnPrompt = extractUserInput(payload);
+        const isEditTool = toolName === 'edit_file' || toolName === 'write_file';
+        if (!lastTurnPrompt && isEditTool && state.configProtection !== false) {
+          try {
+            const turnFile = join(getCacheDir(), 'pre-invocation-turn.json');
+            if (existsSync(turnFile)) {
+              const cachedTurns = safeReadJsonSync(turnFile, () => ({ turns: {} }), { selfHeal: false });
+              const prev = cachedTurns?.turns && Object.hasOwn(cachedTurns.turns, convoKey)
+                ? cachedTurns.turns[convoKey]
+                : null;
+              if (prev && typeof prev.lastUserPrompt === 'string') {
+                lastTurnPrompt = prev.lastUserPrompt;
+              }
             }
+          } catch {}
+        }
+        const secFile = activeSecGuard.checkFileSecurity({
+          filePath,
+          workspaceRoot: wsPath,
+          toolName,
+          configProtection: state.configProtection !== false,
+          securityMode: effectiveSecurityMode,
+          allowedExtraRoots: Array.isArray(state.federatedWorkspaces) ? state.federatedWorkspaces : [],
+          newContent: String(args?.Content ?? args?.Replacement ?? ''),
+          targetContent: String(args?.Target ?? ''),
+          userPrompt: lastTurnPrompt,
+        });
+        if (secFile && secFile.allow === false) {
+          if (effectiveSecurityMode === 'audit_only') {
+            appendDebugLog({
+              level: 'warn',
+              source: 'security-guard',
+              event: 'PreToolUse:audit_only',
+              message: secFile.reason || 'File access blocked in audit_only',
+              meta: { toolName, filePath, category: secFile.category || '' },
+            }, { state, pluginRoot: PLUGIN_ROOT });
+          } else {
+            return { decision: 'deny', reason: secFile.reason };
           }
-        } catch {}
+        }
+      } catch (err) {
+        console.error('[hook] securityGuard.checkFileSecurity failed in PreToolUse:', err);
+        if (effectiveSecurityMode === 'audit_only') {
+          appendDebugLog({
+            level: 'warn',
+            source: 'security-guard',
+            event: 'PreToolUse:audit_only',
+            message: err?.message || String(err),
+            meta: { toolName, filePath },
+          }, { state, pluginRoot: PLUGIN_ROOT });
+        } else {
+          return { decision: 'deny', reason: '🔒 [Security Guard · Fail-Closed] File security check failed with internal error.' };
+        }
       }
-      const secFile = securityGuard.checkFileSecurity({
-        filePath,
-        workspaceRoot: wsPath,
-        toolName,
-        configProtection: state.configProtection !== false,
-        userPrompt: lastTurnPrompt,
-      });
-      if (secFile && secFile.allow === false) {
-        return { decision: 'deny', reason: secFile.reason };
-      }
-    } catch (err) {
-      console.error('[hook] securityGuard.checkFileSecurity failed in PreToolUse:', err);
     }
   }
 
@@ -2757,7 +2844,10 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
       const preBuf = readFileSync(absPath);
       if (preBuf.length > 0 && preBuf.length <= MAX_PRE_EDIT_SNAPSHOT_BYTES && !preBuf.subarray(0, 512).includes(0)) {
         const snapKey = resolve(absPath).toLowerCase();
-        const preText = preBuf.toString('utf8');
+        const rawPreText = preBuf.toString('utf8');
+        const preText = securityGuard?.redactSecretsInText
+          ? securityGuard.redactSecretsInText(rawPreText)
+          : rawPreText;
         updateJsonAtomicSync(getPreEditSnapshotFile(), () => ({ entries: {} }), (st) => {
           const prev = st?.entries && typeof st.entries === 'object' ? { ...st.entries } : {};
           prev[snapKey] = { text: preText, ts: Date.now() };
@@ -4143,7 +4233,9 @@ if (isMain) {
     }, { pluginRoot: PLUGIN_ROOT });
     console.error('[hook] Critical error in hook-runner:', err);
     const fallbackOut = eventName === 'PreToolUse'
-      ? JSON.stringify({ decision: 'allow' })
+      ? (process.env.TUNNEL_SECURITY_FAIL_OPEN === '1'
+          ? JSON.stringify({ decision: 'allow' })
+          : JSON.stringify({ decision: 'deny', reason: '🔒 [Security Guard · Fail-Closed] Critical error in PreToolUse hook runner.' }))
       : JSON.stringify({});
     const safetyTimer = setTimeout(() => process.exit(0), 250);
     if (typeof safetyTimer.unref === 'function') safetyTimer.unref();

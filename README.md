@@ -136,7 +136,7 @@ antigravity-model-router/
 ├── core/                      # 59 core / 71 total ESM modules (gpu/, progress/, ram/)
 ├── sidecars/panel/            # 7-tab Crimson Rail Control Panel & Project Map
 ├── skills/                    # 15 built-in skills & deterministic scripts
-├── tests/                     # 79 automated test suites (node:test)
+├── tests/                     # 82 automated test suites (node:test)
 ├── docs/                      # Real engine media captures & interactive HTML5 demo
 └── rules/ / agents/           # Autopilot rules (AGENTS.md) & @verifier agent
 ```

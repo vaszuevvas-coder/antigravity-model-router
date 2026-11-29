@@ -5,7 +5,7 @@
  * позволяя мгновенно откатить повреждённые или ошибочно изменённые файлы.
  */
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +14,7 @@ import { resolveTunnelCacheDir } from './cache-dir.mjs';
 import { recordModelOutcome } from './bayesian-router.mjs';
 import { recordPitfall } from './pitfall-ledger.mjs';
 import { invalidateReadCacheForFile } from './read-dedup.mjs';
+import { redactSecretsInText } from './security-guard.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..');
@@ -285,7 +286,7 @@ export function createShadowCheckpoint(params = {}) {
           if (preSizeBytes <= 256 * 1024) {
             try {
               const text = readFileSync(absPath, 'utf8');
-              preBeforePreview = text.slice(0, 400);
+              preBeforePreview = redactSecretsInText(text.slice(0, 400));
               preBeforeLines = text ? text.split(/\r?\n/).length : 0;
             } catch {}
           }
@@ -595,10 +596,22 @@ export function rollbackCheckpoint(checkpointId = 'latest', workspaceRoot = '', 
             return { ok: false, error: isEn ? `Snapshot file ${checkpoint.id}.bak is missing` : `Файл снимка ${checkpoint.id}.bak отсутствует` };
           }
           mkdirSync(dirname(checkpoint.filePath), { recursive: true });
+          try {
+            if (lstatSync(checkpoint.filePath).isSymbolicLink()) {
+              unlinkWithRetrySync(checkpoint.filePath);
+            }
+          } catch {}
           copyFileWithRetrySync(bakPath, checkpoint.filePath);
         } else {
-          // Если файл был создан с нуля инструментом — аккуратно удаляем его
-          if (existsSync(checkpoint.filePath)) {
+          // Если файл был создан с нуля инструментом — аккуратно удаляем его (включая битые симлинки)
+          let targetExists = existsSync(checkpoint.filePath);
+          if (!targetExists) {
+            try {
+              lstatSync(checkpoint.filePath);
+              targetExists = true;
+            } catch {}
+          }
+          if (targetExists) {
             unlinkWithRetrySync(checkpoint.filePath);
           }
         }
@@ -931,10 +944,22 @@ export function rollbackTurn(turnId = 'latest', workspaceRoot = '', opts = {}) {
           if (cp.existed) {
             const bakPath = join(checkpointsDir, `${cp.id}.bak`);
             mkdirSync(dirname(cp.filePath), { recursive: true });
+            try {
+              if (lstatSync(cp.filePath).isSymbolicLink()) {
+                unlinkWithRetrySync(cp.filePath);
+              }
+            } catch {}
             copyFileWithRetrySync(bakPath, cp.filePath);
             restoredFiles.push(cp.filePath);
           } else {
-            if (existsSync(cp.filePath)) {
+            let targetExists = existsSync(cp.filePath);
+            if (!targetExists) {
+              try {
+                lstatSync(cp.filePath);
+                targetExists = true;
+              } catch {}
+            }
+            if (targetExists) {
               unlinkWithRetrySync(cp.filePath);
             }
             deletedFiles.push(cp.filePath);

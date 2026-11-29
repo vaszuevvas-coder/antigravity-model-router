@@ -10,6 +10,7 @@
 
 import { extractDeterministicFactTable } from './cpu-sbfl-healer.mjs';
 import { expandQueryBilingualStems } from './cpu-reranker.mjs';
+import { redactSecretsInText } from './security-guard.mjs';
 
 const DEFAULT_SLAB_SIZE_BYTES = 16 * 1024 * 1024;
 const MIN_SLAB_SIZE_BYTES = 1024;
@@ -708,7 +709,7 @@ export class EpisodicRepairIndex {
     let archivedCount = 0;
 
     for (const line of candidateLines) {
-      const rec = this._buildFactRecord(line);
+      const rec = this._buildFactRecord(redactSecretsInText(line));
       if (!rec || existingTexts.has(rec.text)) continue;
       existingTexts.add(rec.text);
       bucket.push(rec);

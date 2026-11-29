@@ -242,7 +242,9 @@ export function writeAllowListFile(allowPath = '', findings = []) {
  * @param {Map<string, string[]>} [params.adjMap] Resolved file-to-file directed import graph
  * @param {object} [params.thresholds] Optional threshold overrides
  */
-export function runDeslopLint({ fileResults = [], adjMap = new Map(), thresholds = {} } = {}) {
+export function runDeslopLint(rawParams = {}) {
+  const { fileResults = [], adjMap = new Map(), thresholds = {} } =
+    rawParams && typeof rawParams === 'object' ? rawParams : {};
   const cfg = { ...DEFAULT_DESLOP_THRESHOLDS, ...(thresholds && typeof thresholds === 'object' ? thresholds : {}) };
   const findings = [];
   const codeFiles = (Array.isArray(fileResults) ? fileResults : []).filter(

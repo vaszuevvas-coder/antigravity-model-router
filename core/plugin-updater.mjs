@@ -1051,8 +1051,16 @@ export function validateZipArchivePreExtract(zipPath) {
   }
   const fileSize = statSync(zipPath).size;
   if (fileSize < 22) {
-    return { ok: true, entryCount: 0 };
+    throw new Error('Invalid or truncated ZIP archive (too small)');
   }
+  const isUnsafeEntryPath = (name) => (
+    !name ||
+    name.includes('\0') ||
+    name.startsWith('/') ||
+    name.startsWith('\\') ||
+    /^[A-Za-z]:/.test(name) ||
+    name.split(/[\\/]/).includes('..')
+  );
   const fd = openSync(zipPath, 'r');
   try {
     const tailLen = Math.min(fileSize, 65557);
@@ -1071,41 +1079,62 @@ export function validateZipArchivePreExtract(zipPath) {
       }
     }
     if (eocdPos === -1) {
-      return { ok: true, entryCount: 0 };
+      throw new Error('Invalid ZIP archive: missing End of Central Directory');
     }
 
     const cdSize = tailBuf.readUInt32LE(eocdPos + 12);
     const cdOffset = tailBuf.readUInt32LE(eocdPos + 16);
     if (cdSize === 0xffffffff || cdOffset === 0xffffffff || cdOffset + cdSize > fileSize || cdSize > 32 * 1024 * 1024) {
-      return { ok: true, entryCount: 0 };
+      throw new Error('Invalid or unsupported ZIP Central Directory bounds');
     }
 
     const cdBuf = Buffer.allocUnsafe(cdSize);
     readSync(fd, cdBuf, 0, cdSize, cdOffset);
     let pos = 0;
     let entryCount = 0;
-    while (pos + 46 <= cdBuf.length) {
-      if (cdBuf.readUInt32LE(pos) !== 0x02014b50) break;
+    const lfhHeaderBuf = Buffer.allocUnsafe(30);
+    while (pos < cdBuf.length) {
+      if (pos + 46 > cdBuf.length || cdBuf.readUInt32LE(pos) !== 0x02014b50) {
+        throw new Error('Corrupted ZIP Central Directory entry');
+      }
       const versionMadeBy = cdBuf.readUInt16LE(pos + 4);
       const gpFlags = cdBuf.readUInt16LE(pos + 8);
       const nameLen = cdBuf.readUInt16LE(pos + 28);
       const extraLen = cdBuf.readUInt16LE(pos + 30);
       const commentLen = cdBuf.readUInt16LE(pos + 32);
       const externalAttrs = cdBuf.readUInt32LE(pos + 38);
+      const localHeaderOffset = cdBuf.readUInt32LE(pos + 42);
       const recEnd = pos + 46 + nameLen + extraLen + commentLen;
-      if (recEnd > cdBuf.length) break;
+      if (recEnd > cdBuf.length) {
+        throw new Error('Truncated ZIP Central Directory entry');
+      }
 
-      const entryName = cdBuf.subarray(pos + 46, pos + 46 + nameLen).toString((gpFlags & 0x0800) ? 'utf8' : 'latin1');
-      if (
-        !entryName ||
-        entryName.includes('\0') ||
-        entryName.startsWith('/') ||
-        entryName.startsWith('\\') ||
-        /^[A-Za-z]:/.test(entryName) ||
-        entryName.split(/[\\/]/).includes('..')
-      ) {
+      const encoding = (gpFlags & 0x0800) ? 'utf8' : 'latin1';
+      const entryName = cdBuf.subarray(pos + 46, pos + 46 + nameLen).toString(encoding);
+      if (isUnsafeEntryPath(entryName)) {
         throw new Error(`Unsafe archive entry path: ${entryName}`);
       }
+      if (localHeaderOffset + 30 > fileSize) {
+        throw new Error(`Invalid ZIP Local File Header offset for entry: ${entryName}`);
+      }
+      readSync(fd, lfhHeaderBuf, 0, 30, localHeaderOffset);
+      if (lfhHeaderBuf.readUInt32LE(0) !== 0x04034b50) {
+        throw new Error(`Corrupted ZIP Local File Header signature for entry: ${entryName}`);
+      }
+      const lfhFlags = lfhHeaderBuf.readUInt16LE(6);
+      const lfhNameLen = lfhHeaderBuf.readUInt16LE(26);
+      if (localHeaderOffset + 30 + lfhNameLen > fileSize) {
+        throw new Error(`Truncated ZIP Local File Header name for entry: ${entryName}`);
+      }
+      const lfhNameBuf = Buffer.allocUnsafe(lfhNameLen);
+      if (lfhNameLen > 0) {
+        readSync(fd, lfhNameBuf, 0, lfhNameLen, localHeaderOffset + 30);
+      }
+      const lfhName = lfhNameBuf.toString((lfhFlags & 0x0800) ? 'utf8' : 'latin1');
+      if (isUnsafeEntryPath(lfhName) || lfhName !== entryName) {
+        throw new Error(`Unsafe or mismatched ZIP Local File Header path: ${lfhName}`);
+      }
+
       const hostOs = versionMadeBy >>> 8;
       const unixAttrs = externalAttrs >>> 16;
       const unixFileType = unixAttrs & 0o170000;
@@ -1114,6 +1143,9 @@ export function validateZipArchivePreExtract(zipPath) {
       }
       entryCount += 1;
       pos = recEnd;
+    }
+    if (entryCount === 0) {
+      throw new Error('Update ZIP archive contains zero entries');
     }
     return { ok: true, entryCount };
   } finally {

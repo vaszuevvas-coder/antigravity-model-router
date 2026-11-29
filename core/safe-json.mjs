@@ -339,6 +339,14 @@ export function withFileLockSync(targetPath, fn, options = {}) {
   }
 }
 
+const PROTO_SAFE_REVIVER = (key, value) => (key === '__proto__' ? undefined : value);
+
+function parseJsonProtoSafe(rawText) {
+  return rawText.includes('__proto__')
+    ? JSON.parse(rawText, PROTO_SAFE_REVIVER)
+    : JSON.parse(rawText);
+}
+
 /**
  * Разрешает значение по умолчанию (вызывает фабрику или клонирует объект).
  * @param {any} factory
@@ -425,7 +433,7 @@ export function safeReadJsonSync(filePath, defaultFactory, options = {}) {
       const cleaned = stripUtf8Bom(raw);
       if (cleaned.trim()) {
         try {
-          const parsed = JSON.parse(cleaned);
+          const parsed = parseJsonProtoSafe(cleaned);
           return coerceParsedWithDefault(parsed, defaultFactory);
         } catch {
           // Possible torn write from a concurrent non-locked writer — retry before healing
@@ -507,7 +515,7 @@ export function safeReadJsonSync(filePath, defaultFactory, options = {}) {
         const latestCleaned = stripUtf8Bom(latestRaw);
         if (latestCleaned.trim()) {
           try {
-            const parsed = JSON.parse(latestCleaned);
+            const parsed = parseJsonProtoSafe(latestCleaned);
             return coerceParsedWithDefault(parsed, defaultFactory);
           } catch {
             // Confirmed corrupted JSON under lock — proceed to self-heal

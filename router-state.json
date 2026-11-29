@@ -75,6 +75,7 @@
   "configProtection": true,
   "completionGates": true,
   "hookProfile": "standard",
+  "securityMode": "balanced",
   "ramCacheEnabled": true,
   "ramMaxBudgetMb": 4096,
   "ramAutoWarmOnSessionStart": true,

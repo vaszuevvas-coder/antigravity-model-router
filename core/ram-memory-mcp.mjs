@@ -49,6 +49,7 @@ import { buildProjectGraphPayload, buildFileSymbolGraphPayload, aggregateSemanti
 import { knowledgeHub } from './sqlite-knowledge-hub.mjs';
 import { runAutomatedGitBisect } from './runtime-wiretap.mjs';
 import { runSemanticMutationGuard } from './cpu-mutation-guard.mjs';
+import { redactSecretsInText } from './security-guard.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..');
@@ -56,7 +57,8 @@ const getCacheDir = () => resolveTunnelCacheDir(PLUGIN_ROOT);
 const STATE_FILE = join(PLUGIN_ROOT, 'router-state.json');
 const getDaemonInfoFile = () => join(getCacheDir(), 'ram-daemon.json');
 const SENTINEL_MODULE_PATH = join(__dirname, 'background-sentinel.mjs');
-const MAX_HTTP_BODY_BYTES = 8 * 1024 * 1024;
+const MAX_HTTP_BODY_BYTES = 32 * 1024 * 1024;
+const MAX_STDIO_BUFFER_BYTES = 32 * 1024 * 1024;
 const PAYLOAD_TOO_LARGE = Symbol('PAYLOAD_TOO_LARGE');
 
 try {
@@ -505,14 +507,14 @@ function fallbackArchiveCompactionFacts({ convoId = 'default', wsPath = '', rawT
   const prev = fallbackRepairMap.get(bucketKey) || [];
   const seen = new Set(prev.map((x) => x.text));
   const candidates = [];
-  const textStr = typeof rawText === 'string' ? rawText : '';
+  const textStr = typeof rawText === 'string' ? redactSecretsInText(rawText) : '';
   for (const line of textStr.split(/\r?\n/)) {
     const clean = line.replace(/^[-*#>\s]+/, '').trim();
     if (clean.length >= 6 && !/^```/.test(clean)) candidates.push(clean);
   }
   if (Array.isArray(steps)) {
     for (const st of steps) {
-      const content = typeof st?.content === 'string' ? st.content.trim() : '';
+      const content = typeof st?.content === 'string' ? redactSecretsInText(st.content).trim() : '';
       if (content.length >= 8) candidates.push(content.slice(0, 180));
     }
   }
@@ -704,7 +706,7 @@ function readHttpJson(req, res) {
       if (totalBytes > MAX_HTTP_BODY_BYTES) {
         if (res && !res.headersSent) {
           res.writeHead(413, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ ok: false, error: 'Payload too large (max 8MB)' }));
+          res.end(JSON.stringify({ ok: false, error: 'Payload too large (max 32MB)' }));
         }
         try { req.destroy(); } catch {}
         finish(PAYLOAD_TOO_LARGE);
@@ -1561,8 +1563,53 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
   return { status: 404, body: { ok: false, error: 'Not found' } };
 }
 
+function isAllowedIpcLoopbackHostHeader(rawHost = '') {
+  const hostStr = String(rawHost || '').trim();
+  if (!hostStr) return true;
+  let hostname = '';
+  if (hostStr.startsWith('[')) {
+    const closeIdx = hostStr.indexOf(']');
+    if (closeIdx === -1) return false;
+    hostname = hostStr.slice(0, closeIdx + 1).toLowerCase();
+  } else {
+    const parts = hostStr.split(':');
+    if (parts.length > 2) return false;
+    hostname = parts[0].toLowerCase();
+  }
+  return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1' || hostname === '[::1]';
+}
+
+function isAllowedIpcOriginHeader(rawOrigin = '') {
+  const originStr = String(rawOrigin || '').trim();
+  if (!originStr) return true;
+  if (originStr.toLowerCase() === 'null') return false;
+  try {
+    const u = new URL(originStr);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    const h = u.hostname.toLowerCase();
+    return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
 export async function handleIpcHttpRequest(req, res, opts = {}) {
-  if (!opts.skipAuth && !isValidIpcToken(req.headers['x-ram-token'])) {
+  const headers = req?.headers && typeof req.headers === 'object' ? req.headers : {};
+  if (!isAllowedIpcLoopbackHostHeader(headers.host) || !isAllowedIpcOriginHeader(headers.origin)) {
+    res.writeHead(403, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: false, error: 'Forbidden host or origin' }));
+    return;
+  }
+
+  const rawContentLen = Number(headers['content-length']);
+  if (Number.isFinite(rawContentLen) && rawContentLen > MAX_HTTP_BODY_BYTES) {
+    res.writeHead(413, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: false, error: 'Payload too large (max 32MB)' }));
+    try { req.destroy?.(); } catch {}
+    return;
+  }
+
+  if (!opts.skipAuth && !isValidIpcToken(headers['x-ram-token'])) {
     res.writeHead(401, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: false, error: 'Unauthorized' }));
     return;
@@ -2529,8 +2576,26 @@ function handleJsonRpcRequest(req) {
 // --- Dual-mode Stdio Parser (supports newline-delimited JSON, JSON-RPC batches & Content-Length framing) ---
 let inputBuf = Buffer.alloc(0);
 
+export function feedStdioChunkForTest(chunk) {
+  const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk || ''), 'utf8');
+  if (inputBuf.length + buf.length > MAX_STDIO_BUFFER_BYTES) {
+    inputBuf = Buffer.alloc(0);
+    return { ok: false, error: 'stdio_buffer_limit_exceeded' };
+  }
+  inputBuf = Buffer.concat([inputBuf, buf]);
+  return drainInputBuffer();
+}
+
+export function resetStdioInputBufferForTest() {
+  inputBuf = Buffer.alloc(0);
+}
+
 function drainInputBuffer() {
   while (inputBuf.length > 0) {
+    if (inputBuf.length > MAX_STDIO_BUFFER_BYTES) {
+      inputBuf = Buffer.alloc(0);
+      return { ok: false, error: 'stdio_buffer_limit_exceeded' };
+    }
     // Strip leading whitespace / tabs / newlines before checking framing
     let start = 0;
     while (
@@ -2555,7 +2620,13 @@ function drainInputBuffer() {
         headerEnd = lfEnd;
         sepLen = 2;
       }
-      if (headerEnd === -1) break;
+      if (headerEnd === -1) {
+        if (inputBuf.length > 16384) {
+          inputBuf = Buffer.alloc(0);
+          return { ok: false, error: 'stdio_header_limit_exceeded' };
+        }
+        break;
+      }
       const headerStr = inputBuf.subarray(0, headerEnd).toString('ascii');
       const m = headerStr.match(/content-length:\s*(\d+)/i);
       if (!m) {
@@ -2563,6 +2634,10 @@ function drainInputBuffer() {
         continue;
       }
       const len = Number(m[1]);
+      if (!Number.isSafeInteger(len) || len < 0 || len > MAX_STDIO_BUFFER_BYTES) {
+        inputBuf = Buffer.alloc(0);
+        return { ok: false, error: 'stdio_content_length_exceeded' };
+      }
       const msgStart = headerEnd + sepLen;
       if (inputBuf.length < msgStart + len) break;
       const bodyStr = inputBuf.subarray(msgStart, msgStart + len).toString('utf8');
@@ -2572,7 +2647,13 @@ function drainInputBuffer() {
       } catch {}
     } else {
       const nlIdx = inputBuf.indexOf(10);
-      if (nlIdx === -1) break;
+      if (nlIdx === -1) {
+        if (inputBuf.length > MAX_STDIO_BUFFER_BYTES) {
+          inputBuf = Buffer.alloc(0);
+          return { ok: false, error: 'stdio_line_limit_exceeded' };
+        }
+        break;
+      }
       const lineStr = inputBuf.subarray(0, nlIdx).toString('utf8').trim();
       inputBuf = nlIdx + 1 >= inputBuf.length ? Buffer.alloc(0) : inputBuf.subarray(nlIdx + 1);
       if (!lineStr) continue;
@@ -2581,6 +2662,7 @@ function drainInputBuffer() {
       } catch {}
     }
   }
+  return { ok: true };
 }
 
 const isMainEntry = (() => {
@@ -2611,7 +2693,12 @@ if (isMainEntry) {
   };
 
   process.stdin.on('data', (chunk) => {
-    inputBuf = Buffer.concat([inputBuf, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)]);
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    if (inputBuf.length + buf.length > MAX_STDIO_BUFFER_BYTES) {
+      inputBuf = Buffer.alloc(0);
+      return;
+    }
+    inputBuf = Buffer.concat([inputBuf, buf]);
     drainInputBuffer();
   });
 

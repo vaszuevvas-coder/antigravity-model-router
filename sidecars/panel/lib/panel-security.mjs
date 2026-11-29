@@ -220,6 +220,7 @@ export function validateRequestOrigin(req, options = {}) {
     if (!rawReferer) {
       if (isPost) return hasValidPanelHdr || hasSidecarAuth;
       if (secFetchSite === 'cross-site' && !hasValidPanelHdr && !hasSidecarAuth) return false;
+      if (options.enforceGetOrigin && secFetchSite === 'same-site' && !hasValidPanelHdr && !hasSidecarAuth) return false;
       return true;
     }
     try {

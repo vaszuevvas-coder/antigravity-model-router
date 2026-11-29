@@ -7,7 +7,7 @@
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { maskTerminalOutput } from './obs-masker.mjs';
@@ -147,7 +147,7 @@ function extractTopLocalFrame(wsRoot = '', cleanError = '') {
       const mark = ln === top.line ? '>' : ' ';
       out.push(`${mark} ${String(ln).padStart(4, ' ')} | ${fileLines[ln - 1]}`);
     }
-    codeFrame = out.join('\n');
+    codeFrame = redactSecretsInText(out.join('\n'));
   } catch {}
   return { file: top.relPath, line: top.line, codeFrame };
 }
@@ -373,6 +373,48 @@ function validateSafeGitRef(ref = '') {
   return s;
 }
 
+function resolveWinBisectExecutable(bin, cwd = '') {
+  if (process.platform !== 'win32' || !bin) return '';
+  const hasSep = bin.includes('/') || bin.includes('\\');
+  const pathext = String(process.env.PATHEXT || '.EXE;.COM;.BAT;.CMD')
+    .split(';')
+    .map((e) => e.trim())
+    .filter(Boolean);
+  const hasKnownExt = /\.[a-z0-9]{1,8}$/i.test(bin);
+  const tryCandidate = (cand) => {
+    try {
+      if (existsSync(cand) && statSync(cand).isFile()) return cand;
+    } catch {}
+    return '';
+  };
+  const checkWithExts = (basePath) => {
+    if (hasKnownExt) {
+      const hit = tryCandidate(basePath);
+      if (hit) return hit;
+    }
+    for (const ext of pathext) {
+      const hit = tryCandidate(basePath + ext);
+      if (hit) return hit;
+    }
+    return '';
+  };
+  if (hasSep) {
+    const abs = isAbsolute(bin) ? resolve(bin) : resolve(cwd || process.cwd(), bin);
+    return checkWithExts(abs);
+  }
+  const pathDirs = [
+    dirname(process.execPath),
+    ...String(process.env.PATH || '').split(';').map((d) => d.trim()).filter(Boolean),
+  ];
+  for (const dir of pathDirs) {
+    const hit = checkWithExts(join(dir, bin));
+    if (hit) return hit;
+  }
+  return '';
+}
+
+const BATBADBUT_BISECT_META_RE = /[&|<>^%\r\n"!]|\\$/;
+
 /**
  * Автоматически находит первый коммит-регрессию методом `git bisect` во временном detached worktree
  * без модификации основной рабочей директории.
@@ -477,16 +519,30 @@ export function runAutomatedGitBisect(opts = {}) {
       culpritCommit = startMatch[1];
     }
 
+    const resolvedWinBin = (process.platform === 'win32' && bin !== process.execPath)
+      ? (resolveWinBisectExecutable(bin, wtDir) || bin)
+      : bin;
+    const useWinComSpec =
+      process.platform === 'win32' &&
+      resolvedWinBin !== process.execPath &&
+      !/\.(?:exe|com)$/i.test(resolvedWinBin);
+    if (
+      useWinComSpec &&
+      (BATBADBUT_BISECT_META_RE.test(resolvedWinBin) || cmdArgs.some((a) => BATBADBUT_BISECT_META_RE.test(String(a ?? ''))))
+    ) {
+      return {
+        ok: false,
+        error: isEn
+          ? 'Unsafe shell metacharacters in Windows git bisect test command'
+          : 'Небезопасные метасимволы оболочки в тестовой команде git bisect для Windows',
+      };
+    }
+
     for (let i = 0; i < 16 && !culpritCommit; i++) {
       stepsRun += 1;
-      const useWinComSpec =
-        process.platform === 'win32' &&
-        bin !== process.execPath &&
-        !/\.(?:exe|com)$/i.test(bin) &&
-        !/[&|<>^%\r\n]/.test(bin);
-      const spawnBin = useWinComSpec ? (process.env.ComSpec || 'cmd.exe') : bin;
+      const spawnBin = useWinComSpec ? (process.env.ComSpec || 'cmd.exe') : resolvedWinBin;
       const spawnArgs = useWinComSpec
-        ? ['/d', '/s', '/c', `"${[bin, ...cmdArgs].map((a) => `"${String(a).replace(/"/g, '""')}"`).join(' ')}"`]
+        ? ['/d', '/s', '/c', `"${[resolvedWinBin, ...cmdArgs].map((a) => `"${String(a).replace(/"/g, '""')}"`).join(' ')}"`]
         : cmdArgs;
       const checkRun = spawnSync(spawnBin, spawnArgs, {
         cwd: wtDir,

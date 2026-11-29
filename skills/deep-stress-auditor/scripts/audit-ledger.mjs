@@ -254,12 +254,14 @@ function countLines(text = '') {
 }
 
 export function buildPendingBatches(ledger, options = {}) {
+  if (!ledger || typeof ledger !== 'object') return [];
+  const safeOpts = options && typeof options === 'object' ? options : {};
   const cfg = ledger?.config || {};
-  const claimTtlMs = positiveInt(options.claimTtlMs ?? cfg.claimTtlMs, 1800000);
-  const largeFileLines = positiveInt(options.largeFileLines ?? cfg.largeFileLines, 400);
-  const batchSize = positiveInt(options.batchSize ?? cfg.batchSize, 1);
-  const maxBatchLines = positiveInt(options.maxBatchLines ?? cfg.maxBatchLines, 700);
-  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  const claimTtlMs = positiveInt(safeOpts.claimTtlMs ?? cfg.claimTtlMs, 1800000);
+  const largeFileLines = positiveInt(safeOpts.largeFileLines ?? cfg.largeFileLines, 400);
+  const batchSize = positiveInt(safeOpts.batchSize ?? cfg.batchSize, 1);
+  const maxBatchLines = positiveInt(safeOpts.maxBatchLines ?? cfg.maxBatchLines, 700);
+  const nowMs = Number.isFinite(safeOpts.nowMs) ? safeOpts.nowMs : Date.now();
 
   const candidates = [];
   for (const entry of Object.values(ledger.files || {})) {

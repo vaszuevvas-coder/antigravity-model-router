@@ -422,8 +422,11 @@
       try {
         const sp = new URLSearchParams(window.location.search);
         const code = (sp.get('authCode') || '').trim();
-        if (code && window.history && typeof window.history.replaceState === 'function') {
+        const hasSensitiveQueryParam = Boolean(code || sp.has('token') || sp.has('sidecarToken'));
+        if (hasSensitiveQueryParam && window.history && typeof window.history.replaceState === 'function') {
           sp.delete('authCode');
+          sp.delete('token');
+          sp.delete('sidecarToken');
           const nextSearch = sp.toString();
           const nextUrl = window.location.pathname + (nextSearch ? '?' + nextSearch : '') + (window.location.hash || '');
           window.history.replaceState(null, '', nextUrl);

@@ -763,13 +763,21 @@ function removeIncompatibleTargetSync(targetPath, expectDir) {
   }
 }
 
-function copyRecursive(src, dest, destRoot = dest, options = {}, depth = 0, visitedRealDirs = new Set()) {
+function copyRecursive(src, dest, destRoot = dest, options = {}, depth = 0, visitedRealDirs = new Set(), realSrcRoot = '') {
   let realSrc = path.resolve(src);
   try {
     realSrc = fs.realpathSync(src);
   } catch {}
+  const effectiveSrcRoot = realSrcRoot || realSrc;
   if (visitedRealDirs.has(realSrc)) return;
   visitedRealDirs.add(realSrc);
+
+  const isInsideSrcRoot = (candidateRealPath) => {
+    const rootCmp = process.platform === 'win32' ? effectiveSrcRoot.toLowerCase() : effectiveSrcRoot;
+    const candCmp = process.platform === 'win32' ? candidateRealPath.toLowerCase() : candidateRealPath;
+    const rel = path.relative(rootCmp, candCmp);
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  };
 
   try {
     removeIncompatibleTargetSync(dest, true);
@@ -784,7 +792,11 @@ function copyRecursive(src, dest, destRoot = dest, options = {}, depth = 0, visi
       let isDir = entry.isDirectory();
       if (entry.isSymbolicLink()) {
         try {
-          isDir = fs.statSync(srcPath).isDirectory();
+          const realEntry = fs.realpathSync(srcPath);
+          if (!isInsideSrcRoot(realEntry)) {
+            continue;
+          }
+          isDir = fs.statSync(realEntry).isDirectory();
         } catch {
           // Broken symlink: skip without aborting install
           continue;
@@ -797,7 +809,7 @@ function copyRecursive(src, dest, destRoot = dest, options = {}, depth = 0, visi
           realSub = fs.realpathSync(srcPath);
         } catch {}
         if (visitedRealDirs.has(realSub) || isSamePath(realSub, destRoot)) continue;
-        copyRecursive(srcPath, destPath, destRoot, options, depth + 1, visitedRealDirs);
+        copyRecursive(srcPath, destPath, destRoot, options, depth + 1, visitedRealDirs, effectiveSrcRoot);
       } else if (entry.name === 'router-state.json') {
         // Сохраняем пользовательский router-state.json при обновлении, а для чистой установки калибруем лимиты под реальное железо ПК
         removeIncompatibleTargetSync(destPath, false);

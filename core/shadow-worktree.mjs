@@ -6,7 +6,7 @@
  */
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, rmSync, statSync, unlinkSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
@@ -532,6 +532,32 @@ export function promoteShadowWorktree(opts = {}) {
   const deletedFiles = [];
   const failedFiles = [];
   const promoteTurnId = `wt_promote_${entry.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  let realRepoRoot = resolve(entry.repoRoot);
+  try {
+    realRepoRoot = realpathSync(entry.repoRoot);
+  } catch {}
+  const isInsideRealRepo = (candidate) => {
+    const r = process.platform === 'win32' ? realRepoRoot.toLowerCase() : realRepoRoot;
+    const t = process.platform === 'win32' ? resolve(candidate).toLowerCase() : resolve(candidate);
+    const rel = relative(r, t);
+    return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  };
+  const resolveRealParentSafe = (absPath) => {
+    let cur = dirname(absPath);
+    for (let d = 0; d < 64; d++) {
+      if (existsSync(cur)) {
+        try {
+          return realpathSync(cur);
+        } catch {
+          return '';
+        }
+      }
+      const p = dirname(cur);
+      if (!p || p === cur) break;
+      cur = p;
+    }
+    return '';
+  };
 
   for (const item of diff.changedFiles) {
     const targetAbs = resolve(entry.repoRoot, item.path);
@@ -539,10 +565,21 @@ export function promoteShadowWorktree(opts = {}) {
     const relToRepo = relative(entry.repoRoot, targetAbs);
     if (!relToRepo || relToRepo.startsWith('..') || isAbsolute(relToRepo)) continue;
 
-    let targetIsDir = false;
+    const realParent = resolveRealParentSafe(targetAbs);
+    if (!realParent || !isInsideRealRepo(realParent)) {
+      failedFiles.push({ path: item.path, error: 'Target parent resolves outside repository root' });
+      continue;
+    }
+
+    let targetLst = null;
     try {
-      targetIsDir = existsSync(targetAbs) && statSync(targetAbs).isDirectory();
+      targetLst = lstatSync(targetAbs);
     } catch {}
+    const targetIsDir = Boolean(targetLst && targetLst.isDirectory());
+    if (targetLst && targetLst.isSymbolicLink() && item.status !== 'deleted') {
+      failedFiles.push({ path: item.path, error: 'Refusing to overwrite symlink target in repository' });
+      continue;
+    }
     if (!targetIsDir) {
       try {
         createShadowCheckpoint({
@@ -557,28 +594,35 @@ export function promoteShadowWorktree(opts = {}) {
 
     if (item.status === 'deleted') {
       try {
-        if (existsSync(targetAbs)) {
+        if (targetLst) {
           unlinkSync(targetAbs);
           deletedFiles.push(item.path);
         }
       } catch (err) {
         failedFiles.push({ path: item.path, error: String(err?.message || err) });
       }
-    } else if (existsSync(srcAbs)) {
-      try {
-        const st = statSync(srcAbs);
-        if (st.isFile()) {
-          mkdirSync(dirname(targetAbs), { recursive: true });
-          copyFileSync(srcAbs, targetAbs);
-          promotedFiles.push(item.path);
-        } else {
-          failedFiles.push({ path: item.path, error: 'Source entry in worktree is not a regular file' });
-        }
-      } catch (err) {
-        failedFiles.push({ path: item.path, error: String(err?.message || err) });
-      }
     } else {
-      failedFiles.push({ path: item.path, error: 'Source file missing in worktree' });
+      let srcLst = null;
+      try {
+        srcLst = lstatSync(srcAbs);
+      } catch {}
+      if (srcLst) {
+        try {
+          if (srcLst.isSymbolicLink()) {
+            failedFiles.push({ path: item.path, error: 'Symlinks inside shadow worktree cannot be promoted' });
+          } else if (srcLst.isFile()) {
+            mkdirSync(dirname(targetAbs), { recursive: true });
+            copyFileSync(srcAbs, targetAbs);
+            promotedFiles.push(item.path);
+          } else {
+            failedFiles.push({ path: item.path, error: 'Source entry in worktree is not a regular file' });
+          }
+        } catch (err) {
+          failedFiles.push({ path: item.path, error: String(err?.message || err) });
+        }
+      } else {
+        failedFiles.push({ path: item.path, error: 'Source file missing in worktree' });
+      }
     }
   }
 

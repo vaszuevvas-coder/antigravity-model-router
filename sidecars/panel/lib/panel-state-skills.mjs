@@ -316,6 +316,7 @@ export const DEFAULT_STATE = {
   configProtection: true,
   completionGates: true,
   hookProfile: 'standard',
+  securityMode: 'balanced',
   ramCacheEnabled: true,
   ramMaxBudgetMb: 4096,
   ramAutoWarmOnSessionStart: true,
@@ -441,6 +442,8 @@ const VALID_TERSE_MODES = new Set(['off', 'caveman', 'ultracave']);
 
 const VALID_HOOK_PROFILES = new Set(['minimal', 'standard', 'strict']);
 
+const VALID_SECURITY_MODES = new Set(['strict', 'balanced', 'audit_only']);
+
 const VALID_DEBUG_LOG_MODES = new Set(['off', 'errors', 'verbose']);
 
 export function clampSafeInt(val, min, max, fallback) {
@@ -553,6 +556,9 @@ export function sanitizeStatePatch(patch = {}, options = {}) {
         break;
       case 'hookProfile':
         if (VALID_HOOK_PROFILES.has(String(val))) out[key] = String(val);
+        break;
+      case 'securityMode':
+        if (VALID_SECURITY_MODES.has(String(val))) out[key] = String(val);
         break;
       case 'debugLogMode':
         if (VALID_DEBUG_LOG_MODES.has(String(val))) out[key] = String(val);

@@ -2274,7 +2274,11 @@ function validateAndPrepareDir(rawDir, isEn, plat = process.platform) {
   }
 }
 
-export function defaultDownloadFileWithRedirects(urlStr, destPath, { onProgress = null, redirectsLeft = 5, timeoutMs = 180000 } = {}) {
+export function defaultDownloadFileWithRedirects(
+  urlStr,
+  destPath,
+  { onProgress = null, redirectsLeft = 5, timeoutMs = 180000, _initialWasHttpLoopback = null, _initialWasLoopbackHost = null } = {}
+) {
   const startedAt = Date.now();
   const totalTimeoutMs = Math.max(100, Number(timeoutMs) || 180000);
   const unlinkWithRetry = (p) => {
@@ -2297,6 +2301,16 @@ export function defaultDownloadFileWithRedirects(urlStr, destPath, { onProgress 
       const low = String(h || '').toLowerCase();
       return low === '127.0.0.1' || low === 'localhost' || low === '::1' || low === '[::1]';
     };
+    const isTrustedInstallerHttpsHost = (h = '') => {
+      const low = String(h || '').toLowerCase();
+      return (
+        low === 'ollama.com' ||
+        low.endsWith('.ollama.com') ||
+        low === 'github.com' ||
+        low.endsWith('.githubusercontent.com') ||
+        low.endsWith('.cloudflarestorage.com')
+      );
+    };
     let parsed;
     try {
       parsed = new URL(urlStr);
@@ -2308,6 +2322,12 @@ export function defaultDownloadFileWithRedirects(urlStr, destPath, { onProgress 
       resolvePromise({ ok: false, error: err?.message || 'Invalid URL' });
       return;
     }
+    const initialWasHttpLoopback = _initialWasHttpLoopback === null
+      ? (parsed.protocol === 'http:' && isLoopbackHost(parsed.hostname))
+      : Boolean(_initialWasHttpLoopback);
+    const initialWasLoopbackHost = _initialWasLoopbackHost === null
+      ? isLoopbackHost(parsed.hostname)
+      : Boolean(_initialWasLoopbackHost);
 
     const mod = parsed.protocol === 'https:' ? https : http;
     let settled = false;
@@ -2374,8 +2394,18 @@ export function defaultDownloadFileWithRedirects(urlStr, destPath, { onProgress 
           finish({ ok: false, error: err?.message || 'Invalid redirect URL' });
           return;
         }
-        if (nextParsed.protocol !== 'https:' && !(nextParsed.protocol === 'http:' && isLoopbackHost(nextParsed.hostname))) {
-          finish({ ok: false, error: 'Refusing insecure redirect downgrade during installer download' });
+        const allowHttpRedirect = nextParsed.protocol === 'http:' && initialWasHttpLoopback && isLoopbackHost(nextParsed.hostname);
+        const allowHttpsRedirect = nextParsed.protocol === 'https:' && (
+          isTrustedInstallerHttpsHost(nextParsed.hostname) ||
+          (initialWasLoopbackHost && isLoopbackHost(nextParsed.hostname))
+        );
+        if (!allowHttpRedirect && !allowHttpsRedirect) {
+          finish({
+            ok: false,
+            error: nextParsed.protocol === 'http:'
+              ? 'Refusing insecure redirect downgrade during installer download'
+              : `Refusing redirect to untrusted installer host: ${nextParsed.hostname}`,
+          });
           return;
         }
         settled = true;
@@ -2389,6 +2419,8 @@ export function defaultDownloadFileWithRedirects(urlStr, destPath, { onProgress 
           onProgress,
           redirectsLeft: redirectsLeft - 1,
           timeoutMs: remainingMs,
+          _initialWasHttpLoopback: initialWasHttpLoopback,
+          _initialWasLoopbackHost: initialWasLoopbackHost,
         }).then(resolvePromise);
         return;
       }

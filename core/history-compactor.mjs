@@ -17,6 +17,7 @@ import { atomicWriteJsonSync, safeReadJsonSync, updateJsonAtomicSync } from './s
 import { ensureTunnelCacheDir, isPidAlive, resolveTunnelCacheDir } from './cache-dir.mjs';
 import { extractDeterministicFactTable } from './cpu-sbfl-healer.mjs';
 import { normalizeLang, pickLang } from './i18n.mjs';
+import { redactSecretsInText } from './security-guard.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..');
@@ -614,12 +615,12 @@ export function buildCompactionDigest(transcriptPath, conversationId = '', works
   if (assistantHighlights.length > 0) {
     rawParts.push(`MODEL ACTIONS & OUTCOMES:\n${assistantHighlights.map((h, idx) => `${idx + 1}. ${h}`).join('\n')}`);
   }
-  const rawEarlySummaryText = rawParts.join('\n\n').slice(0, 9000);
+  const rawEarlySummaryText = redactSecretsInText(rawParts.join('\n\n').slice(0, 9000));
 
   const agentDiet = analyzeAgentDietTrajectoryWaste(earlySteps);
   const cpuFactBlock = extractDeterministicFactTable(earlySteps);
 
-  const digestMarkdown = [
+  const digestMarkdown = redactSecretsInText([
     `# History Digest`,
     `- Convo: \`${conversationId || 'current'}\``,
     `- Compressed steps: ${earlySteps.length} / ${steps.length}`,
@@ -637,7 +638,7 @@ export function buildCompactionDigest(transcriptPath, conversationId = '', works
     ``,
     `### Subagents:`,
     subagentRoles.length > 0 ? subagentRoles.map((r) => `- ${r}`).join('\n') : `- Direct`
-  ].join('\n');
+  ].join('\n'));
 
   try {
     atomicWriteTextSync(digestPath, digestMarkdown);
@@ -760,7 +761,8 @@ export async function enrichCompactionDigestWithGpu(digestRes, { timeoutMs = 450
       minFreeVramMb: 5500,
     });
     if (gpuRes?.ok && gpuRes.summary) {
-      const updatedMarkdown = `${digestRes.digestMarkdown}\n\n### 🎮 Local GPU Technical Summary (${gpuRes.model}):\n${gpuRes.summary}\n`;
+      const safeGpuSummary = redactSecretsInText(gpuRes.summary);
+      const updatedMarkdown = redactSecretsInText(`${digestRes.digestMarkdown}\n\n### 🎮 Local GPU Technical Summary (${gpuRes.model}):\n${safeGpuSummary}\n`);
       if (digestRes.digestPath) {
         try {
           atomicWriteTextSync(digestRes.digestPath, updatedMarkdown);
@@ -769,7 +771,7 @@ export async function enrichCompactionDigestWithGpu(digestRes, { timeoutMs = 450
       return {
         ...digestRes,
         digestMarkdown: updatedMarkdown,
-        gpuSummary: gpuRes.summary,
+        gpuSummary: safeGpuSummary,
       };
     }
   } catch {}
