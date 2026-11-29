@@ -224,6 +224,59 @@ test('AUD-292: collectRoiTimeline does not re-add lifetime totals when all 31-da
   }
 });
 
+test('collectRoiTimeline self-heals inflated lastTotals even when active slots hold legacy sum and ignores transient zero', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-roi-heal-'));
+  try {
+    const nowMs = Date.UTC(2026, 10, 29, 8, 30, 0);
+    const oldSlotTs = nowMs - 36 * 60 * 60 * 1000;
+    const oldKey = new Date(oldSlotTs).toISOString().slice(0, 13);
+    const timelinePath = path.join(tmpDir, 'roi-timeline.json');
+    fs.writeFileSync(
+      timelinePath,
+      JSON.stringify({
+        schemaVersion: 3,
+        lastTotals: { ram: 78_337_117, cpu: 3_574_413, gpu: 203_344 },
+        slots: [{ hourKey: oldKey, ts: oldSlotTs, ram: 78_337_117, cpu: 3_574_413, gpu: 203_344 }],
+      }),
+      'utf8'
+    );
+
+    // 1. Transient zero must NOT reset baseline to 0 (prevents fake lifetime spike on recovery)
+    collectRoiTimeline({
+      cacheDir: tmpDir,
+      nowMs,
+      seedFromTranscripts: false,
+      currentTelemetry: { savingsBreakdown: { ram: 0, cpu: 3_574_413, gpu: 203_344 } },
+    });
+    const afterZeroDisk = JSON.parse(fs.readFileSync(timelinePath, 'utf8'));
+    assert.equal(afterZeroDisk.lastTotals.ram, 78_337_117, 'Transient zero must not reset baseline to 0');
+
+    // 2. Non-zero live RAM (15.04M) much lower than poisoned baseline (78.34M) self-heals on disk
+    const outHeal = collectRoiTimeline({
+      cacheDir: tmpDir,
+      nowMs: nowMs + 65_000,
+      seedFromTranscripts: false,
+      currentTelemetry: { savingsBreakdown: { ram: 15_039_900, cpu: 3_574_413, gpu: 203_344 } },
+    });
+    const dayRamAfterHeal = outHeal.scales.day.reduce((s, x) => s + x.ram, 0);
+    assert.equal(dayRamAfterHeal, 0, 'Healing tick must not inject a fake spike into today buckets');
+    const healedDisk = JSON.parse(fs.readFileSync(timelinePath, 'utf8'));
+    assert.equal(healedDisk.lastTotals.ram, 15_039_900, 'Disk lastTotals.ram must heal down to live curRam');
+
+    // 3. Subsequent RAM growth (+2500) appears in current day bucket
+    const outDelta = collectRoiTimeline({
+      cacheDir: tmpDir,
+      nowMs: nowMs + 130_000,
+      seedFromTranscripts: false,
+      currentTelemetry: { savingsBreakdown: { ram: 15_042_400, cpu: 3_574_413, gpu: 203_344 } },
+    });
+    const dayRamAfterDelta = outDelta.scales.day.reduce((s, x) => s + x.ram, 0);
+    assert.equal(dayRamAfterDelta, 2500, 'New RAM savings after baseline heal must render in day buckets');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('AUD-030 & AUD-615 (middleware): /api/debug/export normalizes RAM/GPU shapes and /api/composer/vision permits >1MB JSON', async () => {
   const prevIsolate = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
   const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;

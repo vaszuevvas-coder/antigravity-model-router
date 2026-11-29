@@ -2171,6 +2171,10 @@ function getBucketLabelRuEn(startDate, endDate, kind) {
   };
 }
 
+function healTimelineBaseline(rawPrev, curVal) {
+  return curVal > 0 && rawPrev > curVal * 1.5 + 100_000 ? curVal : rawPrev;
+}
+
 const ROI_TIMELINE_SCHEMA_VERSION = 3;
 
 /**
@@ -2292,18 +2296,10 @@ export function collectRoiTimeline(options = {}) {
     }
   }
 
-  // High-water-mark deltas with self-healing against poisoned legacy baselines (>100k above live totals)
-  let slotSumRam = 0;
-  let slotSumCpu = 0;
-  let slotSumGpu = 0;
-  for (const sl of slotMap.values()) {
-    slotSumRam += Number(sl?.ram || 0);
-    slotSumCpu += Number(sl?.cpu || 0);
-    slotSumGpu += Number(sl?.gpu || 0);
-  }
-  const prevRam = rawPrevRam > Math.max(curRam, slotSumRam) * 1.5 + 100_000 ? curRam : rawPrevRam;
-  const prevCpu = rawPrevCpu > Math.max(curCpu, slotSumCpu) * 1.5 + 100_000 ? curCpu : rawPrevCpu;
-  const prevGpu = rawPrevGpu > Math.max(curGpu, slotSumGpu) * 1.5 + 100_000 ? curGpu : rawPrevGpu;
+  // High-water-mark deltas with self-healing against poisoned baselines (>1.5x + 100k above live non-zero totals)
+  const prevRam = healTimelineBaseline(rawPrevRam, curRam);
+  const prevCpu = healTimelineBaseline(rawPrevCpu, curCpu);
+  const prevGpu = healTimelineBaseline(rawPrevGpu, curGpu);
   const dRam = curRam > prevRam ? (curRam - prevRam) : 0;
   const dCpu = curCpu > prevCpu ? (curCpu - prevCpu) : 0;
   const dGpu = curGpu > prevGpu ? (curGpu - prevGpu) : 0;
@@ -2378,21 +2374,13 @@ export function collectRoiTimeline(options = {}) {
               });
             }
           }
-          let mergedSumRam = 0;
-          let mergedSumCpu = 0;
-          let mergedSumGpu = 0;
-          for (const ms of mergedMap.values()) {
-            mergedSumRam += Number(ms?.ram || 0);
-            mergedSumCpu += Number(ms?.cpu || 0);
-            mergedSumGpu += Number(ms?.gpu || 0);
-          }
           const diskTotals = diskDoc?.lastTotals && typeof diskDoc.lastTotals === 'object' ? diskDoc.lastTotals : {};
           const dPrevRam = toFiniteNonNeg(diskTotals.ram, 0);
           const dPrevCpu = toFiniteNonNeg(diskTotals.cpu, 0);
           const dPrevGpu = toFiniteNonNeg(diskTotals.gpu, 0);
-          const safeDiskRam = dPrevRam > Math.max(curRam, mergedSumRam) * 1.5 + 100_000 ? curRam : dPrevRam;
-          const safeDiskCpu = dPrevCpu > Math.max(curCpu, mergedSumCpu) * 1.5 + 100_000 ? curCpu : dPrevCpu;
-          const safeDiskGpu = dPrevGpu > Math.max(curGpu, mergedSumGpu) * 1.5 + 100_000 ? curGpu : dPrevGpu;
+          const safeDiskRam = healTimelineBaseline(dPrevRam, curRam);
+          const safeDiskCpu = healTimelineBaseline(dPrevCpu, curCpu);
+          const safeDiskGpu = healTimelineBaseline(dPrevGpu, curGpu);
           return {
             schemaVersion: ROI_TIMELINE_SCHEMA_VERSION,
             updatedAt: new Date(nowMs).toISOString(),
