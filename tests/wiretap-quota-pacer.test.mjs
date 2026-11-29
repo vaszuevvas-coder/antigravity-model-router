@@ -276,3 +276,100 @@ test('4. Security Guard checkCommandSecurity accepts positional & object args an
   assert.equal(safeCmd.allow, true);
   assert.equal(safeCmd.allowed, true);
 });
+
+test('5. AUD-199 & AUD-200: runAutomatedGitBisect fails fast on missing extensionless binary & extractTopLocalFrame enforces security/symlink/size guards', () => {
+  const tmpWs = makeTempDir('amr-wiretap-2b2-ws-');
+  const tmpCache = makeTempDir('amr-wiretap-2b2-cache-');
+  const outsideFile = path.join(os.tmpdir(), `amr-outside-secret-${process.pid}-${Date.now()}.js`);
+
+  try {
+    // 1) AUD-199: missing executable must fail with "not found" instead of running cmd.exe and falsely blaming a commit
+    execFileSync('git', ['init'], { cwd: tmpWs, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpWs, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: tmpWs, stdio: 'ignore' });
+    const appFile = path.join(tmpWs, 'app.mjs');
+    fs.writeFileSync(appFile, 'export const v = 1;\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: tmpWs, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'good'], { cwd: tmpWs, stdio: 'ignore' });
+    const goodSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: tmpWs, encoding: 'utf8' }).trim();
+
+    fs.writeFileSync(appFile, 'export const v = 2;\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: tmpWs, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'second'], { cwd: tmpWs, stdio: 'ignore' });
+
+    const bisectRes = runAutomatedGitBisect({
+      workspaceRoot: tmpWs,
+      goodRef: goodSha,
+      badRef: 'HEAD',
+      testCommand: 'nonexistent-bisect-runner-xyz-999 --quiet',
+      cacheDir: tmpCache,
+      lang: 'en',
+    });
+    assert.equal(bisectRes.ok, false);
+    assert.match(String(bisectRes.error || ''), /not found/i);
+    assert.equal(Boolean(bisectRes.culpritCommit), false);
+
+    // 2) AUD-200: extractTopLocalFrame must skip .env, .agentignore-protected files, >512KB bundles, and symlink escapes
+    fs.writeFileSync(path.join(tmpWs, '.env'), 'DB_PASS=super_secret_plain_value\n', 'utf8');
+    fs.writeFileSync(path.join(tmpWs, '.agentignore'), 'secret-notes.js\n', 'utf8');
+    fs.writeFileSync(path.join(tmpWs, 'secret-notes.js'), 'const INTERNAL_KEY = "do_not_leak";\n', 'utf8');
+    fs.writeFileSync(path.join(tmpWs, 'huge-bundle.js'), `${'x'.repeat(600 * 1024)}\n`, 'utf8');
+    fs.writeFileSync(outsideFile, 'const OUTSIDE_SECRET = "escaped_symlink";\n', 'utf8');
+
+    const envFault = ingestRuntimeFault({
+      workspaceRoot: tmpWs,
+      cacheDir: tmpCache,
+      command: 'node app.mjs',
+      exitCode: 1,
+      rawError: `Error: boom\n    at ${path.join(tmpWs, '.env')}:1:1`,
+    });
+    assert.equal(envFault.ok, true);
+    assert.equal(envFault.fault.file, '');
+    assert.equal(envFault.fault.codeFrame, '');
+
+    const ignoredFault = ingestRuntimeFault({
+      workspaceRoot: tmpWs,
+      cacheDir: tmpCache,
+      command: 'node app.mjs',
+      exitCode: 1,
+      rawError: `Error: boom\n    at ${path.join(tmpWs, 'secret-notes.js')}:1:1`,
+    });
+    assert.equal(ignoredFault.ok, true);
+    assert.equal(ignoredFault.fault.file, '');
+    assert.equal(ignoredFault.fault.codeFrame, '');
+
+    const hugeFault = ingestRuntimeFault({
+      workspaceRoot: tmpWs,
+      cacheDir: tmpCache,
+      command: 'node huge-bundle.js',
+      exitCode: 1,
+      rawError: `Error: boom\n    at ${path.join(tmpWs, 'huge-bundle.js')}:1:1`,
+    });
+    assert.equal(hugeFault.ok, true);
+    assert.equal(hugeFault.fault.file, '');
+    assert.equal(hugeFault.fault.codeFrame, '');
+
+    const linkPath = path.join(tmpWs, 'escape-link.js');
+    let symlinkCreated = false;
+    try {
+      fs.symlinkSync(outsideFile, linkPath, 'file');
+      symlinkCreated = true;
+    } catch {}
+    if (symlinkCreated) {
+      const symFault = ingestRuntimeFault({
+        workspaceRoot: tmpWs,
+        cacheDir: tmpCache,
+        command: 'node escape-link.js',
+        exitCode: 1,
+        rawError: `Error: boom\n    at ${linkPath}:1:1`,
+      });
+      assert.equal(symFault.ok, true);
+      assert.equal(symFault.fault.file, '');
+      assert.equal(symFault.fault.codeFrame, '');
+    }
+  } finally {
+    try { fs.rmSync(outsideFile, { force: true }); } catch {}
+    try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 10, retryDelay: 60 }); } catch {}
+    try { fs.rmSync(tmpCache, { recursive: true, force: true, maxRetries: 10, retryDelay: 60 }); } catch {}
+  }
+});

@@ -28,6 +28,7 @@ import {
   generateIdleModuleSymbolCard,
   generateLocalCommitSummary,
   getMsSinceLastForegroundGpu,
+  loadGpuConfig,
   preemptBackgroundGpuWork,
   reviewGitDiffHunkLocally,
 } from './local-gpu-engine.mjs';
@@ -122,8 +123,10 @@ function readLiveRouterStateRaw() {
   if (typeof process.env.TUNNEL_TEST_STATE_PATH === 'string' && process.env.TUNNEL_TEST_STATE_PATH.trim()) {
     return safeReadJsonSync(resolve(process.env.TUNNEL_TEST_STATE_PATH.trim()), () => ({}), { selfHeal: false }) || {};
   }
+  const isolateInstalled = process.env.TUNNEL_TEST_ISOLATE_INSTALLED === '1';
+  const filesToCheck = isolateInstalled ? [LOCAL_STATE_FILE] : [LOCAL_STATE_FILE, INSTALLED_STATE_FILE];
   const candidates = [];
-  for (const p of [LOCAL_STATE_FILE, INSTALLED_STATE_FILE]) {
+  for (const p of filesToCheck) {
     try {
       if (existsSync(p)) {
         const st = statSync(p);
@@ -892,6 +895,7 @@ export class BackgroundSentinel {
         bugBotDirty: true,
         symbolCardsDirty: true,
         shadowTestsDirty: false,
+        gpuBackoffUntilTs: 0,
         shadowDebounceTimer: null,
         specDebounceTimer: null,
         specDebounceSeq: 0,
@@ -1089,6 +1093,7 @@ export class BackgroundSentinel {
     wsState.bugBotDirty = true;
     wsState.symbolCardsDirty = true;
     wsState.shadowTestsDirty = true;
+    wsState.gpuBackoffUntilTs = 0;
 
     if (wsState.shadowDebounceTimer) {
       clearTimeout(wsState.shadowDebounceTimer);
@@ -1097,7 +1102,7 @@ export class BackgroundSentinel {
       wsState.shadowDebounceTimer = null;
       const cfg = this._getConfig();
       if (cfg.sentinelEnabled && cfg.sentinelShadowGuard) {
-        this.runShadowGuardPass(wsState.absRoot, ramEngine || this.ramEngineRef).catch(() => {});
+        this._withPassLock(() => this.runShadowGuardPass(wsState.absRoot, ramEngine || this.ramEngineRef)).catch(() => {});
       }
     }, 2200);
     if (typeof wsState.shadowDebounceTimer.unref === 'function') {
@@ -1424,6 +1429,13 @@ export class BackgroundSentinel {
 
     const absRoot = resolve(wsPath || process.cwd());
     const wsState = this._getOrCreateWsState(absRoot);
+    if (!opts.httpJsonFn && !opts.force) {
+      const gpuCfg = loadGpuConfig(opts.cfgOverride || {});
+      if (!gpuCfg.gpuEnabled) {
+        wsState.gpuBackoffUntilTs = Date.now() + 60_000;
+        return { ok: false, skipped: true, skippedGpuDisabled: true, findings: [] };
+      }
+    }
     let rawDiff = typeof opts.diffTextOverride === 'string' ? opts.diffTextOverride : '';
 
     if (!rawDiff && existsSync(join(absRoot, '.git'))) {
@@ -1434,6 +1446,15 @@ export class BackgroundSentinel {
         windowsHide: true,
       });
       rawDiff = headRes.ok && headRes.stdout.trim() ? headRes.stdout : '';
+      if (!rawDiff) {
+        const cachedRes = await execFileWithAbort('git', ['-c', 'core.quotepath=false', '--no-pager', 'diff', '-U2', '--no-color', '--cached'], {
+          cwd: absRoot,
+          timeout: 2500,
+          maxBuffer: 2 * 1024 * 1024,
+          windowsHide: true,
+        });
+        rawDiff = cachedRes.ok && cachedRes.stdout.trim() ? cachedRes.stdout : '';
+      }
       if (!rawDiff) {
         const idxRes = await execFileWithAbort('git', ['-c', 'core.quotepath=false', '--no-pager', 'diff', '-U2', '--no-color'], {
           cwd: absRoot,
@@ -1519,7 +1540,18 @@ export class BackgroundSentinel {
         return { ok: false, aborted: true, findings: [] };
       }
       if (!res?.ok) {
-        return { ok: false, aborted: false, findings: [], error: res?.error || 'BugBot failed' };
+        if (res?.throttled || res?.skippedVramCap || res?.skippedGpuDisabled) {
+          wsState.gpuBackoffUntilTs = Date.now() + 60_000;
+        }
+        return {
+          ok: false,
+          aborted: false,
+          ...(res?.throttled ? { throttled: true } : {}),
+          ...(res?.skippedVramCap ? { skippedVramCap: true } : {}),
+          ...(res?.skippedGpuDisabled ? { skippedGpuDisabled: true } : {}),
+          findings: [],
+          error: res?.error || 'BugBot failed',
+        };
       }
 
       const savedRec = {
@@ -1549,6 +1581,13 @@ export class BackgroundSentinel {
 
     const absRoot = resolve(wsPath || process.cwd());
     const wsState = this._getOrCreateWsState(absRoot);
+    if (!opts.httpJsonFn && !opts.force) {
+      const gpuCfg = loadGpuConfig(opts.cfgOverride || {});
+      if (!gpuCfg.gpuEnabled) {
+        wsState.gpuBackoffUntilTs = Date.now() + 60_000;
+        return { ok: false, skipped: true, skippedGpuDisabled: true, indexedNow: 0 };
+      }
+    }
     const wsHash = computeWsHash(absRoot);
     this._ensureCacheDirs();
     const cardsFile = join(this.cacheDir, 'symbol-cards', `${wsHash}.json`);
@@ -1591,30 +1630,34 @@ export class BackgroundSentinel {
     const maxFiles = Math.max(1, Math.min(20, Number(opts.maxFiles) || 2));
     const batch = staleCandidates.slice(0, maxFiles);
 
+    const hasPrunableCached = validRelSet.size > 0 && Object.keys(cachedFiles).some((k) => !validRelSet.has(k));
+
     if (batch.length === 0) {
       wsState.symbolCardsDirty = false;
       let finalIndexedFiles = Object.keys(cachedFiles).length;
-      updateJsonAtomicSync(
-        cardsFile,
-        () => ({ wsKey: wsState.wsKey, files: {} }),
-        (cur) => {
-          const baseFiles = cur?.files && typeof cur.files === 'object' ? cur.files : {};
-          const mergedFiles = {};
-          for (const [k, v] of Object.entries(baseFiles)) {
-            if (validRelSet.size === 0 || validRelSet.has(k)) {
-              mergedFiles[k] = v;
+      if (!existsSync(cardsFile) || hasPrunableCached || Number(doc.totalEligibleFiles || 0) !== totalEligibleFiles) {
+        updateJsonAtomicSync(
+          cardsFile,
+          () => ({ wsKey: wsState.wsKey, files: {} }),
+          (cur) => {
+            const baseFiles = cur?.files && typeof cur.files === 'object' ? cur.files : {};
+            const mergedFiles = {};
+            for (const [k, v] of Object.entries(baseFiles)) {
+              if (validRelSet.size === 0 || validRelSet.has(k)) {
+                mergedFiles[k] = v;
+              }
             }
+            finalIndexedFiles = Object.keys(mergedFiles).length;
+            return {
+              wsKey: wsState.wsKey,
+              totalEligibleFiles,
+              lastFile: cur?.lastFile || doc.lastFile || '',
+              lastRunAt: cur?.lastRunAt || doc.lastRunAt || new Date().toISOString(),
+              files: mergedFiles,
+            };
           }
-          finalIndexedFiles = Object.keys(mergedFiles).length;
-          return {
-            wsKey: wsState.wsKey,
-            totalEligibleFiles,
-            lastFile: cur?.lastFile || doc.lastFile || '',
-            lastRunAt: cur?.lastRunAt || doc.lastRunAt || new Date().toISOString(),
-            files: mergedFiles,
-          };
-        }
-      );
+        );
+      }
       return {
         ok: true,
         indexedNow: 0,
@@ -1632,6 +1675,8 @@ export class BackgroundSentinel {
     let indexedNow = 0;
     let lastFile = '';
     let aborted = false;
+    let throttled = false;
+    let skippedVramCap = false;
     const newCards = {};
 
     try {
@@ -1653,6 +1698,8 @@ export class BackgroundSentinel {
           aborted = true;
           break;
         }
+        if (cardRes?.throttled) throttled = true;
+        if (cardRes?.skippedVramCap) skippedVramCap = true;
         if (cardRes?.ok && cardRes.card) {
           newCards[item.relPath] = {
             sha256: item.sha256,
@@ -1666,39 +1713,47 @@ export class BackgroundSentinel {
         }
       }
 
+      if (throttled || skippedVramCap) {
+        wsState.gpuBackoffUntilTs = Date.now() + 60_000;
+      }
+
       if (!aborted && staleCandidates.length <= batch.length && indexedNow === batch.length) {
         wsState.symbolCardsDirty = false;
       }
 
-      let finalIndexedFiles = 0;
-      updateJsonAtomicSync(
-        cardsFile,
-        () => ({ wsKey: wsState.wsKey, files: {} }),
-        (cur) => {
-          const baseFiles = cur?.files && typeof cur.files === 'object' ? cur.files : {};
-          const mergedFiles = {};
-          for (const [k, v] of Object.entries(baseFiles)) {
-            if (validRelSet.size === 0 || validRelSet.has(k)) {
+      let finalIndexedFiles = Object.keys(cachedFiles).length;
+      if (indexedNow > 0 || hasPrunableCached || !existsSync(cardsFile)) {
+        updateJsonAtomicSync(
+          cardsFile,
+          () => ({ wsKey: wsState.wsKey, files: {} }),
+          (cur) => {
+            const baseFiles = cur?.files && typeof cur.files === 'object' ? cur.files : {};
+            const mergedFiles = {};
+            for (const [k, v] of Object.entries(baseFiles)) {
+              if (validRelSet.size === 0 || validRelSet.has(k)) {
+                mergedFiles[k] = v;
+              }
+            }
+            for (const [k, v] of Object.entries(newCards)) {
               mergedFiles[k] = v;
             }
+            finalIndexedFiles = Object.keys(mergedFiles).length;
+            return {
+              wsKey: wsState.wsKey,
+              totalEligibleFiles,
+              lastFile: lastFile || cur?.lastFile || doc.lastFile || '',
+              lastRunAt: new Date().toISOString(),
+              files: mergedFiles,
+            };
           }
-          for (const [k, v] of Object.entries(newCards)) {
-            mergedFiles[k] = v;
-          }
-          finalIndexedFiles = Object.keys(mergedFiles).length;
-          return {
-            wsKey: wsState.wsKey,
-            totalEligibleFiles,
-            lastFile: lastFile || cur?.lastFile || doc.lastFile || '',
-            lastRunAt: new Date().toISOString(),
-            files: mergedFiles,
-          };
-        }
-      );
+        );
+      }
 
       return {
         ok: !aborted,
         aborted,
+        ...(throttled ? { throttled: true } : {}),
+        ...(skippedVramCap ? { skippedVramCap: true } : {}),
         indexedNow,
         indexedFiles: finalIndexedFiles,
         totalEligibleFiles,
@@ -2226,10 +2281,15 @@ export class BackgroundSentinel {
           statusOut = String(execFileSync('git', ['-c', 'core.quotepath=false', 'status', '--porcelain'], { cwd: targetWs, encoding: 'utf8', timeout: 4000, windowsHide: true }) || '');
         } catch {}
         try {
-          rawDiff = String(execFileSync('git', ['-c', 'core.quotepath=false', 'diff', 'HEAD'], { cwd: targetWs, encoding: 'utf8', timeout: 5000, windowsHide: true }) || '');
+          rawDiff = String(execFileSync('git', ['-c', 'core.quotepath=false', '--no-pager', 'diff', '-U2', '--no-color', 'HEAD'], { cwd: targetWs, encoding: 'utf8', timeout: 5000, windowsHide: true }) || '');
         } catch {
           try {
-            rawDiff = String(execFileSync('git', ['-c', 'core.quotepath=false', 'diff', '--cached'], { cwd: targetWs, encoding: 'utf8', timeout: 5000, windowsHide: true }) || '');
+            rawDiff = String(execFileSync('git', ['-c', 'core.quotepath=false', '--no-pager', 'diff', '-U2', '--no-color', '--cached'], { cwd: targetWs, encoding: 'utf8', timeout: 5000, windowsHide: true }) || '');
+          } catch {}
+        }
+        if (!rawDiff.trim()) {
+          try {
+            rawDiff = String(execFileSync('git', ['-c', 'core.quotepath=false', '--no-pager', 'diff', '-U2', '--no-color'], { cwd: targetWs, encoding: 'utf8', timeout: 5000, windowsHide: true }) || '');
           } catch {}
         }
         const { diffSlice, touchedFiles } = filterLockfilesFromGitDiff(rawDiff);
@@ -2262,6 +2322,7 @@ export class BackgroundSentinel {
         if (cfg.sentinelLocalBugBot !== false && expectedDiffHash) {
           bugBotRes = await this.runIdleLocalBugBotPass(targetWs, ramEngine || this.ramEngineRef, {
             force: Boolean(force),
+            diffTextOverride: rawDiff,
             httpJsonFn,
             cfgOverride,
           });
@@ -2390,18 +2451,27 @@ export class BackgroundSentinel {
 
             if (
               Date.now() - this.lastActivityTs >= 15_000 &&
-              getMsSinceLastForegroundGpu() >= 15_000
+              getMsSinceLastForegroundGpu() >= 15_000 &&
+              Date.now() >= (wsState.gpuBackoffUntilTs || 0) &&
+              loadGpuConfig().gpuEnabled
             ) {
               if (cfg.sentinelSymbolCards && wsState.symbolCardsDirty) {
-                await this.runIdleSymbolCardsPass(wsState.absRoot, this.ramEngineRef, { maxFiles: 2 });
+                const cardsRes = await this.runIdleSymbolCardsPass(wsState.absRoot, this.ramEngineRef, { maxFiles: 2 });
+                if (cardsRes?.throttled || cardsRes?.skippedVramCap || cardsRes?.skippedGpuDisabled) {
+                  wsState.gpuBackoffUntilTs = Date.now() + 60_000;
+                }
               }
               if (
                 Date.now() - this.lastActivityTs >= 15_000 &&
                 getMsSinceLastForegroundGpu() >= 15_000 &&
+                Date.now() >= (wsState.gpuBackoffUntilTs || 0) &&
                 cfg.sentinelLocalBugBot &&
                 wsState.bugBotDirty
               ) {
-                await this.runIdleLocalBugBotPass(wsState.absRoot, this.ramEngineRef);
+                const bbRes = await this.runIdleLocalBugBotPass(wsState.absRoot, this.ramEngineRef);
+                if (bbRes?.throttled || bbRes?.skippedVramCap || bbRes?.skippedGpuDisabled) {
+                  wsState.gpuBackoffUntilTs = Date.now() + 60_000;
+                }
               }
             }
 

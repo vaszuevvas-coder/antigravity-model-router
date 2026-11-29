@@ -1283,3 +1283,161 @@ test('13. AUD-196/197/198: partialLazyLoad triggers full warm, concurrent passes
     try { fs.rmSync(tmpCache, { recursive: true, force: true, maxRetries: 10, retryDelay: 60 }); } catch {}
   }
 });
+
+test('14. AUD-237, AUD-238, AUD-239, AUD-528 & AUD-609: prepare_commit multi-line BugBot blocker, gpuEnabled:false idle no-churn, debounce _withPassLock & test isolation', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpWs = makeTempDir('amr-sentinel-2b2-ws-');
+  const tmpCache = makeTempDir('amr-sentinel-2b2-cache-');
+
+  try {
+    // 1) AUD-237: multi-line file with >3 lines around hunk must keep matching diff hash between prepare_commit (-U2) and runIdleLocalBugBotPass (-U2)
+    execFileSync('git', ['init'], { cwd: tmpWs, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpWs, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: tmpWs, stdio: 'ignore' });
+    const targetFile = path.join(tmpWs, 'service.mjs');
+    fs.writeFileSync(
+      targetFile,
+      [
+        'export function step1() { return 1; }',
+        'export function step2() { return 2; }',
+        'export function step3() { return 3; }',
+        'export function step4() { return 4; }',
+        'export function targetFn(x) { return x; }',
+        'export function tail1() { return 5; }',
+        'export function tail2() { return 6; }',
+        'export function tail3() { return 7; }',
+        'export function tail4() { return 8; }',
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    execFileSync('git', ['add', '.'], { cwd: tmpWs, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: tmpWs, stdio: 'ignore' });
+    fs.writeFileSync(
+      targetFile,
+      [
+        'export function step1() { return 1; }',
+        'export function step2() { return 2; }',
+        'export function step3() { return 3; }',
+        'export function step4() { return 4; }',
+        'export function targetFn(x) { return x.missingProp(); }',
+        'export function tail1() { return 5; }',
+        'export function tail2() { return 6; }',
+        'export function tail3() { return 7; }',
+        'export function tail4() { return 8; }',
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    const sentinel = new BackgroundSentinel({
+      cacheDir: tmpCache,
+      stateOverride: { sentinelEnabled: true, sentinelShadowGuard: true, sentinelLocalBugBot: true, sentinelSymbolCards: true },
+    });
+
+    const prep = await sentinel.runAction({
+      action: 'prepare_commit',
+      wsPath: tmpWs,
+      force: true,
+      lang: 'en',
+      cfgOverride: { sentinelEnabled: true, sentinelLocalBugBot: true, gpuEnabled: true },
+      httpJsonFn: async () => ({
+        ok: true,
+        data: {
+          message: {
+            content: JSON.stringify({
+              findings: [{ severity: 'high', lineHint: 'L5', issueRu: 'Null deref', fixPromptRu: 'Guard x' }],
+            }),
+          },
+        },
+      }),
+    });
+    assert.equal(prep.preCommit.readyToCommit, false, 'AUD-237: high BugBot finding on multi-line diff must block prepare_commit');
+    assert.ok(prep.preCommit.blockers.some((b) => b.includes('BugBot:')), 'Expected BugBot blocker in prepare_commit');
+
+    // 2) AUD-238: gpuEnabled:false skips GPU passes before _beginWorking and avoids writing symbol-cards / sentinel-runtime working flicker
+    const cleanCache = makeTempDir('amr-sentinel-2b2-nogpu-');
+    try {
+      const noGpuSentinel = new BackgroundSentinel({
+        cacheDir: cleanCache,
+        stateOverride: { sentinelEnabled: true, sentinelLocalBugBot: true, sentinelSymbolCards: true, gpuEnabled: false },
+      });
+      let workingStarted = 0;
+      const origBegin = noGpuSentinel._beginWorking.bind(noGpuSentinel);
+      noGpuSentinel._beginWorking = (...args) => {
+        workingStarted += 1;
+        return origBegin(...args);
+      };
+      const cardsRes = await noGpuSentinel.runIdleSymbolCardsPass(tmpWs, null, { cfgOverride: { gpuEnabled: false } });
+      const bbRes = await noGpuSentinel.runIdleLocalBugBotPass(tmpWs, null, { cfgOverride: { gpuEnabled: false } });
+      assert.equal(cardsRes.skippedGpuDisabled, true);
+      assert.equal(bbRes.skippedGpuDisabled, true);
+      assert.equal(workingStarted, 0, 'AUD-238: _beginWorking must not fire when gpuEnabled is false');
+      const cardsDir = path.join(cleanCache, 'symbol-cards');
+      const cardFiles = fs.existsSync(cardsDir) ? fs.readdirSync(cardsDir) : [];
+      assert.equal(cardFiles.length, 0, 'AUD-238: symbol-cards JSON must not be written when gpuEnabled is false');
+    } finally {
+      try { fs.rmSync(cleanCache, { recursive: true, force: true }); } catch {}
+    }
+
+    // 3) AUD-239: notifyFileChanged debounce timer serializes through _withPassLock
+    let passLockOverlap = false;
+    let lockBusy = false;
+    const origPassLock = sentinel._withPassLock.bind(sentinel);
+    let sawDebounceRun = false;
+    sentinel._withPassLock = async (fn) => origPassLock(async () => {
+      if (lockBusy) passLockOverlap = true;
+      lockBusy = true;
+      try {
+        return await fn();
+      } finally {
+        lockBusy = false;
+      }
+    });
+    const origShadowGuard = sentinel.runShadowGuardPass.bind(sentinel);
+    sentinel.runShadowGuardPass = async (...args) => {
+      sawDebounceRun = true;
+      return origShadowGuard(...args);
+    };
+    sentinel.notifyFileChanged(tmpWs, 'service.mjs');
+    await new Promise((r) => setTimeout(r, 2350));
+    assert.equal(sawDebounceRun, true);
+    assert.equal(passLockOverlap, false, 'AUD-239: debounce Shadow Guard must serialize via _withPassLock');
+
+    // 4) AUD-528 & AUD-609: TUNNEL_TEST_ISOLATE_INSTALLED='1' prevents reading installed ~/.gemini/.../router-state.json
+    const fakeHome = makeTempDir('amr-sentinel-home-');
+    try {
+      const installedDir = path.join(fakeHome, '.gemini', 'config', 'plugins', 'antigravity-model-router');
+      fs.mkdirSync(installedDir, { recursive: true });
+      const installedState = path.join(installedDir, 'router-state.json');
+      fs.writeFileSync(installedState, JSON.stringify({ sentinelEnabled: false, hookProfile: 'minimal' }), 'utf8');
+      const futureTime = new Date(Date.now() + 60_000);
+      fs.utimesSync(installedState, futureTime, futureTime);
+
+      const sentinelModUrl = pathToFileURL(path.join(ROOT_DIR, 'core', 'background-sentinel.mjs')).href;
+      const probeScript = `
+        import { loadSentinelConfig } from ${JSON.stringify(sentinelModUrl)};
+        console.log(JSON.stringify(loadSentinelConfig()));
+      `;
+      const baseChildEnv = { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome };
+      delete baseChildEnv.TUNNEL_TEST_STATE_PATH;
+
+      const isoOut = execFileSync(process.execPath, ['--input-type=module', '-e', probeScript], {
+        cwd: ROOT_DIR,
+        env: { ...baseChildEnv, TUNNEL_TEST_ISOLATE_INSTALLED: '1' },
+        encoding: 'utf8',
+      });
+      assert.equal(JSON.parse(isoOut).sentinelEnabled, true, 'TUNNEL_TEST_ISOLATE_INSTALLED=1 must ignore installed state');
+
+      const liveOut = execFileSync(process.execPath, ['--input-type=module', '-e', probeScript], {
+        cwd: ROOT_DIR,
+        env: { ...baseChildEnv, TUNNEL_TEST_ISOLATE_INSTALLED: '0' },
+        encoding: 'utf8',
+      });
+      assert.equal(JSON.parse(liveOut).sentinelEnabled, false, 'TUNNEL_TEST_ISOLATE_INSTALLED=0 reads newer installed state');
+    } finally {
+      try { fs.rmSync(fakeHome, { recursive: true, force: true }); } catch {}
+    }
+  } finally {
+    try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 10, retryDelay: 60 }); } catch {}
+    try { fs.rmSync(tmpCache, { recursive: true, force: true, maxRetries: 10, retryDelay: 60 }); } catch {}
+  }
+});

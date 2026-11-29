@@ -7,12 +7,12 @@
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { maskTerminalOutput } from './obs-masker.mjs';
 import { atomicWriteJsonSync, safeReadJsonSync, withFileLockSync } from './safe-json.mjs';
-import { checkCommandSecurity, redactSecretsInText } from './security-guard.mjs';
+import { checkCommandSecurity, checkFileSecurity, redactSecretsInText } from './security-guard.mjs';
 import { normalizeLang, pickLang } from './i18n.mjs';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
 
@@ -102,6 +102,10 @@ function hamming64(a, b) {
 
 function extractTopLocalFrame(wsRoot = '', cleanError = '') {
   const absRoot = wsRoot ? resolve(wsRoot) : process.cwd();
+  let realRoot = absRoot;
+  try {
+    realRoot = realpathSync(absRoot);
+  } catch {}
   const candidates = [];
   const lines = asStr(cleanError, 8000).split(/\r?\n/);
   const jsRe = /(?:^|\(|\s)(file:\/\/\/(?:[A-Za-z](?::|%3[Aa]))?[^():\r\n]+\.[a-zA-Z0-9]+|[A-Za-z]:[\\/][^():\r\n]+\.[a-zA-Z0-9]+|[^()\s:]+\.[cm]?[jt]sx?):(\d+)(?::(\d+))?/;
@@ -131,7 +135,33 @@ function extractTopLocalFrame(wsRoot = '', cleanError = '') {
       const rel = relative(absRoot, absCandidate).replace(/\\/g, '/');
       if (rel.startsWith('..') || isAbsolute(rel)) continue;
       if (!existsSync(absCandidate)) continue;
-      candidates.push({ absPath: absCandidate, relPath: rel, line: lineNum });
+
+      const sec = checkFileSecurity({
+        filePath: absCandidate,
+        workspaceRoot: absRoot,
+        toolName: 'read_file',
+        enforceWorkspaceBoundary: true,
+      });
+      if (!sec.allow) continue;
+
+      const realCandidate = realpathSync(absCandidate);
+      const realRel = relative(realRoot, realCandidate).replace(/\\/g, '/');
+      if (realRel.startsWith('..') || isAbsolute(realRel)) continue;
+
+      if (realCandidate !== absCandidate) {
+        const realSec = checkFileSecurity({
+          filePath: realCandidate,
+          workspaceRoot: absRoot,
+          toolName: 'read_file',
+          enforceWorkspaceBoundary: true,
+        });
+        if (!realSec.allow) continue;
+      }
+
+      const st = statSync(realCandidate);
+      if (!st.isFile() || st.size > 512 * 1024) continue;
+
+      candidates.push({ absPath: realCandidate, relPath: rel, line: lineNum });
     } catch {}
   }
 
@@ -519,13 +549,24 @@ export function runAutomatedGitBisect(opts = {}) {
       culpritCommit = startMatch[1];
     }
 
+    const foundWinBin = (process.platform === 'win32' && bin !== process.execPath)
+      ? resolveWinBisectExecutable(bin, wtDir)
+      : '';
+    if (process.platform === 'win32' && bin !== process.execPath && !foundWinBin && !existsSync(bin)) {
+      return {
+        ok: false,
+        error: isEn
+          ? `Test executable not found for git bisect: ${bin}`
+          : `Исполняемый файл теста не найден для git bisect: ${bin}`,
+      };
+    }
     const resolvedWinBin = (process.platform === 'win32' && bin !== process.execPath)
-      ? (resolveWinBisectExecutable(bin, wtDir) || bin)
+      ? (foundWinBin || bin)
       : bin;
     const useWinComSpec =
       process.platform === 'win32' &&
       resolvedWinBin !== process.execPath &&
-      !/\.(?:exe|com)$/i.test(resolvedWinBin);
+      /\.(?:bat|cmd)$/i.test(resolvedWinBin);
     if (
       useWinComSpec &&
       (BATBADBUT_BISECT_META_RE.test(resolvedWinBin) || cmdArgs.some((a) => BATBADBUT_BISECT_META_RE.test(String(a ?? ''))))
