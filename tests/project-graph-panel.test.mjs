@@ -6469,6 +6469,34 @@ test('AUD-268 & AUD-270: aggregateSemanticGraphHits propagates semRes.ok/error w
   }
 });
 
+test('AUD-249: buildFileSymbolGraphPayload checks callee uniqueness instead of caller uniqueness on outgoing cross-file calls', async () => {
+  const tmpWs = makeTmpDir('tunnel-pg-249-');
+  const engine = new RamMemoryEngine({ maxBudgetMb: 64 });
+  try {
+    fs.mkdirSync(path.join(tmpWs, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(tmpWs, 'src', 'barrel.mjs'), "export { uniqueCallee } from './uniq.mjs';\n", 'utf8');
+    fs.writeFileSync(path.join(tmpWs, 'src', 'uniq.mjs'), 'export function uniqueCallee() { return 10; }\n', 'utf8');
+    fs.writeFileSync(path.join(tmpWs, 'src', 'dupA.mjs'), 'export function sharedTarget() { return 1; }\n', 'utf8');
+    fs.writeFileSync(path.join(tmpWs, 'src', 'dupB.mjs'), 'export function sharedTarget() { return 2; }\n', 'utf8');
+    fs.writeFileSync(
+      path.join(tmpWs, 'src', 'entry.mjs'),
+      "import { uniqueCallee } from './barrel.mjs';\nexport function run() { return uniqueCallee(); }\nexport function uniqueCaller() { return sharedTarget(); }\n",
+      'utf8'
+    );
+    fs.writeFileSync(path.join(tmpWs, 'src', 'other.mjs'), 'export function run() { return 0; }\n', 'utf8');
+
+    await engine.warmWorkspaceAsync(tmpWs, { startWatcher: false });
+    const payload = buildFileSymbolGraphPayload(engine, tmpWs, 'src/entry.mjs');
+    assert.equal(payload.ok, true);
+    const extLabels = payload.nodes.filter((n) => n.isExternal).map((n) => n.symbolName || n.label);
+    assert.ok(extLabels.includes('uniqueCallee'), 'Common caller run() must keep edge to uniqueCallee via barrel re-export');
+    assert.equal(extLabels.includes('sharedTarget'), false, 'Unique caller must not link ambiguous unimported sharedTarget');
+  } finally {
+    engine.close();
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+  }
+});
+
 
 
 

@@ -11,7 +11,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { verifyContentSyntax } from './auto-verifier.mjs';
 import { extractFileSymbolsWithRanges } from './repo-mapper.mjs';
-import { updateJsonAtomicSync, withFileLockSync } from './safe-json.mjs';
+import { removePathWithRetry, updateJsonAtomicSync, withFileLockSync } from './safe-json.mjs';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
 import { healSearchBlockBitapAst } from './cpu-sbfl-healer.mjs';
 import { loadCpuConfig, recordCpuCompressionSaving } from './cpu-worker-pool.mjs';
@@ -19,6 +19,71 @@ import { loadCpuConfig, recordCpuCompressionSaving } from './cpu-worker-pool.mjs
 const PLUGIN_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const getOverwriteGuardFile = () => path.join(resolveTunnelCacheDir(PLUGIN_ROOT), 'overwrite-guard.json');
 const OVERWRITE_CONFIRM_TTL_MS = 3 * 60 * 1000;
+const SLEEP_SYNC_BUF = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
+
+function sleepSyncMs(ms) {
+  const waitMs = Math.max(1, Math.min(250, Math.round(Number(ms) || 10)));
+  if (SLEEP_SYNC_BUF) {
+    try {
+      Atomics.wait(SLEEP_SYNC_BUF, 0, 0, waitMs);
+      return;
+    } catch {}
+  }
+  const end = Date.now() + waitMs;
+  while (Date.now() < end) { /* fallback busy-wait only when Atomics.wait unavailable */ }
+}
+
+function atomicWriteTextSync(resolvedPath, content) {
+  const tempPath = `${resolvedPath}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tempPath, content, 'utf8');
+    let renamed = false;
+    let lastRenameErr = null;
+    const maxRetries = process.platform === 'win32' ? 10 : 3;
+    for (let attempt = 0; attempt < maxRetries; attempt++) {
+      try {
+        fs.renameSync(tempPath, resolvedPath);
+        renamed = true;
+        break;
+      } catch (err) {
+        lastRenameErr = err;
+        const code = err?.code;
+        if (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') {
+          sleepSyncMs(10 + attempt * 5);
+          continue;
+        }
+        break;
+      }
+    }
+    if (!renamed) {
+      let isSym = false;
+      try { isSym = fs.lstatSync(resolvedPath).isSymbolicLink(); } catch {}
+      if (isSym && lastRenameErr) throw lastRenameErr;
+      fs.copyFileSync(tempPath, resolvedPath);
+    }
+  } catch (err) {
+    throw new Error(`Failed to write ${resolvedPath}: ${err.message}`);
+  } finally {
+    if (fs.existsSync(tempPath)) {
+      removePathWithRetry(tempPath, { recursive: false });
+    }
+  }
+}
+
+function extractToolFilePath(args = {}) {
+  if (!args || typeof args !== 'object') return '';
+  return String(args.Path || args.TargetFile || args.AbsolutePath || args.TargetPath || args.path || args.filePath || '').trim();
+}
+
+function resolveToolTargetPath(rawPath, workspaceRoot = '') {
+  const clean = String(rawPath || '').trim();
+  if (!clean) return '';
+  if (path.isAbsolute(clean)) return path.resolve(clean);
+  if (workspaceRoot && typeof workspaceRoot === 'string' && workspaceRoot.trim()) {
+    return path.resolve(workspaceRoot.trim(), clean);
+  }
+  return path.resolve(clean);
+}
 
 /**
  * Парсит текст патча и извлекает блоки SEARCH / REPLACE
@@ -297,23 +362,8 @@ export function applySearchReplace(filePath, patchText) {
     const patchBytes = Buffer.byteLength(patchText, 'utf8');
     const savedOutputChars = Math.max(0, newBytes - patchBytes);
 
-    // Атомарная запись через временный файл
-    const tempPath = `${resolvedPath}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-    try {
-      fs.writeFileSync(tempPath, currentContent, 'utf8');
-      try {
-        fs.renameSync(tempPath, resolvedPath);
-      } catch {
-        // Резервный путь для Windows при блокировках антивирусом
-        fs.copyFileSync(tempPath, resolvedPath);
-        try { fs.unlinkSync(tempPath); } catch {}
-      }
-    } catch (err) {
-      if (fs.existsSync(tempPath)) {
-        try { fs.unlinkSync(tempPath); } catch {}
-      }
-      throw new Error(`Failed to write ${resolvedPath}: ${err.message}`);
-    }
+    // Атомарная запись через временный файл с ретраями на Windows-блокировках
+    atomicWriteTextSync(resolvedPath, currentContent);
 
     return {
       ok: true,
@@ -419,21 +469,7 @@ export function applySymbolReplacement(targetPath, symbolName, replacementCode) 
     }
 
     const newBytes = Buffer.byteLength(nextContent, 'utf8');
-    const tempPath = `${resolvedPath}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-    try {
-      fs.writeFileSync(tempPath, nextContent, 'utf8');
-      try {
-        fs.renameSync(tempPath, resolvedPath);
-      } catch {
-        fs.copyFileSync(tempPath, resolvedPath);
-        try { fs.unlinkSync(tempPath); } catch {}
-      }
-    } catch (err) {
-      if (fs.existsSync(tempPath)) {
-        try { fs.unlinkSync(tempPath); } catch {}
-      }
-      throw new Error(`Failed to write ${resolvedPath}: ${err.message}`);
-    }
+    atomicWriteTextSync(resolvedPath, nextContent);
 
     return { ok: true, symbol, startLine, endLine, oldBytes, newBytes };
   });
@@ -466,19 +502,21 @@ function isProjectScratchPath(filePath, workspaceRoot = '') {
   }
   if (!workspaceRoot || typeof workspaceRoot !== 'string') return false;
   try {
-    const rel = path.relative(path.resolve(workspaceRoot), path.resolve(String(filePath))).replace(/\\/g, '/');
+    const absTarget = resolveToolTargetPath(filePath, workspaceRoot);
+    const rel = path.relative(path.resolve(workspaceRoot), absTarget).replace(/\\/g, '/').toLowerCase();
     return rel === 'scratch' || rel.startsWith('scratch/');
   } catch {
     return false;
   }
 }
 
-export function simulateToolEditInMemory(toolName, args = {}) {
+export function simulateToolEditInMemory(toolName, args = {}, opts = {}) {
   if (!args || typeof args !== 'object') {
     return { valid: true, checked: false, checker: 'none', error: null, simulatedContent: null };
   }
 
-  const filePath = args.Path || args.path || args.filePath || '';
+  const filePath = extractToolFilePath(args);
+  const wsRoot = opts?.workspaceRoot || args.WorkspaceRoot || args.workspaceRoot || '';
   if (isSystemCacheOrBrainPath(filePath, { allowBrainScratchCheck: true })) {
     return { valid: true, checked: false, simulatedContent: null };
   }
@@ -489,7 +527,7 @@ export function simulateToolEditInMemory(toolName, args = {}) {
     if (!targetStr) {
       return { valid: true, checked: false, checker: 'none', error: null, simulatedContent: null };
     }
-    const resolvedPath = path.resolve(filePath);
+    const resolvedPath = resolveToolTargetPath(filePath, wsRoot);
     if (fs.existsSync(resolvedPath)) {
       try {
         const current = fs.readFileSync(resolvedPath, 'utf8');
@@ -525,7 +563,7 @@ export function simulateToolEditInMemory(toolName, args = {}) {
 
   // Если write_file и заданы Path и Content (включая Append: true)
   if (toolName === 'write_file' && filePath && args.Content !== undefined) {
-    const resolvedPath = path.resolve(filePath);
+    const resolvedPath = resolveToolTargetPath(filePath, wsRoot);
     let contentStr = String(args.Content);
     if (args.Append === true && fs.existsSync(resolvedPath)) {
       try {
@@ -563,29 +601,27 @@ export function checkOverwriteGuard(toolName, args = {}, state = {}) {
     return { decision: 'allow' };
   }
 
-  const rawPath = args && typeof args === 'object' ? (args.Path || args.path || args.filePath || '') : '';
+  const rawPath = extractToolFilePath(args);
   const isOverwrite = Boolean(args && typeof args === 'object' && (args.Overwrite === true || args.overwrite === true));
   if (toolName === 'write_file' && isOverwrite && rawPath) {
-    const normPath = String(rawPath).replace(/\\/g, '/');
-    const wsRoot = state?.workspaceRoot || args.WorkspaceRoot || '';
+    const wsRoot = state?.workspaceRoot || args.WorkspaceRoot || args.workspaceRoot || '';
+    const resolvedPath = resolveToolTargetPath(rawPath, wsRoot);
+    const normPath = resolvedPath.replace(/\\/g, '/');
 
     // Пропускаем системные артефакты brain, кэш и локальный scratch/ текущего воркспейса
-    if (isSystemCacheOrBrainPath(normPath, { allowBrainScratchCheck: false }) || isProjectScratchPath(rawPath, wsRoot)) {
+    if (isSystemCacheOrBrainPath(normPath, { allowBrainScratchCheck: false }) || isProjectScratchPath(resolvedPath, wsRoot)) {
       return { decision: 'allow', overLimit: false };
     }
 
     const maxLines = Math.max(20, Number(state.diffOnlyMaxLines) || 50);
 
     try {
-      if (fs.existsSync(rawPath)) {
-        const content = fs.readFileSync(rawPath, 'utf8');
+      if (fs.existsSync(resolvedPath)) {
+        const content = fs.readFileSync(resolvedPath, 'utf8');
         const lineCount = content.split(/\r?\n/).length;
 
         if (lineCount > maxLines) {
-          let resolvedKey = normPath.toLowerCase();
-          try {
-            resolvedKey = path.resolve(rawPath).toLowerCase();
-          } catch {}
+          const resolvedKey = resolvedPath.toLowerCase();
           const now = Date.now();
           let confirmedRetry = false;
           try {

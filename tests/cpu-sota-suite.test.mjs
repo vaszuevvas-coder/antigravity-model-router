@@ -41,6 +41,7 @@ import {
   queryCoChangePartners,
   verifyExportArityAndKeyContracts,
 } from '../core/cpu-graph-contracts.mjs';
+import { splitIdentifierSubtokens } from '../core/cpu-reranker.mjs';
 import {
   computeOchiaiScores,
   extractDeterministicFactTable,
@@ -542,6 +543,54 @@ test('7. cpu-reranker & cpu-sbfl-healer Wave 2B P1 regressions (AUD-086, AUD-087
   const openCount = (cleanedLines.match(/\{/g) || []).length;
   const closeCount = (cleanedLines.match(/\}/g) || []).length;
   assert.equal(openCount, closeCount, `Brace mismatch after skim: {=${openCount} vs }=${closeCount}`);
+});
+
+test('8. Wave 2A P1 regressions: AUD-137 methods/generators, AUD-138 ASI parenthesized exports, AUD-139 Win32 co-change casing, AUD-082 linear splitIdentifierSubtokens', () => {
+  // AUD-137 & AUD-138: ASI parenthesized export + class/object/generator methods not flagged as arity_mismatch
+  const libSrc = [
+    'export const choose = (cond ? (() => 1) : (() => 2))',
+    'export function helperCall(a, b) { return a + b; }',
+    'export const idFn = (x, y) => x + y;',
+  ].join('\n');
+  const depSrc = [
+    "import { choose, helperCall } from './lib.mjs';",
+    'class Box {',
+    '  async helperCall() { return 1; }',
+    '  helperCallTyped(): { ok: boolean } { return { ok: true }; }',
+    '}',
+    'const obj = { helperCall() { return 2; } };',
+    'function* helperCall() { yield 3; }',
+    'export const ok1 = choose(1, 2, 3);',
+    'export const ok2 = helperCall(1, 2);',
+    'export { Box, obj };',
+  ].join('\n');
+  const arityCheck = verifyExportArityAndKeyContracts('lib.mjs', libSrc, [{ file: 'dep.mjs', text: depSrc }]);
+  assert.equal(arityCheck.valid, true, `Unexpected arity errors: ${JSON.stringify(arityCheck.issues)}`);
+
+  // AUD-139: case-insensitive co-change partner lookup on Windows when Git path casing differs
+  if (process.platform === 'win32') {
+    const tmpGit = makeTempDir('amr-cochange-win-');
+    execFileSync('git', ['init'], { cwd: tmpGit });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpGit });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: tmpGit });
+    fs.mkdirSync(path.join(tmpGit, 'src'), { recursive: true });
+    for (let i = 0; i < 3; i++) {
+      fs.writeFileSync(path.join(tmpGit, 'src', 'Panel.mjs'), `export const v = ${i};\n`, 'utf8');
+      fs.writeFileSync(path.join(tmpGit, 'src', 'State.mjs'), `export const s = ${i};\n`, 'utf8');
+      execFileSync('git', ['add', 'src/Panel.mjs', 'src/State.mjs'], { cwd: tmpGit });
+      execFileSync('git', ['commit', '-m', `c${i}`], { cwd: tmpGit });
+    }
+    const res = queryCoChangePartners(tmpGit, 'src/panel.mjs', { minSupport: 2, minConfidence: 0.4 });
+    assert.equal(res.ok, true);
+    assert.ok(res.partners.some((p) => p.file.toLowerCase() === 'src/state.mjs'), 'Lowercase query must match Git Panel.mjs');
+  }
+
+  // AUD-082: splitIdentifierSubtokens stays linear (<50ms) on 40k uppercase run
+  const t0 = performance.now();
+  const toks = splitIdentifierSubtokens('A'.repeat(40000));
+  const elapsed = performance.now() - t0;
+  assert.ok(toks.length === 1);
+  assert.ok(elapsed < 100, `Expected linear runtime <100ms, got ${elapsed.toFixed(1)}ms`);
 });
 
 

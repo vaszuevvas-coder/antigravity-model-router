@@ -7,6 +7,7 @@ import test from 'node:test';
 import { computeSymbolReplacement } from '../core/diff-patcher.mjs';
 import {
   extractExportedSymbols,
+  extractFileAllMetadata,
   extractFileSymbolsWithRanges,
   findReverseImporters,
   rankRepoByPageRank,
@@ -183,6 +184,91 @@ test('AUD-016: verifySemanticContracts & splitTopLevelCommas handle nested {} de
     assert.equal(sem.issues.length, 1);
     assert.match(sem.issues[0].detail, /"badKey"/);
     assert.doesNotMatch(sem.issues[0].detail, /"dryRun"|"fakeCommentKey"|"fakeStringKey"|"methodObjKey"/);
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('AUD-020, AUD-021, AUD-022, AUD-023: maskBlockComments string safety, export type/commented imports, non-relative package isolation & TS return-type/concise-arrow endLine', () => {
+  const ws = mkTmp('amr-repomap-2a1-');
+  try {
+    // AUD-020: '/*' inside string/glob must not wipe out code up to next JSDoc '*/'
+    const globSource = [
+      'export function matchGlob(p) {',
+      '  return p.startsWith("/*");',
+      '}',
+      'export function aliveAfterGlob(x) {',
+      '  return x + 1;',
+      '}',
+      '/* JSDoc end */',
+      'export function afterComment() { return 2; }',
+    ].join('\n');
+    const meta = extractFileAllMetadata('.mjs', globSource);
+    assert.ok(meta.exportedSymbols.includes('aliveAfterGlob'), 'aliveAfterGlob between "/*" and "*/" must survive');
+    assert.ok(meta.symbolsWithRanges.some((s) => s.name === 'aliveAfterGlob'));
+
+    // AUD-021 & AUD-022: verifyImportContracts ignores commented/string imports, handles export type { ... }, and ignores bare/third-party packages
+    fs.mkdirSync(path.join(ws, 'core'), { recursive: true });
+    fs.mkdirSync(path.join(ws, 'src'), { recursive: true });
+    const utilsTs = path.join(ws, 'core', 'utils.ts');
+    const consumerTs = path.join(ws, 'src', 'consumer.ts');
+    fs.writeFileSync(
+      utilsTs,
+      [
+        'type SecretLocal = { a: number };',
+        'export type { SecretLocal as PublicType };',
+        'export function realHelper() { return 1; }',
+      ].join('\n'),
+      'utf8'
+    );
+    fs.writeFileSync(
+      consumerTs,
+      [
+        "import { realHelper, type PublicType } from '../core/utils.js';",
+        "// import { OldGhost } from '../core/utils.js';",
+        "const sample = \"import { StringGhost } from '../core/utils.js'\";",
+        "import { externalUtil } from '@scope/utils';",
+        "import { readFile } from 'fs/promises';",
+        'export const out = [realHelper, externalUtil, readFile, sample];',
+        'export type UsePub = PublicType;',
+      ].join('\n'),
+      'utf8'
+    );
+    const rev = findReverseImporters(ws, utilsTs, 20);
+    assert.equal(rev.dependents.length, 1);
+    const ic = verifyImportContracts(ws, utilsTs);
+    assert.equal(ic.valid, true, `Unexpected broken imports: ${JSON.stringify(ic.brokenImports)}`);
+
+    // Also test subdir promises.mjs vs 'fs/promises'
+    const promisesMjs = path.join(ws, 'src', 'promises.mjs');
+    const callerMjs = path.join(ws, 'src', 'caller.mjs');
+    fs.writeFileSync(promisesMjs, 'export function customPromise() { return 1; }\n', 'utf8');
+    fs.writeFileSync(callerMjs, "import { readFile } from 'fs/promises';\nexport const r = readFile;\n", 'utf8');
+    assert.equal(findReverseImporters(ws, promisesMjs, 20).dependents.length, 0, 'fs/promises must not match src/promises.mjs');
+    assert.equal(verifyImportContracts(ws, promisesMjs, { precomputedDependents: ['src/caller.mjs'] }).valid, true);
+
+    // AUD-023: TS inline object return type, concise arrow without {}, and nested generic callbacks
+    const tsRangesCode = [
+      'export function withInlineRet<T extends Map<string, (v: T) => void>>(x: T): { ok: boolean } {',
+      '  const flag = true;',
+      '  return { ok: flag && Boolean(x) };',
+      '}',
+      'export const addConcise = (a, b) => a + b',
+      'export function nextFn() {',
+      '  return 42;',
+      '}',
+    ].join('\n');
+    const syms = extractFileSymbolsWithRanges('.ts', tsRangesCode);
+    const sRet = syms.find((s) => s.name === 'withInlineRet');
+    const sAdd = syms.find((s) => s.name === 'addConcise');
+    const sNext = syms.find((s) => s.name === 'nextFn');
+    assert.ok(sRet && sAdd && sNext);
+    assert.equal(sRet.startLine, 1);
+    assert.equal(sRet.endLine, 4, 'Inline TS return type { ok: boolean } must not terminate endLine at line 1');
+    assert.equal(sAdd.startLine, 5);
+    assert.equal(sAdd.endLine, 5, 'Concise arrow without {} must stop at line 5 without eating nextFn body');
+    assert.equal(sNext.startLine, 6);
+    assert.equal(sNext.endLine, 8);
   } finally {
     fs.rmSync(ws, { recursive: true, force: true });
   }

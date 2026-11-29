@@ -793,3 +793,56 @@ test('11. cpu-ast-graph-compressor Wave 2B P1 regressions (AUD-079..081): camelC
   assert.ok(handleEdges.includes('parseToken'), 'Must capture nested inner call parseToken');
 });
 
+test('12. cpu-ast-graph-compressor Wave 2A P1 regressions (AUD-078, AUD-079): /* in comment/string/regex & compactGaps/commented closing brace balance', () => {
+  // AUD-078: /* inside // comment, string literal, and regex must not latch inBlockComment
+  const callGraphMap = new Map([
+    ['src/parser.mjs', [
+      'export function helperEdge() { return 1; }',
+      'export function scanTokens(s) {',
+      '  // glob /* pattern inside line comment',
+      '  const g = "src/*";',
+      '  const re = /\\/\\*/;',
+      '  return helperEdge(s, g, re);',
+      '}',
+    ].join('\n')],
+  ]);
+  const cg = buildSymbolCallGraph(callGraphMap);
+  const scanEdges = Array.from(cg.calleesOf.get('scanTokens')?.values() || []).map((e) => e.name);
+  assert.ok(scanEdges.includes('helperEdge'), 'helperEdge call after /* in //, string, and regex must be extracted');
+
+  // AUD-079: compactGaps preserves mid-gap class/brace lines and keeps `} // end class` balanced
+  const classGapLines = [
+    '/** Top header',
+    ' * line 2',
+    ' * line 3',
+    ' */',
+    'export class MidGapBox {',
+    '  /* pad 1 */',
+    '  /* pad 2 */',
+    '  /* pad 3 */',
+    '  methodA(x) {',
+    ...Array.from({ length: 18 }, (_, i) => `    const a_${i} = ${i};`),
+    '    return x + 1;',
+    '  }',
+    '  methodB(x) {',
+    ...Array.from({ length: 18 }, (_, i) => `    const b_${i} = ${i};`),
+    '    return x + 2;',
+    '  }',
+    '} // end class MidGapBox',
+    'export function focusAfterClass(v) {',
+    '  return v * 2;',
+    '}',
+  ].join('\n');
+  const folded = foldCodeWithKnapsack(classGapLines, {
+    focusSymbol: 'focusAfterClass',
+    maxBudgetChars: 750,
+    ext: '.mjs',
+  });
+  assert.equal(folded.ok, true);
+  assert.ok(folded.formatted.includes('export class MidGapBox {'), 'Mid-gap class header must not be folded away');
+  assert.ok(folded.formatted.includes('} // end class MidGapBox'), 'Commented closing brace must not be swallowed');
+  const openB = (folded.formatted.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '').match(/\{/g) || []).length;
+  const closeB = (folded.formatted.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '').match(/\}/g) || []).length;
+  assert.equal(openB, closeB, `Brace balance broken: {=${openB} vs }=${closeB}`);
+});
+

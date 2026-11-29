@@ -52,43 +52,54 @@ export function generateBoundaryMutants(sourceCode = '', maxMutants = 4) {
   const cap = parsedCap !== null ? Math.max(1, Math.min(12, Math.round(parsedCap))) : 4;
   const lines = sourceCode.split(/\r?\n/);
   const mutants = [];
-  const scanState = { inBlockComment: false, inTemplateLiteral: false };
+  const scanState = { inBlockComment: false, templateStack: [] };
+  const regexPrefixKw = new Set(['return', 'throw', 'case', 'in', 'of', 'typeof', 'void', 'delete', 'yield', 'await', 'else', 'do']);
 
   for (let i = 0; i < lines.length && mutants.length < cap; i++) {
     const rawLine = lines[i];
-    if (scanState.inTemplateLiteral) {
-      for (let j = 0; j < rawLine.length; j++) {
-        const ch = rawLine[j];
-        if (ch === '\\') { j++; continue; }
-        if (ch === '`') {
-          scanState.inTemplateLiteral = false;
-          break;
-        }
-      }
-      continue;
-    }
-    if (scanState.inBlockComment) {
-      const endIdx = rawLine.indexOf('*/');
-      if (endIdx !== -1) {
-        scanState.inBlockComment = false;
-      }
-      continue;
-    }
-    if (!rawLine.trim()) continue;
+    if (!rawLine.trim() && !scanState.inBlockComment && scanState.templateStack.length === 0) continue;
 
-    // Mask comments with same-length spaces while tracking strings and multi-line template/block literals
+    // Mask comments with same-length spaces while tracking strings, regex literals, and multi-line template/block literals
     const maskedChars = new Array(rawLine.length);
-    let hasQuotes = false;
+    let hasQuotesOrRegex = false;
     let inStringQuote = '';
+    let prevSig = '';
+    let prevWord = '';
+
     for (let j = 0; j < rawLine.length; j++) {
       const ch = rawLine[j];
       const next = rawLine[j + 1];
+
+      if (scanState.templateStack.length > 0 && scanState.templateStack[scanState.templateStack.length - 1].braceDepth === 0) {
+        hasQuotesOrRegex = true;
+        maskedChars[j] = ch;
+        if (ch === '\\' && j + 1 < rawLine.length) {
+          maskedChars[++j] = rawLine[j];
+          continue;
+        }
+        if (ch === '$' && next === '{') {
+          maskedChars[++j] = next;
+          scanState.templateStack[scanState.templateStack.length - 1].braceDepth = 1;
+          prevSig = '{';
+          prevWord = '';
+          continue;
+        }
+        if (ch === '`') {
+          scanState.templateStack.pop();
+          prevSig = '`';
+          prevWord = '';
+        }
+        continue;
+      }
+
       if (inStringQuote) {
         maskedChars[j] = ch;
         if (ch === '\\' && j + 1 < rawLine.length) {
           maskedChars[++j] = rawLine[j];
         } else if (ch === inStringQuote) {
           inStringQuote = '';
+          prevSig = ch;
+          prevWord = '';
         }
         continue;
       }
@@ -111,26 +122,94 @@ export function generateBoundaryMutants(sourceCode = '', maxMutants = 4) {
         continue;
       }
       if (ch === '\'' || ch === '"') {
-        hasQuotes = true;
+        hasQuotesOrRegex = true;
         inStringQuote = ch;
         maskedChars[j] = ch;
         continue;
       }
       if (ch === '`') {
-        hasQuotes = true;
-        scanState.inTemplateLiteral = !scanState.inTemplateLiteral;
+        hasQuotesOrRegex = true;
+        scanState.templateStack.push({ braceDepth: 0 });
         maskedChars[j] = ch;
+        prevSig = '`';
+        prevWord = '';
         continue;
       }
+      if (
+        ch === '/' &&
+        next !== '/' &&
+        next !== '*' &&
+        (prevSig === '' || '=(,:!&|?+~^;{}['.includes(prevSig) || regexPrefixKw.has(prevWord))
+      ) {
+        let k = j + 1;
+        let inClass = false;
+        let closed = false;
+        while (k < rawLine.length) {
+          const rc = rawLine[k];
+          if (rc === '\\' && k + 1 < rawLine.length) {
+            k += 2;
+            continue;
+          }
+          if (rc === '[') inClass = true;
+          else if (rc === ']') inClass = false;
+          else if (rc === '/' && !inClass) {
+            k++;
+            while (k < rawLine.length && /[dgimsuvy]/.test(rawLine[k])) k++;
+            closed = true;
+            break;
+          }
+          k++;
+        }
+        if (closed) {
+          hasQuotesOrRegex = true;
+          for (let m = j; m < k; m++) maskedChars[m] = rawLine[m];
+          prevSig = '/';
+          prevWord = '';
+          j = k - 1;
+          continue;
+        }
+      }
+
+      if (scanState.templateStack.length > 0 && scanState.templateStack[scanState.templateStack.length - 1].braceDepth > 0) {
+        hasQuotesOrRegex = true;
+        if (ch === '{') scanState.templateStack[scanState.templateStack.length - 1].braceDepth++;
+        else if (ch === '}') {
+          scanState.templateStack[scanState.templateStack.length - 1].braceDepth--;
+          if (scanState.templateStack[scanState.templateStack.length - 1].braceDepth === 0) {
+            maskedChars[j] = ch;
+            prevSig = '}';
+            prevWord = '';
+            continue;
+          }
+        }
+      }
+
       maskedChars[j] = ch;
+      if (/[A-Za-z0-9_$]/.test(ch)) {
+        let endW = j + 1;
+        while (endW < rawLine.length && /[A-Za-z0-9_$]/.test(rawLine[endW])) {
+          maskedChars[endW] = rawLine[endW];
+          endW++;
+        }
+        prevWord = rawLine.slice(j, endW);
+        prevSig = prevWord[prevWord.length - 1];
+        j = endW - 1;
+        continue;
+      }
+      if (ch !== ' ' && ch !== '\t') {
+        prevSig = ch;
+        prevWord = '';
+      }
     }
+
+    if (scanState.templateStack.length > 0) continue;
 
     const codeMask = maskedChars.join('');
     const codeTrimmed = codeMask.trim();
     if (!codeTrimmed) continue;
     if (/^(?:import|export\s+\*|const\s+__|let\s+__|var\s+__)/.test(codeTrimmed)) continue;
     // Skip lines containing regex literals or quotes/templates to avoid syntax errors
-    if (hasQuotes || /\/[^\s/]+\/[gimuy]*/.test(codeTrimmed)) continue;
+    if (hasQuotesOrRegex || /\/[^\s/]+\/[gimuy]*/.test(codeTrimmed)) continue;
     // Focus on conditional / return / arithmetic logic lines
     if (!/\b(?:if|return|while|for)\b|[<>!=]=|&&|(?<![eE+])\+\s*1\b/.test(codeTrimmed)) continue;
 

@@ -39,7 +39,7 @@ export function splitIdentifierSubtokens(input = '') {
   if (!input || typeof input !== 'string') return [];
   const normalized = input
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .replace(/(?<=[A-Z])(?=[A-Z][a-z])/g, ' ')
     .toLowerCase();
   return normalized.match(/[a-zа-яё0-9]{2,}/g) || [];
 }

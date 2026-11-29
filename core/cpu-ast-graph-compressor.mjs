@@ -225,6 +225,23 @@ function formatGapSegment(lines, startLine, endLine, { isTopHeader = false, ext 
     return out.join('\n');
   }
 
+  const isStructuralGapLine = (ln = '') => {
+    const t = ln.trim();
+    if (!t) return false;
+    if (/^(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\b/.test(t)) return true;
+    if (/^\}\s*;?\s*(?:\/\/.*|\/\*.*\*\/\s*)?$/.test(t)) return true;
+    const stripped = t
+      .replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/g, '""')
+      .replace(/\/\/.*$/, '')
+      .replace(/\/\*[\s\S]*?\*\//g, '');
+    let delta = 0;
+    for (let k = 0; k < stripped.length; k++) {
+      if (stripped[k] === '{') delta++;
+      else if (stripped[k] === '}') delta--;
+    }
+    return delta !== 0;
+  };
+
   const keptHead = [];
   const keptTail = [];
   for (let i = 0; i < Math.min(2, span); i++) {
@@ -233,14 +250,42 @@ function formatGapSegment(lines, startLine, endLine, { isTopHeader = false, ext 
   for (let i = Math.max(2, span - 2); i < span; i++) {
     keptTail.push(slice[i]);
   }
-  const omitted = Math.max(0, span - keptHead.length - keptTail.length);
-  if (omitted <= 2) {
+  const midStart = keptHead.length;
+  const midEnd = Math.max(midStart, span - keptTail.length);
+  const midLines = slice.slice(midStart, midEnd);
+  if (midLines.length <= 2) {
     return slice.join('\n');
   }
-  const foldNote = ext === '.py'
-    ? `# ... ${omitted}L non-symbol lines folded [L${startLine + 2}-L${endLine - 2}] ...`
-    : `/* ... ${omitted}L non-symbol lines folded [L${startLine + 2}-L${endLine - 2}] ... */`;
-  return [...keptHead, foldNote, ...keptTail].join('\n');
+
+  const outMid = [];
+  let foldBufStart = -1;
+  const flushMidFold = (endIdx) => {
+    if (foldBufStart === -1) return;
+    const count = endIdx - foldBufStart;
+    if (count <= 2) {
+      for (let k = foldBufStart; k < endIdx; k++) outMid.push(midLines[k]);
+    } else {
+      const absFrom = startLine + midStart + foldBufStart;
+      const absTo = startLine + midStart + endIdx - 1;
+      const foldNote = ext === '.py'
+        ? `# ... ${count}L non-symbol lines folded [L${absFrom}-L${absTo}] ...`
+        : `/* ... ${count}L non-symbol lines folded [L${absFrom}-L${absTo}] ... */`;
+      outMid.push(foldNote);
+    }
+    foldBufStart = -1;
+  };
+
+  for (let i = 0; i < midLines.length; i++) {
+    if (isStructuralGapLine(midLines[i])) {
+      flushMidFold(i);
+      outMid.push(midLines[i]);
+    } else if (foldBufStart === -1) {
+      foldBufStart = i;
+    }
+  }
+  flushMidFold(midLines.length);
+
+  return [...keptHead, ...outMid, ...keptTail].join('\n');
 }
 
 /**
@@ -448,8 +493,8 @@ export function foldCodeWithKnapsack(
       });
       if (gapText) {
         const rawGap = lines.slice(cursorLine - 1, b.startLine - 1).join('\n');
-        const hasClassDecl = /^\s*(?:export\s+(?:default\s+)?)?class\s+/m.test(rawGap);
-        const hasClosingBrace = /^\s*\}\s*;?\s*$/m.test(rawGap);
+        const hasClassDecl = /^\s*(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\s+/m.test(rawGap);
+        const hasClosingBrace = /^\s*\}\s*;?\s*(?:\/\/.*|\/\*[\s\S]*?\*\/\s*)?$/m.test(rawGap);
         segments.push({ type: 'gap', text: gapText, isTopHeader: i === 0, hasClassDecl, hasClosingBrace });
       }
     }
@@ -464,7 +509,7 @@ export function foldCodeWithKnapsack(
     });
     if (tailGap) {
       const rawTailGap = lines.slice(cursorLine - 1, totalLines).join('\n');
-      const hasClosingBrace = /^\s*\}\s*;?\s*$/m.test(rawTailGap);
+      const hasClosingBrace = /^\s*\}\s*;?\s*(?:\/\/.*|\/\*[\s\S]*?\*\/\s*)?$/m.test(rawTailGap);
       segments.push({ type: 'gap', text: tailGap, isTopHeader: false, hasClassDecl: false, hasClosingBrace });
     }
   }
@@ -839,29 +884,111 @@ export function buildSymbolCallGraph(filesMap) {
         : (codeLowerMap.get(normalizePosixRel(spec).toLowerCase()) || '');
       if (resolved && resolved !== pf.relPath) importedFiles.add(resolved);
     }
-    let inBlockComment = false;
+    let commentState = { inBlockComment: false };
+
+    const stripJsLineWithBlockCommentState = (lineText) => {
+      if (!lineText) return '';
+      let out = '';
+      let i = 0;
+      let prevSig = '';
+      let prevWord = '';
+      const regexPrefixKw = new Set(['return', 'throw', 'case', 'in', 'of', 'typeof', 'void', 'delete', 'yield', 'await', 'else', 'do']);
+
+      while (i < lineText.length) {
+        const ch = lineText[i];
+        const next = lineText[i + 1];
+        if (commentState.inBlockComment) {
+          if (ch === '*' && next === '/') {
+            commentState.inBlockComment = false;
+            out += ' ';
+            i += 2;
+          } else {
+            i++;
+          }
+          continue;
+        }
+        if (ch === '/' && next === '/') {
+          break;
+        }
+        if (ch === '/' && next === '*') {
+          commentState.inBlockComment = true;
+          out += ' ';
+          i += 2;
+          continue;
+        }
+        if (ch === '\'' || ch === '"' || ch === '`') {
+          const quote = ch;
+          i++;
+          while (i < lineText.length) {
+            if (lineText[i] === '\\' && i + 1 < lineText.length) {
+              i += 2;
+              continue;
+            }
+            if (lineText[i] === quote) {
+              i++;
+              break;
+            }
+            i++;
+          }
+          out += '""';
+          prevSig = quote;
+          prevWord = '';
+          continue;
+        }
+        if (
+          ch === '/' &&
+          next !== '/' &&
+          next !== '*' &&
+          (prevSig === '' || '=(,:!&|?+~^;{}['.includes(prevSig) || regexPrefixKw.has(prevWord))
+        ) {
+          let j = i + 1;
+          let inClass = false;
+          let closed = false;
+          while (j < lineText.length) {
+            const rc = lineText[j];
+            if (rc === '\\' && j + 1 < lineText.length) { j += 2; continue; }
+            if (rc === '[') inClass = true;
+            else if (rc === ']') inClass = false;
+            else if (rc === '/' && !inClass) {
+              j++;
+              while (j < lineText.length && /[dgimsuvy]/.test(lineText[j])) j++;
+              closed = true;
+              break;
+            }
+            j++;
+          }
+          if (closed) {
+            out += '""';
+            prevSig = '/';
+            prevWord = '';
+            i = j;
+            continue;
+          }
+        }
+        if (/[A-Za-z0-9_$]/.test(ch)) {
+          let endW = i + 1;
+          while (endW < lineText.length && /[A-Za-z0-9_$]/.test(lineText[endW])) endW++;
+          const word = lineText.slice(i, endW);
+          out += word;
+          prevWord = word;
+          prevSig = word[word.length - 1];
+          i = endW;
+          continue;
+        }
+        out += ch;
+        if (ch !== ' ' && ch !== '\t') {
+          prevSig = ch;
+          prevWord = '';
+        }
+        i++;
+      }
+      return out;
+    };
 
     for (let i = 0; i < lines.length; i++) {
       const lineNo = i + 1;
-      let raw = lines[i];
-
-      if (pf.ext !== '.py') {
-        if (inBlockComment) {
-          const endIdx = raw.indexOf('*/');
-          if (endIdx === -1) continue;
-          raw = raw.slice(endIdx + 2);
-          inBlockComment = false;
-        }
-        // Strip inline /* ... */ and detect opening /*
-        raw = raw.replace(/\/\*[\s\S]*?\*\//g, ' ');
-        const openIdx = raw.indexOf('/*');
-        if (openIdx !== -1) {
-          raw = raw.slice(0, openIdx);
-          inBlockComment = true;
-        }
-      }
-
-      const clean = stripLineNoise(raw, pf.ext);
+      const raw = lines[i];
+      const clean = pf.ext === '.py' ? stripLineNoise(raw, pf.ext) : stripJsLineWithBlockCommentState(raw);
       if (!clean || clean.trim().length < 3) continue;
 
       // Determine innermost enclosing symbol for lineNo (fallback: most recent non-class symbol before next symbol)

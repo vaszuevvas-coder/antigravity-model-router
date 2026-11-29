@@ -165,15 +165,39 @@ function readBalancedJsParams(lines, startIdx, openIdxInTrimmed, totalLines) {
   return null;
 }
 
+function skipBalancedAngleBrackets(str, openIdx) {
+  if (!str || str[openIdx] !== '<') return -1;
+  let depth = 0;
+  for (let i = openIdx; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === '<') depth++;
+    else if (ch === '>' && str[i - 1] !== '=') {
+      depth--;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return -1;
+}
+
 function parseJsArrowDecl(lines, i, line, totalLines) {
   const singleArrow = line.match(/^(?:export\s+)?(?:const|let|var)\s+([A-Za-z0-9_$]+)\s*=\s*(?:async\s+)?(?:<[^>\r\n]+>\s*)?([A-Za-z0-9_$]+)\s*=>/);
   if (singleArrow) {
     return { name: singleArrow[1], params: singleArrow[2] };
   }
-  const openArrow = line.match(/^(?:export\s+)?(?:const|let|var)\s+([A-Za-z0-9_$]+)\s*=\s*(?:async\s*)?(?:<.*>)?\s*\(/);
-  if (!openArrow) return null;
+  const headMatch = line.match(/^(?:export\s+)?(?:const|let|var)\s+([A-Za-z0-9_$]+)\s*=\s*(?:async\s+)?/);
+  if (!headMatch) return null;
 
-  const openIdx = line.indexOf('(', openArrow[0].length - 1);
+  let pos = headMatch[0].length;
+  while (pos < line.length && /\s/.test(line[pos])) pos++;
+  if (line[pos] === '<') {
+    const afterGen = skipBalancedAngleBrackets(line, pos);
+    if (afterGen === -1) return null;
+    pos = afterGen;
+    while (pos < line.length && /\s/.test(line[pos])) pos++;
+  }
+  if (line[pos] !== '(') return null;
+
+  const openIdx = pos;
   const bal = readBalancedJsParams(lines, i, openIdx, totalLines);
   if (!bal) return null;
 
@@ -187,7 +211,7 @@ function parseJsArrowDecl(lines, i, line, totalLines) {
     }
   }
   if (!isArrow) return null;
-  return { name: openArrow[1], params: bal.params };
+  return { name: headMatch[1], params: bal.params };
 }
 
 function scanJsTsSymbols(lines, { withRanges = false, imports = null, maxBlockLines = null } = {}) {
@@ -260,14 +284,24 @@ function scanJsTsSymbols(lines, { withRanges = false, imports = null, maxBlockLi
         }
 
         if (!matched) {
-          const funcMatch = line.match(/^(?:export\s+)?(?:default\s+)?(?:async\s+)?function(?:(?:\s*\*\s*|\s+)([A-Za-z0-9_$]+)|\s*\*?)?(?:\s*<.*>)?\s*\(/);
-          if (funcMatch) {
-            const name = funcMatch[1] || 'anonymous';
-            const openIdx = line.indexOf('(', funcMatch[0].length - 1);
-            const bal = readBalancedJsParams(lines, i, openIdx, totalLines);
-            const params = bal ? bal.params : '';
-            items.push({ name, kind: 'function', signature: `function ${name}(${params})`, lineIdx: i });
-            matched = true;
+          const funcHead = line.match(/^(?:export\s+)?(?:default\s+)?(?:async\s+)?function(?:(?:\s*\*\s*|\s+)([A-Za-z0-9_$]+)|\s*\*?)?/);
+          if (funcHead) {
+            let pos = funcHead[0].length;
+            while (pos < line.length && /\s/.test(line[pos])) pos++;
+            if (line[pos] === '<') {
+              const afterGen = skipBalancedAngleBrackets(line, pos);
+              pos = afterGen === -1 ? -1 : afterGen;
+              if (pos !== -1) {
+                while (pos < line.length && /\s/.test(line[pos])) pos++;
+              }
+            }
+            if (pos !== -1 && line[pos] === '(') {
+              const name = funcHead[1] || 'anonymous';
+              const bal = readBalancedJsParams(lines, i, pos, totalLines);
+              const params = bal ? bal.params : '';
+              items.push({ name, kind: 'function', signature: `function ${name}(${params})`, lineIdx: i });
+              matched = true;
+            }
           }
         }
 
@@ -482,6 +516,206 @@ export function extractFileSymbols(ext, content) {
   };
 }
 
+const JS_REGEX_PREFIX_KW = new Set(['return', 'throw', 'case', 'in', 'of', 'typeof', 'void', 'delete', 'yield', 'await', 'else', 'do']);
+
+/**
+ * Однопроходный сканер JS-подобного кода (сохраняет \r и \n).
+ * mode: 'block_comments' | 'comments_and_strings' | 'comments_and_non_from_strings'
+ */
+function scanJsPreservingLines(content, mode = 'block_comments') {
+  if (!content || typeof content !== 'string') return '';
+  const len = content.length;
+  const out = new Array(len);
+  const templateStack = []; // { braceDepth }
+  let i = 0;
+  let prevSigNonSpace = '';
+  let prevIdent = '';
+  let lastWordBeforeString = '';
+
+  const maskRange = (start, end) => {
+    for (let k = start; k < end; k++) {
+      const c = content[k];
+      out[k] = (c === '\r' || c === '\n') ? c : ' ';
+    }
+  };
+  const copyRange = (start, end) => {
+    for (let k = start; k < end; k++) out[k] = content[k];
+  };
+
+  while (i < len) {
+    const ch = content[i];
+    const next = i + 1 < len ? content[i + 1] : '';
+
+    // Continue template literal body when at top of templateStack with braceDepth === 0
+    if (templateStack.length > 0 && templateStack[templateStack.length - 1].braceDepth === 0) {
+      if (ch === '\\' && i + 1 < len) {
+        if (mode === 'block_comments') copyRange(i, i + 2);
+        else maskRange(i, i + 2);
+        i += 2;
+        continue;
+      }
+      if (ch === '$' && next === '{') {
+        if (mode === 'block_comments') copyRange(i, i + 2);
+        else maskRange(i, i + 2);
+        templateStack[templateStack.length - 1].braceDepth = 1;
+        prevSigNonSpace = '{';
+        prevIdent = '';
+        i += 2;
+        continue;
+      }
+      if (ch === '`') {
+        if (mode === 'block_comments') out[i] = '`';
+        else out[i] = ' ';
+        templateStack.pop();
+        prevSigNonSpace = '`';
+        prevIdent = '';
+        i++;
+        continue;
+      }
+      if (mode === 'block_comments') out[i] = ch;
+      else out[i] = (ch === '\r' || ch === '\n') ? ch : ' ';
+      i++;
+      continue;
+    }
+
+    // Line comment // ...
+    if (ch === '/' && next === '/') {
+      const start = i;
+      i += 2;
+      while (i < len && content[i] !== '\r' && content[i] !== '\n') i++;
+      if (mode === 'block_comments') copyRange(start, i);
+      else maskRange(start, i);
+      continue;
+    }
+
+    // Block comment /* ... */
+    if (ch === '/' && next === '*') {
+      const start = i;
+      i += 2;
+      while (i < len && !(content[i] === '*' && content[i + 1] === '/')) i++;
+      if (i < len) i += 2;
+      maskRange(start, i);
+      continue;
+    }
+
+    // Quoted string '...' or "..."
+    if (ch === '\'' || ch === '"') {
+      const quote = ch;
+      const start = i;
+      i++;
+      while (i < len) {
+        if (content[i] === '\\' && i + 1 < len) {
+          i += 2;
+          continue;
+        }
+        if (content[i] === quote) {
+          i++;
+          break;
+        }
+        if (content[i] === '\r' || content[i] === '\n') break;
+        i++;
+      }
+      const keepFromString = mode === 'comments_and_non_from_strings' && lastWordBeforeString === 'from';
+      if (mode === 'block_comments' || keepFromString) copyRange(start, i);
+      else maskRange(start, i);
+      prevSigNonSpace = quote;
+      prevIdent = '';
+      lastWordBeforeString = '';
+      continue;
+    }
+
+    // Template literal start `
+    if (ch === '`') {
+      out[i] = mode === 'block_comments' ? '`' : ' ';
+      templateStack.push({ braceDepth: 0 });
+      prevSigNonSpace = '`';
+      prevIdent = '';
+      lastWordBeforeString = '';
+      i++;
+      continue;
+    }
+
+    // Regex literal /.../flags (heuristic based on preceding token)
+    if (
+      ch === '/' &&
+      next !== '/' &&
+      next !== '*' &&
+      (prevSigNonSpace === '' ||
+        '=(,:!&|?+~^;{}[\r\n'.includes(prevSigNonSpace) ||
+        JS_REGEX_PREFIX_KW.has(prevIdent))
+    ) {
+      let j = i + 1;
+      let inClass = false;
+      let validRegex = false;
+      while (j < len) {
+        const rc = content[j];
+        if (rc === '\r' || rc === '\n') break;
+        if (rc === '\\' && j + 1 < len) {
+          j += 2;
+          continue;
+        }
+        if (rc === '[') inClass = true;
+        else if (rc === ']') inClass = false;
+        else if (rc === '/' && !inClass) {
+          j++;
+          while (j < len && /[dgimsuvy]/.test(content[j])) j++;
+          validRegex = true;
+          break;
+        }
+        j++;
+      }
+      if (validRegex) {
+        if (mode === 'block_comments') copyRange(i, j);
+        else maskRange(i, j);
+        prevSigNonSpace = '/';
+        prevIdent = '';
+        lastWordBeforeString = '';
+        i = j;
+        continue;
+      }
+    }
+
+    // Track template expression braces
+    if (templateStack.length > 0 && templateStack[templateStack.length - 1].braceDepth > 0) {
+      if (ch === '{') templateStack[templateStack.length - 1].braceDepth++;
+      else if (ch === '}') {
+        templateStack[templateStack.length - 1].braceDepth--;
+        if (templateStack[templateStack.length - 1].braceDepth === 0) {
+          out[i] = mode === 'block_comments' ? '}' : ' ';
+          prevSigNonSpace = '}';
+          prevIdent = '';
+          i++;
+          continue;
+        }
+      }
+    }
+
+    out[i] = ch;
+    if (/[A-Za-z0-9_$]/.test(ch)) {
+      let endW = i + 1;
+      while (endW < len && /[A-Za-z0-9_$]/.test(content[endW])) {
+        out[endW] = content[endW];
+        endW++;
+      }
+      const word = content.slice(i, endW);
+      prevIdent = word;
+      lastWordBeforeString = word;
+      prevSigNonSpace = word[word.length - 1];
+      i = endW;
+      continue;
+    }
+    if (ch !== ' ' && ch !== '\t') {
+      prevSigNonSpace = ch;
+      if (ch !== '\r' && ch !== '\n') {
+        prevIdent = '';
+        lastWordBeforeString = '';
+      }
+    }
+    i++;
+  }
+  return out.join('');
+}
+
 /**
  * Маскирует блочные комментарии /* ... *\/ пробелами с сохранением символов \r и \n,
  * чтобы номера строк 1..N точно совпадали с исходным файлом.
@@ -489,10 +723,15 @@ export function extractFileSymbols(ext, content) {
  * @returns {string} Содержимое с маскированными блочными комментариями
  */
 function maskBlockComments(content) {
-  if (!content || typeof content !== 'string') return '';
-  return content.replace(/\/\*[\s\S]*?\*\//g, (match) => {
-    return match.replace(/[^\r\n]/g, ' ');
-  });
+  return scanJsPreservingLines(content, 'block_comments');
+}
+
+function maskJsCommentsAndStrings(content) {
+  return scanJsPreservingLines(content, 'comments_and_strings');
+}
+
+function maskJsCommentsAndNonFromStrings(content) {
+  return scanJsPreservingLines(content, 'comments_and_non_from_strings');
 }
 
 /**
@@ -505,6 +744,13 @@ function maskBlockComments(content) {
 function computeBraceEndLine(rawLines, startLineIndex, totalLines, maxBlockLines = totalLines) {
   let depth = 0;
   let parenDepth = 0;
+  let bracketDepth = 0;
+  let angleDepth = 0;
+  let sawParenClose = false;
+  let sawArrow = false;
+  let inReturnType = false;
+  let returnTypeBraceDepth = 0;
+  let expectingTypeStart = false;
   let started = false;
   const limit = Number.isFinite(Number(maxBlockLines)) && Number(maxBlockLines) > 0
     ? Math.round(Number(maxBlockLines))
@@ -516,12 +762,111 @@ function computeBraceEndLine(rawLines, startLineIndex, totalLines, maxBlockLines
 
     for (let j = 0; j < line.length; j++) {
       const ch = line[j];
+      const next = line[j + 1];
       if (!started) {
+        if (inReturnType) {
+          if (ch === '<') {
+            angleDepth++;
+            if (returnTypeBraceDepth === 0) expectingTypeStart = true;
+            continue;
+          }
+          if (ch === '>') {
+            if (j > 0 && line[j - 1] === '=') {
+              if (returnTypeBraceDepth === 0) expectingTypeStart = true;
+              continue;
+            }
+            angleDepth = Math.max(0, angleDepth - 1);
+            if (returnTypeBraceDepth === 0 && angleDepth === 0) expectingTypeStart = false;
+            continue;
+          }
+          if (ch === '(') {
+            parenDepth++;
+            if (returnTypeBraceDepth === 0) expectingTypeStart = true;
+            continue;
+          }
+          if (ch === ')') {
+            parenDepth = Math.max(0, parenDepth - 1);
+            if (returnTypeBraceDepth === 0 && parenDepth === 0) expectingTypeStart = false;
+            continue;
+          }
+          if (ch === '[') {
+            bracketDepth++;
+            if (returnTypeBraceDepth === 0) expectingTypeStart = true;
+            continue;
+          }
+          if (ch === ']') {
+            bracketDepth = Math.max(0, bracketDepth - 1);
+            if (returnTypeBraceDepth === 0 && bracketDepth === 0) expectingTypeStart = false;
+            continue;
+          }
+          if (ch === '{') {
+            if (returnTypeBraceDepth === 0 && angleDepth === 0 && parenDepth === 0 && bracketDepth === 0 && !expectingTypeStart) {
+              inReturnType = false;
+              depth = 1;
+              started = true;
+              continue;
+            }
+            returnTypeBraceDepth++;
+            continue;
+          }
+          if (ch === '}') {
+            returnTypeBraceDepth = Math.max(0, returnTypeBraceDepth - 1);
+            if (returnTypeBraceDepth === 0 && angleDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+              expectingTypeStart = false;
+            }
+            continue;
+          }
+          if (ch === '=' && next === '>' && returnTypeBraceDepth === 0 && angleDepth === 0 && parenDepth === 0 && bracketDepth === 0 && !expectingTypeStart) {
+            inReturnType = false;
+            sawArrow = true;
+            j++;
+            continue;
+          }
+          if (ch === ';' && returnTypeBraceDepth === 0 && angleDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+            return i + 1;
+          }
+          if (returnTypeBraceDepth === 0) {
+            if (ch === '|' || ch === '&' || ch === ',' || ch === '?' || ch === ':') {
+              expectingTypeStart = true;
+            } else if (/[A-Za-z0-9_$]/.test(ch)) {
+              let endW = j + 1;
+              while (endW < line.length && /[A-Za-z0-9_$]/.test(line[endW])) endW++;
+              const word = line.slice(j, endW);
+              j = endW - 1;
+              expectingTypeStart = (
+                word === 'is' || word === 'asserts' || word === 'keyof' ||
+                word === 'typeof' || word === 'infer' || word === 'readonly'
+              );
+            }
+          }
+          continue;
+        }
+
+        if (ch === '<' && !sawParenClose) {
+          angleDepth++;
+          continue;
+        }
+        if (ch === '>' && !sawParenClose && angleDepth > 0 && line[j - 1] !== '=') {
+          angleDepth--;
+          continue;
+        }
         if (ch === '(') parenDepth++;
-        else if (ch === ')' && parenDepth > 0) parenDepth--;
-        else if (ch === '{' && parenDepth === 0) {
+        else if (ch === ')' && parenDepth > 0) {
+          parenDepth--;
+          if (parenDepth === 0 && angleDepth === 0) sawParenClose = true;
+        } else if (ch === '[') bracketDepth++;
+        else if (ch === ']' && bracketDepth > 0) bracketDepth--;
+        else if (ch === '=' && next === '>' && parenDepth === 0 && bracketDepth === 0 && angleDepth === 0) {
+          sawArrow = true;
+          j++;
+        } else if (ch === ':' && sawParenClose && !sawArrow && parenDepth === 0 && bracketDepth === 0 && angleDepth === 0) {
+          inReturnType = true;
+          expectingTypeStart = true;
+        } else if (ch === '{' && parenDepth === 0 && bracketDepth === 0 && angleDepth === 0) {
           depth = 1;
           started = true;
+        } else if (ch === ';' && parenDepth === 0 && bracketDepth === 0 && angleDepth === 0) {
+          return i + 1;
         }
       } else {
         if (ch === '{') {
@@ -531,6 +876,24 @@ function computeBraceEndLine(rawLines, startLineIndex, totalLines, maxBlockLines
           if (depth <= 0) {
             return i + 1; // 1-based номер строки
           }
+        }
+      }
+    }
+
+    // Concise arrow expression without `{}` (ASI, no trailing `;`): stop once expression is complete
+    if (!started && sawArrow && parenDepth === 0 && bracketDepth === 0 && !inReturnType) {
+      const trimmedLine = line.trim();
+      const continuesNext = /(?:=>|\(|\[|,|\?|:|\+|-|\*|\/|&&|\|\||\?\?)\s*$/.test(trimmedLine);
+      if (!continuesNext && !trimmedLine.endsWith('=>')) {
+        let nextOpensBrace = false;
+        for (let k = i + 1; k < Math.min(maxLine, i + 3); k++) {
+          const nxt = sanitizeCodeLineForBraces(rawLines[k]).trim();
+          if (!nxt) continue;
+          if (nxt.startsWith('{')) nextOpensBrace = true;
+          break;
+        }
+        if (!nextOpensBrace) {
+          return i + 1;
         }
       }
     }
@@ -1564,11 +1927,12 @@ function extractExportedSymbolsFromLines(ext, cleanContent, lines) {
       }
     }
 
-    const exportBlockRegex = /export\s*\{([^}]+)\}/g;
+    const maskedExports = maskJsCommentsAndStrings(cleanContent);
+    const exportBlockRegex = /\bexport\s+(?:type\s+)?\{([^}]+)\}/g;
     let blockMatch;
-    while ((blockMatch = exportBlockRegex.exec(cleanContent)) !== null) {
+    while ((blockMatch = exportBlockRegex.exec(maskedExports)) !== null) {
       for (const item of blockMatch[1].split(',')) {
-        const trimmed = item.trim();
+        const trimmed = item.trim().replace(/^type\s+/, '').trim();
         if (!trimmed) continue;
         const parts = trimmed.split(/\s+as\s+/);
         const exportedName = (parts[1] || parts[0]).trim();
@@ -1576,9 +1940,9 @@ function extractExportedSymbolsFromLines(ext, cleanContent, lines) {
       }
     }
 
-    const cjsBlockRegex = /module\.exports\s*=\s*\{([^}]+)\}/g;
+    const cjsBlockRegex = /\bmodule\.exports\s*=\s*\{([^}]+)\}/g;
     let cjsMatch;
-    while ((cjsMatch = cjsBlockRegex.exec(cleanContent)) !== null) {
+    while ((cjsMatch = cjsBlockRegex.exec(maskedExports)) !== null) {
       for (const item of cjsMatch[1].split(',')) {
         const trimmed = item.trim();
         if (!trimmed) continue;
@@ -1985,7 +2349,7 @@ export function getCachedRepoMap(rootDir, forceRefreshOrOpts = false) {
 export function extractExportedSymbols(ext, content) {
   if (!content || typeof content !== 'string') return [];
   const symbols = new Set();
-  const cleanContent = content.replace(/\/\*[\s\S]*?\*\//g, '');
+  const cleanContent = maskBlockComments(content);
   const lines = cleanContent.split(/\r?\n/);
 
   const jsTsExts = ['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.mts', '.cts'];
@@ -2030,13 +2394,14 @@ export function extractExportedSymbols(ext, content) {
       }
     }
 
-    // Блочный экспорт: export { a, b as c, ... }
-    const exportBlockRegex = /export\s*\{([^}]+)\}/g;
+    // Блочный экспорт: export [type] { a, b as c, ... }
+    const maskedExports = maskJsCommentsAndStrings(cleanContent);
+    const exportBlockRegex = /\bexport\s+(?:type\s+)?\{([^}]+)\}/g;
     let blockMatch;
-    while ((blockMatch = exportBlockRegex.exec(cleanContent)) !== null) {
+    while ((blockMatch = exportBlockRegex.exec(maskedExports)) !== null) {
       const items = blockMatch[1].split(',');
       for (const item of items) {
-        const trimmed = item.trim();
+        const trimmed = item.trim().replace(/^type\s+/, '').trim();
         if (!trimmed) continue;
         const parts = trimmed.split(/\s+as\s+/);
         const exportedName = (parts[1] || parts[0]).trim();
@@ -2047,9 +2412,9 @@ export function extractExportedSymbols(ext, content) {
     }
 
     // module.exports = { a, b, c }
-    const cjsBlockRegex = /module\.exports\s*=\s*\{([^}]+)\}/g;
+    const cjsBlockRegex = /\bmodule\.exports\s*=\s*\{([^}]+)\}/g;
     let cjsMatch;
-    while ((cjsMatch = cjsBlockRegex.exec(cleanContent)) !== null) {
+    while ((cjsMatch = cjsBlockRegex.exec(maskedExports)) !== null) {
       const items = cjsMatch[1].split(',');
       for (const item of items) {
         const trimmed = item.trim();
@@ -2156,17 +2521,43 @@ function doesImportMatchTarget(
     return false;
   }
 
-  // Б) Проверка совпадения по относительному пути или базовому имени
-  const cleanImpNoJsExt = cleanImp.replace(/\.(?:[cm]?js|jsx)$/i, '');
-  if (
-    samePath(cleanImp, targetBaseName) ||
-    endsWithPath(cleanImp, '/' + targetBaseName) ||
-    endsWithPath(cleanImp, '/' + targetFileWithExt) ||
-    samePath(cleanImp, relativeTarget) ||
-    samePath(cleanImp, relativeNoExt) ||
-    (cleanImpNoJsExt !== cleanImp && samePath(cleanImpNoJsExt, relativeNoExt))
-  ) {
+  // Б) Не-относительный импорт: только точный путь от корня/alias (@/, ~/, #/, /), без ложных совпадений по голому basename
+  const matchSpecifierAgainstRelPath = (specStr) => {
+    const specNoJs = specStr.replace(/\.(?:[cm]?js|jsx)$/i, '');
+    return (
+      samePath(specStr, relativeTarget) ||
+      samePath(specStr, relativeNoExt) ||
+      (specNoJs !== specStr && samePath(specNoJs, relativeNoExt)) ||
+      (endsWithPath(normTarget, '/index' + targetExt) &&
+        samePath(specNoJs, relativeTarget.slice(0, -(targetExt.length + 6))))
+    );
+  };
+
+  if (matchSpecifierAgainstRelPath(cleanImp)) {
     return true;
+  }
+
+  const aliasStripped = cleanImp.replace(/^(?:@\/|~\/|#\/|\/)/, '');
+  if (aliasStripped !== cleanImp && aliasStripped) {
+    if (matchSpecifierAgainstRelPath(aliasStripped)) return true;
+    if (
+      (cleanImp.startsWith('@/') || cleanImp.startsWith('~/')) &&
+      matchSpecifierAgainstRelPath('src/' + aliasStripped)
+    ) {
+      return true;
+    }
+  }
+
+  // Только для файлов непосредственно в корне репозитория допускаем импорт без каталога (напр. 'utils')
+  if (!relativeTarget.includes('/') && !cleanImp.includes('/')) {
+    const cleanImpNoJsExt = cleanImp.replace(/\.(?:[cm]?js|jsx)$/i, '');
+    if (
+      samePath(cleanImp, targetFileWithExt) ||
+      samePath(cleanImp, targetBaseName) ||
+      (cleanImpNoJsExt !== cleanImp && samePath(cleanImpNoJsExt, targetBaseName))
+    ) {
+      return true;
+    }
   }
 
   return false;
@@ -2820,12 +3211,14 @@ export function verifyImportContracts(rootDir, editedFilePath, options = {}) {
     return { valid: true, brokenImports: [], formattedAlert: '' };
   }
 
-  if (editedContent.includes('export *') || editedContent.includes('module.exports')) {
+  const cleanEdited = maskBlockComments(editedContent);
+  const maskedEdited = maskJsCommentsAndStrings(cleanEdited);
+
+  if (/\bexport\s*\*/.test(maskedEdited) || /\bmodule\.exports\b/.test(maskedEdited)) {
     return { valid: true, brokenImports: [], formattedAlert: '' };
   }
 
   const exportedNames = new Set();
-  const cleanEdited = maskBlockComments(editedContent);
 
   // a) extractExportedSymbols (handles JS/TS exports accurately without leaking internal symbols)
   try {
@@ -2837,14 +3230,14 @@ export function verifyImportContracts(rootDir, editedFilePath, options = {}) {
   // b) export [default] [async] (function[*]|const|let|var|class|type|interface|enum) name
   const exportDeclRegex = /(?:export\s+(?:default\s+)?(?:async\s+)?(?:(?:function(?:\s*\*\s*|\s+))|(?:(?:const|let|var|class|type|interface|enum)\s+)))([A-Za-z0-9_$]+)/g;
   let declMatch;
-  while ((declMatch = exportDeclRegex.exec(cleanEdited)) !== null) {
+  while ((declMatch = exportDeclRegex.exec(maskedEdited)) !== null) {
     if (declMatch[1]) exportedNames.add(declMatch[1].trim());
   }
 
-  // c) export { ... }
-  const exportBraceRegex = /export\s*\{([^}]+)\}/g;
+  // c) export [type] { ... }
+  const exportBraceRegex = /\bexport\s+(?:type\s+)?\{([^}]+)\}/g;
   let braceMatch;
-  while ((braceMatch = exportBraceRegex.exec(cleanEdited)) !== null) {
+  while ((braceMatch = exportBraceRegex.exec(maskedEdited)) !== null) {
     const inner = braceMatch[1];
     for (const item of inner.split(',')) {
       const trimmed = item.trim().replace(/^type\s+/, '').trim();
@@ -2857,11 +3250,14 @@ export function verifyImportContracts(rootDir, editedFilePath, options = {}) {
     }
   }
 
-  if (/\bexport\s+default\b/.test(cleanEdited)) {
+  if (/\bexport\s+default\b/.test(maskedEdited)) {
     exportedNames.add('default');
   }
 
   const normEdited = absEdited.replace(/\\/g, '/');
+  const relativeEdited = path.relative(absRoot, absEdited).replace(/\\/g, '/');
+  const escapedExt = ext.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const relativeEditedNoExt = escapedExt ? relativeEdited.replace(new RegExp(`${escapedExt}$`, process.platform === 'win32' ? 'i' : ''), '') : relativeEdited;
   const targetBaseName = path.basename(absEdited, ext);
   const targetFileWithExt = path.basename(absEdited);
 
@@ -2880,11 +3276,12 @@ export function verifyImportContracts(rootDir, editedFilePath, options = {}) {
     const depDir = path.dirname(depAbs);
     const normCase = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
     const normEditedCmp = normCase(normEdited);
+    const maskedDepContent = maskJsCommentsAndNonFromStrings(depContent);
     const importRegex = /(?:import|export)\s+(?:type\s+)?(?:[A-Za-z0-9_$]+\s*,\s*)?\{([^}]+)\}\s*from\s*['"]([^'"]+)['"]/g;
     let impMatch;
     const missingForDep = [];
 
-    while ((impMatch = importRegex.exec(depContent)) !== null) {
+    while ((impMatch = importRegex.exec(maskedDepContent)) !== null) {
       const importBody = impMatch[1];
       const specifier = impMatch[2].trim();
       const cleanSpec = specifier.split('?')[0].split('#')[0].trim().replace(/\\/g, '/');
@@ -2929,20 +3326,38 @@ export function verifyImportContracts(rootDir, editedFilePath, options = {}) {
           }
         }
       } else {
-        const specCmp = normCase(cleanSpec);
-        const specNoJs = normCase(cleanSpec.replace(/\.(?:[cm]?js|jsx)$/i, ''));
-        const specBase = normCase(path.basename(cleanSpec, path.extname(cleanSpec)));
-        const specBaseWithExt = normCase(path.basename(cleanSpec));
-        const tgtBaseCmp = normCase(targetBaseName);
-        const tgtFileCmp = normCase(targetFileWithExt);
-        if (
-          specBase === tgtBaseCmp ||
-          specBaseWithExt === tgtFileCmp ||
-          specCmp.endsWith('/' + tgtFileCmp) ||
-          specCmp.endsWith('/' + tgtBaseCmp) ||
-          specNoJs.endsWith('/' + tgtBaseCmp)
-        ) {
+        const relCmp = normCase(relativeEdited);
+        const relNoExtCmp = normCase(relativeEditedNoExt);
+        const matchNonRel = (specStr) => {
+          const sCmp = normCase(specStr);
+          const sNoJs = normCase(specStr.replace(/\.(?:[cm]?js|jsx)$/i, ''));
+          return (
+            sCmp === relCmp ||
+            sCmp === relNoExtCmp ||
+            (sNoJs !== sCmp && sNoJs === relNoExtCmp) ||
+            (relCmp.endsWith('/index' + normCase(ext)) && sNoJs === relCmp.slice(0, -(ext.length + 6)))
+          );
+        };
+        if (matchNonRel(cleanSpec)) {
           matchesTarget = true;
+        } else {
+          const aliasStripped = cleanSpec.replace(/^(?:@\/|~\/|#\/|\/)/, '');
+          if (aliasStripped !== cleanSpec && aliasStripped) {
+            if (matchNonRel(aliasStripped)) {
+              matchesTarget = true;
+            } else if ((cleanSpec.startsWith('@/') || cleanSpec.startsWith('~/')) && matchNonRel('src/' + aliasStripped)) {
+              matchesTarget = true;
+            }
+          }
+          if (!matchesTarget && !relativeEdited.includes('/') && !cleanSpec.includes('/')) {
+            const specCmp = normCase(cleanSpec);
+            const specNoJs = normCase(cleanSpec.replace(/\.(?:[cm]?js|jsx)$/i, ''));
+            const tgtBaseCmp = normCase(targetBaseName);
+            const tgtFileCmp = normCase(targetFileWithExt);
+            if (specCmp === tgtFileCmp || specCmp === tgtBaseCmp || (specNoJs !== specCmp && specNoJs === tgtBaseCmp)) {
+              matchesTarget = true;
+            }
+          }
         }
       }
 

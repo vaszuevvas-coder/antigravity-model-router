@@ -366,11 +366,13 @@ export function mineGitCoChangeGraph(rootDir, { maxCommits = 200, halfLifeCommit
   });
 
   const pairs = new Map();
+  const pairsLower = new Map();
   const pushPartner = (src, dst, conf, count, decayedWeight) => {
     let arr = pairs.get(src);
     if (!arr) {
       arr = [];
       pairs.set(src, arr);
+      pairsLower.set(src.toLowerCase(), arr);
     }
     const confVal = Number(conf.toFixed(3));
     arr.push({ file: dst, confidence: confVal, score: confVal, coCommits: count, weight: Number(decayedWeight.toFixed(3)) });
@@ -391,7 +393,7 @@ export function mineGitCoChangeGraph(rootDir, { maxCommits = 200, halfLifeCommit
     arr.sort((x, y) => y.confidence - x.confidence || y.coCommits - x.coCommits || x.file.localeCompare(y.file));
   }
 
-  const result = { ok: true, ts: now, headMtimeMs, totalCommits: commits.length, fileWeight, rawCoCount, pairs };
+  const result = { ok: true, ts: now, headMtimeMs, totalCommits: commits.length, fileWeight, rawCoCount, pairs, pairsLower };
   if (COCHANGE_CACHE.size > 16) COCHANGE_CACHE.clear();
   COCHANGE_CACHE.set(cacheKey, result);
   return result;
@@ -419,7 +421,20 @@ export function queryCoChangePartners(
   const excludeSet = new Set(
     Array.from(excludeStaticImporters || []).map((f) => toPosixRel(f, absRoot).toLowerCase())
   );
-  const raw = graph.pairs.get(normTarget) || [];
+  let raw = graph.pairs.get(normTarget);
+  if (!raw && process.platform === 'win32') {
+    const lowerKey = normTarget.toLowerCase();
+    raw = graph.pairsLower?.get(lowerKey);
+    if (!raw && graph.pairs) {
+      for (const [k, v] of graph.pairs.entries()) {
+        if (String(k).toLowerCase() === lowerKey) {
+          raw = v;
+          break;
+        }
+      }
+    }
+  }
+  raw = raw || [];
   const qualified = raw.filter((p) => p.coCommits >= minSupport && p.confidence >= minConfidence);
   const implicitPartners = qualified.filter((p) => !excludeSet.has(p.file.toLowerCase())).slice(0, topK);
 
@@ -618,9 +633,10 @@ function parseExportedFunctionContracts(editedText = '') {
     const closeIdx = findMatchingDelimiter(masked, openParenIdx, '(', ')');
     if (closeIdx === -1) return;
     if (isArrow) {
-      // Verify `=>` exists after params/return-type before counting non-arrow initializers (e.g. IIFE)
+      // Verify `=>` exists after params/return-type before counting non-arrow initializers (e.g. IIFE or parenthesized expr)
       let j = closeIdx + 1;
       let p = 0; let b = 0; let br = 0; let a = 0;
+      let inReturnType = false;
       let hasArrow = false;
       while (j < masked.length) {
         const ch = masked[j];
@@ -629,6 +645,23 @@ function parseExportedFunctionContracts(editedText = '') {
           if (ch === '=' && next === '>') { hasArrow = true; break; }
           if (ch === ';') break;
           if (ch === '(' && masked.slice(closeIdx + 1, j).trim() === '') break;
+          if (ch === '\n') {
+            let k = j + 1;
+            while (k < masked.length && (masked[k] === ' ' || masked[k] === '\t' || masked[k] === '\r' || masked[k] === '\n')) k++;
+            if (k >= masked.length) break;
+            const ahead = masked.slice(k, k + 18);
+            if (/^(?:export|import|function|const|let|var|class|interface|type|return|if|for|while|switch|try)\b/.test(ahead)) break;
+          }
+          if (!inReturnType) {
+            if (ch === ':') {
+              inReturnType = true;
+              j++;
+              continue;
+            }
+            if (ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n') {
+              break;
+            }
+          }
         }
         if (ch === '(') p++;
         else if (ch === ')') p = Math.max(0, p - 1);
@@ -636,8 +669,8 @@ function parseExportedFunctionContracts(editedText = '') {
         else if (ch === '}') b = Math.max(0, b - 1);
         else if (ch === '[') br++;
         else if (ch === ']') br = Math.max(0, br - 1);
-        else if (ch === '<') a++;
-        else if (ch === '>' && masked[j - 1] !== '=') a = Math.max(0, a - 1);
+        else if (inReturnType && ch === '<') a++;
+        else if (inReturnType && ch === '>' && masked[j - 1] !== '=') a = Math.max(0, a - 1);
         j++;
       }
       if (!hasArrow) return;
@@ -934,11 +967,68 @@ export function verifyExportArityAndKeyContracts(editedRelPath = '', editedText 
       let cm;
       while ((cm = callRe.exec(maskedCode)) !== null) {
         const prefix = maskedCode.slice(Math.max(0, cm.index - 24), cm.index);
-        if (/(?:function|import|export)\s+$/.test(prefix)) continue;
+        if (/(?:function\s*\*?|import|export)\s+$/.test(prefix) || /\bfunction\s*\*\s*$/.test(prefix)) continue;
 
         const openIdx = cm.index + cm[0].length - 1;
         const closeIdx = findMatchingDelimiter(maskedCode, openIdx, '(', ')');
         if (closeIdx === -1) continue;
+
+        // Skip class/object method and TS signature declarations (`foo() { ... }`, `foo(): Ret { ... }`)
+        let postIdx = closeIdx + 1;
+        while (postIdx < maskedCode.length && /\s/.test(maskedCode[postIdx])) postIdx++;
+        if (maskedCode[postIdx] === '{') continue;
+        if (maskedCode[postIdx] === ':') {
+          const lineStartIdx = maskedCode.lastIndexOf('\n', cm.index - 1) + 1;
+          const beforeOnLine = maskedCode.slice(lineStartIdx, cm.index).trim();
+          const isDeclPosition =
+            beforeOnLine === '' ||
+            /^(?:[{,;]\s*)?(?:(?:public|private|protected|readonly|override|abstract|static|async|get|set)\s+)*\*?$/.test(beforeOnLine);
+          if (isDeclPosition) {
+            let k = postIdx + 1;
+            let tp = 0; let tb = 0; let tbr = 0; let ta = 0;
+            let expectingTypeStart = true;
+            let isMethodBody = false;
+            while (k < maskedCode.length) {
+              const tc = maskedCode[k];
+              if (tc === '<') { ta++; if (tb === 0) expectingTypeStart = true; k++; continue; }
+              if (tc === '>') {
+                if (k > 0 && maskedCode[k - 1] === '=') { if (tb === 0) expectingTypeStart = true; k++; continue; }
+                ta = Math.max(0, ta - 1);
+                if (tb === 0 && ta === 0) expectingTypeStart = false;
+                k++; continue;
+              }
+              if (tc === '(') { tp++; if (tb === 0) expectingTypeStart = true; k++; continue; }
+              if (tc === ')') { tp = Math.max(0, tp - 1); if (tb === 0 && tp === 0) expectingTypeStart = false; k++; continue; }
+              if (tc === '[') { tbr++; if (tb === 0) expectingTypeStart = true; k++; continue; }
+              if (tc === ']') { tbr = Math.max(0, tbr - 1); if (tb === 0 && tbr === 0) expectingTypeStart = false; k++; continue; }
+              if (tc === '{') {
+                if (tb === 0 && tp === 0 && tbr === 0 && ta === 0 && !expectingTypeStart) {
+                  isMethodBody = true;
+                  break;
+                }
+                tb++; k++; continue;
+              }
+              if (tc === '}') {
+                tb = Math.max(0, tb - 1);
+                if (tb === 0 && tp === 0 && tbr === 0 && ta === 0) expectingTypeStart = false;
+                k++; continue;
+              }
+              if (tc === ';' && tb === 0 && tp === 0 && tbr === 0 && ta === 0) break;
+              if (tb === 0) {
+                if (tc === '|' || tc === '&' || tc === ',' || tc === '?' || tc === ':') expectingTypeStart = true;
+                else if (/[A-Za-z0-9_$]/.test(tc)) {
+                  let ew = k + 1;
+                  while (ew < maskedCode.length && /[A-Za-z0-9_$]/.test(maskedCode[ew])) ew++;
+                  const w = maskedCode.slice(k, ew);
+                  k = ew - 1;
+                  expectingTypeStart = (w === 'is' || w === 'asserts' || w === 'keyof' || w === 'typeof' || w === 'infer' || w === 'readonly');
+                }
+              }
+              k++;
+            }
+            if (isMethodBody) continue;
+          }
+        }
 
         const rawCallArgs = maskedCode.slice(openIdx + 1, closeIdx).trim();
         const args = rawCallArgs ? splitTopLevel(rawCallArgs, ',') : [];

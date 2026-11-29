@@ -810,7 +810,8 @@ export function buildFileSymbolGraphPayload(engine, workspaceRoot, fileRel, opti
           continue;
         }
         if (e.isRepoSymbol && e.file && e.file !== targetFile) {
-          if (!isUniqueDefName && !forwardDepsSet.has(e.file)) continue;
+          const isUniqueCalleeName = (definedSymbols.get(e.name)?.length || 0) <= 1;
+          if (!isUniqueCalleeName && !forwardDepsSet.has(e.file)) continue;
           const extId = ensureExternalNode(e.file, e.name, e.line || 1);
           if (extId) addCallEdge(srcNode.id, extId, e.confidence || 'INFERRED');
         }

@@ -5,7 +5,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { runSemanticMutationGuard } from '../core/cpu-mutation-guard.mjs';
+import { generateBoundaryMutants, runSemanticMutationGuard } from '../core/cpu-mutation-guard.mjs';
 import { checkAndRecordRead } from '../core/read-dedup.mjs';
 import { detectSwarmExecutionRole, parseSwarmStatsFromTranscriptLines } from '../core/swarm-controller.mjs';
 import { readOpenSpecDelta, upsertOpenSpecDelta } from '../core/reusable-blocks-specs.mjs';
@@ -557,4 +557,19 @@ test('AUD-529 & AUD-528: ag-cli watch handles empty/quoted cmds, Win32 ComSpec g
   const latestFault = wsEntries[0];
   assert.equal(latestFault.exitCode, 7);
   assert.ok(JSON.stringify(latestFault).includes('chunk-two-final'), `missing chunk-two-final in ${JSON.stringify(latestFault)}`);
+});
+
+test('AUD-244: generateBoundaryMutants handles escaped backticks in templates and backticks inside regex literals', () => {
+  const code = [
+    'const POSIX_RE = /[^\\s"\'`]+/g;',
+    'const TPL = `prefix \\` ${1 + 2} suffix`;',
+    'export function checkThreshold(x) {',
+    '  if (x >= 10) return true;',
+    '  return false;',
+    '}',
+  ].join('\n');
+  const mutants = generateBoundaryMutants(code, 4);
+  assert.equal(mutants.length, 1);
+  assert.equal(mutants[0].line, 4);
+  assert.match(mutants[0].operator, />= -> >/);
 });
