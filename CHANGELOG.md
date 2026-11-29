@@ -4,7 +4,21 @@
 
 All notable changes to **The Tunnel** (`antigravity-model-router`) are documented in this file in accordance with [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [SemVer](https://semver.org/).
 
-> The timeline from `v3.8.0` to `v4.11.0` was reconstructed from development logs and verified against the codebase (`59` primary / `71` total core ESM modules, `59` `GUARDRAIL_KEYS` contours, `15` built-in skills, and `78` automated test suites).
+> The timeline from `v3.8.0` to `v4.11.1` was reconstructed from development logs and verified against the codebase (`59` primary / `71` total core ESM modules, `59` `GUARDRAIL_KEYS` contours, `15` built-in skills, and `79` automated test suites).
+
+---
+
+## [4.11.1] — 2026-11-29
+
+### Added & Improved (Scan-Bot Onboarding Tour, Swiss Monochrome Light Theme, U3/B3 Telemetry & 79 Test Suites)
+- **Scan-Bot Interactive Onboarding Tour (`2b8b036`, `f07e697`, `e399da1`, `50e9293`)**:
+  - Added 9-step and 22-step interactive mascot tour ([sidecars/panel/ui-src/js/08-mascot-tour.js](sidecars/panel/ui-src/js/08-mascot-tour.js), [sidecars/panel/ui-src/head-body.html](sidecars/panel/ui-src/head-body.html), [sidecars/panel/ui-src/styles.css](sidecars/panel/ui-src/styles.css)) with spotlight framing, pinned bottom-center dock with calm left hover, persistent completion in `router-state.json` aligned with installer `uiLanguage`, and a 22-step CDP regression suite ([tests/mascot-tour.test.mjs](tests/mascot-tour.test.mjs), bringing total suites from `78` to `79`).
+- **Swiss Monochrome Light Theme & Contrast Fixes (`188faae`, `03570ac`, `906448d`)**:
+  - Added `swiss_mono_light` light theme toggle across the control panel and Project Map ([sidecars/panel/ui-src/js/07-project-graph.js](sidecars/panel/ui-src/js/07-project-graph.js), [sidecars/panel/ui-src/styles.css](sidecars/panel/ui-src/styles.css), [sidecars/panel/ui-src/js/00-i18n.js](sidecars/panel/ui-src/js/00-i18n.js)), and fixed light-theme contrast on pills, `kbd` hints, and active standalone `.win-btn` controls.
+- **Unified U3 Dual-Lens Stats Monolith & Hardware Bento B3 (`ed9da22`, `4b0334c`)**:
+  - Implemented Hardware Bento B3 reservoir stats, transparent 5h quota metrics, and unified U3 dual-lens telemetry ([core/quota-pacer.mjs](core/quota-pacer.mjs), [sidecars/panel/lib/panel-telemetry-collectors.mjs](sidecars/panel/lib/panel-telemetry-collectors.mjs), [sidecars/panel/ui-src/js/02-telemetry-cards.js](sidecars/panel/ui-src/js/02-telemetry-cards.js), [tests/quota-pacer.test.mjs](tests/quota-pacer.test.mjs)).
+- **Chromium Canvas Recovery & Test RPC Isolation (`7720ffe`, `580433e`)**:
+  - Prevented Chromium sad-canvas on initial panel open via software 2D context fallback and recovery ([sidecars/panel/ui-src/js/02-telemetry-cards.js](sidecars/panel/ui-src/js/02-telemetry-cards.js), [sidecars/panel/ui-src/js/03-hardware-gpu.js](sidecars/panel/ui-src/js/03-hardware-gpu.js)), and isolated Antigravity host RPC env in tests ([sidecars/panel/lib/panel-composer-engine.mjs](sidecars/panel/lib/panel-composer-engine.mjs), [tests/helpers/router-test-env.mjs](tests/helpers/router-test-env.mjs), [tests/panel-deep-qa-edge-cases.test.mjs](tests/panel-deep-qa-edge-cases.test.mjs)).
 
 ---
 

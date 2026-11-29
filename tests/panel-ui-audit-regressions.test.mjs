@@ -558,7 +558,7 @@ test('3. Real Headless CDP: HUD swarm badge, 4-item bg preview cap, EN statusPil
       while (Date.now() < deadline) {
         const ver = document.getElementById('footerPluginVersion')?.textContent || '';
         const bodyTheme = document.body?.getAttribute('data-panel-theme') || '';
-        if (typeof currentState !== 'undefined' && currentState && /\bv\d+\./.test(ver) && bodyTheme) return true;
+        if (typeof lastPayloadCache !== 'undefined' && lastPayloadCache && typeof currentState !== 'undefined' && currentState && typeof currentState.showBadge === 'boolean' && /\bv\d+\./.test(ver) && bodyTheme) return true;
         await new Promise((r) => setTimeout(r, 40));
       }
       throw new Error('Timed out waiting for hydration');

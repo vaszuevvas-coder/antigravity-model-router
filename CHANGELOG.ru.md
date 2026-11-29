@@ -4,7 +4,21 @@
 
 Все заметные изменения в **The Tunnel** (`antigravity-model-router`) документируются в этом файле в формате [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/) и [SemVer](https://semver.org/lang/ru/).
 
-> Хронология с `v3.8.0` по `v4.11.0` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`59` основных / `71` всего ESM-модулей ядра, `59` защитных контуров `GUARDRAIL_KEYS`, `15` навыков и `78` наборов автотестов).
+> Хронология с `v3.8.0` по `v4.11.1` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`59` основных / `71` всего ESM-модулей ядра, `59` защитных контуров `GUARDRAIL_KEYS`, `15` навыков и `79` наборов автотестов).
+
+---
+
+## [4.11.1] — 2026-11-29
+
+### Добавлено и улучшено (Интерактивный тур Scan-Bot, светлая тема Swiss Monochrome, телеметрия U3/B3 и 79 наборов тестов)
+- **Интерактивный онбординг-тур Scan-Bot (`2b8b036`, `f07e697`, `e399da1`, `50e9293`)**:
+  - Добавлен 9-шаговый и 22-шаговый интерактивный тур маскота ([sidecars/panel/ui-src/js/08-mascot-tour.js](sidecars/panel/ui-src/js/08-mascot-tour.js), [sidecars/panel/ui-src/head-body.html](sidecars/panel/ui-src/head-body.html), [sidecars/panel/ui-src/styles.css](sidecars/panel/ui-src/styles.css)) с подсветкой элементов, закреплённым нижним центральным доком и спокойной позицией слева, сохранением статуса завершения в `router-state.json` с учётом `uiLanguage` установщика, а также 22-шаговым CDP-набором тестов ([tests/mascot-tour.test.mjs](tests/mascot-tour.test.mjs), общее число наборов выросло с `78` до `79`).
+- **Светлая тема Swiss Monochrome и исправления контраста (`188faae`, `03570ac`, `906448d`)**:
+  - Добавлен переключатель светлой темы `swiss_mono_light` для панели управления и карты проекта ([sidecars/panel/ui-src/js/07-project-graph.js](sidecars/panel/ui-src/js/07-project-graph.js), [sidecars/panel/ui-src/styles.css](sidecars/panel/ui-src/styles.css), [sidecars/panel/ui-src/js/00-i18n.js](sidecars/panel/ui-src/js/00-i18n.js)), исправлен контраст плашек, подсказок `kbd` и активных кнопок `.win-btn` в светлой теме.
+- **Единый монолит статистики U3 и резервуары Hardware Bento B3 (`ed9da22`, `4b0334c`)**:
+  - Реализованы карточки ресурсов Hardware Bento B3, прозрачные метрики 5-часовой квоты и объединённая двухлинзовая телеметрия U3 ([core/quota-pacer.mjs](core/quota-pacer.mjs), [sidecars/panel/lib/panel-telemetry-collectors.mjs](sidecars/panel/lib/panel-telemetry-collectors.mjs), [sidecars/panel/ui-src/js/02-telemetry-cards.js](sidecars/panel/ui-src/js/02-telemetry-cards.js), [tests/quota-pacer.test.mjs](tests/quota-pacer.test.mjs)).
+- **Восстановление canvas в Chromium и изоляция RPC в тестах (`7720ffe`, `580433e`)**:
+  - Устранён сбой `sad-canvas` в Chromium при первом открытии панели за счёт программного 2D-контекста и автовосстановления ([sidecars/panel/ui-src/js/02-telemetry-cards.js](sidecars/panel/ui-src/js/02-telemetry-cards.js), [sidecars/panel/ui-src/js/03-hardware-gpu.js](sidecars/panel/ui-src/js/03-hardware-gpu.js)), а также изолированы переменные окружения RPC хоста Antigravity в тестах ([sidecars/panel/lib/panel-composer-engine.mjs](sidecars/panel/lib/panel-composer-engine.mjs), [tests/helpers/router-test-env.mjs](tests/helpers/router-test-env.mjs), [tests/panel-deep-qa-edge-cases.test.mjs](tests/panel-deep-qa-edge-cases.test.mjs)).
 
 ---
 

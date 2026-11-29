@@ -733,7 +733,35 @@
       'Язык интерфейса': 'Interface language',
       'Лимит': 'Limit',
       'Потоки': 'Threads',
-      'Резервная копия': 'Backup'
+      'Резервная копия': 'Backup',
+      '+0 за 24 ч': '+0 / 24h',
+      'Спокойно': 'Calm',
+      'сброс: свободно': 'reset: free',
+      '0 опер.': '0 ops',
+      '0 сжатий': '0 comp.',
+      '0 выз.': '0 calls',
+      'Текущий чат: ожидание первого хода': 'Current chat: waiting for first turn',
+      '~75 ходов': '~75 turns',
+      '~34 ходов': '~34 turns',
+      '~21 ходов': '~21 turns',
+      'свободно': 'free',
+      '-4ч': '-4h',
+      '-3ч': '-3h',
+      '-2ч': '-2h',
+      '-1ч': '-1h',
+      'Сейчас': 'Now',
+      'Ожидание первого хода': 'Waiting for first turn',
+      'Страховка: Hydrogen': 'Failover: Hydrogen',
+      'Темп квоты спокойный — можно работать в обычном режиме.': 'Quota pace is calm — you can work normally.',
+      'Скан-Бот': 'Scan-Bot',
+      'Знакомство с The Tunnel': 'Meet The Tunnel',
+      'Быстрый старт (9 шагов)': 'Quick Start (9 steps)',
+      'Главные кнопки и разделы за полминуты': 'Key buttons and sections in 30 seconds',
+      'Полный курс с нуля (22 шага)': 'Full Walkthrough (22 steps)',
+      'Подробный разбор всех вкладок и понятий простыми словами': 'Every tab and concept explained simply',
+      'Назад': 'Back',
+      'Пропустить главу': 'Skip chapter',
+      'Далее': 'Next'
     };
 
     const UI_RU_TO_EN_ATTR = {
@@ -1377,7 +1405,12 @@
       'Глубина локального обхода': 'Local traversal depth',
       'Сводка ответа ИИ на карте': 'AI response summary on map',
       'Меню действий узла': 'Node actions menu',
-      'Инспектор выбранного файла': 'Selected file inspector'
+      'Инспектор выбранного файла': 'Selected file inspector',
+      'Интерактивный гид по панели (Скан-Бот)': 'Interactive panel guide (Scan-Bot)',
+      'Открыть гид по панели': 'Open panel guide',
+      'Показывает реальную экономию токенов локальными слоями расширения (RAM, CPU, GPU) и прозрачное 5-часовое окно квоты.': 'Shows real cloud token savings from local layers (RAM, CPU, GPU) and a transparent 5-hour quota window.',
+      'Ракурс статистики': 'Stats lens',
+      'Закрыть гид': 'Close guide'
     };
 
     function translateUiString(raw, dict) {
