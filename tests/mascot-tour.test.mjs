@@ -224,6 +224,73 @@ test('2. Mascot tour runtime switches tabs/subtabs/accordions, computes dim+blur
   assert.equal(bodyAttrs.get('data-full-tab'), 'cockpit');
   assert.equal(bodyAttrs.get('data-bugs-subtab'), 'snaps');
   assert.equal(store.get('ag_tunnel_mascot_tour_done_v1'), '1');
+
+  // Auto-start must skip when onboardingCompleted: true even if localStorage is empty (new random port)
+  const runAutoStartCheck = (initialState) => {
+    const subStore = new Map();
+    const updates = [];
+    const timers = [];
+    const subEls = new Map([
+      ['tunnelTourOverlay', makeEl('tunnelTourOverlay')],
+      ['tunnelTourBackdrop', makeEl('tunnelTourBackdrop')],
+      ['tunnelTourSpotlight', makeEl('tunnelTourSpotlight')],
+      ['tunnelTourMascot', makeEl('tunnelTourMascot')],
+      ['tunnelTourBubble', makeEl('tunnelTourBubble', { left: 0, top: 0, width: 320, height: 180 })],
+      ['tunnelTourProgress', makeEl('tunnelTourProgress')],
+      ['tunnelTourTitle', makeEl('tunnelTourTitle')],
+      ['tunnelTourBody', makeEl('tunnelTourBody')],
+      ['tunnelTourPicker', makeEl('tunnelTourPicker')],
+      ['tunnelTourNav', makeEl('tunnelTourNav')],
+      ['tunnelTourPrevBtn', makeEl('tunnelTourPrevBtn')],
+      ['tunnelTourNextBtn', makeEl('tunnelTourNextBtn')],
+      ['tunnelTourSkipChapterBtn', makeEl('tunnelTourSkipChapterBtn')],
+      ['tunnelTourCloseBtn', makeEl('tunnelTourCloseBtn')],
+      ['tunnelTourQuickBtn', makeEl('tunnelTourQuickBtn')],
+      ['tunnelTourFullBtn', makeEl('tunnelTourFullBtn')],
+    ]);
+    subEls.get('tunnelTourOverlay').hidden = true;
+    const subCtx = {
+      Math, Number, String, Boolean, Array, Object, Set,
+      setTimeout: (fn) => { timers.push(fn); return timers.length; },
+      clearTimeout: () => {},
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame: () => {},
+      navigator: { webdriver: false },
+      localStorage: {
+        getItem: (k) => subStore.get(k) || null,
+        setItem: (k, v) => { subStore.set(k, String(v)); },
+      },
+      window: { innerWidth: 800, innerHeight: 700, addEventListener: () => {}, requestAnimationFrame: () => 1 },
+      document: {
+        activeElement: null,
+        body: { getAttribute: () => initialState.uiLanguage || 'ru', setAttribute: () => {} },
+        getElementById: (id) => subEls.get(id) || null,
+        querySelector: () => null,
+        addEventListener: () => {},
+      },
+      currentState: { ...initialState },
+      currentUiLanguage: initialState.uiLanguage || 'ru',
+      normalizeUiLanguage: (l) => (String(l || '').toLowerCase() === 'en' ? 'en' : 'ru'),
+      updateState: (patch) => { updates.push(patch); return Promise.resolve(true); },
+    };
+    vm.runInNewContext(tourSrc, subCtx);
+    subCtx.maybeAutoStartMascotTour(subCtx.currentState);
+    while (timers.length) timers.shift()();
+    return { subCtx, subEls, updates };
+  };
+
+  const completedRun = runAutoStartCheck({ onboardingCompleted: true, uiLanguage: 'ru' });
+  assert.equal(completedRun.subEls.get('tunnelTourOverlay').hidden, true, 'Completed onboarding must NOT auto-open on new port with empty localStorage');
+
+  const firstEnRun = runAutoStartCheck({ onboardingCompleted: false, uiLanguage: 'en' });
+  assert.equal(firstEnRun.subEls.get('tunnelTourOverlay').hidden, false, 'Fresh install (onboardingCompleted: false) must auto-open once');
+  assert.equal(firstEnRun.subEls.get('tunnelTourProgress').textContent, 'Scan-Bot ready');
+  assert.equal(firstEnRun.subEls.get('tunnelTourTitle').textContent, 'Welcome to The Tunnel', 'Auto-opened tour must match installer uiLanguage=en');
+  firstEnRun.subCtx.startMascotTourCourse('quick');
+  assert.equal(firstEnRun.updates.length, 1, 'Starting a tour course must persist onboardingCompleted: true');
+  assert.equal(firstEnRun.updates[0]?.onboardingCompleted, true);
+  firstEnRun.subCtx.closeMascotTour();
+  assert.equal(firstEnRun.updates.length, 1, 'Closing after already marking onboardingCompleted must not send duplicate updates');
 });
 
 function findTourBrowserExecutable() {

@@ -380,6 +380,8 @@
       prevMemorySubTab: 'recipes',
       prevBotLeft: null,
       blurredEls: [],
+      autoStartChecked: false,
+      autoStartTimer: 0,
       listenersBound: false,
       resizeObserver: null,
       rafId: 0,
@@ -426,6 +428,12 @@
     }
 
     function mtGetLang() {
+      if (typeof currentState === 'object' && currentState && typeof currentState.uiLanguage === 'string' && currentState.uiLanguage.trim()) {
+        if (typeof normalizeUiLanguage === 'function') {
+          return normalizeUiLanguage(currentState.uiLanguage) === 'en' ? 'en' : 'ru';
+        }
+        return currentState.uiLanguage.trim().toLowerCase() === 'en' ? 'en' : 'ru';
+      }
       if (typeof currentUiLanguage === 'string' && currentUiLanguage === 'en') return 'en';
       if (typeof document !== 'undefined' && document.body && document.body.getAttribute('data-ui-language') === 'en') return 'en';
       return 'ru';
@@ -951,6 +959,14 @@
           localStorage.setItem(MASCOT_TOUR_STORAGE_KEY, '1');
         }
       } catch {}
+      try {
+        if (typeof currentState === 'object' && currentState && currentState.onboardingCompleted !== true) {
+          currentState.onboardingCompleted = true;
+          if (typeof updateState === 'function') {
+            void updateState({ onboardingCompleted: true }, { skipOptimistic: true });
+          }
+        }
+      } catch {}
     }
 
     function openMascotTour(courseArg) {
@@ -1076,13 +1092,18 @@
       }
     }
 
-    function maybeAutoStartMascotTour() {
+    function maybeAutoStartMascotTour(stateObj) {
       try {
+        if (_mascotTourState.autoStartChecked) return;
+        const st = (stateObj && typeof stateObj === 'object')
+          ? stateObj
+          : (typeof currentState === 'object' && currentState ? currentState : null);
+        if (!st || typeof st.onboardingCompleted !== 'boolean') return;
+        _mascotTourState.autoStartChecked = true;
+        if (st.onboardingCompleted === true) return;
         if (typeof window === 'undefined' || typeof document === 'undefined') return;
         if (typeof navigator !== 'undefined' && navigator.webdriver) return;
         if (typeof window.requestAnimationFrame !== 'function') return;
-        if (typeof localStorage === 'undefined' || typeof localStorage.getItem !== 'function') return;
-        if (localStorage.getItem(MASCOT_TOUR_STORAGE_KEY)) return;
         if (_mascotTourState.open) return;
 
         const ch = document.getElementById('changelogModalOverlay');
@@ -1091,13 +1112,18 @@
         if ((ch && ch.style.display === 'flex') || (dbg && dbg.style.display === 'flex') || (pg && pg.classList.contains('is-open'))) {
           return;
         }
-        openMascotTour();
+        if (_mascotTourState.autoStartTimer && typeof clearTimeout === 'function') {
+          clearTimeout(_mascotTourState.autoStartTimer);
+        }
+        if (typeof setTimeout === 'function') {
+          _mascotTourState.autoStartTimer = setTimeout(function () {
+            _mascotTourState.autoStartTimer = 0;
+            if (_mascotTourState.open) return;
+            if (typeof currentState === 'object' && currentState && currentState.onboardingCompleted === true) return;
+            openMascotTour();
+          }, 320);
+        } else {
+          openMascotTour();
+        }
       } catch {}
     }
-
-    (function scheduleMascotTourAutoStart() {
-      if (typeof window === 'undefined' || typeof document === 'undefined') return;
-      if (typeof navigator !== 'undefined' && navigator.webdriver) return;
-      if (typeof setTimeout !== 'function') return;
-      setTimeout(maybeAutoStartMascotTour, 900);
-    })();

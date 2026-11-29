@@ -1709,6 +1709,9 @@
       if (typeof applyUiLanguageDom === 'function') {
         applyUiLanguageDom(activeLangEarly);
       }
+      if (typeof maybeAutoStartMascotTour === 'function') {
+        maybeAutoStartMascotTour(s);
+      }
       ensureBlockMoveControls();
       applyPanelBlockOrder(s.panelBlockOrder, Array.isArray(s.panelBlockOrder));
       applyAllCollapsedCardsState(s.panelCollapsedCards);
