@@ -38,10 +38,10 @@
           selector: '.lg-header-actions',
           fallbackSelector: '#fullGuardRailWrap',
           tab: 'cockpit',
-          titleRu: 'Карта, Лог, Масштаб и Дозор',
-          titleEn: 'Map, Log, Scale, and Guard',
-          bodyRu: 'Карта строит граф связей проекта, Лог собирает диагностику, Авто подгоняет масштаб экрана, а кнопки Дозора ниже проверяют код без траты токенов',
-          bodyEn: 'Map opens the project dependency graph, Debug exports diagnostics, Auto scales the UI, and the Guard bar below scans code at zero cloud cost'
+          titleRu: 'Тема, Масштаб, Карта, Лог и Гид',
+          titleEn: 'Theme, Scale, Map, Log, and Guide',
+          bodyRu: 'Здесь переключается светлая и тёмная тема, Авто подгоняет масштаб экрана, Карта строит граф связей проекта, Лог собирает диагностику, а кнопка ? снова открывает этот гид',
+          bodyEn: 'Switch light or dark theme, use Auto to scale the UI, open the dependency Map, export Debug logs, or click ? anytime to replay this guide'
         },
         {
           id: 'quick-smart-chat',
@@ -67,8 +67,8 @@
           tab: 'cockpit',
           titleRu: 'Вкладка Поведение',
           titleEn: 'Behavior tab',
-          bodyRu: 'Здесь выбирается стиль работы агента (советник с вопросами или тихий автопилот), тариф подписки, дизайн-витрина и Командный Рой',
-          bodyEn: 'Pick advisor vs silent autopilot, subscription tier, A/B/C design showcase, and parallel Swarm workers here'
+          bodyRu: 'Эта вкладка открывает настройки стиля работы агента (советник с вопросами или тихий автопилот), тарифа подписки, дизайн-витрины и Командного Роя',
+          bodyEn: 'This tab opens advisor vs silent autopilot, subscription tier, A/B/C design showcase, and parallel Swarm worker settings'
         },
         {
           id: 'quick-economy',
@@ -76,17 +76,17 @@
           tab: 'cockpit',
           titleRu: 'Вкладка Статистика',
           titleEn: 'Stats tab',
-          bodyRu: 'Показывает сколько токенов сэкономил твой ПК и счётчик ходов субагентов за последние 5 часов',
-          bodyEn: 'Tracks tokens saved locally by your PC and your 5-hour subagent turn counter'
+          bodyRu: 'Эта вкладка показывает сколько токенов сэкономил твой ПК и счётчик ходов субагентов за последние 5 часов',
+          bodyEn: 'This tab tracks tokens saved locally by your PC and your 5-hour subagent turn counter'
         },
         {
           id: 'quick-tabs-finish',
           selector: '#fullTabsBar',
           tab: 'cockpit',
-          titleRu: 'Остальные вкладки и повтор тура',
-          titleEn: 'Remaining tabs and replay',
-          bodyRu: 'Во вкладках ПК, Баги, Память и Настройки лежат лимиты железа, откат правок, память проекта и защита, а повторить тур можно кнопкой ? в шапке',
-          bodyEn: 'PC, Bugs, Memory, and Settings hold hardware limits, rollback snapshots, project memory, and security, and you can replay this tour anytime via ?'
+          titleRu: 'Остальные вкладки и профили',
+          titleEn: 'Remaining tabs and presets',
+          bodyRu: 'Во вкладках ПК, Баги, Память и Настройки лежат лимиты железа, откат правок, память проекта и защита, а внизу панели быстро переключается общий профиль работы',
+          bodyEn: 'PC, Bugs, Memory, and Settings hold hardware limits, rollback snapshots, project memory, and security, with the global preset switcher at the bottom'
         }
       ],
       full: [
@@ -137,8 +137,8 @@
           tab: 'cockpit',
           titleRu: 'Панель Дозора и быстрые проверки',
           titleEn: 'Guard bar and instant checks',
-          bodyRu: 'Эти кнопки проверяют проект на ошибки, утечки паролей, риски и здоровье среды бесплатно на твоём ПК, а в самом верху справа лежат Масштаб, Карта проекта и Лог',
-          bodyEn: 'Run local checks for bugs, secret leaks, risks, and environment health at zero cloud cost, while Scale, Map, and Debug stay in the top right'
+          bodyRu: 'Эти кнопки бесплатно проверяют проект на баги, утечки секретов, риски, инстинкты и здоровье среды, а кнопка Всё запускает сразу весь набор локальных проверок',
+          bodyEn: 'Run local checks for bugs, secret leaks, instincts, risks, stack, and environment health at zero cloud cost, or click All to run the whole suite'
         },
         {
           id: 'full-05-smart-chat',
@@ -350,10 +350,10 @@
           selector: '#expertGuardrailsCard',
           fallbackSelector: '#skillsSectionCard',
           tab: 'settings',
-          titleRu: 'Хуки, Навыки и AgentShield',
-          titleEn: 'Hooks, Skills, and AgentShield',
-          bodyRu: 'Навыки — это готовые инструкции под конкретные задачи ниже на этой вкладке, Хуки — автопроверки до и после правок, а AgentShield ищет утечки ключей и опасные команды',
-          bodyEn: 'Skills below load task-specific playbooks on demand, Hooks run pre/post edit checks, and AgentShield scans configs for leaks and unsafe commands'
+          titleRu: 'Хуки, контуры защиты и AgentShield',
+          titleEn: 'Hooks, guardrails, and AgentShield',
+          bodyRu: 'Здесь задаётся профиль хуков (Лёгкий, Стандарт или Строгий), включаются контуры безопасности правок и запускается AgentShield для поиска утечек и опасных команд',
+          bodyEn: 'Choose the hook profile (Minimal, Standard, or Strict), toggle edit safety contours, and run AgentShield to scan configs for leaks and unsafe commands'
         },
         {
           id: 'full-22-profile',
@@ -364,8 +364,8 @@
           tab: 'settings',
           titleRu: 'Язык, резервная копия и финиш',
           titleEn: 'Language, backup, and finish',
-          bodyRu: 'Здесь переключается язык RU / EN и сохраняются все настройки в один файл, а заново открыть этот гид всегда можно по кнопке ? в шапке',
-          bodyEn: 'Switch RU / EN or export your full settings profile here, and replay either guide anytime from the ? button in the header'
+          bodyRu: 'Здесь переключается язык RU / EN, а также сохраняется и восстанавливается резервная копия всех настроек пульта в одном файле',
+          bodyEn: 'Switch RU / EN or save and restore a full backup of your panel settings in one file here'
         }
       ]
     };
