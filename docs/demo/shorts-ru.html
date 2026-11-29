@@ -684,8 +684,13 @@
         for (const img of imgs) {
           if (!img.complete) {
             await new Promise((res) => {
-              img.addEventListener('load', res, { once: true });
-              img.addEventListener('error', res, { once: true });
+              const onDone = () => {
+                img.removeEventListener('load', onDone);
+                img.removeEventListener('error', onDone);
+                res();
+              };
+              img.addEventListener('load', onDone);
+              img.addEventListener('error', onDone);
             });
           }
           if (typeof img.decode === 'function') {
@@ -710,7 +715,9 @@
       if (!isCapture) {
         let playing = false;
         let lastTs = 0;
+        let rafId = 0;
         const tick = (ts) => {
+          rafId = 0;
           if (!playing) return;
           if (!lastTs) lastTs = ts;
           const dt = Math.min(0.1, (ts - lastTs) / 1000);
@@ -723,13 +730,17 @@
             return;
           }
           applyTime(next);
-          window.requestAnimationFrame(tick);
+          rafId = window.requestAnimationFrame(tick);
         };
         document.getElementById('btnPlayPause').addEventListener('click', () => {
           if (currentTime >= DURATION - 0.1) currentTime = 0;
           playing = !playing;
+          if (rafId) {
+            window.cancelAnimationFrame(rafId);
+            rafId = 0;
+          }
           document.getElementById('btnPlayPause').textContent = playing ? '⏸ Pause' : '▶ Play';
-          if (playing) { lastTs = 0; window.requestAnimationFrame(tick); }
+          if (playing) { lastTs = 0; rafId = window.requestAnimationFrame(tick); }
         });
         document.getElementById('timeScrub').addEventListener('input', (ev) => {
           applyTime(Number(ev.target.value));

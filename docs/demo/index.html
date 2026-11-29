@@ -560,7 +560,7 @@
         const shell = document.getElementById('root');
         const sx = (window.innerWidth - 20) / 1920;
         const sy = (window.innerHeight - 92) / 1080;
-        const sc = Math.min(sx, sy, 1);
+        const sc = Math.max(0.05, Math.min(sx, sy, 1));
         shell.style.transform = 'scale(' + sc.toFixed(4) + ')';
       }
       window.addEventListener('resize', fitStage);
@@ -843,7 +843,9 @@
           });
         }
 
+        let rafId = 0;
         function tick(ts) {
+          rafId = 0;
           if (!playing) return;
           if (!lastFrameTs) lastFrameTs = ts;
           const dt = Math.min(0.1, (ts - lastFrameTs) / 1000);
@@ -862,7 +864,7 @@
             }
           }
           applyTime(next);
-          window.requestAnimationFrame(tick);
+          rafId = window.requestAnimationFrame(tick);
         }
 
         document.getElementById('btnPlayPause').addEventListener('click', () => {
@@ -873,11 +875,15 @@
             manualLensOverride = -1;
           }
           playing = !playing;
+          if (rafId) {
+            window.cancelAnimationFrame(rafId);
+            rafId = 0;
+          }
           document.getElementById('btnPlayPause').textContent = playing ? '⏸ Pause' : '▶ Play';
           if (playing) {
             lastFrameTs = 0;
             playWebSfx('click');
-            window.requestAnimationFrame(tick);
+            rafId = window.requestAnimationFrame(tick);
           }
         });
 
