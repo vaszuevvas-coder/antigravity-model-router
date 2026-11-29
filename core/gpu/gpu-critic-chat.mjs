@@ -519,6 +519,13 @@ export async function critiqueEditedDiffLocally(opts = {}) {
   }
 
   const callHttp = httpJsonFn || ollamaHttpJson;
+  if (!httpJsonFn && gpuRuntime.ollamaOfflineUntilTs > Date.now()) {
+    let epOrigin = '';
+    try { epOrigin = new URL(cfg.gpuEndpoint).origin; } catch {}
+    if (!gpuRuntime.ollamaOfflineEndpoint || !epOrigin || gpuRuntime.ollamaOfflineEndpoint === epOrigin) {
+      return { ok: true, hasBug: false, source: 'offline_backoff', issues: [], alert: '' };
+    }
+  }
   const cachedTags = gpuRuntime.ollamaTagsCache.map.size > 0 ? gpuRuntime.ollamaTagsCache.map : null;
   const tagInventoryKnown = Boolean(cachedTags && cachedTags.size > 0);
   const fit = evaluateVramModelFit({ cfg, tagModels: cachedTags });
@@ -588,32 +595,36 @@ export async function critiqueEditedDiffLocally(opts = {}) {
       options: { temperature: 0.05, num_predict: 96, num_ctx: 4096 },
     };
     const effectiveCriticTimeout = Math.max(400, Number(timeoutMs) || 1500);
+    const criticT0 = Date.now();
+    const remainingCriticMs = () => effectiveCriticTimeout - (Date.now() - criticT0);
     let res = await callHttp('POST', '/api/chat', criticBody, effectiveCriticTimeout, cfg.gpuEndpoint);
     if (!res?.ok && Object.hasOwn(criticBody, 'think') && /think/i.test(String(res?.error || ''))) {
-      delete criticBody.think;
-      res = await callHttp('POST', '/api/chat', criticBody, effectiveCriticTimeout, cfg.gpuEndpoint);
+      const rem = remainingCriticMs();
+      if (rem >= 250) {
+        delete criticBody.think;
+        res = await callHttp('POST', '/api/chat', criticBody, rem, cfg.gpuEndpoint);
+      }
     }
     if (!res?.ok && Object.hasOwn(criticBody, 'format') && /format|schema/i.test(String(res?.error || ''))) {
-      const plainBody = { ...criticBody };
-      delete plainBody.format;
-      res = await callHttp('POST', '/api/chat', plainBody, effectiveCriticTimeout, cfg.gpuEndpoint);
+      const rem = remainingCriticMs();
+      if (rem >= 250) {
+        const plainBody = { ...criticBody };
+        delete plainBody.format;
+        res = await callHttp('POST', '/api/chat', plainBody, rem, cfg.gpuEndpoint);
+      }
     }
-    const reply = String(res?.data?.message?.content || res?.data?.response || '').trim();
+    const rawReply = String(res?.data?.message?.content || res?.data?.response || '').trim();
+    const cleanReply = stripReasoningTags(rawReply).trim();
     let bugDetected = false;
     let cleanIssue = '';
-    const jsonCandidate = reply.match(/\{[\s\S]*\}/);
-    if (jsonCandidate) {
-      try {
-        const parsed = JSON.parse(jsonCandidate[0]);
-        if (String(parsed?.status || '').toUpperCase() === 'BUG' && String(parsed?.issue || '').trim()) {
-          bugDetected = true;
-          cleanIssue = String(parsed.issue).trim().slice(0, 180);
-        }
-      } catch {}
-    }
-    if (!bugDetected && /^BUG\s*:/i.test(reply)) {
+    const parsed = parseStrictBackgroundJson(rawReply);
+    if (parsed && String(parsed?.status || '').toUpperCase() === 'BUG' && String(parsed?.issue || '').trim()) {
       bugDetected = true;
-      cleanIssue = reply.replace(/^BUG\s*:\s*/i, '').trim().slice(0, 180);
+      cleanIssue = String(parsed.issue).trim().slice(0, 180);
+    }
+    if (!bugDetected && /^BUG\s*:/i.test(cleanReply)) {
+      bugDetected = true;
+      cleanIssue = cleanReply.replace(/^BUG\s*:\s*/i, '').trim().slice(0, 180);
     }
     if (bugDetected && cleanIssue) {
       const bugOut = {
@@ -1107,7 +1118,20 @@ export async function verifyChatClaimsLocally(rawOpts = {}) {
     return { ok: true, verified: true, unsupportedClaims: [] };
   }
 
+  if (signal?.aborted) {
+    return { ok: false, aborted: true, verified: true, unsupportedClaims: [], error: 'Ollama request aborted' };
+  }
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
+  if ((cfgOverride && cfgOverride.gpuEnabled === false) || (!httpJsonFn && !cfg.gpuEnabled)) {
+    return { ok: false, verified: true, skippedGpuDisabled: true, unsupportedClaims: [], error: 'GPU disabled' };
+  }
+  if (!httpJsonFn && gpuRuntime.ollamaOfflineUntilTs > Date.now()) {
+    let epOrigin = '';
+    try { epOrigin = new URL(cfg.gpuEndpoint).origin; } catch {}
+    if (!gpuRuntime.ollamaOfflineEndpoint || !epOrigin || gpuRuntime.ollamaOfflineEndpoint === epOrigin) {
+      return { ok: false, verified: true, offlineBackoff: true, unsupportedClaims: [], error: 'Ollama offline backoff active' };
+    }
+  }
   const callHttp = httpJsonFn || ollamaHttpJson;
   const claimSchema = {
     type: 'object',
@@ -1164,13 +1188,15 @@ export async function verifyChatClaimsLocally(rawOpts = {}) {
         res = await callHttp('POST', '/api/chat', { ...payload, format: 'json' }, rem, cfg.gpuEndpoint, { signal });
       }
     }
+    if (signal?.aborted || res?.aborted) {
+      return { ok: false, aborted: true, verified: true, unsupportedClaims: [], error: 'Ollama request aborted' };
+    }
     if (!res?.ok) {
       return { ok: false, verified: true, unsupportedClaims: [], error: res?.error || 'Verifier failed' };
     }
     const raw = String(res.data?.message?.content || res.data?.response || '').trim();
-    const jm = raw.match(/\{[\s\S]*\}/);
-    if (!jm) return { ok: false, verified: true, unsupportedClaims: [] };
-    const parsed = JSON.parse(jm[0]);
+    const parsed = parseStrictBackgroundJson(raw);
+    if (!parsed) return { ok: false, verified: true, unsupportedClaims: [] };
     const unsupportedClaims = Array.isArray(parsed?.unsupportedClaims)
       ? parsed.unsupportedClaims.map((c) => String(c || '').trim()).filter(Boolean).slice(0, 5)
       : [];
@@ -1559,6 +1585,9 @@ export async function runLocalProjectChat(rawOpts = {}) {
   ) {
     try {
       const extraSlices = await fetchExtraSlicesFn(grounding.outOfContextSymbols.slice(0, 3));
+      if (signal?.aborted) {
+        return { ok: false, aborted: true, answer: '', error: 'Ollama request aborted' };
+      }
       if (Array.isArray(extraSlices) && extraSlices.length > 0) {
         const extraBlocks = [];
         for (const sl of extraSlices) {
@@ -1637,6 +1666,9 @@ export async function runLocalProjectChat(rawOpts = {}) {
         }
       }
     } catch {}
+    if (signal?.aborted) {
+      return { ok: false, aborted: true, answer: '', error: 'Ollama request aborted' };
+    }
   }
 
   // Corrective Retry without hardcoded 15s cutoff and without polluting assistant history with hallucinated reply
@@ -1801,6 +1833,9 @@ export async function runLocalProjectChat(rawOpts = {}) {
       httpJsonFn,
       signal,
     });
+    if (signal?.aborted || claimVerification?.aborted) {
+      return { ok: false, aborted: true, answer: '', error: 'Ollama request aborted' };
+    }
     if (claimVerification && claimVerification.verified === false && claimVerification.unsupportedClaims.length > 0) {
       answer = isEnReply
         ? `${answer}\n\n> 🔎 Claim verification against code: not all details are confirmed by slices (${claimVerification.unsupportedClaims.slice(0, 2).join('; ')}).`
@@ -1922,15 +1957,36 @@ export async function generateIdleModuleSymbolCard(rawOpts = {}) {
   }
 
   try {
+    if (!httpJsonFn) {
+      const ready = await ensureOllamaRunning(cfg);
+      if (bgCtrl.signal.aborted || signal?.aborted) {
+        return { ok: false, aborted: true, error: 'Ollama request aborted' };
+      }
+      if (!ready.ok) {
+        return { ok: false, aborted: false, error: ready.error || 'Ollama not reachable' };
+      }
+    }
     let targetModel = cfg.gpuChatModel || DEFAULT_GPU_CONFIG.gpuChatModel;
     if (!httpJsonFn || rawOpts?.enforceVramGuard === true) {
-      const vramCallHttp = httpJsonFn || ollamaHttpJson;
+      const rawVramCallHttp = httpJsonFn || ollamaHttpJson;
+      const vramCallHttp = (m, p, b, t, e, o) => rawVramCallHttp(m, p, b, t, e, {
+        ...(o || {}),
+        priority: 'background',
+        signal: bgCtrl.signal,
+        _skipBgRegister: true,
+      });
       const hw = typeof rawOpts?.hwProbeFn === 'function' ? rawOpts.hwProbeFn() : probeNvidiaGpu();
       const psRes = await vramCallHttp('GET', '/api/ps', null, 800, cfg.gpuEndpoint).catch(() => null);
+      if (bgCtrl.signal.aborted || signal?.aborted || psRes?.aborted) {
+        return { ok: false, aborted: true, error: 'Ollama request aborted' };
+      }
       const loadedModels = Array.isArray(psRes?.data?.models) ? psRes.data.models : [];
       const tagSource = httpJsonFn
         ? await vramCallHttp('GET', '/api/tags', null, 800, cfg.gpuEndpoint).then((r) => (r?.ok && Array.isArray(r.data?.models) ? r.data.models : null)).catch(() => null)
         : await getCachedOrFetchOllamaTagMap(cfg).catch(() => null);
+      if (bgCtrl.signal.aborted || signal?.aborted) {
+        return { ok: false, aborted: true, error: 'Ollama request aborted' };
+      }
       const fit = evaluateVramModelFit({ cfg: { ...cfg, gpuChatModel: targetModel }, tagModels: tagSource, loadedModels, hw });
       const tagKnown = Array.isArray(tagSource) || (tagSource instanceof Map && tagSource.size > 0);
       if (fit.selectedSizeFits && (!tagKnown || fit.selectedChatDownloaded)) {
@@ -1939,6 +1995,9 @@ export async function generateIdleModuleSymbolCard(rawOpts = {}) {
         targetModel = fit.bestFallbackChatModel;
       } else {
         await unloadModelsExceedingBudget({ cfg, loadedModels, tagModels: tagSource, hw, callHttp: vramCallHttp }).catch(() => {});
+        if (bgCtrl.signal.aborted || signal?.aborted) {
+          return { ok: false, aborted: true, error: 'Ollama request aborted' };
+        }
         return { ok: false, aborted: false, skippedVramCap: true, error: fit.reasonEn || fit.reasonRu || 'VRAM limit exceeded' };
       }
       targetModel = await applyLiveVramGuardAndEvict({
@@ -1950,6 +2009,9 @@ export async function generateIdleModuleSymbolCard(rawOpts = {}) {
         hw,
         callHttp: vramCallHttp,
       });
+      if (bgCtrl.signal.aborted || signal?.aborted) {
+        return { ok: false, aborted: true, error: 'Ollama request aborted' };
+      }
     }
     const safeSnippet = redactSecretsInText(cleanCode.slice(0, 5600));
     const exportsStr = Array.isArray(exportedSymbols) && exportedSymbols.length > 0
@@ -2095,15 +2157,36 @@ export async function reviewGitDiffHunkLocally(rawOpts = {}) {
   }
 
   try {
+    if (!httpJsonFn) {
+      const ready = await ensureOllamaRunning(cfg);
+      if (bgCtrl.signal.aborted || signal?.aborted) {
+        return { ok: false, aborted: true, findings: [], error: 'Ollama request aborted' };
+      }
+      if (!ready.ok) {
+        return { ok: false, aborted: false, findings: [], error: ready.error || 'Ollama not reachable' };
+      }
+    }
     let targetModel = cfg.gpuChatModel || DEFAULT_GPU_CONFIG.gpuChatModel;
     if (!httpJsonFn || rawOpts?.enforceVramGuard === true) {
-      const vramCallHttp = httpJsonFn || ollamaHttpJson;
+      const rawVramCallHttp = httpJsonFn || ollamaHttpJson;
+      const vramCallHttp = (m, p, b, t, e, o) => rawVramCallHttp(m, p, b, t, e, {
+        ...(o || {}),
+        priority: 'background',
+        signal: bgCtrl.signal,
+        _skipBgRegister: true,
+      });
       const hw = typeof rawOpts?.hwProbeFn === 'function' ? rawOpts.hwProbeFn() : probeNvidiaGpu();
       const psRes = await vramCallHttp('GET', '/api/ps', null, 800, cfg.gpuEndpoint).catch(() => null);
+      if (bgCtrl.signal.aborted || signal?.aborted || psRes?.aborted) {
+        return { ok: false, aborted: true, findings: [], error: 'Ollama request aborted' };
+      }
       const loadedModels = Array.isArray(psRes?.data?.models) ? psRes.data.models : [];
       const tagSource = httpJsonFn
         ? await vramCallHttp('GET', '/api/tags', null, 800, cfg.gpuEndpoint).then((r) => (r?.ok && Array.isArray(r.data?.models) ? r.data.models : null)).catch(() => null)
         : await getCachedOrFetchOllamaTagMap(cfg).catch(() => null);
+      if (bgCtrl.signal.aborted || signal?.aborted) {
+        return { ok: false, aborted: true, findings: [], error: 'Ollama request aborted' };
+      }
       const fit = evaluateVramModelFit({ cfg: { ...cfg, gpuChatModel: targetModel }, tagModels: tagSource, loadedModels, hw });
       const tagKnown = Array.isArray(tagSource) || (tagSource instanceof Map && tagSource.size > 0);
       if (fit.selectedSizeFits && (!tagKnown || fit.selectedChatDownloaded)) {
@@ -2112,6 +2195,9 @@ export async function reviewGitDiffHunkLocally(rawOpts = {}) {
         targetModel = fit.bestFallbackChatModel;
       } else {
         await unloadModelsExceedingBudget({ cfg, loadedModels, tagModels: tagSource, hw, callHttp: vramCallHttp }).catch(() => {});
+        if (bgCtrl.signal.aborted || signal?.aborted) {
+          return { ok: false, aborted: true, findings: [], error: 'Ollama request aborted' };
+        }
         return { ok: false, aborted: false, skippedVramCap: true, findings: [], error: fit.reasonEn || fit.reasonRu || 'VRAM limit exceeded' };
       }
       targetModel = await applyLiveVramGuardAndEvict({
@@ -2123,6 +2209,9 @@ export async function reviewGitDiffHunkLocally(rawOpts = {}) {
         hw,
         callHttp: vramCallHttp,
       });
+      if (bgCtrl.signal.aborted || signal?.aborted) {
+        return { ok: false, aborted: true, findings: [], error: 'Ollama request aborted' };
+      }
     }
     const safeDiff = redactSecretsInText(cleanDiff.slice(0, 12000));
     const safeContracts = redactSecretsInText(String(neighborContracts || '').trim().slice(0, 2400));

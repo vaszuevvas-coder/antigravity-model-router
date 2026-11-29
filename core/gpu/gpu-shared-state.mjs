@@ -25,6 +25,7 @@ export const getGpuPullStatusFile = () => join(getGpuCacheDir(), 'gpu-pull-statu
 export const getOllamaInstallStatusFile = () => join(getGpuCacheDir(), 'ollama-install-status.json');
 export const getGpuDistillCacheFile = () => join(getGpuCacheDir(), 'gpu-distill-cache.json');
 
+/** @deprecated Use getGpuCacheDir() for dynamic TUNNEL_CACHE_DIR support. */
 export const CACHE_DIR = resolveTunnelCacheDir(PLUGIN_ROOT);
 
 const STATE_FILE = join(PLUGIN_ROOT, 'router-state.json');
@@ -33,10 +34,13 @@ const GPU_TELEMETRY_FILE = join(CACHE_DIR, 'gpu-telemetry.json');
 
 const GPU_LIVE_ACTIVITY_FILE = join(CACHE_DIR, 'gpu-live-activity.json');
 
+/** @deprecated Use getGpuPullStatusFile() for dynamic TUNNEL_CACHE_DIR support. */
 export const GPU_PULL_STATUS_FILE = join(CACHE_DIR, 'gpu-pull-status.json');
 
+/** @deprecated Use getOllamaInstallStatusFile() for dynamic TUNNEL_CACHE_DIR support. */
 export const OLLAMA_INSTALL_STATUS_FILE = join(CACHE_DIR, 'ollama-install-status.json');
 
+/** @deprecated Use getGpuDistillCacheFile() for dynamic TUNNEL_CACHE_DIR support. */
 export const GPU_DISTILL_CACHE_FILE = join(CACHE_DIR, 'gpu-distill-cache.json');
 
 export const DEFAULT_GPU_CONFIG = {
@@ -204,6 +208,15 @@ export function isLocalChatActive() {
 }
 
 export function clampInt(val, min, max, fallback) {
+  if (
+    val === null ||
+    val === undefined ||
+    typeof val === 'boolean' ||
+    typeof val === 'object' ||
+    (typeof val === 'string' && !val.trim())
+  ) {
+    return fallback;
+  }
   const n = Number(val);
   if (!Number.isFinite(n)) return fallback;
   return Math.max(min, Math.min(max, Math.round(n)));
@@ -567,6 +580,18 @@ export function ollamaHttpJson(method, urlPath, bodyObj = null, timeoutMs = 1500
     } catch (err) {
       return resolve({ ok: false, error: err.message });
     }
+    if (
+      opts?.bypassOfflineBackoff !== true &&
+      gpuRuntime.ollamaOfflineUntilTs > Date.now() &&
+      (!gpuRuntime.ollamaOfflineEndpoint || gpuRuntime.ollamaOfflineEndpoint === url.origin)
+    ) {
+      return resolve({
+        ok: false,
+        code: 'ECONNREFUSED',
+        offlineBackoff: true,
+        error: 'Ollama offline backoff active (ECONNREFUSED)',
+      });
+    }
     const isBackground = opts?.priority === 'background';
     const workInfo = opts?.workInfoOverride || classifyOllamaWorkRequest(method, urlPath, bodyObj);
     if (!isBackground && workInfo) {
@@ -720,11 +745,22 @@ export function ollamaHttpJson(method, urlPath, bodyObj = null, timeoutMs = 1500
         finish({ ok: false, error: `Ollama request timeout (${safeTimeoutMs}ms)` });
       });
       req.on('error', (err) => {
-        if (err?.code === 'ECONNREFUSED' || /ECONNREFUSED/i.test(String(err?.message || ''))) {
+        const subErrors = Array.isArray(err?.errors) ? err.errors : [];
+        const isConnRefused =
+          err?.code === 'ECONNREFUSED' ||
+          /ECONNREFUSED/i.test(String(err?.message || '')) ||
+          subErrors.some((e) => e?.code === 'ECONNREFUSED' || /ECONNREFUSED/i.test(String(e?.message || '')));
+        if (isConnRefused) {
           gpuRuntime.ollamaOfflineUntilTs = Date.now() + OLLAMA_OFFLINE_BACKOFF_MS;
           gpuRuntime.ollamaOfflineEndpoint = url.origin;
         }
-        finish({ ok: false, code: err?.code, error: err.message });
+        const errCode = err?.code || subErrors.find((e) => e?.code)?.code || (isConnRefused ? 'ECONNREFUSED' : undefined);
+        const errMsg =
+          String(err?.message || '').trim() ||
+          subErrors.map((e) => String(e?.message || e?.code || '').trim()).filter(Boolean).join('; ') ||
+          errCode ||
+          'Ollama request error';
+        finish({ ok: false, code: errCode, error: errMsg });
       });
 
       if (payloadStr) req.write(payloadStr);

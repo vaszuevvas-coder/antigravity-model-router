@@ -843,6 +843,8 @@ async function ensureOllamaRunningImpl(cfgInput = null) {
 
   gpuRuntime.lastOllamaSpawnTs = Date.now();
   let spawnErr = null;
+  let childExited = false;
+  let childExitCode = null;
   try {
     if (cfg.gpuModelsDir) {
       try { mkdirSync(cfg.gpuModelsDir, { recursive: true }); } catch {}
@@ -850,20 +852,39 @@ async function ensureOllamaRunningImpl(cfgInput = null) {
     const spawnEnv = buildOllamaSpawnEnv(cfg, hostPort, process.env);
     const child = spawn(bin, ['serve'], buildOllamaSpawnOpts(spawnEnv));
     child.on('error', (err) => { spawnErr = err; });
+    const markExited = (code) => {
+      if (!childExited) {
+        childExited = true;
+        childExitCode = code;
+      }
+    };
+    child.on('exit', markExited);
+    child.on('close', markExited);
     if (typeof child.unref === 'function') child.unref();
   } catch (err) {
     return { ok: false, running: false, error: `Failed to start ollama serve: ${err.message}` };
   }
 
   for (let i = 0; i < 12; i++) {
-    await new Promise((r) => setTimeout(r, 350));
+    await new Promise((r) => {
+      const t = setTimeout(r, 350);
+      if (typeof t.unref === 'function') t.unref();
+    });
     if (spawnErr) {
       return { ok: false, running: false, error: `Failed to start ollama serve: ${spawnErr.message}` };
     }
-    const check = await ollamaHttpJson('GET', '/api/tags', null, 600, cfg.gpuEndpoint);
+    const check = await ollamaHttpJson('GET', '/api/tags', null, 600, cfg.gpuEndpoint, { bypassOfflineBackoff: true });
     if (check.ok) {
       gpuRuntime.ollamaOfflineUntilTs = 0;
+      gpuRuntime.ollamaOfflineEndpoint = '';
       return { ok: true, running: true, startedNow: true, models: Array.isArray(check.data?.models) ? check.data.models : [] };
+    }
+    if (childExited) {
+      return {
+        ok: false,
+        running: false,
+        error: `Ollama serve exited early (code=${childExitCode ?? 'unknown'})`,
+      };
     }
   }
 
@@ -1376,7 +1397,7 @@ export function getGpuPullJobStatus() {
 
 export function cancelGpuPullJob() {
   activePullJob.cancelRequested = true;
-  activePullJob.token = null;
+  activePullJob.startToken = null;
   if (activePullJob.childProc && !activePullJob.childProc.killed) {
     try {
       activePullJob.childProc.kill();
@@ -1387,6 +1408,15 @@ export function cancelGpuPullJob() {
     activePullJob.status.active = false;
     activePullJob.status.finishedAt = Date.now();
     activePullJob.status.updatedAt = Date.now();
+    activePullJob.status.currentIndex = -1;
+    activePullJob.status.currentModel = '';
+    if (Array.isArray(activePullJob.status.items)) {
+      for (const it of activePullJob.status.items) {
+        if (it && it.status === 'downloading') {
+          it.status = 'cancelled';
+        }
+      }
+    }
     activePullJob.status.statusText = readActiveUiLanguage() === 'en' ? 'Download cancelled by user' : 'Загрузка отменена пользователем';
     activePullJob.status.statusTextRu = 'Загрузка отменена пользователем';
     activePullJob.status.statusTextEn = 'Download cancelled by user';
@@ -1918,7 +1948,10 @@ export async function startGpuCascadePull({
   if (activePullJob.active || activePullJob.starting) {
     return { ...getGpuPullJobStatus(), alreadyRunning: true };
   }
+  const startToken = Symbol('pull-start');
+  activePullJob.startToken = startToken;
   activePullJob.starting = true;
+  activePullJob.cancelRequested = false;
 
   let cfg;
   let pullLang;
@@ -1929,6 +1962,9 @@ export async function startGpuCascadePull({
   try {
     if (activePullJob.loopPromise) {
       await activePullJob.loopPromise.catch(() => {});
+    }
+    if (activePullJob.cancelRequested || activePullJob.startToken !== startToken) {
+      return getGpuPullJobStatus();
     }
     cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
     pullLang = normalizeLang(lang || cfg.uiLanguage || readActiveUiLanguage(), 'en');
@@ -1970,6 +2006,9 @@ export async function startGpuCascadePull({
         const norm = normalizeOllamaTag(t?.name || t?.model || '');
         if (norm) installedSet.add(norm);
       }
+    }
+    if (activePullJob.cancelRequested || activePullJob.startToken !== startToken) {
+      return getGpuPullJobStatus();
     }
 
     items = deduped.map((name) => {
@@ -2015,7 +2054,6 @@ export async function startGpuCascadePull({
     }
 
     activePullJob.active = true;
-    activePullJob.cancelRequested = false;
     activePullJob.status = {
       active: true,
       pid: process.pid,
@@ -2096,6 +2134,15 @@ export async function startGpuCascadePull({
         }
         activePullJob.status.updatedAt = Date.now();
         persistPullStatus(activePullJob.status, true);
+      }
+    } catch (loopErr) {
+      const errMsg = loopErr?.message || String(loopErr || 'Pull job failed');
+      errors.push(errMsg);
+      for (const it of items) {
+        if (it && it.status === 'downloading') {
+          it.status = 'error';
+          it.error = errMsg;
+        }
       }
     } finally {
       if (!execStepFn) {

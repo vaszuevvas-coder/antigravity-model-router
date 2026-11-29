@@ -8,15 +8,15 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, rea
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { hashShingle64 } from '../cpu-graph-contracts.mjs';
-import { atomicWriteJsonSync, safeReadJsonSync } from '../safe-json.mjs';
+import { atomicWriteJsonSync, safeReadJsonSync, withFileLockSync } from '../safe-json.mjs';
 import { checkFileSecurity, redactSecretsInText } from '../security-guard.mjs';
 import { normalizeLang, readActiveUiLanguage } from '../i18n.mjs';
 import {
-  CACHE_DIR,
-  GPU_DISTILL_CACHE_FILE,
   RAM_DISTILL_CACHE_MAX,
   RAM_DISTILL_CACHE_TTL_MS,
   clampInt,
+  getGpuCacheDir,
+  getGpuDistillCacheFile,
   gpuRuntime,
   inFlightDistillMap,
   loadGpuConfig,
@@ -74,11 +74,16 @@ function computeErrorLogSimHash64(text = '') {
 }
 
 export function ensureDistillCacheLoaded() {
-  if (gpuRuntime.ramDistillCacheLoaded) return;
+  const cacheFile = getGpuDistillCacheFile();
+  if (gpuRuntime.ramDistillCacheLoaded && gpuRuntime.ramDistillCachePath === cacheFile) return;
+  if (gpuRuntime.ramDistillCachePath && gpuRuntime.ramDistillCachePath !== cacheFile) {
+    ramDistillCache.clear();
+  }
   gpuRuntime.ramDistillCacheLoaded = true;
+  gpuRuntime.ramDistillCachePath = cacheFile;
   try {
-    if (!existsSync(GPU_DISTILL_CACHE_FILE)) return;
-    const parsed = safeReadJsonSync(GPU_DISTILL_CACHE_FILE, () => null, { selfHeal: false });
+    if (!existsSync(cacheFile)) return;
+    const parsed = safeReadJsonSync(cacheFile, () => null, { selfHeal: false });
     const entries = Array.isArray(parsed?.entries) ? parsed.entries : [];
     const now = Date.now();
     for (const item of entries) {
@@ -97,14 +102,31 @@ export function ensureDistillCacheLoaded() {
 
 function persistDistillCacheNow() {
   try {
-    if (!existsSync(CACHE_DIR)) mkdirSync(CACHE_DIR, { recursive: true });
-    const now = Date.now();
-    const entries = [];
-    for (const [key, entry] of ramDistillCache.entries()) {
-      if (!entry || (now - (entry.ts || 0)) >= RAM_DISTILL_CACHE_TTL_MS) continue;
-      entries.push([key, entry]);
-    }
-    atomicWriteJsonSync(GPU_DISTILL_CACHE_FILE, { version: 1, entries }, { spaces: 0 });
+    const cacheDir = getGpuCacheDir();
+    const cacheFile = getGpuDistillCacheFile();
+    if (!existsSync(cacheDir)) mkdirSync(cacheDir, { recursive: true });
+    withFileLockSync(cacheFile, () => {
+      const now = Date.now();
+      const merged = new Map();
+      const existing = existsSync(cacheFile) ? safeReadJsonSync(cacheFile, () => null, { selfHeal: false }) : null;
+      const diskEntries = Array.isArray(existing?.entries) ? existing.entries : [];
+      for (const item of diskEntries) {
+        if (!Array.isArray(item) || item.length !== 2) continue;
+        const [k, e] = item;
+        if (!k || !e || typeof e !== 'object') continue;
+        if ((now - (e.ts || 0)) >= RAM_DISTILL_CACHE_TTL_MS) continue;
+        merged.set(String(k), e);
+      }
+      for (const [key, entry] of ramDistillCache.entries()) {
+        if (!entry || (now - (entry.ts || 0)) >= RAM_DISTILL_CACHE_TTL_MS) continue;
+        const prev = merged.get(key);
+        if (!prev || Number(entry.ts || 0) >= Number(prev.ts || 0)) {
+          merged.set(key, entry);
+        }
+      }
+      const entries = Array.from(merged.entries()).slice(-RAM_DISTILL_CACHE_MAX);
+      atomicWriteJsonSync(cacheFile, { version: 1, entries }, { spaces: 0 });
+    });
   } catch {}
 }
 
@@ -683,7 +705,7 @@ export async function distillLocalFile(rawOpts = {}) {
   const wsRoot = workspaceRoot ? path.resolve(workspaceRoot) : process.cwd();
   const absPath = path.isAbsolute(cleanFilePath) ? path.resolve(cleanFilePath) : path.resolve(wsRoot, cleanFilePath);
 
-  const sec = checkFileSecurity({ filePath: absPath, workspaceRoot: wsRoot, toolName: 'gpu_distill' });
+  const sec = checkFileSecurity({ filePath: absPath, workspaceRoot: wsRoot, toolName: 'gpu_distill', enforceWorkspaceBoundary: true });
   if (!sec.allow) {
     return { ok: false, blocked: true, error: sec.reason || 'Access denied by Security Guard' };
   }
@@ -696,7 +718,7 @@ export async function distillLocalFile(rawOpts = {}) {
     }
     realAbsPath = realpathSync(absPath);
     if (realAbsPath !== absPath) {
-      const realSec = checkFileSecurity({ filePath: realAbsPath, workspaceRoot: wsRoot, toolName: 'gpu_distill' });
+      const realSec = checkFileSecurity({ filePath: realAbsPath, workspaceRoot: wsRoot, toolName: 'gpu_distill', enforceWorkspaceBoundary: true });
       if (!realSec.allow) {
         return { ok: false, blocked: true, error: realSec.reason || 'Access denied by Security Guard' };
       }

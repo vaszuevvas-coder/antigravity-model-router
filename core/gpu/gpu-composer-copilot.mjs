@@ -171,7 +171,7 @@ export function sanitizeGhostContinuation(draft = '', rawSuggestion = '') {
     .trim()
     .replace(/^(?:UNFINISHED_USER_PROMPT|COMPLETED_FIRST_SENTENCE|USER_DRAFT|CONTINUATION|TASK)\s*:\s*/i, '');
 
-  // Unwrap matching outer quotes or backticks
+  // Unwrap matching outer quotes or backticks only when they wrap a single balanced span
   const quotePairs = [
     ['"', '"'],
     ["'", "'"],
@@ -180,7 +180,28 @@ export function sanitizeGhostContinuation(draft = '', rawSuggestion = '') {
   ];
   for (const [openQ, closeQ] of quotePairs) {
     if (cleaned.length >= 2 && cleaned.startsWith(openQ) && cleaned.endsWith(closeQ)) {
-      cleaned = cleaned.slice(1, -1).trim();
+      const inner = cleaned.slice(1, -1);
+      if (openQ === closeQ) {
+        if (!inner.includes(closeQ)) {
+          cleaned = inner.trim();
+        }
+      } else {
+        let depth = 1;
+        let wrapsWhole = true;
+        for (let idx = 1; idx < cleaned.length - 1; idx++) {
+          if (cleaned[idx] === openQ) depth += 1;
+          else if (cleaned[idx] === closeQ) {
+            depth -= 1;
+            if (depth <= 0) {
+              wrapsWhole = false;
+              break;
+            }
+          }
+        }
+        if (wrapsWhole) {
+          cleaned = inner.trim();
+        }
+      }
     }
   }
 
@@ -833,7 +854,7 @@ export function extractTerminalIdentifierFromExpr(rawExpr = '', { allowArgs = fa
 }
 
 export const GROUNDING_FILE_PATH_RE =
-  /(?<![A-Za-z0-9_./:-])([A-Za-z0-9_./-]*[A-Za-z0-9_]\.(?:mjs|cjs|js|ts|tsx|jsx|json|md|html|css|py|go|rs|toml|yaml|yml))\b/g;
+  /(?<![A-Za-z0-9_./:\\-])((?:[A-Za-z]:[\\/])?[A-Za-z0-9_./\\-]*[A-Za-z0-9_]\.(?:mjs|cjs|js|ts|tsx|jsx|json|md|html|css|py|go|rs|toml|yaml|yml))\b/g;
 
 export function normalizeGroundingPosixPath(p = '') {
   return String(p || '')
@@ -883,6 +904,7 @@ export function extractCitedFilePathsFromText(text = '', knownFilesNorm = []) {
     if (!rawCandidate) continue;
     if (
       !rawCandidate.includes('/') &&
+      !rawCandidate.includes('\\') &&
       GROUNDING_IGNORED_FRAMEWORK_DOT_JS.has(rawCandidate) &&
       !matchesKnownRepoFile(rawCandidate, knownFilesNorm)
     ) {
