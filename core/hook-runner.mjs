@@ -10,7 +10,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import http from 'node:http';
 import * as nodeModule from 'node:module';
 import { homedir } from 'node:os';
-import { basename, dirname, extname, join, relative, resolve } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { safeReadJsonSync, updateJsonAtomicSync } from './safe-json.mjs';
 import { pruneObjectMapByTimestamp, resolveTunnelCacheDir } from './cache-dir.mjs';
@@ -37,6 +37,39 @@ const NON_TEXT_READ_EXTS = new Set([
   '.ttf', '.woff', '.woff2',
 ]);
 const HAS_EXPLICIT_CODE_ANCHOR_RE = /(?:[a-z0-9_.-]+\.(?:mjs|cjs|js|jsx|ts|tsx|json|html|css|md|py|go|rs|sh|bat)\b|[\\/][a-zA-Z0-9_.-]+|`[^`]+`|\b[a-z]+[A-Z][a-zA-Z0-9]*\b|\b[a-zA-Z0-9]+_[a-zA-Z0-9_]+\b|\b(?:Error|TypeError|ReferenceError|SyntaxError|EACCES|ENOENT|npm|vitest|pytest)\b)/;
+const MODEL_SWITCH_PAUSE_REPLY_RE = /(?:пауз[аеыу].*модел|заверш(?:ить|и)\s+ход.*модел|смен[иыуть].*модел|переключ[иыуть].*модел|end\s+turn.*switch.*model|pause.*switch.*model)/i;
+const POST_TOOL_SOFT_DEADLINE_MS = 12_000;
+
+function resolveToolFilePath(filePath = '', wsPath = '') {
+  const trimmed = String(filePath || '').trim();
+  if (!trimmed) return '';
+  if (/^(?:file:\/\/|\\\\|\/\/)/i.test(trimmed)) return trimmed;
+  if (isAbsolute(trimmed)) return resolve(trimmed);
+  return wsPath ? resolve(wsPath, trimmed) : resolve(trimmed);
+}
+
+function detectSystemWakeupOrPlanReview(payload = {}, userInput = '') {
+  const candidates = [
+    payload?.lastUserInput,
+    payload?.prompt,
+    payload?.userInput,
+    payload?.userPrompt,
+    payload?.systemMessage,
+    userInput,
+  ]
+    .filter((v) => typeof v === 'string' && v.trim())
+    .map((v) => v.trim());
+
+  const isPlanReview =
+    payload?.isPlanReview === true ||
+    candidates.some((t) => /\[plan review(?:\s+due)?\]/i.test(t));
+
+  const isBackgroundWakeup = candidates.some((t) =>
+    /^(?:\[board\]\s+the latest message is #\d+|\[Message\]\s+timestamp=|\[(?:background|task|subagent|timer|schedule)\b|<SYSTEM_MESSAGE>|The following is a <SYSTEM_MESSAGE>)/i.test(t)
+  );
+
+  return { isPlanReview, isBackgroundWakeup };
+}
 
 try {
   if (typeof nodeModule.enableCompileCache === 'function') {
@@ -67,7 +100,16 @@ function extractUserInput(payload = {}) {
 
 function extractToolArgs(payload = {}) {
   const toolCall = payload?.toolCall || {};
-  return toolCall.args || payload?.toolArgs || payload?.args || {};
+  const raw = toolCall.args || toolCall.arguments || payload?.toolArgs || payload?.args || payload?.arguments || {};
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
 }
 
 function extractFilePath(args = {}) {
@@ -286,6 +328,36 @@ function resolveFileInEditedList(issueFile = '', editedFiles = []) {
   return editedFiles.some((ef) => ef === normIssue || ef.endsWith(`/${normIssue}`) || basename(ef) === issueBase);
 }
 
+function resolvePostInvocationIsolationKey(conversationId = 'default', workspaceRoot = '') {
+  if (swarmController?.resolveSwarmIsolationKey) {
+    return swarmController.resolveSwarmIsolationKey({ conversationId, workspaceRoot });
+  }
+  const rawConvo = String(conversationId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48) || 'default';
+  if (!workspaceRoot || typeof workspaceRoot !== 'string') {
+    return rawConvo;
+  }
+  const normWs = workspaceRoot.replace(/\\/g, '/').toLowerCase().trim();
+  const wsHash = createHash('sha1').update(normWs).digest('hex').slice(0, 8);
+  return `${rawConvo}__${wsHash}`;
+}
+
+function isSwarmWorkerForPostInvocation(payload = {}, rawConvoKey = '', isoConvoKey = '') {
+  if (payload?.swarmRole === 'swarm_worker' || payload?.isSwarmWorker === true) return true;
+  try {
+    const rolesFile = join(getCacheDir(), 'swarm-roles.json');
+    if (!existsSync(rolesFile)) return false;
+    const rolesData = safeReadJsonSync(rolesFile, () => null, { selfHeal: false });
+    const convos = rolesData?.conversations;
+    if (!convos || typeof convos !== 'object') return false;
+    for (const k of [isoConvoKey, rawConvoKey]) {
+      if (k && Object.hasOwn(convos, k) && convos[k]?.role === 'swarm_worker') {
+        return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
 /**
  * Lightweight synchronous PostInvocation guard (<20ms, <=1 force_continue per conversationId + turn).
  * Fires only when the current turn edited files and has an unresolved critical LSP / Shadow Guard / syntax error.
@@ -296,14 +368,29 @@ export function handlePostInvocation(payload = {}, rawState = {}) {
   const termReason = String(payload?.terminationReason || '').trim();
   if (termReason && /^(?:CANCEL|ABORT|ERROR)/i.test(termReason)) return {};
 
-  const convoKey = String(payload?.conversationId || 'default');
+  const rawConvoKey = String(payload?.conversationId || 'default');
+  const wsPath = extractWorkspacePath(payload, '');
+  const isoConvoKey = wsPath ? resolvePostInvocationIsolationKey(rawConvoKey, wsPath) : rawConvoKey;
+  if (isSwarmWorkerForPostInvocation(payload, rawConvoKey, isoConvoKey)) {
+    return {};
+  }
+
   const guardFile = getPostInvocationGuardFile();
   if (!existsSync(guardFile)) return {};
 
   const guardData = safeReadJsonSync(guardFile, () => null, { selfHeal: false });
-  const rec = guardData?.conversations && Object.hasOwn(guardData.conversations, convoKey)
-    ? guardData.conversations[convoKey]
-    : null;
+  const convMap = guardData?.conversations;
+  if (!convMap || typeof convMap !== 'object') return {};
+
+  let effectiveConvoKey = '';
+  let rec = null;
+  if (Object.hasOwn(convMap, isoConvoKey) && convMap[isoConvoKey]) {
+    effectiveConvoKey = isoConvoKey;
+    rec = convMap[isoConvoKey];
+  } else if (Object.hasOwn(convMap, rawConvoKey) && convMap[rawConvoKey]) {
+    effectiveConvoKey = rawConvoKey;
+    rec = convMap[rawConvoKey];
+  }
   if (!rec || !Array.isArray(rec.editedFiles) || rec.editedFiles.length === 0) {
     return {};
   }
@@ -313,8 +400,24 @@ export function handlePostInvocation(payload = {}, rawState = {}) {
     (payload?.turnHash !== undefined && payload?.turnHash !== null && String(payload.turnHash).trim() !== '') ||
     (payload?.invocationId !== undefined && payload?.invocationId !== null && String(payload.invocationId).trim() !== '');
   const turnKey = hasExplicitTurn
-    ? resolvePostInvocationTurnKey(payload, convoKey)
-    : (rec.turnKey || resolvePostInvocationTurnKey(payload, convoKey));
+    ? resolvePostInvocationTurnKey(payload, effectiveConvoKey)
+    : (rec.turnKey || resolvePostInvocationTurnKey(payload, effectiveConvoKey));
+
+  if (hasExplicitTurn && rec.turnKey && rec.turnKey !== turnKey) {
+    return {};
+  }
+  if (!hasExplicitTurn && rec.turnKey) {
+    try {
+      const turnFile = join(getCacheDir(), 'pre-invocation-turn.json');
+      if (existsSync(turnFile)) {
+        const cached = safeReadJsonSync(turnFile, () => null, { selfHeal: false });
+        const preEntry = (cached?.turns && (cached.turns[effectiveConvoKey] || cached.turns[rawConvoKey])) || null;
+        if (preEntry?.hash && preEntry.hash !== rec.turnKey && preEntry.ts && rec.ts && preEntry.ts > rec.ts) {
+          return {};
+        }
+      }
+    } catch {}
+  }
 
   const alreadyFired = Number(rec.forceContinueByTurn?.[turnKey] || 0);
   if (alreadyFired >= 1) {
@@ -325,7 +428,7 @@ export function handlePostInvocation(payload = {}, rawState = {}) {
     ? rec.criticalErrors[0]
     : null;
 
-  if (!activeErr && rec.workspaceRoot) {
+  if (!activeErr && rec.turnKey === turnKey && rec.workspaceRoot) {
     try {
       const healthFile = join(getCacheDir(), 'sentinel-health.json');
       if (existsSync(healthFile)) {
@@ -366,7 +469,7 @@ export function handlePostInvocation(payload = {}, rawState = {}) {
       () => ({ conversations: {} }),
       (cur) => {
         const conversations = cur?.conversations && typeof cur.conversations === 'object' ? { ...cur.conversations } : {};
-        const curRec = Object.hasOwn(conversations, convoKey) && conversations[convoKey] ? { ...conversations[convoKey] } : null;
+        const curRec = Object.hasOwn(conversations, effectiveConvoKey) && conversations[effectiveConvoKey] ? { ...conversations[effectiveConvoKey] } : null;
         if (!curRec) return { conversations };
         const counts = curRec.forceContinueByTurn && typeof curRec.forceContinueByTurn === 'object'
           ? { ...curRec.forceContinueByTurn }
@@ -376,7 +479,7 @@ export function handlePostInvocation(payload = {}, rawState = {}) {
         }
         counts[turnKey] = Number(counts[turnKey] || 0) + 1;
         curRec.forceContinueByTurn = counts;
-        conversations[convoKey] = curRec;
+        conversations[effectiveConvoKey] = curRec;
         allowedToFire = true;
         return { conversations };
       },
@@ -525,7 +628,8 @@ function pickLiveRamDaemon(info, wsPath = '') {
 async function queryRamDaemon(endpoint, payload = {}, timeoutMs = 60) {
   try {
     if (!existsSync(getRamDaemonFile())) return null;
-    const rawInfo = JSON.parse(readFileSync(getRamDaemonFile(), 'utf8'));
+    const rawInfo = safeReadJsonSync(getRamDaemonFile(), () => null, { selfHeal: false });
+    if (!rawInfo) return null;
     const info = pickLiveRamDaemon(rawInfo, payload?.wsPath || '');
     if (!info?.port || !info?.token) return null;
 
@@ -726,7 +830,9 @@ export function loadRouterState() {
   try {
     const stateFile = getRouterStateFile();
     if (existsSync(stateFile)) {
-      return applyHookProfileOverrides(JSON.parse(readFileSync(stateFile, 'utf-8')));
+      const parsed = safeReadJsonSync(stateFile, () => ({}), { selfHeal: false });
+      const safeObj = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+      return applyHookProfileOverrides(safeObj);
     }
   } catch (err) {
     console.error('[hook] Failed to read router-state.json:', err);
@@ -786,6 +892,17 @@ export function applyHookProfileOverrides(rawState = {}, env = process.env) {
   return { ...base, hookProfile: 'standard' };
 }
 
+function normalizeStdinPayload(rawText) {
+  const trimmed = typeof rawText === 'string' ? rawText.trim() : '';
+  if (!trimmed) return {};
+  try {
+    const parsed = JSON.parse(trimmed);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 /**
  * Безопасно считывает JSON-полезную нагрузку из stdin.
  * @returns {Promise<object>}
@@ -796,29 +913,30 @@ export async function readStdin() {
       return resolve({});
     }
     let data = '';
+    let settled = false;
+    let safetyTimer = null;
+    const finish = (raw) => {
+      if (settled) return;
+      settled = true;
+      if (safetyTimer) clearTimeout(safetyTimer);
+      resolve(normalizeStdinPayload(raw));
+    };
     process.stdin.setEncoding('utf-8');
     process.stdin.on('data', (chunk) => {
       data += chunk;
     });
     process.stdin.on('end', () => {
-      try {
-        resolve(data.trim() ? JSON.parse(data) : {});
-      } catch {
-        resolve({});
-      }
+      finish(data);
     });
     process.stdin.on('error', () => {
-      resolve({});
+      finish('');
     });
     // Таймаут безопасности при зависании дескриптора stdin
-    setTimeout(() => {
+    safetyTimer = setTimeout(() => {
       try { process.stdin.pause(); } catch {}
-      try {
-        resolve(data.trim() ? JSON.parse(data) : {});
-      } catch {
-        resolve({});
-      }
-    }, 1500).unref();
+      finish(data);
+    }, 1500);
+    if (typeof safetyTimer.unref === 'function') safetyTimer.unref();
   });
 }
 
@@ -1398,11 +1516,13 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
     }
   }
 
+  const { isPlanReview: detectedPlanReview, isBackgroundWakeup } = detectSystemWakeupOrPlanReview(payload, userInput);
+
   if (
     activeModelProfile &&
     !activeModelProfile.isOrchestrator &&
     (activeModelProfile.isNeon || activeModelProfile.isCarbon || activeModelProfile.isArgon) &&
-    (cachedPrev?.planHandedOff || cachedPrev?.isPlanReview || /^\[plan review/i.test(userInput.trim())) &&
+    (cachedPrev?.planHandedOff || cachedPrev?.isPlanReview || detectedPlanReview) &&
     typeof modelProfileMod?.normalizeModelProfile === 'function'
   ) {
     activeModelProfile = modelProfileMod.normalizeModelProfile(`Orchestrator ${activeModelProfile.rawName}`);
@@ -1453,9 +1573,12 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
     let matchedRepoFiles = [];
     let subsystemHits = 0;
     let isReadOnlyQuestion = false;
-    const isBoardWakeup = /^(?:\[board\]\s+the latest message is #\d+|\[Message\]\s+timestamp=.*\[swarm\])/i.test(userInput.trim());
-    isContinuationMetaTurn = isBoardWakeup;
-    let isPlanReviewTurn = /^\s*\[plan review(?:\s+due)?\]/i.test(userInput.trim());
+    const isBoardWakeup = isBackgroundWakeup || /^(?:\[board\]\s+the latest message is #\d+|\[Message\]\s+timestamp=.*\[swarm\])/i.test(userInput.trim());
+    let isPlanReviewTurn = detectedPlanReview;
+    const isShortApprovalWhenHandedOff = Boolean(
+      cachedPrev?.planHandedOff && /^(?:[1-3]|да|ок|ok|yes|go|пуск|продолжай)$/i.test(userInput.trim())
+    );
+    isContinuationMetaTurn = isBoardWakeup || isPlanReviewTurn || isShortApprovalWhenHandedOff;
     let ramGoldLoaded = false;
     let semanticFiles = [];
     const generatedTurnId = turnHash ? `turn_${Date.now()}_${turnHash.slice(0, 8)}` : '';
@@ -1634,18 +1757,51 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
         isReadOnlyQuestion = Boolean(budgetRes?.isReadOnlyQuestion);
         outerReadOnlyQuestion = isReadOnlyQuestion;
         if (budgetRes?.isPlanReview) isPlanReviewTurn = true;
-        isContinuationMetaTurn = Boolean(
-          isBoardWakeup ||
-          budgetRes?.isApprovalFollowUp ||
-          budgetRes?.isPlanReview ||
-          /^(?:\[plan review(?:\s+due)?\]|A\d+\s*:)/i.test(userInput.trim())
-        );
+        const isPauseModelSwitchInput = MODEL_SWITCH_PAUSE_REPLY_RE.test(userInput);
+        const preserveModelSwitchPause =
+          isPauseModelSwitchInput ||
+          Boolean(cachedPrev?.modelSwitchPending && !budgetRes?.isApprovalFollowUp && /^A\d+\s*:/i.test(userInput.trim()));
+        if (preserveModelSwitchPause) {
+          isContinuationMetaTurn = false;
+        } else {
+          isContinuationMetaTurn = Boolean(
+            isContinuationMetaTurn ||
+            isBoardWakeup ||
+            isPlanReviewTurn ||
+            budgetRes?.isApprovalFollowUp ||
+            /^(?:\[plan review(?:\s+due)?\]|A\d+\s*:)/i.test(userInput.trim())
+          );
+        }
         if (budgetRes?.grade) {
           budgetGrade = budgetRes.grade;
         }
         const selEval = budgetRes?.selectorEval || null;
         const matrix2D = budgetRes?.matrix2D || null;
-        if (isReadOnlyQuestion && !isContinuationMetaTurn) {
+        const preservePlanHandoff = Boolean(!preserveModelSwitchPause && cachedPrev?.planHandedOff && (isContinuationMetaTurn || isPlanReviewTurn));
+        if (preserveModelSwitchPause) {
+          const fallbackRec = cachedPrev?.selectorRecommended || selEval?.recommendedRu || '';
+          pendingTurnEntry = {
+            ...(pendingTurnEntry || { hash: turnHash || '', ts: Date.now(), editGateWarned: false, selectorWarned: false, boilerplateWarned: false, carryOverSent: false }),
+            grade: (cachedPrev?.grade && cachedPrev.grade !== 'S') ? cachedPrev.grade : (budgetGrade || 'M'),
+            wasReadOnly: false,
+            proposedGrade: (cachedPrev?.proposedGrade && cachedPrev.proposedGrade !== 'S') ? cachedPrev.proposedGrade : (budgetGrade || 'M'),
+            matrix2D: matrix2D || cachedPrev?.matrix2D || null,
+            isDeepAuditOrArch: Boolean(matrix2D?.isDeepAuditOrArch || cachedPrev?.isDeepAuditOrArch),
+            isPlanReview: false,
+            preTaskGateRequired: true,
+            askQuestionCalled: false,
+            modelSwitchPending: true,
+            editGateWarned: Boolean(cachedPrev?.editGateWarned),
+            planHandedOff: false,
+            selectorWarned: Boolean(cachedPrev?.selectorWarned),
+            boilerplateWarned: Boolean(cachedPrev?.boilerplateWarned),
+            selectorMatch: cachedPrev?.selectorMatch || selEval?.match || 'optimal',
+            selectorCurrent: cachedPrev?.selectorCurrent || selEval?.currentDisplayRu || '',
+            selectorCurrentEn: cachedPrev?.selectorCurrentEn || selEval?.currentDisplayEn || '',
+            selectorRecommended: fallbackRec,
+            selectorTip: cachedPrev?.selectorTip || selEval?.tipRu || '',
+          };
+        } else if (isReadOnlyQuestion && !isContinuationMetaTurn && !preservePlanHandoff) {
           if (pendingTurnEntry) {
             const rawMatrixGrade = budgetRes?.matrix3D?.grade;
             const resolvedProposedGrade =
@@ -1675,28 +1831,34 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
           const preTaskGateRequired = Boolean(
             effectiveState.confirmBeforeRun !== false &&
             !isContinuationMetaTurn &&
+            !preservePlanHandoff &&
             (
               budgetRes?.requiresTwoPhaseGate ||
               /\[Pre-Task Gate: ON|\[Two-Phase Plan Gate/.test(thinkingBudgetHint) ||
               /\[UI\/UX Design Preview Gate\]/.test(pruningResult?.allowedHint || '')
             )
           );
-          const answeredStructuredAsk = /^A\d+\s*:/i.test(userInput.trim());
+          const answeredStructuredAsk = /^A\d+\s*:/i.test(userInput.trim()) && !isPauseModelSwitchInput;
+          const preservedGrade = (preservePlanHandoff || isPlanReviewTurn) && cachedPrev?.grade && cachedPrev.grade !== 'S'
+            ? cachedPrev.grade
+            : (budgetGrade || cachedPrev?.grade || 'M');
           pendingTurnEntry = {
             ...(pendingTurnEntry || { hash: turnHash || '', ts: Date.now(), wasReadOnly: false, askQuestionCalled: false, preTaskGateRequired: false, isPlanReview: false, editGateWarned: false, planHandedOff: false, proposedGrade: null, selectorWarned: false, boilerplateWarned: false, carryOverSent: false }),
-            grade: budgetGrade || cachedPrev?.grade || 'M',
+            grade: preservedGrade,
             wasReadOnly: false,
-            proposedGrade: budgetGrade || cachedPrev?.proposedGrade || 'M',
+            proposedGrade: (preservePlanHandoff || isPlanReviewTurn) && cachedPrev?.proposedGrade && cachedPrev.proposedGrade !== 'S'
+              ? cachedPrev.proposedGrade
+              : (budgetGrade || cachedPrev?.proposedGrade || 'M'),
             matrix2D: matrix2D || cachedPrev?.matrix2D || null,
             isDeepAuditOrArch: Boolean(matrix2D?.isDeepAuditOrArch),
             isPlanReview: Boolean(isPlanReviewTurn),
-            preTaskGateRequired: isPlanReviewTurn ? false : preTaskGateRequired,
-            askQuestionCalled: isPlanReviewTurn
+            preTaskGateRequired: (isPlanReviewTurn || preservePlanHandoff) ? false : preTaskGateRequired,
+            askQuestionCalled: (isPlanReviewTurn || preservePlanHandoff)
               ? true
               : (isContinuationMetaTurn ? Boolean(cachedPrev?.askQuestionCalled || budgetRes?.isApprovalFollowUp || answeredStructuredAsk) : false),
-            modelSwitchPending: Boolean(!isContinuationMetaTurn && !isPlanReviewTurn && budgetRes?.modelSwitchSplitTurn),
+            modelSwitchPending: Boolean(!isContinuationMetaTurn && !isPlanReviewTurn && !preservePlanHandoff && budgetRes?.modelSwitchSplitTurn),
             editGateWarned: isContinuationMetaTurn ? Boolean(cachedPrev?.editGateWarned) : false,
-            planHandedOff: isContinuationMetaTurn ? Boolean(cachedPrev?.planHandedOff) : false,
+            planHandedOff: Boolean(preservePlanHandoff || (isContinuationMetaTurn && cachedPrev?.planHandedOff)),
             selectorWarned: isContinuationMetaTurn ? Boolean(cachedPrev?.selectorWarned) : false,
             boilerplateWarned: isContinuationMetaTurn ? Boolean(cachedPrev?.boilerplateWarned) : false,
             selectorMatch: selEval?.match || 'optimal',
@@ -1709,6 +1871,22 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
       } catch (err) {
         console.error('[hook] estimateTaskGradeAndThinkingBudget failed in PreInvocation:', err);
       }
+    } else if (pendingTurnEntry) {
+      const preservePlanHandoff = Boolean(cachedPrev?.planHandedOff && (isContinuationMetaTurn || isPlanReviewTurn));
+      pendingTurnEntry = {
+        ...pendingTurnEntry,
+        grade: cachedPrev?.grade || 'M',
+        wasReadOnly: false,
+        proposedGrade: cachedPrev?.proposedGrade || cachedPrev?.grade || 'M',
+        isPlanReview: Boolean(isPlanReviewTurn),
+        preTaskGateRequired: false,
+        askQuestionCalled: Boolean(isPlanReviewTurn || preservePlanHandoff || (isContinuationMetaTurn && cachedPrev?.askQuestionCalled)),
+        modelSwitchPending: Boolean(cachedPrev?.modelSwitchPending && !isPlanReviewTurn && !preservePlanHandoff),
+        planHandedOff: preservePlanHandoff,
+      };
+    }
+    if (pendingTurnEntry && pendingTurnEntry.preTaskGateRequired === null) {
+      pendingTurnEntry.preTaskGateRequired = false;
     }
 
     if (toolPruner?.resolveLeanMode && toolPruner?.resolveTerseMode) {
@@ -1805,7 +1983,7 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
     const needsSemanticGpu = !isReadOnlyQuestion && !ramGoldLoaded && semanticFiles.length === 0 && matchedRepoFilesCount === 0 && userInput.trim().length >= 30;
     if (
       (isLargePayload || needsSemanticGpu) &&
-      baseState.gpuEnabled !== false &&
+      Boolean(baseState.gpuEnabled) &&
       baseState.gpuShowPreTaskAdvice !== false &&
       swarmCtx.role !== 'swarm_worker' &&
       localGpuMod
@@ -2675,8 +2853,14 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
   const toolName = toolCall.name || payload.tool || payload.toolName || 'edit_file';
   const args = extractToolArgs(payload);
   const filePath = extractFilePath(args);
-  const absPath = filePath ? resolve(filePath) : '';
   const wsPath = extractWorkspacePath(payload);
+  const absPath = resolveToolFilePath(filePath, wsPath);
+  const normalizedEditArgs = {
+    ...args,
+    Path: absPath || filePath,
+    Content: args?.Content ?? args?.CodeContent,
+    Target: args?.Target ?? args?.TargetContent,
+  };
 
   await ensureHookDeps('PreToolUse', toolName);
 
@@ -2700,7 +2884,7 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
         checklistSteps: toolName === 'update_steps' ? (args.steps || null) : null,
         questionHint: toolName === 'ask_question' ? extractAskQuestionText(args).split(/[\n?!]/)[0].trim().slice(0, 100) : '',
         symbolHint: (toolName === 'edit_file' || toolName === 'write_file') && taskProgress.extractPrimarySymbolFromSnippet
-          ? taskProgress.extractPrimarySymbolFromSnippet(args.Replacement || args.Target || args.Content || '')
+          ? taskProgress.extractPrimarySymbolFromSnippet(args.Replacement || args.Target || args.TargetContent || args.Content || args.CodeContent || '')
           : '',
         swarmRole: swarmCtx?.role || '',
         swarmWorkerKind: swarmCtx?.workerKind || '',
@@ -2741,10 +2925,9 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
 
   if (toolName === 'exit_plan_mode') {
     if (state.confirmBeforeRun !== false && swarmCtx?.role !== 'swarm_worker') {
-      const promptText = String(payload.lastUserInput || payload.prompt || '').trim();
-      const isPlanReviewPrompt = /^\[plan review(?:\s+due)?\]/i.test(promptText);
+      const { isPlanReview: isPlanReviewPrompt, isBackgroundWakeup } = detectSystemWakeupOrPlanReview(payload);
       const turnFile = join(getCacheDir(), 'pre-invocation-turn.json');
-      if (!isPlanReviewPrompt && existsSync(turnFile)) {
+      if (!isPlanReviewPrompt && !isBackgroundWakeup && existsSync(turnFile)) {
         const cachedTurns = safeReadJsonSync(turnFile, () => ({ turns: {} }), { selfHeal: false });
         const prev = cachedTurns?.turns && Object.hasOwn(cachedTurns.turns, convoKey)
           ? cachedTurns.turns[convoKey]
@@ -2794,6 +2977,7 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
           ...prev,
           planHandedOff: true,
           askQuestionCalled: true,
+          modelSwitchPending: false,
           preTaskGateRequired: false,
           pendingPhaseTransition: 'explore_to_edit',
           ts: Date.now(),
@@ -2936,14 +3120,14 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
           } catch {}
         }
         const secFile = activeSecGuard.checkFileSecurity({
-          filePath,
+          filePath: absPath || filePath,
           workspaceRoot: wsPath,
           toolName,
           configProtection: state.configProtection !== false,
           securityMode: effectiveSecurityMode,
           allowedExtraRoots: Array.isArray(state.federatedWorkspaces) ? state.federatedWorkspaces : [],
-          newContent: String(args?.Content ?? args?.Replacement ?? ''),
-          targetContent: String(args?.Target ?? ''),
+          newContent: String(args?.Content ?? args?.CodeContent ?? args?.Replacement ?? ''),
+          targetContent: String(args?.Target ?? args?.TargetContent ?? ''),
           userPrompt: lastTurnPrompt,
         });
         if (secFile && secFile.allow === false) {
@@ -3004,12 +3188,15 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
     }
     if (capInfo.shouldCap) {
       const isEnRead = resolveUserLanguage(state) === 'en';
+      enqueuePostCommandHint(
+        convoKey,
+        isEnRead
+          ? `✂️ [Smart Read Cap] ${basename(filePath)} has ${capInfo.lineCount} lines (>300). Auto-capped to L1-L${SMART_READ_CAP_END_LINE}; pass StartLine/EndLine to read further or use ram_slice.`
+          : `✂️ [Ограничитель чтения] В ${basename(filePath)} ${capInfo.lineCount} строк (>300). Диапазон ограничен L1–L${SMART_READ_CAP_END_LINE}; дочитайте нужный участок через StartLine/EndLine или используйте ram_slice.`
+      );
       return {
         decision: 'allow',
         overwrite: { StartLine: 1, EndLine: SMART_READ_CAP_END_LINE },
-        systemMessage: isEnRead
-          ? `✂️ [Smart Read Cap] ${basename(filePath)} has ${capInfo.lineCount} lines (>300). Auto-capped to L1-L${SMART_READ_CAP_END_LINE}; pass StartLine/EndLine to read further or use ram_slice.`
-          : `✂️ [Ограничитель чтения] В ${basename(filePath)} ${capInfo.lineCount} строк (>300). Диапазон ограничен L1–L${SMART_READ_CAP_END_LINE}; дочитайте нужный участок через StartLine/EndLine или используйте ram_slice.`,
       };
     }
     return { decision: 'allow' };
@@ -3032,8 +3219,8 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
   }
 
   recordReadBatchActivity({ convoId: convoKey, toolName });
-  const effectiveFileWs = (filePath && shadowGuard?.resolveEffectiveProjectRoot)
-    ? shadowGuard.resolveEffectiveProjectRoot(filePath, wsPath)
+  const effectiveFileWs = (absPath && shadowGuard?.resolveEffectiveProjectRoot)
+    ? shadowGuard.resolveEffectiveProjectRoot(absPath, wsPath)
     : wsPath;
 
   // 1. Проверка размыкания автомата Circuit Breaker для данного файла
@@ -3063,12 +3250,12 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
   // 2. Проверка транзакционного патча В ОЗУ до записи на диск (In-Memory Transactional Patch)
   if (state.transactionalPatch !== false && diffPatcher && typeof diffPatcher.simulateToolEditInMemory === 'function') {
     try {
-      const sim = diffPatcher.simulateToolEditInMemory(toolName, args);
+      const sim = diffPatcher.simulateToolEditInMemory(toolName, normalizedEditArgs);
       if (sim && !sim.valid) {
         circuitBreaker?.recordErrorFingerprint?.({
           source: sim.checker || 'transactional-patch',
           errorText: sim.error || 'Patch simulation failed',
-          filePath,
+          filePath: absPath || filePath,
           workspaceRoot: effectiveFileWs,
           conversationId: convoKey,
         });
@@ -3089,7 +3276,7 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
 
       if (sim && sim.valid && sim.simulatedContent !== null && state.circuitBreaker !== false && circuitBreaker?.recordEditStateHash) {
         const cbRes = circuitBreaker.recordEditStateHash({
-          filePath,
+          filePath: absPath || filePath,
           content: sim.simulatedContent,
           workspaceRoot: effectiveFileWs,
           conversationId: convoKey,
@@ -3106,11 +3293,12 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
     }
   } else if (state.circuitBreaker !== false && filePath && circuitBreaker?.recordEditStateHash) {
     // Резервная проверка хеша содержимого для write_file, если simulateToolEditInMemory ещё не загружен
-    if (toolName === 'write_file' && typeof args.Content === 'string') {
+    const writeContent = args?.Content ?? args?.CodeContent;
+    if (toolName === 'write_file' && typeof writeContent === 'string') {
       try {
         const cbRes = circuitBreaker.recordEditStateHash({
-          filePath,
-          content: args.Content,
+          filePath: absPath || filePath,
+          content: writeContent,
           workspaceRoot: effectiveFileWs,
           conversationId: convoKey,
         });
@@ -3129,7 +3317,7 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
   // 3. Защита от избыточной перезаписи (Overwrite Guard: warn-then-allow)
   if (diffPatcher && typeof diffPatcher.checkOverwriteGuard === 'function') {
     try {
-      const ow = diffPatcher.checkOverwriteGuard(toolName, args, { ...state, workspaceRoot: effectiveFileWs });
+      const ow = diffPatcher.checkOverwriteGuard(toolName, normalizedEditArgs, { ...state, workspaceRoot: effectiveFileWs });
       if (ow && ow.decision === 'deny' && ow.reason) {
         return { decision: 'deny', reason: ow.reason };
       }
@@ -3305,13 +3493,16 @@ export function resolveTestPitfallsFromCommand({
  * @param {object} state Состояние маршрутизатора.
  * @returns {Promise<object>}
  */
-export async function handlePostToolUse(payload = {}, rawState = {}) {
+export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) {
+  const postStartMs = Number.isFinite(Number(opts?.hookStartMs)) ? Number(opts.hookStartMs) : Date.now();
+  const remainingBudgetMs = () => Math.max(0, POST_TOOL_SOFT_DEADLINE_MS - (Date.now() - postStartMs));
   const state = applyHookProfileOverrides(rawState);
   const toolCall = payload.toolCall || {};
   const toolName = toolCall.name || payload.tool || payload.toolName || '';
   const args = extractToolArgs(payload);
   const filePath = extractFilePath(args);
   const wsPath = extractWorkspacePath(payload);
+  const absFilePath = resolveToolFilePath(filePath, wsPath);
 
   await ensureHookDeps('PostToolUse', toolName);
   const isEphemeralPostWs = Boolean(sessionHandoff?.isEphemeralTestWorkspace?.(wsPath));
@@ -3353,7 +3544,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}) {
 
   if (!payload.error && toolName === 'ask_question') {
     const rawOutput = String(payload.output || payload.result || payload.response || '');
-    const isModelSwitchPauseReply = /(?:пауз[аеыу].*модел|заверш(?:ить|и)\s+ход.*модел|смен[иыуть].*модел|переключ[иыуть].*модел|end\s+turn.*switch.*model|pause.*switch.*model)/i.test(rawOutput);
+    const isModelSwitchPauseReply = MODEL_SWITCH_PAUSE_REPLY_RE.test(rawOutput);
     if (isModelSwitchPauseReply) {
       try {
         const turnFile = join(getCacheDir(), 'pre-invocation-turn.json');
@@ -3673,45 +3864,49 @@ export async function handlePostToolUse(payload = {}, rawState = {}) {
 
     if ((safeCmdOutput.length > 1800 || (Boolean(payload.error) && safeCmdOutput.length > 1100)) && Boolean(state.gpuEnabled) && state.gpuAutoDistillLogs !== false) {
       try {
-        let distillCcrHash = '';
-        if (state.sqliteKnowledgeEnabled !== false && !isEphemeralPostWs) {
-          try {
-            const [hubMod] = await loadDepsByNames(['knowledgeHub']);
-            const ccrRes = hubMod?.knowledgeHub?.storeCcrBlob?.({
-              text: safeCmdOutput,
-              workspaceRoot: wsPath,
-              source: 'gpu_distill',
-              commandHint: String(args.CommandLine || args.command || ''),
-              compressedChars: 900,
-            });
-            if (ccrRes?.ok && ccrRes.hash) distillCcrHash = ccrRes.hash;
-          } catch {}
-        }
-        const distillT0 = Date.now();
-        const distillReq = {
-          text: safeCmdOutput,
-          workspaceRoot: wsPath,
-          mode: payload.error ? 'error_log' : 'general',
-          query: String(args.CommandLine || args.command || '').slice(0, 160),
-          maxOutputTokens: 380,
-          minFreeVramMb: 5500,
-          strictTimeout: true,
-          timeoutMs: 8500,
-        };
-        let distillRes = await queryRamDaemon('/gpu/distill', distillReq, 8500);
-        const remMs = 13200 - (Date.now() - distillT0);
-        if (!distillRes && localGpuMod?.distillText && remMs >= 2500) {
-          distillRes = await localGpuMod.distillText({ ...distillReq, timeoutMs: Math.max(2500, remMs) });
-        }
-        if (distillRes?.ok && distillRes.summary) {
-          const crumbLine = distillCcrHash
-            ? `\n[📦 CCR #${distillCcrHash} | ${safeCmdOutput.length}->${distillRes.distilledChars} chars · Retrieve: ram_ccr_retrieve(hash="${distillCcrHash}", query="...")]`
-            : '';
-          enqueuePostCommandHint(
-            postConvoKey,
-            `🎮 [GPU Auto-Distill (${distillRes.model} | ${safeCmdOutput.length} -> ${distillRes.distilledChars} chars, ~-${distillRes.savedTokensEstimate} tok)]\n${distillRes.summary}${crumbLine}`
-          );
-          return {};
+        const remBeforeDaemon = remainingBudgetMs();
+        if (remBeforeDaemon >= 2000) {
+          let distillCcrHash = '';
+          if (state.sqliteKnowledgeEnabled !== false && !isEphemeralPostWs) {
+            try {
+              const [hubMod] = await loadDepsByNames(['knowledgeHub']);
+              const ccrRes = hubMod?.knowledgeHub?.storeCcrBlob?.({
+                text: safeCmdOutput,
+                workspaceRoot: wsPath,
+                source: 'gpu_distill',
+                commandHint: String(args.CommandLine || args.command || ''),
+                compressedChars: 900,
+              });
+              if (ccrRes?.ok && ccrRes.hash) distillCcrHash = ccrRes.hash;
+            } catch {}
+          }
+          const daemonTimeoutMs = Math.min(7500, Math.max(1500, remainingBudgetMs() - 2500));
+          const distillReq = {
+            text: safeCmdOutput,
+            workspaceRoot: wsPath,
+            mode: payload.error ? 'error_log' : 'general',
+            query: String(args.CommandLine || args.command || '').slice(0, 160),
+            maxOutputTokens: 380,
+            minFreeVramMb: 5500,
+            strictTimeout: true,
+            timeoutMs: daemonTimeoutMs,
+          };
+          let distillRes = await queryRamDaemon('/gpu/distill', distillReq, daemonTimeoutMs);
+          const remForFallback = remainingBudgetMs();
+          if (!distillRes && localGpuMod?.distillText && remForFallback >= 3000) {
+            const fallbackTimeoutMs = Math.min(7500, Math.max(1500, remForFallback - 1500));
+            distillRes = await localGpuMod.distillText({ ...distillReq, timeoutMs: fallbackTimeoutMs });
+          }
+          if (distillRes?.ok && distillRes.summary) {
+            const crumbLine = distillCcrHash
+              ? `\n[📦 CCR #${distillCcrHash} | ${safeCmdOutput.length}->${distillRes.distilledChars} chars · Retrieve: ram_ccr_retrieve(hash="${distillCcrHash}", query="...")]`
+              : '';
+            enqueuePostCommandHint(
+              postConvoKey,
+              `🎮 [GPU Auto-Distill (${distillRes.model} | ${safeCmdOutput.length} -> ${distillRes.distilledChars} chars, ~-${distillRes.savedTokensEstimate} tok)]\n${distillRes.summary}${crumbLine}`
+            );
+            return {};
+          }
         }
       } catch {}
     }
@@ -3739,9 +3934,10 @@ export async function handlePostToolUse(payload = {}, rawState = {}) {
 
   // 2. Обработка успешных модификаций файлов edit_file / write_file
   if (!payload.error && (toolName === 'edit_file' || toolName === 'write_file') && filePath) {
-    const effectiveFileWs = shadowGuard?.resolveEffectiveProjectRoot
-      ? shadowGuard.resolveEffectiveProjectRoot(filePath, wsPath)
+    const effectiveFileWs = (absFilePath && shadowGuard?.resolveEffectiveProjectRoot)
+      ? shadowGuard.resolveEffectiveProjectRoot(absFilePath, wsPath)
       : wsPath;
+    const resolvedPostPath = resolveToolFilePath(filePath, effectiveFileWs || wsPath);
     try {
       if (readDedup?.markFileEditedForDelta) {
         readDedup.markFileEditedForDelta(filePath);
@@ -3800,7 +3996,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}) {
     }
 
     let oldTextBeforeEdit = '';
-    const snapKey = resolve(filePath).toLowerCase();
+    const snapKey = resolve(resolvedPostPath || filePath).toLowerCase();
     try {
       const snapStore = safeReadJsonSync(getPreEditSnapshotFile(), () => ({ entries: {} }), { selfHeal: false });
       if (snapStore?.entries && Object.hasOwn(snapStore.entries, snapKey)) {
@@ -3811,17 +4007,18 @@ export async function handlePostToolUse(payload = {}, rawState = {}) {
       }
     } catch {}
 
+    const postEditTargetVal = args.Target ?? args.TargetContent;
     if (isSyntaxValid && state.selfVerify !== false && state.gpuPostEditCritic !== false && /\.[cm]?js$/i.test(filePath)) {
       try {
         const [gpuMod] = await loadDepsByNames(['localGpuMod']);
-        if (gpuMod?.scanAddedIdentifiersForRefBugs && existsSync(filePath)) {
-          const newCode = readFileSync(filePath, 'utf8');
+        if (gpuMod?.scanAddedIdentifiersForRefBugs && resolvedPostPath && existsSync(resolvedPostPath)) {
+          const newCode = readFileSync(resolvedPostPath, 'utf8');
           const oldReconstructed = oldTextBeforeEdit || (
-            toolName === 'edit_file' && args.Target !== undefined && args.Replacement !== undefined && newCode.includes(String(args.Replacement))
-              ? newCode.replace(String(args.Replacement), () => String(args.Target))
+            toolName === 'edit_file' && postEditTargetVal !== undefined && args.Replacement !== undefined && newCode.includes(String(args.Replacement))
+              ? newCode.replace(String(args.Replacement), () => String(postEditTargetVal))
               : ''
           );
-          const refRes = gpuMod.scanAddedIdentifiersForRefBugs(oldReconstructed, newCode, extname(filePath).toLowerCase());
+          const refRes = gpuMod.scanAddedIdentifiersForRefBugs(oldReconstructed, newCode, extname(resolvedPostPath).toLowerCase());
           if (!refRes.ok && refRes.issues.length > 0) {
             enqueuePostCommandHint(
               postConvoKey,
@@ -3833,12 +4030,12 @@ export async function handlePostToolUse(payload = {}, rawState = {}) {
     }
 
     // Проверка добавленных заглушек (Unlazy Stub Diff) и циклических перезаписей (Task-Observer Churn)
-    if (existsSync(filePath)) {
+    if (resolvedPostPath && existsSync(resolvedPostPath)) {
       try {
-        const newCodeForGate = readFileSync(filePath, 'utf8');
+        const newCodeForGate = readFileSync(resolvedPostPath, 'utf8');
         let prevEditText = oldTextBeforeEdit;
-        if (!prevEditText && toolName === 'edit_file' && args.Target !== undefined && args.Replacement !== undefined && newCodeForGate.includes(String(args.Replacement))) {
-          prevEditText = newCodeForGate.replace(String(args.Replacement), () => String(args.Target));
+        if (!prevEditText && toolName === 'edit_file' && postEditTargetVal !== undefined && args.Replacement !== undefined && newCodeForGate.includes(String(args.Replacement))) {
+          prevEditText = newCodeForGate.replace(String(args.Replacement), () => String(postEditTargetVal));
         }
 
         if (state.completionGates !== false) {
@@ -3946,12 +4143,16 @@ export async function handlePostToolUse(payload = {}, rawState = {}) {
               );
             } else if (toolName === 'write_file' || toolName === 'edit_file') {
               const prevStubSnap = completionGates.getSessionStubSummary?.({ conversationId: postConvoKey });
-              const normTarget = String(filePath).replace(/\\/g, '/');
-              const prevEntry = prevStubSnap?.files?.find((f) => f.filePath === normTarget);
+              const normTargetRaw = normalizeTrackedPath(filePath);
+              const normTargetAbs = normalizeTrackedPath(resolvedPostPath);
+              const prevEntry = prevStubSnap?.files?.find((f) => {
+                const nf = normalizeTrackedPath(f.filePath || '');
+                return nf && (nf === normTargetRaw || (normTargetAbs && nf === normTargetAbs));
+              });
               if (prevEntry && Array.isArray(prevEntry.issues)) {
                 const stillPresent = prevEntry.issues.some((iss) => iss?.excerpt && newCodeForGate.includes(iss.excerpt));
                 if (!stillPresent) {
-                  completionGates.clearSessionFileStubs?.({ conversationId: postConvoKey, filePath });
+                  completionGates.clearSessionFileStubs?.({ conversationId: postConvoKey, filePath: prevEntry.filePath || filePath });
                 }
               }
             }
@@ -4149,99 +4350,73 @@ export async function handlePostToolUse(payload = {}, rawState = {}) {
     let impactedTestFile = '';
     let impactedTestFiles = [];
     if (isSyntaxValid && state.selfVerify !== false && state.testImpactVerify !== false) {
-      try {
-        const runMicroTests = autoVerifierMod?.runImpactedMicroTests;
-        if (typeof runMicroTests === 'function') {
-          const tRes = await runMicroTests({
-            rootDir: effectiveFileWs,
-            filePath,
-            reverseImporters: br?.dependents || [],
-            conversationId: postConvoKey,
-          });
-          microTestsRan = Boolean(tRes?.ran);
-          impactedTestFiles = Array.isArray(tRes?.testFiles)
-            ? tRes.testFiles.map((f) => basename(f)).filter(Boolean)
-            : [];
-          if (impactedTestFiles[0]) impactedTestFile = impactedTestFiles[0];
-          if (tRes?.ran && !tRes.valid) {
-            microTestsOk = false;
-            if (tRes.error) {
-              verifyErrorText = String(tRes.error);
-            }
-            try {
-              if (bayesianRouter && typeof bayesianRouter.recordModelOutcome === 'function') {
-                bayesianRouter.recordModelOutcome({
-                  domain: inferredDomain || 'algo_refactor',
-                  filePath,
+      const microBudget = Math.min(4500, remainingBudgetMs());
+      if (microBudget >= 1000) {
+        try {
+          const runMicroTests = autoVerifierMod?.runImpactedMicroTests;
+          if (typeof runMicroTests === 'function') {
+            const tRes = await runMicroTests({
+              rootDir: effectiveFileWs,
+              filePath,
+              reverseImporters: br?.dependents || [],
+              timeoutMs: microBudget,
+              conversationId: postConvoKey,
+            });
+            microTestsRan = Boolean(tRes?.ran);
+            impactedTestFiles = Array.isArray(tRes?.testFiles)
+              ? tRes.testFiles.map((f) => basename(f)).filter(Boolean)
+              : [];
+            if (impactedTestFiles[0]) impactedTestFile = impactedTestFiles[0];
+            if (tRes?.ran && !tRes.valid) {
+              microTestsOk = false;
+              if (tRes.error) {
+                verifyErrorText = String(tRes.error);
+              }
+              try {
+                if (bayesianRouter && typeof bayesianRouter.recordModelOutcome === 'function') {
+                  bayesianRouter.recordModelOutcome({
+                    domain: inferredDomain || 'algo_refactor',
+                    filePath,
+                    workspaceRoot: effectiveFileWs,
+                    success: false,
+                    signalType: 'micro_test',
+                    modelTier: activeTier,
+                    dependentsCount: br?.dependents?.length || 0,
+                  });
+                }
+              } catch {}
+              if (state.pitfallLedger !== false && pitfallLedger?.recordPitfall) {
+                const testName = tRes.testFiles?.[0] ? basename(tRes.testFiles[0]) : 'test';
+                pitfallLedger.recordPitfall({
+                  type: 'test_failure',
+                  fileName: basename(filePath),
+                  summary: `Test-Impact fail (${testName}): ${String(tRes.error || '').slice(0, 90)}`,
                   workspaceRoot: effectiveFileWs,
-                  success: false,
-                  signalType: 'micro_test',
-                  modelTier: activeTier,
-                  dependentsCount: br?.dependents?.length || 0,
                 });
               }
-            } catch {}
-            if (state.pitfallLedger !== false && pitfallLedger?.recordPitfall) {
-              const testName = tRes.testFiles?.[0] ? basename(tRes.testFiles[0]) : 'test';
-              pitfallLedger.recordPitfall({
-                type: 'test_failure',
-                fileName: basename(filePath),
-                summary: `Test-Impact fail (${testName}): ${String(tRes.error || '').slice(0, 90)}`,
-                workspaceRoot: effectiveFileWs,
-              });
+            } else if (tRes?.ran && tRes.valid) {
+              try {
+                if (bayesianRouter && typeof bayesianRouter.recordModelOutcome === 'function') {
+                  bayesianRouter.recordModelOutcome({
+                    domain: inferredDomain || 'algo_refactor',
+                    filePath,
+                    workspaceRoot: effectiveFileWs,
+                    success: true,
+                    signalType: 'micro_test',
+                    modelTier: activeTier,
+                    dependentsCount: br?.dependents?.length || 0,
+                  });
+                }
+              } catch {}
             }
-          } else if (tRes?.ran && tRes.valid) {
-            try {
-              if (bayesianRouter && typeof bayesianRouter.recordModelOutcome === 'function') {
-                bayesianRouter.recordModelOutcome({
-                  domain: inferredDomain || 'algo_refactor',
-                  filePath,
-                  workspaceRoot: effectiveFileWs,
-                  success: true,
-                  signalType: 'micro_test',
-                  modelTier: activeTier,
-                  dependentsCount: br?.dependents?.length || 0,
-                });
-              }
-            } catch {}
           }
+        } catch (err) {
+          console.error('[hook] Test-Impact failed in PostToolUse:', err);
         }
-      } catch (err) {
-        console.error('[hook] Test-Impact failed in PostToolUse:', err);
       }
     }
 
     const verifyAllOk = isSyntaxValid && microTestsOk && brokenDependents.length === 0;
-
-    if (
-      verifyAllOk &&
-      state.mutationGuardEnabled === true &&
-      /\.[cm]?js$/i.test(filePath) &&
-      !/\.(?:test|spec)\.[cm]?js$/i.test(filePath)
-    ) {
-      try {
-        const [mutMod] = await loadDepsByNames(['cpuMutationGuard']);
-        if (mutMod?.runSemanticMutationGuard) {
-          const mutLang = resolveUserLanguage(state);
-          const mutRes = mutMod.runSemanticMutationGuard({
-            workspaceRoot: effectiveFileWs,
-            filePath,
-            maxMutants: 3,
-            timeoutMs: 6000,
-            lang: mutLang,
-          });
-          if (mutRes?.ok && mutRes.survived > 0) {
-            const firstSurv = mutRes.survivors?.[0];
-            enqueuePostCommandHint(
-              postConvoKey,
-              mutLang === 'en'
-                ? `🧬 [Mutation Guard] ${mutRes.survived}/${mutRes.totalMutants} boundary mutants survived in ${mutRes.file} (L${firstSurv?.line || '?'}: ${firstSurv?.original || ''} -> ${firstSurv?.mutated || ''}). Check edge-case tests.`
-                : `🧬 [Mutation Guard] Выжило ${mutRes.survived}/${mutRes.totalMutants} граничных мутантов в ${mutRes.file} (L${firstSurv?.line || '?'}: ${firstSurv?.original || ''} -> ${firstSurv?.mutated || ''}). Проверьте граничные тесты.`
-            );
-          }
-        }
-      } catch {}
-    }
 
     if (verifyAllOk && state.pitfallLedger !== false && pitfallLedger?.resolvePitfallsForFile) {
       try {
@@ -4298,8 +4473,8 @@ export async function handlePostToolUse(payload = {}, rawState = {}) {
 
     if (taskProgress?.recordTaskProgressOnPostTool) {
       try {
-        const taskProgressWs = (filePath && shadowGuard?.resolveEffectiveProjectRoot)
-          ? shadowGuard.resolveEffectiveProjectRoot(filePath, resolveTaskProgressWorkspace(payload))
+        const taskProgressWs = (absFilePath && shadowGuard?.resolveEffectiveProjectRoot)
+          ? shadowGuard.resolveEffectiveProjectRoot(absFilePath, resolveTaskProgressWorkspace(payload))
           : resolveTaskProgressWorkspace(payload);
         taskProgress.recordTaskProgressOnPostTool({
           conversationId: String(payload.conversationId || 'default'),
@@ -4385,6 +4560,41 @@ export async function handlePostToolUse(payload = {}, rawState = {}) {
           source: 'all',
           ok: true,
         });
+      }
+    }
+
+    if (
+      verifyAllOk &&
+      state.mutationGuardEnabled === true &&
+      /\.[cm]?js$/i.test(filePath) &&
+      !/\.(?:test|spec)\.[cm]?js$/i.test(filePath)
+    ) {
+      const remForMut = remainingBudgetMs();
+      if (remForMut >= 3500) {
+        try {
+          const [mutMod] = await loadDepsByNames(['cpuMutationGuard']);
+          if (mutMod?.runSemanticMutationGuard) {
+            const mutLang = resolveUserLanguage(state);
+            const maxMutants = remForMut >= 6500 ? 2 : 1;
+            const mutTimeoutMs = Math.max(1000, Math.min(2500, Math.floor((remForMut - 500) / (maxMutants + 1))));
+            const mutRes = mutMod.runSemanticMutationGuard({
+              workspaceRoot: effectiveFileWs,
+              filePath,
+              maxMutants,
+              timeoutMs: mutTimeoutMs,
+              lang: mutLang,
+            });
+            if (mutRes?.ok && mutRes.survived > 0) {
+              const firstSurv = mutRes.survivors?.[0];
+              enqueuePostCommandHint(
+                postConvoKey,
+                mutLang === 'en'
+                  ? `🧬 [Mutation Guard] ${mutRes.survived}/${mutRes.totalMutants} boundary mutants survived in ${mutRes.file} (L${firstSurv?.line || '?'}: ${firstSurv?.original || ''} -> ${firstSurv?.mutated || ''}). Check edge-case tests.`
+                  : `🧬 [Mutation Guard] Выжило ${mutRes.survived}/${mutRes.totalMutants} граничных мутантов в ${mutRes.file} (L${firstSurv?.line || '?'}: ${firstSurv?.original || ''} -> ${firstSurv?.mutated || ''}). Проверьте граничные тесты.`
+              );
+            }
+          }
+        } catch {}
       }
     }
   }
@@ -4539,7 +4749,7 @@ if (isMain) {
         result = await handlePreToolUse(payload, state);
         break;
       case 'PostToolUse':
-        result = await handlePostToolUse(payload, state);
+        result = await handlePostToolUse(payload, state, { hookStartMs });
         break;
       case 'Stop':
         result = await handleStop(payload, state);

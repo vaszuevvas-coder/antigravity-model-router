@@ -333,3 +333,171 @@ test('5. PostToolUse ask_question fallback on IDE "user cancelled ask_question" 
     fs.rmSync(tmpWs, { recursive: true, force: true });
   }
 });
+
+test('AUD-034 & Live-bug: PreInvocation preserves Variant 1B pause reply and keeps planHandedOff across [plan review] / short reply', async () => {
+  const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-aud034-live-'));
+  const convoId = `test-aud034-${process.pid}-${Date.now()}`;
+  const targetFile = path.join(tmpWs, 'app.mjs');
+  fs.writeFileSync(targetFile, 'export const a = 1;\n', 'utf8');
+  const state = {
+    confirmBeforeRun: true,
+    confirmThreshold: 'M',
+    orchestratorSmartSynergy: false,
+    subscriptionTier: 'ultra',
+    uiLanguage: 'ru',
+    ramCacheEnabled: false,
+    gpuEnabled: false,
+  };
+
+  try {
+    // Part 1 (AUD-034): Variant 1B pause reply in PreInvocation must keep modelSwitchPending: true
+    await handlePreInvocation(
+      {
+        conversationId: convoId,
+        workspacePaths: [tmpWs],
+        lastUserInput: 'Сделай рефакторинг app.mjs',
+        modelName: 'Gemini 4 Hydrogen (Medium)',
+      },
+      state
+    );
+    const askArgs = {
+      questions: [
+        {
+          question: 'План автопилота: обновить app.mjs. Объём: M. Рекомендуемая мощность: Hydrogen · Средний. Запускаем?',
+          options: ['(Recommended) Вариант 1', 'Вариант 2', '⏸ Завершить ход, чтобы я переключил модель'],
+        },
+      ],
+    };
+    await handlePostToolUse(
+      {
+        conversationId: convoId,
+        workspacePaths: [tmpWs],
+        toolCall: { name: 'ask_question', args: askArgs },
+        output: 'A1: ⏸ Завершить ход, чтобы я переключил модель на Orchestrator (Neon · Высокий)',
+      },
+      state
+    );
+    await handlePreInvocation(
+      {
+        conversationId: convoId,
+        workspacePaths: [tmpWs],
+        lastUserInput: 'A1: ⏸ Завершить ход, чтобы я переключил модель на Orchestrator (Neon · Высокий)',
+        modelName: 'Gemini 4 Hydrogen (Medium)',
+      },
+      state
+    );
+    const stillBlocked = await handlePreToolUse(
+      {
+        conversationId: convoId,
+        workspacePaths: [tmpWs],
+        toolCall: { name: 'edit_file', args: { Path: targetFile, Target: 'a = 1', Replacement: 'a = 2' } },
+      },
+      state
+    );
+    assert.equal(stillBlocked.decision, 'deny');
+    assert.match(stillBlocked.reason, /Model-Switch Gate Guard/);
+
+    // Part 2 (Live-bug): approved planHandedOff must survive [plan review] / system wakeup with old short lastUserInput ('1')
+    const planConvo = `${convoId}-plan`;
+    try {
+      await handlePreInvocation(
+        {
+          conversationId: planConvo,
+          workspacePaths: [tmpWs],
+          lastUserInput: 'Выполни крупную миграцию app.mjs',
+          modelName: 'Orchestrator (Gemini 4 Neon XHigh)',
+        },
+        state
+      );
+      const firstExit = await handlePreToolUse(
+        {
+          conversationId: planConvo,
+          workspacePaths: [tmpWs],
+          toolCall: { name: 'exit_plan_mode', args: { plan: '# Plan' } },
+          lastUserInput: 'Выполни крупную миграцию app.mjs',
+        },
+        state
+      );
+      // Confirm via ask_question (PreToolUse sets askQuestionCalled, PostToolUse records choice), then exit_plan_mode sets planHandedOff: true
+      assert.equal(firstExit.decision, 'deny');
+      const preAskPlan = await handlePreToolUse(
+        {
+          conversationId: planConvo,
+          workspacePaths: [tmpWs],
+          toolCall: { name: 'ask_question', args: askArgs },
+        },
+        state
+      );
+      assert.equal(preAskPlan.decision, 'allow');
+      await handlePostToolUse(
+        {
+          conversationId: planConvo,
+          workspacePaths: [tmpWs],
+          toolCall: { name: 'ask_question', args: askArgs },
+          output: 'A1: (Recommended) Вариант 1',
+        },
+        state
+      );
+      const approvedExit = await handlePreToolUse(
+        {
+          conversationId: planConvo,
+          workspacePaths: [tmpWs],
+          toolCall: { name: 'exit_plan_mode', args: { plan: '# Plan' } },
+        },
+        state
+      );
+      assert.equal(approvedExit.decision, 'allow');
+
+      // Simulated [plan review due] / wakeup where lastUserInput stayed short "1"
+      await handlePreInvocation(
+        {
+          conversationId: planConvo,
+          workspacePaths: [tmpWs],
+          lastUserInput: '1',
+          prompt: '[plan review due] Review progress and continue.',
+          modelName: 'Orchestrator (Gemini 4 Neon XHigh)',
+        },
+        state
+      );
+      const reviewExit = await handlePreToolUse(
+        {
+          conversationId: planConvo,
+          workspacePaths: [tmpWs],
+          toolCall: { name: 'exit_plan_mode', args: { plan: '# Revised Plan' } },
+          lastUserInput: '1',
+          modelName: 'Orchestrator (Gemini 4 Neon XHigh)',
+        },
+        state
+      );
+      assert.equal(reviewExit.decision, 'allow');
+
+      // Simulated <SYSTEM_MESSAGE> wakeup with same short user reply "1"
+      await handlePreInvocation(
+        {
+          conversationId: planConvo,
+          workspacePaths: [tmpWs],
+          lastUserInput: '1',
+          prompt: '<SYSTEM_MESSAGE>\nBackground task finished.\n</SYSTEM_MESSAGE>',
+          modelName: 'Orchestrator (Gemini 4 Neon XHigh)',
+        },
+        state
+      );
+      const wakeupExit = await handlePreToolUse(
+        {
+          conversationId: planConvo,
+          workspacePaths: [tmpWs],
+          toolCall: { name: 'exit_plan_mode', args: { plan: '# Revised Plan 2' } },
+          lastUserInput: '1',
+          modelName: 'Orchestrator (Gemini 4 Neon XHigh)',
+        },
+        state
+      );
+      assert.equal(wakeupExit.decision, 'allow');
+    } finally {
+      cleanupConvoEntry(planConvo);
+    }
+  } finally {
+    cleanupConvoEntry(convoId);
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+  }
+});
