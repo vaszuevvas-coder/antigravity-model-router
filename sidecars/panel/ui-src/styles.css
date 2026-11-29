@@ -11760,8 +11760,11 @@
     }
 
     @keyframes tunnelBotFloat {
-      0%, 100% { transform: translateY(0); }
-      50% { transform: translateY(-5px); }
+      0% { transform: translate3d(0, 0, 0) rotate(0deg); }
+      25% { transform: translate3d(4px, -5px, 0) rotate(1.8deg); }
+      50% { transform: translate3d(0, -8px, 0) rotate(0deg); }
+      75% { transform: translate3d(-4px, -4px, 0) rotate(-1.8deg); }
+      100% { transform: translate3d(0, 0, 0) rotate(0deg); }
     }
 
     @keyframes tunnelBotScan {
@@ -11785,7 +11788,8 @@
       inset: 0;
       background: rgba(6, 8, 12, 0.64);
       pointer-events: auto;
-      transition: opacity 220ms var(--ease-apple);
+      transition: clip-path 240ms var(--ease-apple),
+                  opacity 200ms var(--ease-apple);
     }
 
     .tunnel-tour-blurred {
@@ -11795,6 +11799,7 @@
 
     .tunnel-tour-spotlight {
       position: fixed;
+      box-sizing: border-box;
       z-index: 9991;
       pointer-events: none;
       border: 1.5px solid var(--accent-primary);
@@ -11802,10 +11807,10 @@
       box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-primary) 24%, transparent),
                   0 14px 34px rgba(0, 0, 0, 0.48);
       opacity: 0;
-      transition: left 320ms var(--ease-apple),
-                  top 320ms var(--ease-apple),
-                  width 320ms var(--ease-apple),
-                  height 320ms var(--ease-apple),
+      transition: left 240ms var(--ease-apple),
+                  top 240ms var(--ease-apple),
+                  width 240ms var(--ease-apple),
+                  height 240ms var(--ease-apple),
                   opacity 200ms var(--ease-apple);
     }
 
@@ -11831,7 +11836,7 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      animation: tunnelBotFloat 2.8s ease-in-out infinite;
+      animation: tunnelBotFloat 4.4s ease-in-out infinite;
     }
 
     .tunnel-tour-bot-svg {
@@ -11845,6 +11850,7 @@
 
     .tunnel-tour-bubble {
       position: fixed;
+      box-sizing: border-box;
       z-index: 9994;
       pointer-events: auto;
       width: min(332px, calc(100vw - 24px));
@@ -11855,9 +11861,9 @@
       border: 1px solid var(--border-strong);
       box-shadow: 0 18px 44px rgba(0, 0, 0, 0.56);
       color: var(--text-main);
-      transition: left 360ms var(--ease-apple),
-                  top 360ms var(--ease-apple),
-                  opacity 220ms var(--ease-apple);
+      transition: left 280ms var(--ease-apple),
+                  top 280ms var(--ease-apple),
+                  opacity 200ms var(--ease-apple);
     }
 
     .tunnel-tour-head {

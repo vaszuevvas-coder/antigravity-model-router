@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
@@ -222,3 +225,274 @@ test('2. Mascot tour runtime switches tabs/subtabs/accordions, computes dim+blur
   assert.equal(bodyAttrs.get('data-bugs-subtab'), 'snaps');
   assert.equal(store.get('ag_tunnel_mascot_tour_done_v1'), '1');
 });
+
+function findTourBrowserExecutable() {
+  const envOverride = process.env.CDP_BROWSER_PATH || process.env.CHROME_PATH || process.env.EDGE_PATH;
+  if (envOverride && fs.existsSync(envOverride)) return envOverride;
+  const candidates = process.platform === 'win32'
+    ? [
+        'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+        'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+        'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+      ]
+    : process.platform === 'darwin'
+      ? [
+          '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+          '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+        ]
+      : ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/microsoft-edge'];
+  return candidates.find((p) => fs.existsSync(p)) || null;
+}
+
+function createTourTestSidecarAppClass() {
+  return class TourTestSidecarApp {
+    constructor() {
+      this._pages = new Map();
+      this._apis = new Map();
+      this._server = null;
+    }
+    page(p, handler) { this._pages.set(p, handler); }
+    api(p, handler, method = 'POST') {
+      if (!this._apis.has(p)) this._apis.set(p, new Map());
+      this._apis.get(p).set(method.toUpperCase(), handler);
+    }
+    get server() { return this._server; }
+    get port() { return this._server?.address()?.port || 0; }
+    run() {
+      this._server = http.createServer(async (req, res) => {
+        try {
+          const u = new URL(req.url || '/', 'http://127.0.0.1');
+          if (u.pathname === '/preload.js') {
+            res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+            res.end('/* test preload stub */');
+            return;
+          }
+          if (req.method === 'GET' && this._pages.has(u.pathname)) {
+            const r = await this._pages.get(u.pathname)();
+            res.writeHead(r?.status || 200, { 'Content-Type': r?.contentType || 'text/html; charset=utf-8' });
+            res.end(r?.body ?? String(r || ''));
+            return;
+          }
+          if (this._apis.has(u.pathname)) {
+            const h = this._apis.get(u.pathname).get(req.method);
+            const chunks = [];
+            req.on('data', (c) => chunks.push(c));
+            req.on('end', async () => {
+              const body = chunks.length ? Buffer.concat(chunks).toString('utf8') : '';
+              const data = {};
+              for (const [k, v] of u.searchParams.entries()) if (k.toLowerCase() !== 'token') data[k] = v;
+              if (body) try { Object.assign(data, JSON.parse(body)); } catch {}
+              const result = h ? await h(data, req) : { ok: false };
+              res.writeHead(typeof result?.status === 'number' ? result.status : 200, { 'Content-Type': 'application/json; charset=utf-8' });
+              res.end(JSON.stringify(result));
+            });
+            return;
+          }
+          res.writeHead(404);
+          res.end('Not found');
+        } catch (err) {
+          if (!res.headersSent && !res.writableEnded) {
+            res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: false, error: err?.message || 'Error' }));
+          }
+        }
+      });
+      return new Promise((resolveListen) => this._server.listen(0, '127.0.0.1', () => resolveListen(this._server)));
+    }
+    close() {
+      const srv = this._server;
+      this._server = null;
+      if (!srv) return Promise.resolve();
+      if (typeof srv.closeAllConnections === 'function') {
+        try { srv.closeAllConnections(); } catch {}
+      }
+      return new Promise((resolveClose) => srv.close(() => resolveClose()));
+    }
+  };
+}
+
+test('3. Real Headless CDP: 22-step full tour keeps spotlight, bubble, and flying Scan-Bot free of overlap and clipping', { timeout: 60000 }, async (t) => {
+  const browserExe = findTourBrowserExecutable();
+  if (!browserExe) {
+    t.skip('No Chromium/Edge executable found on this host');
+    return;
+  }
+
+  const prevIsolate = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
+  const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
+  const prevCacheDir = process.env.TUNNEL_CACHE_DIR;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-cdp-tour-'));
+  let app = null;
+  let browserProc = null;
+  let ws = null;
+
+  try {
+    const stateObj = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'router-state.json'), 'utf8'));
+    stateObj.uiLanguage = 'ru';
+    stateObj.panelUiScale = '100';
+    const stateFile = path.join(tmpDir, 'router-state.json');
+    fs.writeFileSync(stateFile, JSON.stringify(stateObj), 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'plugin.json'), JSON.stringify({ name: 'antigravity-model-router', version: '4.11.0' }), 'utf8');
+
+    process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+    process.env.TUNNEL_TEST_STATE_PATH = stateFile;
+    process.env.TUNNEL_CACHE_DIR = path.join(tmpDir, 'cache');
+
+    const { startSidecarPanel } = await import('../sidecars/panel/server.mjs');
+    app = await startSidecarPanel({ port: 0, SidecarAppClass: createTourTestSidecarAppClass(), pluginRoot: tmpDir });
+    const originUrl = `http://127.0.0.1:${app.port}`;
+
+    browserProc = spawn(
+      browserExe,
+      ['--headless=new', '--disable-gpu', '--remote-debugging-port=0', '--no-first-run', `--user-data-dir=${path.join(tmpDir, 'prof')}`, 'about:blank'],
+      { stdio: ['ignore', 'pipe', 'pipe'] }
+    );
+
+    const wsUrl = await new Promise((resolveWs, rejectWs) => {
+      let buf = '';
+      const timer = setTimeout(() => rejectWs(new Error('CDP startup timeout')), 10000);
+      browserProc.stderr.on('data', (chunk) => {
+        buf += chunk.toString();
+        const m = /ws:\/\/[^\s]+/.exec(buf);
+        if (m) {
+          clearTimeout(timer);
+          resolveWs(m[0]);
+        }
+      });
+    });
+
+    const targets = await (await fetch(`http://127.0.0.1:${new URL(wsUrl).port}/json/list`)).json();
+    const pageTarget = targets.find((x) => x.type === 'page') || targets[0];
+    ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
+    await new Promise((ok) => ws.addEventListener('open', ok));
+
+    let msgId = 1;
+    const pending = new Map();
+    ws.addEventListener('message', (ev) => {
+      const m = JSON.parse(ev.data);
+      if (m.id && pending.has(m.id)) {
+        const p = pending.get(m.id);
+        pending.delete(m.id);
+        p(m.result);
+      }
+    });
+    const send = (method, params = {}) => new Promise((ok) => {
+      const id = msgId++;
+      pending.set(id, ok);
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+    const evalJs = async (expression) => {
+      const res = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+      return res?.result?.value;
+    };
+
+    await send('Page.enable');
+    await send('Runtime.enable');
+    await send('Emulation.setDeviceMetricsOverride', { width: 960, height: 740, deviceScaleFactor: 1, mobile: false });
+    await send('Page.navigate', { url: `${originUrl}/` });
+    await new Promise((ok) => setTimeout(ok, 1100));
+
+    await evalJs('document.getElementById("openMascotTourBtn").click(); document.getElementById("tunnelTourFullBtn").click();');
+    await new Promise((ok) => setTimeout(ok, 380));
+
+    const botXs = new Set();
+    for (let i = 0; i < 22; i++) {
+      const m = await evalJs(`(function(){
+        const spEl = document.getElementById('tunnelTourSpotlight');
+        const sp = spEl.getBoundingClientRect();
+        const bb = document.getElementById('tunnelTourBubble').getBoundingClientRect();
+        const ms = document.getElementById('tunnelTourMascot').getBoundingClientRect();
+        const hud = document.getElementById('lgStickyHud').getBoundingClientRect();
+        const wb = document.querySelector('.full-workspace-shell > .window-body')?.getBoundingClientRect();
+        const vis = spEl.classList.contains('is-visible');
+        const overlap = (a, b) => !(a.right <= b.left + 1 || a.left >= b.right - 1 || a.bottom <= b.top + 1 || a.top >= b.bottom - 1);
+        return {
+          step: ${i + 1},
+          vis,
+          sp: { l: Math.round(sp.left), t: Math.round(sp.top), r: Math.round(sp.right), b: Math.round(sp.bottom), w: Math.round(sp.width), h: Math.round(sp.height) },
+          bb: { l: Math.round(bb.left), t: Math.round(bb.top), r: Math.round(bb.right), b: Math.round(bb.bottom) },
+          ms: { l: Math.round(ms.left), t: Math.round(ms.top), r: Math.round(ms.right), b: Math.round(ms.bottom) },
+          hudB: Math.round(hud.bottom),
+          wbT: wb ? Math.round(wb.top) : 0,
+          wbB: wb ? Math.round(wb.bottom) : 0,
+          bbClip: bb.top < 0 || bb.left < 0 || bb.right > window.innerWidth || bb.bottom > window.innerHeight,
+          bbHitSp: vis ? overlap(bb, sp) : false,
+          msHitSp: vis ? overlap(ms, sp) : false,
+          msHitBb: overlap(ms, bb),
+        };
+      })()`);
+
+      assert.equal(m.bbClip, false, `Step ${m.step}: bubble clipped outside viewport (${JSON.stringify(m.bb)})`);
+      assert.equal(m.msHitBb, false, `Step ${m.step}: mascot overlaps bubble (${JSON.stringify(m.ms)} vs ${JSON.stringify(m.bb)})`);
+      assert.equal(m.msHitSp, false, `Step ${m.step}: mascot overlaps spotlight (${JSON.stringify(m.ms)} vs ${JSON.stringify(m.sp)})`);
+      if (m.step >= 2) {
+        assert.equal(m.vis, true, `Step ${m.step}: spotlight must be visible`);
+        assert.equal(m.bbHitSp, false, `Step ${m.step}: bubble overlaps spotlight (${JSON.stringify(m.bb)} vs ${JSON.stringify(m.sp)})`);
+        if (m.step >= 5) {
+          assert.ok(m.sp.t >= m.hudB - 2, `Step ${m.step}: spotlight top (${m.sp.t}) intruded into sticky HUD (${m.hudB})`);
+          assert.ok(m.sp.b <= m.wbB + 4, `Step ${m.step}: spotlight bottom (${m.sp.b}) exceeded window-body (${m.wbB})`);
+        }
+      }
+      botXs.add(m.ms.l);
+
+      if (i < 21) {
+        await evalJs('document.getElementById("tunnelTourNextBtn").click();');
+        await new Promise((ok) => setTimeout(ok, 500));
+      }
+    }
+
+    assert.ok(botXs.size >= 2, `Scan-Bot must fly between multiple horizontal positions across steps (saw ${[...botXs].join(', ')})`);
+
+    // Also verify zoomed layout (115% scale at 1100x860) on key tall/scroll steps (7, 19)
+    await send('Emulation.setDeviceMetricsOverride', { width: 1100, height: 860, deviceScaleFactor: 1, mobile: false });
+    await evalJs('document.getElementById("tunnelTourCloseBtn").click(); applyPanelUiScaleDom("115", false); openMascotTour("full");');
+    await new Promise((ok) => setTimeout(ok, 220));
+    for (let s = 1; s <= 19; s++) {
+      if (s === 7 || s === 19) {
+        await new Promise((ok) => setTimeout(ok, 500));
+        const zm = await evalJs(`(function(){
+          const sp = document.getElementById('tunnelTourSpotlight').getBoundingClientRect();
+          const bb = document.getElementById('tunnelTourBubble').getBoundingClientRect();
+          const ms = document.getElementById('tunnelTourMascot').getBoundingClientRect();
+          const overlap = (a, b) => !(a.right <= b.left + 1 || a.left >= b.right - 1 || a.bottom <= b.top + 1 || a.top >= b.bottom - 1);
+          return {
+            bbClip: bb.top < 0 || bb.left < 0 || bb.right > window.innerWidth || bb.bottom > window.innerHeight,
+            bbHitSp: overlap(bb, sp),
+            msHitSp: overlap(ms, sp),
+            msHitBb: overlap(ms, bb),
+          };
+        })()`);
+        assert.equal(zm.bbClip, false, `Zoom 115% step ${s}: bubble clipped`);
+        assert.equal(zm.bbHitSp, false, `Zoom 115% step ${s}: bubble overlaps spotlight`);
+        assert.equal(zm.msHitSp, false, `Zoom 115% step ${s}: mascot overlaps spotlight`);
+        assert.equal(zm.msHitBb, false, `Zoom 115% step ${s}: mascot overlaps bubble`);
+      }
+      if (s < 19) {
+        await evalJs('document.getElementById("tunnelTourNextBtn").click();');
+        await new Promise((ok) => setTimeout(ok, 120));
+      }
+    }
+  } finally {
+    try { if (ws) ws.close(); } catch {}
+    if (browserProc && browserProc.pid) {
+      try {
+        if (process.platform === 'win32') {
+          execFileSync('taskkill', ['/PID', String(browserProc.pid), '/T', '/F'], { stdio: 'ignore', timeout: 5000 });
+        } else {
+          browserProc.kill('SIGKILL');
+        }
+      } catch {}
+    }
+    if (app) {
+      try { await app.close(); } catch {}
+    }
+    if (prevIsolate === undefined) delete process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
+    else process.env.TUNNEL_TEST_ISOLATE_INSTALLED = prevIsolate;
+    if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
+    if (prevCacheDir === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 }); } catch {}
+  }
+});
+

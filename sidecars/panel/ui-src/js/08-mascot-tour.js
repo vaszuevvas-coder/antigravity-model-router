@@ -480,15 +480,33 @@
       if (!rect || rect.width <= 0 || rect.height <= 0) return null;
       const pad = 6;
       const hud = document.getElementById('lgStickyHud');
+      const wb = document.querySelector('.full-workspace-shell > .window-body');
       const inHud = Boolean(hud && el && typeof hud.contains === 'function' && hud.contains(el));
+      const inWb = Boolean(!inHud && wb && el && typeof wb.contains === 'function' && wb.contains(el));
       const hudBottom = (!inHud && hud && typeof hud.getBoundingClientRect === 'function')
         ? Math.max(0, Math.ceil(hud.getBoundingClientRect().bottom))
         : 0;
-      const minTop = Math.max(4, hudBottom + 4);
-      const rawLeft = Math.max(4, rect.left - pad);
+      const wbRect = (inWb && wb && typeof wb.getBoundingClientRect === 'function')
+        ? wb.getBoundingClientRect()
+        : null;
+
+      const minTop = inWb && wbRect
+        ? Math.max(4, hudBottom + 2, Math.floor(wbRect.top) - 2)
+        : Math.max(4, hudBottom + 2);
+      const maxBottom = inWb && wbRect
+        ? Math.min(vh - 4, Math.ceil(wbRect.bottom) + 2)
+        : (vh - 4);
+      const minLeft = inWb && wbRect
+        ? Math.max(4, Math.floor(wbRect.left) - 4)
+        : 4;
+      const maxRight = inWb && wbRect
+        ? Math.min(vw - 4, Math.ceil(wbRect.right) + 4)
+        : (vw - 4);
+
+      const rawLeft = Math.max(minLeft, rect.left - pad);
       const rawTop = Math.max(minTop, rect.top - pad);
-      const rawRight = Math.min(vw - 4, rect.right + pad);
-      const rawBottom = Math.min(vh - 4, rect.bottom + pad);
+      const rawRight = Math.min(maxRight, rect.right + pad);
+      const rawBottom = Math.min(maxBottom, rect.bottom + pad);
       if (rawRight - rawLeft < 14 || rawBottom - rawTop < 14) return null;
       return {
         left: rawLeft,
@@ -496,6 +514,49 @@
         width: rawRight - rawLeft,
         height: rawBottom - rawTop
       };
+    }
+
+    function mtScrollTargetIntoView(el) {
+      if (!el || typeof document === 'undefined') return;
+      const hud = document.getElementById('lgStickyHud');
+      if (hud && typeof hud.contains === 'function' && hud.contains(el)) return;
+
+      const wb = document.querySelector('.full-workspace-shell > .window-body');
+      const rail = document.getElementById('fullTabsBar');
+      const scroller = (wb && typeof wb.contains === 'function' && wb.contains(el))
+        ? wb
+        : ((rail && typeof rail.contains === 'function' && rail.contains(el)) ? rail : null);
+
+      if (scroller && typeof scroller.getBoundingClientRect === 'function' && typeof el.getBoundingClientRect === 'function') {
+        const sRect = scroller.getBoundingClientRect();
+        const eRect = el.getBoundingClientRect();
+        if (sRect && eRect && sRect.height > 20 && eRect.height > 0) {
+          const zoom = typeof uiGetElementZoom === 'function' ? uiGetElementZoom(el) : 1;
+          const safeZoom = (Number.isFinite(zoom) && zoom > 0.25) ? zoom : 1;
+          const pad = 10;
+          let deltaPx = 0;
+          if (eRect.height >= sRect.height - pad * 2) {
+            // Tall card: align card top cleanly below sticky HUD so its title is never clipped
+            deltaPx = eRect.top - (sRect.top + pad);
+          } else if (eRect.top < sRect.top + pad) {
+            deltaPx = eRect.top - (sRect.top + pad);
+          } else if (eRect.bottom > sRect.bottom - pad) {
+            deltaPx = eRect.bottom - (sRect.bottom - pad);
+          }
+          if (Math.abs(deltaPx) > 1 && typeof scroller.scrollTop === 'number') {
+            scroller.scrollTop = Math.max(0, scroller.scrollTop + deltaPx / safeZoom);
+            return;
+          }
+        }
+      }
+
+      if (typeof el.scrollIntoView === 'function') {
+        try {
+          el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'auto' });
+        } catch {
+          try { el.scrollIntoView(true); } catch {}
+        }
+      }
     }
 
     function mtPrepareStepContext(step) {
@@ -517,22 +578,154 @@
       }
       if (step.selector) {
         const el = document.querySelector(step.selector) || (step.fallbackSelector ? document.querySelector(step.fallbackSelector) : null);
-        if (el) {
-          const hud = document.getElementById('lgStickyHud');
-          const inHud = Boolean(hud && typeof hud.contains === 'function' && hud.contains(el));
-          if (!inHud && typeof el.scrollIntoView === 'function') {
-            try {
-              el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'auto' });
-            } catch {
-              try { el.scrollIntoView(true); } catch {}
-            }
-          }
-        }
+        if (el) mtScrollTargetIntoView(el);
       }
     }
 
     function mtClamp(val, min, max) {
       return Math.max(min, Math.min(max, val));
+    }
+
+    function mtOverlapArea(a, b, pad) {
+      if (!a || !b) return 0;
+      const p = Number(pad) || 0;
+      const x1 = Math.max(a.left, b.left - p);
+      const y1 = Math.max(a.top, b.top - p);
+      const x2 = Math.min(a.left + a.width, b.left + b.width + p);
+      const y2 = Math.min(a.top + a.height, b.top + b.height + p);
+      if (x2 <= x1 || y2 <= y1) return 0;
+      return (x2 - x1) * (y2 - y1);
+    }
+
+    function mtPickBubblePosition(box, bw, bh, vw, vh) {
+      const margin = 12;
+      const gap = 14;
+      const availAbove = box.top - margin - gap;
+      const availBelow = (vh - margin) - (box.top + box.height) - gap;
+      const availRight = (vw - margin) - (box.left + box.width) - gap;
+      const availLeft = box.left - margin - gap;
+
+      const centerX = mtClamp(box.left + (box.width - bw) / 2, margin, Math.max(margin, vw - bw - margin));
+      const centerY = mtClamp(box.top + (box.height - bh) / 2, margin, Math.max(margin, vh - bh - margin));
+
+      const candidates = [
+        {
+          dir: 'below',
+          fits: availBelow >= bh,
+          clearance: availBelow - bh,
+          left: centerX,
+          top: box.top + box.height + gap
+        },
+        {
+          dir: 'above',
+          fits: availAbove >= bh,
+          clearance: availAbove - bh,
+          left: centerX,
+          top: box.top - bh - gap
+        },
+        {
+          dir: 'right',
+          fits: availRight >= bw,
+          clearance: availRight - bw,
+          left: box.left + box.width + gap,
+          top: centerY
+        },
+        {
+          dir: 'left',
+          fits: availLeft >= bw,
+          clearance: availLeft - bw,
+          left: box.left - bw - gap,
+          top: centerY
+        }
+      ];
+
+      const fitting = candidates.filter(function (c) { return c.fits; });
+      if (fitting.length > 0) {
+        fitting.sort(function (a, b) { return b.clearance - a.clearance; });
+        const best = fitting[0];
+        return {
+          dir: best.dir,
+          left: Math.round(mtClamp(best.left, margin, Math.max(margin, vw - bw - margin))),
+          top: Math.round(mtClamp(best.top, margin, Math.max(margin, vh - bh - margin)))
+        };
+      }
+
+      // Fallback when target fills almost the whole viewport: pick edge opposite target vertical center
+      const topAnchor = margin;
+      const bottomAnchor = Math.max(margin, vh - bh - margin);
+      const useTop = (box.top + box.height / 2) > vh / 2;
+      return {
+        dir: useTop ? 'above' : 'below',
+        left: Math.round(centerX),
+        top: Math.round(useTop ? topAnchor : bottomAnchor)
+      };
+    }
+
+    function mtPickMascotPosition(box, bBox, vw, vh, stepIdx) {
+      const botW = 60;
+      const botH = 60;
+      const margin = 10;
+      const gap = 14;
+      const maxX = Math.max(margin, vw - botW - margin);
+      const maxY = Math.max(margin, vh - botH - margin);
+
+      const rightSideX = bBox.left + bBox.width + gap;
+      const leftSideX = bBox.left - botW - gap;
+      const alignedMidY = mtClamp(bBox.top + Math.round((bBox.height - botH) / 2), margin, maxY);
+      const alignedTopY = mtClamp(bBox.top + 8, margin, maxY);
+      const alignedBotY = mtClamp(bBox.top + bBox.height - botH - 8, margin, maxY);
+      const centerX = mtClamp(bBox.left + Math.round((bBox.width - botW) / 2), margin, maxX);
+
+      const preferRight = (Number(stepIdx) || 0) % 2 === 1;
+      const sidePrimary = preferRight
+        ? [
+            { left: rightSideX, top: alignedMidY },
+            { left: rightSideX, top: alignedTopY },
+            { left: leftSideX, top: alignedMidY },
+            { left: leftSideX, top: alignedTopY }
+          ]
+        : [
+            { left: leftSideX, top: alignedMidY },
+            { left: leftSideX, top: alignedTopY },
+            { left: rightSideX, top: alignedMidY },
+            { left: rightSideX, top: alignedTopY }
+          ];
+
+      const rawCandidates = sidePrimary.concat([
+        { left: rightSideX, top: alignedBotY },
+        { left: leftSideX, top: alignedBotY },
+        { left: centerX, top: bBox.top - botH - 10 },
+        { left: centerX, top: bBox.top + bBox.height + 10 },
+        { left: margin, top: margin },
+        { left: maxX, top: margin },
+        { left: margin, top: maxY },
+        { left: maxX, top: maxY }
+      ]);
+
+      let best = { left: mtClamp(rightSideX, margin, maxX), top: alignedMidY };
+      let bestScore = Infinity;
+
+      for (let i = 0; i < rawCandidates.length; i++) {
+        const c = rawCandidates[i];
+        if (c.left < margin || c.top < margin || c.left > maxX || c.top > maxY) continue;
+        const rect = { left: c.left, top: c.top, width: botW, height: botH };
+        const hitBubble = mtOverlapArea(rect, bBox, 8);
+        const hitTarget = box ? mtOverlapArea(rect, box, 8) : 0;
+        if (hitBubble === 0 && hitTarget === 0) {
+          return { left: Math.round(c.left), top: Math.round(c.top) };
+        }
+        // Heavily penalize overlapping bubble controls; prefer candidates clear of bubble
+        const score = hitBubble * 20 + hitTarget;
+        if (score < bestScore) {
+          bestScore = score;
+          best = c;
+        }
+      }
+
+      return {
+        left: Math.round(mtClamp(best.left, margin, maxX)),
+        top: Math.round(mtClamp(best.top, margin, maxY))
+      };
     }
 
     function mtPositionOverlay() {
@@ -544,11 +737,12 @@
       const bubble = document.getElementById('tunnelTourBubble');
       if (!overlay || !backdrop || !spotlight || !mascot || !bubble) return;
 
-      const vw = Math.max(320, Number(window.innerWidth || 0) || 480);
-      const vh = Math.max(320, Number(window.innerHeight || 0) || 640);
+      const docEl = document.documentElement;
+      const vw = Math.max(320, Number((docEl && docEl.clientWidth) || window.innerWidth || 0) || 480);
+      const vh = Math.max(320, Number((docEl && docEl.clientHeight) || window.innerHeight || 0) || 640);
       const bubbleRect = bubble.getBoundingClientRect ? bubble.getBoundingClientRect() : { width: 320, height: 180 };
-      const bw = Math.min(vw - 24, Math.max(240, Math.ceil(bubbleRect.width || 320)));
-      const bh = Math.min(vh - 24, Math.max(120, Math.ceil(bubbleRect.height || 180)));
+      const bw = Math.min(vw - 24, Math.max(240, Math.ceil(bubble.offsetWidth || bubbleRect.width || 320)));
+      const bh = Math.min(vh - 24, Math.max(120, Math.ceil(bubble.offsetHeight || bubbleRect.height || 180)));
       const botSize = 60;
       const margin = 12;
 
@@ -570,13 +764,17 @@
         backdrop.style.webkitClipPath = 'none';
         spotlight.classList.remove('is-visible');
         const bLeft = Math.round((vw - bw) / 2);
-        const bTop = mtClamp(Math.round((vh - bh) / 2 + 26), margin + botSize + 6, vh - bh - margin);
+        const bTop = mtClamp(Math.round((vh - bh) / 2 + 26), margin + botSize + 10, Math.max(margin, vh - bh - margin));
         const mLeft = Math.round((vw - botSize) / 2);
-        const mTop = Math.max(margin, bTop - botSize - 6);
+        const mTop = Math.max(margin, bTop - botSize - 10);
         mtApplyCoords(bubble, mascot, bLeft, bTop, mLeft, mTop);
         return;
       }
 
+      const wasHidden = !spotlight.classList.contains('is-visible');
+      if (wasHidden) {
+        spotlight.style.transition = 'none';
+      }
       const clip = mtBuildBackdropClipPath(box, vw, vh);
       backdrop.style.clipPath = clip;
       backdrop.style.webkitClipPath = clip;
@@ -584,66 +782,16 @@
       spotlight.style.top = Math.round(box.top) + 'px';
       spotlight.style.width = Math.round(box.width) + 'px';
       spotlight.style.height = Math.round(box.height) + 'px';
+      if (wasHidden) {
+        void spotlight.offsetWidth;
+        spotlight.style.transition = '';
+      }
       spotlight.classList.add('is-visible');
 
-      const spaceBelow = vh - (box.top + box.height) - margin;
-      const spaceAbove = box.top - margin;
-      const spaceRight = vw - (box.left + box.width) - margin;
-      const spaceLeft = box.left - margin;
-
-      let bLeft = margin;
-      let bTop = margin;
-      let placement = 'bottom';
-
-      if (spaceBelow >= bh + 12) {
-        placement = 'bottom';
-        bTop = box.top + box.height + 12;
-        bLeft = mtClamp(box.left + (box.width - bw) / 2, margin, vw - bw - margin);
-      } else if (spaceAbove >= bh + 12) {
-        placement = 'top';
-        bTop = box.top - bh - 12;
-        bLeft = mtClamp(box.left + (box.width - bw) / 2, margin, vw - bw - margin);
-      } else if (spaceRight >= bw + 12) {
-        placement = 'right';
-        bLeft = box.left + box.width + 12;
-        bTop = mtClamp(box.top + (box.height - bh) / 2, margin, vh - bh - margin);
-      } else if (spaceLeft >= bw + 12) {
-        placement = 'left';
-        bLeft = box.left - bw - 12;
-        bTop = mtClamp(box.top + (box.height - bh) / 2, margin, vh - bh - margin);
-      } else {
-        // Fallback when spotlight covers most of the viewport: dock bubble at opposite edge
-        bLeft = mtClamp(box.left + (box.width - bw) / 2, margin, vw - bw - margin);
-        bTop = (box.top > vh - (box.top + box.height))
-          ? margin
-          : Math.max(margin, vh - bh - margin);
-      }
-
-      // Position Scan-Bot perched near the bubble edge facing the target
-      let mLeft = bLeft + bw - botSize - 8;
-      let mTop = bTop - botSize + 10;
-      if (placement === 'top') {
-        mTop = Math.min(vh - botSize - margin, bTop + bh - 10);
-      } else if (placement === 'right') {
-        mLeft = Math.max(margin, bLeft - botSize + 8);
-        mTop = mtClamp(bTop - 12, margin, vh - botSize - margin);
-      } else if (placement === 'left') {
-        mLeft = Math.min(vw - botSize - margin, bLeft + bw - 8);
-        mTop = mtClamp(bTop - 12, margin, vh - botSize - margin);
-      } else {
-        if (mTop < margin) {
-          mTop = Math.min(vh - botSize - margin, bTop + bh - 8);
-        }
-      }
-
-      mtApplyCoords(
-        bubble,
-        mascot,
-        Math.round(mtClamp(bLeft, margin, Math.max(margin, vw - bw - margin))),
-        Math.round(mtClamp(bTop, margin, Math.max(margin, vh - bh - margin))),
-        Math.round(mtClamp(mLeft, margin, Math.max(margin, vw - botSize - margin))),
-        Math.round(mtClamp(mTop, margin, Math.max(margin, vh - botSize - margin)))
-      );
+      const bPos = mtPickBubblePosition(box, bw, bh, vw, vh);
+      const bBox = { left: bPos.left, top: bPos.top, width: bw, height: bh };
+      const mPos = mtPickMascotPosition(box, bBox, vw, vh, _mascotTourState.stepIdx);
+      mtApplyCoords(bubble, mascot, bPos.left, bPos.top, mPos.left, mPos.top);
     }
 
     function mtApplyCoords(bubble, mascot, bLeft, bTop, mLeft, mTop) {
