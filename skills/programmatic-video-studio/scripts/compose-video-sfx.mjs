@@ -13,10 +13,22 @@ import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const DEFAULT_SAMPLE_RATE = 48000;
-const VALID_KINDS = new Set(['click', 'pop', 'whoosh', 'riser', 'hit', 'chime', 'success', 'step']);
+const VALID_KINDS = new Set([
+  'click', 'pop', 'whoosh', 'riser', 'hit', 'chime', 'success', 'step',
+  'sub_drop', 'glitch_snap', 'tension_tick', 'magnetic_snap', 'glass_ping', 'scan_sweep', 'ui_toggle',
+]);
+const ROUND_ROBIN_SEMITONES = [0, 1.4, -1.2, 2.3, -0.7, 3.0];
 
 function normalizeCueKind(raw = '') {
-  const s = String(raw || '').toLowerCase();
+  const s = String(raw || '').toLowerCase().trim();
+  if (VALID_KINDS.has(s)) return s;
+  if (/sub_drop|subdrop/.test(s)) return 'sub_drop';
+  if (/glitch_snap|glitch/.test(s)) return 'glitch_snap';
+  if (/tension_tick/.test(s)) return 'tension_tick';
+  if (/magnetic_snap|magnet/.test(s)) return 'magnetic_snap';
+  if (/glass_ping|ping/.test(s)) return 'glass_ping';
+  if (/scan_sweep|sweep/.test(s)) return 'scan_sweep';
+  if (/ui_toggle|toggle|switch/.test(s)) return 'ui_toggle';
   if (/whoosh|swoosh|slide|swipe|transition|pan/.test(s)) return 'whoosh';
   if (/riser|swell|build|ramp|grow/.test(s)) return 'riser';
   if (/hit|impact|slam|boom|punch|thud|drop/.test(s)) return 'hit';
@@ -24,7 +36,7 @@ function normalizeCueKind(raw = '') {
   if (/chime|bell|sparkle|ding|notify/.test(s)) return 'chime';
   if (/pop|bubble|appear|reveal|card|scale/.test(s)) return 'pop';
   if (/step|foot|walk|tap/.test(s)) return 'step';
-  return VALID_KINDS.has(s) ? s : 'click';
+  return 'click';
 }
 
 /**
@@ -151,11 +163,48 @@ function encodeMonoPcm16Wav(samples, sampleRate = DEFAULT_SAMPLE_RATE) {
   return buf;
 }
 
+export function encodeStereoPcm16Wav(leftSamples, rightSamples, sampleRate = DEFAULT_SAMPLE_RATE) {
+  const n = Math.min(leftSamples.length, rightSamples.length);
+  const dataBytes = n * 4;
+  const buf = Buffer.alloc(44 + dataBytes);
+  buf.write('RIFF', 0, 'ascii');
+  buf.writeUInt32LE(36 + dataBytes, 4);
+  buf.write('WAVE', 8, 'ascii');
+  buf.write('fmt ', 12, 'ascii');
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(2, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 4, 28);
+  buf.writeUInt16LE(4, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36, 'ascii');
+  buf.writeUInt32LE(dataBytes, 40);
+
+  for (let i = 0; i < n; i++) {
+    const l = Math.max(-1, Math.min(1, leftSamples[i]));
+    const r = Math.max(-1, Math.min(1, rightSamples[i]));
+    buf.writeInt16LE(Math.round(l * 32767), 44 + i * 4);
+    buf.writeInt16LE(Math.round(r * 32767), 44 + i * 4 + 2);
+  }
+  return buf;
+}
+
 /**
- * Generates a studio-clean 16-bit 48kHz mono PCM WAV Buffer with zero external dependencies.
+ * Generates a studio-clean 16-bit 48kHz PCM WAV Buffer (mono by default, optional 3D stereo + round-robin pitch/timbre).
  * Peak normalized to -3 dBFS (amplitude 0.707) with zero clipping.
  */
-export function synthesizeProceduralWavBuffer(kind = 'click', { durationSec, sampleRate = DEFAULT_SAMPLE_RATE, seed = 1 } = {}) {
+export function synthesizeProceduralWavBuffer(kind = 'click', options = {}) {
+  const {
+    durationSec,
+    sampleRate = DEFAULT_SAMPLE_RATE,
+    seed = 1,
+    stereo = false,
+    variantIndex = 0,
+    pitchSemitones = 0,
+    pan = 0,
+    haasDelayMs = 0,
+  } = options && typeof options === 'object' ? options : {};
   const k = normalizeCueKind(kind);
   const defaultDurs = {
     click: 0.055,
@@ -166,14 +215,27 @@ export function synthesizeProceduralWavBuffer(kind = 'click', { durationSec, sam
     chime: 0.55,
     success: 0.45,
     step: 0.14,
+    sub_drop: 0.42,
+    glitch_snap: 0.12,
+    tension_tick: 0.08,
+    magnetic_snap: 0.16,
+    glass_ping: 0.34,
+    scan_sweep: 0.45,
+    ui_toggle: 0.11,
   };
   const dur = Math.max(0.03, Math.min(4.0, Number(durationSec) || defaultDurs[k] || 0.15));
   const sr = Math.max(8000, Math.min(96000, Number(sampleRate) || DEFAULT_SAMPLE_RATE));
   const n = Math.floor(dur * sr);
   const out = new Float64Array(n);
-  const rand = createMulberry32(seed);
+  const varIdx = Number.isFinite(Number(variantIndex)) ? Math.trunc(Number(variantIndex)) : 0;
+  const rrSemis = ROUND_ROBIN_SEMITONES[((varIdx % ROUND_ROBIN_SEMITONES.length) + ROUND_ROBIN_SEMITONES.length) % ROUND_ROBIN_SEMITONES.length];
+  const totalSemis = rrSemis + (Number.isFinite(Number(pitchSemitones)) ? Number(pitchSemitones) : 0);
+  const pitchMul = Math.pow(2, totalSemis / 12);
+  const brightShift = 1 + rrSemis * 0.055;
+  const rand = createMulberry32((Number(seed) || 1) + varIdx * 17);
 
   let phase = 0;
+  let phase2 = 0;
   let lpState = 0;
 
   for (let i = 0; i < n; i++) {
@@ -183,54 +245,104 @@ export function synthesizeProceduralWavBuffer(kind = 'click', { durationSec, sam
     let val = 0;
 
     if (k === 'click') {
-      const freq = 1900 * Math.exp(-t * 48) + 420;
+      const freq = (1900 * Math.exp(-t * 48) + 420) * pitchMul;
       phase += (2 * Math.PI * freq) / sr;
-      val = Math.sin(phase) * Math.exp(-t * 68) + (rand() * 2 - 1) * 0.28 * Math.exp(-t * 140);
+      phase2 += (2 * Math.PI * 115 * pitchMul) / sr;
+      const body = Math.sin(phase2) * Math.exp(-t * 90) * 0.25;
+      val = Math.sin(phase) * Math.exp(-t * 68) + (rand() * 2 - 1) * 0.28 * brightShift * Math.exp(-t * 140) + body;
     } else if (k === 'pop') {
-      const freq = 260 + 520 * Math.sin(Math.min(1, u * 1.4) * Math.PI);
+      const freq = (260 + 520 * Math.sin(Math.min(1, u * 1.4) * Math.PI)) * pitchMul;
       phase += (2 * Math.PI * freq) / sr;
-      val = Math.sin(phase) * Math.exp(-t * 28);
+      val = (Math.sin(phase) * 0.8 + Math.sin(phase * 2) * 0.2) * Math.exp(-t * 28);
     } else if (k === 'whoosh') {
       const white = rand() * 2 - 1;
-      const alpha = 0.04 + 0.18 * Math.sin(u * Math.PI);
+      const alpha = Math.min(0.45, (0.04 + 0.18 * Math.sin(u * Math.PI)) * brightShift);
       lpState = lpState + alpha * (white - lpState);
       const env = Math.pow(Math.sin(u * Math.PI), 1.4);
-      val = lpState * env * 2.2;
+      const sweepHz = (90 + 220 * Math.sin(u * Math.PI)) * pitchMul;
+      phase += (2 * Math.PI * sweepHz) / sr;
+      val = (lpState * 2.1 + Math.sin(phase) * 0.16) * env;
     } else if (k === 'riser') {
-      const freq = 130 * Math.pow(6.5, u);
+      const freq = 130 * Math.pow(6.5, u) * pitchMul;
       phase += (2 * Math.PI * freq) / sr;
       const white = rand() * 2 - 1;
-      lpState = lpState + 0.12 * (white - lpState);
+      lpState = lpState + Math.min(0.35, 0.12 * brightShift) * (white - lpState);
       const env = Math.pow(u, 1.35) * (u > 0.94 ? (1 - u) / 0.06 : 1);
       val = (0.65 * Math.sin(phase) + 0.35 * lpState) * env;
     } else if (k === 'hit') {
-      const freq = 165 * Math.exp(-t * 22) + 44;
+      const freq = (165 * Math.exp(-t * 22) + 44) * pitchMul;
       phase += (2 * Math.PI * freq) / sr;
       const body = Math.sin(phase) * Math.exp(-t * 11);
-      const snap = (rand() * 2 - 1) * 0.45 * Math.exp(-t * 75);
+      const snap = (rand() * 2 - 1) * 0.45 * brightShift * Math.exp(-t * 75);
       val = body + snap;
     } else if (k === 'chime') {
       const env = Math.exp(-t * 5.8);
       val = (
-        0.55 * Math.sin(2 * Math.PI * 523.25 * t) +
-        0.30 * Math.sin(2 * Math.PI * 659.25 * t) +
-        0.20 * Math.sin(2 * Math.PI * 1046.5 * t)
+        0.55 * Math.sin(2 * Math.PI * 523.25 * pitchMul * t) +
+        0.30 * Math.sin(2 * Math.PI * 659.25 * pitchMul * t) +
+        0.20 * Math.sin(2 * Math.PI * 1046.5 * pitchMul * t)
       ) * env;
     } else if (k === 'success') {
       const split = dur * 0.28;
       if (t < split) {
         const env1 = Math.exp(-t * 12);
-        val = (0.7 * Math.sin(2 * Math.PI * 523.25 * t) + 0.25 * Math.sin(2 * Math.PI * 1046.5 * t)) * env1;
+        val = (0.7 * Math.sin(2 * Math.PI * 523.25 * pitchMul * t) + 0.25 * Math.sin(2 * Math.PI * 1046.5 * pitchMul * t)) * env1;
       } else {
         const dt = t - split;
         const env2 = Math.exp(-dt * 7.2);
-        val = (0.7 * Math.sin(2 * Math.PI * 783.99 * dt) + 0.3 * Math.sin(2 * Math.PI * 1174.66 * dt)) * env2;
+        val = (0.7 * Math.sin(2 * Math.PI * 783.99 * pitchMul * dt) + 0.3 * Math.sin(2 * Math.PI * 1174.66 * pitchMul * dt)) * env2;
+      }
+    } else if (k === 'sub_drop') {
+      const freq = (135 * Math.exp(-t * 9.5) + 38) * Math.pow(2, (totalSemis * 0.35) / 12);
+      phase += (2 * Math.PI * freq) / sr;
+      const sub = Math.sin(phase) * Math.exp(-t * 4.8);
+      const air = (rand() * 2 - 1) * 0.24 * Math.exp(-t * 55);
+      val = sub + air;
+    } else if (k === 'glitch_snap') {
+      const burst = Math.sin(2 * Math.PI * 3400 * pitchMul * t) * Math.exp(-t * 85);
+      const bitStep = Math.floor(t * 2200 * pitchMul) % 3 === 0 ? 1 : -1;
+      const crackle = (rand() * 2 - 1) * 0.55 * bitStep * Math.exp(-t * 42);
+      const thump = Math.sin(2 * Math.PI * 95 * t) * Math.exp(-t * 45) * 0.5;
+      val = burst * 0.45 + crackle + thump;
+    } else if (k === 'tension_tick') {
+      const freq = 1180 * pitchMul;
+      phase += (2 * Math.PI * freq) / sr;
+      const ping = Math.sin(phase) * Math.exp(-t * 68);
+      const rim = (rand() * 2 - 1) * 0.35 * Math.exp(-t * 130);
+      val = ping * 0.72 + rim;
+    } else if (k === 'magnetic_snap') {
+      const freq = (420 + 1350 * Math.exp(-t * 65)) * pitchMul;
+      phase += (2 * Math.PI * freq) / sr;
+      const lock = Math.sin(phase) * Math.exp(-t * 36);
+      const sub = Math.sin(2 * Math.PI * 120 * pitchMul * t) * Math.exp(-t * 28) * 0.55;
+      val = lock + sub + (rand() * 2 - 1) * 0.2 * Math.exp(-t * 120);
+    } else if (k === 'glass_ping') {
+      const env = Math.exp(-t * 8.5);
+      val = (
+        0.52 * Math.sin(2 * Math.PI * 880 * pitchMul * t) +
+        0.34 * Math.sin(2 * Math.PI * 1318.5 * pitchMul * t) +
+        0.22 * Math.sin(2 * Math.PI * 2637 * pitchMul * t)
+      ) * env;
+    } else if (k === 'scan_sweep') {
+      const freq = (240 + 1950 * Math.pow(u, 1.5)) * pitchMul;
+      phase += (2 * Math.PI * freq) / sr;
+      const white = rand() * 2 - 1;
+      lpState = lpState + 0.16 * (white - lpState);
+      const env = Math.sin(u * Math.PI);
+      val = (Math.sin(phase) * 0.55 + lpState * 0.95) * env;
+    } else if (k === 'ui_toggle') {
+      const split = dur * 0.42;
+      if (t < split) {
+        val = Math.sin(2 * Math.PI * 640 * pitchMul * t) * Math.exp(-t * 65) * 0.7;
+      } else {
+        const dt = t - split;
+        val = (Math.sin(2 * Math.PI * 960 * pitchMul * dt) * 0.8 + (rand() * 2 - 1) * 0.25) * Math.exp(-dt * 55);
       }
     } else {
       // step
       const white = rand() * 2 - 1;
-      lpState = lpState + 0.22 * (white - lpState);
-      const thud = Math.sin(2 * Math.PI * 110 * t) * Math.exp(-t * 36);
+      lpState = lpState + Math.min(0.42, 0.22 * brightShift) * (white - lpState);
+      const thud = Math.sin(2 * Math.PI * 110 * pitchMul * t) * Math.exp(-t * 36);
       val = (lpState * Math.exp(-t * 30) * 0.9) + thud * 0.5;
     }
 
@@ -250,7 +362,40 @@ export function synthesizeProceduralWavBuffer(kind = 'click', { durationSec, sam
     for (let i = 0; i < n; i++) out[i] *= gain;
   }
 
-  return encodeMonoPcm16Wav(out, sr);
+  if (!stereo) {
+    return encodeMonoPcm16Wav(out, sr);
+  }
+
+  const clampedPan = Math.max(-0.85, Math.min(0.85, Number(pan) || 0));
+  const effHaasMs = Number(haasDelayMs) > 0 ? Math.min(1.5, Number(haasDelayMs)) : (Math.abs(clampedPan) > 0.02 ? 0.34 : 0.22);
+  const haasSamples = Math.max(0, Math.round((effHaasMs / 1000) * sr));
+  const panAngle = ((clampedPan + 1) * Math.PI) / 4;
+  const gL = Math.cos(panAngle);
+  const gR = Math.sin(panAngle);
+  const delayLeft = clampedPan > 0 ? haasSamples : 0;
+  const delayRight = clampedPan <= 0 ? haasSamples : 0;
+
+  const left = new Float64Array(n);
+  const right = new Float64Array(n);
+  let stPeak = 0;
+  for (let i = 0; i < n; i++) {
+    const lSrc = i >= delayLeft ? out[i - delayLeft] : 0;
+    const rSrc = i >= delayRight ? out[i - delayRight] : 0;
+    const widthAir = (i > 12 ? out[i - 12] - out[i] : 0) * 0.12;
+    left[i] = lSrc * gL + widthAir;
+    right[i] = rSrc * gR - widthAir;
+    const a = Math.max(Math.abs(left[i]), Math.abs(right[i]));
+    if (a > stPeak) stPeak = a;
+  }
+  if (stPeak > 1e-6) {
+    const stGain = targetPeak / stPeak;
+    for (let i = 0; i < n; i++) {
+      left[i] *= stGain;
+      right[i] *= stGain;
+    }
+  }
+
+  return encodeStereoPcm16Wav(left, right, sr);
 }
 
 /**
@@ -312,9 +457,30 @@ export function analyzeWavBufferAcousticMetrics(wavBuffer) {
   const peakDb = Number((20 * Math.log10(Math.max(1e-7, peakAbs))).toFixed(2));
   const rmsDb = Number((20 * Math.log10(Math.max(1e-7, rms))).toFixed(2));
   const approxLufs = Number((rmsDb - 0.69).toFixed(2));
+  const crestDb = Number((peakDb - rmsDb).toFixed(2));
   const frameRate = sampleRate * channels;
   const durationSec = Number((totalSamples / frameRate).toFixed(3));
   const leadingSilenceMs = firstActiveIdx >= 0 ? Math.round((firstActiveIdx / frameRate) * 1000) : Math.round(durationSec * 1000);
+
+  let stereoCorrelation = 1;
+  let stereoWidth = 0;
+  if (channels === 2 && totalSamples >= 2) {
+    let dot = 0;
+    let sumL2 = 0;
+    let sumR2 = 0;
+    for (let i = 0; i + 1 < totalSamples; i += 2) {
+      const l = wavBuffer.readInt16LE(dataOffset + i * 2) / 32768;
+      const r = wavBuffer.readInt16LE(dataOffset + (i + 1) * 2) / 32768;
+      dot += l * r;
+      sumL2 += l * l;
+      sumR2 += r * r;
+    }
+    const denom = Math.sqrt(sumL2 * sumR2);
+    if (denom > 1e-9) {
+      stereoCorrelation = Number(Math.max(-1, Math.min(1, dot / denom)).toFixed(3));
+      stereoWidth = Number(Math.max(0, 1 - Math.max(0, stereoCorrelation)).toFixed(3));
+    }
+  }
 
   const issues = [];
   if (clippingSamples > 0 || peakDb > -0.2) issues.push('clipping_detected');
@@ -329,8 +495,55 @@ export function analyzeWavBufferAcousticMetrics(wavBuffer) {
     peakDb,
     rmsDb,
     approxLufs,
+    crestDb,
+    stereoCorrelation,
+    stereoWidth,
     clippingSamples,
     leadingSilenceMs,
+    issues,
+  };
+}
+
+/**
+ * Audits timeline SFX cues to ensure non-repetitive timbre & variant rotation.
+ * @param {Array<{ timeSec?: number, kind?: string, label?: string, variantIndex?: number }>} cues
+ */
+export function auditSfxCueVariety(cues = []) {
+  const list = Array.isArray(cues)
+    ? cues
+        .filter((c) => c && typeof c === 'object')
+        .map((c) => ({
+          timeSec: Number(c.timeSec) || 0,
+          kind: normalizeCueKind(c.kind || c.label || 'click'),
+          variantIndex: Number.isFinite(Number(c.variantIndex)) ? Math.trunc(Number(c.variantIndex)) : 0,
+        }))
+        .sort((a, b) => a.timeSec - b.timeSec)
+    : [];
+
+  const distinctKinds = new Set(list.map((c) => c.kind));
+  const duplicateAdjacencies = [];
+  for (let i = 1; i < list.length; i++) {
+    const prev = list[i - 1];
+    const curr = list[i];
+    if (curr.timeSec - prev.timeSec <= 0.8 && prev.kind === curr.kind && prev.variantIndex === curr.variantIndex) {
+      duplicateAdjacencies.push({
+        index: i,
+        timeSec: curr.timeSec,
+        kind: curr.kind,
+        variantIndex: curr.variantIndex,
+      });
+    }
+  }
+
+  const issues = [];
+  if (duplicateAdjacencies.length > 0) issues.push('consecutive_identical_cue');
+  if (list.length >= 4 && distinctKinds.size < 4) issues.push('insufficient_timbre_variety');
+
+  return {
+    ok: issues.length === 0,
+    totalCues: list.length,
+    distinctKinds: Array.from(distinctKinds),
+    duplicateAdjacencies,
     issues,
   };
 }

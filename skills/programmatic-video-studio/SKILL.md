@@ -1,6 +1,6 @@
 ---
 name: programmatic-video-studio
-description: Programmatic HTML/GSAP and React video composition, frame-deterministic timeline choreography, and MP4/WebM CLI rendering via HyperFrames and Remotion. Use when creating animated product demos, promo videos, kinetic typography, or Remotion compositions.
+description: Programmatic HTML/GSAP and React video composition, frame-deterministic timeline choreography, Shorts/Reels retention pacing, TTS voiceover prosody, 3D SFX, and MP4/WebM CLI rendering via HyperFrames and Remotion. Use when creating animated product demos, vertical Shorts/Reels, promo videos, kinetic typography, or Remotion compositions.
 ---
 
 # Programmatic Video Studio (HyperFrames + Remotion)
@@ -32,3 +32,9 @@ node "<skill_dir>/scripts/compose-video-sfx.mjs" --cues <composition> --out-dir 
 node "<skill_dir>/scripts/compose-video-sfx.mjs" --synth success --out ./sfx/success.wav --json
 node "<skill_dir>/scripts/compose-video-sfx.mjs" --critique ./sfx/success.wav --json
 ```
+
+## 5. Vertical Shorts Retention, Voiceover Prosody & 3D Sound Design
+- **20s PAS + Seamless Loop**: Open mid-action at `0.0s` with a stark problem hook (`0–2.5s`), isolate one concrete pain (`2.5–6.8s`), prove the solution on live UI/telemetry with visual shifts every `1.5–2.2s` (`6.8–16.7s`), and loop the final clause seamlessly back into `0.0s` without verbal CTAs (`"Ставь лайк"`) so viewers replay instead of swiping away. Keep primary graphics in `y: 150..1360` and 2–4 word subtitles in `x: 54..930, y: 1370..1580` to clear Shorts UI overlays.
+- **Primary Studio Voiceover (`gemini-3.8-flash-tts` + `gemini-3.5-transcribe`)**: Use a persistent `Voice Design` persona (`POST /v1beta/voices`, cached `voice_...`), normalize mandatory `ё` and loanword phonetics (`normalizeRussianVoiceoverText`), keep stage directions strictly inside `speech_metadata.style` + inline `<short pause>`, sync kinetic captions via `gemini-3.5-transcribe` (`timestamp_granularities: ["word"]`) + PCM speech-bounds trim, and keep `edge-tts-v2.mjs` only as an offline zero-key fallback because unguided TTS flattens prosody and mispronounces foreign tokens.
+- **Music & Non-Repetitive 3D Stereo SFX (`lyria-3.5` + `compose-video-sfx.mjs`)**: Generate 3-act instrumental beds via `lyria-3.5` (`Api-Revision: 2026-05-20`, Paid tier) with automatic fallback to an evolving 3-act stereo arrangement (never a static 1-bar loop), sidechain-duck `-10 dB` under speech, rotate `variantIndex` + `stereo: true` Haas micro-delay, verify `auditSfxCueVariety(cues)`, and master Shorts to `-14 LUFS` / `-1.2 dBTP`.
+- Consult [references/shorts-retention-vo-sfx.md](references/shorts-retention-vo-sfx.md) for safe-zone coordinates, prosody presets, and 3-layer foley recipes.

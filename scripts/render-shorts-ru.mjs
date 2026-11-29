@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 /**
  * @file render-shorts-ru.mjs
- * @description Renders a 25.00s vertical 1080x1920 (30fps) Russian Shorts/Reels promo video
- *              for The Tunnel v4.0.6 with:
- *              - Microsoft Edge Neural TTS v2 (ru-RU-DmitryNeural) + WordBoundary karaoke subtitles
- *              - Live Russian UI & WebGL2 Project Map captures (.cache/shorts-ru-frames/)
- *              - Multi-layer stereo sound design (sidechain-ducked 116 BPM cyber-tech bed +
- *                frame-locked mouse clicks, key taps, transitions, wave hits & chimes @ -14 LUFS)
+ * @description Renders a 20.00s vertical 1080x1920 (30fps) high-retention Russian Shorts/Reels video
+ *              for The Tunnel with:
+ *              - Google Gemini 3.8 Flash TTS (Voice Design persona) + Gemini 3.5 Transcribe word timings
+ *                (automatic Edge Neural TTS v2 fallback when GEMINI_API_KEY is absent)
+ *              - Live glass_teal Russian UI & WebGL2 Project Map captures (.cache/shorts-ru-frames/)
+ *              - 3-act Lyria 3.5 / evolving stereo tech score + round-robin Haas 3D SFX @ -14 LUFS
  */
 
 import { execFileSync, spawn } from 'node:child_process';
@@ -17,10 +17,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   analyzeWavBufferAcousticMetrics,
+  auditSfxCueVariety,
   synthesizeProceduralWavBuffer,
 } from '../skills/programmatic-video-studio/scripts/compose-video-sfx.mjs';
 import { lintVideoCompositionContent } from '../skills/programmatic-video-studio/scripts/lint-video-composition.mjs';
-import { probeAudioDurationSec, synthesizeRussianVoiceover } from './lib/edge-tts-v2.mjs';
+import {
+  generateLyriaSoundtrack,
+  resolveGeminiApiKey,
+  synthesizeStudioRussianVoiceover,
+} from './lib/gemini-media-engine.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -28,10 +33,11 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const MEDIA_DIR = path.join(ROOT_DIR, 'docs', 'media');
 const DEMO_DIR = path.join(ROOT_DIR, 'docs', 'demo');
 const FRAMES_ROOT = path.join(ROOT_DIR, '.cache', 'shorts-ru-frames');
+const GEMINI_CACHE_DIR = path.join(ROOT_DIR, '.cache', 'shorts-gemini');
 
-const DURATION_SEC = 25.0;
+const DURATION_SEC = 20.0;
 const FPS = 30;
-const TOTAL_FRAMES = Math.round(DURATION_SEC * FPS); // 750 frames
+const TOTAL_FRAMES = Math.round(DURATION_SEC * FPS); // 600 frames
 const SAMPLE_RATE = 48000;
 const WIDTH = 1080;
 const HEIGHT = 1920;
@@ -39,60 +45,66 @@ const HEIGHT = 1920;
 const SCRIPT_SEGMENTS = [
   {
     id: 's1',
-    rate: '+16%',
-    ttsText: 'А вы знали, что есть крутое расширение для Антигравити, которое делает из него мощный автопилот?',
+    rate: '+15%',
+    pitch: '+3Hz',
+    style: 'Urgent, intrigued, punchy hook with a sharp questioning lift at the end, brisk modern YouTube Shorts pace',
+    ttsText: 'Нейросеть сжирает твою недельную квоту за пару часов?',
     displayGroups: [
-      { words: ['А', 'вы', 'знали,'], ttsCount: 3 },
-      { words: ['что', 'есть', 'крутое'], ttsCount: 3 },
-      { words: ['расширение', 'для', 'Antigravity,'], ttsCount: 3 },
-      { words: ['которое', 'делает', 'из', 'него'], ttsCount: 4 },
-      { words: ['мощный', 'автопилот?'], ttsCount: 2 },
+      { words: ['Нейросеть', 'сжирает'], ttsCount: 2, accent: 'pain' },
+      { words: ['твою', 'недельную'], ttsCount: 2 },
+      { words: ['квоту', 'за', 'пару', 'часов?'], ttsCount: 4, accent: 'pain' },
     ],
   },
   {
     id: 's2',
-    rate: '+18%',
-    ttsText: 'Оно само подбирает модель под задачу и экономит тридцать пять процентов токенов прямо в живой панели.',
+    rate: '+17%',
+    pitch: '-2Hz',
+    style: 'Tense, frustrated, crisp articulation emphasizing wasted quota and broken neighbor code, brisk pace',
+    ttsText: 'Тяжёлая модель грузит файлы целиком <short pause> лимит пустой, а соседний код сломан.',
     displayGroups: [
-      { words: ['Оно', 'само', 'подбирает'], ttsCount: 3 },
-      { words: ['модель', 'под', 'задачу'], ttsCount: 3 },
-      { words: ['и', 'экономит', '35%', 'токенов'], ttsCount: 6 },
-      { words: ['прямо', 'в', 'живой', 'панели!'], ttsCount: 4 },
+      { words: ['Тяжёлая', 'модель'], ttsCount: 2, accent: 'pain' },
+      { words: ['грузит', 'файлы', 'целиком'], ttsCount: 3 },
+      { words: ['лимит', 'пустой,'], ttsCount: 2, accent: 'pain' },
+      { words: ['а', 'соседний', 'код', 'сломан.'], ttsCount: 4, accent: 'pain' },
     ],
   },
   {
     id: 's3',
-    rate: '+18%',
-    ttsText: 'Строит карту проекта в оперативке: клик по файлу — видно волну влияния, горячие точки и граф вызовов.',
+    rate: '+16%',
+    pitch: '+2Hz',
+    style: 'Confident, energetic, crisp tech-creator reveal, clear emphasis on thirty-five percent',
+    ttsText: 'Включи Зэ Таннел для Антигравити: <short pause> автопилот сам подберёт модель и сэкономит тридцать пять процентов токенов!',
     displayGroups: [
-      { words: ['Строит', 'карту', 'проекта'], ttsCount: 3 },
-      { words: ['в', 'оперативке:', 'клик'], ttsCount: 3 },
-      { words: ['по', 'файлу', '—', 'видно'], ttsCount: 3 },
-      { words: ['волну', 'влияния,', 'горячие', 'точки'], ttsCount: 4 },
-      { words: ['и', 'граф', 'вызовов!'], ttsCount: 3 },
+      { words: ['Включи', 'The', 'Tunnel'], ttsCount: 4, accent: 'teal' },
+      { words: ['для', 'Antigravity:'], ttsCount: 2, accent: 'teal' },
+      { words: ['автопилот', 'сам', 'подберёт'], ttsCount: 3 },
+      { words: ['модель', 'и', 'сэкономит'], ttsCount: 3 },
+      { words: ['−35%', 'токенов!'], ttsCount: 4, accent: 'amber' },
     ],
   },
   {
     id: 's4',
-    rate: '+18%',
-    ttsText: 'Срезы кода за миллисекунду, ноль облачных токенов на видеокарте и пятьдесят девять защит на каждый шаг.',
+    rate: '+17%',
+    pitch: '+2Hz',
+    style: 'Fast, dynamic, impressed and crystal-clear tech delivery',
+    ttsText: 'Срезы из оперативки за миллисекунду <short pause> и живая карта волны влияния до правки.',
     displayGroups: [
-      { words: ['Срезы', 'кода', 'за', 'миллисекунду,'], ttsCount: 4 },
-      { words: ['0', 'облачных', 'токенов'], ttsCount: 3 },
-      { words: ['на', 'видеокарте'], ttsCount: 2 },
-      { words: ['и', '59', 'защит'], ttsCount: 4 },
-      { words: ['на', 'каждый', 'шаг!'], ttsCount: 3 },
+      { words: ['Срезы', 'из', 'оперативки'], ttsCount: 3, accent: 'teal' },
+      { words: ['за', 'миллисекунду'], ttsCount: 2, accent: 'amber' },
+      { words: ['и', 'живая', 'карта'], ttsCount: 3 },
+      { words: ['волны', 'влияния', 'до', 'правки.'], ttsCount: 4, accent: 'teal' },
     ],
   },
   {
     id: 's5',
     rate: '+14%',
-    ttsText: 'Зэ Таннел для Антигравити — ставится в один клик на любую систему. Ссылка в описании!',
+    pitch: '+3Hz',
+    style: 'Warm, upbeat, forward-leaning unfinished cliffhanger intonation that bridges directly into the next sentence without dropping pitch',
+    ttsText: 'Поставь бесплатно в один клик <short pause> и ты забудешь, как',
     displayGroups: [
-      { words: ['The', 'Tunnel', 'для', 'Antigravity'], ttsCount: 4 },
-      { words: ['ставится', 'в', '1', 'клик'], ttsCount: 4 },
-      { words: ['на', 'любую', 'ОС!'], ttsCount: 3 },
-      { words: ['Ссылка', 'в', 'описании', '↓'], ttsCount: 3 },
+      { words: ['Поставь', 'бесплатно'], ttsCount: 2, accent: 'teal' },
+      { words: ['в', '1', 'клик'], ttsCount: 3, accent: 'amber' },
+      { words: ['и', 'ты', 'забудешь,', 'как…'], ttsCount: 4 },
     ],
   },
 ];
@@ -517,6 +529,35 @@ function decodeMonoWavSamples(wavBuf) {
   return arr;
 }
 
+function decodeStereoWavSamples(wavBuf) {
+  let pos = 12;
+  let channels = 2;
+  let dataOffset = 44;
+  let dataLength = wavBuf.length - 44;
+  while (pos + 8 <= wavBuf.length) {
+    const id = wavBuf.toString('ascii', pos, pos + 4);
+    const sz = wavBuf.readUInt32LE(pos + 4);
+    if (id === 'fmt ' && pos + 24 <= wavBuf.length) {
+      channels = wavBuf.readUInt16LE(pos + 10) || 2;
+    } else if (id === 'data') {
+      dataOffset = pos + 8;
+      dataLength = Math.min(sz, wavBuf.length - dataOffset);
+      break;
+    }
+    pos += 8 + sz + (sz % 2);
+  }
+  const frameCount = Math.floor(dataLength / (2 * channels));
+  const left = new Float32Array(frameCount);
+  const right = new Float32Array(frameCount);
+  for (let i = 0; i < frameCount; i++) {
+    const l = wavBuf.readInt16LE(dataOffset + i * channels * 2) / 32768;
+    const r = channels >= 2 ? wavBuf.readInt16LE(dataOffset + (i * channels + 1) * 2) / 32768 : l;
+    left[i] = l;
+    right[i] = r;
+  }
+  return { left, right };
+}
+
 function encodeStereoPcm16Wav(left, right, sampleRate = SAMPLE_RATE) {
   const n = Math.min(left.length, right.length);
   const dataBytes = n * 4;
@@ -544,7 +585,7 @@ function encodeStereoPcm16Wav(left, right, sampleRate = SAMPLE_RATE) {
 }
 
 /**
- * Aligns TTS WordBoundary timestamps to our clean display caption groups.
+ * Aligns Gemini 3.5 Transcribe / Edge WordBoundary timestamps proportionally to display caption groups.
  */
 function buildSubtitleTimeline(alignedSegments) {
   const groups = [];
@@ -557,24 +598,25 @@ function buildSubtitleTimeline(alignedSegments) {
 
     for (let gi = 0; gi < seg.displayGroups.length; gi++) {
       const grp = seg.displayGroups[gi];
-      const startTok = ttsIdx;
-      const endTok = Math.min(rawWords.length - 1, ttsIdx + grp.ttsCount - 1);
+      const fracStart = ttsIdx / totalTtsTokens;
       ttsIdx += grp.ttsCount;
+      const fracEnd = ttsIdx / totalTtsTokens;
 
       let gStartMs;
       let gEndMs;
-      if (rawWords.length > 0 && startTok < rawWords.length) {
+      if (rawWords.length > 0) {
+        const startTok = Math.min(rawWords.length - 1, Math.floor(fracStart * rawWords.length));
+        const endTok = Math.max(startTok, Math.min(rawWords.length - 1, Math.ceil(fracEnd * rawWords.length) - 1));
         const wFirst = rawWords[startTok];
-        const wLast = rawWords[Math.max(startTok, endTok)];
+        const wLast = rawWords[endTok];
         gStartMs = segStartMs + wFirst.offsetMs;
-        gEndMs = segStartMs + wLast.offsetMs + Math.max(120, wLast.durationMs);
+        gEndMs = segStartMs + wLast.offsetMs + Math.max(140, wLast.durationMs);
       } else {
-        gStartMs = segStartMs + Math.round((startTok / totalTtsTokens) * segDurMs);
-        gEndMs = segStartMs + Math.round((ttsIdx / totalTtsTokens) * segDurMs);
+        gStartMs = segStartMs + Math.round(fracStart * segDurMs);
+        gEndMs = segStartMs + Math.round(fracEnd * segDurMs);
       }
       if (gEndMs <= gStartMs) gEndMs = gStartMs + 220;
 
-      // Distribute display words evenly or from matching TTS boundaries inside group
       const dispCount = grp.words.length;
       const wordEntries = [];
       for (let wi = 0; wi < dispCount; wi++) {
@@ -584,13 +626,13 @@ function buildSubtitleTimeline(alignedSegments) {
       }
       groups.push({
         segId: seg.id,
+        accent: grp.accent || '',
         startMs: Math.max(0, gStartMs - 40),
-        endMs: gEndMs + 90,
+        endMs: gEndMs + 95,
         words: wordEntries,
       });
     }
   }
-  // Ensure contiguous non-overlapping display windows inside each segment
   for (let i = 0; i < groups.length - 1; i++) {
     if (groups[i].endMs > groups[i + 1].startMs) {
       groups[i].endMs = groups[i + 1].startMs;
@@ -619,10 +661,11 @@ export function buildAtempoFilters(rawRatio) {
 }
 
 /**
- * Decodes voice segments into 48kHz PCM, applies speech presence EQ + tempo calibration,
- * builds a sidechain-ducked 116 BPM cyber-tech bed, and layers 30+ frame-locked SFX cues.
+ * Decodes voice segments into 48kHz PCM, applies studio broadcast presence EQ,
+ * merges either Lyria 3.5 stereo soundtrack or an evolving 3-act non-repetitive stereo score,
+ * sidechain-ducks -10dB under speech, and layers round-robin Haas 3D SFX cues.
  */
-function buildMasterAudioWav({ alignedSegments, sfxCues, tmpDir, outWavPath }) {
+function buildMasterAudioWav({ alignedSegments, chapters, sfxCues, lyriaResult, tmpDir, outWavPath }) {
   const totalSamples = Math.round(DURATION_SEC * SAMPLE_RATE);
   const voiceTrack = new Float64Array(totalSamples);
 
@@ -633,8 +676,8 @@ function buildMasterAudioWav({ alignedSegments, sfxCues, tmpDir, outWavPath }) {
       'asetpts=PTS-STARTPTS',
       ...buildAtempoFilters(seg.atempo),
       'highpass=f=85',
-      'equalizer=f=3100:t=q:w=1.2:g=2.8',
-      'acompressor=threshold=-18dB:ratio=3.2:attack=8:release=70:makeup=3dB',
+      'equalizer=f=3100:t=q:w=1.2:g=2.6',
+      'acompressor=threshold=-18dB:ratio=3.0:attack=8:release=70:makeup=2.8dB',
       'aresample=48000',
     ].join(',');
     execFileSync('ffmpeg', [
@@ -647,122 +690,187 @@ function buildMasterAudioWav({ alignedSegments, sfxCues, tmpDir, outWavPath }) {
     const samples = decodeMonoWavSamples(fs.readFileSync(cleanWav));
     const startSample = Math.max(0, Math.round(seg.startSec * SAMPLE_RATE));
     for (let i = 0; i < samples.length && startSample + i < totalSamples; i++) {
-      voiceTrack[startSample + i] += samples[i] * 1.18;
+      voiceTrack[startSample + i] += samples[i] * 1.15;
     }
   }
 
-  // Envelope follower on voiceTrack for smooth musical sidechain ducking
+  // Smooth envelope follower on voiceTrack for musical sidechain ducking
   const voiceEnv = new Float64Array(totalSamples);
   let env = 0;
   for (let i = 0; i < totalSamples; i++) {
     const a = Math.abs(voiceTrack[i]);
-    const coeff = a > env ? 0.0045 : 0.00018; // fast attack (~5ms), smooth release (~120ms)
+    const coeff = a > env ? 0.0045 : 0.00018;
     env += coeff * (a - env);
     voiceEnv[i] = env;
   }
 
-  // Layer 2: Procedural 116 BPM D-minor tech-pulse music bed
   const left = new Float64Array(totalSamples);
   const right = new Float64Array(totalSamples);
-  const bpm = 116;
-  const beatDur = 60 / bpm;
-  const chordRoots = [73.42, 87.31, 65.41, 55.0, 73.42]; // D2, F2, C2, A1, D2
-  const arpIntervals = [4, 6, 8, 12, 8, 6]; // octave/fifth pulse
-  let prng = 0x73f19a2d;
-  const nextRand = () => {
-    prng = (Math.imul(prng, 1664525) + 1013904223) >>> 0;
-    return prng / 4294967296;
-  };
 
-  let bassPh = 0;
-  let kickPh = 0;
-  let arpPh = 0;
-  let padPhA = 0;
-  let padPhB = 0;
-  let lpL = 0;
-  let lpR = 0;
+  const act1End = chapters?.[0]?.end ?? 3.1;
+  const act2End = chapters?.[1]?.end ?? 6.8;
+  const act4Start = chapters?.[4]?.start ?? 16.7;
 
-  for (let i = 0; i < totalSamples; i++) {
-    const t = i / SAMPLE_RATE;
-    const masterEnv = Math.min(1, t / 0.25) * (t > DURATION_SEC - 0.7 ? Math.max(0, (DURATION_SEC - t) / 0.7) : 1);
-    const beatPos = (t % beatDur) / beatDur;
-    const step16 = Math.floor(t / (beatDur / 4));
-    const stepPos = (t % (beatDur / 4)) / (beatDur / 4);
-
-    // Pick chord root by chapter timing
-    let secIdx = 0;
-    for (let k = 0; k < alignedSegments.length; k++) {
-      if (t >= alignedSegments[k].startSec) secIdx = k;
+  if (lyriaResult?.ok && lyriaResult.audioPath && fs.existsSync(lyriaResult.audioPath)) {
+    const lyriaWav = path.join(tmpDir, 'lyria-48k-stereo.wav');
+    execFileSync('ffmpeg', [
+      '-y', '-i', lyriaResult.audioPath,
+      '-af', `atrim=0:${DURATION_SEC.toFixed(2)},asetpts=PTS-STARTPTS,aresample=48000`,
+      '-ac', '2', '-ar', String(SAMPLE_RATE), '-c:a', 'pcm_s16le',
+      lyriaWav,
+    ], { stdio: 'ignore', windowsHide: true });
+    const bed = decodeStereoWavSamples(fs.readFileSync(lyriaWav));
+    for (let i = 0; i < totalSamples; i++) {
+      const t = i / SAMPLE_RATE;
+      const actGain = t < act1End ? 0.58 : (t < act2End ? 0.78 : (t < DURATION_SEC - 0.55 ? 0.92 : Math.max(0.25, (DURATION_SEC - t) / 0.55)));
+      const bL = i < bed.left.length ? bed.left[i] : 0;
+      const bR = i < bed.right.length ? bed.right[i] : 0;
+      const duckGain = Math.max(0.26, 1.0 - Math.min(0.74, voiceEnv[i] * 6.8));
+      left[i] = bL * 0.42 * actGain * duckGain + voiceTrack[i] * 0.96;
+      right[i] = bR * 0.42 * actGain * duckGain + voiceTrack[i] * 0.96;
     }
-    const rootHz = chordRoots[secIdx % chordRoots.length];
+  } else {
+    // Evolving 3-act non-repetitive 122 BPM D-minor stereo tech score (fallback when Lyria is Free-Tier gated)
+    const bpm = 122;
+    const beatDur = 60 / bpm;
+    const barDur = beatDur * 4;
+    const chordProg = [
+      { root: 73.42, third: 87.31 * 2, seventh: 130.81 * 2 },  // Dm9
+      { root: 58.27, third: 73.42 * 2, seventh: 110.00 * 2 },  // Bbmaj7
+      { root: 49.00, third: 58.27 * 2, seventh: 87.31 * 2 },   // Gm9
+      { root: 55.00, third: 73.42 * 2, seventh: 98.00 * 2 },   // A7sus4
+    ];
+    const barPatterns = [
+      [1, 0, 2, 1, 3, 0, 2, 1, 2, 3, 0, 1, 3, 2, 1, 0],
+      [2, 1, 0, 3, 1, 2, 3, 0, 1, 0, 2, 3, 2, 1, 3, 2],
+      [1, 2, 3, 0, 2, 1, 0, 3, 3, 1, 2, 0, 1, 3, 2, 1],
+      [3, 0, 1, 2, 0, 3, 2, 1, 2, 0, 3, 1, 3, 2, 0, 3],
+    ];
+    let prng = 0x73f19a2d;
+    const nextRand = () => {
+      prng = (Math.imul(prng, 1664525) + 1013904223) >>> 0;
+      return prng / 4294967296;
+    };
 
-    // Tight punchy kick on every beat
-    const kickFreq = 135 * Math.exp(-beatPos * 18) + 46;
-    kickPh += (2 * Math.PI * kickFreq) / SAMPLE_RATE;
-    const kick = Math.sin(kickPh) * Math.exp(-beatPos * 10) * 0.17;
+    let bassPh = 0;
+    let kickPh = 0;
+    let arpPh = 0;
+    let padPhA = 0;
+    let padPhB = 0;
+    let padPhC = 0;
+    let lpL = 0;
+    let lpR = 0;
 
-    // Sidechained sub-bass + stereo fifth pad
-    const beatDuck = Math.min(1, 0.28 + beatPos * 1.45);
-    bassPh += (2 * Math.PI * rootHz) / SAMPLE_RATE;
-    const sub = (Math.sin(bassPh) * 0.75 + Math.sin(bassPh * 2) * 0.18) * 0.13 * beatDuck;
+    for (let i = 0; i < totalSamples; i++) {
+      const t = i / SAMPLE_RATE;
+      const masterEnv = Math.min(1, t / 0.12) * (t > DURATION_SEC - 0.35 ? Math.max(0.32, (DURATION_SEC - t) / 0.35) : 1);
+      const barIdx = Math.floor(t / barDur);
+      const beatIdx = Math.floor(t / beatDur);
+      const beatPos = (t % beatDur) / beatDur;
+      const step16 = Math.floor(t / (beatDur / 4));
+      const stepPos = (t % (beatDur / 4)) / (beatDur / 4);
+      const chord = chordProg[barIdx % chordProg.length];
 
-    padPhA += (2 * Math.PI * rootHz * 2.0) / SAMPLE_RATE;
-    padPhB += (2 * Math.PI * rootHz * 3.0) / SAMPLE_RATE;
-    const padL = (Math.sin(padPhA) * 0.55 + Math.sin(padPhB + 0.35) * 0.4) * 0.065 * beatDuck;
-    const padR = (Math.sin(padPhA + 0.25) * 0.55 + Math.sin(padPhB - 0.35) * 0.4) * 0.065 * beatDuck;
+      const inHookDry = t < act1End;
+      const inPainPulse = t >= act1End && t < act2End;
+      const inGroove = t >= act2End && t < 18.6;
+      const inOutroTail = t >= 18.6;
 
-    // 16th-note gentle tech arpeggio pluck
-    const arpMul = arpIntervals[step16 % arpIntervals.length];
-    arpPh += (2 * Math.PI * rootHz * arpMul) / SAMPLE_RATE;
-    const arpEnv = Math.exp(-stepPos * 7.5);
-    const arp = Math.sin(arpPh) * arpEnv * 0.042;
-    const arpPan = ((step16 % 4) - 1.5) * 0.22;
+      // Act 1: dry dark sub + stereo fifth drone (no drums)
+      // Act 2: filtered 8th-note tension bass pulse sweeping cutoff up
+      // Act 3: full syncopated tech groove with 4-bar chord & motif variation
+      // Act 4: beat drops out for clean loop swell back into 0:00
+      const isKickBeat = inGroove && ((beatIdx % 4 === 0) || (beatIdx % 4 === 2 && beatPos < 0.8) || (barIdx % 2 === 1 && step16 % 16 === 10));
+      let kick = 0;
+      if (inGroove && (step16 % 4 === 0 || (barIdx % 2 === 1 && step16 % 16 === 10))) {
+        const kEnv = Math.exp(-beatPos * 11);
+        const kickFreq = 142 * Math.exp(-beatPos * 19) + 46;
+        kickPh += (2 * Math.PI * kickFreq) / SAMPLE_RATE;
+        kick = Math.sin(kickPh) * kEnv * (isKickBeat ? 0.19 : 0.08);
+      }
 
-    // Crisp hi-hat tick on off-beats
-    const hatEnv = stepPos < 0.08 ? Math.exp(-stepPos * 85) : 0;
-    const hatAcc = step16 % 4 === 2 ? 1.5 : 0.55;
-    const hat = (nextRand() * 2 - 1) * hatEnv * 0.032 * hatAcc;
+      const beatDuck = inGroove ? Math.min(1, 0.25 + beatPos * 1.45) : 1.0;
+      const subPulse = inPainPulse ? Math.exp(-((t % (beatDur * 0.5)) / (beatDur * 0.5)) * 4.5) : 1.0;
+      bassPh += (2 * Math.PI * chord.root) / SAMPLE_RATE;
+      const subGain = inHookDry ? 0.095 : (inPainPulse ? 0.14 * subPulse : (inGroove ? 0.15 * beatDuck : 0.11));
+      const sub = (Math.sin(bassPh) * 0.78 + Math.sin(bassPh * 2) * 0.2) * subGain;
 
-    lpL += 0.22 * ((sub + padL + kick) - lpL);
-    lpR += 0.22 * ((sub + padR + kick) - lpR);
+      // Wide stereo chord pad (detuned stereo pair)
+      padPhA += (2 * Math.PI * chord.root * 2.0) / SAMPLE_RATE;
+      padPhB += (2 * Math.PI * chord.third) / SAMPLE_RATE;
+      padPhC += (2 * Math.PI * chord.seventh) / SAMPLE_RATE;
+      const padLevel = inHookDry ? 0.055 : (inPainPulse ? 0.068 : (inOutroTail ? 0.095 : 0.075));
+      const padL = (Math.sin(padPhA) * 0.5 + Math.sin(padPhB + 0.4) * 0.35 + Math.sin(padPhC - 0.2) * 0.25) * padLevel * beatDuck;
+      const padR = (Math.sin(padPhA + 0.3) * 0.5 + Math.sin(padPhB - 0.35) * 0.35 + Math.sin(padPhC + 0.45) * 0.25) * padLevel * beatDuck;
 
-    const musicL = lpL + arp * (1 - Math.max(0, arpPan)) + hat * 0.85;
-    const musicR = lpR + arp * (1 + Math.min(0, arpPan)) + hat * 1.15;
+      // Evolving bar-varied stereo pluck motif (only enters at Act 2 pulse & blooms in Act 3)
+      const pat = barPatterns[barIdx % barPatterns.length];
+      const noteIdx = pat[step16 % 16];
+      const arpFreqs = [0, chord.root * 4, chord.third * 2, chord.seventh * 2];
+      let arpL = 0;
+      let arpR = 0;
+      if ((inPainPulse || inGroove) && noteIdx > 0) {
+        arpPh += (2 * Math.PI * arpFreqs[noteIdx]) / SAMPLE_RATE;
+        const arpEnv = Math.exp(-stepPos * (inPainPulse ? 9.5 : 7.0));
+        const arpGain = inPainPulse ? 0.026 : 0.052;
+        const arpSig = Math.sin(arpPh) * arpEnv * arpGain;
+        const arpPan = ((step16 % 4) - 1.5) * 0.26;
+        arpL = arpSig * (1 - Math.max(0, arpPan));
+        arpR = arpSig * (1 + Math.min(0, arpPan));
+      }
 
-    // Duck music cleanly when voice is active (-10dB duck at speech peaks)
-    const duckGain = Math.max(0.28, 1.0 - Math.min(0.72, voiceEnv[i] * 6.5));
-    left[i] = (musicL * duckGain + voiceTrack[i] * 0.96) * masterEnv;
-    right[i] = (musicR * duckGain + voiceTrack[i] * 0.96) * masterEnv;
+      // Crispy off-beat hi-hat & snare-rim on beats 2 & 4 during Act 3 groove
+      let percL = 0;
+      let percR = 0;
+      if (inGroove) {
+        const hatEnv = stepPos < 0.075 ? Math.exp(-stepPos * 92) : 0;
+        const hatAcc = step16 % 4 === 2 ? 1.45 : (step16 % 2 === 1 ? 0.65 : 0.3);
+        const hat = (nextRand() * 2 - 1) * hatEnv * 0.036 * hatAcc;
+        const isSnare = (beatIdx % 4 === 1 || beatIdx % 4 === 3) && beatPos < 0.22;
+        const snare = isSnare ? (nextRand() * 2 - 1) * Math.exp(-beatPos * 26) * 0.065 : 0;
+        percL = hat * 0.82 + snare * 1.06;
+        percR = hat * 1.18 + snare * 0.94;
+      }
+
+      const lpCoeff = inHookDry ? 0.14 : (inPainPulse ? 0.18 + ((t - act1End) / Math.max(0.5, act2End - act1End)) * 0.22 : 0.34);
+      lpL += lpCoeff * ((sub + padL + kick) - lpL);
+      lpR += lpCoeff * ((sub + padR + kick) - lpR);
+
+      const musicL = lpL + arpL + percL;
+      const musicR = lpR + arpR + percR;
+      const duckGain = Math.max(0.24, 1.0 - Math.min(0.76, voiceEnv[i] * 6.8));
+      left[i] = (musicL * duckGain + voiceTrack[i] * 0.96) * masterEnv;
+      right[i] = (musicR * duckGain + voiceTrack[i] * 0.96) * masterEnv;
+    }
   }
 
-  // Layer 3: Frame-locked SFX cues (clicks, key taps, transitions, blast wave, chimes)
+  // Layer 3: Non-repetitive 3D stereo Foley SFX (round-robin pitch + Haas micro-delay)
   for (let idx = 0; idx < sfxCues.length; idx++) {
     const cue = sfxCues[idx];
-    let samples;
-    if (cue.kind === 'mouse_click') {
-      samples = synthesizeTactileClick(idx + 11);
-    } else if (cue.kind === 'key_tap') {
-      samples = synthesizeKeyTap(idx + 31);
-    } else {
-      const wavBuf = synthesizeProceduralWavBuffer(cue.kind, { seed: idx + 19, sampleRate: SAMPLE_RATE });
-      samples = decodeMonoWavSamples(wavBuf);
-    }
+    const cuePan = Number.isFinite(Number(cue.pan)) ? Number(cue.pan) : (((idx % 5) - 2) * 0.15);
+    const wavBuf = synthesizeProceduralWavBuffer(cue.kind, {
+      seed: idx + 19,
+      sampleRate: SAMPLE_RATE,
+      stereo: true,
+      variantIndex: Number.isFinite(Number(cue.variantIndex)) ? Number(cue.variantIndex) : idx,
+      pitchSemitones: Number(cue.pitchSemitones) || 0,
+      pan: cuePan,
+      haasDelayMs: 0.34,
+    });
+    const decoded = decodeStereoWavSamples(wavBuf);
     const startSample = Math.max(0, Math.round(cue.timeSec * SAMPLE_RATE));
-    const pan = ((idx % 5) - 2) * 0.13;
-    const gainBase = cue.gain || 0.55;
-    const gL = gainBase * (1 - Math.max(0, pan)) * 0.62;
-    const gR = gainBase * (1 + Math.min(0, pan)) * 0.62;
-    for (let j = 0; j < samples.length && startSample + j < totalSamples; j++) {
-      left[startSample + j] += samples[j] * gL;
-      right[startSample + j] += samples[j] * gR;
+    const gainBase = cue.gain || 0.56;
+    for (let j = 0; j < decoded.left.length && startSample + j < totalSamples; j++) {
+      left[startSample + j] += decoded.left[j] * gainBase;
+      right[startSample + j] += decoded.right[j] * gainBase;
     }
   }
 
   // Soft-knee limiter + peak headroom
   let peak = 0;
   for (let i = 0; i < totalSamples; i++) {
-    left[i] = Math.tanh(left[i] * 1.08);
-    right[i] = Math.tanh(right[i] * 1.08);
+    left[i] = Math.tanh(left[i] * 1.06);
+    right[i] = Math.tanh(right[i] * 1.06);
     const a = Math.max(Math.abs(left[i]), Math.abs(right[i]));
     if (a > peak) peak = a;
   }
@@ -777,7 +885,7 @@ function buildMasterAudioWav({ alignedSegments, sfxCues, tmpDir, outWavPath }) {
   return analyzeWavBufferAcousticMetrics(stereoWav);
 }
 
-function buildShortsHtml({ version, chapters, subtitles, clips, sfxCues }) {
+function buildShortsHtml({ version, chapters, subtitles, clips }) {
   const pad4 = (n) => String(Math.max(1, n)).padStart(4, '0');
   const mapFiles = clips.map?.filesMeta || { fileNodes: 188, fileEdges: 419 };
 
@@ -786,12 +894,12 @@ function buildShortsHtml({ version, chapters, subtitles, clips, sfxCues }) {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>The Tunnel v${version} — Вертикальный обзор (Shorts / Reels 25s)</title>
+  <title>The Tunnel v${version} — YouTube Shorts 20s (RU)</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
       width: 100%; height: 100%; overflow: hidden;
-      background: #06070a; color: #f3f4f6;
+      background: #06080b; color: #f3f4f6;
       font-family: system-ui, -apple-system, 'Segoe UI', Inter, Roboto, sans-serif;
       user-select: none;
     }
@@ -801,12 +909,23 @@ function buildShortsHtml({ version, chapters, subtitles, clips, sfxCues }) {
 
     .viewport-wrap {
       width: 100vw; height: 100vh; display: flex; flex-direction: column;
-      align-items: center; justify-content: center; background: #040507;
+      align-items: center; justify-content: center; background: #040608;
     }
     .stage-shell {
+      --accent: #ef4444;
+      --accent-hi: #ff6b6b;
+      --accent-soft: rgba(239,68,68,0.16);
+      --accent-border: rgba(239,68,68,0.48);
       position: relative; width: 1080px; height: 1920px;
-      background: radial-gradient(circle at 50% 24%, #181116 0%, #090a0e 52%, #06070a 100%);
+      background: radial-gradient(circle at 50% 22%, #1b1014 0%, #090b0f 52%, #06080b 100%);
       overflow: hidden; transform-origin: center center;
+    }
+    .stage-shell.is-teal {
+      --accent: #14b8a6;
+      --accent-hi: #2dd4bf;
+      --accent-soft: rgba(20,184,166,0.16);
+      --accent-border: rgba(45,212,191,0.50);
+      background: radial-gradient(circle at 50% 22%, #0c2224 0%, #080d11 54%, #05080b 100%);
     }
     .bg-grid {
       position: absolute; inset: 0; pointer-events: none;
@@ -816,202 +935,199 @@ function buildShortsHtml({ version, chapters, subtitles, clips, sfxCues }) {
       background-size: 72px 72px;
     }
     .bg-glow-top {
-      position: absolute; left: 50%; top: 180px; width: 780px; height: 780px;
+      position: absolute; left: 50%; top: 190px; width: 820px; height: 820px;
       transform: translate(-50%, -50%); pointer-events: none;
-      background: radial-gradient(circle, rgba(240,72,72,0.16) 0%, rgba(240,72,72,0.0) 68%);
+      background: radial-gradient(circle, var(--accent-soft) 0%, rgba(0,0,0,0) 68%);
     }
 
-    /* Top Stories-Style 5-Segment Progress + Brand Header (Safe Top Margin >= 46px) */
+    /* Top HUD */
     .top-hud {
       position: absolute; top: 36px; left: 42px; right: 42px; z-index: 40;
-      display: flex; flex-direction: column; gap: 16px;
+      display: flex; flex-direction: column; gap: 14px;
     }
     .stories-bars { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; height: 6px; }
     .story-seg { background: rgba(255,255,255,0.14); border-radius: 4px; overflow: hidden; }
-    .story-fill { height: 100%; width: 100%; background: #f04848; transform-origin: left center; transform: scaleX(0); }
+    .story-fill { height: 100%; width: 100%; background: var(--accent); transform-origin: left center; transform: scaleX(0); }
     .brand-bar {
       display: flex; align-items: center; justify-content: space-between;
       padding: 12px 18px; border-radius: 12px;
-      background: rgba(14,16,22,0.88); border: 1px solid rgba(255,255,255,0.1);
+      background: rgba(12,15,20,0.9); border: 1px solid var(--accent-border);
     }
     .brand-left { display: flex; align-items: center; gap: 12px; font: 800 22px ui-monospace, Consolas, monospace; letter-spacing: 0.6px; }
-    .brand-left span { color: #f04848; }
+    .brand-left span { color: var(--accent-hi); }
     .brand-right {
       display: flex; align-items: center; gap: 10px;
       font: 700 18px ui-monospace, Consolas, monospace; color: #d1d5db;
     }
-    .live-dot { width: 10px; height: 10px; border-radius: 50%; background: #3fb950; }
+    .live-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent-hi); }
 
-    /* Transition crimson scanner bar */
     .scan-wipe {
-      position: absolute; left: 0; right: 0; top: 0; height: 6px; z-index: 45;
-      background: linear-gradient(90deg, transparent, #f04848, #ff9b9b, #f04848, transparent);
+      position: absolute; left: 0; right: 0; top: 0; height: 8px; z-index: 45;
+      background: linear-gradient(90deg, transparent, var(--accent-hi), #ffffff, var(--accent-hi), transparent);
       opacity: 0; pointer-events: none; transform: translateY(0);
     }
 
-    /* Scene Container inside Safe Reels/Shorts Content Box (y: 155..1355) */
+    /* Primary Safe Content Box (x: 42..1016, y: 158..1360) */
     .scene {
-      position: absolute; left: 42px; right: 42px; top: 162px; bottom: 560px;
+      position: absolute; left: 42px; right: 62px; top: 158px; bottom: 560px;
       opacity: 0; pointer-events: none;
       display: flex; flex-direction: column;
     }
 
-    /* Typography helpers */
     .kicker {
       display: inline-flex; align-items: center; gap: 10px; align-self: flex-start;
       padding: 7px 16px; border-radius: 999px;
-      background: rgba(240,72,72,0.14); border: 1px solid rgba(240,72,72,0.45);
-      font: 700 19px ui-monospace, Consolas, monospace; color: #ff6b6b; letter-spacing: 0.8px;
+      background: var(--accent-soft); border: 1px solid var(--accent-border);
+      font: 700 19px ui-monospace, Consolas, monospace; color: var(--accent-hi); letter-spacing: 0.7px;
       text-transform: uppercase;
     }
     .h1-big {
-      font-size: 74px; font-weight: 900; line-height: 1.04; letter-spacing: -2px; color: #ffffff;
+      font-size: 72px; font-weight: 900; line-height: 1.03; letter-spacing: -2px; color: #ffffff;
     }
-    .h1-big span { color: #f04848; }
+    .h1-big span { color: var(--accent-hi); }
     .h2-title {
-      font-size: 48px; font-weight: 850; line-height: 1.1; letter-spacing: -1.1px; color: #f9fafb;
+      font-size: 46px; font-weight: 850; line-height: 1.08; letter-spacing: -1px; color: #f9fafb;
     }
-    .h2-title span { color: #f04848; }
-    .sub-lead { font-size: 28px; font-weight: 500; line-height: 1.3; color: #b7c0ce; }
+    .h2-title span { color: var(--accent-hi); }
+    .sub-lead { font-size: 27px; font-weight: 500; line-height: 1.3; color: #b7c0ce; }
 
-    /* SCENE 1: HOOK */
-    .s1-wrap { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 28px; }
-    .emblem-wrap { position: relative; width: 220px; height: 220px; display: flex; align-items: center; justify-content: center; }
-    .emblem-ring {
-      position: absolute; inset: 0; border-radius: 50%;
-      border: 2px solid rgba(240,72,72,0.45);
+    /* SCENE 0: HOOK (CRIMSON QUOTA DRAIN) */
+    .s0-wrap { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 24px; }
+    .quota-ring-box {
+      position: relative; width: 250px; height: 250px; display: flex; align-items: center; justify-content: center;
     }
-    .s1-cards { width: 100%; display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 12px; }
-    .s1-card {
-      background: rgba(16,18,24,0.94); border: 1px solid #2b2f3b; border-radius: 16px;
-      padding: 24px 16px; text-align: center; display: flex; flex-direction: column; gap: 8px;
+    .quota-ring-num {
+      position: absolute; display: flex; flex-direction: column; align-items: center; gap: 4px;
     }
-    .s1-card strong { font: 800 50px ui-monospace, Consolas, monospace; color: var(--c, #f04848); font-variant-numeric: tabular-nums; }
-    .s1-card span { font-size: 21px; font-weight: 600; color: #d1d5db; }
+    .quota-ring-num strong { font: 900 62px ui-monospace, Consolas, monospace; color: #ff6b6b; font-variant-numeric: tabular-nums; }
+    .quota-ring-num span { font: 700 17px ui-monospace, Consolas, monospace; color: #fca5a5; letter-spacing: 0.8px; }
+    .burn-card {
+      width: 100%; padding: 22px 26px; border-radius: 18px;
+      background: rgba(24,11,14,0.95); border: 2px solid rgba(239,68,68,0.65);
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      box-shadow: 0 20px 50px rgba(239,68,68,0.22);
+    }
+    .burn-card strong { font: 900 44px ui-monospace, Consolas, monospace; color: #ff6b6b; font-variant-numeric: tabular-nums; }
+    .burn-card span { font-size: 22px; font-weight: 700; color: #fecaca; text-align: right; }
 
-    /* SCENE 2: 3D TENSOR + LIVE RUSSIAN COCKPIT */
-    .s2-wrap { flex: 1; display: flex; flex-direction: column; gap: 20px; min-height: 0; }
-    .tensor-strip {
-      background: rgba(14,16,22,0.95); border: 1px solid #2b2f3a; border-radius: 16px;
-      padding: 18px 22px; display: flex; flex-direction: column; gap: 14px;
+    /* SCENE 1: PAIN (BLOAT + BROKEN NEIGHBOR FILES) */
+    .s1-wrap { flex: 1; display: flex; flex-direction: column; gap: 18px; justify-content: center; }
+    .bloat-card {
+      background: rgba(18,12,15,0.95); border: 1.5px solid rgba(239,68,68,0.5); border-radius: 18px;
+      padding: 20px 24px; display: flex; flex-direction: column; gap: 14px;
     }
-    .tensor-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-    .tensor-top b { font: 700 20px ui-monospace, Consolas, monospace; color: #f3f4f6; }
-    .tensor-badge {
-      padding: 6px 14px; border-radius: 8px; background: #261317; border: 1px solid #f04848;
-      font: 700 18px ui-monospace, Consolas, monospace; color: #ff6b6b;
+    .bloat-head { display: flex; justify-content: space-between; align-items: center; font: 700 19px ui-monospace, Consolas, monospace; }
+    .bloat-head b { color: #fca5a5; }
+    .bloat-head span { color: #ff6b6b; }
+    .bloat-bar { height: 14px; border-radius: 8px; background: #140b0e; border: 1px solid #3d1820; overflow: hidden; }
+    .bloat-fill { height: 100%; width: 100%; background: linear-gradient(90deg, #dc2626, #f87171); transform-origin: left center; transform: scaleX(0); }
+    .bloat-code {
+      font: 600 17px ui-monospace, Consolas, monospace; color: #9ca3af; line-height: 1.45;
+      background: #0c090b; border-radius: 10px; padding: 12px 16px; border: 1px solid #2b181d;
     }
-    .axes-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
-    .ax-box { display: flex; flex-direction: column; gap: 6px; }
-    .ax-lbl { display: flex; justify-content: space-between; font: 700 16px ui-monospace, Consolas, monospace; color: #9ca3af; }
-    .ax-lbl em { font-style: normal; color: #f3f4f6; }
-    .ax-track { height: 10px; border-radius: 6px; background: #090b0f; overflow: hidden; border: 1px solid #252834; }
-    .ax-fill { height: 100%; transform-origin: left center; transform: scaleX(0); }
+    .broken-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
+    .broken-card {
+      background: rgba(24,11,14,0.96); border: 1.5px solid rgba(239,68,68,0.58); border-radius: 16px;
+      padding: 18px 20px; display: flex; flex-direction: column; gap: 6px;
+    }
+    .broken-card strong { font: 800 21px ui-monospace, Consolas, monospace; color: #ff6b6b; }
+    .broken-card span { font-size: 20px; font-weight: 600; color: #e5e7eb; }
 
+    /* SCENE 2: SOLUTION 1 (GLASS_TEAL LIVE COCKPIT) */
+    .s2-wrap { flex: 1; display: flex; flex-direction: column; gap: 16px; min-height: 0; }
     .device-frame {
-      flex: 1; min-height: 0; background: #0c0d12; border: 1.5px solid #2e3240; border-radius: 18px;
+      flex: 1; min-height: 0; background: #0a1014; border: 1.5px solid rgba(45,212,191,0.42); border-radius: 18px;
       overflow: hidden; display: flex; flex-direction: column; position: relative;
-      box-shadow: 0 24px 60px rgba(0,0,0,0.55);
+      box-shadow: 0 24px 60px rgba(0,0,0,0.62);
     }
     .device-bar {
-      height: 50px; padding: 0 20px; background: #13151c; border-bottom: 1px solid rgba(255,255,255,0.08);
+      height: 48px; padding: 0 20px; background: #0f171c; border-bottom: 1px solid rgba(45,212,191,0.18);
       display: flex; align-items: center; justify-content: space-between; flex: none;
     }
     .dots-3 { display: flex; gap: 8px; }
-    .dots-3 i { width: 12px; height: 12px; border-radius: 50%; display: block; background: #363b48; }
-    .dots-3 i:first-child { background: #f04848; }
+    .dots-3 i { width: 11px; height: 11px; border-radius: 50%; display: block; background: #293840; }
+    .dots-3 i:first-child { background: #14b8a6; }
     .device-bar b { font: 700 18px ui-monospace, Consolas, monospace; color: #e5e7eb; }
-    .device-bar span { font: 700 17px ui-monospace, Consolas, monospace; color: #f04848; }
+    .device-bar span { font: 700 17px ui-monospace, Consolas, monospace; color: #2dd4bf; }
     .device-body {
-      flex: 1; min-height: 0; background: #08090c; padding: 10px;
+      flex: 1; min-height: 0; background: #070b0e; padding: 8px;
       display: flex; align-items: center; justify-content: center; overflow: hidden;
     }
-    .device-body img { width: 100%; height: 100%; object-fit: contain; border-radius: 10px; display: block; }
+    .device-body img { width: 100%; height: 100%; object-fit: contain; border-radius: 10px; display: block; transform-origin: 48% 36%; }
+    .proof-strip {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px;
+    }
+    .proof-chip {
+      background: rgba(11,22,25,0.95); border: 1.5px solid rgba(45,212,191,0.45); border-radius: 14px;
+      padding: 14px 14px; text-align: center; display: flex; flex-direction: column; gap: 4px;
+    }
+    .proof-chip strong { font: 900 32px ui-monospace, Consolas, monospace; color: var(--c, #2dd4bf); }
+    .proof-chip span { font-size: 17px; font-weight: 650; color: #cbd5e1; }
 
-    /* SCENE 3: LIVE RUSSIAN WEBGL2 PROJECT MAP */
-    .s3-wrap { flex: 1; display: flex; flex-direction: column; gap: 18px; min-height: 0; }
+    /* SCENE 3: SOLUTION 2 (LIVE WEBGL2 MAP + <1 MS RAM) */
+    .s3-wrap { flex: 1; display: flex; flex-direction: column; gap: 14px; min-height: 0; }
     .lens-pills { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
     .lens-pill {
-      padding: 12px 10px; border-radius: 10px; text-align: center;
-      background: #12141b; border: 1px solid #2b2f3a;
-      font: 700 17px system-ui, sans-serif; color: #9ca3af;
+      padding: 11px 8px; border-radius: 10px; text-align: center;
+      background: #0f161a; border: 1px solid #26353d;
+      font: 700 16px system-ui, sans-serif; color: #94a3b8;
     }
-    .lens-pill.active { background: #261317; border-color: #f04848; color: #ffffff; }
+    .lens-pill.active { background: #0c2b2c; border-color: #2dd4bf; color: #ffffff; }
     .map-hud-foot {
-      position: absolute; left: 22px; right: 22px; bottom: 20px; z-index: 5;
-      padding: 12px 18px; border-radius: 12px;
-      background: rgba(10,11,15,0.92); border: 1px solid rgba(240,72,72,0.55);
+      position: absolute; left: 18px; right: 18px; bottom: 16px; z-index: 5;
+      padding: 11px 16px; border-radius: 12px;
+      background: rgba(8,14,17,0.92); border: 1px solid rgba(45,212,191,0.52);
       display: flex; justify-content: space-between; align-items: center;
     }
-    .map-hud-foot strong { font: 700 20px ui-monospace, Consolas, monospace; color: #ffffff; }
-    .map-hud-foot span { font: 700 18px ui-monospace, Consolas, monospace; color: #3fb950; }
+    .map-hud-foot strong { font: 700 18px ui-monospace, Consolas, monospace; color: #ffffff; }
+    .map-hud-foot span { font: 700 17px ui-monospace, Consolas, monospace; color: #2dd4bf; }
 
-    /* SCENE 4: LOCAL STACK + 59 GUARDRAILS */
-    .s4-wrap { flex: 1; display: flex; flex-direction: column; gap: 18px; justify-content: center; }
-    .stack-list { display: flex; flex-direction: column; gap: 16px; }
-    .stack-row {
-      background: rgba(16,18,24,0.95); border: 1px solid #2b2f3a; border-radius: 16px;
-      padding: 22px 26px; display: flex; align-items: center; justify-content: space-between; gap: 18px;
-      position: relative; overflow: hidden;
-    }
-    .stack-row::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 6px; background: var(--bar, #f04848); }
-    .stack-info { display: flex; flex-direction: column; gap: 6px; }
-    .stack-kicker { font: 700 17px ui-monospace, Consolas, monospace; color: var(--bar, #f04848); letter-spacing: 0.7px; }
-    .stack-name { font-size: 32px; font-weight: 800; color: #ffffff; }
-    .stack-sub { font-size: 21px; color: #a7b0be; }
-    .stack-val {
-      font: 800 34px ui-monospace, Consolas, monospace; color: #ffffff;
-      padding: 12px 18px; border-radius: 12px; background: #0a0b0f; border: 1px solid #2b2f3a;
-      white-space: nowrap; flex: none;
-    }
-
-    /* SCENE 5: OUTRO / CTA */
-    .s5-wrap { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 24px; }
-    .os-pills { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; }
+    /* SCENE 4: PAYOFF + SEAMLESS LOOP */
+    .s4-wrap { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 22px; }
+    .os-pills { display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; }
     .os-pill {
-      padding: 12px 22px; border-radius: 10px; background: #13151c; border: 1px solid #2f3442;
-      font: 700 22px ui-monospace, Consolas, monospace; color: #e5e7eb;
+      padding: 11px 20px; border-radius: 10px; background: #0f1a1e; border: 1px solid rgba(45,212,191,0.35);
+      font: 700 21px ui-monospace, Consolas, monospace; color: #e2e8f0;
     }
     .cmd-box {
-      width: 100%; padding: 24px 28px; border-radius: 16px;
-      background: #101218; border: 2px solid #f04848;
+      width: 100%; padding: 22px 26px; border-radius: 16px;
+      background: #0b1417; border: 2px solid #14b8a6;
       font: 700 30px ui-monospace, Consolas, monospace; color: #ffffff;
     }
-    .cmd-box span { color: #f04848; }
+    .cmd-box span { color: #2dd4bf; }
     .cta-pill {
-      margin-top: 8px; padding: 20px 38px; border-radius: 999px;
-      background: #f04848; color: #ffffff;
-      font-size: 32px; font-weight: 850; letter-spacing: -0.3px;
-      box-shadow: 0 12px 36px rgba(240,72,72,0.45);
+      margin-top: 6px; padding: 18px 36px; border-radius: 999px;
+      background: linear-gradient(135deg, #0d9488, #14b8a6); color: #ffffff;
+      font-size: 30px; font-weight: 850; letter-spacing: -0.3px;
+      box-shadow: 0 12px 36px rgba(20,184,166,0.42);
     }
 
-    /* KARAOKE SUBTITLES IN SAFE REELS/SHORTS ZONE (y: 1390..1585, well clear of bottom UI) */
+    /* KARAOKE SUBTITLES IN YOUTUBE SHORTS SAFE ZONE (x: 54..940, y: 1380..1565) */
     .subtitles-dock {
-      position: absolute; left: 54px; right: 54px; top: 1395px; height: 185px; z-index: 50;
+      position: absolute; left: 54px; right: 140px; top: 1380px; height: 185px; z-index: 50;
       display: flex; align-items: center; justify-content: center; pointer-events: none;
     }
     .sub-pill {
       display: inline-flex; flex-wrap: wrap; justify-content: center; align-items: center;
-      gap: 10px 14px; padding: 18px 28px; border-radius: 22px;
-      background: rgba(8, 9, 13, 0.92); border: 1.5px solid rgba(255,255,255,0.16);
-      box-shadow: 0 18px 44px rgba(0,0,0,0.68);
+      gap: 8px 12px; padding: 16px 24px; border-radius: 22px;
+      background: rgba(7, 10, 14, 0.93); border: 1.5px solid rgba(255,255,255,0.18);
+      box-shadow: 0 18px 44px rgba(0,0,0,0.72);
       text-align: center;
     }
     .sub-word {
-      font-size: 48px; font-weight: 850; line-height: 1.18; letter-spacing: -0.5px;
+      font-size: 46px; font-weight: 850; line-height: 1.18; letter-spacing: -0.5px;
       color: #b8c1cf; padding: 3px 10px; border-radius: 10px;
       transform-origin: center center;
     }
-    .sub-word.spoken { color: #f3f4f6; }
-    .sub-word.active {
-      color: #ffffff; background: #f04848; transform: scale(1.07);
-    }
+    .sub-word.spoken { color: #f8fafc; }
+    .sub-word.active { color: #ffffff; background: #ef4444; transform: scale(1.07); }
+    .sub-word.active.teal { background: #0f766e; }
+    .sub-word.active.amber { background: #d97706; }
 
-    /* Bottom safe-zone subtle watermark above platform UI */
     .safe-foot {
-      position: absolute; left: 42px; right: 42px; bottom: 265px; z-index: 30;
+      position: absolute; left: 42px; right: 140px; bottom: 268px; z-index: 30;
       display: flex; justify-content: space-between; align-items: center;
-      font: 600 18px ui-monospace, Consolas, monospace; color: rgba(209,213,219,0.52);
+      font: 600 17px ui-monospace, Consolas, monospace; color: rgba(209,213,219,0.52);
     }
 
     /* Interactive Controls Dock (browser preview only, hidden during capture) */
@@ -1024,8 +1140,8 @@ function buildShortsHtml({ version, chapters, subtitles, clips, sfxCues }) {
       background: #181a20; border: 1px solid #303440; color: #f3f4f6; border-radius: 6px;
       padding: 6px 12px; font: 600 12px ui-monospace, Consolas, monospace; cursor: pointer;
     }
-    .ctl-btn.primary { background: #f04848; border-color: #f04848; }
-    .ctl-scrub { width: 200px; accent-color: #f04848; }
+    .ctl-btn.primary { background: #14b8a6; border-color: #14b8a6; }
+    .ctl-scrub { width: 200px; accent-color: #14b8a6; }
     .ctl-time { font: 700 12px ui-monospace, Consolas, monospace; color: #9ca3af; min-width: 90px; text-align: center; }
   </style>
 </head>
@@ -1051,91 +1167,96 @@ function buildShortsHtml({ version, chapters, subtitles, clips, sfxCues }) {
               <rect x="10" y="10" width="108" height="108" rx="20" fill="#0d0e12" stroke="#2a2d35" stroke-width="5"/>
               <line x1="22" y1="64" x2="43" y2="64" stroke="#9ca3af" stroke-width="7" stroke-linecap="round"/>
               <line x1="85" y1="64" x2="106" y2="64" stroke="#9ca3af" stroke-width="7" stroke-linecap="round"/>
-              <path d="M64 36 L90 64 L64 92 L38 64 Z" fill="#181215" stroke="#f04848" stroke-width="7" stroke-linejoin="round"/>
-              <path d="M64 51 L75 64 L64 77 L53 64 Z" fill="#f04848"/>
+              <path id="brandDiamondOuter" d="M64 36 L90 64 L64 92 L38 64 Z" fill="#181215" stroke="#ef4444" stroke-width="7" stroke-linejoin="round"/>
+              <path id="brandDiamondInner" d="M64 51 L75 64 L64 77 L53 64 Z" fill="#ef4444"/>
             </svg>
             <div>THE TUNNEL <span>v${version}</span></div>
           </div>
           <div class="brand-right">
             <span class="live-dot"></span>
-            <span id="hudChapterName">01 · АВТОПИЛОТ</span>
+            <span id="hudChapterName">01 · УТЕЧКА КВОТЫ</span>
           </div>
         </div>
       </div>
 
-      <!-- SCENE 1: HOOK -->
+      <!-- SCENE 0: HOOK -->
       <section class="scene" id="scene0" data-start="${chapters[0].start.toFixed(2)}" data-duration="${(chapters[0].end - chapters[0].start).toFixed(2)}">
-        <div class="s1-wrap">
-          <div class="emblem-wrap" id="s1Emblem">
-            <div class="emblem-ring" id="s1Ring"></div>
-            <svg width="164" height="164" viewBox="0 0 128 128">
-              <rect x="8" y="8" width="112" height="112" rx="24" fill="#111319" stroke="#2f3340" stroke-width="3.5"/>
-              <line x1="20" y1="64" x2="42" y2="64" stroke="#9ca3af" stroke-width="6" stroke-linecap="round"/>
-              <line x1="86" y1="64" x2="108" y2="64" stroke="#9ca3af" stroke-width="6" stroke-linecap="round"/>
-              <path d="M64 34 L92 64 L64 94 L36 64 Z" fill="#1f1115" stroke="#f04848" stroke-width="6" stroke-linejoin="round"/>
-              <path d="M64 50 L76 64 L64 78 L52 64 Z" fill="#f04848"/>
-              <circle cx="64" cy="64" r="4" fill="#ffffff"/>
+        <div class="s0-wrap">
+          <div class="kicker">⚠ Недельная квота ИИ</div>
+          <div class="quota-ring-box" id="s0RingBox">
+            <svg width="250" height="250" viewBox="0 0 250 250">
+              <circle cx="125" cy="125" r="106" fill="none" stroke="rgba(239,68,68,0.18)" stroke-width="16"/>
+              <circle id="quotaArc" cx="125" cy="125" r="106" fill="none" stroke="#ef4444" stroke-width="16" stroke-linecap="round"
+                stroke-dasharray="666" stroke-dashoffset="0" transform="rotate(-90 125 125)"/>
             </svg>
+            <div class="quota-ring-num">
+              <strong id="quotaPct">100%</strong>
+              <span>ЛИМИТ</span>
+            </div>
           </div>
-          <div class="kicker">Google Antigravity · Плагин</div>
-          <h1 class="h1-big" id="s1Title">А ВЫ ЗНАЛИ?<span><br/>The Tunnel</span></h1>
-          <p class="sub-lead" id="s1Sub">Инженерный 3D-автопилот<br/>и локальный сопроцессор в IDE</p>
-          <div class="s1-cards" id="s1Cards">
-            <div class="s1-card" style="--c:#f04848;"><strong>59</strong><span>Защит канона</span></div>
-            <div class="s1-card" style="--c:#3fb950;"><strong>−35%</strong><span>Расход токенов</span></div>
-            <div class="s1-card" style="--c:#e09f3e;"><strong>0</strong><span>Зависимостей</span></div>
+          <h1 class="h1-big" id="s0Title">СЛИВАЕШЬ КВОТУ<span><br/>ЗА 2 ЧАСА?</span></h1>
+          <div class="burn-card" id="s0BurnCard">
+            <strong>−48 000</strong>
+            <span>токенов сгорело<br/>на мелком фиксе</span>
           </div>
         </div>
       </section>
 
-      <!-- SCENE 2: 3D TENSOR + LIVE RUSSIAN COCKPIT -->
+      <!-- SCENE 1: PAIN -->
       <section class="scene" id="scene1" data-start="${chapters[1].start.toFixed(2)}" data-duration="${(chapters[1].end - chapters[1].start).toFixed(2)}">
-        <div class="s2-wrap">
-          <div class="kicker">3D-роутинг моделей · Умная панель</div>
-          <h2 class="h2-title">Точная модель <span>под каждую задачу</span></h2>
-          <div class="tensor-strip">
-            <div class="tensor-top">
-              <b>Тензор 3D: Ширина × Глубина × Риск</b>
-              <span class="tensor-badge">Orchestrator · Neon High</span>
+        <div class="s1-wrap">
+          <div class="kicker">Почему падает код и лимит</div>
+          <h2 class="h2-title">Тяжёлая модель <span>грузит всё подряд</span></h2>
+          <div class="bloat-card" id="s1BloatCard">
+            <div class="bloat-head">
+              <b>read_file("core/engine.mjs")</b>
+              <span id="bloatTokensLabel">1 840 строк целиком</span>
             </div>
-            <div class="axes-grid">
-              <div class="ax-box">
-                <div class="ax-lbl"><span>Ширина</span><em>4+ файла</em></div>
-                <div class="ax-track"><div class="ax-fill" id="axFill0" style="background:#f04848;"></div></div>
-              </div>
-              <div class="ax-box">
-                <div class="ax-lbl"><span>Глубина</span><em>Архитектура</em></div>
-                <div class="ax-track"><div class="ax-fill" id="axFill1" style="background:#e09f3e;"></div></div>
-              </div>
-              <div class="ax-box">
-                <div class="ax-lbl"><span>Экономия</span><em>−35%</em></div>
-                <div class="ax-track"><div class="ax-fill" id="axFill2" style="background:#3fb950;"></div></div>
-              </div>
-            </div>
+            <div class="bloat-bar"><div class="bloat-fill" id="bloatFill"></div></div>
+            <div class="bloat-code">Контекст забит на 96% → авто-сброс кэша → модель правит наугад</div>
           </div>
+          <div class="broken-grid" id="s1BrokenGrid">
+            <div class="broken-card" id="brk0"><strong>✗ safe-json.mjs</strong><span>Сломан контракт экспорта</span></div>
+            <div class="broken-card" id="brk1"><strong>✗ hook-runner.mjs</strong><span>Упал импорт в рантайме</span></div>
+            <div class="broken-card" id="brk2"><strong>✗ server.mjs</strong><span>Не найден вызов метода</span></div>
+            <div class="broken-card" id="brk3"><strong>✗ 4 соседа</strong><span>Поломаны вслепую</span></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 2: SOLUTION 1 (GLASS_TEAL COCKPIT) -->
+      <section class="scene" id="scene2" data-start="${chapters[2].start.toFixed(2)}" data-duration="${(chapters[2].end - chapters[2].start).toFixed(2)}">
+        <div class="s2-wrap">
+          <div class="kicker">Решение · 3D-триаж моделей</div>
+          <h2 class="h2-title">Точная модель <span>и −35% токенов</span></h2>
           <div class="device-frame" id="cockpitDevice">
             <div class="device-bar">
               <div class="dots-3"><i></i><i></i><i></i></div>
-              <b>Панель управления · RU</b>
+              <b>The Tunnel · Живая панель RU</b>
               <span id="cockpitPhaseBadge">УМНЫЙ ВВОД @FILE</span>
             </div>
             <div class="device-body">
               <img id="cockpitLiveImg" src="/shorts-ru-frames/cockpit/frame-0001.png" alt="Живая панель управления The Tunnel" />
             </div>
           </div>
+          <div class="proof-strip" id="s2ProofStrip">
+            <div class="proof-chip" style="--c:#2dd4bf;"><strong>−35%</strong><span>Меньше токенов</span></div>
+            <div class="proof-chip" style="--c:#f59e0b;"><strong>3D</strong><span>Триаж глубины</span></div>
+            <div class="proof-chip" style="--c:#34d399;"><strong>0</strong><span>Облачных трат GPU</span></div>
+          </div>
         </div>
       </section>
 
-      <!-- SCENE 3: LIVE RUSSIAN WEBGL2 PROJECT MAP -->
-      <section class="scene" id="scene2" data-start="${chapters[2].start.toFixed(2)}" data-duration="${(chapters[2].end - chapters[2].start).toFixed(2)}">
+      <!-- SCENE 3: SOLUTION 2 (LIVE WEBGL2 MAP + <1 MS RAM) -->
+      <section class="scene" id="scene3" data-start="${chapters[3].start.toFixed(2)}" data-duration="${(chapters[3].end - chapters[3].start).toFixed(2)}">
         <div class="s3-wrap">
-          <div class="kicker">Интерактивная карта проекта · WebGL2</div>
-          <h2 class="h2-title">Волна влияния <span>и граф вызовов</span></h2>
+          <div class="kicker">RAM-срезы &lt;1 мс · Карта связей</div>
+          <h2 class="h2-title">Волна влияния <span>до первой правки</span></h2>
           <div class="lens-pills">
             <div class="lens-pill active" id="mapLens0">Архитектура</div>
             <div class="lens-pill" id="mapLens1">Волна Blast</div>
-            <div class="lens-pill" id="mapLens2">Hotspots</div>
-            <div class="lens-pill" id="mapLens3">AST-символы</div>
+            <div class="lens-pill" id="mapLens2">Горячие</div>
+            <div class="lens-pill" id="mapLens3">AST-граф</div>
           </div>
           <div class="device-frame" id="mapDevice">
             <div class="device-bar">
@@ -1151,66 +1272,29 @@ function buildShortsHtml({ version, chapters, subtitles, clips, sfxCues }) {
               <span>WebGL2 · ОЗУ</span>
             </div>
           </div>
-        </div>
-      </section>
-
-      <!-- SCENE 4: LOCAL STACK (RAM + CPU + GPU + 59 GUARDRAILS) -->
-      <section class="scene" id="scene3" data-start="${chapters[3].start.toFixed(2)}" data-duration="${(chapters[3].end - chapters[3].start).toFixed(2)}">
-        <div class="s4-wrap">
-          <div class="kicker">Локальное ускорение · Безопасность</div>
-          <h2 class="h2-title">Быстро в ОЗУ, <span>0 токенов на GPU</span></h2>
-          <div class="stack-list">
-            <div class="stack-row" id="stackCard0" style="--bar:#f04848;">
-              <div class="stack-info">
-                <div class="stack-kicker">IN-RAM MCP · 4–32 ГБ</div>
-                <div class="stack-name">Срезы и поиск по коду</div>
-                <div class="stack-sub">239 файлов проекта прямо в оперативке</div>
-              </div>
-              <div class="stack-val">0.86 мс</div>
-            </div>
-            <div class="stack-row" id="stackCard1" style="--bar:#e09f3e;">
-              <div class="stack-info">
-                <div class="stack-kicker">OLLAMA GPU · i8bin-v2</div>
-                <div class="stack-name">Сжатие логов и аудит UI</div>
-                <div class="stack-sub">gemma4:12b + qwen3-embedding локально</div>
-              </div>
-              <div class="stack-val">0 токенов</div>
-            </div>
-            <div class="stack-row" id="stackCard2" style="--bar:#3fb950;">
-              <div class="stack-info">
-                <div class="stack-kicker">CPU-ПУЛ ПОТОКОВ</div>
-                <div class="stack-name">Реранкер и TOON-сжатие</div>
-                <div class="stack-sub">RU↔EN поиск без нагрузки на видеокарту</div>
-              </div>
-              <div class="stack-val">−35%</div>
-            </div>
-            <div class="stack-row" id="stackCard3" style="--bar:#9ca3af;">
-              <div class="stack-info">
-                <div class="stack-kicker">МАШИНА ВРЕМЕНИ И СТРАХОВКА</div>
-                <div class="stack-name">Откат шага и Git-песочницы</div>
-                <div class="stack-sub">AgentShield, Wiretap и 56 наборов тестов</div>
-              </div>
-              <div class="stack-val">59 защит</div>
-            </div>
+          <div class="proof-strip" id="s3ProofStrip">
+            <div class="proof-chip" style="--c:#2dd4bf;"><strong>&lt;1 мс</strong><span>Срез из ОЗУ</span></div>
+            <div class="proof-chip" style="--c:#f59e0b;"><strong>59</strong><span>Защит канона</span></div>
+            <div class="proof-chip" style="--c:#34d399;"><strong>qwen3.5</strong><span>Локальный GPU</span></div>
           </div>
         </div>
       </section>
 
-      <!-- SCENE 5: OUTRO / CTA -->
+      <!-- SCENE 4: PAYOFF + SEAMLESS LOOP -->
       <section class="scene" id="scene4" data-start="${chapters[4].start.toFixed(2)}" data-duration="${(chapters[4].end - chapters[4].start).toFixed(2)}">
-        <div class="s5-wrap">
-          <svg width="150" height="150" viewBox="0 0 128 128" id="s5Logo">
-            <rect x="8" y="8" width="112" height="112" rx="24" fill="#111319" stroke="#2f3340" stroke-width="3.5"/>
+        <div class="s4-wrap">
+          <svg width="148" height="148" viewBox="0 0 128 128" id="s4Logo">
+            <rect x="8" y="8" width="112" height="112" rx="24" fill="#0b1417" stroke="#2dd4bf" stroke-width="3.5"/>
             <line x1="20" y1="64" x2="42" y2="64" stroke="#9ca3af" stroke-width="6" stroke-linecap="round"/>
             <line x1="86" y1="64" x2="108" y2="64" stroke="#9ca3af" stroke-width="6" stroke-linecap="round"/>
-            <path d="M64 34 L92 64 L64 94 L36 64 Z" fill="#1f1115" stroke="#f04848" stroke-width="6" stroke-linejoin="round"/>
-            <path d="M64 50 L76 64 L64 78 L52 64 Z" fill="#f04848"/>
+            <path d="M64 34 L92 64 L64 94 L36 64 Z" fill="#0d2626" stroke="#14b8a6" stroke-width="6" stroke-linejoin="round"/>
+            <path d="M64 50 L76 64 L64 78 L52 64 Z" fill="#2dd4bf"/>
           </svg>
           <div class="kicker">Бесплатно · Открытый код</div>
-          <h2 class="h1-big" style="font-size:68px;">The Tunnel <span>v${version}</span></h2>
-          <p class="sub-lead">Установка в один клик на любую ОС</p>
+          <h2 class="h1-big" style="font-size:66px;">The Tunnel <span>v${version}</span></h2>
+          <p class="sub-lead">Ставится в 1 клик в Google Antigravity</p>
           <div class="os-pills">
-            <div class="os-pill">Windows · Setup.exe</div>
+            <div class="os-pill">Windows</div>
             <div class="os-pill">macOS</div>
             <div class="os-pill">Linux</div>
           </div>
@@ -1226,15 +1310,15 @@ function buildShortsHtml({ version, chapters, subtitles, clips, sfxCues }) {
 
       <div class="safe-foot">
         <span>github.com/vaszuevvas-coder/antigravity-model-router</span>
-        <span id="hudClock">00.0 / 25.0s</span>
+        <span id="hudClock">00.0 / 20.0s</span>
       </div>
     </div>
   </div>
 
   <div class="controls-dock" id="controlsDock">
     <button type="button" class="ctl-btn primary" id="btnPlayPause">▶ Play</button>
-    <input type="range" class="ctl-scrub" id="timeScrub" min="0" max="25" step="0.04" value="0" />
-    <span class="ctl-time" id="ctlTime">00.0 / 25.0s</span>
+    <input type="range" class="ctl-scrub" id="timeScrub" min="0" max="${DURATION_SEC}" step="0.04" value="0" />
+    <span class="ctl-time" id="ctlTime">00.0 / 20.0s</span>
   </div>
 
   <script>
@@ -1258,23 +1342,23 @@ function buildShortsHtml({ version, chapters, subtitles, clips, sfxCues }) {
       const pad4 = (n) => String(Math.max(1, n)).padStart(4, '0');
 
       const CHAPTER_TITLES = [
-        '01 · АВТОПИЛОТ',
-        '02 · 3D-РОУТИНГ И ПАНЕЛЬ',
-        '03 · КАРТА ПРОЕКТА WebGL2',
-        '04 · RAM / CPU / GPU И ЗАЩИТЫ',
+        '01 · УТЕЧКА КВОТЫ',
+        '02 · СЛЕПЫЕ ПОЛОМКИ',
+        '03 · ЖИВАЯ ПАНЕЛЬ −35%',
+        '04 · КАРТА ВЛИЯНИЯ WebGL2',
         '05 · УСТАНОВКА В 1 КЛИК',
       ];
       const COCKPIT_LABELS = [
         'УМНЫЙ ВВОД @FILE',
         '3D-РОУТИНГ И AUTO-SPEC',
-        'ОЗУ · ЦП · OLLAMA GPU',
+        'ОЗУ · ЦП · qwen3.5:9b',
         '59 ЗАЩИТ И SENTINEL',
       ];
       const MAP_LABELS = [
         'Архитектура проекта · Умный зум',
-        'Волна Blast & Diff (1–3 хопа) + Пакет',
+        'Волна Blast & Diff (1–3 хопа)',
         'Горячие точки Git · Фокус связей',
-        'AST-граф вызовов функций · WebGL2',
+        'AST-граф вызовов · WebGL2',
       ];
 
       let currentTime = 0;
@@ -1303,11 +1387,12 @@ function buildShortsHtml({ version, chapters, subtitles, clips, sfxCues }) {
           return;
         }
         pill.style.opacity = '1';
+        const accentCls = activeGrp.accent ? (' ' + activeGrp.accent) : '';
         let html = '';
         for (const w of activeGrp.words) {
           const isAct = tMs >= w.startMs && tMs <= w.endMs;
           const isSpoken = tMs > w.endMs;
-          const cls = isAct ? 'sub-word active' : (isSpoken ? 'sub-word spoken' : 'sub-word');
+          const cls = isAct ? ('sub-word active' + accentCls) : (isSpoken ? 'sub-word spoken' : 'sub-word');
           html += '<span class="' + cls + '">' + w.text + '</span>';
         }
         if (pill.getAttribute('data-last-html') !== html) {
@@ -1321,14 +1406,24 @@ function buildShortsHtml({ version, chapters, subtitles, clips, sfxCues }) {
         currentTime = t;
         const tMs = Math.round(t * 1000);
 
+        const rootEl = document.getElementById('root');
+        const tealActive = t >= CHAPTERS[2].start - 0.05 && t < DURATION - 0.35;
+        if (rootEl) rootEl.classList.toggle('is-teal', tealActive);
+        const bOuter = document.getElementById('brandDiamondOuter');
+        const bInner = document.getElementById('brandDiamondInner');
+        if (bOuter && bInner) {
+          bOuter.setAttribute('stroke', tealActive ? '#14b8a6' : '#ef4444');
+          bOuter.setAttribute('fill', tealActive ? '#0d2626' : '#181215');
+          bInner.setAttribute('fill', tealActive ? '#2dd4bf' : '#ef4444');
+        }
+
         const clk = document.getElementById('hudClock');
-        if (clk) clk.textContent = t.toFixed(1).padStart(4, '0') + ' / 25.0s';
+        if (clk) clk.textContent = t.toFixed(1).padStart(4, '0') + ' / 20.0s';
         const ctlT = document.getElementById('ctlTime');
-        if (ctlT) ctlT.textContent = t.toFixed(1).padStart(4, '0') + ' / 25.0s';
+        if (ctlT) ctlT.textContent = t.toFixed(1).padStart(4, '0') + ' / 20.0s';
         const scrub = document.getElementById('timeScrub');
         if (scrub && document.activeElement !== scrub) scrub.value = t.toFixed(2);
 
-        // Top 5 stories segments
         let activeIdx = 0;
         let scanOp = 0;
         let scanY = 0;
@@ -1340,19 +1435,22 @@ function buildShortsHtml({ version, chapters, subtitles, clips, sfxCues }) {
 
           const el = document.getElementById('scene' + i);
           if (!el) continue;
-          const fadeIn = i === 0 ? 1 : clamp((t - ch.start) / 0.22, 0, 1);
-          const fadeOut = i === CHAPTERS.length - 1 ? 1 : clamp((ch.end - t) / 0.18, 0, 1);
+          const fadeIn = i === 0 ? 1 : clamp((t - ch.start) / 0.16, 0, 1);
+          const fadeOut = i === CHAPTERS.length - 1 ? 1 : clamp((ch.end - t) / 0.14, 0, 1);
           const inRange = t >= ch.start && (t < ch.end || (i === CHAPTERS.length - 1 && t <= DURATION));
           const op = inRange ? Math.min(fadeIn, fadeOut) : 0;
           el.style.opacity = op.toFixed(4);
-          const yShift = inRange ? ((1 - fadeIn) * 28 - (1 - fadeOut) * 18) : 0;
-          const sc = inRange ? (0.96 + 0.04 * fadeIn) : 0.96;
+          const yShift = inRange ? ((1 - fadeIn) * 22 - (1 - fadeOut) * 14) : 0;
+          const loopZoom = (i === CHAPTERS.length - 1 && t > DURATION - 0.45)
+            ? 1 + 0.06 * norm(t, DURATION - 0.45, DURATION)
+            : 1;
+          const sc = (inRange ? (0.97 + 0.03 * fadeIn) : 0.97) * loopZoom;
           el.style.transform = 'translateY(' + yShift.toFixed(1) + 'px) scale(' + sc.toFixed(4) + ')';
 
           if (inRange) activeIdx = i;
-          if (i > 0 && t >= ch.start - 0.06 && t <= ch.start + 0.24) {
-            const wProg = (t - (ch.start - 0.06)) / 0.30;
-            scanOp = Math.sin(clamp(wProg, 0, 1) * Math.PI) * 0.9;
+          if (i > 0 && t >= ch.start - 0.05 && t <= ch.start + 0.22) {
+            const wProg = (t - (ch.start - 0.05)) / 0.27;
+            scanOp = Math.sin(clamp(wProg, 0, 1) * Math.PI) * 0.92;
             scanY = wProg * 1550;
           }
         }
@@ -1365,29 +1463,43 @@ function buildShortsHtml({ version, chapters, subtitles, clips, sfxCues }) {
         const chName = document.getElementById('hudChapterName');
         if (chName) chName.textContent = CHAPTER_TITLES[activeIdx] || CHAPTER_TITLES[0];
 
-        // Scene 0: Hook
-        if (t < CHAPTERS[0].end + 0.2) {
-          const p0 = norm(t, 0.05, 0.65);
-          const p1 = norm(t, 0.25, 0.85);
-          const p2 = norm(t, 0.95, 1.65);
-          const pulse = (t * 0.9) % 1;
-          document.getElementById('s1Emblem').style.transform = 'scale(' + (0.8 + 0.2 * p0).toFixed(4) + ')';
-          document.getElementById('s1Ring').style.transform = 'scale(' + (0.85 + 0.45 * pulse).toFixed(3) + ')';
-          document.getElementById('s1Ring').style.opacity = (1 - pulse).toFixed(3);
-          document.getElementById('s1Title').style.transform = 'translateY(' + ((1 - p1) * 24).toFixed(1) + 'px)';
-          document.getElementById('s1Title').style.opacity = p1.toFixed(3);
-          document.getElementById('s1Cards').style.transform = 'translateY(' + ((1 - p2) * 32).toFixed(1) + 'px)';
-          document.getElementById('s1Cards').style.opacity = p2.toFixed(3);
+        // Scene 0: Hook (Quota Drain 100% -> 0% + Mid-Beat Zoom Cut)
+        if (t < CHAPTERS[0].end + 0.15) {
+          const s0Dur = Math.max(0.5, CHAPTERS[0].end);
+          const drain = norm(t, 0.12, s0Dur * 0.72);
+          const pct = Math.max(0, Math.round(100 * (1 - drain)));
+          const arcEl = document.getElementById('quotaArc');
+          const pctEl = document.getElementById('quotaPct');
+          if (arcEl) arcEl.setAttribute('stroke-dashoffset', (666 * drain).toFixed(1));
+          if (pctEl) pctEl.textContent = pct + '%';
+          const impactZoom = 1.06 - 0.06 * norm(t, 0.0, 0.35);
+          document.getElementById('s0RingBox').style.transform = 'scale(' + impactZoom.toFixed(4) + ')';
+          const burnP = norm(t, s0Dur * 0.46, s0Dur * 0.68);
+          const burnEl = document.getElementById('s0BurnCard');
+          burnEl.style.opacity = burnP.toFixed(3);
+          burnEl.style.transform = 'translateY(' + ((1 - burnP) * 28).toFixed(1) + 'px) scale(' + (0.94 + 0.06 * burnP).toFixed(4) + ')';
         }
 
-        // Scene 1: 3D Tensor + Live Russian Cockpit
-        if (t >= CHAPTERS[1].start - 0.1 && t < CHAPTERS[1].end + 0.2) {
+        // Scene 1: Pain (Bloated file -> 4 broken modules)
+        if (t >= CHAPTERS[1].start - 0.1 && t < CHAPTERS[1].end + 0.15) {
           const s = CHAPTERS[1].start;
           const dur = CHAPTERS[1].end - s;
-          document.getElementById('axFill0').style.transform = 'scaleX(' + (0.84 * norm(t, s + 0.2, s + 1.0)).toFixed(4) + ')';
-          document.getElementById('axFill1').style.transform = 'scaleX(' + (0.92 * norm(t, s + 0.4, s + 1.2)).toFixed(4) + ')';
-          document.getElementById('axFill2').style.transform = 'scaleX(' + (0.78 * norm(t, s + 0.6, s + 1.4)).toFixed(4) + ')';
+          const fillP = norm(t, s + 0.08, s + dur * 0.42);
+          document.getElementById('bloatFill').style.transform = 'scaleX(' + (0.96 * fillP).toFixed(4) + ')';
+          for (let i = 0; i < 4; i++) {
+            const p = norm(t, s + dur * 0.44 + i * 0.13, s + dur * 0.62 + i * 0.13);
+            const card = document.getElementById('brk' + i);
+            if (card) {
+              card.style.opacity = p.toFixed(3);
+              card.style.transform = 'translateY(' + ((1 - p) * 24).toFixed(1) + 'px)';
+            }
+          }
+        }
 
+        // Scene 2: Live glass_teal Cockpit + Floating Proof Strip
+        if (t >= CHAPTERS[2].start - 0.1 && t < CHAPTERS[2].end + 0.15) {
+          const s = CHAPTERS[2].start;
+          const dur = CHAPTERS[2].end - s;
           const u = clamp((t - s) / Math.max(0.1, dur), 0, 0.9999);
           const cFrame = Math.min(CLIPS.cockpitCount, 1 + Math.floor(u * CLIPS.cockpitCount));
           const cImg = document.getElementById('cockpitLiveImg');
@@ -1397,6 +1509,8 @@ function buildShortsHtml({ version, chapters, subtitles, clips, sfxCues }) {
               cImg.setAttribute('data-cur-src', targetSrc);
               cImg.src = targetSrc;
             }
+            const camZoom = 1 + 0.11 * norm(t, s + 0.3, s + dur);
+            cImg.style.transform = 'scale(' + camZoom.toFixed(4) + ')';
           }
           const cm = CLIPS.cockpitMilestones || {};
           let step = 0;
@@ -1405,12 +1519,17 @@ function buildShortsHtml({ version, chapters, subtitles, clips, sfxCues }) {
           else if (cFrame >= (cm.behaviorStartFrame || 28)) step = 1;
           const badge = document.getElementById('cockpitPhaseBadge');
           if (badge) badge.textContent = COCKPIT_LABELS[step];
+
+          const stripP = norm(t, s + dur * 0.45, s + dur * 0.65);
+          const stripEl = document.getElementById('s2ProofStrip');
+          stripEl.style.opacity = stripP.toFixed(3);
+          stripEl.style.transform = 'translateY(' + ((1 - stripP) * 20).toFixed(1) + 'px)';
         }
 
-        // Scene 2: Live Russian WebGL2 Project Map
-        if (t >= CHAPTERS[2].start - 0.1 && t < CHAPTERS[2].end + 0.2) {
-          const s = CHAPTERS[2].start;
-          const dur = CHAPTERS[2].end - s;
+        // Scene 3: Live WebGL2 Map + <1ms RAM Proof Strip
+        if (t >= CHAPTERS[3].start - 0.1 && t < CHAPTERS[3].end + 0.15) {
+          const s = CHAPTERS[3].start;
+          const dur = CHAPTERS[3].end - s;
           const u = clamp((t - s) / Math.max(0.1, dur), 0, 0.9999);
           const mFrame = Math.min(CLIPS.mapCount, 1 + Math.floor(u * CLIPS.mapCount));
           const mImg = document.getElementById('mapLiveImg');
@@ -1420,6 +1539,8 @@ function buildShortsHtml({ version, chapters, subtitles, clips, sfxCues }) {
               mImg.setAttribute('data-cur-src', targetSrc);
               mImg.src = targetSrc;
             }
+            const camZoom = 1 + 0.08 * norm(t, s + 0.2, s + dur);
+            mImg.style.transform = 'scale(' + camZoom.toFixed(4) + ')';
           }
           const mm = CLIPS.mapMilestones || {};
           let lensIdx = 0;
@@ -1432,27 +1553,19 @@ function buildShortsHtml({ version, chapters, subtitles, clips, sfxCues }) {
           }
           const foot = document.getElementById('mapFootMode');
           if (foot) foot.textContent = MAP_LABELS[lensIdx];
+
+          const stripP = norm(t, s + dur * 0.40, s + dur * 0.62);
+          const stripEl = document.getElementById('s3ProofStrip');
+          stripEl.style.opacity = stripP.toFixed(3);
+          stripEl.style.transform = 'translateY(' + ((1 - stripP) * 20).toFixed(1) + 'px)';
         }
 
-        // Scene 3: Local Stack & 59 Guardrails
-        if (t >= CHAPTERS[3].start - 0.1 && t < CHAPTERS[3].end + 0.2) {
-          const s = CHAPTERS[3].start;
-          for (let i = 0; i < 4; i++) {
-            const p = norm(t, s + i * 0.45, s + 0.65 + i * 0.45);
-            const card = document.getElementById('stackCard' + i);
-            if (card) {
-              card.style.opacity = p.toFixed(3);
-              card.style.transform = 'translateX(' + ((1 - p) * 36).toFixed(1) + 'px)';
-            }
-          }
-        }
-
-        // Scene 4: Outro / CTA
+        // Scene 4: Payoff + Seamless Loop
         if (t >= CHAPTERS[4].start - 0.1) {
           const s = CHAPTERS[4].start;
-          const p = norm(t, s + 0.05, s + 0.7);
-          document.getElementById('s5Logo').style.transform = 'scale(' + (0.84 + 0.16 * p).toFixed(4) + ')';
-          const pulse = 1 + 0.035 * Math.sin((t - s) * 7.5);
+          const p = norm(t, s + 0.05, s + 0.55);
+          document.getElementById('s4Logo').style.transform = 'scale(' + (0.86 + 0.14 * p).toFixed(4) + ')';
+          const pulse = 1 + 0.03 * Math.sin((t - s) * 8.0);
           document.getElementById('ctaPill').style.transform = 'scale(' + pulse.toFixed(4) + ')';
         }
 
@@ -1463,8 +1576,8 @@ function buildShortsHtml({ version, chapters, subtitles, clips, sfxCues }) {
         const imgs = [];
         const cImg = document.getElementById('cockpitLiveImg');
         const mImg = document.getElementById('mapLiveImg');
-        if (currentTime >= CHAPTERS[1].start - 0.1 && currentTime < CHAPTERS[1].end + 0.2 && cImg) imgs.push(cImg);
-        if (currentTime >= CHAPTERS[2].start - 0.1 && currentTime < CHAPTERS[2].end + 0.2 && mImg) imgs.push(mImg);
+        if (currentTime >= CHAPTERS[2].start - 0.1 && currentTime < CHAPTERS[2].end + 0.15 && cImg) imgs.push(cImg);
+        if (currentTime >= CHAPTERS[3].start - 0.1 && currentTime < CHAPTERS[3].end + 0.15 && mImg) imgs.push(mImg);
         for (const img of imgs) {
           if (!img.complete) {
             await new Promise((res) => {
@@ -1598,21 +1711,22 @@ export function alignShortsTimeline(rawTts, scriptSegments = SCRIPT_SEGMENTS, du
     const words = Array.isArray(tts?.words) ? tts.words : [];
     const firstW = words[0];
     const lastW = words[words.length - 1];
-    const trimStartSec = firstW ? Math.max(0, (firstW.offsetMs - 40) / 1000) : 0;
-    const trimEndSec = lastW
-      ? Math.min(tts.durationSec, (lastW.offsetMs + lastW.durationMs + 130) / 1000)
-      : tts.durationSec;
-    const trimmedDur = Math.max(0.5, trimEndSec - trimStartSec);
+    const hasPcmBounds = Number.isFinite(tts?.speechStartMs) && Number.isFinite(tts?.speechEndMs) && tts.speechEndMs > tts.speechStartMs;
+    const rawStartMs = hasPcmBounds ? tts.speechStartMs : (firstW ? firstW.offsetMs : 0);
+    const rawEndMs = hasPcmBounds ? tts.speechEndMs : (lastW ? lastW.offsetMs + lastW.durationMs : Math.round((tts?.durationSec || 1) * 1000));
+    const trimStartSec = Math.max(0, (rawStartMs - 35) / 1000);
+    const trimEndSec = Math.min(tts?.durationSec || (rawEndMs / 1000), (rawEndMs + 110) / 1000);
+    const trimmedDur = Math.max(0.45, trimEndSec - trimStartSec);
     return { trimStartSec, trimEndSec, trimmedDur };
   });
 
-  const gapSec = 0.20;
+  const gapSec = 0.14;
   const totalGaps = gapSec * Math.max(0, rawTts.length - 1);
-  const introLead = 0.14;
-  const outroTail = 0.72;
-  const targetSpeechWindow = Math.max(1.0, durationSec - introLead - outroTail - totalGaps); // ~23.34s
+  const introLead = 0.08;
+  const outroTail = 0.28;
+  const targetSpeechWindow = Math.max(1.0, durationSec - introLead - outroTail - totalGaps);
   const rawSpeechSum = trimmedMeta.reduce((acc, m) => acc + m.trimmedDur, 0);
-  const tempoRatio = Math.max(0.92, rawSpeechSum / targetSpeechWindow);
+  const tempoRatio = Math.max(0.95, Math.min(1.42, rawSpeechSum / targetSpeechWindow));
 
   const alignedSegments = [];
   let cursorSec = introLead;
@@ -1643,7 +1757,7 @@ export function alignShortsTimeline(rawTts, scriptSegments = SCRIPT_SEGMENTS, du
     cursorSec += scaledDur + gapSec;
   }
 
-  // Build exact 25.00s chapter boundaries seamlessly covering 0..durationSec
+  // Build exact 20.00s chapter boundaries seamlessly covering 0..durationSec
   const chapters = alignedSegments.map((seg, i) => ({
     id: seg.id,
     start: i === 0 ? 0.0 : Number((alignedSegments[i - 1].endSec + gapSec * 0.45).toFixed(3)),
@@ -1672,95 +1786,132 @@ async function main() {
     throw new Error('Отсутствует .cache/shorts-ru-frames/shorts-ru-metrics.json — сначала запустите capture-shorts-ru-media.mjs');
   }
   const clips = JSON.parse(fs.readFileSync(metricsPath, 'utf8'));
-  const version = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8')).version || '4.0.6';
+  const version = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8')).version || '4.11.3';
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunnel-shorts-ru-'));
-  const ttsDir = path.join(tmpDir, 'tts');
+  const hasGeminiKey = Boolean(resolveGeminiApiKey());
+  const ttsDir = hasGeminiKey ? GEMINI_CACHE_DIR : path.join(tmpDir, 'tts');
   let staticSrv = null;
   let cdp = null;
   let ffCtrl = null;
 
   try {
-    console.log('[1/4] Синтез русской нейро-озвучки (ru-RU-DmitryNeural) и калибровка таймингов под 25.00с...');
-    const rawTts = await synthesizeRussianVoiceover(
-      SCRIPT_SEGMENTS.map((s) => ({ id: s.id, text: s.ttsText, rate: s.rate })),
+    console.log(`[1/4] Синтез русской озвучки (${hasGeminiKey ? 'Gemini 3.8 Flash TTS + Transcribe 3.5' : 'Edge Neural TTS v2 fallback'}) и калибровка под ${DURATION_SEC.toFixed(2)}с...`);
+    const rawTts = await synthesizeStudioRussianVoiceover(
+      SCRIPT_SEGMENTS.map((s) => ({
+        id: s.id,
+        ttsText: s.ttsText,
+        style: s.style,
+        rate: s.rate,
+        pitch: s.pitch,
+      })),
       ttsDir,
       { voice: 'ru-RU-DmitryNeural' }
     );
 
     const { alignedSegments, chapters, rawSpeechSum, tempoRatio } = alignShortsTimeline(rawTts, SCRIPT_SEGMENTS, DURATION_SEC);
+    console.log('      Движки:', rawTts.map((r) => `${r.engine}${r.cached ? '(кэш)' : ''}`).join(', '), '| rawSum:', rawSpeechSum.toFixed(2) + 'с | atempo:', tempoRatio.toFixed(3), '| конец речи:', alignedSegments[4].endSec.toFixed(2) + 'с');
 
-    console.log('      Движки:', rawTts.map((r) => r.engine).join(', '), '| rawSum:', rawSpeechSum.toFixed(2) + 'с | atempo:', tempoRatio.toFixed(3), '| конец речи:', alignedSegments[4].endSec.toFixed(2) + 'с');
+    // Attempt Lyria 3.5 3-act instrumental bed (falls back seamlessly to evolving 3-act stereo synth on Free Tier)
+    const lyriaResult = await generateLyriaSoundtrack({
+      outMp3Path: path.join(GEMINI_CACHE_DIR, 'lyria-bed.mp3'),
+      prompt: 'Create a 24-second high-tech dark electronic instrumental soundtrack at 122 BPM in D minor. Instrumental only, strictly no vocals, no singing, no spoken words. [0:00-0:03] Minimalist sub-bass tension pulse and subtle cyber shimmer. [0:03-0:07] Rising dark analog synth arp and filtered percussion tension build. [0:07-0:20] Crisp punchy modern tech-house groove with tight sub bass, clean plucks, and driving hi-hats.',
+      allowProceduralFallback: true,
+    });
+    console.log('      Саундтрек:', lyriaResult.ok ? `Lyria (${lyriaResult.model})` : `3-Act Stereo Synth (Lyria status ${lyriaResult.status})`);
 
-    // Frame-locked SFX cues synced to exact chapters, cockpit clicks/typing & map clicks/lenses
+    // Non-repetitive round-robin 3D stereo SFX cues locked to chapter cuts, clicks & map events
     const sfxCues = [
-      { timeSec: 0.08, kind: 'riser', gain: 0.48, label: 'intro_riser' },
-      { timeSec: 0.45, kind: 'hit', gain: 0.78, label: 'hook_hit' },
-      { timeSec: 1.05, kind: 'pop', gain: 0.56, label: 'hook_cards' },
-      { timeSec: 1.35, kind: 'chime', gain: 0.52, label: 'hook_chime' },
+      { timeSec: 0.03, kind: 'sub_drop', gain: 0.72, variantIndex: 0, pan: 0, label: 'hook_sub_drop' },
+      { timeSec: 0.08, kind: 'glitch_snap', gain: 0.56, variantIndex: 1, pan: -0.25, label: 'hook_glitch' },
+      { timeSec: 0.55, kind: 'tension_tick', gain: 0.42, variantIndex: 0, pitchSemitones: 2, pan: -0.32, label: 'quota_tick_0' },
+      { timeSec: 1.05, kind: 'tension_tick', gain: 0.44, variantIndex: 1, pitchSemitones: 0, pan: 0.30, label: 'quota_tick_1' },
+      { timeSec: Number((chapters[0].end * 0.46).toFixed(3)), kind: 'hit', gain: 0.68, variantIndex: 2, pan: 0.12, label: 'burn_card_hit' },
+      // Scene 1: Pain
+      { timeSec: Number(Math.max(0.1, chapters[1].start - 0.08).toFixed(3)), kind: 'whoosh', gain: 0.64, variantIndex: 0, pan: -0.28, label: 'trans_pain' },
+      { timeSec: Number((chapters[1].start + (chapters[1].end - chapters[1].start) * 0.44).toFixed(3)), kind: 'glitch_snap', gain: 0.62, variantIndex: 3, pan: 0.24, label: 'broken_files_snap' },
+      { timeSec: Number(Math.max(0.2, chapters[2].start - 0.48).toFixed(3)), kind: 'riser', gain: 0.52, variantIndex: 1, pan: 0, label: 'pre_drop_riser' },
+      // Scene 2: Teal Reveal + Live Cockpit
+      { timeSec: Number((chapters[2].start - 0.06).toFixed(3)), kind: 'scan_sweep', gain: 0.74, variantIndex: 2, pan: 0.3, label: 'teal_scan_wipe' },
+      { timeSec: Number((chapters[2].start + 0.02).toFixed(3)), kind: 'magnetic_snap', gain: 0.68, variantIndex: 0, pan: 0, label: 'teal_drop_snap' },
     ];
 
-    // Chapter transitions
-    for (let i = 1; i < chapters.length; i++) {
-      sfxCues.push({ timeSec: Math.max(0.05, chapters[i].start - 0.10), kind: 'whoosh', gain: 0.72, label: `trans_${i}` });
-      sfxCues.push({ timeSec: chapters[i].start + 0.02, kind: 'hit', gain: 0.52, label: `land_${i}` });
-    }
-
-    // Cockpit exact mouse clicks & mechanical key taps mapped to Chapter 1 (Scene 2)
-    const chCockpit = chapters[1];
+    const chCockpit = chapters[2];
     const cDur = chCockpit.end - chCockpit.start;
-    for (const clk of clips.cockpit.clicks || []) {
+    (clips.cockpit.clicks || []).forEach((clk, i) => {
       const t = chCockpit.start + (clk.frame / Math.max(1, clips.cockpit.frameCount)) * cDur;
-      sfxCues.push({ timeSec: Number(t.toFixed(3)), kind: 'mouse_click', gain: 0.72, label: clk.label });
-      sfxCues.push({ timeSec: Number((t + 0.05).toFixed(3)), kind: 'pop', gain: 0.46, label: `${clk.label}_pop` });
-    }
-    for (const tf of clips.cockpit.typeFrames || []) {
-      const baseT = chCockpit.start + (tf / Math.max(1, clips.cockpit.frameCount)) * cDur;
-      for (let k = 0; k < 4; k++) {
-        sfxCues.push({ timeSec: Number((baseT + k * 0.075).toFixed(3)), kind: 'key_tap', gain: 0.52, label: `type_${tf}_${k}` });
-      }
-    }
+      sfxCues.push({
+        timeSec: Number(t.toFixed(3)),
+        kind: i % 2 === 0 ? 'click' : 'ui_toggle',
+        gain: 0.58,
+        variantIndex: i + 1,
+        pan: i % 2 === 0 ? -0.26 : 0.26,
+        label: clk.label,
+      });
+    });
+    sfxCues.push({
+      timeSec: Number((chCockpit.start + cDur * 0.46).toFixed(3)),
+      kind: 'glass_ping',
+      gain: 0.55,
+      variantIndex: 4,
+      pan: 0.22,
+      label: 'cockpit_proof_ping',
+    });
 
-    // Map exact clicks & lens FX mapped to Chapter 2 (Scene 3)
-    const chMap = chapters[2];
+    // Scene 3: Live WebGL2 Map
+    const chMap = chapters[3];
     const mDur = chMap.end - chMap.start;
-    for (const clk of clips.map.clicks || []) {
+    sfxCues.push({ timeSec: Number((chMap.start - 0.07).toFixed(3)), kind: 'whoosh', gain: 0.66, variantIndex: 3, pan: 0.28, label: 'trans_map' });
+    (clips.map.clicks || []).forEach((clk, i) => {
       const t = chMap.start + (clk.frame / Math.max(1, clips.map.frameCount)) * mDur;
-      sfxCues.push({ timeSec: Number(t.toFixed(3)), kind: 'mouse_click', gain: 0.74, label: clk.label });
+      sfxCues.push({
+        timeSec: Number(t.toFixed(3)),
+        kind: i % 2 === 0 ? 'click' : 'pop',
+        gain: 0.56,
+        variantIndex: i + 2,
+        pan: i % 2 === 0 ? 0.28 : -0.28,
+        label: clk.label,
+      });
       if (clk.label === 'map_lens_blast') {
-        sfxCues.push({ timeSec: Number(Math.max(chMap.start, t - 0.18).toFixed(3)), kind: 'riser', gain: 0.44, label: 'blast_riser' });
-        sfxCues.push({ timeSec: Number((t + 0.08).toFixed(3)), kind: 'hit', gain: 0.72, label: 'blast_wave_hit' });
-      } else if (clk.label === 'map_symbols') {
-        sfxCues.push({ timeSec: Number((t + 0.08).toFixed(3)), kind: 'chime', gain: 0.58, label: 'symbols_chime' });
-      } else {
-        sfxCues.push({ timeSec: Number((t + 0.05).toFixed(3)), kind: 'pop', gain: 0.45, label: `${clk.label}_pop` });
+        sfxCues.push({ timeSec: Number((t + 0.07).toFixed(3)), kind: 'sub_drop', gain: 0.64, variantIndex: 4, pan: 0, label: 'blast_wave_drop' });
       }
-    }
+    });
+    sfxCues.push({
+      timeSec: Number((chMap.start + mDur * 0.42).toFixed(3)),
+      kind: 'chime',
+      gain: 0.54,
+      variantIndex: 2,
+      pan: -0.22,
+      label: 'ram_proof_chime',
+    });
 
-    // Chapter 3 (Local Stack cards) + Chapter 4 (Outro finale)
-    for (let i = 0; i < 4; i++) {
-      sfxCues.push({ timeSec: Number((chapters[3].start + 0.12 + i * 0.45).toFixed(3)), kind: 'pop', gain: 0.58, label: `stack_${i}` });
+    // Scene 4: Payoff & Seamless Loop Swell into 0.00s
+    sfxCues.push({ timeSec: Number((chapters[4].start - 0.06).toFixed(3)), kind: 'scan_sweep', gain: 0.65, variantIndex: 5, pan: -0.25, label: 'trans_outro' });
+    sfxCues.push({ timeSec: Number((chapters[4].start + 0.14).toFixed(3)), kind: 'success', gain: 0.64, variantIndex: 1, pan: 0, label: 'outro_success' });
+    sfxCues.push({ timeSec: 19.35, kind: 'riser', gain: 0.52, variantIndex: 4, pan: 0, durationSec: 0.62, label: 'loop_bridge_riser' });
+
+    const varietyCheck = auditSfxCueVariety(sfxCues);
+    if (!varietyCheck.ok) {
+      throw new Error(`SFX variety audit failed: ${JSON.stringify(varietyCheck)}`);
     }
-    sfxCues.push({ timeSec: Number((chapters[4].start + 0.05).toFixed(3)), kind: 'hit', gain: 0.80, label: 'outro_hit' });
-    sfxCues.push({ timeSec: Number((chapters[4].start + 0.45).toFixed(3)), kind: 'success', gain: 0.65, label: 'outro_success' });
-    sfxCues.push({ timeSec: 24.25, kind: 'chime', gain: 0.68, label: 'final_chord' });
 
     const subtitles = buildSubtitleTimeline(alignedSegments);
 
-    console.log('[2/4] Сведение многослойного саунд-дизайна (голос + tech-бит с sidechain + SFX)...');
+    console.log(`[2/4] Сведение 3D-аудио (${varietyCheck.distinctKinds.length} тембров, ${varietyCheck.totalCues} событий)...`);
     const rawMixWav = path.join(tmpDir, 'master-mix-raw.wav');
-    const audioMetrics = buildMasterAudioWav({ alignedSegments, sfxCues, tmpDir, outWavPath: rawMixWav });
+    const audioMetrics = buildMasterAudioWav({ alignedSegments, chapters, sfxCues, lyriaResult, tmpDir, outWavPath: rawMixWav });
     console.log('      Аудиометрики:', JSON.stringify({
       durationSec: audioMetrics.durationSec,
       peakDb: audioMetrics.peakDb,
       approxLufs: audioMetrics.approxLufs,
+      stereoWidth: audioMetrics.stereoWidth,
       clippingSamples: audioMetrics.clippingSamples,
     }));
 
     fs.mkdirSync(DEMO_DIR, { recursive: true });
     fs.mkdirSync(MEDIA_DIR, { recursive: true });
     const htmlPath = path.join(DEMO_DIR, 'shorts-ru.html');
-    const html = buildShortsHtml({ version, chapters, subtitles, clips, sfxCues });
+    const html = buildShortsHtml({ version, chapters, subtitles, clips });
     const lintRes = lintVideoCompositionContent(html, 'docs/demo/shorts-ru.html');
     if (!lintRes.ok) {
       throw new Error(`Composition determinism lint failed: ${JSON.stringify(lintRes.findings)}`);
@@ -1789,6 +1940,7 @@ async function main() {
 
     const rawMp4Path = path.join(tmpDir, 'shorts-silent.mp4');
     const finalMp4Path = path.join(MEDIA_DIR, `the-tunnel-shorts-ru-v${version}.mp4`);
+    const canonicalMp4Path = path.join(MEDIA_DIR, 'the-tunnel-shorts-20s-ru.mp4');
 
     console.log(`[3/4] Покадровый рендер ${TOTAL_FRAMES} вертикальных кадров (1080x1920 @ 30fps)...`);
     const ff = spawn('ffmpeg', [
@@ -1820,9 +1972,10 @@ async function main() {
       '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-movflags', '+faststart', '-shortest',
       finalMp4Path,
     ], { stdio: 'ignore', windowsHide: true });
+    fs.copyFileSync(finalMp4Path, canonicalMp4Path);
 
-    const sizeMb = (fs.statSync(finalMp4Path).size / (1024 * 1024)).toFixed(2);
-    console.log(`✓ Готово: ${finalMp4Path} (${sizeMb} MB)`);
+    const sizeMb = (fs.statSync(canonicalMp4Path).size / (1024 * 1024)).toFixed(2);
+    console.log(`✓ Готово: ${canonicalMp4Path} и ${finalMp4Path} (${sizeMb} MB)`);
   } finally {
     try { ffCtrl?.abort?.(); } catch {}
     try { cdp?.close?.(); } catch {}

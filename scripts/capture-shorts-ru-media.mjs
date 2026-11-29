@@ -514,11 +514,11 @@ async function main() {
       await new Promise((r) => setTimeout(r, 400));
 
       const SHOWCASE_CHAT_HTML =
-        '<div class="ag-chat-task-item" style="padding:7px 10px;border:1px solid rgba(255,255,255,0.09);border-radius:5px;background:#0c0d10;margin-top:4px;">' +
+        '<div class="ag-chat-task-item" style="padding:7px 10px;border:1px solid rgba(45,212,191,0.22);border-radius:5px;background:#0a1214;margin-top:4px;">' +
         '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px;">' +
-        '<span style="display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;"><span style="width:7px;height:7px;border-radius:50%;background:#f04848;flex:none;"></span><span style="background:#2a1417;color:#f04848;border:1px solid rgba(240,72,72,0.5);padding:1px 6px;border-radius:3px;font-weight:700;font-size:10px;flex:none;">Чат #1</span><strong style="color:#f3f4f6;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">@file:core/ram-memory-engine.mjs · 3D-анализ влияния</strong></span>' +
-        '<span style="font-family:ui-monospace,monospace;color:#f04848;font-weight:700;flex:none;">74%</span></div>' +
-        '<div style="height:4px;background:#1a1c22;border-radius:2px;margin-top:6px;overflow:hidden;"><div style="width:74%;height:100%;background:#f04848;"></div></div>' +
+        '<span style="display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;"><span style="width:7px;height:7px;border-radius:50%;background:#14b8a6;flex:none;"></span><span style="background:#0d2626;color:#2dd4bf;border:1px solid rgba(45,212,191,0.45);padding:1px 6px;border-radius:3px;font-weight:700;font-size:10px;flex:none;">Чат #1</span><strong style="color:#f3f4f6;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">@file:core/ram-memory-engine.mjs · 3D-анализ влияния</strong></span>' +
+        '<span style="font-family:ui-monospace,monospace;color:#2dd4bf;font-weight:700;flex:none;">74%</span></div>' +
+        '<div style="height:4px;background:#132024;border-radius:2px;margin-top:6px;overflow:hidden;"><div style="width:74%;height:100%;background:#14b8a6;"></div></div>' +
         '</div>';
 
       const cleanLivePanelForShowcase = () => {
@@ -560,7 +560,7 @@ async function main() {
         if (gpuPill && gpuTxt) {
           gpuPill.classList.remove('is-off');
           gpuPill.classList.add('is-on');
-          gpuTxt.textContent = 'GPU · gemma4:12b';
+          gpuTxt.textContent = 'GPU · qwen3.5:9b';
         }
       };
 
@@ -596,11 +596,11 @@ async function main() {
         st.id = 'demoCursorStyle';
         st.textContent =
           '#demoCursor{position:fixed;z-index:999999;pointer-events:none;width:24px;height:24px;transform:translate(-2px,-2px);display:none;}' +
-          '#demoRipple{position:fixed;z-index:999998;pointer-events:none;width:44px;height:44px;border-radius:50%;border:2.5px solid #f04848;background:rgba(240,72,72,0.22);transform:translate(-50%,-50%) scale(0.3);opacity:0;}';
+          '#demoRipple{position:fixed;z-index:999998;pointer-events:none;width:44px;height:44px;border-radius:50%;border:2.5px solid #2dd4bf;background:rgba(20,184,166,0.24);transform:translate(-50%,-50%) scale(0.3);opacity:0;}';
         document.head.appendChild(st);
         const cur = document.createElement('div');
         cur.id = 'demoCursor';
-        cur.innerHTML = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M4 3l14 7.5-6.2 1.9L9.4 19 4 3z" fill="#f3f4f6" stroke="#f04848" stroke-width="1.8" stroke-linejoin="round"/></svg>';
+        cur.innerHTML = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M4 3l14 7.5-6.2 1.9L9.4 19 4 3z" fill="#f3f4f6" stroke="#14b8a6" stroke-width="1.8" stroke-linejoin="round"/></svg>';
         const rip = document.createElement('div');
         rip.id = 'demoRipple';
         document.body.appendChild(cur);

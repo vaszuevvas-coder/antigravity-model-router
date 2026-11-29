@@ -285,6 +285,131 @@ function escapeXml(text) {
     .replace(/'/g, '&apos;');
 }
 
+export const RUSSIAN_TTS_LEXICON = Object.freeze({
+  // Mandatory "ё" restoration for unambiguous high-frequency promo & tech words
+  'тяжелая': 'тяжёлая',
+  'тяжелой': 'тяжёлой',
+  'тяжелую': 'тяжёлую',
+  'тяжелые': 'тяжёлые',
+  'тяжелых': 'тяжёлых',
+  'подберет': 'подберёт',
+  'соберет': 'соберёт',
+  'разберет': 'разберёт',
+  'уберет': 'уберёт',
+  'найдет': 'найдёт',
+  'пройдет': 'пройдёт',
+  'перейдет': 'перейдёт',
+  'пойдет': 'пойдёт',
+  'дает': 'даёт',
+  'выдает': 'выдаёт',
+  'передает': 'передаёт',
+  'создает': 'создаёт',
+  'узнает': 'узнаёт',
+  'счет': 'счёт',
+  'расчет': 'расчёт',
+  'отчет': 'отчёт',
+  'объем': 'объём',
+  'прием': 'приём',
+  'надежно': 'надёжно',
+  'надежный': 'надёжный',
+  'еще': 'ещё',
+  'всегда': 'всегда',
+  'всего': 'всего',
+  'вместе': 'вместе',
+  'зеленый': 'зелёный',
+  'четкий': 'чёткий',
+  'четко': 'чётко',
+  'черный': 'чёрный',
+  // Product & tech loanword phonetics
+  'the tunnel': 'Зэ Таннел',
+  'antigravity': 'Антигравити',
+  'webgl2': 'Веб-Джи-Эль два',
+  'webgl': 'Веб-Джи-Эль',
+  'ram': 'оперативка',
+  'gpu': 'видеокарта',
+  'cpu': 'процессор',
+  'llm': 'нейросеть',
+  'shorts': 'Шортс',
+  'reels': 'Рилс',
+});
+
+function preserveCaseMatch(source, replacement) {
+  if (!source || !replacement) return replacement;
+  if (source === source.toUpperCase() && source !== source.toLowerCase()) {
+    return replacement.toUpperCase();
+  }
+  const first = source[0];
+  if (first && first === first.toUpperCase() && first !== first.toLowerCase()) {
+    return replacement[0].toUpperCase() + replacement.slice(1);
+  }
+  return replacement;
+}
+
+/**
+ * Normalizes Russian voiceover text: restores mandatory "ё", transliterates Latin tech tokens,
+ * and preserves pause markers (`|` or `[pause:Xms]`) for SSML prosody synthesis.
+ */
+export function normalizeRussianVoiceoverText(text = '', customMap = {}) {
+  let out = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!out) return '';
+  const merged = { ...RUSSIAN_TTS_LEXICON, ...(customMap && typeof customMap === 'object' ? customMap : {}) };
+  const keys = Object.keys(merged).sort((a, b) => b.length - a.length);
+  for (const key of keys) {
+    if (!key) continue;
+    const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'giu');
+    const target = String(merged[key]);
+    out = out.replace(re, (m) => preserveCaseMatch(m, target));
+  }
+  return out;
+}
+
+export function stripTtsMarkersForPlainText(text = '') {
+  return String(text || '')
+    .replace(/\s*\|\s*/g, ', ')
+    .replace(/\s*\[pause:\s*\d+\s*ms\]\s*/gi, ', ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function buildEdgeSsmlBody({
+  text = '',
+  voice = 'ru-RU-DmitryNeural',
+  rate = '+10%',
+  pitch = '+0Hz',
+  contour = '',
+  breakMs = 110,
+  allowBreaks = true,
+  allowContour = true,
+} = {}) {
+  const normalized = normalizeRussianVoiceoverText(text);
+  const safeBreakMs = Math.max(40, Math.min(1200, Number(breakMs) || 110));
+  const innerXml = allowBreaks
+    ? normalized
+        .split(/\s*\|\s*/)
+        .map((chunk) =>
+          chunk
+            .split(/(\[pause:\s*\d+\s*ms\])/gi)
+            .map((part) => {
+              const pm = /^\[pause:\s*(\d+)\s*ms\]$/i.exec(part);
+              if (pm) {
+                const ms = Math.max(40, Math.min(1200, Number(pm[1]) || safeBreakMs));
+                return `<break time='${ms}ms'/>`;
+              }
+              return escapeXml(part);
+            })
+            .join('')
+        )
+        .filter((s) => s.length > 0)
+        .join(`<break time='${safeBreakMs}ms'/>`)
+    : escapeXml(stripTtsMarkersForPlainText(normalized));
+
+  const contourAttr = allowContour && typeof contour === 'string' && contour.trim()
+    ? ` contour='${escapeXml(contour.trim())}'`
+    : '';
+  return `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='ru-RU'><voice name='${escapeXml(voice)}'><prosody pitch='${escapeXml(pitch)}' rate='${escapeXml(rate)}'${contourAttr}>${innerXml}</prosody></voice></speak>`;
+}
+
 async function fetchEdgeServerUnixSec() {
   const res = await fetch(
     `https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/voices/list?trustedclienttoken=${TRUSTED_CLIENT_TOKEN}`,
@@ -397,6 +522,10 @@ export async function synthesizeEdgeNeuralSegment(rawOpts = {}) {
     voice = 'ru-RU-DmitryNeural',
     rate = '+10%',
     pitch = '+0Hz',
+    contour = '',
+    breakMs = 110,
+    allowBreaks = true,
+    allowContour = true,
     serverUnixSec = null,
     timeoutMs = 18000,
     connectFn = null,
@@ -417,6 +546,8 @@ export async function synthesizeEdgeNeuralSegment(rawOpts = {}) {
       : tls.connect(443, 'speech.platform.bing.com', {
           servername: 'speech.platform.bing.com',
           ALPNProtocols: ['http/1.1'],
+          minVersion: 'TLSv1.2',
+          maxVersion: 'TLSv1.2',
         });
 
     let upgraded = false;
@@ -560,7 +691,16 @@ export async function synthesizeEdgeNeuralSegment(rawOpts = {}) {
           sock.write(buildMaskedWsClientFrame(0x1, Buffer.from(speechCfg, 'utf8')));
 
           const reqId = crypto.randomUUID().replace(/-/g, '');
-          const ssmlBody = `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='ru-RU'><voice name='${escapeXml(voice)}'><prosody pitch='${escapeXml(pitch)}' rate='${escapeXml(rate)}'>${escapeXml(text)}</prosody></voice></speak>`;
+          const ssmlBody = buildEdgeSsmlBody({
+            text,
+            voice,
+            rate,
+            pitch,
+            contour,
+            breakMs,
+            allowBreaks,
+            allowContour,
+          });
           const ssmlMsg = `X-RequestId:${reqId}\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:${tsStr}\r\nPath:ssml\r\n\r\n${ssmlBody}`;
           sock.write(buildMaskedWsClientFrame(0x1, Buffer.from(ssmlMsg, 'utf8')));
         } catch (writeErr) {
@@ -750,15 +890,20 @@ export async function synthesizeRussianVoiceover(segments, outDir, rawOpts = {})
     if (!relOut || relOut.startsWith('..') || path.isAbsolute(relOut) || relOut.includes(path.sep)) {
       throw new Error(`Segment path escapes outDir: "${segId}"`);
     }
-    const segText = String(seg.ttsText || seg.text || '').trim();
-    if (!segText) {
+    const rawSegText = normalizeRussianVoiceoverText(String(seg.ttsText || seg.text || '').trim());
+    if (!rawSegText) {
       throw new Error(`Voiceover segment "${segId}" requires non-empty text`);
     }
+    const useSsmlExtras = Boolean(seg.allowSsmlBreaks || options.allowSsmlBreaks);
+    const segText = useSsmlExtras ? rawSegText : stripTtsMarkersForPlainText(rawSegText);
     const segRate = seg.rate || rate;
     const segPitch = seg.pitch || pitch;
+    const segContour = useSsmlExtras ? (seg.contour || options.contour || '') : '';
+    const segBreakMs = seg.breakMs || options.breakMs || 110;
     let res = null;
     let lastEdgeErr = null;
-    for (let attempt = 1; attempt <= 3; attempt++) {
+    const maxEdgeAttempts = 6;
+    for (let attempt = 1; attempt <= maxEdgeAttempts; attempt++) {
       try {
         res = await synthesizeEdgeNeuralSegment({
           text: segText,
@@ -766,21 +911,29 @@ export async function synthesizeRussianVoiceover(segments, outDir, rawOpts = {})
           voice,
           rate: segRate,
           pitch: segPitch,
+          contour: attempt === 1 ? segContour : '',
+          breakMs: segBreakMs,
+          allowBreaks: useSsmlExtras && attempt <= 2,
+          allowContour: useSsmlExtras && attempt === 1,
           serverUnixSec,
         });
         break;
       } catch (edgeErr) {
         lastEdgeErr = edgeErr;
-        if (attempt < 3) await new Promise((r) => setTimeout(r, 350 * attempt));
+        if (attempt < maxEdgeAttempts) await new Promise((r) => setTimeout(r, 350 * attempt));
       }
     }
     if (!res) {
+      const plainFallbackText = stripTtsMarkersForPlainText(rawSegText);
       try {
-        res = await synthesizeGoogleFallbackSegment({ text: segText, outMp3Path: mp3Path });
+        res = await synthesizeGoogleFallbackSegment({ text: plainFallbackText, outMp3Path: mp3Path });
       } catch {
-        res = synthesizeWinRtFallbackSegment({ text: segText, outMp3Path: mp3Path });
+        res = synthesizeWinRtFallbackSegment({ text: plainFallbackText, outMp3Path: mp3Path });
       }
       res.fallbackReason = lastEdgeErr?.message || 'edge_tts_failed';
+    }
+    if (segList.length > 1 && !options.connectFn) {
+      await new Promise((r) => setTimeout(r, 320));
     }
 
     const durationSec = probeAudioDurationSec(mp3Path);

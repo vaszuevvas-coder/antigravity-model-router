@@ -2,7 +2,8 @@
   "positive": [
     "Create an animated product promo MP4 video using HyperFrames HTML and paused GSAP timeline",
     "Build a Remotion React composition with useCurrentFrame and spring kinetic typography",
-    "Render a 1080x1920 vertical reels promo composition to MP4 via Remotion or HyperFrames"
+    "Render a 1080x1920 vertical reels promo composition to MP4 via Remotion or HyperFrames",
+    "Create a 20-second vertical YouTube Shorts video with animated captions, Russian voiceover stress/intonation, and non-repetitive 3D sound design"
   ],
   "negative": [
     "Write a C++ OpenFX 1.4 plugin bundle for DaVinci Resolve color grading",
