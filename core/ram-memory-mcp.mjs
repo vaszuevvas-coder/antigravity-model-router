@@ -6,6 +6,7 @@
  * and serves sub-millisecond RAM queries to hook-runner.mjs via 127.0.0.1.
  */
 
+import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, statSync, unlinkSync } from 'node:fs';
 import http from 'node:http';
@@ -49,7 +50,7 @@ import { buildProjectGraphPayload, buildFileSymbolGraphPayload, aggregateSemanti
 import { knowledgeHub } from './sqlite-knowledge-hub.mjs';
 import { runAutomatedGitBisect } from './runtime-wiretap.mjs';
 import { runSemanticMutationGuard } from './cpu-mutation-guard.mjs';
-import { redactSecretsInText } from './security-guard.mjs';
+import { checkFileSecurity, redactSecretsInText } from './security-guard.mjs';
 import { executeRamBatchQuery } from './ram/ram-batch-query.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -280,7 +281,7 @@ export function resolveDefaultWorkspace(explicitWs, targetRelFile = '') {
 }
 
 function writeDaemonRegistration() {
-  if (!ipcPort) return;
+  if (!ipcPort || daemonShuttingDown) return;
   try {
     const cacheDir = getCacheDir();
     const daemonInfoFile = getDaemonInfoFile();
@@ -623,7 +624,7 @@ function scheduleBackgroundGpuWarm(wsPath, delayMs = 200, { bypassCooldown = fal
 }
 
 function scheduleDebouncedFileReindex(wsAbsRoot, entry, targetEngine = engine, deferCount = 0) {
-  if (!wsAbsRoot || !entry?.relPath || !entry?.buf) return;
+  if (daemonShuttingDown || !wsAbsRoot || !entry?.relPath || !entry?.buf) return;
   try {
     const wsKey = normWsKey(wsAbsRoot);
     const relPath = entry.relPath;
@@ -641,8 +642,10 @@ function scheduleDebouncedFileReindex(wsAbsRoot, entry, targetEngine = engine, d
     }
 
     const scheduleTick = (delayMs, attempt) => {
+      if (daemonShuttingDown) return;
       const timer = setTimeout(async () => {
         debouncedReindexTimers.delete(key);
+        if (daemonShuttingDown) return;
         try {
           if ((isLocalChatActive() || activeChatIpcCount > 0) && attempt < 4) {
             scheduleTick(2000, attempt + 1);
@@ -689,18 +692,13 @@ function scheduleWarm(wsPath, targetEngine = engine) {
 }
 
 // --- Localhost Loopback IPC Bridge for hook-runner.mjs & sidecar ---
-function readHttpJson(req, res) {
+function readHttpJson(req, res, signal = null) {
   return new Promise((resolve) => {
     const chunks = [];
     let totalBytes = 0;
     let settled = false;
-    const finish = (val) => {
-      if (settled) return;
-      settled = true;
-      resolve(val);
-    };
 
-    req.on('data', (chunk) => {
+    const onData = (chunk) => {
       if (settled) return;
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
       totalBytes += buf.length;
@@ -714,8 +712,8 @@ function readHttpJson(req, res) {
         return;
       }
       chunks.push(buf);
-    });
-    req.on('end', () => {
+    };
+    const onEnd = () => {
       if (settled) return;
       try {
         const raw = chunks.length > 0 ? Buffer.concat(chunks, totalBytes).toString('utf8') : '';
@@ -724,8 +722,48 @@ function readHttpJson(req, res) {
       } catch {
         finish({});
       }
-    });
-    req.on('error', () => finish({}));
+    };
+    const onError = () => finish({});
+    const onAborted = () => finish({});
+    const onClose = () => {
+      if (!req.complete) finish({});
+    };
+    const onSignalAbort = () => finish({});
+
+    function cleanupListeners() {
+      const offFn = typeof req.off === 'function' ? req.off.bind(req) : req.removeListener?.bind(req);
+      if (offFn) {
+        offFn('data', onData);
+        offFn('end', onEnd);
+        offFn('error', onError);
+        offFn('aborted', onAborted);
+        offFn('close', onClose);
+      }
+      if (signal && typeof signal.removeEventListener === 'function') {
+        try { signal.removeEventListener('abort', onSignalAbort); } catch {}
+      }
+      chunks.length = 0;
+    }
+
+    function finish(val) {
+      if (settled) return;
+      settled = true;
+      cleanupListeners();
+      resolve(val);
+    }
+
+    if (signal?.aborted) {
+      finish({});
+      return;
+    }
+    if (signal && typeof signal.addEventListener === 'function') {
+      signal.addEventListener('abort', onSignalAbort, { once: true });
+    }
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
+    req.once('aborted', onAborted);
+    req.once('close', onClose);
   });
 }
 
@@ -1543,6 +1581,13 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
     const wsPath = resolveDefaultWorkspace(body?.wsPath);
     const fp = String(body?.filePath || '').trim();
     if (!fp) return { status: 200, body: { ok: false, available: false, diagnostics: [] } };
+    const sec = validateLspTargetPath(wsPath, fp, 'lsp_diagnostics');
+    if (!sec.allow) {
+      return {
+        status: 403,
+        body: { ok: false, available: false, blocked: true, category: sec.category, error: sec.reason, diagnostics: [] },
+      };
+    }
     const diagRes = await lspBridge.checkFileDiagnostics(wsPath, fp, body?.contentText, {
       timeoutMs: body?.timeoutMs || 150,
       waitFresh: body?.waitFresh !== false,
@@ -1622,8 +1667,16 @@ export async function handleIpcHttpRequest(req, res, opts = {}) {
       reqAbort.abort('ipc_client_disconnected');
     }
   };
+  const onReqAborted = () => {
+    if (!reqAbort.signal.aborted) {
+      reqAbort.abort('ipc_req_aborted');
+    }
+  };
   if (typeof res.on === 'function') {
     res.on('close', onResClose);
+  }
+  if (typeof req.on === 'function') {
+    req.on('aborted', onReqAborted);
   }
   const extSignal = opts.signal && typeof opts.signal.addEventListener === 'function' ? opts.signal : null;
   const onExtAbort = () => {
@@ -1646,7 +1699,7 @@ export async function handleIpcHttpRequest(req, res, opts = {}) {
   try {
     let body = {};
     if (req.method === 'POST') {
-      body = await readHttpJson(req, res);
+      body = await readHttpJson(req, res, reqAbort.signal);
       if (body === PAYLOAD_TOO_LARGE || reqAbort.signal.aborted) return;
     }
 
@@ -1659,6 +1712,11 @@ export async function handleIpcHttpRequest(req, res, opts = {}) {
       res.off('close', onResClose);
     } else if (typeof res.removeListener === 'function') {
       res.removeListener('close', onResClose);
+    }
+    if (typeof req.off === 'function') {
+      req.off('aborted', onReqAborted);
+    } else if (typeof req.removeListener === 'function') {
+      req.removeListener('aborted', onReqAborted);
     }
     if (extSignal) {
       try { extSignal.removeEventListener('abort', onExtAbort); } catch {}
@@ -1687,11 +1745,19 @@ ipcServer.on('error', (err) => {
 ipcServer.requestTimeout = 95000;
 
 function startIpcServer() {
+  if (daemonShuttingDown) return;
   const cacheDir = getCacheDir();
   if (!existsSync(cacheDir)) {
     mkdirSync(cacheDir, { recursive: true });
   }
   ipcServer.listen(0, '127.0.0.1', () => {
+    if (daemonShuttingDown) {
+      try {
+        ipcServer.closeAllConnections?.();
+        ipcServer.close();
+      } catch {}
+      return;
+    }
     const addr = ipcServer.address();
     if (addr && typeof addr === 'object') {
       ipcPort = addr.port;
@@ -1703,6 +1769,7 @@ function startIpcServer() {
           sentinel?.startDaemonLoop?.(engine, { intervalMs: 5000 });
         } else {
           void ensureSentinelLoaded().then((s) => {
+            if (daemonShuttingDown) return;
             try { s?.startDaemonLoop?.(engine, { intervalMs: 5000 }); } catch {}
           });
         }
@@ -1760,6 +1827,7 @@ export function cleanupDaemonFile(daemonInfoFile = getDaemonInfoFile()) {
   } catch {}
   try {
     engine.evict('all');
+    ipcServer.closeAllConnections?.();
     ipcServer.close();
   } catch {}
   return { remainingLiveCount };
@@ -1774,6 +1842,9 @@ export async function handleMcpDaemonExit({
   timeoutMs = 1800,
   closeAgents = true,
 } = {}) {
+  if (cleanupFn === cleanupDaemonFile) {
+    daemonShuttingDown = true;
+  }
   try {
     loadedSentinel?.stopDaemonLoop?.();
   } catch {}
@@ -2204,15 +2275,126 @@ export const MCP_TOOLS = [
   },
 ];
 
-function sendRpcMessage(msg) {
+const SELF_SCRIPT_PATH = fileURLToPath(import.meta.url);
+const ASYNC_JOB_MARKER = '__AMR_MCP_JOB_RESULT__:';
+
+function validateLspTargetPath(wsRoot, fileArg, toolName = 'lsp_diagnostics') {
+  const cleanFile = String(fileArg || '').trim();
+  if (!cleanFile) {
+    return { allow: false, category: 'invalid_path', reason: 'LSP error: filePath is required.' };
+  }
+  const sec = checkFileSecurity({
+    filePath: cleanFile,
+    workspaceRoot: wsRoot,
+    toolName,
+    enforceWorkspaceBoundary: true,
+  });
+  if (!sec.allow) {
+    return {
+      allow: false,
+      category: sec.category || 'security_blocked',
+      reason: sec.reason || `Access to '${cleanFile}' is blocked by security policy.`,
+    };
+  }
+  return { allow: true, category: 'clean', reason: '' };
+}
+
+function runMcpAsyncJobSubprocess(jobName, payload, overallTimeoutMs = 90_000) {
+  const timeoutBudgetMs = Math.max(250, Math.min(180_000, Number(overallTimeoutMs) || 90_000));
+  return new Promise((resolve) => {
+    let settled = false;
+    let stdoutBuf = '';
+    let stderrBuf = '';
+    let killTimer = null;
+    const child = spawn(process.execPath, [SELF_SCRIPT_PATH, '--mcp-async-job', jobName], {
+      cwd: PLUGIN_ROOT,
+      env: process.env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      if (killTimer) clearTimeout(killTimer);
+      resolve(res);
+    };
+
+    killTimer = setTimeout(() => {
+      try {
+        if (process.platform === 'win32' && child.pid) {
+          spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+        } else {
+          child.kill('SIGKILL');
+        }
+      } catch {}
+      finish({
+        ok: false,
+        timedOut: true,
+        error: `${jobName} exceeded overall timeout (${timeoutBudgetMs}ms)`,
+      });
+    }, timeoutBudgetMs);
+    if (typeof killTimer.unref === 'function') killTimer.unref();
+
+    child.stdout?.on('data', (chunk) => {
+      stdoutBuf += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk || '');
+      if (stdoutBuf.length > 2 * 1024 * 1024) stdoutBuf = stdoutBuf.slice(-2 * 1024 * 1024);
+    });
+    child.stderr?.on('data', (chunk) => {
+      stderrBuf += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk || '');
+      if (stderrBuf.length > 64 * 1024) stderrBuf = stderrBuf.slice(-64 * 1024);
+    });
+    child.on('error', (err) => {
+      finish({ ok: false, error: err?.message || `Failed to spawn ${jobName} worker` });
+    });
+    child.on('close', (code) => {
+      const idx = stdoutBuf.lastIndexOf(ASYNC_JOB_MARKER);
+      if (idx !== -1) {
+        const jsonPart = stdoutBuf.slice(idx + ASYNC_JOB_MARKER.length).trim().split(/\r?\n/)[0];
+        try {
+          const parsed = JSON.parse(jsonPart);
+          if (parsed && typeof parsed === 'object') {
+            finish(parsed);
+            return;
+          }
+        } catch {}
+      }
+      finish({
+        ok: false,
+        error: stderrBuf.trim() || `${jobName} exited with code ${code ?? 'unknown'} without result`,
+      });
+    });
+
+    try {
+      child.stdin?.end(JSON.stringify(payload || {}));
+    } catch {
+      try { child.stdin?.destroy(); } catch {}
+    }
+  });
+}
+
+function sendRpcMessage(msg, stream = process.stdout) {
+  if (!stream || stream.destroyed || stream.writableEnded || stream.writable === false) {
+    return false;
+  }
   const json = JSON.stringify(msg);
-  if (useContentLengthFraming) {
-    const byteLen = Buffer.byteLength(json, 'utf8');
-    process.stdout.write(`Content-Length: ${byteLen}\r\n\r\n${json}`);
-  } else {
-    process.stdout.write(`${json}\n`);
+  try {
+    if (useContentLengthFraming) {
+      const byteLen = Buffer.byteLength(json, 'utf8');
+      stream.write(`Content-Length: ${byteLen}\r\n\r\n${json}`);
+    } else {
+      stream.write(`${json}\n`);
+    }
+    return true;
+  } catch {
+    return false;
   }
 }
+
+export {
+  sendRpcMessage,
+  validateLspTargetPath,
+};
 
 export function formatSemanticSearchHeader(res = {}) {
   if (res?.mode === 'hybrid_gpu_cpu_rerank') {
@@ -2405,6 +2587,8 @@ export async function executeMcpTool(name, args = {}, opts = {}) {
     case 'lsp_diagnostics': {
       const fileArg = String(safeArgs.filePath || '').trim();
       if (!fileArg) return { text: 'LSP error: filePath is required.', isError: true };
+      const sec = validateLspTargetPath(wsRoot, fileArg, 'lsp_diagnostics');
+      if (!sec.allow) return { text: sec.reason, isError: true };
       const ws = activeEngine.getOrCreateWorkspace(wsRoot);
       const relCand = path.isAbsolute(fileArg) ? path.relative(wsRoot, fileArg).replace(/\\/g, '/') : fileArg.replace(/\\/g, '/');
       const entry = typeof activeEngine.resolveWorkspaceEntry === 'function'
@@ -2429,6 +2613,8 @@ export async function executeMcpTool(name, args = {}, opts = {}) {
     case 'lsp_references': {
       const fileArg = String(safeArgs.filePath || '').trim();
       if (!fileArg) return { text: 'LSP error: filePath is required.', isError: true };
+      const sec = validateLspTargetPath(wsRoot, fileArg, 'lsp_references');
+      if (!sec.allow) return { text: sec.reason, isError: true };
       const res = await lspBridge.queryReferencesAndHover(
         wsRoot,
         fileArg,
@@ -2449,6 +2635,8 @@ export async function executeMcpTool(name, args = {}, opts = {}) {
     case 'lsp_code_actions': {
       const fileArg = String(safeArgs.filePath || '').trim();
       if (!fileArg) return { text: 'LSP error: filePath is required.', isError: true };
+      const sec = validateLspTargetPath(wsRoot, fileArg, 'lsp_code_actions');
+      if (!sec.allow) return { text: sec.reason, isError: true };
       const res = await lspBridge.requestFastCodeActions(wsRoot, fileArg, {
         apply: Boolean(safeArgs.apply),
         timeoutMs: safeArgs.timeoutMs || 550,
@@ -2460,22 +2648,35 @@ export async function executeMcpTool(name, args = {}, opts = {}) {
       return { text: canonicalizeJson(res, 2), isError: false };
     }
     case 'git_bisect_auto': {
-      const res = runAutomatedGitBisect({
-        workspaceRoot: wsRoot,
-        goodRef: safeArgs.goodRef || '',
-        badRef: safeArgs.badRef || 'HEAD',
-        testCommand: safeArgs.testCommand || '',
-        timeoutMs: safeArgs.timeoutMs || 20000,
-      });
+      const stepTimeoutMs = safeArgs.timeoutMs || 20000;
+      const overallTimeoutMs = safeArgs.overallTimeoutMs || Math.min(120_000, Math.max(15_000, stepTimeoutMs * 4));
+      const res = await runMcpAsyncJobSubprocess(
+        'git_bisect_auto',
+        {
+          workspaceRoot: wsRoot,
+          goodRef: safeArgs.goodRef || '',
+          badRef: safeArgs.badRef || 'HEAD',
+          testCommand: safeArgs.testCommand || '',
+          timeoutMs: stepTimeoutMs,
+        },
+        overallTimeoutMs
+      );
       return { text: canonicalizeJson(res, 2), isError: !res.ok };
     }
     case 'mutation_guard_check': {
-      const res = runSemanticMutationGuard({
-        workspaceRoot: wsRoot,
-        filePath: safeArgs.filePath || '',
-        testFilePath: safeArgs.testFilePath || '',
-        maxMutants: safeArgs.maxMutants || 4,
-      });
+      const maxMutants = safeArgs.maxMutants || 4;
+      const overallTimeoutMs = safeArgs.overallTimeoutMs || Math.min(120_000, Math.max(20_000, maxMutants * 16_000));
+      const res = await runMcpAsyncJobSubprocess(
+        'mutation_guard_check',
+        {
+          workspaceRoot: wsRoot,
+          filePath: safeArgs.filePath || '',
+          testFilePath: safeArgs.testFilePath || '',
+          maxMutants,
+          timeoutMs: safeArgs.timeoutMs,
+        },
+        overallTimeoutMs
+      );
       return { text: canonicalizeJson(res, 2), isError: !res.ok };
     }
     case 'ram_graph_query': {
@@ -2738,38 +2939,95 @@ const isMainEntry = (() => {
 })();
 
 if (isMainEntry) {
-  startIpcServer();
+  const asyncJobIdx = process.argv.indexOf('--mcp-async-job');
+  if (asyncJobIdx !== -1 && process.argv[asyncJobIdx + 1]) {
+    const jobName = process.argv[asyncJobIdx + 1];
+    const chunks = [];
+    process.stdin.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(String(c || ''), 'utf8')));
+    process.stdin.on('end', () => {
+      let out = { ok: false, error: `Unknown async job: ${jobName}` };
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8').trim();
+        const payload = raw ? JSON.parse(raw) : {};
+        if (jobName === 'git_bisect_auto') {
+          out = runAutomatedGitBisect(payload);
+        } else if (jobName === 'mutation_guard_check') {
+          out = runSemanticMutationGuard(payload);
+        }
+      } catch (err) {
+        out = { ok: false, error: err?.message || String(err) };
+      }
+      try {
+        process.stdout.write(`\n${ASYNC_JOB_MARKER}${JSON.stringify(out)}\n`);
+      } catch {}
+      process.exit(0);
+    });
+    process.stdin.on('error', () => process.exit(1));
+  } else {
+    startIpcServer();
 
-  let mcpShutdownPromise = null;
-  const triggerMcpGracefulExit = () => {
-    if (mcpShutdownPromise) return mcpShutdownPromise;
-    mcpShutdownPromise = handleMcpDaemonExit()
-      .catch(() => {})
-      .finally(() => {
-        process.exit(0);
-      });
-    return mcpShutdownPromise;
-  };
+    let mcpShutdownPromise = null;
+    const triggerMcpGracefulExit = (exitCode = 0) => {
+      if (mcpShutdownPromise) return mcpShutdownPromise;
+      mcpShutdownPromise = handleMcpDaemonExit()
+        .catch(() => {})
+        .finally(() => {
+          process.exit(exitCode);
+        });
+      return mcpShutdownPromise;
+    };
 
-  process.stdin.on('data', (chunk) => {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    if (inputBuf.length + buf.length > MAX_STDIO_BUFFER_BYTES) {
-      inputBuf = Buffer.alloc(0);
-      return;
-    }
-    inputBuf = Buffer.concat([inputBuf, buf]);
-    drainInputBuffer();
-  });
+    process.stdout.on('error', (err) => {
+      if (err?.code === 'EPIPE' || err?.code === 'ERR_STREAM_DESTROYED') {
+        void triggerMcpGracefulExit(0);
+        return;
+      }
+      try {
+        process.stderr.write(`[ram-memory-mcp] stdout error: ${err?.code || err?.message || err}\n`);
+      } catch {}
+    });
+    process.stdin.on('error', () => void triggerMcpGracefulExit(0));
+    process.on('uncaughtException', (err) => {
+      if (err?.code === 'EPIPE' || err?.code === 'ERR_STREAM_DESTROYED') {
+        void triggerMcpGracefulExit(0);
+        return;
+      }
+      try {
+        process.stderr.write(`[ram-memory-mcp] uncaughtException: ${err?.stack || err?.message || err}\n`);
+      } catch {}
+      void triggerMcpGracefulExit(1);
+    });
+    process.on('unhandledRejection', (reason) => {
+      const code = reason && typeof reason === 'object' ? reason.code : '';
+      if (code === 'EPIPE' || code === 'ERR_STREAM_DESTROYED') {
+        void triggerMcpGracefulExit(0);
+        return;
+      }
+      try {
+        process.stderr.write(`[ram-memory-mcp] unhandledRejection: ${reason?.stack || reason?.message || reason}\n`);
+      } catch {}
+    });
 
-  process.stdin.on('end', () => void triggerMcpGracefulExit());
-  process.stdin.on('close', () => void triggerMcpGracefulExit());
-  process.on('SIGINT', () => void triggerMcpGracefulExit());
-  process.on('SIGTERM', () => void triggerMcpGracefulExit());
-  process.on('SIGHUP', () => void triggerMcpGracefulExit());
-  process.on('SIGBREAK', () => void triggerMcpGracefulExit());
-  process.once('exit', () => {
-    try {
-      loadedSentinel?.stopDaemonLoop?.();
-    } catch {}
-  });
+    process.stdin.on('data', (chunk) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      if (inputBuf.length + buf.length > MAX_STDIO_BUFFER_BYTES) {
+        inputBuf = Buffer.alloc(0);
+        return;
+      }
+      inputBuf = Buffer.concat([inputBuf, buf]);
+      drainInputBuffer();
+    });
+
+    process.stdin.on('end', () => void triggerMcpGracefulExit(0));
+    process.stdin.on('close', () => void triggerMcpGracefulExit(0));
+    process.on('SIGINT', () => void triggerMcpGracefulExit(0));
+    process.on('SIGTERM', () => void triggerMcpGracefulExit(0));
+    process.on('SIGHUP', () => void triggerMcpGracefulExit(0));
+    process.on('SIGBREAK', () => void triggerMcpGracefulExit(0));
+    process.once('exit', () => {
+      try {
+        loadedSentinel?.stopDaemonLoop?.();
+      } catch {}
+    });
+  }
 }

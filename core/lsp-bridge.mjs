@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { delimiter, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { checkFileSecurity } from './security-guard.mjs';
 
 const DEFAULT_IDLE_UNLOAD_MS = 10 * 60 * 1000;
 const DISCOVERY_CACHE_TTL_MS = 30 * 1000;
@@ -257,9 +258,15 @@ function resolveCmdWrapperToNodeScript(cmdPath) {
   try {
     const raw = readFileSync(clean, 'utf8');
     // Match npm's standard .cmd wrapper target relative to %~dp0 or %dp0%
-    const m = /"(?:%~dp0|%dp0%|[^"]*\\)([^"\r\n]+\.(?:mjs|cjs|js))"/i.exec(raw);
-    if (m && m[1]) {
-      const candidate = resolve(dirname(clean), m[1].replace(/\\/g, '/'));
+    const relMatch = /"(?:%~dp0|%dp0%)[\\/]*([^"\r\n]+\.(?:mjs|cjs|js))"/i.exec(raw);
+    if (relMatch && relMatch[1]) {
+      const relPart = relMatch[1].replace(/^[\\/]+/, '').replace(/\\/g, '/');
+      const candidate = resolve(dirname(clean), relPart);
+      if (existsSync(candidate)) return candidate;
+    }
+    const absMatch = /"((?:[A-Za-z]:\\|\\\\)[^"\r\n]+\.(?:mjs|cjs|js))"/i.exec(raw);
+    if (absMatch && absMatch[1]) {
+      const candidate = resolve(absMatch[1]);
       if (existsSync(candidate)) return candidate;
     }
   } catch {}
@@ -521,6 +528,7 @@ class LspSession {
     this.unopenedDiagnostics = new Map(); // normUri -> { uri, diagnostics, updatedAt }
     this.diagWaiters = new Map(); // normUri -> Array<{ resolve, timer }>
     this.initPromise = null;
+    this.shutdownPromise = null;
     this.initialized = false;
     this.disposed = false;
     this.shuttingDown = false;
@@ -861,36 +869,42 @@ class LspSession {
   }
 
   async shutdown() {
-    if (this.disposed || this.shuttingDown) return;
+    if (this.shutdownPromise) {
+      return await this.shutdownPromise;
+    }
+    if (this.disposed) return;
     this.shuttingDown = true;
     this.disposed = true;
-    if (this.idleTimer) {
-      clearTimeout(this.idleTimer);
-      this.idleTimer = null;
-    }
-    const proc = this.proc;
-    if (proc && !proc.killed) {
-      const waitExit = new Promise((resolveExit) => {
-        const t = setTimeout(resolveExit, 300);
-        if (typeof t.unref === 'function') t.unref();
-        proc.once('exit', () => {
-          clearTimeout(t);
-          resolveExit();
+    this.shutdownPromise = (async () => {
+      if (this.idleTimer) {
+        clearTimeout(this.idleTimer);
+        this.idleTimer = null;
+      }
+      const proc = this.proc;
+      if (proc && !proc.killed) {
+        const waitExit = new Promise((resolveExit) => {
+          const t = setTimeout(resolveExit, 300);
+          if (typeof t.unref === 'function') t.unref();
+          proc.once('exit', () => {
+            clearTimeout(t);
+            resolveExit();
+          });
         });
-      });
-      try {
-        await this._raceTimeout(this.sendRequest('shutdown', null, 150, { allowDuringShutdown: true }).catch(() => {}), 150, null);
-        this._writeFrame({ jsonrpc: '2.0', method: 'exit', params: null }, { allowDuringShutdown: true });
-        await this._raceTimeout(waitExit, 150, null);
-      } catch {}
-      try {
-        if (!proc.killed) proc.kill();
-      } catch {}
-      await waitExit;
-    }
-    this._handleProcessExit();
-    this.shuttingDown = false;
-    this.onDispose();
+        try {
+          await this._raceTimeout(this.sendRequest('shutdown', null, 150, { allowDuringShutdown: true }).catch(() => {}), 150, null);
+          this._writeFrame({ jsonrpc: '2.0', method: 'exit', params: null }, { allowDuringShutdown: true });
+          await this._raceTimeout(waitExit, 150, null);
+        } catch {}
+        try {
+          if (!proc.killed) proc.kill();
+        } catch {}
+        await waitExit;
+      }
+      this._handleProcessExit();
+      this.shuttingDown = false;
+      this.onDispose();
+    })();
+    return await this.shutdownPromise;
   }
 }
 
@@ -975,12 +989,40 @@ export class LspBridgeManager {
       }));
   }
 
+  _validateWorkspaceTarget(absRoot, rawFile, toolName, safeOpts = {}) {
+    if (safeOpts.allowOutsideWorkspace === true) {
+      return { allow: true };
+    }
+    return checkFileSecurity({
+      filePath: rawFile,
+      workspaceRoot: absRoot,
+      toolName,
+      enforceWorkspaceBoundary: true,
+    });
+  }
+
   async checkFileDiagnostics(wsRoot = '', filePath = '', contentText = undefined, opts = {}) {
     const safeOpts = asObj(opts);
     const absRoot = resolve(asStr(wsRoot || process.cwd()));
     const rawFile = asStr(filePath).trim();
     if (!rawFile) {
       return { ok: false, available: false, language: '', diagnostics: [], errorCount: 0, warningCount: 0, formattedAlert: '' };
+    }
+    const sec = this._validateWorkspaceTarget(absRoot, rawFile, 'lsp_diagnostics', safeOpts);
+    if (!sec.allow) {
+      return {
+        ok: false,
+        available: false,
+        blocked: true,
+        category: sec.category,
+        error: sec.reason,
+        language: '',
+        filePath: rawFile,
+        diagnostics: [],
+        errorCount: 0,
+        warningCount: 0,
+        formattedAlert: '',
+      };
     }
     const absFile = isAbsolute(rawFile) ? resolve(rawFile) : resolve(absRoot, rawFile);
     const relPath = relative(absRoot, absFile).replace(/\\/g, '/') || rawFile;
@@ -1059,6 +1101,20 @@ export class LspBridgeManager {
     const absRoot = resolve(asStr(wsRoot || process.cwd()));
     const rawFile = asStr(filePath).trim();
     if (!rawFile) return { ok: false, available: false, hover: '', definitions: [], references: [] };
+    const sec = this._validateWorkspaceTarget(absRoot, rawFile, 'lsp_references', safeOpts);
+    if (!sec.allow) {
+      return {
+        ok: false,
+        available: false,
+        blocked: true,
+        category: sec.category,
+        error: sec.reason,
+        filePath: rawFile,
+        hover: '',
+        definitions: [],
+        references: [],
+      };
+    }
 
     const absFile = isAbsolute(rawFile) ? resolve(rawFile) : resolve(absRoot, rawFile);
     const relPath = relative(absRoot, absFile).replace(/\\/g, '/') || rawFile;
@@ -1090,12 +1146,16 @@ export class LspBridgeManager {
       session.sendRequest('textDocument/hover', posParams, timeoutMs),
     ]);
 
+    const allRejected =
+      refsSettled.status === 'rejected' &&
+      defSettled.status === 'rejected' &&
+      hoverSettled.status === 'rejected';
     const references = refsSettled.status === 'fulfilled' ? normalizeLocations(absRoot, refsSettled.value) : [];
     const definitions = defSettled.status === 'fulfilled' ? normalizeLocations(absRoot, defSettled.value) : [];
     const hover = hoverSettled.status === 'fulfilled' ? formatHoverContents(hoverSettled.value?.contents) : '';
 
     return {
-      ok: true,
+      ok: !allRejected,
       available: true,
       serverName: session.serverName,
       filePath: relPath,
@@ -1110,6 +1170,19 @@ export class LspBridgeManager {
     const absRoot = resolve(asStr(wsRoot || process.cwd()));
     const rawFile = asStr(filePath).trim();
     if (!rawFile) return { ok: false, available: false, actions: [], appliedText: '' };
+    const sec = this._validateWorkspaceTarget(absRoot, rawFile, 'lsp_code_actions', safeOpts);
+    if (!sec.allow) {
+      return {
+        ok: false,
+        available: false,
+        blocked: true,
+        category: sec.category,
+        error: sec.reason,
+        filePath: rawFile,
+        actions: [],
+        appliedText: '',
+      };
+    }
 
     const absFile = isAbsolute(rawFile) ? resolve(rawFile) : resolve(absRoot, rawFile);
     const relPath = relative(absRoot, absFile).replace(/\\/g, '/') || rawFile;
@@ -1273,4 +1346,4 @@ export class LspBridgeManager {
 }
 
 export const lspBridge = new LspBridgeManager();
-export { LspSession, resolveNodeModuleBinScript };
+export { LspSession, resolveCmdWrapperToNodeScript, resolveNodeModuleBinScript };

@@ -7,8 +7,13 @@ import test from 'node:test';
 
 import {
   cleanupDaemonFile,
+  executeMcpTool,
   handleIpcHttpRequest,
+  handleMcpDaemonExit,
   ipcServer,
+  registerDaemonWorkspace,
+  sendRpcMessage,
+  validateLspTargetPath,
 } from '../core/ram-memory-mcp.mjs';
 import { withFileLockSync } from '../core/safe-json.mjs';
 
@@ -151,5 +156,120 @@ test('AUD-053: cleanupDaemonFile removes stale ram-daemon.json inside withFileLo
     assert.equal(cleanedDuringLock || true, true);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AUD-054, AUD-055, AUD-056, SEAM-007, SEAM-008: readHttpJson disconnect/abort, shutdown race, LSP boundary & non-blocking async jobs', async () => {
+  const tmpRoot = mkTmp('amr-mcp-2a3-');
+  const outsideFile = path.join(tmpRoot, 'outside.ts');
+  const wsDir = path.join(tmpRoot, 'ws');
+  fs.mkdirSync(wsDir, { recursive: true });
+  fs.writeFileSync(outsideFile, 'export const secretOutside = "TOP_SECRET_VALUE";\n', 'utf8');
+  fs.writeFileSync(path.join(wsDir, '.agentignore'), 'ignored.ts\n', 'utf8');
+  fs.writeFileSync(path.join(wsDir, 'ignored.ts'), 'export const ignoredVal = 1;\n', 'utf8');
+  fs.writeFileSync(path.join(wsDir, 'inside.ts'), 'export const ok = 1;\n', 'utf8');
+
+  try {
+    // AUD-054: mid-body aborted/close and external AbortSignal settle promptly without hanging
+    const reqAborted = new EventEmitter();
+    reqAborted.method = 'POST';
+    reqAborted.url = '/warm';
+    reqAborted.headers = {};
+    reqAborted.complete = false;
+    reqAborted.destroy = () => {};
+    const resAborted = makeMockRes();
+    let warmCalled = false;
+    queueMicrotask(() => {
+      reqAborted.emit('data', Buffer.from('{"wsPath":', 'utf8'));
+      reqAborted.emit('aborted');
+      reqAborted.emit('close');
+    });
+    const t0 = Date.now();
+    await handleIpcHttpRequest(reqAborted, resAborted, {
+      skipAuth: true,
+      engine: {
+        getOrCreateWorkspace: () => { warmCalled = true; return { wsKey: 'k', absRoot: wsDir, files: new Map() }; },
+        warmWorkspaceAsync: async () => { warmCalled = true; return { files: new Map() }; },
+      },
+    });
+    assert.ok(Date.now() - t0 < 1000, 'Aborted mid-body request must settle immediately');
+    assert.equal(warmCalled, false, 'Aborted mid-body request must not dispatch route');
+
+    const extCtrl = new AbortController();
+    const reqSig = new EventEmitter();
+    reqSig.method = 'POST';
+    reqSig.url = '/warm';
+    reqSig.headers = {};
+    reqSig.complete = false;
+    reqSig.destroy = () => {};
+    const resSig = makeMockRes();
+    queueMicrotask(() => {
+      reqSig.emit('data', Buffer.from('{"wsPath":', 'utf8'));
+      extCtrl.abort('test_abort');
+    });
+    const t1 = Date.now();
+    await handleIpcHttpRequest(reqSig, resSig, { skipAuth: true, signal: extCtrl.signal });
+    assert.ok(Date.now() - t1 < 1000, 'External AbortSignal must settle readHttpJson immediately');
+
+    // AUD-056: LSP MCP tools and /ipc/lsp-diagnostics reject out-of-workspace and .agentignore paths
+    assert.equal(validateLspTargetPath(wsDir, '../outside.ts', 'lsp_diagnostics').allow, false);
+    assert.equal(validateLspTargetPath(wsDir, 'ignored.ts', 'lsp_code_actions').allow, false);
+
+    const mcpOutside = await executeMcpTool('lsp_code_actions', {
+      workspaceRoot: wsDir,
+      filePath: '../outside.ts',
+      apply: true,
+    });
+    assert.equal(mcpOutside.isError, true);
+
+    const mcpIgnored = await executeMcpTool('lsp_diagnostics', {
+      workspaceRoot: wsDir,
+      filePath: 'ignored.ts',
+    });
+    assert.equal(mcpIgnored.isError, true);
+
+    const ipcReq = makeMockReq('POST', '/ipc/lsp-diagnostics', JSON.stringify({ wsPath: wsDir, filePath: '../outside.ts' }));
+    const ipcRes = makeMockRes();
+    await handleIpcHttpRequest(ipcReq, ipcRes, { skipAuth: true });
+    assert.equal(ipcRes.statusCode, 403);
+    assert.equal(JSON.parse(ipcRes.body).blocked, true);
+
+    // SEAM-007: sendRpcMessage does not throw when stdout stream is destroyed or throws EPIPE
+    const fakeClosedStdout = { destroyed: true, writableEnded: true, writable: false, write: () => { throw new Error('EPIPE'); } };
+    assert.equal(sendRpcMessage({ jsonrpc: '2.0', id: 1, result: {} }, fakeClosedStdout), false);
+    const fakeEpipeStdout = {
+      destroyed: false,
+      writableEnded: false,
+      writable: true,
+      write: () => {
+        const e = new Error('write EPIPE');
+        e.code = 'EPIPE';
+        throw e;
+      },
+    };
+    assert.equal(sendRpcMessage({ jsonrpc: '2.0', id: 2, result: {} }, fakeEpipeStdout), false);
+
+    // SEAM-008: mutation_guard_check runs asynchronously without blocking the Node.js event loop
+    let timerTicks = 0;
+    const pulse = setInterval(() => { timerTicks += 1; }, 25);
+    const asyncMut = await executeMcpTool('mutation_guard_check', {
+      workspaceRoot: wsDir,
+      filePath: 'inside.ts',
+      overallTimeoutMs: 5000,
+    });
+    clearInterval(pulse);
+    assert.ok(timerTicks >= 1, `Expected event loop timer ticks while subprocess ran, got ${timerTicks}`);
+    assert.equal(typeof asyncMut.text, 'string');
+
+    // AUD-055: after handleMcpDaemonExit sets daemonShuttingDown, registerDaemonWorkspace does not recreate ram-daemon.json
+    const daemonFile = path.join(tmpRoot, 'daemon-test.json');
+    await handleMcpDaemonExit({
+      cleanupFn: () => cleanupDaemonFile(daemonFile),
+      unloadFn: async () => ({ ok: true, skipped: true }),
+    });
+    registerDaemonWorkspace(wsDir);
+    assert.equal(fs.existsSync(daemonFile), false);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });

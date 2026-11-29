@@ -505,3 +505,105 @@ test('5. AUD-253/254/255/257 regressions: waiter cleanup on timeout, shutdown/ex
     fs.rmSync(tmpWs, { recursive: true, force: true });
   }
 });
+
+test('AUD-166, AUD-167, SEAM-006, AUD-168, AUD-169: .cmd relative resolution, workspace boundaries, concurrent shutdown & all-rejected queryReferencesAndHover', async () => {
+  const { resolveCmdWrapperToNodeScript, LspBridgeManager } = await import('../core/lsp-bridge.mjs');
+  const tmpRoot = makeTempDir('amr-lsp-2a3-');
+  const wsDir = path.join(tmpRoot, 'ws');
+  fs.mkdirSync(path.join(wsDir, 'node_modules', 'pkg', 'bin'), { recursive: true });
+  fs.writeFileSync(path.join(wsDir, '.agentignore'), 'secret.ts\n', 'utf8');
+  fs.writeFileSync(path.join(wsDir, 'secret.ts'), 'export const s = 1;\n', 'utf8');
+  fs.writeFileSync(path.join(wsDir, 'app.ts'), 'export const a = 1;\n', 'utf8');
+  const outsideTs = path.join(tmpRoot, 'outside.ts');
+  fs.writeFileSync(outsideTs, 'export const outSecret = 99;\n', 'utf8');
+
+  try {
+    // AUD-166: .cmd wrapper resolves relative %dp0%\node_modules\... from shim directory, not drive root
+    const targetCli = path.join(wsDir, 'node_modules', 'pkg', 'bin', 'cli.mjs');
+    fs.writeFileSync(targetCli, 'console.log("ok");\n', 'utf8');
+    const shimCmd = path.join(wsDir, 'mock-lsp.cmd');
+    fs.writeFileSync(shimCmd, '@ECHO off\r\n"%dp0%\\node_modules\\pkg\\bin\\cli.mjs" %*\r\n', 'utf8');
+    assert.equal(
+      path.resolve(resolveCmdWrapperToNodeScript(shimCmd)).toLowerCase(),
+      path.resolve(targetCli).toLowerCase()
+    );
+
+    // AUD-167 & SEAM-006: block traversal, outside absolute paths, and .agentignore
+    const mgr = new LspBridgeManager({
+      serverCmdOverride: { tsserver: { serverName: 'mock-ts', command: 'mock-ts', args: [] } },
+      spawnFn: () => {
+        throw new Error('spawn must NOT be called for blocked targets');
+      },
+    });
+    const dOut = await mgr.checkFileDiagnostics(wsDir, '../outside.ts');
+    assert.equal(dOut.ok, false);
+    assert.equal(dOut.blocked, true);
+    const rIgnore = await mgr.queryReferencesAndHover(wsDir, 'secret.ts', 1, 0);
+    assert.equal(rIgnore.ok, false);
+    assert.equal(rIgnore.blocked, true);
+    const cOut = await mgr.requestFastCodeActions(wsDir, outsideTs, { apply: true });
+    assert.equal(cOut.ok, false);
+    assert.equal(cOut.blocked, true);
+    assert.equal(cOut.appliedText, '');
+
+    // AUD-168 & AUD-169: concurrent shutdown() awaits termination & all-rejected queryReferencesAndHover returns ok:false
+    let exitEmitted = false;
+    const mgrLive = new LspBridgeManager({
+      serverCmdOverride: { tsserver: { serverName: 'mock-ts', command: 'mock-ts', args: [] } },
+      spawnFn: () => {
+        const proc = new EventEmitter();
+        proc.killed = false;
+        proc.stdin = {
+          destroyed: false,
+          write: (chunk) => {
+            const text = String(chunk || '');
+            for (const line of text.split(/\r?\n/)) {
+              if (!line.startsWith('{')) continue;
+              const msg = JSON.parse(line);
+              if (msg.method === 'initialize') {
+                const body = JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { capabilities: {} } });
+                proc.stdout.emit('data', Buffer.from(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`));
+              } else if (
+                msg.method === 'textDocument/references' ||
+                msg.method === 'textDocument/definition' ||
+                msg.method === 'textDocument/hover'
+              ) {
+                const body = JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: 'boom' } });
+                proc.stdout.emit('data', Buffer.from(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`));
+              } else if (msg.method === 'shutdown') {
+                const body = JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: null });
+                proc.stdout.emit('data', Buffer.from(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`));
+                setTimeout(() => {
+                  exitEmitted = true;
+                  proc.killed = true;
+                  proc.emit('exit', 0);
+                }, 40);
+              }
+            }
+            return true;
+          },
+          destroy() {},
+        };
+        proc.stdout = new EventEmitter();
+        proc.stderr = new EventEmitter();
+        proc.kill = () => {
+          exitEmitted = true;
+          proc.killed = true;
+          proc.emit('exit', 0);
+        };
+        return proc;
+      },
+    });
+
+    const refsFail = await mgrLive.queryReferencesAndHover(wsDir, 'app.ts', 1, 0, { timeoutMs: 200 });
+    assert.equal(refsFail.ok, false, 'All 3 rejected LSP requests must return ok:false');
+
+    const session = Array.from(mgrLive.sessions.values())[0];
+    const p1 = session.shutdown();
+    const p2 = session.shutdown();
+    await Promise.all([p1, p2]);
+    assert.equal(exitEmitted, true, 'Concurrent shutdown() must wait until process exit completes');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
