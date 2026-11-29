@@ -4,16 +4,31 @@
   с локальным OpenAI-совместимым API (http://127.0.0.1:7077) для видео-скриптов репозитория.
 #>
 param(
-  [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'HiggsAudioV3Studio'),
+  [string]$InstallDir = 'D:\HiggsAudioV3Studio',
   [string]$ReleaseTag = 'v0.3.0',
+  [string]$ModelId = 'higgs-q8_0',
   [string]$ApiUrl = 'http://127.0.0.1:7077',
+  [int]$Port = 7077,
   [switch]$InstallOnly,
+  [switch]$DownloadAssets,
+  [switch]$SetupServer,
+  [switch]$StartServer,
+  [switch]$Foreground,
+  [switch]$StopServer,
   [switch]$CheckApi,
   [switch]$Launch
 )
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+
+$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$ServerScript = Join-Path $ScriptDir 'higgs-studio-server.py'
+$VenvDir = Join-Path $InstallDir '.venv'
+$PidFile = Join-Path $InstallDir 'higgs-server.pid'
+$LogOut = Join-Path $InstallDir 'higgs-server.out.log'
+$LogErr = Join-Path $InstallDir 'higgs-server.err.log'
+$ManifestUrl = 'https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/main/manifest.json'
 
 function Show-GpuProfile {
   try {
@@ -50,6 +65,55 @@ function Test-HiggsStudioApi {
   }
 }
 
+function Invoke-ResumableDownload {
+  param(
+    [string]$Url,
+    [string]$OutFile,
+    [string]$ExpectedSha256 = ''
+  )
+  $parentDir = Split-Path -Parent $OutFile
+  New-Item -ItemType Directory -Force -Path $parentDir | Out-Null
+
+  if ((Test-Path $OutFile) -and $ExpectedSha256) {
+    $actual = (Get-FileHash -Path $OutFile -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -eq $ExpectedSha256.ToLowerInvariant()) {
+      Write-Host "  [OK] $(Split-Path -Leaf $OutFile) (SHA-256 совпал)" -ForegroundColor DarkGreen
+      return
+    }
+  }
+
+  Write-Host "  [DL] $(Split-Path -Leaf $OutFile) ..." -ForegroundColor Cyan
+  & curl.exe -fL --retry 4 --retry-delay 2 -C - -o $OutFile $Url
+  if ($LASTEXITCODE -ne 0) {
+    & curl.exe -fL --retry 4 --retry-delay 2 -o $OutFile $Url
+    if ($LASTEXITCODE -ne 0) {
+      throw "Ошибка скачивания $Url (exit $LASTEXITCODE)"
+    }
+  }
+
+  if ($ExpectedSha256) {
+    $actual = (Get-FileHash -Path $OutFile -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -ne $ExpectedSha256.ToLowerInvariant()) {
+      throw "SHA-256 не совпал для $OutFile (ожидалось $ExpectedSha256, получено $actual)"
+    }
+    Write-Host "  [OK] $(Split-Path -Leaf $OutFile) проверен" -ForegroundColor Green
+  }
+}
+
+if ($StopServer) {
+  if (Test-Path $PidFile) {
+    $savedPid = (Get-Content $PidFile -ErrorAction SilentlyContinue | Select-Object -First 1).Trim()
+    if ($savedPid -match '^\d+$') {
+      Stop-Process -Id ([int]$savedPid) -Force -ErrorAction SilentlyContinue
+      Write-Host "[Server] Остановлен процесс PID=$savedPid" -ForegroundColor Yellow
+    }
+    Remove-Item $PidFile -Force -ErrorAction SilentlyContinue
+  } else {
+    Write-Host "[Server] PID-файл не найден ($PidFile)" -ForegroundColor DarkGray
+  }
+  exit 0
+}
+
 if ($CheckApi) {
   Show-GpuProfile
   $ok = Test-HiggsStudioApi -BaseUrl $ApiUrl
@@ -57,6 +121,13 @@ if ($CheckApi) {
 }
 
 Show-GpuProfile
+
+# Clean up any leftover C:\Users\...\AppData\Local\HiggsAudioV3Studio when installing to D:\
+$legacyDir = Join-Path $env:LOCALAPPDATA 'HiggsAudioV3Studio'
+if (($InstallDir -ne $legacyDir) -and (Test-Path $legacyDir)) {
+  Write-Host "[Clean] Удаляю старую копию с диска C ($legacyDir) ..." -ForegroundColor DarkYellow
+  Remove-Item -Path $legacyDir -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 $assetName = "Higgs.Audio.v3.Studio.$($ReleaseTag.TrimStart('v')).Portable.zip"
 $downloadUrl = "https://github.com/Saganaki22/Higgs-Audio-v3-Studio/releases/download/$ReleaseTag/$assetName"
@@ -67,9 +138,9 @@ $existingExe = Get-ChildItem -Path $InstallDir -Filter '*.exe' -Recurse -ErrorAc
   Select-Object -First 1
 
 if (-not $existingExe) {
-  $zipPath = Join-Path $env:TEMP $assetName
+  $zipPath = Join-Path $InstallDir $assetName
   Write-Host "[Download] Скачиваю $downloadUrl ..." -ForegroundColor Cyan
-  Invoke-WebRequest -Uri $downloadUrl -OutFile $zipPath -UseBasicParsing
+  Invoke-ResumableDownload -Url $downloadUrl -OutFile $zipPath
   Write-Host "[Extract] Распаковываю в $InstallDir ..." -ForegroundColor Cyan
   Expand-Archive -Path $zipPath -DestinationPath $InstallDir -Force
   Remove-Item -Path $zipPath -Force -ErrorAction SilentlyContinue
@@ -84,19 +155,101 @@ if (-not $existingExe) {
   throw "Не найден исполняемый файл Higgs Audio v3 Studio после распаковки в $InstallDir"
 }
 
-Write-Host ""
-Write-Host "=== Готово к запуску Higgs Audio v3 (4B) ===" -ForegroundColor Green
-Write-Host "Путь к приложению: $($existingExe.FullName)"
-Write-Host ""
-Write-Host "Что сделать 1 раз в окне Higgs Audio v3 Studio:" -ForegroundColor Cyan
-Write-Host "  1) Нажми 'Download Engine DLLs' (CUDA 13 движок C++)."
-Write-Host "  2) Скачай модель 'higgs-q8_0' (или 'higgs-q6_k') -> нажми 'Load Engine' и 'Load Model'."
-Write-Host "  3) Открой вкладку 'API' -> запусти локальный сервер на порту 7077 и скопируй ключ:"
-Write-Host '     $env:HIGGS_API_KEY = "<ключ из вкладки API>"' -ForegroundColor White
-Write-Host "     (по желанию для клонирования своего голоса: `$env:HIGGS_REF_AUDIO = 'C:\path\voice.wav')" -ForegroundColor DarkGray
-Write-Host ""
-Write-Host "После этого node scripts/render-showcase-8m-ru.mjs и node scripts/render-shorts-ru.mjs"
-Write-Host "автоматически будут озвучивать всё локально через Higgs Audio v3 без лимитов!" -ForegroundColor Green
+$StudioRoot = $existingExe.DirectoryName
+$EngineDir = Join-Path $StudioRoot 'resources\engine'
+$ModelsRoot = Join-Path $StudioRoot 'models'
+$TargetModelDir = Join-Path $ModelsRoot $ModelId
+
+if ($DownloadAssets) {
+  Write-Host "[Manifest] Загружаю манифест весов и движка..." -ForegroundColor Cyan
+  $manifest = Invoke-RestMethod -Uri $ManifestUrl -TimeoutSec 20
+  $baseUrl = $manifest.base_url.TrimEnd('/')
+
+  Write-Host "[Engine] Скачиваю CUDA 13 DLL-движок в $EngineDir ..." -ForegroundColor Cyan
+  foreach ($f in $manifest.engine.package_files) {
+    $fileUrl = "$baseUrl/$($f.file)"
+    $destPath = Join-Path $EngineDir $f.filename
+    Invoke-ResumableDownload -Url $fileUrl -OutFile $destPath -ExpectedSha256 $f.sha256
+  }
+
+  $modelSpec = $manifest.models | Where-Object { $_.id -eq $ModelId } | Select-Object -First 1
+  if (-not $modelSpec) {
+    throw "Модель '$ModelId' не найдена в manifest.json"
+  }
+  Write-Host "[Model] Скачиваю модель $($modelSpec.name) в $TargetModelDir ..." -ForegroundColor Cyan
+  foreach ($f in $modelSpec.package_files) {
+    $fileUrl = "$baseUrl/$($f.file)"
+    $destPath = Join-Path $TargetModelDir $f.filename
+    Invoke-ResumableDownload -Url $fileUrl -OutFile $destPath -ExpectedSha256 $f.sha256
+  }
+}
+
+if ($SetupServer -or $StartServer) {
+  $uvCache = Join-Path $InstallDir '.uv-cache'
+  New-Item -ItemType Directory -Force -Path $uvCache | Out-Null
+  $env:UV_CACHE_DIR = $uvCache
+  $VenvPy = Join-Path $VenvDir 'Scripts\python.exe'
+  if (-not (Test-Path $VenvPy)) {
+    Write-Host "[uv] Создаю изолированное окружение в $VenvDir ..." -ForegroundColor Cyan
+    & uv venv --python 3.11 $VenvDir
+    if ($LASTEXITCODE -ne 0) {
+      & uv venv $VenvDir
+      if ($LASTEXITCODE -ne 0) { throw "Не удалось создать uv venv в $VenvDir" }
+    }
+  }
+  Write-Host "[uv] Проверяю/ставлю fastapi, uvicorn, pydantic ..." -ForegroundColor Cyan
+  & uv pip install --python $VenvPy fastapi uvicorn pydantic
+  if ($LASTEXITCODE -ne 0) { throw "Ошибка установки зависимостей сервера" }
+}
+
+if ($StartServer) {
+  if (Test-HiggsStudioApi -BaseUrl $ApiUrl) {
+    Write-Host "[Server] Сервер уже запущен и отвечает на $ApiUrl" -ForegroundColor Green
+    exit 0
+  }
+
+  $VenvPy = Join-Path $VenvDir 'Scripts\python.exe'
+  if (-not (Test-Path $VenvPy)) { throw "Не найден Python окружения: $VenvPy" }
+  if (-not (Test-Path $ServerScript)) { throw "Не найден скрипт сервера: $ServerScript" }
+
+  $env:HIGGS_STUDIO_DIR = $StudioRoot
+  $env:HIGGS_ENGINE_DIR = $EngineDir
+  $env:HIGGS_MODEL_NAME = $ModelId
+  $env:HIGGS_MODEL_DIR = $TargetModelDir
+  $env:HIGGS_WEIGHT_TYPE = $ModelId -replace '^higgs-', ''
+  $env:HIGGS_PORT = [string]$Port
+
+  if ($Foreground) {
+    Write-Host "[Server] Запускаю локальный CUDA-сервер Higgs Audio v3 на http://127.0.0.1:$Port (foreground)..." -ForegroundColor Cyan
+    & $VenvPy $ServerScript
+    exit $LASTEXITCODE
+  }
+
+  Write-Host "[Server] Запускаю локальный CUDA-сервер Higgs Audio v3 на http://127.0.0.1:$Port ..." -ForegroundColor Cyan
+  $proc = Start-Process -FilePath $VenvPy -ArgumentList @($ServerScript) -WorkingDirectory $StudioRoot -RedirectStandardOutput $LogOut -RedirectStandardError $LogErr -WindowStyle Hidden -PassThru
+  Set-Content -Path $PidFile -Value $proc.Id -Encoding ascii
+
+  $ready = $false
+  for ($i = 0; $i -lt 90; $i++) {
+    Start-Sleep -Seconds 2
+    if ($proc.HasExited) {
+      $errTail = (Get-Content $LogErr -ErrorAction SilentlyContinue | Select-Object -Last 30) -join "`n"
+      throw "Сервер завершился при старте (exit=$($proc.ExitCode)):`n$errTail"
+    }
+    try {
+      $h = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 2
+      if ($h.loaded -eq $true) {
+        Write-Host "[Server] Готово! Модель загружена в VRAM: $($h.model)" -ForegroundColor Green
+        $ready = $true
+        break
+      }
+    } catch {}
+  }
+  if (-not $ready) {
+    $errTail = (Get-Content $LogErr -ErrorAction SilentlyContinue | Select-Object -Last 30) -join "`n"
+    throw "Таймаут ожидания загрузки модели в VRAM:`n$errTail"
+  }
+}
 
 if ($Launch -and -not $InstallOnly) {
   Start-Process -FilePath $existingExe.FullName -WorkingDirectory $existingExe.DirectoryName
