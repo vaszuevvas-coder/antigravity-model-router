@@ -30,3 +30,12 @@ Never turn a video into a PowerPoint deck read aloud:
 - **`L-Cut` (`audioTailMs: 250–500`):** let ambient/SFX tail or final spoken syllable carry smoothly into the start of the next visual beat.
 - **`Match-Cut`:** align outgoing motion vector (`whip-pan` X/Y or zoom scale trajectory) with the incoming scene's initial velocity (`computeVelocityBlurPx` peak at cut frame).
 - **Zero-stretch Russian VO budget:** target `~2.1–2.4 words/sec` (`36–44` words per `20s` Short) so `gemini-3.8-flash-tts` single-take WAV stays locked at `atempo = 1.000` (hard ceiling `<= 1.02` WSOLA).
+
+---
+
+## 4. Purposeful Pointer Discipline (No Decorative Cursor)
+
+- **UI Clicks Only:** Render `#cursor` and `#click-ripple` **only** when a scene performs a real interface interaction (`ui-spotlight` or explicit `beat.cursor: true` in Storyboard JSON).
+- **Never Float Over Non-UI Stages:** Keep `showCursor: false` (opacity `0`) on `editorial-doc-map`, `webgl-shader-stage`, `hybrid-broll-overlay`, `before-after`, `feature-tour`, and non-interactive `apple-bento-morph` beats—never fly a pointer across a map, shader, or cinema shot just to create fake motion.
+- **Real Control Target:** Whenever a pointer is active, bind its landing coordinates and `#click-ripple` to the real `[data-role="cta-btn"]` / `#cta-btn` center via `getBoundingClientRect()` rather than an arbitrary background point.
+

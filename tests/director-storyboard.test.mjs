@@ -113,3 +113,24 @@ test('director-storyboard CLI compiles dual HTML targets, cues.json, and cost es
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('compileStoryboardToTargets disables pointer on non-UI beats unless beat.cursor is explicitly true', () => {
+  const sb = {
+    meta: { id: 'cursor-discipline', title: 'Cursor Discipline', formatArchetype: 'youtube-essay', fps: 30 },
+    beats: [
+      { id: 'map-beat', archetype: 'editorial-doc-map', durationSec: 3.0, title: 'Map', visualMetaphor: 'Route' },
+      { id: 'gl-beat', archetype: 'webgl-shader-stage', durationSec: 3.0, title: 'GL', visualMetaphor: 'Aurora' },
+      { id: 'ui-beat', archetype: 'ui-spotlight', durationSec: 3.0, title: 'UI', visualMetaphor: 'Click' },
+      { id: 'forced-beat', archetype: 'apple-bento-morph', durationSec: 3.0, title: 'Bento', visualMetaphor: 'Cards', cursor: true },
+    ],
+  };
+  const res = compileStoryboardToTargets(sb, { formats: ['16:9'] });
+  assert.equal(res.ok, true);
+  const html = res.targets['16:9'].html;
+  assert.match(html, /"id":"map-beat"[^}]*"showCursor":false/);
+  assert.match(html, /"id":"gl-beat"[^}]*"showCursor":false/);
+  assert.match(html, /"id":"ui-beat"[^}]*"showCursor":true/);
+  assert.match(html, /"id":"forced-beat"[^}]*"showCursor":true/);
+  assert.match(html, /querySelector\('\[data-role="cta-btn"\]'\)/);
+});
+

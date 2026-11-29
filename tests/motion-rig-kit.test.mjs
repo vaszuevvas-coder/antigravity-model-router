@@ -267,3 +267,16 @@ test('lintVideoCompositionContent bridges anti-slop rules and catches linear her
   assert.ok(res.findings.some((f) => f.ruleId === 'webgl-missing-seek-uniform'));
 });
 
+test('showCursor defaults to true only on ui-spotlight and targets real ctaEl bounds', () => {
+  const uiSpot = generateMotionScaffoldHtml({ archetype: 'ui-spotlight', format: '16:9' });
+  assert.match(uiSpot.html, /"showCursor":true/);
+  assert.match(uiSpot.html, /ctaEl\.getBoundingClientRect\s*\(\)/);
+
+  const webgl = generateMotionScaffoldHtml({ archetype: 'webgl-shader-stage', format: '16:9' });
+  assert.match(webgl.html, /"showCursor":false/);
+
+  const forced = generateMotionScaffoldHtml({ archetype: 'editorial-doc-map', format: '16:9', showCursor: true });
+  assert.match(forced.html, /"showCursor":true/);
+});
+
+

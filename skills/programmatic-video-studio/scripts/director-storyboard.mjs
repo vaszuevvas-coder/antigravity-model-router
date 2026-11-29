@@ -655,10 +655,13 @@ function buildSingleTargetHtml(storyboard, formatKey, gsapSrc, sfxCues) {
     const targetX = round(fmt.safeZone.xMin + (fmt.safeZone.xMax - fmt.safeZone.xMin) * txNorm, 1);
     const targetY = round(fmt.safeZone.yMin + (fmt.safeZone.yMax - fmt.safeZone.yMin) * tyNorm, 1);
     const maxZoom = clamp(Number(b?.zoom) || 1.35, 1.0, fmt.maxRecommendedZoom);
+    const beatArch = resolveArchetype(b?.archetype || 'ui-spotlight');
+    const showCursor = typeof b?.cursor === 'boolean' ? b.cursor : beatArch === 'ui-spotlight';
     return {
       idx,
       id: String(b?.id || `beat-${idx}`),
-      archetype: resolveArchetype(b?.archetype || 'ui-spotlight'),
+      archetype: beatArch,
+      showCursor,
       title: String(b?.title || ''),
       startSec,
       durationSec: round(dur, 3),
@@ -1012,16 +1015,37 @@ ${dataSfxTags}
         const tilt = (rx !== 0 || ry !== 0) ? \` perspective(1400px) rotateX(\${rx.toFixed(2)}deg) rotateY(\${ry.toFixed(2)}deg)\` : '';
         cameraEl.style.transform = \`translate3d(\${tx.toFixed(2)}px, \${ty.toFixed(2)}px, 0) scale(\${z.toFixed(4)})\${tilt}\`;
 
-        const hudPt = projectStagePointToHud(activeBeat.targetX, activeBeat.targetY, z, tx, ty);
-        const curMove = easeInOutCubic(clamp((localP - 0.15) / 0.45, 0, 1));
-        const curX = lerp(CFG.width * 0.82, hudPt.x, curMove);
-        const curY = lerp(CFG.height * 0.74, hudPt.y, curMove);
-        cursorEl.style.opacity = localP > 0.12 && localP < 0.9 ? '1' : '0';
-        cursorEl.style.transform = \`translate3d(\${curX.toFixed(2)}px, \${curY.toFixed(2)}px, 0)\`;
+        if (activeBeat.showCursor) {
+          const activeBeatEl = beatEls[activeBeat.idx];
+          const ctaBtn = activeBeatEl?.querySelector('[data-role="cta-btn"]');
+          let hudPt = projectStagePointToHud(activeBeat.targetX, activeBeat.targetY, z, tx, ty);
+          let rippleStageX = activeBeat.targetX;
+          let rippleStageY = activeBeat.targetY;
+          if (ctaBtn && rootEl) {
+            const fRect = rootEl.getBoundingClientRect();
+            const bRect = ctaBtn.getBoundingClientRect();
+            if (fRect.width > 0 && fRect.height > 0 && bRect.width > 0 && bRect.height > 0) {
+              hudPt = {
+                x: (bRect.left + bRect.width * 0.5 - fRect.left) * (rootEl.offsetWidth / fRect.width),
+                y: (bRect.top + bRect.height * 0.5 - fRect.top) * (rootEl.offsetHeight / fRect.height),
+              };
+            }
+            rippleStageX = ctaBtn.offsetLeft + ctaBtn.offsetWidth * 0.5;
+            rippleStageY = ctaBtn.offsetTop + ctaBtn.offsetHeight * 0.5;
+          }
+          const curMove = easeInOutCubic(clamp((localP - 0.15) / 0.45, 0, 1));
+          const curX = lerp(CFG.width * 0.82, hudPt.x, curMove);
+          const curY = lerp(CFG.height * 0.74, hudPt.y, curMove);
+          cursorEl.style.opacity = localP > 0.12 && localP < 0.9 ? '1' : '0';
+          cursorEl.style.transform = \`translate3d(\${curX.toFixed(2)}px, \${curY.toFixed(2)}px, 0)\`;
 
-        const ripP = clamp((localP - 0.55) / 0.3, 0, 1);
-        rippleEl.style.opacity = (ripP > 0 && ripP < 1 ? (1 - ripP) * 0.85 : 0).toFixed(3);
-        rippleEl.style.transform = \`translate3d(\${activeBeat.targetX.toFixed(2)}px, \${activeBeat.targetY.toFixed(2)}px, 0) scale(\${lerp(0.3, 2.1, ripP).toFixed(3)})\`;
+          const ripP = clamp((localP - 0.55) / 0.3, 0, 1);
+          rippleEl.style.opacity = (ripP > 0 && ripP < 1 ? (1 - ripP) * 0.85 : 0).toFixed(3);
+          rippleEl.style.transform = \`translate3d(\${rippleStageX.toFixed(2)}px, \${rippleStageY.toFixed(2)}px, 0) scale(\${lerp(0.3, 2.1, ripP).toFixed(3)})\`;
+        } else {
+          cursorEl.style.opacity = '0';
+          rippleEl.style.opacity = '0';
+        }
 
         if (captionEl) captionEl.textContent = activeBeat.title || CFG.compositionId;
       }

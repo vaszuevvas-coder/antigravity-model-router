@@ -536,6 +536,7 @@ export function generateMotionScaffoldHtml({
   fps = 30,
   compositionId = '',
   gsapSrc = '',
+  showCursor = undefined,
 } = {}) {
   const arch = resolveArchetype(archetype);
   const fmt = resolveFormatSpec(format);
@@ -545,6 +546,7 @@ export function generateMotionScaffoldHtml({
   const compId = sanitizeCompositionId(compositionId || `${arch}-${fmt.alias}`);
   const isPortrait = fmt.id === '9:16';
   const safeGsapSrc = sanitizeOptionalScriptSrc(gsapSrc);
+  const cursorEnabled = typeof showCursor === 'boolean' ? showCursor : arch === 'ui-spotlight';
 
   const events = getArchetypePresetEvents(arch, fmt.id);
   const sfxCues = buildSyncedMotionSfxCues(events, { stageWidth: fmt.width });
@@ -558,6 +560,7 @@ export function generateMotionScaffoldHtml({
     durationSec: dur,
     fps: safeFps,
     isPortrait,
+    showCursor: cursorEnabled,
     safeZone: fmt.safeZone,
     captionZone: fmt.captionZone,
   };
@@ -1007,23 +1010,43 @@ ${getExtraArchetypeRuntimeJs()}
           tourTrackEl.style.transform = \`translate3d(\${shiftX.toFixed(2)}px, 0, 0)\`;
         }
 
-        // Bezier cursor arc + click ripple on Layer 4 (Unscaled HUD)
-        const curMoveP = easeInOutCubic((t - 1.70) / 0.65);
-        const curVis = clamp((t - 1.55) / 0.2, 0, 1) * (1 - clamp((t - 4.45) / 0.3, 0, 1));
-        const startX = CFG.width * 0.84;
-        const startY = CFG.height * 0.72;
-        const cx = (startX + hudPt.x) / 2;
-        const cy = (startY + hudPt.y) / 2 - 90;
-        const inv = 1 - curMoveP;
-        const curX = inv * inv * startX + 2 * inv * curMoveP * cx + curMoveP * curMoveP * hudPt.x;
-        const curY = inv * inv * startY + 2 * inv * curMoveP * cy + curMoveP * curMoveP * hudPt.y;
-        const curScale = t >= 2.35 && t <= 2.55 ? 0.88 : 1;
-        cursorEl.style.opacity = curVis.toFixed(3);
-        cursorEl.style.transform = \`translate3d(\${curX.toFixed(2)}px, \${curY.toFixed(2)}px, 0) scale(\${curScale})\`;
+        // Bezier cursor arc + click ripple on Layer 4 (only for interactive UI scenes with CFG.showCursor)
+        if (CFG.showCursor) {
+          let clickHudPt = hudPt;
+          let rippleStageX = targetX;
+          let rippleStageY = targetY;
+          if (ctaEl && rootEl) {
+            const fRect = rootEl.getBoundingClientRect();
+            const bRect = ctaEl.getBoundingClientRect();
+            if (fRect.width > 0 && fRect.height > 0 && bRect.width > 0 && bRect.height > 0) {
+              clickHudPt = {
+                x: (bRect.left + bRect.width * 0.5 - fRect.left) * (rootEl.offsetWidth / fRect.width),
+                y: (bRect.top + bRect.height * 0.5 - fRect.top) * (rootEl.offsetHeight / fRect.height),
+              };
+            }
+            rippleStageX = ctaEl.offsetLeft + ctaEl.offsetWidth * 0.5;
+            rippleStageY = ctaEl.offsetTop + ctaEl.offsetHeight * 0.5;
+          }
+          const curMoveP = easeInOutCubic((t - 1.70) / 0.65);
+          const curVis = clamp((t - 1.55) / 0.2, 0, 1) * (1 - clamp((t - 4.45) / 0.3, 0, 1));
+          const startX = CFG.width * 0.84;
+          const startY = CFG.height * 0.72;
+          const cx = (startX + clickHudPt.x) / 2;
+          const cy = (startY + clickHudPt.y) / 2 - 90;
+          const inv = 1 - curMoveP;
+          const curX = inv * inv * startX + 2 * inv * curMoveP * cx + curMoveP * curMoveP * clickHudPt.x;
+          const curY = inv * inv * startY + 2 * inv * curMoveP * cy + curMoveP * curMoveP * clickHudPt.y;
+          const curScale = t >= 2.35 && t <= 2.55 ? 0.88 : 1;
+          cursorEl.style.opacity = curVis.toFixed(3);
+          cursorEl.style.transform = \`translate3d(\${curX.toFixed(2)}px, \${curY.toFixed(2)}px, 0) scale(\${curScale})\`;
 
-        const ripP = clamp((t - 2.35) / 0.55, 0, 1);
-        rippleEl.style.opacity = (ripP > 0 && ripP < 1 ? (1 - ripP) * 0.9 : 0).toFixed(3);
-        rippleEl.style.transform = \`translate3d(\${targetX.toFixed(2)}px, \${targetY.toFixed(2)}px, 0) scale(\${lerp(0.3, 2.2, ripP).toFixed(3)})\`;
+          const ripP = clamp((t - 2.35) / 0.55, 0, 1);
+          rippleEl.style.opacity = (ripP > 0 && ripP < 1 ? (1 - ripP) * 0.9 : 0).toFixed(3);
+          rippleEl.style.transform = \`translate3d(\${rippleStageX.toFixed(2)}px, \${rippleStageY.toFixed(2)}px, 0) scale(\${lerp(0.3, 2.2, ripP).toFixed(3)})\`;
+        } else {
+          cursorEl.style.opacity = '0';
+          rippleEl.style.opacity = '0';
+        }
 
         // Floating Callout + SVG leader draw
         const callP = easeOutCubic((t - 2.85) / 0.45) * (1 - easeOutCubic((t - 4.55) / 0.3));
