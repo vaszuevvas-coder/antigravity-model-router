@@ -54,6 +54,9 @@
         },
         "ram_memory_recall": {
           "eager": false
+        },
+        "ram_batch_query": {
+          "eager": false
         }
       }
     }

@@ -14,6 +14,13 @@
         "timeout": 10
       }
     ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "node ./core/hook-runner.mjs PostInvocation",
+        "timeout": 5
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "edit_file|write_file|read_file|run_command|invoke_subagent|ask_question|swarm|exit_plan_mode|update_steps",

@@ -50,6 +50,7 @@ import { knowledgeHub } from './sqlite-knowledge-hub.mjs';
 import { runAutomatedGitBisect } from './runtime-wiretap.mjs';
 import { runSemanticMutationGuard } from './cpu-mutation-guard.mjs';
 import { redactSecretsInText } from './security-guard.mjs';
+import { executeRamBatchQuery } from './ram/ram-batch-query.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..');
@@ -2150,6 +2151,57 @@ export const MCP_TOOLS = [
       },
     },
   },
+  {
+    name: 'ram_batch_query',
+    description: 'Declarative read-only batch query across In-RAM Project Memory (up to 6 steps: search, slice, graph, symbols) with safe fromStep chaining, .agentignore security, secret redaction, and hard character budget.',
+    annotations: {
+      title: 'RAM Declarative Batch Query',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspaceRoot: { type: 'string', description: 'Workspace root directory (defaults to CWD).' },
+        maxTotalChars: { type: 'integer', description: 'Output character budget (default 6000, max 16000).' },
+        steps: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 6,
+          description: 'Up to 6 declarative read-only steps executed sequentially.',
+          items: {
+            type: 'object',
+            properties: {
+              op: { type: 'string', enum: ['search', 'slice', 'graph', 'symbols'], description: 'Operation kind.' },
+              query: { type: 'string', description: 'Search query or symbol filter.' },
+              filePath: { type: 'string', description: 'Optional target file path for slice/symbols.' },
+              fromStep: { type: 'integer', description: '0-indexed earlier step to chain top-N matched files from.' },
+              topN: { type: 'integer', description: 'Max files to take from fromStep (default 2, max 5).' },
+              startLine: { type: 'integer', description: 'Optional 1-indexed start line for slice.' },
+              endLine: { type: 'integer', description: 'Optional 1-indexed end line for slice.' },
+              symbol: { type: 'string', description: 'Optional symbol name for slice.' },
+              section: { type: 'string', description: 'Optional Markdown heading for slice.' },
+              skeleton: { type: 'boolean', description: 'AST Knapsack skeleton mode for slice.' },
+              callGraph: { type: 'boolean', description: 'Include 1-hop callers/callees in symbol slice.' },
+              maxResults: { type: 'integer', description: 'Max search hits (default 5, max 12).' },
+              contextLines: { type: 'integer', description: 'Context lines around search matches (default 2).' },
+              maxChars: { type: 'integer', description: 'Per-slice character budget (default 2000).' },
+              mode: { type: 'string', description: 'Knowledge graph query mode (summary, explain, path, affected, doc_refs, etc.).' },
+              target: { type: 'string', description: 'Target file or symbol for graph.' },
+              from: { type: 'string', description: 'Origin symbol/file for graph mode="path".' },
+              to: { type: 'string', description: 'Destination symbol/file for graph mode="path".' },
+              maxDepth: { type: 'integer', description: 'Max BFS hops for graph (1..8).' },
+              direction: { type: 'string', enum: ['both', 'directed'], description: 'Graph traversal direction.' },
+            },
+            required: ['op'],
+          },
+        },
+      },
+      required: ['steps'],
+    },
+  },
 ];
 
 function sendRpcMessage(msg) {
@@ -2481,6 +2533,13 @@ export async function executeMcpTool(name, args = {}, opts = {}) {
         limit: safeArgs.limit ?? 8,
       });
       return { text: canonicalizeJson(res, 2), isError: !res.ok };
+    }
+    case 'ram_batch_query': {
+      registerWs(wsRoot);
+      const res = executeRamBatchQuery(activeEngine, wsRoot, safeArgs, {
+        startWatcher: !safeOpts.engine,
+      });
+      return { text: res.text, isError: Boolean(res.isError) };
     }
     default:
       return { text: `Unknown tool: ${name}`, isError: true };

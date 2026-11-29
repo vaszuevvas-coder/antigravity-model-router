@@ -6,7 +6,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import http from 'node:http';
 import * as nodeModule from 'node:module';
 import { homedir } from 'node:os';
@@ -23,9 +23,19 @@ const getCacheDir = () => resolveTunnelCacheDir(PLUGIN_ROOT);
 const getRamDaemonFile = () => join(getCacheDir(), 'ram-daemon.json');
 const getPostCmdHintsFile = () => join(getCacheDir(), 'post-cmd-hints.json');
 const getPreEditSnapshotFile = () => join(getCacheDir(), 'pre-edit-last.json');
+const getPostInvocationGuardFile = () => join(getCacheDir(), 'post-invocation-guard.json');
 const MAX_PRE_EDIT_SNAPSHOT_BYTES = 256 * 1024;
 const MAX_TURN_ENTRIES = 64;
 const TURN_ENTRY_TTL_MS = 2 * 60 * 60 * 1000;
+const SMART_READ_CAP_THRESHOLD_LINES = 300;
+const SMART_READ_CAP_END_LINE = 150;
+const SMART_READ_LARGE_BYTES = 2 * 1024 * 1024;
+const NON_TEXT_READ_EXTS = new Set([
+  '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.ico', '.pdf',
+  '.mp4', '.webm', '.mov', '.mp3', '.wav', '.ogg', '.zip', '.gz',
+  '.tar', '.7z', '.bin', '.exe', '.dll', '.so', '.dylib', '.wasm',
+  '.ttf', '.woff', '.woff2',
+]);
 const HAS_EXPLICIT_CODE_ANCHOR_RE = /(?:[a-z0-9_.-]+\.(?:mjs|cjs|js|jsx|ts|tsx|json|html|css|md|py|go|rs|sh|bat)\b|[\\/][a-zA-Z0-9_.-]+|`[^`]+`|\b[a-z]+[A-Z][a-zA-Z0-9]*\b|\b[a-zA-Z0-9]+_[a-zA-Z0-9_]+\b|\b(?:Error|TypeError|ReferenceError|SyntaxError|EACCES|ENOENT|npm|vitest|pytest)\b)/;
 
 try {
@@ -120,6 +130,276 @@ function buildStaticSessionStartHeader(state = {}) {
     }
   }
   return lines;
+}
+
+function resolvePostInvocationTurnKey(payload = {}, convoKey = 'default') {
+  const explicit = payload?.turnId ?? payload?.turnHash ?? payload?.invocationId;
+  if (explicit !== undefined && explicit !== null && String(explicit).trim()) {
+    return String(explicit).trim().slice(0, 80);
+  }
+  try {
+    const turnFile = join(getCacheDir(), 'pre-invocation-turn.json');
+    if (existsSync(turnFile)) {
+      const cached = safeReadJsonSync(turnFile, () => null, { selfHeal: false });
+      const entry = cached?.turns && Object.hasOwn(cached.turns, convoKey) ? cached.turns[convoKey] : null;
+      if (entry?.hash) return String(entry.hash).slice(0, 80);
+    }
+  } catch {}
+  return 'default';
+}
+
+function normalizeTrackedPath(filePath = '') {
+  const raw = String(filePath || '').trim();
+  if (!raw) return '';
+  const posix = raw.replace(/\\/g, '/');
+  return process.platform === 'win32' ? posix.toLowerCase() : posix;
+}
+
+/**
+ * Records or clears unresolved local verification errors (LSP / Shadow Guard / syntax)
+ * for the current conversation turn so synchronous PostInvocation can decide in <20ms.
+ */
+export function recordTurnCriticalCheck({
+  conversationId = 'default',
+  turnKey = '',
+  workspaceRoot = '',
+  filePath = '',
+  source = 'lsp',
+  summary = '',
+  ok = false,
+} = {}) {
+  const convoKey = String(conversationId || 'default');
+  const normFile = normalizeTrackedPath(filePath);
+  const fileBase = filePath ? basename(String(filePath)) : '';
+  const activeTurn = String(turnKey || '').trim() || 'default';
+  const now = Date.now();
+  try {
+    updateJsonAtomicSync(
+      getPostInvocationGuardFile(),
+      () => ({ conversations: {} }),
+      (cur) => {
+        const conversations = pruneObjectMapByTimestamp(
+          cur?.conversations && typeof cur.conversations === 'object' ? cur.conversations : {},
+          { maxEntries: 48, ttlMs: TURN_ENTRY_TTL_MS, now }
+        );
+        const existing = Object.hasOwn(conversations, convoKey) && conversations[convoKey] && typeof conversations[convoKey] === 'object'
+          ? conversations[convoKey]
+          : {};
+        const sameTurn = existing.turnKey === activeTurn;
+        const editedFiles = sameTurn && Array.isArray(existing.editedFiles) ? [...existing.editedFiles] : [];
+        if (normFile && !editedFiles.includes(normFile)) {
+          editedFiles.push(normFile);
+          if (editedFiles.length > 32) editedFiles.shift();
+        }
+        let criticalErrors = sameTurn && Array.isArray(existing.criticalErrors) ? [...existing.criticalErrors] : [];
+        if (ok) {
+          criticalErrors = criticalErrors.filter((err) => {
+            if (!err) return false;
+            const sameFile = normFile && (err.filePath === normFile || (fileBase && err.file === fileBase));
+            if (!sameFile) return true;
+            if (source && source !== 'all' && err.source !== source) return true;
+            return false;
+          });
+        } else if (normFile || summary) {
+          const cleanSource = String(source || 'lsp').trim() || 'lsp';
+          const cleanSummary = String(summary || 'Verification error').replace(/\s+/g, ' ').trim().slice(0, 180);
+          const idx = criticalErrors.findIndex(
+            (e) => e && e.source === cleanSource && (e.filePath === normFile || (fileBase && e.file === fileBase))
+          );
+          const entry = {
+            file: fileBase || normFile || 'file',
+            filePath: normFile,
+            source: cleanSource,
+            summary: cleanSummary,
+            ts: now,
+          };
+          if (idx >= 0) criticalErrors[idx] = entry;
+          else criticalErrors.push(entry);
+          if (criticalErrors.length > 8) criticalErrors = criticalErrors.slice(-8);
+        }
+
+        const prevCounts = existing.forceContinueByTurn && typeof existing.forceContinueByTurn === 'object'
+          ? existing.forceContinueByTurn
+          : {};
+        const countEntries = Object.entries(prevCounts).slice(-8);
+        const forceContinueByTurn = Object.fromEntries(countEntries);
+
+        conversations[convoKey] = {
+          turnKey: activeTurn,
+          workspaceRoot: workspaceRoot ? String(workspaceRoot) : String(existing.workspaceRoot || ''),
+          ts: now,
+          editedFiles,
+          criticalErrors,
+          forceContinueByTurn,
+        };
+        return { conversations };
+      },
+      { maxWaitMs: 600, staleLockMs: 2500 }
+    );
+  } catch {}
+}
+
+function inspectLargeUnboundedRead(absPath = '', args = {}) {
+  if (!absPath || !args || typeof args !== 'object') return { shouldCap: false, lineCount: 0 };
+  const hasExplicitRange =
+    args.StartLine !== undefined ||
+    args.EndLine !== undefined ||
+    args.startLine !== undefined ||
+    args.endLine !== undefined ||
+    Boolean(args.ByteOffset) ||
+    Boolean(args.byteOffset);
+  if (hasExplicitRange) return { shouldCap: false, lineCount: 0 };
+
+  const ext = extname(absPath).toLowerCase();
+  if (NON_TEXT_READ_EXTS.has(ext)) return { shouldCap: false, lineCount: 0 };
+
+  try {
+    if (!existsSync(absPath)) return { shouldCap: false, lineCount: 0 };
+    const st = statSync(absPath);
+    if (!st.isFile() || st.size === 0) return { shouldCap: false, lineCount: 0 };
+    if (st.size > SMART_READ_LARGE_BYTES) {
+      return { shouldCap: true, lineCount: 9999 };
+    }
+    const buf = readFileSync(absPath);
+    const probeLen = Math.min(buf.length, 4096);
+    for (let i = 0; i < probeLen; i++) {
+      if (buf[i] === 0) return { shouldCap: false, lineCount: 0 };
+    }
+    let newlines = 0;
+    for (let i = 0; i < buf.length; i++) {
+      if (buf[i] === 10) newlines += 1;
+    }
+    const lineCount = buf[buf.length - 1] === 10 ? newlines : newlines + 1;
+    return {
+      shouldCap: lineCount > SMART_READ_CAP_THRESHOLD_LINES,
+      lineCount,
+    };
+  } catch {
+    return { shouldCap: false, lineCount: 0 };
+  }
+}
+
+function resolveFileInEditedList(issueFile = '', editedFiles = []) {
+  const normIssue = normalizeTrackedPath(issueFile);
+  if (!normIssue) return false;
+  const issueBase = basename(normIssue);
+  return editedFiles.some((ef) => ef === normIssue || ef.endsWith(`/${normIssue}`) || basename(ef) === issueBase);
+}
+
+/**
+ * Lightweight synchronous PostInvocation guard (<20ms, <=1 force_continue per conversationId + turn).
+ * Fires only when the current turn edited files and has an unresolved critical LSP / Shadow Guard / syntax error.
+ */
+export function handlePostInvocation(payload = {}, rawState = {}) {
+  if (payload?.continuationActive === true) return {};
+  if (rawState?.postInvocationGuard === false) return {};
+  const termReason = String(payload?.terminationReason || '').trim();
+  if (termReason && /^(?:CANCEL|ABORT|ERROR)/i.test(termReason)) return {};
+
+  const convoKey = String(payload?.conversationId || 'default');
+  const guardFile = getPostInvocationGuardFile();
+  if (!existsSync(guardFile)) return {};
+
+  const guardData = safeReadJsonSync(guardFile, () => null, { selfHeal: false });
+  const rec = guardData?.conversations && Object.hasOwn(guardData.conversations, convoKey)
+    ? guardData.conversations[convoKey]
+    : null;
+  if (!rec || !Array.isArray(rec.editedFiles) || rec.editedFiles.length === 0) {
+    return {};
+  }
+
+  const hasExplicitTurn =
+    (payload?.turnId !== undefined && payload?.turnId !== null && String(payload.turnId).trim() !== '') ||
+    (payload?.turnHash !== undefined && payload?.turnHash !== null && String(payload.turnHash).trim() !== '') ||
+    (payload?.invocationId !== undefined && payload?.invocationId !== null && String(payload.invocationId).trim() !== '');
+  const turnKey = hasExplicitTurn
+    ? resolvePostInvocationTurnKey(payload, convoKey)
+    : (rec.turnKey || resolvePostInvocationTurnKey(payload, convoKey));
+
+  const alreadyFired = Number(rec.forceContinueByTurn?.[turnKey] || 0);
+  if (alreadyFired >= 1) {
+    return {};
+  }
+
+  let activeErr = rec.turnKey === turnKey && Array.isArray(rec.criticalErrors) && rec.criticalErrors.length > 0
+    ? rec.criticalErrors[0]
+    : null;
+
+  if (!activeErr && rec.workspaceRoot) {
+    try {
+      const healthFile = join(getCacheDir(), 'sentinel-health.json');
+      if (existsSync(healthFile)) {
+        const healthDoc = safeReadJsonSync(healthFile, () => null, { selfHeal: false });
+        const absWs = resolve(rec.workspaceRoot);
+        const wsKey = process.platform === 'win32' ? absWs.toLowerCase() : absWs;
+        const wsHealth = healthDoc?.workspaces && Object.hasOwn(healthDoc.workspaces, wsKey)
+          ? healthDoc.workspaces[wsKey]
+          : null;
+        if (wsHealth && wsHealth.status === 'error' && Number(wsHealth.errorCount) > 0 && Array.isArray(wsHealth.issues)) {
+          const runTs = wsHealth.lastRunAt ? Date.parse(wsHealth.lastRunAt) : 0;
+          const isFresh = !runTs || !rec.ts || runTs >= rec.ts - 5000;
+          if (isFresh) {
+            const matched = wsHealth.issues.find(
+              (iss) => iss && iss.severity === 'error' && resolveFileInEditedList(iss.file || '', rec.editedFiles)
+            );
+            if (matched) {
+              activeErr = {
+                file: basename(String(matched.file || 'file')),
+                source: 'shadow_guard',
+                summary: String(matched.detail || matched.type || 'Shadow Guard error').replace(/\s+/g, ' ').trim().slice(0, 180),
+              };
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+
+  if (!activeErr) {
+    return {};
+  }
+
+  let allowedToFire = false;
+  try {
+    updateJsonAtomicSync(
+      guardFile,
+      () => ({ conversations: {} }),
+      (cur) => {
+        const conversations = cur?.conversations && typeof cur.conversations === 'object' ? { ...cur.conversations } : {};
+        const curRec = Object.hasOwn(conversations, convoKey) && conversations[convoKey] ? { ...conversations[convoKey] } : null;
+        if (!curRec) return { conversations };
+        const counts = curRec.forceContinueByTurn && typeof curRec.forceContinueByTurn === 'object'
+          ? { ...curRec.forceContinueByTurn }
+          : {};
+        if (Number(counts[turnKey] || 0) >= 1) {
+          return { conversations };
+        }
+        counts[turnKey] = Number(counts[turnKey] || 0) + 1;
+        curRec.forceContinueByTurn = counts;
+        conversations[convoKey] = curRec;
+        allowedToFire = true;
+        return { conversations };
+      },
+      { maxWaitMs: 400, staleLockMs: 2500 }
+    );
+  } catch {
+    return {};
+  }
+
+  if (!allowedToFire) {
+    return {};
+  }
+
+  const isEn = resolveUserLanguage(rawState) === 'en';
+  const errFile = String(activeErr.file || 'file');
+  const errSrc = String(activeErr.source || 'lsp');
+  const errSum = String(activeErr.summary || '').trim();
+  return {
+    terminationBehavior: 'force_continue',
+    systemMessage: isEn
+      ? `🛡️ [PostInvocation Guard] Unresolved critical ${errSrc} error in ${errFile}: ${errSum}. Fix before completing.`
+      : `🛡️ [PostInvocation Guard] Незакрытая критическая ошибка (${errSrc}) в ${errFile}: ${errSum}. Исправьте перед завершением.`,
+  };
 }
 
 function enqueuePostCommandHint(convoKey = 'default', hintText = '') {
@@ -2694,13 +2974,16 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
   // 0. Обработка read_file с защитой от повторного чтения (Read-Once Deduplication, изолированно по ветке Роя)
   if (toolName === 'read_file') {
     recordReadBatchActivity({ convoId: convoKey, toolName, stepIdx: Number(payload.stepIdx || 0) });
+    const capInfo = inspectLargeUnboundedRead(absPath, args);
+    const reqStartLine = capInfo.shouldCap ? 1 : Number(args.StartLine || 1);
+    const reqEndLine = capInfo.shouldCap ? SMART_READ_CAP_END_LINE : Number(args.EndLine || 999999);
     if (state.readDedup !== false && filePath && readDedup?.checkAndRecordRead) {
       try {
         const activeProfile = resolvePreToolModelProfile();
         const rd = readDedup.checkAndRecordRead({
           filePath,
-          startLine: Number(args.StartLine || 1),
-          endLine: Number(args.EndLine || 999999),
+          startLine: reqStartLine,
+          endLine: reqEndLine,
           byteOffset: Number(args.ByteOffset || 0),
           conversationId: swarmCtx?.isolationKey || payload.conversationId || 'default',
           stepIdx: Number(payload.stepIdx || 0),
@@ -2713,6 +2996,16 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
       } catch (err) {
         console.error('[hook] readDedup check failed in PreToolUse:', err);
       }
+    }
+    if (capInfo.shouldCap) {
+      const isEnRead = resolveUserLanguage(state) === 'en';
+      return {
+        decision: 'allow',
+        overwrite: { StartLine: 1, EndLine: SMART_READ_CAP_END_LINE },
+        systemMessage: isEnRead
+          ? `✂️ [Smart Read Cap] ${basename(filePath)} has ${capInfo.lineCount} lines (>300). Auto-capped to L1-L${SMART_READ_CAP_END_LINE}; pass StartLine/EndLine to read further or use ram_slice.`
+          : `✂️ [Ограничитель чтения] В ${basename(filePath)} ${capInfo.lineCount} строк (>300). Диапазон ограничен L1–L${SMART_READ_CAP_END_LINE}; дочитайте нужный участок через StartLine/EndLine или используйте ram_slice.`,
+      };
     }
     return { decision: 'allow' };
   }
@@ -3700,6 +3993,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}) {
     let ramContractHandled = false;
     let brokenContractAlert = '';
     let brokenDependents = [];
+    let lspCriticalAlert = '';
 
     // Синхронизация изменённого файла в RAM и мгновенная проверка Blast Radius + контрактов из оперативки
     if (state.ramCacheEnabled !== false && effectiveFileWs) {
@@ -3720,6 +4014,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}) {
         }
       }
       if (state.lspBridgeEnabled !== false && ramPost?.lspAlert) {
+        lspCriticalAlert = String(ramPost.lspAlert);
         const lspHint = autoVerifierMod?.formatLspDiagnosticsHint
           ? autoVerifierMod.formatLspDiagnosticsHint(filePath, ramPost)
           : `🧬 [LSP Type Check] ${String(ramPost.lspAlert).replace(/^🧬\s*/, '').trim()}`;
@@ -4041,6 +4336,52 @@ export async function handlePostToolUse(payload = {}, rawState = {}) {
         console.error('[hook] recordHandoffAction failed in PostToolUse:', err);
       }
     }
+    const postSwarmRole = swarmController?.detectSwarmExecutionRole
+      ? swarmController.detectSwarmExecutionRole(payload)?.role
+      : 'standalone';
+    if (postSwarmRole !== 'swarm_worker') {
+      const turnKeyForGuard = resolvePostInvocationTurnKey(payload, postConvoKey);
+      if (!isSyntaxValid) {
+        recordTurnCriticalCheck({
+          conversationId: postConvoKey,
+          turnKey: turnKeyForGuard,
+          workspaceRoot: effectiveFileWs,
+          filePath,
+          source: 'syntax',
+          summary: verifyErrorText || 'Syntax check failed',
+          ok: false,
+        });
+      } else if (brokenDependents.length > 0) {
+        recordTurnCriticalCheck({
+          conversationId: postConvoKey,
+          turnKey: turnKeyForGuard,
+          workspaceRoot: effectiveFileWs,
+          filePath,
+          source: 'shadow_guard',
+          summary: brokenContractAlert || `Broken contract in ${brokenDependents.map((b) => b.dependentFile).join(', ')}`,
+          ok: false,
+        });
+      } else if (lspCriticalAlert) {
+        recordTurnCriticalCheck({
+          conversationId: postConvoKey,
+          turnKey: turnKeyForGuard,
+          workspaceRoot: effectiveFileWs,
+          filePath,
+          source: 'lsp',
+          summary: lspCriticalAlert,
+          ok: false,
+        });
+      } else if (verifyAllOk) {
+        recordTurnCriticalCheck({
+          conversationId: postConvoKey,
+          turnKey: turnKeyForGuard,
+          workspaceRoot: effectiveFileWs,
+          filePath,
+          source: 'all',
+          ok: true,
+        });
+      }
+    }
   }
 
   return {};
@@ -4053,6 +4394,9 @@ export async function handlePostToolUse(payload = {}, rawState = {}) {
  * @returns {Promise<object>}
  */
 export async function handleStop(payload = {}, rawState = {}) {
+  if (payload?.continuationActive === true) {
+    return {};
+  }
   const state = applyHookProfileOverrides(rawState);
   const wsPath = extractWorkspacePath(payload);
   await ensureHookDeps('Stop');
@@ -4182,6 +4526,9 @@ if (isMain) {
         break;
       case 'PreInvocation':
         result = await handlePreInvocation(payload, state);
+        break;
+      case 'PostInvocation':
+        result = handlePostInvocation(payload, state);
         break;
       case 'PreToolUse':
         result = await handlePreToolUse(payload, state);

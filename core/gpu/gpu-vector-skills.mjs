@@ -15,6 +15,7 @@ import {
   CODE_DOC_SKIP_EXT,
   DEFAULT_GPU_CONFIG,
   PLUGIN_ROOT,
+  getGpuCacheDir,
   gpuRuntime,
   loadGpuConfig,
   ollamaHttpJson,
@@ -213,16 +214,66 @@ function extractFirstSignature(lines, startLine1, endLine1) {
 }
 
 /**
- * Contextual Retrieval header builder (Файл + экспорты + сигнатура без LLM) and safe windowed range splitter.
+ * Reads cached Background Sentinel symbol cards for a workspace (read-only, zero background spawns).
+ * @param {string} wsAbsRoot
+ * @param {{ cacheDir?: string }} [opts={}]
+ * @returns {Record<string, object>|null}
  */
-function formatContextualHeader(relPath, startLine, endLine, symbols = [], fileExports = [], sig = '') {
+export function readCachedSentinelSymbolCards(wsAbsRoot, { cacheDir = '' } = {}) {
+  if (!wsAbsRoot || typeof wsAbsRoot !== 'string') return null;
+  try {
+    const absRoot = path.resolve(wsAbsRoot);
+    const normWs = process.platform === 'win32' ? absRoot.toLowerCase() : absRoot;
+    const wsHash = createHash('sha1').update(normWs).digest('hex').slice(0, 16);
+    const baseDir = cacheDir || getGpuCacheDir();
+    const cardsFile = join(baseDir, 'symbol-cards', `${wsHash}.json`);
+    if (!existsSync(cardsFile)) return null;
+    const doc = safeReadJsonSync(cardsFile, () => null, { selfHeal: false });
+    return doc?.files && typeof doc.files === 'object' && !Array.isArray(doc.files) ? doc.files : null;
+  } catch {
+    return null;
+  }
+}
+
+function formatSentinelRoleSummary(cardOrText) {
+  if (!cardOrText) return '';
+  if (typeof cardOrText === 'string') {
+    return cardOrText.replace(/\s+/g, ' ').trim().slice(0, 140);
+  }
+  if (typeof cardOrText !== 'object' || Array.isArray(cardOrText)) return '';
+  const rawPurpose = String(cardOrText.purposeEn || cardOrText.purposeRu || '').replace(/\s+/g, ' ').trim();
+  if (!rawPurpose) return '';
+  let out = rawPurpose.slice(0, 120);
+  if (Array.isArray(cardOrText.keyContracts) && cardOrText.keyContracts.length > 0) {
+    const contracts = cardOrText.keyContracts
+      .map((c) => String(c || '').replace(/\s+/g, ' ').trim())
+      .filter(Boolean)
+      .slice(0, 3)
+      .join(', ');
+    if (contracts && out.length + contracts.length + 3 <= 165) {
+      out = `${out} (${contracts})`;
+    }
+  }
+  return out;
+}
+
+/**
+ * Contextual Retrieval header builder (Файл + экспорты + сигнатура + опциональная роль из кэша Sentinel) and safe windowed range splitter.
+ */
+export function formatContextualHeader(relPath, startLine, endLine, symbols = [], fileExports = [], sig = '', sentinelRole = '') {
   const symText = Array.isArray(symbols) && symbols.length > 0 ? symbols.slice(0, 6).join(', ') : 'module';
   const expPart = Array.isArray(fileExports) && fileExports.length > 0 ? ` | Exports: ${fileExports.join(', ')}` : '';
   const sigPart = sig ? ` | Sig: ${sig}` : '';
-  return `File: ${relPath} [L${startLine}-L${endLine}] | Symbols: ${symText}${expPart}${sigPart}`;
+  const roleText = formatSentinelRoleSummary(sentinelRole);
+  const rolePart = roleText ? ` | Role: ${roleText}` : '';
+  return `File: ${relPath} [L${startLine}-L${endLine}] | Symbols: ${symText}${expPart}${sigPart}${rolePart}`;
 }
 
-function emitWindowedRange(relPath, lines, fromLine1, toLine1, contextSymbols, { maxLines, overlapLines, maxChars, fileExports = [] }, outChunks) {
+function hashChunkBodySha256(body = '') {
+  return createHash('sha256').update(String(body || ''), 'utf8').digest('hex');
+}
+
+function emitWindowedRange(relPath, lines, fromLine1, toLine1, contextSymbols, { maxLines, overlapLines, maxChars, fileExports = [], sentinelRole = '' }, outChunks) {
   const startIdx0 = Math.max(0, fromLine1 - 1);
   const stopIdx0 = Math.min(lines.length, toLine1);
   let idx = startIdx0;
@@ -245,7 +296,8 @@ function emitWindowedRange(relPath, lines, fromLine1, toLine1, contextSymbols, {
         relPath,
         startLine,
         endLine,
-        textForEmbed: `${formatContextualHeader(relPath, startLine, endLine, contextSymbols, fileExports, sig)}\n${body}`,
+        chunkBodyHash: hashChunkBodySha256(body),
+        textForEmbed: `${formatContextualHeader(relPath, startLine, endLine, contextSymbols, fileExports, sig, sentinelRole)}\n${body}`,
       });
     }
     if (end >= stopIdx0) break;
@@ -260,7 +312,7 @@ function emitWindowedRange(relPath, lines, fromLine1, toLine1, contextSymbols, {
 /**
  * cAST-inspired structure-aware AST chunking with Contextual Retrieval headers.
  */
-export function chunkFileForVectors(relPath, content, { maxLines = 55, overlapLines = 8, maxChars = 1700 } = {}) {
+export function chunkFileForVectors(relPath, content, { maxLines = 55, overlapLines = 8, maxChars = 1700, sentinelRole = '' } = {}) {
   const rawText = String(content || '');
   const lines = rawText.split(/\r?\n/);
   if (lines.length === 0) return [];
@@ -300,7 +352,7 @@ export function chunkFileForVectors(relPath, content, { maxLines = 55, overlapLi
   }
 
   const chunks = [];
-  const opts = { maxLines, overlapLines, maxChars, fileExports };
+  const opts = { maxLines, overlapLines, maxChars, fileExports, sentinelRole };
   if (topSpans.length === 0) {
     emitWindowedRange(relPath, lines, 1, lines.length, [], opts, chunks);
     return chunks;
@@ -351,7 +403,8 @@ export function chunkFileForVectors(relPath, content, { maxLines = 55, overlapLi
         relPath,
         startLine: effectiveStart,
         endLine: grpEnd,
-        textForEmbed: `${formatContextualHeader(relPath, effectiveStart, grpEnd, grpSymbols, fileExports, sig)}\n${body}`,
+        chunkBodyHash: hashChunkBodySha256(body),
+        textForEmbed: `${formatContextualHeader(relPath, effectiveStart, grpEnd, grpSymbols, fileExports, sig, sentinelRole)}\n${body}`,
       });
     }
     cursorLine = Math.max(cursorLine, grpEnd + 1);
@@ -443,7 +496,7 @@ export function saveWorkspaceVectorStore(wsAbsRoot, store) {
             model: store.model,
             dim: firstVecDim || store.dim || 0,
             nativeDim: store.nativeDim || 0,
-            configuredDim: Number(loadGpuConfig().gpuEmbedDim || 0) || 0,
+            configuredDim: store.configuredDim ?? (Number(loadGpuConfig().gpuEmbedDim || 0) || 0),
             updatedAt: new Date().toISOString(),
             files: metaFiles,
           },
@@ -621,7 +674,7 @@ function mergeExternalDiskVectorEntries(store, wsAbsRoot, embedModel, { updatedR
 const inFlightWsVectorLocks = new Map();
 
 export async function indexWorkspaceVectors(wsAbsRoot, ramFilesMap, options = {}) {
-  const cfg = loadGpuConfig();
+  const cfg = options?.cfgOverride ? loadGpuConfig(options.cfgOverride) : loadGpuConfig();
   if (!cfg.gpuEnabled || !cfg.gpuSemanticSearch) {
     return { ok: false, error: 'GPU semantic search disabled' };
   }
@@ -642,12 +695,239 @@ export async function indexWorkspaceVectors(wsAbsRoot, ramFilesMap, options = {}
   return tracked;
 }
 
-async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, { maxNewFiles = 200 } = {}) {
-  const cfg = loadGpuConfig();
+const MAX_BLOB_CACHE_FILES = 3000;
+const MAX_BLOB_CACHE_CHUNKS = 12000;
+const ramBlobVectorCache = new Map(); // metaPath -> { model, dim, metaMtimeMs, metaPath, binPath, blobs: Map, chunks: Map }
+
+export function getVectorBlobCachePaths(embedModel = '', dim = 0, { cacheDir = '' } = {}) {
+  const normEmbed = normalizeOllamaTag(embedModel || DEFAULT_GPU_CONFIG.gpuEmbedModel);
+  const dimPart = Number(dim) > 0 ? Number(dim) : (Number(loadGpuConfig().gpuEmbedDim) || 512);
+  const keyHash = createHash('sha1').update(`${normEmbed}::dim=${dimPart}`).digest('hex').slice(0, 12);
+  const dir = cacheDir || getGpuCacheDir();
+  return {
+    metaPath: join(dir, `gpu-vector-blobs-${keyHash}.meta.json`),
+    binPath: join(dir, `gpu-vector-blobs-${keyHash}.bin`),
+  };
+}
+
+function loadVectorBlobCache(embedModel, dim = 0, { cacheDir = '' } = {}) {
+  const paths = getVectorBlobCachePaths(embedModel, dim, { cacheDir });
+  let diskMtime = 0;
+  try {
+    if (existsSync(paths.metaPath)) {
+      diskMtime = statSync(paths.metaPath).mtimeMs;
+    }
+  } catch {}
+
+  const mem = ramBlobVectorCache.get(paths.metaPath);
+  if (mem && sameEmbedModel(mem.model, embedModel) && mem.metaMtimeMs === diskMtime) {
+    return mem;
+  }
+
+  const blobs = new Map();
+  const chunks = new Map();
+  let storedDim = Number(dim) || 0;
+
+  if (existsSync(paths.metaPath) && existsSync(paths.binPath)) {
+    try {
+      withFileLockSync(paths.metaPath, () => {
+        if (!existsSync(paths.metaPath) || !existsSync(paths.binPath)) return;
+        try {
+          diskMtime = statSync(paths.metaPath).mtimeMs;
+        } catch {}
+        const meta = safeReadJsonSync(paths.metaPath, () => null, { selfHeal: false });
+        if (
+          !meta ||
+          meta.format !== 'i8blob-v1' ||
+          !sameEmbedModel(meta.model, embedModel) ||
+          (storedDim > 0 && Number(meta.dim || 0) > 0 && Number(meta.dim) !== storedDim)
+        ) {
+          return;
+        }
+        const binBuf = readFileWithWinRetry(paths.binPath);
+        const ab = binBuf.buffer.slice(binBuf.byteOffset, binBuf.byteOffset + binBuf.byteLength);
+        const allInt8 = new Int8Array(ab);
+        if (!storedDim) storedDim = Number(meta.dim || 0);
+
+        if (meta.blobs && typeof meta.blobs === 'object') {
+          for (const [bHash, entry] of Object.entries(meta.blobs)) {
+            if (!entry || !Array.isArray(entry.c)) continue;
+            const restoredChunks = [];
+            for (const t of entry.c) {
+              if (!Array.isArray(t) || t.length < 4) continue;
+              const [startLine, endLine, offset, len] = t;
+              if (offset < 0 || len <= 0 || offset + len > allInt8.length) continue;
+              restoredChunks.push({
+                startLine,
+                endLine,
+                vec: allInt8.subarray(offset, offset + len),
+              });
+            }
+            if (restoredChunks.length > 0) {
+              blobs.set(bHash, {
+                nativeDim: Number(entry.d || 0),
+                lastUsedMs: Number(entry.t || 0),
+                chunks: restoredChunks,
+              });
+            }
+          }
+        }
+
+        if (meta.chunks && typeof meta.chunks === 'object') {
+          for (const [cHash, entry] of Object.entries(meta.chunks)) {
+            const tuple = entry?.v;
+            if (!Array.isArray(tuple) || tuple.length < 2) continue;
+            const [offset, len] = tuple;
+            if (offset < 0 || len <= 0 || offset + len > allInt8.length) continue;
+            chunks.set(cHash, {
+              lastUsedMs: Number(entry.t || 0),
+              vec: allInt8.subarray(offset, offset + len),
+            });
+          }
+        }
+      });
+    } catch {
+      blobs.clear();
+      chunks.clear();
+    }
+  }
+
+  const slot = {
+    model: embedModel,
+    dim: storedDim,
+    metaMtimeMs: diskMtime,
+    metaPath: paths.metaPath,
+    binPath: paths.binPath,
+    blobs,
+    chunks,
+  };
+  ramBlobVectorCache.set(paths.metaPath, slot);
+  return slot;
+}
+
+function pruneMapByTimestamp(mapObj, maxEntries) {
+  if (!(mapObj instanceof Map) || mapObj.size <= maxEntries) return;
+  const sorted = Array.from(mapObj.entries()).sort((a, b) => (a[1]?.lastUsedMs || 0) - (b[1]?.lastUsedMs || 0));
+  const dropCount = mapObj.size - maxEntries;
+  for (let i = 0; i < dropCount; i++) {
+    mapObj.delete(sorted[i][0]);
+  }
+}
+
+function saveVectorBlobCache(blobCache) {
+  if (!blobCache || !blobCache.metaPath || !blobCache.binPath) return;
+  try {
+    const dir = path.dirname(blobCache.metaPath);
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    pruneMapByTimestamp(blobCache.blobs, MAX_BLOB_CACHE_FILES);
+    pruneMapByTimestamp(blobCache.chunks, MAX_BLOB_CACHE_CHUNKS);
+
+    let totalDims = 0;
+    let firstDim = Number(blobCache.dim || 0);
+    for (const b of blobCache.blobs.values()) {
+      for (const c of b?.chunks || []) {
+        if (c?.vec?.length > 0) {
+          totalDims += c.vec.length;
+          if (!firstDim) firstDim = c.vec.length;
+        }
+      }
+    }
+    for (const ch of blobCache.chunks.values()) {
+      if (ch?.vec?.length > 0) {
+        totalDims += ch.vec.length;
+        if (!firstDim) firstDim = ch.vec.length;
+      }
+    }
+
+    const packed = new Int8Array(totalDims);
+    let cursor = 0;
+    const metaBlobs = {};
+    for (const [bHash, b] of blobCache.blobs.entries()) {
+      const tuples = [];
+      for (const c of b?.chunks || []) {
+        const len = c?.vec?.length || 0;
+        if (!len) continue;
+        const qVec = quantizeUnitToInt8(c.vec);
+        c.vec = qVec;
+        packed.set(qVec, cursor);
+        tuples.push([c.startLine, c.endLine, cursor, len]);
+        cursor += len;
+      }
+      if (tuples.length > 0) {
+        metaBlobs[bHash] = { d: b.nativeDim || 0, t: b.lastUsedMs || Date.now(), c: tuples };
+      }
+    }
+
+    const metaChunks = {};
+    for (const [cHash, ch] of blobCache.chunks.entries()) {
+      const len = ch?.vec?.length || 0;
+      if (!len) continue;
+      const qVec = quantizeUnitToInt8(ch.vec);
+      ch.vec = qVec;
+      packed.set(qVec, cursor);
+      metaChunks[cHash] = { t: ch.lastUsedMs || Date.now(), v: [cursor, len] };
+      cursor += len;
+    }
+
+    withFileLockSync(blobCache.metaPath, () => {
+      const tmpBin = `${blobCache.binPath}.${process.pid}.${Date.now()}.tmp`;
+      try {
+        writeFileSync(tmpBin, Buffer.from(packed.buffer, packed.byteOffset, cursor));
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            renameSync(tmpBin, blobCache.binPath);
+            break;
+          } catch (err) {
+            if ((err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES') && attempt < 2) {
+              sleepSync(25 * (attempt + 1));
+              continue;
+            }
+            throw err;
+          }
+        }
+        atomicWriteJsonSync(
+          blobCache.metaPath,
+          {
+            format: 'i8blob-v1',
+            model: blobCache.model,
+            dim: firstDim || 0,
+            updatedAt: new Date().toISOString(),
+            blobs: metaBlobs,
+            chunks: metaChunks,
+          },
+          { spaces: 0 }
+        );
+        try {
+          blobCache.metaMtimeMs = statSync(blobCache.metaPath).mtimeMs;
+          blobCache.dim = firstDim || blobCache.dim || 0;
+        } catch {}
+      } finally {
+        if (existsSync(tmpBin)) {
+          try { unlinkSync(tmpBin); } catch {}
+        }
+      }
+    });
+  } catch {}
+}
+
+async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, options = {}) {
+  const {
+    maxNewFiles = 200,
+    cacheDir = '',
+    cfgOverride = null,
+    embedBatchFn = null,
+    skipThermalGuard = false,
+  } = options || {};
+  const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
   if (!cfg.gpuEnabled || !cfg.gpuSemanticSearch) {
     return { ok: false, error: 'GPU semantic search disabled' };
   }
-  const store = loadWorkspaceVectorStore(absRoot, cfg.gpuEmbedModel);
+  const store = loadWorkspaceVectorStore(absRoot, cfg.gpuEmbedModel, { cacheDir, cfgOverride });
+  if (cfg.gpuEmbedDim) {
+    store.configuredDim = Number(cfg.gpuEmbedDim) || 0;
+  }
+  const targetBlobDim = /qwen3/i.test(cfg.gpuEmbedModel || '') ? (Number(cfg.gpuEmbedDim) || 512) : Number(store.dim || 0);
+  const blobCache = loadVectorBlobCache(cfg.gpuEmbedModel, targetBlobDim, { cacheDir });
   const isIgnoredVecRel = (rel) => /^(?:scratch|\.cache|\.git|\.agents|backups|\.shadow)[\\/]/i.test(rel);
 
   // Collect stale/ignored entries without mutating store before persistence is ready
@@ -669,7 +949,8 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, { maxNewFiles =
     const sha1 = entry.sha1 || createHash('sha1').update(buf).digest('hex').slice(0, 16);
     const existing = store.files.get(rel);
     if (!existing || existing.sha1 !== sha1) {
-      pendingFiles.push({ rel, entry, sha1 });
+      const blobHash = entry.blobHash || createHash('sha256').update(buf).digest('hex');
+      pendingFiles.push({ rel, entry, sha1, blobHash });
       if (pendingFiles.length >= maxNewFiles) break;
     }
   }
@@ -679,6 +960,7 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, { maxNewFiles =
       ok: true,
       model: cfg.gpuEmbedModel,
       indexedNow: 0,
+      blobCacheHits: 0,
       totalFiles: store.files.size,
       totalChunks: store.totalChunks,
       cached: true,
@@ -695,6 +977,7 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, { maxNewFiles =
       ok: true,
       model: cfg.gpuEmbedModel,
       indexedNow: 0,
+      blobCacheHits: 0,
       removed: toRemove.length,
       totalFiles: store.files.size,
       totalChunks: store.totalChunks,
@@ -702,22 +985,34 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, { maxNewFiles =
     };
   }
 
-  const hwBg = probeNvidiaGpu();
-  const bgGuard = evaluateGpuThermalAndLoadGuard(hwBg, { isBackground: true });
-  if (bgGuard.throttled) {
-    return {
-      ok: false,
-      skippedThermalGuard: true,
-      thermalReason: bgGuard.reason,
-      tempC: bgGuard.tempC,
-      utilPct: bgGuard.utilPct,
-      error: bgGuard.message,
-    };
-  }
+  const t0 = Date.now();
+  const updatedRels = new Set();
+  const removedSet = new Set(toRemove);
+  const missPending = [];
+  let blobCacheHits = 0;
+  let chunkCacheHits = 0;
+  let blobCacheDirty = false;
+  const nowMs = Date.now();
 
-  const ready = await ensureOllamaRunning(cfg);
-  if (!ready.ok) {
-    return { ok: false, error: ready.error };
+  for (const pf of pendingFiles) {
+    const cachedBlob = pf.blobHash ? blobCache.blobs.get(pf.blobHash) : null;
+    if (cachedBlob && Array.isArray(cachedBlob.chunks) && cachedBlob.chunks.length > 0) {
+      const clonedChunks = cachedBlob.chunks.map((c) => ({
+        startLine: c.startLine,
+        endLine: c.endLine,
+        vec: new Int8Array(c.vec),
+      }));
+      if (!store.nativeDim && cachedBlob.nativeDim > 0) {
+        store.nativeDim = cachedBlob.nativeDim;
+      }
+      store.files.set(pf.rel, { sha1: pf.sha1, chunks: clonedChunks });
+      cachedBlob.lastUsedMs = nowMs;
+      updatedRels.add(pf.rel);
+      blobCacheHits += 1;
+      blobCacheDirty = true;
+    } else {
+      missPending.push(pf);
+    }
   }
 
   let removed = 0;
@@ -725,9 +1020,55 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, { maxNewFiles =
     if (store.files.delete(rel)) removed++;
   }
 
+  // Fast 0-ms exit when all changed/moved files hit SHA-256 blob cache (zero Ollama calls!)
+  if (missPending.length === 0) {
+    mergeExternalDiskVectorEntries(store, absRoot, cfg.gpuEmbedModel, { updatedRels, removedRels: removedSet });
+    let totalChunks = 0;
+    for (const v of store.files.values()) totalChunks += v.chunks.length;
+    store.totalChunks = totalChunks;
+    saveWorkspaceVectorStore(absRoot, store);
+    if (blobCacheDirty) saveVectorBlobCache(blobCache);
+    return {
+      ok: true,
+      model: cfg.gpuEmbedModel,
+      indexedNow: blobCacheHits,
+      blobCacheHits,
+      chunkCacheHits: 0,
+      embeddedChunks: 0,
+      removed,
+      totalFiles: store.files.size,
+      totalChunks,
+      cached: true,
+      elapsedMs: Date.now() - t0,
+    };
+  }
+
+  const useCustomEmbed = typeof embedBatchFn === 'function';
+  if (!useCustomEmbed && !skipThermalGuard) {
+    const hwBg = probeNvidiaGpu();
+    const bgGuard = evaluateGpuThermalAndLoadGuard(hwBg, { isBackground: true });
+    if (bgGuard.throttled) {
+      return {
+        ok: false,
+        skippedThermalGuard: true,
+        thermalReason: bgGuard.reason,
+        tempC: bgGuard.tempC,
+        utilPct: bgGuard.utilPct,
+        error: bgGuard.message,
+      };
+    }
+  }
+
+  if (!useCustomEmbed) {
+    const ready = await ensureOllamaRunning(cfg);
+    if (!ready.ok) {
+      return { ok: false, error: ready.error };
+    }
+  }
+
   // Filter live buffers after async yields (entries may have been evicted via removeEntry/evict)
   const livePending = [];
-  for (const pf of pendingFiles) {
+  for (const pf of missPending) {
     const b = pf.entry?.buf;
     if (b && b.byteLength > 0) {
       livePending.push({ ...pf, text: b.toString('utf8') });
@@ -735,8 +1076,8 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, { maxNewFiles =
   }
 
   if (livePending.length === 0) {
-    if (removed > 0) {
-      mergeExternalDiskVectorEntries(store, absRoot, cfg.gpuEmbedModel, { removedRels: new Set(toRemove) });
+    if (removed > 0 || blobCacheHits > 0) {
+      mergeExternalDiskVectorEntries(store, absRoot, cfg.gpuEmbedModel, { updatedRels, removedRels: removedSet });
       let totalChunks = 0;
       for (const v of store.files.values()) totalChunks += v.chunks.length;
       store.totalChunks = totalChunks;
@@ -745,13 +1086,22 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, { maxNewFiles =
     return {
       ok: true,
       model: cfg.gpuEmbedModel,
-      indexedNow: 0,
+      indexedNow: blobCacheHits,
+      blobCacheHits,
+      chunkCacheHits: 0,
+      embeddedChunks: 0,
       removed,
       totalFiles: store.files.size,
       totalChunks: store.totalChunks,
       cached: true,
+      elapsedMs: Date.now() - t0,
     };
   }
+
+  const sentinelCards = readCachedSentinelSymbolCards(absRoot, { cacheDir });
+  const runEmbedBatch = useCustomEmbed
+    ? (texts, kind, opts) => embedBatchFn(texts, kind, opts)
+    : (texts, kind, opts) => embedTexts(texts, kind, opts);
 
   // Нарезаем чанки (многопоточно на CPU worker_threads при пакете >= 8 файлов) и отправляем батчами по 12 штук
   const allChunkJobs = [];
@@ -765,14 +1115,26 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, { maxNewFiles =
           relPath: pf.rel,
           sha1: pf.sha1,
           text: pf.text,
+          opts: { sentinelRole: sentinelCards?.[pf.rel] || '' },
         }));
         const chunkedRes = await runCpuBatch('chunkVectorsBatch', batchInput, { minItemsForWorkers: 8 });
         if (Array.isArray(chunkedRes) && chunkedRes.length === livePending.length) {
-          for (const item of chunkedRes) {
+          for (let idx = 0; idx < chunkedRes.length; idx++) {
+            const item = chunkedRes[idx];
+            const pf = livePending[idx];
             const chunks = item.chunks || [];
-            tempFileMap.set(item.relPath, { sha1: item.sha1, expectedCount: chunks.length, chunks: [] });
-            for (const c of chunks) {
-              allChunkJobs.push({ rel: item.relPath, chunk: c });
+            const slots = new Array(chunks.length);
+            tempFileMap.set(item.relPath, { sha1: item.sha1, blobHash: pf.blobHash, expectedCount: chunks.length, chunks: slots });
+            for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
+              const c = chunks[cIdx];
+              const cachedChunk = c?.chunkBodyHash ? blobCache.chunks.get(c.chunkBodyHash) : null;
+              if (cachedChunk && cachedChunk.vec?.length > 0) {
+                slots[cIdx] = { startLine: c.startLine, endLine: c.endLine, vec: new Int8Array(cachedChunk.vec) };
+                cachedChunk.lastUsedMs = nowMs;
+                chunkCacheHits += 1;
+              } else {
+                allChunkJobs.push({ rel: item.relPath, chunkIdx: cIdx, chunk: c });
+              }
             }
           }
           chunkBatched = true;
@@ -782,67 +1144,92 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, { maxNewFiles =
   }
   if (!chunkBatched) {
     for (const pf of livePending) {
-      const chunks = chunkFileForVectors(pf.rel, pf.text);
-      tempFileMap.set(pf.rel, { sha1: pf.sha1, expectedCount: chunks.length, chunks: [] });
-      for (const c of chunks) {
-        allChunkJobs.push({ rel: pf.rel, chunk: c });
+      const chunks = chunkFileForVectors(pf.rel, pf.text, { sentinelRole: sentinelCards?.[pf.rel] || '' });
+      const slots = new Array(chunks.length);
+      tempFileMap.set(pf.rel, { sha1: pf.sha1, blobHash: pf.blobHash, expectedCount: chunks.length, chunks: slots });
+      for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
+        const c = chunks[cIdx];
+        const cachedChunk = c?.chunkBodyHash ? blobCache.chunks.get(c.chunkBodyHash) : null;
+        if (cachedChunk && cachedChunk.vec?.length > 0) {
+          slots[cIdx] = { startLine: c.startLine, endLine: c.endLine, vec: new Int8Array(cachedChunk.vec) };
+          cachedChunk.lastUsedMs = nowMs;
+          chunkCacheHits += 1;
+        } else {
+          allChunkJobs.push({ rel: pf.rel, chunkIdx: cIdx, chunk: c });
+        }
       }
     }
   }
 
-  const t0 = Date.now();
   const BATCH_SIZE = 12;
   let embeddedChunks = 0;
 
   for (let i = 0; i < allChunkJobs.length; i += BATCH_SIZE) {
     const slice = allChunkJobs.slice(i, i + BATCH_SIZE);
-    const res = await embedTexts(slice.map((j) => j.chunk.textForEmbed), 'document', { model: cfg.gpuEmbedModel, timeoutMs: 25000 });
-    if (res.ok && res.embeddings.length === slice.length) {
+    const res = await runEmbedBatch(slice.map((j) => j.chunk.textForEmbed), 'document', { model: cfg.gpuEmbedModel, timeoutMs: 25000 });
+    if (res?.ok && Array.isArray(res.embeddings) && res.embeddings.length === slice.length) {
       for (let k = 0; k < slice.length; k++) {
         const job = slice[k];
         if (!store.nativeDim && res.embeddings[k]?.length > 0) {
           store.nativeDim = res.embeddings[k].length;
         }
-        tempFileMap.get(job.rel).chunks.push({
+        const qVec = quantizeUnitToInt8(res.embeddings[k]);
+        tempFileMap.get(job.rel).chunks[job.chunkIdx] = {
           startLine: job.chunk.startLine,
           endLine: job.chunk.endLine,
-          vec: quantizeUnitToInt8(res.embeddings[k]),
-        });
+          vec: qVec,
+        };
+        if (job.chunk.chunkBodyHash && qVec.length > 0) {
+          blobCache.chunks.set(job.chunk.chunkBodyHash, { lastUsedMs: nowMs, vec: qVec });
+          blobCacheDirty = true;
+        }
         embeddedChunks++;
       }
     } else {
       // Поштучный фолбэк при сбое батча
       for (const job of slice) {
-        const single = await embedTexts([job.chunk.textForEmbed.slice(0, 3500)], 'document', { model: cfg.gpuEmbedModel, timeoutMs: 10000 });
-        if (single.ok && single.embeddings[0]) {
+        const single = await runEmbedBatch([job.chunk.textForEmbed.slice(0, 3500)], 'document', { model: cfg.gpuEmbedModel, timeoutMs: 10000 });
+        if (single?.ok && single.embeddings?.[0]) {
           if (!store.nativeDim && single.embeddings[0].length > 0) {
             store.nativeDim = single.embeddings[0].length;
           }
-          tempFileMap.get(job.rel).chunks.push({
+          const qVec = quantizeUnitToInt8(single.embeddings[0]);
+          tempFileMap.get(job.rel).chunks[job.chunkIdx] = {
             startLine: job.chunk.startLine,
             endLine: job.chunk.endLine,
-            vec: quantizeUnitToInt8(single.embeddings[0]),
-          });
+            vec: qVec,
+          };
+          if (job.chunk.chunkBodyHash && qVec.length > 0) {
+            blobCache.chunks.set(job.chunk.chunkBodyHash, { lastUsedMs: nowMs, vec: qVec });
+            blobCacheDirty = true;
+          }
           embeddedChunks++;
         }
       }
     }
   }
 
-  const updatedRels = new Set();
-  const removedSet = new Set(toRemove);
-  let indexedNow = 0;
+  let indexedNow = blobCacheHits;
   for (const [rel, data] of tempFileMap.entries()) {
+    const validChunks = data.chunks.filter(Boolean);
     if (data.expectedCount === 0) {
       if (store.files.delete(rel)) removed += 1;
       removedSet.add(rel);
-    } else if (data.chunks.length > 0 && data.chunks.length === data.expectedCount) {
-      store.files.set(rel, { sha1: data.sha1, chunks: data.chunks });
+    } else if (validChunks.length > 0 && validChunks.length === data.expectedCount) {
+      store.files.set(rel, { sha1: data.sha1, chunks: validChunks });
+      if (data.blobHash) {
+        blobCache.blobs.set(data.blobHash, {
+          nativeDim: store.nativeDim || 0,
+          lastUsedMs: nowMs,
+          chunks: validChunks.map((c) => ({ startLine: c.startLine, endLine: c.endLine, vec: new Int8Array(c.vec) })),
+        });
+        blobCacheDirty = true;
+      }
       updatedRels.add(rel);
       indexedNow += 1;
-    } else if (data.chunks.length > 0) {
+    } else if (validChunks.length > 0) {
       // Частичная индексация при сбое батча: сохраняем доступные чанки, но сбрасываем sha1 для переиндексации
-      store.files.set(rel, { sha1: '', chunks: data.chunks });
+      store.files.set(rel, { sha1: '', chunks: validChunks });
       updatedRels.add(rel);
       indexedNow += 1;
     }
@@ -853,6 +1240,9 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, { maxNewFiles =
   for (const v of store.files.values()) totalChunks += v.chunks.length;
   store.totalChunks = totalChunks;
   saveWorkspaceVectorStore(absRoot, store);
+  if (blobCacheDirty) {
+    saveVectorBlobCache(blobCache);
+  }
 
   recordGpuTelemetryPatch((cur) => ({
     ...cur,
@@ -865,6 +1255,8 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, { maxNewFiles =
     ok: true,
     model: cfg.gpuEmbedModel,
     indexedNow,
+    blobCacheHits,
+    chunkCacheHits,
     embeddedChunks,
     removed,
     totalFiles: store.files.size,
@@ -879,8 +1271,9 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, { maxNewFiles =
  * @param {string} relPath
  * @param {Buffer|string} bufOrText
  */
-export async function indexSingleFileVector(wsAbsRoot, relPath, bufOrText) {
-  const cfg = loadGpuConfig();
+export async function indexSingleFileVector(wsAbsRoot, relPath, bufOrText, options = {}) {
+  const { cacheDir = '', cfgOverride = null, embedBatchFn = null, skipThermalGuard = false } = options || {};
+  const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
   if (!cfg.gpuEnabled || !cfg.gpuSemanticSearch || !wsAbsRoot || !relPath) {
     return { ok: false, error: 'GPU semantic search disabled' };
   }
@@ -900,38 +1293,70 @@ export async function indexSingleFileVector(wsAbsRoot, relPath, bufOrText) {
   const runPromise = prev
     .catch(() => {})
     .then(async () => {
-      const store = loadWorkspaceVectorStore(absRoot, cfg.gpuEmbedModel);
+      const store = loadWorkspaceVectorStore(absRoot, cfg.gpuEmbedModel, { cacheDir, cfgOverride });
+      if (cfg.gpuEmbedDim) {
+        store.configuredDim = Number(cfg.gpuEmbedDim) || 0;
+      }
       const sha1 = createHash('sha1').update(buf).digest('hex').slice(0, 16);
       const existing = store.files.get(cleanRel);
       if (existing && existing.sha1 === sha1) {
         return { ok: true, skipped: true, cached: true };
       }
 
-      const hw = probeNvidiaGpu();
-      const singleGuard = evaluateGpuThermalAndLoadGuard(hw, { isBackground: true });
-      if (singleGuard.throttled) {
-        return {
-          ok: false,
-          skippedThermalGuard: true,
-          thermalReason: singleGuard.reason,
-          tempC: singleGuard.tempC,
-          utilPct: singleGuard.utilPct,
-          error: singleGuard.message,
-        };
+      const targetBlobDim = /qwen3/i.test(cfg.gpuEmbedModel || '') ? (Number(cfg.gpuEmbedDim) || 512) : Number(store.dim || 0);
+      const blobCache = loadVectorBlobCache(cfg.gpuEmbedModel, targetBlobDim, { cacheDir });
+      const blobHash = createHash('sha256').update(buf).digest('hex');
+      const nowMs = Date.now();
+      const cachedBlob = blobCache.blobs.get(blobHash);
+      if (cachedBlob && Array.isArray(cachedBlob.chunks) && cachedBlob.chunks.length > 0) {
+        const clonedChunks = cachedBlob.chunks.map((c) => ({
+          startLine: c.startLine,
+          endLine: c.endLine,
+          vec: new Int8Array(c.vec),
+        }));
+        if (!store.nativeDim && cachedBlob.nativeDim > 0) {
+          store.nativeDim = cachedBlob.nativeDim;
+        }
+        mergeExternalDiskVectorEntries(store, absRoot, cfg.gpuEmbedModel, { updatedRels: new Set([cleanRel]) });
+        store.files.set(cleanRel, { sha1, chunks: clonedChunks });
+        let totalChunks = 0;
+        for (const v of store.files.values()) totalChunks += v.chunks.length;
+        store.totalChunks = totalChunks;
+        saveWorkspaceVectorStore(absRoot, store);
+        cachedBlob.lastUsedMs = nowMs;
+        saveVectorBlobCache(blobCache);
+        return { ok: true, file: cleanRel, indexedChunks: clonedChunks.length, totalChunks, blobCacheHit: true };
       }
-      if (hw?.available && hw.vramReliable && hw.freeMb < 1200) {
-        let alreadyResident = false;
-        try {
-          const psRes = await ollamaHttpJson('GET', '/api/ps', null, 800, cfg.gpuEndpoint);
-          const loadedModels = Array.isArray(psRes?.data?.models) ? psRes.data.models : [];
-          alreadyResident = loadedModels.some((m) => sameEmbedModel(m?.name || m?.model || '', cfg.gpuEmbedModel));
-        } catch {}
-        if (!alreadyResident) {
-          return { ok: false, skippedLowVram: true, error: 'Insufficient free VRAM for single-file indexing' };
+
+      const useCustomEmbed = typeof embedBatchFn === 'function';
+      if (!useCustomEmbed && !skipThermalGuard) {
+        const hw = probeNvidiaGpu();
+        const singleGuard = evaluateGpuThermalAndLoadGuard(hw, { isBackground: true });
+        if (singleGuard.throttled) {
+          return {
+            ok: false,
+            skippedThermalGuard: true,
+            thermalReason: singleGuard.reason,
+            tempC: singleGuard.tempC,
+            utilPct: singleGuard.utilPct,
+            error: singleGuard.message,
+          };
+        }
+        if (hw?.available && hw.vramReliable && hw.freeMb < 1200) {
+          let alreadyResident = false;
+          try {
+            const psRes = await ollamaHttpJson('GET', '/api/ps', null, 800, cfg.gpuEndpoint);
+            const loadedModels = Array.isArray(psRes?.data?.models) ? psRes.data.models : [];
+            alreadyResident = loadedModels.some((m) => sameEmbedModel(m?.name || m?.model || '', cfg.gpuEmbedModel));
+          } catch {}
+          if (!alreadyResident) {
+            return { ok: false, skippedLowVram: true, error: 'Insufficient free VRAM for single-file indexing' };
+          }
         }
       }
 
-      const chunks = chunkFileForVectors(cleanRel, buf.toString('utf8'));
+      const sentinelCards = readCachedSentinelSymbolCards(absRoot, { cacheDir });
+      const chunks = chunkFileForVectors(cleanRel, buf.toString('utf8'), { sentinelRole: sentinelCards?.[cleanRel] || '' });
       if (chunks.length === 0) {
         store.files.delete(cleanRel);
         let totalChunks = 0;
@@ -941,19 +1366,53 @@ export async function indexSingleFileVector(wsAbsRoot, relPath, bufOrText) {
         return { ok: true, indexedChunks: 0 };
       }
 
-      const res = await embedTexts(chunks.map((c) => c.textForEmbed), 'document', { model: cfg.gpuEmbedModel, timeoutMs: 12000 });
-      if (!res.ok || res.embeddings.length !== chunks.length) {
-        return { ok: false, error: res.error || 'Single-file embed failed' };
-      }
-      if (!store.nativeDim && res.embeddings[0]?.length > 0) {
-        store.nativeDim = res.embeddings[0].length;
+      const runEmbedBatch = useCustomEmbed
+        ? (texts, kind, opts) => embedBatchFn(texts, kind, opts)
+        : (texts, kind, opts) => embedTexts(texts, kind, opts);
+
+      const packedChunks = new Array(chunks.length);
+      const missIndices = [];
+      for (let idx = 0; idx < chunks.length; idx++) {
+        const ch = chunks[idx];
+        const cachedChunk = ch?.chunkBodyHash ? blobCache.chunks.get(ch.chunkBodyHash) : null;
+        if (cachedChunk && cachedChunk.vec?.length > 0) {
+          packedChunks[idx] = { startLine: ch.startLine, endLine: ch.endLine, vec: new Int8Array(cachedChunk.vec) };
+          cachedChunk.lastUsedMs = nowMs;
+        } else {
+          missIndices.push(idx);
+        }
       }
 
-      const packedChunks = chunks.map((c, idx) => ({
-        startLine: c.startLine,
-        endLine: c.endLine,
-        vec: quantizeUnitToInt8(res.embeddings[idx]),
-      }));
+      if (missIndices.length > 0) {
+        const res = await runEmbedBatch(
+          missIndices.map((idx) => chunks[idx].textForEmbed),
+          'document',
+          { model: cfg.gpuEmbedModel, timeoutMs: 12000 }
+        );
+        if (!res?.ok || !Array.isArray(res.embeddings) || res.embeddings.length !== missIndices.length) {
+          return { ok: false, error: res?.error || 'Single-file embed failed' };
+        }
+        if (!store.nativeDim && res.embeddings[0]?.length > 0) {
+          store.nativeDim = res.embeddings[0].length;
+        }
+        for (let k = 0; k < missIndices.length; k++) {
+          const idx = missIndices[k];
+          const ch = chunks[idx];
+          const qVec = quantizeUnitToInt8(res.embeddings[k]);
+          packedChunks[idx] = { startLine: ch.startLine, endLine: ch.endLine, vec: qVec };
+          if (ch.chunkBodyHash && qVec.length > 0) {
+            blobCache.chunks.set(ch.chunkBodyHash, { lastUsedMs: nowMs, vec: qVec });
+          }
+        }
+      }
+
+      blobCache.blobs.set(blobHash, {
+        nativeDim: store.nativeDim || 0,
+        lastUsedMs: nowMs,
+        chunks: packedChunks.map((c) => ({ startLine: c.startLine, endLine: c.endLine, vec: new Int8Array(c.vec) })),
+      });
+      saveVectorBlobCache(blobCache);
+
       mergeExternalDiskVectorEntries(store, absRoot, cfg.gpuEmbedModel, { updatedRels: new Set([cleanRel]) });
       store.files.set(cleanRel, { sha1, chunks: packedChunks });
       let totalChunks = 0;
@@ -968,7 +1427,7 @@ export async function indexSingleFileVector(wsAbsRoot, relPath, bufOrText) {
         lastAt: new Date().toISOString(),
       }));
 
-      return { ok: true, file: cleanRel, indexedChunks: packedChunks.length, totalChunks };
+      return { ok: true, file: cleanRel, indexedChunks: packedChunks.length, totalChunks, blobCacheHit: false };
     });
   let lockTail;
   const tracked = runPromise.finally(() => {
