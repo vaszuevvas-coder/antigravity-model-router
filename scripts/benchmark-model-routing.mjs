@@ -1980,7 +1980,9 @@ export async function runPreInvocationSpotChecks() {
 // ============================================================================
 // MAIN BENCHMARK RUNNER (96 PROMPTS + CONFUSION MATRICES + DIAGNOSTICS)
 // ============================================================================
-export async function runRoutingBenchmark() {
+export async function runRoutingBenchmark(options = {}) {
+  const cases = Array.isArray(options?.cases) ? options.cases : BENCHMARK_CASES;
+  const includeMatrixAndSpots = options?.includeMatrixAndSpots !== false;
   const prevCache = process.env.TUNNEL_CACHE_DIR;
   const tmpDir = mkdtempSync(join(tmpdir(), 'amr-route-bench-'));
   process.env.TUNNEL_CACHE_DIR = tmpDir;
@@ -1995,7 +1997,7 @@ export async function runRoutingBenchmark() {
   const neutralProfile = normalizeModelProfile('Gemini 4 Hydrogen (Medium)');
 
   try {
-    for (const tc of BENCHMARK_CASES) {
+    for (const tc of cases) {
       const state = { ...DEFAULT_BENCH_STATE, ...(tc.stateOverride || {}) };
       const scope = makeScope(tc.prompt, tc.files || [], tc.scopeExtra || {});
       const pruning = classifyTaskAndPruneTools(tc.prompt, state, {});
@@ -2230,9 +2232,9 @@ export async function runRoutingBenchmark() {
     }
   }
 
-  const selectorMatrix = runSelectorMatrixAudit();
-  const rulesBias = auditRulesAndPromptsBias();
-  const preInvocationSpots = await runPreInvocationSpotChecks();
+  const selectorMatrix = includeMatrixAndSpots ? runSelectorMatrixAudit() : null;
+  const rulesBias = includeMatrixAndSpots ? auditRulesAndPromptsBias() : [];
+  const preInvocationSpots = includeMatrixAndSpots ? await runPreInvocationSpotChecks() : [];
 
   return {
     summary: {
@@ -2262,11 +2264,11 @@ export async function runRoutingBenchmark() {
   };
 }
 
-export function formatDiagnosticReport(report, { verbose = false } = {}) {
+export function formatDiagnosticReport(report, { verbose = false, title = 'THE TUNNEL — MODEL ROUTING CALIBRATION BENCHMARK (BASELINE DIAGNOSTIC)' } = {}) {
   const s = report.summary;
   const lines = [];
   lines.push('========================================================================');
-  lines.push('  THE TUNNEL — MODEL ROUTING CALIBRATION BENCHMARK (BASELINE DIAGNOSTIC)');
+  lines.push(`  ${title}`);
   lines.push('========================================================================');
   lines.push(
     `Total prompts: ${s.total} | OK: ${s.okCount} (${s.accuracyPct}%) | OVER-provisioning: ${s.overCount} (${s.overProvisioningPct}%) | UNDER-provisioning: ${s.underCount} (${s.underProvisioningPct}%)`
@@ -2331,34 +2333,40 @@ export function formatDiagnosticReport(report, { verbose = false } = {}) {
   lines.push('');
 
   const sm = report.selectorMatrix;
-  lines.push('--- SELECTOR × SUBSCRIPTION × STRATEGY MATRIX AUDIT ---');
-  lines.push(
-    `Checked: ${sm.totalChecked} combos | Violations: ${sm.violationCount} | Breakdown: ${JSON.stringify(sm.byKind)}`
-  );
-  lines.push(
-    `Orchestrator (Neon · Средний) bias hits on tiny_s & routine_m: ${sm.orchNeonMedBiasCount} (tiny_s rec=${sm.tinySOrchMentions}, routine_m rec=${sm.routineMOrchMentions}, tip pushes Orch ahead of Hydrogen=${sm.tipOrchAheadOfHydrogen})`
-  );
-  for (const v of sm.violations.slice(0, verbose ? 40 : 12)) {
-    lines.push(`  [${v.kind}] ${v.key} -> ${v.reason}`);
+  if (sm) {
+    lines.push('--- SELECTOR × SUBSCRIPTION × STRATEGY MATRIX AUDIT ---');
+    lines.push(
+      `Checked: ${sm.totalChecked} combos | Violations: ${sm.violationCount} | Breakdown: ${JSON.stringify(sm.byKind)}`
+    );
+    lines.push(
+      `Orchestrator (Neon · Средний) bias hits on tiny_s & routine_m: ${sm.orchNeonMedBiasCount} (tiny_s rec=${sm.tinySOrchMentions}, routine_m rec=${sm.routineMOrchMentions}, tip pushes Orch ahead of Hydrogen=${sm.tipOrchAheadOfHydrogen})`
+    );
+    for (const v of sm.violations.slice(0, verbose ? 40 : 12)) {
+      lines.push(`  [${v.kind}] ${v.key} -> ${v.reason}`);
+    }
+    lines.push('');
   }
-  lines.push('');
 
-  lines.push('--- STATIC RULES & MODEL-PROFILE BIAS AUDIT ---');
-  for (const b of report.rulesBias) {
-    lines.push(`  [${b.kind}] ${b.file}:L${b.line} -> ${b.note}`);
-    lines.push(`    snippet: ${b.snippet}`);
+  if (Array.isArray(report.rulesBias) && report.rulesBias.length > 0) {
+    lines.push('--- STATIC RULES & MODEL-PROFILE BIAS AUDIT ---');
+    for (const b of report.rulesBias) {
+      lines.push(`  [${b.kind}] ${b.file}:L${b.line} -> ${b.note}`);
+      lines.push(`    snippet: ${b.snippet}`);
+    }
+    lines.push('');
   }
-  lines.push('');
 
-  lines.push('--- END-TO-END handlePreInvocation SPOT-CHECKS (polluted priors) ---');
-  for (const sp of report.preInvocationSpots) {
-    lines.push(`  [${sp.id}] "${sp.prompt}" (selector: ${sp.modelName})`);
-    lines.push(`    expect  : ${sp.expectNote}`);
-    lines.push(`    triage  : ${sp.triageLine || '(none)'}`);
-    if (sp.bayesLine) lines.push(`    bayesian: ${sp.bayesLine}`);
-    if (sp.selectorLine) lines.push(`    selector: ${sp.selectorLine}`);
-    if (sp.scopeLine) lines.push(`    scope   : ${sp.scopeLine}`);
-    lines.push(`    gate=${sp.hasGate} | readOnly=${sp.isReadOnlyOut}`);
+  if (Array.isArray(report.preInvocationSpots) && report.preInvocationSpots.length > 0) {
+    lines.push('--- END-TO-END handlePreInvocation SPOT-CHECKS (polluted priors) ---');
+    for (const sp of report.preInvocationSpots) {
+      lines.push(`  [${sp.id}] "${sp.prompt}" (selector: ${sp.modelName})`);
+      lines.push(`    expect  : ${sp.expectNote}`);
+      lines.push(`    triage  : ${sp.triageLine || '(none)'}`);
+      if (sp.bayesLine) lines.push(`    bayesian: ${sp.bayesLine}`);
+      if (sp.selectorLine) lines.push(`    selector: ${sp.selectorLine}`);
+      if (sp.scopeLine) lines.push(`    scope   : ${sp.scopeLine}`);
+      lines.push(`    gate=${sp.hasGate} | readOnly=${sp.isReadOnlyOut}`);
+    }
   }
 
   return lines.join('\n');

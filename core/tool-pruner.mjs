@@ -104,16 +104,23 @@ export function detectPromptIntentSignals(promptText = '') {
   }
 
   const verbScanText = clean
-    .replace(/(?<![\w./\\-])[\w./\\-]+\.(?:m?js|cjs|tsx?|jsx?|py|go|rs|java|cs|cpp|c|h|json|css|scss|html|vue|svelte|md|txt)\b/gi, ' ')
+    .replace(/(?<![\w./\\-])[\w./\\-]+\.(?:m?js|cjs|tsx?|jsx?|py|go|rs|java|cs|cpp|c|h|json|css|scss|html|vue|svelte|md|txt|ya?ml|toml)\b/gi, ' ')
     .replace(/`[^`\r\n]{1,60}`/g, ' ');
 
-  const hasMutationVerb = /(?:добав[ьи]|дополн[иим]|доработ[аей]|расшир[ьи]|внедр[иим]|реализуй|создай|напиши\s+(?:код|функц|модул|скрипт|тест|миграц|запрос|компонент|сервис|обработчик|конфигурац|воркфлоу|манифест|правил|руководств|документац|инструкци|гайд|справочник|стать|шпаргалк|генератор|парсер|валидатор|бенчмарк|алгоритм|плагин|шейдер|утилит)|переделай|исправ[ьи]|почини|обнови|измени|удали|подключи|сгенерируй|вырежи|смонтируй|русифицируй|оптимизируй|переименуй|замени|примени|включи|отключи|убери|сделай|сверстай|настрой|оформи|перекрас[ьи]|покрас[ьи]|составь|проведи|распакуй|пропатчь|локализуй|выдели|ускорь|упрости|вынеси|перепиши|спроектируй|давай\s+(?:добавим|дополним|сделаем|внедрим|починим|переделаем|обновим))|(?<![-\w])(?:implement|create|add|update|fix|refactor|remove|delete|write|build|patch|rename)(?![-\w])/i.test(verbScanText);
+  const ruVerbBoundary = '(?=$|[^а-яёa-z0-9_])';
+  const hasMutationVerb = new RegExp(
+    `(?:(?<![а-яёa-z0-9_])(?:добав[ьи](?:те)?|дополн[иим](?:те)?|доработ[аей][а-яё]*|расшир[ьи](?:те)?|внедр[иим](?:те)?|реализуй(?:те)?|создай(?:те)?|напиши(?:те)?\\s+(?:код|функц|модул|скрипт|тест|миграц|запрос|компонент|сервис|обработчик|конфигурац|воркфлоу|манифест|правил|руководств|документац|инструкци|гайд|справочник|стать|шпаргалк|генератор|парсер|валидатор|бенчмарк|алгоритм|плагин|шейдер|утилит)|переделай(?:те)?|исправ[ьи](?:те)?|почини(?:те)?|обнови(?:м|ть|те)?|измени(?:м|ть|те)?|удали(?:м|ть|те)?|подключи(?:м|ть|те)?|сгенерируй(?:те)?|вырежи(?:те)?|смонтируй(?:те)?|русифицируй(?:те)?|оптимизируй(?:те)?|переименуй(?:те)?|замени(?:м|ть|те)?|примени(?:м|ть|те)?|включи(?:м|ть|те)?|отключи(?:м|ть|те)?|убери(?:те)?|сделай(?:те)?|сверстай(?:те)?|настро(?:й|им|ить|йте)${ruVerbBoundary}|оформ[ьи](?:те)?|перекрас[ьи](?:те)?|покрас[ьи](?:те)?|составь(?:те)?|проведи(?:те)?|распакуй(?:те)?|пропатчь(?:те)?|локализуй(?:те)?|выдели(?:те)?|ускорь(?:те)?|упрости(?:те)?|вынеси(?:те)?|перепиши(?:те)?|спроектируй(?:те)?|конвертируй(?:те)?|проставь(?:те)?|закоммить(?:те)?|выпусти(?:м|ть|те)?|подним[ием](?:те)?|давай\\s+(?:добавим|дополним|сделаем|внедрим|починим|переделаем|обновим))(?=$|[^а-яёa-z0-9_])|(?<![-\\w])(?:implement|create|add|update|fix|refactor|remove|delete|write|build|patch|rename|replace|migrate|convert|sort|tag)(?![-\\w]))`,
+    'i'
+  ).test(verbScanText);
 
-  const hasInquiryPattern = /(?:^\s*(?:почему|зачем|как\s+устроен|как\s+работает|как\s+правильно|какой\s+подход|какой\s+алгоритм|какой\s+способ|какой\s+уровень|какой\s+паттерн|какой\s+формат|какие\s+варианты|в\s+чём\s+разница|в\s+чём\s+отличие|что\s+делает|что\s+происходит|что\s+означает|объясни|расскажи|подскажи|составь\s+список\s+вопросов|покажи\s+(?:список|статус|текущ[а-яё]*\s+конфиг|конфиг|настройк|состоян|приор|дифф|лог|ветк|верси|файл)|проверь\s+(?:статус|конфиг|состоян|текущ|верси)|сколько\s+будет|сколько\s+примерно|а\s+у\s+нас\s+всё|а\s+у\s+нас\s+в|а\s+если\s+пользователь|точно\s+больше\s+нет|точно\s+ли|есть\s+ли\s+в\s+нашем|есть\s+ли\s+разница|проверь\s+нет\s+ли.*покажи\s+список)|^\s*(?:why|what|how|where|when|which|who|explain|describe|tell\s+me|show(?:\s+me)?|list|display|inspect|summarize|compare|is\s+there|are\s+there|does|did)(?=$|[^a-z0-9_])|(?:\?(?:\s|$)))/i.test(clean);
+  const hasExplicitNoEditDirective =
+    /(?:без\s+(?:правок|правки|изменения|изменений)\s+кода|ничего\s+не\s+(?:правь|меняй|редактируй)|без\s+редактирования|\b(?:without\s+(?:editing|modifying)|no\s+edits?|explain\s+first\s+without\s+editing|do\s+not\s+edit)\b)/i.test(clean);
+
+  const hasInquiryPattern = /(?:^\s*(?:(?:слушай|смотри|подскажи|не\s+подскажешь|можешь\s+(?:глянуть|посмотреть|сказать|подсказать|объяснить)|я\s+(?:правильно\s+понимаю|имею\s+в\s+виду)|напомни)[,\s]+)*(?:почему|зачем|как\s+устроен|как\s+работает|как\s+правильно|какой\s+подход|какой\s+алгоритм|какой\s+способ|какой\s+уровень|какой\s+паттерн|какой\s+формат|какие\s+варианты|в\s+чём\s+разница|в\s+чём\s+отличие|что\s+делает|что\s+происходит|что\s+означает|объясни|расскажи|подскажи|составь\s+список\s+вопросов|посмотри\s+[^\r\n]{0,80}\s+и\s+объясни|покажи\s+(?:список|статус|текущ[а-яё]*\s+конфиг|конфиг|настройк|состоян|приор|дифф|лог|ветк|верси|файл)|проверь\s+(?:статус|конфиг|состоян|текущ|верси)|сколько\s+будет|сколько\s+примерно|а\s+у\s+нас\s+всё|а\s+у\s+нас\s+в|а\s+если\s+пользователь|а\s+не\s+значит\s+ли|где\s+(?:у\s+нас\s+)?хран|какой\s+порт|точно\s+больше\s+нет|точно\s+ли|есть\s+ли\s+в\s+нашем|есть\s+ли\s+разница|проверь\s+нет\s+ли.*покажи\s+список)|^\s*(?:(?:just\s+wondering|curious|wait)[,\s—-]+)*(?:why|what|how|where|when|which|who|explain|describe|walk\s+me\s+through|tell\s+me|show(?:\s+me)?|list|display|inspect|summarize|compare|is\s+there|are\s+there|does|did|check\s+[^\r\n]{0,80}\s+and\s+(?:tell\s+me|explain))(?=$|[^a-z0-9_])|(?:\?(?:\s|$)))/i.test(clean) || hasExplicitNoEditDirective;
 
   // Модально-аналитические вопросы живой речи («А как мы можем доработать/улучшить...?», «Стоит ли переделать...?», «Это баг или ошибка...?»),
   // где инфинитивы действия являются предметом обсуждения, а не императивным приказом менять код прямо сейчас
-  const hasDirectImperativeOpener = /^\s*(?:пожалуйста[,\s]+)?(?:сделай|напиши|реализуй|добав[ьи]|исправ[ьи]|почини|удали|обнови|переделай|внедр[иим]|сверстай|настрой|перекрас[ьи]|покрас[ьи]|запусти|проведи|переименуй|вырежи|смонтируй|русифицируй|поправь|устрани|создай|оптимизируй|перепиши|вынеси|спроектируй|проверь\s+(?:через|все\s+\d+|доступность|почему\s+баннер|баланс)|давай\s+(?:сделаем|внедрим|добавим|починим|реализуем|переделаем|обновим))(?=$|[^а-яёa-z0-9_])/i.test(clean);
+  const hasDirectImperativeOpener = /^\s*(?:пожалуйста[,\s]+)?(?:сделай|напиши|реализуй|добав[ьи]|исправ[ьи]|почини|удали|обнови|переделай|внедр[иим]|сверстай|настрой(?=$|[^а-яё])|перекрас[ьи]|покрас[ьи]|запусти|проведи|переименуй|вырежи|смонтируй|русифицируй|поправь|устрани|создай|оптимизируй|перепиши|вынеси|спроектируй|проверь\s+(?:через|все\s+\d+|доступность|почему\s+баннер|баланс)|давай\s+(?:сделаем|внедрим|добавим|починим|реализуем|переделаем|обновим))(?=$|[^а-яёa-z0-9_])/i.test(clean);
   const isModalAnalyticalQuestion =
     !hasDirectImperativeOpener &&
     /\?(?:\s|$)/.test(clean) &&
@@ -123,13 +130,15 @@ export function detectPromptIntentSignals(promptText = '') {
   const isArchDesignFork =
     /(?:(?:нужно|надо|хочу|требуется)\s+спроектир[а-яё]+|спроектируй(?=$|[^а-яёa-z0-9_])|\bdesign\s+(?:a\s+)?new\s+arch)/i.test(clean) &&
     /(?:архитектур|систем[уеы]|синхронизац|миграц|выбрат[ьи]|компромисс|вариант|redis|sqlite|ring\s*buffer|trade-?offs?)/i.test(clean);
-  const hasTrailingImperativeEdit = /(?:(?:^|[\s,;])и\s+(?:почини|исправь|удали|обнови|переделай|добавь)|;\s*(?:fix|update|remove|add|refactor)|and\s+(?:fix|update|remove|patch|refactor)\s+it)(?=$|[^а-яёa-z0-9_])/i.test(verbScanText);
+  const hasTrailingImperativeEdit = !hasExplicitNoEditDirective && /(?:(?:^|[\s,;])и\s+(?:почини|исправь|удали|обнови|переделай|добавь)|;\s*(?:fix|update|remove|add|refactor)|and\s+(?:fix|update|remove|patch|refactor)\s+it)(?=$|[^а-яёa-z0-9_])/i.test(verbScanText);
   const isPureReadOnlyInquiry =
-    /^\s*(?:why\s+(?:does|did|is|are|do|would|can't)|explain\s+how|describe\s+how|how\s+(?:does|do|is|are)|what\s+(?:does|is|are)|почему|зачем|объясни(?:,\s*|\s+)как|расскажи(?:,\s*|\s+)как|покажи\s+(?:статус|текущ|конфиг|список|приор|лог|состоян)|show\s+(?:git\s+)?(?:status|config|diff|logs?|branch|current|list))(?=$|[^a-zа-яё0-9_])/i.test(clean) &&
+    (hasExplicitNoEditDirective ||
+      /^\s*(?:(?:wait|curious|just\s+wondering|слушай|можешь\s+(?:глянуть|посмотреть|сказать|подсказать)|не\s+подскажешь|я\s+(?:правильно\s+понимаю|имею\s+в\s+виду)|напомни)[,\s—-]+)*(?:why\s+(?:does|did|is|are|do|would|can't)|curious\s+why|explain\s+how|describe\s+how|walk\s+me\s+through|how\s+(?:does|do|is|are)|what\s+(?:does|is|are)|check\s+[^\r\n]{0,80}\s+and\s+(?:tell\s+me|explain)|почему|зачем|объясни(?:,\s*|\s+)как|расскажи(?:,\s*|\s+)как|посмотри\s+[^\r\n]{0,80}\s+и\s+объясни|покажи\s+(?:статус|текущ|конфиг|список|приор|лог|состоян)|show\s+(?:git\s+)?(?:status|config|diff|logs?|branch|current|list))(?=$|[^a-zа-яё0-9_])/i.test(clean)) &&
     !hasTrailingImperativeEdit;
   const isReadOnlyQuestion =
     hasInquiryPattern &&
     (!hasMutationVerb ||
+      hasExplicitNoEditDirective ||
       isPureReadOnlyInquiry ||
       isModalAnalyticalQuestion ||
       /(?:нет,\s*просто\s+объясни|покажи\s+список\s+мест|покажи\s+список\s+основных|объясни\s+логику|подскажи\s+как\s+увеличить)/i.test(clean)) &&
@@ -148,12 +157,12 @@ export function detectPromptIntentSignals(promptText = '') {
     isModalAnalyticalQuestion &&
     (hasMutationVerb ||
       isExtendExisting ||
-      /(?:сделать|реализ[а-яё]*|передел[а-яё]*|добав[а-яё]*|внедр[а-яё]*|улучш[а-яё]*|оптимизир[а-яё]*|перепис[а-яё]*|вынес[а-яё]*|подключ[а-яё]*|интегрир[а-яё]*|настро[а-яё]*|почин[а-яё]*|исправ[а-яё]*|\b(?:implement|add|build|refactor|fix|create|update|integrate|optimize)\b)/i.test(clean));
+      /(?:сделать|реализ[а-яё]*|передел[а-яё]*|добав[а-яё]*|внедр[а-яё]*|улучш[а-яё]*|оптимизир[а-яё]*|перепис[а-яё]*|вынес[а-яё]*|подключ[а-яё]*|интегрир[а-яё]*|настро(?:ить|им|ишь|й)(?=$|[^а-яё])|почин[а-яё]*|исправ[а-яё]*|\b(?:implement|add|build|refactor|fix|create|update|integrate|optimize)\b)/i.test(clean));
   const isShortApproval =
     clean.length > 0 &&
     clean.length <= 64 &&
     !/\?/.test(clean) &&
-    /^(?:(?:(?:да|давай|ок|ok|хорошо|отлично|супер|ага|sounds\s+good)[,\s]+)?(?:перейд[её]м\s+к\s+(?:меню|делу|реализации)\s+и\s+)?(?:делаем|делай|сделаем|погнали|запускай|запускаем|начинай|начинаем|поехали|внедряй|внедряем|приступай|приступаем|исправляем|исправляй|исправим|чиним|починим|фиксим|обновляем|подтве(?:р)?ждаю|proceed|let'?s\s+go|let'?s\s+do\s+it|go\s+ahead)|да|давай|ок|ok|yes|go|го|ага|угу|хорошо|отлично|согласен|подтве(?:р)?ждаю|первый\s+вариант|вариант\s*[123abcабв]|да[,\s]+(?:первый|давай|ок)|[123]|пуск|(?:(?:модель\s+)?(?:переключил(?:ся|ась)?|сменил(?:а)?|поменял(?:а)?|готово|switched|ready|resume|continue)(?:\s+(?:модель|model))?)(?:[,\s]+(?:пуск|запускай|запускаем|давай|делаем|go|proceed|1|2|3|вариант\s*[123]))?)[\s!.]*$/i.test(clean);
+    /^(?:(?:(?:да|давай|ок|ok|хорошо|отлично|супер|ага|угу|sounds\s+good|looks\s+good)[,\s]+)*(?:перейд[её]м\s+к\s+(?:меню|делу|реализации)\s+и\s+)?(?:делаем|делай|сделаем|погнали|запускай|запускаем|начинай|начинаем|поехали|внедряй|внедряем|приступай|приступаем|исправляем|исправляй|исправим|чиним|починим|фиксим|обновляем|подтве(?:р)?ждаю|реализуй\s+(?:первый|второй|третий|\d+[-\s]?й)\s+вариант|proceed(?:\s+with\s+(?:option|variant)\s*[123])?|do\s+option\s*[123]|let'?s\s+go|let'?s\s+do\s+it|go\s+ahead)(?:[,\s]+(?:реализуй\s+(?:первый|второй|третий|\d+[-\s]?й)\s+вариант|вариант\s*[123]))?|да|давай|ок|ok|yes|go|го|ага|угу|хорошо|отлично|согласен|подтве(?:р)?ждаю|первый\s+вариант|вариант\s*[123abcабв]|да[,\s]+(?:первый|давай|ок)|[123]|пуск|(?:(?:модель\s+)?(?:переключил(?:ся|ась)?|сменил(?:а)?|поменял(?:а)?|готово|switched|ready|resume|continue)(?:\s+(?:модель|model))?)(?:[,\s]+(?:пуск|запускай|запускаем|давай|делаем|go|proceed|1|2|3|вариант\s*[123]))?)[\s!.]*$/i.test(clean);
   const a1Match = /^A1\s*:\s*([^\r\n]*)/i.exec(clean);
   const a2Match = /(?:^|\r?\n)A2\s*:\s*([^\r\n]*)/i.exec(clean);
   const isGrillMeOptIn = Boolean(
@@ -973,22 +982,22 @@ export function stripUiTitlesForIntentClassification(promptText = '') {
 
 export function stripFilePathsForSignals(promptText = '') {
   if (!promptText || typeof promptText !== 'string') return '';
-  return promptText.replace(/(?<![\w./\\-])[\w./\\-]+\.(?:m?js|cjs|tsx?|jsx?|css|scss|less|html|json|md|txt|py|go|rs)\b/gi, ' ');
+  return promptText.replace(/(?<![\w./\\-])[\w./\\-]+\.(?:m?js|cjs|tsx?|jsx?|css|scss|less|html|json|md|txt|py|go|rs|java|cs|cpp|c|h|ya?ml|toml|sql|vue|svelte)\b/gi, ' ');
 }
 
 function isDocsOrReleaseMetaFile(filePath = '') {
-  return /(?:^|\/)(?:package\.json|plugin\.json|sidecar\.json|readme[^/]*\.md|changelog[^/]*\.md|docs\/[^/]+\.md|scripts\/pack-release\.mjs)$/i.test(String(filePath || '').replace(/\\/g, '/'));
+  return /(?:^|\/)(?:package\.json|plugin\.json|sidecar\.json|readme[^/]*\.md|changelog[^/]*\.md|docs\/[^/]+\.md|scripts\/pack-release\.mjs|\.gitignore|\.gitattributes|\.editorconfig|\.npmignore)$/i.test(String(filePath || '').replace(/\\/g, '/'));
 }
 
 const DEEP_COGNITIVE_SIGNAL_RE =
-  /\b(?:race\s+condition|deadlock|thread\s+starvation|memory\s+leak|prototype\s+pollution|sql\s+injection|xss|csrf|redos|aes-256-gcm|argon2id|idempoten(?:t|cy)|fenwick|dijkstra|pagerank|topological\s+sort|byzantine|lock-free|ntfs|ebusy|eperm|file\s+lock|lock\s+bug|ssrf|dns\s+rebinding|hmac|timing\s+attack|constant[- ]time|path\s+traversal|symlink\s+escape|sandbox\s+escape|command\s+injection|file\s+descriptor\s+leak|fd\s+leak|socket\s+exhaustion|use-after-free|buffer\s+overflow|event\s+loop\s+starvation|auth\s+tag|jwt\s+(?:bypass|forgery))\b|(?:гонк[аи]\s*(?:потоков|состоян|данных|при|между)?|взаимн[а-яё]*\s+блокировк|утечк[аиу]\s+(?:памят|подключен|слушател|дескриптор|сокет|ресурс)|плавающ[а-яё]*\s+баг|то\s+работает\s+то\s+нет|сложн[а-яё]*\s+баг|хитр[а-яё]*\s+баг|криптограф|шифрован.*тег|идемпотентн|поиск[а-яё]*\s+мостов|топологическ[а-яё]*\s+сортировк|глубок[а-яё]*\s+аудит|уязвимост[ьи]|обход[а-яё]*\s+(?:проверк|песочниц|авторизац)|блокировк[аиуе]\s+файл|через\s+симлинк|символическ[а-яё]*\s+ссылк)/i;
+  /\b(?:race\s+condition|deadlock|thread\s+starvation|memory\s+leak|prototype\s+pollution|sql\s+injection|xss|csrf|redos|aes-256-gcm|argon2id|idempoten(?:t|cy)|fenwick|dijkstra|pagerank|topological\s+sort|byzantine|lock-free|ntfs|ebusy|eperm|file\s+lock|lock\s+bug|ssrf|dns\s+rebinding|hmac|timing\s+attack|constant[- ]time|path\s+traversal|symlink\s+escape|sandbox\s+escape|(?:command|crlf|header|ldap|xpath|template|ssti)\s+injection|open\s+redirect|homoglyph|unicode\s+(?:bypass|normalization)|jwt\s+(?:bypass|forgery|verification\s+bypass)|alg\s*=?\s*none|key\s+confusion|toctou|file\s+descriptor\s+leak|fd\s+leak|(?:socket|pool|heap|memory)\s+exhaust(?:s|ed|ion)?|connection\s+pool|oom\b|out\s+of\s+memory|use-after-free|(?:buffer|integer)\s+overflow|event\s+loop\s+(?:starvation|block(?:s|ed|ing))|n\+1\s+query|auth\s+tag)\b|(?:гонк[аи]\s*(?:потоков|состоян|данных|при|между)?|взаимн[а-яё]*\s+блокировк|утечк[аиу]\s+(?:памят|подключен|слушател|дескриптор|сокет|ресурс)|исчерпани[а-яё]*\s+(?:пула|дескриптор|памят|сокет)|блокир[а-яё]*\s+event\s+loop|раст[её]т\s+heap|переполнени[а-яё]*\s+(?:буфер|числов)|потер[юя]\s+точности|плавающ[а-яё]*\s+баг|то\s+работает\s+то\s+нет|сложн[а-яё]*\s+баг|хитр[а-яё]*\s+баг|криптограф|шифрован.*тег|идемпотентн|поиск[а-яё]*\s+мостов|топологическ[а-яё]*\s+сортировк|глубок[а-яё]*\s+аудит|уязвимост[ьи]|обход[а-яё]*\s+(?:проверк|песочниц|авторизац|нормализац)|блокировк[аиуе]\s+файл|через\s+симлинк|символическ[а-яё]*\s+ссылк)/i;
 
 const RELEASE_OR_DOC_ROUTINE_RE =
-  /(?:обнови(?:м|ть)?\s+репозитор|на\s+гитхаб|в\s+гитхаб|на\s+github|подготов[ьи]\s+релиз|запуш[ьи]\s+изменен|заль[её]м\s+(?:патч|релиз|верси)|сдела(?:ем|й)\s+(?:версию\s+)?\d+\.\d+\.\d+|подним[ием]\s+верси|\bbump\s+version\b|обнови(?:м|ть)?\s+(?:changelog|readme|описание\s+cli))/i;
+  /(?:обнови(?:м|ть)?\s+репозитор|на\s+гитхаб|в\s+гитхаб|на\s+github|подготов[ьи]\s+релиз|выпусти(?:м|ть)?\s+(?:патч|релиз|верси)|запуш[ьи]\s+изменен|заль[её]м\s+(?:патч|релиз|верси)|сдела(?:ем|й)\s+(?:версию\s+)?\d+\.\d+\.\d+|подним[ием]\s+верси|\bbump\s+version\b|\btag\s+v?\d+\.\d+|обнови(?:м|ть)?\s+(?:changelog|readme|бейдж\s+верси|описание\s+cli)|закоммить\s+[^\r\n]{0,40}\s+и\s+обнови)/i;
 
 const EDITOR_MICRO_PATTERNS = [
-  /\b(?:edit|fix\s+line|fix\s+(?:a\s+)?typo|typo(?:\s+in)?|rename|commit|git\s+commit|apply\s+plan|replace\s+string|one\s+line|change\s+(?:button\s+|border\s+|text\s+|font\s+)?(?:color|padding|margin|default|flag|label|tooltip)|update\s+(?:timeout|default|constant|comment|version\s+comment|one\s+line|tooltip|label)|remove\s+unused\s+(?:import|var|variable)|add\s+(?:aria-label|comment|icon\s+to)|in\s+(?:jsdoc\s+)?comment|trailing\s+space)\b/i,
-  /(?:точечн|поправь\s+(?:опечатк|одну\s+строк|текст|тултип|подсказк|комментар|пробел|отступ)|исправь\s+(?:опечатк|строк)|переименуй|закоммить|коммит|примени\s+план|замени\s+строк|поправь\s+синтаксис|поменяй\s+(?:цвет|отступ|размер|дефолт|значение|флаг|текст|заголовок|шрифт|иконк)|измени\s+(?:цвет|отступ|дефолт|значение|флаг|текст|заголовок|строк)|обнови\s+(?:комментар|дефолт|констант|строк|версию\s+в\s+комментар)|убери\s+(?:лишн[а-яё]*\s+(?:пробел|импорт|строк)|неиспользуем[а-яё]*\s+импорт)|удали\s+(?:лишн[а-яё]*|неиспользуем[а-яё]*)\s+(?:импорт|строк|пробел)|добавь\s+(?:атрибут\s+aria-|aria-label|иконку\s+к\s+карточк|комментар)|в\s+строке\s+\d+|одну\s+строк)/i
+  /\b(?:edit|fix\s+line|fix\s+(?:a\s+)?typo|fix\s+(?:the\s+)?spelling|typo(?:\s+in)?|rename|commit|git\s+commit|apply\s+plan|replace\s+string|one\s+line|without\s+changing\s+(?:any\s+)?runtime|change\s+(?:button\s+|border\s+|text\s+|font\s+|hover\s+|copyright\s+)?(?:color|hex|padding|margin|default|flag|label|tooltip|year|placeholder)|swap\s+[^\r\n]{0,40}\s+(?:hex|color)|set\s+[^\r\n]{0,40}\s+default\s+to\b|update\s+(?:timeout|default|constant|comment|version\s+comment|one\s+line|tooltip|label|outdated\s+link)|(?:remove|drop)\s+unused\s+(?:import|var|variable)|add\s+(?:aria-label|comment|icon\s+to)|(?:to|in)\s+\.(?:gitignore|gitattributes|editorconfig|npmignore)|in\s+(?:the\s+)?(?:jsdoc|docstring)?\s*comment|trailing\s+space)\b/i,
+  /(?:точечн|поправь\s+(?:опечатк|одну\s+строк|текст|тултип|подсказк|комментар|пробел|отступ)|исправь\s+(?:опечатк|строк)|переименуй|закоммить|коммит|примени\s+план|замени\s+строк|поправь\s+синтаксис|поменяй\s+(?:цвет|отступ|размер|дефолт|значение|флаг|текст|заголовок|шрифт|иконк|placeholder)|измени\s+(?:цвет|отступ|дефолт|значение|флаг|текст|заголовок|строк)|(?:увеличь|уменьши)\s+таймаут|обнови\s+(?:комментар|дефолт|констант|строк|версию\s+в\s+комментар)|убери\s+(?:лишн[а-яё]*\s+(?:пробел|импорт|строк)|неиспользуем[а-яё]*\s+импорт|закомментирован[а-яё]*\s+(?:console\.log|код|строк))|удали\s+(?:лишн[а-яё]*|неиспользуем[а-яё]*)\s+(?:импорт|строк|пробел)|добавь\s+(?:атрибут\s+aria-|aria-label|иконку\s+к\s+карточк|комментар|запятую|точку|[^\r\n]{0,40}\s+в\s+тексте\s+ошибк)|(?:в|на)\s+строке\s+\d+|одну\s+строк)/i
 ];
 
 const ARCHITECT_PATTERNS = [
@@ -1009,9 +1018,10 @@ function computeSubsystemHits(cleanIntentText = '') {
 }
 
 function isEditorGuardBlocked(cleanIntentText = '') {
+  const signalText = stripFilePathsForSignals(cleanIntentText);
   return (
-    DEEP_COGNITIVE_SIGNAL_RE.test(cleanIntentText) ||
-    /(?:\b(?:bug|vuln(?:erability)?|exploit|bypass|injection|leak|race|deadlock|ssrf|csrf|xss|redos|traversal|overflow|crash|atomic\s+rename)\b|уязвимост|обход|гонк|утечк|баг|краш)/i.test(cleanIntentText)
+    DEEP_COGNITIVE_SIGNAL_RE.test(signalText) ||
+    /(?:\b(?:bug|vuln(?:erability)?|exploit|bypass|injection|leak|race|deadlock|ssrf|csrf|xss|redos|traversal|overflow|crash|atomic\s+rename)\b|уязвимост|обход|гонк|утечк|баг|краш)/i.test(signalText)
   );
 }
 
@@ -1067,28 +1077,43 @@ export function computeTask3DMatrix(rawOpts = {}) {
   const reverseDeps = Math.max(0, Number(scope?.totalReverseDependents) || 0);
 
   // 2. Предварительная проверка когнитивных сигналов и рутинности (используется и в оси X, чтобы файлы >=420L или мета-файлы релиза не раздували охват)
-  const hasDeepCognitiveSignal = DEEP_COGNITIVE_SIGNAL_RE.test(cleanIntentText);
+  const hasDeepCognitiveSignal = DEEP_COGNITIVE_SIGNAL_RE.test(signalText);
   const isReleaseOrDocRoutine =
     !hasDeepCognitiveSignal &&
     !hasExplicitArchitectKeyword &&
     ((matchedFiles.length > 0 && matchedFiles.every((f) => isDocsOrReleaseMetaFile(f?.file || ''))) ||
       RELEASE_OR_DOC_ROUTINE_RE.test(cleanIntentText));
 
+  const isLocaleOrSortRoutine =
+    !hasDeepCognitiveSignal &&
+    !hasExplicitArchitectKeyword &&
+    ((matchedFiles.length >= 1 &&
+      matchedFiles.length <= 3 &&
+      reverseDeps <= 3 &&
+      matchedFiles.every((f) => /(?:^|\/)(?:locales?|i18n|translations?)\/[^/]+\.(?:json|ya?ml)$/i.test(String(f?.file || '').replace(/\\/g, '/')))) ||
+      /\b(?:sort\s+(?:the\s+)?(?:exported\s+)?(?:constants|imports|keys)|add\s+missing\s+trailing\s+newlines?)\b/i.test(cleanIntentText));
+
   const isMechanicalRoutine =
     !hasDeepCognitiveSignal &&
     !hasExplicitArchitectKeyword &&
     (isEditor ||
       isReleaseOrDocRoutine ||
-      /\b(?:codemod|rename\s+across|multi[- ]file\s+rename|bump\s+version|migrate\s+(?:relative\s+)?imports|across\s+(?:all|\d+)\s+files\s+mechanically|update\s+jsdoc)\b|(?:переименуй\s+.*во\s+всех|замени\s+.*во\s+всех|обнови(?:ть)?\s+импорт[^\r\n]{0,60}во\s+всех|однотипн[а-яё]*\s+правк|механическ[а-яё]*\s+правк|по\s+готовому\s+шаблону)/i.test(cleanIntentText));
+      isLocaleOrSortRoutine ||
+      /\b(?:codemod|rename\s+across|multi[- ]file\s+rename|bump\s+version|migrate\s+(?:relative\s+)?imports|across\s+(?:all|\d+)[^\r\n]{0,40}\s+(?:mechanically|files?|tests?|suites?|components?|scripts?|handlers?)|mechanically\s+across|replace\s+[^\r\n]{1,60}\s+with\s+[^\r\n]{1,60}\s+across\b|add\s+[^\r\n]{1,60}\s+(?:across\s+(?:all|\d+)|at\s+the\s+top\s+of\s+\d+)|update\s+jsdoc)\b|(?:переименуй\s+.*во\s+всех|замени\s+.*во\s+всех|обнови(?:ть)?\s+импорт[^\r\n]{0,60}во\s+всех|(?:однотипн[а-яё]*|механическ[а-яё]*|массово)\s+(?:правк|конвертируй|замени|проставь|обнови|перенеси|добавь)|во\s+всех\s+\d+\s+(?:файл|скрипт|компонент|модул|тест|стил)|по\s+готовому\s+шаблону)/i.test(cleanIntentText));
 
-  const isSingleEditor = Boolean(isEditor && !isMultiFileScope && filesCount <= 1);
+  const hasReleaseCommandText = RELEASE_OR_DOC_ROUTINE_RE.test(cleanIntentText);
+  const isEffectiveEditor = Boolean(isEditor && !hasReleaseCommandText && filesCount <= 1);
+  const isSingleEditor = Boolean(isEffectiveEditor && !isMultiFileScope && filesCount <= 1);
   const isPairedUiOrDocRoutine =
     matchedFiles.length === 2 &&
-    reverseDeps === 0 &&
+    reverseDeps <= 2 &&
     safeSubHits <= 1 &&
     !hasDeepCognitiveSignal &&
     !hasExplicitArchitectKeyword &&
-    matchedFiles.every((f) => /\.(?:html|css|scss|md)$/i.test(f?.file || ''));
+    !safeSignals.isExtendExisting &&
+    (matchedFiles.every((f) => /\.(?:html|css|scss|md)$/i.test(f?.file || '')) ||
+      (matchedFiles.some((f) => /\.(?:css|scss)$/i.test(f?.file || '')) &&
+        matchedFiles.every((f) => /\.(?:html|css|scss|tsx|jsx|vue|svelte)$/i.test(f?.file || ''))));
 
   // 1. Ось Ширины (Breadth: narrow | moderate | wide)
   let breadth = 'narrow';
@@ -1105,7 +1130,7 @@ export function computeTask3DMatrix(rawOpts = {}) {
     filesCount >= 2 ||
     isMultiFileScope ||
     safeSubHits >= 2 ||
-    (reverseDeps >= 3 && !isEditor && !isReleaseOrDocRoutine)
+    (reverseDeps >= 3 && !isEffectiveEditor && !isReleaseOrDocRoutine && !isLocaleOrSortRoutine)
   ) {
     breadth = 'moderate';
   }
@@ -1126,7 +1151,7 @@ export function computeTask3DMatrix(rawOpts = {}) {
   }
 
   // Эскалация от Bayesian v2 / File Fragility при накопленных сбоях на целевых файлах
-  if (safeBoost > 0 && !isMechanicalRoutine && !isEditor) {
+  if (safeBoost > 0 && !isMechanicalRoutine && !isEffectiveEditor) {
     depthRank = Math.min(2, depthRank + safeBoost);
   }
 
@@ -1139,6 +1164,7 @@ export function computeTask3DMatrix(rawOpts = {}) {
   const isHighBlast = Boolean(
     !isSingleEditor &&
       !isReleaseOrDocRoutine &&
+      !isLocaleOrSortRoutine &&
       (reverseDeps >= 4 || safeBoost > 0 || hasHighBlastSignal)
   );
 
@@ -1185,9 +1211,15 @@ export function computeTask3DMatrix(rawOpts = {}) {
   } else if (breadth === 'moderate' && depth === 'integrated') {
     grade = 'L';
     phase = 'architect';
-  } else if (breadth === 'narrow' && depth === 'routine' && (!isReleaseOrDocRoutine || isEditor) && (isEditor || (filesCount <= 1 && safeSubHits === 0 && !safeSignals.hasMutationVerb && !safeSignals.hasModalImplIntent))) {
+  } else if (
+    breadth === 'narrow' &&
+    depth === 'routine' &&
+    (!isReleaseOrDocRoutine || isEffectiveEditor) &&
+    !isLocaleOrSortRoutine &&
+    (isEffectiveEditor || (filesCount <= 1 && safeSubHits === 0 && !safeSignals.hasMutationVerb && !safeSignals.hasModalImplIntent))
+  ) {
     grade = 'S';
-    phase = isEditor ? 'editor' : 'standard';
+    phase = isEffectiveEditor ? 'editor' : 'standard';
   } else {
     grade = 'M';
     phase = 'standard';
@@ -1584,9 +1616,13 @@ export function estimateTaskGradeAndThinkingBudget(userPrompt = '', rawState = {
     'M';
 
   const isExplicitStructuredReply = /^A1\s*:/i.test(promptText);
+  const hasPriorTurnContext = Boolean(context.prevTurnGrade || context.prevProposedGrade || context.prevTurnMatrix || context.prevWasReadOnly || context.lastAssistantWasTextProposal);
+  const isShortProposalConfirmQuestion =
+    hasPriorTurnContext &&
+    /^(?:сделаем|делаем|запускаем|погнали|начинаем|приступаем|do\s+it|proceed|go\s+ahead|shall\s+we(?:\s+proceed)?)\s*\?+$/i.test(promptText);
   let bypassTwoPhaseGate = false;
   if (
-    signals.isApprovalFollowUp &&
+    (signals.isApprovalFollowUp || isShortProposalConfirmQuestion) &&
     !signals.isArtifactDocApproval &&
     !isExplicitStructuredReply &&
     context.prevAskQuestionCalled === false &&
@@ -1622,7 +1658,6 @@ export function estimateTaskGradeAndThinkingBudget(userPrompt = '', rawState = {
     bypassTwoPhaseGate = true;
   }
 
-  const hasPriorTurnContext = Boolean(context.prevTurnGrade || context.prevProposedGrade || context.prevTurnMatrix || context.prevWasReadOnly);
   if (
     signals.isApprovalFollowUp &&
     (signals.isArtifactDocApproval ||

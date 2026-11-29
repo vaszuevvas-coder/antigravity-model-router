@@ -8,6 +8,7 @@ import {
   BENCHMARK_CASES,
   runRoutingBenchmark,
 } from '../scripts/benchmark-model-routing.mjs';
+import { HOLDOUT_CASES } from '../scripts/holdout-benchmark.mjs';
 
 test('Model routing calibration benchmark: 96 RU/EN prompts, 504 selector combos, Bayesian general guard, AGENTS bias & E2E PreInvocation', async () => {
   assert.ok(BENCHMARK_CASES.length >= 90, `Expected >= 90 benchmark cases, got ${BENCHMARK_CASES.length}`);
@@ -81,4 +82,29 @@ test('Model routing calibration benchmark: 96 RU/EN prompts, 504 selector combos
   assert.match(byId.e2e_04_ntfs_race_safe_json.triageLine, /~L\)/);
   assert.match(byId.e2e_04_ntfs_race_safe_json.selectorLine, /Совет по режиму/);
   assert.match(byId.e2e_04_ntfs_race_safe_json.selectorLine, /Orchestrator \(Neon · Высокий\/XHigh\)/);
+});
+
+test('Model routing blind holdout benchmark: 96 unseen RU/EN prompts across diverse stacks', async () => {
+  assert.ok(HOLDOUT_CASES.length >= 90, `Expected >= 90 holdout cases, got ${HOLDOUT_CASES.length}`);
+
+  const report = await runRoutingBenchmark({
+    cases: HOLDOUT_CASES,
+    includeMatrixAndSpots: false,
+  });
+  const { summary, failures } = report;
+
+  assert.ok(
+    summary.accuracyPct >= 90,
+    `Expected holdout accuracy >= 90%, got ${summary.accuracyPct}% (failures: ${failures.map((f) => `${f.id}:${f.verdict}`).join(', ')})`
+  );
+  assert.ok(
+    summary.overProvisioningPct <= 6,
+    `Expected holdout over-provisioning <= 6%, got ${summary.overProvisioningPct}%`
+  );
+  assert.equal(
+    summary.underProvisioningPct,
+    0,
+    `Expected 0% holdout under-provisioning, got ${summary.underProvisioningPct}% (${failures.filter((f) => f.verdict === 'UNDER').map((f) => f.id).join(', ')})`
+  );
+  assert.equal(summary.bayesianLeakCount, 0, 'Holdout Bayesian LCB must never escalate routine "general"/docs/scripts');
 });
