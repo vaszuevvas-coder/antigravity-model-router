@@ -7,9 +7,11 @@
  *   while NEVER downgrading explicit deterministic/structural critical signals.
  */
 
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { atomicWriteJsonSync, safeReadJsonSync } from './safe-json.mjs';
 import {
   getGpuCacheDir,
@@ -482,12 +484,24 @@ async function isLocalChatModelWarm(cfg, { psTimeoutMs = SEMANTIC_TRIAGE_DEFAULT
  * Maps structured JSON output from the local grey-zone LLM arbiter to a canonical triage class.
  * @param {object} parsed
  */
+const VALID_ARBITER_INTENTS = new Set(['question', 'read_only', 'edit', 'code', 'mutation']);
+const VALID_ARBITER_DEPTHS = new Set(['tiny', 'small', 'routine', 'medium', 'integrated', 'deep']);
+const VALID_ARBITER_SCOPES = new Set(['narrow', 'small', 'moderate', 'medium', 'wide']);
+
 export function mapLlmArbiterJsonToClass(parsed) {
-  if (!parsed || typeof parsed !== 'object') return null;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   const intent = String(parsed.intent || '').trim().toLowerCase();
   const depth = String(parsed.depth || '').trim().toLowerCase();
   const scope = String(parsed.scope || '').trim().toLowerCase();
   const risk = String(parsed.risk || '').trim().toLowerCase();
+
+  if (
+    !VALID_ARBITER_INTENTS.has(intent) &&
+    !VALID_ARBITER_DEPTHS.has(depth) &&
+    !VALID_ARBITER_SCOPES.has(scope)
+  ) {
+    return null;
+  }
 
   if (intent === 'question' || intent === 'read_only') {
     return { cls: 'read_only', confidence: 0.84 };
@@ -618,6 +632,39 @@ export async function classifyGreyZoneWithLocalLlm(
  * @param {string} promptText
  * @param {object} [opts={}]
  */
+function spawnDetachedPrototypeWarmup({ cacheDir = '', spawnFn = null } = {}) {
+  try {
+    const targetCacheDir = cacheDir || getGpuCacheDir();
+    mkdirSync(targetCacheDir, { recursive: true });
+    const lockFile = join(targetCacheDir, 'semantic-triage-warm.lock');
+    if (existsSync(lockFile)) {
+      try {
+        const ageMs = Date.now() - Number(statSync(lockFile).mtimeMs || 0);
+        if (ageMs >= 0 && ageMs < 60_000) return false;
+      } catch {}
+    }
+    try {
+      writeFileSync(lockFile, String(process.pid), 'utf8');
+    } catch {}
+    const scriptPath = fileURLToPath(import.meta.url);
+    const args = [scriptPath, '--warm', ...(cacheDir ? ['--cache-dir', cacheDir] : [])];
+    const sp = typeof spawnFn === 'function' ? spawnFn : spawn;
+    const child = sp(process.execPath, args, {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      env: {
+        ...process.env,
+        ...(cacheDir ? { TUNNEL_CACHE_DIR: cacheDir } : {}),
+      },
+    });
+    child?.unref?.();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function peekWarmSemanticTriage(
   promptText,
   {
@@ -627,6 +674,8 @@ export async function peekWarmSemanticTriage(
     llmTimeoutMs = SEMANTIC_TRIAGE_DEFAULTS.llmTimeoutMs,
     allowGreyZoneLlm = true,
     requireWarmLlm = true,
+    detachedWarm = true,
+    spawnFn = null,
     httpFn = null,
   } = {}
 ) {
@@ -654,10 +703,16 @@ export async function peekWarmSemanticTriage(
   const store = loadSemanticTriageStore(cfg.gpuEmbedModel, { cacheDir });
   if (!store) {
     if (!ramTriageWarmInFlight && !httpFn) {
-      ramTriageWarmInFlight = true;
-      warmSemanticTriagePrototypes({ cfgOverride: cfg, cacheDir }).catch(() => {}).finally(() => {
+      if (detachedWarm && (typeof spawnFn === 'function' || !process.env.NODE_TEST_CONTEXT)) {
+        ramTriageWarmInFlight = true;
+        spawnDetachedPrototypeWarmup({ cacheDir, spawnFn });
         ramTriageWarmInFlight = false;
-      });
+      } else {
+        ramTriageWarmInFlight = true;
+        warmSemanticTriagePrototypes({ cfgOverride: cfg, cacheDir }).catch(() => {}).finally(() => {
+          ramTriageWarmInFlight = false;
+        });
+      }
     }
     return { ...empty, warming: true };
   }
@@ -807,4 +862,20 @@ export function formatSemanticTriageHint(info = null) {
   const via = info.source === 'llm_9b' ? (info.model || 'local-9B') : 'k-NN';
   const action = info.reason || info.predictedClass;
   return `🧠 [Semantic Triage: ${info.predictedClass} · ${pct}% via ${via} -> ${action}]`;
+}
+
+const isMainEntry = (() => {
+  try {
+    return Boolean(process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url)));
+  } catch {
+    return false;
+  }
+})();
+
+if (isMainEntry && process.argv.includes('--warm')) {
+  const cdIdx = process.argv.indexOf('--cache-dir');
+  const cliCacheDir = cdIdx >= 0 ? String(process.argv[cdIdx + 1] || '').trim() : '';
+  warmSemanticTriagePrototypes({ cacheDir: cliCacheDir })
+    .then(() => process.exit(0))
+    .catch(() => process.exit(1));
 }

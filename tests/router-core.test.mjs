@@ -21,9 +21,11 @@ import { evaluateSelectorMatchForTask, isSubagentTranscriptFile, resolveEffectiv
 import { detectSwarmExecutionRole, parseSwarmStatsFromTranscriptLines } from '../core/swarm-controller.mjs';
 import {
   evaluateBayesianRoute,
+  evaluateFileFragility,
   evaluateTargetsFragility,
   extractDirKey,
   getBayesianSummary,
+  recordFileFragility,
   recordModelOutcome,
   resetBayesianPriors,
   sampleThompsonConfidence,
@@ -44,7 +46,7 @@ import { shutdownCpuPool } from '../core/cpu-worker-pool.mjs';
 import { formatSemanticSearchHeader } from '../core/ram-memory-mcp.mjs';
 import { formatCompactProcessError, popCascadeAlert, recordVerifyAndCheckCascade } from '../core/auto-verifier.mjs';
 import { recordEditStateHash, resetCircuitBreaker } from '../core/circuit-breaker.mjs';
-import { createShadowCheckpoint, listCheckpoints } from '../core/shadow-guard.mjs';
+import { createShadowCheckpoint, listCheckpoints, rollbackCheckpoint } from '../core/shadow-guard.mjs';
 import { sliceSourceCode } from '../skills/program-slicer-ocd/scripts/slice-variable.mjs';
 import { minimizeChunksParallel } from '../skills/delta-bug-minimizer/scripts/ddmin-runner.mjs';
 import {
@@ -2177,6 +2179,111 @@ test('bayesian-router Wave 2B P1 regressions (AUD-132, AUD-133): tier-isolated g
   } finally {
     if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prevCache;
+    fs.rmSync(isoDir, { recursive: true, force: true });
+  }
+});
+
+test('Wave 2C.1 regressions (AUD-105..108, SEAM-032..035): Bayesian isolation, Pro gating, malformed priors, Windows paths & rollback fragility', () => {
+  const isoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-2c1-'));
+  const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-2c1-ws-'));
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  process.env.TUNNEL_CACHE_DIR = isoDir;
+  try {
+    resetBayesianPriors();
+
+    // AUD-105: Argon and localized tiers stay isolated from light priors
+    for (const tier of ['argon', 'orchestrator_argon', 'аргон', 'неон']) {
+      recordModelOutcome({ domain: 'backend_db', grade: 'M', modelTier: tier, success: false, signalType: 'micro_test' });
+    }
+    recordModelOutcome({ domain: 'backend_db', grade: 'M', modelTier: 'карбон', success: true, firstPass: true });
+    const priorsDoc = JSON.parse(fs.readFileSync(path.join(isoDir, 'domain-priors.json'), 'utf8'));
+    assert.equal(priorsDoc.priors.backend_db.runs, 0, 'Argon/localized tiers must not pollute light domain priors');
+    assert.equal(priorsDoc.tierPriors['backend_db::mid'].runs, 4);
+    assert.equal(priorsDoc.tierPriors['backend_db::heavy'].runs, 1);
+
+    // AUD-106: mid/heavy evaluateBayesianRoute reads activePriorRef (runs, firstPassRate, expectedTurnsEstimate, >=2 hint threshold)
+    resetBayesianPriors();
+    recordModelOutcome({ domain: 'ui_browser', grade: 'M', modelTier: 'neon', success: false, retries: 1, firstPass: false });
+    recordModelOutcome({ domain: 'ui_browser', grade: 'M', modelTier: 'neon', success: false, retries: 1, firstPass: false });
+    const midRoute = evaluateBayesianRoute({ domain: 'ui_browser', grade: 'M', modelTier: 'neon', lang: 'en', subscriptionTier: 'pro' });
+    assert.equal(midRoute.runs, 2);
+    assert.equal(midRoute.firstPassRate, 1);
+    assert.ok(midRoute.expectedTurnsEstimate > 1);
+    // SEAM-032: Pro subscriptionTier must suppress Carbon recommendations and always keep explicit depth
+    assert.doesNotMatch(midRoute.recommendedGemini4, /\bCarbon\b/i);
+    assert.doesNotMatch(midRoute.recommendedGemini4En, /\bCarbon\b/i);
+    assert.doesNotMatch(midRoute.formattedHint, /\bCarbon\b/i);
+
+    // SEAM-033: high-confidence (>= 0.84) must NOT downgrade grade L to Hydrogen Medium
+    resetBayesianPriors();
+    for (let i = 0; i < 6; i++) {
+      recordModelOutcome({ domain: 'backend_db', grade: 'L', modelTier: 'light', success: true });
+    }
+    const gradeLHighConf = evaluateBayesianRoute({ domain: 'backend_db', grade: 'L', modelTier: 'light', lang: 'en' });
+    assert.ok(gradeLHighConf.effectiveConfidence >= 0.84);
+    assert.equal(gradeLHighConf.recommendedTier, 'pro');
+    assert.doesNotMatch(gradeLHighConf.formattedHint, /Safe for fast Hydrogen/);
+    const gradeMHighConf = evaluateBayesianRoute({ domain: 'backend_db', grade: 'M', modelTier: 'light', lang: 'ru' });
+    assert.match(gradeMHighConf.formattedHint, /Hydrogen · Средний/);
+
+    // AUD-107: malformed priors/array priors in domain-priors.json never throw or yield NaN
+    fs.writeFileSync(
+      path.join(isoDir, 'domain-priors.json'),
+      JSON.stringify({
+        priors: { security: { alpha: 0, beta: 0, runs: 2 }, docs: { alpha: '4', beta: '1' } },
+        tierPriors: { 'security::mid': { alpha: 0, beta: 0, runs: 1 } },
+        fileFragility: { 'broken.mjs': { alpha: 0, beta: 0, runs: 2, failures: 1 } },
+      }),
+      'utf8'
+    );
+    const badSummary = getBayesianSummary('', { subscriptionTier: 'pro' });
+    assert.ok(Number.isFinite(badSummary.overallConfidencePercent));
+    for (const d of badSummary.domains) {
+      assert.ok(Number.isFinite(d.alpha) && Number.isFinite(d.beta) && Number.isFinite(d.confidencePercent));
+      assert.doesNotMatch(d.recommendedGemini4, /\bCarbon\b/i);
+      assert.match(d.recommendedGemini4, /·/);
+    }
+    for (const f of badSummary.fragileFiles) {
+      assert.ok(Number.isFinite(f.reliabilityPercent));
+    }
+    fs.writeFileSync(path.join(isoDir, 'domain-priors.json'), JSON.stringify({ priors: [] }), 'utf8');
+    assert.doesNotThrow(() => recordModelOutcome({ domain: 'security', success: true }));
+
+    // AUD-108: extractDirKey normalizes '..' / '.' / trailing slashes & fragility matches case variants on win32
+    assert.equal(extractDirKey('foo/../bar.mjs'), 'dir:root');
+    assert.equal(extractDirKey('core/./bar.mjs'), 'dir:core');
+    assert.equal(extractDirKey('tests/'), 'dir:tests');
+    resetBayesianPriors();
+    const authLower = path.join(wsDir, 'core', 'auth.mjs');
+    fs.mkdirSync(path.dirname(authLower), { recursive: true });
+    fs.writeFileSync(authLower, 'export const a = 1;\n', 'utf8');
+    recordFileFragility({ filePath: './core/../core/Auth.mjs', workspaceRoot: wsDir, success: false });
+    const fragEval = evaluateFileFragility({ filePath: 'core/auth.mjs', workspaceRoot: wsDir });
+    if (process.platform === 'win32') {
+      assert.equal(fragEval.reliabilityPercent < 80, true);
+    }
+
+    // SEAM-034 (shadow-guard): rollbackCheckpoint passes modelTier/grade and penalizes fileFragility
+    const targetRollback = path.join(wsDir, 'core', 'frag.mjs');
+    fs.writeFileSync(targetRollback, 'export const v = 1;\n', 'utf8');
+    const cp = createShadowCheckpoint({ filePath: targetRollback, workspaceRoot: wsDir, modelTier: 'neon', grade: 'XL' });
+    fs.writeFileSync(targetRollback, 'export const v = 2;\n', 'utf8');
+    const rb = rollbackCheckpoint(cp.id, wsDir);
+    assert.equal(rb.ok, true);
+    const afterRbFrag = evaluateFileFragility({ filePath: targetRollback, workspaceRoot: wsDir });
+    assert.ok(afterRbFrag.reliabilityPercent < 80, `Expected rollback to penalize fragility, got ${afterRbFrag.reliabilityPercent}%`);
+    const afterRbPriors = JSON.parse(fs.readFileSync(path.join(isoDir, 'domain-priors.json'), 'utf8'));
+    assert.ok(Object.keys(afterRbPriors.gradePriors || {}).some((k) => k.endsWith('::mid::LXL')));
+
+    // SEAM-035: SKILL.md parity check
+    const skillText = fs.readFileSync(path.join(ROOT_DIR, 'skills', 'model-router', 'SKILL.md'), 'utf8');
+    assert.match(skillText, /NEVER push `Orchestrator \(Neon · Medium\)` on `S` or routine `M`/);
+    assert.match(skillText, /always_ask.*auto_all|auto_all.*always_ask/);
+    assert.match(skillText, /"OFF"/);
+  } finally {
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+    fs.rmSync(wsDir, { recursive: true, force: true });
     fs.rmSync(isoDir, { recursive: true, force: true });
   }
 });

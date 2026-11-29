@@ -193,3 +193,66 @@ test('AUD-059: handleStop records episodic memory and evaluates completion gates
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('SEAM-034: PostToolUse forwards turn grade & fragilityScore to recordModelOutcome so LXL gradePriors populate', async () => {
+  const tmpDir = mkTmp('amr-seam034-cache-');
+  const wsDir = mkTmp('amr-seam034-ws-');
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  process.env.TUNNEL_CACHE_DIR = tmpDir;
+  try {
+    const coreDir = path.join(wsDir, 'core');
+    fs.mkdirSync(coreDir, { recursive: true });
+    const targetFile = path.join(coreDir, 'auth-engine.mjs');
+    fs.writeFileSync(targetFile, 'export function verifyToken(t) { return Boolean(t); }\n', 'utf8');
+    fs.writeFileSync(path.join(wsDir, 'package.json'), '{"name":"seam034-ws","type":"module"}\n', 'utf8');
+
+    const convoId = 'convo-seam034-lxl';
+    const turnCachePath = path.join(tmpDir, 'pre-invocation-turn.json');
+    fs.writeFileSync(
+      turnCachePath,
+      JSON.stringify({
+        turns: {
+          [convoId]: {
+            hash: 'h1',
+            turnId: 'turn-xl-1',
+            grade: 'XL',
+            proposedGrade: 'XL',
+            ts: Date.now(),
+          },
+        },
+      }),
+      'utf8'
+    );
+
+    await handlePostToolUse(
+      {
+        conversationId: convoId,
+        workspacePaths: [wsDir],
+        modelName: 'gemini-4-neon-high',
+        toolName: 'edit_file',
+        toolArgs: { TargetFile: targetFile },
+      },
+      {
+        bayesianRouter: true,
+        selfVerify: true,
+        testImpactVerify: false,
+        blastRadius: false,
+        completionGates: false,
+        skillCrystallizer: false,
+      }
+    );
+
+    const priorsFile = path.join(tmpDir, 'domain-priors.json');
+    assert.ok(fs.existsSync(priorsFile), 'domain-priors.json must be created by PostToolUse');
+    const priorsDoc = JSON.parse(fs.readFileSync(priorsFile, 'utf8'));
+    assert.ok(
+      priorsDoc.gradePriors && Object.hasOwn(priorsDoc.gradePriors, 'security::mid::LXL'),
+      `Expected gradePriors['security::mid::LXL'] to be populated, got keys: ${Object.keys(priorsDoc.gradePriors || {}).join(', ')}`
+    );
+  } finally {
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+    fs.rmSync(wsDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

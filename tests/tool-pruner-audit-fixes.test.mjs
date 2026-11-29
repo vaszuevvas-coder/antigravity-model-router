@@ -271,3 +271,21 @@ test('7. AUD-034, AUD-035, AUD-036: Cyrillic boundaries, EN non-edit gate exclus
   assert.equal(enUiApproval.needsDesignPreviewGate, false);
   assert.doesNotMatch(enUiApproval.allowedHint, /UI\/UX Design Preview Gate/);
 });
+
+test('8. AUD-042: English UI design prompts trigger UI/UX Design Preview Gate in lexical fallback while localization stays excluded', () => {
+  const enUiRedesign = classifyTaskAndPruneTools(
+    'Redesign the sidebar card layout and CSS color palette in sidecars/panel/ui.html',
+    { uiDesignPreviewGate: true, skillModes: {} },
+    { skillIndexWarm: false }
+  );
+  assert.equal(enUiRedesign.needsDesignPreviewGate, true);
+  assert.match(enUiRedesign.allowedHint, /UI\/UX Design Preview Gate/);
+
+  const enLocalization = classifyTaskAndPruneTools(
+    'Translate and localize button labels in sidecars/panel/ui.html',
+    { uiDesignPreviewGate: true, skillModes: {} },
+    { skillIndexWarm: false }
+  );
+  assert.equal(enLocalization.needsDesignPreviewGate, false);
+  assert.doesNotMatch(enLocalization.allowedHint, /UI\/UX Design Preview Gate/);
+});

@@ -316,3 +316,72 @@ test('5. Prototype store disk persistence + peekWarmSemanticTriage end-to-end wi
     rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('6. AUD-383 & AUD-384: detached prototype warmup & strict arbiter JSON schema prevent k-NN deep override', async () => {
+  resetSemanticTriageCache();
+  const tmpDir = mkdtempSync(join(tmpdir(), 'amr-sem-triage-aud-'));
+  try {
+    // AUD-384: unrecognized / empty / array JSON must return null instead of routine_m
+    assert.equal(mapLlmArbiterJsonToClass({}), null);
+    assert.equal(mapLlmArbiterJsonToClass([]), null);
+    assert.equal(mapLlmArbiterJsonToClass({ foo: 'bar' }), null);
+    assert.equal(mapLlmArbiterJsonToClass({ intent: 'unknown_val', depth: 'weird' }), null);
+    assert.deepEqual(mapLlmArbiterJsonToClass({ intent: 'edit', depth: 'deep' }), { cls: 'narrow_deep', confidence: 0.84 });
+
+    const classIdx = Object.fromEntries(SEMANTIC_TRIAGE_CLASSES.map((c, i) => [c, i]));
+    const greyKnn = {
+      ok: true,
+      predictedClass: 'narrow_deep',
+      secondClass: 'arch_critical_xl',
+      confidence: 0.72,
+      topScore: 0.85,
+      margin: 0.015,
+      isGreyZone: true,
+      source: 'knn',
+      scores: {
+        read_only: 0.25,
+        small_s: 0.28,
+        routine_m: 0.32,
+        wide_routine: 0.30,
+        narrow_deep: 0.85,
+        arch_critical_xl: 0.835,
+      },
+    };
+    const invalidArbiterHttp = async (_method, path) => {
+      if (path === '/api/ps') return { ok: true, data: { models: [{ name: 'qwen3.5:9b' }] } };
+      if (path === '/api/chat') return { ok: true, data: { message: { content: '{}' } } };
+      return { ok: false };
+    };
+    const arb = await classifyGreyZoneWithLocalLlm(
+      'Сложная гонка данных в модуле кэша, падает при одновременном доступе',
+      greyKnn,
+      { cfgOverride: { gpuEnabled: true, gpuChatModel: 'qwen3.5:9b' }, httpFn: invalidArbiterHttp }
+    );
+    assert.equal(arb.ok, false);
+    assert.equal(arb.skipped, 'llm_invalid_json');
+    assert.equal(evaluateSemanticTriagePolicy(greyKnn).upgradeToDeep, true);
+
+    // AUD-383: missing prototype store spawns detached --warm worker when spawnFn is available
+    let spawnedArgs = null;
+    let unrefCalled = false;
+    const warmPeek = await peekWarmSemanticTriage(
+      'Investigate subtle cache lock race in core/safe-json.mjs across concurrent hooks',
+      {
+        cfgOverride: { gpuEnabled: true, gpuSemanticSearch: true, gpuEmbedModel: 'qwen3-embedding:4b' },
+        cacheDir: tmpDir,
+        detachedWarm: true,
+        spawnFn: (_exec, args, opts) => {
+          spawnedArgs = { args, detached: opts?.detached };
+          return { unref: () => { unrefCalled = true; } };
+        },
+      }
+    );
+    assert.equal(warmPeek.warming, true);
+    assert.ok(spawnedArgs && spawnedArgs.detached === true);
+    assert.ok(spawnedArgs.args.includes('--warm'));
+    assert.equal(unrefCalled, true);
+  } finally {
+    resetSemanticTriageCache();
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

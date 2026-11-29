@@ -964,6 +964,11 @@ export function resolveActiveModelProfile(rawOpts = {}) {
     }
     return cachedTranscriptProfile;
   };
+  const inputModelLabel = (userInput && typeof userInput === 'string') ? extractModelSelectionFromText(userInput) : '';
+  const inputModelProfile = inputModelLabel ? normalizeModelProfile(inputModelLabel) : null;
+  const explicitStandaloneHydrogen = Boolean(
+    inputModelProfile && inputModelProfile.isHydrogen && !inputModelProfile.isOrchestrator
+  );
   const promoteIfOrchestratorActive = (profile, rawLabel = '') => {
     if (!profile || profile.isOrchestrator) return profile;
     if (profile.isNeon || profile.isCarbon || profile.isArgon) {
@@ -980,7 +985,12 @@ export function resolveActiveModelProfile(rawOpts = {}) {
       }
       return profile;
     }
-    if (profile.isHydrogen && !(annState.exists && annState.planExecute === false) && (transcriptPath || conversationId)) {
+    if (
+      profile.isHydrogen &&
+      !explicitStandaloneHydrogen &&
+      !(annState.exists && annState.planExecute === false) &&
+      (transcriptPath || conversationId)
+    ) {
       const fromTr = getTranscriptProfile();
       if (fromTr.isOrchestrator) return fromTr;
     }
@@ -1010,7 +1020,7 @@ export function resolveActiveModelProfile(rawOpts = {}) {
           return promoteIfOrchestratorActive(fromTranscript, fromTranscript.rawName || modelName);
         }
       }
-      if (!process.env.NODE_TEST_CONTEXT) {
+      if (!transcriptPath && !conversationId && !process.env.NODE_TEST_CONTEXT) {
         const fromLatest = peekActiveModelFromTranscript('', '');
         if ((fromLatest.id === direct.id || (fromLatest.isOrchestrator && fromLatest.plannerTier === direct.tier)) && fromLatest.thinkingLevel) {
           return promoteIfOrchestratorActive(fromLatest, fromLatest.rawName || modelName);
@@ -1210,7 +1220,16 @@ export function resolveEffectivePreTaskGatePolicy({
   const gradeRank = { S: 1, M: 2, L: 3, XL: 4 };
   const thrRankMap = { ALL: 1, S: 1, M: 2, L: 3, XL: 4 };
 
-  const isOrchSynergy = Boolean((modelProfile?.isOrchestrator || modelProfile?.isHydrogen) && state.orchestratorSmartSynergy !== false);
+  const lvl = String(modelProfile?.thinkingLevel || '').trim().toLowerCase();
+  const isSynergyDepth = !lvl || lvl === 'medium' || lvl === 'high';
+  const isNonArgonOrch = Boolean(
+    modelProfile?.isOrchestrator && modelProfile?.plannerTier !== 'argon' && !modelProfile?.isArgon
+  );
+  const isOrchSynergy = Boolean(
+    (isNonArgonOrch || modelProfile?.isHydrogen) &&
+    isSynergyDepth &&
+    state.orchestratorSmartSynergy !== false
+  );
   const effectiveThreshold = isOrchSynergy && (rawThr === 'S' || rawThr === 'M')
     ? 'L'
     : rawThr;

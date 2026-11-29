@@ -164,13 +164,31 @@ test('Suite A: 3D Model Depth Invariant across full tensor, strategies, profiles
     assert.equal(resolvedOrchFromTr.thinkingLevel, 'xhigh');
     assert.equal(resolvedOrchFromTr.displayRu, 'Оркестратор · Neon · XHigh');
 
-    const isolatedMissing = resolveActiveModelProfile({
-      modelName: 'Gemini 4 Hydrogen',
-      transcriptPath: path.join(tmpDir, 'nonexistent.jsonl'),
-      conversationId: 'conv-depth-missing',
-    });
+    const prevNodeTestCtx = process.env.NODE_TEST_CONTEXT;
+    delete process.env.NODE_TEST_CONTEXT;
+    let isolatedMissing;
+    try {
+      isolatedMissing = resolveActiveModelProfile({
+        modelName: 'Gemini 4 Hydrogen',
+        transcriptPath: path.join(tmpDir, 'nonexistent.jsonl'),
+        conversationId: 'conv-depth-missing',
+      });
+    } finally {
+      if (prevNodeTestCtx !== undefined) process.env.NODE_TEST_CONTEXT = prevNodeTestCtx;
+    }
     assert.equal(isolatedMissing.id, 'gemini-4-hydrogen');
     assert.equal(isolatedMissing.thinkingLevel, null);
+
+    // AUD-064: explicit switch to standalone Gemini 4 Hydrogen in userInput must NOT be overwritten back to Orchestrator
+    const explicitHydrogenSwitch = resolveActiveModelProfile({
+      modelName: 'gemini-4-hydrogen',
+      userInput: '<USER_SETTINGS_CHANGE>changed setting `Model Selection` from Оркестратор Gemini 4 Neon (Высокий) to Gemini 4 Hydrogen (Medium).</USER_SETTINGS_CHANGE>',
+      transcriptPath: trOrchPath,
+      conversationId: 'conv-orch-depth-1',
+    });
+    assert.equal(explicitHydrogenSwitch.isHydrogen, true);
+    assert.equal(explicitHydrogenSwitch.isOrchestrator, false);
+    assert.equal(explicitHydrogenSwitch.thinkingLevel, 'medium');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -961,7 +979,7 @@ test('Suite F: AUD-046 & AUD-047 (prevent false Orchestrator promotion and respe
     assert.equal(prof4.isOrchestrator, true);
     assert.equal(prof4.plannerTier, 'neon');
 
-    // AUD-047: confirmThreshold='OFF' with confirmBeforeRun=true must disable Pre-Task Gate across S/M/L/XL
+    // AUD-047 & AUD-601 & SEAM-036: confirmThreshold='OFF' with confirmBeforeRun=true must disable Pre-Task Gate across S/M/L/XL and deep_arch
     const orchProf = normalizeModelProfile('Orchestrator (Neon · High)');
     for (const grade of ['S', 'M', 'L', 'XL']) {
       const pol = resolveEffectivePreTaskGatePolicy({
@@ -975,6 +993,33 @@ test('Suite F: AUD-046 & AUD-047 (prevent false Orchestrator promotion and respe
         orchestratorBypassSM: false,
       });
     }
+    const offDeepEst = estimateTaskGradeAndThinkingBudget(
+      'Выполни глубокий архитектурный рефакторинг и аудит безопасности ядра в core/bayesian-router.mjs, core/hook-runner.mjs, core/model-profile.mjs, core/tool-pruner.mjs, core/quota-pacer.mjs и core/swarm-controller.mjs',
+      { confirmBeforeRun: true, confirmThreshold: 'OFF', orchestratorSmartSynergy: true, uiLanguage: 'ru' },
+      { wsPath: ws, modelProfile: orchProf }
+    );
+    assert.doesNotMatch(offDeepEst.budgetHint, /\[Pre-Task Gate: ON/);
+
+    // SEAM-036: Smart-Synergy excludes Argon and Low/XHigh depths, allowing Hydrogen Medium/High and Orchestrator (Neon/Carbon Medium/High)
+    const argonOrch = normalizeModelProfile('Orchestrator (Argon · Medium)');
+    const hydroLow = normalizeModelProfile('Gemini 4 Hydrogen (Low)');
+    const hydroXHigh = normalizeModelProfile('Gemini 4 Hydrogen (XHigh)');
+    const hydroMed = normalizeModelProfile('Gemini 4 Hydrogen (Medium)');
+    for (const disProf of [argonOrch, hydroLow, hydroXHigh]) {
+      const pol = resolveEffectivePreTaskGatePolicy({
+        state: { confirmBeforeRun: true, confirmThreshold: 'M', orchestratorSmartSynergy: true },
+        modelProfile: disProf,
+        grade: 'M',
+      });
+      assert.equal(pol.orchestratorBypassSM, false, `Expected no Smart-Synergy bypass for ${disProf.rawName}`);
+    }
+    const hydroMedPol = resolveEffectivePreTaskGatePolicy({
+      state: { confirmBeforeRun: true, confirmThreshold: 'M', orchestratorSmartSynergy: true },
+      modelProfile: hydroMed,
+      grade: 'M',
+    });
+    assert.equal(hydroMedPol.orchestratorBypassSM, true);
+    assert.equal(hydroMedPol.effectiveThreshold, 'L');
   } finally {
     fs.rmSync(ws, { recursive: true, force: true });
   }

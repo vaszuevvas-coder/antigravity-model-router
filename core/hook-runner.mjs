@@ -1722,6 +1722,7 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
           grade: prelimRouting.prelimGrade || 'M',
           lang: resolveUserLanguage(baseState),
           isRoutineOrEditor: Boolean(prelimRouting.isRoutineOrEditor),
+          subscriptionTier: baseState.subscriptionTier || '',
         });
         fragilityDepthBoost = Number(fragSummary?.depthBoost || 0);
         if (fragSummary?.formattedHint) {
@@ -3352,6 +3353,7 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
     try {
       let activeTurnId = '';
       let activeTurnLabel = '';
+      let activeTurnGrade = '';
       try {
         const turnFile = join(getCacheDir(), 'pre-invocation-turn.json');
         const tCache = safeReadJsonSync(turnFile, () => ({ turns: {} }), { selfHeal: false });
@@ -3359,10 +3361,15 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
         const tRec = tCache?.turns && Object.hasOwn(tCache.turns, convoKey)
           ? tCache.turns[convoKey]
           : (tCache?.turns && Object.hasOwn(tCache.turns, fallbackCid) ? tCache.turns[fallbackCid] : null);
-        if (tRec && tRec.turnId) {
-          activeTurnId = String(tRec.turnId);
+        if (tRec) {
+          if (tRec.turnId) activeTurnId = String(tRec.turnId);
           activeTurnLabel = String(tRec.turnLabel || '');
+          activeTurnGrade = String(tRec.grade || tRec.proposedGrade || '');
         }
+      } catch {}
+      let preModelProfile = null;
+      try {
+        preModelProfile = resolvePreToolModelProfile();
       } catch {}
       shadowGuard.createShadowCheckpoint({
         filePath,
@@ -3372,6 +3379,8 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
         stepIdx: payload.stepIdx || 0,
         turnId: activeTurnId,
         turnLabel: activeTurnLabel,
+        modelTier: preModelProfile?.plannerTier || preModelProfile?.tier || payload.modelName || '',
+        grade: activeTurnGrade,
       });
     } catch (err) {
       console.error('[hook] createShadowCheckpoint failed in PreToolUse:', err);
@@ -4285,6 +4294,27 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
         : null;
     } catch {}
     const activeTier = postModelProfile?.plannerTier || postModelProfile?.tier || payload.modelName || '';
+    let postTurnGrade = 'M';
+    try {
+      const turnCache = safeReadJsonSync(join(getCacheDir(), 'pre-invocation-turn.json'), () => ({ turns: {} }), { selfHeal: false });
+      const fallbackCid = String(payload.conversationId || 'default');
+      const tEntry = turnCache?.turns && Object.hasOwn(turnCache.turns, postConvoKey)
+        ? turnCache.turns[postConvoKey]
+        : (turnCache?.turns && Object.hasOwn(turnCache.turns, fallbackCid) ? turnCache.turns[fallbackCid] : null);
+      if (tEntry?.grade || tEntry?.proposedGrade) {
+        postTurnGrade = String(tEntry.grade || tEntry.proposedGrade);
+      }
+    } catch {}
+    let postFragilityScore = 0;
+    try {
+      postFragilityScore = Number(
+        bayesianRouter?.evaluateFileFragility?.({
+          filePath,
+          workspaceRoot: effectiveFileWs,
+          dependentsCount: br?.dependents?.length || 0,
+        })?.fragilityScore || 0
+      );
+    } catch {}
     try {
       if (bayesianRouter && typeof bayesianRouter.recordModelOutcome === 'function') {
         bayesianRouter.recordModelOutcome({
@@ -4294,6 +4324,8 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
           success: isSyntaxValid,
           signalType: 'syntax',
           modelTier: activeTier,
+          grade: postTurnGrade,
+          fragilityScore: postFragilityScore,
           dependentsCount: br?.dependents?.length || 0,
         });
       }
@@ -4339,6 +4371,8 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
           success: false,
           signalType: 'contract_break',
           modelTier: activeTier,
+          grade: postTurnGrade,
+          fragilityScore: postFragilityScore,
           dependentsCount: br?.dependents?.length || brokenDependents.length,
         });
       } catch {}
@@ -4381,6 +4415,8 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
                     success: false,
                     signalType: 'micro_test',
                     modelTier: activeTier,
+                    grade: postTurnGrade,
+                    fragilityScore: postFragilityScore,
                     dependentsCount: br?.dependents?.length || 0,
                   });
                 }
@@ -4404,6 +4440,8 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
                     success: true,
                     signalType: 'micro_test',
                     modelTier: activeTier,
+                    grade: postTurnGrade,
+                    fragilityScore: postFragilityScore,
                     dependentsCount: br?.dependents?.length || 0,
                   });
                 }

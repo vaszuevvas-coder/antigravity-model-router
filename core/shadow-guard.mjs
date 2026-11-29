@@ -11,7 +11,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { safeReadJsonSync, atomicWriteJsonSync, withFileLockSync } from './safe-json.mjs';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
-import { recordModelOutcome } from './bayesian-router.mjs';
+import { recordFileFragility, recordModelOutcome } from './bayesian-router.mjs';
 import { recordPitfall } from './pitfall-ledger.mjs';
 import { invalidateReadCacheForFile } from './read-dedup.mjs';
 import { redactSecretsInText } from './security-guard.mjs';
@@ -256,6 +256,8 @@ export function createShadowCheckpoint(params = {}) {
   const stepIdx = Number(safe.stepIdx || 0) || 0;
   const turnId = safeStr(safe.turnId, 128).trim();
   const turnLabel = safeStr(safe.turnLabel, 120).replace(/\s+/g, ' ').trim();
+  const modelTier = safeStr(safe.modelTier, 64).trim();
+  const grade = safeStr(safe.grade, 8).trim();
 
   ensureStorage();
   const absPath = resolve(filePath);
@@ -340,6 +342,8 @@ export function createShadowCheckpoint(params = {}) {
       stepIdx,
       turnId,
       turnLabel,
+      ...(modelTier ? { modelTier } : {}),
+      ...(grade ? { grade } : {}),
       existed: preExisted,
       backedUp,
       sizeBytes: preSizeBytes,
@@ -541,7 +545,7 @@ function computeLineDiffStats(beforeText = '', afterText = '') {
  * @param {string} [workspaceRoot=''] Опциональный фильтр по воркспейсу для 'latest'.
  * @returns {{ ok: boolean, checkpoint?: object, error?: string }} Результат отката.
  */
-export function rollbackCheckpoint(checkpointId = 'latest', workspaceRoot = '', { lang = 'ru', maxWaitMs = 12000 } = {}) {
+export function rollbackCheckpoint(checkpointId = 'latest', workspaceRoot = '', { lang = 'ru', maxWaitMs = 12000, modelTier = '', grade = '' } = {}) {
   const isEn = String(lang || '').trim().toLowerCase() === 'en';
   const cleanId = safeStr(checkpointId, 128).trim();
   const rawWs = safeStr(workspaceRoot, 1024).trim();
@@ -659,6 +663,17 @@ export function rollbackCheckpoint(checkpointId = 'latest', workspaceRoot = '', 
       workspaceRoot: effectiveWs,
       success: false,
       signalType: 'rollback',
+      modelTier: safeStr(modelTier, 64).trim() || checkpoint.modelTier || '',
+      grade: safeStr(grade, 8).trim() || checkpoint.grade || 'M',
+    });
+  } catch {}
+
+  try {
+    recordFileFragility({
+      filePath: checkpoint.filePath,
+      workspaceRoot: effectiveWs,
+      success: false,
+      eventType: 'rollback',
     });
   } catch {}
 

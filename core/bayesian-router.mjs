@@ -7,7 +7,7 @@
 
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, statSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, posix as posixPath, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { atomicWriteJsonSync, safeReadJsonSync, updateJsonAtomicSync } from './safe-json.mjs';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
@@ -70,11 +70,28 @@ function createDefaultContextualModel() {
   };
 }
 
+function isPlainObject(val) {
+  return Boolean(val && typeof val === 'object' && !Array.isArray(val));
+}
+
+function isValidPrior(p) {
+  return Boolean(
+    isPlainObject(p) &&
+    typeof p.alpha === 'number' &&
+    Number.isFinite(p.alpha) &&
+    p.alpha >= 0 &&
+    typeof p.beta === 'number' &&
+    Number.isFinite(p.beta) &&
+    p.beta >= 0 &&
+    (p.alpha + p.beta) > 0
+  );
+}
+
 function normalizeModelTierBucket(rawTier = '') {
   const s = String(rawTier || '').trim().toLowerCase();
   if (!s) return 'light';
-  if (/^heavy$|carbon|opus|ultra_arch/.test(s)) return 'heavy';
-  if (/^mid$|neon|pro|sonnet|gpt-oss/.test(s)) return 'mid';
+  if (/^heavy$|carbon|карбон|opus|ultra_arch/.test(s)) return 'heavy';
+  if (/^mid$|neon|неон|argon|аргон|pro|sonnet|gpt-oss/.test(s)) return 'mid';
   return 'light';
 }
 
@@ -305,14 +322,21 @@ function sanitizeKey(key, fallback = 'general') {
 
 export function extractDirKey(filePath = '', workspaceRoot = '') {
   if (!filePath || typeof filePath !== 'string') return null;
-  let norm = filePath.replace(/\\/g, '/');
+  const trimmedRaw = filePath.trim();
+  const hadTrailingSlash = /[\\/]+$/.test(trimmedRaw);
+  let norm = trimmedRaw.replace(/\\/g, '/');
   if (workspaceRoot && typeof workspaceRoot === 'string') {
-    const rel = normalizeFilePath(filePath, workspaceRoot);
+    const rel = normalizeFilePath(trimmedRaw, workspaceRoot);
     if (rel && !rel.startsWith('..')) {
       norm = rel;
     }
   } else {
     norm = norm.replace(/^.*?\/\.gemini\/antigravity(?:-ide|-cli)?\/scratch\/[^/]+\//i, '');
+  }
+
+  norm = posixPath.normalize(norm).replace(/\/+$/, '');
+  if (!norm || norm === '.' || norm === '..') {
+    return 'dir:root';
   }
 
   // Известные ключевые каталоги верхнего уровня
@@ -322,13 +346,25 @@ export function extractDirKey(filePath = '', workspaceRoot = '') {
   }
 
   // Относительный или абсолютный путь: разбиваем на компоненты
-  const parts = norm.split('/').filter(Boolean);
+  const parts = norm.split('/').filter((seg) => Boolean(seg) && seg !== '.');
+  if (parts.length === 1 && hadTrailingSlash) {
+    const single = parts[0];
+    if (
+      single &&
+      single !== '..' &&
+      !/^[a-zA-Z]:$/.test(single) &&
+      !UNSAFE_PROTO_KEYS.has(single)
+    ) {
+      return `dir:${single.toLowerCase()}`;
+    }
+    return 'dir:root';
+  }
   if (parts.length <= 1) {
     return 'dir:root';
   }
 
   const folder = parts[parts.length - 2];
-  if (/^[a-zA-Z]:$/.test(folder)) {
+  if (!folder || folder === '.' || folder === '..' || /^[a-zA-Z]:$/.test(folder)) {
     return 'dir:root';
   }
   if (UNSAFE_PROTO_KEYS.has(folder)) {
@@ -433,7 +469,7 @@ function ensureV4StateCollections(state) {
  * @returns {object}
  */
 function applyTimeDecayReadOnly(state) {
-  if (!state || typeof state !== 'object' || !state.priors) {
+  if (!isPlainObject(state) || !isPlainObject(state.priors)) {
     return createInitialState();
   }
   ensureV4StateCollections(state);
@@ -452,7 +488,7 @@ function applyTimeDecayReadOnly(state) {
  * @returns {object}
  */
 function applyTimeDecayMut(state) {
-  if (!state || typeof state !== 'object' || !state.priors) {
+  if (!isPlainObject(state) || !isPlainObject(state.priors)) {
     return createInitialState();
   }
   ensureV4StateCollections(state);
@@ -575,7 +611,7 @@ export function recordModelOutcome(opts = {}) {
 
   const updatedState = updateJsonAtomicSync(getPriorsFile(), createInitialState, (rawState) => {
     const state = applyTimeDecayMut(
-      (rawState && typeof rawState === 'object' && rawState.priors)
+      (isPlainObject(rawState) && isPlainObject(rawState.priors))
         ? rawState
         : createInitialState()
     );
@@ -589,9 +625,6 @@ export function recordModelOutcome(opts = {}) {
       retryCount,
       nowIso: now,
     };
-
-    const isValidPrior = (p) =>
-      Boolean(p && typeof p === 'object' && typeof p.alpha === 'number' && Number.isFinite(p.alpha) && typeof p.beta === 'number' && Number.isFinite(p.beta));
 
     if (!isStrongTier) {
       for (const key of keysToUpdate) {
@@ -661,16 +694,16 @@ export function evaluateBayesianRoute(opts = {}) {
     explore = false,
     lang = 'ru',
     isRoutineOrEditor = false,
+    subscriptionTier = '',
     _state = null,
   } = (opts && typeof opts === 'object') ? opts : {};
   const isEn = normalizeLang(lang, 'ru') === 'en';
+  const isProSub = String(subscriptionTier || '').trim().toLowerCase() === 'pro';
   const state = _state || loadPriorsState();
   const domainKey = sanitizeKey(domain, 'general');
   const tierBucket = normalizeModelTierBucket(modelTier);
   const gradeBucket = normalizeGradeBucket(grade);
-  const isValidPrior = (p) =>
-    Boolean(p && typeof p === 'object' && typeof p.alpha === 'number' && Number.isFinite(p.alpha) && typeof p.beta === 'number' && Number.isFinite(p.beta));
-  const domainPrior = (state.priors && Object.hasOwn(state.priors, domainKey) && isValidPrior(state.priors[domainKey]))
+  const domainPrior = (isPlainObject(state.priors) && Object.hasOwn(state.priors, domainKey) && isValidPrior(state.priors[domainKey]))
     ? state.priors[domainKey]
     : createDefaultPrior();
   const isCleanGeneral = domainKey === 'general' && Number(domainPrior.failures || 0) === 0 && grade !== 'XL';
@@ -765,6 +798,12 @@ export function evaluateBayesianRoute(opts = {}) {
   let escalated = false;
   let formattedHint = '';
 
+  const validTierPrior = (isPlainObject(state.tierPriors) && Object.hasOwn(state.tierPriors, tierKey) && isValidPrior(state.tierPriors[tierKey]))
+    ? state.tierPriors[tierKey]
+    : null;
+  const tierPriorRef = validTierPrior || domainPrior;
+  const activePriorRef = (tierBucket !== 'light' && validTierPrior) ? validTierPrior : domainPrior;
+
   if ((isRoutineOrEditor || grade === 'S') && domainKey !== 'security') {
     recommendedTier = 'flash';
     recommendedGemini4 = 'Hydrogen · Средний';
@@ -781,50 +820,55 @@ export function evaluateBayesianRoute(opts = {}) {
     formattedHint = '';
   } else if (effectiveConfidence < 0.62) {
     recommendedTier = 'pro';
-    recommendedGemini4 = 'Orchestrator (Carbon · Высокий) / Orchestrator (Neon · Высокий/XHigh) / Neon · XHigh';
-    recommendedGemini4En = 'Orchestrator (Carbon · High) / Orchestrator (Neon · High/XHigh) / Neon · XHigh';
+    recommendedGemini4 = isProSub
+      ? 'Orchestrator (Neon · XHigh) / Neon · XHigh'
+      : 'Orchestrator (Carbon · Высокий) / Orchestrator (Neon · Высокий/XHigh) / Neon · XHigh';
+    recommendedGemini4En = isProSub
+      ? 'Orchestrator (Neon · XHigh) / Neon · XHigh'
+      : 'Orchestrator (Carbon · High) / Orchestrator (Neon · High/XHigh) / Neon · XHigh';
     depthBoost = 2;
     escalated = true;
     formattedHint = isEn
       ? `🎲 [Bayesian v4 | Gemini 4] Domain "${domainKey}" LCB reliability: ${confidencePercent}% (<62%) -> Escalate cognitive depth to ${recommendedGemini4En}!`
-      : `🎲 [Bayesian v4 | Gemini 4] Domain "${domainKey}" LCB reliability: ${confidencePercent}% (<62%) -> Escalate cognitive depth to Orchestrator (Carbon · Высокий / Neon · Высокий/XHigh) / Neon · XHigh!`;
+      : `🎲 [Bayesian v4 | Gemini 4] Домен "${domainKey}" LCB-надёжность: ${confidencePercent}% (<62%) -> Повысить когнитивную глубину до ${recommendedGemini4}!`;
   } else if (effectiveConfidence < 0.72) {
     recommendedTier = 'pro';
     recommendedGemini4 = 'Orchestrator (Neon · Высокий) / Neon · Высокий или Hydrogen · XHigh';
     recommendedGemini4En = 'Orchestrator (Neon · High) / Neon · High or Hydrogen · XHigh';
     depthBoost = 1;
     escalated = effectiveConfidence < 0.68;
-    if (effectiveConfidence < 0.68 || domainPrior.runs >= 2) {
+    if (effectiveConfidence < 0.68 || Number(activePriorRef.runs || 0) >= 2) {
       formattedHint = `🎲 [Bayesian v4 | Gemini 4] Domain "${domainKey}" LCB reliability: ${confidencePercent}% -> Prefer ${isEn ? recommendedGemini4En : recommendedGemini4}.`;
     }
-  } else if (effectiveConfidence >= 0.84 && grade !== 'XL') {
+  } else if (effectiveConfidence >= 0.84 && grade !== 'L' && grade !== 'XL') {
     recommendedTier = 'flash';
     recommendedGemini4 = 'Hydrogen · Средний';
     recommendedGemini4En = 'Hydrogen · Medium';
     depthBoost = 0;
     escalated = false;
-    formattedHint = `🎲 [Bayesian v4 | Gemini 4] Domain "${domainKey}" LCB reliability: ${confidencePercent}% -> Safe for fast Hydrogen execution.`;
+    formattedHint = isEn
+      ? `🎲 [Bayesian v4 | Gemini 4] Domain "${domainKey}" LCB reliability: ${confidencePercent}% -> Safe for fast Hydrogen · Medium execution.`
+      : `🎲 [Bayesian v4 | Gemini 4] Домен "${domainKey}" LCB-надёжность: ${confidencePercent}% -> Безопасно для быстрого выполнения на Hydrogen · Средний.`;
   } else {
     recommendedTier = (grade === 'L' || grade === 'XL') ? 'pro' : 'flash';
     recommendedGemini4 = (grade === 'XL')
-      ? 'Orchestrator (Neon · XHigh) / Orchestrator (Carbon · Высокий)'
+      ? (isProSub ? 'Orchestrator (Neon · XHigh) / Neon · XHigh' : 'Orchestrator (Neon · XHigh) / Orchestrator (Carbon · Высокий)')
       : (grade === 'L' ? 'Orchestrator (Neon · Высокий) или Hydrogen · Высокий/XHigh' : 'Hydrogen · Средний/Высокий');
     recommendedGemini4En = (grade === 'XL')
-      ? 'Orchestrator (Neon · XHigh) / Orchestrator (Carbon · High)'
+      ? (isProSub ? 'Orchestrator (Neon · XHigh) / Neon · XHigh' : 'Orchestrator (Neon · XHigh) / Orchestrator (Carbon · High)')
       : (grade === 'L' ? 'Orchestrator (Neon · High) or Hydrogen · High/XHigh' : 'Hydrogen · Medium/High');
     depthBoost = 0;
     escalated = false;
   }
 
-  const successes = Number(domainPrior.successes || 0);
-  const firstPassCount = typeof domainPrior.firstPassSuccesses === 'number'
-    ? domainPrior.firstPassSuccesses
+  const successes = Number(activePriorRef.successes || 0);
+  const firstPassCount = typeof activePriorRef.firstPassSuccesses === 'number'
+    ? activePriorRef.firstPassSuccesses
     : successes;
   const firstPassRate = successes > 0
     ? Number(Math.min(1, Math.max(0, firstPassCount / successes)).toFixed(4))
     : 1;
-  const expectedTurnsEstimate = Number((1 + (Number(domainPrior.totalRetries || 0) / Math.max(1, Number(domainPrior.runs || 1)))).toFixed(2));
-  const tierPriorRef = state.tierPriors?.[tierKey] || domainPrior;
+  const expectedTurnsEstimate = Number((1 + (Number(activePriorRef.totalRetries || 0) / Math.max(1, Number(activePriorRef.runs || 1)))).toFixed(2));
   const thompsonSample = explore
     ? sampleThompsonConfidence(tierPriorRef.alpha, tierPriorRef.beta)
     : undefined;
@@ -846,7 +890,7 @@ export function evaluateBayesianRoute(opts = {}) {
     recommendedGemini4En,
     depthBoost,
     escalated,
-    runs: domainPrior.runs,
+    runs: Number(activePriorRef.runs || 0),
     firstPassRate,
     expectedTurnsEstimate,
     formattedHint,
@@ -857,30 +901,36 @@ export function evaluateBayesianRoute(opts = {}) {
  * Формирует агрегированную байесовскую сводку для отрисовки в панели Glass 95.
  * @returns {{ overallConfidencePercent: number, totalRuns: number, domains: Array<{ key: string, label: string, confidencePercent: number, alpha: number, beta: number, runs: number, failures: number, recommendedTier: string, recommendedGemini4: string }> }}
  */
-export function getBayesianSummary(workspaceRoot = '') {
+export function getBayesianSummary(workspaceRoot = '', opts = {}) {
   const state = loadPriorsState();
   const cleanWs = (workspaceRoot && typeof workspaceRoot === 'string') ? workspaceRoot.trim() : '';
   const isScopedWs = Boolean(cleanWs && cleanWs !== '__all__');
+  const rawSub = typeof opts === 'string' ? opts : (opts && typeof opts === 'object' ? opts.subscriptionTier : '');
+  const isProSub = String(rawSub || '').trim().toLowerCase() === 'pro';
   let totalSuccesses = 0;
   let totalFirstPassSuccesses = 0;
   let totalRetries = 0;
   const domains = DOMAIN_KEYS.map((key) => {
-    const prior = state.priors[key] || createDefaultPrior();
+    const rawPrior = isPlainObject(state.priors) && Object.hasOwn(state.priors, key) ? state.priors[key] : null;
+    const prior = isValidPrior(rawPrior) ? rawPrior : createDefaultPrior();
     const p = prior.alpha / (prior.alpha + prior.beta);
     const std = computeBetaStd(prior.alpha, prior.beta);
     const lcbPercent = Math.round(Math.max(0, p - 0.15 * std) * 100);
     const confidencePercent = Math.round(p * 100);
-    const midPrior = state.tierPriors?.[`${key}::mid`] || null;
-    const heavyPrior = state.tierPriors?.[`${key}::heavy`] || null;
-    const metricBuckets = [prior, midPrior, heavyPrior].filter((b) => b && typeof b === 'object');
-    const runs = metricBuckets.reduce((acc, b) => acc + Number(b.runs || 0), 0);
-    const failures = metricBuckets.reduce((acc, b) => acc + Number(b.failures || 0), 0);
-    const successes = metricBuckets.reduce((acc, b) => acc + Number(b.successes || 0), 0);
+    const rawMid = isPlainObject(state.tierPriors) ? state.tierPriors[`${key}::mid`] : null;
+    const rawHeavy = isPlainObject(state.tierPriors) ? state.tierPriors[`${key}::heavy`] : null;
+    const midPrior = isValidPrior(rawMid) ? rawMid : null;
+    const heavyPrior = isValidPrior(rawHeavy) ? rawHeavy : null;
+    const metricBuckets = [prior, midPrior, heavyPrior].filter(Boolean);
+    const runs = metricBuckets.reduce((acc, b) => acc + (Number.isFinite(Number(b.runs)) ? Number(b.runs) : 0), 0);
+    const failures = metricBuckets.reduce((acc, b) => acc + (Number.isFinite(Number(b.failures)) ? Number(b.failures) : 0), 0);
+    const successes = metricBuckets.reduce((acc, b) => acc + (Number.isFinite(Number(b.successes)) ? Number(b.successes) : 0), 0);
     const firstPassCount = metricBuckets.reduce((acc, b) => {
-      const bSucc = Number(b.successes || 0);
-      return acc + (typeof b.firstPassSuccesses === 'number' ? b.firstPassSuccesses : bSucc);
+      const bSucc = Number.isFinite(Number(b.successes)) ? Number(b.successes) : 0;
+      const fp = typeof b.firstPassSuccesses === 'number' && Number.isFinite(b.firstPassSuccesses) ? b.firstPassSuccesses : bSucc;
+      return acc + fp;
     }, 0);
-    const retries = metricBuckets.reduce((acc, b) => acc + Number(b.totalRetries || 0), 0);
+    const retries = metricBuckets.reduce((acc, b) => acc + (Number.isFinite(Number(b.totalRetries)) ? Number(b.totalRetries) : 0), 0);
     totalSuccesses += successes;
     totalFirstPassSuccesses += firstPassCount;
     totalRetries += retries;
@@ -894,21 +944,25 @@ export function getBayesianSummary(workspaceRoot = '') {
       confidencePercent < 68 ? 'pro' : confidencePercent >= 84 ? 'flash' : 'balanced';
     const recommendedGemini4 =
       confidencePercent < 62
-        ? 'Orchestrator (Carbon / Neon) / Neon · XHigh'
+        ? (isProSub
+            ? 'Orchestrator (Neon · XHigh) / Neon · XHigh'
+            : 'Orchestrator (Carbon · Высокий) / Orchestrator (Neon · XHigh) / Neon · XHigh')
         : confidencePercent < 72
-          ? 'Orchestrator (Neon) / Neon · Высокий'
+          ? 'Orchestrator (Neon · Высокий) / Neon · Высокий'
           : 'Hydrogen · Средний';
     const recommendedGemini4En =
       confidencePercent < 62
-        ? 'Orchestrator (Carbon / Neon) / Neon · XHigh'
+        ? (isProSub
+            ? 'Orchestrator (Neon · XHigh) / Neon · XHigh'
+            : 'Orchestrator (Carbon · High) / Orchestrator (Neon · XHigh) / Neon · XHigh')
         : confidencePercent < 72
-          ? 'Orchestrator (Neon) / Neon · High'
+          ? 'Orchestrator (Neon · High) / Neon · High'
           : 'Hydrogen · Medium';
 
     const tierConfidence = {};
     for (const tb of ['light', 'mid', 'heavy']) {
-      const tp = state.tierPriors?.[`${key}::${tb}`];
-      if (tp && Number(tp.runs || 0) > 0 && (tp.alpha + tp.beta) > 0) {
+      const tp = isPlainObject(state.tierPriors) ? state.tierPriors[`${key}::${tb}`] : null;
+      if (isValidPrior(tp) && Number(tp.runs || 0) > 0) {
         tierConfidence[tb] = Math.round((tp.alpha / (tp.alpha + tp.beta)) * 100);
       }
     }
@@ -967,19 +1021,24 @@ export function getBayesianSummary(workspaceRoot = '') {
   });
   const fragileFiles = fragEntries
     .map(([rawKey, entry]) => {
-      const alpha = Number(entry?.alpha) || 1;
-      const beta = Number(entry?.beta) || 1;
-      const runs = Number(entry?.runs) || 0;
-      const failures = Number(entry?.failures) || 0;
+      const rawA = Number(entry?.alpha);
+      const rawB = Number(entry?.beta);
+      const validFrag = Number.isFinite(rawA) && Number.isFinite(rawB) && rawA >= 0 && rawB >= 0 && (rawA + rawB) > 0;
+      const alpha = validFrag ? rawA : 4;
+      const beta = validFrag ? rawB : 1;
+      const runs = Number.isFinite(Number(entry?.runs)) ? Number(entry.runs) : 0;
+      const failures = Number.isFinite(Number(entry?.failures)) ? Number(entry.failures) : 0;
       const reliabilityPercent = Math.round((alpha / (alpha + beta)) * 100);
-      const displayFile = String(rawKey).replace(/^[0-9a-f]{8}:/i, '');
+      const displayFile = (typeof entry?.file === 'string' && entry.file)
+        ? entry.file
+        : String(rawKey).replace(/^[0-9a-f]{8}:/i, '');
       return {
         rawKey,
         file: displayFile,
         reliabilityPercent,
         runs,
         failures,
-        dependentsCount: Number(entry?.dependentsCount) || 0,
+        dependentsCount: Number.isFinite(Number(entry?.dependentsCount)) ? Number(entry.dependentsCount) : 0,
       };
     })
     .filter((x) => x.runs > 0)
@@ -1068,17 +1127,20 @@ export function resetBayesianPriors(options = {}) {
  */
 function normalizeFilePath(filePath = '', workspaceRoot = '') {
   if (!filePath || typeof filePath !== 'string') return '';
+  const cleanInput = filePath.trim();
+  if (!cleanInput) return '';
   const root = workspaceRoot || process.cwd();
-  let rel = filePath.replace(/\\/g, '/');
-  if (isAbsolute(filePath)) {
+  let rel = cleanInput.replace(/\\/g, '/');
+  if (isAbsolute(cleanInput)) {
     try {
-      const r = relative(root, filePath).replace(/\\/g, '/');
+      const r = relative(root, cleanInput).replace(/\\/g, '/');
       if (!r.startsWith('..') && !isAbsolute(r)) {
         rel = r;
       }
     } catch {}
   }
-  rel = rel.replace(/^\.\//, '');
+  rel = posixPath.normalize(rel).replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
+  if (!rel || rel === '.' || rel === '..') return '';
   const base = basename(rel);
   if (UNSAFE_PROTO_KEYS.has(base) || UNSAFE_PROTO_KEYS.has(rel)) {
     return '';
@@ -1127,14 +1189,15 @@ function estimateFileLines(filePath, workspaceRoot = '') {
  */
 function buildFragilityStorageKey(filePath = '', workspaceRoot = '') {
   const normRelFile = normalizeFilePath(filePath, workspaceRoot);
-  if (!normRelFile) return { normRelFile: '', storageKey: '' };
+  if (!normRelFile) return { normRelFile: '', storageKey: '', legacyKey: '' };
+  const keyRel = process.platform === 'win32' ? normRelFile.toLowerCase() : normRelFile;
   if (workspaceRoot && typeof workspaceRoot === 'string') {
     const abs = resolve(workspaceRoot);
     const norm = process.platform === 'win32' ? abs.toLowerCase() : abs;
     const hash = createHash('sha1').update(norm).digest('hex').slice(0, 8);
-    return { normRelFile, storageKey: `${hash}:${normRelFile}` };
+    return { normRelFile, storageKey: `${hash}:${keyRel}`, legacyKey: `${hash}:${normRelFile}` };
   }
-  return { normRelFile, storageKey: normRelFile };
+  return { normRelFile, storageKey: keyRel, legacyKey: normRelFile };
 }
 
 export function recordFileFragility(opts = {}) {
@@ -1153,12 +1216,12 @@ export function recordFileFragility(opts = {}) {
 
   const updatedState = updateJsonAtomicSync(getPriorsFile(), createInitialState, (rawState) => {
     const state = applyTimeDecayMut(
-      (rawState && typeof rawState === 'object' && rawState.priors)
+      (isPlainObject(rawState) && isPlainObject(rawState.priors))
         ? rawState
         : createInitialState()
     );
 
-    if (!state.fileFragility || typeof state.fileFragility !== 'object') {
+    if (!isPlainObject(state.fileFragility)) {
       state.fileFragility = {};
     }
 
@@ -1167,6 +1230,9 @@ export function recordFileFragility(opts = {}) {
     }
 
     const item = state.fileFragility[storageKey];
+    if (!item.file && normRelFile) {
+      item.file = normRelFile;
+    }
     item.runs = (item.runs || 0) + 1;
     if (success) {
       item.alpha = Number((item.alpha + 1).toFixed(3));
@@ -1228,7 +1294,7 @@ export function evaluateFileFragility(opts = {}) {
     linesCount = 0,
     _state = null,
   } = (opts && typeof opts === 'object') ? opts : {};
-  const { normRelFile, storageKey } = buildFragilityStorageKey(filePath, workspaceRoot);
+  const { normRelFile, storageKey, legacyKey } = buildFragilityStorageKey(filePath, workspaceRoot);
   if (!normRelFile || !storageKey) {
     return {
       file: '',
@@ -1241,12 +1307,14 @@ export function evaluateFileFragility(opts = {}) {
   }
 
   const state = _state || loadPriorsState();
-  const fragMap = state?.fileFragility && typeof state.fileFragility === 'object' ? state.fileFragility : {};
-  const item = (Object.hasOwn(fragMap, storageKey) && typeof fragMap[storageKey]?.alpha === 'number')
+  const fragMap = isPlainObject(state?.fileFragility) ? state.fileFragility : {};
+  const item = (Object.hasOwn(fragMap, storageKey) && isValidPrior(fragMap[storageKey]))
     ? fragMap[storageKey]
-    : (!workspaceRoot && Object.hasOwn(fragMap, normRelFile) && typeof fragMap[normRelFile]?.alpha === 'number')
-      ? fragMap[normRelFile]
-      : createDefaultFileFragility(linesCount, dependentsCount);
+    : (legacyKey && Object.hasOwn(fragMap, legacyKey) && isValidPrior(fragMap[legacyKey]))
+      ? fragMap[legacyKey]
+      : (!workspaceRoot && Object.hasOwn(fragMap, normRelFile) && isValidPrior(fragMap[normRelFile]))
+        ? fragMap[normRelFile]
+        : createDefaultFileFragility(linesCount, dependentsCount);
 
   const effectiveDeps = dependentsCount > 0 ? Number(dependentsCount) : (item.dependentsCount || 0);
   let effectiveLines = linesCount > 0 ? Number(linesCount) : (item.linesCount || 0);
@@ -1303,6 +1371,7 @@ export function evaluateTargetsFragility(opts = {}) {
     grade = 'M',
     lang = 'ru',
     isRoutineOrEditor = false,
+    subscriptionTier = '',
   } = (opts && typeof opts === 'object') ? opts : {};
   const safeFiles = Array.isArray(matchedFiles) ? matchedFiles : [];
   const firstFile = typeof safeFiles[0] === 'string' ? safeFiles[0] : (safeFiles[0]?.file || '');
@@ -1340,6 +1409,7 @@ export function evaluateTargetsFragility(opts = {}) {
     fragilityScore: maxFragilityScore,
     lang,
     isRoutineOrEditor,
+    subscriptionTier,
     _state: sharedState,
   });
 
