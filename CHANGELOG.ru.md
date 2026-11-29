@@ -4,7 +4,21 @@
 
 Все заметные изменения в **The Tunnel** (`antigravity-model-router`) документируются в этом файле в формате [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/) и [SemVer](https://semver.org/lang/ru/).
 
-> Хронология с `v3.8.0` по `v4.11.1` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`59` основных / `71` всего ESM-модулей ядра, `59` защитных контуров `GUARDRAIL_KEYS`, `15` навыков и `79` наборов автотестов).
+> Хронология с `v3.8.0` по `v4.11.2` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`60` основных / `72` всего ESM-модулей ядра, `59` защитных контуров `GUARDRAIL_KEYS`, `15` навыков и `82` наборов автотестов).
+
+---
+
+## [4.11.2] — 2026-11-29
+
+### Добавлено, усилено и исправлено (Усиление безопасности, гибридный GPU-семантический триаж, калибровка 3D-роутинга и 82 набора тестов)
+- **Усиление безопасности по итогам аудита (`06a9913`)**:
+  - Усилены защитники команд и файлов ([core/security-guard.mjs](core/security-guard.mjs)), границы спавна и симлинков в Windows ([core/shadow-worktree.mjs](core/shadow-worktree.mjs), [core/shadow-guard.mjs](core/shadow-guard.mjs), [install.js](install.js)), расчёт CSP-хэша панели ([core/panel-ui-builder.mjs](core/panel-ui-builder.mjs)), fail-closed логика хуков ([core/hook-runner.mjs](core/hook-runner.mjs)), а также изоляция в [core/ram-memory-mcp.mjs](core/ram-memory-mcp.mjs), [core/runtime-wiretap.mjs](core/runtime-wiretap.mjs) и [core/plugin-updater.mjs](core/plugin-updater.mjs); добавлен набор регрессионных тестов на 962 строки ([tests/security-audit-hardening.test.mjs](tests/security-audit-hardening.test.mjs)).
+- **Гибридный GPU-семантический триаж (`8b8bf97`)**:
+  - Добавлен модуль [core/semantic-triage.mjs](core/semantic-triage.mjs) (k-NN + тёплый арбитр 9B для серой зоны с политикой safe-upgrade), интегрированный в [core/hook-runner.mjs](core/hook-runner.mjs) и [core/tool-pruner.mjs](core/tool-pruner.mjs), с набором тестов ([tests/semantic-triage.test.mjs](tests/semantic-triage.test.mjs)).
+- **Калибровка 3D-роутинга моделей и слепой holdout-бенчмарк на 96 промптах (`57b4bcb`, `7938447`)**:
+  - Откалиброваны [core/bayesian-router.mjs](core/bayesian-router.mjs), [core/model-profile.mjs](core/model-profile.mjs) и [core/tool-pruner.mjs](core/tool-pruner.mjs) (байесовский general-гард, матрица селекторов, эвристики интента и механических/глубоких сигналов); добавлены [scripts/benchmark-model-routing.mjs](scripts/benchmark-model-routing.mjs), [scripts/holdout-benchmark.mjs](scripts/holdout-benchmark.mjs) и [tests/model-routing-benchmark.test.mjs](tests/model-routing-benchmark.test.mjs) (всего `79` -> `82` наборов тестов).
+- **Самовосстановление ROI-таймлайна панели (`2f4d3c7`)**:
+  - Исправлено самовосстановление повреждённого базового уровня ROI-таймлайна по живому `curVal` вместо `slotSum` в [sidecars/panel/lib/panel-telemetry-collectors.mjs](sidecars/panel/lib/panel-telemetry-collectors.mjs) с тестами в [tests/sidecars-wave2e-p1-regressions.test.mjs](tests/sidecars-wave2e-p1-regressions.test.mjs).
 
 ---
 

@@ -4,7 +4,21 @@
 
 All notable changes to **The Tunnel** (`antigravity-model-router`) are documented in this file in accordance with [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [SemVer](https://semver.org/).
 
-> The timeline from `v3.8.0` to `v4.11.1` was reconstructed from development logs and verified against the codebase (`59` primary / `71` total core ESM modules, `59` `GUARDRAIL_KEYS` contours, `15` built-in skills, and `79` automated test suites).
+> The timeline from `v3.8.0` to `v4.11.2` was reconstructed from development logs and verified against the codebase (`60` primary / `72` total core ESM modules, `59` `GUARDRAIL_KEYS` contours, `15` built-in skills, and `82` automated test suites).
+
+---
+
+## [4.11.2] — 2026-11-29
+
+### Added, Hardened & Fixed (Security Audit Hardening, Hybrid GPU Semantic Triage, 3D Routing Calibration & 82 Test Suites)
+- **Security Audit Hardening (`06a9913`)**:
+  - Hardened command/file security guards ([core/security-guard.mjs](core/security-guard.mjs)), Windows spawn/symlink boundaries ([core/shadow-worktree.mjs](core/shadow-worktree.mjs), [core/shadow-guard.mjs](core/shadow-guard.mjs), [install.js](install.js)), panel CSP hashing ([core/panel-ui-builder.mjs](core/panel-ui-builder.mjs)), fail-closed hooks ([core/hook-runner.mjs](core/hook-runner.mjs)), and isolation across [core/ram-memory-mcp.mjs](core/ram-memory-mcp.mjs), [core/runtime-wiretap.mjs](core/runtime-wiretap.mjs), and [core/plugin-updater.mjs](core/plugin-updater.mjs), with a 962-LOC regression suite ([tests/security-audit-hardening.test.mjs](tests/security-audit-hardening.test.mjs)).
+- **Hybrid GPU Semantic Triage (`8b8bf97`)**:
+  - Added [core/semantic-triage.mjs](core/semantic-triage.mjs) (k-NN + warm 9B grey-zone arbiter with safe-upgrade policy), integrated into [core/hook-runner.mjs](core/hook-runner.mjs) and [core/tool-pruner.mjs](core/tool-pruner.mjs), with dedicated tests ([tests/semantic-triage.test.mjs](tests/semantic-triage.test.mjs)).
+- **3D Model Routing Calibration & 96-Prompt Blind Holdout Benchmark (`57b4bcb`, `7938447`)**:
+  - Calibrated [core/bayesian-router.mjs](core/bayesian-router.mjs), [core/model-profile.mjs](core/model-profile.mjs), and [core/tool-pruner.mjs](core/tool-pruner.mjs) (Bayesian general guard, selector matrix, intent/deep-signal/mechanical heuristics); added [scripts/benchmark-model-routing.mjs](scripts/benchmark-model-routing.mjs), [scripts/holdout-benchmark.mjs](scripts/holdout-benchmark.mjs), and [tests/model-routing-benchmark.test.mjs](tests/model-routing-benchmark.test.mjs) (bringing total suites from `79` to `82`).
+- **Panel ROI Timeline Self-Heal (`2f4d3c7`)**:
+  - Fixed poisoned ROI timeline baseline self-healing against live `curVal` instead of `slotSum` in [sidecars/panel/lib/panel-telemetry-collectors.mjs](sidecars/panel/lib/panel-telemetry-collectors.mjs) with regression tests in [tests/sidecars-wave2e-p1-regressions.test.mjs](tests/sidecars-wave2e-p1-regressions.test.mjs).
 
 ---
 
