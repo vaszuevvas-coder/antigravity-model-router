@@ -4,6 +4,7 @@
  */
 
 import { mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const UNSAFE_KEYS = new Set([
@@ -63,6 +64,18 @@ export function ensureTunnelCacheDir(cacheDir) {
   if (!trimmed) return '';
   mkdirSync(trimmed, { recursive: true });
   return trimmed;
+}
+
+/**
+ * Resolves and ensures the dedicated temporary sandbox root for The Tunnel (`%TEMP%/antigravity-model-router`),
+ * respecting `process.env.TUNNEL_TEMP_DIR` so users can add a single folder to antivirus exclusions.
+ * @returns {string}
+ */
+export function resolveTunnelTempDir() {
+  const override = typeof process.env.TUNNEL_TEMP_DIR === 'string' ? process.env.TUNNEL_TEMP_DIR.trim() : '';
+  const dir = override ? resolve(override) : join(tmpdir(), 'antigravity-model-router');
+  mkdirSync(dir, { recursive: true });
+  return dir;
 }
 
 /**

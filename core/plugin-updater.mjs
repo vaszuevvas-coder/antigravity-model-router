@@ -24,11 +24,11 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { isPidAlive } from './cache-dir.mjs';
+import { isPidAlive, resolveTunnelTempDir } from './cache-dir.mjs';
 import { normalizeLang } from './i18n.mjs';
 import { atomicWriteJsonSync, safeReadJsonSync, sleepSync, updateJsonAtomicSync } from './safe-json.mjs';
 import { appendDebugLog } from './debug-logger.mjs';
@@ -1583,7 +1583,7 @@ export async function applyPluginUpdate(options = {}) {
         statusTextEn: `Downloading ${verLabel} from GitHub...`,
       });
 
-      tempWorkDir = mkdtempSync(join(tmpdir(), 'tunnel-update-'));
+      tempWorkDir = mkdtempSync(join(resolveTunnelTempDir(), 'tunnel-update-'));
       const zipPath = join(tempWorkDir, 'update.zip');
       const extractDir = join(tempWorkDir, 'extracted');
 

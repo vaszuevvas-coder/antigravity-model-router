@@ -6,8 +6,8 @@
 
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import os from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { resolveTunnelTempDir } from './cache-dir.mjs';
 
 const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.cache', 'dist', 'build', '.next', 'coverage', '.venv', 'venv', 'target', 'scratch']);
@@ -400,7 +400,7 @@ export function runSemanticMutationGuard(opts = {}) {
   const cleanEnv = { ...process.env, AMR_MUTATION_SANDBOX: '1' };
   delete cleanEnv.NODE_TEST_CONTEXT;
 
-  const sandboxParent = mkdtempSync(join(os.tmpdir(), 'amr-mut-'));
+  const sandboxParent = mkdtempSync(join(resolveTunnelTempDir(), 'amr-mut-'));
   const tempRoot = join(sandboxParent, basename(wsRoot) || 'repo');
   mkdirSync(tempRoot, { recursive: true });
   try {

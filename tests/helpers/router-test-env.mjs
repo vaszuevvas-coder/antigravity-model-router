@@ -1,7 +1,7 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveTunnelTempDir } from '../../core/cache-dir.mjs';
 
 export const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -35,20 +35,21 @@ function cleanupOwnedSuiteCacheDir() {
 
 let ownedSuiteCacheDir = '';
 if (!process.env.TUNNEL_CACHE_DIR) {
+  const suiteTempRoot = resolveTunnelTempDir();
   // Best-effort sweep of prior exited suite caches whose v8-compile-cache was locked until exit on Windows
   try {
     const cutoff = Date.now() - 1_800_000;
-    for (const name of fs.readdirSync(os.tmpdir())) {
+    for (const name of fs.readdirSync(suiteTempRoot)) {
       if (!name.startsWith('amr-suite-cache-')) continue;
       const pidMatch = /^amr-suite-cache-(\d+)-/.exec(name);
       if (pidMatch && isPidAliveSafe(Number(pidMatch[1]))) continue;
-      const full = path.join(os.tmpdir(), name);
+      const full = path.join(suiteTempRoot, name);
       try {
         if (fs.statSync(full).mtimeMs < cutoff) fs.rmSync(full, { recursive: true, force: true });
       } catch {}
     }
   } catch {}
-  ownedSuiteCacheDir = fs.mkdtempSync(path.join(os.tmpdir(), `amr-suite-cache-${process.pid}-`));
+  ownedSuiteCacheDir = fs.mkdtempSync(path.join(suiteTempRoot, `amr-suite-cache-${process.pid}-`));
   process.env.TUNNEL_CACHE_DIR = ownedSuiteCacheDir;
   process.once('exit', cleanupOwnedSuiteCacheDir);
 }
@@ -56,7 +57,7 @@ if (!process.env.TUNNEL_CACHE_DIR) {
 export const SUITE_CACHE_DIR = process.env.TUNNEL_CACHE_DIR;
 
 export function makeTempDir(prefix = 'amr-test-') {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return fs.mkdtempSync(path.join(resolveTunnelTempDir(), prefix));
 }
 
 export function registerSuiteLifecycle(testRunner, { cleanupFns = [] } = {}) {

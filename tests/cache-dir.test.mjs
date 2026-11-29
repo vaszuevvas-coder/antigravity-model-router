@@ -9,6 +9,7 @@ import {
   isPidAlive,
   pruneObjectMapByTimestamp,
   resolveTunnelCacheDir,
+  resolveTunnelTempDir,
 } from '../core/cache-dir.mjs';
 
 test('resolveTunnelCacheDir handles null/empty and TUNNEL_CACHE_DIR override safely', () => {
@@ -24,6 +25,27 @@ test('resolveTunnelCacheDir handles null/empty and TUNNEL_CACHE_DIR override saf
   } finally {
     if (prev === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prev;
+  }
+});
+
+test('resolveTunnelTempDir uses dedicated antigravity-model-router subdir and respects TUNNEL_TEMP_DIR', () => {
+  const prev = process.env.TUNNEL_TEMP_DIR;
+  const customParent = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-temp-override-'));
+  try {
+    delete process.env.TUNNEL_TEMP_DIR;
+    const defaultDir = resolveTunnelTempDir();
+    assert.equal(defaultDir, path.join(os.tmpdir(), 'antigravity-model-router'));
+    assert.equal(fs.existsSync(defaultDir), true);
+
+    const customTarget = path.join(customParent, 'nested-sandbox');
+    process.env.TUNNEL_TEMP_DIR = `  ${customTarget}  `;
+    const overriddenDir = resolveTunnelTempDir();
+    assert.equal(overriddenDir, path.resolve(customTarget));
+    assert.equal(fs.existsSync(overriddenDir), true);
+  } finally {
+    if (prev === undefined) delete process.env.TUNNEL_TEMP_DIR;
+    else process.env.TUNNEL_TEMP_DIR = prev;
+    fs.rmSync(customParent, { recursive: true, force: true });
   }
 });
 

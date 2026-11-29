@@ -14,6 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { expandQueryBilingualStems } from './cpu-reranker.mjs';
+import { resolveTunnelTempDir } from './cache-dir.mjs';
 import { recordCpuCompressionSaving } from './cpu-worker-pool.mjs';
 import { stemWord } from './repo-mapper.mjs';
 
@@ -209,7 +210,7 @@ export async function localizeFaultWithV8Sbfl(opts = {}) {
     return { ok: false, suspects: [], formattedPin: '' };
   }
   const t0 = performance.now();
-  const covRoot = mkdtempSync(path.join(os.tmpdir(), 'amr-sbfl-'));
+  const covRoot = mkdtempSync(path.join(resolveTunnelTempDir(), 'amr-sbfl-'));
   const lineCache = new Map();
 
   const candidates = [
