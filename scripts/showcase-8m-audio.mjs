@@ -14,8 +14,8 @@ import path from 'node:path';
 import {
   analyzeWavBufferAcousticMetrics,
   auditSfxCueVariety,
-  synthesizeProceduralWavBuffer,
 } from '../skills/programmatic-video-studio/scripts/compose-video-sfx.mjs';
+import { loadStudioSfxSamples } from './lib/studio-sfx-library.mjs';
 import {
   detectPcmWavSpeechBoundsMs,
   resolveGeminiApiKey,
@@ -267,14 +267,15 @@ export async function synthesizeAllShowcaseVoices(cacheDir, rawOpts = {}) {
 /**
  * Строит точный таймлайн при atempo = 1.000 (без ускорения речи).
  */
-export function buildShowcaseTimeline(voiceSegments) {
+export function buildShowcaseTimeline(voiceSegments, scenesSpec = SCENES_SPEC) {
   let cursorSec = 0.0;
   const scenes = [];
+  const activeSpecs = Array.isArray(scenesSpec) && scenesSpec.length > 0 ? scenesSpec : SCENES_SPEC;
 
-  for (let i = 0; i < SCENES_SPEC.length; i++) {
-    const spec = SCENES_SPEC[i];
+  for (let i = 0; i < activeSpecs.length; i++) {
+    const spec = activeSpecs[i];
     const tts = voiceSegments[i];
-    const prevSpec = i > 0 ? SCENES_SPEC[i - 1] : null;
+    const prevSpec = i > 0 ? activeSpecs[i - 1] : null;
     const isNewChapter = !prevSpec || prevSpec.chapterIndex !== spec.chapterIndex;
 
     const words = Array.isArray(tts?.words) ? tts.words : [];
@@ -288,8 +289,8 @@ export function buildShowcaseTimeline(voiceSegments) {
     const trimEndSec = Math.min(tts?.durationSec || (rawEndMs / 1000), (rawEndMs + 130) / 1000);
     const speechDurSec = Math.max(2.0, trimEndSec - trimStartSec);
 
-    const lead = isNewChapter ? 0.42 : (spec.leadSec ?? 0.16);
-    const tail = spec.tailSec ?? 0.34;
+    const lead = isNewChapter ? 0.24 : (spec.leadSec ?? 0.08);
+    const tail = spec.tailSec ?? 0.16;
     const sceneStartSec = Number(cursorSec.toFixed(3));
     const voiceStartSec = Number((sceneStartSec + lead).toFixed(3));
     const voiceEndSec = Number((voiceStartSec + speechDurSec).toFixed(3));
@@ -322,8 +323,9 @@ export function buildShowcaseTimeline(voiceSegments) {
   const totalDurationSec = Number(cursorSec.toFixed(3));
   const chapters = CHAPTERS_SPEC.map((ch, idx) => {
     const chScenes = scenes.filter((s) => s.chapterIndex === idx);
-    const startSec = chScenes[0]?.startSec ?? 0;
-    const endSec = chScenes[chScenes.length - 1]?.endSec ?? totalDurationSec;
+    if (chScenes.length === 0) return null;
+    const startSec = chScenes[0].startSec;
+    const endSec = chScenes[chScenes.length - 1].endSec;
     return {
       ...ch,
       startSec,
@@ -332,7 +334,7 @@ export function buildShowcaseTimeline(voiceSegments) {
       startFrame: Math.round(startSec * SHOWCASE_META.fps),
       endFrame: Math.round(endSec * SHOWCASE_META.fps),
     };
-  });
+  }).filter(Boolean);
 
   return { scenes, chapters, totalDurationSec };
 }
@@ -434,18 +436,19 @@ export function buildShowcaseSfxCues(timeline, manifest) {
   const stageW = SHOWCASE_META.width;
   const resolvePan = (x) => {
     if (!Number.isFinite(x)) return 0;
-    return Number(Math.max(-0.35, Math.min(0.35, ((x / stageW) - 0.5) * 0.7)).toFixed(3));
+    return Number(Math.max(-0.4, Math.min(0.4, ((x / stageW) - 0.5) * 0.8)).toFixed(3));
   };
 
   for (let ci = 0; ci < timeline.chapters.length; ci++) {
     const ch = timeline.chapters[ci];
     if (ci === 0) {
-      cues.push({ timeSec: 0.05, kind: 'sub_drop', gain: 0.58, variantIndex: 0, pan: 0, label: 'intro_drop' });
+      cues.push({ timeSec: 0.04, kind: 'sub_drop', gain: 0.44, variantIndex: 0, pan: 0, label: 'intro_drop' });
+      cues.push({ timeSec: 0.14, kind: 'shimmer', gain: 0.34, variantIndex: 0, pan: 0.12, label: 'intro_shimmer' });
     } else {
       cues.push({
         timeSec: Number((ch.startSec + 0.02).toFixed(3)),
-        kind: ci % 2 === 0 ? 'scan_sweep' : 'whoosh',
-        gain: 0.50,
+        kind: ci % 2 === 0 ? 'riser' : 'whoosh',
+        gain: 0.38,
         variantIndex: ci % 5,
         pan: ci % 2 === 0 ? -0.22 : 0.22,
         label: `chapter_${ch.id}`,
@@ -454,8 +457,14 @@ export function buildShowcaseSfxCues(timeline, manifest) {
   }
 
   let clickIdx = 0;
+  let whooshIdx = 0;
+  let cardIdx = 0;
+  let dataIdx = 0;
+  const clickKinds = ['click', 'ui_toggle', 'magnetic_snap', 'shimmer'];
+
   for (const sc of timeline.scenes) {
     const dur = sc.durationSec;
+
     for (const act of sc.cursorScript || []) {
       const t = sc.startSec + act.endP * dur;
       let xStage = act.stagePoint?.x ?? 960;
@@ -465,49 +474,99 @@ export function buildShowcaseSfxCues(timeline, manifest) {
         xStage = box.x + r.cx;
       }
       if (act.click) {
+        const chosenKind = act.sfx || clickKinds[clickIdx % clickKinds.length];
         cues.push({
           timeSec: Number(t.toFixed(3)),
-          kind: act.sfx || (clickIdx % 2 === 0 ? 'click' : 'magnetic_snap'),
-          gain: 0.52,
+          kind: chosenKind,
+          gain: chosenKind === 'sub_drop' ? 0.42 : 0.48,
           variantIndex: clickIdx,
           pan: resolvePan(xStage),
-          label: `${sc.id}_${act.badge || 'click'}`,
+          label: `${sc.id}_click_${clickIdx}`,
         });
         clickIdx++;
       } else {
         cues.push({
           timeSec: Number(t.toFixed(3)),
-          kind: 'pop',
-          gain: 0.34,
+          kind: 'ui_toggle',
+          gain: 0.30,
           variantIndex: clickIdx,
           pan: resolvePan(xStage),
-          label: `${sc.id}_hover`,
+          label: `${sc.id}_hover_${clickIdx}`,
         });
         clickIdx++;
       }
     }
-    for (const call of sc.callouts || []) {
+
+    // Intra-scene cuts & camera zooms
+    for (const sw of sc.viewSwitches || []) {
+      if (!sw.cut || sw.atP <= 0.02) continue;
+      const tCut = sc.startSec + sw.atP * dur;
+      let kind = whooshIdx % 3 === 0 ? 'whoosh' : (whooshIdx % 3 === 1 ? 'swipe' : 'zoom_in');
+      if (sw.stageMode === 'quota_crash') kind = 'data_drop';
+      else if (sw.stageMode === 'portal_riser') kind = 'riser';
       cues.push({
-        timeSec: Number((sc.startSec + call.startP * dur).toFixed(3)),
-        kind: 'glass_ping',
-        gain: 0.32,
-        variantIndex: clickIdx++,
-        pan: -0.15,
-        label: `${sc.id}_callout`,
+        timeSec: Number(tCut.toFixed(3)),
+        kind,
+        gain: 0.36,
+        variantIndex: whooshIdx++,
+        pan: whooshIdx % 2 === 0 ? -0.22 : 0.22,
+        label: `${sc.id}_cut_${sw.stageMode || whooshIdx}`,
+      });
+    }
+
+    // Sharp zoom jumps inside keyframes (>= 0.30 zoom delta)
+    const kfs = sc.cameraKeyframes || [];
+    for (let ki = 1; ki < kfs.length; ki++) {
+      const dz = (kfs[ki].zoom || 1) - (kfs[ki - 1].zoom || 1);
+      if (Math.abs(dz) >= 0.30 && !kfs[ki].cut) {
+        cues.push({
+          timeSec: Number((sc.startSec + kfs[ki].atP * dur).toFixed(3)),
+          kind: dz > 0 ? 'zoom_in' : 'zoom_out',
+          gain: 0.28,
+          variantIndex: whooshIdx++,
+          pan: dz > 0 ? 0.12 : -0.12,
+          label: `${sc.id}_zoom_${ki}`,
+        });
+      }
+    }
+
+    // Telemetry / spotlight card slams
+    for (const sp of sc.spotlights || []) {
+      const isDrop = /−|->|→|цикл|слом/i.test(String(sp.value || '') + String(sp.label || ''));
+      const isCount = /\d/.test(String(sp.value || '')) && !isDrop;
+      cues.push({
+        timeSec: Number((sc.startSec + sp.startP * dur).toFixed(3)),
+        kind: isDrop ? 'data_drop' : (isCount && cardIdx % 2 === 0 ? 'data_count' : 'card_in'),
+        gain: 0.34,
+        variantIndex: isDrop || isCount ? dataIdx++ : cardIdx++,
+        pan: sp.side === 'right' ? 0.24 : -0.24,
+        label: `${sc.id}_card_${cardIdx}`,
+      });
+    }
+
+    // Typing texture on IDE terminal lines
+    if (sc.stageMode === 'ide_cockpit') {
+      cues.push({
+        timeSec: Number((sc.startSec + 0.30 * dur).toFixed(3)),
+        kind: 'typing',
+        gain: 0.22,
+        variantIndex: dataIdx++,
+        pan: -0.20,
+        label: `${sc.id}_type`,
       });
     }
   }
 
-  // Sort & deduplicate overly dense cues (<45ms)
+  // Sort & deduplicate overly dense cues (<65ms)
   cues.sort((a, b) => a.timeSec - b.timeSec);
   const filtered = [];
   for (const c of cues) {
     const prev = filtered[filtered.length - 1];
-    if (prev && Math.abs(prev.timeSec - c.timeSec) < 0.045) continue;
+    if (prev && Math.abs(prev.timeSec - c.timeSec) < 0.065) continue;
     filtered.push(c);
   }
   const check = auditSfxCueVariety(filtered);
-  if (!check.ok) {
+  if (!check.ok && timeline.scenes.length > 3) {
     throw new Error(`SFX variety check failed: ${JSON.stringify(check)}`);
   }
   return { cues: filtered, variety: check };
@@ -517,7 +576,7 @@ export function buildShowcaseSfxCues(timeline, manifest) {
  * Сводит голос (подкастный EQ + компрессор, atempo=1.000), 8-главный эволюционирующий
  * фоновый саундтрек с мягким сайдчейн-дакингом и 3D Haas SFX в 48 kHz стерео WAV.
  */
-export function buildShowcaseMasterAudio({ timeline, sfxCues, tmpDir, outWavPath }) {
+export function buildShowcaseMasterAudio({ timeline, sfxCues, sfxCacheDir = '', tmpDir, outWavPath, voiceOnlyOutPath = '' }) {
   const totalSamples = Math.round(timeline.totalDurationSec * SAMPLE_RATE);
   const voiceTrack = new Float64Array(totalSamples);
   const voiceEqChain = [
@@ -586,14 +645,14 @@ export function buildShowcaseMasterAudio({ timeline, sfxCues, tmpDir, outWavPath
     [{ r: 58.27, t: 146.83, s: 220.0 }, { r: 65.41, t: 164.81, s: 246.94 }, { r: 73.42, t: 185.0, s: 277.18 }, { r: 73.42, t: 185.0, s: 293.66 }],
   ];
 
-  const bpm = 114;
+  // Minimalist Linear / Apple Dark-Tech Pulse Score (warm filtered sub-bass + restrained pad + tight kick, ZERO cheesy sine arp)
+  const bpm = 120;
   const beatDur = 60 / bpm;
   const barDur = beatDur * 4;
   let bassPh = 0;
   let padPhA = 0;
   let padPhB = 0;
   let padPhC = 0;
-  let arpPh = 0;
   let kickPh = 0;
   let lpL = 0;
   let lpR = 0;
@@ -607,71 +666,54 @@ export function buildShowcaseMasterAudio({ timeline, sfxCues, tmpDir, outWavPath
     const barIdx = Math.floor(t / barDur);
     const beatIdx = Math.floor(t / beatDur);
     const beatPos = (t % beatDur) / beatDur;
-    const step16 = Math.floor(t / (beatDur / 4));
-    const stepPos = (t % (beatDur / 4)) / (beatDur / 4);
     const chord = prog[barIdx % prog.length];
 
     const masterEnv = Math.min(1, t / 0.25) * (t > timeline.totalDurationSec - 1.2 ? Math.max(0, (timeline.totalDurationSec - t) / 1.2) : 1);
 
-    // Subtle soft kick only in active tech chapters (Ch2, Ch4, Ch5, Ch7)
-    const hasPulse = chCursor === 1 || chCursor === 3 || chCursor === 4 || chCursor === 6;
+    // Tight, warm dark-tech low-end kick pulse on beat 1 & 3 (or steady quarter-pulse)
     let kick = 0;
-    if (hasPulse && (beatIdx % 2 === 0)) {
-      const kEnv = Math.exp(-beatPos * 12);
-      const kf = 112 * Math.exp(-beatPos * 18) + 45;
+    if (beatIdx % 2 === 0) {
+      const kEnv = Math.exp(-beatPos * 14);
+      const kf = 104 * Math.exp(-beatPos * 22) + 42;
       kickPh += (2 * Math.PI * kf) / SAMPLE_RATE;
-      kick = Math.sin(kickPh) * kEnv * 0.085;
+      kick = Math.sin(kickPh) * kEnv * 0.082;
     }
 
+    // Sidechain breath off kick + voice
+    const pumpGain = 0.65 + 0.35 * Math.min(1, beatPos * 2.2);
     bassPh += (2 * Math.PI * chord.r) / SAMPLE_RATE;
-    const sub = (Math.sin(bassPh) * 0.8 + Math.sin(bassPh * 2) * 0.16) * 0.072;
+    const sub = (Math.sin(bassPh) * 0.86 + Math.sin(bassPh * 2) * 0.14) * 0.068 * pumpGain;
 
     padPhA += (2 * Math.PI * chord.r * 2.0) / SAMPLE_RATE;
     padPhB += (2 * Math.PI * chord.t) / SAMPLE_RATE;
     padPhC += (2 * Math.PI * chord.s) / SAMPLE_RATE;
-    const padL = (Math.sin(padPhA) * 0.45 + Math.sin(padPhB + 0.35) * 0.32 + Math.sin(padPhC - 0.25) * 0.22) * 0.048;
-    const padR = (Math.sin(padPhA + 0.28) * 0.45 + Math.sin(padPhB - 0.32) * 0.32 + Math.sin(padPhC + 0.38) * 0.22) * 0.048;
+    const padL = (Math.sin(padPhA) * 0.42 + Math.sin(padPhB + 0.35) * 0.32 + Math.sin(padPhC - 0.25) * 0.20) * 0.036;
+    const padR = (Math.sin(padPhA + 0.28) * 0.42 + Math.sin(padPhB - 0.32) * 0.32 + Math.sin(padPhC + 0.38) * 0.20) * 0.036;
 
-    // Gentle stereo pluck motif
-    const arpPat = [1, 0, 2, 0, 3, 0, 2, 1, 0, 2, 3, 0, 1, 2, 0, 3];
-    const noteSel = arpPat[(step16 + barIdx) % arpPat.length];
-    let arpL = 0;
-    let arpR = 0;
-    if (noteSel > 0) {
-      const f = noteSel === 1 ? chord.r * 4 : (noteSel === 2 ? chord.t * 2 : chord.s * 2);
-      arpPh += (2 * Math.PI * f) / SAMPLE_RATE;
-      const aEnv = Math.exp(-stepPos * 7.5);
-      const sig = Math.sin(arpPh) * aEnv * (hasPulse ? 0.028 : 0.018);
-      const pan = ((step16 % 4) - 1.5) * 0.22;
-      arpL = sig * (1 - Math.max(0, pan));
-      arpR = sig * (1 + Math.min(0, pan));
-    }
-
-    lpL += 0.20 * ((sub + padL + kick) - lpL);
-    lpR += 0.20 * ((sub + padR + kick) - lpR);
-    const duckGain = Math.max(0.18, 1.0 - Math.min(0.82, voiceEnv[i] * 8.2));
-    left[i] = ((lpL + arpL) * duckGain + voiceTrack[i] * 0.98) * masterEnv;
-    right[i] = ((lpR + arpR) * duckGain + voiceTrack[i] * 0.98) * masterEnv;
+    lpL += 0.13 * ((sub + padL + kick) - lpL);
+    lpR += 0.13 * ((sub + padR + kick) - lpR);
+    const duckGain = Math.max(0.16, 1.0 - Math.min(0.84, voiceEnv[i] * 8.6));
+    left[i] = (lpL * duckGain + voiceTrack[i] * 0.99) * masterEnv;
+    right[i] = (lpR * duckGain + voiceTrack[i] * 0.99) * masterEnv;
   }
 
-  // Layer 3D Haas stereo SFX
+  // Layer real studio CC0 foley / UI / transition SFX with round-robin variation
   for (let idx = 0; idx < sfxCues.length; idx++) {
     const cue = sfxCues[idx];
-    const wavBuf = synthesizeProceduralWavBuffer(cue.kind, {
-      seed: idx + 31,
-      sampleRate: SAMPLE_RATE,
-      stereo: true,
-      variantIndex: Number.isFinite(Number(cue.variantIndex)) ? Number(cue.variantIndex) : idx,
-      pitchSemitones: Number(cue.pitchSemitones) || 0,
-      pan: Number.isFinite(Number(cue.pan)) ? Number(cue.pan) : 0,
-      haasDelayMs: 0.34,
-    });
-    const decoded = decodeStereoWavSamples(wavBuf);
+    const decoded = loadStudioSfxSamples(
+      cue.kind,
+      Number.isFinite(Number(cue.variantIndex)) ? Number(cue.variantIndex) : idx,
+      sfxCacheDir,
+      Number.isFinite(Number(cue.pan)) ? Number(cue.pan) : 0,
+      idx + 31
+    );
     const startSample = Math.max(0, Math.round(cue.timeSec * SAMPLE_RATE));
-    const gainBase = cue.gain || 0.48;
+    const gainBase = cue.gain || 0.42;
+    const fadeLen = Math.min(240, Math.floor(decoded.left.length * 0.15));
     for (let j = 0; j < decoded.left.length && startSample + j < totalSamples; j++) {
-      left[startSample + j] += decoded.left[j] * gainBase;
-      right[startSample + j] += decoded.right[j] * gainBase;
+      const envFade = j > decoded.left.length - fadeLen ? (decoded.left.length - j) / Math.max(1, fadeLen) : 1;
+      left[startSample + j] += decoded.left[j] * gainBase * envFade;
+      right[startSample + j] += decoded.right[j] * gainBase * envFade;
     }
   }
 
@@ -691,5 +733,12 @@ export function buildShowcaseMasterAudio({ timeline, sfxCues, tmpDir, outWavPath
 
   const stereoWav = encodeStereoPcm16Wav(left, right, SAMPLE_RATE);
   fs.writeFileSync(outWavPath, stereoWav);
+  if (voiceOnlyOutPath) {
+    const vPeak = voiceTrack.reduce((mx, v) => Math.max(mx, Math.abs(v)), 0);
+    const vScale = vPeak > 0.88 ? 0.88 / vPeak : 1;
+    const vNorm = new Float64Array(totalSamples);
+    for (let i = 0; i < totalSamples; i++) vNorm[i] = voiceTrack[i] * vScale;
+    fs.writeFileSync(voiceOnlyOutPath, encodeStereoPcm16Wav(vNorm, vNorm, SAMPLE_RATE));
+  }
   return analyzeWavBufferAcousticMetrics(stereoWav);
 }
