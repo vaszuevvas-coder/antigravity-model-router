@@ -13,8 +13,24 @@ const WORKFLOW_PATH = join(SKILL_DIR, 'scripts', 'run-rd-harvester.py');
 const PANEL_SKILLS_PATH = join(ROOT_DIR, 'sidecars', 'panel', 'lib', 'panel-state-skills.mjs');
 
 function compilePythonScriptIfAvailable(pyFile) {
-  const pySnippet =
-    'import ast,sys; src=open(sys.argv[1],"r",encoding="utf-8").read(); compile(src,sys.argv[1],"exec",ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)';
+  const pySnippet = [
+    'import ast,sys',
+    'src=open(sys.argv[1],"r",encoding="utf-8").read()',
+    'compile(src,sys.argv[1],"exec",ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)',
+    'tree=ast.parse(src,filename=sys.argv[1])',
+    'defs={n.name:n for n in tree.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef))}',
+    'for node in ast.walk(tree):',
+    ' if isinstance(node,ast.Call) and isinstance(node.func,ast.Name) and node.func.id in defs:',
+    '  fn=defs[node.func.id]',
+    '  if any(isinstance(a,ast.Starred) for a in node.args) or any(k.arg is None for k in node.keywords): continue',
+    '  arg_names=[a.arg for a in fn.args.args]',
+    '  min_args=len(arg_names)-len(fn.args.defaults)',
+    '  max_args=len(arg_names) if fn.args.vararg is None else None',
+    '  kw_pos={k.arg for k in node.keywords if k.arg in arg_names}',
+    '  if max_args is not None and len(node.args)+len(kw_pos)>max_args: raise ValueError(f"Too many args at line {node.lineno}: {node.func.id}")',
+    '  for idx in range(min_args):',
+    '   if idx>=len(node.args) and arg_names[idx] not in kw_pos: raise ValueError(f"Missing required arg {arg_names[idx]!r} at line {node.lineno}: {node.func.id}")',
+  ].join('\n');
   for (const pyBin of ['python3', 'py', 'python']) {
     const cmdArgs = pyBin === 'py' ? ['-3', '-c', pySnippet, pyFile] : ['-c', pySnippet, pyFile];
     try {
@@ -63,6 +79,18 @@ test('run-rd-harvester.py compiles and implements all 5 phases with fault-tolera
     'Non-Goals',
   ]) {
     assert.ok(src.includes(requiredToken), `Missing required workflow token: ${requiredToken}`);
+  }
+
+  for (const phaseName of [
+    'phase0_manifest',
+    'phase1_inventory',
+    'phase2_wave1',
+    'phase3_wave2',
+    'phase4_critique',
+    'phase5_summary',
+  ]) {
+    const ckptPattern = new RegExp(`save_checkpoint\\(\\s*checkpoint_dir\\s*,\\s*"${phaseName}"`);
+    assert.match(src, ckptPattern, `Missing checkpoint_dir arg for save_checkpoint("${phaseName}")`);
   }
 });
 

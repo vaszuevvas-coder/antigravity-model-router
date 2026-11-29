@@ -428,7 +428,7 @@ output_path = str(args.get("output_path") or default_output)
 default_ckpt_dir = str(Path.home() / ".cache" / "rd-harvester" / f"{manifest['repo_name']}-{ts_slug}")
 checkpoint_dir = str(args.get("checkpoint_dir") or default_ckpt_dir)
 
-save_checkpoint("phase0_manifest", manifest)
+save_checkpoint(checkpoint_dir, "phase0_manifest", manifest)
 log(
     f"R&D Harvester started | repo={manifest['name']} v{manifest['version']} | "
     f"depth={depth} | tracks={len(tracks)} | focus={focus_text or 'all'}"
@@ -501,7 +501,7 @@ inventory_results = await parallel(
     ),
 )
 
-save_checkpoint("phase1_inventory", inventory_results)
+save_checkpoint(checkpoint_dir, "phase1_inventory", inventory_results)
 log(f"Phase 1 complete: inventoried {len(inventory_results)} subsystems")
 
 
@@ -558,7 +558,7 @@ for w_res in wave1_results:
     if isinstance(w_res, dict) and isinstance(w_res.get("ideas"), list):
         all_ideas.extend(w_res["ideas"])
 
-save_checkpoint("phase2_wave1", {"tracks": wave1_results, "total_ideas": len(all_ideas)})
+save_checkpoint(checkpoint_dir, "phase2_wave1", {"tracks": wave1_results, "total_ideas": len(all_ideas)})
 log(f"Phase 2 complete: collected {len(all_ideas)} raw ideas across {len(tracks)} tracks")
 
 write_progressive_report(
@@ -609,7 +609,7 @@ Return JSON matching schema via `finish`."""
             fallback={"deepened_ideas": [], "cross_track_synergies": []},
         ),
     )
-    save_checkpoint("phase3_wave2", wave2_results)
+    save_checkpoint(checkpoint_dir, "phase3_wave2", wave2_results)
     log(f"Phase 3 complete: deepened {sum(len(r.get('deepened_ideas') or []) for r in wave2_results if isinstance(r, dict))} ideas")
 
 
@@ -740,7 +740,7 @@ critique_bundle = {
     "rejected": all_rejected,
     "summary_stats": critique_res.get("summary_stats", ""),
 }
-save_checkpoint("phase4_critique", critique_bundle)
+save_checkpoint(checkpoint_dir, "phase4_critique", critique_bundle)
 log(f"Phase 4B complete: {len(critique_bundle['accepted'])} accepted, {len(all_rejected)} rejected total")
 
 
@@ -811,6 +811,7 @@ if not final_md:
 
 write_progressive_report(output_path, final_md + "\n")
 save_checkpoint(
+    checkpoint_dir,
     "phase5_summary",
     {
         "output_path": output_path,
