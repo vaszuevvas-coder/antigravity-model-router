@@ -3249,3 +3249,117 @@ test('run_workflow child agents: task-*.log parsing, anti-false-done guard, earl
     fs.rmSync(tmpBrain, { recursive: true, force: true });
   }
 });
+
+test('Wave 2C.3 regressions (AUD-318, AUD-710, AUD-319, AUD-709, AUD-723, AUD-725, AUD-727): ETA recording, reset/reap lock safety & parsers', async () => {
+  const {
+    extractStepsFromPlanText: parsePlanSteps,
+    inspectTranscriptTurnState: inspectTxTurn,
+    sanitizeWorkspaceRoot: sanitizeWs,
+  } = await import('../core/progress/progress-parsers.mjs');
+  const {
+    finalizeTaskProgressOnStop: finalizeStop,
+    initTaskProgressFromPrompt: initPrompt,
+    markHostRestartAndReapActiveTasks: markBootReap,
+    resetTaskProgress: resetTp,
+  } = await import('../core/task-progress.mjs');
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-2c3-tp-'));
+  const tmpCache = path.join(tmpRoot, 'cache');
+  const tmpBrain = path.join(tmpRoot, 'brain');
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  process.env.TUNNEL_CACHE_DIR = tmpCache;
+
+  try {
+    // AUD-723: preserve UNC/WSL2 prefix and Windows drive root
+    assert.equal(sanitizeWs('\\\\wsl.localhost\\Ubuntu\\repo\\'), '\\\\wsl.localhost\\Ubuntu\\repo');
+    assert.equal(sanitizeWs('\\\\\\\\wsl.localhost\\\\Ubuntu\\\\repo'), '\\\\wsl.localhost\\Ubuntu\\repo');
+    assert.equal(sanitizeWs('C:\\'), 'C:\\');
+
+    // AUD-725: strip Russian 'Подводные камни' / 'Перепланировать' tails
+    const ruPlan = [
+      '1. Проверить конфиг и схемы',
+      '2. Обновить парсер прогресса',
+      '### Подводные камни',
+      '1. Не забыть тесты',
+      '2. Проверить кэш',
+    ].join('\n');
+    assert.deepEqual(parsePlanSteps(ruPlan).map((s) => s.title), [
+      'Проверить конфиг и схемы',
+      'Обновить парсер прогресса',
+    ]);
+
+    // AUD-727: terminal bg task status stays authoritative over stale running lines in task-*.log
+    const convDir = path.join(tmpBrain, 'chat-log-done');
+    const logsDir = path.join(convDir, '.system_generated', 'logs');
+    const tasksDir = path.join(convDir, '.system_generated', 'tasks');
+    fs.mkdirSync(logsDir, { recursive: true });
+    fs.mkdirSync(tasksDir, { recursive: true });
+    const bgLogTx = path.join(logsDir, 'transcript.jsonl');
+    const bgTs0 = new Date(Date.now() - 8000).toISOString();
+    const bgTs1 = new Date(Date.now() - 2000).toISOString();
+    fs.writeFileSync(
+      bgLogTx,
+      [
+        JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: bgTs0, content: 'Run bg99' }),
+        JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: bgTs0, tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test' } }] }),
+        JSON.stringify({ type: 'GENERIC', status: 'RUNNING', created_at: bgTs0, content: 'Tool is running as a background task with task id: bg99\nTask Description: npm test' }),
+        JSON.stringify({ type: 'GENERIC', source: 'SYSTEM', created_at: bgTs1, content: 'Task id "bg99" finished\nCommand exited with code 0' }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(tasksDir, 'task-bg99.log'), '[agent:w1] step: running (still going)\n', 'utf8');
+    const parsedBgTurn = inspectTxTurn(bgLogTx, Date.now());
+    const bg99 = parsedBgTurn.backgroundTasks.find((t) => t.taskId === 'bg99');
+    assert.equal(bg99?.status, 'done');
+
+    // AUD-318 & AUD-710: production stop/transcript sync writes bg-task-durations.json
+    const now = Date.now();
+    const tPath = path.join(tmpBrain, 'chat-eta-1', '.system_generated', 'logs', 'transcript.jsonl');
+    fs.mkdirSync(path.dirname(tPath), { recursive: true });
+    fs.writeFileSync(tPath, JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'Run build' }) + '\n', 'utf8');
+    initPrompt({
+      conversationId: 'chat-eta-1',
+      workspaceRoot: ROOT_DIR,
+      transcriptPath: tPath,
+      userPrompt: 'Run build',
+      brainDirs: [tmpBrain],
+    });
+    const durCache = path.join(tmpCache, 'bg-task-durations.json');
+    const stopTx = [
+      JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: new Date(now - 20_000).toISOString(), content: 'Run build' }),
+      JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: new Date(now - 18_000).toISOString(), tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm run build' } }] }),
+      JSON.stringify({ type: 'GENERIC', status: 'RUNNING', created_at: new Date(now - 17_000).toISOString(), content: 'Tool is running as a background task with task id: bg-eta-1\nTask Description: npm run build' }),
+      JSON.stringify({ type: 'GENERIC', source: 'SYSTEM', created_at: new Date(now - 2_000).toISOString(), content: 'Task id "bg-eta-1" finished\nCommand exited with code 0' }),
+    ].join('\n') + '\n';
+    fs.writeFileSync(tPath, stopTx, 'utf8');
+    finalizeStop({
+      conversationId: 'chat-eta-1',
+      workspaceRoot: ROOT_DIR,
+      transcriptPath: tPath,
+      brainDirs: [tmpBrain],
+      now,
+    });
+    assert.ok(fs.existsSync(durCache), 'bg-task-durations.json must be populated in production finalizeTaskProgressOnStop');
+    const durDoc = JSON.parse(fs.readFileSync(durCache, 'utf8'));
+    assert.ok((durDoc.recordedIds || []).includes('bg-eta-1'));
+
+    // AUD-319 & AUD-709: markHostRestartAndReapActiveTasks bumps updatedAt so getTaskProgressSnapshot does not resurrect running
+    initPrompt({
+      conversationId: 'chat-reap-1',
+      workspaceRoot: ROOT_DIR,
+      transcriptPath: tPath,
+      userPrompt: 'Active chat before restart',
+      brainDirs: [tmpBrain],
+    });
+    const reaped = markBootReap({ bootAt: Date.now() + 50, brainDirs: [tmpBrain] });
+    assert.equal(reaped.chats['chat-reap-1']?.status, 'idle');
+    assert.ok(Number(reaped.chats['chat-reap-1']?.updatedAt || 0) >= Number(reaped.hostBootAt || 0));
+
+    resetTp();
+    const afterReset = JSON.parse(fs.readFileSync(path.join(tmpCache, 'task-progress.json'), 'utf8'));
+    assert.ok(Number(afterReset.resetAt || 0) > 0);
+  } finally {
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

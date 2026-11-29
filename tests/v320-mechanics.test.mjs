@@ -485,3 +485,13 @@ test('diff-patcher Wave 2B P1 regressions (AUD-122..124): missing ClassName thro
   }
 });
 
+test('AUD-723 & AUD-725: progress-parsers UNC/drive preservation and RU plan tail stripping', async () => {
+  const { extractStepsFromPlanText, sanitizeWorkspaceRoot } = await import('../core/progress/progress-parsers.mjs');
+  assert.equal(sanitizeWorkspaceRoot('\\\\server\\share\\proj\\'), '\\\\server\\share\\proj');
+  assert.equal(sanitizeWorkspaceRoot('D:\\'), 'D:\\');
+  assert.deepEqual(
+    extractStepsFromPlanText('1. Шаг первый тест\n2. Шаг второй тест\nПерепланировать:\n1. Лишний шаг').map((s) => s.title),
+    ['Шаг первый тест', 'Шаг второй тест']
+  );
+});
+

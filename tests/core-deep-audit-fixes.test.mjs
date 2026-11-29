@@ -678,3 +678,53 @@ test('18. AUD-095 & AUD-096: diff-patcher retries Win32 renameSync locks without
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('18. AUD-379 & AUD-380: extractFaultFrame supports spaces/Cyrillic paths and barrier recovery matches case-insensitively', async () => {
+  const { extractFaultFrame, getTaskCrystallizationSignals, recordTaskStep } = await import('../core/execution-tracker.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-2c3-exec-'));
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  process.env.TUNNEL_CACHE_DIR = path.join(tmpDir, 'cache');
+
+  try {
+    const ws = path.join(tmpDir, 'my proj dir');
+    const srcDir = path.join(ws, 'src');
+    fs.mkdirSync(srcDir, { recursive: true });
+    const spaceFile = path.join(srcDir, 'mod a.mjs');
+    const cyrFile = path.join(srcDir, 'модуль.mjs');
+    fs.writeFileSync(spaceFile, 'export const a = 1;\nexport const b = 2;\n', 'utf8');
+    fs.writeFileSync(cyrFile, 'export const ц = 10;\n', 'utf8');
+
+    const spaceFrame = extractFaultFrame(`at fn (${spaceFile}:2:5)`, ws);
+    assert.match(spaceFrame, /export const b = 2;/);
+    const unquotedSpaceFrame = extractFaultFrame(`${spaceFile}:1:1`, ws);
+    assert.match(unquotedSpaceFrame, /export const a = 1;/);
+    const cyrFrame = extractFaultFrame('src/модуль.mjs:1:1', ws);
+    assert.match(cyrFrame, /export const ц = 10;/);
+
+    // AUD-380: case-variant failedFiles vs edited recovery on Windows
+    const providerUpper = path.join(ws, 'Core', 'Provider.mjs');
+    const providerLower = path.join(ws, 'core', 'provider.mjs');
+    fs.mkdirSync(path.dirname(providerUpper), { recursive: true });
+    fs.writeFileSync(providerUpper, 'export const p = 1;\n', 'utf8');
+    recordTaskStep({
+      workspaceRoot: ws,
+      conversationId: 'conv-case-rec',
+      filePath: providerUpper,
+      verifyOk: false,
+      errorText: 'Syntax error',
+    });
+    recordTaskStep({
+      workspaceRoot: ws,
+      conversationId: 'conv-case-rec',
+      filePath: providerLower,
+      verifyOk: true,
+    });
+    const sig = getTaskCrystallizationSignals({ workspaceRoot: ws, conversationId: 'conv-case-rec', consume: false });
+    assert.equal(sig.recoveredFilesCount, 1);
+    assert.equal(sig.overcameBarrier, true);
+  } finally {
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

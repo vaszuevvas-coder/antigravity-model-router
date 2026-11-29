@@ -132,8 +132,13 @@ export function extractFaultFrame(errorText = '', workspaceRoot = '') {
   const root = workspaceRoot || process.cwd();
 
   const pyPattern = /File\s+"([^"]+)",\s+line\s+(\d+)/i;
-  const jsPattern =
-    /(?:(?:at\s+.*?\(?|in\s+|[\s(])|^)((?:file:\/\/(?:\/?[a-zA-Z]:)?[^\s():]+)|(?:[a-zA-Z]:[\\/][^\s():]+)|(?:\.?[\\/][^\s():]+)|(?:[a-zA-Z0-9_.\-\/\\]+\.(?:mjs|cjs|js|ts|tsx|py|go|rs|json))):(\d+)(?::\d+)?\)?/i;
+  const faultMatchers = [
+    /\(((?:file:\/\/[^()\r\n]+?)|(?:[a-zA-Z]:[\\/][^()\r\n]+?)|(?:[^()\r\n]*?\.(?:mjs|cjs|js|ts|tsx|jsx|py|go|rs|json))):(\d+)(?::\d+)?\)/iu,
+    /(file:\/\/[^\r\n()]+?):(\d+)(?::\d+)?(?=$|[\s)])/i,
+    /(?:^|[\s(])([a-zA-Z]:[\\/][^\r\n:*?"<>|()]+?\.(?:mjs|cjs|js|ts|tsx|jsx|py|go|rs|json)):(\d+)(?::\d+)?/iu,
+    /(?:^|[\s(])([a-zA-Z]:[\\/][^\s():]+):(\d+)(?::\d+)?/i,
+    /(?:^|[\s(])(\.?[\\/]?[\p{L}\p{N}_.\-\/\\]+\.(?:mjs|cjs|js|ts|tsx|jsx|py|go|rs|json)):(\d+)(?::\d+)?/iu,
+  ];
 
   const lines = errorText.split(/\r?\n/);
   for (const line of lines) {
@@ -145,16 +150,19 @@ export function extractFaultFrame(errorText = '', workspaceRoot = '') {
       rawPath = pyMatch[1];
       lineStr = pyMatch[2];
     } else {
-      const jsMatch = jsPattern.exec(line);
-      if (jsMatch) {
-        rawPath = jsMatch[1];
-        lineStr = jsMatch[2];
+      for (const rx of faultMatchers) {
+        const m = rx.exec(line);
+        if (m) {
+          rawPath = m[1];
+          lineStr = m[2];
+          break;
+        }
       }
     }
 
     if (!rawPath || !lineStr) continue;
 
-    let cleanPath = rawPath;
+    let cleanPath = rawPath.trim().replace(/^["']|["']$/g, '');
     if (/^file:\/\//i.test(cleanPath)) {
       try {
         cleanPath = fileURLToPath(cleanPath);
@@ -409,8 +417,13 @@ export function recordTaskStep({
     if (errorText || !verifyOk || hasBrokenDeps) {
       task.hadBarrier = true;
       task.crysSignaled = false;
-      if (currentRelFile && !task.failedFiles.includes(currentRelFile)) {
-        task.failedFiles.push(currentRelFile);
+      if (currentRelFile) {
+        const prevFailIdx = task.failedFiles.findIndex((f) => sameTrackedPath(f, currentRelFile));
+        if (prevFailIdx === -1) {
+          task.failedFiles.push(currentRelFile);
+        } else {
+          task.failedFiles[prevFailIdx] = currentRelFile;
+        }
       }
       const rawErrLine = String(errorText || brokenContractAlert || 'Verification barrier')
         .split(/\r?\n/)
@@ -709,7 +722,9 @@ export function getTaskCrystallizationSignals({
       !task.brokenContractAlert;
 
     const failedList = Array.isArray(task.failedFiles) ? task.failedFiles : [];
-    const recoveredFilesCount = failedList.filter((f) => task.edited?.[f]?.verifyOk).length;
+    const recoveredFilesCount = failedList.filter((f) =>
+      editedEntries.some(([k, st]) => st && st.verifyOk && sameTrackedPath(f, k))
+    ).length;
 
     const overcame = Boolean(
       task.hadBarrier &&

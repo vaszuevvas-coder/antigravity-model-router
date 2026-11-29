@@ -79,6 +79,7 @@ export function createDefaultProgressState() {
     activeProjects: [],
     recentProjects: [],
     hostBootAt: 0,
+    resetAt: 0,
     startedAt: now,
     updatedAt: now,
   };
@@ -861,6 +862,7 @@ function syncChatBackgroundTasksFromTranscript(chat, tInfo, { forceFinishRunning
   if (!chat || !tInfo || !tInfo.exists || !Array.isArray(tInfo.backgroundTasks)) return false;
   const nextList = normalizeBackgroundTasksList(tInfo.backgroundTasks, {
     forceFinishRunning,
+    recordDurationSamples: true,
     now,
     chatUpdatedAt: Number(tInfo.mtimeMs || chat.updatedAt || 0),
   });
@@ -1402,7 +1404,8 @@ function isStaleChatEntry(chat, now = Date.now(), transcriptMtimeMs = 0) {
   return idleMs > ttlMs;
 }
 
-function expireChatToIdle(chat, stepKey = '') {
+function expireChatToIdle(chat, stepKey = '', now = Date.now()) {
+  const safeNow = Math.max(Number(chat?.updatedAt || 0) + 1, Number(now || Date.now()));
   const next = {
     ...chat,
     status: 'idle',
@@ -1412,6 +1415,7 @@ function expireChatToIdle(chat, stepKey = '') {
     bgInFlight: false,
     inFlightTool: false,
     inFlightToolName: '',
+    updatedAt: safeNow,
   };
   if (stepKey) next.lastHandledStepKey = stepKey;
   return next;
@@ -1837,7 +1841,7 @@ export function getTaskProgressSnapshot(opts = {}) {
           steps: syncStepsArray(freshSteps, curStep, chatStatus),
           hasRunningBackgroundTask: hasDiscoveredBgTask,
           backgroundTasksCount: hasDiscoveredBgTask && Array.isArray(tInfo.runningBackgroundTasks) ? tInfo.runningBackgroundTasks.length : 0,
-          backgroundTasks: normalizeBackgroundTasksList(tInfo.backgroundTasks),
+          backgroundTasks: normalizeBackgroundTasksList(tInfo.backgroundTasks, { recordDurationSamples: true, now }),
           backgroundTasksTotalCount: Math.max(
             Array.isArray(tInfo.backgroundTasks) ? tInfo.backgroundTasks.length : 0,
             Math.round(Number(tInfo.backgroundTasksTotalCount || 0))
@@ -1963,7 +1967,7 @@ export function getTaskProgressSnapshot(opts = {}) {
           chat.hasRunningBackgroundTask = false;
           chat.backgroundTasksCount = 0;
           if (Array.isArray(chat.backgroundTasks) && chat.backgroundTasks.some((t) => t?.status === 'running')) {
-            chat.backgroundTasks = normalizeBackgroundTasksList(chat.backgroundTasks, { forceFinishRunning: true });
+            chat.backgroundTasks = normalizeBackgroundTasksList(chat.backgroundTasks, { forceFinishRunning: true, recordDurationSamples: true, now });
           }
           chat.bgInFlight = false;
           chat.inFlightTool = false;
@@ -2196,39 +2200,76 @@ export function getTaskProgressSnapshot(opts = {}) {
     dirty = true;
   }
 
+  let finalSnapshot = hydrated;
   if (dirty) {
     try {
       updateJsonAtomicSync(getTaskProgressFile(), createDefaultProgressState, (latestRaw) => {
         const latest = latestRaw && typeof latestRaw === 'object' ? latestRaw : {};
         const latestChats = latest.chats && typeof latest.chats === 'object' && !Array.isArray(latest.chats) ? latest.chats : {};
+        const rawChats = raw?.chats && typeof raw.chats === 'object' && !Array.isArray(raw.chats) ? raw.chats : {};
+        const wasResetConcurrently =
+          Number(latest.resetAt || 0) > Number(raw?.resetAt || 0) ||
+          (Object.keys(latestChats).length === 0 && Object.keys(rawChats).length > 0 && Number(latest.updatedAt || 0) > Number(raw?.updatedAt || 0));
+        if (wasResetConcurrently) {
+          finalSnapshot = { ...createDefaultProgressState(), ...latest };
+          return latest;
+        }
+
+        const bootAdvanced = Number(latest.hostBootAt || 0) > Number(raw?.hostBootAt || 0);
         const mergedChats = { ...hydrated.chats };
         for (const [k, lChat] of Object.entries(latestChats)) {
           if (!lChat || typeof lChat !== 'object') continue;
-          const baseChat = raw?.chats?.[k];
-          if (Number(lChat.updatedAt || 0) > Number(baseChat?.updatedAt || 0)) {
+          const baseChat = rawChats[k];
+          if (
+            !baseChat ||
+            Number(lChat.updatedAt || 0) > Number(baseChat?.updatedAt || 0) ||
+            (bootAdvanced && lChat.status === 'idle')
+          ) {
             mergedChats[k] = lChat;
           }
         }
-        const mergedRegistry = {
-          ...(hydrated.chatRegistry || {}),
-          ...(latest.chatRegistry && typeof latest.chatRegistry === 'object' ? latest.chatRegistry : {}),
-        };
+        const rawRegistry = raw?.chatRegistry && typeof raw.chatRegistry === 'object' ? raw.chatRegistry : {};
+        const latestRegistry = latest.chatRegistry && typeof latest.chatRegistry === 'object' ? latest.chatRegistry : {};
+        const mergedRegistry = { ...(hydrated.chatRegistry || {}) };
+        for (const [rk, rVal] of Object.entries(latestRegistry)) {
+          if (!rVal || typeof rVal !== 'object') continue;
+          const baseReg = rawRegistry[rk];
+          if (
+            !Object.hasOwn(rawRegistry, rk) ||
+            Number(rVal.lastSeenAt || rVal.updatedAt || 0) > Number(baseReg?.lastSeenAt || baseReg?.updatedAt || 0)
+          ) {
+            mergedRegistry[rk] = rVal;
+          }
+        }
         for (const [k, mChat] of Object.entries(mergedChats)) {
           if (mChat?.isSubagent && Object.hasOwn(mergedRegistry, k)) {
             delete mergedRegistry[k];
           }
         }
-        return {
+        const recomputedState = {
           ...hydrated,
           hostBootAt: Math.max(Number(latest.hostBootAt || 0), Number(hydrated.hostBootAt || 0)),
+          resetAt: Math.max(Number(latest.resetAt || 0), Number(hydrated.resetAt || 0)),
           chatRegistry: mergedRegistry,
           chats: mergedChats,
         };
+        const recomputedVisible = sweepAndBuildVisibleChats(
+          mergedChats,
+          recomputedState,
+          recomputedState.activeConversationId || '',
+          now,
+          completedHoldMs,
+          brainDirs,
+          defaultProj,
+          cleanWs
+        );
+        finalSnapshot = hydrateStateWithPrimary(recomputedState, recomputedVisible, defaultProj, cleanWs);
+        return finalSnapshot;
       });
     } catch {}
   }
 
-  return hydrated;
+  return finalSnapshot;
 }
 
 /**
@@ -2261,7 +2302,7 @@ export function markHostRestartAndReapActiveTasks({ bootAt = Date.now(), brainDi
       if (chatLastTs < effectiveBootAt) {
         const tPath = resolveTranscriptPathForChat(cid, rawChat.transcriptPath || '', brainDirs);
         const tInfo = tPath ? inspectTranscriptTurnState(tPath, effectiveBootAt, { hostBootAt: effectiveBootAt }) : null;
-        chatsMap[cid] = expireChatToIdle(rawChat, tInfo?.stepKey || rawChat.lastHandledStepKey || '');
+        chatsMap[cid] = expireChatToIdle(rawChat, tInfo?.stepKey || rawChat.lastHandledStepKey || '', effectiveBootAt);
       }
     }
 
@@ -3757,7 +3798,7 @@ export function finalizeTaskProgressOnStop({
         percent: nextPct,
         hasRunningBackgroundTask: true,
         backgroundTasksCount: bgCount,
-        backgroundTasks: normalizeBackgroundTasksList(stopTurnInfo.backgroundTasks),
+        backgroundTasks: normalizeBackgroundTasksList(stopTurnInfo.backgroundTasks, { recordDurationSamples: true, now }),
         backgroundTasksTotalCount: Math.max(
           Array.isArray(stopTurnInfo.backgroundTasks) ? stopTurnInfo.backgroundTasks.length : 0,
           Math.round(Number(stopTurnInfo.backgroundTasksTotalCount || 0))
@@ -3807,7 +3848,7 @@ export function finalizeTaskProgressOnStop({
 
     if (isCanceled) {
       const canceledBgSource = stopTurnInfo?.exists ? stopTurnInfo.backgroundTasks : existing.backgroundTasks;
-      const canceledBgTasks = normalizeBackgroundTasksList(canceledBgSource, { forceCancelRunning: true });
+      const canceledBgTasks = normalizeBackgroundTasksList(canceledBgSource, { forceCancelRunning: true, recordDurationSamples: true, now });
       const idleChat = expireChatToIdle(existing, stopTurnInfo?.stepKey || existing.lastHandledStepKey || '');
       chatsMap[cid] = {
         ...idleChat,
@@ -3882,8 +3923,8 @@ export function finalizeTaskProgressOnStop({
       hasRunningBackgroundTask: false,
       backgroundTasksCount: 0,
       backgroundTasks: stopTurnInfo?.exists
-        ? normalizeBackgroundTasksList(stopTurnInfo.backgroundTasks, { forceFinishRunning: !isErr && !isCanceled })
-        : normalizeBackgroundTasksList(existing.backgroundTasks, { forceFinishRunning: !isErr && !isCanceled }),
+        ? normalizeBackgroundTasksList(stopTurnInfo.backgroundTasks, { forceFinishRunning: !isErr && !isCanceled, recordDurationSamples: true, now })
+        : normalizeBackgroundTasksList(existing.backgroundTasks, { forceFinishRunning: !isErr && !isCanceled, recordDurationSamples: true, now }),
       backgroundTasksTotalCount: stopTurnInfo?.exists
         ? Math.max(Array.isArray(stopTurnInfo.backgroundTasks) ? stopTurnInfo.backgroundTasks.length : 0, Math.round(Number(stopTurnInfo.backgroundTasksTotalCount || 0)))
         : Math.max(0, Math.round(Number(existing.backgroundTasksTotalCount || 0))),
@@ -3987,7 +4028,11 @@ export function dismissStaleChats({
  */
 export function resetTaskProgress() {
   ensureCacheDir();
-  const initial = createDefaultProgressState();
-  atomicWriteJsonSync(getTaskProgressFile(), initial);
-  return initial;
+  let nextState = createDefaultProgressState();
+  updateJsonAtomicSync(getTaskProgressFile(), createDefaultProgressState, () => {
+    const ts = Date.now();
+    nextState = { ...createDefaultProgressState(), resetAt: ts, updatedAt: ts };
+    return nextState;
+  });
+  return nextState;
 }

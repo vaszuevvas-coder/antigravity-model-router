@@ -22,7 +22,21 @@ function clampInt(val, min, max, fallback) {
 export function sanitizeWorkspaceRoot(workspaceRoot = '') {
   let clean = String(workspaceRoot || '').trim();
   clean = clean.replace(/^["'\s]+|["'\s]+$/g, '');
-  clean = clean.replace(/\\\\/g, '\\').replace(/[\\/]+$/, '');
+  if (!clean) return '';
+  const isEscapedUnc = /^\\\\\\\\/.test(clean);
+  const isUnc = !isEscapedUnc && /^\\\\/.test(clean);
+  if (isEscapedUnc) {
+    clean = clean.replace(/\\\\/g, '\\');
+  } else if (isUnc) {
+    clean = '\\\\' + clean.slice(2).replace(/\\\\/g, '\\');
+  } else {
+    clean = clean.replace(/\\\\/g, '\\');
+  }
+  if (/^[a-zA-Z]:[\\/]+$/.test(clean)) {
+    clean = `${clean[0]}:\\`;
+  } else if (clean !== '/' && clean !== '\\\\') {
+    clean = clean.replace(/[\\/]+$/, '');
+  }
   return clean.replace(/^["'\s]+|["'\s]+$/g, '');
 }
 
@@ -840,7 +854,7 @@ export function extractStepsFromPlanText(planText = '', maxSteps = 24) {
   if (!raw) return [];
 
   // Strip trailing emergency / notes blocks so they never leak into progress chips
-  const cutMatch = /^(?:#{1,4}\s*)?(?:re-plan\s+if\b|перепланировать\b|pitfalls\b|подводные\s+камни\b)/im.exec(raw);
+  const cutMatch = /^(?:#{1,4}\s*)?(?:re-plan\s+if|перепланировать|pitfalls|подводные\s+камни)(?=$|[^\p{L}\p{N}_])/imu.exec(raw);
   const body = cutMatch ? raw.slice(0, cutMatch.index).trim() : raw;
   if (!body) return [];
 
@@ -1294,9 +1308,9 @@ function scanConversationBackgroundTaskLogs(transcriptPath, bgTasksMap, upsertBg
 
       if (matchedKey) {
         const prev = bgTasksMap.get(matchedKey);
-        const nextStatus = wfRunningCount > 0
-          ? 'running'
-          : (prev.status === 'running' && tailStatus ? tailStatus : prev.status);
+        const nextStatus = prev.status === 'running'
+          ? (wfRunningCount > 0 ? 'running' : (tailStatus || 'running'))
+          : prev.status;
         const headHint = !prev.commandPreview ? extractBgLabelFromLogHead(sample.headText) : '';
         upsertBgTask(matchedKey, {
           status: nextStatus,
