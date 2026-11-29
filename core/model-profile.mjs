@@ -1314,8 +1314,8 @@ export function evaluateThinkingBurnAdvisory({
       return {
         status: 'overprovisioned_high',
         outputPerStep,
-        advisoryRu: `Профиль ${modelDisplay} избыточен на коротких шагах — для рутины выгоднее Orchestrator (Neon · Средний) или Hydrogen · Средний`,
-        advisoryEn: `${modelDisplayEn} is overkill for short steps — Orchestrator (Neon · Medium) or Hydrogen · Medium is cheaper for routine work`,
+        advisoryRu: `Профиль ${modelDisplay} избыточен на коротких шагах — для рутины выгоднее Hydrogen · Средний или Orchestrator (Neon · Средний)`,
+        advisoryEn: `${modelDisplayEn} is overkill for short steps — Hydrogen · Medium or Orchestrator (Neon · Medium) is cheaper for routine work`,
       };
     }
     if (outputPerStep >= 2000) {
@@ -1337,8 +1337,8 @@ export function evaluateThinkingBurnAdvisory({
     return {
       status: 'overprovisioned_high',
       outputPerStep,
-      advisoryRu: `Профиль ${modelDisplay} тратится на короткие шаги — для активной разработки выгоднее Orchestrator (${modelProfile.isCarbon ? 'Carbon · Средний' : 'Neon · Средний'}) или Hydrogen · Средний`,
-      advisoryEn: `${modelDisplayEn} is spent on short steps — Orchestrator (${modelProfile.isCarbon ? 'Carbon · Medium' : 'Neon · Medium'}) or Hydrogen · Medium fits active iteration better`,
+      advisoryRu: `Профиль ${modelDisplay} тратится на короткие шаги — для активной разработки выгоднее Hydrogen · Средний или Orchestrator (${modelProfile.isCarbon ? 'Carbon · Средний' : 'Neon · Средний'})`,
+      advisoryEn: `${modelDisplayEn} is spent on short steps — Hydrogen · Medium or Orchestrator (${modelProfile.isCarbon ? 'Carbon · Medium' : 'Neon · Medium'}) fits active iteration better`,
     };
   }
 
@@ -1473,16 +1473,21 @@ export function evaluateSelectorMatchForTask({
       depth !== 'deep_arch' &&
       riskMode !== 'exploratory' &&
       !isHighBlast &&
-      (modelProfile.isCarbon || (modelProfile.isNeon && (lvl === 'high' || lvl === 'xhigh')) || (modelProfile.isArgon && lvl === 'high'))
+      (modelProfile.isCarbon ||
+        (modelProfile.isNeon && (lvl === 'high' || lvl === 'xhigh')) ||
+        (modelProfile.isArgon && lvl === 'high') ||
+        (modelProfile.isOrchestrator &&
+          ((modelProfile.plannerTier === 'carbon' && lvl !== 'low') ||
+            (modelProfile.plannerTier === 'neon' && (lvl === 'high' || lvl === 'xhigh')))))
     ) {
       return {
         match: 'overprovisioned',
         currentDisplayRu: cur,
         currentDisplayEn: curEn,
-        recommendedRu: 'Hydrogen · Средний или Orchestrator (Neon · Средний) / Flash 3.8 · Средний (Economy)',
-        recommendedEn: 'Hydrogen · Medium or Orchestrator (Neon · Medium) / Flash 3.8 · Medium (Economy)',
-        tipRu: `💰 Стратегия ${strategy}: на рутинной задаче ${grade} одиночный ${cur} избыточен — выгоднее переключить на Orchestrator (Neon · Средний) (-24% квоты + правки на Hydrogen) или Hydrogen · Средний / Flash 3.8 · Средний.`,
-        tipEn: `💰 Strategy ${strategy}: standalone ${curEn} is overkill for routine ${grade} — switch to Orchestrator (Neon · Medium) (-24% quota + Hydrogen edits) or Hydrogen · Medium / Flash 3.8 · Medium.`,
+        recommendedRu: 'Hydrogen · Средний / Flash 3.8 · Средний (Economy)',
+        recommendedEn: 'Hydrogen · Medium / Flash 3.8 · Medium (Economy)',
+        tipRu: `💰 Стратегия ${strategy}: на рутинной задаче ${grade} профиль ${cur} избыточен — выгоднее переключить на Hydrogen · Средний или Flash 3.8 · Средний.`,
+        tipEn: `💰 Strategy ${strategy}: ${curEn} is overkill for routine ${grade} — switch to Hydrogen · Medium or Flash 3.8 · Medium.`,
       };
     }
   }
@@ -1550,7 +1555,9 @@ export function resolveOptimalModelTargetRu({ grade = 'M', isDeepAuditOrArch = f
       : 'Orchestrator (Neon · Высокий) / Orchestrator (Carbon · Средний/Высокий) или Hydrogen · Высокий/XHigh';
   }
   if (grade === 'M') {
-    return 'Hydrogen · Средний/Высокий или Orchestrator (Neon · Средний/Высокий)';
+    return depth === 'integrated'
+      ? 'Hydrogen · Средний/Высокий или Orchestrator (Neon · Средний/Высокий)'
+      : 'Hydrogen · Средний/Высокий';
   }
   return 'Hydrogen · Средний / Flash 3.8 · Средний';
 }
@@ -1589,7 +1596,9 @@ export function resolveOptimalModelTargetEn({ grade = 'M', isDeepAuditOrArch = f
       : 'Orchestrator (Neon · High) / Orchestrator (Carbon · Medium/High) or Hydrogen · High/XHigh';
   }
   if (grade === 'M') {
-    return 'Hydrogen · Medium/High or Orchestrator (Neon · Medium/High)';
+    return depth === 'integrated'
+      ? 'Hydrogen · Medium/High or Orchestrator (Neon · Medium/High)'
+      : 'Hydrogen · Medium/High';
   }
   return 'Hydrogen · Medium / Flash 3.8 · Medium';
 }
@@ -1918,13 +1927,20 @@ function evaluateSelectorMatchBase({
 
   // 3. Средняя рабочая задача (M — 1–2 файла, стандартные фичи и UI)
   if (grade === 'M') {
+    const isRoutineM = depth !== 'integrated' && !isHighBlast && riskMode !== 'exploratory';
+    const mRecRu = isRoutineM
+      ? 'Hydrogen · Средний/Высокий'
+      : 'Hydrogen · Средний/Высокий или Orchestrator (Neon · Средний/Высокий)';
+    const mRecEn = isRoutineM
+      ? 'Hydrogen · Medium/High'
+      : 'Hydrogen · Medium/High or Orchestrator (Neon · Medium/High)';
     if (modelProfile.isArgon || isArgonOrch) {
       return {
         match: 'overprovisioned',
         currentDisplayRu: cur,
         currentDisplayEn: curEn,
-        recommendedRu: 'Hydrogen · Средний/Высокий или Orchestrator (Neon · Средний/Высокий)',
-        recommendedEn: 'Hydrogen · Medium/High or Orchestrator (Neon · Medium/High)',
+        recommendedRu: mRecRu,
+        recommendedEn: mRecEn,
         tipRu: `💡 Совет по квоте: сейчас выбран ${cur} — Hydrogen · Средний/Высокий быстрее, точнее базового Argon (51 vs 50) и обходится дешевле ($1.50/$7.50).`,
         tipEn: `💡 Quota tip: currently on ${curEn} — Hydrogen · Medium/High is faster, stronger than baseline Argon (51 vs 50), and cheaper ($1.50/$7.50).`,
       };
@@ -1932,7 +1948,8 @@ function evaluateSelectorMatchBase({
     if (
       (modelProfile.isCarbon ||
         ((lvl === 'high' || lvl === 'xhigh') && modelProfile.isNeon) ||
-        (lvl === 'xhigh' && modelProfile.isHydrogen)) &&
+        (lvl === 'xhigh' && modelProfile.isHydrogen) ||
+        (isStrongOrchBase && (lvl === 'xhigh' || (modelProfile.plannerTier === 'carbon' && lvl === 'high')))) &&
       riskMode !== 'exploratory' &&
       !isHighBlast
     ) {
@@ -1940,10 +1957,14 @@ function evaluateSelectorMatchBase({
         match: 'overprovisioned',
         currentDisplayRu: cur,
         currentDisplayEn: curEn,
-        recommendedRu: 'Hydrogen · Средний/Высокий или Orchestrator (Neon · Средний/Высокий)',
-        recommendedEn: 'Hydrogen · Medium/High or Orchestrator (Neon · Medium/High)',
-        tipRu: `💡 Совет по квоте: сейчас включён ${cur} — для задачи M быстрее и экономнее штатный Orchestrator (Neon · Средний/Высокий) (-24% квоты + правки на Hydrogen) или Hydrogen · Средний/Высокий.`,
-        tipEn: `💡 Quota tip: currently on ${curEn} — Orchestrator (Neon · Medium/High) (-24% quota + Hydrogen edits) or Hydrogen · Medium/High is faster and leaner for grade M.`,
+        recommendedRu: mRecRu,
+        recommendedEn: mRecEn,
+        tipRu: isRoutineM
+          ? `💡 Совет по квоте: сейчас включён ${cur} — для рутинной задачи M быстрее и экономнее Hydrogen · Средний/Высокий.`
+          : `💡 Совет по квоте: сейчас включён ${cur} — для задачи M быстрее и экономнее Hydrogen · Средний/Высокий или Orchestrator (Neon · Средний/Высокий) (-24% квоты + правки на Hydrogen).`,
+        tipEn: isRoutineM
+          ? `💡 Quota tip: currently on ${curEn} — Hydrogen · Medium/High is faster and leaner for routine grade M.`
+          : `💡 Quota tip: currently on ${curEn} — Hydrogen · Medium/High or Orchestrator (Neon · Medium/High) (-24% quota + Hydrogen edits) is faster and leaner for grade M.`,
       };
     }
     if (lvl === 'low') {
@@ -1951,18 +1972,22 @@ function evaluateSelectorMatchBase({
         match: 'underprovisioned',
         currentDisplayRu: cur,
         currentDisplayEn: curEn,
-        recommendedRu: 'Hydrogen · Средний или Orchestrator (Neon · Средний)',
-        recommendedEn: 'Hydrogen · Medium or Orchestrator (Neon · Medium)',
-        tipRu: `💡 Совет по режиму: сейчас стоит ${cur} — для задачи M лучше поставить Hydrogen · Средний/Высокий или Orchestrator (Neon · Средний/Высокий).`,
-        tipEn: `💡 Mode tip: currently on ${curEn} — use Hydrogen · Medium/High or Orchestrator (Neon · Medium/High) for grade M.`,
+        recommendedRu: mRecRu,
+        recommendedEn: mRecEn,
+        tipRu: isRoutineM
+          ? `💡 Совет по режиму: сейчас стоит ${cur} — для задачи M лучше поставить Hydrogen · Средний/Высокий.`
+          : `💡 Совет по режиму: сейчас стоит ${cur} — для задачи M лучше поставить Hydrogen · Средний/Высокий или Orchestrator (Neon · Средний/Высокий).`,
+        tipEn: isRoutineM
+          ? `💡 Mode tip: currently on ${curEn} — use Hydrogen · Medium/High for grade M.`
+          : `💡 Mode tip: currently on ${curEn} — use Hydrogen · Medium/High or Orchestrator (Neon · Medium/High) for grade M.`,
       };
     }
     return {
       match: 'optimal',
       currentDisplayRu: cur,
       currentDisplayEn: curEn,
-      recommendedRu: 'Hydrogen · Средний/Высокий или Orchestrator (Neon · Средний/Высокий)',
-      recommendedEn: 'Hydrogen · Medium/High or Orchestrator (Neon · Medium/High)',
+      recommendedRu: mRecRu,
+      recommendedEn: mRecEn,
       tipRu: '',
       tipEn: '',
     };
@@ -1970,10 +1995,10 @@ function evaluateSelectorMatchBase({
 
   // 4. Мелкая быстрая правка (S)
   if (
-    (lvl === 'high' && (modelProfile.isCarbon || modelProfile.isArgon)) ||
-    ((lvl === 'high' || lvl === 'xhigh') && modelProfile.isNeon) ||
+    modelProfile.isCarbon ||
+    (modelProfile.isNeon && lvl !== 'low') ||
     (lvl === 'xhigh' && modelProfile.isHydrogen) ||
-    (isStrongOrchBase && (lvl === 'xhigh' || (modelProfile.plannerTier === 'carbon' && lvl === 'high'))) ||
+    (isStrongOrchBase && (lvl === 'high' || lvl === 'xhigh' || modelProfile.plannerTier === 'carbon')) ||
     modelProfile.isArgon ||
     isArgonOrch
   ) {
@@ -1981,18 +2006,10 @@ function evaluateSelectorMatchBase({
       match: 'overprovisioned',
       currentDisplayRu: cur,
       currentDisplayEn: curEn,
-      recommendedRu: modelProfile.isOrchestrator && !isArgonOrch
-        ? 'Hydrogen · Средний или Orchestrator (Neon · Средний)'
-        : 'Hydrogen · Средний или Flash 3.8 · Низкий/Средний',
-      recommendedEn: modelProfile.isOrchestrator && !isArgonOrch
-        ? 'Hydrogen · Medium or Orchestrator (Neon · Medium)'
-        : 'Hydrogen · Medium or Flash 3.8 · Low/Medium',
-      tipRu: modelProfile.isOrchestrator && !isArgonOrch
-        ? `💡 Совет по квоте: выбран ${cur} — на мелких правках S достаточно снизить глубину планировщика до Orchestrator (Neon · Средний) или включить Hydrogen · Средний.`
-        : `💡 Совет по квоте: выбран ${cur} — на мелких правках S мгновенно и экономно работает Hydrogen · Средний (или Orchestrator (Neon · Средний) без лишних опросов).`,
-      tipEn: modelProfile.isOrchestrator && !isArgonOrch
-        ? `💡 Quota tip: currently on ${curEn} — for tiny S edits, drop planner depth to Orchestrator (Neon · Medium) or use Hydrogen · Medium.`
-        : `💡 Quota tip: currently on ${curEn} — Hydrogen · Medium (or Orchestrator (Neon · Medium)) handles small S fixes rapidly with minimal quota.`,
+      recommendedRu: 'Hydrogen · Средний / Flash 3.8 · Средний',
+      recommendedEn: 'Hydrogen · Medium / Flash 3.8 · Medium',
+      tipRu: `💡 Совет по квоте: выбран ${cur} — на мелких правках S мгновенно и экономно работает Hydrogen · Средний (или Flash 3.8 · Средний).`,
+      tipEn: `💡 Quota tip: currently on ${curEn} — Hydrogen · Medium (or Flash 3.8 · Medium) handles small S fixes rapidly with minimal quota.`,
     };
   }
 
@@ -2000,8 +2017,8 @@ function evaluateSelectorMatchBase({
     match: 'optimal',
     currentDisplayRu: cur,
     currentDisplayEn: curEn,
-    recommendedRu: 'Hydrogen · Средний / Orchestrator (Neon · Средний) / Flash 3.8 · Средний',
-    recommendedEn: 'Hydrogen · Medium / Orchestrator (Neon · Medium) / Flash 3.8 · Medium',
+    recommendedRu: 'Hydrogen · Средний / Flash 3.8 · Средний',
+    recommendedEn: 'Hydrogen · Medium / Flash 3.8 · Medium',
     tipRu: '',
     tipEn: '',
   };

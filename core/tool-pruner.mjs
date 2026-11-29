@@ -103,9 +103,13 @@ export function detectPromptIntentSignals(promptText = '') {
     };
   }
 
-  const hasMutationVerb = /(?:добав[ьи]|дополн[иим]|доработ[аей]|расшир[ьи]|внедр[иим]|реализуй|создай|напиши\s+(?:код|функц|модул|скрипт|тест|миграц|запрос|компонент|сервис|обработчик|конфигурац|воркфлоу|манифест|правил|руководств|документац|инструкци|гайд|справочник|стать|шпаргалк|генератор|парсер|валидатор|бенчмарк|алгоритм|плагин|шейдер|утилит)|переделай|исправ[ьи]|почини|обнови|измени|удали|подключи|сгенерируй|вырежи|смонтируй|русифицируй|оптимизируй|переименуй|замени|примени|включи|отключи|убери|сделай|сверстай|настрой|оформи|перекрас[ьи]|покрас[ьи]|составь|проведи|распакуй|пропатчь|локализуй|выдели|ускорь|упрости|вынеси|перепиши|спроектируй|давай\s+(?:добавим|дополним|сделаем|внедрим|починим|переделаем|обновим))|(?<![-\w])(?:implement|create|add|update|fix|refactor|remove|delete|write|build|patch|rename)(?![-\w])/i.test(clean);
+  const verbScanText = clean
+    .replace(/(?<![\w./\\-])[\w./\\-]+\.(?:m?js|cjs|tsx?|jsx?|py|go|rs|java|cs|cpp|c|h|json|css|scss|html|vue|svelte|md|txt)\b/gi, ' ')
+    .replace(/`[^`\r\n]{1,60}`/g, ' ');
 
-  const hasInquiryPattern = /(?:^\s*(?:почему|зачем|как\s+устроен|как\s+работает|как\s+правильно|какой\s+подход|какой\s+алгоритм|какой\s+способ|какой\s+уровень|какой\s+паттерн|какой\s+формат|какие\s+варианты|в\s+чём\s+разница|в\s+чём\s+отличие|что\s+делает|что\s+происходит|что\s+означает|объясни|расскажи|подскажи|составь\s+список\s+вопросов|покажи\s+список|сколько\s+будет|сколько\s+примерно|а\s+у\s+нас\s+всё|а\s+у\s+нас\s+в|а\s+если\s+пользователь|точно\s+больше\s+нет|точно\s+ли|есть\s+ли\s+в\s+нашем|есть\s+ли\s+разница|проверь\s+нет\s+ли.*покажи\s+список)|(?:\?(?:\s|$)))/i.test(clean);
+  const hasMutationVerb = /(?:добав[ьи]|дополн[иим]|доработ[аей]|расшир[ьи]|внедр[иим]|реализуй|создай|напиши\s+(?:код|функц|модул|скрипт|тест|миграц|запрос|компонент|сервис|обработчик|конфигурац|воркфлоу|манифест|правил|руководств|документац|инструкци|гайд|справочник|стать|шпаргалк|генератор|парсер|валидатор|бенчмарк|алгоритм|плагин|шейдер|утилит)|переделай|исправ[ьи]|почини|обнови|измени|удали|подключи|сгенерируй|вырежи|смонтируй|русифицируй|оптимизируй|переименуй|замени|примени|включи|отключи|убери|сделай|сверстай|настрой|оформи|перекрас[ьи]|покрас[ьи]|составь|проведи|распакуй|пропатчь|локализуй|выдели|ускорь|упрости|вынеси|перепиши|спроектируй|давай\s+(?:добавим|дополним|сделаем|внедрим|починим|переделаем|обновим))|(?<![-\w])(?:implement|create|add|update|fix|refactor|remove|delete|write|build|patch|rename)(?![-\w])/i.test(verbScanText);
+
+  const hasInquiryPattern = /(?:^\s*(?:почему|зачем|как\s+устроен|как\s+работает|как\s+правильно|какой\s+подход|какой\s+алгоритм|какой\s+способ|какой\s+уровень|какой\s+паттерн|какой\s+формат|какие\s+варианты|в\s+чём\s+разница|в\s+чём\s+отличие|что\s+делает|что\s+происходит|что\s+означает|объясни|расскажи|подскажи|составь\s+список\s+вопросов|покажи\s+(?:список|статус|текущ[а-яё]*\s+конфиг|конфиг|настройк|состоян|приор|дифф|лог|ветк|верси|файл)|проверь\s+(?:статус|конфиг|состоян|текущ|верси)|сколько\s+будет|сколько\s+примерно|а\s+у\s+нас\s+всё|а\s+у\s+нас\s+в|а\s+если\s+пользователь|точно\s+больше\s+нет|точно\s+ли|есть\s+ли\s+в\s+нашем|есть\s+ли\s+разница|проверь\s+нет\s+ли.*покажи\s+список)|^\s*(?:why|what|how|where|when|which|who|explain|describe|tell\s+me|show(?:\s+me)?|list|display|inspect|summarize|compare|is\s+there|are\s+there|does|did)(?=$|[^a-z0-9_])|(?:\?(?:\s|$)))/i.test(clean);
 
   // Модально-аналитические вопросы живой речи («А как мы можем доработать/улучшить...?», «Стоит ли переделать...?», «Это баг или ошибка...?»),
   // где инфинитивы действия являются предметом обсуждения, а не императивным приказом менять код прямо сейчас
@@ -119,9 +123,14 @@ export function detectPromptIntentSignals(promptText = '') {
   const isArchDesignFork =
     /(?:(?:нужно|надо|хочу|требуется)\s+спроектир[а-яё]+|спроектируй(?=$|[^а-яёa-z0-9_])|\bdesign\s+(?:a\s+)?new\s+arch)/i.test(clean) &&
     /(?:архитектур|систем[уеы]|синхронизац|миграц|выбрат[ьи]|компромисс|вариант|redis|sqlite|ring\s*buffer|trade-?offs?)/i.test(clean);
+  const hasTrailingImperativeEdit = /(?:(?:^|[\s,;])и\s+(?:почини|исправь|удали|обнови|переделай|добавь)|;\s*(?:fix|update|remove|add|refactor)|and\s+(?:fix|update|remove|patch|refactor)\s+it)(?=$|[^а-яёa-z0-9_])/i.test(verbScanText);
+  const isPureReadOnlyInquiry =
+    /^\s*(?:why\s+(?:does|did|is|are|do|would|can't)|explain\s+how|describe\s+how|how\s+(?:does|do|is|are)|what\s+(?:does|is|are)|почему|зачем|объясни(?:,\s*|\s+)как|расскажи(?:,\s*|\s+)как|покажи\s+(?:статус|текущ|конфиг|список|приор|лог|состоян)|show\s+(?:git\s+)?(?:status|config|diff|logs?|branch|current|list))(?=$|[^a-zа-яё0-9_])/i.test(clean) &&
+    !hasTrailingImperativeEdit;
   const isReadOnlyQuestion =
     hasInquiryPattern &&
     (!hasMutationVerb ||
+      isPureReadOnlyInquiry ||
       isModalAnalyticalQuestion ||
       /(?:нет,\s*просто\s+объясни|покажи\s+список\s+мест|покажи\s+список\s+основных|объясни\s+логику|подскажи\s+как\s+увеличить)/i.test(clean)) &&
     !isExplicitAuditOrTest &&
@@ -144,7 +153,7 @@ export function detectPromptIntentSignals(promptText = '') {
     clean.length > 0 &&
     clean.length <= 64 &&
     !/\?/.test(clean) &&
-    /^(?:(?:(?:да|давай|ок|ok|хорошо|отлично|супер|ага)[,\s]+)?(?:перейд[её]м\s+к\s+(?:меню|делу|реализации)\s+и\s+)?(?:делаем|делай|сделаем|погнали|запускай|запускаем|начинай|начинаем|поехали|внедряй|внедряем|приступай|приступаем|исправляем|исправляй|исправим|чиним|починим|фиксим|обновляем|подтверждаю|proceed)|да|давай|ок|ok|yes|go|го|ага|угу|хорошо|отлично|согласен|подтверждаю|первый\s+вариант|вариант\s*[123abcабв]|да[,\s]+(?:первый|давай|ок)|[123]|пуск|(?:(?:модель\s+)?(?:переключил(?:ся|ась)?|сменил(?:а)?|поменял(?:а)?|готово|switched|ready|resume|continue)(?:\s+(?:модель|model))?)(?:[,\s]+(?:пуск|запускай|запускаем|давай|делаем|go|proceed|1|2|3|вариант\s*[123]))?)[\s!.]*$/i.test(clean);
+    /^(?:(?:(?:да|давай|ок|ok|хорошо|отлично|супер|ага|sounds\s+good)[,\s]+)?(?:перейд[её]м\s+к\s+(?:меню|делу|реализации)\s+и\s+)?(?:делаем|делай|сделаем|погнали|запускай|запускаем|начинай|начинаем|поехали|внедряй|внедряем|приступай|приступаем|исправляем|исправляй|исправим|чиним|починим|фиксим|обновляем|подтве(?:р)?ждаю|proceed|let'?s\s+go|let'?s\s+do\s+it|go\s+ahead)|да|давай|ок|ok|yes|go|го|ага|угу|хорошо|отлично|согласен|подтве(?:р)?ждаю|первый\s+вариант|вариант\s*[123abcабв]|да[,\s]+(?:первый|давай|ок)|[123]|пуск|(?:(?:модель\s+)?(?:переключил(?:ся|ась)?|сменил(?:а)?|поменял(?:а)?|готово|switched|ready|resume|continue)(?:\s+(?:модель|model))?)(?:[,\s]+(?:пуск|запускай|запускаем|давай|делаем|go|proceed|1|2|3|вариант\s*[123]))?)[\s!.]*$/i.test(clean);
   const a1Match = /^A1\s*:\s*([^\r\n]*)/i.exec(clean);
   const a2Match = /(?:^|\r?\n)A2\s*:\s*([^\r\n]*)/i.exec(clean);
   const isGrillMeOptIn = Boolean(
@@ -962,6 +971,50 @@ export function stripUiTitlesForIntentClassification(promptText = '') {
     .replace(/превью\s+ui/gi, 'блок панели');
 }
 
+export function stripFilePathsForSignals(promptText = '') {
+  if (!promptText || typeof promptText !== 'string') return '';
+  return promptText.replace(/(?<![\w./\\-])[\w./\\-]+\.(?:m?js|cjs|tsx?|jsx?|css|scss|less|html|json|md|txt|py|go|rs)\b/gi, ' ');
+}
+
+function isDocsOrReleaseMetaFile(filePath = '') {
+  return /(?:^|\/)(?:package\.json|plugin\.json|sidecar\.json|readme[^/]*\.md|changelog[^/]*\.md|docs\/[^/]+\.md|scripts\/pack-release\.mjs)$/i.test(String(filePath || '').replace(/\\/g, '/'));
+}
+
+const DEEP_COGNITIVE_SIGNAL_RE =
+  /\b(?:race\s+condition|deadlock|thread\s+starvation|memory\s+leak|prototype\s+pollution|sql\s+injection|xss|csrf|redos|aes-256-gcm|argon2id|idempoten(?:t|cy)|fenwick|dijkstra|pagerank|topological\s+sort|byzantine|lock-free|ntfs|ebusy|eperm|file\s+lock|lock\s+bug|ssrf|dns\s+rebinding|hmac|timing\s+attack|constant[- ]time|path\s+traversal|symlink\s+escape|sandbox\s+escape|command\s+injection|file\s+descriptor\s+leak|fd\s+leak|socket\s+exhaustion|use-after-free|buffer\s+overflow|event\s+loop\s+starvation|auth\s+tag|jwt\s+(?:bypass|forgery))\b|(?:гонк[аи]\s*(?:потоков|состоян|данных|при|между)?|взаимн[а-яё]*\s+блокировк|утечк[аиу]\s+(?:памят|подключен|слушател|дескриптор|сокет|ресурс)|плавающ[а-яё]*\s+баг|то\s+работает\s+то\s+нет|сложн[а-яё]*\s+баг|хитр[а-яё]*\s+баг|криптограф|шифрован.*тег|идемпотентн|поиск[а-яё]*\s+мостов|топологическ[а-яё]*\s+сортировк|глубок[а-яё]*\s+аудит|уязвимост[ьи]|обход[а-яё]*\s+(?:проверк|песочниц|авторизац)|блокировк[аиуе]\s+файл|через\s+симлинк|символическ[а-яё]*\s+ссылк)/i;
+
+const RELEASE_OR_DOC_ROUTINE_RE =
+  /(?:обнови(?:м|ть)?\s+репозитор|на\s+гитхаб|в\s+гитхаб|на\s+github|подготов[ьи]\s+релиз|запуш[ьи]\s+изменен|заль[её]м\s+(?:патч|релиз|верси)|сдела(?:ем|й)\s+(?:версию\s+)?\d+\.\d+\.\d+|подним[ием]\s+верси|\bbump\s+version\b|обнови(?:м|ть)?\s+(?:changelog|readme|описание\s+cli))/i;
+
+const EDITOR_MICRO_PATTERNS = [
+  /\b(?:edit|fix\s+line|fix\s+(?:a\s+)?typo|typo(?:\s+in)?|rename|commit|git\s+commit|apply\s+plan|replace\s+string|one\s+line|change\s+(?:button\s+|border\s+|text\s+|font\s+)?(?:color|padding|margin|default|flag|label|tooltip)|update\s+(?:timeout|default|constant|comment|version\s+comment|one\s+line|tooltip|label)|remove\s+unused\s+(?:import|var|variable)|add\s+(?:aria-label|comment|icon\s+to)|in\s+(?:jsdoc\s+)?comment|trailing\s+space)\b/i,
+  /(?:точечн|поправь\s+(?:опечатк|одну\s+строк|текст|тултип|подсказк|комментар|пробел|отступ)|исправь\s+(?:опечатк|строк)|переименуй|закоммить|коммит|примени\s+план|замени\s+строк|поправь\s+синтаксис|поменяй\s+(?:цвет|отступ|размер|дефолт|значение|флаг|текст|заголовок|шрифт|иконк)|измени\s+(?:цвет|отступ|дефолт|значение|флаг|текст|заголовок|строк)|обнови\s+(?:комментар|дефолт|констант|строк|версию\s+в\s+комментар)|убери\s+(?:лишн[а-яё]*\s+(?:пробел|импорт|строк)|неиспользуем[а-яё]*\s+импорт)|удали\s+(?:лишн[а-яё]*|неиспользуем[а-яё]*)\s+(?:импорт|строк|пробел)|добавь\s+(?:атрибут\s+aria-|aria-label|иконку\s+к\s+карточк|комментар)|в\s+строке\s+\d+|одну\s+строк)/i
+];
+
+const ARCHITECT_PATTERNS = [
+  /\b(?:architect(?:ure)?|redesign|multi[- ]module|system\s+design|reverse(?:-engineering)?|audit|security\s+audit|stress[- ]?test|stress[- ]?audit|algorithm\s+from\s+scratch|scale|migration|design\s+plan|implementation\s+plan|decompose|roadmap)\b/i,
+  /(?:спроектируй|архитектур|мульти-модул|системн|реверс(?:-инжиниринг)?|аудит|стресс[-\s]?тест|большие\s+тесты|узкие\s+места|масштаб|с\s+нуля|перепроектируй|редизайн|нормальн[а-яё]*\s+дизайн|миграци|комплексн|сквозн|составь\s+план|спланируй|план\s+реализац|продумай\s+план|декомпозир|русифи(?:ц|к)[а-яё]*\s+(?:десктопн[а-яё]*\s+)?(?:программ|приложен))/i
+];
+
+function computeSubsystemHits(cleanIntentText = '') {
+  const signalText = stripFilePathsForSignals(cleanIntentText);
+  return [
+    /(?:дизайн|интерфейс|верстк|стил(?:[ьияюем]|ев|изац)(?!\s+код)|ui|ux)/i,
+    /(?:анимац|эффект(?!ивн)|частиц|шейдер|vfx)/i,
+    /(?:прогресс|уров(?:ен[ь]|н[яеиюей])\s+(?:игрок|персонаж|опыт|xp|наград)|престиж|баланс(?:[ауеом]|(?=$|[^а-яё]))(?!\s*(?:скобок|дерев|нагрузк|между|качества|токенов))|экономик|ордер)/i,
+    /(?:аудит|верифик|стресс[-\s]?(?:тест|аудит)|\be2e\b)/i,
+    /(?:баз[аыеуой]\s+данных|сервер|бэкенд|апи|api|транзакц|миграц)/i,
+    /(?:монтаж|таймлайн|субтитр|давинчи|аудио|звук)/i
+  ].filter((rx) => rx.test(signalText)).length;
+}
+
+function isEditorGuardBlocked(cleanIntentText = '') {
+  return (
+    DEEP_COGNITIVE_SIGNAL_RE.test(cleanIntentText) ||
+    /(?:\b(?:bug|vuln(?:erability)?|exploit|bypass|injection|leak|race|deadlock|ssrf|csrf|xss|redos|traversal|overflow|crash|atomic\s+rename)\b|уязвимост|обход|гонк|утечк|баг|краш)/i.test(cleanIntentText)
+  );
+}
+
 /**
  * Вычисляет 3D-матрицу задачи (Ширина охвата Breadth × Когнитивная глубина Depth × Неопределённость/Риск RiskMode),
  * чтобы разделять прозрачную рутину, исследовательский поиск причины и критические узлы ядра (High-Blast).
@@ -1002,51 +1055,78 @@ export function computeTask3DMatrix(rawOpts = {}) {
   }
 
   const cleanIntentText = stripUiTitlesForIntentClassification(promptText);
-  const filesCount = Math.max(0, Number(scope?.matchedFiles?.length) || 0);
+  const signalText = stripFilePathsForSignals(cleanIntentText);
+  const matchedFiles = Array.isArray(scope?.matchedFiles) ? scope.matchedFiles : [];
+  const explicitPromptFiles = Array.from(
+    new Set(
+      (cleanIntentText.match(/(?<![\w./\\-])[\w./\\-]+\.(?:m?js|cjs|tsx?|jsx?|py|go|rs|java|cs|cpp|c|h|css|scss|html|vue|svelte)\b/gi) || [])
+        .map((m) => m.replace(/\\/g, '/').toLowerCase())
+    )
+  ).filter((f) => !isDocsOrReleaseMetaFile(f));
+  const filesCount = matchedFiles.length > 0 ? matchedFiles.length : explicitPromptFiles.length;
   const reverseDeps = Math.max(0, Number(scope?.totalReverseDependents) || 0);
-  const maxLines = Math.max(0, Number(scope?.maxFileLines) || 0);
 
-  // 1. Ось Ширины (Breadth: narrow | moderate | wide)
-  let breadth = 'narrow';
-  if (
-    filesCount >= 4 ||
-    (isMultiFileScope && (filesCount >= 2 || safeSubHits >= 2)) ||
-    safeSubHits >= 3 ||
-    (filesCount >= 3 && reverseDeps >= 5)
-  ) {
-    breadth = 'wide';
-  } else if (
-    filesCount >= 2 ||
-    isMultiFileScope ||
-    safeSubHits === 2 ||
-    reverseDeps >= 3 ||
-    maxLines >= 420
-  ) {
-    breadth = 'moderate';
-  }
-
-  // 2. Ось Глубины мысли (Depth: routine | integrated | deep_arch)
-  const hasDeepCognitiveSignal =
-    /\b(?:race\s+condition|deadlock|thread\s+starvation|memory\s+leak|prototype\s+pollution|sql\s+injection|xss|csrf|redos|aes-256-gcm|argon2id|idempoten(?:t|cy)|fenwick|dijkstra|pagerank|topological\s+sort|byzantine|lock-free)\b|(?:гонк[аи]\s*(?:потоков|состоян|данных|при|между)?|взаимн[а-яё]*\s+блокировк|утечк[аиу]\s+(?:памят|подключен|слушател)|плавающ[а-яё]*\s+баг|то\s+работает\s+то\s+нет|сложн[а-яё]*\s+баг|хитр[а-яё]*\s+баг|криптограф|шифрован.*тег|идемпотентн|поиск[а-яё]*\s+мостов|топологическ[а-яё]*\s+сортировк|глубок[а-яё]*\s+аудит)/i.test(cleanIntentText);
+  // 2. Предварительная проверка когнитивных сигналов и рутинности (используется и в оси X, чтобы файлы >=420L или мета-файлы релиза не раздували охват)
+  const hasDeepCognitiveSignal = DEEP_COGNITIVE_SIGNAL_RE.test(cleanIntentText);
+  const isReleaseOrDocRoutine =
+    !hasDeepCognitiveSignal &&
+    !hasExplicitArchitectKeyword &&
+    ((matchedFiles.length > 0 && matchedFiles.every((f) => isDocsOrReleaseMetaFile(f?.file || ''))) ||
+      RELEASE_OR_DOC_ROUTINE_RE.test(cleanIntentText));
 
   const isMechanicalRoutine =
     !hasDeepCognitiveSignal &&
     !hasExplicitArchitectKeyword &&
     (isEditor ||
-      /\b(?:codemod|rename\s+across|multi[- ]file\s+rename|bump\s+version)\b|(?:переименуй\s+.*во\s+всех|замени\s+.*во\s+всех|обнови\s+импорты\s+во\s+всех|однотипн[а-яё]*\s+правк|механическ[а-яё]*\s+правк|по\s+готовому\s+шаблону)/i.test(cleanIntentText));
+      isReleaseOrDocRoutine ||
+      /\b(?:codemod|rename\s+across|multi[- ]file\s+rename|bump\s+version|migrate\s+(?:relative\s+)?imports|across\s+(?:all|\d+)\s+files\s+mechanically|update\s+jsdoc)\b|(?:переименуй\s+.*во\s+всех|замени\s+.*во\s+всех|обнови(?:ть)?\s+импорт[^\r\n]{0,60}во\s+всех|однотипн[а-яё]*\s+правк|механическ[а-яё]*\s+правк|по\s+готовому\s+шаблону)/i.test(cleanIntentText));
+
+  const isSingleEditor = Boolean(isEditor && !isMultiFileScope && filesCount <= 1);
+  const isPairedUiOrDocRoutine =
+    matchedFiles.length === 2 &&
+    reverseDeps === 0 &&
+    safeSubHits <= 1 &&
+    !hasDeepCognitiveSignal &&
+    !hasExplicitArchitectKeyword &&
+    matchedFiles.every((f) => /\.(?:html|css|scss|md)$/i.test(f?.file || ''));
+
+  // 1. Ось Ширины (Breadth: narrow | moderate | wide)
+  let breadth = 'narrow';
+  if (isSingleEditor || (isReleaseOrDocRoutine && !isMultiFileScope)) {
+    breadth = 'narrow';
+  } else if (
+    filesCount >= 4 ||
+    (isMultiFileScope && (filesCount >= 2 || safeSubHits >= 2)) ||
+    (safeSubHits >= 3 && (filesCount >= 4 || hasExplicitArchitectKeyword)) ||
+    (filesCount >= 4 && reverseDeps >= 5)
+  ) {
+    breadth = 'wide';
+  } else if (
+    filesCount >= 2 ||
+    isMultiFileScope ||
+    safeSubHits >= 2 ||
+    (reverseDeps >= 3 && !isEditor && !isReleaseOrDocRoutine)
+  ) {
+    breadth = 'moderate';
+  }
 
   let depthRank = 0; // 0 = routine, 1 = integrated, 2 = deep_arch
-  if (hasDeepCognitiveSignal || hasExplicitArchitectKeyword || (safeSubHits >= 3 && !isMechanicalRoutine)) {
+  if (
+    hasDeepCognitiveSignal ||
+    hasExplicitArchitectKeyword ||
+    (safeSubHits >= 3 && !isMechanicalRoutine && (filesCount >= 4 || hasExplicitArchitectKeyword))
+  ) {
     depthRank = 2;
   } else if (
     !isMechanicalRoutine &&
-    (breadth !== 'narrow' || safeSubHits >= 1 || safeSignals.isExtendExisting || safeSignals.isAnalogyOrClone || reverseDeps >= 2)
+    !isPairedUiOrDocRoutine &&
+    (breadth !== 'narrow' || safeSubHits >= 2 || safeSignals.isExtendExisting || safeSignals.isAnalogyOrClone || reverseDeps >= 2)
   ) {
     depthRank = 1;
   }
 
   // Эскалация от Bayesian v2 / File Fragility при накопленных сбоях на целевых файлах
-  if (safeBoost > 0 && !isMechanicalRoutine) {
+  if (safeBoost > 0 && !isMechanicalRoutine && !isEditor) {
     depthRank = Math.min(2, depthRank + safeBoost);
   }
 
@@ -1055,11 +1135,15 @@ export function computeTask3DMatrix(rawOpts = {}) {
 
   // 3. Ось Неопределённости и Риска (Z: clear | exploratory | critical_blast)
   const hasHighBlastSignal =
-    /\b(?:migration|schema\s+change|breaking\s+change|security|auth|encryption|aes-256-gcm|sql\s+injection|xss|csrf|lock-free|atomic|state\s+format|hook-runner|safe-json)\b|(?:миграци|обратн[а-яё]*\s+совместимост|безопасност|авторизац|шифрован|критическ[а-яё]*\s+ядр|не\s+сломал|ничего\s+не\s+сломал|схем[ауы]\s+состоян|контракт[а-яё]*\s+между)/i.test(cleanIntentText);
-  const isHighBlast = Boolean(reverseDeps >= 4 || safeBoost > 0 || hasHighBlastSignal);
+    /\b(?:migration|schema\s+change|breaking\s+change|security|auth(?:entication|orization)?|encryption|aes-256-gcm|sql\s+injection|xss|csrf|lock-free|atomic|state\s+format|hook-runner|safe-json)\b|(?:миграци|обратн[а-яё]*\s+совместимост|безопасност|авторизац|аутентификац|шифрован|критическ[а-яё]*\s+ядр|не\s+сломал|ничего\s+не\s+сломал|схем[ауы]\s+состоян|контракт[а-яё]*\s+между)/i.test(signalText);
+  const isHighBlast = Boolean(
+    !isSingleEditor &&
+      !isReleaseOrDocRoutine &&
+      (reverseDeps >= 4 || safeBoost > 0 || hasHighBlastSignal)
+  );
 
   const hasDiagnosticOrForkSignal =
-    /\b(?:intermittent|flaky|mysterious|unknown\s+cause|root\s+cause|memory\s+leak|race\s+condition|deadlock|investigate|diagnose|ddmin|why\s+does\s+it|design|redesign|variants?|options?|trade-?offs?|architecture|from\s+scratch|best\s+way)\b|(?:плавающ[а-яё]*\s+баг|то\s+работает\s+то\s+нет|периодически\s+(?:падает|отваливается|зависает)|непонятно\s+почему|найди\s+(?:узкие\s+места|причину|утечку)|локализовать\s+баг|стресс[-\s]?аудит|дизайн|редизайн|вариант[ыаов]|с\s+нуля|спроектируй|перепроектируй|архитектур|какой\s+способ|несколько\s+вариантов)/i.test(cleanIntentText);
+    /\b(?:intermittent|flaky|mysterious|unknown\s+cause|root\s+cause|memory\s+leak|race\s+condition|deadlock|investigate|diagnose|ddmin|why\s+does\s+it|design|redesign|variants?|options?|trade-?offs?|architecture|from\s+scratch|best\s+way)\b|(?:плавающ[а-яё]*\s+баг|то\s+работает\s+то\s+нет|периодически\s+(?:падает|отваливается|зависает)|непонятно\s+почему|найди\s+(?:узкие\s+места|причину|утечку)|локализовать\s+баг|стресс[-\s]?аудит|дизайн|редизайн|вариант[ыаов]|с\s+нуля|спроектируй|перепроектируй|архитектур|какой\s+способ|несколько\s+вариантов)/i.test(signalText);
   const isExploratory = Boolean(!isMechanicalRoutine && (hasDeepCognitiveSignal || hasExplicitArchitectKeyword || hasDiagnosticOrForkSignal));
 
   const riskMode = isHighBlast ? 'critical_blast' : (isExploratory ? 'exploratory' : 'clear');
@@ -1101,7 +1185,7 @@ export function computeTask3DMatrix(rawOpts = {}) {
   } else if (breadth === 'moderate' && depth === 'integrated') {
     grade = 'L';
     phase = 'architect';
-  } else if (breadth === 'narrow' && depth === 'routine' && (isEditor || (filesCount <= 1 && safeSubHits === 0 && !safeSignals.hasMutationVerb && !safeSignals.hasModalImplIntent))) {
+  } else if (breadth === 'narrow' && depth === 'routine' && (!isReleaseOrDocRoutine || isEditor) && (isEditor || (filesCount <= 1 && safeSubHits === 0 && !safeSignals.hasMutationVerb && !safeSignals.hasModalImplIntent))) {
     grade = 'S';
     phase = isEditor ? 'editor' : 'standard';
   } else {
@@ -1132,6 +1216,55 @@ export function computeTask3DMatrix(rawOpts = {}) {
     grade,
     phase,
     isDeepAuditOrArch,
+  };
+}
+
+/**
+ * Lightweight pre-Bayesian routing flag evaluator (with fragilityDepthBoost=0)
+ * so hook-runner can pass accurate grade and routine/editor flags into Bayesian routing.
+ * @param {string} [userPrompt='']
+ * @param {object|null} [precomputedScope=null]
+ * @returns {{ prelimGrade: string, isRoutineOrEditor: boolean, isReadOnlyQuestion: boolean }}
+ */
+export function classifyPreliminaryRoutingFlags(userPrompt = '', precomputedScope = null) {
+  const promptText = typeof userPrompt === 'string' ? userPrompt.trim() : '';
+  if (!promptText) {
+    return { prelimGrade: 'M', isRoutineOrEditor: false, isReadOnlyQuestion: false };
+  }
+  const cleanIntentText = stripUiTitlesForIntentClassification(promptText);
+  const scope = precomputedScope || { matchedFiles: [], totalReverseDependents: 0, signals: detectPromptIntentSignals(promptText) };
+  const signals = scope.signals || detectPromptIntentSignals(promptText);
+  const subsystemHits = computeSubsystemHits(cleanIntentText);
+  const isMultiFileScope =
+    /\b(?:all\s+files|across\s+files|multi[- ]file|everywhere)\b|(?:во\s+всех|нескольких\s+файл|по\s+всему\s+проект|во\s+всех\s+модул|везде|несколько\s+модулей|всех\s+модул|всей\s+систем)/i.test(cleanIntentText) ||
+    Boolean(signals.isFollowUpMultiTarget);
+  const hasExplicitArchitectKeyword = ARCHITECT_PATTERNS.some((p) => p.test(cleanIntentText));
+  const isEditor =
+    EDITOR_MICRO_PATTERNS.some((p) => p.test(cleanIntentText)) &&
+    !isMultiFileScope &&
+    !hasExplicitArchitectKeyword &&
+    !isEditorGuardBlocked(cleanIntentText);
+  const prelimMatrix = computeTask3DMatrix({
+    promptText,
+    scope,
+    subsystemHits,
+    signals,
+    isEditor,
+    hasExplicitArchitectKeyword,
+    isMultiFileScope,
+    fragilityDepthBoost: 0,
+  });
+  const isRelease =
+    !DEEP_COGNITIVE_SIGNAL_RE.test(cleanIntentText) &&
+    !hasExplicitArchitectKeyword &&
+    RELEASE_OR_DOC_ROUTINE_RE.test(cleanIntentText);
+  return {
+    prelimGrade: prelimMatrix.grade,
+    isRoutineOrEditor: Boolean(
+      prelimMatrix.grade === 'S' ||
+        (prelimMatrix.depth === 'routine' && (isEditor || isRelease || prelimMatrix.breadth === 'narrow'))
+    ),
+    isReadOnlyQuestion: Boolean(signals.isReadOnlyQuestion && !signals.isModalAnalyticalQuestion),
   };
 }
 
@@ -1389,33 +1522,17 @@ export function estimateTaskGradeAndThinkingBudget(userPrompt = '', rawState = {
   const scope = context.precomputedScope || estimateCodebaseScope(promptText, context);
   const { signals } = scope;
 
-  // Паттерны фазы Редактора (точечные правки, коммиты, опечатки, применение готового плана)
-  const editorPatterns = [
-    /\b(?:edit|fix\s+line|typo|rename|commit|git\s+commit|patch|apply\s+plan|replace\s+string|one\s+line)\b/i,
-    /(?:точечн|поправь\s+опечатк|исправь\s+опечатк|переименуй|закоммить|коммит|примени\s+план|замени\s+строк|исправь\s+строк|поправь\s+синтаксис)/i
-  ];
-
-  // Паттерны архитектурного масштаба (системное проектирование, мульти-модульность, миграция, сквозной аудит)
-  const architectPatterns = [
-    /\b(?:architect(?:ure)?|redesign|multi[- ]module|system\s+design|reverse(?:-engineering)?|audit|security\s+audit|stress[- ]?test|stress[- ]?audit|algorithm\s+from\s+scratch|scale|migration|design\s+plan|implementation\s+plan|decompose|roadmap)\b/i,
-    /(?:спроектируй|архитектур|мульти-модул|системн|реверс(?:-инжиниринг)?|аудит|стресс[-\s]?тест|большие\s+тесты|узкие\s+места|масштаб|с\s+нуля|перепроектируй|редизайн|нормальн[а-яё]*\s+дизайн|миграци|комплексн|сквозн|составь\s+план|спланируй|план\s+реализац|продумай\s+план|декомпозир|русифи(?:ц|к)[а-яё]*\s+(?:десктопн[а-яё]*\s+)?(?:программ|приложен))/i
-  ];
-
-  // Независимые функциональные подсистемы, затронутые в задаче
-  const subsystemHits = [
-    /(?:дизайн|интерфейс|верстк|стил(?:[ьияюем]|ев|изац)(?!\s+код)|ui|ux)/i,
-    /(?:анимац|эффект(?!ивн)|частиц|шейдер|vfx)/i,
-    /(?:прогресс|уров(?:ен[ь]|н[яеиюей])\s+(?:игрок|персонаж|опыт|xp|наград)|престиж|баланс(?:[ауеом]|(?=$|[^а-яё]))(?!\s*(?:скобок|дерев|нагрузк|между|качества|токенов))|экономик|ордер)/i,
-    /(?:тест|аудит|верифик|стресс)/i,
-    /(?:баз[аыеуой]\s+данных|сервер|бэкенд|апи|api|транзакц|миграц)/i,
-    /(?:монтаж|таймлайн|субтитр|давинчи|аудио|звук)/i
-  ].filter((rx) => rx.test(cleanIntentText)).length;
+  const subsystemHits = computeSubsystemHits(cleanIntentText);
 
   const isMultiFileScope =
     /\b(?:all\s+files|across\s+files|multi[- ]file|everywhere)\b|(?:во\s+всех|нескольких\s+файл|по\s+всему\s+проект|во\s+всех\s+модул|везде|несколько\s+модулей|всех\s+модул|всей\s+систем)/i.test(cleanIntentText) ||
     signals.isFollowUpMultiTarget;
-  const isEditor = editorPatterns.some((p) => p.test(cleanIntentText)) && !isMultiFileScope;
-  const hasExplicitArchitectKeyword = architectPatterns.some((p) => p.test(cleanIntentText));
+  const hasExplicitArchitectKeyword = ARCHITECT_PATTERNS.some((p) => p.test(cleanIntentText));
+  const isEditor =
+    EDITOR_MICRO_PATTERNS.some((p) => p.test(cleanIntentText)) &&
+    !isMultiFileScope &&
+    !hasExplicitArchitectKeyword &&
+    !isEditorGuardBlocked(cleanIntentText);
 
   const { structuralScore } = computeStructuralComplexity({
     scope,

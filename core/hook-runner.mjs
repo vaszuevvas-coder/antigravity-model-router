@@ -1266,10 +1266,21 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
     }
 
     let fragilityDepthBoost = 0;
+    const prelimRouting =
+      typeof toolPruner?.classifyPreliminaryRoutingFlags === 'function'
+        ? toolPruner.classifyPreliminaryRoutingFlags(userInput, preScope)
+        : {
+            prelimGrade: 'M',
+            isRoutineOrEditor: false,
+            isReadOnlyQuestion: Boolean(preScope?.signals?.isReadOnlyQuestion),
+          };
     if (
       baseState.bayesianRouter !== false &&
       bayesianRouter &&
       !preScope?.signals?.isReadOnlyQuestion &&
+      !prelimRouting.isReadOnlyQuestion &&
+      !prelimRouting.isRoutineOrEditor &&
+      prelimRouting.prelimGrade !== 'S' &&
       Array.isArray(preScope?.matchedFiles) &&
       preScope.matchedFiles.length > 0 &&
       typeof bayesianRouter.evaluateTargetsFragility === 'function'
@@ -1280,7 +1291,9 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
           domain: pruningResult?.domain || 'general',
           workspaceRoot: wsPath,
           modelTier: activeModelProfile?.plannerTier || activeModelProfile?.tier || '',
-          grade: preScope?.grade || 'M',
+          grade: prelimRouting.prelimGrade || 'M',
+          lang: resolveUserLanguage(baseState),
+          isRoutineOrEditor: Boolean(prelimRouting.isRoutineOrEditor),
         });
         fragilityDepthBoost = Number(fragSummary?.depthBoost || 0);
         if (fragSummary?.formattedHint) {

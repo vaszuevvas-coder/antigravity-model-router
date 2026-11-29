@@ -660,6 +660,7 @@ export function evaluateBayesianRoute(opts = {}) {
     retries = 0,
     explore = false,
     lang = 'ru',
+    isRoutineOrEditor = false,
     _state = null,
   } = (opts && typeof opts === 'object') ? opts : {};
   const isEn = normalizeLang(lang, 'ru') === 'en';
@@ -672,6 +673,7 @@ export function evaluateBayesianRoute(opts = {}) {
   const domainPrior = (state.priors && Object.hasOwn(state.priors, domainKey) && isValidPrior(state.priors[domainKey]))
     ? state.priors[domainKey]
     : createDefaultPrior();
+  const isCleanGeneral = domainKey === 'general' && Number(domainPrior.failures || 0) === 0 && grade !== 'XL';
 
   const poolComponents = [];
   const pushPoolComponent = (prior, scale = 1.0, requireRuns = false) => {
@@ -688,8 +690,9 @@ export function evaluateBayesianRoute(opts = {}) {
   pushPoolComponent(domainPrior, 1.0, false);
 
   const dirKey = filePath ? extractDirKey(filePath, workspaceRoot) : null;
-  if (dirKey && state.priors && Object.hasOwn(state.priors, dirKey)) {
-    pushPoolComponent(state.priors[dirKey], 0.65, true);
+  if (dirKey && !isCleanGeneral && state.priors && Object.hasOwn(state.priors, dirKey)) {
+    const dirScale = dirKey === 'dir:tests' && domainKey !== 'security' ? 0.18 : 0.65;
+    pushPoolComponent(state.priors[dirKey], dirScale, true);
   }
   const tierKey = `${domainKey}::${tierBucket}`;
   if (state.tierPriors && Object.hasOwn(state.tierPriors, tierKey)) {
@@ -729,10 +732,12 @@ export function evaluateBayesianRoute(opts = {}) {
   const ctxUpdates = Number(state.contextualModel?.updates || 0);
   const ctxScale = ctxUpdates >= 5 ? Math.min(0.65, (ctxUpdates - 4) / 25) : 0;
   const rawCtxDelta = ctxPred.calibrated - ctxBasePred.calibrated;
-  // Never let global contextual optimism mask a locally failing domain (<0.72)
+  // Never let global contextual optimism mask a locally failing domain (<0.72),
+  // and never let unrelated global normDeps penalties pull clean "general" below threshold.
+  const minNegCtxDelta = isCleanGeneral ? -0.04 : -0.18;
   const cappedCtxDelta = rawCtxDelta > 0
     ? (pooledMean >= 0.72 ? Math.min(0.03, rawCtxDelta * ctxScale) : 0)
-    : Math.max(-0.18, rawCtxDelta * ctxScale);
+    : Math.max(minNegCtxDelta, rawCtxDelta * ctxScale);
   const confidence = Math.max(0, Math.min(1, pooledMean + cappedCtxDelta));
 
   const lcbZ = grade === 'XL'
@@ -760,7 +765,21 @@ export function evaluateBayesianRoute(opts = {}) {
   let escalated = false;
   let formattedHint = '';
 
-  if (effectiveConfidence < 0.62) {
+  if ((isRoutineOrEditor || grade === 'S') && domainKey !== 'security') {
+    recommendedTier = 'flash';
+    recommendedGemini4 = 'Hydrogen · Средний';
+    recommendedGemini4En = 'Hydrogen · Medium';
+    depthBoost = 0;
+    escalated = false;
+    formattedHint = '';
+  } else if (isCleanGeneral && fragilityScore < 58) {
+    recommendedTier = grade === 'L' ? 'pro' : 'flash';
+    recommendedGemini4 = grade === 'L' ? 'Orchestrator (Neon · Высокий) или Hydrogen · Высокий/XHigh' : 'Hydrogen · Средний/Высокий';
+    recommendedGemini4En = grade === 'L' ? 'Orchestrator (Neon · High) or Hydrogen · High/XHigh' : 'Hydrogen · Medium/High';
+    depthBoost = 0;
+    escalated = false;
+    formattedHint = '';
+  } else if (effectiveConfidence < 0.62) {
     recommendedTier = 'pro';
     recommendedGemini4 = 'Orchestrator (Carbon · Высокий) / Orchestrator (Neon · Высокий/XHigh) / Neon · XHigh';
     recommendedGemini4En = 'Orchestrator (Carbon · High) / Orchestrator (Neon · High/XHigh) / Neon · XHigh';
@@ -1283,6 +1302,7 @@ export function evaluateTargetsFragility(opts = {}) {
     modelTier = 'light',
     grade = 'M',
     lang = 'ru',
+    isRoutineOrEditor = false,
   } = (opts && typeof opts === 'object') ? opts : {};
   const safeFiles = Array.isArray(matchedFiles) ? matchedFiles : [];
   const firstFile = typeof safeFiles[0] === 'string' ? safeFiles[0] : (safeFiles[0]?.file || '');
@@ -1319,8 +1339,22 @@ export function evaluateTargetsFragility(opts = {}) {
     dependentsCount: maxDependentsCount,
     fragilityScore: maxFragilityScore,
     lang,
+    isRoutineOrEditor,
     _state: sharedState,
   });
+
+  if ((isRoutineOrEditor || grade === 'S') && domain !== 'security') {
+    return {
+      domain: route.domain,
+      domainConfidence: route.confidence,
+      recommendedGemini4: route.recommendedGemini4,
+      maxFragilityScore,
+      minFileReliability,
+      fragileFiles,
+      depthBoost: 0,
+      formattedHint: '',
+    };
+  }
 
   let depthBoost = route.depthBoost || 0;
   if (minFileReliability < 65 || maxFragilityScore >= 72) {
