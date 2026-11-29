@@ -349,7 +349,7 @@ export function formatUiAuditReport(report = {}) {
   return lines.join('\n');
 }
 
-function sendCdpCommand(ws, id, method, params = {}) {
+export function sendCdpCommand(ws, id, method, params = {}) {
   return new Promise((resolvePromise, rejectPromise) => {
     let settled = false;
     const cleanup = () => {

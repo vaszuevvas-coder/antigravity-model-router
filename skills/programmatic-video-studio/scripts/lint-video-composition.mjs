@@ -580,6 +580,41 @@ function resolveOutDir(absHtml, outDir) {
   return outDir ? path.resolve(outDir) : path.join(path.dirname(absHtml), 'snapshots');
 }
 
+function resolveHtmlTarget(absTarget) {
+  if (/\.html?$/i.test(absTarget) && existsSyncOrFalse(absTarget)) {
+    return absTarget;
+  }
+  if (existsSyncOrFalse(absTarget) && fs.statSync(absTarget).isDirectory()) {
+    const indexCand = path.join(absTarget, 'index.html');
+    if (existsSyncOrFalse(indexCand)) return indexCand;
+    const htmlFiles = collectFilesByExt(absTarget, /\.html?$/i, IGNORE_DIRS);
+    if (htmlFiles[0]) return htmlFiles[0];
+  }
+  return '';
+}
+
+/**
+ * Runs Level A keyframe inspection + Level B VLM rubric packet builder via lazy import
+ * to avoid circular static dependencies with inspect-video-keyframes.mjs.
+ */
+export async function runVlmRubricAudit(htmlPath, options = {}) {
+  const { inspectVideoKeyframes, buildVlmRubricPacket } = await import('./inspect-video-keyframes.mjs');
+  const inspection = await inspectVideoKeyframes(htmlPath, {
+    ...options,
+    savePngs: options.savePngs !== undefined ? Boolean(options.savePngs) : true,
+  });
+  const cleanInspection = {
+    ...inspection,
+    frames: (inspection.frames || []).map(({ pngBuffer, ...rest }) => rest),
+    uniqueFrames: (inspection.uniqueFrames || []).map(({ pngBuffer, ...rest }) => rest),
+    duplicateFrames: (inspection.duplicateFrames || []).map(({ pngBuffer, ...rest }) => rest),
+  };
+  return {
+    inspection: cleanInspection,
+    vlmRubric: buildVlmRubricPacket(cleanInspection, options),
+  };
+}
+
 const isMain = (() => {
   if (!process.argv[1]) return false;
   const self = path.resolve(__filename);
@@ -589,16 +624,18 @@ const isMain = (() => {
 if (isMain) {
   const args = process.argv.slice(2);
   if (args.includes('--help') || args.includes('-h')) {
-    console.log('Usage: node lint-video-composition.mjs <file-or-dir> [--snapshot 0,1.5,3] [--out-dir <dir>] [--json]');
+    console.log('Usage: node lint-video-composition.mjs <file-or-dir> [--snapshot 0,1.5,3] [--vlm-rubric] [--out-dir <dir>] [--json]');
     process.exit(0);
   }
   let asJson = false;
+  let useVlmRubric = false;
   let target = '';
   let snapRaw = '';
   let outDir = '';
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--json') asJson = true;
+    else if (a === '--vlm-rubric') useVlmRubric = true;
     else if (a.startsWith('--snapshot=')) snapRaw = a.slice('--snapshot='.length);
     else if (a === '--snapshot' && i + 1 < args.length && !args[i + 1].startsWith('-')) snapRaw = args[++i];
     else if (a.startsWith('--out-dir=')) outDir = a.slice('--out-dir='.length);
@@ -607,27 +644,30 @@ if (isMain) {
   }
   const effectiveTarget = target || process.cwd();
   const report = lintVideoCompositionPath(effectiveTarget);
+  const absTarget = path.resolve(effectiveTarget);
+  const htmlTarget = (snapRaw || useVlmRubric) && effectiveTarget ? resolveHtmlTarget(absTarget) : '';
+  const parsedTimes = snapRaw
+    ? snapRaw.split(',').map((s) => Number(s.trim())).filter((n) => Number.isFinite(n) && n >= 0)
+    : [];
+
   let snapRes = null;
-  if (snapRaw && effectiveTarget) {
-    const absTarget = path.resolve(effectiveTarget);
-    let htmlTarget = '';
-    if (/\.html?$/i.test(absTarget) && fs.existsSync(absTarget)) {
-      htmlTarget = absTarget;
-    } else if (fs.existsSync(absTarget) && fs.statSync(absTarget).isDirectory()) {
-      const indexCand = path.join(absTarget, 'index.html');
-      if (fs.existsSync(indexCand)) {
-        htmlTarget = indexCand;
-      } else {
-        const htmlFiles = collectFilesByExt(absTarget, /\.html?$/i, IGNORE_DIRS);
-        if (htmlFiles[0]) htmlTarget = htmlFiles[0];
-      }
-    }
-    if (htmlTarget) {
-      const times = snapRaw.split(',').map((s) => Number(s.trim())).filter((n) => Number.isFinite(n) && n >= 0);
-      snapRes = captureHtmlTimelineSnapshots(htmlTarget, { timestampsSec: times.length ? times : [0, 1], outDir });
-    }
+  if (snapRaw && htmlTarget && !useVlmRubric) {
+    snapRes = captureHtmlTimelineSnapshots(htmlTarget, { timestampsSec: parsedTimes.length ? parsedTimes : [0, 1], outDir });
   }
-  const payload = snapRes ? { ...report, snapshots: snapRes } : report;
+
+  let rubricAudit = null;
+  if (useVlmRubric && htmlTarget) {
+    rubricAudit = await runVlmRubricAudit(htmlTarget, {
+      timestampsSec: parsedTimes.length ? parsedTimes : [0, 0.75, 1.5, 2.5, 3.5],
+      outDir,
+    });
+  }
+
+  const payload = {
+    ...report,
+    ...(snapRes ? { snapshots: snapRes } : {}),
+    ...(rubricAudit ? { keyframeInspection: rubricAudit.inspection, vlmRubric: rubricAudit.vlmRubric } : {}),
+  };
   if (asJson) {
     console.log(JSON.stringify(payload, null, 2));
   } else {
@@ -638,6 +678,13 @@ if (isMain) {
     if (snapRes) {
       console.log(`  📸 Snapshots: ${snapRes.skipped ? `skipped (${snapRes.reason})` : `${snapRes.snapshots.length} captured`}`);
     }
+    if (rubricAudit) {
+      const ins = rubricAudit.inspection;
+      console.log(
+        `  🧪 VLM Rubric QA: ${ins.skipped ? `skipped (${ins.reason})` : `unique=${ins.uniqueCount}/${ins.totalFrames}, levelAFindings=${ins.findings.length}, rubric=${rubricAudit.vlmRubric.rubricRef}`}`
+      );
+    }
   }
-  if (!report.ok) process.exit(1);
+  const hasKeyframeFailures = Boolean(rubricAudit && !rubricAudit.inspection.skipped && !rubricAudit.inspection.ok);
+  if (!report.ok || hasKeyframeFailures) process.exit(1);
 }

@@ -22,7 +22,7 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
-function escapeSrcdoc(htmlStr) {
+export function escapeSrcdoc(htmlStr) {
   return String(htmlStr ?? '')
     .replace(/&/g, '&amp;')
     .replace(/"/g, '&quot;');
