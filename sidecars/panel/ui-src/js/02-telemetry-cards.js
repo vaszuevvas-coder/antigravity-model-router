@@ -199,17 +199,29 @@
       setBkCell('metricSavedCpuVal', cpuSaved);
       setBkCell('metricSavedGpuVal', gpuSaved);
 
+      const pctTotal = ramSaved + cpuSaved + gpuSaved;
+      const setLayerShare = (pctId, barId, val) => {
+        const share = pctTotal > 0 ? Math.round((Number(val || 0) / pctTotal) * 100) : 0;
+        const pctEl = document.getElementById(pctId);
+        if (pctEl) pctEl.textContent = share + '%';
+        const barEl = document.getElementById(barId);
+        if (barEl) barEl.style.width = share + '%';
+      };
+      setLayerShare('metricSavedRamPct', 'metricSavedRamBar', ramSaved);
+      setLayerShare('metricSavedCpuPct', 'metricSavedCpuBar', cpuSaved);
+      setLayerShare('metricSavedGpuPct', 'metricSavedGpuBar', gpuSaved);
+
       const summaryEl = document.getElementById('allChatsSummaryLabel');
       if (summaryEl) {
         if (ac && ac.steps > 0) {
           const acSaved = Number(ac.ramSavedTokens || 0);
           summaryEl.textContent =
             L('Текущий чат: ~', 'Current chat: ~') + formatExactInt(acSaved) +
-            L(' ток. сэкономлено (контекст ', ' tok saved (context ') + formatK(ac.lastContextTokens || 0) + ')';
+            L(' ток. · контекст ', ' tok · ctx ') + formatK(ac.lastContextTokens || 0);
         } else {
           summaryEl.textContent = L(
-            'Текущий чат: ожидание первого хода · Авто-перенос контекста в новый чат включён',
-            'Current chat: awaiting first turn · Auto-handoff to new chats is active'
+            'Текущий чат: ожидание первого хода',
+            'Current chat: awaiting first turn'
           );
         }
       }
@@ -219,6 +231,7 @@
 
     let _roiScale = 'day';
     let _roiHoverIdx = -1;
+    let _roiLayerFilter = null;
     let _lastRoiTimeline = null;
     let _lastQuotaPacerSnap = null;
     let _roiAnimRaf = 0;
@@ -230,10 +243,26 @@
         cpu: '#c87d55',
         gpu: '#f04848',
         grid: 'rgba(255, 255, 255, 0.06)',
+        dotGrid: 'rgba(255, 255, 255, 0.11)',
         baseline: 'rgba(255, 255, 255, 0.14)',
+        crosshair: 'rgba(255, 255, 255, 0.22)',
         tick: '#9ca3af',
         tickActive: '#f3f4f6',
       };
+    }
+
+    function toggleRoiLayerFilter(layer) {
+      const valid = (layer === 'ram' || layer === 'cpu' || layer === 'gpu') ? layer : null;
+      _roiLayerFilter = (_roiLayerFilter === valid) ? null : valid;
+      document.querySelectorAll('#metricSavedBreakdownGrid .stats-b3-layer-btn').forEach(function (btn) {
+        const key = btn.getAttribute('data-layer');
+        const isSel = _roiLayerFilter === key;
+        const isDim = Boolean(_roiLayerFilter && _roiLayerFilter !== key);
+        btn.classList.toggle('is-selected', isSel);
+        btn.classList.toggle('is-dimmed', isDim);
+        btn.setAttribute('aria-pressed', isSel ? 'true' : 'false');
+      });
+      renderRoiTimeline(_lastRoiTimeline, _lastQuotaPacerSnap, true);
     }
 
     function updateRoiHoverReadout(buckets) {
@@ -250,6 +279,11 @@
           readoutEl.textContent = lbl + ' · ' + L('До запуска расширения (0 ток.)', 'Before extension activity (0 tok)');
           return;
         }
+        if (_roiLayerFilter) {
+          const layerName = _roiLayerFilter.toUpperCase();
+          readoutEl.textContent = lbl + ' · ' + layerName + ': ~' + formatK(b[_roiLayerFilter] || 0) + L(' ток.', ' tok');
+          return;
+        }
         readoutEl.textContent =
           lbl + ' · ' + L('Всего ~', 'Total ~') + formatK(b.total || 0) +
           ' (RAM ' + formatK(b.ram || 0) +
@@ -257,7 +291,14 @@
           ' · GPU ' + formatK(b.gpu || 0) + ')';
         return;
       }
-      readoutEl.textContent = L('Наведите на столбец для детализации по слоям', 'Hover a bar for per-layer breakdown');
+      if (_roiLayerFilter) {
+        readoutEl.textContent = L(
+          'Фильтр: только ' + _roiLayerFilter.toUpperCase() + ' (нажмите снова для сброса)',
+          'Filter: ' + _roiLayerFilter.toUpperCase() + ' only (click again to reset)'
+        );
+        return;
+      }
+      readoutEl.textContent = L('Клик по RAM/CPU/GPU фильтрует график · наведение даёт срез', 'Click RAM/CPU/GPU to filter chart · hover for breakdown');
     }
 
     function drawRoiCanvasFrame(buckets, animProgress) {
@@ -267,8 +308,8 @@
       if (!ctx) return;
 
       const rect = typeof canvas.getBoundingClientRect === 'function' ? canvas.getBoundingClientRect() : null;
-      const w = Math.max(220, Math.floor((rect && rect.width) || canvas.clientWidth || 320));
-      const h = Math.max(88, Math.floor((rect && rect.height) || Number(canvas.getAttribute('height')) || 104));
+      const w = Math.max(200, Math.floor((rect && rect.width) || canvas.clientWidth || 320));
+      const h = Math.max(92, Math.floor((rect && rect.height) || Number(canvas.getAttribute('height')) || 114));
       const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) ? Math.min(2.5, window.devicePixelRatio) : 1;
       const targetW = Math.round(w * dpr);
       const targetH = Math.round(h * dpr);
@@ -280,9 +321,22 @@
       ctx.clearRect(0, 0, w, h);
 
       const pal = getRoiLayerColors();
-      const pad = { l: 8, r: 8, t: 8, b: 18 };
+      const pad = { l: 6, r: 34, t: 8, b: 18 };
       const cw = Math.max(40, w - pad.l - pad.r);
       const ch = Math.max(30, h - pad.t - pad.b);
+
+      // Dotted telemetry grid (B3)
+      ctx.fillStyle = pal.dotGrid;
+      for (let gx = pad.l + 8; gx < w - pad.r; gx += 16) {
+        for (let gy = pad.t + 6; gy < pad.t + ch; gy += 16) {
+          ctx.fillRect(gx, gy, 1, 1);
+        }
+      }
+
+      const shownVal = (b) => (_roiLayerFilter ? Number((b && b[_roiLayerFilter]) || 0) : Number((b && b.total) || 0));
+      const maxTotal = Array.isArray(buckets) && buckets.length > 0
+        ? Math.max(1, ...buckets.map(shownVal)) * 1.15
+        : 1;
 
       ctx.strokeStyle = pal.grid;
       ctx.lineWidth = 1;
@@ -292,6 +346,13 @@
         ctx.moveTo(pad.l, gy);
         ctx.lineTo(w - pad.r, gy);
         ctx.stroke();
+
+        const axisVal = Math.round(maxTotal * (1 - g * 0.5));
+        ctx.fillStyle = pal.tick;
+        ctx.font = '8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(formatK(axisVal), w - pad.r + 4, gy);
       }
       ctx.strokeStyle = pal.baseline;
       const baseY = Math.round(pad.t + ch) + 0.5;
@@ -301,35 +362,49 @@
       ctx.stroke();
 
       if (!Array.isArray(buckets) || buckets.length === 0) return;
-      const maxTotal = Math.max(1, ...buckets.map((b) => Number(b.total || 0))) * 1.12;
       const step = cw / buckets.length;
-      const barW = Math.min(28, Math.max(10, step * 0.6));
+      const barW = Math.min(26, Math.max(9, step * 0.58));
       const easeP = Math.max(0, Math.min(1, Number(animProgress ?? 1)));
 
       for (let i = 0; i < buckets.length; i++) {
         const b = buckets[i];
         const x = pad.l + step * i + (step - barW) * 0.5;
-        const rawTotal = Number(b.total || 0);
+        const rawTotal = shownVal(b);
         const prevH = _roiAnimCurrentHeights[i] || 0;
         const targetTotalH = (rawTotal / maxTotal) * ch;
         const totalH = prevH + (targetTotalH - prevH) * easeP;
         if (easeP >= 1) _roiAnimCurrentHeights[i] = targetTotalH;
 
-        ctx.globalAlpha = (_roiHoverIdx === -1 || _roiHoverIdx === i) ? 1 : 0.4;
+        if (_roiHoverIdx === i) {
+          const cxLine = Math.round(x + barW * 0.5) + 0.5;
+          ctx.strokeStyle = pal.crosshair;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(cxLine, pad.t);
+          ctx.lineTo(cxLine, pad.t + ch);
+          ctx.stroke();
+        }
+
+        ctx.globalAlpha = (_roiHoverIdx === -1 || _roiHoverIdx === i) ? 1 : 0.36;
         if (rawTotal > 0 && totalH > 0.5) {
-          const segs = [
-            { val: Number(b.ram || 0), col: pal.ram },
-            { val: Number(b.cpu || 0), col: pal.cpu },
-            { val: Number(b.gpu || 0), col: pal.gpu },
-          ];
-          let accY = pad.t + ch;
-          for (let sIdx = 0; sIdx < segs.length; sIdx++) {
-            const seg = segs[sIdx];
-            if (seg.val <= 0) continue;
-            const sh = Math.max(1.5, (seg.val / rawTotal) * totalH);
-            accY -= sh;
-            ctx.fillStyle = seg.col;
-            ctx.fillRect(x, accY, barW, Math.max(1, sh - 0.8));
+          if (_roiLayerFilter) {
+            ctx.fillStyle = pal[_roiLayerFilter] || pal.ram;
+            ctx.fillRect(x, pad.t + ch - totalH, barW, Math.max(1.5, totalH));
+          } else {
+            const segs = [
+              { val: Number(b.ram || 0), col: pal.ram },
+              { val: Number(b.cpu || 0), col: pal.cpu },
+              { val: Number(b.gpu || 0), col: pal.gpu },
+            ];
+            let accY = pad.t + ch;
+            for (let sIdx = 0; sIdx < segs.length; sIdx++) {
+              const seg = segs[sIdx];
+              if (seg.val <= 0) continue;
+              const sh = Math.max(1.5, (seg.val / rawTotal) * totalH);
+              accY -= sh;
+              ctx.fillStyle = seg.col;
+              ctx.fillRect(x, accY, barW, Math.max(1, sh - 0.8));
+            }
           }
         } else {
           ctx.fillStyle = pal.baseline;
@@ -338,7 +413,7 @@
         ctx.globalAlpha = 1;
         const lbl = isRu() ? (b.labelRu || b.labelEn || '') : (b.labelEn || b.labelRu || '');
         ctx.fillStyle = _roiHoverIdx === i ? pal.tickActive : pal.tick;
-        const fontPx = lbl.length > 7 ? '8.5px' : '9.5px';
+        const fontPx = lbl.length > 7 ? '8px' : '9px';
         ctx.font = (_roiHoverIdx === i ? '700 ' : '600 ') + fontPx + ' ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'bottom';
@@ -355,8 +430,8 @@
         const buckets = scales && Array.isArray(scales[_roiScale]) ? scales[_roiScale] : [];
         if (!buckets.length) return;
         const rect = canvas.getBoundingClientRect();
-        const relX = ev.clientX - rect.left - 8;
-        const cw = Math.max(40, rect.width - 16);
+        const relX = ev.clientX - rect.left - 6;
+        const cw = Math.max(40, rect.width - 40);
         const idx = Math.max(0, Math.min(buckets.length - 1, Math.floor((relX / cw) * buckets.length)));
         if (idx !== _roiHoverIdx) {
           _roiHoverIdx = idx;
@@ -375,6 +450,21 @@
       });
     }
 
+    function formatQuotaTierDisplay(tierKey) {
+      const map = {
+        hydrogen: 'Hydrogen',
+        flash: 'Flash 3.8',
+        orchestrator: 'Orch',
+        orchestrator_neon: 'Orch · Neon',
+        orchestrator_argon: 'Orch · Argon',
+        orchestrator_carbon: 'Orch · Carbon',
+        argon: 'Argon',
+        neon: 'Neon',
+        carbon: 'Carbon',
+      };
+      return map[tierKey] || 'Hydrogen';
+    }
+
     function renderQuotaBulletMeter(roiData, quotaPacer) {
       const qb = (roiData && roiData.quotaBullet) || {};
       const qp = quotaPacer || _lastQuotaPacerSnap || {};
@@ -384,41 +474,78 @@
         ? Math.max(pct, Math.min(100, Math.round(Number(rawProj))))
         : pct;
       const status = qb.status || qp.status || 'calm';
-      const minsLeft = Number.isFinite(Number(qb.estimatedMinutesLeft ?? qp.estimatedMinutesLeft))
-        ? Number(qb.estimatedMinutesLeft ?? qp.estimatedMinutesLeft)
-        : 300;
       const turns5h = Math.max(0, Math.round(Number(qb.turnsLast5h ?? qp.turnsLast5h ?? qb.turnsLast60m ?? qp.turnsLast60m ?? 0)));
       const turns60m = Math.max(0, Math.round(Number(qb.turnsLast60m ?? qp.turnsLast60m ?? 0)));
-      const tierLabel = (qb.subscriptionTier || qp.subscriptionTier) === 'ultra' ? 'Ultra' : 'Pro';
+      const isUltra = (qb.subscriptionTier || qp.subscriptionTier) === 'ultra';
+      const tierLabel = isUltra ? 'Ultra' : 'Pro';
+      const defaultReserve = isUltra ? 240 : 75;
+      const safeTurns = Math.max(0, Math.round(Number(qb.safeTurnsRemaining ?? qp.safeTurnsRemaining ?? defaultReserve)));
+      const nextRec = Math.max(0, Math.round(Number(qb.nextRecoveryMinutes ?? qp.nextRecoveryMinutes ?? 0)));
+      const dominantTier = qb.dominantTier || qp.dominantTier || 'hydrogen';
 
       const wrapEl = document.getElementById('roiQuotaBullet');
       const statusEl = document.getElementById('roiQuotaStatusLabel');
       const valEl = document.getElementById('roiQuotaValueLabel');
+      const tierEl = document.getElementById('roiQuotaTierPill');
+      const turnsEl = document.getElementById('roiQuotaTurnsVal');
+      const reserveEl = document.getElementById('roiQuotaReserveVal');
+      const resetEl = document.getElementById('roiQuotaResetVal');
+      const modelEl = document.getElementById('roiQuotaModelVal');
+      const adviceEl = document.getElementById('roiQuotaAdviceText');
+      const tankEl = document.getElementById('roiQuotaTank');
       const fillEl = document.getElementById('roiQuotaFill');
       const markEl = document.getElementById('roiQuotaProjMark');
 
       if (wrapEl) {
         wrapEl.title = L(
-          'Локальная оценка темпа за 5 ч (не прямой API Google): ' + turns5h + ' ходов за 5 ч (' + turns60m + ' за час) · тариф ' + tierLabel + '. Считает реальные ходы пользователя с учётом веса модели.',
-          'Local 5h pace estimate (not Google API quota): ' + turns5h + ' turns in 5h (' + turns60m + '/h) · ' + tierLabel + ' tier. Counts real user turns weighted by model.'
+          'Локальная оценка темпа за 5 ч (не прямой счётчик API Google): ' + turns5h + ' ходов за 5 ч (' + turns60m + ' за час) · тариф ' + tierLabel + '.',
+          'Local 5h pace estimate (not Google API quota): ' + turns5h + ' turns in 5h (' + turns60m + '/h) · ' + tierLabel + ' tier.'
         );
       }
       if (statusEl) {
-        const stLabel = status === 'critical'
-          ? L('Критично', 'Critical')
-          : (status === 'elevated' ? L('Повышен', 'Elevated') : L('Спокойно', 'Calm'));
-        statusEl.textContent = L('Окно квоты (5 ч) · ', 'Quota window (5h) · ') + stLabel;
+        statusEl.textContent = L('Резервуар квоты', 'Quota Reservoir');
       }
       if (valEl) {
-        if (turns5h === 0 && pct === 0) {
-          valEl.textContent = '0% · ' + L('0 ходов за 5 ч', '0 turns / 5h');
-        } else {
-          const etaH = Math.floor(minsLeft / 60);
-          const etaM = minsLeft % 60;
-          const etaStr = minsLeft >= 300
-            ? L('>5ч', '>5h')
-            : (etaH > 0 ? ('~' + etaH + L('ч ', 'h ') + etaM + L('м', 'm')) : ('~' + etaM + L('м', 'm')));
-          valEl.textContent = pct + '% · ' + L('+1ч: ', '+1h: ') + proj + '% · ' + etaStr;
+        valEl.textContent = pct + '%';
+        valEl.classList.toggle('is-elevated', status === 'elevated');
+        valEl.classList.toggle('is-critical', status === 'critical');
+      }
+      if (tierEl) {
+        tierEl.textContent = tierLabel;
+      }
+      if (turnsEl) {
+        turnsEl.textContent = turns5h + ' / ' + turns60m;
+      }
+      if (reserveEl) {
+        reserveEl.textContent = '~' + safeTurns + ' Hyd';
+      }
+      if (resetEl) {
+        resetEl.textContent = turns5h === 0
+          ? L('свободно', 'clear')
+          : ('~' + nextRec + L(' мин', 'm'));
+      }
+      if (modelEl) {
+        modelEl.textContent = turns5h === 0
+          ? L('Ожидание', 'Idle')
+          : formatQuotaTierDisplay(dominantTier);
+      }
+      if (adviceEl) {
+        const recTxt = isRu()
+          ? (qb.recommendationRu || qp.recommendationRu || '')
+          : (qb.recommendationEn || qp.recommendationEn || '');
+        adviceEl.textContent = turns5h === 0
+          ? L('За последние 5 ч обращений не было — окно свободно.', 'No turns in the last 5h — window is clear.')
+          : (recTxt || L('Темп квоты в норме.', 'Quota burn rate is normal.'));
+      }
+      if (tankEl) {
+        const segs = tankEl.querySelectorAll('.stats-b3-seg');
+        const filledCount = Math.round((pct / 100) * segs.length);
+        for (let i = 0; i < segs.length; i++) {
+          const seg = segs[i];
+          const isOn = i < filledCount;
+          seg.classList.toggle('is-on-calm', isOn && i < 9);
+          seg.classList.toggle('is-on-warn', isOn && i >= 9 && i < 16);
+          seg.classList.toggle('is-on-crit', isOn && i >= 16);
         }
       }
       if (fillEl) {

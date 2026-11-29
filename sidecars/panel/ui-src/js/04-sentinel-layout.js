@@ -906,9 +906,9 @@
           const st = quotaPacer.status || 'calm';
           const pct = Number(quotaPacer.utilizationPct || 0);
           const lbl = st === 'critical'
-            ? L('Квота: высокий расход', 'Quota: high burn')
-            : (st === 'elevated' ? L('Квота: повышенный', 'Quota: elevated') : L('Квота: спокойно', 'Quota: calm'));
-          badge.textContent = lbl + (pct > 0 ? (' · ' + pct + '%') : '');
+            ? L('Критично', 'Critical')
+            : (st === 'elevated' ? L('Повышен', 'Elevated') : L('Спокойно', 'Calm'));
+          badge.textContent = lbl;
           badge.className = 'swarm-pill ' + (st === 'critical' ? 'warn' : st === 'elevated' ? 'active' : 'idle');
           const recTxt = pickText(quotaPacer, 'recommendationRu', 'recommendationEn', '');
           const t5h = Number(quotaPacer.turnsLast5h ?? quotaPacer.turnsLast60m ?? 0);
@@ -1144,6 +1144,7 @@
         case 'applySetupDoctorItem': applySetupDoctorItem(arg); break;
         case 'runHealthDoctorFix': runHealthDoctorFix(arg); break;
         case 'setRoiTimelineScale': setRoiTimelineScale(arg); break;
+        case 'toggleRoiLayerFilter': toggleRoiLayerFilter(arg); break;
         case 'toggleSkillRegistryDrawer': toggleSkillRegistryDrawer(); break;
         case 'searchExternalSkills': searchExternalSkills(); break;
         case 'importExternalSkill': importExternalSkill(actionEl.getAttribute('data-source') || arg, actionEl.getAttribute('data-slug') || ''); break;

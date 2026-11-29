@@ -880,8 +880,8 @@
 
     .roi-bullet-zone-warn {
       position: absolute;
-      left: 60%;
-      width: 25%;
+      left: 45%;
+      width: 35%;
       top: 0;
       bottom: 0;
       background: rgba(200, 125, 85, 0.22);
@@ -889,7 +889,7 @@
 
     .roi-bullet-zone-crit {
       position: absolute;
-      left: 85%;
+      left: 80%;
       right: 0;
       top: 0;
       bottom: 0;
@@ -942,6 +942,355 @@
     .roi-legend-dot.is-ram { background: var(--c-teal-soft); }
     .roi-legend-dot.is-cpu { background: var(--status-warn); }
     .roi-legend-dot.is-gpu { background: var(--status-err); }
+
+    /* B3 · Резервуар (Hardware Bento Statistics & Quota Reservoir) */
+    .stats-b3-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.18fr) minmax(0, 0.82fr);
+      gap: 8px;
+      align-items: stretch;
+    }
+
+    @media (max-width: 560px) {
+      .stats-b3-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .stats-b3-card {
+      background: var(--glass-inset);
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--r-md);
+      padding: 8px 9px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .stats-b3-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .stats-b3-head-main {
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+
+    .stats-b3-eyebrow {
+      font-size: 9.5px;
+      font-weight: 600;
+      color: var(--text-sub);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+    }
+
+    .stats-b3-total {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: 18px;
+      font-weight: 700;
+      line-height: 1.15;
+      color: var(--text-main);
+      margin-top: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .stats-b3-layers {
+      margin-top: 0;
+      margin-bottom: 0;
+    }
+
+    .stats-b3-layer-btn {
+      appearance: none;
+      width: 100%;
+      text-align: left;
+      font-family: inherit;
+      background: var(--glass-card);
+      border: 1px solid var(--border-hairline);
+      border-left-width: 2px;
+      border-radius: var(--r-sm);
+      padding: 5px 7px;
+      cursor: pointer;
+      min-width: 0;
+      transition: border-color 140ms var(--ease-apple), background 140ms var(--ease-apple), opacity 140ms var(--ease-apple);
+    }
+
+    .stats-b3-layer-btn.is-ram { border-left-color: var(--c-teal-soft); }
+    .stats-b3-layer-btn.is-cpu { border-left-color: var(--status-warn); }
+    .stats-b3-layer-btn.is-gpu { border-left-color: var(--status-err); }
+
+    .stats-b3-layer-btn:hover {
+      background: var(--glass-card-active);
+      border-color: var(--border-strong);
+    }
+
+    .stats-b3-layer-btn:focus-visible {
+      outline: 1px solid var(--accent-primary);
+      outline-offset: 1px;
+    }
+
+    .stats-b3-layer-btn.is-selected {
+      background: var(--glass-card-active);
+      border-color: rgba(255, 255, 255, 0.34);
+    }
+
+    .stats-b3-layer-btn.is-dimmed {
+      opacity: 0.45;
+    }
+
+    .stats-b3-layer-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+    }
+
+    .stats-b3-layer-pct {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: 9.5px;
+      font-weight: 600;
+    }
+
+    .stats-b3-layer-btn.is-ram .stats-b3-layer-pct { color: var(--c-teal-soft); }
+    .stats-b3-layer-btn.is-cpu .stats-b3-layer-pct { color: var(--c-amber-pale); }
+    .stats-b3-layer-btn.is-gpu .stats-b3-layer-pct { color: var(--c-crimson-soft); }
+
+    .stats-b3-layer-btn .saved-breakdown-num {
+      text-align: left;
+      font-size: 12px;
+      margin-top: 2px;
+    }
+
+    .stats-b3-layer-bar {
+      height: 3px;
+      margin-top: 4px;
+      border-radius: 1px;
+      background: rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+    }
+
+    .stats-b3-layer-bar > span {
+      display: block;
+      height: 100%;
+      transition: width var(--motion-bar) var(--ease-bar);
+    }
+
+    .stats-b3-layer-btn.is-ram .stats-b3-layer-bar > span { background: var(--c-teal-soft); }
+    .stats-b3-layer-btn.is-cpu .stats-b3-layer-bar > span { background: var(--status-warn); }
+    .stats-b3-layer-btn.is-gpu .stats-b3-layer-bar > span { background: var(--status-err); }
+
+    .stats-b3-chart-box {
+      margin-top: 0;
+      background: var(--glass-card);
+      padding: 6px 7px;
+    }
+
+    .stats-b3-chart-box .roi-canvas-stage {
+      background: var(--glass-inset);
+      padding: 4px 5px 2px;
+    }
+
+    .stats-b3-chart-box .roi-canvas-stage canvas {
+      height: 114px;
+      cursor: crosshair;
+    }
+
+    .stats-b3-quota-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .stats-b3-quota-body {
+      display: flex;
+      align-items: stretch;
+      gap: 9px;
+      flex: 1 1 auto;
+      min-height: 152px;
+      min-width: 0;
+    }
+
+    .stats-b3-tank-wrap {
+      display: flex;
+      align-items: stretch;
+      gap: 5px;
+      flex: 0 0 auto;
+    }
+
+    .stats-b3-tank {
+      width: 26px;
+      padding: 3px;
+      background: var(--glass-card);
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--r-sm);
+      display: flex;
+      flex-direction: column-reverse;
+      gap: 2px;
+    }
+
+    .stats-b3-seg {
+      width: 100%;
+      flex: 1 1 0;
+      border-radius: 1px;
+      background: rgba(255, 255, 255, 0.07);
+      transition: background 180ms var(--ease-apple);
+    }
+
+    .stats-b3-seg.is-warn-line {
+      border-bottom: 1px solid rgba(200, 125, 85, 0.48);
+    }
+
+    .stats-b3-seg.is-crit-line {
+      border-bottom: 1px solid rgba(240, 72, 72, 0.56);
+    }
+
+    .stats-b3-seg.is-on-calm { background: var(--status-ok); }
+    .stats-b3-seg.is-on-warn { background: var(--status-warn); }
+    .stats-b3-seg.is-on-crit { background: var(--status-err); }
+
+    .stats-b3-tank-scale {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 2px 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: 8.5px;
+      color: var(--text-muted);
+      line-height: 1;
+    }
+
+    .stats-b3-tank-scale .is-warn { color: var(--status-warn); }
+    .stats-b3-tank-scale .is-crit { color: var(--status-err); }
+
+    .stats-b3-spec {
+      flex: 1 1 auto;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .stats-b3-pct-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .stats-b3-pct {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: 22px;
+      font-weight: 700;
+      line-height: 1;
+      color: var(--status-ok);
+    }
+
+    .stats-b3-pct.is-elevated { color: var(--status-warn); }
+    .stats-b3-pct.is-critical { color: var(--status-err); }
+
+    .stats-b3-tier-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 1.5px 6px;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--border-subtle);
+      background: var(--c-surface-slate);
+      color: var(--c-slate-light);
+      font-size: 9.5px;
+      font-weight: 600;
+    }
+
+    .stats-b3-spec-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .stats-b3-spec-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 3.5px 6px;
+      background: var(--glass-card);
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--r-sm);
+      font-size: 9.5px;
+      min-width: 0;
+    }
+
+    .stats-b3-spec-k {
+      color: var(--text-sub);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .stats-b3-spec-v {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+      color: var(--text-main);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+    }
+
+    .stats-b3-spec-v.is-accent {
+      color: var(--c-teal-soft);
+    }
+
+    .stats-b3-compat-track {
+      height: 3px;
+      margin-top: 1px;
+    }
+
+    .stats-b3-quota-foot {
+      background: var(--glass-card);
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--r-sm);
+      padding: 5px 7px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .stats-b3-advice {
+      font-size: 9.5px;
+      line-height: 1.35;
+      color: var(--text-sub);
+    }
+
+    .stats-b3-combo-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+      font-size: 9.5px;
+      color: var(--text-muted);
+      border-top: 1px solid var(--border-hairline);
+      padding-top: 4px;
+    }
 
     .telemetry-grid {
       display: grid;
@@ -11868,79 +12217,151 @@
         </div>
       </section>
 
-      <!-- 3. СТАТИСТИКА: ЭКОНОМИЯ ТОКЕНОВ И ОКНО КВОТЫ -->
+      <!-- 3. СТАТИСТИКА: ЭКОНОМИЯ ТОКЕНОВ И ОКНО КВОТЫ (B3 · РЕЗЕРВУАР) -->
       <section class="lg-card" id="swarmTelemetryCard" data-tab-panel="economy">
         <div class="lg-card-head">
-          <span class="lg-card-title" title="Что делает: показывает реальную экономию токенов локальными слоями расширения (RAM, CPU, GPU) и локальную оценку 5-часового темпа квоты.
+          <span class="lg-card-title" title="Что делает: показывает реальную экономию токенов локальными слоями расширения (RAM, CPU, GPU) и прозрачное 5-часовое окно квоты.
 Зачем: помогает видеть окупаемость локального движка без примеси встроенного кэша Google и вовремя контролировать темп квоты.">Экономия токенов и окно квоты</span>
         </div>
 
-            <div class="telemetry-grid single-cell">
-              <div class="metric-cell" title="Суммарное количество облачных токенов, сэкономленных локальными слоями расширения (RAM + CPU + GPU)">
-                <div class="metric-label">Сэкономлено всего</div>
-                <div class="metric-val highlight" id="metricTotalSaved">~0 ток.</div>
+        <div class="stats-b3-grid">
+          <!-- Левый модуль: локальная экономия по слоям + точечный график -->
+          <div class="stats-b3-card stats-b3-savings">
+            <div class="stats-b3-head">
+              <div class="stats-b3-head-main">
+                <div class="stats-b3-eyebrow" id="allChatsSummaryLabel" title="Показывает состояние переключения между чатами и готовность авто-переноса цели/контекста в свежий чат при переполнении">Текущий чат: ожидание первого хода</div>
+                <div class="stats-b3-total" id="metricTotalSaved" title="Суммарное количество облачных токенов, сэкономленных локальными слоями расширения (RAM + CPU + GPU)">~0 ток.</div>
+              </div>
+              <div class="roi-scale-seg" id="roiScaleGroup" role="group" aria-label="Масштаб графика экономии">
+                <button type="button" class="roi-scale-btn active" data-scale="day" data-action="setRoiTimelineScale" data-arg="day" title="Показать динамику за 24 часа (по 3 часа)">День</button>
+                <button type="button" class="roi-scale-btn" data-scale="week" data-action="setRoiTimelineScale" data-arg="week" title="Показать динамику по дням за последние 7 суток">7 дн.</button>
+                <button type="button" class="roi-scale-btn" data-scale="month" data-action="setRoiTimelineScale" data-arg="month" title="Показать динамику по неделям с точными датами за 28 дней">4 нед.</button>
               </div>
             </div>
 
-            <div class="saved-breakdown-grid" id="metricSavedBreakdownGrid">
-              <div class="saved-breakdown-pill" title="Экономия за счёт срезов и поиска в In-RAM">
-                <div class="saved-breakdown-lbl">RAM</div>
+            <div class="saved-breakdown-grid stats-b3-layers" id="metricSavedBreakdownGrid">
+              <button type="button" class="stats-b3-layer-btn is-ram" data-layer="ram" data-action="toggleRoiLayerFilter" data-arg="ram" title="Экономия за счёт срезов и поиска в In-RAM. Нажмите, чтобы изолировать слой на графике">
+                <div class="stats-b3-layer-top">
+                  <span class="saved-breakdown-lbl">RAM</span>
+                  <span class="stats-b3-layer-pct" id="metricSavedRamPct">0%</span>
+                </div>
                 <div class="saved-breakdown-num" id="metricSavedRamVal">0</div>
-              </div>
-              <div class="saved-breakdown-pill" title="Экономия за счёт сжатия логов Drain3, TOON и дельт на CPU">
-                <div class="saved-breakdown-lbl">CPU</div>
+                <div class="stats-b3-layer-bar"><span id="metricSavedRamBar" style="width: 0%;"></span></div>
+              </button>
+              <button type="button" class="stats-b3-layer-btn is-cpu" data-layer="cpu" data-action="toggleRoiLayerFilter" data-arg="cpu" title="Экономия за счёт сжатия логов Drain3, TOON и дельт на CPU. Нажмите, чтобы изолировать слой на графике">
+                <div class="stats-b3-layer-top">
+                  <span class="saved-breakdown-lbl">CPU</span>
+                  <span class="stats-b3-layer-pct" id="metricSavedCpuPct">0%</span>
+                </div>
                 <div class="saved-breakdown-num" id="metricSavedCpuVal">0</div>
-              </div>
-              <div class="saved-breakdown-pill" title="Экономия за счёт локальной GPU-дистилляции Ollama">
-                <div class="saved-breakdown-lbl">GPU</div>
+                <div class="stats-b3-layer-bar"><span id="metricSavedCpuBar" style="width: 0%;"></span></div>
+              </button>
+              <button type="button" class="stats-b3-layer-btn is-gpu" data-layer="gpu" data-action="toggleRoiLayerFilter" data-arg="gpu" title="Экономия за счёт локальной GPU-дистилляции Ollama. Нажмите, чтобы изолировать слой на графике">
+                <div class="stats-b3-layer-top">
+                  <span class="saved-breakdown-lbl">GPU</span>
+                  <span class="stats-b3-layer-pct" id="metricSavedGpuPct">0%</span>
+                </div>
                 <div class="saved-breakdown-num" id="metricSavedGpuVal">0</div>
-              </div>
+                <div class="stats-b3-layer-bar"><span id="metricSavedGpuBar" style="width: 0%;"></span></div>
+              </button>
             </div>
 
-            <div class="roi-timeline-box" id="roiTimelineBox">
-              <div class="roi-timeline-head">
-                <span class="roi-timeline-title" title="Показывает вклад каждого локального слоя расширения (RAM, CPU, GPU) в экономию токенов за выбранный период">Экономия токенов · Слои</span>
-                <div class="roi-scale-seg" id="roiScaleGroup" role="group" aria-label="Масштаб графика экономии">
-                  <button type="button" class="roi-scale-btn active" data-scale="day" data-action="setRoiTimelineScale" data-arg="day" title="Показать динамику за 24 часа (по 3 часа)">День</button>
-                  <button type="button" class="roi-scale-btn" data-scale="week" data-action="setRoiTimelineScale" data-arg="week" title="Показать динамику по дням за последние 7 суток">7 дн.</button>
-                  <button type="button" class="roi-scale-btn" data-scale="month" data-action="setRoiTimelineScale" data-arg="month" title="Показать динамику по неделям с точными датами за 28 дней">4 нед.</button>
-                </div>
-              </div>
+            <div class="roi-timeline-box stats-b3-chart-box" id="roiTimelineBox">
               <div class="roi-canvas-stage">
-                <canvas id="roiTimelineCanvas" height="104" role="img" aria-label="График экономии токенов по слоям"></canvas>
+                <canvas id="roiTimelineCanvas" height="114" role="img" aria-label="График экономии токенов по слоям"></canvas>
               </div>
-              <div class="roi-hover-bar" id="roiHoverReadout" aria-live="polite">Наведите на столбец для детализации по слоям</div>
-              <div class="roi-quota-bullet" id="roiQuotaBullet" title="Что делает: локально считает ваши реальные ходы и их вес по моделям за последние 5 часов (это локальная оценка темпа, не прямой счётчик API Google).
-Зачем: заранее предупреждает, если темп тяжёлых моделей слишком высок и стоит переключиться на Hydrogen / Orchestrator.">
-                <div class="roi-bullet-head">
-                  <span id="roiQuotaStatusLabel">Окно квоты (5 ч) · Спокойно</span>
-                  <span class="roi-bullet-val" id="roiQuotaValueLabel">0% · 0 ходов</span>
-                </div>
-                <div class="roi-bullet-track" aria-hidden="true">
-                  <div class="roi-bullet-zone-warn"></div>
-                  <div class="roi-bullet-zone-crit"></div>
-                  <div class="roi-bullet-fill" id="roiQuotaFill" style="width: 0%;"></div>
-                  <div class="roi-bullet-mark" id="roiQuotaProjMark" style="left: 0%; display: none;"></div>
-                </div>
-              </div>
+              <div class="roi-hover-bar" id="roiHoverReadout" aria-live="polite">Клик по RAM/CPU/GPU фильтрует график · наведение даёт срез</div>
               <div class="roi-legend-row" id="roiLegendRow">
                 <span><i class="roi-legend-dot is-ram"></i>RAM</span>
                 <span><i class="roi-legend-dot is-cpu"></i>CPU</span>
                 <span><i class="roi-legend-dot is-gpu"></i>GPU</span>
               </div>
             </div>
+          </div>
 
-            <div class="sunken-box" style="margin-top: 8px;">
-              <div style="display: flex; align-items: center; justify-content: space-between; font-size: 11px; gap: 8px; flex-wrap: wrap;">
-                <span id="allChatsSummaryLabel" style="color: var(--text-main);" title="Показывает состояние переключения между чатами и готовность авто-переноса цели/контекста в свежий чат при переполнении">Текущий чат: ожидание первого хода · Авто-перенос контекста в новый чат активен</span>
-                <span class="swarm-pill idle" id="quotaPacerBadge" title="Скорость расхода квоты за 30/60 мин (Quota Burn-Rate Pacer)">Квота: спокойно</span>
+          <!-- Правый модуль: вертикальный 20-сегментный резервуар квоты -->
+          <div class="stats-b3-card stats-b3-quota" id="roiQuotaBullet" title="Что делает: локально считает ваши реальные ходы и их вес по моделям за последние 5 часов (это локальная оценка темпа, не прямой счётчик API Google).
+Зачем: заранее показывает загрузку окна, запас ходов Hydrogen и через сколько минут начнёт освобождаться окно.">
+            <div class="stats-b3-quota-head">
+              <span class="roi-timeline-title" id="roiQuotaStatusLabel">Резервуар квоты</span>
+              <span class="swarm-pill idle" id="quotaPacerBadge" title="Статус скорости расхода квоты (Quota Burn-Rate Pacer)">Спокойно</span>
+            </div>
+
+            <div class="stats-b3-quota-body">
+              <div class="stats-b3-tank-wrap" aria-hidden="true">
+                <div class="stats-b3-tank" id="roiQuotaTank">
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg is-warn-line"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg is-crit-line"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                </div>
+                <div class="stats-b3-tank-scale">
+                  <span>100%</span>
+                  <span class="is-crit">80%</span>
+                  <span class="is-warn">45%</span>
+                  <span>0%</span>
+                </div>
               </div>
-              <div id="comboFailoverRow" style="display: flex; align-items: center; justify-content: space-between; font-size: 10.5px; gap: 6px; flex-wrap: wrap; margin-top: 5px; color: var(--text-sub);">
+
+              <div class="stats-b3-spec">
+                <div class="stats-b3-pct-row">
+                  <span class="stats-b3-pct" id="roiQuotaValueLabel">0%</span>
+                  <span class="stats-b3-tier-pill" id="roiQuotaTierPill">Pro</span>
+                </div>
+                <div class="stats-b3-spec-list">
+                  <div class="stats-b3-spec-row">
+                    <span class="stats-b3-spec-k">Ходы 5ч/1ч</span>
+                    <span class="stats-b3-spec-v" id="roiQuotaTurnsVal">0 / 0</span>
+                  </div>
+                  <div class="stats-b3-spec-row">
+                    <span class="stats-b3-spec-k">Запас</span>
+                    <span class="stats-b3-spec-v is-accent" id="roiQuotaReserveVal">~0 Hyd</span>
+                  </div>
+                  <div class="stats-b3-spec-row">
+                    <span class="stats-b3-spec-k">Сброс окна</span>
+                    <span class="stats-b3-spec-v" id="roiQuotaResetVal">свободно</span>
+                  </div>
+                  <div class="stats-b3-spec-row">
+                    <span class="stats-b3-spec-k">Модель</span>
+                    <span class="stats-b3-spec-v" id="roiQuotaModelVal">Hydrogen</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="roi-bullet-track stats-b3-compat-track" aria-hidden="true">
+              <div class="roi-bullet-zone-warn"></div>
+              <div class="roi-bullet-zone-crit"></div>
+              <div class="roi-bullet-fill" id="roiQuotaFill" style="width: 0%;"></div>
+              <div class="roi-bullet-mark" id="roiQuotaProjMark" style="left: 0%; display: none;"></div>
+            </div>
+
+            <div class="stats-b3-quota-foot">
+              <div class="stats-b3-advice" id="roiQuotaAdviceText">За последние 5 ч обращений не было — окно свободно.</div>
+              <div id="comboFailoverRow" class="stats-b3-combo-row">
                 <span id="comboFailoverText" title="Что делает: при ошибке 429 или перегрузке одной модели автоматически переключает резервную модель из цепочки (Combo Failover).
 Зачем: работа не останавливается из-за временного лимита.">Маршрут страховки (Combo): готов</span>
                 <button type="button" class="win-btn" id="btnResetComboCooldowns" style="padding: 1px 6px; font-size: 10px; display: none;" data-action="resetComboCooldowns" title="Сбросить временные паузы (cooldown) моделей после ошибок 429">Сбросить паузы</button>
               </div>
             </div>
+          </div>
+        </div>
       </section>
 
       <!-- 4. ПК: РЕСУРСЫ GPU, CPU И ПАМЯТЬ IN-RAM -->
@@ -14067,6 +14488,16 @@
       '— модель и скиллы на': '— model & skills on',
       'Командный Рой (': 'Agent Swarm (',
       'Экономия токенов и окно квоты': 'Token Savings & Quota Window',
+      'Резервуар квоты': 'Quota Reservoir',
+      'Ходы 5ч/1ч': 'Turns 5h/1h',
+      'Запас': 'Reserve',
+      'Сброс окна': 'Window reset',
+      'Модель': 'Model',
+      'Клик по RAM/CPU/GPU фильтрует график · наведение даёт срез': 'Click RAM/CPU/GPU to filter chart · hover for breakdown',
+      'За последние 5 ч обращений не было — окно свободно.': 'No turns in the last 5h — window is clear.',
+      'Экономия за счёт срезов и поиска в In-RAM. Нажмите, чтобы изолировать слой на графике': 'Savings from In-RAM slices and search. Click to isolate layer on chart',
+      'Экономия за счёт сжатия логов Drain3, TOON и дельт на CPU. Нажмите, чтобы изолировать слой на графике': 'Savings from CPU Drain3, TOON and diff compression. Click to isolate layer on chart',
+      'Экономия за счёт локальной GPU-дистилляции Ollama. Нажмите, чтобы изолировать слой на графике': 'Savings from local Ollama GPU distillation. Click to isolate layer on chart',
       'Автоматизация ОЗУ и Ollama': 'RAM & Ollama Automation',
       'Сервер и папки Ollama': 'Ollama Server & Folders',
       'Барьеры сбоев, Хрупкость и Техдолг': 'Fault Barriers, Fragility & Tech Debt',
@@ -14807,7 +15238,25 @@
       'sentinelBugBotVal',
       'sentinelSpecVal',
       'quotaPacerBadge',
-      'topQuotaAlertPill'
+      'topQuotaAlertPill',
+      'roiQuotaStatusLabel',
+      'roiQuotaValueLabel',
+      'roiQuotaTierPill',
+      'roiQuotaTurnsVal',
+      'roiQuotaReserveVal',
+      'roiQuotaResetVal',
+      'roiQuotaModelVal',
+      'roiQuotaAdviceText',
+      'metricSavedRamPct',
+      'metricSavedCpuPct',
+      'metricSavedGpuPct',
+      'metricTotalSaved',
+      'metricSavedRamVal',
+      'metricSavedCpuVal',
+      'metricSavedGpuVal',
+      'allChatsSummaryLabel',
+      'roiHoverReadout',
+      'comboFailoverText'
     ]);
 
     function walkAndTranslateDom(node, lang) {
@@ -15863,17 +16312,29 @@
       setBkCell('metricSavedCpuVal', cpuSaved);
       setBkCell('metricSavedGpuVal', gpuSaved);
 
+      const pctTotal = ramSaved + cpuSaved + gpuSaved;
+      const setLayerShare = (pctId, barId, val) => {
+        const share = pctTotal > 0 ? Math.round((Number(val || 0) / pctTotal) * 100) : 0;
+        const pctEl = document.getElementById(pctId);
+        if (pctEl) pctEl.textContent = share + '%';
+        const barEl = document.getElementById(barId);
+        if (barEl) barEl.style.width = share + '%';
+      };
+      setLayerShare('metricSavedRamPct', 'metricSavedRamBar', ramSaved);
+      setLayerShare('metricSavedCpuPct', 'metricSavedCpuBar', cpuSaved);
+      setLayerShare('metricSavedGpuPct', 'metricSavedGpuBar', gpuSaved);
+
       const summaryEl = document.getElementById('allChatsSummaryLabel');
       if (summaryEl) {
         if (ac && ac.steps > 0) {
           const acSaved = Number(ac.ramSavedTokens || 0);
           summaryEl.textContent =
             L('Текущий чат: ~', 'Current chat: ~') + formatExactInt(acSaved) +
-            L(' ток. сэкономлено (контекст ', ' tok saved (context ') + formatK(ac.lastContextTokens || 0) + ')';
+            L(' ток. · контекст ', ' tok · ctx ') + formatK(ac.lastContextTokens || 0);
         } else {
           summaryEl.textContent = L(
-            'Текущий чат: ожидание первого хода · Авто-перенос контекста в новый чат включён',
-            'Current chat: awaiting first turn · Auto-handoff to new chats is active'
+            'Текущий чат: ожидание первого хода',
+            'Current chat: awaiting first turn'
           );
         }
       }
@@ -15883,6 +16344,7 @@
 
     let _roiScale = 'day';
     let _roiHoverIdx = -1;
+    let _roiLayerFilter = null;
     let _lastRoiTimeline = null;
     let _lastQuotaPacerSnap = null;
     let _roiAnimRaf = 0;
@@ -15894,10 +16356,26 @@
         cpu: '#c87d55',
         gpu: '#f04848',
         grid: 'rgba(255, 255, 255, 0.06)',
+        dotGrid: 'rgba(255, 255, 255, 0.11)',
         baseline: 'rgba(255, 255, 255, 0.14)',
+        crosshair: 'rgba(255, 255, 255, 0.22)',
         tick: '#9ca3af',
         tickActive: '#f3f4f6',
       };
+    }
+
+    function toggleRoiLayerFilter(layer) {
+      const valid = (layer === 'ram' || layer === 'cpu' || layer === 'gpu') ? layer : null;
+      _roiLayerFilter = (_roiLayerFilter === valid) ? null : valid;
+      document.querySelectorAll('#metricSavedBreakdownGrid .stats-b3-layer-btn').forEach(function (btn) {
+        const key = btn.getAttribute('data-layer');
+        const isSel = _roiLayerFilter === key;
+        const isDim = Boolean(_roiLayerFilter && _roiLayerFilter !== key);
+        btn.classList.toggle('is-selected', isSel);
+        btn.classList.toggle('is-dimmed', isDim);
+        btn.setAttribute('aria-pressed', isSel ? 'true' : 'false');
+      });
+      renderRoiTimeline(_lastRoiTimeline, _lastQuotaPacerSnap, true);
     }
 
     function updateRoiHoverReadout(buckets) {
@@ -15914,6 +16392,11 @@
           readoutEl.textContent = lbl + ' · ' + L('До запуска расширения (0 ток.)', 'Before extension activity (0 tok)');
           return;
         }
+        if (_roiLayerFilter) {
+          const layerName = _roiLayerFilter.toUpperCase();
+          readoutEl.textContent = lbl + ' · ' + layerName + ': ~' + formatK(b[_roiLayerFilter] || 0) + L(' ток.', ' tok');
+          return;
+        }
         readoutEl.textContent =
           lbl + ' · ' + L('Всего ~', 'Total ~') + formatK(b.total || 0) +
           ' (RAM ' + formatK(b.ram || 0) +
@@ -15921,7 +16404,14 @@
           ' · GPU ' + formatK(b.gpu || 0) + ')';
         return;
       }
-      readoutEl.textContent = L('Наведите на столбец для детализации по слоям', 'Hover a bar for per-layer breakdown');
+      if (_roiLayerFilter) {
+        readoutEl.textContent = L(
+          'Фильтр: только ' + _roiLayerFilter.toUpperCase() + ' (нажмите снова для сброса)',
+          'Filter: ' + _roiLayerFilter.toUpperCase() + ' only (click again to reset)'
+        );
+        return;
+      }
+      readoutEl.textContent = L('Клик по RAM/CPU/GPU фильтрует график · наведение даёт срез', 'Click RAM/CPU/GPU to filter chart · hover for breakdown');
     }
 
     function drawRoiCanvasFrame(buckets, animProgress) {
@@ -15931,8 +16421,8 @@
       if (!ctx) return;
 
       const rect = typeof canvas.getBoundingClientRect === 'function' ? canvas.getBoundingClientRect() : null;
-      const w = Math.max(220, Math.floor((rect && rect.width) || canvas.clientWidth || 320));
-      const h = Math.max(88, Math.floor((rect && rect.height) || Number(canvas.getAttribute('height')) || 104));
+      const w = Math.max(200, Math.floor((rect && rect.width) || canvas.clientWidth || 320));
+      const h = Math.max(92, Math.floor((rect && rect.height) || Number(canvas.getAttribute('height')) || 114));
       const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) ? Math.min(2.5, window.devicePixelRatio) : 1;
       const targetW = Math.round(w * dpr);
       const targetH = Math.round(h * dpr);
@@ -15944,9 +16434,22 @@
       ctx.clearRect(0, 0, w, h);
 
       const pal = getRoiLayerColors();
-      const pad = { l: 8, r: 8, t: 8, b: 18 };
+      const pad = { l: 6, r: 34, t: 8, b: 18 };
       const cw = Math.max(40, w - pad.l - pad.r);
       const ch = Math.max(30, h - pad.t - pad.b);
+
+      // Dotted telemetry grid (B3)
+      ctx.fillStyle = pal.dotGrid;
+      for (let gx = pad.l + 8; gx < w - pad.r; gx += 16) {
+        for (let gy = pad.t + 6; gy < pad.t + ch; gy += 16) {
+          ctx.fillRect(gx, gy, 1, 1);
+        }
+      }
+
+      const shownVal = (b) => (_roiLayerFilter ? Number((b && b[_roiLayerFilter]) || 0) : Number((b && b.total) || 0));
+      const maxTotal = Array.isArray(buckets) && buckets.length > 0
+        ? Math.max(1, ...buckets.map(shownVal)) * 1.15
+        : 1;
 
       ctx.strokeStyle = pal.grid;
       ctx.lineWidth = 1;
@@ -15956,6 +16459,13 @@
         ctx.moveTo(pad.l, gy);
         ctx.lineTo(w - pad.r, gy);
         ctx.stroke();
+
+        const axisVal = Math.round(maxTotal * (1 - g * 0.5));
+        ctx.fillStyle = pal.tick;
+        ctx.font = '8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(formatK(axisVal), w - pad.r + 4, gy);
       }
       ctx.strokeStyle = pal.baseline;
       const baseY = Math.round(pad.t + ch) + 0.5;
@@ -15965,35 +16475,49 @@
       ctx.stroke();
 
       if (!Array.isArray(buckets) || buckets.length === 0) return;
-      const maxTotal = Math.max(1, ...buckets.map((b) => Number(b.total || 0))) * 1.12;
       const step = cw / buckets.length;
-      const barW = Math.min(28, Math.max(10, step * 0.6));
+      const barW = Math.min(26, Math.max(9, step * 0.58));
       const easeP = Math.max(0, Math.min(1, Number(animProgress ?? 1)));
 
       for (let i = 0; i < buckets.length; i++) {
         const b = buckets[i];
         const x = pad.l + step * i + (step - barW) * 0.5;
-        const rawTotal = Number(b.total || 0);
+        const rawTotal = shownVal(b);
         const prevH = _roiAnimCurrentHeights[i] || 0;
         const targetTotalH = (rawTotal / maxTotal) * ch;
         const totalH = prevH + (targetTotalH - prevH) * easeP;
         if (easeP >= 1) _roiAnimCurrentHeights[i] = targetTotalH;
 
-        ctx.globalAlpha = (_roiHoverIdx === -1 || _roiHoverIdx === i) ? 1 : 0.4;
+        if (_roiHoverIdx === i) {
+          const cxLine = Math.round(x + barW * 0.5) + 0.5;
+          ctx.strokeStyle = pal.crosshair;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(cxLine, pad.t);
+          ctx.lineTo(cxLine, pad.t + ch);
+          ctx.stroke();
+        }
+
+        ctx.globalAlpha = (_roiHoverIdx === -1 || _roiHoverIdx === i) ? 1 : 0.36;
         if (rawTotal > 0 && totalH > 0.5) {
-          const segs = [
-            { val: Number(b.ram || 0), col: pal.ram },
-            { val: Number(b.cpu || 0), col: pal.cpu },
-            { val: Number(b.gpu || 0), col: pal.gpu },
-          ];
-          let accY = pad.t + ch;
-          for (let sIdx = 0; sIdx < segs.length; sIdx++) {
-            const seg = segs[sIdx];
-            if (seg.val <= 0) continue;
-            const sh = Math.max(1.5, (seg.val / rawTotal) * totalH);
-            accY -= sh;
-            ctx.fillStyle = seg.col;
-            ctx.fillRect(x, accY, barW, Math.max(1, sh - 0.8));
+          if (_roiLayerFilter) {
+            ctx.fillStyle = pal[_roiLayerFilter] || pal.ram;
+            ctx.fillRect(x, pad.t + ch - totalH, barW, Math.max(1.5, totalH));
+          } else {
+            const segs = [
+              { val: Number(b.ram || 0), col: pal.ram },
+              { val: Number(b.cpu || 0), col: pal.cpu },
+              { val: Number(b.gpu || 0), col: pal.gpu },
+            ];
+            let accY = pad.t + ch;
+            for (let sIdx = 0; sIdx < segs.length; sIdx++) {
+              const seg = segs[sIdx];
+              if (seg.val <= 0) continue;
+              const sh = Math.max(1.5, (seg.val / rawTotal) * totalH);
+              accY -= sh;
+              ctx.fillStyle = seg.col;
+              ctx.fillRect(x, accY, barW, Math.max(1, sh - 0.8));
+            }
           }
         } else {
           ctx.fillStyle = pal.baseline;
@@ -16002,7 +16526,7 @@
         ctx.globalAlpha = 1;
         const lbl = isRu() ? (b.labelRu || b.labelEn || '') : (b.labelEn || b.labelRu || '');
         ctx.fillStyle = _roiHoverIdx === i ? pal.tickActive : pal.tick;
-        const fontPx = lbl.length > 7 ? '8.5px' : '9.5px';
+        const fontPx = lbl.length > 7 ? '8px' : '9px';
         ctx.font = (_roiHoverIdx === i ? '700 ' : '600 ') + fontPx + ' ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'bottom';
@@ -16019,8 +16543,8 @@
         const buckets = scales && Array.isArray(scales[_roiScale]) ? scales[_roiScale] : [];
         if (!buckets.length) return;
         const rect = canvas.getBoundingClientRect();
-        const relX = ev.clientX - rect.left - 8;
-        const cw = Math.max(40, rect.width - 16);
+        const relX = ev.clientX - rect.left - 6;
+        const cw = Math.max(40, rect.width - 40);
         const idx = Math.max(0, Math.min(buckets.length - 1, Math.floor((relX / cw) * buckets.length)));
         if (idx !== _roiHoverIdx) {
           _roiHoverIdx = idx;
@@ -16039,6 +16563,21 @@
       });
     }
 
+    function formatQuotaTierDisplay(tierKey) {
+      const map = {
+        hydrogen: 'Hydrogen',
+        flash: 'Flash 3.8',
+        orchestrator: 'Orch',
+        orchestrator_neon: 'Orch · Neon',
+        orchestrator_argon: 'Orch · Argon',
+        orchestrator_carbon: 'Orch · Carbon',
+        argon: 'Argon',
+        neon: 'Neon',
+        carbon: 'Carbon',
+      };
+      return map[tierKey] || 'Hydrogen';
+    }
+
     function renderQuotaBulletMeter(roiData, quotaPacer) {
       const qb = (roiData && roiData.quotaBullet) || {};
       const qp = quotaPacer || _lastQuotaPacerSnap || {};
@@ -16048,41 +16587,78 @@
         ? Math.max(pct, Math.min(100, Math.round(Number(rawProj))))
         : pct;
       const status = qb.status || qp.status || 'calm';
-      const minsLeft = Number.isFinite(Number(qb.estimatedMinutesLeft ?? qp.estimatedMinutesLeft))
-        ? Number(qb.estimatedMinutesLeft ?? qp.estimatedMinutesLeft)
-        : 300;
       const turns5h = Math.max(0, Math.round(Number(qb.turnsLast5h ?? qp.turnsLast5h ?? qb.turnsLast60m ?? qp.turnsLast60m ?? 0)));
       const turns60m = Math.max(0, Math.round(Number(qb.turnsLast60m ?? qp.turnsLast60m ?? 0)));
-      const tierLabel = (qb.subscriptionTier || qp.subscriptionTier) === 'ultra' ? 'Ultra' : 'Pro';
+      const isUltra = (qb.subscriptionTier || qp.subscriptionTier) === 'ultra';
+      const tierLabel = isUltra ? 'Ultra' : 'Pro';
+      const defaultReserve = isUltra ? 240 : 75;
+      const safeTurns = Math.max(0, Math.round(Number(qb.safeTurnsRemaining ?? qp.safeTurnsRemaining ?? defaultReserve)));
+      const nextRec = Math.max(0, Math.round(Number(qb.nextRecoveryMinutes ?? qp.nextRecoveryMinutes ?? 0)));
+      const dominantTier = qb.dominantTier || qp.dominantTier || 'hydrogen';
 
       const wrapEl = document.getElementById('roiQuotaBullet');
       const statusEl = document.getElementById('roiQuotaStatusLabel');
       const valEl = document.getElementById('roiQuotaValueLabel');
+      const tierEl = document.getElementById('roiQuotaTierPill');
+      const turnsEl = document.getElementById('roiQuotaTurnsVal');
+      const reserveEl = document.getElementById('roiQuotaReserveVal');
+      const resetEl = document.getElementById('roiQuotaResetVal');
+      const modelEl = document.getElementById('roiQuotaModelVal');
+      const adviceEl = document.getElementById('roiQuotaAdviceText');
+      const tankEl = document.getElementById('roiQuotaTank');
       const fillEl = document.getElementById('roiQuotaFill');
       const markEl = document.getElementById('roiQuotaProjMark');
 
       if (wrapEl) {
         wrapEl.title = L(
-          'Локальная оценка темпа за 5 ч (не прямой API Google): ' + turns5h + ' ходов за 5 ч (' + turns60m + ' за час) · тариф ' + tierLabel + '. Считает реальные ходы пользователя с учётом веса модели.',
-          'Local 5h pace estimate (not Google API quota): ' + turns5h + ' turns in 5h (' + turns60m + '/h) · ' + tierLabel + ' tier. Counts real user turns weighted by model.'
+          'Локальная оценка темпа за 5 ч (не прямой счётчик API Google): ' + turns5h + ' ходов за 5 ч (' + turns60m + ' за час) · тариф ' + tierLabel + '.',
+          'Local 5h pace estimate (not Google API quota): ' + turns5h + ' turns in 5h (' + turns60m + '/h) · ' + tierLabel + ' tier.'
         );
       }
       if (statusEl) {
-        const stLabel = status === 'critical'
-          ? L('Критично', 'Critical')
-          : (status === 'elevated' ? L('Повышен', 'Elevated') : L('Спокойно', 'Calm'));
-        statusEl.textContent = L('Окно квоты (5 ч) · ', 'Quota window (5h) · ') + stLabel;
+        statusEl.textContent = L('Резервуар квоты', 'Quota Reservoir');
       }
       if (valEl) {
-        if (turns5h === 0 && pct === 0) {
-          valEl.textContent = '0% · ' + L('0 ходов за 5 ч', '0 turns / 5h');
-        } else {
-          const etaH = Math.floor(minsLeft / 60);
-          const etaM = minsLeft % 60;
-          const etaStr = minsLeft >= 300
-            ? L('>5ч', '>5h')
-            : (etaH > 0 ? ('~' + etaH + L('ч ', 'h ') + etaM + L('м', 'm')) : ('~' + etaM + L('м', 'm')));
-          valEl.textContent = pct + '% · ' + L('+1ч: ', '+1h: ') + proj + '% · ' + etaStr;
+        valEl.textContent = pct + '%';
+        valEl.classList.toggle('is-elevated', status === 'elevated');
+        valEl.classList.toggle('is-critical', status === 'critical');
+      }
+      if (tierEl) {
+        tierEl.textContent = tierLabel;
+      }
+      if (turnsEl) {
+        turnsEl.textContent = turns5h + ' / ' + turns60m;
+      }
+      if (reserveEl) {
+        reserveEl.textContent = '~' + safeTurns + ' Hyd';
+      }
+      if (resetEl) {
+        resetEl.textContent = turns5h === 0
+          ? L('свободно', 'clear')
+          : ('~' + nextRec + L(' мин', 'm'));
+      }
+      if (modelEl) {
+        modelEl.textContent = turns5h === 0
+          ? L('Ожидание', 'Idle')
+          : formatQuotaTierDisplay(dominantTier);
+      }
+      if (adviceEl) {
+        const recTxt = isRu()
+          ? (qb.recommendationRu || qp.recommendationRu || '')
+          : (qb.recommendationEn || qp.recommendationEn || '');
+        adviceEl.textContent = turns5h === 0
+          ? L('За последние 5 ч обращений не было — окно свободно.', 'No turns in the last 5h — window is clear.')
+          : (recTxt || L('Темп квоты в норме.', 'Quota burn rate is normal.'));
+      }
+      if (tankEl) {
+        const segs = tankEl.querySelectorAll('.stats-b3-seg');
+        const filledCount = Math.round((pct / 100) * segs.length);
+        for (let i = 0; i < segs.length; i++) {
+          const seg = segs[i];
+          const isOn = i < filledCount;
+          seg.classList.toggle('is-on-calm', isOn && i < 9);
+          seg.classList.toggle('is-on-warn', isOn && i >= 9 && i < 16);
+          seg.classList.toggle('is-on-crit', isOn && i >= 16);
         }
       }
       if (fillEl) {
@@ -24404,9 +24980,9 @@
           const st = quotaPacer.status || 'calm';
           const pct = Number(quotaPacer.utilizationPct || 0);
           const lbl = st === 'critical'
-            ? L('Квота: высокий расход', 'Quota: high burn')
-            : (st === 'elevated' ? L('Квота: повышенный', 'Quota: elevated') : L('Квота: спокойно', 'Quota: calm'));
-          badge.textContent = lbl + (pct > 0 ? (' · ' + pct + '%') : '');
+            ? L('Критично', 'Critical')
+            : (st === 'elevated' ? L('Повышен', 'Elevated') : L('Спокойно', 'Calm'));
+          badge.textContent = lbl;
           badge.className = 'swarm-pill ' + (st === 'critical' ? 'warn' : st === 'elevated' ? 'active' : 'idle');
           const recTxt = pickText(quotaPacer, 'recommendationRu', 'recommendationEn', '');
           const t5h = Number(quotaPacer.turnsLast5h ?? quotaPacer.turnsLast60m ?? 0);
@@ -24642,6 +25218,7 @@
         case 'applySetupDoctorItem': applySetupDoctorItem(arg); break;
         case 'runHealthDoctorFix': runHealthDoctorFix(arg); break;
         case 'setRoiTimelineScale': setRoiTimelineScale(arg); break;
+        case 'toggleRoiLayerFilter': toggleRoiLayerFilter(arg); break;
         case 'toggleSkillRegistryDrawer': toggleSkillRegistryDrawer(); break;
         case 'searchExternalSkills': searchExternalSkills(); break;
         case 'importExternalSkill': importExternalSkill(actionEl.getAttribute('data-source') || arg, actionEl.getAttribute('data-slug') || ''); break;

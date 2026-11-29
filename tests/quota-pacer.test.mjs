@@ -88,6 +88,8 @@ test('Must-have 3: computeQuotaBurnForecast elevated status, RU/EN recommendatio
   assert.equal(emptyForecast.status, 'calm');
   assert.equal(emptyForecast.projectedPct, 0);
   assert.equal(emptyForecast.estimatedMinutesLeft, 300);
+  assert.equal(emptyForecast.nextRecoveryMinutes, 0);
+  assert.equal(emptyForecast.safeTurnsRemaining, 75);
   assert.equal(emptyForecast.dominantTier, 'hydrogen');
   assert.match(emptyForecast.recommendationEn, /calm/i);
 
@@ -98,6 +100,8 @@ test('Must-have 3: computeQuotaBurnForecast elevated status, RU/EN recommendatio
   }));
   const elevatedPro = computeQuotaBurnForecast(elevatedSamples, { subscriptionTier: 'pro', nowMs });
   assert.equal(elevatedPro.status, 'elevated');
+  assert.equal(elevatedPro.nextRecoveryMinutes, 255);
+  assert.equal(elevatedPro.safeTurnsRemaining, 39);
   assert.match(elevatedPro.recommendationRu, /Повышенный темп/i);
   assert.match(elevatedPro.recommendationEn, /Elevated burn rate/i);
 

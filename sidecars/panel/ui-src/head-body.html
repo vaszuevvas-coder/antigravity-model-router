@@ -643,79 +643,151 @@
         </div>
       </section>
 
-      <!-- 3. СТАТИСТИКА: ЭКОНОМИЯ ТОКЕНОВ И ОКНО КВОТЫ -->
+      <!-- 3. СТАТИСТИКА: ЭКОНОМИЯ ТОКЕНОВ И ОКНО КВОТЫ (B3 · РЕЗЕРВУАР) -->
       <section class="lg-card" id="swarmTelemetryCard" data-tab-panel="economy">
         <div class="lg-card-head">
-          <span class="lg-card-title" title="Что делает: показывает реальную экономию токенов локальными слоями расширения (RAM, CPU, GPU) и локальную оценку 5-часового темпа квоты.
+          <span class="lg-card-title" title="Что делает: показывает реальную экономию токенов локальными слоями расширения (RAM, CPU, GPU) и прозрачное 5-часовое окно квоты.
 Зачем: помогает видеть окупаемость локального движка без примеси встроенного кэша Google и вовремя контролировать темп квоты.">Экономия токенов и окно квоты</span>
         </div>
 
-            <div class="telemetry-grid single-cell">
-              <div class="metric-cell" title="Суммарное количество облачных токенов, сэкономленных локальными слоями расширения (RAM + CPU + GPU)">
-                <div class="metric-label">Сэкономлено всего</div>
-                <div class="metric-val highlight" id="metricTotalSaved">~0 ток.</div>
+        <div class="stats-b3-grid">
+          <!-- Левый модуль: локальная экономия по слоям + точечный график -->
+          <div class="stats-b3-card stats-b3-savings">
+            <div class="stats-b3-head">
+              <div class="stats-b3-head-main">
+                <div class="stats-b3-eyebrow" id="allChatsSummaryLabel" title="Показывает состояние переключения между чатами и готовность авто-переноса цели/контекста в свежий чат при переполнении">Текущий чат: ожидание первого хода</div>
+                <div class="stats-b3-total" id="metricTotalSaved" title="Суммарное количество облачных токенов, сэкономленных локальными слоями расширения (RAM + CPU + GPU)">~0 ток.</div>
+              </div>
+              <div class="roi-scale-seg" id="roiScaleGroup" role="group" aria-label="Масштаб графика экономии">
+                <button type="button" class="roi-scale-btn active" data-scale="day" data-action="setRoiTimelineScale" data-arg="day" title="Показать динамику за 24 часа (по 3 часа)">День</button>
+                <button type="button" class="roi-scale-btn" data-scale="week" data-action="setRoiTimelineScale" data-arg="week" title="Показать динамику по дням за последние 7 суток">7 дн.</button>
+                <button type="button" class="roi-scale-btn" data-scale="month" data-action="setRoiTimelineScale" data-arg="month" title="Показать динамику по неделям с точными датами за 28 дней">4 нед.</button>
               </div>
             </div>
 
-            <div class="saved-breakdown-grid" id="metricSavedBreakdownGrid">
-              <div class="saved-breakdown-pill" title="Экономия за счёт срезов и поиска в In-RAM">
-                <div class="saved-breakdown-lbl">RAM</div>
+            <div class="saved-breakdown-grid stats-b3-layers" id="metricSavedBreakdownGrid">
+              <button type="button" class="stats-b3-layer-btn is-ram" data-layer="ram" data-action="toggleRoiLayerFilter" data-arg="ram" title="Экономия за счёт срезов и поиска в In-RAM. Нажмите, чтобы изолировать слой на графике">
+                <div class="stats-b3-layer-top">
+                  <span class="saved-breakdown-lbl">RAM</span>
+                  <span class="stats-b3-layer-pct" id="metricSavedRamPct">0%</span>
+                </div>
                 <div class="saved-breakdown-num" id="metricSavedRamVal">0</div>
-              </div>
-              <div class="saved-breakdown-pill" title="Экономия за счёт сжатия логов Drain3, TOON и дельт на CPU">
-                <div class="saved-breakdown-lbl">CPU</div>
+                <div class="stats-b3-layer-bar"><span id="metricSavedRamBar" style="width: 0%;"></span></div>
+              </button>
+              <button type="button" class="stats-b3-layer-btn is-cpu" data-layer="cpu" data-action="toggleRoiLayerFilter" data-arg="cpu" title="Экономия за счёт сжатия логов Drain3, TOON и дельт на CPU. Нажмите, чтобы изолировать слой на графике">
+                <div class="stats-b3-layer-top">
+                  <span class="saved-breakdown-lbl">CPU</span>
+                  <span class="stats-b3-layer-pct" id="metricSavedCpuPct">0%</span>
+                </div>
                 <div class="saved-breakdown-num" id="metricSavedCpuVal">0</div>
-              </div>
-              <div class="saved-breakdown-pill" title="Экономия за счёт локальной GPU-дистилляции Ollama">
-                <div class="saved-breakdown-lbl">GPU</div>
+                <div class="stats-b3-layer-bar"><span id="metricSavedCpuBar" style="width: 0%;"></span></div>
+              </button>
+              <button type="button" class="stats-b3-layer-btn is-gpu" data-layer="gpu" data-action="toggleRoiLayerFilter" data-arg="gpu" title="Экономия за счёт локальной GPU-дистилляции Ollama. Нажмите, чтобы изолировать слой на графике">
+                <div class="stats-b3-layer-top">
+                  <span class="saved-breakdown-lbl">GPU</span>
+                  <span class="stats-b3-layer-pct" id="metricSavedGpuPct">0%</span>
+                </div>
                 <div class="saved-breakdown-num" id="metricSavedGpuVal">0</div>
-              </div>
+                <div class="stats-b3-layer-bar"><span id="metricSavedGpuBar" style="width: 0%;"></span></div>
+              </button>
             </div>
 
-            <div class="roi-timeline-box" id="roiTimelineBox">
-              <div class="roi-timeline-head">
-                <span class="roi-timeline-title" title="Показывает вклад каждого локального слоя расширения (RAM, CPU, GPU) в экономию токенов за выбранный период">Экономия токенов · Слои</span>
-                <div class="roi-scale-seg" id="roiScaleGroup" role="group" aria-label="Масштаб графика экономии">
-                  <button type="button" class="roi-scale-btn active" data-scale="day" data-action="setRoiTimelineScale" data-arg="day" title="Показать динамику за 24 часа (по 3 часа)">День</button>
-                  <button type="button" class="roi-scale-btn" data-scale="week" data-action="setRoiTimelineScale" data-arg="week" title="Показать динамику по дням за последние 7 суток">7 дн.</button>
-                  <button type="button" class="roi-scale-btn" data-scale="month" data-action="setRoiTimelineScale" data-arg="month" title="Показать динамику по неделям с точными датами за 28 дней">4 нед.</button>
-                </div>
-              </div>
+            <div class="roi-timeline-box stats-b3-chart-box" id="roiTimelineBox">
               <div class="roi-canvas-stage">
-                <canvas id="roiTimelineCanvas" height="104" role="img" aria-label="График экономии токенов по слоям"></canvas>
+                <canvas id="roiTimelineCanvas" height="114" role="img" aria-label="График экономии токенов по слоям"></canvas>
               </div>
-              <div class="roi-hover-bar" id="roiHoverReadout" aria-live="polite">Наведите на столбец для детализации по слоям</div>
-              <div class="roi-quota-bullet" id="roiQuotaBullet" title="Что делает: локально считает ваши реальные ходы и их вес по моделям за последние 5 часов (это локальная оценка темпа, не прямой счётчик API Google).
-Зачем: заранее предупреждает, если темп тяжёлых моделей слишком высок и стоит переключиться на Hydrogen / Orchestrator.">
-                <div class="roi-bullet-head">
-                  <span id="roiQuotaStatusLabel">Окно квоты (5 ч) · Спокойно</span>
-                  <span class="roi-bullet-val" id="roiQuotaValueLabel">0% · 0 ходов</span>
-                </div>
-                <div class="roi-bullet-track" aria-hidden="true">
-                  <div class="roi-bullet-zone-warn"></div>
-                  <div class="roi-bullet-zone-crit"></div>
-                  <div class="roi-bullet-fill" id="roiQuotaFill" style="width: 0%;"></div>
-                  <div class="roi-bullet-mark" id="roiQuotaProjMark" style="left: 0%; display: none;"></div>
-                </div>
-              </div>
+              <div class="roi-hover-bar" id="roiHoverReadout" aria-live="polite">Клик по RAM/CPU/GPU фильтрует график · наведение даёт срез</div>
               <div class="roi-legend-row" id="roiLegendRow">
                 <span><i class="roi-legend-dot is-ram"></i>RAM</span>
                 <span><i class="roi-legend-dot is-cpu"></i>CPU</span>
                 <span><i class="roi-legend-dot is-gpu"></i>GPU</span>
               </div>
             </div>
+          </div>
 
-            <div class="sunken-box" style="margin-top: 8px;">
-              <div style="display: flex; align-items: center; justify-content: space-between; font-size: 11px; gap: 8px; flex-wrap: wrap;">
-                <span id="allChatsSummaryLabel" style="color: var(--text-main);" title="Показывает состояние переключения между чатами и готовность авто-переноса цели/контекста в свежий чат при переполнении">Текущий чат: ожидание первого хода · Авто-перенос контекста в новый чат активен</span>
-                <span class="swarm-pill idle" id="quotaPacerBadge" title="Скорость расхода квоты за 30/60 мин (Quota Burn-Rate Pacer)">Квота: спокойно</span>
+          <!-- Правый модуль: вертикальный 20-сегментный резервуар квоты -->
+          <div class="stats-b3-card stats-b3-quota" id="roiQuotaBullet" title="Что делает: локально считает ваши реальные ходы и их вес по моделям за последние 5 часов (это локальная оценка темпа, не прямой счётчик API Google).
+Зачем: заранее показывает загрузку окна, запас ходов Hydrogen и через сколько минут начнёт освобождаться окно.">
+            <div class="stats-b3-quota-head">
+              <span class="roi-timeline-title" id="roiQuotaStatusLabel">Резервуар квоты</span>
+              <span class="swarm-pill idle" id="quotaPacerBadge" title="Статус скорости расхода квоты (Quota Burn-Rate Pacer)">Спокойно</span>
+            </div>
+
+            <div class="stats-b3-quota-body">
+              <div class="stats-b3-tank-wrap" aria-hidden="true">
+                <div class="stats-b3-tank" id="roiQuotaTank">
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg is-warn-line"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg is-crit-line"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                  <div class="stats-b3-seg"></div>
+                </div>
+                <div class="stats-b3-tank-scale">
+                  <span>100%</span>
+                  <span class="is-crit">80%</span>
+                  <span class="is-warn">45%</span>
+                  <span>0%</span>
+                </div>
               </div>
-              <div id="comboFailoverRow" style="display: flex; align-items: center; justify-content: space-between; font-size: 10.5px; gap: 6px; flex-wrap: wrap; margin-top: 5px; color: var(--text-sub);">
+
+              <div class="stats-b3-spec">
+                <div class="stats-b3-pct-row">
+                  <span class="stats-b3-pct" id="roiQuotaValueLabel">0%</span>
+                  <span class="stats-b3-tier-pill" id="roiQuotaTierPill">Pro</span>
+                </div>
+                <div class="stats-b3-spec-list">
+                  <div class="stats-b3-spec-row">
+                    <span class="stats-b3-spec-k">Ходы 5ч/1ч</span>
+                    <span class="stats-b3-spec-v" id="roiQuotaTurnsVal">0 / 0</span>
+                  </div>
+                  <div class="stats-b3-spec-row">
+                    <span class="stats-b3-spec-k">Запас</span>
+                    <span class="stats-b3-spec-v is-accent" id="roiQuotaReserveVal">~0 Hyd</span>
+                  </div>
+                  <div class="stats-b3-spec-row">
+                    <span class="stats-b3-spec-k">Сброс окна</span>
+                    <span class="stats-b3-spec-v" id="roiQuotaResetVal">свободно</span>
+                  </div>
+                  <div class="stats-b3-spec-row">
+                    <span class="stats-b3-spec-k">Модель</span>
+                    <span class="stats-b3-spec-v" id="roiQuotaModelVal">Hydrogen</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="roi-bullet-track stats-b3-compat-track" aria-hidden="true">
+              <div class="roi-bullet-zone-warn"></div>
+              <div class="roi-bullet-zone-crit"></div>
+              <div class="roi-bullet-fill" id="roiQuotaFill" style="width: 0%;"></div>
+              <div class="roi-bullet-mark" id="roiQuotaProjMark" style="left: 0%; display: none;"></div>
+            </div>
+
+            <div class="stats-b3-quota-foot">
+              <div class="stats-b3-advice" id="roiQuotaAdviceText">За последние 5 ч обращений не было — окно свободно.</div>
+              <div id="comboFailoverRow" class="stats-b3-combo-row">
                 <span id="comboFailoverText" title="Что делает: при ошибке 429 или перегрузке одной модели автоматически переключает резервную модель из цепочки (Combo Failover).
 Зачем: работа не останавливается из-за временного лимита.">Маршрут страховки (Combo): готов</span>
                 <button type="button" class="win-btn" id="btnResetComboCooldowns" style="padding: 1px 6px; font-size: 10px; display: none;" data-action="resetComboCooldowns" title="Сбросить временные паузы (cooldown) моделей после ошибок 429">Сбросить паузы</button>
               </div>
             </div>
+          </div>
+        </div>
       </section>
 
       <!-- 4. ПК: РЕСУРСЫ GPU, CPU И ПАМЯТЬ IN-RAM -->

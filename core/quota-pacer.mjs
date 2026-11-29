@@ -222,12 +222,14 @@ export function computeQuotaBurnForecast(eventsOrSamples = null, state = {}) {
   let weight30m = 0;
   let weight60m = 0;
   let weight5h = 0;
+  let oldestSampleTs = Infinity;
   const tierCounts = new Map();
 
   for (const raw of samples) {
     if (!raw || typeof raw !== 'object') continue;
     const ts = Number(raw.ts || 0);
     if (!Number.isFinite(ts) || ts < win5hStart || ts > nowMs + 60_000) continue;
+    if (ts < oldestSampleTs) oldestSampleTs = ts;
     const rawRef = raw.tier || raw.modelTier || raw.modelName || 'hydrogen';
     const tierKey = normalizeTierKey(rawRef);
     const thinkingKey = normalizeThinkingKey(raw.thinkingLevel, raw.modelName || '');
@@ -273,6 +275,11 @@ export function computeQuotaBurnForecast(eventsOrSamples = null, state = {}) {
   }
 
   const remaining5hBudget = Math.max(0, window5hCeiling - weight5h);
+  const nextRecoveryMinutes = turnsLast5h > 0 && Number.isFinite(oldestSampleTs)
+    ? Math.max(1, Math.min(300, Math.ceil((oldestSampleTs + QUOTA_WINDOW_MS - nowMs) / 60_000)))
+    : 0;
+  const safeTurnsRemaining = Math.max(0, Math.floor(remaining5hBudget / TIER_WEIGHTS.hydrogen));
+  const remainingWeight = Number(remaining5hBudget.toFixed(1));
   const estimatedMinutesLeft = burnRatePerHour > 0
     ? Math.max(5, Math.min(300, Math.round((remaining5hBudget / burnRatePerHour) * 60)))
     : 300;
@@ -308,6 +315,9 @@ export function computeQuotaBurnForecast(eventsOrSamples = null, state = {}) {
     utilizationPct,
     projectedPct,
     estimatedMinutesLeft,
+    nextRecoveryMinutes,
+    safeTurnsRemaining,
+    remainingWeight,
     dominantTier,
     subscriptionTier: isUltra ? 'ultra' : 'pro',
     recommendationRu,

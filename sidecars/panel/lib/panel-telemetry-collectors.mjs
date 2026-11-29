@@ -2463,11 +2463,17 @@ export function collectRoiTimeline(options = {}) {
       projectedPct,
       status: qp.status || 'calm',
       estimatedMinutesLeft: (qp.estimatedMinutesLeft !== null && qp.estimatedMinutesLeft !== undefined && qp.estimatedMinutesLeft !== '' && Number.isFinite(Number(qp.estimatedMinutesLeft))) ? Number(qp.estimatedMinutesLeft) : 300,
+      nextRecoveryMinutes: toFiniteNonNeg(qp.nextRecoveryMinutes, 0),
+      safeTurnsRemaining: toFiniteNonNeg(qp.safeTurnsRemaining, 0),
+      weight5h: toFiniteNonNeg(qp.weight5h, 0),
       turnsLast60m: toFiniteNonNeg(qp.turnsLast60m, 0),
       turnsLast5h: toFiniteNonNeg(qp.turnsLast5h ?? qp.turnsLast60m, 0),
       windowHours: toFiniteNonNeg(qp.windowHours, 5) || 5,
       window5hCeiling: toFiniteNonNeg(qp.window5hCeiling, 0),
       subscriptionTier: qp.subscriptionTier || '',
+      dominantTier: typeof qp.dominantTier === 'string' ? qp.dominantTier : 'hydrogen',
+      recommendationRu: typeof qp.recommendationRu === 'string' ? qp.recommendationRu : '',
+      recommendationEn: typeof qp.recommendationEn === 'string' ? qp.recommendationEn : '',
     },
   };
 }
