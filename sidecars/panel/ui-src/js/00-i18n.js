@@ -719,6 +719,8 @@
       'Защита правок': 'Edit Safety',
       'Язык и профиль': 'Language & Profile',
       'Язык интерфейса': 'Interface language',
+      'Лимит': 'Limit',
+      'Потоки': 'Threads',
       'Резервная копия': 'Backup'
     };
 
@@ -1017,6 +1019,20 @@
       'Общий переключатель связки RAM + GPU: ставит на паузу или восстанавливает активные модули': 'Master RAM + GPU switch: pauses or restores active local acceleration modules',
       'Кликните, чтобы включить или выключить быстрый кэш кода в оперативной памяти (RAM)': 'Click to toggle fast In-RAM code cache',
       'Кликните, чтобы включить или выключить локальную видеомодель GPU (Ollama)': 'Click to toggle local GPU model (Ollama)',
+      'Что делает: управляет локальным ускорением на вашем ПК — кэшем файлов в RAM, видеомоделями Ollama (GPU) и пулом потоков CPU. Зачем: переносит поиск, сжатие логов и первичный аудит на ваше железо с нулевой тратой облачных токенов.': 'What it does: manages local PC acceleration — In-RAM file cache, Ollama GPU models, and CPU worker pool.\nWhy: offloads search, log distillation, and pre-audit to your hardware at zero cloud token cost.',
+      'Сводный статус буфера In-RAM и локальной видеомодели': 'Combined status of In-RAM cache and local GPU model',
+      'Память In-RAM: держит разобранные файлы, AST-карту и зависимости проекта в ОЗУ для срезов <1 мс.': 'In-RAM Memory: keeps parsed files, AST map, and project dependencies in RAM for <1 ms slices.',
+      'Включить или выключить быстрый кэш проекта в оперативной памяти (In-RAM)': 'Enable or disable fast In-RAM project cache',
+      'Включить In-RAM кэш': 'Enable In-RAM cache',
+      'Видеомодель GPU (Ollama): локальное сжатие логов, поиск по смыслу и ревью диффов без расхода облачной квоты.': 'GPU Model (Ollama): local log distillation, semantic search, and diff review at zero cloud quota.',
+      'Включить или выключить локального GPU-помощника (Ollama)': 'Enable or disable local GPU assistant (Ollama)',
+      'Включить GPU-помощник': 'Enable GPU assistant',
+      'Потоки CPU: пул фоновых воркеров для индекса триграмм BM25F, ранжирования поиска и микро-тестов.': 'CPU Threads: background worker pool for BM25F trigram indexing, search reranking, and micro-tests.',
+      'Включить или выключить многопоточный пул CPU (разбор AST, чанки, поиск)': 'Enable or disable multi-core CPU worker pool (AST parsing, chunking, search)',
+      'Включить пул потоков CPU': 'Enable CPU thread pool',
+      'Сколько оперативной памяти выделить под быстрый кэш файлов и индекс проекта (ramMaxBudgetMb)': 'How much system RAM to allocate for the fast file cache and project index (ramMaxBudgetMb)',
+      'Сколько видеопамяти (VRAM) разрешено занимать локальным моделям Ollama, чтобы не мешать ОС, играм и рендеру': 'Maximum GPU VRAM local Ollama models may occupy so OS, games, and rendering stay responsive',
+      'Сколько рабочих потоков выделить пулу процессора для параллельного разбора AST, чанков и проверок (cpuMaxThreads)': 'How many worker threads to allocate to the CPU pool for parallel AST parsing, chunking, and checks (cpuMaxThreads)',
       'Лимит оперативной памяти In-RAM': 'In-RAM cache budget limit',
       'Лимит видеопамяти GPU (VRAM)': 'GPU video memory limit (VRAM)',
       'Лимит потоков процессора (CPU-пул)': 'CPU worker pool thread limit',
@@ -1368,7 +1384,9 @@
 
     let _lastAppliedUiLang = '';
     const I18N_DYNAMIC_NODE_IDS = new Set([
-      'hwLiveOpticalGrid',
+      'ramUnitStateBadge',
+      'gpuUnitStateBadge',
+      'cpuUnitStateBadge',
       'ramUnitMetricVal',
       'ramUnitCapPct',
       'ramUnitOpText',
@@ -1379,6 +1397,12 @@
       'cpuUnitMetricVal',
       'cpuUnitCapPct',
       'cpuUnitOpText',
+      'btn-ramBudgetMain',
+      'btn-gpuVramCap',
+      'btn-cpuThreadsCap',
+      'sel-ramBudgetMain',
+      'sel-gpuVramCap',
+      'sel-cpuThreadsCap',
       'ramCacheSubLine',
       'gpuRamSectionLegend',
       'sentinelLiveBadge',
@@ -1410,7 +1434,7 @@
       if (node.nodeType !== 1) return;
       const tag = (node.tagName || '').toUpperCase();
       if (tag === 'SCRIPT' || tag === 'STYLE') return;
-      if ((node.id && I18N_DYNAMIC_NODE_IDS.has(node.id)) || (typeof node.getAttribute === 'function' && node.getAttribute('data-i18n-dynamic') === '1')) {
+      if (typeof node.getAttribute === 'function' && node.getAttribute('data-i18n-dynamic') === '1') {
         return;
       }
 
@@ -1458,6 +1482,10 @@
             }
           }
         }
+      }
+
+      if (node.id && I18N_DYNAMIC_NODE_IDS.has(node.id)) {
+        return;
       }
 
       const kids = node.childNodes;
@@ -1540,12 +1568,15 @@
       if (typeof renderLocalRagMessages === 'function') {
         renderLocalRagMessages();
       }
+      if (typeof syncLocalRagMetaHeader === 'function') {
+        syncLocalRagMetaHeader();
+      }
       if (typeof updateComposerEngineBadge === 'function') {
         updateComposerEngineBadge('', typeof _smartGhostText !== 'undefined' && _smartGhostText
           ? L('RAM · <5 мс', 'RAM · <5 ms')
           : L('RAM + GPU · 0 тк', 'RAM + GPU · 0 tok'));
       }
-      if (typeof flashComposerStatus === 'function' && (typeof _smartComposerStatusTimer === 'undefined' || !_smartComposerStatusTimer)) {
+      if (typeof flashComposerStatus === 'function' && !(typeof _localRagBusy !== 'undefined' && _localRagBusy)) {
         flashComposerStatus('', '');
       }
       if (typeof syncSmartSendButtonLabel === 'function') {

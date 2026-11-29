@@ -346,16 +346,35 @@
 
     const _localRagHistory = [];
     let _localRagBusy = false;
+    let _localRagLastHeaderMeta = null;
+
+    function syncLocalRagMetaHeader() {
+      const labelEl = document.getElementById('localRagMetaLabel');
+      if (!labelEl) return;
+      if (_localRagLastHeaderMeta && _localRagHistory.length > 0) {
+        const mName = _localRagLastHeaderMeta.model || 'GPU';
+        const ctxStr = _localRagLastHeaderMeta.numCtxUsed ? (' · ctx ' + _localRagLastHeaderMeta.numCtxUsed) : '';
+        labelEl.textContent = mName + ctxStr + L(' · 0 тк облака', ' · 0 cloud tok');
+      } else {
+        labelEl.textContent = L('Локальный RAG-диалог · 0 тк', 'Local RAG Chat · 0 tok');
+      }
+    }
 
     function formatSafeLocalRagMarkdown(rawText) {
-      let safe = escapeHtml(String(rawText || ''));
+      const cleanRaw = String(rawText || '').replace(/\u0000/g, '').replace(/\r\n?/g, '\n');
+      let safe = escapeHtml(cleanRaw);
       const codeBlocks = [];
-      safe = safe.replace(/```[^\n]*\n([\s\S]*?)```/g, function (_m, inner) {
+      const inlineCodes = [];
+      safe = safe.replace(/```(?:[^\n`]*\n)?([\s\S]*?)```/g, function (_m, inner) {
         const idx = codeBlocks.length;
         codeBlocks.push('<pre class="rag-code-block"><code>' + inner.replace(/\n$/, '') + '</code></pre>');
         return '\x00CB' + idx + '\x00';
       });
-      safe = safe.replace(/`([^`\n]+)`/g, '<code class="rag-inline-code">$1</code>');
+      safe = safe.replace(/`([^`\n]+)`/g, function (_m, inner) {
+        const idx = inlineCodes.length;
+        inlineCodes.push('<code class="rag-inline-code">' + inner + '</code>');
+        return '\x00IC' + idx + '\x00';
+      });
       safe = safe.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
       safe = safe
         .split('\n')
@@ -369,6 +388,9 @@
           return ln;
         })
         .join('\n');
+      for (let i = 0; i < inlineCodes.length; i++) {
+        safe = safe.replace('\x00IC' + i + '\x00', function () { return inlineCodes[i]; });
+      }
       for (let i = 0; i < codeBlocks.length; i++) {
         safe = safe.replace('\x00CB' + i + '\x00', function () { return codeBlocks[i]; });
       }
@@ -398,15 +420,24 @@
           ? L('Вы', 'You')
           : (msg.error ? L('! Локальная модель', '! Local model') : ((msg.model || 'GPU') + L(' · 0 тк', ' · 0 tok')));
         head.appendChild(roleSpan);
-        let displayMetaText = msg.metaText || '';
-        if (!displayMetaText && msg.grounding && typeof msg.grounding === 'object') {
-          if (msg.grounding.grounded === false) {
-            displayMetaText = L('! Есть неподтверждённые имена', '! Contains unverified symbols');
-          } else {
-            const vf = Array.isArray(msg.grounding.verifiedFiles) ? msg.grounding.verifiedFiles.length : 0;
-            const vs = Array.isArray(msg.grounding.verifiedSymbols) ? msg.grounding.verifiedSymbols.length : 0;
-            displayMetaText = (vf + vs) > 0 ? ('✓ AST · ' + (vf + vs)) : L('✓ Проверено в RAM', '✓ Verified in RAM');
+        const hasStructuredMeta = Boolean(msg.grounding || msg.contextTokensEst || msg.latencyMs);
+        let displayMetaText = '';
+        if (hasStructuredMeta) {
+          let gBadge = '';
+          if (msg.grounding && typeof msg.grounding === 'object') {
+            if (msg.grounding.grounded === false) {
+              gBadge = L('! Есть неподтверждённые имена', '! Contains unverified symbols');
+            } else {
+              const vf = Array.isArray(msg.grounding.verifiedFiles) ? msg.grounding.verifiedFiles.length : 0;
+              const vs = Array.isArray(msg.grounding.verifiedSymbols) ? msg.grounding.verifiedSymbols.length : 0;
+              gBadge = (vf + vs) > 0 ? ('✓ AST · ' + (vf + vs)) : L('✓ Проверено в RAM', '✓ Verified in RAM');
+            }
           }
+          const tokStr = msg.contextTokensEst ? (msg.contextTokensEst + L(' тк окна', ' ctx tok')) : '';
+          const msStr = msg.latencyMs ? (Math.round(Number(msg.latencyMs) / 100) / 10 + L(' с', ' s')) : '';
+          displayMetaText = [gBadge, tokStr, msStr].filter(Boolean).join(' · ');
+        } else if (msg.metaText) {
+          displayMetaText = msg.metaText;
         }
         if (displayMetaText) {
           const metaSpan = document.createElement('span');
@@ -457,6 +488,7 @@
 
     let _localRagEpoch = 0;
     let _localRagAbortCtrl = null;
+    let _localRagActiveReqId = '';
 
     function insertRagSourceRef(refText) {
       const inputEl = document.getElementById('smartComposerInput');
@@ -482,11 +514,25 @@
 
     function clearLocalRagChat() {
       if (typeof _localRagEpoch === 'number') _localRagEpoch += 1;
+      const activeReqId = typeof _localRagActiveReqId === 'string' ? _localRagActiveReqId : '';
+      _localRagActiveReqId = '';
       if (typeof _localRagAbortCtrl !== 'undefined' && _localRagAbortCtrl) {
         try { _localRagAbortCtrl.abort(); } catch {}
         _localRagAbortCtrl = null;
       }
+      if (activeReqId && typeof panelFetch === 'function') {
+        try {
+          void Promise.resolve(panelFetch('/api/local-chat/abort', {
+            method: 'POST',
+            body: JSON.stringify({ requestId: activeReqId }),
+          })).catch(function () {});
+        } catch {}
+      }
+      if (typeof cancelPendingComposerAuxOps === 'function') {
+        cancelPendingComposerAuxOps();
+      }
       if (typeof _localRagBusy === 'boolean') _localRagBusy = false;
+      if (typeof _localRagLastHeaderMeta !== 'undefined') _localRagLastHeaderMeta = null;
       const btnEl = document.getElementById('btnAskLocalRag');
       if (btnEl) {
         btnEl.disabled = false;
@@ -495,6 +541,8 @@
       _localRagHistory.length = 0;
       const labelEl = document.getElementById('localRagMetaLabel');
       if (labelEl) labelEl.textContent = L('Локальный RAG-диалог · 0 тк', 'Local RAG Chat · 0 tok');
+      updateComposerEngineBadge('', L('RAM + GPU · 0 тк', 'RAM + GPU · 0 tok'));
+      flashComposerStatus('', '');
       renderLocalRagMessages();
     }
 
@@ -509,8 +557,12 @@
         if (inputEl) inputEl.focus();
         return;
       }
+      if (text.length > 12000) {
+        flashComposerStatus(L('Слишком длинный запрос для локального RAG (макс. 12 000 символов)', 'Prompt too long for Local RAG (max 12,000 chars)'), 'warn', 4200);
+        if (inputEl) inputEl.focus();
+        return;
+      }
 
-      if (typeof cancelComposerAtSuggest === 'function') cancelComposerAtSuggest(true);
       if (typeof cancelComposerAtSuggest === 'function') cancelComposerAtSuggest(true);
       cancelSmartComposerPendingRequests();
       _smartReqSeq += 1;
@@ -534,6 +586,8 @@
       renderLocalRagMessages();
 
       const ragEpoch = typeof _localRagEpoch === 'number' ? _localRagEpoch : 0;
+      const reqId = 'lc-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+      _localRagActiveReqId = reqId;
       const ragAbortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
       if (typeof _localRagAbortCtrl !== 'undefined') _localRagAbortCtrl = ragAbortCtrl;
       _localRagBusy = true;
@@ -546,7 +600,7 @@
       try {
         const fetchOpts = {
           method: 'POST',
-          body: JSON.stringify({ message: text, messages: priorTurns }),
+          body: JSON.stringify({ message: text, messages: priorTurns, requestId: reqId }),
         };
         if (ragAbortCtrl) fetchOpts.signal = ragAbortCtrl.signal;
         const res = await panelFetch('/api/local-chat', fetchOpts);
@@ -554,8 +608,11 @@
         const data = res ? await res.json() : null;
         if (typeof _localRagEpoch === 'number' && ragEpoch !== _localRagEpoch) return;
         if (data && data.ok && data.answer) {
-          const tokText = data.contextTokensEst ? (data.contextTokensEst + L(' тк окна', ' ctx tok')) : '';
-          const msText = data.latencyMs ? (Math.round(Number(data.latencyMs) / 100) / 10 + L(' с', ' s')) : '';
+          const tokNum = Number(data.contextTokensEst || 0);
+          const msNum = Number(data.latencyMs || 0);
+          const numCtx = Number(data.numCtxUsed || 0);
+          const tokText = tokNum ? (tokNum + L(' тк окна', ' ctx tok')) : '';
+          const msText = msNum ? (Math.round(msNum / 100) / 10 + L(' с', ' s')) : '';
           const groundingObj = (data.grounding && typeof data.grounding === 'object') ? data.grounding : null;
           let groundingBadgeText = '';
           if (groundingObj) {
@@ -574,11 +631,17 @@
             content: data.answer,
             model: data.model || 'GPU',
             metaText: metaText,
+            contextTokensEst: tokNum,
+            latencyMs: msNum,
+            numCtxUsed: numCtx,
             grounding: groundingObj,
             sources: Array.isArray(data.sources) ? data.sources : [],
           });
+          if (typeof _localRagLastHeaderMeta !== 'undefined') {
+            _localRagLastHeaderMeta = { model: data.model || 'GPU', numCtxUsed: numCtx };
+          }
           if (metaEl) {
-            metaEl.textContent = (data.model || 'GPU') + (data.numCtxUsed ? (' · ctx ' + data.numCtxUsed) : '') + L(' · 0 тк облака', ' · 0 cloud tok');
+            metaEl.textContent = (data.model || 'GPU') + (numCtx ? (' · ctx ' + numCtx) : '') + L(' · 0 тк облака', ' · 0 cloud tok');
           }
           updateComposerEngineBadge('gpu', L('GPU · 0 тк', 'GPU · 0 tok'));
           flashComposerStatus(L('✓ Ответ получен локально (0% облачной квоты)', '✓ Local answer received (0% cloud quota)'), 'ok', 4200);
@@ -595,6 +658,9 @@
         updateComposerEngineBadge('', L('RAM + GPU · 0 тк', 'RAM + GPU · 0 tok'));
         flashComposerStatus('! ' + errMsg, 'err', 5500);
       } finally {
+        if (_localRagActiveReqId === reqId) {
+          _localRagActiveReqId = '';
+        }
         if (typeof _localRagAbortCtrl !== 'undefined' && _localRagAbortCtrl === ragAbortCtrl) {
           _localRagAbortCtrl = null;
         }
@@ -634,7 +700,6 @@
 
     function clearSmartComposer() {
       const inputEl = document.getElementById('smartComposerInput');
-      if (typeof cancelComposerAtSuggest === 'function') cancelComposerAtSuggest(true);
       if (typeof cancelComposerAtSuggest === 'function') cancelComposerAtSuggest(true);
       cancelSmartComposerPendingRequests();
       _smartReqSeq += 1;
@@ -826,6 +891,11 @@
         if (inputEl) inputEl.focus();
         return;
       }
+      if (rawText.length > 32000) {
+        flashComposerStatus(L('Слишком длинный текст запроса (макс. 32 000 символов)', 'Prompt message is too long (max 32,000 chars)'), 'warn', 4200);
+        if (inputEl) inputEl.focus();
+        return;
+      }
       const text = (_composerGrillArmed && !/^\[Grill-Me/i.test(rawText))
         ? ((isRu()
             ? '[Grill-Me: проведи детальный опрос по развилкам перед кодом] '
@@ -868,6 +938,8 @@
     let _composerAtTimer = null;
     let _composerAtSeq = 0;
     let _composerAtAbortCtrl = null;
+    let _composerAtItems = [];
+    let _composerAtActiveIdx = -1;
     let _composerAttachedImageB64 = '';
     let _composerVoiceRec = null;
 
@@ -886,19 +958,56 @@
       }
     }
 
+    function isComposerAtMenuOpen() {
+      const menuEl = document.getElementById('composerAtMenu');
+      return Boolean(menuEl && menuEl.style.display === 'block' && Array.isArray(_composerAtItems) && _composerAtItems.length > 0);
+    }
+
+    function syncComposerAtMenuHighlight() {
+      const menuEl = document.getElementById('composerAtMenu');
+      if (!menuEl || typeof menuEl.querySelectorAll !== 'function') return;
+      const btns = menuEl.querySelectorAll('button[data-action="selectComposerAtItem"]');
+      for (let i = 0; i < btns.length; i++) {
+        const active = i === _composerAtActiveIdx;
+        if (btns[i].classList) btns[i].classList.toggle('active', active);
+        if (btns[i].setAttribute) btns[i].setAttribute('aria-selected', active ? 'true' : 'false');
+        if (btns[i].style) {
+          btns[i].style.borderColor = active ? 'var(--accent-cyan)' : '';
+          btns[i].style.background = active ? 'rgba(77, 139, 140, 0.16)' : '';
+        }
+        if (active && typeof btns[i].scrollIntoView === 'function') {
+          try { btns[i].scrollIntoView({ block: 'nearest' }); } catch {}
+        }
+      }
+    }
+
+    function moveComposerAtSelection(delta) {
+      if (!Array.isArray(_composerAtItems) || _composerAtItems.length === 0) return;
+      const total = _composerAtItems.length;
+      const base = _composerAtActiveIdx >= 0 && _composerAtActiveIdx < total ? _composerAtActiveIdx : 0;
+      _composerAtActiveIdx = (base + delta + total) % total;
+      syncComposerAtMenuHighlight();
+    }
+
     function renderComposerAtMenu(items) {
       const menuEl = document.getElementById('composerAtMenu');
       if (!menuEl) return;
       if (!Array.isArray(items) || items.length === 0) {
+        _composerAtItems = [];
+        _composerAtActiveIdx = -1;
         menuEl.style.display = 'none';
         menuEl.innerHTML = '';
         return;
       }
+      _composerAtItems = items.slice();
+      _composerAtActiveIdx = 0;
       let html = '';
       for (let i = 0; i < items.length; i++) {
         const it = items[i];
+        const isAct = i === 0;
+        const actStyle = isAct ? ' border-color: var(--accent-cyan); background: rgba(77, 139, 140, 0.16);' : '';
         html +=
-          '<button type="button" class="win-btn" data-action="selectComposerAtItem" data-token="' + escapeHtml(it.token) + '" style="display: flex; width: 100%; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 7px; margin-bottom: 2px; text-align: left; font-size: 10.5px;">' +
+          '<button type="button" class="win-btn' + (isAct ? ' active' : '') + '" role="option" aria-selected="' + (isAct ? 'true' : 'false') + '" data-at-idx="' + i + '" data-action="selectComposerAtItem" data-token="' + escapeHtml(it.token) + '" style="display: flex; width: 100%; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 7px; margin-bottom: 2px; text-align: left; font-size: 10.5px;' + actStyle + '">' +
             '<span style="font-weight: 600; color: var(--accent-cyan);">' + escapeHtml(it.token) + '</span>' +
             '<span style="color: var(--text-sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 190px;">' + escapeHtml(pickText(it, 'detail', 'detailEn') || pickText(it, 'label', 'labelEn', '')) + '</span>' +
           '</button>';
@@ -984,11 +1093,38 @@
     }
 
     function clearComposerScreenshot() {
+      _composerVisionEpoch += 1;
+      if (_composerVisionAbortCtrl) {
+        try { _composerVisionAbortCtrl.abort(); } catch {}
+        _composerVisionAbortCtrl = null;
+      }
+      const btn = document.getElementById('btnAnalyzeVision');
+      if (btn) { btn.disabled = false; btn.textContent = L('Разобрать UI · 0 тк', 'Audit UI · 0 tok'); }
       _composerAttachedImageB64 = '';
       const bar = document.getElementById('composerImagePreviewBar');
       const thumb = document.getElementById('composerImageThumb');
       if (thumb) thumb.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
       if (bar) bar.style.display = 'none';
+    }
+
+    let _composerVisionEpoch = 0;
+    let _composerVisionAbortCtrl = null;
+    let _composerCommitAbortCtrl = null;
+
+    function cancelPendingComposerAuxOps() {
+      _composerVisionEpoch += 1;
+      if (_composerVisionAbortCtrl) {
+        try { _composerVisionAbortCtrl.abort(); } catch {}
+        _composerVisionAbortCtrl = null;
+      }
+      if (_composerCommitAbortCtrl) {
+        try { _composerCommitAbortCtrl.abort(); } catch {}
+        _composerCommitAbortCtrl = null;
+      }
+      const vBtn = document.getElementById('btnAnalyzeVision');
+      if (vBtn) { vBtn.disabled = false; vBtn.textContent = L('Разобрать UI · 0 тк', 'Audit UI · 0 tok'); }
+      const cBtn = document.getElementById('btnPrepareCommit');
+      if (cBtn) { cBtn.disabled = false; cBtn.textContent = L('✓ Коммит · 0 тк', '✓ Commit · 0 tok'); }
     }
 
     function attachComposerScreenshotFile(file) {
@@ -1005,6 +1141,7 @@
           flashComposerStatus(L('Скриншот превышает допустимый размер запроса', 'Screenshot exceeds allowed request size'), 'warn', 4000);
           return;
         }
+        _composerVisionEpoch += 1;
         _composerAttachedImageB64 = resultStr;
         const bar = document.getElementById('composerImagePreviewBar');
         const thumb = document.getElementById('composerImageThumb');
@@ -1022,21 +1159,37 @@
         flashComposerStatus(L('Сначала вставьте скриншот (Ctrl+V)', 'Paste a screenshot first (Ctrl+V)'), 'warn', 3000);
         return;
       }
+      if (_composerVisionAbortCtrl) {
+        try { _composerVisionAbortCtrl.abort(); } catch {}
+      }
+      const visionEpoch = ++_composerVisionEpoch;
+      const ragEpoch = typeof _localRagEpoch === 'number' ? _localRagEpoch : 0;
+      const ac = typeof AbortController === 'function' ? new AbortController() : null;
+      _composerVisionAbortCtrl = ac;
+      const snapshotB64 = _composerAttachedImageB64;
       const inputEl = document.getElementById('smartComposerInput');
       const btn = document.getElementById('btnAnalyzeVision');
       if (btn) { btn.disabled = true; btn.textContent = L('Анализ…', 'Analyzing…'); }
       flashComposerStatus(L('Локальный визуальный разбор скриншота (Gemma 4, 0% квоты)…', 'Local visual screenshot audit (Gemma 4, 0% quota)…'), 'info', 25000);
       try {
-        const res = await panelFetch('/api/composer/vision', {
+        const fetchOpts = {
           method: 'POST',
           body: JSON.stringify({
-            imageBase64: _composerAttachedImageB64,
+            imageBase64: snapshotB64,
             userHint: inputEl ? inputEl.value.trim() : '',
           }),
-        });
+        };
+        if (ac) fetchOpts.signal = ac.signal;
+        const res = await panelFetch('/api/composer/vision', fetchOpts);
+        if (visionEpoch !== _composerVisionEpoch || (typeof _localRagEpoch === 'number' && ragEpoch !== _localRagEpoch) || !_composerAttachedImageB64) {
+          return;
+        }
         const data = (res && typeof res.json === 'function')
           ? await res.json().catch(function () { return null; })
           : null;
+        if (visionEpoch !== _composerVisionEpoch || (typeof _localRagEpoch === 'number' && ragEpoch !== _localRagEpoch) || !_composerAttachedImageB64) {
+          return;
+        }
         if (res && !res.ok && (!data || !data.error)) {
           flashComposerStatus('! HTTP ' + res.status, 'err', 4500);
           return;
@@ -1066,23 +1219,40 @@
         } else {
           flashComposerStatus('! ' + ((data && data.error) || L('Локальный GPU недоступен', 'Local GPU unavailable')), 'err', 4800);
         }
-      } catch {
+      } catch (err) {
+        if (visionEpoch !== _composerVisionEpoch || (typeof _localRagEpoch === 'number' && ragEpoch !== _localRagEpoch) || (err && err.name === 'AbortError')) {
+          return;
+        }
         flashComposerStatus(L('! Ошибка обращения к /api/composer/vision', '! Error calling /api/composer/vision'), 'err', 4500);
       } finally {
-        if (btn) { btn.disabled = false; btn.textContent = L('Разобрать UI · 0 тк', 'Audit UI · 0 tok'); }
+        if (_composerVisionAbortCtrl === ac) _composerVisionAbortCtrl = null;
+        if (visionEpoch === _composerVisionEpoch && btn) {
+          btn.disabled = false;
+          btn.textContent = L('Разобрать UI · 0 тк', 'Audit UI · 0 tok');
+        }
       }
     }
 
     async function prepareLocalCommit() {
+      if (_composerCommitAbortCtrl) {
+        try { _composerCommitAbortCtrl.abort(); } catch {}
+      }
+      const ragEpoch = typeof _localRagEpoch === 'number' ? _localRagEpoch : 0;
+      const ac = typeof AbortController === 'function' ? new AbortController() : null;
+      _composerCommitAbortCtrl = ac;
       const btn = document.getElementById('btnPrepareCommit');
       if (btn) { btn.disabled = true; btn.textContent = L('Проверка…', 'Checking…'); }
       flashComposerStatus(L('Локальный Pre-Commit (Shadow Guard + секреты + сообщение, 0 тк)…', 'Local Pre-Commit (Shadow Guard + secrets + message, 0 tok)…'), 'info', 20000);
       try {
-        const res = await panelFetch('/api/sentinel', {
+        const fetchOpts = {
           method: 'POST',
           body: JSON.stringify({ action: 'prepare_commit', force: true }),
-        });
+        };
+        if (ac) fetchOpts.signal = ac.signal;
+        const res = await panelFetch('/api/sentinel', fetchOpts);
+        if ((typeof _localRagEpoch === 'number' && ragEpoch !== _localRagEpoch) || (ac && ac.signal.aborted)) return;
         const data = res ? await res.json() : null;
+        if ((typeof _localRagEpoch === 'number' && ragEpoch !== _localRagEpoch) || (ac && ac.signal.aborted)) return;
         const pc = data && data.preCommit ? data.preCommit : null;
         if (pc && pc.ok) {
           const statusLine = pc.readyToCommit
@@ -1109,10 +1279,15 @@
         } else {
           flashComposerStatus('! ' + ((data && data.error) || L('Pre-Commit завершился с ошибкой', 'Pre-Commit failed')), 'err', 4500);
         }
-      } catch {
+      } catch (err) {
+        if ((typeof _localRagEpoch === 'number' && ragEpoch !== _localRagEpoch) || (err && err.name === 'AbortError')) return;
         flashComposerStatus(L('! Ошибка вызова /api/sentinel prepare_commit', '! Error calling /api/sentinel prepare_commit'), 'err', 4500);
       } finally {
-        if (btn) { btn.disabled = false; btn.textContent = L('✓ Коммит · 0 тк', '✓ Commit · 0 tok'); }
+        if (_composerCommitAbortCtrl === ac) _composerCommitAbortCtrl = null;
+        if ((typeof _localRagEpoch !== 'number' || ragEpoch === _localRagEpoch) && btn) {
+          btn.disabled = false;
+          btn.textContent = L('✓ Коммит · 0 тк', '✓ Commit · 0 tok');
+        }
       }
     }
 
@@ -1203,9 +1378,44 @@
           renderSmartComposerMirror();
         }
       });
+      const atMenuBox = document.getElementById('composerAtMenu');
+      if (atMenuBox) {
+        atMenuBox.addEventListener('mousedown', function (ev) {
+          if (ev.target && ev.target.closest && ev.target.closest('button[data-action="selectComposerAtItem"]')) {
+            ev.preventDefault();
+          }
+        });
+      }
       inputEl.addEventListener('keydown', function (ev) {
         const len = inputEl.value.length;
         const caretAtEnd = inputEl.selectionStart === len && inputEl.selectionEnd === len;
+        if (typeof isComposerAtMenuOpen === 'function' && isComposerAtMenuOpen()) {
+          if (ev.key === 'Escape') {
+            ev.preventDefault();
+            cancelComposerAtSuggest(true);
+            return;
+          }
+          if (ev.key === 'ArrowDown') {
+            ev.preventDefault();
+            moveComposerAtSelection(1);
+            return;
+          }
+          if (ev.key === 'ArrowUp') {
+            ev.preventDefault();
+            moveComposerAtSelection(-1);
+            return;
+          }
+          if ((ev.key === 'Enter' || ev.key === 'Tab') && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.isComposing) {
+            ev.preventDefault();
+            const chosen = _composerAtItems[_composerAtActiveIdx >= 0 ? _composerAtActiveIdx : 0];
+            if (chosen && chosen.token) {
+              selectComposerAtItem(chosen.token);
+            } else {
+              cancelComposerAtSuggest(true);
+            }
+            return;
+          }
+        }
         if (ev.key === 'Escape') {
           const menuEl = document.getElementById('composerAtMenu');
           if (menuEl && menuEl.style.display === 'block') {

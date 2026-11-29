@@ -286,6 +286,18 @@ export async function startSidecarPanel(options = {}) {
       }, { pluginRoot: resolveUpdaterRoot() });
     } catch {}
   };
+  const logServerInfo = (event, message, meta = undefined, durationMs = undefined) => {
+    try {
+      appendDebugLog({
+        level: 'info',
+        source: 'panel-server',
+        event,
+        message,
+        ...(durationMs !== undefined ? { durationMs } : {}),
+        ...(meta !== undefined ? { meta } : {}),
+      }, { pluginRoot: resolveUpdaterRoot() });
+    } catch {}
+  };
   const clampFiniteInt = (raw, min, max, fallback) => {
     const n = Number(raw);
     return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.floor(n))) : fallback;
@@ -774,6 +786,9 @@ export async function startSidecarPanel(options = {}) {
         !data?.replaceSkillModes
       );
       const patchKeys = data && typeof data === 'object' ? Object.keys(data) : [];
+      if (patchKeys.length > 0) {
+        logServerInfo('state_updated', 'Panel state updated', { keys: patchKeys.slice(0, 20), fast: canUseFastPath });
+      }
       const hasGpuPatch = patchKeys.some((k) => k.startsWith('gpu'));
       const touchesVramOrModel = Boolean(
         data &&
@@ -3661,6 +3676,7 @@ export async function startSidecarPanel(options = {}) {
         return { ok: false, code: 'MESSAGE_TOO_LONG', error: pickLang(lang, 'Слишком длинный текст запроса', 'Prompt message is too long'), queue: chatMessageQueue.getStats() };
       }
 
+      const tChat0 = Date.now();
       const rawCid = typeof data?.conversationId === 'string' ? data.conversationId.trim() : '';
       const groupKey = SAFE_SIDE_ID_RE.test(rawCid) ? rawCid : 'default';
       const result = await chatMessageQueue.enqueue(
@@ -3677,6 +3693,12 @@ export async function startSidecarPanel(options = {}) {
             signal,
           }),
         { label: 'chat-send', groupKey, maxAgeMs: 45000, timeoutMs: 20000 }
+      );
+      logServerInfo(
+        'chat_send',
+        result?.ok ? `Dispatched chat message (${result?.mode || 'ok'})` : `Chat dispatch returned ${result?.code || 'failed'}`,
+        { ok: Boolean(result?.ok), mode: result?.mode || '', code: result?.code || '', chars: rawMessage.length },
+        Date.now() - tChat0
       );
       return {
         ...result,
@@ -3810,6 +3832,7 @@ export async function startSidecarPanel(options = {}) {
         };
       }
       if (daemonRes && typeof daemonRes.ok === 'boolean') {
+        logServerInfo('local_chat', daemonRes.ok ? 'Local RAG chat completed (daemon)' : 'Local RAG chat failed (daemon)', { ok: daemonRes.ok, viaDaemon: true, model: daemonRes.model || '', chars: rawMessage.length }, Number(daemonRes.latencyMs || 0));
         return { ...daemonRes, viaDaemon: true };
       }
 
@@ -3951,6 +3974,7 @@ export async function startSidecarPanel(options = {}) {
           signal: reqAbort.signal,
           lang,
         });
+        logServerInfo('local_chat', chatRes?.ok ? 'Local RAG chat completed' : 'Local RAG chat failed', { ok: Boolean(chatRes?.ok), viaDaemon: false, model: chatRes?.model || '', chars: rawMessage.length }, Number(chatRes?.latencyMs || 0));
         return { ...chatRes, viaDaemon: false };
       } finally {
         ram.evict('all');
@@ -4058,12 +4082,15 @@ export async function startSidecarPanel(options = {}) {
       if (!gpuMod || typeof gpuMod.analyzeUiScreenshotLocally !== 'function') {
         return { ok: false, error: pickLang(lang, 'Модуль мультимодального анализа недоступен', 'Multimodal vision module unavailable') };
       }
-      return await gpuMod.analyzeUiScreenshotLocally({
+      const tVis0 = Date.now();
+      const visRes = await gpuMod.analyzeUiScreenshotLocally({
         imageBase64: typeof data?.imageBase64 === 'string' ? data.imageBase64 : '',
         userHint: typeof data?.userHint === 'string' ? data.userHint : '',
         timeoutMs: clampFiniteInt(data?.timeoutMs, 1000, 60000, 18000),
         lang,
       });
+      logServerInfo('composer_vision', visRes?.ok ? 'Screenshot audited locally' : 'Screenshot audit failed', { ok: Boolean(visRes?.ok), model: visRes?.model || '' }, Date.now() - tVis0);
+      return visRes;
     } catch (err) {
       logServerErr('api_composer_vision_failed', err);
       return { ok: false, error: err?.message || pickLang(lang, 'Ошибка анализа скриншота', 'Screenshot analysis failed') };
@@ -4084,11 +4111,14 @@ export async function startSidecarPanel(options = {}) {
       const workspaceFiles = Array.isArray(repoMap?.filesIndex)
         ? repoMap.filesIndex.slice(0, 20).map((f) => f?.file || f?.relPath).filter(Boolean)
         : [];
-      return await gpuMod.structureVoiceTranscriptLocally({
+      const tVoice0 = Date.now();
+      const voiceRes = await gpuMod.structureVoiceTranscriptLocally({
         rawTranscript: typeof data?.rawTranscript === 'string' ? data.rawTranscript : '',
         workspaceFiles,
         lang,
       });
+      logServerInfo('composer_voice', voiceRes?.ok ? 'Voice dictation structured' : 'Voice structuring failed', { ok: Boolean(voiceRes?.ok), viaGpu: Boolean(voiceRes?.viaGpu), model: voiceRes?.model || '' }, Date.now() - tVoice0);
+      return voiceRes;
     } catch (err) {
       logServerErr('api_composer_voice_structure_failed', err);
       return { ok: false, error: err?.message || pickLang(lang, 'Ошибка структурирования текста', 'Text structuring failed') };

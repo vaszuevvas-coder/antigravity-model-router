@@ -2158,8 +2158,8 @@ export async function structureVoiceTranscriptLocally(opts = {}) {
       {
         role: 'system',
         content: isEn
-          ? 'Convert spoken developer dictation into a clear, concise engineering prompt in English. Preserve or match exact workspace filenames only from WORKSPACE_FILES if clearly referenced. Output JSON: {"structuredPrompt":"..."}'
-          : 'Convert spoken developer Russian dictation into a clear, concise engineering prompt. Preserve or match exact workspace filenames only from WORKSPACE_FILES if clearly referenced. Output JSON: {"structuredPrompt":"..."}',
+          ? 'Convert spoken developer dictation into a clear, concise engineering prompt in English (do not pad with generic boilerplate). Preserve or match exact workspace filenames only from WORKSPACE_FILES if clearly referenced. Output JSON: {"structuredPrompt":"..."}'
+          : 'Convert spoken developer Russian dictation into a clear, concise engineering prompt IN RUSSIAN (keep Russian language, never translate to English, and do not pad with generic boilerplate). Preserve or match exact workspace filenames only from WORKSPACE_FILES if clearly referenced. Output JSON: {"structuredPrompt":"..."}',
       },
       {
         role: 'user',
