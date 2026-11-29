@@ -335,6 +335,51 @@ async function capturePng(cdp, outFile) {
   fs.writeFileSync(outFile, Buffer.from(shot.data, 'base64'));
 }
 
+async function recordLiveClip(cdp, outMp4Path, { frames = 150, fps = 30, onFrame }) {
+  fs.mkdirSync(path.dirname(outMp4Path), { recursive: true });
+  const ff = spawn('ffmpeg', [
+    '-y', '-f', 'image2pipe', '-vcodec', 'png', '-framerate', String(fps), '-i', '-',
+    '-c:v', 'libx264', '-preset', 'fast', '-crf', '17', '-profile:v', 'main',
+    '-pix_fmt', 'yuv420p', '-g', '10', '-bf', '0', '-movflags', '+faststart',
+    outMp4Path,
+  ], { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true });
+
+  let ffErr = '';
+  let exited = false;
+  let exitCode = null;
+  ff.stderr.on('data', (c) => { ffErr = (ffErr + c.toString('utf8')).slice(-2000); });
+  const exitPromise = new Promise((resolve, reject) => {
+    ff.once('error', (err) => { exited = true; reject(err); });
+    ff.once('close', (code) => {
+      exited = true;
+      exitCode = code;
+      if (code === 0) resolve();
+      else reject(new Error(`FFmpeg clip encode failed (${code}): ${ffErr}`));
+    });
+  });
+  exitPromise.catch(() => {});
+
+  try {
+    for (let f = 0; f < frames; f++) {
+      if (exited) throw new Error(`FFmpeg exited early (${exitCode}): ${ffErr}`);
+      const p = frames > 1 ? f / (frames - 1) : 1;
+      if (typeof onFrame === 'function') await onFrame(f, p, frames);
+      const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+      if (!shot?.data) throw new Error(`Empty frame ${f} for ${outMp4Path}`);
+      const buf = Buffer.from(shot.data, 'base64');
+      if (!ff.stdin.write(buf)) {
+        await new Promise((res) => ff.stdin.once('drain', res));
+      }
+    }
+    ff.stdin.end();
+    await exitPromise;
+  } catch (err) {
+    try { ff.stdin.destroy(); } catch {}
+    try { ff.kill('SIGKILL'); } catch {}
+    throw err;
+  }
+}
+
 async function collectDomRects(cdp, selectorsMap) {
   return cdp.evaluate((map) => {
     const out = {};
@@ -388,7 +433,12 @@ async function main() {
     const isoStatePath = path.join(tmpDir, 'router-state.json');
     const isoCacheDir = path.join(tmpDir, 'cache');
     const framesDir = path.join(OUT_ROOT, 'states');
-    fs.rmSync(OUT_ROOT, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    const clipsOnlyMode = process.argv.includes('--clips-only');
+    const statesOnlyMode = process.argv.includes('--states-only');
+    const composerClipOnlyMode = process.argv.includes('--composer-clip-only');
+    if (!clipsOnlyMode && !statesOnlyMode && !composerClipOnlyMode) {
+      fs.rmSync(OUT_ROOT, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
     fs.mkdirSync(isoCacheDir, { recursive: true });
     fs.mkdirSync(framesDir, { recursive: true });
 
@@ -539,12 +589,72 @@ async function main() {
     const rects = {};
     const states = {};
     const snapCockpit = async (key) => {
+      if (composerClipOnlyMode) return;
       await cdp.evaluate(() => { window.__applyCleanShowcase?.(); });
       await sleep(160);
       const relPath = `states/${key}.png`;
       await capturePng(cdp, path.join(OUT_ROOT, relPath));
       states[key] = relPath;
     };
+
+    if (composerClipOnlyMode) {
+      console.log('[composer-clip-only] Запись живого клипа Smart Composer 2.0 (без Project Graph)...');
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: SHOWCASE_META.cockpitCaptureSize.width,
+        height: SHOWCASE_META.cockpitCaptureSize.height,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await cdp.evaluate(async () => {
+        if (typeof setPanelFullTab === 'function') setPanelFullTab('cockpit', { silent: true });
+        window.__showcaseWsMode = 'vite';
+        window.__applyCleanShowcase?.();
+        const ta = document.getElementById('smartComposerInput');
+        if (ta) {
+          ta.focus();
+          ta.value = '';
+          ta.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        await new Promise((r) => setTimeout(r, 200));
+      });
+      const fullPromptText = 'Проверь кэш конфига @file:packages/vite/src/node/config.ts и @file:packages/vite/src/node/server/index.ts';
+      const ghostSuffix = ' с учётом горячих перезагрузок и зависимостей плагинов';
+      const clipComposerRel = 'clips/clip_composer_typing.mp4';
+      let grillToggled = false;
+      await recordLiveClip(cdp, path.join(OUT_ROOT, clipComposerRel), {
+        frames: 150,
+        fps: 30,
+        onFrame: async (f) => {
+          if (f === 116 && !grillToggled) {
+            grillToggled = true;
+            await cdp.evaluate(() => {
+              if (typeof toggleComposerGrillMe === 'function') toggleComposerGrillMe();
+            });
+          }
+          await cdp.evaluate((promptStr, ghostStr, frameIdx) => {
+            const ta = document.getElementById('smartComposerInput');
+            const mirror = document.getElementById('composerMirror');
+            const typedChars = Math.min(promptStr.length, Math.floor((frameIdx / 92) * promptStr.length));
+            const cur = promptStr.slice(0, typedChars);
+            if (ta && ta.value !== cur) {
+              ta.value = cur;
+              ta.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+            if (mirror) {
+              const esc = cur
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                .replace(/(@file:[^\s]+)/g, '<span style="color:#2dd4bf;">$1</span>');
+              const showGhost = frameIdx >= 94;
+              const ghostAlpha = showGhost ? Math.min(0.52, (frameIdx - 94) * 0.04) : 0;
+              const caret = (Math.floor(frameIdx / 8) % 2 === 0) ? '<span style="color:#2dd4bf;">|</span>' : '';
+              mirror.innerHTML = esc + caret + (showGhost ? `<span style="opacity:${ghostAlpha.toFixed(2)};color:#94a3b8;">${ghostStr}</span>` : '');
+            }
+          }, fullPromptText, ghostSuffix, f);
+        },
+      });
+      console.log('✓ Записан чистый клип Smart Composer:', path.join(OUT_ROOT, clipComposerRel));
+      return;
+    }
 
     const collectCockpitRects = async (prefixMap) => {
       const got = await collectDomRects(cdp, prefixMap);
@@ -811,7 +921,16 @@ async function main() {
       'map:pgLimitSelect': '#pgLimitSelect',
     });
 
+    const clips = {};
+    const clipsOnly = clipsOnlyMode;
+    const manifestPath = path.join(OUT_ROOT, 'manifest.json');
+    const existingManifest = (clipsOnly || statesOnlyMode) && fs.existsSync(manifestPath)
+      ? JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+      : null;
+    if (existingManifest?.clips) Object.assign(clips, existingManifest.clips);
+
     const snapMap = async (key) => {
+      if (clipsOnly) return;
       await sleep(220);
       const relPath = `states/${key}.png`;
       await capturePng(cdp, path.join(OUT_ROOT, relPath));
@@ -952,30 +1071,281 @@ async function main() {
     });
     await snapMap('map_mega_1500');
 
-    const manifest = {
-      generatedAt: new Date().toISOString(),
-      repo: {
-        path: VITE_REPO,
-        totalFiles: SHOWCASE_META.repoTotalFiles,
-        cachedFiles: ws.files.size,
-        warmMs,
-        sliceMs,
-        graphSummary,
-        hubInfo,
-      },
-      cockpitCaptureSize: SHOWCASE_META.cockpitCaptureSize,
-      mapCaptureSize: SHOWCASE_META.mapCaptureSize,
-      dpr: 2,
-      states,
-      rects,
-      codeExcerpts,
-    };
+    if (statesOnlyMode) {
+      const mergedManifest = {
+        generatedAt: new Date().toISOString(),
+        repo: {
+          path: VITE_REPO,
+          totalFiles: SHOWCASE_META.repoTotalFiles,
+          cachedFiles: ws.files.size,
+          warmMs,
+          sliceMs,
+          graphSummary,
+          hubInfo,
+        },
+        cockpitCaptureSize: SHOWCASE_META.cockpitCaptureSize,
+        mapCaptureSize: SHOWCASE_META.mapCaptureSize,
+        dpr: 2,
+        states,
+        clips,
+        rects,
+        codeExcerpts,
+      };
+      fs.writeFileSync(manifestPath, JSON.stringify(mergedManifest, null, 2), 'utf8');
+      console.log('✓ Захват states-only завершён:', JSON.stringify({
+        statesCount: Object.keys(states).length,
+        clipsCount: Object.keys(clips).length,
+        rectsCount: Object.keys(rects).length,
+        manifestPath,
+      }));
+      return;
+    }
 
-    const manifestPath = path.join(OUT_ROOT, 'manifest.json');
+    // =========================================================================
+    // СЕРИЯ В: ЖИВЫЕ 30 FPS ВИДЕО-КЛИПЫ (CINEMA V4 — ZERO STATIC SLIDESHOW)
+    // =========================================================================
+    console.log('[5/5] Запись 4 живых 30fps клипов (Smart Composer + WebGL2-карта Vite)...');
+
+    // Clip 1: Live WebGL2 Project Map Orbit + Blast & Diff Wave (1440x840 @ 1x -> 180 frames = 6.0s)
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: SHOWCASE_META.mapCaptureSize.width,
+      height: SHOWCASE_META.mapCaptureSize.height,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await cdp.evaluate(async () => {
+      const sel = document.getElementById('pgLimitSelect');
+      if (sel) {
+        sel.value = '400';
+        if (typeof pgChangeNodeLimit === 'function') await pgChangeNodeLimit('400');
+      }
+      if (typeof pgSetViewLevel === 'function') await pgSetViewLevel('files');
+      if (typeof pgSetLens === 'function') await pgSetLens('arch');
+      await new Promise((r) => setTimeout(r, 700));
+    });
+    const mapAnchor = await cdp.evaluate(() => {
+      const nodes = (pgState.nodes || []).filter((n) => !n.isFolder);
+      const hub =
+        nodes.find((n) => /packages\/vite\/src\/node\/config\.ts$/i.test(n.id || '')) ||
+        nodes.find((n) => /config\.ts$/i.test(n.id || '')) ||
+        [...nodes].sort((a, b) => ((b.inDeg || 0) + (b.outDeg || 0)) - ((a.inDeg || 0) + (a.outDeg || 0)))[0];
+      const server = nodes.find((n) => /server\/index\.ts$/i.test(n.id || '')) || nodes[Math.min(3, nodes.length - 1)];
+      return {
+        hubId: hub?.id || '',
+        hubX: hub?.x || 0,
+        hubY: hub?.y || 0,
+        srvId: server?.id || '',
+        srvX: server?.x || 120,
+        srvY: server?.y || -80,
+        baseX: pgState.camX || 0,
+        baseY: pgState.camY || 0,
+        baseScale: pgState.camScale || 1,
+      };
+    });
+    const clipOrbitRel = 'clips/clip_map_orbit_blast.mp4';
+    let blastSwitched = false;
+    await recordLiveClip(cdp, path.join(OUT_ROOT, clipOrbitRel), {
+      frames: 180,
+      fps: 30,
+      onFrame: async (f, p) => {
+        if (f === 84 && !blastSwitched) {
+          blastSwitched = true;
+          await cdp.evaluate(async (hubId) => {
+            if (hubId && typeof pgSelectNode === 'function') pgSelectNode(hubId);
+            if (typeof pgSetLens === 'function') await pgSetLens('blast');
+            await new Promise((r) => setTimeout(r, 180));
+          }, mapAnchor.hubId);
+        }
+        await cdp.evaluate((st, pVal, frameIdx) => {
+          const ease = (u) => (u >= 1 ? 1 : 1 - Math.pow(1 - Math.max(0, Math.min(1, u)), 3));
+          const u1 = ease(pVal / 0.45);
+          const u2 = ease((pVal - 0.50) / 0.48);
+          const tx = frameIdx < 84
+            ? st.baseX + (st.hubX - st.baseX) * u1 + Math.sin(pVal * Math.PI * 2) * 32
+            : st.hubX + (st.srvX - st.hubX) * u2 * 0.42 + Math.cos(pVal * Math.PI * 2.5) * 26;
+          const ty = frameIdx < 84
+            ? st.baseY + (st.hubY - st.baseY) * u1 + Math.cos(pVal * Math.PI * 2) * 22
+            : st.hubY + (st.srvY - st.hubY) * u2 * 0.35 + Math.sin(pVal * Math.PI * 2.5) * 18;
+          const sc = frameIdx < 84
+            ? st.baseScale + (Math.max(1.85, st.baseScale * 1.95) - st.baseScale) * u1
+            : Math.max(1.85, st.baseScale * 1.95) - 0.32 * u2;
+          pgState.camX = tx;
+          pgState.camY = ty;
+          pgState.camScale = sc;
+          if (typeof pgDrawGraph === 'function') pgDrawGraph();
+        }, mapAnchor, p, f);
+      },
+    });
+    clips.clip_map_orbit_blast = { path: clipOrbitRel, durationSec: 6.0, fps: 30 };
+
+    // Clip 2: Live WebGL2 Cycles -> Hotspots -> Path A->B (150 frames = 5.0s)
+    const clipCyclesRel = 'clips/clip_map_cycles_hotspots.mp4';
+    await cdp.evaluate(async () => {
+      if (typeof pgSetLens === 'function') await pgSetLens('cycles');
+      await new Promise((r) => setTimeout(r, 400));
+    });
+    await recordLiveClip(cdp, path.join(OUT_ROOT, clipCyclesRel), {
+      frames: 150,
+      fps: 30,
+      onFrame: async (f, p) => {
+        if (f === 52) {
+          await cdp.evaluate(async () => {
+            if (typeof pgSetLens === 'function') await pgSetLens('hotspots');
+            await new Promise((r) => setTimeout(r, 250));
+          });
+        } else if (f === 104) {
+          await cdp.evaluate(async () => {
+            const nodes = (pgState.nodes || []).filter((n) => !n.isFolder);
+            const fromN = nodes.find((n) => /cli\.ts$/i.test(n.id || '')) || nodes[0];
+            const toN = nodes.find((n) => /config\.ts$/i.test(n.id || '')) || nodes[Math.min(5, nodes.length - 1)];
+            if (fromN && toN) { pgState.pathFrom = fromN.id; pgState.pathTo = toN.id; }
+            if (typeof pgSetLens === 'function') await pgSetLens('path');
+            await new Promise((r) => setTimeout(r, 250));
+          });
+        }
+        await cdp.evaluate((st, pVal) => {
+          pgState.camX = st.baseX + Math.sin(pVal * Math.PI * 2) * 85;
+          pgState.camY = st.baseY + Math.cos(pVal * Math.PI * 1.5) * 45;
+          pgState.camScale = Math.max(0.95, st.baseScale * (1.12 + 0.28 * Math.sin(pVal * Math.PI)));
+          if (typeof pgDrawGraph === 'function') pgDrawGraph();
+        }, mapAnchor, p);
+      },
+    });
+    clips.clip_map_cycles_hotspots = { path: clipCyclesRel, durationSec: 5.0, fps: 30 };
+
+    // Clip 3: Live 1500-node Mega WebGL2 Graph -> Symbols AST Zoom (150 frames = 5.0s)
+    const clipMegaRel = 'clips/clip_map_mega_webgl.mp4';
+    await cdp.evaluate(async () => {
+      if (typeof pgSetLens === 'function') await pgSetLens('arch');
+      const sel = document.getElementById('pgLimitSelect');
+      if (sel) {
+        sel.value = '1500';
+        if (typeof pgChangeNodeLimit === 'function') await pgChangeNodeLimit('1500');
+      }
+      await new Promise((r) => setTimeout(r, 850));
+    });
+    await recordLiveClip(cdp, path.join(OUT_ROOT, clipMegaRel), {
+      frames: 150,
+      fps: 30,
+      onFrame: async (f, p) => {
+        if (f === 96) {
+          await cdp.evaluate(async () => {
+            if (typeof pgOpenFileSymbols === 'function') {
+              await pgOpenFileSymbols('packages/vite/src/node/server/index.ts');
+            }
+            await new Promise((r) => setTimeout(r, 350));
+          });
+        }
+        await cdp.evaluate((st, pVal, frameIdx) => {
+          const localP = frameIdx < 96 ? frameIdx / 95 : (frameIdx - 96) / 53;
+          if (frameIdx < 96) {
+            pgState.camX = st.baseX + Math.cos(localP * Math.PI * 1.6) * 140 * (1 - localP * 0.4);
+            pgState.camY = st.baseY + Math.sin(localP * Math.PI * 1.6) * 85 * (1 - localP * 0.4);
+            pgState.camScale = Math.max(0.62, st.baseScale * (0.85 + localP * 0.92));
+          } else {
+            pgState.camScale = Math.min(2.2, (pgState.camScale || 1) * (1 + 0.008));
+          }
+          if (typeof pgDrawGraph === 'function') pgDrawGraph();
+        }, mapAnchor, p, f);
+      },
+    });
+    clips.clip_map_mega_webgl = { path: clipMegaRel, durationSec: 5.0, fps: 30 };
+
+    // Clip 4: Live Smart Composer 2.0 Typing + Ghost Text + Grill-Me (150 frames = 5.0s, 920x820 @ 1x)
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: SHOWCASE_META.cockpitCaptureSize.width,
+      height: SHOWCASE_META.cockpitCaptureSize.height,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await cdp.evaluate(async () => {
+      if (typeof closeProjectGraphModal === 'function') closeProjectGraphModal();
+      for (const id of ['projectGraphModal', 'projectGraphModalOverlay', 'pgModalOverlay', 'pgModal']) {
+        const el = document.getElementById(id);
+        if (el) el.style.display = 'none';
+      }
+      document.querySelectorAll('.pg-modal-overlay, .project-graph-overlay, [id*="projectGraph"]').forEach((el) => {
+        if (el.id !== 'openProjectGraphBtn') el.style.display = 'none';
+      });
+      if (typeof setPanelFullTab === 'function') setPanelFullTab('cockpit', { silent: true });
+      window.__showcaseWsMode = 'vite';
+      window.__applyCleanShowcase?.();
+      const ta = document.getElementById('smartComposerInput');
+      if (ta) {
+        ta.focus();
+        ta.value = '';
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      await new Promise((r) => setTimeout(r, 260));
+    });
+    const fullPromptText = 'Проверь кэш конфига @file:packages/vite/src/node/config.ts и @file:packages/vite/src/node/server/index.ts';
+    const ghostSuffix = ' с учётом горячих перезагрузок и зависимостей плагинов';
+    const clipComposerRel = 'clips/clip_composer_typing.mp4';
+    let grillToggledInClip = false;
+    await recordLiveClip(cdp, path.join(OUT_ROOT, clipComposerRel), {
+      frames: 150,
+      fps: 30,
+      onFrame: async (f) => {
+        if (f === 116 && !grillToggledInClip) {
+          grillToggledInClip = true;
+          await cdp.evaluate(() => {
+            if (typeof toggleComposerGrillMe === 'function') toggleComposerGrillMe();
+          });
+        }
+        await cdp.evaluate((promptStr, ghostStr, frameIdx) => {
+          const ta = document.getElementById('smartComposerInput');
+          const mirror = document.getElementById('composerMirror');
+          const typedChars = Math.min(promptStr.length, Math.floor((frameIdx / 92) * promptStr.length));
+          const cur = promptStr.slice(0, typedChars);
+          if (ta && ta.value !== cur) {
+            ta.value = cur;
+            ta.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+          if (mirror) {
+            const esc = cur
+              .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+              .replace(/(@file:[^\s]+)/g, '<span style="color:#2dd4bf;">$1</span>');
+            const showGhost = frameIdx >= 94;
+            const ghostAlpha = showGhost ? Math.min(0.52, (frameIdx - 94) * 0.04) : 0;
+            const caret = (Math.floor(frameIdx / 8) % 2 === 0) ? '<span style="color:#2dd4bf;">|</span>' : '';
+            mirror.innerHTML = esc + caret + (showGhost ? `<span style="opacity:${ghostAlpha.toFixed(2)};color:#94a3b8;">${ghostStr}</span>` : '');
+          }
+        }, fullPromptText, ghostSuffix, f);
+      },
+    });
+    clips.clip_composer_typing = { path: clipComposerRel, durationSec: 5.0, fps: 30 };
+
+    const manifest = existingManifest
+      ? {
+          ...existingManifest,
+          generatedAt: new Date().toISOString(),
+          clips,
+        }
+      : {
+          generatedAt: new Date().toISOString(),
+          repo: {
+            path: VITE_REPO,
+            totalFiles: SHOWCASE_META.repoTotalFiles,
+            cachedFiles: ws.files.size,
+            warmMs,
+            sliceMs,
+            graphSummary,
+            hubInfo,
+          },
+          cockpitCaptureSize: SHOWCASE_META.cockpitCaptureSize,
+          mapCaptureSize: SHOWCASE_META.mapCaptureSize,
+          dpr: 2,
+          states,
+          clips,
+          rects,
+          codeExcerpts,
+        };
+
     fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
     console.log('✓ Захват завершён:', JSON.stringify({
-      statesCount: Object.keys(states).length,
-      rectsCount: Object.keys(rects).length,
+      statesCount: Object.keys(manifest.states || {}).length,
+      clipsCount: Object.keys(manifest.clips || {}).length,
+      rectsCount: Object.keys(manifest.rects || {}).length,
       cachedFiles: ws.files.size,
       warmMs,
       sliceMs,

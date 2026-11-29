@@ -751,12 +751,12 @@ export const SCENES_SPEC = [
     ttsText:
       '<breath> Главные инженерные плюсы под капотом простые и честные. Ноль сторонних пакетов из интернета — чистый Ноуд двадцать два без единой внешней зависимости и тяжёлых сборок. Сто процентов данных остаются локально на сто двадцать семь ноль ноль один с защитой энв-файлов, а всё ядро покрыто восемьюдесятью двумя тестовыми наборами.',
     displayReplacements: [
-      ['Ноль', '0'],
+      ['сто двадцать семь ноль ноль один', '127.0.0.1'],
+      ['восемьюдесятью двумя', '82'],
       ['Ноуд двадцать два', 'Node.js >=22 ESM'],
       ['Сто процентов', '100%'],
-      ['сто двадцать семь ноль ноль один', '127.0.0.1'],
       ['энв-файлов', '.env'],
-      ['восемьюдесятью двумя', '82'],
+      ['Ноль', '0'],
     ],
     leadSec: 0.16,
     tailSec: 0.34,
@@ -983,7 +983,56 @@ function enrichSceneSpec(sc) {
 
   const spotlights = Array.isArray(sc.spotlights) ? sc.spotlights : (SCENE_SPOTLIGHTS_PRESETS[sc.id] || []);
   let viewSwitches = Array.isArray(sc.viewSwitches) ? sc.viewSwitches : [];
-  if (viewSwitches.length === 0 && sc.stageMode === 'ide_cockpit') {
+  if (viewSwitches.length === 0 && sc.id === 's07') {
+    viewSwitches = [
+      { atP: 0.00, stageMode: 'ide_cockpit', frameKey: sc.initialFrameKey, editorFile: sc.editorFile, laserMode: 'teal', laserLabel: 'Smart Composer 2.0', cut: false },
+      { atP: 0.22, stageMode: 'hero_cockpit', frameKey: 'cockpit_composer_ghost', liveClipKey: 'clip_composer_typing', clipStartSec: 0, cut: true },
+      { atP: 0.78, stageMode: 'ide_cockpit', frameKey: 'cockpit_composer_grill', editorFile: sc.editorFile, laserMode: 'teal', laserLabel: 'Grill-Me Ready', cut: true },
+    ];
+  } else if (viewSwitches.length === 0 && sc.id === 's10') {
+    viewSwitches = [
+      { atP: 0.00, stageMode: 'project_map', frameKey: 'map_folders', cut: false },
+      { atP: 0.34, stageMode: 'project_map', frameKey: 'map_files_hub_tooltip', liveClipKey: 'clip_map_orbit_blast', clipStartSec: 0, cut: true },
+    ];
+  } else if (viewSwitches.length === 0 && sc.id === 's11') {
+    viewSwitches = [
+      { atP: 0.00, stageMode: 'project_map', frameKey: 'map_files_hub_tooltip', liveClipKey: 'clip_map_orbit_blast', clipStartSec: 3.0, cut: false },
+      { atP: 0.68, stageMode: 'project_map', frameKey: 'map_blast_cart', cut: true },
+    ];
+  } else if (viewSwitches.length === 0 && sc.id === 's12') {
+    viewSwitches = [
+      { atP: 0.00, stageMode: 'project_map', frameKey: 'map_lens_cycles', liveClipKey: 'clip_map_cycles_hotspots', clipStartSec: 0, cut: false },
+      { atP: 0.74, stageMode: 'project_map', frameKey: 'map_lens_path', cut: true },
+    ];
+  } else if (viewSwitches.length === 0 && sc.id === 's13') {
+    viewSwitches = [
+      { atP: 0.00, stageMode: 'project_map', frameKey: 'map_symbols_ast', liveClipKey: 'clip_map_mega_webgl', clipStartSec: 0, cut: false },
+    ];
+  } else if (viewSwitches.length === 0 && sc.id === 's14') {
+    viewSwitches = [
+      { atP: 0.00, stageMode: 'ide_cockpit', frameKey: sc.initialFrameKey, editorFile: sc.editorFile, laserMode: 'teal', laserLabel: 'In-RAM MCP · 1.0 мс', cut: false },
+      { atP: 0.34, stageMode: 'ast_slice_viz', frameKey: sc.initialFrameKey, cut: true },
+      { atP: 0.74, stageMode: 'hero_cockpit', frameKey: sc.initialFrameKey, cut: true },
+    ];
+  } else if (viewSwitches.length === 0 && sc.id === 's15') {
+    viewSwitches = [
+      { atP: 0.00, stageMode: 'ide_cockpit', frameKey: sc.initialFrameKey, editorFile: sc.editorFile, laserMode: 'teal', laserLabel: 'CPU Pool · 28 потоков', cut: false },
+      { atP: 0.42, stageMode: 'iso_hw_stack', frameKey: 'cockpit_hw_engines', cut: true },
+      { atP: 0.76, stageMode: 'hero_cockpit', frameKey: 'cockpit_hw_engines', cut: true },
+    ];
+  } else if (viewSwitches.length === 0 && sc.id === 's16') {
+    viewSwitches = [
+      { atP: 0.00, stageMode: 'hero_cockpit', frameKey: sc.initialFrameKey, cut: false },
+      { atP: 0.36, stageMode: 'iso_hw_stack', frameKey: sc.initialFrameKey, cut: true },
+      { atP: 0.74, stageMode: 'ide_cockpit', frameKey: sc.initialFrameKey, editorFile: sc.editorFile, laserMode: 'teal', laserLabel: 'GPU Ollama · 0 токенов', cut: true },
+    ];
+  } else if (viewSwitches.length === 0 && sc.id === 's18') {
+    viewSwitches = [
+      { atP: 0.00, stageMode: 'ide_cockpit', frameKey: sc.initialFrameKey, editorFile: sc.editorFile, laserMode: 'teal', laserLabel: 'Shadow Checkpoints', cut: false },
+      { atP: 0.26, stageMode: 'timemachine_rewind', frameKey: 'cockpit_tab_bugs', cut: true },
+      { atP: 0.66, stageMode: 'hero_cockpit', frameKey: 'cockpit_tab_memory', cut: true },
+    ];
+  } else if (viewSwitches.length === 0 && sc.stageMode === 'ide_cockpit') {
     viewSwitches = [
       { atP: 0.00, stageMode: 'ide_cockpit', frameKey: sc.initialFrameKey, editorFile: sc.editorFile, laserMode: 'teal', laserLabel: 'AST Slice · 1.0 мс', cut: false },
       { atP: 0.32, stageMode: 'hero_cockpit', frameKey: sc.initialFrameKey, cut: true },
@@ -991,14 +1040,14 @@ function enrichSceneSpec(sc) {
     ];
   } else if (viewSwitches.length === 0 && sc.stageMode === 'outro_finale') {
     viewSwitches = [
-      { atP: 0.00, stageMode: 'outro_finale', frameKey: 'map_mega_1500', cut: false },
-      { atP: 0.45, stageMode: 'project_map', frameKey: 'map_mega_1500', cut: true },
-      { atP: 0.72, stageMode: 'outro_finale', frameKey: 'cockpit_vite_ws', cut: true },
+      { atP: 0.00, stageMode: 'outro_finale', frameKey: 'map_mega_1500', liveClipKey: 'clip_map_mega_webgl', clipStartSec: 1.5, cut: false },
+      { atP: 0.42, stageMode: 'project_map', frameKey: 'map_mega_1500', liveClipKey: 'clip_map_mega_webgl', clipStartSec: 2.5, cut: true },
+      { atP: 0.68, stageMode: 'outro_finale', frameKey: 'cockpit_vite_ws', liveClipKey: 'clip_map_mega_webgl', clipStartSec: 4.0, cut: true },
     ];
   } else if (viewSwitches.length === 0 && sc.id === 's22') {
     viewSwitches = [
       { atP: 0.00, stageMode: 'before_after', frameKey: 'map_blast_cart', cut: false },
-      { atP: 0.62, stageMode: 'project_map', frameKey: 'map_blast_cart', cut: true },
+      { atP: 0.62, stageMode: 'project_map', frameKey: 'map_blast_cart', liveClipKey: 'clip_map_orbit_blast', clipStartSec: 3.5, cut: true },
       { atP: 0.84, stageMode: 'before_after', frameKey: 'cockpit_vite_ws', cut: true },
     ];
   }
@@ -1029,7 +1078,8 @@ export function countSpokenWords(text = '') {
 
 export function formatReadableSubtitleText(ttsText = '', displayReplacements = []) {
   let out = String(ttsText || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-  for (const [fromStr, toStr] of displayReplacements || []) {
+  const sorted = [...(displayReplacements || [])].sort((a, b) => String(b?.[0] || '').length - String(a?.[0] || '').length);
+  for (const [fromStr, toStr] of sorted) {
     if (!fromStr) continue;
     const escaped = String(fromStr).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     out = out.replace(new RegExp(escaped, 'giu'), String(toStr));

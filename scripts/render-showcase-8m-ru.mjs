@@ -289,10 +289,47 @@ function createFfmpegPipeController(ff) {
 }
 
 function startStaticServer(docsDir, framesRoot) {
-  const mime = { '.html': 'text/html; charset=utf-8', '.png': 'image/png', '.json': 'application/json; charset=utf-8' };
+  const mime = {
+    '.html': 'text/html; charset=utf-8',
+    '.png': 'image/png',
+    '.json': 'application/json; charset=utf-8',
+    '.mp4': 'video/mp4',
+    '.webm': 'video/webm',
+  };
   const isContained = (root, cand) => {
     const rel = path.relative(root, cand);
     return Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel));
+  };
+  const serveFileWithRange = (req, res, abs) => {
+    const stat = fs.statSync(abs);
+    const total = stat.size;
+    const ext = path.extname(abs).toLowerCase();
+    const contentType = mime[ext] || 'application/octet-stream';
+    const range = req.headers.range;
+    if (range && /^bytes=\d*-\d*$/i.test(range)) {
+      const [rawStart, rawEnd] = range.replace(/^bytes=/i, '').split('-');
+      const start = rawStart ? Number(rawStart) : 0;
+      const end = rawEnd ? Math.min(total - 1, Number(rawEnd)) : total - 1;
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= total) {
+        res.writeHead(416, { 'Content-Range': `bytes */${total}` });
+        res.end();
+        return;
+      }
+      res.writeHead(206, {
+        'Content-Type': contentType,
+        'Content-Range': `bytes ${start}-${end}/${total}`,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': String(end - start + 1),
+      });
+      fs.createReadStream(abs, { start, end }).pipe(res);
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': contentType,
+      'Accept-Ranges': 'bytes',
+      'Content-Length': String(total),
+    });
+    fs.createReadStream(abs).pipe(res);
   };
   const server = http.createServer((req, res) => {
     const clean = decodeURIComponent((req.url || '/').split('?')[0]);
@@ -302,8 +339,7 @@ function startStaticServer(docsDir, framesRoot) {
       if (!isContained(framesRoot, abs) || !fs.existsSync(abs) || fs.statSync(abs).isDirectory()) {
         res.writeHead(404); res.end('Not found'); return;
       }
-      res.writeHead(200, { 'Content-Type': 'image/png' });
-      fs.createReadStream(abs).pipe(res);
+      serveFileWithRange(req, res, abs);
       return;
     }
     const rel = clean === '/' ? 'demo/showcase-8m-ru.html' : clean.replace(/^\/+/, '');
@@ -311,8 +347,7 @@ function startStaticServer(docsDir, framesRoot) {
     if (!isContained(docsDir, abs) || !fs.existsSync(abs) || fs.statSync(abs).isDirectory()) {
       res.writeHead(404); res.end('Not found'); return;
     }
-    res.writeHead(200, { 'Content-Type': mime[path.extname(abs).toLowerCase()] || 'application/octet-stream' });
-    fs.createReadStream(abs).pipe(res);
+    serveFileWithRange(req, res, abs);
   });
   return new Promise((resolveListen) => {
     server.listen(0, '127.0.0.1', () => resolveListen({ server, port: server.address().port }));
@@ -412,7 +447,7 @@ async function main() {
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
 
   const refVoice = ensureShortsReferenceVoiceWav();
-  console.log(`[1/5] Озвучка ${activeScenes.length} сцен через Higgs Audio v3 (atempo = 1.000, без субтитров в кадре)...`);
+  console.log(`[1/5] Озвучка ${activeScenes.length} сцен через Higgs Audio v3 (atempo = 1.000, компактные нижние субтитры + .srt)...`);
   const voiceResult = await synthesizeAllShowcaseVoices(TTS_CACHE_DIR, {
     provider: process.env.TTS_PROVIDER || 'higgs',
     scenes: activeScenes,

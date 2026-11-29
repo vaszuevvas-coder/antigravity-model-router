@@ -47,6 +47,15 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
   );
   const rectsJson = JSON.stringify(manifest?.rects || {});
   const statesJson = JSON.stringify(manifest?.states || {});
+  const clipsJson = JSON.stringify(manifest?.clips || {});
+  const subtitlesJson = JSON.stringify(
+    (Array.isArray(subtitles) ? subtitles : []).map((c) => ({
+      startMs: c.startMs,
+      endMs: c.endMs,
+      text: c.text,
+      words: Array.isArray(c.words) ? c.words.map((w) => ({ t: w.text, s: w.startMs, e: w.endMs })) : [],
+    }))
+  );
   const metaJson = JSON.stringify({
     width: SHOWCASE_META.width,
     height: SHOWCASE_META.height,
@@ -106,7 +115,7 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
       transform-origin: center center;
     }
     .studio-aurora {
-      position: absolute; border-radius: 50%; pointer-events: none; filter: blur(90px);
+      position: absolute; border-radius: 50%; pointer-events: none;
     }
     .aurora-a { left: -120px; top: -180px; width: 920px; height: 680px; background: radial-gradient(circle, rgba(20,184,166,0.22) 0%, transparent 70%); }
     .aurora-b { right: -160px; bottom: -220px; width: 980px; height: 740px; background: radial-gradient(circle, rgba(56,189,248,0.16) 0%, transparent 70%); }
@@ -269,7 +278,7 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
       letter-spacing: -0.4px; max-width: 960px;
     }
     .hero-ide-window {
-      position: absolute; left: 290px; top: 96px; width: 1340px; height: 888px;
+      position: absolute; left: 330px; top: 102px; width: 1260px; height: 868px;
       border-radius: 20px; overflow: hidden; background: rgba(9, 13, 20, 0.96);
       border: 1px solid rgba(255,255,255,0.16); border-top: 1px solid rgba(255,255,255,0.30);
       box-shadow: 0 54px 150px rgba(0,0,0,0.92), 0 0 80px rgba(239,68,68,0.16);
@@ -341,9 +350,88 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
       border: 1px solid rgba(148,163,184,0.22); font: 600 14px ui-monospace, Consolas, monospace; color: #e2e8f0;
     }
 
-    /* Layer 4: Clean Cinema Overlay (NO top bar, NO subtitles — only cursor, 3D spotlights, callouts & whip-cut flash) */
+    /* Layer 4: Clean Cinema Overlay (NO top bar, NO cursor text badges, compact bottom subtitles) */
     .hud-overlay {
       position: absolute; inset: 0; pointer-events: none; z-index: 50;
+    }
+    .live-clip-video {
+      position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+      display: none; pointer-events: none; z-index: 2;
+    }
+    .live-clip-video.active { display: block; }
+    .outro-bg-video {
+      position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+      opacity: 0.24; filter: blur(4px) saturate(1.25); pointer-events: none;
+    }
+    .outro-scrim {
+      position: absolute; inset: 0; pointer-events: none;
+      background: radial-gradient(circle at 50% 48%, rgba(5,9,16,0.52) 0%, rgba(3,5,8,0.92) 82%);
+    }
+    /* Compact Cinema Bottom Subtitles (5-7 words, obsidian glass pill, unobtrusive) */
+    .cinema-sub-bar {
+      position: absolute; left: 50%; bottom: 26px; transform: translateX(-50%);
+      max-width: 980px; padding: 9px 22px; border-radius: 14px;
+      background: linear-gradient(180deg, rgba(8, 13, 22, 0.90), rgba(5, 9, 16, 0.94));
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      box-shadow: 0 12px 34px rgba(0, 0, 0, 0.62);
+      text-align: center; opacity: 0; pointer-events: none;
+      font: 600 21px/1.32 system-ui, -apple-system, 'Segoe UI', Inter, sans-serif;
+      letter-spacing: -0.15px; color: #e2e8f0; white-space: normal;
+    }
+    .cinema-sub-word { transition: none; color: #cbd5e1; }
+    .cinema-sub-word.active { color: #2dd4bf; font-weight: 700; text-shadow: 0 0 16px rgba(45, 212, 191, 0.35); }
+    .cinema-sub-word.spoken { color: #f8fafc; }
+
+    /* Cinema v4 Wave-4 Explanatory Graphics */
+    .v4-svg-stage {
+      width: 100%; height: 320px; border-radius: 18px;
+      background: rgba(9, 14, 23, 0.82); border: 1px solid rgba(148, 163, 184, 0.18);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.52); overflow: hidden;
+    }
+    .iso-scene {
+      position: relative; width: 100%; height: 500px; display: flex;
+      align-items: center; justify-content: center; perspective: 1400px;
+    }
+    .iso-plane {
+      position: absolute; width: 720px; height: 176px; border-radius: 20px;
+      background: linear-gradient(135deg, rgba(13, 24, 38, 0.94), rgba(8, 15, 26, 0.90));
+      border: 1.5px solid rgba(45, 212, 191, 0.48);
+      box-shadow: 0 24px 54px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+      padding: 18px 26px; display: flex; flex-direction: column; justify-content: space-between;
+    }
+    .iso-plane.cpu { border-color: rgba(56, 189, 248, 0.52); }
+    .iso-plane.gpu { border-color: rgba(245, 158, 11, 0.56); }
+    .ba-wipe-wrap {
+      position: relative; width: 100%; height: 520px; border-radius: 20px; overflow: hidden;
+      border: 1px solid rgba(148, 163, 184, 0.24); box-shadow: 0 28px 75px rgba(0, 0, 0, 0.62);
+      background: linear-gradient(90deg, rgba(28, 11, 16, 0.96) 0%, rgba(18, 10, 14, 0.98) 50%, rgba(9, 28, 32, 0.98) 50%, rgba(7, 15, 24, 0.98) 100%);
+    }
+    .ba-layer {
+      position: absolute; inset: 0; padding: 36px 42px;
+      display: grid; grid-template-columns: 1fr 1fr; gap: 56px; align-items: stretch;
+    }
+    .ba-col {
+      display: flex; flex-direction: column; justify-content: space-between;
+    }
+    .ba-layer.before { background: linear-gradient(135deg, rgba(28, 11, 16, 0.96), rgba(14, 9, 13, 0.98)); }
+    .ba-layer.after { background: linear-gradient(135deg, rgba(9, 26, 30, 0.98), rgba(7, 15, 24, 0.98)); }
+    .ba-divider {
+      position: absolute; top: 0; bottom: 0; width: 3px; background: #2dd4bf;
+      box-shadow: 0 0 24px rgba(45, 212, 191, 0.9); z-index: 6;
+    }
+    .ba-divider-knob {
+      position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      width: 44px; height: 44px; border-radius: 50%; background: #0f172a;
+      border: 2px solid #2dd4bf; color: #5eead4; font: 800 16px/40px ui-monospace, monospace;
+      text-align: center; box-shadow: 0 0 26px rgba(45, 212, 191, 0.65);
+    }
+    .roi-bar-row { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+    .roi-bar-meta { display: flex; justify-content: space-between; font: 700 13px ui-monospace, monospace; color: #94a3b8; }
+    .roi-bar-bg { height: 10px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+    .roi-bar-fg { height: 100%; border-radius: 999px; transform-origin: left center; }
+    .world-anchor-pin {
+      position: absolute; left: 0; top: 0; width: 1px; height: 1px;
+      pointer-events: none; opacity: 0; z-index: 45;
     }
     .spotlight-scrim {
       position: absolute; inset: 0; background: radial-gradient(circle at 50% 50%, rgba(3,6,11,0.22) 0%, rgba(2,5,9,0.58) 100%);
@@ -468,6 +556,7 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
             </div>
             <div class="cockpit-frame" id="cockpitFrameBox">
               <img id="cockpitImg" alt="The Tunnel Control Panel" />
+              <video class="live-clip-video" id="cockpitVideo" muted playsinline preload="auto"></video>
               <div class="win-specular"></div>
             </div>
           </div>
@@ -476,6 +565,7 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
           <div class="scene-view" id="viewHeroCockpit">
             <div class="hero-cockpit-frame">
               <img id="heroCockpitImg" alt="The Tunnel Hero 3D Cockpit" />
+              <video class="live-clip-video" id="heroCockpitVideo" muted playsinline preload="auto"></video>
               <div class="win-specular"></div>
             </div>
           </div>
@@ -484,6 +574,7 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
           <div class="scene-view" id="viewProjectMap">
             <div class="map-frame">
               <img id="mapImg" alt="Interactive Project Map Vite" />
+              <video class="live-clip-video" id="mapVideo" muted playsinline preload="auto"></video>
               <div class="map-radar-pulse" id="mapRadarPulseA"></div>
               <div class="map-radar-pulse" id="mapRadarPulseB"></div>
               <div class="win-specular"></div>
@@ -574,31 +665,72 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
             </div>
           </div>
 
-          <!-- View 4: 3D Task Tensor (s08) -->
+          <!-- View 4: 3D Task Tensor + Animated 3D Axis Routing Pipeline SVG (s08) -->
           <div class="scene-view" id="viewTensor3d">
-            <div class="analytic-stage">
+            <div class="analytic-stage" style="gap:20px;">
               <span class="hero-kicker">3D-Тензор маршрутизации · Breadth × Depth × Risk</span>
-              <div class="hero-h1">Роутер сам подбирает <span>точную мощность</span> под задачу</div>
+              <div class="hero-h1" style="font-size:48px;">Роутер сам подбирает <span>точную мощность</span> под задачу</div>
+              <svg class="v4-svg-stage" id="tensorPipelineSvg" viewBox="0 0 1704 280" style="height:260px;"></svg>
               <div class="grid-3">
-                <div class="glass-card">
+                <div class="glass-card" style="padding:20px 24px;">
                   <div class="card-num">01 · S / M РУТИНА (1–3 ФАЙЛА)</div>
-                  <div class="card-title" style="color:#5eead4;">Hydrogen · Средний</div>
-                  <div class="card-desc">Молниеносные точечные правки без лишнего планирования и траты тяжёлой квоты.</div>
-                  <div class="pill-list"><span class="mini-pill">1–3 файла</span><span class="mini-pill">Flash 3.8 для микро-задач</span></div>
+                  <div class="card-title" style="color:#5eead4;font-size:24px;">Hydrogen · Средний</div>
+                  <div class="card-desc" style="font-size:16px;">Молниеносные точечные правки без траты тяжёлой квоты.</div>
                 </div>
-                <div class="glass-card teal">
+                <div class="glass-card teal" style="padding:20px 24px;">
                   <div class="card-num">02 · L МНОГОФАЙЛОВАЯ</div>
-                  <div class="card-title" style="color:#2dd4bf;">Orchestrator (Neon)</div>
-                  <div class="card-desc">План в Neon + быстрые правки в Hydrogen: на 24% меньше расхода квоты, Auto-Spec и Grill-Me.</div>
-                  <div class="pill-list"><span class="mini-pill">−24% квоты</span><span class="mini-pill">Auto-Spec</span></div>
+                  <div class="card-title" style="color:#2dd4bf;font-size:24px;">Orchestrator (Neon)</div>
+                  <div class="card-desc" style="font-size:16px;">План в Neon + правки в Hydrogen: −24% квоты, Auto-Spec и Grill-Me.</div>
                 </div>
-                <div class="glass-card amber">
+                <div class="glass-card amber" style="padding:20px 24px;">
                   <div class="card-num">03 · XL / КРИТИЧЕСКИЙ BLAST</div>
-                  <div class="card-title" style="color:#fbbf24;">Carbon + Swarm</div>
-                  <div class="card-desc">Параллельные изолированные Git-песочницы (workspace: share) и независимый @verifier.</div>
-                  <div class="pill-list"><span class="mini-pill">Git Worktrees</span><span class="mini-pill">QuotaPacer v2</span></div>
+                  <div class="card-title" style="color:#fbbf24;font-size:24px;">Carbon + Swarm</div>
+                  <div class="card-desc" style="font-size:16px;">Изолированные Git-песочницы (workspace: share) и @verifier.</div>
                 </div>
               </div>
+            </div>
+          </div>
+
+          <!-- Cinema v4 View F: AST Slice Extraction vs Full-File Bloat (s14) -->
+          <div class="scene-view" id="viewAstSlice">
+            <div class="analytic-stage" style="gap:22px;">
+              <span class="hero-kicker">In-RAM MCP · Zero-Copy AST Slice</span>
+              <div class="hero-h1" style="font-size:50px;">Вместо <span>3 000 строк</span> — точное ядро функции за <span>1.0 мс</span></div>
+              <svg class="v4-svg-stage" id="astSliceSvg" viewBox="0 0 1704 420" style="height:420px;"></svg>
+            </div>
+          </div>
+
+          <!-- Cinema v4 View G: Isometric Hardware Stack RAM -> CPU -> GPU (s15/s16) -->
+          <div class="scene-view" id="viewIsoStack">
+            <div class="analytic-stage" style="gap:18px;">
+              <span class="hero-kicker">Локальный 3-слойный сопроцессор · 0 облачных токенов</span>
+              <div class="hero-h1" style="font-size:48px;">RAM 32 ГБ → CPU 28 потоков → <span>GPU Ollama 16 ГБ</span></div>
+              <div class="iso-scene" id="isoStackScene">
+                <div class="iso-plane gpu" id="isoPlaneGpu">
+                  <div class="card-num" style="color:#fbbf24;">СЛОЙ 3 · ОПЦИОНАЛЬНЫЙ GPU OLLAMA (qwen3.5:9b + embed:4b)</div>
+                  <div class="card-title">Смысловой поиск и локальный дистиллят логов · 0 токенов</div>
+                  <div class="pill-list"><span class="mini-pill">gpu_semantic_search</span><span class="mini-pill">gpu_distill</span><span class="mini-pill">Int8 / 16 ГБ VRAM</span></div>
+                </div>
+                <div class="iso-plane cpu" id="isoPlaneCpu">
+                  <div class="card-num" style="color:#38bdf8;">СЛОЙ 2 · МНОГОПОТОЧНЫЙ CPU WORKER POOL (28 ПОТОКОВ)</div>
+                  <div class="card-title">Триграммный индекс, BM25F + RRF реранкер и сжатие шума</div>
+                  <div class="pill-list"><span class="mini-pill">0 VRAM</span><span class="mini-pill">&lt;15 мс реранк</span><span class="mini-pill">−60% шума</span></div>
+                </div>
+                <div class="iso-plane ram" id="isoPlaneRam">
+                  <div class="card-num">СЛОЙ 1 · IN-RAM ZERO-COPY BUFFER (2 655 ФАЙЛОВ VITE)</div>
+                  <div class="card-title">Мгновенный AST-срез из оперативной памяти за 1.0 мс</div>
+                  <div class="pill-list"><span class="mini-pill">ram_slice</span><span class="mini-pill">ram_context_pack</span><span class="mini-pill">2.3 с прогрев</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Cinema v4 View H: Time-Machine Branch Rewind (s18) -->
+          <div class="scene-view" id="viewTimeMachine">
+            <div class="analytic-stage" style="gap:22px;">
+              <span class="hero-kicker">Time-Machine + Shadow Worktree + Circuit Breaker</span>
+              <div class="hero-h1" style="font-size:50px;">Мгновенный откат любого хода за <span>1 секунду</span></div>
+              <svg class="v4-svg-stage" id="timeMachineSvg" viewBox="0 0 1704 420" style="height:420px;"></svg>
             </div>
           </div>
 
@@ -627,7 +759,7 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
             </div>
           </div>
 
-          <!-- View 6: Benefits Matrix (s21) -->
+          <!-- View 6: Benefits Matrix + Data Chart Morph ROI Bars (s21) -->
           <div class="scene-view" id="viewBenefits">
             <div class="analytic-stage">
               <span class="hero-kicker">Инженерные плюсы под капотом</span>
@@ -635,63 +767,132 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
               <div class="grid-3">
                 <div class="glass-card teal">
                   <div class="card-num">АРХИТЕКТУРА</div>
-                  <div class="big-stat teal">0</div>
+                  <div class="big-stat teal" id="benStatZero">0</div>
                   <div class="card-desc">Сторонних npm-зависимостей. Чистый Node.js &gt;=22 ESM — ставится мгновенно и не конфликтует ни с чем.</div>
+                  <div class="roi-bar-row">
+                    <div class="roi-bar-meta"><span>Внешние пакеты</span><span style="color:#2dd4bf;">0 KB</span></div>
+                    <div class="roi-bar-bg"><div class="roi-bar-fg" id="roiBarZero" style="background:#2dd4bf;transform:scaleX(0.06);"></div></div>
+                  </div>
                 </div>
                 <div class="glass-card">
                   <div class="card-num">ПРИВАТНОСТЬ</div>
-                  <div class="big-stat" style="color:#38bdf8;">100%</div>
+                  <div class="big-stat" id="benStatLocal" style="color:#38bdf8;">100%</div>
                   <div class="card-desc">Локальная работа строго на 127.0.0.1. Фаервол блокирует чтение .env, токенов и приватных ключей.</div>
+                  <div class="roi-bar-row">
+                    <div class="roi-bar-meta"><span>Локальный контур</span><span style="color:#38bdf8;">127.0.0.1</span></div>
+                    <div class="roi-bar-bg"><div class="roi-bar-fg" id="roiBarLocal" style="background:#38bdf8;transform:scaleX(1);"></div></div>
+                  </div>
                 </div>
                 <div class="glass-card amber">
                   <div class="card-num">НАДЁЖНОСТЬ ЯДРА</div>
-                  <div class="big-stat amber">82</div>
+                  <div class="big-stat amber" id="benStatTests">82</div>
                   <div class="card-desc">Независимых тестовых набора, 59 активных защитных контуров и мгновенная двуязычность RU / EN.</div>
+                  <div class="roi-bar-row">
+                    <div class="roi-bar-meta"><span>Покрытие тестами</span><span style="color:#fbbf24;">82 suites · 59 guards</span></div>
+                    <div class="roi-bar-bg"><div class="roi-bar-fg" id="roiBarTests" style="background:#fbbf24;transform:scaleX(0.95);"></div></div>
+                  </div>
                 </div>
               </div>
             </div>
           </div>
 
-          <!-- View 7: Before / After (s22) -->
+          <!-- View 7: Interactive Clip-Path Split-Screen Before / After Wipe (s22) -->
           <div class="scene-view" id="viewBeforeAfter">
-            <div class="analytic-stage">
+            <div class="analytic-stage" style="gap:20px;">
               <span class="hero-kicker">Итоговая разница на проекте Vite</span>
-              <div class="hero-h1">Один и тот же рабочий цикл: <span>До и После</span></div>
-              <div class="grid-2">
-                <div class="glass-card pain">
-                  <div class="card-num" style="color:#f87171;">ДО THE TUNNEL</div>
-                  <div class="card-title">Слепое чтение и риск регрессий</div>
-                  <div class="card-desc">• Тяжёлая модель грузит файлы целиком.<br/>• Нет видимости 23 циклов и 66 связей config.ts.<br/>• Откат ошибок и поиск багов вручную.<br/>• Быстрое выгорание недельной квоты.</div>
+              <div class="hero-h1" style="font-size:50px;">Один и тот же рабочий цикл: <span>До и После</span></div>
+              <div class="ba-wipe-wrap">
+                <div class="ba-layer before">
+                  <div class="ba-col">
+                    <div>
+                      <div class="card-num" style="color:#f87171;">ДО THE TUNNEL · СЛЕПОЙ ПЕРЕБОР</div>
+                      <div class="card-title" style="font-size:30px;margin-top:8px;">Чтение целиком и слив квоты</div>
+                      <div class="card-desc" style="margin-top:16px;font-size:19px;line-height:1.68;">
+                        • Тяжёлая модель грузит файлы по 3 000 строк целиком<br/>
+                        • Нет видимости 23 циклов и 66 связей config.ts<br/>
+                        • Случайная поломка соседних импортов при правке<br/>
+                        • Недельная квота сгорает за один час работы
+                      </div>
+                    </div>
+                    <div class="pill-list">
+                      <span class="mini-pill" style="border-color:rgba(239,68,68,0.5);color:#fca5a5;">~14 200 токенов / шаг</span>
+                      <span class="mini-pill" style="border-color:rgba(239,68,68,0.5);color:#fca5a5;">Риск регрессий: высокий</span>
+                    </div>
+                  </div>
+                  <div class="ba-col" style="opacity:0.28;">
+                    <div>
+                      <div class="card-num" style="color:#94a3b8;">ПОСЛЕ THE TUNNEL · ОЖИДАНИЕ</div>
+                      <div class="card-title" style="font-size:30px;margin-top:8px;color:#64748b;">Точечные срезы и карта связей</div>
+                    </div>
+                  </div>
                 </div>
-                <div class="glass-card teal">
-                  <div class="card-num">ПОСЛЕ THE TUNNEL v4.11.3</div>
-                  <div class="card-title">Точечные срезы и управляемый рой</div>
-                  <div class="card-desc">• Срез нужной функции из RAM за 1.0 мс.<br/>• Минус 24–35% облачных токенов на рутине.<br/>• Волна Blast &amp; Diff и Корзина контекста.<br/>• Time-Machine откат и 59 защитных барьеров.</div>
+                <div class="ba-layer after" id="baAfterLayer">
+                  <div class="ba-col" style="opacity:0.42;">
+                    <div>
+                      <div class="card-num" style="color:#f87171;">ДО THE TUNNEL · БЫЛО</div>
+                      <div class="card-title" style="font-size:30px;margin-top:8px;">Чтение целиком и слив квоты</div>
+                      <div class="card-desc" style="margin-top:16px;font-size:19px;line-height:1.68;">
+                        • Тяжёлая модель грузит файлы по 3 000 строк целиком<br/>
+                        • Нет видимости 23 циклов и 66 связей config.ts<br/>
+                        • Случайная поломка соседних импортов при правке<br/>
+                        • Недельная квота сгорает за один час работы
+                      </div>
+                    </div>
+                    <div class="pill-list">
+                      <span class="mini-pill" style="border-color:rgba(239,68,68,0.45);color:#fca5a5;">~14 200 токенов / шаг</span>
+                    </div>
+                  </div>
+                  <div class="ba-col">
+                    <div>
+                      <div class="card-num">ПОСЛЕ THE TUNNEL v${SHOWCASE_META.version}</div>
+                      <div class="card-title" style="font-size:30px;margin-top:8px;color:#5eead4;">Точечные срезы 1.0 мс и карта связей</div>
+                      <div class="card-desc" style="margin-top:16px;font-size:19px;line-height:1.68;">
+                        • Срез нужной функции из In-RAM за 1.0 мс (Zero-Copy)<br/>
+                        • Экономия −24..35% облачных токенов на рутине<br/>
+                        • Видимая волна Blast &amp; Diff на 1–3 хопа до правки<br/>
+                        • Time-Machine откат за 1 сек и 59 защитных барьеров
+                      </div>
+                    </div>
+                    <div class="pill-list">
+                      <span class="mini-pill" style="border-color:rgba(45,212,191,0.55);color:#5eead4;">−24..35% облачных токенов</span>
+                      <span class="mini-pill" style="border-color:rgba(45,212,191,0.55);color:#5eead4;">59 барьеров · 0 npm deps</span>
+                    </div>
+                  </div>
                 </div>
+                <div class="ba-divider" id="baDivider"><div class="ba-divider-knob">↔</div></div>
               </div>
             </div>
           </div>
 
-          <!-- View 8: Outro Finale (s24) -->
+          <!-- View 8: Outro Finale with Ambient Live WebGL2 Video Backdrop (s24) -->
           <div class="scene-view" id="viewOutro">
-            <div class="analytic-stage" style="align-items:center;text-align:center;">
+            <video class="outro-bg-video" id="outroBgVideo" muted playsinline preload="auto"></video>
+            <div class="outro-scrim"></div>
+            <div class="analytic-stage" style="align-items:center;text-align:center;z-index:3;">
               <span class="hero-kicker">The Tunnel v${SHOWCASE_META.version} · Open Source</span>
               <div class="hero-h1" style="max-width:1180px;">Открой свой большой проект и <span>почувствуй разницу</span></div>
-              <div class="glass-card teal" style="max-width:920px;width:100%;align-items:center;">
-                <div class="card-title">Установка в 1 клик (Windows · macOS · Linux)</div>
+              <div class="glass-card teal" style="max-width:940px;width:100%;align-items:center;">
+                <div class="card-title">Установка за 30 секунд (Windows · macOS · Linux)</div>
+                <div class="mini-pill" id="outroTypedCmd" style="font-size:18px;padding:10px 20px;color:#5eead4;border-color:rgba(45,212,191,0.55);background:rgba(5,12,20,0.88);">git clone https://github.com/vaszuevvas-coder/antigravity-model-router &amp;&amp; node install.js</div>
                 <div class="pill-list" style="justify-content:center;">
                   <span class="mini-pill" style="color:#5eead4;border-color:rgba(45,212,191,0.45);">The-Tunnel-v${SHOWCASE_META.version}-Setup.exe</span>
-                  <span class="mini-pill">git clone &amp;&amp; node install.js</span>
-                  <span class="mini-pill">github.com/vaszuevvas-coder/antigravity-model-router</span>
+                  <span class="mini-pill">0 npm deps · Node.js &gt;=22</span>
+                  <span class="mini-pill">RU / EN · Local 127.0.0.1</span>
                 </div>
               </div>
             </div>
           </div>
+
+          <!-- World-Space Markers INSIDE #liveStage -> 0.00 px outline drift under 3D tilt & pullbacks -->
+          <div class="world-anchor-pin" id="cursorAnchorPin"></div>
+          <div class="target-hover-ring" id="hoverRing"></div>
+          <div class="click-ripple" id="clickRipple"></div>
+          <div class="click-ripple-outer" id="clickRippleOuter"></div>
 
         </div>
       </div>
 
-      <!-- Layer 4: Clean Cinema Overlay (No Top Bar, No Subtitles, No Cursor Text Badges) -->
+      <!-- Layer 4: Clean Cinema Overlay (Crisp 1.0x Cursor + 3D Spotlights + Compact Lower Subtitles) -->
       <div class="hud-overlay">
         <div class="spotlight-scrim" id="spotlightScrim"></div>
         <div class="spotlight-card" id="spotlightCard">
@@ -701,11 +902,8 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
           <div class="spot-label" id="spotLabel"></div>
         </div>
         <div class="cut-flash-layer" id="cutFlashLayer"></div>
+        <div class="cinema-sub-bar" id="cinemaSubBar"></div>
 
-        <div class="target-hover-ring" id="hoverRing"></div>
-
-        <div class="click-ripple" id="clickRipple"></div>
-        <div class="click-ripple-outer" id="clickRippleOuter"></div>
         <div class="hud-cursor" id="hudCursor">
           <!-- Arrow SVG -->
           <svg id="cursorArrowSvg" width="34" height="34" viewBox="0 0 28 28" fill="none">
@@ -734,6 +932,8 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
       const SCENES = ${scenesJson};
       const RECTS = ${rectsJson};
       const STATES = ${statesJson};
+      const CLIPS = ${clipsJson};
+      const SUBTITLES = ${subtitlesJson};
       const META = ${metaJson};
 
       const params = new URLSearchParams(window.location.search);
@@ -759,6 +959,12 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
       const cockpitImg = document.getElementById('cockpitImg');
       const heroCockpitImg = document.getElementById('heroCockpitImg');
       const mapImg = document.getElementById('mapImg');
+      const cockpitVideo = document.getElementById('cockpitVideo');
+      const heroCockpitVideo = document.getElementById('heroCockpitVideo');
+      const mapVideo = document.getElementById('mapVideo');
+      const outroBgVideo = document.getElementById('outroBgVideo');
+      const cursorAnchorPin = document.getElementById('cursorAnchorPin');
+      const cinemaSubBar = document.getElementById('cinemaSubBar');
       const hoverRing = document.getElementById('hoverRing');
       const hudCursor = document.getElementById('hudCursor');
       const arrowSvg = document.getElementById('cursorArrowSvg');
@@ -807,7 +1013,33 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
         return { x: 960, y: 540, rect: null };
       }
 
+      const FULLSCREEN_GRAPHIC_MODES = new Set([
+        'tensor_3d',
+        'ast_slice_viz',
+        'iso_hw_stack',
+        'timemachine_rewind',
+        'audience_cards',
+        'benefits_matrix',
+        'before_after',
+        'outro_finale',
+      ]);
+
       function computeCameraTransform(scene, p, tSec, activeMode) {
+        if (FULLSCREEN_GRAPHIC_MODES.has(activeMode)) {
+          const gentleZoom = 1.0 + 0.032 * clamp(p, 0, 1);
+          const fx = 960 + Math.sin(tSec * 1.1) * 4;
+          const fy = 540 + Math.cos(tSec * 0.9) * 3;
+          const tx = 960 - fx * gentleZoom;
+          const ty = 540 - fy * gentleZoom;
+          return {
+            zoom: gentleZoom,
+            tx,
+            ty,
+            tiltX: Math.sin(tSec * 0.65) * 1.2,
+            tiltY: Math.cos(tSec * 0.55) * 1.4,
+            fx,
+          };
+        }
         const kfs = scene.cameraKeyframes || [];
         if (kfs.length === 0) return { zoom: 1, tx: 0, ty: 0, tiltX: 0, tiltY: 0, fx: 960 };
         let k0 = kfs[0];
@@ -865,11 +1097,86 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
         return { zoom, tx, ty, tiltX, tiltY, fx };
       }
 
-      function stageToHud(sx, sy, cam) {
+      function projectStagePointToHud(stageX, stageY) {
+        if (!cursorAnchorPin || !rootEl) return { x: stageX, y: stageY };
+        cursorAnchorPin.style.transform = 'translate3d(' + stageX.toFixed(2) + 'px,' + stageY.toFixed(2) + 'px,0)';
+        const frameRect = rootEl.getBoundingClientRect();
+        const pinRect = cursorAnchorPin.getBoundingClientRect();
+        const scaleX = rootEl.offsetWidth / Math.max(1, frameRect.width);
+        const scaleY = rootEl.offsetHeight / Math.max(1, frameRect.height);
         return {
-          x: sx * cam.zoom + cam.tx,
-          y: sy * cam.zoom + cam.ty,
+          x: (pinRect.left - frameRect.left) * scaleX,
+          y: (pinRect.top - frameRect.top) * scaleY,
         };
+      }
+
+      const pendingVideoSeeks = [];
+
+      function activateClipVideo(videoEl, clipKey, localSec) {
+        if (!videoEl) return false;
+        const clip = clipKey && CLIPS ? CLIPS[clipKey] : null;
+        if (!clip || !clip.path) {
+          videoEl.classList.remove('active');
+          return false;
+        }
+        const src = (isCapture ? '/' : '../') + 'showcase-8m-frames/' + clip.path;
+        if (videoEl.getAttribute('data-clip-src') !== src) {
+          videoEl.setAttribute('data-clip-src', src);
+          videoEl.src = src;
+          try { videoEl.load(); } catch {}
+        }
+        videoEl.classList.add('active');
+        const clipDur = Math.max(0.5, Number(clip.durationSec) || 5.0);
+        const clampedSec = Math.max(0, Math.min(clipDur - 0.04, localSec % clipDur));
+        pendingVideoSeeks.push({ videoEl, targetSec: clampedSec });
+        return true;
+      }
+
+      function hideClipVideo(videoEl) {
+        if (videoEl) videoEl.classList.remove('active');
+      }
+
+      let lastSubKey = '';
+      function updateCinemaSubtitle(tSec) {
+        if (!cinemaSubBar) return;
+        const tMs = Math.round(tSec * 1000);
+        let cue = null;
+        for (let i = 0; i < SUBTITLES.length; i++) {
+          const c = SUBTITLES[i];
+          if (tMs >= c.startMs - 40 && tMs <= c.endMs + 140) {
+            cue = c;
+            break;
+          }
+        }
+        if (!cue) {
+          if (lastSubKey !== '') {
+            lastSubKey = '';
+            cinemaSubBar.style.opacity = '0';
+          }
+          return;
+        }
+        const fadeIn = clamp((tMs - (cue.startMs - 40)) / 120, 0, 1);
+        const fadeOut = clamp(((cue.endMs + 140) - tMs) / 140, 0, 1);
+        cinemaSubBar.style.opacity = Math.min(fadeIn, fadeOut).toFixed(3);
+        const words = cue.words || [];
+        let activeIdx = -1;
+        for (let i = 0; i < words.length; i++) {
+          if (tMs >= words[i].s && tMs <= words[i].e + 80) activeIdx = i;
+        }
+        const subKey = cue.startMs + ':' + activeIdx;
+        if (subKey !== lastSubKey) {
+          lastSubKey = subKey;
+          if (words.length > 0) {
+            cinemaSubBar.innerHTML = words
+              .map((w, idx) => {
+                const cls = idx === activeIdx ? 'cinema-sub-word active' : (idx < activeIdx ? 'cinema-sub-word spoken' : 'cinema-sub-word');
+                return '<span class="' + cls + '">' + String(w.t || '').replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</span>';
+              })
+              .join(' ');
+          } else {
+            cinemaSubBar.textContent = cue.text || '';
+          }
+        }
       }
 
       function setImgState(imgEl, stateKey) {
@@ -907,9 +1214,12 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
         const dur = Math.max(0.5, scene.durationSec || 18);
         const p = clamp((t - scene.startSec) / dur, 0, 1);
 
-        // Resolve intra-scene viewSwitches for fast multi-cut B-roll
+        // Resolve intra-scene viewSwitches for fast multi-cut B-roll & live video clips
         let activeMode = scene.stageMode;
         let frameStateKey = scene.initialFrameKey;
+        let activeClipKey = '';
+        let activeClipStartSec = 0;
+        let activeClipSwitchAtP = 0;
         let activeEditorFile = scene.editorFile || 'packages/vite/src/node/config.ts';
         let activeLaserMode = 'teal';
         let activeLaserLabel = 'AST Slice · 1.0 мс';
@@ -922,6 +1232,9 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
             lastSwitchAtP = vsw[i].atP;
             if (vsw[i].stageMode) activeMode = vsw[i].stageMode;
             if (vsw[i].frameKey) frameStateKey = vsw[i].frameKey;
+            activeClipKey = vsw[i].liveClipKey || '';
+            activeClipStartSec = Number(vsw[i].clipStartSec) || 0;
+            activeClipSwitchAtP = vsw[i].atP;
             if (vsw[i].editorFile) activeEditorFile = vsw[i].editorFile;
             if (vsw[i].laserMode) activeLaserMode = vsw[i].laserMode;
             if (vsw[i].laserLabel) activeLaserLabel = vsw[i].laserLabel;
@@ -931,6 +1244,12 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
             }
           }
         }
+        pendingVideoSeeks.length = 0;
+        hideClipVideo(cockpitVideo);
+        hideClipVideo(heroCockpitVideo);
+        hideClipVideo(mapVideo);
+        hideClipVideo(outroBgVideo);
+        const clipLocalSec = Math.max(0, activeClipStartSec + (p - activeClipSwitchAtP) * dur);
 
         // Apply cursorScript state transitions ONLY if compatible with current stage & happened after viewSwitch
         const cs = scene.cursorScript || [];
@@ -971,6 +1290,9 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
           kinetic_slate: 'viewKineticSlate',
           hook_pain: 'viewHookPain',
           tensor_3d: 'viewTensor3d',
+          ast_slice_viz: 'viewAstSlice',
+          iso_hw_stack: 'viewIsoStack',
+          timemachine_rewind: 'viewTimeMachine',
           audience_cards: 'viewAudience',
           benefits_matrix: 'viewBenefits',
           before_after: 'viewBeforeAfter',
@@ -1074,9 +1396,10 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
           }
         }
 
-        // 6. Hero Solo 3D Cockpit
+        // 6. Hero Solo 3D Cockpit (live <video> clip when available, fallback to Retina 2x PNG)
         if (activeMode === 'hero_cockpit') {
           setImgState(heroCockpitImg, frameStateKey);
+          if (activeClipKey) activateClipVideo(heroCockpitVideo, activeClipKey, clipLocalSec);
         }
 
         // 7. Paired Antigravity IDE + Retina Cockpit WITH Optical DoF Rack-Focus
@@ -1117,17 +1440,163 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
           }
 
           setImgState(cockpitImg, frameStateKey);
+          if (activeClipKey) activateClipVideo(cockpitVideo, activeClipKey, clipLocalSec);
         }
 
-        // 8. Fullscreen 3K Retina Project Map + Radar Pulse
+        // 8. Fullscreen 3K Retina / Live Video WebGL2 Project Map + Radar Pulse
         if (activeMode === 'project_map') {
           setImgState(mapImg, frameStateKey);
+          if (activeClipKey) activateClipVideo(mapVideo, activeClipKey, clipLocalSec);
           const rA = (t * 0.72) % 1;
           const rB = (t * 0.72 + 0.5) % 1;
           mapRadarPulseA.style.opacity = ((1 - rA) * 0.65).toFixed(3);
           mapRadarPulseA.style.transform = 'translate(-50%,-50%) scale(' + (0.35 + rA * 2.2).toFixed(2) + ')';
           mapRadarPulseB.style.opacity = ((1 - rB) * 0.65).toFixed(3);
           mapRadarPulseB.style.transform = 'translate(-50%,-50%) scale(' + (0.35 + rB * 2.2).toFixed(2) + ')';
+        }
+
+        // 9. Cinema v4 Wave-4 Animated Explanatory Motion Graphics
+        if (activeMode === 'tensor_3d') {
+          const svg = document.getElementById('tensorPipelineSvg');
+          if (svg && svg.getAttribute('data-t') !== t.toFixed(2)) {
+            svg.setAttribute('data-t', t.toFixed(2));
+            const flow = (t * 0.62) % 1;
+            const px1 = (180 + flow * 560).toFixed(1);
+            const px2 = (740 + ((flow + 0.33) % 1) * 760).toFixed(1);
+            const activeLane = Math.floor(p * 3);
+            const lanes = [
+              { y: 58, label: 'S / M → Hydrogen · Средний', col: '#5eead4' },
+              { y: 140, label: 'L → Orchestrator (Neon · −24%)', col: '#2dd4bf' },
+              { y: 222, label: 'XL / Blast → Carbon + Swarm', col: '#fbbf24' },
+            ];
+            let s = '<defs><linearGradient id="gFlow" x1="0" x2="1"><stop offset="0%" stop-color="#14b8a6" stop-opacity="0.2"/><stop offset="100%" stop-color="#2dd4bf" stop-opacity="0.95"/></linearGradient></defs>';
+            s += '<rect x="34" y="96" width="210" height="88" rx="14" fill="rgba(20,184,166,0.14)" stroke="#2dd4bf" stroke-width="1.6"/>';
+            s += '<text x="139" y="134" text-anchor="middle" fill="#f8fafc" font-size="16" font-weight="800" font-family="ui-monospace,monospace">ЗАПРОС ЗАДАЧИ</text>';
+            s += '<text x="139" y="158" text-anchor="middle" fill="#94a3b8" font-size="13" font-family="ui-monospace,monospace">RAM Scout · 1 мс</text>';
+            const gates = [
+              { x: 350, title: 'BREADTH', sub: 'файлы / модули', col: '#38bdf8' },
+              { x: 525, title: 'DEPTH', sub: 'архитектура', col: '#2dd4bf' },
+              { x: 700, title: 'RISK', sub: 'blast / security', col: '#fbbf24' },
+            ];
+            s += '<line x1="244" y1="140" x2="860" y2="140" stroke="url(#gFlow)" stroke-width="3" stroke-dasharray="8 6"/>';
+            for (const g of gates) {
+              s += '<rect x="' + (g.x - 66) + '" y="86" width="132" height="108" rx="14" fill="rgba(12,20,32,0.92)" stroke="' + g.col + '" stroke-width="1.5"/>';
+              s += '<text x="' + g.x + '" y="132" text-anchor="middle" fill="' + g.col + '" font-size="15" font-weight="800" font-family="ui-monospace,monospace">' + g.title + '</text>';
+              s += '<text x="' + g.x + '" y="156" text-anchor="middle" fill="#cbd5e1" font-size="12" font-family="system-ui,sans-serif">' + g.sub + '</text>';
+            }
+            for (let li = 0; li < lanes.length; li++) {
+              const ln = lanes[li];
+              const hi = li === Math.min(2, activeLane);
+              s += '<path d="M 860 140 C 980 140, 1020 ' + ln.y + ', 1160 ' + ln.y + '" fill="none" stroke="' + ln.col + '" stroke-width="' + (hi ? '3.4' : '1.4') + '" opacity="' + (hi ? '0.95' : '0.32') + '"/>';
+              s += '<rect x="1160" y="' + (ln.y - 26) + '" width="500" height="52" rx="12" fill="' + (hi ? 'rgba(20,184,166,0.16)' : 'rgba(15,23,42,0.75)') + '" stroke="' + ln.col + '" stroke-width="' + (hi ? '2' : '1') + '" opacity="' + (hi ? '1' : '0.52') + '"/>';
+              s += '<text x="1186" y="' + (ln.y + 6) + '" fill="' + (hi ? '#f8fafc' : '#94a3b8') + '" font-size="17" font-weight="800" font-family="ui-monospace,monospace">' + ln.label + '</text>';
+            }
+            const targetY = lanes[Math.min(2, activeLane)].y;
+            s += '<circle cx="' + px1 + '" cy="140" r="7" fill="#2dd4bf"/><circle cx="' + px2 + '" cy="' + (140 + (targetY - 140) * clamp((Number(px2) - 860) / 300, 0, 1)).toFixed(1) + '" r="8" fill="#fbbf24"/>';
+            svg.innerHTML = s;
+          }
+        }
+
+        if (activeMode === 'ast_slice_viz') {
+          const svg = document.getElementById('astSliceSvg');
+          if (svg && svg.getAttribute('data-t') !== t.toFixed(2)) {
+            svg.setAttribute('data-t', t.toFixed(2));
+            const localP = clamp((p - 0.34) / 0.36, 0, 1);
+            const extract = easeOutExpo(localP);
+            let s = '';
+            // Left: 3000-line file block collapsing into noise
+            s += '<rect x="52" y="34" width="540" height="352" rx="16" fill="rgba(12,18,28,0.92)" stroke="rgba(148,163,184,0.28)" stroke-width="1.4"/>';
+            s += '<text x="80" y="68" fill="#94a3b8" font-size="15" font-weight="700" font-family="ui-monospace,monospace">packages/vite/src/node/config.ts · 3 018 строк</text>';
+            for (let i = 0; i < 16; i++) {
+              const y = 92 + i * 17;
+              const isCore = i >= 6 && i <= 9;
+              const w = 220 + ((i * 73) % 240);
+              const op = isCore ? 0.95 : (0.55 - extract * 0.42);
+              const fill = isCore ? '#2dd4bf' : '#475569';
+              s += '<rect x="80" y="' + y + '" width="' + w + '" height="9" rx="4" fill="' + fill + '" opacity="' + op.toFixed(2) + '"/>';
+            }
+            // Middle extraction beam + detached glowing 25-line function core
+            const flyX = 630 + extract * 150;
+            s += '<path d="M 592 212 L ' + (flyX - 10).toFixed(1) + ' 212" stroke="#2dd4bf" stroke-width="3" stroke-dasharray="10 6" opacity="' + (0.35 + extract * 0.65).toFixed(2) + '"/>';
+            s += '<rect x="' + flyX.toFixed(1) + '" y="140" width="320" height="144" rx="14" fill="rgba(13,34,38,0.96)" stroke="#2dd4bf" stroke-width="2.2"/>';
+            s += '<text x="' + (flyX + 22).toFixed(1) + '" y="176" fill="#5eead4" font-size="15" font-weight="800" font-family="ui-monospace,monospace">resolveConfig() · 25 строк</text>';
+            s += '<text x="' + (flyX + 22).toFixed(1) + '" y="206" fill="#e2e8f0" font-size="13" font-family="ui-monospace,monospace">AST-ядро + 1-hop импорты</text>';
+            s += '<text x="' + (flyX + 22).toFixed(1) + '" y="248" fill="#2dd4bf" font-size="22" font-weight="900" font-family="ui-monospace,monospace">1.0 мс · Zero-Copy</text>';
+            // Right: Token savings bar
+            s += '<rect x="1165" y="64" width="486" height="292" rx="16" fill="rgba(10,20,28,0.92)" stroke="rgba(45,212,191,0.42)" stroke-width="1.5"/>';
+            s += '<text x="1196" y="106" fill="#94a3b8" font-size="14" font-weight="800" font-family="ui-monospace,monospace">СРАВНЕНИЕ ОБЪЁМА ПРОМПТА</text>';
+            s += '<text x="1196" y="152" fill="#fca5a5" font-size="15" font-weight="700" font-family="ui-monospace,monospace">Полное чтение файла: 14 200 токенов</text>';
+            s += '<rect x="1196" y="166" width="420" height="18" rx="9" fill="rgba(239,68,68,0.22)"/><rect x="1196" y="166" width="420" height="18" rx="9" fill="#ef4444"/>';
+            s += '<text x="1196" y="232" fill="#5eead4" font-size="15" font-weight="700" font-family="ui-monospace,monospace">In-RAM ram_slice: 480 токенов (−96%)</text>';
+            s += '<rect x="1196" y="246" width="420" height="18" rx="9" fill="rgba(45,212,191,0.16)"/><rect x="1196" y="246" width="' + (18 + extract * 32).toFixed(1) + '" height="18" rx="9" fill="#2dd4bf"/>';
+            s += '<text x="1196" y="318" fill="#f8fafc" font-size="28" font-weight="900" font-family="ui-monospace,monospace">−96% мусорного контекста</text>';
+            svg.innerHTML = s;
+          }
+        }
+
+        if (activeMode === 'iso_hw_stack') {
+          const pRam = document.getElementById('isoPlaneRam');
+          const pCpu = document.getElementById('isoPlaneCpu');
+          const pGpu = document.getElementById('isoPlaneGpu');
+          const bob = Math.sin(t * 2.2) * 6;
+          if (pRam) pRam.style.transform = 'translateY(' + (132 + bob * 0.5).toFixed(1) + 'px) rotateX(34deg) rotateZ(-10deg)';
+          if (pCpu) pCpu.style.transform = 'translateY(' + (0 - bob * 0.4).toFixed(1) + 'px) rotateX(34deg) rotateZ(-10deg)';
+          if (pGpu) pGpu.style.transform = 'translateY(' + (-132 + bob * 0.6).toFixed(1) + 'px) rotateX(34deg) rotateZ(-10deg)';
+        }
+
+        if (activeMode === 'timemachine_rewind') {
+          const svg = document.getElementById('timeMachineSvg');
+          if (svg && svg.getAttribute('data-t') !== t.toFixed(2)) {
+            svg.setAttribute('data-t', t.toFixed(2));
+            const localP = clamp((p - 0.26) / 0.36, 0, 1);
+            const rewind = easeOutCubic(localP);
+            const scrubX = 1360 - rewind * 620;
+            let s = '';
+            s += '<path d="M 160 220 C 360 220, 440 220, 740 220 C 960 220, 1080 220, 1480 220" fill="none" stroke="#14b8a6" stroke-width="5"/>';
+            s += '<path d="M 740 220 C 860 220, 920 118, 1080 118 L 1360 118" fill="none" stroke="#ef4444" stroke-width="3.5" stroke-dasharray="10 8" opacity="' + (1 - rewind * 0.55).toFixed(2) + '"/>';
+            const commits = [
+              { x: 240, y: 220, tag: 'CP #101', lbl: 'База Vite · OK', col: '#10b981' },
+              { x: 500, y: 220, tag: 'CP #102', lbl: 'Правка config.ts · OK', col: '#10b981' },
+              { x: 740, y: 220, tag: 'CP #103', lbl: 'Точка отката · 1.0с ✓', col: '#2dd4bf' },
+              { x: 1080, y: 118, tag: 'ERR #1', lbl: 'Сбой теста', col: '#f87171' },
+              { x: 1360, y: 118, tag: 'STOP ×3', lbl: 'Circuit Breaker', col: '#ef4444' },
+            ];
+            for (const c of commits) {
+              s += '<circle cx="' + c.x + '" cy="' + c.y + '" r="18" fill="#09111c" stroke="' + c.col + '" stroke-width="4"/>';
+              s += '<text x="' + c.x + '" y="' + (c.y - 30) + '" text-anchor="middle" fill="' + c.col + '" font-size="14" font-weight="800" font-family="ui-monospace,monospace">' + c.tag + '</text>';
+              s += '<text x="' + c.x + '" y="' + (c.y + 44) + '" text-anchor="middle" fill="#e2e8f0" font-size="15" font-weight="600" font-family="system-ui,sans-serif">' + c.lbl + '</text>';
+            }
+            s += '<line x1="' + scrubX.toFixed(1) + '" y1="48" x2="' + scrubX.toFixed(1) + '" y2="364" stroke="#fbbf24" stroke-width="3"/>';
+            s += '<rect x="' + (scrubX - 88).toFixed(1) + '" y="36" width="176" height="34" rx="10" fill="#fbbf24"/><text x="' + scrubX.toFixed(1) + '" y="58" text-anchor="middle" fill="#0f172a" font-size="14" font-weight="900" font-family="ui-monospace,monospace">◀ ОТКАТ ' + Math.round(rewind * 100) + '%</text>';
+            svg.innerHTML = s;
+          }
+        }
+
+        if (activeMode === 'benefits_matrix') {
+          const grow = easeOutExpo(clamp(p / 0.55, 0, 1));
+          const bLocal = document.getElementById('roiBarLocal');
+          const bTests = document.getElementById('roiBarTests');
+          if (bLocal) bLocal.style.transform = 'scaleX(' + (0.1 + grow * 0.9).toFixed(3) + ')';
+          if (bTests) bTests.style.transform = 'scaleX(' + (0.1 + grow * 0.85).toFixed(3) + ')';
+        }
+
+        if (activeMode === 'before_after') {
+          const wipeP = easeOutCubic(clamp((p - 0.12) / 0.44, 0, 1));
+          const dividerPct = 92 - wipeP * 42; // sweeps cleanly from 92% to 50% center split
+          const afterLayer = document.getElementById('baAfterLayer');
+          const divEl = document.getElementById('baDivider');
+          if (afterLayer) afterLayer.style.clipPath = 'inset(0 0 0 ' + dividerPct.toFixed(2) + '%)';
+          if (divEl) divEl.style.left = dividerPct.toFixed(2) + '%';
+        }
+
+        if (activeMode === 'outro_finale') {
+          if (activeClipKey) activateClipVideo(outroBgVideo, activeClipKey, clipLocalSec);
+          const cmdEl = document.getElementById('outroTypedCmd');
+          if (cmdEl) {
+            const fullCmd = 'git clone https://github.com/vaszuevvas-coder/antigravity-model-router && node install.js';
+            const nChars = Math.max(12, Math.floor(easeOutCubic(clamp(p / 0.55, 0, 1)) * fullCmd.length));
+            cmdEl.textContent = fullCmd.slice(0, nChars) + (nChars < fullCmd.length ? '▋' : '');
+          }
         }
 
         // Legacy analytic views (if used in later chapters)
@@ -1152,8 +1621,8 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
           }
         }
 
-        // 3D Floating Telemetry Card + Scrim
-        const spots = scene.spotlights || [];
+        // 3D Floating Telemetry Card + Scrim (suppress on full-screen explanatory diagrams to avoid covering SVG text)
+        const spots = FULLSCREEN_GRAPHIC_MODES.has(activeMode) ? [] : (scene.spotlights || []);
         let activeSpot = null;
         for (let i = 0; i < spots.length; i++) {
           if (p >= spots[i].startP && p <= spots[i].endP) {
@@ -1185,8 +1654,10 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
           spotlightCard.style.opacity = '0';
         }
 
-        // Clean macOS Mouse Cursor + Soft Bloom Hover + Delicate Dual Ripple (ZERO text badges)
-        if (cs.length > 0 && activeMode !== 'cold_open_constellation' && activeMode !== 'quota_crash' && activeMode !== 'portal_riser' && activeMode !== 'kinetic_slate') {
+        // World-Space Zero-Drift Rig: hoverRing + clickRipple live inside #liveStage (0.00 px drift under 3D tilt/pullback),
+        // and only the crisp 1.0x cursor on Layer 4 projects via #cursorAnchorPin.getBoundingClientRect()
+        const isUiCursorMode = activeMode === 'ide_cockpit' || activeMode === 'hero_cockpit' || activeMode === 'project_map' || activeMode === 'hero_ide_storm';
+        if (cs.length > 0 && isUiCursorMode) {
           let curAction = cs[0];
           let prevAction = null;
           for (let i = 0; i < cs.length; i++) {
@@ -1204,7 +1675,7 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
           const midY = (fromPt.y + toPt.y) * 0.5 + (curAction.arc || -50);
           const stX = (1 - uMove) * (1 - uMove) * fromPt.x + 2 * (1 - uMove) * uMove * midX + uMove * uMove * toPt.x;
           const stY = (1 - uMove) * (1 - uMove) * fromPt.y + 2 * (1 - uMove) * uMove * midY + uMove * uMove * toPt.y;
-          const hudPt = stageToHud(stX, stY, cam);
+          const hudPt = projectStagePointToHud(stX, stY);
 
           const isHovering = uMove >= 0.78 && p <= curAction.endP + 0.12;
           const showHand = Boolean(curAction.pointer && isHovering);
@@ -1218,23 +1689,23 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
           hudCursor.style.opacity = '1';
           hudCursor.style.transform = 'translate3d(' + (hudPt.x - 5).toFixed(1) + 'px,' + (hudPt.y - 3).toFixed(1) + 'px,0) scale(' + pressScale.toFixed(3) + ')';
 
+          // World-Space highlight directly inside #liveStage (inherits exact 3D camera perspective!)
           if (toPt.rect && isHovering) {
-            const topLeft = stageToHud(toPt.rect.x - 4, toPt.rect.y - 4, cam);
             hoverRing.style.opacity = '1';
-            hoverRing.style.transform = 'translate3d(' + topLeft.x.toFixed(1) + 'px,' + topLeft.y.toFixed(1) + 'px,0)';
-            hoverRing.style.width = ((toPt.rect.w + 8) * cam.zoom).toFixed(1) + 'px';
-            hoverRing.style.height = ((toPt.rect.h + 8) * cam.zoom).toFixed(1) + 'px';
+            hoverRing.style.transform = 'translate3d(' + (toPt.rect.x - 4).toFixed(1) + 'px,' + (toPt.rect.y - 4).toFixed(1) + 'px,0)';
+            hoverRing.style.width = (toPt.rect.w + 8).toFixed(1) + 'px';
+            hoverRing.style.height = (toPt.rect.h + 8).toFixed(1) + 'px';
           } else {
             hoverRing.style.opacity = '0';
           }
 
+          // World-Space click ripples directly inside #liveStage
           if (curAction.click && dtAfterClick >= 0 && dtAfterClick <= 0.44) {
             const rp = clamp(dtAfterClick / 0.44, 0, 1);
-            const clickHud = stageToHud(toPt.x, toPt.y, cam);
             rippleIn.style.opacity = String((1 - rp).toFixed(3));
-            rippleIn.style.transform = 'translate3d(' + clickHud.x.toFixed(1) + 'px,' + clickHud.y.toFixed(1) + 'px,0) translate(-50%,-50%) scale(' + (0.32 + rp * 1.55).toFixed(2) + ')';
+            rippleIn.style.transform = 'translate3d(' + toPt.x.toFixed(1) + 'px,' + toPt.y.toFixed(1) + 'px,0) translate(-50%,-50%) scale(' + (0.32 + rp * 1.55).toFixed(2) + ')';
             rippleOut.style.opacity = String(((1 - rp) * 0.72).toFixed(3));
-            rippleOut.style.transform = 'translate3d(' + clickHud.x.toFixed(1) + 'px,' + clickHud.y.toFixed(1) + 'px,0) translate(-50%,-50%) scale(' + (0.26 + rp * 2.05).toFixed(2) + ')';
+            rippleOut.style.transform = 'translate3d(' + toPt.x.toFixed(1) + 'px,' + toPt.y.toFixed(1) + 'px,0) translate(-50%,-50%) scale(' + (0.26 + rp * 2.05).toFixed(2) + ')';
           } else {
             rippleIn.style.opacity = '0';
             rippleOut.style.opacity = '0';
@@ -1244,6 +1715,47 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
           hoverRing.style.opacity = '0';
           rippleIn.style.opacity = '0';
           rippleOut.style.opacity = '0';
+        }
+
+        updateCinemaSubtitle(t);
+      }
+
+      async function syncActiveVideosReady() {
+        for (const item of pendingVideoSeeks) {
+          const vid = item.videoEl;
+          if (!vid || !vid.getAttribute('src')) continue;
+          if (vid.readyState < 2) {
+            await new Promise((resolve) => {
+              const timer = setTimeout(() => { cleanup(); resolve(); }, 3500);
+              const done = () => { cleanup(); resolve(); };
+              const cleanup = () => {
+                clearTimeout(timer);
+                vid.removeEventListener('loadeddata', done);
+                vid.removeEventListener('canplay', done);
+                vid.removeEventListener('error', done);
+              };
+              vid.addEventListener('loadeddata', done, { once: true });
+              vid.addEventListener('canplay', done, { once: true });
+              vid.addEventListener('error', done, { once: true });
+            });
+          }
+          if (Number.isFinite(vid.duration) && vid.duration > 0) {
+            const target = Math.max(0, Math.min(vid.duration - 0.04, item.targetSec));
+            if (Math.abs(vid.currentTime - target) > 0.015) {
+              await new Promise((resolve) => {
+                const timer = setTimeout(() => { cleanup(); resolve(); }, 1800);
+                const done = () => { cleanup(); resolve(); };
+                const cleanup = () => {
+                  clearTimeout(timer);
+                  vid.removeEventListener('seeked', done);
+                  vid.removeEventListener('error', done);
+                };
+                vid.addEventListener('seeked', done, { once: true });
+                vid.addEventListener('error', done, { once: true });
+                try { vid.currentTime = target; } catch { done(); }
+              });
+            }
+          }
         }
       }
 
@@ -1280,6 +1792,10 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
       window.__seekAsync = async (t) => {
         applyTime(t);
         await waitVisibleImagesReady();
+        if (pendingVideoSeeks.length > 0) {
+          await syncActiveVideosReady();
+          await new Promise((r) => window.requestAnimationFrame(r));
+        }
       };
       applyTime(0);
 

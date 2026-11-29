@@ -40,7 +40,7 @@ describe('Showcase 8m Video Pipeline', () => {
     }
   });
 
-  it('builds deterministic timeline, SRT, 3D SFX cues, clean frameless dynamic HTML without top-bar or subtitles, and passes lint', () => {
+  it('builds deterministic timeline, SRT, 3D SFX cues, Cinema v4 World-Space HTML with compact subtitles and live clips, and passes lint', () => {
     const fakeSegments = SCENES_SPEC.map((sc) => ({
       id: sc.id,
       engine: 'mock-tts',
@@ -82,12 +82,21 @@ describe('Showcase 8m Video Pipeline', () => {
 
     const html = buildShowcaseHtml({ timeline, subtitles: subs, manifest: fakeManifest });
     assert.ok(!html.includes('class="top-bar"') && !html.includes('id="hudClock"'), 'Top bar and timer must be removed');
-    assert.ok(!html.includes('class="subtitle-band"') && !html.includes('id="subPill"'), 'On-screen subtitles must be removed');
+    assert.ok(html.includes('id="cinemaSubBar"') && html.includes('updateCinemaSubtitle'), 'Compact bottom subtitles must be present');
+    assert.ok(html.includes('id="cursorAnchorPin"') && html.includes('getBoundingClientRect()'), 'World-Space zero-drift cursor projection must be used');
+    assert.ok(!html.includes('function stageToHud'), 'Legacy 2D stageToHud must be removed');
     assert.ok(!html.includes('cursor-badge') && !html.includes('id="cursorBadge"'), 'Cursor badge text must be removed');
     assert.ok(!html.includes('callout-pill') && !html.includes('id="calloutSvg"'), 'Dotted callout boxes must be removed');
-    assert.ok(html.includes('viewColdOpen') && html.includes('viewHeroCockpit'), 'Cinema v3 views must be present');
+    assert.ok(html.includes('viewColdOpen') && html.includes('viewHeroCockpit') && html.includes('viewAstSlice') && html.includes('viewIsoStack') && html.includes('viewTimeMachine'), 'Cinema v4 views must be present');
     const lint = lintVideoCompositionContent(html, 'docs/demo/showcase-8m-ru.html');
     assert.equal(lint.ok, true, `Lint findings: ${JSON.stringify(lint.findings)}`);
+    assert.equal(
+      lint.findings.filter((f) => f.rule === 'hud-2d-projection-under-3d-tilt').length,
+      0,
+      'Must have zero 2D HUD projection warnings under 3D tilt'
+    );
+    const s21Sub = formatReadableSubtitleText(SCENES_SPEC.find((s) => s.id === 's21').ttsText, SCENES_SPEC.find((s) => s.id === 's21').displayReplacements);
+    assert.ok(s21Sub.includes('127.0.0.1'), `s21 subtitle should contain 127.0.0.1, got: ${s21Sub}`);
     const scriptMatch = /<script>([\s\S]*?)<\/script>/.exec(html);
     assert.ok(scriptMatch, 'Generated HTML must include inline script');
     new Function(scriptMatch[1]);
