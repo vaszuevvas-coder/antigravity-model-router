@@ -131,6 +131,7 @@ test('2. Wave 3.1: claude-code-setup Doctor recommender, CLI & /api/setup-recomm
     class MiniSidecarApp {
       constructor() {
         this._routes = new Map();
+        this._server = null;
       }
       page() {}
       api(p, handler, method = 'POST') {
@@ -138,23 +139,34 @@ test('2. Wave 3.1: claude-code-setup Doctor recommender, CLI & /api/setup-recomm
         this._routes.get(p).set(method.toUpperCase(), handler);
       }
       run() {
-        return http.createServer();
+        this._server = http.createServer();
+        return this._server;
+      }
+      async close() {
+        const srv = this._server;
+        this._server = null;
+        if (srv) {
+          if (srv.listening) await new Promise((r) => srv.close(() => r()));
+          else srv.emit('close');
+        }
       }
     }
     const prevIsolate = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
     const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
     const prevCacheDir = process.env.TUNNEL_CACHE_DIR;
-    process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
-    process.env.TUNNEL_TEST_STATE_PATH = path.join(tmpWs, '.tunnel-state.json');
-    process.env.TUNNEL_CACHE_DIR = path.join(tmpWs, '.cache');
+    let app = null;
     try {
-      const app = await startSidecarPanel({ SidecarAppClass: MiniSidecarApp });
+      process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+      process.env.TUNNEL_TEST_STATE_PATH = path.join(tmpWs, '.tunnel-state.json');
+      process.env.TUNNEL_CACHE_DIR = path.join(tmpWs, '.cache');
+      app = await startSidecarPanel({ SidecarAppClass: MiniSidecarApp });
       const handler = app._routes.get('/api/setup-recommendations')?.get('GET');
       assert.equal(typeof handler, 'function');
       const apiRes = await handler({ rootDir: tmpWs });
       assert.equal(apiRes.ok, true);
       assert.equal(apiRes.recommendedHookProfile, 'strict');
     } finally {
+      try { await app?.close?.(); } catch {}
       if (prevIsolate === undefined) delete process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
       else process.env.TUNNEL_TEST_ISOLATE_INSTALLED = prevIsolate;
       if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
@@ -732,17 +744,11 @@ test('11. Wave 3.11: SQLite Knowledge Hub literal [ERROR] retrieveCcrBlob & dele
     try {
       hub.close();
     } catch {}
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 }); } catch {}
   }
 });
 
 test('12. Wave 3.12: quota-pacer budget_fast skips local_ollama without GPU & ram-memory-mcp switches back to PLUGIN_ROOT while ignoring temp dirs', async () => {
-  const {
-    extractClientRootFromInitialize,
-    registerDaemonWorkspace,
-    resetStdioClientWorkspaceForTest,
-    resolveDefaultWorkspace,
-  } = await import('../core/ram-memory-mcp.mjs');
   const tmpDir = makeTmpDir('tunnel-quota-ws-');
   const wsOne = path.join(ROOT_DIR, 'skills');
 
@@ -755,15 +761,32 @@ test('12. Wave 3.12: quota-pacer budget_fast skips local_ollama without GPU & ra
     });
     assert.equal(pick.selected, 'claude-sonnet-4-6');
 
-    extractClientRootFromInitialize({ rootUri: pathToFileURL(wsOne).href });
-    registerDaemonWorkspace(tmpDir);
-    assert.equal(path.resolve(resolveDefaultWorkspace('')), path.resolve(wsOne));
-
-    registerDaemonWorkspace(ROOT_DIR);
-    assert.equal(path.resolve(resolveDefaultWorkspace('')), path.resolve(ROOT_DIR));
+    const isoScript = [
+      "import assert from 'node:assert/strict';",
+      "import path from 'node:path';",
+      "import { pathToFileURL } from 'node:url';",
+      "import { extractClientRootFromInitialize, registerDaemonWorkspace, resetStdioClientWorkspaceForTest, resolveDefaultWorkspace } from './core/ram-memory-mcp.mjs';",
+      `const wsOne = ${JSON.stringify(wsOne)};`,
+      `const tmpDir = ${JSON.stringify(tmpDir)};`,
+      `const rootDir = ${JSON.stringify(ROOT_DIR)};`,
+      'try {',
+      '  extractClientRootFromInitialize({ rootUri: pathToFileURL(wsOne).href });',
+      '  registerDaemonWorkspace(tmpDir);',
+      "  assert.equal(path.resolve(resolveDefaultWorkspace('')), path.resolve(wsOne));",
+      '  registerDaemonWorkspace(rootDir);',
+      "  assert.equal(path.resolve(resolveDefaultWorkspace('')), path.resolve(rootDir));",
+      '} finally {',
+      "  resetStdioClientWorkspaceForTest('');",
+      '}',
+    ].join('\n');
+    execFileSync(process.execPath, ['--input-type=module', '-e', isoScript], {
+      cwd: ROOT_DIR,
+      env: { ...process.env, TUNNEL_CACHE_DIR: tmpDir, TUNNEL_TEST_ISOLATE_INSTALLED: '1' },
+      encoding: 'utf8',
+      windowsHide: true,
+    });
   } finally {
-    resetStdioClientWorkspaceForTest('');
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 }); } catch {}
   }
 });
 
@@ -785,6 +808,7 @@ test('13. Wave 3.13: New Sidecar Panel API routes & UI parity DOM markers', asyn
   class MiniSidecarApp {
     constructor() {
       this._routes = new Map();
+      this._server = null;
     }
     page() {}
     api(p, handler, method = 'POST') {
@@ -792,47 +816,57 @@ test('13. Wave 3.13: New Sidecar Panel API routes & UI parity DOM markers', asyn
       this._routes.get(p).set(method.toUpperCase(), handler);
     }
     run() {
-      return http.createServer();
+      this._server = http.createServer();
+      return this._server;
+    }
+    async close() {
+      const srv = this._server;
+      this._server = null;
+      if (srv) {
+        if (srv.listening) await new Promise((r) => srv.close(() => r()));
+        else srv.emit('close');
+      }
     }
   }
 
   const tmpDir = makeTmpDir('tunnel-panel-wave3-');
   const tmpWs = path.join(tmpDir, 'ws');
   const localSkillSrc = path.join(tmpDir, 'local-skill');
-  fs.mkdirSync(path.join(tmpWs, 'src'), { recursive: true });
-  fs.writeFileSync(path.join(tmpWs, 'package.json'), JSON.stringify({ name: 'panel-wave3-demo' }), 'utf8');
-  fs.writeFileSync(path.join(tmpWs, 'src', 'index.js'), 'export const x = 1;\n', 'utf8');
-  fs.mkdirSync(localSkillSrc, { recursive: true });
-  fs.writeFileSync(
-    path.join(localSkillSrc, 'SKILL.md'),
-    [
-      '---',
-      'name: local-dry',
-      'description: Validates OpenAPI and JSON schema contracts cleanly. Use when validating local API schemas or running dry-run imports.',
-      '---',
-      '# Local Dry Skill',
-      '',
-      '## Overview',
-      'Runs deterministic local schema checks without writing temporary artifacts.',
-      '',
-      '## Workflow',
-      '1. Load JSON schemas from the workspace root.',
-      '2. Validate field contracts and response codes.',
-      '3. Emit structured pass or fail diagnostics.',
-    ].join('\n'),
-    'utf8'
-  );
-
   const prevIsolate = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
   const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
   const prevCacheDir = process.env.TUNNEL_CACHE_DIR;
-  process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
-  process.env.TUNNEL_TEST_STATE_PATH = path.join(tmpDir, '.tunnel-state.json');
-  process.env.TUNNEL_CACHE_DIR = path.join(tmpDir, '.cache');
 
   const { knowledgeHub } = await import('../core/sqlite-knowledge-hub.mjs');
+  let app = null;
   try {
-    const app = await startSidecarPanel({ SidecarAppClass: MiniSidecarApp });
+    fs.mkdirSync(path.join(tmpWs, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(tmpWs, 'package.json'), JSON.stringify({ name: 'panel-wave3-demo' }), 'utf8');
+    fs.writeFileSync(path.join(tmpWs, 'src', 'index.js'), 'export const x = 1;\n', 'utf8');
+    fs.mkdirSync(localSkillSrc, { recursive: true });
+    fs.writeFileSync(
+      path.join(localSkillSrc, 'SKILL.md'),
+      [
+        '---',
+        'name: local-dry',
+        'description: Validates OpenAPI and JSON schema contracts cleanly. Use when validating local API schemas or running dry-run imports.',
+        '---',
+        '# Local Dry Skill',
+        '',
+        '## Overview',
+        'Runs deterministic local schema checks without writing temporary artifacts.',
+        '',
+        '## Workflow',
+        '1. Load JSON schemas from the workspace root.',
+        '2. Validate field contracts and response codes.',
+        '3. Emit structured pass or fail diagnostics.',
+      ].join('\n'),
+      'utf8'
+    );
+
+    process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+    process.env.TUNNEL_TEST_STATE_PATH = path.join(tmpDir, '.tunnel-state.json');
+    process.env.TUNNEL_CACHE_DIR = path.join(tmpDir, '.cache');
+    app = await startSidecarPanel({ SidecarAppClass: MiniSidecarApp });
 
     const applySetup = app._routes.get('/api/setup-recommendations/apply')?.get('POST');
     assert.equal(typeof applySetup, 'function');
@@ -914,6 +948,7 @@ test('13. Wave 3.13: New Sidecar Panel API routes & UI parity DOM markers', asyn
     assert.ok(proClampedSwarm.directiveEn.includes('gemini-4-neon-medium'));
     assert.equal(proClampedSwarm.directiveEn.includes('carbon'), false);
   } finally {
+    try { await app?.close?.(); } catch {}
     try {
       knowledgeHub.close();
     } catch {}
@@ -923,7 +958,7 @@ test('13. Wave 3.13: New Sidecar Panel API routes & UI parity DOM markers', asyn
     else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
     if (prevCacheDir === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 }); } catch {}
   }
 });
 

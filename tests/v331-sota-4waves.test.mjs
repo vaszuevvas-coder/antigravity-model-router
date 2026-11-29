@@ -239,6 +239,11 @@ test('Wave 2: Graphify v2 EXTRACTED/INFERRED/AMBIGUOUS confidence, topologyHash,
       "export * from './checkout.mjs';\n",
       'utf8'
     );
+    fs.writeFileSync(
+      path.join(tmpWs, 'billing', 'lazy-loader.mjs'),
+      "export async function lazyLoadToken() {\n  return import('../auth/token.mjs');\n}\n",
+      'utf8'
+    );
 
     const h1 = computeGraphTopologyHash(['a', 'b'], ['0->1'], { ambiguousScale: 0.25 });
     const h2 = computeGraphTopologyHash(['b', 'a'], ['0->1'], { ambiguousScale: 0.25 });
@@ -275,6 +280,7 @@ test('Wave 2: Graphify v2 EXTRACTED/INFERRED/AMBIGUOUS confidence, topologyHash,
       assert.equal(affected.ok, true);
       assert.ok(affected.affected.some((h) => h.file === 'billing/checkout.mjs'));
       assert.ok(affected.affected.some((h) => h.file === 'billing/index.mjs' && h.viaRelation === 're_exports'));
+      assert.ok(affected.affected.some((h) => h.file === 'billing/lazy-loader.mjs' && h.viaRelation === 'dynamic_import'));
     } finally {
       try { ram.close(); } catch {}
     }

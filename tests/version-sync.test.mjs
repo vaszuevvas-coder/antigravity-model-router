@@ -152,7 +152,7 @@ test('bump-version: companion files version sync works when present', () => {
     const uiAfter = fs.readFileSync(path.join(repo, 'sidecars', 'panel', 'ui.html'), 'utf8');
     assert.match(uiAfter, /<title>The Tunnel — Liquid Glass v3\.18\.0<\/title>/);
     assert.match(uiAfter, /Мастер v3\.18\.0/);
-    assert.match(uiAfter, /Liquid Glass v3\.18\.0/);
+    assert.match(uiAfter, /<div class="status-pane">The Tunnel · Liquid Glass v3\.18\.0<\/div>/);
     assert.match(uiAfter, /id="footerPluginVersion">The Tunnel v3\.18\.0<\/div>/);
     const verifierAfter = fs.readFileSync(path.join(repo, 'agents', 'router-verifier.md'), 'utf8');
     assert.match(verifierAfter, /in The Tunnel v3\.18\.0\./);

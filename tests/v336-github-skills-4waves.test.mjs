@@ -1,4 +1,4 @@
-import { makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
+import { ROOT_DIR, makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -282,7 +282,7 @@ test('Wave B3: Complexity Ratchet baseline tracks and catches cyclomatic regress
 });
 
 test('Wave C & D: ui-ux-design-system references & cli-anything-harness probe/validate contract', () => {
-  const skillRoot = path.resolve('skills/ui-ux-design-system');
+  const skillRoot = path.join(ROOT_DIR, 'skills', 'ui-ux-design-system');
   assert.ok(fs.existsSync(path.join(skillRoot, 'references/emil-choreography-gestures.md')));
   assert.ok(fs.existsSync(path.join(skillRoot, 'references/impeccable-craft-floor.md')));
   const reactRules = fs.readFileSync(path.join(skillRoot, 'references/react-vercel-rules.md'), 'utf8');

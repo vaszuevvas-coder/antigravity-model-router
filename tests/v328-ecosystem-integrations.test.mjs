@@ -3,6 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 import {
   ALLOWED_STATE_KEYS,
@@ -82,7 +85,7 @@ test('Wave 1: Grill-Me state schema, directives, curated skill presets & rebuilt
     assert.ok(validateSkillSlug(p.slug), `Invalid preset slug: ${p.slug}`);
   }
 
-  const uiHtml = fs.readFileSync(path.resolve('sidecars/panel/ui.html'), 'utf8');
+  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
   assert.ok(uiHtml.includes('id="btnToggleComposerGrill"'));
   assert.ok(uiHtml.includes('id="grillModeGroup"'));
   assert.ok(uiHtml.includes('id="grillModeHint"'));
@@ -245,15 +248,16 @@ test('Wave 4: Dogfood QA @eN refs & delta, Ousterhout shallow detector & Karpath
   assert.equal(delta.changed.length >= 2, true);
   assert.equal(delta.changed.some((c) => c.after.id === 'saveBtn'), true);
 
-  const tmpHtml = path.join(os.tmpdir(), `dogfood-probe-${Date.now()}.html`);
-  fs.writeFileSync(tmpHtml, htmlAfter, 'utf8');
+  const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dogfood-probe-'));
+  const tmpHtml = path.join(probeDir, 'probe.html');
   try {
+    fs.writeFileSync(tmpHtml, htmlAfter, 'utf8');
     const qaRes = await runWebappDogfoodAudit({ target: tmpHtml, useAgentBrowser: false });
     assert.equal(qaRes.ok, true);
     assert.equal(qaRes.engine, 'builtin-static-dom');
     assert.equal(qaRes.interactiveCount, 4);
   } finally {
-    fs.rmSync(tmpHtml, { force: true });
+    try { fs.rmSync(probeDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 
   // Ousterhout shallow wrapper vs barrel re-export vs real logic
@@ -325,7 +329,7 @@ test('Wave 5: Emil craft & Taste rules in audit-ui, query-ux-matrix history rota
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 
-  const pwAudit = auditSkill(path.resolve('skills/playwright-cli'));
+  const pwAudit = auditSkill(path.join(ROOT_DIR, 'skills', 'playwright-cli'));
   assert.equal(pwAudit.ok, true);
   assert.equal(pwAudit.score, 100);
 });

@@ -107,7 +107,7 @@ test('Module 2 (Serena-Lite AST Ops): ram_slice callGraph + applySymbolReplaceme
   assert.ok(sliceSchema?.inputSchema?.properties?.callGraph);
 
   const tmpWs = makeTempDir('amr-v320-serena-');
-  const ram = new RamMemoryEngine({ budgetMb: 128 });
+  const ram = new RamMemoryEngine({ budgetMb: 128, startWatcher: false, sqliteKnowledgeEnabled: false });
   try {
     const modA = path.join(tmpWs, 'mathCore.mjs');
     const modB = path.join(tmpWs, 'caller.mjs');
@@ -135,12 +135,13 @@ test('Module 2 (Serena-Lite AST Ops): ram_slice callGraph + applySymbolReplaceme
       'utf8'
     );
 
-    ram.ensureWarm(tmpWs);
+    ram.ensureWarm(tmpWs, { startWatcher: false });
     const cgSlice = ram.slice(tmpWs, 'mathCore.mjs', { symbol: 'computeOrderTotal', callGraph: true });
     assert.equal(cgSlice.ok, true);
     assert.equal(cgSlice.callGraph, true);
     assert.match(cgSlice.formatted, /return helperMul\(price, qty\) \+ 10;/);
-    assert.match(cgSlice.formatted, /RepoGraph|callers|runCheckout|helperMul/i);
+    assert.match(cgSlice.formatted, /RepoGraph|callers|runCheckout/i);
+    assert.ok(cgSlice.egoGraph && typeof cgSlice.egoGraph.formattedHint === 'string' && cgSlice.egoGraph.formattedHint.length > 0);
 
     const mcpCg = await executeMcpTool('ram_slice', {
       workspaceRoot: tmpWs,
@@ -174,7 +175,7 @@ test('Module 2 (Serena-Lite AST Ops): ram_slice callGraph + applySymbolReplaceme
     assert.match(fs.readFileSync(modA, 'utf8'), /\+ 42;/);
   } finally {
     ram.close();
-    fs.rmSync(tmpWs, { recursive: true, force: true });
+    try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 });
 
@@ -184,14 +185,14 @@ test('Module 3 (SWE-Pruner): inferContextPruningPhase & getContextPack dynamic p
   assert.equal(inferContextPruningPhase('Падает ReferenceError: x is not defined at app.mjs:12'), 'debug');
 
   const tmpWs = makeTempDir('amr-v320-swe-');
-  const ram = new RamMemoryEngine({ budgetMb: 128 });
+  const ram = new RamMemoryEngine({ budgetMb: 128, startWatcher: false, sqliteKnowledgeEnabled: false });
   try {
     const bigLines = ['export function targetBuggyWorker(token) {', '  const result = token.trim();', '  return result;', '}'];
     for (let i = 0; i < 160; i++) {
       bigLines.push(`export function fillerFn${i}(v) { return v + ${i}; }`);
     }
     fs.writeFileSync(path.join(tmpWs, 'worker.mjs'), bigLines.join('\n'), 'utf8');
-    ram.ensureWarm(tmpWs);
+    ram.ensureWarm(tmpWs, { startWatcher: false });
 
     const explorePack = ram.getContextPack(tmpWs, 'Обзор worker token', { phase: 'explore', maxChars: 4200 });
     assert.equal(explorePack.ok, true);
@@ -205,7 +206,7 @@ test('Module 3 (SWE-Pruner): inferContextPruningPhase & getContextPack dynamic p
     assert.match(debugPack.formatted, /## 🔬 Debug Data-Flow Slice/);
   } finally {
     ram.close();
-    fs.rmSync(tmpWs, { recursive: true, force: true });
+    try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 });
 
@@ -229,14 +230,14 @@ test('Module 4 (TOON): encodeToonTable, crushJsonArrayToToon >35% savings, and g
   assert.match(crushed.crushed, /Bad Gateway upstream/);
 
   const tmpWs = makeTempDir('amr-v320-toon-');
-  const ram = new RamMemoryEngine({ budgetMb: 128 });
+  const ram = new RamMemoryEngine({ budgetMb: 128, startWatcher: false, sqliteKnowledgeEnabled: false });
   try {
     fs.writeFileSync(
       path.join(tmpWs, 'demo.mjs'),
       'export function alpha(a) { return a; }\nexport function beta(b) { return b; }\n',
       'utf8'
     );
-    ram.ensureWarm(tmpWs);
+    ram.ensureWarm(tmpWs, { startWatcher: false });
     const mdMap = ram.getFastRepoMap(tmpWs, 4000, { toon: false });
     const toonMap = ram.getFastRepoMap(tmpWs, 4000, { toon: true });
     assert.equal(mdMap.toon, false);
@@ -245,7 +246,7 @@ test('Module 4 (TOON): encodeToonTable, crushJsonArrayToToon >35% savings, and g
     assert.match(toonMap.markdown, /symbols\[2\]\{kind,name,lines\}:/);
   } finally {
     ram.close();
-    fs.rmSync(tmpWs, { recursive: true, force: true });
+    try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 });
 
@@ -259,7 +260,7 @@ test('Module 5 (RU-EN Lexicon >=250 & Voice Pivot): CPU-only Russian search find
   assert.ok(exp.enTerms.includes('migration'));
 
   const tmpWs = makeTempDir('amr-v320-lex-');
-  const ram = new RamMemoryEngine({ budgetMb: 128 });
+  const ram = new RamMemoryEngine({ budgetMb: 128, startWatcher: false, sqliteKnowledgeEnabled: false });
   try {
     fs.writeFileSync(
       path.join(tmpWs, 'eventBus.mjs'),
@@ -271,13 +272,13 @@ test('Module 5 (RU-EN Lexicon >=250 & Voice Pivot): CPU-only Russian search find
       'export const placeholderValue = 123;\n',
       'utf8'
     );
-    ram.ensureWarm(tmpWs);
+    ram.ensureWarm(tmpWs, { startWatcher: false });
     const res = ram.search(tmpWs, 'проверь слушателей событий и троттлинг');
     assert.equal(res.ok, true);
     assert.equal(res.results[0]?.file, 'eventBus.mjs');
   } finally {
     ram.close();
-    fs.rmSync(tmpWs, { recursive: true, force: true });
+    try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 
   const shortRo = compileVoiceOrLongRuPromptPivot('Почему тормозит троттлинг?');

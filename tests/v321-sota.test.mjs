@@ -490,11 +490,12 @@ test('9. AgentDiet, artifact approval detection, Chain-of-Draft directives, Fail
   assert.match(overlay, /Clean State Overlay/);
   assert.match(overlay, /hook-runner\.mjs/);
 
-  recordModelOutcome({ domain: 'v321_test_dom', success: true, firstPass: true, retries: 0 });
-  recordModelOutcome({ domain: 'v321_test_dom', success: true, firstPass: false, retries: 2 });
-  const route = evaluateBayesianRoute({ domain: 'v321_test_dom', grade: 'M' });
-  assert.ok(route.firstPassRate >= 0 && route.firstPassRate <= 1);
-  assert.ok(route.expectedTurnsEstimate >= 1);
+  const isoDomain = `v321_test_dom_${process.pid}_${Date.now()}`;
+  recordModelOutcome({ domain: isoDomain, success: true, firstPass: true, retries: 0 });
+  recordModelOutcome({ domain: isoDomain, success: true, firstPass: false, retries: 2 });
+  const route = evaluateBayesianRoute({ domain: isoDomain, grade: 'M' });
+  assert.equal(route.firstPassRate, 0.5);
+  assert.equal(route.expectedTurnsEstimate, 2);
 });
 
 test('10. CLI --output flag, MCP Schema Tax telemetry, and Token ROI Benchmark runner', () => {

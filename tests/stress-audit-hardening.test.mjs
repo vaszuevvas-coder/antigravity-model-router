@@ -85,87 +85,103 @@ test('1. [P0] safe-json.mjs re-entrant lock does not self-deadlock on corrupted 
 });
 
 test('2. [P0] panel-security.mjs validateRequestOrigin verifies sidecar tokens and closes Origin/Referer bypasses', () => {
-  // Unverified token string without expectedToken or x-router-panel must be rejected
-  assert.equal(
-    validateRequestOrigin({
-      method: 'POST',
-      headers: { origin: 'http://127.0.0.1:4321', 'x-sidecar-token': 'dummy-1' },
-    }),
-    false
-  );
-
-  // Wrong token against expectedToken must be rejected even with x-router-panel
-  assert.equal(
-    validateRequestOrigin(
-      {
-        method: 'POST',
-        headers: { origin: 'http://127.0.0.1:4321', 'x-sidecar-token': 'wrong' },
-      },
-      { expectedToken: 'secret-abc' }
-    ),
-    false
-  );
-  assert.equal(
-    validateRequestOrigin(
-      {
-        method: 'POST',
-        headers: {
-          origin: 'http://127.0.0.1:4321',
-          'x-router-panel': 'antigravity-v38',
-          'x-sidecar-token': 'wrong',
+  const prevSidecarToken = process.env.SIDECAR_TOKEN;
+  delete process.env.SIDECAR_TOKEN;
+  try {
+    // Unverified token string without expectedToken or x-router-panel must be rejected
+    assert.equal(
+      validateRequestOrigin(
+        {
+          method: 'POST',
+          headers: { origin: 'http://127.0.0.1:4321', 'x-sidecar-token': 'dummy-1' },
         },
-      },
-      { expectedToken: 'secret-abc' }
-    ),
-    false
-  );
+        { expectedToken: '' }
+      ),
+      false
+    );
 
-  // Exact matching token passes
-  assert.equal(
-    validateRequestOrigin(
-      {
-        method: 'POST',
-        headers: { origin: 'http://127.0.0.1:4321', 'x-sidecar-token': 'secret-abc' },
-      },
-      { expectedToken: 'secret-abc' }
-    ),
-    true
-  );
+    // Wrong token against expectedToken must be rejected even with x-router-panel
+    assert.equal(
+      validateRequestOrigin(
+        {
+          method: 'POST',
+          headers: { origin: 'http://127.0.0.1:4321', 'x-sidecar-token': 'wrong' },
+        },
+        { expectedToken: 'secret-abc' }
+      ),
+      false
+    );
+    assert.equal(
+      validateRequestOrigin(
+        {
+          method: 'POST',
+          headers: {
+            origin: 'http://127.0.0.1:4321',
+            'x-router-panel': 'antigravity-v38',
+            'x-sidecar-token': 'wrong',
+          },
+        },
+        { expectedToken: 'secret-abc' }
+      ),
+      false
+    );
 
-  // Missing Origin and Referer on POST without auth/panel header must fail
-  assert.equal(validateRequestOrigin({ method: 'POST', headers: {} }), false);
+    // Exact matching token passes
+    assert.equal(
+      validateRequestOrigin(
+        {
+          method: 'POST',
+          headers: { origin: 'http://127.0.0.1:4321', 'x-sidecar-token': 'secret-abc' },
+        },
+        { expectedToken: 'secret-abc' }
+      ),
+      true
+    );
 
-  // Sandboxed iframe (Origin: null) must not read API routes when enforceGetOrigin is true
-  assert.equal(
-    validateRequestOrigin(
-      { method: 'GET', headers: { origin: 'null' } },
-      { enforceGetOrigin: true }
-    ),
-    false
-  );
+    // Missing Origin and Referer on POST without auth/panel header must fail
+    assert.equal(validateRequestOrigin({ method: 'POST', headers: {} }, { expectedToken: '' }), false);
 
-  // Preserve existing tested contracts
-  assert.equal(
-    validateRequestOrigin({
-      method: 'POST',
-      headers: { origin: 'http://127.0.0.1:4321', 'x-router-panel': 'antigravity-v38' },
-    }),
-    true
-  );
-  assert.equal(
-    validateRequestOrigin({
-      method: 'POST',
-      headers: { origin: 'null', 'x-router-panel': 'antigravity-v37' },
-    }),
-    true
-  );
-  assert.equal(
-    validateRequestOrigin(
-      { method: 'GET', headers: { host: '127.0.0.1:41234' } },
-      { enforceGetOrigin: true }
-    ),
-    true
-  );
+    // Sandboxed iframe (Origin: null) must not read API routes when enforceGetOrigin is true
+    assert.equal(
+      validateRequestOrigin(
+        { method: 'GET', headers: { origin: 'null' } },
+        { enforceGetOrigin: true, expectedToken: '' }
+      ),
+      false
+    );
+
+    // Preserve existing tested contracts
+    assert.equal(
+      validateRequestOrigin(
+        {
+          method: 'POST',
+          headers: { origin: 'http://127.0.0.1:4321', 'x-router-panel': 'antigravity-v38' },
+        },
+        { expectedToken: '' }
+      ),
+      true
+    );
+    assert.equal(
+      validateRequestOrigin(
+        {
+          method: 'POST',
+          headers: { origin: 'null', 'x-router-panel': 'antigravity-v37' },
+        },
+        { expectedToken: '' }
+      ),
+      true
+    );
+    assert.equal(
+      validateRequestOrigin(
+        { method: 'GET', headers: { host: '127.0.0.1:41234' } },
+        { enforceGetOrigin: true, expectedToken: '' }
+      ),
+      true
+    );
+  } finally {
+    if (prevSidecarToken === undefined) delete process.env.SIDECAR_TOKEN;
+    else process.env.SIDECAR_TOKEN = prevSidecarToken;
+  }
 });
 
 test('3. [P1] /api/project-graph/open-window uses one-time authCode instead of URL token and avoids cmd /c start', async () => {
@@ -180,13 +196,15 @@ test('3. [P1] /api/project-graph/open-window uses one-time authCode instead of U
   const prevIsolate = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
   const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
   const prevCacheDir = process.env.TUNNEL_CACHE_DIR;
+  const prevSidecarToken = process.env.SIDECAR_TOKEN;
   process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
   process.env.TUNNEL_TEST_STATE_PATH = path.join(tmpPanel, 'router-state.json');
   process.env.TUNNEL_CACHE_DIR = path.join(tmpPanel, '.cache');
+  delete process.env.SIDECAR_TOKEN;
 
   let app = null;
   try {
-    app = await startSidecarPanel({ SidecarAppClass: createMiniSidecarAppClass() });
+    app = await startSidecarPanel({ SidecarAppClass: createMiniSidecarAppClass(), expectedToken: '' });
     const openWindowHandler = app._routes.get('/api/project-graph/open-window')?.get('POST');
     const exchangeHandler = app._routes.get('/api/project-graph/exchange-auth')?.get('POST');
     assert.equal(typeof openWindowHandler, 'function', '/api/project-graph/open-window route must exist');
@@ -239,13 +257,15 @@ test('4. [P2] UNC/traversal path rejection in creatable folders & state patch + 
   const prevIsolate = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
   const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
   const prevCacheDir = process.env.TUNNEL_CACHE_DIR;
+  const prevSidecarToken = process.env.SIDECAR_TOKEN;
   process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
   process.env.TUNNEL_TEST_STATE_PATH = path.join(tmpPanel, 'router-state.json');
   process.env.TUNNEL_CACHE_DIR = path.join(tmpPanel, '.cache');
+  delete process.env.SIDECAR_TOKEN;
 
   let app = null;
   try {
-    app = await startSidecarPanel({ SidecarAppClass: createMiniSidecarAppClass() });
+    app = await startSidecarPanel({ SidecarAppClass: createMiniSidecarAppClass(), expectedToken: '' });
     const gpuPickHandler = app._routes.get('/api/gpu/pick-folder')?.get('POST');
     assert.equal(typeof gpuPickHandler, 'function');
     const authReq = {
@@ -286,11 +306,13 @@ test('4. [P2] UNC/traversal path rejection in creatable folders & state patch + 
     else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
     if (prevCacheDir === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
+    if (prevSidecarToken === undefined) delete process.env.SIDECAR_TOKEN;
+    else process.env.SIDECAR_TOKEN = prevSidecarToken;
     fs.rmSync(tmpPanel, { recursive: true, force: true });
   }
 });
 
-function createOneArgSidecarAppClass() {
+function createOneArgSidecarAppClass({ mutateOriginBeforeHandler = '' } = {}) {
   return class OneArgSidecarApp {
     constructor() {
       this._pages = new Map();
@@ -326,9 +348,13 @@ function createOneArgSidecarAppClass() {
               const data = {};
               for (const [k, v] of u.searchParams.entries()) data[k] = v;
               if (body) Object.assign(data, JSON.parse(body));
+              if (mutateOriginBeforeHandler) {
+                req.headers.origin = mutateOriginBeforeHandler;
+              }
               // Simulate real sidecar_sdk: pass ONLY data (req is undefined)
               const result = await handler(data);
-              res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+              const statusCode = Number(result?.status) || 200;
+              res.writeHead(statusCode, { 'Content-Type': 'application/json; charset=utf-8' });
               res.end(JSON.stringify(result));
             } catch (err) {
               res.writeHead(500, { 'Content-Type': 'application/json' });
@@ -367,29 +393,32 @@ test('5. AsyncLocalStorage forwards req under 1-arg sidecar_sdk for headers and 
   const prevIsolate = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
   const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
   const prevCacheDir = process.env.TUNNEL_CACHE_DIR;
+  const prevSidecarToken = process.env.SIDECAR_TOKEN;
   process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
   process.env.TUNNEL_TEST_STATE_PATH = path.join(tmpPanel, 'router-state.json');
   process.env.TUNNEL_CACHE_DIR = path.join(tmpPanel, '.cache');
+  delete process.env.SIDECAR_TOKEN;
 
   let app = null;
   try {
-    app = await startSidecarPanel({ SidecarAppClass: createOneArgSidecarAppClass() });
+    app = await startSidecarPanel({ SidecarAppClass: createOneArgSidecarAppClass(), expectedToken: '' });
     assert.ok(app && app.port > 0);
     const baseUrl = `http://127.0.0.1:${app.port}`;
     assert.equal(getActiveSidecarRequest(), null);
 
     // GET /api/state must read x-open-workspaces header via AsyncLocalStorage even when handler receives only (data)
+    const targetOpenWs = path.join(ROOT_DIR, 'skills');
     const stateRes = await fetch(`${baseUrl}/api/state`, {
       method: 'GET',
       headers: {
         Origin: baseUrl,
         'x-router-panel': 'antigravity-v38',
-        'x-open-workspaces': encodeURIComponent(ROOT_DIR),
+        'x-open-workspaces': encodeURIComponent(targetOpenWs),
       },
     });
     const stateJson = await stateRes.json();
     assert.equal(stateRes.status, 200);
-    assert.equal(path.resolve(stateJson.activeWorkspace).toLowerCase(), path.resolve(ROOT_DIR).toLowerCase());
+    assert.equal(path.resolve(stateJson.activeWorkspace).toLowerCase(), path.resolve(targetOpenWs).toLowerCase());
 
     // POST /api/state must read x-panel-fast-update header via AsyncLocalStorage
     const fastRes = await fetch(`${baseUrl}/api/state`, {
@@ -430,6 +459,8 @@ test('5. AsyncLocalStorage forwards req under 1-arg sidecar_sdk for headers and 
     else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
     if (prevCacheDir === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
+    if (prevSidecarToken === undefined) delete process.env.SIDECAR_TOKEN;
+    else process.env.SIDECAR_TOKEN = prevSidecarToken;
     try { fs.rmSync(tmpParent, { recursive: true, force: true, maxRetries: 4, retryDelay: 60 }); } catch {}
   }
 });
@@ -448,14 +479,16 @@ test('6. /api/debug/mode avoids RMW overwrite, .agentignore reports alreadyExist
   const prevIsolate = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
   const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
   const prevCacheDir = process.env.TUNNEL_CACHE_DIR;
+  const prevSidecarToken = process.env.SIDECAR_TOKEN;
   process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
   process.env.TUNNEL_TEST_STATE_PATH = path.join(tmpPanel, 'router-state.json');
   process.env.TUNNEL_CACHE_DIR = path.join(tmpPanel, '.cache');
+  delete process.env.SIDECAR_TOKEN;
   fs.writeFileSync(process.env.TUNNEL_TEST_STATE_PATH, JSON.stringify({ showBadge: false, debugLogMode: 'errors' }, null, 2), 'utf8');
 
   let app = null;
   try {
-    app = await startSidecarPanel({ SidecarAppClass: createMiniSidecarAppClass(), pluginRoot: tmpPanel });
+    app = await startSidecarPanel({ SidecarAppClass: createMiniSidecarAppClass(), pluginRoot: tmpPanel, expectedToken: '' });
     const authReq = {
       method: 'POST',
       headers: {
@@ -513,6 +546,8 @@ test('6. /api/debug/mode avoids RMW overwrite, .agentignore reports alreadyExist
     else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
     if (prevCacheDir === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
+    if (prevSidecarToken === undefined) delete process.env.SIDECAR_TOKEN;
+    else process.env.SIDECAR_TOKEN = prevSidecarToken;
     try { fs.rmSync(tmpParent, { recursive: true, force: true, maxRetries: 4, retryDelay: 60 }); } catch {}
   }
 });
@@ -628,15 +663,18 @@ test('8. Hardening wave: router-cli decoupling, 1-arg ALS origin enforcement, he
   const prevIsolate = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
   const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
   const prevCacheDir = process.env.TUNNEL_CACHE_DIR;
+  const prevSidecarToken = process.env.SIDECAR_TOKEN;
   process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
   process.env.TUNNEL_TEST_STATE_PATH = path.join(tmpPanel, 'router-state.json');
   process.env.TUNNEL_CACHE_DIR = path.join(tmpPanel, '.cache');
+  delete process.env.SIDECAR_TOKEN;
 
   let oneArgApp = null;
+  let routeAlsApp = null;
   let headlessApp = null;
   try {
     // 1. 1-arg sidecar_sdk ALS origin enforcement on GET /api/state and POST /api/debug/mode
-    oneArgApp = await startSidecarPanel({ SidecarAppClass: createOneArgSidecarAppClass(), pluginRoot: tmpPanel });
+    oneArgApp = await startSidecarPanel({ SidecarAppClass: createOneArgSidecarAppClass(), pluginRoot: tmpPanel, expectedToken: '' });
     const baseUrl = `http://127.0.0.1:${oneArgApp.port}`;
     const evilPost = await fetch(`${baseUrl}/api/debug/mode`, {
       method: 'POST',
@@ -660,6 +698,25 @@ test('8. Hardening wave: router-cli decoupling, 1-arg ALS origin enforcement, he
 
     await oneArgApp.close();
     oneArgApp = null;
+
+    // 1b. Route-level ALS enforcement when middleware passes and route calls isRouteAuthorized(undefined)
+    routeAlsApp = await startSidecarPanel({
+      SidecarAppClass: createOneArgSidecarAppClass({ mutateOriginBeforeHandler: 'https://evil.example' }),
+      pluginRoot: tmpPanel,
+      expectedToken: '',
+    });
+    const routeAlsRes = await fetch(`http://127.0.0.1:${routeAlsApp.port}/api/debug/mode`, {
+      method: 'POST',
+      headers: {
+        Origin: `http://127.0.0.1:${routeAlsApp.port}`,
+        'Content-Type': 'application/json',
+        'x-router-panel': 'antigravity-v38',
+      },
+      body: JSON.stringify({ mode: 'verbose' }),
+    });
+    assert.equal(routeAlsRes.status, 403, 'Route-level ALS isRouteAuthorized must return 403 when ALS req origin is untrusted');
+    await routeAlsApp.close();
+    routeAlsApp = null;
 
     // 2. Headless SidecarApp (run() returns undefined) keeps queues alive until app.close()
     class HeadlessSidecarApp {
@@ -721,6 +778,7 @@ test('8. Hardening wave: router-cli decoupling, 1-arg ALS origin enforcement, he
     assert.equal(sendAfterClose.code, 'QUEUE_DISPOSED');
   } finally {
     await oneArgApp?.close?.().catch(() => {});
+    await routeAlsApp?.close?.().catch(() => {});
     await headlessApp?.close?.().catch(() => {});
     try { knowledgeHub.close(); } catch {}
     if (prevIsolate === undefined) delete process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
@@ -729,6 +787,8 @@ test('8. Hardening wave: router-cli decoupling, 1-arg ALS origin enforcement, he
     else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
     if (prevCacheDir === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
+    if (prevSidecarToken === undefined) delete process.env.SIDECAR_TOKEN;
+    else process.env.SIDECAR_TOKEN = prevSidecarToken;
     try { fs.rmSync(tmpParent, { recursive: true, force: true, maxRetries: 4, retryDelay: 60 }); } catch {}
   }
 });
@@ -830,12 +890,14 @@ test('9. Security audit hardening: SIDECAR_TOKEN non-bypass, same-port loopback,
   const prevIsolate = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
   const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
   const prevCacheDir = process.env.TUNNEL_CACHE_DIR;
+  const prevSidecarToken = process.env.SIDECAR_TOKEN;
   process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
   process.env.TUNNEL_TEST_STATE_PATH = path.join(tmpPanel, 'router-state.json');
   process.env.TUNNEL_CACHE_DIR = path.join(tmpPanel, '.cache');
+  delete process.env.SIDECAR_TOKEN;
   let app = null;
   try {
-    app = await startSidecarPanel({ SidecarAppClass: createMiniSidecarAppClass(), pluginRoot: ROOT_DIR });
+    app = await startSidecarPanel({ SidecarAppClass: createMiniSidecarAppClass(), pluginRoot: ROOT_DIR, expectedToken: '' });
     const updateApplyHandler = app._routes.get('/api/plugin/update-apply')?.get('POST');
     assert.equal(typeof updateApplyHandler, 'function');
     const authReq = {
@@ -860,6 +922,8 @@ test('9. Security audit hardening: SIDECAR_TOKEN non-bypass, same-port loopback,
     else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
     if (prevCacheDir === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
+    if (prevSidecarToken === undefined) delete process.env.SIDECAR_TOKEN;
+    else process.env.SIDECAR_TOKEN = prevSidecarToken;
     fs.rmSync(tmpPanel, { recursive: true, force: true });
   }
 
@@ -893,6 +957,11 @@ test('9. Security audit hardening: SIDECAR_TOKEN non-bypass, same-port loopback,
       linterSpec: { tool: 'oxlint', bin: path.join(binDir, 'oxlint.cmd') },
     });
     assert.equal(precheckRes.ran, false);
+    if (process.platform === 'win32') {
+      assert.equal(precheckRes.skippedUnsafePath, true);
+    } else {
+      assert.equal(precheckRes.skippedUnsafePath, undefined);
+    }
     if (process.platform === 'win32') {
       assert.equal(precheckRes.skippedUnsafePath, true);
     }

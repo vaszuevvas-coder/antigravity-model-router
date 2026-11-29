@@ -1,9 +1,11 @@
+import { makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+
+registerSuiteLifecycle(test);
 
 import {
   analyzeUiScreenshotLocally,
@@ -14,10 +16,6 @@ import { BackgroundSentinel } from '../core/background-sentinel.mjs';
 import { generateBoundaryMutants, runSemanticMutationGuard } from '../core/cpu-mutation-guard.mjs';
 import { buildComposerAtSuggestions } from '../sidecars/panel/server.mjs';
 import { executeMcpTool } from '../core/ram-memory-mcp.mjs';
-
-function makeTempDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
 
 test('1. Local Vision screenshot analysis, Commit Summary fallback & Voice structuring', async () => {
   // Valid 1x1 PNG base64 sample

@@ -48,12 +48,19 @@ function createTestSidecarAppClass() {
           let body = '';
           req.on('data', (c) => { body += c; });
           req.on('end', async () => {
-            const data = {};
-            for (const [k, v] of u.searchParams.entries()) data[k] = v;
-            if (body) Object.assign(data, JSON.parse(body));
-            const out = await handler(data, req);
-            res.writeHead(out?.status || 200, { 'Content-Type': 'application/json; charset=utf-8' });
-            res.end(JSON.stringify(out));
+            try {
+              const data = {};
+              for (const [k, v] of u.searchParams.entries()) data[k] = v;
+              if (body) Object.assign(data, JSON.parse(body));
+              const out = await handler(data, req);
+              res.writeHead(out?.status || 200, { 'Content-Type': 'application/json; charset=utf-8' });
+              res.end(JSON.stringify(out));
+            } catch (err) {
+              if (!res.headersSent) {
+                res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ ok: false, error: err?.message || 'Internal Error' }));
+              }
+            }
           });
           return;
         }
@@ -267,10 +274,37 @@ test('3. Sidecar /api/state (roiTimeline), /api/health-doctor, /api/health-docto
   const prevCache = process.env.TUNNEL_CACHE_DIR;
   const prevIso = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
   let app = null;
+  let mockRamDaemon = null;
   try {
     const statePath = path.join(tmpDir, 'router-state.json');
     const cacheDir = path.join(tmpDir, '.cache');
     fs.mkdirSync(cacheDir, { recursive: true });
+    mockRamDaemon = http.createServer((req, res) => {
+      if (req.method === 'GET' && req.url === '/health' && req.headers['x-ram-token'] === 'mock-ram-tok') {
+        res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
+        res.end(JSON.stringify({
+          ok: true,
+          pid: process.pid,
+          stats: { hits: 12, misses: 2, searches: 14, savedTokensEstimate: 42000, sotaNonSliceSavedTokens: 8000 },
+          workspaces: [],
+        }));
+        return;
+      }
+      res.writeHead(404, { Connection: 'close' });
+      res.end('{}');
+    });
+    await new Promise((r) => mockRamDaemon.listen(0, '127.0.0.1', r));
+    const ramPort = mockRamDaemon.address().port;
+    fs.writeFileSync(
+      path.join(cacheDir, 'ram-daemon.json'),
+      JSON.stringify({
+        pid: process.pid,
+        port: ramPort,
+        token: 'mock-ram-tok',
+        instances: { [String(process.pid)]: { pid: process.pid, port: ramPort, token: 'mock-ram-tok' } },
+      }),
+      'utf8'
+    );
     fs.writeFileSync(path.join(tmpDir, 'plugin.json'), JSON.stringify({ name: 'antigravity-model-router', version: '4.0.9' }), 'utf8');
     fs.writeFileSync(statePath, JSON.stringify({ ...DEFAULT_STATE, onboardingCompleted: true }, null, 2));
     process.env.TUNNEL_TEST_STATE_PATH = statePath;
@@ -284,6 +318,7 @@ test('3. Sidecar /api/state (roiTimeline), /api/health-doctor, /api/health-docto
     const stRes = await fetch(`${baseUrl}/api/state`, { headers });
     const stJson = await stRes.json();
     assert.equal(stRes.status, 200);
+    assert.ok(stJson.telemetry.ramSavedTokens >= 42000, `Expected mock RAM daemon savings >= 42000, got ${stJson.telemetry.ramSavedTokens}`);
     assert.ok(stJson.roiTimeline && stJson.roiTimeline.scales && Array.isArray(stJson.roiTimeline.scales.day));
 
     const telCoreRes = await fetch(`${baseUrl}/api/telemetry?sections=core`, { headers });
@@ -311,6 +346,10 @@ test('3. Sidecar /api/state (roiTimeline), /api/health-doctor, /api/health-docto
   } finally {
     if (app) {
       try { await app.close(); } catch {}
+    }
+    if (mockRamDaemon) {
+      try { mockRamDaemon.closeAllConnections?.(); } catch {}
+      await new Promise((r) => mockRamDaemon.close(() => r()));
     }
     try { knowledgeHub.close(); } catch {}
     if (prevState === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;

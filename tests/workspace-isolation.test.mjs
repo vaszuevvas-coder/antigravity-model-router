@@ -606,19 +606,21 @@ test('8. Auto-workspace prioritizes active IDE openWorkspaces & conversationId o
     assert.equal(path.resolve(resolvedByCidOnly), path.resolve(wsGame));
 
     // 4. SidecarApp contract (handler(data) with NO req argument, matching sidecar_sdk/index.mjs)
-    // Put non-ephemeral folder names outside os.tmpdir() filter? No, use direct non-amr path via symlink?
-    // Even simpler: test via query params on /api/state when activeConversationId & openWorkspaces are passed without req.
+    // Use two real non-ephemeral sub-directories under ROOT_DIR so evaluateCandidate keeps both in openRealCandidates
+    // and /api/state must parse data.activeConversationId to break the multi-workspace tie without req.
+    const wsSubA = path.join(ROOT_DIR, 'skills', 'ui-ux-design-system');
+    const wsSubB = path.join(ROOT_DIR, 'skills', 'skill-architect');
     resetTaskProgress();
     initTaskProgressFromPrompt({
-      conversationId: 'conv-game-live',
-      workspaceRoot: wsGame,
-      userPrompt: 'Update game UI',
+      conversationId: 'conv-sub-a',
+      workspaceRoot: wsSubA,
+      userPrompt: 'Update design system tokens',
       grade: 'M',
     });
     initTaskProgressFromPrompt({
-      conversationId: 'conv-router-live',
-      workspaceRoot: wsRouter,
-      userPrompt: 'Background router task',
+      conversationId: 'conv-sub-b',
+      workspaceRoot: wsSubB,
+      userPrompt: 'Audit skill architect bundle',
       grade: 'M',
     });
 
@@ -662,20 +664,22 @@ test('8. Auto-workspace prioritizes active IDE openWorkspaces & conversationId o
       }
     }
 
-    // Create two non-ephemeral workspace paths? Wait: os.tmpdir() is ephemeral, so verify query param parsing on /api/state
-    // with a real non-ephemeral project (ROOT_DIR and ROOT_DIR/sidecars/panel/ui-src) vs data.openWorkspaces!
     const app = await startSidecarPanel({ SidecarAppClass: DataOnlySidecarApp, pluginRoot: tmpRoot });
     try {
       const origin = `http://127.0.0.1:${app.port}`;
-      const targetSubProj = path.join(ROOT_DIR, 'skills', 'ui-ux-design-system');
-      const targetUri = pathToFileURL(targetSubProj).href;
-      // Note: ROOT_DIR is active in taskProgress or fallback; passing openWorkspaces=targetUri in query string without headers/req
-      // must resolve activeWorkspace to targetSubProj when targetSubProj has a valid dir and isn't ephemeral.
-      const res = await fetch(`${origin}/api/state?adaptive=1&openWorkspaces=${encodeURIComponent(targetUri)}`);
-      const json = await res.json();
-      assert.equal(path.resolve(json.activeWorkspace), path.resolve(targetSubProj));
-      assert.equal(path.resolve(json.autoWorkspace), path.resolve(targetSubProj));
+      const pipeWorkspaces = `${pathToFileURL(wsSubA).href}|${pathToFileURL(wsSubB).href}`;
+      // conv-sub-b was initialized later, so activeConversationId=conv-sub-a must win multi-workspace tie-breaking without req
+      const resA = await fetch(`${origin}/api/state?adaptive=1&openWorkspaces=${encodeURIComponent(pipeWorkspaces)}&activeConversationId=conv-sub-a`);
+      const jsonA = await resA.json();
+      assert.equal(path.resolve(jsonA.activeWorkspace), path.resolve(wsSubA));
+      assert.equal(path.resolve(jsonA.autoWorkspace), path.resolve(wsSubA));
+
+      const resB = await fetch(`${origin}/api/state?adaptive=1&openWorkspaces=${encodeURIComponent(pipeWorkspaces)}&activeConversationId=conv-sub-b`);
+      const jsonB = await resB.json();
+      assert.equal(path.resolve(jsonB.activeWorkspace), path.resolve(wsSubB));
+      assert.equal(path.resolve(jsonB.autoWorkspace), path.resolve(wsSubB));
     } finally {
+      resetTaskProgress();
       await app.close();
     }
   } finally {
@@ -699,9 +703,9 @@ test('9. Read-only /graph/* IPC routes and makeActive:false never hijack active 
     resetStdioClientWorkspaceForTest,
     resolveDefaultWorkspace,
   } = await import('../core/ram-memory-mcp.mjs');
-  const wsOne = path.join(ROOT_DIR, 'skills');
-  const wsTwo = path.join(ROOT_DIR, 'scripts');
-  const ipcEngine = new RamMemoryEngine({ budgetMb: 64 });
+  const wsOne = path.join(ROOT_DIR, 'core', 'progress');
+  const wsTwo = path.join(ROOT_DIR, 'core', 'ram');
+  const ipcEngine = new RamMemoryEngine({ budgetMb: 64, startWatcher: false, sqliteKnowledgeEnabled: false });
   try {
     extractClientRootFromInitialize({ rootUri: pathToFileURL(wsOne).href });
     assert.equal(path.resolve(resolveDefaultWorkspace('')), path.resolve(wsOne));

@@ -3,16 +3,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-registerSuiteLifecycle(test);
-
+import { destroyOllamaKeepAliveAgents, gpuRuntime, ramVectorCache } from '../core/gpu/gpu-shared-state.mjs';
 import { RamMemoryEngine } from '../core/ram-memory-engine.mjs';
 import { SqliteKnowledgeHub } from '../core/sqlite-knowledge-hub.mjs';
 import { findReverseImporters, generateRepoMap, invalidateRepoMapCache } from '../core/repo-mapper.mjs';
 import { getCpuPoolStats, runCpuBatch, shutdownCpuPool } from '../core/cpu-worker-pool.mjs';
+
+registerSuiteLifecycle(test, { cleanupFns: [shutdownCpuPool, destroyOllamaKeepAliveAgents] });
 import {
   extractClientRootFromInitialize,
   isEphemeralOrScratchWorkspace,
@@ -94,21 +96,107 @@ test('1. Fix #3: RAM Engine & RepoMapper resolve TS NodeNext (.js/.mjs -> .ts/.d
 
 test('2. Fix #1: searchSemantic accepts non-blocking foreground cap options cleanly', async () => {
   const tmpWs = makeTempDir('amr-fix-sem-');
-  const ram = new RamMemoryEngine({ budgetMb: 128, sqliteKnowledgeEnabled: false });
+  const tmpStateDir = makeTempDir('amr-fix-sem-state-');
+  const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
+  const prevOfflineUntil = gpuRuntime.ollamaOfflineUntilTs;
+  const prevProbeCache = gpuRuntime.nvidiaProbeCache;
+  const ram = new RamMemoryEngine({ budgetMb: 128, sqliteKnowledgeEnabled: false, startWatcher: false });
+  let mockOllama = null;
   try {
     for (let i = 0; i < 12; i++) {
       fs.writeFileSync(path.join(tmpWs, `mod_${i}.mjs`), `export function computeOrder_${i}(x) { return x + ${i}; }\n`, 'utf8');
     }
+    let embedCalls = 0;
+    const batchSizes = [];
+    mockOllama = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        if (req.url === '/api/tags') {
+          res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
+          res.end(JSON.stringify({ models: [{ name: 'qwen3-embedding:0.6b', size: 600 * 1024 * 1024 }] }));
+          return;
+        }
+        if (req.url === '/api/ps') {
+          res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
+          res.end(JSON.stringify({ models: [{ name: 'qwen3-embedding:0.6b', size_vram: 600 * 1024 * 1024 }] }));
+          return;
+        }
+        if (req.url === '/api/embed') {
+          embedCalls += 1;
+          const parsed = JSON.parse(body || '{}');
+          const inputs = Array.isArray(parsed.input) ? parsed.input : [parsed.input];
+          batchSizes.push(inputs.length);
+          res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
+          res.end(JSON.stringify({ embeddings: inputs.map(() => Array(512).fill(0.04)) }));
+          return;
+        }
+        res.writeHead(404, { Connection: 'close' });
+        res.end('{}');
+      });
+    });
+    await new Promise((r) => mockOllama.listen(0, '127.0.0.1', r));
+    const port = mockOllama.address().port;
+    const statePath = path.join(tmpStateDir, 'router-state.json');
+    fs.writeFileSync(
+      statePath,
+      JSON.stringify({
+        gpuEnabled: true,
+        gpuSemanticSearch: true,
+        gpuAutoStart: false,
+        gpuEndpoint: `http://127.0.0.1:${port}`,
+        gpuChatModel: 'qwen3:4b',
+        gpuEmbedModel: 'qwen3-embedding:0.6b',
+        gpuMaxVramMb: 4096,
+      }),
+      'utf8'
+    );
+    process.env.TUNNEL_TEST_STATE_PATH = statePath;
+    gpuRuntime.ollamaOfflineUntilTs = 0;
+    gpuRuntime.nvidiaProbeCache = {
+      ts: Date.now(),
+      data: {
+        available: true,
+        vendor: 'nvidia',
+        isDiscrete: true,
+        vramReliable: true,
+        totalMb: 16384,
+        freeMb: 12000,
+        tempC: 45,
+        utilPct: 5,
+      },
+    };
+    ramVectorCache.clear();
+
     const res = await ram.searchSemantic(tmpWs, 'computeOrder_5', {
       maxResults: 4,
       maxForegroundIndexFiles: 4,
       blockingFullIndex: false,
     });
     assert.equal(res.ok, true);
+    assert.notEqual(res.mode, 'lexical_fallback', 'searchSemantic must exercise GPU vector-indexing branch');
     assert.ok(Array.isArray(res.results) && res.results.length > 0);
+    assert.ok(embedCalls >= 1, 'Expected mock /api/embed to be invoked');
+    assert.ok(batchSizes[0] <= 4, `Foreground embed batch must respect cap <= 4, got ${batchSizes[0]}`);
   } finally {
-    ram.close();
-    fs.rmSync(tmpWs, { recursive: true, force: true });
+    const ws = ram.workspaces.get(process.platform === 'win32' ? path.resolve(tmpWs).toLowerCase() : path.resolve(tmpWs));
+    const deadline = Date.now() + 2500;
+    while (ws?.bgVectorWarmInFlight && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    try { ram.close(); } catch {}
+    if (mockOllama) {
+      try { mockOllama.closeAllConnections?.(); } catch {}
+      await new Promise((r) => mockOllama.close(() => r()));
+    }
+    destroyOllamaKeepAliveAgents();
+    ramVectorCache.clear();
+    gpuRuntime.ollamaOfflineUntilTs = prevOfflineUntil;
+    gpuRuntime.nvidiaProbeCache = prevProbeCache;
+    if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
+    try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
+    try { fs.rmSync(tmpStateDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 });
 
@@ -268,7 +356,7 @@ test('7. Fix #4: ddmin-runner CLI supports lowercase {file} and rejects missing 
     // 1) Lowercase {file} reduces precisely to line 11
     const stdout = execFileSync(
       process.execPath,
-      [runnerPath, '--input', inputPath, '--cmd', `node "${oraclePath}" {file}`],
+      [runnerPath, '--input', inputPath, '--cmd', `"${process.execPath}" "${oraclePath}" {file}`],
       { encoding: 'utf8', timeout: 10000, windowsHide: true }
     );
     const res = JSON.parse(stdout);
@@ -277,7 +365,7 @@ test('7. Fix #4: ddmin-runner CLI supports lowercase {file} and rejects missing 
 
     // 2) Missing placeholder must fail loudly
     assert.throws(
-      () => execFileSync(process.execPath, [runnerPath, '--input', inputPath, '--cmd', `node "${oraclePath}"`], {
+      () => execFileSync(process.execPath, [runnerPath, '--input', inputPath, '--cmd', `"${process.execPath}" "${oraclePath}"`], {
         encoding: 'utf8',
         stdio: 'pipe',
         windowsHide: true,
@@ -289,7 +377,7 @@ test('7. Fix #4: ddmin-runner CLI supports lowercase {file} and rejects missing 
     const badOracle = path.join(tmpDir, 'always-fail.mjs');
     fs.writeFileSync(badOracle, 'process.exit(1);\n', 'utf8');
     assert.throws(
-      () => execFileSync(process.execPath, [runnerPath, '--input', inputPath, '--cmd', `node "${badOracle}" {file}`], {
+      () => execFileSync(process.execPath, [runnerPath, '--input', inputPath, '--cmd', `"${process.execPath}" "${badOracle}" {file}`], {
         encoding: 'utf8',
         stdio: 'pipe',
         windowsHide: true,

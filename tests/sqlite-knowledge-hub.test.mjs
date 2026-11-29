@@ -13,57 +13,68 @@ registerSuiteLifecycle(test);
 
 test('1. SqliteKnowledgeHub persists RepairKV snapshots & SHA-1 AST cache across restarts (<50ms)', async () => {
   const tmpDir = makeTempDir('amr-sqlite-hub-');
-  const wsDir = path.join(tmpDir, 'repo');
-  const dbPath = path.join(tmpDir, 'tunnel-knowledge.sqlite');
-  fs.mkdirSync(wsDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(wsDir, 'billing.mjs'),
-    'export function calculateTaxTotal(amount, rate) {\n  return Math.round(amount * rate);\n}\n',
-    'utf8'
-  );
-
-  const hub1 = new SqliteKnowledgeHub({ dbPath });
-  const ram1 = new RamMemoryEngine({ budgetMb: 128, knowledgeHub: hub1 });
   try {
-    const warm1 = await ram1.warmWorkspaceAsync(wsDir, { startWatcher: false });
-    assert.equal(warm1.ok, true);
-    assert.equal(warm1.filesLoaded, 1);
+    const wsDir = path.join(tmpDir, 'repo');
+    const dbPath = path.join(tmpDir, 'tunnel-knowledge.sqlite');
+    fs.mkdirSync(wsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(wsDir, 'billing.mjs'),
+      'export function calculateTaxTotal(amount, rate) {\n  return Math.round(amount * rate);\n}\n',
+      'utf8'
+    );
 
-    ram1.archiveCompactionFacts({
-      convoId: 'sess-sql-1',
-      wsPath: wsDir,
-      rawText: 'Fixed calculateTaxTotal rounding drift in billing.mjs via Math.round.',
-    });
+    const hub1 = new SqliteKnowledgeHub({ dbPath });
+    const ram1 = new RamMemoryEngine({ budgetMb: 128, knowledgeHub: hub1 });
+    try {
+      const warm1 = await ram1.warmWorkspaceAsync(wsDir, { startWatcher: false });
+      assert.equal(warm1.ok, true);
+      assert.equal(warm1.filesLoaded, 1);
 
-    const stats1 = hub1.getStats(wsDir);
-    assert.equal(stats1.ok, true);
-    assert.ok(stats1.repairBucketsCount >= 1);
-    assert.ok(stats1.astCachedFilesCount >= 1);
+      ram1.archiveCompactionFacts({
+        convoId: 'sess-sql-1',
+        wsPath: wsDir,
+        rawText: 'Fixed calculateTaxTotal rounding drift in billing.mjs via Math.round.',
+      });
+
+      const stats1 = hub1.getStats(wsDir);
+      assert.equal(stats1.ok, true);
+      assert.ok(stats1.repairBucketsCount >= 1);
+      assert.ok(stats1.astCachedFilesCount >= 1);
+    } finally {
+      ram1.close();
+      hub1.close();
+    }
+
+    // Simulate fresh daemon boot on a brand new hub + RAM engine instance
+    const hub2 = new SqliteKnowledgeHub({ dbPath });
+    const ram2 = new RamMemoryEngine({ budgetMb: 128, knowledgeHub: hub2 });
+    try {
+      const t0 = performance.now();
+      const warm2 = await ram2.warmWorkspaceAsync(wsDir, { startWatcher: false });
+      const elapsed = performance.now() - t0;
+      assert.equal(warm2.ok, true);
+      assert.equal(warm2.filesLoaded, 1);
+      assert.ok(warm2.symbolsCount >= 1);
+      assert.ok(elapsed < 1000, `Warm hydration unexpectedly slow: ${elapsed}ms`);
+
+      const stats2 = hub2.getStats(wsDir);
+      assert.ok(stats2.astCachedFilesCount >= 1);
+      const astMap2 = hub2.loadAstMetaMap(wsDir);
+      const billingEntry = astMap2.get('billing.mjs');
+      assert.ok(billingEntry && JSON.stringify(billingEntry).includes('calculateTaxTotal'));
+
+      const recalled = ram2.recallCompactionFacts({
+        convoId: 'sess-sql-1',
+        wsPath: wsDir,
+        query: 'calculateTaxTotal billing',
+      });
+      assert.match(recalled.formattedHint, /calculateTaxTotal/);
+      assert.match(recalled.formattedHint, /billing\.mjs/);
+    } finally {
+      ram2.close();
+      hub2.close();
+    }
   } finally {
-    ram1.close();
-    hub1.close();
-  }
-
-  // Simulate fresh daemon boot on a brand new hub + RAM engine instance
-  const hub2 = new SqliteKnowledgeHub({ dbPath });
-  const ram2 = new RamMemoryEngine({ budgetMb: 128, knowledgeHub: hub2 });
-  try {
-    const t0 = performance.now();
-    const warm2 = await ram2.warmWorkspaceAsync(wsDir, { startWatcher: false });
-    const elapsed = performance.now() - t0;
-    assert.equal(warm2.ok, true);
-    assert.ok(elapsed < 1000, `Warm hydration unexpectedly slow: ${elapsed}ms`);
-
-    const recalled = ram2.recallCompactionFacts({
-      convoId: 'sess-sql-1',
-      wsPath: wsDir,
-      query: 'calculateTaxTotal billing',
-    });
-    assert.match(recalled.formattedHint, /calculateTaxTotal/);
-    assert.match(recalled.formattedHint, /billing\.mjs/);
-  } finally {
-    ram2.close();
-    hub2.close();
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 }); } catch {}
   }
 });

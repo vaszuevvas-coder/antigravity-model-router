@@ -254,8 +254,10 @@ test('3. Quota Burn-Rate Pacer & Prefix Stability Auditor detect burn bursts and
     assert.equal(p3.hasVolatileLeak, true);
 
     // Null fuzz safety
-    assert.equal(computeQuotaBurnForecast(null, null).ok, true);
+    assert.equal(computeQuotaBurnForecast(null, { cacheDir: tmpCache }).ok, true);
     assert.equal(auditPrefixStability('__proto__').ok, false);
+    assert.equal(auditPrefixStability({ convoId: '__proto__', cacheDir: tmpCache }).ok, false);
+    assert.equal(auditPrefixStability({ convoId: 'constructor', cacheDir: tmpCache }).ok, false);
   } finally {
     try { fs.rmSync(tmpCache, { recursive: true, force: true, maxRetries: 10, retryDelay: 60 }); } catch {}
   }
