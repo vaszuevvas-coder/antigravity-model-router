@@ -10,12 +10,19 @@ import {
   THEMES,
   buildSyncedMotionSfxCues,
   computeCameraTransform,
+  computeVelocityBlurPx,
+  evaluateAnticipationOvershoot,
   evaluateSpring,
+  evaluateSquashStretch,
+  evaluateStaggerWave,
   generateMotionScaffoldHtml,
   getArchetypePresetEvents,
   sampleQuadraticBezierCursor,
 } from '../skills/programmatic-video-studio/scripts/motion-rig-kit.mjs';
-import { lintVideoCompositionContent } from '../skills/programmatic-video-studio/scripts/lint-video-composition.mjs';
+import {
+  buildHeadlessChromiumArgs,
+  lintVideoCompositionContent,
+} from '../skills/programmatic-video-studio/scripts/lint-video-composition.mjs';
 import { auditSfxCueVariety, extractTimelineAudioCues } from '../skills/programmatic-video-studio/scripts/compose-video-sfx.mjs';
 
 test('evaluateSpring is deterministic, 0 at t<=0, overshoots underdamped, and converges to 1', () => {
@@ -197,3 +204,66 @@ test('lintVideoCompositionContent detects 3D-tilt 2D projection drift, cursor-ba
   assert.equal(cleanRes.ok, true);
   assert.equal(cleanRes.findings.length, 0, `Expected 0 findings on clean World-Space live video, got ${JSON.stringify(cleanRes.findings)}`);
 });
+
+test('12-principles physics helpers are deterministic, bounded, and area-preserving', () => {
+  assert.equal(evaluateAnticipationOvershoot(0, 0.55), 0);
+  assert.equal(evaluateAnticipationOvershoot(0.55, 0.55), 1);
+  const dip = evaluateAnticipationOvershoot(0.04, 0.55);
+  assert.ok(dip < 0, `Expected negative anticipation dip, got ${dip}`);
+  const peak = evaluateAnticipationOvershoot(0.45, 0.55);
+  assert.ok(peak > 1.0, `Expected overshoot > 1.0, got ${peak}`);
+
+  const sq = evaluateSquashStretch(0.8, { maxDeform: 0.14 });
+  assert.ok(sq.scaleX > 1 && sq.scaleY < 1);
+  assert.ok(Math.abs(sq.scaleX * sq.scaleY - 1) < 0.01, `Expected area preservation, got ${sq.scaleX * sq.scaleY}`);
+
+  assert.equal(evaluateStaggerWave(2, 0.1, { stepSec: 0.06 }), 0);
+  assert.ok(evaluateStaggerWave(0, 0.2, { stepSec: 0.06 }) > evaluateStaggerWave(2, 0.2, { stepSec: 0.06 }));
+  assert.equal(evaluateStaggerWave(2, 1.0, { stepSec: 0.06, durationSec: 0.45 }), 1);
+
+  assert.equal(computeVelocityBlurPx(0, 5, 1 / 60), 0);
+  const blur = computeVelocityBlurPx(0, 40, 1 / 60);
+  assert.ok(blur > 0 && blur <= 12, `Expected positive clamped blur, got ${blur}`);
+});
+
+test('generated scaffold places click-ripple and anchor pin in World-Space #camera and exposes __seekAsync', () => {
+  const res = generateMotionScaffoldHtml({ archetype: 'ui-spotlight', format: '16:9', theme: 'dark-tech-glass' });
+  const cameraIdx = res.html.indexOf('<div id="camera"');
+  const hudIdx = res.html.indexOf('<div id="hud"');
+  const rippleIdx = res.html.indexOf('id="click-ripple"');
+  const pinIdx = res.html.indexOf('id="cursor-anchor-pin"');
+  assert.ok(cameraIdx > 0 && hudIdx > cameraIdx);
+  assert.ok(rippleIdx > cameraIdx && rippleIdx < hudIdx, 'click-ripple must live inside World-Space #camera');
+  assert.ok(pinIdx > cameraIdx && pinIdx < hudIdx, 'cursor-anchor-pin must live inside World-Space #camera');
+  assert.match(res.html, /getBoundingClientRect\s*\(\)/);
+  assert.match(res.html, /window\.__seekAsync\s*=/);
+});
+
+test('buildHeadlessChromiumArgs enables WebGL2 SwiftShader and excludes --disable-gpu', () => {
+  const args = buildHeadlessChromiumArgs({ outPng: 'C:/tmp/out.png', snapHtml: 'C:/tmp/in.html', width: 1920, height: 1080, profileDir: 'C:/tmp/prof' });
+  assert.ok(args.includes('--headless=new'));
+  assert.ok(args.includes('--use-angle=swiftshader'));
+  assert.ok(args.includes('--enable-unsafe-swiftshader'));
+  assert.ok(args.includes('--enable-webgl'));
+  assert.equal(args.includes('--disable-gpu'), false);
+});
+
+test('lintVideoCompositionContent bridges anti-slop rules and catches linear hero ease & unbound WebGL', () => {
+  const sloppyHtml = `<!doctype html>
+  <div id="root" data-composition-id="slop-test" data-duration="5" style="background:#0d1117;color:#00f2fe;transform-origin:0 0">
+    <canvas id="gl"></canvas>
+    <div id="hero-card" style="transform:scale(0)"></div>
+  </div>
+  <script>
+    const gl = document.getElementById('gl').getContext('webgl2');
+    const tl = gsap.timeline({ paused: true });
+    tl.to('#hero-card', { x: 200, ease: 'none', duration: 1 });
+    window.__timelines = { 'slop-test': tl };
+  </script>`;
+  const res = lintVideoCompositionContent(sloppyHtml, 'slop-test.html');
+  assert.ok(res.findings.some((f) => f.ruleId === 'legacy-preset-clone'));
+  assert.ok(res.findings.some((f) => f.ruleId === 'motion-scale-zero'));
+  assert.ok(res.findings.some((f) => f.ruleId === 'video-linear-hero-ease'));
+  assert.ok(res.findings.some((f) => f.ruleId === 'webgl-missing-seek-uniform'));
+});
+

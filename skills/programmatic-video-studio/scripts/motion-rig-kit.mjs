@@ -156,6 +156,98 @@ export function evaluateSpring(tSec, { stiffness = 220, damping = 16, mass = 1 }
 }
 
 /**
+ * Deterministic Disney-style anticipation + overshoot curve (0 -> dip -> >1 -> 1).
+ * @param {number} tSec Elapsed time in seconds.
+ * @param {number} [durationSec=0.55] Total move duration in seconds.
+ * @param {{ anticipationPct?: number, anticipationDip?: number, overshoot?: number }} [config]
+ * @returns {number}
+ */
+export function evaluateAnticipationOvershoot(
+  tSec,
+  durationSec = 0.55,
+  { anticipationPct = 0.16, anticipationDip = -0.08, overshoot = 0.06 } = {}
+) {
+  const dur = Math.max(0.05, Number(durationSec) || 0.55);
+  const t = Number(tSec);
+  if (!Number.isFinite(t) || t <= 0) return 0;
+  if (t >= dur) return 1;
+
+  const p = clamp(t / dur, 0, 1);
+  const ant = clamp(Number(anticipationPct) || 0.16, 0.05, 0.35);
+  const dip = Number.isFinite(Number(anticipationDip)) ? Number(anticipationDip) : -0.08;
+  const over = Math.max(0, Number(overshoot) || 0.06);
+
+  if (p < ant) {
+    return round(Math.sin((p / ant) * Math.PI) * dip, 4);
+  }
+  const u = (p - ant) / (1 - ant);
+  const riseEnd = 0.78;
+  if (u <= riseEnd) {
+    const k = u / riseEnd;
+    const eased = 1 - (1 - k) ** 3;
+    return round(eased * (1 + over), 4);
+  }
+  const settleK = (u - riseEnd) / (1 - riseEnd);
+  const settleEase = settleK * settleK * (3 - 2 * settleK);
+  return round((1 + over) - over * settleEase, 4);
+}
+
+/**
+ * Area-preserving squash & stretch scales from normalized velocity [0..1].
+ * @param {number} [velocityNorm=0]
+ * @param {{ maxDeform?: number }} [config]
+ * @returns {{ scaleX: number, scaleY: number }}
+ */
+export function evaluateSquashStretch(velocityNorm = 0, { maxDeform = 0.14 } = {}) {
+  const v = clamp(Math.abs(Number(velocityNorm) || 0), 0, 1);
+  const maxD = clamp(Number(maxDeform) || 0.14, 0, 0.45);
+  const stretch = 1 + v * maxD;
+  const squash = 1 / stretch;
+  return { scaleX: round(stretch, 4), scaleY: round(squash, 4) };
+}
+
+/**
+ * Deterministic staggered cubic-out wave progress in [0, 1] for element index.
+ * @param {number} [index=0]
+ * @param {number} [tSec=0]
+ * @param {{ stepSec?: number, durationSec?: number }} [config]
+ * @returns {number}
+ */
+export function evaluateStaggerWave(index = 0, tSec = 0, { stepSec = 0.06, durationSec = 0.45 } = {}) {
+  const idx = Math.max(0, Math.floor(Number(index) || 0));
+  const step = Math.max(0, Number(stepSec) || 0.06);
+  const dur = Math.max(0.05, Number(durationSec) || 0.45);
+  const localT = (Number(tSec) || 0) - idx * step;
+  if (!Number.isFinite(localT) || localT <= 0) return 0;
+  if (localT >= dur) return 1;
+  const p = clamp(localT / dur, 0, 1);
+  return round(1 - (1 - p) ** 3, 4);
+}
+
+/**
+ * Computes optical velocity-coupled directional blur in pixels between consecutive frames.
+ * @param {number} [prevVal=0]
+ * @param {number} [nextVal=0]
+ * @param {number} [dtSec=1/60]
+ * @param {{ pxPerSecThreshold?: number, maxBlurPx?: number, scale?: number }} [config]
+ * @returns {number}
+ */
+export function computeVelocityBlurPx(
+  prevVal = 0,
+  nextVal = 0,
+  dtSec = 1 / 60,
+  { pxPerSecThreshold = 600, maxBlurPx = 12, scale = 0.004 } = {}
+) {
+  const dt = Math.max(1e-4, Number(dtSec) || 1 / 60);
+  const speed = Math.abs((Number(nextVal) || 0) - (Number(prevVal) || 0)) / dt;
+  const threshold = Math.max(0, Number(pxPerSecThreshold) || 600);
+  if (speed <= threshold) return 0;
+  const cap = Math.max(0, Number(maxBlurPx) || 12);
+  const factor = Math.max(0, Number(scale) || 0.004);
+  return round(clamp((speed - threshold) * factor, 0, cap), 2);
+}
+
+/**
  * Computes Nested Camera Rig transform (`transform-origin: 0 0`) aligning a stage focal point
  * onto a viewport anchor, plus the projected unscaled HUD coordinate.
  */
@@ -662,6 +754,8 @@ export function generateMotionScaffoldHtml({
       margin-top: -32px;
       border-radius: 50%;
       border: 3px solid var(--accent);
+      pointer-events: none;
+      z-index: 20;
       opacity: 0;
       will-change: transform, opacity;
     }
@@ -687,13 +781,14 @@ ${optionalGsapTag}</head>
   <div id="root" class="stage-frame" data-composition-id="${escapeHtml(compId)}" data-start="0" data-duration="${dur}" data-width="${fmt.width}" data-height="${fmt.height}" data-fps="${safeFps}">
     <div id="camera" class="camera-rig">
 ${uiMarkup}
+      <div id="click-ripple" class="click-ripple"></div>
+      <div id="cursor-anchor-pin" style="position:absolute;left:0;top:0;width:1px;height:1px;pointer-events:none;opacity:0;"></div>
     </div>
     <div id="hud" class="hud-layer">
       <svg class="callout-svg" viewBox="0 0 ${fmt.width} ${fmt.height}" fill="none">
         <path id="callout-line" d="M 0 0 L 0 0" stroke="${th.accent}" stroke-width="3" stroke-linecap="round" stroke-dasharray="320" stroke-dashoffset="320" />
       </svg>
       <div id="callout-pill" class="callout-pill">Instant 3D Routing</div>
-      <div id="click-ripple" class="click-ripple"></div>
       <div id="cursor" class="cursor-wrap">
         <svg width="38" height="38" viewBox="0 0 38 38" fill="none">
           <path d="M5 4L31 15L19 19L15 31L5 4Z" fill="#ffffff" stroke="#0f172a" stroke-width="2.5" stroke-linejoin="round" />
@@ -708,7 +803,9 @@ ${dataSfxTags}
   <script>
     (() => {
       const CFG = ${safeJsonForScript(stageConfig)};
+      const rootEl = document.getElementById('root');
       const cameraEl = document.getElementById('camera');
+      const anchorPinEl = document.getElementById('cursor-anchor-pin');
       const shellEl = document.getElementById('ui-shell');
       const titleEl = document.getElementById('hero-title');
       const scrimEl = document.getElementById('spotlight-scrim');
@@ -745,13 +842,30 @@ ${dataSfxTags}
       const anchorX = CFG.isPortrait ? 500 : 960;
       const anchorY = CFG.isPortrait ? 760 : 540;
 
+      function projectStagePointToHud(sx, sy, z, tx, ty) {
+        if (anchorPinEl && rootEl) {
+          anchorPinEl.style.transform = \`translate3d(\${sx.toFixed(2)}px, \${sy.toFixed(2)}px, 0)\`;
+          const frameRect = rootEl.getBoundingClientRect();
+          const pinRect = anchorPinEl.getBoundingClientRect();
+          if (frameRect.width > 0 && frameRect.height > 0) {
+            const scaleX = rootEl.offsetWidth / frameRect.width;
+            const scaleY = rootEl.offsetHeight / frameRect.height;
+            return {
+              x: (pinRect.left - frameRect.left) * scaleX,
+              y: (pinRect.top - frameRect.top) * scaleY,
+            };
+          }
+        }
+        return { x: sx * z + tx, y: sy * z + ty };
+      }
+
       function applyCamera(zoom, rx, ry, txOverride, tyOverride) {
         const z = clamp(zoom, 0.5, 3.0);
         let tx = txOverride !== undefined ? txOverride : clamp(anchorX - targetX * z, CFG.width * (1 - z), 0);
         let ty = tyOverride !== undefined ? tyOverride : clamp(anchorY - targetY * z, CFG.height * (1 - z), 0);
         const tilt = (rx !== 0 || ry !== 0) ? \` perspective(1400px) rotateX(\${rx.toFixed(2)}deg) rotateY(\${ry.toFixed(2)}deg)\` : '';
         cameraEl.style.transform = \`translate3d(\${tx.toFixed(2)}px, \${ty.toFixed(2)}px, 0) scale(\${z.toFixed(4)})\${tilt}\`;
-        return { x: targetX * z + tx, y: targetY * z + ty };
+        return projectStagePointToHud(targetX, targetY, z, tx, ty);
       }
 
       function applyFrameAt(rawSec) {
@@ -831,7 +945,7 @@ ${dataSfxTags}
 
         const ripP = clamp((t - 2.35) / 0.55, 0, 1);
         rippleEl.style.opacity = (ripP > 0 && ripP < 1 ? (1 - ripP) * 0.9 : 0).toFixed(3);
-        rippleEl.style.transform = \`translate3d(\${hudPt.x.toFixed(2)}px, \${hudPt.y.toFixed(2)}px, 0) scale(\${lerp(0.3, 2.2, ripP).toFixed(3)})\`;
+        rippleEl.style.transform = \`translate3d(\${targetX.toFixed(2)}px, \${targetY.toFixed(2)}px, 0) scale(\${lerp(0.3, 2.2, ripP).toFixed(3)})\`;
 
         // Floating Callout + SVG leader draw
         const callP = easeOutCubic((t - 2.85) / 0.45) * (1 - easeOutCubic((t - 4.55) / 0.3));
@@ -878,6 +992,9 @@ ${dataSfxTags}
 
       window.__timelines = window.__timelines || {};
       window.__timelines[CFG.compositionId] = registered;
+      window.__seekAsync = async (sec) => {
+        if (typeof registered.seek === 'function') registered.seek(sec);
+      };
       applyFrameAt(0);
     })();
   </script>
@@ -935,17 +1052,17 @@ function buildArchetypeMarkup(arch, { title, subtitle }) {
         <p class="hero-sub">${subtitle}</p>
         <div id="tour-track" class="tour-track">
           <article class="tour-card">
-            <span class="badge-chip">01 · 3D Triage</span>
+            <span class="badge-chip" data-steps="true">01 · 3D Triage</span>
             <div class="kpi-value">S / M / L</div>
             <div class="kpi-label">Automatic depth & model matching</div>
           </article>
           <article class="tour-card">
-            <span class="badge-chip">02 · RAM Slicer</span>
+            <span class="badge-chip" data-steps="true">02 · RAM Slicer</span>
             <div class="kpi-value">&lt;15 ms</div>
             <div class="kpi-label">Zero-disk AST symbol & slice retrieval</div>
           </article>
           <article class="tour-card">
-            <span class="badge-chip">03 · Guardrails</span>
+            <span class="badge-chip" data-steps="true">03 · Guardrails</span>
             <div id="kpi-counter" class="kpi-value">-35%</div>
             <div class="kpi-label">Blast-radius protection & quota economy</div>
           </article>

@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { collectFilesByExt, findHeadlessBrowserExecutable } from '../../ui-ux-design-system/scripts/build-showroom.mjs';
+import { auditUiContent } from '../../ui-ux-design-system/scripts/audit-ui.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const VIDEO_EXT_RE = /\.(?:html?|tsx?|jsx?|mjs)$/i;
@@ -306,6 +307,7 @@ export function lintVideoCompositionContent(content = '', filePath = 'compositio
       const tweenBody = text.slice(gtm.index + gtm[0].length, Math.max(gtm.index + gtm[0].length, idx - 1));
       const braceStart = tweenBody.indexOf('{');
       if (braceStart >= 0) {
+        const targetArg = tweenBody.slice(0, braceStart);
         const objSlice = tweenBody.slice(braceStart);
         const layoutHit = /(?<![-\w])(?:top|left|right|bottom|width|height|margin|padding)\s*:/i.exec(objSlice);
         if (layoutHit) {
@@ -316,6 +318,19 @@ export function lintVideoCompositionContent(content = '', filePath = 'compositio
             'Animating layout properties (top/left/width/height/margin/padding) in GSAP causes subpixel jitter; animate x, y, and scale.'
           );
           break;
+        }
+        const linearEaseHit = /\bease\s*:\s*['"](?:none|linear)['"]/i.exec(objSlice);
+        if (
+          linearEaseHit &&
+          /(?:hero|camera|card|btn|button|title|stage|panel|modal)/i.test(targetArg) &&
+          !/(?:progress|bar|scrub|marquee|ticker|spin|rotate|proxy)/i.test(targetArg)
+        ) {
+          add(
+            'low',
+            'video-linear-hero-ease',
+            gtm.index + gtm[0].length + braceStart + linearEaseHit.index,
+            'Linear/none ease on hero UI or camera motion feels robotic; use spring, cubic-out, or anticipation-overshoot.'
+          );
         }
       }
     }
@@ -391,6 +406,31 @@ export function lintVideoCompositionContent(content = '', filePath = 'compositio
         'Stage relies solely on static <img> captures without <video>, <canvas>, or animated <svg>; record live interactive UI/WebGL2 clips or add bespoke motion graphics.'
       );
     }
+
+    const webglHit = /(?:getContext\s*\(\s*['"]webgl2?['"]\s*\)|\bTHREE\.WebGLRenderer\b)/.exec(text);
+    if (webglHit && !/\b(?:uTime|uFrame|__seekAsync)\b/.test(text)) {
+      add(
+        'medium',
+        'webgl-missing-seek-uniform',
+        webglHit.index,
+        'WebGL/Three.js stage lacks deterministic uTime/uFrame or window.__seekAsync(t) binding for frame-accurate rendering.'
+      );
+    }
+
+    // Cross-skill anti-AI-slop bridge from ui-ux-design-system
+    const uiAudit = auditUiContent(rawText, filePath);
+    const seenAntiSlop = new Set();
+    for (const f of uiAudit?.findings || []) {
+      if (f?.dimension !== 'antiSlop' || seenAntiSlop.has(f.ruleId)) continue;
+      seenAntiSlop.add(f.ruleId);
+      findings.push({
+        severity: f.severity === 'high' ? 'medium' : (f.severity || 'low'),
+        ruleId: f.ruleId,
+        line: f.line || 1,
+        file: filePath,
+        message: f.message,
+      });
+    }
   }
 
   return {
@@ -418,6 +458,33 @@ export function lintVideoCompositionPath(targetPath = process.cwd()) {
     results,
     findings,
   };
+}
+
+/**
+ * Builds WebGL2-safe headless Chromium CLI arguments (SwiftShader enabled, no --disable-gpu).
+ * @param {{ outPng: string, snapHtml: string, width?: number, height?: number, profileDir?: string }} opts
+ * @returns {string[]}
+ */
+export function buildHeadlessChromiumArgs({
+  outPng,
+  snapHtml,
+  width = 1280,
+  height = 720,
+  profileDir = '',
+} = {}) {
+  return [
+    '--headless=new',
+    '--use-angle=swiftshader',
+    '--enable-unsafe-swiftshader',
+    '--enable-webgl',
+    '--hide-scrollbars',
+    '--no-first-run',
+    '--no-default-browser-check',
+    `--user-data-dir=${profileDir}`,
+    `--window-size=${Math.max(320, Number(width) || 1280)},${Math.max(240, Number(height) || 720)}`,
+    `--screenshot=${outPng}`,
+    pathToFileURL(snapHtml).href,
+  ];
 }
 
 /**
@@ -457,7 +524,7 @@ export function captureHtmlTimelineSnapshots(
       const withBaseHtml = /<head(?:\s[^>]*)?>/i.test(rawHtml)
         ? rawHtml.replace(/<head(?:\s[^>]*)?>/i, (m) => `${m}${baseTag}`)
         : `${baseTag}\n${rawHtml}`;
-      const inject = `<script>window.addEventListener('DOMContentLoaded',function(){try{var map=window.__timelines||{};for(var k in map){var tl=map[k];if(tl&&typeof tl.seek==='function'){try{if(typeof tl.pause==='function')tl.pause(${t});tl.seek(${t});}catch(_e){}}}}catch(e){}});</script>`;
+      const inject = `<script>window.addEventListener('DOMContentLoaded',function(){try{if(typeof window.__seekAsync==='function'){Promise.resolve(window.__seekAsync(${t})).catch(function(){});}var map=window.__timelines||{};for(var k in map){var tl=map[k];if(tl&&typeof tl.seek==='function'){try{if(typeof tl.pause==='function')tl.pause(${t});tl.seek(${t});}catch(_e){}}}}catch(e){}});</script>`;
       const bodyCloseIdx = withBaseHtml.toLowerCase().lastIndexOf('</body>');
       const injectedHtml = bodyCloseIdx !== -1
         ? `${withBaseHtml.slice(0, bodyCloseIdx)}${inject}${withBaseHtml.slice(bodyCloseIdx)}`
@@ -469,17 +536,13 @@ export function captureHtmlTimelineSnapshots(
       try {
         execFileSync(
           browserExe,
-          [
-            '--headless',
-            '--disable-gpu',
-            '--hide-scrollbars',
-            '--no-first-run',
-            '--no-default-browser-check',
-            `--user-data-dir=${path.join(tmpRoot, `prof-${i}`)}`,
-            `--window-size=${Math.max(320, Number(width) || 1280)},${Math.max(240, Number(height) || 720)}`,
-            `--screenshot=${outPng}`,
-            pathToFileURL(snapHtml).href,
-          ],
+          buildHeadlessChromiumArgs({
+            outPng,
+            snapHtml,
+            width,
+            height,
+            profileDir: path.join(tmpRoot, `prof-${i}`),
+          }),
           { timeout: 8000, stdio: 'ignore', windowsHide: true }
         );
         if (fs.existsSync(outPng) && fs.statSync(outPng).size > 100) {

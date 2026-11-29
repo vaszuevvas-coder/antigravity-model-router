@@ -67,3 +67,11 @@ Use `buildSyncedMotionSfxCues()` in `scripts/motion-rig-kit.mjs` to auto-generat
 | `callout_reveal` | `glass_ping` | Crisp airy highlight as DrawSVG leader finishes |
 | `metric_lock` | `success` / `chime` | Confirms odometer KPI completion or Before->After unlock |
 | `scene_impact` | `sub_drop` / `hit` | Anchors `0.0s` pattern-interrupt hook or act transitions |
+
+## 7. Deterministic 12-Principles Physics Helpers (`motion-rig-kit.mjs`)
+
+Use these exported seek-pure math helpers instead of flat linear tweens or manual CSS keyframes:
+- **`evaluateAnticipationOvershoot(tSec, durationSec, { anticipationPct, anticipationDip, overshoot })`**: Adds a subtle preparatory pullback before accelerating past `1.0` and settling smoothly. Reserve stronger overshoot for diagrams/callouts and keep UI buttons crisp (`overshoot <= 0.04`).
+- **`evaluateSquashStretch(velocityNorm, { maxDeform })`**: Returns area-preserving `{ scaleX, scaleY }` (`scaleX * scaleY ≈ 1`) driven by normalized motion speed; best suited for vector explainers and kinetic icons (avoid deforming crisp corporate UI cards).
+- **`evaluateStaggerWave(index, tSec, { stepSec, durationSec })`**: Deterministic cubic-out stagger wave for bento grids, feature cards, and list reveals.
+- **`computeVelocityBlurPx(prevVal, nextVal, dtSec, { pxPerSecThreshold, maxBlurPx, scale })`**: Maps fast camera whip-pans or slide transitions into deterministic directional blur pixels (`0` below speed threshold, clamped at `maxBlurPx`).
