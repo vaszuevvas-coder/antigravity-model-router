@@ -1,0 +1,955 @@
+    // =========================================================================
+    // Interactive Onboarding Tour ("Scan-Bot" + Dim & Blur Spotlight)
+    // =========================================================================
+    const MASCOT_TOUR_STORAGE_KEY = 'ag_tunnel_mascot_tour_done_v1';
+
+    const MASCOT_TOUR_COURSES = {
+      quick: [
+        {
+          id: 'quick-welcome',
+          selector: null,
+          tab: 'cockpit',
+          titleRu: 'Добро пожаловать в The Tunnel',
+          titleEn: 'Welcome to The Tunnel',
+          bodyRu: 'Я Скан-Бот и за полминуты покажу главное: где запускать умные запросы, как беречь квоту и контролировать код',
+          bodyEn: 'I am Scan-Bot and in 30 seconds I will show where to run smart prompts, save quota, and keep code safe'
+        },
+        {
+          id: 'quick-progress',
+          selector: '#agLiveProgressWrap',
+          fallbackSelector: '#lgStickyHud',
+          tab: 'cockpit',
+          titleRu: 'Прогресс задач и проект',
+          titleEn: 'Task progress and project',
+          bodyRu: 'Здесь в реальном времени видны активные чаты, субагенты и фоновые команды, а переключатель Авто / Проект привязывает пульт к нужной папке',
+          bodyEn: 'See live chats, subagents, and background tasks here, and use Auto / Project to bind the panel to the right repository'
+        },
+        {
+          id: 'quick-hw-pills',
+          selector: '#hwLiveHeaderPills',
+          tab: 'cockpit',
+          titleRu: 'Локальное ускорение RAM / GPU / CPU',
+          titleEn: 'Local acceleration RAM / GPU / CPU',
+          bodyRu: 'Капсулы показывают работу твоего ПК прямо сейчас, а клик по любой из них включает или отключает нужный ускоритель',
+          bodyEn: 'These pills show your PC accelerators live, and clicking any pill toggles RAM cache, GPU (Ollama), or CPU workers'
+        },
+        {
+          id: 'quick-header-actions',
+          selector: '.lg-header-actions',
+          fallbackSelector: '#fullGuardRailWrap',
+          tab: 'cockpit',
+          titleRu: 'Карта, Лог, Масштаб и Дозор',
+          titleEn: 'Map, Log, Scale, and Guard',
+          bodyRu: 'Карта строит граф связей проекта, Лог собирает диагностику, Авто подгоняет масштаб экрана, а кнопки Дозора ниже проверяют код без траты токенов',
+          bodyEn: 'Map opens the project dependency graph, Debug exports diagnostics, Auto scales the UI, and the Guard bar below scans code at zero cloud cost'
+        },
+        {
+          id: 'quick-smart-chat',
+          selector: '#smartComposerCard',
+          tab: 'cockpit',
+          titleRu: 'Умный чат и Композер',
+          titleEn: 'Smart Chat and Composer',
+          bodyRu: 'Поле для формулировки задач с подсказками из RAM, вставкой файлов через @, скриншотами по Ctrl+V, режимом интервью Grill-Me и бесплатным локальным поиском',
+          bodyEn: 'Draft tasks with instant RAM autocomplete, @files, Ctrl+V screenshots, Grill-Me interview flag, and free local RAG search'
+        },
+        {
+          id: 'quick-unified-preset',
+          selector: '#unifiedPresetBar',
+          tab: 'cockpit',
+          titleRu: 'Единый профиль работы',
+          titleEn: 'Unified work preset',
+          bodyRu: 'Кнопки Эконом, Баланс и Турбо в один клик настраивают сразу все контуры ускорения, проверок и защиты',
+          bodyEn: 'Eco, Balance, and Turbo configure acceleration, guards, hooks, and security contours together in one click'
+        },
+        {
+          id: 'quick-behavior',
+          selector: '#fullTabBtn-behavior',
+          tab: 'cockpit',
+          titleRu: 'Вкладка Поведение',
+          titleEn: 'Behavior tab',
+          bodyRu: 'Здесь выбирается стиль работы агента (советник с вопросами или тихий автопилот), тариф подписки, дизайн-витрина и Командный Рой',
+          bodyEn: 'Pick advisor vs silent autopilot, subscription tier, A/B/C design showcase, and parallel Swarm workers here'
+        },
+        {
+          id: 'quick-economy',
+          selector: '#fullTabBtn-economy',
+          tab: 'cockpit',
+          titleRu: 'Вкладка Статистика',
+          titleEn: 'Stats tab',
+          bodyRu: 'Показывает сколько токенов сэкономил твой ПК, остаток 5-часового окна квоты и маршрут запасных моделей',
+          bodyEn: 'Tracks tokens saved locally by your PC, the 5-hour quota window, and fallback model routing'
+        },
+        {
+          id: 'quick-tabs-finish',
+          selector: '#fullTabsBar',
+          tab: 'cockpit',
+          titleRu: 'Остальные вкладки и повтор тура',
+          titleEn: 'Remaining tabs and replay',
+          bodyRu: 'Во вкладках ПК, Баги, Память и Настройки лежат лимиты железа, откат правок, память проекта и защита, а повторить тур можно кнопкой ? в шапке',
+          bodyEn: 'PC, Bugs, Memory, and Settings hold hardware limits, rollback snapshots, project memory, and security, and you can replay this tour anytime via ?'
+        }
+      ],
+      full: [
+        {
+          id: 'full-01-welcome',
+          chapter: 1,
+          chapterRu: 'Глава 1 из 8 Знакомство и шапка',
+          chapterEn: 'Chapter 1 of 8 Basics and header',
+          selector: null,
+          tab: 'cockpit',
+          titleRu: 'Что такое The Tunnel',
+          titleEn: 'What is The Tunnel',
+          bodyRu: 'Это умный штурман поверх нейросети: он ускоряет работу за счёт твоего компьютера, бережёт платный лимит и страхует файлы от случайных поломок',
+          bodyEn: 'This is a smart copilot layer for your AI agent: it uses your PC to speed up lookups, save paid quota, and protect code from regressions'
+        },
+        {
+          id: 'full-02-progress',
+          chapter: 1,
+          chapterRu: 'Глава 1 из 8 Знакомство и шапка',
+          chapterEn: 'Chapter 1 of 8 Basics and header',
+          selector: '#agLiveProgressWrap',
+          fallbackSelector: '#lgStickyHud',
+          tab: 'cockpit',
+          titleRu: 'Табло задач и выбор проекта',
+          titleEn: 'Task board and project selector',
+          bodyRu: 'Здесь видно чем агент занят прямо сейчас и не завис ли он, а кнопка Авто / Проект привязывает весь пульт к нужной папке с кодом',
+          bodyEn: 'Watch active chats, subagents, and background tasks live, and use Auto / Project to lock the panel onto a specific repository'
+        },
+        {
+          id: 'full-03-pills',
+          chapter: 1,
+          chapterRu: 'Глава 1 из 8 Знакомство и шапка',
+          chapterEn: 'Chapter 1 of 8 Basics and header',
+          selector: '#hwLiveHeaderPills',
+          tab: 'cockpit',
+          titleRu: 'Живые капсулы RAM / GPU / CPU',
+          titleEn: 'Live RAM / GPU / CPU pills',
+          bodyRu: 'RAM хранит файлы в оперативной памяти для мгновенного поиска, GPU сжимает длинные логи на видеокарте бесплатно, а CPU быстро ищет по коду — клик включает или выключает',
+          bodyEn: 'RAM caches files for instant slicing, GPU compresses logs on your graphics card for free, and CPU speeds up search — click any pill to toggle'
+        },
+        {
+          id: 'full-04-guard-rail',
+          chapter: 1,
+          chapterRu: 'Глава 1 из 8 Знакомство и шапка',
+          chapterEn: 'Chapter 1 of 8 Basics and header',
+          selector: '#fullGuardRailWrap',
+          fallbackSelector: '.lg-header-actions',
+          tab: 'cockpit',
+          titleRu: 'Панель Дозора и быстрые проверки',
+          titleEn: 'Guard bar and instant checks',
+          bodyRu: 'Эти кнопки проверяют проект на ошибки, утечки паролей, риски и здоровье среды бесплатно на твоём ПК, а в самом верху справа лежат Масштаб, Карта проекта и Лог',
+          bodyEn: 'Run local checks for bugs, secret leaks, risks, and environment health at zero cloud cost, while Scale, Map, and Debug stay in the top right'
+        },
+        {
+          id: 'full-05-smart-chat',
+          chapter: 2,
+          chapterRu: 'Глава 2 из 8 Главный экран',
+          chapterEn: 'Chapter 2 of 8 Main screen',
+          selector: '#smartComposerCard',
+          tab: 'cockpit',
+          titleRu: 'Умный чат и Композер',
+          titleEn: 'Smart Chat and Composer',
+          bodyRu: 'Главное поле для постановки задач: подсказывает имена файлов из памяти, крепит их через @, принимает скриншоты по Ctrl+V, а кнопка Grill-Me просит агента сначала уточнить детали',
+          bodyEn: 'Your main prompt box with RAM autocomplete, @files, Ctrl+V screenshots, voice input, Grill-Me pre-flight questions, and free local RAG'
+        },
+        {
+          id: 'full-06-presets',
+          chapter: 2,
+          chapterRu: 'Глава 2 из 8 Главный экран',
+          chapterEn: 'Chapter 2 of 8 Main screen',
+          selector: '#unifiedPresetBar',
+          tab: 'cockpit',
+          titleRu: 'Единый профиль для старта без сложных настроек',
+          titleEn: 'Unified preset for effortless setup',
+          bodyRu: 'Не нужно вручную крутить десятки переключателей: Эконом бережёт лимит, Баланс подходит на каждый день, а Турбо включает максимум скорости и проверок',
+          bodyEn: 'Skip manual tweaking: Eco maximizes quota savings, Balance fits daily work, and Turbo turns on maximum speed and strict checks'
+        },
+        {
+          id: 'full-07-agent-mode',
+          chapter: 3,
+          chapterRu: 'Глава 3 из 8 Поведение агента',
+          chapterEn: 'Chapter 3 of 8 Agent behavior',
+          selector: '#agentModeCard',
+          tab: 'behavior',
+          titleRu: 'Режим работы и тариф подписки',
+          titleEn: 'Work mode and subscription tier',
+          bodyRu: 'Интерактивный советник сначала показывает план и ждёт подтверждения на сложных задачах (безопасно для новичка), а Тихий автопилот сразу правит код без пауз',
+          bodyEn: 'Interactive Advisor shows a plan and asks before big edits (safest for beginners), while Quiet Autopilot executes straight away'
+        },
+        {
+          id: 'full-08-design-gate',
+          chapter: 3,
+          chapterRu: 'Глава 3 из 8 Поведение агента',
+          chapterEn: 'Chapter 3 of 8 Agent behavior',
+          selector: '#skillProfilesFieldset',
+          tab: 'behavior',
+          titleRu: 'Дизайн-витрина A / B / C',
+          titleEn: 'Design showcase A / B / C',
+          bodyRu: 'Перед изменением внешнего вида интерфейса агент сначала покажет 3 живых примера прямо в чате и перейдёт к коду только после твоего выбора',
+          bodyEn: 'Before editing UI or styles, the agent shows 3 live interactive prototypes in chat and writes code only after you pick one'
+        },
+        {
+          id: 'full-09-swarm',
+          chapter: 3,
+          chapterRu: 'Глава 3 из 8 Поведение агента',
+          chapterEn: 'Chapter 3 of 8 Agent behavior',
+          selector: '#swarmBehaviorCard',
+          tab: 'behavior',
+          titleRu: 'Командный Рой (/swarm)',
+          titleEn: 'Team Swarm (/swarm)',
+          bodyRu: 'Когда нужно переделать много разных файлов сразу, агент может позвать команду помощников в отдельных копиях проекта и проверить результат перед слиянием',
+          bodyEn: 'For large multi-file tasks, the agent can spin up parallel worker copies and a verifier before merging changes'
+        },
+        {
+          id: 'full-10-economy',
+          chapter: 4,
+          chapterRu: 'Глава 4 из 8 Статистика и квота',
+          chapterEn: 'Chapter 4 of 8 Stats and quota',
+          selector: '#swarmTelemetryCard',
+          tab: 'economy',
+          titleRu: 'Экономия токенов и окно квоты',
+          titleEn: 'Token savings and quota window',
+          bodyRu: 'Токены — это объём текста, который тратит облачная модель; здесь видно сколько сэкономил твой ПК и сколько запаса осталось в текущем 5-часовом окне',
+          bodyEn: 'Tokens measure cloud model usage; see how much your local PC saved and how much headroom remains in your 5-hour window'
+        },
+        {
+          id: 'full-11-hw-limits',
+          chapter: 5,
+          chapterRu: 'Глава 5 из 8 Ресурсы ПК',
+          chapterEn: 'Chapter 5 of 8 PC resources',
+          selector: '#gpuRamCard',
+          tab: 'hardware',
+          titleRu: 'Лимиты памяти RAM / GPU / CPU',
+          titleEn: 'RAM / GPU / CPU limits',
+          bodyRu: 'Здесь задаются границы, чтобы фоновые помощники не забирали всю оперативную память, видеопамять и ядра процессора у браузера и других программ',
+          bodyEn: 'Set safe caps so background indexing and local models never starve your browser, games, or other apps'
+        },
+        {
+          id: 'full-12-ollama',
+          chapter: 5,
+          chapterRu: 'Глава 5 из 8 Ресурсы ПК',
+          chapterEn: 'Chapter 5 of 8 PC resources',
+          selector: '#expertRamGpuFieldset',
+          tab: 'hardware',
+          accordionId: 'expertRamGpuFieldset',
+          titleRu: 'Локальная нейросеть Ollama',
+          titleEn: 'Local Ollama server',
+          bodyRu: 'Ollama — бесплатная программа для запуска нейросетей прямо на твоей видеокарте без интернета и облачных лимитов, здесь настраивается связь и папка моделей',
+          bodyEn: 'Ollama runs free local models on your GPU with zero cloud limits; configure its endpoint and model storage folder here'
+        },
+        {
+          id: 'full-13-sentinel',
+          chapter: 6,
+          chapterRu: 'Глава 6 из 8 Баги и страховка',
+          chapterEn: 'Chapter 6 of 8 Bugs and safety',
+          selector: '#sentinelSectionCard',
+          tab: 'bugs',
+          titleRu: 'Фоновый Дозор',
+          titleEn: 'Background Sentinel',
+          bodyRu: 'Тихий охранник, который проверяет код на ошибки в паузах пока ты думаешь и мгновенно замирает как только ты начинаешь печатать запрос',
+          bodyEn: 'A quiet guard that scans code while you pause and yields instantly the moment you start typing'
+        },
+        {
+          id: 'full-14-circuit',
+          chapter: 6,
+          chapterRu: 'Глава 6 из 8 Баги и страховка',
+          chapterEn: 'Chapter 6 of 8 Bugs and safety',
+          selector: '#intelligenceBayesianCard',
+          tab: 'bugs',
+          bugsSubTab: 'snaps',
+          titleRu: 'Предохранитель от зацикливания',
+          titleEn: 'Circuit Breaker guard',
+          bodyRu: 'Работает как автомат в электрощитке: если ИИ несколько раз подряд не смог починить одну ошибку и пошёл по кругу, предохранитель остановит его и спасёт квоту',
+          bodyEn: 'Acts like a safety fuse: if the agent fails the same fix repeatedly, it stops the loop before burning your quota'
+        },
+        {
+          id: 'full-15-checkpoints',
+          chapter: 6,
+          chapterRu: 'Глава 6 из 8 Баги и страховка',
+          chapterEn: 'Chapter 6 of 8 Bugs and safety',
+          selector: '#checkpointsCard',
+          tab: 'bugs',
+          bugsSubTab: 'snaps',
+          titleRu: 'Снимки отката и Git-песочницы',
+          titleEn: 'Rollback snapshots and worktrees',
+          bodyRu: 'Машина времени для кода: перед каждой правкой сохраняется резервная копия, поэтому неудачный шаг или файл можно вернуть назад одной кнопкой',
+          bodyEn: 'A time machine for your files: snapshots are saved before edits so you can roll back a whole turn or single file in one click'
+        },
+        {
+          id: 'full-16-fragile',
+          chapter: 6,
+          chapterRu: 'Глава 6 из 8 Баги и страховка',
+          chapterEn: 'Chapter 6 of 8 Bugs and safety',
+          selector: '#bayesianWidget',
+          fallbackSelector: '#bugsSubTabsBar',
+          tab: 'bugs',
+          bugsSubTab: 'fragile',
+          titleRu: 'Хрупкие файлы',
+          titleEn: 'Fragile files',
+          bodyRu: 'Список капризных файлов проекта, где чаще всего ломаются тесты — перед правкой такого файла агент автоматически включает повышенную осторожность',
+          bodyEn: 'Ranks tricky files where tests fail most often so the agent switches to extra careful verification before touching them'
+        },
+        {
+          id: 'full-17-pitfalls',
+          chapter: 6,
+          chapterRu: 'Глава 6 из 8 Баги и страховка',
+          chapterEn: 'Chapter 6 of 8 Bugs and safety',
+          selector: '#expertPitfallsBox',
+          fallbackSelector: '#bugsSubTabsBar',
+          tab: 'bugs',
+          bugsSubTab: 'pitfalls',
+          titleRu: 'Реестр граблей',
+          titleEn: 'Pitfall Ledger',
+          bodyRu: 'Грабли — это прошлые сбои, откаты и опасные места проекта; пульт запоминает каждый урок и в начале нового чата предупреждает агента не наступать туда снова',
+          bodyEn: 'Logs past failures and rollbacks as short lessons and reminds the agent at session start not to repeat the same mistake'
+        },
+        {
+          id: 'full-18-memory-ctx',
+          chapter: 7,
+          chapterRu: 'Глава 7 из 8 Память проекта',
+          chapterEn: 'Chapter 7 of 8 Project memory',
+          selector: '#memoryContextCard',
+          tab: 'memory',
+          titleRu: 'Контекст и сжатие переписки',
+          titleEn: 'Context and history compaction',
+          bodyRu: 'У любой нейросети ограничена длина диалога; когда чат становится длинным, этот узел сжимает старые сообщения в краткую выжимку без потери смысла',
+          bodyEn: 'Every model has a finite context window; when a chat grows long, this module compacts older turns into a crisp digest'
+        },
+        {
+          id: 'full-19-recipes',
+          chapter: 7,
+          chapterRu: 'Глава 7 из 8 Память проекта',
+          chapterEn: 'Chapter 7 of 8 Project memory',
+          selector: '#expertKnowledgeBox',
+          tab: 'memory',
+          memorySubTab: 'recipes',
+          titleRu: 'Рецепты побед и Кросс-репо',
+          titleEn: 'Winning recipes and cross-repo',
+          bodyRu: 'Локальная база опыта на твоём диске: сохраняет удачные способы починки багов и умеет подключать соседние проекты для совместного поиска',
+          bodyEn: 'Local SQLite knowledge base on disk that stores verified bug-fix recipes and links companion repositories'
+        },
+        {
+          id: 'full-20-instincts',
+          chapter: 7,
+          chapterRu: 'Глава 7 из 8 Память проекта',
+          chapterEn: 'Chapter 7 of 8 Project memory',
+          selector: '#projectInstinctsWrap',
+          fallbackSelector: '#memorySubTabsBar',
+          tab: 'memory',
+          memorySubTab: 'instincts',
+          titleRu: 'Инстинкты проекта',
+          titleEn: 'Project instincts',
+          bodyRu: 'Если ты регулярно просишь ИИ соблюдать одно и то же правило, пульт заметит эту привычку и предложит закрепить её в постоянный навык',
+          bodyEn: 'Detects recurring habits you teach the agent and lets you promote them into permanent project skills'
+        },
+        {
+          id: 'full-21-guardrails',
+          chapter: 8,
+          chapterRu: 'Глава 8 из 8 Настройки и защита',
+          chapterEn: 'Chapter 8 of 8 Settings and shield',
+          selector: '#expertGuardrailsCard',
+          fallbackSelector: '#skillsSectionCard',
+          tab: 'settings',
+          titleRu: 'Хуки, Навыки и AgentShield',
+          titleEn: 'Hooks, Skills, and AgentShield',
+          bodyRu: 'Навыки — это готовые инструкции под конкретные задачи ниже на этой вкладке, Хуки — автопроверки до и после правок, а AgentShield ищет утечки ключей и опасные команды',
+          bodyEn: 'Skills below load task-specific playbooks on demand, Hooks run pre/post edit checks, and AgentShield scans configs for leaks and unsafe commands'
+        },
+        {
+          id: 'full-22-profile',
+          chapter: 8,
+          chapterRu: 'Глава 8 из 8 Настройки и защита',
+          chapterEn: 'Chapter 8 of 8 Settings and shield',
+          selector: '#expertProfileCard',
+          tab: 'settings',
+          titleRu: 'Язык, резервная копия и финиш',
+          titleEn: 'Language, backup, and finish',
+          bodyRu: 'Здесь переключается язык RU / EN и сохраняются все настройки в один файл, а заново открыть этот гид всегда можно по кнопке ? в шапке',
+          bodyEn: 'Switch RU / EN or export your full settings profile here, and replay either guide anytime from the ? button in the header'
+        }
+      ]
+    };
+
+    const _mascotTourState = {
+      open: false,
+      mode: 'picker', // 'picker' | 'running'
+      course: 'quick',
+      stepIdx: 0,
+      prevTab: 'cockpit',
+      prevBugsSubTab: 'snaps',
+      prevMemorySubTab: 'recipes',
+      prevBotLeft: null,
+      blurredEls: [],
+      listenersBound: false,
+      resizeObserver: null,
+      rafId: 0,
+      tiltTimer: 0
+    };
+
+    function mtClearBlurTargets() {
+      const list = _mascotTourState.blurredEls;
+      if (!Array.isArray(list) || list.length === 0) return;
+      for (let i = 0; i < list.length; i++) {
+        const el = list[i];
+        if (el && el.classList) el.classList.remove('tunnel-tour-blurred');
+      }
+      _mascotTourState.blurredEls = [];
+    }
+
+    function mtApplyBlurAroundTarget(targetEl) {
+      mtClearBlurTargets();
+      if (typeof document === 'undefined') return;
+      const shell = document.querySelector('.lg-shell');
+      if (!shell) return;
+      if (!targetEl || !shell.contains || !shell.contains(targetEl)) {
+        if (shell.classList) {
+          shell.classList.add('tunnel-tour-blurred');
+          _mascotTourState.blurredEls.push(shell);
+        }
+        return;
+      }
+      let cur = targetEl;
+      while (cur && cur !== shell) {
+        const parent = cur.parentElement;
+        if (!parent || !parent.children) break;
+        const kids = parent.children;
+        for (let i = 0; i < kids.length; i++) {
+          const sib = kids[i];
+          if (!sib || sib === cur || !sib.classList) continue;
+          const tag = sib.tagName;
+          if (tag === 'SCRIPT' || tag === 'STYLE' || sib.id === 'tunnelTourOverlay') continue;
+          sib.classList.add('tunnel-tour-blurred');
+          _mascotTourState.blurredEls.push(sib);
+        }
+        cur = parent;
+      }
+    }
+
+    function mtGetLang() {
+      if (typeof currentUiLanguage === 'string' && currentUiLanguage === 'en') return 'en';
+      if (typeof document !== 'undefined' && document.body && document.body.getAttribute('data-ui-language') === 'en') return 'en';
+      return 'ru';
+    }
+
+    function mtText(ruStr, enStr) {
+      return mtGetLang() === 'en' ? enStr : ruStr;
+    }
+
+    function mtGetCurrentSteps() {
+      return MASCOT_TOUR_COURSES[_mascotTourState.course] || MASCOT_TOUR_COURSES.quick;
+    }
+
+    function mtBuildBackdropClipPath(box, vw, vh) {
+      const w = Math.max(1, Number(vw) || 0);
+      const h = Math.max(1, Number(vh) || 0);
+      if (!box || box.width <= 0 || box.height <= 0) {
+        return 'none';
+      }
+      const x1 = Math.max(0, Math.round(box.left));
+      const y1 = Math.max(0, Math.round(box.top));
+      const x2 = Math.min(w, Math.round(box.left + box.width));
+      const y2 = Math.min(h, Math.round(box.top + box.height));
+      if (x2 <= x1 || y2 <= y1) return 'none';
+      // Evenodd outer viewport polygon minus inner spotlight cutout hole
+      return (
+        'polygon(evenodd, ' +
+        '0px 0px, ' + w + 'px 0px, ' + w + 'px ' + h + 'px, 0px ' + h + 'px, 0px 0px, ' +
+        x1 + 'px ' + y1 + 'px, ' +
+        x1 + 'px ' + y2 + 'px, ' +
+        x2 + 'px ' + y2 + 'px, ' +
+        x2 + 'px ' + y1 + 'px, ' +
+        x1 + 'px ' + y1 + 'px)'
+      );
+    }
+
+    function mtResolveStepTarget(step) {
+      if (!step || !step.selector || typeof document === 'undefined') return null;
+      const candidates = [step.selector, step.fallbackSelector].filter(Boolean);
+      for (let i = 0; i < candidates.length; i++) {
+        const el = document.querySelector(candidates[i]);
+        if (!el || typeof el.getBoundingClientRect !== 'function') continue;
+        const r = el.getBoundingClientRect();
+        if (r && r.width >= 12 && r.height >= 12) {
+          return { el, rect: r };
+        }
+      }
+      return null;
+    }
+
+    function mtComputeHighlightBox(rect, el, vw, vh) {
+      if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+      const pad = 6;
+      const hud = document.getElementById('lgStickyHud');
+      const inHud = Boolean(hud && el && typeof hud.contains === 'function' && hud.contains(el));
+      const hudBottom = (!inHud && hud && typeof hud.getBoundingClientRect === 'function')
+        ? Math.max(0, Math.ceil(hud.getBoundingClientRect().bottom))
+        : 0;
+      const minTop = Math.max(4, hudBottom + 4);
+      const rawLeft = Math.max(4, rect.left - pad);
+      const rawTop = Math.max(minTop, rect.top - pad);
+      const rawRight = Math.min(vw - 4, rect.right + pad);
+      const rawBottom = Math.min(vh - 4, rect.bottom + pad);
+      if (rawRight - rawLeft < 14 || rawBottom - rawTop < 14) return null;
+      return {
+        left: rawLeft,
+        top: rawTop,
+        width: rawRight - rawLeft,
+        height: rawBottom - rawTop
+      };
+    }
+
+    function mtPrepareStepContext(step) {
+      if (!step || typeof document === 'undefined') return;
+      if (step.tab && typeof setPanelFullTab === 'function') {
+        const curTab = document.body ? document.body.getAttribute('data-full-tab') : '';
+        if (curTab !== step.tab) {
+          setPanelFullTab(step.tab, { silent: true, preserveScroll: false });
+        }
+      }
+      if (step.bugsSubTab && typeof setBugsSubTab === 'function') {
+        setBugsSubTab(step.bugsSubTab);
+      }
+      if (step.memorySubTab && typeof setMemorySubTab === 'function') {
+        setMemorySubTab(step.memorySubTab);
+      }
+      if (step.accordionId && typeof setInlineSectionOpen === 'function') {
+        setInlineSectionOpen(step.accordionId, true, true);
+      }
+      if (step.selector) {
+        const el = document.querySelector(step.selector) || (step.fallbackSelector ? document.querySelector(step.fallbackSelector) : null);
+        if (el) {
+          const hud = document.getElementById('lgStickyHud');
+          const inHud = Boolean(hud && typeof hud.contains === 'function' && hud.contains(el));
+          if (!inHud && typeof el.scrollIntoView === 'function') {
+            try {
+              el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'auto' });
+            } catch {
+              try { el.scrollIntoView(true); } catch {}
+            }
+          }
+        }
+      }
+    }
+
+    function mtClamp(val, min, max) {
+      return Math.max(min, Math.min(max, val));
+    }
+
+    function mtPositionOverlay() {
+      if (!_mascotTourState.open || typeof document === 'undefined') return;
+      const overlay = document.getElementById('tunnelTourOverlay');
+      const backdrop = document.getElementById('tunnelTourBackdrop');
+      const spotlight = document.getElementById('tunnelTourSpotlight');
+      const mascot = document.getElementById('tunnelTourMascot');
+      const bubble = document.getElementById('tunnelTourBubble');
+      if (!overlay || !backdrop || !spotlight || !mascot || !bubble) return;
+
+      const vw = Math.max(320, Number(window.innerWidth || 0) || 480);
+      const vh = Math.max(320, Number(window.innerHeight || 0) || 640);
+      const bubbleRect = bubble.getBoundingClientRect ? bubble.getBoundingClientRect() : { width: 320, height: 180 };
+      const bw = Math.min(vw - 24, Math.max(240, Math.ceil(bubbleRect.width || 320)));
+      const bh = Math.min(vh - 24, Math.max(120, Math.ceil(bubbleRect.height || 180)));
+      const botSize = 60;
+      const margin = 12;
+
+      let box = null;
+      let targetEl = null;
+      if (_mascotTourState.mode === 'running') {
+        const steps = mtGetCurrentSteps();
+        const step = steps[_mascotTourState.stepIdx];
+        const target = mtResolveStepTarget(step);
+        if (target) {
+          targetEl = target.el;
+          box = mtComputeHighlightBox(target.rect, target.el, vw, vh);
+        }
+      }
+      mtApplyBlurAroundTarget(box ? targetEl : null);
+
+      if (!box) {
+        backdrop.style.clipPath = 'none';
+        backdrop.style.webkitClipPath = 'none';
+        spotlight.classList.remove('is-visible');
+        const bLeft = Math.round((vw - bw) / 2);
+        const bTop = mtClamp(Math.round((vh - bh) / 2 + 26), margin + botSize + 6, vh - bh - margin);
+        const mLeft = Math.round((vw - botSize) / 2);
+        const mTop = Math.max(margin, bTop - botSize - 6);
+        mtApplyCoords(bubble, mascot, bLeft, bTop, mLeft, mTop);
+        return;
+      }
+
+      const clip = mtBuildBackdropClipPath(box, vw, vh);
+      backdrop.style.clipPath = clip;
+      backdrop.style.webkitClipPath = clip;
+      spotlight.style.left = Math.round(box.left) + 'px';
+      spotlight.style.top = Math.round(box.top) + 'px';
+      spotlight.style.width = Math.round(box.width) + 'px';
+      spotlight.style.height = Math.round(box.height) + 'px';
+      spotlight.classList.add('is-visible');
+
+      const spaceBelow = vh - (box.top + box.height) - margin;
+      const spaceAbove = box.top - margin;
+      const spaceRight = vw - (box.left + box.width) - margin;
+      const spaceLeft = box.left - margin;
+
+      let bLeft = margin;
+      let bTop = margin;
+      let placement = 'bottom';
+
+      if (spaceBelow >= bh + 12) {
+        placement = 'bottom';
+        bTop = box.top + box.height + 12;
+        bLeft = mtClamp(box.left + (box.width - bw) / 2, margin, vw - bw - margin);
+      } else if (spaceAbove >= bh + 12) {
+        placement = 'top';
+        bTop = box.top - bh - 12;
+        bLeft = mtClamp(box.left + (box.width - bw) / 2, margin, vw - bw - margin);
+      } else if (spaceRight >= bw + 12) {
+        placement = 'right';
+        bLeft = box.left + box.width + 12;
+        bTop = mtClamp(box.top + (box.height - bh) / 2, margin, vh - bh - margin);
+      } else if (spaceLeft >= bw + 12) {
+        placement = 'left';
+        bLeft = box.left - bw - 12;
+        bTop = mtClamp(box.top + (box.height - bh) / 2, margin, vh - bh - margin);
+      } else {
+        // Fallback when spotlight covers most of the viewport: dock bubble at opposite edge
+        bLeft = mtClamp(box.left + (box.width - bw) / 2, margin, vw - bw - margin);
+        bTop = (box.top > vh - (box.top + box.height))
+          ? margin
+          : Math.max(margin, vh - bh - margin);
+      }
+
+      // Position Scan-Bot perched near the bubble edge facing the target
+      let mLeft = bLeft + bw - botSize - 8;
+      let mTop = bTop - botSize + 10;
+      if (placement === 'top') {
+        mTop = Math.min(vh - botSize - margin, bTop + bh - 10);
+      } else if (placement === 'right') {
+        mLeft = Math.max(margin, bLeft - botSize + 8);
+        mTop = mtClamp(bTop - 12, margin, vh - botSize - margin);
+      } else if (placement === 'left') {
+        mLeft = Math.min(vw - botSize - margin, bLeft + bw - 8);
+        mTop = mtClamp(bTop - 12, margin, vh - botSize - margin);
+      } else {
+        if (mTop < margin) {
+          mTop = Math.min(vh - botSize - margin, bTop + bh - 8);
+        }
+      }
+
+      mtApplyCoords(
+        bubble,
+        mascot,
+        Math.round(mtClamp(bLeft, margin, Math.max(margin, vw - bw - margin))),
+        Math.round(mtClamp(bTop, margin, Math.max(margin, vh - bh - margin))),
+        Math.round(mtClamp(mLeft, margin, Math.max(margin, vw - botSize - margin))),
+        Math.round(mtClamp(mTop, margin, Math.max(margin, vh - botSize - margin)))
+      );
+    }
+
+    function mtApplyCoords(bubble, mascot, bLeft, bTop, mLeft, mTop) {
+      bubble.style.left = bLeft + 'px';
+      bubble.style.top = bTop + 'px';
+
+      const prevLeft = _mascotTourState.prevBotLeft;
+      if (typeof prevLeft === 'number' && Math.abs(mLeft - prevLeft) > 8) {
+        const tilt = mLeft > prevLeft ? 9 : -9;
+        mascot.style.transform = 'rotate(' + tilt + 'deg)';
+        if (_mascotTourState.tiltTimer) clearTimeout(_mascotTourState.tiltTimer);
+        _mascotTourState.tiltTimer = setTimeout(function () {
+          _mascotTourState.tiltTimer = 0;
+          if (mascot && mascot.style) mascot.style.transform = 'rotate(0deg)';
+        }, 320);
+      } else {
+        mascot.style.transform = 'rotate(0deg)';
+      }
+      _mascotTourState.prevBotLeft = mLeft;
+      mascot.style.left = mLeft + 'px';
+      mascot.style.top = mTop + 'px';
+    }
+
+    function mtScheduleReposition() {
+      if (!_mascotTourState.open) return;
+      if (_mascotTourState.rafId && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(_mascotTourState.rafId);
+      }
+      if (typeof requestAnimationFrame === 'function') {
+        _mascotTourState.rafId = requestAnimationFrame(function () {
+          _mascotTourState.rafId = 0;
+          mtPositionOverlay();
+        });
+      } else {
+        mtPositionOverlay();
+      }
+    }
+
+    function mtRenderUi() {
+      if (typeof document === 'undefined') return;
+      const progressEl = document.getElementById('tunnelTourProgress');
+      const titleEl = document.getElementById('tunnelTourTitle');
+      const bodyEl = document.getElementById('tunnelTourBody');
+      const pickerEl = document.getElementById('tunnelTourPicker');
+      const navEl = document.getElementById('tunnelTourNav');
+      const prevBtn = document.getElementById('tunnelTourPrevBtn');
+      const nextBtn = document.getElementById('tunnelTourNextBtn');
+      const skipBtn = document.getElementById('tunnelTourSkipChapterBtn');
+      const closeBtn = document.getElementById('tunnelTourCloseBtn');
+      const quickBtn = document.getElementById('tunnelTourQuickBtn');
+      const fullBtn = document.getElementById('tunnelTourFullBtn');
+      if (!progressEl || !titleEl || !bodyEl || !pickerEl || !navEl) return;
+
+      if (closeBtn) {
+        const closeLbl = mtText('Закрыть гид', 'Close guide');
+        closeBtn.setAttribute('aria-label', closeLbl);
+        closeBtn.setAttribute('title', closeLbl);
+      }
+
+      if (_mascotTourState.mode === 'picker') {
+        progressEl.textContent = mtText('Скан-Бот на связи', 'Scan-Bot ready');
+        titleEl.textContent = mtText('Знакомство с The Tunnel', 'Welcome to The Tunnel');
+        bodyEl.textContent = mtText(
+          'Выбери короткий обзор ключевых кнопок или подробный курс с нуля без сложных терминов',
+          'Pick a quick tour of key controls or a complete beginner walkthrough of every section'
+        );
+        pickerEl.hidden = false;
+        navEl.hidden = true;
+        if (quickBtn) {
+          const n = quickBtn.querySelector('.tunnel-tour-course-name');
+          const d = quickBtn.querySelector('.tunnel-tour-course-desc');
+          if (n) n.textContent = mtText('Быстрый старт (9 шагов)', 'Quick start (9 steps)');
+          if (d) d.textContent = mtText('Главные кнопки и разделы за полминуты', 'Main controls and tabs in 30 seconds');
+        }
+        if (fullBtn) {
+          const n = fullBtn.querySelector('.tunnel-tour-course-name');
+          const d = fullBtn.querySelector('.tunnel-tour-course-desc');
+          if (n) n.textContent = mtText('Полный курс с нуля (22 шага)', 'Full beginner course (22 steps)');
+          if (d) d.textContent = mtText('Подробный разбор всех вкладок и понятий простыми словами', 'Every tab and feature explained in plain words');
+        }
+        mtScheduleReposition();
+        return;
+      }
+
+      const steps = mtGetCurrentSteps();
+      const idx = mtClamp(_mascotTourState.stepIdx, 0, Math.max(0, steps.length - 1));
+      _mascotTourState.stepIdx = idx;
+      const step = steps[idx];
+      if (!step) return;
+
+      mtPrepareStepContext(step);
+
+      const stepBadge = mtText('Шаг ', 'Step ') + (idx + 1) + mtText(' из ', ' of ') + steps.length;
+      const chapterLabel = step.chapterRu ? mtText(step.chapterRu, step.chapterEn) : '';
+      progressEl.textContent = chapterLabel ? (chapterLabel + ' / ' + stepBadge) : stepBadge;
+      titleEl.textContent = mtText(step.titleRu, step.titleEn);
+      bodyEl.textContent = mtText(step.bodyRu, step.bodyEn);
+
+      pickerEl.hidden = true;
+      navEl.hidden = false;
+
+      if (prevBtn) {
+        prevBtn.textContent = mtText('Назад', 'Back');
+        prevBtn.disabled = false;
+      }
+      if (nextBtn) {
+        const isLast = idx >= steps.length - 1;
+        nextBtn.textContent = isLast ? mtText('Готово', 'Done') : mtText('Далее', 'Next');
+      }
+      if (skipBtn) {
+        const hasNextChapter = _mascotTourState.course === 'full' && typeof step.chapter === 'number' &&
+          steps.some(function (s, i) { return i > idx && s.chapter > step.chapter; });
+        skipBtn.hidden = !hasNextChapter;
+        skipBtn.textContent = mtText('Пропустить главу', 'Skip chapter');
+      }
+
+      mtPositionOverlay();
+      mtScheduleReposition();
+    }
+
+    function mtBindListeners() {
+      if (_mascotTourState.listenersBound || typeof window === 'undefined' || typeof document === 'undefined') return;
+      _mascotTourState.listenersBound = true;
+
+      window.addEventListener('resize', mtScheduleReposition);
+      window.addEventListener('scroll', mtScheduleReposition, true);
+      document.addEventListener('keydown', function (ev) {
+        if (!_mascotTourState.open || !ev) return;
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          closeMascotTour();
+        } else if (_mascotTourState.mode === 'running' && (ev.key === 'ArrowRight' || ev.key === 'Enter')) {
+          const activeTag = document.activeElement && document.activeElement.tagName;
+          if (ev.key === 'Enter' && activeTag === 'BUTTON') return;
+          ev.preventDefault();
+          nextMascotTourStep();
+        } else if (_mascotTourState.mode === 'running' && ev.key === 'ArrowLeft') {
+          ev.preventDefault();
+          prevMascotTourStep();
+        }
+      });
+
+      if (typeof ResizeObserver === 'function') {
+        try {
+          const hud = document.getElementById('lgStickyHud');
+          const shell = document.getElementById('fullWorkspaceShell');
+          _mascotTourState.resizeObserver = new ResizeObserver(mtScheduleReposition);
+          if (hud) _mascotTourState.resizeObserver.observe(hud);
+          if (shell) _mascotTourState.resizeObserver.observe(shell);
+        } catch {}
+      }
+    }
+
+    function mtMarkTourCompleted() {
+      try {
+        if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
+          localStorage.setItem(MASCOT_TOUR_STORAGE_KEY, '1');
+        }
+      } catch {}
+    }
+
+    function openMascotTour(courseArg) {
+      if (typeof document === 'undefined') return;
+      const overlay = document.getElementById('tunnelTourOverlay');
+      if (!overlay) return;
+
+      _mascotTourState.prevTab = (document.body && document.body.getAttribute('data-full-tab')) || 'cockpit';
+      _mascotTourState.prevBugsSubTab = (document.body && document.body.getAttribute('data-bugs-subtab')) || 'snaps';
+      _mascotTourState.prevMemorySubTab = (document.body && document.body.getAttribute('data-memory-subtab')) || 'recipes';
+      _mascotTourState.open = true;
+      _mascotTourState.prevBotLeft = null;
+
+      if (courseArg === 'quick' || courseArg === 'full') {
+        _mascotTourState.mode = 'running';
+        _mascotTourState.course = courseArg;
+        _mascotTourState.stepIdx = 0;
+      } else {
+        _mascotTourState.mode = 'picker';
+        _mascotTourState.stepIdx = 0;
+      }
+
+      overlay.hidden = false;
+      overlay.setAttribute('aria-hidden', 'false');
+      mtBindListeners();
+      mtRenderUi();
+    }
+
+    function startMascotTourCourse(courseName) {
+      const course = courseName === 'full' ? 'full' : 'quick';
+      mtMarkTourCompleted();
+      _mascotTourState.mode = 'running';
+      _mascotTourState.course = course;
+      _mascotTourState.stepIdx = 0;
+      if (!_mascotTourState.open) {
+        openMascotTour(course);
+        return;
+      }
+      mtRenderUi();
+    }
+
+    function nextMascotTourStep() {
+      if (!_mascotTourState.open || _mascotTourState.mode !== 'running') return;
+      const steps = mtGetCurrentSteps();
+      if (_mascotTourState.stepIdx >= steps.length - 1) {
+        closeMascotTour();
+        return;
+      }
+      _mascotTourState.stepIdx += 1;
+      mtRenderUi();
+    }
+
+    function prevMascotTourStep() {
+      if (!_mascotTourState.open || _mascotTourState.mode !== 'running') return;
+      if (_mascotTourState.stepIdx <= 0) {
+        _mascotTourState.mode = 'picker';
+        mtRenderUi();
+        return;
+      }
+      _mascotTourState.stepIdx -= 1;
+      mtRenderUi();
+    }
+
+    function skipMascotTourChapter() {
+      if (!_mascotTourState.open || _mascotTourState.mode !== 'running') return;
+      const steps = mtGetCurrentSteps();
+      const cur = steps[_mascotTourState.stepIdx];
+      if (!cur || typeof cur.chapter !== 'number') {
+        nextMascotTourStep();
+        return;
+      }
+      for (let i = _mascotTourState.stepIdx + 1; i < steps.length; i++) {
+        if (steps[i].chapter !== cur.chapter) {
+          _mascotTourState.stepIdx = i;
+          mtRenderUi();
+          return;
+        }
+      }
+      closeMascotTour();
+    }
+
+    function closeMascotTour() {
+      if (typeof document === 'undefined') return;
+      mtMarkTourCompleted();
+      mtClearBlurTargets();
+      _mascotTourState.open = false;
+      if (_mascotTourState.rafId && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(_mascotTourState.rafId);
+        _mascotTourState.rafId = 0;
+      }
+      if (_mascotTourState.tiltTimer) {
+        clearTimeout(_mascotTourState.tiltTimer);
+        _mascotTourState.tiltTimer = 0;
+      }
+      const overlay = document.getElementById('tunnelTourOverlay');
+      if (overlay) {
+        overlay.hidden = true;
+        overlay.setAttribute('aria-hidden', 'true');
+      }
+      const spotlight = document.getElementById('tunnelTourSpotlight');
+      if (spotlight) spotlight.classList.remove('is-visible');
+
+      if (typeof setPanelFullTab === 'function' && _mascotTourState.prevTab) {
+        setPanelFullTab(_mascotTourState.prevTab, { silent: true, preserveScroll: true });
+      }
+      if (typeof setBugsSubTab === 'function' && _mascotTourState.prevBugsSubTab) {
+        setBugsSubTab(_mascotTourState.prevBugsSubTab);
+      }
+      if (typeof setMemorySubTab === 'function' && _mascotTourState.prevMemorySubTab) {
+        setMemorySubTab(_mascotTourState.prevMemorySubTab);
+      }
+      if (typeof setInlineSectionOpen === 'function') {
+        const savedMap = typeof loadBooleanMapFromStorage === 'function' && typeof INLINE_SECTIONS_STORAGE_KEY !== 'undefined' && typeof INLINE_SECTION_IDS !== 'undefined'
+          ? loadBooleanMapFromStorage(INLINE_SECTIONS_STORAGE_KEY, INLINE_SECTION_IDS)
+          : {};
+        setInlineSectionOpen('expertRamGpuFieldset', savedMap.expertRamGpuFieldset === true, true);
+      }
+    }
+
+    function refreshMascotTourLanguage() {
+      if (_mascotTourState.open) {
+        mtRenderUi();
+      }
+    }
+
+    function maybeAutoStartMascotTour() {
+      try {
+        if (typeof window === 'undefined' || typeof document === 'undefined') return;
+        if (typeof navigator !== 'undefined' && navigator.webdriver) return;
+        if (typeof window.requestAnimationFrame !== 'function') return;
+        if (typeof localStorage === 'undefined' || typeof localStorage.getItem !== 'function') return;
+        if (localStorage.getItem(MASCOT_TOUR_STORAGE_KEY)) return;
+        if (_mascotTourState.open) return;
+
+        const ch = document.getElementById('changelogModalOverlay');
+        const dbg = document.getElementById('debugLogModalOverlay');
+        const pg = document.getElementById('projectGraphModal');
+        if ((ch && ch.style.display === 'flex') || (dbg && dbg.style.display === 'flex') || (pg && pg.classList.contains('is-open'))) {
+          return;
+        }
+        openMascotTour();
+      } catch {}
+    }
+
+    (function scheduleMascotTourAutoStart() {
+      if (typeof window === 'undefined' || typeof document === 'undefined') return;
+      if (typeof navigator !== 'undefined' && navigator.webdriver) return;
+      if (typeof setTimeout !== 'function') return;
+      setTimeout(maybeAutoStartMascotTour, 900);
+    })();

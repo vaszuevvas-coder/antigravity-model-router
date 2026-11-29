@@ -69,6 +69,7 @@
             </svg>
             <span id="openDebugLogLabel">Лог</span>
           </button>
+          <button class="lg-icon-btn tour-header-btn" type="button" id="openMascotTourBtn" data-action="openMascotTour" title="Интерактивный гид по панели (Скан-Бот)" aria-label="Открыть гид по панели">?</button>
         </div>
       </div>
 
@@ -2253,6 +2254,62 @@
 
       <div class="debug-entries-list" id="debugLogEntriesList">
         <div class="tunnel-modal-empty">Загрузка записей…</div>
+      </div>
+    </div>
+  </div>
+
+  <div id="tunnelTourOverlay" class="tunnel-tour-overlay" role="dialog" aria-modal="true" aria-labelledby="tunnelTourTitle" aria-hidden="true" hidden>
+    <div id="tunnelTourBackdrop" class="tunnel-tour-backdrop"></div>
+    <div id="tunnelTourSpotlight" class="tunnel-tour-spotlight" aria-hidden="true"></div>
+    <div id="tunnelTourMascot" class="tunnel-tour-mascot" aria-hidden="true">
+      <div class="tunnel-tour-bot-float">
+        <svg class="tunnel-tour-bot-svg" viewBox="0 0 64 64" width="60" height="60" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="tunnelBotChassis" x1="12" y1="12" x2="52" y2="48" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#334155" />
+              <stop offset="100%" stop-color="#0f172a" />
+            </linearGradient>
+            <linearGradient id="tunnelBotBeam" x1="32" y1="42" x2="32" y2="62" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="var(--accent-primary)" stop-opacity="0.52" />
+              <stop offset="100%" stop-color="var(--accent-primary)" stop-opacity="0" />
+            </linearGradient>
+          </defs>
+          <path class="tunnel-bot-beam" d="M26 44L17 61H47L38 44H26Z" fill="url(#tunnelBotBeam)" />
+          <path d="M44 14L48 6" stroke="#94a3b8" stroke-width="1.8" stroke-linecap="round" />
+          <circle cx="48.5" cy="5.5" r="2.3" fill="var(--accent-primary)" />
+          <path d="M18 14H46L53 24V38L46 45H18L11 38V24L18 14Z" fill="url(#tunnelBotChassis)" stroke="#64748b" stroke-width="1.5" stroke-linejoin="round" />
+          <path d="M15 21H49" stroke="#94a3b8" stroke-opacity="0.55" stroke-width="1.4" />
+          <rect x="16" y="25" width="32" height="10" rx="3" fill="#020617" stroke="#475569" stroke-width="1" />
+          <g class="tunnel-bot-scanner">
+            <rect x="26" y="27.5" width="12" height="5" rx="2.5" fill="var(--accent-primary)" />
+            <rect x="29" y="29" width="6" height="2" rx="1" fill="#ffffff" fill-opacity="0.85" />
+          </g>
+          <rect x="20" y="45" width="6" height="3" rx="1" fill="#475569" />
+          <rect x="38" y="45" width="6" height="3" rx="1" fill="#475569" />
+        </svg>
+      </div>
+    </div>
+    <div id="tunnelTourBubble" class="tunnel-tour-bubble">
+      <div class="tunnel-tour-head">
+        <span id="tunnelTourProgress" class="tunnel-tour-progress">Скан-Бот</span>
+        <button type="button" id="tunnelTourCloseBtn" class="win-btn tunnel-tour-close-btn" data-action="closeMascotTour" aria-label="Закрыть гид" title="Закрыть гид">✕</button>
+      </div>
+      <h3 id="tunnelTourTitle" class="tunnel-tour-title">Знакомство с The Tunnel</h3>
+      <p id="tunnelTourBody" class="tunnel-tour-body"></p>
+      <div id="tunnelTourPicker" class="tunnel-tour-picker">
+        <button type="button" id="tunnelTourQuickBtn" class="win-btn active tunnel-tour-course-btn" data-action="startMascotTourCourse" data-arg="quick">
+          <span class="tunnel-tour-course-name">Быстрый старт (9 шагов)</span>
+          <span class="tunnel-tour-course-desc">Главные кнопки и разделы за полминуты</span>
+        </button>
+        <button type="button" id="tunnelTourFullBtn" class="win-btn tunnel-tour-course-btn" data-action="startMascotTourCourse" data-arg="full">
+          <span class="tunnel-tour-course-name">Полный курс с нуля (22 шага)</span>
+          <span class="tunnel-tour-course-desc">Подробный разбор всех вкладок и понятий простыми словами</span>
+        </button>
+      </div>
+      <div id="tunnelTourNav" class="tunnel-tour-nav" hidden>
+        <button type="button" id="tunnelTourPrevBtn" class="win-btn" data-action="prevMascotTourStep">Назад</button>
+        <button type="button" id="tunnelTourSkipChapterBtn" class="win-btn tunnel-tour-skip-btn" data-action="skipMascotTourChapter" hidden>Пропустить главу</button>
+        <button type="button" id="tunnelTourNextBtn" class="win-btn active" data-action="nextMascotTourStep">Далее</button>
       </div>
     </div>
   </div>

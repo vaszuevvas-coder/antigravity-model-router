@@ -628,6 +628,8 @@
       'при закрытии IDE': 'on IDE close',
       'Что нового': 'What\'s new',
       'Лог': 'Debug',
+      'Интерактивный гид по панели (Скан-Бот)': 'Interactive panel guide (Scan-Bot)',
+      'Открыть гид по панели': 'Open panel guide',
       'История изменений': 'Changelog',
       'Диагностика и запись лога': 'Diagnostics & Debug Log',
       'Токены, ключи и пути пользователя автоматически скрываются перед сохранением и выгрузкой.': 'Tokens, keys, and user paths are automatically redacted before saving and exporting.',
@@ -1634,6 +1636,9 @@
       const dbgModal = document.getElementById('debugLogModalOverlay');
       if (dbgModal && dbgModal.style.display === 'flex' && typeof renderDebugLogModal === 'function') {
         renderDebugLogModal();
+      }
+      if (typeof refreshMascotTourLanguage === 'function') {
+        refreshMascotTourLanguage();
       }
       if (typeof pgState === 'object' && pgState && pgState.open) {
         if (typeof pgRenderWorkspaceSelect === 'function') pgRenderWorkspaceSelect();

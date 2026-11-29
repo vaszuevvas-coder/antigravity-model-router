@@ -1228,6 +1228,12 @@
         case 'pgSendAiToComposer': pgSendAiToComposer(); break;
         case 'checkPluginUpdateManual': void checkPluginUpdate({ force: true, silent: false }); break;
         case 'applyPluginUpdateFromPanel': void applyPluginUpdateFromPanel(); break;
+        case 'openMascotTour': if (typeof openMascotTour === 'function') openMascotTour(arg); break;
+        case 'closeMascotTour': if (typeof closeMascotTour === 'function') closeMascotTour(); break;
+        case 'startMascotTourCourse': if (typeof startMascotTourCourse === 'function') startMascotTourCourse(arg); break;
+        case 'nextMascotTourStep': if (typeof nextMascotTourStep === 'function') nextMascotTourStep(); break;
+        case 'prevMascotTourStep': if (typeof prevMascotTourStep === 'function') prevMascotTourStep(); break;
+        case 'skipMascotTourChapter': if (typeof skipMascotTourChapter === 'function') skipMascotTourChapter(); break;
         case 'dismissPluginUpdateBanner': void dismissPluginUpdateBanner(); break;
         case 'closePluginUpdateOverlay': closePluginUpdateOverlay(); break;
         case 'hidePluginUpdateToast': hidePluginUpdateToast(); break;
