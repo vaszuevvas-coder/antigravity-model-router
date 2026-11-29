@@ -573,3 +573,99 @@ test('AUD-244: generateBoundaryMutants handles escaped backticks in templates an
   assert.equal(mutants[0].line, 4);
   assert.match(mutants[0].operator, />= -> >/);
 });
+
+test('Wave 2C.2 regressions (AUD-136, AUD-201, AUD-204, AUD-143): circuit-breaker WARNING recovery, swarm role isolation & compactor deadline', async () => {
+  const { getCircuitState } = await import('../core/circuit-breaker.mjs');
+  const { detectSwarmExecutionRole, resolveSwarmIsolationKey } = await import('../core/swarm-controller.mjs');
+  const { enrichCompactionDigestWithGpu } = await import('../core/history-compactor.mjs');
+  const tempCache = makeTempDir('amr-2c2-core-');
+  const tempWs = makeTempDir('amr-2c2-ws-');
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  process.env.TUNNEL_CACHE_DIR = tempCache;
+
+  try {
+    // AUD-136: WARNING bucket whose history aged past COOLDOWN_MS must auto-recover to CLOSED
+    const staleIso = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+    const targetFile = path.join(tempWs, 'a.mjs');
+    fs.writeFileSync(targetFile, 'export const a = 1;\n', 'utf8');
+    fs.writeFileSync(
+      path.join(tempCache, 'circuit-breaker.json'),
+      JSON.stringify({
+        buckets: {
+          'convo-warn': {
+            status: 'WARNING',
+            reason: '2 repeated edits',
+            trippedAt: null,
+            targetFile,
+            repeatCount: 2,
+            updatedAt: staleIso,
+            editHashes: [{ hash: 'h1', filePath: targetFile, ts: staleIso }, { hash: 'h2', filePath: targetFile, ts: staleIso }],
+            errorFingerprints: [],
+          },
+        },
+      }),
+      'utf8'
+    );
+    const cbAfter = getCircuitState({ workspaceRoot: tempWs, conversationId: 'convo-warn' });
+    assert.equal(cbAfter.status, 'CLOSED');
+
+    // AUD-201: user prompt containing <swarm_worker> / swarm_monitor must NOT classify standalone chat as swarm_worker
+    const userTagPrompt = detectSwarmExecutionRole({
+      conversationId: 'conv-user-plain-1',
+      workspaceRoot: tempWs,
+      lastUserInput: 'Fix <swarm_worker> handling and Load the swarm_monitor skill text parsing',
+    });
+    assert.equal(userTagPrompt.role, 'standalone');
+    const authorPromptMentioningMonitor = detectSwarmExecutionRole({
+      conversationId: 'conv-author-mon-1',
+      workspaceRoot: tempWs,
+      systemPrompt: '<swarm_worker name="author-1"/>',
+      lastUserInput: 'Update docs mentioning swarm_monitor without changing role',
+    });
+    assert.equal(authorPromptMentioningMonitor.role, 'swarm_worker');
+    assert.equal(authorPromptMentioningMonitor.workerKind, 'author');
+
+    // AUD-204: trailing slash normalization, default__<wsHash> non-pinning & ended swarm coordinator unpinning
+    const k1 = resolveSwarmIsolationKey({ conversationId: 'c1', workspaceRoot: tempWs });
+    const k2 = resolveSwarmIsolationKey({ conversationId: 'c1', workspaceRoot: `${tempWs}${path.sep}` });
+    assert.equal(k1, k2);
+    const defKey = resolveSwarmIsolationKey({ conversationId: 'default', workspaceRoot: tempWs });
+    assert.match(defKey, /^default__/);
+    detectSwarmExecutionRole({
+      conversationId: 'default',
+      workspaceRoot: tempWs,
+      lastUserInput: '/swarm run parallel audit',
+    });
+    const swarmRolesPath = path.join(tempCache, 'swarm-roles.json');
+    if (fs.existsSync(swarmRolesPath)) {
+      const rolesDoc = JSON.parse(fs.readFileSync(swarmRolesPath, 'utf8'));
+      assert.equal(Object.hasOwn(rolesDoc.roles || {}, defKey), false);
+    }
+    const endedTx = path.join(tempWs, 'ended-swarm.jsonl');
+    fs.writeFileSync(
+      endedTx,
+      [
+        JSON.stringify({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'swarm', args: { action: 'add', name: 'w1' } }] }),
+        JSON.stringify({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'swarm', args: { action: 'kill', name: 'w1' } }] }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    const afterEnd = detectSwarmExecutionRole({
+      conversationId: 'conv-ended-coord',
+      workspaceRoot: tempWs,
+      transcriptPath: endedTx,
+      lastUserInput: 'Continue normal S task',
+    });
+    assert.equal(afterEnd.role, 'standalone');
+
+    // AUD-143: enrichCompactionDigestWithGpu finishes gracefully even on short digest/offline state
+    const digestRes = { digestMarkdown: '# Digest', rawEarlySummaryText: 'a'.repeat(1200) };
+    const enriched = await enrichCompactionDigestWithGpu(digestRes, { timeoutMs: 150 });
+    assert.equal(enriched.digestMarkdown, '# Digest');
+  } finally {
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+    fs.rmSync(tempWs, { recursive: true, force: true });
+    fs.rmSync(tempCache, { recursive: true, force: true });
+  }
+});

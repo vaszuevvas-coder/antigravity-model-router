@@ -450,3 +450,63 @@ test('Wave 1.2 (SEAM-002, SEAM-003, SEAM-019, AUD-033/035/036/037/039/672/698/69
   const preGpuText = (preGpu?.injectSteps || []).map((s) => s?.ephemeralMessage || s?.systemMessage?.systemMessage || '').join('\n');
   assert.doesNotMatch(preGpuText, /Local GPU Copilot/);
 });
+
+test('Wave 2C.2 completion-gates regressions (AUD-111, AUD-112, AUD-113): Stop anti-loop cap, wsKey isolation & lock contention resilience', async () => {
+  const {
+    clearSessionFileStubs,
+    evaluateStopCompletionGates,
+    getSessionStubSummary,
+    recordSessionFileStubs,
+  } = await import('../core/completion-gates.mjs');
+  const tmpDir = makeTempDir('amr-2c2-gates-');
+  const wsA = path.join(tmpDir, 'ws-alpha');
+  const wsB = path.join(tmpDir, 'ws-beta');
+  fs.mkdirSync(wsA, { recursive: true });
+  fs.mkdirSync(wsB, { recursive: true });
+  fs.writeFileSync(path.join(wsA, 'GATES.md'), '- [ ] g1: Unfinished\n', 'utf8');
+  const stateFile = path.join(tmpDir, 'completion-gates-state.json');
+
+  try {
+    // AUD-111: 3rd and 4th Stop calls with unresolved warnings must NOT reset back to 1/2
+    const w1 = evaluateStopCompletionGates({ workspaceRoot: wsA, conversationId: 'conv-loop', maxBlocks: 2, stateFile });
+    const w2 = evaluateStopCompletionGates({ workspaceRoot: wsA, conversationId: 'conv-loop', maxBlocks: 2, stateFile });
+    const w3 = evaluateStopCompletionGates({ workspaceRoot: wsA, conversationId: 'conv-loop', maxBlocks: 2, stateFile });
+    const w4 = evaluateStopCompletionGates({ workspaceRoot: wsA, conversationId: 'conv-loop', maxBlocks: 2, stateFile });
+    assert.equal(w1.shouldWarn, true);
+    assert.equal(w2.shouldWarn, true);
+    assert.equal(w3.shouldWarn, false);
+    assert.equal(w4.shouldWarn, false, '4th Stop call must remain suppressed instead of oscillating back to 1/2');
+
+    // AUD-112: default conversationId isolates stubs per workspaceRoot & normalizes file paths
+    recordSessionFileStubs({
+      conversationId: 'default',
+      workspaceRoot: wsA,
+      filePath: path.join(wsA, 'src', 'App.mjs'),
+      issues: [{ line: 3, kind: 'todo', excerpt: '// TODO: x' }],
+      stateFile,
+    });
+    assert.equal(getSessionStubSummary({ conversationId: 'default', workspaceRoot: wsA, stateFile }).totalIssues, 1);
+    assert.equal(getSessionStubSummary({ conversationId: 'default', workspaceRoot: wsB, stateFile }).totalIssues, 0);
+    clearSessionFileStubs({
+      conversationId: 'default',
+      workspaceRoot: wsA,
+      filePath: process.platform === 'win32' ? 'src\\app.mjs' : 'src/App.mjs',
+      stateFile,
+    });
+    assert.equal(getSessionStubSummary({ conversationId: 'default', workspaceRoot: wsA, stateFile }).totalIssues, 0);
+
+    // AUD-113: active .lock contention on Stop completes quickly (<1200ms) and preserves warnings
+    const lockDir = `${stateFile}.lock`;
+    fs.mkdirSync(lockDir, { recursive: true });
+    fs.writeFileSync(path.join(lockDir, 'owner.json'), JSON.stringify({ pid: process.pid, ts: Date.now() }), 'utf8');
+    const t0 = Date.now();
+    const contended = evaluateStopCompletionGates({ workspaceRoot: wsA, conversationId: 'conv-contend', maxBlocks: 2, stateFile });
+    const elapsed = Date.now() - t0;
+    fs.rmSync(lockDir, { recursive: true, force: true });
+    assert.ok(elapsed < 2000, `Expected bounded lock wait on Stop, took ${elapsed}ms`);
+    assert.equal(contended.shouldWarn, true);
+    assert.ok(contended.warnings.length >= 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

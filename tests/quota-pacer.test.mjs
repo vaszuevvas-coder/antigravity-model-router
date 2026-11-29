@@ -551,6 +551,35 @@ test('Regression 5 (AUD-103..105): display-name cooldown canonicalization, past-
     });
     assert.equal(allExhausted.allExhausted, true);
     assert.equal(allExhausted.selected, 'local_ollama');
+
+    // AUD-102: huge domainScores (>= 8 / 100) must NEVER allow an onCooldown model to beat healthy fallbacks
+    clearExpiredComboCooldowns({ cacheDir: tmpDir, resetAll: true });
+    recordComboProviderCooldown({ modelOrTier: 'gemini-4-hydrogen-medium', reason: 'quota_429', cooldownMs: 60_000, nowMs, cacheDir: tmpDir });
+    const clampedScorePick = resolveScoreDrivenComboTarget({
+      combo: 'daily_coding',
+      domainScores: { hydrogen: 100 },
+      nowMs: nowMs + 1000,
+      cacheDir: tmpDir,
+    });
+    assert.notEqual(clampedScorePick.selected, 'gemini-4-hydrogen-medium');
+    assert.equal(clampedScorePick.selected, 'orchestrator_neon');
+
+    // AUD-103 & AUD-703: orchestrator slugs, bare gemini-4-* slugs & dotted Claude names match DEFAULT_COMBO_CHAINS
+    clearExpiredComboCooldowns({ cacheDir: tmpDir, resetAll: true });
+    recordComboProviderCooldown({ modelOrTier: 'gemini-pro-orchestrator-neon', reason: 'quota_429', cooldownMs: 60_000, nowMs, cacheDir: tmpDir });
+    recordComboProviderCooldown({ modelOrTier: 'orchestrator-carbon', reason: 'quota_429', cooldownMs: 60_000, nowMs, cacheDir: tmpDir });
+    recordComboProviderCooldown({ modelOrTier: 'gemini-4-hydrogen', reason: 'quota_429', cooldownMs: 60_000, nowMs, cacheDir: tmpDir });
+    recordComboProviderCooldown({ modelOrTier: 'gemini-4-neon-medium', reason: 'quota_429', cooldownMs: 60_000, nowMs, cacheDir: tmpDir });
+    recordComboProviderCooldown({ modelOrTier: 'Claude Sonnet 4.6', reason: 'quota_429', cooldownMs: 60_000, nowMs, cacheDir: tmpDir });
+    const slugMatched = resolveComboFailoverTarget({
+      combo: 'daily_coding',
+      nowMs: nowMs + 1000,
+      cacheDir: tmpDir,
+    });
+    assert.equal(slugMatched.selected, 'gpt-oss-120b-medium');
+    assert.ok(slugMatched.skippedOnCooldown.some((s) => s.model === 'orchestrator_neon'));
+    assert.ok(slugMatched.skippedOnCooldown.some((s) => s.model === 'gemini-4-hydrogen-medium'));
+    assert.ok(slugMatched.skippedOnCooldown.some((s) => s.model === 'claude-sonnet-4-6'));
   } finally {
     cleanupDir(tmpDir);
   }

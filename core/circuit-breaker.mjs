@@ -148,7 +148,7 @@ function resolveBucketCooldownAnchorMs(state) {
     const t = parseTsMs(ef?.ts);
     if (t > latestTs) latestTs = t;
   }
-  return latestTs;
+  return latestTs > 0 ? latestTs : parseTsMs(state.updatedAt);
 }
 
 function computeStoreNextExpiryAt(store) {
@@ -185,6 +185,10 @@ function sanitizeState(raw) {
     errorFingerprints: Array.isArray(raw?.errorFingerprints) ? raw.errorFingerprints : []
   };
 
+  const prePruneAnchorTs = (state.status === 'TRIPPED' || state.status === 'WARNING')
+    ? resolveBucketCooldownAnchorMs(state)
+    : 0;
+
   // Age-prune stale editHashes and errorFingerprints past COOLDOWN_MS
   state.editHashes = state.editHashes.filter((h) => {
     const t = parseTsMs(h?.ts);
@@ -198,7 +202,7 @@ function sanitizeState(raw) {
   // Авто-восстановление (Auto-Cooldown & Self-Heal):
   // Если status === 'TRIPPED' или 'WARNING' и прошло более 5 минут — сбрасываем статус в 'CLOSED'
   if (state.status === 'TRIPPED' || state.status === 'WARNING') {
-    const anchorTs = resolveBucketCooldownAnchorMs(state);
+    const anchorTs = prePruneAnchorTs || resolveBucketCooldownAnchorMs(state);
     if (anchorTs > 0 && now - anchorTs > COOLDOWN_MS) {
       const prevTargetNorm = normTargetCompare(state.targetFile || '');
       state.status = 'CLOSED';

@@ -4151,7 +4151,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
                         : `🚧 [Unlazy Stub Check (${basename(filePath)})] Обнаружены новые заглушки/TODO: ${locList}. Доведите реализацию до конца до финального ответа.`)
               );
             } else if (toolName === 'write_file' || toolName === 'edit_file') {
-              const prevStubSnap = completionGates.getSessionStubSummary?.({ conversationId: postConvoKey });
+              const prevStubSnap = completionGates.getSessionStubSummary?.({ conversationId: postConvoKey, workspaceRoot: effectiveFileWs });
               const normTargetRaw = normalizeTrackedPath(filePath);
               const normTargetAbs = normalizeTrackedPath(resolvedPostPath);
               const prevEntry = prevStubSnap?.files?.find((f) => {
@@ -4161,7 +4161,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
               if (prevEntry && Array.isArray(prevEntry.issues)) {
                 const stillPresent = prevEntry.issues.some((iss) => iss?.excerpt && newCodeForGate.includes(iss.excerpt));
                 if (!stillPresent) {
-                  completionGates.clearSessionFileStubs?.({ conversationId: postConvoKey, filePath: prevEntry.filePath || filePath });
+                  completionGates.clearSessionFileStubs?.({ conversationId: postConvoKey, workspaceRoot: effectiveFileWs, filePath: prevEntry.filePath || filePath });
                 }
               }
             }

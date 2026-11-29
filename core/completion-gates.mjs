@@ -42,6 +42,19 @@ function normWsKey(ws = '') {
   }
 }
 
+function normalizeStubFileKey(filePath = '', workspaceRoot = '') {
+  const raw = String(filePath || '').trim();
+  if (!raw) return '';
+  try {
+    const abs = workspaceRoot ? resolve(String(workspaceRoot), raw) : resolve(raw);
+    const slash = abs.replace(/\\/g, '/');
+    return process.platform === 'win32' ? slash.toLowerCase() : slash;
+  } catch {
+    const slash = raw.replace(/\\/g, '/');
+    return process.platform === 'win32' ? slash.toLowerCase() : slash;
+  }
+}
+
 function normConvoKey(conversationId = '') {
   const s = String(conversationId || 'default').trim().slice(0, 120);
   if (!s || UNSAFE_KEYS.has(s)) return 'default';
@@ -424,8 +437,9 @@ export function recordSessionFileStubs(opts = {}) {
     nowMs = Date.now(),
   } = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const cid = normConvoKey(conversationId);
-  const targetFile = String(filePath || '').replace(/\\/g, '/').trim();
-  if (!targetFile) return { ok: false };
+  const displayFile = String(filePath || '').replace(/\\/g, '/').trim();
+  const targetKey = normalizeStubFileKey(filePath, workspaceRoot);
+  if (!displayFile || !targetKey) return { ok: false };
   const targetPath = getStateFilePath(stateFile);
   const wsKey = normWsKey(workspaceRoot);
   const list = Array.isArray(issues) ? issues.slice(0, 8) : [];
@@ -436,10 +450,15 @@ export function recordSessionFileStubs(opts = {}) {
     const files = existing.files && typeof existing.files === 'object' && !Array.isArray(existing.files)
       ? { ...existing.files }
       : {};
+    for (const prevKey of Object.keys(files)) {
+      if (prevKey !== targetKey && normalizeStubFileKey(prevKey, workspaceRoot) === targetKey) {
+        delete files[prevKey];
+      }
+    }
     if (list.length > 0) {
-      files[targetFile] = { issues: list, updatedAt: nowMs };
+      files[targetKey] = { filePath: displayFile, issues: list, updatedAt: nowMs };
     } else {
-      delete files[targetFile];
+      delete files[targetKey];
     }
     convos[cid] = { wsKey: wsKey || existing.wsKey || '', files, updatedAt: nowMs };
     return {
@@ -625,11 +644,12 @@ export function clearSessionFileStubs(opts = {}) {
 }
 
 export function getSessionStubSummary(opts = {}) {
-  const { conversationId = 'default', stateFile = '', nowMs = Date.now() } = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const { conversationId = 'default', workspaceRoot = '', stateFile = '', nowMs = Date.now() } = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const cid = normConvoKey(conversationId);
+  const wsKey = normWsKey(workspaceRoot);
   const targetPath = getStateFilePath(stateFile);
   const st = safeReadJsonSync(targetPath, defaultState, { selfHeal: true });
-  const convEntry = st?.conversations && Object.hasOwn(st.conversations, cid) ? st.conversations[cid] : null;
+  const convEntry = pickSessionEntry(st?.conversations, cid, wsKey, nowMs);
   if (!convEntry || (nowMs - Number(convEntry.updatedAt || 0)) >= STUB_STATE_TTL_MS) {
     return { totalIssues: 0, files: [] };
   }
@@ -639,7 +659,7 @@ export function getSessionStubSummary(opts = {}) {
     const issues = Array.isArray(entry?.issues) ? entry.issues : [];
     if (issues.length > 0) {
       totalIssues += issues.length;
-      files.push({ filePath: fp, issues });
+      files.push({ filePath: (typeof entry?.filePath === 'string' && entry.filePath) ? entry.filePath : fp, issues });
     }
   }
   return { totalIssues, files };
@@ -750,7 +770,7 @@ export function evaluateStopCompletionGates(opts = {}) {
   const resolvedLang = normalizeLang(lang, 'ru');
   const isEn = resolvedLang === 'en';
   const warnings = [];
-  const stubRes = getSessionStubSummary({ conversationId, stateFile, nowMs });
+  const stubRes = getSessionStubSummary({ conversationId, workspaceRoot, stateFile, nowMs });
   if (stubRes.totalIssues > 0) {
     const sample = stubRes.files
       .slice(0, 3)
@@ -801,29 +821,29 @@ export function evaluateStopCompletionGates(opts = {}) {
           verification: pruneMapByTs(cur?.verification, nowMs),
           reuse: pruneMapByTs(cur?.reuse, nowMs),
         };
-      }, { spaces: 0 });
+      }, { spaces: 0, maxWaitMs: 400 });
     } catch {}
     return { ok: true, shouldWarn: false, warnings: [], formattedSystemMessage: '' };
   }
 
   const safeMax = Math.max(1, Math.min(5, Number(maxBlocks) || 2));
   let currentCount = 0;
-  updateJsonAtomicSync(targetPath, defaultState, (cur) => {
-    const stopBlocks = pruneMapByTs(cur?.stopBlocks, nowMs);
-    const prev = Object.hasOwn(stopBlocks, cid) ? stopBlocks[cid] : { count: 0, updatedAt: nowMs };
-    currentCount = Number(prev.count || 0) + 1;
-    if (currentCount > safeMax) {
-      delete stopBlocks[cid];
-    } else {
-      stopBlocks[cid] = { count: currentCount, updatedAt: nowMs };
-    }
-    return {
-      conversations: pruneMapByTs(cur?.conversations, nowMs),
-      stopBlocks,
-      verification: pruneMapByTs(cur?.verification, nowMs),
-      reuse: pruneMapByTs(cur?.reuse, nowMs),
-    };
-  }, { spaces: 0 });
+  try {
+    updateJsonAtomicSync(targetPath, defaultState, (cur) => {
+      const stopBlocks = pruneMapByTs(cur?.stopBlocks, nowMs);
+      const prev = Object.hasOwn(stopBlocks, cid) ? stopBlocks[cid] : { count: 0, updatedAt: nowMs };
+      currentCount = Number(prev.count || 0) + 1;
+      stopBlocks[cid] = { count: Math.min(currentCount, safeMax + 1), updatedAt: nowMs };
+      return {
+        conversations: pruneMapByTs(cur?.conversations, nowMs),
+        stopBlocks,
+        verification: pruneMapByTs(cur?.verification, nowMs),
+        reuse: pruneMapByTs(cur?.reuse, nowMs),
+      };
+    }, { spaces: 0, maxWaitMs: 400 });
+  } catch {
+    currentCount = 1;
+  }
 
   if (currentCount > safeMax) {
     return { ok: false, shouldWarn: false, warnings, formattedSystemMessage: '' };

@@ -85,7 +85,7 @@ function normalizeTierKey(rawTier = '') {
   }
   if (s.includes('carbon') || s.includes('карбон')) return 'carbon';
   if (s.includes('neon') || s.includes('неон')) return 'neon';
-  if (s.includes('argon') || s.includes('аргон')) return 'argon';
+  if (s.includes('argon') || s.includes('аргон') || /\bgemini[-_\s]*4[-_\s]*pro\b/.test(s)) return 'argon';
   if (s.includes('hydrogen') || s.includes('водород')) return 'hydrogen';
   if (s.includes('flash')) return 'flash';
   return 'unknown';
@@ -94,7 +94,6 @@ function normalizeTierKey(rawTier = '') {
 function canonicalizeCooldownKey(rawModelOrTier = '') {
   const trimmed = asStr(rawModelOrTier, 96).trim().toLowerCase();
   if (!trimmed || BLOCKED_KEYS.has(trimmed)) return trimmed;
-  if (/^[a-z0-9_-]+$/.test(trimmed)) return trimmed;
 
   const tier = normalizeTierKey(trimmed);
   if (tier.startsWith('orchestrator')) return tier;
@@ -111,6 +110,8 @@ function canonicalizeCooldownKey(rawModelOrTier = '') {
     }
     return tier;
   }
+
+  if (/^[a-z0-9_-]+$/.test(trimmed)) return trimmed;
 
   return trimmed
     .replace(/[().·•/]+/g, ' ')
@@ -712,18 +713,23 @@ export function resolveScoreDrivenComboTarget(opts = {}) {
       const siblingFamilyCooled = !onCooldown && tier !== 'unknown' && cooledFamilies.has(tier);
       const priorityBase = Math.max(0.1, 1.0 - idx * 0.14);
       const cacheAffinityBonus = warmKey && warmKey !== 'unknown' && tier === warmKey ? 0.22 : 0;
-      const domainRel = Number.isFinite(Number(domainScores?.[tier])) ? Number(domainScores[tier]) * 0.2 : 0;
+      const rawDomainScore = Number(domainScores?.[tier]);
+      const clampedDomainScore = Number.isFinite(rawDomainScore) ? Math.max(0, Math.min(5, rawDomainScore)) : 0;
+      const domainRel = clampedDomainScore * 0.2;
       const familyPenalty = siblingFamilyCooled ? 0.35 : 0;
       const cooldownPenalty = onCooldown ? 2.0 : 0;
       const score = Number((priorityBase + cacheAffinityBonus + domainRel - familyPenalty - cooldownPenalty).toFixed(3));
       return { model, tier, score, onCooldown, siblingFamilyCooled };
     })
-    .sort((a, b) => b.score - a.score);
+    .sort((a, b) => {
+      if (a.onCooldown !== b.onCooldown) return a.onCooldown ? 1 : -1;
+      return b.score - a.score;
+    });
 
   const hasHealthyCandidate = scored.some((s) => !s.onCooldown);
   const selected = !hasHealthyCandidate && base.allExhausted && base.localOfflineFallback
     ? base.localOfflineFallback
-    : (scored[0]?.model || base.selected);
+    : ((hasHealthyCandidate ? (scored.find((s) => !s.onCooldown) || scored[0]) : scored[0])?.model || base.selected);
 
   return {
     ...base,

@@ -22,20 +22,30 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..');
 const getSwarmRolesCacheFile = () => join(resolveTunnelCacheDir(PLUGIN_ROOT), 'swarm-roles.json');
 const ROLE_TTL_MS = 12 * 60 * 60 * 1000;
+const COORDINATOR_ROLE_TTL_MS = 30 * 60 * 1000;
 const BLOCKED_ROLE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
+function isDefaultIsolationKey(isolationKey) {
+  if (!isolationKey || typeof isolationKey !== 'string') return true;
+  return isolationKey === 'default' || isolationKey.startsWith('default__') || BLOCKED_ROLE_KEYS.has(isolationKey);
+}
+
+function getRoleTtlMs(role) {
+  return role === 'coordinator' ? COORDINATOR_ROLE_TTL_MS : ROLE_TTL_MS;
+}
+
 function readPinnedSwarmRole(isolationKey) {
-  if (!isolationKey || isolationKey === 'default' || BLOCKED_ROLE_KEYS.has(isolationKey)) return null;
+  if (isDefaultIsolationKey(isolationKey)) return null;
   const data = safeReadJsonSync(getSwarmRolesCacheFile(), () => ({ roles: {} }), { selfHeal: false });
   const rolesObj = data?.roles;
   if (!rolesObj || typeof rolesObj !== 'object' || !Object.hasOwn(rolesObj, isolationKey)) return null;
   const entry = rolesObj[isolationKey];
-  if (!entry || Date.now() - (entry.ts || 0) > ROLE_TTL_MS) return null;
+  if (!entry || Date.now() - (entry.ts || 0) > getRoleTtlMs(entry.role)) return null;
   return entry;
 }
 
 export function pinSwarmRole(isolationKey, role, workerKind = '') {
-  if (!isolationKey || isolationKey === 'default' || BLOCKED_ROLE_KEYS.has(isolationKey)) return;
+  if (isDefaultIsolationKey(isolationKey)) return;
   try {
     updateJsonAtomicSync(
       getSwarmRolesCacheFile(),
@@ -45,10 +55,26 @@ export function pinSwarmRole(isolationKey, role, workerKind = '') {
         const roles = {};
         const now = Date.now();
         for (const [k, v] of Object.entries(rawRoles)) {
-          if (!k || BLOCKED_ROLE_KEYS.has(k) || now - (v?.ts || 0) > ROLE_TTL_MS) continue;
+          if (isDefaultIsolationKey(k) || !v || now - (v?.ts || 0) > getRoleTtlMs(v.role)) continue;
           roles[k] = v;
         }
         roles[isolationKey] = { role, workerKind, ts: now };
+        return { roles };
+      }
+    );
+  } catch {}
+}
+
+export function unpinSwarmRole(isolationKey) {
+  if (isDefaultIsolationKey(isolationKey)) return;
+  try {
+    updateJsonAtomicSync(
+      getSwarmRolesCacheFile(),
+      () => ({ roles: {} }),
+      (cur) => {
+        const rawRoles = cur && typeof cur.roles === 'object' && !Array.isArray(cur.roles) ? cur.roles : {};
+        const roles = { ...rawRoles };
+        delete roles[isolationKey];
         return { roles };
       }
     );
@@ -78,7 +104,9 @@ export function resolveSwarmIsolationKey(opts = {}) {
   if (!workspaceRoot || typeof workspaceRoot !== 'string') {
     return rawConvo;
   }
-  const normWs = workspaceRoot.replace(/\\/g, '/').toLowerCase().trim();
+  const slash = workspaceRoot.replace(/\\/g, '/').trim();
+  const trimmedSlash = slash.length > 1 ? slash.replace(/\/+$/, '') : slash;
+  const normWs = trimmedSlash.toLowerCase();
   const wsHash = createHash('sha1').update(normWs).digest('hex').slice(0, 8);
   return `${rawConvo}__${wsHash}`;
 }
@@ -139,6 +167,9 @@ function peekSwarmSignalsFromTranscript(transcriptPath = '') {
     let hasBoardWorkerTools = false;
     let firstUserPrompt = '';
 
+    let addedWorkers = 0;
+    let killedWorkers = 0;
+    let lastAdminAction = '';
     for (const rawLine of sample.split('\n')) {
       const trimmed = rawLine.trim();
       if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) continue;
@@ -168,6 +199,13 @@ function peekSwarmSignalsFromTranscript(transcriptPath = '') {
               const act = unwrapTranscriptStringArg(tc.args?.action).toLowerCase();
               if (act === 'add' || act === 'title' || act === 'kill') {
                 hasSwarmAdminCall = true;
+                lastAdminAction = act;
+                if (act === 'add') {
+                  const nRaw = Number(tc.args?.n || (Array.isArray(tc.args?.tasks) ? tc.args.tasks.length : 1));
+                  addedWorkers += Number.isFinite(nRaw) && nRaw > 0 ? nRaw : 1;
+                } else if (act === 'kill') {
+                  killedWorkers += 1;
+                }
               }
             } else if (tc.name === 'post_message' || tc.name === 'read_board' || tc.name === 'swarm_wait') {
               hasBoardWorkerTools = true;
@@ -191,6 +229,7 @@ function peekSwarmSignalsFromTranscript(transcriptPath = '') {
       hasBoardWorkerTools,
       hasWorkerSystemTag,
       inferredWorkerKind,
+      swarmEnded: addedWorkers > 0 && killedWorkers >= addedWorkers && lastAdminAction === 'kill',
     };
   } catch {
     return empty;
@@ -239,12 +278,16 @@ export function detectSwarmExecutionRole(rawPayload = {}) {
     pinnedRole?.role === 'swarm_worker' ||
     txSignals.hasWorkerSystemTag ||
     SWARM_WORKER_TAG_RE.test(systemText);
-  const isDirectWorkerTag =
-    hasAuthoritativeWorkerSignal ||
-    SWARM_WORKER_TAG_RE.test(combinedText);
+  const isDirectWorkerTag = hasAuthoritativeWorkerSignal;
+  const isSwarmCallNow = toolName === 'swarm';
+  const swarmEndedInTranscript = Boolean(txSignals.swarmEnded && !isSwarmCallNow && !explicitSwarmRequest);
+  if (swarmEndedInTranscript && pinnedRole?.role === 'coordinator') {
+    unpinSwarmRole(isolationKey);
+  }
   const isCoordinatorPinned =
     !hasAuthoritativeWorkerSignal &&
-    (pinnedRole?.role === 'coordinator' || txSignals.hasSwarmAdminCall || toolName === 'swarm');
+    !swarmEndedInTranscript &&
+    (pinnedRole?.role === 'coordinator' || txSignals.hasSwarmAdminCall || isSwarmCallNow);
   const isWorkerByTools =
     !isCoordinatorPinned &&
     (txSignals.hasBoardWorkerTools || toolName === 'swarm_wait' || toolName === 'post_message' || toolName === 'read_board') &&
@@ -252,11 +295,11 @@ export function detectSwarmExecutionRole(rawPayload = {}) {
 
   if (!isCoordinatorPinned && (isDirectWorkerTag || isWorkerByTools)) {
     let workerKind = txSignals.inferredWorkerKind || pinnedRole?.workerKind || 'author';
-    if (/swarm_narrator|You are this swarm's narrator/i.test(combinedText)) {
+    if (/swarm_narrator|You are this swarm's narrator/i.test(systemText)) {
       workerKind = 'narrator';
-    } else if (/swarm_monitor|You are this swarm's stall monitor/i.test(combinedText)) {
+    } else if (/swarm_monitor|You are this swarm's stall monitor/i.test(systemText)) {
       workerKind = 'monitor';
-    } else if (workerKind === 'author' && VERIFIER_ROLE_ASSIGN_RE.test(userInput)) {
+    } else if (workerKind === 'author' && (VERIFIER_ROLE_ASSIGN_RE.test(systemText) || VERIFIER_ROLE_ASSIGN_RE.test(userInput))) {
       workerKind = 'verifier';
     }
 

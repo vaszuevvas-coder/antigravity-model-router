@@ -745,37 +745,50 @@ export async function enrichCompactionDigestWithGpu(digestRes, { timeoutMs = 450
   if (!digestRes.rawEarlySummaryText || digestRes.rawEarlySummaryText.length < 900) {
     return digestRes;
   }
+  const budgetMs = Math.max(100, Number(timeoutMs) || 4500);
+  let timer = null;
   try {
-    const { distillText, loadGpuConfig } = await import('./local-gpu-engine.mjs');
-    const cfg = loadGpuConfig();
-    if (!cfg.gpuEnabled || !cfg.gpuAutoDistillLogs) {
-      return digestRes;
-    }
-    const gpuRes = await distillText({
-      text: digestRes.rawEarlySummaryText,
-      query: 'Summarize completed code changes, architectural decisions, resolved errors, and pending items.',
-      mode: 'general',
-      maxOutputTokens: 260,
-      timeoutMs,
-      strictTimeout: true,
-      minFreeVramMb: 5500,
-    });
-    if (gpuRes?.ok && gpuRes.summary) {
-      const safeGpuSummary = redactSecretsInText(gpuRes.summary);
-      const updatedMarkdown = redactSecretsInText(`${digestRes.digestMarkdown}\n\n### 🎮 Local GPU Technical Summary (${gpuRes.model}):\n${safeGpuSummary}\n`);
-      if (digestRes.digestPath) {
-        try {
-          atomicWriteTextSync(digestRes.digestPath, updatedMarkdown);
-        } catch {}
+    const workPromise = (async () => {
+      const { distillText, loadGpuConfig } = await import('./local-gpu-engine.mjs');
+      const cfg = loadGpuConfig();
+      if (!cfg.gpuEnabled || !cfg.gpuAutoDistillLogs) {
+        return digestRes;
       }
-      return {
-        ...digestRes,
-        digestMarkdown: updatedMarkdown,
-        gpuSummary: safeGpuSummary,
-      };
-    }
-  } catch {}
-  return digestRes;
+      const gpuRes = await distillText({
+        text: digestRes.rawEarlySummaryText,
+        query: 'Summarize completed code changes, architectural decisions, resolved errors, and pending items.',
+        mode: 'general',
+        maxOutputTokens: 260,
+        timeoutMs: budgetMs,
+        strictTimeout: true,
+        minFreeVramMb: 5500,
+      });
+      if (gpuRes?.ok && gpuRes.summary) {
+        const safeGpuSummary = redactSecretsInText(gpuRes.summary);
+        const updatedMarkdown = redactSecretsInText(`${digestRes.digestMarkdown}\n\n### 🎮 Local GPU Technical Summary (${gpuRes.model}):\n${safeGpuSummary}\n`);
+        if (digestRes.digestPath) {
+          try {
+            atomicWriteTextSync(digestRes.digestPath, updatedMarkdown);
+          } catch {}
+        }
+        return {
+          ...digestRes,
+          digestMarkdown: updatedMarkdown,
+          gpuSummary: safeGpuSummary,
+        };
+      }
+      return digestRes;
+    })();
+    const timeoutPromise = new Promise((resolveTimeout) => {
+      timer = setTimeout(() => resolveTimeout(digestRes), budgetMs);
+      timer?.unref?.();
+    });
+    return await Promise.race([workPromise, timeoutPromise]);
+  } catch {
+    return digestRes;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /**
@@ -894,6 +907,16 @@ export async function checkHistoryCompaction(rawOpts = {}) {
       needsCompaction = true;
       digestPath = existsSync(expectedDigestFile) ? expectedDigestFile : null;
     } else {
+      let digestSummary = '';
+      let preBuiltDigestRes = null;
+      if (resolved.transcriptPath) {
+        try {
+          preBuiltDigestRes = earlyDigestRes || buildCompactionDigest(resolved.transcriptPath, convoId, workspaceRoot);
+          preBuiltDigestRes = await enrichCompactionDigestWithGpu(preBuiltDigestRes, { timeoutMs: 2800 });
+          digestPath = preBuiltDigestRes.digestPath;
+        } catch {}
+      }
+
       let updatedNow = false;
       updateJsonAtomicSync(
         getStateFile(),
@@ -926,19 +949,16 @@ export async function checkHistoryCompaction(rawOpts = {}) {
 
       if (updatedNow) {
         try { invalidateReadCacheForConvo(convoId); } catch {}
-        let digestSummary = '';
-        if (resolved.transcriptPath) {
-          let digestRes = earlyDigestRes || buildCompactionDigest(resolved.transcriptPath, convoId, workspaceRoot);
-          digestRes = await enrichCompactionDigestWithGpu(digestRes, { timeoutMs: 3800 });
+        if (preBuiltDigestRes) {
           await postCompactionArchiveBestEffort({
             convoId,
             wsPath: workspaceRoot || '',
-            rawText: digestRes.digestMarkdown,
+            rawText: preBuiltDigestRes.digestMarkdown,
           });
-          digestPath = digestRes.digestPath;
-          if (digestRes.digestMarkdown) {
-            const touchedMatch = digestRes.digestMarkdown.match(/### Touched files:\s*([\s\S]*?)(?=###|$)/i);
-            const queryMatch = digestRes.digestMarkdown.match(/### User goals:\s*([\s\S]*?)(?=###|$)/i);
+          digestPath = preBuiltDigestRes.digestPath;
+          if (preBuiltDigestRes.digestMarkdown) {
+            const touchedMatch = preBuiltDigestRes.digestMarkdown.match(/### Touched files:\s*([\s\S]*?)(?=###|$)/i);
+            const queryMatch = preBuiltDigestRes.digestMarkdown.match(/### User goals:\s*([\s\S]*?)(?=###|$)/i);
 
             const files = touchedMatch
               ? touchedMatch[1].trim().split('\n').filter(Boolean).slice(0, 6).map((l) => l.replace(/^[-*]\s*/, '').trim()).join(', ')
@@ -950,8 +970,8 @@ export async function checkHistoryCompaction(rawOpts = {}) {
             const lines = [];
             if (files) lines.push(`- Files: ${files}`);
             if (queries) lines.push(`- Goals: ${queries}`);
-            if (digestRes.gpuSummary) {
-              lines.push(`- GPU Summary: ${String(digestRes.gpuSummary).replace(/\r?\n/g, ' ').slice(0, 220)}`);
+            if (preBuiltDigestRes.gpuSummary) {
+              lines.push(`- GPU Summary: ${String(preBuiltDigestRes.gpuSummary).replace(/\r?\n/g, ' ').slice(0, 220)}`);
             }
             if (lines.length > 0) {
               digestSummary = lines.join('\n');
