@@ -294,7 +294,8 @@ test('1b. Short Russian approvals ("Да", "Да!", "Исправляем") + Pr
         hookEventName: 'PreInvocation',
         conversationId: convo3,
         workspacePaths: [tmpWs],
-        lastUserInput: '<swarm_worker> edit app.mjs',
+        systemPrompt: '<swarm_worker> edit app.mjs',
+        lastUserInput: 'edit app.mjs',
       },
       { confirmBeforeRun: true, confirmThreshold: 'ALL', orchestratorSmartSynergy: false, ramCacheEnabled: false, thinkingLimiter: true }
     );
@@ -302,7 +303,8 @@ test('1b. Short Russian approvals ("Да", "Да!", "Исправляем") + Pr
       {
         conversationId: convo3,
         workspacePaths: [tmpWs],
-        prompt: '<swarm_worker> edit app.mjs',
+        systemPrompt: '<swarm_worker> edit app.mjs',
+        prompt: 'edit app.mjs',
         toolName: 'edit_file',
         args: { Path: appPath, Target: 'export const x = 1;', Replacement: 'export const x = 2;' },
       },

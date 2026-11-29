@@ -819,10 +819,10 @@ export function classifyTaskAndPruneTools(userPrompt = '', rawState = {}, rawCon
   );
   const isLexicalUiDesign = Boolean(
     !signals.isReadOnlyQuestion &&
-    (scores.ui_browser > 0 || /\.(?:css|scss|less|html|vue|svelte)\b/i.test(domainScanText)) &&
+    (selectedDomain === 'ui_browser' || /\.(?:css|scss|less|html|vue|svelte)\b/i.test(domainScanText)) &&
     /(?:дизайн|стил[ьиейя]|цвета?|палитр|тем[ауы]|анимац|верстк|карточ|кнопк|макет|витрин|перекрас|оформ|\b(?:design|redesign|styl(?:e|es|ing)|colou?rs?|palette|theme|animat(?:e|ion|ions)|layout|cards?|buttons?|modals?|showroom)\b)/i.test(domainScanText) &&
     (signals.hasMutationVerb || /(?:сверстай|оформи|обнови|добавь|сделай|создай|переделай|улучши|измени|поменяй|\b(?:redesign|restyle|style|polish|animate|revamp|improve|change|modify|rework)\b)/i.test(domainScanText)) &&
-    !/(?:русифик|перевед[иу]|локализац|\b(?:localiz\w*|translat\w*|remotion|hyperframes|ffmpeg|mp4|webm|glsl|resolume|openfx|davinci)\b|(?:промо[-\s]?ролик|видео[-\s]?ролик|шейдер))/i.test(domainScanText)
+    !/(?:русифик|перевед[иу]|локализац|\b(?:(?:system|api|schema|database|architecture|protocol)\s+design|localiz\w*|translat\w*|remotion|hyperframes|ffmpeg|mp4|webm|glsl|resolume|openfx|davinci)\b|(?:промо[-\s]?ролик|видео[-\s]?ролик|шейдер))/i.test(domainScanText)
   );
 
   const needsDesignPreviewGate =
