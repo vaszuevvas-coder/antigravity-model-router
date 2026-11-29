@@ -41,7 +41,7 @@ const GENERIC_HOSTNAMES = new Set([
 ]);
 
 const FORBIDDEN_SECRET_FILES = [
-  /^\.env(?:\.[^.]+)?$/i,
+  /^\.env(?:\..+)?$/i,
   /\.pem$/i,
   /\.key$/i,
   /\.p12$/i,
@@ -103,8 +103,17 @@ function isMaskedOrPlaceholderToken(token) {
   return false;
 }
 
+function stripBom(str) {
+  const s = String(str || '');
+  return s.charCodeAt(0) === 0xFEFF ? s.slice(1) : s;
+}
+
+function normalizeUserSegment(userSegment) {
+  return String(userSegment || '').trim().replace(/[.,:;!?]+$/, '');
+}
+
 function isPlaceholderUser(userSegment) {
-  const raw = String(userSegment || '').trim().replace(/[.,:;!?]+$/, '');
+  const raw = normalizeUserSegment(userSegment);
   if (!raw) return true;
   if (/^[<$%{[]/.test(raw) || raw.includes('<') || raw.includes('$') || raw.includes('%')) return true;
   if (GENERIC_USERNAMES.has(raw.toLowerCase())) return true;
@@ -120,20 +129,22 @@ function looksLikeRegexLiteralLine(line) {
   );
 }
 
-function runCmdSafe(bin, args, cwd, timeoutMs = 8000) {
+function runCmdSafe(bin, args, cwd, timeoutMs = 8000, opts = {}) {
+  const { trim = true, maxBuffer = 32 * 1024 * 1024 } = opts && typeof opts === 'object' ? opts : {};
   try {
     const out = execFileSync(bin, args, {
       cwd,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: timeoutMs,
+      maxBuffer,
       windowsHide: true,
     });
-    return { ok: true, stdout: String(out || '').trim(), stderr: '' };
+    return { ok: true, stdout: trim ? String(out || '').trim() : String(out || ''), stderr: '' };
   } catch (err) {
     return {
       ok: false,
-      stdout: String(err?.stdout || '').trim(),
+      stdout: trim ? String(err?.stdout || '').trim() : String(err?.stdout || ''),
       stderr: String(err?.stderr || err?.message || '').trim(),
     };
   }
@@ -146,12 +157,12 @@ function collectFilesToAudit(rootDir, stagedOnly = false) {
     const args = stagedOnly
       ? ['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z']
       : ['ls-files', '-z'];
-    const res = runCmdSafe('git', args, rootDir);
+    const res = runCmdSafe('git', args, rootDir, 8000, { trim: false });
     if (res.ok) {
       const files = res.stdout.split('\0').filter(Boolean).map(toPosix);
       if (!stagedOnly) {
         // Also include untracked non-ignored files so newly created files are audited pre-commit
-        const untracked = runCmdSafe('git', ['ls-files', '--others', '--exclude-standard', '-z'], rootDir);
+        const untracked = runCmdSafe('git', ['ls-files', '--others', '--exclude-standard', '-z'], rootDir, 8000, { trim: false });
         if (untracked.ok && untracked.stdout) {
           for (const u of untracked.stdout.split('\0').filter(Boolean).map(toPosix)) {
             if (!files.includes(u)) files.push(u);
@@ -221,7 +232,7 @@ export function scanTextForFingerprints(text, relPath, {
       let m;
       while ((m = WIN_USER_PATH_RE.exec(chunk)) !== null) {
         const userSeg = m[2];
-        const matchesCurrentUser = normUser.length >= 3 && userSeg.toLowerCase() === normUser;
+        const matchesCurrentUser = normUser.length >= 3 && normalizeUserSegment(userSeg).toLowerCase() === normUser;
         const absPos = offset + m.index;
         if (seenOffsets.has(`win:${absPos}`)) continue;
         if (matchesCurrentUser) {
@@ -251,7 +262,7 @@ export function scanTextForFingerprints(text, relPath, {
       UNIX_HOME_PATH_RE.lastIndex = 0;
       while ((m = UNIX_HOME_PATH_RE.exec(chunk)) !== null) {
         const userSeg = m[2];
-        const matchesCurrentUser = normUser.length >= 3 && userSeg.toLowerCase() === normUser;
+        const matchesCurrentUser = normUser.length >= 3 && normalizeUserSegment(userSeg).toLowerCase() === normUser;
         const absPos = offset + m.index;
         if (seenOffsets.has(`unix:${absPos}`)) continue;
         if (matchesCurrentUser) {
@@ -279,12 +290,17 @@ export function scanTextForFingerprints(text, relPath, {
 
       // 3. Machine hostname in non-test config/docs
       if (checkHost && !isTestFile) {
-        const hostIdx = chunk.toLowerCase().indexOf(normHost);
-        if (hostIdx !== -1 && !seenOffsets.has(`host:${offset + hostIdx}`)) {
+        const lowerChunk = chunk.toLowerCase();
+        let searchFrom = 0;
+        let hostIdx;
+        while ((hostIdx = lowerChunk.indexOf(normHost, searchFrom)) !== -1) {
+          searchFrom = hostIdx + normHost.length;
+          const absPos = offset + hostIdx;
+          if (seenOffsets.has(`host:${absPos}`)) continue;
           const prev = hostIdx > 0 ? chunk[hostIdx - 1] : ' ';
           const next = chunk[hostIdx + normHost.length] || ' ';
           if (!/[a-z0-9_-]/i.test(prev) && !/[a-z0-9_-]/i.test(next)) {
-            seenOffsets.add(`host:${offset + hostIdx}`);
+            seenOffsets.add(`host:${absPos}`);
             findings.push({
               severity: 'warn',
               category: 'privacy',
@@ -293,6 +309,7 @@ export function scanTextForFingerprints(text, relPath, {
               line: lineNum,
               message: `Local machine hostname detected ("${currentHostname}")`,
             });
+            break;
           }
         }
       }
@@ -368,18 +385,34 @@ export function checkMarkdownLinks(text, relPath, rootDir) {
   const findings = [];
   const absRoot = path.resolve(rootDir);
   const baseDir = path.dirname(path.join(absRoot, relPath));
-  const lines = String(text || '').split(/\r?\n/);
-  let inFence = false;
+  const lines = stripBom(text).split(/\r?\n/);
+  let fenceChar = '';
+  let fenceLen = 0;
   const linkRe = /!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
-    if (/^\s*```/.test(line)) {
-      inFence = !inFence;
+    if (!fenceChar) {
+      const openMatch = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+      if (openMatch) {
+        const marker = openMatch[1];
+        const rest = openMatch[2] || '';
+        // Single-line fenced snippet like ```code``` must not invert fence state
+        if (!(marker[0] === '`' && rest.includes(marker))) {
+          fenceChar = marker[0];
+          fenceLen = marker.length;
+        }
+        continue;
+      }
+    } else {
+      const closeMatch = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+      if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen) {
+        fenceChar = '';
+        fenceLen = 0;
+      }
       continue;
     }
-    if (inFence) continue;
-    const cleanLine = line.replace(/`[^`]*`/g, '');
+    const cleanLine = line.replace(/(`+)[^\n]*?\1/g, '');
     linkRe.lastIndex = 0;
     let m;
     while ((m = linkRe.exec(cleanLine)) !== null) {
@@ -434,7 +467,7 @@ function checkRouterStateTemplate(rootDir) {
   if (!fs.existsSync(pluginPath) || !fs.existsSync(statePath)) return findings;
 
   try {
-    const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    const state = JSON.parse(stripBom(fs.readFileSync(statePath, 'utf8')));
     if (state.hardwareProfiled === true) {
       findings.push({
         severity: 'error',
@@ -517,7 +550,7 @@ export function checkVersionAndDocsParity(rootDir) {
 
   if (fs.existsSync(pkgPath)) {
     try {
-      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      const pkg = JSON.parse(stripBom(fs.readFileSync(pkgPath, 'utf8')));
       if (typeof pkg.version === 'string') meta.packageVersion = pkg.version.trim();
     } catch (err) {
       findings.push({
@@ -533,7 +566,7 @@ export function checkVersionAndDocsParity(rootDir) {
 
   if (fs.existsSync(pluginPath)) {
     try {
-      const plugin = JSON.parse(fs.readFileSync(pluginPath, 'utf8'));
+      const plugin = JSON.parse(stripBom(fs.readFileSync(pluginPath, 'utf8')));
       if (typeof plugin.version === 'string') meta.pluginVersion = plugin.version.trim();
     } catch (err) {
       findings.push({
@@ -580,7 +613,7 @@ export function checkVersionAndDocsParity(rootDir) {
   }
 
   if (fs.existsSync(readmePath)) {
-    const readme = fs.readFileSync(readmePath, 'utf8');
+    const readme = stripBom(fs.readFileSync(readmePath, 'utf8'));
     findings.push(...checkMarkdownLinks(readme, 'README.md', rootDir));
 
     if (canonicalVersion) {
@@ -647,25 +680,27 @@ export function checkVersionAndDocsParity(rootDir) {
 
   for (const chRel of ['CHANGELOG.md', 'CHANGELOG.ru.md']) {
     const absCh = path.join(rootDir, chRel);
-    if (!fs.existsSync(absCh) || !canonicalVersion) continue;
-    const changelog = fs.readFileSync(absCh, 'utf8');
+    if (!fs.existsSync(absCh)) continue;
+    const changelog = stripBom(fs.readFileSync(absCh, 'utf8'));
     findings.push(...checkMarkdownLinks(changelog, chRel, rootDir));
-    const escaped = canonicalVersion.replace(/\./g, '\\.');
-    const hasSection = new RegExp(`^##\\s+\\[?v?${escaped}\\]?\\b`, 'm').test(changelog);
-    if (!hasSection) {
-      findings.push({
-        severity: 'warn',
-        category: 'docs',
-        ruleId: 'changelog_version_missing',
-        file: chRel,
-        line: 1,
-        message: `${chRel} has no section for version ${canonicalVersion}`,
-      });
+    if (canonicalVersion) {
+      const escaped = canonicalVersion.replace(/\./g, '\\.');
+      const hasSection = new RegExp(`^##\\s+\\[?v?${escaped}\\]?\\b`, 'm').test(changelog);
+      if (!hasSection) {
+        findings.push({
+          severity: 'warn',
+          category: 'docs',
+          ruleId: 'changelog_version_missing',
+          file: chRel,
+          line: 1,
+          message: `${chRel} has no section for version ${canonicalVersion}`,
+        });
+      }
     }
   }
 
   if (fs.existsSync(bannerPath) && canonicalVersion) {
-    const svg = fs.readFileSync(bannerPath, 'utf8');
+    const svg = stripBom(fs.readFileSync(bannerPath, 'utf8'));
     const verMatches = svg.match(/\bv\d+\.\d+\.\d+\b/g) || [];
     if (verMatches.length > 0 && !verMatches.includes(`v${canonicalVersion}`)) {
       findings.push({
@@ -683,7 +718,7 @@ export function checkVersionAndDocsParity(rootDir) {
     const mfPath = path.join(rootDir, mfRel);
     if (!fs.existsSync(mfPath)) continue;
     try {
-      const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8'));
+      const mf = JSON.parse(stripBom(fs.readFileSync(mfPath, 'utf8')));
       const mfVer = typeof mf?.version === 'string' ? mf.version.trim() : '';
       if (mfVer && canonicalVersion && mfVer !== canonicalVersion) {
         findings.push({
@@ -738,9 +773,9 @@ function checkRemoteSync(rootDir, canonicalVersion) {
     return { findings, remoteInfo };
   }
 
-  const statusRes = runCmdSafe('git', ['status', '--porcelain'], rootDir);
-  if (statusRes.ok && statusRes.stdout) {
-    const lines = statusRes.stdout.split(/\r?\n/).filter(Boolean);
+  const statusRes = runCmdSafe('git', ['status', '--porcelain'], rootDir, 8000, { trim: false });
+  if (statusRes.ok && statusRes.stdout.trim()) {
+    const lines = statusRes.stdout.split(/\r?\n/).filter((l) => l.trim().length > 0);
     remoteInfo.uncommittedCount = lines.length;
     findings.push({
       severity: 'warn',

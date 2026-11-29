@@ -111,26 +111,38 @@ function stripFencedCodeBlocks(body = '') {
   const lines = String(body || '').split(/\r?\n/);
   const proseLines = [];
   const blockLengths = [];
-  let inFence = false;
+  let fenceTicks = 0;
   let fenceLen = 0;
 
   for (const line of lines) {
     const trimmed = line.trim();
-    if (/^`{3,}/.test(trimmed)) {
-      if (!inFence) {
-        inFence = true;
-        fenceLen = 0;
-      } else {
-        inFence = false;
-        blockLengths.push(fenceLen);
+    if (fenceTicks === 0) {
+      const openMatch = /^(`{3,})(.*)$/.exec(trimmed);
+      if (openMatch) {
+        const ticks = openMatch[1];
+        const rest = openMatch[2] || '';
+        // Single-line ```code``` snippet should not open a multi-line fence
+        if (!rest.includes(ticks)) {
+          fenceTicks = ticks.length;
+          fenceLen = 0;
+        } else {
+          proseLines.push(line);
+        }
+        continue;
       }
-      continue;
-    }
-    if (inFence) {
-      fenceLen++;
-    } else {
       proseLines.push(line);
+    } else {
+      const closeMatch = /^(`{3,})\s*$/.exec(trimmed);
+      if (closeMatch && closeMatch[1].length >= fenceTicks) {
+        fenceTicks = 0;
+        blockLengths.push(fenceLen);
+      } else {
+        fenceLen++;
+      }
     }
+  }
+  if (fenceTicks > 0) {
+    blockLengths.push(fenceLen);
   }
   return { prose: proseLines.join('\n'), proseLines, blockLengths };
 }
@@ -188,9 +200,14 @@ export function analyzeNegativeTransfer(content = '', skillDir = '') {
         `Frontmatter \`name\` ("${parsed.name}") violates agentskills.io spec (must be 1..64 chars, lowercase a-z0-9-, no leading/trailing '-' or '--').`
       );
     } else if (skillDir) {
-      const dirBase = basename(resolve(skillDir));
+      const absSkillDir = resolve(skillDir);
+      const dirBase = basename(absSkillDir);
+      const parentBase = basename(dirname(absSkillDir));
       const isTempFixtureDir = /^(?:amr-|tmp-|skill-test-|quarantine-)/i.test(dirBase);
-      if (!isTempFixtureDir && dirBase !== parsed.name) {
+      const effectiveDirBase = parentBase.toLowerCase() === 'skill-quarantine'
+        ? dirBase.replace(/-\d+-[a-z0-9]+$/i, '')
+        : dirBase;
+      if (!isTempFixtureDir && effectiveDirBase !== parsed.name) {
         pushFinding(
           'FM_NAME_DIR_MISMATCH',
           'warn',
@@ -564,10 +581,19 @@ function loadEvalPrompts(skillDir, explicitEvalFile = '') {
   const candidates = explicitEvalFile
     ? [resolve(explicitEvalFile), join(skillDir, explicitEvalFile)]
     : [join(skillDir, 'evals', 'evals.json')];
+  let foundExisting = false;
+  let lastParseError = '';
   for (const cand of candidates) {
     if (!existsSync(cand)) continue;
     try {
-      const parsed = JSON.parse(readFileSync(cand, 'utf-8'));
+      if (!statSync(cand).isFile()) continue;
+    } catch {
+      continue;
+    }
+    foundExisting = true;
+    try {
+      const raw = readFileSync(cand, 'utf-8').replace(/^\uFEFF/, '');
+      const parsed = JSON.parse(raw);
       const positive = Array.isArray(parsed?.positive) ? parsed.positive.map(String) : [];
       const negative = Array.isArray(parsed?.negative) ? parsed.negative.map(String) : [];
       if (Array.isArray(parsed?.evals)) {
@@ -577,10 +603,22 @@ function loadEvalPrompts(skillDir, explicitEvalFile = '') {
           else positive.push(String(item.prompt));
         }
       }
-      return { positive, negative };
-    } catch {}
+      return { positive, negative, error: '' };
+    } catch (err) {
+      lastParseError = `Invalid JSON in eval file (${cand}): ${err.message}`;
+      if (explicitEvalFile) {
+        return { positive: [], negative: [], error: lastParseError };
+      }
+    }
   }
-  return { positive: [], negative: [] };
+  if (explicitEvalFile) {
+    return {
+      positive: [],
+      negative: [],
+      error: foundExisting ? (lastParseError || `Failed to read eval file: ${explicitEvalFile}`) : `Eval file not found: ${explicitEvalFile}`,
+    };
+  }
+  return { positive: [], negative: [], error: '' };
 }
 
 /**
@@ -632,6 +670,15 @@ export function auditSkill(targetPathOrSlug, { skillsRoot = DEFAULT_SKILLS_ROOT,
 
   const findings = [...nt.findings];
   let score = nt.score;
+  if (evals.error) {
+    score = Math.max(0, score - 20);
+    findings.push({
+      id: 'EVAL_FILE_INVALID',
+      severity: 'error',
+      penalty: 20,
+      message: evals.error,
+    });
+  }
   if (triggerEval.collisions.length > 0) {
     score = Math.max(0, score - 8);
     findings.push({
@@ -686,7 +733,11 @@ export function auditSkill(targetPathOrSlug, { skillsRoot = DEFAULT_SKILLS_ROOT,
  */
 export function auditAllSkills(skillsRoot = DEFAULT_SKILLS_ROOT) {
   const root = resolve(skillsRoot);
-  if (!existsSync(root)) {
+  let isDir = false;
+  try {
+    isDir = existsSync(root) && statSync(root).isDirectory();
+  } catch {}
+  if (!isDir) {
     return { ok: false, total: 0, averageScore: 0, results: [] };
   }
   const slugs = readdirSync(root, { withFileTypes: true })
@@ -729,14 +780,48 @@ if (isExecutedDirectly()) {
       console.log('Usage: node audit-skill.mjs (<slugOrDir> | --all) [--skills-root <dir>] [--eval <evals.json>] [--json] [--strict] [--output <path>]');
       process.exit(0);
     }
+    const readFlagValue = (flagName) => {
+      const next = args[i + 1];
+      if (!next || next.startsWith('-') || !next.trim()) {
+        console.error(`Error: ${flagName} requires a non-empty value`);
+        process.exit(1);
+      }
+      i++;
+      return next.trim();
+    };
     if (a === '--all') runAll = true;
     else if (a === '--json') asJson = true;
     else if (a === '--strict') strict = true;
-    else if (a === '--skills-root' && i + 1 < args.length) skillsRoot = args[++i];
-    else if (a === '--eval' && i + 1 < args.length) evalFile = args[++i];
-    else if (a.startsWith('--output=')) outFile = resolve(a.slice('--output='.length));
-    else if ((a === '--output' || a === '-o') && i + 1 < args.length) outFile = resolve(args[++i]);
+    else if (a.startsWith('--skills-root=')) {
+      const v = a.slice('--skills-root='.length).trim();
+      if (!v) {
+        console.error('Error: --skills-root requires a non-empty directory path');
+        process.exit(1);
+      }
+      skillsRoot = v;
+    } else if (a === '--skills-root') skillsRoot = readFlagValue('--skills-root');
+    else if (a.startsWith('--eval=')) {
+      const v = a.slice('--eval='.length).trim();
+      if (!v) {
+        console.error('Error: --eval requires a non-empty file path');
+        process.exit(1);
+      }
+      evalFile = v;
+    } else if (a === '--eval') evalFile = readFlagValue('--eval');
+    else if (a.startsWith('--output=')) {
+      const v = a.slice('--output='.length).trim();
+      if (!v) {
+        console.error('Error: --output requires a non-empty file path');
+        process.exit(1);
+      }
+      outFile = resolve(v);
+    } else if (a === '--output' || a === '-o') outFile = resolve(readFlagValue(a));
     else if (!a.startsWith('-') && !target) target = a;
+  }
+
+  if (outFile && existsSync(outFile) && statSync(outFile).isDirectory()) {
+    console.error(`Error: --output path is a directory: ${outFile}`);
+    process.exit(1);
   }
 
   if (!runAll && !target) {

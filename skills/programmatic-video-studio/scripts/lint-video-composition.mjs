@@ -42,10 +42,159 @@ export function detectCompositionMode(code = '', filePath = '') {
 }
 
 function stripCommentsPreservingLines(src = '') {
-  return String(src || '')
-    .replace(/<!--[\s\S]*?-->/g, (m) => m.replace(/[^\n]/g, ' '))
-    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
-    .replace(/(^|[^:\\])\/\/[^\n]*/g, '$1');
+  const s = String(src || '');
+  const out = [];
+  let i = 0;
+  let inQuote = null;
+  let escaped = false;
+  let inTemplate = false;
+  const templateBraceDepths = [];
+  let braceDepth = 0;
+
+  while (i < s.length) {
+    const ch = s[i];
+    const next = s[i + 1];
+
+    if (inTemplate) {
+      out.push(ch);
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '$' && next === '{') {
+        out.push(next);
+        templateBraceDepths.push(braceDepth);
+        braceDepth++;
+        inTemplate = false;
+        i += 2;
+        continue;
+      } else if (ch === '`') {
+        inTemplate = false;
+      }
+      i++;
+      continue;
+    }
+
+    if (inQuote) {
+      out.push(ch);
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === inQuote || ch === '\n') {
+        inQuote = null;
+      }
+      i++;
+      continue;
+    }
+
+    // HTML comment <!-- ... -->
+    if (ch === '<' && s.slice(i, i + 4) === '<!--') {
+      const end = s.indexOf('-->', i + 4);
+      const stop = end === -1 ? s.length : end + 3;
+      while (i < stop) {
+        out.push(s[i] === '\n' ? '\n' : ' ');
+        i++;
+      }
+      continue;
+    }
+
+    // JS/CSS block comment /* ... */
+    if (ch === '/' && next === '*') {
+      const end = s.indexOf('*/', i + 2);
+      const stop = end === -1 ? s.length : end + 2;
+      while (i < stop) {
+        out.push(s[i] === '\n' ? '\n' : ' ');
+        i++;
+      }
+      continue;
+    }
+
+    // JS single-line comment // ... (skip protocol-relative or http:// preceded by ':')
+    if (ch === '/' && next === '/') {
+      const prev = i > 0 ? s[i - 1] : '';
+      if (prev !== ':') {
+        while (i < s.length && s[i] !== '\n') {
+          out.push(' ');
+          i++;
+        }
+        continue;
+      }
+    }
+
+    // Regex literal /.../
+    if (ch === '/') {
+      const before = s.slice(Math.max(0, i - 48), i).replace(/[ \t]+$/, '');
+      const prevCh = before.slice(-1);
+      if (
+        !prevCh ||
+        '=(,:!&|?+~^;{}['.includes(prevCh) ||
+        /\b(?:return|throw|case|in|of|typeof|delete|void|await|yield|else)\s*$/.test(before)
+      ) {
+        out.push(ch);
+        i++;
+        let inClass = false;
+        while (i < s.length) {
+          const rc = s[i];
+          out.push(rc);
+          if (rc === '\\' && i + 1 < s.length) {
+            i++;
+            out.push(s[i]);
+            i++;
+            continue;
+          }
+          if (rc === '\n') {
+            i++;
+            break;
+          }
+          if (rc === '[') inClass = true;
+          else if (rc === ']') inClass = false;
+          else if (rc === '/' && !inClass) {
+            i++;
+            break;
+          }
+          i++;
+        }
+        continue;
+      }
+    }
+
+    if (ch === '`') {
+      inTemplate = true;
+      out.push(ch);
+      i++;
+      continue;
+    }
+
+    if (ch === '\'' || ch === '"') {
+      inQuote = ch;
+      out.push(ch);
+      i++;
+      continue;
+    }
+
+    if (ch === '{') {
+      braceDepth++;
+    } else if (ch === '}') {
+      if (
+        templateBraceDepths.length > 0 &&
+        braceDepth - 1 === templateBraceDepths[templateBraceDepths.length - 1]
+      ) {
+        templateBraceDepths.pop();
+        braceDepth = Math.max(0, braceDepth - 1);
+        inTemplate = true;
+        out.push(ch);
+        i++;
+        continue;
+      }
+      braceDepth = Math.max(0, braceDepth - 1);
+    }
+
+    out.push(ch);
+    i++;
+  }
+
+  return out.join('');
 }
 
 /**
@@ -206,18 +355,22 @@ export function captureHtmlTimelineSnapshots(
   const rawHtml = fs.readFileSync(absHtml, 'utf8');
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hf-snap-'));
   const snapshots = [];
+  const errors = [];
 
   try {
-    const times = (Array.isArray(timestampsSec) ? timestampsSec : [0])
-      .map((n) => Math.max(0, Number(n) || 0))
-      .slice(0, 6);
+    const times = Array.from(
+      new Set(
+        (Array.isArray(timestampsSec) ? timestampsSec : [0])
+          .map((n) => Math.max(0, Number(n) || 0))
+      )
+    ).slice(0, 6);
 
     for (let i = 0; i < times.length; i++) {
       const t = times[i];
       const baseHref = new URL('./', pathToFileURL(absHtml)).href;
       const baseTag = `<base href="${baseHref}">`;
-      const withBaseHtml = /<head[^>]*>/i.test(rawHtml)
-        ? rawHtml.replace(/<head[^>]*>/i, (m) => `${m}${baseTag}`)
+      const withBaseHtml = /<head(?:\s[^>]*)?>/i.test(rawHtml)
+        ? rawHtml.replace(/<head(?:\s[^>]*)?>/i, (m) => `${m}${baseTag}`)
         : `${baseTag}\n${rawHtml}`;
       const inject = `<script>window.addEventListener('DOMContentLoaded',function(){try{var map=window.__timelines||{};for(var k in map){var tl=map[k];if(tl&&typeof tl.seek==='function'){try{if(typeof tl.pause==='function')tl.pause(${t});tl.seek(${t});}catch(_e){}}}}catch(e){}});</script>`;
       const bodyCloseIdx = withBaseHtml.toLowerCase().lastIndexOf('</body>');
@@ -246,8 +399,12 @@ export function captureHtmlTimelineSnapshots(
         );
         if (fs.existsSync(outPng) && fs.statSync(outPng).size > 100) {
           snapshots.push({ t, path: outPng });
+        } else {
+          errors.push({ t, message: 'snapshot_output_missing_or_empty' });
         }
-      } catch {}
+      } catch (err) {
+        errors.push({ t, message: err?.message || 'snapshot_capture_failed' });
+      }
     }
   } finally {
     try {
@@ -255,7 +412,12 @@ export function captureHtmlTimelineSnapshots(
     } catch {}
   }
 
-  return { ok: true, skipped: false, snapshots };
+  return {
+    ok: !(errors.length > 0 && snapshots.length === 0),
+    skipped: false,
+    snapshots,
+    ...(errors.length > 0 ? { errors } : {}),
+  };
 }
 
 function existsSyncOrFalse(p) {
@@ -295,10 +457,11 @@ if (isMain) {
     else if (a === '--out-dir' && i + 1 < args.length && !args[i + 1].startsWith('-')) outDir = args[++i];
     else if (!a.startsWith('-') && !target) target = a;
   }
-  const report = lintVideoCompositionPath(target || process.cwd());
+  const effectiveTarget = target || process.cwd();
+  const report = lintVideoCompositionPath(effectiveTarget);
   let snapRes = null;
-  if (snapRaw && target) {
-    const absTarget = path.resolve(target);
+  if (snapRaw && effectiveTarget) {
+    const absTarget = path.resolve(effectiveTarget);
     let htmlTarget = '';
     if (/\.html?$/i.test(absTarget) && fs.existsSync(absTarget)) {
       htmlTarget = absTarget;

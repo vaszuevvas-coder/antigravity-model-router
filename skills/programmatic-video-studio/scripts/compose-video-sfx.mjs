@@ -6,6 +6,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -373,8 +374,18 @@ export function resolveCueAudioAsset(cue = {}, { outDir = process.cwd(), preferE
   const kind = normalizeCueKind(cue.kind || cue.label || 'click');
   const absOut = path.resolve(outDir);
   fs.mkdirSync(absOut, { recursive: true });
-  const safeBase = String(cue.label || kind).toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 32) || kind;
-  const outWav = path.join(absOut, `${safeBase}-${Math.round((Number(cue.timeSec) || 0) * 1000)}ms.wav`);
+  const safeBase = String(cue.label || kind)
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32) || kind;
+  const ms = Math.round((Number(cue.timeSec) || 0) * 1000);
+  const disambig = crypto
+    .createHash('sha1')
+    .update(`${String(cue.label || '')}|${kind}|${ms}|${seed}`)
+    .digest('hex')
+    .slice(0, 6);
+  const outWav = path.join(absOut, `${safeBase}-${kind}-${ms}ms-${disambig}.wav`);
 
   if (cue.file && fs.existsSync(path.resolve(cue.file))) {
     return { ok: true, engine: 'local_file', kind, timeSec: Number(cue.timeSec) || 0, filePath: path.resolve(cue.file) };
@@ -541,13 +552,32 @@ if (isMain) {
         outputVideoPath: renderVideo ? path.join(path.resolve(outDir), 'with-sfx.mp4') : '',
       });
       let ffmpegRendered = false;
-      if (renderVideo && mixPlan.ok) {
-        try {
-          const ff = spawnSync('ffmpeg', mixPlan.args, { windowsHide: true, timeout: 30000, encoding: 'utf8' });
-          ffmpegRendered = ff.status === 0;
-        } catch {}
+      let renderError = '';
+      if (renderVideo) {
+        if (!mixPlan.ok) {
+          renderError = 'no_cues_to_render';
+        } else {
+          try {
+            const ff = spawnSync('ffmpeg', mixPlan.args, { windowsHide: true, timeout: 30000, encoding: 'utf8' });
+            ffmpegRendered = ff?.status === 0;
+            if (!ffmpegRendered) {
+              renderError = String(ff?.stderr || ff?.error?.message || 'ffmpeg_failed').trim();
+            }
+          } catch (err) {
+            renderError = String(err?.message || 'ffmpeg_failed').trim();
+          }
+        }
       }
-      result = { ok: true, mode: 'cues', ...parsed, resolvedCues, mixPlan, ffmpegRendered };
+      const cuesOk = renderVideo ? ffmpegRendered : true;
+      result = {
+        ok: cuesOk,
+        mode: 'cues',
+        ...parsed,
+        resolvedCues,
+        mixPlan,
+        ffmpegRendered,
+        ...(renderError ? { error: renderError } : {}),
+      };
     }
   }
 

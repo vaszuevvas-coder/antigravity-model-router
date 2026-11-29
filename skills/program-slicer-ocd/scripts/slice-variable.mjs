@@ -11,7 +11,16 @@ function isCommentOnlyLine(trimmed) {
   return trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*') || trimmed.startsWith('*/');
 }
 
-function findEnclosingScopeLine(lines, matchIdx) {
+function findEnclosingScopesForIndices(lines, targetIndices) {
+  const result = new Map();
+  if (!Array.isArray(targetIndices) || targetIndices.length === 0) return result;
+  const targetSet = new Set(targetIndices);
+  let maxTargetIdx = -1;
+  for (const idx of targetIndices) {
+    if (idx > maxTargetIdx) maxTargetIdx = idx;
+  }
+  if (maxTargetIdx < 0) return result;
+
   const scopePattern = /^\s*(?:(?:export\s+)?(?:default\s+)?(?:async\s+)?function\b|(?:export\s+)?class\b|(?:const|let|var)\s+[A-Za-z0-9_$]+\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z0-9_$]+)\s*=>|(?!(?:if|for|while|switch|catch|else)\b)(?:async\s+)?[A-Za-z0-9_$]+\s*\([^)]*\)\s*\{?)/;
   let depth = 0;
   let inBlockComment = false;
@@ -21,7 +30,7 @@ function findEnclosingScopeLine(lines, matchIdx) {
   let pendingParenDepth = 0;
   const scopeStack = [];
 
-  for (let i = 0; i <= matchIdx && i < lines.length; i++) {
+  for (let i = 0; i <= maxTargetIdx && i < lines.length; i++) {
     const rawLine = lines[i];
     if (!inBlockComment && !inTemplate && scopePattern.test(rawLine)) {
       pendingScope = { lineNum: i + 1, code: rawLine.trim() };
@@ -131,9 +140,9 @@ function findEnclosingScopeLine(lines, matchIdx) {
       }
     }
 
-    if (i === matchIdx) {
+    if (targetSet.has(i)) {
       const top = scopeStack.length > 0 ? scopeStack[scopeStack.length - 1] : scopeAtMatch;
-      return top ? { lineNum: top.lineNum, code: top.code } : null;
+      result.set(i, top ? { lineNum: top.lineNum, code: top.code } : null);
     }
     if (
       pendingScope &&
@@ -145,7 +154,7 @@ function findEnclosingScopeLine(lines, matchIdx) {
       pendingScope = null;
     }
   }
-  return null;
+  return result;
 }
 
 function makeIdentRegex(escapedSym, flags = '') {
@@ -159,7 +168,10 @@ function detectRole(line, symbolName) {
   const fnDeclPattern = new RegExp(`(?:\\bfunction\\s*\\*?\\s*${idPat}|\\bfunction\\s*\\*?\\s*\\w*\\s*\\([^)]*?${idPat}|\\bclass\\s+${idPat})`);
   const returnPattern = new RegExp(`\\breturn\\b[\\s\\S]*?${idPat}`);
   const branchPattern = new RegExp(`\\b(?:if|else\\s+if|switch|while|for)\\s*\\([\\s\\S]*?${idPat}`);
-  const mutatePattern = new RegExp(`${idPat}(?:\\.[A-Za-z0-9_$]+)?\\s*(?:(?<![!<>=])=(?![=>])|\\+=|-=|\\*=|\\/=|%=|\\+\\+|--|\\.(?:push|set|delete|splice|shift|unshift|add|clear)\\()`);
+  const propChain = `(?:\\.[A-Za-z0-9_$]+|\\[[^\\]]+\\])*`;
+  const mutatePattern = new RegExp(
+    `(?:\\+\\+|--)\\s*${idPat}|${idPat}${propChain}\\s*(?:(?<![!<>=?*&|])=(?![=>])|\\+=|-=|\\*=|\\/=|%=|\\*\\*=|\\?\\?=|\\|\\|=|&&=|\\+\\+|--|\\.(?:push|set|delete|splice|shift|unshift|add|clear)\\()`
+  );
 
   if (fnDeclPattern.test(line)) return 'decl';
   const varDeclRe = /\b(?:const|let|var)\s+([^=;]+?)(?:\s*=|;|$)/g;
@@ -167,7 +179,8 @@ function detectRole(line, symbolName) {
   while ((vm = varDeclRe.exec(line)) !== null) {
     if (idRe.test(vm[1])) return 'decl';
   }
-  if (mutatePattern.test(line)) return 'mutate';
+  const lineForMutate = line.replace(/\(([^()]*)\)\s*=>/g, '() =>');
+  if (mutatePattern.test(lineForMutate)) return 'mutate';
   if (returnPattern.test(line)) return 'return';
   if (branchPattern.test(line)) return 'branch';
   return 'use';
@@ -175,14 +188,23 @@ function detectRole(line, symbolName) {
 
 const JS_RESERVED = new Set(['const', 'let', 'var', 'return', 'if', 'else', 'for', 'while', 'switch', 'case', 'break', 'continue', 'function', 'class', 'default', 'export', 'import', 'true', 'false', 'null', 'undefined']);
 
+function stripQuotedStringsForAlias(line) {
+  return String(line || '')
+    .replace(/'(?:\\.|[^'\\])*'/g, "''")
+    .replace(/"(?:\\.|[^"\\])*"/g, '""')
+    .replace(/`(?:\\.|[^`\\])*`/g, '``');
+}
+
 function findSimpleAlias(line, symbolName) {
+  const cleanLine = stripQuotedStringsForAlias(line);
   const sym = escapeRegex(symbolName);
   const idPat = `(?<![A-Za-z0-9_$.])${sym}(?![A-Za-z0-9_$.])`;
-  const aliasPattern1 = new RegExp(`\\b(?:const|let|var)\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*=(?!=)\\s*${idPat}(?!\\s*=>)`);
-  const aliasPattern2 = new RegExp(`(?:^|;\\s*)([A-Za-z_$][A-Za-z0-9_$]*)\\s*=(?!=)\\s*${idPat}(?!\\s*=>)`);
-  const m1 = line.match(aliasPattern1);
+  const endPat = `\\s*(?:;|,|\\/\\/|\\/\\*|$)`;
+  const aliasPattern1 = new RegExp(`\\b(?:const|let|var)\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*=(?!=)\\s*${idPat}${endPat}`);
+  const aliasPattern2 = new RegExp(`(?:^|;\\s*)([A-Za-z_$][A-Za-z0-9_$]*)\\s*=(?!=)\\s*${idPat}${endPat}`);
+  const m1 = cleanLine.match(aliasPattern1);
   if (m1 && m1[1] && m1[1] !== symbolName && !JS_RESERVED.has(m1[1])) return m1[1];
-  const m2 = line.trim().match(aliasPattern2);
+  const m2 = cleanLine.trim().match(aliasPattern2);
   if (m2 && m2[1] && m2[1] !== symbolName && !JS_RESERVED.has(m2[1])) return m2[1];
   return null;
 }
@@ -200,7 +222,11 @@ export function sliceSourceCode(sourceText, symbolName, options = {}) {
     };
   }
 
-  const { focusLine = 0, maxLines = 60 } = options || {};
+  const safeOpts = options && typeof options === 'object' ? options : {};
+  const rawFocus = safeOpts.focusLine === null || safeOpts.focusLine === undefined || safeOpts.focusLine === '' ? 0 : Number(safeOpts.focusLine);
+  const focusLine = Number.isFinite(rawFocus) && rawFocus > 0 ? Math.floor(rawFocus) : 0;
+  const rawMax = safeOpts.maxLines === null || safeOpts.maxLines === undefined || safeOpts.maxLines === '' ? 60 : Number(safeOpts.maxLines);
+  const maxLines = Number.isFinite(rawMax) ? Math.max(1, Math.floor(rawMax)) : 60;
   const lines = sourceText.split(/\r?\n/);
   const totalFileLines = lines.length;
 
@@ -210,16 +236,59 @@ export function sliceSourceCode(sourceText, symbolName, options = {}) {
   // Phase 1: Scan for symbol matches and discover aliases
   const matchedLineIndices = new Set();
   const aliases = new Set();
+  let inBlockComment = false;
+  let inTemplate = false;
 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i];
     const trimmed = rawLine.trim();
+    const wasInCommentOrTemplate = inBlockComment || inTemplate;
+
+    // Track multi-line block comment and template literal boundaries
+    let inQuote = null;
+    let esc = false;
+    for (let j = 0; j < rawLine.length; j++) {
+      const ch = rawLine[j];
+      const next = rawLine[j + 1];
+      if (inBlockComment) {
+        if (ch === '*' && next === '/') {
+          inBlockComment = false;
+          j++;
+        }
+        continue;
+      }
+      if (inTemplate) {
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === '`') inTemplate = false;
+        continue;
+      }
+      if (inQuote) {
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === inQuote) inQuote = null;
+        continue;
+      }
+      if (ch === '/' && next === '*') {
+        inBlockComment = true;
+        j++;
+      } else if (ch === '/' && next === '/') {
+        break;
+      } else if (ch === '`') {
+        inTemplate = true;
+      } else if (ch === '\'' || ch === '"') {
+        inQuote = ch;
+      }
+    }
+
     if (!trimmed || isCommentOnlyLine(trimmed)) continue;
 
     if (baseRegex.test(rawLine)) {
       matchedLineIndices.add(i);
-      const alias = findSimpleAlias(rawLine, symbolName);
-      if (alias) aliases.add(alias);
+      if (!wasInCommentOrTemplate) {
+        const alias = findSimpleAlias(rawLine, symbolName);
+        if (alias) aliases.add(alias);
+      }
     }
   }
 
@@ -241,19 +310,24 @@ export function sliceSourceCode(sourceText, symbolName, options = {}) {
   const sortedMatches = Array.from(matchedLineIndices).sort((a, b) => a - b);
   const matchedCount = sortedMatches.length;
 
-  // If focusLine is provided (> 0), rank by distance to focusLine
+  // Cap targetIndices before Phase 3 regardless of focusLine to avoid O(K*N) work on large files
   let targetIndices = sortedMatches;
-  if (focusLine > 0 && targetIndices.length > maxLines) {
-    const focusIdx = focusLine - 1;
-    targetIndices = [...targetIndices].sort((a, b) => Math.abs(a - focusIdx) - Math.abs(b - focusIdx)).slice(0, maxLines).sort((a, b) => a - b);
+  if (targetIndices.length > maxLines) {
+    if (focusLine > 0) {
+      const focusIdx = focusLine - 1;
+      targetIndices = [...targetIndices].sort((a, b) => Math.abs(a - focusIdx) - Math.abs(b - focusIdx)).slice(0, maxLines).sort((a, b) => a - b);
+    } else {
+      targetIndices = targetIndices.slice(0, maxLines);
+    }
   }
 
-  // Phase 3: Construct slice items with enclosing scope headers
+  // Phase 3: Construct slice items with enclosing scope headers (single-pass O(N))
   const sliceMap = new Map(); // lineNum -> { line, role, code }
   const includedScopes = new Set();
+  const scopeByIdx = findEnclosingScopesForIndices(lines, targetIndices);
 
   for (const idx of targetIndices) {
-    const scope = findEnclosingScopeLine(lines, idx);
+    const scope = scopeByIdx.get(idx) || null;
     if (scope && !includedScopes.has(scope.lineNum) && scope.lineNum !== idx + 1) {
       includedScopes.add(scope.lineNum);
       if (!sliceMap.has(scope.lineNum)) {
@@ -354,9 +428,23 @@ if (isMain) {
   const posArgs = [];
   for (let i = 0; i < rawArgs.length; i++) {
     const a = rawArgs[i];
-    if (a.startsWith('--output=')) outFile = path.resolve(a.slice('--output='.length));
-    else if ((a === '--output' || a === '-o') && i + 1 < rawArgs.length) outFile = path.resolve(rawArgs[++i]);
-    else posArgs.push(a);
+    if (a.startsWith('--output=')) {
+      const val = a.slice('--output='.length).trim();
+      if (!val) {
+        console.error('Error: --output requires a non-empty file path');
+        process.exit(1);
+      }
+      outFile = path.resolve(val);
+    } else if (a === '--output' || a === '-o') {
+      const next = rawArgs[i + 1];
+      if (!next || next.startsWith('-') || !next.trim()) {
+        console.error(`Error: ${a} requires a file path argument`);
+        process.exit(1);
+      }
+      outFile = path.resolve(rawArgs[++i].trim());
+    } else {
+      posArgs.push(a);
+    }
   }
   const filePath = posArgs[0];
   const symbolName = posArgs[1];
@@ -364,6 +452,11 @@ if (isMain) {
 
   if (!filePath || !symbolName) {
     console.error('Usage: node slice-variable.mjs <filePath> <symbolName> [focusLine] [--output <path>]');
+    process.exit(1);
+  }
+
+  if (outFile && fs.existsSync(outFile) && fs.statSync(outFile).isDirectory()) {
+    console.error(`Error: --output path is a directory: ${outFile}`);
     process.exit(1);
   }
 

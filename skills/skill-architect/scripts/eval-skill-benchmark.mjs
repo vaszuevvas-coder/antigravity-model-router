@@ -10,6 +10,11 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+function stripBom(str) {
+  const s = String(str || '');
+  return s.charCodeAt(0) === 0xFEFF ? s.slice(1) : s;
+}
+
 export function validateEvalsSchema(doc = {}) {
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
     return { ok: false, errors: ['evals.json root must be an object'] };
@@ -32,13 +37,26 @@ export function validateEvalsSchema(doc = {}) {
       if (!ev.expected_output || typeof ev.expected_output !== 'string') {
         errors.push(`evals[${idx}] missing string \`expected_output\``);
       }
+      if (ev.assertions !== undefined && (!Array.isArray(ev.assertions) || !ev.assertions.every((a) => typeof a === 'string'))) {
+        errors.push(`evals[${idx}] \`assertions\` must be an array of strings`);
+      }
     });
   }
   return { ok: errors.length === 0, errors };
 }
 
 export function initSkillEvalsTemplate(skillDir, { overwrite = false } = {}) {
+  if (typeof skillDir !== 'string' || !skillDir.trim()) {
+    return { ok: false, error: 'Invalid skillDir path' };
+  }
   const absDir = resolve(skillDir);
+  try {
+    if (existsSync(absDir) && !statSync(absDir).isDirectory()) {
+      return { ok: false, error: `Not a directory: ${absDir}` };
+    }
+  } catch (err) {
+    return { ok: false, error: err?.message || `Invalid skillDir: ${absDir}` };
+  }
   const slug = basename(absDir);
   const evalsDir = join(absDir, 'evals');
   const evalsPath = join(evalsDir, 'evals.json');
@@ -84,6 +102,11 @@ function collectOutputFiles(outputsDir) {
       });
   }
   if (typeof outputsDir !== 'string' || !outputsDir.trim() || !existsSync(outputsDir)) return [];
+  let isDir = false;
+  try {
+    isDir = statSync(outputsDir).isDirectory();
+  } catch {}
+  if (!isDir) return [];
   const out = [];
   for (const name of readdirSync(outputsDir)) {
     const full = join(outputsDir, name);
@@ -109,8 +132,9 @@ export function gradeOutputsAgainstAssertions(outputsDir, assertions = []) {
   const combinedText = files.map((f) => f.text).join('\n');
   const hasTruncatedFiles = files.some((f) => f.truncated);
   const results = [];
+  const safeAssertions = Array.isArray(assertions) ? assertions : [];
 
-  for (const rawRule of assertions || []) {
+  for (const rawRule of safeAssertions) {
     const rule = String(rawRule || '').trim();
     if (!rule) continue;
     let passed = false;
@@ -123,22 +147,33 @@ export function gradeOutputsAgainstAssertions(outputsDir, assertions = []) {
       evidence = hit ? `Found ${hit.name} (${hit.size}B)` : `Missing output file "${target}"`;
     } else if (rule.startsWith('valid_json:')) {
       const target = rule.slice('valid_json:'.length).trim();
-      const hit = target === '*' ? files.find((f) => f.name.endsWith('.json')) : files.find((f) => f.name === target);
-      if (!hit) {
+      const targets = target === '*'
+        ? files.filter((f) => f.name.endsWith('.json'))
+        : files.filter((f) => f.name === target);
+      if (targets.length === 0) {
         passed = false;
         evidence = `JSON file "${target}" not found`;
-      } else if (hit.truncated) {
-        passed = false;
-        evidence = `JSON file "${hit.name}" exceeds 10MB cap (${hit.size}B)`;
       } else {
-        try {
-          JSON.parse(hit.text);
-          passed = true;
-          evidence = `Parsed valid JSON in ${hit.name} (${hit.size}B)`;
-        } catch (err) {
-          passed = false;
-          evidence = `Invalid JSON in ${hit.name}: ${err.message}`;
+        let allValid = true;
+        let failMsg = '';
+        for (const hit of targets) {
+          if (hit.truncated) {
+            allValid = false;
+            failMsg = `JSON file "${hit.name}" exceeds 10MB cap (${hit.size}B)`;
+            break;
+          }
+          try {
+            JSON.parse(stripBom(hit.text));
+          } catch (err) {
+            allValid = false;
+            failMsg = `Invalid JSON in ${hit.name}: ${err.message}`;
+            break;
+          }
         }
+        passed = allValid;
+        evidence = allValid
+          ? (targets.length === 1 ? `Parsed valid JSON in ${targets[0].name} (${targets[0].size}B)` : `Parsed valid JSON in ${targets.length} file(s)`)
+          : failMsg;
       }
     } else if (rule.startsWith('contains:')) {
       const needle = rule.slice('contains:'.length);
@@ -193,19 +228,30 @@ export function gradeOutputsAgainstAssertions(outputsDir, assertions = []) {
       }
     } else {
       if (/valid\s+json/i.test(rule)) {
-        const jf = files.find((f) => f.name.endsWith('.json'));
-        try {
-          if (!jf) {
-            evidence = 'No .json file in outputs';
-          } else if (jf.truncated) {
-            evidence = `JSON file "${jf.name}" exceeds 10MB cap (${jf.size}B)`;
-          } else {
-            JSON.parse(jf.text);
-            passed = true;
-            evidence = `Validated JSON in ${jf.name}`;
+        const jsonFiles = files.filter((f) => f.name.endsWith('.json'));
+        if (jsonFiles.length === 0) {
+          evidence = 'No .json file in outputs';
+        } else {
+          let allValid = true;
+          let failMsg = '';
+          for (const jf of jsonFiles) {
+            if (jf.truncated) {
+              allValid = false;
+              failMsg = `JSON file "${jf.name}" exceeds 10MB cap (${jf.size}B)`;
+              break;
+            }
+            try {
+              JSON.parse(stripBom(jf.text));
+            } catch {
+              allValid = false;
+              failMsg = `Malformed JSON in ${jf.name}`;
+              break;
+            }
           }
-        } catch {
-          evidence = `Malformed JSON in ${jf?.name}`;
+          passed = allValid;
+          evidence = allValid
+            ? (jsonFiles.length === 1 ? `Validated JSON in ${jsonFiles[0].name}` : `Validated JSON in ${jsonFiles.length} file(s)`)
+            : failMsg;
         }
       } else {
         const kws = (rule.toLowerCase().match(/[a-zа-яё0-9_-]{4,}/g) || [])
@@ -235,7 +281,7 @@ export function gradeOutputsAgainstAssertions(outputsDir, assertions = []) {
 function readJsonOrNull(p) {
   try {
     if (!existsSync(p)) return null;
-    return JSON.parse(readFileSync(p, 'utf8'));
+    return JSON.parse(stripBom(readFileSync(p, 'utf8')));
   } catch {
     return null;
   }
@@ -246,8 +292,15 @@ function readJsonOrNull(p) {
  * writing `benchmark.json` with quality gain and token/latency deltas.
  */
 export function aggregateEvalIteration(iterationDir, { writeBenchmark = true } = {}) {
+  if (typeof iterationDir !== 'string' || !iterationDir.trim()) {
+    return { ok: false, error: 'Invalid iterationDir path' };
+  }
   const absIter = resolve(iterationDir);
-  if (!existsSync(absIter)) {
+  let isDir = false;
+  try {
+    isDir = existsSync(absIter) && statSync(absIter).isDirectory();
+  } catch {}
+  if (!isDir) {
     return { ok: false, error: `Iteration directory not found: ${absIter}` };
   }
   const subdirs = readdirSync(absIter, { withFileTypes: true })
@@ -278,7 +331,7 @@ export function aggregateEvalIteration(iterationDir, { writeBenchmark = true } =
 
     const calcRate = (g) => {
       if (!g || !Array.isArray(g.assertion_results) || g.assertion_results.length === 0) return null;
-      const p = g.assertion_results.filter((r) => r.passed).length;
+      const p = g.assertion_results.filter((r) => Boolean(r?.passed)).length;
       return Number((p / g.assertion_results.length).toFixed(3));
     };
 
