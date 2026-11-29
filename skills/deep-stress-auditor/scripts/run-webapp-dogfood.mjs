@@ -90,11 +90,19 @@ function resolveWindowsAgentBrowserEntry(envPath = process.env.PATH) {
     try {
       if (fs.existsSync(cmdPath) && fs.statSync(cmdPath).size <= 16384) {
         const txt = fs.readFileSync(cmdPath, 'utf8');
-        const m =
-          txt.match(/"(?:%_prog%|node(?:\.exe)?)"\s+(?:--[^\s"]+\s+)*"(?:%dp0%|%~dp0)[\\/]*([^"\r\n]+)"/i) ||
-          txt.match(/\bnode(?:\.exe)?\s+(?:--[^\s"]+\s+)*"(?:%dp0%|%~dp0)[\\/]*([^"\r\n]+)"/i);
-        if (m && m[1]) {
-          const entry = path.resolve(path.dirname(cmdPath), m[1].replace(/[\\/]+/g, path.sep));
+        let relEntry = null;
+        for (const line of txt.split(/\r?\n/)) {
+          const m =
+            line.match(/"(?:%_prog%|node(?:\.exe)?)"([ \t]+[^"\r\n]*?)"(?:%dp0%|%~dp0)[\\/]*([^"\r\n]+)"/i) ||
+            line.match(/\bnode(?:\.exe)?([ \t]+[^"\r\n]*?)"(?:%dp0%|%~dp0)[\\/]*([^"\r\n]+)"/i);
+          if (!m || !m[2] || !/[ \t]$/.test(m[1])) continue;
+          const flags = m[1].trim();
+          if (flags && !flags.split(/\s+/).every((tok) => tok.startsWith('--') && tok.length > 2)) continue;
+          relEntry = m[2];
+          break;
+        }
+        if (relEntry) {
+          const entry = path.resolve(path.dirname(cmdPath), relEntry.replace(/[\\/]+/g, path.sep));
           if (fs.existsSync(entry) && fs.statSync(entry).isFile()) {
             return { bin: process.execPath, prefixArgs: [entry] };
           }

@@ -358,13 +358,14 @@ test('AUD-230/231/232/233: stack-detector handles dir-boundary truncation, shade
 });
 
 test('AUD-396/397/398: file-worker-tasks fixes ReDoS group, C++14/C# string bracket balance & normalizes item.ext', () => {
-  // AUD-396: repeated character classes like [a-z]+.*[a-z]+ are flagged
+  // AUD-396: repeated character classes like [a-z]+.*[a-z]+ are flagged, while alternation /^[-_]+|[-_]+$/g is safe
   const redosItem = auditFileItem({
     relPath: 'src/re.mjs',
     language: 'javascript',
-    text: 'export const rx = /[a-z]+x[a-z]+/;\n',
+    text: 'export const rx = /[a-z]+.*[a-z]+/;\nexport const safeRx = /^[-_]+|[-_]+$/g;\n',
   });
-  assert.ok(redosItem.findings.some((f) => f.ruleId === 'REDOS_PATTERN_RISK'));
+  assert.ok(redosItem.findings.some((f) => f.ruleId === 'REDOS_PATTERN_RISK' && f.line === 1));
+  assert.equal(redosItem.findings.some((f) => f.ruleId === 'REDOS_PATTERN_RISK' && f.line === 2), false);
 
   // AUD-397: C++14 digit separators and C# verbatim strings with trailing backslash do not emit UNBALANCED_DELIMITER
   const cppItem = auditFileItem({

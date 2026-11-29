@@ -16,11 +16,19 @@ function resolveNpmCmdShimNodeEntry(cmdPath) {
     const st = statSync(cmdPath);
     if (!st.isFile() || st.size > 16384) return null;
     const txt = readFileSync(cmdPath, 'utf8');
-    const m =
-      txt.match(/"(?:%_prog%|node(?:\.exe)?)"\s+(?:--[^\s"]+\s+)*"(?:%dp0%|%~dp0)[\\/]*([^"\r\n]+)"/i) ||
-      txt.match(/\bnode(?:\.exe)?\s+(?:--[^\s"]+\s+)*"(?:%dp0%|%~dp0)[\\/]*([^"\r\n]+)"/i);
-    if (!m || !m[1]) return null;
-    const entry = resolve(dirname(cmdPath), m[1].replace(/[\\/]+/g, sep));
+    let relEntry = null;
+    for (const line of txt.split(/\r?\n/)) {
+      const m =
+        line.match(/"(?:%_prog%|node(?:\.exe)?)"([ \t]+[^"\r\n]*?)"(?:%dp0%|%~dp0)[\\/]*([^"\r\n]+)"/i) ||
+        line.match(/\bnode(?:\.exe)?([ \t]+[^"\r\n]*?)"(?:%dp0%|%~dp0)[\\/]*([^"\r\n]+)"/i);
+      if (!m || !m[2] || !/[ \t]$/.test(m[1])) continue;
+      const flags = m[1].trim();
+      if (flags && !flags.split(/\s+/).every((tok) => tok.startsWith('--') && tok.length > 2)) continue;
+      relEntry = m[2];
+      break;
+    }
+    if (!relEntry) return null;
+    const entry = resolve(dirname(cmdPath), relEntry.replace(/[\\/]+/g, sep));
     if (existsSync(entry) && statSync(entry).isFile()) {
       return { bin: process.execPath, prefixArgs: [entry] };
     }
