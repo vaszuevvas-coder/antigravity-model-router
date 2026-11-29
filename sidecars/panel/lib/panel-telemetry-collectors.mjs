@@ -766,12 +766,18 @@ function collectTelemetryUncached(configuredThreshold = 120000, options = {}) {
   const numericThreshold = Number.isFinite(rawThresh) && rawThresh > 0 ? rawThresh : 120000;
 
   let gpuSavedTokens = 0;
+  let gpuDistillCalls = 0;
+  let gpuSemanticSearches = 0;
+  let gpuDistillCacheHits = 0;
   if (!options?.skipGlobalGpuTelemetry) {
     try {
       const gpuTelFile = join(getPanelCacheDir(), 'gpu-telemetry.json');
       if (existsSync(gpuTelFile)) {
         const gpuTel = safeReadJsonSync(gpuTelFile, () => null, { selfHeal: false });
         gpuSavedTokens = toFiniteNonNeg(gpuTel?.savedTokensEstimate, 0);
+        gpuDistillCalls = toFiniteNonNeg(gpuTel?.distillCalls, 0);
+        gpuSemanticSearches = toFiniteNonNeg(gpuTel?.semanticSearches, 0);
+        gpuDistillCacheHits = toFiniteNonNeg(gpuTel?.distillCacheHits, 0);
       }
     } catch {}
   }
@@ -991,10 +997,16 @@ function collectTelemetryUncached(configuredThreshold = 120000, options = {}) {
       stats.ramCalls.contextPacks * 1400 +
       ramSotaFromOpt;
     let cpuSavedTokens = 0;
+    let cpuDrainLogs = 0;
+    let cpuToonPayloads = 0;
+    let cpuRerankCalls = 0;
     if (!options?.skipGlobalGpuTelemetry) {
       try {
         const cpuTel = readCpuTelemetry();
         cpuSavedTokens = toFiniteNonNeg(cpuTel?.cpuSavedTokensEstimate ?? cpuTel?.totalSavedTokens, 0);
+        cpuDrainLogs = toFiniteNonNeg(cpuTel?.drainCompressedLogs, 0);
+        cpuToonPayloads = toFiniteNonNeg(cpuTel?.jsonCrushedPayloads, 0);
+        cpuRerankCalls = toFiniteNonNeg(cpuTel?.rerankCalls, 0);
       } catch {}
     }
     stats.cpuSavedTokens = cpuSavedTokens;
@@ -1004,6 +1016,26 @@ function collectTelemetryUncached(configuredThreshold = 120000, options = {}) {
       ram: stats.ramSavedTokens,
       cpu: stats.cpuSavedTokens,
       gpu: stats.gpuSavedTokens,
+    };
+    stats.layerOps = {
+      ram: {
+        slices: stats.ramCalls.slices,
+        searches: stats.ramCalls.searches,
+        contextPacks: stats.ramCalls.contextPacks,
+        total: stats.ramCalls.total,
+      },
+      cpu: {
+        drainLogs: cpuDrainLogs,
+        toonPayloads: cpuToonPayloads,
+        rerankCalls: cpuRerankCalls,
+        total: cpuDrainLogs + cpuToonPayloads + cpuRerankCalls,
+      },
+      gpu: {
+        distillCalls: gpuDistillCalls,
+        semanticSearches: gpuSemanticSearches,
+        cacheHits: gpuDistillCacheHits,
+        total: gpuDistillCalls + gpuSemanticSearches,
+      },
     };
     stats.burnRateTokensPerStep = stats.steps > 0 ? Math.round((stats.inputTokens + stats.outputTokens) / stats.steps) : 0;
     stats.outputTokensPerStep = stats.steps > 0 ? Math.round(stats.outputTokens / stats.steps) : 0;
@@ -2040,6 +2072,19 @@ export function mergeRamSavingsIntoTelemetry(stats, ramStats) {
     nextRamSaved +
     Number(stats.cpuSavedTokens || 0) +
     Number(stats.gpuSavedTokens || 0);
+  const nextRamOps = stats.layerOps && typeof stats.layerOps === 'object' && stats.layerOps.ram
+    ? {
+        ...stats.layerOps.ram,
+        slices: Math.max(Number(stats.layerOps.ram.slices || 0), Number(ramStats.slices || 0)),
+        searches: Math.max(Number(stats.layerOps.ram.searches || 0), Number(ramStats.searches || 0)),
+      }
+    : null;
+  if (nextRamOps) {
+    nextRamOps.total = Math.max(
+      Number(nextRamOps.total || 0),
+      Number(nextRamOps.slices || 0) + Number(nextRamOps.searches || 0) + Number(nextRamOps.contextPacks || 0)
+    );
+  }
   return {
     ...stats,
     ramSavedTokens: nextRamSaved,
@@ -2050,6 +2095,14 @@ export function mergeRamSavingsIntoTelemetry(stats, ramStats) {
             ram: nextRamSaved,
             cpu: Number(stats.savingsBreakdown.cpu ?? stats.cpuSavedTokens ?? 0),
             gpu: Number(stats.savingsBreakdown.gpu ?? stats.gpuSavedTokens ?? 0),
+          },
+        }
+      : {}),
+    ...(nextRamOps
+      ? {
+          layerOps: {
+            ...stats.layerOps,
+            ram: nextRamOps,
           },
         }
       : {}),
@@ -2465,6 +2518,8 @@ export function collectRoiTimeline(options = {}) {
       estimatedMinutesLeft: (qp.estimatedMinutesLeft !== null && qp.estimatedMinutesLeft !== undefined && qp.estimatedMinutesLeft !== '' && Number.isFinite(Number(qp.estimatedMinutesLeft))) ? Number(qp.estimatedMinutesLeft) : 300,
       nextRecoveryMinutes: toFiniteNonNeg(qp.nextRecoveryMinutes, 0),
       safeTurnsRemaining: toFiniteNonNeg(qp.safeTurnsRemaining, 0),
+      neonTurnsRemaining: toFiniteNonNeg(qp.neonTurnsRemaining, 0),
+      carbonTurnsRemaining: toFiniteNonNeg(qp.carbonTurnsRemaining, 0),
       weight5h: toFiniteNonNeg(qp.weight5h, 0),
       turnsLast60m: toFiniteNonNeg(qp.turnsLast60m, 0),
       turnsLast5h: toFiniteNonNeg(qp.turnsLast5h ?? qp.turnsLast60m, 0),
@@ -2472,6 +2527,8 @@ export function collectRoiTimeline(options = {}) {
       window5hCeiling: toFiniteNonNeg(qp.window5hCeiling, 0),
       subscriptionTier: qp.subscriptionTier || '',
       dominantTier: typeof qp.dominantTier === 'string' ? qp.dominantTier : 'hydrogen',
+      hourlySlots: Array.isArray(qp.hourlySlots) ? qp.hourlySlots : [],
+      tierBreakdown: qp.tierBreakdown && typeof qp.tierBreakdown === 'object' ? qp.tierBreakdown : {},
       recommendationRu: typeof qp.recommendationRu === 'string' ? qp.recommendationRu : '',
       recommendationEn: typeof qp.recommendationEn === 'string' ? qp.recommendationEn : '',
     },

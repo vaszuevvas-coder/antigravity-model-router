@@ -913,7 +913,11 @@
           const recTxt = pickText(quotaPacer, 'recommendationRu', 'recommendationEn', '');
           const t5h = Number(quotaPacer.turnsLast5h ?? quotaPacer.turnsLast60m ?? 0);
           const t60 = Number(quotaPacer.turnsLast60m || 0);
-          badge.title = recTxt + L(' (5 ч: ' + t5h + ' ходов, 1 ч: ' + t60 + ')', ' (5h: ' + t5h + ' turns, 1h: ' + t60 + ')');
+          const comboHumanTop = quotaPacer.combo && quotaPacer.combo.selected && typeof formatComboModelHuman === 'function'
+            ? formatComboModelHuman(quotaPacer.combo.selected)
+            : 'Hydrogen';
+          const badgeTip = recTxt + L(' (5 ч: ' + t5h + ' ходов, 1 ч: ' + t60 + ' · Страховка: ' + comboHumanTop + ')', ' (5h: ' + t5h + ' turns, 1h: ' + t60 + ' · Failover: ' + comboHumanTop + ')');
+          setTooltipTitle(badge, badgeTip);
           const topQuotaPill = document.getElementById('topQuotaAlertPill');
           const showQuotaPill = st === 'critical' || st === 'elevated' || pct >= 75;
           const quotaPillCls = 'top-alert-pill ' + ((st === 'critical' || pct >= 90) ? 'is-crit' : 'is-warn');
@@ -923,7 +927,7 @@
               topQuotaPill.style.display = 'inline-flex';
               topQuotaPill.className = quotaPillCls;
               topQuotaPill.textContent = quotaPillTxt;
-              topQuotaPill.title = badge.title || topQuotaPill.title;
+              setTooltipTitle(topQuotaPill, badgeTip);
             } else {
               topQuotaPill.style.display = 'none';
             }
@@ -935,17 +939,29 @@
           }
         }
         const comboTextEl = document.getElementById('comboFailoverText');
+        const comboInlineEl = document.getElementById('u3ComboSummaryInline');
         const comboResetBtn = document.getElementById('btnResetComboCooldowns');
         const combo = quotaPacer.combo && typeof quotaPacer.combo === 'object' ? quotaPacer.combo : null;
         if (comboTextEl && combo) {
           const skippedCnt = Array.isArray(combo.skippedOnCooldown) ? combo.skippedOnCooldown.length : 0;
           const activeCnt = Array.isArray(combo.activeCooldowns) ? combo.activeCooldowns.length : 0;
           const pausedCnt = Math.max(skippedCnt, activeCnt);
-          comboTextEl.textContent = L('Маршрут страховки (Combo): ', 'Failover route (Combo): ') + (combo.selected || 'ready') +
+          const humanSel = typeof formatComboModelHuman === 'function'
+            ? formatComboModelHuman(combo.selected || 'ready')
+            : (combo.selected || 'Hydrogen');
+          const comboLine = L('Страховка: ', 'Failover: ') + humanSel +
             (pausedCnt > 0 ? (L(' · на паузе: ', ' · on cooldown: ') + pausedCnt) : '');
+          comboTextEl.textContent = comboLine;
           comboTextEl.style.color = combo.allExhausted ? 'var(--status-warn)' : 'var(--text-sub)';
+          if (comboInlineEl) comboInlineEl.textContent = comboLine;
           if (comboResetBtn) {
             comboResetBtn.style.display = pausedCnt > 0 ? 'inline-flex' : 'none';
+          }
+          if (typeof _hasActiveComboCooldowns !== 'undefined') {
+            _hasActiveComboCooldowns = pausedCnt > 0;
+          }
+          if (typeof syncStatsSmartAlertVisibility === 'function') {
+            syncStatsSmartAlertVisibility(quotaPacer.status || 'calm', pausedCnt > 0);
           }
         }
       }
@@ -1144,6 +1160,7 @@
         case 'applySetupDoctorItem': applySetupDoctorItem(arg); break;
         case 'runHealthDoctorFix': runHealthDoctorFix(arg); break;
         case 'setRoiTimelineScale': setRoiTimelineScale(arg); break;
+        case 'setStatsU3Lens': setStatsU3Lens(arg); break;
         case 'toggleRoiLayerFilter': toggleRoiLayerFilter(arg); break;
         case 'toggleSkillRegistryDrawer': toggleSkillRegistryDrawer(); break;
         case 'searchExternalSkills': searchExternalSkills(); break;

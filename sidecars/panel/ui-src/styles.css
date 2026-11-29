@@ -823,15 +823,17 @@
     }
 
     .roi-hover-bar {
-      margin-top: 5px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 9.5px;
+      margin-top: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font-size: 10px;
       font-variant-numeric: tabular-nums;
+      letter-spacing: -0.015em;
       color: var(--text-sub);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
       min-width: 0;
+      flex: 1 1 auto;
     }
 
     .roi-quota-bullet {
@@ -854,8 +856,9 @@
     }
 
     .roi-bullet-val {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
       font-variant-numeric: tabular-nums;
+      letter-spacing: -0.015em;
       color: var(--accent-primary);
     }
 
@@ -933,74 +936,160 @@
     .roi-legend-dot.is-cpu { background: var(--status-warn); }
     .roi-legend-dot.is-gpu { background: var(--status-err); }
 
-    /* B3 · Резервуар (Hardware Bento Statistics & Quota Reservoir) */
-    .stats-b3-grid {
-      display: grid;
-      grid-template-columns: minmax(0, 1.18fr) minmax(0, 0.82fr);
-      gap: 8px;
-      align-items: stretch;
-    }
-
-    @media (max-width: 560px) {
-      .stats-b3-grid {
-        grid-template-columns: 1fr;
-      }
-    }
-
-    .stats-b3-card {
+    /* U3 · Двойной фокус (единый бесшовный монолит без щелей и с чистыми цифрами) */
+    .stats-u3-monolith {
       background: var(--glass-inset);
       border: 1px solid var(--border-hairline);
       border-radius: var(--r-md);
-      padding: 8px 9px;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-      gap: 7px;
+      overflow: hidden;
       min-width: 0;
     }
 
-    .stats-b3-head {
+    .stats-u3-topstrip {
+      background: var(--bg-canvas);
+      border-bottom: 1px solid var(--border-hairline);
+      padding: 7px 10px;
       display: flex;
-      align-items: flex-start;
+      align-items: center;
       justify-content: space-between;
       gap: 8px;
+      flex-wrap: wrap;
       min-width: 0;
     }
 
-    .stats-b3-head-main {
+    .stats-u3-topmetrics {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
       min-width: 0;
       flex: 1 1 auto;
     }
 
-    .stats-b3-eyebrow {
-      font-size: 9.5px;
+    .stats-u3-topgroup {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      min-width: 0;
+      cursor: help;
+    }
+
+    .stats-u3-toplbl {
+      font-size: 10px;
       font-weight: 600;
       color: var(--text-sub);
+    }
+
+    .stats-u3-topval {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.015em;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text-main);
+      line-height: 1.1;
+    }
+
+    .stats-u3-gain-pill {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.015em;
+      font-size: 10px;
+      font-weight: 600;
+      color: var(--c-teal-soft);
+      padding: 1px 5px;
+      border-radius: var(--r-sm);
+      background: rgba(77, 139, 140, 0.14);
+      border: 1px solid rgba(77, 139, 140, 0.36);
       white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+    }
+
+    .stats-u3-sep {
+      color: var(--border-strong);
+      font-size: 12px;
+      user-select: none;
+    }
+
+    .stats-u3-toppct {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.015em;
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--status-ok);
+      line-height: 1.1;
+    }
+
+    .stats-u3-toppct.is-elevated { color: var(--status-warn); }
+    .stats-u3-toppct.is-critical { color: var(--status-err); }
+
+    .stats-u3-topreserve {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.015em;
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--c-teal-soft);
+      white-space: nowrap;
+    }
+
+    .stats-u3-topreset {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.015em;
+      font-size: 10px;
+      color: var(--text-sub);
+      white-space: nowrap;
+    }
+
+    .stats-u3-lens-seg {
+      display: inline-flex;
+      align-items: center;
+      background: var(--glass-pill-track);
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--r-sm);
+      padding: 2px;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+
+    .stats-u3-lens-btn {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--text-sub);
+      font-family: inherit;
+      font-size: 10px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: var(--r-sm);
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 140ms var(--ease-apple), color 140ms var(--ease-apple);
+    }
+
+    .stats-u3-lens-btn:hover { color: var(--text-main); }
+    .stats-u3-lens-btn.active {
+      background: var(--glass-pill-active);
+      color: var(--text-main);
+    }
+
+    .stats-u3-pane {
+      padding: 9px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
       min-width: 0;
     }
 
-    .stats-b3-total {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-variant-numeric: tabular-nums;
-      font-size: 18px;
-      font-weight: 700;
-      line-height: 1.15;
-      color: var(--text-main);
-      margin-top: 2px;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .stats-b3-layers {
+    .stats-u3-layers {
       margin-top: 0;
       margin-bottom: 0;
+      gap: 7px;
     }
 
-    .stats-b3-layer-btn {
+    .stats-u3-layer-btn {
       appearance: none;
       width: 100%;
       text-align: left;
@@ -1009,196 +1098,248 @@
       border: 1px solid var(--border-hairline);
       border-left-width: 2px;
       border-radius: var(--r-sm);
-      padding: 5px 7px;
+      padding: 6px 8px;
       cursor: pointer;
       min-width: 0;
       transition: border-color 140ms var(--ease-apple), background 140ms var(--ease-apple), opacity 140ms var(--ease-apple);
     }
 
-    .stats-b3-layer-btn.is-ram { border-left-color: var(--c-teal-soft); }
-    .stats-b3-layer-btn.is-cpu { border-left-color: var(--status-warn); }
-    .stats-b3-layer-btn.is-gpu { border-left-color: var(--status-err); }
+    .stats-u3-layer-btn.is-ram { border-left-color: var(--c-teal-soft); }
+    .stats-u3-layer-btn.is-cpu { border-left-color: var(--status-warn); }
+    .stats-u3-layer-btn.is-gpu { border-left-color: var(--status-err); }
 
-    .stats-b3-layer-btn:hover {
+    .stats-u3-layer-btn:hover {
       background: var(--glass-card-active);
       border-color: var(--border-strong);
     }
 
-    .stats-b3-layer-btn:focus-visible {
+    .stats-u3-layer-btn:focus-visible {
       outline: 1px solid var(--accent-primary);
       outline-offset: 1px;
     }
 
-    .stats-b3-layer-btn.is-selected {
+    .stats-u3-layer-btn.is-selected {
       background: var(--glass-card-active);
       border-color: rgba(255, 255, 255, 0.34);
     }
 
-    .stats-b3-layer-btn.is-dimmed {
-      opacity: 0.45;
-    }
+    .stats-u3-layer-btn.is-dimmed { opacity: 0.44; }
 
-    .stats-b3-layer-top {
+    .stats-u3-layer-top {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 4px;
+      min-width: 0;
     }
 
-    .stats-b3-layer-pct {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-variant-numeric: tabular-nums;
-      font-size: 9.5px;
+    .stats-u3-layer-name {
+      font-size: 10.5px;
       font-weight: 600;
+      color: var(--text-sub);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
     }
 
-    .stats-b3-layer-btn.is-ram .stats-b3-layer-pct { color: var(--c-teal-soft); }
-    .stats-b3-layer-btn.is-cpu .stats-b3-layer-pct { color: var(--c-amber-pale); }
-    .stats-b3-layer-btn.is-gpu .stats-b3-layer-pct { color: var(--c-crimson-soft); }
-
-    .stats-b3-layer-btn .saved-breakdown-num {
-      text-align: left;
-      font-size: 12px;
-      margin-top: 2px;
+    .stats-u3-layer-ops {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font-variant-numeric: tabular-nums;
+      font-weight: 500;
+      font-size: 9.5px;
+      color: var(--text-muted);
+      margin-left: 3px;
     }
 
-    .stats-b3-layer-bar {
-      height: 3px;
+    .stats-u3-layer-pct {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.015em;
+      font-size: 10px;
+      font-weight: 600;
+      flex-shrink: 0;
+    }
+
+    .stats-u3-layer-btn.is-ram .stats-u3-layer-pct { color: var(--c-teal-soft); }
+    .stats-u3-layer-btn.is-cpu .stats-u3-layer-pct { color: var(--c-amber-pale); }
+    .stats-u3-layer-btn.is-gpu .stats-u3-layer-pct { color: var(--c-crimson-soft); }
+
+    .stats-u3-layer-bottom {
+      display: flex;
+      align-items: center;
+      gap: 8px;
       margin-top: 4px;
-      border-radius: 1px;
+      min-width: 0;
+    }
+
+    .stats-u3-layer-bottom .saved-breakdown-num {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.015em;
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--text-main);
+      margin-top: 0;
+      flex-shrink: 0;
+    }
+
+    .stats-u3-layer-bar {
+      flex: 1 1 auto;
+      height: 4px;
+      border-radius: 2px;
       background: rgba(255, 255, 255, 0.08);
       overflow: hidden;
     }
 
-    .stats-b3-layer-bar > span {
+    .stats-u3-layer-bar > span {
       display: block;
       height: 100%;
       transition: width var(--motion-bar) var(--ease-bar);
     }
 
-    .stats-b3-layer-btn.is-ram .stats-b3-layer-bar > span { background: var(--c-teal-soft); }
-    .stats-b3-layer-btn.is-cpu .stats-b3-layer-bar > span { background: var(--status-warn); }
-    .stats-b3-layer-btn.is-gpu .stats-b3-layer-bar > span { background: var(--status-err); }
+    .stats-u3-layer-btn.is-ram .stats-u3-layer-bar > span { background: var(--c-teal-soft); }
+    .stats-u3-layer-btn.is-cpu .stats-u3-layer-bar > span { background: var(--status-warn); }
+    .stats-u3-layer-btn.is-gpu .stats-u3-layer-bar > span { background: var(--status-err); }
 
-    .stats-b3-chart-box {
+    .stats-u3-chart-box {
       margin-top: 0;
-      background: var(--glass-card);
-      padding: 6px 7px;
+      background: var(--bg-canvas);
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--r-sm);
+      padding: 6px 8px;
     }
 
-    .stats-b3-chart-box .roi-canvas-stage {
-      background: var(--glass-inset);
-      padding: 4px 5px 2px;
+    .stats-u3-chart-box .roi-timeline-head {
+      margin-bottom: 4px;
     }
 
-    .stats-b3-chart-box .roi-canvas-stage canvas {
-      height: 114px;
+    .stats-u3-chart-box .roi-canvas-stage {
+      background: transparent;
+      border: 0;
+      padding: 2px 0 0;
+    }
+
+    .stats-u3-chart-box .roi-canvas-stage canvas {
+      height: 116px;
       cursor: crosshair;
     }
 
-    .stats-b3-quota-head {
+    .stats-u3-chart-foot {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 6px;
-      min-width: 0;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 4px;
+      padding-top: 4px;
+      border-top: 1px solid var(--border-hairline);
     }
 
-    .stats-b3-quota-body {
-      display: flex;
-      align-items: stretch;
+    .stats-u3-chart-foot .roi-legend-row {
+      margin-top: 0;
       gap: 9px;
-      flex: 1 1 auto;
-      min-height: 152px;
+      font-size: 9.5px;
+    }
+
+    .stats-u3-chat-summary {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font-variant-numeric: tabular-nums;
+      font-size: 10px;
+      color: var(--text-sub);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
       min-width: 0;
     }
 
-    .stats-b3-tank-wrap {
-      display: flex;
-      align-items: stretch;
-      gap: 5px;
-      flex: 0 0 auto;
+    /* Ракурс 2: Разбор квоты 5ч */
+    .stats-u3-quota-pane {
+      margin-top: 0;
+      padding: 9px 10px;
+      background: transparent;
+      border: 0;
+      border-radius: 0;
     }
 
-    .stats-b3-tank {
-      width: 26px;
-      padding: 3px;
-      background: var(--glass-card);
+    .stats-u3-reserves-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 7px;
+    }
+
+    @media (max-width: 540px) {
+      .stats-u3-reserves-grid { grid-template-columns: 1fr; }
+    }
+
+    .stats-u3-reserve-card {
+      background: var(--bg-canvas);
       border: 1px solid var(--border-hairline);
       border-radius: var(--r-sm);
-      display: flex;
-      flex-direction: column-reverse;
-      gap: 2px;
-    }
-
-    .stats-b3-seg {
-      width: 100%;
-      flex: 1 1 0;
-      border-radius: 1px;
-      background: rgba(255, 255, 255, 0.07);
-      transition: background 180ms var(--ease-apple);
-    }
-
-    .stats-b3-seg.is-warn-line {
-      border-bottom: 1px solid rgba(200, 125, 85, 0.48);
-    }
-
-    .stats-b3-seg.is-crit-line {
-      border-bottom: 1px solid rgba(240, 72, 72, 0.56);
-    }
-
-    .stats-b3-seg.is-on-calm { background: var(--status-ok); }
-    .stats-b3-seg.is-on-warn { background: var(--status-warn); }
-    .stats-b3-seg.is-on-crit { background: var(--status-err); }
-
-    .stats-b3-tank-scale {
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-      padding: 2px 0;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-variant-numeric: tabular-nums;
-      font-size: 8.5px;
-      color: var(--text-muted);
-      line-height: 1;
-    }
-
-    .stats-b3-tank-scale .is-warn { color: var(--status-warn); }
-    .stats-b3-tank-scale .is-crit { color: var(--status-err); }
-
-    .stats-b3-spec {
-      flex: 1 1 auto;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-      gap: 6px;
+      padding: 7px 9px;
+      cursor: help;
       min-width: 0;
     }
 
-    .stats-b3-pct-row {
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      gap: 6px;
-      min-width: 0;
+    .stats-u3-reserve-k {
+      font-size: 10px;
+      color: var(--text-sub);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
-    .stats-b3-pct {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    .stats-u3-reserve-v {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
       font-variant-numeric: tabular-nums;
-      font-size: 22px;
+      letter-spacing: -0.015em;
+      font-size: 16px;
       font-weight: 700;
-      line-height: 1;
-      color: var(--status-ok);
+      margin-top: 2px;
+      line-height: 1.2;
     }
 
-    .stats-b3-pct.is-elevated { color: var(--status-warn); }
-    .stats-b3-pct.is-critical { color: var(--status-err); }
+    .stats-u3-reserve-v.is-hyd { color: var(--c-teal-soft); }
+    .stats-u3-reserve-v.is-neon { color: var(--text-main); }
+    .stats-u3-reserve-v.is-carbon { color: var(--c-amber-pale); }
 
-    .stats-b3-tier-pill {
+    .stats-u3-hourly-box {
+      background: var(--bg-canvas);
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--r-sm);
+      padding: 8px 9px;
+      min-width: 0;
+    }
+
+    .stats-u3-hourly-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+
+    .stats-u3-hourly-title {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--text-main);
+    }
+
+    .stats-u3-hourly-meta {
       display: inline-flex;
       align-items: center;
-      padding: 1.5px 6px;
+      gap: 6px;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font-variant-numeric: tabular-nums;
+      font-size: 10px;
+      color: var(--text-sub);
+    }
+
+    .stats-u3-tier-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 6px;
       border-radius: var(--r-sm);
       border: 1px solid var(--border-subtle);
       background: var(--c-surface-slate);
@@ -1207,79 +1348,113 @@
       font-weight: 600;
     }
 
-    .stats-b3-spec-list {
+    .stats-u3-hourly-bars {
+      display: flex;
+      align-items: flex-end;
+      gap: 10px;
+      height: 68px;
+    }
+
+    .stats-u3-hour-col {
+      flex: 1 1 0;
       display: flex;
       flex-direction: column;
-      gap: 4px;
-      min-width: 0;
-    }
-
-    .stats-b3-spec-row {
-      display: flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      padding: 3.5px 6px;
-      background: var(--glass-card);
-      border: 1px solid var(--border-hairline);
-      border-radius: var(--r-sm);
-      font-size: 9.5px;
+      justify-content: flex-end;
+      gap: 3px;
+      height: 100%;
+      cursor: help;
       min-width: 0;
     }
 
-    .stats-b3-spec-k {
-      color: var(--text-sub);
-      white-space: nowrap;
-      flex-shrink: 0;
-    }
-
-    .stats-b3-spec-v {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    .stats-u3-hour-num {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
       font-variant-numeric: tabular-nums;
+      font-size: 10px;
       font-weight: 600;
       color: var(--text-main);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      min-width: 0;
+      line-height: 1;
     }
 
-    .stats-b3-spec-v.is-accent {
-      color: var(--c-teal-soft);
+    .stats-u3-hour-bar {
+      width: 100%;
+      border-radius: 2px;
+      background: rgba(255, 255, 255, 0.10);
+      transition: height var(--motion-bar) var(--ease-bar), background 160ms ease;
     }
 
-    .stats-b3-compat-track {
-      height: 3px;
-      margin-top: 1px;
-    }
+    .stats-u3-hour-bar.is-calm { background: var(--status-ok); }
+    .stats-u3-hour-bar.is-elevated { background: var(--status-warn); }
+    .stats-u3-hour-bar.is-critical { background: var(--status-err); }
 
-    .stats-b3-quota-foot {
-      background: var(--glass-card);
-      border: 1px solid var(--border-hairline);
-      border-radius: var(--r-sm);
-      padding: 5px 7px;
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      min-width: 0;
-    }
-
-    .stats-b3-advice {
+    .stats-u3-hour-lbl {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font-variant-numeric: tabular-nums;
       font-size: 9.5px;
-      line-height: 1.35;
       color: var(--text-sub);
+      line-height: 1;
     }
 
-    .stats-b3-combo-row {
+    .stats-u3-mix-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 6px;
+      gap: 8px;
       flex-wrap: wrap;
-      font-size: 9.5px;
-      color: var(--text-muted);
-      border-top: 1px solid var(--border-hairline);
-      padding-top: 4px;
+      font-size: 10.5px;
+      color: var(--text-sub);
+      padding: 0 2px;
+    }
+
+    .stats-u3-mix-text strong {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-main);
+      font-weight: 600;
+    }
+
+    .stats-u3-combo-inline {
+      font-size: 10px;
+      color: var(--text-sub);
+    }
+
+    /* Умный подвал предупреждений */
+    .stats-u3-alert-footer {
+      border-top: 1px solid rgba(200, 125, 85, 0.36);
+      background: rgba(200, 125, 85, 0.08);
+      padding: 6px 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 10.5px;
+      min-width: 0;
+    }
+
+    .stats-u3-alert-footer.is-critical {
+      border-top-color: rgba(240, 72, 72, 0.42);
+      background: rgba(240, 72, 72, 0.10);
+    }
+
+    .stats-u3-advice {
+      color: var(--c-amber-pale);
+      line-height: 1.35;
+      flex: 1 1 240px;
+    }
+
+    .stats-u3-alert-footer.is-critical .stats-u3-advice {
+      color: var(--c-crimson-soft);
+    }
+
+    .stats-u3-combo-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+      color: var(--c-slate-light);
+      font-size: 10px;
+      font-weight: 600;
     }
 
     .telemetry-grid {

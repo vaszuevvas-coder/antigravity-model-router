@@ -224,6 +224,12 @@ export function computeQuotaBurnForecast(eventsOrSamples = null, state = {}) {
   let weight5h = 0;
   let oldestSampleTs = Infinity;
   const tierCounts = new Map();
+  const rawSlots = Array.from({ length: 5 }, (_, index) => ({
+    index,
+    turns: 0,
+    weight: 0,
+    tiers: Object.create(null),
+  }));
 
   for (const raw of samples) {
     if (!raw || typeof raw !== 'object') continue;
@@ -238,6 +244,12 @@ export function computeQuotaBurnForecast(eventsOrSamples = null, state = {}) {
     turnsLast5h += 1;
     weight5h += weight;
     tierCounts.set(tierKey, (tierCounts.get(tierKey) || 0) + 1);
+    const slotIdx = Math.min(4, Math.max(0, Math.floor((ts - win5hStart) / 3_600_000)));
+    rawSlots[slotIdx].turns += 1;
+    rawSlots[slotIdx].weight += weight;
+    if (!BLOCKED_KEYS.has(tierKey)) {
+      rawSlots[slotIdx].tiers[tierKey] = (rawSlots[slotIdx].tiers[tierKey] || 0) + 1;
+    }
     if (ts >= win60Start) {
       turnsLast60m += 1;
       weight60m += weight;
@@ -279,7 +291,19 @@ export function computeQuotaBurnForecast(eventsOrSamples = null, state = {}) {
     ? Math.max(1, Math.min(300, Math.ceil((oldestSampleTs + QUOTA_WINDOW_MS - nowMs) / 60_000)))
     : 0;
   const safeTurnsRemaining = Math.max(0, Math.floor(remaining5hBudget / TIER_WEIGHTS.hydrogen));
+  const neonTurnsRemaining = Math.max(0, Math.floor(remaining5hBudget / TIER_WEIGHTS.neon));
+  const carbonTurnsRemaining = Math.max(0, Math.floor(remaining5hBudget / TIER_WEIGHTS.carbon));
   const remainingWeight = Number(remaining5hBudget.toFixed(1));
+  const hourlySlots = rawSlots.map((s) => ({
+    index: s.index,
+    turns: s.turns,
+    weight: Number(s.weight.toFixed(1)),
+    loadPct: s.turns > 0 ? Math.min(100, Math.max(4, Math.round((s.weight / hourlyCeiling) * 100))) : 0,
+    tiers: { ...s.tiers },
+  }));
+  const tierBreakdown = Object.fromEntries(
+    Array.from(tierCounts.entries()).sort((a, b) => b[1] - a[1])
+  );
   const estimatedMinutesLeft = burnRatePerHour > 0
     ? Math.max(5, Math.min(300, Math.round((remaining5hBudget / burnRatePerHour) * 60)))
     : 300;
@@ -317,7 +341,11 @@ export function computeQuotaBurnForecast(eventsOrSamples = null, state = {}) {
     estimatedMinutesLeft,
     nextRecoveryMinutes,
     safeTurnsRemaining,
+    neonTurnsRemaining,
+    carbonTurnsRemaining,
     remainingWeight,
+    hourlySlots,
+    tierBreakdown,
     dominantTier,
     subscriptionTier: isUltra ? 'ultra' : 'pro',
     recommendationRu,

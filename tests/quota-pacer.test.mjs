@@ -90,6 +90,11 @@ test('Must-have 3: computeQuotaBurnForecast elevated status, RU/EN recommendatio
   assert.equal(emptyForecast.estimatedMinutesLeft, 300);
   assert.equal(emptyForecast.nextRecoveryMinutes, 0);
   assert.equal(emptyForecast.safeTurnsRemaining, 75);
+  assert.equal(emptyForecast.neonTurnsRemaining, 34);
+  assert.equal(emptyForecast.carbonTurnsRemaining, 21);
+  assert.equal(Array.isArray(emptyForecast.hourlySlots), true);
+  assert.equal(emptyForecast.hourlySlots.length, 5);
+  assert.deepEqual(emptyForecast.tierBreakdown, {});
   assert.equal(emptyForecast.dominantTier, 'hydrogen');
   assert.match(emptyForecast.recommendationEn, /calm/i);
 
@@ -102,6 +107,11 @@ test('Must-have 3: computeQuotaBurnForecast elevated status, RU/EN recommendatio
   assert.equal(elevatedPro.status, 'elevated');
   assert.equal(elevatedPro.nextRecoveryMinutes, 255);
   assert.equal(elevatedPro.safeTurnsRemaining, 39);
+  assert.equal(elevatedPro.neonTurnsRemaining, 18);
+  assert.equal(elevatedPro.carbonTurnsRemaining, 11);
+  assert.equal(elevatedPro.hourlySlots.length, 5);
+  assert.equal(elevatedPro.hourlySlots.reduce((acc, s) => acc + s.turns, 0), elevatedPro.turnsLast5h);
+  assert.deepEqual(elevatedPro.tierBreakdown, { neon: 16 });
   assert.match(elevatedPro.recommendationRu, /Повышенный темп/i);
   assert.match(elevatedPro.recommendationEn, /Elevated burn rate/i);
 

@@ -173,11 +173,55 @@
       }
     }
 
+    function setStatsTooltip(el, text) {
+      if (!el) return;
+      if (typeof setTooltipTitle === 'function') {
+        setTooltipTitle(el, text);
+      } else {
+        el.title = String(text == null ? '' : text);
+      }
+    }
+
+    function formatComboModelHuman(raw) {
+      const s = String(raw || '').trim().toLowerCase();
+      if (!s || s === 'ready') return 'Hydrogen';
+      if (s.includes('local_ollama') || s.includes('ollama')) return L('Локальная GPU', 'Local GPU');
+      if (s.includes('orchestrator_carbon')) return 'Orch · Carbon';
+      if (s.includes('orchestrator_argon')) return 'Orch · Argon';
+      if (s.includes('orchestrator_neon') || s === 'orchestrator') return 'Orch · Neon';
+      if (s.includes('hydrogen')) return 'Hydrogen';
+      if (s.includes('neon')) return 'Neon';
+      if (s.includes('carbon')) return 'Carbon';
+      if (s.includes('argon')) return 'Argon';
+      if (s.includes('claude')) return 'Claude Sonnet';
+      if (s.includes('flash')) return 'Flash 3.8';
+      return String(raw);
+    }
+
+    let _statsU3Lens = 'economy';
+    let _hasActiveComboCooldowns = false;
+
+    function setStatsU3Lens(lens) {
+      const valid = lens === 'quota' ? 'quota' : 'economy';
+      _statsU3Lens = valid;
+      const ecoPane = document.getElementById('statsU3EconomyPane');
+      const quotaPane = document.getElementById('roiQuotaBullet');
+      if (ecoPane) ecoPane.style.display = valid === 'economy' ? 'flex' : 'none';
+      if (quotaPane) quotaPane.style.display = valid === 'quota' ? 'flex' : 'none';
+      document.querySelectorAll('#statsU3LensGroup .stats-u3-lens-btn').forEach(function (btn) {
+        btn.classList.toggle('active', btn.getAttribute('data-lens') === valid);
+      });
+      if (valid === 'economy') {
+        renderRoiTimeline(_lastRoiTimeline, _lastQuotaPacerSnap, false);
+      }
+    }
+
     function renderTelemetry(t) {
       if (!t) return;
       _lastTelemetrySnapshot = t;
       const ac = t.activeChat || null;
       const savedTotalEl = document.getElementById('metricTotalSaved');
+      const topSavingsGroup = document.getElementById('u3TopSavingsGroup');
       const bk = t.savingsBreakdown || {};
       const ramSaved = Number(bk.ram ?? t.ramSavedTokens ?? 0);
       const cpuSaved = Number(bk.cpu ?? t.cpuSavedTokens ?? 0);
@@ -185,12 +229,21 @@
       const localSavedTotal = Number(t.totalSavedTokens ?? (ramSaved + cpuSaved + gpuSaved));
       if (savedTotalEl) {
         savedTotalEl.textContent = '~' + formatK(localSavedTotal) + L(' ток.', ' tok');
-        savedTotalEl.title =
-          L('Сэкономлено расширением: ~', 'Saved by extension: ~') + formatExactInt(localSavedTotal) + L(' ток. ', ' tok ') +
-          '(RAM ~' + formatExactInt(ramSaved) +
-          ' + CPU ~' + formatExactInt(cpuSaved) +
-          ' + GPU ~' + formatExactInt(gpuSaved) + L(' ток.)', ' tok)');
       }
+      const totalChats = Number(t.totalChats || 0);
+      const totalSteps = Number(t.steps || 0);
+      const ctxTokens = Number((ac && ac.lastContextTokens) || t.lastContextTokens || 0);
+      const ctxCap = Number(t.compactionThresholdTokens || 180000);
+      const ctxPct = ctxCap > 0 ? Math.min(100, Math.round((ctxTokens / ctxCap) * 100)) : 0;
+      const totalTip =
+        L('Сэкономлено локально: ~', 'Local savings: ~') + formatExactInt(localSavedTotal) + L(' ток. ', ' tok ') +
+        '(RAM ~' + formatExactInt(ramSaved) +
+        ' + CPU ~' + formatExactInt(cpuSaved) +
+        ' + GPU ~' + formatExactInt(gpuSaved) + '). ' +
+        L('Охват: ', 'Coverage: ') + totalChats + L(' чатов · ', ' chats · ') + totalSteps + L(' шагов. ', ' steps. ') +
+        L('Контекст текущего чата: ', 'Active chat context: ') + formatK(ctxTokens) + ' / ' + formatK(ctxCap) + ' (' + ctxPct + '%).';
+      setStatsTooltip(topSavingsGroup || savedTotalEl, totalTip);
+
       const setBkCell = (id, val) => {
         const el = document.getElementById(id);
         if (el) el.textContent = formatK(val || 0);
@@ -198,6 +251,53 @@
       setBkCell('metricSavedRamVal', ramSaved);
       setBkCell('metricSavedCpuVal', cpuSaved);
       setBkCell('metricSavedGpuVal', gpuSaved);
+
+      const ops = t.layerOps && typeof t.layerOps === 'object' ? t.layerOps : {};
+      const ramOps = ops.ram || t.ramCalls || {};
+      const ramSlices = Number(ramOps.slices || 0);
+      const ramSearches = Number(ramOps.searches || 0);
+      const ramPacks = Number(ramOps.contextPacks || 0);
+      const ramOpsTotal = Number(ramOps.total ?? (ramSlices + ramSearches + ramPacks));
+      const cpuOps = ops.cpu || {};
+      const cpuDrain = Number(cpuOps.drainLogs || 0);
+      const cpuToon = Number(cpuOps.toonPayloads || 0);
+      const cpuRerank = Number(cpuOps.rerankCalls || 0);
+      const cpuOpsTotal = Number(cpuOps.total ?? (cpuDrain + cpuToon + cpuRerank));
+      const gpuOps = ops.gpu || {};
+      const gpuDistill = Number(gpuOps.distillCalls || 0);
+      const gpuSem = Number(gpuOps.semanticSearches || 0);
+      const gpuCacheHits = Number(gpuOps.cacheHits || 0);
+      const gpuOpsTotal = Number(gpuOps.total ?? (gpuDistill + gpuSem));
+
+      const setOpsLabel = (id, val, ruSuffix, enSuffix) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = formatK(val) + L(ruSuffix, enSuffix);
+      };
+      setOpsLabel('metricSavedRamOps', ramOpsTotal, ' опер.', ' ops');
+      setOpsLabel('metricSavedCpuOps', cpuOpsTotal, ' сжатий', ' comp.');
+      setOpsLabel('metricSavedGpuOps', gpuOpsTotal, ' выз.', ' calls');
+
+      setStatsTooltip(
+        document.querySelector('#metricSavedBreakdownGrid [data-layer="ram"]'),
+        L(
+          'In-RAM движок: ' + formatExactInt(ramSlices) + ' срезов, ' + formatExactInt(ramSearches) + ' поисков, ' + formatExactInt(ramPacks) + ' контекст-паков (~' + formatExactInt(ramSaved) + ' ток.). Нажмите, чтобы изолировать слой на графике.',
+          'In-RAM engine: ' + formatExactInt(ramSlices) + ' slices, ' + formatExactInt(ramSearches) + ' searches, ' + formatExactInt(ramPacks) + ' context packs (~' + formatExactInt(ramSaved) + ' tok). Click to isolate layer.'
+        )
+      );
+      setStatsTooltip(
+        document.querySelector('#metricSavedBreakdownGrid [data-layer="cpu"]'),
+        L(
+          'CPU-конвейер: Drain3 логов (' + formatExactInt(cpuDrain) + '), упаковка TOON (' + formatExactInt(cpuToon) + '), кросс-реранк (' + formatExactInt(cpuRerank) + ') (~' + formatExactInt(cpuSaved) + ' ток.). Нажмите, чтобы изолировать слой.',
+          'CPU pipeline: Drain3 logs (' + formatExactInt(cpuDrain) + '), TOON (' + formatExactInt(cpuToon) + '), cross-rerank (' + formatExactInt(cpuRerank) + ') (~' + formatExactInt(cpuSaved) + ' tok). Click to isolate layer.'
+        )
+      );
+      setStatsTooltip(
+        document.querySelector('#metricSavedBreakdownGrid [data-layer="gpu"]'),
+        L(
+          'Локальная GPU Ollama: ' + formatExactInt(gpuDistill) + ' дистилляций (кэш-попаданий: ' + formatExactInt(gpuCacheHits) + ') и ' + formatExactInt(gpuSem) + ' семантических поисков (~' + formatExactInt(gpuSaved) + ' ток.). Нажмите, чтобы изолировать слой.',
+          'Local GPU Ollama: ' + formatExactInt(gpuDistill) + ' distillations (cache hits: ' + formatExactInt(gpuCacheHits) + ') and ' + formatExactInt(gpuSem) + ' semantic searches (~' + formatExactInt(gpuSaved) + ' tok). Click to isolate layer.'
+        )
+      );
 
       const pctTotal = ramSaved + cpuSaved + gpuSaved;
       const setLayerShare = (pctId, barId, val) => {
@@ -217,7 +317,8 @@
           const acSaved = Number(ac.ramSavedTokens || 0);
           summaryEl.textContent =
             L('Текущий чат: ~', 'Current chat: ~') + formatExactInt(acSaved) +
-            L(' ток. · контекст ', ' tok · ctx ') + formatK(ac.lastContextTokens || 0);
+            L(' ток. · контекст ', ' tok · ctx ') + formatK(ac.lastContextTokens || 0) +
+            ' (' + ctxPct + '%)';
         } else {
           summaryEl.textContent = L(
             'Текущий чат: ожидание первого хода',
@@ -243,7 +344,7 @@
         cpu: '#c87d55',
         gpu: '#f04848',
         grid: 'rgba(255, 255, 255, 0.06)',
-        dotGrid: 'rgba(255, 255, 255, 0.11)',
+        dotGrid: 'rgba(255, 255, 255, 0.10)',
         baseline: 'rgba(255, 255, 255, 0.14)',
         crosshair: 'rgba(255, 255, 255, 0.22)',
         tick: '#9ca3af',
@@ -254,7 +355,7 @@
     function toggleRoiLayerFilter(layer) {
       const valid = (layer === 'ram' || layer === 'cpu' || layer === 'gpu') ? layer : null;
       _roiLayerFilter = (_roiLayerFilter === valid) ? null : valid;
-      document.querySelectorAll('#metricSavedBreakdownGrid .stats-b3-layer-btn').forEach(function (btn) {
+      document.querySelectorAll('#metricSavedBreakdownGrid .stats-u3-layer-btn').forEach(function (btn) {
         const key = btn.getAttribute('data-layer');
         const isSel = _roiLayerFilter === key;
         const isDim = Boolean(_roiLayerFilter && _roiLayerFilter !== key);
@@ -298,7 +399,7 @@
         );
         return;
       }
-      readoutEl.textContent = L('Клик по RAM/CPU/GPU фильтрует график · наведение даёт срез', 'Click RAM/CPU/GPU to filter chart · hover for breakdown');
+      readoutEl.textContent = L('Наведите на столбец для детализации · клик по слою фильтрует', 'Hover a bar for breakdown · click a layer to filter');
     }
 
     function drawRoiCanvasFrame(buckets, animProgress) {
@@ -309,7 +410,7 @@
 
       const rect = typeof canvas.getBoundingClientRect === 'function' ? canvas.getBoundingClientRect() : null;
       const w = Math.max(200, Math.floor((rect && rect.width) || canvas.clientWidth || 320));
-      const h = Math.max(92, Math.floor((rect && rect.height) || Number(canvas.getAttribute('height')) || 114));
+      const h = Math.max(92, Math.floor((rect && rect.height) || Number(canvas.getAttribute('height')) || 116));
       const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) ? Math.min(2.5, window.devicePixelRatio) : 1;
       const targetW = Math.round(w * dpr);
       const targetH = Math.round(h * dpr);
@@ -321,11 +422,10 @@
       ctx.clearRect(0, 0, w, h);
 
       const pal = getRoiLayerColors();
-      const pad = { l: 6, r: 34, t: 8, b: 18 };
+      const pad = { l: 6, r: 40, t: 8, b: 18 };
       const cw = Math.max(40, w - pad.l - pad.r);
       const ch = Math.max(30, h - pad.t - pad.b);
 
-      // Dotted telemetry grid (B3)
       ctx.fillStyle = pal.dotGrid;
       for (let gx = pad.l + 8; gx < w - pad.r; gx += 16) {
         for (let gy = pad.t + 6; gy < pad.t + ch; gy += 16) {
@@ -349,10 +449,10 @@
 
         const axisVal = Math.round(maxTotal * (1 - g * 0.5));
         ctx.fillStyle = pal.tick;
-        ctx.font = '8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.font = '600 9.5px system-ui, -apple-system, "Segoe UI", sans-serif';
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
-        ctx.fillText(formatK(axisVal), w - pad.r + 4, gy);
+        ctx.fillText(formatK(axisVal), w - pad.r + 5, gy);
       }
       ctx.strokeStyle = pal.baseline;
       const baseY = Math.round(pad.t + ch) + 0.5;
@@ -363,7 +463,7 @@
 
       if (!Array.isArray(buckets) || buckets.length === 0) return;
       const step = cw / buckets.length;
-      const barW = Math.min(26, Math.max(9, step * 0.58));
+      const barW = Math.min(30, Math.max(11, step * 0.56));
       const easeP = Math.max(0, Math.min(1, Number(animProgress ?? 1)));
 
       for (let i = 0; i < buckets.length; i++) {
@@ -413,8 +513,8 @@
         ctx.globalAlpha = 1;
         const lbl = isRu() ? (b.labelRu || b.labelEn || '') : (b.labelEn || b.labelRu || '');
         ctx.fillStyle = _roiHoverIdx === i ? pal.tickActive : pal.tick;
-        const fontPx = lbl.length > 7 ? '8px' : '9px';
-        ctx.font = (_roiHoverIdx === i ? '700 ' : '600 ') + fontPx + ' ui-monospace, SFMono-Regular, Menlo, monospace';
+        const fontPx = lbl.length > 7 ? '8.5px' : '9.5px';
+        ctx.font = (_roiHoverIdx === i ? '700 ' : '600 ') + fontPx + ' system-ui, -apple-system, "Segoe UI", sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'bottom';
         ctx.fillText(lbl, x + barW * 0.5, h - 2);
@@ -431,7 +531,7 @@
         if (!buckets.length) return;
         const rect = canvas.getBoundingClientRect();
         const relX = ev.clientX - rect.left - 6;
-        const cw = Math.max(40, rect.width - 40);
+        const cw = Math.max(40, rect.width - 46);
         const idx = Math.max(0, Math.min(buckets.length - 1, Math.floor((relX / cw) * buckets.length)));
         if (idx !== _roiHoverIdx) {
           _roiHoverIdx = idx;
@@ -465,89 +565,188 @@
       return map[tierKey] || 'Hydrogen';
     }
 
+    function syncStatsSmartAlertVisibility(status, hasCooldowns) {
+      const footerEl = document.getElementById('statsSmartAlertFooter');
+      if (!footerEl) return;
+      const shouldShow = status === 'elevated' || status === 'critical' || Boolean(hasCooldowns);
+      footerEl.style.display = shouldShow ? 'flex' : 'none';
+      footerEl.classList.toggle('is-critical', status === 'critical');
+    }
+
     function renderQuotaBulletMeter(roiData, quotaPacer) {
       const qb = (roiData && roiData.quotaBullet) || {};
       const qp = quotaPacer || _lastQuotaPacerSnap || {};
-      const pct = Math.max(0, Math.min(100, Math.round(Number(qb.utilizationPct ?? qp.utilizationPct ?? 0))));
-      const rawProj = qb.projectedPct ?? qp.projectedPct;
+      const hasLiveQp = Boolean(qp && typeof qp === 'object' && Object.keys(qp).length > 0);
+      const src = hasLiveQp ? qp : qb;
+      const pct = Math.max(0, Math.min(100, Math.round(Number(src.utilizationPct ?? qb.utilizationPct ?? 0))));
+      const rawProj = src.projectedPct ?? qb.projectedPct;
       const proj = Number.isFinite(Number(rawProj))
         ? Math.max(pct, Math.min(100, Math.round(Number(rawProj))))
         : pct;
-      const status = qb.status || qp.status || 'calm';
-      const turns5h = Math.max(0, Math.round(Number(qb.turnsLast5h ?? qp.turnsLast5h ?? qb.turnsLast60m ?? qp.turnsLast60m ?? 0)));
-      const turns60m = Math.max(0, Math.round(Number(qb.turnsLast60m ?? qp.turnsLast60m ?? 0)));
-      const isUltra = (qb.subscriptionTier || qp.subscriptionTier) === 'ultra';
+      const status = src.status || qb.status || 'calm';
+      const turns5h = Math.max(0, Math.round(Number(src.turnsLast5h ?? qb.turnsLast5h ?? src.turnsLast60m ?? qb.turnsLast60m ?? 0)));
+      const turns60m = Math.max(0, Math.round(Number(src.turnsLast60m ?? qb.turnsLast60m ?? 0)));
+      const isUltra = (src.subscriptionTier || qb.subscriptionTier) === 'ultra';
       const tierLabel = isUltra ? 'Ultra' : 'Pro';
-      const defaultReserve = isUltra ? 240 : 75;
-      const safeTurns = Math.max(0, Math.round(Number(qb.safeTurnsRemaining ?? qp.safeTurnsRemaining ?? defaultReserve)));
-      const nextRec = Math.max(0, Math.round(Number(qb.nextRecoveryMinutes ?? qp.nextRecoveryMinutes ?? 0)));
-      const dominantTier = qb.dominantTier || qp.dominantTier || 'hydrogen';
+      const defaultHyd = isUltra ? 240 : 75;
+      const safeHyd = Math.max(0, Math.round(Number(src.safeTurnsRemaining ?? qb.safeTurnsRemaining ?? defaultHyd)));
+      const safeNeon = Math.max(0, Math.round(Number(src.neonTurnsRemaining ?? qb.neonTurnsRemaining ?? Math.floor(safeHyd / 2.2))));
+      const safeCarbon = Math.max(0, Math.round(Number(src.carbonTurnsRemaining ?? qb.carbonTurnsRemaining ?? Math.floor(safeHyd / 3.5))));
+      const rawRec = Number(src.nextRecoveryMinutes || qb.nextRecoveryMinutes || 0);
+      const nextRec = turns5h > 0 ? Math.max(1, Math.round(rawRec || 1)) : 0;
 
-      const wrapEl = document.getElementById('roiQuotaBullet');
+      const topQuotaGroup = document.getElementById('u3TopQuotaGroup');
       const statusEl = document.getElementById('roiQuotaStatusLabel');
       const valEl = document.getElementById('roiQuotaValueLabel');
+      const topResEl = document.getElementById('u3TopReserveInline');
+      const topResetEl = document.getElementById('u3TopResetInline');
       const tierEl = document.getElementById('roiQuotaTierPill');
       const turnsEl = document.getElementById('roiQuotaTurnsVal');
-      const reserveEl = document.getElementById('roiQuotaReserveVal');
+      const reserveHydEl = document.getElementById('roiQuotaReserveVal');
+      const reserveNeonEl = document.getElementById('roiQuotaReserveNeonVal');
+      const reserveCarbonEl = document.getElementById('roiQuotaReserveCarbonVal');
       const resetEl = document.getElementById('roiQuotaResetVal');
       const modelEl = document.getElementById('roiQuotaModelVal');
       const adviceEl = document.getElementById('roiQuotaAdviceText');
-      const tankEl = document.getElementById('roiQuotaTank');
+      const comboInlineEl = document.getElementById('u3ComboSummaryInline');
       const fillEl = document.getElementById('roiQuotaFill');
       const markEl = document.getElementById('roiQuotaProjMark');
 
-      if (wrapEl) {
-        wrapEl.title = L(
-          'Локальная оценка темпа за 5 ч (не прямой счётчик API Google): ' + turns5h + ' ходов за 5 ч (' + turns60m + ' за час) · тариф ' + tierLabel + '.',
-          'Local 5h pace estimate (not Google API quota): ' + turns5h + ' turns in 5h (' + turns60m + '/h) · ' + tierLabel + ' tier.'
-        );
-      }
-      if (statusEl) {
-        statusEl.textContent = L('Резервуар квоты', 'Quota Reservoir');
-      }
+      const tierBreakdown = (src.tierBreakdown && typeof src.tierBreakdown === 'object' && Object.keys(src.tierBreakdown).length > 0)
+        ? src.tierBreakdown
+        : (qb.tierBreakdown && typeof qb.tierBreakdown === 'object' ? qb.tierBreakdown : {});
+      const mixParts = Object.entries(tierBreakdown)
+        .filter((entry) => Number(entry[1] || 0) > 0)
+        .slice(0, 3)
+        .map((entry) => formatQuotaTierDisplay(entry[0]) + ' (' + entry[1] + ')');
+      const dominantTier = src.dominantTier || qb.dominantTier || 'hydrogen';
+      const mixSummary = mixParts.length > 0
+        ? mixParts.join(' · ')
+        : (turns5h === 0 ? L('Ожидание первого хода', 'Awaiting first turn') : formatQuotaTierDisplay(dominantTier));
+
+      const recTxt = isRu()
+        ? (src.recommendationRu || qb.recommendationRu || '')
+        : (src.recommendationEn || qb.recommendationEn || '');
+      const adviceStr = turns5h === 0
+        ? L('За последние 5 ч обращений не было — окно свободно.', 'No turns in the last 5h — window is clear.')
+        : (recTxt || L('Темп квоты в норме.', 'Quota burn rate is normal.'));
+
+      const comboObj = (qp && qp.combo) || (src && src.combo) || null;
+      const comboHuman = comboObj && comboObj.selected
+        ? formatComboModelHuman(comboObj.selected)
+        : 'Hydrogen';
+
+      if (statusEl) statusEl.textContent = L('Квота 5ч', 'Quota 5h');
       if (valEl) {
         valEl.textContent = pct + '%';
         valEl.classList.toggle('is-elevated', status === 'elevated');
         valEl.classList.toggle('is-critical', status === 'critical');
       }
-      if (tierEl) {
-        tierEl.textContent = tierLabel;
+      if (topResEl) topResEl.textContent = '~' + safeHyd + ' Hyd / ~' + safeNeon + ' Neon';
+      if (topResetEl) {
+        topResetEl.textContent = turns5h === 0
+          ? L('сброс: свободно', 'reset: clear')
+          : (L('сброс ~', 'reset ~') + nextRec + L('м', 'm'));
       }
+      setStatsTooltip(
+        topQuotaGroup,
+        L(
+          'Локальное 5ч окно квоты (' + tierLabel + '): ' + turns5h + ' ходов за 5 ч (' + turns60m + ' за час). Состав: ' + mixSummary + '. Запас: ~' + safeHyd + ' Hydrogen / ~' + safeNeon + ' Neon / ~' + safeCarbon + ' Carbon. ' + adviceStr + ' · Страховка: ' + comboHuman + '.',
+          'Local 5h quota window (' + tierLabel + '): ' + turns5h + ' turns in 5h (' + turns60m + '/h). Mix: ' + mixSummary + '. Reserve: ~' + safeHyd + ' Hydrogen / ~' + safeNeon + ' Neon / ~' + safeCarbon + ' Carbon. ' + adviceStr + ' · Failover: ' + comboHuman + '.'
+        )
+      );
+
+      if (tierEl) tierEl.textContent = tierLabel;
       if (turnsEl) {
-        turnsEl.textContent = turns5h + ' / ' + turns60m;
+        turnsEl.textContent = L('Всего: ', 'Total: ') + turns5h + L(' · 1ч: ', ' · 1h: ') + turns60m;
+        setStatsTooltip(
+          turnsEl,
+          L('Реальные ходы пользователя за 5 часов (' + turns5h + ') и за последний час (' + turns60m + ').', 'Real user turns over 5h (' + turns5h + ') and last 1h (' + turns60m + ').')
+        );
       }
-      if (reserveEl) {
-        reserveEl.textContent = '~' + safeTurns + ' Hyd';
-      }
+      if (reserveHydEl) reserveHydEl.textContent = '~' + safeHyd + L(' ходов', ' turns');
+      if (reserveNeonEl) reserveNeonEl.textContent = '~' + safeNeon + L(' ходов', ' turns');
+      if (reserveCarbonEl) reserveCarbonEl.textContent = '~' + safeCarbon + L(' ходов', ' turns');
+
+      setStatsTooltip(
+        document.getElementById('u3ReserveHydCard'),
+        L('Безопасный запас ходов для лёгкой и быстрой модели Hydrogen (вес 1.0x).', 'Safe remaining turn budget for fast Hydrogen edits (1.0x weight).')
+      );
+      setStatsTooltip(
+        document.getElementById('u3ReserveNeonCard'),
+        L('Остаток бюджета в пересчёте на Neon (вес 2.2x; через Оркестратор 1.35x — ещё экономнее).', 'Remaining budget equivalent for Neon (2.2x weight; 1.35x via Orchestrator).')
+      );
+      setStatsTooltip(
+        document.getElementById('u3ReserveCarbonCard'),
+        L('Остаток бюджета для старшего архитектора Carbon (вес 3.5x; через Оркестратор 1.75x).', 'Remaining budget equivalent for flagship Carbon (3.5x weight; 1.75x via Orchestrator).')
+      );
+
       if (resetEl) {
         resetEl.textContent = turns5h === 0
           ? L('свободно', 'clear')
-          : ('~' + nextRec + L(' мин', 'm'));
+          : (L('сброс -4ч: ~', 'drop -4h: ~') + nextRec + L(' мин', 'm'));
+        setStatsTooltip(
+          resetEl,
+          turns5h === 0
+            ? L('Старых ходов в 5-часовом окне нет.', 'No aging turns inside the 5h window.')
+            : L('Самые ранние ходы выйдут из скользящего 5ч окна через ~' + nextRec + ' мин и освободят часть лимита.', 'Oldest turns roll off the 5h window in ~' + nextRec + ' min, restoring budget.')
+        );
       }
       if (modelEl) {
-        modelEl.textContent = turns5h === 0
-          ? L('Ожидание', 'Idle')
-          : formatQuotaTierDisplay(dominantTier);
+        modelEl.textContent = mixSummary;
+        setStatsTooltip(modelEl, L('Распределение ходов по моделям за последние 5 часов.', 'Turn breakdown by model over the last 5 hours.'));
       }
-      if (adviceEl) {
-        const recTxt = isRu()
-          ? (qb.recommendationRu || qp.recommendationRu || '')
-          : (qb.recommendationEn || qp.recommendationEn || '');
-        adviceEl.textContent = turns5h === 0
-          ? L('За последние 5 ч обращений не было — окно свободно.', 'No turns in the last 5h — window is clear.')
-          : (recTxt || L('Темп квоты в норме.', 'Quota burn rate is normal.'));
+      if (comboInlineEl) {
+        comboInlineEl.textContent = L('Страховка: ', 'Failover: ') + comboHuman;
+        setStatsTooltip(
+          comboInlineEl,
+          L('Резервная модель цепочки Combo Failover при ошибке 429 или перегрузке: ', 'Fallback model in Combo Failover chain on 429 or overload: ') + comboHuman
+        );
       }
-      if (tankEl) {
-        const segs = tankEl.querySelectorAll('.stats-b3-seg');
-        const filledCount = Math.round((pct / 100) * segs.length);
-        for (let i = 0; i < segs.length; i++) {
-          const seg = segs[i];
-          const isOn = i < filledCount;
-          seg.classList.toggle('is-on-calm', isOn && i < 9);
-          seg.classList.toggle('is-on-warn', isOn && i >= 9 && i < 16);
-          seg.classList.toggle('is-on-crit', isOn && i >= 16);
+
+      const hourlyBarsEl = document.getElementById('u3HourlyBars');
+      if (hourlyBarsEl) {
+        const slotLabels = [L('-4ч', '-4h'), L('-3ч', '-3h'), L('-2ч', '-2h'), L('-1ч', '-1h'), L('Сейчас', 'Now')];
+        const slots = Array.isArray(src.hourlySlots) && src.hourlySlots.length === 5
+          ? src.hourlySlots
+          : (Array.isArray(qb.hourlySlots) && qb.hourlySlots.length === 5
+              ? qb.hourlySlots
+              : Array.from({ length: 5 }, (_, idx) => ({ index: idx, turns: 0, loadPct: 0, tiers: {} })));
+        const cols = hourlyBarsEl.querySelectorAll('.stats-u3-hour-col');
+        for (let i = 0; i < cols.length; i++) {
+          const colEl = cols[i];
+          const sl = slots[i] || { turns: 0, loadPct: 0, tiers: {} };
+          const sTurns = Number(sl.turns || 0);
+          const sLoad = Number(sl.loadPct || 0);
+          const numEl = colEl.querySelector('.stats-u3-hour-num');
+          const barEl = colEl.querySelector('.stats-u3-hour-bar');
+          const lblEl = colEl.querySelector('.stats-u3-hour-lbl');
+          if (numEl) numEl.textContent = String(sTurns);
+          if (lblEl) lblEl.textContent = slotLabels[i] || '';
+          if (barEl) {
+            const hPx = sTurns > 0 ? Math.max(5, Math.round((Math.min(100, sLoad) / 100) * 40)) : 3;
+            barEl.style.height = hPx + 'px';
+            barEl.classList.toggle('is-calm', sTurns > 0 && sLoad < 45);
+            barEl.classList.toggle('is-elevated', sLoad >= 45 && sLoad < 80);
+            barEl.classList.toggle('is-critical', sLoad >= 80);
+          }
+          const slotTiers = sl.tiers && typeof sl.tiers === 'object'
+            ? Object.entries(sl.tiers).map((e) => formatQuotaTierDisplay(e[0]) + ': ' + e[1]).join(', ')
+            : '';
+          const releaseHint = i === 0 && sTurns > 0 && nextRec > 0
+            ? L(' · выйдет из окна через ~' + nextRec + ' мин', ' · drops off in ~' + nextRec + 'm')
+            : '';
+          setStatsTooltip(
+            colEl,
+            (slotLabels[i] || '') + ': ' + sTurns + L(' ходов', ' turns') +
+              (slotTiers ? ' (' + slotTiers + ')' : '') + releaseHint
+          );
         }
       }
+
+      if (adviceEl) adviceEl.textContent = adviceStr;
+      syncStatsSmartAlertVisibility(status, _hasActiveComboCooldowns);
+
       if (fillEl) {
         fillEl.style.width = pct + '%';
         fillEl.classList.toggle('is-elevated', status === 'elevated');
@@ -576,6 +775,30 @@
 
       const scales = activeData && activeData.scales ? activeData.scales : null;
       const buckets = scales && Array.isArray(scales[_roiScale]) ? scales[_roiScale] : [];
+
+      const gainPill = document.getElementById('roiPeriodGainPill');
+      if (gainPill) {
+        let sumTotal = 0;
+        let sumRam = 0;
+        let sumCpu = 0;
+        let sumGpu = 0;
+        for (let i = 0; i < buckets.length; i++) {
+          sumTotal += Number((buckets[i] && buckets[i].total) || 0);
+          sumRam += Number((buckets[i] && buckets[i].ram) || 0);
+          sumCpu += Number((buckets[i] && buckets[i].cpu) || 0);
+          sumGpu += Number((buckets[i] && buckets[i].gpu) || 0);
+        }
+        const rangeSuffix = _roiScale === 'week'
+          ? L(' за 7 дн.', ' / 7d')
+          : (_roiScale === 'month' ? L(' за 4 нед.', ' / 4w') : L(' за 24 ч', ' / 24h'));
+        gainPill.textContent = '+' + formatK(sumTotal) + rangeSuffix;
+        setStatsTooltip(
+          gainPill,
+          L('Экономия за выбранный период (', 'Savings for selected range (') + rangeSuffix.trim() + '): ~' + formatExactInt(sumTotal) + L(' ток. ', ' tok ') +
+            '(RAM ~' + formatExactInt(sumRam) + ' · CPU ~' + formatExactInt(sumCpu) + ' · GPU ~' + formatExactInt(sumGpu) + ')'
+        );
+      }
+
       updateRoiHoverReadout(buckets);
 
       if (_roiAnimRaf && typeof cancelAnimationFrame === 'function') {
