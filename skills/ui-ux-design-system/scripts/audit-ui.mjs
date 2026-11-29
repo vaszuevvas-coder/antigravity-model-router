@@ -149,7 +149,43 @@ export function auditUiContent(content = '', filePath = 'ui.html') {
     add('antiSlop', 'low', 'motion-scale-zero', findLineNumber(text, scaleZeroHit.index), 'Animating from scale(0) pops unnaturally; start from scale(0.95) with opacity: 0.', 1);
   }
 
-  // 2. Accessibility (A11y)
+function findClickableNonSemanticTag(text) {
+  const s = String(text || '');
+  const openTagRe = /<(div|span)\b/gi;
+  let m;
+  while ((m = openTagRe.exec(s)) !== null) {
+    let i = m.index + m[0].length;
+    let inQuote = null;
+    let esc = false;
+    let braceDepth = 0;
+    while (i < s.length) {
+      const ch = s[i];
+      if (inQuote) {
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === inQuote) inQuote = null;
+      } else if (ch === '\'' || ch === '"' || ch === '`') {
+        inQuote = ch;
+      } else if (ch === '{') {
+        braceDepth++;
+      } else if (ch === '}') {
+        braceDepth = Math.max(0, braceDepth - 1);
+      } else if (ch === '>' && braceDepth === 0) {
+        break;
+      }
+      i++;
+    }
+    const tag = s.slice(m.index, Math.min(s.length, i + 1));
+    if (/(?:\bon[cC]lick\s*=|@click\s*=)/.test(tag)) {
+      const hasRoleButton = /\brole\s*=\s*(?:['"]button['"]|\{\s*['"]button['"]\s*\})/i.test(tag);
+      const hasTabIndex = /\btabindex\s*=/i.test(tag);
+      if (!hasRoleButton || !hasTabIndex) {
+        return { index: m.index, tag };
+      }
+    }
+  }
+  return null;
+}
   const outlineNone = text.match(/outline\s*:\s*(?:none|0)\b/i);
   if (outlineNone && !/:focus-visible\b/i.test(text)) {
     add('accessibility', 'high', 'missing-focus-visible', findLineNumber(text, outlineNone.index), 'outline: none/0 used without any :focus-visible replacement indicator.', 2);
@@ -158,8 +194,8 @@ export function auditUiContent(content = '', filePath = 'ui.html') {
   if (reducedMotionKill) {
     add('accessibility', 'medium', 'blanket-motion-kill', findLineNumber(text, reducedMotionKill.index), 'Blanket 0.01ms prefers-reduced-motion kill removes intentional state feedback; swap to crisp opacity/instant transitions.', 1);
   }
-  const clickableDiv = text.match(/<(?:div|span)\b[^>]*(?:on[cC]lick\s*=|@click\s*=)[^>]*>/);
-  if (clickableDiv && !/\brole\s*=\s*['"]button['"]|\btabindex\s*=/i.test(clickableDiv[0])) {
+  const clickableDiv = findClickableNonSemanticTag(text);
+  if (clickableDiv) {
     add('accessibility', 'high', 'clickable-non-semantic', findLineNumber(text, clickableDiv.index), 'Clickable <div>/<span> lacks semantic <button> or role="button" + tabindex.', 2);
   }
   const imgNoAlt = text.match(/<img\b(?![^>]*\balt\s*=)[^>]*>/i);
@@ -307,7 +343,7 @@ export function formatUiAuditReport(report = {}) {
     for (const r of failedVp.slice(0, 6)) {
       const overflowPx = Number(r.overflowPx ?? 0);
       const hasOverflow = Boolean(r.hasHorizontalOverflow) || overflowPx > 2;
-      lines.push(`    - [${r.width}px] overflow=${hasOverflow} (${overflowPx}px) brokenImgs=${r.brokenImages ?? 0} emptySections=${r.emptySections ?? 0}`);
+      lines.push(`    - [${r.width}px] overflow=${hasOverflow} (${overflowPx}px) brokenImgs=${r.brokenImages ?? 0} emptySections=${r.emptySections ?? 0}${r.error ? ` error=${r.error}` : ''}`);
     }
   }
   return lines.join('\n');
@@ -354,7 +390,15 @@ function sendCdpCommand(ws, id, method, params = {}) {
     ws.addEventListener('message', onMsg);
     ws.addEventListener('close', onClose);
     ws.addEventListener('error', onErr);
-    ws.send(JSON.stringify({ id, method, params }));
+    try {
+      ws.send(JSON.stringify({ id, method, params }));
+    } catch (err) {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        rejectPromise(err);
+      }
+    }
   });
 }
 
@@ -526,10 +570,29 @@ export async function auditUiViewports(targetUrlOrHtmlPath = '', rawOpts = {}) {
           return { width: window.innerWidth, overflowPx, brokenImages, emptySections };
         })()`,
       });
-      const metrics = evalRes?.result?.value || { width: w, overflowPx: 0, brokenImages: 0, emptySections: 0 };
+      if (evalRes?.exceptionDetails || !evalRes?.result?.value || typeof evalRes.result.value !== 'object') {
+        const evalErr = String(
+          evalRes?.exceptionDetails?.exception?.description ||
+          evalRes?.exceptionDetails?.text ||
+          'runtime_evaluate_failed'
+        );
+        results.push({
+          width: w,
+          overflowPx: 0,
+          brokenImages: 0,
+          emptySections: 0,
+          ok: false,
+          error: evalErr,
+        });
+        continue;
+      }
+      const metrics = evalRes.result.value;
+      const overflowPx = Number(metrics.overflowPx ?? 0);
+      const brokenImages = Number(metrics.brokenImages ?? 0);
+      const emptySections = Number(metrics.emptySections ?? 0);
       results.push({
         ...metrics,
-        ok: metrics.overflowPx <= 2 && metrics.brokenImages === 0 && metrics.emptySections === 0,
+        ok: overflowPx <= 2 && brokenImages === 0 && emptySections === 0,
       });
     }
 
@@ -599,7 +662,10 @@ if (isMain) {
   const asJson = args.includes('--json');
   const checkViewports = args.includes('--viewports');
   const target = args.find((a) => !a.startsWith('-')) || process.cwd();
-  const report = auditUiPath(target);
+  const isHttpTarget = /^https?:\/\//i.test(target);
+  const report = checkViewports && isHttpTarget
+    ? { ok: true, target, filesScanned: 0, averageScore: 20, maxScore: 20, results: [], findings: [] }
+    : auditUiPath(target);
   if (checkViewports) {
     report.viewports = await auditUiViewports(target);
     if (report.viewports && !report.viewports.skipped && !report.viewports.ok) {

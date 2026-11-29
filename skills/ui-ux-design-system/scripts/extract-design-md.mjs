@@ -164,8 +164,9 @@ export function extractDesignTokensFromWorkspace(targetDir = process.cwd(), rawO
   const sortedFonts = Array.from(fonts.entries()).sort((a, b) => b[1] - a[1]).map(([name, count]) => ({ name, count })).slice(0, 6);
   const sortedRadii = Array.from(radii.entries()).sort((a, b) => b[1] - a[1]).map(([value, count]) => ({ value, count })).slice(0, 8);
 
-  const varEntries = Array.from(cssVars.entries()).slice(0, 40).map(([name, value]) => ({ name, value }));
-  const findVar = (rx) => varEntries.find((v) => rx.test(v.name))?.value || '';
+  const allVarEntries = Array.from(cssVars.entries()).map(([name, value]) => ({ name, value }));
+  const varEntries = allVarEntries.slice(0, 40);
+  const findVar = (rx) => allVarEntries.find((v) => rx.test(v.name))?.value || '';
 
   const lightCanvas = topColors.find((c) => c.luminance >= 0.7)?.hex;
   const darkInk = topColors.find((c) => c.luminance <= 0.15)?.hex;
@@ -281,6 +282,7 @@ if (isMain) {
     : extractDesignTokensFromWorkspace(target);
   if (asJson) {
     console.log(JSON.stringify(res, null, 2));
+    if (!res.ok) process.exit(1);
   } else if (res.ok) {
     console.log(
       doWrite

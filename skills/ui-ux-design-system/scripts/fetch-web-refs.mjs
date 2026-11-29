@@ -292,10 +292,16 @@ function normalizeHexOrRgbToHex(rawColor = '') {
     return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`;
   }
   if (/^#[0-9a-f]{4}$/.test(s)) {
+    const alpha = parseInt(`${s[4]}${s[4]}`, 16) / 255;
+    if (!Number.isFinite(alpha) || alpha <= 0.05) return '';
     return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`;
   }
   if (/^#[0-9a-f]{6}$/.test(s)) return s;
-  if (/^#[0-9a-f]{8}$/.test(s)) return s.slice(0, 7);
+  if (/^#[0-9a-f]{8}$/.test(s)) {
+    const alpha = parseInt(s.slice(7, 9), 16) / 255;
+    if (!Number.isFinite(alpha) || alpha <= 0.05) return '';
+    return s.slice(0, 7);
+  }
 
   const rgbMatch = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/.exec(s);
   if (rgbMatch) {
@@ -381,9 +387,12 @@ export function extractDesignTokensFromHtmlAndCss(html = '', extraCss = '') {
   while ((im = inlineStyleRe.exec(headSlice)) !== null && styleChunks.length < 60) {
     styleChunks.push(im[1] || im[2] || '');
   }
-  if (extraCss) styleChunks.push(String(extraCss));
 
-  const cssText = styleChunks.join('\n').slice(0, MAX_CSS_SCAN_CHARS);
+  const extraCssStr = extraCss ? String(extraCss).slice(0, MAX_CSS_SCAN_CHARS) : '';
+  const extraReserved = extraCssStr ? Math.min(extraCssStr.length, Math.floor(MAX_CSS_SCAN_CHARS / 2)) : 0;
+  const inlineBudget = extraCssStr ? Math.max(0, MAX_CSS_SCAN_CHARS - extraReserved - 1) : MAX_CSS_SCAN_CHARS;
+  const inlineCssText = styleChunks.join('\n').slice(0, inlineBudget);
+  const cssText = extraCssStr ? `${inlineCssText}\n${extraCssStr}`.slice(0, MAX_CSS_SCAN_CHARS) : inlineCssText;
 
   // 1. Semantic CSS custom properties
   const cssVars = [];
@@ -691,7 +700,8 @@ export async function readResponseJsonLimited(res, maxBytes = 2 * 1024 * 1024, o
 export async function safeFetchWithRedirectGuard(rawUrl, rawOpts = {}) {
   const safeOpts = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
   const fetchImpl = safeOpts.fetchImpl !== undefined ? safeOpts.fetchImpl : globalThis.fetch;
-  const timeoutMs = Number(safeOpts.timeoutMs) > 0 ? Math.floor(Number(safeOpts.timeoutMs)) : 5000;
+  const rawTimeout = Number(safeOpts.timeoutMs);
+  const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? Math.min(60_000, Math.floor(rawTimeout)) : 5000;
   const accept = safeOpts.accept || '*/*';
   const maxRedirects = Number.isFinite(Number(safeOpts.maxRedirects)) ? Math.max(0, Math.floor(Number(safeOpts.maxRedirects))) : 3;
 
@@ -891,13 +901,14 @@ function sha1Key(str) {
   return crypto.createHash('sha1').update(String(str || '')).digest('hex').slice(0, 16);
 }
 
-function loadCachedReference(cacheDir, url, ttlMs) {
+function loadCachedReference(cacheDir, url, ttlMs, lang = 'en') {
   try {
-    const key = sha1Key(url);
+    if (ttlMs <= 0) return null;
+    const key = sha1Key(`${lang || 'en'}|${url}`);
     const metaPath = path.join(cacheDir, `${key}.json`);
     if (!fs.existsSync(metaPath)) return null;
     const data = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-    if (!data || !data.cachedAt || Date.now() - Number(data.cachedAt) > ttlMs) return null;
+    if (!data || !data.cachedAt || Date.now() - Number(data.cachedAt) >= ttlMs) return null;
     const imgPath = data.cachedImageFile ? path.join(cacheDir, data.cachedImageFile) : '';
     if (!imgPath || !fs.existsSync(imgPath)) return null;
     return { data, imgPath };
@@ -906,10 +917,10 @@ function loadCachedReference(cacheDir, url, ttlMs) {
   }
 }
 
-function saveCachedReference(cacheDir, url, card, localImagePath) {
+function saveCachedReference(cacheDir, url, card, localImagePath, lang = 'en') {
   try {
     fs.mkdirSync(cacheDir, { recursive: true });
-    const key = sha1Key(url);
+    const key = sha1Key(`${lang || 'en'}|${url}`);
     const ext = path.extname(localImagePath) || '.png';
     const cachedImageFile = `${key}${ext}`;
     fs.copyFileSync(localImagePath, path.join(cacheDir, cachedImageFile));
@@ -966,8 +977,10 @@ export async function fetchWebReferencesBatch(urls = [], rawOpts = {}) {
   const rawTtl = options.cacheTtlMs === undefined || options.cacheTtlMs === null ? NaN : Number(options.cacheTtlMs);
   const cacheTtlMs = Number.isFinite(rawTtl) && rawTtl >= 0 ? rawTtl : DEFAULT_CACHE_TTL_MS;
   const noCache = Boolean(options.noCache);
-  const limit = Math.max(1, Math.min(5, Number(options.limit || 3)));
-  const timeoutMs = Math.max(800, Number(options.timeoutMs || 4500));
+  const rawLimit = options.limit === undefined || options.limit === null || options.limit === '' ? 3 : Number(options.limit);
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(5, Math.floor(rawLimit))) : 3;
+  const rawTimeout = options.timeoutMs === undefined || options.timeoutMs === null || options.timeoutMs === '' ? 4500 : Number(options.timeoutMs);
+  const timeoutMs = Number.isFinite(rawTimeout) ? Math.max(800, Math.min(60_000, Math.floor(rawTimeout))) : 4500;
   const allowHeadlessFallback = options.allowHeadlessFallback !== false;
   const fastPng = Boolean(options.fastPng);
   const buildShowroom = Boolean(options.buildShowroom);
@@ -978,6 +991,7 @@ export async function fetchWebReferencesBatch(urls = [], rawOpts = {}) {
   fs.mkdirSync(artifactDir, { recursive: true });
 
   const uniqueInputUrls = Array.from(new Set((Array.isArray(urls) ? urls : []).map((u) => String(u || '').trim()).filter(Boolean)));
+  const seenCanonicalUrls = new Set();
   const cards = [];
   const skipped = [];
   let cacheHits = 0;
@@ -990,11 +1004,13 @@ export async function fetchWebReferencesBatch(urls = [], rawOpts = {}) {
       skipped.push({ url: rawUrl, reason: valid.reason || 'invalid_url' });
       continue;
     }
+    if (seenCanonicalUrls.has(valid.url)) continue;
+    seenCanonicalUrls.add(valid.url);
 
     const idx = cards.length + 1;
 
     if (!noCache) {
-      const cached = loadCachedReference(cacheDir, valid.url, cacheTtlMs);
+      const cached = loadCachedReference(cacheDir, valid.url, cacheTtlMs, batchLang);
       if (cached) {
         const ext = path.extname(cached.imgPath) || '.png';
         const outImgPath = path.join(artifactDir, `ref-${idx}${ext}`);
@@ -1108,12 +1124,16 @@ export async function fetchWebReferencesBatch(urls = [], rawOpts = {}) {
       }
     }
 
-    const candidateImgUrl =
-      resolveAbsoluteCandidateUrl(platformHint.directImageUrl || oembedImage, pageFetch.finalUrl) ||
-      resolveAbsoluteCandidateUrl(extracted.meta.ogImage, pageFetch.finalUrl);
+    const candidateImgUrls = Array.from(
+      new Set(
+        [platformHint.directImageUrl, oembedImage, extracted.meta.ogImage]
+          .map((u) => resolveAbsoluteCandidateUrl(u, pageFetch.finalUrl))
+          .filter(Boolean)
+      )
+    );
 
     let savedImgPath = '';
-    if (candidateImgUrl) {
+    for (const candidateImgUrl of candidateImgUrls) {
       const imgFetch = await safeFetchWithRedirectGuard(candidateImgUrl, {
         fetchImpl,
         timeoutMs,
@@ -1129,6 +1149,7 @@ export async function fetchWebReferencesBatch(urls = [], rawOpts = {}) {
           if (ext) {
             savedImgPath = path.join(artifactDir, `ref-${idx}${ext}`);
             fs.writeFileSync(savedImgPath, imgBuf);
+            break;
           }
         } else {
           await imgFetch.res?.body?.cancel?.().catch(() => {});
@@ -1193,7 +1214,7 @@ export async function fetchWebReferencesBatch(urls = [], rawOpts = {}) {
     };
 
     if (!noCache) {
-      saveCachedReference(cacheDir, valid.url, card, savedImgPath);
+      saveCachedReference(cacheDir, valid.url, card, savedImgPath, batchLang);
     }
     cards.push(card);
   }

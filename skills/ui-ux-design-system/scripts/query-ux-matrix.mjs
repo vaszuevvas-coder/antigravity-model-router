@@ -52,8 +52,9 @@ function expandBilingualUxQuery(rawText = '') {
   const extra = new Set();
   const lex = expandRuQueryToEnTerms(base, { maxTerms: 24 });
   for (const term of lex.enTerms || []) extra.add(term.toLowerCase());
+  const normBase = base.toLowerCase().replace(/ё/g, 'е');
   for (const [rx, terms] of RU_UX_DOMAIN_SUPPLEMENTS) {
-    if (rx.test(base)) {
+    if (rx.test(normBase)) {
       for (const t of terms) extra.add(t.toLowerCase());
     }
   }
@@ -97,8 +98,24 @@ function matchStackGuidelines(stacks = [], rawStack = '', limit = 3) {
   return stacks.filter((s) => targetStacks.has(String(s?.stack || '').toLowerCase())).slice(0, limit);
 }
 
+function collectValueStrings(val, out = []) {
+  if (val === null || val === undefined) return out;
+  if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
+    out.push(String(val));
+    return out;
+  }
+  if (Array.isArray(val)) {
+    for (const el of val) collectValueStrings(el, out);
+    return out;
+  }
+  if (typeof val === 'object') {
+    for (const v of Object.values(val)) collectValueStrings(v, out);
+  }
+  return out;
+}
+
 function scoreItem(item, tokens, queryLower) {
-  const hay = JSON.stringify(item).toLowerCase();
+  const hay = collectValueStrings(item).join(' ').toLowerCase();
   let score = 0;
   if (queryLower && hay.includes(queryLower)) score += 6;
   for (const tok of tokens) {
@@ -179,18 +196,19 @@ export function queryUxMatrix(opts = {}) {
   const history = readDealHistory(historyPath);
   const queryText = [domain, stack].filter(Boolean).join(' ').trim();
   const { expandedText, extraTokens } = expandBilingualUxQuery(queryText);
-  const queryLower = expandedText.toLowerCase();
+  const expandedLower = expandedText.toLowerCase();
+  const phraseLower = String(domain || '').trim().toLowerCase().replace(/ё/g, 'е');
   const tokens = Array.from(new Set([...tokenize(expandedText), ...extraTokens]));
   const safeLimit = Math.max(1, Math.min(10, Number(limit) || 3));
 
   const normMode = String(mode || '').trim().toLowerCase();
   const surfaceKey = matrix.surfaceModes && Object.hasOwn(matrix.surfaceModes, normMode)
     ? normMode
-    : (/landing|marketing|hero|store|shop|persuade/i.test(queryLower)
+    : (/landing|marketing|hero|store|shop|persuade/i.test(expandedLower)
         ? 'persuade'
-        : /docs|article|blog|guide|manual|read/i.test(queryLower)
+        : /docs|article|blog|guide|manual|read/i.test(expandedLower)
           ? 'read'
-          : /portfolio|gallery|showcase|3d|webgl|experience/i.test(queryLower)
+          : /portfolio|gallery|showcase|3d|webgl|experience/i.test(expandedLower)
             ? 'experience'
             : 'operate');
 
@@ -205,7 +223,7 @@ export function queryUxMatrix(opts = {}) {
   const palettes = pickTop(
     matrix.palettes,
     tokens,
-    queryLower,
+    phraseLower,
     safeLimit,
     history.palettes,
     (p) => p?.productType || p?.primary || ''
@@ -213,7 +231,7 @@ export function queryUxMatrix(opts = {}) {
   const typography = pickTop(
     matrix.typography,
     tokens,
-    queryLower,
+    phraseLower,
     safeLimit,
     history.typography,
     (t) => t?.name || t?.heading || ''
@@ -229,13 +247,13 @@ export function queryUxMatrix(opts = {}) {
     surfaceModeKey: surfaceKey,
     surfaceMode,
     tasteDials: surfaceMode.recommendedDials,
-    reasoning: pickTop(matrix.reasoning, tokens, queryLower, safeLimit),
+    reasoning: pickTop(matrix.reasoning, tokens, phraseLower, safeLimit),
     palettes,
     typography,
-    uxGuidelines: pickTop(matrix.uxGuidelines, tokens, queryLower, Math.max(3, safeLimit)),
+    uxGuidelines: pickTop(matrix.uxGuidelines, tokens, phraseLower, Math.max(3, safeLimit)),
     stackGuidelines,
-    motion: pickTop(matrix.motion, tokens, queryLower, 2),
-    charts: includeCharts ? pickTop(matrix.charts, tokens, queryLower, safeLimit) : [],
+    motion: pickTop(matrix.motion, tokens, phraseLower, 2),
+    charts: includeCharts ? pickTop(matrix.charts, tokens, phraseLower, safeLimit) : [],
   };
 }
 
@@ -277,7 +295,7 @@ export function formatUxBrief(res = {}) {
 }
 
 export function initDesignMd(targetDir = process.cwd(), rawOpts = {}) {
-  const { domain = 'App UI', mode = 'operate', overwrite = false } =
+  const { domain = 'App UI', mode = '', stack = '', historyPath = '', overwrite = false } =
     rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
   const cleanDir =
     typeof targetDir === 'string' && targetDir.trim().length > 0 && !targetDir.includes('\0')
@@ -291,7 +309,7 @@ export function initDesignMd(targetDir = process.cwd(), rawOpts = {}) {
   const tpl = fs.existsSync(TEMPLATE_PATH)
     ? fs.readFileSync(TEMPLATE_PATH, 'utf8')
     : '# DESIGN.md\n\n- Surface Mode: {{SURFACE_MODE}}\n- Taste Dials: {{TASTE_DIALS}}\n';
-  const res = queryUxMatrix({ domain, mode });
+  const res = queryUxMatrix({ domain, mode, stack, historyPath });
   const p = res.palettes?.[0] || {};
   const t = res.typography?.[0] || {};
   const r = res.reasoning?.[0] || {};
@@ -356,7 +374,7 @@ if (isMain) {
     else if (!a.startsWith('-') && !domain) domain = a;
   }
   if (initDir) {
-    const initRes = initDesignMd(initDir, { domain: domain || 'App UI', mode: mode || 'operate', overwrite });
+    const initRes = initDesignMd(initDir, { domain: domain || 'App UI', mode, stack, historyPath, overwrite });
     console.log(JSON.stringify(initRes, null, 2));
     process.exit(initRes.ok ? 0 : 1);
   }

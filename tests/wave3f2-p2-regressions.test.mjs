@@ -23,6 +23,26 @@ import {
   initSkillEvalsTemplate,
   validateEvalsSchema,
 } from '../skills/skill-architect/scripts/eval-skill-benchmark.mjs';
+import {
+  auditUiContent,
+  auditUiViewports,
+  formatUiAuditReport,
+} from '../skills/ui-ux-design-system/scripts/audit-ui.mjs';
+import {
+  extractDesignTokensFromHtmlAndCss,
+  fetchWebReferencesBatch,
+  safeFetchWithRedirectGuard,
+} from '../skills/ui-ux-design-system/scripts/fetch-web-refs.mjs';
+import {
+  initDesignMd,
+  queryUxMatrix,
+} from '../skills/ui-ux-design-system/scripts/query-ux-matrix.mjs';
+import { generateShowroomVisualPreviews } from '../skills/ui-ux-design-system/scripts/build-showroom.mjs';
+import { extractDesignTokensFromWorkspace } from '../skills/ui-ux-design-system/scripts/extract-design-md.mjs';
+import {
+  buildOpenverseSearchUrl,
+  searchOpenMedia,
+} from '../skills/ui-ux-design-system/scripts/fetch-open-media.mjs';
 
 const execFileAsync = promisify(execFile);
 const tempDirs = [];
@@ -270,3 +290,225 @@ test('AUD-171,173..176 & AUD-408..410: skill-architect quarantine, BOM evals, ne
   assert.equal(agg.ok, true);
   assert.equal(agg.cases[0].with_skill.pass_rate, 0.5);
 });
+
+test('AUD-310..313: audit-ui handles JSX => clickable tags, subsequent non-semantic elements, and --viewports on https:// URL', async () => {
+  // AUD-312: JSX arrow handler with role="button" tabIndex={0} is valid; later non-semantic div still flagged
+  const jsxValid = '<div onClick={() => doClick()} role="button" tabIndex={0}>OK</div>';
+  assert.ok(!auditUiContent(jsxValid, 'Ok.jsx').findings.some((f) => f.ruleId === 'clickable-non-semantic'));
+
+  const jsxMixed = [
+    '<div role="button" tabIndex={0} onClick={() => a()}>First</div>',
+    '<div onClick={() => b()}>Second</div>',
+  ].join('\n');
+  const mixedRes = auditUiContent(jsxMixed, 'Mixed.jsx');
+  const clickFinding = mixedRes.findings.find((f) => f.ruleId === 'clickable-non-semantic');
+  assert.ok(clickFinding);
+  assert.equal(clickFinding.line, 2);
+
+  // AUD-313: CLI --viewports with http(s):// skips path_not_found
+  const auditScript = path.resolve('skills/ui-ux-design-system/scripts/audit-ui.mjs');
+  const { stdout } = await execFileAsync(process.execPath, [auditScript, 'https://example.com', '--viewports', '--json']);
+  const rep = JSON.parse(stdout);
+  assert.equal(rep.error, undefined);
+  assert.ok(rep.viewports);
+
+  // AUD-310 & AUD-311: formatUiAuditReport renders viewport error and sendCdpCommand try/catch present
+  const formatted = formatUiAuditReport({
+    ok: false,
+    filesScanned: 0,
+    averageScore: 20,
+    findings: [],
+    viewports: {
+      skipped: false,
+      ok: false,
+      results: [{ width: 390, overflowPx: 0, brokenImages: 0, emptySections: 0, ok: false, error: 'csp_blocked' }],
+    },
+  });
+  assert.match(formatted, /error=csp_blocked/);
+  const src = fs.readFileSync(auditScript, 'utf8');
+  assert.match(src, /try\s*\{\s*ws\.send\(/);
+  assert.equal(typeof auditUiViewports, 'function');
+});
+
+test('AUD-416..418 & AUD-420: fetch-web-refs lang cache, ttl=0, image fallback chain, canonical dedup, limit/timeout clamping, extraCss & alpha hex', async () => {
+  // AUD-420: transparent 4/8-digit hex rejected, extraCss not truncated by huge <style>
+  const hugeInline = 'a { color: #112233; }\n' + '/* ' + 'x'.repeat(350_000) + ' */';
+  const html = `<html><head><style>${hugeInline}</style></head><body><div style="color:#0000;background:#00000000"></div></body></html>`;
+  const tokens = extractDesignTokensFromHtmlAndCss(html, ':root { --brand-accent: #e11d48; } body { color: #e11d48; }');
+  assert.ok(!tokens.tokens.palette.includes('#000000'));
+  assert.ok(tokens.tokens.palette.includes('#e11d48'));
+
+  // AUD-416, 417, 418: language-scoped cache, ttl=0, fallback from 404 directImageUrl to og:image, canonical dedup & finite clamping
+  const validPng = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,
+  ]);
+  let imgHits = 0;
+  const fakeFetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/api/oembed')) {
+      return { ok: false, status: 404, body: { cancel: async () => {} } };
+    }
+    if (u.includes('/image/large.png')) {
+      return { ok: false, status: 404, body: { cancel: async () => {} } };
+    }
+    if (u.includes('/og.png')) {
+      imgHits++;
+      return {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => validPng.buffer.slice(validPng.byteOffset, validPng.byteOffset + validPng.byteLength),
+      };
+    }
+    const htmlStr = '<html><head><title>Pen Demo</title><meta property="og:image" content="https://codepen.io/og.png"></head><body></body></html>';
+    const htmlBuf = Buffer.from(htmlStr, 'utf8');
+    return {
+      ok: true,
+      status: 200,
+      arrayBuffer: async () => htmlBuf.buffer.slice(htmlBuf.byteOffset, htmlBuf.byteOffset + htmlBuf.byteLength),
+      text: async () => htmlStr,
+    };
+  };
+
+  const outArt = mkTmp('w3f2-refs-art-');
+  const cacheDir = mkTmp('w3f2-refs-cache-');
+  const ruBatch = await fetchWebReferencesBatch(
+    ['https://codepen.io/user/pen/abc', 'HTTPS://CODEPEN.IO/user/pen/abc'],
+    { artifactDir: outArt, cacheDir, lang: 'ru', limit: 2.5, timeoutMs: Infinity, fastPng: true, fetchImpl: fakeFetch }
+  );
+  assert.equal(ruBatch.count, 1);
+  assert.equal(imgHits, 1);
+  assert.match(ruBatch.markdownPreview, /Источник/);
+
+  const rootDedup = await fetchWebReferencesBatch(
+    ['https://example.com', 'https://example.com/', 'HTTPS://EXAMPLE.COM'],
+    { artifactDir: outArt, cacheDir, noCache: true, fastPng: true, fetchImpl: fakeFetch }
+  );
+  assert.equal(rootDedup.count, 1);
+
+  // Different lang must NOT get cached Russian notes/markdown cache hit
+  const enBatch = await fetchWebReferencesBatch(
+    ['https://codepen.io/user/pen/abc'],
+    { artifactDir: outArt, cacheDir, lang: 'en', fastPng: true, fetchImpl: fakeFetch }
+  );
+  assert.equal(enBatch.cacheHits, 0);
+  assert.match(enBatch.markdownPreview, /Source/);
+
+  // ttlMs: 0 invalidates immediately
+  const ttlZero = await fetchWebReferencesBatch(
+    ['https://codepen.io/user/pen/abc'],
+    { artifactDir: outArt, cacheDir, lang: 'en', cacheTtlMs: 0, fetchImpl: fakeFetch }
+  );
+  assert.equal(ttlZero.cacheHits, 0);
+
+  // Infinity timeoutMs clamped safely in safeFetchWithRedirectGuard
+  const fastGuard = await safeFetchWithRedirectGuard('https://codepen.io/user/pen/abc', {
+    timeoutMs: Infinity,
+    fetchImpl: async () => ({ ok: true, status: 200 }),
+  });
+  fastGuard.clearDeadline?.();
+  assert.equal(fastGuard.ok, true);
+});
+
+test('AUD-422..424, AUD-194..195, AUD-411..412, AUD-468..469: matrix scoring/init, showroom badges/CLI, extract-design-md vars/exit, open-media errors/clamps', async () => {
+  // AUD-422 & AUD-424: Russian query "цвет" does not match keys blindly; "кошелёк" normalizes ё->е; domain phrase keeps +6 bonus
+  const uxWallet = queryUxMatrix({ domain: 'кошелёк', stack: 'react' });
+  assert.ok(uxWallet.expandedTerms.includes('fintech'));
+
+  const uxColor = queryUxMatrix({ domain: 'цвет' });
+  assert.ok(uxColor.palettes.length > 0);
+
+  // AUD-423: initDesignMd & CLI --init-design-md infer persuade for landing page without forcing operate
+  const mdDir = mkTmp('w3f2-md-');
+  const initRes = initDesignMd(mdDir, { domain: 'Marketing Landing Page' });
+  assert.equal(initRes.ok, true);
+  assert.equal(initRes.surfaceMode, 'persuade');
+
+  const uxScript = path.resolve('skills/ui-ux-design-system/scripts/query-ux-matrix.mjs');
+  const mdCliDir = mkTmp('w3f2-mdcli-');
+  const histPath = path.join(mdCliDir, 'hist.json');
+  await execFileAsync(process.execPath, [uxScript, 'Marketing Landing Page', '--init-design-md', mdCliDir, '--history', histPath, '--stack', 'react']);
+  assert.ok(fs.existsSync(histPath));
+  assert.match(fs.readFileSync(path.join(mdCliDir, 'DESIGN.md'), 'utf8'), /Persuade/i);
+
+  // AUD-194: colliding showroom variant badges do not overwrite PNGs
+  const showDir = mkTmp('w3f2-show-');
+  const prevRes = generateShowroomVisualPreviews(
+    {
+      title: 'Collision Test',
+      variants: [
+        { id: 'Вариант 1', label: 'First' },
+        { id: '1', label: 'Second' },
+      ],
+    },
+    showDir,
+    { fastPng: true }
+  );
+  assert.equal(prevRes.ok, true);
+  assert.equal(prevRes.screenshots.length, 2);
+  assert.notEqual(prevRes.screenshots[0], prevRes.screenshots[1]);
+
+  // AUD-195: build-showroom CLI can overwrite existing preview.html on 2nd run and rejects null JSON spec
+  const showScript = path.resolve('skills/ui-ux-design-system/scripts/build-showroom.mjs');
+  const outHtml = path.join(showDir, 'preview.html');
+  await execFileAsync(process.execPath, [showScript, outHtml, '--demo', '--fast-png']);
+  await execFileAsync(process.execPath, [showScript, outHtml, '--demo', '--fast-png']);
+  const nullSpec = path.join(showDir, 'null-spec.json');
+  fs.writeFileSync(nullSpec, 'null\n', 'utf8');
+  await assert.rejects(
+    () => execFileAsync(process.execPath, [showScript, nullSpec, '--fast-png']),
+    (err) => err.code === 1
+  );
+
+  // AUD-411 & AUD-412: extract-design-md searches beyond 40 vars and exits 1 in --json on failure
+  const cssDir = mkTmp('w3f2-css-');
+  const vars45 = Array.from({ length: 42 }, (_, i) => `--sp-${i}: ${i}px;`).join('\n');
+  fs.writeFileSync(path.join(cssDir, 'tokens.css'), `:root {\n${vars45}\n--bg-canvas: #f5efe6;\n--accent-primary: #c2410c;\n}\n`, 'utf8');
+  const extractedCss = extractDesignTokensFromWorkspace(cssDir);
+  assert.equal(extractedCss.summary.bgCanvas, '#f5efe6');
+  assert.equal(extractedCss.summary.accentPrimary, '#c2410c');
+
+  const extractScript = path.resolve('skills/ui-ux-design-system/scripts/extract-design-md.mjs');
+  await assert.rejects(
+    () => execFileAsync(process.execPath, [extractScript, path.join(cssDir, 'missing-dir'), '--json']),
+    (err) => err.code === 1
+  );
+
+  // AUD-468 & AUD-469: fetch-open-media clamps 0/float/timeout, surfaces errors, skips CREDITS.md & returns ok:false if all downloads fail
+  const zeroUrl = buildOpenverseSearchUrl({ query: 'sky', pageSize: 0 });
+  const floatUrl = buildOpenverseSearchUrl({ query: 'sky', pageSize: 3.5 });
+  assert.match(zeroUrl, /page_size=1\b/);
+  assert.match(floatUrl, /page_size=3\b/);
+
+  const failMedia = await searchOpenMedia({
+    query: 'sky',
+    limit: 0,
+    timeoutMs: 0,
+    fetchImpl: async () => ({ ok: false, status: 429, body: { cancel: async () => {} } }),
+  });
+  assert.equal(failMedia.ok, false);
+  assert.match(failMedia.error || '', /429/);
+
+  const dlFailDir = mkTmp('w3f2-dlfail-');
+  const dlFailRes = await searchOpenMedia({
+    query: 'sky',
+    download: true,
+    outDir: dlFailDir,
+    fetchImpl: async (u) => {
+      if (String(u).includes('api.openverse.org')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ results: [{ id: '1', title: 'Sky', creator: 'A', license: 'cc0', url: 'https://example.com/sky.png' }] }),
+        };
+      }
+      return { ok: false, status: 404, body: { cancel: async () => {} } };
+    },
+  });
+  assert.equal(dlFailRes.ok, false);
+  assert.equal(dlFailRes.error, 'all_downloads_failed');
+  assert.equal(fs.existsSync(path.join(dlFailDir, 'CREDITS.md')), false);
+});
+

@@ -37,6 +37,13 @@ function slugifyFilePart(raw = '', fallback = 'media') {
  * @param {{ query: string, mediaType?: 'images'|'audio', license?: string, pageSize?: number, aspectRatio?: string }} [opts={}]
  * @returns {string}
  */
+function clampInt(raw, min, max, fallback) {
+  if (raw === undefined || raw === null || raw === '' || typeof raw === 'boolean') return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(n)));
+}
+
 export function buildOpenverseSearchUrl(opts = {}) {
   const safe = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const {
@@ -50,7 +57,7 @@ export function buildOpenverseSearchUrl(opts = {}) {
   const endpoint = mediaType === 'audio' ? 'audio' : 'images';
   const params = new URLSearchParams();
   params.set('q', cleanQuery);
-  params.set('page_size', String(Math.max(1, Math.min(20, Number(pageSize) || 10))));
+  params.set('page_size', String(clampInt(pageSize, 1, 20, 10)));
   if (license) params.set('license', String(license).trim());
   if (endpoint === 'images' && aspectRatio) params.set('aspect_ratio', String(aspectRatio).trim());
   return `https://api.openverse.org/v1/${endpoint}/?${params.toString()}`;
@@ -178,8 +185,11 @@ async function fetchWikimediaFallbackImages({ query, limit = 6, license = '', fe
   const apiUrl = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(query)}&gsrlimit=${Math.max(1, Math.min(12, limit))}&prop=imageinfo&iiprop=url|size|mime|extmetadata&format=json`;
   const guard = await safeFetchWithRedirectGuard(apiUrl, { fetchImpl, timeoutMs, accept: 'application/json' });
   if (!guard.ok || !guard.res?.ok) {
+    const errReason = !guard.ok
+      ? (guard.reason || 'wikimedia_fetch_failed')
+      : `wikimedia_http_${guard.status || guard.res?.status || 'error'}`;
     await releaseGuard(guard);
-    return [];
+    return { items: [], error: errReason };
   }
   let data;
   try {
@@ -219,7 +229,7 @@ async function fetchWikimediaFallbackImages({ query, limit = 6, license = '', fe
       attributionLine: `${title} by ${creator} (${itemLicense}, via Wikimedia Commons)`,
     });
   }
-  return out;
+  return { items: out, error: '' };
 }
 
 /**
@@ -239,7 +249,8 @@ export async function searchOpenMedia(opts = {}) {
     timeoutMs = 8000,
   } = safe;
   const cleanQuery = String(query || '').trim();
-  const safeLimit = Math.max(1, Math.min(20, Math.floor(Number(limit) || 6)));
+  const safeLimit = clampInt(limit, 1, 20, 6);
+  const safeTimeoutMs = clampInt(timeoutMs, 500, 60_000, 8000);
   if (!cleanQuery) {
     return { ok: false, error: 'empty_query', source: 'none', query: cleanQuery, items: [], downloadedFiles: [], footerLine: '', creditsMarkdown: '' };
   }
@@ -250,33 +261,48 @@ export async function searchOpenMedia(opts = {}) {
   const searchUrl = buildOpenverseSearchUrl({ query: cleanQuery, mediaType, license, pageSize: safeLimit, aspectRatio });
   let items = [];
   let source = 'openverse';
+  const providerErrors = [];
 
   try {
     const guard = await safeFetchWithRedirectGuard(searchUrl, {
       fetchImpl,
-      timeoutMs,
+      timeoutMs: safeTimeoutMs,
       accept: 'application/json',
     });
     try {
       if (guard.ok && guard.res?.ok) {
         const json = await readResponseJsonLimited(guard.res, MAX_API_JSON_BYTES, {
-          timeoutMs: guard.remainingTimeoutMs || timeoutMs,
+          timeoutMs: guard.remainingTimeoutMs || safeTimeoutMs,
           signal: guard.signal,
         });
         items = normalizeOpenverseResults(json, mediaType).slice(0, safeLimit);
       } else {
+        providerErrors.push(
+          !guard.ok
+            ? (guard.reason || 'openverse_fetch_failed')
+            : `openverse_http_${guard.status || guard.res?.status || 'error'}`
+        );
         await guard.res?.body?.cancel?.().catch(() => {});
       }
     } finally {
       guard.clearDeadline?.();
     }
-  } catch {}
+  } catch (err) {
+    providerErrors.push(err?.message || 'openverse_error');
+  }
 
   if (items.length === 0 && mediaType !== 'audio') {
     try {
-      items = await fetchWikimediaFallbackImages({ query: cleanQuery, limit: safeLimit, license, fetchImpl, timeoutMs });
-      if (items.length > 0) source = 'wikimedia_commons';
-    } catch {}
+      const wikiRes = await fetchWikimediaFallbackImages({ query: cleanQuery, limit: safeLimit, license, fetchImpl, timeoutMs: safeTimeoutMs });
+      if (wikiRes.items.length > 0) {
+        items = wikiRes.items;
+        source = 'wikimedia_commons';
+      } else if (wikiRes.error) {
+        providerErrors.push(wikiRes.error);
+      }
+    } catch (err) {
+      providerErrors.push(err?.message || 'wikimedia_error');
+    }
   }
 
   const downloadedFiles = [];
@@ -287,7 +313,7 @@ export async function searchOpenMedia(opts = {}) {
       const item = items[i];
       let assetGuard = null;
       try {
-        assetGuard = await safeFetchWithRedirectGuard(item.url, { fetchImpl, timeoutMs });
+        assetGuard = await safeFetchWithRedirectGuard(item.url, { fetchImpl, timeoutMs: safeTimeoutMs });
         if (!assetGuard.ok || !assetGuard.res?.ok) {
           await releaseGuard(assetGuard);
           continue;
@@ -299,7 +325,7 @@ export async function searchOpenMedia(opts = {}) {
           continue;
         }
         const buf = await readResponseBufferLimited(assetGuard.res, MAX_MEDIA_BYTES + 1, {
-          timeoutMs: assetGuard.remainingTimeoutMs || timeoutMs,
+          timeoutMs: assetGuard.remainingTimeoutMs || safeTimeoutMs,
           signal: assetGuard.signal,
         });
         if (buf.length === 0 || buf.length > MAX_MEDIA_BYTES) continue;
@@ -316,13 +342,21 @@ export async function searchOpenMedia(opts = {}) {
     }
   }
 
-  const credits = formatCreditsFooterLine(items);
-  if (download && outDir && credits.creditsMarkdown) {
+  const creditItems = download && outDir ? items.filter((x) => x.localPath) : items;
+  const credits = formatCreditsFooterLine(creditItems);
+  if (download && outDir && downloadedFiles.length > 0 && credits.creditsMarkdown) {
     fs.writeFileSync(path.join(path.resolve(outDir), 'CREDITS.md'), credits.creditsMarkdown, 'utf8');
   }
 
+  const downloadFailedAll = Boolean(download && outDir && items.length > 0 && downloadedFiles.length === 0);
+  const ok = items.length > 0 && !downloadFailedAll;
+  const error = downloadFailedAll
+    ? 'all_downloads_failed'
+    : (items.length === 0 && providerErrors.length > 0 ? providerErrors.join('; ') : '');
+
   return {
-    ok: items.length > 0,
+    ok,
+    ...(error ? { error } : {}),
     source,
     query: cleanQuery,
     mediaType: mediaType === 'audio' ? 'audio' : 'images',
@@ -357,7 +391,10 @@ if (isMain) {
     if (a === '--query' && i + 1 < args.length && !args[i + 1].startsWith('-')) query = args[++i];
     else if (a === '--type' && i + 1 < args.length && !args[i + 1].startsWith('-')) mediaType = args[++i];
     else if (a === '--license' && i + 1 < args.length && !args[i + 1].startsWith('-')) license = args[++i];
-    else if (a === '--limit' && i + 1 < args.length && !args[i + 1].startsWith('-')) limit = Number(args[++i]) || 6;
+    else if (a === '--limit' && i + 1 < args.length && !args[i + 1].startsWith('-')) {
+      const parsedLimit = Number(args[++i]);
+      if (Number.isFinite(parsedLimit)) limit = parsedLimit;
+    }
     else if (a === '--aspect-ratio' && i + 1 < args.length && !args[i + 1].startsWith('-')) aspectRatio = args[++i];
     else if (a === '--out' && i + 1 < args.length && !args[i + 1].startsWith('-')) outDir = args[++i];
     else if (a === '--json') asJson = true;

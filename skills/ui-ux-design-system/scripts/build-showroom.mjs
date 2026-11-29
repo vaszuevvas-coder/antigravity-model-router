@@ -1301,10 +1301,18 @@ export function generateShowroomVisualPreviews(spec = {}, outputDir, options = {
   }
 
   const overviewPath = path.join(outputDir, 'showroom-overview.png');
+  const usedBadges = new Set();
   try {
     for (let i = 0; i < variants.length; i++) {
       const v = variants[i] && typeof variants[i] === 'object' ? variants[i] : {};
-      const badge = String(v.id || String.fromCharCode(65 + i)).replace(/[^a-zA-Z0-9_-]/g, '') || String(i + 1);
+      const baseBadge = String(v.id || String.fromCharCode(65 + i)).replace(/[^a-zA-Z0-9_-]/g, '') || String(i + 1);
+      let badge = baseBadge;
+      let suffix = i + 1;
+      while (usedBadges.has(badge.toLowerCase())) {
+        badge = `${baseBadge}-${suffix}`;
+        suffix++;
+      }
+      usedBadges.add(badge.toLowerCase());
       const pngPath = path.join(outputDir, `variant-${badge}.png`);
       let capturedByBrowser = false;
 
@@ -1487,28 +1495,52 @@ if (isMain) {
     }
   }
 
-  if (positional[0] && fs.existsSync(positional[0])) {
+  const p0 = positional[0] || '';
+  const p0Lower = p0.toLowerCase();
+  let p0IsFile = false;
+  if (p0) {
     try {
-      spec = JSON.parse(fs.readFileSync(positional[0], 'utf8').replace(/^\uFEFF/, ''));
+      p0IsFile = fs.existsSync(p0) && fs.statSync(p0).isFile();
+    } catch {}
+  }
+  const treatP0AsSpec = Boolean(p0 && (p0Lower.endsWith('.json') || (p0IsFile && !/\.html?$/i.test(p0Lower))));
+
+  if (treatP0AsSpec && p0IsFile) {
+    try {
+      const parsedSpec = JSON.parse(fs.readFileSync(p0, 'utf8').replace(/^\uFEFF/, ''));
+      if (!parsedSpec || typeof parsedSpec !== 'object' || Array.isArray(parsedSpec)) {
+        console.error(JSON.stringify({ ok: false, error: 'Invalid JSON spec: expected a JSON object' }));
+        process.exit(1);
+      }
+      spec = parsedSpec;
     } catch (e) {
       console.error(JSON.stringify({ ok: false, error: `Invalid JSON spec: ${e.message}` }));
       process.exit(1);
     }
     if (positional[1]) outPath = path.resolve(positional[1]);
-  } else if (positional[0] && /\.json$/i.test(positional[0])) {
-    console.error(JSON.stringify({ ok: false, error: `Spec file not found: ${path.resolve(positional[0])}` }));
+  } else if (treatP0AsSpec) {
+    console.error(JSON.stringify({ ok: false, error: `Spec file not found: ${path.resolve(p0)}` }));
     process.exit(1);
-  } else if (positional[0]) {
-    outPath = path.resolve(positional[0]);
+  } else if (p0) {
+    outPath = path.resolve(p0);
   }
 
   if (artifactDir) {
     outPath = path.join(artifactDir, path.basename(outPath));
   }
 
+  if (fs.existsSync(outPath) && fs.statSync(outPath).isDirectory()) {
+    console.error(JSON.stringify({ ok: false, error: `Output path is a directory: ${outPath}` }));
+    process.exit(1);
+  }
+
   const resolvedCliLang = normalizeLang(cliLang || spec.lang || readActiveUiLanguage(), 'en');
   const outDir = artifactDir || path.dirname(outPath);
   const res = generateShowroomHtml(spec, { lang: resolvedCliLang });
+  if (!res.ok) {
+    console.error(JSON.stringify({ ok: false, error: res.error || 'showroom_generation_failed' }));
+    process.exit(1);
+  }
   fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(outPath, res.html, 'utf8');
 
