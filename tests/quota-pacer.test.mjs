@@ -143,11 +143,16 @@ test('Must-have 4: Russian tier/thinking normalization & EN prefix audit volatil
       convoId: 'ru-1',
       tokens: 500,
       ts: nowMs - 5_000,
+      isSubagent: true,
       cacheDir: tmpDir,
     });
 
     const forecast = computeQuotaBurnForecast(null, { cacheDir: tmpDir, nowMs, subscriptionTier: 'pro' });
     assert.equal(forecast.turnsLast30m, 2);
+    assert.equal(forecast.turnsLast5h, 2);
+    assert.equal(forecast.subagentTurnsLast5h, 1);
+    assert.equal(forecast.subagentTurnsLast60m, 1);
+    assert.equal(forecast.userTurnsLast5h, 1);
     // hydrogen*xhigh (1.0*1.32) + orchestrator_carbon*low (1.75*0.78) = 1.32 + 1.365 = 2.685 -> 2.7
     assert.equal(forecast.weight5h, 2.7);
 

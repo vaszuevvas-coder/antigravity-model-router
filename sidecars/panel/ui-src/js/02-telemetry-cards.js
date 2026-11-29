@@ -201,19 +201,11 @@
     let _statsU3Lens = 'economy';
     let _hasActiveComboCooldowns = false;
 
-    function setStatsU3Lens(lens) {
-      const valid = lens === 'quota' ? 'quota' : 'economy';
-      _statsU3Lens = valid;
+    function setStatsU3Lens() {
+      _statsU3Lens = 'economy';
       const ecoPane = document.getElementById('statsU3EconomyPane');
-      const quotaPane = document.getElementById('roiQuotaBullet');
-      if (ecoPane) ecoPane.style.display = valid === 'economy' ? 'flex' : 'none';
-      if (quotaPane) quotaPane.style.display = valid === 'quota' ? 'flex' : 'none';
-      document.querySelectorAll('#statsU3LensGroup .stats-u3-lens-btn').forEach(function (btn) {
-        btn.classList.toggle('active', btn.getAttribute('data-lens') === valid);
-      });
-      if (valid === 'economy') {
-        renderRoiTimeline(_lastRoiTimeline, _lastQuotaPacerSnap, false);
-      }
+      if (ecoPane) ecoPane.style.display = 'flex';
+      renderRoiTimeline(_lastRoiTimeline, _lastQuotaPacerSnap, false);
     }
 
     function renderTelemetry(t) {
@@ -608,9 +600,9 @@
     function syncStatsSmartAlertVisibility(status, hasCooldowns) {
       const footerEl = document.getElementById('statsSmartAlertFooter');
       if (!footerEl) return;
-      const shouldShow = status === 'elevated' || status === 'critical' || Boolean(hasCooldowns);
+      const shouldShow = Boolean(hasCooldowns);
       footerEl.style.display = shouldShow ? 'flex' : 'none';
-      footerEl.classList.toggle('is-critical', status === 'critical');
+      footerEl.classList.remove('is-critical');
     }
 
     function renderQuotaBulletMeter(roiData, quotaPacer) {
@@ -618,188 +610,40 @@
       const qp = quotaPacer || _lastQuotaPacerSnap || {};
       const hasLiveQp = Boolean(qp && typeof qp === 'object' && Object.keys(qp).length > 0);
       const src = hasLiveQp ? qp : qb;
-      const pct = Math.max(0, Math.min(100, Math.round(Number(src.utilizationPct ?? qb.utilizationPct ?? 0))));
-      const rawProj = src.projectedPct ?? qb.projectedPct;
-      const proj = Number.isFinite(Number(rawProj))
-        ? Math.max(pct, Math.min(100, Math.round(Number(rawProj))))
-        : pct;
-      const status = src.status || qb.status || 'calm';
       const turns5h = Math.max(0, Math.round(Number(src.turnsLast5h ?? qb.turnsLast5h ?? src.turnsLast60m ?? qb.turnsLast60m ?? 0)));
       const turns60m = Math.max(0, Math.round(Number(src.turnsLast60m ?? qb.turnsLast60m ?? 0)));
-      const isUltra = (src.subscriptionTier || qb.subscriptionTier) === 'ultra';
-      const tierLabel = isUltra ? 'Ultra' : 'Pro';
-      const defaultHyd = isUltra ? 240 : 75;
-      const safeHyd = Math.max(0, Math.round(Number(src.safeTurnsRemaining ?? qb.safeTurnsRemaining ?? defaultHyd)));
-      const safeNeon = Math.max(0, Math.round(Number(src.neonTurnsRemaining ?? qb.neonTurnsRemaining ?? Math.floor(safeHyd / 2.2))));
-      const safeCarbon = Math.max(0, Math.round(Number(src.carbonTurnsRemaining ?? qb.carbonTurnsRemaining ?? Math.floor(safeHyd / 3.5))));
-      const rawRec = Number(src.nextRecoveryMinutes || qb.nextRecoveryMinutes || 0);
-      const nextRec = turns5h > 0 ? Math.max(1, Math.round(rawRec || 1)) : 0;
+      const sub5h = Math.max(0, Math.round(Number(src.subagentTurnsLast5h ?? qb.subagentTurnsLast5h ?? 0)));
+      const sub60m = Math.max(0, Math.round(Number(src.subagentTurnsLast60m ?? qb.subagentTurnsLast60m ?? 0)));
 
       const topQuotaGroup = document.getElementById('u3TopQuotaGroup');
       const statusEl = document.getElementById('roiQuotaStatusLabel');
       const valEl = document.getElementById('roiQuotaValueLabel');
       const topResEl = document.getElementById('u3TopReserveInline');
-      const topResetEl = document.getElementById('u3TopResetInline');
-      const tierEl = document.getElementById('roiQuotaTierPill');
-      const turnsEl = document.getElementById('roiQuotaTurnsVal');
-      const reserveHydEl = document.getElementById('roiQuotaReserveVal');
-      const reserveNeonEl = document.getElementById('roiQuotaReserveNeonVal');
-      const reserveCarbonEl = document.getElementById('roiQuotaReserveCarbonVal');
-      const resetEl = document.getElementById('roiQuotaResetVal');
-      const modelEl = document.getElementById('roiQuotaModelVal');
       const adviceEl = document.getElementById('roiQuotaAdviceText');
-      const comboInlineEl = document.getElementById('u3ComboSummaryInline');
-      const fillEl = document.getElementById('roiQuotaFill');
-      const markEl = document.getElementById('roiQuotaProjMark');
-
-      const tierBreakdown = (src.tierBreakdown && typeof src.tierBreakdown === 'object' && Object.keys(src.tierBreakdown).length > 0)
-        ? src.tierBreakdown
-        : (qb.tierBreakdown && typeof qb.tierBreakdown === 'object' ? qb.tierBreakdown : {});
-      const mixParts = Object.entries(tierBreakdown)
-        .filter((entry) => Number(entry[1] || 0) > 0)
-        .slice(0, 3)
-        .map((entry) => formatQuotaTierDisplay(entry[0]) + ' (' + entry[1] + ')');
-      const dominantTier = src.dominantTier || qb.dominantTier || 'hydrogen';
-      const mixSummary = mixParts.length > 0
-        ? mixParts.join(' · ')
-        : (turns5h === 0 ? L('Ожидание первого хода', 'Awaiting first turn') : formatQuotaTierDisplay(dominantTier));
-
-      const recTxt = isRu()
-        ? (src.recommendationRu || qb.recommendationRu || '')
-        : (src.recommendationEn || qb.recommendationEn || '');
-      const adviceStr = turns5h === 0
-        ? L('За последние 5 ч обращений не было — окно свободно.', 'No turns in the last 5h — window is clear.')
-        : (recTxt || L('Темп квоты в норме.', 'Quota burn rate is normal.'));
 
       const comboObj = (qp && qp.combo) || (src && src.combo) || null;
       const comboHuman = comboObj && comboObj.selected
         ? formatComboModelHuman(comboObj.selected)
         : 'Hydrogen';
 
-      if (statusEl) statusEl.textContent = L('Квота 5ч', 'Quota 5h');
+      if (statusEl) statusEl.textContent = L('Субагенты 5ч', '5h Subagents');
       if (valEl) {
-        valEl.textContent = pct + '%';
-        valEl.classList.toggle('is-elevated', status === 'elevated');
-        valEl.classList.toggle('is-critical', status === 'critical');
+        valEl.textContent = sub5h + L(' ход.', ' turns');
+        valEl.classList.remove('is-elevated', 'is-critical');
       }
-      if (topResEl) topResEl.textContent = '~' + safeHyd + ' Hyd / ~' + safeNeon + ' Neon';
-      if (topResetEl) {
-        topResetEl.textContent = turns5h === 0
-          ? L('сброс: свободно', 'reset: clear')
-          : (L('сброс ~', 'reset ~') + nextRec + L('м', 'm'));
-      }
+      if (topResEl) topResEl.textContent = L('всего: ', 'total: ') + turns5h;
       setStatsTooltip(
         topQuotaGroup,
         L(
-          'Локальное 5ч окно квоты (' + tierLabel + '): ' + turns5h + ' ходов за 5 ч (' + turns60m + ' за час). Состав: ' + mixSummary + '. Запас: ~' + safeHyd + ' Hydrogen / ~' + safeNeon + ' Neon / ~' + safeCarbon + ' Carbon. ' + adviceStr + ' · Страховка: ' + comboHuman + '.',
-          'Local 5h quota window (' + tierLabel + '): ' + turns5h + ' turns in 5h (' + turns60m + '/h). Mix: ' + mixSummary + '. Reserve: ~' + safeHyd + ' Hydrogen / ~' + safeNeon + ' Neon / ~' + safeCarbon + ' Carbon. ' + adviceStr + ' · Failover: ' + comboHuman + '.'
+          'Активность за 5 ч: ходов субагентов — ' + sub5h + ' (за 1 ч: ' + sub60m + '), всего ходов (главный чат + субагенты) — ' + turns5h + ' (за 1 ч: ' + turns60m + '). Страховка 429: ' + comboHuman + '.',
+          'Last 5h activity: subagent turns — ' + sub5h + ' (1h: ' + sub60m + '), total turns (main + subagents) — ' + turns5h + ' (1h: ' + turns60m + '). 429 Failover: ' + comboHuman + '.'
         )
       );
 
-      if (tierEl) tierEl.textContent = tierLabel;
-      if (turnsEl) {
-        turnsEl.textContent = L('Всего: ', 'Total: ') + turns5h + L(' · 1ч: ', ' · 1h: ') + turns60m;
-        setStatsTooltip(
-          turnsEl,
-          L('Реальные ходы пользователя за 5 часов (' + turns5h + ') и за последний час (' + turns60m + ').', 'Real user turns over 5h (' + turns5h + ') and last 1h (' + turns60m + ').')
-        );
+      if (adviceEl) {
+        adviceEl.textContent = L('Временные паузы моделей после 429', 'Model cooldowns active after 429');
       }
-      if (reserveHydEl) reserveHydEl.textContent = '~' + safeHyd + L(' ходов', ' turns');
-      if (reserveNeonEl) reserveNeonEl.textContent = '~' + safeNeon + L(' ходов', ' turns');
-      if (reserveCarbonEl) reserveCarbonEl.textContent = '~' + safeCarbon + L(' ходов', ' turns');
-
-      setStatsTooltip(
-        document.getElementById('u3ReserveHydCard'),
-        L('Безопасный запас ходов для лёгкой и быстрой модели Hydrogen (вес 1.0x).', 'Safe remaining turn budget for fast Hydrogen edits (1.0x weight).')
-      );
-      setStatsTooltip(
-        document.getElementById('u3ReserveNeonCard'),
-        L('Остаток бюджета в пересчёте на Neon (вес 2.2x; через Оркестратор 1.35x — ещё экономнее).', 'Remaining budget equivalent for Neon (2.2x weight; 1.35x via Orchestrator).')
-      );
-      setStatsTooltip(
-        document.getElementById('u3ReserveCarbonCard'),
-        L('Остаток бюджета для старшего архитектора Carbon (вес 3.5x; через Оркестратор 1.75x).', 'Remaining budget equivalent for flagship Carbon (3.5x weight; 1.75x via Orchestrator).')
-      );
-
-      if (resetEl) {
-        resetEl.textContent = turns5h === 0
-          ? L('свободно', 'clear')
-          : (L('сброс -4ч: ~', 'drop -4h: ~') + nextRec + L(' мин', 'm'));
-        setStatsTooltip(
-          resetEl,
-          turns5h === 0
-            ? L('Старых ходов в 5-часовом окне нет.', 'No aging turns inside the 5h window.')
-            : L('Самые ранние ходы выйдут из скользящего 5ч окна через ~' + nextRec + ' мин и освободят часть лимита.', 'Oldest turns roll off the 5h window in ~' + nextRec + ' min, restoring budget.')
-        );
-      }
-      if (modelEl) {
-        modelEl.textContent = mixSummary;
-        setStatsTooltip(modelEl, L('Распределение ходов по моделям за последние 5 часов.', 'Turn breakdown by model over the last 5 hours.'));
-      }
-      if (comboInlineEl) {
-        comboInlineEl.textContent = L('Страховка: ', 'Failover: ') + comboHuman;
-        setStatsTooltip(
-          comboInlineEl,
-          L('Резервная модель цепочки Combo Failover при ошибке 429 или перегрузке: ', 'Fallback model in Combo Failover chain on 429 or overload: ') + comboHuman
-        );
-      }
-
-      const hourlyBarsEl = document.getElementById('u3HourlyBars');
-      if (hourlyBarsEl) {
-        const slotLabels = [L('-4ч', '-4h'), L('-3ч', '-3h'), L('-2ч', '-2h'), L('-1ч', '-1h'), L('Сейчас', 'Now')];
-        const slots = Array.isArray(src.hourlySlots) && src.hourlySlots.length === 5
-          ? src.hourlySlots
-          : (Array.isArray(qb.hourlySlots) && qb.hourlySlots.length === 5
-              ? qb.hourlySlots
-              : Array.from({ length: 5 }, (_, idx) => ({ index: idx, turns: 0, loadPct: 0, tiers: {} })));
-        const cols = hourlyBarsEl.querySelectorAll('.stats-u3-hour-col');
-        for (let i = 0; i < cols.length; i++) {
-          const colEl = cols[i];
-          const sl = slots[i] || { turns: 0, loadPct: 0, tiers: {} };
-          const sTurns = Number(sl.turns || 0);
-          const sLoad = Number(sl.loadPct || 0);
-          const numEl = colEl.querySelector('.stats-u3-hour-num');
-          const barEl = colEl.querySelector('.stats-u3-hour-bar');
-          const lblEl = colEl.querySelector('.stats-u3-hour-lbl');
-          if (numEl) numEl.textContent = String(sTurns);
-          if (lblEl) lblEl.textContent = slotLabels[i] || '';
-          if (barEl) {
-            const hPx = sTurns > 0 ? Math.max(5, Math.round((Math.min(100, sLoad) / 100) * 40)) : 3;
-            barEl.style.height = hPx + 'px';
-            barEl.classList.toggle('is-calm', sTurns > 0 && sLoad < 45);
-            barEl.classList.toggle('is-elevated', sLoad >= 45 && sLoad < 80);
-            barEl.classList.toggle('is-critical', sLoad >= 80);
-          }
-          const slotTiers = sl.tiers && typeof sl.tiers === 'object'
-            ? Object.entries(sl.tiers).map((e) => formatQuotaTierDisplay(e[0]) + ': ' + e[1]).join(', ')
-            : '';
-          const releaseHint = i === 0 && sTurns > 0 && nextRec > 0
-            ? L(' · выйдет из окна через ~' + nextRec + ' мин', ' · drops off in ~' + nextRec + 'm')
-            : '';
-          setStatsTooltip(
-            colEl,
-            (slotLabels[i] || '') + ': ' + sTurns + L(' ходов', ' turns') +
-              (slotTiers ? ' (' + slotTiers + ')' : '') + releaseHint
-          );
-        }
-      }
-
-      if (adviceEl) adviceEl.textContent = adviceStr;
-      syncStatsSmartAlertVisibility(status, _hasActiveComboCooldowns);
-
-      if (fillEl) {
-        fillEl.style.width = pct + '%';
-        fillEl.classList.toggle('is-elevated', status === 'elevated');
-        fillEl.classList.toggle('is-critical', status === 'critical');
-      }
-      if (markEl) {
-        if (proj > pct && pct < 100) {
-          markEl.style.display = 'block';
-          markEl.style.left = Math.min(98, proj) + '%';
-        } else {
-          markEl.style.display = 'none';
-        }
-      }
+      syncStatsSmartAlertVisibility('calm', _hasActiveComboCooldowns);
     }
 
     function renderRoiTimeline(roiData, quotaPacer, animateTransition) {

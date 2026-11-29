@@ -901,42 +901,9 @@
         }
       }
       if (quotaPacer && typeof quotaPacer === 'object') {
-        const badge = document.getElementById('quotaPacerBadge');
-        if (badge) {
-          const st = quotaPacer.status || 'calm';
-          const pct = Number(quotaPacer.utilizationPct || 0);
-          const lbl = st === 'critical'
-            ? L('Критично', 'Critical')
-            : (st === 'elevated' ? L('Повышен', 'Elevated') : L('Спокойно', 'Calm'));
-          badge.textContent = lbl;
-          badge.className = 'swarm-pill ' + (st === 'critical' ? 'warn' : st === 'elevated' ? 'active' : 'idle');
-          const recTxt = pickText(quotaPacer, 'recommendationRu', 'recommendationEn', '');
-          const t5h = Number(quotaPacer.turnsLast5h ?? quotaPacer.turnsLast60m ?? 0);
-          const t60 = Number(quotaPacer.turnsLast60m || 0);
-          const comboHumanTop = quotaPacer.combo && quotaPacer.combo.selected && typeof formatComboModelHuman === 'function'
-            ? formatComboModelHuman(quotaPacer.combo.selected)
-            : 'Hydrogen';
-          const badgeTip = recTxt + L(' (5 ч: ' + t5h + ' ходов, 1 ч: ' + t60 + ' · Страховка: ' + comboHumanTop + ')', ' (5h: ' + t5h + ' turns, 1h: ' + t60 + ' · Failover: ' + comboHumanTop + ')');
-          setTooltipTitle(badge, badgeTip);
-          const topQuotaPill = document.getElementById('topQuotaAlertPill');
-          const showQuotaPill = st === 'critical' || st === 'elevated' || pct >= 75;
-          const quotaPillCls = 'top-alert-pill ' + ((st === 'critical' || pct >= 90) ? 'is-crit' : 'is-warn');
-          const quotaPillTxt = L('Квота · ', 'Quota · ') + pct + '%';
-          if (topQuotaPill) {
-            if (showQuotaPill) {
-              topQuotaPill.style.display = 'inline-flex';
-              topQuotaPill.className = quotaPillCls;
-              topQuotaPill.textContent = quotaPillTxt;
-              setTooltipTitle(topQuotaPill, badgeTip);
-            } else {
-              topQuotaPill.style.display = 'none';
-            }
-          }
-          const ecoDot = document.getElementById('fullTabEconomyDot');
-          if (ecoDot) {
-            ecoDot.style.display = showQuotaPill ? 'inline-block' : 'none';
-            ecoDot.className = 'full-tab-alert-dot' + ((st === 'critical' || pct >= 90) ? '' : ' is-warn');
-          }
+        const ecoDot = document.getElementById('fullTabEconomyDot');
+        if (ecoDot) {
+          ecoDot.style.display = 'none';
         }
         const comboTextEl = document.getElementById('comboFailoverText');
         const comboInlineEl = document.getElementById('u3ComboSummaryInline');
@@ -961,7 +928,7 @@
             _hasActiveComboCooldowns = pausedCnt > 0;
           }
           if (typeof syncStatsSmartAlertVisibility === 'function') {
-            syncStatsSmartAlertVisibility(quotaPacer.status || 'calm', pausedCnt > 0);
+            syncStatsSmartAlertVisibility('calm', pausedCnt > 0);
           }
         }
       }

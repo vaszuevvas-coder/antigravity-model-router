@@ -2180,11 +2180,16 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
     try {
       await loadDepsByNames(['quotaPacer']);
       if (isFirstStepOfTurn && quotaPacerMod?.recordQuotaTurnSample) {
+        const isSubagentTurn = Boolean(
+          swarmCtx?.role === 'swarm_worker' ||
+          (payload.transcriptPath && modelProfileMod?.isSubagentTranscriptFile?.(payload.transcriptPath))
+        );
         quotaPacerMod.recordQuotaTurnSample({
           tier: activeModelProfile?.tier || (activeModelProfile?.isOrchestrator ? 'orchestrator' : 'hydrogen'),
           thinkingLevel: activeModelProfile?.thinkingLevel || undefined,
           convoId,
           tokens: Math.round((userInput.length || 0) / 3),
+          isSubagent: isSubagentTurn,
         });
       }
       if (isFirstStepOfTurn && quotaPacerMod?.auditPrefixStability) {

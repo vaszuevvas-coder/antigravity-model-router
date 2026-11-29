@@ -3204,16 +3204,25 @@ test('11. Phase 1 UI Polish: Variant A tokens, scoped expert-spoiler, top quota/
     assert.ok(bugsLabel && bugsLabel.textContent.trim().length > 0, 'Guard Dock rail button must include .gd-rail-label');
     assert.ok(dom.doc.getElementById('gdFullBadge-bugs'), 'Guard Dock badge element must remain intact');
 
-    // Top Quota & Epoch alert pills toggle cleanly on critical/high vs calm thresholds
+    // Fake 5h quota alert pill & Critical badge are removed; real Epoch alert pill & 5h subagent counter work cleanly
     await vm.runInContext(`
-      renderWiretapAndQuota([], { status: 'critical', utilizationPct: 92, turnsLast30m: 12, recommendationRu: 'Переключитесь', recommendationEn: 'Switch' });
+      renderWiretapAndQuota([], { status: 'critical', utilizationPct: 92, turnsLast30m: 12, turnsLast5h: 25, subagentTurnsLast5h: 17, recommendationRu: 'Переключитесь', recommendationEn: 'Switch', combo: { selected: 'hydrogen', activeCooldowns: [] } });
+      renderRoiTimeline(null, { status: 'critical', utilizationPct: 92, turnsLast5h: 25, subagentTurnsLast5h: 17, turnsLast60m: 10, subagentTurnsLast60m: 7 }, false);
       renderCompaction({ epoch: 1, fillPercent: 78, thresholdTokens: 120000, lastPromptTokens: 93600 });
     `, dom.ctx);
     const quotaPill = dom.doc.getElementById('topQuotaAlertPill');
+    const ecoDot = dom.doc.getElementById('fullTabEconomyDot');
+    const alertFooter = dom.doc.getElementById('statsSmartAlertFooter');
+    const subValEl = dom.doc.getElementById('roiQuotaValueLabel');
+    const totalResEl = dom.doc.getElementById('u3TopReserveInline');
     const epochPill = dom.doc.getElementById('topEpochAlertPill');
     const wsCapsule = dom.doc.getElementById('wsSwitcherCapsule');
-    assert.equal(quotaPill.style.display, 'inline-flex');
-    assert.ok(quotaPill.classList.contains('is-crit'));
+    assert.equal(quotaPill, null, 'Fake topQuotaAlertPill must be absent');
+    assert.equal(ecoDot.style.display, 'none', 'Economy tab dot must not light up for fake 5h quota');
+    assert.equal(alertFooter.style.display, 'none', 'Alert footer must stay hidden when there are no real 429 cooldowns');
+    assert.equal(subValEl.textContent, '17 ход.');
+    assert.equal(subValEl.textContent.includes('%'), false, 'Subagent counter must not display percentages');
+    assert.equal(totalResEl.textContent, 'всего: 25');
     assert.equal(epochPill.style.display, 'inline-flex');
     assert.ok(epochPill.classList.contains('ws-epoch-seg'));
     assert.ok(epochPill.classList.contains('is-warn'));
@@ -3223,10 +3232,10 @@ test('11. Phase 1 UI Polish: Variant A tokens, scoped expert-spoiler, top quota/
     assert.equal(epochPill.closest('#wsSwitcherCapsule')?.id, 'wsSwitcherCapsule');
 
     await vm.runInContext(`
-      renderWiretapAndQuota([], { status: 'calm', utilizationPct: 12, turnsLast30m: 2, recommendationRu: 'OK', recommendationEn: 'OK' });
+      renderWiretapAndQuota([], { status: 'calm', utilizationPct: 12, turnsLast30m: 2, combo: { selected: 'hydrogen', activeCooldowns: [{ model: 'neon', until: Date.now() + 60000 }] } });
       renderCompaction({ epoch: 0, fillPercent: 18, thresholdTokens: 120000, lastPromptTokens: 21600 });
     `, dom.ctx);
-    assert.equal(quotaPill.style.display, 'none');
+    assert.equal(alertFooter.style.display, 'flex', 'Alert footer must appear when real 429 cooldowns are active');
     assert.equal(epochPill.style.display, 'none');
     assert.equal(wsCapsule.classList.contains('has-epoch'), false);
 

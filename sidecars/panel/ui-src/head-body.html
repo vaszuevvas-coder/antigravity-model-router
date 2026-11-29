@@ -98,9 +98,7 @@
                 <button type="button" class="ws-epoch-seg" id="topEpochAlertPill" data-action="jumpToPanelSection" data-arg="memoryContextCard" data-i18n-dynamic="1" style="display: none;" title="Заполнение контекста эпохи — нажмите, чтобы перейти к порогу сжатия"></button>
               </div>
             </div>
-            <div class="top-health-alerts-bar" id="topHealthAlertsBar">
-              <button type="button" class="top-alert-pill" id="topQuotaAlertPill" data-action="jumpToPanelSection" data-arg="swarmTelemetryCard" style="display: none;" title="Квота 5-часового окна — нажмите, чтобы перейти к статистике и страховке квоты"></button>
-            </div>
+            <div class="top-health-alerts-bar" id="topHealthAlertsBar"></div>
           </div>
           <div class="ag-progress-header-right">
             <div id="agRecentProjectsBar" style="display: flex; gap: 4px; flex-wrap: wrap;"></div>
@@ -259,7 +257,7 @@
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 4.5h10M3 8h10M3 11.5h10" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="5.5" cy="4.5" r="1.4" fill="currentColor"/><circle cx="10.5" cy="8" r="1.4" fill="currentColor"/><circle cx="6.5" cy="11.5" r="1.4" fill="currentColor"/></svg>
               <span>Поведение</span>
             </button>
-            <button type="button" class="full-rail-btn" id="fullTabBtn-economy" role="tab" aria-selected="false" data-full-tab="economy" data-action="setPanelFullTab" data-arg="economy" title="Статистика: экономия токенов по слоям, 5-часовое окно квоты и маршрут страховки">
+            <button type="button" class="full-rail-btn" id="fullTabBtn-economy" role="tab" aria-selected="false" data-full-tab="economy" data-action="setPanelFullTab" data-arg="economy" title="Статистика: реальная экономия токенов по слоям и счётчик ходов за 5 часов">
               <span class="full-tab-alert-dot" id="fullTabEconomyDot" style="display: none;" aria-hidden="true"></span>
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 12.5V8.5M6.5 12.5V5M10.5 12.5V7M14 12.5V3.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/></svg>
               <span>Статистика</span>
@@ -654,7 +652,7 @@
       <!-- 3. СТАТИСТИКА: ЕДИНЫЙ МОНОЛИТ (U3 · ДВОЙНОЙ ФОКУС) -->
       <section class="lg-card" id="swarmTelemetryCard" data-tab-panel="economy">
         <div class="lg-card-head">
-          <span class="lg-card-title" title="Показывает реальную экономию токенов локальными слоями расширения (RAM, CPU, GPU) и прозрачное 5-часовое окно квоты.">Экономия токенов и окно квоты</span>
+          <span class="lg-card-title" title="Показывает реальную экономию токенов локальными слоями расширения (RAM, CPU, GPU) и счётчик ходов за 5 часов без выдуманной квоты.">Экономия токенов</span>
         </div>
 
         <div class="stats-u3-monolith">
@@ -668,17 +666,10 @@
               </div>
               <span class="stats-u3-sep" aria-hidden="true">|</span>
               <div class="stats-u3-topgroup" id="u3TopQuotaGroup">
-                <span class="stats-u3-toplbl" id="roiQuotaStatusLabel">Квота 5ч</span>
-                <span class="stats-u3-toppct" id="roiQuotaValueLabel">0%</span>
-                <span class="swarm-pill idle" id="quotaPacerBadge">Спокойно</span>
-                <span class="stats-u3-topreserve" id="u3TopReserveInline">~75 Hyd / ~34 Neon</span>
-                <span class="stats-u3-topreset" id="u3TopResetInline">сброс: свободно</span>
+                <span class="stats-u3-toplbl" id="roiQuotaStatusLabel">Субагенты 5ч</span>
+                <span class="stats-u3-toppct" id="roiQuotaValueLabel">0 ход.</span>
+                <span class="stats-u3-topreserve" id="u3TopReserveInline">всего: 0</span>
               </div>
-            </div>
-
-            <div class="stats-u3-lens-seg" id="statsU3LensGroup" role="tablist" aria-label="Ракурс статистики">
-              <button type="button" class="stats-u3-lens-btn active" data-lens="economy" data-action="setStatsU3Lens" data-arg="economy">Экономия и слои</button>
-              <button type="button" class="stats-u3-lens-btn" data-lens="quota" data-action="setStatsU3Lens" data-arg="quota">Разбор квоты 5ч</button>
             </div>
           </div>
 
@@ -740,76 +731,9 @@
             </div>
           </div>
 
-          <!-- Ракурс 2: Разбор квоты 5ч (без title на родителе!) -->
-          <div class="stats-u3-pane stats-u3-quota-pane" id="roiQuotaBullet" style="display: none;">
-            <div class="stats-u3-reserves-grid">
-              <div class="stats-u3-reserve-card" id="u3ReserveHydCard">
-                <div class="stats-u3-reserve-k">Запас · Hydrogen (1.0x)</div>
-                <div class="stats-u3-reserve-v is-hyd" id="roiQuotaReserveVal">~75 ходов</div>
-              </div>
-              <div class="stats-u3-reserve-card" id="u3ReserveNeonCard">
-                <div class="stats-u3-reserve-k">Запас · Neon (2.2x)</div>
-                <div class="stats-u3-reserve-v is-neon" id="roiQuotaReserveNeonVal">~34 ходов</div>
-              </div>
-              <div class="stats-u3-reserve-card" id="u3ReserveCarbonCard">
-                <div class="stats-u3-reserve-k">Запас · Carbon (3.5x)</div>
-                <div class="stats-u3-reserve-v is-carbon" id="roiQuotaReserveCarbonVal">~21 ходов</div>
-              </div>
-            </div>
-
-            <div class="stats-u3-hourly-box">
-              <div class="stats-u3-hourly-head">
-                <span class="stats-u3-hourly-title">Почасовая нагрузка окна (5 ч)</span>
-                <div class="stats-u3-hourly-meta">
-                  <span id="roiQuotaTurnsVal">0 / 0</span>
-                  <span>·</span>
-                  <span id="roiQuotaResetVal">свободно</span>
-                  <span class="stats-u3-tier-pill" id="roiQuotaTierPill">Pro</span>
-                </div>
-              </div>
-              <div class="stats-u3-hourly-bars" id="u3HourlyBars">
-                <div class="stats-u3-hour-col" data-hour-slot="0">
-                  <span class="stats-u3-hour-num">0</span>
-                  <div class="stats-u3-hour-bar" style="height: 3px;"></div>
-                  <span class="stats-u3-hour-lbl">-4ч</span>
-                </div>
-                <div class="stats-u3-hour-col" data-hour-slot="1">
-                  <span class="stats-u3-hour-num">0</span>
-                  <div class="stats-u3-hour-bar" style="height: 3px;"></div>
-                  <span class="stats-u3-hour-lbl">-3ч</span>
-                </div>
-                <div class="stats-u3-hour-col" data-hour-slot="2">
-                  <span class="stats-u3-hour-num">0</span>
-                  <div class="stats-u3-hour-bar" style="height: 3px;"></div>
-                  <span class="stats-u3-hour-lbl">-2ч</span>
-                </div>
-                <div class="stats-u3-hour-col" data-hour-slot="3">
-                  <span class="stats-u3-hour-num">0</span>
-                  <div class="stats-u3-hour-bar" style="height: 3px;"></div>
-                  <span class="stats-u3-hour-lbl">-1ч</span>
-                </div>
-                <div class="stats-u3-hour-col" data-hour-slot="4">
-                  <span class="stats-u3-hour-num">0</span>
-                  <div class="stats-u3-hour-bar" style="height: 3px;"></div>
-                  <span class="stats-u3-hour-lbl">Сейчас</span>
-                </div>
-              </div>
-            </div>
-
-            <div class="stats-u3-mix-row">
-              <span class="stats-u3-mix-text">Состав за 5 ч: <strong id="roiQuotaModelVal">Ожидание первого хода</strong></span>
-              <span class="stats-u3-combo-inline" id="u3ComboSummaryInline">Страховка: Hydrogen</span>
-            </div>
-
-            <div style="display: none;" aria-hidden="true">
-              <div id="roiQuotaFill" style="width: 0%;"></div>
-              <div id="roiQuotaProjMark" style="left: 0%; display: none;"></div>
-            </div>
-          </div>
-
-          <!-- Умный подвал предупреждений (скрыт при спокойной квоте) -->
+          <!-- Подвал страховки 429 (скрыт, когда нет активных пауз моделей) -->
           <div class="stats-u3-alert-footer" id="statsSmartAlertFooter" style="display: none;">
-            <span class="stats-u3-advice" id="roiQuotaAdviceText">Темп квоты спокойный — можно работать в обычном режиме.</span>
+            <span class="stats-u3-advice" id="roiQuotaAdviceText">Временные паузы моделей после 429</span>
             <div id="comboFailoverRow" class="stats-u3-combo-row">
               <span id="comboFailoverText">Страховка: Hydrogen</span>
               <button type="button" class="win-btn" id="btnResetComboCooldowns" style="padding: 1px 6px; font-size: 10px; display: none;" data-action="resetComboCooldowns" title="Сбросить временные паузы (cooldown) моделей после ошибок 429">Сбросить паузы</button>

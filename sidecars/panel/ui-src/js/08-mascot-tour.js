@@ -76,8 +76,8 @@
           tab: 'cockpit',
           titleRu: 'Вкладка Статистика',
           titleEn: 'Stats tab',
-          bodyRu: 'Показывает сколько токенов сэкономил твой ПК, остаток 5-часового окна квоты и маршрут запасных моделей',
-          bodyEn: 'Tracks tokens saved locally by your PC, the 5-hour quota window, and fallback model routing'
+          bodyRu: 'Показывает сколько токенов сэкономил твой ПК и счётчик ходов субагентов за последние 5 часов',
+          bodyEn: 'Tracks tokens saved locally by your PC and your 5-hour subagent turn counter'
         },
         {
           id: 'quick-tabs-finish',
@@ -207,10 +207,10 @@
           chapterEn: 'Chapter 4 of 8 Stats and quota',
           selector: '#swarmTelemetryCard',
           tab: 'economy',
-          titleRu: 'Экономия токенов и окно квоты',
-          titleEn: 'Token savings and quota window',
-          bodyRu: 'Токены — это объём текста, который тратит облачная модель; здесь видно сколько сэкономил твой ПК и сколько запаса осталось в текущем 5-часовом окне',
-          bodyEn: 'Tokens measure cloud model usage; see how much your local PC saved and how much headroom remains in your 5-hour window'
+          titleRu: 'Экономия токенов',
+          titleEn: 'Token savings',
+          bodyRu: 'Токены — это объём текста, который тратит облачная модель; здесь видно сколько сэкономил твой ПК и сколько ходов субагентов было за последние 5 часов',
+          bodyEn: 'Tokens measure cloud model usage; see how much your local PC saved and how many subagent turns ran over the last 5 hours'
         },
         {
           id: 'full-11-hw-limits',

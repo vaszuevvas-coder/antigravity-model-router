@@ -154,6 +154,7 @@ export function recordQuotaTurnSample(opts = {}) {
   const thinkingLevel = normalizeThinkingKey(safeOpts.thinkingLevel, safeOpts.modelName || '');
   const convoId = asStr(safeOpts.convoId, 96).trim() || 'default';
   const tokens = Math.max(0, Math.round(Number(safeOpts.tokens) || 0));
+  const isSubagent = Boolean(safeOpts.isSubagent);
 
   let count = 0;
   withFileLockSync(quotaFile, () => {
@@ -163,6 +164,7 @@ export function recordQuotaTurnSample(opts = {}) {
     const cutoff = nowMs - QUOTA_WINDOW_MS;
     const kept = prev.filter((s) => s && typeof s.ts === 'number' && s.ts >= cutoff);
     const entry = thinkingLevel ? { ts: nowMs, tier, thinkingLevel, convoId, tokens } : { ts: nowMs, tier, convoId, tokens };
+    if (isSubagent) entry.isSubagent = true;
     kept.push(entry);
     const bounded = kept.slice(-600);
     count = bounded.length;
@@ -219,6 +221,10 @@ export function computeQuotaBurnForecast(eventsOrSamples = null, state = {}) {
   let turnsLast30m = 0;
   let turnsLast60m = 0;
   let turnsLast5h = 0;
+  let subagentTurnsLast60m = 0;
+  let subagentTurnsLast5h = 0;
+  let userTurnsLast60m = 0;
+  let userTurnsLast5h = 0;
   let weight30m = 0;
   let weight60m = 0;
   let weight5h = 0;
@@ -241,7 +247,13 @@ export function computeQuotaBurnForecast(eventsOrSamples = null, state = {}) {
     const thinkingKey = normalizeThinkingKey(raw.thinkingLevel, raw.modelName || '');
     const mult = thinkingKey && Object.hasOwn(THINKING_MULTIPLIERS, thinkingKey) ? THINKING_MULTIPLIERS[thinkingKey] : 1.0;
     const weight = (TIER_WEIGHTS[tierKey] || TIER_WEIGHTS.unknown) * mult;
+    const isSub = Boolean(raw.isSubagent);
     turnsLast5h += 1;
+    if (isSub) {
+      subagentTurnsLast5h += 1;
+    } else {
+      userTurnsLast5h += 1;
+    }
     weight5h += weight;
     tierCounts.set(tierKey, (tierCounts.get(tierKey) || 0) + 1);
     const slotIdx = Math.min(4, Math.max(0, Math.floor((ts - win5hStart) / 3_600_000)));
@@ -252,6 +264,11 @@ export function computeQuotaBurnForecast(eventsOrSamples = null, state = {}) {
     }
     if (ts >= win60Start) {
       turnsLast60m += 1;
+      if (isSub) {
+        subagentTurnsLast60m += 1;
+      } else {
+        userTurnsLast60m += 1;
+      }
       weight60m += weight;
     }
     if (ts >= win30Start) {
@@ -335,6 +352,10 @@ export function computeQuotaBurnForecast(eventsOrSamples = null, state = {}) {
     turnsLast30m,
     turnsLast60m,
     turnsLast5h,
+    subagentTurnsLast60m,
+    subagentTurnsLast5h,
+    userTurnsLast60m,
+    userTurnsLast5h,
     burnRatePerHour,
     utilizationPct,
     projectedPct,

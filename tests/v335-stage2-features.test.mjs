@@ -173,7 +173,7 @@ test('2. collectRoiTimeline aggregates Day/Week/Month buckets and Quota Pacer bu
         gpuSavedTokens: 4000,
         savingsBreakdown: { ram: 18000, cpu: 7000, gpu: 4000 },
       },
-      quotaPacer: { utilizationPct: 40, projectedPct: 52, status: 'calm', estimatedMinutesLeft: 195, turnsLast60m: 14, turnsLast5h: 22 },
+      quotaPacer: { utilizationPct: 40, projectedPct: 52, status: 'calm', estimatedMinutesLeft: 195, turnsLast60m: 14, turnsLast5h: 22, subagentTurnsLast5h: 9, subagentTurnsLast60m: 5, userTurnsLast5h: 13 },
     });
 
     assert.equal(res.ok, true);
@@ -187,6 +187,9 @@ test('2. collectRoiTimeline aggregates Day/Week/Month buckets and Quota Pacer bu
     assert.equal(res.quotaBullet.projectedPct, 52);
     assert.equal(res.quotaBullet.estimatedMinutesLeft, 195);
     assert.equal(res.quotaBullet.turnsLast5h, 22);
+    assert.equal(res.quotaBullet.subagentTurnsLast5h, 9);
+    assert.equal(res.quotaBullet.subagentTurnsLast60m, 5);
+    assert.equal(res.quotaBullet.userTurnsLast5h, 13);
     assert.equal(fs.existsSync(path.join(tmpDir, 'roi-timeline.json')), true);
 
     // Regression: temporary counter dip (e.g. workspace switch) must NEVER re-add lifetime totals as a delta spike
@@ -263,7 +266,10 @@ test('3. Sidecar /api/state (roiTimeline), /api/health-doctor, /api/health-docto
   const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
   assert.ok(uiHtml.includes('id="roiTimelineBox"'));
   assert.ok(uiHtml.includes('id="roiTimelineCanvas"'));
-  assert.ok(uiHtml.includes('id="roiQuotaBullet"'));
+  assert.ok(uiHtml.includes('id="u3TopQuotaGroup"'));
+  assert.equal(uiHtml.includes('id="roiQuotaBullet"'), false, 'Fake 5h quota breakdown pane should be removed from ui.html');
+  assert.equal(uiHtml.includes('id="quotaPacerBadge"'), false, 'Fake Critical/Calm quota badge should be removed from ui.html');
+  assert.equal(uiHtml.includes('id="topQuotaAlertPill"'), false, 'Fake top quota alert pill should be removed from ui.html');
   assert.ok(uiHtml.includes("getContext('2d', { willReadFrequently: true })"), '2D canvases must request software-friendly willReadFrequently context');
   assert.ok(uiHtml.includes('isContextLost()'), '2D canvases must guard against lost canvas contexts');
   assert.ok(uiHtml.includes("canvas.addEventListener('contextlost'"), 'ROI canvas must handle contextlost');
