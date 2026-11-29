@@ -1451,6 +1451,20 @@ export async function applyPluginUpdate(options = {}) {
 
   const claimedLocks = [];
   let lockConflict = null;
+  let lockFailureConflict = null;
+  const rollbackClaimedLocks = () => {
+    for (const prev of claimedLocks) {
+      try {
+        updateJsonAtomicSync(
+          prev.statusPath,
+          () => createIdleStatus(root),
+          (cur) => (cur?.attemptId === attemptId ? (prev.prevSnapshot || createIdleStatus(root)) : cur)
+        );
+      } catch {}
+    }
+    job.active = false;
+    releaseJobKeys();
+  };
   for (const statusPath of statusPathsToClaim) {
     let prevSnapshot = null;
     let claimed = false;
@@ -1475,27 +1489,26 @@ export async function applyPluginUpdate(options = {}) {
           return { ...job.status };
         }
       );
-    } catch {
-      // Safe fallback if lock path is temporarily unavailable
+    } catch (lockErr) {
       claimed = false;
+      if (!lockFailureConflict) {
+        const existing = safeReadJsonSync(statusPath, () => null, { selfHeal: false });
+        lockFailureConflict = (existing && typeof existing === 'object')
+          ? { ...existing }
+          : { ...createIdleStatus(root), active: true, error: lockErr?.message || 'Update status lock busy' };
+      }
     }
     if (lockConflict) {
-      for (const prev of claimedLocks) {
-        try {
-          updateJsonAtomicSync(
-            prev.statusPath,
-            () => createIdleStatus(root),
-            (cur) => (cur?.attemptId === attemptId ? (prev.prevSnapshot || createIdleStatus(root)) : cur)
-          );
-        } catch {}
-      }
-      job.active = false;
-      releaseJobKeys();
+      rollbackClaimedLocks();
       return { ...lockConflict, alreadyRunning: true };
     }
     if (claimed) {
       claimedLocks.push({ statusPath, prevSnapshot });
     }
+  }
+  if (lockFailureConflict) {
+    rollbackClaimedLocks();
+    return { ...lockFailureConflict, alreadyRunning: true };
   }
 
   const persistAllStatus = (nextStatus) => {

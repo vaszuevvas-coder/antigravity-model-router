@@ -9,6 +9,7 @@ import {
   getSafeWorkerExecArgv,
   loadCpuConfig,
   runCpuBatch,
+  shutdownCpuPool,
 } from '../core/cpu-worker-pool.mjs';
 
 function mkTmp(prefix) {
@@ -148,6 +149,19 @@ test('AUD-001 & AUD-002: warm idle pool respects smaller maxWorkers cap and time
     const statsAfterTimeout = getCpuPoolStats();
     assert.equal(statsAfterTimeout.queuedJobs, 0, 'Unstarted sibling slices must be purged from pendingQueue');
     assert.equal(statsAfterTimeout.busyWorkers, 0, 'Sibling in-flight workers must be stopped before returning');
+
+    // SEAM-025: concurrent runCpuBatch() during shutdownCpuPool() must reject cleanly without inline fallback or leaked workers
+    const concurrentShut = runCpuBatch('syntaxCheckBatch', mkSyntaxItems(16, 'shut'), {
+      minItemsForWorkers: 1,
+      maxWorkers: 2,
+      skipTelemetry: true,
+    });
+    const shutPromise = shutdownCpuPool();
+    await assert.rejects(() => concurrentShut, /shut down/i);
+    await shutPromise;
+    const statsAfterShut = getCpuPoolStats();
+    assert.equal(statsAfterShut.activeWorkers, 0, 'No worker must leak after shutdown()');
+    assert.equal(statsAfterShut.queuedJobs, 0);
   } finally {
     if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
     else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;

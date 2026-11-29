@@ -509,12 +509,19 @@ export function getSafeWorkerExecArgv(rawExecArgv = process.execArgv) {
 
 const DEFAULT_WORKER_TASK_TIMEOUT_MS = 25_000;
 
+function createPoolShutdownError() {
+  const err = new Error('CPU worker pool shut down');
+  err.isPoolShutdown = true;
+  return err;
+}
+
 class CpuWorkerPool {
   constructor() {
     this.slots = [];
     this.pendingQueue = [];
     this.nextTaskId = 1;
     this.sweepTimer = null;
+    this.shuttingDown = false;
     this.stats = {
       spawnedTotal: 0,
       batchesRun: 0,
@@ -630,6 +637,9 @@ class CpuWorkerPool {
   }
 
   acquireSlot(budget) {
+    if (this.shuttingDown) {
+      throw createPoolShutdownError();
+    }
     const effectiveBudget = Math.max(1, Number(budget) || 1);
     const busyCount = this.slots.reduce((acc, s) => acc + (s.busy ? 1 : 0), 0);
     if (busyCount >= effectiveBudget) {
@@ -726,7 +736,15 @@ class CpuWorkerPool {
   }
 
   drainQueue() {
+    if (this.shuttingDown) {
+      while (this.pendingQueue.length > 0) {
+        const job = this.pendingQueue.shift();
+        job?.reject(createPoolShutdownError());
+      }
+      return;
+    }
     while (this.pendingQueue.length > 0) {
+      if (this.shuttingDown) break;
       const nextJob = this.pendingQueue[0];
       if (nextJob?.batchState?.cancelled) {
         this.pendingQueue.shift();
@@ -751,10 +769,17 @@ class CpuWorkerPool {
   }
 
   submit(type, items, budget, timeoutMs = DEFAULT_WORKER_TASK_TIMEOUT_MS, batchState = null) {
+    if (this.shuttingDown) {
+      return Promise.reject(createPoolShutdownError());
+    }
     if (batchState?.cancelled) {
       return Promise.reject(batchState.error || new Error('CPU worker batch cancelled'));
     }
     return new Promise((resolve, reject) => {
+      if (this.shuttingDown) {
+        reject(createPoolShutdownError());
+        return;
+      }
       const job = { id: this.nextTaskId++, type, payload: { items }, budget, timeoutMs, batchState, resolve, reject };
       let slot = null;
       try {
@@ -784,28 +809,37 @@ class CpuWorkerPool {
   }
 
   async shutdown() {
-    if (this.sweepTimer) {
-      clearInterval(this.sweepTimer);
-      this.sweepTimer = null;
+    this.shuttingDown = true;
+    try {
+      if (this.sweepTimer) {
+        clearInterval(this.sweepTimer);
+        this.sweepTimer = null;
+      }
+      while (this.pendingQueue.length > 0) {
+        const job = this.pendingQueue.shift();
+        job?.reject(createPoolShutdownError());
+      }
+      const toClose = [...this.slots];
+      this.slots = [];
+      await Promise.all(
+        toClose.map(async (slot) => {
+          this.clearSlotTimer(slot);
+          if (slot.currentJob) {
+            slot.currentJob.reject(createPoolShutdownError());
+            slot.currentJob = null;
+          }
+          try {
+            await slot.worker.terminate();
+          } catch {}
+        })
+      );
+    } finally {
+      while (this.pendingQueue.length > 0) {
+        const job = this.pendingQueue.shift();
+        job?.reject(createPoolShutdownError());
+      }
+      this.shuttingDown = false;
     }
-    while (this.pendingQueue.length > 0) {
-      const job = this.pendingQueue.shift();
-      job.reject(new Error('CPU worker pool shut down'));
-    }
-    const toClose = [...this.slots];
-    this.slots = [];
-    await Promise.all(
-      toClose.map(async (slot) => {
-        this.clearSlotTimer(slot);
-        if (slot.currentJob) {
-          slot.currentJob.reject(new Error('CPU worker pool shut down'));
-          slot.currentJob = null;
-        }
-        try {
-          await slot.worker.terminate();
-        } catch {}
-      })
-    );
   }
 }
 
@@ -1141,7 +1175,12 @@ export async function runCpuBatch(
     return flat;
   } catch (err) {
     await poolSingleton.cancelBatch(batchState, err);
-    if (err?.isWorkerTimeout || /timed out/i.test(err?.message || '') || fallbackInlineOnError === false) {
+    if (
+      err?.isWorkerTimeout ||
+      err?.isPoolShutdown ||
+      /timed out|pool shut down/i.test(err?.message || '') ||
+      fallbackInlineOnError === false
+    ) {
       throw err;
     }
     poolSingleton.stats.inlineFallbacks += 1;

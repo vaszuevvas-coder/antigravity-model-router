@@ -845,6 +845,35 @@ test('10. AUD-262 & AUD-263: normalized activeJobs keys, disk-first finished sta
     assert.equal(conflictRes.targetVersion, '9.9.9');
     const preservedTarget = JSON.parse(fs.readFileSync(targetStatusFile, 'utf8'));
     assert.equal(preservedTarget.sentinel, 'keep-target');
+
+    // AUD-575: single-root lock contention (without a second conflict on devStatusFile) must still abort and preserve status
+    const singleRoot = makeFakePluginRoot('4.0.5');
+    const singleStatusFile = path.join(singleRoot, '.cache', 'plugin-update-status.json');
+    fs.mkdirSync(path.join(singleRoot, '.cache'), { recursive: true });
+    fs.writeFileSync(singleStatusFile, JSON.stringify({ active: true, sentinel: 'single-root-keep' }), 'utf8');
+    const singleLockDir = `${singleStatusFile}.lock`;
+    fs.mkdirSync(singleLockDir, { recursive: true });
+    fs.writeFileSync(path.join(singleLockDir, 'owner'), `${otherPid}:${Date.now()}:other`, 'utf8');
+    let fetchCalled = false;
+    try {
+      const singleRes = await applyPluginUpdate({
+        pluginRoot: singleRoot,
+        targetDir: singleRoot,
+        downloadUrl: 'https://codeload.github.com/vaszuevvas-coder/antigravity-model-router/zip/refs/tags/v4.0.6',
+        targetVersion: '4.0.6',
+        lang: 'en',
+        fetchFn: async () => {
+          fetchCalled = true;
+          throw new Error('fetchFn must not run on lock timeout');
+        },
+      });
+      assert.equal(singleRes.alreadyRunning, true);
+      assert.equal(fetchCalled, false, 'applyPluginUpdate must NOT start download/install after lock timeout');
+      const preservedSingle = JSON.parse(fs.readFileSync(singleStatusFile, 'utf8'));
+      assert.equal(preservedSingle.sentinel, 'single-root-keep');
+    } finally {
+      fs.rmSync(singleRoot, { recursive: true, force: true });
+    }
   } finally {
     if (child) {
       try { child.kill(); } catch {}

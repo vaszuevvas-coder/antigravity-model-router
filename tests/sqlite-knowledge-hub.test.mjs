@@ -262,3 +262,63 @@ test('4. AUD-042, AUD-040, AUD-039, AUD-041: json_fallback latch, write error pr
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 }); } catch {}
   }
 });
+
+test('5. AUD-029/541/SEAM-024 & AUD-030: transient SQLITE_BUSY does not latch json_fallback, sets busy_timeout first, and CCR ReDoS bypasses are blocked', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-sqlhub-wave2b-'));
+  const dbPath = path.join(tmpDir, 'busy-hub.sqlite');
+  const hub = new SqliteKnowledgeHub({ dbPath });
+  const ws = path.join(tmpDir, 'ws');
+  fs.mkdirSync(ws, { recursive: true });
+
+  try {
+    // Hold an EXCLUSIVE lock via a separate DatabaseSync connection while _ensureDb initializes
+    const holder = new DatabaseSync(dbPath);
+    holder.exec('PRAGMA journal_mode = DELETE;');
+    holder.exec('BEGIN EXCLUSIVE; CREATE TABLE hold_lock (id INTEGER);');
+
+    const dbWhileLocked = hub._ensureDb();
+    assert.equal(dbWhileLocked, null, 'Transient SQLITE_BUSY during init should fail soft for that call');
+    assert.equal(hub.backend, 'sqlite_wal', 'Transient SQLITE_BUSY must NOT permanently latch json_fallback');
+
+    holder.exec('COMMIT;');
+    holder.close();
+
+    // Next call must recover cleanly to SQLite WAL without split-brain
+    const recoveredDb = hub._ensureDb();
+    assert.ok(recoveredDb, 'Subsequent _ensureDb() call must recover to SQLite WAL after lock clears');
+    assert.equal(hub.backend, 'sqlite_wal');
+
+    // AUD-030: Nested groups and consecutive quantifiers must be rejected safely without event-loop freeze
+    const evilText = [
+      'line1 ok',
+      `${'a'.repeat(32)}!`,
+      'error_timeout_code_504',
+      `${'x'.repeat(28)}?`,
+    ].join('\n');
+    const saved = hub.storeCcrBlob({
+      workspaceRoot: ws,
+      source: 'terminal',
+      commandHint: 'test',
+      text: evilText,
+    });
+    assert.equal(saved.ok, true);
+
+    for (const evilQuery of ['re:((a+))+$', 're:(?:(a|aa))+$', 're:a*a*a*a*a*a*a*a*b$', 're:.*.*.*.*!$']) {
+      const t0 = performance.now();
+      const res = hub.retrieveCcrBlob({ hash: saved.hash, query: evilQuery });
+      const elapsedMs = performance.now() - t0;
+      assert.equal(res.ok, true);
+      assert.ok(elapsedMs < 100, `ReDoS pattern ${evilQuery} must fall back fast (<100ms), took ${elapsedMs}ms`);
+    }
+
+    // Legitimate regex pattern still matches
+    const okRe = hub.retrieveCcrBlob({ hash: saved.hash, query: 're:error.*code' });
+    assert.equal(okRe.ok, true);
+    assert.equal(okRe.matchCount, 1);
+    assert.match(okRe.text, /error_timeout_code_504/);
+  } finally {
+    hub.close();
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 }); } catch {}
+  }
+});

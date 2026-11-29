@@ -17,6 +17,7 @@ import {
   withFileLockSync,
 } from '../core/safe-json.mjs';
 import { handlePreInvocation } from '../core/hook-runner.mjs';
+import { applyHealthDoctorFix, diagnoseRuntimeHealth } from '../core/health-doctor.mjs';
 
 const SAFE_JSON_URL = pathToFileURL(path.join(ROOT_DIR, 'core', 'safe-json.mjs')).href;
 
@@ -415,6 +416,74 @@ test('6. safeReadJsonSync retries torn writes, never resurrects deleted files, r
     assert.equal(fs.existsSync(oldStaleDir), false, 'Old .lock.stale.* orphan should be swept');
     assert.equal(fs.existsSync(oldTmpFile), false, 'Old .tmp orphan should be swept');
     assert.equal(fs.existsSync(freshTmpFile), true, 'Fresh .tmp file must NOT be deleted');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('7. SEAM-023 & AUD-382: withFileLockSync retries ENOENT on lock dir eviction with createDir:false; health-doctor cleans .lock.stale.* with live PID', async (t) => {
+  const tmpDir = makeTempDir('amr-lock-seam023-aud382-');
+  try {
+    // SEAM-023a: missing parent dir with createDir:false must still throw ENOENT
+    const missingParentTarget = path.join(tmpDir, 'nonexistent-parent', 'state.json');
+    assert.throws(
+      () => withFileLockSync(missingParentTarget, () => 'nope', { createDir: false, maxWaitMs: 300 }),
+      (err) => err && err.code === 'ENOENT'
+    );
+
+    // SEAM-023b: concurrent eviction of activeLockDir between mkdirSync and writeFileSync retries instead of throwing ENOENT
+    const raceTarget = path.join(tmpDir, 'race.json');
+    const raceLockDir = `${raceTarget}.lock`;
+    const stopFlag = path.join(tmpDir, 'stop.flag');
+    const readyFlag = path.join(tmpDir, 'ready.flag');
+    const evictor = runNodeChild(
+      `
+        import fs from 'node:fs';
+        const lockDir = process.argv[1];
+        const readyFile = process.argv[2];
+        const stopFile = process.argv[3];
+        fs.writeFileSync(readyFile, '1', 'utf8');
+        while (!fs.existsSync(stopFile)) {
+          try { fs.rmSync(lockDir, { recursive: true, force: true }); } catch {}
+        }
+      `,
+      [raceLockDir, readyFlag, stopFlag]
+    );
+    const readyDeadline = Date.now() + 2000;
+    while (!fs.existsSync(readyFlag) && Date.now() < readyDeadline) {
+      sleepSync(2);
+    }
+    try {
+      for (let k = 0; k < 25; k++) {
+        const res = withFileLockSync(raceTarget, () => 'retried-ok', { createDir: false, maxWaitMs: 2500 });
+        assert.equal(res, 'retried-ok');
+      }
+    } finally {
+      fs.writeFileSync(stopFlag, '1', 'utf8');
+      await evictor;
+    }
+
+    // AUD-382: health-doctor must flag and clean orphaned .lock.stale.* even if releasing daemon PID is still alive
+    const cacheDir = path.join(tmpDir, 'cache');
+    fs.mkdirSync(cacheDir, { recursive: true });
+    const orphanStaleDir = path.join(cacheDir, `state.json.lock.stale.${process.pid}.1.abcd`);
+    fs.mkdirSync(orphanStaleDir, { recursive: true });
+    fs.writeFileSync(path.join(orphanStaleDir, 'owner'), `${process.pid}:${Date.now()}:daemon`, 'utf8');
+
+    const activeLockDir = path.join(cacheDir, 'active.json.lock');
+    fs.mkdirSync(activeLockDir, { recursive: true });
+    fs.writeFileSync(path.join(activeLockDir, 'owner'), `${process.pid}:${Date.now()}:live`, 'utf8');
+
+    const oldTime = new Date(Date.now() - 15 * 60 * 1000);
+    fs.utimesSync(orphanStaleDir, oldTime, oldTime);
+    fs.utimesSync(activeLockDir, oldTime, oldTime);
+
+    const diag = diagnoseRuntimeHealth({ workspaceRoot: tmpDir, cacheDir, state: {} });
+    assert.equal(diag.checks.staleLocksCount, 1);
+    const fix = await applyHealthDoctorFix({ fixAction: 'clean_stale_locks', cacheDir, state: {} });
+    assert.equal(fix.ok, true);
+    assert.equal(fs.existsSync(orphanStaleDir), false, 'Orphaned .lock.stale.* with live PID must be cleaned');
+    assert.equal(fs.existsSync(activeLockDir), true, 'Active .lock owned by live PID must NOT be removed');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

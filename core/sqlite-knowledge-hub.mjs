@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expandQueryBilingualStems } from './cpu-reranker.mjs';
-import { atomicWriteJsonSync, safeReadJsonSync, updateJsonAtomicSync } from './safe-json.mjs';
+import { atomicWriteJsonSync, safeReadJsonSync, sleepSync, updateJsonAtomicSync } from './safe-json.mjs';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
 import { redactSecretsInText } from './security-guard.mjs';
 
@@ -44,6 +44,115 @@ const UNSAFE_KEYS = new Set([
 ]);
 
 let episodeIdSeq = 0;
+
+function isSafeCcrRegex(pattern = '') {
+  if (typeof pattern !== 'string' || !pattern || pattern.length > 80) return false;
+  if (/\\(?:[1-9]|k<)/.test(pattern) || /\(\?[=!<]/.test(pattern)) return false;
+
+  const groupStack = [];
+  let inCharClass = false;
+  let unboundedCount = 0;
+  let prevAtomQuantified = false;
+  let hasAtom = false;
+
+  const consumeQuantifier = (idx) => {
+    const ch = pattern[idx];
+    if (ch === '*' || ch === '+' || ch === '?') {
+      const next = pattern[idx + 1] === '?' ? 2 : 1;
+      const isUnbounded = ch === '*' || ch === '+';
+      return { len: next, isUnbounded, isRepeat: true };
+    }
+    if (ch === '{') {
+      const m = /^\{(\d+)(?:,(\d*))?\}/.exec(pattern.slice(idx));
+      if (m) {
+        const next = m[0].length + (pattern[idx + m[0].length] === '?' ? 1 : 0);
+        const isUnbounded = m[2] === '' && m[0].includes(',');
+        return { len: next, isUnbounded, isRepeat: true };
+      }
+    }
+    return null;
+  };
+
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === '\\') {
+      if (i + 1 >= pattern.length) return false;
+      i += 1;
+      hasAtom = true;
+      prevAtomQuantified = false;
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === ']') {
+        inCharClass = false;
+        hasAtom = true;
+        prevAtomQuantified = false;
+      }
+      continue;
+    }
+    if (ch === '[') {
+      inCharClass = true;
+      hasAtom = false;
+      prevAtomQuantified = false;
+      continue;
+    }
+    if (ch === '(') {
+      if (groupStack.length >= 2) return false;
+      groupStack.push({ hasQuantifier: false, hasAlternation: false });
+      hasAtom = false;
+      prevAtomQuantified = false;
+      continue;
+    }
+    if (ch === ')') {
+      if (groupStack.length === 0) return false;
+      const closed = groupStack.pop();
+      const q = consumeQuantifier(i + 1);
+      if (q) {
+        if (closed.hasQuantifier || closed.hasAlternation) return false;
+        if (q.isUnbounded) {
+          unboundedCount += 1;
+          if (unboundedCount > 2) return false;
+        }
+        if (prevAtomQuantified) return false;
+        for (const g of groupStack) g.hasQuantifier = true;
+        prevAtomQuantified = true;
+        i += q.len;
+      } else {
+        if (closed.hasQuantifier) {
+          for (const g of groupStack) g.hasQuantifier = true;
+        }
+        prevAtomQuantified = false;
+      }
+      hasAtom = true;
+      continue;
+    }
+    if (ch === '|') {
+      for (const g of groupStack) g.hasAlternation = true;
+      hasAtom = false;
+      prevAtomQuantified = false;
+      continue;
+    }
+
+    const q = consumeQuantifier(i);
+    if (q) {
+      if (!hasAtom) return false;
+      if (prevAtomQuantified) return false;
+      if (q.isUnbounded) {
+        unboundedCount += 1;
+        if (unboundedCount > 2) return false;
+      }
+      for (const g of groupStack) g.hasQuantifier = true;
+      prevAtomQuantified = true;
+      i += q.len - 1;
+      continue;
+    }
+
+    hasAtom = true;
+    prevAtomQuantified = false;
+  }
+
+  return !inCharClass && groupStack.length === 0;
+}
 
 function asObj(val) {
   return val && typeof val === 'object' && !Array.isArray(val) ? val : {};
@@ -142,14 +251,19 @@ export class SqliteKnowledgeHub {
       return null;
     }
 
-    try {
-      const dir = dirname(this.dbPath);
-      if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-      const db = new DatabaseSyncCtor(this.dbPath);
-      db.exec('PRAGMA journal_mode = WAL;');
-      db.exec('PRAGMA synchronous = NORMAL;');
-      db.exec('PRAGMA busy_timeout = 2000;');
-      db.exec(`
+    const dir = dirname(this.dbPath);
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+
+    const maxAttempts = 3;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const attemptStart = Date.now();
+      let db = null;
+      try {
+        db = new DatabaseSyncCtor(this.dbPath);
+        db.exec('PRAGMA busy_timeout = 2000;');
+        db.exec('PRAGMA journal_mode = WAL;');
+        db.exec('PRAGMA synchronous = NORMAL;');
+        db.exec(`
         CREATE TABLE IF NOT EXISTS repair_kv_snapshots (
           bucket_key TEXT PRIMARY KEY,
           ws_key TEXT NOT NULL,
@@ -235,14 +349,34 @@ export class SqliteKnowledgeHub {
         );
         CREATE INDEX IF NOT EXISTS idx_episodes_ws ON session_episodes (ws_key, updated_at DESC);
       `);
-      this.db = db;
-      this.backend = 'sqlite_wal';
-      return db;
-    } catch {
-      this.backend = 'json_fallback';
-      this.db = null;
-      return null;
+        this.db = db;
+        this.backend = 'sqlite_wal';
+        return db;
+      } catch (err) {
+        if (db) {
+          try { db.close(); } catch {}
+          db = null;
+        }
+        this.db = null;
+        const msg = String(err?.message || '');
+        const isTransientBusy =
+          /SQLITE_BUSY|SQLITE_LOCKED|database is locked|database table is locked|busy/i.test(msg) ||
+          err?.errcode === 5 ||
+          err?.errcode === 6;
+        if (isTransientBusy) {
+          if (attempt + 1 < maxAttempts && (Date.now() - attemptStart) < 150) {
+            sleepSync(20 * (attempt + 1));
+            continue;
+          }
+          // Transient SQLITE_BUSY: fail soft for this call without permanently latching json_fallback
+          this.backend = 'sqlite_wal';
+          return null;
+        }
+        this.backend = 'json_fallback';
+        return null;
+      }
     }
+    return null;
   }
 
   _readFallbackDoc() {
@@ -1546,14 +1680,10 @@ export class SqliteKnowledgeHub {
       const rxLiteralMatch = /^\/(.+)\/([imsu]*)$/.exec(cleanQuery);
       const rawRegexPattern = cleanQuery.startsWith('re:') ? cleanQuery.slice(3).trim() : (rxLiteralMatch ? rxLiteralMatch[1] : '');
       const rawRegexFlags = rxLiteralMatch ? rxLiteralMatch[2].replace(/g/g, '') : 'i';
-      if (
-        rawRegexPattern &&
-        rawRegexPattern.length <= 80 &&
-        !/\([^)]*(?:[+*]|\{[0-9,])[^)]*\)[+*?{]|\([^)]*\|[^)]*\)[+*?{]/.test(rawRegexPattern)
-      ) {
+      if (isSafeCcrRegex(rawRegexPattern)) {
         try {
           const rx = new RegExp(rawRegexPattern, rawRegexFlags.includes('i') ? rawRegexFlags : `${rawRegexFlags}i`);
-          matcher = (ln) => rx.test(String(ln || '').slice(0, 2000));
+          matcher = (ln) => rx.test(String(ln || '').slice(0, 1000));
           usingRegex = true;
         } catch {
           matcher = null;
@@ -1566,7 +1696,7 @@ export class SqliteKnowledgeHub {
       const selectedIdx = new Set();
       const regexDeadline = Date.now() + 40;
       for (let i = 0; i < totalLines; i++) {
-        if (usingRegex && (i & 31) === 0 && Date.now() > regexDeadline) {
+        if (usingRegex && (i & 3) === 0 && Date.now() > regexDeadline) {
           usingRegex = false;
           matcher = substrMatcher;
         }

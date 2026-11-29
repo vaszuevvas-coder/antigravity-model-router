@@ -548,26 +548,58 @@ function fetchJsonFast(endpoint, urlPath, timeoutMs = 550) {
     } catch {
       return resolve({ ok: false });
     }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+      return resolve({ ok: false });
+    }
     const mod = u.protocol === 'https:' ? https : http;
+    const safeTimeoutMs = Math.max(50, Math.min(30_000, Number(timeoutMs) || 550));
+    const MAX_FAST_JSON_BYTES = 2 * 1024 * 1024;
     let done = false;
+    let hardTimer = null;
+    let req = null;
     const finish = (v) => {
       if (!done) {
         done = true;
+        if (hardTimer) {
+          clearTimeout(hardTimer);
+          hardTimer = null;
+        }
         resolve(v);
       }
     };
-    const req = mod.request(
+    hardTimer = setTimeout(() => {
+      try { req?.destroy(); } catch {}
+      finish({ ok: false });
+    }, safeTimeoutMs);
+    if (typeof hardTimer.unref === 'function') hardTimer.unref();
+
+    req = mod.request(
       {
         hostname: u.hostname,
         port: Number(u.port) || (u.protocol === 'https:' ? 443 : 80),
         path: u.pathname + u.search,
         method: 'GET',
-        timeout: timeoutMs,
+        timeout: safeTimeoutMs,
       },
       (res) => {
         let raw = '';
+        let rawBytes = 0;
         res.setEncoding('utf8');
-        res.on('data', (c) => { raw += c; });
+        res.on('data', (c) => {
+          rawBytes += Buffer.byteLength(c, 'utf8');
+          if (rawBytes > MAX_FAST_JSON_BYTES) {
+            try { req.destroy(); } catch {}
+            finish({ ok: false });
+            return;
+          }
+          raw += c;
+        });
+        res.on('error', () => finish({ ok: false }));
+        res.on('close', () => {
+          if (!done && !res.complete) {
+            finish({ ok: false });
+          }
+        });
         res.on('end', () => {
           try {
             const data = raw ? JSON.parse(raw) : {};

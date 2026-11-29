@@ -11,6 +11,7 @@ import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -68,6 +69,7 @@ import {
   clampSettingsToHardwareCeilings,
   computeHardwareCeilings,
   getHardwareProfile,
+  probeOllamaSummary,
   resolveGpuModelPairForVramCap,
 } from '../core/hardware-profiler.mjs';
 import {
@@ -1167,6 +1169,57 @@ test('AUD-095..097: hardware-profiler mock GPU cache isolation, locked syncMcpRa
     }
   } finally {
     fs.rmSync(tmpCalib, { recursive: true, force: true });
+  }
+
+  // AUD-086: fetchJsonFast / probeOllamaSummary must resolve quickly on premature FIN close and slow-drip streams
+  const prematureSrv = net.createServer((sock) => {
+    sock.once('data', () => {
+      sock.write('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"mod');
+      sock.end();
+    });
+  });
+  await new Promise((r) => prematureSrv.listen(0, '127.0.0.1', r));
+  const prematurePort = prematureSrv.address().port;
+
+  const dripTimers = new Set();
+  const dripSrv = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.write('{');
+    const iv = setInterval(() => {
+      if (!res.destroyed && !res.writableEnded) {
+        try { res.write(' '); } catch {}
+      }
+    }, 60);
+    dripTimers.add(iv);
+    res.on('close', () => {
+      clearInterval(iv);
+      dripTimers.delete(iv);
+    });
+  });
+  await new Promise((r) => dripSrv.listen(0, '127.0.0.1', r));
+  const dripPort = dripSrv.address().port;
+
+  try {
+    const tPrem = performance.now();
+    const premRes = await probeOllamaSummary({
+      endpoint: `http://127.0.0.1:${prematurePort}`,
+      binaryProbeFn: () => null,
+    });
+    assert.equal(premRes.running, false);
+    assert.ok((performance.now() - tPrem) < 1200, 'Premature FIN close must not hang fetchJsonFast');
+
+    const tDrip = performance.now();
+    const dripRes = await probeOllamaSummary({
+      endpoint: `http://127.0.0.1:${dripPort}`,
+      binaryProbeFn: () => null,
+    });
+    assert.equal(dripRes.running, false);
+    assert.ok((performance.now() - tDrip) < 1500, 'Slow-drip HTTP stream must hit hard deadline instead of hanging');
+  } finally {
+    for (const iv of dripTimers) clearInterval(iv);
+    await new Promise((r) => prematureSrv.close(r));
+    dripSrv.closeAllConnections?.();
+    await new Promise((r) => dripSrv.close(r));
   }
 });
 

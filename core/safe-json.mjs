@@ -192,6 +192,10 @@ export function withFileLockSync(targetPath, fn, options = {}) {
         break;
       } catch (writeErr) {
         removePathWithRetry(activeLockDir, { recursive: true });
+        if (writeErr && writeErr.code === 'ENOENT' && existsSync(dir)) {
+          sleepSync(3 + Math.floor(Math.random() * 5));
+          continue;
+        }
         throw writeErr;
       }
     } catch (err) {
