@@ -463,6 +463,7 @@ test('3. Real Headless CDP: 22-step full tour keeps spotlight, bubble, and flyin
     await new Promise((ok) => setTimeout(ok, 380));
 
     const botXs = new Set();
+    const bubbleXs = new Set();
     for (let i = 0; i < 22; i++) {
       const m = await evalJs(`(function(){
         const spEl = document.getElementById('tunnelTourSpotlight');
@@ -492,6 +493,7 @@ test('3. Real Headless CDP: 22-step full tour keeps spotlight, bubble, and flyin
       assert.equal(m.bbClip, false, `Step ${m.step}: bubble clipped outside viewport (${JSON.stringify(m.bb)})`);
       assert.equal(m.msHitBb, false, `Step ${m.step}: mascot overlaps bubble (${JSON.stringify(m.ms)} vs ${JSON.stringify(m.bb)})`);
       assert.equal(m.msHitSp, false, `Step ${m.step}: mascot overlaps spotlight (${JSON.stringify(m.ms)} vs ${JSON.stringify(m.sp)})`);
+      assert.ok(m.ms.r <= m.bb.l + 4, `Step ${m.step}: Scan-Bot must stay calmly on the left of the dock (${m.ms.r} <= ${m.bb.l})`);
       if (m.step >= 2) {
         assert.equal(m.vis, true, `Step ${m.step}: spotlight must be visible`);
         assert.equal(m.bbHitSp, false, `Step ${m.step}: bubble overlaps spotlight (${JSON.stringify(m.bb)} vs ${JSON.stringify(m.sp)})`);
@@ -500,7 +502,8 @@ test('3. Real Headless CDP: 22-step full tour keeps spotlight, bubble, and flyin
           assert.ok(m.sp.b <= m.wbB + 4, `Step ${m.step}: spotlight bottom (${m.sp.b}) exceeded window-body (${m.wbB})`);
         }
       }
-      botXs.add(m.ms.l);
+      botXs.add(Math.round(m.ms.l / 8));
+      bubbleXs.add(m.bb.l);
 
       if (i < 21) {
         await evalJs('document.getElementById("tunnelTourNextBtn").click();');
@@ -508,7 +511,8 @@ test('3. Real Headless CDP: 22-step full tour keeps spotlight, bubble, and flyin
       }
     }
 
-    assert.ok(botXs.size >= 2, `Scan-Bot must fly between multiple horizontal positions across steps (saw ${[...botXs].join(', ')})`);
+    assert.equal(bubbleXs.size, 1, `Bottom dock must stay in one consistent X position (saw ${[...bubbleXs].join(', ')})`);
+    assert.equal(botXs.size, 1, `Scan-Bot must stay calmly in one spot on the left without jumping (saw ${[...botXs].join(', ')})`);
 
     // Also verify zoomed layout (115% scale at 1100x860) on key tall/scroll steps (7, 19)
     await send('Emulation.setDeviceMetricsOverride', { width: 1100, height: 860, deviceScaleFactor: 1, mobile: false });

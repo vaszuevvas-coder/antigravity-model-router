@@ -11771,10 +11771,15 @@
 
     @keyframes tunnelBotFloat {
       0% { transform: translate3d(0, 0, 0) rotate(0deg); }
-      25% { transform: translate3d(4px, -5px, 0) rotate(1.8deg); }
-      50% { transform: translate3d(0, -8px, 0) rotate(0deg); }
-      75% { transform: translate3d(-4px, -4px, 0) rotate(-1.8deg); }
+      25% { transform: translate3d(2px, -4px, 0) rotate(1.4deg); }
+      50% { transform: translate3d(0, -6px, 0) rotate(0deg); }
+      75% { transform: translate3d(-2px, -3px, 0) rotate(-1.4deg); }
       100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+    }
+
+    body.is-tunnel-tour-open .full-workspace-shell > .window-body,
+    body.is-tunnel-tour-open #fullTabsBar {
+      padding-bottom: 220px;
     }
 
     @keyframes tunnelBotScan {
@@ -43129,7 +43134,7 @@
       return null;
     }
 
-    function mtComputeHighlightBox(rect, el, vw, vh) {
+    function mtComputeHighlightBox(rect, el, vw, vh, dockTop) {
       if (!rect || rect.width <= 0 || rect.height <= 0) return null;
       const pad = 6;
       const hud = document.getElementById('lgStickyHud');
@@ -43143,12 +43148,13 @@
         ? wb.getBoundingClientRect()
         : null;
 
+      const dockLimit = (typeof dockTop === 'number' && Number.isFinite(dockTop)) ? Math.floor(dockTop - 4) : (vh - 4);
       const minTop = inWb && wbRect
         ? Math.max(4, hudBottom + 2, Math.floor(wbRect.top) - 2)
         : Math.max(4, hudBottom + 2);
       const maxBottom = inWb && wbRect
-        ? Math.min(vh - 4, Math.ceil(wbRect.bottom) + 2)
-        : (vh - 4);
+        ? Math.min(vh - 4, dockLimit, Math.ceil(wbRect.bottom) + 2)
+        : Math.min(vh - 4, dockLimit);
       const minLeft = inWb && wbRect
         ? Math.max(4, Math.floor(wbRect.left) - 4)
         : 4;
@@ -43169,7 +43175,7 @@
       };
     }
 
-    function mtScrollTargetIntoView(el) {
+    function mtScrollTargetIntoView(el, dockTop) {
       if (!el || typeof document === 'undefined') return;
       const hud = document.getElementById('lgStickyHud');
       if (hud && typeof hud.contains === 'function' && hud.contains(el)) return;
@@ -43183,18 +43189,21 @@
       if (scroller && typeof scroller.getBoundingClientRect === 'function' && typeof el.getBoundingClientRect === 'function') {
         const sRect = scroller.getBoundingClientRect();
         const eRect = el.getBoundingClientRect();
-        if (sRect && eRect && sRect.height > 20 && eRect.height > 0) {
+        const visBottom = (typeof dockTop === 'number' && Number.isFinite(dockTop))
+          ? Math.min(sRect.bottom, dockTop - 8)
+          : sRect.bottom;
+        const visHeight = visBottom - sRect.top;
+        if (sRect && eRect && visHeight > 40 && eRect.height > 0) {
           const zoom = typeof uiGetElementZoom === 'function' ? uiGetElementZoom(el) : 1;
           const safeZoom = (Number.isFinite(zoom) && zoom > 0.25) ? zoom : 1;
           const pad = 10;
           let deltaPx = 0;
-          if (eRect.height >= sRect.height - pad * 2) {
-            // Tall card: align card top cleanly below sticky HUD so its title is never clipped
+          if (eRect.height >= visHeight - pad * 2) {
             deltaPx = eRect.top - (sRect.top + pad);
           } else if (eRect.top < sRect.top + pad) {
             deltaPx = eRect.top - (sRect.top + pad);
-          } else if (eRect.bottom > sRect.bottom - pad) {
-            deltaPx = eRect.bottom - (sRect.bottom - pad);
+          } else if (eRect.bottom > visBottom - pad) {
+            deltaPx = eRect.bottom - (visBottom - pad);
           }
           if (Math.abs(deltaPx) > 1 && typeof scroller.scrollTop === 'number') {
             scroller.scrollTop = Math.max(0, scroller.scrollTop + deltaPx / safeZoom);
@@ -43212,7 +43221,7 @@
       }
     }
 
-    function mtPrepareStepContext(step) {
+    function mtPrepareStepContext(step, dockTop) {
       if (!step || typeof document === 'undefined') return;
       if (step.tab && typeof setPanelFullTab === 'function') {
         const curTab = document.body ? document.body.getAttribute('data-full-tab') : '';
@@ -43231,7 +43240,7 @@
       }
       if (step.selector) {
         const el = document.querySelector(step.selector) || (step.fallbackSelector ? document.querySelector(step.fallbackSelector) : null);
-        if (el) mtScrollTargetIntoView(el);
+        if (el) mtScrollTargetIntoView(el, dockTop);
       }
     }
 
@@ -43239,145 +43248,42 @@
       return Math.max(min, Math.min(max, val));
     }
 
-    function mtOverlapArea(a, b, pad) {
-      if (!a || !b) return 0;
-      const p = Number(pad) || 0;
-      const x1 = Math.max(a.left, b.left - p);
-      const y1 = Math.max(a.top, b.top - p);
-      const x2 = Math.min(a.left + a.width, b.left + b.width + p);
-      const y2 = Math.min(a.top + a.height, b.top + b.height + p);
-      if (x2 <= x1 || y2 <= y1) return 0;
-      return (x2 - x1) * (y2 - y1);
+    function mtMeasureBubbleAndViewport() {
+      const docEl = typeof document !== 'undefined' ? document.documentElement : null;
+      const vw = Math.max(320, Number((docEl && docEl.clientWidth) || (typeof window !== 'undefined' && window.innerWidth) || 0) || 480);
+      const vh = Math.max(320, Number((docEl && docEl.clientHeight) || (typeof window !== 'undefined' && window.innerHeight) || 0) || 640);
+      const bubble = typeof document !== 'undefined' ? document.getElementById('tunnelTourBubble') : null;
+      const bubbleRect = bubble && bubble.getBoundingClientRect ? bubble.getBoundingClientRect() : { width: 320, height: 180 };
+      const bw = Math.min(vw - 24, Math.max(240, Math.ceil((bubble && bubble.offsetWidth) || bubbleRect.width || 320)));
+      const bh = Math.min(vh - 24, Math.max(120, Math.ceil((bubble && bubble.offsetHeight) || bubbleRect.height || 180)));
+      return { vw, vh, bw, bh, bubble };
     }
 
-    function mtPickBubblePosition(box, bw, bh, vw, vh) {
+    function mtComputeDockLayout(vw, vh, bw, bh) {
       const margin = 12;
+      const botSize = 60;
       const gap = 14;
-      const availAbove = box.top - margin - gap;
-      const availBelow = (vh - margin) - (box.top + box.height) - gap;
-      const availRight = (vw - margin) - (box.left + box.width) - gap;
-      const availLeft = box.left - margin - gap;
-
-      const centerX = mtClamp(box.left + (box.width - bw) / 2, margin, Math.max(margin, vw - bw - margin));
-      const centerY = mtClamp(box.top + (box.height - bh) / 2, margin, Math.max(margin, vh - bh - margin));
-
-      const candidates = [
-        {
-          dir: 'below',
-          fits: availBelow >= bh,
-          clearance: availBelow - bh,
-          left: centerX,
-          top: box.top + box.height + gap
-        },
-        {
-          dir: 'above',
-          fits: availAbove >= bh,
-          clearance: availAbove - bh,
-          left: centerX,
-          top: box.top - bh - gap
-        },
-        {
-          dir: 'right',
-          fits: availRight >= bw,
-          clearance: availRight - bw,
-          left: box.left + box.width + gap,
-          top: centerY
-        },
-        {
-          dir: 'left',
-          fits: availLeft >= bw,
-          clearance: availLeft - bw,
-          left: box.left - bw - gap,
-          top: centerY
-        }
-      ];
-
-      const fitting = candidates.filter(function (c) { return c.fits; });
-      if (fitting.length > 0) {
-        fitting.sort(function (a, b) { return b.clearance - a.clearance; });
-        const best = fitting[0];
-        return {
-          dir: best.dir,
-          left: Math.round(mtClamp(best.left, margin, Math.max(margin, vw - bw - margin))),
-          top: Math.round(mtClamp(best.top, margin, Math.max(margin, vh - bh - margin)))
-        };
-      }
-
-      // Fallback when target fills almost the whole viewport: pick edge opposite target vertical center
-      const topAnchor = margin;
-      const bottomAnchor = Math.max(margin, vh - bh - margin);
-      const useTop = (box.top + box.height / 2) > vh / 2;
-      return {
-        dir: useTop ? 'above' : 'below',
-        left: Math.round(centerX),
-        top: Math.round(useTop ? topAnchor : bottomAnchor)
-      };
-    }
-
-    function mtPickMascotPosition(box, bBox, vw, vh, stepIdx) {
-      const botW = 60;
-      const botH = 60;
-      const margin = 10;
-      const gap = 14;
-      const maxX = Math.max(margin, vw - botW - margin);
-      const maxY = Math.max(margin, vh - botH - margin);
-
-      const rightSideX = bBox.left + bBox.width + gap;
-      const leftSideX = bBox.left - botW - gap;
-      const alignedMidY = mtClamp(bBox.top + Math.round((bBox.height - botH) / 2), margin, maxY);
-      const alignedTopY = mtClamp(bBox.top + 8, margin, maxY);
-      const alignedBotY = mtClamp(bBox.top + bBox.height - botH - 8, margin, maxY);
-      const centerX = mtClamp(bBox.left + Math.round((bBox.width - botW) / 2), margin, maxX);
-
-      const preferRight = (Number(stepIdx) || 0) % 2 === 1;
-      const sidePrimary = preferRight
-        ? [
-            { left: rightSideX, top: alignedMidY },
-            { left: rightSideX, top: alignedTopY },
-            { left: leftSideX, top: alignedMidY },
-            { left: leftSideX, top: alignedTopY }
-          ]
-        : [
-            { left: leftSideX, top: alignedMidY },
-            { left: leftSideX, top: alignedTopY },
-            { left: rightSideX, top: alignedMidY },
-            { left: rightSideX, top: alignedTopY }
-          ];
-
-      const rawCandidates = sidePrimary.concat([
-        { left: rightSideX, top: alignedBotY },
-        { left: leftSideX, top: alignedBotY },
-        { left: centerX, top: bBox.top - botH - 10 },
-        { left: centerX, top: bBox.top + bBox.height + 10 },
-        { left: margin, top: margin },
-        { left: maxX, top: margin },
-        { left: margin, top: maxY },
-        { left: maxX, top: maxY }
-      ]);
-
-      let best = { left: mtClamp(rightSideX, margin, maxX), top: alignedMidY };
-      let bestScore = Infinity;
-
-      for (let i = 0; i < rawCandidates.length; i++) {
-        const c = rawCandidates[i];
-        if (c.left < margin || c.top < margin || c.left > maxX || c.top > maxY) continue;
-        const rect = { left: c.left, top: c.top, width: botW, height: botH };
-        const hitBubble = mtOverlapArea(rect, bBox, 8);
-        const hitTarget = box ? mtOverlapArea(rect, box, 8) : 0;
-        if (hitBubble === 0 && hitTarget === 0) {
-          return { left: Math.round(c.left), top: Math.round(c.top) };
-        }
-        // Heavily penalize overlapping bubble controls; prefer candidates clear of bubble
-        const score = hitBubble * 20 + hitTarget;
-        if (score < bestScore) {
-          bestScore = score;
-          best = c;
+      const bTop = Math.max(margin, vh - bh - margin);
+      let bLeft = Math.round((vw - bw) / 2);
+      let mLeft = bLeft - botSize - gap;
+      let mTop = mtClamp(Math.round(bTop + (bh - botSize) / 2), margin, Math.max(margin, vh - botSize - margin));
+      if (mLeft < margin) {
+        const shiftedLeft = margin + botSize + gap;
+        if (shiftedLeft + bw + margin <= vw) {
+          bLeft = shiftedLeft;
+          mLeft = margin;
+        } else {
+          mLeft = Math.max(margin, bLeft);
+          mTop = Math.max(margin, bTop - botSize - 8);
         }
       }
-
+      const dockTop = Math.min(bTop, mTop) - 10;
       return {
-        left: Math.round(mtClamp(best.left, margin, maxX)),
-        top: Math.round(mtClamp(best.top, margin, maxY))
+        bLeft: Math.round(bLeft),
+        bTop: Math.round(bTop),
+        mLeft: Math.round(mLeft),
+        mTop: Math.round(mTop),
+        dockTop: Math.round(dockTop)
       };
     }
 
@@ -43387,17 +43293,11 @@
       const backdrop = document.getElementById('tunnelTourBackdrop');
       const spotlight = document.getElementById('tunnelTourSpotlight');
       const mascot = document.getElementById('tunnelTourMascot');
-      const bubble = document.getElementById('tunnelTourBubble');
-      if (!overlay || !backdrop || !spotlight || !mascot || !bubble) return;
+      if (!overlay || !backdrop || !spotlight || !mascot) return;
 
-      const docEl = document.documentElement;
-      const vw = Math.max(320, Number((docEl && docEl.clientWidth) || window.innerWidth || 0) || 480);
-      const vh = Math.max(320, Number((docEl && docEl.clientHeight) || window.innerHeight || 0) || 640);
-      const bubbleRect = bubble.getBoundingClientRect ? bubble.getBoundingClientRect() : { width: 320, height: 180 };
-      const bw = Math.min(vw - 24, Math.max(240, Math.ceil(bubble.offsetWidth || bubbleRect.width || 320)));
-      const bh = Math.min(vh - 24, Math.max(120, Math.ceil(bubble.offsetHeight || bubbleRect.height || 180)));
-      const botSize = 60;
-      const margin = 12;
+      const dims = mtMeasureBubbleAndViewport();
+      if (!dims.bubble) return;
+      const dock = mtComputeDockLayout(dims.vw, dims.vh, dims.bw, dims.bh);
 
       let box = null;
       let targetEl = null;
@@ -43407,7 +43307,7 @@
         const target = mtResolveStepTarget(step);
         if (target) {
           targetEl = target.el;
-          box = mtComputeHighlightBox(target.rect, target.el, vw, vh);
+          box = mtComputeHighlightBox(target.rect, target.el, dims.vw, dims.vh, dock.dockTop);
         }
       }
       mtApplyBlurAroundTarget(box ? targetEl : null);
@@ -43416,11 +43316,7 @@
         backdrop.style.clipPath = 'none';
         backdrop.style.webkitClipPath = 'none';
         spotlight.classList.remove('is-visible');
-        const bLeft = Math.round((vw - bw) / 2);
-        const bTop = mtClamp(Math.round((vh - bh) / 2 + 26), margin + botSize + 10, Math.max(margin, vh - bh - margin));
-        const mLeft = Math.round((vw - botSize) / 2);
-        const mTop = Math.max(margin, bTop - botSize - 10);
-        mtApplyCoords(bubble, mascot, bLeft, bTop, mLeft, mTop);
+        mtApplyCoords(dims.bubble, mascot, dock.bLeft, dock.bTop, dock.mLeft, dock.mTop);
         return;
       }
 
@@ -43428,7 +43324,7 @@
       if (wasHidden) {
         spotlight.style.transition = 'none';
       }
-      const clip = mtBuildBackdropClipPath(box, vw, vh);
+      const clip = mtBuildBackdropClipPath(box, dims.vw, dims.vh);
       backdrop.style.clipPath = clip;
       backdrop.style.webkitClipPath = clip;
       spotlight.style.left = Math.round(box.left) + 'px';
@@ -43441,28 +43337,13 @@
       }
       spotlight.classList.add('is-visible');
 
-      const bPos = mtPickBubblePosition(box, bw, bh, vw, vh);
-      const bBox = { left: bPos.left, top: bPos.top, width: bw, height: bh };
-      const mPos = mtPickMascotPosition(box, bBox, vw, vh, _mascotTourState.stepIdx);
-      mtApplyCoords(bubble, mascot, bPos.left, bPos.top, mPos.left, mPos.top);
+      mtApplyCoords(dims.bubble, mascot, dock.bLeft, dock.bTop, dock.mLeft, dock.mTop);
     }
 
     function mtApplyCoords(bubble, mascot, bLeft, bTop, mLeft, mTop) {
       bubble.style.left = bLeft + 'px';
       bubble.style.top = bTop + 'px';
-
-      const prevLeft = _mascotTourState.prevBotLeft;
-      if (typeof prevLeft === 'number' && Math.abs(mLeft - prevLeft) > 8) {
-        const tilt = mLeft > prevLeft ? 9 : -9;
-        mascot.style.transform = 'rotate(' + tilt + 'deg)';
-        if (_mascotTourState.tiltTimer) clearTimeout(_mascotTourState.tiltTimer);
-        _mascotTourState.tiltTimer = setTimeout(function () {
-          _mascotTourState.tiltTimer = 0;
-          if (mascot && mascot.style) mascot.style.transform = 'rotate(0deg)';
-        }, 320);
-      } else {
-        mascot.style.transform = 'rotate(0deg)';
-      }
+      mascot.style.transform = 'rotate(0deg)';
       _mascotTourState.prevBotLeft = mLeft;
       mascot.style.left = mLeft + 'px';
       mascot.style.top = mTop + 'px';
@@ -43535,8 +43416,6 @@
       const step = steps[idx];
       if (!step) return;
 
-      mtPrepareStepContext(step);
-
       const stepBadge = mtText('Шаг ', 'Step ') + (idx + 1) + mtText(' из ', ' of ') + steps.length;
       const chapterLabel = step.chapterRu ? mtText(step.chapterRu, step.chapterEn) : '';
       progressEl.textContent = chapterLabel ? (chapterLabel + ' / ' + stepBadge) : stepBadge;
@@ -43560,6 +43439,10 @@
         skipBtn.hidden = !hasNextChapter;
         skipBtn.textContent = mtText('Пропустить главу', 'Skip chapter');
       }
+
+      const dims = mtMeasureBubbleAndViewport();
+      const dock = mtComputeDockLayout(dims.vw, dims.vh, dims.bw, dims.bh);
+      mtPrepareStepContext(step, dock.dockTop);
 
       mtPositionOverlay();
       mtScheduleReposition();
@@ -43636,6 +43519,9 @@
 
       overlay.hidden = false;
       overlay.setAttribute('aria-hidden', 'false');
+      if (document.body && document.body.classList) {
+        document.body.classList.add('is-tunnel-tour-open');
+      }
       mtBindListeners();
       mtRenderUi();
     }
@@ -43710,6 +43596,9 @@
       if (overlay) {
         overlay.hidden = true;
         overlay.setAttribute('aria-hidden', 'true');
+      }
+      if (document.body && document.body.classList) {
+        document.body.classList.remove('is-tunnel-tour-open');
       }
       const spotlight = document.getElementById('tunnelTourSpotlight');
       if (spotlight) spotlight.classList.remove('is-visible');

@@ -11761,10 +11761,15 @@
 
     @keyframes tunnelBotFloat {
       0% { transform: translate3d(0, 0, 0) rotate(0deg); }
-      25% { transform: translate3d(4px, -5px, 0) rotate(1.8deg); }
-      50% { transform: translate3d(0, -8px, 0) rotate(0deg); }
-      75% { transform: translate3d(-4px, -4px, 0) rotate(-1.8deg); }
+      25% { transform: translate3d(2px, -4px, 0) rotate(1.4deg); }
+      50% { transform: translate3d(0, -6px, 0) rotate(0deg); }
+      75% { transform: translate3d(-2px, -3px, 0) rotate(-1.4deg); }
       100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+    }
+
+    body.is-tunnel-tour-open .full-workspace-shell > .window-body,
+    body.is-tunnel-tour-open #fullTabsBar {
+      padding-bottom: 220px;
     }
 
     @keyframes tunnelBotScan {
