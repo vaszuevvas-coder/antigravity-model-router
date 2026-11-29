@@ -108,6 +108,7 @@ test('1. Turn-Level Time-Machine aggregates multi-file + newly created files and
     assert.equal(fs.existsSync(fileC), false, 'Newly created file in turn must be deleted on turn rollback');
 
     const perFileList = listCheckpoints(10, tmpWs);
+    assert.equal(perFileList.length, 4);
     assert.ok(perFileList.every((c) => c.restored === true));
 
     // Null / fuzz safety checks

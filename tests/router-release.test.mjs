@@ -212,9 +212,9 @@ test('15. Release Packaging & Auto-Installer Lifecycle (install, backup, uninsta
       assert.equal(fs.existsSync(exeBackupPath), false);
     }
     } finally {
-      try { fs.rmSync(tmpDist, { recursive: true, force: true }); } catch {}
+      try { fs.rmSync(tmpDist, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); } catch {}
     }
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); } catch {}
   }
 });

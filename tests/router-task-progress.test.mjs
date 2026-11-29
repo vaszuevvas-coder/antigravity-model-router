@@ -2789,8 +2789,32 @@ test('Task Progress UI: #agActiveChatsStack defines scroll-fade CSS masks & dyna
 
 test('Batch 3 progress regressions: proto cid guard, worktree extractProjectName & finalize status completed', async () => {
   const { normalizeConversationId, extractProjectName } = await import('../core/progress/progress-parsers.mjs');
+  const { initTaskProgressFromPrompt, finalizeTaskProgressOnStop, resetTaskProgress } = await import('../core/task-progress.mjs');
   assert.equal(normalizeConversationId('__proto__'), 'default');
   assert.equal(extractProjectName('C:\\Users\\Dev\\.gemini\\antigravity\\worktrees\\parentcid123\\repo-swarm-1', ''), 'antigravity-model-router');
+
+  try {
+    resetTaskProgress();
+    initTaskProgressFromPrompt({
+      conversationId: 'batch3-stop-complete',
+      workspaceRoot: ROOT_DIR,
+      userPrompt: 'Verify finalizeTaskProgressOnStop status completed',
+      grade: 'S',
+      brainDirs: [],
+    });
+    const finalSnap = finalizeTaskProgressOnStop({
+      conversationId: 'batch3-stop-complete',
+      workspaceRoot: ROOT_DIR,
+      hasError: false,
+      brainDirs: [],
+    });
+    const chatEntry = finalSnap.activeChats.find((c) => c.conversationId === 'batch3-stop-complete');
+    assert.ok(chatEntry, 'finalized chat must exist in activeChats');
+    assert.equal(chatEntry.status, 'completed');
+    assert.equal(chatEntry.percent, 100);
+  } finally {
+    resetTaskProgress();
+  }
 });
 
 test('Wave 2C progress-parsers regressions: AUD-442, AUD-443, AUD-444, AUD-445', async () => {

@@ -49,7 +49,9 @@ test('1. Complexity Ratchet reads `cyclomatic` from auditFileItem without field 
   }
 });
 
-test('2. checkJsTsSyntax emits relPath (not abs path) and catches TS annotations inside .mjs', () => {
+test('2. checkJsTsSyntax emits relPath (not abs path) and catches TS annotations inside .mjs', async () => {
+  const nodeMod = await import('node:module');
+  const hasStripTs = typeof nodeMod.stripTypeScriptTypes === 'function';
   const res = auditFileItem({
     relPath: 'src/bad.mjs',
     file: path.resolve('src/bad.mjs'),
@@ -57,9 +59,14 @@ test('2. checkJsTsSyntax emits relPath (not abs path) and catches TS annotations
     language: 'javascript',
     text: 'export const x: number = 1;\n',
   });
-  assert.equal(res.syntaxOk, false);
-  assert.equal(res.findings[0].ruleId, 'SYNTAX_ERROR');
-  assert.equal(res.findings[0].file, 'src/bad.mjs');
+  if (hasStripTs) {
+    assert.equal(res.syntaxOk, false);
+    assert.equal(res.findings[0].ruleId, 'SYNTAX_ERROR');
+    assert.equal(res.findings[0].file, 'src/bad.mjs');
+  } else {
+    assert.equal(res.syntaxOk, true);
+    assert.equal(res.needsSubprocessCheck, true);
+  }
 });
 
 test('3. computeTransitiveExports handles diamond re-exports without false BROKEN_NAMED_EXPORT', () => {
@@ -94,9 +101,19 @@ test('3. computeTransitiveExports handles diamond re-exports without false BROKE
 });
 
 test('4. runNativeCheckers handles missing manifests/files safely', async () => {
-  const res = await runNativeCheckers({ rootDir: process.cwd(), stack: { languages: [] } });
-  assert.deepEqual(res.findings, []);
-  assert.deepEqual(res.tools, []);
+  const tmpDir = makeTmpDir('skills-native-null-');
+  try {
+    const res = await runNativeCheckers({
+      rootDir: tmpDir,
+      stack: { languages: ['javascript', 'typescript', 'python', 'go', 'rust'] },
+      manifests: null,
+      files: null,
+    });
+    assert.deepEqual(res.findings, []);
+    assert.deepEqual(res.tools, []);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('5. run-webapp-dogfood preserves class="is-hidden" controls and blocks SSRF redirects', async () => {
@@ -147,20 +164,25 @@ test('7. ddmin-runner cleans up tmp files on exit 1 and accepts quoted "{FILE}"'
     const inp = path.join(tmpDir, 'in.txt');
     fs.writeFileSync(inp, 'ok_line\n', 'utf8');
     let exitCode = 0;
+    let errStderr = '';
     try {
+      const oracleCmd = `"${process.execPath}" -e "const fs=require('fs');const s=fs.readFileSync(process.argv[1],'utf8');process.exit(s.includes('ok_line')?0:2);" "{FILE}"`;
       execFileSync(
         process.execPath,
-        [path.resolve('skills/delta-bug-minimizer/scripts/ddmin-runner.mjs'), '--input', inp, '--cmd', 'node -e "process.exit(0)" "{FILE}"'],
+        [path.resolve('skills/delta-bug-minimizer/scripts/ddmin-runner.mjs'), '--input', inp, '--cmd', oracleCmd],
         {
           encoding: 'utf8',
+          stdio: 'pipe',
           windowsHide: true,
           env: { ...process.env, TMP: ddminTmp, TEMP: ddminTmp, TMPDIR: ddminTmp },
         }
       );
     } catch (err) {
       exitCode = err.status ?? 1;
+      errStderr = String(err.stderr || '');
     }
     assert.equal(exitCode, 1);
+    assert.match(errStderr, /did not reproduce failure/i);
     const afterFiles = fs.readdirSync(ddminTmp).filter((f) => f.startsWith('ddmin-'));
     assert.equal(afterFiles.length, 0);
   } finally {
@@ -341,6 +363,29 @@ test('14. Batch 7A fixes: dogfood nested DOM & SSRF, video comment masking, slic
   } finally {
     fs.rmSync(tmpSkill, { recursive: true, force: true });
   }
+
+  for (const [args, rx] of [
+    [['--find'], /Missing value for --find/],
+    [['--find', 'foo', '--replace'], /Missing value for --replace/],
+    [['--find', 'foo', '--replace', 'bar', '--ext'], /Missing value for --ext/],
+  ]) {
+    let cliCode = 0;
+    let cliOut = '';
+    try {
+      execFileSync(process.execPath, [path.resolve('skills/ast-codemod-refactor/scripts/run-codemod.mjs'), ...args], {
+        encoding: 'utf8',
+        stdio: 'pipe',
+        windowsHide: true,
+      });
+    } catch (err) {
+      cliCode = err.status ?? 0;
+      cliOut = String(err.stdout || '');
+    }
+    assert.equal(cliCode, 1);
+    const parsedErr = JSON.parse(cliOut);
+    assert.equal(parsedErr.ok, false);
+    assert.match(parsedErr.error, rx);
+  }
 });
 
 test('15. Batch 7B fixes: SSRF IP/trailing-dot hardening, responsive min-width & viewport non-HTML skip, showroom null/scheme safety & media limit clamp', async () => {
@@ -373,6 +418,8 @@ test('15. Batch 7B fixes: SSRF IP/trailing-dot hardening, responsive min-width &
     }, null);
     assert.equal(showroom.ok, true);
     assert.equal(showroom.html.includes('data:text/html'), false);
+    assert.equal(showroom.html.includes('</style><script>2</script>'), false);
+    assert.equal(showroom.html.includes('<\\/style>'), true);
 
     const mediaBad = await searchOpenMedia({ query: 'test', limit: -1, fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ results: Array.from({ length: 10 }, (_, i) => ({ id: String(i), url: `https://example.com/${i}.png` })) }) }) });
     assert.equal(mediaBad.items.length, 1);

@@ -1,9 +1,10 @@
+import { makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import { shutdownCpuPool } from '../core/cpu-worker-pool.mjs';
 import { RamMemoryEngine } from '../core/ram-memory-engine.mjs';
 import { dispatchIpcRoute, executeMcpTool } from '../core/ram-memory-mcp.mjs';
 import { BackgroundSentinel } from '../core/background-sentinel.mjs';
@@ -22,9 +23,7 @@ import {
 } from '../core/ram/ram-index-helpers.mjs';
 import { indexWorkspaceVectors } from '../core/gpu/gpu-vector-skills.mjs';
 
-function makeTempDir(prefix = 'ram-refactor-') {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
+registerSuiteLifecycle(test, { cleanupFns: [shutdownCpuPool] });
 
 async function waitUntil(pred, timeoutMs = 2000, stepMs = 10, label = 'condition') {
   const deadline = Date.now() + timeoutMs;
@@ -183,14 +182,23 @@ test('4. upsertFile incoming deps resolve JS/TS aliases & invalidate config cach
     assert.equal(ws.goModulePrefix, null);
   } finally {
     engine.close();
-    fs.rmSync(tmpWs, { recursive: true, force: true });
+    try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 });
 
 test('5. Telemetry accuracy (no double search count), O(k) LRU eviction, cross-layer seams & CSR conjunctive boost', async () => {
   const tmpWs = makeTempDir('ram-telemetry-lru-');
-  const engine = new RamMemoryEngine({ budgetMb: 512, sqliteKnowledgeEnabled: false });
+  const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
+  const engine = new RamMemoryEngine({ budgetMb: 512, sqliteKnowledgeEnabled: false, startWatcher: false });
   try {
+    const statePath = path.join(tmpWs, '.test-state.json');
+    fs.writeFileSync(
+      statePath,
+      JSON.stringify({ ramCacheEnabled: true, gpuEnabled: false, gpuSemanticSearch: false, cpuSotaEngines: true }),
+      'utf8'
+    );
+    process.env.TUNNEL_TEST_STATE_PATH = statePath;
+
     fs.mkdirSync(path.join(tmpWs, 'src'), { recursive: true });
     fs.writeFileSync(path.join(tmpWs, 'config.json'), '{ "tunnelFlagKey": true }\n', 'utf8');
     fs.writeFileSync(path.join(tmpWs, 'src', 'alpha.mjs'), 'export function processOrder(tunnelFlagKey) { return tunnelFlagKey; }\n', 'utf8');
@@ -236,8 +244,10 @@ test('5. Telemetry accuracy (no double search count), O(k) LRU eviction, cross-l
     assert.equal(ws.files.has(firstKeyBefore), false, 'Oldest entry by Map order should be evicted first');
     assert.equal(ws.files.has('config.json'), true, 'Recently touched entry should stay in cache');
   } finally {
+    if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
     engine.close();
-    fs.rmSync(tmpWs, { recursive: true, force: true });
+    try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 });
 
@@ -366,8 +376,25 @@ test('8. Null-safety on evicted buffers, bounded repoMapCache, simHashIndex clea
   assert.equal(emptySlice.snippetText, '');
 
   const tmpWs = makeTempDir('ram-safety-races-');
-  const engine = new RamMemoryEngine({ budgetMb: 128, sqliteKnowledgeEnabled: false });
+  const tmpStateDir = makeTempDir('ram-safety-state-');
+  const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
+  const engine = new RamMemoryEngine({ budgetMb: 128, sqliteKnowledgeEnabled: false, startWatcher: false });
   try {
+    const statePath = path.join(tmpStateDir, 'router-state.json');
+    fs.writeFileSync(
+      statePath,
+      JSON.stringify({
+        ramCacheEnabled: true,
+        cpuSotaEngines: true,
+        gpuEnabled: true,
+        gpuSemanticSearch: true,
+        gpuAutoStart: false,
+        gpuEmbedModel: 'nomic-embed-text',
+        gpuEndpoint: 'http://127.0.0.1:1',
+      }),
+      'utf8'
+    );
+    process.env.TUNNEL_TEST_STATE_PATH = statePath;
     for (let i = 0; i < 6; i++) {
       fs.writeFileSync(
         path.join(tmpWs, `mod_${i}.mjs`),
@@ -391,11 +418,10 @@ test('8. Null-safety on evicted buffers, bounded repoMapCache, simHashIndex clea
 
     // simHashIndex cleanup on removeEntry
     engine.verifyContractsInRam(tmpWs, 'mod_0.mjs');
-    if (ws.simHashIndex) {
-      ws.simHashIndex.set('mod_0.mjs', [{ name: 'fnMod_0', hash: 1n }]);
-      engine.removeEntry(ws, 'mod_0.mjs');
-      assert.equal(ws.simHashIndex.has('mod_0.mjs'), false);
-    }
+    assert.ok(ws.simHashIndex instanceof Map, 'simHashIndex must be populated by verifyContractsInRam');
+    ws.simHashIndex.set('mod_0.mjs', [{ name: 'fnMod_0', hash: 1n }]);
+    engine.removeEntry(ws, 'mod_0.mjs');
+    assert.equal(ws.simHashIndex.has('mod_0.mjs'), false);
 
     // getContextPack closes any cut markdown fence
     const pack = engine.getContextPack(tmpWs, 'fnMod_1 fnMod_2', { maxChars: 220, toon: true });
@@ -403,10 +429,12 @@ test('8. Null-safety on evicted buffers, bounded repoMapCache, simHashIndex clea
     const fenceCount = (pack.formatted.match(/^\s*`{3,}/gm) || []).length;
     assert.equal(fenceCount % 2, 0, 'Capped context pack must not leave unclosed markdown code fence');
 
-    // Concurrent indexWorkspaceVectors on evicted entry does not throw regardless of host GPU state
+    // Concurrent indexWorkspaceVectors on evicted entry skips buf:null cleanly inside indexWorkspaceVectorsLocked
     const evictedMap = new Map([['ghost.mjs', { ext: '.mjs', sizeBytes: 20, buf: null }]]);
     const vecRes = await indexWorkspaceVectors(tmpWs, evictedMap, { maxNewFiles: 5 });
-    assert.equal(typeof vecRes.ok, 'boolean');
+    assert.equal(vecRes.ok, true);
+    assert.equal(vecRes.indexedNow, 0);
+    assert.equal(vecRes.cached, true);
 
     // warmWorkspaceAsync mid-flight evict race leaves no zombie workspace
     const tmpRace = makeTempDir('ram-async-evict-');
@@ -422,11 +450,15 @@ test('8. Null-safety on evicted buffers, bounded repoMapCache, simHashIndex clea
       assert.equal(warmOut.evicted, true);
       assert.equal(engine.workspaces.has(raceKey), false);
     } finally {
-      fs.rmSync(tmpRace, { recursive: true, force: true });
+      try { fs.rmSync(tmpRace, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
     }
   } finally {
+    await shutdownCpuPool();
+    if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
     engine.close();
-    fs.rmSync(tmpWs, { recursive: true, force: true });
+    try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
+    try { fs.rmSync(tmpStateDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 });
 
@@ -530,29 +562,31 @@ test('10. Cross-subsystem contracts: warmWorkspaceAsync in MCP (/gpu/warm, gpu_s
   const peerWs = path.join(tmpRoot, 'peer-lib');
   const cacheDir = path.join(tmpRoot, 'cache');
   const prevTestState = process.env.TUNNEL_TEST_STATE_PATH;
-
-  fs.mkdirSync(mainWs, { recursive: true });
-  fs.mkdirSync(peerWs, { recursive: true });
-  fs.mkdirSync(cacheDir, { recursive: true });
-  fs.writeFileSync(path.join(mainWs, 'app.mjs'), 'export function runMainApp() { return "ok"; }\n', 'utf8');
-  fs.writeFileSync(path.join(peerWs, 'shared.mjs'), 'export function federatedSharedHelperToken() { return 777; }\n', 'utf8');
-
-  const testStatePath = path.join(cacheDir, 'state.json');
-  fs.writeFileSync(
-    testStatePath,
-    JSON.stringify({ ramCacheEnabled: true, gpuEnabled: false, gpuSemanticSearch: false, sqliteKnowledgeEnabled: false }),
-    'utf8'
-  );
-  process.env.TUNNEL_TEST_STATE_PATH = testStatePath;
-
-  const engine = new RamMemoryEngine({ budgetMb: 128, startWatcher: false, sqliteKnowledgeEnabled: false });
-  const sentinel = new BackgroundSentinel({
-    cacheDir,
-    stateOverride: { sentinelEnabled: true, sentinelShadowGuard: true },
-  });
-  const hub = new SqliteKnowledgeHub({ dbPath: path.join(cacheDir, 'hub.sqlite') });
+  let engine = null;
+  let sentinel = null;
+  let hub = null;
 
   try {
+    fs.mkdirSync(mainWs, { recursive: true });
+    fs.mkdirSync(peerWs, { recursive: true });
+    fs.mkdirSync(cacheDir, { recursive: true });
+    fs.writeFileSync(path.join(mainWs, 'app.mjs'), 'export function runMainApp() { return "ok"; }\n', 'utf8');
+    fs.writeFileSync(path.join(peerWs, 'shared.mjs'), 'export function federatedSharedHelperToken() { return 777; }\n', 'utf8');
+
+    const testStatePath = path.join(cacheDir, 'state.json');
+    fs.writeFileSync(
+      testStatePath,
+      JSON.stringify({ ramCacheEnabled: true, gpuEnabled: false, gpuSemanticSearch: false, sqliteKnowledgeEnabled: false }),
+      'utf8'
+    );
+    process.env.TUNNEL_TEST_STATE_PATH = testStatePath;
+
+    engine = new RamMemoryEngine({ budgetMb: 128, startWatcher: false, sqliteKnowledgeEnabled: false });
+    sentinel = new BackgroundSentinel({
+      cacheDir,
+      stateOverride: { sentinelEnabled: true, sentinelShadowGuard: true },
+    });
+    hub = new SqliteKnowledgeHub({ dbPath: path.join(cacheDir, 'hub.sqlite') });
     // 1) BackgroundSentinel._resolveWorkspaceFiles on cold RamMemoryEngine must resolve live ws.files after warmWorkspaceAsync
     const resolvedBySentinel = await sentinel._resolveWorkspaceFiles(mainWs, engine);
     assert.ok(resolvedBySentinel.ws, 'Sentinel must receive live workspace object, not null fallback');
@@ -599,10 +633,10 @@ test('10. Cross-subsystem contracts: warmWorkspaceAsync in MCP (/gpu/warm, gpu_s
   } finally {
     if (prevTestState === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
     else process.env.TUNNEL_TEST_STATE_PATH = prevTestState;
-    sentinel.stopDaemonLoop();
-    hub.close();
-    engine.close();
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    try { sentinel?.stopDaemonLoop?.(); } catch {}
+    try { hub?.close?.(); } catch {}
+    try { engine?.close?.(); } catch {}
+    try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 });
 

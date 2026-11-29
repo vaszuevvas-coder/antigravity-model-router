@@ -107,13 +107,20 @@ test('1. SharedRamArena: slab allocation, compaction (>45% frag / overwrite), de
     });
   }
 
-  const parsed = await runCpuBatch('parseMetadataBatch', batchItems, { minItemsForWorkers: 25 });
+  let parsed;
+  let afterTele;
+  let poolStats;
+  try {
+    parsed = await runCpuBatch('parseMetadataBatch', batchItems, { minItemsForWorkers: 25 });
+    afterTele = readCpuTelemetry();
+    poolStats = getCpuPoolStats();
+  } finally {
+    await shutdownCpuPool();
+  }
   assert.equal(parsed.length, 26);
   assert.ok(parsed[0].meta.exportedSymbols.includes('handler_0'));
   assert.ok(parsed[25].meta.exportedSymbols.includes('handler_25'));
 
-  const afterTele = readCpuTelemetry();
-  const poolStats = getCpuPoolStats();
   assert.equal(poolStats.inlineFallbacks, 0, `expected worker_threads execution, got ${JSON.stringify(poolStats)}`);
   assert.ok(poolStats.spawnedTotal >= 1, 'expected at least 1 worker thread spawned');
   assert.ok(
@@ -386,7 +393,7 @@ test('5. RamMemoryEngine integration: warmWorkspaceAsync zero-copy, speculative 
       ]
     );
 
-    ram = new RamMemoryEngine({ budgetMb: 512 });
+    ram = new RamMemoryEngine({ budgetMb: 512, sqliteKnowledgeEnabled: false, startWatcher: false });
     const warmRes = await ram.warmWorkspaceAsync(tmpWs, { startWatcher: false });
     assert.equal(warmRes.ok, true);
     assert.ok(warmRes.filesLoaded >= 26);
@@ -463,13 +470,15 @@ test('5. RamMemoryEngine integration: warmWorkspaceAsync zero-copy, speculative 
     assert.ok(stats.sota.zeroCopyBatches >= 1);
     assert.equal(stats.sota.savedTokensEstimate, stats.savedTokensEstimate);
 
-    ram.close();
-    const afterEvictStats = ram.getStats();
+    const afterEvictStats = (() => {
+      ram.close();
+      return ram.getStats();
+    })();
     assert.equal(afterEvictStats.sota.arenaBytes, 0);
     assert.equal(afterEvictStats.sota.csrBytes, 0);
   } finally {
     try { ram?.close?.(); } catch {}
     await shutdownCpuPool();
-    fs.rmSync(tmpWs, { recursive: true, force: true });
+    try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 });

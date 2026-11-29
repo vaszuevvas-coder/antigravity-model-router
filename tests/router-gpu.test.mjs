@@ -400,25 +400,29 @@ test('37. Live RAM & GPU Optical Telemetry: standby vs real-time work classifica
   assert.equal(embedBatchWork?.op, 'vector_index');
 
   // 3) GPU in-flight ticket lifecycle (working -> afterglow -> standby) in isolated temp activityFile
-  const tmpGpuActFile = path.join(tmpWs, '.cache-test', 'gpu-live-activity.json');
-  const ticket = beginGpuLiveWork({ op: 'distill', model: 'gemma4:12b', detail: 'Дистилляция на gemma4:12b', activityFile: tmpGpuActFile });
+  const tmpGpuDir = makeTempDir('amr-live-gpu-');
+  const tmpGpuActFile = path.join(tmpGpuDir, '.cache-test', 'gpu-live-activity.json');
   try {
-    const midFlight = getGpuLiveActivity({ activityFile: tmpGpuActFile });
-    assert.equal(midFlight.isWorking, true);
-    assert.ok(midFlight.inFlightCount >= 1);
-    assert.equal(midFlight.currentOp, 'distill');
-  } finally {
-    endGpuLiveWork(ticket.jobId, { op: 'distill', model: 'gemma4:12b', detail: 'Дистилляция на gemma4:12b', latencyMs: 140, activityFile: tmpGpuActFile });
-  }
-  const afterDone = getGpuLiveActivity({ activityFile: tmpGpuActFile });
-  assert.equal(afterDone.inFlightCount, 0);
-  assert.equal(afterDone.isWorking, false);
-  assert.equal(afterDone.isAfterglow, true);
+    const ticket = beginGpuLiveWork({ op: 'distill', model: 'gemma4:12b', detail: 'Дистилляция на gemma4:12b', activityFile: tmpGpuActFile });
+    try {
+      const midFlight = getGpuLiveActivity({ activityFile: tmpGpuActFile });
+      assert.equal(midFlight.isWorking, true);
+      assert.ok(midFlight.inFlightCount >= 1);
+      assert.equal(midFlight.currentOp, 'distill');
+    } finally {
+      endGpuLiveWork(ticket.jobId, { op: 'distill', model: 'gemma4:12b', detail: 'Дистилляция на gemma4:12b', latencyMs: 140, activityFile: tmpGpuActFile });
+    }
+    const afterDone = getGpuLiveActivity({ activityFile: tmpGpuActFile });
+    assert.equal(afterDone.inFlightCount, 0);
+    assert.equal(afterDone.isWorking, false);
+    assert.equal(afterDone.isAfterglow, true);
 
-  const settledGpu = getGpuLiveActivity({ now: Date.now() + 5000, afterglowMs: 2400, activityFile: tmpGpuActFile });
-  assert.equal(settledGpu.isWorking, false);
-  assert.equal(settledGpu.isAfterglow, false);
-  fs.rmSync(tmpWs, { recursive: true, force: true });
+    const settledGpu = getGpuLiveActivity({ now: Date.now() + 5000, afterglowMs: 2400, activityFile: tmpGpuActFile });
+    assert.equal(settledGpu.isWorking, false);
+    assert.equal(settledGpu.isAfterglow, false);
+  } finally {
+    try { fs.rmSync(tmpGpuDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
+  }
 
   // 3b) CPU in-flight & instant pulse lifecycle (working -> afterglow -> standby) + getCpuStatusSnapshot contract
   const tmpCpuDir = makeTempDir('amr-live-cpu-');
@@ -1280,6 +1284,7 @@ test('50. Wave 3 GPU & Ollama: HF mirror preference, persistent pull errors, cus
 test('Batch 3 audit regressions: SSRF guard on ollamaHttpJson, JS import regex across semicolon, distill CoT strip & full hash dedup', async () => {
   const { ollamaHttpJson } = await import('../core/gpu/gpu-shared-state.mjs');
   const { critiqueEditedDiffLocally } = await import('../core/gpu/gpu-critic-chat.mjs');
+  const { distillText } = await import('../core/gpu/gpu-distill.mjs');
 
   const ssrfRes = await ollamaHttpJson('GET', '/api/tags', null, 300, 'http://169.254.169.254/latest');
   assert.equal(ssrfRes.ok, false);
@@ -1299,6 +1304,60 @@ test('Batch 3 audit regressions: SSRF guard on ollamaHttpJson, JS import regex a
   });
   assert.ok(Array.isArray(critique.issues));
   assert.ok(critique.issues.some((iss) => String(iss).includes('undeclaredAuditBoom')), 'Side-effect import must not swallow intervening identifiers across semicolons');
+
+  // distill CoT tag stripping + full-body hash dedup (different middle body must not collide; identical input hits cache)
+  const uniqueSeed = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const prefix = `HEADER_${uniqueSeed}_`.repeat(40);
+  const suffix = `_FOOTER_${uniqueSeed}`.repeat(40);
+  const textAlpha = `${prefix}MIDDLE_ALPHA_PAYLOAD${suffix}`;
+  const textBeta = `${prefix}MIDDLE_BETA_PAYLOAD${suffix}`;
+  let distillChatCalls = 0;
+  const mockDistillHttp = async (method, urlPath) => {
+    if (method === 'GET' && urlPath === '/api/ps') {
+      return { ok: true, data: { models: [{ name: 'gemma4:12b', size_vram: 6 * 1024 ** 3 }] } };
+    }
+    if (method === 'GET' && urlPath === '/api/tags') {
+      return { ok: true, data: { models: [{ name: 'gemma4:12b', size: 8 * 1024 ** 3 }] } };
+    }
+    if (method === 'POST' && urlPath === '/api/chat') {
+      distillChatCalls += 1;
+      return {
+        ok: true,
+        data: {
+          message: {
+            content: `<think>hidden reasoning step ${distillChatCalls}</think><thought>internal scratch</thought>Clean summary #${distillChatCalls}`,
+          },
+          prompt_eval_count: 100,
+          eval_count: 20,
+        },
+      };
+    }
+    return { ok: false, error: `Unexpected ${method} ${urlPath}` };
+  };
+  const mockHw = () => ({ available: true, freeMb: 12000, totalMb: 16384, vramReliable: true, vendor: 'nvidia', tempC: 45, utilPct: 5 });
+  const distillCfg = {
+    gpuEnabled: true,
+    gpuChatModel: 'gemma4:12b',
+    gpuMaxVramMb: 16384,
+    gpuEndpoint: 'http://127.0.0.1:11434',
+  };
+
+  const d1 = await distillText({ text: textAlpha, mode: 'general', cfgOverride: distillCfg, hwProbeFn: mockHw, httpJsonFn: mockDistillHttp, useDistillCache: true, skipThermalGuard: true });
+  assert.equal(d1.ok, true);
+  assert.equal(d1.summary, 'Clean summary #1');
+  assert.equal(d1.summary.includes('<think>'), false);
+  assert.equal(d1.summary.includes('hidden reasoning'), false);
+
+  const d2 = await distillText({ text: textBeta, mode: 'general', cfgOverride: distillCfg, hwProbeFn: mockHw, httpJsonFn: mockDistillHttp, useDistillCache: true, skipThermalGuard: true });
+  assert.equal(d2.ok, true);
+  assert.equal(d2.summary, 'Clean summary #2');
+  assert.equal(distillChatCalls, 2, 'Inputs differing only in middle body must not collide in full-hash distill cache');
+
+  const d1Cached = await distillText({ text: textAlpha, mode: 'general', cfgOverride: distillCfg, hwProbeFn: mockHw, httpJsonFn: mockDistillHttp, useDistillCache: true, skipThermalGuard: true });
+  assert.equal(d1Cached.ok, true);
+  assert.equal(d1Cached.fromRamCache, true);
+  assert.equal(d1Cached.summary, 'Clean summary #1');
+  assert.equal(distillChatCalls, 2, 'Identical repeat input must hit RAM distill cache without extra /api/chat call');
 });
 
 test('AUD-109: ollamaHttpJson resolves { ok: false, error } without leaking live tickets/controllers on invalid timeoutMs or unserializable bodyObj', async () => {

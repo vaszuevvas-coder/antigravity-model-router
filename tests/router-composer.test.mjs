@@ -42,9 +42,10 @@ import {
 import { isEphemeralTestWorkspace } from '../core/session-handoff.mjs';
 import { handlePreInvocation } from '../core/hook-runner.mjs';
 import { shutdownCpuPool } from '../core/cpu-worker-pool.mjs';
+import { destroyOllamaKeepAliveAgents } from '../core/gpu/gpu-shared-state.mjs';
 import { dispatchIpcRoute } from '../core/ram-memory-mcp.mjs';
 
-registerSuiteLifecycle(test, { cleanupFns: [shutdownCpuPool] });
+registerSuiteLifecycle(test, { cleanupFns: [shutdownCpuPool, destroyOllamaKeepAliveAgents] });
 
 test('Smart Composer (Ghost Text): two-stage RAM+GPU continuation, overlap sanitizer, abort guard & UI invariants', async () => {
   // 1) sanitizeGhostContinuation edge cases
@@ -446,26 +447,28 @@ test('Smart Composer (Ghost Text): two-stage RAM+GPU continuation, overlap sanit
 
   // Verify HTTP /api/pull streaming downloads without spawning CLI subprocesses
   const pullEvents = [];
+  let tagsProbes = 0;
   const mockPullServer = http.createServer((req, res) => {
     let reqBody = '';
     req.on('data', (c) => { reqBody += c; });
     req.on('end', () => {
       if (req.method === 'GET' && req.url === '/api/tags') {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
+        tagsProbes += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
         res.end(JSON.stringify({ models: [] }));
         return;
       }
       if (req.method === 'POST' && req.url === '/api/pull') {
         const parsed = JSON.parse(reqBody || '{}');
         pullEvents.push(`pull:${parsed.model}`);
-        res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+        res.writeHead(200, { 'Content-Type': 'application/x-ndjson', Connection: 'close' });
         res.write(JSON.stringify({ status: 'pulling manifest' }) + '\n');
         res.write(JSON.stringify({ status: 'downloading', completed: 50, total: 100 }) + '\n');
         res.write(JSON.stringify({ status: 'success', completed: 100, total: 100 }) + '\n');
         res.end();
         return;
       }
-      res.writeHead(404);
+      res.writeHead(404, { Connection: 'close' });
       res.end();
     });
   });
@@ -483,10 +486,13 @@ test('Smart Composer (Ghost Text): two-stage RAM+GPU continuation, overlap sanit
     });
     assert.equal(httpPullRes.ok, true);
     assert.equal(httpPullRes.source, 'ollama');
+    assert.ok(tagsProbes >= 1, 'mock /api/tags probe must be hit before /api/pull');
     assert.deepEqual(pullEvents, ['pull:qwen3:4b']);
     assert.ok(progressPcts.includes(50) && progressPcts.includes(100));
   } finally {
+    try { mockPullServer.closeAllConnections?.(); } catch {}
     await new Promise((r) => mockPullServer.close(r));
+    destroyOllamaKeepAliveAgents();
   }
 
   // 6) Directory-scoped context (`sidecars/*`), `peekCascadeAlert` chip/RAM sync, Cyrillic-after-dot spacing & AV-clean launch
@@ -849,6 +855,7 @@ test('Smart Chat Queue (Queue class, limit 100, TTL expiry, processNext, Promise
   });
   setImmediate(() => {
     immediateRanBetweenSteps = true;
+    traceOrder.push('setImmediate-yield');
   });
 
   const [r1, r2, r3, r4] = await Promise.all([pSyncFail, pAsyncFail, pTimeout, pFinalOk]);
@@ -857,7 +864,13 @@ test('Smart Chat Queue (Queue class, limit 100, TTL expiry, processNext, Promise
   assert.deepEqual(r3, { caughtCode: 'QUEUE_TASK_TIMEOUT' });
   assert.equal(r4, 'recovered');
   assert.equal(immediateRanBetweenSteps, true, 'Queue processing must yield and never block the event loop');
-  assert.deepEqual(traceOrder, ['step-1-sync-throw', 'step-2-async-reject', 'step-3-aborted', 'step-4-ok']);
+  const yieldIdx = traceOrder.indexOf('setImmediate-yield');
+  const finalIdx = traceOrder.indexOf('step-4-ok');
+  assert.ok(yieldIdx >= 0 && finalIdx > yieldIdx, `Expected setImmediate to yield before final step, traceOrder=${JSON.stringify(traceOrder)}`);
+  assert.deepEqual(
+    traceOrder.filter((s) => s !== 'setImmediate-yield'),
+    ['step-1-sync-throw', 'step-2-async-reject', 'step-3-aborted', 'step-4-ok']
+  );
   assert.equal(qSeq.getStats().failed, 3);
   assert.equal(qSeq.getStats().timedOut, 1);
   assert.equal(qSeq.getStats().completed, 1);
@@ -1455,7 +1468,8 @@ test('Smart Chat Anti-Hallucination & RAM+CPU+GPU Grounding Suite', async () => 
 
   // Verify unrelated recentGoals & touchedFiles do NOT bleed into GPU prompt when draft has no target clue
   let capturedPromptUserMsg = '';
-  await generatePromptContinuation({
+  let chatCalls = 0;
+  const contRes = await generatePromptContinuation({
     draft: `Давай проверим все наши нововведения ${Date.now()} `,
     touchedFiles: ['core/stale-unrelated-file.mjs'],
     recentGoals: ['Починить старый баг сериализации XML'],
@@ -1471,12 +1485,17 @@ test('Smart Chat Anti-Hallucination & RAM+CPU+GPU Grounding Suite', async () => 
       if (method === 'GET' && urlPath === '/api/ps') return { ok: true, data: { models: [{ name: 'gemma4:12b' }] } };
       if (method === 'GET' && urlPath === '/api/tags') return { ok: true, data: { models: tagGemma } };
       if (method === 'POST' && urlPath === '/api/chat') {
+        chatCalls += 1;
         capturedPromptUserMsg = body?.messages?.[1]?.content || '';
         return { ok: true, data: { message: { content: 'NONE' } } };
       }
       return { ok: false };
     },
   });
+  assert.ok(chatCalls >= 1, 'POST /api/chat must be invoked by generatePromptContinuation');
+  assert.equal(contRes.model, 'gemma4:12b');
+  assert.equal(contRes.continuation, '');
+  assert.match(capturedPromptUserMsg, /UNFINISHED_USER_PROMPT:/);
   assert.equal(capturedPromptUserMsg.includes('stale-unrelated-file.mjs'), false, 'Stale touched file must not bleed into unrelated draft');
   assert.equal(capturedPromptUserMsg.includes('сериализации XML'), false, 'Unrelated old goal must not bleed into RECENT');
 });

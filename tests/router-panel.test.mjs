@@ -1021,7 +1021,25 @@ test('21. Migrated Stress Contracts: v3.7 P0/P1 Sidecar/GPU/Security & v3.8 CPU 
   }
 
   // 5. CPU WorkerPool batches + zero busy leak
+  const tmpCpuStateDir = makeTempDir('amr-panel-cpu-state-');
+  const prevCpuStatePath = process.env.TUNNEL_TEST_STATE_PATH;
+  const prevCpuIsolate = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
   try {
+    await shutdownCpuPool();
+    const cpuStatePath = path.join(tmpCpuStateDir, 'router-state.json');
+    fs.writeFileSync(
+      cpuStatePath,
+      JSON.stringify({
+        cpuMulticoreEnabled: true,
+        cpuMaxThreads: 2,
+        hardwareProfiled: true,
+        onboardingCompleted: true,
+      }),
+      'utf8'
+    );
+    process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+    process.env.TUNNEL_TEST_STATE_PATH = cpuStatePath;
+
     const sampleBatch = Array.from({ length: 26 }, (_, i) => ({
       relPath: `mod${i}.mjs`,
       ext: '.mjs',
@@ -1033,9 +1051,18 @@ test('21. Migrated Stress Contracts: v3.7 P0/P1 Sidecar/GPU/Security & v3.8 CPU 
     ]);
     assert.equal(parsedOut.length, 26);
     assert.equal(chunkOut.length, 26);
-    assert.equal(getCpuPoolStats().busyWorkers, 0);
+    const poolStats = getCpuPoolStats();
+    assert.ok(poolStats.batchesRun >= 2, `Expected >=2 worker batchesRun, got ${JSON.stringify(poolStats)}`);
+    assert.ok(poolStats.spawnedTotal >= 1, `Expected >=1 spawnedTotal worker, got ${JSON.stringify(poolStats)}`);
+    assert.equal(poolStats.inlineFallbacks, 0, `Expected zero inlineFallbacks, got ${JSON.stringify(poolStats)}`);
+    assert.equal(poolStats.busyWorkers, 0);
   } finally {
     await shutdownCpuPool();
+    if (prevCpuStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevCpuStatePath;
+    if (prevCpuIsolate === undefined) delete process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
+    else process.env.TUNNEL_TEST_ISOLATE_INSTALLED = prevCpuIsolate;
+    try { fs.rmSync(tmpCpuStateDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 
   // 6. Trigram + BM25F + removeEntry isolation

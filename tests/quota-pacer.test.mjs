@@ -194,7 +194,7 @@ test('Must-have 6: computeCacheWarmthStatus cold/cooling/default-fallback & reso
 
     // Seed prefix & verify default fallback + cooling/cold transitions
     const t0 = Date.now();
-    auditPrefixStability({ convoId: 'named-chat', staticPrefix: 'Static Head', cacheDir: tmpDir });
+    auditPrefixStability({ convoId: 'named-chat', staticPrefix: 'Static Head', cacheDir: tmpDir, nowMs: t0 });
 
     // 4m30s elapsed with 5m TTL -> 30s left -> cooling
     const cooling = computeCacheWarmthStatus({
@@ -304,6 +304,8 @@ test('Edge 2: Corrupt JSON files, numeric clamping & future/expired sample filte
     // Negative tokens & out-of-window samples
     const recNeg = recordQuotaTurnSample({ tier: 'hydrogen', tokens: -50, ts: nowMs, cacheDir: tmpDir });
     assert.equal(recNeg.ok, true);
+    const savedNeg = JSON.parse(fs.readFileSync(path.join(tmpDir, 'quota-pacer.json'), 'utf8'));
+    assert.equal(savedNeg.samples[0].tokens, 0);
 
     const filtered = computeQuotaBurnForecast(
       [

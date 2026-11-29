@@ -65,14 +65,14 @@ test('1. IPC /hook/memo-check + /hook/memo-record + retry-bypass + /hook/post-ed
   const targetFile = path.join(wsDir, 'sample.mjs');
   fs.writeFileSync(targetFile, 'export const alpha = 1;\nexport const beta = 2;\n', 'utf8');
 
-  const testEngine = new RamMemoryEngine({ budgetMb: 512 });
-  await testEngine.warmWorkspaceAsync(wsDir);
+  const testEngine = new RamMemoryEngine({ budgetMb: 512, startWatcher: false, sqliteKnowledgeEnabled: false });
+  await testEngine.warmWorkspaceAsync(wsDir, { startWatcher: false });
 
   const server = http.createServer((req, res) =>
     handleIpcHttpRequest(req, res, {
       skipAuth: true,
       engine: testEngine,
-      settings: { enabled: true, budgetMb: 512, autoWarm: false, ramSotaEngines: true, gpuWarmHostRamCache: true },
+      settings: { enabled: true, budgetMb: 512, autoWarm: false, ramSotaEngines: true, gpuWarmHostRamCache: true, lspBridgeEnabled: false, sqliteKnowledgeEnabled: false },
     })
   );
 
@@ -135,8 +135,9 @@ test('1. IPC /hook/memo-check + /hook/memo-record + retry-bypass + /hook/post-ed
     assert.equal(checkAfterEdit.body.retryBypass, false);
   } finally {
     try { testEngine.close(); } catch {}
+    try { server.closeAllConnections?.(); } catch {}
     await new Promise((res) => server.close(() => res()));
-    fs.rmSync(wsDir, { recursive: true, force: true });
+    try { fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 });
 
@@ -149,12 +150,47 @@ test('2. IPC /hook/compaction-archive + /hook/pre-invocation RepairKV recall (fa
     'utf8'
   );
 
-  const testEngine = new RamMemoryEngine({ budgetMb: 512 });
-  await testEngine.warmWorkspaceAsync(wsDir);
-  const settings = { enabled: true, budgetMb: 512, autoWarm: false, ramSotaEngines: true, gpuWarmHostRamCache: true };
+  const testEngine = new RamMemoryEngine({ budgetMb: 512, startWatcher: false, sqliteKnowledgeEnabled: false });
+  await testEngine.warmWorkspaceAsync(wsDir, { startWatcher: false });
+  const settings = { enabled: true, budgetMb: 512, autoWarm: false, ramSotaEngines: true, gpuWarmHostRamCache: true, lspBridgeEnabled: false, sqliteKnowledgeEnabled: false };
 
   try {
-    // Archive compaction facts via fallback Map
+    // 2a) Archive & recall via fallback Map (stub engine without archiveCompactionFacts/recallCompactionFacts)
+    const fallbackEngineStub = Object.assign(Object.create(Object.getPrototypeOf(testEngine)), testEngine, {
+      archiveCompactionFacts: undefined,
+      recallCompactionFacts: undefined,
+    });
+    const fbArchiveRes = await dispatchIpcRoute(
+      'POST',
+      '/hook/compaction-archive',
+      {
+        convoId: 'convo-repair-fallback',
+        wsPath: wsDir,
+        rawText: '- Fixed fallbackRepairMap missing bearer check in auth-service.mjs',
+      },
+      { engine: fallbackEngineStub, settings }
+    );
+    assert.equal(fbArchiveRes.status, 200);
+    assert.equal(fbArchiveRes.body.archived, true);
+
+    const fbPreRes = await dispatchIpcRoute(
+      'POST',
+      '/hook/pre-invocation',
+      {
+        convoId: 'convo-repair-fallback',
+        epoch: 1,
+        wsPath: wsDir,
+        query: 'fallbackRepairMap bearer auth-service',
+        includeSemantic: false,
+      },
+      { engine: fallbackEngineStub, settings }
+    );
+    assert.equal(fbPreRes.status, 200);
+    assert.equal(fbPreRes.body.ok, true);
+    assert.match(fbPreRes.body.repairKvHint, /RAM RepairKV Recall/);
+    assert.match(fbPreRes.body.repairKvHint, /fallbackRepairMap/);
+
+    // 2b) Archive & recall compaction facts via RamMemoryEngine
     const archiveRes = await dispatchIpcRoute(
       'POST',
       '/hook/compaction-archive',
@@ -218,8 +254,8 @@ test('2. IPC /hook/compaction-archive + /hook/pre-invocation RepairKV recall (fa
     const noOpArchive = await postCompactionArchiveBestEffort({ convoId: 'none', rawText: '' });
     assert.equal(noOpArchive, false);
   } finally {
-    testEngine.evict('all');
-    fs.rmSync(wsDir, { recursive: true, force: true });
+    try { testEngine.close(); } catch {}
+    try { fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 });
 
@@ -233,14 +269,30 @@ test('3. Server state sanitization, token savings aggregation, router-state.json
   assert.deepEqual(sanitized, { ramSotaEngines: false, gpuWarmHostRamCache: true });
 
   // Token-savings aggregation includes ramStats.savedTokensEstimate / ramStats.sota.savedTokensEstimate
-  const baseTel = collectTelemetry(120000, { skipGlobalGpuTelemetry: true });
-  const withSotaTel = collectTelemetry(120000, {
-    skipGlobalGpuTelemetry: true,
-    ramStats: { savedTokensEstimate: 4200, sota: { savedTokensEstimate: 4200 } },
-  });
-  assert.equal(withSotaTel.ramSavedTokens, baseTel.ramSavedTokens + 4200);
-  assert.equal(withSotaTel.totalSavedTokens, baseTel.totalSavedTokens + 4200);
-  assert.equal(withSotaTel.savingsBreakdown.ram, withSotaTel.ramSavedTokens);
+  const tmpBrainDir = makeTempDir('amr-broker-brain-');
+  try {
+    const chatLog = path.join(tmpBrainDir, 'chat-broker-1', '.system_generated', 'logs', 'transcript.jsonl');
+    fs.mkdirSync(path.dirname(chatLog), { recursive: true });
+    fs.writeFileSync(
+      chatLog,
+      [
+        JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'Test telemetry' }),
+        JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 1000, cache_read_tokens: 2000, output_tokens: 150 }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    const baseTel = collectTelemetry(120000, { skipGlobalGpuTelemetry: true, brainDirs: [tmpBrainDir] });
+    const withSotaTel = collectTelemetry(120000, {
+      skipGlobalGpuTelemetry: true,
+      brainDirs: [tmpBrainDir],
+      ramStats: { savedTokensEstimate: 4200, sota: { savedTokensEstimate: 4200 } },
+    });
+    assert.equal(withSotaTel.ramSavedTokens, baseTel.ramSavedTokens + 4200);
+    assert.equal(withSotaTel.totalSavedTokens, baseTel.totalSavedTokens + 4200);
+    assert.equal(withSotaTel.savingsBreakdown.ram, withSotaTel.ramSavedTokens);
+  } finally {
+    try { fs.rmSync(tmpBrainDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
+  }
 
   const merged = mergeRamSavingsIntoTelemetry(
     {
@@ -509,10 +561,10 @@ test('6. IPC /gpu/chat client disconnect abort & postRamDaemonJson signal/stopOn
     try { daemon1.closeAllConnections?.(); } catch {}
     try { daemon2.closeAllConnections?.(); } catch {}
     await Promise.all([
-      new Promise((r) => server.close(() => r())),
-      new Promise((r) => daemon1.close(() => r())),
-      new Promise((r) => daemon2.close(() => r())),
+      new Promise((r) => { try { server.close(() => r()); } catch { r(); } }),
+      new Promise((r) => { try { daemon1.close(() => r()); } catch { r(); } }),
+      new Promise((r) => { try { daemon2.close(() => r()); } catch { r(); } }),
     ]);
-    fs.rmSync(tmpWs, { recursive: true, force: true });
+    try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 });
