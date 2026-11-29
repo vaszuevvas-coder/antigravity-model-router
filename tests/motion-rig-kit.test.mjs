@@ -279,4 +279,23 @@ test('showCursor defaults to true only on ui-spotlight and targets real ctaEl bo
   assert.match(forced.html, /"showCursor":true/);
 });
 
+test('data-chart-morph, ui-popup-stack, and editorial-callout-board pass lint cleanly with showCursor=false', () => {
+  const newArchetypes = [
+    { arch: 'data-chart-morph', roleRe: /data-role="chart-bar"[\s\S]*data-role="chart-line"/ },
+    { arch: 'ui-popup-stack', roleRe: /data-role="popup-card"[\s\S]*data-role="popup-beam"|data-role="popup-beam"[\s\S]*data-role="popup-card"/ },
+    { arch: 'editorial-callout-board', roleRe: /data-role="rough-highlight"[\s\S]*data-role="rough-circle"[\s\S]*data-role="rough-underline"/ },
+  ];
+  for (const { arch, roleRe } of newArchetypes) {
+    assert.ok(ARCHETYPES.includes(arch), `ARCHETYPES missing ${arch}`);
+    for (const fmt of ['16:9', '9:16']) {
+      const res = generateMotionScaffoldHtml({ archetype: arch, format: fmt, theme: 'light-editorial' });
+      assert.equal(res.ok, true);
+      assert.match(res.html, /"showCursor":false/);
+      assert.match(res.html, roleRe);
+      const lint = lintVideoCompositionContent(res.html, `${arch}-${fmt}.html`);
+      assert.equal(lint.findings.length, 0, `Lint failed for ${arch}/${fmt}: ${JSON.stringify(lint.findings)}`);
+    }
+  }
+});
+
 

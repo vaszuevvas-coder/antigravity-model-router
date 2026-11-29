@@ -134,3 +134,62 @@ test('compileStoryboardToTargets disables pointer on non-UI beats unless beat.cu
   assert.match(html, /querySelector\('\[data-role="cta-btn"\]'\)/);
 });
 
+test('compileStoryboardToTargets renders custom chartData, popups, and annotations safely with 0 lint findings', () => {
+  const sb = {
+    meta: { id: 'data-viz-popups', title: 'Data & Callouts', formatArchetype: 'youtube-essay', fps: 30 },
+    beats: [
+      {
+        id: 'chart-beat',
+        archetype: 'data-chart-morph',
+        durationSec: 3.0,
+        title: 'Growth Trajectory',
+        visualMetaphor: 'Quarterly bars + trendline',
+        chartData: [
+          { label: 'Q1 <raw>', value: 30, display: '30%' },
+          { label: 'Q2', value: 65, display: '65%' },
+          { label: 'Q3', value: 98, display: '98%', highlight: true },
+        ],
+      },
+      {
+        id: 'popup-beat',
+        archetype: 'ui-popup-stack',
+        durationSec: 3.0,
+        title: 'Notification Flow',
+        visualMetaphor: 'Animated Beam Stack',
+        popups: [
+          { badge: 'Step', title: 'Hook <script>', meta: 'Safe escaped metadata' },
+          { badge: 'Done', title: 'Export Ready', meta: '16:9 & 9:16 verified', accent: true },
+        ],
+      },
+      {
+        id: 'callout-beat',
+        archetype: 'editorial-callout-board',
+        durationSec: 3.0,
+        title: 'Editorial Takeaway',
+        visualMetaphor: 'Rough SVG markers',
+        annotations: {
+          lead: 'Zero flicker',
+          highlight: '60 fps lock',
+          metricLabel: 'Drift',
+          metricValue: '0.00 px',
+          takeaway: 'Fixed geometry beats random seeds',
+        },
+      },
+    ],
+  };
+
+  const res = compileStoryboardToTargets(sb, { formats: ['16:9', '9:16'] });
+  assert.equal(res.ok, true);
+  for (const fmtKey of ['16:9', '9:16']) {
+    const html = res.targets[fmtKey].html;
+    assert.match(html, /Q1 &lt;raw&gt;/);
+    assert.match(html, /Hook &lt;script&gt;/);
+    assert.match(html, /60 fps lock/);
+    assert.doesNotMatch(html, /<script>Safe escaped/);
+    const lint = lintVideoCompositionContent(html, `viz-${fmtKey}.html`);
+    assert.equal(lint.findings.length, 0, `Expected 0 lint findings for ${fmtKey}: ${JSON.stringify(lint.findings)}`);
+  }
+  const sfxAudit = auditSfxCueVariety(res.sfxCues);
+  assert.equal(sfxAudit.ok, true, `SFX audit failed: ${JSON.stringify(sfxAudit)}`);
+});
+

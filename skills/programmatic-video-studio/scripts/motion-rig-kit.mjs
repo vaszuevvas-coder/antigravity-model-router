@@ -480,6 +480,39 @@ export function getArchetypePresetEvents(archetype = 'ui-spotlight', format = '1
     ];
   }
 
+  if (arch === 'data-chart-morph') {
+    return [
+      { timeSec: 0.05, type: 'scene_impact', x: w * 0.5, label: 'chart_stage_in' },
+      { timeSec: 0.55, type: 'pop_out', x: w * 0.28, label: 'chart_bar_1_pop' },
+      { timeSec: 1.15, type: 'card_hover', x: w * 0.52, label: 'chart_trend_sweep' },
+      { timeSec: 1.95, type: 'camera_zoom', x: w * 0.72, label: 'chart_peak_zoom' },
+      { timeSec: 3.15, type: 'metric_lock', x: w * 0.75, label: 'chart_kpi_lock' },
+      { timeSec: 4.65, type: 'camera_pullback', x: w * 0.5, label: 'chart_pullback' },
+    ];
+  }
+
+  if (arch === 'ui-popup-stack') {
+    return [
+      { timeSec: 0.05, type: 'scene_impact', x: w * 0.5, label: 'popup_stage_in' },
+      { timeSec: 0.50, type: 'pop_out', x: w * 0.36, label: 'popup_card_1_in' },
+      { timeSec: 1.25, type: 'callout_reveal', x: w * 0.45, label: 'popup_beam_trace' },
+      { timeSec: 2.15, type: 'flip_morph', x: w * 0.58, label: 'popup_card_2_morph' },
+      { timeSec: 3.30, type: 'metric_lock', x: w * 0.68, label: 'popup_outcome_lock' },
+      { timeSec: 4.65, type: 'camera_pullback', x: w * 0.5, label: 'popup_pullback' },
+    ];
+  }
+
+  if (arch === 'editorial-callout-board') {
+    return [
+      { timeSec: 0.05, type: 'scene_impact', x: w * 0.5, label: 'callout_board_in' },
+      { timeSec: 0.60, type: 'callout_reveal', x: w * 0.42, label: 'rough_highlight_sweep' },
+      { timeSec: 1.50, type: 'camera_zoom', x: w * 0.66, label: 'rough_circle_zoom' },
+      { timeSec: 2.35, type: 'pop_out', x: w * 0.66, label: 'rough_underline_draw' },
+      { timeSec: 3.45, type: 'metric_lock', x: w * 0.66, label: 'callout_metric_lock' },
+      { timeSec: 4.65, type: 'camera_pullback', x: w * 0.5, label: 'callout_pullback' },
+    ];
+  }
+
   // Default: ui-spotlight
   return [
     { timeSec: 0.05, type: 'scene_impact', x: w * 0.5, label: 'hero_3d_enter' },

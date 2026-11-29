@@ -17,6 +17,7 @@ import {
   resolveThemeSpec,
 } from './motion-rig-kit.mjs';
 import {
+  EXTRA_ARCHETYPES,
   buildExtraArchetypeMarkup,
   getExtraArchetypeCss,
 } from './lib/scene-archetypes.mjs';
@@ -552,8 +553,16 @@ function buildStoryboardBeatMarkup(beat, beatIdx, isPortrait) {
   const brollSrc = escapeHtml(beat?.broll?.src || '');
 
   let innerHtml = '';
-  if (['apple-bento-morph', 'editorial-doc-map', 'webgl-shader-stage', 'hybrid-broll-overlay'].includes(arch)) {
-    innerHtml = buildExtraArchetypeMarkup(arch, { title, subtitle, visualMetaphor: metaphor, brollSrc });
+  if (EXTRA_ARCHETYPES.includes(arch)) {
+    innerHtml = buildExtraArchetypeMarkup(arch, {
+      title,
+      subtitle,
+      visualMetaphor: metaphor,
+      brollSrc,
+      chartData: beat?.chartData,
+      popups: beat?.popups,
+      annotations: beat?.annotations,
+    });
   } else if (arch === 'before-after') {
     innerHtml = `      <section id="ui-shell" class="ui-shell">
         <div class="window-bar">
@@ -983,6 +992,49 @@ ${dataSfxTags}
         }
         const shaderCanvas = beatEl.querySelector('[data-role="shader-canvas"]');
         if (shaderCanvas) renderShaderCanvas(shaderCanvas, localT);
+        const chartBars = beatEl.querySelectorAll('[data-role="chart-bar"]');
+        if (chartBars.length > 0) {
+          chartBars.forEach((bar, idx) => {
+            const bp = easeOutCubic((localT - (0.18 + idx * 0.14)) / 0.55);
+            bar.style.opacity = clamp(bp * 1.4, 0, 1).toFixed(3);
+            bar.style.transform = \`scaleY(\${(0.05 + 0.95 * bp).toFixed(4)})\`;
+          });
+          const chartLine = beatEl.querySelector('[data-role="chart-line"]');
+          if (chartLine) {
+            const lp = easeInOutCubic((localT - 0.55) / Math.max(0.4, beat.durationSec * 0.55));
+            chartLine.style.strokeDashoffset = (1100 * (1 - lp)).toFixed(1);
+          }
+        }
+        const popupCards = beatEl.querySelectorAll('[data-role="popup-card"]');
+        if (popupCards.length > 0) {
+          popupCards.forEach((card, idx) => {
+            const cp = easeOutCubic((localT - (0.15 + idx * 0.24)) / 0.48);
+            const sc = 0.92 + 0.08 * cp;
+            card.style.opacity = clamp(cp * 1.3, 0, 1).toFixed(3);
+            card.style.transform = \`translate3d(\${((1 - cp) * 30).toFixed(2)}px, 0, 0) scale(\${sc.toFixed(4)})\`;
+          });
+          const popupBeam = beatEl.querySelector('[data-role="popup-beam"]');
+          if (popupBeam) {
+            const bp = easeInOutCubic((localT - 0.25) / Math.max(0.4, beat.durationSec * 0.6));
+            popupBeam.style.strokeDashoffset = (520 * (1 - bp)).toFixed(1);
+          }
+        }
+        const roughHl = beatEl.querySelector('[data-role="rough-highlight"]');
+        if (roughHl) {
+          const hp = easeOutCubic((localT - 0.2) / 0.55);
+          roughHl.style.opacity = clamp(hp * 1.4, 0, 1).toFixed(3);
+          roughHl.style.transform = \`scaleX(\${(0.05 + 0.95 * hp).toFixed(4)})\`;
+        }
+        const roughCircle = beatEl.querySelector('[data-role="rough-circle"]');
+        if (roughCircle) {
+          const cp = easeInOutCubic((localT - 0.65) / 0.75);
+          roughCircle.style.strokeDashoffset = (620 * (1 - cp)).toFixed(1);
+        }
+        const roughUl = beatEl.querySelector('[data-role="rough-underline"]');
+        if (roughUl) {
+          const up = easeInOutCubic((localT - 1.15) / 0.7);
+          roughUl.style.strokeDashoffset = (520 * (1 - up)).toFixed(1);
+        }
       }
 
       function applyFrameAt(rawSec) {
