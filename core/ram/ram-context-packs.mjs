@@ -343,20 +343,29 @@ export function searchComposerContextFastImpl(engine, rootDir, draft = '', { max
   const explicitFiles = extractExplicitFileMatches(cleanDraft, ws.files);
   const qInfo = expandQueryBilingualStems(cleanDraft);
 
+  const FILE_EXT_STOPWORDS = new Set([
+    'mjs', 'cjs', 'jsx', 'tsx', 'json', 'html', 'css', 'scss', 'less',
+    'yaml', 'yml', 'toml', 'mdx', 'txt', 'xml', 'svg', 'sql', 'vue', 'svelte',
+  ]);
+  for (const rel of explicitFiles) {
+    const extTok = path.posix.extname(String(rel || '').toLowerCase()).replace(/^\./, '');
+    if (extTok) FILE_EXT_STOPWORDS.add(extTok);
+  }
+
   const rawCodeIds = (cleanDraft.match(/[A-Za-z_$][A-Za-z0-9_$]{2,}/g) || [])
     .map((id) => id.toLowerCase())
-    .filter((id) => !COMPOSER_STOPWORDS.has(id) && (id.length >= 3 || SHORT_TECH_TOKENS.has(id)));
+    .filter((id) => !COMPOSER_STOPWORDS.has(id) && !FILE_EXT_STOPWORDS.has(id) && (id.length >= 3 || SHORT_TECH_TOKENS.has(id)));
   const hasTechSignal = rawCodeIds.length > 0 || explicitFiles.size > 0 || qInfo.synonymTerms.length > 0;
 
   const meaningfulRawTokens = qInfo.subTokens.filter((t) => {
-    if (COMPOSER_STOPWORDS.has(t)) return false;
+    if (COMPOSER_STOPWORDS.has(t) || FILE_EXT_STOPWORDS.has(t)) return false;
     const st = stemWord(t);
     if (st && COMPOSER_STOPWORDS.has(st)) return false;
     if (!hasTechSignal && /[а-яё]/i.test(t) && t.length < 5) return false;
     return t.length >= 3 || SHORT_TECH_TOKENS.has(t);
   });
   const meaningfulStems = hasTechSignal
-    ? qInfo.stems.filter((s) => !COMPOSER_STOPWORDS.has(s) && s.length >= 3)
+    ? qInfo.stems.filter((s) => !COMPOSER_STOPWORDS.has(s) && !FILE_EXT_STOPWORDS.has(s) && s.length >= 3)
     : [];
   const meaningfulTerms = Array.from(
     new Set([...meaningfulRawTokens, ...meaningfulStems, ...qInfo.synonymTerms])
@@ -406,16 +415,53 @@ export function searchComposerContextFastImpl(engine, rootDir, draft = '', { max
     });
   }
 
-  if (explicitFiles.size > 0 || (candidateByRel.size < capFiles && (rawCodeIds.length > 0 || meaningfulRawTokens.length > 0))) {
-    const needleTokens = Array.from(new Set([...rawCodeIds, ...meaningfulRawTokens])).filter((t) => t.length >= 3);
+  const explicitCandidates = [];
+  const otherCandidates = [];
+  const pushExplicitCandidate = (rel) => {
+    if (candidateByRel.has(rel)) {
+      explicitCandidates.push(candidateByRel.get(rel));
+      return;
+    }
+    const entry = ws.files.get(rel);
+    const buf = entry?.buf;
+    if (!entry || !buf || !entry.lineOffsets) return;
+    const sLine = 1;
+    const eLine = Math.min(entry.lineCount, 10);
+    const cand = {
+      entry,
+      file: rel,
+      relPath: rel,
+      line: sLine,
+      startLine: sLine,
+      endLine: eLine,
+      score: 12,
+      bm25fScore: 8,
+      hybridScore: 12,
+      reverseDepsCount: ws.reverseDeps.get(rel)?.size || 0,
+      symbols: entry.symbols || [],
+      exportedSymbols: entry.exportedSymbols || [],
+      snippetText: sliceBufferLines(buf, entry.lineOffsets, sLine, eLine),
+    };
+    candidateByRel.set(rel, cand);
+    explicitCandidates.push(cand);
+  };
+  for (const rel of explicitFiles) {
+    pushExplicitCandidate(rel);
+  }
+  for (const cand of candidateByRel.values()) {
+    if (!explicitFiles.has(cand.file)) otherCandidates.push(cand);
+  }
+
+  if (candidateByRel.size < capFiles && (rawCodeIds.length > 0 || meaningfulRawTokens.length > 0)) {
+    const needleTokens = Array.from(new Set([...rawCodeIds, ...meaningfulRawTokens]))
+      .filter((t) => t.length >= 3 && !FILE_EXT_STOPWORDS.has(t));
     for (const [rel, entry] of ws.files.entries()) {
       if (candidateByRel.has(rel)) continue;
       const relLower = rel.toLowerCase();
-      const isExplicit = explicitFiles.has(rel);
       let matchedSymObj = null;
-      let hasDirectHit = isExplicit;
+      let hasDirectHit = false;
 
-      if (!hasDirectHit && needleTokens.length > 0) {
+      if (needleTokens.length > 0) {
         if (needleTokens.some((tok) => relLower.includes(tok))) {
           hasDirectHit = true;
         } else {
@@ -444,27 +490,30 @@ export function searchComposerContextFastImpl(engine, rootDir, draft = '', { max
         if (!buf || !entry.lineOffsets) continue;
         const sLine = matchedSymObj?.startLine || 1;
         const eLine = Math.min(entry.lineCount, matchedSymObj?.endLine ? Math.min(matchedSymObj.endLine, sLine + 8) : Math.min(entry.lineCount, 10));
-        candidateByRel.set(rel, {
+        const cand = {
           entry,
           file: rel,
           relPath: rel,
           line: sLine,
           startLine: sLine,
           endLine: eLine,
-          score: isExplicit ? 12 : 6,
-          bm25fScore: isExplicit ? 8 : 3.5,
-          hybridScore: isExplicit ? 12 : 6,
+          score: 6,
+          bm25fScore: 3.5,
+          hybridScore: 6,
           reverseDepsCount: ws.reverseDeps.get(rel)?.size || 0,
           symbols: entry.symbols || [],
           exportedSymbols: entry.exportedSymbols || [],
           snippetText: sliceBufferLines(buf, entry.lineOffsets, sLine, eLine),
-        });
-        if (candidateByRel.size >= 15) break;
+        };
+        candidateByRel.set(rel, cand);
+        otherCandidates.push(cand);
+        if (otherCandidates.length >= 15) break;
       }
     }
   }
 
-  const candidates = Array.from(candidateByRel.values()).slice(0, 15);
+  const candidateCap = Math.max(15, explicitCandidates.length);
+  const candidates = [...explicitCandidates, ...otherCandidates].slice(0, candidateCap);
   if (candidates.length === 0) {
     return {
       ok: true,
@@ -480,8 +529,8 @@ export function searchComposerContextFastImpl(engine, rootDir, draft = '', { max
   }
 
   const reranked = rerankCandidates(cleanDraft, candidates, {
-    topK: Math.min(15, Math.max(capFiles, 8)),
-    maxCandidates: 15,
+    topK: Math.min(candidateCap, Math.max(capFiles, 8, explicitCandidates.length)),
+    maxCandidates: candidateCap,
     skipTelemetry: true,
   });
   const rankedPool = Array.isArray(reranked?.results) && reranked.results.length > 0
@@ -496,7 +545,7 @@ export function searchComposerContextFastImpl(engine, rootDir, draft = '', { max
     const relLower = c.file.toLowerCase();
     const baseNoExt = path.posix.basename(relLower, entry.ext || path.posix.extname(relLower));
     if (baseNoExt.length >= 3 && draftLower.includes(baseNoExt)) return true;
-    if (meaningfulRawTokens.some((tok) => tok.length >= 3 && relLower.includes(tok))) return true;
+    if (meaningfulRawTokens.some((tok) => tok.length >= 3 && !FILE_EXT_STOPWORDS.has(tok) && relLower.includes(tok))) return true;
 
     const allFileSymNames = [
       ...(entry.exportedSymbols || []),

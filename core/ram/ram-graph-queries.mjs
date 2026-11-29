@@ -120,8 +120,8 @@ export function getDocRefGraphImpl(engine, rootDir) {
   return { ok: true, ...ws.docRefGraph };
 }
 
-export function getArchitectureClustersImpl(engine, rootDir, { maxClusters = 8, maxGodNodes = 5 } = {}) {
-  const ws = engine.ensureWarm(rootDir);
+export function getArchitectureClustersImpl(engine, rootDir, { maxClusters = 8, maxGodNodes = 5, startWatcher } = {}) {
+  const ws = engine.ensureWarm(rootDir, startWatcher !== undefined ? { startWatcher } : undefined);
   if (!ws || ws.files.size === 0) {
     return {
       ok: false,
@@ -163,9 +163,9 @@ export function getArchitectureClustersImpl(engine, rootDir, { maxClusters = 8, 
   };
 }
 
-export function findGraphPathImpl(engine, rootDir, from, to, { maxDepth = 5, direction = 'both' } = {}) {
+export function findGraphPathImpl(engine, rootDir, from, to, { maxDepth = 5, direction = 'both', startWatcher } = {}) {
   const t0 = performance.now();
-  const ws = engine.ensureWarm(rootDir);
+  const ws = engine.ensureWarm(rootDir, startWatcher !== undefined ? { startWatcher } : undefined);
   if (!ws || ws.files.size === 0) {
     return {
       ok: false,
@@ -270,7 +270,7 @@ export function queryKnowledgeGraphImpl(
     if (!srcStr || !dstStr) {
       return { ok: false, mode: 'path', formatted: 'ram_graph_query(mode="path") requires both "from" and "to".' };
     }
-    const pathRes = findGraphPathImpl(engine, ws.absRoot, srcStr, dstStr, { maxDepth, direction });
+    const pathRes = findGraphPathImpl(engine, ws.absRoot, srcStr, dstStr, { maxDepth, direction, startWatcher });
     if (!pathRes.found) {
       let noteTarget = resolveTargetRel(srcStr);
       if (!noteTarget) {
@@ -302,7 +302,7 @@ export function queryKnowledgeGraphImpl(
   }
 
   if (qMode === 'surprising_bridges' || qMode === 'bridges') {
-    const arch = getArchitectureClustersImpl(engine, ws.absRoot, { maxClusters, maxGodNodes });
+    const arch = getArchitectureClustersImpl(engine, ws.absRoot, { maxClusters, maxGodNodes, startWatcher });
     const bridges = findSurprisingConnections(ws.files, arch, getSymbolGraph(), ws.forwardDeps, { topN: 8 });
     engine.recordCompletedOp('ram_graph_query', { target: 'surprising_bridges', latencyMs: elapsedNow() });
     const lines = [
@@ -315,7 +315,7 @@ export function queryKnowledgeGraphImpl(
   }
 
   if (qMode === 'questions') {
-    const arch = getArchitectureClustersImpl(engine, ws.absRoot, { maxClusters, maxGodNodes });
+    const arch = getArchitectureClustersImpl(engine, ws.absRoot, { maxClusters, maxGodNodes, startWatcher });
     const bridges = findSurprisingConnections(ws.files, arch, getSymbolGraph(), ws.forwardDeps, { topN: 8 });
     const questions = suggestArchitectureQuestions(arch, bridges, { maxQuestions: 6 });
     engine.recordCompletedOp('ram_graph_query', { target: 'questions', latencyMs: elapsedNow() });
@@ -356,7 +356,7 @@ export function queryKnowledgeGraphImpl(
   }
 
   if (qMode === 'report') {
-    const arch = getArchitectureClustersImpl(engine, ws.absRoot, { maxClusters, maxGodNodes });
+    const arch = getArchitectureClustersImpl(engine, ws.absRoot, { maxClusters, maxGodNodes, startWatcher });
     const bridges = findSurprisingConnections(ws.files, arch, getSymbolGraph(), ws.forwardDeps, { topN: 6 });
     const questions = suggestArchitectureQuestions(arch, bridges, { maxQuestions: 5 });
     engine.recordCompletedOp('ram_graph_query', { target: 'report', latencyMs: elapsedNow() });
@@ -399,7 +399,7 @@ export function queryKnowledgeGraphImpl(
   }
 
   if (qMode === 'clusters' || qMode === 'god_nodes' || qMode === 'summary') {
-    const arch = getArchitectureClustersImpl(engine, ws.absRoot, { maxClusters, maxGodNodes });
+    const arch = getArchitectureClustersImpl(engine, ws.absRoot, { maxClusters, maxGodNodes, startWatcher });
     engine.recordCompletedOp('ram_graph_query', { target: qMode, latencyMs: elapsedNow() });
     const lines = [
       `🧩 [Arch Graph | ${arch.fileCount} code files | ${arch.clusterCount} clusters | Q=${arch.modularityQ} | ${arch.elapsedMs}ms]`,
@@ -471,7 +471,7 @@ export function queryKnowledgeGraphImpl(
     const hashIdx = tgt.indexOf('#');
     const filePart = hashIdx >= 0 ? tgt.slice(0, hashIdx).trim() : tgt;
     const symPart = hashIdx >= 0 ? tgt.slice(hashIdx + 1).trim() : '';
-    const arch = getArchitectureClustersImpl(engine, ws.absRoot, { maxClusters, maxGodNodes });
+    const arch = getArchitectureClustersImpl(engine, ws.absRoot, { maxClusters, maxGodNodes, startWatcher });
     const docRefGraph = ensureDocRefGraph();
     const rel = filePart ? resolveTargetRel(filePart) : '';
     const activeSymGraph = getSymbolGraph(rel ? [rel] : []);
@@ -567,8 +567,8 @@ export function queryKnowledgeGraphImpl(
   };
 }
 
-export function getSymbolEgoGraphImpl(engine, rootDir, symbolOrQuery, { maxCallers = 5, maxCallees = 5, seedFiles = [] } = {}) {
-  const ws = engine.ensureWarm(rootDir);
+export function getSymbolEgoGraphImpl(engine, rootDir, symbolOrQuery, { maxCallers = 5, maxCallees = 5, seedFiles = [], startWatcher } = {}) {
+  const ws = engine.ensureWarm(rootDir, startWatcher !== undefined ? { startWatcher } : undefined);
   if (!ws || ws.files.size === 0) {
     return { ok: false, edgesFound: 0, callers: [], callees: [], formattedHint: '' };
   }
@@ -605,7 +605,7 @@ export function getEgoGraphHintForResultsImpl(engine, rootDir, results = [], que
     if (targetSyms.length >= 3) break;
   }
   const targetInput = targetSyms.length > 0 ? targetSyms : String(query || '');
-  return getSymbolEgoGraphImpl(engine, ws.absRoot, targetInput, { seedFiles });
+  return getSymbolEgoGraphImpl(engine, ws.absRoot, targetInput, { seedFiles, startWatcher: false });
 }
 
 export function getTwoHopContractStripImpl(engine, rootDir, matchedResults = []) {

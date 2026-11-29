@@ -826,11 +826,15 @@ export async function searchWorkspaceSemantic(
     const snippet = sliceBufferLines(buf, item.entry.lineOffsets, startL, endL);
     results.push({
       file: item.relPath,
+      line: item.line || startL,
       startLine: startL,
       endLine: endL,
+      score: item.rerankScore ?? item.hybridScore,
+      rrfScore: item.rrfScore ?? item.hybridScore,
       similarity: item.similarity,
       hybridScore: item.hybridScore,
       rerankScore: item.rerankScore ?? item.hybridScore,
+      snippet,
     });
     const cpuTag = usedRerank ? ` | cpu: ${item.rerankScore}` : '';
     const scoreTag = item.similarity > 0
@@ -924,11 +928,15 @@ export function buildHybridGoldContextImpl(
     const snippet = sliceBufferLines(buf, item.entry.lineOffsets, startL, endL);
     results.push({
       file: item.relPath,
+      line: item.line || startL,
       startLine: startL,
       endLine: endL,
+      score: item.rerankScore ?? item.hybridScore,
+      rrfScore: item.rrfScore ?? item.hybridScore,
       similarity: item.similarity,
       hybridScore: item.hybridScore,
       rerankScore: item.rerankScore ?? item.hybridScore,
+      snippet,
     });
     const cpuTag = usedRerank ? `|cpu:${item.rerankScore}` : '';
     const tag = item.similarity > 0 ? `(sem:${item.similarity}|rrf:${item.hybridScore}${cpuTag})` : `(lex|rrf:${item.hybridScore}${cpuTag})`;

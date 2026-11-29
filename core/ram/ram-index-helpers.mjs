@@ -129,7 +129,7 @@ export const RU_CONVERSATIONAL_STOPWORDS = new Set([
 export function extractSearchTokens(text) {
   const tokens = new Set();
   if (!text || typeof text !== 'string') return tokens;
-  const unCamel = text.replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+  const unCamel = text.replace(/(?<=[A-Z])(?=[A-Z][a-z])/g, ' ').replace(/([a-z0-9])([A-Z])/g, '$1 $2');
   const matches = unCamel.toLowerCase().match(/[a-zа-яё0-9_]{2,}/g) || [];
   for (const w of matches) {
     if (w.length > 48 || RU_CONVERSATIONAL_STOPWORDS.has(w)) continue;
@@ -176,7 +176,7 @@ export function tokenizeFieldCounts(text) {
   const tfMap = new Map();
   let totalLen = 0;
   if (!text || typeof text !== 'string') return { tfMap, totalLen };
-  const unCamel = text.replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+  const unCamel = text.replace(/(?<=[A-Z])(?=[A-Z][a-z])/g, ' ').replace(/([a-z0-9])([A-Z])/g, '$1 $2');
   const matches = unCamel.toLowerCase().match(/[a-zа-яё0-9_]{2,}/g) || [];
   for (const w of matches) {
     if (w.length > 48 || RU_CONVERSATIONAL_STOPWORDS.has(w)) continue;
@@ -853,7 +853,7 @@ export const IGNORED_MULTI_TURN_IDS = new Set([
   'math', 'json', 'date', 'buffer', 'settimeout', 'cleartimeout', 'setinterval', 'clearinterval',
 ]);
 
-const FILE_MENTION_RE = /[A-Za-z0-9_./\\-]+\.(?:mjs|cjs|js|ts|tsx|jsx|json|md|html|css|py|go|rs|toml|yaml|yml)\b/gi;
+const FILE_MENTION_RE = /(?<![A-Za-z0-9_./\\-])[A-Za-z0-9_./\\-]+\.(?:mjs|cjs|js|ts|tsx|jsx|json|md|html|css|py|go|rs|toml|yaml|yml)\b/gi;
 
 /**
  * Enriches a follow-up chat query with up to `maxExtraTerms` file paths and code identifiers
@@ -1190,6 +1190,8 @@ export function augmentJsMethodSymbols(ext, text, baseSymbols = []) {
       let bEscaped = false;
       let bBlock = false;
       let done = false;
+      let bodyStartLine = -1;
+      let bodyStartCol = -1;
       for (let k = closeLine; k < Math.min(lines.length, closeLine + 3) && !done; k++) {
         const ln = lines[k];
         const c0 = k === closeLine ? closeCol : 0;
@@ -1263,6 +1265,8 @@ export function augmentJsMethodSymbols(ext, text, baseSymbols = []) {
             if (ch === '{') {
               if (retBrace === 0 && retAngle === 0 && retParen === 0 && retBracket === 0 && !expectingTypeStart) {
                 foundBody = true;
+                bodyStartLine = k;
+                bodyStartCol = c;
                 done = true;
                 break;
               }
@@ -1301,6 +1305,8 @@ export function augmentJsMethodSymbols(ext, text, baseSymbols = []) {
           } else {
             if (ch === '{') {
               foundBody = true;
+              bodyStartLine = k;
+              bodyStartCol = c;
               done = true;
               break;
             }
@@ -1318,16 +1324,63 @@ export function augmentJsMethodSymbols(ext, text, baseSymbols = []) {
           }
         }
       }
-    }
-
     if (foundBody) {
+      let endLine = startLine;
+      if (bodyStartLine !== -1) {
+        let braceDepth = 0;
+        let scanBlock = false;
+        let scanQuote = '';
+        let scanEscaped = false;
+        const maxScanLine = Math.min(lines.length, bodyStartLine + 240);
+        for (let bLine = bodyStartLine; bLine < maxScanLine; bLine++) {
+          const bText = lines[bLine];
+          const bCol0 = bLine === bodyStartLine ? bodyStartCol : 0;
+          for (let bc = bCol0; bc < bText.length; bc++) {
+            const bCh = bText[bc];
+            const bNext = bText[bc + 1];
+            if (scanBlock) {
+              if (bCh === '*' && bNext === '/') {
+                scanBlock = false;
+                bc++;
+              }
+              continue;
+            }
+            if (scanQuote) {
+              if (scanEscaped) scanEscaped = false;
+              else if (bCh === '\\') scanEscaped = true;
+              else if (bCh === scanQuote) scanQuote = '';
+              continue;
+            }
+            if (bCh === '/' && bNext === '/') break;
+            if (bCh === '/' && bNext === '*') {
+              scanBlock = true;
+              bc++;
+              continue;
+            }
+            if (bCh === '\'' || bCh === '"' || bCh === '`') {
+              scanQuote = bCh;
+              continue;
+            }
+            if (bCh === '{') braceDepth++;
+            else if (bCh === '}') {
+              braceDepth--;
+              if (braceDepth <= 0) {
+                endLine = bLine + 1;
+                bLine = maxScanLine;
+                break;
+              }
+            }
+          }
+        }
+      }
       added.push({
         name,
         kind: 'method',
         signature: `method ${name}()`,
         startLine,
-        endLine: startLine,
+        endLine,
       });
+    }
     }
   }
 
@@ -1455,12 +1508,12 @@ export function inferEffectiveSymbolEndLine(entry, syms, symStart, rawSymEnd, fa
       let parenDepth = 0;
       let bracketDepth = 0;
       for (const ch of cleanFirst) {
-        if (ch === '{') { openBraces++; braceDepth++; }
-        else if (ch === '}') braceDepth--;
-        else if (ch === '(') parenDepth++;
-        else if (ch === ')') parenDepth--;
+        if (ch === '(') parenDepth++;
+        else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
         else if (ch === '[') bracketDepth++;
-        else if (ch === ']') bracketDepth--;
+        else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+        else if (ch === '{' && parenDepth === 0 && bracketDepth === 0) { openBraces++; braceDepth++; }
+        else if (ch === '}' && parenDepth === 0 && bracketDepth === 0) braceDepth--;
       }
 
       // Single-line braced symbol: e.g. `export function f() { return 1; }`
@@ -1495,14 +1548,18 @@ export function inferEffectiveSymbolEndLine(entry, syms, symStart, rawSymEnd, fa
         const ln = chunkLines[i];
         const cleanLn = stripCodeLine(ln, blockState);
         for (const ch of cleanLn) {
-          if (ch === '{') {
+          if (ch === '(') parenDepth++;
+          else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+          else if (ch === '[') bracketDepth++;
+          else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+          else if (ch === '{' && (sawOpenBrace || (parenDepth <= 0 && bracketDepth <= 0))) {
             sawOpenBrace = true;
             braceDepth++;
-          } else if (ch === '}') {
+          } else if (ch === '}' && (sawOpenBrace || (parenDepth <= 0 && bracketDepth <= 0))) {
             braceDepth--;
           }
         }
-        if (sawOpenBrace && (braceDepth <= 0 || closeBraceRe.test(ln))) {
+        if (sawOpenBrace && parenDepth <= 0 && bracketDepth <= 0 && (braceDepth <= 0 || closeBraceRe.test(ln))) {
           return Math.min(totalLines, symStart + i);
         }
       }

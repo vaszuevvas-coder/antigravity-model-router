@@ -627,15 +627,22 @@ export class RamMemoryEngine {
     if (this.workspaces.size === 1) {
       const ws = this.workspaces.values().next().value;
       if (!ws) return;
+      let evicted = false;
       for (const relPath of Array.from(ws.files.keys())) {
         if (this.totalCacheBytes <= targetBytes) break;
         if (skipWs === ws && skipRelPath && relPath === skipRelPath) continue;
         this.removeEntry(ws, relPath);
         this.stats.evictions += 1;
+        evicted = true;
+      }
+      if (evicted && ws.files.size === 0) {
+        ws.warmedAt = 0;
+        ws.partialLazyLoad = false;
       }
       return;
     }
 
+    const touchedWs = new Set();
     while (this.totalCacheBytes > targetBytes) {
       let oldestWs = null;
       let oldestEntry = null;
@@ -652,6 +659,13 @@ export class RamMemoryEngine {
       if (!oldestWs || !oldestEntry) break;
       this.removeEntry(oldestWs, oldestEntry.relPath);
       this.stats.evictions += 1;
+      touchedWs.add(oldestWs);
+    }
+    for (const ws of touchedWs) {
+      if (ws.files.size === 0) {
+        ws.warmedAt = 0;
+        ws.partialLazyLoad = false;
+      }
     }
   }
 
