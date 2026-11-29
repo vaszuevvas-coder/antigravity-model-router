@@ -4,7 +4,21 @@
 
 Все заметные изменения в **The Tunnel** (`antigravity-model-router`) документируются в этом файле в формате [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/) и [SemVer](https://semver.org/lang/ru/).
 
-> Хронология с `v3.8.0` по `v4.11.2` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`60` основных / `72` всего ESM-модулей ядра, `59` защитных контуров `GUARDRAIL_KEYS`, `15` навыков и `82` наборов автотестов).
+> Хронология с `v3.8.0` по `v4.11.3` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`60` основных / `73` всего ESM-модулей ядра, `59` защитных контуров `GUARDRAIL_KEYS`, `15` навыков и `85` наборов автотестов).
+
+---
+
+## [4.11.3] — 2026-11-29
+
+### Добавлено и улучшено (Хук `PostInvocation`, безопасное ограничение `read_file`, `ram_batch_query`, SHA-256 векторный кэш и 85 наборов тестов)
+- **Обновление движка хуков (`88e42b4`)**:
+  - Добавлен хук жизненного цикла `PostInvocation` ([hooks.json](hooks.json), [core/hook-runner.mjs](core/hook-runner.mjs)) и безопасное ограничение диапазона через `PreToolUse.overwrite` для чтения больших файлов через `read_file` с тестами в [tests/v412-stage1-hooks.test.mjs](tests/v412-stage1-hooks.test.mjs).
+- **Декларативный MCP-инструмент `ram_batch_query` (`88e42b4`)**:
+  - Добавлен модуль [core/ram/ram-batch-query.mjs](core/ram/ram-batch-query.mjs) и регистрация `ram_batch_query` в [core/ram-memory-mcp.mjs](core/ram-memory-mcp.mjs) / [mcp_config.json](mcp_config.json) для безопасных read-only пайплайнов поиска и нарезки из RAM без `eval`/`node:vm` с тестами [tests/v412-stage2-ram-batch.test.mjs](tests/v412-stage2-ram-batch.test.mjs).
+- **Инкрементальный SHA-256 кэш GPU-эмбеддингов (`88e42b4`)**:
+  - Улучшены [core/gpu/gpu-vector-skills.mjs](core/gpu/gpu-vector-skills.mjs) и [core/local-gpu-engine.mjs](core/local-gpu-engine.mjs) за счёт контентно-адресуемого SHA-256 кэширования чанков с набором тестов [tests/v412-stage3-vector-cache.test.mjs](tests/v412-stage3-vector-cache.test.mjs) (общее число наборов выросло с `82` до `85`).
+- **Архитектурные правила разработки (`b98b947`)**:
+  - Добавлен фильтр скептичного архитектора и реестр отклонённых решений (Non-Goals) в [AGENTS.md](AGENTS.md).
 
 ---
 

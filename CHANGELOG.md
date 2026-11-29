@@ -4,7 +4,21 @@
 
 All notable changes to **The Tunnel** (`antigravity-model-router`) are documented in this file in accordance with [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [SemVer](https://semver.org/).
 
-> The timeline from `v3.8.0` to `v4.11.2` was reconstructed from development logs and verified against the codebase (`60` primary / `72` total core ESM modules, `59` `GUARDRAIL_KEYS` contours, `15` built-in skills, and `82` automated test suites).
+> The timeline from `v3.8.0` to `v4.11.3` was reconstructed from development logs and verified against the codebase (`60` primary / `73` total core ESM modules, `59` `GUARDRAIL_KEYS` contours, `15` built-in skills, and `85` automated test suites).
+
+---
+
+## [4.11.3] — 2026-11-29
+
+### Added & Improved (PostInvocation Hook, Safe `read_file` Range Guard, `ram_batch_query`, SHA-256 Vector Cache & 85 Test Suites)
+- **Hook Engine Upgrade (`88e42b4`)**:
+  - Added `PostInvocation` lifecycle hook ([hooks.json](hooks.json), [core/hook-runner.mjs](core/hook-runner.mjs)) and safe `PreToolUse.overwrite` range capping for oversized `read_file` calls, covered by [tests/v412-stage1-hooks.test.mjs](tests/v412-stage1-hooks.test.mjs).
+- **Declarative `ram_batch_query` MCP Tool (`88e42b4`)**:
+  - Added [core/ram/ram-batch-query.mjs](core/ram/ram-batch-query.mjs) and registered `ram_batch_query` in [core/ram-memory-mcp.mjs](core/ram-memory-mcp.mjs) / [mcp_config.json](mcp_config.json) for safe read-only multi-step RAM search/slice pipelines without `eval`/`node:vm`, with regression suite [tests/v412-stage2-ram-batch.test.mjs](tests/v412-stage2-ram-batch.test.mjs).
+- **Content-Addressed SHA-256 GPU Vector Cache (`88e42b4`)**:
+  - Upgraded [core/gpu/gpu-vector-skills.mjs](core/gpu/gpu-vector-skills.mjs) and [core/local-gpu-engine.mjs](core/local-gpu-engine.mjs) with incremental SHA-256 chunk hashing and cache reuse, verified by [tests/v412-stage3-vector-cache.test.mjs](tests/v412-stage3-vector-cache.test.mjs) (bringing total suites from `82` to `85`).
+- **Architecture Governance (`b98b947`)**:
+  - Added the skeptic architect filter and non-goals registry to [AGENTS.md](AGENTS.md).
 
 ---
 
