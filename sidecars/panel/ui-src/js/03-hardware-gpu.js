@@ -616,8 +616,8 @@
         cv.width = w;
         cv.height = h;
       }
-      const ctx = cv.getContext('2d');
-      if (!ctx) return;
+      const ctx = cv.getContext('2d', { willReadFrequently: true }) || cv.getContext('2d');
+      if (!ctx || (typeof ctx.isContextLost === 'function' && ctx.isContextLost())) return;
       ctx.clearRect(0, 0, w, h);
 
       const midY = h / 2;

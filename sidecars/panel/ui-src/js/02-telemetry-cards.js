@@ -339,6 +339,20 @@
     let _roiAnimCurrentHeights = [];
 
     function getRoiLayerColors() {
+      const isLight = typeof document !== 'undefined' && document.body && document.body.getAttribute('data-panel-theme') === 'swiss_mono_light';
+      if (isLight) {
+        return {
+          ram: '#0f766e',
+          cpu: '#b45309',
+          gpu: '#dc2626',
+          grid: 'rgba(9, 9, 11, 0.08)',
+          dotGrid: 'rgba(9, 9, 11, 0.14)',
+          baseline: 'rgba(9, 9, 11, 0.22)',
+          crosshair: 'rgba(9, 9, 11, 0.34)',
+          tick: '#3f3f46',
+          tickActive: '#09090b',
+        };
+      }
       return {
         ram: '#8ec5c6',
         cpu: '#c87d55',
@@ -405,10 +419,11 @@
     function drawRoiCanvasFrame(buckets, animProgress) {
       const canvas = document.getElementById('roiTimelineCanvas');
       if (!canvas || typeof canvas.getContext !== 'function') return;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-
       const rect = typeof canvas.getBoundingClientRect === 'function' ? canvas.getBoundingClientRect() : null;
+      if (rect && rect.width === 0 && rect.height === 0 && !canvas.clientWidth) return;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true }) || canvas.getContext('2d');
+      if (!ctx || (typeof ctx.isContextLost === 'function' && ctx.isContextLost())) return;
+
       const w = Math.max(200, Math.floor((rect && rect.width) || canvas.clientWidth || 320));
       const h = Math.max(92, Math.floor((rect && rect.height) || Number(canvas.getAttribute('height')) || 116));
       const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) ? Math.min(2.5, window.devicePixelRatio) : 1;
@@ -548,6 +563,28 @@
           drawRoiCanvasFrame(buckets, 1);
         }
       });
+      canvas.addEventListener('contextlost', function (ev) {
+        if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+      });
+      canvas.addEventListener('contextrestored', function () {
+        const scales = _lastRoiTimeline && _lastRoiTimeline.scales ? _lastRoiTimeline.scales : null;
+        const buckets = scales && Array.isArray(scales[_roiScale]) ? scales[_roiScale] : [];
+        drawRoiCanvasFrame(buckets, 1);
+      });
+      if (typeof ResizeObserver === 'function') {
+        let _roiLastRoW = 0;
+        const _roiResizeObserver = new ResizeObserver(function () {
+          const r = typeof canvas.getBoundingClientRect === 'function' ? canvas.getBoundingClientRect() : null;
+          const rw = Math.floor((r && r.width) || canvas.clientWidth || 0);
+          const rh = Math.floor((r && r.height) || canvas.clientHeight || 0);
+          if (rw < 10 || rh < 8 || rw === _roiLastRoW) return;
+          _roiLastRoW = rw;
+          const scales = _lastRoiTimeline && _lastRoiTimeline.scales ? _lastRoiTimeline.scales : null;
+          const buckets = scales && Array.isArray(scales[_roiScale]) ? scales[_roiScale] : [];
+          drawRoiCanvasFrame(buckets, 1);
+        });
+        _roiResizeObserver.observe(canvas.parentElement || canvas);
+      }
     }
 
     function formatQuotaTierDisplay(tierKey) {
@@ -1706,7 +1743,11 @@
         btn.classList.toggle('active', btn.dataset.val === activeSwarmTier);
       });
 
-      document.body.setAttribute('data-panel-theme', 'glass_teal');
+      if (typeof applyPanelThemeDom === 'function') {
+        applyPanelThemeDom(s.panelTheme, true);
+      } else {
+        document.body.setAttribute('data-panel-theme', typeof normalizeUiTheme === 'function' ? normalizeUiTheme(s.panelTheme) : 'glass_teal');
+      }
 
       const activeLang = normalizeUiLanguage(s.uiLanguage);
       if (typeof applyUiLanguageDom === 'function') {
@@ -3220,6 +3261,81 @@
       const next = PANEL_UI_SCALE_CYCLE[(idx + 1) % PANEL_UI_SCALE_CYCLE.length];
       setPanelUiScale(next);
     }
+
+    const PANEL_THEME_STORAGE_KEY = 'tunnel.panelTheme';
+    let _activePanelTheme = 'glass_teal';
+    try {
+      const savedTheme = localStorage.getItem(PANEL_THEME_STORAGE_KEY);
+      if (savedTheme && typeof normalizeUiTheme === 'function') {
+        _activePanelTheme = normalizeUiTheme(savedTheme);
+      } else if (savedTheme === 'swiss_mono_light') {
+        _activePanelTheme = 'swiss_mono_light';
+      }
+    } catch {}
+
+    function applyPanelThemeDom(rawTheme, syncStorage) {
+      const valid = typeof normalizeUiTheme === 'function'
+        ? normalizeUiTheme(rawTheme)
+        : (String(rawTheme || '').trim() === 'swiss_mono_light' ? 'swiss_mono_light' : 'glass_teal');
+      const prevTheme = _activePanelTheme;
+      _activePanelTheme = valid;
+      const isLight = valid === 'swiss_mono_light';
+      if (document.documentElement && typeof document.documentElement.setAttribute === 'function') {
+        document.documentElement.setAttribute('data-panel-theme', valid);
+      }
+      if (document.body && typeof document.body.setAttribute === 'function') {
+        document.body.setAttribute('data-panel-theme', valid);
+      }
+      const btn = document.getElementById('panelThemeToggleBtn');
+      if (btn) {
+        btn.setAttribute('aria-pressed', isLight ? 'true' : 'false');
+        const titleTxt = isLight
+          ? L('Светлая тема (нажмите для тёмной)', 'Light theme (click for dark)')
+          : L('Тёмная тема (нажмите для светлой)', 'Dark theme (click for light)');
+        btn.setAttribute('title', titleTxt);
+        btn.setAttribute('aria-label', titleTxt);
+        btn.innerHTML = isLight
+          ? '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M13.2 10.1A5.6 5.6 0 0 1 5.9 2.8a5.6 5.6 0 1 0 7.3 7.3z" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/></svg>'
+          : '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="3.2" stroke="currentColor" stroke-width="1.45" /><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" /></svg>';
+      }
+      if (syncStorage) {
+        try {
+          localStorage.setItem(PANEL_THEME_STORAGE_KEY, valid);
+        } catch {}
+      }
+      if (prevTheme !== valid) {
+        if (typeof _lastRoiTimeline !== 'undefined' && _lastRoiTimeline && typeof renderRoiTimeline === 'function') {
+          try { renderRoiTimeline(_lastRoiTimeline, _lastQuotaPacerSnap, true); } catch {}
+        }
+        if (typeof pgState === 'object' && pgState && pgState.open) {
+          try {
+            if (typeof pgRenderClusterPills === 'function') pgRenderClusterPills();
+            if (typeof pgDrawGraph === 'function') pgDrawGraph();
+          } catch {}
+        }
+      }
+      return valid;
+    }
+
+    function togglePanelTheme() {
+      const cur = (currentState && currentState.panelTheme) || _activePanelTheme;
+      const validCur = typeof normalizeUiTheme === 'function' ? normalizeUiTheme(cur) : 'glass_teal';
+      const next = validCur === 'swiss_mono_light' ? 'glass_teal' : 'swiss_mono_light';
+      if (currentState && typeof currentState === 'object') {
+        currentState.panelTheme = next;
+      }
+      applyPanelThemeDom(next, true);
+      void updateState({ panelTheme: next });
+      flashStatus(
+        next === 'swiss_mono_light'
+          ? L('Тема: Светлая (Монохром) ✓', 'Theme: Light (Mono) ✓')
+          : L('Тема: Тёмная ✓', 'Theme: Dark ✓')
+      );
+    }
+
+    try {
+      applyPanelThemeDom(_activePanelTheme, false);
+    } catch {}
 
     function readLiteHwMask() {
       if (_liteLastHwMask && (_liteLastHwMask.ram || _liteLastHwMask.gpu)) {

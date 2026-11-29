@@ -264,6 +264,11 @@ test('3. Sidecar /api/state (roiTimeline), /api/health-doctor, /api/health-docto
   assert.ok(uiHtml.includes('id="roiTimelineBox"'));
   assert.ok(uiHtml.includes('id="roiTimelineCanvas"'));
   assert.ok(uiHtml.includes('id="roiQuotaBullet"'));
+  assert.ok(uiHtml.includes("getContext('2d', { willReadFrequently: true })"), '2D canvases must request software-friendly willReadFrequently context');
+  assert.ok(uiHtml.includes('isContextLost()'), '2D canvases must guard against lost canvas contexts');
+  assert.ok(uiHtml.includes("canvas.addEventListener('contextlost'"), 'ROI canvas must handle contextlost');
+  assert.ok(uiHtml.includes("canvas.addEventListener('contextrestored'"), 'ROI canvas must handle contextrestored');
+  assert.ok(uiHtml.includes('_roiResizeObserver.observe'), 'ROI canvas must observe layout resize for initial cold-open paint');
 
   const megaSrc = fs.readFileSync(path.join(ROOT_DIR, 'scripts', 'run-mega-diagnostic.mjs'), 'utf8');
   assert.ok(megaSrc.includes('audit-ui.mjs'), 'Mega-Diagnostic Contour 1 must run audit-ui gate');
