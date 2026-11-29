@@ -306,7 +306,9 @@ test('3. Voice dictation prompt enforces Russian output when lang=ru and verbose
     app = await startSidecarPanel({ SidecarAppClass: MiniApp, pluginRoot: tmpDir });
     const authReq = { method: 'POST', headers: { origin: 'http://127.0.0.1:3000', 'x-router-panel': 'antigravity-v38' } };
     await app.apis.get('/api/state').get('POST')({ showBadge: true, fast: true }, authReq);
-    await app.apis.get('/api/chat-send').get('POST')({ message: 'Тест записи лога' }, authReq);
+    const chatRes = await app.apis.get('/api/chat-send').get('POST')({ message: 'Тест записи лога' }, authReq);
+    assert.equal(chatRes.ok, false, 'Isolated test must not dispatch a real Antigravity chat');
+    assert.equal(chatRes.code, 'NO_AGENTAPI_ENV');
 
     const logData = readDebugLogEntries({ pluginRoot: tmpDir, limit: 20, level: 'all' });
     const events = logData.entries.map((e) => e.event);

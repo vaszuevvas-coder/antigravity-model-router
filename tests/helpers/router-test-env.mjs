@@ -16,6 +16,10 @@ function isPidAliveSafe(pid) {
 }
 
 process.env.TUNNEL_TEST_ISOLATE_INSTALLED ??= '1';
+delete process.env.ANTIGRAVITY_LS_ADDRESS;
+delete process.env.ANTIGRAVITY_CSRF_TOKEN;
+delete process.env.ANTIGRAVITY_AGENTAPI_EXE;
+delete process.env.ANTIGRAVITY_PROJECT_ID;
 
 function cleanupOwnedSuiteCacheDir() {
   const dir = ownedSuiteCacheDir;

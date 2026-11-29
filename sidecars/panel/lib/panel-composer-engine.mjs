@@ -1663,9 +1663,14 @@ export async function dispatchChatMessageFromSidecar({
     return { ok: false, code: 'MESSAGE_TOO_LONG', error: pickLang(uiLang, 'Слишком длинный текст запроса', 'Prompt message is too long') };
   }
 
+  const isIsolatedTestEnv = Boolean(
+    typeof execAgentApiFn !== 'function' &&
+    env === process.env &&
+    env?.TUNNEL_TEST_ISOLATE_INSTALLED === '1'
+  );
   const hasHostEnv = Boolean(
     typeof execAgentApiFn === 'function' ||
-    (env && env.ANTIGRAVITY_LS_ADDRESS && env.ANTIGRAVITY_CSRF_TOKEN)
+    (!isIsolatedTestEnv && env && env.ANTIGRAVITY_LS_ADDRESS && env.ANTIGRAVITY_CSRF_TOKEN)
   );
   if (!hasHostEnv) {
     return {
