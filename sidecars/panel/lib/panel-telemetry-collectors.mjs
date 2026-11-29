@@ -846,6 +846,37 @@ function collectTelemetryUncached(configuredThreshold = 120000, options = {}) {
   if (brainDirs.length === 0) return stats;
 
   try {
+    const rawTargetWs = typeof options?.workspaceRoot === 'string' ? options.workspaceRoot.trim() : '';
+    const normTargetWs = rawTargetWs && rawTargetWs !== '__all__' ? normalizeWorkspaceUriKey(rawTargetWs) : '';
+    const convoWsMap = new Map();
+    const excludedSubagentCids = new Set();
+    try {
+      const tpFile = options?.taskProgressFile || getTaskProgressCachePath();
+      if (tpFile && existsSync(tpFile)) {
+        const tpData = safeReadJsonSync(tpFile, null, { selfHeal: false });
+        if (tpData && tpData.chats && typeof tpData.chats === 'object') {
+          for (const [k, chatObj] of Object.entries(tpData.chats)) {
+            if (!chatObj || typeof chatObj !== 'object') continue;
+            const cid = normPanelConversationId(chatObj?.conversationId || k || '');
+            if (cid && cid !== 'default') {
+              if (chatObj.isSubagent) {
+                excludedSubagentCids.add(cid);
+              } else if (chatObj.spawnedSubagentRoles && typeof chatObj.spawnedSubagentRoles === 'object') {
+                for (const subKey of Object.keys(chatObj.spawnedSubagentRoles)) {
+                  const subCid = normPanelConversationId(subKey);
+                  if (subCid && subCid !== 'default') excludedSubagentCids.add(subCid);
+                }
+              }
+            }
+            if (normTargetWs && cid) {
+              const cWs = String(chatObj?.workspaceRoot || '').trim();
+              if (cWs) convoWsMap.set(cid, normalizeWorkspaceUriKey(cWs));
+            }
+          }
+        }
+      }
+    } catch {}
+
     const mainFiles = [];
     for (const brainDir of brainDirs) {
       let entries = [];
@@ -856,6 +887,8 @@ function collectTelemetryUncached(configuredThreshold = 120000, options = {}) {
       }
       for (const d of entries) {
         if (!d.isDirectory()) continue;
+        const dirCid = normPanelConversationId(d.name);
+        if (dirCid && excludedSubagentCids.has(dirCid)) continue;
         const tPath = join(brainDir, d.name, '.system_generated', 'logs', 'transcript.jsonl');
         if (!existsSync(tPath)) continue;
         try {
@@ -872,25 +905,6 @@ function collectTelemetryUncached(configuredThreshold = 120000, options = {}) {
     mainFiles.sort((a, b) => b.st.mtimeMs - a.st.mtimeMs);
     const tracked = mainFiles.slice(0, MAX_TRACKED_CHATS);
     stats.totalChats = mainFiles.length;
-
-    const rawTargetWs = typeof options?.workspaceRoot === 'string' ? options.workspaceRoot.trim() : '';
-    const normTargetWs = rawTargetWs && rawTargetWs !== '__all__' ? normalizeWorkspaceUriKey(rawTargetWs) : '';
-    const convoWsMap = new Map();
-    if (normTargetWs) {
-      try {
-        const tpFile = getTaskProgressCachePath();
-        if (existsSync(tpFile)) {
-          const tpData = safeReadJsonSync(tpFile, null, { selfHeal: false });
-          if (tpData && tpData.chats && typeof tpData.chats === 'object') {
-            for (const [k, chatObj] of Object.entries(tpData.chats)) {
-              const cid = String(chatObj?.conversationId || k || '').trim();
-              const cWs = String(chatObj?.workspaceRoot || '').trim();
-              if (cid && cWs) convoWsMap.set(cid, normalizeWorkspaceUriKey(cWs));
-            }
-          }
-        }
-      } catch {}
-    }
 
     let matchedActiveChatSet = false;
     let freshestSwarm = null;

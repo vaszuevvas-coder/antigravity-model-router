@@ -979,6 +979,90 @@ function buildPublicChatView(chat, subagents = [], { now = Date.now(), completed
   };
 }
 
+function findSpawnedParentInChatsMap(chatsMap, subCid) {
+  const targetCid = normalizeConversationId(subCid);
+  if (!targetCid || targetCid === 'default') return null;
+  let best = null;
+  for (const [key, c] of Object.entries(chatsMap || {})) {
+    if (!c || typeof c !== 'object' || c.isSubagent) continue;
+    const parentCid = normalizeConversationId(c.conversationId || key || '');
+    if (!parentCid || parentCid === 'default' || parentCid === targetCid) continue;
+    const roles = c.spawnedSubagentRoles;
+    if (!roles || typeof roles !== 'object') continue;
+    let matched = false;
+    let roleLabel = '';
+    if (Object.hasOwn(roles, targetCid)) {
+      matched = true;
+      roleLabel = String(roles[targetCid] || '').trim();
+    } else {
+      for (const [rawSubKey, rawRole] of Object.entries(roles)) {
+        if (normalizeConversationId(rawSubKey) === targetCid) {
+          matched = true;
+          roleLabel = String(rawRole || '').trim();
+          break;
+        }
+      }
+    }
+    if (!matched) continue;
+    const isActive = c.status === 'running' || c.status === 'waiting_user' ? 1 : 0;
+    const updatedAt = Number(c.updatedAt || c.startedAt || 0);
+    if (
+      !best ||
+      isActive > best.isActive ||
+      (isActive === best.isActive && updatedAt > best.updatedAt)
+    ) {
+      best = { parentCid, parentChat: c, roleLabel, isActive, updatedAt };
+    }
+  }
+  return best ? { parentCid: best.parentCid, parentChat: best.parentChat, roleLabel: best.roleLabel } : null;
+}
+
+function reconcileSpawnedSubagentChats(chatsMap = {}, state = {}, activeEntries = []) {
+  let mutated = false;
+  for (const [cid, chat] of Object.entries(chatsMap || {})) {
+    if (!chat || typeof chat !== 'object') continue;
+    const match = findSpawnedParentInChatsMap(chatsMap, cid);
+    if (!match) continue;
+    const nextRole = (match.roleLabel && (!chat.roleLabel || chat.roleLabel === 'author'))
+      ? match.roleLabel
+      : (chat.roleLabel || match.roleLabel || '');
+    if (!chat.isSubagent || chat.parentConversationId !== match.parentCid || nextRole !== (chat.roleLabel || '')) {
+      chat.isSubagent = true;
+      chat.parentConversationId = match.parentCid;
+      chat.agentKind = chat.agentKind || 'subagent';
+      if (nextRole) chat.roleLabel = nextRole;
+      chat.topicLabel = '';
+      if (chat.isUnscopedChat && match.parentChat) {
+        delete chat.isUnscopedChat;
+        if (!chat.workspaceRoot && match.parentChat.workspaceRoot) {
+          chat.workspaceRoot = match.parentChat.workspaceRoot;
+        }
+        if (match.parentChat.projectName) {
+          chat.projectName = match.parentChat.projectName;
+          chat.projectNameEn = match.parentChat.projectNameEn || match.parentChat.projectName;
+        }
+      }
+      mutated = true;
+    }
+    if (state?.chatRegistry && Object.hasOwn(state.chatRegistry, cid)) {
+      delete state.chatRegistry[cid];
+      mutated = true;
+    }
+  }
+  if (Array.isArray(activeEntries)) {
+    for (let i = 0; i < activeEntries.length; i++) {
+      const entry = activeEntries[i];
+      if (!entry || typeof entry !== 'object') continue;
+      const cid = normalizeConversationId(entry.conversationId || '');
+      const canonical = chatsMap[cid];
+      if (canonical && canonical !== entry && canonical.isSubagent) {
+        activeEntries[i] = canonical;
+      }
+    }
+  }
+  return mutated;
+}
+
 function groupVisibleChatsWithSubagents({
   activeEntries = [],
   chatsMap = {},
@@ -1373,6 +1457,7 @@ function sweepAndBuildVisibleChats(
   const activeEntries = Object.values(chatsMap).filter(
     (c) => c && ['running', 'waiting_user', 'completed', 'error'].includes(c.status)
   );
+  reconcileSpawnedSubagentChats(chatsMap, state, activeEntries);
   return groupVisibleChatsWithSubagents({
     activeEntries,
     chatsMap,
@@ -2070,6 +2155,10 @@ export function getTaskProgressSnapshot(opts = {}) {
     }
   }
 
+  if (reconcileSpawnedSubagentChats(chatsMap, state, activeEntries)) {
+    dirty = true;
+  }
+
   const visibleChats = groupVisibleChatsWithSubagents({
     activeEntries,
     chatsMap,
@@ -2124,6 +2213,11 @@ export function getTaskProgressSnapshot(opts = {}) {
           ...(hydrated.chatRegistry || {}),
           ...(latest.chatRegistry && typeof latest.chatRegistry === 'object' ? latest.chatRegistry : {}),
         };
+        for (const [k, mChat] of Object.entries(mergedChats)) {
+          if (mChat?.isSubagent && Object.hasOwn(mergedRegistry, k)) {
+            delete mergedRegistry[k];
+          }
+        }
         return {
           ...hydrated,
           hostBootAt: Math.max(Number(latest.hostBootAt || 0), Number(hydrated.hostBootAt || 0)),
@@ -2215,8 +2309,11 @@ export function initTaskProgressFromPrompt({
       ? inspectSubagentTranscriptMeta(resolvedTranscript)
       : { isSubagent: false, parentConversationId: '', agentKind: '', agentHint: '' };
     const wtInit = parseAntigravityWorktreePath(cleanWs || existingChat?.workspaceRoot || '');
-    const isSub = Boolean(subMeta.isSubagent || wtInit?.parentCid || existingChat?.isSubagent);
-    let parentCid = normalizeConversationId(subMeta.parentConversationId || wtInit?.parentCid || existingChat?.parentConversationId || '');
+    const spawnedParent = findSpawnedParentInChatsMap(chatsMap, cid);
+    const isSub = Boolean(subMeta.isSubagent || wtInit?.parentCid || existingChat?.isSubagent || spawnedParent);
+    let parentCid = normalizeConversationId(
+      subMeta.parentConversationId || wtInit?.parentCid || existingChat?.parentConversationId || spawnedParent?.parentCid || ''
+    );
     if (parentCid === 'default' || parentCid === cid) parentCid = '';
     const parentProjHint = parentCid ? chatsMap[parentCid]?.projectName || '' : '';
 
@@ -2237,6 +2334,9 @@ export function initTaskProgressFromPrompt({
       const assigned = assignChatNumber(state.chatRegistry, cid, projName, now);
       chatNumber = assigned.chatNumber;
       registry = assigned.registry;
+    } else if (registry && Object.hasOwn(registry, cid)) {
+      registry = { ...registry };
+      delete registry[cid];
     }
 
     const baselineDoneStepKey =
@@ -2392,15 +2492,26 @@ export function initTaskProgressFromPrompt({
     const initialPercent = isReadOnlyQuestion ? 24 : totalSteps >= 4 ? 14 : 18;
     const topicLabel = isSub ? '' : (extractTopicLabelFromPrompt(userPrompt) || existingChat?.topicLabel || '');
 
+    const preferredInitRole = isSub
+      ? ((existingChat?.roleLabel && existingChat.roleLabel !== 'author' ? existingChat.roleLabel : '') ||
+          subMeta.agentHint ||
+          spawnedParent?.roleLabel ||
+          existingChat?.roleLabel ||
+          '')
+      : '';
+
     const chatEntry = {
       conversationId: cid,
       chatNumber,
       topicLabel,
-      roleLabel: isSub ? (existingChat?.roleLabel || subMeta.agentHint || '') : '',
+      roleLabel: preferredInitRole,
       isSubagent: isSub,
       parentConversationId: isSub ? parentCid : '',
       agentKind: isSub ? (subMeta.agentKind || existingChat?.agentKind || 'subagent') : '',
-      spawnedSubagentRoles: existingChat?.spawnedSubagentRoles || {},
+      spawnedSubagentRoles: {
+        ...(existingChat?.spawnedSubagentRoles || {}),
+        ...(tailSnapshot?.spawnedSubagentRoles || {}),
+      },
       projectName: projName,
       projectNameEn: isUnscopedInit ? UNSCOPED_CHAT_PROJECT_EN : projName,
       ...(isUnscopedInit ? { isUnscopedChat: true } : {}),
@@ -2496,10 +2607,11 @@ export function advanceTaskProgressOnPreTool({
       ? inspectSubagentTranscriptMeta(resolvedTranscript)
       : { isSubagent: false, parentConversationId: '', agentKind: '', agentHint: '' };
     const wtPre = parseAntigravityWorktreePath(cleanWs || chatsMap[cid]?.workspaceRoot || '');
+    const spawnedParent = findSpawnedParentInChatsMap(chatsMap, cid);
     const isSwarmWorker = swarmRole === 'swarm_worker' || subMeta.agentKind === 'swarm_worker' || Boolean(wtPre?.parentCid);
-    const effectiveIsSub = Boolean(isSubagent || isSwarmWorker || subMeta.isSubagent || chatsMap[cid]?.isSubagent);
+    const effectiveIsSub = Boolean(isSubagent || isSwarmWorker || subMeta.isSubagent || chatsMap[cid]?.isSubagent || spawnedParent);
     let effectiveParentCid = normalizeConversationId(
-      parentConversationId || subMeta.parentConversationId || wtPre?.parentCid || chatsMap[cid]?.parentConversationId || ''
+      parentConversationId || subMeta.parentConversationId || wtPre?.parentCid || chatsMap[cid]?.parentConversationId || spawnedParent?.parentCid || ''
     );
     if (effectiveParentCid === 'default' || effectiveParentCid === cid) effectiveParentCid = '';
 
@@ -2516,7 +2628,7 @@ export function advanceTaskProgressOnPreTool({
           ? UNSCOPED_CHAT_PROJECT_RU
           : extractProjectName('', parentProjHint || chatsMap[cid]?.projectName || state.projectName || ''));
     const preferredSubRole = effectiveIsSub
-      ? (subMeta.agentHint || (chatsMap[cid]?.roleLabel && chatsMap[cid]?.roleLabel !== 'author' ? chatsMap[cid].roleLabel : '') || (swarmWorkerKind && swarmWorkerKind !== 'author' ? swarmWorkerKind : '') || chatsMap[cid]?.roleLabel || '')
+      ? (subMeta.agentHint || (chatsMap[cid]?.roleLabel && chatsMap[cid]?.roleLabel !== 'author' ? chatsMap[cid].roleLabel : '') || spawnedParent?.roleLabel || (swarmWorkerKind && swarmWorkerKind !== 'author' ? swarmWorkerKind : '') || chatsMap[cid]?.roleLabel || '')
       : '';
     let chatNumber = chatsMap[cid]?.chatNumber || 1;
     let registry = state.chatRegistry;
@@ -2524,6 +2636,9 @@ export function advanceTaskProgressOnPreTool({
       const assigned = assignChatNumber(state.chatRegistry, cid, projName, now);
       chatNumber = assigned.chatNumber;
       registry = assigned.registry;
+    } else if (registry && Object.hasOwn(registry, cid)) {
+      registry = { ...registry };
+      delete registry[cid];
     }
 
     let chat = chatsMap[cid] ? { ...chatsMap[cid] } : null;
@@ -2598,6 +2713,14 @@ export function advanceTaskProgressOnPreTool({
         completedAt: 0,
         startedAt: chat?.startedAt || resolveTranscriptBirthMs(resolvedTranscript, now),
       };
+    }
+
+    if (effectiveIsSub && (!chat.isSubagent || (effectiveParentCid && chat.parentConversationId !== effectiveParentCid) || (preferredSubRole && (!chat.roleLabel || chat.roleLabel === 'author')))) {
+      chat.isSubagent = true;
+      if (effectiveParentCid) chat.parentConversationId = effectiveParentCid;
+      if (!chat.agentKind) chat.agentKind = isSwarmWorker ? 'swarm_worker' : 'subagent';
+      if (preferredSubRole && (!chat.roleLabel || chat.roleLabel === 'author')) chat.roleLabel = preferredSubRole;
+      chat.topicLabel = '';
     }
 
     let effectiveSteps = Array.isArray(chat.steps) ? chat.steps.map((s) => ({ ...s })) : [];

@@ -3072,3 +3072,180 @@ test('Wave 2C task-progress regressions: AUD-353, AUD-354, AUD-355, AUD-356, AUD
     fs.rmSync(tmpBrain, { recursive: true, force: true });
   }
 });
+
+test('run_workflow child agents: task-*.log parsing, anti-false-done guard, early & retroactive grouping, and telemetry filter', async () => {
+  const {
+    extractWorkflowAgentsFromLogText,
+    inspectTranscriptTurnState,
+  } = await import('../core/progress/progress-parsers.mjs');
+  const {
+    advanceTaskProgressOnPreTool,
+    getTaskProgressSnapshot,
+    initTaskProgressFromPrompt,
+    resetTaskProgress,
+    TASK_PROGRESS_FILE,
+  } = await import('../core/task-progress.mjs');
+  const { collectTelemetry } = await import('../sidecars/panel/lib/panel-telemetry-collectors.mjs');
+
+  const tmpBrain = makeTempDir('amr-wf-sub-');
+  resetTaskProgress();
+  try {
+    // 1. Direct parser checks: latest status wins, colons in label preserved, 'default' skipped
+    const sampleWfLog = [
+      '[phase] Wave 1: discovery',
+      '- [agent:research] Codebase scan: core: running (11111111-1111-4111-8111-111111111111)',
+      '- [agent:self] Verify diff: running (22222222-2222-4222-8222-222222222222)',
+      '- [agent:research] : running (default)',
+      '- [agent:research] Codebase scan: core: done (11111111-1111-4111-8111-111111111111)',
+      '- [agent:flash] : running (33333333-3333-4333-8333-333333333333)',
+    ].join('\n');
+    const parsedWf = extractWorkflowAgentsFromLogText(sampleWfLog);
+    assert.equal(parsedWf.rolesByCid['11111111-1111-4111-8111-111111111111'], 'Codebase scan: core');
+    assert.equal(parsedWf.rolesByCid['22222222-2222-4222-8222-222222222222'], 'Verify diff');
+    assert.equal(parsedWf.rolesByCid['33333333-3333-4333-8333-333333333333'], 'flash');
+    assert.equal(parsedWf.rolesByCid.default, undefined);
+    assert.equal(parsedWf.runningCids.has('11111111-1111-4111-8111-111111111111'), false);
+    assert.equal(parsedWf.finishedCids.has('11111111-1111-4111-8111-111111111111'), true);
+    assert.equal(parsedWf.runningCids.has('22222222-2222-4222-8222-222222222222'), true);
+    assert.equal(parsedWf.runningCids.has('33333333-3333-4333-8333-333333333333'), true);
+
+    // 2. Retroactive regrouping + protection against false 'done'/'cancelled' from JSON tail
+    const parentCid = 'aaaa1111-1111-4111-8111-aaaaaaaaaaaa';
+    const workerRetroCid = 'bbbb2222-2222-4222-8222-bbbbbbbbbbbb';
+    const workerEarlyInitCid = 'cccc3333-3333-4333-8333-cccccccccccc';
+    const workerEarlyToolCid = 'dddd4444-4444-4444-8444-dddddddddddd';
+
+    const parentTPath = path.join(tmpBrain, parentCid, '.system_generated', 'logs', 'transcript.jsonl');
+    const parentTasksDir = path.join(tmpBrain, parentCid, '.system_generated', 'tasks');
+    const retroTPath = path.join(tmpBrain, workerRetroCid, '.system_generated', 'logs', 'transcript.jsonl');
+    const earlyInitTPath = path.join(tmpBrain, workerEarlyInitCid, '.system_generated', 'logs', 'transcript.jsonl');
+    const earlyToolTPath = path.join(tmpBrain, workerEarlyToolCid, '.system_generated', 'logs', 'transcript.jsonl');
+
+    fs.mkdirSync(path.dirname(parentTPath), { recursive: true });
+    fs.mkdirSync(parentTasksDir, { recursive: true });
+    fs.mkdirSync(path.dirname(retroTPath), { recursive: true });
+    fs.mkdirSync(path.dirname(earlyInitTPath), { recursive: true });
+    fs.mkdirSync(path.dirname(earlyToolTPath), { recursive: true });
+
+    // Parent started run_workflow (no task-*.log yet when retro worker first appears)
+    fs.writeFileSync(parentTPath, [
+      JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Run workflow audit</USER_REQUEST>' }),
+      JSON.stringify({ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_workflow', args: { Description: 'Parallel audit' } }] }),
+      JSON.stringify({ step_index: 2, source: 'SYSTEM', type: 'GENERIC', status: 'DONE', content: 'Tool is running as a background task with task id: wf-bg-1\nTask Description: Parallel audit' }),
+    ].join('\n') + '\n', 'utf8');
+
+    // Retro worker transcript looks like a normal USER_EXPLICIT chat
+    fs.writeFileSync(retroTPath, [
+      JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Inspect module A</USER_REQUEST>' }),
+      JSON.stringify({ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'ram_slice', args: { filePath: 'core/task-progress.mjs' } }] }),
+    ].join('\n') + '\n', 'utf8');
+    fs.writeFileSync(earlyInitTPath, [
+      JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Inspect module B</USER_REQUEST>' }),
+    ].join('\n') + '\n', 'utf8');
+    fs.writeFileSync(earlyToolTPath, [
+      JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Inspect module C</USER_REQUEST>' }),
+    ].join('\n') + '\n', 'utf8');
+
+    // Initialize parent and retro worker BEFORE task-*.log exists
+    initTaskProgressFromPrompt({
+      conversationId: parentCid,
+      workspaceRoot: ROOT_DIR,
+      transcriptPath: parentTPath,
+      userPrompt: 'Run workflow audit',
+      grade: 'L',
+      brainDirs: [tmpBrain],
+    });
+    initTaskProgressFromPrompt({
+      conversationId: workerRetroCid,
+      workspaceRoot: ROOT_DIR,
+      transcriptPath: retroTPath,
+      userPrompt: 'Inspect module A',
+      grade: 'S',
+      brainDirs: [tmpBrain],
+    });
+
+    const preLogState = JSON.parse(fs.readFileSync(TASK_PROGRESS_FILE, 'utf8'));
+    assert.equal(preLogState.chats[workerRetroCid]?.isSubagent, false);
+    assert.ok(preLogState.chatRegistry[workerRetroCid], 'Worker initially got a top-level chatRegistry number');
+
+    // Write task-wf-bg-1.log with >2KB JSON result containing "completed" & "aborted" while workerRetroCid is still running
+    const noisyWorkerJson = JSON.stringify({ status: 'completed', note: 'previous phase aborted cleanly', padding: 'x'.repeat(2200) });
+    fs.writeFileSync(
+      path.join(parentTasksDir, 'task-wf-bg-1.log'),
+      [
+        '[phase] Parallel fan-out',
+        `- [agent:research] Codebase scan: done (${workerEarlyInitCid})`,
+        `- [agent:self] Security audit: running (${workerRetroCid})`,
+        `- [agent:self] Patch review: running (${workerEarlyToolCid})`,
+        `Worker output: ${noisyWorkerJson}`,
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    // Inspect parent turn: spawnedSubagentRoles populated & task-wf-bg-1 stays running (not false done/cancelled)
+    const parentTurn = inspectTranscriptTurnState(parentTPath, Date.now());
+    assert.equal(parentTurn.spawnedSubagentRoles[workerRetroCid], 'Security audit');
+    assert.equal(parentTurn.spawnedSubagentRoles[workerEarlyInitCid], 'Codebase scan');
+    assert.equal(parentTurn.spawnedSubagentRoles[workerEarlyToolCid], 'Patch review');
+    assert.equal(parentTurn.hasRunningBackgroundTask, true);
+    const wfBg = parentTurn.backgroundTasks.find((t) => t.taskId === 'wf-bg-1');
+    assert.equal(wfBg?.status, 'running', 'Running workflow agent must prevent false done/cancelled from worker JSON output');
+
+    // Snapshot reconciles retro worker under parent and cleans chatRegistry
+    const snapRetro = getTaskProgressSnapshot({ workspaceRoot: ROOT_DIR, brainDirs: [tmpBrain], now: Date.now() + 100 });
+    assert.equal(snapRetro.activeChats.length, 1, 'Retroactive reconcile must keep only 1 top-level parent chat');
+    assert.equal(snapRetro.activeChats[0].conversationId, parentCid);
+    const retroSub = snapRetro.activeChats[0].subagents.find((s) => s.conversationId === workerRetroCid);
+    assert.ok(retroSub, 'Retroactive worker must appear in parent subagent drawer');
+    assert.equal(retroSub.roleLabel, 'Security audit');
+
+    const postRetroState = JSON.parse(fs.readFileSync(TASK_PROGRESS_FILE, 'utf8'));
+    assert.equal(postRetroState.chats[workerRetroCid]?.isSubagent, true);
+    assert.equal(postRetroState.chats[workerRetroCid]?.parentConversationId, parentCid);
+    assert.equal(postRetroState.chatRegistry[workerRetroCid], undefined, 'Reconciled worker must be removed from chatRegistry');
+
+    // 3. Early binding in initTaskProgressFromPrompt & advanceTaskProgressOnPreTool
+    initTaskProgressFromPrompt({
+      conversationId: workerEarlyInitCid,
+      workspaceRoot: ROOT_DIR,
+      transcriptPath: earlyInitTPath,
+      userPrompt: 'Inspect module B',
+      grade: 'S',
+      brainDirs: [tmpBrain],
+    });
+    advanceTaskProgressOnPreTool({
+      conversationId: workerEarlyToolCid,
+      workspaceRoot: ROOT_DIR,
+      transcriptPath: earlyToolTPath,
+      toolName: 'ram_slice',
+      filePath: 'core/task-progress.mjs',
+      brainDirs: [tmpBrain],
+    });
+
+    const postEarlyState = JSON.parse(fs.readFileSync(TASK_PROGRESS_FILE, 'utf8'));
+    assert.equal(postEarlyState.chats[workerEarlyInitCid]?.isSubagent, true);
+    assert.equal(postEarlyState.chats[workerEarlyInitCid]?.parentConversationId, parentCid);
+    assert.equal(postEarlyState.chats[workerEarlyInitCid]?.roleLabel, 'Codebase scan');
+    assert.equal(postEarlyState.chatRegistry[workerEarlyInitCid], undefined);
+
+    assert.equal(postEarlyState.chats[workerEarlyToolCid]?.isSubagent, true);
+    assert.equal(postEarlyState.chats[workerEarlyToolCid]?.parentConversationId, parentCid);
+    assert.equal(postEarlyState.chats[workerEarlyToolCid]?.roleLabel, 'Patch review');
+    assert.equal(postEarlyState.chatRegistry[workerEarlyToolCid], undefined);
+
+    const finalSnap = getTaskProgressSnapshot({ workspaceRoot: ROOT_DIR, brainDirs: [tmpBrain], now: Date.now() + 200 });
+    assert.equal(finalSnap.activeChats.length, 1);
+    assert.equal(finalSnap.activeChats[0].subagentsCount, 3);
+
+    // 4. Telemetry collector must exclude workflow subagents from mainFiles / totalChats
+    const telemetry = collectTelemetry(120000, {
+      brainDirs: [tmpBrain],
+      taskProgressFile: TASK_PROGRESS_FILE,
+      skipGlobalGpuTelemetry: true,
+    });
+    assert.equal(telemetry.totalChats, 1, 'Workflow subagents must not inflate totalChats or displace main chat');
+  } finally {
+    resetTaskProgress();
+    fs.rmSync(tmpBrain, { recursive: true, force: true });
+  }
+});

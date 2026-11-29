@@ -1199,7 +1199,37 @@ export function extractBgProgressFromLogTail(tailText = '') {
   return { progressPct, progressText };
 }
 
-function scanConversationBackgroundTaskLogs(transcriptPath, bgTasksMap, upsertBgTask) {
+const WORKFLOW_AGENT_LINE_RE =
+  /^\s*(?:-\s*)?\[agent:([a-zA-Z0-9_-]{1,48})\]\s*(.*?)\s*:\s*(running|done|failed|error|cancelled|canceled|stopped)\s*\(\s*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[a-zA-Z0-9_-]{2,64})\s*\)\s*$/i;
+
+export function extractWorkflowAgentsFromLogText(logText = '') {
+  const rolesByCid = {};
+  const runningCids = new Set();
+  const finishedCids = new Set();
+  const lines = String(logText || '').split(/\r?\n/);
+  for (const rawLine of lines) {
+    if (!rawLine || !rawLine.includes('[agent:')) continue;
+    const m = WORKFLOW_AGENT_LINE_RE.exec(rawLine);
+    if (!m) continue;
+    const rawType = String(m[1] || '').trim();
+    const rawLabel = String(m[2] || '').trim();
+    const status = String(m[3] || '').toLowerCase();
+    const cid = normalizeConversationId(m[4]);
+    if (!cid || cid === 'default') continue;
+    const roleLabel = (rawLabel || rawType).slice(0, 64);
+    if (roleLabel) rolesByCid[cid] = roleLabel;
+    if (status === 'running') {
+      runningCids.add(cid);
+      finishedCids.delete(cid);
+    } else {
+      finishedCids.add(cid);
+      runningCids.delete(cid);
+    }
+  }
+  return { rolesByCid, runningCids, finishedCids };
+}
+
+function scanConversationBackgroundTaskLogs(transcriptPath, bgTasksMap, upsertBgTask, spawnedSubagentRoles = null) {
   try {
     const tasksDir = join(dirname(dirname(transcriptPath)), 'tasks');
     if (!existsSync(tasksDir)) return;
@@ -1230,7 +1260,25 @@ function scanConversationBackgroundTaskLogs(transcriptPath, bgTasksMap, upsertBg
     for (const item of slice) {
       const sample = readBoundedLogHeadAndTail(item.fullPath, 512, 1024);
       if (!sample) continue;
-      const tailStatus = inferBgStatusFromLogTail(sample.tailText);
+      const hasWorkflowMarker =
+        /\[agent:[^\]]+\]|\[phase\]/i.test(sample.headText) ||
+        /\[agent:[^\]]+\]|\[phase\]/i.test(sample.tailText);
+      let wfRunningCount = 0;
+      if (hasWorkflowMarker) {
+        const wfSample = readBoundedLogHeadAndTail(item.fullPath, 0, 65536);
+        const wfText = wfSample?.tailText || `${sample.headText}\n${sample.tailText}`;
+        const wfAgents = extractWorkflowAgentsFromLogText(wfText);
+        wfRunningCount = wfAgents.runningCids.size;
+        if (spawnedSubagentRoles && typeof spawnedSubagentRoles === 'object') {
+          for (const [rawWfCid, wfRole] of Object.entries(wfAgents.rolesByCid)) {
+            const wfCid = normalizeConversationId(rawWfCid);
+            if (wfCid && wfCid !== 'default' && wfRole && !spawnedSubagentRoles[wfCid]) {
+              spawnedSubagentRoles[wfCid] = wfRole;
+            }
+          }
+        }
+      }
+      const tailStatus = wfRunningCount > 0 ? '' : inferBgStatusFromLogTail(sample.tailText);
       const parsedProg = extractBgProgressFromLogTail(sample.tailText);
       let matchedKey = '';
       if (bgTasksMap.has(item.taskId)) {
@@ -1246,7 +1294,9 @@ function scanConversationBackgroundTaskLogs(transcriptPath, bgTasksMap, upsertBg
 
       if (matchedKey) {
         const prev = bgTasksMap.get(matchedKey);
-        const nextStatus = prev.status === 'running' && tailStatus ? tailStatus : prev.status;
+        const nextStatus = wfRunningCount > 0
+          ? 'running'
+          : (prev.status === 'running' && tailStatus ? tailStatus : prev.status);
         const headHint = !prev.commandPreview ? extractBgLabelFromLogHead(sample.headText) : '';
         upsertBgTask(matchedKey, {
           status: nextStatus,
@@ -1261,7 +1311,7 @@ function scanConversationBackgroundTaskLogs(transcriptPath, bgTasksMap, upsertBg
         const formatted = headHint ? formatCommandStepLabel(headHint, '', false).title : '';
         const label = formatted || headHint || `Задача ${item.taskId.slice(0, 8)}`;
         upsertBgTask(item.taskId, {
-          status: tailStatus || 'done',
+          status: tailStatus || (wfRunningCount > 0 ? 'running' : 'done'),
           label,
           commandPreview: headHint || label,
           isDaemon: false,
@@ -1725,7 +1775,7 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
     ? lastMeaningful.tool_calls
     : [];
   const lastToolIsExitPlan = lastToolCalls.some((tc) => tc?.name === 'exit_plan_mode');
-  scanConversationBackgroundTaskLogs(transcriptPath, backgroundTasksMap, upsertBgTask);
+  scanConversationBackgroundTaskLogs(transcriptPath, backgroundTasksMap, upsertBgTask, spawnedSubagentRoles);
   if (stoppedByServerRestart) {
     for (const [bgId, bgVal] of backgroundTasksMap.entries()) {
       if (bgVal.status === 'running') {
