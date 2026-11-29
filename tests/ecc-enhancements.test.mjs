@@ -356,6 +356,7 @@ test('6. Sidecar Panel UI & API routes (/api/shield, /api/instincts) match ECC c
   class MiniSidecarApp {
     constructor() {
       this._routes = new Map();
+      this._server = null;
     }
     page() {}
     api(p, handler, method = 'POST') {
@@ -363,7 +364,18 @@ test('6. Sidecar Panel UI & API routes (/api/shield, /api/instincts) match ECC c
       this._routes.get(p).set(method.toUpperCase(), handler);
     }
     run() {
-      return http.createServer();
+      this._server = http.createServer();
+      return this._server;
+    }
+    close() {
+      const srv = this._server;
+      this._server = null;
+      if (!srv) return Promise.resolve();
+      if (!srv.listening) {
+        try { srv.emit('close'); } catch {}
+        return Promise.resolve();
+      }
+      return new Promise((resolveClose) => srv.close(() => resolveClose()));
     }
   }
 
@@ -371,11 +383,12 @@ test('6. Sidecar Panel UI & API routes (/api/shield, /api/instincts) match ECC c
   const prevIsolate = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
   const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
   const prevCacheDir = process.env.TUNNEL_CACHE_DIR;
-  process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
-  process.env.TUNNEL_TEST_STATE_PATH = path.join(tmpPanelDir, 'router-state.json');
-  process.env.TUNNEL_CACHE_DIR = path.join(tmpPanelDir, '.cache');
-  const app = await startSidecarPanel({ SidecarAppClass: MiniSidecarApp });
+  let app = null;
   try {
+    process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+    process.env.TUNNEL_TEST_STATE_PATH = path.join(tmpPanelDir, 'router-state.json');
+    process.env.TUNNEL_CACHE_DIR = path.join(tmpPanelDir, '.cache');
+    app = await startSidecarPanel({ SidecarAppClass: MiniSidecarApp });
     assert.ok(app, 'startSidecarPanel should return app instance');
     const shieldHandler = app._routes.get('/api/shield')?.get('GET');
     const instinctsHandler = app._routes.get('/api/instincts')?.get('GET');
@@ -393,6 +406,9 @@ test('6. Sidecar Panel UI & API routes (/api/shield, /api/instincts) match ECC c
     assert.equal(Array.isArray(instRes.items), true);
   } finally {
     try {
+      await app?.close?.();
+    } catch {}
+    try {
       knowledgeHub.close();
     } catch {}
     if (prevIsolate === undefined) delete process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
@@ -402,7 +418,7 @@ test('6. Sidecar Panel UI & API routes (/api/shield, /api/instincts) match ECC c
     if (prevCacheDir === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
     try {
-      fs.rmSync(tmpPanelDir, { recursive: true, force: true });
+      fs.rmSync(tmpPanelDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
     } catch {}
   }
 });

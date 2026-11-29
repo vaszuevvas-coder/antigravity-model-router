@@ -1,5 +1,6 @@
 import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
@@ -317,16 +318,72 @@ test('7 & 14. SqliteKnowledgeHub fallback locks, Sentinel merge, Quota migration
     fs.writeFileSync(qFile, JSON.stringify({ legacy: true }), 'utf8');
     const forecast = computeQuotaBurnForecast(null, { cacheDir: tmpDir });
     assert.equal(forecast.ok, true);
+    const migratedQuota = JSON.parse(fs.readFileSync(qFile, 'utf8'));
+    assert.equal(migratedQuota.schemaVersion, 2);
+    assert.equal(Array.isArray(migratedQuota.samples), true);
     const rec = recordQuotaTurnSample({ cacheDir: tmpDir, tier: 'hydrogen' });
     assert.equal(rec.ok, true);
 
     // BackgroundSentinel symbol cards merge preserves concurrent additions
     sentinel = new BackgroundSentinel({ cacheDir: tmpDir });
-    const cardsDir = path.join(tmpDir, 'sentinel');
-    fs.mkdirSync(cardsDir, { recursive: true });
-    // Smoke check merge behavior by ensuring runIdleSymbolCardsPass handles empty workspace cleanly
-    const passRes = await sentinel.runIdleSymbolCardsPass(tmpDir, null, { force: true });
-    assert.equal(typeof passRes, 'object');
+    const sentinelWs = path.join(tmpDir, 'sentinel-ws');
+    fs.mkdirSync(sentinelWs, { recursive: true });
+    fs.writeFileSync(path.join(sentinelWs, 'alpha.mjs'), 'export function alpha() { return 1; }\n', 'utf8');
+    fs.writeFileSync(path.join(sentinelWs, 'beta.mjs'), 'export function beta() { return 2; }\n', 'utf8');
+    const absSentinelWs = path.resolve(sentinelWs);
+    const normWsKey = process.platform === 'win32' ? absSentinelWs.toLowerCase() : absSentinelWs;
+    const wsHash = crypto.createHash('sha1').update(normWsKey).digest('hex').slice(0, 16);
+    const cardsFile = path.join(tmpDir, 'symbol-cards', `${wsHash}.json`);
+    let concurrentInjected = false;
+    const passRes = await sentinel.runIdleSymbolCardsPass(sentinelWs, null, {
+      force: true,
+      maxFiles: 1,
+      cfgOverride: { gpuEnabled: true, sentinelEnabled: true, sentinelSymbolCards: true, gpuChatModel: 'qwen3:4b' },
+      httpJsonFn: async (_method, _urlPath, body) => {
+        const userContent = String(body?.messages?.[1]?.content || '');
+        const match = /FILE:\s*([^\s\n]+)/.exec(userContent);
+        const currentFile = match ? match[1] : 'alpha.mjs';
+        const otherFile = currentFile === 'alpha.mjs' ? 'beta.mjs' : 'alpha.mjs';
+        if (!concurrentInjected) {
+          concurrentInjected = true;
+          fs.mkdirSync(path.dirname(cardsFile), { recursive: true });
+          fs.writeFileSync(
+            cardsFile,
+            JSON.stringify({
+              wsKey: normWsKey,
+              files: {
+                [otherFile]: {
+                  sha256: 'concurrent-sha',
+                  purposeRu: 'Конкурентная карточка',
+                  purposeEn: 'Concurrent card',
+                  keyContracts: otherFile,
+                  updatedAt: new Date().toISOString(),
+                },
+              },
+            }),
+            'utf8'
+          );
+        }
+        return {
+          ok: true,
+          data: {
+            message: {
+              content: JSON.stringify({
+                purposeRu: 'Модуль',
+                purposeEn: 'Module',
+                keyContracts: currentFile,
+              }),
+            },
+          },
+        };
+      },
+    });
+    assert.equal(passRes?.ok, true);
+    assert.equal(passRes.indexedNow, 1);
+    assert.equal(passRes.indexedFiles, 2);
+    const savedCards = JSON.parse(fs.readFileSync(cardsFile, 'utf8'));
+    assert.ok(savedCards?.files?.['alpha.mjs'], 'Saved symbol cards must include alpha.mjs');
+    assert.ok(savedCards?.files?.['beta.mjs'], 'Saved symbol cards must preserve concurrent beta.mjs');
 
     // Shadow worktree partial promotion rollback
     const repoDir = path.join(tmpDir, 'repo');

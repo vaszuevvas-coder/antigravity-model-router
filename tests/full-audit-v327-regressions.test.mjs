@@ -265,7 +265,7 @@ test('5 & 6. Composer @symbol: beyond first 80 symbols + HTTP 400 on malformed J
       res.end('{"ok":true}');
     });
   });
-  attachSidecarSecurityMiddleware(srv, { maxBodyBytes: 4096 });
+  attachSidecarSecurityMiddleware(srv, { maxBodyBytes: 4096, expectedToken: '' });
 
   await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
   try {

@@ -17,6 +17,18 @@ function isPidAliveSafe(pid) {
 
 process.env.TUNNEL_TEST_ISOLATE_INSTALLED ??= '1';
 
+function cleanupOwnedSuiteCacheDir() {
+  const dir = ownedSuiteCacheDir;
+  if (!dir) return;
+  ownedSuiteCacheDir = '';
+  if (process.env.TUNNEL_CACHE_DIR === dir) {
+    delete process.env.TUNNEL_CACHE_DIR;
+  }
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+  } catch {}
+}
+
 let ownedSuiteCacheDir = '';
 if (!process.env.TUNNEL_CACHE_DIR) {
   // Best-effort sweep of prior exited suite caches whose v8-compile-cache was locked until exit on Windows
@@ -34,6 +46,7 @@ if (!process.env.TUNNEL_CACHE_DIR) {
   } catch {}
   ownedSuiteCacheDir = fs.mkdtempSync(path.join(os.tmpdir(), `amr-suite-cache-${process.pid}-`));
   process.env.TUNNEL_CACHE_DIR = ownedSuiteCacheDir;
+  process.once('exit', cleanupOwnedSuiteCacheDir);
 }
 
 export const SUITE_CACHE_DIR = process.env.TUNNEL_CACHE_DIR;
@@ -54,10 +67,6 @@ export function registerSuiteLifecycle(testRunner, { cleanupFns = [] } = {}) {
       const { knowledgeHub } = await import('../../core/sqlite-knowledge-hub.mjs');
       knowledgeHub?.close?.();
     } catch {}
-    if (ownedSuiteCacheDir) {
-      try {
-        fs.rmSync(ownedSuiteCacheDir, { recursive: true, force: true });
-      } catch {}
-    }
+    cleanupOwnedSuiteCacheDir();
   });
 }

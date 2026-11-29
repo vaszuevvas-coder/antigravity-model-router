@@ -45,6 +45,12 @@ test('scanTextForSecrets catches tokens and skips masked examples', () => {
 
   const masked = scanTextForSecrets('Token: ghp_************************\n', 'README.md');
   assert.equal(masked.length, 0);
+
+  const maskedX = scanTextForSecrets('Token: ghp_xxxxxxxxxxxxxxxxxxxxxxxx\n', 'README.md');
+  assert.equal(maskedX.length, 0);
+
+  const placeholderTok = scanTextForSecrets('Token: ghp_example1234567890abcdef\n', 'README.md');
+  assert.equal(placeholderTok.length, 0);
 });
 
 test('checkMarkdownLinks flags broken relative links and allows existing files and URLs', () => {

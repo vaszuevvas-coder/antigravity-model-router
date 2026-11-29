@@ -150,13 +150,14 @@ test('resolveTunnelCacheDir and ensureTunnelCacheDir trim paths and guard Window
 });
 
 test('pruneObjectMapByTimestamp rejects whitespace/array/non-positive limits, prioritizes valid pinned ts, falls back to updatedAtMs, and ignores non-plain maps', () => {
-  const now = 2_000_000;
+  const now = 200_000_000;
 
   // 1. Whitespace, empty array, 0, and negative maxEntries/maxAgeMs fallback to defaults (no truncation to 1, no disabled TTL)
   const many = {
     a: { ts: now - 10 },
     b: { ts: now - 20 },
     c: { ts: now - 30 },
+    within24h: { ts: now - 12 * 60 * 60 * 1000 },
     expired: { ts: now - 48 * 60 * 60 * 1000 },
     missingTs: { ts: 0 },
   };
@@ -168,7 +169,8 @@ test('pruneObjectMapByTimestamp rejects whitespace/array/non-positive limits, pr
     const res = pruneObjectMapByTimestamp(many, { maxEntries: 10, maxAgeMs: badAge, now });
     assert.equal(Object.hasOwn(res, 'expired'), false);
     assert.equal(Object.hasOwn(res, 'missingTs'), false);
-    assert.deepEqual(Object.keys(res), ['a', 'b', 'c']);
+    assert.equal(Object.hasOwn(res, 'within24h'), true);
+    assert.deepEqual(Object.keys(res), ['a', 'b', 'c', 'within24h']);
   }
 
   // 2. Pinned entries without ts (ts === 0) must not evict valid pinned entries with ts < now

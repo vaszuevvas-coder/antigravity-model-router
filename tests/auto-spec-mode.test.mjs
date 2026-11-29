@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 import {
   resolveAutoSpecMode,
   resolveAutoSpecOutput,
@@ -71,7 +74,7 @@ test('autoSpecMode: state schema, prompt overrides, directive gating & Panel UI 
   assert.equal(triageOff.autoSpecMode, 'off');
   assert.doesNotMatch(triageOff.budgetHint, /\[Internal Spec-First/);
 
-  const uiHtml = fs.readFileSync(path.resolve('sidecars/panel/ui.html'), 'utf8');
+  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
   assert.ok(uiHtml.includes('id="autoSpecModeGroup"'));
   assert.ok(uiHtml.includes('id="autoSpecModeHint"'));
   assert.ok(uiHtml.includes('data-action="setAutoSpecMode"'));

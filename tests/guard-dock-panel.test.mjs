@@ -416,7 +416,9 @@ test('5. /api/telemetry detects Health-Doctor issues even when sec.hw=false & in
     assert.equal(telRes2.data.guardPulse?.env?.gatesUnmetCount, 2, 'GATES.md creation must reflect immediately in guardPulse.env');
 
     // 5c. Updating GATES.md mtime/size invalidates env cache immediately
-    fs.writeFileSync(gatesPath, '# Gates\n- [x] g1: First gate\n- [ ] g2: Second gate\n', 'utf8');
+    fs.writeFileSync(gatesPath, '# Gates\n- [x] g1: First gate (verified)\n- [ ] g2: Second gate\n', 'utf8');
+    const nextTime = new Date(Date.now() + 2000);
+    fs.utimesSync(gatesPath, nextTime, nextTime);
     const telRes3 = await reqJson(baseUrl, `/api/telemetry?sections=core&rootDir=${encodeURIComponent(wsDir)}`, 'GET');
     assert.equal(telRes3.data.guardPulse?.env?.gatesUnmetCount, 1, 'GATES.md update must reflect immediately in guardPulse.env');
 

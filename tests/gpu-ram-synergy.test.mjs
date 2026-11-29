@@ -1,11 +1,22 @@
-import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
+import { ROOT_DIR, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { destroyOllamaKeepAliveAgents, gpuRuntime } from '../core/gpu/gpu-shared-state.mjs';
 
-registerSuiteLifecycle(test);
+registerSuiteLifecycle(test, {
+  cleanupFns: [
+    () => {
+      if (gpuRuntime.distillCacheSaveTimer) {
+        clearTimeout(gpuRuntime.distillCacheSaveTimer);
+        gpuRuntime.distillCacheSaveTimer = null;
+      }
+      destroyOllamaKeepAliveAgents();
+    },
+  ],
+});
 
 import {
   computeRecommendedCpuThreads,
@@ -346,7 +357,7 @@ test('5. getGpuStatusSnapshot exposes distillCacheHits, distillCacheEntries, and
   assert.equal(typeof snap.telemetry.distillCacheEntries, 'number');
   assert.equal(typeof snap.telemetry.hostRamWarmedMb, 'number');
 
-  const uiHtml = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..', 'sidecars', 'panel', 'ui.html'), 'utf8');
+  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
   assert.match(uiHtml, /function formatHostRamWarmedLabel/);
   assert.match(uiHtml, /DDR5 GGUF:/);
   assert.match(uiHtml, /в DDR5 ОЗУ:/);
@@ -424,7 +435,7 @@ test('6. Live GPU thermal/external-load guard, exported VRAM helpers, MCP action
   const snap = await getGpuStatusSnapshot();
   assert.ok(snap && snap.thermalGuard && typeof snap.thermalGuard.throttled === 'boolean');
 
-  const rootDir = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
+  const rootDir = ROOT_DIR;
   const mcpCode = fs.readFileSync(path.join(rootDir, 'core', 'ram-memory-mcp.mjs'), 'utf8');
   assert.match(mcpCode, /'enforce_cap'/);
   assert.match(mcpCode, /'warm_host_ram'/);

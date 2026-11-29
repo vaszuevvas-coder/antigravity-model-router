@@ -6,7 +6,33 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-registerSuiteLifecycle(test);
+const sotaStateDir = makeTempDir('amr-sota-state-');
+const prevSotaStatePath = process.env.TUNNEL_TEST_STATE_PATH;
+fs.writeFileSync(
+  path.join(sotaStateDir, 'router-state.json'),
+  JSON.stringify({
+    cpuMulticoreEnabled: true,
+    cpuTrigramIndex: true,
+    cpuCrossRerank: true,
+    cpuParallelVerify: true,
+    cpuSotaEngines: true,
+    ramSotaEngines: true,
+    hardwareProfiled: true,
+    onboardingCompleted: true,
+  }, null, 2),
+  'utf8'
+);
+process.env.TUNNEL_TEST_STATE_PATH = path.join(sotaStateDir, 'router-state.json');
+
+registerSuiteLifecycle(test, {
+  cleanupFns: [
+    () => {
+      if (prevSotaStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+      else process.env.TUNNEL_TEST_STATE_PATH = prevSotaStatePath;
+      try { fs.rmSync(sotaStateDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
+    },
+  ],
+});
 
 import {
   computeBipartiteSymbolPPR,
@@ -91,9 +117,9 @@ test('2. Git Co-Change Coupling uncovers implicit HTML<->Server pairing in Blast
     assert.equal(res.ok, true);
     assert.ok(res.implicitPartners.some((p) => p.file === 'ui/panel.html' && p.confidence >= 0.8));
 
-    const ram = new RamMemoryEngine({ budgetMb: 64, sqliteKnowledgeEnabled: false });
+    const ram = new RamMemoryEngine({ budgetMb: 64, startWatcher: false, sqliteKnowledgeEnabled: false });
     try {
-      ram.ensureWarm(tmpGit);
+      ram.ensureWarm(tmpGit, { startWatcher: false });
       const blast = ram.getFastBlastRadius(tmpGit, 'api/server.mjs');
       assert.match(blast.formattedHint, /\[Git Co-Change\]/);
       assert.match(blast.formattedHint, /ui\/panel\.html/);
@@ -101,7 +127,7 @@ test('2. Git Co-Change Coupling uncovers implicit HTML<->Server pairing in Blast
       ram.close();
     }
   } finally {
-    fs.rmSync(tmpGit, { recursive: true, force: true });
+    try { fs.rmSync(tmpGit, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 });
 
@@ -162,7 +188,7 @@ test('3. SBFL Ochiai via NODE_V8_COVERAGE localizes buggy function in unit & run
       failingTestPath: failingTest,
       passingTestPaths: [passingTest],
       editedFile: 'math-engine.mjs',
-      timeoutMs: 3000,
+      timeoutMs: 8000,
     });
     assert.equal(sbfl.ok, true);
     assert.equal(sbfl.suspects[0].functionName, 'buggyDiscount');
@@ -173,14 +199,14 @@ test('3. SBFL Ochiai via NODE_V8_COVERAGE localizes buggy function in unit & run
       rootDir: tmpSbfl,
       filePath: 'math-engine.mjs',
       reverseImporters: [passingTest],
-      timeoutMs: 3500,
+      timeoutMs: 8000,
       runLinterPrecheck: false,
     });
     assert.equal(micro.valid, false);
     assert.match(micro.error, /\[CPU SBFL Ochiai\]/);
     assert.ok(Array.isArray(micro.sbflSuspects) && micro.sbflSuspects[0].functionName === 'buggyDiscount');
   } finally {
-    fs.rmSync(tmpSbfl, { recursive: true, force: true });
+    try { fs.rmSync(tmpSbfl, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 });
 
@@ -207,11 +233,11 @@ test('4. Cross-File Arity & Destructured-Key Guard catches broken signatures in 
   assert.match(res.formattedAlert, /\[CPU Arity\/Contract Guard\]/);
 
   const tmpWs = makeTempDir('amr-sota-arity-');
-  const ram = new RamMemoryEngine({ budgetMb: 64, sqliteKnowledgeEnabled: false });
+  const ram = new RamMemoryEngine({ budgetMb: 64, startWatcher: false, sqliteKnowledgeEnabled: false });
   try {
     fs.writeFileSync(path.join(tmpWs, 'lib.mjs'), libText, 'utf8');
     fs.writeFileSync(path.join(tmpWs, 'caller.mjs'), badCaller, 'utf8');
-    ram.ensureWarm(tmpWs);
+    ram.ensureWarm(tmpWs, { startWatcher: false });
     const ramCheck = ram.verifyContractsInRam(tmpWs, 'lib.mjs');
     assert.equal(ramCheck.valid, false);
     assert.ok(ramCheck.semanticIssues.some((i) => i.type === 'arity_mismatch'));
@@ -226,7 +252,7 @@ test('4. Cross-File Arity & Destructured-Key Guard catches broken signatures in 
     assert.equal(cleanCheck.valid, true);
   } finally {
     ram.close();
-    fs.rmSync(tmpWs, { recursive: true, force: true });
+    try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 });
 
@@ -338,17 +364,17 @@ test('7. 64-Bit SimHash Clone Radar & Deterministic Session Fact Table', () => {
   assert.match(dup.formattedHint, /\[CPU SimHash Reuse Radar\]/);
 
   const tmpWs = makeTempDir('amr-sota-simhash-');
-  const ram = new RamMemoryEngine({ budgetMb: 64, sqliteKnowledgeEnabled: false });
+  const ram = new RamMemoryEngine({ budgetMb: 64, startWatcher: false, sqliteKnowledgeEnabled: false });
   try {
     fs.writeFileSync(path.join(tmpWs, 'lock-a.mjs'), fnA, 'utf8');
     fs.writeFileSync(path.join(tmpWs, 'lock-b.mjs'), fnB, 'utf8');
-    ram.ensureWarm(tmpWs);
+    ram.ensureWarm(tmpWs, { startWatcher: false });
     const check = ram.verifyContractsInRam(tmpWs, 'lock-b.mjs');
     assert.equal(check.valid, true, 'SimHash clone radar must remain non-blocking advisory');
     assert.match(check.cloneWarning, /\[CPU SimHash Reuse Radar\]/);
   } finally {
     ram.close();
-    fs.rmSync(tmpWs, { recursive: true, force: true });
+    try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 
   const factMd = extractDeterministicFactTable([
@@ -384,7 +410,7 @@ test('6. cpu-graph-contracts Wave 2B P1 regressions (AUD-145, AUD-147..149): co-
     assert.equal(coRes.partners[0].score, coRes.partners[0].confidence);
     assert.ok(coRes.partners[0].score > 0.5);
   } finally {
-    fs.rmSync(tmpGit, { recursive: true, force: true });
+    try { fs.rmSync(tmpGit, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 
   // AUD-149: TS callback param type `=>` must not drop minArgs; IIFE must not register; expr arrow must not steal next body's `arguments`

@@ -342,11 +342,11 @@ test('Contour 1C — Multi-Context & Bilingual/Adversarial RAM Query Matrix + Mu
     const hugeQuery = ram.search(wsAlpha, `evictCacheBufferSlice ${'z'.repeat(5000)}`, { maxResults: 3 });
     assert.equal(hugeQuery.ok, true);
 
-    const traversalSlice = ram.slice(wsAlpha, '../../outside.mjs', 1, 20);
+    const traversalSlice = ram.slice(wsAlpha, '../../outside.mjs', { startLine: 1, endLine: 20 });
     assert.equal(traversalSlice.ok, false);
     assert.match(traversalSlice.formatted, /outside the workspace|Access denied/i);
 
-    const envSlice = ram.slice(wsAlpha, '.env', 1, 10);
+    const envSlice = ram.slice(wsAlpha, '.env', { startLine: 1, endLine: 10 });
     assert.equal(envSlice.ok, false, '.env file must be blocked by Security Guard');
 
     // Context Pack across explore / edit / debug + TOON RepoMap + prefix-stable ordering
@@ -956,7 +956,7 @@ test('Contour 3B — CPU SOTA Engines Stress: 10k Drain3 Log Storm, JSON Crusher
 
 test('Contour 4 — End-to-end pipeline: Warm RAM + CPU Pool -> Context Pack -> Edit Critique -> Sidecar Telemetry Merge', async () => {
   const wsDir = makeTempDir('amr-stress-e2e-');
-  const ram = new RamMemoryEngine({ budgetMb: 512 });
+  const ram = new RamMemoryEngine({ budgetMb: 512, startWatcher: false });
 
   try {
     fs.mkdirSync(path.join(wsDir, 'services'), { recursive: true });
@@ -988,10 +988,11 @@ test('Contour 4 — End-to-end pipeline: Warm RAM + CPU Pool -> Context Pack -> 
     assert.match(pack.formatted, /svc_25\.mjs/);
 
     // 3. Post-edit local GPU critic simulation + RAM upsert
+    let chatCalls = 0;
     const critique = await critiqueEditedDiffLocally({
       filePath: 'services/svc_25.mjs',
-      oldText: 'export async function runSvc_25(ctx) { return await runSvc_24(ctx) + 25; }\n',
-      newText: 'export async function runSvc_25(ctx) { if (!ctx) return 0; return await runSvc_24(ctx) + 25; }\n',
+      oldText: "import { runSvc_24 } from './svc_24.mjs';\nexport async function runSvc_25(ctx) { return await runSvc_24(ctx) + 25; }\n",
+      newText: "import { runSvc_24 } from './svc_24.mjs';\nexport async function runSvc_25(ctx) { if (!ctx) return 0; return await runSvc_24(ctx) + 25; }\n",
       cfgOverride: {
         gpuEnabled: true,
         gpuPostEditCritic: true,
@@ -1000,14 +1001,39 @@ test('Contour 4 — End-to-end pipeline: Warm RAM + CPU Pool -> Context Pack -> 
         gpuEmbedModel: 'qwen3-embedding:0.6b',
       },
       httpJsonFn: async (_m, urlPath) => {
-        if (urlPath === '/api/chat') return { ok: true, data: { message: { content: 'OK' } } };
+        if (urlPath === '/api/chat') {
+          chatCalls += 1;
+          return { ok: true, data: { message: { content: 'OK' } } };
+        }
         return { ok: true, data: { models: [] } };
       },
     });
     assert.equal(critique.ok, true);
+    assert.equal(critique.hasBug, false);
+    assert.equal(critique.source, 'qwen3:4b');
+    assert.equal(chatCalls, 1);
 
     // 4. Sidecar panel status & token savings aggregation
+    ram.recordObservationMemo({
+      convoId: 'stress-e2e-c4',
+      epoch: 0,
+      toolName: 'ram_slice',
+      targetKey: 'services/svc_25.mjs',
+      contentSha1: 'sha1stressc4',
+      charLen: 1600,
+      fileDeps: ['services/svc_25.mjs'],
+    });
+    const memoHit = ram.checkObservationMemo({
+      convoId: 'stress-e2e-c4',
+      epoch: 0,
+      toolName: 'ram_slice',
+      targetKey: 'services/svc_25.mjs',
+      currentSha1: 'sha1stressc4',
+    });
+    assert.equal(memoHit.hit, true);
+
     const ramStats = ram.getStats();
+    assert.ok(ramStats.sotaNonSliceSavedTokens > 0, `Expected non-slice RAM SOTA savings > 0, got ${ramStats.sotaNonSliceSavedTokens}`);
     const cpuStatus = safeGetCpuStatus({}, ramStats);
     assert.ok(!cpuStatus.error, `Unexpected safeGetCpuStatus error: ${cpuStatus.error}`);
     const cpuSnap = getCpuStatusSnapshot({}, { ramTrigramsIndexed: warm.trigramsIndexed });
@@ -1024,7 +1050,8 @@ test('Contour 4 — End-to-end pipeline: Warm RAM + CPU Pool -> Context Pack -> 
       },
       ramStats
     );
-    assert.ok(mergedTel.totalSavedTokens >= 950);
+    assert.ok(mergedTel.ramSavedTokens > 400, `Expected merged ramSavedTokens > 400, got ${mergedTel.ramSavedTokens}`);
+    assert.ok(mergedTel.totalSavedTokens > 950, `Expected merged totalSavedTokens > 950, got ${mergedTel.totalSavedTokens}`);
     assert.equal(
       mergedTel.totalSavedTokens,
       mergedTel.savingsBreakdown.ram +
@@ -1034,7 +1061,7 @@ test('Contour 4 — End-to-end pipeline: Warm RAM + CPU Pool -> Context Pack -> 
   } finally {
     ram.close();
     await shutdownCpuPool();
-    fs.rmSync(wsDir, { recursive: true, force: true });
+    try { fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 });
 

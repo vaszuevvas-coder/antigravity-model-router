@@ -1,9 +1,12 @@
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+
+registerSuiteLifecycle(test);
 
 import {
   discoverSkillSemanticEntries,
@@ -164,7 +167,11 @@ test('auto-skills: indexSkillVectors & scoreSkillVectorsWithQueryVec propagate s
         return [0, 0, 0, 0, 0.95, 0.25, 0, 0];
       });
 
-    const idxRes = await indexSkillVectors({ customRoot: tmpCustom, embedBatchFn: mockEmbed });
+    const idxRes = await indexSkillVectors({
+      customRoot: tmpCustom,
+      embedBatchFn: mockEmbed,
+      cfgOverride: { gpuEnabled: true, gpuSemanticSearch: true, gpuEmbedModel: 'qwen3-embedding:4b' },
+    });
     assert.equal(idxRes.ok, true);
     assert.equal(idxRes.skillsCount, 1);
 

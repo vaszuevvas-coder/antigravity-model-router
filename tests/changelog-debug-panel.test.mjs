@@ -255,13 +255,18 @@ test('3. Panel API routes (/api/plugin/changelog, /api/debug/*) and UI parity', 
   const prevIso = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
   const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
   const prevCacheDir = process.env.TUNNEL_CACHE_DIR;
-  process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
-  process.env.TUNNEL_TEST_STATE_PATH = path.join(tmpDir, 'router-state.json');
-  process.env.TUNNEL_CACHE_DIR = path.join(tmpDir, '.cache');
+  const prevDebugLog = process.env.TUNNEL_DEBUG_LOG;
+  const prevSidecarToken = process.env.SIDECAR_TOKEN;
 
   const MiniApp = createMiniSidecarAppClass();
   let app = null;
   try {
+    process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+    process.env.TUNNEL_TEST_STATE_PATH = path.join(tmpDir, 'router-state.json');
+    process.env.TUNNEL_CACHE_DIR = path.join(tmpDir, '.cache');
+    delete process.env.TUNNEL_DEBUG_LOG;
+    delete process.env.SIDECAR_TOKEN;
+
     app = await startSidecarPanel({ SidecarAppClass: MiniApp, rootDir: REPO_ROOT, pluginRoot: REPO_ROOT });
     const reqGet = { method: 'GET', headers: { host: `127.0.0.1:${app.port}` } };
     const reqPost = {
@@ -332,6 +337,10 @@ test('3. Panel API routes (/api/plugin/changelog, /api/debug/*) and UI parity', 
     else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
     if (prevCacheDir === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
+    if (prevDebugLog === undefined) delete process.env.TUNNEL_DEBUG_LOG;
+    else process.env.TUNNEL_DEBUG_LOG = prevDebugLog;
+    if (prevSidecarToken === undefined) delete process.env.SIDECAR_TOKEN;
+    else process.env.SIDECAR_TOKEN = prevSidecarToken;
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 80 });
   }
 });

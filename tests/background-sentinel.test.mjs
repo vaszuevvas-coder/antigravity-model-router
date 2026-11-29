@@ -164,7 +164,7 @@ test('1. Two-Phase ask_question Gate: prevAskQuestionCalled false vs true vs und
     );
     assert.match(getInjectedMsg(turn3), /\[Plan Approved Follow-Up/);
   } finally {
-    fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
     cleanupTurnCacheEntries(turnCachePath, (k) => k.includes(convoId));
   }
 });
@@ -406,8 +406,8 @@ test('1b. Short Russian approvals ("Да", "Да!", "Исправляем") + Pr
   } finally {
     if (prevCacheDir === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
-    fs.rmSync(isoCacheDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
-    fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    try { fs.rmSync(isoCacheDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
+    try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 });
 
@@ -944,14 +944,14 @@ test('7. Cross-module UI/Server/Sentinel contracts: force re-run after clear_fin
     assert.equal(rerunAfterClear.bugBot.findingsCount, 1);
     assert.equal(bugBotCalls, 2);
 
-    const uiHtml = fs.readFileSync(path.join(process.cwd(), 'sidecars', 'panel', 'ui.html'), 'utf8');
+    const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
     assert.match(uiHtml, /rawItem\.issueRu/);
     assert.match(uiHtml, /rawItem\.detailRu/);
     assert.match(uiHtml, /rawItem\.fixPromptRu/);
     assert.match(uiHtml, /rawItem\.partnerFile/);
     assert.match(uiHtml, /rawItem\.lineHint/);
 
-    const serverJs = fs.readFileSync(path.join(process.cwd(), 'sidecars', 'panel', 'server.mjs'), 'utf8');
+    const serverJs = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'server.mjs'), 'utf8');
     assert.match(serverJs, /ALLOWED_SENTINEL_ACTIONS/);
     assert.match(serverJs, /sentinelMod\.sentinel\.runAction\(actionPayload\)/);
   } finally {
