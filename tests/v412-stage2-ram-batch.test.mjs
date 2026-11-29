@@ -139,4 +139,21 @@ test('Stage 2.2: ram_batch_query chains fromStep, enforces .agentignore, redacts
   });
   assert.equal(forwardRef.isError, false);
   assert.match(forwardRef.text, /Invalid fromStep/);
+
+  // 5) AUD-393 & AUD-673: Workspace boundary, file:// URI, UNC paths, and graph from/to/#symbol checks
+  const secBoundaryRes = executeRamBatchQuery(engine, wsDir, {
+    steps: [
+      { op: 'slice', filePath: '../../outside/notes.txt' },
+      { op: 'slice', filePath: 'file:///etc/passwd' },
+      { op: 'slice', filePath: '\\\\.\\UNC\\attacker.tld\\share\\secret.txt' },
+      { op: 'graph', mode: 'explain', target: 'secret-notes.txt#verifySession' },
+      { op: 'graph', mode: 'path', from: 'secret-notes.txt', to: '../../outside.txt' },
+      { op: 'graph', mode: 'affected', from: 'private/hidden.mjs' },
+    ],
+  });
+  assert.equal(secBoundaryRes.isError, false);
+  assert.doesNotMatch(secBoundaryRes.text, /confidential/);
+  assert.doesNotMatch(secBoundaryRes.text, /super_secret_value/);
+  const blockedCount = (secBoundaryRes.text.match(/blocked by security\/\.agentignore/g) || []).length;
+  assert.equal(blockedCount, 6, `Expected all 6 out-of-boundary/ignored targets to be blocked, got ${blockedCount}`);
 });

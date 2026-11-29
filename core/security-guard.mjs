@@ -4,7 +4,7 @@
  * and RTK (Rust Token Killer) unbounded noisy command interception.
  */
 
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -114,6 +114,74 @@ function readIgnoreFileText(fullPath) {
 }
 
 /**
+ * Linear-time O(n * m) glob matcher (Thompson NFA) to prevent catastrophic regex backtracking.
+ * Matches regex semantics: (?:^|/)<pat>/ (isDir) or (?:^|/)<pat>(?:/|$) (!isDir), case-insensitive.
+ * @param {string} targetStr
+ * @param {string} patStr
+ * @param {boolean} isDir
+ * @returns {boolean}
+ */
+function matchGlobPathLinear(targetStr, patStr, isDir) {
+  const safePat = patStr.replace(/\*{3,}/g, '**').toLowerCase();
+  const tokens = [];
+  for (let i = 0; i < safePat.length; i++) {
+    const ch = safePat[i];
+    if (ch === '*' && safePat[i + 1] === '*') {
+      tokens.push({ type: 'globstar', ch: '' });
+      i += 1;
+    } else if (ch === '*') {
+      tokens.push({ type: 'star', ch: '' });
+    } else if (ch === '?') {
+      tokens.push({ type: 'qmark', ch: '' });
+    } else {
+      tokens.push({ type: 'lit', ch });
+    }
+  }
+  const m = tokens.length;
+  let cur = new Uint8Array(m + 1);
+  let next = new Uint8Array(m + 1);
+  const expandEpsilon = (arr) => {
+    for (let j = 0; j < m; j++) {
+      if (arr[j] && (tokens[j].type === 'star' || tokens[j].type === 'globstar')) {
+        arr[j + 1] = 1;
+      }
+    }
+  };
+  cur[0] = 1;
+  expandEpsilon(cur);
+
+  const strLower = String(targetStr || '').toLowerCase();
+  for (let k = 0; k < strLower.length; k++) {
+    const ch = strLower[k];
+    if (cur[m] === 1 && ch === '/') {
+      return true;
+    }
+    next.fill(0);
+    if (ch === '/') {
+      next[0] = 1;
+    }
+    for (let j = 0; j < m; j++) {
+      if (!cur[j]) continue;
+      const tok = tokens[j];
+      if (tok.type === 'globstar') {
+        next[j] = 1;
+      } else if (tok.type === 'star') {
+        if (ch !== '/') next[j] = 1;
+      } else if (tok.type === 'qmark') {
+        if (ch !== '/') next[j + 1] = 1;
+      } else if (ch === tok.ch) {
+        next[j + 1] = 1;
+      }
+    }
+    expandEpsilon(next);
+    const tmp = cur;
+    cur = next;
+    next = tmp;
+  }
+  return !isDir && cur[m] === 1;
+}
+
+/**
  * Checks whether a relative path or basename matches an ignore pattern.
  * @param {string} relPath
  * @param {string} base
@@ -144,24 +212,8 @@ function matchesPattern(relPath, base, pattern) {
   }
 
   if (pat.includes('*') || pat.includes('?')) {
-    // Cap consecutive wildcards to prevent catastrophic ReDoS backtracking
-    const safePat = pat.replace(/\*{3,}/g, '**');
-    if ((safePat.match(/\*/g) || []).length > 12) return false;
-    try {
-      const regStr = safePat
-        .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-        .replace(/\*\*/g, '\x00GLOBSTAR\x00')
-        .replace(/\*/g, '[^/]*')
-        .replace(/\x00GLOBSTAR\x00/g, '.*')
-        .replace(/\?/g, '[^/]');
-      const regex = isDir
-        ? new RegExp(`(?:^|/)${regStr}/`, 'i')
-        : new RegExp(`(?:^|/)${regStr}(?:/|$)`, 'i');
-      if (isDir ? regex.test(relPath) : (regex.test(relPath) || regex.test(base))) {
-        return true;
-      }
-    } catch {
-      // safe fallback on invalid glob
+    if (isDir ? matchGlobPathLinear(relPath, pat, true) : (matchGlobPathLinear(relPath, pat, false) || matchGlobPathLinear(base, pat, false))) {
+      return true;
     }
   }
 
@@ -176,7 +228,7 @@ function detectRemoteUncHost(rawPath = '') {
   const s = String(rawPath || '').trim();
   if (!s) return '';
   let host = '';
-  const uncPrefixMatch = /^\\\\\?\\UNC\\([^\\/]+)(?:[\\/]|$)/i.exec(s);
+  const uncPrefixMatch = /^(?:\\\\|\/\/)[?.][\\/]UNC[\\/]([^\\/]+)(?:[\\/]|$)/i.exec(s);
   if (uncPrefixMatch) {
     host = uncPrefixMatch[1];
   } else {
@@ -202,7 +254,7 @@ function detectRemoteUncHost(rawPath = '') {
 
 function normalizePathInspectionProps(rawPathInput = '') {
   const dePrefixedPath = String(rawPathInput || '')
-    .replace(/^\\\\\?\\UNC\\/i, '\\\\')
+    .replace(/^(?:\\\\|\/\/)[?.][\\/]UNC[\\/]/i, '\\\\')
     .replace(/^\\\\[?.]\\/, '');
   const slashNormPath = dePrefixedPath.replace(/\\/g, '/').replace(/[. ]+$/, '');
   const rawBaseSeg = (() => {
@@ -256,8 +308,35 @@ function matchSecretFileProps(props) {
 function resolveRealTargetOrAncestor(absCandidate) {
   let cur = resolve(absCandidate);
   const tail = [];
+  let symlinkHops = 0;
   for (let i = 0; i < 64; i++) {
-    if (existsSync(cur)) {
+    let st = null;
+    try {
+      st = lstatSync(cur);
+    } catch {
+      st = null;
+    }
+    if (st) {
+      if (st.isSymbolicLink()) {
+        try {
+          const realBase = realpathSync(cur);
+          return tail.length > 0 ? resolve(realBase, ...tail.reverse()) : realBase;
+        } catch {
+          if (symlinkHops >= 16) {
+            return resolve(absCandidate);
+          }
+          try {
+            const rawLink = readlinkSync(cur);
+            const linkTarget = isAbsolute(rawLink) ? resolve(rawLink) : resolve(dirname(cur), rawLink);
+            cur = tail.length > 0 ? resolve(linkTarget, ...tail.reverse()) : linkTarget;
+            tail.length = 0;
+            symlinkHops += 1;
+            continue;
+          } catch {
+            return resolve(absCandidate);
+          }
+        }
+      }
       try {
         const realBase = realpathSync(cur);
         return tail.length > 0 ? resolve(realBase, ...tail.reverse()) : realBase;
@@ -376,35 +455,39 @@ export function checkFileSecurity(opts = {}) {
   if (workspaceRoot && typeof workspaceRoot === 'string') {
     const patterns = parseAgentIgnore(workspaceRoot);
     if (patterns.length > 0) {
-      let relPath = inputProps.slashNormPath;
+      let relPath = inputProps.slashStrippedPath || inputProps.slashNormPath;
       try {
-        const absFile = isAbsolute(inputProps.dePrefixedPath)
-          ? resolve(inputProps.dePrefixedPath)
-          : resolve(absWs, inputProps.dePrefixedPath);
+        const cleanInputPath = inputProps.slashStrippedPath || inputProps.dePrefixedPath;
+        const absFile = isAbsolute(cleanInputPath)
+          ? resolve(cleanInputPath)
+          : resolve(absWs, cleanInputPath);
         relPath = relative(absWs, absFile);
       } catch {
-        relPath = inputProps.slashNormPath;
+        relPath = inputProps.slashStrippedPath || inputProps.slashNormPath;
       }
       relPath = relPath.replace(/\\/g, '/');
       if (relPath.startsWith('./')) {
         relPath = relPath.slice(2);
       }
-      let cleanRelPath = relPath;
+      let cleanRelPath = !/^\.+$/.test(relPath) ? relPath.replace(/[. ]+$/, '') : relPath;
       if (inputProps.adsStrippedBase && inputProps.adsStrippedBase !== inputProps.rawBaseSeg) {
-        const lastSlash = relPath.lastIndexOf('/');
-        const relBase = lastSlash >= 0 ? relPath.slice(lastSlash + 1) : relPath;
+        const lastSlash = cleanRelPath.lastIndexOf('/');
+        const relBase = lastSlash >= 0 ? cleanRelPath.slice(lastSlash + 1) : cleanRelPath;
         if (relBase === inputProps.rawBaseSeg) {
           cleanRelPath = lastSlash >= 0
-            ? `${relPath.slice(0, lastSlash + 1)}${inputProps.adsStrippedBase}`
+            ? `${cleanRelPath.slice(0, lastSlash + 1)}${inputProps.adsStrippedBase}`
             : inputProps.adsStrippedBase;
         }
       }
 
       const realWs = resolveRealTargetOrAncestor(absWs);
       const rawRealRel = relative(realWs, realTargetPath).replace(/\\/g, '/');
-      const realRelInsideWs = (!rawRealRel.startsWith('..') && !isAbsolute(rawRealRel))
+      const rawRealInside = (!rawRealRel.startsWith('..') && !isAbsolute(rawRealRel))
         ? rawRealRel.replace(/^\.\//, '')
         : '';
+      const realRelInsideWs = rawRealInside && !/^\.+$/.test(rawRealInside)
+        ? rawRealInside.replace(/[. ]+$/, '')
+        : rawRealInside;
 
       for (const pat of patterns) {
         if (
@@ -445,11 +528,15 @@ export function checkFileSecurity(opts = {}) {
     const isWorkflow = ghWorkflowRe.test(inputProps.normFullStrippedLower) || ghWorkflowRe.test(realProps.normFullStrippedLower);
     const promptLower = userPrompt.toLowerCase();
 
-    if (protectedConfigRe.test(base) || isRouterState) {
+    const matchedProtectedConfig = protectedConfigRe.test(base)
+      ? base
+      : (protectedConfigRe.test(realProps.base) ? realProps.base : '');
+    if (matchedProtectedConfig || isRouterState) {
       const explicitlyAuthorized = isRouterState
         ? (promptLower.includes('router-state.json') ||
             /(?:router-state|настройк[аиу]\s+роутер|конфиг\s+роутер|router\s+config|router\s+state)/i.test(userPrompt))
-        : ((base && promptLower.includes(base.toLowerCase())) ||
+        : ((matchedProtectedConfig && promptLower.includes(matchedProtectedConfig.toLowerCase())) ||
+            (base && promptLower.includes(base.toLowerCase())) ||
             /(?:eslint|biome|tsconfig|prettier|stylelint|ruff|flake8|pylint|mypy|линтер|форматтер|типизац|конфиг|правил[ао]?\s+линтер|config\s+file)/i.test(userPrompt));
       if (!explicitlyAuthorized) {
         return {
@@ -457,7 +544,7 @@ export function checkFileSecurity(opts = {}) {
           category: 'config_protection',
           reason: isRouterState
             ? `🛡️ [Config Protection] Editing router config '${base}' is blocked unless explicitly requested by the user.`
-            : `🛡️ [Config Protection] Editing quality/linter config '${base}' is blocked unless explicitly requested by the user. Fix the source code instead of weakening config rules.`
+            : `🛡️ [Config Protection] Editing quality/linter config '${matchedProtectedConfig || base}' is blocked unless explicitly requested by the user. Fix the source code instead of weakening config rules.`
         };
       }
     } else if (isHusky) {
@@ -519,26 +606,31 @@ export function checkFileSecurity(opts = {}) {
   }
 
   // 4. Workspace boundary enforcement (strict mode or explicit enforceWorkspaceBoundary)
-  if (isEditTool && absWs && enforceWorkspaceBoundary) {
+  const explicitWorkspaceBoundary = options.enforceWorkspaceBoundary === true;
+  if (absWs && (explicitWorkspaceBoundary || (isEditTool && enforceWorkspaceBoundary))) {
     const allowedRoots = [resolveRealTargetOrAncestor(absWs)];
     for (const extra of allowedExtraRoots) {
       if (typeof extra === 'string' && extra.trim()) {
         allowedRoots.push(resolveRealTargetOrAncestor(resolve(extra.trim())));
       }
     }
-    allowedRoots.push(resolveRealTargetOrAncestor(join(homedir(), '.gemini', 'antigravity', 'brain')));
-    if (typeof process.env.AGY_APP_DATA_DIR === 'string' && process.env.AGY_APP_DATA_DIR.trim()) {
-      allowedRoots.push(resolveRealTargetOrAncestor(join(process.env.AGY_APP_DATA_DIR.trim(), 'brain')));
-    }
-    if (process.env.NODE_TEST_CONTEXT) {
-      allowedRoots.push(resolveRealTargetOrAncestor(tmpdir()));
+    if (!explicitWorkspaceBoundary) {
+      allowedRoots.push(resolveRealTargetOrAncestor(join(homedir(), '.gemini', 'antigravity', 'brain')));
+      if (typeof process.env.AGY_APP_DATA_DIR === 'string' && process.env.AGY_APP_DATA_DIR.trim()) {
+        allowedRoots.push(resolveRealTargetOrAncestor(join(process.env.AGY_APP_DATA_DIR.trim(), 'brain')));
+      }
+      if (process.env.NODE_TEST_CONTEXT) {
+        allowedRoots.push(resolveRealTargetOrAncestor(tmpdir()));
+      }
     }
     const insideAllowed = allowedRoots.some((root) => isPathInsideRoot(root, realTargetPath));
     if (!insideAllowed) {
       return {
         allow: false,
         category: 'workspace_boundary',
-        reason: `🔒 [Security Guard] Write target '${filePath}' escapes workspace boundary '${workspaceRoot}'.`
+        reason: isEditTool
+          ? `🔒 [Security Guard] Write target '${filePath}' escapes workspace boundary '${workspaceRoot}'.`
+          : `🔒 [Security Guard] Access target '${filePath}' escapes workspace boundary '${workspaceRoot}'.`
       };
     }
   }
@@ -756,18 +848,41 @@ function tokenizeShellSegmentWinSafe(segmentStr = '') {
   return tokens;
 }
 
+const WRAPPER_VALUE_FLAGS = {
+  sudo: new Set(['-u', '--user', '-g', '--group', '-h', '--host', '-p', '--prompt', '-r', '--role', '-t', '--type', '-c', '-C', '--close-from', '-D', '--chdir', '-T', '--command-timeout', '-U', '--other-user']),
+  env: new Set(['-u', '--unset', '-C', '--chdir']),
+  time: new Set(['-f', '--format', '-o', '--output']),
+};
+
 function resolveSegmentCommandHead(tokens = []) {
   const wrappers = new Set(['env', 'command', 'sudo', 'nohup', 'time']);
   let idx = 0;
   while (idx < tokens.length) {
-    const u = tokens[idx].unquoted;
-    if (u === '&' || /^[A-Za-z_][A-Za-z0-9_]*=/.test(u)) {
+    const u = tokens[idx].unquoted.replace(/^\(+/, '').replace(/\d*[<>].*$/, '');
+    if (!u || u === '&' || /^[A-Za-z_][A-Za-z0-9_]*=/.test(u)) {
       idx += 1;
       continue;
     }
     const base = u.replace(/^.*[\\/]/, '').toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, '');
     if (wrappers.has(base) && idx + 1 < tokens.length) {
       idx += 1;
+      const valFlags = WRAPPER_VALUE_FLAGS[base];
+      while (idx < tokens.length) {
+        const opt = tokens[idx].unquoted;
+        if (opt === '--') {
+          idx += 1;
+          break;
+        }
+        if (!opt.startsWith('-') || opt === '-') {
+          break;
+        }
+        const optKey = opt.startsWith('--') ? opt.toLowerCase() : opt;
+        if (valFlags && valFlags.has(optKey) && idx + 1 < tokens.length) {
+          idx += 2;
+        } else {
+          idx += 1;
+        }
+      }
       continue;
     }
     return { index: idx, head: base };
@@ -881,24 +996,47 @@ function maskQuotedCommandLiterals(trimmed = '') {
 const MAX_SHELL_NESTING_DEPTH = 5;
 const WSL_VALUE_FLAGS = new Set(['-d', '--distribution', '-u', '--user', '--cd', '--distribution-id', '--shell-type']);
 const WSL_NOEXEC_FLAGS = new Set(['-l', '--list', '--status', '-v', '--version', '--shutdown', '-t', '--terminate', '--unregister', '--export', '--import', '--install', '--update', '-h', '--help']);
+const PS_STOP_FLAGS_RE = /^-(?:f|fi|fil|file|ec|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?)(?::[\s\S]*)?$/i;
+const PS_NOEXEC_FLAGS = new Set(['-h', '-?', '-help', '--help', '-v', '-version', '--version', '-']);
+const PS_VALUE_FLAGS = new Set([
+  '-executionpolicy', '-ep', '-windowstyle', '-w', '-inputformat', '-if',
+  '-outputformat', '-of', '-workingdirectory', '-wd', '-configurationname',
+  '-settingsfile', '-custompipename', '-psconsolefile',
+]);
 
 function extractNestedShellInfo(tokens = [], headIdx = 0, cmdHead = '') {
   if (headIdx < 0 || !cmdHead) return null;
   if (cmdHead === 'powershell' || cmdHead === 'pwsh') {
     for (let i = headIdx + 1; i < tokens.length; i++) {
       const u = tokens[i].unquoted;
+      const lower = u.toLowerCase();
       if (/^-(?:c|co|com|comm|comma|comman|command)$/i.test(u)) {
         if (i + 1 >= tokens.length) return null;
         const rest = tokens.slice(i + 1);
-        const payload = rest.length === 1 && rest[0].hasQuotes ? rest[0].unquoted : rest.map((t) => t.raw).join(' ');
+        const payload = rest.length === 1 && rest[0].hasQuotes ? rest[0].unquoted : rest.map((t) => (t.hasQuotes ? t.unquoted : t.raw)).join(' ');
         return payload ? { payload, isInterpreter: false } : null;
       }
       const inlineColon = u.match(/^-(?:c|co|com|comm|comma|comman|command):([\s\S]+)$/i);
       if (inlineColon) {
-        const tail = tokens.slice(i + 1).map((t) => t.raw).join(' ');
+        const tail = tokens.slice(i + 1).map((t) => (t.hasQuotes ? t.unquoted : t.raw)).join(' ');
         const payload = tail ? `${inlineColon[1]} ${tail}` : inlineColon[1];
         return payload ? { payload, isInterpreter: false } : null;
       }
+      if (PS_STOP_FLAGS_RE.test(u) || PS_NOEXEC_FLAGS.has(lower)) {
+        return null;
+      }
+      if (PS_VALUE_FLAGS.has(lower)) {
+        i += 1;
+        continue;
+      }
+      if (u.startsWith('-') || u.startsWith('/')) {
+        continue;
+      }
+      const rest = tokens.slice(i);
+      const payload = rest.length === 1 && rest[0].hasQuotes
+        ? rest[0].unquoted
+        : rest.map((t) => (t.hasQuotes ? t.unquoted : t.raw)).join(' ');
+      return payload ? { payload, isInterpreter: false } : null;
     }
     return null;
   }
@@ -923,9 +1061,16 @@ function extractNestedShellInfo(tokens = [], headIdx = 0, cmdHead = '') {
   if (cmdHead === 'bash' || cmdHead === 'sh' || cmdHead === 'zsh' || cmdHead === 'dash' || cmdHead === 'ash') {
     for (let i = headIdx + 1; i < tokens.length; i++) {
       const u = tokens[i].unquoted;
-      if (/^-[a-z]*c$/i.test(u) && i + 1 < tokens.length) {
-        const payload = tokens[i + 1].unquoted;
-        return payload ? { payload, isInterpreter: false } : null;
+      if (u === '--') break;
+      if (/^-(?!-)[a-z]*c[a-z]*$/i.test(u)) {
+        let payloadIdx = i + 1;
+        if (payloadIdx < tokens.length && tokens[payloadIdx].unquoted === '--') {
+          payloadIdx += 1;
+        }
+        if (payloadIdx < tokens.length && tokens[payloadIdx].unquoted) {
+          return { payload: tokens[payloadIdx].unquoted, isInterpreter: false };
+        }
+        return null;
       }
     }
     return null;
@@ -1247,6 +1392,81 @@ function extractBacktickSubcommands(commandStr = '') {
   return out;
 }
 
+function extractDollarParenSubcommands(commandStr = '') {
+  const out = [];
+  const s = String(commandStr || '');
+  const len = s.length;
+  let i = 0;
+  let inDoubleQuote = false;
+  while (i < len) {
+    const ch = s[i];
+    if (!inDoubleQuote && ch === "'") {
+      const end = findSingleQuoteEnd(s, i);
+      i = end !== -1 ? end + 1 : i + 1;
+      continue;
+    }
+    if ((ch === '\\' || ch === '`') && i + 1 < len && (s[i + 1] === '$' || s[i + 1] === '"' || s[i + 1] === ch)) {
+      i += 2;
+      continue;
+    }
+    if (ch === '"') {
+      inDoubleQuote = !inDoubleQuote;
+      i += 1;
+      continue;
+    }
+    if (ch === '$' && i + 1 < len && s[i + 1] === '(') {
+      let j = i + 2;
+      let pDepth = 1;
+      let subInDouble = false;
+      while (j < len && pDepth > 0) {
+        const c = s[j];
+        if (!subInDouble && c === "'") {
+          const end = findSingleQuoteEnd(s, j);
+          j = end !== -1 ? end + 1 : j + 1;
+          continue;
+        }
+        if ((c === '\\' || c === '`') && j + 1 < len && (s[j + 1] === '"' || s[j + 1] === '$' || s[j + 1] === c)) {
+          j += 2;
+          continue;
+        }
+        if (c === '"') {
+          subInDouble = !subInDouble;
+          j += 1;
+          continue;
+        }
+        if (!subInDouble) {
+          if (c === '(') pDepth += 1;
+          else if (c === ')') {
+            pDepth -= 1;
+            if (pDepth === 0) break;
+          }
+        }
+        j += 1;
+      }
+      if (pDepth === 0) {
+        const inner = s.slice(i + 2, j).trim();
+        const isPureArith = inner.startsWith('(') && inner.endsWith(')') && !/\$\(|[`|;&]/.test(inner);
+        if (inner && !isPureArith) {
+          out.push(inner);
+        }
+        i = j + 1;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  return out;
+}
+
+const FILE_READ_UTILITIES = new Set([
+  'cat', 'type', 'get-content', 'gc', 'more', 'head', 'tail',
+  'select-string', 'sls', 'rg', 'grep', 'findstr', 'copy-item',
+  'cp', 'copy', 'move-item', 'mv', 'get-item', 'gi', 'import-csv',
+  'base64', 'xxd', 'od', 'strings',
+]);
+
+const WIPE_CMD_HEADS = new Set(['remove-item', 'rmdir', 'rd', 'erase', 'del', 'rm', 'ri']);
+
 /**
  * Checks command string for destructive operations or unbounded noisy flood.
  * 
@@ -1378,7 +1598,7 @@ function checkCommandSecurityImpl(opts = {}, positionalWorkspaceRoot = '') {
     }
   }
 
-  // Inspect backtick command substitutions outside single quotes per segment (skipping PowerShell, search utilities, and git commit/tag messages)
+  // Inspect backtick and $(...) command substitutions outside single quotes per segment
   const backtickSafeCmds = new Set(['powershell', 'pwsh', 'rg', 'grep', 'egrep', 'fgrep', 'findstr', 'select-string', 'sls', 'sed']);
   for (const seg of segments) {
     const segTokens = tokenizeShellSegmentWinSafe(seg.text);
@@ -1388,11 +1608,15 @@ function checkCommandSecurityImpl(opts = {}, positionalWorkspaceRoot = '') {
       headIdx >= 0 &&
       segTokens[headIdx + 1] &&
       /^(?:commit|tag)$/i.test(segTokens[headIdx + 1].unquoted);
-    if (backtickSafeCmds.has(head) || isGitMsg) {
-      continue;
-    }
-    const backtickCmds = extractBacktickSubcommands(seg.text);
-    if (backtickCmds.length > 0) {
+
+    const dollarCmds = (!SAFE_LITERAL_COMMANDS.has(head) || head === 'echo' || head === 'write-output' || head === 'write-host' || head === 'printf') && !isGitMsg
+      ? extractDollarParenSubcommands(seg.text)
+      : [];
+    const backtickCmds = (backtickSafeCmds.has(head) || isGitMsg)
+      ? []
+      : extractBacktickSubcommands(seg.text);
+    const subCmds = [...backtickCmds, ...dollarCmds];
+    if (subCmds.length > 0) {
       if (depth >= MAX_SHELL_NESTING_DEPTH) {
         return {
           allow: false,
@@ -1401,9 +1625,9 @@ function checkCommandSecurityImpl(opts = {}, positionalWorkspaceRoot = '') {
           suggestedCmd: ''
         };
       }
-      for (const btCmd of backtickCmds) {
-        const btRes = checkCommandSecurityImpl({ commandLine: btCmd, workspaceRoot, _depth: depth + 1 });
-        if (!btRes.allow) return btRes;
+      for (const subCmd of subCmds) {
+        const subRes = checkCommandSecurityImpl({ commandLine: subCmd, workspaceRoot, _depth: depth + 1 });
+        if (!subRes.allow) return subRes;
       }
     }
   }
@@ -1412,11 +1636,17 @@ function checkCommandSecurityImpl(opts = {}, positionalWorkspaceRoot = '') {
   const unquoted = maskQuotedCommandLiterals(trimmed);
 
   // 0) Direct shell read/copy/exfiltration of protected secret files (.env, SSH keys, .agentignore)
-  const fileReadSegRe = /(?:^|[|;&\r\n]|(?:^|[|;&\s])\/c\s+)\s*(cat|type|Get-Content|gc|more|head|tail|Select-String|sls|rg|grep|findstr|Copy-Item|cp|copy|Move-Item|mv|Get-Item|gi|Import-Csv|base64|xxd|od|strings)\b([^|;&\r\n]*)/gi;
-  let segMatch;
-  while ((segMatch = fileReadSegRe.exec(trimmed)) !== null) {
-    const blockedRead = checkFileReadArgTail(segMatch[2] || '', workspaceRoot, segMatch[1] || '');
-    if (blockedRead) return blockedRead;
+  for (const seg of segments) {
+    const segTokens = tokenizeShellSegmentWinSafe(seg.text);
+    const { index: headIdx, head: cmdHead } = resolveSegmentCommandHead(segTokens);
+    if (FILE_READ_UTILITIES.has(cmdHead) && headIdx >= 0) {
+      const headRaw = segTokens[headIdx]?.raw || '';
+      const headRedirIdx = headRaw.search(/[<>]/);
+      const headTail = headRedirIdx >= 0 ? headRaw.slice(headRedirIdx) : '';
+      const argTail = [headTail, ...segTokens.slice(headIdx + 1).map((t) => t.raw)].filter(Boolean).join(' ');
+      const blockedRead = checkFileReadArgTail(argTail, workspaceRoot, cmdHead);
+      if (blockedRead) return blockedRead;
+    }
   }
 
   // certutil -encode <secretFile> <outFile>
@@ -1508,18 +1738,29 @@ function checkCommandSecurityImpl(opts = {}, positionalWorkspaceRoot = '') {
   }
 
   const inlineReadRe = /(?:readFileSync|readFile|createReadStream|openSync|copyFileSync|copyFile|cpSync|(?:fs|fsPromises)\.open|ReadAllText|ReadAllLines|ReadAllBytes|(?:io\.)?open|(?:pathlib\.)?Path)\s*\(\s*(['"`])([^'"`]+)\1/gi;
-  let readMatch;
-  while ((readMatch = inlineReadRe.exec(trimmed)) !== null) {
-    const rawArg = (readMatch[2] || '').replace(/^['"`]|['"`]$/g, '');
-    if (rawArg && !rawArg.startsWith('-')) {
-      const fileCheck = checkFileSecurity({ filePath: rawArg, workspaceRoot, toolName: 'run_command' });
-      if (!fileCheck.allow) {
-        return {
-          allow: false,
-          category: fileCheck.category,
-          reason: fileCheck.reason,
-          suggestedCmd: ''
-        };
+  for (const seg of segments) {
+    const segTokens = tokenizeShellSegmentWinSafe(seg.text);
+    const { index: headIdx, head: cmdHead } = resolveSegmentCommandHead(segTokens);
+    const isGitCommitOrTag =
+      cmdHead === 'git' &&
+      headIdx >= 0 &&
+      segTokens[headIdx + 1] &&
+      /^(?:commit|tag)$/i.test(segTokens[headIdx + 1].unquoted);
+    if (SAFE_LITERAL_COMMANDS.has(cmdHead) || isGitCommitOrTag) continue;
+    inlineReadRe.lastIndex = 0;
+    let readMatch;
+    while ((readMatch = inlineReadRe.exec(seg.text)) !== null) {
+      const rawArg = (readMatch[2] || '').replace(/^['"`]|['"`]$/g, '');
+      if (rawArg && !rawArg.startsWith('-')) {
+        const fileCheck = checkFileSecurity({ filePath: rawArg, workspaceRoot, toolName: 'run_command' });
+        if (!fileCheck.allow) {
+          return {
+            allow: false,
+            category: fileCheck.category,
+            reason: fileCheck.reason,
+            suggestedCmd: ''
+          };
+        }
       }
     }
   }
@@ -1630,12 +1871,28 @@ function checkCommandSecurityImpl(opts = {}, positionalWorkspaceRoot = '') {
   // Root or home wipe: token-level check so project subfolders (e.g. rm -rf dist/, ./build/, C:/project/dist/) are allowed
   let isDestructiveRootWipe = false;
   for (const segObj of segments) {
-    const seg = segObj.text;
-    const cmdM = seg.match(/(?:^|\s|\/c\s+)(Remove-Item|rmdir|rd|erase|del|rm|ri)\b([\s\S]*)$/i);
-    if (!cmdM) continue;
-    const rawCmdHead = cmdM[1].toLowerCase();
+    const segTokens = tokenizeShellSegmentWinSafe(segObj.text);
+    const { index: headIdx, head: cmdHead } = resolveSegmentCommandHead(segTokens);
+    const isGitCommitOrTag =
+      cmdHead === 'git' &&
+      headIdx >= 0 &&
+      segTokens[headIdx + 1] &&
+      /^(?:commit|tag)$/i.test(segTokens[headIdx + 1].unquoted);
+    if (SAFE_LITERAL_COMMANDS.has(cmdHead) || isGitCommitOrTag) continue;
+
+    let rawCmdHead = '';
+    let tokens = [];
+    if (WIPE_CMD_HEADS.has(cmdHead)) {
+      rawCmdHead = cmdHead;
+      tokens = segTokens.slice(headIdx + 1);
+    } else {
+      const maskedSeg = maskQuotedCommandLiterals(segObj.text);
+      const cmdM = maskedSeg.match(/(?:^|\s|\/c\s+)(Remove-Item|rmdir|rd|erase|del|rm|ri)\b([\s\S]*)$/i);
+      if (!cmdM) continue;
+      rawCmdHead = cmdM[1].toLowerCase();
+      tokens = tokenizeShellSegmentWinSafe(cmdM[2] || '');
+    }
     const isWinDeleteCmd = rawCmdHead === 'rd' || rawCmdHead === 'rmdir' || rawCmdHead === 'del' || rawCmdHead === 'erase';
-    const tokens = tokenizeShellSegmentWinSafe(cmdM[2] || '');
     const hasRecursive = tokens.some((tokObj) => {
       const t = tokObj.unquoted;
       return (

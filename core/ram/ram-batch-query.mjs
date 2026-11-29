@@ -23,6 +23,9 @@ function isTargetAllowed(wsRoot, targetPath) {
   if (!targetPath || typeof targetPath !== 'string') return false;
   const trimmed = targetPath.trim();
   if (!trimmed) return false;
+  if (/^(?:file:|\\\\|\/\/)/i.test(trimmed) || /^[A-Za-z]:(?![\\/])/.test(trimmed)) {
+    return false;
+  }
   const abs = path.isAbsolute(trimmed) ? path.resolve(trimmed) : path.resolve(wsRoot, trimmed);
   const res = checkFileSecurity({
     filePath: abs,
@@ -31,6 +34,19 @@ function isTargetAllowed(wsRoot, targetPath) {
     enforceWorkspaceBoundary: true,
   });
   return Boolean(res?.allow);
+}
+
+function stripGraphSymbolFragment(rawVal = '') {
+  const s = String(rawVal || '').trim();
+  if (!s) return '';
+  const hashIdx = s.indexOf('#');
+  return (hashIdx >= 0 ? s.slice(0, hashIdx) : s).trim();
+}
+
+function isGraphEndpointAllowed(wsRoot, rawVal = '') {
+  const filePart = stripGraphSymbolFragment(rawVal);
+  if (!filePart) return true;
+  return isTargetAllowed(wsRoot, filePart);
 }
 
 function resolveFromStepFiles(stepOutputs, fromStepRaw, topN, wsRoot) {
@@ -227,11 +243,17 @@ export function executeRamBatchQuery(engine, wsRoot, args = {}, opts = {}) {
       const outFiles = [];
 
       if (step.fromStep !== undefined && !step.target) {
-        if (chained.files.length === 0) {
+        const rawFrom = step.from ? String(step.from) : '';
+        const rawTo = step.to ? String(step.to) : '';
+        if (rawFrom && !isGraphEndpointAllowed(wsRoot, rawFrom)) {
+          blocks.push(`[blocked by security/.agentignore: ${rawFrom}]`);
+        } else if (rawTo && !isGraphEndpointAllowed(wsRoot, rawTo)) {
+          blocks.push(`[blocked by security/.agentignore: ${rawTo}]`);
+        } else if (chained.files.length === 0) {
           blocks.push('No target files resolved from previous step.');
         } else {
           for (const targetFile of chained.files) {
-            if (!isTargetAllowed(wsRoot, targetFile)) {
+            if (!isGraphEndpointAllowed(wsRoot, targetFile)) {
               blocks.push(`[blocked by security/.agentignore: ${targetFile}]`);
               continue;
             }
@@ -250,13 +272,19 @@ export function executeRamBatchQuery(engine, wsRoot, args = {}, opts = {}) {
         }
       } else {
         const rawTarget = step.target ? String(step.target) : '';
-        if (rawTarget && (rawTarget.includes('/') || rawTarget.includes('\\') || rawTarget.includes('.')) && !isTargetAllowed(wsRoot, rawTarget)) {
-          blocks.push(`[blocked by security/.agentignore: ${rawTarget}]`);
+        const rawFrom = step.from ? String(step.from) : '';
+        const rawTo = step.to ? String(step.to) : '';
+        const blockedRef =
+          (rawTarget && !isGraphEndpointAllowed(wsRoot, rawTarget) ? rawTarget : '') ||
+          (rawFrom && !isGraphEndpointAllowed(wsRoot, rawFrom) ? rawFrom : '') ||
+          (rawTo && !isGraphEndpointAllowed(wsRoot, rawTo) ? rawTo : '');
+        if (blockedRef) {
+          blocks.push(`[blocked by security/.agentignore: ${blockedRef}]`);
         } else {
           const gRes = engine.queryKnowledgeGraph(wsRoot, {
             mode,
-            from: step.from ? String(step.from) : '',
-            to: step.to ? String(step.to) : '',
+            from: rawFrom,
+            to: rawTo,
             target: rawTarget,
             maxDepth: clampInt(step.maxDepth, 1, 8, 5),
             direction: step.direction ? String(step.direction) : 'both',
@@ -264,7 +292,7 @@ export function executeRamBatchQuery(engine, wsRoot, args = {}, opts = {}) {
             maxGodNodes: step.maxGodNodes,
             startWatcher: opts.startWatcher ?? false,
           });
-          if (rawTarget && isTargetAllowed(wsRoot, rawTarget)) outFiles.push(rawTarget);
+          if (rawTarget && isGraphEndpointAllowed(wsRoot, rawTarget)) outFiles.push(rawTarget);
           blocks.push(redactSecretsInText(String(gRes?.formatted || '')));
         }
       }
