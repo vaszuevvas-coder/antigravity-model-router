@@ -740,6 +740,8 @@
       'Language / Язык интерфейса': 'Interface language',
       'Русский': 'Russian',
       'Превью UI': 'UI Preview',
+      'Переключить тему интерфейса (Тёмная / Светлая)': 'Switch interface theme (Dark / Light)',
+      'Переключить тему': 'Toggle theme',
       'Вернуть исходный порядок всех блоков по умолчанию': 'Reset all cards to default order',
       'Проверить обновления расширения на GitHub': 'Check GitHub for plugin updates',
       'Скачать и установить обновление с GitHub с сохранением настроек': 'Download and install update from GitHub while preserving settings',

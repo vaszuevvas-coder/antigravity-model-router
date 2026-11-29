@@ -6,6 +6,18 @@
       '#e07a5f', '#9ca3af', '#84a98c', '#c98a5b',
       '#7c8696', '#b56576'
     ];
+    const PG_CLUSTER_PALETTE_LIGHT = [
+      '#dc2626', '#15803d', '#b45309', '#9a3412',
+      '#be123c', '#3f3f46', '#0f766e', '#1d4ed8',
+      '#52525b', '#7e22ce'
+    ];
+
+    function pgIsLightTheme() {
+      return typeof document !== 'undefined' &&
+        document.body &&
+        typeof document.body.getAttribute === 'function' &&
+        document.body.getAttribute('data-panel-theme') === 'swiss_mono_light';
+    }
 
     const pgState = {
       open: false,
@@ -222,7 +234,7 @@
     }
 
     function pgGetClusterPalette() {
-      return PG_CLUSTER_PALETTE_DARK;
+      return pgIsLightTheme() ? PG_CLUSTER_PALETTE_LIGHT : PG_CLUSTER_PALETTE_DARK;
     }
 
     function pgGetClusterColor(clusterId) {
@@ -348,16 +360,28 @@
     }
 
     function pgGetLayerRolePalette(role, colIndex) {
+      const isLight = pgIsLightTheme();
       if (role === 'entry') {
-        return { accentRgb: '224, 159, 62', accentHex: '#e09f3e', laneEvenAlpha: 0.05, laneOddAlpha: 0.05 };
+        return isLight
+          ? { accentRgb: '180, 83, 9', accentHex: '#b45309', laneEvenAlpha: 0.06, laneOddAlpha: 0.06 }
+          : { accentRgb: '224, 159, 62', accentHex: '#e09f3e', laneEvenAlpha: 0.05, laneOddAlpha: 0.05 };
       }
       if (role === 'core') {
-        return { accentRgb: '240, 72, 72', accentHex: '#f04848', laneEvenAlpha: 0.055, laneOddAlpha: 0.055 };
+        return isLight
+          ? { accentRgb: '220, 38, 38', accentHex: '#dc2626', laneEvenAlpha: 0.06, laneOddAlpha: 0.06 }
+          : { accentRgb: '240, 72, 72', accentHex: '#f04848', laneEvenAlpha: 0.055, laneOddAlpha: 0.055 };
       }
       if (role === 'single') {
-        return { accentRgb: '156, 163, 175', accentHex: '#9ca3af', laneEvenAlpha: 0.045, laneOddAlpha: 0.045 };
+        return isLight
+          ? { accentRgb: '82, 82, 91', accentHex: '#52525b', laneEvenAlpha: 0.05, laneOddAlpha: 0.05 }
+          : { accentRgb: '156, 163, 175', accentHex: '#9ca3af', laneEvenAlpha: 0.045, laneOddAlpha: 0.045 };
       }
       const even = (Number(colIndex) || 0) % 2 === 0;
+      if (isLight) {
+        return even
+          ? { accentRgb: '63, 63, 70', accentHex: '#3f3f46', laneEvenAlpha: 0.045, laneOddAlpha: 0.02 }
+          : { accentRgb: '82, 82, 91', accentHex: '#52525b', laneEvenAlpha: 0.045, laneOddAlpha: 0.02 };
+      }
       return even
         ? { accentRgb: '148, 163, 184', accentHex: '#94a3b8', laneEvenAlpha: 0.035, laneOddAlpha: 0.016 }
         : { accentRgb: '113, 113, 122', accentHex: '#71717a', laneEvenAlpha: 0.035, laneOddAlpha: 0.016 };
@@ -1616,10 +1640,11 @@
           const isFocused = focusTier === col.tier;
           const isDimmed = hasLockedLayer && pgState.activeLayerTier !== col.tier;
 
+          const isLightTheme = pgIsLightTheme();
           if (isFocused) {
             ctx.fillStyle = 'rgba(' + pal.accentRgb + ', 0.11)';
           } else if (isDimmed) {
-            ctx.fillStyle = 'rgba(10, 11, 13, 0.28)';
+            ctx.fillStyle = isLightTheme ? 'rgba(228, 228, 231, 0.55)' : 'rgba(10, 11, 13, 0.28)';
           } else {
             const baseAlpha = (c % 2 === 0) ? pal.laneEvenAlpha : pal.laneOddAlpha;
             const bgAlpha = hasAttached ? baseAlpha : (baseAlpha * 0.45);
@@ -1632,7 +1657,7 @@
             const prevFocus = focusTier === cols[sortedOrder[pos - 1]].tier;
             ctx.strokeStyle = (isFocused || prevFocus)
               ? ('rgba(' + pal.accentRgb + ', 0.28)')
-              : 'rgba(255, 255, 255, 0.07)';
+              : (isLightTheme ? 'rgba(9, 9, 11, 0.09)' : 'rgba(255, 255, 255, 0.07)');
             ctx.lineWidth = 1;
             ctx.beginPath();
             ctx.moveTo(lb.left, laneTop + 4);
@@ -1677,6 +1702,7 @@
           const fH = fBot - fTop;
           if (fH <= 14 || fRight < -60 || fLeft > w + 60) continue;
 
+          const isLightTheme = pgIsLightTheme();
           pgDrawRoundedRectPath(ctx, fLeft, fTop, fW, fH, Math.round(6 * uiScale));
           if (isFocused) {
             ctx.fillStyle = 'rgba(' + pal.accentRgb + ', 0.095)';
@@ -1685,9 +1711,9 @@
             ctx.lineWidth = 1.5;
             ctx.stroke();
           } else {
-            ctx.fillStyle = isDimmed
-              ? 'rgba(18, 19, 22, 0.24)'
-              : 'rgba(18, 19, 22, 0.56)';
+            ctx.fillStyle = isLightTheme
+              ? (isDimmed ? 'rgba(255, 255, 255, 0.45)' : 'rgba(255, 255, 255, 0.78)')
+              : (isDimmed ? 'rgba(18, 19, 22, 0.24)' : 'rgba(18, 19, 22, 0.56)');
             ctx.fill();
             ctx.strokeStyle = 'rgba(' + pal.accentRgb + ', ' + (isDimmed ? '0.09' : '0.28') + ')';
             ctx.lineWidth = 1;
@@ -1703,14 +1729,14 @@
             const bx = fLeft + 8;
             const by = fTop - badgeH * 0.5;
             pgDrawRoundedRectPath(ctx, bx, by, badgeW, badgeH, 4);
-            ctx.fillStyle = '#121316';
+            ctx.fillStyle = isLightTheme ? '#ffffff' : '#121316';
             ctx.fill();
             ctx.strokeStyle = 'rgba(' + pal.accentRgb + ', ' + (isFocused ? '0.65' : '0.35') + ')';
             ctx.lineWidth = 1;
             ctx.stroke();
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
-            ctx.fillStyle = isFocused ? pal.accentHex : '#e4e6eb';
+            ctx.fillStyle = isFocused ? pal.accentHex : (isLightTheme ? '#09090b' : '#e4e6eb');
             ctx.fillText(cornerTxt, bx + badgeW * 0.5, by + badgeH * 0.5 + 0.5);
             ctx.restore();
           }
@@ -1966,7 +1992,9 @@
           ctx.strokeStyle = edgeStrokeColor;
           ctx.lineWidth = Math.max(1.7, weightWidth + 0.45);
         } else {
-          edgeStrokeColor = 'rgba(228, 230, 235, 0.16)';
+          edgeStrokeColor = pgIsLightTheme()
+            ? 'rgba(24, 24, 27, 0.22)'
+            : 'rgba(228, 230, 235, 0.16)';
           ctx.strokeStyle = edgeStrokeColor;
           ctx.lineWidth = weightWidth;
         }
@@ -2167,12 +2195,12 @@
           const b = edgeMidBadges[i];
           const bw = Math.max(16, ctx.measureText(b.text).width + 8);
           pgDrawRoundedRectPath(ctx, b.x - bw * 0.5, b.y - 7.5, bw, 15, 4);
-          ctx.fillStyle = '#121316';
+          ctx.fillStyle = pgIsLightTheme() ? '#ffffff' : '#121316';
           ctx.fill();
           ctx.strokeStyle = b.color;
           ctx.lineWidth = 1;
           ctx.stroke();
-          ctx.fillStyle = '#e4e6eb';
+          ctx.fillStyle = pgIsLightTheme() ? '#09090b' : '#e4e6eb';
           ctx.fillText(b.text, b.x, b.y + 0.5);
         }
         ctx.restore();
@@ -2255,12 +2283,13 @@
           ctx.globalAlpha = alpha;
 
           if (n.isFolder) {
+            const isLightTheme = pgIsLightTheme();
             const x0 = n._sx - n._bw * 0.5;
             const y0 = n._sy - n._bh * 0.5;
             pgDrawRoundedRectPath(ctx, x0, y0, n._bw, n._bh, 5 * cardScale);
-            ctx.fillStyle = '#14161a';
+            ctx.fillStyle = isLightTheme ? '#ffffff' : '#14161a';
             ctx.fill();
-            let cardBorderColor = '#2a2d35';
+            let cardBorderColor = isLightTheme ? 'rgba(9, 9, 11, 0.20)' : '#2a2d35';
             let cardBorderWidth = 1.1;
             if (isWaveNode && typeof pgGetHopColor === 'function') {
               cardBorderColor = pgGetHopColor(waveHop);
@@ -2324,7 +2353,7 @@
               ctx.textAlign = 'left';
               ctx.textBaseline = 'middle';
               ctx.font = '700 ' + titleFont + 'px -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif';
-              ctx.fillStyle = '#eef0f3';
+              ctx.fillStyle = pgIsLightTheme() ? '#09090b' : '#eef0f3';
               let titleTxt = String(n.label || '');
               const maxTextW = Math.max(24, n._bw - 15 * cardScale);
               if (ctx.measureText(titleTxt).width > maxTextW) {
@@ -2336,7 +2365,7 @@
               ctx.fillText(titleTxt, x0 + 9 * cardScale, n._sy - 5.5 * cardScale);
 
               ctx.font = '500 ' + subFont + 'px -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif';
-              ctx.fillStyle = '#8a8f98';
+              ctx.fillStyle = pgIsLightTheme() ? '#52525b' : '#8a8f98';
               const metaTxt = L(n.filesCount + ' ф.', n.filesCount + ' f.') +
                 (n.godCount > 0 ? ' · HUB' : '') +
                 (n.fragileCount > 0 ? ' · !' : '');
@@ -2355,7 +2384,7 @@
                 const dX = x0 + n._bw - dW + 4;
                 const dY = y0 - dH * 0.65;
                 pgDrawRoundedRectPath(ctx, dX, dY, dW, dH, dH * 0.5);
-                ctx.fillStyle = 'rgba(13, 19, 34, 0.95)';
+                ctx.fillStyle = pgIsLightTheme() ? 'rgba(255, 255, 255, 0.96)' : 'rgba(13, 19, 34, 0.95)';
                 ctx.fill();
                 ctx.strokeStyle = 'rgba(' + dPal.accentRgb + ', 0.72)';
                 ctx.lineWidth = 1;
@@ -2430,10 +2459,11 @@
             ctx.stroke();
           }
 
+          const isLightTheme = pgIsLightTheme();
           if (isSelected || isHovered || n.hop === 0) {
             ctx.beginPath();
             ctx.arc(n._sx, n._sy, n._sr + (isSelected ? 3.8 : 2.8), 0, Math.PI * 2);
-            ctx.strokeStyle = '#ffffff';
+            ctx.strokeStyle = isLightTheme ? '#09090b' : '#ffffff';
             ctx.lineWidth = isSelected ? 1.9 : 1.4;
             ctx.stroke();
           }
@@ -2469,12 +2499,12 @@
           if (n.isSymbol && n.isExternal) {
             ctx.save();
             ctx.setLineDash([2.2, 2.2]);
-            ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+            ctx.strokeStyle = isLightTheme ? 'rgba(9, 9, 11, 0.45)' : 'rgba(255, 255, 255, 0.55)';
             ctx.lineWidth = 1.1;
             ctx.stroke();
             ctx.restore();
           } else if (n.isGod) {
-            ctx.strokeStyle = 'rgba(255,255,255,0.78)';
+            ctx.strokeStyle = isLightTheme ? 'rgba(9, 9, 11, 0.65)' : 'rgba(255,255,255,0.78)';
             ctx.lineWidth = 1.1;
             ctx.stroke();
           }
@@ -2497,7 +2527,7 @@
               const dX = n._sx - dW * 0.5;
               const dY = n._sy - n._sr - dH - 3;
               pgDrawRoundedRectPath(ctx, dX, dY, dW, dH, Math.round(3 * uiScale));
-              ctx.fillStyle = 'rgba(18, 19, 22, 0.96)';
+              ctx.fillStyle = isLightTheme ? 'rgba(255, 255, 255, 0.96)' : 'rgba(18, 19, 22, 0.96)';
               ctx.fill();
               ctx.strokeStyle = 'rgba(' + dPal.accentRgb + ', 0.70)';
               ctx.lineWidth = 1;
@@ -2594,8 +2624,9 @@
         ctx.textBaseline = 'top';
         ctx.lineJoin = 'round';
         ctx.lineWidth = 3;
-        const outlineColor = 'rgba(8, 12, 22, 0.92)';
-        const fillColor = 'rgba(245, 245, 247, 0.94)';
+        const isLightTheme = pgIsLightTheme();
+        const outlineColor = isLightTheme ? 'rgba(244, 244, 245, 0.94)' : 'rgba(8, 12, 22, 0.92)';
+        const fillColor = isLightTheme ? 'rgba(9, 9, 11, 0.94)' : 'rgba(245, 245, 247, 0.94)';
         const placedBoxes = [];
         const maxLabelsDraw = renderedWebgl ? 160 : labelCandidates.length;
 
@@ -2634,7 +2665,7 @@
           if (item.subCaption) {
             ctx.save();
             ctx.font = '500 ' + subFontPx + 'px -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif';
-            ctx.fillStyle = 'rgba(185, 200, 224, 0.78)';
+            ctx.fillStyle = isLightTheme ? 'rgba(63, 63, 70, 0.88)' : 'rgba(185, 200, 224, 0.78)';
             ctx.fillText(item.subCaption, lx, ly + Math.round(11.5 * uiScale));
             ctx.restore();
           }
@@ -2653,8 +2684,9 @@
           headerH,
           focusTier,
         } = deferredLayeredHeaders;
+        const isLightTheme = pgIsLightTheme();
         ctx.save();
-        ctx.fillStyle = 'rgba(10, 11, 13, 0.88)';
+        ctx.fillStyle = isLightTheme ? 'rgba(244, 244, 245, 0.92)' : 'rgba(10, 11, 13, 0.88)';
         ctx.fillRect(0, 0, w, headerY + headerH + 4);
         const hdrFontPx = Math.max(9.5, Math.round(10 * uiScale));
         ctx.font = '700 ' + hdrFontPx + 'px -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif';
@@ -2668,12 +2700,12 @@
           const summaryTxt = isRu() ? 'Входы / UI  →  Ядро / Хабы' : 'Entries / UI  →  Core / Hubs';
           const chipW = Math.min(220 * uiScale, ctx.measureText(summaryTxt).width + 20 * uiScale);
           pgDrawRoundedRectPath(ctx, midX - chipW * 0.5, headerY, chipW, headerH, Math.round(4 * uiScale));
-          ctx.fillStyle = 'rgba(18, 19, 22, 0.96)';
+          ctx.fillStyle = isLightTheme ? 'rgba(255, 255, 255, 0.96)' : 'rgba(18, 19, 22, 0.96)';
           ctx.fill();
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+          ctx.strokeStyle = isLightTheme ? 'rgba(9, 9, 11, 0.18)' : 'rgba(255, 255, 255, 0.16)';
           ctx.lineWidth = 1;
           ctx.stroke();
-          ctx.fillStyle = '#e4e6eb';
+          ctx.fillStyle = isLightTheme ? '#09090b' : '#e4e6eb';
           ctx.fillText(summaryTxt, midX, headerY + headerH * 0.5 + 0.5);
         } else {
           for (let pos = 0; pos < sortedOrder.length; pos++) {
@@ -2710,21 +2742,35 @@
               : Math.max(4, Math.min(w - pillW - 4, colScreenXs[c] - pillW * 0.5));
 
             pgDrawRoundedRectPath(ctx, pillX, headerY, pillW, headerH, Math.round(4 * uiScale));
-            if (isActiveFilter) {
-              ctx.fillStyle = 'rgba(26, 28, 34, 0.98)';
-            } else if (isFocused) {
-              ctx.fillStyle = 'rgba(27, 30, 36, 0.98)';
-            } else {
-              ctx.fillStyle = 'rgba(18, 19, 22, 0.96)';
-            }
-            ctx.fill();
-            if (isActiveFilter) {
-              ctx.fillStyle = 'rgba(' + pal.accentRgb + ', 0.22)';
+            if (isLightTheme) {
+              if (isActiveFilter) {
+                ctx.fillStyle = '#18181b';
+              } else if (isFocused) {
+                ctx.fillStyle = '#ffffff';
+              } else {
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
+              }
               ctx.fill();
+              ctx.strokeStyle = isActiveFilter
+                ? '#18181b'
+                : (isFocused ? ('rgba(' + pal.accentRgb + ', 0.78)') : 'rgba(9, 9, 11, 0.16)');
+            } else {
+              if (isActiveFilter) {
+                ctx.fillStyle = 'rgba(26, 28, 34, 0.98)';
+              } else if (isFocused) {
+                ctx.fillStyle = 'rgba(27, 30, 36, 0.98)';
+              } else {
+                ctx.fillStyle = 'rgba(18, 19, 22, 0.96)';
+              }
+              ctx.fill();
+              if (isActiveFilter) {
+                ctx.fillStyle = 'rgba(' + pal.accentRgb + ', 0.22)';
+                ctx.fill();
+              }
+              ctx.strokeStyle = (isActiveFilter || isFocused)
+                ? ('rgba(' + pal.accentRgb + ', 0.78)')
+                : ('rgba(' + pal.accentRgb + ', 0.28)');
             }
-            ctx.strokeStyle = (isActiveFilter || isFocused)
-              ? ('rgba(' + pal.accentRgb + ', 0.78)')
-              : ('rgba(' + pal.accentRgb + ', 0.28)');
             ctx.lineWidth = isActiveFilter ? 1.5 : 1;
             ctx.stroke();
 
@@ -2736,9 +2782,9 @@
               ctx.fill();
             }
             const textCenterX = pillX + (pillW >= 40 ? (dotExtra * 0.45) : 0) + (pillW - clearExtra) * 0.5;
-            ctx.fillStyle = isActiveFilter
-              ? '#ffffff'
-              : (isFocused ? '#f4f5f7' : '#d1d5db');
+            ctx.fillStyle = isLightTheme
+              ? (isActiveFilter ? '#fafafa' : (isFocused ? '#09090b' : '#27272a'))
+              : (isActiveFilter ? '#ffffff' : (isFocused ? '#f4f5f7' : '#d1d5db'));
             ctx.fillText(lblText + (isActiveFilter ? ' ×' : ''), textCenterX, cy + 0.5);
 
             pgState.layerHeaderRects.push({
@@ -3895,7 +3941,12 @@
           if (typeof currentState !== 'undefined' && currentState) {
             Object.assign(currentState, st);
           }
-          if (document.body) document.body.setAttribute('data-panel-theme', 'glass_teal');
+          if (typeof applyPanelThemeDom === 'function') {
+            applyPanelThemeDom(st.panelTheme, false);
+          } else if (document.body) {
+            const normTheme = typeof normalizeUiTheme === 'function' ? normalizeUiTheme(st.panelTheme) : 'glass_teal';
+            document.body.setAttribute('data-panel-theme', normTheme);
+          }
           const lang = typeof normalizeUiLanguage === 'function'
             ? normalizeUiLanguage(st.uiLanguage || (typeof getUiLanguage === 'function' ? getUiLanguage() : 'ru'))
             : (st.uiLanguage || 'ru');

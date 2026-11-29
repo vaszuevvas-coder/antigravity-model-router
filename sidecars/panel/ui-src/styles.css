@@ -11963,3 +11963,306 @@
       }
     }
 
+    /* =========================================================================
+       Light Theme: Variant D — Swiss Monochrome (High-Contrast Readability)
+       ========================================================================= */
+    html[data-panel-theme="swiss_mono_light"] {
+      color-scheme: light;
+    }
+
+    html[data-panel-theme="swiss_mono_light"] ::-webkit-scrollbar-thumb {
+      background: rgba(9, 9, 11, 0.22);
+    }
+
+    html[data-panel-theme="swiss_mono_light"] ::-webkit-scrollbar-thumb:hover {
+      background: rgba(9, 9, 11, 0.38);
+    }
+
+    html[data-panel-theme="swiss_mono_light"] ::-webkit-scrollbar-thumb:active {
+      background: rgba(9, 9, 11, 0.54);
+    }
+
+    @supports not selector(::-webkit-scrollbar) {
+      html[data-panel-theme="swiss_mono_light"] * {
+        scrollbar-color: rgba(9, 9, 11, 0.28) transparent;
+      }
+    }
+
+    body[data-panel-theme="swiss_mono_light"] {
+      --bg-canvas: #e4e4e7;
+      --shell-bg: #f4f4f5;
+      --glass-card: #ffffff;
+      --glass-card-active: #f8f8fa;
+      --glass-inset: #e4e4e7;
+      --glass-pill-track: #e4e4e7;
+      --glass-pill-active: #18181b;
+      --border-subtle: rgba(9, 9, 11, 0.15);
+      --border-strong: rgba(9, 9, 11, 0.26);
+      --border-hairline: rgba(9, 9, 11, 0.10);
+      --glass-hover: rgba(9, 9, 11, 0.05);
+      --text-main: #09090b;
+      --text-primary: #09090b;
+      --text-sub: #3f3f46;
+      --text-secondary: #3f3f46;
+      --text-muted: #52525b;
+      --accent-primary: #dc2626;
+      --accent-cyan: #dc2626;
+      --accent-blue: #18181b;
+      --accent-green: #0d7368;
+      --status-ok: #0d7368;
+      --status-warn: #b45309;
+      --status-err: #dc2626;
+      --progress-ok: #0d7368;
+      --ui-active-bg: #18181b;
+      --ui-active-border: #18181b;
+      --ui-active-ink: #fafafa;
+      --ui-subhead: #09090b;
+      --ui-switch-bg: rgba(220, 38, 38, 0.16);
+      --ui-switch-border: rgba(220, 38, 38, 0.58);
+      --ui-switch-knob: #dc2626;
+      --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.05);
+      --c-surface-elev: #ffffff;
+      --c-surface-alt: #f4f4f5;
+      --c-surface-deep: #e4e4e7;
+      --c-surface-dim: #ececef;
+      --c-surface-card: #ffffff;
+      --c-surface-slate: #f1f1f4;
+      --c-crimson: #dc2626;
+      --c-crimson-soft: #b91c1c;
+      --c-crimson-pale: #991b1b;
+      --c-crimson-dark: #991b1b;
+      --c-crimson-deep: #7f1d1d;
+      --c-crimson-mid: #b91c1c;
+      --c-crimson-bright: #dc2626;
+      --c-crimson-400: #dc2626;
+      --c-rose: #be123c;
+      --c-rose-soft: #9f1239;
+      --c-coral: #c2410c;
+      --c-coral-soft: #9a3412;
+      --c-coral-pale: #9a3412;
+      --c-amber: #b45309;
+      --c-amber-soft: #92400e;
+      --c-amber-dark: #92400e;
+      --c-amber-deep: #78350f;
+      --c-amber-rust: #9a3412;
+      --c-amber-ochre: #92400e;
+      --c-amber-pale: #92400e;
+      --c-amber-cream: #78350f;
+      --c-amber-warm: #92400e;
+      --c-amber-terra: #9a3412;
+      --c-gold: #a16207;
+      --c-gold-soft: #854d0e;
+      --c-orange: #c2410c;
+      --c-emerald: #047857;
+      --c-emerald-deep: #065f46;
+      --c-emerald-forest: #064e3b;
+      --c-emerald-rich: #047857;
+      --c-emerald-bright: #047857;
+      --c-emerald-ios: #059669;
+      --c-emerald-mint: #047857;
+      --c-emerald-soft: #065f46;
+      --c-emerald-pale: #065f46;
+      --c-emerald-glow: #059669;
+      --c-emerald-light: #047857;
+      --c-teal: #0f766e;
+      --c-teal-soft: #0f766e;
+      --c-sand: #9a3412;
+      --c-slate: #3f3f46;
+      --c-slate-dark: #18181b;
+      --c-slate-mid: #52525b;
+      --c-slate-light: #3f3f46;
+      --c-sky: #1d4ed8;
+      --c-paper: #27272a;
+      --c-offwhite: #18181b;
+      --c-brick: #b91c1c;
+      --gd-info: #1d4ed8;
+      --gd-info-deep: #1e40af;
+      --gd-info-ink: #ffffff;
+      --gd-info-tint: rgba(29, 78, 216, 0.10);
+      --gd-info-border: rgba(29, 78, 216, 0.30);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .lg-shell {
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .lg-brand-orb {
+      background: rgba(220, 38, 38, 0.10);
+      border-color: rgba(220, 38, 38, 0.42);
+      color: #dc2626;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .lg-icon-btn,
+    body[data-panel-theme="swiss_mono_light"] .win-btn,
+    body[data-panel-theme="swiss_mono_light"] .lg-input,
+    body[data-panel-theme="swiss_mono_light"] .lg-select-trigger,
+    body[data-panel-theme="swiss_mono_light"] .composer-chip-btn {
+      background: #ffffff;
+      border-color: var(--border-subtle);
+      color: var(--text-sub);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .lg-icon-btn:hover,
+    body[data-panel-theme="swiss_mono_light"] .win-btn:hover,
+    body[data-panel-theme="swiss_mono_light"] .composer-chip-btn:hover {
+      background: #ececef;
+      color: var(--text-main);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .theme-header-btn[aria-pressed="true"] {
+      background: #18181b;
+      border-color: #18181b;
+      color: #fafafa;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .theme-header-btn[aria-pressed="true"]:hover {
+      background: #27272a;
+      color: #ffffff;
+    }
+
+    /* Inverse high-contrast active pills & segmented controls */
+    body[data-panel-theme="swiss_mono_light"] .win-btn-group {
+      background: var(--glass-inset);
+      border-color: var(--border-subtle);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .seg-active-pill,
+    body[data-panel-theme="swiss_mono_light"] .rail-active-pill,
+    body[data-panel-theme="swiss_mono_light"] .gd-rail-active-pill {
+      background: #18181b !important;
+      border-color: #18181b !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] button.win-btn.active,
+    body[data-panel-theme="swiss_mono_light"] button.win-btn.is-active,
+    body[data-panel-theme="swiss_mono_light"] button.win-btn[aria-pressed="true"],
+    body[data-panel-theme="swiss_mono_light"] button.win-btn.ws-reset-auto-btn.active,
+    body[data-panel-theme="swiss_mono_light"] button.win-btn.ws-reset-auto-btn[aria-pressed="true"],
+    body[data-panel-theme="swiss_mono_light"] .full-rail-btn.is-active,
+    body[data-panel-theme="swiss_mono_light"] .gd-rail-btn.is-active,
+    body[data-panel-theme="swiss_mono_light"] .gd-rail-btn.is-active .gd-rail-label,
+    body[data-panel-theme="swiss_mono_light"] .pg-toggle-pill.active,
+    body[data-panel-theme="swiss_mono_light"] .pg-seg-btn.active,
+    body[data-panel-theme="swiss_mono_light"] .pg-cluster-chip.active,
+    body[data-panel-theme="swiss_mono_light"] .skill-btn.active-auto {
+      color: #fafafa !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .win-btn-group:not(.has-sliding-pill) > button.win-btn.active,
+    body[data-panel-theme="swiss_mono_light"] .win-btn-group:not(.has-sliding-pill) > button.win-btn.is-active,
+    body[data-panel-theme="swiss_mono_light"] .win-btn-group:not(.has-sliding-pill) > button.win-btn[aria-pressed="true"],
+    body[data-panel-theme="swiss_mono_light"] button.win-btn.ws-reset-auto-btn.active,
+    body[data-panel-theme="swiss_mono_light"] button.win-btn.ws-reset-auto-btn[aria-pressed="true"],
+    body[data-panel-theme="swiss_mono_light"] .full-rail-nav:not(.has-sliding-pill) .full-rail-btn.is-active,
+    body[data-panel-theme="swiss_mono_light"] .gd-rail-icons:not(.has-sliding-pill) .gd-rail-btn.is-active,
+    body[data-panel-theme="swiss_mono_light"] .pg-toggle-pill.active,
+    body[data-panel-theme="swiss_mono_light"] .pg-seg-btn.active,
+    body[data-panel-theme="swiss_mono_light"] .pg-cluster-chip.active,
+    body[data-panel-theme="swiss_mono_light"] .skill-btn.active-auto {
+      background: #18181b !important;
+      border-color: #18181b !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] button.win-btn.ws-reset-auto-btn.active:hover:not(:disabled),
+    body[data-panel-theme="swiss_mono_light"] button.win-btn.ws-reset-auto-btn[aria-pressed="true"]:hover:not(:disabled) {
+      background: #27272a !important;
+      border-color: #27272a !important;
+      color: #ffffff !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .skill-btn.active-off {
+      background: rgba(220, 38, 38, 0.14) !important;
+      border-color: rgba(220, 38, 38, 0.45) !important;
+      color: #991b1b !important;
+    }
+
+    /* Bento tiles, cards & rows (replace white rgba overlays with crisp light surfaces) */
+    body[data-panel-theme="swiss_mono_light"] .lg-card,
+    body[data-panel-theme="swiss_mono_light"] .mode-card,
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .bento-tile,
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .bento-mode-grid > .mode-card,
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .telemetry-grid .metric-cell,
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .saved-breakdown-pill,
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .sentinel-metric-cell,
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .hw-optical-unit {
+      background: #ffffff !important;
+      border-color: var(--border-subtle) !important;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .bento-mode-grid > .mode-card:hover,
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .bento-toggle-tile:hover,
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .toggle-chip:hover,
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .skill-item:hover,
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .settings-group-list > .control-row:hover,
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .settings-group-list > .toggle-row:hover,
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .control-row:hover,
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .toggle-row:hover,
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .preset-row:hover {
+      background: rgba(9, 9, 11, 0.045) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .bento-mode-grid > .mode-card.active-card {
+      background: rgba(24, 24, 27, 0.05) !important;
+      border-color: #18181b !important;
+      box-shadow: inset 0 0 0 1px rgba(24, 24, 27, 0.14) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .bento-mode-params .settings-group-list > .control-row {
+      border-top-color: var(--border-hairline) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] button.tune-section-head {
+      background: rgba(9, 9, 11, 0.04);
+      color: var(--text-main);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] button.tune-section-head:hover {
+      background: rgba(9, 9, 11, 0.08);
+    }
+
+    /* Dropdowns, tooltips, modals, switches & Project Graph stage */
+    body[data-panel-theme="swiss_mono_light"] .lg-select-menu,
+    body[data-panel-theme="swiss_mono_light"] .ag-custom-tooltip,
+    body[data-panel-theme="swiss_mono_light"] .pg-overlay,
+    body[data-panel-theme="swiss_mono_light"] .pg-ctx-menu {
+      background: #ffffff;
+      border-color: rgba(9, 9, 11, 0.18);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.14);
+      color: var(--text-main);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .pg-canvas-stage {
+      background-color: var(--shell-bg);
+      background-image: radial-gradient(rgba(9, 9, 11, 0.11) 1px, transparent 1px);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .toggle-row input[type="checkbox"]:checked {
+      background: rgba(220, 38, 38, 0.16) !important;
+      border-color: rgba(220, 38, 38, 0.58) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .toggle-row input[type="checkbox"]:checked::after {
+      background: #dc2626 !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .hw-top-beam::after {
+      background: linear-gradient(
+        90deg,
+        transparent 0%,
+        rgba(var(--u-rgb), 0.35) 26%,
+        rgba(9, 9, 11, 0.45) 54%,
+        rgba(var(--u-rgb), 0.25) 82%,
+        transparent 100%
+      );
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .hw-top-aura {
+      background: radial-gradient(
+        ellipse at 50% 0%,
+        rgba(9, 9, 11, 0.06) 0%,
+        rgba(var(--u-rgb), 0.06) 45%,
+        transparent 78%
+      );
+    }
+

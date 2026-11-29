@@ -543,11 +543,12 @@
         const colArr = state.edgeColArr;
         let eCount = 0;
 
+        const isLightTheme = typeof pgIsLightTheme === 'function' && pgIsLightTheme();
         for (let i = 0; i < edges.length; i++) {
           const e = edges[i];
           if (!e.source._inView && !e.target._inView) continue;
           const isAct = Boolean(activeId && (e.source.id === activeId || e.target.id === activeId));
-          let colStr = 'rgba(200, 215, 245, 0.18)';
+          let colStr = isLightTheme ? 'rgba(24, 24, 27, 0.22)' : 'rgba(200, 215, 245, 0.18)';
           let alpha = 1;
           const ek = e.source.id + '->' + e.target.id;
 
@@ -688,8 +689,8 @@
           const fillRgba = pgParseColorRgba01(fillColStr, alpha);
 
           let ringColorStr = '';
-          if (isCart) ringColorStr = '#30d158';
-          else if (isSel) ringColorStr = '#ffffff';
+          if (isCart) ringColorStr = '#16a34a';
+          else if (isSel) ringColorStr = (typeof pgIsLightTheme === 'function' && pgIsLightTheme()) ? '#09090b' : '#ffffff';
           else if (waveHop !== undefined && typeof pgGetHopColor === 'function') ringColorStr = pgGetHopColor(waveHop);
           else if (isCycle) ringColorStr = '#f04848';
           else if (ss > 0.12) ringColorStr = '#10b981';

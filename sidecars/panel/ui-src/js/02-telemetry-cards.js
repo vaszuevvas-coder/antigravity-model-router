@@ -339,7 +339,10 @@
     let _roiAnimCurrentHeights = [];
 
     function getRoiLayerColors() {
-      const isLight = typeof document !== 'undefined' && document.body && document.body.getAttribute('data-panel-theme') === 'swiss_mono_light';
+      const isLight = typeof document !== 'undefined' &&
+        document.body &&
+        typeof document.body.getAttribute === 'function' &&
+        document.body.getAttribute('data-panel-theme') === 'swiss_mono_light';
       if (isLight) {
         return {
           ram: '#0f766e',

@@ -373,7 +373,7 @@ const VALID_SWARM_MODES = new Set(['auto_xl', 'aggressive_l', 'manual_only', 'of
 
 const VALID_SWARM_TIERS = new Set(['hydrogen_auto', 'neon_auto', 'inherit', 'argon_auto', 'carbon_auto']);
 
-const VALID_THEMES = new Set(['glass_teal']);
+const VALID_THEMES = new Set(['glass_teal', 'swiss_mono_light']);
 const VALID_PANEL_VIEW_MODES = new Set(['full', 'lite']);
 const VALID_PANEL_FULL_TABS = new Set(['cockpit', 'behavior', 'economy', 'hardware', 'bugs', 'memory', 'settings']);
 const LEGACY_PANEL_FULL_TAB_MAP = {

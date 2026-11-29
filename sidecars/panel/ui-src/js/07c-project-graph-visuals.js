@@ -201,11 +201,12 @@
 
       pgState.minimapRect = { mx, my, mw, mh, minX, minY, spanX, spanY, mScale, offX, offY };
 
+      const isLightTheme = typeof pgIsLightTheme === 'function' && pgIsLightTheme();
       ctx.save();
       pgDrawRoundedRectPath(ctx, mx, my, mw, mh, 5);
-      ctx.fillStyle = 'rgba(18, 19, 22, 0.92)';
+      ctx.fillStyle = isLightTheme ? 'rgba(255, 255, 255, 0.94)' : 'rgba(18, 19, 22, 0.92)';
       ctx.fill();
-      ctx.strokeStyle = '#2a2d35';
+      ctx.strokeStyle = isLightTheme ? 'rgba(9, 9, 11, 0.18)' : '#2a2d35';
       ctx.lineWidth = 1;
       ctx.stroke();
 

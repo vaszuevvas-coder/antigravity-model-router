@@ -105,6 +105,7 @@ test('1. Sidecar Panel: validateRequestOrigin, sanitizeSkillModesPatch, CSP UI H
   assert.equal(Object.hasOwn(sanitizeStatePatch({ uiInspirationMode: 'invalid_mode' }), 'uiInspirationMode'), false);
   assert.equal(Object.hasOwn(sanitizeStatePatch({ uiInspirationMode: 42 }), 'uiInspirationMode'), false);
   assert.equal(sanitizeStatePatch({ panelTheme: 'glass_teal' }).panelTheme, 'glass_teal');
+  assert.equal(sanitizeStatePatch({ panelTheme: 'swiss_mono_light' }).panelTheme, 'swiss_mono_light');
   assert.equal(sanitizeStatePatch({ panelTheme: 'studio_titanium' }).panelTheme, 'glass_teal');
   assert.equal(sanitizeStatePatch({ panelTheme: 'amber_hive' }).panelTheme, 'glass_teal');
   assert.equal(sanitizeStatePatch({ panelTheme: 'conductor_paper' }).panelTheme, 'glass_teal');

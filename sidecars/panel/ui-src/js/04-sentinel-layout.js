@@ -1020,6 +1020,7 @@
       switch (action) {
         case 'setUiLanguage': void setUiLanguage(arg); break;
         case 'setPanelViewMode': setPanelViewMode(arg); break;
+        case 'togglePanelTheme': togglePanelTheme(); break;
         case 'cyclePanelUiScale': cyclePanelUiScale(); break;
         case 'setPanelUiScale': setPanelUiScale(arg); break;
         case 'toggleLiteRamGpuMaster': toggleLiteRamGpuMaster(); break;

@@ -632,6 +632,7 @@
       }
     }
 
-    function normalizeUiTheme() {
-      return 'glass_teal';
+    function normalizeUiTheme(rawTheme) {
+      const s = typeof rawTheme === 'string' ? rawTheme.trim() : '';
+      return s === 'swiss_mono_light' ? 'swiss_mono_light' : 'glass_teal';
     }
