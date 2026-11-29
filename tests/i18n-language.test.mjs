@@ -88,19 +88,34 @@ test('2. Hook-runner & tool-pruner: dynamic EN vs RU SessionStart banner & Pre-T
     fs.rmSync(tmpWs, { recursive: true, force: true });
   }
 
+  const neonEnProfile = resolveActiveModelProfile({ modelName: 'Gemini 4 Neon (Medium)', lang: 'en' });
   const enBudget = estimateTaskGradeAndThinkingBudget(
     'Refactor authentication middleware and update session routes across server.mjs and auth.mjs',
     { uiLanguage: 'en', confirmBeforeRun: true, confirmThreshold: 'M', orchestratorSmartSynergy: false },
-    { modelProfile: { family: 'neon', displayRu: 'Neon · Средний' } }
+    { modelProfile: neonEnProfile }
   );
   assert.match(enBudget.budgetHint || '', /EN chat/);
   assert.match(enBudget.budgetHint || '', /"Scope"/);
   assert.match(enBudget.budgetHint || '', /"💡 Mode tip"/);
+  assert.doesNotMatch(enBudget.budgetHint || '', CYRILLIC_RE);
+  assert.doesNotMatch(enBudget.budgetHint || '', /Active Selector:\s*undefined/);
 
+  const argonEnProfile = resolveActiveModelProfile({ modelName: 'Gemini 4 Argon (Medium)', lang: 'en' });
+  const enMismatch = estimateTaskGradeAndThinkingBudget(
+    'Refactor authentication middleware and update session routes across server.mjs and auth.mjs',
+    { uiLanguage: 'en', confirmBeforeRun: true, confirmThreshold: 'M', orchestratorSmartSynergy: false },
+    { modelProfile: argonEnProfile }
+  );
+  assert.ok(enMismatch.selectorEval?.tipEn, 'Expected EN selector mismatch tipEn');
+  assert.match(enMismatch.selectorEval.tipEn, /Mode.*tip/);
+  assert.doesNotMatch(enMismatch.selectorEval.tipEn, CYRILLIC_RE);
+  assert.doesNotMatch(enMismatch.budgetHint || '', CYRILLIC_RE);
+
+  const neonRuProfile = resolveActiveModelProfile({ modelName: 'Gemini 4 Neon (Medium)', lang: 'ru' });
   const ruBudget = estimateTaskGradeAndThinkingBudget(
     'Refactor authentication middleware and update session routes across server.mjs and auth.mjs',
     { uiLanguage: 'ru', confirmBeforeRun: true, confirmThreshold: 'M', orchestratorSmartSynergy: false },
-    { modelProfile: { family: 'neon', displayRu: 'Neon · Средний' } }
+    { modelProfile: neonRuProfile }
   );
   assert.match(ruBudget.budgetHint || '', /RU chat/);
   assert.match(ruBudget.budgetHint || '', /"Объём"/);
@@ -209,8 +224,11 @@ test('6. Core modules emit zero Cyrillic in EN mode (hooks, model-profile, setup
     const shieldRes = auditAgentEnvironment({ workspaceRoot: tmpWs, includeGlobal: false, lang: 'en' });
     assert.doesNotMatch(String(shieldRes.summaryEn || ''), CYRILLIC_RE);
 
+    fs.writeFileSync(path.join(tmpWs, 'GATES.md'), '# Gates\n- [ ] G1: Verify EN output\n', 'utf8');
     const gateRes = checkProjectCompletionInvariants(tmpWs, [], { lang: 'en' });
-    for (const w of gateRes.warnings || []) {
+    assert.ok(Array.isArray(gateRes.warnings) && gateRes.warnings.length > 0, 'Expected unmet GATES.md warning in EN mode');
+    for (const w of gateRes.warnings) {
+      assert.ok(String(w.message || '').trim().length > 0, 'Expected non-empty gate warning message');
       assert.doesNotMatch(String(w.message || ''), CYRILLIC_RE);
     }
   } finally {

@@ -106,59 +106,77 @@ function createTestSidecarAppClass() {
 
     run() {
       const server = http.createServer(async (req, res) => {
-        const u = new URL(req.url || '/', 'http://127.0.0.1');
-        if (req.method === 'GET' && u.pathname === '/preload.js') {
-          res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
-          res.end('/* test preload stub */');
-          return;
-        }
-        if (req.method === 'GET' && this._pages.has(u.pathname)) {
-          const r = await this._pages.get(u.pathname)();
-          res.writeHead(r?.status || 200, {
-            'Content-Type': r?.contentType || 'text/html; charset=utf-8',
-            ...(r?.headers || {}),
-          });
-          res.end(r?.body ?? String(r || ''));
-          return;
-        }
-        if (this._apis.has(u.pathname)) {
-          const methodMap = this._apis.get(u.pathname);
-          const handler = methodMap.get(req.method);
-          if (!handler) {
-            res.writeHead(405, { 'Content-Type': 'application/json; charset=utf-8' });
-            res.end(JSON.stringify({ ok: false, error: 'Method Not Allowed' }));
+        try {
+          const u = new URL(req.url || '/', 'http://127.0.0.1');
+          if (req.method === 'GET' && u.pathname === '/preload.js') {
+            res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+            res.end('/* test preload stub */');
             return;
           }
-          let body = '';
-          req.on('data', (chunk) => { body += chunk; });
-          req.on('end', async () => {
-            try {
-              const data = {};
-              for (const [k, v] of u.searchParams.entries()) {
-                if (k.toLowerCase() !== 'token') data[k] = v;
-              }
-              if (body) Object.assign(data, JSON.parse(body));
-              const result = await handler(data, req);
-              if (result && typeof result === 'object' && result.contentType && result.body !== undefined) {
-                res.writeHead(result.status || 200, {
-                  'Content-Type': result.contentType,
-                  ...(result.headers || {}),
-                });
-                res.end(result.body);
-                return;
-              }
-              const httpCode = typeof result?.status === 'number' ? result.status : 200;
-              res.writeHead(httpCode, { 'Content-Type': 'application/json; charset=utf-8' });
-              res.end(JSON.stringify(result));
-            } catch (err) {
-              res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-              res.end(JSON.stringify({ ok: false, error: err?.message || 'Internal Error' }));
+          if (req.method === 'GET' && this._pages.has(u.pathname)) {
+            const r = await this._pages.get(u.pathname)();
+            res.writeHead(r?.status || 200, {
+              'Content-Type': r?.contentType || 'text/html; charset=utf-8',
+              ...(r?.headers || {}),
+            });
+            res.end(r?.body ?? String(r || ''));
+            return;
+          }
+          if (this._apis.has(u.pathname)) {
+            const methodMap = this._apis.get(u.pathname);
+            const handler = methodMap.get(req.method);
+            if (!handler) {
+              res.writeHead(405, { 'Content-Type': 'application/json; charset=utf-8' });
+              res.end(JSON.stringify({ ok: false, error: 'Method Not Allowed' }));
+              return;
             }
-          });
-          return;
+            const chunks = [];
+            req.on('error', (err) => {
+              if (!res.headersSent && !res.writableEnded) {
+                res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ ok: false, error: err?.message || 'Request Error' }));
+              }
+            });
+            req.on('data', (chunk) => {
+              chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+            });
+            req.on('end', async () => {
+              try {
+                const body = chunks.length > 0 ? Buffer.concat(chunks).toString('utf8') : '';
+                const data = {};
+                for (const [k, v] of u.searchParams.entries()) {
+                  if (k.toLowerCase() !== 'token') data[k] = v;
+                }
+                if (body) Object.assign(data, JSON.parse(body));
+                const result = await handler(data, req);
+                if (result && typeof result === 'object' && result.contentType && result.body !== undefined) {
+                  res.writeHead(result.status || 200, {
+                    'Content-Type': result.contentType,
+                    ...(result.headers || {}),
+                  });
+                  res.end(result.body);
+                  return;
+                }
+                const httpCode = typeof result?.status === 'number' ? result.status : 200;
+                res.writeHead(httpCode, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify(result));
+              } catch (err) {
+                if (!res.headersSent && !res.writableEnded) {
+                  res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+                  res.end(JSON.stringify({ ok: false, error: err?.message || 'Internal Error' }));
+                }
+              }
+            });
+            return;
+          }
+          res.writeHead(404);
+          res.end('Not found');
+        } catch (err) {
+          if (!res.headersSent && !res.writableEnded) {
+            res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: false, error: err?.message || 'Internal Error' }));
+          }
         }
-        res.writeHead(404);
-        res.end('Not found');
       });
 
       this._server = server;
@@ -293,13 +311,17 @@ async function launchHeadlessBrowser(browserExe, userDataDir) {
 async function connectCdpClient(wsUrl) {
   const ws = new WebSocket(wsUrl);
   await new Promise((resolveOpen, rejectOpen) => {
-    const timer = setTimeout(() => rejectOpen(new Error('WebSocket CDP connect timeout')), 10000);
+    const timer = setTimeout(() => {
+      try { ws.close(); } catch {}
+      rejectOpen(new Error('WebSocket CDP connect timeout'));
+    }, 10000);
     ws.addEventListener('open', () => {
       clearTimeout(timer);
       resolveOpen();
     }, { once: true });
     ws.addEventListener('error', (err) => {
       clearTimeout(timer);
+      try { ws.close(); } catch {}
       rejectOpen(err?.error || new Error('WebSocket CDP error'));
     }, { once: true });
   });
@@ -351,6 +373,9 @@ async function connectCdpClient(wsUrl) {
   });
 
   function send(method, params = {}, timeoutMs = 15000) {
+    if (ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error(`CDP socket not open for ${method} (readyState=${ws.readyState})`));
+    }
     const id = nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -358,7 +383,13 @@ async function connectCdpClient(wsUrl) {
         reject(new Error(`CDP ${method} timed out after ${timeoutMs}ms`));
       }, timeoutMs);
       pending.set(id, { method, resolve, reject, timer });
-      ws.send(JSON.stringify({ id, method, params }));
+      try {
+        ws.send(JSON.stringify({ id, method, params }));
+      } catch (err) {
+        clearTimeout(timer);
+        pending.delete(id);
+        reject(err);
+      }
     });
   }
 

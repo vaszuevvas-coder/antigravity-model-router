@@ -237,9 +237,12 @@ test('install.js clean install, status/CLI, dryRun, drift check, state upgrade, 
     assert.equal(fs.existsSync(tmpTarget), false);
     assert.equal(getInstallStatus({ targetDir: tmpTarget }).installed, false);
   } finally {
-    assertFileUnchanged(routerStateSnap);
-    assertFileUnchanged(uiHtmlSnap);
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    try {
+      assertFileUnchanged(routerStateSnap);
+      assertFileUnchanged(uiHtmlSnap);
+    } finally {
+      try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
+    }
   }
 });
 
@@ -272,8 +275,11 @@ test('maintainCacheDir migrates legacy priors/ledgers and purges 0-byte and lega
     assert.ok(stats.digestsPruned >= 1);
     assert.ok(stats.vectorsPurged >= 1);
   } finally {
-    assertFileUnchanged(routerStateSnap);
-    fs.rmSync(tmpCache, { recursive: true, force: true });
+    try {
+      assertFileUnchanged(routerStateSnap);
+    } finally {
+      try { fs.rmSync(tmpCache, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
+    }
   }
 });
 
@@ -343,9 +349,12 @@ test('buildReleasePackages({ zipOnly: true }) emits verified ZIP, SHA256SUMS.txt
     assert.equal(packagedState.gpuEnabled, false);
     assert.equal(packagedState.gpuModelsDir, '');
   } finally {
-    assertFileUnchanged(routerStateSnap);
-    assertFileUnchanged(uiHtmlSnap);
-    fs.rmSync(tmpOut, { recursive: true, force: true });
+    try {
+      assertFileUnchanged(routerStateSnap);
+      assertFileUnchanged(uiHtmlSnap);
+    } finally {
+      try { fs.rmSync(tmpOut, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
+    }
   }
 });
 
@@ -405,14 +414,17 @@ test('install.js safety guards: uninstall refuses unmarked dir, install blocks s
     assert.deepEqual(unknownArg.unknownArgs, ['--taget', path.join(tmpRoot, 'x')]);
     assert.ok(unknownArg.errors.length > 0);
 
-    assert.throws(() => {
-      execFileSync(process.execPath, [path.join(ROOT_DIR, 'install.js'), '--taget', destRoot], {
-        cwd: ROOT_DIR,
-        encoding: 'utf8',
-        stdio: 'pipe',
-        timeout: 10000,
-      });
-    });
+    assert.throws(
+      () => {
+        execFileSync(process.execPath, [path.join(ROOT_DIR, 'install.js'), '--lang=en', '--taget', destRoot], {
+          cwd: ROOT_DIR,
+          encoding: 'utf8',
+          stdio: 'pipe',
+          timeout: 10000,
+        });
+      },
+      (err) => err?.status === 1 && /Unknown argument:\s*--taget/.test(String(err?.stderr || ''))
+    );
 
     // 5. maintainCacheDir self-heals corrupted JSON caches
     const cacheDir = path.join(tmpRoot, 'corrupt-cache');

@@ -429,22 +429,25 @@ test('1. Stale background tasks TTL auto-cancels hanging non-daemon & expired da
 });
 
 test('2. POST /api/update fast path returns compact state quickly while preserving full fallback', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-fast-update-'));
   const prevStateEnv = process.env.TUNNEL_TEST_STATE_PATH;
   const prevCacheEnv = process.env.TUNNEL_CACHE_DIR;
   const prevIso = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
-  const statePath = path.join(tmpDir, 'router-state.json');
-  const cacheDir = path.join(tmpDir, '.cache');
-  fs.mkdirSync(cacheDir, { recursive: true });
-  fs.writeFileSync(path.join(tmpDir, 'plugin.json'), JSON.stringify({ name: 'antigravity-model-router', version: '4.0.9' }), 'utf8');
-  fs.writeFileSync(statePath, JSON.stringify({ ...DEFAULT_STATE, onboardingCompleted: true, hardwareProfiled: true }, null, 2));
-  process.env.TUNNEL_TEST_STATE_PATH = statePath;
-  process.env.TUNNEL_CACHE_DIR = cacheDir;
-  process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+  let tmpDir = '';
+  let app = null;
 
-  const TestSidecarApp = createTestSidecarAppClass();
-  const app = await startSidecarPanel({ port: 0, SidecarAppClass: TestSidecarApp, pluginRoot: tmpDir });
   try {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-fast-update-'));
+    const statePath = path.join(tmpDir, 'router-state.json');
+    const cacheDir = path.join(tmpDir, '.cache');
+    fs.mkdirSync(cacheDir, { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'plugin.json'), JSON.stringify({ name: 'antigravity-model-router', version: '4.0.9' }), 'utf8');
+    fs.writeFileSync(statePath, JSON.stringify({ ...DEFAULT_STATE, onboardingCompleted: true, hardwareProfiled: true }, null, 2));
+    process.env.TUNNEL_TEST_STATE_PATH = statePath;
+    process.env.TUNNEL_CACHE_DIR = cacheDir;
+    process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+
+    const TestSidecarApp = createTestSidecarAppClass();
+    app = await startSidecarPanel({ port: 0, SidecarAppClass: TestSidecarApp, pluginRoot: tmpDir });
     const baseUrl = `http://127.0.0.1:${app.port}`;
     const headersBase = {
       'Content-Type': 'application/json',
@@ -492,14 +495,14 @@ test('2. POST /api/update fast path returns compact state quickly while preservi
     assert.equal(fullJson.state.confirmThreshold, 'L');
     assert.ok(fullJson.telemetry && Array.isArray(fullJson.skills) && Array.isArray(fullJson.checkpoints), 'Full update must retain all legacy fields');
   } finally {
-    await app.close();
+    if (app) await app.close();
     if (prevStateEnv === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
     else process.env.TUNNEL_TEST_STATE_PATH = prevStateEnv;
     if (prevCacheEnv === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prevCacheEnv;
     if (prevIso === undefined) delete process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
     else process.env.TUNNEL_TEST_ISOLATE_INSTALLED = prevIso;
-    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 }); } catch {}
+    if (tmpDir) try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 }); } catch {}
   }
 });
 
@@ -510,34 +513,35 @@ test('3. Real Headless CDP: HUD swarm badge, 4-item bg preview cap, EN statusPil
     return;
   }
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-cdp-audit-'));
   const prevStateEnv = process.env.TUNNEL_TEST_STATE_PATH;
   const prevCacheEnv = process.env.TUNNEL_CACHE_DIR;
   const prevIso = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
-  const statePath = path.join(tmpDir, 'router-state.json');
-  const cacheDir = path.join(tmpDir, '.cache');
-  fs.mkdirSync(cacheDir, { recursive: true });
-  fs.writeFileSync(path.join(tmpDir, 'plugin.json'), JSON.stringify({ name: 'antigravity-model-router', version: '4.0.9' }), 'utf8');
-  fs.writeFileSync(statePath, JSON.stringify({
-    ...DEFAULT_STATE,
-    onboardingCompleted: true,
-    hardwareProfiled: true,
-    subscriptionTier: 'ultra',
-    panelViewMode: 'full',
-    uiLanguage: 'ru',
-    panelCollapsedCards: {},
-    panelOpenSpoilers: {},
-  }, null, 2));
-  process.env.TUNNEL_TEST_STATE_PATH = statePath;
-  process.env.TUNNEL_CACHE_DIR = cacheDir;
-  process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
-
-  const TestSidecarApp = createTestSidecarAppClass();
+  let tmpDir = '';
   let app = null;
   let browserProc = null;
   let cdp = null;
 
   try {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-cdp-audit-'));
+    const statePath = path.join(tmpDir, 'router-state.json');
+    const cacheDir = path.join(tmpDir, '.cache');
+    fs.mkdirSync(cacheDir, { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'plugin.json'), JSON.stringify({ name: 'antigravity-model-router', version: '4.0.9' }), 'utf8');
+    fs.writeFileSync(statePath, JSON.stringify({
+      ...DEFAULT_STATE,
+      onboardingCompleted: true,
+      hardwareProfiled: true,
+      subscriptionTier: 'ultra',
+      panelViewMode: 'full',
+      uiLanguage: 'ru',
+      panelCollapsedCards: {},
+      panelOpenSpoilers: {},
+    }, null, 2));
+    process.env.TUNNEL_TEST_STATE_PATH = statePath;
+    process.env.TUNNEL_CACHE_DIR = cacheDir;
+    process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+
+    const TestSidecarApp = createTestSidecarAppClass();
     app = await startSidecarPanel({ port: 0, SidecarAppClass: TestSidecarApp, pluginRoot: tmpDir });
     const originUrl = `http://127.0.0.1:${app.port}`;
     const launched = await launchHeadlessBrowser(browserExe, path.join(tmpDir, 'profile'));
@@ -572,13 +576,22 @@ test('3. Real Headless CDP: HUD swarm badge, 4-item bg preview cap, EN statusPil
     assert.equal(Boolean(loadState().showBadge), !beforeShowBadge, 'Checkbox click must persist via fast /api/update');
     assert.ok(app.apiLogs.some((l) => l.path === '/api/update' && l.fastHeader === '1'), 'UI updateState must send x-panel-fast-update: 1');
 
-    // Switch RU -> EN and assert #statusPill has zero Cyrillic leaks immediately
-    const enStatusPill = await cdp.evaluate(async () => {
-      document.querySelector('[data-action="setUiLanguage"][data-arg="en"]')?.click();
+    // Switch RU -> EN and assert #statusPill has non-empty EN text and zero Cyrillic leaks immediately
+    const enLangRes = await cdp.evaluate(async () => {
+      const btn = document.querySelector('[data-action="setUiLanguage"][data-arg="en"]');
+      if (!btn) throw new Error('Missing EN language toggle button');
+      btn.click();
       await new Promise((r) => setTimeout(r, 80));
-      return document.getElementById('statusPill')?.textContent || '';
+      const pill = document.getElementById('statusPill');
+      if (!pill) throw new Error('Missing #statusPill element');
+      return {
+        lang: typeof currentState !== 'undefined' ? currentState?.uiLanguage : '',
+        statusPill: pill.textContent || '',
+      };
     });
-    assert.equal(/[А-Яа-яЁё]/.test(enStatusPill), false, `EN #statusPill leaked Cyrillic: "${enStatusPill}"`);
+    assert.equal(enLangRes.lang, 'en', `Expected currentState.uiLanguage === 'en', got "${enLangRes.lang}"`);
+    assert.ok(enLangRes.statusPill.trim().length > 0, 'Expected non-empty EN #statusPill text');
+    assert.equal(/[А-Яа-яЁё]/.test(enLangRes.statusPill), false, `EN #statusPill leaked Cyrillic: "${enLangRes.statusPill}"`);
 
     // Switch back to RU and verify HUD Swarm badge, 4-item preview cap, churn & overflow
     const hudRes = await cdp.evaluate(async () => {

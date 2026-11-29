@@ -370,11 +370,15 @@ test('6. safeReadJsonSync retries torn writes, never resurrects deleted files, r
       sleepSync(2);
     }
     assert.equal(fs.existsSync(delReady), true, 'Child should arm lock and file');
-    const delRes = safeReadJsonSync(delFile, () => ({ recreated: true }), { selfHeal: true, lockWaitMs: 500 });
+    const tDel0 = performance.now();
+    const delRes = safeReadJsonSync(delFile, () => ({ recreated: true }), { selfHeal: true, lockWaitMs: 2000 });
+    const delElapsedMs = performance.now() - tDel0;
+    assert.equal(fs.existsSync(delFile), false, 'Deleted file must NOT be resurrected immediately after safeReadJsonSync');
+    assert.ok(delElapsedMs < 1500, `safeReadJsonSync must acquire lock after deletion instead of timing out (took ${Math.round(delElapsedMs)}ms)`);
     const deleterOut = await deleter;
     assert.equal(deleterOut.code, 0, deleterOut.stderr);
+    assert.equal(fs.existsSync(delLock), false, 'Lock must be released rather than left behind');
     assert.deepEqual(delRes, { recreated: true });
-    assert.equal(fs.existsSync(delFile), false, 'Deleted file must NOT be resurrected by selfHeal');
 
     // 6c. Bounded lockWaitMs avoids 5s freeze when another live holder keeps the lock
     const busyFile = path.join(tmpDir, 'busy.json');

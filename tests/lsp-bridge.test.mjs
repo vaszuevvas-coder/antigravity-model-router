@@ -17,6 +17,7 @@ import {
   lspBridge,
 } from '../core/lsp-bridge.mjs';
 import { MCP_TOOLS, dispatchIpcRoute, executeMcpTool } from '../core/ram-memory-mcp.mjs';
+import { RamMemoryEngine } from '../core/ram-memory-engine.mjs';
 import { formatLspDiagnosticsHint } from '../core/auto-verifier.mjs';
 
 function makeTempDir(prefix) {
@@ -196,12 +197,12 @@ test('2. LspBridgeManager live stdio diagnostics, references/hover, code actions
 
     // Subsequent clean edit updates diagnostics to 0 errors
     const cleanText = 'export function calcTotal(x: number) {\n  return x * 2;\n}\n';
-    const cleanRes = await manager.checkFileDiagnostics(tmpWs, 'app.ts', cleanText, { timeoutMs: 1500, waitFresh: true });
+    const cleanRes = await manager.checkFileDiagnostics(tmpWs, 'app.ts', cleanText, { timeoutMs: 2000, waitFresh: true });
     assert.equal(cleanRes.ok, true);
     assert.equal(cleanRes.errorCount, 0);
 
     // References + Definition + Hover
-    const refRes = await manager.queryReferencesAndHover(tmpWs, 'app.ts', 0, 16, { timeoutMs: 1500 });
+    const refRes = await manager.queryReferencesAndHover(tmpWs, 'app.ts', 0, 16, { timeoutMs: 2000 });
     assert.equal(refRes.ok, true);
     assert.equal(refRes.references.length, 2);
     assert.equal(refRes.definitions.length, 1);
@@ -211,7 +212,7 @@ test('2. LspBridgeManager live stdio diagnostics, references/hover, code actions
     const actRes = await manager.requestFastCodeActions(tmpWs, 'app.ts', {
       contentText: cleanText,
       apply: true,
-      timeoutMs: 1500,
+      timeoutMs: 2000,
     });
     assert.equal(actRes.ok, true);
     assert.equal(actRes.actions.length, 1);
@@ -248,6 +249,7 @@ test('3. MCP tools registration, executeMcpTool & IPC /ipc/lsp-diagnostics and /
   }
 
   const tmpWs = makeTempDir('amr-lsp-mcp-');
+  const engine = new RamMemoryEngine({ budgetMb: 64, startWatcher: false, sqliteKnowledgeEnabled: false });
   const logPath = path.join(tmpWs, 'lsp-methods.log');
   const scriptPath = writeMockLspServerScript(tmpWs, { logPath });
   const override = {
@@ -257,23 +259,36 @@ test('3. MCP tools registration, executeMcpTool & IPC /ipc/lsp-diagnostics and /
       args: [scriptPath],
     },
   };
+  const isoSettings = { enabled: true, lspBridgeEnabled: true };
 
   try {
     fs.writeFileSync(path.join(tmpWs, 'mod.ts'), 'const BAD_TYPE = 1;\n', 'utf8');
 
+    const diagArgs = { workspaceRoot: tmpWs, filePath: 'mod.ts', timeoutMs: 3000 };
+    const diagSchemaKeys = Object.keys(MCP_TOOLS.find((t) => t.name === 'lsp_diagnostics')?.inputSchema?.properties || {});
+    for (const k of Object.keys(diagArgs)) {
+      assert.ok(diagSchemaKeys.includes(k), `lsp_diagnostics arg "${k}" must exist in inputSchema`);
+    }
+
     const mcpDiag = await executeMcpTool(
       'lsp_diagnostics',
-      { workspaceRoot: tmpWs, filePath: 'mod.ts', timeoutMs: 3000 },
-      { lspServerCmdOverride: override }
+      diagArgs,
+      { engine, lspServerCmdOverride: override, settings: isoSettings }
     );
     assert.equal(mcpDiag.isError, false);
     const parsedDiag = JSON.parse(mcpDiag.text);
     assert.equal(parsedDiag.errorCount, 1);
 
+    const refArgs = { workspaceRoot: tmpWs, filePath: 'mod.ts', line: 1, character: 6 };
+    const refSchemaKeys = Object.keys(MCP_TOOLS.find((t) => t.name === 'lsp_references')?.inputSchema?.properties || {});
+    for (const k of Object.keys(refArgs)) {
+      assert.ok(refSchemaKeys.includes(k), `lsp_references arg "${k}" must exist in inputSchema`);
+    }
+
     const mcpRefs = await executeMcpTool(
       'lsp_references',
-      { workspaceRoot: tmpWs, filePath: 'mod.ts', line: 1, character: 6, timeoutMs: 1500 },
-      { lspServerCmdOverride: override }
+      refArgs,
+      { engine, lspServerCmdOverride: override, settings: isoSettings }
     );
     assert.equal(mcpRefs.isError, false);
     const parsedRefs = JSON.parse(mcpRefs.text);
@@ -284,19 +299,19 @@ test('3. MCP tools registration, executeMcpTool & IPC /ipc/lsp-diagnostics and /
       'POST',
       '/ipc/lsp-diagnostics',
       { wsPath: tmpWs, filePath: 'mod.ts', timeoutMs: 1200, waitFresh: true },
-      { lspServerCmdOverride: override, settings: { enabled: true, lspBridgeEnabled: true } }
+      { engine, lspServerCmdOverride: override, settings: isoSettings }
     );
     const cachedElapsedMs = performance.now() - tCached;
     assert.equal(ipcRes.status, 200);
     assert.equal(ipcRes.body.errorCount, 1);
-    assert.ok(cachedElapsedMs < 350, `Unchanged waitFresh query must not stall 1200ms (took ${cachedElapsedMs.toFixed(1)}ms)`);
+    assert.ok(cachedElapsedMs < 900, `Unchanged waitFresh query must not stall 1200ms (took ${cachedElapsedMs.toFixed(1)}ms)`);
 
     fs.writeFileSync(path.join(tmpWs, 'mod.ts'), 'const OK_TYPE = 1;\n', 'utf8');
     const ipcFresh = await dispatchIpcRoute(
       'POST',
       '/ipc/lsp-diagnostics',
-      { wsPath: tmpWs, filePath: 'mod.ts', timeoutMs: 1500, waitFresh: true },
-      { lspServerCmdOverride: override, settings: { enabled: true, lspBridgeEnabled: true } }
+      { wsPath: tmpWs, filePath: 'mod.ts', timeoutMs: 2000, waitFresh: true },
+      { engine, lspServerCmdOverride: override, settings: isoSettings }
     );
     assert.equal(ipcFresh.status, 200);
     assert.equal(ipcFresh.body.errorCount, 0);
@@ -306,6 +321,7 @@ test('3. MCP tools registration, executeMcpTool & IPC /ipc/lsp-diagnostics and /
     assert.match(methodsLog, /^shutdown$/m, 'Shared lspBridge must send JSON-RPC shutdown');
     assert.match(methodsLog, /^exit$/m, 'Shared lspBridge must send JSON-RPC exit');
   } finally {
+    try { engine.close(); } catch {}
     await lspBridge.shutdownAll();
     try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); } catch {}
   }

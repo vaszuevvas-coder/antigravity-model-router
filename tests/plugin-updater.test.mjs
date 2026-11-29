@@ -75,7 +75,24 @@ test('1. SemVer parser, comparator, repo slug & GitHub HTTPS allowlist', () => {
   assert.equal(isAllowedGitHubUrl('http://github.com/vaszuevvas-coder/antigravity-model-router'), false);
   assert.equal(isAllowedGitHubUrl('https://user:pass@github.com/owner/repo'), false);
   assert.equal(isAllowedGitHubUrl('https://evil.example.com/update.zip'), false);
-  assert.equal(isUpdateCheckDisabledByEnv(), true);
+  const prevDisable = process.env.TUNNEL_DISABLE_UPDATE_CHECK;
+  const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
+  const prevCtx = process.env.NODE_TEST_CONTEXT;
+  try {
+    delete process.env.TUNNEL_DISABLE_UPDATE_CHECK;
+    delete process.env.TUNNEL_TEST_STATE_PATH;
+    delete process.env.NODE_TEST_CONTEXT;
+    assert.equal(isUpdateCheckDisabledByEnv(), false);
+    process.env.TUNNEL_DISABLE_UPDATE_CHECK = '1';
+    assert.equal(isUpdateCheckDisabledByEnv(), true);
+  } finally {
+    if (prevDisable === undefined) delete process.env.TUNNEL_DISABLE_UPDATE_CHECK;
+    else process.env.TUNNEL_DISABLE_UPDATE_CHECK = prevDisable;
+    if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
+    if (prevCtx === undefined) delete process.env.NODE_TEST_CONTEXT;
+    else process.env.NODE_TEST_CONTEXT = prevCtx;
+  }
 });
 
 test('2. checkForPluginUpdate handles releases, 6h cache, 404 branch fallback, errors & test skip', async () => {
@@ -85,11 +102,18 @@ test('2. checkForPluginUpdate handles releases, 6h cache, 404 branch fallback, e
     assert.equal(meta.version, '3.33.1');
     assert.equal(meta.repo, 'vaszuevvas-coder/antigravity-model-router');
 
-    // Without fetchFn in test env -> instant safe skip
-    const skippedRes = await checkForPluginUpdate({ pluginRoot: root });
-    assert.equal(skippedRes.ok, true);
-    assert.equal(skippedRes.skipped, true);
-    assert.equal(skippedRes.updateAvailable, false);
+    // Without fetchFn in test env -> instant safe skip (explicitly guarded even when run outside node --test)
+    const prevDisable = process.env.TUNNEL_DISABLE_UPDATE_CHECK;
+    try {
+      process.env.TUNNEL_DISABLE_UPDATE_CHECK = '1';
+      const skippedRes = await checkForPluginUpdate({ pluginRoot: root });
+      assert.equal(skippedRes.ok, true);
+      assert.equal(skippedRes.skipped, true);
+      assert.equal(skippedRes.updateAvailable, false);
+    } finally {
+      if (prevDisable === undefined) delete process.env.TUNNEL_DISABLE_UPDATE_CHECK;
+      else process.env.TUNNEL_DISABLE_UPDATE_CHECK = prevDisable;
+    }
 
     // Release response with newer zip asset
     let calls = 0;
@@ -180,21 +204,20 @@ test('3. resolveSafeInstallTarget protects dev .git repos and validateExtractedT
     assert.equal(okTree.ok, true);
     assert.equal(okTree.fileCount, 1);
 
-    // Reject symlink traversal inside extracted tree when OS permits symlink creation
-    const targetOutside = path.join(os.tmpdir(), 'outside-target.txt');
+    // Reject symlink/junction traversal inside extracted tree (unprivileged on Windows via junction)
+    const outsideDir = makeTmpDir('amr-upd-outside-');
     const symPath = path.join(extractDir, 'escape-link');
-    let symlinkCreated = false;
     try {
-      fs.symlinkSync(targetOutside, symPath);
-      symlinkCreated = true;
-    } catch {}
-    if (symlinkCreated) {
+      fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'outside', 'utf8');
+      fs.symlinkSync(outsideDir, symPath, process.platform === 'win32' ? 'junction' : 'dir');
       assert.throws(() => validateExtractedTreeSafe(extractDir), /symlink/i);
+    } finally {
+      try { fs.rmSync(outsideDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
     }
   } finally {
-    fs.rmSync(devRepo, { recursive: true, force: true });
-    fs.rmSync(installedRoot, { recursive: true, force: true });
-    fs.rmSync(extractDir, { recursive: true, force: true });
+    try { fs.rmSync(devRepo, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
+    try { fs.rmSync(installedRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
+    try { fs.rmSync(extractDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 });
 

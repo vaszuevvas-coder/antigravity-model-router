@@ -327,7 +327,6 @@ test('Mega Cross-System E2E (Missions M1-M8): RAM + CPU + GPU + Sentinel + Hooks
   const tmpRoot = makeTempDir('amr-mega-e2e-');
   const tmpCache = path.join(tmpRoot, 'cache');
   const tmpStatePath = path.join(tmpRoot, 'router-state.json');
-  fs.mkdirSync(tmpCache, { recursive: true });
 
   const prevEnv = {
     TUNNEL_TEST_STATE_PATH: process.env.TUNNEL_TEST_STATE_PATH,
@@ -335,110 +334,118 @@ test('Mega Cross-System E2E (Missions M1-M8): RAM + CPU + GPU + Sentinel + Hooks
     TUNNEL_TEST_ISOLATE_INSTALLED: process.env.TUNNEL_TEST_ISOLATE_INSTALLED,
   };
 
-  process.env.TUNNEL_TEST_STATE_PATH = tmpStatePath;
-  process.env.TUNNEL_CACHE_DIR = tmpCache;
-  process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
-
-  const baseState = {
-    uiLanguage: 'ru',
-    subscriptionTier: 'ultra',
-    strategy: 'auto_balance',
-    heavyThreshold: 'L',
-    confirmBeforeRun: true,
-    confirmThreshold: 'M',
-    orchestratorSmartSynergy: false,
-    uiDesignPreviewGate: true,
-    uiInspirationMode: 'ask',
-    grillMode: 'auto',
-    leanMode: 'full',
-    terseMode: 'caveman',
-    repoMap: true,
-    pageRankGraph: true,
-    zeroTurnSlices: true,
-    sessionHandoff: true,
-    pitfallLedger: true,
-    thinkingLimiter: true,
-    bayesianRouter: true,
-    toolPruning: true,
-    readDedup: true,
-    obsMasking: true,
-    historyCompaction: true,
-    diffOnly: true,
-    transactionalPatch: true,
-    shadowCheckpoints: true,
-    shadowWorktreeEnabled: true,
-    blastRadius: true,
-    selfVerify: true,
-    cascadeVerify: true,
-    testImpactVerify: true,
-    circuitBreaker: true,
-    securityGuard: true,
-    completionGates: true,
-    runtimeWiretapEnabled: true,
-    quotaPacerEnabled: true,
-    ramCacheEnabled: true,
-    ramAutoWarmOnSessionStart: false,
-    ramSotaEngines: true,
-    gpuEnabled: false,
-    gpuSemanticSearch: false,
-    gpuPostEditCritic: true,
-    cpuMulticoreEnabled: true,
-    cpuTrigramIndex: true,
-    cpuCrossRerank: true,
-    cpuSotaEngines: true,
-    sentinelEnabled: true,
-    sentinelShadowGuard: true,
-    sentinelLocalBugBot: false,
-    sentinelSymbolCards: false,
-    sentinelSpeculativeWarm: true,
-    sentinelShadowTests: false,
-    sqliteKnowledgeEnabled: true,
-    hookProfile: 'standard',
-  };
-  fs.writeFileSync(tmpStatePath, JSON.stringify(baseState, null, 2), 'utf8');
-
-  const { mainWs, peerWs } = createMegaSandboxApp(tmpRoot);
-
-  const [
-    { RamMemoryEngine },
-    { dispatchIpcRoute, executeMcpTool },
-    {
-      handleSessionStart,
-      handlePreInvocation,
-      handlePreToolUse,
-      handlePostToolUse,
-      handleStop,
-    },
-    { BackgroundSentinel },
-    { SqliteKnowledgeHub, knowledgeHub },
-    { getCircuitState },
-    { redactSecretsInText },
-    { evaluateStopCompletionGates },
-    { registerBackgroundGpuController, preemptBackgroundGpuWork },
-    { shutdownCpuPool },
-    { destroyOllamaKeepAliveAgents },
-    { startSidecarPanel },
-  ] = await Promise.all([
-    import('../core/ram-memory-engine.mjs'),
-    import('../core/ram-memory-mcp.mjs'),
-    import('../core/hook-runner.mjs'),
-    import('../core/background-sentinel.mjs'),
-    import('../core/sqlite-knowledge-hub.mjs'),
-    import('../core/circuit-breaker.mjs'),
-    import('../core/security-guard.mjs'),
-    import('../core/completion-gates.mjs'),
-    import('../core/gpu/gpu-shared-state.mjs'),
-    import('../core/cpu-worker-pool.mjs'),
-    import('../core/gpu/gpu-shared-state.mjs'),
-    import('../sidecars/panel/server.mjs'),
-  ]);
-
-  const engine = new RamMemoryEngine({ budgetMb: 512 });
-  const sentinel = new BackgroundSentinel({ cacheDir: tmpCache, stateOverride: baseState });
-  const hub = new SqliteKnowledgeHub({ dbPath: path.join(tmpCache, 'mega-knowledge.db') });
+  let engine = null;
+  let sentinel = null;
+  let hub = null;
+  let knowledgeHub = null;
+  let shutdownCpuPool = null;
+  let destroyOllamaKeepAliveAgents = null;
   let app = null;
 
   try {
+    fs.mkdirSync(tmpCache, { recursive: true });
+    process.env.TUNNEL_TEST_STATE_PATH = tmpStatePath;
+    process.env.TUNNEL_CACHE_DIR = tmpCache;
+    process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+
+    const baseState = {
+      uiLanguage: 'ru',
+      subscriptionTier: 'ultra',
+      strategy: 'auto_balance',
+      heavyThreshold: 'L',
+      confirmBeforeRun: true,
+      confirmThreshold: 'M',
+      orchestratorSmartSynergy: false,
+      uiDesignPreviewGate: true,
+      uiInspirationMode: 'ask',
+      grillMode: 'auto',
+      leanMode: 'full',
+      terseMode: 'caveman',
+      repoMap: true,
+      pageRankGraph: true,
+      zeroTurnSlices: true,
+      sessionHandoff: true,
+      pitfallLedger: true,
+      thinkingLimiter: true,
+      bayesianRouter: true,
+      toolPruning: true,
+      readDedup: true,
+      obsMasking: true,
+      historyCompaction: true,
+      diffOnly: true,
+      transactionalPatch: true,
+      shadowCheckpoints: true,
+      shadowWorktreeEnabled: true,
+      blastRadius: true,
+      selfVerify: true,
+      cascadeVerify: true,
+      testImpactVerify: true,
+      circuitBreaker: true,
+      securityGuard: true,
+      completionGates: true,
+      runtimeWiretapEnabled: true,
+      quotaPacerEnabled: true,
+      ramCacheEnabled: true,
+      ramAutoWarmOnSessionStart: false,
+      ramSotaEngines: true,
+      gpuEnabled: false,
+      gpuSemanticSearch: false,
+      gpuPostEditCritic: true,
+      cpuMulticoreEnabled: true,
+      cpuTrigramIndex: true,
+      cpuCrossRerank: true,
+      cpuSotaEngines: true,
+      sentinelEnabled: true,
+      sentinelShadowGuard: true,
+      sentinelLocalBugBot: false,
+      sentinelSymbolCards: false,
+      sentinelSpeculativeWarm: true,
+      sentinelShadowTests: false,
+      sqliteKnowledgeEnabled: true,
+      hookProfile: 'standard',
+    };
+    fs.writeFileSync(tmpStatePath, JSON.stringify(baseState, null, 2), 'utf8');
+
+    const { mainWs, peerWs } = createMegaSandboxApp(tmpRoot);
+
+    const [
+      { RamMemoryEngine },
+      { dispatchIpcRoute, executeMcpTool },
+      {
+        handleSessionStart,
+        handlePreInvocation,
+        handlePreToolUse,
+        handlePostToolUse,
+        handleStop,
+      },
+      { BackgroundSentinel },
+      { SqliteKnowledgeHub, knowledgeHub: importedKnowledgeHub },
+      { getCircuitState },
+      { redactSecretsInText },
+      { evaluateStopCompletionGates },
+      { registerBackgroundGpuController, preemptBackgroundGpuWork, destroyOllamaKeepAliveAgents: importedDestroyAgents },
+      { shutdownCpuPool: importedShutdownCpuPool },
+      { startSidecarPanel },
+    ] = await Promise.all([
+      import('../core/ram-memory-engine.mjs'),
+      import('../core/ram-memory-mcp.mjs'),
+      import('../core/hook-runner.mjs'),
+      import('../core/background-sentinel.mjs'),
+      import('../core/sqlite-knowledge-hub.mjs'),
+      import('../core/circuit-breaker.mjs'),
+      import('../core/security-guard.mjs'),
+      import('../core/completion-gates.mjs'),
+      import('../core/gpu/gpu-shared-state.mjs'),
+      import('../core/cpu-worker-pool.mjs'),
+      import('../sidecars/panel/server.mjs'),
+    ]);
+    knowledgeHub = importedKnowledgeHub;
+    shutdownCpuPool = importedShutdownCpuPool;
+    destroyOllamaKeepAliveAgents = importedDestroyAgents;
+
+    engine = new RamMemoryEngine({ budgetMb: 512 });
+    sentinel = new BackgroundSentinel({ cacheDir: tmpCache, stateOverride: baseState });
+    hub = new SqliteKnowledgeHub({ dbPath: path.join(tmpCache, 'mega-knowledge.db') });
     // =========================================================================
     // MISSION 1: Cold Start, SharedRamArena UTF-8, CSR Index & Sidecar Sync
     // =========================================================================
@@ -518,6 +525,7 @@ test('Mega Cross-System E2E (Missions M1-M8): RAM + CPU + GPU + Sentinel + Hooks
     );
     assert.equal(ipcSpec.status, 200);
     assert.equal(ipcSpec.body.ok, true);
+    assert.equal(ipcSpec.body.speculativeHit, true, 'IPC pre-invocation must hit Sentinel speculative cache');
 
     // =========================================================================
     // MISSION 3: 3D Task Tensor, UI Gate, Voice RU Pivot & Progress HUD
@@ -851,7 +859,7 @@ test('Mega Cross-System E2E (Missions M1-M8): RAM + CPU + GPU + Sentinel + Hooks
     const fedSearch = await executeMcpTool(
       'ram_search',
       { workspaceRoot: mainWs, query: 'fetchExternalTaxRate', includeFederated: true, maxResults: 5 },
-      { engine, knowledgeHub: hub, federatedWorkspaces: [peerWs] }
+      { engine, knowledgeHub }
     );
     assert.equal(fedSearch.isError, false);
     assert.ok(fedSearch.text.includes('tax-gateway.mjs'), 'Federated search must find symbol in linked peer repo');
@@ -889,19 +897,23 @@ test('Mega Cross-System E2E (Missions M1-M8): RAM + CPU + GPU + Sentinel + Hooks
         : apiJson(originUrl, `/api/telemetry?rootDir=${encodeURIComponent(mainWs)}`, 'GET')
     );
     const raceOut = await Promise.all(raceReqs);
-    assert.equal(raceOut.every((r) => r.status === 200), true, 'All 20 concurrent IPC and Sidecar requests must return 200');
+    assert.equal(
+      raceOut.every((r) => r.status === 200 && (r.body?.ok === true || r.data?.ok === true)),
+      true,
+      'All 20 concurrent IPC and Sidecar requests must return status 200 with ok:true'
+    );
   } finally {
     try { await app?.close?.(); } catch {}
     try { sentinel?.stopDaemonLoop?.(); } catch {}
     try { engine?.close?.(); } catch {}
     try { hub?.close?.(); } catch {}
     try { knowledgeHub?.close?.(); } catch {}
-    try { await shutdownCpuPool(); } catch {}
-    try { destroyOllamaKeepAliveAgents(); } catch {}
+    try { await shutdownCpuPool?.(); } catch {}
+    try { destroyOllamaKeepAliveAgents?.(); } catch {}
     for (const [k, v] of Object.entries(prevEnv)) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
-    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); } catch {}
   }
 });

@@ -1,4 +1,4 @@
-import './helpers/router-test-env.mjs';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -102,7 +102,7 @@ async function waitFor(predicateFn, timeoutMs = 4000, stepMs = 15, label = '') {
 // Minimal HTML-to-DOM + Selector Engine for running real compiled ui.html
 // ---------------------------------------------------------------------------
 
-const VOID_TAGS = new Set(['input', 'img', 'br', 'hr', 'meta', 'link', 'circle', 'path', 'rect', 'line', 'svg']);
+const VOID_TAGS = new Set(['input', 'img', 'br', 'hr', 'meta', 'link', 'circle', 'path', 'rect', 'line']);
 
 function decodeHtmlEntities(str = '') {
   return String(str)
@@ -196,6 +196,12 @@ function matchesSimpleSelector(el, sel) {
     return '';
   });
 
+  const attrSelectors = [];
+  s = s.replace(/\[([a-zA-Z0-9_:-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]+)))?\]/g, (_m, aName, dq, sq, bare) => {
+    attrSelectors.push({ aName, dq, sq, bare });
+    return '';
+  });
+
   const tagMatch = /^([a-zA-Z][a-zA-Z0-9-]*)/.exec(s);
   if (tagMatch) {
     if (el.tagName.toLowerCase() !== tagMatch[1].toLowerCase()) return false;
@@ -208,10 +214,10 @@ function matchesSimpleSelector(el, sel) {
   for (const clsM of s.matchAll(/\.([a-zA-Z0-9_-]+)/g)) {
     if (!el.classList.contains(clsM[1])) return false;
   }
-  for (const attrM of s.matchAll(/\[([a-zA-Z0-9_:-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]+)))?\]/g)) {
-    const aName = attrM[1];
-    const hasVal = attrM[2] !== undefined || attrM[3] !== undefined || attrM[4] !== undefined;
-    const expected = attrM[2] ?? attrM[3] ?? attrM[4] ?? '';
+  for (const attrM of attrSelectors) {
+    const { aName, dq, sq, bare } = attrM;
+    const hasVal = dq !== undefined || sq !== undefined || bare !== undefined;
+    const expected = dq ?? sq ?? bare ?? '';
     const actual = el.getAttribute(aName);
     if (actual === null) return false;
     if (hasVal && actual !== expected) return false;
@@ -925,6 +931,7 @@ let repoStateHashBefore = null;
 let repoMcpHashBefore = null;
 let liveGpuChatModelBefore = undefined;
 let e2ePluginDir = '';
+let e2eStatePath = '';
 let prevCacheBefore = undefined;
 let prevStateBefore = undefined;
 let prevIsolateBefore = undefined;
@@ -945,7 +952,7 @@ test.before(() => {
   prevIsolateBefore = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
 
   const e2eStateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-e2e-state-'));
-  const e2eStatePath = path.join(e2eStateDir, 'router-state.json');
+  e2eStatePath = path.join(e2eStateDir, 'router-state.json');
   const e2eCacheDir = path.join(e2eStateDir, '.cache');
   e2ePluginDir = path.join(e2eStateDir, 'plugin');
   fs.mkdirSync(e2eCacheDir, { recursive: true });
@@ -987,6 +994,15 @@ test.after(() => {
   assert.equal(sha256FileIfExists(path.join(REPO_ROOT, 'router-state.json')), repoStateHashBefore, 'Tests must NOT mutate REPO router-state.json');
   assert.equal(sha256FileIfExists(path.join(REPO_ROOT, 'mcp_config.json')), repoMcpHashBefore, 'Tests must NOT mutate REPO mcp_config.json');
 });
+
+test.beforeEach(() => {
+  const repoStatePath = path.join(REPO_ROOT, 'router-state.json');
+  if (e2eStatePath && fs.existsSync(repoStatePath)) {
+    fs.copyFileSync(repoStatePath, e2eStatePath);
+  }
+});
+
+registerSuiteLifecycle(test);
 
 function makeTempGitRepo(prefix) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -1294,7 +1310,7 @@ test('1. Full Panel E2E: UI DOM click-through for themes, wizard, workspace, com
       body: JSON.stringify({ action: 'status' }),
     });
     const gpuStatusJson = await gpuStatusRes.json();
-    assert.ok(gpuStatusJson && gpuStatusJson.error === undefined && typeof gpuStatusJson.ok !== 'undefined' || Boolean(gpuStatusJson?.hardware || gpuStatusJson?.ollama || gpuStatusJson?.enabled !== undefined));
+    assert.ok(gpuStatusJson && gpuStatusJson.error === undefined && (typeof gpuStatusJson.ok !== 'undefined' || Boolean(gpuStatusJson?.hardware || gpuStatusJson?.ollama || gpuStatusJson?.enabled !== undefined)));
     dom.doc.querySelector('[data-action="cancelGpuCascadePull"]').click();
     await waitFor(() => dom.doc.getElementById('statusPill').textContent.includes('отменена'));
 
@@ -2201,19 +2217,22 @@ test('7. Wave 2 UX: banner workspace switcher, unscoped "Без проекта" 
 
   // 2. Unscoped chat without workspaceRoot -> "Без проекта" (isUnscopedChat: true)
   resetTaskProgress();
-  const unscopedSnap = initTaskProgressFromPrompt({
-    conversationId: 'unscoped-chat-wave2',
-    workspaceRoot: '',
-    userPrompt: 'Объясни разницу между TCP и UDP',
-    grade: 'S',
-    isReadOnlyQuestion: true,
-  });
-  const unscopedEntry = (unscopedSnap.activeChats || []).find((c) => c.conversationId === 'unscoped-chat-wave2');
-  assert.ok(unscopedEntry, 'Unscoped chat must be tracked in activeChats');
-  assert.equal(unscopedEntry.projectName, UNSCOPED_CHAT_PROJECT_RU);
-  assert.equal(unscopedEntry.isUnscopedChat, true);
-  assert.equal(unscopedEntry.workspaceRoot, '');
-  resetTaskProgress();
+  try {
+    const unscopedSnap = initTaskProgressFromPrompt({
+      conversationId: 'unscoped-chat-wave2',
+      workspaceRoot: '',
+      userPrompt: 'Объясни разницу между TCP и UDP',
+      grade: 'S',
+      isReadOnlyQuestion: true,
+    });
+    const unscopedEntry = (unscopedSnap.activeChats || []).find((c) => c.conversationId === 'unscoped-chat-wave2');
+    assert.ok(unscopedEntry, 'Unscoped chat must be tracked in activeChats');
+    assert.equal(unscopedEntry.projectName, UNSCOPED_CHAT_PROJECT_RU);
+    assert.equal(unscopedEntry.isUnscopedChat, true);
+    assert.equal(unscopedEntry.workspaceRoot, '');
+  } finally {
+    resetTaskProgress();
+  }
 
   // 3. Panel DOM: workspace switcher in #smartProjectBanner, unscoped chats visible when pinned, waiting_user jump
   const TestSidecarApp = createTestSidecarAppClass();
