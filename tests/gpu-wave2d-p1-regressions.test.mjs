@@ -221,6 +221,40 @@ test('AUD-369: loadWorkspaceVectorStore reads atomically under lock and merges c
   assert.equal(reloaded.files.has('a.mjs'), true);
   assert.equal(reloaded.totalChunks, 1);
   assert.ok(reloaded.metaMtimeMs > 0);
+
+  // AUD-539: Simulate concurrent external write to b.mjs in the same custom cacheDir mid-indexing
+  const ramFilesMap = new Map([
+    ['a.mjs', { ext: '.mjs', sizeBytes: 48, buf: Buffer.from('export function alphaFn(x) {\n  return x + 1;\n}\n'), sha1: '111' }],
+    ['c.mjs', { ext: '.mjs', sizeBytes: 54, buf: Buffer.from('export function computeGamma(x) {\n  return x * 3 + 1;\n}\n'), sha1: '333' }],
+  ]);
+  const idxRes = await indexWorkspaceVectors(wsDir, ramFilesMap, {
+    cacheDir,
+    skipThermalGuard: true,
+    cfgOverride: { gpuEnabled: true, gpuSemanticSearch: true, gpuEmbedModel: 'qwen3-embedding:0.6b', gpuEmbedDim: 512 },
+    embedBatchFn: async (inputs) => {
+      // Simulate concurrent writer adding b.mjs on disk while indexWorkspaceVectors awaits embeddings
+      const extStore = loadWorkspaceVectorStore(wsDir, 'qwen3-embedding:0.6b', { cacheDir, forceReload: true, skipCache: true });
+      const vecB = new Int8Array(512);
+      vecB[1] = 127;
+      extStore.files.set('b.mjs', { sha1: '222', chunks: [{ startLine: 1, endLine: 4, vec: vecB }] });
+      saveWorkspaceVectorStore(wsDir, extStore);
+      const futureSec = (Math.max(Date.now(), reloaded.metaMtimeMs) + 3000) / 1000;
+      try {
+        fs.utimesSync(reloaded.metaPath, futureSec, futureSec);
+      } catch {}
+      return {
+        ok: true,
+        embeddings: inputs.map(() => Array.from({ length: 512 }, (_, idx) => (idx === 2 ? 1 : 0))),
+      };
+    },
+  });
+  assert.equal(idxRes.ok, true);
+
+  ramVectorCache.clear();
+  const merged = loadWorkspaceVectorStore(wsDir, 'qwen3-embedding:0.6b', { cacheDir });
+  assert.equal(merged.files.has('a.mjs'), true, 'must keep a.mjs');
+  assert.equal(merged.files.has('b.mjs'), true, 'must merge external b.mjs from custom cacheDir');
+  assert.equal(merged.files.has('c.mjs'), true, 'must persist newly indexed c.mjs');
 });
 
 test('AUD-371: indexWorkspaceVectors and indexSingleFileVector do not leak unhandled rejection from lock tail', async () => {
@@ -283,97 +317,111 @@ test('AUD-370: indexWorkspaceVectorsLocked persists file deletions on disk even 
 test('AUD-367 & AUD-368: ensureEmbedModelWarm uses hwProbeFn + post-unload VRAM and peekWarmSemanticBundle warms on deadline', async () => {
   const wsDir = makeTempDir('amr-vec-367-');
   ramVectorCache.clear();
+  const prevProbeCache = gpuRuntime.nvidiaProbeCache;
+  const prevBgInFlight = gpuRuntime.bgEmbedWarmInFlight;
+  const pendingEmbedTimers = new Set();
   let psLoaded = true;
   let embedWarmCalled = 0;
 
-  await withMockStateAndOllama({}, (req, res) => {
-    let body = '';
-    req.on('data', (c) => { body += c; });
-    req.on('end', () => {
-      if (req.url === '/api/tags') {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ models: [{ name: 'qwen3-embedding:0.6b', size: 700 * 1024 * 1024 }] }));
-        return;
-      }
-      if (req.url === '/api/ps') {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({
-          models: psLoaded ? [{ name: 'huge:7b', size_vram: 3800 * 1024 * 1024 }] : [],
-        }));
-        return;
-      }
-      if (req.url === '/api/generate') {
-        psLoaded = false;
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ done: true }));
-        return;
-      }
-      if (req.url === '/api/embed') {
-        const parsed = JSON.parse(body || '{}');
-        if (parsed.input === 'warmup') {
-          embedWarmCalled += 1;
+  try {
+    await withMockStateAndOllama({}, (req, res) => {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        if (req.url === '/api/tags') {
           res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ embeddings: [[1, 0]] }));
+          res.end(JSON.stringify({ models: [{ name: 'qwen3-embedding:0.6b', size: 700 * 1024 * 1024 }] }));
           return;
         }
-        // Delay to force deadline error in peekWarmSemanticBundle
-        setTimeout(() => {
+        if (req.url === '/api/ps') {
           res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ embeddings: [[1, 0]] }));
-        }, 400);
-        return;
+          res.end(JSON.stringify({
+            models: psLoaded ? [{ name: 'huge:7b', size_vram: 3800 * 1024 * 1024 }] : [],
+          }));
+          return;
+        }
+        if (req.url === '/api/generate') {
+          psLoaded = false;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ done: true }));
+          return;
+        }
+        if (req.url === '/api/embed') {
+          const parsed = JSON.parse(body || '{}');
+          if (parsed.input === 'warmup') {
+            embedWarmCalled += 1;
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ embeddings: [[1, 0]] }));
+            return;
+          }
+          // Wide margin (1200ms vs 80ms timeoutMs) so --test-concurrency=8 jitter never misses deadline
+          const timer = setTimeout(() => {
+            pendingEmbedTimers.delete(timer);
+            if (res.writableEnded || res.destroyed) return;
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ embeddings: [[1, 0]] }));
+          }, 1200);
+          timer.unref?.();
+          pendingEmbedTimers.add(timer);
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+    }, async ({ endpoint }) => {
+      const cfg = loadGpuConfig({
+        gpuEnabled: true,
+        gpuSemanticSearch: true,
+        gpuEndpoint: endpoint,
+        gpuMaxVramMb: 4096,
+        gpuEmbedModel: 'qwen3-embedding:0.6b',
+      });
+      const warmRes = await ensureEmbedModelWarm({
+        minFreeVramMb: 1500,
+        cfgOverride: cfg,
+        hwProbeFn: () => ({
+          available: true,
+          vramReliable: true,
+          totalMb: 8192,
+          freeMb: psLoaded ? 400 : 4200,
+          tempC: 50,
+          utilPct: 10,
+        }),
+      });
+      assert.equal(warmRes.ok, true);
+      assert.equal(embedWarmCalled, 1);
+
+      // Populate a store entry so peekWarmSemanticBundle sends /api/embed with short deadline
+      const store = loadWorkspaceVectorStore(wsDir, 'qwen3-embedding:0.6b');
+      const vec = new Int8Array(512);
+      vec[0] = 127;
+      store.files.set('demo.mjs', { sha1: 'abc', chunks: [{ startLine: 1, endLine: 2, vec }] });
+      saveWorkspaceVectorStore(wsDir, store);
+      psLoaded = true;
+
+      const beforeWarmCalls = embedWarmCalled;
+      gpuRuntime.nvidiaProbeCache = {
+        ts: Date.now(),
+        data: { available: true, vendor: 'nvidia', isDiscrete: true, vramReliable: true, totalMb: 16384, freeMb: 12000, tempC: 45, utilPct: 5 },
+      };
+      const peekRes = await peekWarmSemanticBundle(wsDir, 'find semantic vector handler', {
+        timeoutMs: 80,
+        includeSkills: false,
+        includeCode: true,
+      });
+      assert.equal(peekRes.skillIndexWarm, false);
+      const waitStart = Date.now();
+      while ((embedWarmCalled <= beforeWarmCalls || gpuRuntime.bgEmbedWarmInFlight) && (Date.now() - waitStart) < 2500) {
+        await new Promise((r) => setTimeout(r, 25));
       }
-      res.writeHead(404);
-      res.end();
+      assert.ok(embedWarmCalled > beforeWarmCalls, 'Expected deadline error to trigger background ensureEmbedModelWarm');
     });
-  }, async ({ endpoint }) => {
-    const cfg = loadGpuConfig({
-      gpuEnabled: true,
-      gpuSemanticSearch: true,
-      gpuEndpoint: endpoint,
-      gpuMaxVramMb: 4096,
-      gpuEmbedModel: 'qwen3-embedding:0.6b',
-    });
-    const warmRes = await ensureEmbedModelWarm({
-      minFreeVramMb: 1500,
-      cfgOverride: cfg,
-      hwProbeFn: () => ({
-        available: true,
-        vramReliable: true,
-        totalMb: 8192,
-        freeMb: psLoaded ? 400 : 4200,
-        tempC: 50,
-        utilPct: 10,
-      }),
-    });
-    assert.equal(warmRes.ok, true);
-    assert.equal(embedWarmCalled, 1);
-
-    // Populate a store entry so peekWarmSemanticBundle sends /api/embed with short deadline
-    const store = loadWorkspaceVectorStore(wsDir, 'qwen3-embedding:0.6b');
-    const vec = new Int8Array(512);
-    vec[0] = 127;
-    store.files.set('demo.mjs', { sha1: 'abc', chunks: [{ startLine: 1, endLine: 2, vec }] });
-    saveWorkspaceVectorStore(wsDir, store);
-    psLoaded = true;
-
-    const beforeWarmCalls = embedWarmCalled;
-    gpuRuntime.nvidiaProbeCache = {
-      ts: Date.now(),
-      data: { available: true, vendor: 'nvidia', isDiscrete: true, vramReliable: true, totalMb: 16384, freeMb: 12000, tempC: 45, utilPct: 5 },
-    };
-    const peekRes = await peekWarmSemanticBundle(wsDir, 'find semantic vector handler', {
-      timeoutMs: 120,
-      includeSkills: false,
-      includeCode: true,
-    });
-    assert.equal(peekRes.skillIndexWarm, false);
-    const waitStart = Date.now();
-    while (embedWarmCalled <= beforeWarmCalls && (Date.now() - waitStart) < 1200) {
-      await new Promise((r) => setTimeout(r, 25));
-    }
-    assert.ok(embedWarmCalled > beforeWarmCalls, 'Expected deadline error to trigger background ensureEmbedModelWarm');
-  });
+  } finally {
+    for (const timer of pendingEmbedTimers) clearTimeout(timer);
+    pendingEmbedTimers.clear();
+    gpuRuntime.nvidiaProbeCache = prevProbeCache;
+    gpuRuntime.bgEmbedWarmInFlight = prevBgInFlight;
+  }
 });
 
 test('AUD-361: matchesKnownRepoFile rejects fabricated directory prefixes for root-level files', () => {

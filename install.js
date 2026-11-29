@@ -20,6 +20,15 @@ import { findOllamaBinary } from './core/local-gpu-engine.mjs';
 import { buildPanelUi } from './core/panel-ui-builder.mjs';
 import { detectOsLocale, normalizeLang } from './core/i18n.mjs';
 import { atomicWriteJsonSync, safeReadJsonSync, sleepSync, withFileLockSync } from './core/safe-json.mjs';
+import {
+  DEFAULT_PANEL_BLOCK_ORDER,
+  PANEL_SPOILER_IDS,
+  normalizePanelFullTabValue,
+  normalizePanelUiScaleValue,
+  normalizePanelViewModeValue,
+  sanitizeBooleanIdMap,
+  sanitizePanelBlockOrder,
+} from './sidecars/panel/lib/panel-state-skills.mjs';
 
 function stripBom(raw) {
   return typeof raw === 'string' && raw.charCodeAt(0) === 0xFEFF ? raw.slice(1) : (typeof raw === 'string' ? raw : '');
@@ -89,8 +98,19 @@ const DEPRECATED_STATE_KEYS = [
   'workerModel',
 ];
 
+const LEGACY_PANEL_THEME_MAP = {
+  amber_hive: 'glass_teal',
+  crimson_rail: 'glass_teal',
+  conductor_paper: 'glass_teal',
+  braun_chalk: 'glass_teal',
+  studio_titanium: 'glass_teal',
+};
+
+const VALID_PANEL_THEMES = new Set(['glass_teal', 'swiss_mono_light']);
+
 export function sanitizeMergedState(mergedState) {
   const next = { ...(mergedState || {}) };
+  delete next.domains;
   for (const k of DEPRECATED_STATE_KEYS) {
     delete next[k];
   }
@@ -114,6 +134,39 @@ export function sanitizeMergedState(mergedState) {
   if (typeof next.uiLanguage === 'string') {
     const lang = next.uiLanguage.trim().toLowerCase();
     next.uiLanguage = lang === 'ru' ? 'ru' : 'en';
+  }
+  // SEAM-018: migrate legacy themes, view/tab/scale values, block order, spoilers, and skillModes
+  if (Object.hasOwn(next, 'panelTheme')) {
+    const rawTheme = typeof next.panelTheme === 'string' ? next.panelTheme.trim() : '';
+    next.panelTheme = VALID_PANEL_THEMES.has(rawTheme)
+      ? rawTheme
+      : (Object.hasOwn(LEGACY_PANEL_THEME_MAP, rawTheme) ? LEGACY_PANEL_THEME_MAP[rawTheme] : 'glass_teal');
+  }
+  if (Object.hasOwn(next, 'panelViewMode')) {
+    next.panelViewMode = normalizePanelViewModeValue(next.panelViewMode, 'full') || 'full';
+  }
+  if (Object.hasOwn(next, 'panelFullTab')) {
+    next.panelFullTab = normalizePanelFullTabValue(next.panelFullTab, 'cockpit') || 'cockpit';
+  }
+  if (Object.hasOwn(next, 'panelUiScale')) {
+    next.panelUiScale = normalizePanelUiScaleValue(next.panelUiScale, 'auto') || 'auto';
+  }
+  if (Object.hasOwn(next, 'panelBlockOrder')) {
+    next.panelBlockOrder = sanitizePanelBlockOrder(next.panelBlockOrder) || [...DEFAULT_PANEL_BLOCK_ORDER];
+  }
+  if (Object.hasOwn(next, 'panelOpenSpoilers')) {
+    next.panelOpenSpoilers = sanitizeBooleanIdMap(next.panelOpenSpoilers, PANEL_SPOILER_IDS) || {};
+  }
+  if (Object.hasOwn(next, 'skillModes')) {
+    const cleanedSkills = {};
+    if (next.skillModes && typeof next.skillModes === 'object' && !Array.isArray(next.skillModes)) {
+      for (const [k, v] of Object.entries(next.skillModes)) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+        if (!/^[a-z0-9_-]{1,64}$/i.test(k)) continue;
+        if (v === 'off') cleanedSkills[k] = 'off';
+      }
+    }
+    next.skillModes = cleanedSkills;
   }
   return next;
 }
@@ -987,9 +1040,32 @@ export function runUninstall(rawOpts = {}) {
 
   let backupPath = '';
   if (!purge) {
-    const backupRes = createStateBackup(destRoot, externalBackup);
-    if (backupRes.ok && backupRes.externalBackupPath) {
-      backupPath = backupRes.externalBackupPath;
+    const internalBackupFile = path.join(destRoot, '.cache', 'router-state.backup.json');
+    const recoverableState = safeParseJsonObject(path.join(destRoot, 'router-state.json')) || safeParseJsonObject(internalBackupFile);
+    if (recoverableState) {
+      const backupRes = createStateBackup(destRoot, externalBackup);
+      if (backupRes.ok && backupRes.externalBackupPath) {
+        backupPath = backupRes.externalBackupPath;
+      } else {
+        try {
+          const extPath = path.resolve(externalBackup);
+          atomicWriteJsonSync(extPath, JSON.stringify(recoverableState, null, 2) + '\n', { spaces: 2 });
+          backupPath = extPath;
+        } catch {}
+      }
+      if (!backupPath) {
+        const msg = isRu
+          ? `[ОШИБКА] Отказ удаления: не удалось сохранить резервную копию настроек в ${externalBackup}. Удалите блокировку или используйте --purge.`
+          : `[ERROR] Aborting uninstall: failed to write settings backup to ${externalBackup}. Release file lock or pass --purge.`;
+        errLog(msg);
+        return {
+          ok: false,
+          removed: false,
+          targetDir: destRoot,
+          backupPath: '',
+          error: msg,
+        };
+      }
     }
   } else if (fs.existsSync(externalBackup)) {
     try {
@@ -1067,8 +1143,24 @@ export function runInstall(rawOpts = {}) {
 
   const srcStatePath = path.join(resolvedSrc, 'router-state.json');
   const destStatePath = path.join(destRoot, 'router-state.json');
+  const internalBackupPath = path.join(destRoot, '.cache', 'router-state.backup.json');
   const externalBackupPath = getExternalBackupPath(destRoot);
-  const fallbackBackupState = !fs.existsSync(destStatePath) ? safeParseJsonObject(externalBackupPath) : null;
+  const existingDestState = safeParseJsonObject(destStatePath);
+  let fallbackBackupState = null;
+  let fallbackBackupSource = '';
+  if (!existingDestState) {
+    const internalBackupState = safeParseJsonObject(internalBackupPath);
+    if (internalBackupState) {
+      fallbackBackupState = internalBackupState;
+      fallbackBackupSource = internalBackupPath;
+    } else {
+      const externalBackupState = safeParseJsonObject(externalBackupPath);
+      if (externalBackupState) {
+        fallbackBackupState = externalBackupState;
+        fallbackBackupSource = externalBackupPath;
+      }
+    }
+  }
 
   if (dryRun) {
     const previewState = computeMergedState(srcStatePath, destStatePath, fallbackBackupState);
@@ -1080,7 +1172,7 @@ export function runInstall(rawOpts = {}) {
         : `[DRY-RUN] Hardware profile: RAM=${previewState.ramMaxBudgetMb} MB, CPU=${previewState.cpuMaxThreads} threads, GPU=${previewState.gpuEnabled ? previewState.gpuChatModel : 'off'}`
     );
     if (fallbackBackupState) {
-      log(isRu ? `[DRY-RUN] Будут восстановлены настройки из бэкапа: ${externalBackupPath}` : `[DRY-RUN] Will restore settings from backup: ${externalBackupPath}`);
+      log(isRu ? `[DRY-RUN] Будут восстановлены настройки из бэкапа: ${fallbackBackupSource}` : `[DRY-RUN] Will restore settings from backup: ${fallbackBackupSource}`);
     }
     return {
       ok: true,
@@ -1095,7 +1187,7 @@ export function runInstall(rawOpts = {}) {
     };
   }
 
-  if (fs.existsSync(destStatePath)) {
+  if (existingDestState) {
     createStateBackup(destRoot);
   }
 

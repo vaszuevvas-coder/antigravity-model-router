@@ -363,3 +363,97 @@ test('9. AUD-008: readActiveUiLanguage isolates statePath and installedState rea
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test('10. AUD-747, AUD-748 & AUD-470: U3 quota defaults translate safely, setUiLanguage sequence guards rapid toggles, and __primary_slot__ has pills row', async () => {
+  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
+  const i18nSrc = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui-src', 'js', '00-i18n.js'), 'utf8');
+
+  // AUD-470: static primary slot must contain .ag-context-pills-row
+  const slotMatch = /data-cid="__primary_slot__"[\s\S]{0,4000}?class="ag-context-pills-row"/i.test(uiHtml);
+  assert.equal(slotMatch, true, 'Expected .ag-context-pills-row inside __primary_slot__ in built ui.html');
+
+  // Mock DOM and reactive sidecar state for AUD-747 & AUD-748
+  const elements = {
+    roiQuotaValueLabel: { textContent: '0 ход.' },
+    u3TopReserveInline: { textContent: 'всего: 0' },
+    roiQuotaAdviceText: { textContent: 'Временные паузы моделей после 429' },
+    dynamicTurns: { textContent: '12 ход.' },
+  };
+  const bodyAttrs = {};
+  const flashed = [];
+  const pendingSaves = [];
+
+  const sandbox = {
+    WeakMap,
+    Set,
+    RegExp,
+    Object,
+    String,
+    Number,
+    Array,
+    Promise,
+    Math,
+    currentState: { uiLanguage: 'ru' },
+    flashStatus: (msg) => flashed.push(msg),
+    updateState: () => new Promise((resolve) => {
+      pendingSaves.push(resolve);
+    }),
+    document: {
+      documentElement: { setAttribute: () => {} },
+      body: {
+        childNodes: [],
+        attributes: [],
+        getAttribute: (k) => bodyAttrs[k] || '',
+        setAttribute: (k, v) => { bodyAttrs[k] = v; },
+      },
+      getElementById: (id) => elements[id] || null,
+      querySelectorAll: () => [],
+    },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(
+    `${i18nSrc}\nglobalThis.__testApi = { applyUiLanguageDom, setUiLanguage, getUiLanguage, UI_RU_TO_EN_TEXT };`,
+    sandbox
+  );
+  const { applyUiLanguageDom, setUiLanguage, getUiLanguage, UI_RU_TO_EN_TEXT } = sandbox.__testApi;
+
+  assert.equal(UI_RU_TO_EN_TEXT['0 ход.'], '0 turns');
+  assert.equal(UI_RU_TO_EN_TEXT['всего: 0'], 'total: 0');
+  assert.equal(UI_RU_TO_EN_TEXT['Временные паузы моделей после 429'], 'Model cooldowns active after 429');
+
+  // AUD-747: translates static placeholders without touching dynamic numbers
+  applyUiLanguageDom('en', true);
+  assert.equal(elements.roiQuotaValueLabel.textContent, '0 turns');
+  assert.equal(elements.u3TopReserveInline.textContent, 'total: 0');
+  assert.equal(elements.roiQuotaAdviceText.textContent, 'Model cooldowns active after 429');
+  assert.equal(elements.dynamicTurns.textContent, '12 ход.');
+  applyUiLanguageDom('ru', true);
+  assert.equal(elements.roiQuotaValueLabel.textContent, '0 ход.');
+
+  // AUD-748: rapid RU -> EN (fails) -> RU (fails): must roll back to confirmed baseline 'ru', NOT 'en'
+  sandbox.currentState.uiLanguage = 'ru';
+  applyUiLanguageDom('ru', true);
+  const pEn = setUiLanguage('en');
+  const pRu = setUiLanguage('ru');
+  assert.equal(pendingSaves.length, 2);
+  pendingSaves[0](false);
+  pendingSaves[1](false);
+  assert.equal(await pEn, false);
+  assert.equal(await pRu, false);
+  assert.equal(getUiLanguage(), 'ru');
+  assert.equal(sandbox.currentState.uiLanguage, 'ru');
+
+  // Rapid EN (slow fail) -> RU (succeeds): stale failure must NOT revert RU or overwrite flashStatus
+  pendingSaves.length = 0;
+  flashed.length = 0;
+  const pEn2 = setUiLanguage('en');
+  const pRu2 = setUiLanguage('ru');
+  pendingSaves[1](true);
+  await pRu2;
+  const flashCountAfterRu = flashed.length;
+  pendingSaves[0](false);
+  await pEn2;
+  assert.equal(getUiLanguage(), 'ru');
+  assert.equal(sandbox.currentState.uiLanguage, 'ru');
+  assert.equal(flashed.length, flashCountAfterRu);
+});

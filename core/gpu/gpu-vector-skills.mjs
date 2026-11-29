@@ -656,7 +656,11 @@ function mergeExternalDiskVectorEntries(store, wsAbsRoot, embedModel, { updatedR
     if (!store?.metaPath || !existsSync(store.metaPath)) return;
     const curMtime = statSync(store.metaPath).mtimeMs;
     if (curMtime === store.metaMtimeMs) return;
-    const diskStore = loadWorkspaceVectorStore(wsAbsRoot, embedModel, { forceReload: true, skipCache: true });
+    const diskStore = loadWorkspaceVectorStore(wsAbsRoot, embedModel, {
+      cacheDir: store.metaPath ? path.dirname(store.metaPath) : '',
+      forceReload: true,
+      skipCache: true,
+    });
     for (const [rel, val] of diskStore.files.entries()) {
       if (updatedRels?.has(rel) || removedRels?.has(rel)) continue;
       store.files.set(rel, val);

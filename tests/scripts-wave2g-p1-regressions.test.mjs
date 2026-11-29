@@ -647,4 +647,67 @@ test('AUD-558 & AUD-559: FFmpeg pipe controllers handle ENOENT, early exit witho
   }
 });
 
+test('AUD-435, AUD-438 & SEAM-020: install.bat & Установить плагин.bat survive quoted (x86)/& PATH and --target="spaces/Cyrillic" on Win32', () => {
+  for (const relName of ['install.bat', 'Установить плагин.bat']) {
+    const batPath = path.join(ROOT_DIR, relName);
+    const batBuf = fs.readFileSync(batPath);
+    assert.equal(batBuf[0] === 0xef && batBuf[1] === 0xbb && batBuf[2] === 0xbf, false, `${relName} must have no UTF-8 BOM`);
+    assert.equal(/(?<!\r)\n/.test(batBuf.toString('latin1')), false, `${relName} must remain CRLF-only`);
+    const batText = batBuf.toString('utf8');
+    assert.match(batText, /if defined ProgramFiles\(x86\) call :CHECK_NODE_DIR/);
+    assert.doesNotMatch(batText, /:CHECK_NODE_DIR[\s\S]*if exist "%~1\\node\.exe" \(/);
+    assert.doesNotMatch(batText, /set "PATH=%~1;%PATH%"/);
+  }
+
+  if (process.platform === 'win32') {
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-bat-seam20-'));
+    try {
+      const targetWithSpacesCyrillic = path.join(tmpBase, 'Папка Плагина 1');
+      const targetWithAmp = path.join(tmpBase, 'Target & Space');
+      const sys32 = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
+      const winRoot = process.env.SystemRoot || 'C:\\Windows';
+      // Deliberately force PATH without node.exe and with quoted (x86) + & metacharacters, resolving via NVM_SYMLINK
+      const testEnv = {
+        ...process.env,
+        PATH: `"C:\\Program Files (x86)\\Fake & Quoted";${sys32};${winRoot}`,
+        Path: `"C:\\Program Files (x86)\\Fake & Quoted";${sys32};${winRoot}`,
+        NVM_SYMLINK: path.dirname(process.execPath),
+      };
+
+      const cmdQuote = (v) => `"${v}"`;
+      const out1Silent = execFileSync(
+        'cmd.exe',
+        ['/d', '/c', `install.bat --dry-run --silent --lang=en --target=${cmdQuote(targetWithSpacesCyrillic)}`],
+        { cwd: ROOT_DIR, env: testEnv, encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: true, timeout: 15000 }
+      );
+      assert.match(out1Silent, /Installing The Tunnel plugin/);
+
+      const out1 = execFileSync(
+        'cmd.exe',
+        ['/d', '/c', `install.bat --dry-run --lang=en --target=${cmdQuote(targetWithSpacesCyrillic)}`],
+        { cwd: ROOT_DIR, env: testEnv, encoding: 'utf8', input: '\r\n', windowsHide: true, windowsVerbatimArguments: true, timeout: 15000 }
+      );
+      assert.match(out1, /\[DRY-RUN\] Target directory:/);
+      assert.ok(out1.includes(targetWithSpacesCyrillic), `Expected target in output: ${out1}`);
+
+      const out2 = execFileSync(
+        'cmd.exe',
+        ['/d', '/c', `install.bat --status --json --target=${cmdQuote(targetWithAmp)}`],
+        { cwd: ROOT_DIR, env: testEnv, encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: true, timeout: 15000 }
+      );
+      const parsedStatus = JSON.parse(out2);
+      assert.equal(parsedStatus.targetDir, targetWithAmp);
+
+      const out3 = execFileSync(
+        'cmd.exe',
+        ['/d', '/c', `""Установить плагин.bat" --dry-run --silent --lang=ru --target=${cmdQuote(targetWithSpacesCyrillic)}"`],
+        { cwd: ROOT_DIR, env: testEnv, encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: true, timeout: 15000 }
+      );
+      assert.match(out3, /Запуск установщика The Tunnel/);
+    } finally {
+      fs.rmSync(tmpBase, { recursive: true, force: true });
+    }
+  }
+});
+
 

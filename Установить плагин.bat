@@ -6,7 +6,8 @@ title Установка The Tunnel v4.11.3
 cd /d "%SCRIPT_DIR%"
 
 set "SILENT_MODE=0"
-call :PARSE_ARGS %*
+set _ARGS_RAW=%*
+call :DETECT_FLAGS
 
 call :FIND_NODE
 if not defined NODE_EXE (
@@ -56,12 +57,20 @@ if !ERRORLEVEL! EQU 0 (
 endlocal
 goto :EOF
 
-:PARSE_ARGS
-if "%~1"=="" goto :EOF
-if /I "%~1"=="--silent" set "SILENT_MODE=1"
-if /I "%~1"=="/S" set "SILENT_MODE=1"
-shift
-goto :PARSE_ARGS
+:DETECT_FLAGS
+setlocal EnableDelayedExpansion
+set "_S=0"
+if not defined _ARGS_RAW goto :DETECT_FLAGS_DONE
+set "_BUF= !_ARGS_RAW! "
+set "_BUF=!_BUF:"= !"
+if /I not "!_BUF: --silent =!"=="!_BUF!" set "_S=1"
+if /I not "!_BUF: /S =!"=="!_BUF!" set "_S=1"
+:DETECT_FLAGS_DONE
+for /f "tokens=1" %%A in ("!_S!") do (
+  endlocal
+  set "SILENT_MODE=%%A"
+)
+goto :EOF
 
 :FIND_NODE
 set "NODE_EXE="
@@ -70,7 +79,7 @@ for /f "delims=" %%P in ('where node.exe 2^>nul') do (
 )
 if defined NODE_EXE goto :EOF
 if defined ProgramFiles call :CHECK_NODE_DIR "%ProgramFiles%\nodejs"
-if not "%ProgramFiles(x86)%"=="" call :CHECK_NODE_DIR "%ProgramFiles(x86)%\nodejs"
+if defined ProgramFiles(x86) call :CHECK_NODE_DIR "%ProgramFiles(x86)%\nodejs"
 if defined LOCALAPPDATA call :CHECK_NODE_DIR "%LOCALAPPDATA%\Programs\nodejs"
 if defined NVM_SYMLINK call :CHECK_NODE_DIR "%NVM_SYMLINK%"
 if defined VOLTA_HOME call :CHECK_NODE_DIR "%VOLTA_HOME%\bin"
@@ -81,8 +90,6 @@ goto :EOF
 :CHECK_NODE_DIR
 if defined NODE_EXE goto :EOF
 if "%~1"=="" goto :EOF
-if exist "%~1\node.exe" (
-  set "NODE_EXE=%~1\node.exe"
-  set "PATH=%~1;%PATH%"
-)
+if not exist "%~1\node.exe" goto :EOF
+set "NODE_EXE=%~1\node.exe"
 goto :EOF

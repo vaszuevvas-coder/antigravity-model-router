@@ -15,7 +15,9 @@ import {
   pruneRootOrphans,
   runInstall,
   runUninstall,
+  sanitizeMergedState,
 } from '../install.js';
+import { DEFAULT_PANEL_BLOCK_ORDER, DEFAULT_STATE } from '../sidecars/panel/lib/panel-state-skills.mjs';
 import { buildReleasePackages, buildZipBuffer } from '../scripts/pack-release.mjs';
 import { buildPanelUi } from '../core/panel-ui-builder.mjs';
 import { checkInstalledPluginDrift } from '../core/hook-runner.mjs';
@@ -522,6 +524,92 @@ test('AUD-234 regression: runInstall and pruneRootOrphans reject fsRoot, homedir
     assert.equal(fs.existsSync(srcRoot), true);
     assert.equal(fs.readFileSync(keepFile, 'utf8'), 'keep-me');
     assert.equal(fs.readFileSync(siblingFile, 'utf8'), 'sibling-data');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('SEAM-017 & SEAM-018: router-state.json matches DEFAULT_STATE keys/defaults and sanitizeMergedState migrates legacy fields', () => {
+  const repoState = JSON.parse(fs.readFileSync(REPO_ROUTER_STATE_PATH, 'utf8'));
+  const expectedKeys = Object.keys(DEFAULT_STATE).sort();
+  const actualKeys = Object.keys(repoState).sort();
+  assert.deepEqual(actualKeys, expectedKeys);
+  assert.equal(repoState.subscriptionTier, 'pro');
+  assert.equal(repoState.gpuEnabled, false);
+  assert.equal(repoState.uiLanguage, 'en');
+  assert.deepEqual(repoState.panelBlockOrder, DEFAULT_PANEL_BLOCK_ORDER);
+  assert.deepEqual(repoState.panelCollapsedCards, {});
+
+  const migrated = sanitizeMergedState({
+    domains: { legacy: true },
+    panelTheme: 'amber_hive',
+    panelFullTab: 'core',
+    panelViewMode: 'legacy_bad',
+    panelUiScale: 115,
+    panelBlockOrder: ['smartProjectBanner', 'telemetrySwarmSpoiler'],
+    panelOpenSpoilers: { deadSpoiler: true, __proto__: true },
+    skillModes: { my_skill: 'off', pinned_skill: 'pinned', __proto__: 'off' },
+  });
+  assert.equal(Object.hasOwn(migrated, 'domains'), false);
+  assert.equal(migrated.panelTheme, 'glass_teal');
+  assert.equal(migrated.panelFullTab, 'settings');
+  assert.equal(migrated.panelViewMode, 'full');
+  assert.equal(migrated.panelUiScale, '115');
+  assert.equal(migrated.panelBlockOrder[0], 'agLiveProgressWrap');
+  assert.equal(migrated.panelBlockOrder.includes('swarmTelemetryCard'), true);
+  assert.deepEqual(migrated.panelOpenSpoilers, {});
+  assert.deepEqual(migrated.skillModes, { my_skill: 'off' });
+});
+
+test('AUD-190 & AUD-193: install recovers corrupt/0-byte state from backup and non-purge uninstall aborts on backup failure', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-aud190-193-'));
+  try {
+    const destRoot = path.join(tmpRoot, 'antigravity-model-router');
+    const first = runInstall({ targetDir: destRoot, silent: true });
+    assert.equal(first.ok, true);
+
+    const destStatePath = path.join(destRoot, 'router-state.json');
+    const customState = {
+      ...JSON.parse(fs.readFileSync(destStatePath, 'utf8')),
+      subscriptionTier: 'ultra',
+      uiLanguage: 'ru',
+      onboardingCompleted: true,
+      hardwareProfiled: true,
+    };
+    fs.writeFileSync(destStatePath, JSON.stringify(customState, null, 2) + '\n', 'utf8');
+    // Seed internal backup and then corrupt dest router-state.json
+    const seedRes = runInstall({ targetDir: destRoot, silent: true });
+    assert.equal(seedRes.ok, true);
+    fs.writeFileSync(destStatePath, '{corrupted-json', 'utf8');
+
+    const recoveredFromInternal = runInstall({ targetDir: destRoot, silent: true });
+    assert.equal(recoveredFromInternal.ok, true);
+    assert.equal(recoveredFromInternal.restoredFromBackup, true);
+    const afterInternal = JSON.parse(fs.readFileSync(destStatePath, 'utf8'));
+    assert.equal(afterInternal.subscriptionTier, 'ultra');
+    assert.equal(afterInternal.uiLanguage, 'ru');
+
+    // Now write external backup, remove internal backup, make router-state.json 0-byte, and verify external backup recovery
+    const extBackup = path.join(tmpRoot, 'antigravity-model-router-state.backup.json');
+    fs.writeFileSync(extBackup, JSON.stringify(customState, null, 2) + '\n', 'utf8');
+    fs.rmSync(path.join(destRoot, '.cache', 'router-state.backup.json'), { force: true });
+    fs.writeFileSync(destStatePath, '', 'utf8');
+
+    const dryRecover = runInstall({ targetDir: destRoot, dryRun: true, silent: true });
+    assert.equal(dryRecover.ok, true);
+    assert.equal(dryRecover.restoredFromBackup, true);
+    const recoveredFromExternal = runInstall({ targetDir: destRoot, silent: true });
+    assert.equal(recoveredFromExternal.ok, true);
+    assert.equal(recoveredFromExternal.restoredFromBackup, true);
+    assert.equal(JSON.parse(fs.readFileSync(destStatePath, 'utf8')).subscriptionTier, 'ultra');
+
+    // AUD-193: Make externalBackup an existing directory so writing backup fails -> non-purge uninstall MUST abort without deleting destRoot
+    fs.rmSync(extBackup, { recursive: true, force: true });
+    fs.mkdirSync(extBackup, { recursive: true });
+    const abortUninstall = runUninstall({ targetDir: destRoot, purge: false, silent: true });
+    assert.equal(abortUninstall.ok, false);
+    assert.equal(abortUninstall.removed, false);
+    assert.equal(fs.existsSync(destStatePath), true, 'Aborting uninstall must preserve router-state.json');
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

@@ -743,6 +743,9 @@
       '-2ч': '-2h',
       '-1ч': '-1h',
       'Сейчас': 'Now',
+      '0 ход.': '0 turns',
+      'всего: 0': 'total: 0',
+      'Временные паузы моделей после 429': 'Model cooldowns active after 429',
       'Ожидание первого хода': 'Waiting for first turn',
       'Страховка: Hydrogen': 'Failover: Hydrogen',
       'Темп квоты спокойный — можно работать в обычном режиме.': 'Quota pace is calm — you can work normally.',
@@ -1424,6 +1427,10 @@
     }
 
     let _lastAppliedUiLang = '';
+    let _uiLangReqSeq = 0;
+    let _lastConfirmedUiLangSeq = 0;
+    let _uiLangInFlightCount = 0;
+    let _uiLangConfirmedBaseline = '';
     const I18N_DYNAMIC_NODE_IDS = new Set([
       'ramUnitStateBadge',
       'gpuUnitStateBadge',
@@ -1579,6 +1586,21 @@
       if (!alreadyApplied && document.body) {
         walkAndTranslateDom(document.body, valid);
       }
+      try {
+        const defaultPairs = [
+          ['roiQuotaValueLabel', '0 ход.', '0 turns'],
+          ['u3TopReserveInline', 'всего: 0', 'total: 0'],
+          ['roiQuotaAdviceText', 'Временные паузы моделей после 429', 'Model cooldowns active after 429'],
+        ];
+        for (let i = 0; i < defaultPairs.length; i++) {
+          const el = document.getElementById(defaultPairs[i][0]);
+          if (!el) continue;
+          const curText = String(el.textContent || '').trim();
+          if (curText === defaultPairs[i][1] || curText === defaultPairs[i][2]) {
+            el.textContent = valid === 'en' ? defaultPairs[i][2] : defaultPairs[i][1];
+          }
+        }
+      } catch {}
       if (!alreadyApplied && !skipChangelog && typeof invalidateChangelogForLanguage === 'function') {
         invalidateChangelogForLanguage(valid);
       }
@@ -1672,6 +1694,11 @@
     async function setUiLanguage(lang) {
       const valid = normalizeUiLanguage(lang);
       const prevLang = normalizeUiLanguage((typeof currentState === 'object' && currentState && currentState.uiLanguage) || currentUiLanguage);
+      const reqSeq = ++_uiLangReqSeq;
+      if (_uiLangInFlightCount === 0) {
+        _uiLangConfirmedBaseline = prevLang;
+      }
+      _uiLangInFlightCount += 1;
       const savePromise = typeof updateState === 'function'
         ? updateState({ uiLanguage: valid }, { skipOptimistic: true })
         : Promise.resolve(true);
@@ -1679,9 +1706,23 @@
       if (typeof flashStatus === 'function') {
         flashStatus(valid === 'ru' ? 'Язык интерфейса: Русский' : 'Interface language: English');
       }
-      const saved = await savePromise;
+      let saved = false;
+      try {
+        saved = await savePromise;
+      } catch {
+        saved = false;
+      } finally {
+        _uiLangInFlightCount = Math.max(0, _uiLangInFlightCount - 1);
+      }
+      if (saved !== false && reqSeq >= _lastConfirmedUiLangSeq) {
+        _lastConfirmedUiLangSeq = reqSeq;
+        _uiLangConfirmedBaseline = valid;
+      }
+      if (reqSeq !== _uiLangReqSeq) {
+        return saved !== false;
+      }
       if (saved === false) {
-        applyUiLanguageToRenderedPanel(prevLang);
+        applyUiLanguageToRenderedPanel(_uiLangConfirmedBaseline || prevLang);
         return false;
       }
       if (typeof flashStatus === 'function') {

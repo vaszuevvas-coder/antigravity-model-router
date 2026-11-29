@@ -8,7 +8,8 @@ set "JSON_MODE=0"
 set "HELP_MODE=0"
 set "STATUS_MODE=0"
 set "UNINSTALL_MODE=0"
-call :PARSE_ARGS %*
+set _ARGS_RAW=%*
+call :DETECT_FLAGS
 
 set "QUIET_BANNER=0"
 if "%JSON_MODE%"=="1" set "QUIET_BANNER=1"
@@ -71,19 +72,35 @@ if not errorlevel 1 goto :EOF
 winget install --id OpenJS.NodeJS.LTS -e --accept-package-agreements --accept-source-agreements
 goto :EOF
 
-:PARSE_ARGS
-if "%~1"=="" goto :EOF
-if /I "%~1"=="--silent" set "SILENT_MODE=1"
-if /I "%~1"=="/S" set "SILENT_MODE=1"
-if /I "%~1"=="--json" set "JSON_MODE=1"
-if /I "%~1"=="--help" set "HELP_MODE=1"
-if /I "%~1"=="-h" set "HELP_MODE=1"
-if /I "%~1"=="/?" set "HELP_MODE=1"
-if /I "%~1"=="--status" set "STATUS_MODE=1"
-if /I "%~1"=="--uninstall" set "UNINSTALL_MODE=1"
-if /I "%~1"=="/U" set "UNINSTALL_MODE=1"
-shift
-goto :PARSE_ARGS
+:DETECT_FLAGS
+setlocal EnableDelayedExpansion
+set "_S=0"
+set "_J=0"
+set "_H=0"
+set "_ST=0"
+set "_U=0"
+if not defined _ARGS_RAW goto :DETECT_FLAGS_DONE
+set "_BUF= !_ARGS_RAW! "
+set "_BUF=!_BUF:"= !"
+if /I not "!_BUF: --silent =!"=="!_BUF!" set "_S=1"
+if /I not "!_BUF: /S =!"=="!_BUF!" set "_S=1"
+if /I not "!_BUF: --json =!"=="!_BUF!" set "_J=1"
+if /I not "!_BUF: --help =!"=="!_BUF!" set "_H=1"
+if /I not "!_BUF: -h =!"=="!_BUF!" set "_H=1"
+if /I not "!_BUF: /? =!"=="!_BUF!" set "_H=1"
+if /I not "!_BUF: --status =!"=="!_BUF!" set "_ST=1"
+if /I not "!_BUF: --uninstall =!"=="!_BUF!" set "_U=1"
+if /I not "!_BUF: /U =!"=="!_BUF!" set "_U=1"
+:DETECT_FLAGS_DONE
+for /f "tokens=1,2,3,4,5" %%A in ("!_S! !_J! !_H! !_ST! !_U!") do (
+  endlocal
+  set "SILENT_MODE=%%A"
+  set "JSON_MODE=%%B"
+  set "HELP_MODE=%%C"
+  set "STATUS_MODE=%%D"
+  set "UNINSTALL_MODE=%%E"
+)
+goto :EOF
 
 :FIND_NODE
 set "NODE_EXE="
@@ -92,7 +109,7 @@ for /f "delims=" %%P in ('where node.exe 2^>nul') do (
 )
 if defined NODE_EXE goto :EOF
 if defined ProgramFiles call :CHECK_NODE_DIR "%ProgramFiles%\nodejs"
-if not "%ProgramFiles(x86)%"=="" call :CHECK_NODE_DIR "%ProgramFiles(x86)%\nodejs"
+if defined ProgramFiles(x86) call :CHECK_NODE_DIR "%ProgramFiles(x86)%\nodejs"
 if defined LOCALAPPDATA call :CHECK_NODE_DIR "%LOCALAPPDATA%\Programs\nodejs"
 if defined NVM_SYMLINK call :CHECK_NODE_DIR "%NVM_SYMLINK%"
 if defined VOLTA_HOME call :CHECK_NODE_DIR "%VOLTA_HOME%\bin"
@@ -103,8 +120,6 @@ goto :EOF
 :CHECK_NODE_DIR
 if defined NODE_EXE goto :EOF
 if "%~1"=="" goto :EOF
-if exist "%~1\node.exe" (
-  set "NODE_EXE=%~1\node.exe"
-  set "PATH=%~1;%PATH%"
-)
+if not exist "%~1\node.exe" goto :EOF
+set "NODE_EXE=%~1\node.exe"
 goto :EOF
