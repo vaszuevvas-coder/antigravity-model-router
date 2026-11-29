@@ -19,6 +19,14 @@ import {
   stripTtsMarkersForPlainText,
   synthesizeRussianVoiceover,
 } from './edge-tts-v2.mjs';
+import {
+  buildHiggsWeightedWordTimings,
+  isHiggsTtsServerAvailable,
+  prepareHiggsTranscript,
+  resolveHiggsTtsConfig,
+  synthesizeHiggsRussianVoiceover,
+  synthesizeHiggsV3Segment,
+} from './higgs-tts-local.mjs';
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 let cachedWinRegistryKey;
@@ -594,6 +602,26 @@ export async function generateLyriaSoundtrack({
 
 export async function synthesizeStudioRussianVoiceover(segments, outDir, rawOpts = {}) {
   const options = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
+  const fetchImpl = options.fetchImpl || fetch;
+  const higgsCfg = resolveHiggsTtsConfig(options);
+  if (higgsCfg.provider === 'edge') {
+    return synthesizeRussianVoiceover(segments, outDir, options);
+  }
+  const allowLocalHiggs = !options.fetchImpl || options.fetchImpl === fetch || options.enableLocalHiggs === true;
+
+  if (allowLocalHiggs) {
+    const shouldTryHiggs = higgsCfg.provider === 'higgs'
+      || (higgsCfg.provider === 'auto' && await isHiggsTtsServerAvailable({ ...options, fetchImpl }));
+    if (shouldTryHiggs) {
+      try {
+        return await synthesizeHiggsRussianVoiceover(segments, outDir, { ...options, fetchImpl });
+      } catch (err) {
+        if (higgsCfg.provider === 'higgs') throw err;
+        console.warn(`[TTS] Higgs Audio v3 недоступен (${err.message}), откат на Gemini/Edge.`);
+      }
+    }
+  }
+
   const apiKey = resolveGeminiApiKey(options.apiKey);
   if (!apiKey) {
     return synthesizeRussianVoiceover(segments, outDir, options);
@@ -602,7 +630,6 @@ export async function synthesizeStudioRussianVoiceover(segments, outDir, rawOpts
   const segList = Array.isArray(segments) ? segments : [];
   const absOutDir = path.resolve(outDir);
   fs.mkdirSync(absOutDir, { recursive: true });
-  const fetchImpl = options.fetchImpl || fetch;
   const pacingDelayMs = Number.isFinite(Number(options.pacingDelayMs))
     ? Math.max(0, Number(options.pacingDelayMs))
     : (fetchImpl === fetch ? 650 : 0);
@@ -814,15 +841,98 @@ export function alignMonologueWordsToSegments(transcribedWords = [], segmentText
  */
 export async function synthesizeSingleTakeRussianMonologue(segments, outDir, rawOpts = {}) {
   const options = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
+  const fetchImpl = options.fetchImpl || fetch;
+  const segList = (Array.isArray(segments) ? segments : []).filter((s) => s && typeof s === 'object' && s.id);
+  const absOutDir = path.resolve(outDir);
+  fs.mkdirSync(absOutDir, { recursive: true });
+
+  const higgsCfg = resolveHiggsTtsConfig(options);
+  if (higgsCfg.provider === 'edge') {
+    return synthesizeRussianVoiceover(segments, outDir, options);
+  }
+  const allowLocalHiggs = !options.fetchImpl || options.fetchImpl === fetch || options.enableLocalHiggs === true;
+  if (allowLocalHiggs) {
+    const shouldTryHiggs = higgsCfg.provider === 'higgs'
+      || (higgsCfg.provider === 'auto' && await isHiggsTtsServerAvailable({ ...options, fetchImpl }));
+    if (shouldTryHiggs) {
+      try {
+        const normalizedSegments = segList.map((seg) => prepareHiggsTranscript(seg.ttsText || seg.text || ''));
+        const fullTranscript = normalizedSegments.join(' ').replace(/\s+/g, ' ').trim();
+        const monologueStyle = String(options.monologueStyle || options.defaultStyle || 'energetic friendly conversational podcast').trim();
+        const cacheKey = crypto
+          .createHash('sha1')
+          .update(`single-take-higgs-v3|${higgsCfg.model}|${higgsCfg.voice}|${higgsCfg.refAudioPath}|${higgsCfg.refText}|${monologueStyle}|${fullTranscript}`)
+          .digest('hex')
+          .slice(0, 12);
+        const wavPath = path.join(absOutDir, `monologue-higgs-${cacheKey}.wav`);
+        const metaPath = path.join(absOutDir, `monologue-higgs-${cacheKey}.json`);
+
+        if (!options.refreshTts && fs.existsSync(wavPath) && fs.existsSync(metaPath)) {
+          try {
+            const cached = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+            if (Array.isArray(cached) && cached.length === segList.length) {
+              return cached.map((item) => ({ ...item, audioPath: wavPath, cached: true }));
+            }
+          } catch {}
+        }
+
+        const synth = await synthesizeHiggsV3Segment({
+          ...options,
+          text: fullTranscript,
+          style: monologueStyle,
+          outWavPath: wavPath,
+          fetchImpl,
+        });
+
+        const monoWords = buildHiggsWeightedWordTimings(fullTranscript, synth.speechStartMs, synth.speechEndMs);
+        const perSegment = alignMonologueWordsToSegments(
+          monoWords,
+          segList.map((s) => s.ttsText || s.text || ''),
+          {
+            durationMs: Math.round(synth.durationSec * 1000),
+            speechStartMs: synth.speechStartMs,
+            speechEndMs: synth.speechEndMs,
+          }
+        );
+
+        const records = segList.map((seg, i) => {
+          const al = perSegment[i] || { speechStartMs: synth.speechStartMs, speechEndMs: synth.speechEndMs, words: [] };
+          return {
+            id: String(seg.id).trim(),
+            singleTake: true,
+            displayText: seg.displayText || seg.text,
+            ttsText: String(seg.ttsText || seg.text || '').trim(),
+            transcript: normalizedSegments[i],
+            style: monologueStyle,
+            engine: synth.engine,
+            voiceId: higgsCfg.voice,
+            voiceEngine: higgsCfg.refAudioPath ? 'higgs-voice-clone' : 'higgs-local',
+            audioPath: wavPath,
+            durationSec: synth.durationSec,
+            monologueDurationSec: synth.durationSec,
+            monologueSpeechStartMs: synth.speechStartMs,
+            monologueSpeechEndMs: synth.speechEndMs,
+            speechStartMs: al.speechStartMs,
+            speechEndMs: al.speechEndMs,
+            wordTimingSource: 'pcm-weighted-alignment',
+            words: al.words,
+            bytes: synth.bytes,
+          };
+        });
+
+        fs.writeFileSync(metaPath, JSON.stringify(records, null, 2), 'utf8');
+        return records.map((r) => ({ ...r, cached: false }));
+      } catch (err) {
+        if (higgsCfg.provider === 'higgs') throw err;
+        console.warn(`[TTS] Higgs Audio v3 monologue недоступен (${err.message}), откат на Gemini/Edge.`);
+      }
+    }
+  }
+
   const apiKey = resolveGeminiApiKey(options.apiKey);
   if (!apiKey) {
     return synthesizeRussianVoiceover(segments, outDir, options);
   }
-
-  const segList = (Array.isArray(segments) ? segments : []).filter((s) => s && typeof s === 'object' && s.id);
-  const absOutDir = path.resolve(outDir);
-  fs.mkdirSync(absOutDir, { recursive: true });
-  const fetchImpl = options.fetchImpl || fetch;
   const pacingDelayMs = Number.isFinite(Number(options.pacingDelayMs))
     ? Math.max(0, Number(options.pacingDelayMs))
     : (fetchImpl === fetch ? 650 : 0);

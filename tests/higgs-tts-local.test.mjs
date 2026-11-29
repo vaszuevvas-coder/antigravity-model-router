@@ -1,0 +1,257 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  buildHiggsWeightedWordTimings,
+  isHiggsTtsServerAvailable,
+  prepareHiggsTranscript,
+  resolveHiggsTtsConfig,
+  synthesizeHiggsRussianVoiceover,
+  synthesizeHiggsV3Segment,
+} from '../scripts/lib/higgs-tts-local.mjs';
+import {
+  synthesizeSingleTakeRussianMonologue,
+  synthesizeStudioRussianVoiceover,
+} from '../scripts/lib/gemini-media-engine.mjs';
+import { synthesizeAllShowcaseVoices } from '../scripts/showcase-8m-audio.mjs';
+
+function makeTestPcm16Wav(durationSec = 1.6, sampleRate = 24000) {
+  const samples = Math.round(durationSec * sampleRate);
+  const dataBytes = samples * 2;
+  const buf = Buffer.alloc(44 + dataBytes);
+  buf.write('RIFF', 0, 'ascii');
+  buf.writeUInt32LE(36 + dataBytes, 4);
+  buf.write('WAVE', 8, 'ascii');
+  buf.write('fmt ', 12, 'ascii');
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36, 'ascii');
+  buf.writeUInt32LE(dataBytes, 40);
+  const startActive = Math.round(sampleRate * 0.08);
+  const endActive = samples - Math.round(sampleRate * 0.12);
+  for (let i = startActive; i < endActive; i++) {
+    const amp = Math.round(Math.sin((2 * Math.PI * 220 * i) / sampleRate) * 7000);
+    buf.writeInt16LE(amp, 44 + i * 2);
+  }
+  return buf;
+}
+
+test('resolveHiggsTtsConfig normalizes URL, auth key, and provider flags', () => {
+  const defCfg = resolveHiggsTtsConfig({});
+  assert.equal(defCfg.baseUrl, 'http://127.0.0.1:7077');
+  assert.equal(defCfg.speechUrl, 'http://127.0.0.1:7077/v1/audio/speech');
+  assert.equal(defCfg.voiceCloneUrl, 'http://127.0.0.1:7077/v1/higgs/voice-clone');
+  assert.equal(defCfg.model, 'current');
+  assert.equal(defCfg.provider, 'auto');
+
+  const custom = resolveHiggsTtsConfig({
+    higgsUrl: 'http://127.0.0.1:8000/v1/',
+    higgsApiKey: 'test-secret',
+    higgsModel: 'bosonai/higgs-audio-v3-tts-4b',
+    higgsVoice: 'speaker:vasili',
+    provider: 'HIGGS',
+  });
+  assert.equal(custom.baseUrl, 'http://127.0.0.1:8000');
+  assert.equal(custom.speechUrl, 'http://127.0.0.1:8000/v1/audio/speech');
+  assert.equal(custom.apiKey, 'test-secret');
+  assert.equal(custom.voice, 'speaker:vasili');
+  assert.equal(custom.provider, 'higgs');
+});
+
+test('isHiggsTtsServerAvailable checks /health, falls back to /v1/models on 404, and respects provider overrides', async () => {
+  assert.equal(await isHiggsTtsServerAvailable({ provider: 'gemini', fetchImpl: async () => new Response('ok', { status: 200 }) }), false);
+  assert.equal(await isHiggsTtsServerAvailable({ provider: 'edge', fetchImpl: async () => new Response('ok', { status: 200 }) }), false);
+
+  const okHealth = await isHiggsTtsServerAvailable({
+    fetchImpl: async (url) => {
+      assert.ok(String(url).endsWith('/health'));
+      return new Response(JSON.stringify({ status: 'ok' }), { status: 200 });
+    },
+  });
+  assert.equal(okHealth, true);
+
+  let seenAuth = '';
+  const fallbackModels = await isHiggsTtsServerAvailable({
+    higgsApiKey: 'abc-123',
+    fetchImpl: async (url, init = {}) => {
+      if (String(url).endsWith('/health')) return new Response('not found', { status: 404 });
+      if (String(url).endsWith('/v1/models')) {
+        seenAuth = init.headers?.Authorization || '';
+        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      }
+      return new Response('err', { status: 500 });
+    },
+  });
+  assert.equal(fallbackModels, true);
+  assert.equal(seenAuth, 'Bearer abc-123');
+
+  const down = await isHiggsTtsServerAvailable({
+    fetchImpl: async () => {
+      throw new Error('ECONNREFUSED');
+    },
+  });
+  assert.equal(down, false);
+});
+
+test('prepareHiggsTranscript preserves <|category:tag|> control tags and buildHiggsWeightedWordTimings strips them cleanly', () => {
+  const raw = '<|emotion:contemplation|><|sfx:sigh|> Ах, <breath> смотри, сколько памяти экономит модель!';
+  const prepared = prepareHiggsTranscript(raw);
+  assert.match(prepared, /^<\|emotion:contemplation\|><\|sfx:sigh\|>Ах,/);
+  assert.match(prepared, /<\|prosody:pause\|>/);
+
+  const words = buildHiggsWeightedWordTimings(prepared, 100, 3100);
+  assert.ok(words.length >= 6);
+  for (const w of words) {
+    assert.doesNotMatch(w.text, /<\|/);
+    assert.doesNotMatch(w.text, /\|>/);
+  }
+});
+
+test('synthesizeHiggsV3Segment handles plain TTS, Bearer auth, voice-clone, and SGLang 404 fallback', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'higgs-seg-'));
+  const wavBytes = makeTestPcm16Wav(1.4);
+  try {
+    let seenUrl = '';
+    let seenAuth = '';
+    let seenBody = null;
+    const res1 = await synthesizeHiggsV3Segment({
+      text: '<|emotion:enthusiasm|>Привет, это тест!',
+      outWavPath: path.join(tmpDir, 'plain.wav'),
+      higgsApiKey: 'studio-key-1',
+      higgsVoice: 'speaker:host',
+      fetchImpl: async (url, init = {}) => {
+        seenUrl = String(url);
+        seenAuth = init.headers?.Authorization || '';
+        seenBody = JSON.parse(init.body);
+        return new Response(wavBytes, { status: 200 });
+      },
+    });
+    assert.equal(seenUrl, 'http://127.0.0.1:7077/v1/audio/speech');
+    assert.equal(seenAuth, 'Bearer studio-key-1');
+    assert.equal(seenBody.voice, 'speaker:host');
+    assert.equal(seenBody.response_format, 'wav');
+    assert.equal(res1.engine, 'higgs-audio-v3');
+    assert.ok(res1.durationSec > 1.2 && res1.speechEndMs > res1.speechStartMs);
+
+    const calls = [];
+    await synthesizeHiggsV3Segment({
+      text: 'Клон голоса через SGLang fallback',
+      outWavPath: path.join(tmpDir, 'clone.wav'),
+      refAudioPath: 'C:\\voices\\ref.wav',
+      refText: 'Образец голоса',
+      fetchImpl: async (url, init = {}) => {
+        calls.push({ url: String(url), body: JSON.parse(init.body) });
+        if (String(url).endsWith('/v1/higgs/voice-clone')) {
+          return new Response('no studio route', { status: 404 });
+        }
+        return new Response(wavBytes, { status: 200 });
+      },
+    });
+    assert.equal(calls.length, 2);
+    assert.ok(calls[0].url.endsWith('/v1/higgs/voice-clone'));
+    assert.equal(calls[0].body.reference_audio_path, 'C:\\voices\\ref.wav');
+    assert.ok(calls[1].url.endsWith('/v1/audio/speech'));
+    assert.equal(calls[1].body.references[0].audio_path, 'C:\\voices\\ref.wav');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('synthesizeHiggsRussianVoiceover caches segments on disk and rejects traversal segment IDs', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'higgs-cache-'));
+  const wavBytes = makeTestPcm16Wav(1.2);
+  try {
+    let networkCalls = 0;
+    const mockFetch = async () => {
+      networkCalls++;
+      return new Response(wavBytes, { status: 200 });
+    };
+    const segs = [
+      { id: 's1', ttsText: '<|sfx:sigh|>Ах, первый сегмент.', displayText: 'Ах, первый сегмент.' },
+      { id: 's2', ttsText: 'Второй сегмент с проверкой кэша.', displayText: 'Второй сегмент.' },
+    ];
+
+    const first = await synthesizeHiggsRussianVoiceover(segs, tmpDir, { fetchImpl: mockFetch });
+    assert.equal(networkCalls, 2);
+    assert.equal(first.every((r) => r.cached === false && r.engine === 'higgs-audio-v3'), true);
+
+    const second = await synthesizeHiggsRussianVoiceover(segs, tmpDir, { fetchImpl: mockFetch });
+    assert.equal(networkCalls, 2, 'Second call must hit disk cache');
+    assert.equal(second.every((r) => r.cached === true), true);
+
+    await assert.rejects(
+      synthesizeHiggsRussianVoiceover([{ id: '../evil', ttsText: 'bad' }], tmpDir, { fetchImpl: mockFetch }),
+      /Invalid voiceover segment id/
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('gemini-media-engine and showcase-8m-audio route to local Higgs Audio v3 and gracefully fall back when down', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'higgs-routing-'));
+  const wavBytes = makeTestPcm16Wav(2.4);
+  try {
+    let speechHits = 0;
+    const mockHiggsFetch = async (url) => {
+      if (String(url).endsWith('/health')) return new Response('{"status":"ok"}', { status: 200 });
+      if (String(url).endsWith('/v1/audio/speech')) {
+        speechHits++;
+        return new Response(wavBytes, { status: 200 });
+      }
+      return new Response('not found', { status: 404 });
+    };
+
+    const segs = [
+      { id: 'hook', ttsText: '<|sfx:sigh|>Устал от лимитов облачного синтеза?' },
+      { id: 'proof', ttsText: 'Локальный движок озвучит весь ролик без квот.' },
+    ];
+
+    const studio = await synthesizeStudioRussianVoiceover(segs, path.join(tmpDir, 'studio'), {
+      apiKey: null,
+      enableLocalHiggs: true,
+      fetchImpl: mockHiggsFetch,
+    });
+    assert.equal(studio.length, 2);
+    assert.equal(studio[0].engine, 'higgs-audio-v3');
+
+    const mono = await synthesizeSingleTakeRussianMonologue(segs, path.join(tmpDir, 'mono'), {
+      apiKey: null,
+      enableLocalHiggs: true,
+      fetchImpl: mockHiggsFetch,
+    });
+    assert.equal(mono.length, 2);
+    assert.equal(mono.every((m) => m.singleTake === true && m.engine === 'higgs-audio-v3'), true);
+    assert.ok(mono[0].words.length >= 1 && mono[1].words.length >= 1);
+
+    const showcase = await synthesizeAllShowcaseVoices(path.join(tmpDir, 'showcase'), {
+      apiKey: null,
+      enableLocalHiggs: true,
+      fetchImpl: mockHiggsFetch,
+      scenes: segs,
+    });
+    assert.equal(showcase.engine, 'higgs-audio-v3');
+    assert.equal(showcase.segments.length, 2);
+    assert.equal(speechHits, 5);
+
+    // Explicit provider: "higgs" must throw if server returns 500 instead of silently falling back
+    await assert.rejects(
+      synthesizeAllShowcaseVoices(path.join(tmpDir, 'strict'), {
+        provider: 'higgs',
+        enableLocalHiggs: true,
+        scenes: segs,
+        fetchImpl: async () => new Response('boom', { status: 500 }),
+      }),
+      /Higgs TTS request failed \(500\)/
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
