@@ -12,6 +12,7 @@ import {
 } from './model-profile.mjs';
 import { expandRuQueryToEnTerms } from './ru-en-lexicon.mjs';
 import { normalizeLang, resolveStateLanguage } from './i18n.mjs';
+import { evaluateSemanticTriagePolicy, formatSemanticTriageHint } from './semantic-triage.mjs';
 
 function asObj(val) {
   return val && typeof val === 'object' ? val : {};
@@ -1039,11 +1040,23 @@ export function computeTask3DMatrix(rawOpts = {}) {
     hasExplicitArchitectKeyword = false,
     isMultiFileScope = false,
     fragilityDepthBoost = 0,
+    semanticTriage = null,
   } = asObj(rawOpts);
   const safeSignals = asObj(signals);
   const safeSubHits = Math.max(0, Number(subsystemHits) || 0);
   const safeBoost = Math.max(0, Number(fragilityDepthBoost) || 0);
-  if (safeSignals.isReadOnlyQuestion && !safeSignals.isModalAnalyticalQuestion && !hasExplicitArchitectKeyword) {
+  const semPolicy = evaluateSemanticTriagePolicy(semanticTriage);
+  const semReadOnlyProtect = Boolean(
+    !safeSignals.isReadOnlyQuestion &&
+      semPolicy.protectReadOnly &&
+      !safeSignals.hasMutationVerb &&
+      !safeSignals.isApprovalFollowUp &&
+      !hasExplicitArchitectKeyword
+  );
+  if (
+    (safeSignals.isReadOnlyQuestion && !safeSignals.isModalAnalyticalQuestion && !hasExplicitArchitectKeyword) ||
+    semReadOnlyProtect
+  ) {
     return {
       breadth: 'narrow',
       depth: 'routine',
@@ -1061,6 +1074,16 @@ export function computeTask3DMatrix(rawOpts = {}) {
       grade: safeSubHits >= 2 ? 'M' : 'S',
       phase: 'standard',
       isDeepAuditOrArch: false,
+      semanticTriageApplied: semReadOnlyProtect
+        ? {
+            applied: true,
+            predictedClass: semPolicy.predictedClass,
+            confidence: semPolicy.confidence,
+            source: semPolicy.source,
+            model: semPolicy.model,
+            reason: 'read_only',
+          }
+        : null,
     };
   }
 
@@ -1155,6 +1178,33 @@ export function computeTask3DMatrix(rawOpts = {}) {
     depthRank = Math.min(2, depthRank + safeBoost);
   }
 
+  // Безопасное усиление от Hybrid Semantic Triage (k-NN + warm 9B):
+  // поднимает глубину для сленговых/описательных сложных багов и редизайнов без ключевых слов,
+  // но НИКОГДА не понижает уже найденные детерминированные сигналы.
+  let semanticTriageApplied = null;
+  let semanticXlHighBlast = false;
+  if (semPolicy.upgradeToDeep && !isSingleEditor && !isReleaseOrDocRoutine) {
+    const prevDepth = depthRank;
+    const prevBreadth = breadth;
+    if (depthRank < 2) {
+      depthRank = 2;
+    }
+    if (semPolicy.upgradeToXlHighBlast && (breadth === 'wide' || (filesCount >= 2 && breadth === 'moderate'))) {
+      breadth = 'wide';
+      semanticXlHighBlast = true;
+    }
+    if (depthRank > prevDepth || breadth !== prevBreadth || semanticXlHighBlast) {
+      semanticTriageApplied = {
+        applied: true,
+        predictedClass: semPolicy.predictedClass,
+        confidence: semPolicy.confidence,
+        source: semPolicy.source,
+        model: semPolicy.model,
+        reason: semanticXlHighBlast ? 'deep_arch+xl' : 'deep_arch',
+      };
+    }
+  }
+
   const depth = depthRank >= 2 ? 'deep_arch' : (depthRank === 1 ? 'integrated' : 'routine');
   const matrixId = `${breadth}_${depth === 'deep_arch' ? 'deep' : depth}`;
 
@@ -1165,7 +1215,7 @@ export function computeTask3DMatrix(rawOpts = {}) {
     !isSingleEditor &&
       !isReleaseOrDocRoutine &&
       !isLocaleOrSortRoutine &&
-      (reverseDeps >= 4 || safeBoost > 0 || hasHighBlastSignal)
+      (reverseDeps >= 4 || safeBoost > 0 || hasHighBlastSignal || semanticXlHighBlast)
   );
 
   const hasDiagnosticOrForkSignal =
@@ -1248,6 +1298,7 @@ export function computeTask3DMatrix(rawOpts = {}) {
     grade,
     phase,
     isDeepAuditOrArch,
+    semanticTriageApplied,
   };
 }
 
@@ -1256,9 +1307,10 @@ export function computeTask3DMatrix(rawOpts = {}) {
  * so hook-runner can pass accurate grade and routine/editor flags into Bayesian routing.
  * @param {string} [userPrompt='']
  * @param {object|null} [precomputedScope=null]
+ * @param {object} [rawOpts={}]
  * @returns {{ prelimGrade: string, isRoutineOrEditor: boolean, isReadOnlyQuestion: boolean }}
  */
-export function classifyPreliminaryRoutingFlags(userPrompt = '', precomputedScope = null) {
+export function classifyPreliminaryRoutingFlags(userPrompt = '', precomputedScope = null, rawOpts = {}) {
   const promptText = typeof userPrompt === 'string' ? userPrompt.trim() : '';
   if (!promptText) {
     return { prelimGrade: 'M', isRoutineOrEditor: false, isReadOnlyQuestion: false };
@@ -1285,6 +1337,7 @@ export function classifyPreliminaryRoutingFlags(userPrompt = '', precomputedScop
     hasExplicitArchitectKeyword,
     isMultiFileScope,
     fragilityDepthBoost: 0,
+    semanticTriage: rawOpts?.semanticTriage || null,
   });
   const isRelease =
     !DEEP_COGNITIVE_SIGNAL_RE.test(cleanIntentText) &&
@@ -1296,7 +1349,10 @@ export function classifyPreliminaryRoutingFlags(userPrompt = '', precomputedScop
       prelimMatrix.grade === 'S' ||
         (prelimMatrix.depth === 'routine' && (isEditor || isRelease || prelimMatrix.breadth === 'narrow'))
     ),
-    isReadOnlyQuestion: Boolean(signals.isReadOnlyQuestion && !signals.isModalAnalyticalQuestion),
+    isReadOnlyQuestion: Boolean(
+      (signals.isReadOnlyQuestion && !signals.isModalAnalyticalQuestion) ||
+        prelimMatrix.matrixId === 'read_only'
+    ),
   };
 }
 
@@ -1584,6 +1640,7 @@ export function estimateTaskGradeAndThinkingBudget(userPrompt = '', rawState = {
     hasExplicitArchitectKeyword,
     isMultiFileScope,
     fragilityDepthBoost: Number(context.fragilityDepthBoost || 0),
+    semanticTriage: context.semanticTriage || null,
   });
 
   if (signals.isPlanReview) {
@@ -1743,7 +1800,9 @@ export function estimateTaskGradeAndThinkingBudget(userPrompt = '', rawState = {
     ? 'NEVER write bare Hydrogen/Neon or bare Orchestrator (Neon) without depth; NEVER recommend Carbon on Pro'
     : 'NEVER write bare Hydrogen/Neon/Carbon or bare Orchestrator (Neon/Carbon) without depth';
   const replyLangCode = isEnUi ? 'EN' : 'RU';
-  if (signals.isReadOnlyQuestion) {
+  const effectiveReadOnly = Boolean(signals.isReadOnlyQuestion || matrix3D?.matrixId === 'read_only');
+  const semanticTriageLine = formatSemanticTriageHint(matrix3D?.semanticTriageApplied);
+  if (effectiveReadOnly) {
     if (signals.isModalAnalyticalQuestion) {
       const lines = [
         `💬 [Read-Only / Modal Triage: ${label3D} (${matrix3D.tensorId} -> pre-read ~${grade})${selectorSnapshot ? ` | ${selectorSnapshot}` : ''} | ${subTag} | Optimal: ${recModel}]`,
@@ -1761,7 +1820,10 @@ export function estimateTaskGradeAndThinkingBudget(userPrompt = '', rawState = {
       budgetHint = lines.join('\n');
     } else {
       const baseReadOnly = `💬 [Read-Only] (${subTag} | Optimal: ${recModel}) Reply directly in ${replyLangCode} without ask_question. If your answer proposes code changes or implementation, MUST end with preliminary scope (S/M/L/XL), affected files, and recommended model with explicit thinking/planner depth (${recModel}; ${noBareRuleEn}).`;
-      budgetHint = (grillSignal.mode === 'explicit' && grillDirective) ? `${baseReadOnly}\n${grillDirective}` : baseReadOnly;
+      const roLines = [baseReadOnly];
+      if (semanticTriageLine) roLines.push(semanticTriageLine);
+      if (grillSignal.mode === 'explicit' && grillDirective) roLines.push(grillDirective);
+      budgetHint = roLines.join('\n');
     }
   } else {
     const strategyTag =
@@ -1776,6 +1838,9 @@ export function estimateTaskGradeAndThinkingBudget(userPrompt = '', rawState = {
       `🧭 [3D Triage: ${label3D} (${matrix3D.tensorId} -> pre-read ~${grade})${selectorSnapshot ? ` | ${selectorSnapshot}` : ''} | ${subTag} | Optimal: ${recModel}${modeNote}]`,
       buildAdaptiveReasoningDirective(matrix3D, modelProfile),
     ];
+    if (semanticTriageLine) {
+      lines.push(semanticTriageLine);
+    }
     if (autoSpecDirective) {
       lines.push(autoSpecDirective);
     }
@@ -1846,10 +1911,11 @@ export function estimateTaskGradeAndThinkingBudget(userPrompt = '', rawState = {
     grillMe: grillSignal,
     autoSpecMode,
     autoSpecOutput,
-    isReadOnlyQuestion: Boolean(signals.isReadOnlyQuestion),
+    isReadOnlyQuestion: effectiveReadOnly,
     isModalAnalyticalQuestion: Boolean(signals.isModalAnalyticalQuestion),
     isApprovalFollowUp: false,
     modelSwitchSplitTurn,
+    semanticTriageApplied: matrix3D?.semanticTriageApplied || null,
   };
 }
 

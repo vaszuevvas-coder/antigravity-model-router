@@ -307,6 +307,7 @@ let securityGuard = null;
 let modelProfileMod = null;
 let swarmController = null;
 let localGpuMod = null;
+let semanticTriageMod = null;
 let obsMasker = null;
 let taskProgress = null;
 let knowledgeHubMod = null;
@@ -333,6 +334,7 @@ const DEP_LOADERS = {
   modelProfileMod: () => import('./model-profile.mjs').then((m) => { modelProfileMod = m; return m; }),
   swarmController: () => import('./swarm-controller.mjs').then((m) => { swarmController = m; return m; }),
   localGpuMod: () => import('./local-gpu-engine.mjs').then((m) => { localGpuMod = m; return m; }),
+  semanticTriage: () => import('./semantic-triage.mjs').then((m) => { semanticTriageMod = m; return m; }),
   obsMasker: () => import('./obs-masker.mjs').then((m) => { obsMasker = m; return m; }),
   taskProgress: () => import('./task-progress.mjs').then((m) => { taskProgress = m; return m; }),
   knowledgeHub: () => import('./sqlite-knowledge-hub.mjs').then((m) => { knowledgeHubMod = m; return m; }),
@@ -1265,10 +1267,32 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
       } catch {}
     }
 
+    let semanticTriage = null;
+    if (
+      Boolean(baseState.gpuEnabled) &&
+      baseState.gpuSemanticSearch !== false &&
+      userInput.trim().length >= 10 &&
+      !isBoardWakeup &&
+      !/^(?:\[plan review(?:\s+due)?\]|A\d+\s*:)/i.test(userInput.trim())
+    ) {
+      try {
+        const [semMod] = await loadDepsByNames(['semanticTriage']);
+        if (typeof semMod?.peekWarmSemanticTriage === 'function') {
+          semanticTriage = await semMod.peekWarmSemanticTriage(userInput, {
+            cfgOverride: baseState,
+            embedTimeoutMs: 160,
+            llmTimeoutMs: 450,
+            allowGreyZoneLlm: true,
+            requireWarmLlm: true,
+          });
+        }
+      } catch {}
+    }
+
     let fragilityDepthBoost = 0;
     const prelimRouting =
       typeof toolPruner?.classifyPreliminaryRoutingFlags === 'function'
-        ? toolPruner.classifyPreliminaryRoutingFlags(userInput, preScope)
+        ? toolPruner.classifyPreliminaryRoutingFlags(userInput, preScope, { semanticTriage })
         : {
             prelimGrade: 'M',
             isRoutineOrEditor: false,
@@ -1312,6 +1336,7 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
           repoMapper,
           modelProfile: activeModelProfile,
           semanticFiles,
+          semanticTriage,
           fragilityDepthBoost,
           precomputedScope: preScope,
           prevTurnGrade: cachedPrev?.grade || null,
