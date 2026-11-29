@@ -713,10 +713,18 @@ function buildDomProbeExpression() {
     };
     const rootEl = document.getElementById('root') || document.body;
     const rootRect = rootEl ? rootEl.getBoundingClientRect() : { width: window.innerWidth, height: window.innerHeight };
+    const isTreeVisible = (node) => {
+      let cur = node;
+      while (cur && cur.nodeType === 1) {
+        const s = getComputedStyle(cur);
+        if (s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity || '1') <= 0.02) return false;
+        cur = cur.parentElement;
+      }
+      return true;
+    };
     const canvases = Array.from(document.querySelectorAll('canvas')).map((c, idx) => {
       const r = c.getBoundingClientRect();
-      const cs = getComputedStyle(c);
-      const visible = cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity || '1') > 0.02;
+      const visible = isTreeVisible(c);
       let isBlank = false;
       let uniqueColorCount = null;
       let variance = null;

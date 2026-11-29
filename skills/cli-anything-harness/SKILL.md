@@ -15,7 +15,12 @@ node "<skill_dir>/scripts/scaffold-cli-harness.mjs" --probe "<app_or_repo_dir>" 
 
 # Validate a generated CLI harness against the agent-native contract (--json, exit codes, help, tests)
 node "<skill_dir>/scripts/scaffold-cli-harness.mjs" --validate "<harness_dir>" --json
+
+# Soft-probe media render binaries (blender/manim/ffmpeg/latex) or inspect Blender/Manim/ComfyUI specs
+node "<skill_dir>/scripts/scaffold-cli-harness.mjs" --probe-media --json
+node "<skill_dir>/scripts/scaffold-cli-harness.mjs" --media-profile comfyui --json
 ```
+Consult [references/media-render-harnesses.md](references/media-render-harnesses.md) for Blender/Manim alpha pipes and ComfyUI 16 GB VRAM Ollama preemption.
 
 ## 2. Scoped CLI-Hub Discovery (`preflight` Before Install)
 When automating established desktop apps (Blender, GIMP, OBS, LibreOffice, Krita, Godot, Shotcut, Zotero), check published harnesses before writing a new one:

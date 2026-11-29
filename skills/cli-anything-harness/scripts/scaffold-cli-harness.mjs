@@ -4,9 +4,11 @@
  * @description Zero-dependency prober and contract validator for agent-native CLI harnesses (CLI-Anything protocol).
  */
 
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { preemptBackgroundGpuWork } from '../../../core/gpu/gpu-shared-state.mjs';
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', '.venv', 'venv', '__pycache__', 'target', '.cache']);
 
@@ -184,6 +186,301 @@ export function validateCliHarness(harnessDir = process.cwd()) {
   };
 }
 
+export const MEDIA_RENDER_HARNESS_PROFILES = Object.freeze({
+  blender: Object.freeze({
+    id: 'blender',
+    binary: 'blender',
+    defaultArgs: Object.freeze(['-b', '{sceneBlend}', '--python-exit-code', '1', '-P', '{renderScript}', '--', '--out', '{outPattern}', '--camera-json', '{cameraJson}']),
+    outputFormats: Object.freeze(['png_rgba_sequence', 'webm_vp9_alpha', 'json_camera_matrix']),
+    fallbackTier1: 'webgl-shader-stage (Three.js / WebGL2 deterministic uTime)',
+    vramRequirements: { minVramGb: 4, recommendedVramGb: 8, supportsCpuFallback: true },
+    windowsNotes: 'Invoke via execFileSync("blender", args, { windowsHide: true }) with shell: false; enable scene.render.film_transparent = True and convert RGBA PNGs via libvpx-vp9 -pix_fmt yuva420p -auto-alt-ref 0.',
+    jsonContractCommands: Object.freeze(['probe --json', 'render --scene <file.blend> --out <dir> --json', 'camera-export --json']),
+  }),
+  manim: Object.freeze({
+    id: 'manim',
+    binary: 'manim',
+    defaultArgs: Object.freeze(['render', '-qh', '--transparent', '--format=webm', '{scriptPath}', '{sceneName}']),
+    outputFormats: Object.freeze(['webm_vp9_alpha', 'png_rgba_sequence', 'mov_prores_4444']),
+    fallbackTier1: 'editorial-doc-map (inline SVG + DrawSVG + deterministic GSAP math labels)',
+    vramRequirements: { minVramGb: 0, recommendedVramGb: 2, supportsCpuFallback: true },
+    windowsNotes: 'MathTex/Tex requires MiKTeX or TeX Live on PATH on Windows; prefer Pango Text()/MarkupText() or SVG fallback if latex is absent.',
+    jsonContractCommands: Object.freeze(['probe --json', 'render --script <scene.py> --scene <Name> --transparent --json']),
+  }),
+  comfyui: Object.freeze({
+    id: 'comfyui',
+    binary: 'comfyui-api',
+    defaultArgs: Object.freeze(['POST http://127.0.0.1:8188/prompt', 'WS ws://127.0.0.1:8188/ws']),
+    outputFormats: Object.freeze(['mp4_h264_720p', 'png_matte_pair', 'webm_vp9_alpha']),
+    fallbackTier1: 'hybrid-broll-overlay (procedural canvas/shader backdrop + crisp vector HUD)',
+    vramRequirements: { minVramGb: 12, recommendedVramGb: 16, maxSafeHeightOn16Gb: 720, ollamaPreemptionRequired: true },
+    windowsNotes: '16 GB VRAM hosts MUST unload Ollama (preemptBackgroundGpuWork + keep_alive: 0) before LTX-2.x/Wan 2.1 FP8; LTX frames MUST satisfy (N * 8) + 1.',
+    jsonContractCommands: Object.freeze(['preflight --vram 16 --frames 49 --json', 'queue --workflow <workflow.json> --preempt-ollama --json']),
+  }),
+});
+
+/**
+ * Builds shell-free FFmpeg arguments to merge RGB + luminance Matte into Windows Chromium-compatible WebM VP9 Alpha.
+ */
+export function buildFfmpegAlphaMergeArgs({
+  rgbInput = 'rgb.mp4',
+  matteInput = 'matte.mp4',
+  outputPath = 'overlay-alpha.webm',
+  fps = 30,
+  width = 1920,
+  height = 1080,
+  crf = 18,
+} = {}) {
+  const safeW = Math.max(64, Math.round(Number(width) || 1920));
+  const safeH = Math.max(64, Math.round(Number(height) || 1080));
+  const safeFps = Math.max(12, Math.min(120, Math.round(Number(fps) || 30)));
+  const safeCrf = Math.max(4, Math.min(40, Math.round(Number(crf) || 18)));
+  const norm = `scale=${safeW}:${safeH}:force_original_aspect_ratio=increase,crop=${safeW}:${safeH},fps=${safeFps},setsar=1`;
+  const filterComplex = `[0:v]${norm},format=rgba[c];[1:v]${norm},format=gray[m];[c][m]alphamerge,format=yuva420p[v]`;
+
+  return [
+    '-y',
+    '-i', String(rgbInput || 'rgb.mp4'),
+    '-i', String(matteInput || 'matte.mp4'),
+    '-filter_complex', filterComplex,
+    '-map', '[v]',
+    '-c:v', 'libvpx-vp9',
+    '-pix_fmt', 'yuva420p',
+    '-auto-alt-ref', '0',
+    '-b:v', '0',
+    '-crf', String(safeCrf),
+    String(outputPath || 'overlay-alpha.webm'),
+  ];
+}
+
+/**
+ * Builds shell-free FFmpeg arguments that pre-normalize every stream (scale/crop/fps/setsar=1) before chaining xfade.
+ */
+export function buildFfmpegXfadeNormalizeArgs({
+  inputs = ['clip1.mp4', 'clip2.mp4'],
+  outputPath = 'merged.mp4',
+  transition = 'fade',
+  transitionDurationSec = 0.4,
+  clipDurationsSec = [],
+  width = 1920,
+  height = 1080,
+  fps = 30,
+} = {}) {
+  const list = Array.isArray(inputs) && inputs.length > 0 ? inputs.map(String) : ['clip1.mp4'];
+  const safeW = Math.max(64, Math.round(Number(width) || 1920));
+  const safeH = Math.max(64, Math.round(Number(height) || 1080));
+  const safeFps = Math.max(12, Math.min(120, Math.round(Number(fps) || 30)));
+  const transDur = Math.max(0.05, Number(transitionDurationSec) || 0.4);
+  const safeTrans = String(transition || 'fade').replace(/[^a-z0-9_]/gi, '') || 'fade';
+
+  const args = ['-y'];
+  for (const inp of list) {
+    args.push('-i', inp);
+  }
+
+  const filterParts = list.map(
+    (_, idx) => `[${idx}:v]scale=${safeW}:${safeH}:force_original_aspect_ratio=increase,crop=${safeW}:${safeH},fps=${safeFps},setsar=1,format=yuv420p[v${idx}]`
+  );
+
+  let outLabel = '[v0]';
+  if (list.length > 1) {
+    let timelineSec = Number(clipDurationsSec?.[0]) || 4.0;
+    for (let i = 1; i < list.length; i++) {
+      const prevDur = Number(clipDurationsSec?.[i]) || 4.0;
+      const offsetSec = Math.max(0, Number((timelineSec - transDur).toFixed(3)));
+      const nextLabel = i === list.length - 1 ? '[vout]' : `[vx${i}]`;
+      filterParts.push(`${outLabel}[v${i}]xfade=transition=${safeTrans}:duration=${transDur}:offset=${offsetSec}${nextLabel}`);
+      outLabel = nextLabel;
+      timelineSec += Math.max(0.2, prevDur - transDur);
+    }
+  } else {
+    outLabel = '[v0]';
+  }
+
+  args.push('-filter_complex', filterParts.join(';'), '-map', outLabel, '-pix_fmt', 'yuv420p', String(outputPath || 'merged.mp4'));
+  return args;
+}
+
+/**
+ * Validates ComfyUI LTX-2.x / Wan 2.1 video diffusion plans against 16 GB VRAM limits,
+ * (N * 8) + 1 frame rules, and optional Ollama VRAM preemption via core/gpu/gpu-shared-state.mjs.
+ */
+export function validateComfyUiVramPlan({
+  vramGb = 16,
+  frames = 49,
+  width = 1280,
+  height = 720,
+  ollamaActive = false,
+  preemptOllama = false,
+} = {}) {
+  const safeVram = Math.max(0, Number(vramGb) || 0);
+  const safeFrames = Math.max(1, Math.round(Number(frames) || 49));
+  const safeWidth = Math.max(64, Math.round(Number(width) || 1280));
+  const safeHeight = Math.max(64, Math.round(Number(height) || 720));
+
+  const errors = [];
+  const warnings = [];
+  const validLtxModulus = safeFrames >= 9 && (safeFrames - 1) % 8 === 0;
+  const nearestValidFrames = safeFrames < 9 ? 9 : Math.max(9, Math.round((safeFrames - 1) / 8) * 8 + 1);
+  if (!validLtxModulus) {
+    errors.push({
+      code: 'ltx_invalid_frame_modulus',
+      frames: safeFrames,
+      nearestValidFrames,
+      message: `LTX-2.x frame count ${safeFrames} must satisfy (N * 8) + 1 (nearest valid: ${nearestValidFrames}).`,
+    });
+  }
+
+  if (safeVram < 12) {
+    errors.push({
+      code: 'insufficient_vram',
+      vramGb: safeVram,
+      message: `ComfyUI FP8 video diffusion requires >= 12 GB VRAM (detected ${safeVram} GB); fall back to Tier 1.`,
+    });
+  } else if (safeVram <= 16 && (safeHeight > 720 || safeWidth > 1280)) {
+    warnings.push({
+      code: 'resolution_oom_risk_16gb',
+      width: safeWidth,
+      height: safeHeight,
+      message: `${safeWidth}x${safeHeight} exceeds safe 720p ceiling on 16 GB VRAM; enable VAE tiling or downscale to 1280x720.`,
+    });
+  }
+
+  let preemption = null;
+  if (ollamaActive) {
+    if (preemptOllama) {
+      preemption = preemptBackgroundGpuWork('comfyui_video_render');
+    } else {
+      errors.push({
+        code: 'ollama_vram_contention',
+        message: 'Ollama model is resident in 16 GB VRAM; pass preemptOllama: true and unload via http://127.0.0.1:11434 before launching ComfyUI.',
+      });
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    exitCode: errors.length === 0 ? 0 : 3,
+    vramGb: safeVram,
+    frames: safeFrames,
+    nearestValidFrames,
+    width: safeWidth,
+    height: safeHeight,
+    ollamaActive: Boolean(ollamaActive),
+    ollamaUnloadRequired: Boolean(ollamaActive),
+    ollamaEndpoint: 'http://127.0.0.1:11434',
+    preempted: preemption,
+    errors,
+    warnings,
+  };
+}
+
+/**
+ * Softly probes local media binaries (blender, manim, ffmpeg, latex) without shell: true or throwing when absent.
+ */
+export function probeMediaRenderTools({ envPath } = {}) {
+  const finder = process.platform === 'win32' ? 'where' : 'which';
+  const execOpts = {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 2500,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    ...(envPath ? { env: { ...process.env, PATH: String(envPath) } } : {}),
+  };
+
+  const checkBin = (binName, fallbackTier1) => {
+    try {
+      const raw = execFileSync(finder, [binName], execOpts);
+      const firstLine = String(raw || '').split(/\r?\n/).map((s) => s.trim()).find(Boolean) || '';
+      return { binary: binName, installed: Boolean(firstLine), executablePath: firstLine || null, fallbackTier1 };
+    } catch {
+      return { binary: binName, installed: false, executablePath: null, fallbackTier1 };
+    }
+  };
+
+  const blender = checkBin('blender', MEDIA_RENDER_HARNESS_PROFILES.blender.fallbackTier1);
+  const manim = checkBin('manim', MEDIA_RENDER_HARNESS_PROFILES.manim.fallbackTier1);
+  const ffmpeg = checkBin('ffmpeg', 'Node WAV PCM + pure-HTML interactive preview');
+  const latex = checkBin('latex', 'Manim Pango Text()/MarkupText() or inline SVG');
+
+  return {
+    ok: true,
+    exitCode: 0,
+    platform: process.platform,
+    tools: { blender, manim, ffmpeg, latex },
+    manimLatexReady: latex.installed,
+    windowsMiktexWarning: process.platform === 'win32' && !latex.installed
+      ? 'MiKTeX/TeX Live not detected on PATH: avoid Manim MathTex()/Tex() and use Text() or SVG fallback.'
+      : null,
+  };
+}
+
+/**
+ * Returns a complete agent-native --json media harness specification for blender, manim, comfyui, or all.
+ */
+export function buildMediaRenderHarnessSpec(profileId = 'blender', opts = {}) {
+  const key = String(profileId || 'blender').toLowerCase().trim();
+  if (key === 'all') {
+    return {
+      ok: true,
+      exitCode: 0,
+      profiles: {
+        blender: buildMediaRenderHarnessSpec('blender', opts),
+        manim: buildMediaRenderHarnessSpec('manim', opts),
+        comfyui: buildMediaRenderHarnessSpec('comfyui', opts),
+      },
+    };
+  }
+
+  const profile = MEDIA_RENDER_HARNESS_PROFILES[key];
+  if (!profile) {
+    return {
+      ok: false,
+      exitCode: 2,
+      error: `Unknown media profile "${profileId}". Expected blender, manim, comfyui, or all.`,
+    };
+  }
+
+  const ffmpegAlphaMergeArgs = buildFfmpegAlphaMergeArgs({
+    rgbInput: opts.rgbInput || 'rgb.mp4',
+    matteInput: opts.matteInput || 'matte.mp4',
+    outputPath: opts.alphaOutput || `${key}-alpha.webm`,
+    fps: opts.fps || 30,
+    width: opts.width || 1920,
+    height: opts.height || 1080,
+  });
+
+  const ffmpegXfadeArgs = buildFfmpegXfadeNormalizeArgs({
+    inputs: opts.inputs || ['clip1.mp4', 'clip2.mp4'],
+    outputPath: opts.mergedOutput || `${key}-merged.mp4`,
+    fps: opts.fps || 30,
+    width: opts.width || 1920,
+    height: opts.height || 1080,
+  });
+
+  return {
+    ok: true,
+    exitCode: 0,
+    profile,
+    shellFreeExecContract: { runner: 'execFileSync', shell: false, windowsHide: true },
+    exitCodes: { 0: 'ok', 1: 'runtime_error', 2: 'usage_error', 3: 'missing_binary_or_vram_preflight_gap' },
+    ffmpegAlphaMergeArgs,
+    ffmpegXfadeArgs,
+    ...(key === 'comfyui'
+      ? {
+          vramPlan: validateComfyUiVramPlan({
+            vramGb: opts.vramGb ?? 16,
+            frames: opts.frames ?? 49,
+            width: opts.width ?? 1280,
+            height: opts.height ?? 720,
+            ollamaActive: Boolean(opts.ollamaActive),
+            preemptOllama: Boolean(opts.preemptOllama),
+          }),
+        }
+      : {}),
+  };
+}
+
 const isMain = (() => {
   if (!process.argv[1]) return false;
   const self = path.resolve(fileURLToPath(import.meta.url));
@@ -194,7 +491,7 @@ const isMain = (() => {
 if (isMain) {
   const args = process.argv.slice(2);
   if (args.includes('--help') || args.includes('-h') || args.length === 0) {
-    console.log('Usage: node scaffold-cli-harness.mjs (--probe <dir> | --validate <harnessDir>) [--json]');
+    console.log('Usage: node scaffold-cli-harness.mjs (--probe <dir> | --validate <harnessDir> | --probe-media | --media-profile <blender|manim|comfyui|all>) [--json]');
     process.exit(0);
   }
   const asJson = args.includes('--json');
@@ -206,18 +503,24 @@ if (isMain) {
   };
   const probeTarget = getValArg('--probe');
   const valTarget = getValArg('--validate');
+  const mediaProfile = getValArg('--media-profile');
+  const probeMedia = args.includes('--probe-media');
   let res;
   if (probeTarget) {
     res = probeAppForCliHarness(probeTarget);
   } else if (valTarget) {
     res = validateCliHarness(valTarget);
+  } else if (probeMedia) {
+    res = probeMediaRenderTools();
+  } else if (mediaProfile) {
+    res = buildMediaRenderHarnessSpec(mediaProfile);
   } else {
-    res = { ok: false, exitCode: 2, error: 'Specify --probe <dir> or --validate <harnessDir>' };
+    res = { ok: false, exitCode: 2, error: 'Specify --probe <dir>, --validate <harnessDir>, --probe-media, or --media-profile <id>' };
   }
   if (asJson) {
     console.log(JSON.stringify(res, null, 2));
   } else {
-    console.log(res.ok ? `OK: ${res.root}` : `GAPS/ERROR (${res.exitCode}): ${res.error || (res.gaps || []).join(', ')}`);
+    console.log(res.ok ? `OK: ${res.root || res.profile?.id || 'media'}` : `GAPS/ERROR (${res.exitCode}): ${res.error || (res.gaps || []).join(', ')}`);
   }
   process.exit(res.exitCode ?? (res.ok ? 0 : 1));
 }

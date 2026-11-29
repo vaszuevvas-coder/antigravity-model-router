@@ -11,7 +11,7 @@ description: Real-time video FX, GPU shaders, and broadcast automation for DaVin
 
 ## 2. Resolume Arena Effects (GLSL / ISF / FFGL / Wire)
 - **60fps Fragment Budget**: Eliminate dynamic fragment branches/loops and precompute uniforms on CPU to hold steady 60fps.
-- **Alpha & Modulation**: Distinguish straight vs premultiplied alpha across blend stacks; expose smoothed normalized (`0.0..1.0`) parameters for audio/BPM/OSC/MIDI modulation.
+- **Alpha & Modulation**: Distinguish straight vs premultiplied alpha across blend stacks; expose smoothed normalized (`0.0..1.0`) parameters for audio/BPM/OSC/MIDI modulation and keep `uTime` / `0.0..1.0` uniforms compatible with deterministic offline WebGL2 rendering (`programmatic-video-studio/references/webgl-shaders-svg-morph.md`).
 
 ## 3. Dota 2 Broadcast Camera & GSI Overlays
 - **Game State Integration**: Place `gamestate_integration_*.cfg` under `game/dota/cfg/gamestate_integration/` for live HP, mana, ability, and combat events; automate camera via `dota_spectator_mode`, `dota_camera_distance`, and smooth lerp vectors.

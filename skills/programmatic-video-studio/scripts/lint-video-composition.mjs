@@ -416,6 +416,20 @@ export function lintVideoCompositionContent(content = '', filePath = 'compositio
         'WebGL/Three.js stage lacks deterministic uTime/uFrame or window.__seekAsync(t) binding for frame-accurate rendering.'
       );
     }
+    if (webglHit) {
+      const rafHit = /\brequestAnimationFrame\s*\(/.exec(text);
+      if (rafHit) {
+        const rafCtx = text.slice(Math.max(0, rafHit.index - 240), Math.min(text.length, rafHit.index + 240));
+        if (!/(?:\b(?:__seekMode|seekOnly|isSeekMode|isPreview|__paused)\b|if\s*\([^)]*\bpaused\b)/.test(rafCtx)) {
+          add(
+            'medium',
+            'webgl-unconditional-raf',
+            rafHit.index,
+            'WebGL/Three.js stage calls requestAnimationFrame() without a seek-mode guard; drive rendering from window.__seekAsync(t) / uTime for frame-accurate capture.'
+          );
+        }
+      }
+    }
 
     // Cross-skill anti-AI-slop bridge from ui-ux-design-system
     const uiAudit = auditUiContent(rawText, filePath);
