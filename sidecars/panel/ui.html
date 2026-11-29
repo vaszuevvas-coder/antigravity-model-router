@@ -12191,9 +12191,9 @@
       border-color: var(--border-subtle);
     }
 
-    body[data-panel-theme="swiss_mono_light"] .win-btn-group:not(.has-sliding-pill) > button.win-btn.active,
-    body[data-panel-theme="swiss_mono_light"] .win-btn-group:not(.has-sliding-pill) > button.win-btn.is-active,
-    body[data-panel-theme="swiss_mono_light"] .win-btn-group:not(.has-sliding-pill) > button.win-btn[aria-pressed="true"],
+    body[data-panel-theme="swiss_mono_light"] button.win-btn.active,
+    body[data-panel-theme="swiss_mono_light"] button.win-btn.is-active,
+    body[data-panel-theme="swiss_mono_light"] button.win-btn[aria-pressed="true"],
     body[data-panel-theme="swiss_mono_light"] button.win-btn.ws-reset-auto-btn.active,
     body[data-panel-theme="swiss_mono_light"] button.win-btn.ws-reset-auto-btn[aria-pressed="true"],
     body[data-panel-theme="swiss_mono_light"] .full-rail-nav:not(.has-sliding-pill) .full-rail-btn.is-active,
@@ -12206,6 +12206,16 @@
       border-color: #18181b !important;
     }
 
+    body[data-panel-theme="swiss_mono_light"] .win-btn-group.has-sliding-pill > button.win-btn.active,
+    body[data-panel-theme="swiss_mono_light"] .win-btn-group.has-sliding-pill > button.win-btn.is-active,
+    body[data-panel-theme="swiss_mono_light"] .win-btn-group.has-sliding-pill > button.win-btn[aria-pressed="true"] {
+      background: transparent !important;
+      border-color: transparent !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] button.win-btn.active:hover:not(:disabled),
+    body[data-panel-theme="swiss_mono_light"] button.win-btn.is-active:hover:not(:disabled),
+    body[data-panel-theme="swiss_mono_light"] button.win-btn[aria-pressed="true"]:hover:not(:disabled),
     body[data-panel-theme="swiss_mono_light"] button.win-btn.ws-reset-auto-btn.active:hover:not(:disabled),
     body[data-panel-theme="swiss_mono_light"] button.win-btn.ws-reset-auto-btn[aria-pressed="true"]:hover:not(:disabled) {
       background: #27272a !important;
