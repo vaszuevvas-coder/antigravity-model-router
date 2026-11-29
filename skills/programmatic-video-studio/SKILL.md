@@ -1,32 +1,34 @@
 ---
 name: programmatic-video-studio
-description: Programmatic HTML/GSAP and React video composition, frame-deterministic timeline choreography, Shorts/Reels retention pacing, TTS voiceover prosody, 3D SFX, and MP4/WebM CLI rendering via HyperFrames and Remotion. Use when creating animated product demos, vertical Shorts/Reels, promo videos, kinetic typography, or Remotion compositions.
+description: Programmatic HTML/GSAP and React video composition for 16:9 and 9:16 UI demos, virtual camera zoom-ins, pop-out controls, Shorts retention pacing, TTS voiceover prosody, 3D SFX, and MP4/WebM CLI rendering via HyperFrames and Remotion. Use when creating animated product demos, vertical Shorts/Reels, camera zoom walkthroughs, kinetic typography, or Remotion compositions.
 ---
 
-# Programmatic Video Studio (HyperFrames + Remotion)
+# Programmatic Video Studio (HyperFrames + GSAP 3 + Remotion)
 
-Build deterministic, frame-accurate motion graphics, product promos, and UI walkthrough videos from code without non-deterministic render flicker.
+Build deterministic, frame-accurate 16:9 and 9:16 motion graphics, SaaS UI promos, and skill walkthrough videos from code without non-deterministic render flicker.
 
-## 1. Engine Selection (`HyperFrames` vs `Remotion`)
-- **HyperFrames (Default for standalone MP4/WebM promos & UI reels)**: Choose plain HTML/CSS + paused GSAP timelines (`Apache-2.0`) when generating self-contained promos, kinetic typography, or screen captures because headless Chromium + FFmpeg renders seekable web timelines directly without a React bundler setup.
-- **Remotion (React / Next.js apps)**: Choose Remotion (`useCurrentFrame`, `useVideoConfig`, `spring`, `interpolate`, `<Sequence>`) when composing data-driven videos inside an existing React codebase or embedding an interactive `<Player>`.
-- **Scope Boundary**: For C++ DaVinci Resolve OpenFX plugins, Resolume GLSL/ISF shaders, or Dota 2 live broadcast GSI overlays, switch to `vj-video-fx-studio`.
+## 1. Engine Selection (`HyperFrames + GSAP 3` vs `Remotion` vs `Motion Canvas`)
+- **HyperFrames / HTML + GSAP 3 (Default for standalone 16:9 & 9:16 UI promos)**: Choose plain HTML/CSS + paused GSAP timelines (`Apache-2.0`, with all former bonus plugins `SplitText`, `Flip`, `MotionPathPlugin`, `DrawSVGPlugin`, `MorphSVGPlugin`, `CustomEase` now free) because headless Edge/Chromium + FFmpeg renders seekable DOM timelines directly with zero bundler overhead.
+- **Remotion (React / Next.js apps & studio registries)**: Choose Remotion (`useCurrentFrame`, `spring`, `@remotion/transitions`, `<HtmlInCanvasMotionBlur>`, `remocn` SaaS UI blocks; open-source alternative **Revideo**) when embedding videos in React or needing film-grade motion blur.
+- **Motion Canvas (TypeScript explainers)**: Choose Motion Canvas for algorithmic diagrams and node-graph walkthroughs; for C++ DaVinci OpenFX, Resolume GLSL/ISF shaders, or Dota 2 GSI overlays, switch to `vj-video-fx-studio`.
 
-## 2. Frame-Deterministic Timeline Invariants
-- **HyperFrames GSAP Contract**: Initialize `gsap.timeline({ paused: true })`, register it on `window.__timelines[compositionId]` matching `data-composition-id`, and prefer `.fromTo(...)` on `transform`/`opacity` so arbitrary backward/random seeks produce identical frames.
+## 2. Frame-Deterministic Timeline & Nested Camera Rig Invariants
+- **4-Layer Nested Camera Rig**: Isolate `Stage Frame -> Camera Rig (transform-origin: 0 0; translate3d/scale/rotateX/Y) -> Live UI Stage -> Unscaled HUD (cursor, callout pills, SVG leaders, captions)` so 1.5x–1.85x zoom-ins never distort HUD typography or cursor scale across 16:9 and 9:16.
+- **HyperFrames GSAP Contract**: Initialize `gsap.timeline({ paused: true })`, register it on `window.__timelines[compositionId]` matching `data-composition-id`, and prefer `.fromTo(...)` on `transform`/`opacity` (or offline-resilient analytical `seek(sec)` fallback) so arbitrary backward/random seeks produce identical frames.
 - **Remotion Frame Purity**: Drive every visual state from `useCurrentFrame()` and `spring({ frame, fps })`; omit CSS `transition`, `requestAnimationFrame`, `setInterval`, `Math.random()`, and `Date.now()` because parallel frame workers render out-of-order and will flicker or desync.
-- **Compositor-Safe Properties**: Animate `transform` and `opacity` instead of `width`, `height`, `top`, or `left` so Chromium renders smoothly without layout thrash.
+- **Compositor-Safe Properties**: Animate `transform` and `opacity` instead of `width`, `height`, `top`, or `left` so Chromium renders smoothly without subpixel layout jitter.
 
-## 3. References & Pre-Render Verification Gate
-- Consult [references/hyperframes-gsap.md](references/hyperframes-gsap.md) for HyperFrames HTML/GSAP templates, `npx hyperframes` commands, and `Remotion -> HyperFrames` translation.
-- Consult [references/remotion-react.md](references/remotion-react.md) for React `<Composition>` / `interpolate(..., { extrapolateRight: 'clamp' })` patterns and `npx remotion` CLI rendering.
-- Verify timeline determinism and capture seeked keyframe PNGs before running full MP4 encode:
+## 3. Motion Choreography, Dual-Format Scaffolding & Verification Gate
+- Consult [references/motion-choreography-camera.md](references/motion-choreography-camera.md) for the 8 SaaS UI motion moves (3D tilt push-in, spotlight pop-out button, Bezier cursor click ripple, DrawSVG callouts, whip-pan match cuts, before/after Flip morph, odometer counters, dual-format 16:9/9:16 safe zones).
+- Consult [references/hyperframes-gsap.md](references/hyperframes-gsap.md) for free GSAP 3 bonus plugins and HyperFrames templates, and [references/remotion-react.md](references/remotion-react.md) for React `<Composition>`, `@remotion/transitions`, and `<HtmlInCanvasMotionBlur>`.
+- Scaffold an offline-resilient 16:9 or 9:16 composition (`ui-spotlight` | `before-after` | `feature-tour`, theme `dark-tech-glass` | `light-editorial`) with synchronized 3D SFX cues, then lint & capture seeked keyframe PNGs before full MP4 encode:
 ```bash
-node "<skill_dir>/scripts/lint-video-composition.mjs" <file-or-dir> [--snapshot 0,1.5,3 --out-dir <dir>] [--json]
+node "<skill_dir>/scripts/motion-rig-kit.mjs" --scaffold ui-spotlight --format 16:9 --theme dark-tech-glass --out ./demo.html --sfx-out ./cues.json --json
+node "<skill_dir>/scripts/lint-video-composition.mjs" ./demo.html [--snapshot 0,1.5,3 --out-dir <dir>] [--json]
 ```
 
 ## 4. Frame-Accurate Sound Design & Critique (`real-sfx` + `earshot`)
-- Extract HyperFrames (`data-start`/GSAP) or Remotion (`<Sequence from={...}>`) cues, synthesize/resolve real WAV effects (`earshot` CLI if installed, otherwise zero-dep PCM synthesis), mix via FFmpeg at `-16 LUFS`, and audit peaks/silence so rendered videos never ship mute or clipped:
+- Extract HyperFrames (`data-start`/GSAP) or Remotion (`<Sequence from={...}>`) cues (or use cues emitted by `motion-rig-kit.mjs`), synthesize/resolve real WAV effects (`earshot` CLI if installed, otherwise zero-dep PCM synthesis), mix via FFmpeg at `-16 LUFS`, and audit peaks/silence so rendered videos never ship mute or clipped:
 ```bash
 node "<skill_dir>/scripts/compose-video-sfx.mjs" --cues <composition> --out-dir ./sfx [--render <video.mp4>] [--json]
 node "<skill_dir>/scripts/compose-video-sfx.mjs" --synth success --out ./sfx/success.wav --json

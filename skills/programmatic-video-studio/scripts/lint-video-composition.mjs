@@ -280,6 +280,45 @@ export function lintVideoCompositionContent(content = '', filePath = 'compositio
     if (/gsap\.timeline/.test(text) && !/data-composition-id\s*=/.test(text)) {
       add('medium', 'hyperframes-missing-composition-id', 0, 'Root element lacks data-composition-id / data-duration attributes.');
     }
+    // Soft check: warn when GSAP tweens animate layout geometry instead of compositor-safe x/y/scale
+    const gsapTweenRe = /(?:\bgsap|\b[a-zA-Z_$][\w$]*)\.(?:to|from|fromTo)\s*\(/g;
+    let gtm;
+    while ((gtm = gsapTweenRe.exec(text)) !== null) {
+      let depth = 1;
+      let idx = gtm.index + gtm[0].length;
+      let inStr = null;
+      let esc = false;
+      while (idx < text.length && depth > 0) {
+        const ch = text[idx];
+        if (inStr) {
+          if (esc) esc = false;
+          else if (ch === '\\') esc = true;
+          else if (ch === inStr) inStr = null;
+        } else if (ch === '\'' || ch === '"' || ch === '`') {
+          inStr = ch;
+        } else if (ch === '(') {
+          depth += 1;
+        } else if (ch === ')') {
+          depth -= 1;
+        }
+        idx += 1;
+      }
+      const tweenBody = text.slice(gtm.index + gtm[0].length, Math.max(gtm.index + gtm[0].length, idx - 1));
+      const braceStart = tweenBody.indexOf('{');
+      if (braceStart >= 0) {
+        const objSlice = tweenBody.slice(braceStart);
+        const layoutHit = /(?<![-\w])(?:top|left|right|bottom|width|height|margin|padding)\s*:/i.exec(objSlice);
+        if (layoutHit) {
+          add(
+            'medium',
+            'gsap-layout-property',
+            gtm.index + gtm[0].length + braceStart + layoutHit.index,
+            'Animating layout properties (top/left/width/height/margin/padding) in GSAP causes subpixel jitter; animate x, y, and scale.'
+          );
+          break;
+        }
+      }
+    }
   } else if (mode === 'remotion') {
     const cssTrans = /\btransition\s*:\s*[^;}\n]+/i.exec(text);
     if (cssTrans) {
@@ -305,6 +344,19 @@ export function lintVideoCompositionContent(content = '', filePath = 'compositio
         add('low', 'remotion-unclamped-interpolate', im.index, 'Consider extrapolateLeft/Right: "clamp" on interpolate() to prevent out-of-range overshoot.');
         break;
       }
+    }
+  }
+
+  // Soft check: camera/stage zoom (> 1.15x) should declare explicit transform-origin for 16:9/9:16 alignment
+  if (mode === 'hyperframes' || mode === 'remotion') {
+    const zoomMatch = /\bscale\s*(?:\(\s*|\s*:\s*)(?:1\.[2-9]\d*|[2-9](?:\.\d+)?)\b/.exec(text);
+    if (zoomMatch && !/\btransform-origin\b|\btransformOrigin\b/.test(text)) {
+      add(
+        'low',
+        'camera-missing-transform-origin',
+        zoomMatch.index,
+        'Camera/stage zoom (>1.15x) lacks explicit transform-origin/transformOrigin; set "0 0" or an explicit focal pivot so 16:9 and 9:16 zoom targets stay aligned.'
+      );
     }
   }
 
