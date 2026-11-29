@@ -17,12 +17,13 @@ Build deterministic, frame-accurate 16:9 and 9:16 motion graphics, SaaS UI promo
 - **HyperFrames GSAP + Physics Contract**: Initialize `gsap.timeline({ paused: true })`, register it on `window.__timelines[compositionId]` and `window.__seekAsync(sec)` matching `data-composition-id`, and use deterministic helpers in `motion-rig-kit.mjs` (`evaluateSpring`, `evaluateAnticipationOvershoot`, `evaluateSquashStretch`, `evaluateStaggerWave`, `computeVelocityBlurPx`) with zero `Math.random()` or `Date.now()`.
 - **Remotion Frame Purity & Compositor Safety**: Derive every Remotion value from `useCurrentFrame()` / `spring({ frame, fps })` and animate GPU-safe `transform` / `opacity` rather than `width`, `height`, `top`, or `left`.
 
-## 3. Motion Choreography, Anti-Slop Linter & Verification Gate
-- Consult [references/motion-choreography-camera.md](references/motion-choreography-camera.md) for the 8 SaaS UI motion moves and 12-principles helpers, [references/hyperframes-gsap.md](references/hyperframes-gsap.md) for GSAP 3, and [references/remotion-react.md](references/remotion-react.md) for React `<Composition>`.
-- Scaffold an offline-resilient 16:9 or 9:16 composition (`ui-spotlight` | `before-after` | `feature-tour`, theme `dark-tech-glass` | `light-editorial`) with synchronized 3D SFX cues, then lint (determinism, SwiftShader WebGL2 capture, and cross-skill anti-AI-slop rules) before full MP4 encode:
+## 3. Motion Choreography, Storyboard Compiler & Verification Gate
+- Consult [references/motion-choreography-camera.md](references/motion-choreography-camera.md) for the 8 SaaS UI moves and 12-principles helpers, [references/archetypes-catalog.md](references/archetypes-catalog.md) & [references/editorial-doc-motion.md](references/editorial-doc-motion.md) for 4×4 scene archetypes (`apple-bento-morph`, `editorial-doc-map`, `webgl-shader-stage`, `hybrid-broll-overlay`), and [references/director-storyboard-schema.md](references/director-storyboard-schema.md) for dual-aspect Storyboard IR.
+- Compile one Storyboard JSON into `16:9` + `9:16` targets (or scaffold one scene), then lint (determinism, SwiftShader WebGL2 capture, anti-AI-slop rules) before MP4 encode:
 ```bash
-node "<skill_dir>/scripts/motion-rig-kit.mjs" --scaffold ui-spotlight --format 16:9 --theme dark-tech-glass --out ./demo.html --sfx-out ./cues.json --json
-node "<skill_dir>/scripts/lint-video-composition.mjs" ./demo.html [--snapshot 0,1.5,3 --out-dir <dir>] [--json]
+node "<skill_dir>/scripts/director-storyboard.mjs" --sample viral-shorts --out-dir ./build --estimate-cost --json
+node "<skill_dir>/scripts/motion-rig-kit.mjs" --scaffold apple-bento-morph --format 16:9 --theme tactile-editorial-2026 --out ./demo.html --sfx-out ./cues.json --json
+node "<skill_dir>/scripts/lint-video-composition.mjs" ./build/16-9.html [--snapshot 0,1.5,3 --out-dir <dir>] [--json]
 ```
 
 ## 4. Frame-Accurate Sound Design & Critique (`real-sfx` + `earshot`)

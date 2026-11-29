@@ -1,0 +1,115 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  FORMAT_ARCHETYPES,
+  compileStoryboardToTargets,
+  createSampleStoryboard,
+  estimateStoryboardCostAndVram,
+  validateStoryboard,
+} from '../skills/programmatic-video-studio/scripts/director-storyboard.mjs';
+import { FORMATS } from '../skills/programmatic-video-studio/scripts/motion-rig-kit.mjs';
+import { lintVideoCompositionContent } from '../skills/programmatic-video-studio/scripts/lint-video-composition.mjs';
+import { auditSfxCueVariety, extractTimelineAudioCues } from '../skills/programmatic-video-studio/scripts/compose-video-sfx.mjs';
+
+test('createSampleStoryboard covers all 4 format archetypes and passes validation', () => {
+  for (const fmtArch of FORMAT_ARCHETYPES) {
+    const sb = createSampleStoryboard(fmtArch);
+    const val = validateStoryboard(sb);
+    assert.equal(val.ok, true, `Expected valid sample for ${fmtArch}: ${JSON.stringify(val.errors)}`);
+    assert.equal(val.warnings.length, 0, `Expected 0 warnings for ${fmtArch}, got ${JSON.stringify(val.warnings)}`);
+    assert.ok(val.metrics.estimatedAtempo <= 1.02, `Expected atempo <= 1.02 for ${fmtArch}`);
+  }
+});
+
+test('validateStoryboard catches missing visualMetaphor, vo atempo > 1.02, and long static beat', () => {
+  const bad = {
+    meta: { id: 'bad-board', formatArchetype: 'viral-shorts' },
+    voiceover: {
+      targetWps: 2.2,
+      script: 'Это слишком длинный текст для короткого видео который точно не поместится в две секунды без ускорения речи',
+    },
+    beats: [
+      { id: 'b1', archetype: 'ui-spotlight', durationSec: 3.6, title: 'Too long' },
+    ],
+  };
+  const val = validateStoryboard(bad);
+  assert.equal(val.ok, true);
+  assert.ok(val.warnings.some((w) => w.code === 'missing-visual-metaphor'));
+  assert.ok(val.warnings.some((w) => w.code === 'retention-beat-too-long'));
+  assert.ok(val.warnings.some((w) => w.code === 'vo-atempo-exceeded'));
+});
+
+test('estimateStoryboardCostAndVram separates Tier 1 $0 from Tier 2 cloud USD and ComfyUI 16GB VRAM rules', () => {
+  const sb = createSampleStoryboard('cinema-promo');
+  const tier1Only = estimateStoryboardCostAndVram(sb);
+  assert.equal(tier1Only.estimatedCloudUsd, 0);
+  assert.equal(tier1Only.tier2BeatCount, 0);
+  assert.equal(tier1Only.ollamaPreemptionRequired, false);
+
+  sb.beats[0].tier = 'tier2';
+  sb.beats[0].broll = { provider: 'veo-3.1-fast', durationSec: 4 };
+  sb.beats[1].tier = 'tier2';
+  sb.beats[1].broll = { provider: 'comfyui-ltx', durationSec: 2 }; // 60 frames != (N*8)+1
+
+  const hybrid = estimateStoryboardCostAndVram(sb);
+  assert.equal(hybrid.tier2BeatCount, 2);
+  assert.equal(hybrid.estimatedCloudUsd, 0.6);
+  assert.equal(hybrid.peakLocalVramGb, 16);
+  assert.equal(hybrid.ollamaPreemptionRequired, true);
+  assert.ok(hybrid.warnings.some((w) => w.code === 'comfyui-ltx-frame-modulus'));
+  assert.ok(hybrid.warnings.some((w) => w.code === 'ollama-vram-preemption-required'));
+});
+
+test('compileStoryboardToTargets produces lint-clean 16:9 and 9:16 targets with J/L-cut SFX variety', () => {
+  for (const fmtArch of FORMAT_ARCHETYPES) {
+    const sb = createSampleStoryboard(fmtArch);
+    const res = compileStoryboardToTargets(sb, { formats: ['16:9', '9:16'] });
+    assert.equal(res.ok, true);
+    assert.ok(res.targets['16:9']);
+    assert.ok(res.targets['9:16']);
+
+    for (const fmtKey of ['16:9', '9:16']) {
+      const target = res.targets[fmtKey];
+      assert.equal(target.width, FORMATS[fmtKey].width);
+      assert.equal(target.height, FORMATS[fmtKey].height);
+      assert.match(target.html, /window\.__timelines/);
+      assert.match(target.html, /window\.__seekAsync\s*=/);
+      assert.match(target.html, /getBoundingClientRect\s*\(\)/);
+
+      const lint = lintVideoCompositionContent(target.html, `${fmtArch}-${fmtKey}.html`);
+      assert.equal(lint.ok, true, `Lint failed for ${fmtArch}/${fmtKey}: ${JSON.stringify(lint.findings)}`);
+      assert.equal(lint.findings.length, 0, `Expected 0 findings for ${fmtArch}/${fmtKey}, got ${JSON.stringify(lint.findings)}`);
+
+      const extracted = extractTimelineAudioCues(target.html, `${fmtArch}.html`);
+      assert.ok(extracted.cues.length >= 3);
+    }
+
+    const sfxAudit = auditSfxCueVariety(res.sfxCues);
+    assert.equal(sfxAudit.ok, true, `SFX audit failed for ${fmtArch}: ${JSON.stringify(sfxAudit)}`);
+  }
+});
+
+test('director-storyboard CLI compiles dual HTML targets, cues.json, and cost estimate cleanly', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'director-sb-'));
+  try {
+    const scriptPath = path.resolve('skills/programmatic-video-studio/scripts/director-storyboard.mjs');
+    const stdout = execFileSync(
+      process.execPath,
+      [scriptPath, '--sample', 'viral-shorts', '--out-dir', tmpDir, '--estimate-cost', '--json'],
+      { encoding: 'utf8', windowsHide: true }
+    );
+    const parsed = JSON.parse(stdout);
+    assert.equal(parsed.ok, true);
+    assert.deepEqual(parsed.formats, ['16:9', '9:16']);
+    assert.equal(parsed.costEstimate.estimatedCloudUsd, 0);
+    assert.equal(fs.existsSync(path.join(tmpDir, '16-9.html')), true);
+    assert.equal(fs.existsSync(path.join(tmpDir, '9-16.html')), true);
+    assert.equal(fs.existsSync(path.join(tmpDir, 'cues.json')), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

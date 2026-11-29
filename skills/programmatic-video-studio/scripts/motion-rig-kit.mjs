@@ -9,6 +9,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  EXTRA_ARCHETYPES,
+  buildExtraArchetypeMarkup,
+  getExtraArchetypeCss,
+  getExtraArchetypeRuntimeJs,
+} from './lib/scene-archetypes.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -72,9 +78,33 @@ export const THEMES = Object.freeze({
     pillBg: 'rgba(17, 24, 39, 0.92)',
     pillText: '#f9fafb',
   }),
+  'tactile-editorial-2026': Object.freeze({
+    id: 'tactile-editorial-2026',
+    label: 'Tactile Editorial 2026',
+    bg: '#121316',
+    bgGlow: 'radial-gradient(circle at 20% 20%, rgba(16, 185, 129, 0.16), transparent 52%), radial-gradient(circle at 80% 82%, rgba(217, 119, 6, 0.13), transparent 46%)',
+    gridLine: 'rgba(236, 233, 226, 0.06)',
+    surface: 'rgba(22, 24, 29, 0.92)',
+    surfaceElevated: '#1d2027',
+    border: 'rgba(236, 233, 226, 0.16)',
+    text: '#ece9e2',
+    muted: '#a1a1aa',
+    accent: '#10b981',
+    accentAlt: '#d97706',
+    accentText: '#052e16',
+    scrim: 'rgba(10, 11, 14, 0.62)',
+    shadow: '0 32px 90px rgba(0, 0, 0, 0.56)',
+    pillBg: 'rgba(18, 19, 22, 0.94)',
+    pillText: '#ece9e2',
+  }),
 });
 
-export const ARCHETYPES = Object.freeze(['ui-spotlight', 'before-after', 'feature-tour']);
+export const ARCHETYPES = Object.freeze([
+  'ui-spotlight',
+  'before-after',
+  'feature-tour',
+  ...EXTRA_ARCHETYPES,
+]);
 
 const MOTION_EVENT_SFX_MAP = Object.freeze({
   scene_impact: { kind: 'sub_drop', gain: 0.78 },
@@ -110,6 +140,9 @@ export function resolveThemeSpec(raw = 'dark-tech-glass') {
   const key = String(raw || 'dark-tech-glass').trim().toLowerCase();
   if (key === 'light-editorial' || key === 'light' || key === 'editorial') {
     return THEMES['light-editorial'];
+  }
+  if (key === 'tactile-editorial-2026' || key === 'tactile') {
+    return THEMES['tactile-editorial-2026'];
   }
   return THEMES['dark-tech-glass'];
 }
@@ -400,6 +433,50 @@ export function getArchetypePresetEvents(archetype = 'ui-spotlight', format = '1
       { timeSec: 3.20, type: 'whip_pan', x: w * 0.75, label: 'pan_to_card_3' },
       { timeSec: 3.85, type: 'callout_reveal', x: w * 0.75, label: 'card_3_callout' },
       { timeSec: 4.75, type: 'camera_pullback', x: w * 0.5, label: 'tour_overview_out' },
+    ];
+  }
+
+  if (arch === 'apple-bento-morph') {
+    return [
+      { timeSec: 0.05, type: 'scene_impact', x: w * 0.5, label: 'bento_stage_in' },
+      { timeSec: 0.55, type: 'pop_out', x: w * 0.32, label: 'bento_hero_pop' },
+      { timeSec: 1.45, type: 'camera_zoom', x: w * 0.68, label: 'bento_focus_zoom' },
+      { timeSec: 2.35, type: 'cursor_click', x: w * 0.68, label: 'bento_action_click' },
+      { timeSec: 3.30, type: 'metric_lock', x: w * 0.32, label: 'bento_fps_lock' },
+      { timeSec: 4.55, type: 'camera_pullback', x: w * 0.5, label: 'bento_pullback' },
+    ];
+  }
+
+  if (arch === 'editorial-doc-map') {
+    return [
+      { timeSec: 0.05, type: 'scene_impact', x: w * 0.5, label: 'doc_map_open' },
+      { timeSec: 0.85, type: 'whip_pan', x: w * 0.30, label: 'parallax_route_start' },
+      { timeSec: 1.85, type: 'camera_zoom', x: w * 0.55, label: 'map_mid_zoom' },
+      { timeSec: 2.40, type: 'pop_out', x: w * 0.74, label: 'doc_pin_reveal' },
+      { timeSec: 3.40, type: 'callout_reveal', x: w * 0.74, label: 'delta_callout' },
+      { timeSec: 4.65, type: 'camera_pullback', x: w * 0.5, label: 'doc_map_pullback' },
+    ];
+  }
+
+  if (arch === 'webgl-shader-stage') {
+    return [
+      { timeSec: 0.05, type: 'scene_impact', x: w * 0.5, label: 'shader_impact' },
+      { timeSec: 0.90, type: 'pop_out', x: w * 0.35, label: 'shader_title_pop' },
+      { timeSec: 1.75, type: 'camera_zoom', x: w * 0.55, label: 'shader_depth_push' },
+      { timeSec: 2.75, type: 'callout_reveal', x: w * 0.65, label: 'shader_uniform_callout' },
+      { timeSec: 3.70, type: 'metric_lock', x: w * 0.45, label: 'shader_lock' },
+      { timeSec: 4.70, type: 'camera_pullback', x: w * 0.5, label: 'shader_pullback' },
+    ];
+  }
+
+  if (arch === 'hybrid-broll-overlay') {
+    return [
+      { timeSec: 0.05, type: 'scene_impact', x: w * 0.5, label: 'broll_cut_in' },
+      { timeSec: 0.65, type: 'pop_out', x: w * 0.35, label: 'hud_overlay_reveal' },
+      { timeSec: 1.55, type: 'camera_zoom', x: w * 0.60, label: 'broll_hud_push' },
+      { timeSec: 2.65, type: 'callout_reveal', x: w * 0.65, label: 'alpha_matte_callout' },
+      { timeSec: 3.60, type: 'metric_lock', x: w * 0.45, label: 'broll_sync_lock' },
+      { timeSec: 4.70, type: 'camera_pullback', x: w * 0.5, label: 'broll_pullback' },
     ];
   }
 
@@ -774,6 +851,7 @@ export function generateMotionScaffoldHtml({
       box-shadow: 0 12px 30px rgba(0, 0, 0, 0.28);
       will-change: transform, opacity;
     }
+${getExtraArchetypeCss(isPortrait)}
     .sfx-manifest { display: none; }
   </style>
 ${optionalGsapTag}</head>
@@ -841,7 +919,7 @@ ${dataSfxTags}
       const targetY = CFG.isPortrait ? 910 : 610;
       const anchorX = CFG.isPortrait ? 500 : 960;
       const anchorY = CFG.isPortrait ? 760 : 540;
-
+${getExtraArchetypeRuntimeJs()}
       function projectStagePointToHud(sx, sy, z, tx, ty) {
         if (anchorPinEl && rootEl) {
           anchorPinEl.style.transform = \`translate3d(\${sx.toFixed(2)}px, \${sy.toFixed(2)}px, 0)\`;
@@ -961,6 +1039,10 @@ ${dataSfxTags}
           captionEl.style.opacity = capP.toFixed(3);
           captionEl.style.transform = \`translate3d(0, \${((1 - capP) * 20).toFixed(2)}px, 0)\`;
         }
+
+        if (typeof applyExtraArchetypeFrame === 'function') {
+          applyExtraArchetypeFrame(t, CFG.archetype, { clamp, lerp, easeOutCubic, easeInOutCubic });
+        }
       }
 
       const controller = {
@@ -994,6 +1076,7 @@ ${dataSfxTags}
       window.__timelines[CFG.compositionId] = registered;
       window.__seekAsync = async (sec) => {
         if (typeof registered.seek === 'function') registered.seek(sec);
+        if (typeof syncBrollVideo === 'function') await syncBrollVideo(sec);
       };
       applyFrameAt(0);
     })();
@@ -1070,6 +1153,10 @@ function buildArchetypeMarkup(arch, { title, subtitle }) {
       </section>`;
   }
 
+  if (EXTRA_ARCHETYPES.includes(arch)) {
+    return buildExtraArchetypeMarkup(arch, { title, subtitle });
+  }
+
   // Default: ui-spotlight
   return `      <section id="ui-shell" class="ui-shell">
         <div id="spotlight-scrim" class="spotlight-scrim"></div>
@@ -1110,8 +1197,8 @@ if (isMainEntry()) {
   const args = process.argv.slice(2);
   if (args.length === 0 || args.includes('--help') || args.includes('-h')) {
     console.log(
-      'Usage: node motion-rig-kit.mjs (--presets | --scaffold <ui-spotlight|before-after|feature-tour>) ' +
-      '[--format 16:9|9:16] [--theme dark-tech-glass|light-editorial] [--title "..."] [--subtitle "..."] ' +
+      'Usage: node motion-rig-kit.mjs (--presets | --scaffold <ui-spotlight|before-after|feature-tour|apple-bento-morph|editorial-doc-map|webgl-shader-stage|hybrid-broll-overlay>) ' +
+      '[--format 16:9|9:16] [--theme dark-tech-glass|light-editorial|tactile-editorial-2026] [--title "..."] [--subtitle "..."] ' +
       '[--duration 6] [--fps 30] [--out file.html] [--sfx-out cues.json] [--gsap-src path] [--json]'
     );
     process.exit(0);
