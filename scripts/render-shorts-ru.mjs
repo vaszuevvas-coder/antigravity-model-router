@@ -599,6 +599,25 @@ function buildSubtitleTimeline(alignedSegments) {
   return groups;
 }
 
+export function buildAtempoFilters(rawRatio) {
+  const ratio = Number(rawRatio);
+  if (!Number.isFinite(ratio) || ratio <= 0) return [];
+  const filters = [];
+  let rem = ratio;
+  while (rem > 2.0) {
+    filters.push('atempo=2.0000');
+    rem /= 2.0;
+  }
+  while (rem < 0.5) {
+    filters.push('atempo=0.5000');
+    rem /= 0.5;
+  }
+  if (Math.abs(rem - 1.0) > 0.005) {
+    filters.push(`atempo=${rem.toFixed(4)}`);
+  }
+  return filters;
+}
+
 /**
  * Decodes voice segments into 48kHz PCM, applies speech presence EQ + tempo calibration,
  * builds a sidechain-ducked 116 BPM cyber-tech bed, and layers 30+ frame-locked SFX cues.
@@ -612,7 +631,7 @@ function buildMasterAudioWav({ alignedSegments, sfxCues, tmpDir, outWavPath }) {
     const filters = [
       `atrim=start=${seg.trimStartSec.toFixed(3)}:end=${seg.trimEndSec.toFixed(3)}`,
       'asetpts=PTS-STARTPTS',
-      ...(Math.abs(seg.atempo - 1.0) > 0.005 ? [`atempo=${seg.atempo.toFixed(4)}`] : []),
+      ...buildAtempoFilters(seg.atempo),
       'highpass=f=85',
       'equalizer=f=3100:t=q:w=1.2:g=2.8',
       'acompressor=threshold=-18dB:ratio=3.2:attack=8:release=70:makeup=3dB',
@@ -1449,8 +1468,13 @@ function buildShortsHtml({ version, chapters, subtitles, clips, sfxCues }) {
         for (const img of imgs) {
           if (!img.complete) {
             await new Promise((res) => {
-              img.addEventListener('load', res, { once: true });
-              img.addEventListener('error', res, { once: true });
+              const onDone = () => {
+                img.removeEventListener('load', onDone);
+                img.removeEventListener('error', onDone);
+                res();
+              };
+              img.addEventListener('load', onDone);
+              img.addEventListener('error', onDone);
             });
           }
           if (typeof img.decode === 'function') {
@@ -1475,7 +1499,9 @@ function buildShortsHtml({ version, chapters, subtitles, clips, sfxCues }) {
       if (!isCapture) {
         let playing = false;
         let lastTs = 0;
+        let rafId = 0;
         const tick = (ts) => {
+          rafId = 0;
           if (!playing) return;
           if (!lastTs) lastTs = ts;
           const dt = Math.min(0.1, (ts - lastTs) / 1000);
@@ -1488,13 +1514,17 @@ function buildShortsHtml({ version, chapters, subtitles, clips, sfxCues }) {
             return;
           }
           applyTime(next);
-          window.requestAnimationFrame(tick);
+          rafId = window.requestAnimationFrame(tick);
         };
         document.getElementById('btnPlayPause').addEventListener('click', () => {
           if (currentTime >= DURATION - 0.1) currentTime = 0;
           playing = !playing;
+          if (rafId) {
+            window.cancelAnimationFrame(rafId);
+            rafId = 0;
+          }
           document.getElementById('btnPlayPause').textContent = playing ? '⏸ Pause' : '▶ Play';
-          if (playing) { lastTs = 0; window.requestAnimationFrame(tick); }
+          if (playing) { lastTs = 0; rafId = window.requestAnimationFrame(tick); }
         });
         document.getElementById('timeScrub').addEventListener('input', (ev) => {
           applyTime(Number(ev.target.value));
@@ -1512,16 +1542,39 @@ function startStaticServer(docsDir, framesRoot) {
     const rel = path.relative(rootDir, candidate);
     return Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel));
   };
+  const pipeStaticFile = (abs, contentType, res) => {
+    const stream = fs.createReadStream(abs);
+    stream.on('error', () => {
+      if (!res.headersSent) {
+        res.writeHead(500);
+        res.end('Internal Server Error');
+      } else {
+        try { res.destroy(); } catch {}
+      }
+    });
+    stream.once('open', () => {
+      if (!res.headersSent) {
+        res.writeHead(200, { 'Content-Type': contentType });
+      }
+      stream.pipe(res);
+    });
+  };
   const server = http.createServer((req, res) => {
-    const clean = decodeURIComponent((req.url || '/').split('?')[0]);
+    let clean;
+    try {
+      clean = decodeURIComponent((req.url || '/').split('?')[0]);
+    } catch {
+      res.writeHead(400);
+      res.end('Bad Request');
+      return;
+    }
     if (clean.startsWith('/shorts-ru-frames/')) {
       const rel = clean.slice('/shorts-ru-frames/'.length);
       const abs = path.resolve(framesRoot, rel);
       if (!isContainedPath(framesRoot, abs) || !fs.existsSync(abs) || fs.statSync(abs).isDirectory()) {
         res.writeHead(404); res.end('Not found'); return;
       }
-      res.writeHead(200, { 'Content-Type': 'image/png' });
-      fs.createReadStream(abs).pipe(res);
+      pipeStaticFile(abs, 'image/png', res);
       return;
     }
     const rel = clean === '/' ? 'demo/shorts-ru.html' : clean.replace(/^\/+/, '');
@@ -1529,10 +1582,88 @@ function startStaticServer(docsDir, framesRoot) {
     if (!isContainedPath(docsDir, abs) || !fs.existsSync(abs) || fs.statSync(abs).isDirectory()) {
       res.writeHead(404); res.end('Not found'); return;
     }
-    res.writeHead(200, { 'Content-Type': mime[path.extname(abs).toLowerCase()] || 'application/octet-stream' });
-    fs.createReadStream(abs).pipe(res);
+    pipeStaticFile(abs, mime[path.extname(abs).toLowerCase()] || 'application/octet-stream', res);
   });
-  return new Promise((resolveListen) => server.listen(0, '127.0.0.1', () => resolveListen({ server, port: server.address().port })));
+  return new Promise((resolveListen, rejectListen) => {
+    server.once('error', rejectListen);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', rejectListen);
+      resolveListen({ server, port: server.address().port });
+    });
+  });
+}
+
+export function alignShortsTimeline(rawTts, scriptSegments = SCRIPT_SEGMENTS, durationSec = DURATION_SEC) {
+  const trimmedMeta = rawTts.map((tts) => {
+    const words = Array.isArray(tts?.words) ? tts.words : [];
+    const firstW = words[0];
+    const lastW = words[words.length - 1];
+    const trimStartSec = firstW ? Math.max(0, (firstW.offsetMs - 40) / 1000) : 0;
+    const trimEndSec = lastW
+      ? Math.min(tts.durationSec, (lastW.offsetMs + lastW.durationMs + 130) / 1000)
+      : tts.durationSec;
+    const trimmedDur = Math.max(0.5, trimEndSec - trimStartSec);
+    return { trimStartSec, trimEndSec, trimmedDur };
+  });
+
+  const gapSec = 0.20;
+  const totalGaps = gapSec * Math.max(0, rawTts.length - 1);
+  const introLead = 0.14;
+  const outroTail = 0.72;
+  const targetSpeechWindow = Math.max(1.0, durationSec - introLead - outroTail - totalGaps); // ~23.34s
+  const rawSpeechSum = trimmedMeta.reduce((acc, m) => acc + m.trimmedDur, 0);
+  const tempoRatio = Math.max(0.92, rawSpeechSum / targetSpeechWindow);
+
+  const alignedSegments = [];
+  let cursorSec = introLead;
+  for (let i = 0; i < scriptSegments.length; i++) {
+    const def = scriptSegments[i];
+    const tts = rawTts[i];
+    const meta = trimmedMeta[i];
+    const scaledDur = meta.trimmedDur / tempoRatio;
+    const trimStartMs = Math.round(meta.trimStartSec * 1000);
+    const scaledWords = (tts.words || []).map((w) => ({
+      text: w.text,
+      offsetMs: Math.max(0, Math.round((w.offsetMs - trimStartMs) / tempoRatio)),
+      durationMs: Math.round(w.durationMs / tempoRatio),
+    }));
+    alignedSegments.push({
+      id: def.id,
+      engine: tts.engine,
+      audioPath: tts.audioPath,
+      trimStartSec: meta.trimStartSec,
+      trimEndSec: meta.trimEndSec,
+      atempo: tempoRatio,
+      startSec: Number(cursorSec.toFixed(3)),
+      durationSec: Number(scaledDur.toFixed(3)),
+      endSec: Number((cursorSec + scaledDur).toFixed(3)),
+      words: scaledWords,
+      displayGroups: def.displayGroups,
+    });
+    cursorSec += scaledDur + gapSec;
+  }
+
+  // Build exact 25.00s chapter boundaries seamlessly covering 0..durationSec
+  const chapters = alignedSegments.map((seg, i) => ({
+    id: seg.id,
+    start: i === 0 ? 0.0 : Number((alignedSegments[i - 1].endSec + gapSec * 0.45).toFixed(3)),
+    end: i === alignedSegments.length - 1 ? durationSec : Number((seg.endSec + gapSec * 0.45).toFixed(3)),
+  }));
+  for (let i = 0; i < chapters.length - 1; i++) chapters[i].end = chapters[i + 1].start;
+
+  const hasInvertedBounds = chapters.some((ch) => !(ch.start < ch.end) || ch.start < 0 || ch.end > durationSec);
+  if (hasInvertedBounds && chapters.length > 0) {
+    const rawTotal = Math.max(0.001, chapters[chapters.length - 1].end);
+    const scale = durationSec / rawTotal;
+    for (let i = 0; i < chapters.length; i++) {
+      chapters[i].start = i === 0 ? 0.0 : chapters[i - 1].end;
+      chapters[i].end = i === chapters.length - 1
+        ? durationSec
+        : Number(Math.min(durationSec - (chapters.length - 1 - i) * 0.25, Math.max(chapters[i].start + 0.25, chapters[i].end * scale)).toFixed(3));
+    }
+  }
+
+  return { alignedSegments, chapters, rawSpeechSum, tempoRatio };
 }
 
 async function main() {
@@ -1557,62 +1688,7 @@ async function main() {
       { voice: 'ru-RU-DmitryNeural' }
     );
 
-    const trimmedMeta = rawTts.map((tts) => {
-      const words = Array.isArray(tts.words) ? tts.words : [];
-      const firstW = words[0];
-      const lastW = words[words.length - 1];
-      const trimStartSec = firstW ? Math.max(0, (firstW.offsetMs - 40) / 1000) : 0;
-      const trimEndSec = lastW
-        ? Math.min(tts.durationSec, (lastW.offsetMs + lastW.durationMs + 130) / 1000)
-        : tts.durationSec;
-      const trimmedDur = Math.max(0.5, trimEndSec - trimStartSec);
-      return { trimStartSec, trimEndSec, trimmedDur };
-    });
-
-    const gapSec = 0.20;
-    const totalGaps = gapSec * (rawTts.length - 1);
-    const introLead = 0.14;
-    const outroTail = 0.72;
-    const targetSpeechWindow = DURATION_SEC - introLead - outroTail - totalGaps; // ~23.34s
-    const rawSpeechSum = trimmedMeta.reduce((acc, m) => acc + m.trimmedDur, 0);
-    const tempoRatio = Math.max(0.92, Math.min(1.22, rawSpeechSum / targetSpeechWindow));
-
-    const alignedSegments = [];
-    let cursorSec = introLead;
-    for (let i = 0; i < SCRIPT_SEGMENTS.length; i++) {
-      const def = SCRIPT_SEGMENTS[i];
-      const tts = rawTts[i];
-      const meta = trimmedMeta[i];
-      const scaledDur = meta.trimmedDur / tempoRatio;
-      const trimStartMs = Math.round(meta.trimStartSec * 1000);
-      const scaledWords = (tts.words || []).map((w) => ({
-        text: w.text,
-        offsetMs: Math.max(0, Math.round((w.offsetMs - trimStartMs) / tempoRatio)),
-        durationMs: Math.round(w.durationMs / tempoRatio),
-      }));
-      alignedSegments.push({
-        id: def.id,
-        engine: tts.engine,
-        audioPath: tts.audioPath,
-        trimStartSec: meta.trimStartSec,
-        trimEndSec: meta.trimEndSec,
-        atempo: tempoRatio,
-        startSec: Number(cursorSec.toFixed(3)),
-        durationSec: Number(scaledDur.toFixed(3)),
-        endSec: Number((cursorSec + scaledDur).toFixed(3)),
-        words: scaledWords,
-        displayGroups: def.displayGroups,
-      });
-      cursorSec += scaledDur + gapSec;
-    }
-
-    // Build exact 25.00s chapter boundaries seamlessly covering 0..25.0s
-    const chapters = alignedSegments.map((seg, i) => ({
-      id: seg.id,
-      start: i === 0 ? 0.0 : Number((alignedSegments[i - 1].endSec + gapSec * 0.45).toFixed(3)),
-      end: i === alignedSegments.length - 1 ? DURATION_SEC : Number((seg.endSec + gapSec * 0.45).toFixed(3)),
-    }));
-    for (let i = 0; i < chapters.length - 1; i++) chapters[i].end = chapters[i + 1].start;
+    const { alignedSegments, chapters, rawSpeechSum, tempoRatio } = alignShortsTimeline(rawTts, SCRIPT_SEGMENTS, DURATION_SEC);
 
     console.log('      Движки:', rawTts.map((r) => r.engine).join(', '), '| rawSum:', rawSpeechSum.toFixed(2) + 'с | atempo:', tempoRatio.toFixed(3), '| конец речи:', alignedSegments[4].endSec.toFixed(2) + 'с');
 

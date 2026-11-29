@@ -127,64 +127,92 @@ function createIsolatedSidecarAppClass() {
 
     run() {
       const server = http.createServer(async (req, res) => {
-        const u = new URL(req.url || '/', 'http://127.0.0.1');
-        if (req.method === 'GET' && u.pathname === '/preload.js') {
-          res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
-          res.end('/* diagnostic preload stub */');
-          return;
-        }
-        if (req.method === 'GET' && this._pages.has(u.pathname)) {
-          const r = await this._pages.get(u.pathname)();
-          res.writeHead(r?.status || 200, {
-            'Content-Type': r?.contentType || 'text/html; charset=utf-8',
-            ...(r?.headers || {}),
-          });
-          res.end(r?.body ?? String(r || ''));
-          return;
-        }
-        if (this._apis.has(u.pathname)) {
-          const methodMap = this._apis.get(u.pathname);
-          const handler = methodMap.get(req.method);
-          if (!handler) {
-            res.writeHead(405, { 'Content-Type': 'application/json; charset=utf-8' });
-            res.end(JSON.stringify({ ok: false, error: 'Method Not Allowed' }));
+        try {
+          const u = new URL(req.url || '/', 'http://127.0.0.1');
+          if (req.method === 'GET' && u.pathname === '/preload.js') {
+            res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+            res.end('/* diagnostic preload stub */');
             return;
           }
-          let body = '';
-          req.on('data', (chunk) => { body += chunk; });
-          req.on('end', async () => {
-            try {
-              const data = {};
-              for (const [k, v] of u.searchParams.entries()) {
-                if (k.toLowerCase() !== 'token') data[k] = v;
-              }
-              if (body) Object.assign(data, JSON.parse(body));
-              const result = await handler(data, req);
-              if (result && typeof result === 'object' && result.contentType && result.body !== undefined) {
-                res.writeHead(result.status || 200, {
-                  'Content-Type': result.contentType,
-                  ...(result.headers || {}),
-                });
-                res.end(result.body);
-                return;
-              }
-              const httpCode = typeof result?.status === 'number' ? result.status : 200;
-              res.writeHead(httpCode, { 'Content-Type': 'application/json; charset=utf-8' });
-              res.end(JSON.stringify(result));
-            } catch (err) {
-              res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-              res.end(JSON.stringify({ ok: false, error: err?.message || 'Internal Error' }));
+          if (req.method === 'GET' && this._pages.has(u.pathname)) {
+            const r = await this._pages.get(u.pathname)();
+            res.writeHead(r?.status || 200, {
+              'Content-Type': r?.contentType || 'text/html; charset=utf-8',
+              ...(r?.headers || {}),
+            });
+            res.end(r?.body ?? String(r || ''));
+            return;
+          }
+          if (this._apis.has(u.pathname)) {
+            const methodMap = this._apis.get(u.pathname);
+            const handler = methodMap.get(req.method);
+            if (!handler) {
+              res.writeHead(405, { 'Content-Type': 'application/json; charset=utf-8' });
+              res.end(JSON.stringify({ ok: false, error: 'Method Not Allowed' }));
+              return;
             }
-          });
-          return;
+            const chunks = [];
+            req.on('error', () => {
+              if (!res.headersSent) {
+                res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ ok: false, error: 'Request stream error' }));
+              } else {
+                try { res.destroy(); } catch {}
+              }
+            });
+            req.on('data', (chunk) => {
+              chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+            });
+            req.on('end', async () => {
+              try {
+                const body = chunks.length ? Buffer.concat(chunks).toString('utf8') : '';
+                const data = {};
+                for (const [k, v] of u.searchParams.entries()) {
+                  if (k.toLowerCase() !== 'token') data[k] = v;
+                }
+                if (body) Object.assign(data, JSON.parse(body));
+                const result = await handler(data, req);
+                if (result && typeof result === 'object' && result.contentType && result.body !== undefined) {
+                  res.writeHead(result.status || 200, {
+                    'Content-Type': result.contentType,
+                    ...(result.headers || {}),
+                  });
+                  res.end(result.body);
+                  return;
+                }
+                const httpCode = typeof result?.status === 'number' ? result.status : 200;
+                res.writeHead(httpCode, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify(result));
+              } catch (err) {
+                if (!res.headersSent) {
+                  res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+                  res.end(JSON.stringify({ ok: false, error: err?.message || 'Internal Error' }));
+                } else {
+                  try { res.end(); } catch {}
+                }
+              }
+            });
+            return;
+          }
+          res.writeHead(404);
+          res.end('Not found');
+        } catch (err) {
+          if (!res.headersSent) {
+            res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: false, error: err?.message || 'Internal Error' }));
+          } else {
+            try { res.end(); } catch {}
+          }
         }
-        res.writeHead(404);
-        res.end('Not found');
       });
 
       this._server = server;
-      return new Promise((resolveListen) => {
-        server.listen(0, '127.0.0.1', () => resolveListen(server));
+      return new Promise((resolveListen, rejectListen) => {
+        server.once('error', rejectListen);
+        server.listen(0, '127.0.0.1', () => {
+          server.off('error', rejectListen);
+          resolveListen(server);
+        });
       });
     }
 
@@ -738,7 +766,14 @@ export async function runMegaDiagnostic(rawOpts = {}) {
 
   // Contour 1: Hygiene, Manifests & UI/A11y Gate
   const { buildPanelUi } = await import('../core/panel-ui-builder.mjs');
-  const c1Ui = buildPanelUi({ repoRoot: ROOT_DIR, checkOnly: true });
+  let c1Ui = { ok: false };
+  let c1UiError = '';
+  try {
+    c1Ui = buildPanelUi({ repoRoot: ROOT_DIR, checkOnly: true });
+  } catch (err) {
+    c1Ui = { ok: false };
+    c1UiError = err?.message || String(err);
+  }
   const c1Ver = await runNodeStep('version:check', ['scripts/bump-version.mjs', '--check']);
   const c1Skills = await runNodeStep('lint:skills', ['skills/skill-architect/scripts/audit-skill.mjs', '--all', '--strict']);
   const c1Gh = await runNodeStep('audit:github', ['skills/github-publish-guard/scripts/audit-github-publish.mjs']);
@@ -774,8 +809,10 @@ export async function runMegaDiagnostic(rawOpts = {}) {
     name: 'Hygiene, Manifests & UI/A11y Gate (UI Sync, SemVer, 15 Skills, GitHub, Craft 20/20, A11y)',
     ok: Boolean(c1Ui?.ok) && c1Ver.ok && c1Skills.ok && c1Gh.ok && uiCraftOk && dogfoodOk,
     elapsedMs: c1Ver.elapsedMs + c1Skills.elapsedMs + c1Gh.elapsedMs + c1UiCraft.elapsedMs + c1Dogfood.elapsedMs,
+    ...(c1UiError ? { error: c1UiError } : {}),
     details: {
       uiSync: Boolean(c1Ui?.ok),
+      ...(c1UiError ? { uiSyncError: c1UiError } : {}),
       version: c1Ver.ok,
       skills: c1Skills.ok,
       githubGuard: c1Gh.ok,
@@ -882,24 +919,33 @@ const isMain = (() => {
 })();
 if (isMain) {
   const args = parseMegaDiagnosticArgs(process.argv.slice(2));
-  const report = await runMegaDiagnostic(args);
-  let pkgVersion = '4.0.9';
   try {
-    const pkgMeta = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
-    if (pkgMeta?.version) pkgVersion = String(pkgMeta.version);
-  } catch {}
-  if (args.json) {
-    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
-  } else {
-    console.log(`\n=== The Tunnel v${pkgVersion} · Mega-Diagnostic (${report.ok ? 'PASSED' : 'FAILED'}, ${report.totalElapsedMs}ms) ===`);
-    for (const c of report.contours) {
-      const badge = c.ok ? '✅ PASS' : '❌ FAIL';
-      console.log(`${badge} [${c.id}] ${c.name} (${c.elapsedMs}ms)`);
-      if (c.error) console.log(`   Error: ${c.error}`);
-      if (c.gpuName) console.log(`   GPU: ${c.gpuName} | Embed: ${c.embedMs}ms (${c.embedDim}d) | Distill: ${c.distillMs}ms (${c.distillChars}) | CPU batch: ${c.cpuBatchItems}`);
-      if (c.graph) console.log(`   CDP: nodes=${c.graph.nodeCount}, edges=${c.graph.edgeCount}, runtimeErr=${c.runtimeErrors.length}, httpErr=${c.httpErrors.length}, screenshots=${c.screenshots.length}`);
-      if (c.suitesCount) console.log(`   Suites: ${c.suitesCount} | Tests pass=${c.passedTests} fail=${c.failedTests}`);
+    const report = await runMegaDiagnostic(args);
+    let pkgVersion = '4.0.9';
+    try {
+      const pkgMeta = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
+      if (pkgMeta?.version) pkgVersion = String(pkgMeta.version);
+    } catch {}
+    if (args.json) {
+      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    } else {
+      console.log(`\n=== The Tunnel v${pkgVersion} · Mega-Diagnostic (${report.ok ? 'PASSED' : 'FAILED'}, ${report.totalElapsedMs}ms) ===`);
+      for (const c of report.contours) {
+        const badge = c.ok ? '✅ PASS' : '❌ FAIL';
+        console.log(`${badge} [${c.id}] ${c.name} (${c.elapsedMs}ms)`);
+        if (c.error) console.log(`   Error: ${c.error}`);
+        if (c.gpuName) console.log(`   GPU: ${c.gpuName} | Embed: ${c.embedMs}ms (${c.embedDim}d) | Distill: ${c.distillMs}ms (${c.distillChars}) | CPU batch: ${c.cpuBatchItems}`);
+        if (c.graph) console.log(`   CDP: nodes=${c.graph.nodeCount}, edges=${c.graph.edgeCount}, runtimeErr=${c.runtimeErrors.length}, httpErr=${c.httpErrors.length}, screenshots=${c.screenshots.length}`);
+        if (c.suitesCount) console.log(`   Suites: ${c.suitesCount} | Tests pass=${c.passedTests} fail=${c.failedTests}`);
+      }
     }
+    process.exit(report.ok ? 0 : 1);
+  } catch (err) {
+    if (args.json) {
+      process.stdout.write(`${JSON.stringify({ ok: false, error: err?.message || String(err), contours: [] }, null, 2)}\n`);
+    } else {
+      console.error('[mega-diagnostic] FAILED:', err);
+    }
+    process.exit(1);
   }
-  process.exit(report.ok ? 0 : 1);
 }

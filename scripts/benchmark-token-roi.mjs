@@ -47,6 +47,20 @@ function estTokens(text = '') {
 }
 
 function collectTranscriptMetrics(maxSessions = 12, brainDirsOverride = null) {
+  const rawMax = maxSessions === null || maxSessions === undefined || maxSessions === '' ? 12 : Number(maxSessions);
+  const sessionLimit = Number.isFinite(rawMax) ? Math.max(0, Math.floor(rawMax)) : 12;
+  if (sessionLimit === 0) {
+    return {
+      sessionsScanned: 0,
+      totalInputTokens: 0,
+      totalCacheReadTokens: 0,
+      totalOutputTokens: 0,
+      cacheHitRatePct: 0,
+      ramToolCalls: 0,
+      gpuToolCalls: 0,
+    };
+  }
+
   const geminiRoot = join(homedir(), '.gemini');
   const brainDirs = Array.isArray(brainDirsOverride)
     ? brainDirsOverride.filter((p) => typeof p === 'string' && p && existsSync(p))
@@ -72,7 +86,7 @@ function collectTranscriptMetrics(maxSessions = 12, brainDirsOverride = null) {
   }
 
   logs.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  const picked = logs.slice(0, Math.max(0, Number(maxSessions) || 12));
+  const picked = logs.slice(0, sessionLimit);
 
   let sessionsScanned = 0;
   let totalInputTokens = 0;
@@ -85,7 +99,6 @@ function collectTranscriptMetrics(maxSessions = 12, brainDirsOverride = null) {
     try {
       const raw = readFileSync(item.path, 'utf8');
       const lines = raw.split(/\r?\n/).filter(Boolean);
-      sessionsScanned++;
       for (const line of lines) {
         let obj;
         try {
@@ -93,20 +106,24 @@ function collectTranscriptMetrics(maxSessions = 12, brainDirsOverride = null) {
         } catch {
           continue;
         }
-        if (typeof obj.input_tokens === 'number') totalInputTokens += obj.input_tokens;
-        if (typeof obj.cache_read_tokens === 'number') totalCacheReadTokens += obj.cache_read_tokens;
-        if (typeof obj.output_tokens === 'number') totalOutputTokens += obj.output_tokens;
+        if (!obj || typeof obj !== 'object') continue;
+        if (Number.isFinite(obj.input_tokens)) totalInputTokens += obj.input_tokens;
+        if (Number.isFinite(obj.cache_read_tokens)) totalCacheReadTokens += obj.cache_read_tokens;
+        if (Number.isFinite(obj.output_tokens)) totalOutputTokens += obj.output_tokens;
         if (Array.isArray(obj.tool_calls)) {
           for (const tc of obj.tool_calls) {
             const n = String(tc?.name || '');
             const lazyToolName = String(tc?.args?.ToolName || tc?.arguments?.ToolName || '');
-            if (n.includes('ram_')) ramToolCalls++;
+            if (n.includes('ram_') || (n.includes('call_mcp_tool') && lazyToolName.includes('ram_'))) {
+              ramToolCalls++;
+            }
             if (n.includes('gpu_') || (n.includes('call_mcp_tool') && lazyToolName.includes('gpu_'))) {
               gpuToolCalls++;
             }
           }
         }
       }
+      sessionsScanned++;
     } catch {}
   }
 

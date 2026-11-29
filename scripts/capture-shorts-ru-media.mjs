@@ -49,62 +49,92 @@ function createIsolatedSidecarAppClass() {
     get port() { return this._server?.address()?.port || 0; }
     run() {
       const server = http.createServer(async (req, res) => {
-        const u = new URL(req.url || '/', 'http://127.0.0.1');
-        if (req.method === 'GET' && u.pathname === '/preload.js') {
-          res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
-          res.end('/* shorts ru capture preload */');
-          return;
-        }
-        if (req.method === 'GET' && this._pages.has(u.pathname)) {
-          const r = await this._pages.get(u.pathname)();
-          res.writeHead(r?.status || 200, {
-            'Content-Type': r?.contentType || 'text/html; charset=utf-8',
-            ...(r?.headers || {}),
-          });
-          res.end(r?.body ?? String(r || ''));
-          return;
-        }
-        if (this._apis.has(u.pathname)) {
-          const handler = this._apis.get(u.pathname).get(req.method);
-          if (!handler) {
-            res.writeHead(405, { 'Content-Type': 'application/json; charset=utf-8' });
-            res.end(JSON.stringify({ ok: false, error: 'Method Not Allowed' }));
+        try {
+          const u = new URL(req.url || '/', 'http://127.0.0.1');
+          if (req.method === 'GET' && u.pathname === '/preload.js') {
+            res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+            res.end('/* shorts ru capture preload */');
             return;
           }
-          let body = '';
-          req.on('data', (chunk) => { body += chunk; });
-          req.on('end', async () => {
-            try {
-              const data = {};
-              for (const [k, v] of u.searchParams.entries()) {
-                if (k.toLowerCase() !== 'token') data[k] = v;
-              }
-              if (body) Object.assign(data, JSON.parse(body));
-              const result = await handler(data, req);
-              if (result && typeof result === 'object' && result.contentType && result.body !== undefined) {
-                res.writeHead(result.status || 200, {
-                  'Content-Type': result.contentType,
-                  ...(result.headers || {}),
-                });
-                res.end(result.body);
-                return;
-              }
-              res.writeHead(typeof result?.status === 'number' ? result.status : 200, {
-                'Content-Type': 'application/json; charset=utf-8',
-              });
-              res.end(JSON.stringify(result));
-            } catch (err) {
-              res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-              res.end(JSON.stringify({ ok: false, error: err?.message || 'Internal Error' }));
+          if (req.method === 'GET' && this._pages.has(u.pathname)) {
+            const r = await this._pages.get(u.pathname)();
+            res.writeHead(r?.status || 200, {
+              'Content-Type': r?.contentType || 'text/html; charset=utf-8',
+              ...(r?.headers || {}),
+            });
+            res.end(r?.body ?? String(r || ''));
+            return;
+          }
+          if (this._apis.has(u.pathname)) {
+            const handler = this._apis.get(u.pathname).get(req.method);
+            if (!handler) {
+              res.writeHead(405, { 'Content-Type': 'application/json; charset=utf-8' });
+              res.end(JSON.stringify({ ok: false, error: 'Method Not Allowed' }));
+              return;
             }
-          });
-          return;
+            const chunks = [];
+            req.on('error', () => {
+              if (!res.headersSent) {
+                res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ ok: false, error: 'Request stream error' }));
+              } else {
+                try { res.destroy(); } catch {}
+              }
+            });
+            req.on('data', (chunk) => {
+              chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+            });
+            req.on('end', async () => {
+              try {
+                const body = chunks.length ? Buffer.concat(chunks).toString('utf8') : '';
+                const data = {};
+                for (const [k, v] of u.searchParams.entries()) {
+                  if (k.toLowerCase() !== 'token') data[k] = v;
+                }
+                if (body) Object.assign(data, JSON.parse(body));
+                const result = await handler(data, req);
+                if (result && typeof result === 'object' && result.contentType && result.body !== undefined) {
+                  res.writeHead(result.status || 200, {
+                    'Content-Type': result.contentType,
+                    ...(result.headers || {}),
+                  });
+                  res.end(result.body);
+                  return;
+                }
+                res.writeHead(typeof result?.status === 'number' ? result.status : 200, {
+                  'Content-Type': 'application/json; charset=utf-8',
+                });
+                res.end(JSON.stringify(result));
+              } catch (err) {
+                if (!res.headersSent) {
+                  res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+                  res.end(JSON.stringify({ ok: false, error: err?.message || 'Internal Error' }));
+                } else {
+                  try { res.end(); } catch {}
+                }
+              }
+            });
+            return;
+          }
+          res.writeHead(404);
+          res.end('Not found');
+        } catch (err) {
+          if (!res.headersSent) {
+            res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: false, error: err?.message || 'Internal Error' }));
+          } else {
+            try { res.end(); } catch {}
+          }
         }
-        res.writeHead(404);
-        res.end('Not found');
       });
       this._server = server;
-      return new Promise((resolveListen) => server.listen(0, '127.0.0.1', () => resolveListen(server)));
+      return new Promise((resolveListen, rejectListen) => {
+        server.once('error', rejectListen);
+        server.listen(0, '127.0.0.1', () => {
+          server.off('error', rejectListen);
+          resolveListen(server);
+        });
+      });
     }
     close() {
       const srv = this._server;
@@ -350,6 +380,7 @@ async function captureFrameBurst(cdp, framesDir, startIdx, count, intervalMs = 5
 }
 
 async function moveCursorSmooth(cdp, toX, toY, framesDir, startIdx, steps = 5) {
+  await cdp.evaluate(() => window.__demoCursor?.beginMove());
   let idx = startIdx;
   for (let s = 1; s <= steps; s++) {
     const p = s / steps;
@@ -418,7 +449,7 @@ async function main() {
     const cockpitFramesDir = path.join(OUT_ROOT, 'cockpit');
     const graphFramesDir = path.join(OUT_ROOT, 'map');
 
-    fs.rmSync(OUT_ROOT, { recursive: true, force: true });
+    fs.rmSync(OUT_ROOT, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     fs.mkdirSync(isoCacheDir, { recursive: true });
     fs.mkdirSync(cockpitFramesDir, { recursive: true });
     fs.mkdirSync(graphFramesDir, { recursive: true });
@@ -833,7 +864,7 @@ async function main() {
     const symTarget = await cdp.evaluate(() => {
       const nodes = pgState?.nodes || [];
       const hub = nodes.find((n) => /RamMemoryEngine/i.test(n.label || n.id || '')) ||
-        nodes.sort((a, b) => ((b.inDeg || 0) + (b.outDeg || 0)) - ((a.inDeg || 0) + (a.outDeg || 0)))[0];
+        [...nodes].sort((a, b) => ((b.inDeg || 0) + (b.outDeg || 0)) - ((a.inDeg || 0) + (a.outDeg || 0)))[0];
       return {
         fromX: pgState?.camX || 0,
         fromY: pgState?.camY || 0,
@@ -890,7 +921,7 @@ async function main() {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
-    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 }); } catch {}
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
   }
 }
 

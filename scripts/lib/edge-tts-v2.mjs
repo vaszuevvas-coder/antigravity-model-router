@@ -326,12 +326,16 @@ function buildMaskedWsClientFrame(opcode, payloadBuf) {
 
 function createWsFrameParser(onFrame) {
   let buf = Buffer.alloc(0);
+  let fragOpcode = null;
+  let fragChunks = [];
   return (chunk) => {
     buf = Buffer.concat([buf, chunk]);
     while (buf.length >= 2) {
       const b0 = buf[0];
       const b1 = buf[1];
+      const fin = (b0 & 0x80) !== 0;
       const opcode = b0 & 0x0F;
+      const masked = (b1 & 0x80) !== 0;
       let payloadLen = b1 & 0x7F;
       let offset = 2;
       if (payloadLen === 126) {
@@ -343,11 +347,45 @@ function createWsFrameParser(onFrame) {
         payloadLen = Number(buf.readBigUInt64BE(2));
         offset = 10;
       }
-      if (b1 & 0x80) offset += 4;
+      let maskKey = null;
+      if (masked) {
+        if (buf.length < offset + 4) return;
+        maskKey = buf.subarray(offset, offset + 4);
+        offset += 4;
+      }
       if (buf.length < offset + payloadLen) return;
-      const payload = buf.subarray(offset, offset + payloadLen);
+      let payload = buf.subarray(offset, offset + payloadLen);
+      if (maskKey) {
+        const unmasked = Buffer.allocUnsafe(payloadLen);
+        for (let i = 0; i < payloadLen; i++) unmasked[i] = payload[i] ^ maskKey[i & 3];
+        payload = unmasked;
+      }
       buf = buf.subarray(offset + payloadLen);
-      onFrame(opcode, payload);
+
+      if (opcode >= 0x8) {
+        onFrame(opcode, payload);
+        continue;
+      }
+      if (opcode === 0x0) {
+        if (fragOpcode === null) continue;
+        fragChunks.push(payload);
+        if (fin) {
+          const fullPayload = Buffer.concat(fragChunks);
+          const resolvedOpcode = fragOpcode;
+          fragOpcode = null;
+          fragChunks = [];
+          onFrame(resolvedOpcode, fullPayload);
+        }
+        continue;
+      }
+      if (!fin) {
+        fragOpcode = opcode;
+        fragChunks = [payload];
+      } else {
+        fragOpcode = null;
+        fragChunks = [];
+        onFrame(opcode, payload);
+      }
     }
   };
 }
@@ -522,7 +560,7 @@ export async function synthesizeEdgeNeuralSegment(rawOpts = {}) {
           sock.write(buildMaskedWsClientFrame(0x1, Buffer.from(speechCfg, 'utf8')));
 
           const reqId = crypto.randomUUID().replace(/-/g, '');
-          const ssmlBody = `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='ru-RU'><voice name='${voice}'><prosody pitch='${pitch}' rate='${rate}'>${escapeXml(text)}</prosody></voice></speak>`;
+          const ssmlBody = `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='ru-RU'><voice name='${escapeXml(voice)}'><prosody pitch='${escapeXml(pitch)}' rate='${escapeXml(rate)}'>${escapeXml(text)}</prosody></voice></speak>`;
           const ssmlMsg = `X-RequestId:${reqId}\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:${tsStr}\r\nPath:ssml\r\n\r\n${ssmlBody}`;
           sock.write(buildMaskedWsClientFrame(0x1, Buffer.from(ssmlMsg, 'utf8')));
         } catch (writeErr) {
@@ -589,7 +627,14 @@ function estimateWordTimingsFromText(text, totalMs) {
 }
 
 async function synthesizeGoogleFallbackSegment({ text, outMp3Path }) {
-  const parts = splitForGoogleTts(text, 175);
+  const cleanText = String(text || '').trim();
+  if (!cleanText) {
+    throw new Error('synthesizeGoogleFallbackSegment requires non-empty text');
+  }
+  const parts = splitForGoogleTts(cleanText, 175);
+  if (parts.length === 0) {
+    throw new Error('synthesizeGoogleFallbackSegment requires non-empty text');
+  }
   const bufs = [];
   for (const part of parts) {
     const url = `https://translate.google.com/translate_tts?ie=UTF-8&tl=ru&client=tw-ob&q=${encodeURIComponent(part)}`;
@@ -598,12 +643,15 @@ async function synthesizeGoogleFallbackSegment({ text, outMp3Path }) {
     bufs.push(Buffer.from(await r.arrayBuffer()));
   }
   const merged = Buffer.concat(bufs);
+  if (merged.length < 256) {
+    throw new Error(`Google TTS returned empty/truncated audio (${merged.length} bytes)`);
+  }
   fs.writeFileSync(outMp3Path, merged);
   const durMs = Math.round(probeAudioDurationSec(outMp3Path) * 1000);
   return {
     engine: 'google-tts-fallback',
     audioPath: outMp3Path,
-    words: estimateWordTimingsFromText(text, durMs),
+    words: estimateWordTimingsFromText(cleanText, durMs),
     bytes: merged.length,
   };
 }
@@ -636,14 +684,26 @@ $reader.ReadBytes($bytes)
 }
 
 function synthesizeWinRtFallbackSegment({ text, outMp3Path }) {
+  const cleanText = String(text || '').trim();
+  if (!cleanText) {
+    throw new Error('synthesizeWinRtFallbackSegment requires non-empty text');
+  }
   const baseOut = /\.mp3$/i.test(outMp3Path) ? outMp3Path.replace(/\.mp3$/i, '') : outMp3Path;
   const wavPath = `${baseOut}.tmp.wav`;
   const txtPath = `${baseOut}.tmp.txt`;
-  fs.writeFileSync(txtPath, text, 'utf8');
-  const psScript = buildWinRtTtsPowerShellScript(txtPath, wavPath);
   try {
-    execFileSync('powershell', ['-NoProfile', '-Command', psScript], { windowsHide: true, stdio: 'ignore' });
-    execFileSync('ffmpeg', ['-y', '-i', wavPath, '-codec:a', 'libmp3lame', '-b:a', '96k', outMp3Path], { windowsHide: true, stdio: 'ignore' });
+    fs.writeFileSync(txtPath, cleanText, 'utf8');
+    const psScript = buildWinRtTtsPowerShellScript(txtPath, wavPath);
+    execFileSync('powershell', ['-NoProfile', '-Command', psScript], {
+      windowsHide: true,
+      stdio: 'ignore',
+      timeout: 30000,
+    });
+    execFileSync('ffmpeg', ['-y', '-i', wavPath, '-codec:a', 'libmp3lame', '-b:a', '96k', outMp3Path], {
+      windowsHide: true,
+      stdio: 'ignore',
+      timeout: 30000,
+    });
   } finally {
     try { fs.unlinkSync(wavPath); } catch {}
     try { fs.unlinkSync(txtPath); } catch {}
@@ -652,7 +712,7 @@ function synthesizeWinRtFallbackSegment({ text, outMp3Path }) {
   return {
     engine: 'winrt-pavel-fallback',
     audioPath: outMp3Path,
-    words: estimateWordTimingsFromText(text, durMs),
+    words: estimateWordTimingsFromText(cleanText, durMs),
     bytes: fs.statSync(outMp3Path).size,
   };
 }
@@ -670,7 +730,8 @@ export async function synthesizeRussianVoiceover(segments, outDir, rawOpts = {})
   if (typeof outDir !== 'string' || !outDir.trim()) {
     throw new Error('synthesizeRussianVoiceover requires a valid outDir');
   }
-  fs.mkdirSync(outDir, { recursive: true });
+  const resolvedOutDir = path.resolve(outDir);
+  fs.mkdirSync(resolvedOutDir, { recursive: true });
 
   let serverUnixSec = null;
   try {
@@ -680,7 +741,19 @@ export async function synthesizeRussianVoiceover(segments, outDir, rawOpts = {})
   const results = [];
   for (const seg of segList) {
     if (!seg || typeof seg !== 'object' || !seg.id) continue;
-    const mp3Path = path.join(outDir, `${seg.id}.mp3`);
+    const segId = String(seg.id).trim();
+    if (!segId || segId === '.' || segId === '..' || /[/\\:\0]/.test(segId)) {
+      throw new Error(`Invalid voiceover segment id: "${seg.id}"`);
+    }
+    const mp3Path = path.resolve(resolvedOutDir, `${segId}.mp3`);
+    const relOut = path.relative(resolvedOutDir, mp3Path);
+    if (!relOut || relOut.startsWith('..') || path.isAbsolute(relOut) || relOut.includes(path.sep)) {
+      throw new Error(`Segment path escapes outDir: "${segId}"`);
+    }
+    const segText = String(seg.ttsText || seg.text || '').trim();
+    if (!segText) {
+      throw new Error(`Voiceover segment "${segId}" requires non-empty text`);
+    }
     const segRate = seg.rate || rate;
     const segPitch = seg.pitch || pitch;
     let res = null;
@@ -688,7 +761,7 @@ export async function synthesizeRussianVoiceover(segments, outDir, rawOpts = {})
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
         res = await synthesizeEdgeNeuralSegment({
-          text: seg.ttsText || seg.text,
+          text: segText,
           outMp3Path: mp3Path,
           voice,
           rate: segRate,
@@ -703,18 +776,18 @@ export async function synthesizeRussianVoiceover(segments, outDir, rawOpts = {})
     }
     if (!res) {
       try {
-        res = await synthesizeGoogleFallbackSegment({ text: seg.ttsText || seg.text, outMp3Path: mp3Path });
+        res = await synthesizeGoogleFallbackSegment({ text: segText, outMp3Path: mp3Path });
       } catch {
-        res = synthesizeWinRtFallbackSegment({ text: seg.ttsText || seg.text, outMp3Path: mp3Path });
+        res = synthesizeWinRtFallbackSegment({ text: segText, outMp3Path: mp3Path });
       }
       res.fallbackReason = lastEdgeErr?.message || 'edge_tts_failed';
     }
 
     const durationSec = probeAudioDurationSec(mp3Path);
     results.push({
-      id: seg.id,
+      id: segId,
       displayText: seg.displayText || seg.text,
-      ttsText: seg.ttsText || seg.text,
+      ttsText: segText,
       durationSec,
       ...res,
     });

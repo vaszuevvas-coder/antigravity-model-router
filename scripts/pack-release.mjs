@@ -1744,7 +1744,9 @@ export function buildReleasePackages(rawOpts = {}) {
       artifacts,
     };
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    try {
+      fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch {}
   }
 }
 

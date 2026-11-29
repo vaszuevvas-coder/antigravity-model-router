@@ -120,8 +120,8 @@ const COMPANION_VERSION_RULES = [
     rel: 'core/ag-cli.mjs',
     patterns: [
       [
-        reVer('^║(  🚀 THE TUNNEL v)', '( — GEMINI 4 \\+ 12GB RAM \\+ LOCAL GPU CLI)\\s*║$', 'm'),
-        (v) => (_m, p1, p2) => '║' + `${p1}${v}${p2}`.padEnd(76, ' ') + '║',
+        reVer('^║(  🚀 THE TUNNEL v)', '( — GEMINI 4 \\+ 12GB RAM \\+ LOCAL GPU CLI)\\s*║(\\r?)$', 'm'),
+        (v) => (_m, p1, p2, cr = '') => '║' + `${p1}${v}${p2}`.padEnd(76, ' ') + '║' + cr,
       ],
     ],
   },
@@ -231,8 +231,8 @@ const COMPANION_VERSION_RULES = [
   },
 ];
 
-function syncCompanionVersionFiles(root, nextVersion, dryRun = false) {
-  const touched = [];
+function planCompanionVersionUpdates(root, nextVersion) {
+  const planned = [];
   for (const spec of COMPANION_VERSION_RULES) {
     const absPath = path.join(root, spec.rel);
     if (!fs.existsSync(absPath)) continue;
@@ -243,13 +243,35 @@ function syncCompanionVersionFiles(root, nextVersion, dryRun = false) {
       next = next.replace(re, replacement);
     }
     if (next !== orig) {
-      if (!dryRun) {
-        fs.writeFileSync(absPath, next, 'utf8');
-      }
-      touched.push(spec.rel);
+      planned.push({ rel: spec.rel, absPath, orig, next });
     }
   }
-  return touched;
+  return planned;
+}
+
+function writeStagedFilesWithRollback(stagedEntries) {
+  const written = [];
+  let activeTmpPath = '';
+  try {
+    for (let i = 0; i < stagedEntries.length; i++) {
+      const entry = stagedEntries[i];
+      activeTmpPath = `${entry.absPath}.bump-tmp-${process.pid}-${i}`;
+      fs.writeFileSync(activeTmpPath, entry.next, 'utf8');
+      fs.renameSync(activeTmpPath, entry.absPath);
+      activeTmpPath = '';
+      written.push(entry);
+    }
+  } catch (err) {
+    if (activeTmpPath) {
+      try { fs.unlinkSync(activeTmpPath); } catch {}
+    }
+    for (let i = written.length - 1; i >= 0; i--) {
+      try {
+        fs.writeFileSync(written[i].absPath, written[i].orig, 'utf8');
+      } catch {}
+    }
+    throw err;
+  }
 }
 
 /**
@@ -263,6 +285,8 @@ export function syncVersionFiles(options = {}) {
   const pkgPath = path.join(root, 'package.json');
   const pluginPath = path.join(root, 'plugin.json');
 
+  const origPkgRaw = fs.readFileSync(pkgPath, 'utf8');
+  const origPluginRaw = fs.readFileSync(pluginPath, 'utf8');
   const pkgJson = readJsonObject(pkgPath, 'package.json');
   const pluginJson = readJsonObject(pluginPath, 'plugin.json');
 
@@ -290,7 +314,9 @@ export function syncVersionFiles(options = {}) {
   }
 
   const nextVersion = computeNextVersion(pkgVersion, normalizedTarget);
-  const updatedFiles = ['package.json', 'plugin.json'];
+  const companionPlanned = planCompanionVersionUpdates(root, nextVersion);
+  const updatedFiles = ['package.json', 'plugin.json', ...companionPlanned.map((c) => c.rel)];
+
   if (!dryRun) {
     pkgJson.version = nextVersion;
     if (typeof pkgJson.description === 'string') {
@@ -300,11 +326,13 @@ export function syncVersionFiles(options = {}) {
     if (typeof pluginJson.description === 'string') {
       pluginJson.description = pluginJson.description.replace(reVer('(The Tunnel\\s+)v'), `$1v${nextVersion}`);
     }
-    fs.writeFileSync(pkgPath, JSON.stringify(pkgJson, null, 2) + '\n', 'utf8');
-    fs.writeFileSync(pluginPath, JSON.stringify(pluginJson, null, 2) + '\n', 'utf8');
+    const stagedEntries = [
+      { rel: 'package.json', absPath: pkgPath, orig: origPkgRaw, next: JSON.stringify(pkgJson, null, 2) + '\n' },
+      { rel: 'plugin.json', absPath: pluginPath, orig: origPluginRaw, next: JSON.stringify(pluginJson, null, 2) + '\n' },
+      ...companionPlanned,
+    ];
+    writeStagedFilesWithRollback(stagedEntries);
   }
-  const companionTouched = syncCompanionVersionFiles(root, nextVersion, dryRun);
-  updatedFiles.push(...companionTouched);
 
   return {
     ok: true,
