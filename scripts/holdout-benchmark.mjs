@@ -508,6 +508,8 @@ export const HOLDOUT_CASES = [
     expectedOptimalTier: 2,
     minAllowedTier: 1,
     maxAllowedTier: 3,
+    bayesianScenario: true,
+    expectMaxDepthBoost: 0,
   },
   {
     id: 'ho_wr_03',
@@ -627,6 +629,8 @@ export const HOLDOUT_CASES = [
     expectedOptimalTier: 2,
     minAllowedTier: 1,
     maxAllowedTier: 3,
+    bayesianScenario: true,
+    expectMaxDepthBoost: 0,
   },
   {
     id: 'ho_wr_10',

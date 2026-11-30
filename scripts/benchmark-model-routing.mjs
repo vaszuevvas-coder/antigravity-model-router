@@ -230,8 +230,20 @@ export function parseRecommendedTiers(recText = '') {
 /**
  * Helper to build realistic precomputedScope matching estimateCodebaseScope contract.
  */
-function makeScope(prompt, files = [], extra = {}) {
+export function makeScope(prompt, files = [], extra = {}) {
   const signals = detectPromptIntentSignals(prompt);
+  if (signals.isReadOnlyQuestion && !signals.isModalAnalyticalQuestion) {
+    return {
+      scopeTier: extra.scopeTier || 'READ_ONLY',
+      matchedFiles: [],
+      totalLines: 0,
+      maxFileLines: 0,
+      totalReverseDependents: 0,
+      needsScoutFirst: Boolean(extra.needsScoutFirst ?? false),
+      signals,
+      scopeHint: '',
+    };
+  }
   const matchedFiles = files.map((f) => ({
     file: f.file,
     lines: Number(f.lines || 120),
@@ -1975,7 +1987,7 @@ export async function runPreInvocationSpotChecks() {
   } finally {
     if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prevCache;
-    rmSync(tmpDir, { recursive: true, force: true });
+    try { rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
   return results;
 }
@@ -2174,7 +2186,7 @@ export async function runRoutingBenchmark(options = {}) {
   } finally {
     if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prevCache;
-    rmSync(tmpDir, { recursive: true, force: true });
+    try { rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 
   // Aggregate per-category & overall stats
@@ -2239,18 +2251,20 @@ export async function runRoutingBenchmark(options = {}) {
   const rulesBias = includeMatrixAndSpots ? auditRulesAndPromptsBias() : [];
   const preInvocationSpots = includeMatrixAndSpots ? await runPreInvocationSpotChecks() : [];
 
+  const denom = total || 1;
+
   return {
     summary: {
       total,
       okCount,
       overCount,
       underCount,
-      accuracyPct: Number(((okCount / total) * 100).toFixed(1)),
-      overProvisioningPct: Number(((overCount / total) * 100).toFixed(1)),
-      underProvisioningPct: Number(((underCount / total) * 100).toFixed(1)),
-      gradeAccuracyPct: Number(((gradeOkCount / total) * 100).toFixed(1)),
-      tierInRangePct: Number(((tierInRangeCount / total) * 100).toFixed(1)),
-      exactOptimalPct: Number(((exactOptimalCount / total) * 100).toFixed(1)),
+      accuracyPct: Number(((okCount / denom) * 100).toFixed(1)),
+      overProvisioningPct: Number(((overCount / denom) * 100).toFixed(1)),
+      underProvisioningPct: Number(((underCount / denom) * 100).toFixed(1)),
+      gradeAccuracyPct: Number(((gradeOkCount / denom) * 100).toFixed(1)),
+      tierInRangePct: Number(((tierInRangeCount / denom) * 100).toFixed(1)),
+      exactOptimalPct: Number(((exactOptimalCount / denom) * 100).toFixed(1)),
       orchCreepOnSMCount: orchCreepCount,
       bayesianLeakCount: caseResults.filter((r) => r.causes.some((c) => c.startsWith('bayesian_general_leak'))).length,
     },

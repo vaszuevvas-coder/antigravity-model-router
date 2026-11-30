@@ -450,6 +450,17 @@ async function main() {
   let cdp = null;
   let shutdownCpuPool = null;
   let destroyOllamaKeepAliveAgents = null;
+  let signalHandled = false;
+  const onSignal = (sig) => {
+    if (signalHandled) return;
+    signalHandled = true;
+    try { cdp?.close?.(); } catch {}
+    try { app?.close?.(); } catch {}
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
+    process.exit(sig === 'SIGINT' ? 130 : 143);
+  };
+  process.on('SIGINT', onSignal);
+  process.on('SIGTERM', onSignal);
 
   try {
     const isoStatePath = path.join(tmpDir, 'router-state.json');
@@ -853,7 +864,11 @@ async function main() {
         pgState.mode = 'global';
         pgState.focusFile = '';
         if (typeof pgSetLens === 'function') await pgSetLens('hotspots');
-        await new Promise((r) => setTimeout(r, 550));
+        const churnDeadline = Date.now() + 8000;
+        while (Date.now() < churnDeadline && (!pgState?.churnLoaded || pgState?.churnLoading)) {
+          await new Promise((r) => setTimeout(r, 60));
+        }
+        await new Promise((r) => setTimeout(r, 120));
       });
     });
     const hotCam = await cdp.evaluate(() => ({ x: pgState?.camX || 0, y: pgState?.camY || 0, scale: pgState?.camScale || 1 }));
@@ -936,6 +951,8 @@ async function main() {
       fileEdges: filesMeta.fileEdges,
     }));
   } finally {
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
     try { cdp?.close?.(); } catch {}
     try { await app?.close?.(); } catch {}
     try { await shutdownCpuPool?.(); } catch {}

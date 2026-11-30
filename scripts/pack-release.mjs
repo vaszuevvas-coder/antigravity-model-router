@@ -705,6 +705,15 @@ namespace AntigravityModelRouterSetup
             }
         }
 
+        private static bool IsFlagToken(string token)
+        {
+            if (string.IsNullOrWhiteSpace(token)) return false;
+            string t = token.Trim();
+            return t.StartsWith("-")
+                || string.Equals(t, "/s", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(t, "/u", StringComparison.OrdinalIgnoreCase);
+        }
+
         internal static SetupOptions ParseArgs(string[] args)
         {
             SetupOptions opts = new SetupOptions();
@@ -729,21 +738,38 @@ namespace AntigravityModelRouterSetup
                 }
                 else if (lower == "--lang" && i + 1 < args.Length)
                 {
-                    string val = args[++i].Trim().ToLowerInvariant();
-                    opts.Lang = val.StartsWith("ru") ? "ru" : "en";
+                    string nextVal = args[i + 1] != null ? args[i + 1].Trim() : "";
+                    if (!string.IsNullOrEmpty(nextVal) && !IsFlagToken(nextVal))
+                    {
+                        i++;
+                        string val = nextVal.ToLowerInvariant();
+                        opts.Lang = val.StartsWith("ru") ? "ru" : "en";
+                    }
                 }
                 else if (lower.StartsWith("--lang="))
                 {
                     string val = a.Substring("--lang=".Length).Trim().ToLowerInvariant();
-                    opts.Lang = val.StartsWith("ru") ? "ru" : "en";
+                    if (!string.IsNullOrEmpty(val) && !IsFlagToken(val))
+                    {
+                        opts.Lang = val.StartsWith("ru") ? "ru" : "en";
+                    }
                 }
                 else if (lower == "--target" && i + 1 < args.Length)
                 {
-                    opts.TargetDir = args[++i].Trim();
+                    string nextVal = args[i + 1] != null ? args[i + 1].Trim() : "";
+                    if (!string.IsNullOrEmpty(nextVal) && !IsFlagToken(nextVal))
+                    {
+                        i++;
+                        opts.TargetDir = nextVal;
+                    }
                 }
                 else if (lower.StartsWith("--target="))
                 {
-                    opts.TargetDir = a.Substring("--target=".Length).Trim();
+                    string val = a.Substring("--target=".Length).Trim();
+                    if (!string.IsNullOrEmpty(val) && !IsFlagToken(val))
+                    {
+                        opts.TargetDir = val;
+                    }
                 }
             }
             return opts;
@@ -798,6 +824,20 @@ namespace AntigravityModelRouterSetup
             catch { }
         }
 
+        internal static int ParseNodeMajorVersion(string rawVersion)
+        {
+            if (string.IsNullOrWhiteSpace(rawVersion)) return 0;
+            string trimmed = rawVersion.Trim();
+            if (trimmed.StartsWith("v", StringComparison.OrdinalIgnoreCase))
+            {
+                trimmed = trimmed.Substring(1);
+            }
+            int dotIdx = trimmed.IndexOf('.');
+            string majorStr = dotIdx > 0 ? trimmed.Substring(0, dotIdx) : trimmed;
+            int major;
+            return int.TryParse(majorStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out major) && major > 0 ? major : 0;
+        }
+
         internal static string FindNodeExecutable()
         {
             List<string> candidates = new List<string>();
@@ -828,18 +868,26 @@ namespace AntigravityModelRouterSetup
             TryAddNodeCandidate(candidates, userProfile, "scoop", "apps", "nodejs", "current", "node.exe");
             TryAddNodeCandidate(candidates, userProfile, "scoop", "apps", "nodejs-lts", "current", "node.exe");
 
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string fallbackNode = "";
             foreach (string c in candidates)
             {
                 try
                 {
-                    if (!string.IsNullOrEmpty(c) && File.Exists(c))
+                    if (string.IsNullOrEmpty(c)) continue;
+                    string fullPath = Path.GetFullPath(c);
+                    if (!seen.Add(fullPath) || !File.Exists(fullPath)) continue;
+                    string ver = GetNodeVersion(fullPath);
+                    int major = ParseNodeMajorVersion(ver);
+                    if (major >= 22 || (major == 0 && string.IsNullOrEmpty(fallbackNode)))
                     {
-                        return c;
+                        return fullPath;
                     }
+                    if (string.IsNullOrEmpty(fallbackNode)) fallbackNode = fullPath;
                 }
                 catch { }
             }
-            return "";
+            return fallbackNode;
         }
 
         internal static string GetNodeVersion(string nodeExe)
@@ -853,12 +901,38 @@ namespace AntigravityModelRouterSetup
                 psi.UseShellExecute = false;
                 psi.CreateNoWindow = true;
                 psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
                 psi.StandardOutputEncoding = Encoding.UTF8;
-                using (Process proc = Process.Start(psi))
+                psi.StandardErrorEncoding = Encoding.UTF8;
+                StringBuilder outBuf = new StringBuilder();
+                using (Process proc = new Process())
                 {
-                    string ver = proc.StandardOutput.ReadToEnd().Trim();
-                    proc.WaitForExit(3000);
-                    return ver;
+                    proc.StartInfo = psi;
+                    proc.OutputDataReceived += (s, e) =>
+                    {
+                        if (e.Data != null)
+                        {
+                            lock (outBuf)
+                            {
+                                if (outBuf.Length > 0) outBuf.Append('\\n');
+                                outBuf.Append(e.Data);
+                            }
+                        }
+                    };
+                    proc.ErrorDataReceived += (s, e) => { };
+                    if (!proc.Start()) return "";
+                    proc.BeginOutputReadLine();
+                    proc.BeginErrorReadLine();
+                    if (!proc.WaitForExit(3000))
+                    {
+                        try { proc.Kill(); } catch { }
+                        return "";
+                    }
+                    proc.WaitForExit();
+                    lock (outBuf)
+                    {
+                        return outBuf.ToString().Trim();
+                    }
                 }
             }
             catch
@@ -942,6 +1016,11 @@ namespace AntigravityModelRouterSetup
 
         internal static int RunExternalProcess(string fileName, string arguments, string workingDir, Action<string> log)
         {
+            return RunExternalProcess(fileName, arguments, workingDir, log, 300000);
+        }
+
+        internal static int RunExternalProcess(string fileName, string arguments, string workingDir, Action<string> log, int timeoutMs)
+        {
             ProcessStartInfo psi = new ProcessStartInfo();
             psi.FileName = fileName;
             psi.Arguments = arguments;
@@ -970,6 +1049,13 @@ namespace AntigravityModelRouterSetup
                 proc.Start();
                 proc.BeginOutputReadLine();
                 proc.BeginErrorReadLine();
+                int effectiveTimeout = timeoutMs > 0 ? timeoutMs : 300000;
+                if (!proc.WaitForExit(effectiveTimeout))
+                {
+                    try { proc.Kill(); } catch { }
+                    if (log != null) log(T("[ОШИБКА] Превышен таймаут ожидания процесса: ", "[ERROR] Process timed out: ") + fileName);
+                    return 124;
+                }
                 proc.WaitForExit();
                 return proc.ExitCode;
             }
@@ -1020,7 +1106,9 @@ namespace AntigravityModelRouterSetup
 
             if (opts.Uninstall)
             {
-                if (!string.IsNullOrEmpty(nodeExe))
+                string nodeVer = !string.IsNullOrEmpty(nodeExe) ? GetNodeVersion(nodeExe) : "";
+                int nodeMajor = ParseNodeMajorVersion(nodeVer);
+                if (!string.IsNullOrEmpty(nodeExe) && nodeMajor >= 22)
                 {
                     string tempDir = "";
                     try
@@ -1029,12 +1117,28 @@ namespace AntigravityModelRouterSetup
                         string installJs = Path.Combine(tempDir, "install.js");
                         string args = QuoteArg(installJs) + " --uninstall --target " + QuoteArg(targetDir) + " --lang " + QuoteArg(cliLang);
                         if (opts.Silent) args += " --silent";
-                        return RunExternalProcess(nodeExe, args, tempDir, log);
+                        bool nodeVersionRejected = false;
+                        int code = RunExternalProcess(nodeExe, args, tempDir, (line) =>
+                        {
+                            if (!string.IsNullOrEmpty(line) && (line.IndexOf("Node.js >= 22", StringComparison.OrdinalIgnoreCase) >= 0 || line.IndexOf("Node.js v22", StringComparison.OrdinalIgnoreCase) >= 0))
+                            {
+                                nodeVersionRejected = true;
+                            }
+                            if (log != null) log(line);
+                        });
+                        if (code == 0 || !nodeVersionRejected)
+                        {
+                            return code;
+                        }
                     }
                     finally
                     {
                         TryDeleteDirectory(tempDir);
                     }
+                }
+                else if (!string.IsNullOrEmpty(nodeExe) && log != null)
+                {
+                    log(T("[i] Обнаружен Node.js ", "[i] Detected Node.js ") + (nodeVer.Length > 0 ? nodeVer : "< v22") + T(" (< v22) — используется встроенный резервный деинсталлятор.", " (< v22) — using built-in uninstaller fallback."));
                 }
                 return UninstallFallbackWithoutNode(targetDir, log);
             }
@@ -1297,7 +1401,9 @@ namespace AntigravityModelRouterSetup
             Color textMuted = Color.FromArgb(82, 82, 91);
             Color accentTeal = Color.FromArgb(15, 118, 110);
 
-            Text = Program.T("Установка The Tunnel v", "Install The Tunnel v") + "${safeVersion}";
+            Text = _opts.Uninstall
+                ? Program.T("Удаление The Tunnel v", "Uninstall The Tunnel v") + "${safeVersion}"
+                : Program.T("Установка The Tunnel v", "Install The Tunnel v") + "${safeVersion}";
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
@@ -1356,7 +1462,9 @@ namespace AntigravityModelRouterSetup
             _txtLog.BorderStyle = BorderStyle.FixedSingle;
             _txtLog.Location = new Point(24, 228);
             _txtLog.Size = new Size(592, 182);
-            _txtLog.Text = Program.T("Готово к установке. Нажмите кнопку ниже, чтобы начать.", "Ready to install. Click the button below to begin.");
+            _txtLog.Text = _opts.Uninstall
+                ? Program.T("Запрошен режим удаления. Подтвердите удаление плагина.", "Uninstall mode requested. Confirm plugin removal.")
+                : Program.T("Готово к установке. Нажмите кнопку ниже, чтобы начать.", "Ready to install. Click the button below to begin.");
             Controls.Add(_txtLog);
 
             _btnInstall = new Button();
@@ -1472,6 +1580,15 @@ namespace AntigravityModelRouterSetup
             _btnUninstall.Enabled = !busy && Directory.Exists(_targetDir);
         }
 
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            if (_opts.Uninstall && !_busy)
+            {
+                SafeUiInvoke(() => StartUninstallFlow());
+            }
+        }
+
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             if (_busy && e.CloseReason == CloseReason.UserClosing)
@@ -1570,7 +1687,7 @@ namespace AntigravityModelRouterSetup
                         AppendLog(Program.T("[i] Установка OpenJS.NodeJS.LTS через winget...", "[i] Installing OpenJS.NodeJS.LTS via winget..."));
                         int wgCode = Program.RunExternalProcess(
                             "winget",
-                            "install --id OpenJS.NodeJS.LTS -e --accept-package-agreements --accept-source-agreements",
+                            "install --id OpenJS.NodeJS.LTS -e --silent --accept-package-agreements --accept-source-agreements",
                             "",
                             AppendLog
                         );
@@ -1755,7 +1872,7 @@ export function buildReleasePackages(rawOpts = {}) {
     const expectedExeName = `The-Tunnel-v${version}-Setup.exe`;
     for (const entryName of fs.readdirSync(outDir)) {
       if (!/^(?:The-Tunnel|Antigravity-Model-Router)-v.+\.(?:zip|exe)$/i.test(entryName)) continue;
-      const keepCurrentExe = zipOnly && entryName === expectedExeName;
+      const keepCurrentExe = !zipOnly && entryName === expectedExeName;
       if (entryName !== expectedZipName && !keepCurrentExe) {
         try {
           fs.unlinkSync(path.join(outDir, entryName));
@@ -1833,6 +1950,10 @@ export function buildReleasePackages(rawOpts = {}) {
       const exeStat = retryWinFsOp(() => fs.statSync(exeOutPath));
       log(isRuPack ? `[✓] Собран автономный установщик: ${exeOutPath} (${(exeStat.size / 1024).toFixed(1)} КБ)` : `[OK] Built standalone installer: ${exeOutPath} (${(exeStat.size / 1024).toFixed(1)} KB)`);
     } else if (!zipOnly && process.platform === 'win32') {
+      const staleExePath = path.join(outDir, expectedExeName);
+      if (fs.existsSync(staleExePath)) {
+        try { fs.unlinkSync(staleExePath); } catch {}
+      }
       log(isRuPack ? '[WARN] csc.exe (.NET Framework 4.x) не найден — сборка .exe пропущена, создан только ZIP.' : '[WARN] csc.exe (.NET Framework 4.x) not found — skipped .exe build, created ZIP only.');
     }
 

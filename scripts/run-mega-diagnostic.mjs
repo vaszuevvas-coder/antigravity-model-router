@@ -303,16 +303,18 @@ export async function launchBrowserCdp(browserExe, userDataDir) {
 
     let pageWsUrl = '';
     const deadline = Date.now() + 8000;
-    while (Date.now() < deadline && !pageWsUrl && proc.exitCode === null) {
+    while (Date.now() < deadline && !pageWsUrl && proc.exitCode === null && proc.signalCode === null) {
       try {
-        const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
+        const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`, {
+          signal: AbortSignal.timeout(Math.max(250, Math.min(1500, deadline - Date.now()))),
+        });
         if (res.ok) {
           const list = await res.json();
           const page = Array.isArray(list) ? list.find((it) => it?.type === 'page' && it?.webSocketDebuggerUrl) : null;
           if (page) pageWsUrl = page.webSocketDebuggerUrl;
         }
       } catch {}
-      if (!pageWsUrl && proc.exitCode === null) await new Promise((r) => setTimeout(r, 80));
+      if (!pageWsUrl && proc.exitCode === null && proc.signalCode === null) await new Promise((r) => setTimeout(r, 80));
     }
     if (!pageWsUrl) {
       throw new Error('Could not discover CDP page WebSocket URL');

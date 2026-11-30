@@ -59,15 +59,20 @@ export function computeNextVersion(currentVersion, target) {
   return parseSemver(cmd).version;
 }
 
-function readJsonObject(filePath, label) {
-  if (!fs.existsSync(filePath)) {
-    throw new Error(`Файл не найден: ${label} (${filePath})`);
-  }
-  const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+function parseJsonObjectRaw(raw, label) {
+  const cleaned = String(raw ?? '').replace(/^\uFEFF/, '');
+  const parsed = JSON.parse(cleaned);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error(`Некорректный JSON-объект в ${label}`);
   }
   return parsed;
+}
+
+function readJsonObject(filePath, label) {
+  if (!fs.existsSync(filePath)) {
+    throw new Error(`Файл не найден: ${label} (${filePath})`);
+  }
+  return parseJsonObjectRaw(fs.readFileSync(filePath, 'utf8'), label);
 }
 
 /**
@@ -359,10 +364,16 @@ export function syncVersionFiles(options = {}) {
   const pkgPath = path.join(root, 'package.json');
   const pluginPath = path.join(root, 'plugin.json');
 
+  if (!fs.existsSync(pkgPath)) {
+    throw new Error(`Файл не найден: package.json (${pkgPath})`);
+  }
+  if (!fs.existsSync(pluginPath)) {
+    throw new Error(`Файл не найден: plugin.json (${pluginPath})`);
+  }
   const origPkgRaw = fs.readFileSync(pkgPath, 'utf8');
   const origPluginRaw = fs.readFileSync(pluginPath, 'utf8');
-  const pkgJson = readJsonObject(pkgPath, 'package.json');
-  const pluginJson = readJsonObject(pluginPath, 'plugin.json');
+  const pkgJson = parseJsonObjectRaw(origPkgRaw, 'package.json');
+  const pluginJson = parseJsonObjectRaw(origPluginRaw, 'plugin.json');
 
   const pkgVersion = parseSemver(pkgJson.version).version;
   const pluginVersion = parseSemver(pluginJson.version).version;
@@ -484,7 +495,11 @@ if (isMain) {
   try {
     cli = parseVersionCliArgs(process.argv.slice(2));
   } catch (err) {
-    console.error(`Ошибка аргументов: ${err.message}`);
+    if (process.argv.slice(2).includes('--json')) {
+      console.log(JSON.stringify({ ok: false, error: err.message }, null, 2));
+    } else {
+      console.error(`Ошибка аргументов: ${err.message}`);
+    }
     process.exit(1);
   }
 

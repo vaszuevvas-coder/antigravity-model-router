@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -232,16 +232,18 @@ export async function launchBrowserCdp(browserExe, userDataDir) {
 
     let pageWsUrl = null;
     const deadline = Date.now() + 8000;
-    while (Date.now() < deadline && !pageWsUrl && proc.exitCode === null) {
+    while (Date.now() < deadline && !pageWsUrl && proc.exitCode === null && proc.signalCode === null) {
       try {
-        const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
+        const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`, {
+          signal: AbortSignal.timeout(Math.max(250, Math.min(1500, deadline - Date.now()))),
+        });
         if (res.ok) {
           const list = await res.json();
           const t = Array.isArray(list) ? list.find((x) => x?.type === 'page' && x?.webSocketDebuggerUrl) : null;
           if (t) pageWsUrl = t.webSocketDebuggerUrl;
         }
       } catch {}
-      if (!pageWsUrl && proc.exitCode === null) await new Promise((r) => setTimeout(r, 80));
+      if (!pageWsUrl && proc.exitCode === null && proc.signalCode === null) await new Promise((r) => setTimeout(r, 80));
     }
     if (!pageWsUrl) {
       throw new Error('No CDP page target found');
@@ -388,13 +390,13 @@ function encodeGifFromFrames(framesDir, outGif, { fps = 12, width = 960, maxColo
     '-y', '-framerate', String(fps), '-i', pattern,
     '-vf', `${scaleFilter},palettegen=max_colors=${maxColors}:stats_mode=diff`,
     palettePath,
-  ], { stdio: 'ignore', windowsHide: true });
+  ], { stdio: 'ignore', timeout: 60000, windowsHide: true });
   execFileSync('ffmpeg', [
     '-y', '-framerate', String(fps), '-i', pattern, '-i', palettePath,
     '-lavfi', `${scaleFilter} [x]; [x][1:v] paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle`,
     '-loop', '0',
     outGif,
-  ], { stdio: 'ignore', windowsHide: true });
+  ], { stdio: 'ignore', timeout: 60000, windowsHide: true });
 }
 
 function sleep(ms) {
@@ -1158,7 +1160,7 @@ async function main() {
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1680, height: 1260, deviceScaleFactor: 1, mobile: false });
     const load2 = cdp.waitForEvent('Page.loadEventFired', 15000);
     load2.catch(() => {});
-    await cdp.send('Page.navigate', { url: `file:///${compFile.replace(/\\/g, '/')}` });
+    await cdp.send('Page.navigate', { url: pathToFileURL(compFile).href });
     await load2;
     await sleep(250);
     await saveShot('cockpit-showcase.png');

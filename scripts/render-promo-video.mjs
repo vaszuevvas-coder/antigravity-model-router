@@ -149,13 +149,19 @@ export async function launchCdp(browserExe, userDataDir) {
 
     let pageWsUrl = null;
     const dl = Date.now() + 8000;
-    while (Date.now() < dl && !pageWsUrl && proc.exitCode === null) {
+    while (Date.now() < dl && !pageWsUrl && proc.exitCode === null && proc.signalCode === null) {
       try {
-        const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
-        const list = await res.json();
-        pageWsUrl = list.find((x) => x?.type === 'page' && x?.webSocketDebuggerUrl)?.webSocketDebuggerUrl || null;
+        const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`, {
+          signal: AbortSignal.timeout(Math.max(250, Math.min(1000, dl - Date.now()))),
+        });
+        if (res.ok) {
+          const list = await res.json();
+          pageWsUrl = Array.isArray(list)
+            ? (list.find((x) => x?.type === 'page' && x?.webSocketDebuggerUrl)?.webSocketDebuggerUrl || null)
+            : null;
+        }
       } catch {}
-      if (!pageWsUrl && proc.exitCode === null) await new Promise((r) => setTimeout(r, 80));
+      if (!pageWsUrl && proc.exitCode === null && proc.signalCode === null) await new Promise((r) => setTimeout(r, 80));
     }
     if (!pageWsUrl) {
       throw new Error('No CDP page target found');
@@ -597,7 +603,7 @@ function buildStudioSoundtrackWav(outWavPath) {
   return analyzeWavBufferAcousticMetrics(stereoWav);
 }
 
-function buildInteractiveVideoHtml(metrics) {
+export function buildInteractiveVideoHtml(metrics) {
   const version = metrics?.telemetry?.version || '4.0.6';
   const counts = metrics?.telemetry?.counts || { totalCore: 71, testSuites: 56, builtInSkills: 15, guardrails: 59 };
   const ram = metrics?.telemetry?.ramEngine || { cachedFiles: 239, searchMs: 0.7, sliceMs: 0.3 };
@@ -1454,7 +1460,20 @@ function buildInteractiveVideoHtml(metrics) {
           });
         }
 
+        let rafId = 0;
+        function stopRaf() {
+          if (rafId) {
+            window.cancelAnimationFrame(rafId);
+            rafId = 0;
+          }
+        }
+        function scheduleTick() {
+          if (!playing || rafId) return;
+          rafId = window.requestAnimationFrame(tick);
+        }
+
         function tick(ts) {
+          rafId = 0;
           if (!playing) return;
           if (!lastFrameTs) lastFrameTs = ts;
           const dt = Math.min(0.1, (ts - lastFrameTs) / 1000);
@@ -1463,6 +1482,7 @@ function buildInteractiveVideoHtml(metrics) {
           if (next >= DURATION) {
             applyTime(DURATION);
             playing = false;
+            stopRaf();
             document.getElementById('btnPlayPause').textContent = '↻ Replay';
             return;
           }
@@ -1473,7 +1493,7 @@ function buildInteractiveVideoHtml(metrics) {
             }
           }
           applyTime(next);
-          window.requestAnimationFrame(tick);
+          scheduleTick();
         }
 
         document.getElementById('btnPlayPause').addEventListener('click', () => {
@@ -1486,9 +1506,12 @@ function buildInteractiveVideoHtml(metrics) {
           playing = !playing;
           document.getElementById('btnPlayPause').textContent = playing ? '⏸ Pause' : '▶ Play';
           if (playing) {
+            stopRaf();
             lastFrameTs = 0;
             playWebSfx('click');
-            window.requestAnimationFrame(tick);
+            scheduleTick();
+          } else {
+            stopRaf();
           }
         });
 
@@ -1519,7 +1542,7 @@ function buildInteractiveVideoHtml(metrics) {
 </html>`;
 }
 
-function startStaticDocsServer(docsDir, promoFramesDir) {
+export function startStaticDocsServer(docsDir, promoFramesDir) {
   const mime = {
     '.html': 'text/html; charset=utf-8',
     '.png': 'image/png',
@@ -1531,8 +1554,31 @@ function startStaticDocsServer(docsDir, promoFramesDir) {
     const rel = path.relative(rootDir, candidate);
     return Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel));
   };
+  const pipeFile = (filePath, contentType, res) => {
+    const stream = fs.createReadStream(filePath);
+    stream.on('error', () => {
+      if (!res.headersSent) {
+        res.writeHead(500);
+      }
+      if (!res.writableEnded) {
+        res.end('Internal Server Error');
+      }
+    });
+    res.on('close', () => {
+      if (!stream.destroyed) stream.destroy();
+    });
+    res.writeHead(200, { 'Content-Type': contentType });
+    stream.pipe(res);
+  };
   const server = http.createServer((req, res) => {
-    const clean = decodeURIComponent((req.url || '/').split('?')[0]);
+    let clean;
+    try {
+      clean = decodeURIComponent((req.url || '/').split('?')[0]);
+    } catch {
+      res.writeHead(400);
+      res.end('Bad Request');
+      return;
+    }
     if (clean.startsWith('/promo-frames/') && promoFramesDir) {
       const frameRel = clean.slice('/promo-frames/'.length);
       const frameAbs = path.resolve(promoFramesDir, frameRel);
@@ -1541,8 +1587,7 @@ function startStaticDocsServer(docsDir, promoFramesDir) {
         res.end('Not Found');
         return;
       }
-      res.writeHead(200, { 'Content-Type': 'image/png' });
-      fs.createReadStream(frameAbs).pipe(res);
+      pipeFile(frameAbs, 'image/png', res);
       return;
     }
     const rel = clean === '/' ? 'demo/index.html' : clean.replace(/^\/+/, '');
@@ -1553,11 +1598,14 @@ function startStaticDocsServer(docsDir, promoFramesDir) {
       return;
     }
     const ext = path.extname(abs).toLowerCase();
-    res.writeHead(200, { 'Content-Type': mime[ext] || 'application/octet-stream' });
-    fs.createReadStream(abs).pipe(res);
+    pipeFile(abs, mime[ext] || 'application/octet-stream', res);
   });
-  return new Promise((resolveListen) => {
-    server.listen(0, '127.0.0.1', () => resolveListen({ server, port: server.address().port }));
+  return new Promise((resolveListen, rejectListen) => {
+    server.once('error', rejectListen);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', rejectListen);
+      resolveListen({ server, port: server.address().port });
+    });
   });
 }
 
@@ -1762,6 +1810,7 @@ async function main() {
     try { ffCtrl?.abort?.(); } catch {}
     try { cdp?.close?.(); } catch {}
     try { staticSrv?.server?.close?.(); } catch {}
+    try { staticSrv?.server?.closeAllConnections?.(); } catch {}
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 }); } catch {}
   }
 }

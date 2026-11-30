@@ -123,13 +123,19 @@ async function launchCdp(browserExe, userDataDir) {
 
     let pageWsUrl = null;
     const dl = Date.now() + 8000;
-    while (Date.now() < dl && !pageWsUrl && proc.exitCode === null) {
+    while (Date.now() < dl && !pageWsUrl && proc.exitCode === null && proc.signalCode === null) {
       try {
-        const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
-        const list = await res.json();
-        pageWsUrl = list.find((x) => x?.type === 'page' && x?.webSocketDebuggerUrl)?.webSocketDebuggerUrl || null;
+        const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`, {
+          signal: AbortSignal.timeout(Math.max(250, Math.min(2000, dl - Date.now()))),
+        });
+        if (res.ok) {
+          const list = await res.json();
+          pageWsUrl = Array.isArray(list)
+            ? (list.find((x) => x?.type === 'page' && x?.webSocketDebuggerUrl)?.webSocketDebuggerUrl || null)
+            : null;
+        }
       } catch {}
-      if (!pageWsUrl && proc.exitCode === null) await new Promise((r) => setTimeout(r, 80));
+      if (!pageWsUrl && proc.exitCode === null && proc.signalCode === null) await new Promise((r) => setTimeout(r, 80));
     }
     if (!pageWsUrl) throw new Error('No CDP page target found');
 
@@ -294,7 +300,7 @@ export function createFfmpegPipeController(ff) {
   return { writeFrame, finish, abort };
 }
 
-function startStaticServer(docsDir, framesRoot) {
+export function startStaticServer(docsDir, framesRoot) {
   const mime = {
     '.html': 'text/html; charset=utf-8',
     '.png': 'image/png',
@@ -305,6 +311,20 @@ function startStaticServer(docsDir, framesRoot) {
   const isContained = (root, cand) => {
     const rel = path.relative(root, cand);
     return Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel));
+  };
+  const attachStreamCleanup = (stream, res) => {
+    stream.on('error', () => {
+      if (!res.headersSent) {
+        res.writeHead(500);
+      }
+      if (!res.writableEnded) {
+        res.end('Internal Server Error');
+      }
+    });
+    res.on('close', () => {
+      if (!stream.destroyed) stream.destroy();
+    });
+    return stream;
   };
   const serveFileWithRange = (req, res, abs) => {
     const stat = fs.statSync(abs);
@@ -327,7 +347,7 @@ function startStaticServer(docsDir, framesRoot) {
         'Accept-Ranges': 'bytes',
         'Content-Length': String(end - start + 1),
       });
-      fs.createReadStream(abs, { start, end }).pipe(res);
+      attachStreamCleanup(fs.createReadStream(abs, { start, end }), res).pipe(res);
       return;
     }
     res.writeHead(200, {
@@ -335,10 +355,17 @@ function startStaticServer(docsDir, framesRoot) {
       'Accept-Ranges': 'bytes',
       'Content-Length': String(total),
     });
-    fs.createReadStream(abs).pipe(res);
+    attachStreamCleanup(fs.createReadStream(abs), res).pipe(res);
   };
   const server = http.createServer((req, res) => {
-    const clean = decodeURIComponent((req.url || '/').split('?')[0]);
+    let clean;
+    try {
+      clean = decodeURIComponent((req.url || '/').split('?')[0]);
+    } catch {
+      res.writeHead(400);
+      res.end('Bad Request');
+      return;
+    }
     if (clean.startsWith('/showcase-8m-frames/')) {
       const rel = clean.slice('/showcase-8m-frames/'.length);
       const abs = path.resolve(framesRoot, rel);
@@ -355,8 +382,12 @@ function startStaticServer(docsDir, framesRoot) {
     }
     serveFileWithRange(req, res, abs);
   });
-  return new Promise((resolveListen) => {
-    server.listen(0, '127.0.0.1', () => resolveListen({ server, port: server.address().port }));
+  return new Promise((resolveListen, rejectListen) => {
+    server.once('error', rejectListen);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', rejectListen);
+      resolveListen({ server, port: server.address().port });
+    });
   });
 }
 
@@ -564,12 +595,43 @@ function ensureShortsReferenceVoiceWav() {
       '-af', 'atrim=start=7.22:end=15.05,asetpts=PTS-STARTPTS',
       '-ac', '1', '-ar', '24000', '-c:a', 'pcm_s16le',
       refOut,
-    ], { stdio: 'ignore', windowsHide: true });
+    ], { stdio: 'ignore', timeout: 60000, windowsHide: true });
   }
   return {
     refAudioPath: refOut,
     refText: 'Плагин Таннел сам подберёт лёгкую модель и сбережёт треть токенов. Срез из памяти за миллисекунду и карта связей до правки.',
   };
+}
+
+export function buildValidatedShowcaseTimeline(voiceSegments, activeScenes = SCENES_SPEC) {
+  const segList = Array.isArray(voiceSegments) ? voiceSegments : [];
+  const specs = Array.isArray(activeScenes) && activeScenes.length > 0 ? activeScenes : SCENES_SPEC;
+  const byId = new Map();
+  for (const seg of segList) {
+    const id = seg?.id || seg?.sceneId || '';
+    if (id && !byId.has(id)) byId.set(id, seg);
+  }
+  const alignedSegments = specs.map((spec, idx) => {
+    const matched = (spec?.id && byId.get(spec.id)) || segList[idx];
+    if (!matched) {
+      throw new Error(`Отсутствует голосовой сегмент для сцены ${spec?.id || `#${idx}`}`);
+    }
+    if (matched.id && spec?.id && matched.id !== spec.id) {
+      throw new Error(`Рассинхрон сцен и озвучки: ожидалась ${spec.id}, получена ${matched.id}`);
+    }
+    return matched;
+  });
+  const timeline = buildShowcaseTimeline(alignedSegments, specs);
+  for (const sc of timeline.scenes) {
+    const start = Number.isFinite(Number(sc.trimStartSec)) ? Math.max(0, Number(sc.trimStartSec)) : 0;
+    let end = Number.isFinite(Number(sc.trimEndSec)) ? Number(sc.trimEndSec) : start + 0.1;
+    if (!(end > start)) {
+      end = Number((start + Math.max(0.05, Number(sc.speechDurSec) || 0.1)).toFixed(3));
+    }
+    sc.trimStartSec = start;
+    sc.trimEndSec = end;
+  }
+  return timeline;
 }
 
 async function main() {
@@ -600,7 +662,7 @@ async function main() {
     seed: 42,
     ...refVoice,
   });
-  const timeline = buildShowcaseTimeline(voiceResult.segments, activeScenes);
+  const timeline = buildValidatedShowcaseTimeline(voiceResult.segments, activeScenes);
   console.log(`      Движок: ${voiceResult.engine} (${refVoice.refAudioPath ? 'voice-clone: shorts v4.11.3' : voiceResult.voiceId}) | Длительность: ${timeline.totalDurationSec.toFixed(2)}с (${(timeline.totalDurationSec / 60).toFixed(2)} мин)`);
 
   if (isPilot) {
@@ -735,7 +797,7 @@ async function main() {
       '-y', '-f', 'concat', '-safe', '0', '-i', concatListPath,
       '-c', 'copy',
       silentFullPath,
-    ], { stdio: 'ignore', windowsHide: true });
+    ], { stdio: 'ignore', timeout: 180000, windowsHide: true });
 
     const finalMp4Path = path.join(MEDIA_DIR, isPilot ? 'the-tunnel-showcase-pilot-40s-ru.mp4' : 'the-tunnel-showcase-8m-ru.mp4');
     execFileSync('ffmpeg', [
@@ -745,12 +807,13 @@ async function main() {
       '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000',
       '-movflags', '+faststart', '-shortest',
       finalMp4Path,
-    ], { stdio: 'ignore', windowsHide: true });
+    ], { stdio: 'ignore', timeout: 300000, windowsHide: true });
 
     const mb = (fs.statSync(finalMp4Path).size / (1024 * 1024)).toFixed(2);
     console.log(`✓ Готово: ${finalMp4Path} (${mb} MB) | ${htmlPath}`);
   } finally {
     try { staticSrv?.server?.close?.(); } catch {}
+    try { staticSrv?.server?.closeAllConnections?.(); } catch {}
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 }); } catch {}
   }
 }

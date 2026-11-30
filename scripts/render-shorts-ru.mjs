@@ -190,13 +190,19 @@ export async function launchCdp(browserExe, userDataDir) {
 
     let pageWsUrl = null;
     const dl = Date.now() + 8000;
-    while (Date.now() < dl && !pageWsUrl && proc.exitCode === null) {
+    while (Date.now() < dl && !pageWsUrl && proc.exitCode === null && proc.signalCode === null) {
       try {
-        const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
-        const list = await res.json();
-        pageWsUrl = list.find((x) => x?.type === 'page' && x?.webSocketDebuggerUrl)?.webSocketDebuggerUrl || null;
+        const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`, {
+          signal: AbortSignal.timeout(Math.max(250, Math.min(2000, dl - Date.now()))),
+        });
+        if (res.ok) {
+          const list = await res.json();
+          pageWsUrl = Array.isArray(list)
+            ? (list.find((x) => x?.type === 'page' && x?.webSocketDebuggerUrl)?.webSocketDebuggerUrl || null)
+            : null;
+        }
       } catch {}
-      if (!pageWsUrl && proc.exitCode === null) await new Promise((r) => setTimeout(r, 80));
+      if (!pageWsUrl && proc.exitCode === null && proc.signalCode === null) await new Promise((r) => setTimeout(r, 80));
     }
     if (!pageWsUrl) {
       throw new Error('No CDP page target found');
@@ -583,14 +589,17 @@ function encodeStereoPcm16Wav(left, right, sampleRate = SAMPLE_RATE) {
 /**
  * Aligns Gemini 3.5 Transcribe / Edge WordBoundary timestamps proportionally to display caption groups.
  */
-function buildSubtitleTimeline(alignedSegments) {
+export function buildSubtitleTimeline(alignedSegments) {
+  const MIN_GROUP_MS = 120;
   const groups = [];
   for (const seg of alignedSegments) {
     const rawWords = Array.isArray(seg.words) ? seg.words : [];
     const segStartMs = Math.round(seg.startSec * 1000);
-    const segDurMs = Math.round(seg.durationSec * 1000);
+    const segDurMs = Math.max(seg.displayGroups.length * MIN_GROUP_MS, Math.round(seg.durationSec * 1000));
     const totalTtsTokens = seg.displayGroups.reduce((s, g) => s + g.ttsCount, 0) || 1;
+    const useWordTimings = rawWords.length >= seg.displayGroups.length && rawWords.length > 0;
     let ttsIdx = 0;
+    let prevSegEndMs = segStartMs - 1;
 
     for (let gi = 0; gi < seg.displayGroups.length; gi++) {
       const grp = seg.displayGroups[gi];
@@ -600,7 +609,7 @@ function buildSubtitleTimeline(alignedSegments) {
 
       let gStartMs;
       let gEndMs;
-      if (rawWords.length > 0) {
+      if (useWordTimings) {
         const startTok = Math.min(rawWords.length - 1, Math.floor(fracStart * rawWords.length));
         const endTok = Math.max(startTok, Math.min(rawWords.length - 1, Math.ceil(fracEnd * rawWords.length) - 1));
         const wFirst = rawWords[startTok];
@@ -611,38 +620,58 @@ function buildSubtitleTimeline(alignedSegments) {
         gStartMs = segStartMs + Math.round(fracStart * segDurMs);
         gEndMs = segStartMs + Math.round(fracEnd * segDurMs);
       }
-      if (gEndMs <= gStartMs) gEndMs = gStartMs + 220;
+      if (gi > 0 && gStartMs <= prevSegEndMs) {
+        gStartMs = prevSegEndMs + 1;
+      }
+      if (gEndMs < gStartMs + MIN_GROUP_MS) {
+        gEndMs = gStartMs + MIN_GROUP_MS;
+      }
+      prevSegEndMs = gEndMs;
 
       const dispCount = grp.words.length;
       const wordEntries = [];
       for (let wi = 0; wi < dispCount; wi++) {
         const subStart = gStartMs + Math.round((wi / dispCount) * (gEndMs - gStartMs));
-        const subEnd = gStartMs + Math.round(((wi + 1) / dispCount) * (gEndMs - gStartMs));
+        const subEnd = Math.max(
+          subStart + 1,
+          wi === dispCount - 1 ? gEndMs : gStartMs + Math.round(((wi + 1) / dispCount) * (gEndMs - gStartMs))
+        );
         wordEntries.push({ text: grp.words[wi], startMs: subStart, endMs: subEnd });
       }
-      const actualStartMs = Math.min(...wordEntries.map((w) => w.startMs));
-      const actualEndMs = Math.max(...wordEntries.map((w) => w.endMs));
       groups.push({
         segId: seg.id,
         accent: grp.accent || '',
-        startMs: actualStartMs,
-        endMs: actualEndMs,
+        startMs: gStartMs,
+        endMs: gEndMs,
         words: wordEntries,
       });
     }
   }
-  for (let i = 0; i < groups.length - 1; i++) {
-    if (groups[i].endMs >= groups[i + 1].startMs) {
-      const nextStart = groups[i].endMs + 1;
-      groups[i + 1].startMs = nextStart;
-      if (groups[i + 1].words.length > 0) {
-        if (groups[i + 1].words[0].startMs < nextStart) {
-          groups[i + 1].words[0].startMs = nextStart;
+  for (let i = 0; i < groups.length; i++) {
+    if (i > 0 && groups[i].startMs <= groups[i - 1].endMs) {
+      groups[i].startMs = groups[i - 1].endMs + 1;
+    }
+    if (groups[i].endMs < groups[i].startMs + MIN_GROUP_MS) {
+      groups[i].endMs = groups[i].startMs + MIN_GROUP_MS;
+    }
+    const gStart = groups[i].startMs;
+    const gEnd = groups[i].endMs;
+    const gSpan = Math.max(1, gEnd - gStart);
+    const wList = groups[i].words;
+    const wCount = wList.length;
+    if (wCount > 0) {
+      const needsRescale =
+        wList[0].startMs < gStart ||
+        wList[wCount - 1].endMs > gEnd ||
+        wList.some((w, wi) => w.endMs <= w.startMs || (wi > 0 && w.startMs < wList[wi - 1].endMs));
+      if (needsRescale) {
+        for (let wi = 0; wi < wCount; wi++) {
+          wList[wi].startMs = gStart + Math.round((wi / wCount) * gSpan);
+          wList[wi].endMs = Math.max(
+            wList[wi].startMs + 1,
+            wi === wCount - 1 ? gEnd : gStart + Math.round(((wi + 1) / wCount) * gSpan)
+          );
         }
-        if (groups[i + 1].words[0].endMs <= groups[i + 1].words[0].startMs) {
-          groups[i + 1].words[0].endMs = groups[i + 1].words[0].startMs + 60;
-        }
-        groups[i + 1].endMs = Math.max(groups[i + 1].endMs, ...groups[i + 1].words.map((w) => w.endMs));
       }
     }
   }
@@ -674,7 +703,7 @@ export function buildAtempoFilters(rawRatio) {
  * de-harsh podcast EQ (-1.8 dB @ 3.35 kHz, +1.6 dB @ 160 Hz), merges Lyria 3.5 / 3-act
  * stereo soundtrack, sidechain-ducks -12dB under speech, and layers round-robin Haas 3D SFX cues.
  */
-function buildMasterAudioWav({ alignedSegments, chapters, sfxCues, lyriaResult, tmpDir, outWavPath }) {
+export function buildMasterAudioWav({ alignedSegments, chapters, sfxCues, lyriaResult, tmpDir, outWavPath }) {
   const totalSamples = Math.round(DURATION_SEC * SAMPLE_RATE);
   const voiceTrack = new Float64Array(totalSamples);
   const voiceEqChain = [
@@ -705,7 +734,7 @@ function buildMasterAudioWav({ alignedSegments, chapters, sfxCues, lyriaResult, 
       '-af', filters,
       '-ac', '1', '-ar', String(SAMPLE_RATE), '-c:a', 'pcm_s16le',
       cleanWav,
-    ], { stdio: 'ignore', windowsHide: true });
+    ], { stdio: 'ignore', timeout: 60000, windowsHide: true });
 
     const samples = decodeMonoWavSamples(fs.readFileSync(cleanWav));
     const insertSec = Number.isFinite(mono.monologueInsertSec) ? mono.monologueInsertSec : 0.12;
@@ -727,7 +756,7 @@ function buildMasterAudioWav({ alignedSegments, chapters, sfxCues, lyriaResult, 
         '-af', filters,
         '-ac', '1', '-ar', String(SAMPLE_RATE), '-c:a', 'pcm_s16le',
         cleanWav,
-      ], { stdio: 'ignore', windowsHide: true });
+      ], { stdio: 'ignore', timeout: 60000, windowsHide: true });
 
       const samples = decodeMonoWavSamples(fs.readFileSync(cleanWav));
       const startSample = Math.max(0, Math.round(seg.startSec * SAMPLE_RATE));
@@ -761,7 +790,7 @@ function buildMasterAudioWav({ alignedSegments, chapters, sfxCues, lyriaResult, 
       '-af', `atrim=0:${DURATION_SEC.toFixed(2)},asetpts=PTS-STARTPTS,aresample=48000`,
       '-ac', '2', '-ar', String(SAMPLE_RATE), '-c:a', 'pcm_s16le',
       lyriaWav,
-    ], { stdio: 'ignore', windowsHide: true });
+    ], { stdio: 'ignore', timeout: 60000, windowsHide: true });
     const bed = decodeStereoWavSamples(fs.readFileSync(lyriaWav));
     for (let i = 0; i < totalSamples; i++) {
       const t = i / SAMPLE_RATE;
@@ -899,6 +928,9 @@ function buildMasterAudioWav({ alignedSegments, chapters, sfxCues, lyriaResult, 
       pitchSemitones: Number(cue.pitchSemitones) || 0,
       pan: cuePan,
       haasDelayMs: 0.34,
+      ...(Number.isFinite(Number(cue.durationSec)) && Number(cue.durationSec) > 0
+        ? { durationSec: Number(cue.durationSec) }
+        : {}),
     });
     const decoded = decodeStereoWavSamples(wavBuf);
     const startSample = Math.max(0, Math.round(cue.timeSec * SAMPLE_RATE));
@@ -2102,7 +2134,14 @@ async function main() {
 
     for (let f = 0; f < TOTAL_FRAMES; f++) {
       const tSec = Number((f / FPS).toFixed(4));
-      await cdp.send('Runtime.evaluate', { expression: `window.__seekAsync(${tSec})`, awaitPromise: true });
+      const evalRes = await cdp.send('Runtime.evaluate', { expression: `window.__seekAsync(${tSec})`, awaitPromise: true });
+      if (evalRes?.exceptionDetails) {
+        throw new Error(
+          evalRes.exceptionDetails.exception?.description ||
+          evalRes.exceptionDetails.text ||
+          `seekAsync runtime error at frame ${f}`
+        );
+      }
       const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
       const buf = Buffer.from(shot.data, 'base64');
       await ffCtrl.writeFrame(buf);
@@ -2120,7 +2159,7 @@ async function main() {
       '-map', '0:v:0', '-map', '[aout]',
       '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-movflags', '+faststart', '-shortest',
       finalMp4Path,
-    ], { stdio: 'ignore', windowsHide: true });
+    ], { stdio: 'ignore', timeout: 120000, windowsHide: true });
     fs.copyFileSync(finalMp4Path, canonicalMp4Path);
 
     const sizeMb = (fs.statSync(canonicalMp4Path).size / (1024 * 1024)).toFixed(2);
@@ -2129,6 +2168,7 @@ async function main() {
     try { ffCtrl?.abort?.(); } catch {}
     try { cdp?.close?.(); } catch {}
     try { staticSrv?.server?.close?.(); } catch {}
+    try { staticSrv?.server?.closeAllConnections?.(); } catch {}
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 }); } catch {}
   }
 }

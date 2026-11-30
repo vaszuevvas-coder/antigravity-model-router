@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { maskTerminalOutput } from '../core/obs-masker.mjs';
 import { crushJsonArrayToToon, flattenNestedConfigToDotPaths, toPosixRelPath } from '../core/toon-formatter.mjs';
 import { analyzeAgentDietTrajectoryWaste } from '../core/history-compactor.mjs';
+import { resolveTunnelCacheDir } from '../core/cache-dir.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
@@ -27,16 +28,23 @@ function readPackageVersion() {
   return '4.11.3';
 }
 
-function readLiveGpuTelemetry() {
-  const candidates = [
-    join(homedir(), '.gemini', 'config', 'plugins', 'antigravity-model-router', '.cache', 'gpu-telemetry.json'),
-    join(REPO_ROOT, '.cache', 'gpu-telemetry.json'),
-  ];
+export function readLiveGpuTelemetry({ skipGpuTelemetry = false } = {}) {
+  if (skipGpuTelemetry) return null;
+  const cacheOverride = typeof process.env.TUNNEL_CACHE_DIR === 'string' ? process.env.TUNNEL_CACHE_DIR.trim() : '';
+  const isolateInstalled = process.env.TUNNEL_TEST_ISOLATE_INSTALLED === '1';
+  const candidates = cacheOverride
+    ? [join(resolveTunnelCacheDir(REPO_ROOT), 'gpu-telemetry.json')]
+    : [
+        ...(isolateInstalled
+          ? []
+          : [join(homedir(), '.gemini', 'config', 'plugins', 'antigravity-model-router', '.cache', 'gpu-telemetry.json')]),
+        join(REPO_ROOT, '.cache', 'gpu-telemetry.json'),
+      ];
   for (const fp of candidates) {
     if (!existsSync(fp)) continue;
     try {
       const data = JSON.parse(readFileSync(fp, 'utf8'));
-      if (data && typeof data === 'object') return data;
+      if (data && typeof data === 'object' && !Array.isArray(data)) return data;
     } catch {}
   }
   return null;
@@ -146,7 +154,7 @@ function collectTranscriptMetrics(maxSessions = 12, brainDirsOverride = null) {
  * @param {{ maxSessions?: number, brainDirs?: string[]|null }} [options={}]
  */
 export function runTokenRoiBenchmark(opts = {}) {
-  const { maxSessions = 12, brainDirs = null } = opts && typeof opts === 'object' ? opts : {};
+  const { maxSessions = 12, brainDirs = null, skipGpuTelemetry = false } = opts && typeof opts === 'object' ? opts : {};
   // 1. Terminal test flood + spinners + internal frames
   const tapLines = [
     'Downloading weights... 20%\rDownloading weights... 65%\rDownloading weights... 100%',
@@ -252,7 +260,7 @@ export function runTokenRoiBenchmark(opts = {}) {
     : 0;
 
   const liveSessions = collectTranscriptMetrics(maxSessions, brainDirs);
-  const gpuTelemetry = readLiveGpuTelemetry();
+  const gpuTelemetry = readLiveGpuTelemetry({ skipGpuTelemetry });
 
   return {
     ok: true,
@@ -293,21 +301,45 @@ const isMain = (() => {
   return process.platform === 'win32' ? self.toLowerCase() === arg.toLowerCase() : self === arg;
 })();
 
-if (isMain) {
-  const args = process.argv.slice(2);
+export function parseTokenRoiCliArgs(args = []) {
+  const list = Array.isArray(args) ? args : [];
   let asJson = false;
   let outFile = '';
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    if (a === '--json') asJson = true;
-    else if (a.startsWith('--output=')) outFile = resolve(a.slice('--output='.length));
-    else if ((a === '--output' || a === '-o') && i + 1 < args.length) outFile = resolve(args[++i]);
+  for (let i = 0; i < list.length; i++) {
+    const a = String(list[i] ?? '');
+    if (a === '--json') {
+      asJson = true;
+    } else if (a.startsWith('--output=')) {
+      const val = a.slice('--output='.length).trim();
+      if (!val) {
+        throw new Error('Missing file path for --output=');
+      }
+      outFile = resolve(val);
+    } else if (a === '--output' || a === '-o') {
+      const next = i + 1 < list.length ? String(list[i + 1] ?? '').trim() : '';
+      if (!next || next.startsWith('-')) {
+        throw new Error(`Missing file path for ${a}`);
+      }
+      outFile = resolve(next);
+      i++;
+    }
+  }
+  return { asJson, outFile };
+}
+
+if (isMain) {
+  let cli;
+  try {
+    cli = parseTokenRoiCliArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(`Usage error: ${err.message}`);
+    process.exit(1);
   }
   const report = runTokenRoiBenchmark();
-  const rendered = asJson ? JSON.stringify(report, null, 2) : formatRoiReport(report);
-  if (outFile) {
-    mkdirSync(dirname(outFile), { recursive: true });
-    writeFileSync(outFile, rendered + '\n', 'utf8');
+  const rendered = cli.asJson ? JSON.stringify(report, null, 2) : formatRoiReport(report);
+  if (cli.outFile) {
+    mkdirSync(dirname(cli.outFile), { recursive: true });
+    writeFileSync(cli.outFile, rendered + '\n', 'utf8');
   } else {
     console.log(rendered);
   }

@@ -210,16 +210,18 @@ async function launchBrowserCdp(browserExe, userDataDir) {
 
     let pageWsUrl = null;
     const dl = Date.now() + 8000;
-    while (Date.now() < dl && !pageWsUrl && proc.exitCode === null) {
+    while (Date.now() < dl && !pageWsUrl && proc.exitCode === null && proc.signalCode === null) {
       try {
-        const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
+        const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`, {
+          signal: AbortSignal.timeout(Math.max(250, Math.min(2000, dl - Date.now()))),
+        });
         if (res.ok) {
           const list = await res.json();
           const t = Array.isArray(list) ? list.find((x) => x?.type === 'page' && x?.webSocketDebuggerUrl) : null;
           if (t) pageWsUrl = t.webSocketDebuggerUrl;
         }
       } catch {}
-      if (!pageWsUrl && proc.exitCode === null) await new Promise((r) => setTimeout(r, 80));
+      if (!pageWsUrl && proc.exitCode === null && proc.signalCode === null) await new Promise((r) => setTimeout(r, 80));
     }
     if (!pageWsUrl) throw new Error('No CDP page target found');
 
@@ -810,8 +812,16 @@ async function main() {
     });
     await snapCockpit('cockpit_guard_doctor');
     await cdp.evaluate(async () => {
-      const docBox = document.getElementById('setupDoctorBox');
-      if (docBox) docBox.style.display = 'none';
+      if (typeof closeSetupDoctor === 'function') {
+        closeSetupDoctor({ immediate: true });
+      } else if (typeof toggleSetupDoctor === 'function') {
+        const docBox = document.getElementById('setupDoctorBox');
+        if (docBox && docBox.style.display !== 'none') toggleSetupDoctor();
+      } else {
+        const docBox = document.getElementById('setupDoctorBox');
+        if (docBox) docBox.style.display = 'none';
+      }
+      await new Promise((r) => setTimeout(r, 60));
     });
 
     // Bugs & Memory
