@@ -19,10 +19,10 @@ export const GEMINI4_MAX_ADAPTIVE_REPOMAP_CHARS = 18_000; // Потолок до
 
 export const GEMINI4_PRICING_META = {
   promoEndIso: '2026-12-01T00:00:00Z',
-  hydrogen: { inputPer1M: 1.5, outputPer1M: 7.5, batchInputPer1M: 0.75, batchOutputPer1M: 3.75, cachedInputPer1M: 0.075, indexHigh: 51, indexXHigh: 54 },
-  neon: { inputPer1M: 3.0, outputPer1M: 15.0, batchInputPer1M: 1.5, batchOutputPer1M: 7.5, cachedInputPer1M: 0.15, indexXHigh: 61 },
+  hydrogen: { inputPer1M: 1.5, outputPer1M: 7.5, batchInputPer1M: 0.75, batchOutputPer1M: 3.75, cachedInputPer1M: 0.075, indexHigh: 51, indexXHigh: 54, cai: 52 },
+  neon: { inputPer1M: 3.0, outputPer1M: 15.0, batchInputPer1M: 1.5, batchOutputPer1M: 7.5, cachedInputPer1M: 0.15, indexHigh: 60, indexXHigh: 61, cai: 58.6 },
   argon: { promoInputPer1M: 2.0, promoOutputPer1M: 10.0, postInputPer1M: 4.0, postOutputPer1M: 20.0, indexBaseline: 50 },
-  carbon: { promoInputPer1M: 2.0, promoOutputPer1M: 10.0, postInputPer1M: 4.0, postOutputPer1M: 20.0, indexV5: 59 },
+  carbon: { promoInputPer1M: 2.0, promoOutputPer1M: 10.0, postInputPer1M: 4.0, postOutputPer1M: 20.0, indexV5: 59, cai: 55 },
 };
 
 export const LEGACY_READ_DEDUP_WINDOW_MS = 3 * 60 * 1000;
@@ -1356,8 +1356,8 @@ export function evaluateThinkingBurnAdvisory({
     return {
       status: 'overprovisioned_high',
       outputPerStep,
-      advisoryRu: `Профиль ${modelDisplay} тратится на короткие шаги — для активной разработки выгоднее Hydrogen · Средний или Orchestrator (${modelProfile.isCarbon ? 'Carbon · Средний' : 'Neon · Средний'})`,
-      advisoryEn: `${modelDisplayEn} is spent on short steps — Hydrogen · Medium or Orchestrator (${modelProfile.isCarbon ? 'Carbon · Medium' : 'Neon · Medium'}) fits active iteration better`,
+      advisoryRu: `Профиль ${modelDisplay} тратится на короткие шаги — для активной разработки выгоднее Hydrogen · Средний или Orchestrator (Neon · Средний)`,
+      advisoryEn: `${modelDisplayEn} is spent on short steps — Hydrogen · Medium or Orchestrator (Neon · Medium) fits active iteration better`,
     };
   }
 
@@ -1513,18 +1513,19 @@ export function evaluateSelectorMatchForTask({
 
   if (meetsHeavyThreshold && threshold !== 'XL' && threshold !== 'OFF' && res.match === 'optimal') {
     if (modelProfile.isFlash || (modelProfile.isHydrogen && lvl === 'low')) {
-      const thrRec = isProSub
-        ? 'Orchestrator (Neon · Высокий) / Neon · Высокий'
-        : 'Orchestrator (Neon · Высокий) / Neon · Высокий или Orchestrator (Carbon · Средний/Высокий) / Carbon · Средний';
-      const thrRecEn = isProSub
-        ? 'Orchestrator (Neon · High) / Neon · High'
-        : 'Orchestrator (Neon · High) / Neon · High or Orchestrator (Carbon · Medium/High) / Carbon · Medium';
-      const thrTipTarget = isProSub
-        ? 'Orchestrator (Neon · Высокий) / Neon · Высокий'
-        : 'Neon · Высокий / Carbon · Средний';
-      const thrTipTargetEn = isProSub
-        ? 'Orchestrator (Neon · High) / Neon · High'
-        : 'Neon · High / Carbon · Medium';
+      const { preferDirectExecution } = resolveMatrixExecutionFlags(matrix2D);
+      const thrRec = preferDirectExecution
+        ? 'Neon · Высокий'
+        : 'Orchestrator (Neon · Высокий) / Neon · Высокий';
+      const thrRecEn = preferDirectExecution
+        ? 'Neon · High'
+        : 'Orchestrator (Neon · High) / Neon · High';
+      const thrTipTarget = preferDirectExecution
+        ? 'Neon · Высокий'
+        : 'Orchestrator (Neon · Высокий) / Neon · Высокий';
+      const thrTipTargetEn = preferDirectExecution
+        ? 'Neon · High'
+        : 'Orchestrator (Neon · High) / Neon · High';
       return {
         match: 'underprovisioned',
         currentDisplayRu: cur,
@@ -1540,85 +1541,153 @@ export function evaluateSelectorMatchForTask({
   return res;
 }
 
-export function resolveOptimalModelTargetRu({ grade = 'M', isDeepAuditOrArch = false, matrix2D = null, subscriptionTier = null } = {}) {
+function resolveMatrixExecutionFlags(matrix2D = null) {
   const breadth = matrix2D?.breadth || null;
   const depth = matrix2D?.depth || null;
-  const isHighBlast = Boolean(matrix2D?.isHighBlast || matrix2D?.riskMode === 'critical_blast');
+  const riskMode = matrix2D?.riskMode || null;
+  const isHighBlast = Boolean(matrix2D?.isHighBlast || riskMode === 'critical_blast');
+  const isDenseTarget = Boolean(matrix2D?.isDenseTarget);
+  const derivedPreferDirect = Boolean(
+    (depth === 'deep_arch' && (breadth === 'narrow' || breadth === 'moderate')) ||
+    ((breadth === 'narrow' || breadth === 'moderate') && depth === 'integrated' && (isHighBlast || isDenseTarget)) ||
+    (breadth === 'wide' && depth !== 'routine' && isHighBlast)
+  );
+  const preferDirectExecution = typeof matrix2D?.preferDirectExecution === 'boolean'
+    ? matrix2D.preferDirectExecution
+    : derivedPreferDirect;
+  return { breadth, depth, riskMode, isHighBlast, isDenseTarget, preferDirectExecution };
+}
+
+export function resolveOptimalModelTargetRu({ grade = 'M', isDeepAuditOrArch = false, matrix2D = null, subscriptionTier = null } = {}) {
+  const { breadth, depth, isHighBlast, isDenseTarget, preferDirectExecution } = resolveMatrixExecutionFlags(matrix2D);
   const isProSub = String(subscriptionTier || '').trim().toLowerCase() === 'pro';
+
+  // 5. Narrow/Moderate (1-3F) x Deep -> Direct Neon High (Clear/Exploratory) or Neon XHigh / Carbon High (Critical-Blast)
   if (depth === 'deep_arch' && (breadth === 'narrow' || breadth === 'moderate')) {
-    return isProSub
-      ? 'Orchestrator (Neon · Высокий/XHigh) / Neon · Высокий/XHigh'
-      : 'Orchestrator (Neon · Высокий/XHigh) / Neon · Высокий/XHigh или Carbon · Средний/Высокий';
+    if (isHighBlast) {
+      return isProSub
+        ? 'Neon · Высокий/XHigh'
+        : 'Neon · XHigh или Carbon · Высокий';
+    }
+    return 'Neon · Высокий';
   }
-  if (isHighBlast && depth !== 'routine' && grade !== 'XL') {
-    return isProSub
-      ? 'Orchestrator (Neon · Высокий/XHigh) или Neon · Высокий/XHigh'
-      : 'Orchestrator (Neon · Высокий/XHigh) / Orchestrator (Carbon · Средний/Высокий) или Carbon · Средний/Высокий';
-  }
+
+  // 2. Wide (4+F) x Routine -> Hydrogen High or Orchestrator (Neon Medium/High)
   if (breadth === 'wide' && depth === 'routine') {
-    return 'Hydrogen · Высокий/XHigh или Orchestrator (Neon · Средний/Высокий)';
+    return 'Hydrogen · Высокий или Orchestrator (Neon · Средний/Высокий)';
   }
+
+  // 4. Narrow/Moderate x Integrated x (Critical-Blast | Dense/Fragile >=450L) -> Direct Neon High (Pro & Ultra)
+  if (preferDirectExecution && depth === 'integrated' && (breadth === 'narrow' || breadth === 'moderate')) {
+    return 'Neon · Высокий';
+  }
+
+  // 7. Wide x Deep/Integrated x Critical-Blast -> Direct Neon XHigh / Carbon High (Ultra) or Direct Neon High/XHigh / Orch Neon XHigh (Pro)
+  if (breadth === 'wide' && depth !== 'routine' && isHighBlast) {
+    return isProSub
+      ? 'Neon · Высокий/XHigh или Orchestrator (Neon · XHigh)'
+      : 'Neon · XHigh или Carbon · Высокий';
+  }
+
+  // 3. Wide x Integrated x Clear (ordinary files <450L, no high blast) -> Orchestrator (Neon High), NO Carbon
   if (breadth === 'wide' && depth === 'integrated' && !isDeepAuditOrArch) {
-    return isProSub
-      ? 'Orchestrator (Neon · Высокий) или Hydrogen · XHigh'
-      : 'Orchestrator (Neon · Высокий) / Orchestrator (Carbon · Средний/Высокий) или Hydrogen · XHigh';
+    return 'Orchestrator (Neon · Высокий)';
   }
+
+  // 6. Wide x Deep x Clear/Exploratory or XL architecture -> Orchestrator (Neon XHigh) [or Orchestrator (Carbon High) on Ultra]
   if (grade === 'XL' || isDeepAuditOrArch || (breadth === 'wide' && depth === 'deep_arch')) {
+    if (preferDirectExecution) {
+      return isProSub
+        ? 'Neon · Высокий/XHigh или Orchestrator (Neon · XHigh)'
+        : 'Neon · XHigh или Carbon · Высокий';
+    }
     return isProSub
-      ? 'Orchestrator (Neon · XHigh) / Neon · XHigh'
-      : 'Orchestrator (Carbon · Высокий) / Orchestrator (Neon · XHigh) / Carbon · Высокий';
+      ? 'Orchestrator (Neon · XHigh)'
+      : 'Orchestrator (Neon · XHigh) или Orchestrator (Carbon · Высокий)';
   }
+
+  // 3. Ordinary L (Moderate x Integrated x Clear, non-dense) -> Orchestrator (Neon High) or Hydrogen High (NO Carbon)
   if (grade === 'L') {
-    return isProSub
-      ? 'Orchestrator (Neon · Высокий) или Hydrogen · Высокий/XHigh'
-      : 'Orchestrator (Neon · Высокий) / Orchestrator (Carbon · Средний/Высокий) или Hydrogen · Высокий/XHigh';
+    if (preferDirectExecution || isHighBlast || isDenseTarget) {
+      return 'Neon · Высокий';
+    }
+    return 'Orchestrator (Neon · Высокий) или Hydrogen · Высокий';
   }
+
+  // 3 & 1. Grade M -> Integrated vs Routine
   if (grade === 'M') {
-    return depth === 'integrated'
-      ? 'Hydrogen · Средний/Высокий или Orchestrator (Neon · Средний/Высокий)'
-      : 'Hydrogen · Средний/Высокий';
+    if (depth === 'integrated') {
+      if (isDenseTarget || preferDirectExecution) {
+        return 'Neon · Средний/Высокий';
+      }
+      return 'Hydrogen · Высокий или Orchestrator (Neon · Средний/Высокий)';
+    }
+    return 'Hydrogen · Средний/Высокий';
   }
+
+  // 1. Grade S -> Hydrogen Medium / Flash 3.8 Medium
   return 'Hydrogen · Средний / Flash 3.8 · Средний';
 }
 
 export function resolveOptimalModelTargetEn({ grade = 'M', isDeepAuditOrArch = false, matrix2D = null, subscriptionTier = null } = {}) {
-  const breadth = matrix2D?.breadth || null;
-  const depth = matrix2D?.depth || null;
-  const isHighBlast = Boolean(matrix2D?.isHighBlast || matrix2D?.riskMode === 'critical_blast');
+  const { breadth, depth, isHighBlast, isDenseTarget, preferDirectExecution } = resolveMatrixExecutionFlags(matrix2D);
   const isProSub = String(subscriptionTier || '').trim().toLowerCase() === 'pro';
+
   if (depth === 'deep_arch' && (breadth === 'narrow' || breadth === 'moderate')) {
-    return isProSub
-      ? 'Orchestrator (Neon · High/XHigh) / Neon · High/XHigh'
-      : 'Orchestrator (Neon · High/XHigh) / Neon · High/XHigh or Carbon · Medium/High';
+    if (isHighBlast) {
+      return isProSub
+        ? 'Neon · High/XHigh'
+        : 'Neon · XHigh or Carbon · High';
+    }
+    return 'Neon · High';
   }
-  if (isHighBlast && depth !== 'routine' && grade !== 'XL') {
-    return isProSub
-      ? 'Orchestrator (Neon · High/XHigh) or Neon · High/XHigh'
-      : 'Orchestrator (Neon · High/XHigh) / Orchestrator (Carbon · Medium/High) or Carbon · Medium/High';
-  }
+
   if (breadth === 'wide' && depth === 'routine') {
-    return 'Hydrogen · High/XHigh or Orchestrator (Neon · Medium/High)';
+    return 'Hydrogen · High or Orchestrator (Neon · Medium/High)';
   }
+
+  if (preferDirectExecution && depth === 'integrated' && (breadth === 'narrow' || breadth === 'moderate')) {
+    return 'Neon · High';
+  }
+
+  if (breadth === 'wide' && depth !== 'routine' && isHighBlast) {
+    return isProSub
+      ? 'Neon · High/XHigh or Orchestrator (Neon · XHigh)'
+      : 'Neon · XHigh or Carbon · High';
+  }
+
   if (breadth === 'wide' && depth === 'integrated' && !isDeepAuditOrArch) {
-    return isProSub
-      ? 'Orchestrator (Neon · High) or Hydrogen · XHigh'
-      : 'Orchestrator (Neon · High) / Orchestrator (Carbon · Medium/High) or Hydrogen · XHigh';
+    return 'Orchestrator (Neon · High)';
   }
+
   if (grade === 'XL' || isDeepAuditOrArch || (breadth === 'wide' && depth === 'deep_arch')) {
+    if (preferDirectExecution) {
+      return isProSub
+        ? 'Neon · High/XHigh or Orchestrator (Neon · XHigh)'
+        : 'Neon · XHigh or Carbon · High';
+    }
     return isProSub
-      ? 'Orchestrator (Neon · XHigh) / Neon · XHigh'
-      : 'Orchestrator (Carbon · High) / Orchestrator (Neon · XHigh) / Carbon · High';
+      ? 'Orchestrator (Neon · XHigh)'
+      : 'Orchestrator (Neon · XHigh) or Orchestrator (Carbon · High)';
   }
+
   if (grade === 'L') {
-    return isProSub
-      ? 'Orchestrator (Neon · High) or Hydrogen · High/XHigh'
-      : 'Orchestrator (Neon · High) / Orchestrator (Carbon · Medium/High) or Hydrogen · High/XHigh';
+    if (preferDirectExecution || isHighBlast || isDenseTarget) {
+      return 'Neon · High';
+    }
+    return 'Orchestrator (Neon · High) or Hydrogen · High';
   }
+
   if (grade === 'M') {
-    return depth === 'integrated'
-      ? 'Hydrogen · Medium/High or Orchestrator (Neon · Medium/High)'
-      : 'Hydrogen · Medium/High';
+    if (depth === 'integrated') {
+      if (isDenseTarget || preferDirectExecution) {
+        return 'Neon · Medium/High';
+      }
+      return 'Hydrogen · High or Orchestrator (Neon · Medium/High)';
+    }
+    return 'Hydrogen · Medium/High';
   }
+
   return 'Hydrogen · Medium / Flash 3.8 · Medium';
 }
 
@@ -1662,38 +1731,110 @@ function evaluateSelectorMatchBase({
   const cur = modelProfile.displayRu || modelProfile.shortLabel || modelProfile.label;
   const curEn = modelProfile.displayEn || modelProfile.shortLabel || modelProfile.label;
   const lvl = modelProfile.thinkingLevel; // 'low' | 'medium' | 'high' | 'xhigh' | null
-  const breadth = matrix2D?.breadth || null; // 'narrow' | 'moderate' | 'wide' | null
-  const depth = matrix2D?.depth || null;     // 'routine' | 'integrated' | 'deep_arch' | null
-  const riskMode = matrix2D?.riskMode || null; // 'clear' | 'exploratory' | 'critical_blast' | null
-  const isHighBlast = Boolean(matrix2D?.isHighBlast || riskMode === 'critical_blast');
+  const isProSub = String(subscriptionTier || '').trim().toLowerCase() === 'pro';
+  const { breadth, depth, riskMode, isHighBlast, isDenseTarget, preferDirectExecution } = resolveMatrixExecutionFlags(matrix2D);
   const isStrongOrchBase = modelProfile.isOrchestrator && (modelProfile.plannerTier === 'carbon' || modelProfile.plannerTier === 'neon');
   const isStrongOrch = isStrongOrchBase && lvl !== 'low';
   const isOrchLow = isStrongOrchBase && lvl === 'low';
+  const isOrchCarbonMed = modelProfile.isOrchestrator && modelProfile.plannerTier === 'carbon' && lvl === 'medium';
   const isArgonOrch = modelProfile.isOrchestrator && modelProfile.plannerTier === 'argon';
+  const isNeonLow = modelProfile.isNeon && lvl === 'low';
+  const isCarbonMed = modelProfile.isCarbon && lvl === 'medium';
   const orchDepthTargetRu = modelProfile.plannerTier === 'neon' ? 'Высокий / Сверхвысокий (XHigh)' : 'Высокий';
   const orchDepthTargetEn = modelProfile.plannerTier === 'neon' ? 'High / XHigh' : 'High';
 
-  // 0. 2D-ветка A: Узкая или средняя по числу файлов, но ВЫСОКАЯ когнитивная глубина (хитрый баг, гонка, утечка, безопасность в 1–3 файлах)
+  const buildOrchCarbonMedPrecisionTip = (isXlTask = false) => {
+    const targetRu = isXlTask
+      ? (isProSub ? 'Neon · Высокий/XHigh' : 'Carbon · Высокий или Neon · XHigh')
+      : 'Neon · Высокий';
+    const targetEn = isXlTask
+      ? (isProSub ? 'Neon · High/XHigh' : 'Carbon · High or Neon · XHigh')
+      : 'Neon · High';
+    return {
+      tipRu: `💡 Совет по точности (precision): сейчас выбран ${cur} — на плотном/критичном коде ослабленный планировщик с исполнителем Hydrogen теряет детали; лучше переключиться на прямой ${targetRu}.`,
+      tipEn: `💡 Precision tip: currently on ${curEn} — on dense/critical code, a weakened planner with Hydrogen executor loses details; switch to direct ${targetEn}.`,
+    };
+  };
+
+  const buildCarbonMedDeadZoneTip = (isXlTask = false) => {
+    if (isProSub) {
+      return {
+        tipRu: `💡 Совет по режиму: для задачи ${isXlTask ? 'XL' : 'L'} на Pro используйте ${recTarget}.`,
+        tipEn: `💡 Mode tip: on Pro tier, use ${recTargetEn} for grade ${isXlTask ? 'XL' : 'L'}.`,
+      };
+    }
+    return {
+      tipRu: `💡 Совет по режиму (мёртвая зона): в логе IDE указан ${cur} (если это одиночная модель, а не Оркестратор; 60.6% Terminal-Bench) — лучше переключиться на прямой Neon · Высокий (65.2% TB, в 2× быстрее) или Carbon · Высокий (на XL/security/1M-горизонте).`,
+      tipEn: `💡 Mode tip (dead zone): IDE log shows ${curEn} (if standalone rather than Orchestrator; 60.6% Terminal-Bench) — switch to direct Neon · High (65.2% TB, 2x faster) or Carbon · High (for XL/security/1M horizon).`,
+    };
+  };
+
+  // Dead-zone guard: Neon · Низкий on M+ (44 II, 32.8% TB — weaker than Hydrogen High 51 II at 2x token cost)
+  if (isNeonLow && grade !== 'S') {
+    const isRoutineTask = depth === 'routine' || (grade === 'M' && depth !== 'integrated' && !isHighBlast && !preferDirectExecution);
+    const deadRecRu = isRoutineTask ? 'Hydrogen · Высокий' : recTarget;
+    const deadRecEn = isRoutineTask ? 'Hydrogen · High' : recTargetEn;
+    return {
+      match: 'underprovisioned',
+      currentDisplayRu: cur,
+      currentDisplayEn: curEn,
+      recommendedRu: deadRecRu,
+      recommendedEn: deadRecEn,
+      tipRu: isRoutineTask
+        ? `💡 Совет по режиму (мёртвая зона): сейчас выбран ${cur} (44 II, 32.8% TB — слабее Hydrogen · Высокий 51 II при двойной цене) — для рутинной задачи переключитесь на Hydrogen · Высокий.`
+        : `💡 Совет по режиму (мёртвая зона): сейчас выбран ${cur} (44 II, 32.8% TB — слабее Hydrogen · Высокий 51 II при двойной цене) — переключитесь на Neon · Средний/Высокий (рекомендуемо: ${recTarget}).`,
+      tipEn: isRoutineTask
+        ? `💡 Mode tip (dead zone): currently on ${curEn} (44 II, 32.8% TB — weaker than Hydrogen · High 51 II at 2x cost) — switch to Hydrogen · High for routine tasks.`
+        : `💡 Mode tip (dead zone): currently on ${curEn} (44 II, 32.8% TB — weaker than Hydrogen · High 51 II at 2x cost) — switch to Neon · Medium/High (recommended: ${recTargetEn}).`,
+    };
+  }
+
+  // 0. 3D-ветка A: Узкая или средняя по числу файлов (1–3F), ВЫСОКАЯ когнитивная глубина (Deep -> Direct Neon High/XHigh)
   if (depth === 'deep_arch' && (breadth === 'narrow' || breadth === 'moderate')) {
-    if (
-      isStrongOrch ||
-      (modelProfile.isCarbon && lvl !== 'low') ||
-      (modelProfile.isNeon && lvl !== 'low')
-    ) {
-      const orchTip = !isStrongOrch && (breadth === 'moderate' || lvl === 'medium')
-        ? `💡 Совет по режиму: в логе IDE указан ${cur} (если это одиночная модель, а не Оркестратор) — для связки планирования и правок выгоднее Orchestrator (${modelProfile.isCarbon ? 'Carbon · Высокий' : 'Neon · Высокий'}) (экономия -24% квоты за счёт правок на Hydrogen).`
-        : '';
-      const orchTipEn = !isStrongOrch && (breadth === 'moderate' || lvl === 'medium')
-        ? `💡 Mode tip: IDE log shows ${curEn} (if standalone rather than Orchestrator) — Orchestrator (${modelProfile.isCarbon ? 'Carbon · High' : 'Neon · High'}) saves -24% quota by offloading edits to Hydrogen.`
-        : '';
+    if ((modelProfile.isNeon && (lvl === 'high' || lvl === 'xhigh')) || (modelProfile.isCarbon && lvl === 'high')) {
       return {
         match: 'optimal',
         currentDisplayRu: cur,
         currentDisplayEn: curEn,
         recommendedRu: recTarget,
         recommendedEn: recTargetEn,
-        tipRu: orchTip,
-        tipEn: orchTipEn,
+        tipRu: '',
+        tipEn: '',
+      };
+    }
+    if (isOrchCarbonMed) {
+      const pTip = buildOrchCarbonMedPrecisionTip(false);
+      return {
+        match: 'optimal',
+        currentDisplayRu: cur,
+        currentDisplayEn: curEn,
+        recommendedRu: recTarget,
+        recommendedEn: recTargetEn,
+        tipRu: pTip.tipRu,
+        tipEn: pTip.tipEn,
+      };
+    }
+    if (isCarbonMed) {
+      const cTip = buildCarbonMedDeadZoneTip(false);
+      return {
+        match: 'optimal',
+        currentDisplayRu: cur,
+        currentDisplayEn: curEn,
+        recommendedRu: recTarget,
+        recommendedEn: recTargetEn,
+        tipRu: cTip.tipRu,
+        tipEn: cTip.tipEn,
+      };
+    }
+    if (isStrongOrch || (modelProfile.isNeon && lvl === 'medium')) {
+      return {
+        match: 'optimal',
+        currentDisplayRu: cur,
+        currentDisplayEn: curEn,
+        recommendedRu: recTarget,
+        recommendedEn: recTargetEn,
+        tipRu: '',
+        tipEn: '',
       };
     }
     return {
@@ -1702,12 +1843,12 @@ function evaluateSelectorMatchBase({
       currentDisplayEn: curEn,
       recommendedRu: recTarget,
       recommendedEn: recTargetEn,
-      tipRu: `💡 Совет по режиму (2D: узкий охват × глубокая логика): сейчас выбран ${cur} — хотя файлов немного, задача требует глубокого анализа (гонки/баг/алгоритм), поэтому лучше переключить на ${recTarget}.`,
-      tipEn: `💡 Mode tip (2D: Narrow × Deep logic): currently on ${curEn} — even with few files, this task requires deep reasoning (race/bug/algorithm); switch to ${recTargetEn}.`,
+      tipRu: `💡 Совет по режиму (3D: узкий охват × глубокая логика): сейчас выбран ${cur} — хотя файлов немного, задача требует глубокого анализа (гонки/баг/алгоритм), поэтому лучше переключить на прямой ${recTarget}.`,
+      tipEn: `💡 Mode tip (3D: Narrow × Deep logic): currently on ${curEn} — even with few files, this task requires deep reasoning (race/bug/algorithm); switch to direct ${recTargetEn}.`,
     };
   }
 
-  // 0. 2D-ветка B: Широкая по числу файлов (4+), но ТИПОВАЯ / рутинная логика (Wide × Routine)
+  // 0. 3D-ветка B: Широкая по числу файлов (4+), но ТИПОВАЯ / рутинная логика (Wide × Routine -> Hydrogen High)
   if (breadth === 'wide' && depth === 'routine') {
     if (
       isStrongOrch ||
@@ -1717,8 +1858,8 @@ function evaluateSelectorMatchBase({
         match: 'optimal',
         currentDisplayRu: cur,
         currentDisplayEn: curEn,
-        recommendedRu: 'Hydrogen · Высокий/XHigh или Orchestrator (Neon · Средний/Высокий)',
-        recommendedEn: 'Hydrogen · High/XHigh or Orchestrator (Neon · Medium/High)',
+        recommendedRu: 'Hydrogen · Высокий или Orchestrator (Neon · Средний/Высокий)',
+        recommendedEn: 'Hydrogen · High or Orchestrator (Neon · Medium/High)',
         tipRu: '',
         tipEn: '',
       };
@@ -1729,55 +1870,83 @@ function evaluateSelectorMatchBase({
           match: 'optimal',
           currentDisplayRu: cur,
           currentDisplayEn: curEn,
-          recommendedRu: 'Hydrogen · Высокий/XHigh или Orchestrator (Neon · Средний/Высокий)',
-          recommendedEn: 'Hydrogen · High/XHigh or Orchestrator (Neon · Medium/High)',
-          tipRu: `💡 Совет по режиму: в логе IDE указан ${cur} (если это одиночная модель, а не Оркестратор) — для широкой правки с обратными зависимостями быстрее и выгоднее включить Orchestrator (Neon · Средний/Высокий) или Hydrogen · Высокий/XHigh.`,
-          tipEn: `💡 Mode tip: IDE log shows ${curEn} — for wide edits with reverse dependencies, Orchestrator (Neon · Medium/High) or Hydrogen · High/XHigh is faster and more quota-efficient.`,
+          recommendedRu: 'Hydrogen · Высокий или Orchestrator (Neon · Средний/Высокий)',
+          recommendedEn: 'Hydrogen · High or Orchestrator (Neon · Medium/High)',
+          tipRu: `💡 Совет по режиму: в логе IDE указан ${cur} (если это одиночная модель, а не Оркестратор) — для широкой правки с обратными зависимостями быстрее и выгоднее включить Orchestrator (Neon · Средний/Высокий) или Hydrogen · Высокий.`,
+          tipEn: `💡 Mode tip: IDE log shows ${curEn} — for wide edits with reverse dependencies, Orchestrator (Neon · Medium/High) or Hydrogen · High is faster and more quota-efficient.`,
         };
       }
       return {
         match: 'overprovisioned',
         currentDisplayRu: cur,
         currentDisplayEn: curEn,
-        recommendedRu: 'Hydrogen · Высокий/XHigh',
-        recommendedEn: 'Hydrogen · High/XHigh',
-        tipRu: `💡 Совет по квоте (2D: широкий охват × типовая логика): сейчас выбран ${cur} — правки затрагивают много файлов без сложной архитектуры, поэтому быстрее и в 2–2.5 раза экономнее прогнать их на Hydrogen · Высокий / XHigh.`,
-        tipEn: `💡 Quota tip (2D: Wide × Routine): currently on ${curEn} — edits span many files without complex architecture, so Hydrogen · High / XHigh runs faster and uses 2–2.5x less quota.`,
+        recommendedRu: 'Hydrogen · Высокий',
+        recommendedEn: 'Hydrogen · High',
+        tipRu: `💡 Совет по квоте (3D: широкий охват × типовая логика): сейчас выбран ${cur} — правки затрагивают много файлов без сложной архитектуры, поэтому быстрее и в 2–2.5 раза экономнее прогнать их на Hydrogen · Высокий.`,
+        tipEn: `💡 Quota tip (3D: Wide × Routine): currently on ${curEn} — edits span many files without complex architecture, so Hydrogen · High runs faster and uses 2–2.5x less quota.`,
       };
     }
     return {
       match: 'underprovisioned',
       currentDisplayRu: cur,
       currentDisplayEn: curEn,
-      recommendedRu: 'Hydrogen · Высокий/XHigh',
-      recommendedEn: 'Hydrogen · High/XHigh',
-      tipRu: `💡 Совет по режиму: сейчас выбран ${cur} — для широкой мульти-файловой правки лучше переключить на Hydrogen · Высокий / XHigh.`,
-      tipEn: `💡 Mode tip: currently on ${curEn} — switch to Hydrogen · High / XHigh for wide multi-file edits.`,
+      recommendedRu: 'Hydrogen · Высокий',
+      recommendedEn: 'Hydrogen · High',
+      tipRu: `💡 Совет по режиму: сейчас выбран ${cur} — для широкой мульти-файловой правки лучше переключить на Hydrogen · Высокий.`,
+      tipEn: `💡 Mode tip: currently on ${curEn} — switch to Hydrogen · High for wide multi-file edits.`,
     };
   }
 
-  // 0. 3D-ветка D: Высокий радиус поражения / критическое ядро (Z = critical_blast) при связной интеграции
-  if (isHighBlast && depth !== 'routine' && grade !== 'XL') {
+  // 0. 3D-ветка D: Плотные/хрупкие файлы (>=450L / fragility) или критическое ядро (Critical-Blast) в 1–3 файлах -> Direct Neon High
+  if (preferDirectExecution && depth === 'integrated' && (breadth === 'narrow' || breadth === 'moderate')) {
+    if ((modelProfile.isNeon && (lvl === 'high' || lvl === 'xhigh')) || (modelProfile.isCarbon && lvl === 'high')) {
+      return {
+        match: 'optimal',
+        currentDisplayRu: cur,
+        currentDisplayEn: curEn,
+        recommendedRu: recTarget,
+        recommendedEn: recTargetEn,
+        tipRu: '',
+        tipEn: '',
+      };
+    }
+    if (isOrchCarbonMed) {
+      const pTip = buildOrchCarbonMedPrecisionTip(false);
+      return {
+        match: 'optimal',
+        currentDisplayRu: cur,
+        currentDisplayEn: curEn,
+        recommendedRu: recTarget,
+        recommendedEn: recTargetEn,
+        tipRu: pTip.tipRu,
+        tipEn: pTip.tipEn,
+      };
+    }
+    if (isCarbonMed) {
+      const cTip = buildCarbonMedDeadZoneTip(false);
+      return {
+        match: 'optimal',
+        currentDisplayRu: cur,
+        currentDisplayEn: curEn,
+        recommendedRu: recTarget,
+        recommendedEn: recTargetEn,
+        tipRu: cTip.tipRu,
+        tipEn: cTip.tipEn,
+      };
+    }
     if (
       isStrongOrch ||
-      (modelProfile.isNeon && (lvl === 'high' || lvl === 'xhigh')) ||
-      (modelProfile.isCarbon && lvl !== 'low') ||
+      (modelProfile.isNeon && lvl === 'medium') ||
       (modelProfile.isHydrogen && (lvl === 'high' || lvl === 'xhigh'))
     ) {
-      const orchTip = !isStrongOrch && (modelProfile.isCarbon || modelProfile.isNeon)
-        ? `💡 Совет по режиму: в логе IDE указан ${cur} (если это одиночная модель, а не Оркестратор) — при правке связующего модуля (High-Blast) выгоднее Orchestrator (${modelProfile.isCarbon ? 'Carbon · Средний/Высокий' : 'Neon · Высокий/XHigh'}) (-24% квоты + правки на Hydrogen).`
-        : '';
-      const orchTipEn = !isStrongOrch && (modelProfile.isCarbon || modelProfile.isNeon)
-        ? `💡 Mode tip: IDE log shows ${curEn} — for High-Blast core edits, Orchestrator (${modelProfile.isCarbon ? 'Carbon · Medium/High' : 'Neon · High/XHigh'}) saves -24% quota via Hydrogen.`
-        : '';
       return {
         match: 'optimal',
         currentDisplayRu: cur,
         currentDisplayEn: curEn,
         recommendedRu: recTarget,
         recommendedEn: recTargetEn,
-        tipRu: orchTip,
-        tipEn: orchTipEn,
+        tipRu: '',
+        tipEn: '',
       };
     }
     return {
@@ -1786,33 +1955,49 @@ function evaluateSelectorMatchBase({
       currentDisplayEn: curEn,
       recommendedRu: recTarget,
       recommendedEn: recTargetEn,
-      tipRu: `💡 Совет по режиму (3D: высокий радиус поражения ядра): сейчас выбран ${cur} — правка затрагивает связующий модуль с обратными зависимостями, лучше включить ${recTarget}.`,
-      tipEn: `💡 Mode tip (3D: High-Blast Core): currently on ${curEn} — edit touches core reverse-dependent modules; switch to ${recTargetEn}.`,
+      tipRu: isHighBlast
+        ? `💡 Совет по режиму (3D: высокий радиус поражения ядра): сейчас выбран ${cur} — правка затрагивает связующий модуль с обратными зависимостями, лучше включить прямой ${recTarget}.`
+        : `💡 Совет по режиму (3D: плотный/хрупкий файл): сейчас выбран ${cur} — для точной правки плотного кода с множеством инвариантов лучше включить прямой ${recTarget}.`,
+      tipEn: isHighBlast
+        ? `💡 Mode tip (3D: High-Blast Core): currently on ${curEn} — edit touches core reverse-dependent modules; switch to direct ${recTargetEn}.`
+        : `💡 Mode tip (3D: Dense/Fragile Target): currently on ${curEn} — switch to direct ${recTargetEn} for high-precision edits on dense stateful code.`,
     };
   }
 
-  // 0. 2D-ветка C: Широкая интеграция средней глубины без новой сложной архитектуры (Wide × Integrated)
-  if (breadth === 'wide' && depth === 'integrated' && !isDeepAuditOrArch) {
-    if (
-      isStrongOrch ||
-      (modelProfile.isHydrogen && lvl === 'xhigh') ||
-      (modelProfile.isNeon && lvl !== 'low') ||
-      (modelProfile.isCarbon && lvl !== 'low')
-    ) {
-      const orchTip = !isStrongOrch && (modelProfile.isCarbon || modelProfile.isNeon)
-        ? `💡 Совет по режиму: в логе IDE указан ${cur} (если это одиночная модель, а не Оркестратор) — для широкой интеграции нескольких модулей выгоднее включить Orchestrator (${modelProfile.isCarbon ? 'Carbon · Средний/Высокий' : 'Neon · Высокий'}) (план + быстрые правки на Hydrogen со скидкой -24%).`
-        : '';
-      const orchTipEn = !isStrongOrch && (modelProfile.isCarbon || modelProfile.isNeon)
-        ? `💡 Mode tip: IDE log shows ${curEn} — for wide cross-module integration, Orchestrator (${modelProfile.isCarbon ? 'Carbon · Medium/High' : 'Neon · High'}) saves -24% quota via Hydrogen edits.`
-        : '';
+  // 0. 3D-ветка C: Широкая интеграция средней глубины без критического ядра (Wide × Integrated × Clear -> Orchestrator Neon High)
+  if (breadth === 'wide' && depth === 'integrated' && !isDeepAuditOrArch && !isHighBlast) {
+    if (isStrongOrch || (modelProfile.isHydrogen && (lvl === 'high' || lvl === 'xhigh'))) {
       return {
         match: 'optimal',
         currentDisplayRu: cur,
         currentDisplayEn: curEn,
         recommendedRu: recTarget,
         recommendedEn: recTargetEn,
-        tipRu: orchTip,
-        tipEn: orchTipEn,
+        tipRu: '',
+        tipEn: '',
+      };
+    }
+    if (isCarbonMed) {
+      const cTip = buildCarbonMedDeadZoneTip(false);
+      return {
+        match: 'optimal',
+        currentDisplayRu: cur,
+        currentDisplayEn: curEn,
+        recommendedRu: recTarget,
+        recommendedEn: recTargetEn,
+        tipRu: cTip.tipRu,
+        tipEn: cTip.tipEn,
+      };
+    }
+    if ((modelProfile.isCarbon && lvl === 'high') || (modelProfile.isNeon && lvl !== 'low')) {
+      return {
+        match: 'optimal',
+        currentDisplayRu: cur,
+        currentDisplayEn: curEn,
+        recommendedRu: recTarget,
+        recommendedEn: recTargetEn,
+        tipRu: `💡 Совет по режиму: в логе IDE указан ${cur} (если это одиночная модель, а не Оркестратор) — для обычной широкой интеграции без критического ядра выгоднее сэкономить квоту через Orchestrator (Neon · Высокий) (план + быстрые правки на Hydrogen со скидкой -24%).`,
+        tipEn: `💡 Mode tip: IDE log shows ${curEn} — for non-critical wide cross-module integration, Orchestrator (Neon · High) saves -24% quota via Hydrogen edits.`,
       };
     }
     return {
@@ -1821,23 +2006,27 @@ function evaluateSelectorMatchBase({
       currentDisplayEn: curEn,
       recommendedRu: recTarget,
       recommendedEn: recTargetEn,
-      tipRu: `💡 Совет по режиму (2D: широкая интеграция): сейчас выбран ${cur} — для надёжной связки нескольких модулей лучше включить ${recTarget}.`,
-      tipEn: `💡 Mode tip (2D: Wide Integration): currently on ${curEn} — switch to ${recTargetEn} for reliable multi-module wiring.`,
+      tipRu: `💡 Совет по режиму (3D: широкая интеграция): сейчас выбран ${cur} — для надёжной связки нескольких модулей лучше включить ${recTarget}.`,
+      tipEn: `💡 Mode tip (3D: Wide Integration): currently on ${curEn} — switch to ${recTargetEn} for reliable multi-module wiring.`,
     };
   }
 
-  // 1. Сверхсложная архитектура, широкие мульти-подсистемные перестройки, аудит безопасности (Wide × Deep / XL)
-  if (grade === 'XL' || isDeepAuditOrArch || (breadth === 'wide' && depth === 'deep_arch')) {
+  // 1. Сверхсложная архитектура, широкие мульти-подсистемные перестройки, критическое ядро XL (Wide × Deep / Wide × Critical-Blast)
+  if (
+    grade === 'XL' ||
+    isDeepAuditOrArch ||
+    (breadth === 'wide' && depth === 'deep_arch') ||
+    (breadth === 'wide' && depth === 'integrated' && isHighBlast)
+  ) {
     if (
-      (isStrongOrch && lvl !== 'medium') ||
       (modelProfile.isCarbon && lvl === 'high') ||
-      (modelProfile.isNeon && (lvl === 'xhigh' || (lvl === 'high' && subscriptionTier === 'pro')))
+      (modelProfile.isNeon && (lvl === 'xhigh' || (lvl === 'high' && (isProSub || preferDirectExecution))))
     ) {
-      const orchTip = !isStrongOrch && (modelProfile.isCarbon || modelProfile.isNeon)
-        ? `💡 Совет по режиму: в логе IDE указан ${cur} (если это одиночная модель, а не Оркестратор) — для масштабной архитектуры XL выгоднее Orchestrator (${modelProfile.isCarbon ? 'Carbon · Высокий' : 'Neon · XHigh'}) (план + быстрые правки кода на Hydrogen со скидкой -24%).`
+      const orchTip = !preferDirectExecution
+        ? `💡 Совет по режиму: в логе IDE указан ${cur} (если это одиночная модель, а не Оркестратор) — для широкой архитектуры XL без критического стейта ядра выгоднее Orchestrator (${modelProfile.isCarbon ? 'Carbon · Высокий' : 'Neon · XHigh'}) (план + быстрые правки кода на Hydrogen со скидкой -24%).`
         : '';
-      const orchTipEn = !isStrongOrch && (modelProfile.isCarbon || modelProfile.isNeon)
-        ? `💡 Mode tip: IDE log shows ${curEn} — for XL architecture work, Orchestrator (${modelProfile.isCarbon ? 'Carbon · High' : 'Neon · XHigh'}) pairs deep planning with Hydrogen edits (-24% quota).`
+      const orchTipEn = !preferDirectExecution
+        ? `💡 Mode tip: IDE log shows ${curEn} — for broad non-critical XL architecture, Orchestrator (${modelProfile.isCarbon ? 'Carbon · High' : 'Neon · XHigh'}) pairs deep planning with Hydrogen edits (-24% quota).`
         : '';
       return {
         match: 'optimal',
@@ -1847,6 +2036,40 @@ function evaluateSelectorMatchBase({
         recommendedEn: recTargetEn,
         tipRu: orchTip,
         tipEn: orchTipEn,
+      };
+    }
+    if (isStrongOrch && lvl !== 'medium') {
+      return {
+        match: 'optimal',
+        currentDisplayRu: cur,
+        currentDisplayEn: curEn,
+        recommendedRu: recTarget,
+        recommendedEn: recTargetEn,
+        tipRu: '',
+        tipEn: '',
+      };
+    }
+    if (isOrchCarbonMed) {
+      if (preferDirectExecution) {
+        const pTip = buildOrchCarbonMedPrecisionTip(true);
+        return {
+          match: 'underprovisioned',
+          currentDisplayRu: cur,
+          currentDisplayEn: curEn,
+          recommendedRu: recTarget,
+          recommendedEn: recTargetEn,
+          tipRu: pTip.tipRu,
+          tipEn: pTip.tipEn,
+        };
+      }
+      return {
+        match: 'underprovisioned',
+        currentDisplayRu: cur,
+        currentDisplayEn: curEn,
+        recommendedRu: recTarget,
+        recommendedEn: recTargetEn,
+        tipRu: `💡 Совет по глубине планировщика: сейчас выбран ${cur} — для масштабной архитектуры XL лучше поднять глубину планировщика до ${orchDepthTargetRu} или переключиться на ${recTarget}.`,
+        tipEn: `💡 Planner depth tip: currently on ${curEn} — raise Orchestrator planner depth to ${orchDepthTargetEn} or switch to ${recTargetEn} for XL architecture work.`,
       };
     }
     if ((isStrongOrch && lvl === 'medium') || isOrchLow) {
@@ -1860,21 +2083,16 @@ function evaluateSelectorMatchBase({
         tipEn: `💡 Planner depth tip: currently on ${curEn} — raise Orchestrator planner depth to ${orchDepthTargetEn} for XL architecture work.`,
       };
     }
-    if (modelProfile.isCarbon && lvl === 'medium') {
-      const medCarbonTip = subscriptionTier === 'pro'
-        ? `💡 Совет по режиму: для масштабной архитектуры XL на Pro используйте ${recTarget}.`
-        : `💡 Совет по режиму: в логе IDE указан ${cur} (если это одиночная модель, а не Оркестратор) — для масштабной архитектуры XL выгоднее Orchestrator (Neon · XHigh) / Orchestrator (Carbon · Высокий) (план + быстрые правки кода на Hydrogen со скидкой -24%) или Neon · XHigh / Carbon · Высокий.`;
-      const medCarbonTipEn = subscriptionTier === 'pro'
-        ? `💡 Mode tip: on Pro tier, use ${recTargetEn} for XL architecture work.`
-        : `💡 Mode tip: currently on ${curEn} — for XL architecture, Orchestrator (Neon · XHigh) / Orchestrator (Carbon · High) saves -24% quota via Hydrogen or use Neon · XHigh / Carbon · High.`;
+    if (isCarbonMed) {
+      const cTip = buildCarbonMedDeadZoneTip(true);
       return {
         match: 'underprovisioned',
         currentDisplayRu: cur,
         currentDisplayEn: curEn,
         recommendedRu: recTarget,
         recommendedEn: recTargetEn,
-        tipRu: medCarbonTip,
-        tipEn: medCarbonTipEn,
+        tipRu: cTip.tipRu,
+        tipEn: cTip.tipEn,
       };
     }
     return {
@@ -1888,36 +2106,55 @@ function evaluateSelectorMatchBase({
     };
   }
 
-  // 2. Крупная мульти-файловая задача (L)
+  // 2. Крупная мульти-файловая задача (L: Moderate × Integrated × Clear, без плотного/критичного ядра)
   if (grade === 'L') {
     if (modelProfile.isArgon || isArgonOrch) {
       const rateSuffix = isPostPromoRateActive()
         ? ' (Argon $4/$20 уступает Neon $3/$15 и Hydrogen $1.50/$7.50)'
-        : ' (Hydrogen High 51 и Neon 61 обходят Argon 50 и выгоднее)';
+        : ' (Hydrogen High 51 и Neon High 60 обходят Argon 50 и выгоднее)';
       const rateSuffixEn = isPostPromoRateActive()
         ? ' (Argon $4/$20 trails Neon $3/$15 and Hydrogen $1.50/$7.50)'
-        : ' (Hydrogen High 51 and Neon 61 outperform Argon 50 at lower cost)';
+        : ' (Hydrogen High 51 and Neon High 60 outperform Argon 50 at lower cost)';
       return {
         match: 'overprovisioned',
         currentDisplayRu: cur,
         currentDisplayEn: curEn,
-        recommendedRu: 'Orchestrator (Neon · Высокий) или Hydrogen · Высокий/XHigh',
-        recommendedEn: 'Orchestrator (Neon · High) or Hydrogen · High/XHigh',
-        tipRu: `💡 Совет по режиму и цене: сейчас выбран ${cur}${rateSuffix} — для задачи L быстрее и выгоднее Orchestrator (Neon · Высокий) или Hydrogen · Высокий / XHigh.`,
-        tipEn: `💡 Mode & price tip: currently on ${curEn}${rateSuffixEn} — Orchestrator (Neon · High) or Hydrogen · High / XHigh is faster and cheaper for grade L.`,
+        recommendedRu: 'Orchestrator (Neon · Высокий) или Hydrogen · Высокий',
+        recommendedEn: 'Orchestrator (Neon · High) or Hydrogen · High',
+        tipRu: `💡 Совет по режиму и цене: сейчас выбран ${cur}${rateSuffix} — для задачи L быстрее и выгоднее Orchestrator (Neon · Высокий) или Hydrogen · Высокий.`,
+        tipEn: `💡 Mode & price tip: currently on ${curEn}${rateSuffixEn} — Orchestrator (Neon · High) or Hydrogen · High is faster and cheaper for grade L.`,
       };
     }
-    if (
-      isStrongOrch ||
-      (modelProfile.isNeon && lvl !== 'low') ||
-      (modelProfile.isCarbon && lvl !== 'low') ||
-      (modelProfile.isHydrogen && (lvl === 'high' || lvl === 'xhigh'))
-    ) {
-      const orchTip = !isStrongOrch && (modelProfile.isCarbon || modelProfile.isNeon)
-        ? `💡 Совет по режиму: в логе IDE указан ${cur} (если это одиночная модель, а не Оркестратор) — для мульти-файловой задачи L быстрее и на 24% экономнее по квоте включить Orchestrator (${modelProfile.isCarbon ? 'Carbon · Средний/Высокий' : 'Neon · Высокий'}).`
+    if (isOrchCarbonMed && preferDirectExecution) {
+      const pTip = buildOrchCarbonMedPrecisionTip(false);
+      return {
+        match: 'optimal',
+        currentDisplayRu: cur,
+        currentDisplayEn: curEn,
+        recommendedRu: recTarget,
+        recommendedEn: recTargetEn,
+        tipRu: pTip.tipRu,
+        tipEn: pTip.tipEn,
+      };
+    }
+    if (isCarbonMed) {
+      const cTip = buildCarbonMedDeadZoneTip(false);
+      return {
+        match: 'optimal',
+        currentDisplayRu: cur,
+        currentDisplayEn: curEn,
+        recommendedRu: recTarget,
+        recommendedEn: recTargetEn,
+        tipRu: cTip.tipRu,
+        tipEn: cTip.tipEn,
+      };
+    }
+    if ((modelProfile.isCarbon && lvl === 'high') || (modelProfile.isNeon && lvl !== 'low')) {
+      const orchTip = !preferDirectExecution
+        ? `💡 Совет по режиму: в логе IDE указан ${cur} (если это одиночная модель, а не Оркестратор) — для обычной мульти-файловой задачи L быстрее и на 24% экономнее по квоте включить Orchestrator (Neon · Высокий).`
         : '';
-      const orchTipEn = !isStrongOrch && (modelProfile.isCarbon || modelProfile.isNeon)
-        ? `💡 Mode tip: IDE log shows ${curEn} — for multi-file grade L, Orchestrator (${modelProfile.isCarbon ? 'Carbon · Medium/High' : 'Neon · High'}) is faster and saves 24% quota.`
+      const orchTipEn = !preferDirectExecution
+        ? `💡 Mode tip: IDE log shows ${curEn} — for ordinary multi-file grade L, Orchestrator (Neon · High) is faster and saves 24% quota.`
         : '';
       return {
         match: 'optimal',
@@ -1927,6 +2164,17 @@ function evaluateSelectorMatchBase({
         recommendedEn: recTargetEn,
         tipRu: orchTip,
         tipEn: orchTipEn,
+      };
+    }
+    if (isStrongOrch || (modelProfile.isHydrogen && (lvl === 'high' || lvl === 'xhigh'))) {
+      return {
+        match: 'optimal',
+        currentDisplayRu: cur,
+        currentDisplayEn: curEn,
+        recommendedRu: recTarget,
+        recommendedEn: recTargetEn,
+        tipRu: '',
+        tipEn: '',
       };
     }
     return {
@@ -1946,13 +2194,14 @@ function evaluateSelectorMatchBase({
 
   // 3. Средняя рабочая задача (M — 1–2 файла, стандартные фичи и UI)
   if (grade === 'M') {
-    const isRoutineM = depth !== 'integrated' && !isHighBlast && riskMode !== 'exploratory';
+    const isRoutineM = depth !== 'integrated' && !isHighBlast && riskMode !== 'exploratory' && !preferDirectExecution;
+    const isDenseLocalM = depth === 'integrated' && (isDenseTarget || preferDirectExecution);
     const mRecRu = isRoutineM
       ? 'Hydrogen · Средний/Высокий'
-      : 'Hydrogen · Средний/Высокий или Orchestrator (Neon · Средний/Высокий)';
+      : (isDenseLocalM ? 'Neon · Средний/Высокий' : 'Hydrogen · Высокий или Orchestrator (Neon · Средний/Высокий)');
     const mRecEn = isRoutineM
       ? 'Hydrogen · Medium/High'
-      : 'Hydrogen · Medium/High or Orchestrator (Neon · Medium/High)';
+      : (isDenseLocalM ? 'Neon · Medium/High' : 'Hydrogen · High or Orchestrator (Neon · Medium/High)');
     if (modelProfile.isArgon || isArgonOrch) {
       return {
         match: 'overprovisioned',
@@ -1970,7 +2219,8 @@ function evaluateSelectorMatchBase({
         (lvl === 'xhigh' && modelProfile.isHydrogen) ||
         (isStrongOrchBase && (lvl === 'xhigh' || (modelProfile.plannerTier === 'carbon' && lvl === 'high')))) &&
       riskMode !== 'exploratory' &&
-      !isHighBlast
+      !isHighBlast &&
+      !isDenseLocalM
     ) {
       return {
         match: 'overprovisioned',
@@ -1980,10 +2230,10 @@ function evaluateSelectorMatchBase({
         recommendedEn: mRecEn,
         tipRu: isRoutineM
           ? `💡 Совет по квоте: сейчас включён ${cur} — для рутинной задачи M быстрее и экономнее Hydrogen · Средний/Высокий.`
-          : `💡 Совет по квоте: сейчас включён ${cur} — для задачи M быстрее и экономнее Hydrogen · Средний/Высокий или Orchestrator (Neon · Средний/Высокий) (-24% квоты + правки на Hydrogen).`,
+          : `💡 Совет по квоте: сейчас включён ${cur} — для задачи M быстрее и экономнее Hydrogen · Высокий или Orchestrator (Neon · Средний/Высокий) (-24% квоты + правки на Hydrogen).`,
         tipEn: isRoutineM
           ? `💡 Quota tip: currently on ${curEn} — Hydrogen · Medium/High is faster and leaner for routine grade M.`
-          : `💡 Quota tip: currently on ${curEn} — Hydrogen · Medium/High or Orchestrator (Neon · Medium/High) (-24% quota + Hydrogen edits) is faster and leaner for grade M.`,
+          : `💡 Quota tip: currently on ${curEn} — Hydrogen · High or Orchestrator (Neon · Medium/High) (-24% quota + Hydrogen edits) is faster and leaner for grade M.`,
       };
     }
     if (lvl === 'low') {
@@ -1995,10 +2245,10 @@ function evaluateSelectorMatchBase({
         recommendedEn: mRecEn,
         tipRu: isRoutineM
           ? `💡 Совет по режиму: сейчас стоит ${cur} — для задачи M лучше поставить Hydrogen · Средний/Высокий.`
-          : `💡 Совет по режиму: сейчас стоит ${cur} — для задачи M лучше поставить Hydrogen · Средний/Высокий или Orchestrator (Neon · Средний/Высокий).`,
+          : `💡 Совет по режиму: сейчас стоит ${cur} — для задачи M лучше поставить ${mRecRu}.`,
         tipEn: isRoutineM
           ? `💡 Mode tip: currently on ${curEn} — use Hydrogen · Medium/High for grade M.`
-          : `💡 Mode tip: currently on ${curEn} — use Hydrogen · Medium/High or Orchestrator (Neon · Medium/High) for grade M.`,
+          : `💡 Mode tip: currently on ${curEn} — use ${mRecEn} for grade M.`,
       };
     }
     return {
@@ -2015,7 +2265,7 @@ function evaluateSelectorMatchBase({
   // 4. Мелкая быстрая правка (S)
   if (
     modelProfile.isCarbon ||
-    (modelProfile.isNeon && lvl !== 'low') ||
+    modelProfile.isNeon ||
     (lvl === 'xhigh' && modelProfile.isHydrogen) ||
     (isStrongOrchBase && (lvl === 'high' || lvl === 'xhigh' || modelProfile.plannerTier === 'carbon')) ||
     modelProfile.isArgon ||

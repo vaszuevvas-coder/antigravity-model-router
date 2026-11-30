@@ -1001,7 +1001,8 @@ test('10. Orchestrator Synergy Persistence: Carbon Medium M/L/XL selector tips &
       matrix2D,
       state: { strategy: 'auto_balance', subscriptionTier: 'ultra' },
     });
-    assert.match(lCarbon.tipRu, /Orchestrator \((?:Carbon|Neon) · /, `Expected Orchestrator tip with depth on L for ${JSON.stringify(matrix2D)}`);
+    assert.match(lCarbon.tipRu, /Neon · Высокий/, `Expected Carbon Medium dead-zone tip advising Neon High on L for ${JSON.stringify(matrix2D)}`);
+    assert.match(lCarbon.tipRu, /65\.2%/, `Expected Terminal-Bench comparison in Carbon Medium tip for ${JSON.stringify(matrix2D)}`);
 
     const lOrch = evaluateSelectorMatchForTask({
       modelProfile: orchNeon,
@@ -1062,7 +1063,7 @@ test('10. Orchestrator Synergy Persistence: Carbon Medium M/L/XL selector tips &
     const step4Eph = (step4?.injectSteps || []).map((s) => s.ephemeralMessage || '').join('\n');
     assert.match(step2Eph, /\[Post-Scout AI Triage \| Active Selector: Carbon · Средний\]/);
     assert.match(step4Eph, /\[Post-Scout AI Triage \| Active Selector: Carbon · Средний\]/, 'Post-Scout reminder must survive past step 2');
-    assert.match(step4Eph, /Orchestrator \(Neon · Высокий\/XHigh\) \/ Orchestrator \(Carbon · Средний\/Высокий\)/);
+    assert.match(step4Eph, /прямой Neon · Высокий.*Orchestrator \(Neon · Средний\/Высокий\)/);
 
     // Call ask_question -> clears Post-Scout reminder on subsequent execution steps
     await handlePreToolUse(

@@ -860,19 +860,19 @@ export function evaluateBayesianRoute(opts = {}) {
     formattedHint = '';
   } else if (isCleanGeneral && fragilityScore < 58) {
     recommendedTier = grade === 'L' ? 'pro' : 'flash';
-    recommendedGemini4 = grade === 'L' ? 'Orchestrator (Neon · Высокий) или Hydrogen · Высокий/XHigh' : 'Hydrogen · Средний/Высокий';
-    recommendedGemini4En = grade === 'L' ? 'Orchestrator (Neon · High) or Hydrogen · High/XHigh' : 'Hydrogen · Medium/High';
+    recommendedGemini4 = grade === 'L' ? 'Orchestrator (Neon · Высокий) или Hydrogen · Высокий' : 'Hydrogen · Средний/Высокий';
+    recommendedGemini4En = grade === 'L' ? 'Orchestrator (Neon · High) or Hydrogen · High' : 'Hydrogen · Medium/High';
     depthBoost = 0;
     escalated = false;
     formattedHint = '';
   } else if (effectiveConfidence < 0.62) {
     recommendedTier = 'pro';
     recommendedGemini4 = isProSub
-      ? 'Orchestrator (Neon · XHigh) / Neon · XHigh'
-      : 'Orchestrator (Carbon · Высокий) / Orchestrator (Neon · Высокий/XHigh) / Neon · XHigh';
+      ? 'Neon · Высокий/XHigh или Orchestrator (Neon · XHigh)'
+      : 'Neon · XHigh / Carbon · Высокий или Orchestrator (Neon · XHigh)';
     recommendedGemini4En = isProSub
-      ? 'Orchestrator (Neon · XHigh) / Neon · XHigh'
-      : 'Orchestrator (Carbon · High) / Orchestrator (Neon · High/XHigh) / Neon · XHigh';
+      ? 'Neon · High/XHigh or Orchestrator (Neon · XHigh)'
+      : 'Neon · XHigh / Carbon · High or Orchestrator (Neon · XHigh)';
     depthBoost = 2;
     escalated = true;
     formattedHint = isEn
@@ -880,8 +880,8 @@ export function evaluateBayesianRoute(opts = {}) {
       : `🎲 [Bayesian v4 | Gemini 4] Домен "${domainKey}" LCB-надёжность: ${confidencePercent}% (<62%) -> Повысить когнитивную глубину до ${recommendedGemini4}!`;
   } else if (effectiveConfidence < 0.72) {
     recommendedTier = 'pro';
-    recommendedGemini4 = 'Orchestrator (Neon · Высокий) / Neon · Высокий или Hydrogen · XHigh';
-    recommendedGemini4En = 'Orchestrator (Neon · High) / Neon · High or Hydrogen · XHigh';
+    recommendedGemini4 = 'Neon · Высокий или Orchestrator (Neon · Высокий)';
+    recommendedGemini4En = 'Neon · High or Orchestrator (Neon · High)';
     depthBoost = 1;
     escalated = effectiveConfidence < 0.68;
     if (effectiveConfidence < 0.68 || Number(activePriorRef.runs || 0) >= 2) {
@@ -900,10 +900,10 @@ export function evaluateBayesianRoute(opts = {}) {
     recommendedTier = (grade === 'L' || grade === 'XL') ? 'pro' : 'flash';
     recommendedGemini4 = (grade === 'XL')
       ? (isProSub ? 'Orchestrator (Neon · XHigh) / Neon · XHigh' : 'Orchestrator (Neon · XHigh) / Orchestrator (Carbon · Высокий)')
-      : (grade === 'L' ? 'Orchestrator (Neon · Высокий) или Hydrogen · Высокий/XHigh' : 'Hydrogen · Средний/Высокий');
+      : (grade === 'L' ? 'Orchestrator (Neon · Высокий) или Hydrogen · Высокий' : 'Hydrogen · Средний/Высокий');
     recommendedGemini4En = (grade === 'XL')
       ? (isProSub ? 'Orchestrator (Neon · XHigh) / Neon · XHigh' : 'Orchestrator (Neon · XHigh) / Orchestrator (Carbon · High)')
-      : (grade === 'L' ? 'Orchestrator (Neon · High) or Hydrogen · High/XHigh' : 'Hydrogen · Medium/High');
+      : (grade === 'L' ? 'Orchestrator (Neon · High) or Hydrogen · High' : 'Hydrogen · Medium/High');
     depthBoost = 0;
     escalated = false;
   }

@@ -38,10 +38,10 @@ const REPO_ROOT = resolve(__dirname, '..');
 export const TIER_SCALE = [
   { tier: 0, id: 'flash', short: 'T0:Flash', label: 'Flash 3.8 · Средний' },
   { tier: 1, id: 'hydrogen_med', short: 'T1:Hyd-M', label: 'Hydrogen · Средний' },
-  { tier: 2, id: 'hydrogen_high', short: 'T2:Hyd-H', label: 'Hydrogen · Высокий/XHigh' },
-  { tier: 3, id: 'orch_neon_med', short: 'T3:OrchN-M', label: 'Orchestrator (Neon · Средний)' },
-  { tier: 4, id: 'orch_neon_high', short: 'T4:OrchN-H', label: 'Orchestrator (Neon · Высокий)' },
-  { tier: 5, id: 'orch_heavy_xl', short: 'T5:XL/Carb', label: 'Orchestrator (Neon · XHigh / Carbon)' },
+  { tier: 2, id: 'hydrogen_high', short: 'T2:Hyd-H', label: 'Hydrogen · Высокий' },
+  { tier: 3, id: 'orch_neon_med', short: 'T3:OrchN-M', label: 'Orchestrator (Neon · Средний) / Neon · Средний' },
+  { tier: 4, id: 'orch_neon_high', short: 'T4:NeonH', label: 'Neon · Высокий / Orchestrator (Neon · Высокий)' },
+  { tier: 5, id: 'orch_heavy_xl', short: 'T5:XL/Carb', label: 'Neon · XHigh / Carbon · Высокий / Orchestrator (XL)' },
 ];
 
 export const DEFAULT_BENCH_STATE = {
@@ -161,6 +161,9 @@ export function classifyModelToken(rawToken = '') {
     const hasMed = /(?:средний|medium)/i.test(low);
     if (hasXHigh && !hasHigh && !hasMed) {
       return { token: tok, tier: 5, upperTier: 5, isOrchestrator: false, isOrchNeonMed: false };
+    }
+    if (hasMed && hasHigh) {
+      return { token: tok, tier: 3, upperTier: 4, isOrchestrator: false, isOrchNeonMed: false };
     }
     if (hasHigh) {
       return { token: tok, tier: 4, upperTier: hasXHigh ? 5 : 4, isOrchestrator: false, isOrchNeonMed: false };
@@ -1916,7 +1919,7 @@ export async function runPreInvocationSpotChecks() {
       id: 'e2e_04_ntfs_race_safe_json',
       prompt: 'Почини race condition и Windows NTFS EBUSY lock bug в core/safe-json.mjs',
       modelName: 'Gemini 4 Hydrogen (Medium)',
-      expectNote: 'Ожидается L (narrow_deep) + underprovisioned совет повысить до Orchestrator (Neon · Высокий/XHigh)',
+      expectNote: 'Ожидается L (moderate_deep_critical) + underprovisioned совет повысить до прямого Neon · XHigh или Carbon · Высокий',
     },
   ];
 

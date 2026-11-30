@@ -1069,6 +1069,9 @@ export function computeTask3DMatrix(rawOpts = {}) {
       riskMode: 'clear',
       isHighBlast: false,
       isExploratory: false,
+      isDenseTarget: false,
+      preferDirectExecution: false,
+      executionMode: 'hydrogen',
       riskRu: 'Консультация',
       riskEn: 'Consultation',
       matrixId: 'read_only',
@@ -1287,12 +1290,34 @@ export function computeTask3DMatrix(rawOpts = {}) {
     phase = 'architect';
   }
 
+  // Производные поля режима исполнения (Direct vs Orchestrator vs Hydrogen) на базе плотности и критичности целей
+  const maxFileLines = Math.max(
+    0,
+    Number(scope?.maxFileLines) || 0,
+    ...matchedFiles.map((f) => Math.max(0, Number(f?.lines) || 0))
+  );
+  const isDenseTarget = Boolean(maxFileLines >= 450 || safeBoost > 0);
+  const preferDirectExecution = Boolean(
+    (depth === 'deep_arch' && (breadth === 'narrow' || breadth === 'moderate')) ||
+    ((breadth === 'narrow' || breadth === 'moderate') && depth === 'integrated' && (isHighBlast || isDenseTarget)) ||
+    (breadth === 'wide' && depth !== 'routine' && isHighBlast)
+  );
+  const executionMode = preferDirectExecution
+    ? 'direct'
+    : ((breadth === 'wide' && (depth === 'deep_arch' || depth === 'integrated')) ||
+        (breadth === 'moderate' && depth === 'integrated' && grade === 'L')
+        ? 'orchestrator'
+        : 'hydrogen');
+
   return {
     breadth,
     depth,
     riskMode,
     isHighBlast,
     isExploratory,
+    isDenseTarget,
+    preferDirectExecution,
+    executionMode,
     riskRu,
     riskEn,
     matrixId,
@@ -1798,10 +1823,10 @@ export function estimateTaskGradeAndThinkingBudget(userPrompt = '', rawState = {
   const modelExamples = isEnUi
     ? (isProSub
         ? 'Hydrogen · Medium/High, Neon · High/XHigh, or Orchestrator (Neon · Medium/High/XHigh)'
-        : 'Hydrogen · Medium/High, Carbon · High, Orchestrator (Neon · Medium/High/XHigh), or Orchestrator (Carbon · Medium/High)')
+        : 'Hydrogen · Medium/High, Neon · High/XHigh, Carbon · High, Orchestrator (Neon · Medium/High/XHigh), or Orchestrator (Carbon · High)')
     : (isProSub
         ? 'Hydrogen · Средний/Высокий, Neon · Высокий/XHigh, or Orchestrator (Neon · Средний/Высокий/XHigh)'
-        : 'Hydrogen · Средний/Высокий, Carbon · Высокий, Orchestrator (Neon · Средний/Высокий/XHigh), or Orchestrator (Carbon · Средний/Высокий)');
+        : 'Hydrogen · Средний/Высокий, Neon · Высокий/XHigh, Carbon · Высокий, Orchestrator (Neon · Средний/Высокий/XHigh), or Orchestrator (Carbon · Высокий)');
   const noBareRuleEn = isProSub
     ? 'NEVER write bare Hydrogen/Neon or bare Orchestrator (Neon) without depth; NEVER recommend Carbon on Pro'
     : 'NEVER write bare Hydrogen/Neon/Carbon or bare Orchestrator (Neon/Carbon) without depth';

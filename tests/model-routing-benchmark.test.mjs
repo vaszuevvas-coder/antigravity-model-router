@@ -81,7 +81,7 @@ test('Model routing calibration benchmark: 96 RU/EN prompts, 504 selector combos
 
   assert.match(byId.e2e_04_ntfs_race_safe_json.triageLine, /~L\)/);
   assert.match(byId.e2e_04_ntfs_race_safe_json.selectorLine, /Совет по режиму/);
-  assert.match(byId.e2e_04_ntfs_race_safe_json.selectorLine, /Orchestrator \(Neon · Высокий\/XHigh\)/);
+  assert.match(byId.e2e_04_ntfs_race_safe_json.selectorLine, /прямой Neon · XHigh или Carbon · Высокий/);
 });
 
 test('Model routing blind holdout benchmark: 96 unseen RU/EN prompts across diverse stacks', async () => {

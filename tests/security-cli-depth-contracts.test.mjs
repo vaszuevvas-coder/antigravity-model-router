@@ -619,12 +619,22 @@ test('Suite D: Orchestrator detection from Hydrogen executor steps in transcript
     assert.equal(detectedHydrogen.isHydrogen, true);
     assert.equal(detectedHydrogen.thinkingLevel, 'medium');
 
-    // 4. Turn-1 tip on Neon XHigh must not falsely claim "сейчас выбран одиночный" while still recommending Orchestrator
-    const turn1Eval = evaluateSelectorMatchForTask({
+    // 4. Turn-1 tip on Neon XHigh: no orchTip on dense/critical Direct tasks, honest wording on non-critical Wide x Integrated
+    const turn1DirectEval = evaluateSelectorMatchForTask({
       modelProfile: detectedStandalone,
       grade: 'L',
       isDeepAuditOrArch: false,
       matrix2D: { breadth: 'moderate', depth: 'deep_arch', riskMode: 'critical_blast', isHighBlast: true },
+      state: { subscriptionTier: 'ultra', strategy: 'balanced', heavyThreshold: 'L' },
+    });
+    assert.equal(turn1DirectEval.match, 'optimal');
+    assert.equal(turn1DirectEval.tipRu, '');
+
+    const turn1Eval = evaluateSelectorMatchForTask({
+      modelProfile: detectedStandalone,
+      grade: 'L',
+      isDeepAuditOrArch: false,
+      matrix2D: { breadth: 'wide', depth: 'integrated', riskMode: 'clear', isHighBlast: false },
       state: { subscriptionTier: 'ultra', strategy: 'balanced', heavyThreshold: 'L' },
     });
     assert.match(turn1Eval.tipRu, /если это одиночная модель, а не Оркестратор/);
@@ -636,7 +646,7 @@ test('Suite D: Orchestrator detection from Hydrogen executor steps in transcript
       modelProfile: detectedOrch,
       grade: 'L',
       isDeepAuditOrArch: false,
-      matrix2D: { breadth: 'moderate', depth: 'deep_arch', riskMode: 'critical_blast', isHighBlast: true },
+      matrix2D: { breadth: 'wide', depth: 'integrated', riskMode: 'clear', isHighBlast: false },
       state: { subscriptionTier: 'ultra', strategy: 'balanced', heavyThreshold: 'L' },
     });
     assert.equal(confirmedOrchEval.tipRu, '');
@@ -819,7 +829,7 @@ test('Suite C: Security Firewall env-exfil, Config Protection router-state.json,
   assert.doesNotMatch(proHintRecommendations, /\bCarbon\b/i);
 
   const defaultOmittedTriage = estimateTaskGradeAndThinkingBudget(
-    'Проведи рефакторинг core/hook-runner.mjs, core/tool-pruner.mjs, core/model-profile.mjs и core/swarm-controller.mjs',
+    'Перепроектируй архитектуру и безопасность core/hook-runner.mjs, core/tool-pruner.mjs, core/model-profile.mjs и core/swarm-controller.mjs',
     { uiLanguage: 'ru', confirmBeforeRun: true, confirmThreshold: 'M' },
     { wsPath: ROOT_DIR }
   );

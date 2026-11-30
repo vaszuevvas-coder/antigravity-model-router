@@ -772,7 +772,7 @@ test('19. 3D Task Tensor (Breadth × Depth × Risk), Adaptive Options Blueprint,
     state: { strategy: 'auto_balance' },
   });
   assert.equal(critSel.match, 'underprovisioned');
-  assert.match(critSel.recommendedRu, /Orchestrator \(Carbon\)|Carbon/);
+  assert.equal(critSel.recommendedRu, 'Neon · Высокий');
 
   // 2b) M -> L grade escalation via 3D High-Blast axis on single narrow file with compatibility risk
   const blastScalar = computeTask3DMatrix({
@@ -1744,7 +1744,7 @@ test('55b. Gemini 4 Neon & Orchestrator (Neon) full routing, FinOps, Guard, Baye
       state: { subscriptionTier: 'pro' },
     });
     assert.equal(proCritHydrogen.match, 'underprovisioned');
-    assert.ok(proCritHydrogen.recommendedRu.startsWith('Orchestrator (Neon · Высокий/XHigh)'));
+    assert.equal(proCritHydrogen.recommendedRu, 'Neon · Высокий');
     assert.doesNotMatch(proCritHydrogen.recommendedRu, /\bCarbon\b/i);
     const ultraCritHydrogen = evaluateSelectorMatchForTask({
       modelProfile: normalizeModelProfile('Gemini 4 Hydrogen (Medium)'),
@@ -1753,7 +1753,17 @@ test('55b. Gemini 4 Neon & Orchestrator (Neon) full routing, FinOps, Guard, Baye
       state: { subscriptionTier: 'ultra' },
     });
     assert.equal(ultraCritHydrogen.match, 'underprovisioned');
-    assert.match(ultraCritHydrogen.recommendedRu, /Carbon/);
+    assert.equal(ultraCritHydrogen.recommendedRu, 'Neon · Высокий');
+    assert.doesNotMatch(ultraCritHydrogen.recommendedRu, /\bCarbon\b/i);
+    const ultraWideDeepCrit = evaluateSelectorMatchForTask({
+      modelProfile: normalizeModelProfile('Gemini 4 Hydrogen (Medium)'),
+      grade: 'XL',
+      isDeepAuditOrArch: true,
+      matrix2D: { breadth: 'wide', depth: 'deep_arch', riskMode: 'critical_blast', isHighBlast: true },
+      state: { subscriptionTier: 'ultra' },
+    });
+    assert.equal(ultraWideDeepCrit.match, 'underprovisioned');
+    assert.match(ultraWideDeepCrit.recommendedRu, /Neon · XHigh или Carbon · Высокий/);
 
     // 5) ask_question Selector Guard allows Neon recommendations on L/XL/Deep and catches Neon XHigh on S
     const concreteNeonOpts = [
@@ -1800,19 +1810,20 @@ test('55b. Gemini 4 Neon & Orchestrator (Neon) full routing, FinOps, Guard, Baye
     );
     assert.equal(allowNeonS.decision, 'allow');
 
-    // 6) Bayesian 3-tier cascade (Hydrogen -> Orchestrator (Neon · Высокий)/Neon -> Orchestrator (Carbon · Высокий))
+    // 6) Bayesian 3-tier cascade (Hydrogen -> Direct Neon · Высокий -> Direct Neon · XHigh / Carbon · Высокий)
     const domMed = `neon_bay_med_${Date.now()}`;
     recordModelOutcome({ domain: domMed, success: false, weight: 0.7 });
     const bayMed = evaluateBayesianRoute({ domain: domMed, grade: 'M' });
     assert.equal(bayMed.depthBoost, 1);
-    assert.match(bayMed.recommendedGemini4, /Orchestrator \(Neon · Высокий\)/);
+    assert.match(bayMed.recommendedGemini4, /^Neon · Высокий или Orchestrator \(Neon · Высокий\)/);
+    assert.doesNotMatch(bayMed.recommendedGemini4, /Hydrogen · XHigh/);
 
     const domLow = `neon_bay_low_${Date.now()}`;
     recordModelOutcome({ domain: domLow, success: false });
     recordModelOutcome({ domain: domLow, success: false });
     const bayLow = evaluateBayesianRoute({ domain: domLow, grade: 'M' });
     assert.equal(bayLow.depthBoost, 2);
-    assert.match(bayLow.recommendedGemini4, /Orchestrator \(Carbon · Высокий\).*Orchestrator \(Neon · Высокий\/XHigh\)/);
+    assert.match(bayLow.recommendedGemini4, /^Neon · XHigh \/ Carbon · Высокий или Orchestrator \(Neon · XHigh\)/);
 
     const baySum = getBayesianSummary();
     assert.ok(Array.isArray(baySum.domains) && baySum.domains.length > 0);
@@ -2291,5 +2302,215 @@ test('Wave 2C.1 regressions (AUD-105..108, SEAM-032..035): Bayesian isolation, P
     fs.rmSync(wsDir, { recursive: true, force: true });
     fs.rmSync(isoDir, { recursive: true, force: true });
   }
+});
+
+test('60. Gemini 4 Benchmark 3D Recalibration (Direct vs Orchestrator, Density, Dead-Zone Guards)', async () => {
+  const { GEMINI4_PRICING_META, normalizeModelProfile, resolveOptimalModelTargetRu, resolveOptimalModelTargetEn } =
+    await import('../core/model-profile.mjs');
+
+  // 0) Pricing & benchmark index metadata
+  assert.equal(GEMINI4_PRICING_META.neon.indexHigh, 60);
+  assert.equal(GEMINI4_PRICING_META.neon.cai, 58.6);
+  assert.equal(GEMINI4_PRICING_META.carbon.cai, 55);
+  assert.equal(GEMINI4_PRICING_META.hydrogen.cai, 52);
+
+  const neonHigh = normalizeModelProfile('Gemini 4 Neon (High)');
+  const neonXHigh = normalizeModelProfile('Gemini 4 Neon (XHigh)');
+  const neonLow = normalizeModelProfile('Gemini 4 Neon (Low)');
+  const carbonHigh = normalizeModelProfile('Gemini 4 Carbon (High)');
+  const carbonMed = normalizeModelProfile('Gemini 4 Carbon (Medium)');
+  const orchCarbonMed = normalizeModelProfile('Оркестратор Gemini 4 Carbon Средний');
+  const hydMed = normalizeModelProfile('Gemini 4 Hydrogen (Medium)');
+
+  // 1) Dense/critical 1-3F (>=450L or fragilityDepthBoost > 0 or Critical-Blast) -> Direct Neon High, NO orchTip, NO Carbon
+  const denseMatrix = computeTask3DMatrix({
+    promptText: 'Добавь поддержку новых правил в core/hook-runner.mjs и core/model-profile.mjs',
+    scope: {
+      matchedFiles: [
+        { file: 'core/hook-runner.mjs', lines: 620, symbols: ['handlePreInvocation'], dependentsCount: 1 },
+        { file: 'core/model-profile.mjs', lines: 510, symbols: ['evaluateSelectorMatchForTask'], dependentsCount: 1 },
+      ],
+      totalLines: 1130,
+      maxFileLines: 620,
+      totalReverseDependents: 2,
+      signals: { isReadOnlyQuestion: false, hasMutationVerb: true, isExtendExisting: true },
+    },
+    subsystemHits: 1,
+    signals: { isReadOnlyQuestion: false, hasMutationVerb: true, isExtendExisting: true },
+  });
+  assert.equal(denseMatrix.isDenseTarget, true);
+  assert.equal(denseMatrix.preferDirectExecution, true);
+  assert.equal(denseMatrix.executionMode, 'direct');
+
+  for (const sub of ['pro', 'ultra']) {
+    assert.equal(resolveOptimalModelTargetRu({ grade: denseMatrix.grade, matrix2D: denseMatrix, subscriptionTier: sub }), 'Neon · Высокий');
+    assert.equal(resolveOptimalModelTargetEn({ grade: denseMatrix.grade, matrix2D: denseMatrix, subscriptionTier: sub }), 'Neon · High');
+    for (const prof of [neonHigh, neonXHigh, carbonHigh]) {
+      const ev = evaluateSelectorMatchForTask({
+        modelProfile: prof,
+        grade: denseMatrix.grade,
+        matrix2D: denseMatrix,
+        state: { strategy: 'auto_balance', subscriptionTier: sub },
+      });
+      assert.equal(ev.match, 'optimal');
+      assert.equal(ev.tipRu, '', `Dense 1-3F must not emit orchTip for ${prof.label} on ${sub}`);
+      assert.doesNotMatch(ev.recommendedRu, /\bCarbon\b/i);
+    }
+  }
+
+  // Routine typo on a >=450L file MUST stay Hydrogen (isDenseTarget=true, preferDirectExecution=false)
+  const typoLargeFile = computeTask3DMatrix({
+    promptText: 'Поправь опечатку в комментарии core/hook-runner.mjs',
+    scope: {
+      matchedFiles: [{ file: 'core/hook-runner.mjs', lines: 1200, symbols: [], dependentsCount: 8 }],
+      totalLines: 1200,
+      maxFileLines: 1200,
+      totalReverseDependents: 8,
+      signals: { isReadOnlyQuestion: false, hasMutationVerb: true },
+    },
+    isEditor: true,
+    subsystemHits: 0,
+    signals: { isReadOnlyQuestion: false, hasMutationVerb: true },
+  });
+  assert.equal(typoLargeFile.isDenseTarget, true);
+  assert.equal(typoLargeFile.preferDirectExecution, false);
+  assert.equal(typoLargeFile.executionMode, 'hydrogen');
+  assert.equal(typoLargeFile.grade, 'S');
+
+  // 2) Ordinary 4+F Integrated x Clear (<450L, non-fragile, non-critical) -> Orchestrator (Neon · Высокий), NO Carbon
+  const wideClearMatrix = computeTask3DMatrix({
+    promptText: 'Подключи новый флаг логирования в modA.mjs, modB.mjs, modC.mjs и modD.mjs',
+    scope: {
+      matchedFiles: [
+        { file: 'src/modA.mjs', lines: 180, symbols: ['a'], dependentsCount: 0 },
+        { file: 'src/modB.mjs', lines: 210, symbols: ['b'], dependentsCount: 0 },
+        { file: 'src/modC.mjs', lines: 160, symbols: ['c'], dependentsCount: 0 },
+        { file: 'src/modD.mjs', lines: 190, symbols: ['d'], dependentsCount: 0 },
+      ],
+      totalLines: 740,
+      maxFileLines: 210,
+      totalReverseDependents: 0,
+      signals: { isReadOnlyQuestion: false, hasMutationVerb: true, isExtendExisting: true },
+    },
+    subsystemHits: 1,
+    signals: { isReadOnlyQuestion: false, hasMutationVerb: true, isExtendExisting: true },
+  });
+  assert.equal(wideClearMatrix.breadth, 'wide');
+  assert.equal(wideClearMatrix.depth, 'integrated');
+  assert.equal(wideClearMatrix.isDenseTarget, false);
+  assert.equal(wideClearMatrix.preferDirectExecution, false);
+  assert.equal(wideClearMatrix.executionMode, 'orchestrator');
+  assert.equal(
+    resolveOptimalModelTargetRu({ grade: wideClearMatrix.grade, matrix2D: wideClearMatrix, subscriptionTier: 'ultra' }),
+    'Orchestrator (Neon · Высокий)'
+  );
+  const wideCarbonSaveTip = evaluateSelectorMatchForTask({
+    modelProfile: carbonHigh,
+    grade: wideClearMatrix.grade,
+    matrix2D: wideClearMatrix,
+    state: { strategy: 'auto_balance', subscriptionTier: 'ultra' },
+  });
+  assert.equal(wideCarbonSaveTip.match, 'optimal');
+  assert.match(wideCarbonSaveTip.tipRu, /Orchestrator \(Neon · Высокий\)/);
+
+  // 3) Orchestrator (Carbon · Средний) on dense file -> precision tip advising Direct Neon High (or Carbon High on XL)
+  const orchCarbonDense = evaluateSelectorMatchForTask({
+    modelProfile: orchCarbonMed,
+    grade: 'L',
+    matrix2D: denseMatrix,
+    state: { strategy: 'auto_balance', subscriptionTier: 'ultra' },
+  });
+  assert.match(orchCarbonDense.tipRu, /precision/i);
+  assert.match(orchCarbonDense.tipRu, /прямой Neon · Высокий/);
+  assert.match(orchCarbonDense.tipRu, /Hydrogen/);
+
+  const orchCarbonXlCrit = evaluateSelectorMatchForTask({
+    modelProfile: orchCarbonMed,
+    grade: 'XL',
+    isDeepAuditOrArch: true,
+    matrix2D: { breadth: 'wide', depth: 'deep_arch', riskMode: 'critical_blast', isHighBlast: true, preferDirectExecution: true },
+    state: { strategy: 'auto_balance', subscriptionTier: 'ultra' },
+  });
+  assert.equal(orchCarbonXlCrit.match, 'underprovisioned');
+  assert.match(orchCarbonXlCrit.tipRu, /precision/i);
+  assert.match(orchCarbonXlCrit.tipRu, /Carbon · Высокий/);
+
+  // 4) Dead-zone guards: Neon · Низкий (M+) and Carbon · Средний (L/XL)
+  const neonLowRoutine = evaluateSelectorMatchForTask({
+    modelProfile: neonLow,
+    grade: 'M',
+    matrix2D: { breadth: 'narrow', depth: 'routine', riskMode: 'clear' },
+    state: { strategy: 'auto_balance', subscriptionTier: 'ultra' },
+  });
+  assert.equal(neonLowRoutine.match, 'underprovisioned');
+  assert.equal(neonLowRoutine.recommendedRu, 'Hydrogen · Высокий');
+  assert.match(neonLowRoutine.tipRu, /мёртвая зона/i);
+  assert.match(neonLowRoutine.tipRu, /Hydrogen · Высокий/);
+
+  const neonLowL = evaluateSelectorMatchForTask({
+    modelProfile: neonLow,
+    grade: 'L',
+    matrix2D: denseMatrix,
+    state: { strategy: 'auto_balance', subscriptionTier: 'pro' },
+  });
+  assert.equal(neonLowL.match, 'underprovisioned');
+  assert.match(neonLowL.tipRu, /Neon · Средний\/Высокий/);
+
+  const carbonMedL = evaluateSelectorMatchForTask({
+    modelProfile: carbonMed,
+    grade: 'L',
+    matrix2D: { breadth: 'moderate', depth: 'integrated', riskMode: 'clear' },
+    state: { strategy: 'auto_balance', subscriptionTier: 'ultra' },
+  });
+  assert.match(carbonMedL.tipRu, /65\.2%/);
+  assert.match(carbonMedL.tipRu, /Neon · Высокий/);
+  assert.match(carbonMedL.tipRu, /Carbon · Высокий/);
+
+  // 5) Wide x Routine -> Hydrogen · Высокий (NO Hydrogen · XHigh)
+  const wideRoutineTarget = resolveOptimalModelTargetRu({
+    grade: 'L',
+    matrix2D: { breadth: 'wide', depth: 'routine', riskMode: 'clear' },
+    subscriptionTier: 'ultra',
+  });
+  assert.equal(wideRoutineTarget, 'Hydrogen · Высокий или Orchestrator (Neon · Средний/Высокий)');
+  assert.doesNotMatch(wideRoutineTarget, /Hydrogen · XHigh|Высокий\/XHigh/);
+  const wideRoutineOver = evaluateSelectorMatchForTask({
+    modelProfile: neonHigh,
+    grade: 'L',
+    matrix2D: { breadth: 'wide', depth: 'routine', riskMode: 'clear' },
+    state: { strategy: 'auto_balance', subscriptionTier: 'ultra' },
+  });
+  assert.equal(wideRoutineOver.match, 'overprovisioned');
+  assert.equal(wideRoutineOver.recommendedRu, 'Hydrogen · Высокий');
+
+  // 6) Wide x Deep x Critical-Blast (Ultra vs Pro): Ultra Direct Neon XHigh / Carbon High with NO orchTip
+  const wideDeepCrit = { breadth: 'wide', depth: 'deep_arch', riskMode: 'critical_blast', isHighBlast: true, preferDirectExecution: true };
+  assert.equal(
+    resolveOptimalModelTargetRu({ grade: 'XL', isDeepAuditOrArch: true, matrix2D: wideDeepCrit, subscriptionTier: 'ultra' }),
+    'Neon · XHigh или Carbon · Высокий'
+  );
+  assert.equal(
+    resolveOptimalModelTargetRu({ grade: 'XL', isDeepAuditOrArch: true, matrix2D: wideDeepCrit, subscriptionTier: 'pro' }),
+    'Neon · Высокий/XHigh или Orchestrator (Neon · XHigh)'
+  );
+  for (const prof of [neonHigh, neonXHigh, carbonHigh]) {
+    const ev = evaluateSelectorMatchForTask({
+      modelProfile: prof,
+      grade: 'XL',
+      isDeepAuditOrArch: true,
+      matrix2D: wideDeepCrit,
+      state: { strategy: 'auto_balance', subscriptionTier: 'ultra' },
+    });
+    assert.equal(ev.match, 'optimal');
+    assert.equal(ev.tipRu, '', `Wide x Deep x Critical-Blast must not emit orchTip for ${prof.label} on Ultra`);
+  }
+  const wideDeepCritHyd = evaluateSelectorMatchForTask({
+    modelProfile: hydMed,
+    grade: 'XL',
+    isDeepAuditOrArch: true,
+    matrix2D: wideDeepCrit,
+    state: { strategy: 'auto_balance', subscriptionTier: 'ultra' },
+  });
+  assert.equal(wideDeepCritHyd.match, 'underprovisioned');
 });
 

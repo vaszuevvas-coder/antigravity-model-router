@@ -283,16 +283,32 @@ test('AUD-065: wide + integrated + critical_blast (grade L) aligns resolveOptima
     displayRu: 'Hydrogen · Высокий',
     displayEn: 'Hydrogen · High',
   };
+  const neonHigh = {
+    tier: 'neon',
+    isNeon: true,
+    thinkingLevel: 'high',
+    displayRu: 'Neon · Высокий',
+    displayEn: 'Neon · High',
+  };
   const matrix = { breadth: 'wide', depth: 'integrated', riskMode: 'critical_blast', isHighBlast: true };
-  const res = evaluateSelectorMatchForTask({
+  const resHyd = evaluateSelectorMatchForTask({
     modelProfile: hydroHigh,
     grade: 'L',
     matrix2D: matrix,
     state: { strategy: 'balanced', subscriptionTier: 'pro' },
   });
-  assert.equal(res.match, 'optimal');
-  assert.match(res.recommendedRu, /^Orchestrator \(Neon · Высокий\/XHigh\) или Neon · Высокий\/XHigh/);
-  assert.match(res.recommendedEn, /^Orchestrator \(Neon · High\/XHigh\) or Neon · High\/XHigh/);
+  assert.equal(resHyd.match, 'underprovisioned');
+  assert.equal(resHyd.recommendedRu, 'Neon · Высокий/XHigh или Orchestrator (Neon · XHigh)');
+  assert.equal(resHyd.recommendedEn, 'Neon · High/XHigh or Orchestrator (Neon · XHigh)');
+
+  const resNeon = evaluateSelectorMatchForTask({
+    modelProfile: neonHigh,
+    grade: 'L',
+    matrix2D: matrix,
+    state: { strategy: 'balanced', subscriptionTier: 'pro' },
+  });
+  assert.equal(resNeon.match, 'optimal');
+  assert.equal(resNeon.tipRu, '');
 });
 
 test('AUD-044: compileUserIntentToTechSpec avoids splitting path/multi-dot filenames into duplicate rootRefs', () => {
