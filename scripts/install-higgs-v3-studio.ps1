@@ -22,6 +22,10 @@ param(
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
+if (-not $PSBoundParameters.ContainsKey('ApiUrl')) {
+  $ApiUrl = "http://127.0.0.1:$Port"
+}
+
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ServerScript = Join-Path $ScriptDir 'higgs-studio-server.py'
 $VenvDir = Join-Path $InstallDir '.venv'
@@ -32,10 +36,11 @@ $ManifestUrl = 'https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/main
 
 function Show-GpuProfile {
   try {
-    $gpu = & nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>$null
-    if ($gpu) {
-      Write-Host "[GPU] Обнаружена карта: $gpu" -ForegroundColor Cyan
-      if ($gpu -match '(\d+)\s*MiB') {
+    $gpuLines = @(& nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>$null | Where-Object { $_ -and "$_".Trim() })
+    if ($gpuLines.Count -gt 0) {
+      $primaryGpu = "$($gpuLines[0])".Trim()
+      Write-Host "[GPU] Обнаружена карта: $primaryGpu" -ForegroundColor Cyan
+      if ($primaryGpu -match '(\d+)\s*MiB') {
         $vramMb = [int]$Matches[1]
         if ($vramMb -ge 15000) {
           Write-Host "[GPU] 16 ГБ VRAM: оптимально ставить GGUF Q8_0 (~12 ГБ) или Q6_K (~10 ГБ)." -ForegroundColor Green
@@ -57,7 +62,7 @@ function Test-HiggsStudioApi {
   try {
     $res = Invoke-RestMethod -Uri "$cleanUrl/health" -TimeoutSec 3
     Write-Host "[API] Локальный сервер Higgs Audio v3 Studio отвечает на $cleanUrl/health" -ForegroundColor Green
-    $res | ConvertTo-Json -Compress
+    Write-Host ($res | ConvertTo-Json -Compress)
     return $true
   } catch {
     Write-Host "[API] Локальный сервер на $cleanUrl/health пока не запущен." -ForegroundColor Yellow
@@ -102,7 +107,8 @@ function Invoke-ResumableDownload {
 
 if ($StopServer) {
   if (Test-Path $PidFile) {
-    $savedPid = (Get-Content $PidFile -ErrorAction SilentlyContinue | Select-Object -First 1).Trim()
+    $rawPid = Get-Content $PidFile -ErrorAction SilentlyContinue | Select-Object -First 1
+    $savedPid = if ($null -ne $rawPid) { "$rawPid".Trim() } else { '' }
     if ($savedPid -match '^\d+$') {
       Stop-Process -Id ([int]$savedPid) -Force -ErrorAction SilentlyContinue
       Write-Host "[Server] Остановлен процесс PID=$savedPid" -ForegroundColor Yellow
@@ -205,8 +211,9 @@ if ($SetupServer -or $StartServer) {
 }
 
 if ($StartServer) {
-  if (Test-HiggsStudioApi -BaseUrl $ApiUrl) {
-    Write-Host "[Server] Сервер уже запущен и отвечает на $ApiUrl" -ForegroundColor Green
+  $startApiUrl = "http://127.0.0.1:$Port"
+  if (Test-HiggsStudioApi -BaseUrl $startApiUrl) {
+    Write-Host "[Server] Сервер уже запущен и отвечает на $startApiUrl" -ForegroundColor Green
     exit 0
   }
 
@@ -248,6 +255,10 @@ if ($StartServer) {
     } catch {}
   }
   if (-not $ready) {
+    if ($proc -and -not $proc.HasExited) {
+      Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+    }
+    Remove-Item $PidFile -Force -ErrorAction SilentlyContinue
     $errTail = (Get-Content $LogErr -ErrorAction SilentlyContinue | Select-Object -Last 30) -join "`n"
     throw "Таймаут ожидания загрузки модели в VRAM:`n$errTail"
   }

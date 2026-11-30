@@ -16,18 +16,40 @@ function escapeHtml(s = '') {
     .replace(/"/g, '&quot;');
 }
 
-function highlightTsLine(raw = '') {
-  const esc = escapeHtml(raw);
-  return esc
-    .replace(/('[^']*'|"[^"]*")/g, '<span class="tok-str">$1</span>')
-    .replace(/\b(import|from|export|type|const|let|function|async|await|return|if|else|interface)\b/g, '<span class="tok-kw">$1</span>')
-    .replace(/(\/\/.*)$/g, '<span class="tok-com">$1</span>');
+function safeInlineJson(value) {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+export function highlightTsLine(raw = '') {
+  const src = String(raw || '');
+  const tokenRe = /(\/\/.*$|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|\b(?:import|from|export|type|const|let|function|async|await|return|if|else|interface)\b)/g;
+  let out = '';
+  let lastIdx = 0;
+  for (const m of src.matchAll(tokenRe)) {
+    const idx = m.index ?? 0;
+    if (idx > lastIdx) {
+      out += escapeHtml(src.slice(lastIdx, idx));
+    }
+    const tok = m[0];
+    const cls = tok.startsWith('//')
+      ? 'tok-com'
+      : (tok.startsWith("'") || tok.startsWith('"') ? 'tok-str' : 'tok-kw');
+    out += `<span class="${cls}">${escapeHtml(tok)}</span>`;
+    lastIdx = idx + tok.length;
+  }
+  if (lastIdx < src.length) {
+    out += escapeHtml(src.slice(lastIdx));
+  }
+  return out;
 }
 
 export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
   const totalSec = timeline.totalDurationSec;
-  const chaptersJson = JSON.stringify(timeline.chapters);
-  const scenesJson = JSON.stringify(
+  const chaptersJson = safeInlineJson(timeline.chapters);
+  const scenesJson = safeInlineJson(
     timeline.scenes.map((s) => ({
       id: s.id,
       chapterIndex: s.chapterIndex,
@@ -49,10 +71,10 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
       spotlights: s.spotlights || [],
     }))
   );
-  const rectsJson = JSON.stringify(manifest?.rects || {});
-  const statesJson = JSON.stringify(manifest?.states || {});
-  const clipsJson = JSON.stringify(manifest?.clips || {});
-  const subtitlesJson = JSON.stringify(
+  const rectsJson = safeInlineJson(manifest?.rects || {});
+  const statesJson = safeInlineJson(manifest?.states || {});
+  const clipsJson = safeInlineJson(manifest?.clips || {});
+  const subtitlesJson = safeInlineJson(
     (Array.isArray(subtitles) ? subtitles : []).map((c) => ({
       startMs: c.startMs,
       endMs: c.endMs,
@@ -60,7 +82,7 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
       words: Array.isArray(c.words) ? c.words.map((w) => ({ t: w.text, s: w.startMs, e: w.endMs })) : [],
     }))
   );
-  const metaJson = JSON.stringify({
+  const metaJson = safeInlineJson({
     width: SHOWCASE_META.width,
     height: SHOWCASE_META.height,
     heroCockpitBox: SHOWCASE_META.heroCockpitStageRect,
@@ -1174,7 +1196,7 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
             cinemaSubBar.innerHTML = words
               .map((w, idx) => {
                 const cls = idx === activeIdx ? 'cinema-sub-word active' : (idx < activeIdx ? 'cinema-sub-word spoken' : 'cinema-sub-word');
-                return '<span class="' + cls + '">' + String(w.t || '').replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</span>';
+                return '<span class="' + cls + '">' + String(w.t || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;') + '</span>';
               })
               .join(' ');
           } else {

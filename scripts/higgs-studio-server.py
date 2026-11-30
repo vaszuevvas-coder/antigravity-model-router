@@ -204,12 +204,11 @@ class HiggsEngineRuntime:
         ref_audio_path: Optional[str] = None,
         ref_text: Optional[str] = None,
     ) -> bytes:
-        if not self.lib or not self.handle or not self.loaded:
-            raise RuntimeError("Higgs model is not loaded")
-
         opts_json = json.dumps(options, ensure_ascii=False).encode("utf-8")
         result = AudioResultRaw()
         with self.lock:
+            if not self.lib or not self.handle or not self.loaded:
+                raise RuntimeError("Higgs model is not loaded")
             if ref_audio_path:
                 status = self.lib.audiocpp_generate_voice_clone(
                     self.handle,

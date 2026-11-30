@@ -41,31 +41,38 @@ import {
 
 const SAMPLE_RATE = 48000;
 
-function decodeMonoWavSamples(wavBuf) {
+export function decodeMonoWavSamples(wavBuf) {
+  if (!Buffer.isBuffer(wavBuf) || wavBuf.length < 44) {
+    return new Float32Array(0);
+  }
   let pos = 12;
   let dataOffset = 44;
-  let dataLength = wavBuf.length - 44;
+  let dataLength = Math.max(0, wavBuf.length - 44);
   while (pos + 8 <= wavBuf.length) {
     const id = wavBuf.toString('ascii', pos, pos + 4);
     const sz = wavBuf.readUInt32LE(pos + 4);
     if (id === 'data') {
       dataOffset = pos + 8;
-      dataLength = Math.min(sz, wavBuf.length - dataOffset);
+      dataLength = Math.max(0, Math.min(sz, wavBuf.length - dataOffset));
       break;
     }
     pos += 8 + sz + (sz % 2);
   }
-  const count = Math.floor(dataLength / 2);
+  const safeBytes = Math.max(0, Math.min(dataLength, wavBuf.length - dataOffset));
+  const count = Math.floor(safeBytes / 2);
   const arr = new Float32Array(count);
   for (let i = 0; i < count; i++) arr[i] = wavBuf.readInt16LE(dataOffset + i * 2) / 32768;
   return arr;
 }
 
-function decodeStereoWavSamples(wavBuf) {
+export function decodeStereoWavSamples(wavBuf) {
+  if (!Buffer.isBuffer(wavBuf) || wavBuf.length < 44) {
+    return { left: new Float32Array(0), right: new Float32Array(0) };
+  }
   let pos = 12;
   let channels = 2;
   let dataOffset = 44;
-  let dataLength = wavBuf.length - 44;
+  let dataLength = Math.max(0, wavBuf.length - 44);
   while (pos + 8 <= wavBuf.length) {
     const id = wavBuf.toString('ascii', pos, pos + 4);
     const sz = wavBuf.readUInt32LE(pos + 4);
@@ -73,12 +80,13 @@ function decodeStereoWavSamples(wavBuf) {
       channels = wavBuf.readUInt16LE(pos + 10) || 2;
     } else if (id === 'data') {
       dataOffset = pos + 8;
-      dataLength = Math.min(sz, wavBuf.length - dataOffset);
+      dataLength = Math.max(0, Math.min(sz, wavBuf.length - dataOffset));
       break;
     }
     pos += 8 + sz + (sz % 2);
   }
-  const frameCount = Math.floor(dataLength / (2 * channels));
+  const safeBytes = Math.max(0, Math.min(dataLength, wavBuf.length - dataOffset));
+  const frameCount = Math.floor(safeBytes / (2 * channels));
   const left = new Float32Array(frameCount);
   const right = new Float32Array(frameCount);
   for (let i = 0; i < frameCount; i++) {
@@ -178,18 +186,31 @@ export async function synthesizeAllShowcaseVoices(cacheDir, rawOpts = {}) {
   const voiceId = 'ru-ru-concierge-1';
 
   if (apiKey) {
+    const absCacheDir = path.resolve(cacheDir);
+    for (const sc of scenes) {
+      const scId = String(sc?.id || '').trim();
+      if (!scId || scId === '.' || scId === '..' || /[<>:"/\\|?*\0]/.test(scId)) {
+        throw new Error(`Invalid showcase scene id: "${sc?.id}"`);
+      }
+      const probePath = path.resolve(absCacheDir, `${scId}.wav`);
+      const relProbe = path.relative(absCacheDir, probePath);
+      if (!relProbe || relProbe.startsWith('..') || path.isAbsolute(relProbe) || relProbe.includes(path.sep)) {
+        throw new Error(`Showcase scene id escapes cacheDir: "${scId}"`);
+      }
+    }
     try {
       const results = [];
       let uncachedCalls = 0;
       for (let i = 0; i < scenes.length; i++) {
         const sc = scenes[i];
+        const scId = String(sc.id).trim();
         const hash = crypto
           .createHash('sha1')
           .update(`v1|${voiceId}|${style}|${sc.ttsText}`)
           .digest('hex')
           .slice(0, 10);
-        const wavPath = path.join(cacheDir, `${sc.id}-${hash}.wav`);
-        const metaPath = path.join(cacheDir, `${sc.id}-${hash}.json`);
+        const wavPath = path.resolve(absCacheDir, `${scId}-${hash}.wav`);
+        const metaPath = path.resolve(absCacheDir, `${scId}-${hash}.json`);
 
         if (!forceRefresh && fs.existsSync(wavPath) && fs.existsSync(metaPath)) {
           try {
@@ -308,10 +329,27 @@ export function buildShowcaseTimeline(voiceSegments, scenesSpec = SCENES_SPEC) {
   let cursorSec = 0.0;
   const scenes = [];
   const activeSpecs = Array.isArray(scenesSpec) && scenesSpec.length > 0 ? scenesSpec : SCENES_SPEC;
+  const segList = Array.isArray(voiceSegments) ? voiceSegments : [];
+  const segById = new Map();
+  for (const seg of segList) {
+    if (seg && typeof seg === 'object' && seg.id) {
+      segById.set(String(seg.id).trim(), seg);
+    }
+  }
 
   for (let i = 0; i < activeSpecs.length; i++) {
     const spec = activeSpecs[i];
-    const tts = voiceSegments[i];
+    const specId = String(spec?.id || '').trim();
+    let tts = specId && segById.has(specId) ? segById.get(specId) : null;
+    if (!tts) {
+      const candidate = segList[i];
+      if (candidate && (!candidate.id || !specId || String(candidate.id).trim() === specId)) {
+        tts = candidate;
+      }
+    }
+    if (!tts || typeof tts.audioPath !== 'string' || !tts.audioPath.trim()) {
+      throw new Error(`buildShowcaseTimeline: missing TTS segment or audioPath for scene "${specId || i}"`);
+    }
     const prevSpec = i > 0 ? activeSpecs[i - 1] : null;
     const isNewChapter = !prevSpec || prevSpec.chapterIndex !== spec.chapterIndex;
 
@@ -320,10 +358,23 @@ export function buildShowcaseTimeline(voiceSegments, scenesSpec = SCENES_SPEC) {
     const rawStartMs = hasPcm ? tts.speechStartMs : (words[0]?.offsetMs ?? 0);
     const rawEndMs = hasPcm
       ? tts.speechEndMs
-      : (words.length > 0 ? words[words.length - 1].offsetMs + words[words.length - 1].durationMs : Math.round((tts?.durationSec || 15) * 1000));
+      : (words.length > 0 ? words[words.length - 1].offsetMs + (words[words.length - 1].durationMs || 180) : Math.round((tts?.durationSec || 15) * 1000));
 
-    const trimStartSec = Math.max(0, (rawStartMs - 40) / 1000);
-    const trimEndSec = Math.min(tts?.durationSec || (rawEndMs / 1000), (rawEndMs + 130) / 1000);
+    const maxDurSec = Number.isFinite(tts.durationSec) && tts.durationSec > 0
+      ? tts.durationSec
+      : Math.max(0.2, rawEndMs / 1000);
+    let trimStartSec = Math.max(0, (rawStartMs - 40) / 1000);
+    let trimEndSec = Math.min(maxDurSec, (rawEndMs + 130) / 1000);
+    const minTrimGap = Math.min(0.1, maxDurSec * 0.5);
+    if (trimStartSec > maxDurSec - minTrimGap) {
+      trimStartSec = Math.max(0, maxDurSec - minTrimGap);
+    }
+    if (trimEndSec < trimStartSec + minTrimGap) {
+      trimEndSec = Math.min(maxDurSec, trimStartSec + minTrimGap);
+      if (trimEndSec <= trimStartSec) {
+        trimEndSec = trimStartSec + 0.05;
+      }
+    }
     const speechDurSec = Math.max(2.0, trimEndSec - trimStartSec);
 
     const lead = isNewChapter ? 0.24 : (spec.leadSec ?? 0.08);
@@ -407,6 +458,7 @@ export function buildCompactSubtitles(alignedScenes) {
 
     const totalDisp = Math.max(1, displayTokens.length);
     let tokCursor = 0;
+    let prevGroupStartMs = -1;
     for (let gi = 0; gi < groups.length; gi++) {
       const grpWords = groups[gi];
       const frac0 = tokCursor / totalDisp;
@@ -415,16 +467,37 @@ export function buildCompactSubtitles(alignedScenes) {
 
       let gStartMs;
       let gEndMs;
-      if (rawWords) {
+      if (rawWords && rawWords.length >= groups.length) {
         const i0 = Math.min(rawWords.length - 1, Math.floor(frac0 * rawWords.length));
         const i1 = Math.max(i0, Math.min(rawWords.length - 1, Math.ceil(frac1 * rawWords.length) - 1));
         gStartMs = voiceStartMs + rawWords[i0].offsetMs;
-        gEndMs = voiceStartMs + rawWords[i1].offsetMs + Math.max(160, rawWords[i1].durationMs);
+        gEndMs = voiceStartMs + rawWords[i1].offsetMs + Math.max(160, rawWords[i1].durationMs || 180);
+      } else if (rawWords && rawWords.length > 0) {
+        const asrStartMs = voiceStartMs + rawWords[0].offsetMs;
+        const lastAsr = rawWords[rawWords.length - 1];
+        const asrEndMs = Math.max(
+          voiceStartMs + voiceSpanMs,
+          voiceStartMs + lastAsr.offsetMs + Math.max(160, lastAsr.durationMs || 180)
+        );
+        const spanMs = Math.max(groups.length * 240, asrEndMs - asrStartMs);
+        gStartMs = asrStartMs + Math.round(frac0 * spanMs);
+        gEndMs = asrStartMs + Math.round(frac1 * spanMs);
       } else {
         gStartMs = voiceStartMs + Math.round(frac0 * voiceSpanMs);
         gEndMs = voiceStartMs + Math.round(frac1 * voiceSpanMs);
       }
+      if (prevGroupStartMs >= 0 && gStartMs <= prevGroupStartMs) {
+        gStartMs = prevGroupStartMs + 160;
+      }
       if (gEndMs <= gStartMs + 220) gEndMs = gStartMs + 280;
+      prevGroupStartMs = gStartMs;
+
+      let cueStartMs = Math.max(0, gStartMs - 40);
+      if (cues.length > 0 && cueStartMs <= cues[cues.length - 1].startMs) {
+        cueStartMs = cues[cues.length - 1].startMs + 140;
+        gStartMs = Math.max(gStartMs, cueStartMs);
+        if (gEndMs <= gStartMs + 220) gEndMs = gStartMs + 280;
+      }
 
       const wordItems = grpWords.map((w, wi) => {
         const ws = gStartMs + Math.round((wi / grpWords.length) * (gEndMs - gStartMs));
@@ -434,8 +507,8 @@ export function buildCompactSubtitles(alignedScenes) {
 
       cues.push({
         sceneId: sc.id,
-        startMs: Math.max(0, gStartMs - 40),
-        endMs: gEndMs + 110,
+        startMs: cueStartMs,
+        endMs: Math.max(cueStartMs + 160, gEndMs + 110),
         text: grpWords.join(' '),
         words: wordItems,
       });
@@ -627,10 +700,12 @@ export function buildShowcaseMasterAudio({ timeline, sfxCues, sfxCacheDir = '', 
 
   for (const sc of timeline.scenes) {
     const cleanWav = path.join(tmpDir, `${sc.id}-48k.wav`);
-    const trimDur = Math.max(0.4, sc.trimEndSec - sc.trimStartSec);
+    const safeTrimStart = Math.max(0, Number(sc.trimStartSec) || 0);
+    const safeTrimEnd = Math.max(safeTrimStart + 0.05, Number(sc.trimEndSec) || (safeTrimStart + 0.05));
+    const trimDur = Math.max(0.4, safeTrimEnd - safeTrimStart);
     const fadeOutSt = Math.max(0.05, trimDur - 0.035);
     const filters = [
-      `atrim=start=${sc.trimStartSec.toFixed(3)}:end=${sc.trimEndSec.toFixed(3)}`,
+      `atrim=start=${safeTrimStart.toFixed(3)}:end=${safeTrimEnd.toFixed(3)}`,
       'asetpts=PTS-STARTPTS',
       'afade=t=in:st=0:d=0.015',
       `afade=t=out:st=${fadeOutSt.toFixed(3)}:d=0.035`,

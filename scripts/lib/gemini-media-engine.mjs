@@ -167,6 +167,31 @@ export function extractTextFromInteractionResponse(respJson) {
   return typeof respJson?.output_text === 'string' ? respJson.output_text : '';
 }
 
+function writeFileAtomic(filePath, data, encoding) {
+  const absPath = path.resolve(filePath);
+  fs.mkdirSync(path.dirname(absPath), { recursive: true });
+  const tmpPath = `${absPath}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+  try {
+    if (encoding) {
+      fs.writeFileSync(tmpPath, data, encoding);
+    } else {
+      fs.writeFileSync(tmpPath, data);
+    }
+    fs.renameSync(tmpPath, absPath);
+  } catch (err) {
+    try { fs.unlinkSync(tmpPath); } catch {}
+    throw err;
+  }
+}
+
+function isValidCachedWavFile(wavPath) {
+  try {
+    return fs.existsSync(wavPath) && fs.statSync(wavPath).size > 44;
+  } catch {
+    return false;
+  }
+}
+
 function detectAudioMimeType(buf) {
   if (!Buffer.isBuffer(buf) || buf.length < 4) return 'audio/wav';
   if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WAVE') {
@@ -505,8 +530,7 @@ export async function synthesizeGemini38Segment({
     throw new Error(`Gemini TTS (${model}) returned no audio block`);
   }
   const wavBuf = Buffer.from(audio.data, 'base64');
-  fs.mkdirSync(path.dirname(path.resolve(outWavPath)), { recursive: true });
-  fs.writeFileSync(outWavPath, wavBuf);
+  writeFileAtomic(outWavPath, wavBuf);
 
   const rawBounds = detectPcmWavSpeechBoundsMs(wavBuf);
   let durationSec = rawBounds.durationMs > 0 ? rawBounds.durationMs / 1000 : 0;
@@ -727,6 +751,9 @@ function sanitizeSegmentsForEdgeFallback(segments) {
 
 export async function synthesizeStudioRussianVoiceover(segments, outDir, rawOpts = {}) {
   const options = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
+  if (typeof outDir !== 'string' || !outDir.trim()) {
+    throw new Error('synthesizeStudioRussianVoiceover requires a non-empty outDir');
+  }
   const fetchImpl = options.fetchImpl || fetch;
   const higgsCfg = resolveHiggsTtsConfig(options);
   if (higgsCfg.provider === 'edge') {
@@ -794,7 +821,7 @@ export async function synthesizeStudioRussianVoiceover(segments, outDir, rawOpts
     const wavPath = path.join(absOutDir, `${segId}-${cacheKey}.wav`);
     const metaPath = path.join(absOutDir, `${segId}-${cacheKey}.json`);
 
-    if (!options.refreshTts && fs.existsSync(wavPath) && fs.existsSync(metaPath)) {
+    if (!options.refreshTts && isValidCachedWavFile(wavPath) && fs.existsSync(metaPath)) {
       try {
         const cachedMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
         if (cachedMeta && Array.isArray(cachedMeta.words) && cachedMeta.durationSec > 0) {
@@ -853,7 +880,7 @@ export async function synthesizeStudioRussianVoiceover(segments, outDir, rawOpts
       words: tr.words,
       bytes: synth.bytes,
     };
-    fs.writeFileSync(metaPath, JSON.stringify(record, null, 2), 'utf8');
+    writeFileAtomic(metaPath, JSON.stringify(record, null, 2), 'utf8');
     results.push({ ...record, cached: false });
   }
 
@@ -905,7 +932,12 @@ export function alignMonologueWordsToSegments(transcribedWords = [], segmentText
   const allWords = Array.isArray(transcribedWords)
     ? transcribedWords
         .filter((w) => w && typeof w.text === 'string' && Number.isFinite(w.offsetMs))
-        .slice()
+        .map((w) => ({
+          ...w,
+          durationMs: Number.isFinite(Number(w.durationMs)) && Number(w.durationMs) > 0
+            ? Math.round(Number(w.durationMs))
+            : 180,
+        }))
         .sort((a, b) => a.offsetMs - b.offsetMs)
     : [];
   const segTokensList = segmentTexts.map((txt) => extractPlainSpokenTokens(txt));
@@ -1016,6 +1048,9 @@ export function alignMonologueWordsToSegments(transcribedWords = [], segmentText
  */
 export async function synthesizeSingleTakeRussianMonologue(segments, outDir, rawOpts = {}) {
   const options = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
+  if (typeof outDir !== 'string' || !outDir.trim()) {
+    throw new Error('synthesizeSingleTakeRussianMonologue requires a non-empty outDir');
+  }
   const fetchImpl = options.fetchImpl || fetch;
   const segList = (Array.isArray(segments) ? segments : []).filter((s) => s && typeof s === 'object' && s.id);
   const absOutDir = path.resolve(outDir);
@@ -1045,10 +1080,14 @@ export async function synthesizeSingleTakeRussianMonologue(segments, outDir, raw
         const wavPath = path.join(absOutDir, `monologue-higgs-${cacheKey}.wav`);
         const metaPath = path.join(absOutDir, `monologue-higgs-${cacheKey}.json`);
 
-        if (!options.refreshTts && fs.existsSync(wavPath) && fs.existsSync(metaPath)) {
+        if (!options.refreshTts && isValidCachedWavFile(wavPath) && fs.existsSync(metaPath)) {
           try {
             const cached = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-            if (Array.isArray(cached) && cached.length === segList.length) {
+            if (
+              Array.isArray(cached)
+              && cached.length === segList.length
+              && cached.every((c) => c && c.durationSec > 0 && Array.isArray(c.words))
+            ) {
               return cached.map((item) => ({ ...item, audioPath: wavPath, cached: true }));
             }
           } catch {}
@@ -1065,7 +1104,7 @@ export async function synthesizeSingleTakeRussianMonologue(segments, outDir, raw
         const monoWords = buildHiggsWeightedWordTimings(fullTranscript, synth.speechStartMs, synth.speechEndMs);
         const perSegment = alignMonologueWordsToSegments(
           monoWords,
-          segList.map((s) => s.ttsText || s.text || ''),
+          normalizedSegments,
           {
             durationMs: Math.round(synth.durationSec * 1000),
             speechStartMs: synth.speechStartMs,
@@ -1098,7 +1137,7 @@ export async function synthesizeSingleTakeRussianMonologue(segments, outDir, raw
           };
         });
 
-        fs.writeFileSync(metaPath, JSON.stringify(records, null, 2), 'utf8');
+        writeFileAtomic(metaPath, JSON.stringify(records, null, 2), 'utf8');
         return records.map((r) => ({ ...r, cached: false }));
       } catch (err) {
         if (higgsCfg.provider === 'higgs') throw err;
@@ -1142,10 +1181,14 @@ export async function synthesizeSingleTakeRussianMonologue(segments, outDir, raw
   const wavPath = path.join(absOutDir, `monologue-${cacheKey}.wav`);
   const metaPath = path.join(absOutDir, `monologue-${cacheKey}.json`);
 
-  if (!options.refreshTts && fs.existsSync(wavPath) && fs.existsSync(metaPath)) {
+  if (!options.refreshTts && isValidCachedWavFile(wavPath) && fs.existsSync(metaPath)) {
     try {
       const cached = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-      if (Array.isArray(cached) && cached.length === segList.length) {
+      if (
+        Array.isArray(cached)
+        && cached.length === segList.length
+        && cached.every((c) => c && c.durationSec > 0 && Array.isArray(c.words))
+      ) {
         return cached.map((item) => ({ ...item, audioPath: wavPath, cached: true }));
       }
     } catch {}
@@ -1180,7 +1223,7 @@ export async function synthesizeSingleTakeRussianMonologue(segments, outDir, raw
 
   const perSegment = alignMonologueWordsToSegments(
     tr.words,
-    segList.map((s) => s.ttsText || s.text || ''),
+    normalizedSegments,
     {
       durationMs: Math.round(synth.durationSec * 1000),
       speechStartMs: synth.speechStartMs,
@@ -1213,6 +1256,6 @@ export async function synthesizeSingleTakeRussianMonologue(segments, outDir, raw
     };
   });
 
-  fs.writeFileSync(metaPath, JSON.stringify(records, null, 2), 'utf8');
+  writeFileAtomic(metaPath, JSON.stringify(records, null, 2), 'utf8');
   return records.map((r) => ({ ...r, cached: false }));
 }

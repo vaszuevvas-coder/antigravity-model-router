@@ -389,24 +389,37 @@ export async function synthesizeHiggsV3Segment(rawOpts = {}) {
     throw new Error('Higgs TTS returned an empty audio payload');
   }
 
-  fs.mkdirSync(path.dirname(path.resolve(outWavPath)), { recursive: true });
+  const absOutWav = path.resolve(outWavPath);
+  fs.mkdirSync(path.dirname(absOutWav), { recursive: true });
   let wavBuf;
   if (isCanonicalPcm16Mono24kWav(rawBuf)) {
-    fs.writeFileSync(outWavPath, rawBuf);
+    const tmpWav = `${absOutWav}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}.wav`;
+    try {
+      fs.writeFileSync(tmpWav, rawBuf);
+      fs.renameSync(tmpWav, absOutWav);
+    } catch (err) {
+      try { fs.unlinkSync(tmpWav); } catch {}
+      throw err;
+    }
     wavBuf = rawBuf;
   } else {
-    const tmpAudio = `${outWavPath}.tmp-${crypto.randomBytes(4).toString('hex')}.bin`;
+    const tmpAudio = `${absOutWav}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}.bin`;
+    const tmpWav = `${absOutWav}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}.wav`;
     fs.writeFileSync(tmpAudio, rawBuf);
     try {
       execImpl('ffmpeg', [
         '-y', '-i', tmpAudio,
         '-ac', '1', '-ar', '24000', '-c:a', 'pcm_s16le',
-        outWavPath,
+        tmpWav,
       ], { stdio: 'ignore', windowsHide: true, timeout: ffmpegTimeoutMs });
+      fs.renameSync(tmpWav, absOutWav);
+    } catch (err) {
+      try { fs.unlinkSync(tmpWav); } catch {}
+      throw err;
     } finally {
       try { fs.unlinkSync(tmpAudio); } catch {}
     }
-    wavBuf = fs.readFileSync(outWavPath);
+    wavBuf = fs.readFileSync(absOutWav);
   }
 
   const rawBounds = detectHiggsWavSpeechBoundsMs(wavBuf);
@@ -439,6 +452,9 @@ export async function synthesizeHiggsV3Segment(rawOpts = {}) {
 
 export async function synthesizeHiggsRussianVoiceover(segments, outDir, rawOpts = {}) {
   const options = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
+  if (typeof outDir !== 'string' || !outDir.trim()) {
+    throw new Error('synthesizeHiggsRussianVoiceover requires a non-empty outDir');
+  }
   const cfg = resolveHiggsTtsConfig(options);
   const segList = Array.isArray(segments) ? segments : [];
   const absOutDir = path.resolve(outDir);
@@ -448,30 +464,42 @@ export async function synthesizeHiggsRussianVoiceover(segments, outDir, rawOpts 
   for (const seg of segList) {
     if (!seg || typeof seg !== 'object' || !seg.id) continue;
     const segId = String(seg.id).trim();
-    if (!segId || segId === '.' || segId === '..' || /[/\\:\0]/.test(segId)) {
+    if (!segId || segId === '.' || segId === '..' || /[<>:"/\\|?*\0]/.test(segId)) {
       throw new Error(`Invalid voiceover segment id: "${seg.id}"`);
     }
 
     const rawText = String(seg.ttsText || seg.text || '').trim();
     const style = String(seg.style || options.defaultStyle || '').trim();
     const transcript = prepareHiggsTranscript(rawText);
+    const samplingKey = `${cfg.maxTokens}|${cfg.temperature}|${cfg.topP}|${cfg.topK}|${cfg.seed ?? ''}`;
     const cacheKey = crypto
       .createHash('sha1')
-      .update(`higgs-v3|${cfg.model}|${cfg.voice}|${cfg.refAudioPath}|${cfg.refText}|${style}|${transcript}`)
+      .update(`higgs-v3|${cfg.model}|${cfg.voice}|${cfg.refAudioPath}|${cfg.refText}|${samplingKey}|${style}|${transcript}`)
       .digest('hex')
       .slice(0, 10);
 
-    const wavPath = path.join(absOutDir, `${segId}-${cacheKey}.wav`);
-    const metaPath = path.join(absOutDir, `${segId}-${cacheKey}.json`);
+    const wavPath = path.resolve(absOutDir, `${segId}-${cacheKey}.wav`);
+    const metaPath = path.resolve(absOutDir, `${segId}-${cacheKey}.json`);
+    const relWav = path.relative(absOutDir, wavPath);
+    if (!relWav || relWav.startsWith('..') || path.isAbsolute(relWav) || relWav.includes(path.sep)) {
+      throw new Error(`Segment path escapes outDir: "${segId}"`);
+    }
 
     if (!options.refreshTts && fs.existsSync(wavPath) && fs.existsSync(metaPath)) {
       try {
-        const cachedMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-        if (cachedMeta && Array.isArray(cachedMeta.words) && cachedMeta.durationSec > 0) {
-          results.push({ ...cachedMeta, audioPath: wavPath, cached: true });
-          continue;
+        const wavStat = fs.statSync(wavPath);
+        if (wavStat.size >= 44) {
+          const cachedMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+          if (cachedMeta && Array.isArray(cachedMeta.words) && cachedMeta.durationSec > 0) {
+            results.push({ ...cachedMeta, audioPath: wavPath, cached: true });
+            continue;
+          }
         }
       } catch {}
+    }
+
+    if (options.refreshTts && fs.existsSync(metaPath)) {
+      try { fs.unlinkSync(metaPath); } catch {}
     }
 
     const synth = await synthesizeHiggsV3Segment({
@@ -499,7 +527,14 @@ export async function synthesizeHiggsRussianVoiceover(segments, outDir, rawOpts 
       words,
       bytes: synth.bytes,
     };
-    fs.writeFileSync(metaPath, JSON.stringify(record, null, 2), 'utf8');
+    const tmpMeta = `${metaPath}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}.json`;
+    try {
+      fs.writeFileSync(tmpMeta, JSON.stringify(record, null, 2), 'utf8');
+      fs.renameSync(tmpMeta, metaPath);
+    } catch (err) {
+      try { fs.unlinkSync(tmpMeta); } catch {}
+      throw err;
+    }
     results.push({ ...record, cached: false });
     if (typeof options.onProgress === 'function') {
       options.onProgress({
