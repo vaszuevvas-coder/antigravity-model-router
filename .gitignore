@@ -12,3 +12,11 @@ backups/
 *.log
 .DS_Store
 Thumbs.db
+docs/media/the-tunnel-showcase-8m-ru.mp4
+docs/media/the-tunnel-showcase-pilot-40s-ru.mp4
+docs/media/the-tunnel-showcase-pilot-40s-voice.wav
+docs/media/the-tunnel-showcase-*.srt
+docs/media/cartoon-train-logo-10s.mp4
+docs/media/the-tunnel-shorts-ru-v4.11.3.mp4
+docs/media/train-logo-test/
+scripts/__pycache__/

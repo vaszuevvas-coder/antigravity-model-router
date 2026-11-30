@@ -191,6 +191,10 @@ test('AUD-417: readLiveGpuTelemetry respects TUNNEL_CACHE_DIR, TUNNEL_TEST_ISOLA
     const tel = readLiveGpuTelemetry();
     assert.equal(tel?.semanticSearches, 7);
 
+    // Null argument must safely fall back to default options without throwing
+    const telNull = readLiveGpuTelemetry(null);
+    assert.equal(telNull?.semanticSearches, 7);
+
     // Array JSON must be rejected
     fs.writeFileSync(path.join(tmp, 'gpu-telemetry.json'), JSON.stringify([1, 2, 3]), 'utf8');
     assert.equal(readLiveGpuTelemetry(), null);

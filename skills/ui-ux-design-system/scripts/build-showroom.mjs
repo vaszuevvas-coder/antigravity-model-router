@@ -1354,7 +1354,7 @@ export function generateShowroomVisualPreviews(spec = {}, outputDir, options = {
 
       if (browserExe && tmpProfileDir) {
         try {
-          try { if (fs.existsSync(pngPath)) fs.unlinkSync(pngPath); } catch {}
+          try { fs.rmSync(pngPath, { force: true }); } catch {}
           const snapHtmlPath = path.join(tmpProfileDir, `snap-${badge}.html`);
           fs.writeFileSync(snapHtmlPath, buildSnapshotStandaloneHtml(v, i, prevLang), 'utf8');
           const fileUrl = pathToFileURL(snapHtmlPath).href;

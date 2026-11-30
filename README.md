@@ -6,8 +6,8 @@
   <img src="https://img.shields.io/badge/release-v4.11.3-f04848?style=flat-square&labelColor=121316" alt="Release v4.11.3" />
   <img src="https://img.shields.io/badge/node-%3E%3D22_ESM_(0_deps)-3fb950?style=flat-square&labelColor=121316" alt="Node 22 ESM Zero Dependencies" />
   <img src="https://img.shields.io/badge/guardrails-59_active-f3f4f6?style=flat-square&labelColor=121316" alt="59 Guardrails" />
-  <img src="https://img.shields.io/badge/skills-15_built--in-e09f3e?style=flat-square&labelColor=121316" alt="15 Built-in Skills" />
-  <img src="https://img.shields.io/badge/tests-82_suites-3fb950?style=flat-square&labelColor=121316" alt="82 Test Suites" />
+  <img src="https://img.shields.io/badge/skills-16_built--in-e09f3e?style=flat-square&labelColor=121316" alt="16 Built-in Skills" />
+  <img src="https://img.shields.io/badge/tests-107_suites-3fb950?style=flat-square&labelColor=121316" alt="107 Test Suites" />
   <img src="https://img.shields.io/badge/UI-EN_%2F_RU-f04848?style=flat-square&labelColor=121316" alt="Bilingual EN and RU" />
 </p>
 
@@ -91,16 +91,16 @@ Explore real architecture, transitive impact waves, dependency cycles, and AST s
 
 ---
 
-## 🛡️ 59 Guardrails, Time-Machine & 15 Built-in Skills
+## 🛡️ 59 Guardrails, Time-Machine & 16 Built-in Skills
 
 - **Atomic Turn Time-Machine & Shadow Worktrees:** Turn-bound rollback (`core/shadow-guard.mjs`) and detached git sandboxes (`core/shadow-worktree.mjs`) for safe experimentation.
 - **Verification & Deep Diagnostics:** `LSP Bridge` (`core/lsp-bridge.mjs`), `Runtime Wiretap` (`±6`-line crash frames + `git_bisect_auto`), `Completion Gates` (`GATES.md`), `Shortcut Debt Ledger`, and **SQLite 3-Layer Episodic Memory + Headroom CCR**.
 - **Security & Privacy First:** Local-only loopback binding (`127.0.0.1`), `AsyncLocalStorage` request isolation, `.agentignore` + secret redaction (`core/security-guard.mjs`), and `AgentShield` MCP/skill audits.
 
 <details>
-<summary><b>🧩 All 15 built-in specialized skills (<code>skills/</code>)</b></summary>
+<summary><b>🧩 All 16 built-in specialized skills (<code>skills/</code>)</b></summary>
 
-`model-router` · `context-fork` · `deep-stress-auditor` · `ui-ux-design-system` · `ast-codemod-refactor` · `program-slicer-ocd` · `delta-bug-minimizer` · `skill-architect` · `github-publish-guard` · `cli-anything-harness` · `playwright-cli` · `game-systems-architect` · `binary-app-localizer` · `programmatic-video-studio` · `vj-video-fx-studio`
+`model-router` · `context-fork` · `deep-stress-auditor` · `ui-ux-design-system` · `ast-codemod-refactor` · `program-slicer-ocd` · `delta-bug-minimizer` · `skill-architect` · `github-publish-guard` · `cli-anything-harness` · `playwright-cli` · `rd-innovation-harvester` · `game-systems-architect` · `binary-app-localizer` · `programmatic-video-studio` · `vj-video-fx-studio`
 
 </details>
 
@@ -135,8 +135,8 @@ antigravity-model-router/
 ├── install.js                 # Cross-platform safe installer & i8bin-v2 migrator
 ├── core/                      # 60 core / 73 total ESM modules (gpu/, progress/, ram/)
 ├── sidecars/panel/            # 7-tab Crimson Rail Control Panel & Project Map
-├── skills/                    # 15 built-in skills & deterministic scripts
-├── tests/                     # 85 automated test suites (node:test)
+├── skills/                    # 16 built-in skills & deterministic scripts
+├── tests/                     # 107 automated test suites (node:test)
 ├── docs/                      # Real engine media captures & interactive HTML5 demo
 └── rules/ / agents/           # Autopilot rules (AGENTS.md) & @verifier agent
 ```
@@ -146,8 +146,8 @@ antigravity-model-router/
 
 ```bash
 # Verification & release build
-npm test                     # Run all 85 automated test suites (node:test)
-npm run lint:skills          # Strict validation of all 15 built-in skills
+npm test                     # Run all 107 automated test suites (node:test)
+npm run lint:skills          # Strict validation of all 16 built-in skills
 npm run audit:github         # Pre-publish privacy, policy & metadata parity audit
 npm run pack                 # Build Setup.exe + portable .zip + SHA256SUMS.txt in dist/
 

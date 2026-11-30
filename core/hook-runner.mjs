@@ -201,15 +201,16 @@ function normalizeTrackedPath(filePath = '') {
  * Records or clears unresolved local verification errors (LSP / Shadow Guard / syntax)
  * for the current conversation turn so synchronous PostInvocation can decide in <20ms.
  */
-export function recordTurnCriticalCheck({
-  conversationId = 'default',
-  turnKey = '',
-  workspaceRoot = '',
-  filePath = '',
-  source = 'lsp',
-  summary = '',
-  ok = false,
-} = {}) {
+export function recordTurnCriticalCheck(opts = {}) {
+  const {
+    conversationId = 'default',
+    turnKey = '',
+    workspaceRoot = '',
+    filePath = '',
+    source = 'lsp',
+    summary = '',
+    ok = false,
+  } = opts && typeof opts === 'object' ? opts : {};
   const convoKey = String(conversationId || 'default');
   const normFile = normalizeTrackedPath(filePath);
   const fileBase = filePath ? basename(String(filePath)) : '';

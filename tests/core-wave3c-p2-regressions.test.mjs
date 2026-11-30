@@ -120,6 +120,10 @@ test('AUD-040: recordTurnCriticalCheck passes maxAgeMs and prunes expired conver
   const saved = JSON.parse(fs.readFileSync(guardFile, 'utf8'));
   assert.equal(Object.hasOwn(saved.conversations, 'stale-convo-040'), false);
   assert.equal(Object.hasOwn(saved.conversations, 'fresh-convo-040'), true);
+
+  // Null/primitive argument must not throw TypeError during fuzzing
+  assert.doesNotThrow(() => recordTurnCriticalCheck(null));
+  assert.doesNotThrow(() => recordTurnCriticalCheck(undefined));
 });
 
 test('AUD-038 + AUD-702 + SEAM-037: EN carry-over/Model-Switch deny avoid Russian leaks, Pro suppresses Carbon, unknown tier falls back to hydrogen', async () => {

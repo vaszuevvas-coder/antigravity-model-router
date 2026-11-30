@@ -28,7 +28,8 @@ function readPackageVersion() {
   return '4.11.3';
 }
 
-export function readLiveGpuTelemetry({ skipGpuTelemetry = false } = {}) {
+export function readLiveGpuTelemetry(opts = {}) {
+  const { skipGpuTelemetry = false } = opts && typeof opts === 'object' ? opts : {};
   if (skipGpuTelemetry) return null;
   const cacheOverride = typeof process.env.TUNNEL_CACHE_DIR === 'string' ? process.env.TUNNEL_CACHE_DIR.trim() : '';
   const isolateInstalled = process.env.TUNNEL_TEST_ISOLATE_INSTALLED === '1';

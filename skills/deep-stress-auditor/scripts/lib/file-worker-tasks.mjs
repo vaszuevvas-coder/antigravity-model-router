@@ -2364,7 +2364,10 @@ function scanConcurrencyAndLeaks(item, cleanCode, localAsyncFns, findings) {
   const bareCalls = [];
   const asyncSet = new Set(localAsyncFns);
 
-  const hasClearInterval = /\bclearInterval\s*\(|\.\s*unref\s*\(/.test(cleanCode);
+  const isJsTs = JS_TS_EXTS.has(item.ext);
+  const codeNoLiterals = isJsTs ? stripStringsAndRegexesPreservingLines(cleanCode, item.language) : cleanCode;
+  const codeNoLiteralLines = isJsTs ? codeNoLiterals.split(/\r?\n/) : lines;
+  const hasClearInterval = /\bclearInterval\s*\(|\.\s*unref\s*\(/.test(codeNoLiterals);
   const hasCloseSync = /\bcloseSync\s*\(/.test(cleanCode);
 
   for (let i = 0; i < lines.length; i++) {
@@ -2499,8 +2502,8 @@ function scanConcurrencyAndLeaks(item, cleanCode, localAsyncFns, findings) {
       }
     }
 
-    // 5. Unbounded interval timer leak
-    if (JS_TS_EXTS.has(item.ext) && /\bsetInterval\s*\(/.test(trimmed) && !hasClearInterval) {
+    // 5. Unbounded interval timer leak (ignore string & regex literals)
+    if (isJsTs && /\bsetInterval\s*\(/.test(codeNoLiteralLines[i] || '') && !hasClearInterval) {
       findings.push({
         tier: 'T4',
         ruleId: 'UNTRACKED_SET_INTERVAL',

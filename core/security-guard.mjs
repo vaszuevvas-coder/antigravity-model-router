@@ -360,13 +360,38 @@ function isPathInsideRoot(rootDir, targetPath) {
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
-function extractLifecycleScriptEntries(rawText = '') {
+export function extractLifecycleScriptEntries(rawText = '') {
   const map = new Map();
   if (!rawText || typeof rawText !== 'string') return map;
-  const re = /["'](preinstall|install|postinstall|prepare)["']\s*:\s*("([^"\\]|\\.)*"|'([^'\\]|\\.)*')/g;
+  const keyRe = /["'](preinstall|install|postinstall|prepare)["']\s*:\s*/g;
+  const len = rawText.length;
+  const unclosedQuotes = new Set();
   let m;
-  while ((m = re.exec(rawText)) !== null) {
-    map.set(m[1], m[2]);
+  while ((m = keyRe.exec(rawText)) !== null) {
+    const valStart = keyRe.lastIndex;
+    const quote = rawText[valStart];
+    if (quote !== '"' && quote !== "'") continue;
+    if (unclosedQuotes.has(quote)) continue;
+    let i = valStart + 1;
+    let closed = false;
+    while (i < len) {
+      const ch = rawText[i];
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === quote) {
+        closed = true;
+        break;
+      }
+      i++;
+    }
+    if (closed) {
+      map.set(m[1], rawText.slice(valStart, i + 1));
+      keyRe.lastIndex = i + 1;
+    } else {
+      unclosedQuotes.add(quote);
+    }
   }
   return map;
 }

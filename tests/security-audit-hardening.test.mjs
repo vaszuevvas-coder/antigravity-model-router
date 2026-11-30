@@ -9,7 +9,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
-import { checkCommandSecurity, checkFileSecurity, redactSecretsInText } from '../core/security-guard.mjs';
+import { checkCommandSecurity, checkFileSecurity, extractLifecycleScriptEntries, redactSecretsInText } from '../core/security-guard.mjs';
 import { runAutomatedGitBisect, ingestRuntimeFault } from '../core/runtime-wiretap.mjs';
 import { LspSession, resolveNodeModuleBinScript } from '../core/lsp-bridge.mjs';
 import { runFastLinterPrecheck } from '../core/auto-verifier.mjs';
@@ -417,6 +417,31 @@ test('P1-1: checkFileSecurity blocks UNC/SSRF, symlink escapes, .git/hooks, supp
     userPrompt: 'Add postinstall script to package.json',
   });
   assert.equal(pkgAllowed.allow, true);
+
+  // Linear-time lifecycle script extractor: escaped quotes + ReDoS resistance
+  const escapedMap = extractLifecycleScriptEntries(
+    `{"scripts":{"preinstall":"echo \\"hi\\"","prepare":'node -e \\'ok\\'\\\\',"postinstall":"node -e \\"x\\\\\\""}}`
+  );
+  assert.equal(escapedMap.get('preinstall'), '"echo \\"hi\\""');
+  assert.equal(escapedMap.get('prepare'), "'node -e \\'ok\\'\\\\'");
+  assert.equal(escapedMap.get('postinstall'), '"node -e \\"x\\\\\\""');
+
+  const redosStart = Date.now();
+  const redosMap = extractLifecycleScriptEntries('"postinstall":"' + '\\'.repeat(50000));
+  assert.equal(redosMap.size, 0);
+  assert.ok(Date.now() - redosStart < 250, 'extractLifecycleScriptEntries must run in linear time on unclosed backslash runs');
+
+  const pkgEscapedBlocked = checkFileSecurity({
+    filePath: path.join(ws, 'package.json'),
+    workspaceRoot: ws,
+    toolName: 'edit_file',
+    configProtection: true,
+    targetContent: '{"scripts":{"test":"node --test"}}',
+    newContent: '{"scripts":{"test":"node --test","postinstall":"node -e \\"evil()\\""}}',
+    userPrompt: 'Update package metadata',
+  });
+  assert.equal(pkgEscapedBlocked.allow, false);
+  assert.equal(pkgEscapedBlocked.category, 'config_protection');
 
   // 5) Workspace boundary enforcement in strict mode (temporarily clear NODE_TEST_CONTEXT so tmpdir isn't auto-whitelisted)
   const prevNodeTestCtx = process.env.NODE_TEST_CONTEXT;

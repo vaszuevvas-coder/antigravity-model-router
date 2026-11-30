@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseAuditCliArgs, runStressAudit } from '../skills/deep-stress-auditor/scripts/run-stress-audit.mjs';
+import { auditFileItem } from '../skills/deep-stress-auditor/scripts/lib/file-worker-tasks.mjs';
 import { parseAllowList } from '../skills/deep-stress-auditor/scripts/lib/deslop-lint.mjs';
 import { inspectBufferEncoding } from '../skills/deep-stress-auditor/scripts/lib/stack-detector.mjs';
 
@@ -479,4 +480,41 @@ test('6. Deslop structural linter (--deslop + .allow): detects module-cycle, tan
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
   }
+});
+
+test('7. UNTRACKED_SET_INTERVAL ignores string/regex literals while detecting real setInterval() leaks', () => {
+  const literalOnlyRes = auditFileItem({
+    relPath: 'src/linter-msg.mjs',
+    file: 'src/linter-msg.mjs',
+    ext: '.mjs',
+    language: 'javascript',
+    text: [
+      'export function lintTimers(src) {',
+      '  const hit = /\\bsetInterval\\s*\\(/.exec(src);',
+      "  if (hit) return 'setInterval() desyncs headless frame stepping';",
+      '  return `avoid setInterval() in render loops`;',
+      '}',
+    ].join('\n'),
+  });
+  assert.equal(
+    literalOnlyRes.findings.some((f) => f.ruleId === 'UNTRACKED_SET_INTERVAL'),
+    false,
+    'String/regex literals mentioning setInterval() must not trigger UNTRACKED_SET_INTERVAL'
+  );
+
+  const realLeakRes = auditFileItem({
+    relPath: 'src/leaky-poller.mjs',
+    file: 'src/leaky-poller.mjs',
+    ext: '.mjs',
+    language: 'javascript',
+    text: [
+      'export function startPoller(fn) {',
+      "  const note = 'remember clearInterval()';",
+      '  return setInterval(fn, 1000);',
+      '}',
+    ].join('\n'),
+  });
+  const leakFinding = realLeakRes.findings.find((f) => f.ruleId === 'UNTRACKED_SET_INTERVAL');
+  assert.ok(leakFinding, 'Real untracked setInterval() call must trigger UNTRACKED_SET_INTERVAL');
+  assert.equal(leakFinding.line, 3);
 });
