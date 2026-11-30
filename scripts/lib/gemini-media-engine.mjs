@@ -57,7 +57,8 @@ export function resolveGeminiApiKey(explicitKey = '') {
 }
 
 export function prepareGeminiTranscript(text = '') {
-  const normalized = normalizeRussianVoiceoverText(text);
+  const withoutHiggs = String(text || '').replace(/<\|[^|>]+\|>/g, ' ');
+  const normalized = normalizeRussianVoiceoverText(withoutHiggs);
   return normalized
     .replace(/\s*\|\s*/g, ' <short pause> ')
     .replace(/\[pause:\s*\d+\s*ms\]/gi, ' <short pause> ')
@@ -73,6 +74,7 @@ export function detectPcmWavSpeechBoundsMs(wavBuffer) {
     return { durationMs: 0, speechStartMs: 0, speechEndMs: 0 };
   }
 
+  let audioFormat = 1;
   let sampleRate = 24000;
   let channels = 1;
   let bitsPerSample = 16;
@@ -85,6 +87,7 @@ export function detectPcmWavSpeechBoundsMs(wavBuffer) {
     const sz = wavBuffer.readUInt32LE(pos + 4);
     const body = pos + 8;
     if (id === 'fmt ' && body + 16 <= wavBuffer.length) {
+      audioFormat = wavBuffer.readUInt16LE(body) || 1;
       channels = wavBuffer.readUInt16LE(body + 2) || 1;
       sampleRate = wavBuffer.readUInt32LE(body + 4) || 24000;
       bitsPerSample = wavBuffer.readUInt16LE(body + 14) || 16;
@@ -96,7 +99,7 @@ export function detectPcmWavSpeechBoundsMs(wavBuffer) {
     pos = body + sz + (sz % 2);
   }
 
-  if (dataOffset < 0 || bitsPerSample !== 16 || dataLength < 2) {
+  if (dataOffset < 0 || audioFormat !== 1 || bitsPerSample !== 16 || dataLength < 2) {
     return { durationMs: 0, speechStartMs: 0, speechEndMs: 0 };
   }
 
@@ -164,28 +167,54 @@ export function extractTextFromInteractionResponse(respJson) {
   return typeof respJson?.output_text === 'string' ? respJson.output_text : '';
 }
 
+function detectAudioMimeType(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 4) return 'audio/wav';
+  if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WAVE') {
+    return 'audio/wav';
+  }
+  if (buf.toString('ascii', 0, 3) === 'ID3' || (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0)) {
+    return 'audio/mp3';
+  }
+  if (buf.toString('ascii', 0, 4) === 'OggS') return 'audio/ogg';
+  if (buf.toString('ascii', 0, 4) === 'fLaC') return 'audio/flac';
+  return 'audio/wav';
+}
+
 function buildWeightedFallbackTimings(text, speechStartMs, speechEndMs) {
-  const clean = stripTtsMarkersForPlainText(String(text || '').replace(/<[^>]+>/g, ' '));
+  const clean = stripTtsMarkersForPlainText(
+    String(text || '').replace(/<\|[^|>]+\|>/g, ' ').replace(/<[^>]+>/g, ' ')
+  );
   const tokens = clean.split(/\s+/).filter(Boolean);
   if (tokens.length === 0) return [];
-  const span = Math.max(200, speechEndMs - speechStartMs);
+  const safeStart = Number.isFinite(speechStartMs) ? Math.max(0, Math.round(speechStartMs)) : 0;
+  const hasValidBounds = Number.isFinite(speechEndMs) && speechEndMs > safeStart;
+  const span = hasValidBounds
+    ? Math.max(1, Math.round(speechEndMs) - safeStart)
+    : Math.max(200, tokens.length * 320);
+  const targetEnd = safeStart + span;
   const weights = tokens.map((t) => Math.max(2, t.replace(/[^\p{L}\p{N}]/gu, '').length));
   const totalW = weights.reduce((a, b) => a + b, 0) || 1;
-  let cursor = speechStartMs;
+  let cursor = safeStart;
   return tokens.map((tok, i) => {
-    const dur = Math.max(60, Math.round((weights[i] / totalW) * span));
+    const remainingEnd = targetEnd - cursor;
+    const rawDur = i === tokens.length - 1
+      ? Math.max(1, remainingEnd)
+      : Math.max(1, Math.round((weights[i] / totalW) * span));
+    const dur = Math.min(Math.max(1, remainingEnd), rawDur);
     const entry = { text: tok, offsetMs: cursor, durationMs: dur };
-    cursor += dur;
+    cursor = Math.min(targetEnd, cursor + dur);
     return entry;
   });
 }
 
-function parseTimestampToMs(raw) {
+function parseTimestampToMs(raw, { unit = 'sec' } = {}) {
   if (typeof raw === 'number' && Number.isFinite(raw)) {
-    return raw > 1000 ? Math.round(raw) : Math.round(raw * 1000);
+    return unit === 'ms' ? Math.round(raw) : Math.round(raw * 1000);
   }
-  const s = String(raw || '').trim();
+  const s = String(raw ?? '').trim();
   if (!s) return NaN;
+  const msMatch = /^(\d+(?:\.\d+)?)ms$/i.exec(s);
+  if (msMatch) return Math.round(Number(msMatch[1]));
   const secMatch = /^(\d+(?:\.\d+)?)s$/i.exec(s);
   if (secMatch) return Math.round(Number(secMatch[1]) * 1000);
   const colonMatch = /^(?:(\d+):)?(\d+):(\d+(?:[.,]\d+)?)$/.exec(s);
@@ -196,7 +225,31 @@ function parseTimestampToMs(raw) {
     return Math.round(((h * 3600) + (m * 60) + sec) * 1000);
   }
   const num = Number(s);
-  return Number.isFinite(num) ? Math.round(num * 1000) : NaN;
+  if (!Number.isFinite(num)) return NaN;
+  return unit === 'ms' ? Math.round(num) : Math.round(num * 1000);
+}
+
+function resolveWordStartMs(item) {
+  const secVal = item?.start_time ?? item?.startTime ?? item?.start_offset ?? item?.start;
+  if (secVal !== undefined && secVal !== null) {
+    return parseTimestampToMs(secVal, { unit: 'sec' });
+  }
+  const msVal = item?.offsetMs ?? item?.startMs;
+  if (msVal !== undefined && msVal !== null) {
+    return parseTimestampToMs(msVal, { unit: 'ms' });
+  }
+  return NaN;
+}
+
+function resolveWordEndMs(item) {
+  const secVal = item?.end_time ?? item?.endTime ?? item?.end_offset ?? item?.end;
+  if (secVal !== undefined && secVal !== null) {
+    return parseTimestampToMs(secVal, { unit: 'sec' });
+  }
+  if (item?.endMs !== undefined && item?.endMs !== null) {
+    return parseTimestampToMs(item.endMs, { unit: 'ms' });
+  }
+  return NaN;
 }
 
 export function extractWordsFromTranscribeResponse(respJson, fallbackText = '', speechBounds = null) {
@@ -213,8 +266,8 @@ export function extractWordsFromTranscribeResponse(respJson, fallbackText = '', 
       ];
       for (const item of candidates) {
         const txt = String(item?.word || item?.text || item?.token || '').trim();
-        const startMs = parseTimestampToMs(item?.start_time ?? item?.startTime ?? item?.start_offset ?? item?.offsetMs ?? item?.start);
-        const endMs = parseTimestampToMs(item?.end_time ?? item?.endTime ?? item?.end_offset ?? item?.end);
+        const startMs = resolveWordStartMs(item);
+        const endMs = resolveWordEndMs(item);
         if (txt && Number.isFinite(startMs)) {
           const durMs = Number.isFinite(endMs) && endMs > startMs ? endMs - startMs : Math.max(80, Number(item?.durationMs) || 180);
           words.push({ text: txt, offsetMs: startMs, durationMs: durMs });
@@ -228,10 +281,10 @@ export function extractWordsFromTranscribeResponse(respJson, fallbackText = '', 
             const arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.words) ? parsed.words : []);
             for (const item of arr) {
               const txt = String(item?.word || item?.text || '').trim();
-              const startMs = parseTimestampToMs(item?.start ?? item?.start_time ?? item?.startTime ?? item?.offsetMs);
-              const endMs = parseTimestampToMs(item?.end ?? item?.end_time ?? item?.endTime);
+              const startMs = resolveWordStartMs(item);
+              const endMs = resolveWordEndMs(item);
               if (txt && Number.isFinite(startMs)) {
-                const durMs = Number.isFinite(endMs) && endMs > startMs ? endMs - startMs : 180;
+                const durMs = Number.isFinite(endMs) && endMs > startMs ? endMs - startMs : Math.max(80, Number(item?.durationMs) || 180);
                 words.push({ text: txt, offsetMs: startMs, durationMs: durMs });
               }
             }
@@ -362,7 +415,7 @@ export async function ensureDesignedChannelVoice({
         voice: voiceSpec,
       }, { apiKey: resolvedKey, timeoutMs: 45000, fetchImpl });
 
-      if (created?.id) {
+      if (typeof created?.id === 'string' && created.id.startsWith('voice_')) {
         let sampleAudioPath = '';
         if (created.sample_audio?.data) {
           sampleAudioPath = path.join(absCache, `voice-preview-${profileHash}.wav`);
@@ -379,10 +432,16 @@ export async function ensureDesignedChannelVoice({
         };
         const serialized = JSON.stringify(profile, null, 2);
         fs.writeFileSync(hashedProfilePath, serialized, 'utf8');
-        fs.writeFileSync(profilePath, serialized, 'utf8');
+        if (!baseVoice) {
+          fs.writeFileSync(profilePath, serialized, 'utf8');
+        }
         return { ...profile, cached: false };
       }
-    } catch {}
+    } catch (err) {
+      if (err?.status === 401 || err?.status === 403 || err?.status === 429) {
+        throw err;
+      }
+    }
   }
 
   const fallbackProfile = {
@@ -394,9 +453,6 @@ export async function ensureDesignedChannelVoice({
     sampleAudioPath: '',
     createdAt: new Date().toISOString(),
   };
-  const serializedFallback = JSON.stringify(fallbackProfile, null, 2);
-  fs.writeFileSync(hashedProfilePath, serializedFallback, 'utf8');
-  fs.writeFileSync(profilePath, serializedFallback, 'utf8');
   return { ...fallbackProfile, cached: false };
 }
 
@@ -452,16 +508,27 @@ export async function synthesizeGemini38Segment({
   fs.mkdirSync(path.dirname(path.resolve(outWavPath)), { recursive: true });
   fs.writeFileSync(outWavPath, wavBuf);
 
-  const bounds = detectPcmWavSpeechBoundsMs(wavBuf);
-  let durationSec = bounds.durationMs > 0 ? bounds.durationMs / 1000 : 0;
+  const rawBounds = detectPcmWavSpeechBoundsMs(wavBuf);
+  let durationSec = rawBounds.durationMs > 0 ? rawBounds.durationMs / 1000 : 0;
   if (durationSec <= 0) {
     try { durationSec = probeAudioDurationSec(outWavPath); } catch {}
   }
+  const bounds = rawBounds.durationMs > 0
+    ? rawBounds
+    : (durationSec > 0
+        ? {
+            durationMs: Math.round(durationSec * 1000),
+            speechStartMs: 0,
+            speechEndMs: Math.round(durationSec * 1000),
+          }
+        : rawBounds);
+  const resolvedMimeType = audio.mimeType || detectAudioMimeType(wavBuf);
 
   return {
     engine: model,
     voiceId,
     audioPath: outWavPath,
+    mimeType: resolvedMimeType,
     transcript,
     durationSec,
     speechStartMs: bounds.speechStartMs,
@@ -474,12 +541,22 @@ export async function transcribeGeminiWordTimings({
   wavPath = '',
   fallbackText = '',
   speechBounds = null,
+  mimeType = '',
   apiKey = '',
   fetchImpl = fetch,
 } = {}) {
   const resolvedKey = resolveGeminiApiKey(apiKey);
   const wavBuf = fs.readFileSync(wavPath);
-  const bounds = speechBounds || detectPcmWavSpeechBoundsMs(wavBuf);
+  const detectedMimeType = mimeType || detectAudioMimeType(wavBuf);
+  let bounds = speechBounds || detectPcmWavSpeechBoundsMs(wavBuf);
+  if ((!bounds || bounds.durationMs <= 0 || bounds.speechEndMs <= bounds.speechStartMs) && wavPath) {
+    let probedSec = 0;
+    try { probedSec = probeAudioDurationSec(wavPath); } catch {}
+    if (probedSec > 0) {
+      const durMs = Math.round(probedSec * 1000);
+      bounds = { durationMs: durMs, speechStartMs: 0, speechEndMs: durMs };
+    }
+  }
   if (!resolvedKey) {
     return {
       source: 'pcm-weighted-alignment',
@@ -497,7 +574,7 @@ export async function transcribeGeminiWordTimings({
         content: [{
           type: 'audio',
           data: wavBuf.toString('base64'),
-          mime_type: 'audio/wav',
+          mime_type: detectedMimeType,
         }],
       }],
       generation_config: {
@@ -525,6 +602,16 @@ export async function transcribeGeminiWordTimings({
       words: buildWeightedFallbackTimings(fallbackText, bounds.speechStartMs, bounds.speechEndMs),
     };
   }
+}
+
+function getLyriaErrorPriority(err) {
+  const status = err?.status;
+  if (status === 401) return 5;
+  if (status === 429) return 4;
+  if (status === 403) return 3;
+  if (typeof status === 'number' && status >= 500) return 2;
+  if (typeof status === 'number' && status > 0) return 1;
+  return 0;
 }
 
 export async function generateLyriaSoundtrack({
@@ -559,7 +646,8 @@ export async function generateLyriaSoundtrack({
   }
 
   const models = preferClip ? ['lyria-3-clip-preview', 'lyria-3.5'] : ['lyria-3.5', 'lyria-3-clip-preview'];
-  let lastErr = null;
+  let primaryErr = null;
+  let sawEmptyAudio = false;
   for (const model of models) {
     try {
       const resp = await postGeminiJson('/interactions', {
@@ -585,19 +673,56 @@ export async function generateLyriaSoundtrack({
           cached: false,
         };
       }
+      sawEmptyAudio = true;
     } catch (err) {
-      lastErr = err;
+      if (!primaryErr || getLyriaErrorPriority(err) > getLyriaErrorPriority(primaryErr)) {
+        primaryErr = err;
+      }
     }
   }
-  if (allowProceduralFallback && (lastErr?.status === 429 || lastErr?.status === 403 || !lastErr?.status)) {
+  if (allowProceduralFallback && primaryErr?.status !== 401) {
+    if (!primaryErr && sawEmptyAudio) {
+      return {
+        ok: false,
+        fallbackRequired: true,
+        status: 502,
+        reason: 'lyria_no_audio',
+      };
+    }
     return {
       ok: false,
       fallbackRequired: true,
-      status: lastErr?.status || 429,
-      reason: lastErr?.message || 'lyria_unavailable',
+      status: primaryErr?.status ?? 502,
+      reason: primaryErr?.message || 'lyria_unavailable',
     };
   }
-  throw lastErr || new Error('Lyria soundtrack generation failed');
+  if (!primaryErr && sawEmptyAudio) {
+    const emptyErr = new Error('Lyria soundtrack returned no audio');
+    emptyErr.status = 502;
+    emptyErr.reason = 'lyria_no_audio';
+    throw emptyErr;
+  }
+  throw primaryErr || new Error('Lyria soundtrack generation failed');
+}
+
+function sanitizeTextForEdgeFallback(text = '') {
+  return String(text || '')
+    .replace(/<\|[^|>]+\|>/g, ' ')
+    .replace(/<\s*(?:breath|short\s+pause)\s*\/?>/gi, ' [pause:140ms] ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function sanitizeSegmentsForEdgeFallback(segments) {
+  return (Array.isArray(segments) ? segments : []).map((seg) => {
+    if (!seg || typeof seg !== 'object') return seg;
+    return {
+      ...seg,
+      ...(typeof seg.ttsText === 'string' ? { ttsText: sanitizeTextForEdgeFallback(seg.ttsText) } : {}),
+      ...(typeof seg.text === 'string' ? { text: sanitizeTextForEdgeFallback(seg.text) } : {}),
+    };
+  });
 }
 
 export async function synthesizeStudioRussianVoiceover(segments, outDir, rawOpts = {}) {
@@ -605,9 +730,12 @@ export async function synthesizeStudioRussianVoiceover(segments, outDir, rawOpts
   const fetchImpl = options.fetchImpl || fetch;
   const higgsCfg = resolveHiggsTtsConfig(options);
   if (higgsCfg.provider === 'edge') {
-    return synthesizeRussianVoiceover(segments, outDir, options);
+    return synthesizeRussianVoiceover(sanitizeSegmentsForEdgeFallback(segments), outDir, options);
   }
-  const allowLocalHiggs = !options.fetchImpl || options.fetchImpl === fetch || options.enableLocalHiggs === true;
+  const allowLocalHiggs = higgsCfg.provider === 'higgs'
+    || !options.fetchImpl
+    || options.fetchImpl === fetch
+    || options.enableLocalHiggs === true;
 
   if (allowLocalHiggs) {
     const shouldTryHiggs = higgsCfg.provider === 'higgs'
@@ -624,7 +752,7 @@ export async function synthesizeStudioRussianVoiceover(segments, outDir, rawOpts
 
   const apiKey = resolveGeminiApiKey(options.apiKey);
   if (!apiKey) {
-    return synthesizeRussianVoiceover(segments, outDir, options);
+    return synthesizeRussianVoiceover(sanitizeSegmentsForEdgeFallback(segments), outDir, options);
   }
 
   const segList = Array.isArray(segments) ? segments : [];
@@ -698,6 +826,7 @@ export async function synthesizeStudioRussianVoiceover(segments, outDir, rawOpts
     const tr = await transcribeGeminiWordTimings({
       wavPath,
       fallbackText: rawText,
+      mimeType: synth.mimeType,
       speechBounds: {
         durationMs: Math.round(synth.durationSec * 1000),
         speechStartMs: synth.speechStartMs,
@@ -739,8 +868,30 @@ function normalizeRussianWordStem(token = '') {
 }
 
 function extractPlainSpokenTokens(rawText = '') {
-  const clean = stripTtsMarkersForPlainText(String(rawText || '').replace(/<[^>]+>/g, ' '));
+  const clean = stripTtsMarkersForPlainText(
+    String(rawText || '').replace(/<\|[^|>]+\|>/g, ' ').replace(/<[^>]+>/g, ' ')
+  );
   return clean.split(/\s+/).filter((t) => normalizeRussianWordStem(t).length > 0);
+}
+
+function buildProportionalTimeSlices(segmentTexts, segTokensList, speechStart, speechEnd) {
+  const segCount = segmentTexts.length;
+  const weights = segTokensList.map((t) => Math.max(1, t.length));
+  const totalW = Math.max(1, weights.reduce((a, b) => a + b, 0));
+  const safeStart = Math.max(0, Math.round(speechStart));
+  const safeEnd = Math.max(safeStart, Math.round(speechEnd));
+  const totalSpan = safeEnd - safeStart;
+  let cur = safeStart;
+  let cumW = 0;
+  return segTokensList.map((_, i) => {
+    cumW += weights[i];
+    const start = cur;
+    const end = i === segCount - 1
+      ? safeEnd
+      : Math.max(start, Math.min(safeEnd, Math.round(safeStart + (cumW / totalW) * totalSpan)));
+    cur = end;
+    return { start, end };
+  });
 }
 
 /**
@@ -752,24 +903,47 @@ export function alignMonologueWordsToSegments(transcribedWords = [], segmentText
   if (segCount === 0) return [];
 
   const allWords = Array.isArray(transcribedWords)
-    ? transcribedWords.filter((w) => w && typeof w.text === 'string' && Number.isFinite(w.offsetMs))
+    ? transcribedWords
+        .filter((w) => w && typeof w.text === 'string' && Number.isFinite(w.offsetMs))
+        .slice()
+        .sort((a, b) => a.offsetMs - b.offsetMs)
     : [];
   const segTokensList = segmentTexts.map((txt) => extractPlainSpokenTokens(txt));
   const totalSegTokens = Math.max(1, segTokensList.reduce((acc, arr) => acc + arr.length, 0));
 
   const speechStart = Number.isFinite(bounds?.speechStartMs) ? bounds.speechStartMs : (allWords[0]?.offsetMs ?? 0);
-  const speechEnd = Number.isFinite(bounds?.speechEndMs)
+  const lastWordEnd = allWords.length > 0
+    ? allWords[allWords.length - 1].offsetMs + Math.max(0, Number(allWords[allWords.length - 1].durationMs) || 0)
+    : speechStart + 18000;
+  const rawSpeechEnd = Number.isFinite(bounds?.speechEndMs)
     ? bounds.speechEndMs
-    : (allWords.length > 0 ? allWords[allWords.length - 1].offsetMs + allWords[allWords.length - 1].durationMs : speechStart + 18000);
+    : lastWordEnd;
+  const speechEnd = Math.max(speechStart, rawSpeechEnd);
 
   if (allWords.length === 0) {
-    let cur = speechStart;
-    return segTokensList.map((toks, i) => {
-      const dur = Math.max(400, Math.round(((Math.max(1, toks.length)) / totalSegTokens) * Math.max(1000, speechEnd - speechStart)));
-      const end = i === segCount - 1 ? speechEnd : cur + dur;
-      const slice = buildWeightedFallbackTimings(segmentTexts[i], cur, end);
-      cur = end;
-      return { speechStartMs: slice[0]?.offsetMs ?? cur, speechEndMs: end, words: slice };
+    const windows = buildProportionalTimeSlices(segmentTexts, segTokensList, speechStart, speechEnd);
+    return windows.map(({ start, end }, i) => {
+      const slice = end > start ? buildWeightedFallbackTimings(segmentTexts[i], start, end) : [];
+      return { speechStartMs: start, speechEndMs: end, words: slice };
+    });
+  }
+
+  if (allWords.length < segCount) {
+    const effectiveEnd = Math.max(speechEnd, lastWordEnd);
+    const windows = buildProportionalTimeSlices(segmentTexts, segTokensList, speechStart, effectiveEnd);
+    let wIdx = 0;
+    return windows.map(({ start, end }, i) => {
+      const bucket = [];
+      while (wIdx < allWords.length) {
+        const w = allWords[wIdx];
+        if (i === segCount - 1 || w.offsetMs < end || (end === start && w.offsetMs <= end)) {
+          bucket.push(w);
+          wIdx++;
+        } else {
+          break;
+        }
+      }
+      return { speechStartMs: start, speechEndMs: end, words: bucket };
     });
   }
 
@@ -786,7 +960,7 @@ export function alignMonologueWordsToSegments(transcribedWords = [], segmentText
       const slice = allWords.slice(cursor);
       const startMs = slice[0]?.offsetMs ?? (aligned[i - 1]?.speechEndMs ?? speechStart);
       const lastW = slice[slice.length - 1];
-      const endMs = Math.max(lastW ? lastW.offsetMs + Math.max(100, lastW.durationMs) : startMs + 500, speechEnd);
+      const endMs = Math.max(startMs, lastW ? lastW.offsetMs + Math.max(100, Number(lastW.durationMs) || 100) : startMs, speechEnd);
       aligned.push({ speechStartMs: startMs, speechEndMs: endMs, words: slice });
       break;
     }
@@ -822,12 +996,13 @@ export function alignMonologueWordsToSegments(transcribedWords = [], segmentText
     }
 
     const slice = allWords.slice(cursor, bestIdx);
+    const prevEnd = aligned[i - 1]?.speechEndMs ?? speechStart;
     const startMs = i === 0
       ? Math.min(slice[0]?.offsetMs ?? speechStart, speechStart)
-      : (slice[0]?.offsetMs ?? aligned[i - 1]?.speechEndMs ?? speechStart);
+      : Math.max(prevEnd, slice[0]?.offsetMs ?? prevEnd);
     const lastW = slice[slice.length - 1];
-    const endMs = lastW ? lastW.offsetMs + Math.max(90, lastW.durationMs) : startMs + 600;
-    aligned.push({ speechStartMs: startMs, speechEndMs: Math.max(startMs + 250, endMs), words: slice });
+    const endMs = Math.max(startMs, lastW ? lastW.offsetMs + Math.max(90, Number(lastW.durationMs) || 90) : startMs);
+    aligned.push({ speechStartMs: startMs, speechEndMs: endMs, words: slice });
     cursor = bestIdx;
   }
 
@@ -848,9 +1023,12 @@ export async function synthesizeSingleTakeRussianMonologue(segments, outDir, raw
 
   const higgsCfg = resolveHiggsTtsConfig(options);
   if (higgsCfg.provider === 'edge') {
-    return synthesizeRussianVoiceover(segments, outDir, options);
+    return synthesizeRussianVoiceover(sanitizeSegmentsForEdgeFallback(segments), outDir, options);
   }
-  const allowLocalHiggs = !options.fetchImpl || options.fetchImpl === fetch || options.enableLocalHiggs === true;
+  const allowLocalHiggs = higgsCfg.provider === 'higgs'
+    || !options.fetchImpl
+    || options.fetchImpl === fetch
+    || options.enableLocalHiggs === true;
   if (allowLocalHiggs) {
     const shouldTryHiggs = higgsCfg.provider === 'higgs'
       || (higgsCfg.provider === 'auto' && await isHiggsTtsServerAvailable({ ...options, fetchImpl }));
@@ -931,7 +1109,7 @@ export async function synthesizeSingleTakeRussianMonologue(segments, outDir, raw
 
   const apiKey = resolveGeminiApiKey(options.apiKey);
   if (!apiKey) {
-    return synthesizeRussianVoiceover(segments, outDir, options);
+    return synthesizeRussianVoiceover(sanitizeSegmentsForEdgeFallback(segments), outDir, options);
   }
   const pacingDelayMs = Number.isFinite(Number(options.pacingDelayMs))
     ? Math.max(0, Number(options.pacingDelayMs))
@@ -990,6 +1168,7 @@ export async function synthesizeSingleTakeRussianMonologue(segments, outDir, raw
   const tr = await transcribeGeminiWordTimings({
     wavPath,
     fallbackText: fullTranscript,
+    mimeType: synth.mimeType,
     speechBounds: {
       durationMs: Math.round(synth.durationSec * 1000),
       speechStartMs: synth.speechStartMs,

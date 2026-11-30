@@ -364,10 +364,21 @@ export function normalizeRussianVoiceoverText(text = '', customMap = {}) {
   return out;
 }
 
+function stripControlTagsBeforePauseSplit(text = '', { breathAsPause = false } = {}) {
+  let out = String(text || '').replace(/<\|[^|>]+\|>/g, ' ');
+  if (breathAsPause) {
+    out = out.replace(/<\s*(?:breath|short\s+pause)\s*\/?>/gi, ' [pause:140ms] ');
+  }
+  return out.replace(/<[^>]+>/g, ' ');
+}
+
 export function stripTtsMarkersForPlainText(text = '') {
-  return String(text || '')
+  return stripControlTagsBeforePauseSplit(text, { breathAsPause: false })
     .replace(/\s*\|\s*/g, ', ')
     .replace(/\s*\[pause:\s*\d+\s*ms\]\s*/gi, ', ')
+    .replace(/\s+,/g, ',')
+    .replace(/,\s*,+/g, ',')
+    .replace(/^[\s,]+/, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -382,7 +393,8 @@ export function buildEdgeSsmlBody({
   allowBreaks = true,
   allowContour = true,
 } = {}) {
-  const normalized = normalizeRussianVoiceoverText(text);
+  const cleanedInput = stripControlTagsBeforePauseSplit(text, { breathAsPause: allowBreaks });
+  const normalized = normalizeRussianVoiceoverText(cleanedInput);
   const safeBreakMs = Math.max(40, Math.min(1200, Number(breakMs) || 110));
   const innerXml = allowBreaks
     ? normalized
@@ -410,19 +422,26 @@ export function buildEdgeSsmlBody({
   return `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='ru-RU'><voice name='${escapeXml(voice)}'><prosody pitch='${escapeXml(pitch)}' rate='${escapeXml(rate)}'${contourAttr}>${innerXml}</prosody></voice></speak>`;
 }
 
-async function fetchEdgeServerUnixSec() {
-  const res = await fetch(
-    `https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/voices/list?trustedclienttoken=${TRUSTED_CLIENT_TOKEN}`,
-    {
-      headers: {
-        'User-Agent': `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROMIUM_MAJOR_VERSION}.0.0.0 Safari/537.36 Edg/${CHROMIUM_MAJOR_VERSION}.0.0.0`,
-      },
-      signal: AbortSignal.timeout(5000),
-    }
-  );
-  const srvDate = res.headers.get('date');
-  const parsedMs = srvDate ? new Date(srvDate).getTime() : NaN;
-  return Number.isFinite(parsedMs) ? Math.floor(parsedMs / 1000) : Math.floor(Date.now() / 1000);
+async function fetchEdgeServerUnixSec(fetchImpl = fetch) {
+  let res = null;
+  try {
+    res = await fetchImpl(
+      `https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/voices/list?trustedclienttoken=${TRUSTED_CLIENT_TOKEN}`,
+      {
+        headers: {
+          'User-Agent': `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROMIUM_MAJOR_VERSION}.0.0.0 Safari/537.36 Edg/${CHROMIUM_MAJOR_VERSION}.0.0.0`,
+        },
+        signal: AbortSignal.timeout(5000),
+      }
+    );
+    const srvDate = res?.headers?.get?.('date');
+    const parsedMs = srvDate ? new Date(srvDate).getTime() : NaN;
+    return Number.isFinite(parsedMs) ? Math.floor(parsedMs / 1000) : Math.floor(Date.now() / 1000);
+  } finally {
+    try {
+      await res?.body?.cancel?.();
+    } catch {}
+  }
 }
 
 function buildMaskedWsClientFrame(opcode, payloadBuf) {
@@ -529,11 +548,21 @@ export async function synthesizeEdgeNeuralSegment(rawOpts = {}) {
     serverUnixSec = null,
     timeoutMs = 18000,
     connectFn = null,
+    fetchImpl = fetch,
   } = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
   if (!String(text || '').trim() || typeof outMp3Path !== 'string' || !outMp3Path.trim()) {
     throw new Error('synthesizeEdgeNeuralSegment requires non-empty text and outMp3Path');
   }
-  const unixSec = serverUnixSec || (await fetchEdgeServerUnixSec());
+  let unixSec = Number.isFinite(Number(serverUnixSec)) && Number(serverUnixSec) > 0
+    ? Math.floor(Number(serverUnixSec))
+    : 0;
+  if (!unixSec) {
+    try {
+      unixSec = await fetchEdgeServerUnixSec(fetchImpl);
+    } catch {
+      unixSec = Math.floor(Date.now() / 1000);
+    }
+  }
   const secMsGec = generateSecMsGecV2(unixSec);
   const connId = crypto.randomUUID().replace(/-/g, '');
   const muid = crypto.randomBytes(16).toString('hex').toUpperCase();
@@ -726,15 +755,25 @@ export async function synthesizeEdgeNeuralSegment(rawOpts = {}) {
   });
 }
 
-export function probeAudioDurationSec(audioPath = '') {
+export function probeAudioDurationSec(audioPath = '', rawOpts = {}) {
   if (typeof audioPath !== 'string' || !audioPath.trim()) return 0;
-  const out = execFileSync('ffprobe', [
-    '-v', 'error',
-    '-show_entries', 'format=duration',
-    '-of', 'default=noprint_wrappers=1:nokey=1',
-    audioPath,
-  ], { encoding: 'utf8', windowsHide: true });
-  return Number.parseFloat(out.trim()) || 0;
+  const opts = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
+  const execImpl = typeof opts.execFileSyncImpl === 'function' ? opts.execFileSyncImpl : execFileSync;
+  const timeout = Number.isFinite(Number(opts.ffprobeTimeoutMs ?? opts.timeoutMs)) && Number(opts.ffprobeTimeoutMs ?? opts.timeoutMs) > 0
+    ? Math.round(Number(opts.ffprobeTimeoutMs ?? opts.timeoutMs))
+    : 10000;
+  try {
+    const out = execImpl('ffprobe', [
+      '-v', 'error',
+      '-show_entries', 'format=duration',
+      '-of', 'default=noprint_wrappers=1:nokey=1',
+      audioPath,
+    ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout });
+    const parsed = Number.parseFloat(String(out || '').trim());
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
 }
 
 function splitForGoogleTts(text, maxLen = 175) {
@@ -787,7 +826,9 @@ async function synthesizeGoogleFallbackSegment({ text, outMp3Path }) {
     throw new Error(`Google TTS returned empty/truncated audio (${merged.length} bytes)`);
   }
   fs.writeFileSync(outMp3Path, merged);
-  const durMs = Math.round(probeAudioDurationSec(outMp3Path) * 1000);
+  const probedSec = probeAudioDurationSec(outMp3Path);
+  const estMs = Math.max(800, cleanText.split(/\s+/).filter(Boolean).length * 320);
+  const durMs = probedSec > 0 ? Math.round(probedSec * 1000) : estMs;
   return {
     engine: 'google-tts-fallback',
     audioPath: outMp3Path,
@@ -848,7 +889,9 @@ function synthesizeWinRtFallbackSegment({ text, outMp3Path }) {
     try { fs.unlinkSync(wavPath); } catch {}
     try { fs.unlinkSync(txtPath); } catch {}
   }
-  const durMs = Math.round(probeAudioDurationSec(outMp3Path) * 1000);
+  const probedSec = probeAudioDurationSec(outMp3Path);
+  const estMs = Math.max(800, cleanText.split(/\s+/).filter(Boolean).length * 320);
+  const durMs = probedSec > 0 ? Math.round(probedSec * 1000) : estMs;
   return {
     engine: 'winrt-pavel-fallback',
     audioPath: outMp3Path,
@@ -867,16 +910,19 @@ export async function synthesizeRussianVoiceover(segments, outDir, rawOpts = {})
   const voice = options.voice || 'ru-RU-DmitryNeural';
   const rate = options.rate || '+12%';
   const pitch = options.pitch || '+0Hz';
+  const fetchImpl = options.fetchImpl || fetch;
   if (typeof outDir !== 'string' || !outDir.trim()) {
     throw new Error('synthesizeRussianVoiceover requires a valid outDir');
   }
   const resolvedOutDir = path.resolve(outDir);
   fs.mkdirSync(resolvedOutDir, { recursive: true });
 
-  let serverUnixSec = null;
+  let serverUnixSec = Math.floor(Date.now() / 1000);
   try {
-    serverUnixSec = await fetchEdgeServerUnixSec();
-  } catch {}
+    serverUnixSec = await fetchEdgeServerUnixSec(fetchImpl);
+  } catch {
+    serverUnixSec = Math.floor(Date.now() / 1000);
+  }
 
   const results = [];
   for (const seg of segList) {
@@ -890,7 +936,11 @@ export async function synthesizeRussianVoiceover(segments, outDir, rawOpts = {})
     if (!relOut || relOut.startsWith('..') || path.isAbsolute(relOut) || relOut.includes(path.sep)) {
       throw new Error(`Segment path escapes outDir: "${segId}"`);
     }
-    const rawSegText = normalizeRussianVoiceoverText(String(seg.ttsText || seg.text || '').trim());
+    const rawSegText = normalizeRussianVoiceoverText(
+      stripControlTagsBeforePauseSplit(String(seg.ttsText || seg.text || '').trim(), {
+        breathAsPause: Boolean(seg.allowSsmlBreaks || options.allowSsmlBreaks),
+      })
+    );
     if (!rawSegText) {
       throw new Error(`Voiceover segment "${segId}" requires non-empty text`);
     }
@@ -916,6 +966,9 @@ export async function synthesizeRussianVoiceover(segments, outDir, rawOpts = {})
           allowBreaks: useSsmlExtras && attempt <= 2,
           allowContour: useSsmlExtras && attempt === 1,
           serverUnixSec,
+          ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
+          ...(options.connectFn ? { connectFn: options.connectFn } : {}),
+          fetchImpl,
         });
         break;
       } catch (edgeErr) {
@@ -936,7 +989,7 @@ export async function synthesizeRussianVoiceover(segments, outDir, rawOpts = {})
       await new Promise((r) => setTimeout(r, 320));
     }
 
-    const durationSec = probeAudioDurationSec(mp3Path);
+    const durationSec = probeAudioDurationSec(mp3Path, options);
     results.push({
       id: segId,
       displayText: seg.displayText || seg.text,
