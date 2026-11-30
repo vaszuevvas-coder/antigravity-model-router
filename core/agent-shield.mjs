@@ -160,6 +160,13 @@ function readShieldTargetFile(filePath, kind, findings, lang = 'ru') {
  * @param {{ lang?: 'en'|'ru' }} [opts={}]
  * @returns {Array<object>}
  */
+function quoteArgForSecurityCheck(token = '') {
+  const s = String(token ?? '');
+  if (!s) return '""';
+  if (!/[\s"'`;|&<>()$^%]/.test(s)) return s;
+  return `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+}
+
 export function scanMcpConfigFile(filePath, opts = {}) {
   const resolvedLang = normalizeLang(opts?.lang, 'ru');
   const isEn = resolvedLang === 'en';
@@ -203,10 +210,19 @@ export function scanMcpConfigFile(filePath, opts = {}) {
     const cmd = typeof cfg.command === 'string' ? cfg.command.trim() : '';
     const argsList = Array.isArray(cfg.args) ? cfg.args.map((a) => String(a ?? '')) : [];
     const joinedCmd = [cmd, ...argsList].filter(Boolean).join(' ');
+    const effectiveCmd = argsList.length > 0
+      ? [cmd, ...argsList].filter(Boolean).map(quoteArgForSecurityCheck).join(' ')
+      : joinedCmd;
 
     if (joinedCmd) {
       scanTextForSecrets(joinedCmd, filePath, 'mcp', findings, resolvedLang);
-      let secCmd = checkCommandSecurity({ commandLine: joinedCmd });
+      let secCmd = checkCommandSecurity({ commandLine: effectiveCmd });
+      if (argsList.length > 0 && !(secCmd && secCmd.allow === false && secCmd.category !== 'rtk_noisy_cmd')) {
+        const rawSec = checkCommandSecurity({ commandLine: joinedCmd });
+        if (rawSec && rawSec.allow === false && rawSec.category !== 'rtk_noisy_cmd') {
+          secCmd = rawSec;
+        }
+      }
       if (!(secCmd && secCmd.allow === false && secCmd.category !== 'rtk_noisy_cmd')) {
         for (const arg of argsList) {
           if (!arg || !arg.trim()) continue;
@@ -347,9 +363,18 @@ export function scanHooksConfigFile(filePath, opts = {}) {
     const cmd = typeof node.command === 'string' ? node.command.trim() : '';
     const argsList = Array.isArray(node.args) ? node.args.map((a) => String(a ?? '')) : [];
     const joinedCmd = [cmd, ...argsList].filter(Boolean).join(' ');
+    const effectiveCmd = argsList.length > 0
+      ? [cmd, ...argsList].filter(Boolean).map(quoteArgForSecurityCheck).join(' ')
+      : joinedCmd;
     if (joinedCmd) {
       scanTextForSecrets(joinedCmd, filePath, 'hooks', findings, resolvedLang);
-      let sec = checkCommandSecurity({ commandLine: joinedCmd });
+      let sec = checkCommandSecurity({ commandLine: effectiveCmd });
+      if (argsList.length > 0 && !(sec && sec.allow === false && sec.category !== 'rtk_noisy_cmd')) {
+        const rawSec = checkCommandSecurity({ commandLine: joinedCmd });
+        if (rawSec && rawSec.allow === false && rawSec.category !== 'rtk_noisy_cmd') {
+          sec = rawSec;
+        }
+      }
       if (!(sec && sec.allow === false && sec.category !== 'rtk_noisy_cmd')) {
         for (const arg of argsList) {
           if (!arg || !arg.trim()) continue;

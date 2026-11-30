@@ -269,9 +269,55 @@ export async function localizeFaultWithV8Sbfl(opts = {}) {
 // 2. Bitap (Shift-Or) + Blank-Line Elastic AST Patch Healer
 // ============================================================================
 
+function stripTrailingLineCommentSafe(line = '') {
+  const s = String(line || '');
+  let inSingle = false;
+  let inDouble = false;
+  let inTemplate = false;
+  let inRegex = false;
+  let inRegexClass = false;
+  let lastSig = '';
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (inSingle) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === "'") { inSingle = false; lastSig = "'"; }
+      continue;
+    }
+    if (inDouble) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === '"') { inDouble = false; lastSig = '"'; }
+      continue;
+    }
+    if (inTemplate) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === '`') { inTemplate = false; lastSig = '`'; }
+      continue;
+    }
+    if (inRegex) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === '[') { inRegexClass = true; continue; }
+      if (ch === ']') { inRegexClass = false; continue; }
+      if (ch === '/' && !inRegexClass) { inRegex = false; lastSig = '/'; }
+      continue;
+    }
+    if (ch === '/' && s[i + 1] === '/') {
+      return s.slice(0, i);
+    }
+    if (ch === "'") { inSingle = true; continue; }
+    if (ch === '"') { inDouble = true; continue; }
+    if (ch === '`') { inTemplate = true; continue; }
+    if (ch === '/' && s[i + 1] !== '*') {
+      const canRegex = !lastSig || '(=?:,[!&|{};+-*%<>~^\n'.includes(lastSig);
+      if (canRegex) { inRegex = true; continue; }
+    }
+    if (!/\s/.test(ch)) lastSig = ch;
+  }
+  return s;
+}
+
 function normCodeLine(line = '') {
-  return String(line || '')
-    .replace(/\/\/.*$/, '')
+  return stripTrailingLineCommentSafe(line)
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -326,10 +372,23 @@ export function healSearchBlockBitapAst(
   const rawSearchLines = searchText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
 
   const searchNonEmpty = [];
-  for (const l of rawSearchLines) {
+  let firstSearchCodeIdx = -1;
+  let lastSearchCodeIdx = -1;
+  for (let i = 0; i < rawSearchLines.length; i++) {
+    const l = rawSearchLines[i];
     const n = normCodeLine(l);
-    if (n) searchNonEmpty.push({ raw: l, norm: n });
+    if (n) {
+      if (firstSearchCodeIdx === -1) firstSearchCodeIdx = i;
+      lastSearchCodeIdx = i;
+      searchNonEmpty.push({ raw: l, norm: n });
+    }
   }
+  const leadingCommentLines = firstSearchCodeIdx > 0
+    ? rawSearchLines.slice(0, firstSearchCodeIdx).map((l) => l.trim()).filter(Boolean)
+    : [];
+  const trailingCommentLines = lastSearchCodeIdx >= 0 && lastSearchCodeIdx < rawSearchLines.length - 1
+    ? rawSearchLines.slice(lastSearchCodeIdx + 1).map((l) => l.trim()).filter(Boolean)
+    : [];
   if (searchNonEmpty.length < 2) {
     return { healed: false, reason: 'too_short' };
   }
@@ -423,14 +482,61 @@ export function healSearchBlockBitapAst(
     });
   }
 
-  const removeCount = best.endOrigIdx - best.startOrigIdx + 1;
-  contentLines.splice(best.startOrigIdx, removeCount, ...replaceLines);
+  let spliceStart = best.startOrigIdx;
+  let spliceEnd = best.endOrigIdx;
+  if (leadingCommentLines.length > 0) {
+    let cursor = spliceStart - 1;
+    let matchedAllLead = true;
+    for (let k = leadingCommentLines.length - 1; k >= 0; k--) {
+      while (cursor >= 0 && !contentLines[cursor].trim()) cursor--;
+      if (cursor < 0 || normCodeLine(contentLines[cursor]) !== '') {
+        matchedAllLead = false;
+        break;
+      }
+      const cTrim = contentLines[cursor].trim();
+      const sTrim = leadingCommentLines[k];
+      if (cTrim !== sTrim && charDiceSimilarity(sTrim, cTrim) < 0.72) {
+        matchedAllLead = false;
+        break;
+      }
+      cursor--;
+    }
+    if (matchedAllLead) {
+      spliceStart = cursor + 1;
+      while (spliceStart < best.startOrigIdx && !contentLines[spliceStart].trim()) spliceStart++;
+    }
+  }
+  if (trailingCommentLines.length > 0) {
+    let cursor = spliceEnd + 1;
+    let matchedAllTrail = true;
+    for (let k = 0; k < trailingCommentLines.length; k++) {
+      while (cursor < contentLines.length && !contentLines[cursor].trim()) cursor++;
+      if (cursor >= contentLines.length || normCodeLine(contentLines[cursor]) !== '') {
+        matchedAllTrail = false;
+        break;
+      }
+      const cTrim = contentLines[cursor].trim();
+      const sTrim = trailingCommentLines[k];
+      if (cTrim !== sTrim && charDiceSimilarity(sTrim, cTrim) < 0.72) {
+        matchedAllTrail = false;
+        break;
+      }
+      cursor++;
+    }
+    if (matchedAllTrail) {
+      spliceEnd = cursor - 1;
+      while (spliceEnd > best.endOrigIdx && !contentLines[spliceEnd].trim()) spliceEnd--;
+    }
+  }
+
+  const removeCount = spliceEnd - spliceStart + 1;
+  contentLines.splice(spliceStart, removeCount, ...replaceLines);
 
   return {
     healed: true,
     nextContent: contentLines.join(eol),
     similarity: Number(best.sim.toFixed(3)),
-    matchedLine: best.startOrigIdx + 1,
+    matchedLine: spliceStart + 1,
     savedRetryChars: originalContent.length,
   };
 }
@@ -528,6 +634,13 @@ export function skimAstBranchesWithBraceBalance(codeText = '', query = '', { max
     const declMatch = clean.match(/\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)/);
     if (declMatch) cur.declaredVars.add(declMatch[1]);
     for (const id of clean.match(/[A-Za-z_$][A-Za-z0-9_$]{2,}/g) || []) cur.usedVars.add(id);
+
+    if (baseDepth === 0 && depth > 0) {
+      regions.push(cur);
+      baseDepth = depth;
+      cur = { start: i + 1, lines: [], declaredVars: new Set(), usedVars: new Set(), score: 0, braceDelta: 0 };
+      continue;
+    }
 
     if (depth < baseDepth) {
       regions.push(cur);

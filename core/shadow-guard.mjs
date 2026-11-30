@@ -5,9 +5,9 @@
  * позволяя мгновенно откатить повреждённые или ошибочно изменённые файлы.
  */
 
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { safeReadJsonSync, atomicWriteJsonSync, withFileLockSync } from './safe-json.mjs';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
@@ -109,12 +109,70 @@ function ensureStorage() {
 
 /**
  * Читает индекс чекпоинтов из index.json.
+ * @param {{ throwOnIoError?: boolean }} [options={}]
  * @returns {Array<object>} Массив чекпоинтов.
  */
-function loadIndex() {
+function loadIndex({ throwOnIoError = false } = {}) {
   ensureStorage();
-  const raw = safeReadJsonSync(getIndexFile(), () => []);
+  const raw = safeReadJsonSync(getIndexFile(), () => [], { throwOnIoError: Boolean(throwOnIoError) });
   return Array.isArray(raw) ? raw : [];
+}
+
+function resolveClosestAncestorRealpath(targetPath) {
+  let cur = resolve(targetPath);
+  for (let d = 0; d < 64; d++) {
+    if (existsSync(cur)) {
+      try {
+        return realpathSync(cur);
+      } catch {
+        return '';
+      }
+    }
+    const parent = dirname(cur);
+    if (!parent || parent === cur) break;
+    cur = parent;
+  }
+  return '';
+}
+
+function assertTargetInsideWorkspaceRealpath(filePath, workspaceRoot, isEn) {
+  const effectiveRoot = resolveEffectiveProjectRoot(filePath, workspaceRoot || '') || (workspaceRoot ? resolve(workspaceRoot) : '');
+  if (!effectiveRoot) return;
+  const realRoot = resolveClosestAncestorRealpath(effectiveRoot);
+  const realParent = resolveClosestAncestorRealpath(dirname(filePath));
+  if (!realRoot || !realParent) {
+    throw new Error(isEn ? 'Unable to verify realpath inside workspace root' : 'Не удалось проверить реальный путь внутри воркспейса');
+  }
+  const normRoot = process.platform === 'win32' ? realRoot.toLowerCase() : realRoot;
+  const normParent = process.platform === 'win32' ? realParent.toLowerCase() : realParent;
+  const rel = relative(normRoot, normParent);
+  if (rel !== '' && (rel.startsWith('..') || isAbsolute(rel))) {
+    throw new Error(isEn ? 'Target parent resolves outside workspace root' : 'Родительская директория выходит за пределы воркспейса (симлинк/junction)');
+  }
+}
+
+function unlinkLeafIfSymlink(targetPath) {
+  let targetStat = null;
+  try {
+    targetStat = lstatSync(targetPath);
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  if (targetStat && targetStat.isSymbolicLink()) {
+    unlinkWithRetrySync(targetPath);
+  }
+}
+
+function unlinkTargetIfExists(targetPath) {
+  let targetStat = null;
+  try {
+    targetStat = lstatSync(targetPath);
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  if (targetStat || existsSync(targetPath)) {
+    unlinkWithRetrySync(targetPath);
+  }
 }
 
 /**
@@ -298,7 +356,7 @@ export function createShadowCheckpoint(params = {}) {
       statOk = false;
     }
 
-    const currentList = loadIndex();
+    const currentList = loadIndex({ throwOnIoError: true });
     if (preExisted && statOk && preSizeBytes > 0) {
       // Skip duplicate .bak copy only when the same turn already snapshotted exact size+mtime
       const latestSame = currentList.find((c) => {
@@ -364,7 +422,7 @@ export function createShadowCheckpoint(params = {}) {
         : (item.workspaceRoot || '');
       const wsKey = itemWs ? normalizeRootForMatch(itemWs) : 'global';
       const cnt = (countsByWs.get(wsKey) || 0) + 1;
-      if (cnt <= MAX_CHECKPOINTS_PER_WORKSPACE) {
+      if (cnt <= MAX_CHECKPOINTS_PER_WORKSPACE || (turnId && item.turnId === turnId)) {
         countsByWs.set(wsKey, cnt);
         kept.push(item);
       } else {
@@ -559,7 +617,7 @@ export function rollbackCheckpoint(checkpointId = 'latest', workspaceRoot = '', 
   let lockOutcome;
   try {
     lockOutcome = withFileLockSync(indexFile, () => {
-      const list = loadIndex();
+      const list = loadIndex({ throwOnIoError: true });
       if (list.length === 0) {
         return { ok: false, error: isEn ? 'Checkpoints list is empty' : 'Список чекпоинтов пуст' };
       }
@@ -585,6 +643,7 @@ export function rollbackCheckpoint(checkpointId = 'latest', workspaceRoot = '', 
       }
 
       try {
+        assertTargetInsideWorkspaceRealpath(checkpoint.filePath, checkpoint.workspaceRoot, isEn);
         const hasBackup = checkpoint.backedUp !== undefined ? Boolean(checkpoint.backedUp) : Boolean(checkpoint.existed);
         if (checkpoint.existed) {
           if (!hasBackup) {
@@ -600,24 +659,11 @@ export function rollbackCheckpoint(checkpointId = 'latest', workspaceRoot = '', 
             return { ok: false, error: isEn ? `Snapshot file ${checkpoint.id}.bak is missing` : `Файл снимка ${checkpoint.id}.bak отсутствует` };
           }
           mkdirSync(dirname(checkpoint.filePath), { recursive: true });
-          try {
-            if (lstatSync(checkpoint.filePath).isSymbolicLink()) {
-              unlinkWithRetrySync(checkpoint.filePath);
-            }
-          } catch {}
+          unlinkLeafIfSymlink(checkpoint.filePath);
           copyFileWithRetrySync(bakPath, checkpoint.filePath);
         } else {
           // Если файл был создан с нуля инструментом — аккуратно удаляем его (включая битые симлинки)
-          let targetExists = existsSync(checkpoint.filePath);
-          if (!targetExists) {
-            try {
-              lstatSync(checkpoint.filePath);
-              targetExists = true;
-            } catch {}
-          }
-          if (targetExists) {
-            unlinkWithRetrySync(checkpoint.filePath);
-          }
+          unlinkTargetIfExists(checkpoint.filePath);
         }
 
         const restoredAt = new Date().toISOString();
@@ -897,7 +943,7 @@ export function rollbackTurn(turnId = 'latest', workspaceRoot = '', opts = {}) {
   let lockOutcome;
   try {
     lockOutcome = withFileLockSync(indexFile, () => {
-      const list = loadIndex();
+      const list = loadIndex({ throwOnIoError: true });
       if (list.length === 0) {
         return { ok: false, error: isEn ? 'Checkpoints list is empty' : 'Список чекпоинтов пуст' };
       }
@@ -932,8 +978,13 @@ export function rollbackTurn(turnId = 'latest', workspaceRoot = '', opts = {}) {
         return { ok: false, error: isEn ? `Turn ${resolvedTurnId} has already been rolled back` : `Ход ${resolvedTurnId} уже был откачен` };
       }
 
-      // Verify all backups exist before mutating disk (atomic safety)
+      // Verify all backups and parent realpaths before mutating disk (atomic safety)
       for (const cp of baselineByFile.values()) {
+        try {
+          assertTargetInsideWorkspaceRealpath(cp.filePath, cp.workspaceRoot, isEn);
+        } catch (pathErr) {
+          return { ok: false, error: String(pathErr?.message || pathErr) };
+        }
         const hasBackup = cp.backedUp !== undefined ? Boolean(cp.backedUp) : Boolean(cp.existed);
         if (cp.existed) {
           if (!hasBackup) {
@@ -956,27 +1007,15 @@ export function rollbackTurn(turnId = 'latest', workspaceRoot = '', opts = {}) {
       const primaryCp = turnCps[0];
       try {
         for (const cp of baselineByFile.values()) {
+          assertTargetInsideWorkspaceRealpath(cp.filePath, cp.workspaceRoot, isEn);
           if (cp.existed) {
             const bakPath = join(checkpointsDir, `${cp.id}.bak`);
             mkdirSync(dirname(cp.filePath), { recursive: true });
-            try {
-              if (lstatSync(cp.filePath).isSymbolicLink()) {
-                unlinkWithRetrySync(cp.filePath);
-              }
-            } catch {}
+            unlinkLeafIfSymlink(cp.filePath);
             copyFileWithRetrySync(bakPath, cp.filePath);
             restoredFiles.push(cp.filePath);
           } else {
-            let targetExists = existsSync(cp.filePath);
-            if (!targetExists) {
-              try {
-                lstatSync(cp.filePath);
-                targetExists = true;
-              } catch {}
-            }
-            if (targetExists) {
-              unlinkWithRetrySync(cp.filePath);
-            }
+            unlinkTargetIfExists(cp.filePath);
             deletedFiles.push(cp.filePath);
           }
         }
@@ -998,6 +1037,27 @@ export function rollbackTurn(turnId = 'latest', workspaceRoot = '', opts = {}) {
           primaryCheckpoint: primaryCp,
         };
       } catch (err) {
+        if (restoredFiles.length > 0 || deletedFiles.length > 0) {
+          const restoredAt = new Date().toISOString();
+          const touchedKeys = new Set([...restoredFiles, ...deletedFiles].map(normPathKey));
+          const touchedIds = new Set(
+            turnCps.filter((c) => c?.filePath && touchedKeys.has(normPathKey(c.filePath))).map((c) => c.id)
+          );
+          if (touchedIds.size > 0) {
+            const partialUpdated = list.map((c) => (
+              touchedIds.has(c.id) ? { ...c, restored: true, restoredAt } : c
+            ));
+            try { atomicWriteJsonSync(indexFile, partialUpdated); } catch {}
+          }
+          return {
+            ok: false,
+            partial: true,
+            error: String(err?.message || err),
+            restoredFiles,
+            deletedFiles,
+            count: restoredFiles.length + deletedFiles.length,
+          };
+        }
         return { ok: false, error: String(err?.message || err) };
       }
     }, { maxWaitMs: Math.max(50, Number(maxWaitMs) || 12000) });
@@ -1006,6 +1066,9 @@ export function rollbackTurn(turnId = 'latest', workspaceRoot = '', opts = {}) {
   }
 
   if (!lockOutcome.ok) {
+    for (const fp of [...(lockOutcome.restoredFiles || []), ...(lockOutcome.deletedFiles || [])]) {
+      try { invalidateReadCacheForFile(fp); } catch {}
+    }
     return lockOutcome;
   }
 

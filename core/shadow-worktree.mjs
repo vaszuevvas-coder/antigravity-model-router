@@ -95,28 +95,32 @@ function validateSafeWorktreeId(id = '') {
   return clean;
 }
 
-function loadIndex(indexFile) {
-  const raw = safeReadJsonSync(indexFile, () => ({ entries: [] }), { selfHeal: false });
+function loadIndex(indexFile, { throwOnIoError = false } = {}) {
+  const raw = safeReadJsonSync(indexFile, () => ({ entries: [] }), { selfHeal: false, throwOnIoError: Boolean(throwOnIoError) });
   return Array.isArray(raw?.entries) ? raw.entries : [];
+}
+
+function findEntryInList(entries = [], safeOpts = {}) {
+  const rawId = asStr(safeOpts.id, 80).trim();
+  const id = validateSafeWorktreeId(rawId);
+  if (rawId && !id) {
+    return null;
+  }
+  const wsFilter = normWsKey(safeOpts.workspaceRoot);
+  if (id) {
+    return entries.find((e) => e?.id === id) || null;
+  }
+  if (wsFilter) {
+    return entries.find((e) => normWsKey(e?.workspaceRoot) === wsFilter || normWsKey(e?.repoRoot) === wsFilter) || null;
+  }
+  return null;
 }
 
 function findEntry(opts = {}) {
   const safeOpts = asObj(opts);
   const paths = resolvePaths(safeOpts.cacheDir);
-  const rawId = asStr(safeOpts.id, 80).trim();
-  const id = validateSafeWorktreeId(rawId);
   const entries = loadIndex(paths.indexFile);
-  if (rawId && !id) {
-    return { paths, entries, entry: null };
-  }
-  const wsFilter = normWsKey(safeOpts.workspaceRoot);
-  let match = null;
-  if (id) {
-    match = entries.find((e) => e?.id === id) || null;
-  } else if (wsFilter) {
-    match = entries.find((e) => normWsKey(e?.workspaceRoot) === wsFilter || normWsKey(e?.repoRoot) === wsFilter) || null;
-  }
-  return { paths, entries, entry: match };
+  return { paths, entries, entry: findEntryInList(entries, safeOpts) };
 }
 
 function parseArgvTokens(cmdLine = '') {
@@ -444,15 +448,7 @@ export function runInShadowWorktree(opts = {}) {
   };
 }
 
-/**
- * Возвращает список изменённых файлов и diff внутри изолированной песочницы.
- * @param {object} [opts={}]
- * @returns {object}
- */
-export function getShadowWorktreeDiff(opts = {}) {
-  const safeOpts = asObj(opts);
-  const isEn = String(safeOpts.lang || '').trim().toLowerCase() === 'en';
-  const { entry } = findEntry(safeOpts);
+function computeDiffForEntry(entry, isEn) {
   if (!entry || !existsSync(entry.worktreePath)) {
     return { ok: false, error: isEn ? 'Git worktree sandbox not found' : 'Песочница git worktree не найдена', changedFiles: [] };
   }
@@ -516,6 +512,70 @@ export function getShadowWorktreeDiff(opts = {}) {
 }
 
 /**
+ * Возвращает список изменённых файлов и diff внутри изолированной песочницы.
+ * @param {object} [opts={}]
+ * @returns {object}
+ */
+export function getShadowWorktreeDiff(opts = {}) {
+  const safeOpts = asObj(opts);
+  const isEn = String(safeOpts.lang || '').trim().toLowerCase() === 'en';
+  const { entry } = findEntry(safeOpts);
+  return computeDiffForEntry(entry, isEn);
+}
+
+function isPathInsideRealBase(realBase, candidate) {
+  const r = process.platform === 'win32' ? realBase.toLowerCase() : realBase;
+  const t = process.platform === 'win32' ? resolve(candidate).toLowerCase() : resolve(candidate);
+  const rel = relative(r, t);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+function resolveRealParentSafe(absPath) {
+  let cur = dirname(absPath);
+  for (let d = 0; d < 64; d++) {
+    if (existsSync(cur)) {
+      try {
+        return realpathSync(cur);
+      } catch {
+        return '';
+      }
+    }
+    const p = dirname(cur);
+    if (!p || p === cur) break;
+    cur = p;
+  }
+  return '';
+}
+
+function discardEntryLocked(paths, entry, isEn) {
+  if (entry.repoRoot && existsSync(entry.repoRoot)) {
+    runGit(['worktree', 'remove', '--force', entry.worktreePath], entry.repoRoot, 8000);
+    runGit(['worktree', 'prune'], entry.repoRoot, 4000);
+  }
+  let removeError = '';
+  if (entry.worktreePath && existsSync(entry.worktreePath)) {
+    try {
+      rmSync(entry.worktreePath, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 });
+    } catch (err) {
+      removeError = String(err?.message || err);
+    }
+  }
+
+  if (entry.worktreePath && existsSync(entry.worktreePath)) {
+    return {
+      ok: false,
+      id: entry.id,
+      removed: false,
+      error: removeError || (isEn ? 'Failed to delete shadow worktree directory (still exists)' : 'Не удалось удалить каталог песочницы (всё ещё существует)'),
+    };
+  }
+
+  const next = loadIndex(paths.indexFile, { throwOnIoError: true }).filter((e) => e?.id !== entry.id);
+  atomicWriteJsonSync(paths.indexFile, { entries: next });
+  return { ok: true, id: entry.id, removed: true };
+}
+
+/**
  * Переносит проверенные изменения из песочницы в основной проект с созданием теневого чекпоинта.
  * @param {object} [opts={}]
  * @returns {object}
@@ -523,156 +583,236 @@ export function getShadowWorktreeDiff(opts = {}) {
 export function promoteShadowWorktree(opts = {}) {
   const safeOpts = asObj(opts);
   const isEn = String(safeOpts.lang || '').trim().toLowerCase() === 'en';
-  const diff = getShadowWorktreeDiff(safeOpts);
-  if (!diff.ok) return diff;
-  const { entry } = findEntry(safeOpts);
-  if (!entry) return { ok: false, error: isEn ? 'Sandbox not found' : 'Песочница не найдена' };
+  const paths = resolvePaths(safeOpts.cacheDir);
+  ensureStorageDirs(paths);
 
-  const promotedFiles = [];
-  const deletedFiles = [];
-  const failedFiles = [];
-  const promoteTurnId = `wt_promote_${entry.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-  let realRepoRoot = resolve(entry.repoRoot);
-  try {
-    realRepoRoot = realpathSync(entry.repoRoot);
-  } catch {}
-  const isInsideRealRepo = (candidate) => {
-    const r = process.platform === 'win32' ? realRepoRoot.toLowerCase() : realRepoRoot;
-    const t = process.platform === 'win32' ? resolve(candidate).toLowerCase() : resolve(candidate);
-    const rel = relative(r, t);
-    return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
-  };
-  const resolveRealParentSafe = (absPath) => {
-    let cur = dirname(absPath);
-    for (let d = 0; d < 64; d++) {
-      if (existsSync(cur)) {
-        try {
-          return realpathSync(cur);
-        } catch {
-          return '';
+  return withFileLockSync(paths.indexFile, () => {
+    const entries = loadIndex(paths.indexFile, { throwOnIoError: true });
+    const entry = findEntryInList(entries, safeOpts);
+    if (!entry) return { ok: false, error: isEn ? 'Sandbox not found' : 'Песочница не найдена' };
+
+    const diff = computeDiffForEntry(entry, isEn);
+    if (!diff.ok) return diff;
+
+    const promotedFiles = [];
+    const deletedFiles = [];
+    const failedFiles = [];
+    const validatedOps = [];
+    const promoteTurnId = `wt_promote_${entry.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+    let realRepoRoot = resolve(entry.repoRoot);
+    try {
+      realRepoRoot = realpathSync(entry.repoRoot);
+    } catch {}
+    let realWorktreeRoot = resolve(entry.worktreePath);
+    try {
+      realWorktreeRoot = realpathSync(entry.worktreePath);
+    } catch {}
+
+    // Pass 1: validate every target & source realpath before mutating repoRoot
+    for (const item of diff.changedFiles) {
+      const targetAbs = resolve(entry.repoRoot, item.path);
+      const srcAbs = resolve(entry.worktreePath, item.path);
+      const relToRepo = relative(entry.repoRoot, targetAbs);
+      if (!relToRepo || relToRepo.startsWith('..') || isAbsolute(relToRepo)) continue;
+
+      const realParent = resolveRealParentSafe(targetAbs);
+      if (!realParent || !isPathInsideRealBase(realRepoRoot, realParent)) {
+        failedFiles.push({ path: item.path, error: 'Target parent resolves outside repository root' });
+        continue;
+      }
+
+      let targetLst = null;
+      try {
+        targetLst = lstatSync(targetAbs);
+      } catch (err) {
+        if (err?.code !== 'ENOENT') {
+          failedFiles.push({ path: item.path, error: String(err?.message || err) });
+          continue;
         }
       }
-      const p = dirname(cur);
-      if (!p || p === cur) break;
-      cur = p;
-    }
-    return '';
-  };
+      const targetIsDir = Boolean(targetLst && targetLst.isDirectory());
+      if (targetLst && targetLst.isSymbolicLink() && item.status !== 'deleted') {
+        failedFiles.push({ path: item.path, error: 'Refusing to overwrite symlink target in repository' });
+        continue;
+      }
 
-  for (const item of diff.changedFiles) {
-    const targetAbs = resolve(entry.repoRoot, item.path);
-    const srcAbs = resolve(entry.worktreePath, item.path);
-    const relToRepo = relative(entry.repoRoot, targetAbs);
-    if (!relToRepo || relToRepo.startsWith('..') || isAbsolute(relToRepo)) continue;
+      if (item.status !== 'deleted') {
+        const relToWt = relative(entry.worktreePath, srcAbs);
+        if (!relToWt || relToWt.startsWith('..') || isAbsolute(relToWt)) {
+          failedFiles.push({ path: item.path, error: 'Source path escapes worktree root' });
+          continue;
+        }
+        const realSrcParent = resolveRealParentSafe(srcAbs);
+        if (!realSrcParent || !isPathInsideRealBase(realWorktreeRoot, realSrcParent)) {
+          failedFiles.push({ path: item.path, error: 'Source parent resolves outside shadow worktree root' });
+          continue;
+        }
+        let srcLst = null;
+        try {
+          srcLst = lstatSync(srcAbs);
+        } catch {
+          srcLst = null;
+        }
+        if (!srcLst) {
+          failedFiles.push({ path: item.path, error: 'Source file missing in worktree' });
+          continue;
+        }
+        if (srcLst.isSymbolicLink()) {
+          failedFiles.push({ path: item.path, error: 'Symlinks inside shadow worktree cannot be promoted' });
+          continue;
+        }
+        if (!srcLst.isFile()) {
+          failedFiles.push({ path: item.path, error: 'Source entry in worktree is not a regular file' });
+          continue;
+        }
+        let realSrc = '';
+        try {
+          realSrc = realpathSync(srcAbs);
+        } catch {
+          realSrc = '';
+        }
+        if (!realSrc || !isPathInsideRealBase(realWorktreeRoot, realSrc)) {
+          failedFiles.push({ path: item.path, error: 'Source realpath resolves outside shadow worktree root' });
+          continue;
+        }
+      }
 
-    const realParent = resolveRealParentSafe(targetAbs);
-    if (!realParent || !isInsideRealRepo(realParent)) {
-      failedFiles.push({ path: item.path, error: 'Target parent resolves outside repository root' });
-      continue;
+      validatedOps.push({ item, targetAbs, srcAbs, targetLst, targetIsDir });
     }
 
-    let targetLst = null;
-    try {
-      targetLst = lstatSync(targetAbs);
-    } catch {}
-    const targetIsDir = Boolean(targetLst && targetLst.isDirectory());
-    if (targetLst && targetLst.isSymbolicLink() && item.status !== 'deleted') {
-      failedFiles.push({ path: item.path, error: 'Refusing to overwrite symlink target in repository' });
-      continue;
+    if (failedFiles.length > 0) {
+      return {
+        ok: false,
+        id: entry.id,
+        turnId: promoteTurnId,
+        promotedFiles: [],
+        deletedFiles: [],
+        failedFiles,
+        count: 0,
+        cleanedUp: false,
+        rolledBack: true,
+        error: isEn
+          ? `Failed to validate ${failedFiles.length} file(s); no changes written`
+          : `Ошибка валидации файлов (${failedFiles.length}); изменения не применены`,
+      };
     }
-    if (!targetIsDir) {
+
+    // Pass 1b: create shadow checkpoints fail-closed before touching repoRoot
+    for (const op of validatedOps) {
+      if (op.targetIsDir) continue;
+      let cp = null;
+      let cpError = '';
       try {
-        createShadowCheckpoint({
-          filePath: targetAbs,
+        cp = createShadowCheckpoint({
+          filePath: op.targetAbs,
           workspaceRoot: entry.repoRoot,
           toolName: 'worktree_promote',
           turnId: promoteTurnId,
           turnLabel: isEn ? `Apply sandbox: ${entry.label}` : `Применение песочницы: ${entry.label}`,
         });
-      } catch {}
+      } catch (err) {
+        cpError = String(err?.message || err);
+      }
+      const needsBackup = Boolean(op.targetLst && op.targetLst.isFile());
+      if (!cp) {
+        failedFiles.push({
+          path: op.item.path,
+          error: cpError || 'Failed to create shadow backup checkpoint before promote',
+        });
+      }
     }
 
-    if (item.status === 'deleted') {
-      try {
-        if (targetLst) {
-          unlinkSync(targetAbs);
-          deletedFiles.push(item.path);
-        }
-      } catch (err) {
-        failedFiles.push({ path: item.path, error: String(err?.message || err) });
-      }
-    } else {
-      let srcLst = null;
-      try {
-        srcLst = lstatSync(srcAbs);
-      } catch {}
-      if (srcLst) {
+    if (failedFiles.length > 0) {
+      return {
+        ok: false,
+        id: entry.id,
+        turnId: promoteTurnId,
+        promotedFiles: [],
+        deletedFiles: [],
+        failedFiles,
+        count: 0,
+        cleanedUp: false,
+        rolledBack: true,
+        error: isEn
+          ? `Failed to snapshot ${failedFiles.length} file(s) before promote; no changes written`
+          : `Не удалось создать теневой снимок файлов (${failedFiles.length}); изменения не применены`,
+      };
+    }
+
+    // Pass 2: apply validated mutations
+    for (const op of validatedOps) {
+      const { item, targetAbs, srcAbs, targetLst } = op;
+      if (item.status === 'deleted') {
         try {
-          if (srcLst.isSymbolicLink()) {
-            failedFiles.push({ path: item.path, error: 'Symlinks inside shadow worktree cannot be promoted' });
-          } else if (srcLst.isFile()) {
-            mkdirSync(dirname(targetAbs), { recursive: true });
-            copyFileSync(srcAbs, targetAbs);
-            promotedFiles.push(item.path);
-          } else {
-            failedFiles.push({ path: item.path, error: 'Source entry in worktree is not a regular file' });
+          if (targetLst) {
+            unlinkSync(targetAbs);
+            deletedFiles.push(item.path);
           }
         } catch (err) {
           failedFiles.push({ path: item.path, error: String(err?.message || err) });
         }
       } else {
-        failedFiles.push({ path: item.path, error: 'Source file missing in worktree' });
+        try {
+          mkdirSync(dirname(targetAbs), { recursive: true });
+          copyFileSync(srcAbs, targetAbs);
+          promotedFiles.push(item.path);
+        } catch (err) {
+          failedFiles.push({ path: item.path, error: String(err?.message || err) });
+        }
       }
     }
-  }
 
-  if (failedFiles.length > 0) {
-    const hasMutated = promotedFiles.length > 0 || deletedFiles.length > 0;
-    let rollbackRes = { ok: true };
-    if (hasMutated) {
-      try {
-        rollbackRes = rollbackTurn(promoteTurnId, entry.repoRoot, { lang: safeOpts.lang }) || { ok: false, error: 'Rollback returned empty result' };
-      } catch (err) {
-        rollbackRes = { ok: false, error: String(err?.message || err) };
+    if (failedFiles.length > 0) {
+      const hasMutated = promotedFiles.length > 0 || deletedFiles.length > 0;
+      let rollbackRes = { ok: true };
+      if (hasMutated) {
+        try {
+          rollbackRes = rollbackTurn(promoteTurnId, entry.repoRoot, { lang: safeOpts.lang }) || { ok: false, error: 'Rollback returned empty result' };
+        } catch (err) {
+          rollbackRes = { ok: false, error: String(err?.message || err) };
+        }
       }
+      const rolledBack = Boolean(rollbackRes?.ok);
+      const rollbackError = rolledBack ? '' : String(rollbackRes?.error || (isEn ? 'Rollback failed' : 'Ошибка отката'));
+      return {
+        ok: false,
+        id: entry.id,
+        turnId: promoteTurnId,
+        promotedFiles: [],
+        deletedFiles: [],
+        failedFiles,
+        count: 0,
+        cleanedUp: false,
+        rolledBack,
+        ...(rollbackError ? { rollbackError } : {}),
+        error: rolledBack
+          ? (isEn
+              ? `Failed to promote ${failedFiles.length} file(s); changes rolled back`
+              : `Не удалось перенести файлов: ${failedFiles.length}; изменения откачены`)
+          : (isEn
+              ? `Failed to promote ${failedFiles.length} file(s); rollback incomplete: ${rollbackError}`
+              : `Не удалось перенести файлов: ${failedFiles.length}; неполный откат: ${rollbackError}`),
+      };
     }
-    const rolledBack = Boolean(rollbackRes?.ok);
-    const rollbackError = rolledBack ? '' : String(rollbackRes?.error || (isEn ? 'Rollback failed' : 'Ошибка отката'));
+
+    const cleanup = safeOpts.cleanup !== false;
+    let cleanupRes = { ok: true };
+    if (cleanup) {
+      cleanupRes = discardEntryLocked(paths, entry, isEn);
+    }
+
     return {
-      ok: false,
+      ok: true,
       id: entry.id,
       turnId: promoteTurnId,
-      promotedFiles: [],
-      deletedFiles: [],
-      failedFiles,
-      count: 0,
-      cleanedUp: false,
-      rolledBack,
-      ...(rollbackError ? { rollbackError } : {}),
-      error: rolledBack
-        ? (isEn
-            ? `Failed to promote ${failedFiles.length} file(s); changes rolled back`
-            : `Не удалось перенести файлов: ${failedFiles.length}; изменения откачены`)
-        : (isEn
-            ? `Failed to promote ${failedFiles.length} file(s); rollback incomplete: ${rollbackError}`
-            : `Не удалось перенести файлов: ${failedFiles.length}; неполный откат: ${rollbackError}`),
+      promotedFiles,
+      deletedFiles,
+      count: promotedFiles.length + deletedFiles.length,
+      cleanedUp: cleanup ? Boolean(cleanupRes?.ok) : false,
+      ...(cleanup && !cleanupRes?.ok ? { cleanupError: cleanupRes?.error || 'Cleanup failed' } : {}),
     };
-  }
-
-  const cleanup = safeOpts.cleanup !== false;
-  if (cleanup) {
-    discardShadowWorktree({ ...safeOpts, id: entry.id });
-  }
-
-  return {
-    ok: true,
-    id: entry.id,
-    turnId: promoteTurnId,
-    promotedFiles,
-    deletedFiles,
-    count: promotedFiles.length + deletedFiles.length,
-    cleanedUp: cleanup,
-  };
+  }, { maxWaitMs: 12000 });
 }
 
 /**
@@ -683,25 +823,17 @@ export function promoteShadowWorktree(opts = {}) {
 export function discardShadowWorktree(opts = {}) {
   const safeOpts = asObj(opts);
   const isEn = String(safeOpts.lang || '').trim().toLowerCase() === 'en';
-  const { paths, entry } = findEntry(safeOpts);
-  if (!entry) {
+  const paths = resolvePaths(safeOpts.cacheDir);
+  if (!existsSync(paths.indexFile)) {
     return { ok: false, error: isEn ? 'Git worktree sandbox not found' : 'Песочница git worktree не найдена' };
   }
 
-  if (entry.repoRoot && existsSync(entry.repoRoot)) {
-    runGit(['worktree', 'remove', '--force', entry.worktreePath], entry.repoRoot, 8000);
-    runGit(['worktree', 'prune'], entry.repoRoot, 4000);
-  }
-  if (entry.worktreePath && existsSync(entry.worktreePath)) {
-    try {
-      rmSync(entry.worktreePath, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 });
-    } catch {}
-  }
-
-  withFileLockSync(paths.indexFile, () => {
-    const next = loadIndex(paths.indexFile).filter((e) => e?.id !== entry.id);
-    atomicWriteJsonSync(paths.indexFile, { entries: next });
-  });
-
-  return { ok: true, id: entry.id, removed: true };
+  return withFileLockSync(paths.indexFile, () => {
+    const entries = loadIndex(paths.indexFile, { throwOnIoError: true });
+    const entry = findEntryInList(entries, safeOpts);
+    if (!entry) {
+      return { ok: false, error: isEn ? 'Git worktree sandbox not found' : 'Песочница git worktree не найдена' };
+    }
+    return discardEntryLocked(paths, entry, isEn);
+  }, { maxWaitMs: 12000 });
 }
