@@ -31,6 +31,17 @@ const ACTIVE_WINDOW_MS = 3 * 60 * 1000; // 3 minutes active context window befor
 const IDE_MAX_READ_LINES = 800;
 const IDE_MAX_READ_BYTES = 46080;
 const UNSAFE_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty']);
+const INTERNAL_CACHE_DIR_RE = /(?:^|\/)(?:\.cache|\.system_generated)(?:\/|$)/i;
+
+function normalizeDedupPath(filePath = '') {
+  let resolved = filePath;
+  try {
+    resolved = resolve(filePath);
+  } catch {
+    resolved = filePath;
+  }
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
 
 /**
  * Merges a new [start, end] interval into an existing list of intervals,
@@ -176,8 +187,12 @@ export function checkAndRecordRead(opts = {}) {
   }
 
   // Normalize path and ignore internal caches
-  const normSlash = filePath.replace(/\\/g, '/').toLowerCase();
-  if (normSlash.includes('/.cache/') || normSlash.includes('/.system_generated/')) {
+  const rawSlash = filePath.replace(/\\/g, '/');
+  let resolvedSlash = rawSlash;
+  try {
+    resolvedSlash = resolve(filePath).replace(/\\/g, '/');
+  } catch {}
+  if (INTERNAL_CACHE_DIR_RE.test(rawSlash) || INTERNAL_CACHE_DIR_RE.test(resolvedSlash)) {
     return { allow: true, duplicate: false, savedBytes: 0, reason: '' };
   }
 
@@ -197,17 +212,16 @@ export function checkAndRecordRead(opts = {}) {
     return { allow: true, duplicate: false, savedBytes: 0, reason: '' };
   }
 
-  let normPath = '';
-  try {
-    normPath = resolve(filePath).toLowerCase();
-  } catch {
-    normPath = filePath.toLowerCase();
-  }
+  const normPath = normalizeDedupPath(filePath);
 
   const rawConvo = String(conversationId || 'default');
   const convoKey = UNSAFE_PROTO_KEYS.has(rawConvo) ? 'default' : rawConvo;
   const curStep = Number(stepIdx) || 0;
-  ensureCacheDir();
+  try {
+    ensureCacheDir();
+  } catch {
+    return { allow: true, duplicate: false, savedBytes: 0, reason: '' };
+  }
 
   const effStart = Math.max(1, Math.trunc(Number(startLine) || 1));
   const rawEnd = Number.isFinite(Number(endLine)) ? Math.trunc(Number(endLine)) : 0;
@@ -314,168 +328,190 @@ export function checkAndRecordRead(opts = {}) {
   let snapshotToSave = null;
   let deltaTelemetry = null;
 
-  updateJsonAtomicSync(getDedupFile(), createInitialState, (state) => {
-    const curTime = Number.isFinite(Number(opts?.nowMs)) ? Number(opts.nowMs) : Date.now();
-    let entries = Array.isArray(state?.entries) ? state.entries : [];
+  // Preload previous snapshot outside the 800ms read-dedup lock to avoid nested 5000ms snapshot locks
+  let preloadedPrevText = null;
+  let preloadedPrevSha1 = '';
+  if (
+    rawContent !== null &&
+    preEntry &&
+    preEntry.sha1 &&
+    preEntry.sha1 !== sha1 &&
+    preEntry.deltaServedSha1 !== sha1
+  ) {
+    try {
+      const snap = loadReadSnapshot({ sha1: preEntry.sha1, normPath, convoKey });
+      if (typeof snap === 'string' && snap.length > 0) {
+        preloadedPrevText = snap;
+        preloadedPrevSha1 = preEntry.sha1;
+      }
+    } catch {}
+  }
 
-    // Auto-prune entries older than 6 hours
-    entries = entries.filter((e) => e && (curTime - (e.ts || 0) <= TTL_MS));
+  try {
+    updateJsonAtomicSync(getDedupFile(), createInitialState, (state) => {
+      const curTime = Number.isFinite(Number(opts?.nowMs)) ? Number(opts.nowMs) : Date.now();
+      let entries = Array.isArray(state?.entries) ? state.entries : [];
 
-    const existingIdx = entries.findIndex(
-      (e) => e.convoKey === convoKey && e.normPath === normPath
-    );
-    const entry = existingIdx >= 0 ? entries[existingIdx] : null;
+      // Auto-prune entries older than 6 hours
+      entries = entries.filter((e) => e && (curTime - (e.ts || 0) <= TTL_MS));
 
-    const withinTimeWindow = Boolean(entry) && (curTime - (entry.ts || 0)) <= activeWindowMs;
-    const withinStepWindow = curStep === 0 || (curStep - (entry?.stepIdx || 0)) <= maxStepGap;
-    const afterCompactionReset = effectiveResetTs > 0 && (entry?.ts || 0) <= effectiveResetTs;
-    const sameCompactionEpoch = (entry?.compactionEpoch ?? compactionEpoch) === compactionEpoch;
-    const isFreshEntry =
-      Boolean(entry) &&
-      entry.sha1 === sha1 &&
-      withinTimeWindow &&
-      withinStepWindow &&
-      !afterCompactionReset &&
-      sameCompactionEpoch;
-
-    const priorRanges = entry
-      ? (Array.isArray(entry.ranges) && entry.ranges.length > 0
-          ? entry.ranges
-          : [[entry.startLine ?? 1, entry.endLine ?? 999999]])
-      : [];
-    const existingRanges = isFreshEntry ? priorRanges : [];
-
-    const priorCoversRange =
-      Boolean(entry) &&
-      priorRanges.some(
-        ([rs, re]) => rs <= effStart && (re >= effEnd || (re >= (entry.totalLines || 0) && effEnd <= totalLines))
+      const existingIdx = entries.findIndex(
+        (e) => e.convoKey === convoKey && e.normPath === normPath
       );
+      const entry = existingIdx >= 0 ? entries[existingIdx] : null;
 
-    const canTryDelta =
-      Boolean(entry) &&
-      rawContent !== null &&
-      withinTimeWindow &&
-      withinStepWindow &&
-      !afterCompactionReset &&
-      sameCompactionEpoch &&
-      priorCoversRange &&
-      entry.sha1 !== sha1 &&
-      entry.deltaServedSha1 !== sha1;
+      const withinTimeWindow = Boolean(entry) && (curTime - (entry.ts || 0)) <= activeWindowMs;
+      const withinStepWindow = curStep === 0 || (curStep - (entry?.stepIdx || 0)) <= maxStepGap;
+      const afterCompactionReset = effectiveResetTs > 0 && (entry?.ts || 0) <= effectiveResetTs;
+      const sameCompactionEpoch = (entry?.compactionEpoch ?? compactionEpoch) === compactionEpoch;
+      const isFreshEntry =
+        Boolean(entry) &&
+        entry.sha1 === sha1 &&
+        withinTimeWindow &&
+        withinStepWindow &&
+        !afterCompactionReset &&
+        sameCompactionEpoch;
 
-    let deltaRes = null;
-    if (canTryDelta) {
-      const prevText = loadReadSnapshot({ sha1: entry.sha1, normPath, convoKey });
-      if (typeof prevText === 'string' && prevText.length > 0) {
-        deltaRes = computeMyersLineDelta(prevText, rawContent, {
+      const priorRanges = entry
+        ? (Array.isArray(entry.ranges) && entry.ranges.length > 0
+            ? entry.ranges
+            : [[entry.startLine ?? 1, entry.endLine ?? 999999]])
+        : [];
+      const existingRanges = isFreshEntry ? priorRanges : [];
+
+      const priorCoversRange =
+        Boolean(entry) &&
+        priorRanges.some(
+          ([rs, re]) => rs <= effStart && (re >= effEnd || (re >= (entry.totalLines || 0) && effEnd <= totalLines))
+        );
+
+      const canTryDelta =
+        Boolean(entry) &&
+        rawContent !== null &&
+        withinTimeWindow &&
+        withinStepWindow &&
+        !afterCompactionReset &&
+        sameCompactionEpoch &&
+        priorCoversRange &&
+        entry.sha1 !== sha1 &&
+        entry.deltaServedSha1 !== sha1;
+
+      let deltaRes = null;
+      if (canTryDelta && entry.sha1 === preloadedPrevSha1 && typeof preloadedPrevText === 'string') {
+        deltaRes = computeMyersLineDelta(preloadedPrevText, rawContent, {
           startLine: effStart,
           endLine: effEnd,
         });
       }
-    }
 
-    const isCovered = isFreshEntry && existingRanges.some(([rs, re]) => rs <= effStart && re >= effEnd);
-    const isSameStepHookEcho = curStep === 0 && (entry?.stepIdx || 0) === 0 && (curTime - (entry?.ts || 0)) < 500;
+      const isCovered = isFreshEntry && existingRanges.some(([rs, re]) => rs <= effStart && re >= effEnd);
+      const isSameStepHookEcho = curStep === 0 && (entry?.stepIdx || 0) === 0 && (curTime - (entry?.ts || 0)) < 500;
 
-    if (deltaRes?.canUseDelta) {
-      const mergedDeltaRanges = mergeContiguousRanges(priorRanges, [effStart, effEnd]);
-      entries[existingIdx] = {
-        convoKey,
-        normPath,
-        fileName: basename(filePath),
-        sha1,
-        mtimeMs: stat.mtimeMs,
-        fileSize: stat.size,
-        totalLines,
-        compactionEpoch,
-        startLine: mergedDeltaRanges[0][0],
-        endLine: mergedDeltaRanges[mergedDeltaRanges.length - 1][1],
-        ranges: mergedDeltaRanges,
-        stepIdx: curStep,
-        blockedOnce: true,
-        editedSinceRead: false,
-        deltaServedSha1: sha1,
-        ts: curTime,
-      };
-      if (totalLines >= 60 && stat.size <= 384 * 1024) {
-        snapshotToSave = { sha1, text: rawContent, normPath, filePath, convoKey };
-      }
-      deltaTelemetry = { savedChars: deltaRes.savedBytes, latencyMs: deltaRes.elapsedMs };
-      result = {
-        allow: false,
-        duplicate: false,
-        deltaCompressed: true,
-        savedBytes: deltaRes.savedBytes,
-        sha1: shortHash,
-        reason: `⚡ [CPU Delta-on-Reread] \`${basename(filePath)}\` [L${effStart}-L${effEnd}] (+${deltaRes.addedLines}/-${deltaRes.removedLines}L, saved ${deltaRes.savedBytes}B / ~${deltaRes.savedTokensEstimate} tok, SHA-1 ${shortHash}):\n${deltaRes.diffText}`,
-      };
-    } else if (isCovered && entry.blockedOnce !== true && !isSameStepHookEcho) {
-      // Mark as blocked once to ensure zero-deadlock fail-safe on retry
-      entry.blockedOnce = true;
-      entry.editedSinceRead = false;
-      entry.ts = curTime;
-      result = {
-        allow: false,
-        duplicate: true,
-        savedBytes: sliceBytes,
-        sha1: shortHash,
-        reason: `♻️ [Read-Once Guard] \`${basename(filePath)}\` [L${effStart}-L${effEnd}] is unchanged on disk (SHA-1 ${shortHash}). Reuse content already in chat context instead of re-reading.`
-      };
-    } else {
-      // First read, disk content changed, post-compaction reset, disjoint/wider range, or blockedOnce consumed
-      const baseRanges = (isFreshEntry && !entry?.blockedOnce) ? existingRanges : [];
-      const mergedRanges = mergeContiguousRanges(baseRanges, [effStart, effEnd]);
-      const newEntry = {
-        convoKey,
-        normPath,
-        fileName: basename(filePath),
-        sha1,
-        mtimeMs: stat.mtimeMs,
-        fileSize: stat.size,
-        totalLines,
-        compactionEpoch,
-        startLine: mergedRanges[0][0],
-        endLine: mergedRanges[mergedRanges.length - 1][1],
-        ranges: mergedRanges,
-        stepIdx: curStep,
-        blockedOnce: false,
-        editedSinceRead: false,
-        deltaServedSha1: isFreshEntry ? (entry?.deltaServedSha1 || '') : '',
-        ts: curTime
-      };
-
-      if (existingIdx >= 0) {
-        entries[existingIdx] = newEntry;
+      if (deltaRes?.canUseDelta) {
+        const mergedDeltaRanges = mergeContiguousRanges(priorRanges, [effStart, effEnd]);
+        entries[existingIdx] = {
+          convoKey,
+          normPath,
+          fileName: basename(filePath),
+          sha1,
+          mtimeMs: stat.mtimeMs,
+          fileSize: stat.size,
+          totalLines,
+          compactionEpoch,
+          startLine: mergedDeltaRanges[0][0],
+          endLine: mergedDeltaRanges[mergedDeltaRanges.length - 1][1],
+          ranges: mergedDeltaRanges,
+          stepIdx: curStep,
+          blockedOnce: true,
+          editedSinceRead: false,
+          deltaServedSha1: sha1,
+          ts: curTime,
+        };
+        if (totalLines >= 60 && stat.size <= 384 * 1024) {
+          snapshotToSave = { sha1, text: rawContent, normPath, filePath, convoKey };
+        }
+        deltaTelemetry = { savedChars: deltaRes.savedBytes, latencyMs: deltaRes.elapsedMs };
+        result = {
+          allow: false,
+          duplicate: false,
+          deltaCompressed: true,
+          savedBytes: deltaRes.savedBytes,
+          sha1: shortHash,
+          reason: `⚡ [CPU Delta-on-Reread] \`${basename(filePath)}\` [L${effStart}-L${effEnd}] (+${deltaRes.addedLines}/-${deltaRes.removedLines}L, saved ${deltaRes.savedBytes}B / ~${deltaRes.savedTokensEstimate} tok, SHA-1 ${shortHash}):\n${deltaRes.diffText}`,
+        };
+      } else if (isCovered && entry.blockedOnce !== true && !isSameStepHookEcho) {
+        // Mark as blocked once to ensure zero-deadlock fail-safe on retry
+        entry.blockedOnce = true;
+        entry.editedSinceRead = false;
+        entry.ts = curTime;
+        result = {
+          allow: false,
+          duplicate: true,
+          savedBytes: sliceBytes,
+          sha1: shortHash,
+          reason: `♻️ [Read-Once Guard] \`${basename(filePath)}\` [L${effStart}-L${effEnd}] is unchanged on disk (SHA-1 ${shortHash}). Reuse content already in chat context instead of re-reading.`
+        };
       } else {
-        entries.push(newEntry);
+        // First read, disk content changed, post-compaction reset, disjoint/wider range, or blockedOnce consumed
+        const baseRanges = (isFreshEntry && !entry?.blockedOnce) ? existingRanges : [];
+        const mergedRanges = mergeContiguousRanges(baseRanges, [effStart, effEnd]);
+        const newEntry = {
+          convoKey,
+          normPath,
+          fileName: basename(filePath),
+          sha1,
+          mtimeMs: stat.mtimeMs,
+          fileSize: stat.size,
+          totalLines,
+          compactionEpoch,
+          startLine: mergedRanges[0][0],
+          endLine: mergedRanges[mergedRanges.length - 1][1],
+          ranges: mergedRanges,
+          stepIdx: curStep,
+          blockedOnce: false,
+          editedSinceRead: false,
+          deltaServedSha1: isFreshEntry ? (entry?.deltaServedSha1 || '') : '',
+          ts: curTime
+        };
+
+        if (existingIdx >= 0) {
+          entries[existingIdx] = newEntry;
+        } else {
+          entries.push(newEntry);
+        }
+
+        if (rawContent !== null && totalLines >= 60 && stat.size <= 384 * 1024) {
+          snapshotToSave = { sha1, text: rawContent, normPath, filePath, convoKey };
+        }
+
+        result = {
+          allow: true,
+          duplicate: false,
+          savedBytes: 0,
+          sha1: shortHash,
+          reason: ''
+        };
       }
 
-      if (rawContent !== null && totalLines >= 60 && stat.size <= 384 * 1024) {
-        snapshotToSave = { sha1, text: rawContent, normPath, filePath, convoKey };
+      // Cap max entries by LRU timestamp (preserve freshest entries)
+      if (entries.length > MAX_ENTRIES) {
+        entries.sort((a, b) => Number(a?.ts || 0) - Number(b?.ts || 0));
+        entries = entries.slice(-MAX_ENTRIES);
       }
 
-      result = {
-        allow: true,
-        duplicate: false,
-        savedBytes: 0,
-        sha1: shortHash,
-        reason: ''
+      return {
+        version: 1,
+        entries
       };
-    }
-
-    // Cap max entries by LRU timestamp (preserve freshest entries)
-    if (entries.length > MAX_ENTRIES) {
-      entries.sort((a, b) => Number(a?.ts || 0) - Number(b?.ts || 0));
-      entries = entries.slice(-MAX_ENTRIES);
-    }
-
-    return {
-      version: 1,
-      entries
-    };
-  }, { maxWaitMs: 800, staleLockMs: 3000 });
+    }, { maxWaitMs: 800, staleLockMs: 3000 });
+  } catch {
+    return { allow: true, duplicate: false, savedBytes: 0, sha1: shortHash, reason: '' };
+  }
 
   if (snapshotToSave) {
-    saveReadSnapshot(snapshotToSave);
+    try {
+      saveReadSnapshot(snapshotToSave);
+    } catch {}
   }
   if (deltaTelemetry) {
     try {
@@ -497,27 +533,24 @@ export function checkAndRecordRead(opts = {}) {
  */
 export function markFileEditedForDelta(filePath = '') {
   if (!filePath || typeof filePath !== 'string') return;
-  let targetNorm = '';
-  try {
-    targetNorm = resolve(filePath).toLowerCase();
-  } catch {
-    targetNorm = filePath.toLowerCase();
-  }
+  const targetNorm = normalizeDedupPath(filePath);
 
-  ensureCacheDir();
-  updateJsonAtomicSync(getDedupFile(), createInitialState, (state) => {
-    const entries = Array.isArray(state?.entries) ? state.entries : [];
-    for (const e of entries) {
-      if (e && e.normPath === targetNorm) {
-        e.editedSinceRead = true;
-        e.blockedOnce = false;
+  try {
+    ensureCacheDir();
+    updateJsonAtomicSync(getDedupFile(), createInitialState, (state) => {
+      const entries = Array.isArray(state?.entries) ? state.entries : [];
+      for (const e of entries) {
+        if (e && e.normPath === targetNorm) {
+          e.editedSinceRead = true;
+          e.blockedOnce = false;
+        }
       }
-    }
-    return {
-      version: 1,
-      entries
-    };
-  }, { maxWaitMs: 800, staleLockMs: 3000 });
+      return {
+        version: 1,
+        entries
+      };
+    }, { maxWaitMs: 800, staleLockMs: 3000 });
+  } catch {}
 }
 
 /**
@@ -526,22 +559,21 @@ export function markFileEditedForDelta(filePath = '') {
  */
 export function invalidateReadCacheForFile(filePath = '') {
   if (!filePath || typeof filePath !== 'string') return;
-  let targetNorm = '';
-  try {
-    targetNorm = resolve(filePath).toLowerCase();
-  } catch {
-    targetNorm = filePath.toLowerCase();
-  }
+  const targetNorm = normalizeDedupPath(filePath);
 
-  ensureCacheDir();
-  updateJsonAtomicSync(getDedupFile(), createInitialState, (state) => {
-    const entries = (state?.entries || []).filter((e) => e && e.normPath !== targetNorm);
-    return {
-      version: 1,
-      entries
-    };
-  }, { maxWaitMs: 800, staleLockMs: 3000 });
-  clearReadSnapshots({ filePath, normPath: targetNorm });
+  try {
+    ensureCacheDir();
+    updateJsonAtomicSync(getDedupFile(), createInitialState, (state) => {
+      const entries = (state?.entries || []).filter((e) => e && e.normPath !== targetNorm);
+      return {
+        version: 1,
+        entries
+      };
+    }, { maxWaitMs: 800, staleLockMs: 3000 });
+  } catch {}
+  try {
+    clearReadSnapshots({ filePath, normPath: targetNorm });
+  } catch {}
 }
 
 /**
@@ -552,26 +584,34 @@ export function invalidateReadCacheForConvo(conversationId = 'default') {
   const rawConvo = String(conversationId || 'default');
   const convoKey = UNSAFE_PROTO_KEYS.has(rawConvo) ? 'default' : rawConvo;
   const baseKey = convoKey.replace(/__[0-9a-f]{8}$/i, '') || 'default';
-  ensureCacheDir();
-  updateJsonAtomicSync(getDedupFile(), createInitialState, (state) => {
-    const entries = (state?.entries || []).filter((e) => {
-      if (!e) return false;
-      const k = String(e.convoKey || '');
-      return k !== convoKey && k !== baseKey && !k.startsWith(`${baseKey}__`);
-    });
-    return {
-      version: 1,
-      entries,
-    };
-  });
-  clearReadSnapshots({ conversationId: convoKey, convoKey });
+  try {
+    ensureCacheDir();
+    updateJsonAtomicSync(getDedupFile(), createInitialState, (state) => {
+      const entries = (state?.entries || []).filter((e) => {
+        if (!e) return false;
+        const k = String(e.convoKey || '');
+        return k !== convoKey && k !== baseKey && !k.startsWith(`${baseKey}__`);
+      });
+      return {
+        version: 1,
+        entries,
+      };
+    }, { maxWaitMs: 800, staleLockMs: 3000 });
+  } catch {}
+  try {
+    clearReadSnapshots({ conversationId: convoKey, convoKey });
+  } catch {}
 }
 
 /**
  * Clears read deduplication state cache.
  */
 export function resetReadDedupState() {
-  ensureCacheDir();
-  updateJsonAtomicSync(getDedupFile(), createInitialState, () => createInitialState());
-  clearReadSnapshots();
+  try {
+    ensureCacheDir();
+    updateJsonAtomicSync(getDedupFile(), createInitialState, () => createInitialState(), { maxWaitMs: 800, staleLockMs: 3000 });
+  } catch {}
+  try {
+    clearReadSnapshots();
+  } catch {}
 }

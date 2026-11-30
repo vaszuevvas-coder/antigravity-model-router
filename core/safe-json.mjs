@@ -17,9 +17,28 @@ import fs, {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, parse, resolve } from 'node:path';
 
 const activeProcessLocks = new Map();
+
+const UNRECOVERABLE_MKDIR_CODES = new Set([
+  'ENOTDIR',
+  'EROFS',
+  'EINVAL',
+  'ENAMETOOLONG',
+]);
+
+function isUnrecoverableMkdirError(err, dir) {
+  if (!err) return false;
+  if (UNRECOVERABLE_MKDIR_CODES.has(err.code)) return true;
+  if (err.code === 'ENOENT') {
+    try {
+      const rootPath = parse(resolve(dir)).root;
+      if (rootPath && !existsSync(rootPath)) return true;
+    } catch {}
+  }
+  return false;
+}
 
 const NON_RETRYABLE_READ_CODES = new Set([
   'ENOENT',
@@ -151,7 +170,11 @@ export function withFileLockSync(targetPath, fn, options = {}) {
   if (createDir) {
     try {
       mkdirSync(dir, { recursive: true });
-    } catch {}
+    } catch (mkdirErr) {
+      if (isUnrecoverableMkdirError(mkdirErr, dir)) {
+        throw mkdirErr;
+      }
+    }
   }
 
   const primaryLockDir = `${targetPath}.lock`;
@@ -179,6 +202,7 @@ export function withFileLockSync(targetPath, fn, options = {}) {
   let zombieProbeCount = 0;
   let firstZombieProbeAt = 0;
   let staleEvictFailCount = 0;
+  let consecutiveEnoentCount = 0;
   const ownerToken = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
   const startTime = Date.now();
   let acquired = false;
@@ -186,6 +210,7 @@ export function withFileLockSync(targetPath, fn, options = {}) {
   while (Date.now() - startTime < maxWaitMs) {
     try {
       mkdirSync(activeLockDir);
+      consecutiveEnoentCount = 0;
       try {
         writeFileSync(activeOwnerFile, ownerToken, 'utf-8');
         acquired = true;
@@ -200,6 +225,7 @@ export function withFileLockSync(targetPath, fn, options = {}) {
       }
     } catch (err) {
       if (err && (err.code === 'EEXIST' || err.code === 'EACCES' || err.code === 'EPERM' || err.code === 'EBUSY')) {
+        consecutiveEnoentCount = 0;
         if (err.code === 'EPERM' || err.code === 'EACCES') {
           if (!firstZombieProbeAt) firstZombieProbeAt = Date.now();
           zombieProbeCount++;
@@ -291,10 +317,20 @@ export function withFileLockSync(targetPath, fn, options = {}) {
         if (err.code === 'ENOENT' && !createDir) {
           throw err;
         }
+        if (err.code === 'ENOENT') {
+          consecutiveEnoentCount++;
+        }
         if (createDir) {
           try {
             mkdirSync(dir, { recursive: true });
-          } catch {}
+          } catch (mkdirErr) {
+            if (isUnrecoverableMkdirError(mkdirErr, dir)) {
+              throw mkdirErr;
+            }
+          }
+        }
+        if (err.code === 'ENOENT' && consecutiveEnoentCount >= 5) {
+          throw err;
         }
         sleepSync(4);
       } else {
@@ -329,7 +365,9 @@ export function withFileLockSync(targetPath, fn, options = {}) {
       try {
         renameSync(activeLockDir, releasedPath);
         releasedViaRename = true;
-        removePathWithRetry(releasedPath, { recursive: true });
+        if (!removePathWithRetry(releasedPath, { recursive: true })) {
+          sweepOrphanArtifacts(targetPath, 30000);
+        }
       } catch {
         releasedViaRename = false;
       }
@@ -346,7 +384,7 @@ export function withFileLockSync(targetPath, fn, options = {}) {
 const PROTO_SAFE_REVIVER = (key, value) => (key === '__proto__' ? undefined : value);
 
 function parseJsonProtoSafe(rawText) {
-  return rawText.includes('__proto__')
+  return rawText.includes('__proto__') || rawText.includes('\\u')
     ? JSON.parse(rawText, PROTO_SAFE_REVIVER)
     : JSON.parse(rawText);
 }

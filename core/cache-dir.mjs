@@ -85,6 +85,7 @@ export function resolveTunnelTempDir() {
  * @param {{
  *   maxEntries?: number,
  *   maxAgeMs?: number,
+ *   ttlMs?: number,
  *   now?: number,
  *   getTs?: (val: T, key: string) => number,
  *   keepPredicate?: (key: string, val: T) => boolean,
@@ -102,7 +103,7 @@ export function pruneObjectMapByTimestamp(mapObj, options = {}) {
   const rawNow = opts.now ?? opts.nowMs;
   const now = typeof rawNow === 'number' && Number.isFinite(rawNow) ? rawNow : Date.now();
 
-  const maxAgeMs = parsePositiveNumber(opts.maxAgeMs) ?? DEFAULT_MAX_AGE_MS;
+  const maxAgeMs = parsePositiveNumber(opts.maxAgeMs ?? opts.ttlMs) ?? DEFAULT_MAX_AGE_MS;
   const parsedMaxEntries = parsePositiveNumber(opts.maxEntries);
   const limit = parsedMaxEntries !== null ? Math.max(1, Math.round(parsedMaxEntries)) : DEFAULT_MAX_ENTRIES;
 

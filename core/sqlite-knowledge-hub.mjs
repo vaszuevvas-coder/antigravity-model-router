@@ -776,6 +776,7 @@ export class SqliteKnowledgeHub {
           updatedAt: now,
         });
       }
+      list.sort((a, b) => Number(b?.updatedAt || 0) - Number(a?.updatedAt || 0));
       doc.victoryRecipes[wsKey] = list.slice(0, this.maxRecipesPerWs);
       return doc;
     });
@@ -812,7 +813,9 @@ export class SqliteKnowledgeHub {
     }
 
     const doc = this._readFallbackDoc();
-    const list = Array.isArray(doc.victoryRecipes[wsKey]) ? doc.victoryRecipes[wsKey] : [];
+    const list = Array.isArray(doc.victoryRecipes[wsKey])
+      ? [...doc.victoryRecipes[wsKey]].sort((a, b) => Number(b?.updatedAt || 0) - Number(a?.updatedAt || 0))
+      : [];
     return list.slice(0, maxN).map((r) => ({
       id: String(r.id),
       errorExcerpt: String(r.errorExcerpt || ''),
@@ -2158,7 +2161,21 @@ export class SqliteKnowledgeHub {
           ccrBlobsCount: Number(ccrRow?.cnt || 0),
           sessionEpisodesCount: Number(epRow?.cnt || 0),
         };
-      } catch {}
+      } catch (err) {
+        return {
+          ok: false,
+          backend: this.backend,
+          dbPath: this.dbPath,
+          error: err?.message || 'SQLite getStats error',
+          repairBucketsCount: 0,
+          astCachedFilesCount: 0,
+          recipesCount: 0,
+          federatedCount: 0,
+          instinctsCount: 0,
+          ccrBlobsCount: 0,
+          sessionEpisodesCount: 0,
+        };
+      }
     }
 
     const doc = this._readFallbackDoc();

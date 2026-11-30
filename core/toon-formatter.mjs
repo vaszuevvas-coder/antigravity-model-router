@@ -4,6 +4,25 @@
  * API payloads, and compact RepoMap symbol tables (-35% to -60% tokens vs JSON).
  */
 
+function safeToString(val, fallback = '') {
+  if (val === null || val === undefined) return fallback;
+  try {
+    return String(val);
+  } catch {
+    try {
+      return Object.prototype.toString.call(val);
+    } catch {
+      return fallback;
+    }
+  }
+}
+
+function formatErrorValue(err) {
+  const name = safeToString(err?.name, 'Error') || 'Error';
+  const msg = safeToString(err?.message, '').trim();
+  return msg ? `${name}: ${msg}` : name;
+}
+
 /**
  * Encodes a single cell value into compact TOON format.
  * Quotes only when containing delimiter, quotes, or newlines.
@@ -20,25 +39,28 @@ export function encodeToonValue(val) {
     if (Array.isArray(val)) {
       if (val.length === 0) return '[]';
       const inner = val.slice(0, 6).map((x) => {
+        if (x instanceof Error) return formatErrorValue(x);
         if (x && typeof x === 'object') {
           try {
             return JSON.stringify(x);
           } catch {
-            return String(x);
+            return safeToString(x, '[object]');
           }
         }
-        return String(x ?? '');
+        return safeToString(x, '');
       });
       str = `[${inner.join('|')}${val.length > 6 ? `|+${val.length - 6}` : ''}]`;
+    } else if (val instanceof Error) {
+      str = formatErrorValue(val);
     } else {
       try {
         str = JSON.stringify(val);
       } catch {
-        str = String(val);
+        str = safeToString(val, '[object]');
       }
     }
   } else {
-    str = String(val);
+    str = safeToString(val, '');
   }
   const normalized = str.replace(/\r?\n/g, ' ').trim();
   if (!normalized) return '';
@@ -117,6 +139,13 @@ export function encodeToonTable(tableName = 'items', rows = [], columns = []) {
 function isNonEmptyAnomalyField(val) {
   if (val === null || val === undefined) return false;
   if (typeof val === 'string') return val.trim().length > 0;
+  if (val instanceof Error) {
+    return Boolean(
+      safeToString(val.message, '').trim() ||
+      safeToString(val.name, '').trim() ||
+      safeToString(val.stack, '').trim()
+    );
+  }
   if (Array.isArray(val)) return val.length > 0;
   if (typeof val === 'object') return Object.keys(val).length > 0;
   return Boolean(val);
@@ -135,7 +164,7 @@ export function isAnomalyRow(obj) {
   }
   for (const key of ANOMALY_TEXT_STATUS_FIELDS) {
     if (Object.hasOwn(obj, key) && obj[key] !== null && obj[key] !== undefined) {
-      if (ANOMALY_TEXT_STATUS_RE.test(String(obj[key]))) return true;
+      if (ANOMALY_TEXT_STATUS_RE.test(safeToString(obj[key], ''))) return true;
     }
   }
   return false;
@@ -160,7 +189,7 @@ export function crushJsonArrayToToon(input, options = {}) {
     try {
       return JSON.stringify(val);
     } catch {
-      return String(val ?? '[]');
+      return safeToString(val, '[]');
     }
   };
   const sampleKeep = parseNonNegInt(opts.sampleKeep, 3);
@@ -183,7 +212,7 @@ export function crushJsonArrayToToon(input, options = {}) {
   }
 
   const objRows = arr.filter((x) => x && typeof x === 'object' && !Array.isArray(x));
-  if (objRows.length < arr.length * 0.7) {
+  if (objRows.length !== arr.length) {
     const rawFallback = typeof input === 'string' ? input : safeJsonStr(arr);
     return { ok: false, wasCrushed: false, toon: rawFallback, originalChars, toonChars: rawFallback.length, savedChars: 0, savedTokensEstimate: 0, anomaliesKept: 0 };
   }
@@ -351,11 +380,14 @@ export function canonicalizeJson(value, space = 0) {
 export function toPosixRelPath(filePath = '', workspaceRoot = '') {
   const rawFile = String(filePath || '').trim();
   if (!rawFile) return '';
-  const collapseSlashes = (s) => (s.startsWith('//') ? `//${s.slice(2).replace(/\/{2,}/g, '/')}` : s.replace(/\/{2,}/g, '/'));
-  const cleanFile = collapseSlashes(rawFile.replace(/\\/g, '/'));
+  const collapseSlashes = (s) => (/^\/\/(?!\/)/.test(s) ? `//${s.slice(2).replace(/\/{2,}/g, '/')}` : s.replace(/\/{2,}/g, '/'));
+  const stripTrailing = (s) => {
+    if (s === '/' || s === '//' || /^[a-zA-Z]:\/$/.test(s)) return s;
+    return s.replace(/\/+$/, '');
+  };
+  const cleanFile = stripTrailing(collapseSlashes(rawFile.replace(/\\/g, '/')));
   const rawWs = String(workspaceRoot || '').trim();
-  const normWs = collapseSlashes(rawWs.replace(/\\/g, '/'));
-  const cleanWs = normWs === '/' ? '/' : normWs.replace(/\/+$/, '');
+  const cleanWs = stripTrailing(collapseSlashes(rawWs.replace(/\\/g, '/')));
   if (cleanWs) {
     const isWinLike = (s) => /^[a-zA-Z]:[\\/]/.test(s) || s.includes('\\');
     const caseInsensitive = isWinLike(rawFile) || isWinLike(rawWs);
@@ -364,7 +396,7 @@ export function toPosixRelPath(filePath = '', workspaceRoot = '') {
     const wsPrefixCmp = wsCmp === '/' ? '/' : `${wsCmp}/`;
     if (fileCmp === wsCmp) return '.';
     if (fileCmp.startsWith(wsPrefixCmp)) {
-      return cleanFile.slice(wsPrefixCmp.length);
+      return cleanFile.slice(wsPrefixCmp.length) || '.';
     }
   }
   return cleanFile;
