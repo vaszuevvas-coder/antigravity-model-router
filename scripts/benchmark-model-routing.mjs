@@ -100,7 +100,7 @@ export function createPollutedBayesianState() {
  * Classifies a single model token string into ordinal tier 0..5.
  * @param {string} rawToken
  */
-function classifyModelToken(rawToken = '') {
+export function classifyModelToken(rawToken = '') {
   const tok = String(rawToken || '').trim();
   const low = tok.toLowerCase();
   if (!tok) return null;
@@ -109,8 +109,8 @@ function classifyModelToken(rawToken = '') {
   if (isOrch) {
     const isCarbon = /carbon/i.test(low);
     const isNeon = /neon/i.test(low);
-    const hasXHigh = /xhigh/i.test(low);
-    const hasHigh = /(?:высокий|high)/i.test(low);
+    const hasXHigh = /\bxhigh\b/i.test(low);
+    const hasHigh = /(?:высокий|\bhigh)/i.test(low);
     const hasMed = /(?:средний|medium)/i.test(low);
     const hasLow = /(?:низкий|low)/i.test(low);
 
@@ -156,8 +156,8 @@ function classifyModelToken(rawToken = '') {
     return { token: tok, tier: 1, upperTier: 1, isOrchestrator: false, isOrchNeonMed: false };
   }
   if (/^neon/i.test(low)) {
-    const hasXHigh = /xhigh/i.test(low);
-    const hasHigh = /(?:высокий|high)/i.test(low);
+    const hasXHigh = /\bxhigh\b/i.test(low);
+    const hasHigh = /(?:высокий|\bhigh)/i.test(low);
     const hasMed = /(?:средний|medium)/i.test(low);
     if (hasXHigh && !hasHigh && !hasMed) {
       return { token: tok, tier: 5, upperTier: 5, isOrchestrator: false, isOrchNeonMed: false };

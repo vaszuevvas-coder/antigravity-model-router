@@ -135,7 +135,7 @@ test('bump-version: companion files version sync works when present', () => {
     fs.mkdirSync(path.join(repo, 'assets'), { recursive: true });
     fs.writeFileSync(
       path.join(repo, 'assets', 'banner.svg'),
-      '<svg><text>The Tunnel — Диспетчер моделей ИИ (Liquid Glass v3.17.0)</text><!-- панели The Tunnel (Liquid Glass v3.17.0) --></svg>\n',
+      '<svg aria-label="The Tunnel v3.17.0 — 3D AI Autopilot &amp; Coprocessor for Google Antigravity"><text>The Tunnel — Диспетчер моделей ИИ (Liquid Glass v3.17.0)</text><!-- панели The Tunnel (Liquid Glass v3.17.0) --></svg>\n',
       'utf8'
     );
 
@@ -171,6 +171,7 @@ test('bump-version: companion files version sync works when present', () => {
     assert.match(readmeAfter, /dist\/The-Tunnel-v3\.18\.0-Setup\.exe/);
     assert.match(readmeAfter, /dist\/The-Tunnel-v3\.18\.0\.zip/);
     const bannerAfter = fs.readFileSync(path.join(repo, 'assets', 'banner.svg'), 'utf8');
+    assert.match(bannerAfter, /aria-label="The Tunnel v3\.18\.0 — 3D AI Autopilot/);
     assert.match(bannerAfter, /Диспетчер моделей ИИ \(Liquid Glass v3\.18\.0\)/);
     assert.match(bannerAfter, /панели The Tunnel \(Liquid Glass v3\.18\.0\)/);
   } finally {

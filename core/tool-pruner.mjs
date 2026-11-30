@@ -1122,7 +1122,7 @@ export function computeTask3DMatrix(rawOpts = {}) {
     (isEditor ||
       isReleaseOrDocRoutine ||
       isLocaleOrSortRoutine ||
-      /\b(?:codemod|rename\s+across|multi[- ]file\s+rename|bump\s+version|migrate\s+(?:relative\s+)?imports|across\s+(?:all|\d+)[^\r\n]{0,40}\s+(?:mechanically|files?|tests?|suites?|components?|scripts?|handlers?)|mechanically\s+across|replace\s+[^\r\n]{1,60}\s+with\s+[^\r\n]{1,60}\s+across\b|add\s+[^\r\n]{1,60}\s+(?:across\s+(?:all|\d+)|at\s+the\s+top\s+of\s+\d+)|update\s+jsdoc)\b|(?:переименуй\s+.*во\s+всех|замени\s+.*во\s+всех|обнови(?:ть)?\s+импорт[^\r\n]{0,60}во\s+всех|(?:однотипн[а-яё]*|механическ[а-яё]*|массово)\s+(?:правк|конвертируй|замени|проставь|обнови|перенеси|добавь)|во\s+всех\s+\d+\s+(?:файл|скрипт|компонент|модул|тест|стил)|по\s+готовому\s+шаблону)/i.test(cleanIntentText));
+      /\b(?:codemod|rename\s+across|multi[- ]file\s+rename|bump\s+version|migrate\s+(?:relative\s+)?imports|across\s+(?:all|\d+)[^\r\n]{0,40}\s+(?:mechanically|files?|tests?|suites?|components?|scripts?|handlers?)|mechanically\s+across|replace\s+[^\r\n]{1,60}\s+with\s+[^\r\n]{1,60}\s+across\b|add\s+[^\r\n]{1,60}\s+(?:across\s+(?:all|\d+)|at\s+the\s+top\s+of\s+\d+)|(?:add|update|write)\s+jsdoc)\b|(?:переименуй\s+.*во\s+всех|замени\s+.*во\s+всех|обнови(?:ть)?\s+импорт[^\r\n]{0,60}во\s+всех|(?:однотипн[а-яё]*|механическ[а-яё]*|массово)\s+(?:правк|конвертируй|замени|проставь|обнови|перенеси|добавь)|во\s+всех\s+\d+\s+(?:файл|скрипт|компонент|модул|тест|стил)|по\s+готовому\s+шаблону)/i.test(cleanIntentText));
 
   const hasReleaseCommandText = RELEASE_OR_DOC_ROUTINE_RE.test(cleanIntentText);
   const isEffectiveEditor = Boolean(isEditor && !hasReleaseCommandText && filesCount <= 1);

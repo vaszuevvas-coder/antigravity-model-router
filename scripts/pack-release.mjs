@@ -241,7 +241,10 @@ export function createSanitizedMcpConfig(rawMcp = {}) {
   const base = rawMcp && typeof rawMcp === 'object' && !Array.isArray(rawMcp)
     ? JSON.parse(JSON.stringify(rawMcp))
     : { mcpServers: {} };
-  if (base?.mcpServers?.['ram-memory']) {
+  if (!base.mcpServers || typeof base.mcpServers !== 'object' || Array.isArray(base.mcpServers)) {
+    base.mcpServers = {};
+  }
+  if (base.mcpServers['ram-memory'] && typeof base.mcpServers['ram-memory'] === 'object') {
     base.mcpServers['ram-memory'].command = 'node';
     base.mcpServers['ram-memory'].args = [
       '--max-old-space-size=4096',
@@ -249,6 +252,26 @@ export function createSanitizedMcpConfig(rawMcp = {}) {
     ];
   }
   return base;
+}
+
+function readJsonStripBom(filePath, label) {
+  let raw = '';
+  try {
+    raw = fs.readFileSync(filePath, 'utf8');
+  } catch (err) {
+    throw new Error(`Failed to read ${label} (${filePath}): ${err?.message || err}`, { cause: err });
+  }
+  const clean = raw.replace(/^\uFEFF/, '');
+  let parsed = null;
+  try {
+    parsed = JSON.parse(clean);
+  } catch (err) {
+    throw new Error(`Invalid JSON in ${label} (${filePath}): ${err?.message || err}`, { cause: err });
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`Expected JSON object in ${label} (${filePath})`);
+  }
+  return parsed;
 }
 
 const CRC32_TABLE = (() => {
@@ -1064,6 +1087,98 @@ namespace AntigravityModelRouterSetup
             return false;
         }
 
+        internal static void ClearReadOnlyAttributes(string targetPath)
+        {
+            if (string.IsNullOrEmpty(targetPath)) return;
+            try
+            {
+                if (File.Exists(targetPath))
+                {
+                    FileAttributes attrs = File.GetAttributes(targetPath);
+                    if ((attrs & FileAttributes.ReadOnly) != 0)
+                    {
+                        File.SetAttributes(targetPath, attrs & ~FileAttributes.ReadOnly);
+                    }
+                    return;
+                }
+                if (Directory.Exists(targetPath))
+                {
+                    DirectoryInfo rootInfo = new DirectoryInfo(targetPath);
+                    if ((rootInfo.Attributes & FileAttributes.ReadOnly) != 0)
+                    {
+                        rootInfo.Attributes = rootInfo.Attributes & ~FileAttributes.ReadOnly;
+                    }
+                    foreach (FileSystemInfo entry in rootInfo.EnumerateFileSystemInfos("*", SearchOption.AllDirectories))
+                    {
+                        try
+                        {
+                            if ((entry.Attributes & FileAttributes.ReadOnly) != 0)
+                            {
+                                entry.Attributes = entry.Attributes & ~FileAttributes.ReadOnly;
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        internal static void CopyFileWithRetry(string srcPath, string dstPath, int maxAttempts)
+        {
+            Exception lastErr = null;
+            for (int attempt = 1; attempt <= Math.Max(1, maxAttempts); attempt++)
+            {
+                try
+                {
+                    ClearReadOnlyAttributes(dstPath);
+                    File.Copy(srcPath, dstPath, true);
+                    return;
+                }
+                catch (IOException ex)
+                {
+                    lastErr = ex;
+                    if (attempt >= maxAttempts) throw;
+                    Thread.Sleep(200 * attempt);
+                }
+                catch (UnauthorizedAccessException ex)
+                {
+                    lastErr = ex;
+                    if (attempt >= maxAttempts) throw;
+                    Thread.Sleep(200 * attempt);
+                }
+            }
+            if (lastErr != null) throw lastErr;
+        }
+
+        internal static void DeleteDirectoryWithRetry(string dir, int maxAttempts)
+        {
+            Exception lastErr = null;
+            for (int attempt = 1; attempt <= Math.Max(1, maxAttempts); attempt++)
+            {
+                try
+                {
+                    if (!Directory.Exists(dir)) return;
+                    ClearReadOnlyAttributes(dir);
+                    Directory.Delete(dir, true);
+                    return;
+                }
+                catch (IOException ex)
+                {
+                    lastErr = ex;
+                    if (attempt >= maxAttempts) throw;
+                    Thread.Sleep(200 * attempt);
+                }
+                catch (UnauthorizedAccessException ex)
+                {
+                    lastErr = ex;
+                    if (attempt >= maxAttempts) throw;
+                    Thread.Sleep(200 * attempt);
+                }
+            }
+            if (lastErr != null) throw lastErr;
+        }
+
         internal static int UninstallFallbackWithoutNode(string targetDir, Action<string> log)
         {
             if (string.IsNullOrWhiteSpace(targetDir))
@@ -1089,11 +1204,27 @@ namespace AntigravityModelRouterSetup
                 if (!string.IsNullOrEmpty(parentDir))
                 {
                     string backupPath = Path.Combine(parentDir, PluginName + "-state.backup.json");
-                    File.Copy(statePath, backupPath, true);
-                    if (log != null) log(T("[✓] Резервная копия настроек сохранена: ", "[OK] Settings backup saved: ") + backupPath);
+                    try
+                    {
+                        CopyFileWithRetry(statePath, backupPath, 4);
+                        if (log != null) log(T("[✓] Резервная копия настроек сохранена: ", "[OK] Settings backup saved: ") + backupPath);
+                    }
+                    catch (Exception ex)
+                    {
+                        if (log != null) log(T("[ОШИБКА] Не удалось сохранить резервную копию настроек: ", "[ERROR] Failed to back up settings: ") + ex.Message);
+                        return 1;
+                    }
                 }
             }
-            Directory.Delete(normalizedTarget, true);
+            try
+            {
+                DeleteDirectoryWithRetry(normalizedTarget, 4);
+            }
+            catch (Exception ex)
+            {
+                if (log != null) log(T("[ОШИБКА] Не удалось удалить каталог плагина: ", "[ERROR] Failed to remove plugin directory: ") + ex.Message);
+                return 1;
+            }
             if (log != null) log(T("[✓] Плагин удалён из: ", "[OK] Plugin removed from: ") + normalizedTarget);
             return 0;
         }
@@ -1113,10 +1244,20 @@ namespace AntigravityModelRouterSetup
 
         private static int RunSilent(SetupOptions opts)
         {
-            return ExecuteInstallOrUninstall(opts, (line) =>
+            try
             {
-                try { Console.WriteLine(line); } catch { }
-            });
+                return ExecuteInstallOrUninstall(opts, (line) =>
+                {
+                    try { Console.WriteLine(line); } catch { }
+                });
+            }
+            catch (Exception ex)
+            {
+                string errLine = T("[ОШИБКА] ", "[ERROR] ") + ex.Message;
+                try { Console.Error.WriteLine(errLine); } catch { }
+                try { Console.WriteLine(errLine); } catch { }
+                return 1;
+            }
         }
     }
 
@@ -1562,8 +1703,8 @@ export function buildReleasePackages(rawOpts = {}) {
   if (!fs.existsSync(pluginJsonPath) || !fs.existsSync(pkgJsonPath)) {
     throw new Error(isRuPack ? 'Отсутствуют plugin.json или package.json в корне репозитория' : 'Missing plugin.json or package.json in repository root');
   }
-  const pluginJson = JSON.parse(fs.readFileSync(pluginJsonPath, 'utf8'));
-  const pkgJson = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
+  const pluginJson = readJsonStripBom(pluginJsonPath, 'plugin.json');
+  const pkgJson = readJsonStripBom(pkgJsonPath, 'package.json');
   const version = String(pluginJson.version || pkgJson.version || '4.11.3');
   if (pluginJson.version && pkgJson.version && pluginJson.version !== pkgJson.version) {
     throw new Error(isRuPack ? `Несовпадение версий: plugin.json=${pluginJson.version}, package.json=${pkgJson.version}` : `Version mismatch: plugin.json=${pluginJson.version}, package.json=${pkgJson.version}`);
@@ -1590,20 +1731,14 @@ export function buildReleasePackages(rawOpts = {}) {
     }
 
     // Санитизация конфигов внутри дистрибутива (без изменения рабочих файлов репозитория)
-    let rawState = {};
-    try {
-      rawState = JSON.parse(fs.readFileSync(path.join(repoRoot, 'router-state.json'), 'utf8'));
-    } catch {}
+    const rawState = readJsonStripBom(path.join(repoRoot, 'router-state.json'), 'router-state.json');
     fs.writeFileSync(
       path.join(stageDir, 'router-state.json'),
       JSON.stringify(createSanitizedDefaultState(rawState), null, 2) + '\n',
       'utf8'
     );
 
-    let rawMcp = {};
-    try {
-      rawMcp = JSON.parse(fs.readFileSync(path.join(repoRoot, 'mcp_config.json'), 'utf8'));
-    } catch {}
+    const rawMcp = readJsonStripBom(path.join(repoRoot, 'mcp_config.json'), 'mcp_config.json');
     fs.writeFileSync(
       path.join(stageDir, 'mcp_config.json'),
       JSON.stringify(createSanitizedMcpConfig(rawMcp), null, 2) + '\n',

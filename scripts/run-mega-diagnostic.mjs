@@ -593,6 +593,8 @@ async function runContour6LiveCdp(screenshotsDir = '') {
     TUNNEL_TEST_STATE_PATH: process.env.TUNNEL_TEST_STATE_PATH,
     TUNNEL_CACHE_DIR: process.env.TUNNEL_CACHE_DIR,
     TUNNEL_TEST_ISOLATE_INSTALLED: process.env.TUNNEL_TEST_ISOLATE_INSTALLED,
+    SIDECAR_TOKEN: process.env.SIDECAR_TOKEN,
+    ANTIGRAVITY_SIDECAR_UI_TOKEN: process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN,
   };
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-mega-cdp-'));
   let app = null;
@@ -616,13 +618,15 @@ async function runContour6LiveCdp(screenshotsDir = '') {
     process.env.TUNNEL_TEST_STATE_PATH = isoStatePath;
     process.env.TUNNEL_CACHE_DIR = isoCacheDir;
     process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+    delete process.env.SIDECAR_TOKEN;
+    delete process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN;
 
     const { startSidecarPanel } = await import('../sidecars/panel/server.mjs');
     ({ destroyOllamaKeepAliveAgents } = await import('../core/gpu/gpu-shared-state.mjs'));
     ({ shutdownCpuPool } = await import('../core/cpu-worker-pool.mjs'));
 
     const SidecarAppCls = createIsolatedSidecarAppClass();
-    app = await startSidecarPanel({ port: 0, SidecarAppClass: SidecarAppCls });
+    app = await startSidecarPanel({ port: 0, SidecarAppClass: SidecarAppCls, expectedToken: '' });
     const originUrl = `http://127.0.0.1:${app.port}`;
     cdp = await launchBrowserCdp(browserExe, path.join(tmpDir, 'browser-profile'));
 
@@ -716,13 +720,14 @@ async function runContour6LiveCdp(screenshotsDir = '') {
       if (typeof pgSetLens === 'function') await pgSetLens('blast');
       await new Promise((r) => setTimeout(r, 250));
       const firstNode = Array.isArray(pgState?.nodes) ? pgState.nodes.find((n) => !n.isFolder) || pgState.nodes[0] : null;
-      if (firstNode && typeof pgSelectNode === 'function') {
-        pgSelectNode(firstNode.id);
+      if (firstNode && typeof pgSelectNodeById === 'function') {
+        pgSelectNodeById(firstNode.id);
         await new Promise((r) => setTimeout(r, 150));
       }
       return {
         nodeCount: pgState?.nodes?.length || 0,
         edgeCount: pgState?.edges?.length || 0,
+        hasSelectableNode: Boolean(firstNode),
         selectedId: pgState?.selectedNodeId || '',
         statsText: document.getElementById('pgStatsPill')?.textContent?.trim() || '',
       };
@@ -734,7 +739,8 @@ async function runContour6LiveCdp(screenshotsDir = '') {
       cdp.runtimeErrors.length === 0 &&
       cdp.httpErrors.length === 0 &&
       overflowFailures.length === 0 &&
-      graphRes.nodeCount > 0;
+      graphRes.nodeCount > 0 &&
+      (!graphRes.hasSelectableNode || Boolean(graphRes.selectedId));
 
     return {
       ok,

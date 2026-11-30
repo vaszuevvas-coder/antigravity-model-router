@@ -206,7 +206,7 @@ const COMPANION_VERSION_RULES = [
       [reVer('(панели The Tunnel \\((?:Liquid Glass\\s+)?v)', '(\\))', 'g'), (v) => `$1${v}$2`],
       [reVer('(THE TUNNEL\\s+·\\s+v)', '', 'g'), (v) => `$1${v}`],
       [reVer('(<tspan fill="(?:#38bdf8|#f04848)">v)', '(<\\/tspan>)', 'g'), (v) => `$1${v}$2`],
-      [reVer('(aria-label="The Tunnel v)', '(")', 'g'), (v) => `$1${v}$2`],
+      [reVer('(aria-label="The Tunnel v)', '(\\s|")', 'g'), (v) => `$1${v}$2`],
     ],
   },
   {
@@ -249,26 +249,99 @@ function planCompanionVersionUpdates(root, nextVersion) {
   return planned;
 }
 
-function writeStagedFilesWithRollback(stagedEntries) {
+const RETRYABLE_FS_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+
+function sleepSync(ms) {
+  const duration = Math.max(1, Number(ms) || 1);
+  try {
+    const sab = new SharedArrayBuffer(4);
+    Atomics.wait(new Int32Array(sab), 0, 0, duration);
+  } catch {
+    const deadline = Date.now() + duration;
+    while (Date.now() < deadline) {
+      // Busy-wait fallback when Atomics.wait is unavailable
+    }
+  }
+}
+
+function renameWithRetrySync(srcPath, destPath, {
+  maxAttempts = 6,
+  baseDelayMs = 40,
+  renameSync = fs.renameSync,
+} = {}) {
+  const attempts = Math.max(1, Number(maxAttempts) || 1);
+  let lastErr = null;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      renameSync(srcPath, destPath);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (!RETRYABLE_FS_CODES.has(err?.code) || attempt >= attempts) {
+        throw err;
+      }
+      sleepSync(baseDelayMs * attempt);
+    }
+  }
+  throw lastErr;
+}
+
+export function writeStagedFilesWithRollback(stagedEntries, fsOps = fs) {
+  const writeFileSync = fsOps?.writeFileSync || fs.writeFileSync;
+  const renameSync = fsOps?.renameSync || fs.renameSync;
+  const unlinkSync = fsOps?.unlinkSync || fs.unlinkSync;
+  const maxAttempts = fsOps?.maxRenameAttempts ?? 6;
+  const baseDelayMs = fsOps?.baseRetryDelayMs ?? 40;
+
   const written = [];
   let activeTmpPath = '';
   try {
     for (let i = 0; i < stagedEntries.length; i++) {
       const entry = stagedEntries[i];
       activeTmpPath = `${entry.absPath}.bump-tmp-${process.pid}-${i}`;
-      fs.writeFileSync(activeTmpPath, entry.next, 'utf8');
-      fs.renameSync(activeTmpPath, entry.absPath);
+      writeFileSync(activeTmpPath, entry.next, 'utf8');
+      renameWithRetrySync(activeTmpPath, entry.absPath, {
+        maxAttempts,
+        baseDelayMs,
+        renameSync,
+      });
       activeTmpPath = '';
       written.push(entry);
     }
   } catch (err) {
     if (activeTmpPath) {
-      try { fs.unlinkSync(activeTmpPath); } catch {}
+      try { unlinkSync(activeTmpPath); } catch {}
     }
+    const rollbackErrors = [];
     for (let i = written.length - 1; i >= 0; i--) {
+      const entry = written[i];
+      const rollbackTmp = `${entry.absPath}.bump-rollback-${process.pid}-${i}`;
       try {
-        fs.writeFileSync(written[i].absPath, written[i].orig, 'utf8');
-      } catch {}
+        writeFileSync(rollbackTmp, entry.orig, 'utf8');
+        renameWithRetrySync(rollbackTmp, entry.absPath, {
+          maxAttempts,
+          baseDelayMs,
+          renameSync,
+        });
+      } catch (rbErr) {
+        try { unlinkSync(rollbackTmp); } catch {}
+        rollbackErrors.push({
+          file: entry.rel || entry.absPath,
+          error: rbErr instanceof Error ? rbErr : new Error(String(rbErr)),
+        });
+      }
+    }
+    if (rollbackErrors.length > 0) {
+      const details = rollbackErrors
+        .map((r) => `${r.file}: ${r.error.message}`)
+        .join('; ');
+      console.error(`[bump-version] Rollback failed after "${err?.message || err}": ${details}`);
+      const combined = new Error(
+        `Version bump failed (${err?.message || err}) and rollback also failed for ${rollbackErrors.length} file(s): ${details}`,
+        { cause: err }
+      );
+      combined.rollbackErrors = rollbackErrors;
+      throw combined;
     }
     throw err;
   }

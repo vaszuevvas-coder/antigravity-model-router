@@ -107,4 +107,5 @@ test('Model routing blind holdout benchmark: 96 unseen RU/EN prompts across dive
     `Expected 0% holdout under-provisioning, got ${summary.underProvisioningPct}% (${failures.filter((f) => f.verdict === 'UNDER').map((f) => f.id).join(', ')})`
   );
   assert.equal(summary.bayesianLeakCount, 0, 'Holdout Bayesian LCB must never escalate routine "general"/docs/scripts');
+  assert.equal(summary.orchCreepOnSMCount, 0, 'Holdout S and routine M prompts must not push Orchestrator (Neon · Средний)');
 });

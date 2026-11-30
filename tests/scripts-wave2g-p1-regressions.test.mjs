@@ -11,8 +11,13 @@ import {
   maintainCacheDir,
   runInstall,
 } from '../install.js';
-import { syncVersionFiles } from '../scripts/bump-version.mjs';
-import { buildInstallerCSharpSource } from '../scripts/pack-release.mjs';
+import { syncVersionFiles, writeStagedFilesWithRollback } from '../scripts/bump-version.mjs';
+import {
+  buildInstallerCSharpSource,
+  buildReleasePackages,
+  createSanitizedMcpConfig,
+} from '../scripts/pack-release.mjs';
+import { classifyModelToken } from '../scripts/benchmark-model-routing.mjs';
 import { synthesizeEdgeNeuralSegment } from '../scripts/lib/edge-tts-v2.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -709,5 +714,175 @@ test('AUD-435, AUD-438 & SEAM-020: install.bat & Установить плаги
     }
   }
 });
+
+test('AUD-399: classifyModelToken preserves tier 5 for XHigh without substring match on high', () => {
+  const orchXHigh = classifyModelToken('Orchestrator (Neon · XHigh)');
+  assert.equal(orchXHigh.tier, 5);
+  assert.equal(orchXHigh.upperTier, 5);
+
+  const neonXHigh = classifyModelToken('Neon · XHigh');
+  assert.equal(neonXHigh.tier, 5);
+  assert.equal(neonXHigh.upperTier, 5);
+
+  const orchMixed = classifyModelToken('Orchestrator (Neon · High/XHigh)');
+  assert.equal(orchMixed.tier, 4);
+  assert.equal(orchMixed.upperTier, 5);
+
+  const neonHigh = classifyModelToken('Neon · High');
+  assert.equal(neonHigh.tier, 4);
+  assert.equal(neonHigh.upperTier, 4);
+});
+
+test('AUD-404: writeStagedFilesWithRollback retries EBUSY/EPERM rename and throws explicit rollback errors', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-wave2g-bump-'));
+  try {
+    const fileA = path.join(tmpRoot, 'a.txt');
+    const fileB = path.join(tmpRoot, 'b.txt');
+    fs.writeFileSync(fileA, 'orig-a', 'utf8');
+    fs.writeFileSync(fileB, 'orig-b', 'utf8');
+
+    // 1. Transient EBUSY on first rename succeeds on retry
+    let renameCalls = 0;
+    writeStagedFilesWithRollback(
+      [
+        { rel: 'a.txt', absPath: fileA, orig: 'orig-a', next: 'next-a' },
+        { rel: 'b.txt', absPath: fileB, orig: 'orig-b', next: 'next-b' },
+      ],
+      {
+        writeFileSync: fs.writeFileSync,
+        unlinkSync: fs.unlinkSync,
+        maxRenameAttempts: 3,
+        baseRetryDelayMs: 5,
+        renameSync(src, dst) {
+          renameCalls += 1;
+          if (renameCalls === 1) {
+            const err = new Error('locked');
+            err.code = 'EBUSY';
+            throw err;
+          }
+          return fs.renameSync(src, dst);
+        },
+      }
+    );
+    assert.equal(renameCalls, 3);
+    assert.equal(fs.readFileSync(fileA, 'utf8'), 'next-a');
+    assert.equal(fs.readFileSync(fileB, 'utf8'), 'next-b');
+
+    // 2. Permanent failure on second file triggers atomic rollback of first file
+    fs.writeFileSync(fileA, 'orig-a', 'utf8');
+    fs.writeFileSync(fileB, 'orig-b', 'utf8');
+    assert.throws(
+      () =>
+        writeStagedFilesWithRollback(
+          [
+            { rel: 'a.txt', absPath: fileA, orig: 'orig-a', next: 'next-a' },
+            { rel: 'b.txt', absPath: fileB, orig: 'orig-b', next: 'next-b' },
+          ],
+          {
+            writeFileSync: fs.writeFileSync,
+            unlinkSync: fs.unlinkSync,
+            maxRenameAttempts: 2,
+            baseRetryDelayMs: 2,
+            renameSync(src, dst) {
+              if (dst === fileB) {
+                const err = new Error('permanent failure on B');
+                err.code = 'EINVAL';
+                throw err;
+              }
+              return fs.renameSync(src, dst);
+            },
+          }
+        ),
+      /permanent failure on B/
+    );
+    assert.equal(fs.readFileSync(fileA, 'utf8'), 'orig-a');
+
+    // 3. Rollback failure surfaces rollbackErrors instead of silent catch
+    assert.throws(
+      () =>
+        writeStagedFilesWithRollback(
+          [
+            { rel: 'a.txt', absPath: fileA, orig: 'orig-a', next: 'next-a' },
+            { rel: 'b.txt', absPath: fileB, orig: 'orig-b', next: 'next-b' },
+          ],
+          {
+            writeFileSync: fs.writeFileSync,
+            unlinkSync: fs.unlinkSync,
+            maxRenameAttempts: 1,
+            baseRetryDelayMs: 1,
+            renameSync(src, dst) {
+              if (dst === fileB) {
+                const err = new Error('fail-b');
+                err.code = 'EINVAL';
+                throw err;
+              }
+              if (src.includes('.bump-rollback-')) {
+                const rbErr = new Error('rollback-locked');
+                rbErr.code = 'EPERM';
+                throw rbErr;
+              }
+              return fs.renameSync(src, dst);
+            },
+          }
+        ),
+      (err) => Array.isArray(err.rollbackErrors) && err.rollbackErrors.length === 1 && /rollback-locked/.test(err.message)
+    );
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('AUD-334 & AUD-335: pack-release strips BOM, fails fast on corrupt JSON, preserves mcpServers and guards C# RunSilent', () => {
+  const sanitizedEmpty = createSanitizedMcpConfig({});
+  assert.ok(sanitizedEmpty.mcpServers && typeof sanitizedEmpty.mcpServers === 'object');
+
+  const csSource = buildInstallerCSharpSource('4.11.3', 'en');
+  assert.match(csSource, /RunSilent\(SetupOptions opts\)[\s\S]*?try[\s\S]*?ExecuteInstallOrUninstall[\s\S]*?catch \(Exception ex\)[\s\S]*?return 1;/);
+  assert.match(csSource, /UninstallFallbackWithoutNode[\s\S]*?CopyFileWithRetry[\s\S]*?DeleteDirectoryWithRetry/);
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-wave2g-pack-'));
+  try {
+    const repo = path.join(tmpRoot, 'repo');
+    const outDir = path.join(tmpRoot, 'dist');
+    fs.mkdirSync(path.join(repo, 'sidecars', 'panel'), { recursive: true });
+    fs.mkdirSync(path.join(repo, 'core'), { recursive: true });
+    fs.writeFileSync(
+      path.join(repo, 'sidecars', 'panel', 'ui.html'),
+      '<!doctype html><html><body></body></html>',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(repo, 'plugin.json'), '\uFEFF' + JSON.stringify({ name: 'antigravity-model-router', version: '4.11.3' }), 'utf8');
+    fs.writeFileSync(path.join(repo, 'package.json'), '\uFEFF' + JSON.stringify({ name: 'antigravity-model-router', version: '4.11.3' }), 'utf8');
+    fs.writeFileSync(path.join(repo, 'router-state.json'), '\uFEFF' + JSON.stringify({ strategy: 'auto_balance', uiLanguage: 'en' }), 'utf8');
+    fs.writeFileSync(
+      path.join(repo, 'mcp_config.json'),
+      '\uFEFF' + JSON.stringify({ mcpServers: { 'ram-memory': { command: 'node', args: ['old'] } } }),
+      'utf8'
+    );
+
+    const okRes = buildReleasePackages({ repoRoot: repo, outDir, zipOnly: true, silent: true });
+    assert.equal(okRes.ok, true);
+
+    // Corrupt mcp_config.json must fail fast instead of silently emitting {}
+    fs.writeFileSync(path.join(repo, 'mcp_config.json'), '{broken json', 'utf8');
+    assert.throws(
+      () => buildReleasePackages({ repoRoot: repo, outDir, zipOnly: true, silent: true }),
+      /Invalid JSON in mcp_config\.json/
+    );
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('AUD-467 & AUD-468: run-mega-diagnostic Contour 6 uses pgSelectNodeById and isolates sidecar token env', () => {
+  const megaSrc = fs.readFileSync(path.join(ROOT_DIR, 'scripts', 'run-mega-diagnostic.mjs'), 'utf8');
+  assert.doesNotMatch(megaSrc, /\bpgSelectNode\s*\(/);
+  assert.match(megaSrc, /pgSelectNodeById\(firstNode\.id\)/);
+  assert.match(megaSrc, /SIDECAR_TOKEN:\s*process\.env\.SIDECAR_TOKEN/);
+  assert.match(megaSrc, /ANTIGRAVITY_SIDECAR_UI_TOKEN:\s*process\.env\.ANTIGRAVITY_SIDECAR_UI_TOKEN/);
+  assert.match(megaSrc, /startSidecarPanel\(\{\s*port:\s*0,\s*SidecarAppClass:\s*SidecarAppCls,\s*expectedToken:\s*''\s*\}\)/);
+  assert.match(megaSrc, /\(!graphRes\.hasSelectableNode\s*\|\|\s*Boolean\(graphRes\.selectedId\)\)/);
+});
+
 
 
