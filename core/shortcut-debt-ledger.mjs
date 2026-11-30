@@ -126,7 +126,13 @@ export function extractFileShortcutMarkers(relFile = '', content = '', { marker 
   return items;
 }
 
-function listWorkspaceCandidateFiles(absRoot, maxFiles = DEFAULT_MAX_FILES) {
+function listWorkspaceCandidateFiles(absRoot, maxFiles = DEFAULT_MAX_FILES, { includeTests = false } = {}) {
+  const isCandidateFile = (rel) =>
+    Boolean(rel) &&
+    SOURCE_EXT_RE.test(rel) &&
+    !SKIP_DIR_RE.test(rel) &&
+    (includeTests || !SKIP_TEST_FILE_RE.test(rel));
+
   try {
     const stdout = execFileSync('git', ['-c', 'core.quotepath=false', 'ls-files', '--cached', '--others', '--exclude-standard'], {
       cwd: absRoot,
@@ -139,9 +145,9 @@ function listWorkspaceCandidateFiles(absRoot, maxFiles = DEFAULT_MAX_FILES) {
     const tracked = stdout
       .split(/\r?\n/)
       .map((s) => s.trim().replace(/\\/g, '/'))
-      .filter(Boolean);
+      .filter(isCandidateFile);
     if (tracked.length > 0) {
-      return tracked.slice(0, maxFiles * 3);
+      return tracked.slice(0, maxFiles);
     }
   } catch {
     // Fallback to bounded directory walk when outside a git repo
@@ -149,7 +155,7 @@ function listWorkspaceCandidateFiles(absRoot, maxFiles = DEFAULT_MAX_FILES) {
 
   const out = [];
   const walk = (dir, depth) => {
-    if (depth > 7 || out.length >= maxFiles * 3) return;
+    if (depth > 7 || out.length >= maxFiles) return;
     let entries = [];
     try {
       entries = readdirSync(dir, { withFileTypes: true });
@@ -162,10 +168,10 @@ function listWorkspaceCandidateFiles(absRoot, maxFiles = DEFAULT_MAX_FILES) {
       const rel = relative(absRoot, full).replace(/\\/g, '/');
       if (ent.isDirectory()) {
         if (!SKIP_DIR_RE.test(`${rel}/`)) walk(full, depth + 1);
-      } else if (ent.isFile()) {
+      } else if (ent.isFile() && isCandidateFile(rel)) {
         out.push(rel);
       }
-      if (out.length >= maxFiles * 3) break;
+      if (out.length >= maxFiles) break;
     }
   };
   walk(absRoot, 0);
@@ -201,7 +207,7 @@ export function scanShortcutDebt(workspaceRoot = process.cwd(), options = {}) {
   }
 
   const absRoot = resolve(workspaceRoot);
-  const candidates = listWorkspaceCandidateFiles(absRoot, maxFiles);
+  const candidates = listWorkspaceCandidateFiles(absRoot, maxFiles, { includeTests });
   const items = [];
   const byFile = {};
   let scannedFiles = 0;

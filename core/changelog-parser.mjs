@@ -21,7 +21,32 @@ const MAX_CHANGELOG_CACHE = 8;
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PLUGIN_ROOT = join(__dirname, '..');
 
-const VERSION_HEADER_RE = /^##\s+\[?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\]?(?:\s*[—–-]\s*(.+))?$/;
+const BRACKETED_VERSION_HEADER_RE = /^##\s+\[([^\]]+)\](?:\s*[—–-]\s*(.+))?$/;
+const VERSION_HEADER_RE = /^##\s+v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\s*[—–-]\s*(.+))?$/;
+const LEADING_SEMVER_RE = /^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/;
+
+function parseVersionHeaderLine(trimmed = '') {
+  const bracketed = BRACKETED_VERSION_HEADER_RE.exec(trimmed);
+  if (bracketed) {
+    const inner = bracketed[1].trim();
+    const semMatch = LEADING_SEMVER_RE.exec(inner);
+    if (!semMatch) return null;
+    return {
+      version: inner.replace(/^v(?=\d)/i, ''),
+      semver: semMatch[1],
+      date: bracketed[2] ? cleanChangelogInlineText(bracketed[2]) : '',
+    };
+  }
+  const plain = VERSION_HEADER_RE.exec(trimmed);
+  if (plain) {
+    return {
+      version: plain[1].trim(),
+      semver: plain[1].trim(),
+      date: plain[2] ? cleanChangelogInlineText(plain[2]) : '',
+    };
+  }
+  return null;
+}
 const SECTION_HEADER_RE = /^###\s+(.+)$/;
 const TOP_BULLET_RE = /^-\s+(.+)$/;
 const SUB_BULLET_RE = /^\s{2,}-\s+(.+)$/;
@@ -163,12 +188,13 @@ export function parseChangelogMarkdown(markdownText = '', options = {}) {
       continue;
     }
 
-    const verMatch = VERSION_HEADER_RE.exec(trimmed);
-    if (verMatch) {
+    const verHeader = parseVersionHeaderLine(trimmed);
+    if (verHeader) {
       finalizeItemCount(curVersion);
       curVersion = {
-        version: verMatch[1].trim(),
-        date: verMatch[2] ? cleanChangelogInlineText(verMatch[2]) : '',
+        version: verHeader.version,
+        semver: verHeader.semver,
+        date: verHeader.date,
         sections: [],
         itemCount: 0,
       };
@@ -286,12 +312,15 @@ export function loadPluginChangelog(options = {}) {
     } else {
       rawMd = readFileSync(resolvedFile.path, 'utf8');
       parsed = parseChangelogMarkdown(rawMd, { lang });
-      versions = parsed.versions.map((v) => ({
-        ...v,
-        isCurrent: isSameChangelogVersion(v.version, resolvedCurrent),
-        isRemotePending: false,
-        releaseUrl: `${meta.homepage}/releases/tag/v${v.version}`,
-      }));
+      versions = parsed.versions.map((v) => {
+        const tagVer = v.semver || v.version;
+        return {
+          ...v,
+          isCurrent: isSameChangelogVersion(tagVer, resolvedCurrent),
+          isRemotePending: false,
+          releaseUrl: `${meta.homepage}/releases/tag/v${tagVer}`,
+        };
+      });
       if (_changelogMemCache.size >= MAX_CHANGELOG_CACHE) {
         const firstKey = _changelogMemCache.keys().next().value;
         if (firstKey !== undefined) _changelogMemCache.delete(firstKey);
@@ -299,19 +328,37 @@ export function loadPluginChangelog(options = {}) {
       _changelogMemCache.set(cacheKey, { parsed, versions: versions.map((v) => ({ ...v })) });
     }
   } catch {
-    rawMd = readFileSync(resolvedFile.path, 'utf8');
-    parsed = parseChangelogMarkdown(rawMd, { lang });
-    versions = parsed.versions.map((v) => ({
-      ...v,
-      isCurrent: isSameChangelogVersion(v.version, resolvedCurrent),
-      isRemotePending: false,
-      releaseUrl: `${meta.homepage}/releases/tag/v${v.version}`,
-    }));
+    try {
+      rawMd = readFileSync(resolvedFile.path, 'utf8');
+      parsed = parseChangelogMarkdown(rawMd, { lang });
+      versions = parsed.versions.map((v) => {
+        const tagVer = v.semver || v.version;
+        return {
+          ...v,
+          isCurrent: isSameChangelogVersion(tagVer, resolvedCurrent),
+          isRemotePending: false,
+          releaseUrl: `${meta.homepage}/releases/tag/v${tagVer}`,
+        };
+      });
+    } catch (readErr) {
+      return {
+        ok: false,
+        lang,
+        sourceFile: resolvedFile.fileName,
+        currentVersion: resolvedCurrent,
+        repo: meta.repo,
+        releaseUrl: `${meta.homepage}/releases`,
+        totalVersions: 0,
+        missingFile: readErr?.code === 'ENOENT',
+        error: readErr?.message || 'changelog_read_error',
+        versions: [],
+      };
+    }
   }
 
   const remote = opts.remoteRelease && typeof opts.remoteRelease === 'object' ? opts.remoteRelease : null;
   const remoteVer = typeof remote?.latestVersion === 'string' ? remote.latestVersion.trim().replace(/^v/i, '') : '';
-  const topLocalVer = versions[0]?.version || '0.0.0';
+  const topLocalVer = versions[0]?.semver || versions[0]?.version || '0.0.0';
   if (remoteVer && compareSemver(remoteVer, topLocalVer) > 0) {
     const parsedRemoteSections = parseReleaseNotesBody(
       remote.releaseNotes || '',

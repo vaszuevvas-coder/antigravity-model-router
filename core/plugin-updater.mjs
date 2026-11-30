@@ -259,17 +259,19 @@ function extractChecksumFromManifestText(rawText = '', archiveName = '') {
   const lines = rawText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const targetBase = String(archiveName || '').trim().toLowerCase();
   let firstHex = '';
+  let hasNamedColumns = false;
   for (const line of lines) {
     const m = /^(?:sha256:)?([0-9a-f]{64})(?:\s+\*?(.+))?$/i.exec(line);
     if (!m) continue;
     const hex = m[1].toLowerCase();
     if (!firstHex) firstHex = hex;
     const fileCol = String(m[2] || '').trim().toLowerCase();
+    if (fileCol) hasNamedColumns = true;
     if (targetBase && fileCol && (fileCol === targetBase || fileCol.endsWith(`/${targetBase}`) || fileCol.endsWith(`\\${targetBase}`))) {
       return hex;
     }
   }
-  return lines.length <= 2 ? firstHex : '';
+  return lines.length === 1 && !hasNamedColumns ? firstHex : '';
 }
 
 function computeFileSha256Hex(filePath) {
@@ -638,9 +640,20 @@ export function getPluginUpdateStatus(pluginRoot = '', runtimeCtx = {}) {
     const merged = { ...base, ...disk, pluginRoot: root };
     // Clear stale active lock left behind by an earlier process exit
     if (merged.active) {
-      merged.active = false;
-      if (merged.phase && merged.phase !== 'done' && merged.phase !== 'error' && merged.phase !== 'idle') {
-        merged.phase = 'idle';
+      const owningPid = Number(merged.appliedByPid);
+      const updatedAt = Number(merged.updatedAt || 0);
+      const isOwnedByLiveOtherProcess =
+        Number.isInteger(owningPid) &&
+        owningPid > 0 &&
+        owningPid !== process.pid &&
+        isPidAlive(owningPid) &&
+        updatedAt > 0 &&
+        (Date.now() - updatedAt) < 180_000;
+      if (!isOwnedByLiveOtherProcess) {
+        merged.active = false;
+        if (merged.phase && merged.phase !== 'done' && merged.phase !== 'error' && merged.phase !== 'idle') {
+          merged.phase = 'idle';
+        }
       }
     }
     if (isRestartAlreadyCompleted(merged, runtimeCtx)) {
@@ -834,6 +847,8 @@ export async function checkForPluginUpdate(options = {}) {
     let latestVersion = '';
     let releaseUrl = `${meta.homepage}/releases`;
     let downloadUrl = '';
+    let releaseExpectedSha256 = '';
+    let releaseChecksumUrl = '';
     let releaseNotes = '';
     let publishedAt = '';
     let source = 'release';
@@ -863,11 +878,13 @@ export async function checkForPluginUpdate(options = {}) {
         isAllowedPluginDownloadUrl(a.browser_download_url, meta.repo)
       ));
       const tagForUrl = rawTag || `v${latestVersion}`;
-      downloadUrl = zipAsset
-        ? zipAsset.browser_download_url.trim()
-        : `https://codeload.github.com/${meta.repo}/zip/refs/tags/${encodeURIComponent(tagForUrl)}`;
-      var releaseExpectedSha256 = parseSha256Hex(String(zipAsset?.digest || ''));
-      var releaseChecksumUrl = checksumAsset ? checksumAsset.browser_download_url.trim() : '';
+      if (zipAsset) {
+        downloadUrl = zipAsset.browser_download_url.trim();
+        releaseExpectedSha256 = parseSha256Hex(String(zipAsset?.digest || ''));
+        releaseChecksumUrl = checksumAsset ? checksumAsset.browser_download_url.trim() : '';
+      } else {
+        downloadUrl = `https://codeload.github.com/${meta.repo}/zip/refs/tags/${encodeURIComponent(tagForUrl)}`;
+      }
       releaseNotes = String(rel?.body || '').trim().slice(0, 600);
       publishedAt = typeof rel?.published_at === 'string' ? rel.published_at.trim() : '';
       source = 'release';

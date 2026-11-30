@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   ROOT_DIR,
   SUITE_CACHE_DIR,
@@ -36,6 +36,27 @@ import {
   saveReusableBlock,
   upsertOpenSpecDelta,
 } from '../core/reusable-blocks-specs.mjs';
+import {
+  appendDebugLog,
+  clearDebugLog,
+  getDebugLogPaths,
+  readDebugLogEntries,
+} from '../core/debug-logger.mjs';
+import {
+  applyPluginUpdate,
+  checkForPluginUpdate,
+  getPluginUpdateStatus,
+} from '../core/plugin-updater.mjs';
+import {
+  loadPluginChangelog,
+  parseChangelogMarkdown,
+} from '../core/changelog-parser.mjs';
+import {
+  detectCliFailRecoveryFriction,
+  recordFrictionObservation,
+} from '../core/friction-observer.mjs';
+import { stopFloatingHud } from '../core/floating-hud.mjs';
+import { scanShortcutDebt } from '../core/shortcut-debt-ledger.mjs';
 
 const tempDirs = [];
 registerSuiteLifecycle(test, {
@@ -608,4 +629,266 @@ test('AUD-254, AUD-255, AUD-256, AUD-257: reusable-blocks-specs read-only dir cr
   const readBack = readOpenSpecDelta({ workspaceRoot: wsFresh, slug: 'my-feature-spec', cacheDir: baseCache });
   assert.equal(readBack.ok, true);
   assert.match(readBack.content, /# Spec body/);
+});
+
+// ============================================================================
+// Subgroup 3E.3 — debug-logger, plugin-updater, changelog-parser, friction-observer, floating-hud, shortcut-debt-ledger
+// ============================================================================
+
+test('AUD-004, AUD-195, AUD-196: debug-logger uses bounded lock options and synchronizes rotation, append, and clear', () => {
+  const dbgSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'debug-logger.mjs'), 'utf8');
+  assert.doesNotMatch(dbgSrc, /retries\s*:/);
+  assert.match(dbgSrc, /maxWaitMs:\s*250/);
+
+  const pluginRoot = makeTempDir('amr-w3e-dbg-');
+  tempDirs.push(pluginRoot);
+  for (let i = 0; i < 20; i++) {
+    const ok = appendDebugLog(
+      { level: 'error', source: 'w3e', event: `ev-${i}`, message: 'X'.repeat(120) },
+      { pluginRoot, force: true, maxBytes: 1024 }
+    );
+    assert.equal(ok, true);
+  }
+  const { activePath, prevPath } = getDebugLogPaths(pluginRoot);
+  assert.equal(fs.existsSync(activePath), true);
+  assert.equal(fs.existsSync(prevPath), true);
+  assert.ok(readDebugLogEntries({ pluginRoot }).totalEntries >= 5);
+
+  const clr = clearDebugLog({ pluginRoot });
+  assert.equal(clr.ok, true);
+  assert.equal(clr.clearedFiles, 2);
+  assert.equal(fs.existsSync(activePath), false);
+  assert.equal(fs.existsSync(prevPath), false);
+});
+
+test('AUD-197, AUD-198: plugin-updater pairs checksums only with zipAsset, rejects mismatched multi-line manifests, and checks owning PID liveness', async () => {
+  const root = makeTempDir('amr-w3e-upd-');
+  tempDirs.push(root);
+  fs.writeFileSync(
+    path.join(root, 'plugin.json'),
+    JSON.stringify({
+      name: 'antigravity-model-router',
+      version: '4.11.3',
+      repository: { type: 'git', url: 'https://github.com/vaszuevvas-coder/antigravity-model-router.git' },
+    }),
+    'utf8'
+  );
+
+  // AUD-197 (a): release without zipAsset (codeload fallback) must NOT attach checksumUrl/expectedSha256
+  const checkNoZip = await checkForPluginUpdate({
+    pluginRoot: root,
+    force: true,
+    fetchFn: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        tag_name: 'v4.12.0',
+        html_url: 'https://github.com/vaszuevvas-coder/antigravity-model-router/releases/tag/v4.12.0',
+        assets: [
+          {
+            browser_download_url: 'https://github.com/vaszuevvas-coder/antigravity-model-router/releases/download/v4.12.0/SHA256SUMS.txt',
+          },
+        ],
+      }),
+    }),
+  });
+  assert.equal(checkNoZip.ok, true);
+  assert.match(checkNoZip.downloadUrl, /^https:\/\/codeload\.github\.com\//);
+  assert.equal(checkNoZip.checksumUrl, '');
+  assert.equal(checkNoZip.expectedSha256, '');
+
+  // AUD-197 (b): 2-line manifest with mismatched filenames must NOT return firstHex
+  const zipBytes = Buffer.from('PK\x03\x04dummy');
+  const mismatchApply = await applyPluginUpdate({
+    pluginRoot: root,
+    downloadUrl: 'https://github.com/vaszuevvas-coder/antigravity-model-router/releases/download/v4.12.0/target.zip',
+    checksumUrl: 'https://github.com/vaszuevvas-coder/antigravity-model-router/releases/download/v4.12.0/SHA256SUMS.txt',
+    targetVersion: '4.12.0',
+    lang: 'en',
+    fetchFn: async (url) => {
+      if (String(url).endsWith('SHA256SUMS.txt')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => `${'a'.repeat(64)}  other-archive.zip\n${'b'.repeat(64)}  another.zip\n`,
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        url,
+        headers: { get: () => String(zipBytes.length) },
+        arrayBuffer: async () => zipBytes.buffer.slice(zipBytes.byteOffset, zipBytes.byteOffset + zipBytes.byteLength),
+      };
+    },
+  });
+  assert.equal(mismatchApply.ok, false);
+  assert.match(mismatchApply.error, /SHA-256|checksum/i);
+
+  // AUD-198: active status owned by live child PID stays active; dead PID clears active
+  const cacheDir = path.join(root, '.cache');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const statusFile = path.join(cacheDir, 'plugin-update-status.json');
+  const sleeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], {
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  try {
+    fs.writeFileSync(
+      statusFile,
+      JSON.stringify({
+        active: true,
+        phase: 'downloading',
+        appliedByPid: sleeper.pid,
+        updatedAt: Date.now(),
+      }),
+      'utf8'
+    );
+    const liveStatus = getPluginUpdateStatus(root);
+    assert.equal(liveStatus.active, true);
+    assert.equal(liveStatus.phase, 'downloading');
+  } finally {
+    try { sleeper.kill(); } catch {}
+  }
+
+  fs.writeFileSync(
+    statusFile,
+    JSON.stringify({
+      active: true,
+      phase: 'downloading',
+      appliedByPid: 99999999,
+      updatedAt: Date.now(),
+    }),
+    'utf8'
+  );
+  const deadStatus = getPluginUpdateStatus(root);
+  assert.equal(deadStatus.active, false);
+  assert.equal(deadStatus.phase, 'idle');
+});
+
+test('AUD-353, AUD-354: changelog-parser handles bracketed version ranges cleanly and catches EISDIR read errors', () => {
+  // AUD-353
+  const parsed = parseChangelogMarkdown(
+    '# Changelog\n\n## [3.31.0 – 3.33.0] — 2026-10-01\n### Added\n- Range item\n'
+  );
+  assert.equal(parsed.versions.length, 1);
+  assert.equal(parsed.versions[0].version, '3.31.0 – 3.33.0');
+  assert.equal(parsed.versions[0].semver, '3.31.0');
+  assert.equal(parsed.versions[0].date, '2026-10-01');
+  assert.doesNotMatch(parsed.versions[0].date, /\]/);
+
+  const tmpRoot = makeTempDir('amr-w3e-chlog-');
+  tempDirs.push(tmpRoot);
+  fs.writeFileSync(path.join(tmpRoot, 'plugin.json'), JSON.stringify({ name: 'demo', version: '3.31.0' }), 'utf8');
+  fs.writeFileSync(
+    path.join(tmpRoot, 'CHANGELOG.md'),
+    '# Changelog\n\n## [3.31.0 – 3.33.0] — 2026-10-01\n### Added\n- Range item\n',
+    'utf8'
+  );
+  const loadedRange = loadPluginChangelog({ pluginRoot: tmpRoot, lang: 'en', currentVersion: '3.31.0' });
+  assert.equal(loadedRange.ok, true);
+  assert.equal(loadedRange.versions[0].isCurrent, true);
+  assert.match(loadedRange.versions[0].releaseUrl, /\/releases\/tag\/v3\.31\.0$/);
+
+  // AUD-354: directory named CHANGELOG.md triggers EISDIR inside catch fallback -> structured ok:false result
+  const errRoot = makeTempDir('amr-w3e-chlog-err-');
+  tempDirs.push(errRoot);
+  fs.writeFileSync(path.join(errRoot, 'plugin.json'), JSON.stringify({ name: 'demo', version: '4.11.3' }), 'utf8');
+  fs.mkdirSync(path.join(errRoot, 'CHANGELOG.md'), { recursive: true });
+  const errRes = loadPluginChangelog({ pluginRoot: errRoot, lang: 'en' });
+  assert.equal(errRes.ok, false);
+  assert.deepEqual(errRes.versions, []);
+  assert.ok(typeof errRes.error === 'string' && errRes.error.length > 0);
+});
+
+test('AUD-310, AUD-311: friction-observer strips PowerShell & without space and localizes skillRef in RU', () => {
+  const ws = makeTempDir('amr-w3e-fric-');
+  tempDirs.push(ws);
+  const churnStateFile = path.join(ws, 'friction-churn.json');
+
+  // AUD-310: PowerShell `&"..."` without space parses to baseCommand `node`
+  detectCliFailRecoveryFriction({
+    conversationId: 'c-ps-amp',
+    commandLine: '&"C:\\Program Files\\nodejs\\node.exe" --bad-flag',
+    exitCode: 1,
+    errorOutput: 'Error: unknown flag',
+    stateFile: churnStateFile,
+    nowMs: 1_700_000_000_000,
+  });
+  const recovered = detectCliFailRecoveryFriction({
+    conversationId: 'c-ps-amp',
+    commandLine: '&"C:\\Program Files\\nodejs\\node.exe" -v',
+    exitCode: 0,
+    stateFile: churnStateFile,
+    nowMs: 1_700_000_005_000,
+  });
+  assert.equal(recovered.detected, true);
+  assert.equal(recovered.baseCommand, 'node');
+
+  // AUD-311
+  const fakeHub = {
+    recordInstinct: () => ({
+      ok: true,
+      id: 'inst-ru-1',
+      readyForPromotion: true,
+      effectiveConfidence: 0.88,
+      evidenceCount: 3,
+    }),
+  };
+  const ruRes = recordFrictionObservation({
+    workspaceRoot: ws,
+    pattern: 'Всегда проверяй путь перед записью',
+    targetSkill: 'my-skill',
+    hub: fakeHub,
+    lang: 'ru',
+  });
+  assert.equal(ruRes.ok, true);
+  assert.match(ruRes.promotionHint, /в навык «my-skill»/);
+  assert.doesNotMatch(ruRes.promotionHint, /into skill/);
+
+  const enRes = recordFrictionObservation({
+    workspaceRoot: ws,
+    pattern: 'Always check path before write',
+    targetSkill: 'my-skill',
+    hub: fakeHub,
+    lang: 'en',
+  });
+  assert.match(enRes.promotionHint, /into skill "my-skill"/);
+});
+
+test('AUD-308: stopFloatingHud reports stoppedPid=0 for dead, NaN, or self PIDs', () => {
+  const runtimeFile = path.join(SUITE_CACHE_DIR, 'floating-hud-runtime.json');
+  fs.mkdirSync(path.dirname(runtimeFile), { recursive: true });
+
+  fs.writeFileSync(runtimeFile, JSON.stringify({ pid: 99999999, enabled: true }), 'utf8');
+  assert.equal(stopFloatingHud().stoppedPid, 0);
+
+  fs.writeFileSync(runtimeFile, JSON.stringify({ pid: 'not-a-pid', enabled: true }), 'utf8');
+  assert.equal(stopFloatingHud().stoppedPid, 0);
+
+  fs.writeFileSync(runtimeFile, JSON.stringify({ pid: process.pid, enabled: true }), 'utf8');
+  assert.equal(stopFloatingHud().stoppedPid, 0);
+});
+
+test('AUD-312: shortcut-debt-ledger filters non-source, skipped, and test files before maxFiles truncation', () => {
+  const ws = makeTempDir('amr-w3e-debt-');
+  tempDirs.push(ws);
+  fs.mkdirSync(path.join(ws, 'docs'), { recursive: true });
+  fs.mkdirSync(path.join(ws, 'tests'), { recursive: true });
+  fs.mkdirSync(path.join(ws, 'src'), { recursive: true });
+  for (let i = 0; i < 6; i++) {
+    fs.writeFileSync(path.join(ws, 'docs', `guide-${i}.md`), '# Guide\n', 'utf8');
+    fs.writeFileSync(path.join(ws, 'tests', `unit-${i}.test.mjs`), '// shortcut: ignored in tests\n', 'utf8');
+  }
+  fs.writeFileSync(
+    path.join(ws, 'src', 'z-real.mjs'),
+    '// shortcut: max 10 items, upgrade when count exceeds 10\nexport const ok = true;\n',
+    'utf8'
+  );
+
+  const debt = scanShortcutDebt(ws, { maxFiles: 1, includeTests: false, lang: 'en' });
+  assert.equal(debt.ok, true);
+  assert.equal(debt.scannedFiles, 1);
+  assert.equal(debt.totalMarkers, 1);
+  assert.equal(debt.items[0].file, 'src/z-real.mjs');
 });

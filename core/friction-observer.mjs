@@ -211,7 +211,7 @@ function extractBaseCliCommand(rawCmd = '') {
       break;
     }
   }
-  cleaned = cleaned.replace(/^&\s+/, '');
+  cleaned = cleaned.replace(/^&\s*(?=["']|\S)/, '');
   const rawParts = cleaned.match(/"[^"]*"|'[^']*'|\S+/g) || [];
   if (rawParts.length === 0) return '';
   const stripQuotes = (s) => String(s || '').replace(/^["']|["']$/g, '');
@@ -360,7 +360,9 @@ export function recordFrictionObservation(rawOpts = {}) {
 
   const isEn = String(lang || '').trim().toLowerCase() === 'en';
   const ready = Boolean(res.readyForPromotion);
-  const skillRef = targetSkill ? ` into skill "${targetSkill}"` : '';
+  const skillRef = targetSkill
+    ? (isEn ? ` into skill "${targetSkill}"` : ` в навык «${targetSkill}»`)
+    : '';
   const cliPath = join(PLUGIN_ROOT, 'core', 'router-cli.mjs');
   const cliRef = /\s/.test(cliPath) ? `"${cliPath}"` : cliPath;
   const confPct = Math.round((res.effectiveConfidence || 0) * 100);

@@ -221,35 +221,31 @@ function parseStrictDurationMs(raw) {
   return Math.max(0, Math.round(n));
 }
 
-function rotateLogIfNeeded(activePath, prevPath, maxBytes) {
+const DEBUG_LOG_LOCK_OPTS = { maxWaitMs: 250, staleLockMs: 2500 };
+
+function rotateLogIfNeededLocked(activePath, prevPath, maxBytes) {
   try {
     if (!existsSync(activePath)) return;
-    const preStat = statSync(activePath);
-    if (Number(preStat.size || 0) < maxBytes) return;
+    const lockedStat = statSync(activePath);
+    if (Number(lockedStat.size || 0) < maxBytes) return;
 
-    withFileLockSync(activePath, () => {
-      if (!existsSync(activePath)) return;
-      const lockedStat = statSync(activePath);
-      if (Number(lockedStat.size || 0) < maxBytes) return;
-
-      for (let attempt = 0; attempt < 4; attempt++) {
-        try {
-          renameSync(activePath, prevPath);
-          return;
-        } catch (err) {
-          const code = err?.code;
-          if (code === 'EEXIST' || code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') {
-            if (!existsSync(activePath)) return;
-            try {
-              if (existsSync(prevPath)) unlinkSync(prevPath);
-            } catch {}
-            if (attempt < 3) sleepSync(15 * (attempt + 1));
-            continue;
-          }
-          return;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        renameSync(activePath, prevPath);
+        return;
+      } catch (err) {
+        const code = err?.code;
+        if (code === 'EEXIST' || code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') {
+          if (!existsSync(activePath)) return;
+          try {
+            if (existsSync(prevPath)) unlinkSync(prevPath);
+          } catch {}
+          if (attempt < 3) sleepSync(15 * (attempt + 1));
+          continue;
         }
+        return;
       }
-    }, { retries: 10, retryDelayMs: 20 });
+    }
   } catch {}
 }
 
@@ -274,7 +270,6 @@ export function appendDebugLog(entry = {}, opts = {}) {
     const { cacheDir, activePath, prevPath } = getDebugLogPaths(root);
     mkdirSync(cacheDir, { recursive: true });
     const maxBytes = Math.max(1024, Number(safeOpts.maxBytes) || DEFAULT_MAX_LOG_BYTES);
-    rotateLogIfNeeded(activePath, prevPath, maxBytes);
 
     const parsedTs = parseStrictTimestampMs(safeEntry.ts);
     const nowMs = parsedTs !== null ? parsedTs : Date.now();
@@ -294,7 +289,11 @@ export function appendDebugLog(entry = {}, opts = {}) {
       record.meta = sanitizeDebugPayload(safeEntry.meta, safeOpts);
     }
 
-    appendFileSync(activePath, `${JSON.stringify(record)}\n`, 'utf8');
+    const line = `${JSON.stringify(record)}\n`;
+    withFileLockSync(activePath, () => {
+      rotateLogIfNeededLocked(activePath, prevPath, maxBytes);
+      appendFileSync(activePath, line, 'utf8');
+    }, DEBUG_LOG_LOCK_OPTS);
     return true;
   } catch {
     return false;
@@ -368,16 +367,32 @@ export function readDebugLogEntries(options = {}) {
  */
 export function clearDebugLog(options = {}) {
   const opts = options && typeof options === 'object' ? options : {};
-  const { activePath, prevPath } = getDebugLogPaths(opts.pluginRoot);
-  let cleared = 0;
-  for (const fp of [activePath, prevPath]) {
-    try {
-      if (existsSync(fp)) {
-        unlinkSync(fp);
-        cleared += 1;
-      }
-    } catch {}
+  const { cacheDir, activePath, prevPath } = getDebugLogPaths(opts.pluginRoot);
+  if (!existsSync(cacheDir)) {
+    return { ok: true, clearedFiles: 0 };
   }
+  let cleared = 0;
+  try {
+    withFileLockSync(activePath, () => {
+      for (const fp of [activePath, prevPath]) {
+        if (!existsSync(fp)) continue;
+        for (let attempt = 0; attempt < 4; attempt++) {
+          try {
+            unlinkSync(fp);
+            cleared += 1;
+            break;
+          } catch (err) {
+            const code = err?.code;
+            if ((code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') && attempt < 3) {
+              sleepSync(15 * (attempt + 1));
+              continue;
+            }
+            break;
+          }
+        }
+      }
+    }, DEBUG_LOG_LOCK_OPTS);
+  } catch {}
   return { ok: true, clearedFiles: cleared };
 }
 

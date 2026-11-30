@@ -478,7 +478,8 @@ export function stopFloatingHud() {
   ensureCacheDir();
   const runtimeFile = getHudRuntimeFile();
   const rt = safeReadJsonSync(runtimeFile, () => ({ pid: 0 }));
-  const pid = Number(rt?.pid || 0);
+  const rawPid = Number(rt?.pid || 0);
+  const pid = Number.isInteger(rawPid) && rawPid > 0 ? rawPid : 0;
 
   atomicWriteJsonSync(runtimeFile, {
     enabled: false,
@@ -487,13 +488,15 @@ export function stopFloatingHud() {
     updatedAt: Date.now(),
   });
 
+  let stoppedPid = 0;
   if (pid > 0 && pid !== process.pid && isPidAlive(pid)) {
     try {
       process.kill(pid);
+      stoppedPid = pid;
     } catch {}
   }
 
-  return { ok: true, running: false, stoppedPid: pid === process.pid ? 0 : pid };
+  return { ok: true, running: false, stoppedPid };
 }
 
 /**
