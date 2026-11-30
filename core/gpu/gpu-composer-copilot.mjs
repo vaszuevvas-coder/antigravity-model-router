@@ -252,11 +252,15 @@ export function sanitizeGhostContinuation(draft = '', rawSuggestion = '') {
   }
 
   // Reject leaked English prose meta-commentary when the user is drafting in Russian
+  const hasCodeOrPathToken =
+    /[\\/@=_]/.test(cleaned) ||
+    /\.(?:mjs|cjs|js|ts|tsx|jsx|json|md|html|css|py|go|rs|sh|yml|yaml|toml|sql)\b/i.test(cleaned) ||
+    /`[^`]+`/.test(cleaned);
   if (
     /[А-Яа-яЁё]/.test(draftStr) &&
     !/[А-Яа-яЁё]/.test(cleaned) &&
     cleaned.trim().split(/\s+/).length >= 4 &&
-    !/[@\\/_.:=-]/.test(cleaned)
+    !hasCodeOrPathToken
   ) {
     return '';
   }
@@ -1461,9 +1465,12 @@ export async function generatePromptContinuation({
   const chatCtxHash = cleanRecentMessages.length > 0
     ? createHash('sha1').update(cleanRecentMessages.join('|')).digest('hex').slice(0, 8)
     : '';
+  const hintsDigest = (cleanSymbols.length > 0 || cleanGoals.length > 0)
+    ? createHash('sha1').update(`${cleanSymbols.join(',')}|${cleanGoals.join('|')}`).digest('hex').slice(0, 8)
+    : '';
   const cacheKey = createHash('sha1')
     .update(
-      `v3|${requestedTag}|${followUpSentence ? 'fu' : 'in'}|p${predictTokens}|${cleanFiles.slice(0, 5).join(',')}|${rawDraft}${ragHash ? `|rag:${ragHash}` : ''}${chatCtxHash ? `|chat:${chatCtxHash}` : ''}`
+      `v4|${contLang}|${requestedTag}|${followUpSentence ? 'fu' : 'in'}|p${predictTokens}|${cleanFiles.slice(0, 5).join(',')}|${rawDraft}${ragHash ? `|rag:${ragHash}` : ''}${chatCtxHash ? `|chat:${chatCtxHash}` : ''}${hintsDigest ? `|hints:${hintsDigest}` : ''}`
     )
     .digest('hex');
 

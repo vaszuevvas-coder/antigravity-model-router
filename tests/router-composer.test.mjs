@@ -172,6 +172,8 @@ test('Smart Composer (Ghost Text): two-stage RAM+GPU continuation, overlap sanit
   const res2 = await generatePromptContinuation({
     draft: nonceDraft,
     touchedFiles: ['core/local-gpu-engine.mjs'],
+    symbolHints: ['distillText'],
+    recentGoals: ['Ускорить кэш'],
     cfgOverride: {
       gpuEnabled: true,
       gpuMaxVramMb: 16384,

@@ -6,11 +6,14 @@ import path from 'node:path';
 
 import { makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import {
+  continuationCache,
   getGpuDistillCacheFile,
   gpuRuntime,
   loadGpuConfig,
   probeNvidiaGpu,
   ramDistillCache,
+  ramSkillVectorCache,
+  ramVectorCache,
 } from '../core/gpu/gpu-shared-state.mjs';
 import { ensureOllamaRunning, findOllamaBinary } from '../core/gpu/gpu-vram-runtime.mjs';
 import {
@@ -20,6 +23,27 @@ import {
   ensureDistillCacheLoaded,
   persistDistillCacheNow,
 } from '../core/gpu/gpu-distill.mjs';
+import {
+  discoverSkillSemanticEntries,
+  embedTexts,
+  getVectorBlobCachePaths,
+  getVectorStorePaths,
+  indexSkillVectors,
+  indexWorkspaceVectors,
+  loadWorkspaceVectorStore,
+  peekWarmSemanticBundle,
+  saveWorkspaceVectorStore,
+} from '../core/gpu/gpu-vector-skills.mjs';
+import {
+  generateIdleModuleSymbolCard,
+  reviewGitDiffHunkLocally,
+  runLocalProjectChat,
+  verifyChatClaimsLocally,
+} from '../core/gpu/gpu-critic-chat.mjs';
+import {
+  generatePromptContinuation,
+  sanitizeGhostContinuation,
+} from '../core/gpu/gpu-composer-copilot.mjs';
 
 const cleanupFns = [];
 registerSuiteLifecycle(test, { cleanupFns });
@@ -367,4 +391,409 @@ test('AUD-050: distillLocalFile slices >2MB UTF-16LE/BE files by startLine/endLi
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+
+// =============================================================================
+// Subgroup 3B.2: SEAM-030, AUD-053, AUD-220, AUD-221, AUD-218, AUD-219, AUD-222,
+//                AUD-051, AUD-360, AUD-355, AUD-357, AUD-049, AUD-212, AUD-213
+// =============================================================================
+
+test('AUD-220: embedTexts includes truncate:true in /api/embed JSON payload', async () => {
+  let receivedBody = null;
+  const srv = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      if (req.url === '/api/tags') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ models: [{ name: 'qwen3-embedding:0.6b', size: 600e6 }] }));
+        return;
+      }
+      if (req.url === '/api/embed') {
+        receivedBody = JSON.parse(raw || '{}');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ embeddings: [Array(512).fill(0.1)] }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const { port } = srv.address();
+  try {
+    const res = await embedTexts(['hello world'], 'document', {
+      cfgOverride: {
+        gpuEnabled: true,
+        gpuSemanticSearch: true,
+        gpuEndpoint: `http://127.0.0.1:${port}`,
+        gpuEmbedModel: 'qwen3-embedding:0.6b',
+        gpuMaxVramMb: 8192,
+      },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(receivedBody?.truncate, true);
+  } finally {
+    await new Promise((r) => srv.close(r));
+  }
+});
+
+test('AUD-221: getVectorStorePaths/loadWorkspaceVectorStore normalize relative wsRoot and invalidate RAM cache on gpuEmbedDim change', () => {
+  const tmpDir = makeTempDir('amr-w3b-221-');
+  const cacheDir = path.join(tmpDir, 'cache');
+  const wsDir = path.join(tmpDir, 'ws');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  fs.mkdirSync(wsDir, { recursive: true });
+
+  const prevCwd = process.cwd();
+  try {
+    process.chdir(tmpDir);
+    const pRel = getVectorStorePaths('./ws', 'qwen3-embedding:4b');
+    const pAbs = getVectorStorePaths(wsDir, 'qwen3-embedding:4b');
+    assert.equal(pRel.metaPath, pAbs.metaPath);
+
+    const store = loadWorkspaceVectorStore('./ws', 'qwen3-embedding:4b', {
+      cacheDir,
+      cfgOverride: { gpuEnabled: true, gpuEmbedModel: 'qwen3-embedding:4b', gpuEmbedDim: 512 },
+    });
+    const vec512 = new Int8Array(512);
+    vec512[0] = 100;
+    store.dim = 512;
+    store.nativeDim = 2560;
+    store.configuredDim = 512;
+    store.files.set('a.mjs', { sha1: 'aaa', chunks: [{ startLine: 1, endLine: 3, vec: vec512 }] });
+    const saveRes = saveWorkspaceVectorStore(wsDir, store);
+    assert.equal(saveRes.ok, true);
+
+    // Changing gpuEmbedDim to 1024 must NOT return stale 512-dim RAM cache slot
+    const reloaded1024 = loadWorkspaceVectorStore(wsDir, 'qwen3-embedding:4b', {
+      cacheDir,
+      cfgOverride: { gpuEnabled: true, gpuEmbedModel: 'qwen3-embedding:4b', gpuEmbedDim: 1024 },
+    });
+    assert.equal(reloaded1024.files.size, 0);
+  } finally {
+    process.chdir(prevCwd);
+    ramVectorCache.clear();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AUD-218 & AUD-219: indexWorkspaceVectors fails fast on skippedVramCap/total failure and uses stable native blob cache key for non-Qwen3', async () => {
+  const tmpDir = makeTempDir('amr-w3b-218-');
+  const cacheDir = path.join(tmpDir, 'cache');
+  fs.mkdirSync(cacheDir, { recursive: true });
+
+  try {
+    // AUD-219: non-Qwen3 blob cache paths are identical regardless of dim (0 vs 768)
+    const p0 = getVectorBlobCachePaths('nomic-embed-text:latest', 0, { cacheDir });
+    const p768 = getVectorBlobCachePaths('nomic-embed-text:latest', 768, { cacheDir });
+    assert.equal(p0.metaPath, p768.metaPath);
+    assert.equal(p0.binPath, p768.binPath);
+
+    // AUD-218: skippedVramCap aborts immediately without per-chunk fallback and returns ok:false
+    const ramFilesMap = new Map([
+      ['src/a.mjs', { buf: Buffer.from('export function alpha() { return 1; }\n'.repeat(10)), ext: '.mjs', sizeBytes: 380 }],
+      ['src/b.mjs', { buf: Buffer.from('export function beta() { return 2; }\n'.repeat(10)), ext: '.mjs', sizeBytes: 370 }],
+    ]);
+    let embedCalls = 0;
+    const vramFail = await indexWorkspaceVectors(tmpDir, ramFilesMap, {
+      cacheDir,
+      skipThermalGuard: true,
+      cfgOverride: { gpuEnabled: true, gpuSemanticSearch: true, gpuEmbedModel: 'nomic-embed-text' },
+      embedBatchFn: async () => {
+        embedCalls += 1;
+        return { ok: false, skippedVramCap: true, error: 'Embed model exceeds VRAM cap' };
+      },
+    });
+    assert.equal(vramFail.ok, false);
+    assert.equal(vramFail.skippedVramCap, true);
+    assert.equal(embedCalls, 1, 'Must break without per-chunk fallback on skippedVramCap');
+
+    // AUD-218: generic total batch + per-chunk failure returns ok:false
+    const totalFail = await indexWorkspaceVectors(tmpDir, ramFilesMap, {
+      cacheDir,
+      skipThermalGuard: true,
+      cfgOverride: { gpuEnabled: true, gpuSemanticSearch: true, gpuEmbedModel: 'nomic-embed-text' },
+      embedBatchFn: async () => ({ ok: false, error: 'HTTP 500 embed down' }),
+    });
+    assert.equal(totalFail.ok, false);
+    assert.match(String(totalFail.error || ''), /HTTP 500 embed down/);
+  } finally {
+    ramVectorCache.clear();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('SEAM-030 & AUD-222 & AUD-053: dynamic cache dir + locked skill vector store + symlinked/junction skill dirs', async () => {
+  const tmpDir = makeTempDir('amr-w3b-seam030-');
+  const cacheA = path.join(tmpDir, 'cacheA');
+  const cacheB = path.join(tmpDir, 'cacheB');
+  const realSkillDir = path.join(tmpDir, 'real-skill');
+  const skillsRoot = path.join(tmpDir, 'skills-root');
+  fs.mkdirSync(cacheA, { recursive: true });
+  fs.mkdirSync(cacheB, { recursive: true });
+  fs.mkdirSync(realSkillDir, { recursive: true });
+  fs.mkdirSync(skillsRoot, { recursive: true });
+
+  fs.writeFileSync(
+    path.join(realSkillDir, 'SKILL.md'),
+    '---\nname: linked-demo-skill\ndescription: Skill loaded through symlink or junction directory.\n---\n\n## Steps\nVerify linked skill discovery and locked skill store persistence.\n',
+    'utf8'
+  );
+  const linkPath = path.join(skillsRoot, 'linked-demo-skill');
+  fs.symlinkSync(realSkillDir, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+
+  const prevCacheEnv = process.env.TUNNEL_CACHE_DIR;
+  try {
+    const discovered = discoverSkillSemanticEntries(skillsRoot);
+    assert.equal(discovered.length, 1);
+    assert.equal(discovered[0].slug, 'linked-demo-skill');
+
+    process.env.TUNNEL_CACHE_DIR = cacheA;
+    const resA = await indexSkillVectors({
+      wsAbsRoot: tmpDir,
+      discoveryOptions: { homeDir: path.join(tmpDir, 'empty-home'), extraDirs: [skillsRoot] },
+      cfgOverride: { gpuEnabled: true, gpuSemanticSearch: true, gpuEmbedModel: 'qwen3-embedding:0.6b', gpuEmbedDim: 512 },
+      embedBatchFn: async (texts) => texts.map(() => Array(512).fill(0.05)),
+    });
+    assert.equal(resA.ok, true);
+    assert.ok(resA.store.storePath.startsWith(cacheA));
+    assert.equal(fs.existsSync(resA.store.storePath), true);
+
+    process.env.TUNNEL_CACHE_DIR = cacheB;
+    const resB = await indexSkillVectors({
+      wsAbsRoot: tmpDir,
+      discoveryOptions: { homeDir: path.join(tmpDir, 'empty-home'), extraDirs: [skillsRoot] },
+      cfgOverride: { gpuEnabled: true, gpuSemanticSearch: true, gpuEmbedModel: 'qwen3-embedding:0.6b', gpuEmbedDim: 512 },
+      embedBatchFn: async (texts) => texts.map(() => Array(512).fill(0.05)),
+    });
+    assert.equal(resB.ok, true);
+    assert.ok(resB.store.storePath.startsWith(cacheB));
+    assert.equal(fs.existsSync(resB.store.storePath), true);
+  } finally {
+    if (prevCacheEnv === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCacheEnv;
+    ramSkillVectorCache.clear();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AUD-051: peekWarmSemanticBundle respects SKILL_SYNC_CHECK_TTL_MS on empty skill store and never cold-starts Ollama', async () => {
+  const tmpDir = makeTempDir('amr-w3b-051-');
+  const binDir = path.join(tmpDir, 'fake-ollama');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.writeFileSync(path.join(binDir, process.platform === 'win32' ? 'ollama.exe' : 'ollama'), 'fake', 'utf8');
+
+  const srv = http.createServer((_req, res) => { res.statusCode = 404; res.end(); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const { port } = srv.address();
+  await new Promise((r) => srv.close(r));
+
+  const prevEnv = process.env.TUNNEL_CACHE_DIR;
+  const prevSpawnTs = gpuRuntime.lastOllamaSpawnTs;
+  const prevOfflineTs = gpuRuntime.ollamaOfflineUntilTs;
+  const prevCheckMap = gpuRuntime.lastSkillSyncCheckByScope;
+  const prevInFlightMap = gpuRuntime.bgSkillIndexInFlightByScope;
+  try {
+    process.env.TUNNEL_CACHE_DIR = path.join(tmpDir, 'cache');
+    fs.mkdirSync(process.env.TUNNEL_CACHE_DIR, { recursive: true });
+    gpuRuntime.lastOllamaSpawnTs = 0;
+    gpuRuntime.ollamaOfflineUntilTs = 0;
+    gpuRuntime.lastSkillSyncCheckByScope = new Map();
+    gpuRuntime.bgSkillIndexInFlightByScope = new Map();
+    ramSkillVectorCache.clear();
+
+    const cfgOverride = {
+      gpuEnabled: true,
+      gpuSemanticSearch: true,
+      gpuAutoStart: true,
+      gpuOllamaDir: binDir,
+      gpuEndpoint: `http://127.0.0.1:${port}`,
+      gpuEmbedModel: 'qwen3-embedding:0.6b',
+    };
+
+    const res1 = await peekWarmSemanticBundle(tmpDir, 'check skill routing and indexing', {
+      includeCode: false,
+      includeSkills: true,
+      cfgOverride,
+    });
+    assert.equal(res1.skillIndexWarm, false);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(gpuRuntime.lastOllamaSpawnTs, 0, 'peekWarmSemanticBundle must never cold-start Ollama');
+
+    const scopeTs1 = Array.from(gpuRuntime.lastSkillSyncCheckByScope.values())[0];
+    assert.ok(scopeTs1 > 0);
+    // Reset offline backoff to ensure second call within TTL still caches negative/empty scan timestamp
+    gpuRuntime.ollamaOfflineUntilTs = 0;
+    await peekWarmSemanticBundle(tmpDir, 'another query within ttl', {
+      includeCode: false,
+      includeSkills: true,
+      cfgOverride,
+    });
+    const scopeTs2 = Array.from(gpuRuntime.lastSkillSyncCheckByScope.values())[0];
+    assert.equal(scopeTs2, scopeTs1, 'Empty skill scan timestamp must remain cached within SKILL_SYNC_CHECK_TTL_MS');
+  } finally {
+    if (prevEnv === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevEnv;
+    gpuRuntime.lastOllamaSpawnTs = prevSpawnTs;
+    gpuRuntime.ollamaOfflineUntilTs = prevOfflineTs;
+    gpuRuntime.lastSkillSyncCheckByScope = prevCheckMap;
+    gpuRuntime.bgSkillIndexInFlightByScope = prevInFlightMap;
+    ramSkillVectorCache.clear();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AUD-355, AUD-357, AUD-049 & AUD-360: critic-chat model fallback, uiLanguage, ragSources formatting, and remaining retry budget', async () => {
+  // AUD-355: verifyChatClaimsLocally respects cfg.gpuChatModel instead of hardcoded gemma4:12b
+  let verifierModel = '';
+  const verRes = await verifyChatClaimsLocally({
+    answer: 'Uses `foo` from `core/a.mjs`.',
+    ragContext: 'export function foo() { return 1; }',
+    cfgOverride: { gpuEnabled: true, gpuChatModel: 'qwen3.5:9b' },
+    httpJsonFn: async (_m, _ep, body) => {
+      verifierModel = body?.model || '';
+      return { ok: true, data: { message: { content: JSON.stringify({ verified: true, unsupportedClaims: [] }) } } };
+    },
+  });
+  assert.equal(verRes.ok, true);
+  assert.equal(verifierModel, 'qwen3.5:9b');
+
+  // AUD-357: runLocalProjectChat uses cfgOverride.uiLanguage before detectTextLanguage
+  let capturedSysPrompt = '';
+  const langRes = await runLocalProjectChat({
+    query: 'Explain how helper works',
+    ragContext: '### `core/a.mjs` [L1-L2]\n```\nexport function helper() { return 1; }\n```',
+    cfgOverride: { gpuEnabled: true, gpuChatModel: 'qwen3.5:9b', gpuMaxVramMb: 16384, uiLanguage: 'ru' },
+    hwProbeFn: () => ({ available: false }),
+    httpJsonFn: async (_m, reqPath, body) => {
+      if (reqPath === '/api/ps') return { ok: true, data: { models: [] } };
+      if (reqPath === '/api/tags') return { ok: true, data: { models: [{ name: 'qwen3.5:9b', size: 6e9 }] } };
+      if (reqPath === '/api/chat') {
+        capturedSysPrompt = String(body?.messages?.[0]?.content || '');
+        return { ok: true, data: { message: { content: 'В `core/a.mjs` функция `helper` возвращает 1.' } } };
+      }
+      return { ok: false };
+    },
+  });
+  assert.equal(langRes.ok, true);
+  assert.match(capturedSysPrompt, /Russian/i);
+
+  // AUD-049: validRangesHint handles string ragSources and partial objects without :Lundefined-undefined
+  let retryPrompt = '';
+  let chatCallIdx = 0;
+  const ragRes = await runLocalProjectChat({
+    query: 'Where is helper?',
+    ragContext: '### `core/a.mjs` [L1-L2]\n```\nexport function helper() { return 1; }\n```',
+    ragSources: ['core/a.mjs', { file: 'core/b.mjs' }, { file: 'core/c.mjs', startLine: 10, endLine: 20 }],
+    repoFiles: ['core/a.mjs', 'core/b.mjs', 'core/c.mjs'],
+    repoSymbols: ['helper'],
+    symbolsByFile: { 'core/a.mjs': ['helper'] },
+    cfgOverride: { gpuEnabled: true, gpuChatModel: 'qwen3.5:9b', gpuMaxVramMb: 16384, uiLanguage: 'en' },
+    hwProbeFn: () => ({ available: false }),
+    httpJsonFn: async (_m, reqPath, body) => {
+      if (reqPath === '/api/ps') return { ok: true, data: { models: [] } };
+      if (reqPath === '/api/tags') return { ok: true, data: { models: [{ name: 'qwen3.5:9b', size: 6e9 }] } };
+      if (reqPath === '/api/chat') {
+        chatCallIdx += 1;
+        if (chatCallIdx === 1) {
+          return { ok: true, data: { message: { content: 'Check `fake/missing.mjs` and `inventedSym`.' } } };
+        }
+        retryPrompt = String(body?.messages?.[body.messages.length - 1]?.content || '');
+        return { ok: true, data: { message: { content: 'Only `helper` in `core/a.mjs`.' } } };
+      }
+      return { ok: false };
+    },
+  });
+  assert.equal(ragRes.ok, true);
+  assert.equal(retryPrompt.includes('undefined'), false, `Unexpected undefined in retryPrompt: ${retryPrompt}`);
+  assert.ok(retryPrompt.includes('core/a.mjs'));
+  assert.ok(retryPrompt.includes('core/c.mjs:L10-20'));
+
+  // AUD-360: generateIdleModuleSymbolCard & reviewGitDiffHunkLocally clamp timeoutMs and skip retry when <1000ms left
+  let cardCalls = 0;
+  const cardRes = await generateIdleModuleSymbolCard({
+    relPath: 'core/a.mjs',
+    codeText: 'export function a() { return 1; }',
+    timeoutMs: 1500,
+    cfgOverride: { gpuEnabled: true, gpuChatModel: 'qwen3.5:9b' },
+    httpJsonFn: async (_m, reqPath) => {
+      if (reqPath === '/api/ps') return { ok: true, data: { models: [] } };
+      if (reqPath === '/api/tags') return { ok: true, data: { models: [{ name: 'qwen3.5:9b', size: 6e9 }] } };
+      cardCalls += 1;
+      await new Promise((r) => setTimeout(r, 700));
+      return { ok: false, error: 'think not supported' };
+    },
+  });
+  assert.equal(cardRes.ok, false);
+  assert.equal(cardCalls, 1);
+
+  let bugCalls = 0;
+  const bugRes = await reviewGitDiffHunkLocally({
+    relPath: 'core/a.mjs',
+    diffText: '+const x = 1;',
+    timeoutMs: 1500,
+    cfgOverride: { gpuEnabled: true, gpuChatModel: 'qwen3.5:9b' },
+    httpJsonFn: async (_m, reqPath) => {
+      if (reqPath === '/api/ps') return { ok: true, data: { models: [] } };
+      if (reqPath === '/api/tags') return { ok: true, data: { models: [{ name: 'qwen3.5:9b', size: 6e9 }] } };
+      bugCalls += 1;
+      await new Promise((r) => setTimeout(r, 700));
+      return { ok: false, error: 'think not supported' };
+    },
+  });
+  assert.equal(bugRes.ok, false);
+  assert.equal(bugCalls, 1);
+});
+
+test('AUD-212 & AUD-213: Russian-draft leak guard rejects English sentences with punctuation, and continuation cacheKey separates contLang', async () => {
+  // AUD-212: English sentence ending with period or containing colon/dash must still be rejected in RU draft
+  const leakedWithDot = sanitizeGhostContinuation(
+    'Проверь пожалуйста этот модуль ',
+    'I will now explain how this function works.'
+  );
+  assert.equal(leakedWithDot, '');
+
+  const leakedWithColon = sanitizeGhostContinuation(
+    'Проверь пожалуйста этот модуль ',
+    'Note: this function returns the active configuration.'
+  );
+  assert.equal(leakedWithColon, '');
+
+  // Legitimate code/file path continuation is still allowed
+  const validCode = sanitizeGhostContinuation(
+    'Проверь пожалуйста ',
+    'модуль `core/gpu/gpu-distill.mjs` на ошибки'
+  );
+  assert.ok(validCode.includes('core/gpu/gpu-distill.mjs'));
+
+  // AUD-213: continuation cacheKey isolates RU vs EN completions
+  continuationCache.clear();
+  let chatCalls = 0;
+  const mockHttp = async (_m, reqPath, body) => {
+    if (reqPath === '/api/ps') return { ok: true, data: { models: [] } };
+    if (reqPath === '/api/tags') return { ok: true, data: { models: [{ name: 'qwen3.5:9b', size: 6e9 }] } };
+    if (reqPath === '/api/chat') {
+      chatCalls += 1;
+      const sys = String(body?.messages?.[0]?.content || '');
+      const text = /Russian by default/i.test(sys) ? 'авторизации в модуле' : 'authentication in module';
+      return { ok: true, data: { message: { content: text } } };
+    }
+    return { ok: false };
+  };
+  const baseOpts = {
+    draft: 'Check ',
+    allowFollowUpSentence: true,
+    cfgOverride: { gpuEnabled: true, gpuChatModel: 'qwen3.5:9b', gpuMaxVramMb: 16384 },
+    hwProbeFn: () => ({ available: false }),
+    httpJsonFn: mockHttp,
+  };
+  const enRes = await generatePromptContinuation({ ...baseOpts, lang: 'en' });
+  const ruRes = await generatePromptContinuation({ ...baseOpts, lang: 'ru' });
+  assert.equal(enRes.ok, true);
+  assert.equal(ruRes.ok, true);
+  assert.notEqual(enRes.continuation, ruRes.continuation);
+  assert.equal(chatCalls, 2, 'Different contLang must not collide on cached continuation');
+  continuationCache.clear();
 });

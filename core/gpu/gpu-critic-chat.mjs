@@ -594,7 +594,7 @@ export async function critiqueEditedDiffLocally(opts = {}) {
       messages: [{ role: 'user', content: prompt }],
       options: { temperature: 0.05, num_predict: 96, num_ctx: 4096 },
     };
-    const effectiveCriticTimeout = Math.max(400, Number(timeoutMs) || 1500);
+    const effectiveCriticTimeout = clampInt(timeoutMs, 400, 60000, 1500);
     const criticT0 = Date.now();
     const remainingCriticMs = () => effectiveCriticTimeout - (Date.now() - criticT0);
     let res = await callHttp('POST', '/api/chat', criticBody, effectiveCriticTimeout, cfg.gpuEndpoint);
@@ -1106,7 +1106,7 @@ export async function verifyChatClaimsLocally(rawOpts = {}) {
   const {
     answer = '',
     ragContext = '',
-    model = 'gemma4:12b',
+    model = '',
     timeoutMs = 10000,
     cfgOverride = null,
     httpJsonFn = null,
@@ -1144,7 +1144,7 @@ export async function verifyChatClaimsLocally(rawOpts = {}) {
   };
 
   const payload = {
-    model: model || cfg.gpuChatModel,
+    model: model || cfg.gpuChatModel || DEFAULT_GPU_CONFIG.gpuChatModel,
     stream: false,
     keep_alive: cfg.gpuKeepAlive,
     format: claimSchema,
@@ -1170,7 +1170,7 @@ export async function verifyChatClaimsLocally(rawOpts = {}) {
   }
 
   const t0 = Date.now();
-  const budgetMs = Math.max(2500, Number(timeoutMs) || 8000);
+  const budgetMs = clampInt(timeoutMs, 2500, 60000, 8000);
   const remainingBudgetMs = () => budgetMs - (Date.now() - t0);
 
   try {
@@ -1254,7 +1254,7 @@ export async function runLocalProjectChat(rawOpts = {}) {
   }
 
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
-  const replyLang = normalizeLang(lang || cfg.uiLanguage || detectTextLanguage(rawQuery, readActiveUiLanguage()), 'en');
+  const replyLang = normalizeLang(lang || cfgOverride?.uiLanguage || cfg.uiLanguage || detectTextLanguage(rawQuery, readActiveUiLanguage()), 'en');
   const isEnReply = replyLang === 'en';
   if (!cfg.gpuEnabled) {
     return {
@@ -1638,9 +1638,12 @@ export async function runLocalProjectChat(rawOpts = {}) {
             try {
               let hopRes = await callHttp('POST', '/api/chat', hopBody, Math.min(20000, remHopMs), cfg.gpuEndpoint, reqOpts);
               if (!hopRes?.ok && Object.hasOwn(hopBody, 'think') && /think/i.test(String(hopRes?.error || ''))) {
-                thinkUnsupported = true;
-                delete hopBody.think;
-                hopRes = await callHttp('POST', '/api/chat', hopBody, Math.min(20000, remHopMs), cfg.gpuEndpoint, reqOpts);
+                const remHopRetry = remainingMs();
+                if (remHopRetry >= 1000 && !signal?.aborted) {
+                  thinkUnsupported = true;
+                  delete hopBody.think;
+                  hopRes = await callHttp('POST', '/api/chat', hopBody, Math.min(20000, remHopRetry), cfg.gpuEndpoint, reqOpts);
+                }
               }
               if (signal?.aborted || hopRes?.aborted) {
                 return { ok: false, aborted: true, answer: '', error: 'Ollama request aborted' };
@@ -1716,7 +1719,20 @@ export async function runLocalProjectChat(rawOpts = {}) {
       }
       const validRangesHint = effectiveRagSources
         .slice(0, 6)
-        .map((s) => `${s.file}:L${s.startLine}-${s.endLine}`)
+        .map((s) => {
+          if (typeof s === 'string') return s.trim();
+          if (!s || typeof s !== 'object') return '';
+          const file = String(s.file || '').trim();
+          if (!file) return '';
+          const sLine = Number(s.startLine);
+          const eLine = Number(s.endLine);
+          if (Number.isFinite(sLine) && sLine > 0) {
+            const endPart = Number.isFinite(eLine) && eLine >= sLine ? `-${Math.trunc(eLine)}` : '';
+            return `${file}:L${Math.trunc(sLine)}${endPart}`;
+          }
+          return file;
+        })
+        .filter(Boolean)
         .join(', ');
       const correctionBlock = [
         '[CORRECTION CONSTRAINTS]',
@@ -1758,25 +1774,29 @@ export async function runLocalProjectChat(rawOpts = {}) {
 
       gpuRuntime.activeLocalChatCount += 1;
       try {
+        const remInitialCorrective = remainingMs();
         let retryRes = await callHttp(
           'POST',
           '/api/chat',
           correctiveBody,
-          Math.min(20000, Math.max(4000, remainingBudgetMs)),
+          Math.min(20000, remInitialCorrective),
           cfg.gpuEndpoint,
           reqOpts
         );
         if (!retryRes?.ok && Object.hasOwn(correctiveBody, 'think') && /think/i.test(String(retryRes?.error || ''))) {
-          thinkUnsupported = true;
-          delete correctiveBody.think;
-          retryRes = await callHttp(
-            'POST',
-            '/api/chat',
-            correctiveBody,
-            Math.min(20000, Math.max(4000, remainingBudgetMs)),
-            cfg.gpuEndpoint,
-            reqOpts
-          );
+          const remCorrectiveRetry = remainingMs();
+          if (remCorrectiveRetry >= 1000 && !signal?.aborted) {
+            thinkUnsupported = true;
+            delete correctiveBody.think;
+            retryRes = await callHttp(
+              'POST',
+              '/api/chat',
+              correctiveBody,
+              Math.min(20000, remCorrectiveRetry),
+              cfg.gpuEndpoint,
+              reqOpts
+            );
+          }
         }
         if (signal?.aborted || retryRes?.aborted) {
           return { ok: false, aborted: true, answer: '', error: 'Ollama request aborted' };
@@ -2052,10 +2072,15 @@ export async function generateIdleModuleSymbolCard(rawOpts = {}) {
         detail: (readActiveUiLanguage() === 'en') ? `Module Card ${path.basename(cleanRel)}` : `Паспорт модуля ${path.basename(cleanRel)}`,
       },
     };
-    let res = await callHttp('POST', '/api/chat', body, timeoutMs, cfg.gpuEndpoint, reqOptsCard);
+    const cardBudgetMs = clampInt(timeoutMs, 1500, 60000, 9000);
+    const cardT0 = Date.now();
+    let res = await callHttp('POST', '/api/chat', body, cardBudgetMs, cfg.gpuEndpoint, reqOptsCard);
     if (!res?.ok && Object.hasOwn(body, 'think') && /think/i.test(String(res?.error || '')) && !bgCtrl.signal.aborted && !signal?.aborted) {
-      delete body.think;
-      res = await callHttp('POST', '/api/chat', body, timeoutMs, cfg.gpuEndpoint, reqOptsCard);
+      const remCardMs = cardBudgetMs - (Date.now() - cardT0);
+      if (remCardMs >= 1000) {
+        delete body.think;
+        res = await callHttp('POST', '/api/chat', body, remCardMs, cfg.gpuEndpoint, reqOptsCard);
+      }
     }
 
     if (bgCtrl.signal.aborted || signal?.aborted || res?.aborted) {
@@ -2256,10 +2281,15 @@ export async function reviewGitDiffHunkLocally(rawOpts = {}) {
           : (relPath ? `Локальный BugBot (${path.basename(relPath)})` : 'Локальный BugBot диффа'),
       },
     };
-    let res = await callHttp('POST', '/api/chat', body, timeoutMs, cfg.gpuEndpoint, reqOptsBug);
+    const bugBudgetMs = clampInt(timeoutMs, 1500, 60000, 12000);
+    const bugT0 = Date.now();
+    let res = await callHttp('POST', '/api/chat', body, bugBudgetMs, cfg.gpuEndpoint, reqOptsBug);
     if (!res?.ok && Object.hasOwn(body, 'think') && /think/i.test(String(res?.error || '')) && !bgCtrl.signal.aborted && !signal?.aborted) {
-      delete body.think;
-      res = await callHttp('POST', '/api/chat', body, timeoutMs, cfg.gpuEndpoint, reqOptsBug);
+      const remBugMs = bugBudgetMs - (Date.now() - bugT0);
+      if (remBugMs >= 1000) {
+        delete body.think;
+        res = await callHttp('POST', '/api/chat', body, remBugMs, cfg.gpuEndpoint, reqOptsBug);
+      }
     }
 
     if (bgCtrl.signal.aborted || signal?.aborted || res?.aborted) {
