@@ -11860,8 +11860,10 @@
       box-sizing: border-box;
       z-index: 9994;
       pointer-events: auto;
-      width: min(332px, calc(100vw - 24px));
+      width: min(344px, calc(100vw - 24px));
       max-width: calc(100vw - 24px);
+      max-height: calc(100vh - 24px);
+      overflow-y: auto;
       padding: 12px 13px;
       border-radius: var(--r-md);
       background: var(--glass-card);
@@ -11908,6 +11910,101 @@
       font-size: 12px;
       line-height: 1.48;
       color: var(--text-sub);
+    }
+
+    .tunnel-tour-setup {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      margin-top: 10px;
+      padding-top: 9px;
+      border-top: 1px solid var(--border-subtle);
+    }
+
+    .tunnel-tour-setup[hidden],
+    .tunnel-tour-gpu-opt[hidden] {
+      display: none !important;
+    }
+
+    .tunnel-tour-setup-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .tunnel-tour-setup-lbl {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-sub);
+      flex: 0 0 auto;
+    }
+
+    .tunnel-tour-seg {
+      display: inline-flex;
+      gap: 3px;
+      margin-left: auto;
+    }
+
+    .tunnel-tour-seg .win-btn {
+      padding: 3px 8px;
+      min-height: 24px;
+      font-size: 11px;
+    }
+
+    .tunnel-tour-gpu-opt {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 7px 9px;
+      border-radius: var(--r-sm);
+      background: var(--glass-inset);
+      border: 1px solid var(--border-subtle);
+      cursor: pointer;
+    }
+
+    .tunnel-tour-gpu-opt input[type="checkbox"] {
+      margin: 2px 0 0;
+      flex: 0 0 auto;
+      accent-color: var(--accent-primary);
+    }
+
+    .tunnel-tour-gpu-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .tunnel-tour-gpu-title {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-main);
+      line-height: 1.3;
+    }
+
+    .tunnel-tour-gpu-hint {
+      font-size: 10.5px;
+      color: var(--text-sub);
+      line-height: 1.3;
+    }
+
+    .tunnel-tour-setup-apply {
+      width: 100%;
+      justify-content: center;
+      padding: 7px 10px;
+      margin-top: 2px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .tunnel-tour-setup-or {
+      margin-top: 3px;
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--text-sub);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
     }
 
     .tunnel-tour-picker {

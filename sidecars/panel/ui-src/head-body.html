@@ -2228,6 +2228,46 @@
       </div>
       <h3 id="tunnelTourTitle" class="tunnel-tour-title">Знакомство с The Tunnel</h3>
       <p id="tunnelTourBody" class="tunnel-tour-body"></p>
+      <div id="tunnelTourSetup" class="tunnel-tour-setup" hidden>
+        <div class="tunnel-tour-setup-row">
+          <span id="tunnelTourSetupLangLbl" class="tunnel-tour-setup-lbl">Язык</span>
+          <div class="win-btn-group tunnel-tour-seg" role="group" aria-label="Язык интерфейса">
+            <button type="button" class="win-btn" data-tour-setup="uiLanguage:ru" data-action="setMascotSetupField" data-arg="uiLanguage:ru">RU</button>
+            <button type="button" class="win-btn" data-tour-setup="uiLanguage:en" data-action="setMascotSetupField" data-arg="uiLanguage:en">EN</button>
+          </div>
+        </div>
+        <div class="tunnel-tour-setup-row">
+          <span id="tunnelTourSetupTierLbl" class="tunnel-tour-setup-lbl">Тариф</span>
+          <div class="win-btn-group tunnel-tour-seg" role="group" aria-label="Тариф подписки">
+            <button type="button" class="win-btn" data-tour-setup="subscriptionTier:pro" data-action="setMascotSetupField" data-arg="subscriptionTier:pro">Pro</button>
+            <button type="button" class="win-btn" data-tour-setup="subscriptionTier:ultra" data-action="setMascotSetupField" data-arg="subscriptionTier:ultra">Ultra</button>
+          </div>
+        </div>
+        <div class="tunnel-tour-setup-row">
+          <span id="tunnelTourSetupModeLbl" class="tunnel-tour-setup-lbl">Режим</span>
+          <div class="win-btn-group tunnel-tour-seg" role="group" aria-label="Стиль работы агента">
+            <button type="button" id="tunnelTourSetupModeAdvisor" class="win-btn" data-tour-setup="confirmBeforeRun:true" data-action="setMascotSetupField" data-arg="confirmBeforeRun:true">Советник</button>
+            <button type="button" id="tunnelTourSetupModeAuto" class="win-btn" data-tour-setup="confirmBeforeRun:false" data-action="setMascotSetupField" data-arg="confirmBeforeRun:false">Автопилот</button>
+          </div>
+        </div>
+        <div class="tunnel-tour-setup-row">
+          <span id="tunnelTourSetupPresetLbl" class="tunnel-tour-setup-lbl">Профиль</span>
+          <div class="win-btn-group tunnel-tour-seg" role="group" aria-label="Единый профиль">
+            <button type="button" id="tunnelTourSetupPresetEco" class="win-btn" data-tour-setup="preset:eco" data-action="setMascotSetupField" data-arg="preset:eco">Эконом</button>
+            <button type="button" id="tunnelTourSetupPresetBal" class="win-btn" data-tour-setup="preset:balance" data-action="setMascotSetupField" data-arg="preset:balance">Баланс</button>
+            <button type="button" id="tunnelTourSetupPresetTurbo" class="win-btn" data-tour-setup="preset:turbo" data-action="setMascotSetupField" data-arg="preset:turbo">Турбо</button>
+          </div>
+        </div>
+        <label id="tunnelTourSetupGpuRow" class="tunnel-tour-gpu-opt" hidden>
+          <input type="checkbox" id="tunnelTourSetupGpuChk" />
+          <span class="tunnel-tour-gpu-copy">
+            <span id="tunnelTourSetupGpuTitle" class="tunnel-tour-gpu-title"></span>
+            <span id="tunnelTourSetupGpuHint" class="tunnel-tour-gpu-hint"></span>
+          </span>
+        </label>
+        <button type="button" id="tunnelTourSetupApplyBtn" class="win-btn active tunnel-tour-setup-apply" data-action="applyMascotQuickSetup">Применить и начать</button>
+        <div id="tunnelTourSetupOrLbl" class="tunnel-tour-setup-or">Или пройти короткий гид:</div>
+      </div>
       <div id="tunnelTourPicker" class="tunnel-tour-picker">
         <button type="button" id="tunnelTourQuickBtn" class="win-btn active tunnel-tour-course-btn" data-action="startMascotTourCourse" data-arg="quick">
           <span class="tunnel-tour-course-name">Быстрый старт (9 шагов)</span>

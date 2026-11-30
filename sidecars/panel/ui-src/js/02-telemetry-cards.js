@@ -1410,6 +1410,9 @@
           lastPayloadCache.hardwareProfile = data.hardwareProfile;
           currentHardwareProfile = data.hardwareProfile;
         }
+        if ((data.gpu !== undefined || data.hardwareProfile !== undefined) && typeof refreshMascotTourQuickSetup === 'function') {
+          refreshMascotTourQuickSetup();
+        }
         if (data.hardwareCeilings) {
           lastPayloadCache.hardwareCeilings = data.hardwareCeilings;
           currentHardwareCeilings = data.hardwareCeilings;

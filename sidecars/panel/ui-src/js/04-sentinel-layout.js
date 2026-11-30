@@ -1250,6 +1250,8 @@
         case 'openMascotTour': if (typeof openMascotTour === 'function') openMascotTour(arg); break;
         case 'closeMascotTour': if (typeof closeMascotTour === 'function') closeMascotTour(); break;
         case 'startMascotTourCourse': if (typeof startMascotTourCourse === 'function') startMascotTourCourse(arg); break;
+        case 'setMascotSetupField': if (typeof setMascotSetupField === 'function') setMascotSetupField(arg); break;
+        case 'applyMascotQuickSetup': if (typeof applyMascotQuickSetup === 'function') applyMascotQuickSetup(arg); break;
         case 'nextMascotTourStep': if (typeof nextMascotTourStep === 'function') nextMascotTourStep(); break;
         case 'prevMascotTourStep': if (typeof prevMascotTourStep === 'function') prevMascotTourStep(); break;
         case 'skipMascotTourChapter': if (typeof skipMascotTourChapter === 'function') skipMascotTourChapter(); break;

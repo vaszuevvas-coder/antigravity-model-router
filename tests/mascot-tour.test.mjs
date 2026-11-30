@@ -603,3 +603,177 @@ test('3. Real Headless CDP: 22-step full tour keeps spotlight, bubble, and flyin
   }
 });
 
+test('4. First-run Quick Setup in Scan-Bot configures language/plan/mode/preset and optional background Ollama without blocking', () => {
+  const html = fs.readFileSync(UI_HTML_PATH, 'utf8');
+  const tourSrc = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui-src', 'js', '08-mascot-tour.js'), 'utf8');
+  assert.ok(html.includes('id="tunnelTourSetup"'), 'ui.html must include #tunnelTourSetup');
+  assert.ok(html.includes('id="tunnelTourSetupApplyBtn"'), 'ui.html must include #tunnelTourSetupApplyBtn');
+  assert.ok(html.includes('id="tunnelTourSetupGpuChk"'), 'ui.html must include #tunnelTourSetupGpuChk');
+
+  const makeEl = (id) => {
+    const attrs = new Map();
+    const classes = new Set();
+    const listeners = new Map();
+    return {
+      id,
+      hidden: false,
+      checked: false,
+      textContent: '',
+      style: {},
+      classList: {
+        add: (c) => classes.add(c),
+        remove: (c) => classes.delete(c),
+        toggle: (c, force) => (force === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (force ? classes.add(c) : classes.delete(c))),
+        contains: (c) => classes.has(c),
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => attrs.get(k) || '',
+      addEventListener: (ev, fn) => listeners.set(ev, fn),
+      trigger: (ev) => { const fn = listeners.get(ev); if (fn) fn(); },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 320, height: 200, right: 320, bottom: 200 }),
+    };
+  };
+
+  const buildHarness = ({ initialState, gpuPayload, hardwareProfile }) => {
+    const updates = [];
+    const ollamaInstalls = [];
+    const cascadePulls = [];
+    const liveLangs = [];
+    const flashes = [];
+    const setupBtns = [
+      'uiLanguage:ru', 'uiLanguage:en',
+      'subscriptionTier:pro', 'subscriptionTier:ultra',
+      'confirmBeforeRun:true', 'confirmBeforeRun:false',
+      'preset:eco', 'preset:balance', 'preset:turbo',
+    ].map((spec) => {
+      const b = makeEl('btn-' + spec);
+      b.setAttribute('data-tour-setup', spec);
+      return b;
+    });
+    const els = new Map([
+      'tunnelTourOverlay', 'tunnelTourBackdrop', 'tunnelTourSpotlight', 'tunnelTourMascot', 'tunnelTourBubble',
+      'tunnelTourProgress', 'tunnelTourTitle', 'tunnelTourBody', 'tunnelTourPicker', 'tunnelTourNav',
+      'tunnelTourPrevBtn', 'tunnelTourNextBtn', 'tunnelTourSkipChapterBtn', 'tunnelTourCloseBtn',
+      'tunnelTourQuickBtn', 'tunnelTourFullBtn', 'tunnelTourSetup', 'tunnelTourSetupLangLbl',
+      'tunnelTourSetupTierLbl', 'tunnelTourSetupModeLbl', 'tunnelTourSetupModeAdvisor', 'tunnelTourSetupModeAuto',
+      'tunnelTourSetupPresetLbl', 'tunnelTourSetupPresetEco', 'tunnelTourSetupPresetBal', 'tunnelTourSetupPresetTurbo',
+      'tunnelTourSetupGpuRow', 'tunnelTourSetupGpuChk', 'tunnelTourSetupGpuTitle', 'tunnelTourSetupGpuHint',
+      'tunnelTourSetupApplyBtn', 'tunnelTourSetupOrLbl',
+    ].map((id) => [id, makeEl(id)]));
+    els.get('tunnelTourSetup').querySelectorAll = () => setupBtns;
+    els.get('tunnelTourOverlay').hidden = true;
+
+    const ctx = {
+      Math, Number, String, Boolean, Array, Object, Set,
+      setTimeout: (fn) => { fn(); return 1; },
+      clearTimeout: () => {},
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame: () => {},
+      navigator: { webdriver: false },
+      localStorage: { getItem: () => null, setItem: () => {} },
+      window: { innerWidth: 900, innerHeight: 760, addEventListener: () => {}, requestAnimationFrame: () => 1 },
+      document: {
+        activeElement: null,
+        body: { getAttribute: () => 'cockpit', setAttribute: () => {}, classList: { add: () => {}, remove: () => {} } },
+        getElementById: (id) => els.get(id) || null,
+        querySelector: () => null,
+        addEventListener: () => {},
+      },
+      currentState: { ...initialState },
+      currentHardwareProfile: hardwareProfile || null,
+      lastPayloadCache: gpuPayload ? { gpu: gpuPayload } : {},
+      UNIFIED_PRESETS: {
+        eco: { hw: 'eco', sentinel: 'quiet', intel: 'base', safety: 'light', hookProfile: 'minimal' },
+        balance: { hw: 'balanced', sentinel: 'full', intel: 'full', safety: 'standard', hookProfile: 'standard' },
+        turbo: { hw: 'max', sentinel: 'max', intel: 'full', safety: 'strict', hookProfile: 'strict' },
+      },
+      TOGGLE_PRESET_GROUPS: {
+        hw: { presets: { eco: { ramSotaEngines: false }, balanced: { ramSotaEngines: true }, max: { ramSotaEngines: true } } },
+        sentinel: { presets: { quiet: { sentinelEnabled: false }, full: { sentinelEnabled: true }, max: { sentinelEnabled: true } } },
+        intel: { presets: { base: { bayesianRouter: false }, full: { bayesianRouter: true } } },
+        safety: { presets: { light: { securityGuard: true }, standard: { securityGuard: true }, strict: { securityGuard: true } } },
+      },
+      normalizeUiLanguage: (l) => (String(l || '').toLowerCase() === 'en' ? 'en' : 'ru'),
+      applyUiLanguageToRenderedPanel: (l) => { liveLangs.push(l); ctx.currentState.uiLanguage = l; },
+      updateState: (patch) => { updates.push(patch); return Promise.resolve(true); },
+      installOllamaFromPanel: () => { ollamaInstalls.push('install'); return Promise.resolve(); },
+      startGpuCascadePull: (mode) => { cascadePulls.push(mode); return Promise.resolve(); },
+      flashStatus: (msg) => flashes.push(msg),
+    };
+    vm.runInNewContext(tourSrc, ctx);
+    return { ctx, els, setupBtns, updates, ollamaInstalls, cascadePulls, liveLangs, flashes };
+  };
+
+  // Case 1: Fresh install with discrete GPU + no Ollama -> setup visible, GPU row offers Ollama install
+  const h1 = buildHarness({
+    initialState: { onboardingCompleted: false, uiLanguage: 'ru', subscriptionTier: 'pro', confirmBeforeRun: true },
+    hardwareProfile: { gpu: { available: true, isDiscrete: true, vendor: 'nvidia', name: 'RTX 4070', totalMb: 12288 }, ollama: { installed: false, running: false } },
+  });
+  h1.ctx.openMascotTour();
+  assert.equal(h1.els.get('tunnelTourSetup').hidden, false, 'Fresh install must display #tunnelTourSetup');
+  assert.equal(h1.els.get('tunnelTourSetupGpuRow').hidden, false, 'Usable GPU without Ollama must show GPU opt-in row');
+  assert.match(h1.els.get('tunnelTourSetupGpuTitle').textContent, /Ollama/);
+  assert.equal(h1.els.get('tunnelTourSetupGpuChk').checked, false, 'GPU install must stay opt-in by default');
+
+  // Toggle options + opt in to Ollama background install -> Apply
+  h1.ctx.setMascotSetupField('uiLanguage:en');
+  assert.deepEqual(h1.liveLangs, ['en'], 'Language toggle must preview immediately');
+  h1.ctx.setMascotSetupField('subscriptionTier:ultra');
+  h1.ctx.setMascotSetupField('confirmBeforeRun:false');
+  h1.ctx.setMascotSetupField('preset:turbo');
+  h1.els.get('tunnelTourSetupGpuChk').checked = true;
+  h1.els.get('tunnelTourSetupGpuChk').trigger('change');
+  h1.ctx.applyMascotQuickSetup();
+
+  assert.equal(h1.updates.length, 1, 'Apply must persist all quick-setup settings in a single updateState call');
+  assert.equal(h1.updates[0].onboardingCompleted, true);
+  assert.equal(h1.updates[0].uiLanguage, 'en');
+  assert.equal(h1.updates[0].subscriptionTier, 'ultra');
+  assert.equal(h1.updates[0].confirmBeforeRun, false);
+  assert.equal(h1.updates[0].hookProfile, 'strict');
+  assert.equal(h1.updates[0].gpuEnabled, true);
+  assert.deepEqual(h1.ollamaInstalls, ['install'], 'Checked Ollama opt-in must trigger background install');
+  assert.equal(h1.els.get('tunnelTourOverlay').hidden, true, 'Apply without course closes overlay');
+
+  // Case 2: Reopened via ? after onboardingCompleted: true -> setup stays hidden (clean tour picker)
+  const h2 = buildHarness({
+    initialState: { onboardingCompleted: true, uiLanguage: 'ru' },
+    hardwareProfile: { gpu: { available: true, isDiscrete: true, totalMb: 16384 }, ollama: { installed: false } },
+  });
+  h2.ctx.openMascotTour();
+  assert.equal(h2.els.get('tunnelTourSetup').hidden, true, 'Reopened tour after onboarding must hide #tunnelTourSetup');
+
+  // Case 3: Ollama installed but models missing -> offers pull_models and applies before launching quick tour
+  const h3 = buildHarness({
+    initialState: { onboardingCompleted: false, uiLanguage: 'en', subscriptionTier: 'pro', confirmBeforeRun: true },
+    gpuPayload: {
+      hardware: { available: true, isDiscrete: true, vendor: 'nvidia', name: 'RTX 4080', totalMb: 16384 },
+      ollama: { installed: true, running: true },
+      cascadeStatus: { missingCount: 2, approxMissingDiskGb: 8.4 },
+    },
+  });
+  h3.ctx.openMascotTour();
+  assert.equal(h3.els.get('tunnelTourSetupGpuRow').hidden, false);
+  assert.match(h3.els.get('tunnelTourSetupGpuTitle').textContent, /Download recommended Ollama models/);
+  h3.ctx.setMascotSetupField('preset:eco');
+  h3.els.get('tunnelTourSetupGpuChk').checked = true;
+  h3.els.get('tunnelTourSetupGpuChk').trigger('change');
+  h3.ctx.startMascotTourCourse('quick');
+  assert.equal(h3.updates.length, 1);
+  assert.equal(h3.updates[0].hookProfile, 'minimal');
+  assert.equal(h3.updates[0].onboardingCompleted, true);
+  assert.deepEqual(h3.cascadePulls, ['cascade'], 'Starting tour after opting in must trigger background cascade pull');
+  assert.equal(h3.els.get('tunnelTourSetup').hidden, true, 'Setup must hide once running tour starts');
+
+  // Case 4: No discrete GPU -> GPU opt-in row stays hidden
+  const h4 = buildHarness({
+    initialState: { onboardingCompleted: false, uiLanguage: 'en' },
+    hardwareProfile: { gpu: { available: false, isDiscrete: false, totalMb: 0 }, ollama: { installed: false } },
+  });
+  h4.ctx.openMascotTour();
+  assert.equal(h4.els.get('tunnelTourSetup').hidden, false);
+  assert.equal(h4.els.get('tunnelTourSetupGpuRow').hidden, true, 'Without usable GPU, Ollama row must stay hidden');
+});
+

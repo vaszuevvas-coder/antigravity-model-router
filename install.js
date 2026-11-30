@@ -698,7 +698,7 @@ export function createStateBackup(destRoot, externalBackupPath = '') {
   };
 }
 
-function computeMergedState(srcStatePath, destStatePath, fallbackExistingState = null) {
+function computeMergedState(srcStatePath, destStatePath, fallbackExistingState = null, options = {}) {
   const srcState = safeParseJsonObject(srcStatePath) || {};
   const diskExisting = safeParseJsonObject(destStatePath);
   const existingState = diskExisting || (fallbackExistingState && typeof fallbackExistingState === 'object' ? fallbackExistingState : {});
@@ -720,12 +720,17 @@ function computeMergedState(srcStatePath, destStatePath, fallbackExistingState =
     }).recommendedPatch;
   }
 
+  const preferredLang =
+    options && typeof options.preferredLang === 'string' && options.preferredLang.trim()
+      ? normalizeLang(options.preferredLang, 'en')
+      : '';
+  const freshDefaultLang = preferredLang || normalizeLang(detectOsLocale(), srcState.uiLanguage === 'ru' ? 'ru' : 'en');
   const resolvedUiLanguage =
     existingState.uiLanguage === 'ru' || existingState.uiLanguage === 'en'
       ? existingState.uiLanguage
       : isAlreadyConfigured
         ? 'ru'
-        : (srcState.uiLanguage === 'ru' ? 'ru' : 'en');
+        : freshDefaultLang;
 
   return sanitizeMergedState(
     clampSettingsToHardwareCeilings(
@@ -742,9 +747,9 @@ function computeMergedState(srcStatePath, destStatePath, fallbackExistingState =
   );
 }
 
-function calibrateOrMergeState(srcStatePath, destStatePath, fallbackExistingState = null) {
+function calibrateOrMergeState(srcStatePath, destStatePath, fallbackExistingState = null, options = {}) {
   return withFileLockSync(destStatePath, () => {
-    const mergedState = computeMergedState(srcStatePath, destStatePath, fallbackExistingState);
+    const mergedState = computeMergedState(srcStatePath, destStatePath, fallbackExistingState, options);
     atomicWriteJsonSync(destStatePath, JSON.stringify(mergedState, null, 2) + '\n', { spaces: 2 });
     return mergedState;
   });
@@ -867,7 +872,9 @@ function copyRecursive(src, dest, destRoot = dest, options = {}, depth = 0, visi
       } else if (entry.name === 'router-state.json') {
         // Сохраняем пользовательский router-state.json при обновлении, а для чистой установки калибруем лимиты под реальное железо ПК
         removeIncompatibleTargetSync(destPath, false);
-        calibrateOrMergeState(srcPath, destPath, options.fallbackExistingState || null);
+        calibrateOrMergeState(srcPath, destPath, options.fallbackExistingState || null, {
+          preferredLang: options.preferredLang || '',
+        });
       } else if (entry.name === 'mcp_config.json') {
         // Прописываем точный абсолютный путь к MCP-серверу RAM и безопасный бюджет памяти при установке, сохраняя eager-настройки пользователя
         removeIncompatibleTargetSync(destPath, false);
@@ -1104,7 +1111,8 @@ export function runUninstall(rawOpts = {}) {
 
 export function runInstall(rawOpts = {}) {
   const { srcRoot = srcDir, targetDir: customTarget, dryRun = false, silent = false, lang = '' } = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
-  const isRu = normalizeLang(lang || detectOsLocale(), 'en') === 'ru';
+  const installLang = normalizeLang(lang || detectOsLocale(), 'en');
+  const isRu = installLang === 'ru';
   const resolvedSrc = path.resolve(srcRoot || srcDir);
   const destRoot = resolveTargetDir(customTarget);
   const isDefaultTarget = isSamePath(destRoot, targetDir);
@@ -1164,7 +1172,7 @@ export function runInstall(rawOpts = {}) {
   }
 
   if (dryRun) {
-    const previewState = computeMergedState(srcStatePath, destStatePath, fallbackBackupState);
+    const previewState = computeMergedState(srcStatePath, destStatePath, fallbackBackupState, { preferredLang: installLang });
     log(isRu ? `[DRY-RUN] Версия: v${version}` : `[DRY-RUN] Version: v${version}`);
     log(isRu ? `[DRY-RUN] Целевая папка: ${destRoot}` : `[DRY-RUN] Target directory: ${destRoot}`);
     log(
@@ -1200,7 +1208,7 @@ export function runInstall(rawOpts = {}) {
         : `[OK] Plugin is already in target directory: ${destRoot} — running calibration and maintenance.`
     );
     try {
-      calibrateOrMergeState(destStatePath, destStatePath, fallbackBackupState);
+      calibrateOrMergeState(destStatePath, destStatePath, fallbackBackupState, { preferredLang: installLang });
     } catch (err) {
       const msg = isRu
         ? `[ОШИБКА] Не удалось обновить настройки в ${destStatePath}: ${err?.message || err}`
@@ -1225,7 +1233,10 @@ export function runInstall(rawOpts = {}) {
       warnings.push(`buildPanelUi: ${err?.message || err}`);
     }
     try {
-      copyRecursive(resolvedSrc, destRoot, destRoot, { fallbackExistingState: fallbackBackupState });
+      copyRecursive(resolvedSrc, destRoot, destRoot, {
+        fallbackExistingState: fallbackBackupState,
+        preferredLang: installLang,
+      });
     } catch (err) {
       const msg = isRu
         ? `[ОШИБКА] Сбой копирования файлов плагина в ${destRoot}: ${err?.message || err}`

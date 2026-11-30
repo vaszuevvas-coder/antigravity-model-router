@@ -386,7 +386,16 @@
       listenersBound: false,
       resizeObserver: null,
       rafId: 0,
-      tiltTimer: 0
+      tiltTimer: 0,
+      showSetup: false,
+      setupDirty: false,
+      setup: {
+        uiLanguage: 'en',
+        subscriptionTier: 'pro',
+        confirmBeforeRun: true,
+        preset: 'balance',
+        gpuAction: false
+      }
     };
 
     function mtClearBlurTargets() {
@@ -715,6 +724,251 @@
       }
     }
 
+    function mtDetectGpuOllamaOpportunity() {
+      const cacheGpu = (typeof lastPayloadCache === 'object' && lastPayloadCache && lastPayloadCache.gpu) ? lastPayloadCache.gpu : null;
+      const hwProf = (typeof currentHardwareProfile === 'object' && currentHardwareProfile)
+        ? currentHardwareProfile
+        : ((typeof lastPayloadCache === 'object' && lastPayloadCache && lastPayloadCache.hardwareProfile) ? lastPayloadCache.hardwareProfile : null);
+      const hw = (cacheGpu && cacheGpu.hardware) || (hwProf && hwProf.gpu) || null;
+      const ollama = (cacheGpu && cacheGpu.ollama) || (hwProf && hwProf.ollama) || null;
+      const cascade = (cacheGpu && cacheGpu.cascadeStatus) || null;
+      const vramMb = hw ? Math.max(0, Number(hw.totalMb) || 0) : 0;
+      const usableGpu = Boolean(hw && (hw.isDiscrete || hw.vendor === 'apple' || hw.available) && vramMb >= 4096);
+      if (!usableGpu) {
+        return { show: false, mode: 'none', gpuLabel: '', vramGb: 0, missingCount: 0, approxMissingDiskGb: 0 };
+      }
+      const vramGb = Math.max(4, Math.round(vramMb / 1024));
+      const rawName = String(hw.name || hw.vendor || 'GPU').trim();
+      const gpuLabel = rawName.length > 28 ? (rawName.slice(0, 27) + '…') : rawName;
+      const ollamaReady = Boolean(ollama && (ollama.installed || ollama.running));
+      if (!ollamaReady) {
+        return { show: true, mode: 'install_ollama', gpuLabel: gpuLabel, vramGb: vramGb, missingCount: 0, approxMissingDiskGb: 0 };
+      }
+      const missingCount = cascade ? Math.max(0, Number(cascade.missingCount) || 0) : 0;
+      const approxMissingDiskGb = cascade ? Math.max(0, Number(cascade.approxMissingDiskGb) || 0) : 0;
+      if (missingCount > 0) {
+        return { show: true, mode: 'pull_models', gpuLabel: gpuLabel, vramGb: vramGb, missingCount: missingCount, approxMissingDiskGb: approxMissingDiskGb };
+      }
+      return { show: false, mode: 'ready', gpuLabel: gpuLabel, vramGb: vramGb, missingCount: 0, approxMissingDiskGb: 0 };
+    }
+
+    function mtInitQuickSetupDraft() {
+      const st = (typeof currentState === 'object' && currentState) ? currentState : null;
+      const isFresh = Boolean(st && st.onboardingCompleted === false);
+      _mascotTourState.showSetup = isFresh;
+      _mascotTourState.setupDirty = false;
+      const detectedPreset = (typeof detectUnifiedPreset === 'function' && st) ? detectUnifiedPreset(st) : null;
+      _mascotTourState.setup = {
+        uiLanguage: mtGetLang(),
+        subscriptionTier: (st && st.subscriptionTier === 'ultra') ? 'ultra' : 'pro',
+        confirmBeforeRun: !(st && st.confirmBeforeRun === false),
+        preset: (detectedPreset === 'eco' || detectedPreset === 'turbo' || detectedPreset === 'balance') ? detectedPreset : 'balance',
+        gpuAction: false
+      };
+    }
+
+    function mtRenderQuickSetup() {
+      if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
+      const setupEl = document.getElementById('tunnelTourSetup');
+      if (!setupEl) return;
+      const visible = Boolean(_mascotTourState.mode === 'picker' && _mascotTourState.showSetup);
+      setupEl.hidden = !visible;
+      if (!visible) return;
+
+      const draft = _mascotTourState.setup || { uiLanguage: mtGetLang(), subscriptionTier: 'pro', confirmBeforeRun: true, preset: 'balance', gpuAction: false };
+      const setTxt = function (id, ru, en) {
+        const el = document.getElementById(id);
+        if (el) el.textContent = mtText(ru, en);
+      };
+      setTxt('tunnelTourSetupLangLbl', 'Язык', 'Language');
+      setTxt('tunnelTourSetupTierLbl', 'Тариф', 'Plan');
+      setTxt('tunnelTourSetupModeLbl', 'Режим', 'Mode');
+      setTxt('tunnelTourSetupModeAdvisor', 'Советник', 'Advisor');
+      setTxt('tunnelTourSetupModeAuto', 'Автопилот', 'Autopilot');
+      setTxt('tunnelTourSetupPresetLbl', 'Профиль', 'Profile');
+      setTxt('tunnelTourSetupPresetEco', 'Эконом', 'Eco');
+      setTxt('tunnelTourSetupPresetBal', 'Баланс', 'Balance');
+      setTxt('tunnelTourSetupPresetTurbo', 'Турбо', 'Turbo');
+      setTxt('tunnelTourSetupApplyBtn', 'Применить и начать', 'Apply & start');
+      setTxt('tunnelTourSetupOrLbl', 'Или пройти короткий гид:', 'Or take a quick tour:');
+
+      const activePairs = {
+        uiLanguage: draft.uiLanguage === 'ru' ? 'ru' : 'en',
+        subscriptionTier: draft.subscriptionTier === 'ultra' ? 'ultra' : 'pro',
+        confirmBeforeRun: draft.confirmBeforeRun === false ? 'false' : 'true',
+        preset: (draft.preset === 'eco' || draft.preset === 'turbo') ? draft.preset : 'balance'
+      };
+      if (typeof setupEl.querySelectorAll === 'function') {
+        const btns = setupEl.querySelectorAll('[data-tour-setup]');
+        for (let i = 0; i < btns.length; i++) {
+          const btn = btns[i];
+          const spec = String(btn.getAttribute ? (btn.getAttribute('data-tour-setup') || '') : '');
+          const sep = spec.indexOf(':');
+          if (sep <= 0) continue;
+          const f = spec.slice(0, sep);
+          const v = spec.slice(sep + 1);
+          const isAct = activePairs[f] === v;
+          if (btn.classList && typeof btn.classList.toggle === 'function') {
+            btn.classList.toggle('active', isAct);
+          }
+          if (typeof btn.setAttribute === 'function') {
+            btn.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+          }
+        }
+      }
+
+      const gpuRow = document.getElementById('tunnelTourSetupGpuRow');
+      const gpuChk = document.getElementById('tunnelTourSetupGpuChk');
+      const gpuTitle = document.getElementById('tunnelTourSetupGpuTitle');
+      const gpuHint = document.getElementById('tunnelTourSetupGpuHint');
+      if (gpuRow) {
+        const opp = mtDetectGpuOllamaOpportunity();
+        gpuRow.hidden = !opp.show;
+        if (opp.show) {
+          if (gpuChk) gpuChk.checked = Boolean(draft.gpuAction);
+          if (opp.mode === 'install_ollama') {
+            if (gpuTitle) gpuTitle.textContent = mtText('Установить Ollama и скачать модели в фоне', 'Install Ollama & download models in background');
+            if (gpuHint) {
+              gpuHint.textContent = mtText(
+                opp.gpuLabel + ' · ' + opp.vramGb + ' ГБ VRAM — не блокирует работу',
+                opp.gpuLabel + ' · ' + opp.vramGb + ' GB VRAM — non-blocking'
+              );
+            }
+          } else {
+            if (gpuTitle) gpuTitle.textContent = mtText('Скачать рекомендуемые модели Ollama в фоне', 'Download recommended Ollama models in background');
+            if (gpuHint) {
+              const gbPart = opp.approxMissingDiskGb > 0 ? (' (~' + opp.approxMissingDiskGb + (mtGetLang() === 'en' ? ' GB)' : ' ГБ)')) : '';
+              gpuHint.textContent = mtText(
+                'Не хватает моделей: ' + opp.missingCount + gbPart + ' — не блокирует работу',
+                opp.missingCount + ' models missing' + gbPart + ' — non-blocking'
+              );
+            }
+          }
+        } else {
+          draft.gpuAction = false;
+        }
+      }
+    }
+
+    function setMascotSetupField(rawSpec) {
+      const spec = String(rawSpec || '');
+      const sep = spec.indexOf(':');
+      if (sep <= 0) return;
+      const field = spec.slice(0, sep);
+      const val = spec.slice(sep + 1);
+      if (!_mascotTourState.setup) mtInitQuickSetupDraft();
+      const draft = _mascotTourState.setup;
+      if (field === 'uiLanguage') {
+        const nextLang = val === 'ru' ? 'ru' : 'en';
+        draft.uiLanguage = nextLang;
+        _mascotTourState.setupDirty = true;
+        if (typeof applyUiLanguageToRenderedPanel === 'function') {
+          applyUiLanguageToRenderedPanel(nextLang);
+        } else {
+          if (typeof currentState === 'object' && currentState) currentState.uiLanguage = nextLang;
+        }
+      } else if (field === 'subscriptionTier') {
+        draft.subscriptionTier = val === 'ultra' ? 'ultra' : 'pro';
+        _mascotTourState.setupDirty = true;
+      } else if (field === 'confirmBeforeRun') {
+        draft.confirmBeforeRun = val !== 'false';
+        _mascotTourState.setupDirty = true;
+      } else if (field === 'preset') {
+        if (val === 'eco' || val === 'balance' || val === 'turbo') {
+          draft.preset = val;
+          _mascotTourState.setupDirty = true;
+        }
+      }
+      mtRenderUi();
+    }
+
+    function mtBuildQuickSetupPatch() {
+      const draft = _mascotTourState.setup || { uiLanguage: mtGetLang(), subscriptionTier: 'pro', confirmBeforeRun: true, preset: 'balance', gpuAction: false };
+      const cleanTier = draft.subscriptionTier === 'ultra' ? 'ultra' : 'pro';
+      const patch = {
+        onboardingCompleted: true,
+        uiLanguage: draft.uiLanguage === 'ru' ? 'ru' : 'en',
+        subscriptionTier: cleanTier,
+        confirmBeforeRun: draft.confirmBeforeRun !== false
+      };
+      if (cleanTier === 'pro' && typeof currentState === 'object' && currentState) {
+        if (currentState.swarmWorkerTier === 'carbon_auto') patch.swarmWorkerTier = 'neon_auto';
+        else if (currentState.swarmWorkerTier === 'argon_auto') patch.swarmWorkerTier = 'hydrogen_auto';
+      }
+      const presetKey = (draft.preset === 'eco' || draft.preset === 'turbo') ? draft.preset : 'balance';
+      if (typeof UNIFIED_PRESETS === 'object' && UNIFIED_PRESETS && UNIFIED_PRESETS[presetKey] && typeof TOGGLE_PRESET_GROUPS === 'object' && TOGGLE_PRESET_GROUPS) {
+        const def = UNIFIED_PRESETS[presetKey];
+        Object.assign(
+          patch,
+          TOGGLE_PRESET_GROUPS.hw && TOGGLE_PRESET_GROUPS.hw.presets ? TOGGLE_PRESET_GROUPS.hw.presets[def.hw] : {},
+          TOGGLE_PRESET_GROUPS.sentinel && TOGGLE_PRESET_GROUPS.sentinel.presets ? TOGGLE_PRESET_GROUPS.sentinel.presets[def.sentinel] : {},
+          TOGGLE_PRESET_GROUPS.intel && TOGGLE_PRESET_GROUPS.intel.presets ? TOGGLE_PRESET_GROUPS.intel.presets[def.intel] : {},
+          TOGGLE_PRESET_GROUPS.safety && TOGGLE_PRESET_GROUPS.safety.presets ? TOGGLE_PRESET_GROUPS.safety.presets[def.safety] : {},
+          { hookProfile: def.hookProfile }
+        );
+      }
+      const opp = mtDetectGpuOllamaOpportunity();
+      if (draft.gpuAction && opp.show) {
+        patch.gpuEnabled = true;
+      }
+      return { patch: patch, gpuOpportunity: opp };
+    }
+
+    function applyMascotQuickSetup(nextCourse) {
+      const built = mtBuildQuickSetupPatch();
+      const patch = built.patch;
+      const opp = built.gpuOpportunity;
+      const shouldRunGpu = Boolean(_mascotTourState.setup && _mascotTourState.setup.gpuAction && opp.show);
+
+      try {
+        if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
+          localStorage.setItem(MASCOT_TOUR_STORAGE_KEY, '1');
+        }
+      } catch {}
+      if (typeof currentState === 'object' && currentState) {
+        Object.assign(currentState, patch);
+      }
+      if (typeof applyUiLanguageToRenderedPanel === 'function' && patch.uiLanguage) {
+        applyUiLanguageToRenderedPanel(patch.uiLanguage);
+      }
+      if (typeof updateState === 'function') {
+        void updateState(patch);
+      }
+
+      if (shouldRunGpu) {
+        if (opp.mode === 'install_ollama') {
+          if (typeof installOllamaFromPanel === 'function') {
+            void installOllamaFromPanel();
+          } else if (typeof startOllamaInstall === 'function') {
+            void startOllamaInstall({ pullModeAfter: 'cascade' });
+          }
+        } else if (opp.mode === 'pull_models' && typeof startGpuCascadePull === 'function') {
+          void startGpuCascadePull('cascade');
+        }
+      }
+
+      _mascotTourState.showSetup = false;
+      _mascotTourState.setupDirty = false;
+
+      if (nextCourse === 'quick' || nextCourse === 'full') {
+        _mascotTourState.mode = 'running';
+        _mascotTourState.course = nextCourse;
+        _mascotTourState.stepIdx = 0;
+        mtRenderUi();
+        mtFocusIntoTourOverlay(typeof document !== 'undefined' ? document.getElementById('tunnelTourOverlay') : null);
+        return;
+      }
+
+      closeMascotTour();
+      if (typeof flashStatus === 'function') {
+        flashStatus(
+          shouldRunGpu
+            ? mtText('Настройки применены, загрузка Ollama запущена в фоне ✓', 'Settings applied; background Ollama setup started ✓')
+            : mtText('Стартовые настройки применены ✓', 'Quick setup applied ✓')
+        );
+      }
+    }
+
     function mtRenderUi() {
       if (typeof document === 'undefined') return;
       const progressEl = document.getElementById('tunnelTourProgress');
@@ -739,13 +993,24 @@
       if (_mascotTourState.mode === 'picker') {
         progressEl.textContent = mtText('Скан-Бот на связи', 'Scan-Bot ready');
         titleEl.textContent = mtText('Знакомство с The Tunnel', 'Welcome to The Tunnel');
-        bodyEl.textContent = mtText(
-          'Выбери короткий обзор ключевых кнопок или подробный курс с нуля без сложных терминов',
-          'Pick a quick tour of key controls or a complete beginner walkthrough of every section'
-        );
+        bodyEl.textContent = _mascotTourState.showSetup
+          ? mtText(
+              'Быстрая настройка перед стартом — всё остальное уже откалибровано под твой ПК',
+              'Quick setup before you start — hardware limits are already calibrated for your PC'
+            )
+          : mtText(
+              'Выбери короткий обзор ключевых кнопок или подробный курс с нуля без сложных терминов',
+              'Pick a quick tour of key controls or a complete beginner walkthrough of every section'
+            );
+        if (typeof mtRenderQuickSetup === 'function') {
+          mtRenderQuickSetup();
+        }
         pickerEl.hidden = false;
         navEl.hidden = true;
         if (quickBtn) {
+          if (quickBtn.classList && typeof quickBtn.classList.toggle === 'function') {
+            quickBtn.classList.toggle('active', !_mascotTourState.showSetup);
+          }
           const n = quickBtn.querySelector('.tunnel-tour-course-name');
           const d = quickBtn.querySelector('.tunnel-tour-course-desc');
           if (n) n.textContent = mtText('Быстрый старт (9 шагов)', 'Quick start (9 steps)');
@@ -761,6 +1026,9 @@
         mtScheduleReposition();
         return;
       }
+
+      const setupEl = document.getElementById('tunnelTourSetup');
+      if (setupEl) setupEl.hidden = true;
 
       const steps = mtGetCurrentSteps();
       const idx = mtClamp(_mascotTourState.stepIdx, 0, Math.max(0, steps.length - 1));
@@ -802,7 +1070,7 @@
 
     function mtGetFocusableTourElements(overlay) {
       if (!overlay || typeof overlay.querySelectorAll !== 'function') return [];
-      const list = Array.from(overlay.querySelectorAll('button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])'));
+      const list = Array.from(overlay.querySelectorAll('button:not([disabled]), input:not([disabled]), [href], [tabindex]:not([tabindex="-1"])'));
       return list.filter(function (el) {
         if (!el || el.hidden || el.disabled) return false;
         let cur = el;
@@ -823,7 +1091,7 @@
         return;
       }
       const preferred = focusables.find(function (el) {
-        return el.id === 'tunnelTourQuickBtn' || el.id === 'tunnelTourNextBtn' || el.id === 'tunnelTourCloseBtn';
+        return el.id === 'tunnelTourSetupApplyBtn' || el.id === 'tunnelTourQuickBtn' || el.id === 'tunnelTourNextBtn' || el.id === 'tunnelTourCloseBtn';
       }) || focusables[0] || overlay;
       if (preferred === overlay && typeof overlay.getAttribute === 'function' && !overlay.getAttribute('tabindex')) {
         if (typeof overlay.setAttribute === 'function') overlay.setAttribute('tabindex', '-1');
@@ -866,7 +1134,7 @@
           closeMascotTour();
         } else if (ev.key === 'Enter') {
           const activeTag = activeEl && activeEl.tagName;
-          if (insideOverlay && (activeTag === 'BUTTON' || activeTag === 'A')) return;
+          if (insideOverlay && (activeTag === 'BUTTON' || activeTag === 'A' || activeTag === 'INPUT')) return;
           ev.preventDefault();
           if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
           if (_mascotTourState.mode === 'running') {
@@ -882,6 +1150,18 @@
           prevMascotTourStep();
         }
       }, true);
+
+      if (typeof document.getElementById === 'function') {
+        const gpuChk = document.getElementById('tunnelTourSetupGpuChk');
+        if (gpuChk && typeof gpuChk.addEventListener === 'function') {
+          gpuChk.addEventListener('change', function () {
+            if (_mascotTourState.setup) {
+              _mascotTourState.setup.gpuAction = Boolean(gpuChk.checked);
+              _mascotTourState.setupDirty = true;
+            }
+          });
+        }
+      }
 
       if (typeof ResizeObserver === 'function') {
         try {
@@ -925,6 +1205,9 @@
           ? document.querySelector('.full-workspace-shell > .window-body')
           : null;
         _mascotTourState.prevScrollTop = scrollBody ? Number(scrollBody.scrollTop || 0) : null;
+        if (typeof mtInitQuickSetupDraft === 'function') {
+          mtInitQuickSetupDraft();
+        }
       }
       _mascotTourState.open = true;
       _mascotTourState.prevBotLeft = null;
@@ -950,6 +1233,11 @@
 
     function startMascotTourCourse(courseName) {
       const course = courseName === 'full' ? 'full' : 'quick';
+      if (_mascotTourState.showSetup && _mascotTourState.setupDirty && typeof applyMascotQuickSetup === 'function') {
+        applyMascotQuickSetup(course);
+        return;
+      }
+      _mascotTourState.showSetup = false;
       mtMarkTourCompleted();
       _mascotTourState.mode = 'running';
       _mascotTourState.course = course;
@@ -1059,6 +1347,13 @@
     function refreshMascotTourLanguage() {
       if (_mascotTourState.open) {
         mtRenderUi();
+      }
+    }
+
+    function refreshMascotTourQuickSetup() {
+      if (_mascotTourState.open && _mascotTourState.mode === 'picker' && _mascotTourState.showSetup) {
+        mtRenderQuickSetup();
+        mtScheduleReposition();
       }
     }
 

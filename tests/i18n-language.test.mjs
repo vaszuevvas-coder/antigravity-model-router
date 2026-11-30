@@ -37,7 +37,7 @@ import {
 } from '../core/gpu/gpu-composer-copilot.mjs';
 import { auditAgentEnvironment } from '../core/agent-shield.mjs';
 import { checkProjectCompletionInvariants } from '../core/completion-gates.mjs';
-import { sanitizeMergedState } from '../install.js';
+import { sanitizeMergedState, runInstall } from '../install.js';
 import { createSanitizedDefaultState } from '../scripts/pack-release.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -459,4 +459,30 @@ test('10. AUD-747, AUD-748 & AUD-470: U3 quota defaults translate safely, setUiL
   assert.equal(getUiLanguage(), 'ru');
   assert.equal(sandbox.currentState.uiLanguage, 'ru');
   assert.equal(flashed.length, flashCountAfterRu);
+});
+
+test('11. Fresh install auto-detects uiLanguage from --lang/OS locale and upgrades preserve existing uiLanguage', () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'tunnel-inst-autolang-'));
+  try {
+    const targetRu = path.join(tmpBase, 'fresh-ru');
+    const resRu = runInstall({ srcRoot: ROOT_DIR, targetDir: targetRu, silent: true, lang: 'ru' });
+    assert.equal(resRu.ok, true);
+    const stateRu = JSON.parse(fs.readFileSync(path.join(targetRu, 'router-state.json'), 'utf8'));
+    assert.equal(stateRu.uiLanguage, 'ru', 'Fresh install with lang=ru must persist uiLanguage=ru');
+    assert.equal(stateRu.onboardingCompleted, false, 'Fresh install must keep onboardingCompleted=false');
+
+    // Upgrade over existing RU install with lang=en must preserve user language
+    const resUpgrade = runInstall({ srcRoot: ROOT_DIR, targetDir: targetRu, silent: true, lang: 'en' });
+    assert.equal(resUpgrade.ok, true);
+    const stateAfterUpgrade = JSON.parse(fs.readFileSync(path.join(targetRu, 'router-state.json'), 'utf8'));
+    assert.equal(stateAfterUpgrade.uiLanguage, 'ru', 'Upgrade must never overwrite user-chosen uiLanguage');
+
+    const targetEn = path.join(tmpBase, 'fresh-en');
+    const resEn = runInstall({ srcRoot: ROOT_DIR, targetDir: targetEn, silent: true, lang: 'en' });
+    assert.equal(resEn.ok, true);
+    const stateEn = JSON.parse(fs.readFileSync(path.join(targetEn, 'router-state.json'), 'utf8'));
+    assert.equal(stateEn.uiLanguage, 'en', 'Fresh install with lang=en must persist uiLanguage=en');
+  } finally {
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  }
 });

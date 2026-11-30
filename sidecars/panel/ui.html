@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-rkKIh1SpmDGIKWNyvz0vWXMW/jzz5bdljllPFtRefKc='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-LpYM7nrhqmoHdKnMMz7/k1Sg19J4bL9e56Uyc2Fq+kE='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -11871,8 +11871,10 @@
       box-sizing: border-box;
       z-index: 9994;
       pointer-events: auto;
-      width: min(332px, calc(100vw - 24px));
+      width: min(344px, calc(100vw - 24px));
       max-width: calc(100vw - 24px);
+      max-height: calc(100vh - 24px);
+      overflow-y: auto;
       padding: 12px 13px;
       border-radius: var(--r-md);
       background: var(--glass-card);
@@ -11919,6 +11921,101 @@
       font-size: 12px;
       line-height: 1.48;
       color: var(--text-sub);
+    }
+
+    .tunnel-tour-setup {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      margin-top: 10px;
+      padding-top: 9px;
+      border-top: 1px solid var(--border-subtle);
+    }
+
+    .tunnel-tour-setup[hidden],
+    .tunnel-tour-gpu-opt[hidden] {
+      display: none !important;
+    }
+
+    .tunnel-tour-setup-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .tunnel-tour-setup-lbl {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-sub);
+      flex: 0 0 auto;
+    }
+
+    .tunnel-tour-seg {
+      display: inline-flex;
+      gap: 3px;
+      margin-left: auto;
+    }
+
+    .tunnel-tour-seg .win-btn {
+      padding: 3px 8px;
+      min-height: 24px;
+      font-size: 11px;
+    }
+
+    .tunnel-tour-gpu-opt {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 7px 9px;
+      border-radius: var(--r-sm);
+      background: var(--glass-inset);
+      border: 1px solid var(--border-subtle);
+      cursor: pointer;
+    }
+
+    .tunnel-tour-gpu-opt input[type="checkbox"] {
+      margin: 2px 0 0;
+      flex: 0 0 auto;
+      accent-color: var(--accent-primary);
+    }
+
+    .tunnel-tour-gpu-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .tunnel-tour-gpu-title {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-main);
+      line-height: 1.3;
+    }
+
+    .tunnel-tour-gpu-hint {
+      font-size: 10.5px;
+      color: var(--text-sub);
+      line-height: 1.3;
+    }
+
+    .tunnel-tour-setup-apply {
+      width: 100%;
+      justify-content: center;
+      padding: 7px 10px;
+      margin-top: 2px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .tunnel-tour-setup-or {
+      margin-top: 3px;
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--text-sub);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
     }
 
     .tunnel-tour-picker {
@@ -14571,6 +14668,46 @@
       </div>
       <h3 id="tunnelTourTitle" class="tunnel-tour-title">Знакомство с The Tunnel</h3>
       <p id="tunnelTourBody" class="tunnel-tour-body"></p>
+      <div id="tunnelTourSetup" class="tunnel-tour-setup" hidden>
+        <div class="tunnel-tour-setup-row">
+          <span id="tunnelTourSetupLangLbl" class="tunnel-tour-setup-lbl">Язык</span>
+          <div class="win-btn-group tunnel-tour-seg" role="group" aria-label="Язык интерфейса">
+            <button type="button" class="win-btn" data-tour-setup="uiLanguage:ru" data-action="setMascotSetupField" data-arg="uiLanguage:ru">RU</button>
+            <button type="button" class="win-btn" data-tour-setup="uiLanguage:en" data-action="setMascotSetupField" data-arg="uiLanguage:en">EN</button>
+          </div>
+        </div>
+        <div class="tunnel-tour-setup-row">
+          <span id="tunnelTourSetupTierLbl" class="tunnel-tour-setup-lbl">Тариф</span>
+          <div class="win-btn-group tunnel-tour-seg" role="group" aria-label="Тариф подписки">
+            <button type="button" class="win-btn" data-tour-setup="subscriptionTier:pro" data-action="setMascotSetupField" data-arg="subscriptionTier:pro">Pro</button>
+            <button type="button" class="win-btn" data-tour-setup="subscriptionTier:ultra" data-action="setMascotSetupField" data-arg="subscriptionTier:ultra">Ultra</button>
+          </div>
+        </div>
+        <div class="tunnel-tour-setup-row">
+          <span id="tunnelTourSetupModeLbl" class="tunnel-tour-setup-lbl">Режим</span>
+          <div class="win-btn-group tunnel-tour-seg" role="group" aria-label="Стиль работы агента">
+            <button type="button" id="tunnelTourSetupModeAdvisor" class="win-btn" data-tour-setup="confirmBeforeRun:true" data-action="setMascotSetupField" data-arg="confirmBeforeRun:true">Советник</button>
+            <button type="button" id="tunnelTourSetupModeAuto" class="win-btn" data-tour-setup="confirmBeforeRun:false" data-action="setMascotSetupField" data-arg="confirmBeforeRun:false">Автопилот</button>
+          </div>
+        </div>
+        <div class="tunnel-tour-setup-row">
+          <span id="tunnelTourSetupPresetLbl" class="tunnel-tour-setup-lbl">Профиль</span>
+          <div class="win-btn-group tunnel-tour-seg" role="group" aria-label="Единый профиль">
+            <button type="button" id="tunnelTourSetupPresetEco" class="win-btn" data-tour-setup="preset:eco" data-action="setMascotSetupField" data-arg="preset:eco">Эконом</button>
+            <button type="button" id="tunnelTourSetupPresetBal" class="win-btn" data-tour-setup="preset:balance" data-action="setMascotSetupField" data-arg="preset:balance">Баланс</button>
+            <button type="button" id="tunnelTourSetupPresetTurbo" class="win-btn" data-tour-setup="preset:turbo" data-action="setMascotSetupField" data-arg="preset:turbo">Турбо</button>
+          </div>
+        </div>
+        <label id="tunnelTourSetupGpuRow" class="tunnel-tour-gpu-opt" hidden>
+          <input type="checkbox" id="tunnelTourSetupGpuChk" />
+          <span class="tunnel-tour-gpu-copy">
+            <span id="tunnelTourSetupGpuTitle" class="tunnel-tour-gpu-title"></span>
+            <span id="tunnelTourSetupGpuHint" class="tunnel-tour-gpu-hint"></span>
+          </span>
+        </label>
+        <button type="button" id="tunnelTourSetupApplyBtn" class="win-btn active tunnel-tour-setup-apply" data-action="applyMascotQuickSetup">Применить и начать</button>
+        <div id="tunnelTourSetupOrLbl" class="tunnel-tour-setup-or">Или пройти короткий гид:</div>
+      </div>
       <div id="tunnelTourPicker" class="tunnel-tour-picker">
         <button type="button" id="tunnelTourQuickBtn" class="win-btn active tunnel-tour-course-btn" data-action="startMascotTourCourse" data-arg="quick">
           <span class="tunnel-tour-course-name">Быстрый старт (9 шагов)</span>
@@ -15346,6 +15483,14 @@
       'Темп квоты спокойный — можно работать в обычном режиме.': 'Quota pace is calm — you can work normally.',
       'Скан-Бот': 'Scan-Bot',
       'Знакомство с The Tunnel': 'Meet The Tunnel',
+      'Язык': 'Language',
+      'Тариф': 'Plan',
+      'Режим': 'Mode',
+      'Советник': 'Advisor',
+      'Автопилот': 'Autopilot',
+      'Профиль': 'Profile',
+      'Применить и начать': 'Apply & start',
+      'Или пройти короткий гид:': 'Or take a quick tour:',
       'Быстрый старт (9 шагов)': 'Quick Start (9 steps)',
       'Главные кнопки и разделы за полминуты': 'Key buttons and sections in 30 seconds',
       'Полный курс с нуля (22 шага)': 'Full Walkthrough (22 steps)',
@@ -15357,6 +15502,10 @@
 
     const UI_RU_TO_EN_ATTR = {
       'Language / Язык интерфейса': 'Interface language',
+      'Язык интерфейса': 'Interface language',
+      'Тариф подписки': 'Subscription plan',
+      'Стиль работы агента': 'Agent work mode',
+      'Единый профиль': 'Unified profile',
       'Русский': 'Russian',
       'Превью UI': 'UI Preview',
       'Переключить тему интерфейса (Тёмная / Светлая)': 'Switch interface theme (Dark / Light)',
@@ -18426,6 +18575,9 @@
         if (data.hardwareProfile !== undefined) {
           lastPayloadCache.hardwareProfile = data.hardwareProfile;
           currentHardwareProfile = data.hardwareProfile;
+        }
+        if ((data.gpu !== undefined || data.hardwareProfile !== undefined) && typeof refreshMascotTourQuickSetup === 'function') {
+          refreshMascotTourQuickSetup();
         }
         if (data.hardwareCeilings) {
           lastPayloadCache.hardwareCeilings = data.hardwareCeilings;
@@ -26520,6 +26672,8 @@
         case 'openMascotTour': if (typeof openMascotTour === 'function') openMascotTour(arg); break;
         case 'closeMascotTour': if (typeof closeMascotTour === 'function') closeMascotTour(); break;
         case 'startMascotTourCourse': if (typeof startMascotTourCourse === 'function') startMascotTourCourse(arg); break;
+        case 'setMascotSetupField': if (typeof setMascotSetupField === 'function') setMascotSetupField(arg); break;
+        case 'applyMascotQuickSetup': if (typeof applyMascotQuickSetup === 'function') applyMascotQuickSetup(arg); break;
         case 'nextMascotTourStep': if (typeof nextMascotTourStep === 'function') nextMascotTourStep(); break;
         case 'prevMascotTourStep': if (typeof prevMascotTourStep === 'function') prevMascotTourStep(); break;
         case 'skipMascotTourChapter': if (typeof skipMascotTourChapter === 'function') skipMascotTourChapter(); break;
@@ -43453,7 +43607,16 @@
       listenersBound: false,
       resizeObserver: null,
       rafId: 0,
-      tiltTimer: 0
+      tiltTimer: 0,
+      showSetup: false,
+      setupDirty: false,
+      setup: {
+        uiLanguage: 'en',
+        subscriptionTier: 'pro',
+        confirmBeforeRun: true,
+        preset: 'balance',
+        gpuAction: false
+      }
     };
 
     function mtClearBlurTargets() {
@@ -43782,6 +43945,251 @@
       }
     }
 
+    function mtDetectGpuOllamaOpportunity() {
+      const cacheGpu = (typeof lastPayloadCache === 'object' && lastPayloadCache && lastPayloadCache.gpu) ? lastPayloadCache.gpu : null;
+      const hwProf = (typeof currentHardwareProfile === 'object' && currentHardwareProfile)
+        ? currentHardwareProfile
+        : ((typeof lastPayloadCache === 'object' && lastPayloadCache && lastPayloadCache.hardwareProfile) ? lastPayloadCache.hardwareProfile : null);
+      const hw = (cacheGpu && cacheGpu.hardware) || (hwProf && hwProf.gpu) || null;
+      const ollama = (cacheGpu && cacheGpu.ollama) || (hwProf && hwProf.ollama) || null;
+      const cascade = (cacheGpu && cacheGpu.cascadeStatus) || null;
+      const vramMb = hw ? Math.max(0, Number(hw.totalMb) || 0) : 0;
+      const usableGpu = Boolean(hw && (hw.isDiscrete || hw.vendor === 'apple' || hw.available) && vramMb >= 4096);
+      if (!usableGpu) {
+        return { show: false, mode: 'none', gpuLabel: '', vramGb: 0, missingCount: 0, approxMissingDiskGb: 0 };
+      }
+      const vramGb = Math.max(4, Math.round(vramMb / 1024));
+      const rawName = String(hw.name || hw.vendor || 'GPU').trim();
+      const gpuLabel = rawName.length > 28 ? (rawName.slice(0, 27) + '…') : rawName;
+      const ollamaReady = Boolean(ollama && (ollama.installed || ollama.running));
+      if (!ollamaReady) {
+        return { show: true, mode: 'install_ollama', gpuLabel: gpuLabel, vramGb: vramGb, missingCount: 0, approxMissingDiskGb: 0 };
+      }
+      const missingCount = cascade ? Math.max(0, Number(cascade.missingCount) || 0) : 0;
+      const approxMissingDiskGb = cascade ? Math.max(0, Number(cascade.approxMissingDiskGb) || 0) : 0;
+      if (missingCount > 0) {
+        return { show: true, mode: 'pull_models', gpuLabel: gpuLabel, vramGb: vramGb, missingCount: missingCount, approxMissingDiskGb: approxMissingDiskGb };
+      }
+      return { show: false, mode: 'ready', gpuLabel: gpuLabel, vramGb: vramGb, missingCount: 0, approxMissingDiskGb: 0 };
+    }
+
+    function mtInitQuickSetupDraft() {
+      const st = (typeof currentState === 'object' && currentState) ? currentState : null;
+      const isFresh = Boolean(st && st.onboardingCompleted === false);
+      _mascotTourState.showSetup = isFresh;
+      _mascotTourState.setupDirty = false;
+      const detectedPreset = (typeof detectUnifiedPreset === 'function' && st) ? detectUnifiedPreset(st) : null;
+      _mascotTourState.setup = {
+        uiLanguage: mtGetLang(),
+        subscriptionTier: (st && st.subscriptionTier === 'ultra') ? 'ultra' : 'pro',
+        confirmBeforeRun: !(st && st.confirmBeforeRun === false),
+        preset: (detectedPreset === 'eco' || detectedPreset === 'turbo' || detectedPreset === 'balance') ? detectedPreset : 'balance',
+        gpuAction: false
+      };
+    }
+
+    function mtRenderQuickSetup() {
+      if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
+      const setupEl = document.getElementById('tunnelTourSetup');
+      if (!setupEl) return;
+      const visible = Boolean(_mascotTourState.mode === 'picker' && _mascotTourState.showSetup);
+      setupEl.hidden = !visible;
+      if (!visible) return;
+
+      const draft = _mascotTourState.setup || { uiLanguage: mtGetLang(), subscriptionTier: 'pro', confirmBeforeRun: true, preset: 'balance', gpuAction: false };
+      const setTxt = function (id, ru, en) {
+        const el = document.getElementById(id);
+        if (el) el.textContent = mtText(ru, en);
+      };
+      setTxt('tunnelTourSetupLangLbl', 'Язык', 'Language');
+      setTxt('tunnelTourSetupTierLbl', 'Тариф', 'Plan');
+      setTxt('tunnelTourSetupModeLbl', 'Режим', 'Mode');
+      setTxt('tunnelTourSetupModeAdvisor', 'Советник', 'Advisor');
+      setTxt('tunnelTourSetupModeAuto', 'Автопилот', 'Autopilot');
+      setTxt('tunnelTourSetupPresetLbl', 'Профиль', 'Profile');
+      setTxt('tunnelTourSetupPresetEco', 'Эконом', 'Eco');
+      setTxt('tunnelTourSetupPresetBal', 'Баланс', 'Balance');
+      setTxt('tunnelTourSetupPresetTurbo', 'Турбо', 'Turbo');
+      setTxt('tunnelTourSetupApplyBtn', 'Применить и начать', 'Apply & start');
+      setTxt('tunnelTourSetupOrLbl', 'Или пройти короткий гид:', 'Or take a quick tour:');
+
+      const activePairs = {
+        uiLanguage: draft.uiLanguage === 'ru' ? 'ru' : 'en',
+        subscriptionTier: draft.subscriptionTier === 'ultra' ? 'ultra' : 'pro',
+        confirmBeforeRun: draft.confirmBeforeRun === false ? 'false' : 'true',
+        preset: (draft.preset === 'eco' || draft.preset === 'turbo') ? draft.preset : 'balance'
+      };
+      if (typeof setupEl.querySelectorAll === 'function') {
+        const btns = setupEl.querySelectorAll('[data-tour-setup]');
+        for (let i = 0; i < btns.length; i++) {
+          const btn = btns[i];
+          const spec = String(btn.getAttribute ? (btn.getAttribute('data-tour-setup') || '') : '');
+          const sep = spec.indexOf(':');
+          if (sep <= 0) continue;
+          const f = spec.slice(0, sep);
+          const v = spec.slice(sep + 1);
+          const isAct = activePairs[f] === v;
+          if (btn.classList && typeof btn.classList.toggle === 'function') {
+            btn.classList.toggle('active', isAct);
+          }
+          if (typeof btn.setAttribute === 'function') {
+            btn.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+          }
+        }
+      }
+
+      const gpuRow = document.getElementById('tunnelTourSetupGpuRow');
+      const gpuChk = document.getElementById('tunnelTourSetupGpuChk');
+      const gpuTitle = document.getElementById('tunnelTourSetupGpuTitle');
+      const gpuHint = document.getElementById('tunnelTourSetupGpuHint');
+      if (gpuRow) {
+        const opp = mtDetectGpuOllamaOpportunity();
+        gpuRow.hidden = !opp.show;
+        if (opp.show) {
+          if (gpuChk) gpuChk.checked = Boolean(draft.gpuAction);
+          if (opp.mode === 'install_ollama') {
+            if (gpuTitle) gpuTitle.textContent = mtText('Установить Ollama и скачать модели в фоне', 'Install Ollama & download models in background');
+            if (gpuHint) {
+              gpuHint.textContent = mtText(
+                opp.gpuLabel + ' · ' + opp.vramGb + ' ГБ VRAM — не блокирует работу',
+                opp.gpuLabel + ' · ' + opp.vramGb + ' GB VRAM — non-blocking'
+              );
+            }
+          } else {
+            if (gpuTitle) gpuTitle.textContent = mtText('Скачать рекомендуемые модели Ollama в фоне', 'Download recommended Ollama models in background');
+            if (gpuHint) {
+              const gbPart = opp.approxMissingDiskGb > 0 ? (' (~' + opp.approxMissingDiskGb + (mtGetLang() === 'en' ? ' GB)' : ' ГБ)')) : '';
+              gpuHint.textContent = mtText(
+                'Не хватает моделей: ' + opp.missingCount + gbPart + ' — не блокирует работу',
+                opp.missingCount + ' models missing' + gbPart + ' — non-blocking'
+              );
+            }
+          }
+        } else {
+          draft.gpuAction = false;
+        }
+      }
+    }
+
+    function setMascotSetupField(rawSpec) {
+      const spec = String(rawSpec || '');
+      const sep = spec.indexOf(':');
+      if (sep <= 0) return;
+      const field = spec.slice(0, sep);
+      const val = spec.slice(sep + 1);
+      if (!_mascotTourState.setup) mtInitQuickSetupDraft();
+      const draft = _mascotTourState.setup;
+      if (field === 'uiLanguage') {
+        const nextLang = val === 'ru' ? 'ru' : 'en';
+        draft.uiLanguage = nextLang;
+        _mascotTourState.setupDirty = true;
+        if (typeof applyUiLanguageToRenderedPanel === 'function') {
+          applyUiLanguageToRenderedPanel(nextLang);
+        } else {
+          if (typeof currentState === 'object' && currentState) currentState.uiLanguage = nextLang;
+        }
+      } else if (field === 'subscriptionTier') {
+        draft.subscriptionTier = val === 'ultra' ? 'ultra' : 'pro';
+        _mascotTourState.setupDirty = true;
+      } else if (field === 'confirmBeforeRun') {
+        draft.confirmBeforeRun = val !== 'false';
+        _mascotTourState.setupDirty = true;
+      } else if (field === 'preset') {
+        if (val === 'eco' || val === 'balance' || val === 'turbo') {
+          draft.preset = val;
+          _mascotTourState.setupDirty = true;
+        }
+      }
+      mtRenderUi();
+    }
+
+    function mtBuildQuickSetupPatch() {
+      const draft = _mascotTourState.setup || { uiLanguage: mtGetLang(), subscriptionTier: 'pro', confirmBeforeRun: true, preset: 'balance', gpuAction: false };
+      const cleanTier = draft.subscriptionTier === 'ultra' ? 'ultra' : 'pro';
+      const patch = {
+        onboardingCompleted: true,
+        uiLanguage: draft.uiLanguage === 'ru' ? 'ru' : 'en',
+        subscriptionTier: cleanTier,
+        confirmBeforeRun: draft.confirmBeforeRun !== false
+      };
+      if (cleanTier === 'pro' && typeof currentState === 'object' && currentState) {
+        if (currentState.swarmWorkerTier === 'carbon_auto') patch.swarmWorkerTier = 'neon_auto';
+        else if (currentState.swarmWorkerTier === 'argon_auto') patch.swarmWorkerTier = 'hydrogen_auto';
+      }
+      const presetKey = (draft.preset === 'eco' || draft.preset === 'turbo') ? draft.preset : 'balance';
+      if (typeof UNIFIED_PRESETS === 'object' && UNIFIED_PRESETS && UNIFIED_PRESETS[presetKey] && typeof TOGGLE_PRESET_GROUPS === 'object' && TOGGLE_PRESET_GROUPS) {
+        const def = UNIFIED_PRESETS[presetKey];
+        Object.assign(
+          patch,
+          TOGGLE_PRESET_GROUPS.hw && TOGGLE_PRESET_GROUPS.hw.presets ? TOGGLE_PRESET_GROUPS.hw.presets[def.hw] : {},
+          TOGGLE_PRESET_GROUPS.sentinel && TOGGLE_PRESET_GROUPS.sentinel.presets ? TOGGLE_PRESET_GROUPS.sentinel.presets[def.sentinel] : {},
+          TOGGLE_PRESET_GROUPS.intel && TOGGLE_PRESET_GROUPS.intel.presets ? TOGGLE_PRESET_GROUPS.intel.presets[def.intel] : {},
+          TOGGLE_PRESET_GROUPS.safety && TOGGLE_PRESET_GROUPS.safety.presets ? TOGGLE_PRESET_GROUPS.safety.presets[def.safety] : {},
+          { hookProfile: def.hookProfile }
+        );
+      }
+      const opp = mtDetectGpuOllamaOpportunity();
+      if (draft.gpuAction && opp.show) {
+        patch.gpuEnabled = true;
+      }
+      return { patch: patch, gpuOpportunity: opp };
+    }
+
+    function applyMascotQuickSetup(nextCourse) {
+      const built = mtBuildQuickSetupPatch();
+      const patch = built.patch;
+      const opp = built.gpuOpportunity;
+      const shouldRunGpu = Boolean(_mascotTourState.setup && _mascotTourState.setup.gpuAction && opp.show);
+
+      try {
+        if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
+          localStorage.setItem(MASCOT_TOUR_STORAGE_KEY, '1');
+        }
+      } catch {}
+      if (typeof currentState === 'object' && currentState) {
+        Object.assign(currentState, patch);
+      }
+      if (typeof applyUiLanguageToRenderedPanel === 'function' && patch.uiLanguage) {
+        applyUiLanguageToRenderedPanel(patch.uiLanguage);
+      }
+      if (typeof updateState === 'function') {
+        void updateState(patch);
+      }
+
+      if (shouldRunGpu) {
+        if (opp.mode === 'install_ollama') {
+          if (typeof installOllamaFromPanel === 'function') {
+            void installOllamaFromPanel();
+          } else if (typeof startOllamaInstall === 'function') {
+            void startOllamaInstall({ pullModeAfter: 'cascade' });
+          }
+        } else if (opp.mode === 'pull_models' && typeof startGpuCascadePull === 'function') {
+          void startGpuCascadePull('cascade');
+        }
+      }
+
+      _mascotTourState.showSetup = false;
+      _mascotTourState.setupDirty = false;
+
+      if (nextCourse === 'quick' || nextCourse === 'full') {
+        _mascotTourState.mode = 'running';
+        _mascotTourState.course = nextCourse;
+        _mascotTourState.stepIdx = 0;
+        mtRenderUi();
+        mtFocusIntoTourOverlay(typeof document !== 'undefined' ? document.getElementById('tunnelTourOverlay') : null);
+        return;
+      }
+
+      closeMascotTour();
+      if (typeof flashStatus === 'function') {
+        flashStatus(
+          shouldRunGpu
+            ? mtText('Настройки применены, загрузка Ollama запущена в фоне ✓', 'Settings applied; background Ollama setup started ✓')
+            : mtText('Стартовые настройки применены ✓', 'Quick setup applied ✓')
+        );
+      }
+    }
+
     function mtRenderUi() {
       if (typeof document === 'undefined') return;
       const progressEl = document.getElementById('tunnelTourProgress');
@@ -43806,13 +44214,24 @@
       if (_mascotTourState.mode === 'picker') {
         progressEl.textContent = mtText('Скан-Бот на связи', 'Scan-Bot ready');
         titleEl.textContent = mtText('Знакомство с The Tunnel', 'Welcome to The Tunnel');
-        bodyEl.textContent = mtText(
-          'Выбери короткий обзор ключевых кнопок или подробный курс с нуля без сложных терминов',
-          'Pick a quick tour of key controls or a complete beginner walkthrough of every section'
-        );
+        bodyEl.textContent = _mascotTourState.showSetup
+          ? mtText(
+              'Быстрая настройка перед стартом — всё остальное уже откалибровано под твой ПК',
+              'Quick setup before you start — hardware limits are already calibrated for your PC'
+            )
+          : mtText(
+              'Выбери короткий обзор ключевых кнопок или подробный курс с нуля без сложных терминов',
+              'Pick a quick tour of key controls or a complete beginner walkthrough of every section'
+            );
+        if (typeof mtRenderQuickSetup === 'function') {
+          mtRenderQuickSetup();
+        }
         pickerEl.hidden = false;
         navEl.hidden = true;
         if (quickBtn) {
+          if (quickBtn.classList && typeof quickBtn.classList.toggle === 'function') {
+            quickBtn.classList.toggle('active', !_mascotTourState.showSetup);
+          }
           const n = quickBtn.querySelector('.tunnel-tour-course-name');
           const d = quickBtn.querySelector('.tunnel-tour-course-desc');
           if (n) n.textContent = mtText('Быстрый старт (9 шагов)', 'Quick start (9 steps)');
@@ -43828,6 +44247,9 @@
         mtScheduleReposition();
         return;
       }
+
+      const setupEl = document.getElementById('tunnelTourSetup');
+      if (setupEl) setupEl.hidden = true;
 
       const steps = mtGetCurrentSteps();
       const idx = mtClamp(_mascotTourState.stepIdx, 0, Math.max(0, steps.length - 1));
@@ -43869,7 +44291,7 @@
 
     function mtGetFocusableTourElements(overlay) {
       if (!overlay || typeof overlay.querySelectorAll !== 'function') return [];
-      const list = Array.from(overlay.querySelectorAll('button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])'));
+      const list = Array.from(overlay.querySelectorAll('button:not([disabled]), input:not([disabled]), [href], [tabindex]:not([tabindex="-1"])'));
       return list.filter(function (el) {
         if (!el || el.hidden || el.disabled) return false;
         let cur = el;
@@ -43890,7 +44312,7 @@
         return;
       }
       const preferred = focusables.find(function (el) {
-        return el.id === 'tunnelTourQuickBtn' || el.id === 'tunnelTourNextBtn' || el.id === 'tunnelTourCloseBtn';
+        return el.id === 'tunnelTourSetupApplyBtn' || el.id === 'tunnelTourQuickBtn' || el.id === 'tunnelTourNextBtn' || el.id === 'tunnelTourCloseBtn';
       }) || focusables[0] || overlay;
       if (preferred === overlay && typeof overlay.getAttribute === 'function' && !overlay.getAttribute('tabindex')) {
         if (typeof overlay.setAttribute === 'function') overlay.setAttribute('tabindex', '-1');
@@ -43933,7 +44355,7 @@
           closeMascotTour();
         } else if (ev.key === 'Enter') {
           const activeTag = activeEl && activeEl.tagName;
-          if (insideOverlay && (activeTag === 'BUTTON' || activeTag === 'A')) return;
+          if (insideOverlay && (activeTag === 'BUTTON' || activeTag === 'A' || activeTag === 'INPUT')) return;
           ev.preventDefault();
           if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
           if (_mascotTourState.mode === 'running') {
@@ -43949,6 +44371,18 @@
           prevMascotTourStep();
         }
       }, true);
+
+      if (typeof document.getElementById === 'function') {
+        const gpuChk = document.getElementById('tunnelTourSetupGpuChk');
+        if (gpuChk && typeof gpuChk.addEventListener === 'function') {
+          gpuChk.addEventListener('change', function () {
+            if (_mascotTourState.setup) {
+              _mascotTourState.setup.gpuAction = Boolean(gpuChk.checked);
+              _mascotTourState.setupDirty = true;
+            }
+          });
+        }
+      }
 
       if (typeof ResizeObserver === 'function') {
         try {
@@ -43992,6 +44426,9 @@
           ? document.querySelector('.full-workspace-shell > .window-body')
           : null;
         _mascotTourState.prevScrollTop = scrollBody ? Number(scrollBody.scrollTop || 0) : null;
+        if (typeof mtInitQuickSetupDraft === 'function') {
+          mtInitQuickSetupDraft();
+        }
       }
       _mascotTourState.open = true;
       _mascotTourState.prevBotLeft = null;
@@ -44017,6 +44454,11 @@
 
     function startMascotTourCourse(courseName) {
       const course = courseName === 'full' ? 'full' : 'quick';
+      if (_mascotTourState.showSetup && _mascotTourState.setupDirty && typeof applyMascotQuickSetup === 'function') {
+        applyMascotQuickSetup(course);
+        return;
+      }
+      _mascotTourState.showSetup = false;
       mtMarkTourCompleted();
       _mascotTourState.mode = 'running';
       _mascotTourState.course = course;
@@ -44126,6 +44568,13 @@
     function refreshMascotTourLanguage() {
       if (_mascotTourState.open) {
         mtRenderUi();
+      }
+    }
+
+    function refreshMascotTourQuickSetup() {
+      if (_mascotTourState.open && _mascotTourState.mode === 'picker' && _mascotTourState.showSetup) {
+        mtRenderQuickSetup();
+        mtScheduleReposition();
       }
     }
 
