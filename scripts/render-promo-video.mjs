@@ -119,6 +119,8 @@ export async function launchCdp(browserExe, userDataDir) {
         proc.stdout?.off('data', onData);
         proc.off('error', onError);
         proc.off('exit', onExit);
+        proc.stderr?.resume?.();
+        proc.stdout?.resume?.();
       };
       const fail = (err) => {
         if (settled) return;
@@ -287,7 +289,7 @@ export async function launchCdp(browserExe, userDataDir) {
   }
 }
 
-export function createFfmpegPipeController(ff) {
+export function createFfmpegPipeController(ff, { writeTimeoutMs = 60000, finishTimeoutMs = 120000 } = {}) {
   let ffStderr = '';
   let settled = false;
   let exited = false;
@@ -361,9 +363,14 @@ export function createFfmpegPipeController(ff) {
       throw fatalErr || new Error(`FFmpeg exited during backpressure (${exitCode}): ${ffStderr.slice(-600)}`);
     }
     await new Promise((resolve, reject) => {
+      let drainTimer = null;
       const waiter = {
         reject,
         cleanup() {
+          if (drainTimer) {
+            clearTimeout(drainTimer);
+            drainTimer = null;
+          }
           ff.stdin?.off('drain', onDrain);
           ff.stdin?.off('close', onStdinClose);
         },
@@ -377,6 +384,16 @@ export function createFfmpegPipeController(ff) {
         drainWaiters.delete(waiter);
         waiter.cleanup();
         reject(fatalErr || new Error(`FFmpeg stdin closed while draining (${exitCode}): ${ffStderr.slice(-600)}`));
+      }
+      if (Number.isFinite(writeTimeoutMs) && writeTimeoutMs > 0) {
+        drainTimer = setTimeout(() => {
+          drainWaiters.delete(waiter);
+          waiter.cleanup();
+          const timeoutErr = new Error(`FFmpeg stdin drain timeout after ${writeTimeoutMs}ms: ${ffStderr.slice(-600)}`);
+          fatalErr = fatalErr || timeoutErr;
+          reject(timeoutErr);
+        }, writeTimeoutMs);
+        drainTimer.unref?.();
       }
       drainWaiters.add(waiter);
       ff.stdin.once('drain', onDrain);
@@ -392,6 +409,25 @@ export function createFfmpegPipeController(ff) {
       }
     } catch (err) {
       fatalErr = fatalErr || err;
+    }
+    if (Number.isFinite(finishTimeoutMs) && finishTimeoutMs > 0) {
+      let finishTimer = null;
+      try {
+        await Promise.race([
+          closePromise,
+          new Promise((_, reject) => {
+            finishTimer = setTimeout(() => {
+              const timeoutErr = new Error(`FFmpeg finish timeout after ${finishTimeoutMs}ms: ${ffStderr.slice(-600)}`);
+              fatalErr = fatalErr || timeoutErr;
+              reject(timeoutErr);
+            }, finishTimeoutMs);
+            finishTimer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (finishTimer) clearTimeout(finishTimer);
+      }
+      return;
     }
     await closePromise;
   };
@@ -1525,12 +1561,65 @@ function startStaticDocsServer(docsDir, promoFramesDir) {
   });
 }
 
+export function assertPromoFramesPresent(framesRoot = path.join(ROOT_DIR, '.cache', 'promo-frames'), metrics = null) {
+  const required = [
+    path.join(framesRoot, 'cockpit', 'frame-0001.png'),
+    path.join(framesRoot, 'map', 'frame-0001.png'),
+  ];
+  const missing = required.filter((p) => !fs.existsSync(p));
+  if (missing.length > 0) {
+    throw new Error(
+      `Missing captured promo frames (${missing.map((p) => path.relative(ROOT_DIR, p)).join(', ')}) — run node scripts/capture-live-media.mjs first`
+    );
+  }
+  const cockpitExpected = Number(metrics?.clips?.cockpitFrameCount || 0);
+  const mapExpected = Number(metrics?.clips?.mapFrameCount || 0);
+  if (cockpitExpected > 0) {
+    const actualCockpit = fs.readdirSync(path.join(framesRoot, 'cockpit')).filter((f) => /^frame-\d+\.png$/i.test(f)).length;
+    if (actualCockpit < cockpitExpected) {
+      throw new Error(
+        `Incomplete cockpit promo frames (${actualCockpit}/${cockpitExpected}) in ${path.join(framesRoot, 'cockpit')} — run node scripts/capture-live-media.mjs first`
+      );
+    }
+  }
+  if (mapExpected > 0) {
+    const actualMap = fs.readdirSync(path.join(framesRoot, 'map')).filter((f) => /^frame-\d+\.png$/i.test(f)).length;
+    if (actualMap < mapExpected) {
+      throw new Error(
+        `Incomplete map promo frames (${actualMap}/${mapExpected}) in ${path.join(framesRoot, 'map')} — run node scripts/capture-live-media.mjs first`
+      );
+    }
+  }
+}
+
+export function runFfmpegSync(args, { timeoutMs = 120000, label = 'ffmpeg', execFileSyncImpl = execFileSync } = {}) {
+  try {
+    return execFileSyncImpl('ffmpeg', args, {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      encoding: 'utf8',
+      timeout: timeoutMs,
+      windowsHide: true,
+    });
+  } catch (err) {
+    const stderrTail = String(err?.stderr || '').trim().slice(-800);
+    const reason = err?.killed || err?.code === 'ETIMEDOUT'
+      ? `timed out after ${timeoutMs}ms`
+      : `exit=${err?.status ?? err?.code ?? 'error'}`;
+    throw new Error(
+      `${label} failed (${reason})${stderrTail ? `: ${stderrTail}` : err?.message ? `: ${err.message}` : ''}`,
+      { cause: err }
+    );
+  }
+}
+
 async function main() {
   const metricsPath = path.join(MEDIA_DIR, 'live-metrics.json');
   if (!fs.existsSync(metricsPath)) {
     throw new Error('Missing docs/media/live-metrics.json — run node scripts/capture-live-media.mjs first');
   }
   const metrics = JSON.parse(fs.readFileSync(metricsPath, 'utf8'));
+  const promoFramesRoot = path.join(ROOT_DIR, '.cache', 'promo-frames');
+  assertPromoFramesPresent(promoFramesRoot, metrics);
   const version = metrics?.telemetry?.version || '4.0.6';
 
   fs.mkdirSync(DEMO_DIR, { recursive: true });
@@ -1568,7 +1657,7 @@ async function main() {
     const browserExe = findBrowserExecutable();
     if (!browserExe) throw new Error('Headless Chromium/Edge binary not found');
 
-    staticSrv = await startStaticDocsServer(path.join(ROOT_DIR, 'docs'), path.join(ROOT_DIR, '.cache', 'promo-frames'));
+    staticSrv = await startStaticDocsServer(path.join(ROOT_DIR, 'docs'), promoFramesRoot);
     cdp = await launchCdp(browserExe, path.join(tmpDir, 'profile'));
 
     await cdp.send('Page.enable');
@@ -1603,21 +1692,28 @@ async function main() {
 
     ffCtrl = createFfmpegPipeController(ff);
 
-    for (let f = 0; f < TOTAL_FRAMES; f++) {
-      const tSec = Number((f / FPS).toFixed(4));
-      await cdp.send('Runtime.evaluate', { expression: `window.__seekAsync(${tSec})`, awaitPromise: true });
-      const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
-      const buf = Buffer.from(shot.data, 'base64');
-      await ffCtrl.writeFrame(buf);
-      if ((f + 1) % 150 === 0 || f === TOTAL_FRAMES - 1) {
-        console.log(`      Rendered ${f + 1}/${TOTAL_FRAMES} frames (${tSec.toFixed(1)}s)`);
+    try {
+      for (let f = 0; f < TOTAL_FRAMES; f++) {
+        const tSec = Number((f / FPS).toFixed(4));
+        await cdp.send('Runtime.evaluate', { expression: `window.__seekAsync(${tSec})`, awaitPromise: true });
+        const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+        const buf = Buffer.from(shot.data, 'base64');
+        await ffCtrl.writeFrame(buf);
+        if ((f + 1) % 150 === 0 || f === TOTAL_FRAMES - 1) {
+          console.log(`      Rendered ${f + 1}/${TOTAL_FRAMES} frames (${tSec.toFixed(1)}s)`);
+        }
+      }
+      await ffCtrl.finish();
+      ffCtrl = null;
+    } finally {
+      if (ffCtrl) {
+        try { ffCtrl.abort(); } catch {}
+        ffCtrl = null;
       }
     }
-    await ffCtrl.finish();
-    ffCtrl = null;
 
     console.log('[4/4] Mastering -16 LUFS stereo audio into MP4 & extracting hero-showcase.gif...');
-    execFileSync('ffmpeg', [
+    runFfmpegSync([
       '-y',
       '-i', rawMp4Path,
       '-i', rawWavPath,
@@ -1631,7 +1727,7 @@ async function main() {
       '-movflags', '+faststart',
       '-shortest',
       finalMp4Path,
-    ], { stdio: 'ignore', windowsHide: true });
+    ], { timeoutMs: 120000, label: 'ffmpeg audio mux/loudnorm' });
 
     // Extract a tight 10s multi-chapter Hero Teaser GIF (900px wide, crisp Crimson Rail palette)
     const gifPalette = path.join(tmpDir, 'hero-palette.png');
@@ -1644,20 +1740,20 @@ async function main() {
       "[v0][v1][v2][v3][v4]concat=n=5:v=1:a=0,fps=10,scale=900:-1:flags=lanczos[cat]",
     ].join(';');
 
-    execFileSync('ffmpeg', [
+    runFfmpegSync([
       '-y', '-i', finalMp4Path,
       '-filter_complex', `${montageFilter};[cat]palettegen=max_colors=192:stats_mode=diff[p]`,
       '-map', '[p]',
       gifPalette,
-    ], { stdio: 'ignore', windowsHide: true });
+    ], { timeoutMs: 120000, label: 'ffmpeg gif palettegen' });
 
-    execFileSync('ffmpeg', [
+    runFfmpegSync([
       '-y', '-i', finalMp4Path, '-i', gifPalette,
       '-filter_complex', `${montageFilter};[cat][1:v]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle[out]`,
       '-map', '[out]',
       '-loop', '0',
       heroGifPath,
-    ], { stdio: 'ignore', windowsHide: true });
+    ], { timeoutMs: 120000, label: 'ffmpeg gif paletteuse' });
 
     const mp4Mb = (fs.statSync(finalMp4Path).size / (1024 * 1024)).toFixed(2);
     const gifMb = (fs.statSync(heroGifPath).size / (1024 * 1024)).toFixed(2);

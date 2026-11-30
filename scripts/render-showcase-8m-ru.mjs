@@ -8,6 +8,7 @@
  *   4. Параллельный рендер 8 глав (4 воркера Edge CDP -> FFmpeg) и финальный мастеринг -14 LUFS
  */
 
+import crypto from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -225,7 +226,7 @@ async function launchCdp(browserExe, userDataDir) {
   }
 }
 
-function createFfmpegPipeController(ff) {
+export function createFfmpegPipeController(ff) {
   let ffStderr = '';
   let settled = false;
   let exited = false;
@@ -249,6 +250,8 @@ function createFfmpegPipeController(ff) {
         if (!settled) { settled = true; resolve(); }
       } else {
         const err = fatalErr || new Error(`FFmpeg failed (${code}): ${ffStderr.slice(-500)}`);
+        fatalErr = err;
+        failDrain(err);
         if (!settled) { settled = true; reject(err); }
       }
     });
@@ -268,7 +271,7 @@ function createFfmpegPipeController(ff) {
         cleanup() { ff.stdin?.off('drain', onDrain); ff.stdin?.off('close', onClose); },
       };
       function onDrain() { drainWaiters.delete(waiter); waiter.cleanup(); resolve(); }
-      function onClose() { drainWaiters.delete(waiter); waiter.cleanup(); reject(new Error('FFmpeg stdin closed on drain')); }
+      function onClose() { drainWaiters.delete(waiter); waiter.cleanup(); reject(fatalErr || new Error('FFmpeg stdin closed on drain')); }
       drainWaiters.add(waiter);
       ff.stdin.once('drain', onDrain);
       ff.stdin.once('close', onClose);
@@ -284,6 +287,9 @@ function createFfmpegPipeController(ff) {
     if (process.platform === 'win32' && ff.pid) {
       try { execFileSync('taskkill', ['/PID', String(ff.pid), '/T', '/F'], { stdio: 'ignore', timeout: 4000, windowsHide: true }); } catch {}
     }
+    try {
+      if (!ff.killed && ff.exitCode === null) ff.kill('SIGKILL');
+    } catch {}
   };
   return { writeFrame, finish, abort };
 }
@@ -354,11 +360,142 @@ function startStaticServer(docsDir, framesRoot) {
   });
 }
 
-async function renderChapterSegment({ chapter, startFrame, endFrame, browserExe, port, htmlRelPath = 'demo/showcase-8m-ru.html', outMp4Path, tmpProfileDir }) {
+export function computeChapterCacheKey(rawOpts = {}) {
+  const {
+    chapter,
+    startFrame,
+    endFrame,
+    scenes = [],
+    htmlHash = '',
+  } = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
+  const sceneSig = (Array.isArray(scenes) ? scenes : [])
+    .filter((sc) => sc && (!sc.chapterId || sc.chapterId === chapter?.id))
+    .map((sc) => ({
+      id: sc.id || '',
+      startSec: Number(sc.startSec || 0),
+      endSec: Number(sc.endSec || 0),
+      durationSec: Number(sc.durationSec || 0),
+      audioDurationSec: Number(sc.audioDurationSec || sc.ttsDurationSec || 0),
+    }));
+  return crypto
+    .createHash('sha256')
+    .update(JSON.stringify({
+      chapterId: chapter?.id || '',
+      startFrame: Number(startFrame) || 0,
+      endFrame: Number(endFrame) || 0,
+      htmlHash: String(htmlHash || ''),
+      scenes: sceneSig,
+    }))
+    .digest('hex');
+}
+
+export function selectPendingChapterJobs(jobs, rawOpts = {}) {
+  const safeJobs = Array.isArray(jobs) ? jobs : [];
+  const {
+    onlyChapter = '',
+    isPilot = false,
+    forceRerender = false,
+    readCacheKey = (metaPath) => {
+      if (!fs.existsSync(metaPath)) return '';
+      return String(JSON.parse(fs.readFileSync(metaPath, 'utf8'))?.cacheKey || '');
+    },
+    statFile = (filePath) => (fs.existsSync(filePath) ? fs.statSync(filePath) : null),
+  } = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
+  if (onlyChapter) {
+    const matched = safeJobs.filter((j) => j.chapter.id === onlyChapter);
+    if (matched.length === 0) {
+      throw new Error(`Неизвестная глава --chapter=${onlyChapter}`);
+    }
+    return matched;
+  }
+  return safeJobs.filter((j) => {
+    if (isPilot || forceRerender) return true;
+    const st = statFile(j.outMp4Path);
+    if (!st || st.size <= 32768) return true;
+    let cachedKey = '';
+    try {
+      cachedKey = readCacheKey(j.cacheMetaPath);
+    } catch {
+      cachedKey = '';
+    }
+    return !j.cacheKey || cachedKey !== j.cacheKey;
+  });
+}
+
+export async function runChapterWorkerPool(pendingJobs, rawOpts = {}) {
+  const { concurrency = 4, renderJob } = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
+  const list = Array.isArray(pendingJobs) ? pendingJobs : [];
+  if (list.length === 0) return;
+
+  let nextJobIdx = 0;
+  let aborted = false;
+  let firstErr = null;
+  const activeHandles = new Set();
+
+  const registerHandle = (handle) => {
+    if (!handle) return handle;
+    activeHandles.add(handle);
+    if (aborted) {
+      try { handle.abort?.(); } catch {}
+      try { handle.close?.(); } catch {}
+    }
+    return handle;
+  };
+  const unregisterHandle = (handle) => {
+    if (handle) activeHandles.delete(handle);
+  };
+  const triggerAbort = (err) => {
+    if (!firstErr) firstErr = err;
+    aborted = true;
+    for (const h of Array.from(activeHandles)) {
+      try { h.abort?.(); } catch {}
+      try { h.close?.(); } catch {}
+    }
+  };
+
+  const workerCount = Math.min(Math.max(1, Number(concurrency) || 1), list.length);
+  const workers = Array.from({ length: workerCount }, async (_, wId) => {
+    while (!aborted) {
+      const myIdx = nextJobIdx++;
+      if (myIdx >= list.length) break;
+      const job = list[myIdx];
+      try {
+        await renderJob(job, wId, {
+          isAborted: () => aborted,
+          registerHandle,
+          unregisterHandle,
+        });
+      } catch (err) {
+        triggerAbort(err);
+        break;
+      }
+    }
+  });
+
+  await Promise.allSettled(workers);
+  if (firstErr) throw firstErr;
+}
+
+async function renderChapterSegment({
+  chapter,
+  startFrame,
+  endFrame,
+  browserExe,
+  port,
+  htmlRelPath = 'demo/showcase-8m-ru.html',
+  outMp4Path,
+  tmpProfileDir,
+  isAborted = () => false,
+  registerHandle = () => {},
+  unregisterHandle = () => {},
+}) {
   let cdp = null;
   let ffCtrl = null;
   try {
+    if (isAborted()) throw new Error(`Aborted before starting ${chapter.id}`);
     cdp = await launchCdp(browserExe, tmpProfileDir);
+    registerHandle(cdp);
+    if (isAborted()) throw new Error(`Aborted after CDP launch for ${chapter.id}`);
     await cdp.send('Page.enable');
     await cdp.send('Runtime.enable');
     await cdp.send('Emulation.setDeviceMetricsOverride', {
@@ -372,6 +509,7 @@ async function renderChapterSegment({ chapter, startFrame, endFrame, browserExe,
     await cdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/${htmlRelPath}?capture=1` });
     await loaded;
 
+    if (isAborted()) throw new Error(`Aborted before FFmpeg spawn for ${chapter.id}`);
     const ff = spawn('ffmpeg', [
       '-y', '-f', 'image2pipe', '-vcodec', 'png', '-framerate', String(SHOWCASE_META.fps), '-i', '-',
       '-c:v', 'libx264', '-preset', 'medium', '-crf', '16', '-profile:v', 'high', '-level', '4.1',
@@ -380,9 +518,11 @@ async function renderChapterSegment({ chapter, startFrame, endFrame, browserExe,
       outMp4Path,
     ], { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true });
     ffCtrl = createFfmpegPipeController(ff);
+    registerHandle(ffCtrl);
 
     const totalInSeg = Math.max(1, endFrame - startFrame);
     for (let f = startFrame; f < endFrame; f++) {
+      if (isAborted()) throw new Error(`Aborted mid-render for ${chapter.id}`);
       const tSec = Number((f / SHOWCASE_META.fps).toFixed(4));
       const evalRes = await cdp.send('Runtime.evaluate', { expression: `window.__seekAsync(${tSec})`, awaitPromise: true });
       if (evalRes?.exceptionDetails) {
@@ -396,8 +536,11 @@ async function renderChapterSegment({ chapter, startFrame, endFrame, browserExe,
       }
     }
     await ffCtrl.finish();
+    unregisterHandle(ffCtrl);
     ffCtrl = null;
   } finally {
+    unregisterHandle(ffCtrl);
+    unregisterHandle(cdp);
     try { ffCtrl?.abort?.(); } catch {}
     try { cdp?.close?.(); } catch {}
   }
@@ -506,35 +649,42 @@ async function main() {
     if (!browserExe) throw new Error('Headless Edge/Chrome не найден');
     staticSrv = await startStaticServer(path.join(ROOT_DIR, 'docs'), FRAMES_ROOT);
 
+    const htmlHash = crypto.createHash('sha256').update(html).digest('hex');
     const totalFrames = Math.round(timeline.totalDurationSec * SHOWCASE_META.fps);
     const jobs = timeline.chapters.map((ch, idx) => {
       const startFrame = idx === 0 ? 0 : timeline.chapters[idx - 1].endFrame;
       const endFrame = idx === timeline.chapters.length - 1 ? totalFrames : ch.endFrame;
+      const outMp4Path = path.join(segCacheDir, `${ch.id}.mp4`);
+      const cacheMetaPath = `${outMp4Path}.cache.json`;
+      const cacheKey = computeChapterCacheKey({
+        chapter: ch,
+        startFrame,
+        endFrame,
+        scenes: timeline.scenes,
+        htmlHash,
+      });
       return {
         chapter: ch,
         startFrame,
         endFrame,
-        outMp4Path: path.join(segCacheDir, `${ch.id}.mp4`),
+        outMp4Path,
+        cacheMetaPath,
+        cacheKey,
       };
     });
 
-    const pendingJobs = jobs.filter((j) => {
-      if (onlyChapter && j.chapter.id !== onlyChapter) return false;
-      if (!isPilot && !forceRerender && !onlyChapter && fs.existsSync(j.outMp4Path) && fs.statSync(j.outMp4Path).size > 32768) {
-        return false;
-      }
-      return true;
+    const pendingJobs = selectPendingChapterJobs(jobs, {
+      onlyChapter,
+      isPilot,
+      forceRerender,
     });
 
     const CONCURRENCY = Number(process.env.SHOWCASE_WORKERS) || 4;
     console.log(`[4/5] Параллельный рендер ${pendingJobs.length}/${jobs.length} глав (${totalFrames} кадров, воркеров: ${CONCURRENCY})...`);
 
-    let nextJobIdx = 0;
-    const workers = Array.from({ length: Math.min(CONCURRENCY, Math.max(1, pendingJobs.length)) }, async (_, wId) => {
-      while (true) {
-        const myIdx = nextJobIdx++;
-        if (myIdx >= pendingJobs.length) break;
-        const job = pendingJobs[myIdx];
+    await runChapterWorkerPool(pendingJobs, {
+      concurrency: CONCURRENCY,
+      renderJob: async (job, wId, ctx) => {
         const profDir = path.join(tmpDir, `prof-${wId}-${job.chapter.id}`);
         await renderChapterSegment({
           chapter: job.chapter,
@@ -545,10 +695,33 @@ async function main() {
           htmlRelPath,
           outMp4Path: job.outMp4Path,
           tmpProfileDir: profDir,
+          isAborted: ctx.isAborted,
+          registerHandle: ctx.registerHandle,
+          unregisterHandle: ctx.unregisterHandle,
         });
-      }
+        fs.writeFileSync(
+          job.cacheMetaPath,
+          JSON.stringify({
+            cacheKey: job.cacheKey,
+            chapterId: job.chapter.id,
+            startFrame: job.startFrame,
+            endFrame: job.endFrame,
+            updatedAt: new Date().toISOString(),
+          }, null, 2),
+          'utf8'
+        );
+      },
     });
-    await Promise.all(workers);
+
+    if (onlyChapter) {
+      console.log(`✓ Глава ${onlyChapter} отрендерена (${pendingJobs[0]?.outMp4Path}); финальная склейка пропущена в режиме --chapter=.`);
+      return;
+    }
+
+    const missingSegments = jobs.filter((j) => !fs.existsSync(j.outMp4Path) || fs.statSync(j.outMp4Path).size <= 32768);
+    if (missingSegments.length > 0) {
+      throw new Error(`Отсутствуют или повреждены сегменты глав для concat: ${missingSegments.map((j) => j.chapter.id).join(', ')}`);
+    }
 
     console.log('[5/5] Склейка глав и мастеринг -14 LUFS в финальный MP4...');
     const concatListPath = path.join(tmpDir, 'concat.txt');
