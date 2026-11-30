@@ -1208,7 +1208,12 @@ export function augmentJsMethodSymbols(ext, text, baseSymbols = []) {
           if (bQuote) {
             if (bEscaped) bEscaped = false;
             else if (ch === '\\') bEscaped = true;
-            else if (ch === bQuote) bQuote = '';
+            else if (ch === bQuote) {
+              bQuote = '';
+              if (sawTypeColon && retBrace === 0 && retAngle === 0 && retParen === 0 && retBracket === 0) {
+                expectingTypeStart = false;
+              }
+            }
             continue;
           }
           if (ch === '/' && next === '/') break;

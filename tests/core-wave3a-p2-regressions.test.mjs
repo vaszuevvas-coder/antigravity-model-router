@@ -29,6 +29,12 @@ import {
   invalidateRepoMapCache,
   verifySemanticContracts,
 } from '../core/repo-mapper.mjs';
+import { executeRamBatchQuery } from '../core/ram/ram-batch-query.mjs';
+import { buildGroundedChatPackImpl, searchComposerContextFastImpl } from '../core/ram/ram-context-packs.mjs';
+import { buildLocalNeighborhoodFiles, ensureSymbolGraph, queryKnowledgeGraphImpl } from '../core/ram/ram-graph-queries.mjs';
+import { augmentJsMethodSymbols } from '../core/ram/ram-index-helpers.mjs';
+import { buildHybridGoldContextImpl, searchWorkspace } from '../core/ram/ram-search.mjs';
+import { findCrossLayerSeamsImpl, skimCodeBlocksByQueryImpl, sliceFile } from '../core/ram/ram-slicer.mjs';
 import {
   atomicWriteJsonSync,
   safeReadJsonSync,
@@ -524,4 +530,254 @@ test('AUD-024..AUD-028: repo-mapper root index edges, case-insensitive self-skip
     precomputedDependents: ['caller.mjs'],
   });
   assert.equal(paramContract.valid, true, `Unimported file / shorthand method must not trigger param_key_mismatch: ${JSON.stringify(paramContract.issues)}`);
+});
+
+
+// =============================================================================
+// Subgroup 3A.3: core/ram/* (batch-query, context-packs, graph, index, search, slicer)
+// =============================================================================
+
+test('AUD-394..AUD-397: ram-batch-query enforces extensionless/from/to/#symbol security, null/empty/bool clampInt, fromStep=null, and ensureWarm null/startWatcher=false', () => {
+  const eng = new RamMemoryEngine({ budgetMb: 32, startWatcher: false, sqliteKnowledgeEnabled: false });
+  cleanupFns.push(() => { try { eng.close(); } catch {} });
+
+  // AUD-397: invalid workspaceRoot returns isError:true
+  const badWsRes = executeRamBatchQuery(eng, path.join(os.tmpdir(), 'definitely-missing-ws-w3a3-' + Date.now()), {
+    steps: [{ op: 'search', query: 'abc' }],
+  });
+  assert.equal(badWsRes.ok, false);
+  assert.equal(badWsRes.isError, true);
+
+  const tmpWs = makeTempDir('amr-w3a3-bq-');
+  cleanupFns.push(() => fs.rmSync(tmpWs, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(tmpWs, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(tmpWs, 'private'), { recursive: true });
+  fs.writeFileSync(path.join(tmpWs, 'Dockerfile'), 'FROM node:22-alpine\nRUN echo ok\n', 'utf8');
+  fs.writeFileSync(path.join(tmpWs, 'src', 'app.mjs'), 'export function verifySession() { return true; }\n', 'utf8');
+  fs.writeFileSync(path.join(tmpWs, 'private', 'secret.mjs'), 'export function hiddenSecretFn() { return 1; }\n', 'utf8');
+
+  // Warm first BEFORE adding .agentignore to simulate post-warm ignore rule
+  eng.warmWorkspace(tmpWs, { startWatcher: false });
+  fs.writeFileSync(path.join(tmpWs, '.agentignore'), 'Dockerfile\nprivate/**\n', 'utf8');
+
+  // AUD-394: op='graph' blocks extensionless Dockerfile, file#symbol, from, and to
+  const secRes = executeRamBatchQuery(eng, tmpWs, {
+    steps: [
+      { op: 'graph', mode: 'explain', target: 'Dockerfile' },
+      { op: 'graph', mode: 'explain', target: 'private/secret.mjs#hiddenSecretFn' },
+      { op: 'graph', mode: 'affected', from: 'private/secret.mjs' },
+      { op: 'graph', mode: 'path', from: 'src/app.mjs', to: 'Dockerfile' },
+    ],
+  });
+  assert.equal(secRes.ok, true);
+  assert.equal((secRes.text.match(/blocked by security\/\.agentignore/g) || []).length, 4);
+
+  // AUD-395: null/''/boolean numeric params fall back to defaults instead of shrinking maxTotalChars to 256
+  const longPadding = '// ' + 'x'.repeat(300) + '\n';
+  fs.writeFileSync(path.join(tmpWs, 'src', 'big.mjs'), longPadding + 'export function needleBig() { return 1; }\n', 'utf8');
+  eng.upsertFile(tmpWs, 'src/big.mjs');
+  const nullClampRes = executeRamBatchQuery(eng, tmpWs, {
+    maxTotalChars: null,
+    steps: [{ op: 'search', query: 'needleBig', maxResults: '', contextLines: false }],
+  });
+  assert.equal(nullClampRes.ok, true);
+  assert.equal(nullClampRes.truncated, false);
+  assert.ok(nullClampRes.text.includes('needleBig'));
+
+  // AUD-396: fromStep:null uses summary mode; symbol-only target does not poison chained slice
+  const graphNullStep = executeRamBatchQuery(eng, tmpWs, {
+    steps: [
+      { op: 'graph', fromStep: null },
+      { op: 'graph', mode: 'explain', target: 'verifySession' },
+      { op: 'slice', fromStep: 1 },
+    ],
+  });
+  assert.match(graphNullStep.text, /Step 0 \(graph: summary\)/);
+  assert.match(graphNullStep.text, /No target files resolved/);
+
+  // AUD-397: cold engine with startWatcher=false does not spawn fs.watch during search
+  const watcherEng = new RamMemoryEngine({ budgetMb: 32, startWatcher: true, sqliteKnowledgeEnabled: false });
+  cleanupFns.push(() => { try { watcherEng.close(); } catch {} });
+  const noWatchRes = executeRamBatchQuery(
+    watcherEng,
+    tmpWs,
+    { steps: [{ op: 'search', query: 'verifySession' }] },
+    { startWatcher: false }
+  );
+  assert.equal(noWatchRes.ok, true);
+  assert.equal(watcherEng.getOrCreateWorkspace(tmpWs).watcher, null);
+});
+
+test('AUD-085: ram-context-packs honors cpuCrossRerank=false in searchComposerContextFastImpl & buildGroundedChatPackImpl', () => {
+  const tmpWs = makeTempDir('amr-w3a3-ctx-');
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  const isoCache = path.join(tmpWs, '.cache');
+  process.env.TUNNEL_CACHE_DIR = isoCache;
+  const eng = new RamMemoryEngine({ budgetMb: 32, startWatcher: false, sqliteKnowledgeEnabled: false });
+  cleanupFns.push(() => {
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+    try { eng.close(); } catch {}
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+  });
+
+  // Check router-state.json override via TUNNEL_TEST_STATE_PATH if present, or verify source contract + invocation
+  fs.mkdirSync(path.join(tmpWs, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(tmpWs, 'src', 'authToken.mjs'), 'export function validateAuthToken(tok) { return Boolean(tok); }\n', 'utf8');
+  eng.warmWorkspace(tmpWs, { startWatcher: false });
+
+  const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
+  const testStateFile = path.join(tmpWs, 'router-state.json');
+  fs.writeFileSync(testStateFile, JSON.stringify({ cpuCrossRerank: false }), 'utf8');
+  process.env.TUNNEL_TEST_STATE_PATH = testStateFile;
+  try {
+    const compRes = searchComposerContextFastImpl(eng, tmpWs, 'validateAuthToken auth token');
+    assert.equal(compRes.ok, true);
+    const chatRes = buildGroundedChatPackImpl(eng, tmpWs, 'validateAuthToken', [], { maxChars: 2000 });
+    assert.equal(chatRes.ok, true);
+  } finally {
+    if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
+  }
+
+  const ctxSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'ram', 'ram-context-packs.mjs'), 'utf8');
+  assert.match(ctxSrc, /cpuCfg\.cpuCrossRerank\s*\?\s*rerankCandidates/);
+  assert.match(ctxSrc, /useRerank:\s*Boolean\(effectiveQuery\s*&&\s*loadCpuConfig\(\)\.cpuCrossRerank\)/);
+});
+
+test('AUD-331, AUD-333: ram-graph-queries canonicalizes seeds without caching miss-fallback & rejects missing file#symbol', () => {
+  const tmpWs = makeTempDir('amr-w3a3-graph-');
+  const eng = new RamMemoryEngine({ budgetMb: 32, startWatcher: false, sqliteKnowledgeEnabled: false });
+  cleanupFns.push(() => {
+    try { eng.close(); } catch {}
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+  });
+
+  fs.mkdirSync(path.join(tmpWs, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(tmpWs, 'src', 'a.mjs'), 'export function alphaOnly() { return 1; }\n', 'utf8');
+  fs.writeFileSync(path.join(tmpWs, 'src', 'b.mjs'), 'export function betaOnly() { return 2; }\n', 'utf8');
+  eng.warmWorkspace(tmpWs, { startWatcher: false });
+  const ws = eng.getOrCreateWorkspace(tmpWs);
+
+  // AUD-331: ./ and backslash seed paths resolve properly; unknown seed does not pollute localSymbolGraphCache
+  const sub = buildLocalNeighborhoodFiles(ws, ['./src\\a.mjs'], 10);
+  assert.equal(sub.has('src/a.mjs'), true);
+  ensureSymbolGraph(ws, { seedFiles: ['does-not-exist.mjs'], maxFullFiles: 0, localCap: 10 });
+  assert.equal(ws.localSymbolGraphCache?.has('does-not-exist.mjs@10') || false, false);
+
+  // AUD-333: file#symbol scoped to missing file or file lacking the symbol returns found:false
+  const missFile = queryKnowledgeGraphImpl(eng, tmpWs, { mode: 'explain', target: 'missing.mjs#betaOnly', startWatcher: false });
+  assert.equal(missFile.found, false);
+  const wrongFile = queryKnowledgeGraphImpl(eng, tmpWs, { mode: 'explain', target: 'src/a.mjs#betaOnly', startWatcher: false });
+  assert.equal(wrongFile.found, false);
+  const validScoped = queryKnowledgeGraphImpl(eng, tmpWs, { mode: 'explain', target: 'src/b.mjs#betaOnly', startWatcher: false });
+  assert.equal(validScoped.found, true);
+});
+
+test('AUD-161: augmentJsMethodSymbols preserves TypeScript methods with literal return types', () => {
+  const tsCode = [
+    'export class DemoService {',
+    "  getMode(): 'fast' | 'slow' {",
+    "    return 'fast';",
+    '  }',
+    '  getLabel(): `v-${string}` {',
+    '    return "v-1";',
+    '  }',
+    '}',
+  ].join('\n');
+  const syms = augmentJsMethodSymbols('.ts', tsCode, []);
+  const names = syms.map((s) => s.name);
+  assert.ok(names.includes('DemoService.getMode') || names.includes('getMode'), `Missing getMode in ${JSON.stringify(names)}`);
+  assert.ok(names.includes('DemoService.getLabel') || names.includes('getLabel'), `Missing getLabel in ${JSON.stringify(names)}`);
+});
+
+test('AUD-362, AUD-363: ram-search recognizes Cyrillic docs queries & clamps/guards buildHybridGoldContextImpl', () => {
+  const tmpWs = makeTempDir('amr-w3a3-search-');
+  const eng = new RamMemoryEngine({ budgetMb: 32, startWatcher: false, sqliteKnowledgeEnabled: false });
+  cleanupFns.push(() => {
+    try { eng.close(); } catch {}
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+  });
+
+  fs.mkdirSync(path.join(tmpWs, 'docs', 'ru'), { recursive: true });
+  fs.mkdirSync(path.join(tmpWs, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(tmpWs, 'docs', 'ru', 'guide.md'), '# Документация и перевод\nОписание перевод документации.\n', 'utf8');
+  fs.writeFileSync(path.join(tmpWs, 'src', 'code.mjs'), '// перевод документации\nexport const docHelper = 1;\n', 'utf8');
+  eng.warmWorkspace(tmpWs, { startWatcher: false });
+
+  // AUD-362: Russian docs query does not apply 0.4x docs penalty against code.mjs
+  const ruRes = searchWorkspace(eng, tmpWs, 'перевод документации', { maxResults: 5 });
+  assert.equal(ruRes.ok, true);
+  assert.ok(ruRes.results.length >= 1);
+  const docHit = ruRes.results.find((r) => r.file === 'docs/ru/guide.md');
+  assert.ok(docHit, 'docs/ru/guide.md must appear in Russian doc query results');
+
+  // AUD-363: non-string query and NaN maxResults/contextLines do not crash or dump entire file
+  const nonStr = buildHybridGoldContextImpl(eng, tmpWs, { bad: true }, []);
+  assert.equal(nonStr.ok, false);
+
+  const manyLines = Array.from({ length: 40 }, (_, i) => `const line_${i} = ${i};`).join('\n');
+  fs.writeFileSync(path.join(tmpWs, 'src', 'long.mjs'), manyLines + '\nexport function targetGold() { return 1; }\n', 'utf8');
+  eng.upsertFile(tmpWs, 'src/long.mjs');
+
+  const nanParams = buildHybridGoldContextImpl(
+    eng,
+    tmpWs,
+    'targetGold',
+    [{ file: 'src/long.mjs', score: 0.9, startLine: 41, endLine: 41 }],
+    { maxResults: NaN, contextLines: NaN }
+  );
+  assert.equal(nanParams.ok, true);
+  assert.ok(nanParams.results.length >= 1);
+  assert.ok(nanParams.results[0].endLine - nanParams.results[0].startLine < 20, 'NaN contextLines must fall back to 3, not dump full 41L file');
+});
+
+test('AUD-364, AUD-365, AUD-366: ram-slicer balances UI seams, guards engine.sotaStats, and honors compactLines in callGraph mode', () => {
+  const tmpWs = makeTempDir('amr-w3a3-slicer-');
+  const eng = new RamMemoryEngine({ budgetMb: 32, startWatcher: false, sqliteKnowledgeEnabled: false });
+  cleanupFns.push(() => {
+    try { eng.close(); } catch {}
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+  });
+
+  // AUD-364: 18 config/code matches + 1 UI match must still show [ui] in formatted output
+  fs.mkdirSync(path.join(tmpWs, 'cfg'), { recursive: true });
+  fs.mkdirSync(path.join(tmpWs, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(tmpWs, 'ui'), { recursive: true });
+  for (let i = 0; i < 10; i++) {
+    fs.writeFileSync(path.join(tmpWs, 'cfg', `c${i}.json`), JSON.stringify({ sharedFlagKey: i }), 'utf8');
+    fs.writeFileSync(path.join(tmpWs, 'src', `s${i}.mjs`), `export const v${i} = 'sharedFlagKey';\n`, 'utf8');
+  }
+  fs.writeFileSync(path.join(tmpWs, 'ui', 'panel.html'), '<div data-key="sharedFlagKey"></div>\n', 'utf8');
+  eng.warmWorkspace(tmpWs, { startWatcher: false });
+
+  const seams = findCrossLayerSeamsImpl(eng, tmpWs, 'sharedFlagKey');
+  assert.equal(seams.ok, true);
+  assert.ok(seams.layersFound.includes('ui'));
+  assert.match(seams.formatted, /\[ui\]/);
+
+  // AUD-365: stub/null engine without sotaStats does not throw or fall back to naive skimmer
+  const bigFn = [
+    'function focusTarget(x) {',
+    ...Array.from({ length: 50 }, (_, i) => `  const step_${i} = x + ${i};`),
+    '  return step_49;',
+    '}',
+  ].join('\n');
+  const skimRes = skimCodeBlocksByQueryImpl(null, bigFn, 'step_49', { maxLines: 20 });
+  assert.equal(skimRes.ok, true);
+
+  // AUD-366: sliceFile with symbol + callGraph + compactLines emits `<n>|` line format
+  fs.writeFileSync(
+    path.join(tmpWs, 'src', 'cg.mjs'),
+    'export function helperA() { return 1; }\nexport function callerB() { return helperA(); }\n',
+    'utf8'
+  );
+  eng.upsertFile(tmpWs, 'src/cg.mjs');
+  const cgCompact = sliceFile(eng, tmpWs, 'src/cg.mjs', {
+    symbol: 'callerB',
+    callGraph: true,
+    compactLines: true,
+  });
+  assert.equal(cgCompact.ok, true);
+  assert.match(cgCompact.formatted, /^\d+\|/m);
 });

@@ -528,11 +528,14 @@ export function searchComposerContextFastImpl(engine, rootDir, draft = '', { max
     };
   }
 
-  const reranked = rerankCandidates(cleanDraft, candidates, {
-    topK: Math.min(candidateCap, Math.max(capFiles, 8, explicitCandidates.length)),
-    maxCandidates: candidateCap,
-    skipTelemetry: true,
-  });
+  const cpuCfg = loadCpuConfig();
+  const reranked = cpuCfg.cpuCrossRerank
+    ? rerankCandidates(cleanDraft, candidates, {
+        topK: Math.min(candidateCap, Math.max(capFiles, 8, explicitCandidates.length)),
+        maxCandidates: candidateCap,
+        skipTelemetry: true,
+      })
+    : null;
   const rankedPool = Array.isArray(reranked?.results) && reranked.results.length > 0
     ? reranked.results
     : candidates;
@@ -951,7 +954,7 @@ export function buildGroundedChatPackImpl(
     maxResults: capFiles,
     poolCap: Math.max(capFiles * 3, 15),
     lambda: 0.74,
-    useRerank: Boolean(effectiveQuery),
+    useRerank: Boolean(effectiveQuery && loadCpuConfig().cpuCrossRerank),
   });
 
   const pinnedSliceKeys = [

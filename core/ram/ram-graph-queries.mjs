@@ -26,13 +26,25 @@ import {
 } from '../cpu-graph-contracts.mjs';
 import { buildGraphUncertaintyNote, inferEffectiveSymbolEndLine, toRelPath } from './ram-index-helpers.mjs';
 
+function canonicalizeSeedRel(ws, rawRel = '') {
+  if (!ws || !rawRel || typeof rawRel !== 'string') return '';
+  const cleaned = rawRel.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!cleaned) return '';
+  if (ws.files?.has(cleaned)) return cleaned;
+  if (process.platform === 'win32' && ws.filesLower?.has(cleaned.toLowerCase())) {
+    return ws.filesLower.get(cleaned.toLowerCase()) || '';
+  }
+  return '';
+}
+
 /**
  * Collects a bounded local import/reverse-dep neighborhood around seed files (up to 2 hops).
  */
 export function buildLocalNeighborhoodFiles(ws, seedRelFiles = [], maxFiles = 120) {
   const sub = new Map();
   const queue = [];
-  for (const rel of seedRelFiles) {
+  for (const rawRel of seedRelFiles) {
+    const rel = canonicalizeSeedRel(ws, rawRel);
     if (rel && ws.files.has(rel) && !sub.has(rel)) {
       sub.set(rel, ws.files.get(rel));
       queue.push({ rel, depth: 0 });
@@ -89,7 +101,13 @@ export function ensureSymbolGraph(ws, { seedFiles = [], maxFullFiles = 2500, loc
     return ws.symbolGraph;
   }
   if (Array.isArray(seedFiles) && seedFiles.length > 0) {
-    const cacheKey = `${seedFiles.filter(Boolean).sort().join('|')}@${localCap}`;
+    const canonSeeds = Array.from(
+      new Set(seedFiles.map((s) => canonicalizeSeedRel(ws, s)).filter(Boolean))
+    ).sort();
+    if (canonSeeds.length === 0) {
+      return buildSymbolCallGraph(buildLocalNeighborhoodFiles(ws, [], localCap));
+    }
+    const cacheKey = `${canonSeeds.join('|')}@${localCap}`;
     if (!ws.localSymbolGraphCache) ws.localSymbolGraphCache = new Map();
     if (ws.localSymbolGraphCache.has(cacheKey)) {
       const hit = ws.localSymbolGraphCache.get(cacheKey);
@@ -97,7 +115,7 @@ export function ensureSymbolGraph(ws, { seedFiles = [], maxFullFiles = 2500, loc
       ws.localSymbolGraphCache.set(cacheKey, hit);
       return hit;
     }
-    const built = buildSymbolCallGraph(buildLocalNeighborhoodFiles(ws, seedFiles, localCap));
+    const built = buildSymbolCallGraph(buildLocalNeighborhoodFiles(ws, canonSeeds, localCap));
     ws.localSymbolGraphCache.set(cacheKey, built);
     while (ws.localSymbolGraphCache.size > 16) {
       const oldest = ws.localSymbolGraphCache.keys().next().value;
@@ -471,9 +489,20 @@ export function queryKnowledgeGraphImpl(
     const hashIdx = tgt.indexOf('#');
     const filePart = hashIdx >= 0 ? tgt.slice(0, hashIdx).trim() : tgt;
     const symPart = hashIdx >= 0 ? tgt.slice(hashIdx + 1).trim() : '';
+    const hasScopedFile = hashIdx >= 0 && Boolean(filePart);
     const arch = getArchitectureClustersImpl(engine, ws.absRoot, { maxClusters, maxGodNodes, startWatcher });
     const docRefGraph = ensureDocRefGraph();
     const rel = filePart ? resolveTargetRel(filePart) : '';
+    if (hasScopedFile && (!rel || !ws.files.has(rel))) {
+      engine.recordCompletedOp('ram_graph_query', { target: tgt, latencyMs: elapsedNow() });
+      return {
+        ok: true,
+        mode: 'explain',
+        target: tgt,
+        found: false,
+        formatted: `🧭 [GraphExplain] Target "${tgt}" not found in cached RAM workspace.`,
+      };
+    }
     const activeSymGraph = getSymbolGraph(rel ? [rel] : []);
     engine.recordCompletedOp('ram_graph_query', { target: rel || tgt, latencyMs: elapsedNow() });
 
@@ -530,12 +559,37 @@ export function queryKnowledgeGraphImpl(
     if (symMatches.length > 0 && activeSymGraph) {
       const primary = symMatches[0];
       const defs = activeSymGraph.definedSymbols?.get(primary) || [];
-      const primaryDef = (rel && defs.find((d) => d.file === rel)) || defs[0] || null;
+      const defsInRel = hasScopedFile ? defs.filter((d) => d.file === rel) : defs;
+      const inRelFileSymbols = hasScopedFile
+        ? Boolean((ws.files.get(rel)?.symbols || []).some((s) => s?.name === primary))
+        : false;
+      const bucketHasFile = (bucket, targetRel) => {
+        if (!bucket || !targetRel) return false;
+        const iter = bucket instanceof Map ? bucket.values() : (Array.isArray(bucket) || bucket instanceof Set ? bucket : []);
+        for (const e of iter) {
+          if (e && (e.file === targetRel || e.fromFile === targetRel || e.toFile === targetRel)) return true;
+        }
+        return false;
+      };
+      const inRelGraphRefs = hasScopedFile
+        ? (bucketHasFile(activeSymGraph.callersOf?.get(primary), rel) || bucketHasFile(activeSymGraph.calleesOf?.get(primary), rel))
+        : false;
+      if (hasScopedFile && defsInRel.length === 0 && !inRelFileSymbols && !inRelGraphRefs) {
+        return {
+          ok: true,
+          mode: 'explain',
+          target: tgt,
+          found: false,
+          formatted: `🧭 [GraphExplain] Symbol "${symClean}" not found in "${rel}".`,
+        };
+      }
+      const primaryDef = (rel && defs.find((d) => d.file === rel)) || (hasScopedFile ? null : defs[0]) || null;
       const ego = querySymbolEgoGraph(activeSymGraph, primary, { maxCallers: 5, maxCallees: 5 });
       const lines = [`🧭 [GraphExplain | Symbol] \`${primary}\``];
-      if (defs.length > 0) {
-        lines.push(`- Defined In [EXTRACTED]: ${defs.map((d) => `${d.file}:${d.startLine}`).join(', ')}`);
-        const defFile = primaryDef?.file || defs[0].file;
+      const displayDefs = hasScopedFile ? defsInRel : defs;
+      if (displayDefs.length > 0) {
+        lines.push(`- Defined In [EXTRACTED]: ${displayDefs.map((d) => `${d.file}:${d.startLine}`).join(', ')}`);
+        const defFile = primaryDef?.file || displayDefs[0].file;
         const defCluster = arch.fileToCluster?.get(defFile);
         if (defCluster) {
           lines.push(`- Cluster: **${defCluster.label}** (\`${defCluster.id}\`, hub: \`${defCluster.hubFile}\`)`);
@@ -543,6 +597,11 @@ export function queryKnowledgeGraphImpl(
         const docRes = queryDocRefsForFile(docRefGraph, defFile, { maxRefs: 5, includeChangelog: true });
         if (docRes.refs.length > 0) {
           lines.push(`- ${docRes.formattedHint}`);
+        }
+      } else if (hasScopedFile && rel) {
+        const defCluster = arch.fileToCluster?.get(rel);
+        if (defCluster) {
+          lines.push(`- Cluster: **${defCluster.label}** (\`${defCluster.id}\`, hub: \`${defCluster.hubFile}\`)`);
         }
       }
       if (ego?.formattedHint) {
@@ -586,8 +645,9 @@ export function getEgoGraphHintForResultsImpl(engine, rootDir, results = [], que
   const seen = new Set();
   const seedFiles = [];
   for (const r of (Array.isArray(results) ? results.slice(0, 3) : [])) {
-    if (r?.file) seedFiles.push(r.file);
-    const entry = ws.files.get(r?.file);
+    const canonRel = canonicalizeSeedRel(ws, r?.file) || (typeof engine._resolveCanonicalRel === 'function' ? engine._resolveCanonicalRel(ws, r?.file) : r?.file);
+    if (canonRel) seedFiles.push(canonRel);
+    const entry = ws.files.get(canonRel);
     if (!entry || !Array.isArray(entry.symbols)) continue;
     const sLine = Number(r.startLine) || 1;
     const eLine = Number(r.endLine) || sLine + 40;
@@ -614,11 +674,12 @@ export function getTwoHopContractStripImpl(engine, rootDir, matchedResults = [])
     return { ok: false, callers: [], callees: [], formattedHint: '' };
   }
   const primary = matchedResults[0];
-  const primaryEntry = ws.files.get(primary?.file);
+  const primaryRel = canonicalizeSeedRel(ws, primary?.file) || (typeof engine._resolveCanonicalRel === 'function' ? engine._resolveCanonicalRel(ws, primary?.file) : primary?.file);
+  const primaryEntry = ws.files.get(primaryRel);
   if (!primaryEntry) {
     return { ok: false, callers: [], callees: [], formattedHint: '' };
   }
-  const graph = ensureSymbolGraph(ws, { seedFiles: [primary?.file], maxFullFiles: 1500, localCap: 150 });
+  const graph = ensureSymbolGraph(ws, { seedFiles: [primaryRel], maxFullFiles: 1500, localCap: 150 });
 
   const sLine = Number(primary.startLine) || 1;
   const eLine = Number(primary.endLine) || sLine + 40;

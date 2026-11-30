@@ -76,7 +76,7 @@ export function skeletonizeFile(engine, rootDir, filePath, { query = '', symbol 
     };
   }
   if (res.ok && Number(res.savedChars) > 0) {
-    engine.sotaStats.sliceSavedChars += Number(res.savedChars);
+    if (engine?.sotaStats) engine.sotaStats.sliceSavedChars += Number(res.savedChars);
     try {
       recordCpuCompressionSaving({
         kind: 'knapsack',
@@ -118,7 +118,7 @@ export function skimCodeBlocksByQueryImpl(engine, codeText = '', query = '', { m
     if (loadCpuConfig().cpuSotaEngines !== false) {
       const res = skimAstBranchesWithBraceBalance(codeText, query, { maxLines });
       if (res?.skimmed && Number(res.savedChars) > 0) {
-        engine.sotaStats.sliceSavedChars += Number(res.savedChars);
+        if (engine?.sotaStats) engine.sotaStats.sliceSavedChars += Number(res.savedChars);
         try {
           recordCpuCompressionSaving({ kind: 'ast_skim', savedChars: res.savedChars, latencyMs: 1.0 });
         } catch {
@@ -293,9 +293,37 @@ export function findCrossLayerSeamsImpl(engine, rootDir, keyName = '') {
   const layerOrder = { config: 0, code: 1, ui: 2, other: 3 };
   matches.sort((a, b) => (layerOrder[a.layer] ?? 9) - (layerOrder[b.layer] ?? 9) || a.file.localeCompare(b.file) || a.line - b.line);
   const layersFound = Array.from(layerSet);
-  const formatted = matches.length > 0
+  const presentLayers = ['config', 'code', 'ui', 'other'].filter((l) => layerSet.has(l));
+  const displayMatches = [];
+  const usedDisplayKeys = new Set();
+  if (presentLayers.length > 0) {
+    const perLayerQuota = Math.max(2, Math.min(4, Math.floor(16 / presentLayers.length)));
+    for (const layer of presentLayers) {
+      let taken = 0;
+      for (const m of matches) {
+        if (m.layer !== layer) continue;
+        const k = `${m.file}:${m.line}`;
+        if (usedDisplayKeys.has(k)) continue;
+        usedDisplayKeys.add(k);
+        displayMatches.push(m);
+        taken++;
+        if (taken >= perLayerQuota || displayMatches.length >= 16) break;
+      }
+      if (displayMatches.length >= 16) break;
+    }
+  }
+  for (const m of matches) {
+    if (displayMatches.length >= 16) break;
+    const k = `${m.file}:${m.line}`;
+    if (usedDisplayKeys.has(k)) continue;
+    usedDisplayKeys.add(k);
+    displayMatches.push(m);
+  }
+  displayMatches.sort((a, b) => (layerOrder[a.layer] ?? 9) - (layerOrder[b.layer] ?? 9) || a.file.localeCompare(b.file) || a.line - b.line);
+
+  const formatted = displayMatches.length > 0
     ? `[Cross-Layer Seams "${needle}" (${layersFound.join('+')})]\n` +
-      matches.slice(0, 16).map((m) => `  ${m.file}:${m.line} [${m.layer}] ${m.preview}`).join('\n')
+      displayMatches.map((m) => `  ${m.file}:${m.line} [${m.layer}] ${m.preview}`).join('\n')
     : `No cross-layer seams found for "${needle}".`;
 
   return {
@@ -354,7 +382,7 @@ export function sliceFile(
     const baselineBytes = Math.min(entry.sizeBytes || 0, READ_FILE_PER_CALL_CAP_BYTES);
     const saved = Math.max(0, baselineBytes - Buffer.byteLength(String(returnedText || ''), 'utf8'));
     if (saved > 128) {
-      engine.sotaStats.sliceSavedChars += saved;
+      if (engine?.sotaStats) engine.sotaStats.sliceSavedChars += saved;
     }
   };
 
@@ -401,7 +429,7 @@ export function sliceFile(
       } catch {
         if (engine.errorStats) engine.errorStats.parse += 1;
       }
-      return sliceBufferLines(buf, entry.lineOffsets, 1, Math.min(entry.lineCount, 60));
+      return sliceBufferLines(buf, entry.lineOffsets, 1, Math.min(entry.lineCount, 60), { compactLines });
     };
 
     if (callGraph === true) {
@@ -415,7 +443,7 @@ export function sliceFile(
         const symStart = Math.max(1, Number(matchedSym.startLine) || 1);
         const rawSymEnd = Math.max(symStart, Number(matchedSym.endLine) || symStart);
         const symEnd = inferEffectiveSymbolEndLine(entry, entry.symbols, symStart, rawSymEnd, symStart + 55, 120);
-        const slicedSym = sliceBufferLines(buf, entry.lineOffsets, symStart, symEnd);
+        const slicedSym = sliceBufferLines(buf, entry.lineOffsets, symStart, symEnd, { compactLines });
         bodyFormatted = `// [RAM Symbol Slice ${symStart}-${symEnd}/${entry.lineCount}] ${entry.relPath}#${matchedSym.name}\n${slicedSym}`;
       } else {
         const text = buf.toString('utf8');

@@ -14,6 +14,15 @@ const MIN_TOTAL_CHARS = 256;
 const ALLOWED_OPS = new Set(['search', 'slice', 'graph', 'symbols']);
 
 function clampInt(val, min, max, fallback) {
+  if (
+    val === undefined ||
+    val === null ||
+    val === '' ||
+    typeof val === 'boolean' ||
+    (typeof val === 'string' && !val.trim())
+  ) {
+    return fallback;
+  }
   const n = Number(val);
   if (!Number.isFinite(n)) return fallback;
   return Math.max(min, Math.min(max, Math.trunc(n)));
@@ -47,6 +56,18 @@ function isGraphEndpointAllowed(wsRoot, rawVal = '') {
   const filePart = stripGraphSymbolFragment(rawVal);
   if (!filePart) return true;
   return isTargetAllowed(wsRoot, filePart);
+}
+
+function resolveIndexedFileInWs(ws, engine, rawRef = '') {
+  const filePart = stripGraphSymbolFragment(rawRef);
+  if (!filePart || !ws?.files) return '';
+  const cleaned = filePart.replace(/\\/g, '/').replace(/^\.\//, '');
+  if (ws.files.has(cleaned)) return cleaned;
+  if (typeof engine?._resolveCanonicalRel === 'function') {
+    const canon = engine._resolveCanonicalRel(ws, cleaned);
+    if (canon && ws.files.has(canon)) return canon;
+  }
+  return '';
 }
 
 function resolveFromStepFiles(stepOutputs, fromStepRaw, topN, wsRoot) {
@@ -136,8 +157,18 @@ export function executeRamBatchQuery(engine, wsRoot, args = {}, opts = {}) {
     DEFAULT_MAX_TOTAL_CHARS
   );
 
-  if (!engine.hasWarmWorkspace?.(wsRoot)) {
-    engine.ensureWarm(wsRoot, { startWatcher: opts.startWatcher ?? false });
+  const startWatcher = opts.startWatcher ?? false;
+  const ws = engine.hasWarmWorkspace?.(wsRoot)
+    ? engine.getOrCreateWorkspace(wsRoot)
+    : engine.ensureWarm(wsRoot, { startWatcher });
+  if (!ws) {
+    return {
+      ok: false,
+      isError: true,
+      text: `ram_batch_query error: workspace "${wsRoot}" not found or could not be warmed.`,
+      stepCount: 0,
+      truncated: false,
+    };
   }
 
   const stepOutputs = [];
@@ -166,7 +197,7 @@ export function executeRamBatchQuery(engine, wsRoot, args = {}, opts = {}) {
       }
       const maxResults = clampInt(step.maxResults, 1, 12, 5);
       const contextLines = clampInt(step.contextLines, 0, 6, 2);
-      const res = engine.search(wsRoot, q, { maxResults, contextLines });
+      const res = engine.search(wsRoot, q, { maxResults, contextLines, startWatcher });
       const files = [];
       const matchesByFile = new Map();
       const blocks = [];
@@ -243,11 +274,12 @@ export function executeRamBatchQuery(engine, wsRoot, args = {}, opts = {}) {
         sections.push(`## Step ${i} (graph)\nError: ${chained.error}`);
         continue;
       }
-      const mode = String(step.mode || (step.fromStep !== undefined ? 'explain' : 'summary')).trim().toLowerCase();
+      const hasFromStep = step.fromStep !== undefined && step.fromStep !== null && step.fromStep !== '';
+      const mode = String(step.mode || (hasFromStep ? 'explain' : 'summary')).trim().toLowerCase();
       const blocks = [];
       const outFiles = [];
 
-      if (step.fromStep !== undefined && !step.target) {
+      if (hasFromStep && !step.target) {
         const rawFrom = step.from ? String(step.from) : '';
         const rawTo = step.to ? String(step.to) : '';
         if (rawFrom && !isGraphEndpointAllowed(wsRoot, rawFrom)) {
@@ -269,9 +301,12 @@ export function executeRamBatchQuery(engine, wsRoot, args = {}, opts = {}) {
               direction: step.direction ? String(step.direction) : 'both',
               maxClusters: step.maxClusters,
               maxGodNodes: step.maxGodNodes,
-              startWatcher: opts.startWatcher ?? false,
+              startWatcher,
             });
-            outFiles.push(targetFile);
+            const indexedFile = resolveIndexedFileInWs(ws, engine, targetFile);
+            if (gRes?.ok && indexedFile && isTargetAllowed(wsRoot, indexedFile)) {
+              outFiles.push(indexedFile);
+            }
             blocks.push(redactSecretsInText(String(gRes?.formatted || '')));
           }
         }
@@ -295,9 +330,12 @@ export function executeRamBatchQuery(engine, wsRoot, args = {}, opts = {}) {
             direction: step.direction ? String(step.direction) : 'both',
             maxClusters: step.maxClusters,
             maxGodNodes: step.maxGodNodes,
-            startWatcher: opts.startWatcher ?? false,
+            startWatcher,
           });
-          if (rawTarget && isGraphEndpointAllowed(wsRoot, rawTarget)) outFiles.push(rawTarget);
+          const indexedTarget = resolveIndexedFileInWs(ws, engine, rawTarget);
+          if (gRes?.ok && indexedTarget && isTargetAllowed(wsRoot, indexedTarget)) {
+            outFiles.push(indexedTarget);
+          }
           blocks.push(redactSecretsInText(String(gRes?.formatted || '')));
         }
       }
@@ -317,7 +355,7 @@ export function executeRamBatchQuery(engine, wsRoot, args = {}, opts = {}) {
       }
       let targets = step.filePath ? [String(step.filePath)] : chained.files;
       if (targets.length === 0 && step.query) {
-        const sRes = engine.search(wsRoot, String(step.query), { maxResults: topN, contextLines: 0 });
+        const sRes = engine.search(wsRoot, String(step.query), { maxResults: topN, contextLines: 0, startWatcher });
         targets = (sRes?.results || []).map((r) => r.file).filter((f) => f && isTargetAllowed(wsRoot, f));
       }
       if (targets.length === 0) {

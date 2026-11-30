@@ -335,11 +335,11 @@ export function searchWorkspace(
   engine,
   rootDir,
   query = '',
-  { maxResults = 12, contextLines = 2, fastMode = false, _skipStats = false } = {}
+  { maxResults = 12, contextLines = 2, fastMode = false, _skipStats = false, startWatcher } = {}
 ) {
   if (!_skipStats) engine.stats.searches += 1;
   const t0 = performance.now();
-  const ws = engine.ensureWarm(rootDir);
+  const ws = engine.ensureWarm(rootDir, startWatcher !== undefined ? { startWatcher } : undefined);
   if (!ws || typeof query !== 'string' || !query.trim()) {
     return { ok: false, results: [], formatted: 'Empty query or invalid workspace.' };
   }
@@ -495,7 +495,7 @@ export function searchWorkspace(
     }
   }
 
-  const isDocsQuery = /\b(?:docs?|readme|tutorial|guide|changelog|markdown|перевод|документац)\b/i.test(query);
+  const isDocsQuery = /\b(?:docs?|readme|tutorial|guide|changelog|markdown)\b|(?<![а-яё])(?:перевод[а-яё]*|документац[а-яё]*)(?![а-яё])/i.test(query);
   const hasNonAsciiQuery = /[^\x00-\x7f]/.test(query);
   const useCsrConjBoost = rawQueryTokens.size >= 2 && csrConjSet && csrConjSet.size > 0;
   const ranked = Array.from(scoreMap.entries())
@@ -870,6 +870,13 @@ export async function searchWorkspaceSemantic(
  * Fast synchronous-in-RAM Hybrid RRF Gold Context builder combining BM25-IDF lexical hits
  * with already-computed warm Qwen3 vector hits.
  */
+function clampGoldInt(val, min, max, fallback) {
+  if (val === undefined || val === null || val === '' || typeof val === 'boolean') return fallback;
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(n)));
+}
+
 export function buildHybridGoldContextImpl(
   engine,
   rootDir,
@@ -878,9 +885,11 @@ export function buildHybridGoldContextImpl(
   { maxResults = 4, contextLines = 3 } = {}
 ) {
   const ws = engine.getOrCreateWorkspace(rootDir);
-  if (!ws || ws.files.size === 0 || !query || !query.trim()) {
+  if (!ws || ws.files.size === 0 || typeof query !== 'string' || !query.trim()) {
     return { ok: false, results: [], formatted: '', usedSemantic: false };
   }
+  maxResults = clampGoldInt(maxResults, 1, 50, 4);
+  contextLines = clampGoldInt(contextLines, 0, 20, 3);
 
   engine.stats.searches += 1;
   const semList = Array.isArray(warmSemanticHits) ? warmSemanticHits : [];
