@@ -118,6 +118,18 @@ function encodeStereoPcm16Wav(left, right, sampleRate = SAMPLE_RATE) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+export function sanitizeShowcaseTextForEdge(rawText = '') {
+  return String(rawText || '')
+    .replace(/<\|[^|>]+\|>/g, ' ')
+    .replace(/<\s*(?:breath|short\s+pause)\s*\/?>/gi, ', ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+,/g, ',')
+    .replace(/,\s*,+/g, ',')
+    .replace(/^[\s,]+/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 /**
  * Синтезирует все 24 сцены единым голосом с кэшем на диск.
  */
@@ -130,7 +142,10 @@ export async function synthesizeAllShowcaseVoices(cacheDir, rawOpts = {}) {
 
   const higgsCfg = resolveHiggsTtsConfig(options);
   const fetchImpl = options.fetchImpl || fetch;
-  const allowLocalHiggs = !options.fetchImpl || options.fetchImpl === fetch || options.enableLocalHiggs === true;
+  const allowLocalHiggs = higgsCfg.provider === 'higgs'
+    || !options.fetchImpl
+    || options.fetchImpl === fetch
+    || options.enableLocalHiggs === true;
   if (allowLocalHiggs) {
     const shouldTryHiggs = higgsCfg.provider === 'higgs'
       || (higgsCfg.provider === 'auto' && await isHiggsTtsServerAvailable({ ...options, fetchImpl }));
@@ -186,11 +201,11 @@ export async function synthesizeAllShowcaseVoices(cacheDir, rawOpts = {}) {
           } catch {}
         }
 
-        if (uncachedCalls > 0) await sleep(1100);
+        if (uncachedCalls > 0 && fetchImpl === fetch) await sleep(1100);
         uncachedCalls++;
 
         let synth = null;
-        const backoff = [8000, 18000, 32000];
+        const backoff = fetchImpl === fetch ? [8000, 18000, 32000] : [0, 0, 0];
         for (let attempt = 0; attempt <= backoff.length; attempt++) {
           try {
             synth = await synthesizeGemini38Segment({
@@ -200,6 +215,7 @@ export async function synthesizeAllShowcaseVoices(cacheDir, rawOpts = {}) {
               outWavPath: wavPath,
               apiKey,
               model: 'gemini-3.8-flash-tts',
+              fetchImpl,
             });
             break;
           } catch (err) {
@@ -212,18 +228,33 @@ export async function synthesizeAllShowcaseVoices(cacheDir, rawOpts = {}) {
               throw err;
             }
             console.warn(`      [TTS] Пауза перед повтором ${sc.id} (${msg})...`);
-            await sleep(backoff[attempt]);
+            if (backoff[attempt] > 0) await sleep(backoff[attempt]);
           }
         }
 
-        await sleep(650);
+        if (fetchImpl === fetch) await sleep(650);
         const wavBuf = fs.readFileSync(wavPath);
-        const bounds = detectPcmWavSpeechBoundsMs(wavBuf);
+        const rawBounds = detectPcmWavSpeechBoundsMs(wavBuf);
+        let durationSec = Number(synth.durationSec) || 0;
+        if (durationSec <= 0) {
+          try { durationSec = probeAudioDurationSec(wavPath, options); } catch {}
+        }
+        const bounds = rawBounds.durationMs > 0
+          ? rawBounds
+          : (durationSec > 0
+              ? {
+                  durationMs: Math.round(durationSec * 1000),
+                  speechStartMs: synth.speechStartMs ?? 0,
+                  speechEndMs: synth.speechEndMs > 0 ? synth.speechEndMs : Math.round(durationSec * 1000),
+                }
+              : rawBounds);
         const tr = await transcribeGeminiWordTimings({
           wavPath,
           fallbackText: sc.ttsText,
           speechBounds: bounds,
+          mimeType: synth.mimeType,
           apiKey,
+          fetchImpl,
         });
 
         const rec = {
@@ -231,7 +262,7 @@ export async function synthesizeAllShowcaseVoices(cacheDir, rawOpts = {}) {
           engine: synth.engine,
           voiceId,
           audioPath: wavPath,
-          durationSec: synth.durationSec || probeAudioDurationSec(wavPath),
+          durationSec,
           speechStartMs: bounds.speechStartMs,
           speechEndMs: bounds.speechEndMs,
           wordTimingSource: tr.source,
@@ -254,12 +285,18 @@ export async function synthesizeAllShowcaseVoices(cacheDir, rawOpts = {}) {
   const edgeRes = await synthesizeRussianVoiceover(
     scenes.map((s) => ({
       id: s.id,
-      ttsText: s.ttsText,
+      ttsText: sanitizeShowcaseTextForEdge(s.ttsText),
       rate: '+0%',
       pitch: '-2Hz',
     })),
     edgeDir,
-    { voice: 'ru-RU-DmitryNeural', refreshTts: forceRefresh }
+    {
+      voice: 'ru-RU-DmitryNeural',
+      refreshTts: forceRefresh,
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      ...(options.connectFn ? { connectFn: options.connectFn } : {}),
+      ...(options.execFileSyncImpl ? { execFileSyncImpl: options.execFileSyncImpl } : {}),
+    }
   );
   return { engine: 'edge-tts-v2', voiceId: 'ru-RU-DmitryNeural', segments: edgeRes };
 }
@@ -576,7 +613,7 @@ export function buildShowcaseSfxCues(timeline, manifest) {
  * Сводит голос (подкастный EQ + компрессор, atempo=1.000), 8-главный эволюционирующий
  * фоновый саундтрек с мягким сайдчейн-дакингом и 3D Haas SFX в 48 kHz стерео WAV.
  */
-export function buildShowcaseMasterAudio({ timeline, sfxCues, sfxCacheDir = '', tmpDir, outWavPath, voiceOnlyOutPath = '' }) {
+export function buildShowcaseMasterAudio({ timeline, sfxCues, sfxCacheDir = '', tmpDir, outWavPath, voiceOnlyOutPath = '', execFileSyncImpl = execFileSync, ffmpegTimeoutMs = 30000 }) {
   const totalSamples = Math.round(timeline.totalDurationSec * SAMPLE_RATE);
   const voiceTrack = new Float64Array(totalSamples);
   const voiceEqChain = [
@@ -599,12 +636,12 @@ export function buildShowcaseMasterAudio({ timeline, sfxCues, sfxCacheDir = '', 
       `afade=t=out:st=${fadeOutSt.toFixed(3)}:d=0.035`,
       ...voiceEqChain,
     ].join(',');
-    execFileSync('ffmpeg', [
+    execFileSyncImpl('ffmpeg', [
       '-y', '-i', sc.audioPath,
       '-af', filters,
       '-ac', '1', '-ar', String(SAMPLE_RATE), '-c:a', 'pcm_s16le',
       cleanWav,
-    ], { stdio: 'ignore', windowsHide: true });
+    ], { stdio: 'ignore', windowsHide: true, timeout: ffmpegTimeoutMs });
 
     const samples = decodeMonoWavSamples(fs.readFileSync(cleanWav));
     const startSample = Math.max(0, Math.round(sc.voiceStartSec * SAMPLE_RATE));

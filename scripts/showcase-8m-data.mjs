@@ -1077,12 +1077,16 @@ export function countSpokenWords(text = '') {
 }
 
 export function formatReadableSubtitleText(ttsText = '', displayReplacements = []) {
-  let out = String(ttsText || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  let out = String(ttsText || '')
+    .replace(/<\|[^|>]+\|>/g, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   const sorted = [...(displayReplacements || [])].sort((a, b) => String(b?.[0] || '').length - String(a?.[0] || '').length);
   for (const [fromStr, toStr] of sorted) {
     if (!fromStr) continue;
     const escaped = String(fromStr).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    out = out.replace(new RegExp(escaped, 'giu'), String(toStr));
+    out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, 'giu'), () => String(toStr));
   }
   return out;
 }

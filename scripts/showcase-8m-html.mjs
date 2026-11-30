@@ -40,7 +40,11 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
       durationSec: s.durationSec,
       cameraKeyframes: s.cameraKeyframes || [],
       cursorScript: s.cursorScript || [],
-      callouts: s.callouts || [],
+      callouts: (s.callouts || []).map((c) => (
+        c && typeof c === 'object'
+          ? { ...c, offset: { x: c.offset?.x ?? -200, y: c.offset?.y ?? 100 } }
+          : c
+      )),
       viewSwitches: s.viewSwitches || [],
       spotlights: s.spotlights || [],
     }))
@@ -1119,7 +1123,7 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
           videoEl.classList.remove('active');
           return false;
         }
-        const src = (isCapture ? '/' : '../') + 'showcase-8m-frames/' + clip.path;
+        const src = (isCapture ? '/' : '../../.cache/') + 'showcase-8m-frames/' + clip.path;
         if (videoEl.getAttribute('data-clip-src') !== src) {
           videoEl.setAttribute('data-clip-src', src);
           videoEl.src = src;
@@ -1181,7 +1185,7 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
 
       function setImgState(imgEl, stateKey) {
         if (!imgEl || !stateKey || !STATES[stateKey]) return;
-        const src = (isCapture ? '/' : '../') + 'showcase-8m-frames/' + STATES[stateKey];
+        const src = (isCapture ? '/' : '../../.cache/') + 'showcase-8m-frames/' + STATES[stateKey];
         if (imgEl.getAttribute('data-state-src') !== src) {
           imgEl.setAttribute('data-state-src', src);
           imgEl.src = src;

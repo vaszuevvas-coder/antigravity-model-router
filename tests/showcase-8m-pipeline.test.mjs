@@ -95,8 +95,26 @@ describe('Showcase 8m Video Pipeline', () => {
       0,
       'Must have zero 2D HUD projection warnings under 3D tilt'
     );
+    const s08Sub = formatReadableSubtitleText(SCENES_SPEC.find((s) => s.id === 's08').ttsText, SCENES_SPEC.find((s) => s.id === 's08').displayReplacements);
+    assert.ok(s08Sub.includes('быстрой модели Hydrogen') && !s08Sub.includes('быстSwarm'), `s08 subtitle corrupted: ${s08Sub}`);
+    const s18Sub = formatReadableSubtitleText(SCENES_SPEC.find((s) => s.id === 's18').ttsText, SCENES_SPEC.find((s) => s.id === 's18').displayReplacements);
+    assert.ok(s18Sub.includes('3-слойная') && !s18Sub.includes('3слойная'), `s18 subtitle corrupted: ${s18Sub}`);
     const s21Sub = formatReadableSubtitleText(SCENES_SPEC.find((s) => s.id === 's21').ttsText, SCENES_SPEC.find((s) => s.id === 's21').displayReplacements);
     assert.ok(s21Sub.includes('127.0.0.1'), `s21 subtitle should contain 127.0.0.1, got: ${s21Sub}`);
+    assert.ok(html.includes("'../../.cache/'") && html.includes("'showcase-8m-frames/'"), 'Interactive HTML player must point to ../../.cache/showcase-8m-frames/');
+    assert.ok(!html.includes("'../') + 'showcase-8m-frames/'"), 'Must not point interactive player to missing docs/showcase-8m-frames/');
+
+    // AUD-647: callout zero offsets preserved via ?? instead of ||
+    const htmlWithCallouts = buildShowcaseHtml({
+      timeline: {
+        ...timeline,
+        scenes: timeline.scenes.map((s, idx) => (idx === 0 ? { ...s, callouts: [{ offset: { x: 0, y: 0 }, label: 'Zero' }, { offset: {}, label: 'Default' }] } : s)),
+      },
+      subtitles: subs,
+      manifest: fakeManifest,
+    });
+    assert.match(htmlWithCallouts, /"offset":\{"x":0,"y":0\}/);
+    assert.match(htmlWithCallouts, /"offset":\{"x":-200,"y":100\}/);
     const scriptMatch = /<script>([\s\S]*?)<\/script>/.exec(html);
     assert.ok(scriptMatch, 'Generated HTML must include inline script');
     new Function(scriptMatch[1]);
