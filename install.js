@@ -433,7 +433,7 @@ export function maintainCacheDir(cacheDir) {
           if (!fs.existsSync(fp)) return;
           let parsed;
           try {
-            parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
+            parsed = JSON.parse(stripBom(fs.readFileSync(fp, 'utf8')));
           } catch (parseErr) {
             if (parseErr instanceof SyntaxError) {
               try {
@@ -448,6 +448,7 @@ export function maintainCacheDir(cacheDir) {
           const pinned = [];
           const regular = [];
           for (const [k, v] of Object.entries(rawMap)) {
+            if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
             if (!v || typeof v !== 'object') continue;
             if (keepFn && keepFn(k, v)) {
               pinned.push([k, v, getTs(v) || nowMs]);
@@ -459,7 +460,7 @@ export function maintainCacheDir(cacheDir) {
             }
           }
           regular.sort((a, b) => b[2] - a[2]);
-          const nextMap = {};
+          const nextMap = Object.create(null);
           for (const [k, v] of pinned) nextMap[k] = v;
           for (const [k, v] of regular.slice(0, Math.max(0, 64 - pinned.length))) nextMap[k] = v;
           const nextDoc = wrapKey ? { ...parsed, [wrapKey]: nextMap } : nextMap;
@@ -710,7 +711,7 @@ function computeMergedState(srcStatePath, destStatePath, fallbackExistingState =
 
   let hwAutoDefaults = {};
   if (!isAlreadyConfigured) {
-    const oll = { installed: Boolean(findOllamaBinary()), running: false, downloadedModels: [] };
+    const oll = { installed: Boolean(findOllamaBinary(false, existingState)), running: false, downloadedModels: [] };
     hwAutoDefaults = recommendHardwareSettings({
       system: sys,
       gpu,
@@ -730,8 +731,8 @@ function computeMergedState(srcStatePath, destStatePath, fallbackExistingState =
     clampSettingsToHardwareCeilings(
       {
         ...srcState,
-        ...hwAutoDefaults,
         ...existingState,
+        ...hwAutoDefaults,
         uiLanguage: resolvedUiLanguage,
         onboardingCompleted: Boolean(existingState.onboardingCompleted),
         hardwareProfiled: true,

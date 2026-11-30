@@ -4,6 +4,7 @@
     let _lastSentinelAlertCounts = { errs: 0, warns: 0, bugbot: 0 };
 
     function getSentinelWsEpoch() {
+      if (typeof getWsEpochSafe === 'function') return getWsEpochSafe();
       return typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
     }
 
@@ -97,7 +98,7 @@
     function captureUiFlipPositions() {
       if (uiPrefersReducedMotion() || typeof document === 'undefined') return null;
       const map = [];
-      const nodes = document.querySelectorAll('#fullGuardRailWrap, #fullWorkspaceShell .lg-card, #fullWorkspaceShell .expert-spoiler, #liteShellCards .lg-card');
+      const nodes = document.querySelectorAll('#fullGuardRailWrap, #fullWorkspaceShell .lg-card, #fullWorkspaceShell .expert-spoiler');
       for (let i = 0; i < nodes.length && map.length < 18; i++) {
         const node = nodes[i];
         if (!node || typeof node.getBoundingClientRect !== 'function') continue;
@@ -763,9 +764,15 @@
           method: 'POST',
           body: JSON.stringify({ action: 'run_now', force: true }),
         });
-        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) {
+          if (opSeq === _sentinelOpSeq) _sentinelActionBusy = false;
+          return;
+        }
         const data = await res.json();
-        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) {
+          if (opSeq === _sentinelOpSeq) _sentinelActionBusy = false;
+          return;
+        }
         if (!res || !res.ok || !data || data.ok === false) {
           throw new Error((data && data.error) ? data.error : L('Сбой запуска Дозора', 'Sentinel launch error'));
         }
@@ -775,7 +782,10 @@
         renderSentinelStatus(snap, currentState);
         flashStatus(L('Проверка Фонового Дозора завершена ✓', 'Background Sentinel check complete ✓'));
       } catch (err) {
-        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) {
+          if (opSeq === _sentinelOpSeq) _sentinelActionBusy = false;
+          return;
+        }
         console.error(err);
         _sentinelActionBusy = false;
         renderSentinelStatus(lastPayloadCache ? lastPayloadCache.sentinel : null, currentState);
@@ -794,9 +804,15 @@
           method: 'POST',
           body: JSON.stringify({ action: 'clear_findings' }),
         });
-        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) {
+          if (opSeq === _sentinelOpSeq) _sentinelActionBusy = false;
+          return;
+        }
         const data = await res.json();
-        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) {
+          if (opSeq === _sentinelOpSeq) _sentinelActionBusy = false;
+          return;
+        }
         if (!res || !res.ok || !data || data.ok === false) {
           throw new Error((data && data.error) ? data.error : L('Сбой сброса находок', 'Failed to clear findings'));
         }
@@ -806,7 +822,10 @@
         renderSentinelStatus(snap, currentState);
         flashStatus(L('Находки Фонового Дозора сброшены ✓', 'Sentinel findings cleared ✓'));
       } catch (err) {
-        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) {
+          if (opSeq === _sentinelOpSeq) _sentinelActionBusy = false;
+          return;
+        }
         console.error(err);
         _sentinelActionBusy = false;
         renderSentinelStatus(lastPayloadCache ? lastPayloadCache.sentinel : null, currentState);
@@ -929,7 +948,6 @@
           ecoDot.style.display = 'none';
         }
         const comboTextEl = document.getElementById('comboFailoverText');
-        const comboInlineEl = document.getElementById('u3ComboSummaryInline');
         const comboResetBtn = document.getElementById('btnResetComboCooldowns');
         const combo = quotaPacer.combo && typeof quotaPacer.combo === 'object' ? quotaPacer.combo : null;
         if (comboTextEl && combo) {
@@ -943,7 +961,6 @@
             (pausedCnt > 0 ? (L(' · на паузе: ', ' · on cooldown: ') + pausedCnt) : '');
           comboTextEl.textContent = comboLine;
           comboTextEl.style.color = combo.allExhausted ? 'var(--status-warn)' : 'var(--text-sub)';
-          if (comboInlineEl) comboInlineEl.textContent = comboLine;
           if (comboResetBtn) {
             comboResetBtn.style.display = pausedCnt > 0 ? 'inline-flex' : 'none';
           }
@@ -3844,14 +3861,18 @@
       if (overlay) animateModalOverlayState(overlay, false, { cardSelector: '.tunnel-modal-card' });
     }
 
+    let _debugModeOpSeq = 0;
+
     async function setDebugLogMode(mode) {
       const cleanMode = String(mode || '').trim().toLowerCase();
       if (!cleanMode) return;
+      const modeSeq = ++_debugModeOpSeq;
       try {
         const res = await panelFetch('/api/debug/mode', {
           method: 'POST',
           body: JSON.stringify({ mode: cleanMode }),
         });
+        if (modeSeq !== _debugModeOpSeq) return;
         if (!res || !res.ok) {
           _debugLastError = formatPanelApiHttpError(res, 'Не удалось переключить режим', 'Failed to switch debug mode');
           setDebugActionFeedback(_debugLastError);
@@ -3859,6 +3880,7 @@
           return;
         }
         const data = await res.json().catch(function () { return null; });
+        if (modeSeq !== _debugModeOpSeq) return;
         if (data && data.ok) {
           _debugLastError = '';
           if (currentState && typeof currentState === 'object') {
@@ -3877,6 +3899,7 @@
           renderDebugLogModal();
         }
       } catch (err) {
+        if (modeSeq !== _debugModeOpSeq) return;
         _debugLastError = (err && err.message) || L('Ошибка переключения режима', 'Mode switch error');
         setDebugActionFeedback(_debugLastError);
         renderDebugLogModal();

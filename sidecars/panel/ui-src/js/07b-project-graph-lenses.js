@@ -9,14 +9,22 @@
       return '#9ca3af';
     }
 
-    function pgGetNodeEstTokens(nodeId) {
+    function pgGetNodeEstTokens(nodeId, rawNodeMap) {
       if (!nodeId) return 0;
-      const rawNodes = Array.isArray(pgState.rawGraphData?.nodes) ? pgState.rawGraphData.nodes : [];
-      for (let i = 0; i < rawNodes.length; i++) {
-        const rn = rawNodes[i];
-        if (rn.id === nodeId) {
+      if (rawNodeMap && typeof rawNodeMap.get === 'function') {
+        const rn = rawNodeMap.get(nodeId);
+        if (rn) {
           if (Number(rn.estTokens) > 0) return Number(rn.estTokens);
           return Math.max(10, Math.round(Number(rn.lines || 20) * 11));
+        }
+      } else {
+        const rawNodes = Array.isArray(pgState.rawGraphData?.nodes) ? pgState.rawGraphData.nodes : [];
+        for (let i = 0; i < rawNodes.length; i++) {
+          const rn = rawNodes[i];
+          if (rn.id === nodeId) {
+            if (Number(rn.estTokens) > 0) return Number(rn.estTokens);
+            return Math.max(10, Math.round(Number(rn.lines || 20) * 11));
+          }
         }
       }
       const n = pgState.nodeById.get(nodeId);
@@ -206,7 +214,7 @@
       const affectedTestsSet = new Set();
       let estTokens = 0;
       fileWaveMap.forEach(function (_hop, fid) {
-        estTokens += pgGetNodeEstTokens(fid);
+        estTokens += pgGetNodeEstTokens(fid, rawNodeMap);
         const nodeObj = rawNodeMap.get(fid);
         if (nodeObj && nodeObj.isTest) {
           affectedTestsSet.add(fid);
@@ -254,6 +262,11 @@
     function pgComputeHotspotScores() {
       const scoreMap = new Map();
       const rankList = [];
+      if (pgState.churnLoading && !pgState.churnLoaded) {
+        pgState.hotspotScoreMap = scoreMap;
+        pgState.hotspotRankList = rankList;
+        return { scoreMap, rankList };
+      }
       const rawNodes = Array.isArray(pgState.rawGraphData?.nodes) ? pgState.rawGraphData.nodes : [];
       const churnMap = pgState.churnByFile && typeof pgState.churnByFile === 'object' ? pgState.churnByFile : {};
       if (rawNodes.length === 0) {
@@ -327,6 +340,7 @@
       const seq = (pgState.churnSeq || 0) + 1;
       pgState.churnSeq = seq;
       pgState.churnLoading = true;
+      pgState.churnError = '';
       const reqDays = pgState.churnDays || 90;
       let rendered = false;
       try {
@@ -335,10 +349,11 @@
         if (forceRefresh) params.set('refresh', '1');
         if (typeof pgAppendWorkspaceParam === 'function') pgAppendWorkspaceParam(params);
         const res = await panelFetch('/api/project-graph/git-churn?' + params.toString());
-        const data = res && res.ok ? await res.json().catch(function () { return null; }) : null;
+        const data = res ? await res.json().catch(function () { return null; }) : null;
         if (seq !== pgState.churnSeq) return;
-        if (data && data.ok) {
+        if (res && res.ok && data && data.ok) {
           pgState.churnAvailable = Boolean(data.available);
+          pgState.churnError = '';
           pgState.churnMax = Number(data.maxChurn || 0);
           pgState.churnByFile = data.churnByFile && typeof data.churnByFile === 'object' ? data.churnByFile : {};
           pgState.churnLoaded = true;
@@ -350,9 +365,21 @@
           pgStartLoop();
         } else {
           pgState.churnAvailable = false;
+          pgState.churnByFile = {};
+          pgState.churnMax = 0;
+          pgState.hotspotScoreMap = new Map();
+          pgState.hotspotRankList = [];
+          pgState.churnError = (data && data.error) || (res && !res.ok ? ('HTTP ' + res.status) : L('Не удалось загрузить историю Git', 'Failed to load Git churn'));
         }
-      } catch {
-        if (seq === pgState.churnSeq) pgState.churnAvailable = false;
+      } catch (err) {
+        if (seq === pgState.churnSeq) {
+          pgState.churnAvailable = false;
+          pgState.churnByFile = {};
+          pgState.churnMax = 0;
+          pgState.hotspotScoreMap = new Map();
+          pgState.hotspotRankList = [];
+          pgState.churnError = (err && err.message) || L('Ошибка загрузки истории Git', 'Git churn request failed');
+        }
       } finally {
         if (seq === pgState.churnSeq) {
           pgState.churnLoading = false;
@@ -366,6 +393,9 @@
       if (pgState.churnDays === next && pgState.churnLoaded) return;
       pgState.churnDays = next;
       pgState.churnLoaded = false;
+      pgState.churnByFile = {};
+      pgState.churnMax = 0;
+      pgState.churnError = '';
       pgState.hotspotScoreMap = new Map();
       pgState.hotspotRankList = [];
       const loadPromise = pgLoadGitChurn(true);
@@ -713,9 +743,17 @@
         if (typeof pgAppendWorkspaceParam === 'function') pgAppendWorkspaceParam(params);
         const res = await panelFetch('/api/project-graph/path?' + params.toString());
         if (seq !== pgState.pathSeq) return;
-        const data = await res.json();
+        const data = res ? await res.json().catch(function () { return null; }) : null;
         if (seq !== pgState.pathSeq) return;
-        pgState.pathResult = data || { ok: false, found: false };
+        if (!res || !res.ok || !data || data.ok === false) {
+          pgState.pathResult = {
+            ok: false,
+            found: false,
+            error: (data && data.error) || (res && !res.ok ? ('HTTP ' + res.status) : 'Path query error'),
+          };
+        } else {
+          pgState.pathResult = data;
+        }
       } catch (err) {
         if (seq !== pgState.pathSeq) return;
         pgState.pathResult = { ok: false, found: false, error: err && err.message ? err.message : 'Path query error' };
@@ -1085,7 +1123,9 @@
 
         if (pgState.churnLoading) {
           html += '<div class="pg-lens-sub">' + L('Считаем историю правок Git…', 'Analyzing Git commit churn…') + '</div>';
-        } else if (!pgState.churnAvailable && pgState.churnLoaded) {
+        } else if (pgState.churnError) {
+          html += '<div class="pg-lens-sub">' + L('Ошибка загрузки истории Git: ', 'Failed to load Git history: ') + escapeHtml(pgState.churnError) + '</div>';
+        } else if (!pgState.churnAvailable && !pgState.churnLoading) {
           html += '<div class="pg-lens-sub">' + L('История Git недоступна для этой папки.', 'Git history unavailable in this folder.') + '</div>';
         } else if (list.length === 0) {
           html += '<div class="pg-lens-sub">' + L('За выбранный период нет коммитов по файлам карты.', 'No file commits found in selected window.') + '</div>';
@@ -1126,7 +1166,9 @@
         if (pgState.pathLoading) {
           html += '<div class="pg-lens-sub">' + L('Ищем кратчайший путь в графе RAM…', 'Searching shortest path in RAM graph…') + '</div>';
         } else if (pgState.pathFrom && pgState.pathTo && res) {
-          if (res.found && Array.isArray(res.path) && res.path.length > 0) {
+          if (res.ok === false || res.error) {
+            html += '<div class="pg-lens-sub">' + L('Ошибка поиска пути: ', 'Path query failed: ') + escapeHtml(res.error || L('запрос не выполнен', 'request failed')) + '</div>';
+          } else if (res.found && Array.isArray(res.path) && res.path.length > 0) {
             html += '<div class="pg-lens-sub">' + L('Найдено за ', 'Found in ') + '<strong>' + Number(res.hops || Math.max(0, res.path.length - 1)) + '</strong> ' + L('шаг(а/ов)', 'hop(s)') + '</div>';
             for (let i = 0; i < res.path.length; i++) {
               const step = res.path[i];

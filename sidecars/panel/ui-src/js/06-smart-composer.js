@@ -919,16 +919,16 @@
         if (inputEl) inputEl.focus();
         return;
       }
-      if (rawText.length > 32000) {
-        flashComposerStatus(L('Слишком длинный текст запроса (макс. 32 000 символов)', 'Prompt message is too long (max 32,000 chars)'), 'warn', 4200);
-        if (inputEl) inputEl.focus();
-        return;
-      }
       const text = (_composerGrillArmed && !/^\[Grill-Me/i.test(rawText))
         ? ((isRu()
             ? '[Grill-Me: проведи детальный опрос по развилкам перед кодом] '
             : '[Grill-Me: run a detailed decision-tree interview before coding] ') + rawText)
         : rawText;
+      if (text.length > 32000) {
+        flashComposerStatus(L('Слишком длинный текст запроса (макс. 32 000 символов)', 'Prompt message is too long (max 32,000 chars)'), 'warn', 4200);
+        if (inputEl) inputEl.focus();
+        return;
+      }
       if (_composerGrillArmed) {
         _composerGrillArmed = false;
         syncComposerGrillToggleUi();
@@ -949,14 +949,22 @@
       enqueueSmartComposerMessage(text);
     }
 
+    let _smartContextSeq = 0;
+
     async function loadSmartComposerContext() {
+      const reqSeq = ++_smartContextSeq;
+      const wsEpoch = typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
       try {
         const res = await panelFetch('/api/autocomplete', {
           method: 'POST',
           body: JSON.stringify({ mode: 'context' }),
         });
+        if (reqSeq !== _smartContextSeq) return;
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         if (!res || !res.ok) return;
         const data = await res.json();
+        if (reqSeq !== _smartContextSeq) return;
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         if (data && data.ok && Array.isArray(data.chips)) {
           renderSmartComposerChips(data.chips);
         }
@@ -1369,21 +1377,27 @@
       }
     }
 
+    let _composerVoiceSeq = 0;
+
     function toggleComposerVoice() {
       const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
       if (!Rec) {
         flashComposerStatus(L('Голосовой ввод Web Speech не поддерживается в текущем окне WebView', 'Web Speech voice input is not supported in this WebView'), 'warn', 4200);
         return;
       }
+      const btn = document.getElementById('btnVoiceComposer');
       if (_composerVoiceRec) {
-        try { _composerVoiceRec.stop(); } catch {}
+        const prevRec = _composerVoiceRec;
         _composerVoiceRec = null;
+        _composerVoiceSeq += 1;
+        if (btn) btn.classList.remove('active');
+        try { prevRec.stop(); } catch {}
         flashComposerStatus(L('Запись остановлена', 'Recording stopped'), 'info', 2000);
         return;
       }
-      const btn = document.getElementById('btnVoiceComposer');
       try {
         const rec = new Rec();
+        const voiceSeq = ++_composerVoiceSeq;
         _composerVoiceRec = rec;
         rec.lang = isRu() ? 'ru-RU' : 'en-US';
         rec.interimResults = false;
@@ -1393,25 +1407,40 @@
         rec.onresult = async function (ev) {
           const rawTranscript = (ev.results && ev.results[0] && ev.results[0][0] && ev.results[0][0].transcript) || '';
           if (!rawTranscript) return;
+          const inputEl = document.getElementById('smartComposerInput');
+          const draftBefore = inputEl ? inputEl.value : '';
+          const reqSeqBefore = typeof _smartReqSeq === 'number' ? _smartReqSeq : 0;
+          const isStaleDraft = function () {
+            if (voiceSeq !== _composerVoiceSeq) return true;
+            if (typeof _smartReqSeq === 'number' && _smartReqSeq !== reqSeqBefore) return true;
+            if (inputEl && inputEl.value !== draftBefore) return true;
+            return false;
+          };
           try {
             const res = await panelFetch('/api/composer/voice-structure', {
               method: 'POST',
               body: JSON.stringify({ rawTranscript }),
             });
+            if (isStaleDraft()) return;
             const data = res ? await res.json() : null;
+            if (isStaleDraft()) return;
             const cleanText = (data && data.ok && data.structuredPrompt) ? data.structuredPrompt : rawTranscript;
             applyComposerChip(cleanText);
             flashComposerStatus(L('✓ Голос структурирован в промпт', '✓ Voice structured into prompt'), 'ok', 3500);
           } catch {
+            if (isStaleDraft()) return;
             applyComposerChip(rawTranscript);
           }
         };
         rec.onerror = function () {
+          if (_composerVoiceRec !== rec) return;
           flashComposerStatus(L('Не удалось распознать речь', 'Could not recognize speech'), 'warn', 3200);
         };
         rec.onend = function () {
-          _composerVoiceRec = null;
-          if (btn) btn.classList.remove('active');
+          if (_composerVoiceRec === rec) {
+            _composerVoiceRec = null;
+            if (btn) btn.classList.remove('active');
+          }
         };
         rec.start();
       } catch {

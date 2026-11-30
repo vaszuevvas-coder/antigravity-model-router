@@ -1674,7 +1674,15 @@
       if (!isCapture) {
         let playing = false;
         let lastTs = 0;
+        let rafId = 0;
+        function stopRaf() {
+          if (rafId) {
+            window.cancelAnimationFrame(rafId);
+            rafId = 0;
+          }
+        }
         function tick(ts) {
+          rafId = 0;
           if (!playing) return;
           if (!lastTs) lastTs = ts;
           const dt = Math.min(0.1, (ts - lastTs) / 1000);
@@ -1683,17 +1691,22 @@
           if (next >= DURATION) {
             applyTime(DURATION);
             playing = false;
+            stopRaf();
             document.getElementById('btnPlayPause').textContent = '↻ Сначала';
             return;
           }
           applyTime(next);
-          window.requestAnimationFrame(tick);
+          rafId = window.requestAnimationFrame(tick);
         }
         document.getElementById('btnPlayPause').addEventListener('click', () => {
           if (currentTime >= DURATION - 0.1) currentTime = 0;
           playing = !playing;
+          stopRaf();
           document.getElementById('btnPlayPause').textContent = playing ? '⏸ Пауза' : '▶ Смотреть';
-          if (playing) { lastTs = 0; window.requestAnimationFrame(tick); }
+          if (playing) {
+            lastTs = 0;
+            rafId = window.requestAnimationFrame(tick);
+          }
         });
         document.getElementById('timeScrub').addEventListener('input', (e) => {
           applyTime(Number(e.target.value));

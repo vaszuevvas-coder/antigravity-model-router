@@ -589,9 +589,9 @@
       if (step.accordionId && typeof setInlineSectionOpen === 'function') {
         setInlineSectionOpen(step.accordionId, true, true);
       }
-      if (step.selector) {
-        const el = document.querySelector(step.selector) || (step.fallbackSelector ? document.querySelector(step.fallbackSelector) : null);
-        if (el) mtScrollTargetIntoView(el, dockTop);
+      if (step.selector || step.fallbackSelector) {
+        const resolved = mtResolveStepTarget(step);
+        if (resolved && resolved.el) mtScrollTargetIntoView(resolved.el, dockTop);
       }
     }
 
@@ -757,6 +757,7 @@
           if (n) n.textContent = mtText('Полный курс с нуля (22 шага)', 'Full beginner course (22 steps)');
           if (d) d.textContent = mtText('Подробный разбор всех вкладок и понятий простыми словами', 'Every tab and feature explained in plain words');
         }
+        mtPositionOverlay();
         mtScheduleReposition();
         return;
       }
@@ -917,10 +918,14 @@
       const wasOpen = _mascotTourState.open;
       if (!wasOpen) {
         _mascotTourState.prevFocusEl = (typeof document.activeElement === 'object' && document.activeElement) ? document.activeElement : null;
+        _mascotTourState.prevTab = (document.body && document.body.getAttribute('data-full-tab')) || 'cockpit';
+        _mascotTourState.prevBugsSubTab = (document.body && document.body.getAttribute('data-bugs-subtab')) || 'snaps';
+        _mascotTourState.prevMemorySubTab = (document.body && document.body.getAttribute('data-memory-subtab')) || 'recipes';
+        const scrollBody = typeof document.querySelector === 'function'
+          ? document.querySelector('.full-workspace-shell > .window-body')
+          : null;
+        _mascotTourState.prevScrollTop = scrollBody ? Number(scrollBody.scrollTop || 0) : null;
       }
-      _mascotTourState.prevTab = (document.body && document.body.getAttribute('data-full-tab')) || 'cockpit';
-      _mascotTourState.prevBugsSubTab = (document.body && document.body.getAttribute('data-bugs-subtab')) || 'snaps';
-      _mascotTourState.prevMemorySubTab = (document.body && document.body.getAttribute('data-memory-subtab')) || 'recipes';
       _mascotTourState.open = true;
       _mascotTourState.prevBotLeft = null;
 
@@ -954,6 +959,7 @@
         return;
       }
       mtRenderUi();
+      mtFocusIntoTourOverlay(typeof document !== 'undefined' ? document.getElementById('tunnelTourOverlay') : null);
     }
 
     function nextMascotTourStep() {
@@ -972,6 +978,7 @@
       if (_mascotTourState.stepIdx <= 0) {
         _mascotTourState.mode = 'picker';
         mtRenderUi();
+        mtFocusIntoTourOverlay(typeof document !== 'undefined' ? document.getElementById('tunnelTourOverlay') : null);
         return;
       }
       _mascotTourState.stepIdx -= 1;
@@ -1035,6 +1042,13 @@
           : {};
         setInlineSectionOpen('expertRamGpuFieldset', savedMap.expertRamGpuFieldset === true, true);
       }
+      const scrollBody = typeof document.querySelector === 'function'
+        ? document.querySelector('.full-workspace-shell > .window-body')
+        : null;
+      if (scrollBody && typeof _mascotTourState.prevScrollTop === 'number') {
+        scrollBody.scrollTop = _mascotTourState.prevScrollTop;
+      }
+      _mascotTourState.prevScrollTop = null;
       const prevFocus = _mascotTourState.prevFocusEl;
       _mascotTourState.prevFocusEl = null;
       if (prevFocus && typeof prevFocus.focus === 'function' && (prevFocus.isConnected !== false)) {
@@ -1048,38 +1062,44 @@
       }
     }
 
-    function maybeAutoStartMascotTour(stateObj) {
-      try {
-        if (_mascotTourState.autoStartChecked) return;
-        const st = (stateObj && typeof stateObj === 'object')
-          ? stateObj
-          : (typeof currentState === 'object' && currentState ? currentState : null);
-        if (!st || typeof st.onboardingCompleted !== 'boolean') return;
-        _mascotTourState.autoStartChecked = true;
-        if (st.onboardingCompleted === true) return;
-        if (typeof window === 'undefined' || typeof document === 'undefined') return;
-        if (typeof navigator !== 'undefined' && navigator.webdriver) return;
-        if (typeof window.requestAnimationFrame !== 'function') return;
-        if (_mascotTourState.open) return;
+    function mtHasBlockingModalOpen() {
+      if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return false;
+      const ch = document.getElementById('changelogModalOverlay');
+      const dbg = document.getElementById('debugLogModalOverlay');
+      const pg = document.getElementById('projectGraphModal');
+      return Boolean(
+        (ch && ch.style && ch.style.display === 'flex') ||
+        (dbg && dbg.style && dbg.style.display === 'flex') ||
+        (pg && pg.classList && pg.classList.contains('is-open'))
+      );
+    }
 
-        const ch = document.getElementById('changelogModalOverlay');
-        const dbg = document.getElementById('debugLogModalOverlay');
-        const pg = document.getElementById('projectGraphModal');
-        if ((ch && ch.style.display === 'flex') || (dbg && dbg.style.display === 'flex') || (pg && pg.classList.contains('is-open'))) {
-          return;
-        }
-        if (_mascotTourState.autoStartTimer && typeof clearTimeout === 'function') {
-          clearTimeout(_mascotTourState.autoStartTimer);
-        }
-        if (typeof setTimeout === 'function') {
-          _mascotTourState.autoStartTimer = setTimeout(function () {
-            _mascotTourState.autoStartTimer = 0;
-            if (_mascotTourState.open) return;
-            if (typeof currentState === 'object' && currentState && currentState.onboardingCompleted === true) return;
-            openMascotTour();
-          }, 320);
-        } else {
+    function maybeAutoStartMascotTour(stateObj) {
+      if (_mascotTourState.autoStartChecked) return;
+      const st = (stateObj && typeof stateObj === 'object')
+        ? stateObj
+        : (typeof currentState === 'object' && currentState ? currentState : null);
+      if (!st || typeof st.onboardingCompleted !== 'boolean') return;
+      _mascotTourState.autoStartChecked = true;
+      if (st.onboardingCompleted === true) return;
+      if (typeof window === 'undefined' || typeof document === 'undefined') return;
+      if (typeof navigator !== 'undefined' && navigator.webdriver) return;
+      if (typeof window.requestAnimationFrame !== 'function') return;
+      if (_mascotTourState.open) return;
+      if (mtHasBlockingModalOpen()) return;
+
+      if (_mascotTourState.autoStartTimer && typeof clearTimeout === 'function') {
+        clearTimeout(_mascotTourState.autoStartTimer);
+      }
+      if (typeof setTimeout === 'function') {
+        _mascotTourState.autoStartTimer = setTimeout(function () {
+          _mascotTourState.autoStartTimer = 0;
+          if (_mascotTourState.open) return;
+          if (typeof currentState === 'object' && currentState && currentState.onboardingCompleted === true) return;
+          if (mtHasBlockingModalOpen()) return;
           openMascotTour();
-        }
-      } catch {}
+        }, 320);
+      } else {
+        openMascotTour();
+      }
     }

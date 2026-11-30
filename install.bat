@@ -105,7 +105,7 @@ goto :EOF
 :FIND_NODE
 set "NODE_EXE="
 for /f "delims=" %%P in ('where node.exe 2^>nul') do (
-  if not defined NODE_EXE if exist "%%~P" set "NODE_EXE=%%~P"
+  if not defined NODE_EXE call :CHECK_NODE_CANDIDATE "%%~P"
 )
 if defined NODE_EXE goto :EOF
 if defined ProgramFiles call :CHECK_NODE_DIR "%ProgramFiles%\nodejs"
@@ -120,6 +120,17 @@ goto :EOF
 :CHECK_NODE_DIR
 if defined NODE_EXE goto :EOF
 if "%~1"=="" goto :EOF
-if not exist "%~1\node.exe" goto :EOF
-set "NODE_EXE=%~1\node.exe"
+call :CHECK_NODE_CANDIDATE "%~1\node.exe"
+goto :EOF
+
+:CHECK_NODE_CANDIDATE
+if defined NODE_EXE goto :EOF
+if "%~1"=="" goto :EOF
+if not exist "%~1" goto :EOF
+set "_NODE_MAJOR="
+for /f "usebackq tokens=1 delims=v." %%V in (`""%~1" -v" 2^>nul`) do set "_NODE_MAJOR=%%V"
+if not defined _NODE_MAJOR goto :EOF
+for /f "delims=0123456789" %%X in ("%_NODE_MAJOR%") do goto :EOF
+if %_NODE_MAJOR% GEQ 22 set "NODE_EXE=%~1"
+set "_NODE_MAJOR="
 goto :EOF

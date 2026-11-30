@@ -2111,12 +2111,17 @@
           method: 'POST',
           body: JSON.stringify({ action: 'pull_cancel' }),
         });
-        const data = await res.json();
-        if (data && data.ok) {
+        const data = res ? await res.json().catch(function () { return null; }) : null;
+        if (res && res.ok && data && data.ok) {
           renderGpuCascadePullStatus(data.pullStatus);
           flashStatus(L('Загрузка каскада отменена', 'Cascade download cancelled'));
+        } else {
+          const errMsg = (data && data.error) || (res && !res.ok ? ('HTTP ' + res.status) : L('сбой отмены', 'cancel failed'));
+          flashStatus(L('Не удалось отменить загрузку: ', 'Failed to cancel download: ') + errMsg);
         }
-      } catch {}
+      } catch (err) {
+        flashStatus(L('Ошибка отмены загрузки: ', 'Error cancelling download: ') + ((err && err.message) || L('нет связи с сервером', 'server unreachable')));
+      }
     }
 
     let _gpuInstallActiveUi = false;
@@ -2344,7 +2349,7 @@
       const loadedMap = new Map();
       const loadedList = Array.isArray(ollResolved && ollResolved.loadedModels) ? ollResolved.loadedModels : [];
       loadedList.forEach(function (m) {
-        if (m && m.name) loadedMap.set(String(m.name), Number(m.vramMb) || 0);
+        if (m && m.name) loadedMap.set(normPanelOllamaTag(m.name), Number(m.vramMb) || 0);
       });
 
       const curChat = String((s && s.gpuChatModel) || (cfg && cfg.gpuChatModel) || 'gemma4:12b').trim();
@@ -2364,7 +2369,7 @@
           const name = String(m.name || '').trim();
           if (!name || seen.has(name)) return;
           seen.add(name);
-          const vramMb = loadedMap.get(name) || 0;
+          const vramMb = loadedMap.get(normPanelOllamaTag(name)) || 0;
           const sizeText = Number(m.sizeGb) > 0 ? (Number(m.sizeGb).toFixed(1) + L(' ГБ', ' GB')) : '';
           const vramText = vramMb > 0 ? ('VRAM ' + (vramMb / 1024).toFixed(1) + L(' ГБ', ' GB')) : '';
           const parts = [];
@@ -2380,7 +2385,7 @@
           opts.push({ value: name, label: label, sizeText: sizeText, vramText: vramText, missingText: '' });
         });
         if (currentVal && !seen.has(currentVal)) {
-          const vramMb = loadedMap.get(currentVal) || 0;
+          const vramMb = loadedMap.get(normPanelOllamaTag(currentVal)) || 0;
           const vramText = vramMb > 0 ? ('VRAM ' + (vramMb / 1024).toFixed(1) + L(' ГБ', ' GB')) : '';
           const missingText = vramMb <= 0 && oll && oll.running ? L('не скачана', 'not downloaded') : '';
           const estMb = checkBudget && chatBudgetMb > 0 ? estimateClientModelVramMb(currentVal, downloaded, loadedMap) : 0;

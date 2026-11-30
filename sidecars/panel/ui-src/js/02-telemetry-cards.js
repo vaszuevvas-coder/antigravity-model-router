@@ -1589,7 +1589,7 @@
 
       applyAgentModeBoxes(isAdvisor);
 
-      document.querySelectorAll('#confirmThresholdGroup button, #liteConfirmThresholdGroup button').forEach((btn) => {
+      document.querySelectorAll('#confirmThresholdGroup button').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.val === confirmThr);
       });
 
@@ -1605,7 +1605,7 @@
       });
 
       const activeSwarmMode = s.swarmMode || 'auto_xl';
-      document.querySelectorAll('#swarmModeGroup button, #liteSwarmModeGroup button').forEach((btn) => {
+      document.querySelectorAll('#swarmModeGroup button').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.val === activeSwarmMode);
       });
 
@@ -1653,7 +1653,7 @@
       if (swQuotaEl) swQuotaEl.checked = s.swarmQuotaFailover !== false;
 
       const designGateOn = s.uiDesignPreviewGate !== false;
-      document.querySelectorAll('#uiDesignGateGroup button, #liteUiDesignGateGroup button').forEach((btn) => {
+      document.querySelectorAll('#uiDesignGateGroup button').forEach((btn) => {
         btn.classList.toggle('active', (btn.dataset.val === 'on') === designGateOn);
       });
 
@@ -2498,6 +2498,7 @@
       if (_updateFlushInFlight) return;
       _updateFlushInFlight = true;
       invalidateInFlightTelemetryPoll();
+      let priorBatchFailedErr = '';
       try {
         while (_pendingUpdatePatch) {
           const patchToSend = _pendingUpdatePatch;
@@ -2545,7 +2546,9 @@
               : baseCache;
             if (!_pendingUpdatePatch) {
               renderPayload(payloadForRender);
-              if (!(sentKeys.length === 1 && sentKeys[0] === 'panelFullTab')) {
+              if (priorBatchFailedErr) {
+                flashStatus(L('Часть изменений не сохранилась: ', 'Earlier change failed to save: ') + priorBatchFailedErr);
+              } else if (!(sentKeys.length === 1 && sentKeys[0] === 'panelFullTab')) {
                 flashStatus(L('Сохранено в router-state.json ✓', 'Saved to router-state.json ✓'));
               }
             } else if (updated.state) {
@@ -2554,9 +2557,13 @@
             ok = true;
           } catch (err) {
             console.error(err);
+            const errMsg = (err && err.message) ? err.message : L('сбой', 'failed');
             if (!_pendingUpdatePatch) {
               renderPayload(Object.assign({}, lastPayloadCache || {}, { state: rollbackSnap }));
-              flashStatus(L('Ошибка записи: ', 'Save error: ') + (err && err.message ? err.message : L('сбой', 'failed')));
+              flashStatus(L('Ошибка записи: ', 'Save error: ') + errMsg);
+            } else {
+              priorBatchFailedErr = errMsg;
+              flashStatus(L('Ошибка записи: ', 'Save error: ') + errMsg);
             }
             ok = false;
           }
@@ -3215,16 +3222,19 @@
       const cur = (currentState && currentState.panelTheme) || _activePanelTheme;
       const validCur = typeof normalizeUiTheme === 'function' ? normalizeUiTheme(cur) : 'glass_teal';
       const next = validCur === 'swiss_mono_light' ? 'glass_teal' : 'swiss_mono_light';
-      if (currentState && typeof currentState === 'object') {
-        currentState.panelTheme = next;
-      }
-      applyPanelThemeDom(next, true);
-      void updateState({ panelTheme: next });
-      flashStatus(
-        next === 'swiss_mono_light'
-          ? L('Тема: Светлая (Монохром) ✓', 'Theme: Light (Mono) ✓')
-          : L('Тема: Тёмная ✓', 'Theme: Dark ✓')
-      );
+      applyPanelThemeDom(next, false);
+      void updateState({ panelTheme: next }).then(function (ok) {
+        if (ok) {
+          applyPanelThemeDom(next, true);
+          flashStatus(
+            next === 'swiss_mono_light'
+              ? L('Тема: Светлая (Монохром) ✓', 'Theme: Light (Mono) ✓')
+              : L('Тема: Тёмная ✓', 'Theme: Dark ✓')
+          );
+        } else {
+          applyPanelThemeDom(validCur, true);
+        }
+      });
     }
 
     try {
@@ -3468,8 +3478,12 @@
           _activeTurnDiffPreview = data;
           renderCheckpoints();
           flashStatus(L('Ход: +', 'Turn: +') + (data.totalAdded || 0) + '/-' + (data.totalRemoved || 0) + L(' строк (', ' lines (') + ((data.files && data.files.length) || 0) + L(' ф.)', ' f.)'));
+        } else {
+          flashStatus(L('Diff хода: ', 'Turn diff: ') + ((data && (data.error || data.message)) || L('нет данных', 'unavailable')));
         }
-      } catch {}
+      } catch {
+        flashStatus(L('Ошибка загрузки diff хода!', 'Error loading turn diff!'));
+      }
     }
 
     async function worktreeAction(mode, id) {
@@ -3713,8 +3727,12 @@
           }
           renderKnowledgeHub(result.recipes || [], undefined, result.stats);
           flashStatus(L('Рецепты побед очищены ✓', 'Win recipes cleared ✓'));
+        } else {
+          flashStatus(L('Очистка рецептов: ', 'Clear recipes: ') + ((result && (result.error || result.message)) || L('ошибка', 'failed')));
         }
-      } catch {}
+      } catch {
+        flashStatus(L('Ошибка очистки рецептов побед!', 'Error clearing win recipes!'));
+      }
     }
 
     async function addFederatedPeer() {
@@ -5056,7 +5074,13 @@
         const res = await panelFetch('/api/quota/reset-cooldowns', { method: 'POST', body: '{}' });
         const data = await res.json();
         if (res && res.ok && data && data.ok) {
-          if (data.quotaPacer) renderWiretapAndQuota(undefined, data.quotaPacer);
+          if (data.quotaPacer) {
+            _lastQuotaPacerSnap = data.quotaPacer;
+            if (lastPayloadCache && typeof lastPayloadCache === 'object') {
+              lastPayloadCache.quotaPacer = data.quotaPacer;
+            }
+            renderWiretapAndQuota(undefined, data.quotaPacer);
+          }
           flashStatus(L('Временные паузы Combo сброшены ✓', 'Combo cooldowns reset ✓'));
         } else {
           flashStatus('Combo: ' + ((data && data.error) || L('ошибка сброса', 'reset error')));
@@ -5132,7 +5156,10 @@
       }
     }
 
+    let _graphDebtReqSeq = 0;
+
     function closeGraphDebtDrawer() {
+      _graphDebtReqSeq++;
       const drawer = document.getElementById('graphDebtDrawer');
       _lastGraphDebtKind = '';
       syncGraphDebtButtonsActiveState('');
@@ -5208,6 +5235,7 @@
         closeGraphDebtDrawer();
         return;
       }
+      const reqSeq = ++_graphDebtReqSeq;
       _lastGraphDebtKind = 'graph';
       syncGraphDebtButtonsActiveState('graph');
       drawer.innerHTML = '<div style="color:var(--text-sub);">' + L('Построение графа архитектуры Graphify v2...', 'Building Graphify v2 architecture graph...') + '</div>';
@@ -5218,7 +5246,9 @@
       }
       try {
         const res = await panelFetch('/api/graph', { method: 'GET' });
+        if (reqSeq !== _graphDebtReqSeq) return;
         const data = await res.json();
+        if (reqSeq !== _graphDebtReqSeq) return;
         if (!res || !res.ok || !data || !data.ok) {
           drawer.innerHTML = '<div style="color:var(--status-warn);">' + L('Граф недоступен: ', 'Graph unavailable: ') + escapeHtml((data && data.error) || L('ошибка', 'error')) + '</div>';
           return;
@@ -5232,6 +5262,7 @@
         }
         flashStatus(L('Карта архитектуры Graphify v2 обновлена ✓', 'Graphify v2 architecture map updated ✓'));
       } catch {
+        if (reqSeq !== _graphDebtReqSeq) return;
         drawer.innerHTML = '<div style="color:var(--status-warn);">' + L('Ошибка загрузки графа архитектуры', 'Error loading architecture graph') + '</div>';
       }
     }
@@ -5282,6 +5313,7 @@
         closeGraphDebtDrawer();
         return;
       }
+      const reqSeq = ++_graphDebtReqSeq;
       _lastGraphDebtKind = 'debt';
       syncGraphDebtButtonsActiveState('debt');
       drawer.innerHTML = '<div style="color:var(--text-sub);">' + L('Сканирование меток техдолга shortcut:...', 'Scanning shortcut: tech debt markers...') + '</div>';
@@ -5292,7 +5324,9 @@
       }
       try {
         const res = await panelFetch('/api/debt', { method: 'GET' });
+        if (reqSeq !== _graphDebtReqSeq) return;
         const data = await res.json();
+        if (reqSeq !== _graphDebtReqSeq) return;
         if (!res || !res.ok || !data || !data.ok) {
           drawer.innerHTML = '<div style="color:var(--status-warn);">' + L('Ошибка сканирования техдолга', 'Error scanning tech debt') + '</div>';
           return;
@@ -5311,6 +5345,7 @@
           flashStatus(L('Найдено меток shortcut: ', 'Found shortcut markers: ') + items.length + ' ✓');
         }
       } catch {
+        if (reqSeq !== _graphDebtReqSeq) return;
         drawer.innerHTML = '<div style="color:var(--status-warn);">' + L('Ошибка чтения реестра техдолга', 'Error reading tech debt ledger') + '</div>';
       }
     }

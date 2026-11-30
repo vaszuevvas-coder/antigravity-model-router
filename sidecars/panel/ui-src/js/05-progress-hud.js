@@ -291,13 +291,22 @@
           : { action: 'reset_stale', workspaceRoot: scopedWs };
         const res = await panelFetch('/api/hud', { method: 'POST', body: JSON.stringify(body) });
         const data = (res && typeof res.json === 'function') ? await res.json().catch(function () { return null; }) : res;
-        if (data && data.ok && data.taskProgress) {
-          renderTaskProgressAndHud(data.taskProgress, data.floatingHud);
+        if (res && res.ok && data && data.ok) {
+          if (data.taskProgress) {
+            renderTaskProgressAndHud(data.taskProgress, data.floatingHud);
+          }
+          if (typeof flashStatus === 'function') {
+            flashStatus(L('Карточки прогресса сброшены ✓', 'Progress cards cleared ✓'));
+          }
+        } else if (typeof flashStatus === 'function') {
+          const errMsg = (data && data.error) || (res && !res.ok ? ('HTTP ' + res.status) : L('сбой сброса', 'reset failed'));
+          flashStatus(L('Ошибка сброса прогресса: ', 'Error clearing progress: ') + errMsg);
         }
+      } catch (err) {
         if (typeof flashStatus === 'function') {
-          flashStatus(L('Карточки прогресса сброшены ✓', 'Progress cards cleared ✓'));
+          flashStatus(L('Ошибка сброса прогресса: ', 'Error clearing progress: ') + ((err && err.message) || L('нет связи с сервером', 'server unreachable')));
         }
-      } catch {}
+      }
     }
 
     function agDoesTaskMatchWorkspaceFilter(task, pinnedWsKey, autoOpenWsKeys) {
@@ -322,15 +331,22 @@
       return L(diffHr + 'ч назад', diffHr + 'h ago');
     }
 
+    const _agClearedCompletedKeys = new Set();
+    let _agClearedRecentBeforeMs = 0;
+
     function agArchiveCompletedChat(chatObj) {
       if (!chatObj || typeof chatObj !== 'object') return null;
       const cid = String(chatObj.conversationId || '').trim();
       if (!cid || cid === '__primary_slot__') return null;
       const nowTs = Date.now();
       const finishedAt = Number(chatObj.completedAt || chatObj.updatedAt || nowTs) || nowTs;
+      const archiveKey = cid + ':' + finishedAt;
+      if (_agClearedCompletedKeys.has(archiveKey) || (_agClearedRecentBeforeMs > 0 && finishedAt <= _agClearedRecentBeforeMs)) {
+        return null;
+      }
       const rawTitleRu = String(chatObj.topicLabel || chatObj.stepTitle || chatObj.formattedText || '').trim();
       const rawTitleEn = String(chatObj.topicLabel || chatObj.stepTitleEn || chatObj.formattedTextEn || rawTitleRu).trim();
-      const cleanTitleRu = rawTitleRu && rawTitleRu !== 'Ожидание задачи' ? rawTitleRu : L('Задача завершена', 'Task completed');
+      const cleanTitleRu = rawTitleRu && rawTitleRu !== 'Ожидание задачи' ? rawTitleRu : 'Задача завершена';
       const cleanTitleEn = rawTitleEn && rawTitleEn !== 'Waiting for task' ? rawTitleEn : 'Task completed';
       const totalSteps = Math.max(0, Number(chatObj.totalSteps || 0));
       const curStep = Math.max(0, Number(chatObj.currentStep || totalSteps || 0));
@@ -522,6 +538,25 @@
     }
 
     function clearRecentCompletedTasks() {
+      const clearNow = Date.now();
+      _agClearedRecentBeforeMs = Math.max(_agClearedRecentBeforeMs, clearNow);
+      if (_agClearedCompletedKeys.size > 120) _agClearedCompletedKeys.clear();
+      _agRecentCompletedTasks.forEach(function (item) {
+        if (item && item.key) _agClearedCompletedKeys.add(item.key);
+      });
+      if (_agPinnedCompletedTask && _agPinnedCompletedTask.key) {
+        _agClearedCompletedKeys.add(_agPinnedCompletedTask.key);
+      }
+      if (_agLastProgressPayload && Array.isArray(_agLastProgressPayload.activeChats)) {
+        _agLastProgressPayload.activeChats.forEach(function (c) {
+          if (!c || !c.conversationId) return;
+          if (c.status === 'completed' || Number(c.percent || 0) >= 100) {
+            const fin = Number(c.completedAt || c.updatedAt || clearNow) || clearNow;
+            _agClearedCompletedKeys.add(String(c.conversationId).trim() + ':' + fin);
+            if (fin > _agClearedRecentBeforeMs) _agClearedRecentBeforeMs = fin;
+          }
+        });
+      }
       _agRecentCompletedTasks = [];
       _agPinnedCompletedTask = null;
       closeRecentCompletedPopover();
@@ -1415,18 +1450,32 @@
         }
       }
 
+      function cleanupChatRowAnimState(node, cid) {
+        if (cid) {
+          cancelChatPctAnim(cid);
+          delete _agDisplayedPctByChat[cid];
+          delete _agExpandedSubagentsByChat[cid];
+          delete _agExpandedBgTasksByChat[cid];
+          delete _agShowAllBgTasksByChat[cid];
+          delete _agExpandedStepsByChat[cid];
+        }
+        if (node && typeof node.querySelectorAll === 'function') {
+          Array.from(node.querySelectorAll('.ag-subagent-item[data-sub-cid]')).forEach(function (subEl) {
+            const sCid = subEl.getAttribute('data-sub-cid');
+            if (!sCid) return;
+            cancelChatPctAnim('sub:' + sCid);
+            delete _agDisplayedPctByChat['sub:' + sCid];
+          });
+        }
+      }
+
       // Always keep at least 1 stable status-bar capsule on screen; morph it into "Ожидание задачи" when 0 tasks are active
       if (chats.length === 0) {
         const existingItems = Array.from(stackEl.querySelectorAll('.ag-chat-task-item:not(.closing)'));
         let primaryEl = existingItems[0] || null;
         existingItems.slice(1).forEach(function (extraNode) {
           const oldCid = extraNode.getAttribute('data-cid');
-          cancelChatPctAnim(oldCid);
-          delete _agDisplayedPctByChat[oldCid];
-          delete _agExpandedSubagentsByChat[oldCid];
-          delete _agExpandedBgTasksByChat[oldCid];
-          delete _agShowAllBgTasksByChat[oldCid];
-          delete _agExpandedStepsByChat[oldCid];
+          cleanupChatRowAnimState(extraNode, oldCid);
           agSmoothCollapseAndRemoveNode(extraNode);
         });
         let morphedFromActive = false;
@@ -1437,14 +1486,9 @@
           const prevCid = primaryEl.getAttribute('data-cid');
           if (prevCid && prevCid !== '__primary_slot__') {
             morphedFromActive = true;
-            cancelChatPctAnim(prevCid);
             cancelChatPctAnim('__primary_slot__');
             _agDisplayedPctByChat['__primary_slot__'] = _agDisplayedPctByChat[prevCid] || 0;
-            delete _agDisplayedPctByChat[prevCid];
-            delete _agExpandedSubagentsByChat[prevCid];
-            delete _agExpandedBgTasksByChat[prevCid];
-            delete _agShowAllBgTasksByChat[prevCid];
-            delete _agExpandedStepsByChat[prevCid];
+            cleanupChatRowAnimState(primaryEl, prevCid);
           }
           primaryEl.setAttribute('data-cid', '__primary_slot__');
           if (primaryEl.parentNode !== stackEl) {
@@ -1836,12 +1880,7 @@
         Array.from(stackEl.querySelectorAll('.ag-chat-task-item:not(.closing)')).forEach(function (node) {
           const cid = node.getAttribute('data-cid');
           if (!activeIds.has(cid)) {
-            cancelChatPctAnim(cid);
-            delete _agDisplayedPctByChat[cid];
-            delete _agExpandedSubagentsByChat[cid];
-            delete _agExpandedBgTasksByChat[cid];
-            delete _agShowAllBgTasksByChat[cid];
-            delete _agExpandedStepsByChat[cid];
+            cleanupChatRowAnimState(node, cid);
             agSmoothCollapseAndRemoveNode(node);
           }
         });
@@ -1865,12 +1904,7 @@
         Array.from(stackEl.querySelectorAll('.ag-chat-task-item:not(.closing)')).forEach(function (node) {
           const cid = node.getAttribute('data-cid');
           if (!activeIds.has(cid)) {
-            cancelChatPctAnim(cid);
-            delete _agDisplayedPctByChat[cid];
-            delete _agExpandedSubagentsByChat[cid];
-            delete _agExpandedBgTasksByChat[cid];
-            delete _agShowAllBgTasksByChat[cid];
-            delete _agExpandedStepsByChat[cid];
+            cleanupChatRowAnimState(node, cid);
             agSmoothCollapseAndRemoveNode(node);
           }
         });

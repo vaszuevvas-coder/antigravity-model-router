@@ -202,9 +202,7 @@
     function pgAppendWorkspaceParam(params) {
       if (!params || typeof params.set !== 'function') return params;
       const ws = pgGetEffectiveWorkspaceRoot();
-      if (ws) {
-        params.set('rootDir', ws);
-      }
+      params.set('rootDir', ws || '__auto__');
       return params;
     }
 
@@ -3636,6 +3634,7 @@
           const dx = ev.clientX - pgState.lastClientX;
           const dy = ev.clientY - pgState.lastClientY;
           if (Math.abs(dx) > 2 || Math.abs(dy) > 2) pgState.dragMoved = true;
+          if (!pgState.dragMoved) return;
           const world = pgScreenToWorld(sx, sy);
           pgState.dragNode.fx = world.x;
           pgState.dragNode.fy = world.y;
@@ -6321,8 +6320,7 @@
     }
 
     function pgClearAiChat() {
-      pgState.aiHistory = [];
-      pgState.aiLastPrompt = '';
+      pgAbortActiveAiRequest({ clearHistory: true });
       pgClearAiMapOverlay();
       pgRenderAiChatBox();
     }

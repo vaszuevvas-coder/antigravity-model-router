@@ -61,7 +61,7 @@
 
       const sh = pulse.shield && typeof pulse.shield === 'object'
         ? pulse.shield
-        : { checked: false, score: 100, grade: 'A', count: 0, criticalHighCount: 0, severity: 'ok', findings: [] };
+        : { checked: false, uninitialized: true, score: null, grade: '—', count: 0, criticalHighCount: 0, severity: 'ok', findings: [] };
 
       const inst = pulse.instincts && typeof pulse.instincts === 'object'
         ? pulse.instincts
@@ -116,6 +116,12 @@
       }
       if (tab === 'shield') {
         const s = buckets.shield;
+        if (s.uninitialized) {
+          return L('Щит (AgentShield): ожидает первой проверки — нажмите для сканирования.', 'Shield (AgentShield): awaiting initial scan — click to run audit.');
+        }
+        if (s.checked === false || s.error) {
+          return L('Щит (AgentShield): проверка не выполнена — повторите сканирование.', 'Shield (AgentShield): audit failed — retry scan.');
+        }
         return s.count > 0
           ? L('Щит (AgentShield): оценка ' + s.grade + ' (' + s.score + '/100) · замечаний: ' + s.count + '.', 'Shield (AgentShield): grade ' + s.grade + ' (' + s.score + '/100) · findings: ' + s.count + '.')
           : L('Щит (AgentShield): оценка ' + s.grade + ' (' + s.score + '/100) · секреты, MCP и хуки чисты.', 'Shield (AgentShield): grade ' + s.grade + ' (' + s.score + '/100) · secrets, MCP, and hooks clean.');
@@ -358,8 +364,14 @@
         }
       } else if (tab === 'shield') {
         const s = buckets.shield;
-        tone = s.severity;
-        title = L('AgentShield · Оценка ' + s.grade + ' (' + s.score + '/100)', 'AgentShield · Grade ' + s.grade + ' (' + s.score + '/100)');
+        const shieldUninitialized = Boolean(s.uninitialized);
+        const shieldFailed = !shieldUninitialized && (s.checked === false || Boolean(s.error));
+        tone = shieldFailed ? 'warn' : s.severity;
+        title = shieldUninitialized
+          ? L('AgentShield · Не проверено', 'AgentShield · Not scanned yet')
+          : shieldFailed
+            ? L('AgentShield · Ошибка проверки', 'AgentShield · Audit failed')
+            : L('AgentShield · Оценка ' + s.grade + ' (' + s.score + '/100)', 'AgentShield · Grade ' + s.grade + ' (' + s.score + '/100)');
         primaryBtn = s.count > 0
           ? gdMakeActionBtn(L('Исправить всё', 'Fix all'), 'fixGuardAllShieldInChat', '', 'is-primary-err', L('Отправить замечания AgentShield на исправление в отдельный чат', 'Send AgentShield issues to a separate chat'))
           : gdMakeActionBtn(L('Сканировать', 'Scan'), 'runGuardAudit', 'shield', '', L('Повторно проверить MCP, хуки и SKILL.md', 'Rescan MCP, hooks, and SKILL.md'));
@@ -367,8 +379,9 @@
           extraBtn = gdMakeActionBtn(L('↓ Щит', '↓ Shield'), 'jumpGuardFullSection', 'expertGuardrailsCard', '', L('Перейти к разделу AgentShield', 'Jump to AgentShield section'));
         }
         const list = Array.isArray(s.findings) ? s.findings : [];
-        const shieldFailed = s.checked === false || Boolean(s.error);
-        if (shieldFailed && list.length === 0) {
+        if (shieldUninitialized && list.length === 0) {
+          rows.push('<div class="gd-empty-note">' + L('Проверка AgentShield ещё не выполнялась — нажмите «Сканировать».', 'AgentShield has not scanned yet — click Scan.') + '</div>');
+        } else if (shieldFailed && list.length === 0) {
           const sErrTxt = s.error
             ? String(s.error)
             : L('Проверка AgentShield не выполнена — повторите сканирование.', 'AgentShield audit failed — retry scan.');
@@ -623,6 +636,7 @@
     async function runGuardAudit(scope) {
       if (_gdAuditBusy) return;
       const epoch = typeof _gdResetEpoch === 'number' ? _gdResetEpoch : 0;
+      if (typeof _gdPulseReqSeq === 'number') _gdPulseReqSeq += 1;
       const targetScope = (typeof scope === 'string' && scope.trim()) ? scope.trim().toLowerCase() : 'all';
       closeAllGuardMenus();
       _gdAuditBusy = true;

@@ -506,7 +506,13 @@
         pgRenderInspector();
         pgStartLoop();
       } catch {
-        if (seq === pgState.semanticSeq) pgState.semanticScores = new Map();
+        if (seq === pgState.semanticSeq) {
+          pgState.semanticScores = new Map();
+          pgState.semanticMode = '';
+          if (typeof pgRenderLegendExtra === 'function') pgRenderLegendExtra();
+          pgRenderInspector();
+          pgStartLoop();
+        }
       } finally {
         if (seq === pgState.semanticSeq) pgState.semanticLoading = false;
       }

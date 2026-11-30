@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-T1X6vmxqDpnVOf2TnXhBpLgel6Z04dMJbyEqSyvLxtQ='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-EeX3c8VrBIaJ0VLzpscTCpNhV5BJc7MsGqESnexLPSc='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -18606,7 +18606,7 @@
 
       applyAgentModeBoxes(isAdvisor);
 
-      document.querySelectorAll('#confirmThresholdGroup button, #liteConfirmThresholdGroup button').forEach((btn) => {
+      document.querySelectorAll('#confirmThresholdGroup button').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.val === confirmThr);
       });
 
@@ -18622,7 +18622,7 @@
       });
 
       const activeSwarmMode = s.swarmMode || 'auto_xl';
-      document.querySelectorAll('#swarmModeGroup button, #liteSwarmModeGroup button').forEach((btn) => {
+      document.querySelectorAll('#swarmModeGroup button').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.val === activeSwarmMode);
       });
 
@@ -18670,7 +18670,7 @@
       if (swQuotaEl) swQuotaEl.checked = s.swarmQuotaFailover !== false;
 
       const designGateOn = s.uiDesignPreviewGate !== false;
-      document.querySelectorAll('#uiDesignGateGroup button, #liteUiDesignGateGroup button').forEach((btn) => {
+      document.querySelectorAll('#uiDesignGateGroup button').forEach((btn) => {
         btn.classList.toggle('active', (btn.dataset.val === 'on') === designGateOn);
       });
 
@@ -19515,6 +19515,7 @@
       if (_updateFlushInFlight) return;
       _updateFlushInFlight = true;
       invalidateInFlightTelemetryPoll();
+      let priorBatchFailedErr = '';
       try {
         while (_pendingUpdatePatch) {
           const patchToSend = _pendingUpdatePatch;
@@ -19562,7 +19563,9 @@
               : baseCache;
             if (!_pendingUpdatePatch) {
               renderPayload(payloadForRender);
-              if (!(sentKeys.length === 1 && sentKeys[0] === 'panelFullTab')) {
+              if (priorBatchFailedErr) {
+                flashStatus(L('Часть изменений не сохранилась: ', 'Earlier change failed to save: ') + priorBatchFailedErr);
+              } else if (!(sentKeys.length === 1 && sentKeys[0] === 'panelFullTab')) {
                 flashStatus(L('Сохранено в router-state.json ✓', 'Saved to router-state.json ✓'));
               }
             } else if (updated.state) {
@@ -19571,9 +19574,13 @@
             ok = true;
           } catch (err) {
             console.error(err);
+            const errMsg = (err && err.message) ? err.message : L('сбой', 'failed');
             if (!_pendingUpdatePatch) {
               renderPayload(Object.assign({}, lastPayloadCache || {}, { state: rollbackSnap }));
-              flashStatus(L('Ошибка записи: ', 'Save error: ') + (err && err.message ? err.message : L('сбой', 'failed')));
+              flashStatus(L('Ошибка записи: ', 'Save error: ') + errMsg);
+            } else {
+              priorBatchFailedErr = errMsg;
+              flashStatus(L('Ошибка записи: ', 'Save error: ') + errMsg);
             }
             ok = false;
           }
@@ -20232,16 +20239,19 @@
       const cur = (currentState && currentState.panelTheme) || _activePanelTheme;
       const validCur = typeof normalizeUiTheme === 'function' ? normalizeUiTheme(cur) : 'glass_teal';
       const next = validCur === 'swiss_mono_light' ? 'glass_teal' : 'swiss_mono_light';
-      if (currentState && typeof currentState === 'object') {
-        currentState.panelTheme = next;
-      }
-      applyPanelThemeDom(next, true);
-      void updateState({ panelTheme: next });
-      flashStatus(
-        next === 'swiss_mono_light'
-          ? L('Тема: Светлая (Монохром) ✓', 'Theme: Light (Mono) ✓')
-          : L('Тема: Тёмная ✓', 'Theme: Dark ✓')
-      );
+      applyPanelThemeDom(next, false);
+      void updateState({ panelTheme: next }).then(function (ok) {
+        if (ok) {
+          applyPanelThemeDom(next, true);
+          flashStatus(
+            next === 'swiss_mono_light'
+              ? L('Тема: Светлая (Монохром) ✓', 'Theme: Light (Mono) ✓')
+              : L('Тема: Тёмная ✓', 'Theme: Dark ✓')
+          );
+        } else {
+          applyPanelThemeDom(validCur, true);
+        }
+      });
     }
 
     try {
@@ -20485,8 +20495,12 @@
           _activeTurnDiffPreview = data;
           renderCheckpoints();
           flashStatus(L('Ход: +', 'Turn: +') + (data.totalAdded || 0) + '/-' + (data.totalRemoved || 0) + L(' строк (', ' lines (') + ((data.files && data.files.length) || 0) + L(' ф.)', ' f.)'));
+        } else {
+          flashStatus(L('Diff хода: ', 'Turn diff: ') + ((data && (data.error || data.message)) || L('нет данных', 'unavailable')));
         }
-      } catch {}
+      } catch {
+        flashStatus(L('Ошибка загрузки diff хода!', 'Error loading turn diff!'));
+      }
     }
 
     async function worktreeAction(mode, id) {
@@ -20730,8 +20744,12 @@
           }
           renderKnowledgeHub(result.recipes || [], undefined, result.stats);
           flashStatus(L('Рецепты побед очищены ✓', 'Win recipes cleared ✓'));
+        } else {
+          flashStatus(L('Очистка рецептов: ', 'Clear recipes: ') + ((result && (result.error || result.message)) || L('ошибка', 'failed')));
         }
-      } catch {}
+      } catch {
+        flashStatus(L('Ошибка очистки рецептов побед!', 'Error clearing win recipes!'));
+      }
     }
 
     async function addFederatedPeer() {
@@ -22073,7 +22091,13 @@
         const res = await panelFetch('/api/quota/reset-cooldowns', { method: 'POST', body: '{}' });
         const data = await res.json();
         if (res && res.ok && data && data.ok) {
-          if (data.quotaPacer) renderWiretapAndQuota(undefined, data.quotaPacer);
+          if (data.quotaPacer) {
+            _lastQuotaPacerSnap = data.quotaPacer;
+            if (lastPayloadCache && typeof lastPayloadCache === 'object') {
+              lastPayloadCache.quotaPacer = data.quotaPacer;
+            }
+            renderWiretapAndQuota(undefined, data.quotaPacer);
+          }
           flashStatus(L('Временные паузы Combo сброшены ✓', 'Combo cooldowns reset ✓'));
         } else {
           flashStatus('Combo: ' + ((data && data.error) || L('ошибка сброса', 'reset error')));
@@ -22149,7 +22173,10 @@
       }
     }
 
+    let _graphDebtReqSeq = 0;
+
     function closeGraphDebtDrawer() {
+      _graphDebtReqSeq++;
       const drawer = document.getElementById('graphDebtDrawer');
       _lastGraphDebtKind = '';
       syncGraphDebtButtonsActiveState('');
@@ -22225,6 +22252,7 @@
         closeGraphDebtDrawer();
         return;
       }
+      const reqSeq = ++_graphDebtReqSeq;
       _lastGraphDebtKind = 'graph';
       syncGraphDebtButtonsActiveState('graph');
       drawer.innerHTML = '<div style="color:var(--text-sub);">' + L('Построение графа архитектуры Graphify v2...', 'Building Graphify v2 architecture graph...') + '</div>';
@@ -22235,7 +22263,9 @@
       }
       try {
         const res = await panelFetch('/api/graph', { method: 'GET' });
+        if (reqSeq !== _graphDebtReqSeq) return;
         const data = await res.json();
+        if (reqSeq !== _graphDebtReqSeq) return;
         if (!res || !res.ok || !data || !data.ok) {
           drawer.innerHTML = '<div style="color:var(--status-warn);">' + L('Граф недоступен: ', 'Graph unavailable: ') + escapeHtml((data && data.error) || L('ошибка', 'error')) + '</div>';
           return;
@@ -22249,6 +22279,7 @@
         }
         flashStatus(L('Карта архитектуры Graphify v2 обновлена ✓', 'Graphify v2 architecture map updated ✓'));
       } catch {
+        if (reqSeq !== _graphDebtReqSeq) return;
         drawer.innerHTML = '<div style="color:var(--status-warn);">' + L('Ошибка загрузки графа архитектуры', 'Error loading architecture graph') + '</div>';
       }
     }
@@ -22299,6 +22330,7 @@
         closeGraphDebtDrawer();
         return;
       }
+      const reqSeq = ++_graphDebtReqSeq;
       _lastGraphDebtKind = 'debt';
       syncGraphDebtButtonsActiveState('debt');
       drawer.innerHTML = '<div style="color:var(--text-sub);">' + L('Сканирование меток техдолга shortcut:...', 'Scanning shortcut: tech debt markers...') + '</div>';
@@ -22309,7 +22341,9 @@
       }
       try {
         const res = await panelFetch('/api/debt', { method: 'GET' });
+        if (reqSeq !== _graphDebtReqSeq) return;
         const data = await res.json();
+        if (reqSeq !== _graphDebtReqSeq) return;
         if (!res || !res.ok || !data || !data.ok) {
           drawer.innerHTML = '<div style="color:var(--status-warn);">' + L('Ошибка сканирования техдолга', 'Error scanning tech debt') + '</div>';
           return;
@@ -22328,6 +22362,7 @@
           flashStatus(L('Найдено меток shortcut: ', 'Found shortcut markers: ') + items.length + ' ✓');
         }
       } catch {
+        if (reqSeq !== _graphDebtReqSeq) return;
         drawer.innerHTML = '<div style="color:var(--status-warn);">' + L('Ошибка чтения реестра техдолга', 'Error reading tech debt ledger') + '</div>';
       }
     }
@@ -24593,12 +24628,17 @@
           method: 'POST',
           body: JSON.stringify({ action: 'pull_cancel' }),
         });
-        const data = await res.json();
-        if (data && data.ok) {
+        const data = res ? await res.json().catch(function () { return null; }) : null;
+        if (res && res.ok && data && data.ok) {
           renderGpuCascadePullStatus(data.pullStatus);
           flashStatus(L('Загрузка каскада отменена', 'Cascade download cancelled'));
+        } else {
+          const errMsg = (data && data.error) || (res && !res.ok ? ('HTTP ' + res.status) : L('сбой отмены', 'cancel failed'));
+          flashStatus(L('Не удалось отменить загрузку: ', 'Failed to cancel download: ') + errMsg);
         }
-      } catch {}
+      } catch (err) {
+        flashStatus(L('Ошибка отмены загрузки: ', 'Error cancelling download: ') + ((err && err.message) || L('нет связи с сервером', 'server unreachable')));
+      }
     }
 
     let _gpuInstallActiveUi = false;
@@ -24826,7 +24866,7 @@
       const loadedMap = new Map();
       const loadedList = Array.isArray(ollResolved && ollResolved.loadedModels) ? ollResolved.loadedModels : [];
       loadedList.forEach(function (m) {
-        if (m && m.name) loadedMap.set(String(m.name), Number(m.vramMb) || 0);
+        if (m && m.name) loadedMap.set(normPanelOllamaTag(m.name), Number(m.vramMb) || 0);
       });
 
       const curChat = String((s && s.gpuChatModel) || (cfg && cfg.gpuChatModel) || 'gemma4:12b').trim();
@@ -24846,7 +24886,7 @@
           const name = String(m.name || '').trim();
           if (!name || seen.has(name)) return;
           seen.add(name);
-          const vramMb = loadedMap.get(name) || 0;
+          const vramMb = loadedMap.get(normPanelOllamaTag(name)) || 0;
           const sizeText = Number(m.sizeGb) > 0 ? (Number(m.sizeGb).toFixed(1) + L(' ГБ', ' GB')) : '';
           const vramText = vramMb > 0 ? ('VRAM ' + (vramMb / 1024).toFixed(1) + L(' ГБ', ' GB')) : '';
           const parts = [];
@@ -24862,7 +24902,7 @@
           opts.push({ value: name, label: label, sizeText: sizeText, vramText: vramText, missingText: '' });
         });
         if (currentVal && !seen.has(currentVal)) {
-          const vramMb = loadedMap.get(currentVal) || 0;
+          const vramMb = loadedMap.get(normPanelOllamaTag(currentVal)) || 0;
           const vramText = vramMb > 0 ? ('VRAM ' + (vramMb / 1024).toFixed(1) + L(' ГБ', ' GB')) : '';
           const missingText = vramMb <= 0 && oll && oll.running ? L('не скачана', 'not downloaded') : '';
           const estMb = checkBudget && chatBudgetMb > 0 ? estimateClientModelVramMb(currentVal, downloaded, loadedMap) : 0;
@@ -25226,6 +25266,7 @@
     let _lastSentinelAlertCounts = { errs: 0, warns: 0, bugbot: 0 };
 
     function getSentinelWsEpoch() {
+      if (typeof getWsEpochSafe === 'function') return getWsEpochSafe();
       return typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
     }
 
@@ -25319,7 +25360,7 @@
     function captureUiFlipPositions() {
       if (uiPrefersReducedMotion() || typeof document === 'undefined') return null;
       const map = [];
-      const nodes = document.querySelectorAll('#fullGuardRailWrap, #fullWorkspaceShell .lg-card, #fullWorkspaceShell .expert-spoiler, #liteShellCards .lg-card');
+      const nodes = document.querySelectorAll('#fullGuardRailWrap, #fullWorkspaceShell .lg-card, #fullWorkspaceShell .expert-spoiler');
       for (let i = 0; i < nodes.length && map.length < 18; i++) {
         const node = nodes[i];
         if (!node || typeof node.getBoundingClientRect !== 'function') continue;
@@ -25985,9 +26026,15 @@
           method: 'POST',
           body: JSON.stringify({ action: 'run_now', force: true }),
         });
-        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) {
+          if (opSeq === _sentinelOpSeq) _sentinelActionBusy = false;
+          return;
+        }
         const data = await res.json();
-        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) {
+          if (opSeq === _sentinelOpSeq) _sentinelActionBusy = false;
+          return;
+        }
         if (!res || !res.ok || !data || data.ok === false) {
           throw new Error((data && data.error) ? data.error : L('Сбой запуска Дозора', 'Sentinel launch error'));
         }
@@ -25997,7 +26044,10 @@
         renderSentinelStatus(snap, currentState);
         flashStatus(L('Проверка Фонового Дозора завершена ✓', 'Background Sentinel check complete ✓'));
       } catch (err) {
-        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) {
+          if (opSeq === _sentinelOpSeq) _sentinelActionBusy = false;
+          return;
+        }
         console.error(err);
         _sentinelActionBusy = false;
         renderSentinelStatus(lastPayloadCache ? lastPayloadCache.sentinel : null, currentState);
@@ -26016,9 +26066,15 @@
           method: 'POST',
           body: JSON.stringify({ action: 'clear_findings' }),
         });
-        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) {
+          if (opSeq === _sentinelOpSeq) _sentinelActionBusy = false;
+          return;
+        }
         const data = await res.json();
-        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) {
+          if (opSeq === _sentinelOpSeq) _sentinelActionBusy = false;
+          return;
+        }
         if (!res || !res.ok || !data || data.ok === false) {
           throw new Error((data && data.error) ? data.error : L('Сбой сброса находок', 'Failed to clear findings'));
         }
@@ -26028,7 +26084,10 @@
         renderSentinelStatus(snap, currentState);
         flashStatus(L('Находки Фонового Дозора сброшены ✓', 'Sentinel findings cleared ✓'));
       } catch (err) {
-        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) {
+          if (opSeq === _sentinelOpSeq) _sentinelActionBusy = false;
+          return;
+        }
         console.error(err);
         _sentinelActionBusy = false;
         renderSentinelStatus(lastPayloadCache ? lastPayloadCache.sentinel : null, currentState);
@@ -26151,7 +26210,6 @@
           ecoDot.style.display = 'none';
         }
         const comboTextEl = document.getElementById('comboFailoverText');
-        const comboInlineEl = document.getElementById('u3ComboSummaryInline');
         const comboResetBtn = document.getElementById('btnResetComboCooldowns');
         const combo = quotaPacer.combo && typeof quotaPacer.combo === 'object' ? quotaPacer.combo : null;
         if (comboTextEl && combo) {
@@ -26165,7 +26223,6 @@
             (pausedCnt > 0 ? (L(' · на паузе: ', ' · on cooldown: ') + pausedCnt) : '');
           comboTextEl.textContent = comboLine;
           comboTextEl.style.color = combo.allExhausted ? 'var(--status-warn)' : 'var(--text-sub)';
-          if (comboInlineEl) comboInlineEl.textContent = comboLine;
           if (comboResetBtn) {
             comboResetBtn.style.display = pausedCnt > 0 ? 'inline-flex' : 'none';
           }
@@ -29066,14 +29123,18 @@
       if (overlay) animateModalOverlayState(overlay, false, { cardSelector: '.tunnel-modal-card' });
     }
 
+    let _debugModeOpSeq = 0;
+
     async function setDebugLogMode(mode) {
       const cleanMode = String(mode || '').trim().toLowerCase();
       if (!cleanMode) return;
+      const modeSeq = ++_debugModeOpSeq;
       try {
         const res = await panelFetch('/api/debug/mode', {
           method: 'POST',
           body: JSON.stringify({ mode: cleanMode }),
         });
+        if (modeSeq !== _debugModeOpSeq) return;
         if (!res || !res.ok) {
           _debugLastError = formatPanelApiHttpError(res, 'Не удалось переключить режим', 'Failed to switch debug mode');
           setDebugActionFeedback(_debugLastError);
@@ -29081,6 +29142,7 @@
           return;
         }
         const data = await res.json().catch(function () { return null; });
+        if (modeSeq !== _debugModeOpSeq) return;
         if (data && data.ok) {
           _debugLastError = '';
           if (currentState && typeof currentState === 'object') {
@@ -29099,6 +29161,7 @@
           renderDebugLogModal();
         }
       } catch (err) {
+        if (modeSeq !== _debugModeOpSeq) return;
         _debugLastError = (err && err.message) || L('Ошибка переключения режима', 'Mode switch error');
         setDebugActionFeedback(_debugLastError);
         renderDebugLogModal();
@@ -29345,7 +29408,7 @@
 
       const sh = pulse.shield && typeof pulse.shield === 'object'
         ? pulse.shield
-        : { checked: false, score: 100, grade: 'A', count: 0, criticalHighCount: 0, severity: 'ok', findings: [] };
+        : { checked: false, uninitialized: true, score: null, grade: '—', count: 0, criticalHighCount: 0, severity: 'ok', findings: [] };
 
       const inst = pulse.instincts && typeof pulse.instincts === 'object'
         ? pulse.instincts
@@ -29400,6 +29463,12 @@
       }
       if (tab === 'shield') {
         const s = buckets.shield;
+        if (s.uninitialized) {
+          return L('Щит (AgentShield): ожидает первой проверки — нажмите для сканирования.', 'Shield (AgentShield): awaiting initial scan — click to run audit.');
+        }
+        if (s.checked === false || s.error) {
+          return L('Щит (AgentShield): проверка не выполнена — повторите сканирование.', 'Shield (AgentShield): audit failed — retry scan.');
+        }
         return s.count > 0
           ? L('Щит (AgentShield): оценка ' + s.grade + ' (' + s.score + '/100) · замечаний: ' + s.count + '.', 'Shield (AgentShield): grade ' + s.grade + ' (' + s.score + '/100) · findings: ' + s.count + '.')
           : L('Щит (AgentShield): оценка ' + s.grade + ' (' + s.score + '/100) · секреты, MCP и хуки чисты.', 'Shield (AgentShield): grade ' + s.grade + ' (' + s.score + '/100) · secrets, MCP, and hooks clean.');
@@ -29642,8 +29711,14 @@
         }
       } else if (tab === 'shield') {
         const s = buckets.shield;
-        tone = s.severity;
-        title = L('AgentShield · Оценка ' + s.grade + ' (' + s.score + '/100)', 'AgentShield · Grade ' + s.grade + ' (' + s.score + '/100)');
+        const shieldUninitialized = Boolean(s.uninitialized);
+        const shieldFailed = !shieldUninitialized && (s.checked === false || Boolean(s.error));
+        tone = shieldFailed ? 'warn' : s.severity;
+        title = shieldUninitialized
+          ? L('AgentShield · Не проверено', 'AgentShield · Not scanned yet')
+          : shieldFailed
+            ? L('AgentShield · Ошибка проверки', 'AgentShield · Audit failed')
+            : L('AgentShield · Оценка ' + s.grade + ' (' + s.score + '/100)', 'AgentShield · Grade ' + s.grade + ' (' + s.score + '/100)');
         primaryBtn = s.count > 0
           ? gdMakeActionBtn(L('Исправить всё', 'Fix all'), 'fixGuardAllShieldInChat', '', 'is-primary-err', L('Отправить замечания AgentShield на исправление в отдельный чат', 'Send AgentShield issues to a separate chat'))
           : gdMakeActionBtn(L('Сканировать', 'Scan'), 'runGuardAudit', 'shield', '', L('Повторно проверить MCP, хуки и SKILL.md', 'Rescan MCP, hooks, and SKILL.md'));
@@ -29651,8 +29726,9 @@
           extraBtn = gdMakeActionBtn(L('↓ Щит', '↓ Shield'), 'jumpGuardFullSection', 'expertGuardrailsCard', '', L('Перейти к разделу AgentShield', 'Jump to AgentShield section'));
         }
         const list = Array.isArray(s.findings) ? s.findings : [];
-        const shieldFailed = s.checked === false || Boolean(s.error);
-        if (shieldFailed && list.length === 0) {
+        if (shieldUninitialized && list.length === 0) {
+          rows.push('<div class="gd-empty-note">' + L('Проверка AgentShield ещё не выполнялась — нажмите «Сканировать».', 'AgentShield has not scanned yet — click Scan.') + '</div>');
+        } else if (shieldFailed && list.length === 0) {
           const sErrTxt = s.error
             ? String(s.error)
             : L('Проверка AgentShield не выполнена — повторите сканирование.', 'AgentShield audit failed — retry scan.');
@@ -29907,6 +29983,7 @@
     async function runGuardAudit(scope) {
       if (_gdAuditBusy) return;
       const epoch = typeof _gdResetEpoch === 'number' ? _gdResetEpoch : 0;
+      if (typeof _gdPulseReqSeq === 'number') _gdPulseReqSeq += 1;
       const targetScope = (typeof scope === 'string' && scope.trim()) ? scope.trim().toLowerCase() : 'all';
       closeAllGuardMenus();
       _gdAuditBusy = true;
@@ -30462,13 +30539,22 @@
           : { action: 'reset_stale', workspaceRoot: scopedWs };
         const res = await panelFetch('/api/hud', { method: 'POST', body: JSON.stringify(body) });
         const data = (res && typeof res.json === 'function') ? await res.json().catch(function () { return null; }) : res;
-        if (data && data.ok && data.taskProgress) {
-          renderTaskProgressAndHud(data.taskProgress, data.floatingHud);
+        if (res && res.ok && data && data.ok) {
+          if (data.taskProgress) {
+            renderTaskProgressAndHud(data.taskProgress, data.floatingHud);
+          }
+          if (typeof flashStatus === 'function') {
+            flashStatus(L('Карточки прогресса сброшены ✓', 'Progress cards cleared ✓'));
+          }
+        } else if (typeof flashStatus === 'function') {
+          const errMsg = (data && data.error) || (res && !res.ok ? ('HTTP ' + res.status) : L('сбой сброса', 'reset failed'));
+          flashStatus(L('Ошибка сброса прогресса: ', 'Error clearing progress: ') + errMsg);
         }
+      } catch (err) {
         if (typeof flashStatus === 'function') {
-          flashStatus(L('Карточки прогресса сброшены ✓', 'Progress cards cleared ✓'));
+          flashStatus(L('Ошибка сброса прогресса: ', 'Error clearing progress: ') + ((err && err.message) || L('нет связи с сервером', 'server unreachable')));
         }
-      } catch {}
+      }
     }
 
     function agDoesTaskMatchWorkspaceFilter(task, pinnedWsKey, autoOpenWsKeys) {
@@ -30493,15 +30579,22 @@
       return L(diffHr + 'ч назад', diffHr + 'h ago');
     }
 
+    const _agClearedCompletedKeys = new Set();
+    let _agClearedRecentBeforeMs = 0;
+
     function agArchiveCompletedChat(chatObj) {
       if (!chatObj || typeof chatObj !== 'object') return null;
       const cid = String(chatObj.conversationId || '').trim();
       if (!cid || cid === '__primary_slot__') return null;
       const nowTs = Date.now();
       const finishedAt = Number(chatObj.completedAt || chatObj.updatedAt || nowTs) || nowTs;
+      const archiveKey = cid + ':' + finishedAt;
+      if (_agClearedCompletedKeys.has(archiveKey) || (_agClearedRecentBeforeMs > 0 && finishedAt <= _agClearedRecentBeforeMs)) {
+        return null;
+      }
       const rawTitleRu = String(chatObj.topicLabel || chatObj.stepTitle || chatObj.formattedText || '').trim();
       const rawTitleEn = String(chatObj.topicLabel || chatObj.stepTitleEn || chatObj.formattedTextEn || rawTitleRu).trim();
-      const cleanTitleRu = rawTitleRu && rawTitleRu !== 'Ожидание задачи' ? rawTitleRu : L('Задача завершена', 'Task completed');
+      const cleanTitleRu = rawTitleRu && rawTitleRu !== 'Ожидание задачи' ? rawTitleRu : 'Задача завершена';
       const cleanTitleEn = rawTitleEn && rawTitleEn !== 'Waiting for task' ? rawTitleEn : 'Task completed';
       const totalSteps = Math.max(0, Number(chatObj.totalSteps || 0));
       const curStep = Math.max(0, Number(chatObj.currentStep || totalSteps || 0));
@@ -30693,6 +30786,25 @@
     }
 
     function clearRecentCompletedTasks() {
+      const clearNow = Date.now();
+      _agClearedRecentBeforeMs = Math.max(_agClearedRecentBeforeMs, clearNow);
+      if (_agClearedCompletedKeys.size > 120) _agClearedCompletedKeys.clear();
+      _agRecentCompletedTasks.forEach(function (item) {
+        if (item && item.key) _agClearedCompletedKeys.add(item.key);
+      });
+      if (_agPinnedCompletedTask && _agPinnedCompletedTask.key) {
+        _agClearedCompletedKeys.add(_agPinnedCompletedTask.key);
+      }
+      if (_agLastProgressPayload && Array.isArray(_agLastProgressPayload.activeChats)) {
+        _agLastProgressPayload.activeChats.forEach(function (c) {
+          if (!c || !c.conversationId) return;
+          if (c.status === 'completed' || Number(c.percent || 0) >= 100) {
+            const fin = Number(c.completedAt || c.updatedAt || clearNow) || clearNow;
+            _agClearedCompletedKeys.add(String(c.conversationId).trim() + ':' + fin);
+            if (fin > _agClearedRecentBeforeMs) _agClearedRecentBeforeMs = fin;
+          }
+        });
+      }
       _agRecentCompletedTasks = [];
       _agPinnedCompletedTask = null;
       closeRecentCompletedPopover();
@@ -31586,18 +31698,32 @@
         }
       }
 
+      function cleanupChatRowAnimState(node, cid) {
+        if (cid) {
+          cancelChatPctAnim(cid);
+          delete _agDisplayedPctByChat[cid];
+          delete _agExpandedSubagentsByChat[cid];
+          delete _agExpandedBgTasksByChat[cid];
+          delete _agShowAllBgTasksByChat[cid];
+          delete _agExpandedStepsByChat[cid];
+        }
+        if (node && typeof node.querySelectorAll === 'function') {
+          Array.from(node.querySelectorAll('.ag-subagent-item[data-sub-cid]')).forEach(function (subEl) {
+            const sCid = subEl.getAttribute('data-sub-cid');
+            if (!sCid) return;
+            cancelChatPctAnim('sub:' + sCid);
+            delete _agDisplayedPctByChat['sub:' + sCid];
+          });
+        }
+      }
+
       // Always keep at least 1 stable status-bar capsule on screen; morph it into "Ожидание задачи" when 0 tasks are active
       if (chats.length === 0) {
         const existingItems = Array.from(stackEl.querySelectorAll('.ag-chat-task-item:not(.closing)'));
         let primaryEl = existingItems[0] || null;
         existingItems.slice(1).forEach(function (extraNode) {
           const oldCid = extraNode.getAttribute('data-cid');
-          cancelChatPctAnim(oldCid);
-          delete _agDisplayedPctByChat[oldCid];
-          delete _agExpandedSubagentsByChat[oldCid];
-          delete _agExpandedBgTasksByChat[oldCid];
-          delete _agShowAllBgTasksByChat[oldCid];
-          delete _agExpandedStepsByChat[oldCid];
+          cleanupChatRowAnimState(extraNode, oldCid);
           agSmoothCollapseAndRemoveNode(extraNode);
         });
         let morphedFromActive = false;
@@ -31608,14 +31734,9 @@
           const prevCid = primaryEl.getAttribute('data-cid');
           if (prevCid && prevCid !== '__primary_slot__') {
             morphedFromActive = true;
-            cancelChatPctAnim(prevCid);
             cancelChatPctAnim('__primary_slot__');
             _agDisplayedPctByChat['__primary_slot__'] = _agDisplayedPctByChat[prevCid] || 0;
-            delete _agDisplayedPctByChat[prevCid];
-            delete _agExpandedSubagentsByChat[prevCid];
-            delete _agExpandedBgTasksByChat[prevCid];
-            delete _agShowAllBgTasksByChat[prevCid];
-            delete _agExpandedStepsByChat[prevCid];
+            cleanupChatRowAnimState(primaryEl, prevCid);
           }
           primaryEl.setAttribute('data-cid', '__primary_slot__');
           if (primaryEl.parentNode !== stackEl) {
@@ -32007,12 +32128,7 @@
         Array.from(stackEl.querySelectorAll('.ag-chat-task-item:not(.closing)')).forEach(function (node) {
           const cid = node.getAttribute('data-cid');
           if (!activeIds.has(cid)) {
-            cancelChatPctAnim(cid);
-            delete _agDisplayedPctByChat[cid];
-            delete _agExpandedSubagentsByChat[cid];
-            delete _agExpandedBgTasksByChat[cid];
-            delete _agShowAllBgTasksByChat[cid];
-            delete _agExpandedStepsByChat[cid];
+            cleanupChatRowAnimState(node, cid);
             agSmoothCollapseAndRemoveNode(node);
           }
         });
@@ -32036,12 +32152,7 @@
         Array.from(stackEl.querySelectorAll('.ag-chat-task-item:not(.closing)')).forEach(function (node) {
           const cid = node.getAttribute('data-cid');
           if (!activeIds.has(cid)) {
-            cancelChatPctAnim(cid);
-            delete _agDisplayedPctByChat[cid];
-            delete _agExpandedSubagentsByChat[cid];
-            delete _agExpandedBgTasksByChat[cid];
-            delete _agShowAllBgTasksByChat[cid];
-            delete _agExpandedStepsByChat[cid];
+            cleanupChatRowAnimState(node, cid);
             agSmoothCollapseAndRemoveNode(node);
           }
         });
@@ -33185,16 +33296,16 @@
         if (inputEl) inputEl.focus();
         return;
       }
-      if (rawText.length > 32000) {
-        flashComposerStatus(L('Слишком длинный текст запроса (макс. 32 000 символов)', 'Prompt message is too long (max 32,000 chars)'), 'warn', 4200);
-        if (inputEl) inputEl.focus();
-        return;
-      }
       const text = (_composerGrillArmed && !/^\[Grill-Me/i.test(rawText))
         ? ((isRu()
             ? '[Grill-Me: проведи детальный опрос по развилкам перед кодом] '
             : '[Grill-Me: run a detailed decision-tree interview before coding] ') + rawText)
         : rawText;
+      if (text.length > 32000) {
+        flashComposerStatus(L('Слишком длинный текст запроса (макс. 32 000 символов)', 'Prompt message is too long (max 32,000 chars)'), 'warn', 4200);
+        if (inputEl) inputEl.focus();
+        return;
+      }
       if (_composerGrillArmed) {
         _composerGrillArmed = false;
         syncComposerGrillToggleUi();
@@ -33215,14 +33326,22 @@
       enqueueSmartComposerMessage(text);
     }
 
+    let _smartContextSeq = 0;
+
     async function loadSmartComposerContext() {
+      const reqSeq = ++_smartContextSeq;
+      const wsEpoch = typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
       try {
         const res = await panelFetch('/api/autocomplete', {
           method: 'POST',
           body: JSON.stringify({ mode: 'context' }),
         });
+        if (reqSeq !== _smartContextSeq) return;
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         if (!res || !res.ok) return;
         const data = await res.json();
+        if (reqSeq !== _smartContextSeq) return;
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         if (data && data.ok && Array.isArray(data.chips)) {
           renderSmartComposerChips(data.chips);
         }
@@ -33635,21 +33754,27 @@
       }
     }
 
+    let _composerVoiceSeq = 0;
+
     function toggleComposerVoice() {
       const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
       if (!Rec) {
         flashComposerStatus(L('Голосовой ввод Web Speech не поддерживается в текущем окне WebView', 'Web Speech voice input is not supported in this WebView'), 'warn', 4200);
         return;
       }
+      const btn = document.getElementById('btnVoiceComposer');
       if (_composerVoiceRec) {
-        try { _composerVoiceRec.stop(); } catch {}
+        const prevRec = _composerVoiceRec;
         _composerVoiceRec = null;
+        _composerVoiceSeq += 1;
+        if (btn) btn.classList.remove('active');
+        try { prevRec.stop(); } catch {}
         flashComposerStatus(L('Запись остановлена', 'Recording stopped'), 'info', 2000);
         return;
       }
-      const btn = document.getElementById('btnVoiceComposer');
       try {
         const rec = new Rec();
+        const voiceSeq = ++_composerVoiceSeq;
         _composerVoiceRec = rec;
         rec.lang = isRu() ? 'ru-RU' : 'en-US';
         rec.interimResults = false;
@@ -33659,25 +33784,40 @@
         rec.onresult = async function (ev) {
           const rawTranscript = (ev.results && ev.results[0] && ev.results[0][0] && ev.results[0][0].transcript) || '';
           if (!rawTranscript) return;
+          const inputEl = document.getElementById('smartComposerInput');
+          const draftBefore = inputEl ? inputEl.value : '';
+          const reqSeqBefore = typeof _smartReqSeq === 'number' ? _smartReqSeq : 0;
+          const isStaleDraft = function () {
+            if (voiceSeq !== _composerVoiceSeq) return true;
+            if (typeof _smartReqSeq === 'number' && _smartReqSeq !== reqSeqBefore) return true;
+            if (inputEl && inputEl.value !== draftBefore) return true;
+            return false;
+          };
           try {
             const res = await panelFetch('/api/composer/voice-structure', {
               method: 'POST',
               body: JSON.stringify({ rawTranscript }),
             });
+            if (isStaleDraft()) return;
             const data = res ? await res.json() : null;
+            if (isStaleDraft()) return;
             const cleanText = (data && data.ok && data.structuredPrompt) ? data.structuredPrompt : rawTranscript;
             applyComposerChip(cleanText);
             flashComposerStatus(L('✓ Голос структурирован в промпт', '✓ Voice structured into prompt'), 'ok', 3500);
           } catch {
+            if (isStaleDraft()) return;
             applyComposerChip(rawTranscript);
           }
         };
         rec.onerror = function () {
+          if (_composerVoiceRec !== rec) return;
           flashComposerStatus(L('Не удалось распознать речь', 'Could not recognize speech'), 'warn', 3200);
         };
         rec.onend = function () {
-          _composerVoiceRec = null;
-          if (btn) btn.classList.remove('active');
+          if (_composerVoiceRec === rec) {
+            _composerVoiceRec = null;
+            if (btn) btn.classList.remove('active');
+          }
         };
         rec.start();
       } catch {
@@ -34083,9 +34223,7 @@
     function pgAppendWorkspaceParam(params) {
       if (!params || typeof params.set !== 'function') return params;
       const ws = pgGetEffectiveWorkspaceRoot();
-      if (ws) {
-        params.set('rootDir', ws);
-      }
+      params.set('rootDir', ws || '__auto__');
       return params;
     }
 
@@ -37517,6 +37655,7 @@
           const dx = ev.clientX - pgState.lastClientX;
           const dy = ev.clientY - pgState.lastClientY;
           if (Math.abs(dx) > 2 || Math.abs(dy) > 2) pgState.dragMoved = true;
+          if (!pgState.dragMoved) return;
           const world = pgScreenToWorld(sx, sy);
           pgState.dragNode.fx = world.x;
           pgState.dragNode.fy = world.y;
@@ -40202,8 +40341,7 @@
     }
 
     function pgClearAiChat() {
-      pgState.aiHistory = [];
-      pgState.aiLastPrompt = '';
+      pgAbortActiveAiRequest({ clearHistory: true });
       pgClearAiMapOverlay();
       pgRenderAiChatBox();
     }
@@ -40297,14 +40435,22 @@
       return '#9ca3af';
     }
 
-    function pgGetNodeEstTokens(nodeId) {
+    function pgGetNodeEstTokens(nodeId, rawNodeMap) {
       if (!nodeId) return 0;
-      const rawNodes = Array.isArray(pgState.rawGraphData?.nodes) ? pgState.rawGraphData.nodes : [];
-      for (let i = 0; i < rawNodes.length; i++) {
-        const rn = rawNodes[i];
-        if (rn.id === nodeId) {
+      if (rawNodeMap && typeof rawNodeMap.get === 'function') {
+        const rn = rawNodeMap.get(nodeId);
+        if (rn) {
           if (Number(rn.estTokens) > 0) return Number(rn.estTokens);
           return Math.max(10, Math.round(Number(rn.lines || 20) * 11));
+        }
+      } else {
+        const rawNodes = Array.isArray(pgState.rawGraphData?.nodes) ? pgState.rawGraphData.nodes : [];
+        for (let i = 0; i < rawNodes.length; i++) {
+          const rn = rawNodes[i];
+          if (rn.id === nodeId) {
+            if (Number(rn.estTokens) > 0) return Number(rn.estTokens);
+            return Math.max(10, Math.round(Number(rn.lines || 20) * 11));
+          }
         }
       }
       const n = pgState.nodeById.get(nodeId);
@@ -40494,7 +40640,7 @@
       const affectedTestsSet = new Set();
       let estTokens = 0;
       fileWaveMap.forEach(function (_hop, fid) {
-        estTokens += pgGetNodeEstTokens(fid);
+        estTokens += pgGetNodeEstTokens(fid, rawNodeMap);
         const nodeObj = rawNodeMap.get(fid);
         if (nodeObj && nodeObj.isTest) {
           affectedTestsSet.add(fid);
@@ -40542,6 +40688,11 @@
     function pgComputeHotspotScores() {
       const scoreMap = new Map();
       const rankList = [];
+      if (pgState.churnLoading && !pgState.churnLoaded) {
+        pgState.hotspotScoreMap = scoreMap;
+        pgState.hotspotRankList = rankList;
+        return { scoreMap, rankList };
+      }
       const rawNodes = Array.isArray(pgState.rawGraphData?.nodes) ? pgState.rawGraphData.nodes : [];
       const churnMap = pgState.churnByFile && typeof pgState.churnByFile === 'object' ? pgState.churnByFile : {};
       if (rawNodes.length === 0) {
@@ -40615,6 +40766,7 @@
       const seq = (pgState.churnSeq || 0) + 1;
       pgState.churnSeq = seq;
       pgState.churnLoading = true;
+      pgState.churnError = '';
       const reqDays = pgState.churnDays || 90;
       let rendered = false;
       try {
@@ -40623,10 +40775,11 @@
         if (forceRefresh) params.set('refresh', '1');
         if (typeof pgAppendWorkspaceParam === 'function') pgAppendWorkspaceParam(params);
         const res = await panelFetch('/api/project-graph/git-churn?' + params.toString());
-        const data = res && res.ok ? await res.json().catch(function () { return null; }) : null;
+        const data = res ? await res.json().catch(function () { return null; }) : null;
         if (seq !== pgState.churnSeq) return;
-        if (data && data.ok) {
+        if (res && res.ok && data && data.ok) {
           pgState.churnAvailable = Boolean(data.available);
+          pgState.churnError = '';
           pgState.churnMax = Number(data.maxChurn || 0);
           pgState.churnByFile = data.churnByFile && typeof data.churnByFile === 'object' ? data.churnByFile : {};
           pgState.churnLoaded = true;
@@ -40638,9 +40791,21 @@
           pgStartLoop();
         } else {
           pgState.churnAvailable = false;
+          pgState.churnByFile = {};
+          pgState.churnMax = 0;
+          pgState.hotspotScoreMap = new Map();
+          pgState.hotspotRankList = [];
+          pgState.churnError = (data && data.error) || (res && !res.ok ? ('HTTP ' + res.status) : L('Не удалось загрузить историю Git', 'Failed to load Git churn'));
         }
-      } catch {
-        if (seq === pgState.churnSeq) pgState.churnAvailable = false;
+      } catch (err) {
+        if (seq === pgState.churnSeq) {
+          pgState.churnAvailable = false;
+          pgState.churnByFile = {};
+          pgState.churnMax = 0;
+          pgState.hotspotScoreMap = new Map();
+          pgState.hotspotRankList = [];
+          pgState.churnError = (err && err.message) || L('Ошибка загрузки истории Git', 'Git churn request failed');
+        }
       } finally {
         if (seq === pgState.churnSeq) {
           pgState.churnLoading = false;
@@ -40654,6 +40819,9 @@
       if (pgState.churnDays === next && pgState.churnLoaded) return;
       pgState.churnDays = next;
       pgState.churnLoaded = false;
+      pgState.churnByFile = {};
+      pgState.churnMax = 0;
+      pgState.churnError = '';
       pgState.hotspotScoreMap = new Map();
       pgState.hotspotRankList = [];
       const loadPromise = pgLoadGitChurn(true);
@@ -41001,9 +41169,17 @@
         if (typeof pgAppendWorkspaceParam === 'function') pgAppendWorkspaceParam(params);
         const res = await panelFetch('/api/project-graph/path?' + params.toString());
         if (seq !== pgState.pathSeq) return;
-        const data = await res.json();
+        const data = res ? await res.json().catch(function () { return null; }) : null;
         if (seq !== pgState.pathSeq) return;
-        pgState.pathResult = data || { ok: false, found: false };
+        if (!res || !res.ok || !data || data.ok === false) {
+          pgState.pathResult = {
+            ok: false,
+            found: false,
+            error: (data && data.error) || (res && !res.ok ? ('HTTP ' + res.status) : 'Path query error'),
+          };
+        } else {
+          pgState.pathResult = data;
+        }
       } catch (err) {
         if (seq !== pgState.pathSeq) return;
         pgState.pathResult = { ok: false, found: false, error: err && err.message ? err.message : 'Path query error' };
@@ -41373,7 +41549,9 @@
 
         if (pgState.churnLoading) {
           html += '<div class="pg-lens-sub">' + L('Считаем историю правок Git…', 'Analyzing Git commit churn…') + '</div>';
-        } else if (!pgState.churnAvailable && pgState.churnLoaded) {
+        } else if (pgState.churnError) {
+          html += '<div class="pg-lens-sub">' + L('Ошибка загрузки истории Git: ', 'Failed to load Git history: ') + escapeHtml(pgState.churnError) + '</div>';
+        } else if (!pgState.churnAvailable && !pgState.churnLoading) {
           html += '<div class="pg-lens-sub">' + L('История Git недоступна для этой папки.', 'Git history unavailable in this folder.') + '</div>';
         } else if (list.length === 0) {
           html += '<div class="pg-lens-sub">' + L('За выбранный период нет коммитов по файлам карты.', 'No file commits found in selected window.') + '</div>';
@@ -41414,7 +41592,9 @@
         if (pgState.pathLoading) {
           html += '<div class="pg-lens-sub">' + L('Ищем кратчайший путь в графе RAM…', 'Searching shortest path in RAM graph…') + '</div>';
         } else if (pgState.pathFrom && pgState.pathTo && res) {
-          if (res.found && Array.isArray(res.path) && res.path.length > 0) {
+          if (res.ok === false || res.error) {
+            html += '<div class="pg-lens-sub">' + L('Ошибка поиска пути: ', 'Path query failed: ') + escapeHtml(res.error || L('запрос не выполнен', 'request failed')) + '</div>';
+          } else if (res.found && Array.isArray(res.path) && res.path.length > 0) {
             html += '<div class="pg-lens-sub">' + L('Найдено за ', 'Found in ') + '<strong>' + Number(res.hops || Math.max(0, res.path.length - 1)) + '</strong> ' + L('шаг(а/ов)', 'hop(s)') + '</div>';
             for (let i = 0; i < res.path.length; i++) {
               const step = res.path[i];
@@ -41986,7 +42166,13 @@
         pgRenderInspector();
         pgStartLoop();
       } catch {
-        if (seq === pgState.semanticSeq) pgState.semanticScores = new Map();
+        if (seq === pgState.semanticSeq) {
+          pgState.semanticScores = new Map();
+          pgState.semanticMode = '';
+          if (typeof pgRenderLegendExtra === 'function') pgRenderLegendExtra();
+          pgRenderInspector();
+          pgStartLoop();
+        }
       } finally {
         if (seq === pgState.semanticSeq) pgState.semanticLoading = false;
       }
@@ -43462,9 +43648,9 @@
       if (step.accordionId && typeof setInlineSectionOpen === 'function') {
         setInlineSectionOpen(step.accordionId, true, true);
       }
-      if (step.selector) {
-        const el = document.querySelector(step.selector) || (step.fallbackSelector ? document.querySelector(step.fallbackSelector) : null);
-        if (el) mtScrollTargetIntoView(el, dockTop);
+      if (step.selector || step.fallbackSelector) {
+        const resolved = mtResolveStepTarget(step);
+        if (resolved && resolved.el) mtScrollTargetIntoView(resolved.el, dockTop);
       }
     }
 
@@ -43630,6 +43816,7 @@
           if (n) n.textContent = mtText('Полный курс с нуля (22 шага)', 'Full beginner course (22 steps)');
           if (d) d.textContent = mtText('Подробный разбор всех вкладок и понятий простыми словами', 'Every tab and feature explained in plain words');
         }
+        mtPositionOverlay();
         mtScheduleReposition();
         return;
       }
@@ -43790,10 +43977,14 @@
       const wasOpen = _mascotTourState.open;
       if (!wasOpen) {
         _mascotTourState.prevFocusEl = (typeof document.activeElement === 'object' && document.activeElement) ? document.activeElement : null;
+        _mascotTourState.prevTab = (document.body && document.body.getAttribute('data-full-tab')) || 'cockpit';
+        _mascotTourState.prevBugsSubTab = (document.body && document.body.getAttribute('data-bugs-subtab')) || 'snaps';
+        _mascotTourState.prevMemorySubTab = (document.body && document.body.getAttribute('data-memory-subtab')) || 'recipes';
+        const scrollBody = typeof document.querySelector === 'function'
+          ? document.querySelector('.full-workspace-shell > .window-body')
+          : null;
+        _mascotTourState.prevScrollTop = scrollBody ? Number(scrollBody.scrollTop || 0) : null;
       }
-      _mascotTourState.prevTab = (document.body && document.body.getAttribute('data-full-tab')) || 'cockpit';
-      _mascotTourState.prevBugsSubTab = (document.body && document.body.getAttribute('data-bugs-subtab')) || 'snaps';
-      _mascotTourState.prevMemorySubTab = (document.body && document.body.getAttribute('data-memory-subtab')) || 'recipes';
       _mascotTourState.open = true;
       _mascotTourState.prevBotLeft = null;
 
@@ -43827,6 +44018,7 @@
         return;
       }
       mtRenderUi();
+      mtFocusIntoTourOverlay(typeof document !== 'undefined' ? document.getElementById('tunnelTourOverlay') : null);
     }
 
     function nextMascotTourStep() {
@@ -43845,6 +44037,7 @@
       if (_mascotTourState.stepIdx <= 0) {
         _mascotTourState.mode = 'picker';
         mtRenderUi();
+        mtFocusIntoTourOverlay(typeof document !== 'undefined' ? document.getElementById('tunnelTourOverlay') : null);
         return;
       }
       _mascotTourState.stepIdx -= 1;
@@ -43908,6 +44101,13 @@
           : {};
         setInlineSectionOpen('expertRamGpuFieldset', savedMap.expertRamGpuFieldset === true, true);
       }
+      const scrollBody = typeof document.querySelector === 'function'
+        ? document.querySelector('.full-workspace-shell > .window-body')
+        : null;
+      if (scrollBody && typeof _mascotTourState.prevScrollTop === 'number') {
+        scrollBody.scrollTop = _mascotTourState.prevScrollTop;
+      }
+      _mascotTourState.prevScrollTop = null;
       const prevFocus = _mascotTourState.prevFocusEl;
       _mascotTourState.prevFocusEl = null;
       if (prevFocus && typeof prevFocus.focus === 'function' && (prevFocus.isConnected !== false)) {
@@ -43921,40 +44121,46 @@
       }
     }
 
-    function maybeAutoStartMascotTour(stateObj) {
-      try {
-        if (_mascotTourState.autoStartChecked) return;
-        const st = (stateObj && typeof stateObj === 'object')
-          ? stateObj
-          : (typeof currentState === 'object' && currentState ? currentState : null);
-        if (!st || typeof st.onboardingCompleted !== 'boolean') return;
-        _mascotTourState.autoStartChecked = true;
-        if (st.onboardingCompleted === true) return;
-        if (typeof window === 'undefined' || typeof document === 'undefined') return;
-        if (typeof navigator !== 'undefined' && navigator.webdriver) return;
-        if (typeof window.requestAnimationFrame !== 'function') return;
-        if (_mascotTourState.open) return;
+    function mtHasBlockingModalOpen() {
+      if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return false;
+      const ch = document.getElementById('changelogModalOverlay');
+      const dbg = document.getElementById('debugLogModalOverlay');
+      const pg = document.getElementById('projectGraphModal');
+      return Boolean(
+        (ch && ch.style && ch.style.display === 'flex') ||
+        (dbg && dbg.style && dbg.style.display === 'flex') ||
+        (pg && pg.classList && pg.classList.contains('is-open'))
+      );
+    }
 
-        const ch = document.getElementById('changelogModalOverlay');
-        const dbg = document.getElementById('debugLogModalOverlay');
-        const pg = document.getElementById('projectGraphModal');
-        if ((ch && ch.style.display === 'flex') || (dbg && dbg.style.display === 'flex') || (pg && pg.classList.contains('is-open'))) {
-          return;
-        }
-        if (_mascotTourState.autoStartTimer && typeof clearTimeout === 'function') {
-          clearTimeout(_mascotTourState.autoStartTimer);
-        }
-        if (typeof setTimeout === 'function') {
-          _mascotTourState.autoStartTimer = setTimeout(function () {
-            _mascotTourState.autoStartTimer = 0;
-            if (_mascotTourState.open) return;
-            if (typeof currentState === 'object' && currentState && currentState.onboardingCompleted === true) return;
-            openMascotTour();
-          }, 320);
-        } else {
+    function maybeAutoStartMascotTour(stateObj) {
+      if (_mascotTourState.autoStartChecked) return;
+      const st = (stateObj && typeof stateObj === 'object')
+        ? stateObj
+        : (typeof currentState === 'object' && currentState ? currentState : null);
+      if (!st || typeof st.onboardingCompleted !== 'boolean') return;
+      _mascotTourState.autoStartChecked = true;
+      if (st.onboardingCompleted === true) return;
+      if (typeof window === 'undefined' || typeof document === 'undefined') return;
+      if (typeof navigator !== 'undefined' && navigator.webdriver) return;
+      if (typeof window.requestAnimationFrame !== 'function') return;
+      if (_mascotTourState.open) return;
+      if (mtHasBlockingModalOpen()) return;
+
+      if (_mascotTourState.autoStartTimer && typeof clearTimeout === 'function') {
+        clearTimeout(_mascotTourState.autoStartTimer);
+      }
+      if (typeof setTimeout === 'function') {
+        _mascotTourState.autoStartTimer = setTimeout(function () {
+          _mascotTourState.autoStartTimer = 0;
+          if (_mascotTourState.open) return;
+          if (typeof currentState === 'object' && currentState && currentState.onboardingCompleted === true) return;
+          if (mtHasBlockingModalOpen()) return;
           openMascotTour();
-        }
-      } catch {}
+        }, 320);
+      } else {
+        openMascotTour();
+      }
     }
 </script>
 </body>
