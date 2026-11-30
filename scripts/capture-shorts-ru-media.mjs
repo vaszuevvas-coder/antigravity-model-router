@@ -191,6 +191,8 @@ export async function launchBrowserCdp(browserExe, userDataDir) {
         if (settled) return;
         settled = true;
         cleanupListeners();
+        proc.stdout?.resume?.();
+        proc.stderr?.resume?.();
         rejectUrl(err);
       };
       const timer = setTimeout(() => {
@@ -205,6 +207,8 @@ export async function launchBrowserCdp(browserExe, userDataDir) {
         if (m) {
           settled = true;
           cleanupListeners();
+          proc.stdout?.resume?.();
+          proc.stderr?.resume?.();
           resolveUrl({ cdpPort: Number(m[2]) });
         }
       };
@@ -218,7 +222,9 @@ export async function launchBrowserCdp(browserExe, userDataDir) {
     const deadline = Date.now() + 8000;
     while (Date.now() < deadline && !pageWsUrl && proc.exitCode === null) {
       try {
-        const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
+        const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`, {
+          signal: AbortSignal.timeout(Math.max(250, Math.min(1500, deadline - Date.now()))),
+        });
         if (res.ok) {
           const list = await res.json();
           const t = Array.isArray(list) ? list.find((x) => x?.type === 'page' && x?.webSocketDebuggerUrl) : null;
@@ -436,6 +442,8 @@ async function main() {
     TUNNEL_TEST_STATE_PATH: process.env.TUNNEL_TEST_STATE_PATH,
     TUNNEL_CACHE_DIR: process.env.TUNNEL_CACHE_DIR,
     TUNNEL_TEST_ISOLATE_INSTALLED: process.env.TUNNEL_TEST_ISOLATE_INSTALLED,
+    SIDECAR_TOKEN: process.env.SIDECAR_TOKEN,
+    ANTIGRAVITY_SIDECAR_UI_TOKEN: process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN,
   };
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunnel-shorts-ru-cap-'));
   let app = null;
@@ -481,6 +489,8 @@ async function main() {
     process.env.TUNNEL_TEST_STATE_PATH = isoStatePath;
     process.env.TUNNEL_CACHE_DIR = isoCacheDir;
     process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+    delete process.env.SIDECAR_TOKEN;
+    delete process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN;
 
     const { startSidecarPanel } = await import('../sidecars/panel/server.mjs');
     ({ destroyOllamaKeepAliveAgents } = await import('../core/gpu/gpu-shared-state.mjs'));
@@ -488,7 +498,7 @@ async function main() {
 
     console.log('[1/3] Запуск изолированной панели в русском интерфейсе (RU) и Edge CDP...');
     const SidecarAppCls = createIsolatedSidecarAppClass();
-    app = await startSidecarPanel({ port: 0, SidecarAppClass: SidecarAppCls });
+    app = await startSidecarPanel({ port: 0, SidecarAppClass: SidecarAppCls, expectedToken: '' });
     const originUrl = `http://127.0.0.1:${app.port}`;
     cdp = await launchBrowserCdp(browserExe, path.join(tmpDir, 'profile'));
 
@@ -503,11 +513,18 @@ async function main() {
 
     await cdp.evaluate(async () => {
       const deadline = Date.now() + 12000;
+      let hydrated = false;
       while (Date.now() < deadline) {
         const ver = document.getElementById('footerPluginVersion')?.textContent || '';
         const theme = document.body.getAttribute('data-panel-theme');
-        if (/\bv\d+\./.test(ver) && theme) break;
+        if (/\bv\d+\./.test(ver) && theme) {
+          hydrated = true;
+          break;
+        }
         await new Promise((r) => setTimeout(r, 50));
+      }
+      if (!hydrated) {
+        throw new Error('Panel UI hydration timeout');
       }
       if (typeof setUiLanguage === 'function') await setUiLanguage('ru');
       if (typeof setPanelFullTab === 'function') setPanelFullTab('cockpit', { silent: true });
@@ -780,7 +797,13 @@ async function main() {
     const nodeScreenPt = await cdp.evaluate((hubId) => {
       const node = pgState.nodeById?.get(hubId) || pgState.nodes?.[0];
       if (!node) return null;
-      if (typeof pgSelectNode === 'function') pgSelectNode(node.id);
+      const savedCamX = pgState.camX;
+      const savedCamY = pgState.camY;
+      const savedCamScale = pgState.camScale;
+      if (typeof pgSelectNodeById === 'function') pgSelectNodeById(node.id);
+      pgState.camX = savedCamX;
+      pgState.camY = savedCamY;
+      pgState.camScale = savedCamScale;
       const sx = (node.x - pgState.camX) * pgState.camScale + pgState.width / 2;
       const sy = (node.y - pgState.camY) * pgState.camScale + pgState.height / 2;
       if (typeof pgUpdateHoverTooltip === 'function') pgUpdateHoverTooltip(node, sx, sy);
@@ -801,7 +824,7 @@ async function main() {
         if (typeof pgUpdateHoverTooltip === 'function') pgUpdateHoverTooltip(null, 0, 0);
         if (typeof pgSetLens === 'function') await pgSetLens('blast');
         await new Promise((r) => setTimeout(r, 300));
-        if (hubId && typeof pgSelectNode === 'function') pgSelectNode(hubId);
+        if (hubId && typeof pgSelectNodeById === 'function') pgSelectNodeById(hubId);
         await new Promise((r) => setTimeout(r, 200));
       }, filesMeta.hubId);
     });

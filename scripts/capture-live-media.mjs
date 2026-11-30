@@ -549,6 +549,8 @@ async function main() {
     TUNNEL_TEST_STATE_PATH: process.env.TUNNEL_TEST_STATE_PATH,
     TUNNEL_CACHE_DIR: process.env.TUNNEL_CACHE_DIR,
     TUNNEL_TEST_ISOLATE_INSTALLED: process.env.TUNNEL_TEST_ISOLATE_INSTALLED,
+    SIDECAR_TOKEN: process.env.SIDECAR_TOKEN,
+    ANTIGRAVITY_SIDECAR_UI_TOKEN: process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN,
   };
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunnel-promo-cap-'));
   let app = null;
@@ -595,6 +597,8 @@ async function main() {
     process.env.TUNNEL_TEST_STATE_PATH = isoStatePath;
     process.env.TUNNEL_CACHE_DIR = isoCacheDir;
     process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+    delete process.env.SIDECAR_TOKEN;
+    delete process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN;
 
     console.log('[1/4] Measuring real engine telemetry...');
     const telemetry = await measureRealEngineTelemetry();
@@ -605,7 +609,7 @@ async function main() {
 
     console.log('[2/4] Booting real sidecar panel & headless Edge CDP...');
     const SidecarAppCls = createIsolatedSidecarAppClass();
-    app = await startSidecarPanel({ port: 0, SidecarAppClass: SidecarAppCls });
+    app = await startSidecarPanel({ port: 0, SidecarAppClass: SidecarAppCls, expectedToken: '' });
     const originUrl = `http://127.0.0.1:${app.port}`;
     cdp = await launchBrowserCdp(browserExe, path.join(tmpDir, 'profile'));
 
@@ -1153,6 +1157,7 @@ async function main() {
     fs.writeFileSync(compFile, compositeHtml, 'utf8');
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1680, height: 1260, deviceScaleFactor: 1, mobile: false });
     const load2 = cdp.waitForEvent('Page.loadEventFired', 15000);
+    load2.catch(() => {});
     await cdp.send('Page.navigate', { url: `file:///${compFile.replace(/\\/g, '/')}` });
     await load2;
     await sleep(250);
@@ -1200,6 +1205,10 @@ async function main() {
     try { await app?.close?.(); } catch {}
     try { await shutdownCpuPool?.(); } catch {}
     try { destroyOllamaKeepAliveAgents?.(); } catch {}
+    try {
+      const { knowledgeHub } = await import('../core/sqlite-knowledge-hub.mjs');
+      knowledgeHub?.close?.();
+    } catch {}
     for (const [k, v] of Object.entries(prevEnv)) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;

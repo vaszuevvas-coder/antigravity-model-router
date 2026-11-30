@@ -884,5 +884,42 @@ test('AUD-467 & AUD-468: run-mega-diagnostic Contour 6 uses pgSelectNodeById and
   assert.match(megaSrc, /\(!graphRes\.hasSelectableNode\s*\|\|\s*Boolean\(graphRes\.selectedId\)\)/);
 });
 
+test('AUD-450, AUD-451 & AUD-452: capture-live-media isolates sidecar tokens, closes knowledgeHub before tmpDir rm and catches load2', () => {
+  const src = fs.readFileSync(path.join(ROOT_DIR, 'scripts', 'capture-live-media.mjs'), 'utf8');
+  assert.match(src, /SIDECAR_TOKEN:\s*process\.env\.SIDECAR_TOKEN/);
+  assert.match(src, /ANTIGRAVITY_SIDECAR_UI_TOKEN:\s*process\.env\.ANTIGRAVITY_SIDECAR_UI_TOKEN/);
+  assert.match(src, /delete process\.env\.SIDECAR_TOKEN;/);
+  assert.match(src, /delete process\.env\.ANTIGRAVITY_SIDECAR_UI_TOKEN;/);
+  assert.match(src, /startSidecarPanel\(\{\s*port:\s*0,\s*SidecarAppClass:\s*SidecarAppCls,\s*expectedToken:\s*''\s*\}\)/);
+  assert.match(src, /const load2 = cdp\.waitForEvent\('Page\.loadEventFired',\s*15000\);\s*\r?\n\s*load2\.catch\(\(\) => \{\}\);/);
+  assert.match(src, /knowledgeHub\?\.close\?\.\(\);[\s\S]*?fs\.rmSync\(tmpDir/);
+});
+
+test('AUD-455, AUD-456, AUD-457 & AUD-458: capture-shorts-ru-media drains pipes, times out fetch, isolates token/hydration and uses pgSelectNodeById', () => {
+  const src = fs.readFileSync(path.join(ROOT_DIR, 'scripts', 'capture-shorts-ru-media.mjs'), 'utf8');
+  assert.match(src, /cleanupListeners\(\);\s*\r?\n\s*proc\.stdout\?\.resume\?\.\(\);\s*\r?\n\s*proc\.stderr\?\.resume\?\.\(\);/);
+  assert.match(src, /fetch\(`http:\/\/127\.0\.0\.1:\$\{cdpPort\}\/json\/list`,\s*\{\s*signal:\s*AbortSignal\.timeout\(/);
+  assert.match(src, /SIDECAR_TOKEN:\s*process\.env\.SIDECAR_TOKEN/);
+  assert.match(src, /startSidecarPanel\(\{\s*port:\s*0,\s*SidecarAppClass:\s*SidecarAppCls,\s*expectedToken:\s*''\s*\}\)/);
+  assert.match(src, /throw new Error\('Panel UI hydration timeout'\)/);
+  assert.doesNotMatch(src, /\bpgSelectNode\s*\(/);
+  assert.match(src, /pgSelectNodeById\(node\.id\)/);
+  assert.match(src, /pgSelectNodeById\(hubId\)/);
+  assert.match(src, /const savedCamX = pgState\.camX;[\s\S]*?pgSelectNodeById\(node\.id\);[\s\S]*?pgState\.camX = savedCamX;/);
+});
+
+test('AUD-650, AUD-651 & AUD-652: capture-showcase-8m-media checks webglActive/renderMode, preserves composerMirror spans and closes ramEngine & knowledgeHub', () => {
+  const src = fs.readFileSync(path.join(ROOT_DIR, 'scripts', 'capture-showcase-8m-media.mjs'), 'utf8');
+  assert.doesNotMatch(src, /useWebgl/);
+  assert.match(src, /!pgState\.webglActive\s*&&\s*pgState\.renderMode\s*!==\s*'webgl2'/);
+  assert.doesNotMatch(src, /mirror\.innerHTML\s*=/);
+  assert.match(src, /composerMirrorTyped/);
+  assert.match(src, /composerMirrorGhost/);
+  assert.match(src, /let ramEngine = null;/);
+  assert.match(src, /ramEngine\?\.close\?\.\(\);[\s\S]*?knowledgeHub\?\.close\?\.\(\);[\s\S]*?fs\.rmSync\(tmpDir/);
+  assert.match(src, /tmpDir cleanup failed/);
+});
+
+
 
 

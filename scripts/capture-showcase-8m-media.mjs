@@ -426,6 +426,7 @@ async function main() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunnel-8m-cap-'));
   let app = null;
   let cdp = null;
+  let ramEngine = null;
   let shutdownCpuPool = null;
   let destroyOllamaKeepAliveAgents = null;
 
@@ -472,7 +473,7 @@ async function main() {
 
     console.log('[1/4] Прогрев D:\\ag-mega-bench\\vite в RamMemoryEngine и чтение реальных фрагментов кода...');
     const { RamMemoryEngine } = await import('../core/ram-memory-engine.mjs');
-    const ramEngine = new RamMemoryEngine({ maxBudgetMb: 2048 });
+    ramEngine = new RamMemoryEngine({ maxBudgetMb: 2048 });
     const tWarm0 = performance.now();
     const ws = ramEngine.ensureWarm(VITE_REPO, { startWatcher: false });
     const warmMs = Math.round(performance.now() - tWarm0);
@@ -633,21 +634,20 @@ async function main() {
           }
           await cdp.evaluate((promptStr, ghostStr, frameIdx) => {
             const ta = document.getElementById('smartComposerInput');
-            const mirror = document.getElementById('composerMirror');
+            const typedEl = document.getElementById('composerMirrorTyped');
+            const ghostEl = document.getElementById('composerMirrorGhost');
             const typedChars = Math.min(promptStr.length, Math.floor((frameIdx / 92) * promptStr.length));
             const cur = promptStr.slice(0, typedChars);
             if (ta && ta.value !== cur) {
               ta.value = cur;
               ta.dispatchEvent(new Event('input', { bubbles: true }));
             }
-            if (mirror) {
-              const esc = cur
-                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-                .replace(/(@file:[^\s]+)/g, '<span style="color:#2dd4bf;">$1</span>');
-              const showGhost = frameIdx >= 94;
-              const ghostAlpha = showGhost ? Math.min(0.52, (frameIdx - 94) * 0.04) : 0;
-              const caret = (Math.floor(frameIdx / 8) % 2 === 0) ? '<span style="color:#2dd4bf;">|</span>' : '';
-              mirror.innerHTML = esc + caret + (showGhost ? `<span style="opacity:${ghostAlpha.toFixed(2)};color:#94a3b8;">${ghostStr}</span>` : '');
+            const showGhost = frameIdx >= 94;
+            const ghostAlpha = showGhost ? Math.min(0.52, (frameIdx - 94) * 0.04) : 0;
+            if (typedEl) typedEl.textContent = cur;
+            if (ghostEl) {
+              ghostEl.textContent = showGhost ? ghostStr : '';
+              ghostEl.style.opacity = showGhost ? ghostAlpha.toFixed(2) : '';
             }
           }, fullPromptText, ghostSuffix, f);
         },
@@ -717,11 +717,14 @@ async function main() {
         ta.value = 'Проверь кэш конфига @file:packages/vite/src/node/config.ts и @file:packages/vite/src/node/server/index.ts';
         ta.dispatchEvent(new Event('input', { bubbles: true }));
       }
-      const mirror = document.getElementById('composerMirror');
-      if (mirror) {
-        mirror.innerHTML =
-          'Проверь кэш конфига <span style="color:#2dd4bf;">@file:packages/vite/src/node/config.ts</span> и <span style="color:#2dd4bf;">@file:packages/vite/src/node/server/index.ts</span>' +
-          '<span style="opacity:0.45;color:#94a3b8;"> с учётом горячих перезагрузок и зависимостей плагинов</span>';
+      const typedEl = document.getElementById('composerMirrorTyped');
+      const ghostEl = document.getElementById('composerMirrorGhost');
+      if (typedEl) {
+        typedEl.textContent = 'Проверь кэш конфига @file:packages/vite/src/node/config.ts и @file:packages/vite/src/node/server/index.ts';
+      }
+      if (ghostEl) {
+        ghostEl.textContent = ' с учётом горячих перезагрузок и зависимостей плагинов';
+        ghostEl.style.opacity = '0.45';
       }
     });
     await snapCockpit('cockpit_composer_ghost');
@@ -731,6 +734,13 @@ async function main() {
     await snapCockpit('cockpit_composer_grill');
     await cdp.evaluate(() => {
       if (typeof toggleComposerGrillMe === 'function') toggleComposerGrillMe();
+      const typedEl = document.getElementById('composerMirrorTyped');
+      const ghostEl = document.getElementById('composerMirrorGhost');
+      if (typedEl) typedEl.textContent = '';
+      if (ghostEl) {
+        ghostEl.textContent = '';
+        ghostEl.style.opacity = '';
+      }
       const ta = document.getElementById('smartComposerInput');
       if (ta) { ta.value = ''; ta.dispatchEvent(new Event('input', { bubbles: true })); }
     });
@@ -1064,7 +1074,7 @@ async function main() {
         if (typeof pgChangeNodeLimit === 'function') await pgChangeNodeLimit('1500');
       }
       await new Promise((r) => setTimeout(r, 1200));
-      if (pgState && !pgState.useWebgl && typeof pgToggleFilter === 'function') {
+      if (pgState && !pgState.webglActive && pgState.renderMode !== 'webgl2' && typeof pgToggleFilter === 'function') {
         pgToggleFilter('webgl');
       }
       await new Promise((r) => setTimeout(r, 500));
@@ -1294,21 +1304,20 @@ async function main() {
         }
         await cdp.evaluate((promptStr, ghostStr, frameIdx) => {
           const ta = document.getElementById('smartComposerInput');
-          const mirror = document.getElementById('composerMirror');
           const typedChars = Math.min(promptStr.length, Math.floor((frameIdx / 92) * promptStr.length));
           const cur = promptStr.slice(0, typedChars);
           if (ta && ta.value !== cur) {
             ta.value = cur;
             ta.dispatchEvent(new Event('input', { bubbles: true }));
           }
-          if (mirror) {
-            const esc = cur
-              .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-              .replace(/(@file:[^\s]+)/g, '<span style="color:#2dd4bf;">$1</span>');
-            const showGhost = frameIdx >= 94;
-            const ghostAlpha = showGhost ? Math.min(0.52, (frameIdx - 94) * 0.04) : 0;
-            const caret = (Math.floor(frameIdx / 8) % 2 === 0) ? '<span style="color:#2dd4bf;">|</span>' : '';
-            mirror.innerHTML = esc + caret + (showGhost ? `<span style="opacity:${ghostAlpha.toFixed(2)};color:#94a3b8;">${ghostStr}</span>` : '');
+          const typedEl = document.getElementById('composerMirrorTyped');
+          const ghostEl = document.getElementById('composerMirrorGhost');
+          const showGhost = frameIdx >= 94;
+          const ghostAlpha = showGhost ? Math.min(0.52, (frameIdx - 94) * 0.04) : 0;
+          if (typedEl) typedEl.textContent = cur;
+          if (ghostEl) {
+            ghostEl.textContent = showGhost ? ghostStr : '';
+            ghostEl.style.opacity = showGhost ? ghostAlpha.toFixed(2) : '';
           }
         }, fullPromptText, ghostSuffix, f);
       },
@@ -1356,11 +1365,26 @@ async function main() {
     try { await app?.close?.(); } catch {}
     try { await shutdownCpuPool?.(); } catch {}
     try { destroyOllamaKeepAliveAgents?.(); } catch {}
+    try {
+      ramEngine?.close?.();
+    } catch (ramCloseErr) {
+      console.warn('[capture-showcase-8m-media] ramEngine.close failed:', ramCloseErr?.message || ramCloseErr);
+    }
+    try {
+      const { knowledgeHub } = await import('../core/sqlite-knowledge-hub.mjs');
+      knowledgeHub?.close?.();
+    } catch (khCloseErr) {
+      console.warn('[capture-showcase-8m-media] knowledgeHub.close failed:', khCloseErr?.message || khCloseErr);
+    }
     for (const [k, v] of Object.entries(prevEnv)) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
-    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 120 }); } catch {}
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 120 });
+    } catch (rmErr) {
+      console.warn('[capture-showcase-8m-media] tmpDir cleanup failed:', rmErr?.message || rmErr);
+    }
   }
 }
 
