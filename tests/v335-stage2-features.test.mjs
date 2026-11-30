@@ -329,7 +329,7 @@ test('3. Sidecar /api/state (roiTimeline), /api/health-doctor, /api/health-docto
     const stRes = await fetch(`${baseUrl}/api/state`, { headers });
     const stJson = await stRes.json();
     assert.equal(stRes.status, 200);
-    assert.ok(stJson.telemetry.ramSavedTokens >= 42000, `Expected mock RAM daemon savings >= 42000, got ${stJson.telemetry.ramSavedTokens}`);
+    assert.equal(stJson.telemetry.ramSavedTokens, 8000, `Expected isolated mock RAM daemon savings === 8000, got ${stJson.telemetry.ramSavedTokens}`);
     assert.ok(stJson.roiTimeline && stJson.roiTimeline.scales && Array.isArray(stJson.roiTimeline.scales.day));
 
     const telCoreRes = await fetch(`${baseUrl}/api/telemetry?sections=core`, { headers });

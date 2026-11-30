@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { knowledgeHub } from '../core/sqlite-knowledge-hub.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -557,6 +558,7 @@ test('3. Real Headless CDP: 22-step full tour keeps spotlight, bubble, and flyin
     if (app) {
       try { await app.close(); } catch {}
     }
+    try { knowledgeHub?.close?.(); } catch {}
     if (prevIsolate === undefined) delete process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
     else process.env.TUNNEL_TEST_ISOLATE_INSTALLED = prevIsolate;
     if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;

@@ -620,18 +620,30 @@ function buildSubtitleTimeline(alignedSegments) {
         const subEnd = gStartMs + Math.round(((wi + 1) / dispCount) * (gEndMs - gStartMs));
         wordEntries.push({ text: grp.words[wi], startMs: subStart, endMs: subEnd });
       }
+      const actualStartMs = Math.min(...wordEntries.map((w) => w.startMs));
+      const actualEndMs = Math.max(...wordEntries.map((w) => w.endMs));
       groups.push({
         segId: seg.id,
         accent: grp.accent || '',
-        startMs: Math.max(0, gStartMs - 40),
-        endMs: gEndMs + 95,
+        startMs: actualStartMs,
+        endMs: actualEndMs,
         words: wordEntries,
       });
     }
   }
   for (let i = 0; i < groups.length - 1; i++) {
-    if (groups[i].endMs > groups[i + 1].startMs) {
-      groups[i].endMs = groups[i + 1].startMs;
+    if (groups[i].endMs >= groups[i + 1].startMs) {
+      const nextStart = groups[i].endMs + 1;
+      groups[i + 1].startMs = nextStart;
+      if (groups[i + 1].words.length > 0) {
+        if (groups[i + 1].words[0].startMs < nextStart) {
+          groups[i + 1].words[0].startMs = nextStart;
+        }
+        if (groups[i + 1].words[0].endMs <= groups[i + 1].words[0].startMs) {
+          groups[i + 1].words[0].endMs = groups[i + 1].words[0].startMs + 60;
+        }
+        groups[i + 1].endMs = Math.max(groups[i + 1].endMs, ...groups[i + 1].words.map((w) => w.endMs));
+      }
     }
   }
   return groups;
@@ -1267,7 +1279,7 @@ function buildShortsHtml({ version, chapters, subtitles, clips }) {
               <span id="cockpitPhaseBadge">УМНЫЙ ВВОД @FILE</span>
             </div>
             <div class="device-body">
-              <img id="cockpitLiveImg" src="/shorts-ru-frames/cockpit/frame-0001.png" alt="Живая панель управления The Tunnel" />
+              <img id="cockpitLiveImg" src="../media/panel-cockpit.png" alt="Живая панель управления The Tunnel" />
             </div>
           </div>
           <div class="proof-strip" id="s2ProofStrip">
@@ -1296,7 +1308,7 @@ function buildShortsHtml({ version, chapters, subtitles, clips }) {
               <span>${mapFiles.fileNodes} файлов · ${mapFiles.fileEdges} связей</span>
             </div>
             <div class="device-body" style="padding:4px;">
-              <img id="mapLiveImg" src="/shorts-ru-frames/map/frame-0001.png" alt="Интерактивная карта проекта The Tunnel" />
+              <img id="mapLiveImg" src="../media/project-map-arch.png" alt="Интерактивная карта проекта The Tunnel" />
             </div>
             <div class="map-hud-foot">
               <strong id="mapFootMode">Папки → Файлы · Плавный зум</strong>
@@ -1535,7 +1547,9 @@ function buildShortsHtml({ version, chapters, subtitles, clips }) {
           const cFrame = Math.min(CLIPS.cockpitCount, 1 + Math.floor(u * CLIPS.cockpitCount));
           const cImg = document.getElementById('cockpitLiveImg');
           if (cImg) {
-            const targetSrc = '/shorts-ru-frames/cockpit/frame-' + pad4(cFrame) + '.png';
+            const targetSrc = isCapture
+              ? ('/shorts-ru-frames/cockpit/frame-' + pad4(cFrame) + '.png')
+              : '../media/demo-cockpit.gif';
             if (cImg.getAttribute('data-cur-src') !== targetSrc) {
               cImg.setAttribute('data-cur-src', targetSrc);
               cImg.src = targetSrc;
@@ -1565,7 +1579,9 @@ function buildShortsHtml({ version, chapters, subtitles, clips }) {
           const mFrame = Math.min(CLIPS.mapCount, 1 + Math.floor(u * CLIPS.mapCount));
           const mImg = document.getElementById('mapLiveImg');
           if (mImg) {
-            const targetSrc = '/shorts-ru-frames/map/frame-' + pad4(mFrame) + '.png';
+            const targetSrc = isCapture
+              ? ('/shorts-ru-frames/map/frame-' + pad4(mFrame) + '.png')
+              : '../media/demo-project-map.gif';
             if (mImg.getAttribute('data-cur-src') !== targetSrc) {
               mImg.setAttribute('data-cur-src', targetSrc);
               mImg.src = targetSrc;

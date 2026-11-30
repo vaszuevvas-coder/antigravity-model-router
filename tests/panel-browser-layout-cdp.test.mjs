@@ -450,6 +450,41 @@ test('Real Headless Chromium/Edge CDP: narrow 320x700 panel layout, scroll, coll
   const prevIsolate = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
   const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
   const prevCacheDir = process.env.TUNNEL_CACHE_DIR;
+  let cleanedUp = false;
+  const cleanup = async () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
+    if (prevCacheDir === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
+    if (prevIsolate === undefined) delete process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
+    else process.env.TUNNEL_TEST_ISOLATE_INSTALLED = prevIsolate;
+    if (cdp) {
+      try { cdp.close(); } catch {}
+      cdp = null;
+    }
+    if (browserProc) {
+      try { killBrowserProcess(browserProc); } catch {}
+      browserProc = null;
+    }
+    if (app) {
+      try {
+        await app.close();
+      } catch {
+        try { app.server?.close?.(); } catch {}
+      }
+      app = null;
+    }
+    try {
+      const { knowledgeHub } = await import('../core/sqlite-knowledge-hub.mjs');
+      knowledgeHub?.close?.();
+    } catch {}
+    try {
+      fs.rmSync(tmpUserDataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 80 });
+    } catch {}
+  };
+  t.after(cleanup);
   try {
     const isolatedStatePath = path.join(tmpUserDataDir, 'router-state.json');
     if (stateSnapshotBuf !== null) {
@@ -478,6 +513,7 @@ test('Real Headless Chromium/Edge CDP: narrow 320x700 panel layout, scroll, coll
     });
 
     const loadFired = cdp.waitForEvent('Page.loadEventFired', null, 15000);
+    loadFired.catch(() => {});
     await cdp.send('Page.navigate', { url: `${originUrl}/` });
     await loadFired;
 
@@ -1284,24 +1320,6 @@ test('Real Headless Chromium/Edge CDP: narrow 320x700 panel layout, scroll, coll
       assert.ok(btn.w >= minW, `Rail button ${btn.id} crushed at 380px: width=${btn.w} < ${minW}`);
     }
   } finally {
-    if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
-    else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
-    if (prevCacheDir === undefined) delete process.env.TUNNEL_CACHE_DIR;
-    else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
-    if (prevIsolate === undefined) delete process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
-    else process.env.TUNNEL_TEST_ISOLATE_INSTALLED = prevIsolate;
-    if (cdp) cdp.close();
-    if (browserProc) killBrowserProcess(browserProc);
-    if (app) {
-      try {
-        await app.close();
-      } catch {
-        try { app.server?.close?.(); } catch {}
-      }
-    }
-
-    try {
-      fs.rmSync(tmpUserDataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 80 });
-    } catch {}
+    await cleanup();
   }
 });

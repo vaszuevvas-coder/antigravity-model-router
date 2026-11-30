@@ -20,6 +20,8 @@ delete process.env.ANTIGRAVITY_LS_ADDRESS;
 delete process.env.ANTIGRAVITY_CSRF_TOKEN;
 delete process.env.ANTIGRAVITY_AGENTAPI_EXE;
 delete process.env.ANTIGRAVITY_PROJECT_ID;
+delete process.env.SIDECAR_TOKEN;
+delete process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN;
 
 function cleanupOwnedSuiteCacheDir() {
   const dir = ownedSuiteCacheDir;

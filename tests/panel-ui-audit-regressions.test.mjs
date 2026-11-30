@@ -7,10 +7,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 
-process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
-delete process.env.ANTIGRAVITY_LS_ADDRESS;
-delete process.env.ANTIGRAVITY_CSRF_TOKEN;
+registerSuiteLifecycle(test);
 delete process.env.ANTIGRAVITY_AGENTAPI_EXE;
 
 import {
@@ -18,6 +17,7 @@ import {
   loadState,
   startSidecarPanel,
 } from '../sidecars/panel/server.mjs';
+import { knowledgeHub } from '../core/sqlite-knowledge-hub.mjs';
 import {
   STALE_BG_TASK_TTL_MS,
   STALE_DAEMON_BG_TASK_TTL_MS,
@@ -496,6 +496,7 @@ test('2. POST /api/update fast path returns compact state quickly while preservi
     assert.ok(fullJson.telemetry && Array.isArray(fullJson.skills) && Array.isArray(fullJson.checkpoints), 'Full update must retain all legacy fields');
   } finally {
     if (app) await app.close();
+    try { knowledgeHub?.close?.(); } catch {}
     if (prevStateEnv === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
     else process.env.TUNNEL_TEST_STATE_PATH = prevStateEnv;
     if (prevCacheEnv === undefined) delete process.env.TUNNEL_CACHE_DIR;
@@ -581,7 +582,12 @@ test('3. Real Headless CDP: HUD swarm badge, 4-item bg preview cap, EN statusPil
       const btn = document.querySelector('[data-action="setUiLanguage"][data-arg="en"]');
       if (!btn) throw new Error('Missing EN language toggle button');
       btn.click();
-      await new Promise((r) => setTimeout(r, 80));
+      const dl = Date.now() + 3000;
+      while (Date.now() < dl) {
+        const pill = document.getElementById('statusPill');
+        if (currentState?.uiLanguage === 'en' && pill && !/[А-Яа-яЁё]/.test(pill.textContent || '')) break;
+        await new Promise((r) => setTimeout(r, 30));
+      }
       const pill = document.getElementById('statusPill');
       if (!pill) throw new Error('Missing #statusPill element');
       return {
@@ -595,8 +601,21 @@ test('3. Real Headless CDP: HUD swarm badge, 4-item bg preview cap, EN statusPil
 
     // Switch back to RU and verify HUD Swarm badge, 4-item preview cap, churn & overflow
     const hudRes = await cdp.evaluate(async () => {
+      if (typeof telemetryPollTimer !== 'undefined' && telemetryPollTimer) {
+        clearTimeout(telemetryPollTimer);
+        telemetryPollTimer = null;
+      }
+      if (typeof invalidateInFlightTelemetryPoll === 'function') invalidateInFlightTelemetryPoll();
+      if (typeof scheduleTelemetryPoll === 'function') scheduleTelemetryPoll = () => {};
+      if (typeof pollTelemetryTick === 'function') pollTelemetryTick = async () => {};
+
       document.querySelector('[data-action="setUiLanguage"][data-arg="ru"]')?.click();
-      await new Promise((r) => setTimeout(r, 120));
+      const dlRu = Date.now() + 3000;
+      while (Date.now() < dlRu) {
+        if (currentState?.uiLanguage === 'ru') break;
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      await new Promise((r) => setTimeout(r, 40));
 
       const now = Date.now();
       const payload = {
@@ -684,6 +703,7 @@ test('3. Real Headless CDP: HUD swarm badge, 4-item bg preview cap, EN statusPil
     if (cdp) cdp.close();
     killBrowserProcess(browserProc);
     if (app) await app.close();
+    try { knowledgeHub?.close?.(); } catch {}
     if (prevStateEnv === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
     else process.env.TUNNEL_TEST_STATE_PATH = prevStateEnv;
     if (prevCacheEnv === undefined) delete process.env.TUNNEL_CACHE_DIR;
@@ -1070,7 +1090,7 @@ test('7. Regression: panel-telemetry-collectors hardening (error honesty, ISO da
     if (prevHome === undefined) delete process.env.HOME;
     else process.env.HOME = prevHome;
     invalidateGuardPulseCache();
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 }); } catch {}
   }
 });
 

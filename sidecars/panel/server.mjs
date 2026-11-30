@@ -1691,20 +1691,12 @@ export async function startSidecarPanel(options = {}) {
           const targetWs = wsRoot || activeWs;
           const daemonRes = await postRamDaemonJson('/warm', { wsPath: targetWs }, 20000);
           if (daemonRes && daemonRes.ok) return daemonRes;
-          const { RamMemoryEngine } = await import('../../core/ram-memory-engine.mjs');
-          const ram = new RamMemoryEngine({ startWatcher: false });
-          try {
-            const warmRes = ram.warmWorkspace(targetWs, { startWatcher: false });
-            const count = Number(warmRes?.filesLoaded || warmRes?.filesCached || 0);
-            return {
-              ok: Boolean(warmRes?.ok),
-              filesLoaded: count,
-              filesCached: count,
-              ...(warmRes?.ok ? {} : { error: warmRes?.error || 'warm_failed' }),
-            };
-          } finally {
-            try { ram.evict('all'); } catch {}
-          }
+          return {
+            ok: false,
+            filesLoaded: 0,
+            filesCached: 0,
+            error: daemonRes?.error || 'daemon-offline',
+          };
         },
         pruneWorktreesFn: async (orphans) => {
           const mod = await getShadowWorktreeMod();

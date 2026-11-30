@@ -394,6 +394,7 @@ test('5. /api/telemetry detects Health-Doctor issues even when sec.hw=false & in
 
   const TestApp = createTestSidecarAppClass();
   let app = null;
+  let mockRamDaemon = null;
   try {
     app = await startSidecarPanel({ SidecarAppClass: TestApp, disableWatchdog: true });
     const baseUrl = `http://127.0.0.1:${app.port}`;
@@ -436,10 +437,79 @@ test('5. /api/telemetry detects Health-Doctor issues even when sec.hw=false & in
       'doctorCount must drop immediately after disabling ramCacheEnabled'
     );
 
-    // 5e. Re-enable ramCacheEnabled and call /api/health-doctor/fix
+    // 5e. Re-enable ramCacheEnabled: offline daemon returns honest failure (daemon-offline); live daemon resolves ram_daemon_cold
     const reenableRes = await reqJson(baseUrl, '/api/state', 'POST', { ramCacheEnabled: true, fast: true });
     assert.equal(reenableRes.status, 200);
     assert.equal(reenableRes.data.ok, true);
+
+    const offlineFixRes = await reqJson(baseUrl, '/api/health-doctor/fix', 'POST', { fixAction: 'warm_ram_cache', rootDir: wsDir });
+    assert.equal(offlineFixRes.status, 200);
+    assert.equal(offlineFixRes.data.ok, true);
+    assert.equal(offlineFixRes.data.applied, 0, `Offline RAM daemon must yield applied=0, got ${JSON.stringify(offlineFixRes.data)}`);
+    assert.ok(
+      Array.isArray(offlineFixRes.data.log) &&
+        offlineFixRes.data.log.some((entry) => entry.action === 'warm_ram_cache' && entry.ok === false && /daemon-offline/i.test(entry.messageEn || '')),
+      `Expected warm_ram_cache log entry ok:false with daemon-offline, got ${JSON.stringify(offlineFixRes.data.log)}`
+    );
+    assert.equal(offlineFixRes.data.health?.checks?.ramWarmOk, false);
+    assert.equal(
+      offlineFixRes.data.health?.issues?.some((i) => i.id === 'ram_daemon_cold'),
+      true,
+      'ram_daemon_cold must stay unresolved when RAM daemon is offline'
+    );
+    const telOffline = await reqJson(baseUrl, `/api/telemetry?sections=core&rootDir=${encodeURIComponent(wsDir)}`, 'GET');
+    assert.equal(
+      telOffline.data.guardPulse?.env?.doctorIssues?.some((i) => i.id === 'ram_daemon_cold'),
+      true,
+      'Subsequent /api/telemetry must still report ram_daemon_cold when daemon is offline'
+    );
+
+    // Now start mock RAM daemon and verify warm_ram_cache resolves ram_daemon_cold cleanly
+    let daemonWarmed = false;
+    mockRamDaemon = http.createServer((req, res) => {
+      if (req.headers['x-ram-token'] !== 'mock-gd-tok') {
+        res.writeHead(403, { Connection: 'close' });
+        res.end('{}');
+        return;
+      }
+      if (req.method === 'GET' && req.url === '/health') {
+        res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
+        res.end(JSON.stringify({
+          ok: true,
+          pid: process.pid,
+          stats: {
+            hits: 1,
+            misses: 0,
+            searches: 0,
+            savedTokensEstimate: 100,
+            cachedFiles: daemonWarmed ? 1 : 0,
+            workspaces: daemonWarmed ? [{ workspace: wsDir, files: 1, partialLazyLoad: false }] : [],
+          },
+        }));
+        return;
+      }
+      if (req.method === 'POST' && req.url === '/warm') {
+        daemonWarmed = true;
+        res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
+        res.end(JSON.stringify({ ok: true, workspace: wsDir, filesLoaded: 1, filesCached: 1 }));
+        return;
+      }
+      res.writeHead(404, { Connection: 'close' });
+      res.end('{}');
+    });
+    await new Promise((r) => mockRamDaemon.listen(0, '127.0.0.1', r));
+    const ramPort = mockRamDaemon.address().port;
+    fs.writeFileSync(
+      path.join(cacheDir, 'ram-daemon.json'),
+      JSON.stringify({
+        pid: process.pid,
+        port: ramPort,
+        token: 'mock-gd-tok',
+        instances: { [String(process.pid)]: { pid: process.pid, port: ramPort, token: 'mock-gd-tok' } },
+      }),
+      'utf8'
+    );
+
     const fixRes = await reqJson(baseUrl, '/api/health-doctor/fix', 'POST', { fixAction: 'warm_ram_cache', rootDir: wsDir });
     assert.equal(fixRes.status, 200);
     assert.equal(fixRes.data.ok, true);
@@ -448,7 +518,20 @@ test('5. /api/telemetry detects Health-Doctor issues even when sec.hw=false & in
       Array.isArray(fixRes.data.log) && fixRes.data.log.some((entry) => entry.action === 'warm_ram_cache' && entry.ok === true),
       `Expected warm_ram_cache log entry ok:true, got ${JSON.stringify(fixRes.data.log)}`
     );
+    assert.equal(fixRes.data.health?.checks?.ramWarmOk, true);
+    assert.equal(
+      fixRes.data.health?.issues?.some((i) => i.id === 'ram_daemon_cold'),
+      false,
+      'ram_daemon_cold must be resolved after warming live RAM daemon'
+    );
+    const telOnline = await reqJson(baseUrl, `/api/telemetry?sections=core&rootDir=${encodeURIComponent(wsDir)}`, 'GET');
+    assert.equal(
+      telOnline.data.guardPulse?.env?.doctorIssues?.some((i) => i.id === 'ram_daemon_cold'),
+      false,
+      'Subsequent /api/telemetry must reflect resolved ram_daemon_cold'
+    );
   } finally {
+    if (mockRamDaemon) await new Promise((r) => mockRamDaemon.close(r));
     try { knowledgeHub.close(); } catch {}
     if (app) await app.close();
     if (prevStateEnv === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;

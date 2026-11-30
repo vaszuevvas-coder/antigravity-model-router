@@ -174,7 +174,7 @@ test('2. GET /api/project-graph returns global graph, filters tests, and travers
     process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
     process.env.TUNNEL_TEST_STATE_PATH = path.join(tmpPanelDir, 'router-state.json');
     process.env.TUNNEL_CACHE_DIR = path.join(tmpPanelDir, '.cache');
-    app = await startSidecarPanel({ SidecarAppClass: MiniSidecarApp });
+    app = await startSidecarPanel({ SidecarAppClass: MiniSidecarApp, expectedToken: '' });
     const graphHandler = app._routes.get('/api/project-graph')?.get('GET');
     assert.equal(typeof graphHandler, 'function', '/api/project-graph GET route must be registered');
 
@@ -1854,7 +1854,7 @@ test('10. Project switcher: /api/project-graph/workspaces, /api/project-graph/pi
     process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
     process.env.TUNNEL_TEST_STATE_PATH = path.join(tmpPanelDir, 'router-state.json');
     process.env.TUNNEL_CACHE_DIR = path.join(tmpPanelDir, '.cache');
-    app = await startSidecarPanel({ SidecarAppClass: MiniSidecarApp });
+    app = await startSidecarPanel({ SidecarAppClass: MiniSidecarApp, expectedToken: '' });
     const workspacesHandler = app._routes.get('/api/project-graph/workspaces')?.get('GET');
     const pickFolderHandler = app._routes.get('/api/project-graph/pick-folder')?.get('POST');
     assert.equal(typeof workspacesHandler, 'function', '/api/project-graph/workspaces GET route must be registered');
@@ -4788,7 +4788,7 @@ test('30. Fragile file "Карта" deep-link: open-window focus param, path san
     process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
     process.env.TUNNEL_TEST_STATE_PATH = path.join(tmpPanelDir, 'router-state.json');
     process.env.TUNNEL_CACHE_DIR = path.join(tmpPanelDir, 'cache');
-    panelApp = await startSidecarPanel({ SidecarAppClass: MiniSidecarApp });
+    panelApp = await startSidecarPanel({ SidecarAppClass: MiniSidecarApp, expectedToken: '' });
     try {
       const openWindowHandler = panelApp._routes.get('/api/project-graph/open-window')?.get('POST');
       assert.equal(typeof openWindowHandler, 'function', '/api/project-graph/open-window POST route must exist');
@@ -5119,7 +5119,7 @@ test('30b. Project Map "Open question in Smart Composer" works in standalone (se
     process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
     process.env.TUNNEL_CACHE_DIR = cacheDir;
     fs.writeFileSync(process.env.TUNNEL_TEST_STATE_PATH, JSON.stringify({ onboardingCompleted: true, uiLanguage: 'ru' }, null, 2));
-    app = await startSidecarPanel({ SidecarAppClass: MiniSidecarApp });
+    app = await startSidecarPanel({ SidecarAppClass: MiniSidecarApp, expectedToken: '' });
     const handoffHandler = app._routes.get('/api/composer/handoff')?.get('POST');
     const telemetryHandler = app._routes.get('/api/telemetry')?.get('GET');
     assert.equal(typeof handoffHandler, 'function', 'POST /api/composer/handoff must be registered');
@@ -5549,7 +5549,7 @@ test('32. Project Map preserves Russian language via open-window ?lang=, GET /ap
       run() { return Promise.resolve(); }
       close() {}
     }
-    const app = await startSidecarPanel({ SidecarAppClass: MiniApp });
+    const app = await startSidecarPanel({ SidecarAppClass: MiniApp, expectedToken: '' });
     try {
       const openWin = app._routes.get('/api/project-graph/open-window')?.get('POST');
       const winRes = await openWin(

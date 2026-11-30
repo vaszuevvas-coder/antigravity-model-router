@@ -1343,8 +1343,13 @@ test('21. Migrated Stress Contracts: v3.7 P0/P1 Sidecar/GPU/Security & v3.8 CPU 
   assert.match(wpfScript, /ShowActivated="False"/);
 
   const hudGuardRes = ensureFloatingHudRunning();
-  assert.equal(hudGuardRes.ok, true);
-  assert.equal(hudGuardRes.skippedInTest, true);
+  if (process.platform === 'win32') {
+    assert.equal(hudGuardRes.ok, true);
+    assert.equal(hudGuardRes.skippedInTest, true);
+  } else {
+    assert.equal(hudGuardRes.ok, false);
+    assert.equal(hudGuardRes.supported, false);
+  }
   assert.equal(typeof getFloatingHudStatus().enabled, 'boolean');
 });
 

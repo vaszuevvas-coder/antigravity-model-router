@@ -742,7 +742,8 @@ export function collectTelemetry(configuredThreshold = 120000, options = {}) {
   const rawThresh = Number(configuredThreshold);
   const numericThreshold = Number.isFinite(rawThresh) && rawThresh > 0 ? rawThresh : 120000;
   const skipGlobalGpu = options?.skipGlobalGpuTelemetry ? '1' : '0';
-  const cacheKey = `${numericThreshold}::${normWs}::${skipGlobalGpu}`;
+  const isoFlag = process.env.TUNNEL_TEST_ISOLATE_INSTALLED === '1' ? 'iso' : 'host';
+  const cacheKey = `${numericThreshold}::${normWs}::${skipGlobalGpu}::${isoFlag}`;
   const now = Date.now();
   if (
     !customBrainDirs &&
@@ -782,11 +783,14 @@ function estimateMcpSchemaTaxTokens(pluginRoot = join(__dirname, '..', '..', '..
 
 function collectTelemetryUncached(configuredThreshold = 120000, options = {}) {
   const geminiRoot = join(homedir(), '.gemini');
+  const isolateHostBrains = process.env.TUNNEL_TEST_ISOLATE_INSTALLED === '1';
   const brainDirs = Array.isArray(options?.brainDirs)
     ? options.brainDirs.filter((p) => existsSync(p))
-    : ['antigravity', 'antigravity-ide', 'antigravity-cli']
-        .map((dir) => join(geminiRoot, dir, 'brain'))
-        .filter((p) => existsSync(p));
+    : (isolateHostBrains
+        ? []
+        : ['antigravity', 'antigravity-ide', 'antigravity-cli']
+            .map((dir) => join(geminiRoot, dir, 'brain'))
+            .filter((p) => existsSync(p)));
   const rawThresh = Number(configuredThreshold);
   const numericThreshold = Number.isFinite(rawThresh) && rawThresh > 0 ? rawThresh : 120000;
 
@@ -2275,11 +2279,14 @@ export function collectRoiTimeline(options = {}) {
   let seededFromTranscripts = false;
   if (slotMap.size === 0 && isFreshBaseline && safeOpts.seedFromTranscripts !== false) {
     const geminiRoot = join(homedir(), '.gemini');
+    const isolateHostBrains = process.env.TUNNEL_TEST_ISOLATE_INSTALLED === '1';
     const brainDirs = Array.isArray(safeOpts.brainDirs)
       ? safeOpts.brainDirs.filter((p) => existsSync(p))
-      : ['antigravity', 'antigravity-ide', 'antigravity-cli']
-          .map((dir) => join(geminiRoot, dir, 'brain'))
-          .filter((p) => existsSync(p));
+      : (isolateHostBrains
+          ? []
+          : ['antigravity', 'antigravity-ide', 'antigravity-cli']
+              .map((dir) => join(geminiRoot, dir, 'brain'))
+              .filter((p) => existsSync(p)));
     const activeChats = [];
     for (const bDir of brainDirs) {
       let ents = [];
