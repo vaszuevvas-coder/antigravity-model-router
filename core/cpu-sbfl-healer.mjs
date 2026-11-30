@@ -64,7 +64,11 @@ export function computeOchiaiScores(
     const seenInRun = new Set();
     for (const fn of run.coveredFunctions) {
       if (!fn || Number(fn.count || 0) <= 0 || !fn.file) continue;
-      const relFile = workspaceRoot ? toPosixRelSafe(workspaceRoot, fn.file) : String(fn.file).replace(/\\/g, '/');
+      const rawFnFile = String(fn.file);
+      const resolvedFnFile = workspaceRoot
+        ? (path.isAbsolute(rawFnFile) ? rawFnFile : path.resolve(workspaceRoot, rawFnFile))
+        : rawFnFile;
+      const relFile = workspaceRoot ? toPosixRelSafe(workspaceRoot, resolvedFnFile) : rawFnFile.replace(/\\/g, '/');
       if (!relFile || relFile.startsWith('..') || relFile.includes('node_modules/')) continue;
       if (excludeTestFiles && /(?:\.test\.|\.spec\.|(?:^|\/)(?:tests?|__tests__)\/)/i.test(relFile)) continue;
 
@@ -362,7 +366,7 @@ export function healSearchBlockBitapAst(
   replaceText = '',
   { maxEditRatio = 0.14, minAmbiguityGap = 0.18 } = {}
 ) {
-  if (!originalContent || !searchText || typeof originalContent !== 'string') {
+  if (!originalContent || !searchText || typeof originalContent !== 'string' || typeof searchText !== 'string') {
     return { healed: false, reason: 'invalid_input' };
   }
 
@@ -545,18 +549,123 @@ export function healSearchBlockBitapAst(
 // 3. Brace-Balanced Intra-Function Goal Skimmer (SWE-Pruner AST)
 // ============================================================================
 
+function stripStringsAndCommentsStateful(line = '', state = { inBlockComment: false, inTemplate: false, tplStack: [] }) {
+  const s = String(line || '');
+  let out = '';
+  let lastSig = '';
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    const next = i + 1 < s.length ? s[i + 1] : '';
+
+    if (state.inBlockComment) {
+      if (ch === '*' && next === '/') {
+        state.inBlockComment = false;
+        i++;
+      }
+      continue;
+    }
+
+    if (state.inTemplate) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === '`') {
+        state.inTemplate = false;
+        out += '""';
+        lastSig = '"';
+        continue;
+      }
+      if (ch === '$' && next === '{') {
+        state.inTemplate = false;
+        state.tplStack.push(0);
+        i++;
+        continue;
+      }
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      break;
+    }
+    if (ch === '/' && next === '*') {
+      state.inBlockComment = true;
+      i++;
+      continue;
+    }
+    if (ch === '\'' || ch === '"') {
+      const q = ch;
+      let j = i + 1;
+      while (j < s.length) {
+        if (s[j] === '\\') { j += 2; continue; }
+        if (s[j] === q) break;
+        j++;
+      }
+      i = j;
+      out += '""';
+      lastSig = '"';
+      continue;
+    }
+    if (ch === '`') {
+      state.inTemplate = true;
+      continue;
+    }
+    if (ch === '/') {
+      const canRegex = !lastSig || '(=?:,[!&|{};+-*%<>~^'.includes(lastSig);
+      if (canRegex) {
+        let j = i + 1;
+        let inClass = false;
+        let closed = false;
+        while (j < s.length) {
+          if (s[j] === '\\') { j += 2; continue; }
+          if (s[j] === '[') { inClass = true; j++; continue; }
+          if (s[j] === ']') { inClass = false; j++; continue; }
+          if (s[j] === '/' && !inClass) { closed = true; break; }
+          j++;
+        }
+        if (closed) {
+          i = j;
+          out += '""';
+          lastSig = '"';
+          continue;
+        }
+      }
+    }
+    if (ch === '{') {
+      if (state.tplStack.length > 0) state.tplStack[state.tplStack.length - 1]++;
+      out += '{';
+      lastSig = '{';
+      continue;
+    }
+    if (ch === '}') {
+      if (state.tplStack.length > 0) {
+        if (state.tplStack[state.tplStack.length - 1] === 0) {
+          state.tplStack.pop();
+          state.inTemplate = true;
+          continue;
+        }
+        state.tplStack[state.tplStack.length - 1]--;
+      }
+      out += '}';
+      lastSig = '}';
+      continue;
+    }
+    out += ch;
+    if (!/\s/.test(ch)) lastSig = ch;
+  }
+  return out;
+}
+
 function stripStringsAndLineComments(line = '') {
-  return String(line || '').replace(
-    /'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|\/\*[\s\S]*?\*\/|\/\/.*$/g,
-    (m) => (m.startsWith('/') ? '' : '""')
-  );
+  return stripStringsAndCommentsStateful(line, { inBlockComment: false, inTemplate: false, tplStack: [] });
 }
 
 function countBraceDelta(lineArr = []) {
   let delta = 0;
+  const scanState = { inBlockComment: false, inTemplate: false, tplStack: [] };
   for (const l of lineArr) {
     if (/^\s*\/\*\s*\.\.\.\s*\[lines\s+\d+-\d+\s+folded/.test(l)) continue;
-    const clean = stripStringsAndLineComments(l);
+    const clean = stripStringsAndCommentsStateful(l, scanState);
     for (const ch of clean) {
       if (ch === '{') delta++;
       else if (ch === '}') delta--;
@@ -596,12 +705,13 @@ export function skimAstBranchesWithBraceBalance(codeText = '', query = '', { max
   const exp = expandQueryBilingualStems(query || '');
   for (const c of exp?.allConcepts || []) qConcepts.add(String(c).toLowerCase());
 
+  const scanState = { inBlockComment: false, inTemplate: false, tplStack: [] };
   let headerEnd = 0;
   let baseDepth = 0;
   let parenDepth = 0;
   const maxHeaderLines = Math.min(24, Math.max(0, lines.length - 1));
   for (let i = 0; i < maxHeaderLines; i++) {
-    const clean = stripStringsAndLineComments(lines[i]);
+    const clean = stripStringsAndCommentsStateful(lines[i], scanState);
     for (const ch of clean) {
       if (ch === '(') parenDepth++;
       else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
@@ -615,11 +725,28 @@ export function skimAstBranchesWithBraceBalance(codeText = '', query = '', { max
   const tailStart = Math.max(headerEnd, lines.length - 1);
   const regions = [];
   let depth = baseDepth;
-  let cur = { start: headerEnd, lines: [], declaredVars: new Set(), usedVars: new Set(), score: 0, braceDelta: 0 };
+  const newRegion = (start) => ({
+    start,
+    lines: [],
+    declaredVars: new Set(),
+    usedVars: new Set(),
+    score: 0,
+    braceDelta: 0,
+    hasCode: false,
+    hasDoStart: false,
+  });
+  let cur = newRegion(headerEnd);
 
   for (let i = headerEnd; i < tailStart; i++) {
     const line = lines[i];
-    const clean = stripStringsAndLineComments(line);
+    const clean = stripStringsAndCommentsStateful(line, scanState);
+    const trimmedClean = clean.trim();
+    if (!cur.hasCode && trimmedClean) {
+      cur.hasCode = true;
+      if (/^(?:[A-Za-z_$][A-Za-z0-9_$]*\s*:\s*)?do\b/.test(trimmedClean)) {
+        cur.hasDoStart = true;
+      }
+    }
     for (const ch of clean) {
       if (ch === '{') {
         depth++;
@@ -638,29 +765,37 @@ export function skimAstBranchesWithBraceBalance(codeText = '', query = '', { max
     if (baseDepth === 0 && depth > 0) {
       regions.push(cur);
       baseDepth = depth;
-      cur = { start: i + 1, lines: [], declaredVars: new Set(), usedVars: new Set(), score: 0, braceDelta: 0 };
+      cur = newRegion(i + 1);
       continue;
     }
 
     if (depth < baseDepth) {
       regions.push(cur);
       baseDepth = Math.max(0, depth);
-      cur = { start: i + 1, lines: [], declaredVars: new Set(), usedVars: new Set(), score: 0, braceDelta: 0 };
+      cur = newRegion(i + 1);
       continue;
     }
 
     let nextTrim = '';
+    const lookState = {
+      inBlockComment: scanState.inBlockComment,
+      inTemplate: scanState.inTemplate,
+      tplStack: [...scanState.tplStack],
+    };
     for (let k = i + 1; k < tailStart; k++) {
-      if (lines[k].trim()) {
-        nextTrim = lines[k].trim();
+      const lookClean = stripStringsAndCommentsStateful(lines[k], lookState).trim();
+      if (lookClean) {
+        nextTrim = lookClean;
         break;
       }
     }
-    const chainedClause = /^(?:else\b|catch\b|finally\b)/.test(nextTrim);
+    const chainedClause =
+      /^(?:else\b|catch\b|finally\b)/.test(nextTrim) ||
+      (cur.hasDoStart && /^while\b/.test(nextTrim));
     const isBalancedBoundary = depth <= baseDepth && cur.braceDelta === 0 && !chainedClause;
-    if (isBalancedBoundary && (cur.lines.length >= 2 || clean.includes('}') || clean.trim().endsWith(';'))) {
+    if (isBalancedBoundary && (cur.lines.length >= 2 || clean.includes('}') || trimmedClean.endsWith(';'))) {
       regions.push(cur);
-      cur = { start: i + 1, lines: [], declaredVars: new Set(), usedVars: new Set(), score: 0, braceDelta: 0 };
+      cur = newRegion(i + 1);
     }
   }
   if (cur.lines.length > 0) regions.push(cur);

@@ -549,17 +549,38 @@ export function foldCodeWithKnapsack(
   // If pure skeleton exceeds 70% of budget (e.g. huge 1800L file with many symbols/gaps),
   // collapse lowest-ranked distant skeletons + intermediate gaps so focus symbol fits within budget.
   const collapsedSkeletonIndices = new Set();
-  if (skeletonChars > Math.floor(budget * 0.7) && blocks.length > 6) {
-    // Cap top header to import lines if it alone consumes >25% of budget
-    if (segments[0]?.type === 'gap' && segments[0].isTopHeader && segments[0].text.length > Math.floor(budget * 0.25)) {
-      const importLines = segments[0].text.split('\n').filter((ln) =>
-        /^\s*(?:import\b|from\b|export\b|const\s+\w+\s*=\s*require)/.test(ln)
-      );
-      if (importLines.length > 0) {
-        segments[0].text = importLines.join('\n');
-        skeletonChars = computeSkeletonChars(collapsedSkeletonIndices);
+  // Always trim oversized top header (regardless of blocks.length), folding excess lines when no imports exist
+  const headerCap = Math.max(80, Math.floor(budget * 0.25));
+  if (segments[0]?.type === 'gap' && segments[0].isTopHeader && segments[0].text.length > headerCap) {
+    const foldMarker = normExt === '.py' ? '# ... [header folded] ...' : '/* ... [header folded] ... */';
+    const importLines = segments[0].text.split('\n').filter((ln) =>
+      /^\s*(?:import\b|from\b|export\b|const\s+\w+\s*=\s*require)/.test(ln)
+    );
+    const fitLinesToCap = (srcLines) => {
+      const innerCap = Math.max(24, headerCap - foldMarker.length - 1);
+      const kept = [];
+      let len = 0;
+      for (const ln of srcLines) {
+        const add = (kept.length > 0 ? 1 : 0) + ln.length;
+        if (len + add > innerCap) break;
+        kept.push(ln);
+        len += add;
       }
+      if (kept.length === 0 && srcLines.length > 0) {
+        kept.push(srcLines[0].slice(0, innerCap));
+      }
+      return kept.length > 0 ? `${kept.join('\n')}\n${foldMarker}` : foldMarker.slice(0, headerCap);
+    };
+    if (importLines.length > 0) {
+      const importText = importLines.join('\n');
+      segments[0].text = importText.length <= headerCap ? importText : fitLinesToCap(importLines);
+    } else {
+      segments[0].text = fitLinesToCap(segments[0].text.split('\n'));
     }
+    skeletonChars = computeSkeletonChars(collapsedSkeletonIndices);
+  }
+
+  if (skeletonChars > Math.floor(budget * 0.7) && blocks.length > 1) {
 
     const focusBlock = blocks.reduce((best, b) => (!best || b.score > best.score ? b : best), null);
     const focusReserve = focusBlock && focusBlock.score >= 500
@@ -683,7 +704,23 @@ export function foldCodeWithKnapsack(
   }
   flushCollapsedRun();
 
-  const formatted = outParts.join('\n');
+  let formatted = outParts.join('\n');
+  if (formatted.length > budget) {
+    const truncNote = normExt === '.py'
+      ? '# ... [truncated to fit budget] ...'
+      : '/* ... [truncated to fit budget] ... */';
+    const maxBody = Math.max(0, budget - truncNote.length - 1);
+    if (maxBody <= 0) {
+      formatted = formatted.slice(0, budget);
+    } else {
+      let cut = formatted.slice(0, maxBody);
+      const lastNl = cut.lastIndexOf('\n');
+      if (lastNl >= Math.floor(maxBody * 0.5)) {
+        cut = cut.slice(0, lastNl);
+      }
+      formatted = `${cut}\n${truncNote}`;
+    }
+  }
   const compressedChars = formatted.length;
   const savedChars = Math.max(0, originalChars - compressedChars);
 
@@ -2020,6 +2057,13 @@ export function detectArchitectureClusters(
   const t0 = performance.now();
   const nodes = [];
   const nodeIndex = new Map();
+  const nodeIndexLower = new Map();
+  const resolveNodeIdx = (rawRel) => {
+    const norm = normalizePosixRel(rawRel);
+    if (!norm) return undefined;
+    const exact = nodeIndex.get(norm);
+    return exact !== undefined ? exact : nodeIndexLower.get(norm.toLowerCase());
+  };
 
   const rawCodeEntries = [];
   for (const [rawRel, val] of iterMapOrObjectEntries(filesMap).sort((a, b) => String(a[0]).localeCompare(String(b[0])))) {
@@ -2045,6 +2089,8 @@ export function detectArchitectureClusters(
       symbolCount: Array.isArray(val?.symbols) ? val.symbols.length : 0,
     });
     nodeIndex.set(relPath, idx);
+    const low = relPath.toLowerCase();
+    if (!nodeIndexLower.has(low)) nodeIndexLower.set(low, idx);
   }
 
   const N = nodes.length;
@@ -2083,19 +2129,19 @@ export function detectArchitectureClusters(
   };
 
   for (const [rawSrc, targets] of iterMapOrObjectEntries(forwardDeps)) {
-    const u = nodeIndex.get(normalizePosixRel(rawSrc));
+    const u = resolveNodeIdx(rawSrc);
     if (u === undefined) continue;
     for (const rawTgt of toArrayIter(targets)) {
-      const v = nodeIndex.get(normalizePosixRel(rawTgt));
+      const v = resolveNodeIdx(rawTgt);
       if (v !== undefined) addDirectedDependency(u, v);
     }
   }
 
   for (const [rawTgt, importers] of iterMapOrObjectEntries(reverseDeps)) {
-    const v = nodeIndex.get(normalizePosixRel(rawTgt));
+    const v = resolveNodeIdx(rawTgt);
     if (v === undefined) continue;
     for (const rawSrc of toArrayIter(importers)) {
-      const u = nodeIndex.get(normalizePosixRel(rawSrc));
+      const u = resolveNodeIdx(rawSrc);
       if (u !== undefined) addDirectedDependency(u, v);
     }
   }
@@ -2120,9 +2166,9 @@ export function detectArchitectureClusters(
         if (!edge?.isRepoSymbol || !edge.file) continue;
         const srcRel = resolveCallerSourceRel(callerName, edge, callerDefs, warnedCallerDefs);
         if (!srcRel) continue;
-        const u = nodeIndex.get(srcRel);
+        const u = resolveNodeIdx(srcRel);
         if (u === undefined) continue;
-        const v = nodeIndex.get(normalizePosixRel(edge.file));
+        const v = resolveNodeIdx(edge.file);
         if (v === undefined || u === v) continue;
         const pairKey = u < v ? `${u}|${v}` : `${v}|${u}`;
         const confScale = edge.confidence === 'AMBIGUOUS'
@@ -2418,8 +2464,8 @@ function jaccardSimilarity(setA, setB) {
 }
 
 function computeCandidateSimilarity(a, b) {
-  const fileA = String(a.file || a.relPath || '').toLowerCase();
-  const fileB = String(b.file || b.relPath || '').toLowerCase();
+  const fileA = normalizePosixRel(a.file || a.relPath || '').toLowerCase();
+  const fileB = normalizePosixRel(b.file || b.relPath || '').toLowerCase();
   let lineOverlapPenalty = 0;
   if (fileA && fileA === fileB) {
     const sA = Number(a.startLine) || 1;
@@ -2842,19 +2888,26 @@ export function queryAffectedBlastGraph(
     }
   }
 
-  const rawQ = String(targetQuery || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
-  let seedFile = codeLowerMap.get(rawQ.toLowerCase()) || '';
+  const rawQueryStr = String(targetQuery || '').trim();
+  const rawQ = normalizePosixRel(rawQueryStr);
+  let seedFile = rawQ ? (codeLowerMap.get(rawQ.toLowerCase()) || '') : '';
   let seedSymbol = '';
-  if (!seedFile) {
+  if (!seedFile && rawQ) {
+    const lowQ = rawQ.toLowerCase();
+    const suffixMatches = [];
+    const baseMatches = [];
     for (const k of codeLowerMap.values()) {
-      if (k.toLowerCase().endsWith(`/${rawQ.toLowerCase()}`) || path.posix.basename(k).toLowerCase() === rawQ.toLowerCase()) {
-        seedFile = k;
-        break;
-      }
+      const lowK = k.toLowerCase();
+      if (lowK.endsWith(`/${lowQ}`)) suffixMatches.push(k);
+      else if (path.posix.basename(lowK) === lowQ) baseMatches.push(k);
     }
+    const byDeterministicOrder = (a, b) => a.length - b.length || a.localeCompare(b);
+    suffixMatches.sort(byDeterministicOrder);
+    baseMatches.sort(byDeterministicOrder);
+    seedFile = suffixMatches[0] || baseMatches[0] || '';
   }
   if (!seedFile && symbolGraph?.definedSymbols) {
-    const cleanSym = rawQ.replace(/\(\)$/, '');
+    const cleanSym = rawQueryStr.replace(/\(\)$/, '');
     const defs = symbolGraph.definedSymbols.get(cleanSym);
     if (defs && defs.length > 0) {
       seedSymbol = cleanSym;

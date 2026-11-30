@@ -348,7 +348,7 @@ function summarizeFieldCounts(items, schemaKeys) {
   for (const key of orderedKeys) {
     const counts = new Map();
     for (const item of items) {
-      if (!isPlainObject(item) || !(key in item)) continue;
+      if (!isPlainObject(item) || !Object.hasOwn(item, key)) continue;
       const v = item[key];
       const label = (v === null || typeof v !== 'object') ? String(v) : '[obj]';
       counts.set(label, (counts.get(label) || 0) + 1);
@@ -500,7 +500,7 @@ export function crushStructuredPayload(rawText = '', { minChars = 500, sampleKee
 
   if (requestedFormat === 'toon' && Array.isArray(parsed)) {
     const toonRes = crushJsonArrayToToon(parsed, { sampleKeep, maxAnomalies });
-    if (toonRes.ok && toonRes.toonChars < originalChars) {
+    if (toonRes.ok && toonRes.wasCrushed && toonRes.toonChars < originalChars) {
       const savedChars = originalChars - toonRes.toonChars;
       return {
         crushed: toonRes.toon,

@@ -4689,18 +4689,21 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
       !/\.(?:test|spec)\.[cm]?js$/i.test(filePath)
     ) {
       const remForMut = remainingBudgetMs();
-      if (remForMut >= 3500) {
+      if (remForMut >= 3000) {
         try {
           const [mutMod] = await loadDepsByNames(['cpuMutationGuard']);
-          if (mutMod?.runSemanticMutationGuard) {
+          const remNow = remainingBudgetMs();
+          const mutTotalBudgetMs = Math.max(0, remNow - 1200);
+          if (mutMod?.runSemanticMutationGuard && mutTotalBudgetMs >= 1800) {
             const mutLang = resolveUserLanguage(state);
-            const maxMutants = remForMut >= 6500 ? 2 : 1;
-            const mutTimeoutMs = Math.max(1000, Math.min(2500, Math.floor((remForMut - 500) / (maxMutants + 1))));
+            const maxMutants = mutTotalBudgetMs >= 5500 ? 2 : 1;
+            const mutTimeoutMs = Math.max(1000, Math.min(2500, Math.floor((mutTotalBudgetMs - 400) / (maxMutants + 1))));
             const mutRes = mutMod.runSemanticMutationGuard({
               workspaceRoot: effectiveFileWs,
               filePath,
               maxMutants,
               timeoutMs: mutTimeoutMs,
+              totalBudgetMs: mutTotalBudgetMs,
               lang: mutLang,
             });
             if (mutRes?.ok && mutRes.survived > 0) {

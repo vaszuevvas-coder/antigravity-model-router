@@ -317,11 +317,19 @@ function copyWorkspaceSubsetToTemp(wsRoot, tempRoot, priorityRelPaths = []) {
   }
 }
 
+function isRegularFileSync(filePath) {
+  try {
+    return existsSync(filePath) && statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function resolveMatchingTestRelPath(wsRoot, relSource, explicitTestPath = '') {
   if (explicitTestPath) {
     const absT = isAbsolute(explicitTestPath) ? resolve(explicitTestPath) : resolve(wsRoot, explicitTestPath);
     const relT = relative(wsRoot, absT);
-    if (relT && !relT.startsWith('..') && !isAbsolute(relT) && existsSync(absT)) {
+    if (relT && !relT.startsWith('..') && !isAbsolute(relT) && isRegularFileSync(absT)) {
       return relT.replace(/\\/g, '/');
     }
     return '';
@@ -332,7 +340,7 @@ function resolveMatchingTestRelPath(wsRoot, relSource, explicitTestPath = '') {
     join(dirname(resolve(wsRoot, relSource)), `${stem}.test.mjs`),
   ];
   for (const cand of candidates) {
-    if (existsSync(cand)) {
+    if (isRegularFileSync(cand)) {
       return relative(wsRoot, cand).replace(/\\/g, '/');
     }
   }
@@ -393,10 +401,16 @@ export function runSemanticMutationGuard(opts = {}) {
     return { ok: true, file: relFile.replace(/\\/g, '/'), totalMutants: 0, killed: 0, survived: 0, scorePct: 100, survivors: [] };
   }
 
+  const startedAt = Date.now();
   const parsedTimeoutMs = parseOptionalFiniteNum(safeOpts.timeoutMs);
   const timeoutMs = parsedTimeoutMs !== null
     ? Math.max(1000, Math.min(30_000, Math.round(parsedTimeoutMs)))
     : 15000;
+  const parsedTotalBudgetMs = parseOptionalFiniteNum(safeOpts.totalBudgetMs);
+  const totalBudgetMs = parsedTotalBudgetMs !== null
+    ? Math.max(1200, Math.min(120_000, Math.round(parsedTotalBudgetMs)))
+    : Math.min(120_000, Math.max(timeoutMs * 2, timeoutMs * (mutants.length + 1)));
+  const deadlineAt = startedAt + totalBudgetMs;
   const cleanEnv = { ...process.env, AMR_MUTATION_SANDBOX: '1' };
   delete cleanEnv.NODE_TEST_CONTEXT;
 
@@ -410,12 +424,22 @@ export function runSemanticMutationGuard(opts = {}) {
       return { ok: false, error: isEn ? 'Failed to prepare isolated copy of file' : 'Не удалось подготовить изолированную копию файла' };
     }
 
+    const baseRem = deadlineAt - Date.now();
+    if (baseRem < 500) {
+      return {
+        ok: false,
+        budgetExceeded: true,
+        elapsedMs: Date.now() - startedAt,
+        error: isEn ? 'Mutation guard wall-clock budget exceeded before baseline test' : 'Исчерпан общий лимит времени мутационной проверки до базового теста',
+      };
+    }
+
     // Ensure baseline test passes before testing mutants
     const baseRun = spawnSync(process.execPath, ['--test', relTest], {
       cwd: tempRoot,
       env: cleanEnv,
       encoding: 'utf8',
-      timeout: timeoutMs,
+      timeout: Math.min(timeoutMs, Math.max(400, baseRem - 200)),
       windowsHide: true,
       shell: false,
     });
@@ -428,15 +452,25 @@ export function runSemanticMutationGuard(opts = {}) {
 
     let killed = 0;
     let survived = 0;
+    let budgetExceeded = false;
+    let skippedMutants = 0;
     const survivors = [];
 
-    for (const m of mutants) {
+    for (let i = 0; i < mutants.length; i++) {
+      const m = mutants[i];
+      const remMs = deadlineAt - Date.now();
+      // Reserve headroom so finally block finishes removing temporary sandbox before hook deadline
+      if (remMs < 600) {
+        budgetExceeded = true;
+        skippedMutants = mutants.length - i;
+        break;
+      }
       writeFileSync(tempTarget, m.mutatedCode, 'utf8');
       const run = spawnSync(process.execPath, ['--test', relTest], {
         cwd: tempRoot,
         env: cleanEnv,
         encoding: 'utf8',
-        timeout: timeoutMs,
+        timeout: Math.min(timeoutMs, Math.max(400, remMs - 300)),
         windowsHide: true,
         shell: false,
       });
@@ -460,6 +494,9 @@ export function runSemanticMutationGuard(opts = {}) {
       survived,
       scorePct,
       survivors,
+      budgetExceeded,
+      skippedMutants,
+      elapsedMs: Date.now() - startedAt,
     };
   } finally {
     try {

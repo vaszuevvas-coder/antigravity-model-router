@@ -314,9 +314,19 @@ function getGitHeadMtimeMs(absRoot) {
  */
 export function mineGitCoChangeGraph(rootDir, { maxCommits = 200, halfLifeCommits = 60, maxFilesPerCommit = 25 } = {}) {
   const absRoot = path.resolve(rootDir || '.');
-  const cacheKey = normRootKey(absRoot);
+  const rawMaxCommits = Number(maxCommits);
+  const clampedMaxCommits = Math.max(10, Math.min(500, Math.round(Number.isFinite(rawMaxCommits) && rawMaxCommits > 0 ? rawMaxCommits : 200)));
+  const rawHalfLife = Number(halfLifeCommits);
+  const clampedHalfLife = Math.max(10, Math.min(500, Number.isFinite(rawHalfLife) && rawHalfLife > 0 ? rawHalfLife : 60));
+  const rawMaxFiles = Number(maxFilesPerCommit);
+  const clampedMaxFiles = Math.max(2, Math.min(200, Math.round(Number.isFinite(rawMaxFiles) && rawMaxFiles > 0 ? rawMaxFiles : 25)));
+  const cacheKey = `${normRootKey(absRoot)}|c=${clampedMaxCommits}|h=${clampedHalfLife}|f=${clampedMaxFiles}`;
   const now = Date.now();
   const headMtimeMs = getGitHeadMtimeMs(absRoot);
+  const putCoChangeCache = (key, entry) => {
+    if (COCHANGE_CACHE.size >= 16 && !COCHANGE_CACHE.has(key)) COCHANGE_CACHE.clear();
+    COCHANGE_CACHE.set(key, entry);
+  };
 
   const cached = COCHANGE_CACHE.get(cacheKey);
   if (cached && now - cached.ts < COCHANGE_TTL_MS && cached.headMtimeMs === headMtimeMs) {
@@ -325,7 +335,7 @@ export function mineGitCoChangeGraph(rootDir, { maxCommits = 200, halfLifeCommit
 
   if (!existsSync(path.join(absRoot, '.git'))) {
     const empty = { ok: false, ts: now, headMtimeMs, totalCommits: 0, fileWeight: new Map(), rawCoCount: new Map(), pairs: new Map() };
-    COCHANGE_CACHE.set(cacheKey, empty);
+    putCoChangeCache(cacheKey, empty);
     return empty;
   }
 
@@ -333,13 +343,12 @@ export function mineGitCoChangeGraph(rootDir, { maxCommits = 200, halfLifeCommit
   try {
     rawLog = execFileSync(
       'git',
-      ['-c', 'core.quotepath=false', '--no-pager', 'log', `-n${Math.max(10, Math.min(500, maxCommits))}`, '--name-only', '--pretty=format:__AMR_C__'],
+      ['-c', 'core.quotepath=false', '--no-pager', 'log', `-n${clampedMaxCommits}`, '--name-only', '--pretty=format:__AMR_C__'],
       { cwd: absRoot, encoding: 'utf8', timeout: 1500, maxBuffer: 4 * 1024 * 1024, windowsHide: true }
     );
   } catch {
-    const empty = { ok: false, ts: now, headMtimeMs, totalCommits: 0, fileWeight: new Map(), rawCoCount: new Map(), pairs: new Map() };
-    COCHANGE_CACHE.set(cacheKey, empty);
-    return empty;
+    // Do not cache transient git failures for 5 minutes so subsequent calls recover immediately
+    return { ok: false, ts: now, headMtimeMs, totalCommits: 0, fileWeight: new Map(), rawCoCount: new Map(), pairs: new Map() };
   }
 
   const fileWeight = new Map();
@@ -347,10 +356,10 @@ export function mineGitCoChangeGraph(rootDir, { maxCommits = 200, halfLifeCommit
   const rawCoCount = new Map(); // "A\0B" -> integer count
   const commits = rawLog.split('__AMR_C__').map((blk) =>
     Array.from(new Set(blk.split(/\r?\n/).map((l) => l.trim().replace(/\\/g, '/')).filter(Boolean)))
-  ).filter((files) => files.length >= 2 && files.length <= maxFilesPerCommit);
+  ).filter((files) => files.length >= 2 && files.length <= clampedMaxFiles);
 
   commits.forEach((files, commitIdx) => {
-    const w = Math.pow(0.5, commitIdx / Math.max(10, halfLifeCommits));
+    const w = Math.pow(0.5, commitIdx / clampedHalfLife);
     for (const f of files) {
       fileWeight.set(f, (fileWeight.get(f) || 0) + w);
     }
@@ -394,8 +403,7 @@ export function mineGitCoChangeGraph(rootDir, { maxCommits = 200, halfLifeCommit
   }
 
   const result = { ok: true, ts: now, headMtimeMs, totalCommits: commits.length, fileWeight, rawCoCount, pairs, pairsLower };
-  if (COCHANGE_CACHE.size > 16) COCHANGE_CACHE.clear();
-  COCHANGE_CACHE.set(cacheKey, result);
+  putCoChangeCache(cacheKey, result);
   return result;
 }
 
@@ -559,7 +567,54 @@ function stripParamDefaultAndType(param = '') {
   const hasDefault = eqIdx !== -1;
   const beforeDefault = (hasDefault ? param.slice(0, eqIdx) : param).trim();
   const basePattern = (colonIdx !== -1 ? beforeDefault.slice(0, colonIdx) : beforeDefault).trim();
-  return { basePattern, hasDefault };
+  const typeAnnotation = colonIdx !== -1 ? beforeDefault.slice(colonIdx + 1).trim() : '';
+  return { basePattern, hasDefault, typeAnnotation };
+}
+
+function extractOptionalKeysFromTsObjectType(typeAnnotation = '') {
+  const optionalKeys = new Set();
+  const trimmed = String(typeAnnotation || '').trim();
+  if (!trimmed.startsWith('{')) return optionalKeys;
+  const endIdx = findMatchingDelimiter(trimmed, 0, '{', '}');
+  if (endIdx === -1) return optionalKeys;
+  const inner = trimmed.slice(1, endIdx);
+  let paren = 0;
+  let brace = 0;
+  let bracket = 0;
+  let angle = 0;
+  let quote = '';
+  let start = 0;
+  const pushMember = (rawSeg) => {
+    const seg = rawSeg.trim().replace(/^readonly\s+/, '');
+    if (!seg) return;
+    const m = seg.match(/^(?:['"]([A-Za-z0-9_$]+)['"]|([A-Za-z0-9_$]+))\s*\?\s*:/);
+    if (m) optionalKeys.add(m[1] || m[2]);
+  };
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    const next = i + 1 < inner.length ? inner[i + 1] : '';
+    if (quote) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '\'' || ch === '"' || ch === '`') { quote = ch; continue; }
+    if (ch === '=' && next === '>') { i++; continue; }
+    if (ch === '(') paren++;
+    else if (ch === ')') paren = Math.max(0, paren - 1);
+    else if (ch === '{') brace++;
+    else if (ch === '}') brace = Math.max(0, brace - 1);
+    else if (ch === '[') bracket++;
+    else if (ch === ']') bracket = Math.max(0, bracket - 1);
+    else if (ch === '<') angle++;
+    else if (ch === '>') angle = Math.max(0, angle - 1);
+    else if (paren === 0 && brace === 0 && bracket === 0 && angle === 0 && (ch === ',' || ch === ';' || ch === '\n')) {
+      pushMember(inner.slice(start, i));
+      start = i + 1;
+    }
+  }
+  pushMember(inner.slice(start));
+  return optionalKeys;
 }
 
 function findOwnFunctionBody(maskedText, closeIdx, isArrow) {
@@ -692,7 +747,7 @@ function parseExportedFunctionContracts(editedText = '') {
     const requiredKeys = [];
 
     params.forEach((rawP, idx) => {
-      const { basePattern, hasDefault } = stripParamDefaultAndType(rawP);
+      const { basePattern, hasDefault, typeAnnotation } = stripParamDefaultAndType(rawP);
       const isRest = basePattern.startsWith('...');
       const isOptTs = basePattern.endsWith('?');
       if (isRest) {
@@ -706,13 +761,14 @@ function parseExportedFunctionContracts(editedText = '') {
         sawOptional = true;
       }
       if (idx === 0 && !hasDefault && basePattern.startsWith('{') && basePattern.endsWith('}')) {
+        const optionalTsKeys = extractOptionalKeysFromTsObjectType(typeAnnotation);
         const inner = basePattern.slice(1, -1).trim();
         for (const prop of splitTopLevel(inner, ',')) {
           if (!prop || prop.startsWith('...')) continue;
           const propRes = stripParamDefaultAndType(prop);
           if (propRes.hasDefault) continue;
           const keyMatch = propRes.basePattern.match(/^([A-Za-z0-9_$]+)/);
-          if (keyMatch) requiredKeys.push(keyMatch[1]);
+          if (keyMatch && !optionalTsKeys.has(keyMatch[1])) requiredKeys.push(keyMatch[1]);
         }
       }
     });
@@ -1218,6 +1274,7 @@ export function findNearDuplicateFunctions(simHashIndex, editedRelPath = '', edi
     return { clones: [], formattedHint: '' };
   }
   const normEdited = toPosixRel(editedRelPath);
+  const normEditedCmp = process.platform === 'win32' ? normEdited.toLowerCase() : normEdited;
   const ext = path.extname(normEdited).toLowerCase() || '.mjs';
   const editedHashes = computeFileSimHashes({ relPath: normEdited, ext, text: editedText, minLines });
   if (editedHashes.length === 0) return { clones: [], formattedHint: '' };
@@ -1226,7 +1283,8 @@ export function findNearDuplicateFunctions(simHashIndex, editedRelPath = '', edi
   for (const cand of editedHashes) {
     let best = null;
     for (const [otherFile, otherList] of simHashIndex.entries()) {
-      if (toPosixRel(otherFile) === normEdited) continue;
+      const normOther = toPosixRel(otherFile);
+      if ((process.platform === 'win32' ? normOther.toLowerCase() : normOther) === normEditedCmp) continue;
       for (const target of otherList) {
         if (target.lineCount < cand.lineCount * 0.65 || target.lineCount > cand.lineCount * 1.5) continue;
         const dist = hammingDistance64(cand.hi, cand.lo, target.hi, target.lo);
