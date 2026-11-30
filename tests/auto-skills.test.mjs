@@ -225,6 +225,14 @@ test('auto-skills: peekWarmSemanticBundle returns skillIndexWarm=false when embe
   const prevOfflineUntil = gpuRuntime.ollamaOfflineUntilTs;
   const prevOfflineEndpoint = gpuRuntime.ollamaOfflineEndpoint;
   const prevSyncCheckTs = gpuRuntime.lastSkillSyncCheckTs;
+  const prevSyncCheckByScope = gpuRuntime.lastSkillSyncCheckByScope instanceof Map
+    ? new Map(gpuRuntime.lastSkillSyncCheckByScope)
+    : gpuRuntime.lastSkillSyncCheckByScope;
+  const prevBgSkillInFlightByScope = gpuRuntime.bgSkillIndexInFlightByScope instanceof Map
+    ? new Map(gpuRuntime.bgSkillIndexInFlightByScope)
+    : gpuRuntime.bgSkillIndexInFlightByScope;
+  const prevBgSkillInFlight = gpuRuntime.bgSkillIndexInFlight;
+  const prevLastOllamaSpawnTs = gpuRuntime.lastOllamaSpawnTs;
   const prevBgEmbedWarm = gpuRuntime.bgEmbedWarmInFlight;
   const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
   const prevIsolate = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
@@ -259,6 +267,7 @@ test('auto-skills: peekWarmSemanticBundle returns skillIndexWarm=false when embe
       JSON.stringify({
         gpuEnabled: true,
         gpuSemanticSearch: true,
+        gpuAutoStart: false,
         gpuEndpoint: `http://127.0.0.1:${port}`,
         gpuEmbedModel: 'qwen3-embedding:4b',
       }),
@@ -271,6 +280,7 @@ test('auto-skills: peekWarmSemanticBundle returns skillIndexWarm=false when embe
     ramSkillVectorCache.clear();
     ramSkillVectorCache.set('__default__::qwen3-embedding:4b', {
       cacheKey: '__default__::qwen3-embedding:4b',
+      scopeKey: '__default__',
       storePath: '',
       model: 'qwen3-embedding:4b',
       dim: 4,
@@ -292,6 +302,10 @@ test('auto-skills: peekWarmSemanticBundle returns skillIndexWarm=false when embe
     gpuRuntime.ollamaOfflineUntilTs = 0;
     gpuRuntime.ollamaOfflineEndpoint = '';
     gpuRuntime.lastSkillSyncCheckTs = Date.now();
+    if (!(gpuRuntime.lastSkillSyncCheckByScope instanceof Map)) {
+      gpuRuntime.lastSkillSyncCheckByScope = new Map();
+    }
+    gpuRuntime.lastSkillSyncCheckByScope.set('__default__', Date.now());
     gpuRuntime.bgEmbedWarmInFlight = true;
 
     const timeoutBundle = await peekWarmSemanticBundle('', 'Обнови дизайн карточки', {
@@ -321,6 +335,10 @@ test('auto-skills: peekWarmSemanticBundle returns skillIndexWarm=false when embe
     gpuRuntime.ollamaOfflineUntilTs = prevOfflineUntil;
     gpuRuntime.ollamaOfflineEndpoint = prevOfflineEndpoint;
     gpuRuntime.lastSkillSyncCheckTs = prevSyncCheckTs;
+    gpuRuntime.lastSkillSyncCheckByScope = prevSyncCheckByScope;
+    gpuRuntime.bgSkillIndexInFlightByScope = prevBgSkillInFlightByScope;
+    gpuRuntime.bgSkillIndexInFlight = prevBgSkillInFlight;
+    gpuRuntime.lastOllamaSpawnTs = prevLastOllamaSpawnTs;
     gpuRuntime.bgEmbedWarmInFlight = prevBgEmbedWarm;
     if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
     else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;

@@ -620,14 +620,31 @@ test('Contour 2B — Int8 MRL Coarse-to-Fine Vector Search (>96 chunks), Concurr
 
     // 4. Offline / unreachable Ollama graceful fallback in RamMemoryEngine.searchSemantic
     fs.writeFileSync(path.join(tmpDir, 'offlineTarget.mjs'), 'export function fallbackLexicalHero() { return 777; }\n', 'utf8');
+    const offlineStatePath = path.join(tmpDir, 'offline-router-state.json');
+    fs.writeFileSync(
+      offlineStatePath,
+      JSON.stringify({
+        gpuEnabled: true,
+        gpuSemanticSearch: true,
+        gpuAutoStart: false,
+        gpuEndpoint: 'http://127.0.0.1:1',
+        gpuEmbedModel: 'qwen3-embedding:4b',
+      }),
+      'utf8'
+    );
+    const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
+    process.env.TUNNEL_TEST_STATE_PATH = offlineStatePath;
     const ram = new RamMemoryEngine({ budgetMb: 512 });
     try {
       ram.warmWorkspace(tmpDir, { startWatcher: false });
       const semFallback = await ram.searchSemantic(tmpDir, 'fallbackLexicalHero', { reindexMissing: false });
       assert.equal(semFallback.ok, true);
+      assert.equal(semFallback.mode, 'lexical_fallback');
       assert.ok(semFallback.results.some((r) => r.file === 'offlineTarget.mjs'));
     } finally {
       ram.close();
+      if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+      else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
     }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -763,8 +780,10 @@ test('Contour 3A — CpuWorkerPool concurrent saturation across all 8 batch type
     const liveMid = getCpuLiveActivity();
     assert.equal(liveMid.isWorking, true);
     for (const jid of jobIds) {
-      endCpuLiveWork(jid, { latencyMs: 4 });
+      endCpuLiveWork(jid.jobId, { latencyMs: 4 });
     }
+    const liveAfter = getCpuLiveActivity();
+    assert.equal(liveAfter.inFlightCount, 0, 'All 6 CPU live jobs must close cleanly');
     recordCpuTelemetryPatch((cur) => ({ ...cur, workerBatches: (cur.workerBatches || 0) + 1 }));
     const tele = readCpuTelemetry();
     assert.ok(tele.workerBatches >= 1);

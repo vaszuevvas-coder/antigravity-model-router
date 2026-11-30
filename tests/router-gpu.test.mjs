@@ -1371,20 +1371,20 @@ test('AUD-109: ollamaHttpJson resolves { ok: false, error } without leaking live
   circular.self = circular;
   const resCirc = await ollamaHttpJson('POST', '/api/generate', circular, 500, 'http://127.0.0.1:11434', {
     priority: 'background',
-    workInfo: { op: 'distill', model: 'gemma4:12b', detail: 'test-circ' },
+    workInfoOverride: { op: 'distill', model: 'gemma4:12b', detail: 'test-circ' },
   });
   assert.equal(resCirc.ok, false);
   assert.match(String(resCirc.error || ''), /Invalid Ollama request body/i);
 
   const resBigInt = await ollamaHttpJson('POST', '/api/generate', { v: 1n }, 500, 'http://127.0.0.1:11434', {
     priority: 'background',
-    workInfo: { op: 'distill', model: 'gemma4:12b', detail: 'test-bigint' },
+    workInfoOverride: { op: 'distill', model: 'gemma4:12b', detail: 'test-bigint' },
   });
   assert.equal(resBigInt.ok, false);
 
   const resFn = await ollamaHttpJson('POST', '/api/generate', () => {}, 500, 'http://127.0.0.1:11434', {
     priority: 'background',
-    workInfo: { op: 'distill', model: 'gemma4:12b', detail: 'test-fn' },
+    workInfoOverride: { op: 'distill', model: 'gemma4:12b', detail: 'test-fn' },
   });
   assert.equal(resFn.ok, false);
 
@@ -1392,7 +1392,7 @@ test('AUD-109: ollamaHttpJson resolves { ok: false, error } without leaking live
   for (const badTimeout of [-5, NaN, Infinity]) {
     const resT = await ollamaHttpJson('GET', '/api/tags', null, badTimeout, 'http://127.0.0.1:1', {
       priority: 'background',
-      workInfo: { op: 'probe', model: 'none', detail: 'test-timeout' },
+      workInfoOverride: { op: 'probe', model: 'none', detail: 'test-timeout' },
     });
     assert.equal(resT.ok, false);
   }

@@ -106,9 +106,8 @@ test('AUD-001 & AUD-002: warm idle pool respects smaller maxWorkers cap and time
     // AUD-001: run concurrent batches with maxWorkers=2 on a pool that already has >=4 idle slots
     const mkSyntaxItems = (n, tag) =>
       Array.from({ length: n }, (_, i) => ({
-        filePath: `f_${tag}_${i}.mjs`,
-        ext: '.mjs',
-        text: `export const v_${tag}_${i} = ${i};\n`,
+        file: `f_${tag}_${i}.mjs`,
+        code: `export const v_${tag}_${i} = ${i};\n`,
       }));
     let runningCapTest = true;
     let maxObservedBusy = 0;
@@ -119,14 +118,21 @@ test('AUD-001 & AUD-002: warm idle pool respects smaller maxWorkers cap and time
         await new Promise((r) => setImmediate(r));
       }
     })();
-    const [b1, b2] = await Promise.all([
-      runCpuBatch('syntaxCheckBatch', mkSyntaxItems(24, 'a'), { minItemsForWorkers: 1, maxWorkers: 2, skipTelemetry: true }),
-      runCpuBatch('syntaxCheckBatch', mkSyntaxItems(24, 'b'), { minItemsForWorkers: 1, maxWorkers: 2, skipTelemetry: true }),
-    ]);
-    runningCapTest = false;
-    await sampler;
+    let b1;
+    let b2;
+    try {
+      [b1, b2] = await Promise.all([
+        runCpuBatch('syntaxCheckBatch', mkSyntaxItems(24, 'a'), { minItemsForWorkers: 1, maxWorkers: 2, skipTelemetry: true }),
+        runCpuBatch('syntaxCheckBatch', mkSyntaxItems(24, 'b'), { minItemsForWorkers: 1, maxWorkers: 2, skipTelemetry: true }),
+      ]);
+    } finally {
+      runningCapTest = false;
+      await sampler;
+    }
     assert.equal(b1.length, 24);
     assert.equal(b2.length, 24);
+    assert.equal(b1.every((r) => r.ok === true && String(r.file || '').endsWith('.mjs')), true);
+    assert.equal(b2.every((r) => r.ok === true && String(r.file || '').endsWith('.mjs')), true);
     assert.ok(maxObservedBusy <= 2, `AUD-001 budget cap violated on warm pool: maxObservedBusy=${maxObservedBusy}`);
     const statsAfterCap = getCpuPoolStats();
     assert.equal(statsAfterCap.busyWorkers, 0);
@@ -163,6 +169,7 @@ test('AUD-001 & AUD-002: warm idle pool respects smaller maxWorkers cap and time
     assert.equal(statsAfterShut.activeWorkers, 0, 'No worker must leak after shutdown()');
     assert.equal(statsAfterShut.queuedJobs, 0);
   } finally {
+    try { await shutdownCpuPool(); } catch {}
     if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
     else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
     fs.rmSync(tmpDir, { recursive: true, force: true });

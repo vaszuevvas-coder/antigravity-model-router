@@ -973,9 +973,14 @@ test('20. v3.8 Audit Hardening: Orchestrator [plan review], A1 Approval Continui
       { confirmBeforeRun: true, confirmThreshold: 'ALL', ramCacheEnabled: false }
     );
     await handlePreToolUse(
+      { conversationId: convExit, toolName: 'ask_question', args: {} },
+      { confirmBeforeRun: true }
+    );
+    const exitRes2 = await handlePreToolUse(
       { conversationId: convExit, toolName: 'exit_plan_mode', args: { plan: 'Step 1' } },
       { confirmBeforeRun: true }
     );
+    assert.equal(exitRes2.decision, 'allow', 'exit_plan_mode must succeed after ask_question satisfies Pre-Task Gate');
     const agedTurns = JSON.parse(fs.readFileSync(turnCachePath, 'utf8'));
     agedTurns.turns[convExit].ts = Date.now() - 25 * 60 * 1000;
     fs.writeFileSync(turnCachePath, JSON.stringify(agedTurns, null, 2), 'utf8');

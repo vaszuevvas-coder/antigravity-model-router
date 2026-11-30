@@ -1779,7 +1779,7 @@ function startIpcServer() {
   ipcServer.unref();
 }
 
-export function cleanupDaemonFile(daemonInfoFile = getDaemonInfoFile()) {
+export function cleanupDaemonFile(daemonInfoFile = getDaemonInfoFile(), { lockMaxWaitMs } = {}) {
   daemonShuttingDown = true;
   for (const t of activeGpuWarmTimers) {
     try { clearTimeout(t); } catch {}
@@ -1821,7 +1821,10 @@ export function cleanupDaemonFile(daemonInfoFile = getDaemonInfoFile()) {
             atomicWriteJsonSync(targetFile, { ...primary, instances: nextInst });
           }
         },
-        { createDir: false }
+        {
+          createDir: false,
+          ...(Number.isFinite(Number(lockMaxWaitMs)) && Number(lockMaxWaitMs) > 0 ? { maxWaitMs: Number(lockMaxWaitMs) } : {}),
+        }
       );
     }
   } catch {}

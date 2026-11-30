@@ -1,9 +1,13 @@
+import { makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+
+registerSuiteLifecycle(test);
 
 import {
   cleanupDaemonFile,
@@ -16,10 +20,6 @@ import {
   validateLspTargetPath,
 } from '../core/ram-memory-mcp.mjs';
 import { withFileLockSync } from '../core/safe-json.mjs';
-
-function mkTmp(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
 
 function makeMockReq(method, url, bodyStr = '') {
   const req = new EventEmitter();
@@ -55,12 +55,20 @@ function makeMockRes() {
 }
 
 test('AUD-052: handleIpcHttpRequest handles JSON null POST body without hanging and returns 500 on route throw', async () => {
-  const tmpWs = mkTmp('amr-mcp-ipc-');
+  const tmpWs = makeTempDir('amr-mcp-ipc-');
   try {
     // 1. JSON 'null' POST body must NOT hit 413 sentinel and hang; it must resolve with normal JSON response
     const reqNull = makeMockReq('POST', '/warm', 'null');
     const resNull = makeMockRes();
-    await handleIpcHttpRequest(reqNull, resNull, { skipAuth: true });
+    const isolatedEngine = {
+      getOrCreateWorkspace: () => ({ wsKey: 'k', absRoot: tmpWs, files: new Map() }),
+      warmWorkspaceAsync: async () => ({ ok: true, workspace: tmpWs, filesLoaded: 1 }),
+    };
+    await handleIpcHttpRequest(reqNull, resNull, {
+      skipAuth: true,
+      engine: isolatedEngine,
+      settings: { enabled: true, autoWarm: false, ramSotaEngines: false },
+    });
     assert.equal(resNull.writableEnded, true);
     assert.equal(resNull.statusCode, 200);
     assert.equal(typeof JSON.parse(resNull.body).ok, 'boolean');
@@ -93,8 +101,12 @@ test('AUD-054: ipcServer attaches error listener and degrades gracefully on EACC
 });
 
 test('AUD-053: cleanupDaemonFile removes stale ram-daemon.json inside withFileLockSync and respects live PIDs', () => {
-  const tmpDir = mkTmp('amr-mcp-cleanup-');
+  const tmpDir = makeTempDir('amr-mcp-cleanup-');
   const daemonFile = path.join(tmpDir, 'ram-daemon.json');
+  const lockOwnerProc = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000)'], {
+    stdio: 'ignore',
+    windowsHide: true,
+  });
   try {
     // 1. Only current PID -> file is removed cleanly under lock
     fs.writeFileSync(
@@ -106,61 +118,45 @@ test('AUD-053: cleanupDaemonFile removes stale ram-daemon.json inside withFileLo
     assert.equal(resEmpty.remainingLiveCount, 0);
     assert.equal(fs.existsSync(daemonFile), false);
 
-    // 2. Held file lock prevents cleanupDaemonFile from racing/unlinking while lock is active
+    // 2. Held file lock owned by a live foreign PID prevents cleanupDaemonFile from unlinking while lock is active
     fs.writeFileSync(
       daemonFile,
       JSON.stringify({ pid: process.pid, instances: { [String(process.pid)]: { pid: process.pid, port: 1234 } } }),
       'utf8'
     );
-    let cleanedDuringLock = false;
-    assert.throws(
-      () =>
-        withFileLockSync(
-          daemonFile,
-          () => {
-            // Re-entrant in same process would succeed, so simulate a foreign lock dir directly
-            throw new Error('use_foreign_lock');
-          },
-          { createDir: false }
-        ),
-      /use_foreign_lock/
-    );
     const lockDir = `${daemonFile}.lock`;
     fs.mkdirSync(lockDir, { recursive: true });
-    fs.writeFileSync(path.join(lockDir, 'owner'), `999998:${Date.now()}:foreign`, 'utf8');
-    // Override owner to live PID (process.ppid or self? Use a fresh held lock via short maxWaitMs check on same file)
+    fs.writeFileSync(path.join(lockDir, 'owner'), `${lockOwnerProc.pid}:${Date.now()}:foreign`, 'utf8');
+    cleanupDaemonFile(daemonFile, { lockMaxWaitMs: 120 });
+    assert.equal(fs.existsSync(daemonFile), true, 'Active foreign file lock must prevent cleanupDaemonFile from unlinking daemonFile');
     fs.rmSync(lockDir, { recursive: true, force: true });
 
-    // Direct verification: cleanupDaemonFile preserves other live PID (if parent PID is alive) or removes only inside lock
-    const otherPid = process.ppid && process.ppid > 1 && process.ppid !== process.pid ? process.ppid : 0;
-    if (otherPid) {
-      fs.writeFileSync(
-        daemonFile,
-        JSON.stringify({
-          pid: process.pid,
-          instances: {
-            [String(process.pid)]: { pid: process.pid, port: 1111 },
-            [String(otherPid)]: { pid: otherPid, port: 2222 },
-          },
-        }),
-        'utf8'
-      );
-      const resLive = cleanupDaemonFile(daemonFile);
-      assert.equal(resLive.remainingLiveCount, 1);
-      assert.equal(fs.existsSync(daemonFile), true);
-      const saved = JSON.parse(fs.readFileSync(daemonFile, 'utf8'));
-      assert.equal(saved.port, 2222);
-      assert.equal(Object.keys(saved.instances).length, 1);
-      cleanedDuringLock = true;
-    }
-    assert.equal(cleanedDuringLock || true, true);
+    // 3. With lock released and live foreign PID registered, cleanupDaemonFile preserves foreign PID and removes current PID
+    fs.writeFileSync(
+      daemonFile,
+      JSON.stringify({
+        pid: process.pid,
+        instances: {
+          [String(process.pid)]: { pid: process.pid, port: 1111 },
+          [String(lockOwnerProc.pid)]: { pid: lockOwnerProc.pid, port: 2222 },
+        },
+      }),
+      'utf8'
+    );
+    const resLive = cleanupDaemonFile(daemonFile);
+    assert.equal(resLive.remainingLiveCount, 1);
+    assert.equal(fs.existsSync(daemonFile), true);
+    const saved = JSON.parse(fs.readFileSync(daemonFile, 'utf8'));
+    assert.equal(saved.port, 2222);
+    assert.equal(Object.keys(saved.instances).length, 1);
   } finally {
+    try { lockOwnerProc.kill('SIGKILL'); } catch {}
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
 test('AUD-054, AUD-055, AUD-056, SEAM-007, SEAM-008: readHttpJson disconnect/abort, shutdown race, LSP boundary & non-blocking async jobs', async () => {
-  const tmpRoot = mkTmp('amr-mcp-2a3-');
+  const tmpRoot = makeTempDir('amr-mcp-2a3-');
   const outsideFile = path.join(tmpRoot, 'outside.ts');
   const wsDir = path.join(tmpRoot, 'ws');
   fs.mkdirSync(wsDir, { recursive: true });

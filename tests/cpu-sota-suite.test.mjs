@@ -499,11 +499,12 @@ test('7. cpu-reranker & cpu-sbfl-healer Wave 2B P1 regressions (AUD-086, AUD-087
   const qGpu = expandQueryBilingualStems('видеопамять оллама лимит');
   assert.ok(qGpu.allConcepts.includes('gpumaxvrammb'));
   const ranked = rerankCandidates('ключ apiKey отмена запроса', [
-    { relPath: 'core/other.mjs', line: 1, snippet: 'export const noop = 1;', score: 1 },
-    { relPath: 'core/client.mjs', line: 10, snippet: 'const ctrl = new AbortController(); const k = apiKey;', score: 1 },
+    { relPath: 'core/a-other.mjs', line: 1, snippetText: 'export const noop = 1;', hybridScore: 0.9 },
+    { relPath: 'core/z-client.mjs', line: 10, snippetText: 'const ctrl = new AbortController(); const k = apiKey;', hybridScore: 0.4 },
   ], { skipTelemetry: true });
   assert.equal(ranked.ok, true);
-  assert.equal(ranked.results[0].relPath, 'core/client.mjs');
+  assert.equal(ranked.results[0].relPath, 'core/z-client.mjs');
+  assert.ok(ranked.results[0].rerankScore > ranked.results[1].rerankScore, 'Matching candidate must outscore non-matching higher-hybridScore candidate');
 
   // AUD-087: 25+ word RU prompt still retains EN synonyms in allConcepts and code identifiers in rawIdentifiers
   const longRuPrompt = 'Пожалуйста проверь аккуратно все модули системы маршрутизации кэша памяти безопасности и телеметрии на наличие скрытых ошибок блокировки и утечек состояния внутри функции withFileLockSync';

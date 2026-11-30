@@ -104,9 +104,10 @@ test('AUD-317, AUD-316, AUD-314: cpu-mutation-guard prioritizes code/package.jso
 test('AUD-331: read-dedup handles out-of-bounds and fractional startLine without crashing in both paths', () => {
   const wsDir = makeTempDir('amr-dedup-331-');
   const fPath = path.join(wsDir, 'short.mjs');
-  fs.writeFileSync(fPath, 'const a = 1;\nconst b = 2;\n', 'utf8');
+  fs.writeFileSync(fPath, `const a = 1; // ${'x'.repeat(620)}\nconst b = 2;\n`, 'utf8');
+  assert.ok(fs.statSync(fPath).size >= 600, 'Fixture must meet >= 600B dedup threshold');
 
-  // Fractional startLine within range
+  // Fractional startLine within range (also populates read-dedup-state.json for meta fast-path)
   const fracRes = checkAndRecordRead({
     filePath: fPath,
     startLine: 1.7,
@@ -115,6 +116,10 @@ test('AUD-331: read-dedup handles out-of-bounds and fractional startLine without
     stepIdx: 1,
   });
   assert.equal(fracRes.allow, true);
+  assert.equal(typeof fracRes.sha1, 'string');
+  assert.ok(fracRes.sha1.length > 0, 'Fractional in-bounds read must return non-empty sha1');
+  const dedupStatePath = path.join(process.env.TUNNEL_CACHE_DIR, 'read-dedup-state.json');
+  assert.equal(fs.existsSync(dedupStatePath), true, 'read-dedup-state.json must be persisted');
 
   // Out-of-bounds on meta fast-path (after previous read populated entry)
   const oobFast = checkAndRecordRead({
@@ -126,6 +131,7 @@ test('AUD-331: read-dedup handles out-of-bounds and fractional startLine without
   });
   assert.equal(oobFast.allow, true);
   assert.equal(oobFast.duplicate, false);
+  assert.ok(typeof oobFast.sha1 === 'string' && oobFast.sha1.length > 0);
 
   // Out-of-bounds on cold full-read path
   const oobCold = checkAndRecordRead({
@@ -137,6 +143,7 @@ test('AUD-331: read-dedup handles out-of-bounds and fractional startLine without
   });
   assert.equal(oobCold.allow, true);
   assert.equal(oobCold.duplicate, false);
+  assert.ok(typeof oobCold.sha1 === 'string' && oobCold.sha1.length > 0);
 });
 
 test('AUD-346, AUD-345, AUD-347: swarm-controller bounds readSync, skips SYSTEM_SDK, and unwraps quoted tool args', () => {

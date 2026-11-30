@@ -332,6 +332,8 @@ test('Mega Cross-System E2E (Missions M1-M8): RAM + CPU + GPU + Sentinel + Hooks
     TUNNEL_TEST_STATE_PATH: process.env.TUNNEL_TEST_STATE_PATH,
     TUNNEL_CACHE_DIR: process.env.TUNNEL_CACHE_DIR,
     TUNNEL_TEST_ISOLATE_INSTALLED: process.env.TUNNEL_TEST_ISOLATE_INSTALLED,
+    SIDECAR_TOKEN: process.env.SIDECAR_TOKEN,
+    ANTIGRAVITY_SIDECAR_UI_TOKEN: process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN,
   };
 
   let engine = null;
@@ -347,6 +349,8 @@ test('Mega Cross-System E2E (Missions M1-M8): RAM + CPU + GPU + Sentinel + Hooks
     process.env.TUNNEL_TEST_STATE_PATH = tmpStatePath;
     process.env.TUNNEL_CACHE_DIR = tmpCache;
     process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+    delete process.env.SIDECAR_TOKEN;
+    delete process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN;
 
     const baseState = {
       uiLanguage: 'ru',
@@ -420,7 +424,8 @@ test('Mega Cross-System E2E (Missions M1-M8): RAM + CPU + GPU + Sentinel + Hooks
       },
       { BackgroundSentinel },
       { SqliteKnowledgeHub, knowledgeHub: importedKnowledgeHub },
-      { getCircuitState },
+      { getCircuitState, recordErrorFingerprint },
+      { resolveSwarmIsolationKey },
       { redactSecretsInText },
       { evaluateStopCompletionGates },
       { registerBackgroundGpuController, preemptBackgroundGpuWork, destroyOllamaKeepAliveAgents: importedDestroyAgents },
@@ -433,6 +438,7 @@ test('Mega Cross-System E2E (Missions M1-M8): RAM + CPU + GPU + Sentinel + Hooks
       import('../core/background-sentinel.mjs'),
       import('../core/sqlite-knowledge-hub.mjs'),
       import('../core/circuit-breaker.mjs'),
+      import('../core/swarm-controller.mjs'),
       import('../core/security-guard.mjs'),
       import('../core/completion-gates.mjs'),
       import('../core/gpu/gpu-shared-state.mjs'),
@@ -472,7 +478,7 @@ test('Mega Cross-System E2E (Missions M1-M8): RAM + CPU + GPU + Sentinel + Hooks
     assert.ok(extractHookText(ssRu).includes('100% Russian'), 'SessionStart RU must emit Russian policy');
 
     const TestSidecarApp = createTestSidecarAppClass();
-    app = await startSidecarPanel({ port: 0, SidecarAppClass: TestSidecarApp });
+    app = await startSidecarPanel({ port: 0, SidecarAppClass: TestSidecarApp, expectedToken: '' });
     assert.ok(app && app.port > 0, 'Sidecar panel must bind ephemeral loopback port');
     const originUrl = `http://127.0.0.1:${app.port}`;
 
@@ -654,7 +660,7 @@ test('Mega Cross-System E2E (Missions M1-M8): RAM + CPU + GPU + Sentinel + Hooks
     ];
     const noisyCrashLog = noisyLogLines.join('\n');
 
-    await handlePostToolUse(
+    const postCrashRes = await handlePostToolUse(
       {
         conversationId: 'mega-convo-m5',
         workspacePath: mainWs,
@@ -665,6 +671,11 @@ test('Mega Cross-System E2E (Missions M1-M8): RAM + CPU + GPU + Sentinel + Hooks
       },
       baseState
     );
+    assert.deepEqual(postCrashRes, {}, 'handlePostToolUse must return clean object after enqueuing Drain3 hint');
+    const postHintsPath = path.join(tmpCache, 'post-cmd-hints.json');
+    assert.equal(fs.existsSync(postHintsPath), true, 'Drain3 crash compression must enqueue hint into post-cmd-hints.json');
+    const postHintsText = fs.readFileSync(postHintsPath, 'utf8');
+    assert.match(postHintsText, /CPU Drain3|AssertionError/i, 'Enqueued hint must include CPU Drain3 / crash summary');
 
     // Store & retrieve CCR blob via isolated SQLite Knowledge Hub + MCP tool
     const ccrSaved = hub.storeCcrBlob({
@@ -724,9 +735,42 @@ test('Mega Cross-System E2E (Missions M1-M8): RAM + CPU + GPU + Sentinel + Hooks
     );
     assert.match(extractHookText(cbPreInv), /Circuit|CIRCUIT BREAKER|TRIPPED/i, 'PreInvocation must surface Circuit Breaker alert');
 
+    const cbTargetPath = path.join(mainWs, 'backend', 'server.mjs');
+    const cbIsolatedConvo = resolveSwarmIsolationKey({ conversationId: 'mega-convo-m5-cb', workspaceRoot: mainWs });
+    recordErrorFingerprint({
+      source: 'run_command',
+      errorText: 'AssertionError: billing total mismatch at backend/server.mjs:5',
+      filePath: cbTargetPath,
+      workspaceRoot: mainWs,
+      conversationId: cbIsolatedConvo,
+    });
+
+    const cbBlockedEdit = await handlePreToolUse(
+      {
+        workspacePath: mainWs,
+        conversationId: 'mega-convo-m5-cb',
+        toolName: 'edit_file',
+        args: { filePath: cbTargetPath },
+      },
+      { ...baseState, confirmBeforeRun: false }
+    );
+    assert.equal(cbBlockedEdit.decision, 'deny', 'PreToolUse must deny blind edit while Circuit Breaker is TRIPPED');
+    assert.match(String(cbBlockedEdit.reason || ''), /Thrashing Circuit Breaker/i);
+
     const cbResetRes = await apiJson(originUrl, '/api/circuit-reset', 'POST', { rootDir: mainWs });
     assert.equal(cbResetRes.status, 200);
     assert.equal(getCircuitState({ workspaceRoot: mainWs }).status, 'CLOSED', '/api/circuit-reset must close Circuit Breaker');
+
+    const cbAllowedEdit = await handlePreToolUse(
+      {
+        workspacePath: mainWs,
+        conversationId: 'mega-convo-m5-cb',
+        toolName: 'edit_file',
+        args: { filePath: cbTargetPath },
+      },
+      { ...baseState, confirmBeforeRun: false, shadowCheckpoints: false }
+    );
+    assert.equal(cbAllowedEdit.decision, 'allow', 'PreToolUse must allow edit after /api/circuit-reset');
 
     // Rollback latest turn checkpoint and verify contracts.mjs restored to original arity
     const rollbackRes = await apiJson(originUrl, '/api/checkpoints/rollback-turn', 'POST', {
@@ -796,7 +840,8 @@ test('Mega Cross-System E2E (Missions M1-M8): RAM + CPU + GPU + Sentinel + Hooks
       lang: 'ru',
     });
     assert.equal(stopGate.shouldWarn, true, 'Unlazy Gate must warn when GATES.md has unmet criteria');
-    await handleStop({ workspacePath: mainWs, conversationId: 'mega-convo-m6-stop', fullyIdle: true }, baseState);
+    const stopRes = await handleStop({ workspacePath: mainWs, conversationId: 'mega-convo-m6-stop', fullyIdle: true }, baseState);
+    assert.deepEqual(stopRes, {}, 'handleStop must respect ephemeral-workspace skip and return clean {}');
 
     // =========================================================================
     // MISSION 7: Project Graph Full Pipeline (5 Lenses, Symbols, Path, Diff, Churn)
@@ -891,17 +936,23 @@ test('Mega Cross-System E2E (Missions M1-M8): RAM + CPU + GPU + Sentinel + Hooks
     assert.equal(wtDiscard.data.ok, true);
 
     // 20-way concurrent IPC + Sidecar state patch stress
-    const raceReqs = Array.from({ length: 20 }, (_, i) =>
-      i % 2 === 0
-        ? dispatchIpcRoute('POST', '/hook/pre-invocation', { wsPath: mainWs, query: `calculateInvoiceTotal_${i}`, includeSemantic: false }, { engine, sentinel })
-        : apiJson(originUrl, `/api/telemetry?rootDir=${encodeURIComponent(mainWs)}`, 'GET')
-    );
+    const raceReqs = Array.from({ length: 20 }, (_, i) => {
+      if (i % 3 === 0) {
+        return dispatchIpcRoute('POST', '/hook/pre-invocation', { wsPath: mainWs, query: `calculateInvoiceTotal_${i}`, includeSemantic: false }, { engine, sentinel });
+      }
+      if (i % 3 === 1) {
+        return apiJson(originUrl, '/api/state', 'POST', { showBadge: i % 2 === 0, fast: true });
+      }
+      return apiJson(originUrl, `/api/telemetry?rootDir=${encodeURIComponent(mainWs)}`, 'GET');
+    });
     const raceOut = await Promise.all(raceReqs);
     assert.equal(
       raceOut.every((r) => r.status === 200 && (r.body?.ok === true || r.data?.ok === true)),
       true,
-      'All 20 concurrent IPC and Sidecar requests must return status 200 with ok:true'
+      'All 20 concurrent IPC and Sidecar state patch/telemetry requests must return status 200 with ok:true'
     );
+    const finalStateOnDisk = JSON.parse(fs.readFileSync(tmpStatePath, 'utf8'));
+    assert.equal(typeof finalStateOnDisk.showBadge, 'boolean', 'router-state.json must remain valid JSON after concurrent POST /api/state');
   } finally {
     try { await app?.close?.(); } catch {}
     try { sentinel?.stopDaemonLoop?.(); } catch {}

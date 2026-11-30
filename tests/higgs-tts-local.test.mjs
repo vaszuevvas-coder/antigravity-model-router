@@ -17,6 +17,27 @@ import {
 } from '../scripts/lib/gemini-media-engine.mjs';
 import { synthesizeAllShowcaseVoices } from '../scripts/showcase-8m-audio.mjs';
 
+const HIGGS_ENV_KEYS = [
+  'HIGGS_TTS_URL',
+  'HIGGS_API_KEY',
+  'HIGGS_TTS_MODEL',
+  'HIGGS_TTS_VOICE',
+  'TTS_PROVIDER',
+  'HIGGS_REF_AUDIO',
+  'HIGGS_REF_TEXT',
+];
+const prevHiggsEnv = {};
+for (const key of HIGGS_ENV_KEYS) {
+  prevHiggsEnv[key] = process.env[key];
+  delete process.env[key];
+}
+test.after(() => {
+  for (const key of HIGGS_ENV_KEYS) {
+    if (prevHiggsEnv[key] === undefined) delete process.env[key];
+    else process.env[key] = prevHiggsEnv[key];
+  }
+});
+
 function makeTestPcm16Wav(durationSec = 1.6, sampleRate = 24000) {
   const samples = Math.round(durationSec * sampleRate);
   const dataBytes = samples * 2;
