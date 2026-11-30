@@ -16,7 +16,7 @@ node <pluginRoot>/skills/deep-stress-auditor/scripts/run-stress-audit.mjs [targe
 node <pluginRoot>/skills/deep-stress-auditor/scripts/run-webapp-dogfood.mjs <url-or-html> [--json] # + Agent-Browser / @eN DOM QA
 # Optional flags: --deslop | --allow <path> | --update-allow | --native | --json | --fail-on=critical|high|medium|none
 ```
-Use `--json` or pipe noisy legacy output through `core/obs-masker.mjs --stdin` / `gpu_distill` so huge repositories never bloat context.
+Use `--json` or pipe noisy legacy output through `<pluginRoot>/core/obs-masker.mjs --stdin` / `gpu_distill` so huge repositories never bloat context.
 
 ## 6-Tier Audit Matrix
 - **[T1] Syntax & Manifests**: Checks JS/ESM/CJS/TS/JSON/JSONC/HTML `<script>`/YAML/Env/Dockerfile/braces, `package.json` `main`/`exports`/`bin`, UTF-16/BOM+shebang, Windows backslash imports, and case mismatches.
@@ -24,18 +24,18 @@ Use `--json` or pipe noisy legacy output through `core/obs-masker.mjs --stdin` /
 - **[T3] Security, Secrets & ReDoS**: Intra-procedural `Source -> Sink` taint across JS/TS/Python/Go (CWE-78/89/22/918/79/502/95/1321), Shannon-entropy secret scans, `.env.example` drift, and `node:vm`-timed dynamic ReDoS probes (`>40ms`).
 - **[T4] Concurrency & Resource Leaks**: Floating promises, `.forEach(async ...)`, `new Promise(async ...)`, TOCTOU `existsSync -> writeFileSync` races, unclosed handles, untracked `setInterval`, and unbounded `while(true)` loops.
 - **[T5] UI-API & DOM Contracts**: Matches frontend `fetch`/`axios`/`ipcRenderer` endpoints against Express/Fastify/Hono/Next/FastAPI/Flask/Go routes and `ipcMain` channels, plus `getElementById`/`querySelector('#...')` against HTML IDs.
-- **[T6] Sandboxed Fuzzing + `ddmin` (`--fuzz`)**: Executes isolated `node:worker_threads` (`fs`, `child_process`, `net`, `fetch`, `process.exit` blocked — 0 disk mutations) against pure exported parsers/validators with adversarial primitives (`null/NaN/Infinity`, NUL/RTL/surrogates, `../`, `__proto__`, 60-deep objects, 50 KB inputs, 200-step heap retention) and minimizes crashes via `skills/delta-bug-minimizer/scripts/ddmin-runner.mjs`.
+- **[T6] Sandboxed Fuzzing + `ddmin` (`--fuzz`)**: Executes isolated `node:worker_threads` (`fs`, `child_process`, `net`, `fetch`, `process.exit` blocked — 0 disk mutations) against pure exported parsers/validators with adversarial primitives (`null/NaN/Infinity`, NUL/RTL/surrogates, `../`, `__proto__`, 60-deep objects, 50 KB inputs, 200-step heap retention) and minimizes crashes via `<pluginRoot>/skills/delta-bug-minimizer/scripts/ddmin-runner.mjs`.
 
 ## Two-Phase Neuro-Symbolic Protocol
 1. **Discover**: Run `run-stress-audit.mjs [targetDir] --fuzz` (or `--deep`) to gather ranked `[CRITICAL / HIGH / MEDIUM / INFO]` candidates with `file:line`, CWE tags, `minimalRepro`, and `Top Blast Radius Hubs`.
-2. **Verify & Fix**: Slice flagged `file:line` symbols via `ram_slice` or `skills/program-slicer-ocd/scripts/slice-variable.mjs`, prune upstream-sanitized false positives, check sister hubs from `Top Blast Radius Hubs`, store temporary repros strictly under `<artifactDir>/scratch/`, patch via `edit_file`, and re-run `run-stress-audit.mjs` to confirm `status: PASSED`.
+2. **Verify & Fix**: Slice flagged `file:line` symbols via `ram_slice` or `<pluginRoot>/skills/program-slicer-ocd/scripts/slice-variable.mjs`, prune upstream-sanitized false positives, check sister hubs from `Top Blast Radius Hubs`, store temporary repros strictly under `<artifactDir>/scratch/`, patch via `edit_file`, and re-run `run-stress-audit.mjs` to confirm `status: PASSED`.
 
 ## Stateful Per-File Deep Audit (Resumable)
-Check `scripts/audit-ledger.mjs status` before starting a whole-repo bug hunt so context compaction or new sessions resume from exact SHA-256 checkpoints instead of re-scanning finished files or fixing unverified `raw` noise:
+Check `<skill_dir>/scripts/audit-ledger.mjs status` before starting a whole-repo bug hunt so context compaction or new sessions resume from exact SHA-256 checkpoints instead of re-scanning finished files or fixing unverified `raw` noise:
 ```bash
 node <pluginRoot>/skills/deep-stress-auditor/scripts/audit-ledger.mjs init [targetDir] --json
 node <pluginRoot>/skills/deep-stress-auditor/scripts/audit-ledger.mjs status [targetDir] --json
 node <pluginRoot>/skills/deep-stress-auditor/scripts/audit-ledger.mjs report [targetDir] [--out report.md]
 ```
-- **Automated fan-out**: Invoke `run_workflow` with `ScriptPath` set to `scripts/run-file-audit.py` to scan 1–3 file batches in durable waves, verify all `P0`/`P1`/`P2` findings against real callers (`raw -> verified | false_positive -> fixed -> tested`), and output the grouped report.
+- **Automated fan-out**: Invoke `run_workflow` with `ScriptPath` set to `<skill_dir>/scripts/run-file-audit.py` to scan 1–3 file batches in durable waves, verify all `P0`/`P1`/`P2` findings against real callers (`raw -> verified | false_positive -> fixed -> tested`), and output the grouped report.
 - **Full CLI & lifecycle reference**: Read [references/file-audit-protocol.md](references/file-audit-protocol.md) for batch flags, stale-claim recovery, and finding triage commands.

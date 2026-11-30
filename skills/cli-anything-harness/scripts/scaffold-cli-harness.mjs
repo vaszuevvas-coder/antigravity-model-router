@@ -34,16 +34,26 @@ export function probeAppForCliHarness(targetDir = process.cwd()) {
 
   const backends = [];
   const existingCliBins = [];
+  const warnings = [];
   for (const sig of BACKEND_SIGNALS) {
     const p = path.join(absRoot, sig.file);
-    if (!fs.existsSync(p)) continue;
+    let isRegFile = false;
+    try {
+      isRegFile = fs.existsSync(p) && fs.statSync(p).isFile();
+    } catch (err) {
+      warnings.push(`Failed to stat ${sig.file}: ${err?.message || err}`);
+    }
+    if (!isRegFile) continue;
     backends.push({ id: sig.id, manifest: sig.file, kind: sig.kind });
     if (sig.file === 'package.json') {
       try {
-        const pkg = JSON.parse(fs.readFileSync(p, 'utf8'));
+        const rawPkg = fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '');
+        const pkg = JSON.parse(rawPkg);
         if (typeof pkg.bin === 'string') existingCliBins.push(pkg.bin);
         else if (pkg.bin && typeof pkg.bin === 'object') existingCliBins.push(...Object.keys(pkg.bin));
-      } catch {}
+      } catch (err) {
+        warnings.push(`Failed to parse package.json: ${err?.message || err}`);
+      }
     }
   }
 
@@ -83,6 +93,7 @@ export function probeAppForCliHarness(targetDir = process.cwd()) {
     root: absRoot,
     backends,
     existingCliBins,
+    warnings,
     dataFormats: Array.from(dataFormats).sort(),
     commandCandidates: commandCandidates.slice(0, 20),
     recommendedStrategy: existingCliBins.length > 0

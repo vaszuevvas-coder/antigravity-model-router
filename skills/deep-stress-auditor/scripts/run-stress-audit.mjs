@@ -161,7 +161,30 @@ export function evaluateComplexityRatchet(fileResults = [], baselinePath = '', {
       }
       const prevFiles = prevDoc.files;
       for (const [rel, cc] of Object.entries(currentMap)) {
-        const prevCc = Object.hasOwn(prevFiles, rel) ? Number(prevFiles[rel]) : null;
+        const hasPrev = Object.hasOwn(prevFiles, rel);
+        const rawPrev = hasPrev ? prevFiles[rel] : null;
+        const isNumericPrev =
+          typeof rawPrev === 'number' ||
+          (typeof rawPrev === 'string' && rawPrev.trim() !== '');
+        const parsedPrev = isNumericPrev ? Number(rawPrev) : NaN;
+        let prevCc = null;
+        if (hasPrev) {
+          if (Number.isFinite(parsedPrev) && parsedPrev >= 0) {
+            prevCc = parsedPrev;
+          } else {
+            findings.push({
+              tier: 'T1',
+              ruleId: 'INVALID_RATCHET_BASELINE',
+              severity: 'HIGH',
+              cwe: 'CWE-1006',
+              confidence: 0.99,
+              file: baselinePath,
+              line: 1,
+              message: `Non-numeric complexity ratchet baseline entry for "${rel}"`,
+              evidence: `${rel}=${JSON.stringify(rawPrev)}`.slice(0, 140),
+            });
+          }
+        }
         if (prevCc !== null && cc > prevCc) {
           findings.push({
             tier: 'T2',
@@ -263,8 +286,12 @@ export async function runStressAudit(targetDir, options = {}) {
       fuzzEnabled,
     }));
 
+    const workerTimeoutMs =
+      Number.isFinite(Number(options.workerTimeoutMs)) && Number(options.workerTimeoutMs) > 0
+        ? Math.floor(Number(options.workerTimeoutMs))
+        : Math.max(25_000, Math.min(180_000, batchPayload.length * 40));
     const fileResults = batchPayload.length >= 20
-      ? await runCpuBatch('auditFileBatch', batchPayload, { minItemsForWorkers: 20, skipTelemetry: true })
+      ? await runCpuBatch('auditFileBatch', batchPayload, { minItemsForWorkers: 20, skipTelemetry: true, timeoutMs: workerTimeoutMs })
       : batchPayload.map((item) => auditFileItem(item));
 
     const allFindings = [];

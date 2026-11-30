@@ -6,7 +6,7 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { builtinModules } from 'node:module';
-import { basename, dirname, extname, join, relative, resolve } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 
 const BUILTIN_SET = new Set([
   ...builtinModules,
@@ -88,7 +88,8 @@ function checkCaseExactPath(rootDir, absCandidate, dirEntriesCache) {
 }
 
 function resolveRelativeTarget(rootDir, importerAbs, specifier, relMap, dirEntriesCache) {
-  const baseDir = dirname(importerAbs);
+  const absImporter = importerAbs && isAbsolute(importerAbs) ? importerAbs : resolve(rootDir, importerAbs || '');
+  const baseDir = dirname(absImporter);
   const cleanSpec = String(specifier || '').split('?')[0].split('#')[0].replace(/\\/g, '/').trim();
   if (!cleanSpec) return null;
   const rawTarget = resolve(baseDir, cleanSpec);
@@ -129,7 +130,8 @@ function resolvePythonTarget(rootDir, importerAbs, specifier, relMap) {
   if (!specifier.startsWith('.')) return null;
   const dots = specifier.match(/^\.+/)?.[0].length || 1;
   const modPart = specifier.slice(dots).replace(/\./g, '/');
-  let baseDir = dirname(importerAbs);
+  const absImporter = importerAbs && isAbsolute(importerAbs) ? importerAbs : resolve(rootDir, importerAbs || '');
+  let baseDir = dirname(absImporter);
   for (let i = 1; i < dots; i++) baseDir = dirname(baseDir);
 
   const candidates = modPart
@@ -353,7 +355,7 @@ export function analyzeCrossFileAndContracts({ rootDir, dirEntriesCache, manifes
     const pkgRel = toPosixRel(rootDir, pkgPath);
     let pkg;
     try {
-      pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+      pkg = JSON.parse(readFileSync(pkgPath, 'utf8').replace(/^\uFEFF/, ''));
     } catch {
       continue;
     }
@@ -623,7 +625,8 @@ export function analyzeCrossFileAndContracts({ rootDir, dirEntriesCache, manifes
   // Orphan module detection (non-entry code modules with 0 reverseDeps & not referenced in manifests/HTML/tests)
   const manifestRawText = manifests.packageJsonPaths
     .map((p) => { try { return readFileSync(p, 'utf8'); } catch { return ''; } })
-    .join('\n');
+    .join('\n')
+    .toLowerCase();
   const htmlRawText = fileResults
     .filter((f) => f.ext === '.html' || f.ext === '.htm')
     .map((f) => {
@@ -644,10 +647,7 @@ export function analyzeCrossFileAndContracts({ rootDir, dirEntriesCache, manifes
     const base = basename(fr.relPath).toLowerCase();
     const isLikelyEntry =
       /^(?:index|main|app|server|cli|install|setup|run|worker|mcp|hook|mod|lib|__init__|manage)\./i.test(base) ||
-      fr.relPath.includes('/routes/') ||
-      fr.relPath.includes('/pages/') ||
-      fr.relPath.includes('/app/') ||
-      fr.relPath.includes('/scripts/') ||
+      /(?:^|\/)(?:routes|pages|app|scripts)\//i.test(fr.relPath) ||
       /(?:^|\/)(?:docs_src|docs|examples?|tutorials?|playground|fixtures?|benchmarks?|samples?|demos?)\//i.test(fr.relPath) ||
       manifestRawText.includes(base) ||
       htmlRawText.includes(base);
@@ -713,7 +713,7 @@ export function analyzeCrossFileAndContracts({ rootDir, dirEntriesCache, manifes
     const primaryExampleRel = toPosixRel(rootDir, manifests.envExamplePaths[0]);
     for (const ep of manifests.envExamplePaths) {
       try {
-        for (const line of readFileSync(ep, 'utf8').split(/\r?\n/)) {
+        for (const line of readFileSync(ep, 'utf8').replace(/^\uFEFF/, '').split(/\r?\n/)) {
           const m = line.trim().match(/^(?:export\s+)?([A-Z][A-Z0-9_]+)\s*=/);
           if (m) documentedKeys.add(m[1]);
         }

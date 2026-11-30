@@ -6,13 +6,107 @@
  * objective assertions, and aggregating pass-rate & token-delta benchmarks at 0 cloud tokens.
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+const RETRYABLE_FS_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const MAX_REGEX_PATTERN_LEN = 512;
+const MAX_REGEX_SCAN_CHARS = 256 * 1024;
 
 function stripBom(str) {
   const s = String(str || '');
   return s.charCodeAt(0) === 0xFEFF ? s.slice(1) : s;
+}
+
+function atomicWriteFileSync(targetPath, content) {
+  const dir = dirname(targetPath);
+  mkdirSync(dir, { recursive: true });
+  const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    writeFileSync(tmpPath, content, 'utf8');
+    let lastErr = null;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      try {
+        renameSync(tmpPath, targetPath);
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (!RETRYABLE_FS_CODES.has(err?.code) || attempt === 5) break;
+        const waitEnd = Date.now() + Math.min(50, 10 * (attempt + 1));
+        while (Date.now() < waitEnd) {
+          // short bounded retry backoff on Windows transient locks
+        }
+      }
+    }
+    if (lastErr) throw lastErr;
+  } catch (err) {
+    try { if (existsSync(tmpPath)) unlinkSync(tmpPath); } catch {}
+    throw err;
+  }
+}
+
+function isUnsafeRedosPattern(pattern = '') {
+  const src = String(pattern || '');
+  if (!src || src.length > MAX_REGEX_PATTERN_LEN) return true;
+  // Walk pattern respecting escapes and character classes to detect nested quantifiers
+  const stack = [{ hasQuantifier: false, hasAlternation: false }];
+  let inClass = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (inClass) {
+      if (ch === ']') inClass = false;
+      continue;
+    }
+    if (ch === '[') {
+      inClass = true;
+      continue;
+    }
+    if (ch === '(') {
+      stack.push({ hasQuantifier: false, hasAlternation: false });
+      continue;
+    }
+    if (ch === '|') {
+      stack[stack.length - 1].hasAlternation = true;
+      continue;
+    }
+    if (ch === ')') {
+      const frame = stack.length > 1 ? stack.pop() : { hasQuantifier: false, hasAlternation: false };
+      const next = src[i + 1] || '';
+      const isQuantifiedGroup = next === '+' || next === '*' || next === '{';
+      if (isQuantifiedGroup) {
+        if (frame.hasQuantifier || frame.hasAlternation) return true;
+        stack[stack.length - 1].hasQuantifier = true;
+      } else if (frame.hasQuantifier) {
+        stack[stack.length - 1].hasQuantifier = true;
+      }
+      continue;
+    }
+    if (ch === '+' || ch === '*') {
+      stack[stack.length - 1].hasQuantifier = true;
+      const next = src[i + 1] || '';
+      if (next === '+' || next === '*') return true;
+      continue;
+    }
+    if (ch === '{') {
+      const m = /^\{(\d+)(,)?(\d*)\}/.exec(src.slice(i));
+      if (m) {
+        const min = Number(m[1]);
+        const hasComma = Boolean(m[2]);
+        const max = m[3] ? Number(m[3]) : Infinity;
+        if (hasComma && (max === Infinity || max - min >= 2)) {
+          stack[stack.length - 1].hasQuantifier = true;
+        }
+        i += m[0].length - 1;
+      }
+    }
+  }
+  return false;
 }
 
 export function validateEvalsSchema(doc = {}) {
@@ -60,27 +154,34 @@ export function initSkillEvalsTemplate(skillDir, { overwrite = false } = {}) {
   const slug = basename(absDir);
   const evalsDir = join(absDir, 'evals');
   const evalsPath = join(evalsDir, 'evals.json');
-  if (existsSync(evalsPath) && !overwrite) {
-    return { ok: false, exists: true, evalsPath, reason: 'evals.json already exists' };
+  try {
+    if (existsSync(evalsDir) && !statSync(evalsDir).isDirectory()) {
+      return { ok: false, error: `Cannot create evals directory; path is not a directory: ${evalsDir}` };
+    }
+    if (existsSync(evalsPath) && !overwrite) {
+      return { ok: false, exists: true, evalsPath, reason: 'evals.json already exists' };
+    }
+    mkdirSync(evalsDir, { recursive: true });
+    const template = {
+      skill_name: slug,
+      evals: [
+        {
+          id: 1,
+          prompt: `Apply ${slug} workflow on a realistic repository input and verify the output.`,
+          expected_output: 'Structured, verified output matching the skill specification with zero placeholders.',
+          files: [],
+          assertions: [
+            'file_exists:*',
+            'not_contains:TODO',
+          ],
+        },
+      ],
+    };
+    atomicWriteFileSync(evalsPath, `${JSON.stringify(template, null, 2)}\n`);
+    return { ok: true, evalsPath, template };
+  } catch (err) {
+    return { ok: false, error: err?.message || `Failed to initialize evals template at ${evalsPath}` };
   }
-  mkdirSync(evalsDir, { recursive: true });
-  const template = {
-    skill_name: slug,
-    evals: [
-      {
-        id: 1,
-        prompt: `Apply ${slug} workflow on a realistic repository input and verify the output.`,
-        expected_output: 'Structured, verified output matching the skill specification with zero placeholders.',
-        files: [],
-        assertions: [
-          'file_exists:*',
-          'not_contains:TODO',
-        ],
-      },
-    ],
-  };
-  writeFileSync(evalsPath, `${JSON.stringify(template, null, 2)}\n`, 'utf8');
-  return { ok: true, evalsPath, template };
 }
 
 const MAX_EVAL_TEXT_BYTES = 10 * 1024 * 1024;
@@ -108,7 +209,13 @@ function collectOutputFiles(outputsDir) {
   } catch {}
   if (!isDir) return [];
   const out = [];
-  for (const name of readdirSync(outputsDir)) {
+  let names = [];
+  try {
+    names = readdirSync(outputsDir);
+  } catch {
+    return [];
+  }
+  for (const name of names) {
     const full = join(outputsDir, name);
     try {
       const st = statSync(full);
@@ -210,6 +317,9 @@ export function gradeOutputsAgainstAssertions(outputsDir, assertions = []) {
       if (!pattern) {
         passed = false;
         evidence = 'Empty regex pattern';
+      } else if (isUnsafeRedosPattern(pattern)) {
+        passed = false;
+        evidence = 'Rejected potentially unsafe ReDoS regex pattern (nested quantifiers or length > 512)';
       } else {
         try {
           const rx = new RegExp(pattern, 'im');
@@ -217,7 +327,10 @@ export function gradeOutputsAgainstAssertions(outputsDir, assertions = []) {
             passed = false;
             evidence = 'No output files generated';
           } else {
-            const m = rx.exec(combinedText);
+            const boundedText = combinedText.length > MAX_REGEX_SCAN_CHARS
+              ? combinedText.slice(0, MAX_REGEX_SCAN_CHARS)
+              : combinedText;
+            const m = rx.exec(boundedText);
             passed = Boolean(m);
             evidence = m ? `Matched /${rx.source}/: "${String(m[0]).slice(0, 60)}"` : `Regex /${rx.source}/ did not match`;
           }
@@ -227,7 +340,7 @@ export function gradeOutputsAgainstAssertions(outputsDir, assertions = []) {
         }
       }
     } else {
-      if (/valid\s+json/i.test(rule)) {
+      if (/\bvalid\s+json\b/i.test(rule) && !/\b(?:not|no|non[- ]?)\s+valid\s+json\b/i.test(rule)) {
         const jsonFiles = files.filter((f) => f.name.endsWith('.json'));
         if (jsonFiles.length === 0) {
           evidence = 'No .json file in outputs';
@@ -303,9 +416,14 @@ export function aggregateEvalIteration(iterationDir, { writeBenchmark = true } =
   if (!isDir) {
     return { ok: false, error: `Iteration directory not found: ${absIter}` };
   }
-  const subdirs = readdirSync(absIter, { withFileTypes: true })
-    .filter((d) => d.isDirectory())
-    .map((d) => d.name);
+  let subdirs = [];
+  try {
+    subdirs = readdirSync(absIter, { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => d.name);
+  } catch (err) {
+    return { ok: false, error: err?.message || `Failed to read iteration directory: ${absIter}` };
+  }
 
   const cases = [];
   let withPassSum = 0;
@@ -336,7 +454,8 @@ export function aggregateEvalIteration(iterationDir, { writeBenchmark = true } =
     };
 
     const toNonNegFiniteOrNull = (v) => {
-      if (v === null || v === undefined || typeof v === 'boolean' || v === '') return null;
+      if (v === null || v === undefined || typeof v === 'boolean' || typeof v === 'object') return null;
+      if (typeof v === 'string' && v.trim() === '') return null;
       const n = Number(v);
       return Number.isFinite(n) && n >= 0 ? n : null;
     };
@@ -383,7 +502,11 @@ export function aggregateEvalIteration(iterationDir, { writeBenchmark = true } =
   };
 
   if (writeBenchmark) {
-    writeFileSync(join(absIter, 'benchmark.json'), `${JSON.stringify(benchmark, null, 2)}\n`, 'utf8');
+    try {
+      atomicWriteFileSync(join(absIter, 'benchmark.json'), `${JSON.stringify(benchmark, null, 2)}\n`);
+    } catch (err) {
+      return { ok: false, error: err?.message || `Failed to write benchmark.json in ${absIter}` };
+    }
   }
   return benchmark;
 }
@@ -403,9 +526,13 @@ if (isMain) {
   const mode = args[0] || '';
   const target = args[1] || '';
   if (mode === '--init' && target) {
-    console.log(JSON.stringify(initSkillEvalsTemplate(target), null, 2));
+    const res = initSkillEvalsTemplate(target);
+    console.log(JSON.stringify(res, null, 2));
+    if (!res?.ok) process.exit(1);
   } else if (mode === '--aggregate' && target) {
-    console.log(JSON.stringify(aggregateEvalIteration(target), null, 2));
+    const res = aggregateEvalIteration(target);
+    console.log(JSON.stringify(res, null, 2));
+    if (!res?.ok) process.exit(1);
   } else {
     console.error('Usage: node eval-skill-benchmark.mjs (--init <skillDir> | --aggregate <iterationDir>)');
     process.exit(1);

@@ -305,11 +305,8 @@ async function invokeWithTimeoutCheck(fn, arg, asyncTimeoutMs = 80) {
   try {
     const out = fn(arg);
     if (out && typeof out.then === 'function') {
-      if (typeof out.catch === 'function') {
-        out.catch(() => {});
-      } else {
-        Promise.resolve(out).catch(() => {});
-      }
+      const targetPromise = typeof out.catch === 'function' ? out : Promise.resolve(out);
+      targetPromise.catch(() => {});
       let timer;
       const timeoutPromise = new Promise((_, reject) => {
         timer = origSetTimeout(() => {
@@ -320,7 +317,7 @@ async function invokeWithTimeoutCheck(fn, arg, asyncTimeoutMs = 80) {
         if (typeof timer.unref === 'function') timer.unref();
       });
       try {
-        return await Promise.race([out, timeoutPromise]);
+        return await Promise.race([targetPromise, timeoutPromise]);
       } finally {
         clearTimeout(timer);
       }

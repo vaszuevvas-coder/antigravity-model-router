@@ -53,21 +53,150 @@ function isParentChildDir(a, b) {
   return a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
 
+function stripCommentsAndStringsForDeslop(text = '', language = '') {
+  const src = String(text || '');
+  const n = src.length;
+  const isPython = language === 'python';
+  const isGo = language === 'go';
+  const isRust = language === 'rust';
+  const isJsTs = language === 'javascript' || language === 'typescript';
+  let out = '';
+  let i = 0;
+
+  while (i < n) {
+    const ch = src[i];
+    const next = src[i + 1] || '';
+
+    if (isPython) {
+      if (ch === '#') {
+        while (i < n && src[i] !== '\n') i++;
+        continue;
+      }
+      if ((ch === '"' || ch === "'") && src[i + 1] === ch && src[i + 2] === ch) {
+        const fence = ch + ch + ch;
+        out += '   ';
+        i += 3;
+        while (i < n) {
+          if (src[i] === '\\' && i + 1 < n) {
+            if (src[i + 1] === '\n') out += '\n';
+            i += 2;
+            continue;
+          }
+          if (src.startsWith(fence, i)) {
+            i += 3;
+            break;
+          }
+          if (src[i] === '\n') out += '\n';
+          i++;
+        }
+        continue;
+      }
+    } else {
+      if (ch === '/' && next === '/') {
+        while (i < n && src[i] !== '\n') i++;
+        continue;
+      }
+      if (ch === '/' && next === '*') {
+        i += 2;
+        while (i < n) {
+          if (src[i] === '*' && src[i + 1] === '/') {
+            i += 2;
+            break;
+          }
+          if (src[i] === '\n') out += '\n';
+          i++;
+        }
+        continue;
+      }
+    }
+
+    if (isRust && (ch === 'r' || ((ch === 'b' || ch === 'c') && next === 'r')) && (i === 0 || !/[A-Za-z0-9_]/.test(src[i - 1]))) {
+      const prefixLen = ch === 'r' ? 1 : 2;
+      let j = i + prefixLen;
+      while (j < n && src[j] === '#') j++;
+      if (j < n && src[j] === '"') {
+        const endFence = '"' + '#'.repeat(j - (i + prefixLen));
+        out += '""';
+        i = j + 1;
+        while (i < n) {
+          if (src.startsWith(endFence, i)) {
+            i += endFence.length;
+            break;
+          }
+          if (src[i] === '\n') out += '\n';
+          i++;
+        }
+        continue;
+      }
+    }
+
+    if (isGo && ch === '`') {
+      out += '``';
+      i++;
+      while (i < n) {
+        const c = src[i++];
+        if (c === '\n') out += '\n';
+        if (c === '`') break;
+      }
+      continue;
+    }
+
+    if (ch === '"' || ch === "'" || (isJsTs && ch === '`')) {
+      const q = ch;
+      if (isRust && q === "'") {
+        const mChar = /^'(?:[^'\\\r\n]|\\(?:.|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,6}\}))'/.exec(src.slice(i, i + 20));
+        if (mChar) {
+          out += "''";
+          i += mChar[0].length;
+        } else {
+          out += ch;
+          i++;
+        }
+        continue;
+      }
+      out += q + q;
+      i++;
+      while (i < n) {
+        const c = src[i];
+        if (c === '\\' && i + 1 < n) {
+          if (src[i + 1] === '\n') out += '\n';
+          i += 2;
+          continue;
+        }
+        if (c === '\n') {
+          out += '\n';
+          i++;
+          if (q !== '`') break;
+          continue;
+        }
+        i++;
+        if (c === q) break;
+      }
+      continue;
+    }
+
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
 /**
  * Counts top-level / module-level function & class definitions (total vs exported)
  * in JS/TS/Python/Go/Rust for Ousterhout shallow-module break-even analysis.
  */
 function countInternalVsExportedSymbols(text = '', language = '', namedExports = []) {
   if (!text) return { totalWorking: 0, exportedCount: 0, internalCount: 0 };
+  const cleanText = stripCommentsAndStringsForDeslop(text, language);
   let totalWorking = 0;
   let exportedCount = 0;
 
   if (language === 'javascript' || language === 'typescript') {
-    const fnRe = /^[ \t]*(export\s+(?:default\s+)?)?(?:async\s+)?(?:function\s*\*?\s*([A-Za-z_$][\w$]*)|class\s+([A-Za-z_$][\w$]*)|(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>)/gm;
+    const fnRe = /^(export\s+(?:default\s+)?)?(?:(?:async|abstract|declare)\s+)*(?:function\s*\*?\s*([A-Za-z_$][\w$]*)|class\s+([A-Za-z_$][\w$]*)|(?:const|let|var)\s+([A-Za-z_$][\w$]*)(?:\s*:\s*[^=\n]+)?\s*=\s*(?:async\s+)?(?:<[^>\n]+>\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)(?:\s*:\s*[^=\n]+)?\s*=>)/gm;
     const definedNames = new Set();
     const exportedDefinedNames = new Set();
     let m;
-    while ((m = fnRe.exec(text)) !== null) {
+    while ((m = fnRe.exec(cleanText)) !== null) {
       const symName = m[2] || m[3] || m[4];
       totalWorking++;
       if (symName) definedNames.add(symName);
@@ -81,8 +210,8 @@ function countInternalVsExportedSymbols(text = '', language = '', namedExports =
       if (name && definedNames.has(name)) exportedDefinedNames.add(name);
     };
 
-    const bottomRe = /^[ \t]*export\s*\{([^}]+)\}(?!\s*from\b)/gm;
-    while ((m = bottomRe.exec(text)) !== null) {
+    const bottomRe = /^export\s*\{([^}]+)\}(?!\s*from\b)/gm;
+    while ((m = bottomRe.exec(cleanText)) !== null) {
       for (const spec of m[1].split(',')) {
         const local = spec.trim().split(/\s+as\s+/i)[0].trim();
         markExported(local);
@@ -90,7 +219,7 @@ function countInternalVsExportedSymbols(text = '', language = '', namedExports =
     }
 
     const cjsObjRe = /module\.exports\s*=\s*\{([^}]+)\}/g;
-    while ((m = cjsObjRe.exec(text)) !== null) {
+    while ((m = cjsObjRe.exec(cleanText)) !== null) {
       for (const entry of m[1].split(',')) {
         const parts = entry.split(':');
         const val = (parts.length > 1 ? parts[1] : parts[0]).trim();
@@ -98,8 +227,8 @@ function countInternalVsExportedSymbols(text = '', language = '', namedExports =
       }
     }
 
-    const cjsAssignRe = /(?:^|\n)[ \t]*(?:module\.)?exports(?:\.[A-Za-z_$][\w$]*)?\s*=\s*([A-Za-z_$][\w$]*)\s*;?/g;
-    while ((m = cjsAssignRe.exec(text)) !== null) {
+    const cjsAssignRe = /^(?:module\.)?exports(?:\.[A-Za-z_$][\w$]*)?\s*=\s*([A-Za-z_$][\w$]*)\s*;?/gm;
+    while ((m = cjsAssignRe.exec(cleanText)) !== null) {
       markExported(m[1]);
     }
 
@@ -115,21 +244,21 @@ function countInternalVsExportedSymbols(text = '', language = '', namedExports =
   } else if (language === 'python') {
     const pyRe = /^(?:async\s+)?(?:def|class)\s+([A-Za-z_][\w]*)/gm;
     let m;
-    while ((m = pyRe.exec(text)) !== null) {
+    while ((m = pyRe.exec(cleanText)) !== null) {
       totalWorking++;
       if (!m[1].startsWith('_')) exportedCount++;
     }
   } else if (language === 'go') {
     const goRe = /^func\s+(?:\([^)]*\)\s*)?([A-Za-z_][\w]*)\s*\(/gm;
     let m;
-    while ((m = goRe.exec(text)) !== null) {
+    while ((m = goRe.exec(cleanText)) !== null) {
       totalWorking++;
       if (/^[A-Z]/.test(m[1])) exportedCount++;
     }
   } else if (language === 'rust') {
-    const rsRe = /^[ \t]*(pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][\w]*)/gm;
+    const rsRe = /^(pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_][\w]*)/gm;
     let m;
-    while ((m = rsRe.exec(text)) !== null) {
+    while ((m = rsRe.exec(cleanText)) !== null) {
       totalWorking++;
       if (m[1] && !/^pub\s*\(\s*(?:crate|super|self)\s*\)/.test(m[1])) exportedCount++;
     }
@@ -155,7 +284,7 @@ export function getDeslopAllowKey(finding) {
  */
 export function parseAllowList(text = '') {
   const entries = new Set();
-  const lines = String(text || '').split(/\r?\n/);
+  const lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const trimmed = lines[i].trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
@@ -495,9 +624,8 @@ export function runDeslopLint(rawParams = {}) {
 
     // 3b. Wide-interface ratio: exposes >= minShallowExports AND hides fewer internal helpers than it exposes
     const sym = countInternalVsExportedSymbols(rawText, fr.language, fr.exports?.namedExports || []);
-    const exportCount = Math.max(sym.exportedCount, Array.isArray(fr.exports?.namedExports) ? fr.exports.namedExports.length : 0);
     if (
-      exportCount >= cfg.minShallowExports &&
+      sym.exportedCount >= cfg.minShallowExports &&
       sym.totalWorking >= cfg.minShallowExports &&
       sym.exportedCount >= sym.internalCount * cfg.shallowBreakEven
     ) {

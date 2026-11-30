@@ -168,14 +168,38 @@ function normRel(rootDir, filePath) {
   const absRoot = resolve(rootDir || '.');
   if (isAbsolute(str)) {
     const absFile = resolve(str);
-    const sameRoot = process.platform === 'win32'
-      ? absFile.toLowerCase().startsWith(absRoot.toLowerCase())
-      : absFile.startsWith(absRoot);
-    if (sameRoot) {
-      return relative(absRoot, absFile).replace(/\\/g, '/');
+    const rel = relative(absRoot, absFile);
+    if (rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !rel.startsWith('../') && !isAbsolute(rel))) {
+      return rel.replace(/\\/g, '/');
     }
   }
   return str.replace(/\\/g, '/');
+}
+
+function resolveDiagPath(rootDir, baseDir, rawFile) {
+  if (!rawFile) return '';
+  const trimmed = String(rawFile).trim();
+  if (isAbsolute(trimmed)) return normRel(rootDir, trimmed);
+  const absBase = resolve(baseDir || rootDir || '.');
+  const absRoot = resolve(rootDir || '.');
+  if (absBase === absRoot) return normRel(rootDir, trimmed);
+  return normRel(rootDir, resolve(absBase, trimmed));
+}
+
+function uniqueManifestDirs(paths = [], rootDir = '.', maxCount = 6) {
+  const seen = new Set();
+  const dirs = [];
+  for (const p of Array.isArray(paths) ? paths : []) {
+    if (!p) continue;
+    const absManifest = isAbsolute(String(p)) ? resolve(String(p)) : resolve(rootDir, String(p));
+    const d = dirname(absManifest);
+    const key = process.platform === 'win32' ? d.toLowerCase() : d;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    dirs.push(d);
+    if (dirs.length >= maxCount) break;
+  }
+  return dirs.length > 0 ? dirs : [resolve(rootDir || '.')];
 }
 
 /**
@@ -302,26 +326,43 @@ export async function runNativeCheckers(opts = {}) {
       tasks.push((async () => {
         const localTsc = join(rootDir, 'node_modules', '.bin', process.platform === 'win32' ? 'tsc.cmd' : 'tsc');
         const bin = existsSync(localTsc) ? localTsc : 'tsc';
-        const r = await runToolSafe(bin, ['--noEmit', '--pretty', 'false'], rootDir, 7000, { allowNpmCmdShim: true, execFileImpl });
-        if (!r.available) return;
-        recordToolMeta('tsc', r);
-        if (r.code !== 0) {
-          for (const line of `${r.stdout}\n${r.stderr}`.split(/\r?\n/).slice(0, 25)) {
-            const m = line.match(/^(.+?)\((\d+),\d+\):\s*error\s+(TS\d+):\s*(.+)/);
-            if (m) {
-              findings.push({
-                tier: 'NATIVE',
-                ruleId: `TSC_${m[3]}`,
-                severity: 'HIGH',
-                cwe: 'CWE-1006',
-                confidence: 0.97,
-                file: normRel(rootDir, m[1].trim()),
-                line: Number(m[2]),
-                message: m[4].slice(0, 140),
-                evidence: m[3],
-              });
+        const absRoot = resolve(rootDir || '.');
+        const configs = safeManifests.tsconfigPaths.slice(0, 6);
+        let matchedCount = 0;
+        for (const cfgPath of configs) {
+          const absCfg = isAbsolute(String(cfgPath)) ? resolve(String(cfgPath)) : resolve(absRoot, String(cfgPath));
+          const isRootDefault =
+            (process.platform === 'win32'
+              ? absCfg.toLowerCase() === resolve(absRoot, 'tsconfig.json').toLowerCase()
+              : absCfg === resolve(absRoot, 'tsconfig.json'));
+          const tscArgs = isRootDefault
+            ? ['--noEmit', '--pretty', 'false']
+            : ['--noEmit', '--pretty', 'false', '-p', absCfg];
+          const r = await runToolSafe(bin, tscArgs, rootDir, 7000, { allowNpmCmdShim: true, execFileImpl });
+          if (!r.available) return;
+          recordToolMeta('tsc', r);
+          if (r.code !== 0) {
+            const cfgDir = dirname(absCfg);
+            for (const line of `${r.stdout}\n${r.stderr}`.split(/\r?\n/)) {
+              if (matchedCount >= 25) break;
+              const m = line.match(/^(.+?)\((\d+),\d+\):\s*error\s+(TS\d+):\s*(.+)/);
+              if (m) {
+                matchedCount++;
+                findings.push({
+                  tier: 'NATIVE',
+                  ruleId: `TSC_${m[3]}`,
+                  severity: 'HIGH',
+                  cwe: 'CWE-1006',
+                  confidence: 0.97,
+                  file: resolveDiagPath(rootDir, cfgDir, m[1].trim()),
+                  line: Number(m[2]),
+                  message: m[4].slice(0, 140),
+                  evidence: m[3],
+                });
+              }
             }
           }
+          if (matchedCount >= 25) break;
         }
       })());
     }
@@ -433,26 +474,33 @@ export async function runNativeCheckers(opts = {}) {
   // 3. Go: go vet
   if (langs.has('go') && safeManifests.goModPaths?.length > 0) {
     tasks.push((async () => {
-      const r = await runToolSafe('go', ['vet', './...'], rootDir, 7000, { execFileImpl });
-      if (!r.available) return;
-      recordToolMeta('go-vet', r);
-      if (r.code !== 0) {
-        for (const line of `${r.stdout}\n${r.stderr}`.split(/\r?\n/).slice(0, 20)) {
-          const m = line.match(/^([^:\s]+\.go):(\d+):(?:\d+:)?\s*(.+)/);
-          if (m) {
-            findings.push({
-              tier: 'NATIVE',
-              ruleId: 'GO_VET',
-              severity: 'HIGH',
-              cwe: 'CWE-1006',
-              confidence: 0.96,
-              file: normRel(rootDir, m[1]),
-              line: Number(m[2]),
-              message: m[3].slice(0, 140),
-              evidence: 'go vet',
-            });
+      const modDirs = uniqueManifestDirs(safeManifests.goModPaths, rootDir, 6);
+      let matchedCount = 0;
+      for (const modDir of modDirs) {
+        const r = await runToolSafe('go', ['vet', './...'], modDir, 7000, { execFileImpl });
+        if (!r.available) return;
+        recordToolMeta('go-vet', r);
+        if (r.code !== 0) {
+          for (const line of `${r.stdout}\n${r.stderr}`.split(/\r?\n/)) {
+            if (matchedCount >= 20) break;
+            const m = line.match(/^(.+?\.go):(\d+):(?:\d+:)?\s*(.+)/);
+            if (m) {
+              matchedCount++;
+              findings.push({
+                tier: 'NATIVE',
+                ruleId: 'GO_VET',
+                severity: 'HIGH',
+                cwe: 'CWE-1006',
+                confidence: 0.96,
+                file: resolveDiagPath(rootDir, modDir, m[1].trim()),
+                line: Number(m[2]),
+                message: m[3].slice(0, 140),
+                evidence: 'go vet',
+              });
+            }
           }
         }
+        if (matchedCount >= 20) break;
       }
     })());
   }
@@ -460,28 +508,31 @@ export async function runNativeCheckers(opts = {}) {
   // 4. Rust: cargo check
   if (langs.has('rust') && safeManifests.cargoTomlPaths?.length > 0) {
     tasks.push((async () => {
-      const r = await runToolSafe('cargo', ['check', '--message-format=json', '-q'], rootDir, 8000, { execFileImpl });
-      if (!r.available) return;
-      recordToolMeta('cargo-check', r);
-      for (const line of r.stdout.split(/\r?\n/)) {
-        if (!line.startsWith('{')) continue;
-        try {
-          const obj = JSON.parse(line);
-          if (obj.reason === 'compiler-message' && obj.message?.level === 'error') {
-            const sp = obj.message.spans?.[0];
-            findings.push({
-              tier: 'NATIVE',
-              ruleId: `CARGO_${obj.message.code?.code || 'ERR'}`,
-              severity: 'CRITICAL',
-              cwe: 'CWE-1006',
-              confidence: 0.98,
-              file: normRel(rootDir, sp?.file_name || 'Cargo.toml'),
-              line: Number(sp?.line_start || 1),
-              message: String(obj.message.message || 'Rust compiler error').slice(0, 140),
-              evidence: 'cargo check',
-            });
-          }
-        } catch {}
+      const crateDirs = uniqueManifestDirs(safeManifests.cargoTomlPaths, rootDir, 6);
+      for (const crateDir of crateDirs) {
+        const r = await runToolSafe('cargo', ['check', '--message-format=json', '-q'], crateDir, 8000, { execFileImpl });
+        if (!r.available) return;
+        recordToolMeta('cargo-check', r);
+        for (const line of r.stdout.split(/\r?\n/)) {
+          if (!line.startsWith('{')) continue;
+          try {
+            const obj = JSON.parse(line);
+            if (obj.reason === 'compiler-message' && obj.message?.level === 'error') {
+              const sp = obj.message.spans?.[0];
+              findings.push({
+                tier: 'NATIVE',
+                ruleId: `CARGO_${obj.message.code?.code || 'ERR'}`,
+                severity: 'CRITICAL',
+                cwe: 'CWE-1006',
+                confidence: 0.98,
+                file: resolveDiagPath(rootDir, crateDir, sp?.file_name || 'Cargo.toml'),
+                line: Number(sp?.line_start || 1),
+                message: String(obj.message.message || 'Rust compiler error').slice(0, 140),
+                evidence: 'cargo check',
+              });
+            }
+          } catch {}
+        }
       }
     })());
   }

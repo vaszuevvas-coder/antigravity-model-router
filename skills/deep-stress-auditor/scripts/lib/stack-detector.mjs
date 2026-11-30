@@ -242,14 +242,16 @@ export function inspectBufferEncoding(buf) {
 
 function classifyFileKind(relPosix, baseName, ext) {
   const lowerBase = baseName.toLowerCase();
-  if (lowerBase.startsWith('dockerfile')) return { language: 'ci_container', kind: 'dockerfile' };
   if (/^docker-compose.*\.ya?ml$/.test(lowerBase)) return { language: 'ci_container', kind: 'compose' };
   if (/^\.github\/workflows\/.*\.ya?ml$/.test(relPosix.toLowerCase())) return { language: 'ci_container', kind: 'github_workflow' };
   if (lowerBase === '.env' || lowerBase.startsWith('.env.')) return { language: 'config', kind: 'env' };
   if (ext === '.json' || ext === '.jsonc') return { language: 'config', kind: 'json' };
   const lang = LANGUAGE_BY_EXT[ext] || null;
-  if (!lang) return null;
-  return { language: lang, kind: ext.slice(1) };
+  if (lang) return { language: lang, kind: ext.slice(1) };
+  if (!CODE_AND_TEXT_EXTENSIONS.has(ext) && (lowerBase === 'dockerfile' || lowerBase.startsWith('dockerfile.'))) {
+    return { language: 'ci_container', kind: 'dockerfile' };
+  }
+  return null;
 }
 
 /**

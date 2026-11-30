@@ -237,6 +237,40 @@ export function maskCommentsPreservingLines(code, language = 'javascript') {
       continue;
     }
 
+    // C# verbatim strings: @"...", @$"...", $@"..." (doubled "" escapes quote, \ is literal)
+    if (language === 'csharp') {
+      let verbPrefixLen = 0;
+      if (ch === '@' && next === '"') verbPrefixLen = 2;
+      else if (((ch === '@' && next === '$') || (ch === '$' && next === '@')) && code[i + 2] === '"') verbPrefixLen = 3;
+      if (verbPrefixLen > 0) {
+        out += code.slice(i, i + verbPrefixLen);
+        i += verbPrefixLen;
+        while (i < n) {
+          const c = code[i];
+          if (c === '"' && code[i + 1] === '"') {
+            out += '""';
+            i += 2;
+            continue;
+          }
+          out += c;
+          i++;
+          if (c === '"') break;
+        }
+        continue;
+      }
+    }
+
+    // C++14 digit separators: 1'000, 0xFF'FF (not a char literal)
+    if (language === 'c_cpp' && ch === "'") {
+      const prevSlice = code.slice(Math.max(0, i - 32), i);
+      const nextCh = code[i + 1] || '';
+      if (/(?:^|[^A-Za-z0-9_])(?:0[xXbB][0-9A-Fa-f']+|[0-9][0-9']*)$/.test(prevSlice) && /[0-9A-Fa-f]/.test(nextCh)) {
+        out += ch;
+        i++;
+        continue;
+      }
+    }
+
     // JS/TS template literal start
     if (useJsTemplates && ch === '`') {
       out += '`';
@@ -398,21 +432,26 @@ function stripStringsAndRegexesPreservingLines(codeNoComments, language = 'javas
       out += '`';
       continue;
     }
-    if (language === 'csharp' && ch === '@' && codeNoComments[i + 1] === '"') {
-      out += '@"';
-      i += 2;
-      while (i < n) {
-        const c = codeNoComments[i];
-        if (c === '"' && codeNoComments[i + 1] === '"') {
-          i += 2;
-          continue;
+    if (language === 'csharp') {
+      let verbPrefixLen = 0;
+      if (ch === '@' && codeNoComments[i + 1] === '"') verbPrefixLen = 2;
+      else if (((ch === '@' && codeNoComments[i + 1] === '$') || (ch === '$' && codeNoComments[i + 1] === '@')) && codeNoComments[i + 2] === '"') verbPrefixLen = 3;
+      if (verbPrefixLen > 0) {
+        out += codeNoComments.slice(i, i + verbPrefixLen);
+        i += verbPrefixLen;
+        while (i < n) {
+          const c = codeNoComments[i];
+          if (c === '"' && codeNoComments[i + 1] === '"') {
+            i += 2;
+            continue;
+          }
+          if (c === '\n') out += '\n';
+          i++;
+          if (c === '"') break;
         }
-        if (c === '\n') out += '\n';
-        i++;
-        if (c === '"') break;
+        out += '"';
+        continue;
       }
-      out += '"';
-      continue;
     }
     if (language === 'c_cpp' && ch === "'") {
       const prevSlice = codeNoComments.slice(Math.max(0, i - 32), i);
@@ -2535,11 +2574,10 @@ function extractUiApiSignals(item, cleanCode) {
       if (dynAssign) dynamicDomIds.push(dynAssign[2]);
       const dynAttr = l.match(/setAttribute\s*\(\s*['"]id['"]\s*,\s*(['"`])([A-Za-z0-9_:-]+)\1/);
       if (dynAttr) dynamicDomIds.push(dynAttr[2]);
-      const dynHtml = l.match(/\bid\s*=\s*\\?["']([A-Za-z0-9_:-]+)\\?["']/g);
-      if (dynHtml && JS_TS_EXTS.has(ext)) {
-        for (const hit of dynHtml) {
-          const val = hit.match(/([A-Za-z0-9_:-]+)["']?$/);
-          if (val) dynamicDomIds.push(val[1]);
+      if (JS_TS_EXTS.has(ext)) {
+        const dynHtmlRe = /\bid\s*=\s*\\?["']([A-Za-z0-9_:-]+)\\?["']/g;
+        while ((m = dynHtmlRe.exec(l)) !== null) {
+          dynamicDomIds.push(m[1]);
         }
       }
 

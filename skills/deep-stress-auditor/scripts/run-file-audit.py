@@ -28,21 +28,58 @@ def normalize_str_list(raw, default=None, upper=False):
     return out
 
 
+def parse_bool_arg(raw, default=False):
+    """Parse boolean workflow args without inverting stringified false values."""
+    if raw is None:
+        return bool(default)
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)):
+        return bool(raw)
+    if isinstance(raw, str):
+        val = raw.strip().lower()
+        if val in ("false", "0", "no", "off", ""):
+            return False
+        if val in ("true", "1", "yes", "on"):
+            return True
+        return bool(default)
+    return bool(raw)
+
+
+def parse_int_arg(raw, default, min_val=None, max_val=None):
+    """Parse integer workflow args safely, handling None/empty and optional bounds."""
+    if raw is None or isinstance(raw, bool):
+        val = int(default)
+    elif isinstance(raw, str) and not raw.strip():
+        val = int(default)
+    else:
+        try:
+            val = int(raw)
+        except (TypeError, ValueError):
+            val = int(default)
+    if min_val is not None and val < min_val:
+        val = int(min_val)
+    if max_val is not None and val > max_val:
+        val = int(max_val)
+    return val
+
+
 target_dir = args.get("target_dir") or (WORKSPACES[0] if WORKSPACES else os.getcwd())
 ledger_path = args.get("ledger_path") or ""
-exclude_tests = bool(args.get("exclude_tests", False))
-all_files = bool(args.get("all_files", False))
+exclude_tests = parse_bool_arg(args.get("exclude_tests"), False)
+all_files = parse_bool_arg(args.get("all_files"), False)
 include_prefixes = normalize_str_list(args.get("include"))
 exclude_prefixes = normalize_str_list(args.get("exclude"))
-large_lines = int(args.get("large_lines", 400))
-batch_size = int(args.get("batch_size", 1))
-concurrency = max(1, min(12, int(args.get("concurrency", 5))))
-max_batches = int(args.get("max_batches", 0))
+large_lines = parse_int_arg(args.get("large_lines"), 400, min_val=1)
+batch_size = parse_int_arg(args.get("batch_size"), 1, min_val=1)
+concurrency = parse_int_arg(args.get("concurrency"), 5, min_val=1, max_val=12)
+max_batches = parse_int_arg(args.get("max_batches"), 0, min_val=0)
 scan_model = args.get("scan_model") or "inherit"
 agent_type = str(args.get("agent_type") or "research").strip() or "research"
-verify_raw = bool(args.get("verify_raw", True))
+verify_raw = parse_bool_arg(args.get("verify_raw"), True)
 verify_priorities = set(normalize_str_list(args.get("verify_priorities"), default=["P0", "P1", "P2"], upper=True))
-verify_batch_size = max(1, int(args.get("verify_batch_size", 6)))
+verify_batch_size = parse_int_arg(args.get("verify_batch_size"), 6, min_val=1)
+ledger_timeout_sec = parse_int_arg(args.get("ledger_timeout_sec"), 120, min_val=5)
 report_out = args.get("report_out") or ""
 
 
@@ -84,15 +121,19 @@ def run_ledger(subcmd, extra_args=None, stdin_obj=None, parse_json=True):
     if extra_args:
         cmd.extend([str(a) for a in extra_args])
     stdin_text = json.dumps(stdin_obj, ensure_ascii=False) if stdin_obj is not None else None
-    proc = subprocess.run(
-        cmd,
-        input=stdin_text,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            cmd,
+            input=stdin_text,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=ledger_timeout_sec,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"audit-ledger {subcmd} timed out after {ledger_timeout_sec}s") from exc
     if proc.returncode != 0:
         raise RuntimeError(f"audit-ledger {subcmd} failed ({proc.returncode}): {proc.stderr.strip()}")
     if not parse_json:

@@ -542,8 +542,13 @@ export function evaluateSkillTriggers({
 function loadSkillMeta(rawSkillDir) {
   const skillDir = canonicalizeDirPath(rawSkillDir);
   const skillMdPath = join(skillDir, 'SKILL.md');
-  if (!existsSync(skillMdPath)) return null;
-  const content = readFileSync(skillMdPath, 'utf-8');
+  let content = '';
+  try {
+    if (!existsSync(skillMdPath) || !statSync(skillMdPath).isFile()) return null;
+    content = readFileSync(skillMdPath, 'utf-8');
+  } catch {
+    return null;
+  }
   const parsed = parseYamlFrontmatter(content);
   const headings = parsed.body
     .split(/\r?\n/)
@@ -565,15 +570,21 @@ function loadSiblingSkills(skillsRoot, excludeSlug = '') {
   if (!skillsRoot || !existsSync(skillsRoot)) return [];
   const list = [];
   const normExcl = process.platform === 'win32' ? String(excludeSlug || '').toLowerCase() : String(excludeSlug || '');
+  let entries = [];
   try {
-    for (const entry of readdirSync(skillsRoot, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      const entryName = process.platform === 'win32' ? entry.name.toLowerCase() : entry.name;
-      if (normExcl && entryName === normExcl) continue;
+    entries = readdirSync(skillsRoot, { withFileTypes: true });
+  } catch {
+    return list;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const entryName = process.platform === 'win32' ? entry.name.toLowerCase() : entry.name;
+    if (normExcl && entryName === normExcl) continue;
+    try {
       const meta = loadSkillMeta(join(skillsRoot, entry.name));
       if (meta) list.push(meta);
-    }
-  } catch {}
+    } catch {}
+  }
   return list;
 }
 
@@ -641,7 +652,7 @@ export function auditSkill(targetPathOrSlug, { skillsRoot = DEFAULT_SKILLS_ROOT,
     skillDir = canonicalizeDirPath(rootCandidate);
   } else if (directCandidate && existsSync(join(directCandidate, 'SKILL.md'))) {
     skillDir = canonicalizeDirPath(directCandidate);
-  } else if (directCandidate && basename(directCandidate) === 'SKILL.md' && existsSync(directCandidate)) {
+  } else if (directCandidate && basename(directCandidate).toUpperCase() === 'SKILL.MD' && existsSync(directCandidate)) {
     skillDir = canonicalizeDirPath(dirname(directCandidate));
   } else {
     skillDir = canonicalizeDirPath(join(resolve(skillsRoot), rawTarget));

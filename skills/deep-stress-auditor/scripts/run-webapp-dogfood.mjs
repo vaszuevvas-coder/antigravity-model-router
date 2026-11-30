@@ -15,7 +15,7 @@ const __filename = fileURLToPath(import.meta.url);
 
 function stripTagsAndSpaces(html = '') {
   return String(html || '')
-    .replace(/<[^>]{1,300}>/g, ' ')
+    .replace(/<[^>]*>/g, ' ')
     .replace(/&nbsp;/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -197,10 +197,11 @@ export function extractCompactInteractiveRefTree(html = '') {
     const attrs = m[2] || '';
     const roleAttr = readHtmlAttr(attrs, 'role').toLowerCase();
     const actionAttr = readHtmlAttr(attrs, 'data-action');
+    const hasDataActionAttr = /(?:^|\s)data-action\s*=/i.test(attrs);
     const hrefAttr = readHtmlAttr(attrs, 'href');
     const typeAttr = readHtmlAttr(attrs, 'type').toLowerCase();
 
-    if ((tag === 'div' || tag === 'span') && roleAttr !== 'button' && !actionAttr) {
+    if ((tag === 'div' || tag === 'span') && roleAttr !== 'button' && !actionAttr && !hasDataActionAttr) {
       continue;
     }
     if (tag === 'input' && typeAttr === 'hidden') {
@@ -241,11 +242,13 @@ export function extractCompactInteractiveRefTree(html = '') {
       const lastOpenLabel = lowerBefore.lastIndexOf('<label');
       const lastCloseLabel = lowerBefore.lastIndexOf('</label');
       if (lastOpenLabel !== -1 && lastOpenLabel > lastCloseLabel) {
-        const afterEnd = cleanHtml.toLowerCase().indexOf('</label>', m.index + m[0].length);
-        if (afterEnd !== -1 && afterEnd - m.index < 600) {
+        const afterStart = m.index + m[0].length;
+        const afterSlice = cleanHtml.slice(afterStart, afterStart + 600);
+        const relEnd = afterSlice.toLowerCase().indexOf('</label>');
+        if (relEnd !== -1 && (afterStart - m.index) + relEnd < 600) {
           const openCloseIdx = beforeChunk.indexOf('>', lastOpenLabel);
           const leadingText = openCloseIdx !== -1 ? stripTagsAndSpaces(beforeChunk.slice(openCloseIdx + 1)) : '';
-          const trailingText = stripTagsAndSpaces(cleanHtml.slice(m.index + m[0].length, afterEnd));
+          const trailingText = stripTagsAndSpaces(afterSlice.slice(0, relEnd));
           labelFromElement = [leadingText, trailingText].filter(Boolean).join(' ').trim();
         }
       }
@@ -628,15 +631,38 @@ export async function runWebappDogfoodAudit(opts = {}) {
         }
       }
       let absFile = path.resolve(localInputPath);
-      if (fs.existsSync(absFile) && fs.statSync(absFile).isDirectory()) {
-        const indexCand = path.join(absFile, 'index.html');
-        const firstHtml = fs.readdirSync(absFile).find((f) => /\.html?$/i.test(f));
-        absFile = fs.existsSync(indexCand) ? indexCand : (firstHtml ? path.join(absFile, firstHtml) : indexCand);
+      try {
+        if (fs.existsSync(absFile) && fs.statSync(absFile).isDirectory()) {
+          const indexCand = path.join(absFile, 'index.html');
+          let indexIsFile = false;
+          try {
+            indexIsFile = fs.existsSync(indexCand) && fs.statSync(indexCand).isFile();
+          } catch {}
+          if (indexIsFile) {
+            absFile = indexCand;
+          } else {
+            const entries = fs.readdirSync(absFile, { withFileTypes: true });
+            const firstHtml = entries.find((d) => d.isFile() && /\.html?$/i.test(d.name));
+            absFile = firstHtml ? path.join(absFile, firstHtml.name) : indexCand;
+          }
+        }
+        if (!fs.existsSync(absFile)) {
+          return { ok: false, error: 'file_not_found', engine, interactiveCount: 0, refs: [], issues: [] };
+        }
+        if (!fs.statSync(absFile).isFile()) {
+          return { ok: false, error: 'target_not_a_file', engine, interactiveCount: 0, refs: [], issues: [] };
+        }
+        html = fs.readFileSync(absFile, 'utf8');
+      } catch (err) {
+        return {
+          ok: false,
+          error: `fs_read_error: ${err?.code || err?.message || 'unreadable_target'}`,
+          engine,
+          interactiveCount: 0,
+          refs: [],
+          issues: [],
+        };
       }
-      if (!fs.existsSync(absFile)) {
-        return { ok: false, error: 'file_not_found', engine, interactiveCount: 0, refs: [], issues: [] };
-      }
-      html = fs.readFileSync(absFile, 'utf8');
     }
     const extracted = extractCompactInteractiveRefTree(html);
     refs = extracted.refs;
@@ -656,9 +682,22 @@ export async function runWebappDogfoodAudit(opts = {}) {
   const summaryMarkdown = summaryLines.join('\n');
 
   if (outPath) {
-    const absOut = path.resolve(outPath);
-    fs.mkdirSync(path.dirname(absOut), { recursive: true });
-    fs.writeFileSync(absOut, summaryMarkdown, 'utf8');
+    try {
+      const absOut = path.resolve(outPath);
+      fs.mkdirSync(path.dirname(absOut), { recursive: true });
+      fs.writeFileSync(absOut, summaryMarkdown, 'utf8');
+    } catch (err) {
+      return {
+        ok: false,
+        error: `fs_write_error: ${err?.code || err?.message || 'write_failed'}`,
+        engine,
+        target: rawTarget,
+        interactiveCount: refs.length,
+        refs,
+        issues,
+        summaryMarkdown,
+      };
+    }
   }
 
   return {
@@ -695,12 +734,24 @@ if (isMain) {
   const deltaPath = getArg('--delta');
   const target = args.find((a) => !a.startsWith('-') && a !== outPath && a !== deltaPath) || '';
   const report = await runWebappDogfoodAudit({ target, outPath });
-  if (deltaPath && fs.existsSync(path.resolve(deltaPath))) {
+  if (deltaPath) {
+    const absDelta = path.resolve(deltaPath);
     try {
-      const prev = JSON.parse(fs.readFileSync(path.resolve(deltaPath), 'utf8'));
+      if (!fs.existsSync(absDelta) || !fs.statSync(absDelta).isFile()) {
+        throw new Error(`Delta baseline file not found: ${absDelta}`);
+      }
+      const rawDelta = fs.readFileSync(absDelta, 'utf8').replace(/^\uFEFF/, '');
+      const prev = JSON.parse(rawDelta);
       const prevRefs = Array.isArray(prev?.refs) ? prev.refs : (Array.isArray(prev) ? prev : []);
       report.delta = diffInteractiveSnapshots(prevRefs, report.refs);
-    } catch {}
+    } catch (err) {
+      const detail = `Failed to load --delta file "${deltaPath}": ${err?.message || err}`;
+      report.deltaError = detail;
+      report.issues = Array.isArray(report.issues) ? report.issues : [];
+      report.issues.push({ severity: 'high', ruleId: 'invalid-delta-file', detail });
+      report.ok = false;
+      if (!asJson) console.error(detail);
+    }
   }
   console.log(asJson ? JSON.stringify(report, null, 2) : report.summaryMarkdown || `Dogfood QA: ${report.error || 'done'}`);
   if (!report.ok) process.exitCode = 1;

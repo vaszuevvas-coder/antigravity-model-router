@@ -256,7 +256,13 @@ function collectFilesToAudit(rootDir, stagedOnly = false) {
   const files = [];
   const skipDirs = new Set(['.git', 'node_modules', '.cache', 'dist', 'build']);
   function walk(dir) {
-    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
       if (ent.isDirectory()) {
         if (!skipDirs.has(ent.name)) walk(path.join(dir, ent.name));
       } else if (ent.isFile()) {
@@ -305,11 +311,13 @@ export function scanTextForFingerprints(text, relPath, {
     for (let ci = 0; ci < rawChunks.length; ci += 1) {
       const { text: chunk, offset } = rawChunks[ci];
       const maskedChunk = maskedChunks ? (maskedChunks[ci]?.text ?? chunk) : chunk;
+      const hasMoreLine = offset + chunk.length < line.length;
 
       // 1. Windows absolute user paths: C:\Users\<name>
       WIN_USER_PATH_RE.lastIndex = 0;
       let m;
       while ((m = WIN_USER_PATH_RE.exec(chunk)) !== null) {
+        if (hasMoreLine && m.index + m[0].length >= chunk.length) continue;
         const userSeg = m[2];
         const matchesCurrentUser = normUser.length >= 3 && normalizeUserSegment(userSeg).toLowerCase() === normUser;
         const absPos = offset + m.index;
@@ -329,6 +337,7 @@ export function scanTextForFingerprints(text, relPath, {
       if (!isTestFile) {
         WIN_USER_PATH_RE.lastIndex = 0;
         while ((m = WIN_USER_PATH_RE.exec(maskedChunk)) !== null) {
+          if (hasMoreLine && m.index + m[0].length >= maskedChunk.length) continue;
           const userSeg = m[2];
           const absPos = offset + m.index;
           if (seenOffsets.has(`win:${absPos}`) || isPlaceholderUser(userSeg)) continue;
@@ -347,6 +356,7 @@ export function scanTextForFingerprints(text, relPath, {
       // 2. Unix absolute home paths: /Users/<name> or /home/<name>
       UNIX_HOME_PATH_RE.lastIndex = 0;
       while ((m = UNIX_HOME_PATH_RE.exec(chunk)) !== null) {
+        if (hasMoreLine && m.index + m[0].length >= chunk.length) continue;
         const userSeg = m[2];
         const matchesCurrentUser = normUser.length >= 3 && normalizeUserSegment(userSeg).toLowerCase() === normUser;
         const absPos = offset + m.index;
@@ -366,6 +376,7 @@ export function scanTextForFingerprints(text, relPath, {
       if (!isTestFile) {
         UNIX_HOME_PATH_RE.lastIndex = 0;
         while ((m = UNIX_HOME_PATH_RE.exec(maskedChunk)) !== null) {
+          if (hasMoreLine && m.index + m[0].length >= maskedChunk.length) continue;
           const userSeg = m[2];
           const absPos = offset + m.index;
           if (seenOffsets.has(`unix:${absPos}`) || isPlaceholderUser(userSeg)) continue;
@@ -388,10 +399,11 @@ export function scanTextForFingerprints(text, relPath, {
         let hostIdx;
         while ((hostIdx = lowerChunk.indexOf(normHost, searchFrom)) !== -1) {
           searchFrom = hostIdx + normHost.length;
+          if (hasMoreLine && hostIdx + normHost.length >= chunk.length) continue;
           const absPos = offset + hostIdx;
           if (seenOffsets.has(`host:${absPos}`)) continue;
-          const prev = hostIdx > 0 ? chunk[hostIdx - 1] : ' ';
-          const next = chunk[hostIdx + normHost.length] || ' ';
+          const prev = absPos > 0 ? line[absPos - 1] : ' ';
+          const next = absPos + normHost.length < line.length ? line[absPos + normHost.length] : ' ';
           if (!/[a-z0-9_-]/i.test(prev) && !/[a-z0-9_-]/i.test(next)) {
             seenOffsets.add(`host:${absPos}`);
             findings.push({
@@ -411,6 +423,7 @@ export function scanTextForFingerprints(text, relPath, {
       if (!isTestFile) {
         LAN_IP_RE.lastIndex = 0;
         while ((m = LAN_IP_RE.exec(maskedChunk)) !== null) {
+          if (hasMoreLine && m.index + m[0].length >= maskedChunk.length) continue;
           const absPos = offset + m.index;
           if (seenOffsets.has(`lan:${absPos}`)) continue;
           seenOffsets.add(`lan:${absPos}`);
@@ -624,6 +637,17 @@ function checkRouterStateTemplate(rootDir) {
   return findings;
 }
 
+function safeReadRegularTextFile(absPath) {
+  try {
+    if (!fs.existsSync(absPath)) return { exists: false, ok: false, text: '', error: '' };
+    const st = fs.statSync(absPath);
+    if (!st.isFile()) return { exists: true, ok: false, text: '', error: 'Path is not a regular file (EISDIR)' };
+    return { exists: true, ok: true, text: stripBom(fs.readFileSync(absPath, 'utf8')), error: '' };
+  } catch (err) {
+    return { exists: true, ok: false, text: '', error: err?.message || String(err) };
+  }
+}
+
 /**
  * Verifies version parity, docs counts, release manifests, and Markdown links.
  */
@@ -641,35 +665,59 @@ export function checkVersionAndDocsParity(rootDir) {
   const readmePath = path.join(rootDir, 'README.md');
   const bannerPath = path.join(rootDir, 'assets', 'banner.svg');
 
-  if (fs.existsSync(pkgPath)) {
-    try {
-      const pkg = JSON.parse(stripBom(fs.readFileSync(pkgPath, 'utf8')));
-      if (typeof pkg.version === 'string') meta.packageVersion = pkg.version.trim();
-    } catch (err) {
+  const pkgRead = safeReadRegularTextFile(pkgPath);
+  if (pkgRead.exists) {
+    if (!pkgRead.ok) {
       findings.push({
         severity: 'error',
         category: 'metadata',
-        ruleId: 'invalid_json',
+        ruleId: 'unreadable_file',
         file: 'package.json',
         line: 1,
-        message: `Invalid JSON in package.json: ${err.message}`,
+        message: `Cannot read package.json: ${pkgRead.error}`,
       });
+    } else {
+      try {
+        const pkg = JSON.parse(pkgRead.text);
+        if (typeof pkg.version === 'string') meta.packageVersion = pkg.version.trim();
+      } catch (err) {
+        findings.push({
+          severity: 'error',
+          category: 'metadata',
+          ruleId: 'invalid_json',
+          file: 'package.json',
+          line: 1,
+          message: `Invalid JSON in package.json: ${err.message}`,
+        });
+      }
     }
   }
 
-  if (fs.existsSync(pluginPath)) {
-    try {
-      const plugin = JSON.parse(stripBom(fs.readFileSync(pluginPath, 'utf8')));
-      if (typeof plugin.version === 'string') meta.pluginVersion = plugin.version.trim();
-    } catch (err) {
+  const pluginRead = safeReadRegularTextFile(pluginPath);
+  if (pluginRead.exists) {
+    if (!pluginRead.ok) {
       findings.push({
         severity: 'error',
         category: 'metadata',
-        ruleId: 'invalid_json',
+        ruleId: 'unreadable_file',
         file: 'plugin.json',
         line: 1,
-        message: `Invalid JSON in plugin.json: ${err.message}`,
+        message: `Cannot read plugin.json: ${pluginRead.error}`,
       });
+    } else {
+      try {
+        const plugin = JSON.parse(pluginRead.text);
+        if (typeof plugin.version === 'string') meta.pluginVersion = plugin.version.trim();
+      } catch (err) {
+        findings.push({
+          severity: 'error',
+          category: 'metadata',
+          ruleId: 'invalid_json',
+          file: 'plugin.json',
+          line: 1,
+          message: `Invalid JSON in plugin.json: ${err.message}`,
+        });
+      }
     }
   }
 
@@ -705,8 +753,18 @@ export function checkVersionAndDocsParity(rootDir) {
     } catch {}
   }
 
-  if (fs.existsSync(readmePath)) {
-    const readme = stripBom(fs.readFileSync(readmePath, 'utf8'));
+  const readmeRead = safeReadRegularTextFile(readmePath);
+  if (readmeRead.exists && !readmeRead.ok) {
+    findings.push({
+      severity: 'warn',
+      category: 'docs',
+      ruleId: 'unreadable_file',
+      file: 'README.md',
+      line: 1,
+      message: `Cannot read README.md: ${readmeRead.error}`,
+    });
+  } else if (readmeRead.ok) {
+    const readme = readmeRead.text;
     findings.push(...checkMarkdownLinks(readme, 'README.md', rootDir));
 
     if (canonicalVersion) {
@@ -773,8 +831,20 @@ export function checkVersionAndDocsParity(rootDir) {
 
   for (const chRel of ['CHANGELOG.md', 'CHANGELOG.ru.md']) {
     const absCh = path.join(rootDir, chRel);
-    if (!fs.existsSync(absCh)) continue;
-    const changelog = stripBom(fs.readFileSync(absCh, 'utf8'));
+    const chRead = safeReadRegularTextFile(absCh);
+    if (!chRead.exists) continue;
+    if (!chRead.ok) {
+      findings.push({
+        severity: 'warn',
+        category: 'docs',
+        ruleId: 'unreadable_file',
+        file: chRel,
+        line: 1,
+        message: `Cannot read ${chRel}: ${chRead.error}`,
+      });
+      continue;
+    }
+    const changelog = chRead.text;
     findings.push(...checkMarkdownLinks(changelog, chRel, rootDir));
     if (canonicalVersion) {
       const escaped = canonicalVersion.replace(/\./g, '\\.');
@@ -792,26 +862,50 @@ export function checkVersionAndDocsParity(rootDir) {
     }
   }
 
-  if (fs.existsSync(bannerPath) && canonicalVersion) {
-    const svg = stripBom(fs.readFileSync(bannerPath, 'utf8'));
-    const verMatches = svg.match(/\bv\d+\.\d+\.\d+\b/g) || [];
-    if (verMatches.length > 0 && !verMatches.includes(`v${canonicalVersion}`)) {
+  if (canonicalVersion) {
+    const bannerRead = safeReadRegularTextFile(bannerPath);
+    if (bannerRead.exists && !bannerRead.ok) {
       findings.push({
         severity: 'warn',
         category: 'docs',
-        ruleId: 'banner_version_mismatch',
+        ruleId: 'unreadable_file',
         file: 'assets/banner.svg',
         line: 1,
-        message: `assets/banner.svg lists ${verMatches[0]} instead of v${canonicalVersion}`,
+        message: `Cannot read assets/banner.svg: ${bannerRead.error}`,
       });
+    } else if (bannerRead.ok) {
+      const svg = bannerRead.text;
+      const verMatches = svg.match(/\bv\d+\.\d+\.\d+\b/g) || [];
+      if (verMatches.length > 0 && !verMatches.includes(`v${canonicalVersion}`)) {
+        findings.push({
+          severity: 'warn',
+          category: 'docs',
+          ruleId: 'banner_version_mismatch',
+          file: 'assets/banner.svg',
+          line: 1,
+          message: `assets/banner.svg lists ${verMatches[0]} instead of v${canonicalVersion}`,
+        });
+      }
     }
   }
 
   for (const mfRel of ['release-manifest.json', 'releases/release-manifest.json']) {
     const mfPath = path.join(rootDir, mfRel);
-    if (!fs.existsSync(mfPath)) continue;
+    const mfRead = safeReadRegularTextFile(mfPath);
+    if (!mfRead.exists) continue;
+    if (!mfRead.ok) {
+      findings.push({
+        severity: 'warn',
+        category: 'metadata',
+        ruleId: 'unreadable_file',
+        file: mfRel,
+        line: 1,
+        message: `Cannot read ${mfRel}: ${mfRead.error}`,
+      });
+      continue;
+    }
     try {
-      const mf = JSON.parse(stripBom(fs.readFileSync(mfPath, 'utf8')));
+      const mf = JSON.parse(mfRead.text);
       const mfVer = typeof mf?.version === 'string' ? mf.version.trim() : '';
       if (mfVer && canonicalVersion && mfVer !== canonicalVersion) {
         findings.push({

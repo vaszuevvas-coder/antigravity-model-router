@@ -8,7 +8,7 @@ description: Deterministic SKILL.md linter, progressive-disclosure architect, an
 Design, evolve, and verify `SKILL.md` bundles against SOTA 2026 standards (`SkillsBench`, `SkillGenBench`, `EvoSkill`) at zero cloud tokens using local deterministic checks.
 
 ## 1. Merge-Over-Create & Progressive Disclosure 2.0
-1. Inventory existing skills via `node core/router-cli.mjs skills` so overlapping lessons evolve an existing skill instead of fracturing triggers across duplicate folders.
+1. Inventory existing skills via `node <pluginRoot>/core/router-cli.mjs skills` so overlapping lessons evolve an existing skill instead of fracturing triggers across duplicate folders.
 2. Separate layers:
    - `SKILL.md` (`<= 120` lines): compact English routing metadata, causal invariants, exact CLI invocations, and verification gate — kept tight because every line competes with active conversation context.
    - `scripts/*.mjs`: offload deterministic parsing, linting, formatting, or `--dry-run` checks into Node scripts because multi-step LLM text manipulation drifts and wastes output tokens.
@@ -29,10 +29,10 @@ node "<skill_dir>/scripts/audit-skill.mjs" <slugOrDir> [--eval evals/evals.json]
 node "<skill_dir>/scripts/audit-skill.mjs" --all --strict
 
 # Append a verified causal lesson into an existing or new skill
-node core/router-cli.mjs learn --skill <slug> --pattern "<causal lesson>" --category invariant
+node <pluginRoot>/core/router-cli.mjs learn --skill <slug> --pattern "<causal lesson>" --category invariant
 
 # Distill recent pitfall-ledger entries into matching skills (preview with --dry-run)
-node core/router-cli.mjs distill-pitfalls --dry-run
+node <pluginRoot>/core/router-cli.mjs distill-pitfalls --dry-run
 ```
 Optional `<skill_dir>/evals/evals.json` supports `{ "positive": ["..."], "negative": ["..."] }` to test false negatives and false positives locally.
 

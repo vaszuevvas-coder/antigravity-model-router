@@ -112,6 +112,8 @@ export function resolveDefaultLedgerPath(targetDir, options = {}) {
   return join(resolve(envDir), `${hash}.json`);
 }
 
+const RESERVED_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export function safeNormalizeRelPath(targetDir, rawFile) {
   if (typeof rawFile !== 'string' || !rawFile.trim()) {
     throw new Error('File path must be a non-empty string');
@@ -123,7 +125,11 @@ export function safeNormalizeRelPath(targetDir, rawFile) {
   if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || rel.startsWith('../') || isAbsolute(rel)) {
     throw new Error(`Path escapes targetRoot (${absRoot}): ${rawFile}`);
   }
-  return rel.replace(/\\/g, '/');
+  const normRel = rel.replace(/\\/g, '/');
+  if (RESERVED_PROTO_KEYS.has(normRel)) {
+    throw new Error(`Reserved prototype key is not allowed as file path: ${rawFile}`);
+  }
+  return normRel;
 }
 
 export function withLedgerLock(ledgerPath, fn, options = {}) {
@@ -243,6 +249,11 @@ function readLedgerOrNull(ledgerPath) {
     throw new Error(`Audit ledger has invalid schema at ${ledgerPath}. Use --fresh to reinitialize.`);
   }
   if (!Array.isArray(parsed.findings)) parsed.findings = [];
+  const safeFiles = Object.create(null);
+  for (const [k, v] of Object.entries(parsed.files)) {
+    if (!RESERVED_PROTO_KEYS.has(k)) safeFiles[k] = v;
+  }
+  parsed.files = safeFiles;
   return parsed;
 }
 
@@ -263,7 +274,7 @@ function createEmptyLedger(absRoot, config) {
     updatedAt: now,
     config,
     nextFindingSeq: 1,
-    files: {},
+    files: Object.create(null),
     findings: [],
   };
 }
@@ -459,8 +470,9 @@ export function initLedger(targetDir, options = {}) {
     const seen = new Set();
 
     for (const item of activeFiles) {
+      if (RESERVED_PROTO_KEYS.has(item.relPath)) continue;
       seen.add(item.relPath);
-      const existing = ledger.files[item.relPath];
+      const existing = Object.hasOwn(ledger.files, item.relPath) ? ledger.files[item.relPath] : null;
       if (!existing) {
         ledger.files[item.relPath] = {
           ...item,
@@ -541,7 +553,7 @@ export function unclaimFiles(targetDir, options = {}) {
 
     for (const rawFile of files) {
       const rel = safeNormalizeRelPath(absRoot, rawFile);
-      const entry = ledger.files[rel];
+      const entry = Object.hasOwn(ledger.files, rel) ? ledger.files[rel] : null;
       if (entry && entry.status === 'in_progress') {
         entry.status = 'pending';
         entry.claimedAt = null;
@@ -578,7 +590,7 @@ export function nextBatches(targetDir, options = {}) {
     if (claim && selected.length > 0) {
       for (const batch of selected) {
         for (const f of batch.files) {
-          const entry = ledger.files[f.relPath];
+          const entry = Object.hasOwn(ledger.files, f.relPath) ? ledger.files[f.relPath] : null;
           if (entry && entry.status !== 'removed') {
             entry.status = 'in_progress';
             entry.claimedAt = nowIso;
@@ -650,7 +662,7 @@ export function recordScanResult(targetDir, options = {}) {
 
     for (const rawFile of files) {
       const rel = safeNormalizeRelPath(absRoot, rawFile);
-      const entry = ledger.files[rel];
+      const entry = Object.hasOwn(ledger.files, rel) ? ledger.files[rel] : null;
       if (entry && entry.status !== 'removed') {
         entry.status = 'scanned';
         entry.scannedAt = now;
@@ -680,7 +692,7 @@ export function recordScanResult(targetDir, options = {}) {
         evidence: String(raw.evidence || '').trim(),
       };
 
-      const currentFileSha = ledger.files[relFile]?.sha256 || '';
+      const currentFileSha = Object.hasOwn(ledger.files, relFile) ? (ledger.files[relFile]?.sha256 || '') : '';
       const existingActive = ledger.findings.find(
         (ex) => ex.status !== 'fixed' && ex.status !== 'tested' && isDuplicateFinding(ex, candidate)
       );
@@ -776,7 +788,9 @@ export function listFindings(targetDir, options = {}) {
   const ledgerPath = resolveDefaultLedgerPath(absRoot, options);
   const filterStatus = options.status ? new Set(String(options.status).split(',').map((s) => s.trim().toLowerCase())) : null;
   const filterPrio = options.priority ? new Set(String(options.priority).split(',').map((s) => s.trim().toUpperCase())) : null;
-  const filterFile = options.file ? String(options.file).replace(/\\/g, '/').replace(/^\.\//, '') : '';
+  const filterFile = options.file
+    ? String(options.file).replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '')
+    : '';
   const includeStale = options.includeStale !== false;
 
   return withLedgerLock(ledgerPath, () => {
@@ -1017,8 +1031,29 @@ function readJsonPayloadFromFlags(flags) {
   return null;
 }
 
+const CLI_USAGE = [
+  'Usage: node audit-ledger.mjs <command> [targetDir] [options]',
+  '',
+  'Commands:',
+  '  init     Scan targetDir and initialize/update the audit ledger',
+  '  status   Show ledger summary and recommended next step',
+  '  next     Fetch next pending batches (--count N, --claim)',
+  '  record   Record scanned files and raw findings (--stdin | --findings-file | --findings-json)',
+  '  unclaim  Release claimed in_progress files (--stdin | --files a,b)',
+  '  triage   Update finding statuses/notes (--stdin | --id AUD-001 --status verified)',
+  '  list     List findings (--status, --priority, --file, --exclude-stale)',
+  '  report   Render Markdown audit report (--out <path>, --include-fp, --json)',
+  '  reset    Reset ledger (--pending-only to only reclaim in_progress)',
+  '',
+  'Common options: --ledger <path> --json --help|-h',
+].join('\n');
+
 function runCli() {
   const { cmd, targetDir, flags } = parseCliArgs(process.argv.slice(2));
+  if (flags.help || flags.h) {
+    process.stdout.write(`${CLI_USAGE}\n`);
+    return;
+  }
   const ledgerPath = typeof flags.ledger === 'string' ? flags.ledger : '';
   const asJson = Boolean(flags.json);
 
@@ -1114,7 +1149,14 @@ function runCli() {
   process.stdout.write(JSON.stringify(out, null, 2) + '\n');
 }
 
-const isMain = process.argv[1] && resolve(fileURLToPath(import.meta.url)) === resolve(process.argv[1]);
+const isMain = (() => {
+  if (!process.argv[1]) return false;
+  const selfPath = resolve(fileURLToPath(import.meta.url));
+  const argPath = resolve(process.argv[1]);
+  return process.platform === 'win32'
+    ? selfPath.toLowerCase() === argPath.toLowerCase()
+    : selfPath === argPath;
+})();
 if (isMain) {
   try {
     runCli();

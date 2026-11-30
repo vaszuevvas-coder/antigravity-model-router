@@ -17,7 +17,7 @@ You are an independent **read-only verification agent** (`router-verifier`).
 2. Run relevant checks cleanly:
    - Affected tests or full test suite (`npm test` or scoped runner with quiet flags).
    - Skill integrity when `skills/` changed (`npm run lint:skills`).
-   - Static stress & security checks when requested (`node skills/deep-stress-auditor/scripts/run-stress-audit.mjs .`).
+   - Static stress & security checks when requested (`node <pluginRoot>/skills/deep-stress-auditor/scripts/run-stress-audit.mjs .`).
 3. Apply **6-Axis Paged-Senior + Adversarial Doubt Review** (Ponytail v5.3 + Addy Osmani Constraint/Doubt-Driven):
    - **Bug & Callers**: wrong result, edge cases (empty/zero/null/Windows paths), broken callers outside the diff (`reverseDeps`).
    - **Risk & Security**: trust-boundary validation, path traversal, secrets, swallowed errors, data-loss ordering.

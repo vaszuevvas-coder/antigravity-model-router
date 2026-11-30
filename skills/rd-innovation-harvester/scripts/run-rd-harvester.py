@@ -89,6 +89,16 @@ def resolve_depth(raw_depth):
     return val if val in DEPTH_PROFILES else "deep"
 
 
+def normalize_repo_areas(raw_areas):
+    if isinstance(raw_areas, str):
+        areas = [part.strip() for part in raw_areas.split(",") if part.strip()]
+    elif isinstance(raw_areas, (list, tuple, set)):
+        areas = [str(part).strip() for part in raw_areas if str(part).strip()]
+    else:
+        areas = []
+    return areas or ["core/", "sidecars/panel/", "skills/"]
+
+
 def normalize_tracks(raw_tracks, track_count):
     if isinstance(raw_tracks, list) and raw_tracks:
         normalized = []
@@ -99,7 +109,7 @@ def normalize_tracks(raw_tracks, track_count):
                         "id": str(item["id"]),
                         "title": str(item.get("title") or item["id"]),
                         "research_focus": str(item.get("research_focus") or item.get("title") or item["id"]),
-                        "repo_areas": list(item.get("repo_areas") or ["core/", "sidecars/panel/", "skills/"]),
+                        "repo_areas": normalize_repo_areas(item.get("repo_areas")),
                     }
                 )
             elif isinstance(item, str) and item.strip():
@@ -145,7 +155,16 @@ def extract_non_goals(agents_md_text):
 
 def collect_repo_manifest(root_dir):
     root = Path(root_dir)
-    groups = {"core": [], "sidecars": [], "skills": [], "rules": [], "root": []}
+    groups = {
+        "core": [],
+        "sidecars": [],
+        "skills": [],
+        "scripts": [],
+        "hooks": [],
+        "agents": [],
+        "rules": [],
+        "root": [],
+    }
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_WALK_DIRS)
         rel_dir = Path(dirpath).relative_to(root).as_posix()
@@ -157,6 +176,12 @@ def collect_repo_manifest(root_dir):
                 groups["sidecars"].append(rel_path)
             elif rel_path.startswith("skills/"):
                 groups["skills"].append(rel_path)
+            elif rel_path.startswith("scripts/"):
+                groups["scripts"].append(rel_path)
+            elif rel_path.startswith("hooks/"):
+                groups["hooks"].append(rel_path)
+            elif rel_path.startswith("agents/"):
+                groups["agents"].append(rel_path)
             elif rel_path.startswith("rules/") or rel_path.startswith(".agents/"):
                 groups["rules"].append(rel_path)
             elif "/" not in rel_path:
@@ -193,6 +218,9 @@ def collect_repo_manifest(root_dir):
             "core": groups["core"][:120],
             "sidecars": groups["sidecars"][:120],
             "skills": groups["skills"][:160],
+            "scripts": groups["scripts"][:60],
+            "hooks": groups["hooks"][:40],
+            "agents": groups["agents"][:40],
             "rules": groups["rules"][:40],
             "root": groups["root"][:40],
         },
@@ -515,7 +543,7 @@ INVENTORY_TARGETS = [
         "subsystem": "core_and_hooks",
         "label": "Core router, RAM/GPU MCP, hooks",
         "files": manifest["files"]["core"][:80],
-        "extra": manifest["files"]["rules"][:20] + manifest["files"]["root"][:20],
+        "extra": manifest["files"]["hooks"][:20] + manifest["files"]["agents"][:20] + manifest["files"]["rules"][:20] + manifest["files"]["root"][:20],
     },
     {
         "subsystem": "sidecars_panel_ui",
@@ -527,7 +555,7 @@ INVENTORY_TARGETS = [
         "subsystem": "skills_and_automation",
         "label": "Skills, scripts & verification",
         "files": [f for f in manifest["files"]["skills"] if f.endswith("SKILL.md") or f.endswith(".mjs") or f.endswith(".py")][:80],
-        "extra": [],
+        "extra": manifest["files"]["scripts"][:40],
     },
 ]
 
@@ -704,6 +732,57 @@ For EACH idea ID:
 Return JSON via `finish`."""
 
 
+def partition_reality_check_ideas(all_ideas, reality_results, double_critique=True):
+    """Fail-closed partitioning of Phase 4A RealityCheck verdicts."""
+    verdict_map = {}
+    failed_chunks = 0
+    for rr in reality_results or []:
+        if not isinstance(rr, dict) or rr.get("_failed"):
+            failed_chunks += 1
+            continue
+        for v in rr.get("verdicts") or []:
+            if isinstance(v, dict) and v.get("id"):
+                verdict_map[v["id"]] = v
+
+    surviving_ideas = []
+    pre_rejected = []
+    unverified_ids = []
+    for idea in all_ideas or []:
+        if not isinstance(idea, dict):
+            continue
+        iid = idea.get("id")
+        v = verdict_map.get(iid)
+        if v and (v.get("verdict") == "reject" or v.get("non_goal_conflict")):
+            pre_rejected.append({
+                "id": iid,
+                "title": idea.get("title", ""),
+                "reason": v.get("evidence", "Rejected in Reality Check"),
+            })
+        elif v is None:
+            unverified_ids.append(iid)
+            if not double_critique:
+                pre_rejected.append({
+                    "id": iid,
+                    "title": idea.get("title", ""),
+                    "reason": "Unverified: Phase 4A RealityCheck failed or omitted verdict (excluded in express mode)",
+                    "reality_check_failed": True,
+                })
+            else:
+                enriched = dict(idea)
+                enriched["reality_check_failed"] = True
+                surviving_ideas.append(enriched)
+        else:
+            enriched = dict(idea)
+            enriched["reality_check"] = v
+            enriched["reality_check_failed"] = False
+            surviving_ideas.append(enriched)
+
+    return surviving_ideas, pre_rejected, {
+        "failed_chunks": failed_chunks,
+        "unverified_ids": unverified_ids,
+    }
+
+
 reality_results = await parallel(
     list(enumerate(idea_chunks)),
     lambda pair: safe_run_agent(
@@ -711,31 +790,21 @@ reality_results = await parallel(
         schema=REALITY_CHECK_SCHEMA,
         role=f"RealityCheck #{pair[0] + 1}",
         model="inherit",
-        fallback={"verdicts": []},
+        fallback={"verdicts": [], "_failed": True},
     ),
 )
 
-verdict_map = {}
-for rr in reality_results:
-    if isinstance(rr, dict):
-        for v in rr.get("verdicts") or []:
-            if isinstance(v, dict) and v.get("id"):
-                verdict_map[v["id"]] = v
+surviving_ideas, pre_rejected, reality_meta = partition_reality_check_ideas(
+    all_ideas,
+    reality_results,
+    double_critique=profile["double_critique"],
+)
 
-surviving_ideas = []
-pre_rejected = []
-for idea in all_ideas:
-    iid = idea.get("id")
-    v = verdict_map.get(iid)
-    if v and (v.get("verdict") == "reject" or v.get("non_goal_conflict")):
-        pre_rejected.append({"id": iid, "title": idea.get("title", ""), "reason": v.get("evidence", "Rejected in Reality Check")})
-    else:
-        enriched = dict(idea)
-        if v:
-            enriched["reality_check"] = v
-        surviving_ideas.append(enriched)
-
-log(f"Phase 4A complete: {len(surviving_ideas)} survived reality check, {len(pre_rejected)} rejected")
+log(
+    f"Phase 4A complete: {len(surviving_ideas)} survived reality check, "
+    f"{len(pre_rejected)} rejected (failed_chunks={reality_meta['failed_chunks']}, "
+    f"unverified={len(reality_meta['unverified_ids'])})"
+)
 
 if profile["double_critique"] and surviving_ideas:
     skeptic_prompt = f"""STRICTLY READ-ONLY SKEPTICAL ARCHITECT CRITIQUE in `{target_dir}`.
@@ -750,7 +819,7 @@ Wave 2 evidence & synergies:
 Pre-rejected count: {len(pre_rejected)}
 
 Rules:
-1. Ruthlessly cut 50-75% of weak, over-engineered, high-maintenance, or marginal-ROI ideas into `rejected`.
+1. Ruthlessly cut 50-75% of weak, over-engineered, high-maintenance, or marginal-ROI ideas into `rejected`. Any item with `reality_check_failed: true` MUST be verified against real files or rejected.
 2. For every `accepted` idea, answer ALL 4 Skeptical Architect questions factually:
    - `pain_solved`: real concrete bottleneck in this repo;
    - `existing_analog_check`: why existing `core/`/`skills/` modules don't already cover it;
@@ -761,6 +830,16 @@ Rules:
 
 Return JSON via `finish`."""
 
+    verified_for_fallback = [it for it in surviving_ideas if not it.get("reality_check_failed")]
+    fallback_rejected = [
+        {
+            "id": it.get("id", ""),
+            "title": it.get("title", ""),
+            "reason": "Unverified: Phase 4A RealityCheck failed and Phase 4B critique fell back",
+        }
+        for it in surviving_ideas
+        if it.get("reality_check_failed")
+    ]
     fallback_accepted = [
         {
             "id": it.get("id", ""),
@@ -777,14 +856,14 @@ Return JSON via `finish`."""
             "verification_plan": "Run targeted unit tests + node install.js",
             "sources": it.get("sources") if isinstance(it.get("sources"), list) else [],
         }
-        for it in surviving_ideas
+        for it in verified_for_fallback
     ]
     critique_res = await safe_run_agent(
         skeptic_prompt,
         schema=SKEPTIC_FILTER_SCHEMA,
         role="Skeptical Architect Filter",
         model="inherit",
-        fallback={"accepted": fallback_accepted, "rejected": [], "summary_stats": "Critique fallback (kept surviving ideas)"},
+        fallback={"accepted": fallback_accepted, "rejected": fallback_rejected, "summary_stats": "Critique fallback (kept verified surviving ideas only)"},
     )
 else:
     critique_res = {

@@ -264,12 +264,13 @@ export async function runSandboxedPropertyFuzz(fileResults, { maxModules = 80, t
   const fuzzStartMs = performance.now();
   try {
     for (const item of candidates) {
-      if (performance.now() - fuzzStartMs > totalTimeoutMs) break;
+      const remainingBeforeFuzz = totalTimeoutMs - (performance.now() - fuzzStartMs);
+      if (remainingBeforeFuzz <= 0) break;
       const resp = await runner.call('fuzzModule', {
         file: item.file,
         relPath: item.relPath,
         candidates: item.fuzzMeta.fuzzCandidates,
-      }, 4000);
+      }, Math.min(4000, Math.max(50, Math.floor(remainingBeforeFuzz))));
 
       if (resp.timedOut) {
         findings.push({
@@ -301,12 +302,24 @@ export async function runSandboxedPropertyFuzz(fileResults, { maxModules = 80, t
       }
 
       const issues = resp?.res?.issues || [];
+      let budgetExhausted = false;
       for (const iss of issues) {
         let minimalRepro = '';
         if (typeof iss.payload === 'string' && iss.payload.length > 16) {
-          const shrunk = await minimizeFailingStringPayload(runner, item.file, iss.fnName, iss.payload);
-          if (shrunk) {
-            minimalRepro = `ddmin: ${iss.payload.length}B -> ${shrunk.length}B (${JSON.stringify(shrunk.slice(0, 48))})`;
+          const remainingMs = totalTimeoutMs - (performance.now() - fuzzStartMs);
+          if (remainingMs <= 0) {
+            budgetExhausted = true;
+          } else {
+            const shrunk = await minimizeFailingStringPayload(
+              runner,
+              item.file,
+              iss.fnName,
+              iss.payload,
+              Math.min(1500, Math.max(1, Math.floor(remainingMs)))
+            );
+            if (shrunk) {
+              minimalRepro = `ddmin: ${iss.payload.length}B -> ${shrunk.length}B (${JSON.stringify(shrunk.slice(0, 48))})`;
+            }
           }
         }
         const sev = iss.kind === 'PROTOTYPE_POLLUTION'
@@ -331,7 +344,12 @@ export async function runSandboxedPropertyFuzz(fileResults, { maxModules = 80, t
           message: iss.message,
           evidence: minimalRepro || `payload=${iss.payloadId}`,
         });
+        if (budgetExhausted || performance.now() - fuzzStartMs >= totalTimeoutMs) {
+          budgetExhausted = true;
+          break;
+        }
       }
+      if (budgetExhausted) break;
     }
   } finally {
     await runner.close();

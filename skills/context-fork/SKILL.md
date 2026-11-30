@@ -9,7 +9,7 @@ Save 80–95% context tokens while preserving EN-Internal / RU-User boundaries.
 
 ## 1. RAM-First & Zero-Turn Slicing
 - Rely on `[Zero-Turn Gold Context]`, Function X-Ray badges, `ram_search`, `ram_slice`, and `ram_context_pack` before touching disk.
-- Avoid full reads on files `>150` lines because raw dumps evict active cache; use targeted `StartLine..EndLine` or `skills/program-slicer-ocd/scripts/slice-variable.mjs <file> <symbol>`.
+- Avoid full reads on files `>150` lines because raw dumps evict active cache; use targeted `StartLine..EndLine` or `node <pluginRoot>/skills/program-slicer-ocd/scripts/slice-variable.mjs <file> <symbol>`.
 
 ## 2. Subagent Search Forking (`SSSM 2026`)
 - Offload broad multi-file search or log triage to `research` (`Model: "flash_lite"`) so noise never enters main context. Pass `Role` in Russian (for user UI cards) and `Prompt` in compact English:
@@ -28,6 +28,6 @@ Save 80–95% context tokens while preserving EN-Internal / RU-User boundaries.
 - **Hydrogen / Neon / Carbon**: On Hydrogen or Neon keep edits native (`Model: "inherit"` for parallel shares, and keep Neon thinking concise on routine edits); on standalone Carbon/Argon offload read-only search to `flash_lite`. Cap subagent replies at `<=6` EN lines: `DONE: <files> | exports: <list> | verify: 0 err`.
 
 ## 4. Diff-Only, Masking & Cross-Session Deduplication
-- Patch via `edit_file` or `node "<pluginDir>/core/diff-patcher.mjs" <target> <patch>` (avoid overwriting `>50L` files so diff history stays intact); use `skills/ast-codemod-refactor/scripts/run-codemod.mjs` for `>=3`-file renames.
-- Pipe noisy test/build output through `node "<pluginDir>/core/obs-masker.mjs" --stdin` or `gpu_distill`, and minimize failing inputs via `skills/delta-bug-minimizer/scripts/ddmin-runner.mjs`.
+- Patch via `edit_file` or `node "<pluginRoot>/core/diff-patcher.mjs" <target> <patch>` (avoid overwriting `>50L` files so diff history stays intact); use `node <pluginRoot>/skills/ast-codemod-refactor/scripts/run-codemod.mjs` for `>=3`-file renames.
+- Pipe noisy test/build output through `node "<pluginRoot>/core/obs-masker.mjs" --stdin` or `gpu_distill`, and minimize failing inputs via `node <pluginRoot>/skills/delta-bug-minimizer/scripts/ddmin-runner.mjs`.
 - Obey `[Read-Once Guard]`, `Auto-Handoff`, and `Pitfall Ledger` to avoid re-reading cached slices or retrying rejected dead ends.

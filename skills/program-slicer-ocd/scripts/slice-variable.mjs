@@ -21,7 +21,8 @@ function findEnclosingScopesForIndices(lines, targetIndices) {
   }
   if (maxTargetIdx < 0) return result;
 
-  const scopePattern = /^\s*(?:(?:export\s+)?(?:default\s+)?(?:async\s+)?function\b|(?:export\s+)?class\b|(?:const|let|var)\s+[A-Za-z0-9_$]+\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z0-9_$]+)\s*=>|(?!(?:if|for|while|switch|catch|else)\b)(?:async\s+)?[A-Za-z0-9_$]+\s*\([^)]*\)\s*\{?)/;
+  const scopePattern = /^\s*(?:(?:export\s+)?(?:default\s+)?(?:async\s+)?function\b|(?:export\s+)?(?:abstract\s+)?class\b|(?:export\s+)?(?:const|let|var)\s+[A-Za-z0-9_$]+\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z0-9_$]+)\s*=>|(?!(?:if|for|while|switch|catch|else|return|throw|await|new|yield|case|try|do|finally)\b)(?:(?:public|private|protected|static|readonly|override|async|get|set)\s+)*[A-Za-z0-9_$]+\s*\([^)]*\)\s*(?::\s*[^;\n{]+)?\s*\{)/;
+  const controlFlowStartRe = /^\s*(?:if|else|for|while|switch|try|catch|finally|do)\b/;
   let depth = 0;
   let inBlockComment = false;
   let inTemplate = false;
@@ -32,9 +33,14 @@ function findEnclosingScopesForIndices(lines, targetIndices) {
 
   for (let i = 0; i <= maxTargetIdx && i < lines.length; i++) {
     const rawLine = lines[i];
-    if (!inBlockComment && !inTemplate && scopePattern.test(rawLine)) {
-      pendingScope = { lineNum: i + 1, code: rawLine.trim() };
-      pendingParenDepth = 0;
+    if (!inBlockComment && !inTemplate) {
+      if (pendingScope && pendingParenDepth === 0 && controlFlowStartRe.test(rawLine)) {
+        pendingScope = null;
+      }
+      if (scopePattern.test(rawLine)) {
+        pendingScope = { lineNum: i + 1, code: rawLine.trim() };
+        pendingParenDepth = 0;
+      }
     }
     let scopeAtMatch = scopeStack.length > 0 ? scopeStack[scopeStack.length - 1] : null;
     let inQuote = null;
@@ -161,35 +167,133 @@ function makeIdentRegex(escapedSym, flags = '') {
   return new RegExp(`(?<![A-Za-z0-9_$])${escapedSym}(?![A-Za-z0-9_$])`, flags);
 }
 
+function stripInlineCommentsFromLine(line) {
+  const src = String(line || '');
+  let out = '';
+  let inQuote = null;
+  let esc = false;
+  for (let j = 0; j < src.length; j++) {
+    const ch = src[j];
+    const next = src[j + 1];
+    if (inQuote) {
+      out += ch;
+      if (esc) {
+        esc = false;
+      } else if (ch === '\\') {
+        esc = true;
+      } else if (ch === inQuote) {
+        inQuote = null;
+      }
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      break;
+    }
+    if (ch === '/' && next === '*') {
+      j += 2;
+      while (j < src.length) {
+        if (src[j] === '*' && src[j + 1] === '/') {
+          j++;
+          break;
+        }
+        j++;
+      }
+      out += ' ';
+      continue;
+    }
+    if (ch === '/') {
+      const before = out.replace(/[ \t]+$/, '');
+      const prevCh = before.slice(-1);
+      if (!prevCh || '=(,:!&|?+~^;{}['.includes(prevCh) || /\b(?:return|throw|case|in|of|typeof|delete|void|await|yield|else)\s*$/.test(before)) {
+        out += ch;
+        j++;
+        let inClass = false;
+        while (j < src.length) {
+          const rc = src[j];
+          out += rc;
+          if (rc === '\\' && j + 1 < src.length) {
+            j++;
+            out += src[j];
+            j++;
+            continue;
+          }
+          if (rc === '[') inClass = true;
+          else if (rc === ']') inClass = false;
+          else if (rc === '/' && !inClass) break;
+          j++;
+        }
+        continue;
+      }
+    }
+    if (ch === '\'' || ch === '"' || ch === '`') {
+      inQuote = ch;
+      out += ch;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function hasSymbolInBranchCondition(codeLine, idRe) {
+  const kwRe = /\b(?:else\s+if|if|switch|while|for)\s*\(/g;
+  let km;
+  while ((km = kwRe.exec(codeLine)) !== null) {
+    let depth = 1;
+    let start = km.index + km[0].length;
+    let i = start;
+    let inQuote = null;
+    let esc = false;
+    while (i < codeLine.length && depth > 0) {
+      const ch = codeLine[i];
+      if (inQuote) {
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === inQuote) inQuote = null;
+      } else if (ch === '\'' || ch === '"' || ch === '`') {
+        inQuote = ch;
+      } else if (ch === '(') {
+        depth++;
+      } else if (ch === ')') {
+        depth--;
+      }
+      i++;
+    }
+    const header = codeLine.slice(start, depth === 0 ? i - 1 : i);
+    if (idRe.test(header)) return true;
+  }
+  return false;
+}
+
 function detectRole(line, symbolName) {
+  const cleanLine = stripInlineCommentsFromLine(line);
   const sym = escapeRegex(symbolName);
   const idPat = `(?<![A-Za-z0-9_$])${sym}(?![A-Za-z0-9_$])`;
   const idRe = new RegExp(idPat);
   const fnDeclPattern = new RegExp(`(?:\\bfunction\\s*\\*?\\s*${idPat}|\\bfunction\\s*\\*?\\s*\\w*\\s*\\([^)]*?${idPat}|\\bclass\\s+${idPat})`);
-  const returnPattern = new RegExp(`\\breturn\\b[\\s\\S]*?${idPat}`);
-  const branchPattern = new RegExp(`\\b(?:if|else\\s+if|switch|while|for)\\s*\\([\\s\\S]*?${idPat}`);
+  const returnPattern = new RegExp(`\\breturn\\b[^;]*?${idPat}`);
   const propChain = `(?:\\.[A-Za-z0-9_$]+|\\[[^\\]]+\\])*`;
   const mutatePattern = new RegExp(
     `(?:\\+\\+|--)\\s*${idPat}|${idPat}${propChain}\\s*(?:(?<![!<>=?*&|])=(?![=>])|\\+=|-=|\\*=|\\/=|%=|\\*\\*=|\\?\\?=|\\|\\|=|&&=|\\+\\+|--|\\.(?:push|set|delete|splice|shift|unshift|add|clear)\\()`
   );
 
-  if (fnDeclPattern.test(line)) return 'decl';
+  if (fnDeclPattern.test(cleanLine)) return 'decl';
   const varDeclRe = /\b(?:const|let|var)\s+([^=;]+?)(?:\s*=|;|$)/g;
   let vm;
-  while ((vm = varDeclRe.exec(line)) !== null) {
+  while ((vm = varDeclRe.exec(cleanLine)) !== null) {
     if (idRe.test(vm[1])) return 'decl';
   }
-  const lineForMutate = line.replace(/\(([^()]*)\)\s*=>/g, '() =>');
+  const lineForMutate = cleanLine.replace(/\(([^()]*)\)\s*=>/g, '() =>');
   if (mutatePattern.test(lineForMutate)) return 'mutate';
-  if (returnPattern.test(line)) return 'return';
-  if (branchPattern.test(line)) return 'branch';
+  if (returnPattern.test(cleanLine)) return 'return';
+  if (hasSymbolInBranchCondition(cleanLine, idRe)) return 'branch';
   return 'use';
 }
 
 const JS_RESERVED = new Set(['const', 'let', 'var', 'return', 'if', 'else', 'for', 'while', 'switch', 'case', 'break', 'continue', 'function', 'class', 'default', 'export', 'import', 'true', 'false', 'null', 'undefined']);
 
 function stripQuotedStringsForAlias(line) {
-  return String(line || '')
+  return stripInlineCommentsFromLine(line)
     .replace(/'(?:\\.|[^'\\])*'/g, "''")
     .replace(/"(?:\\.|[^"\\])*"/g, '""')
     .replace(/`(?:\\.|[^`\\])*`/g, '``');
@@ -426,16 +530,17 @@ export function sliceSourceCode(sourceText, symbolName, options = {}) {
     }
 
     const lineNum = idx + 1;
+    const codeForRole = scannedCodeLines[idx] ?? lines[idx];
     let roleTarget = symbolName;
-    if (!baseRegex.test(lines[idx])) {
+    if (!baseRegex.test(codeForRole)) {
       for (const a of aliases) {
-        if (makeIdentRegex(escapeRegex(a)).test(lines[idx])) {
+        if (makeIdentRegex(escapeRegex(a)).test(codeForRole)) {
           roleTarget = a;
           break;
         }
       }
     }
-    const role = detectRole(lines[idx], roleTarget);
+    const role = detectRole(codeForRole, roleTarget);
     sliceMap.set(lineNum, {
       line: lineNum,
       role,
