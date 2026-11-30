@@ -153,6 +153,8 @@ export function invalidateGpuStatusPanelCache() {
   gpuStatusInFlight = null;
 }
 
+export const invalidateGpuStatusCache = invalidateGpuStatusPanelCache;
+
 export function writeGpuStatusPanelCache(snap) {
   gpuStatusSeq += 1;
   gpuStatusAppliedSeq = gpuStatusSeq;
@@ -275,12 +277,17 @@ export async function safeCheckCompaction(thresholdTokens = 120000, telemetry = 
   const safeTel = telemetry && typeof telemetry === 'object' ? telemetry : {};
   const rawThresh = Number(thresholdTokens);
   const thresh = Number.isFinite(rawThresh) && rawThresh > 0 ? rawThresh : 120000;
+  const activeConvoId = typeof safeTel.activeChat?.convoId === 'string' ? safeTel.activeChat.convoId.trim() : '';
+  const activeTranscriptPath = typeof safeTel.activeChat?.transcriptPath === 'string' ? safeTel.activeChat.transcriptPath.trim() : '';
+  if (!activeConvoId && !activeTranscriptPath) {
+    return { epoch: 0, lastPromptTokens: 0, thresholdTokens: thresh, fillPercent: 0 };
+  }
   try {
     const mod = await getHistoryCompactorMod();
     if (mod && typeof mod.checkHistoryCompaction === 'function') {
       const res = await mod.checkHistoryCompaction({
-        conversationId: safeTel.activeChat?.convoId || '',
-        transcriptPath: safeTel.activeChat?.transcriptPath || '',
+        conversationId: activeConvoId,
+        transcriptPath: activeTranscriptPath,
         thresholdTokens: thresh,
         readOnly: true,
       });
@@ -831,8 +838,24 @@ function collectTelemetryUncached(configuredThreshold = 120000, options = {}) {
     cacheSavedTokens: 0,
     ramSavedTokens: 0,
     ramCalls: { slices: 0, searches: 0, contextPacks: 0, total: 0 },
+    cpuSavedTokens: 0,
     gpuSavedTokens,
     totalSavedTokens: gpuSavedTokens,
+    savingsBreakdown: {
+      ram: 0,
+      cpu: 0,
+      gpu: gpuSavedTokens,
+    },
+    layerOps: {
+      ram: { slices: 0, searches: 0, contextPacks: 0, total: 0 },
+      cpu: { drainLogs: 0, toonPayloads: 0, rerankCalls: 0, total: 0 },
+      gpu: {
+        distillCalls: gpuDistillCalls,
+        semanticSearches: gpuSemanticSearches,
+        cacheHits: gpuDistillCacheHits,
+        total: gpuDistillCalls + gpuSemanticSearches,
+      },
+    },
     lastContextTokens: 0,
     contextPressurePercent: 0,
     burnRateTokensPerStep: 0,
@@ -872,7 +895,61 @@ function collectTelemetryUncached(configuredThreshold = 120000, options = {}) {
     },
   };
 
-  if (brainDirs.length === 0) return stats;
+  const finalizeLocalSavings = () => {
+    const ramStatsOpt = options?.ramStats || null;
+    const ramSotaFromOpt = extractExtraRamSotaTokens(ramStatsOpt);
+    stats.ramSavedTokens =
+      stats.ramCalls.slices * 900 +
+      stats.ramCalls.searches * 650 +
+      stats.ramCalls.contextPacks * 1400 +
+      ramSotaFromOpt;
+    let cpuSavedTokens = 0;
+    let cpuDrainLogs = 0;
+    let cpuToonPayloads = 0;
+    let cpuRerankCalls = 0;
+    if (!options?.skipGlobalGpuTelemetry) {
+      try {
+        const cpuTel = readCpuTelemetry();
+        cpuSavedTokens = toFiniteNonNeg(cpuTel?.cpuSavedTokensEstimate ?? cpuTel?.totalSavedTokens, 0);
+        cpuDrainLogs = toFiniteNonNeg(cpuTel?.drainCompressedLogs, 0);
+        cpuToonPayloads = toFiniteNonNeg(cpuTel?.jsonCrushedPayloads, 0);
+        cpuRerankCalls = toFiniteNonNeg(cpuTel?.rerankCalls, 0);
+      } catch {}
+    }
+    stats.cpuSavedTokens = cpuSavedTokens;
+    // Count only extension-driven local savings (RAM + CPU + GPU); exclude Google built-in Implicit Cache
+    stats.totalSavedTokens = stats.ramSavedTokens + stats.cpuSavedTokens + stats.gpuSavedTokens;
+    stats.savingsBreakdown = {
+      ram: stats.ramSavedTokens,
+      cpu: stats.cpuSavedTokens,
+      gpu: stats.gpuSavedTokens,
+    };
+    stats.layerOps = {
+      ram: {
+        slices: stats.ramCalls.slices,
+        searches: stats.ramCalls.searches,
+        contextPacks: stats.ramCalls.contextPacks,
+        total: stats.ramCalls.total,
+      },
+      cpu: {
+        drainLogs: cpuDrainLogs,
+        toonPayloads: cpuToonPayloads,
+        rerankCalls: cpuRerankCalls,
+        total: cpuDrainLogs + cpuToonPayloads + cpuRerankCalls,
+      },
+      gpu: {
+        distillCalls: gpuDistillCalls,
+        semanticSearches: gpuSemanticSearches,
+        cacheHits: gpuDistillCacheHits,
+        total: gpuDistillCalls + gpuSemanticSearches,
+      },
+    };
+  };
+
+  if (brainDirs.length === 0) {
+    finalizeLocalSavings();
+    return stats;
+  }
 
   try {
     const rawTargetWs = typeof options?.workspaceRoot === 'string' ? options.workspaceRoot.trim() : '';
@@ -929,7 +1006,10 @@ function collectTelemetryUncached(configuredThreshold = 120000, options = {}) {
       }
     }
 
-    if (mainFiles.length === 0) return stats;
+    if (mainFiles.length === 0) {
+      finalizeLocalSavings();
+      return stats;
+    }
 
     mainFiles.sort((a, b) => b.st.mtimeMs - a.st.mtimeMs);
     const tracked = mainFiles.slice(0, MAX_TRACKED_CHATS);
@@ -1032,58 +1112,12 @@ function collectTelemetryUncached(configuredThreshold = 120000, options = {}) {
     }
     // Implicit Cache для Gemini 4 (Hydrogen / Neon / Carbon / Argon) экономит 95% стоимости прочитанных из кэша токенов
     stats.cacheSavedTokens = Math.round(stats.cacheReadTokens * 0.95);
-    const ramStatsOpt = options?.ramStats || null;
-    const ramSotaFromOpt = extractExtraRamSotaTokens(ramStatsOpt);
-    stats.ramSavedTokens =
-      stats.ramCalls.slices * 900 +
-      stats.ramCalls.searches * 650 +
-      stats.ramCalls.contextPacks * 1400 +
-      ramSotaFromOpt;
-    let cpuSavedTokens = 0;
-    let cpuDrainLogs = 0;
-    let cpuToonPayloads = 0;
-    let cpuRerankCalls = 0;
-    if (!options?.skipGlobalGpuTelemetry) {
-      try {
-        const cpuTel = readCpuTelemetry();
-        cpuSavedTokens = toFiniteNonNeg(cpuTel?.cpuSavedTokensEstimate ?? cpuTel?.totalSavedTokens, 0);
-        cpuDrainLogs = toFiniteNonNeg(cpuTel?.drainCompressedLogs, 0);
-        cpuToonPayloads = toFiniteNonNeg(cpuTel?.jsonCrushedPayloads, 0);
-        cpuRerankCalls = toFiniteNonNeg(cpuTel?.rerankCalls, 0);
-      } catch {}
-    }
-    stats.cpuSavedTokens = cpuSavedTokens;
-    // Count only extension-driven local savings (RAM + CPU + GPU); exclude Google built-in Implicit Cache
-    stats.totalSavedTokens = stats.ramSavedTokens + stats.cpuSavedTokens + stats.gpuSavedTokens;
-    stats.savingsBreakdown = {
-      ram: stats.ramSavedTokens,
-      cpu: stats.cpuSavedTokens,
-      gpu: stats.gpuSavedTokens,
-    };
-    stats.layerOps = {
-      ram: {
-        slices: stats.ramCalls.slices,
-        searches: stats.ramCalls.searches,
-        contextPacks: stats.ramCalls.contextPacks,
-        total: stats.ramCalls.total,
-      },
-      cpu: {
-        drainLogs: cpuDrainLogs,
-        toonPayloads: cpuToonPayloads,
-        rerankCalls: cpuRerankCalls,
-        total: cpuDrainLogs + cpuToonPayloads + cpuRerankCalls,
-      },
-      gpu: {
-        distillCalls: gpuDistillCalls,
-        semanticSearches: gpuSemanticSearches,
-        cacheHits: gpuDistillCacheHits,
-        total: gpuDistillCalls + gpuSemanticSearches,
-      },
-    };
+    finalizeLocalSavings();
     stats.burnRateTokensPerStep = stats.steps > 0 ? Math.round((stats.inputTokens + stats.outputTokens) / stats.steps) : 0;
     stats.outputTokensPerStep = stats.steps > 0 ? Math.round(stats.outputTokens / stats.steps) : 0;
   } catch (err) {
     console.error('Ошибка сбора сводной телеметрии:', err);
+    finalizeLocalSavings();
   }
 
   return stats;
@@ -2615,7 +2649,8 @@ export function invalidateGuardPulseCache(wsRoot = '', buckets = null) {
     }
     return;
   }
-  const key = normGuardWsKey(wsRoot);
+  const parsedWs = parseWorkspaceUriToPath(wsRoot);
+  const key = normGuardWsKey(parsedWs || wsRoot);
   if (_guardPulseEpochs.has(key)) {
     const existingEpoch = _guardPulseEpochs.get(key);
     _guardPulseEpochs.delete(key);
@@ -2645,7 +2680,7 @@ export function invalidateGuardPulseCache(wsRoot = '', buckets = null) {
   }
 }
 
-export function primeGuardPulseShieldCache(wsRoot = '', shieldReport = null) {
+export function primeGuardPulseShieldCache(wsRoot = '', shieldReport = null, lang = '') {
   if (!shieldReport || typeof shieldReport !== 'object') return;
   const parsedWs = parseWorkspaceUriToPath(wsRoot);
   const key = normGuardWsKey(parsedWs || wsRoot);
@@ -2666,8 +2701,9 @@ export function primeGuardPulseShieldCache(wsRoot = '', shieldReport = null) {
     const oldestKey = _guardPulseCache.keys().next().value;
     if (oldestKey) _guardPulseCache.delete(oldestKey);
   }
-  const entry = _guardPulseCache.get(key) || { shieldTs: 0, shield: null, envTs: 0, env: null, fastTs: 0, fast: null };
+  const entry = _guardPulseCache.get(key) || { shieldTs: 0, shield: null, shieldLang: '', envTs: 0, env: null, fastTs: 0, fast: null };
   entry.shield = shieldReport;
+  entry.shieldLang = lang === 'en' ? 'en' : (lang === 'ru' ? 'ru' : (shieldReport?.lang === 'en' ? 'en' : (shieldReport?.lang === 'ru' ? 'ru' : '')));
   entry.shieldTs = Date.now();
   _guardPulseCache.delete(key);
   _guardPulseCache.set(key, entry);
@@ -2697,7 +2733,7 @@ export async function safeGetGuardPulse(workspaceRoot = '', state = {}, options 
   const existingEntry = _guardPulseCache.get(key);
   const entry = existingEntry
     ? { ...existingEntry }
-    : { shieldTs: 0, shield: null, envTs: 0, env: null, fastTs: 0, fast: null };
+    : { shieldTs: 0, shield: null, shieldLang: '', envTs: 0, env: null, fastTs: 0, fast: null };
 
   // 1. Bugs (Sentinel + Wiretap — always computed live from already-fetched snapshots, 0ms)
   const sen = opts.sentinel && typeof opts.sentinel === 'object' ? opts.sentinel : {};
@@ -2787,16 +2823,18 @@ export async function safeGetGuardPulse(workspaceRoot = '', state = {}, options 
     }
   }
 
-  // 3. AgentShield (offline config/secret/prompt-injection audit, cached 60s)
+  // 3. AgentShield (offline config/secret/prompt-injection audit, cached 60s per uiLanguage)
   let shieldRaw = entry.shield;
   let shieldUpdated = false;
-  if (!shieldRaw || forceShield || (now - entry.shieldTs > GUARD_PULSE_SHIELD_TTL_MS)) {
+  const shieldLangMismatch = Boolean(shieldRaw && entry.shieldLang && entry.shieldLang !== lang);
+  if (!shieldRaw || forceShield || shieldLangMismatch || (now - entry.shieldTs > GUARD_PULSE_SHIELD_TTL_MS)) {
     try {
       const { auditAgentEnvironment } = await import('../../../core/agent-shield.mjs');
       const includeGlobal = process.env.TUNNEL_TEST_ISOLATE_INSTALLED !== '1';
       shieldRaw = auditAgentEnvironment({ workspaceRoot: activeWs, includeGlobal, lang });
       if (getGuardEpochsForKey(key).shield === startEpochs.shield) {
         entry.shield = shieldRaw;
+        entry.shieldLang = lang;
         entry.shieldTs = now;
         shieldUpdated = true;
       }
@@ -2959,6 +2997,7 @@ export async function safeGetGuardPulse(workspaceRoot = '', state = {}, options 
     fast: (fastUpdated && currentEpochs.fast === startEpochs.fast) ? entry.fast : (latestCached?.fast ?? null),
     fastTs: (fastUpdated && currentEpochs.fast === startEpochs.fast) ? entry.fastTs : (latestCached?.fastTs ?? 0),
     shield: (shieldUpdated && currentEpochs.shield === startEpochs.shield) ? entry.shield : (latestCached?.shield ?? null),
+    shieldLang: (shieldUpdated && currentEpochs.shield === startEpochs.shield) ? entry.shieldLang : (latestCached?.shieldLang ?? ''),
     shieldTs: (shieldUpdated && currentEpochs.shield === startEpochs.shield) ? entry.shieldTs : (latestCached?.shieldTs ?? 0),
     env: (envUpdated && currentEpochs.env === startEpochs.env) ? entry.env : (latestCached?.env ?? null),
     envTs: (envUpdated && currentEpochs.env === startEpochs.env) ? entry.envTs : (latestCached?.envTs ?? 0),

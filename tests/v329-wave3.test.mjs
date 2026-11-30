@@ -911,11 +911,17 @@ test('13. Wave 3.13: New Sidecar Panel API routes & UI parity DOM markers', asyn
     const gpRes = await gatesPost({ rootDir: tmpWs });
     assert.equal(gpRes.ok, true);
     assert.equal(gpRes.exists, true);
+    assert.ok(gpRes.total > 0, 'POST /api/gates must report non-zero total gates');
+    assert.ok(gpRes.unmetCount > 0, 'POST /api/gates must report unmet gates from fresh template');
+    assert.ok(Array.isArray(gpRes.items) && gpRes.items.length === gpRes.total, 'POST /api/gates must populate items array');
 
     const gatesGet = app._routes.get('/api/gates')?.get('GET');
     const ggRes = await gatesGet({ rootDir: tmpWs });
     assert.equal(ggRes.ok, true);
     assert.equal(ggRes.exists, true);
+    assert.equal(ggRes.total, gpRes.total);
+    assert.equal(ggRes.unmetCount, gpRes.unmetCount);
+    assert.ok(Array.isArray(ggRes.items) && ggRes.items.length === ggRes.total, 'GET /api/gates must populate items array');
 
     const quotaReset = app._routes.get('/api/quota/reset-cooldowns')?.get('POST');
     const qrRes = await quotaReset({});

@@ -532,17 +532,20 @@ export async function startSidecarPanel(options = {}) {
         }
       }
       const rawReqRoot = typeof data?.rootDir === 'string' ? data.rootDir.trim() : '';
+      const parsedReqRoot = rawReqRoot && rawReqRoot !== '__all__' && rawReqRoot !== '__auto__'
+        ? (parseWorkspaceUriToPath(rawReqRoot) || rawReqRoot)
+        : '';
       const isAllScope = data?.workspaceScope === 'all' || rawReqRoot === '__all__';
-      const isPinned = Boolean(rawReqRoot && rawReqRoot !== '__all__' && rawReqRoot !== '__auto__' && isValidWorkspaceDir(rawReqRoot));
+      const isPinned = Boolean(parsedReqRoot && parsedReqRoot !== '__all__' && parsedReqRoot !== '__auto__' && isValidWorkspaceDir(parsedReqRoot));
       const openWorkspaces = parseOpenWorkspacesFromRequest(data, req);
       const activeConversationId = parseActiveConversationIdFromRequest(data, req);
-      const hudPack = await safeGetHudAndProgressStatus(state, isPinned ? resolve(rawReqRoot) : '');
+      const hudPack = await safeGetHudAndProgressStatus(state, isPinned ? resolve(parsedReqRoot) : '');
       const autoWs = await resolveActiveWorkspaceForPanel('', {
         taskProgress: hudPack.progress,
         openWorkspaces,
         activeConversationId,
       });
-      const activeWs = isPinned ? resolve(rawReqRoot) : autoWs;
+      const activeWs = isPinned ? resolve(parsedReqRoot) : autoWs;
       const cpWs = resolveCheckpointScopeWs(data, activeWs);
       const sec = resolvePanelFetchSections(data, state, { endpoint: 'state' });
       const needHwProfile = sec.all || sec.hw || state.onboardingCompleted === false;
@@ -640,17 +643,20 @@ export async function startSidecarPanel(options = {}) {
     const lang = normalizeLang(state?.uiLanguage, 'en');
     try {
       const rawReqRoot = typeof data?.rootDir === 'string' ? data.rootDir.trim() : '';
+      const parsedReqRoot = rawReqRoot && rawReqRoot !== '__all__' && rawReqRoot !== '__auto__'
+        ? (parseWorkspaceUriToPath(rawReqRoot) || rawReqRoot)
+        : '';
       const isAllScope = data?.workspaceScope === 'all' || rawReqRoot === '__all__';
-      const isPinned = Boolean(rawReqRoot && rawReqRoot !== '__all__' && rawReqRoot !== '__auto__' && isValidWorkspaceDir(rawReqRoot));
+      const isPinned = Boolean(parsedReqRoot && parsedReqRoot !== '__all__' && parsedReqRoot !== '__auto__' && isValidWorkspaceDir(parsedReqRoot));
       const openWorkspaces = parseOpenWorkspacesFromRequest(data, req);
       const activeConversationId = parseActiveConversationIdFromRequest(data, req);
-      const hudPack = await safeGetHudAndProgressStatus(state, isPinned ? resolve(rawReqRoot) : '');
+      const hudPack = await safeGetHudAndProgressStatus(state, isPinned ? resolve(parsedReqRoot) : '');
       const autoWs = await resolveActiveWorkspaceForPanel('', {
         taskProgress: hudPack.progress,
         openWorkspaces,
         activeConversationId,
       });
-      const activeWs = isPinned ? resolve(rawReqRoot) : autoWs;
+      const activeWs = isPinned ? resolve(parsedReqRoot) : autoWs;
       const sec = resolvePanelFetchSections(data, state, { endpoint: 'telemetry' });
       const telemetry = collectTelemetry(state.compactionTokenThreshold || 120000, { workspaceRoot: activeWs });
       const [circuitBreaker, compaction, ramStatusForTelemetry, gpu, bayesian, sentinel, wiretapFaults, quotaPacer] = await Promise.all([
@@ -942,11 +948,14 @@ export async function startSidecarPanel(options = {}) {
       }
 
       const isAllScope = data?.workspaceScope === 'all' || rawReqRoot === '__all__';
-      const isPinned = Boolean(rawReqRoot && rawReqRoot !== '__all__' && rawReqRoot !== '__auto__' && isValidWorkspaceDir(rawReqRoot));
+      const parsedReqRoot = rawReqRoot && rawReqRoot !== '__all__' && rawReqRoot !== '__auto__'
+        ? (parseWorkspaceUriToPath(rawReqRoot) || rawReqRoot)
+        : '';
+      const isPinned = Boolean(parsedReqRoot && parsedReqRoot !== '__all__' && parsedReqRoot !== '__auto__' && isValidWorkspaceDir(parsedReqRoot));
       const openWorkspaces = parseOpenWorkspacesFromRequest(data, req);
       const activeConversationId = parseActiveConversationIdFromRequest(data, req);
       const autoWs = await resolveActiveWorkspaceForPanel('', { openWorkspaces, activeConversationId });
-      const activeWs = isPinned ? resolve(rawReqRoot) : autoWs;
+      const activeWs = isPinned ? resolve(parsedReqRoot) : autoWs;
       const cpWs = resolveCheckpointScopeWs(data, activeWs);
       const telemetry = collectTelemetry(next.compactionTokenThreshold || 120000, { workspaceRoot: activeWs });
       const [checkpoints, turnCheckpoints, shadowWorktrees, wiretapFaults, quotaPacer, circuitBreaker, compaction, pitfalls, bayesian, ramCache, gpu, hardwareProfile, hudPack, sentinel, knowledgeSnap] = await Promise.all([
@@ -1717,7 +1726,7 @@ export async function startSidecarPanel(options = {}) {
       invalidateGpuStatusPanelCache();
       invalidateGuardPulseCache(activeWs, ['env']);
       const [freshGpu, freshRam, freshWts] = await Promise.all([
-        safeGetGpuStatus(),
+        safeGetGpuStatus({ force: true }),
         safeGetRamCacheStatus(loadState()),
         safeListShadowWorktrees(activeWs),
       ]);
@@ -1917,6 +1926,13 @@ export async function startSidecarPanel(options = {}) {
       }
       const { parseAcceptanceGatesMarkdown } = await import('../../core/completion-gates.mjs');
       const parsed = parseAcceptanceGatesMarkdown(readFileSync(gatesPath, 'utf8'));
+      const gateItems = Array.isArray(parsed?.items)
+        ? parsed.items
+        : [
+            ...(Array.isArray(parsed?.unmet) ? parsed.unmet : []),
+            ...(Array.isArray(parsed?.met) ? parsed.met : []),
+            ...(Array.isArray(parsed?.abandoned) ? parsed.abandoned : []),
+          ];
       return {
         ok: true,
         exists: true,
@@ -1925,7 +1941,7 @@ export async function startSidecarPanel(options = {}) {
         metCount: Array.isArray(parsed?.met) ? parsed.met.length : 0,
         unmetCount: Array.isArray(parsed?.unmet) ? parsed.unmet.length : 0,
         abandonedCount: Array.isArray(parsed?.abandoned) ? parsed.abandoned.length : 0,
-        items: parsed?.items || [],
+        items: gateItems,
       };
     } catch (err) {
       logServerErr('api_gates_get_failed', err);
@@ -1944,6 +1960,13 @@ export async function startSidecarPanel(options = {}) {
       invalidateGuardPulseCache(activeWs, ['env']);
       const gatesPath = join(activeWs, 'GATES.md');
       const parsed = existsSync(gatesPath) ? parseAcceptanceGatesMarkdown(readFileSync(gatesPath, 'utf8')) : null;
+      const gateItems = Array.isArray(parsed?.items)
+        ? parsed.items
+        : [
+            ...(Array.isArray(parsed?.unmet) ? parsed.unmet : []),
+            ...(Array.isArray(parsed?.met) ? parsed.met : []),
+            ...(Array.isArray(parsed?.abandoned) ? parsed.abandoned : []),
+          ];
       return {
         ok: Boolean(initRes?.ok || initRes?.exists),
         exists: existsSync(gatesPath),
@@ -1951,7 +1974,8 @@ export async function startSidecarPanel(options = {}) {
         total: Number(parsed?.total || 0),
         metCount: Array.isArray(parsed?.met) ? parsed.met.length : 0,
         unmetCount: Array.isArray(parsed?.unmet) ? parsed.unmet.length : 0,
-        items: parsed?.items || [],
+        abandonedCount: Array.isArray(parsed?.abandoned) ? parsed.abandoned.length : 0,
+        items: gateItems,
       };
     } catch (err) {
       logServerErr('api_gates_post_failed', err);
@@ -2748,14 +2772,17 @@ export async function startSidecarPanel(options = {}) {
     try {
       const state = loadState();
       const rawReqRoot = typeof data?.rootDir === 'string' ? data.rootDir.trim() : '';
-      const isPinnedReq = Boolean(rawReqRoot && rawReqRoot !== '__all__' && rawReqRoot !== '__auto__' && isValidWorkspaceDir(rawReqRoot));
+      const parsedReqRoot = rawReqRoot && rawReqRoot !== '__all__' && rawReqRoot !== '__auto__'
+        ? (parseWorkspaceUriToPath(rawReqRoot) || rawReqRoot)
+        : '';
+      const isPinnedReq = Boolean(parsedReqRoot && parsedReqRoot !== '__all__' && parsedReqRoot !== '__auto__' && isValidWorkspaceDir(parsedReqRoot));
       const openWorkspaces = parseOpenWorkspacesFromRequest(data, req);
       const activeConversationId = parseActiveConversationIdFromRequest(data, req);
       const [activeWs, autoWs, ramCache, hudPack] = await Promise.all([
         resolveActiveWorkspaceForPanel(rawReqRoot, { openWorkspaces, activeConversationId }),
         resolveActiveWorkspaceForPanel('', { openWorkspaces, activeConversationId }),
         safeGetRamCacheStatus(state).catch(() => null),
-        safeGetHudAndProgressStatus(state, isPinnedReq ? resolve(rawReqRoot) : '').catch(() => null),
+        safeGetHudAndProgressStatus(state, isPinnedReq ? resolve(parsedReqRoot) : '').catch(() => null),
       ]);
       const extraRoots = Array.isArray(data?.extraRoots)
         ? data.extraRoots
@@ -3513,6 +3540,25 @@ export async function startSidecarPanel(options = {}) {
 
       const ac = new AbortController();
       activeAutocompleteAbort = ac;
+      const onClientAbort = () => {
+        if (!req?.res?.writableEnded) {
+          try { ac.abort(); } catch {}
+        }
+      };
+      if (req && typeof req.on === 'function') {
+        req.on('aborted', onClientAbort);
+        if (req.socket && typeof req.socket.on === 'function') {
+          req.socket.on('close', onClientAbort);
+        }
+      }
+      const cleanupClientAbort = () => {
+        if (req && typeof req.off === 'function') {
+          try { req.off('aborted', onClientAbort); } catch {}
+        }
+        if (req?.socket && typeof req.socket.off === 'function') {
+          try { req.socket.off('close', onClientAbort); } catch {}
+        }
+      };
 
       const gpuRes = await autocompleteGpuQueue.enqueue(
         async ({ signal }) => {
@@ -3532,7 +3578,8 @@ export async function startSidecarPanel(options = {}) {
               ragRes = await postRamDaemonJson(
                 '/ram/composer-rag',
                 { wsPath: ctx.wsRoot || '', query: draft.slice(-600) },
-                800
+                800,
+                { signal: ac.signal, stopOnResponse: true }
               ).catch(() => null);
               if (ac.signal.aborted) {
                 return { ok: false, aborted: true };
@@ -3619,7 +3666,7 @@ export async function startSidecarPanel(options = {}) {
           }
         },
         { label: `autocomplete#${seq}`, groupKey: 'autocomplete-gpu', maxAgeMs: 8000, timeoutMs: 6800 }
-      );
+      ).finally(cleanupClientAbort);
 
       if (ac.signal.aborted || gpuRes?.aborted || (reqOrder > 0 && reqOrder !== latestAutocompleteOrderSeq)) {
         return { ok: false, aborted: true, seq, continuation: '' };
@@ -4215,9 +4262,41 @@ export async function startSidecarPanel(options = {}) {
         error: pickLang(lang, 'Отклонён недоверенный URL обновления (не соответствует репозиторию плагина)', 'Blocked untrusted update URL (does not match plugin repository)'),
       };
     }
-    const cachedCheck = lastPluginUpdateCheck && lastPluginUpdateCheck.downloadUrl === downloadUrl
+    let cachedCheck = lastPluginUpdateCheck && (!downloadUrl || lastPluginUpdateCheck.downloadUrl === downloadUrl)
       ? lastPluginUpdateCheck
       : null;
+    if (!cachedCheck || (!cachedCheck.expectedSha256 && !cachedCheck.checksumUrl)) {
+      const persistedCheckPath = join(pluginRoot, '.cache', 'plugin-update-check.json');
+      const diskCheck = safeReadJsonSync(persistedCheckPath, null, { selfHeal: false });
+      if (
+        diskCheck &&
+        typeof diskCheck === 'object' &&
+        diskCheck.ok === true &&
+        (!pinnedRepo || diskCheck.repo === pinnedRepo) &&
+        (!downloadUrl || diskCheck.downloadUrl === downloadUrl)
+      ) {
+        cachedCheck = diskCheck;
+        lastPluginUpdateCheck = diskCheck;
+      }
+    }
+    if (!cachedCheck || (!cachedCheck.expectedSha256 && !cachedCheck.checksumUrl)) {
+      try {
+        const checkFn = typeof updateHandlers?.checkForPluginUpdate === 'function'
+          ? updateHandlers.checkForPluginUpdate
+          : checkForPluginUpdate;
+        const freshCheck = await checkFn({ pluginRoot, force: false, lang });
+        if (
+          freshCheck &&
+          typeof freshCheck === 'object' &&
+          freshCheck.ok === true &&
+          !freshCheck.skipped &&
+          (!downloadUrl || freshCheck.downloadUrl === downloadUrl)
+        ) {
+          cachedCheck = freshCheck;
+          lastPluginUpdateCheck = freshCheck;
+        }
+      } catch {}
+    }
     try {
       const applyFn = typeof updateHandlers?.applyPluginUpdate === 'function'
         ? updateHandlers.applyPluginUpdate
