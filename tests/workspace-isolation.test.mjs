@@ -664,17 +664,19 @@ test('8. Auto-workspace prioritizes active IDE openWorkspaces & conversationId o
       }
     }
 
-    const app = await startSidecarPanel({ SidecarAppClass: DataOnlySidecarApp, pluginRoot: tmpRoot });
+    const app = await startSidecarPanel({ SidecarAppClass: DataOnlySidecarApp, pluginRoot: tmpRoot, expectedToken: '' });
     try {
       const origin = `http://127.0.0.1:${app.port}`;
       const pipeWorkspaces = `${pathToFileURL(wsSubA).href}|${pathToFileURL(wsSubB).href}`;
       // conv-sub-b was initialized later, so activeConversationId=conv-sub-a must win multi-workspace tie-breaking without req
       const resA = await fetch(`${origin}/api/state?adaptive=1&openWorkspaces=${encodeURIComponent(pipeWorkspaces)}&activeConversationId=conv-sub-a`);
+      assert.equal(resA.ok, true, `Expected 200 for resA, got ${resA.status}`);
       const jsonA = await resA.json();
       assert.equal(path.resolve(jsonA.activeWorkspace), path.resolve(wsSubA));
       assert.equal(path.resolve(jsonA.autoWorkspace), path.resolve(wsSubA));
 
       const resB = await fetch(`${origin}/api/state?adaptive=1&openWorkspaces=${encodeURIComponent(pipeWorkspaces)}&activeConversationId=conv-sub-b`);
+      assert.equal(resB.ok, true, `Expected 200 for resB, got ${resB.status}`);
       const jsonB = await resB.json();
       assert.equal(path.resolve(jsonB.activeWorkspace), path.resolve(wsSubB));
       assert.equal(path.resolve(jsonB.autoWorkspace), path.resolve(wsSubB));
@@ -828,8 +830,8 @@ test('11. circuit-breaker Wave 2B P1 regressions (AUD-136..138): cooldown prune/
     recordEditStateHash({ filePath: fileB, content: 'b1;', workspaceRoot: wsA, conversationId: 'c1' });
 
     const cbFile = path.join(cacheDir, 'circuit-breaker.json');
-    // Populate _cachedCircuitStore with an imminent expiry (trippedAt just shy of 5m ago), then wait ~30ms without touching file mtime
-    const almostExpiredIso = new Date(Date.now() - (5 * 60 * 1000 - 20)).toISOString();
+    // Populate _cachedCircuitStore with an imminent expiry (trippedAt just shy of 5m ago), then wait ~130ms without touching file mtime
+    const almostExpiredIso = new Date(Date.now() - (5 * 60 * 1000 - 100)).toISOString();
     const doc = JSON.parse(fs.readFileSync(cbFile, 'utf8'));
     const bKey = Object.keys(doc.buckets)[0];
     doc.buckets[bKey].trippedAt = almostExpiredIso;
@@ -840,7 +842,7 @@ test('11. circuit-breaker Wave 2B P1 regressions (AUD-136..138): cooldown prune/
     resetCircuitBreaker({ workspaceRoot: wsB, conversationId: 'dummy' }); // invalidates cache cleanly
     assert.equal(getCircuitState({ workspaceRoot: wsA, conversationId: 'c1' }).status, 'TRIPPED');
 
-    await new Promise((r) => setTimeout(r, 40));
+    await new Promise((r) => setTimeout(r, 130));
     // AUD-136: cached store must re-run cooldown expiry even within 250ms & unchanged mtime/size
     assert.equal(getCircuitState({ workspaceRoot: wsA, conversationId: 'c1' }).status, 'CLOSED');
 

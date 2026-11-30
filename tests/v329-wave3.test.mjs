@@ -123,6 +123,8 @@ test('2. Wave 3.1: claude-code-setup Doctor recommender, CLI & /api/setup-recomm
     const cliOut = execFileSync(process.execPath, [path.join(ROOT_DIR, 'core', 'router-cli.mjs'), 'doctor', tmpWs, '--json'], {
       cwd: ROOT_DIR,
       encoding: 'utf8',
+      timeout: 15000,
+      windowsHide: true,
     });
     const cliJson = JSON.parse(cliOut);
     assert.equal(cliJson.ok, true);
@@ -783,6 +785,7 @@ test('12. Wave 3.12: quota-pacer budget_fast skips local_ollama without GPU & ra
       cwd: ROOT_DIR,
       env: { ...process.env, TUNNEL_CACHE_DIR: tmpDir, TUNNEL_TEST_ISOLATE_INSTALLED: '1' },
       encoding: 'utf8',
+      timeout: 15000,
       windowsHide: true,
     });
   } finally {

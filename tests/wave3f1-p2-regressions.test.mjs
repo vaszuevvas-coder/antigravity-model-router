@@ -145,12 +145,14 @@ test('AUD-506/507/508/509: scaffold-cli-harness validates real tests, prioritize
 });
 
 test('AUD-160/161: run-stress-audit preserves host warning listeners on import and avoids concurrent pool shutdown', async () => {
-  // AUD-161: importing & running run-stress-audit must not strip pre-existing warning listeners
+  // AUD-161 / AUD-128: importing & running run-stress-audit must not strip pre-existing warning listeners
   const markerListener = () => {};
   process.on('warning', markerListener);
+  const beforeCount = process.listeners('warning').length;
   try {
     const freshMod = await import(`../skills/deep-stress-auditor/scripts/run-stress-audit.mjs?aud161=${Date.now()}`);
     assert.ok(process.listeners('warning').includes(markerListener), 'Dynamic import must preserve pre-existing warning listeners');
+    assert.ok(process.listeners('warning').length >= beforeCount, 'Dynamic import must not strip warning listeners');
 
     // AUD-160: concurrent runStressAudit calls with >=20 files do not reject each other's CpuWorkerPool batches
     const d1 = mkTmp('w3f1-sa1-');

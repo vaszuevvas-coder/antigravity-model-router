@@ -52,16 +52,14 @@ test('AUD-235 & AUD-236: maintainCacheDir purges dead meta.workspace stores and 
 
     // AUD-236: strategicNotifiedEpochs preserved and unsafe prototype keys stripped
     const compPath = path.join(cacheDir, 'compaction-state.json');
-    fs.writeFileSync(
-      compPath,
-      '\uFEFF' + JSON.stringify({
-        epochs: { c1: 3, __proto__: 99 },
-        resetTimestamps: { c1: 1700000000000 },
-        strategicNotifiedEpochs: { c1: 3, c2: 1 },
-        totalCompactions: 4,
-      }),
-      'utf8'
-    );
+    const rawCompPayload = '\uFEFF' + JSON.stringify({
+      epochs: { c1: 3, ['__proto__']: 99, constructor: 77, prototype: 88 },
+      resetTimestamps: { c1: 1700000000000 },
+      strategicNotifiedEpochs: { c1: 3, c2: 1 },
+      totalCompactions: 4,
+    });
+    assert.ok(rawCompPayload.includes('"__proto__"'), 'Serialized payload must include literal __proto__ key');
+    fs.writeFileSync(compPath, rawCompPayload, 'utf8');
 
     const stats = maintainCacheDir(cacheDir);
     assert.equal(stats.vectorsPurged, 2);

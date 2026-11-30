@@ -120,8 +120,19 @@ test('3. compileUserIntentToTechSpec supports Windows backslash paths, root file
       forceAlways: true,
       wsPath: ROOT_DIR,
       repoMapper: {
-        searchFiles: () => [{ file: 'core/tool-pruner.mjs' }],
-        getCachedFiles: () => ['core/tool-pruner.mjs', 'tests/tool-pruner-audit-fixes.test.mjs'],
+        rankRepoByPageRank: () => ({
+          rankedFiles: [
+            { file: 'core/tool-pruner.mjs', seedHits: 2, score: 1.0, matchedSymbols: [] },
+            { file: 'tests/tool-pruner-audit-fixes.test.mjs', seedHits: 1, score: 0.7, matchedSymbols: [] },
+          ],
+        }),
+        getCachedRepoMap: () => ({
+          files: {
+            'core/tool-pruner.mjs': { exports: ['compileUserIntentToTechSpec'], imports: [] },
+            'tests/tool-pruner-audit-fixes.test.mjs': { exports: [], imports: ['core/tool-pruner.mjs'] },
+          },
+        }),
+        findReverseImporters: () => ['tests/tool-pruner-audit-fixes.test.mjs'],
       },
     }
   );
@@ -210,8 +221,17 @@ test('6. subscriptionTier consistency in blueprint and fast bounded scanning on 
 
   const adversarial = `${'a.b.'.repeat(1000)} ${'x/y/'.repeat(1000)} ${'напиши '.repeat(3500)} конец`;
   const mockMapper = {
-    searchFiles: () => [{ file: 'core/tool-pruner.mjs' }],
-    getCachedFiles: () => ['core/tool-pruner.mjs'],
+    rankRepoByPageRank: () => ({
+      rankedFiles: [
+        { file: 'core/tool-pruner.mjs', seedHits: 2, score: 1.0, matchedSymbols: [{ name: 'estimateCodebaseScope' }] },
+      ],
+    }),
+    getCachedRepoMap: () => ({
+      files: {
+        'core/tool-pruner.mjs': { exports: ['estimateCodebaseScope', 'compileUserIntentToTechSpec'], imports: [] },
+      },
+    }),
+    findReverseImporters: () => ['tests/tool-pruner-audit-fixes.test.mjs'],
   };
   const t0 = performance.now();
   classifyTaskAndPruneTools(adversarial, {}, {});

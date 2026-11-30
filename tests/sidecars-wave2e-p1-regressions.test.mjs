@@ -331,7 +331,11 @@ test('AUD-030 & AUD-615 (middleware): /api/debug/export normalizes RAM/GPU shape
         method: 'POST',
         headers: { origin: `http://127.0.0.1:${port}`, 'x-router-panel': 'antigravity-v38', 'content-type': 'application/json' },
         body: bigPayload,
-      }).catch(() => ({ status: 413 }));
+      }).catch((err) => {
+        const code = err?.cause?.code || err?.code;
+        if (code === 'ECONNRESET') return { status: 413 };
+        throw err;
+      });
       assert.equal(updateRes.status, 413);
     } finally {
       await new Promise((resolve) => server.close(resolve));

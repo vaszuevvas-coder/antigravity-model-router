@@ -129,7 +129,10 @@ test('23. Subagent Dropdown Hierarchy: >4KB SessionStart header, parent->subagen
     resetTaskProgress,
   } = await import('../core/task-progress.mjs');
 
-  assert.equal(extractProjectName('"c:\\\\Users\\\\dev\\\\scratch\\\\sample-game"'), 'sample-game');
+  assert.equal(extractProjectName('"/Users/dev/scratch/sample-game"'), 'sample-game');
+  if (process.platform === 'win32') {
+    assert.equal(extractProjectName('"c:\\\\Users\\\\dev\\\\scratch\\\\sample-game"'), 'sample-game');
+  }
 
   const tmpBrain = makeTempDir('amr-sub-tree-');
   resetTaskProgress();
@@ -2910,12 +2913,24 @@ test('Wave 2C task-progress regressions: AUD-353, AUD-354, AUD-355, AUD-356, AUD
       estimateBgTaskProgressFromHistory({ commandPreview: '__proto__', startedAt: t0 }, t0 + 2000, { cacheFile: bgCacheFile }),
       null
     );
-    const roBgFile = path.join(tmpBrain, 'ro-default-bg.json');
-    const vis = filterVisibleBackgroundTasks([
-      { id: 'bg-vis-1', status: 'done', label: 'Unit tests', commandPreview: 'npm test', startedAt: t0, updatedAt: t0 + 6000 },
-    ], { now: t0 + 7000 });
-    assert.equal(vis.length, 1);
-    assert.equal(fs.existsSync(roBgFile), false);
+    const roCacheDir = path.join(tmpBrain, 'ro-bg-cache');
+    fs.mkdirSync(roCacheDir, { recursive: true });
+    const suiteBgFile = path.join(SUITE_CACHE_DIR, 'bg-task-durations.json');
+    const suiteBgBefore = fs.existsSync(suiteBgFile) ? fs.readFileSync(suiteBgFile, 'utf8') : null;
+    const prevTunnelCacheDir = process.env.TUNNEL_CACHE_DIR;
+    process.env.TUNNEL_CACHE_DIR = roCacheDir;
+    try {
+      const vis = filterVisibleBackgroundTasks([
+        { id: 'bg-vis-1', status: 'done', label: 'Unit tests', commandPreview: 'npm test', startedAt: t0, updatedAt: t0 + 6000 },
+      ], { now: t0 + 7000 });
+      assert.equal(vis.length, 1);
+      assert.equal(fs.existsSync(path.join(roCacheDir, 'bg-task-durations.json')), false);
+      const suiteBgAfter = fs.existsSync(suiteBgFile) ? fs.readFileSync(suiteBgFile, 'utf8') : null;
+      assert.equal(suiteBgAfter, suiteBgBefore);
+    } finally {
+      if (prevTunnelCacheDir === undefined) delete process.env.TUNNEL_CACHE_DIR;
+      else process.env.TUNNEL_CACHE_DIR = prevTunnelCacheDir;
+    }
 
     // AUD-354: auto-discovery in getTaskProgressSnapshot must not overwrite 'error' chats back to 'running'
     const errCid = 'chat-err-1';

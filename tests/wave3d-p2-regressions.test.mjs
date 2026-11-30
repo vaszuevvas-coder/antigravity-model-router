@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
+import { makeTempDir as _makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import {
   generateBoundaryMutants,
   runSemanticMutationGuard,
@@ -71,7 +71,14 @@ import {
   verifyChatClaimsLocally,
 } from '../core/gpu/gpu-critic-chat.mjs';
 
-registerSuiteLifecycle(test);
+const cleanupFns = [];
+registerSuiteLifecycle(test, { cleanupFns });
+
+function makeTempDir(prefix) {
+  const dir = _makeTempDir(prefix);
+  cleanupFns.push(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }));
+  return dir;
+}
 
 // ---------------------------------------------------------------------------
 // Subgroup 1: AUD-315, AUD-318, AUD-319 (core/cpu-mutation-guard.mjs)
@@ -342,7 +349,12 @@ test('AUD-333: resetReadDedupState uses locked updateJsonAtomicSync without leav
 test('AUD-334: workspace-suffixed conversationId resolves Gemini 4 transcript window via baseConvoKey', () => {
   resetReadDedupState();
   const baseCid = `w3d-334-${Date.now()}`;
-  const brainDir = path.join(os.homedir(), '.gemini', 'antigravity', 'brain', baseCid, '.system_generated', 'logs');
+  const fakeHome = makeTempDir('w3d-334-home-');
+  const prevHome = process.env.HOME;
+  const prevUserProfile = process.env.USERPROFILE;
+  process.env.HOME = fakeHome;
+  process.env.USERPROFILE = fakeHome;
+  const brainDir = path.join(fakeHome, '.gemini', 'antigravity', 'brain', baseCid, '.system_generated', 'logs');
   fs.mkdirSync(brainDir, { recursive: true });
   try {
     fs.writeFileSync(
@@ -363,7 +375,10 @@ test('AUD-334: workspace-suffixed conversationId resolves Gemini 4 transcript wi
     const tenMinLater = checkAndRecordRead({ filePath: f, startLine: 1, endLine: 2, conversationId: isolatedCid, nowMs: t0 + 10 * 60 * 1000 });
     assert.equal(tenMinLater.duplicate, true);
   } finally {
-    fs.rmSync(path.join(os.homedir(), '.gemini', 'antigravity', 'brain', baseCid), { recursive: true, force: true });
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = prevUserProfile;
     resetReadDedupState();
   }
 });
@@ -499,7 +514,7 @@ test('AUD-358 & AUD-359: transcript live signals persist on planStepsApplied and
   initTaskProgressFromPrompt({
     conversationId: cid,
     workspaceRoot: ws,
-    prompt: 'Implement feature X',
+    userPrompt: 'Implement feature X',
     grade: 'M',
     customSteps: ['Step 1', 'Step 2'],
     isOrchestratorMode: true,
@@ -528,10 +543,15 @@ test('AUD-358 & AUD-359: transcript live signals persist on planStepsApplied and
 
   // AUD-359: dismissStaleChats must clear orchestratorSession/pendingPlanHandoff and stale *En labels on re-init
   dismissStaleChats({ conversationId: cid, workspaceRoot: ws });
+  const rawAfterDismiss = JSON.parse(fs.readFileSync(path.join(process.env.TUNNEL_CACHE_DIR || '', 'task-progress.json'), 'utf8'));
+  const dismissedEntry = Object.values(rawAfterDismiss.chats || {}).find((c) => c?.conversationId === cid);
+  assert.ok(dismissedEntry, 'Dismissed chat entry must exist in task-progress.json');
+  assert.equal(dismissedEntry.orchestratorSession, false);
+  assert.equal(dismissedEntry.pendingPlanHandoff, false);
   const reInit = initTaskProgressFromPrompt({
     conversationId: cid,
     workspaceRoot: ws,
-    prompt: 'New independent task',
+    userPrompt: 'New independent task',
     grade: 'M',
     transcriptPath: trPath,
     brainDirs: [],

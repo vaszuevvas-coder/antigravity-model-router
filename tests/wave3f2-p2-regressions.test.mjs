@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
+import { ROOT_DIR, makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import {
   auditGithubPublish,
   checkMarkdownLinks,
@@ -319,12 +320,26 @@ test('AUD-310..313: audit-ui handles JSX => clickable tags, subsequent non-seman
   assert.ok(clickFinding);
   assert.equal(clickFinding.line, 2);
 
-  // AUD-313: CLI --viewports with http(s):// skips path_not_found
-  const auditScript = path.resolve('skills/ui-ux-design-system/scripts/audit-ui.mjs');
-  const { stdout } = await execFileAsync(process.execPath, [auditScript, 'https://example.com', '--viewports', '--json']);
-  const rep = JSON.parse(stdout);
-  assert.equal(rep.error, undefined);
-  assert.ok(rep.viewports);
+  // AUD-313 / AUD-695: CLI --viewports with local ephemeral HTTP fixture avoids live external network dependency
+  const auditScript = path.join(ROOT_DIR, 'skills', 'ui-ux-design-system', 'scripts', 'audit-ui.mjs');
+  const fixtureSrv = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end('<!doctype html><html><head><title>Fixture</title></head><body><main><h1>OK</h1><button type="button">Go</button></main></body></html>');
+  });
+  await new Promise((resolve) => fixtureSrv.listen(0, '127.0.0.1', resolve));
+  try {
+    const fixtureUrl = `http://127.0.0.1:${fixtureSrv.address().port}/`;
+    const { stdout } = await execFileAsync(process.execPath, [auditScript, fixtureUrl, '--viewports', '--json']);
+    const rep = JSON.parse(stdout);
+    assert.equal(rep.error, undefined);
+    assert.ok(rep.viewports);
+    assert.notEqual(rep.viewports.error, 'target_not_found');
+    if (!rep.viewports.skipped && !rep.viewports.error) {
+      assert.ok(Array.isArray(rep.viewports.results) && rep.viewports.results.length > 0);
+    }
+  } finally {
+    await new Promise((resolve) => fixtureSrv.close(resolve));
+  }
 
   // AUD-310 & AUD-311: formatUiAuditReport renders viewport error and sendCdpCommand try/catch present
   const formatted = formatUiAuditReport({

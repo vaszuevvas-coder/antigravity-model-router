@@ -4,6 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const readRepoFile = (relPath) => fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8');
 
 import {
   getLedgerStatus,
@@ -484,7 +488,7 @@ test('Wave 2F Step 5: build-showroom script escaping/null guards/cleanup and aud
     assert.equal(afterProfs.size, beforeProfs.size);
 
     // AUD-193: verify buildSnapshotStandaloneHtml & headless sandbox flags exist in source
-    const showroomSrc = fs.readFileSync('skills/ui-ux-design-system/scripts/build-showroom.mjs', 'utf8');
+    const showroomSrc = readRepoFile('skills/ui-ux-design-system/scripts/build-showroom.mjs', 'utf8');
     assert.match(showroomSrc, /Content-Security-Policy/);
     assert.match(showroomSrc, /--host-resolver-rules=MAP \* ~NOTFOUND/);
 
@@ -505,7 +509,7 @@ test('Wave 2F Step 5: build-showroom script escaping/null guards/cleanup and aud
     assert.match(repText, /emptySections=2/);
 
     // AUD-308 & AUD-309: verify auditUiViewports polls /json/list, waits for document.readyState, and cleans Windows child tree
-    const auditUiSrc = fs.readFileSync('skills/ui-ux-design-system/scripts/audit-ui.mjs', 'utf8');
+    const auditUiSrc = readRepoFile('skills/ui-ux-design-system/scripts/audit-ui.mjs', 'utf8');
     assert.match(auditUiSrc, /document\.readyState === 'complete'/);
     assert.match(auditUiSrc, /Browser\.close/);
     assert.match(auditUiSrc, /taskkill/);
@@ -839,8 +843,8 @@ test('Wave 2F Step 8b: video-studio gsap.timeline/seek-only snapshot and earshot
   assert.equal(res2.findings.some((f) => f.ruleId === 'hyperframes-unpaused-timeline'), true);
 
   // AUD-301: captureHtmlTimelineSnapshots guards typeof tl.pause === 'function'
-  const lintSrc = fs.readFileSync('skills/programmatic-video-studio/scripts/lint-video-composition.mjs', 'utf8');
-  assert.match(lintSrc, /typeof tl\.pause==='function'/);
+  const lintSrc = readRepoFile('skills/programmatic-video-studio/scripts/lint-video-composition.mjs');
+  assert.match(lintSrc, /typeof\s+tl\.pause\s*===\s*['"]function['"]/);
 
   // AUD-400: resolveCueAudioAsset never sets shell:true and sanitizes command metacharacters
   const tmpDir = makeTmpDir('wave2f-s8b-sfx-');
@@ -911,7 +915,7 @@ test('Wave 2F.1: audit-ledger BOM/schema/lock/unclaim & run-file-audit.py unclai
     assert.match(renderMarkdownReport(tmpDir, { ledgerPath }), /Per-File Deep Audit Report/);
 
     // Lock protection on read-only functions
-    const ledgerSrc = fs.readFileSync('skills/deep-stress-auditor/scripts/audit-ledger.mjs', 'utf8');
+    const ledgerSrc = readRepoFile('skills/deep-stress-auditor/scripts/audit-ledger.mjs', 'utf8');
     assert.equal(ledgerSrc.includes('writeFileSync(ledgerPath, payload'), false);
 
     // AUD-519: unclaim returns claimed in_progress file back to pending
@@ -921,7 +925,7 @@ test('Wave 2F.1: audit-ledger BOM/schema/lock/unclaim & run-file-audit.py unclai
     assert.equal(uncl.unclaimedCount, 1);
     assert.equal(getLedgerStatus(tmpDir, { ledgerPath }).files.pending, 1);
 
-    const pySrc = fs.readFileSync('skills/deep-stress-auditor/scripts/run-file-audit.py', 'utf8');
+    const pySrc = readRepoFile('skills/deep-stress-auditor/scripts/run-file-audit.py', 'utf8');
     assert.match(pySrc, /run_ledger_with_retry\s*\(\s*"unclaim"/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -983,7 +987,7 @@ test('Wave 2F.1: fuzz-worker mkdtempDisposable + heap loop, native-runners, run-
     );
     const fuzzFindings = await runSandboxedPropertyFuzz([{ file: fuzzedFile, relPath: 'mkdtemp-disposable.mjs', language: 'javascript', exports: { namedExports: ['tryDisposable'] } }]);
     assert.equal(fuzzFindings.some((f) => f.ruleId === 'FUZZ_SANDBOX_ESCAPE'), false);
-    const fwSrc = fs.readFileSync('skills/deep-stress-auditor/scripts/lib/fuzz-worker.mjs', 'utf8');
+    const fwSrc = readRepoFile('skills/deep-stress-auditor/scripts/lib/fuzz-worker.mjs', 'utf8');
     assert.match(fwSrc, /'mkdtempDisposable'/);
     assert.match(fwSrc, /performance\.now\(\)\s*-\s*modStart\s*>\s*1600/);
 
@@ -1011,7 +1015,7 @@ test('Wave 2F.1: fuzz-worker mkdtempDisposable + heap loop, native-runners, run-
     assert.throws(() => parseAuditCliArgs(['.', '--max-files=0']), /Invalid --max-files/);
 
     // AUD-122: library runStressAudit leaves CpuWorkerPool alive unless shutdownPool: true
-    const runAuditSrc = fs.readFileSync('skills/deep-stress-auditor/scripts/run-stress-audit.mjs', 'utf8');
+    const runAuditSrc = readRepoFile('skills/deep-stress-auditor/scripts/run-stress-audit.mjs', 'utf8');
     assert.match(runAuditSrc, /const shouldShutdownPool = options\.shutdownPool === true/);
 
     // AUD-281: isAllowedDogfoodUrl blocks ::ffff:0:0/96 and RFC 8215 64:ff9b:1::/48 metadata SSRF while allowing [::1]
@@ -1075,7 +1079,7 @@ test('Wave 2F.2: codemod Pass 2 rollback, ddmin process tree/signal, publish-gua
     }
 
     // AUD-377 & AUD-378: ddmin-runner spawns with tree-kill and handles signal/error cleanly
-    const ddminSrc = fs.readFileSync('skills/delta-bug-minimizer/scripts/ddmin-runner.mjs', 'utf8');
+    const ddminSrc = readRepoFile('skills/delta-bug-minimizer/scripts/ddmin-runner.mjs', 'utf8');
     assert.match(ddminSrc, /taskkill/);
     assert.match(ddminSrc, /if \(res\.exitSignal\) return true/);
     assert.match(ddminSrc, /emitOutput\(\{ ok: false, error: String\(err\?\.message \|\| err\) \}\)/);
@@ -1131,7 +1135,7 @@ test('Wave 2F.2: codemod Pass 2 rollback, ddmin process tree/signal, publish-gua
     assert.equal(sl.sliceLines.some((x) => x.line === 7), true);
 
     // AUD-663, 664, 760, 761: rd-harvester atomic_write_text, parse_agent_dict, flash retry, fallback_accepted
-    const rdSrc = fs.readFileSync('skills/rd-innovation-harvester/scripts/run-rd-harvester.py', 'utf8');
+    const rdSrc = readRepoFile('skills/rd-innovation-harvester/scripts/run-rd-harvester.py', 'utf8');
     assert.match(rdSrc, /attempt_model = "flash" if \(attempt == 1 and model == "inherit"\)/);
     assert.match(rdSrc, /fallback=\{"accepted": fallback_accepted/);
     assert.match(rdSrc, /def parse_agent_dict\(/);
@@ -1181,7 +1185,7 @@ test('Wave 2F.3: audit-ui, build-showroom, fetch-open-media, fetch-web-refs DNS 
     assert.equal(badW.ok, false);
     assert.equal(badW.skipped, false);
     assert.equal(badW.error, 'invalid_widths');
-    const auditUiSrc = fs.readFileSync('skills/ui-ux-design-system/scripts/audit-ui.mjs', 'utf8');
+    const auditUiSrc = readRepoFile('skills/ui-ux-design-system/scripts/audit-ui.mjs', 'utf8');
     assert.match(auditUiSrc, /proc\.stderr\?\.resume\(\)/);
     assert.match(auditUiSrc, /if \(connected\)/);
 
@@ -1193,11 +1197,11 @@ test('Wave 2F.3: audit-ui, build-showroom, fetch-open-media, fetch-web-refs DNS 
     assert.equal(showroomRes.ok, true);
     assert.match(showroomRes.html, /style="background-color:/);
     assert.equal(/style="background:\s/.test(showroomRes.html), false);
-    const showroomSrc = fs.readFileSync('skills/ui-ux-design-system/scripts/build-showroom.mjs', 'utf8');
+    const showroomSrc = readRepoFile('skills/ui-ux-design-system/scripts/build-showroom.mjs', 'utf8');
     assert.match(showroomSrc, /export function runHeadlessBrowserSync/);
 
     // AUD-349: fetch-open-media exits 1 on non-ok failures even when query is non-empty
-    const fomSrc = fs.readFileSync('skills/ui-ux-design-system/scripts/fetch-open-media.mjs', 'utf8');
+    const fomSrc = readRepoFile('skills/ui-ux-design-system/scripts/fetch-open-media.mjs', 'utf8');
     assert.match(fomSrc, /if \(!res\.ok\) process\.exit\(1\)/);
 
     // AUD-299: safeFetchWithRedirectGuard blocks DNS resolving to private/loopback IP
@@ -1229,7 +1233,7 @@ test('Wave 2F.3: audit-ui, build-showroom, fetch-open-media, fetch-web-refs DNS 
     assert.equal(savedHistory.palettes.includes('Old'), true);
 
     // AUD-291: compose-video-sfx checks ENOENT on Windows PATH .cmd/.bat earshot shim discovery
-    const sfxSrc = fs.readFileSync('skills/programmatic-video-studio/scripts/compose-video-sfx.mjs', 'utf8');
+    const sfxSrc = readRepoFile('skills/programmatic-video-studio/scripts/compose-video-sfx.mjs', 'utf8');
     assert.match(sfxSrc, /probe\?\.error\?\.code === 'EINVAL' \|\| probe\?\.error\?\.code === 'ENOENT'/);
 
     // AUD-223 & AUD-224: lintVideoCompositionPath finds video compositions even when 70+ ordinary .mjs files exist
@@ -1245,7 +1249,7 @@ test('Wave 2F.3: audit-ui, build-showroom, fetch-open-media, fetch-web-refs DNS 
     );
     const vidLint = lintVideoCompositionPath(vidWs);
     assert.equal(vidLint.filesScanned, 1);
-    const lintVideoSrc = fs.readFileSync('skills/programmatic-video-studio/scripts/lint-video-composition.mjs', 'utf8');
+    const lintVideoSrc = readRepoFile('skills/programmatic-video-studio/scripts/lint-video-composition.mjs', 'utf8');
     assert.match(lintVideoSrc, /runHeadlessBrowserSync\(/);
     assert.match(lintVideoSrc, /maxRetries:\s*5/);
   } finally {

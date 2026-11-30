@@ -197,10 +197,12 @@ test('3. [P1] /api/project-graph/open-window uses one-time authCode instead of U
   const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
   const prevCacheDir = process.env.TUNNEL_CACHE_DIR;
   const prevSidecarToken = process.env.SIDECAR_TOKEN;
+  const prevAgUiToken = process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN;
   process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
   process.env.TUNNEL_TEST_STATE_PATH = path.join(tmpPanel, 'router-state.json');
   process.env.TUNNEL_CACHE_DIR = path.join(tmpPanel, '.cache');
   delete process.env.SIDECAR_TOKEN;
+  delete process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN;
 
   let app = null;
   try {
@@ -248,6 +250,10 @@ test('3. [P1] /api/project-graph/open-window uses one-time authCode instead of U
     else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
     if (prevCacheDir === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
+    if (prevSidecarToken === undefined) delete process.env.SIDECAR_TOKEN;
+    else process.env.SIDECAR_TOKEN = prevSidecarToken;
+    if (prevAgUiToken === undefined) delete process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN;
+    else process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN = prevAgUiToken;
     fs.rmSync(tmpParent, { recursive: true, force: true });
   }
 });
@@ -258,10 +264,12 @@ test('4. [P2] UNC/traversal path rejection in creatable folders & state patch + 
   const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
   const prevCacheDir = process.env.TUNNEL_CACHE_DIR;
   const prevSidecarToken = process.env.SIDECAR_TOKEN;
+  const prevAgUiToken = process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN;
   process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
   process.env.TUNNEL_TEST_STATE_PATH = path.join(tmpPanel, 'router-state.json');
   process.env.TUNNEL_CACHE_DIR = path.join(tmpPanel, '.cache');
   delete process.env.SIDECAR_TOKEN;
+  delete process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN;
 
   let app = null;
   try {
@@ -308,6 +316,8 @@ test('4. [P2] UNC/traversal path rejection in creatable folders & state patch + 
     else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
     if (prevSidecarToken === undefined) delete process.env.SIDECAR_TOKEN;
     else process.env.SIDECAR_TOKEN = prevSidecarToken;
+    if (prevAgUiToken === undefined) delete process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN;
+    else process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN = prevAgUiToken;
     fs.rmSync(tmpPanel, { recursive: true, force: true });
   }
 });
@@ -394,10 +404,12 @@ test('5. AsyncLocalStorage forwards req under 1-arg sidecar_sdk for headers and 
   const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
   const prevCacheDir = process.env.TUNNEL_CACHE_DIR;
   const prevSidecarToken = process.env.SIDECAR_TOKEN;
+  const prevAgUiToken = process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN;
   process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
   process.env.TUNNEL_TEST_STATE_PATH = path.join(tmpPanel, 'router-state.json');
   process.env.TUNNEL_CACHE_DIR = path.join(tmpPanel, '.cache');
   delete process.env.SIDECAR_TOKEN;
+  delete process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN;
 
   let app = null;
   try {
@@ -461,6 +473,8 @@ test('5. AsyncLocalStorage forwards req under 1-arg sidecar_sdk for headers and 
     else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
     if (prevSidecarToken === undefined) delete process.env.SIDECAR_TOKEN;
     else process.env.SIDECAR_TOKEN = prevSidecarToken;
+    if (prevAgUiToken === undefined) delete process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN;
+    else process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN = prevAgUiToken;
     try { fs.rmSync(tmpParent, { recursive: true, force: true, maxRetries: 4, retryDelay: 60 }); } catch {}
   }
 });
@@ -480,10 +494,12 @@ test('6. /api/debug/mode avoids RMW overwrite, .agentignore reports alreadyExist
   const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
   const prevCacheDir = process.env.TUNNEL_CACHE_DIR;
   const prevSidecarToken = process.env.SIDECAR_TOKEN;
+  const prevAgUiToken = process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN;
   process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
   process.env.TUNNEL_TEST_STATE_PATH = path.join(tmpPanel, 'router-state.json');
   process.env.TUNNEL_CACHE_DIR = path.join(tmpPanel, '.cache');
   delete process.env.SIDECAR_TOKEN;
+  delete process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN;
   fs.writeFileSync(process.env.TUNNEL_TEST_STATE_PATH, JSON.stringify({ showBadge: false, debugLogMode: 'errors' }, null, 2), 'utf8');
 
   let app = null;
@@ -548,6 +564,8 @@ test('6. /api/debug/mode avoids RMW overwrite, .agentignore reports alreadyExist
     else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
     if (prevSidecarToken === undefined) delete process.env.SIDECAR_TOKEN;
     else process.env.SIDECAR_TOKEN = prevSidecarToken;
+    if (prevAgUiToken === undefined) delete process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN;
+    else process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN = prevAgUiToken;
     try { fs.rmSync(tmpParent, { recursive: true, force: true, maxRetries: 4, retryDelay: 60 }); } catch {}
   }
 });
@@ -664,10 +682,12 @@ test('8. Hardening wave: router-cli decoupling, 1-arg ALS origin enforcement, he
   const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
   const prevCacheDir = process.env.TUNNEL_CACHE_DIR;
   const prevSidecarToken = process.env.SIDECAR_TOKEN;
+  const prevAgUiToken = process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN;
   process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
   process.env.TUNNEL_TEST_STATE_PATH = path.join(tmpPanel, 'router-state.json');
   process.env.TUNNEL_CACHE_DIR = path.join(tmpPanel, '.cache');
   delete process.env.SIDECAR_TOKEN;
+  delete process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN;
 
   let oneArgApp = null;
   let routeAlsApp = null;
@@ -738,7 +758,7 @@ test('8. Hardening wave: router-cli decoupling, 1-arg ALS origin enforcement, he
       }
     }
 
-    headlessApp = await startSidecarPanel({ SidecarAppClass: HeadlessSidecarApp, pluginRoot: tmpPanel });
+    headlessApp = await startSidecarPanel({ SidecarAppClass: HeadlessSidecarApp, pluginRoot: tmpPanel, expectedToken: '' });
     const acHandler = headlessApp._routes.get('/api/autocomplete')?.get('POST');
     const queueHandler = headlessApp._routes.get('/api/chat-queue')?.get('GET');
     const repomapHandler = headlessApp._routes.get('/api/repomap')?.get('POST');
@@ -789,6 +809,8 @@ test('8. Hardening wave: router-cli decoupling, 1-arg ALS origin enforcement, he
     else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
     if (prevSidecarToken === undefined) delete process.env.SIDECAR_TOKEN;
     else process.env.SIDECAR_TOKEN = prevSidecarToken;
+    if (prevAgUiToken === undefined) delete process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN;
+    else process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN = prevAgUiToken;
     try { fs.rmSync(tmpParent, { recursive: true, force: true, maxRetries: 4, retryDelay: 60 }); } catch {}
   }
 });
@@ -891,10 +913,12 @@ test('9. Security audit hardening: SIDECAR_TOKEN non-bypass, same-port loopback,
   const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
   const prevCacheDir = process.env.TUNNEL_CACHE_DIR;
   const prevSidecarToken = process.env.SIDECAR_TOKEN;
+  const prevAgUiToken = process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN;
   process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
   process.env.TUNNEL_TEST_STATE_PATH = path.join(tmpPanel, 'router-state.json');
   process.env.TUNNEL_CACHE_DIR = path.join(tmpPanel, '.cache');
   delete process.env.SIDECAR_TOKEN;
+  delete process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN;
   let app = null;
   try {
     app = await startSidecarPanel({ SidecarAppClass: createMiniSidecarAppClass(), pluginRoot: ROOT_DIR, expectedToken: '' });
@@ -924,6 +948,8 @@ test('9. Security audit hardening: SIDECAR_TOKEN non-bypass, same-port loopback,
     else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
     if (prevSidecarToken === undefined) delete process.env.SIDECAR_TOKEN;
     else process.env.SIDECAR_TOKEN = prevSidecarToken;
+    if (prevAgUiToken === undefined) delete process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN;
+    else process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN = prevAgUiToken;
     fs.rmSync(tmpPanel, { recursive: true, force: true });
   }
 

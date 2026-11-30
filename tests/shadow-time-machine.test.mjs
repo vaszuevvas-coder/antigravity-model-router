@@ -206,6 +206,9 @@ test('2. Shadow Git Worktree creates isolated sandbox, runs tests, promotes veri
 test('3. Shadow Guard AUD-180/181/182: in-lock stat guard, lock-timeout contract, and no re-rollback on latest', () => {
   const tmpDirWs = makeTempDir('amr-sg-dir-');
   const tmpWs = makeTempDir('amr-sg-p1-');
+  const tmpCache = makeTempDir('amr-sg-cache-');
+  const prevCacheDir = process.env.TUNNEL_CACHE_DIR;
+  process.env.TUNNEL_CACHE_DIR = tmpCache;
   const filePath = path.join(tmpWs, 'sample.mjs');
   const dirPath = path.join(tmpDirWs, 'sub-dir');
   const cacheDir = resolveTunnelCacheDir(process.cwd());
@@ -246,25 +249,27 @@ test('3. Shadow Guard AUD-180/181/182: in-lock stat guard, lock-timeout contract
     assert.equal(fs.readFileSync(filePath, 'utf8'), 'v3-manual\n');
 
     // AUD-181: active lock timeout returns { ok: false, error } without throwing
-    if (!fs.existsSync(indexLockDir)) {
-      fs.mkdirSync(indexLockDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(indexLockDir, 'owner'),
-        JSON.stringify({ pid: process.pid, ts: Date.now(), token: 'test-lock' }),
-        'utf8'
-      );
-      createdLock = true;
-      const lockedCpRes = rollbackCheckpoint('latest', tmpWs, { lang: 'en', maxWaitMs: 80 });
-      assert.equal(lockedCpRes.ok, false);
-      assert.ok(String(lockedCpRes.error || '').length > 0);
-      const lockedTurnRes = rollbackTurn('latest', tmpWs, { lang: 'en', maxWaitMs: 80 });
-      assert.equal(lockedTurnRes.ok, false);
-      assert.ok(String(lockedTurnRes.error || '').length > 0);
-    }
+    assert.equal(fs.existsSync(indexLockDir), false, 'Isolated cache dir must not have a pre-existing index.json.lock');
+    fs.mkdirSync(indexLockDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(indexLockDir, 'owner'),
+      JSON.stringify({ pid: process.pid, ts: Date.now(), token: 'test-lock' }),
+      'utf8'
+    );
+    createdLock = true;
+    const lockedCpRes = rollbackCheckpoint('latest', tmpWs, { lang: 'en', maxWaitMs: 80 });
+    assert.equal(lockedCpRes.ok, false);
+    assert.ok(String(lockedCpRes.error || '').length > 0);
+    const lockedTurnRes = rollbackTurn('latest', tmpWs, { lang: 'en', maxWaitMs: 80 });
+    assert.equal(lockedTurnRes.ok, false);
+    assert.ok(String(lockedTurnRes.error || '').length > 0);
   } finally {
     if (createdLock) {
       try { fs.rmSync(indexLockDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 }); } catch {}
     }
+    if (prevCacheDir === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
+    try { fs.rmSync(tmpCache, { recursive: true, force: true, maxRetries: 10, retryDelay: 60 }); } catch {}
     try { fs.rmSync(tmpDirWs, { recursive: true, force: true, maxRetries: 10, retryDelay: 60 }); } catch {}
     try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 10, retryDelay: 60 }); } catch {}
   }

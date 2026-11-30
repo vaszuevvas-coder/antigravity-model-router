@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
+import { ROOT_DIR, makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import {
   buildAiHardwareTuningPrompt,
   buildAiModelSearchPrompt,
@@ -79,7 +79,7 @@ test('AUD-098: isActivePluginInstallDir resolves "." and getHardwareProfile matc
   const prevEnv = process.env.TUNNEL_CACHE_DIR;
   process.env.TUNNEL_CACHE_DIR = customCache;
   try {
-    const repoRoot = path.resolve('.');
+    const repoRoot = ROOT_DIR;
     const altCaseRoot = process.platform === 'win32'
       ? repoRoot[0].toLowerCase() + repoRoot.slice(1)
       : repoRoot;
@@ -163,7 +163,7 @@ test('AUD-101 & AUD-102: consistent 3500MB VRAM threshold, nullish guards, and u
   assert.ok(prompt2.includes('Unknown'));
 
   // Verify AUD-102 PowerShell REG_DWORD unsigned conversion exists in hardware-profiler.mjs
-  const src = fs.readFileSync(path.resolve('core/hardware-profiler.mjs'), 'utf8');
+  const src = fs.readFileSync(path.join(ROOT_DIR, 'core/hardware-profiler.mjs'), 'utf8');
   assert.match(src, /\$q -is \[int32\]/);
   assert.match(src, /ToUInt32\(\[BitConverter\]::GetBytes\(\$q\),0\)/);
   assert.match(src, /\$_\.AdapterRAM -is \[int32\]/);
@@ -243,7 +243,7 @@ test('AUD-110, AUD-111, AUD-112: gpu-shared-state afterglowMs=0, dynamic TUNNEL_
     assert.equal(getGpuTelemetry().distillCalls, 0);
 
     // AUD-110: probeNvidiaGpu(force=true) propagates force to probeAnyGpu
-    const sharedSrc = fs.readFileSync(path.resolve('core/gpu/gpu-shared-state.mjs'), 'utf8');
+    const sharedSrc = fs.readFileSync(path.join(ROOT_DIR, 'core/gpu/gpu-shared-state.mjs'), 'utf8');
     assert.match(sharedSrc, /probeAnyGpu\(\{\s*force:\s*Boolean\(force\)\s*\}\)/);
     const nv = probeNvidiaGpu(false);
     assert.equal(typeof nv.vendor, 'string');
@@ -267,22 +267,41 @@ test('AUD-115, AUD-116, AUD-117: auto-verifier strict ESM checking, abort check 
   const goodMjs = verifyContentSyntax('export const ok = 42;', 'good.mjs');
   assert.equal(goodMjs.valid, true);
 
-  // AUD-116: pre-aborted signal should not mask missing/non-abort error handling or real failures
+  // AUD-116 & AUD-117: exercise actual AbortController abort & subprocess timeout catch paths via mock linterSpec
   const tmpDir = makeTempDir('amr-w3b-av-');
   try {
     const file = path.join(tmpDir, 'sample.mjs');
     fs.writeFileSync(file, 'export const a = 1;\n', 'utf8');
     const ac = new AbortController();
     ac.abort();
-    // When no linter exists, returns ran: false cleanly; source check verifies exact AbortError check
-    const lr = await runFastLinterPrecheck({ rootDir: tmpDir, filePath: file, signal: ac.signal });
-    assert.equal(lr.valid, true);
-    const avSrc = fs.readFileSync(path.resolve('core/auto-verifier.mjs'), 'utf8');
-    assert.equal(avSrc.includes('err?.name === \'AbortError\' || signal?.aborted'), false);
-    assert.equal(avSrc.includes('err?.name === \'AbortError\' || ac.signal.aborted'), false);
-    assert.match(avSrc, /isSubprocessTimeoutError/);
+    const abortedRes = await runFastLinterPrecheck({
+      rootDir: tmpDir,
+      filePath: file,
+      linterSpec: { tool: 'oxlint', bin: process.execPath },
+      signal: ac.signal,
+    });
+    assert.equal(abortedRes.ran, false);
+    assert.equal(abortedRes.valid, true);
+    assert.equal(abortedRes.aborted, true);
+
+    const slowBin = path.join(tmpDir, process.platform === 'win32' ? 'slow-linter.cmd' : 'slow-linter.sh');
+    if (process.platform === 'win32') {
+      fs.writeFileSync(slowBin, `@echo off\r\n"${process.execPath}" -e "setTimeout(() => {}, 500)"\r\n`, 'utf8');
+    } else {
+      fs.writeFileSync(slowBin, `#!/bin/sh\n"${process.execPath}" -e "setTimeout(() => {}, 500)"\n`, 'utf8');
+      fs.chmodSync(slowBin, 0o755);
+    }
+    const timedOutRes = await runFastLinterPrecheck({
+      rootDir: tmpDir,
+      filePath: file,
+      timeoutMs: 150,
+      linterSpec: { tool: 'oxlint', bin: slowBin },
+    });
+    assert.equal(timedOutRes.ran, false);
+    assert.equal(timedOutRes.valid, true);
+    assert.equal(timedOutRes.timedOut, true);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 80 }); } catch {}
   }
 });
 
@@ -317,6 +336,9 @@ test('AUD-120 & AUD-121: cpu-sbfl-healer multi-function brace skimming & relativ
   assert.equal(skimmed.skimmed, true, 'Expanded >20L file must be skimmed under { maxLines: 16 }');
   assert.equal(skimmed.braceBalanced, true, 'Multi-function brace skimming must preserve brace balance');
   assert.ok(skimmed.formatted.includes('targetNeedle'));
+  const openBraces = (skimmed.formatted.match(/\{/g) || []).length;
+  const closeBraces = (skimmed.formatted.match(/\}/g) || []).length;
+  assert.equal(openBraces, closeBraces, 'Skimmed multi-function output must have exact curly-brace balance');
 
   // AUD-121: relative failingTestPath / passingTestPaths resolved against rootDir even when cwd differs
   const tmpDir = makeTempDir('amr-w3b-sbfl-');
@@ -476,12 +498,19 @@ test('AUD-139, AUD-140, AUD-141: circuit-breaker guards null filePath, clears WA
     const doc = JSON.parse(fs.readFileSync(cbFile, 'utf8'));
     const firstKey = Object.keys(doc.buckets)[0];
     doc.buckets[firstKey].editHashes.unshift({ hash: 'deadbeef', ts: new Date().toISOString() });
-    doc.buckets['__proto__'] = { status: 'TRIPPED', updatedAt: new Date().toISOString() };
+    Object.defineProperty(doc.buckets, '__proto__', {
+      value: { status: 'TRIPPED', updatedAt: new Date().toISOString() },
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
     // AUD-141: fill 64 TRIPPED buckets so active CLOSED bucket would be evicted without protection
     for (let i = 0; i < 65; i++) {
       doc.buckets[`pinned-${i}`] = { status: 'TRIPPED', updatedAt: new Date(Date.now() - 10000).toISOString(), editHashes: [], errorFingerprints: [] };
     }
-    fs.writeFileSync(cbFile, JSON.stringify(doc), 'utf8');
+    const serializedCb = JSON.stringify(doc);
+    assert.ok(serializedCb.includes('"__proto__"'), 'Serialized circuit-breaker.json must contain literal __proto__ key');
+    fs.writeFileSync(cbFile, serializedCb, 'utf8');
 
     const r3 = recordEditStateHash({ filePath: targetFile, content: 'const a = 2;', workspaceRoot: tmpDir, conversationId: 'c1' });
     assert.equal(r3.status, 'CLOSED');
@@ -832,7 +861,7 @@ test('AUD-177, AUD-178, AUD-179: history-compactor resets strategicNotifiedEpoch
     // AUD-177: strategic compaction must NOT be suppressed on the reset turn
     assert.equal(res.strategicCompactionSuggested, true);
 
-    const hcSrc = fs.readFileSync(path.resolve('core/history-compactor.mjs'), 'utf8');
+    const hcSrc = fs.readFileSync(path.join(ROOT_DIR, 'core/history-compactor.mjs'), 'utf8');
     assert.match(hcSrc, /atomicWriteTextSync/);
     assert.match(hcSrc, /epochHandledByConcurrentRacer/);
   } finally {
@@ -862,7 +891,7 @@ test('AUD-183 & AUD-184: shadow-guard reports diffUnavailable for >2MB/missing b
     assert.equal(diff.files[0].diffUnavailable, true);
     assert.equal(diff.files[0].addedLines, 0);
 
-    const sgSrc = fs.readFileSync(path.resolve('core/shadow-guard.mjs'), 'utf8');
+    const sgSrc = fs.readFileSync(path.join(ROOT_DIR, 'core/shadow-guard.mjs'), 'utf8');
     assert.match(sgSrc, /copyFileWithRetrySync/);
     assert.match(sgSrc, /unlinkWithRetrySync/);
   } finally {
@@ -1028,7 +1057,7 @@ test('AUD-209, AUD-210, AUD-211: session-handoff non-manifest mirror fallback, b
 
     // AUD-211: clearSessionHandoff uses updateJsonAtomicSync
     clearSessionHandoff(plainWs);
-    const shSrc = fs.readFileSync(path.resolve('core/session-handoff.mjs'), 'utf8');
+    const shSrc = fs.readFileSync(path.join(ROOT_DIR, 'core/session-handoff.mjs'), 'utf8');
     assert.match(shSrc, /updateJsonAtomicSync\(primaryPath,\s*createInitialState/);
   } finally {
     if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
@@ -1041,7 +1070,7 @@ test('AUD-199 & AUD-200: background-sentinel checks ESM syntax in >36-file repos
   const tmpDir = makeTempDir('amr-w3b-bs-');
   const prevCache = process.env.TUNNEL_CACHE_DIR;
   process.env.TUNNEL_CACHE_DIR = tmpDir;
-  const sentinel = new BackgroundSentinel({ pluginRoot: path.resolve('.') });
+  const sentinel = new BackgroundSentinel({ cacheDir: tmpDir });
   try {
     const ws = path.join(tmpDir, 'repo');
     fs.mkdirSync(ws, { recursive: true });

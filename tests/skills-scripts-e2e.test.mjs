@@ -176,7 +176,7 @@ test('2. delta-bug-minimizer: minimizeChunks shrinks 40-element array + CLI agai
       '--input',
       inputPath,
       '--cmd',
-      `node "${oraclePath}" {FILE}`,
+      `"${process.execPath}" "${oraclePath}" {FILE}`,
       '--output',
       outPath,
     ]);

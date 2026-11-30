@@ -1362,44 +1362,50 @@ test('Batch 3 audit regressions: SSRF guard on ollamaHttpJson, JS import regex a
 
 test('AUD-109: ollamaHttpJson resolves { ok: false, error } without leaking live tickets/controllers on invalid timeoutMs or unserializable bodyObj', async () => {
   const {
+    gpuRuntime,
     ollamaHttpJson,
     getGpuLiveActivity,
     preemptBackgroundGpuWork,
   } = await import('../core/gpu/gpu-shared-state.mjs');
 
-  const circular = {};
-  circular.self = circular;
-  const resCirc = await ollamaHttpJson('POST', '/api/generate', circular, 500, 'http://127.0.0.1:11434', {
-    priority: 'background',
-    workInfoOverride: { op: 'distill', model: 'gemma4:12b', detail: 'test-circ' },
-  });
-  assert.equal(resCirc.ok, false);
-  assert.match(String(resCirc.error || ''), /Invalid Ollama request body/i);
-
-  const resBigInt = await ollamaHttpJson('POST', '/api/generate', { v: 1n }, 500, 'http://127.0.0.1:11434', {
-    priority: 'background',
-    workInfoOverride: { op: 'distill', model: 'gemma4:12b', detail: 'test-bigint' },
-  });
-  assert.equal(resBigInt.ok, false);
-
-  const resFn = await ollamaHttpJson('POST', '/api/generate', () => {}, 500, 'http://127.0.0.1:11434', {
-    priority: 'background',
-    workInfoOverride: { op: 'distill', model: 'gemma4:12b', detail: 'test-fn' },
-  });
-  assert.equal(resFn.ok, false);
-
-  // Invalid timeoutMs (-5, NaN, Infinity) must clamp/sanitize safely instead of throwing synchronously
-  for (const badTimeout of [-5, NaN, Infinity]) {
-    const resT = await ollamaHttpJson('GET', '/api/tags', null, badTimeout, 'http://127.0.0.1:1', {
+  try {
+    const circular = {};
+    circular.self = circular;
+    const resCirc = await ollamaHttpJson('POST', '/api/generate', circular, 500, 'http://127.0.0.1:11434', {
       priority: 'background',
-      workInfoOverride: { op: 'probe', model: 'none', detail: 'test-timeout' },
+      workInfoOverride: { op: 'distill', model: 'gemma4:12b', detail: 'test-circ' },
     });
-    assert.equal(resT.ok, false);
-  }
+    assert.equal(resCirc.ok, false);
+    assert.match(String(resCirc.error || ''), /Invalid Ollama request body/i);
 
-  const preempted = preemptBackgroundGpuWork('test-check');
-  assert.equal(preempted.preemptedCount, 0);
-  const snap = getGpuLiveActivity();
-  assert.equal(Array.isArray(snap.activeJobs) ? snap.activeJobs.filter((j) => String(j.detail || '').startsWith('test-')).length : 0, 0);
+    const resBigInt = await ollamaHttpJson('POST', '/api/generate', { v: 1n }, 500, 'http://127.0.0.1:11434', {
+      priority: 'background',
+      workInfoOverride: { op: 'distill', model: 'gemma4:12b', detail: 'test-bigint' },
+    });
+    assert.equal(resBigInt.ok, false);
+
+    const resFn = await ollamaHttpJson('POST', '/api/generate', () => {}, 500, 'http://127.0.0.1:11434', {
+      priority: 'background',
+      workInfoOverride: { op: 'distill', model: 'gemma4:12b', detail: 'test-fn' },
+    });
+    assert.equal(resFn.ok, false);
+
+    // Invalid timeoutMs (-5, NaN, Infinity) must clamp/sanitize safely instead of throwing synchronously
+    for (const badTimeout of [-5, NaN, Infinity]) {
+      const resT = await ollamaHttpJson('GET', '/api/tags', null, badTimeout, 'http://127.0.0.1:1', {
+        priority: 'background',
+        workInfoOverride: { op: 'probe', model: 'none', detail: 'test-timeout' },
+      });
+      assert.equal(resT.ok, false);
+    }
+
+    const preempted = preemptBackgroundGpuWork('test-check');
+    assert.equal(preempted.preemptedCount, 0);
+    const snap = getGpuLiveActivity();
+    assert.equal(Array.isArray(snap.activeJobs) ? snap.activeJobs.filter((j) => String(j.detail || '').startsWith('test-')).length : 0, 0);
+  } finally {
+    gpuRuntime.ollamaOfflineUntilTs = 0;
+    gpuRuntime.ollamaOfflineEndpoint = '';
+  }
 });
 

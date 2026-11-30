@@ -1,4 +1,4 @@
-import { ROOT_DIR, SUITE_CACHE_DIR, makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
+import { ROOT_DIR, SUITE_CACHE_DIR, makeTempDir as _makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -39,6 +39,12 @@ import { runDeslopLint } from '../skills/deep-stress-auditor/scripts/lib/deslop-
 
 const cleanupFns = [];
 registerSuiteLifecycle(test, { cleanupFns });
+
+function makeTempDir(prefix) {
+  const dir = _makeTempDir(prefix);
+  cleanupFns.push(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }));
+  return dir;
+}
 
 function buildTestZipBuffer(entries = []) {
   const localParts = [];
@@ -790,9 +796,10 @@ test('P1-5: SHA-256 CSP, HTTP/IPC origin & 32MB bounds, URL token cleanup, and e
   const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
   const tmpStatePath = path.join(tmp, 'panel-state.json');
   fs.writeFileSync(tmpStatePath, JSON.stringify({ securityMode: 'balanced' }), 'utf8');
-  process.env.TUNNEL_TEST_STATE_PATH = tmpStatePath;
-  const appInst = await startSidecarPanel({ SidecarAppClass: MiniApp, port: 0, expectedToken: 'tok-test-123' });
+  let appInst = null;
   try {
+    process.env.TUNNEL_TEST_STATE_PATH = tmpStatePath;
+    appInst = await startSidecarPanel({ SidecarAppClass: MiniApp, port: 0, expectedToken: 'tok-test-123' });
     assert.ok(appInst?._pages?.has('/'));
     const resp = appInst._pages.get('/')();
     const rawHdrs = resp.headers && typeof resp.headers.entries === 'function'

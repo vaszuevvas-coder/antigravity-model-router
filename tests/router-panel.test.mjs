@@ -1046,6 +1046,7 @@ test('21. Migrated Stress Contracts: v3.7 P0/P1 Sidecar/GPU/Security & v3.8 CPU 
       ext: '.mjs',
       text: `export function calc${i}(v) {\n  return v + ${i};\n}\n`.repeat(4),
     }));
+    const beforeStats = getCpuPoolStats();
     const [parsedOut, chunkOut] = await Promise.all([
       runCpuBatch('parseMetadataBatch', sampleBatch, { minItemsForWorkers: 25, skipTelemetry: true }),
       runCpuBatch('chunkVectorsBatch', sampleBatch, { minItemsForWorkers: 25, skipTelemetry: true }),
@@ -1053,9 +1054,9 @@ test('21. Migrated Stress Contracts: v3.7 P0/P1 Sidecar/GPU/Security & v3.8 CPU 
     assert.equal(parsedOut.length, 26);
     assert.equal(chunkOut.length, 26);
     const poolStats = getCpuPoolStats();
-    assert.ok(poolStats.batchesRun >= 2, `Expected >=2 worker batchesRun, got ${JSON.stringify(poolStats)}`);
+    assert.ok(poolStats.batchesRun >= beforeStats.batchesRun + 2, `Expected >=2 new worker batchesRun, got ${JSON.stringify(poolStats)}`);
     assert.ok(poolStats.spawnedTotal >= 1, `Expected >=1 spawnedTotal worker, got ${JSON.stringify(poolStats)}`);
-    assert.equal(poolStats.inlineFallbacks, 0, `Expected zero inlineFallbacks, got ${JSON.stringify(poolStats)}`);
+    assert.equal(poolStats.inlineFallbacks, beforeStats.inlineFallbacks, `Expected zero new inlineFallbacks, got ${JSON.stringify(poolStats)}`);
     assert.equal(poolStats.busyWorkers, 0);
   } finally {
     await shutdownCpuPool();

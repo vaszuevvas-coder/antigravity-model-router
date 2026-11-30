@@ -308,20 +308,27 @@ test('AUD-037 & AUD-038: tool-pruner case-dedup on Win32 & Two-Phase Plan Gate h
 
 test('AUD-043, AUD-044 & AUD-045: SqliteKnowledgeHub instinct math/alias, cap pruning, and relative extraPeers', () => {
   const tmpDir = makeTempDir('amr-hub-p2-');
-  cleanupFns.push(() => fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 40 }));
+  let hub = null;
+  let fbHub = null;
+  let ram = null;
+  cleanupFns.push(() => {
+    try { ram?.evict?.('all'); } catch {}
+    try { fbHub?.close?.(); } catch {}
+    try { hub?.close?.(); } catch {}
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 40 });
+  });
   const wsPrimary = path.join(tmpDir, 'primary');
   const wsPeer = path.join(tmpDir, 'peer-repo');
   fs.mkdirSync(wsPrimary, { recursive: true });
   fs.mkdirSync(wsPeer, { recursive: true });
   fs.writeFileSync(path.join(wsPeer, 'auth.mjs'), 'export function verifyToken() { return true; }\n', 'utf8');
 
-  const hub = new SqliteKnowledgeHub({
+  hub = new SqliteKnowledgeHub({
     dbPath: path.join(tmpDir, 'hub.sqlite'),
     maxBucketsPerWs: 2,
     maxAstRowsPerWs: 50,
     maxInstinctsPerWs: 10,
   });
-  cleanupFns.push(() => hub.close());
 
   // AUD-043: confidenceDelta alias + finiteNum guards
   const nowBase = Date.now();
@@ -367,20 +374,18 @@ test('AUD-043, AUD-044 & AUD-045: SqliteKnowledgeHub instinct math/alias, cap pr
   assert.equal(hub.loadAstMetaMap(wsPrimary).size, 50);
 
   // Fallback bucket pruning
-  const fbHub = new SqliteKnowledgeHub({
+  fbHub = new SqliteKnowledgeHub({
     dbPath: path.join(tmpDir, 'fb.sqlite'),
     forceFallback: true,
     maxBucketsPerWs: 2,
     maxAstRowsPerWs: 2,
     maxInstinctsPerWs: 2,
   });
-  cleanupFns.push(() => fbHub.close());
   fbHub.saveRepairKvBuckets(wsPrimary, new Map([['k1', ['v1']], ['k2', ['v2']], ['k3', ['v3']]]));
   assert.equal(fbHub.loadRepairKvBuckets(wsPrimary).size, 2);
 
   // AUD-045: relative extraPeers resolved from primaryWs (not process.cwd())
-  const ram = new RamMemoryEngine({ defaultStartWatcher: false, sqliteKnowledgeEnabled: false });
-  cleanupFns.push(() => ram.evict('all'));
+  ram = new RamMemoryEngine({ defaultStartWatcher: false, sqliteKnowledgeEnabled: false });
   const fed = hub.searchFederatedPeers(wsPrimary, 'verifyToken', ram, { extraPeers: ['../peer-repo'] });
   assert.equal(fed.ok, true);
   assert.equal(fed.peerCount, 1);

@@ -228,7 +228,7 @@ test('5. canonicalizeJson, toPosixRelPath & flattenNestedConfigToDotPaths reduce
 
 test('6. RamMemoryEngine: getTwoHopContractStrip, skimCodeBlocksByQuery, findCrossLayerSeams, compactLines slice & AST-Delta', () => {
   const tmpWs = makeTempDir('amr-v321-ram-');
-  const ram = new RamMemoryEngine({ budgetMb: 128 });
+  const ram = new RamMemoryEngine({ budgetMb: 128, startWatcher: false, sqliteKnowledgeEnabled: false });
   try {
     fs.mkdirSync(path.join(tmpWs, 'core'), { recursive: true });
     fs.mkdirSync(path.join(tmpWs, 'ui'), { recursive: true });
@@ -263,7 +263,7 @@ test('6. RamMemoryEngine: getTwoHopContractStrip, skimCodeBlocksByQuery, findCro
     fs.writeFileSync(path.join(tmpWs, 'router-state.json'), '{"gpuPostEditCritic": true}\n', 'utf8');
     fs.writeFileSync(path.join(tmpWs, 'ui', 'panel.html'), '<input id="chk-gpuPostEditCritic" data-key="gpuPostEditCritic" />\n', 'utf8');
 
-    ram.ensureWarm(tmpWs);
+    ram.ensureWarm(tmpWs, { startWatcher: false });
 
     const twoHop = ram.getTwoHopContractStrip(tmpWs, [{ file: 'core/auth.mjs', startLine: 3, endLine: 6 }]);
     assert.equal(twoHop.ok, true);
@@ -328,7 +328,7 @@ test('6. RamMemoryEngine: getTwoHopContractStrip, skimCodeBlocksByQuery, findCro
     assert.match(delta.astSymbolSummary, /AST-Delta: 3 unchanged symbols \| Modified: betaFn/);
   } finally {
     ram.close();
-    fs.rmSync(tmpWs, { recursive: true, force: true });
+    fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   }
 });
 
@@ -431,7 +431,7 @@ test('9. AgentDiet, artifact approval detection, Chain-of-Draft directives, Fail
   const longRu = 'Короче, смотри, в общем нужно поправить плашку кэша и ревизора диффов в панели, потому что там всё тормозит и вообще чекпоинт не срабатывает при правке.'.repeat(2);
   const pivot = compileVoiceOrLongRuPromptPivot(longRu);
   assert.equal(pivot.triggered, true);
-  assert.ok(pivot.anchoredEntities.includes('metricCacheHitBadge'));
+  assert.ok(pivot.anchoredEntities.includes('ramCacheEnabled'));
   assert.ok(pivot.anchoredEntities.includes('gpuPostEditCritic'));
 
   const mockMapper = {
