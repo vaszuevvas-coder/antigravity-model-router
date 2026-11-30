@@ -300,7 +300,7 @@ export function resolveDefaultWorkspace(explicitWs, targetRelFile = '') {
     const existsInPrimary = !primaryRel.startsWith('..') && !path.isAbsolute(primaryRel) && existsSync(primaryTarget);
     if (!existsInPrimary && registeredWorkspaces.size > 0) {
       for (const candWs of Array.from(registeredWorkspaces.values()).reverse()) {
-        if (isEphemeralOrScratchWorkspace(candWs) || isEphemeralTestWorkspace(candWs)) continue;
+        if (isEphemeralOrScratchWorkspace(candWs)) continue;
         const candTarget = path.resolve(candWs, cleanRel);
         const candRel = path.relative(candWs, candTarget);
         if (!candRel.startsWith('..') && !path.isAbsolute(candRel) && existsSync(candTarget)) {

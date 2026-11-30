@@ -47,7 +47,7 @@ test('22. Full Audit Hardening: MCP multi-window workspace isolation, nullish fu
     const extracted = extractClientRootFromInitialize({ rootUri: pathToFileURL(wsA).href });
     assert.equal(path.resolve(extracted), path.resolve(wsA));
 
-    registerDaemonWorkspace(wsB);
+    registerDaemonWorkspace(wsB, { allowEphemeralTest: true });
     assert.equal(path.resolve(resolveDefaultWorkspace('')), path.resolve(wsA));
     assert.equal(path.resolve(resolveDefaultWorkspace('', 'onlyA.mjs')), path.resolve(wsA));
     assert.equal(path.resolve(resolveDefaultWorkspace('', 'onlyB.mjs')), path.resolve(wsB));
