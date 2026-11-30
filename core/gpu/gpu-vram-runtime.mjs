@@ -830,7 +830,7 @@ async function ensureOllamaRunningImpl(cfgInput = null) {
     return { ok: false, running: false, error: 'Ollama startup cooldown active (10s)' };
   }
 
-  const bin = findOllamaBinary();
+  const bin = findOllamaBinary(false, cfg);
   if (!bin) {
     return { ok: false, running: false, installed: false, error: 'Ollama binary not found' };
   }

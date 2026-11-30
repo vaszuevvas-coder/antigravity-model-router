@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { computeMaxVramCapMb, probeAnyGpu } from '../hardware-profiler.mjs';
 import { createBaseLiveActivityState, isPidAlive, resolveTunnelCacheDir } from '../cache-dir.mjs';
 import { safeReadJsonSync, updateJsonAtomicSync } from '../safe-json.mjs';
+import { normalizeLang } from '../i18n.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -230,13 +231,19 @@ export function clampInt(val, min, max, fallback) {
  * Зондирует видеокарту NVIDIA через nvidia-smi с кэшированием на 2 секунды.
  * @param {boolean} [force=false]
  */
-export function probeNvidiaGpu(force = false) {
+export function probeNvidiaGpu(force = false, execFn = execFileSync) {
   const now = Date.now();
-  if (!force && gpuRuntime.nvidiaProbeCache.data && (now - gpuRuntime.nvidiaProbeCache.ts) < 2000) {
+  const isCustomExec = typeof execFn === 'function' && execFn !== execFileSync;
+  if (!force && !isCustomExec && gpuRuntime.nvidiaProbeCache.data && (now - gpuRuntime.nvidiaProbeCache.ts) < 2000) {
     return gpuRuntime.nvidiaProbeCache.data;
   }
+  const runExec = typeof execFn === 'function' ? execFn : execFileSync;
+  const toNum = (raw) => {
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  };
   try {
-    const out = execFileSync(
+    const out = runExec(
       'nvidia-smi',
       [
         '--query-gpu=name,memory.total,memory.used,memory.free,temperature.gpu,utilization.gpu',
@@ -244,24 +251,34 @@ export function probeNvidiaGpu(force = false) {
       ],
       { encoding: 'utf8', timeout: 1000, windowsHide: true }
     ).trim();
-    const firstLine = out.split(/\r?\n/)[0] || '';
-    const parts = firstLine.split(',').map((s) => s.trim());
-    if (parts.length >= 4) {
-      const data = {
+    const lines = out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    let best = null;
+    for (const line of lines) {
+      const parts = line.split(',').map((s) => s.trim());
+      if (parts.length < 4) continue;
+      const name = parts[0];
+      const totalMb = Number(parts[1]);
+      if (!name || !Number.isFinite(totalMb) || totalMb <= 0) continue;
+      const candidate = {
         available: true,
         vendor: 'nvidia',
         isDiscrete: true,
         backendHint: 'cuda',
         vramReliable: true,
-        name: parts[0],
-        totalMb: Number(parts[1]) || 0,
-        usedMb: Number(parts[2]) || 0,
-        freeMb: Number(parts[3]) || 0,
-        tempC: Number(parts[4]) || 0,
-        utilPct: Number(parts[5]) || 0,
+        name,
+        totalMb,
+        usedMb: toNum(parts[2]),
+        freeMb: toNum(parts[3]),
+        tempC: toNum(parts[4]),
+        utilPct: toNum(parts[5]),
       };
-      gpuRuntime.nvidiaProbeCache = { ts: now, data };
-      return data;
+      if (!best || candidate.totalMb > best.totalMb) {
+        best = candidate;
+      }
+    }
+    if (best) {
+      gpuRuntime.nvidiaProbeCache = { ts: now, data: best };
+      return best;
     }
   } catch {}
   const anyGpu = probeAnyGpu({ force: Boolean(force) });
@@ -326,9 +343,13 @@ export function loadGpuConfig(override = {}) {
       maxVramCapMb = 4096;
     }
   }
+  const rawEndpoint = String(merged.gpuEndpoint || '').trim();
+  const cleanedEndpoint = rawEndpoint.replace(/\/+$/, '');
+  const rawUiLang = typeof merged.uiLanguage === 'string' ? merged.uiLanguage.trim() : '';
   return {
     gpuEnabled: Boolean(merged.gpuEnabled),
-    gpuEndpoint: String(merged.gpuEndpoint || DEFAULT_GPU_CONFIG.gpuEndpoint).replace(/\/+$/, ''),
+    gpuEndpoint: cleanedEndpoint || DEFAULT_GPU_CONFIG.gpuEndpoint,
+    ...(rawUiLang ? { uiLanguage: normalizeLang(rawUiLang, 'en') } : {}),
     gpuMaxVramMb: clampInt(
       merged.gpuMaxVramMb,
       2048,
