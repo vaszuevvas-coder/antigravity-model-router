@@ -29,6 +29,7 @@ import {
   normalizeOllamaTag,
   probeNvidiaGpu,
   reconcileLoadedModelsVram,
+  resolveResidentNumCtx,
   unloadModelsExceedingBudget,
 } from './gpu-vram-runtime.mjs';
 
@@ -1657,7 +1658,7 @@ export async function generatePromptContinuation({
       },
     ],
     options: {
-      num_ctx: (rawDraft.length > 300 || cleanRecentMessages.length > 0) ? 2048 : (cleanRagSnippets.length > 0 ? 1536 : 1024),
+      num_ctx: resolveResidentNumCtx(cfg, hw, loadedModels, tagSource),
       num_predict: predictTokens,
       temperature: 0.2,
       top_p: 0.85,
@@ -2075,7 +2076,7 @@ export async function generateLocalCommitSummary(opts = {}) {
         content: `FILES: ${changedFiles.join(', ') || 'unknown'}\nISSUES_DETECTED: ${issuesCount}\nDIFF:\n${safeDiff}`,
       },
     ],
-    options: { temperature: 0.1, num_predict: 220, num_ctx: 4096 },
+    options: { temperature: 0.1, num_predict: 220, num_ctx: resolveResidentNumCtx(cfg) },
   };
 
   try {
@@ -2195,7 +2196,7 @@ export async function structureVoiceTranscriptLocally(opts = {}) {
         content: `WORKSPACE_FILES: ${workspaceFiles.join(', ') || 'none'}\nDICTATION: ${capitalized}`,
       },
     ],
-    options: { temperature: 0.08, num_predict: 200, num_ctx: 4096 },
+    options: { temperature: 0.08, num_predict: 200, num_ctx: resolveResidentNumCtx(cfg) },
   };
 
   try {

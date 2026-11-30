@@ -8,6 +8,7 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, statSync } from 'node:fs';
+import os from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expandQueryBilingualStems } from './cpu-reranker.mjs';
@@ -186,6 +187,65 @@ function normWsKey(wsPath = '') {
   }
 }
 
+function isTempOrTestSqlitePath(dbPath = '', isTestContext = Boolean(process.env.NODE_TEST_CONTEXT)) {
+  if (isTestContext) return true;
+  const raw = asStr(dbPath).trim();
+  if (!raw || raw === ':memory:') return true;
+  try {
+    const absDb = resolve(raw);
+    const absTmp = resolve(os.tmpdir());
+    const a = process.platform === 'win32' ? absDb.toLowerCase() : absDb;
+    const t = process.platform === 'win32' ? absTmp.toLowerCase() : absTmp;
+    const sep = process.platform === 'win32' ? '\\' : '/';
+    return a === t || a.startsWith(t.endsWith(sep) ? t : `${t}${sep}`);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves safe DDR5-aware SQLite PRAGMA parameters (`cache_size`, `temp_store`, `mmap_size`).
+ * Disables `mmap_size` in test/temp directories to prevent Windows `EBUSY` on `fs.rmSync`.
+ * @param {string} [dbPath='']
+ * @param {{ totalMemBytes?: number, isTestContext?: boolean }} [opts={}]
+ */
+export function resolveSqlitePragmaTuning(dbPath = '', opts = {}) {
+  const safeOpts = asObj(opts);
+  const totalMemBytes = Number.isFinite(Number(safeOpts.totalMemBytes)) && Number(safeOpts.totalMemBytes) > 0
+    ? Number(safeOpts.totalMemBytes)
+    : os.totalmem();
+  const totalRamGb = totalMemBytes / (1024 ** 3);
+  const isTestContext = typeof safeOpts.isTestContext === 'boolean'
+    ? safeOpts.isTestContext
+    : Boolean(process.env.NODE_TEST_CONTEXT);
+  const isTempOrTest = isTempOrTestSqlitePath(dbPath, isTestContext);
+
+  let cacheSizeKb = -16384; // 16 MB default on low-RAM hosts
+  if (isTempOrTest) {
+    cacheSizeKb = -8192; // 8 MB lightweight isolate for test DBs
+  } else if (totalRamGb >= 16) {
+    cacheSizeKb = -65536; // 64 MB DDR5 page cache
+  } else if (totalRamGb >= 8) {
+    cacheSizeKb = -32768; // 32 MB
+  }
+
+  let mmapSizeBytes = 0;
+  if (!isTempOrTest) {
+    if (totalRamGb >= 16) {
+      mmapSizeBytes = 268435456; // 256 MB
+    } else if (totalRamGb >= 8) {
+      mmapSizeBytes = 67108864; // 64 MB
+    }
+  }
+
+  return {
+    cacheSizeKb,
+    tempStore: 'MEMORY',
+    mmapSizeBytes,
+    isTempOrTest,
+  };
+}
+
 function extractSearchStems(text = '', files = []) {
   const clean = asStr(text);
   const exp = expandQueryBilingualStems(clean);
@@ -221,16 +281,46 @@ export class SqliteKnowledgeHub {
     this.maxBucketsPerWs = clampInt(safeOpts.maxBucketsPerWs, 2, 100, 24);
     this.maxInstinctsPerWs = clampInt(safeOpts.maxInstinctsPerWs, 10, 500, 80);
     this.db = null;
+    this._stmtCache = new Map();
+    this._stmtCacheDb = null;
+    this._pragmaConfig = null;
     this._forceFallback = Boolean(safeOpts.forceFallback) || !DatabaseSyncCtor;
     this.backend = this._forceFallback ? 'json_fallback' : 'sqlite_wal';
     this._closed = false;
+  }
+
+  _clearStmtCache() {
+    this._stmtCache.clear();
+    this._stmtCacheDb = null;
+  }
+
+  _prepare(targetDb, sql) {
+    if (!targetDb || typeof targetDb.prepare !== 'function') {
+      throw new Error('SQLite database handle unavailable');
+    }
+    if (targetDb !== this._stmtCacheDb) {
+      this._stmtCache.clear();
+      this._stmtCacheDb = targetDb;
+    }
+    const cached = this._stmtCache.get(sql);
+    if (cached) return cached;
+    const stmt = targetDb.prepare(sql);
+    if (this._stmtCache.size >= 128) {
+      const oldestKey = this._stmtCache.keys().next().value;
+      if (oldestKey !== undefined) this._stmtCache.delete(oldestKey);
+    }
+    this._stmtCache.set(sql, stmt);
+    return stmt;
   }
 
   _syncDefaultPathIfNeeded() {
     if (!this._isDefaultPath) return;
     const nextDb = join(resolveTunnelCacheDir(PLUGIN_ROOT), 'tunnel-knowledge.sqlite');
     if (nextDb && nextDb !== this.dbPath) {
+      this._clearStmtCache();
       if (this.db) {
+        try { this.db.exec('PRAGMA optimize;'); } catch {}
+        try { this.db.exec('PRAGMA mmap_size = 0;'); } catch {}
         try { this.db.close(); } catch {}
         this.db = null;
       }
@@ -263,6 +353,13 @@ export class SqliteKnowledgeHub {
         db.exec('PRAGMA busy_timeout = 2000;');
         db.exec('PRAGMA journal_mode = WAL;');
         db.exec('PRAGMA synchronous = NORMAL;');
+        const pragmaTuning = resolveSqlitePragmaTuning(this.dbPath);
+        this._pragmaConfig = pragmaTuning;
+        db.exec(`PRAGMA cache_size = ${pragmaTuning.cacheSizeKb};`);
+        db.exec('PRAGMA temp_store = MEMORY;');
+        if (pragmaTuning.mmapSizeBytes > 0) {
+          try { db.exec(`PRAGMA mmap_size = ${pragmaTuning.mmapSizeBytes};`); } catch {}
+        }
         db.exec(`
         CREATE TABLE IF NOT EXISTS repair_kv_snapshots (
           bucket_key TEXT PRIMARY KEY,
@@ -349,11 +446,15 @@ export class SqliteKnowledgeHub {
         );
         CREATE INDEX IF NOT EXISTS idx_episodes_ws ON session_episodes (ws_key, updated_at DESC);
       `);
+        this._clearStmtCache();
         this.db = db;
+        this._stmtCacheDb = db;
         this.backend = 'sqlite_wal';
         return db;
       } catch (err) {
+        this._clearStmtCache();
         if (db) {
+          try { db.exec('PRAGMA mmap_size = 0;'); } catch {}
           try { db.close(); } catch {}
           db = null;
         }
@@ -435,7 +536,14 @@ export class SqliteKnowledgeHub {
 
   close() {
     this._closed = true;
+    this._clearStmtCache();
     if (this.db) {
+      try {
+        this.db.exec('PRAGMA optimize;');
+      } catch {}
+      try {
+        this.db.exec('PRAGMA mmap_size = 0;');
+      } catch {}
       try {
         this.db.close();
       } catch {}
@@ -470,7 +578,7 @@ export class SqliteKnowledgeHub {
     const db = this._ensureDb();
     if (db) {
       try {
-        const stmt = db.prepare(`
+        const stmt = this._prepare(db, `
           INSERT INTO repair_kv_snapshots (bucket_key, ws_key, items_json, updated_at)
           VALUES (?, ?, ?, ?)
           ON CONFLICT(bucket_key) DO UPDATE SET
@@ -478,7 +586,7 @@ export class SqliteKnowledgeHub {
             items_json = excluded.items_json,
             updated_at = excluded.updated_at
         `);
-        const pruneStmt = db.prepare(`
+        const pruneStmt = this._prepare(db, `
           DELETE FROM repair_kv_snapshots
           WHERE ws_key = ?
             AND bucket_key NOT IN (
@@ -532,8 +640,7 @@ export class SqliteKnowledgeHub {
     const db = this._ensureDb();
     if (db) {
       try {
-        const rows = db
-          .prepare('SELECT bucket_key, items_json FROM repair_kv_snapshots WHERE ws_key = ? ORDER BY updated_at DESC LIMIT ?')
+        const rows = this._prepare(db, 'SELECT bucket_key, items_json FROM repair_kv_snapshots WHERE ws_key = ? ORDER BY updated_at DESC LIMIT ?')
           .all(wsKey, this.maxBucketsPerWs);
         for (const r of rows) {
           try {
@@ -600,7 +707,7 @@ export class SqliteKnowledgeHub {
     const db = this._ensureDb();
     if (db) {
       try {
-        const stmt = db.prepare(`
+        const stmt = this._prepare(db, `
           INSERT INTO ast_meta_cache (ws_key, rel_path, sha1, meta_json, updated_at)
           VALUES (?, ?, ?, ?, ?)
           ON CONFLICT(ws_key, rel_path) DO UPDATE SET
@@ -608,7 +715,7 @@ export class SqliteKnowledgeHub {
             meta_json = excluded.meta_json,
             updated_at = excluded.updated_at
         `);
-        const pruneStmt = db.prepare(`
+        const pruneStmt = this._prepare(db, `
           DELETE FROM ast_meta_cache
           WHERE ws_key = ? AND rel_path NOT IN (
             SELECT rel_path FROM ast_meta_cache WHERE ws_key = ? ORDER BY updated_at DESC LIMIT ?
@@ -657,8 +764,7 @@ export class SqliteKnowledgeHub {
     const db = this._ensureDb();
     if (db) {
       try {
-        const rows = db
-          .prepare('SELECT rel_path, sha1, meta_json FROM ast_meta_cache WHERE ws_key = ? ORDER BY updated_at DESC LIMIT ?')
+        const rows = this._prepare(db, 'SELECT rel_path, sha1, meta_json FROM ast_meta_cache WHERE ws_key = ? ORDER BY updated_at DESC LIMIT ?')
           .all(wsKey, this.maxAstRowsPerWs);
         for (const r of rows) {
           try {
@@ -713,15 +819,14 @@ export class SqliteKnowledgeHub {
         let outId = id;
         db.exec('BEGIN IMMEDIATE;');
         try {
-          const existing = db
-            .prepare('SELECT id, hits FROM victory_recipes WHERE ws_key = ? AND norm_key = ? LIMIT 1')
+          const existing = this._prepare(db, 'SELECT id, hits FROM victory_recipes WHERE ws_key = ? AND norm_key = ? LIMIT 1')
             .get(wsKey, normKey);
           if (existing) {
             outId = String(existing.id || id);
-            db.prepare('UPDATE victory_recipes SET fix_summary = ?, touched_files_json = ?, stems_json = ?, hits = hits + 1, updated_at = ? WHERE id = ?')
+            this._prepare(db, 'UPDATE victory_recipes SET fix_summary = ?, touched_files_json = ?, stems_json = ?, hits = hits + 1, updated_at = ? WHERE id = ?')
               .run(rawFix || rawErr, JSON.stringify(touchedFiles), JSON.stringify(stems), now, outId);
           } else {
-            db.prepare(`
+            this._prepare(db, `
               INSERT INTO victory_recipes (id, ws_key, norm_key, error_excerpt, touched_files_json, fix_summary, stems_json, hits, updated_at)
               VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
               ON CONFLICT(id) DO UPDATE SET
@@ -732,7 +837,7 @@ export class SqliteKnowledgeHub {
                 updated_at = excluded.updated_at
             `).run(id, wsKey, normKey, rawErr, JSON.stringify(touchedFiles), rawFix || rawErr, JSON.stringify(stems), now);
 
-            db.prepare(`
+            this._prepare(db, `
               DELETE FROM victory_recipes
               WHERE ws_key = ? AND id NOT IN (
                 SELECT id FROM victory_recipes WHERE ws_key = ? ORDER BY updated_at DESC LIMIT ?
@@ -795,8 +900,7 @@ export class SqliteKnowledgeHub {
     const db = this._ensureDb();
     if (db) {
       try {
-        const rows = db
-          .prepare('SELECT id, error_excerpt, touched_files_json, fix_summary, stems_json, hits, updated_at FROM victory_recipes WHERE ws_key = ? ORDER BY updated_at DESC LIMIT ?')
+        const rows = this._prepare(db, 'SELECT id, error_excerpt, touched_files_json, fix_summary, stems_json, hits, updated_at FROM victory_recipes WHERE ws_key = ? ORDER BY updated_at DESC LIMIT ?')
           .all(wsKey, maxN);
         return rows.map((r) => ({
           id: String(r.id),
@@ -834,7 +938,7 @@ export class SqliteKnowledgeHub {
     const db = this._ensureDb();
     if (db) {
       try {
-        const info = db.prepare('DELETE FROM victory_recipes WHERE ws_key = ?').run(wsKey);
+        const info = this._prepare(db, 'DELETE FROM victory_recipes WHERE ws_key = ?').run(wsKey);
         return { ok: true, removed: Number(info?.changes || 0) };
       } catch {
         return { ok: false, removed: 0 };
@@ -929,8 +1033,8 @@ export class SqliteKnowledgeHub {
       try {
         db.exec('BEGIN IMMEDIATE;');
         try {
-          db.prepare('DELETE FROM repo_federation WHERE primary_ws_key = ?').run(primaryKey);
-          const stmt = db.prepare('INSERT INTO repo_federation (primary_ws_key, peer_ws_path, peer_label, updated_at) VALUES (?, ?, ?, ?)');
+          this._prepare(db, 'DELETE FROM repo_federation WHERE primary_ws_key = ?').run(primaryKey);
+          const stmt = this._prepare(db, 'INSERT INTO repo_federation (primary_ws_key, peer_ws_path, peer_label, updated_at) VALUES (?, ?, ?, ?)');
           for (const p of cleanPeers) {
             stmt.run(primaryKey, p.path, p.label, now);
           }
@@ -960,8 +1064,7 @@ export class SqliteKnowledgeHub {
     const db = this._ensureDb();
     if (db) {
       try {
-        const rows = db
-          .prepare('SELECT peer_ws_path, peer_label FROM repo_federation WHERE primary_ws_key = ? ORDER BY peer_label ASC')
+        const rows = this._prepare(db, 'SELECT peer_ws_path, peer_label FROM repo_federation WHERE primary_ws_key = ? ORDER BY peer_label ASC')
           .all(primaryKey);
         return rows
           .filter((r) => r.peer_ws_path && existsSync(String(r.peer_ws_path)))
@@ -1137,8 +1240,7 @@ export class SqliteKnowledgeHub {
         let txRes = null;
         db.exec('BEGIN IMMEDIATE;');
         try {
-          const existing = db
-            .prepare('SELECT id, confidence, evidence_count, promoted_skill, created_at, updated_at FROM project_instincts WHERE ws_key = ? AND norm_key = ?')
+          const existing = this._prepare(db, 'SELECT id, confidence, evidence_count, promoted_skill, created_at, updated_at FROM project_instincts WHERE ws_key = ? AND norm_key = ?')
             .get(wsKey, normKey);
           if (existing) {
             const decayedPrev = existing.promoted_skill
@@ -1146,7 +1248,7 @@ export class SqliteKnowledgeHub {
               : this._computeDecayedConfidence(existing.confidence, existing.updated_at, now);
             const nextConf = Number(Math.min(0.95, decayedPrev + stepDelta).toFixed(4));
             const nextEvidence = Number(existing.evidence_count || 1) + 1;
-            db.prepare(
+            this._prepare(db, 
               'UPDATE project_instincts SET pattern = ?, category = ?, confidence = ?, evidence_count = ?, stems_json = ?, updated_at = ? WHERE id = ?'
             ).run(cleanPattern, cleanCategory, nextConf, nextEvidence, JSON.stringify(stems), now, existing.id);
             const promotedSkill = asStr(existing.promoted_skill);
@@ -1164,7 +1266,7 @@ export class SqliteKnowledgeHub {
               updated: true,
             };
           } else {
-            db.prepare(`
+            this._prepare(db, `
               INSERT INTO project_instincts (id, ws_key, norm_key, pattern, category, confidence, evidence_count, promoted_skill, stems_json, created_at, updated_at)
               VALUES (?, ?, ?, ?, ?, ?, 1, '', ?, ?, ?)
               ON CONFLICT(id) DO UPDATE SET
@@ -1176,7 +1278,7 @@ export class SqliteKnowledgeHub {
                 updated_at = excluded.updated_at
             `).run(id, wsKey, normKey, cleanPattern, cleanCategory, initConf, JSON.stringify(stems), now, now, stepDelta);
 
-            db.prepare(`
+            this._prepare(db, `
               DELETE FROM project_instincts
               WHERE ws_key = ? AND promoted_skill = '' AND id NOT IN (
                 SELECT id FROM project_instincts
@@ -1307,8 +1409,8 @@ export class SqliteKnowledgeHub {
     if (db) {
       try {
         rawRows = wsKey
-          ? db.prepare('SELECT * FROM project_instincts WHERE ws_key = ? ORDER BY updated_at DESC').all(wsKey)
-          : db.prepare('SELECT * FROM project_instincts ORDER BY updated_at DESC').all();
+          ? this._prepare(db, 'SELECT * FROM project_instincts WHERE ws_key = ? ORDER BY updated_at DESC').all(wsKey)
+          : this._prepare(db, 'SELECT * FROM project_instincts ORDER BY updated_at DESC').all();
       } catch {
         rawRows = [];
       }
@@ -1342,8 +1444,8 @@ export class SqliteKnowledgeHub {
     if (db) {
       try {
         const row = wsKey
-          ? db.prepare('SELECT * FROM project_instincts WHERE id = ? AND ws_key = ?').get(cleanId, wsKey)
-          : db.prepare('SELECT * FROM project_instincts WHERE id = ?').get(cleanId);
+          ? this._prepare(db, 'SELECT * FROM project_instincts WHERE id = ? AND ws_key = ?').get(cleanId, wsKey)
+          : this._prepare(db, 'SELECT * FROM project_instincts WHERE id = ?').get(cleanId);
         return row ? this._normalizeInstinctRow(row, now) : null;
       } catch {
         return null;
@@ -1372,8 +1474,8 @@ export class SqliteKnowledgeHub {
     if (db) {
       try {
         const info = wsKey
-          ? db.prepare('UPDATE project_instincts SET promoted_skill = ?, updated_at = ? WHERE id = ? AND ws_key = ?').run(cleanSlug, now, cleanId, wsKey)
-          : db.prepare('UPDATE project_instincts SET promoted_skill = ?, updated_at = ? WHERE id = ?').run(cleanSlug, now, cleanId);
+          ? this._prepare(db, 'UPDATE project_instincts SET promoted_skill = ?, updated_at = ? WHERE id = ? AND ws_key = ?').run(cleanSlug, now, cleanId, wsKey)
+          : this._prepare(db, 'UPDATE project_instincts SET promoted_skill = ?, updated_at = ? WHERE id = ?').run(cleanSlug, now, cleanId);
         return { ok: Number(info?.changes || 0) > 0, id: cleanId, skillSlug: cleanSlug };
       } catch {
         return { ok: false, id: cleanId, skillSlug: cleanSlug };
@@ -1407,8 +1509,8 @@ export class SqliteKnowledgeHub {
     if (db) {
       try {
         const info = wsKey
-          ? db.prepare('DELETE FROM project_instincts WHERE id = ? AND ws_key = ?').run(cleanId, wsKey)
-          : db.prepare('DELETE FROM project_instincts WHERE id = ?').run(cleanId);
+          ? this._prepare(db, 'DELETE FROM project_instincts WHERE id = ? AND ws_key = ?').run(cleanId, wsKey)
+          : this._prepare(db, 'DELETE FROM project_instincts WHERE id = ?').run(cleanId);
         const deleted = Number(info?.changes || 0) > 0;
         return { ok: deleted, deleted, id: cleanId };
       } catch {
@@ -1443,9 +1545,9 @@ export class SqliteKnowledgeHub {
     if (db) {
       try {
         const rows = wsKey
-          ? db.prepare("SELECT id, confidence, updated_at FROM project_instincts WHERE ws_key = ? AND promoted_skill = ''").all(wsKey)
-          : db.prepare("SELECT id, confidence, updated_at FROM project_instincts WHERE promoted_skill = ''").all();
-        const delStmt = db.prepare('DELETE FROM project_instincts WHERE id = ?');
+          ? this._prepare(db, "SELECT id, confidence, updated_at FROM project_instincts WHERE ws_key = ? AND promoted_skill = ''").all(wsKey)
+          : this._prepare(db, "SELECT id, confidence, updated_at FROM project_instincts WHERE promoted_skill = ''").all();
+        const delStmt = this._prepare(db, 'DELETE FROM project_instincts WHERE id = ?');
         db.exec('BEGIN IMMEDIATE;');
         try {
           for (const r of rows) {
@@ -1523,8 +1625,8 @@ export class SqliteKnowledgeHub {
       try {
         db.exec('BEGIN IMMEDIATE;');
         try {
-          db.prepare('DELETE FROM ccr_blobs WHERE expires_at < ?').run(now);
-          db.prepare(`
+          this._prepare(db, 'DELETE FROM ccr_blobs WHERE expires_at < ?').run(now);
+          this._prepare(db, `
             INSERT INTO ccr_blobs (hash, ws_key, source, command_hint, original_text, original_chars, original_lines, compressed_chars, created_at, expires_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(hash) DO UPDATE SET
@@ -1539,13 +1641,13 @@ export class SqliteKnowledgeHub {
               expires_at = excluded.expires_at
           `).run(hash, wsKey, cleanSource, cleanCmd, redacted, originalChars, originalLines, compChars, now, expiresAt);
 
-          db.prepare(`
+          this._prepare(db, `
             DELETE FROM ccr_blobs WHERE hash NOT IN (
               SELECT hash FROM ccr_blobs ORDER BY created_at DESC LIMIT ?
             )
           `).run(safeMaxEntries);
 
-          const rowsByAge = db.prepare('SELECT hash, original_chars FROM ccr_blobs ORDER BY created_at DESC').all();
+          const rowsByAge = this._prepare(db, 'SELECT hash, original_chars FROM ccr_blobs ORDER BY created_at DESC').all();
           let accBytes = 0;
           const overQuotaHashes = [];
           for (const r of rowsByAge) {
@@ -1557,7 +1659,7 @@ export class SqliteKnowledgeHub {
             }
           }
           if (overQuotaHashes.length > 0) {
-            const delStmt = db.prepare('DELETE FROM ccr_blobs WHERE hash = ?');
+            const delStmt = this._prepare(db, 'DELETE FROM ccr_blobs WHERE hash = ?');
             for (const h of overQuotaHashes) delStmt.run(h);
           }
           db.exec('COMMIT;');
@@ -1624,10 +1726,10 @@ export class SqliteKnowledgeHub {
     const db = this._ensureDb();
     if (db) {
       try {
-        const row = db.prepare('SELECT * FROM ccr_blobs WHERE hash = ?').get(cleanHash);
+        const row = this._prepare(db, 'SELECT * FROM ccr_blobs WHERE hash = ?').get(cleanHash);
         if (!row) return { ok: false, error: 'not_found_or_expired' };
         if (Number(row.expires_at || 0) < now) {
-          try { db.prepare('DELETE FROM ccr_blobs WHERE hash = ?').run(cleanHash); } catch {}
+          try { this._prepare(db, 'DELETE FROM ccr_blobs WHERE hash = ?').run(cleanHash); } catch {}
           return { ok: false, error: 'not_found_or_expired' };
         }
         record = {
@@ -1776,8 +1878,8 @@ export class SqliteKnowledgeHub {
     const db = this._ensureDb();
     if (db) {
       try {
-        const expInfo = db.prepare('DELETE FROM ccr_blobs WHERE expires_at < ?').run(now);
-        const capInfo = db.prepare(`
+        const expInfo = this._prepare(db, 'DELETE FROM ccr_blobs WHERE expires_at < ?').run(now);
+        const capInfo = this._prepare(db, `
           DELETE FROM ccr_blobs WHERE hash NOT IN (
             SELECT hash FROM ccr_blobs ORDER BY created_at DESC LIMIT ?
           )
@@ -1905,20 +2007,19 @@ export class SqliteKnowledgeHub {
         try {
           let existingId = '';
           if (cleanConvo && cleanKind === 'session') {
-            const hit = db
-              .prepare("SELECT id FROM session_episodes WHERE ws_key = ? AND conversation_id = ? AND kind = 'session' LIMIT 1")
+            const hit = this._prepare(db, "SELECT id FROM session_episodes WHERE ws_key = ? AND conversation_id = ? AND kind = 'session' LIMIT 1")
               .get(wsKey, cleanConvo);
             if (hit?.id) existingId = asStr(hit.id);
           }
           if (existingId) {
-            db.prepare(`
+            this._prepare(db, `
               UPDATE session_episodes
               SET title = ?, summary = ?, decisions_json = ?, touched_files_json = ?, stems_json = ?, est_tokens = ?, updated_at = ?
               WHERE id = ?
             `).run(finalTitle, cleanSummary, decisionsJson, filesJson, stemsJson, estTokens, now, existingId);
             txOutcome = { ok: true, id: existingId, updated: true };
           } else {
-            db.prepare(`
+            this._prepare(db, `
               INSERT INTO session_episodes (id, ws_key, conversation_id, title, kind, summary, decisions_json, touched_files_json, stems_json, est_tokens, created_at, updated_at)
               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
               ON CONFLICT(id) DO UPDATE SET
@@ -1931,7 +2032,7 @@ export class SqliteKnowledgeHub {
                 updated_at = excluded.updated_at
             `).run(id, wsKey, cleanConvo, finalTitle, cleanKind, cleanSummary, decisionsJson, filesJson, stemsJson, estTokens, now, now);
 
-            db.prepare(`
+            this._prepare(db, `
               DELETE FROM session_episodes
               WHERE ws_key = ? AND id NOT IN (
                 SELECT id FROM session_episodes WHERE ws_key = ? ORDER BY updated_at DESC LIMIT 120
@@ -2000,8 +2101,8 @@ export class SqliteKnowledgeHub {
     if (db) {
       try {
         const rows = wsKey
-          ? db.prepare('SELECT * FROM session_episodes WHERE ws_key = ? ORDER BY updated_at DESC LIMIT 120').all(wsKey)
-          : db.prepare('SELECT * FROM session_episodes ORDER BY updated_at DESC LIMIT 120').all();
+          ? this._prepare(db, 'SELECT * FROM session_episodes WHERE ws_key = ? ORDER BY updated_at DESC LIMIT 120').all(wsKey)
+          : this._prepare(db, 'SELECT * FROM session_episodes ORDER BY updated_at DESC LIMIT 120').all();
         return rows.map((r) => this._normalizeEpisodeRow(r)).filter(Boolean);
       } catch {
         return [];
@@ -2129,26 +2230,26 @@ export class SqliteKnowledgeHub {
     if (db) {
       try {
         const repairRow = wsKey
-          ? db.prepare('SELECT COUNT(*) AS cnt FROM repair_kv_snapshots WHERE ws_key = ?').get(wsKey)
-          : db.prepare('SELECT COUNT(*) AS cnt FROM repair_kv_snapshots').get();
+          ? this._prepare(db, 'SELECT COUNT(*) AS cnt FROM repair_kv_snapshots WHERE ws_key = ?').get(wsKey)
+          : this._prepare(db, 'SELECT COUNT(*) AS cnt FROM repair_kv_snapshots').get();
         const astRow = wsKey
-          ? db.prepare('SELECT COUNT(*) AS cnt FROM ast_meta_cache WHERE ws_key = ?').get(wsKey)
-          : db.prepare('SELECT COUNT(*) AS cnt FROM ast_meta_cache').get();
+          ? this._prepare(db, 'SELECT COUNT(*) AS cnt FROM ast_meta_cache WHERE ws_key = ?').get(wsKey)
+          : this._prepare(db, 'SELECT COUNT(*) AS cnt FROM ast_meta_cache').get();
         const recRow = wsKey
-          ? db.prepare('SELECT COUNT(*) AS cnt FROM victory_recipes WHERE ws_key = ?').get(wsKey)
-          : db.prepare('SELECT COUNT(*) AS cnt FROM victory_recipes').get();
+          ? this._prepare(db, 'SELECT COUNT(*) AS cnt FROM victory_recipes WHERE ws_key = ?').get(wsKey)
+          : this._prepare(db, 'SELECT COUNT(*) AS cnt FROM victory_recipes').get();
         const fedRow = wsKey
-          ? db.prepare('SELECT COUNT(*) AS cnt FROM repo_federation WHERE primary_ws_key = ?').get(wsKey)
-          : db.prepare('SELECT COUNT(*) AS cnt FROM repo_federation').get();
+          ? this._prepare(db, 'SELECT COUNT(*) AS cnt FROM repo_federation WHERE primary_ws_key = ?').get(wsKey)
+          : this._prepare(db, 'SELECT COUNT(*) AS cnt FROM repo_federation').get();
         const instRow = wsKey
-          ? db.prepare('SELECT COUNT(*) AS cnt FROM project_instincts WHERE ws_key = ?').get(wsKey)
-          : db.prepare('SELECT COUNT(*) AS cnt FROM project_instincts').get();
+          ? this._prepare(db, 'SELECT COUNT(*) AS cnt FROM project_instincts WHERE ws_key = ?').get(wsKey)
+          : this._prepare(db, 'SELECT COUNT(*) AS cnt FROM project_instincts').get();
         const ccrRow = wsKey
-          ? db.prepare('SELECT COUNT(*) AS cnt FROM ccr_blobs WHERE ws_key = ?').get(wsKey)
-          : db.prepare('SELECT COUNT(*) AS cnt FROM ccr_blobs').get();
+          ? this._prepare(db, 'SELECT COUNT(*) AS cnt FROM ccr_blobs WHERE ws_key = ?').get(wsKey)
+          : this._prepare(db, 'SELECT COUNT(*) AS cnt FROM ccr_blobs').get();
         const epRow = wsKey
-          ? db.prepare('SELECT COUNT(*) AS cnt FROM session_episodes WHERE ws_key = ?').get(wsKey)
-          : db.prepare('SELECT COUNT(*) AS cnt FROM session_episodes').get();
+          ? this._prepare(db, 'SELECT COUNT(*) AS cnt FROM session_episodes WHERE ws_key = ?').get(wsKey)
+          : this._prepare(db, 'SELECT COUNT(*) AS cnt FROM session_episodes').get();
         return {
           ok: true,
           backend: this.backend,

@@ -1053,6 +1053,14 @@
         const rawGpuFrac = Math.max(0, Math.min(1, loadedVramMb / capVramMb));
         const liveUtilPct = Math.max(0, Math.min(100, Math.round(Number(gpuHw.utilPct || 0))));
         const liveTempC = Math.max(0, Math.round(Number(gpuHw.tempC || 0)));
+        const lastPrefillTps = Number(gpuTel.lastPrefillTokPerSec || 0);
+        const lastDecodeTps = Number(gpuTel.lastDecodeTokPerSec || 0);
+        const speedSuffix = (gpuEnabled && (lastDecodeTps > 0 || lastPrefillTps > 0))
+          ? (' · ' + (lastPrefillTps > 0 ? Math.round(lastPrefillTps) : '—') + '/' + (lastDecodeTps > 0 ? lastDecodeTps.toFixed(1) : '—') + ' tok/s')
+          : '';
+        const speedTipSuffix = (lastDecodeTps > 0 || lastPrefillTps > 0)
+          ? (L(' · Скорость: prefill ', ' · Speed: prefill ') + (lastPrefillTps > 0 ? lastPrefillTps.toFixed(1) : '—') + ' / decode ' + (lastDecodeTps > 0 ? lastDecodeTps.toFixed(1) : '—') + ' tok/s')
+          : '';
         const hwSensorsSuffix = (gpuEnabled && gpuHw.available && (liveTempC > 0 || liveUtilPct > 0))
           ? ((isRu() ? ' · Ядро ' : ' · Core ') + liveUtilPct + '% · ' + (liveTempC > 0 ? (liveTempC + '°C') : '—'))
           : '';
@@ -1060,7 +1068,7 @@
         if (gpuCapPct) {
           setHwTextIfChanged(gpuCapPct, !gpuEnabled
             ? L('Выкл', 'Off')
-            : ('VRAM ' + formatHwCapPctLabel(loadedVramMb, capVramMb) + hwSensorsSuffix));
+            : ('VRAM ' + formatHwCapPctLabel(loadedVramMb, capVramMb) + hwSensorsSuffix + speedSuffix));
         }
         setHwTooltipTitle(
           gpuMetric,
@@ -1071,16 +1079,16 @@
                   gpuHw.name +
                   ' · Модели Ollama: ' + usedVramGb + ' ГБ' +
                   ' · Всего на GPU: ' + ((gpuHw.usedMb || 0) / 1024).toFixed(1) + ' / ' + ((gpuHw.totalMb || 0) / 1024).toFixed(1) + ' ГБ' +
-                  ' (свободно ' + ((gpuHw.freeMb || 0) / 1024).toFixed(1) + ' ГБ) · Ядро: ' + liveUtilPct + '% · ' + liveTempC + '°C'
+                  ' (свободно ' + ((gpuHw.freeMb || 0) / 1024).toFixed(1) + ' ГБ) · Ядро: ' + liveUtilPct + '% · ' + liveTempC + '°C' + speedTipSuffix
                 )
                 : (
                   gpuHw.name +
                   ' · Ollama models: ' + usedVramGb + ' GB' +
                   ' · Total GPU: ' + ((gpuHw.usedMb || 0) / 1024).toFixed(1) + ' / ' + ((gpuHw.totalMb || 0) / 1024).toFixed(1) + ' GB' +
-                  ' (free ' + ((gpuHw.freeMb || 0) / 1024).toFixed(1) + ' GB) · Core: ' + liveUtilPct + '% · ' + liveTempC + '°C'
+                  ' (free ' + ((gpuHw.freeMb || 0) / 1024).toFixed(1) + ' GB) · Core: ' + liveUtilPct + '% · ' + liveTempC + '°C' + speedTipSuffix
                 )
             )
-            : ''
+            : (speedTipSuffix ? speedTipSuffix.replace(/^ · /, '') : '')
         );
         let gpuOpTipText = '';
         if (!gpuEnabled) {

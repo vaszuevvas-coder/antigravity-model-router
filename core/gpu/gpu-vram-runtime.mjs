@@ -746,6 +746,145 @@ export function findOllamaBinary(force = false, cfgOverride = null) {
   return resolvedPath;
 }
 
+const MODEL_CAPS_CACHE_TTL_MS = 10 * 60 * 1000;
+const FALLBACK_REASONING_MODEL_RE = /qwen3|gemma4|deepseek/i;
+const modelCapabilitiesCache = new Map();
+
+/**
+ * Clears the cached `/api/show` model capability map (for tests).
+ */
+export function clearModelCapabilitiesCache() {
+  modelCapabilitiesCache.clear();
+}
+
+/**
+ * Synchronous cache lookup for previously probed `/api/show` thinking capability.
+ * Returns `true`/`false` if fresh cached capability exists, or `null` on cache miss.
+ * @param {string} [model='']
+ * @param {string} [endpoint='']
+ * @returns {boolean|null}
+ */
+export function getCachedOllamaModelThinkingCapability(model = '', endpoint = '') {
+  const normTag = normalizeOllamaTag(model);
+  if (!normTag) return null;
+  const ep = String(endpoint || DEFAULT_GPU_CONFIG.gpuEndpoint).trim();
+  const key = `${ep}|${normTag}`;
+  const entry = modelCapabilitiesCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.ts > MODEL_CAPS_CACHE_TTL_MS) {
+    modelCapabilitiesCache.delete(key);
+    return null;
+  }
+  return Boolean(entry.thinking);
+}
+
+/**
+ * Detects whether an Ollama model supports `thinking` / `reasoning` via cached `/api/show`
+ * (`capabilities` array) with fast timeout and regex fallback (`/qwen3|gemma4|deepseek/i`).
+ * @param {string} [model='']
+ * @param {object} [cfg={}]
+ * @param {{ httpJsonFn?: Function|null, timeoutMs?: number }} [opts={}]
+ * @returns {Promise<{ thinking: boolean, capabilities: string[], source: string }>}
+ */
+export async function detectOllamaModelThinkingCapability(
+  model = '',
+  cfg = {},
+  { httpJsonFn = null, timeoutMs = 450 } = {}
+) {
+  const normTag = normalizeOllamaTag(model);
+  const fallbackThinking = FALLBACK_REASONING_MODEL_RE.test(String(model || ''));
+  if (!normTag) {
+    return { thinking: false, capabilities: [], source: 'regex_fallback' };
+  }
+  const safeCfg = cfg && typeof cfg === 'object' ? cfg : {};
+  const endpoint = String(safeCfg.gpuEndpoint || DEFAULT_GPU_CONFIG.gpuEndpoint).trim();
+  const key = `${endpoint}|${normTag}`;
+
+  const cached = modelCapabilitiesCache.get(key);
+  if (cached && Date.now() - cached.ts <= MODEL_CAPS_CACHE_TTL_MS) {
+    return {
+      thinking: Boolean(cached.thinking),
+      capabilities: Array.isArray(cached.capabilities) ? [...cached.capabilities] : [],
+      source: 'cache',
+    };
+  }
+
+  if (!httpJsonFn && gpuRuntime.ollamaOfflineUntilTs > Date.now()) {
+    return { thinking: fallbackThinking, capabilities: [], source: 'regex_fallback' };
+  }
+
+  const callHttp = typeof httpJsonFn === 'function' ? httpJsonFn : ollamaHttpJson;
+  const effectiveTimeout = clampInt(timeoutMs, 100, 3000, 450);
+  try {
+    const res = await callHttp('POST', '/api/show', { name: model, model }, effectiveTimeout, endpoint);
+    if (res?.ok && res.data && typeof res.data === 'object' && Array.isArray(res.data.capabilities)) {
+      const capabilities = res.data.capabilities
+        .map((c) => String(c || '').trim().toLowerCase())
+        .filter(Boolean);
+      const thinking = capabilities.includes('thinking') || capabilities.includes('reasoning');
+      if (modelCapabilitiesCache.size >= 64) {
+        const oldestKey = modelCapabilitiesCache.keys().next().value;
+        if (oldestKey !== undefined) modelCapabilitiesCache.delete(oldestKey);
+      }
+      modelCapabilitiesCache.set(key, { ts: Date.now(), thinking, capabilities });
+      return { thinking, capabilities, source: 'api_show' };
+    }
+  } catch {}
+
+  return { thinking: fallbackThinking, capabilities: [], source: 'regex_fallback' };
+}
+
+/**
+ * Computes a single stable resident `num_ctx` bucket for the active `gpuChatModel`
+ * so all local `/api/chat` callers reuse the same KV-cache allocation without thrashing.
+ * Always caps by `cfg.gpuContextTokens` when configured.
+ * @param {object} [cfg={}]
+ * @param {object|null} [hw=null]
+ * @param {Array<object>} [loadedModels=[]]
+ * @param {Array<object>|Map<string, number>|null} [tagMap=null]
+ * @returns {number}
+ */
+export function resolveResidentNumCtx(cfg = {}, hw = null, loadedModels = [], tagMap = null) {
+  const safeCfg = cfg && typeof cfg === 'object' ? cfg : {};
+  const configuredMaxVramMb = Number(safeCfg.gpuMaxVramMb) > 0 ? Number(safeCfg.gpuMaxVramMb) : 8192;
+  const { loadedVramMb: ollamaLoadedMb } = reconcileLoadedModelsVram(loadedModels, tagMap, hw);
+  let hwAvailCapMb = hw === null || hw === undefined ? configuredMaxVramMb : 4096;
+  if (hw?.available) {
+    const hasNvidiaFreeMb =
+      hw.vendor === 'nvidia' &&
+      hw.freeMb !== null &&
+      hw.freeMb !== undefined &&
+      hw.freeMb !== '' &&
+      Number.isFinite(Number(hw.freeMb)) &&
+      Number(hw.freeMb) >= 0;
+    if (hasNvidiaFreeMb) {
+      hwAvailCapMb = Number(hw.freeMb) + ollamaLoadedMb - 512;
+    } else if (Number(hw.totalMb) > 0) {
+      hwAvailCapMb = Math.max(2048, Number(hw.totalMb) - 1024);
+    } else {
+      hwAvailCapMb = configuredMaxVramMb;
+    }
+  }
+  const effectiveBudgetMb = Math.min(configuredMaxVramMb, Math.max(2048, hwAvailCapMb));
+
+  let vramCap = 4096;
+  if (effectiveBudgetMb >= 20000) {
+    vramCap = 32768;
+  } else if (effectiveBudgetMb >= 12500) {
+    vramCap = 16384;
+  } else if (effectiveBudgetMb >= 11400) {
+    vramCap = 12288;
+  } else if (effectiveBudgetMb >= 9600) {
+    vramCap = 8192;
+  }
+
+  const rawUserCtx = Number(safeCfg.gpuContextTokens);
+  const capCtx = Number.isFinite(rawUserCtx) && rawUserCtx > 0
+    ? Math.min(Math.round(rawUserCtx), vramCap)
+    : vramCap;
+  return Math.max(512, capCtx);
+}
+
 /**
  * Builds deterministic Ollama serve environment variables with single-slot parallel KV-cache
  * to avoid unnecessary 2-4x VRAM reservation.
@@ -760,6 +899,7 @@ export function buildOllamaSpawnEnv(cfg = {}, hostPort = '127.0.0.1:11434', base
     OLLAMA_MAX_LOADED_MODELS: '2',
     OLLAMA_NUM_PARALLEL: '1',
     OLLAMA_KEEP_ALIVE: resolved.gpuKeepAlive,
+    OLLAMA_CONTEXT_LENGTH: String(resolveResidentNumCtx(resolved)),
     OLLAMA_FLASH_ATTENTION: '1',
     OLLAMA_KV_CACHE_TYPE: 'q8_0',
     OLLAMA_HOST: hostPort,

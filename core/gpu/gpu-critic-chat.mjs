@@ -10,6 +10,7 @@ import { detectTextLanguage, normalizeLang, readActiveUiLanguage } from '../i18n
 import {
   DEFAULT_GPU_CONFIG,
   clampInt,
+  computeOllamaSpeedMetrics,
   gpuRuntime,
   isLocalChatActive,
   loadGpuConfig,
@@ -22,15 +23,18 @@ import {
 export { stripReasoningTags };
 import {
   VRAM_CAP_TOLERANCE_MB,
+  detectOllamaModelThinkingCapability,
   ensureOllamaRunning,
   estimateModelVramMb,
   evaluateGpuThermalAndLoadGuard,
   evaluateVramModelFit,
+  getCachedOllamaModelThinkingCapability,
   getCachedOrFetchOllamaTagMap,
   isOllamaEmbedModel,
   normalizeOllamaTag,
   probeNvidiaGpu,
   reconcileLoadedModelsVram,
+  resolveResidentNumCtx,
   unloadModelsExceedingBudget,
 } from './gpu-vram-runtime.mjs';
 import { ensureDistillCacheLoaded, getFreshDistillCacheEntry, setDistillCacheEntry } from './gpu-distill.mjs';
@@ -585,14 +589,15 @@ export async function critiqueEditedDiffLocally(opts = {}) {
   ].join('\n');
 
   try {
+    const criticIsThinking = await resolveModelThinkingCapability(chatModel, cfg, httpJsonFn);
     const criticBody = {
       model: chatModel,
       stream: false,
-      ...(isReasoningOllamaModel(chatModel) ? { think: false } : {}),
+      ...(criticIsThinking ? { think: false } : {}),
       keep_alive: cfg.gpuKeepAlive,
       ...(!httpJsonFn ? { format: criticSchema } : {}),
       messages: [{ role: 'user', content: prompt }],
-      options: { temperature: 0.05, num_predict: 96, num_ctx: 4096 },
+      options: { temperature: 0.05, num_predict: 96, num_ctx: resolveResidentNumCtx(cfg) },
     };
     const effectiveCriticTimeout = clampInt(timeoutMs, 400, 60000, 1500);
     const criticT0 = Date.now();
@@ -649,8 +654,18 @@ export async function critiqueEditedDiffLocally(opts = {}) {
   return { ok: true, hasBug: false, source: chatModel, issues: [], alert: '' };
 }
 
-function isReasoningOllamaModel(model = '') {
+function isReasoningOllamaModel(model = '', cfg = null) {
+  const cached = getCachedOllamaModelThinkingCapability(model, cfg?.gpuEndpoint || '');
+  if (typeof cached === 'boolean') return cached;
   return /qwen3|gemma4|deepseek/i.test(String(model || ''));
+}
+
+async function resolveModelThinkingCapability(model = '', cfg = null, httpJsonFn = null) {
+  if (httpJsonFn) {
+    return isReasoningOllamaModel(model, cfg);
+  }
+  const cap = await detectOllamaModelThinkingCapability(model, cfg || {}, { timeoutMs: 450 });
+  return Boolean(cap?.thinking);
 }
 
 function packRagWithExtraBlocks(baseRag = '', extraStr = '', charBudget = 0) {
@@ -1162,10 +1177,10 @@ export async function verifyChatClaimsLocally(rawOpts = {}) {
     options: {
       temperature: 0,
       num_predict: 160,
-      num_ctx: Math.min(8192, clampInt(cfg.gpuContextTokens, 4096, 32768, 8192)),
+      num_ctx: resolveResidentNumCtx(cfg),
     },
   };
-  if (isReasoningOllamaModel(payload.model)) {
+  if (await resolveModelThinkingCapability(payload.model, cfg, httpJsonFn)) {
     payload.think = false;
   }
 
@@ -1374,9 +1389,9 @@ export async function runLocalProjectChat(rawOpts = {}) {
   }
   loadedModels = unloadRes.remainingRaw;
 
-  const ctxCap = clampInt(cfg.gpuContextTokens, 2048, 32768, 12288);
+  const ctxCap = resolveResidentNumCtx(cfg, hw, loadedModels, tagSource);
   const predictTokens = clampInt(maxOutputTokens, 128, Math.min(2048, Math.floor(ctxCap * 0.35)), 768);
-  const isReasoningModel = /qwen3|gemma4|deepseek/i.test(targetModel);
+  const isReasoningModel = await resolveModelThinkingCapability(targetModel, cfg, httpJsonFn);
   const useThinking = isReasoningModel && enableThinking !== false && ctxCap >= 4096;
   const thinkingHeadroom = ctxCap >= 8192 ? 1792 : 768;
   const effectivePredictTokens = useThinking
@@ -1402,6 +1417,12 @@ export async function runLocalProjectChat(rawOpts = {}) {
   const cappedManifest = safeManifestRaw
     ? capStringByCharsOnLine(safeManifestRaw, Math.min(1800, Math.floor(inputBudgetTokens * 0.16 * 3.2)))
     : '';
+  // Frozen prefix: keep stable [VERIFIED PROJECT MANIFEST] in system message BEFORE sliding history
+  // so multi-turn local RAG chats preserve Ollama implicit KV prefix cache.
+  const frozenSystemContent = cappedManifest
+    ? `${systemPrompt}\n\n[VERIFIED PROJECT MANIFEST]\n${cappedManifest}`
+    : systemPrompt;
+  const manifestTokens = cappedManifest ? estimateTokensApprox(`[VERIFIED PROJECT MANIFEST]\n${cappedManifest}`) : 0;
   const isDeepFlowQuery = /(?:как работает|почему|цепочк|поток|оптимизир|архитектур|взаимодейств|сравни|how does|why|flow|trace|architect)/i.test(safeQuery);
   const ragBudgetShare = cappedManifest ? (isDeepFlowQuery ? 0.56 : 0.46) : (isDeepFlowQuery ? 0.66 : 0.58);
   const cappedRag = capStringByCharsOnLine(safeRagRaw, Math.floor(inputBudgetTokens * ragBudgetShare) * 3.2);
@@ -1409,17 +1430,15 @@ export async function runLocalProjectChat(rawOpts = {}) {
     capStringByCharsOnLine(safeQuery, Math.floor(inputBudgetTokens * 0.24) * 3.2) || safeQuery.slice(0, 512);
 
   const buildUserTurn = (ragText) => {
-    const sections = [];
-    if (cappedManifest) sections.push(`[VERIFIED PROJECT MANIFEST]\n${cappedManifest}`);
-    if (ragText) sections.push(`[PROJECT RAG CONTEXT]\n${ragText}`);
-    return sections.length > 0
-      ? `${sections.join('\n\n')}\n\n[USER QUESTION]\n${cappedQuery}`
-      : cappedQuery;
+    if (ragText) {
+      return `[PROJECT RAG CONTEXT]\n${ragText}\n\n[USER QUESTION]\n${cappedQuery}`;
+    }
+    return cappedQuery;
   };
   const userTurnContent = buildUserTurn(cappedRag);
 
   const fixedTurnTokens = estimateTokensApprox(userTurnContent);
-  let historyBudgetLeft = Math.max(0, inputBudgetTokens - fixedTurnTokens);
+  let historyBudgetLeft = Math.max(0, inputBudgetTokens - manifestTokens - fixedTurnTokens);
 
   const cleanPrior = Array.isArray(messages)
     ? messages
@@ -1439,20 +1458,17 @@ export async function runLocalProjectChat(rawOpts = {}) {
 
   const keptHistoryTokens = keptHistory.reduce((acc, m) => acc + estimateTokensApprox(m.content) + 12, 0);
   const usedInputTokens =
-    estimateTokensApprox(systemPrompt) +
+    estimateTokensApprox(frozenSystemContent) +
     keptHistoryTokens +
     fixedTurnTokens;
-  const numCtxUsed = Math.min(
-    ctxCap,
-    Math.max(2048, Math.ceil((usedInputTokens + effectivePredictTokens + 256) / 512) * 512)
-  );
+  const numCtxUsed = ctxCap;
 
   const body = {
     model: targetModel,
     stream: false,
     keep_alive: cfg.gpuKeepAlive,
     messages: [
-      { role: 'system', content: systemPrompt },
+      { role: 'system', content: frozenSystemContent },
       ...keptHistory,
       { role: 'user', content: userTurnContent },
     ],
@@ -1564,6 +1580,7 @@ export async function runLocalProjectChat(rawOpts = {}) {
     };
   }
 
+  let finalChatData = chatRes.data || null;
   let extraRagBlocksStr = '';
   let effectiveRagRaw = safeRagRaw;
   const effectiveRagSources = Array.isArray(ragSources) ? [...ragSources] : [];
@@ -1610,18 +1627,12 @@ export async function runLocalProjectChat(rawOpts = {}) {
             Math.floor(inputBudgetTokens * Math.min(0.68, ragBudgetShare + 0.12)) * 3.2
           );
           const hopTurnContent = buildUserTurn(expandedCappedRag);
-          const hopCtx = Math.min(
-            ctxCap,
-            Math.max(
-              numCtxUsed,
-              Math.ceil((estimateTokensApprox(systemPrompt) + keptHistoryTokens + estimateTokensApprox(hopTurnContent) + predictTokens + 256) / 512) * 512
-            )
-          );
+          const hopCtx = numCtxUsed;
           const hopBody = {
             ...body,
             ...(isReasoningModel && !thinkUnsupported ? { think: false } : {}),
             messages: [
-              { role: 'system', content: systemPrompt },
+              { role: 'system', content: frozenSystemContent },
               ...keptHistory,
               { role: 'user', content: hopTurnContent },
             ],
@@ -1649,6 +1660,7 @@ export async function runLocalProjectChat(rawOpts = {}) {
                 return { ok: false, aborted: true, answer: '', error: 'Ollama request aborted' };
               }
               if (hopRes?.ok) {
+                finalChatData = hopRes.data || finalChatData;
                 const hopReply = stripReasoningTags(String(hopRes.data?.message?.content || hopRes.data?.response || ''));
                 if (hopReply) {
                   answer = hopReply;
@@ -1749,18 +1761,12 @@ export async function runLocalProjectChat(rawOpts = {}) {
         Math.floor(inputBudgetTokens * ragBudgetShare) * 3.2
       );
       const retryTurnContent = `${buildUserTurn(packedRetryRag)}\n\n${correctionBlock}`;
-      const retryCtx = Math.min(
-        ctxCap,
-        Math.max(
-          numCtxUsed,
-          Math.ceil((estimateTokensApprox(systemPrompt) + keptHistoryTokens + estimateTokensApprox(retryTurnContent) + predictTokens + 256) / 512) * 512
-        )
-      );
+      const retryCtx = numCtxUsed;
       const correctiveBody = {
         ...body,
         ...(isReasoningModel && !thinkUnsupported ? { think: false } : {}),
         messages: [
-          { role: 'system', content: systemPrompt },
+          { role: 'system', content: frozenSystemContent },
           ...keptHistory,
           { role: 'user', content: retryTurnContent },
         ],
@@ -1818,6 +1824,7 @@ export async function runLocalProjectChat(rawOpts = {}) {
             if (newIssues < oldIssues || (newIssues === oldIssues && retryGrounding.groundingScore >= grounding.groundingScore)) {
               answer = retryReply;
               grounding = retryGrounding;
+              finalChatData = retryRes.data || finalChatData;
             }
           }
         }
@@ -1863,9 +1870,13 @@ export async function runLocalProjectChat(rawOpts = {}) {
     }
   }
 
+  const speedMetrics = computeOllamaSpeedMetrics(finalChatData);
+
   recordGpuTelemetryPatch((cur) => ({
     ...cur,
     lastLatencyMs: latencyMs,
+    ...(speedMetrics.prefillTokPerSec > 0 ? { lastPrefillTokPerSec: speedMetrics.prefillTokPerSec } : {}),
+    ...(speedMetrics.decodeTokPerSec > 0 ? { lastDecodeTokPerSec: speedMetrics.decodeTokPerSec } : {}),
     lastModel: targetModel,
     lastMode: 'local_chat',
     lastAt: new Date().toISOString(),
@@ -1886,6 +1897,8 @@ export async function runLocalProjectChat(rawOpts = {}) {
     contextTokensEst: usedInputTokens,
     numCtxUsed,
     latencyMs,
+    prefillTokPerSec: speedMetrics.prefillTokPerSec,
+    decodeTokPerSec: speedMetrics.decodeTokPerSec,
     zeroCloudQuota: true,
   };
 }
@@ -2037,10 +2050,11 @@ export async function generateIdleModuleSymbolCard(rawOpts = {}) {
     const exportsStr = Array.isArray(exportedSymbols) && exportedSymbols.length > 0
       ? exportedSymbols.slice(0, 24).join(', ')
       : 'none';
+    const cardIsThinking = await resolveModelThinkingCapability(targetModel, cfg, httpJsonFn);
     const body = {
       model: targetModel,
       stream: false,
-      ...(isReasoningOllamaModel(targetModel) ? { think: false } : {}),
+      ...(cardIsThinking ? { think: false } : {}),
       format: 'json',
       keep_alive: cfg.gpuKeepAlive,
       messages: [
@@ -2057,7 +2071,7 @@ export async function generateIdleModuleSymbolCard(rawOpts = {}) {
       options: {
         temperature: 0.1,
         num_predict: 200,
-        num_ctx: 4096,
+        num_ctx: resolveResidentNumCtx(cfg),
       },
     };
 
@@ -2240,10 +2254,11 @@ export async function reviewGitDiffHunkLocally(rawOpts = {}) {
     }
     const safeDiff = redactSecretsInText(cleanDiff.slice(0, 12000));
     const safeContracts = redactSecretsInText(String(neighborContracts || '').trim().slice(0, 2400));
+    const bugIsThinking = await resolveModelThinkingCapability(targetModel, cfg, httpJsonFn);
     const body = {
       model: targetModel,
       stream: false,
-      ...(isReasoningOllamaModel(targetModel) ? { think: false } : {}),
+      ...(bugIsThinking ? { think: false } : {}),
       format: 'json',
       keep_alive: cfg.gpuKeepAlive,
       messages: [
@@ -2264,7 +2279,7 @@ export async function reviewGitDiffHunkLocally(rawOpts = {}) {
       options: {
         temperature: 0.05,
         num_predict: 360,
-        num_ctx: 6144,
+        num_ctx: resolveResidentNumCtx(cfg),
       },
     };
 

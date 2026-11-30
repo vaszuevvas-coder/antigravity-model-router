@@ -385,3 +385,86 @@ test('6. AUD-383 & AUD-384: detached prototype warmup & strict arbiter JSON sche
     rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Wave A (#1 & #2): semantic-triage sends MRL dimensions with retry fallback, resident num_ctx in arbiter, and skips /api/embed on precomputedQueryVec', async () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), 'amr-triage-wavea-'));
+  resetSemanticTriageCache();
+  try {
+    const classIdx = Object.fromEntries(SEMANTIC_TRIAGE_CLASSES.map((c, i) => [c, i]));
+    const embedBodies = [];
+    let chatBodyCaptured = null;
+    const mockHttp = async (_method, reqPath, body) => {
+      if (reqPath === '/api/embed') {
+        embedBodies.push(body);
+        if (embedBodies.length === 1 && Object.hasOwn(body, 'dimensions')) {
+          return { ok: false, error: 'HTTP 400: unsupported dimensions field' };
+        }
+        if (Array.isArray(body.input)) {
+          return {
+            ok: true,
+            data: {
+              embeddings: SEMANTIC_TRIAGE_PROTOTYPES.map((p) => Array.from(makeBasisVec(12, classIdx[p.cls] * 2, 0.05))),
+            },
+          };
+        }
+        return {
+          ok: true,
+          data: { embeddings: [Array.from(makeBasisVec(12, classIdx.narrow_deep * 2, 0.02))] },
+        };
+      }
+      if (reqPath === '/api/ps') {
+        return { ok: true, data: { models: [{ name: 'qwen3.5:9b' }] } };
+      }
+      if (reqPath === '/api/chat') {
+        chatBodyCaptured = body;
+        return {
+          ok: true,
+          data: { message: { content: '{"intent":"edit","depth":"deep","scope":"narrow","risk":"high"}' } },
+        };
+      }
+      return { ok: false };
+    };
+
+    const cfgOverride = {
+      gpuEnabled: true,
+      gpuSemanticSearch: true,
+      gpuEmbedModel: 'qwen3-embedding:4b',
+      gpuEmbedDim: 512,
+      gpuChatModel: 'qwen3.5:9b',
+      gpuMaxVramMb: 16384,
+      gpuContextTokens: 16384,
+    };
+
+    const warmRes = await warmSemanticTriagePrototypes({ cfgOverride, cacheDir: tmpDir, httpFn: mockHttp });
+    assert.equal(warmRes.ok, true);
+    assert.equal(embedBodies.length, 2, 'Expected initial dimensions attempt + 1-shot retry without dimensions');
+    assert.equal(embedBodies[0].dimensions, 512);
+    assert.equal(Object.hasOwn(embedBodies[1], 'dimensions'), false);
+
+    // peekWarmSemanticTriage with precomputedQueryVec skips /api/embed completely
+    const preVec = makeBasisVec(12, classIdx.narrow_deep * 2, 0.01);
+    const beforeEmbedCount = embedBodies.length;
+    const preRes = await peekWarmSemanticTriage('Investigate subtle concurrency race condition in cache lock', {
+      cfgOverride,
+      cacheDir: tmpDir,
+      precomputedQueryVec: preVec,
+      allowGreyZoneLlm: false,
+      httpFn: mockHttp,
+    });
+    assert.equal(preRes.ok, true);
+    assert.equal(preRes.predictedClass, 'narrow_deep');
+    assert.equal(embedBodies.length, beforeEmbedCount, 'precomputedQueryVec must not issue a duplicate /api/embed call');
+
+    // Grey-zone arbiter sends resident num_ctx
+    const arb = await classifyGreyZoneWithLocalLlm(
+      'Странная плавающая гонка между воркерами в кэше, падает раз в час при записи',
+      { ok: true, predictedClass: 'routine_m', margin: 0.01, isGreyZone: true },
+      { cfgOverride, httpFn: mockHttp }
+    );
+    assert.equal(arb.ok, true);
+    assert.equal(chatBodyCaptured?.options?.num_ctx, 16384);
+  } finally {
+    resetSemanticTriageCache();
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

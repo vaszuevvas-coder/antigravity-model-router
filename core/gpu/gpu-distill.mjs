@@ -15,6 +15,7 @@ import {
   RAM_DISTILL_CACHE_MAX,
   RAM_DISTILL_CACHE_TTL_MS,
   clampInt,
+  computeOllamaSpeedMetrics,
   getGpuCacheDir,
   getGpuDistillCacheFile,
   gpuRuntime,
@@ -27,14 +28,17 @@ import {
   stripReasoningTags,
 } from './gpu-shared-state.mjs';
 import {
+  detectOllamaModelThinkingCapability,
   ensureOllamaRunning,
   estimateModelVramMb,
   evaluateGpuThermalAndLoadGuard,
   evaluateVramModelFit,
+  getCachedOllamaModelThinkingCapability,
   getCachedOrFetchOllamaTagMap,
   normalizeOllamaTag,
   probeNvidiaGpu,
   reconcileLoadedModelsVram,
+  resolveResidentNumCtx,
   unloadModelsExceedingBudget,
 } from './gpu-vram-runtime.mjs';
 
@@ -160,49 +164,11 @@ export function setDistillCacheEntry(key, entry) {
 }
 
 /**
- * Вычисляет стабильный дискретный размер контекста num_ctx (4096 / 8192 / 12288),
- * чтобы уложиться в 12 ГБ VRAM и избежать лишних перезапусков KV-кэша между запросами.
+ * Вычисляет стабильный резидентный размер контекста num_ctx, делегируя в resolveResidentNumCtx
+ * (сохраняет обратную совместимость сигнатуры computeSafeNumCtx).
  */
-export function computeSafeNumCtx(cfg = {}, hw = null, loadedModels = [], estimatedPromptChars = 4000, tagMap = null) {
-  const safeCfg = cfg && typeof cfg === 'object' ? cfg : {};
-  const { loadedVramMb: ollamaLoadedMb } = reconcileLoadedModelsVram(loadedModels, tagMap, hw);
-  let hwAvailCapMb = 4096;
-  if (hw?.available) {
-    const hasNvidiaFreeMb =
-      hw.vendor === 'nvidia' &&
-      hw.freeMb !== null &&
-      hw.freeMb !== undefined &&
-      hw.freeMb !== '' &&
-      Number.isFinite(Number(hw.freeMb)) &&
-      Number(hw.freeMb) >= 0;
-    if (hasNvidiaFreeMb) {
-      hwAvailCapMb = Number(hw.freeMb) + ollamaLoadedMb - 512;
-    } else if (Number(hw.totalMb) > 0) {
-      hwAvailCapMb = Math.max(2048, hw.totalMb - 1024);
-    } else {
-      hwAvailCapMb = Number(safeCfg.gpuMaxVramMb) || 4096;
-    }
-  }
-  const effectiveBudgetMb = Math.min(Number(safeCfg.gpuMaxVramMb) || 8192, Math.max(2048, hwAvailCapMb));
-
-  let vramCap = 4096;
-  if (effectiveBudgetMb >= 20000) {
-    vramCap = 32768;
-  } else if (effectiveBudgetMb >= 12500) {
-    vramCap = 16384;
-  } else if (effectiveBudgetMb >= 11400) {
-    vramCap = 12288;
-  } else if (effectiveBudgetMb >= 9600) {
-    vramCap = 8192;
-  }
-  const capCtx = Math.min(Number(safeCfg.gpuContextTokens) || vramCap, vramCap);
-
-  // Фиксированный стандартный бакет 8192 избавляет Ollama от пересоздания KV-кэша между вызовами разной длины
-  const stdBucket = Math.min(capCtx, 8192);
-  if ((estimatedPromptChars || 0) <= 19000) {
-    return stdBucket;
-  }
-  return capCtx;
+export function computeSafeNumCtx(cfg = {}, hw = null, loadedModels = [], _estimatedPromptChars = 4000, tagMap = null) {
+  return resolveResidentNumCtx(cfg, hw, loadedModels, tagMap);
 }
 
 /**
@@ -514,7 +480,10 @@ export async function distillText(rawParams = {}) {
         temperature: 0.1,
       },
     };
-    if (/qwen3|gemma4|deepseek/i.test(targetModel)) {
+    const isThinkingModel = httpJsonFn
+      ? (getCachedOllamaModelThinkingCapability(targetModel, cfg.gpuEndpoint) ?? /qwen3|gemma4|deepseek/i.test(targetModel))
+      : Boolean((await detectOllamaModelThinkingCapability(targetModel, cfg, { timeoutMs: 450 }))?.thinking);
+    if (isThinkingModel) {
       body.think = false;
     }
 
@@ -541,6 +510,7 @@ export async function distillText(rawParams = {}) {
     }
     const savedChars = Math.max(0, rawText.length - distilled.length);
     const savedTokensEstimate = Math.round(savedChars / 3.8);
+    const speedMetrics = computeOllamaSpeedMetrics(chatRes.data);
 
     if (!httpJsonFn) {
       recordGpuTelemetryPatch((cur) => ({
@@ -551,6 +521,8 @@ export async function distillText(rawParams = {}) {
         savedChars: (cur.savedChars || 0) + savedChars,
         savedTokensEstimate: (cur.savedTokensEstimate || 0) + savedTokensEstimate,
         lastLatencyMs: latencyMs,
+        ...(speedMetrics.prefillTokPerSec > 0 ? { lastPrefillTokPerSec: speedMetrics.prefillTokPerSec } : {}),
+        ...(speedMetrics.decodeTokPerSec > 0 ? { lastDecodeTokPerSec: speedMetrics.decodeTokPerSec } : {}),
         lastModel: targetModel,
         lastMode: mode,
         lastAt: new Date().toISOString(),
@@ -571,6 +543,8 @@ export async function distillText(rawParams = {}) {
       latencyMs,
       promptEvalCount: chatRes.data?.prompt_eval_count || 0,
       evalCount: chatRes.data?.eval_count || 0,
+      prefillTokPerSec: speedMetrics.prefillTokPerSec,
+      decodeTokPerSec: speedMetrics.decodeTokPerSec,
       summary: distilled,
     };
 

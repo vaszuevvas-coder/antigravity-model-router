@@ -22,8 +22,10 @@ import {
   ramSkillVectorCache,
   ramVectorCache,
   recordGpuTelemetryPatch,
+  resolveNativeMrlDimensions,
   sameEmbedModel,
 } from './gpu-shared-state.mjs';
+import { formatTriageEmbedInput, loadSemanticTriageStore, peekWarmSemanticTriage } from '../semantic-triage.mjs';
 import {
   VRAM_CAP_TOLERANCE_MB,
   ensureOllamaRunning,
@@ -34,6 +36,7 @@ import {
   normalizeOllamaTag,
   probeNvidiaGpu,
   reconcileLoadedModelsVram,
+  resolveResidentNumCtx,
   unloadModelsExceedingBudget,
 } from './gpu-vram-runtime.mjs';
 
@@ -136,13 +139,92 @@ export function formatEmbedInput(text, kind = 'document', model = '') {
   return clean;
 }
 
+const EMBED_QUERY_CACHE_MAX = 384;
+const EMBED_QUERY_CACHE_TTL_MS = 10 * 60 * 1000;
+const embedQueryVectorCache = new Map();
+let embedQueryCacheScope = '';
+
+function isCacheableQueryEmbedKind(kind = '') {
+  return kind === 'query' || kind === 'skill_query' || kind === 'triage_query';
+}
+
+function normalizeQueryCacheKeyText(text = '') {
+  return String(text || '').trim().replace(/\s+/g, ' ');
+}
+
+function buildEmbedQueryCacheKey(model, dim, kind, text) {
+  const normModel = normalizeOllamaTag(model || '');
+  const safeDim = Number.isFinite(Number(dim)) && Number(dim) > 0 ? Math.round(Number(dim)) : 0;
+  const scope = `${normModel}|${safeDim}`;
+  const key = `${scope}|${kind}|${normalizeQueryCacheKeyText(text)}`;
+  return { scope, key };
+}
+
+/**
+ * Clears the in-RAM LRU cache of normalized query embedding vectors (for tests and model/dim resets).
+ */
+export function clearEmbedQueryVectorCache() {
+  embedQueryVectorCache.clear();
+  embedQueryCacheScope = '';
+}
+
+function getCachedEmbedQueryVector(model, dim, kind, text) {
+  if (!isCacheableQueryEmbedKind(kind)) return null;
+  const { scope, key } = buildEmbedQueryCacheKey(model, dim, kind, text);
+  if (embedQueryCacheScope && embedQueryCacheScope !== scope) {
+    embedQueryVectorCache.clear();
+    embedQueryCacheScope = scope;
+    return null;
+  }
+  const entry = embedQueryVectorCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.ts > EMBED_QUERY_CACHE_TTL_MS) {
+    embedQueryVectorCache.delete(key);
+    return null;
+  }
+  // Refresh LRU recency
+  embedQueryVectorCache.delete(key);
+  embedQueryVectorCache.set(key, entry);
+  return new Float32Array(entry.vec);
+}
+
+function setCachedEmbedQueryVector(model, dim, kind, text, vec) {
+  if (!isCacheableQueryEmbedKind(kind) || !vec || typeof vec.length !== 'number' || vec.length === 0) return;
+  const { scope, key } = buildEmbedQueryCacheKey(model, dim, kind, text);
+  if (embedQueryCacheScope && embedQueryCacheScope !== scope) {
+    embedQueryVectorCache.clear();
+  }
+  embedQueryCacheScope = scope;
+  if (embedQueryVectorCache.has(key)) {
+    embedQueryVectorCache.delete(key);
+  } else if (embedQueryVectorCache.size >= EMBED_QUERY_CACHE_MAX) {
+    const oldestKey = embedQueryVectorCache.keys().next().value;
+    if (oldestKey !== undefined) embedQueryVectorCache.delete(oldestKey);
+  }
+  embedQueryVectorCache.set(key, { ts: Date.now(), vec: new Float32Array(vec) });
+}
+
+async function postOllamaEmbedWithMrlFallback(payloadBase, timeoutMs, endpoint, mrlDim = 0, callHttp = ollamaHttpJson) {
+  const payload = mrlDim >= 64 ? { ...payloadBase, dimensions: mrlDim } : { ...payloadBase };
+  let res = await callHttp('POST', '/api/embed', payload, timeoutMs, endpoint);
+  if (!res?.ok && Object.hasOwn(payload, 'dimensions') && /dimension/i.test(String(res?.error || ''))) {
+    const retryPayload = { ...payloadBase };
+    res = await callHttp('POST', '/api/embed', retryPayload, timeoutMs, endpoint);
+  }
+  return res;
+}
+
 /**
  * Генерирует нормализованные векторы эмбеддингов через локальный /api/embed.
  * @param {string[]} texts
- * @param {'document'|'query'} [kind='document']
+ * @param {'document'|'query'|'skill_query'|'triage_query'} [kind='document']
  * @param {object} [opts={}]
  */
-export async function embedTexts(texts = [], kind = 'document', { model = '', timeoutMs = 20000, cfgOverride = null } = {}) {
+export async function embedTexts(
+  texts = [],
+  kind = 'document',
+  { model = '', timeoutMs = 20000, cfgOverride = null, bypassQueryCache = false, httpJsonFn = null } = {}
+) {
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
   if (!cfg.gpuEnabled || !cfg.gpuSemanticSearch) {
     return { ok: false, error: 'GPU semantic search disabled' };
@@ -150,10 +232,29 @@ export async function embedTexts(texts = [], kind = 'document', { model = '', ti
   const list = Array.isArray(texts) ? texts.filter((t) => typeof t === 'string' && t.trim().length > 0) : [];
   if (list.length === 0) return { ok: true, embeddings: [] };
 
-  const ready = await ensureOllamaRunning(cfg);
-  if (!ready.ok) return { ok: false, error: ready.error };
-
   const targetModel = model || cfg.gpuEmbedModel;
+  const mrlDim = resolveNativeMrlDimensions(targetModel, cfg);
+  const cacheDim = mrlDim || (Number(cfg?.gpuEmbedDim) || 0);
+  const isSingleQuery = list.length === 1 && isCacheableQueryEmbedKind(kind);
+
+  if (isSingleQuery && !bypassQueryCache) {
+    const cachedVec = getCachedEmbedQueryVector(targetModel, cacheDim, kind, list[0]);
+    if (cachedVec) {
+      return {
+        ok: true,
+        model: targetModel,
+        embeddings: [cachedVec],
+        fromQueryCache: true,
+      };
+    }
+  }
+
+  const callHttp = typeof httpJsonFn === 'function' ? httpJsonFn : ollamaHttpJson;
+  if (!httpJsonFn) {
+    const ready = await ensureOllamaRunning(cfg);
+    if (!ready.ok) return { ok: false, error: ready.error };
+  }
+
   const estEmbedMb = estimateModelVramMb(targetModel, gpuRuntime.ollamaTagsCache.map, [], cfg.gpuEmbedModel);
   if (estEmbedMb > (cfg.gpuMaxVramMb + VRAM_CAP_TOLERANCE_MB)) {
     return {
@@ -162,11 +263,11 @@ export async function embedTexts(texts = [], kind = 'document', { model = '', ti
       error: `Embed model ${targetModel} (~${(estEmbedMb / 1024).toFixed(1)} GB) exceeds VRAM cap (${Math.round(cfg.gpuMaxVramMb / 1024)} GB)`,
     };
   }
-  const formatted = list.map((t) => formatEmbedInput(t, kind, targetModel));
+  const formatted = list.map((t) =>
+    kind === 'triage_query' ? formatTriageEmbedInput(t, 'query', targetModel) : formatEmbedInput(t, kind, targetModel)
+  );
 
-  const res = await ollamaHttpJson(
-    'POST',
-    '/api/embed',
+  const res = await postOllamaEmbedWithMrlFallback(
     {
       model: targetModel,
       input: formatted.length === 1 ? formatted[0] : formatted,
@@ -174,17 +275,26 @@ export async function embedTexts(texts = [], kind = 'document', { model = '', ti
       keep_alive: cfg.gpuEmbedKeepAlive || cfg.gpuKeepAlive,
     },
     timeoutMs,
-    cfg.gpuEndpoint
+    cfg.gpuEndpoint,
+    mrlDim,
+    callHttp
   );
 
   if (!res.ok || !Array.isArray(res.data?.embeddings)) {
     return { ok: false, error: res.error || 'Ollama /api/embed failed' };
   }
 
+  const embeddings = res.data.embeddings.map((v) =>
+    normalizeVector(v, resolveMrlTargetDim(v?.length || 0, targetModel, cfg))
+  );
+  if (isSingleQuery && embeddings[0] && embeddings[0].length > 0) {
+    setCachedEmbedQueryVector(targetModel, cacheDim, kind, list[0], embeddings[0]);
+  }
+
   return {
     ok: true,
     model: targetModel,
-    embeddings: res.data.embeddings.map((v) => normalizeVector(v, resolveMrlTargetDim(v?.length || 0, targetModel, cfg))),
+    embeddings,
   };
 }
 
@@ -2560,12 +2670,15 @@ export async function peekWarmSemanticBundle(
     recordTelemetry = false,
     includeCode = true,
     includeSkills = true,
+    includeTriage = false,
+    triageCacheDir = '',
     cfgOverride = null,
+    httpJsonFn = null,
   } = {}
 ) {
-  const empty = { semanticFiles: [], semanticSkills: [], skillIndexWarm: false };
+  const empty = { semanticFiles: [], semanticSkills: [], skillIndexWarm: false, semanticTriage: null };
   try {
-    if (gpuRuntime.ollamaOfflineUntilTs > Date.now()) {
+    if (!httpJsonFn && gpuRuntime.ollamaOfflineUntilTs > Date.now()) {
       return empty;
     }
     const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
@@ -2577,6 +2690,9 @@ export async function peekWarmSemanticBundle(
       ? loadWorkspaceVectorStore(path.resolve(wsAbsRoot), cfg.gpuEmbedModel, { cfgOverride: cfg })
       : null;
     const skillStore = includeSkills ? loadSkillVectorStore(cfg.gpuEmbedModel, '', { wsAbsRoot, cfgOverride: cfg }) : null;
+    const triageStore = includeTriage && String(query).trim().length >= 10
+      ? loadSemanticTriageStore(cfg.gpuEmbedModel, { cacheDir: triageCacheDir })
+      : null;
 
     if (includeSkills && skillStore) {
       const scopeKey = skillStore.scopeKey || skillStore.cacheKey || '__default__';
@@ -2610,63 +2726,110 @@ export async function peekWarmSemanticBundle(
 
     const hasCode = Boolean(codeStore && codeStore.files.size > 0);
     const hasSkills = Boolean(skillStore && skillStore.skillsCount > 0);
-    if (!hasCode && !hasSkills) {
+    const hasTriage = Boolean(triageStore && Array.isArray(triageStore.items) && triageStore.items.length > 0);
+    if (!hasCode && !hasSkills && !hasTriage) {
       return { ...empty, skillIndexWarm: false };
     }
+
+    const mrlDim = resolveNativeMrlDimensions(cfg.gpuEmbedModel, cfg);
+    const cacheDim = mrlDim || (Number(cfg?.gpuEmbedDim) || 0);
+    let qCodeVec = hasCode ? getCachedEmbedQueryVector(cfg.gpuEmbedModel, cacheDim, 'query', query) : null;
+    let qSkillVec = hasSkills ? getCachedEmbedQueryVector(cfg.gpuEmbedModel, cacheDim, 'skill_query', query) : null;
+    let qTriageVec = hasTriage ? getCachedEmbedQueryVector(cfg.gpuEmbedModel, cacheDim, 'triage_query', query) : null;
 
     const inputs = [];
     let codeIdx = -1;
     let skillIdx = -1;
-    if (hasCode) {
+    let triageIdx = -1;
+    if (hasCode && !qCodeVec) {
       codeIdx = inputs.length;
       inputs.push(formatEmbedInput(query, 'query', cfg.gpuEmbedModel));
     }
-    if (hasSkills) {
+    if (hasSkills && !qSkillVec) {
       skillIdx = inputs.length;
       inputs.push(formatEmbedInput(query, 'skill_query', cfg.gpuEmbedModel));
     }
+    if (hasTriage && !qTriageVec) {
+      triageIdx = inputs.length;
+      inputs.push(formatTriageEmbedInput(query, 'query', cfg.gpuEmbedModel));
+    }
 
     const t0 = Date.now();
-    const res = await ollamaHttpJson(
-      'POST',
-      '/api/embed',
-      {
-        model: cfg.gpuEmbedModel,
-        input: inputs.length === 1 ? inputs[0] : inputs,
-        truncate: true,
-        keep_alive: cfg.gpuEmbedKeepAlive || cfg.gpuKeepAlive,
-      },
-      timeoutMs,
-      cfg.gpuEndpoint
-    );
-    if (!res.ok || !Array.isArray(res.data?.embeddings) || res.data.embeddings.length === 0) {
-      if (!res.ok && /(?:timeout|deadline)/i.test(String(res.error || '')) && !gpuRuntime.bgEmbedWarmInFlight) {
-        gpuRuntime.bgEmbedWarmInFlight = true;
-        ensureEmbedModelWarm({ cfgOverride: { ...cfg, gpuAutoStart: false }, noAutostart: true }).catch(() => {}).finally(() => {
-          gpuRuntime.bgEmbedWarmInFlight = false;
-        });
+    if (inputs.length > 0) {
+      const callHttp = typeof httpJsonFn === 'function' ? httpJsonFn : ollamaHttpJson;
+      const res = await postOllamaEmbedWithMrlFallback(
+        {
+          model: cfg.gpuEmbedModel,
+          input: inputs.length === 1 ? inputs[0] : inputs,
+          truncate: true,
+          keep_alive: cfg.gpuEmbedKeepAlive || cfg.gpuKeepAlive,
+        },
+        timeoutMs,
+        cfg.gpuEndpoint,
+        mrlDim,
+        callHttp
+      );
+      if (!res.ok || !Array.isArray(res.data?.embeddings) || res.data.embeddings.length === 0) {
+        if (!httpJsonFn && !res.ok && /(?:timeout|deadline)/i.test(String(res.error || '')) && !gpuRuntime.bgEmbedWarmInFlight) {
+          gpuRuntime.bgEmbedWarmInFlight = true;
+          ensureEmbedModelWarm({ cfgOverride: { ...cfg, gpuAutoStart: false }, noAutostart: true }).catch(() => {}).finally(() => {
+            gpuRuntime.bgEmbedWarmInFlight = false;
+          });
+        }
+        return { ...empty, skillIndexWarm: false };
       }
-      return { ...empty, skillIndexWarm: false };
+
+      if (codeIdx >= 0 && Array.isArray(res.data.embeddings[codeIdx])) {
+        const rawCode = res.data.embeddings[codeIdx];
+        qCodeVec = normalizeVector(rawCode, resolveMrlTargetDim(rawCode.length, cfg.gpuEmbedModel, cfg));
+        if (qCodeVec.length > 0) setCachedEmbedQueryVector(cfg.gpuEmbedModel, cacheDim, 'query', query, qCodeVec);
+      }
+      if (skillIdx >= 0 && Array.isArray(res.data.embeddings[skillIdx])) {
+        const rawSkill = res.data.embeddings[skillIdx];
+        qSkillVec = normalizeVector(rawSkill, resolveMrlTargetDim(rawSkill.length, cfg.gpuEmbedModel, cfg));
+        if (qSkillVec.length > 0) setCachedEmbedQueryVector(cfg.gpuEmbedModel, cacheDim, 'skill_query', query, qSkillVec);
+      }
+      if (triageIdx >= 0 && Array.isArray(res.data.embeddings[triageIdx])) {
+        const rawTriage = res.data.embeddings[triageIdx];
+        qTriageVec = normalizeVector(rawTriage, resolveMrlTargetDim(rawTriage.length, cfg.gpuEmbedModel, cfg));
+        if (qTriageVec.length > 0) setCachedEmbedQueryVector(cfg.gpuEmbedModel, cacheDim, 'triage_query', query, qTriageVec);
+      }
     }
 
     let semanticFiles = [];
-    if (codeIdx >= 0 && Array.isArray(res.data.embeddings[codeIdx])) {
-      const rawCode = res.data.embeddings[codeIdx];
-      const qCodeVec = normalizeVector(rawCode, resolveMrlTargetDim(rawCode.length, cfg.gpuEmbedModel, cfg));
+    if (hasCode && qCodeVec && qCodeVec.length > 0) {
       semanticFiles = scoreWorkspaceCodeTargets(qCodeVec, codeStore, { topK, minSim });
     }
 
     let semanticSkills = [];
     let skillScoredOk = false;
-    if (skillIdx >= 0 && Array.isArray(res.data.embeddings[skillIdx])) {
-      const rawSkill = res.data.embeddings[skillIdx];
-      const qSkillVec = normalizeVector(rawSkill, resolveMrlTargetDim(rawSkill.length, cfg.gpuEmbedModel, cfg));
+    if (hasSkills && qSkillVec && qSkillVec.length > 0) {
       const scored = scoreSkillVectorsWithQueryVec(qSkillVec, skillStore, { topK: skillTopK });
       semanticSkills = scored.candidates;
       skillScoredOk = true;
     }
 
-    if (recordTelemetry && (semanticFiles.length > 0 || semanticSkills.length > 0)) {
+    let semanticTriage = null;
+    if (hasTriage && qTriageVec && qTriageVec.length > 0) {
+      try {
+        const remLlmMs = Math.max(80, Math.min(220, timeoutMs - (Date.now() - t0)));
+        const triRes = await peekWarmSemanticTriage(query, {
+          cfgOverride: cfg,
+          cacheDir: triageCacheDir,
+          precomputedQueryVec: qTriageVec,
+          allowGreyZoneLlm: true,
+          requireWarmLlm: true,
+          llmTimeoutMs: remLlmMs,
+          detachedWarm: false,
+          httpFn: httpJsonFn,
+        });
+        if (triRes?.ok) {
+          semanticTriage = triRes;
+        }
+      } catch {}
+    }
+
+    if (recordTelemetry && (semanticFiles.length > 0 || semanticSkills.length > 0 || semanticTriage?.ok)) {
       recordGpuTelemetryPatch((cur) => ({
         ...cur,
         semanticSearches: (cur.semanticSearches || 0) + 1,
@@ -2677,7 +2840,7 @@ export async function peekWarmSemanticBundle(
       }));
     }
 
-    return { semanticFiles, semanticSkills, skillIndexWarm: hasSkills && skillScoredOk };
+    return { semanticFiles, semanticSkills, skillIndexWarm: hasSkills && skillScoredOk, semanticTriage };
   } catch {
     return empty;
   }
@@ -2688,16 +2851,23 @@ export async function peekWarmSemanticBundle(
  * @param {string} query
  * @param {object} [opts={}]
  */
-export async function peekWarmSemanticSkills(query, { topK = 3, timeoutMs = 180, wsAbsRoot = '' } = {}) {
+export async function peekWarmSemanticSkills(
+  query,
+  { topK = 3, timeoutMs = 180, wsAbsRoot = '', includeTriage = false, triageCacheDir = '', cfgOverride = null } = {}
+) {
   const bundle = await peekWarmSemanticBundle(wsAbsRoot, query, {
     skillTopK: topK,
     timeoutMs,
     includeCode: false,
     includeSkills: true,
+    includeTriage,
+    triageCacheDir,
+    cfgOverride,
   });
   return {
     semanticSkills: bundle.semanticSkills,
     skillIndexWarm: bundle.skillIndexWarm,
+    ...(bundle.semanticTriage ? { semanticTriage: bundle.semanticTriage } : {}),
   };
 }
 
@@ -2820,7 +2990,7 @@ export async function classifySkillWithLlm(
     options: {
       temperature: 0,
       num_predict: 96,
-      num_ctx: 4096,
+      num_ctx: resolveResidentNumCtx(cfg),
     },
   };
   if (/qwen3|gemma4/i.test(targetModel)) {

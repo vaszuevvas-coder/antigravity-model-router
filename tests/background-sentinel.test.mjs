@@ -1445,3 +1445,37 @@ test('14. AUD-237, AUD-238, AUD-239, AUD-528 & AUD-609: prepare_commit multi-lin
     try { fs.rmSync(tmpCache, { recursive: true, force: true, maxRetries: 10, retryDelay: 60 }); } catch {}
   }
 });
+
+test('15. Wave A (#2): BackgroundSentinel P0 lease protects GPU passes during PreInvocation window', async () => {
+  const { isForegroundGpuLeaseActive, releaseForegroundGpuLease } = await import('../core/local-gpu-engine.mjs');
+  const tmpWs = makeTempDir('amr-sentinel-p0lease-ws-');
+  const tmpCache = makeTempDir('amr-sentinel-p0lease-cache-');
+  try {
+    fs.writeFileSync(path.join(tmpWs, 'mod.mjs'), 'export const ping = () => 1;\n', 'utf8');
+    const s = new BackgroundSentinel({
+      cacheDir: tmpCache,
+      stateOverride: { sentinelEnabled: true, sentinelSymbolCards: true, sentinelLocalBugBot: true, gpuEnabled: true },
+    });
+
+    const preRes = s.preempt('pre_invocation', { leaseMs: 3000 });
+    assert.equal(preRes.ok, true);
+    assert.ok(preRes.leaseUntilTs > Date.now() + 1500, 'Expected active P0 lease window (~3s)');
+    assert.equal(s.isP0LeaseActive(), true);
+    assert.equal(isForegroundGpuLeaseActive(), true);
+
+    let gpuCalls = 0;
+    const mockHttp = async () => {
+      gpuCalls += 1;
+      return { ok: true, data: { message: { content: '{}' } } };
+    };
+    const cardsRes = await s.runIdleSymbolCardsPass(tmpWs, null, { httpJsonFn: mockHttp });
+    const bbRes = await s.runIdleLocalBugBotPass(tmpWs, null, { httpJsonFn: mockHttp });
+    assert.equal(cardsRes.skippedP0Lease, true);
+    assert.equal(bbRes.skippedP0Lease, true);
+    assert.equal(gpuCalls, 0, 'Background GPU passes must yield while P0 lease is active');
+  } finally {
+    releaseForegroundGpuLease();
+    try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
+    try { fs.rmSync(tmpCache, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
+  }
+});

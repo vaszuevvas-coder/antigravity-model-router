@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { SqliteKnowledgeHub } from '../core/sqlite-knowledge-hub.mjs';
+import { SqliteKnowledgeHub, resolveSqlitePragmaTuning } from '../core/sqlite-knowledge-hub.mjs';
 import { RamMemoryEngine } from '../core/ram-memory-engine.mjs';
 import { executeMcpTool } from '../core/ram-memory-mcp.mjs';
 
@@ -321,4 +321,53 @@ test('5. AUD-029/541/SEAM-024 & AUD-030: transient SQLITE_BUSY does not latch js
     hub.close();
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 }); } catch {}
   }
+});
+
+test('5. Wave A (#3): DDR5 PRAGMA tuning, StatementSync cache reuse/clear & clean Windows close without EBUSY', () => {
+  const prodPath = path.join(path.parse(os.tmpdir()).root, 'persistent-tunnel-cache', 'tunnel-knowledge.sqlite');
+  const prod64 = resolveSqlitePragmaTuning(prodPath, { totalMemBytes: 64 * 1024 ** 3, isTestContext: false });
+  assert.equal(prod64.cacheSizeKb, -65536);
+  assert.equal(prod64.tempStore, 'MEMORY');
+  assert.equal(prod64.mmapSizeBytes, 268435456);
+
+  const prod8 = resolveSqlitePragmaTuning(prodPath, { totalMemBytes: 8 * 1024 ** 3, isTestContext: false });
+  assert.equal(prod8.cacheSizeKb, -32768);
+  assert.equal(prod8.mmapSizeBytes, 67108864);
+
+  const testIso = resolveSqlitePragmaTuning(path.join(os.tmpdir(), 'iso.sqlite'), { totalMemBytes: 64 * 1024 ** 3, isTestContext: true });
+  assert.equal(testIso.cacheSizeKb, -8192);
+  assert.equal(testIso.mmapSizeBytes, 0, 'Test/temp isolate must disable mmap_size to prevent Windows EBUSY');
+
+  const tmpDir = makeTempDir('amr-sqlite-wavea-');
+  const wsDir = path.join(tmpDir, 'repo');
+  fs.mkdirSync(wsDir, { recursive: true });
+  const dbPath = path.join(tmpDir, 'wavea.sqlite');
+  const hub = new SqliteKnowledgeHub({ dbPath });
+  try {
+    const db = hub._ensureDb();
+    assert.ok(db, 'Expected sqlite_wal db instance');
+
+    const tempStoreRow = db.prepare('PRAGMA temp_store;').get();
+    assert.equal(Number(tempStoreRow?.temp_store), 2, 'PRAGMA temp_store must be MEMORY (2)');
+    const cacheSizeRow = db.prepare('PRAGMA cache_size;').get();
+    assert.equal(Number(cacheSizeRow?.cache_size), -8192, 'Test isolate cache_size must be scaled to -8192');
+    const mmapRow = db.prepare('PRAGMA mmap_size;').get();
+    assert.equal(Number(mmapRow?.mmap_size || 0), 0, 'Test isolate mmap_size must be 0');
+
+    hub.recordVictoryRecipe({ workspaceRoot: wsDir, errorExcerpt: 'TypeError: x is undefined', fixSummary: 'Guard x before access' });
+    assert.ok(hub._stmtCache.size > 0, 'Expected _stmtCache to hold prepared StatementSync entries');
+    const stmtSql = 'SELECT COUNT(*) AS cnt FROM victory_recipes WHERE ws_key = ?';
+    const s1 = hub._prepare(db, stmtSql);
+    const s2 = hub._prepare(db, stmtSql);
+    assert.strictEqual(s1, s2, 'Repeated _prepare(db, sql) must return the exact cached StatementSync instance');
+
+    const stats = hub.getStats(wsDir);
+    assert.equal(stats.ok, true);
+    assert.equal(stats.recipesCount, 1);
+  } finally {
+    hub.close();
+  }
+
+  assert.equal(hub._stmtCache.size, 0, 'close() must clear _stmtCache');
+  assert.doesNotThrow(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 });

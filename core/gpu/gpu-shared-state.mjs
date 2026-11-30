@@ -130,6 +130,8 @@ export const gpuRuntime = {
   lastHostRamWarmTs: 0,
   activeLocalChatCount: 0,
   lastForegroundGpuTs: 0,
+  p0LeaseUntilTs: 0,
+  p0LeaseReason: '',
 };
 
 export const inFlightDistillMap = new Map();
@@ -171,12 +173,90 @@ export function registerBackgroundGpuController(controller) {
 }
 
 /**
+ * Acquires a short P0 foreground GPU lease (typically 2.5–4s) so background sentinel ticks
+ * and debounced indexers do not grab the GPU between steps of a single PreInvocation.
+ * @param {number} [durationMs=3000]
+ * @param {string} [reason='foreground_p0']
+ * @returns {{ active: boolean, leaseUntilTs: number, remainingMs: number, reason: string }}
+ */
+export function acquireForegroundGpuLease(durationMs = 3000, reason = 'foreground_p0') {
+  const now = Date.now();
+  const safeMs = Number.isFinite(Number(durationMs)) ? Math.max(0, Math.min(15000, Math.round(Number(durationMs)))) : 3000;
+  if (safeMs <= 0) {
+    gpuRuntime.p0LeaseUntilTs = 0;
+    gpuRuntime.p0LeaseReason = '';
+    return { active: false, leaseUntilTs: 0, remainingMs: 0, reason: '' };
+  }
+  const nextUntil = now + safeMs;
+  gpuRuntime.p0LeaseUntilTs = Math.max(gpuRuntime.p0LeaseUntilTs || 0, nextUntil);
+  gpuRuntime.p0LeaseReason = String(reason || 'foreground_p0');
+  gpuRuntime.lastForegroundGpuTs = now;
+  return {
+    active: true,
+    leaseUntilTs: gpuRuntime.p0LeaseUntilTs,
+    remainingMs: Math.max(0, gpuRuntime.p0LeaseUntilTs - now),
+    reason: gpuRuntime.p0LeaseReason,
+  };
+}
+
+/**
+ * Releases any active P0 foreground GPU lease (primarily for deterministic test cleanup).
+ */
+export function releaseForegroundGpuLease() {
+  gpuRuntime.p0LeaseUntilTs = 0;
+  gpuRuntime.p0LeaseReason = '';
+}
+
+/**
+ * Returns remaining milliseconds on the active P0 foreground GPU lease (0 if expired/inactive).
+ * @param {number} [now=Date.now()]
+ * @returns {number}
+ */
+export function getForegroundGpuLeaseRemainingMs(now = Date.now()) {
+  const until = Number(gpuRuntime.p0LeaseUntilTs || 0);
+  return until > now ? Math.max(0, until - now) : 0;
+}
+
+/**
+ * Reports whether a P0 foreground GPU lease is currently active.
+ * @param {number} [now=Date.now()]
+ * @returns {boolean}
+ */
+export function isForegroundGpuLeaseActive(now = Date.now()) {
+  return getForegroundGpuLeaseRemainingMs(now) > 0;
+}
+
+/**
+ * Resolves native Ollama `/api/embed` Matryoshka (`dimensions`) parameter for MRL-capable models
+ * (e.g. `qwen3-embedding`). Returns 0 when model is non-MRL or configured dimension is invalid (< 64).
+ * @param {string} [model='']
+ * @param {object} [cfg={}]
+ * @returns {number}
+ */
+export function resolveNativeMrlDimensions(model = '', cfg = {}) {
+  if (!/qwen3/i.test(String(model || ''))) return 0;
+  const hasExplicit = cfg && typeof cfg === 'object' && Object.hasOwn(cfg, 'gpuEmbedDim') && cfg.gpuEmbedDim !== undefined;
+  const raw = hasExplicit ? Number(cfg.gpuEmbedDim) : DEFAULT_GPU_CONFIG.gpuEmbedDim;
+  if (!Number.isFinite(raw) || raw < 64) return 0;
+  return Math.min(4096, Math.round(raw));
+}
+
+/**
  * Immediately aborts all active background GPU requests and records the foreground activity timestamp.
  * @param {string} [reason='foreground_p0']
- * @returns {{ preemptedCount: number, reason: string, ts: number }}
+ * @param {{ leaseMs?: number }} [opts={}]
+ * @returns {{ preemptedCount: number, reason: string, ts: number, leaseUntilTs: number }}
  */
-export function preemptBackgroundGpuWork(reason = 'foreground_p0') {
+export function preemptBackgroundGpuWork(reason = 'foreground_p0', opts = {}) {
   gpuRuntime.lastForegroundGpuTs = Date.now();
+  const requestedLeaseMs = typeof opts === 'number'
+    ? opts
+    : (opts && typeof opts === 'object' && opts.leaseMs !== undefined
+        ? Number(opts.leaseMs)
+        : (reason === 'pre_invocation' ? 3000 : 0));
+  if (Number.isFinite(requestedLeaseMs) && requestedLeaseMs > 0) {
+    acquireForegroundGpuLease(requestedLeaseMs, reason);
+  }
   let preemptedCount = 0;
   for (const ctrl of Array.from(activeBackgroundGpuControllers)) {
     activeBackgroundGpuControllers.delete(ctrl);
@@ -188,7 +268,12 @@ export function preemptBackgroundGpuWork(reason = 'foreground_p0') {
     } catch {}
   }
   activeBackgroundGpuControllers.clear();
-  return { preemptedCount, reason, ts: gpuRuntime.lastForegroundGpuTs };
+  return {
+    preemptedCount,
+    reason,
+    ts: gpuRuntime.lastForegroundGpuTs,
+    leaseUntilTs: Number(gpuRuntime.p0LeaseUntilTs || 0),
+  };
 }
 
 /**
@@ -793,6 +878,29 @@ export function ollamaHttpJson(method, urlPath, bodyObj = null, timeoutMs = 1500
   });
 }
 
+/**
+ * Computes Ollama prefill (prompt eval) and decode (generation) speed in tok/s
+ * from response nanosecond duration counters.
+ * @param {object|null} [data=null]
+ * @returns {{ prefillTokPerSec: number, decodeTokPerSec: number }}
+ */
+export function computeOllamaSpeedMetrics(data = null) {
+  const safe = data && typeof data === 'object' ? data : {};
+  const promptCount = Number(safe.prompt_eval_count || 0);
+  const promptDurNs = Number(safe.prompt_eval_duration || 0);
+  const evalCount = Number(safe.eval_count || 0);
+  const evalDurNs = Number(safe.eval_duration || 0);
+  const prefillTokPerSec =
+    Number.isFinite(promptCount) && promptCount > 0 && Number.isFinite(promptDurNs) && promptDurNs > 0
+      ? Number((promptCount / (promptDurNs / 1e9)).toFixed(1))
+      : 0;
+  const decodeTokPerSec =
+    Number.isFinite(evalCount) && evalCount > 0 && Number.isFinite(evalDurNs) && evalDurNs > 0
+      ? Number((evalCount / (evalDurNs / 1e9)).toFixed(1))
+      : 0;
+  return { prefillTokPerSec, decodeTokPerSec };
+}
+
 export function defaultGpuTelemetry() {
   return {
     distillCalls: 0,
@@ -807,6 +915,8 @@ export function defaultGpuTelemetry() {
     savedChars: 0,
     savedTokensEstimate: 0,
     lastLatencyMs: 0,
+    lastPrefillTokPerSec: 0,
+    lastDecodeTokPerSec: 0,
     lastModel: '',
     lastMode: '',
     lastAt: null,

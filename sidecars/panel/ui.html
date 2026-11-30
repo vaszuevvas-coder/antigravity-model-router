@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-EeX3c8VrBIaJ0VLzpscTCpNhV5BJc7MsGqESnexLPSc='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-rkKIh1SpmDGIKWNyvz0vWXMW/jzz5bdljllPFtRefKc='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -23570,6 +23570,14 @@
         const rawGpuFrac = Math.max(0, Math.min(1, loadedVramMb / capVramMb));
         const liveUtilPct = Math.max(0, Math.min(100, Math.round(Number(gpuHw.utilPct || 0))));
         const liveTempC = Math.max(0, Math.round(Number(gpuHw.tempC || 0)));
+        const lastPrefillTps = Number(gpuTel.lastPrefillTokPerSec || 0);
+        const lastDecodeTps = Number(gpuTel.lastDecodeTokPerSec || 0);
+        const speedSuffix = (gpuEnabled && (lastDecodeTps > 0 || lastPrefillTps > 0))
+          ? (' · ' + (lastPrefillTps > 0 ? Math.round(lastPrefillTps) : '—') + '/' + (lastDecodeTps > 0 ? lastDecodeTps.toFixed(1) : '—') + ' tok/s')
+          : '';
+        const speedTipSuffix = (lastDecodeTps > 0 || lastPrefillTps > 0)
+          ? (L(' · Скорость: prefill ', ' · Speed: prefill ') + (lastPrefillTps > 0 ? lastPrefillTps.toFixed(1) : '—') + ' / decode ' + (lastDecodeTps > 0 ? lastDecodeTps.toFixed(1) : '—') + ' tok/s')
+          : '';
         const hwSensorsSuffix = (gpuEnabled && gpuHw.available && (liveTempC > 0 || liveUtilPct > 0))
           ? ((isRu() ? ' · Ядро ' : ' · Core ') + liveUtilPct + '% · ' + (liveTempC > 0 ? (liveTempC + '°C') : '—'))
           : '';
@@ -23577,7 +23585,7 @@
         if (gpuCapPct) {
           setHwTextIfChanged(gpuCapPct, !gpuEnabled
             ? L('Выкл', 'Off')
-            : ('VRAM ' + formatHwCapPctLabel(loadedVramMb, capVramMb) + hwSensorsSuffix));
+            : ('VRAM ' + formatHwCapPctLabel(loadedVramMb, capVramMb) + hwSensorsSuffix + speedSuffix));
         }
         setHwTooltipTitle(
           gpuMetric,
@@ -23588,16 +23596,16 @@
                   gpuHw.name +
                   ' · Модели Ollama: ' + usedVramGb + ' ГБ' +
                   ' · Всего на GPU: ' + ((gpuHw.usedMb || 0) / 1024).toFixed(1) + ' / ' + ((gpuHw.totalMb || 0) / 1024).toFixed(1) + ' ГБ' +
-                  ' (свободно ' + ((gpuHw.freeMb || 0) / 1024).toFixed(1) + ' ГБ) · Ядро: ' + liveUtilPct + '% · ' + liveTempC + '°C'
+                  ' (свободно ' + ((gpuHw.freeMb || 0) / 1024).toFixed(1) + ' ГБ) · Ядро: ' + liveUtilPct + '% · ' + liveTempC + '°C' + speedTipSuffix
                 )
                 : (
                   gpuHw.name +
                   ' · Ollama models: ' + usedVramGb + ' GB' +
                   ' · Total GPU: ' + ((gpuHw.usedMb || 0) / 1024).toFixed(1) + ' / ' + ((gpuHw.totalMb || 0) / 1024).toFixed(1) + ' GB' +
-                  ' (free ' + ((gpuHw.freeMb || 0) / 1024).toFixed(1) + ' GB) · Core: ' + liveUtilPct + '% · ' + liveTempC + '°C'
+                  ' (free ' + ((gpuHw.freeMb || 0) / 1024).toFixed(1) + ' GB) · Core: ' + liveUtilPct + '% · ' + liveTempC + '°C' + speedTipSuffix
                 )
             )
-            : ''
+            : (speedTipSuffix ? speedTipSuffix.replace(/^ · /, '') : '')
         );
         let gpuOpTipText = '';
         if (!gpuEnabled) {

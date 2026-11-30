@@ -568,3 +568,164 @@ test('6. IPC /gpu/chat client disconnect abort & postRamDaemonJson signal/stopOn
     try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 });
+
+test('7. Wave A (#2): /hook/pre-invocation acquires P0 lease and coalesces warm semanticTriage in 1 /api/embed round-trip', async () => {
+  const {
+    clearEmbedQueryVectorCache,
+    isForegroundGpuLeaseActive,
+    releaseForegroundGpuLease,
+  } = await import('../core/local-gpu-engine.mjs');
+  const {
+    SEMANTIC_TRIAGE_CLASSES,
+    SEMANTIC_TRIAGE_PROTOTYPES,
+    resetSemanticTriageCache,
+    warmSemanticTriagePrototypes,
+  } = await import('../core/semantic-triage.mjs');
+  const { handlePreInvocation } = await import('../core/hook-runner.mjs');
+
+  const tmpDir = makeTempDir('tunnel-wavea-coalesce-');
+  const wsDir = path.join(tmpDir, 'ws');
+  const cacheDir = path.join(tmpDir, 'cache');
+  fs.mkdirSync(wsDir, { recursive: true });
+  fs.mkdirSync(cacheDir, { recursive: true });
+  fs.writeFileSync(path.join(wsDir, 'lock.mjs'), 'export function acquireCacheLock(k) { return k; }\n', 'utf8');
+
+  const prevCacheEnv = process.env.TUNNEL_CACHE_DIR;
+  const prevStateEnv = process.env.TUNNEL_TEST_STATE_PATH;
+  const statePath = path.join(tmpDir, 'router-state.json');
+
+  let queryEmbedCallCount = 0;
+  const classIdx = Object.fromEntries(SEMANTIC_TRIAGE_CLASSES.map((c, i) => [c, i]));
+  const makeVec = (hotIdx) => {
+    const v = new Array(12).fill(0);
+    v[hotIdx % 12] = 1;
+    return v;
+  };
+  const mockOllama = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      const body = raw ? JSON.parse(raw) : {};
+      if (req.url === '/api/embed') {
+        const inputs = Array.isArray(body.input) ? body.input : [body.input];
+        if (inputs.some((s) => typeof s === 'string' && s.includes('acquireCacheLock'))) {
+          queryEmbedCallCount += 1;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          embeddings: inputs.map(() => makeVec(classIdx.narrow_deep * 2)),
+        }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ models: [] }));
+    });
+  });
+
+  const engine = new RamMemoryEngine({ budgetMb: 64 });
+  let daemonSrv = null;
+  try {
+    await new Promise((r) => mockOllama.listen(0, '127.0.0.1', r));
+    const ollamaEndpoint = `http://127.0.0.1:${mockOllama.address().port}`;
+    process.env.TUNNEL_CACHE_DIR = cacheDir;
+    process.env.TUNNEL_TEST_STATE_PATH = statePath;
+    fs.writeFileSync(
+      statePath,
+      JSON.stringify({
+        ramCacheEnabled: true,
+        gpuEnabled: true,
+        gpuSemanticSearch: true,
+        gpuEndpoint: ollamaEndpoint,
+        gpuEmbedModel: 'qwen3-embedding:4b',
+        gpuEmbedDim: 512,
+        gpuChatModel: 'qwen3.5:9b',
+      }),
+      'utf8'
+    );
+
+    clearEmbedQueryVectorCache();
+    resetSemanticTriageCache();
+    releaseForegroundGpuLease();
+
+    // Pre-warm triage store in cacheDir using mock prototypes
+    const warmRes = await warmSemanticTriagePrototypes({
+      cfgOverride: {
+        gpuEnabled: true,
+        gpuSemanticSearch: true,
+        gpuEndpoint: ollamaEndpoint,
+        gpuEmbedModel: 'qwen3-embedding:4b',
+        gpuEmbedDim: 512,
+      },
+      cacheDir,
+      httpFn: async () => ({
+        ok: true,
+        data: {
+          embeddings: SEMANTIC_TRIAGE_PROTOTYPES.map((p) => makeVec(classIdx[p.cls] * 2)),
+        },
+      }),
+    });
+    assert.equal(warmRes.ok, true);
+    await engine.warmWorkspaceAsync(wsDir, { startWatcher: false });
+
+    // 7a) Direct dispatchIpcRoute('/hook/pre-invocation') acquires P0 lease and returns coalesced semanticTriage
+    queryEmbedCallCount = 0;
+    const ipcRes = await dispatchIpcRoute(
+      'POST',
+      '/hook/pre-invocation',
+      { wsPath: wsDir, query: 'Debug race condition in acquireCacheLock across concurrent hooks' },
+      { engine }
+    );
+    assert.equal(ipcRes.status, 200);
+    assert.equal(ipcRes.body?.ok, true);
+    assert.equal(isForegroundGpuLeaseActive(), true, '/hook/pre-invocation must acquire P0 foreground lease');
+    assert.equal(ipcRes.body?.semanticTriage?.ok, true, '/hook/pre-invocation must return coalesced semanticTriage');
+    assert.equal(ipcRes.body?.semanticTriage?.predictedClass, 'narrow_deep');
+    assert.equal(queryEmbedCallCount, 1, 'Expected exactly 1 query /api/embed round-trip for warm pre-invocation');
+
+    // 7b) End-to-end hook-runner handlePreInvocation reuses daemon semanticTriage without a duplicate /api/embed
+    clearEmbedQueryVectorCache();
+    daemonSrv = http.createServer((req, res) => handleIpcHttpRequest(req, res, { skipAuth: true, engine }));
+    await new Promise((r) => daemonSrv.listen(0, '127.0.0.1', r));
+    fs.writeFileSync(
+      path.join(cacheDir, 'ram-daemon.json'),
+      JSON.stringify({ pid: process.pid, port: daemonSrv.address().port, token: 'wavea-test-token', workspaces: [wsDir] }),
+      'utf8'
+    );
+
+    queryEmbedCallCount = 0;
+    const hookOut = await handlePreInvocation(
+      {
+        workspacePath: wsDir,
+        conversationId: 'wavea-coalesce-test',
+        userInput: 'Investigate concurrent race condition inside acquireCacheLock in lock.mjs',
+      },
+      {
+        ramCacheEnabled: true,
+        gpuEnabled: true,
+        gpuSemanticSearch: true,
+        gpuEndpoint: ollamaEndpoint,
+        gpuEmbedModel: 'qwen3-embedding:4b',
+        gpuEmbedDim: 512,
+        gpuChatModel: 'qwen3.5:9b',
+      }
+    );
+    assert.ok(hookOut && typeof hookOut === 'object');
+    assert.equal(queryEmbedCallCount, 1, 'hook-runner must reuse daemon semanticTriage with 0 duplicate query /api/embed calls');
+  } finally {
+    releaseForegroundGpuLease();
+    clearEmbedQueryVectorCache();
+    resetSemanticTriageCache();
+    try { engine.close(); } catch {}
+    if (prevCacheEnv === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCacheEnv;
+    if (prevStateEnv === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevStateEnv;
+    try { daemonSrv?.closeAllConnections?.(); } catch {}
+    try { mockOllama.closeAllConnections?.(); } catch {}
+    await Promise.all([
+      daemonSrv ? new Promise((r) => { try { daemonSrv.close(() => r()); } catch { r(); } }) : Promise.resolve(),
+      new Promise((r) => { try { mockOllama.close(() => r()); } catch { r(); } }),
+    ]);
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
+  }
+});

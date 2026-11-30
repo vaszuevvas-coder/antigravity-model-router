@@ -28,6 +28,7 @@ import {
   generateIdleModuleSymbolCard,
   generateLocalCommitSummary,
   getMsSinceLastForegroundGpu,
+  isForegroundGpuLeaseActive,
   loadGpuConfig,
   preemptBackgroundGpuWork,
   reviewGitDiffHunkLocally,
@@ -820,6 +821,7 @@ export class BackgroundSentinel {
     this.stateOverride = stateOverride;
     this.lastActivityTs = Date.now();
     this.lastPreemptTs = 0;
+    this.p0LeaseUntilTs = 0;
     this.preemptedCount = 0;
     this.speculativeHits = 0;
     this.currentState = 'idle';
@@ -1028,10 +1030,33 @@ export class BackgroundSentinel {
   }
 
   /**
-   * P0 Preemption: immediately aborts any in-flight background GPU call or shadow test runner (<5ms).
+   * Reports whether a P0 foreground lease is currently protecting GPU/background ticks.
+   * @param {number} [now=Date.now()]
+   * @returns {boolean}
    */
-  preempt(reason = 'foreground_p0') {
-    this.lastActivityTs = Date.now();
+  isP0LeaseActive(now = Date.now()) {
+    return (this.p0LeaseUntilTs || 0) > now || isForegroundGpuLeaseActive(now);
+  }
+
+  /**
+   * P0 Preemption: immediately aborts any in-flight background GPU call or shadow test runner (<5ms).
+   * @param {string} [reason='foreground_p0']
+   * @param {{ leaseMs?: number }} [opts={}]
+   */
+  preempt(reason = 'foreground_p0', opts = {}) {
+    const nowTs = Date.now();
+    this.lastActivityTs = nowTs;
+    const requestedLeaseMs = typeof opts === 'number'
+      ? opts
+      : (opts && typeof opts === 'object' && opts.leaseMs !== undefined
+          ? Number(opts.leaseMs)
+          : (reason === 'pre_invocation' ? 3000 : 0));
+    const safeLeaseMs = Number.isFinite(requestedLeaseMs) && requestedLeaseMs > 0
+      ? Math.min(15000, Math.round(requestedLeaseMs))
+      : 0;
+    if (safeLeaseMs > 0) {
+      this.p0LeaseUntilTs = Math.max(this.p0LeaseUntilTs || 0, nowTs + safeLeaseMs);
+    }
     const hasActiveCtrl =
       (this.activeAbortController && !this.activeAbortController.signal.aborted) ||
       Array.from(this.activeAbortControllers).some((c) => c && !c.signal.aborted);
@@ -1068,7 +1093,7 @@ export class BackgroundSentinel {
       this.activeChildProc = null;
     }
 
-    const gpuRes = preemptBackgroundGpuWork(reason);
+    const gpuRes = preemptBackgroundGpuWork(reason, safeLeaseMs > 0 ? { leaseMs: safeLeaseMs } : {});
     const preemptedGpuCount = Number(gpuRes?.preemptedCount || 0);
     const preempted = hadLocalActive || preemptedGpuCount > 0;
 
@@ -1094,6 +1119,7 @@ export class BackgroundSentinel {
       preempted,
       preemptedGpuCount,
       preemptedCount: this.preemptedCount,
+      leaseUntilTs: Math.max(this.p0LeaseUntilTs || 0, Number(gpuRes?.leaseUntilTs || 0)),
     };
   }
 
@@ -1451,6 +1477,9 @@ export class BackgroundSentinel {
 
     const absRoot = resolve(wsPath || process.cwd());
     const wsState = this._getOrCreateWsState(absRoot);
+    if (!opts.force && (this.p0LeaseUntilTs > Date.now() || (!opts.httpJsonFn && isForegroundGpuLeaseActive()))) {
+      return { ok: true, skipped: true, skippedP0Lease: true, findings: [] };
+    }
     if (!opts.httpJsonFn && !opts.force) {
       const gpuCfg = loadGpuConfig(opts.cfgOverride || {});
       if (!gpuCfg.gpuEnabled) {
@@ -1603,6 +1632,9 @@ export class BackgroundSentinel {
 
     const absRoot = resolve(wsPath || process.cwd());
     const wsState = this._getOrCreateWsState(absRoot);
+    if (!opts.force && (this.p0LeaseUntilTs > Date.now() || (!opts.httpJsonFn && isForegroundGpuLeaseActive()))) {
+      return { ok: true, skipped: true, skippedP0Lease: true, indexedNow: 0 };
+    }
     if (!opts.httpJsonFn && !opts.force) {
       const gpuCfg = loadGpuConfig(opts.cfgOverride || {});
       if (!gpuCfg.gpuEnabled) {
@@ -2468,6 +2500,7 @@ export class BackgroundSentinel {
 
     const tick = async () => {
       if (this.tickInFlight) return;
+      if (this.isP0LeaseActive()) return;
       const cfg = this._getConfig();
       if (!cfg.sentinelEnabled) return;
 
@@ -2486,7 +2519,7 @@ export class BackgroundSentinel {
       try {
         await this._withPassLock(async () => {
           for (const wsState of this.workspaces.values()) {
-            if (Date.now() - this.lastActivityTs < 2500) break;
+            if (this.isP0LeaseActive() || Date.now() - this.lastActivityTs < 2500) break;
 
             if (effectiveIdleMs >= 2500 && cfg.sentinelShadowGuard && wsState.shadowGuardDirty) {
               await this.runShadowGuardPass(wsState.absRoot, this.ramEngineRef);

@@ -18,6 +18,7 @@ import { computeMaxRamBudgetMb } from './hardware-profiler.mjs';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
 import { enrichMultiTurnChatQuery, RamMemoryEngine } from './ram-memory-engine.mjs';
 import {
+  acquireForegroundGpuLease,
   distillLocalFile,
   distillText,
   enforceVramCapInOllama,
@@ -28,12 +29,14 @@ import {
   indexSingleFileVector,
   indexSkillVectors,
   indexWorkspaceVectors,
+  isForegroundGpuLeaseActive,
   isLocalChatActive,
   loadGpuConfig,
   matchSkillsAi,
   peekWarmSemanticBundle,
   peekWarmSemanticSkills,
   peekWarmSemanticTargets,
+  preemptBackgroundGpuWork,
   probeNvidiaGpu,
   runLocalProjectChat,
   unloadAllModels,
@@ -688,7 +691,7 @@ function scheduleDebouncedFileReindex(wsAbsRoot, entry, targetEngine = engine, d
         debouncedReindexTimers.delete(key);
         if (daemonShuttingDown) return;
         try {
-          if ((isLocalChatActive() || activeChatIpcCount > 0) && attempt < 4) {
+          if ((isLocalChatActive() || isForegroundGpuLeaseActive() || activeChatIpcCount > 0) && attempt < 4) {
             scheduleTick(2000, attempt + 1);
             return;
           }
@@ -1072,8 +1075,14 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
   }
 
   if (method === 'POST' && url === '/hook/pre-invocation') {
+    const preLeaseMs = 3000;
     try {
-      sentinel?.preempt?.('pre_invocation');
+      if (sentinel && typeof sentinel.preempt === 'function') {
+        sentinel.preempt('pre_invocation', { leaseMs: preLeaseMs });
+      } else {
+        preemptBackgroundGpuWork('pre_invocation', { leaseMs: preLeaseMs });
+      }
+      acquireForegroundGpuLease(preLeaseMs, 'pre_invocation');
     } catch {}
     const wsPath = typeof body.wsPath === 'string' ? body.wsPath.trim() : '';
     const query = typeof body.query === 'string' ? body.query : '';
@@ -1153,6 +1162,27 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
       const specSemanticFiles = mergeSymbolCards(Array.isArray(specHit.semanticFiles) ? specHit.semanticFiles : []);
       const specSemanticSkills = Array.isArray(specHit.semanticSkills) ? specHit.semanticSkills : [];
       const fastHint = finalizePreInvocationHint(specHit.goldContextHint, repairKvHint, sentinelAlert);
+      let specTriage = specHit.semanticTriage || null;
+      if (!specTriage && body.includeSemantic !== false && query.trim().length >= 10) {
+        let triTimer = null;
+        try {
+          const triBundle = await Promise.race([
+            peekWarmSemanticBundle(ws?.absRoot || wsPath, query, {
+              includeCode: false,
+              includeSkills: false,
+              includeTriage: true,
+              timeoutMs: 120,
+            }).finally(() => {
+              if (triTimer) clearTimeout(triTimer);
+            }),
+            new Promise((resolveRace) => {
+              triTimer = setTimeout(() => resolveRace({ semanticTriage: null }), 135);
+              if (typeof triTimer.unref === 'function') triTimer.unref();
+            }),
+          ]);
+          if (triBundle?.semanticTriage?.ok) specTriage = triBundle.semanticTriage;
+        } catch {}
+      }
       return {
         status: 200,
         body: {
@@ -1163,6 +1193,7 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
           semanticFiles: specSemanticFiles,
           semanticSkills: specSemanticSkills,
           skillIndexWarm: Boolean(specHit.skillIndexWarm),
+          semanticTriage: specTriage,
           usedSemantic: Boolean(specHit.usedSemantic ?? true),
         },
       };
@@ -1172,13 +1203,13 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
       if (st.autoWarm) scheduleWarm(wsPath, targetEngine);
       let skillTimer = null;
       const skillRes = body.includeSemantic === false
-        ? { semanticSkills: [], skillIndexWarm: false }
+        ? { semanticSkills: [], skillIndexWarm: false, semanticTriage: null }
         : await Promise.race([
-            peekWarmSemanticSkills(query, { topK: 3, timeoutMs: 180, wsAbsRoot: wsPath }).finally(() => {
+            peekWarmSemanticSkills(query, { topK: 3, timeoutMs: 180, wsAbsRoot: wsPath, includeTriage: true }).finally(() => {
               if (skillTimer) clearTimeout(skillTimer);
             }),
             new Promise((resolveRace) => {
-              skillTimer = setTimeout(() => resolveRace({ semanticSkills: [], skillIndexWarm: false }), 195);
+              skillTimer = setTimeout(() => resolveRace({ semanticSkills: [], skillIndexWarm: false, semanticTriage: null }), 195);
               if (typeof skillTimer.unref === 'function') skillTimer.unref();
             }),
           ]);
@@ -1191,31 +1222,33 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
           repairKvHint,
           semanticSkills: skillRes.semanticSkills || [],
           skillIndexWarm: Boolean(skillRes.skillIndexWarm),
+          semanticTriage: skillRes?.semanticTriage?.ok ? skillRes.semanticTriage : null,
         },
       };
     }
     let raceTimer = null;
     const bundle = body.includeSemantic === false
-      ? { semanticFiles: [], semanticSkills: [], skillIndexWarm: false }
+      ? { semanticFiles: [], semanticSkills: [], skillIndexWarm: false, semanticTriage: null }
       : await Promise.race([
-          peekWarmSemanticBundle(ws.absRoot, query, { topK: 6, minSim: 0.38, skillTopK: 3, timeoutMs: 220, recordTelemetry: true }).finally(() => {
+          peekWarmSemanticBundle(ws.absRoot, query, { topK: 6, minSim: 0.38, skillTopK: 3, timeoutMs: 220, recordTelemetry: true, includeTriage: true }).finally(() => {
             if (raceTimer) clearTimeout(raceTimer);
           }),
           new Promise((resolveRace) => {
-            raceTimer = setTimeout(() => resolveRace({ semanticFiles: [], semanticSkills: [], skillIndexWarm: false }), 235);
+            raceTimer = setTimeout(() => resolveRace({ semanticFiles: [], semanticSkills: [], skillIndexWarm: false, semanticTriage: null }), 235);
             if (typeof raceTimer.unref === 'function') raceTimer.unref();
           }),
         ]);
     const semanticFiles = mergeSymbolCards(Array.isArray(bundle?.semanticFiles) ? bundle.semanticFiles : []);
     const semanticSkills = Array.isArray(bundle?.semanticSkills) ? bundle.semanticSkills : [];
     const skillIndexWarm = Boolean(bundle?.skillIndexWarm);
+    const semanticTriage = bundle?.semanticTriage?.ok ? bundle.semanticTriage : null;
 
     const hybridRes = targetEngine.buildHybridGoldContext(wsPath, query, semanticFiles, { maxResults: 4, contextLines: 3 });
     if (!hybridRes.ok || hybridRes.results.length === 0) {
       const fallbackGold = finalizePreInvocationHint('', repairKvHint, sentinelAlert);
       return {
         status: 200,
-        body: { ok: true, speculativeHit: false, goldContextHint: fallbackGold, repairKvHint, semanticFiles, semanticSkills, skillIndexWarm, usedSemantic: false },
+        body: { ok: true, speculativeHit: false, goldContextHint: fallbackGold, repairKvHint, semanticFiles, semanticSkills, skillIndexWarm, semanticTriage, usedSemantic: false },
       };
     }
     targetEngine.recordCompletedOp?.('gold_context', {
@@ -1232,7 +1265,7 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
     const hint = finalizePreInvocationHint(baseHint, repairKvHint, sentinelAlert);
     return {
       status: 200,
-      body: { ok: true, speculativeHit: false, goldContextHint: hint, repairKvHint, semanticFiles, semanticSkills, skillIndexWarm, usedSemantic: hybridRes.usedSemantic },
+      body: { ok: true, speculativeHit: false, goldContextHint: hint, repairKvHint, semanticFiles, semanticSkills, skillIndexWarm, semanticTriage, usedSemantic: hybridRes.usedSemantic },
     };
   }
 

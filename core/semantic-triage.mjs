@@ -18,8 +18,10 @@ import {
   gpuRuntime,
   loadGpuConfig,
   ollamaHttpJson,
+  resolveNativeMrlDimensions,
   sameEmbedModel,
 } from './gpu/gpu-shared-state.mjs';
+import { resolveResidentNumCtx } from './gpu/gpu-vram-runtime.mjs';
 
 export const SEMANTIC_TRIAGE_CLASSES = [
   'read_only',
@@ -125,6 +127,16 @@ function resolveMrlDim(nativeLen, model, cfg) {
     return Math.min(nativeLen, Number(cfg?.gpuEmbedDim) || 512);
   }
   return nativeLen;
+}
+
+async function postTriageEmbedWithMrlFallback(doHttp, payloadBase, timeoutMs, endpoint, mrlDim = 0) {
+  const payload = mrlDim >= 64 ? { ...payloadBase, dimensions: mrlDim } : { ...payloadBase };
+  let res = await doHttp('POST', '/api/embed', payload, timeoutMs, endpoint);
+  if (!res?.ok && Object.hasOwn(payload, 'dimensions') && /dimension/i.test(String(res?.error || ''))) {
+    const retryPayload = { ...payloadBase };
+    res = await doHttp('POST', '/api/embed', retryPayload, timeoutMs, endpoint);
+  }
+  return res;
 }
 
 /**
@@ -403,9 +415,9 @@ export async function warmSemanticTriagePrototypes(rawOpts = {}) {
   const model = cfg.gpuEmbedModel;
   const inputs = SEMANTIC_TRIAGE_PROTOTYPES.map((p) => formatTriageEmbedInput(p.text, 'document', model));
   const doHttp = httpFn || ollamaHttpJson;
-  const res = await doHttp(
-    'POST',
-    '/api/embed',
+  const mrlDim = resolveNativeMrlDimensions(model, cfg);
+  const res = await postTriageEmbedWithMrlFallback(
+    doHttp,
     {
       model,
       input: inputs,
@@ -413,7 +425,8 @@ export async function warmSemanticTriagePrototypes(rawOpts = {}) {
       keep_alive: cfg.gpuEmbedKeepAlive || cfg.gpuKeepAlive,
     },
     timeoutMs,
-    cfg.gpuEndpoint
+    cfg.gpuEndpoint,
+    mrlDim
   );
 
   if (!res?.ok || !Array.isArray(res.data?.embeddings) || res.data.embeddings.length !== SEMANTIC_TRIAGE_PROTOTYPES.length) {
@@ -595,7 +608,7 @@ export async function classifyGreyZoneWithLocalLlm(
       think: false,
       format: 'json',
       keep_alive: cfg.gpuKeepAlive,
-      options: { temperature: 0, num_predict: 48 },
+      options: { temperature: 0, num_predict: 48, num_ctx: resolveResidentNumCtx(cfg) },
       messages: [
         { role: 'system', content: sysPrompt },
         { role: 'user', content: clean.slice(0, 700) },
@@ -696,6 +709,7 @@ export async function peekWarmSemanticTriage(
     detachedWarm = true,
     spawnFn = null,
     httpFn = null,
+    precomputedQueryVec = null,
   } = {}
 ) {
   const clean = String(promptText || '').trim();
@@ -740,26 +754,34 @@ export async function peekWarmSemanticTriage(
   }
 
   try {
-    const doHttp = httpFn || ollamaHttpJson;
-    const res = await doHttp(
-      'POST',
-      '/api/embed',
-      {
-        model: cfg.gpuEmbedModel,
-        input: formatTriageEmbedInput(clean, 'query', cfg.gpuEmbedModel),
-        truncate: true,
-        keep_alive: cfg.gpuEmbedKeepAlive || cfg.gpuKeepAlive,
-      },
-      embedTimeoutMs,
-      cfg.gpuEndpoint
-    );
+    let qVec = null;
+    if (precomputedQueryVec && typeof precomputedQueryVec.length === 'number' && precomputedQueryVec.length > 0) {
+      qVec = precomputedQueryVec instanceof Float32Array
+        ? precomputedQueryVec
+        : normalizeUnitVector(precomputedQueryVec, resolveMrlDim(precomputedQueryVec.length, cfg.gpuEmbedModel, cfg));
+    } else {
+      const doHttp = httpFn || ollamaHttpJson;
+      const mrlDim = resolveNativeMrlDimensions(cfg.gpuEmbedModel, cfg);
+      const res = await postTriageEmbedWithMrlFallback(
+        doHttp,
+        {
+          model: cfg.gpuEmbedModel,
+          input: formatTriageEmbedInput(clean, 'query', cfg.gpuEmbedModel),
+          truncate: true,
+          keep_alive: cfg.gpuEmbedKeepAlive || cfg.gpuKeepAlive,
+        },
+        embedTimeoutMs,
+        cfg.gpuEndpoint,
+        mrlDim
+      );
 
-    if (!res?.ok || !Array.isArray(res.data?.embeddings) || !Array.isArray(res.data.embeddings[0])) {
-      return empty;
+      if (!res?.ok || !Array.isArray(res.data?.embeddings) || !Array.isArray(res.data.embeddings[0])) {
+        return empty;
+      }
+
+      const rawVec = res.data.embeddings[0];
+      qVec = normalizeUnitVector(rawVec, resolveMrlDim(rawVec.length, cfg.gpuEmbedModel, cfg));
     }
-
-    const rawVec = res.data.embeddings[0];
-    const qVec = normalizeUnitVector(rawVec, resolveMrlDim(rawVec.length, cfg.gpuEmbedModel, cfg));
     if (store.dim > 0 && qVec.length !== store.dim) {
       ramTriageStore = null;
       triggerWarmup();

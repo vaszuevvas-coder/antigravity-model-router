@@ -1652,7 +1652,8 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
         }
       : null;
 
-    // 1.9. Единый ранний запрос к RAM + тёплому GPU-индексу (<190мс): получаем Hybrid Gold Context (BM25 + Qwen3 RRF), семантические цели и скиллы
+    // 1.9. Единый ранний запрос к RAM + тёплому GPU-индексу (<190мс): получаем Hybrid Gold Context (BM25 + Qwen3 RRF), семантические цели, скиллы и semanticTriage
+    let semanticTriage = null;
     if (
       baseState.ramCacheEnabled !== false &&
       userInput.trim().length >= 8 &&
@@ -1671,6 +1672,9 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
         }
         if (typeof ramPreRes?.skillIndexWarm === 'boolean') {
           skillIndexWarm = ramPreRes.skillIndexWarm;
+        }
+        if (ramPreRes?.semanticTriage && ramPreRes.semanticTriage.ok) {
+          semanticTriage = ramPreRes.semanticTriage;
         }
         if (baseState.zeroTurnSlices !== false && userInput.trim().length >= 10 && ramPreRes?.ok && ramPreRes.goldContextHint) {
           goldContextHint = ramPreRes.goldContextHint;
@@ -1720,8 +1724,8 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
       } catch {}
     }
 
-    let semanticTriage = null;
     if (
+      !semanticTriage &&
       Boolean(baseState.gpuEnabled) &&
       baseState.gpuSemanticSearch !== false &&
       userInput.trim().length >= 10 &&

@@ -1059,7 +1059,7 @@ test('Local RAG Project Chat (0% cloud quota): runLocalProjectChat budgeting, VR
     },
   });
   assert.equal(autoRes.ok, true);
-  assert.equal(ragAutoBody.options.num_ctx, 1536);
+  assert.equal(ragAutoBody.options.num_ctx, 12288);
   assert.match(ragAutoBody.messages[1].content, /RAG_CONTEXT:\s*core\/ram-memory-mcp\.mjs:L451-488 \(scheduleDebouncedFileReindex\)/);
 
   // 4) dispatchIpcRoute handles /ram/composer-rag & /gpu/chat using RamMemoryEngine
@@ -1261,8 +1261,10 @@ test('Smart Chat Anti-Hallucination & RAM+CPU+GPU Grounding Suite', async () => 
   });
   assert.equal(chat4kRes.ok, true);
   assert.equal(capturedBody4k?.think, true, 'Expected body.think === true when gpuContextTokens >= 4096 on gemma4:12b');
+  const sysPrefixMsg = capturedBody4k?.messages?.[0]?.content || '';
   const userTurnMsg = capturedBody4k?.messages?.[capturedBody4k.messages.length - 1]?.content || '';
-  assert.match(userTurnMsg, /\[VERIFIED PROJECT MANIFEST\]/);
+  assert.match(sysPrefixMsg, /\[VERIFIED PROJECT MANIFEST\]/, 'Frozen prefix must carry [VERIFIED PROJECT MANIFEST] in system message');
+  assert.doesNotMatch(userTurnMsg, /\[VERIFIED PROJECT MANIFEST\]/, 'Dynamic last user turn must not repeat [VERIFIED PROJECT MANIFEST]');
   assert.equal(/<think>|<thought>/i.test(chat4kRes.answer), false, 'Reasoning tags must be stripped');
   assert.ok(chat4kRes.grounding && chat4kRes.grounding.grounded === true);
   assert.equal(chat4kRes.grounding.groundingScore, 1);
@@ -1707,4 +1709,91 @@ test('Local Models v4 Anti-Hallucination: cross-file chimera, line-range audit, 
     ramEng.close();
     fs.rmSync(tmpWs, { recursive: true, force: true });
   }
+});
+
+test('Wave A (#1 & #4): runLocalProjectChat keeps frozen manifest before history, stable resident num_ctx across hops, and returns prefill/decode tok/s', async () => {
+  const hw16gb = { available: true, freeMb: 14000, totalMb: 16384, vramReliable: true, vendor: 'nvidia' };
+  const tagQwen = [{ name: 'qwen3.5:9b', size: 5.5 * 1024 ** 3 }];
+  const chatCalls = [];
+  const res = await runLocalProjectChat({
+    query: 'Как устроена функция alphaWorker?',
+    messages: [
+      { role: 'user', content: 'Предыдущий вопрос про архитектуру' },
+      { role: 'assistant', content: 'Предыдущий ответ по архитектуре' },
+    ],
+    verifiedManifest: '- core/alpha.mjs :: exports [alphaWorker]',
+    ragContext: '### `core/alpha.mjs` [L1-L5]\nexport function alphaWorker() { return 1; }',
+    ragSources: [{ file: 'core/alpha.mjs', startLine: 1, endLine: 5, score: 0.92 }],
+    repoFiles: ['core/alpha.mjs', 'core/beta.mjs'],
+    repoSymbols: ['alphaWorker', 'betaHelper'],
+    symbolsByFile: { 'core/alpha.mjs': ['alphaWorker'], 'core/beta.mjs': ['betaHelper'] },
+    enableThinking: false,
+    fetchExtraSlicesFn: async () => [
+      { file: 'core/beta.mjs', startLine: 1, endLine: 4, symbol: 'betaHelper', snippetText: 'export function betaHelper() { return 7; }' },
+    ],
+    cfgOverride: {
+      gpuEnabled: true,
+      gpuMaxVramMb: 16384,
+      gpuContextTokens: 16384,
+      gpuChatModel: 'qwen3.5:9b',
+      gpuEmbedModel: 'qwen3-embedding:4b',
+      gpuEndpoint: 'http://127.0.0.1:11434',
+    },
+    hwProbeFn: () => hw16gb,
+    httpJsonFn: async (method, urlPath, body) => {
+      if (method === 'GET' && urlPath === '/api/ps') return { ok: true, data: { models: [] } };
+      if (method === 'GET' && urlPath === '/api/tags') return { ok: true, data: { models: tagQwen } };
+      if (method === 'POST' && urlPath === '/api/chat') {
+        chatCalls.push(body);
+        if (chatCalls.length === 1) {
+          return {
+            ok: true,
+            data: {
+              message: { content: 'Вызов `betaHelper` находится в `core/alpha.mjs`.' },
+              prompt_eval_count: 600,
+              prompt_eval_duration: 1_000_000_000,
+              eval_count: 40,
+              eval_duration: 500_000_000,
+            },
+          };
+        }
+        return {
+          ok: true,
+          data: {
+            message: { content: '`alphaWorker` из `core/alpha.mjs` вызывает `betaHelper` из `core/beta.mjs`.' },
+            prompt_eval_count: 800,
+            prompt_eval_duration: 2_000_000_000,
+            eval_count: 60,
+            eval_duration: 1_000_000_000,
+          },
+        };
+      }
+      return { ok: false };
+    },
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(chatCalls.length, 2, 'Expected 1st-hop and 2nd-hop /api/chat calls');
+
+  // Frozen prefix: [VERIFIED PROJECT MANIFEST] in messages[0] BEFORE keptHistory, never in dynamic last user turn
+  for (const call of chatCalls) {
+    assert.equal(call.messages[0]?.role, 'system');
+    assert.match(call.messages[0]?.content || '', /\[VERIFIED PROJECT MANIFEST\]/);
+    assert.equal(call.messages[1]?.role, 'user');
+    assert.match(call.messages[1]?.content || '', /Предыдущий вопрос/);
+    assert.equal(call.messages[2]?.role, 'assistant');
+    const lastUser = call.messages[call.messages.length - 1]?.content || '';
+    assert.doesNotMatch(lastUser, /\[VERIFIED PROJECT MANIFEST\]/);
+    assert.match(lastUser, /\[PROJECT RAG CONTEXT\]/);
+    assert.match(lastUser, /\[USER QUESTION\]/);
+  }
+
+  // Stable resident num_ctx across hops (no 512-step KV-cache thrashing)
+  assert.equal(chatCalls[0].options.num_ctx, 16384);
+  assert.equal(chatCalls[1].options.num_ctx, 16384);
+  assert.equal(res.numCtxUsed, 16384);
+
+  // Speed telemetry returned from final hop (800 / 2s = 400.0 tok/s, 60 / 1s = 60.0 tok/s)
+  assert.equal(res.prefillTokPerSec, 400);
+  assert.equal(res.decodeTokPerSec, 60);
 });

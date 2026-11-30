@@ -1409,3 +1409,149 @@ test('AUD-109: ollamaHttpJson resolves { ok: false, error } without leaking live
   }
 });
 
+test('Wave A (#1, #2, #4): resolveResidentNumCtx, OLLAMA_CONTEXT_LENGTH, MRL dimensions + LRU cache, speed metrics & /api/show capability cache', async () => {
+  const {
+    buildOllamaSpawnEnv,
+    clearEmbedQueryVectorCache,
+    clearModelCapabilitiesCache,
+    computeOllamaSpeedMetrics,
+    computeSafeNumCtx,
+    defaultGpuTelemetry,
+    detectOllamaModelThinkingCapability,
+    embedTexts,
+    resolveResidentNumCtx,
+  } = await import('../core/local-gpu-engine.mjs');
+
+  // 1) resolveResidentNumCtx VRAM buckets + gpuContextTokens cap + OLLAMA_CONTEXT_LENGTH
+  assert.equal(resolveResidentNumCtx({ gpuMaxVramMb: 8192, gpuContextTokens: 16384 }), 4096);
+  assert.equal(resolveResidentNumCtx({ gpuMaxVramMb: 10240, gpuContextTokens: 16384 }), 8192);
+  assert.equal(resolveResidentNumCtx({ gpuMaxVramMb: 12288, gpuContextTokens: 16384 }), 12288);
+  assert.equal(resolveResidentNumCtx({ gpuMaxVramMb: 16384, gpuContextTokens: 16384 }), 16384);
+  assert.equal(resolveResidentNumCtx({ gpuMaxVramMb: 24576, gpuContextTokens: 32768 }), 32768);
+  assert.equal(resolveResidentNumCtx({ gpuMaxVramMb: 16384, gpuContextTokens: 2048 }), 2048);
+  assert.equal(
+    computeSafeNumCtx({ gpuMaxVramMb: 16384, gpuContextTokens: 16384 }, { available: true, vendor: 'nvidia', totalMb: 16384, freeMb: 14000 }, [], 500),
+    16384
+  );
+
+  const env16 = buildOllamaSpawnEnv({ gpuMaxVramMb: 16384, gpuContextTokens: 16384 }, '127.0.0.1:11434', {});
+  assert.equal(env16.OLLAMA_CONTEXT_LENGTH, '16384');
+  const env2k = buildOllamaSpawnEnv({ gpuMaxVramMb: 16384, gpuContextTokens: 2048 }, '127.0.0.1:11434', {});
+  assert.equal(env2k.OLLAMA_CONTEXT_LENGTH, '2048');
+
+  // 2) MRL dimensions in /api/embed + 1-shot retry fallback + LRU query cache
+  clearEmbedQueryVectorCache();
+  try {
+    const sentPayloads = [];
+    const okEmbedHttp = async (_m, reqPath, body) => {
+      assert.equal(reqPath, '/api/embed');
+      sentPayloads.push(body);
+      // Simulate server ignoring dimensions (1024d) to verify JS MRL truncation fallback too
+      return { ok: true, data: { embeddings: [Array.from({ length: 1024 }, (_, i) => (i === 0 ? 3 : 0))] } };
+    };
+    const q1 = await embedTexts(['find auth middleware'], 'query', {
+      cfgOverride: { gpuEnabled: true, gpuSemanticSearch: true, gpuEmbedModel: 'qwen3-embedding:4b', gpuEmbedDim: 512, gpuMaxVramMb: 16384 },
+      httpJsonFn: okEmbedHttp,
+    });
+    assert.equal(q1.ok, true);
+    assert.equal(sentPayloads.length, 1);
+    assert.equal(sentPayloads[0].dimensions, 512);
+    assert.equal(q1.embeddings[0].length, 512);
+
+    // Identical query (with extra whitespace) must hit LRU query cache with 0 HTTP calls
+    const q2 = await embedTexts(['  find   auth middleware  '], 'query', {
+      cfgOverride: { gpuEnabled: true, gpuSemanticSearch: true, gpuEmbedModel: 'qwen3-embedding:4b', gpuEmbedDim: 512, gpuMaxVramMb: 16384 },
+      httpJsonFn: okEmbedHttp,
+    });
+    assert.equal(q2.ok, true);
+    assert.equal(q2.fromQueryCache, true);
+    assert.equal(sentPayloads.length, 1, 'Repeated query must hit in-RAM LRU cache');
+
+    // Model/dim change invalidates cache safely; non-MRL model omits `dimensions`
+    const qNomic = await embedTexts(['find auth middleware'], 'query', {
+      cfgOverride: { gpuEnabled: true, gpuSemanticSearch: true, gpuEmbedModel: 'nomic-embed-text:latest', gpuEmbedDim: 512, gpuMaxVramMb: 16384 },
+      httpJsonFn: okEmbedHttp,
+    });
+    assert.equal(qNomic.ok, true);
+    assert.equal(sentPayloads.length, 2);
+    assert.equal(Object.hasOwn(sentPayloads[1], 'dimensions'), false);
+
+    // 1-shot retry fallback when legacy Ollama rejects `dimensions`
+    clearEmbedQueryVectorCache();
+    const retryPayloads = [];
+    const legacyHttp = async (_m, _p, body) => {
+      retryPayloads.push(body);
+      if (Object.hasOwn(body, 'dimensions')) {
+        return { ok: false, error: 'HTTP 400: unknown field "dimensions"' };
+      }
+      return { ok: true, data: { embeddings: [Array.from({ length: 768 }, (_, i) => (i === 1 ? 1 : 0))] } };
+    };
+    const qRetry = await embedTexts(['legacy ollama fallback query'], 'query', {
+      cfgOverride: { gpuEnabled: true, gpuSemanticSearch: true, gpuEmbedModel: 'qwen3-embedding:0.6b', gpuEmbedDim: 512, gpuMaxVramMb: 16384 },
+      httpJsonFn: legacyHttp,
+    });
+    assert.equal(qRetry.ok, true);
+    assert.equal(retryPayloads.length, 2);
+    assert.equal(retryPayloads[0].dimensions, 512);
+    assert.equal(Object.hasOwn(retryPayloads[1], 'dimensions'), false);
+    assert.equal(qRetry.embeddings[0].length, 512);
+  } finally {
+    clearEmbedQueryVectorCache();
+  }
+
+  // 3) computeOllamaSpeedMetrics + defaultGpuTelemetry fields + UI wiring
+  const spd = computeOllamaSpeedMetrics({
+    prompt_eval_count: 1000,
+    prompt_eval_duration: 2_000_000_000,
+    eval_count: 150,
+    eval_duration: 3_000_000_000,
+  });
+  assert.equal(spd.prefillTokPerSec, 500);
+  assert.equal(spd.decodeTokPerSec, 50);
+  assert.deepEqual(computeOllamaSpeedMetrics(null), { prefillTokPerSec: 0, decodeTokPerSec: 0 });
+  const baseTel = defaultGpuTelemetry();
+  assert.equal(baseTel.lastPrefillTokPerSec, 0);
+  assert.equal(baseTel.lastDecodeTokPerSec, 0);
+  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
+  assert.ok(uiHtml.includes('lastPrefillTokPerSec') && uiHtml.includes('lastDecodeTokPerSec'));
+
+  // 4) /api/show thinking capability cache + regex fallback
+  clearModelCapabilitiesCache();
+  try {
+    let showCalls = 0;
+    const mockShowHttp = async (_m, reqPath, body) => {
+      assert.equal(reqPath, '/api/show');
+      showCalls += 1;
+      if (body.name === 'custom-thinker:7b') {
+        return { ok: true, data: { capabilities: ['completion', 'thinking'] } };
+      }
+      if (body.name === 'qwen3:plain') {
+        return { ok: true, data: { capabilities: ['completion'] } };
+      }
+      return { ok: false, error: 'connection refused' };
+    };
+    const cap1 = await detectOllamaModelThinkingCapability('custom-thinker:7b', { gpuEndpoint: 'http://127.0.0.1:11434' }, { httpJsonFn: mockShowHttp });
+    assert.equal(cap1.thinking, true);
+    assert.equal(cap1.source, 'api_show');
+    assert.equal(showCalls, 1);
+
+    // Second lookup hits cache (0 extra /api/show calls)
+    const cap1Cached = await detectOllamaModelThinkingCapability('custom-thinker:7b', { gpuEndpoint: 'http://127.0.0.1:11434' }, { httpJsonFn: mockShowHttp });
+    assert.equal(cap1Cached.thinking, true);
+    assert.equal(cap1Cached.source, 'cache');
+    assert.equal(showCalls, 1);
+
+    // Non-thinking capability overrides regex
+    const capPlain = await detectOllamaModelThinkingCapability('qwen3:plain', { gpuEndpoint: 'http://127.0.0.1:11434' }, { httpJsonFn: mockShowHttp });
+    assert.equal(capPlain.thinking, false);
+    assert.equal(capPlain.source, 'api_show');
+
+    // Offline /api/show falls back cleanly to regex
+    const capFallback = await detectOllamaModelThinkingCapability('deepseek-r1:8b', { gpuEndpoint: 'http://127.0.0.1:11434' }, { httpJsonFn: mockShowHttp });
+    assert.equal(capFallback.thinking, true);
+    assert.equal(capFallback.source, 'regex_fallback');
+  } finally {
+    clearModelCapabilitiesCache();
+  }
+});
+
