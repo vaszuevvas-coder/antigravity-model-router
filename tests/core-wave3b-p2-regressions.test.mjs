@@ -44,6 +44,20 @@ import {
   generatePromptContinuation,
   sanitizeGhostContinuation,
 } from '../core/gpu/gpu-composer-copilot.mjs';
+import {
+  getHardwareProfile,
+  probeAnyGpu,
+  recommendHardwareSettings,
+  syncMcpRamBudget,
+} from '../core/hardware-profiler.mjs';
+import {
+  getCpuLiveActivity,
+  getCpuPoolStats,
+  runCpuBatch,
+  shutdownCpuPool,
+} from '../core/cpu-worker-pool.mjs';
+import { rerankCandidates } from '../core/cpu-reranker.mjs';
+import { saveReadSnapshot } from '../core/cpu-delta-reread.mjs';
 
 const cleanupFns = [];
 registerSuiteLifecycle(test, { cleanupFns });
@@ -796,4 +810,221 @@ test('AUD-212 & AUD-213: Russian-draft leak guard rejects English sentences with
   assert.notEqual(enRes.continuation, ruRes.continuation);
   assert.equal(chatCalls, 2, 'Different contLang must not collide on cached continuation');
   continuationCache.clear();
+});
+
+
+// =============================================================================
+// Subgroup 3B.3: AUD-090, AUD-088, AUD-089, AUD-087, AUD-017, AUD-018,
+//                AUD-083, AUD-194
+// =============================================================================
+
+test('AUD-090: probeWindowsWmiAndRegistryGpu PowerShell script falls back to MemorySize and Win32_VideoController on 0-byte registry rows', () => {
+  let capturedPs = '';
+  const gpu = probeAnyGpu({
+    force: true,
+    platformOverride: 'win32',
+    execProbeFn: (bin, args) => {
+      if (bin === 'nvidia-smi') throw new Error('no nvidia-smi');
+      capturedPs = String(args?.[args.length - 1] || '');
+      return JSON.stringify([{ name: 'AMD Radeon RX 7800 XT', bytes: 16 * 1024 ** 3 }]);
+    },
+  });
+  assert.ok(capturedPs.includes('HardwareInformation.MemorySize'));
+  assert.ok(capturedPs.includes('$hasValidVram'));
+  assert.ok(capturedPs.includes('if($reg.Count -eq 0 -or -not $hasValidVram)'));
+  assert.equal(gpu.vendor, 'amd');
+  assert.equal(gpu.totalMb, 16384);
+});
+
+test('AUD-088: recommendHardwareSettings fills ramMaxBudgetMb, cpuMaxThreads, and isLowPowerCpu on partial system input', () => {
+  const rec = recommendHardwareSettings({
+    system: { totalRamMb: 16384, logicalCores: 16 },
+    gpu: { available: false, vendor: 'none', isDiscrete: false, totalMb: 0 },
+    ollama: { installed: false, running: false, downloadedModels: [] },
+    subscriptionTier: 'pro',
+  });
+  assert.equal(typeof rec.recommendedPatch.ramMaxBudgetMb, 'number');
+  assert.ok(rec.recommendedPatch.ramMaxBudgetMb > 0);
+  assert.equal(typeof rec.recommendedPatch.cpuMaxThreads, 'number');
+  assert.ok(rec.recommendedPatch.cpuMaxThreads > 0);
+  assert.equal(rec.recommendedPatch.cpuMulticoreEnabled, true);
+});
+
+test('AUD-089: syncMcpRamBudget writes an absolute ram-memory-mcp.mjs path even when pluginRoot is relative', () => {
+  const tmpDir = makeTempDir('amr-w3b-089-');
+  const pluginDir = path.join(tmpDir, 'rel-plugin');
+  fs.mkdirSync(pluginDir, { recursive: true });
+  const mcpPath = path.join(pluginDir, 'mcp_config.json');
+  fs.writeFileSync(
+    mcpPath,
+    JSON.stringify({
+      mcpServers: {
+        'ram-memory': {
+          command: 'node',
+          args: ['--max-old-space-size=2048', 'core/ram-memory-mcp.mjs'],
+        },
+      },
+    }),
+    'utf8'
+  );
+
+  const prevCwd = process.cwd();
+  try {
+    process.chdir(tmpDir);
+    const ok = syncMcpRamBudget('./rel-plugin', 8192, { resolveAbsoluteEntry: true });
+    assert.equal(ok, true);
+    const updated = JSON.parse(fs.readFileSync(mcpPath, 'utf8'));
+    const entryArg = updated.mcpServers['ram-memory'].args.find((a) => /ram-memory-mcp\.mjs$/i.test(a));
+    assert.ok(entryArg);
+    assert.equal(path.isAbsolute(entryArg), true, `Expected absolute entry path, got ${entryArg}`);
+    assert.equal(entryArg, path.resolve(pluginDir, 'core', 'ram-memory-mcp.mjs'));
+  } finally {
+    process.chdir(prevCwd);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AUD-087: getHardwareProfile bypasses reading and writing disk cache when override/mock/endpoint options are passed', async () => {
+  const tmpDir = makeTempDir('amr-w3b-087-');
+  const cacheDir = path.join(tmpDir, '.cache');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const cacheFile = path.join(cacheDir, 'hardware-profile.json');
+  const stalePayload = {
+    scannedAt: new Date().toISOString(),
+    system: { totalRamMb: 4096, logicalCores: 2, isLowPowerCpu: true, recommendedRamBudgetMb: 1024, recommendedCpuThreads: 2 },
+    gpu: { available: false, vendor: 'none', isDiscrete: false, totalMb: 0 },
+    ollama: { installed: false, running: false, downloadedModels: [] },
+  };
+  fs.writeFileSync(cacheFile, JSON.stringify(stalePayload), 'utf8');
+
+  try {
+    const prof = await getHardwareProfile({
+      pluginRoot: tmpDir,
+      force: false,
+      cpusOverride: Array.from({ length: 16 }, () => ({ model: 'Mock Ryzen 9' })),
+      totalMemBytesOverride: 32 * 1024 ** 3,
+      nvidiaProbeFn: () => ({ available: true, name: 'Mock RTX', totalMb: 16384, usedMb: 512, freeMb: 15872 }),
+      binaryProbeFn: () => null,
+      httpProbeFn: async () => ({ ok: false }),
+    });
+    assert.equal(prof.fromCache, false);
+    assert.equal(prof.system.logicalCores, 16);
+    assert.equal(prof.gpu.totalMb, 16384);
+
+    // Disk cache must still hold the original stale payload (not overwritten by mock override run)
+    const afterDisk = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    assert.equal(afterDisk.system.logicalCores, 2);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AUD-017 & AUD-018: syntaxCheckBatch parses .cjs in CJS mode and runCpuBatch rejects without inline fallback on shutdown', async () => {
+  // AUD-017: .cjs containing `import` or `await` must fail vm.Script syntax check in CJS mode
+  const cjsRes = await runCpuBatch(
+    'syntaxCheckBatch',
+    [
+      { file: 'bad.cjs', code: "import fs from 'node:fs';\nexport const x = 1;\n" },
+      { file: 'good.cjs', code: "const path = require('node:path');\nmodule.exports = { path };\n" },
+    ],
+    { minItemsForWorkers: 99, skipTelemetry: true }
+  );
+  assert.equal(cjsRes[0].ok, false);
+  assert.equal(cjsRes[1].ok, true);
+
+  // AUD-018: explicit shutdownCpuPool() rejects in-flight runCpuBatch with isPoolShutdown=true and zero inlineFallbacks
+  const tmpDir = makeTempDir('amr-w3b-018-');
+  const statePath = path.join(tmpDir, 'router-state.json');
+  fs.writeFileSync(statePath, JSON.stringify({ cpuMulticoreEnabled: true, cpuMaxThreads: 2 }), 'utf8');
+  const prevState = process.env.TUNNEL_TEST_STATE_PATH;
+  process.env.TUNNEL_TEST_STATE_PATH = statePath;
+  try {
+    const beforeFallbacks = getCpuPoolStats().inlineFallbacks;
+    const items = Array.from({ length: 12 }, (_, i) => ({
+      file: `f${i}.mjs`,
+      code: `export const v${i} = ${i};\n`,
+    }));
+    const batchPromise = runCpuBatch('syntaxCheckBatch', items, { minItemsForWorkers: 1, maxWorkers: 2, skipTelemetry: true });
+    const shutPromise = shutdownCpuPool();
+    let caughtErr = null;
+    try {
+      await batchPromise;
+    } catch (err) {
+      caughtErr = err;
+    }
+    await shutPromise;
+    assert.ok(caughtErr, 'Expected runCpuBatch to reject on shutdown');
+    assert.equal(caughtErr.isPoolShutdown, true);
+    assert.equal(getCpuPoolStats().inlineFallbacks, beforeFallbacks);
+  } finally {
+    try { await shutdownCpuPool(); } catch {}
+    if (prevState === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevState;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AUD-083: rerankCandidates emits English detailEn in recordCpuInstantWork', () => {
+  const tmpDir = makeTempDir('amr-w3b-083-');
+  const statePath = path.join(tmpDir, 'router-state.json');
+  const cacheDir = path.join(tmpDir, 'cache');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  fs.writeFileSync(statePath, JSON.stringify({ cpuCrossRerank: true }), 'utf8');
+
+  const prevState = process.env.TUNNEL_TEST_STATE_PATH;
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  process.env.TUNNEL_TEST_STATE_PATH = statePath;
+  process.env.TUNNEL_CACHE_DIR = cacheDir;
+  try {
+    const res = rerankCandidates(
+      'auth token refresh',
+      [
+        { relPath: 'core/auth.mjs', snippetText: 'export function refreshAuthToken() {}', rrfScore: 0.9 },
+        { relPath: 'core/other.mjs', snippetText: 'export function noop() {}', rrfScore: 0.2 },
+      ],
+      { topK: 2, skipTelemetry: false }
+    );
+    assert.equal(res.ok, true);
+    const live = getCpuLiveActivity({ activityFile: path.join(cacheDir, 'cpu-live-activity.json') });
+    assert.equal(live.currentDetailEn, 'Cross-Reranker · 2 cand.');
+  } finally {
+    if (prevState === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevState;
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AUD-194: saveReadSnapshot retries transient Windows EPERM/EBUSY/EACCES on renameSync', () => {
+  const tmpDir = makeTempDir('amr-w3b-194-');
+  const cacheDir = path.join(tmpDir, 'cache');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  process.env.TUNNEL_CACHE_DIR = cacheDir;
+  try {
+    const text = Array.from({ length: 70 }, (_, i) => `export const line${i} = ${i};`).join('\n');
+    let attempts = 0;
+    const ok = saveReadSnapshot({
+      sha1: 'a'.repeat(40),
+      text,
+      filePath: path.join(tmpDir, 'sample.mjs'),
+      convoKey: 'conv-194',
+      renameFn: (src, dst) => {
+        attempts += 1;
+        if (attempts < 3) {
+          const err = new Error('transient lock');
+          err.code = attempts === 1 ? 'EPERM' : 'EBUSY';
+          throw err;
+        }
+        fs.renameSync(src, dst);
+      },
+    });
+    assert.equal(ok, true);
+    assert.equal(attempts, 3);
+  } finally {
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

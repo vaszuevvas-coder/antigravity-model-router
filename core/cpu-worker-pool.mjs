@@ -279,7 +279,7 @@ async function runBatchTaskLocally(type, items = []) {
           out.push({ file, ok: null, needsSubprocessCheck: true });
         } else {
           const isTsExt = ext === '.ts' || ext === '.mts' || ext === '.cts';
-          const isEsmSyntax = ext === '.mjs' || isTsExt || /\b(?:import|export)\b|\bawait\b/.test(code);
+          const isEsmSyntax = ext !== '.cjs' && (ext === '.mjs' || isTsExt || /\b(?:import|export)\b|\bawait\b/.test(code));
           if (!isEsmSyntax) {
             new Script(code, { filename: file });
             out.push({ file, ok: true });

@@ -199,16 +199,19 @@ function probeWindowsWmiAndRegistryGpu(execFn) {
     '$ErrorActionPreference="SilentlyContinue";',
     '$reg=@();',
     'Get-ItemProperty "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*" | ForEach-Object {',
-    '  $n=$_."DriverDesc"; $q=$_."HardwareInformation.qwMemorySize"; [int64]$b=0;',
+    '  $n=$_."DriverDesc"; $q=$_."HardwareInformation.qwMemorySize"; if($null -eq $q){ $q=$_."HardwareInformation.MemorySize" }; [int64]$b=0;',
     '  if($q -is [byte[]]){ if($q.Length -ge 8){ $b=[BitConverter]::ToInt64($q,0) } elseif($q.Length -ge 4){ $b=[int64][BitConverter]::ToUInt32($q,0) } }',
     '  elseif($q -is [int32]){ $b=[int64][BitConverter]::ToUInt32([BitConverter]::GetBytes($q),0) }',
     '  elseif($null -ne $q){ $b=[int64]($q -as [int64]) };',
     '  if($n){ $reg += [PSCustomObject]@{ name=[string]$n; bytes=$b } }',
     '};',
-    'if($reg.Count -eq 0){',
+    '$hasValidVram = @($reg | Where-Object { $_.bytes -gt 0 -and $_.name -notmatch "Microsoft Basic|Hyper-V|VMware|VirtualBox|Remote Display|RDP|Citrix|Parsec" }).Count -gt 0;',
+    'if($reg.Count -eq 0 -or -not $hasValidVram){',
+    '  $cim=@();',
     '  Get-CimInstance Win32_VideoController | ForEach-Object {',
-    '    if($_.Name){ $ab=[int64]0; if($_.AdapterRAM -is [int32]){ $ab=[int64][BitConverter]::ToUInt32([BitConverter]::GetBytes($_.AdapterRAM),0) } elseif($null -ne $_.AdapterRAM){ $ab=[int64]($_.AdapterRAM -as [int64]) }; $reg += [PSCustomObject]@{ name=[string]$_.Name; bytes=$ab } }',
-    '  }',
+    '    if($_.Name){ $ab=[int64]0; if($_.AdapterRAM -is [int32]){ $ab=[int64][BitConverter]::ToUInt32([BitConverter]::GetBytes($_.AdapterRAM),0) } elseif($null -ne $_.AdapterRAM){ $ab=[int64]($_.AdapterRAM -as [int64]) }; $cim += [PSCustomObject]@{ name=[string]$_.Name; bytes=$ab } }',
+    '  };',
+    '  if($cim.Count -gt 0){ $reg = $cim }',
     '};',
     '$reg | ConvertTo-Json -Compress',
   ].join(' ');
@@ -804,7 +807,21 @@ export function recommendHardwareSettings({
   ollama = { installed: false, running: false, downloadedModels: [] },
   subscriptionTier = 'pro',
 } = {}) {
-  const sys = (system && typeof system === 'object') ? system : detectCpuAndRam();
+  const rawSys = (system && typeof system === 'object') ? system : detectCpuAndRam();
+  const totalRamMb = Math.max(1024, Number(rawSys.totalRamMb) || 8192);
+  const logicalCores = Math.max(1, Math.round(Number(rawSys.logicalCores) || 4));
+  const sys = {
+    ...rawSys,
+    totalRamMb,
+    logicalCores,
+    recommendedRamBudgetMb: Number.isFinite(Number(rawSys.recommendedRamBudgetMb)) && Number(rawSys.recommendedRamBudgetMb) > 0
+      ? Number(rawSys.recommendedRamBudgetMb)
+      : computeRecommendedRamBudgetMb(totalRamMb),
+    recommendedCpuThreads: Number.isFinite(Number(rawSys.recommendedCpuThreads)) && Number(rawSys.recommendedCpuThreads) > 0
+      ? Number(rawSys.recommendedCpuThreads)
+      : computeRecommendedCpuThreads(logicalCores),
+    isLowPowerCpu: typeof rawSys.isLowPowerCpu === 'boolean' ? rawSys.isLowPowerCpu : logicalCores <= 6,
+  };
   const cleanSub = subscriptionTier === 'ultra' ? 'ultra' : 'pro';
   const vramMb = Math.max(0, Number(gpu?.totalMb) || 0);
   const isUsableGpu = Boolean(gpu?.available && (gpu?.isDiscrete || gpu?.vendor === 'apple') && vramMb >= MIN_USABLE_VRAM_MB);
@@ -1101,7 +1118,7 @@ export function syncMcpRamBudget(pluginRoot = DEFAULT_PLUGIN_ROOT, ramMaxBudgetM
       const serverCfg = raw?.mcpServers?.['ram-memory'];
       const args = serverCfg?.args;
       if (!Array.isArray(args)) return false;
-      const absEntry = join(pluginRoot, 'core', 'ram-memory-mcp.mjs');
+      const absEntry = resolve(pluginRoot, 'core', 'ram-memory-mcp.mjs');
       const nextArgs = args.map((arg) => {
         if (typeof arg !== 'string') return arg;
         if (arg.startsWith('--max-old-space-size=')) {
@@ -1157,9 +1174,22 @@ export async function getHardwareProfile(opts = {}) {
     : join(pluginRoot, '.cache');
   const cacheFile = join(cacheDir, 'hardware-profile.json');
   const force = Boolean(opts.force);
+  const hasProbeOverrides = Boolean(
+    opts.cpusOverride !== undefined ||
+    opts.totalMemBytesOverride !== undefined ||
+    opts.freeMemBytesOverride !== undefined ||
+    opts.platformOverride !== undefined ||
+    opts.archOverride !== undefined ||
+    opts.linuxSysfsDir !== undefined ||
+    opts.nvidiaProbeFn !== undefined ||
+    opts.execProbeFn !== undefined ||
+    opts.binaryProbeFn !== undefined ||
+    opts.httpProbeFn !== undefined ||
+    opts.endpoint !== undefined
+  );
   const subscriptionTier = opts.subscriptionTier === 'ultra' ? 'ultra' : 'pro';
 
-  if (!force && existsSync(cacheFile)) {
+  if (!force && !hasProbeOverrides && existsSync(cacheFile)) {
     const cached = safeReadJsonSync(cacheFile, () => null, { selfHeal: false });
     if (cached && cached.scannedAt && Date.now() - Date.parse(cached.scannedAt) < PROFILE_CACHE_TTL_MS) {
       const recommendation = recommendHardwareSettings({
@@ -1197,10 +1227,12 @@ export async function getHardwareProfile(opts = {}) {
     fromCache: false,
   };
 
-  try {
-    if (!existsSync(cacheDir)) mkdirSync(cacheDir, { recursive: true });
-    atomicWriteJsonSync(cacheFile, payload, { spaces: 2 });
-  } catch {}
+  if (!hasProbeOverrides) {
+    try {
+      if (!existsSync(cacheDir)) mkdirSync(cacheDir, { recursive: true });
+      atomicWriteJsonSync(cacheFile, payload, { spaces: 2 });
+    } catch {}
+  }
 
   return payload;
 }

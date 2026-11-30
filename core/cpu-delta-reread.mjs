@@ -10,7 +10,7 @@ import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync, inflateSync } from 'node:zlib';
 import { extractFileSymbolsWithRanges } from './repo-mapper.mjs';
-import { safeReadJsonSync, updateJsonAtomicSync, withFileLockSync } from './safe-json.mjs';
+import { safeReadJsonSync, sleepSync, updateJsonAtomicSync, withFileLockSync } from './safe-json.mjs';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -114,10 +114,27 @@ export function saveReadSnapshot(params = {}, positionalText = undefined, positi
       }
       if (!hasValidBlob) {
         const tmpPath = `${blobPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
+        const doRename = typeof opts.renameFn === 'function' ? opts.renameFn : renameSync;
         try {
           writeFileSync(tmpPath, compressed);
           try {
-            renameSync(tmpPath, blobPath);
+            let lastRenameErr = null;
+            for (let attempt = 0; attempt < 4; attempt++) {
+              try {
+                doRename(tmpPath, blobPath);
+                lastRenameErr = null;
+                break;
+              } catch (err) {
+                lastRenameErr = err;
+                const code = err?.code;
+                if ((code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') && attempt < 3) {
+                  sleepSync(20 * (attempt + 1));
+                  continue;
+                }
+                throw err;
+              }
+            }
+            if (lastRenameErr) throw lastRenameErr;
           } catch (renameErr) {
             if (!(existsSync(blobPath) && statSync(blobPath).size > 0)) {
               throw renameErr;

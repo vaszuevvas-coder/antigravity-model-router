@@ -368,6 +368,7 @@ export function rerankCandidates(query = '', candidates = [], options = {}) {
       workers: 1,
       items: slice.length,
       detail: `Cross-Reranker · ${slice.length} канд.`,
+      detailEn: `Cross-Reranker · ${slice.length} cand.`,
       latencyMs: elapsedMs,
     });
   }
