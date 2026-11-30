@@ -950,6 +950,10 @@
           if (typeof _hasActiveComboCooldowns !== 'undefined') {
             _hasActiveComboCooldowns = pausedCnt > 0;
           }
+          const adviceEl = document.getElementById('roiQuotaAdviceText');
+          if (adviceEl) {
+            adviceEl.textContent = L('Временные паузы моделей после 429', 'Model cooldowns active after 429');
+          }
           if (typeof syncStatsSmartAlertVisibility === 'function') {
             syncStatsSmartAlertVisibility('calm', pausedCnt > 0);
           }
@@ -3586,7 +3590,11 @@
       const curBadge = document.getElementById('changelogCurrentBadge');
       const footerVer = document.getElementById('footerPluginVersion');
       if (curBadge && footerVer && String(footerVer.textContent || '').trim()) {
-        curBadge.textContent = String(footerVer.textContent).trim();
+        const rawFooterVer = String(footerVer.textContent).trim();
+        const verMatch = rawFooterVer.match(/v\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?/i);
+        if (verMatch) {
+          curBadge.textContent = verMatch[0];
+        }
       }
       _changelogSearchQuery = '';
       _changelogError = '';

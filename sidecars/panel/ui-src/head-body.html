@@ -368,7 +368,7 @@
             <button type="button" class="win-btn" id="btnClearComposer" data-action="clearSmartComposer" style="display: none;" title="Очистить поле ввода">Очистить</button>
             <button type="button" class="win-btn" id="btnVoiceComposer" data-action="toggleComposerVoice" style="display: none; padding: 4px 8px;" title="Голосовой ввод и структурирование промпта (Web Speech + локальная очистка)" aria-label="Голосовой ввод"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="6" y="2" width="4" height="7" rx="2" stroke="currentColor" stroke-width="1.4"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></button>
             <button type="button" class="win-btn" id="btnPrepareCommit" data-action="prepareLocalCommit" title="Локальный Pre-Commit: Shadow Guard, секреты и текст коммита (0% облачной квоты)">✓ Коммит</button>
-            <button type="button" class="win-btn composer-local-btn" id="btnAskLocalRag" data-action="askLocalRagChat" title="Спросить локальную модель по индексу CPU+GPU+RAM без затрат облачной квоты (Ctrl+Enter)"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true" style="vertical-align:-1.5px;margin-right:3px"><path d="M2.5 3.5h11v7.5H6.5L3.5 13.5V11h-1z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg><span>Локально</span></button>
+            <button type="button" class="win-btn composer-local-btn" id="btnAskLocalRag" data-action="askLocalRagChat" title="Спросить локальную модель по индексу CPU+GPU+RAM без затрат облачной квоты (Ctrl+Enter)"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true" style="vertical-align:-1.5px;margin-right:3px"><path d="M2.5 3.5h11v7.5H6.5L3.5 13.5V11h-1z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg><span id="btnAskLocalRagLabel">Локально</span></button>
             <button type="button" class="win-btn active composer-send-btn" id="btnSendSmartComposer" data-action="sendSmartComposer" title="Отправить запрос в активный чат Antigravity (Enter)">В чат ↑</button>
           </div>
         </div>
@@ -1627,7 +1627,7 @@
 
           <div class="bento-subpanel" data-memory-panel="peers">
             <div style="display: flex; gap: 4px; align-items: center; margin-bottom: 6px;">
-              <input type="text" id="federatedPeerInput" class="win-input" placeholder="Путь к связанному репозиторию (напр. ../api)" style="flex: 1; font-size: 11px; padding: 3px 6px;" />
+              <input type="text" id="federatedPeerInput" class="lg-input" placeholder="Путь к связанному репозиторию (напр. ../api)" style="flex: 1; font-size: 11px; padding: 3px 6px;" />
               <button type="button" class="win-btn" data-action="addFederatedPeer" title="Привязать смежный репозиторий для кросс-проектного поиска">Связать</button>
             </div>
             <div id="federatedPeersContainer" style="font-size: 10.5px; color: var(--text-sub);"></div>
@@ -1660,8 +1660,8 @@
               <button type="button" class="win-btn" style="padding: 1px 6px; font-size: 10px;" data-action="selectCuratedSkillPreset" data-repo="forrestchang/andrej-karpathy-skills" data-slug="karpathy-guidelines" title="Хирургические правки без раздувания кода">karpathy</button>
             </div>
             <div style="display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 6px;">
-              <input type="text" id="extSkillSourceInput" class="win-input" placeholder="Поиск или owner/repo (GitHub / ClawHub)" style="flex: 1 1 140px; min-width: 0; font-size: 11px; padding: 4px 6px;" />
-              <input type="text" id="extSkillSlugInput" class="win-input" placeholder="slug (опц.)" style="flex: 0 1 88px; min-width: 0; font-size: 11px; padding: 4px 6px;" />
+              <input type="text" id="extSkillSourceInput" class="lg-input" placeholder="Поиск или owner/repo (GitHub / ClawHub)" style="flex: 1 1 140px; min-width: 0; font-size: 11px; padding: 4px 6px;" />
+              <input type="text" id="extSkillSlugInput" class="lg-input" placeholder="slug (опц.)" style="flex: 0 1 88px; min-width: 0; font-size: 11px; padding: 4px 6px;" />
             </div>
             <div style="display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; margin-bottom: 4px;">
               <button type="button" class="win-btn" data-action="searchExternalSkills" title="Ищет подходящие навыки среди установленных и в публичном реестре по ключевым словам">Найти в каталоге</button>
@@ -2126,7 +2126,7 @@
       <div class="tunnel-modal-head">
         <div class="tunnel-modal-title-group">
           <h3 class="tunnel-modal-title" id="changelogModalTitle">История изменений</h3>
-          <span class="tunnel-modal-pill" id="changelogCurrentBadge">v4.10.0</span>
+          <span class="tunnel-modal-pill" id="changelogCurrentBadge">v4.11.3</span>
         </div>
         <div class="tunnel-modal-head-actions">
           <a class="tunnel-modal-ext-link" id="changelogGithubLink" href="https://github.com/vaszuevvas-coder/antigravity-model-router/releases" target="_blank" rel="noopener noreferrer" title="Открыть страницу релизов на GitHub">GitHub ↗</a>

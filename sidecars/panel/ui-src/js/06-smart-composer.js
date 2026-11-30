@@ -493,7 +493,14 @@
 
     function setAskLocalRagButtonLabel(btnEl, labelText) {
       if (!btnEl) return;
-      const spanEl = typeof btnEl.querySelector === 'function' ? btnEl.querySelector('span') : null;
+      const byId = (typeof document !== 'undefined' && typeof document.getElementById === 'function')
+        ? document.getElementById('btnAskLocalRagLabel')
+        : null;
+      const spanEl = (byId && (!btnEl.contains || btnEl.contains(byId)))
+        ? byId
+        : (typeof btnEl.querySelector === 'function'
+          ? (btnEl.querySelector('#btnAskLocalRagLabel') || btnEl.querySelector('span'))
+          : null);
       if (spanEl) {
         spanEl.textContent = labelText;
         return;
@@ -501,6 +508,7 @@
       const hasSvg = Boolean(typeof btnEl.querySelector === 'function' && btnEl.querySelector('svg'));
       if (hasSvg && typeof document !== 'undefined' && typeof document.createElement === 'function' && typeof btnEl.appendChild === 'function') {
         const sp = document.createElement('span');
+        sp.id = 'btnAskLocalRagLabel';
         sp.textContent = labelText;
         btnEl.appendChild(sp);
         return;

@@ -1430,7 +1430,15 @@
     let _uiLangReqSeq = 0;
     let _lastConfirmedUiLangSeq = 0;
     let _uiLangInFlightCount = 0;
+    let _lastConfirmedUiLanguage = '';
     let _uiLangConfirmedBaseline = '';
+
+    function syncConfirmedUiLanguageBaseline(lang) {
+      if (_uiLangInFlightCount > 0) return;
+      const valid = normalizeUiLanguage(lang);
+      _lastConfirmedUiLanguage = valid;
+      _uiLangConfirmedBaseline = valid;
+    }
     const I18N_DYNAMIC_NODE_IDS = new Set([
       'ramUnitStateBadge',
       'gpuUnitStateBadge',
@@ -1549,6 +1557,30 @@
       }
 
       if (node.id && I18N_DYNAMIC_NODE_IDS.has(node.id)) {
+        const dynKids = node.childNodes;
+        if (dynKids && dynKids.length) {
+          for (let i = 0; i < dynKids.length; i++) {
+            const child = dynKids[i];
+            if (!child || child.nodeType !== 3 || typeof child.nodeValue !== 'string') continue;
+            const curVal = child.nodeValue;
+            if (!curVal.trim()) continue;
+            const orig = I18N_ORIG_TEXT.get(child);
+            if (orig !== undefined) {
+              const enVal = translateUiString(orig, UI_RU_TO_EN_TEXT);
+              if (curVal !== orig && curVal !== enVal) {
+                I18N_ORIG_TEXT.delete(child);
+                continue;
+              }
+              child.nodeValue = lang === 'ru' ? orig : enVal;
+            } else if (/[А-Яа-яЁё]/.test(curVal)) {
+              const enCandidate = translateUiString(curVal, UI_RU_TO_EN_TEXT);
+              if (enCandidate !== curVal) {
+                I18N_ORIG_TEXT.set(child, curVal);
+                if (lang !== 'ru') child.nodeValue = enCandidate;
+              }
+            }
+          }
+        }
         return;
       }
 
@@ -1699,7 +1731,8 @@
       const prevLang = normalizeUiLanguage((typeof currentState === 'object' && currentState && currentState.uiLanguage) || currentUiLanguage);
       const reqSeq = ++_uiLangReqSeq;
       if (_uiLangInFlightCount === 0) {
-        _uiLangConfirmedBaseline = prevLang;
+        _lastConfirmedUiLanguage = _lastConfirmedUiLanguage || prevLang;
+        _uiLangConfirmedBaseline = _lastConfirmedUiLanguage;
       }
       _uiLangInFlightCount += 1;
       const savePromise = typeof updateState === 'function'
@@ -1719,13 +1752,14 @@
       }
       if (saved !== false && reqSeq >= _lastConfirmedUiLangSeq) {
         _lastConfirmedUiLangSeq = reqSeq;
+        _lastConfirmedUiLanguage = valid;
         _uiLangConfirmedBaseline = valid;
       }
       if (reqSeq !== _uiLangReqSeq) {
         return saved !== false;
       }
       if (saved === false) {
-        applyUiLanguageToRenderedPanel(_uiLangConfirmedBaseline || prevLang);
+        applyUiLanguageToRenderedPanel(_lastConfirmedUiLanguage || _uiLangConfirmedBaseline || prevLang);
         return false;
       }
       if (typeof flashStatus === 'function') {

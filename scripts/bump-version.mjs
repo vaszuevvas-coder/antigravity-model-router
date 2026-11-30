@@ -79,6 +79,7 @@ const PANEL_UI_VERSION_PATTERNS = [
   [reVer('(The Tunnel\\s*·\\s*Мастер\\s+v)', '', 'g'), (v) => `$1${v}`],
   [reVer('(The Tunnel(?:\\s*·\\s*Liquid Glass)?\\s+v)', '', 'g'), (v) => `$1${v}`],
   [reVer('(Обновлён режим The Tunnel\\s+v)', '(:)', 'g'), (v) => `$1${v}$2`],
+  [reVer('(id="changelogCurrentBadge"[^>]*>v)', '(<\\/span>)', 'g'), (v) => `$1${v}$2`],
 ];
 
 const COMPANION_VERSION_RULES = [

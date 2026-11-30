@@ -464,3 +464,135 @@ test('3F.2 AUD-012, AUD-618, AUD-014 & AUD-013: file:// pinning, /api/gates item
     fs.rmSync(tmpPlugin, { recursive: true, force: true });
   }
 });
+
+import vm from 'node:vm';
+
+test('3F.3 AUD-472, AUD-745, AUD-471, AUD-746, AUD-473, AUD-477 & AUD-478: UI shell markup, CSS light-theme tokens, and version sync', () => {
+  const headBody = fs.readFileSync(path.resolve('sidecars/panel/ui-src/head-body.html'), 'utf8');
+  const stylesCss = fs.readFileSync(path.resolve('sidecars/panel/ui-src/styles.css'), 'utf8');
+  const uiHtml = fs.readFileSync(path.resolve('sidecars/panel/ui.html'), 'utf8');
+  const bumpSrc = fs.readFileSync(path.resolve('scripts/bump-version.mjs'), 'utf8');
+  const layoutSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/04-sentinel-layout.js'), 'utf8');
+  const composerSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/06-smart-composer.js'), 'utf8');
+  const pkgVer = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8')).version;
+
+  // AUD-472: #btnAskLocalRagLabel span exists inside #btnAskLocalRag and 06-smart-composer.js targets it
+  assert.match(headBody, /id="btnAskLocalRag"[\s\S]{0,400}<svg[\s\S]{0,400}<span id="btnAskLocalRagLabel">Локально<\/span>/);
+  assert.ok(uiHtml.includes('id="btnAskLocalRagLabel"'), 'Built ui.html must include #btnAskLocalRagLabel');
+  assert.ok(composerSrc.includes("getElementById('btnAskLocalRagLabel')"));
+
+  // AUD-745 + AUD-471: no win-input class on the 3 inputs, all use lg-input
+  assert.equal(/class="win-input"/.test(headBody), false, 'head-body.html must not reference nonexistent win-input class');
+  for (const id of ['federatedPeerInput', 'extSkillSourceInput', 'extSkillSlugInput']) {
+    assert.match(headBody, new RegExp(`id="${id}"[^>]*class="lg-input"`));
+    assert.match(uiHtml, new RegExp(`id="${id}"[^>]*class="lg-input"`));
+  }
+
+  // AUD-746 + AUD-473: #changelogCurrentBadge matches current package version and bump-version.mjs tracks it
+  assert.ok(headBody.includes(`id="changelogCurrentBadge">v${pkgVer}</span>`));
+  assert.ok(uiHtml.includes(`id="changelogCurrentBadge">v${pkgVer}</span>`));
+  assert.ok(bumpSrc.includes('changelogCurrentBadge'));
+  assert.match(layoutSrc, /rawFooterVer\.match\(\/v\\d\+\\\.\\d\+/);
+
+  // AUD-477: debug warning badge uses theme-aware tokens instead of hardcoded #fbbf24 / undefined --accent-amber
+  assert.equal(/--accent-amber/.test(stylesCss), false, 'Undefined --accent-amber must be removed');
+  assert.match(stylesCss, /\.debug-entry-row\.lvl-warn\s*\{[^}]*var\(--status-warn/);
+  assert.match(stylesCss, /\.debug-entry-row\.lvl-warn\s+\.debug-entry-lvl\s*\{[^}]*var\(--status-warn/);
+
+  // AUD-478: bento subtabs, count pills, list dividers, and file tags use theme tokens
+  assert.match(stylesCss, /\.bento-subtabs-bar\s*\{[^}]*var\(--glass-inset\)[^}]*var\(--border-hairline\)/);
+  assert.match(stylesCss, /\.bento-tab-count\s*\{[^}]*var\(--glass-hover\)/);
+  assert.match(stylesCss, /\.bento-list-row\s*\{[^}]*border-top:\s*1px solid var\(--border-hairline\)/);
+  assert.match(stylesCss, /\.bento-file-tag\s*\{[^}]*var\(--glass-inset\)/);
+});
+
+test('3F.3 AUD-480, SEAM-016 & AUD-479: static RU defaults in I18N_DYNAMIC_NODE_IDS translate to EN, SEAM-016 updates #roiQuotaAdviceText, and setUiLanguage handles rapid toggle race', async () => {
+  const i18nSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/00-i18n.js'), 'utf8');
+  const layoutSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/04-sentinel-layout.js'), 'utf8');
+
+  // Verify SEAM-016 fix in 04-sentinel-layout.js renderWiretapAndQuota
+  assert.match(
+    layoutSrc,
+    /getElementById\('roiQuotaAdviceText'\)[\s\S]{0,160}Model cooldowns active after 429/
+  );
+
+  // Build lightweight DOM tree with nodes inside I18N_DYNAMIC_NODE_IDS holding static RU defaults
+  const makeTextNode = (val) => ({ nodeType: 3, nodeValue: val });
+  const makeEl = (id, text) => ({
+    nodeType: 1,
+    tagName: 'SPAN',
+    id,
+    attrs: {},
+    childNodes: [makeTextNode(text)],
+    getAttribute(k) { return this.attrs[k] ?? null; },
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+  });
+
+  const adviceNode = makeEl('roiQuotaAdviceText', 'Временные паузы моделей после 429');
+  const comboNode = makeEl('comboFailoverText', 'Страховка: Hydrogen');
+  const sentinelNode = makeEl('sentinelLiveBadge', 'Ожидание простоя');
+  const dynamicLiveNode = makeEl('metricTotalSaved', '~42.5k live');
+  const bodyEl = {
+    nodeType: 1,
+    tagName: 'BODY',
+    id: '',
+    attrs: {},
+    childNodes: [adviceNode, comboNode, sentinelNode, dynamicLiveNode],
+    getAttribute(k) { return this.attrs[k] ?? null; },
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+  };
+
+  let resolveReq1;
+  let resolveReq2;
+  let reqCount = 0;
+  const flashed = [];
+  const ctx = vm.createContext({
+    Map,
+    WeakMap,
+    Set,
+    Object,
+    Array,
+    String,
+    Number,
+    Boolean,
+    Math,
+    RegExp,
+    Promise,
+    currentState: { uiLanguage: 'ru' },
+    document: {
+      documentElement: { attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k] ?? null; } },
+      body: bodyEl,
+      getElementById: () => null,
+      querySelectorAll: () => [],
+    },
+    flashStatus(msg) { flashed.push(msg); },
+    updateState() {
+      reqCount += 1;
+      if (reqCount === 1) return new Promise((r) => { resolveReq1 = r; });
+      return new Promise((r) => { resolveReq2 = r; });
+    },
+  });
+  vm.runInContext(i18nSrc, ctx);
+
+  // AUD-480 + SEAM-016: walkAndTranslateDom translates static RU defaults inside I18N_DYNAMIC_NODE_IDS to EN and restores RU without touching live dynamic text
+  ctx.applyUiLanguageDom('en', true);
+  assert.notEqual(adviceNode.childNodes[0].nodeValue, 'Временные паузы моделей после 429');
+  assert.equal(/[А-Яа-яЁё]/.test(adviceNode.childNodes[0].nodeValue), false, '#roiQuotaAdviceText must translate in EN');
+  assert.equal(/[А-Яа-яЁё]/.test(comboNode.childNodes[0].nodeValue), false, '#comboFailoverText must translate in EN');
+  assert.equal(/[А-Яа-яЁё]/.test(sentinelNode.childNodes[0].nodeValue), false, '#sentinelLiveBadge must translate in EN');
+  assert.equal(dynamicLiveNode.childNodes[0].nodeValue, '~42.5k live', 'Dynamic non-RU text must stay untouched');
+
+  ctx.applyUiLanguageDom('ru', true);
+  assert.equal(adviceNode.childNodes[0].nodeValue, 'Временные паузы моделей после 429');
+  assert.equal(comboNode.childNodes[0].nodeValue, 'Страховка: Hydrogen');
+
+  // AUD-479: rapid toggle EN -> RU where both saves fail must roll back to confirmed baseline ('ru'), not stale optimistic 'en'
+  ctx.syncConfirmedUiLanguageBaseline('ru');
+  const pEn = ctx.setUiLanguage('en');
+  const pRu = ctx.setUiLanguage('ru');
+  resolveReq1(false);
+  await pEn;
+  resolveReq2(false);
+  await pRu;
+  assert.equal(ctx.getUiLanguage(), 'ru', 'Failed rapid EN->RU toggle must roll back to confirmed baseline ru');
+});

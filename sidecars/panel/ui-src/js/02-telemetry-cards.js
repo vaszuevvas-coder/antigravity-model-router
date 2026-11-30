@@ -1624,6 +1624,9 @@
       }
 
       const activeLang = normalizeUiLanguage(s.uiLanguage);
+      if (typeof syncConfirmedUiLanguageBaseline === 'function' && s && typeof s.uiLanguage === 'string' && s.uiLanguage.trim()) {
+        syncConfirmedUiLanguageBaseline(activeLang);
+      }
       if (typeof applyUiLanguageDom === 'function') {
         applyUiLanguageDom(activeLang);
       }
