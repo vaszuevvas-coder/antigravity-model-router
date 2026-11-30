@@ -255,3 +255,28 @@ test('gemini-media-engine and showcase-8m-audio route to local Higgs Audio v3 an
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('synthesizeHiggsRussianVoiceover emits sanitized onProgress events without leaking API keys', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'higgs-progress-'));
+  const wavBytes = makeTestPcm16Wav(1.1);
+  try {
+    const events = [];
+    await synthesizeHiggsRussianVoiceover(
+      [{ id: 'seg-1', ttsText: 'Проверка прогресса.' }],
+      tmpDir,
+      {
+        higgsApiKey: 'super-secret-token-xyz',
+        fetchImpl: async () => new Response(wavBytes, { status: 200 }),
+        onProgress: (ev) => events.push(ev),
+      }
+    );
+    assert.equal(events.length, 1);
+    assert.deepEqual(Object.keys(events[0]).sort(), ['durationSec', 'id', 'index', 'total']);
+    assert.equal(events[0].id, 'seg-1');
+    assert.equal(events[0].index, 1);
+    assert.equal(events[0].total, 1);
+    assert.equal(JSON.stringify(events).includes('super-secret-token-xyz'), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

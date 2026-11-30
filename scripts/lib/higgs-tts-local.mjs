@@ -425,6 +425,16 @@ export async function synthesizeHiggsRussianVoiceover(segments, outDir, rawOpts 
     };
     fs.writeFileSync(metaPath, JSON.stringify(record, null, 2), 'utf8');
     results.push({ ...record, cached: false });
+    if (typeof options.onProgress === 'function') {
+      options.onProgress({
+        index: results.length,
+        total: segList.length,
+        id: segId,
+        durationSec: synth.durationSec,
+      });
+    } else if (options.quiet !== true && !process.env.NODE_TEST_CONTEXT) {
+      console.log(`      [Higgs CUDA] Озвучено ${results.length}/${segList.length} (${segId}, ${synth.durationSec.toFixed(1)}с)`);
+    }
   }
 
   return results;

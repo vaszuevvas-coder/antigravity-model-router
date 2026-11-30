@@ -1827,22 +1827,19 @@ test('Wave 2E.1 (AUD-429): SAFE_SIDE_ID_RE and dispatchChatMessageFromSidecar re
   assert.equal(SAFE_SIDE_ID_RE.test('conv_1234-abcd'), true);
 
   const calls = [];
-  const res = await dispatchChatMessageFromSidecar(
-    {
-      message: 'hello world',
-      conversationId: '--model=flash',
-      allowNewConversation: false,
+  const res = await dispatchChatMessageFromSidecar({
+    message: 'hello world',
+    conversationId: '--model=flash',
+    allowNewConversation: false,
+    env: { ANTIGRAVITY_API_PORT: '12345' },
+    execAgentApiFn: async (args) => {
+      calls.push(args);
+      return { ok: true };
     },
-    {
-      env: { ANTIGRAVITY_API_PORT: '12345' },
-      execAgentApiFn: async (args) => {
-        calls.push(args);
-        return { ok: true };
-      },
-    }
-  );
+  });
   assert.equal(calls.length, 0);
   assert.equal(res.ok, false);
+  assert.equal(res.code, 'NO_ACTIVE_CONVERSATION');
 });
 
 test('Wave 2E.1 (AUD-413, AUD-414): normalizeSentinelSnapshotPayload honors sentinelEnabled:true and commitIfFresh bumps epoch on same-ms writes', async () => {
@@ -2243,4 +2240,250 @@ test('Wave 2E.2 (AUD-496, AUD-497): dismissLastCompletedTask clears single-chat 
   assert.equal(ctxHud._agLastProgressPayload.totalSteps, 0);
   assert.equal(ctxHud._agPinnedCompletedTask, null);
   assert.equal(renderedPayloads[0].status, 'idle');
+});
+
+test('Wave 2E.3 (AUD-502, AUD-503): #btnAskLocalRag preserves child SVG, EN<->RU syncs composer buttons, and prepareLocalCommit uses _composerCommitEpoch', async () => {
+  const compSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/06-smart-composer.js'), 'utf8');
+  const i18nSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/00-i18n.js'), 'utf8');
+  assert.ok(i18nSrc.includes('syncComposerActionButtonsUi'), 'applyUiLanguageToRenderedPanel must call syncComposerActionButtonsUi');
+
+  let lang = 'en';
+  const svgSentinel = { tagName: 'SVG' };
+  const spanEl = { textContent: 'Local' };
+  const ragBtn = {
+    disabled: false,
+    querySelector: (sel) => (sel === 'span' ? spanEl : sel === 'svg' ? svgSentinel : null),
+    set textContent(_v) { throw new Error('Must not overwrite #btnAskLocalRag.textContent when child <span> exists'); },
+  };
+  const commitBtn = { disabled: false, textContent: '✓ Commit' };
+  const visionBtn = { disabled: false, textContent: 'Audit UI · 0 tok' };
+
+  const blockAux = extractJsBlock(compSrc, /let _composerVisionEpoch = 0;/, /\n\s*function toggleComposerVoice\(/);
+  let resolveFetch1;
+  let fetchCount = 0;
+  const ctx = vm.createContext({
+    Object,
+    Array,
+    String,
+    Boolean,
+    Promise,
+    AbortController,
+    _localRagBusy: false,
+    _localRagEpoch: 1,
+    _localRagHistory: [],
+    _composerAttachedImageB64: '',
+    L: (ru, en) => (lang === 'ru' ? ru : en),
+    pickText: (o, ru, en, d) => (lang === 'ru' ? o?.[ru] : o?.[en]) || d,
+    flashComposerStatus() {},
+    renderLocalRagMessages() {},
+    document: {
+      getElementById: (id) =>
+        id === 'btnAskLocalRag' ? ragBtn : id === 'btnPrepareCommit' ? commitBtn : id === 'btnAnalyzeVision' ? visionBtn : null,
+    },
+    panelFetch: () => {
+      fetchCount += 1;
+      if (fetchCount === 1) {
+        return new Promise((r) => {
+          resolveFetch1 = () => r({ ok: true, json: async () => ({ ok: true, preCommit: { ok: true, readyToCommit: true } }) });
+        });
+      }
+      return new Promise(() => {});
+    },
+  });
+  vm.runInContext(
+    blockAux +
+      '\nthis.setAskLabel = setAskLocalRagButtonLabel;' +
+      '\nthis.syncBtns = syncComposerActionButtonsUi;' +
+      '\nthis.cancelAux = cancelPendingComposerAuxOps;' +
+      '\nthis.prepareCommit = prepareLocalCommit;' +
+      '\nthis.getCommitEpoch = () => _composerCommitEpoch;',
+    ctx
+  );
+
+  // AUD-502: preserves SVG (does not throw on ragBtn.textContent setter) and switches EN->RU cleanly
+  ctx.setAskLabel(ragBtn, 'Local · 0 tok');
+  assert.equal(spanEl.textContent, 'Local · 0 tok');
+  lang = 'ru';
+  ctx.syncBtns();
+  assert.equal(spanEl.textContent, 'Локально');
+  assert.equal(commitBtn.textContent, '✓ Коммит');
+
+  // AUD-503: aborted prepareLocalCommit #1 finally does NOT clobber #btnPrepareCommit during #2
+  const p1 = ctx.prepareCommit();
+  const ep1 = ctx.getCommitEpoch();
+  ctx.cancelAux();
+  const p2 = ctx.prepareCommit();
+  const ep2 = ctx.getCommitEpoch();
+  assert.ok(ep2 > ep1);
+  assert.equal(commitBtn.disabled, true);
+  resolveFetch1();
+  await p1;
+  assert.equal(commitBtn.disabled, true, 'stale commit run #1 must not re-enable #btnPrepareCommit during run #2');
+  void p2;
+});
+
+test('Wave 2E.3 (AUD-510, AUD-514, AUD-513): file lenses exit symbols mode, empty symbols hides WebGL2, and WebGL2 lenses stay mutually exclusive', () => {
+  const lensSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/07b-project-graph-lenses.js'), 'utf8');
+  const visSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/07c-project-graph-visuals.js'), 'utf8');
+  const spatialSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/07d-project-graph-spatial.js'), 'utf8');
+
+  // AUD-510: pgSetLens('blast'|'cycles'|'path') exits 'symbols' to 'files'
+  const lensBlock = extractJsBlock(lensSrc, /function pgEnsureFileLevelForLens\(/, /\n\s*function pgToggleGitDiffWave\(/);
+  let hydrated = 0;
+  const ctxLens = vm.createContext({
+    Map,
+    Set,
+    Array,
+    Object,
+    String,
+    Boolean,
+    pgState: {
+      viewLevel: 'symbols',
+      mode: 'global',
+      lens: 'arch',
+      symbolFile: 'core/a.js',
+      symbolGraphData: { nodes: [] },
+      symbolLoading: true,
+      symbolSeq: 1,
+      selectedNodeId: 'sym:core/a.js#fn:1',
+      rawGraphData: { nodes: [{ id: 'core/a.js' }, { id: 'core/b.js' }], edges: [] },
+      nodeById: new Map([['sym:core/a.js#fn:1', { id: 'sym:core/a.js#fn:1', isSymbol: true, file: 'core/a.js' }]]),
+      gitDiffLoaded: true,
+      gitDiffFiles: ['core/a.js'],
+      cycles: [['core/a.js', 'core/b.js']],
+      pathFrom: '',
+      pathTo: '',
+    },
+    pgResolveFileTargetFromNode: (id) => (String(id).startsWith('sym:') ? 'core/a.js' : id),
+    pgHydrateSimulation: (raw) => {
+      hydrated += 1;
+      ctxLens.pgState.nodeById = new Map(raw.nodes.map((n) => [n.id, n]));
+    },
+    pgRefreshLensState() {},
+    pgRenderToolbarAndStats() {},
+    pgRenderInspector() {},
+    pgStartLoop() {},
+    pgLoadGitDiff() {},
+    pgLoadGitChurn() {},
+    pgComputeHotspotScores() {},
+  });
+  vm.runInContext(lensBlock + '\nthis.setLens = pgSetLens;', ctxLens);
+  ctxLens.setLens('blast');
+  assert.equal(ctxLens.pgState.viewLevel, 'files');
+  assert.equal(ctxLens.pgState.symbolFile, '');
+  assert.equal(ctxLens.pgState.selectedNodeId, 'core/a.js');
+  assert.ok(hydrated >= 1);
+
+  // AUD-514: empty-symbols branch stops loop and hides WebGL2 canvas
+  assert.ok(
+    visSrc.includes('pgStopLoop()') && visSrc.includes('pgHideWebglCanvas()') && visSrc.includes('pgState.webglActive = false'),
+    'pgOpenFileSymbols empty branch must stop loop and hide WebGL2 canvas'
+  );
+
+  // AUD-513: WebGL2 path lens node not dimmed by activeId non-neighbor branch
+  assert.ok(
+    spatialSrc.includes('if (scene.hasBlastWave) {') && spatialSrc.includes('} else if (scene.hasPathLens && pgState.pathNodeSet'),
+    '07d-project-graph-spatial.js must use mutually exclusive outer lens branches'
+  );
+});
+
+test('Wave 2E.3 (AUD-516): Mascot Tour traps Tab/Enter in capture phase and restores focus on close', () => {
+  const tourSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/08-mascot-tour.js'), 'utf8');
+  assert.ok(tourSrc.includes('}, true);'), 'mtBindListeners must attach keydown in capture phase (true)');
+  assert.ok(tourSrc.includes('mtFocusIntoTourOverlay'), 'openMascotTour must move focus into #tunnelTourOverlay');
+
+  const docListeners = new Map();
+  let composerFocused = false;
+  let composerSent = false;
+  const composerInput = {
+    id: 'smartComposerInput',
+    tagName: 'TEXTAREA',
+    isConnected: true,
+    focus() { composerFocused = true; ctxTour.document.activeElement = composerInput; },
+  };
+  const quickBtn = {
+    id: 'tunnelTourQuickBtn',
+    tagName: 'BUTTON',
+    hidden: false,
+    disabled: false,
+    parentElement: null,
+    style: {},
+    focus() { ctxTour.document.activeElement = quickBtn; },
+  };
+  const overlay = {
+    id: 'tunnelTourOverlay',
+    hidden: true,
+    attrs: new Map(),
+    setAttribute(k, v) { this.attrs.set(k, String(v)); },
+    getAttribute(k) { return this.attrs.get(k) || null; },
+    contains: (el) => el === overlay || el === quickBtn,
+    querySelectorAll: () => [quickBtn],
+  };
+  quickBtn.parentElement = overlay;
+
+  const ctxTour = vm.createContext({
+    Array,
+    Object,
+    String,
+    Boolean,
+    Math,
+    Number,
+    window: { addEventListener() {} },
+    document: {
+      activeElement: composerInput,
+      body: { getAttribute: () => 'cockpit', classList: { add() {}, remove() {} } },
+      getElementById: (id) => (id === 'tunnelTourOverlay' ? overlay : id === 'tunnelTourSpotlight' ? { classList: { remove() {} } } : null),
+      addEventListener: (ev, fn, cap) => docListeners.set(ev + ':' + Boolean(cap), fn),
+    },
+    mtRenderUi() {},
+    mtMarkTourCompleted() {},
+    mtClearBlurTargets() {},
+    mtScheduleReposition() {},
+    mtGetCurrentSteps: () => [],
+    setPanelFullTab() {},
+    setBugsSubTab() {},
+    setMemorySubTab() {},
+  });
+  const tourBlock = extractJsBlock(tourSrc, /const _mascotTourState = \{/, /\n\s*function mtClearBlurTargets\(/);
+  const bindBlock = extractJsBlock(tourSrc, /function mtGetFocusableTourElements\(/, /\n\s*function mtMarkTourCompleted\(/);
+  const openCloseBlock = extractJsBlock(tourSrc, /function openMascotTour\(/, /\n\s*function refreshMascotTourLanguage\(/);
+  vm.runInContext(
+    tourBlock + '\n' + bindBlock + '\n' + openCloseBlock + '\nthis.openTour = openMascotTour; this.closeTour = closeMascotTour;',
+    ctxTour
+  );
+
+  ctxTour.openTour();
+  assert.equal(ctxTour.document.activeElement, quickBtn, 'openMascotTour must move focus off #smartComposerInput into overlay');
+  const keyHandler = docListeners.get('keydown:true');
+  assert.ok(typeof keyHandler === 'function', 'keydown capture handler must be registered');
+
+  // Simulate background Enter while focus is somehow on composerInput -> prevented and stopped
+  ctxTour.document.activeElement = composerInput;
+  let prevented = false;
+  let stopped = false;
+  keyHandler({
+    key: 'Enter',
+    preventDefault() { prevented = true; },
+    stopPropagation() { stopped = true; },
+  });
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+  assert.equal(composerSent, false);
+
+  ctxTour.closeTour();
+  assert.equal(composerFocused, true, 'closeMascotTour must restore focus to previous element');
+});
+
+test('Wave 2E.3 (AUD-474, AUD-475, AUD-476): swiss_mono_light overrides --u-bright, .composer-mirror-ghost, and .pg-empty-state for WCAG contrast', () => {
+  const cssSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/styles.css'), 'utf8');
+  const uiHtml = fs.readFileSync(path.resolve('sidecars/panel/ui.html'), 'utf8');
+  for (const snippet of [
+    'body[data-panel-theme="swiss_mono_light"] .hw-optical-unit',
+    'body[data-panel-theme="swiss_mono_light"] .hw-optical-unit.is-over-cap .hw-tank-pct',
+    'body[data-panel-theme="swiss_mono_light"] .composer-mirror-ghost',
+    'body[data-panel-theme="swiss_mono_light"] .pg-empty-state',
+  ]) {
+    assert.ok(cssSrc.includes(snippet), `styles.css missing ${snippet}`);
+    assert.ok(uiHtml.includes(snippet), `rebuilt ui.html missing ${snippet}`);
+  }
 });
