@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { Script } from 'node:vm';
 import { Worker, isMainThread, parentPort } from 'node:worker_threads';
 import { createBaseLiveActivityState, isPidAlive, resolveTunnelCacheDir } from './cache-dir.mjs';
+import { resolveCpuTopology } from './hardware-profiler.mjs';
 import { safeReadJsonSync, updateJsonAtomicSync } from './safe-json.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -33,9 +34,15 @@ export const DEFAULT_CPU_CONFIG = {
   ramSotaEngines: true,
 };
 
-const IDLE_TIMEOUT_MS = 15000;
+const DEFAULT_IDLE_TIMEOUT_MS = 15000;
+const DAEMON_IDLE_TIMEOUT_MS = 300000;
 const SWEEP_INTERVAL_MS = 5000;
 const CONFIG_TTL_MS = 2000;
+const CPU_L3_BOUND_BATCH_TYPES = new Set([
+  'parseMetadataBatch',
+  'chunkVectorsBatch',
+  'foldCodeBatch',
+]);
 
 let configCache = { ts: 0, cfg: null, stateFile: '', isolated: false };
 let lazyExtractMeta = null;
@@ -522,6 +529,8 @@ class CpuWorkerPool {
     this.nextTaskId = 1;
     this.sweepTimer = null;
     this.shuttingDown = false;
+    this.daemonMode = false;
+    this.idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS;
     this.stats = {
       spawnedTotal: 0,
       batchesRun: 0,
@@ -539,13 +548,41 @@ class CpuWorkerPool {
     }
   }
 
+  setDaemonMode(enabled, { idleTimeoutMs = DAEMON_IDLE_TIMEOUT_MS } = {}) {
+    const nextEnabled = Boolean(enabled);
+    const nextTimeout = nextEnabled
+      ? clampInt(idleTimeoutMs, 100, 3_600_000, DAEMON_IDLE_TIMEOUT_MS)
+      : DEFAULT_IDLE_TIMEOUT_MS;
+    const changed = this.daemonMode !== nextEnabled || this.idleTimeoutMs !== nextTimeout;
+    this.daemonMode = nextEnabled;
+    this.idleTimeoutMs = nextTimeout;
+    if (!nextEnabled && this.slots.length > 0) {
+      const now = Date.now();
+      for (let i = this.slots.length - 1; i >= 0; i--) {
+        const slot = this.slots[i];
+        if (!slot.busy && now - slot.lastUsedAt >= this.idleTimeoutMs) {
+          this.removeSlot(slot);
+        }
+      }
+    }
+    if (changed && this.sweepTimer) {
+      clearInterval(this.sweepTimer);
+      this.sweepTimer = null;
+    }
+    if (this.slots.length > 0 && !this.sweepTimer) {
+      this.startSweeper();
+    }
+    return { daemonMode: this.daemonMode, idleTimeoutMs: this.idleTimeoutMs };
+  }
+
   startSweeper() {
     if (this.sweepTimer || !isMainThread) return;
+    const sweepMs = Math.min(SWEEP_INTERVAL_MS, Math.max(50, Math.floor(this.idleTimeoutMs / 2)));
     this.sweepTimer = setInterval(() => {
       const now = Date.now();
       for (let i = this.slots.length - 1; i >= 0; i--) {
         const slot = this.slots[i];
-        if (!slot.busy && now - slot.lastUsedAt >= IDLE_TIMEOUT_MS) {
+        if (!slot.busy && now - slot.lastUsedAt >= this.idleTimeoutMs) {
           this.removeSlot(slot);
         }
       }
@@ -553,7 +590,7 @@ class CpuWorkerPool {
         clearInterval(this.sweepTimer);
         this.sweepTimer = null;
       }
-    }, SWEEP_INTERVAL_MS);
+    }, sweepMs);
     if (typeof this.sweepTimer.unref === 'function') {
       this.sweepTimer.unref();
     }
@@ -804,6 +841,8 @@ class CpuWorkerPool {
       busyWorkers,
       idleWorkers: this.slots.length - busyWorkers,
       queuedJobs: this.pendingQueue.length,
+      daemonMode: this.daemonMode,
+      idleTimeoutMs: this.idleTimeoutMs,
       ...this.stats,
     };
   }
@@ -846,7 +885,28 @@ class CpuWorkerPool {
 const poolSingleton = isMainThread ? new CpuWorkerPool() : null;
 
 export function getCpuPoolStats() {
-  return poolSingleton ? poolSingleton.getStats() : { activeWorkers: 0, busyWorkers: 0, idleWorkers: 0, queuedJobs: 0 };
+  return poolSingleton
+    ? poolSingleton.getStats()
+    : {
+        activeWorkers: 0,
+        busyWorkers: 0,
+        idleWorkers: 0,
+        queuedJobs: 0,
+        daemonMode: false,
+        idleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
+      };
+}
+
+/**
+ * Toggles warm daemon mode for long-lived MCP daemon processes while preserving short 15s idle timeout for CLI/hooks/tests.
+ * @param {boolean} enabled
+ * @param {{ idleTimeoutMs?: number }} [opts={}]
+ */
+export function setCpuPoolDaemonMode(enabled, opts = {}) {
+  if (!poolSingleton) {
+    return { daemonMode: false, idleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS };
+  }
+  return poolSingleton.setDaemonMode(enabled, opts);
 }
 
 export async function shutdownCpuPool() {
@@ -1086,21 +1146,118 @@ export function getCpuLiveActivity({
 }
 
 /**
+ * Estimates relative processing weight of a worker item without decoding SharedArrayBuffer payloads.
+ * @param {object} item
+ * @returns {number}
+ */
+export function estimateWorkerItemWeight(item) {
+  if (!item || typeof item !== 'object') return 1;
+  if (Number.isInteger(item.byteLength) && item.byteLength > 0) return item.byteLength;
+  if (typeof item.text === 'string') return Math.max(1, item.text.length);
+  if (typeof item.code === 'string') return Math.max(1, item.code.length);
+  if (typeof item.sourceText === 'string') return Math.max(1, item.sourceText.length);
+  if ((item.sab instanceof SharedArrayBuffer || item.sab instanceof ArrayBuffer) && item.sab.byteLength > 0) {
+    return item.sab.byteLength;
+  }
+  return 1;
+}
+
+/**
+ * Distributes batch items across worker buckets using Longest Processing Time first (LPT)
+ * while tracking original item indices so exact input ordering is restored upon completion.
+ * @param {Array<object>} [items=[]]
+ * @param {number} [bucketCount=2]
+ * @returns {Array<{ items: Array<object>, origIndices: Array<number>, totalWeight: number }>}
+ */
+export function partitionItemsLpt(items = [], bucketCount = 2) {
+  const n = Array.isArray(items) ? items.length : 0;
+  if (n === 0) return [];
+  const k = Math.max(1, Math.min(n, Math.round(Number(bucketCount) || 1)));
+  const weights = new Float64Array(n);
+  const sortedIndices = new Array(n);
+  for (let i = 0; i < n; i++) {
+    weights[i] = estimateWorkerItemWeight(items[i]);
+    sortedIndices[i] = i;
+  }
+  sortedIndices.sort((a, b) => (weights[b] - weights[a]) || (a - b));
+
+  const buckets = Array.from({ length: k }, () => ({
+    items: [],
+    origIndices: [],
+    totalWeight: 0,
+  }));
+
+  for (let s = 0; s < n; s++) {
+    const origIdx = sortedIndices[s];
+    let minIdx = 0;
+    let minWeight = buckets[0].totalWeight;
+    for (let b = 1; b < k; b++) {
+      if (buckets[b].totalWeight < minWeight) {
+        minWeight = buckets[b].totalWeight;
+        minIdx = b;
+      }
+    }
+    buckets[minIdx].items.push(items[origIdx]);
+    buckets[minIdx].origIndices.push(origIdx);
+    buckets[minIdx].totalWeight += weights[origIdx];
+  }
+
+  return buckets.filter((b) => b.items.length > 0);
+}
+
+/**
+ * Resolves per-batch worker thread ceiling: caps CPU/L3-bound AST/chunking batches at `physicalCores`
+ * (avoiding SMT cache/CCD thrashing on Zen 4), uses full `rawBudget` for I/O/syntax/audit batches,
+ * and honors explicit `maxWorkers > 0`.
+ * @param {string} type
+ * @param {{ rawBudget?: number, physicalCores?: number, maxWorkers?: number, cpusOverride?: Array<object>|null }} [opts={}]
+ * @returns {number}
+ */
+export function resolveCpuBatchBudget(
+  type,
+  { rawBudget = 0, physicalCores = 0, maxWorkers = 0, cpusOverride = null } = {}
+) {
+  const baseBudget = rawBudget > 0 ? Math.max(1, Math.round(rawBudget)) : resolveCpuThreadBudget();
+  if (maxWorkers > 0) {
+    return Math.max(1, Math.min(baseBudget, Math.round(maxWorkers)));
+  }
+  if (CPU_L3_BOUND_BATCH_TYPES.has(type)) {
+    let phys = Number(physicalCores) > 0 ? Math.round(Number(physicalCores)) : 0;
+    if (phys <= 0) {
+      const cpus = Array.isArray(cpusOverride) && cpusOverride.length > 0 ? cpusOverride : (os.cpus() || []);
+      const logical = Math.max(1, cpus.length || 4);
+      phys = resolveCpuTopology(cpus[0]?.model || '', logical).physicalCores;
+    }
+    return Math.max(1, Math.min(baseBudget, phys));
+  }
+  return baseBudget;
+}
+
+/**
  * Executes a batch across the shared node:worker_threads pool, falling back inline for small batches.
  * @param {'parseMetadataBatch'|'chunkVectorsBatch'|'syntaxCheckBatch'} type
  * @param {Array<object>} items
- * @param {{ minItemsForWorkers?: number, maxWorkers?: number, skipTelemetry?: boolean, timeoutMs?: number, fallbackInlineOnError?: boolean }} [options={}]
+ * @param {{ minItemsForWorkers?: number, maxWorkers?: number, skipTelemetry?: boolean, timeoutMs?: number, fallbackInlineOnError?: boolean, cpusOverride?: Array<object>|null }} [options={}]
  */
 export async function runCpuBatch(
   type,
   items = [],
-  { minItemsForWorkers = 25, maxWorkers = 0, skipTelemetry = false, timeoutMs = DEFAULT_WORKER_TASK_TIMEOUT_MS, fallbackInlineOnError = true } = {}
+  {
+    minItemsForWorkers = 25,
+    maxWorkers = 0,
+    skipTelemetry = false,
+    timeoutMs = DEFAULT_WORKER_TASK_TIMEOUT_MS,
+    fallbackInlineOnError = true,
+    cpusOverride = null,
+  } = {}
 ) {
   if (!Array.isArray(items) || items.length === 0) return [];
   const t0 = performance.now();
   const cfg = loadCpuConfig();
-  const rawBudget = resolveCpuThreadBudget(cfg);
-  const budget = maxWorkers > 0 ? Math.min(rawBudget, maxWorkers) : Math.min(rawBudget, 8);
+  const rawBudget = Array.isArray(cpusOverride) && cpusOverride.length > 0
+    ? (!cfg.cpuMulticoreEnabled ? 1 : Math.max(1, Math.min(cfg.cpuMaxThreads, Math.max(2, cpusOverride.length - 4))))
+    : resolveCpuThreadBudget(cfg);
+  const budget = resolveCpuBatchBudget(type, { rawBudget, maxWorkers, cpusOverride });
   const detailRu = describeCpuBatchDetailRu(type, items.length);
   const detailEn = describeCpuBatchDetailEn(type, items.length);
   const zeroCopyCount = items.reduce(
@@ -1138,15 +1295,9 @@ export async function runCpuBatch(
     return res;
   }
 
-  const workerCount = Math.max(2, Math.min(budget, Math.ceil(items.length / 4)));
-  const slices = [];
-  for (let i = 0; i < workerCount; i++) {
-    const start = Math.floor((i * items.length) / workerCount);
-    const end = Math.floor(((i + 1) * items.length) / workerCount);
-    if (end > start) {
-      slices.push(items.slice(start, end));
-    }
-  }
+  const targetBuckets = Math.max(2, Math.min(budget, Math.ceil(items.length / 4), items.length));
+  const lptBuckets = partitionItemsLpt(items, targetBuckets);
+  const workerCount = lptBuckets.length;
 
   const liveTicket = !skipTelemetry
     ? beginCpuLiveWork({ op: type, workers: workerCount, items: items.length, detail: detailRu, detailEn })
@@ -1156,9 +1307,19 @@ export async function runCpuBatch(
   try {
     poolSingleton.stats.batchesRun += 1;
     const partResults = await Promise.all(
-      slices.map((chunk) => poolSingleton.submit(type, chunk, budget, timeoutMs, batchState))
+      lptBuckets.map((bucket) => poolSingleton.submit(type, bucket.items, budget, timeoutMs, batchState))
     );
-    const flat = partResults.flat();
+    const ordered = new Array(items.length);
+    for (let bIdx = 0; bIdx < lptBuckets.length; bIdx++) {
+      const chunkRes = partResults[bIdx];
+      const origIndices = lptBuckets[bIdx].origIndices;
+      if (!Array.isArray(chunkRes) || chunkRes.length !== origIndices.length) {
+        throw new Error(`CPU worker batch length mismatch (${chunkRes?.length ?? 'non-array'} !== ${origIndices.length})`);
+      }
+      for (let j = 0; j < origIndices.length; j++) {
+        ordered[origIndices[j]] = chunkRes[j];
+      }
+    }
     elapsedMs = Number((performance.now() - t0).toFixed(2));
     if (!skipTelemetry) {
       recordCpuTelemetryPatch((cur) => ({
@@ -1172,7 +1333,7 @@ export async function runCpuBatch(
         lastAt: new Date().toISOString(),
       }));
     }
-    return flat;
+    return ordered;
   } catch (err) {
     await poolSingleton.cancelBatch(batchState, err);
     if (
@@ -1212,12 +1373,16 @@ export function getCpuStatusSnapshot(stateOverride = {}, extraStats = {}) {
   const cfg = loadCpuConfig(stateOverride);
   const cpus = os.cpus() || [];
   const logicalCores = Math.max(1, cpus.length);
+  const cpuModel = String(cpus[0]?.model || 'Unknown CPU').trim();
+  const { physicalCores, smtEnabled } = resolveCpuTopology(cpuModel, logicalCores);
   const effectiveMaxThreads = resolveCpuThreadBudget(cfg);
   return {
     config: cfg,
     hardware: {
-      model: String(cpus[0]?.model || 'Unknown CPU').trim(),
+      model: cpuModel,
       logicalCores,
+      physicalCores,
+      smtEnabled,
       effectiveMaxThreads,
       vramUsedMb: 0,
     },

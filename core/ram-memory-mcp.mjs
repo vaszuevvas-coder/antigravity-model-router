@@ -45,7 +45,7 @@ import {
 } from './local-gpu-engine.mjs';
 import * as localGpuNs from './local-gpu-engine.mjs';
 import { atomicWriteJsonSync, removePathWithRetry, safeReadJsonSync, updateJsonAtomicSync, withFileLockSync } from './safe-json.mjs';
-import { getCpuStatusSnapshot } from './cpu-worker-pool.mjs';
+import { getCpuPoolStats, getCpuStatusSnapshot, setCpuPoolDaemonMode, shutdownCpuPool } from './cpu-worker-pool.mjs';
 import { canonicalizeJson } from './toon-formatter.mjs';
 import { lspBridge } from './lsp-bridge.mjs';
 import { isEphemeralTestWorkspace } from './session-handoff.mjs';
@@ -1821,6 +1821,7 @@ ipcServer.requestTimeout = 95000;
 
 function startIpcServer() {
   if (daemonShuttingDown) return;
+  setCpuPoolDaemonMode(true, { idleTimeoutMs: 300_000 });
   const cacheDir = getCacheDir();
   if (!existsSync(cacheDir)) {
     mkdirSync(cacheDir, { recursive: true });
@@ -1866,6 +1867,13 @@ export function cleanupDaemonFile(daemonInfoFile = getDaemonInfoFile(), { lockMa
   debouncedReindexTimers.clear();
   try {
     loadedSentinel?.stopDaemonLoop?.();
+  } catch {}
+  try {
+    setCpuPoolDaemonMode(false);
+    const poolStats = getCpuPoolStats();
+    if ((poolStats?.activeWorkers || 0) > 0 || (poolStats?.queuedJobs || 0) > 0) {
+      void shutdownCpuPool().catch(() => {});
+    }
   } catch {}
   let remainingLiveCount = 0;
   const targetFile = typeof daemonInfoFile === 'string' && daemonInfoFile.trim() ? daemonInfoFile : getDaemonInfoFile();
@@ -1927,6 +1935,13 @@ export async function handleMcpDaemonExit({
     loadedSentinel?.stopDaemonLoop?.();
   } catch {}
   const cleanupRes = cleanupFn() || { remainingLiveCount: 0 };
+  try {
+    setCpuPoolDaemonMode(false);
+    const poolStats = getCpuPoolStats();
+    if ((poolStats?.activeWorkers || 0) > 0 || (poolStats?.queuedJobs || 0) > 0) {
+      await shutdownCpuPool();
+    }
+  } catch {}
   try {
     await lspBridge.shutdownAll();
   } catch {}

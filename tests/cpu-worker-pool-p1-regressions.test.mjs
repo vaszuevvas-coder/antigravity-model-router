@@ -8,9 +8,13 @@ import {
   getCpuPoolStats,
   getSafeWorkerExecArgv,
   loadCpuConfig,
+  partitionItemsLpt,
+  resolveCpuBatchBudget,
   runCpuBatch,
+  setCpuPoolDaemonMode,
   shutdownCpuPool,
 } from '../core/cpu-worker-pool.mjs';
+import { cleanupDaemonFile } from '../core/ram-memory-mcp.mjs';
 
 function mkTmp(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -169,6 +173,101 @@ test('AUD-001 & AUD-002: warm idle pool respects smaller maxWorkers cap and time
     assert.equal(statsAfterShut.activeWorkers, 0, 'No worker must leak after shutdown()');
     assert.equal(statsAfterShut.queuedJobs, 0);
   } finally {
+    try { await shutdownCpuPool(); } catch {}
+    if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Wave B (#5): Zen 4 physicalCores/SMT budget removal of 8-thread cap, LPT order preservation, and warm daemon pool lifecycle', async () => {
+  const tmpDir = mkTmp('amr-cpupool-waveb5-');
+  const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
+  const stateFile = path.join(tmpDir, 'state.json');
+  const zen4Cpus = Array.from({ length: 32 }, () => ({ model: 'AMD Ryzen 9 7950X 16-Core Processor' }));
+
+  try {
+    fs.writeFileSync(stateFile, JSON.stringify({ cpuMulticoreEnabled: true, cpuMaxThreads: 28 }), 'utf8');
+    process.env.TUNNEL_TEST_STATE_PATH = stateFile;
+
+    // 1. Profiled batch budget: CPU/L3-bound caps at physicalCores (16), I/O/syntax/audit uses full rawBudget (28), explicit maxWorkers honored
+    assert.equal(resolveCpuBatchBudget('parseMetadataBatch', { rawBudget: 28, cpusOverride: zen4Cpus }), 16);
+    assert.equal(resolveCpuBatchBudget('chunkVectorsBatch', { rawBudget: 28, cpusOverride: zen4Cpus }), 16);
+    assert.equal(resolveCpuBatchBudget('foldCodeBatch', { rawBudget: 28, cpusOverride: zen4Cpus }), 16);
+    assert.equal(resolveCpuBatchBudget('syntaxCheckBatch', { rawBudget: 28, cpusOverride: zen4Cpus }), 28);
+    assert.equal(resolveCpuBatchBudget('auditFilesBatch', { rawBudget: 28, cpusOverride: zen4Cpus }), 28);
+    assert.equal(resolveCpuBatchBudget('syntaxCheckBatch', { rawBudget: 28, maxWorkers: 5, cpusOverride: zen4Cpus }), 5);
+
+    // 2. Hardcoded 8-worker cap removed: 48 syntax items on simulated 32T CPU scale past 8 workers (12 buckets)
+    await shutdownCpuPool();
+    const mixedItems = Array.from({ length: 48 }, (_, idx) => {
+      const padding = idx % 7 === 0 ? '// '.concat('x'.repeat(24_000)).concat('\n') : '';
+      return {
+        file: `mod_${idx}.mjs`,
+        code: `${padding}export const val_${idx} = ${idx * 3 + 1};\n`,
+      };
+    });
+
+    // Verify LPT load balancing spreads heavy items evenly across buckets instead of clumping
+    const buckets = partitionItemsLpt(mixedItems, 4);
+    assert.equal(buckets.length, 4);
+    const weights = buckets.map((b) => b.totalWeight);
+    const maxW = Math.max(...weights);
+    const minW = Math.min(...weights);
+    assert.ok(maxW - minW <= 25_000, `LPT bucket imbalance too large: ${JSON.stringify(weights)}`);
+
+    const res = await runCpuBatch('syntaxCheckBatch', mixedItems, {
+      minItemsForWorkers: 4,
+      cpusOverride: zen4Cpus,
+      skipTelemetry: true,
+    });
+    assert.equal(res.length, mixedItems.length);
+    for (let i = 0; i < mixedItems.length; i++) {
+      assert.equal(res[i].file, `mod_${i}.mjs`, `LPT must restore exact input order at index ${i}`);
+      assert.equal(res[i].ok, true);
+    }
+    const statsAfterScale = getCpuPoolStats();
+    assert.ok(
+      statsAfterScale.activeWorkers > 8 || statsAfterScale.peakBusyWorkers > 8,
+      `Expected > 8 workers without legacy cap, got active=${statsAfterScale.activeWorkers}, peak=${statsAfterScale.peakBusyWorkers}`
+    );
+
+    // 3. Daemon warm mode vs default 15s mode + cleanupDaemonFile teardown
+    await shutdownCpuPool();
+    assert.equal(getCpuPoolStats().daemonMode, false);
+    assert.equal(getCpuPoolStats().idleTimeoutMs, 15_000);
+
+    const dmOn = setCpuPoolDaemonMode(true);
+    assert.equal(dmOn.daemonMode, true);
+    assert.equal(dmOn.idleTimeoutMs, 300_000);
+
+    // Custom short warm timeout verifies sweeper obeys configured daemon idleTimeoutMs
+    setCpuPoolDaemonMode(true, { idleTimeoutMs: 140 });
+    await runCpuBatch('syntaxCheckBatch', mixedItems.slice(0, 8), {
+      minItemsForWorkers: 2,
+      maxWorkers: 2,
+      skipTelemetry: true,
+    });
+    assert.ok(getCpuPoolStats().activeWorkers >= 1, 'Workers should stay warm inside daemon window');
+    await new Promise((r) => setTimeout(r, 260));
+    assert.equal(getCpuPoolStats().activeWorkers, 0, 'Expired idle daemon workers must be swept cleanly');
+
+    // Spawn warm workers again and verify cleanupDaemonFile resets daemonMode & stops pool
+    setCpuPoolDaemonMode(true, { idleTimeoutMs: 300_000 });
+    await runCpuBatch('syntaxCheckBatch', mixedItems.slice(0, 8), {
+      minItemsForWorkers: 2,
+      maxWorkers: 2,
+      skipTelemetry: true,
+    });
+    assert.ok(getCpuPoolStats().activeWorkers >= 1);
+    const daemonInfoFile = path.join(tmpDir, 'ram-daemon.json');
+    cleanupDaemonFile(daemonInfoFile);
+    const afterCleanup = getCpuPoolStats();
+    assert.equal(afterCleanup.daemonMode, false);
+    assert.equal(afterCleanup.idleTimeoutMs, 15_000);
+    assert.equal(afterCleanup.activeWorkers, 0);
+  } finally {
+    setCpuPoolDaemonMode(false);
     try { await shutdownCpuPool(); } catch {}
     if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
     else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;

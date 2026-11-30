@@ -543,6 +543,204 @@ export function getVectorStorePaths(wsAbsRoot, embedModel = '') {
   };
 }
 
+class TrackedVectorFilesMap extends Map {
+  constructor(entries, onMutate = null) {
+    super();
+    this.version = 0;
+    this._onMutate = typeof onMutate === 'function' ? onMutate : null;
+    if (entries) {
+      for (const [k, v] of entries) {
+        super.set(k, v);
+      }
+    }
+  }
+
+  _bump() {
+    this.version += 1;
+    if (this._onMutate) {
+      this._onMutate();
+    }
+  }
+
+  set(key, value) {
+    super.set(key, value);
+    this._bump();
+    return this;
+  }
+
+  delete(key) {
+    const existed = super.delete(key);
+    if (existed) this._bump();
+    return existed;
+  }
+
+  clear() {
+    if (this.size > 0) {
+      super.clear();
+      this._bump();
+    }
+  }
+}
+
+/**
+ * Invalidates the cached SoA `flatIndex` on a workspace vector store so the next scan or save rebuilds it.
+ * @param {object} store
+ */
+export function invalidateStoreFlatIndex(store) {
+  if (store && typeof store === 'object') {
+    store.flatIndex = null;
+  }
+}
+
+/**
+ * Builds a contiguous Structure-of-Arrays (`flatIndex`) over `store.files`:
+ * - `matrix`: `Int8Array(chunkCount * dim)`
+ * - `invNormFull`: `Float32Array(chunkCount)` (`1 / ||v||`)
+ * - `invNormPrefix128`: `Float32Array(chunkCount)` (`1 / ||v[0..128)||` when `dim >= 256`, else `null`)
+ * - `relPaths`: `string[]`, `fileIds`: `Uint32Array`, `startLines`: `Int32Array`, `endLines`: `Int32Array`
+ * @param {object} store
+ * @returns {object}
+ */
+export function buildStoreFlatIndex(store) {
+  const filesMap = store?.files instanceof Map ? store.files : new Map();
+  const filesVersion = typeof filesMap.version === 'number' ? filesMap.version : -1;
+  let chunkCount = 0;
+  let dim = 0;
+  let heterogeneousDims = false;
+
+  for (const val of filesMap.values()) {
+    const chunks = val?.chunks;
+    if (!Array.isArray(chunks)) continue;
+    for (let i = 0; i < chunks.length; i++) {
+      const vec = chunks[i]?.vec;
+      const len = vec?.length || 0;
+      if (len <= 0) continue;
+      if (dim === 0) {
+        dim = len;
+      } else if (len !== dim) {
+        heterogeneousDims = true;
+      }
+      chunkCount += 1;
+    }
+  }
+
+  if (chunkCount === 0 || dim <= 0 || heterogeneousDims) {
+    const emptyFlat = {
+      matrix: new Int8Array(0),
+      invNormFull: new Float32Array(0),
+      invNormPrefix128: dim >= 256 ? new Float32Array(0) : null,
+      relPaths: [],
+      fileIds: new Uint32Array(0),
+      startLines: new Int32Array(0),
+      endLines: new Int32Array(0),
+      chunkCount: 0,
+      dim: Math.max(0, dim || Number(store?.dim) || 0),
+      heterogeneousDims,
+      _filesVersion: filesVersion,
+      _filesSize: filesMap.size,
+    };
+    if (store && typeof store === 'object') {
+      store.flatIndex = emptyFlat;
+    }
+    return emptyFlat;
+  }
+
+  const matrix = new Int8Array(chunkCount * dim);
+  const invNormFull = new Float32Array(chunkCount);
+  const hasPrefix128 = dim >= 256;
+  const invNormPrefix128 = hasPrefix128 ? new Float32Array(chunkCount) : null;
+  const relPaths = [];
+  const fileIds = new Uint32Array(chunkCount);
+  const startLines = new Int32Array(chunkCount);
+  const endLines = new Int32Array(chunkCount);
+
+  let cIdx = 0;
+  for (const [rel, val] of filesMap.entries()) {
+    const chunks = val?.chunks;
+    if (!Array.isArray(chunks) || chunks.length === 0) continue;
+    let fileId = -1;
+    for (let i = 0; i < chunks.length; i++) {
+      const ch = chunks[i];
+      const rawVec = ch?.vec;
+      if (!rawVec || rawVec.length !== dim) continue;
+      if (fileId === -1) {
+        fileId = relPaths.length;
+        relPaths.push(rel);
+      }
+      const qVec = rawVec instanceof Int8Array ? rawVec : quantizeUnitToInt8(rawVec);
+      const base = cIdx * dim;
+      matrix.set(qVec, base);
+
+      let sumFull = 0;
+      if (hasPrefix128) {
+        let sumPref = 0;
+        for (let d = 0; d < 128; d++) {
+          const v = matrix[base + d];
+          sumPref += v * v;
+        }
+        invNormPrefix128[cIdx] = sumPref > 0 ? 1 / Math.sqrt(sumPref) : 0;
+        sumFull = sumPref;
+        for (let d = 128; d < dim; d++) {
+          const v = matrix[base + d];
+          sumFull += v * v;
+        }
+      } else {
+        for (let d = 0; d < dim; d++) {
+          const v = matrix[base + d];
+          sumFull += v * v;
+        }
+      }
+      invNormFull[cIdx] = sumFull > 0 ? 1 / Math.sqrt(sumFull) : 0;
+      fileIds[cIdx] = fileId;
+      startLines[cIdx] = Number(ch.startLine) || 1;
+      endLines[cIdx] = Number(ch.endLine) || startLines[cIdx];
+      cIdx += 1;
+    }
+  }
+
+  const flatIndex = {
+    matrix,
+    invNormFull,
+    invNormPrefix128,
+    relPaths,
+    fileIds,
+    startLines,
+    endLines,
+    chunkCount: cIdx,
+    dim,
+    heterogeneousDims: false,
+    _filesVersion: filesVersion,
+    _filesSize: filesMap.size,
+  };
+  if (store && typeof store === 'object') {
+    store.flatIndex = flatIndex;
+  }
+  return flatIndex;
+}
+
+/**
+ * Returns an up-to-date SoA `flatIndex` for `store`, rebuilding automatically if invalidated or mutated.
+ * @param {object} store
+ * @returns {object}
+ */
+export function ensureStoreFlatIndex(store) {
+  if (!store || typeof store !== 'object') {
+    return buildStoreFlatIndex({ files: new Map() });
+  }
+  const filesMap = store.files;
+  const curVersion = typeof filesMap?.version === 'number' ? filesMap.version : -1;
+  const curSize = filesMap instanceof Map ? filesMap.size : 0;
+  const existing = store.flatIndex;
+  if (
+    existing &&
+    existing._filesSize === curSize &&
+    (curVersion < 0 || existing._filesVersion === curVersion)
+  ) {
+    return existing;
+  }
+  return buildStoreFlatIndex(store);
+}
+
 export function saveWorkspaceVectorStore(wsAbsRoot, store, saveOpts = {}) {
   try {
     const targetDir = store?.metaPath ? path.dirname(store.metaPath) : getGpuCacheDir();
@@ -591,6 +789,10 @@ export function saveWorkspaceVectorStore(wsAbsRoot, store, saveOpts = {}) {
         }
       }
       store.totalChunks = totalChunks;
+      if (firstVecDim > 0) {
+        store.dim = firstVecDim;
+      }
+      buildStoreFlatIndex(store);
 
       const tmpBin = `${store.binPath}.${process.pid}.${Date.now()}.tmp`;
       const bakBin = `${store.binPath}.${process.pid}.${Date.now()}.bak`;
@@ -736,7 +938,10 @@ export function loadWorkspaceVectorStore(wsAbsRoot, embedModel, { cacheDir = '',
     if (mem && sameEmbedModel(mem.model, embedModel) && mem.metaMtimeMs === diskMetaMtimeMs && memDimOk) return mem;
   }
 
-  const files = new Map();
+  let slot = null;
+  const files = new TrackedVectorFilesMap(null, () => {
+    if (slot) slot.flatIndex = null;
+  });
   let totalChunks = 0;
   let storedDim = 0;
   let storedNativeDim = 0;
@@ -809,7 +1014,7 @@ export function loadWorkspaceVectorStore(wsAbsRoot, embedModel, { cacheDir = '',
     } catch {}
   }
 
-  const slot = {
+  slot = {
     model: embedModel,
     dim: storedDim,
     nativeDim: storedNativeDim,
@@ -817,10 +1022,12 @@ export function loadWorkspaceVectorStore(wsAbsRoot, embedModel, { cacheDir = '',
     metaMtimeMs: diskMetaMtimeMs,
     files,
     totalChunks,
+    flatIndex: null,
     metaPath: paths.metaPath,
     binPath: paths.binPath,
     legacyJsonPath: paths.legacyJsonPath,
   };
+  buildStoreFlatIndex(slot);
 
   if (!skipCache) {
     ramVectorCache.set(cacheKey, slot);
@@ -841,9 +1048,14 @@ function mergeExternalDiskVectorEntries(store, wsAbsRoot, embedModel, { updatedR
       cfgOverride,
       skipPurgeOnMismatch: true,
     });
+    let mergedAny = false;
     for (const [rel, val] of diskStore.files.entries()) {
       if (updatedRels?.has(rel) || removedRels?.has(rel)) continue;
       store.files.set(rel, val);
+      mergedAny = true;
+    }
+    if (mergedAny) {
+      invalidateStoreFlatIndex(store);
     }
     store.metaMtimeMs = diskStore.metaMtimeMs;
   } catch {}
@@ -1261,6 +1473,7 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, options = {}) {
     for (const rel of toRemove) {
       if (store.files.delete(rel)) removedNow++;
     }
+    invalidateStoreFlatIndex(store);
     return removedNow;
   };
 
@@ -1788,6 +2001,87 @@ export async function semanticSearchWorkspace(wsAbsRoot, query, topK = 8) {
     return { ok: false, error: qRes.error || 'Failed to embed query', hits: [] };
   }
   const qVec = qRes.embeddings[0];
+  const flat = ensureStoreFlatIndex(store);
+
+  if (!flat.heterogeneousDims && flat.chunkCount > 0 && qVec.length >= flat.dim) {
+    const { matrix, invNormFull, invNormPrefix128, relPaths, fileIds, startLines, endLines, chunkCount, dim } = flat;
+    let candidateIndices = null;
+
+    if (chunkCount > 96 && dim >= 256 && invNormPrefix128) {
+      let sumQPref2 = 0;
+      for (let i = 0; i < 128; i++) {
+        const qv = qVec[i];
+        sumQPref2 += qv * qv;
+      }
+      const qPrefixInvNorm = sumQPref2 > 0 ? 1 / Math.sqrt(sumQPref2) : 0;
+      const coarseSims = new Float32Array(chunkCount);
+      const order = new Array(chunkCount);
+      for (let c = 0; c < chunkCount; c++) {
+        const off = c * dim;
+        let dot = 0;
+        for (let i = 0; i < 128; i++) {
+          dot += qVec[i] * matrix[off + i];
+        }
+        coarseSims[c] = dot * qPrefixInvNorm * invNormPrefix128[c];
+        order[c] = c;
+      }
+      order.sort((a, b) => coarseSims[b] - coarseSims[a]);
+      candidateIndices = order.slice(0, Math.max(64, topK * 8));
+    }
+
+    const scored = [];
+    if (candidateIndices) {
+      for (let k = 0; k < candidateIndices.length; k++) {
+        const c = candidateIndices[k];
+        const off = c * dim;
+        let dot = 0;
+        for (let i = 0; i < dim; i++) {
+          dot += qVec[i] * matrix[off + i];
+        }
+        scored.push({
+          relPath: relPaths[fileIds[c]],
+          startLine: startLines[c],
+          endLine: endLines[c],
+          similarity: Number((dot * invNormFull[c]).toFixed(4)),
+        });
+      }
+    } else {
+      for (let c = 0; c < chunkCount; c++) {
+        const off = c * dim;
+        let dot = 0;
+        for (let i = 0; i < dim; i++) {
+          dot += qVec[i] * matrix[off + i];
+        }
+        scored.push({
+          relPath: relPaths[fileIds[c]],
+          startLine: startLines[c],
+          endLine: endLines[c],
+          similarity: Number((dot * invNormFull[c]).toFixed(4)),
+        });
+      }
+    }
+
+    scored.sort((a, b) => b.similarity - a.similarity);
+    const hits = scored.slice(0, topK);
+
+    recordGpuTelemetryPatch((cur) => ({
+      ...cur,
+      semanticSearches: (cur.semanticSearches || 0) + 1,
+      lastLatencyMs: Date.now() - t0,
+      lastModel: cfg.gpuEmbedModel,
+      lastMode: 'semantic_search',
+      lastAt: new Date().toISOString(),
+    }));
+
+    return {
+      ok: true,
+      model: cfg.gpuEmbedModel,
+      totalChunksSearched: chunkCount,
+      elapsedMs: Date.now() - t0,
+      hits,
+    };
+  }
+
   const allEntries = [];
   for (const [rel, fData] of store.files.entries()) {
     for (const chunk of fData.chunks) {
@@ -1919,6 +2213,74 @@ export async function ensureEmbedModelWarm({ minFreeVramMb = 1500, cfgOverride =
 }
 
 function scoreWorkspaceCodeTargets(qVec, store, { topK = 6, minSim = 0.40 } = {}) {
+  const flat = ensureStoreFlatIndex(store);
+  if (!flat.heterogeneousDims && flat.chunkCount > 0 && qVec.length >= flat.dim) {
+    const { matrix, invNormFull, invNormPrefix128, relPaths, fileIds, startLines, endLines, chunkCount, dim } = flat;
+    const fileCount = relPaths.length;
+    const bestSimByFile = new Float64Array(fileCount);
+    bestSimByFile.fill(-2);
+    const bestChunkByFile = new Int32Array(fileCount);
+    bestChunkByFile.fill(-1);
+
+    const useCoarse = qVec.length >= 256 && dim >= 256 && invNormPrefix128 !== null && chunkCount > 120;
+    const coarseFloor = minSim - 0.14;
+    let qPrefixInvNorm = 0;
+    if (useCoarse) {
+      let sumQPref2 = 0;
+      for (let i = 0; i < 128; i++) {
+        const qv = qVec[i];
+        sumQPref2 += qv * qv;
+      }
+      qPrefixInvNorm = sumQPref2 > 0 ? 1 / Math.sqrt(sumQPref2) : 0;
+    }
+
+    for (let c = 0; c < chunkCount; c++) {
+      const off = c * dim;
+      let dot = 0;
+      if (useCoarse) {
+        for (let i = 0; i < 128; i++) {
+          dot += qVec[i] * matrix[off + i];
+        }
+        if (dot * qPrefixInvNorm * invNormPrefix128[c] < coarseFloor) continue;
+        for (let i = 128; i < dim; i++) {
+          dot += qVec[i] * matrix[off + i];
+        }
+      } else {
+        for (let i = 0; i < dim; i++) {
+          dot += qVec[i] * matrix[off + i];
+        }
+      }
+      const sim = dot * invNormFull[c];
+      const fId = fileIds[c];
+      if (sim > bestSimByFile[fId]) {
+        bestSimByFile[fId] = sim;
+        bestChunkByFile[fId] = c;
+      }
+    }
+
+    const bestByFile = new Map();
+    for (let fId = 0; fId < fileCount; fId++) {
+      const bestC = bestChunkByFile[fId];
+      const bestSim = bestSimByFile[fId];
+      if (bestC < 0 || bestSim < minSim) continue;
+      const cleanFile = relPaths[fId].replace(/\\/g, '/');
+      const score = Number(bestSim.toFixed(4));
+      const prev = bestByFile.get(cleanFile);
+      if (!prev || score > prev.score) {
+        bestByFile.set(cleanFile, {
+          file: cleanFile,
+          score,
+          startLine: startLines[bestC],
+          endLine: endLines[bestC],
+        });
+      }
+    }
+
+    return Array.from(bestByFile.values())
+      .sort((a, b) => b.score - a.score)
+      .slice(0, topK);
+  }
+
   const bestByFile = new Map();
   for (const [rel, fData] of store.files.entries()) {
     let bestSim = -1;

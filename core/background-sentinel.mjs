@@ -25,12 +25,15 @@ import {
 import { expandQueryBilingualStems } from './cpu-reranker.mjs';
 import { extractFileSymbolsWithRanges } from './repo-mapper.mjs';
 import {
+  ensureEmbedModelWarm,
+  evaluateGpuThermalAndLoadGuard,
   generateIdleModuleSymbolCard,
   generateLocalCommitSummary,
   getMsSinceLastForegroundGpu,
   isForegroundGpuLeaseActive,
   loadGpuConfig,
   preemptBackgroundGpuWork,
+  probeNvidiaGpu,
   reviewGitDiffHunkLocally,
 } from './local-gpu-engine.mjs';
 import { redactSecretsInText } from './security-guard.mjs';
@@ -79,6 +82,113 @@ const ELIGIBLE_CARD_EXTS = new Set(['.mjs', '.js', '.cjs', '.ts', '.tsx', '.jsx'
 const JS_TS_EXTS = new Set(['.mjs', '.js', '.cjs', '.ts', '.tsx', '.jsx']);
 const SPECULATIVE_TTL_MS = 45_000;
 const SPECULATIVE_MAX_ENTRIES = 16;
+const SENTINEL_EPHEMERAL_WS_TTL_MS = 15 * 60 * 1000;
+const SENTINEL_STALE_WS_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const EMBED_WATCHDOG_MIN_IDLE_MS = 30_000;
+const EMBED_WATCHDOG_COOLDOWN_MS = 5 * 60 * 1000;
+const EMBED_WATCHDOG_MAX_UTIL_PCT = 35;
+
+/**
+ * Identifies ephemeral or scratch workspace paths (`brain/<uuid>/scratch`, OS `tmpdir` test directories).
+ * @param {string} [wsPath='']
+ * @returns {boolean}
+ */
+export function isEphemeralSentinelWorkspacePath(wsPath = '') {
+  const raw = String(wsPath || '').trim();
+  if (!raw) return true;
+  const norm = raw.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  if (/(?:^|\/)brain\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\/|$)/i.test(norm)) {
+    return true;
+  }
+  if (/(?:^|\/)\.gemini\/antigravity\/brain\//i.test(norm)) {
+    return true;
+  }
+  try {
+    const tmpNorm = resolve(os.tmpdir()).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    if (tmpNorm && (norm === tmpNorm || norm.startsWith(`${tmpNorm}/`))) {
+      return true;
+    }
+  } catch {}
+  return /(?:^|\/)(?:appdata\/local\/temp|tmp|var\/folders)\/(?:amr-|ag-|tmp-|test-)/i.test(norm);
+}
+
+function isBrainScratchWorkspacePath(wsPath = '') {
+  const norm = String(wsPath || '').trim().replace(/\\/g, '/').toLowerCase();
+  return (
+    /(?:^|\/)brain\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\/|$)/i.test(norm) ||
+    /(?:^|\/)\.gemini\/antigravity\/brain\//i.test(norm)
+  );
+}
+
+function parseSentinelRecordTs(rec) {
+  if (!rec || typeof rec !== 'object') return 0;
+  const candidates = [rec.lastRunAt, rec.updatedAt, rec.shadowTests?.lastRunAt, rec.shadowTests?.updatedAt];
+  for (const val of candidates) {
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) return val;
+    if (typeof val === 'string' && val.trim()) {
+      const parsed = Date.parse(val);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Prunes non-existent and expired ephemeral workspaces (`brain/<uuid>/scratch`, `tmpdir`) from Sentinel state maps.
+ * Keeps `activeWsKey` intact when it currently exists on disk so active runs/tests never lose their own record.
+ * @param {Record<string, object>} [workspacesObj={}]
+ * @param {{ activeWsKey?: string, now?: number, ephemeralTtlMs?: number, staleTtlMs?: number, existsFn?: (p: string) => boolean }} [opts={}]
+ * @returns {Record<string, object>}
+ */
+export function pruneSentinelWorkspacesMap(
+  workspacesObj = {},
+  {
+    activeWsKey = '',
+    now = Date.now(),
+    ephemeralTtlMs = SENTINEL_EPHEMERAL_WS_TTL_MS,
+    staleTtlMs = SENTINEL_STALE_WS_TTL_MS,
+    existsFn = existsSync,
+  } = {}
+) {
+  if (!workspacesObj || typeof workspacesObj !== 'object' || Array.isArray(workspacesObj)) {
+    return {};
+  }
+  const normActive = activeWsKey ? normWsKey(activeWsKey) : '';
+  const checkExists = typeof existsFn === 'function' ? existsFn : existsSync;
+  const out = {};
+
+  for (const [rawKey, rec] of Object.entries(workspacesObj)) {
+    if (!rawKey || !rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
+    const isBrainScratch = isBrainScratchWorkspacePath(rawKey);
+    if (isBrainScratch) continue;
+    const isActive = Boolean(normActive && rawKey === normActive);
+    let exists = false;
+    try {
+      exists = Boolean(checkExists(rawKey));
+    } catch {
+      exists = false;
+    }
+
+    if (!exists) {
+      if (!isActive) continue;
+    }
+
+    if (!isActive) {
+      const recTs = parseSentinelRecordTs(rec);
+      const isEphemeral = isEphemeralSentinelWorkspacePath(rawKey);
+      if (isEphemeral && recTs > 0 && now - recTs >= ephemeralTtlMs) {
+        continue;
+      }
+      if (recTs > 0 && now - recTs >= staleTtlMs) {
+        continue;
+      }
+    }
+
+    out[rawKey] = rec;
+  }
+
+  return out;
+}
 
 function normWsKey(wsPath = '') {
   const abs = resolve(wsPath || process.cwd());
@@ -839,6 +949,9 @@ export class BackgroundSentinel {
     this.speculativeLru = new Map(); // lruKey -> { wsKey, normQuery, tokens, goldContextHint, semanticFiles, createdAt, buildLatencyMs }
     this.daemonTimer = null;
     this.tickInFlight = false;
+    this.lastEmbedWatchdogTs = 0;
+    this.embedWatchdogBackoffUntilTs = 0;
+    this.embedWatchdogFailures = 0;
 
     this._hydrateCountersFromDisk();
   }
@@ -872,7 +985,7 @@ export class BackgroundSentinel {
     } catch {}
   }
 
-  _persistRuntimePatch(patchFn) {
+  _persistRuntimePatch(patchFn, activeWsKey = '') {
     try {
       this._ensureCacheDirs();
       const runtimeFile = join(this.cacheDir, 'sentinel-runtime.json');
@@ -881,7 +994,7 @@ export class BackgroundSentinel {
         () => ({ state: 'idle', currentTaskRu: '', currentTaskEn: '', stateTs: 0, preemptedCount: 0, speculativeHits: 0, workspaces: {} }),
         (cur) => {
           const base = cur && typeof cur === 'object' ? cur : {};
-          return patchFn({
+          const next = patchFn({
             state: base.state || 'idle',
             currentTaskRu: base.currentTaskRu || '',
             currentTaskEn: base.currentTaskEn || '',
@@ -890,6 +1003,10 @@ export class BackgroundSentinel {
             speculativeHits: Math.max(this.speculativeHits, Number(base.speculativeHits || 0)),
             workspaces: base.workspaces && typeof base.workspaces === 'object' ? { ...base.workspaces } : {},
           });
+          if (next && typeof next === 'object' && next.workspaces && typeof next.workspaces === 'object') {
+            next.workspaces = pruneSentinelWorkspacesMap(next.workspaces, { activeWsKey });
+          }
+          return next;
         }
       );
     } catch {}
@@ -1429,9 +1546,11 @@ export class BackgroundSentinel {
       healthFile,
       () => ({ workspaces: {} }),
       (cur) => {
-        const workspaces = cur?.workspaces && typeof cur.workspaces === 'object' ? { ...cur.workspaces } : {};
-        workspaces[wsState.wsKey] = record;
-        return { workspaces };
+        const merged = cur?.workspaces && typeof cur.workspaces === 'object' ? { ...cur.workspaces } : {};
+        merged[wsState.wsKey] = record;
+        return {
+          workspaces: pruneSentinelWorkspacesMap(merged, { activeWsKey: wsState.wsKey }),
+        };
       }
     );
 
@@ -1613,7 +1732,10 @@ export class BackgroundSentinel {
       };
       wsState.bugBotDirty = false;
       updateJsonAtomicSync(bugBotFile, () => ({ workspaces: {} }), (cur) => ({
-        workspaces: { ...(cur?.workspaces || {}), [wsState.wsKey]: savedRec },
+        workspaces: pruneSentinelWorkspacesMap(
+          { ...(cur?.workspaces || {}), [wsState.wsKey]: savedRec },
+          { activeWsKey: wsState.wsKey }
+        ),
       }));
       return { ok: true, ...savedRec };
     } finally {
@@ -2227,10 +2349,11 @@ export class BackgroundSentinel {
       const workspaces = { ...(cur.workspaces || {}) };
       workspaces[wsKey] = {
         ...(workspaces[wsKey] || {}),
+        updatedAt: Date.now(),
         shadowTests: shadowTestsRec,
       };
       return { ...cur, workspaces };
-    });
+    }, wsKey);
   }
 
   /**
@@ -2318,10 +2441,13 @@ export class BackgroundSentinel {
       updateJsonAtomicSync(bugBotFile, () => ({ workspaces: {} }), (cur) => {
         const prev = cur?.workspaces?.[wsKey] || defaultBugBotRecord();
         return {
-          workspaces: {
-            ...(cur?.workspaces || {}),
-            [wsKey]: { ...prev, reviewedDiffHash: '', findingsCount: 0, findings: [] },
-          },
+          workspaces: pruneSentinelWorkspacesMap(
+            {
+              ...(cur?.workspaces || {}),
+              [wsKey]: { ...prev, reviewedDiffHash: '', findingsCount: 0, findings: [] },
+            },
+            { activeWsKey: wsKey }
+          ),
         };
       });
       const healthFile = join(this.cacheDir, 'sentinel-health.json');
@@ -2329,17 +2455,20 @@ export class BackgroundSentinel {
         const prev = cur?.workspaces?.[wsKey] || defaultHealthRecord();
         const errCount = Number(prev.errorCount || 0);
         return {
-          workspaces: {
-            ...(cur?.workspaces || {}),
-            [wsKey]: {
-              ...prev,
-              warnCount: 0,
-              cloneCount: 0,
-              clonePairs: [],
-              coChangeAlerts: [],
-              status: errCount > 0 ? 'error' : 'clean',
+          workspaces: pruneSentinelWorkspacesMap(
+            {
+              ...(cur?.workspaces || {}),
+              [wsKey]: {
+                ...prev,
+                warnCount: 0,
+                cloneCount: 0,
+                clonePairs: [],
+                coChangeAlerts: [],
+                status: errCount > 0 ? 'error' : 'clean',
+              },
             },
-          },
+            { activeWsKey: wsKey }
+          ),
         };
       });
       return this.getStatusSnapshot(targetWs, ramEngine);
@@ -2492,9 +2621,101 @@ export class BackgroundSentinel {
   }
 
   /**
+   * Proactive idle residency watchdog for `gpuEmbedModel`: softly re-warms the embedder
+   * when idle >= 30s, P0 lease inactive, `gpuEnabled && gpuSemanticSearch`, thermalGuard ok & `utilPct < 35%`,
+   * with >= 5 min cooldown and exponential error backoff.
+   * @param {object} [opts={}]
+   */
+  async runIdleEmbedResidencyWatchdog(opts = {}) {
+    const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+    if (this.isP0LeaseActive(now)) {
+      return { ok: false, skipped: true, reason: 'p0_lease' };
+    }
+    const idleLocalMs = Math.max(0, now - this.lastActivityTs);
+    const idleGpuMs = opts.idleGpuMsOverride !== undefined
+      ? Math.max(0, Number(opts.idleGpuMsOverride) || 0)
+      : getMsSinceLastForegroundGpu();
+    const effectiveIdleMs = Math.min(idleLocalMs, idleGpuMs);
+    if (effectiveIdleMs < EMBED_WATCHDOG_MIN_IDLE_MS) {
+      return { ok: false, skipped: true, reason: 'not_idle', effectiveIdleMs };
+    }
+    if (now < this.embedWatchdogBackoffUntilTs) {
+      return { ok: false, skipped: true, reason: 'backoff', backoffUntilTs: this.embedWatchdogBackoffUntilTs };
+    }
+    const cooldownMs = Math.max(EMBED_WATCHDOG_COOLDOWN_MS, Number(opts.cooldownMs) || EMBED_WATCHDOG_COOLDOWN_MS);
+    if (this.lastEmbedWatchdogTs > 0 && now - this.lastEmbedWatchdogTs < cooldownMs) {
+      return { ok: false, skipped: true, reason: 'cooldown' };
+    }
+
+    const gpuCfg = opts.gpuCfgOverride
+      ? loadGpuConfig(opts.gpuCfgOverride)
+      : loadGpuConfig(this.stateOverride || {});
+    if (!gpuCfg.gpuEnabled || !gpuCfg.gpuSemanticSearch) {
+      return { ok: false, skipped: true, reason: 'gpu_disabled' };
+    }
+
+    const probeHwFn = typeof opts.hwProbeFn === 'function' ? opts.hwProbeFn : probeNvidiaGpu;
+    const hw = probeHwFn(false);
+    const utilPct = Number(hw?.utilPct || 0);
+    const guard = evaluateGpuThermalAndLoadGuard(hw, {
+      isBackground: true,
+      maxExternalUtilPct: EMBED_WATCHDOG_MAX_UTIL_PCT,
+    });
+    if (guard.throttled || (hw?.available && utilPct >= EMBED_WATCHDOG_MAX_UTIL_PCT)) {
+      this.embedWatchdogBackoffUntilTs = now + 60_000;
+      return {
+        ok: false,
+        skipped: true,
+        reason: guard.reason || 'util_guard',
+        utilPct,
+        tempC: Number(hw?.tempC || 0),
+      };
+    }
+
+    const warmFn = typeof opts.ensureEmbedWarmFn === 'function' ? opts.ensureEmbedWarmFn : ensureEmbedModelWarm;
+    try {
+      const warmRes = await warmFn({
+        cfgOverride: gpuCfg,
+        hwProbeFn: () => hw,
+        isBackground: true,
+        noAutostart: true,
+      });
+      const doneTs = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+      if (warmRes?.ok) {
+        this.lastEmbedWatchdogTs = doneTs;
+        this.embedWatchdogFailures = 0;
+        this.embedWatchdogBackoffUntilTs = 0;
+        return {
+          ok: true,
+          alreadyWarm: Boolean(warmRes.alreadyWarm),
+          model: warmRes.model || gpuCfg.gpuEmbedModel,
+        };
+      }
+      this.embedWatchdogFailures += 1;
+      const backoffMs = Math.min(15 * 60 * 1000, 60_000 * (2 ** Math.min(4, this.embedWatchdogFailures - 1)));
+      this.embedWatchdogBackoffUntilTs = doneTs + backoffMs;
+      return {
+        ok: false,
+        error: warmRes?.error || 'embed_warm_failed',
+        backoffMs,
+      };
+    } catch (err) {
+      const doneTs = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+      this.embedWatchdogFailures += 1;
+      const backoffMs = Math.min(15 * 60 * 1000, 60_000 * (2 ** Math.min(4, this.embedWatchdogFailures - 1)));
+      this.embedWatchdogBackoffUntilTs = doneTs + backoffMs;
+      return {
+        ok: false,
+        error: err?.message || String(err),
+        backoffMs,
+      };
+    }
+  }
+
+  /**
    * Starts unref'd background daemon loop inside RAM MCP server checking idle thresholds.
    */
-  startDaemonLoop(ramEngine = null, { intervalMs = 5000 } = {}) {
+  startDaemonLoop(ramEngine = null, { intervalMs = 5000, watchdogOpts = null } = {}) {
     if (ramEngine) this.ramEngineRef = ramEngine;
     this.stopDaemonLoop();
 
@@ -2508,16 +2729,31 @@ export class BackgroundSentinel {
       const idleGpuMs = getMsSinceLastForegroundGpu();
       const effectiveIdleMs = Math.min(idleLocalMs, idleGpuMs);
 
-      // Sync tracked workspaces from ramEngine if available
+      // Sync tracked workspaces from ramEngine if available (excluding ephemeral brain scratch)
       if (this.ramEngineRef?.workspaces instanceof Map) {
         for (const wsObj of this.ramEngineRef.workspaces.values()) {
-          if (wsObj?.absRoot) this._getOrCreateWsState(wsObj.absRoot);
+          if (wsObj?.absRoot && !isBrainScratchWorkspacePath(wsObj.absRoot) && existsSync(wsObj.absRoot)) {
+            this._getOrCreateWsState(wsObj.absRoot);
+          }
+        }
+      }
+
+      // Prune vanished workspaces from in-memory map
+      for (const [wsKey, wsState] of Array.from(this.workspaces.entries())) {
+        if (!wsState?.absRoot || !existsSync(wsState.absRoot) || isBrainScratchWorkspacePath(wsState.absRoot)) {
+          if (wsState?.shadowDebounceTimer) clearTimeout(wsState.shadowDebounceTimer);
+          if (wsState?.specDebounceTimer) clearTimeout(wsState.specDebounceTimer);
+          this.workspaces.delete(wsKey);
         }
       }
 
       this.tickInFlight = true;
       try {
         await this._withPassLock(async () => {
+          if (effectiveIdleMs >= EMBED_WATCHDOG_MIN_IDLE_MS && !this.isP0LeaseActive()) {
+            await this.runIdleEmbedResidencyWatchdog(watchdogOpts || {});
+          }
+
           for (const wsState of this.workspaces.values()) {
             if (this.isP0LeaseActive() || Date.now() - this.lastActivityTs < 2500) break;
 

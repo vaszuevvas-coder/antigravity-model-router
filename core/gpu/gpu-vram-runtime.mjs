@@ -32,6 +32,7 @@ import {
   keepAliveHttpAgent,
   keepAliveHttpsAgent,
   loadGpuConfig,
+  normalizeGpuKvCacheType,
   ollamaHttpJson,
   probeNvidiaGpu,
   ramDistillCache,
@@ -259,9 +260,28 @@ export function estimateModelVramMb(modelName = '', tagModelsOrMap = null, recon
 
   if (tagEntry && tagEntry.bytes > 0) {
     const diskMb = tagEntry.bytes / (1024 * 1024);
+    if (norm === 'qwen3.5:9b' && diskMb <= 6800) {
+      // Ollama /api/tags includes vision projector bytes (~6.2 GB total), while resident LLM VRAM is ~5.5 GB
+      return Math.max(5120, Math.min(5800, Math.round(diskMb * 0.88 + 150)));
+    }
     return isEmbed
       ? Math.max(256, Math.round(diskMb * 1.15 + 250))
       : Math.max(512, Math.round(diskMb * 1.12 + 220));
+  }
+
+  // Known curated model VRAM profiles (~Q4_K_M + KV baseline) when /api/tags is unavailable
+  const KNOWN_MODEL_VRAM_MB = {
+    'qwen3.5:9b': 5600,
+    'gemma4:12b': 8900,
+    'qwen3:4b': 3050,
+    'qwen3:1.7b': 1850,
+    'qwen2.5-coder:3b': 2400,
+    'qwen3-embedding:0.6b': 950,
+    'qwen3-embedding:4b': 3150,
+    'qwen3-embedding:8b': 5650,
+  };
+  if (Object.hasOwn(KNOWN_MODEL_VRAM_MB, norm)) {
+    return KNOWN_MODEL_VRAM_MB[norm];
   }
 
   // Fallback parameter-count heuristic when Ollama is sleeping or model is not yet pulled
@@ -292,6 +312,7 @@ export function selectBestInstalledPairForCap({
   tagModels = null,
   loadedModels = [],
   hw = null,
+  preferredChat = '',
 } = {}) {
   const cap = clampInt(capMb, 2048, 32768, 4096);
   const ideal = resolveGpuModelPairForVramCap(cap);
@@ -354,11 +375,17 @@ export function selectBestInstalledPairForCap({
     }
   }
 
+  const preferredChatNorm = preferredChat ? normalizeOllamaTag(preferredChat) : '';
+  const preferredHit = preferredChatNorm ? downloadedChats.find((m) => m.norm === preferredChatNorm) : null;
   const idealChatNorm = normalizeOllamaTag(ideal.gpuChatModel);
   const idealHit = downloadedChats.find((m) => m.norm === idealChatNorm);
-  let chosenChat = idealHit ? idealHit.name : '';
+  let chosenChat = preferredHit ? preferredHit.name : (idealHit ? idealHit.name : '');
   if (!chosenChat && downloadedChats.length > 0) {
-    const familyScore = (n) => (/^(?:qwen3|gemma4|qwen2\.5-coder)/i.test(n) ? 1 : 0);
+    const familyScore = (n) => {
+      if (/^qwen3\.5:9b$/i.test(n)) return 2;
+      if (/^(?:qwen3|gemma4|qwen2\.5-coder)/i.test(n)) return 1;
+      return 0;
+    };
     downloadedChats.sort((a, b) => {
       if (Math.abs(b.estVramMb - a.estVramMb) > 128) return b.estVramMb - a.estVramMb;
       const fsDiff = familyScore(b.name) - familyScore(a.name);
@@ -886,6 +913,132 @@ export function resolveResidentNumCtx(cfg = {}, hw = null, loadedModels = [], ta
 }
 
 /**
+ * Resolves effective KV-cache quantization type (`q8_0` or `q4_0`).
+ * Under `'auto'` (default), keeps high-precision `'q8_0'` for `num_ctx < 32768` and switches to `'q4_0'` only at `num_ctx >= 32768`.
+ * @param {object} [cfg={}]
+ * @param {number} [residentNumCtx=0]
+ * @returns {'q8_0'|'q4_0'}
+ */
+export function resolveEffectiveKvCacheType(cfg = {}, residentNumCtx = 0) {
+  const mode = normalizeGpuKvCacheType(cfg?.gpuKvCacheType);
+  if (mode === 'q8_0' || mode === 'q4_0') return mode;
+  const ctx = Number(residentNumCtx) > 0 ? Number(residentNumCtx) : resolveResidentNumCtx(cfg);
+  return ctx >= 32768 ? 'q4_0' : 'q8_0';
+}
+
+/**
+ * Scales llama.cpp / Ollama 0.40+ `LLAMA_ARG_FIT_TARGET` (per-device free VRAM safety margin in MiB)
+ * to the configured VRAM ceiling to prevent driver swap thrashing.
+ * @param {object} [cfg={}]
+ * @returns {number}
+ */
+export function resolveLlamaFitTargetMb(cfg = {}) {
+  const capMb = clampInt(cfg?.gpuMaxVramMb, 2048, 32768, DEFAULT_GPU_CONFIG.gpuMaxVramMb);
+  if (capMb <= 6144) return 512;
+  if (capMb <= 12288) return 768;
+  if (capMb <= 16384) return 1024;
+  return 1536;
+}
+
+/**
+ * Softly diagnoses external Ollama drift/conflicts (foreign heavy models from other plugins or `context_length`
+ * mismatch against `resolveResidentNumCtx`) without terminating external processes.
+ * @param {{ cfg?: object, psModels?: Array<object>, reconciledModels?: Array<object>, hw?: object|null, tagModels?: Array|Map|null }} [opts={}]
+ */
+export function diagnoseExternalOllamaDrift({
+  cfg = {},
+  psModels = [],
+  reconciledModels = [],
+  hw = null,
+  tagModels = null,
+} = {}) {
+  const mergedCfg = { ...DEFAULT_GPU_CONFIG, ...(cfg || {}) };
+  const rawPs = Array.isArray(psModels) ? psModels : [];
+  const expectedContextLength = resolveResidentNumCtx(mergedCfg, hw, rawPs, tagModels);
+  if (rawPs.length === 0) {
+    return {
+      hasDrift: false,
+      foreignModels: [],
+      heavyForeignModels: [],
+      contextDrift: null,
+      expectedContextLength,
+      warningRu: '',
+      warningEn: '',
+    };
+  }
+
+  const recList = Array.isArray(reconciledModels) && reconciledModels.length > 0
+    ? reconciledModels
+    : reconcileLoadedModelsVram(rawPs, tagModels, hw).loadedModels;
+  const recVramMap = new Map();
+  for (const rm of recList) {
+    const norm = normalizeOllamaTag(rm?.name || '');
+    if (norm) recVramMap.set(norm, Number(rm.vramMb) || 0);
+  }
+
+  const chatNorm = normalizeOllamaTag(mergedCfg.gpuChatModel);
+  const embedNorm = normalizeOllamaTag(mergedCfg.gpuEmbedModel);
+  const foreignModels = [];
+  let contextDrift = null;
+
+  for (const m of rawPs) {
+    const rawName = String(m?.name || m?.model || '').trim();
+    if (!rawName) continue;
+    const norm = normalizeOllamaTag(rawName);
+    const isConfiguredChat = norm === chatNorm;
+    const isConfiguredEmbed = norm === embedNorm || sameEmbedModel(rawName, mergedCfg.gpuEmbedModel);
+
+    if (!isConfiguredChat && !isConfiguredEmbed) {
+      const vramMb = recVramMap.get(norm) || estimateModelVramMb(rawName, tagModels, recList, mergedCfg.gpuEmbedModel);
+      foreignModels.push({
+        name: rawName,
+        vramMb,
+        isHeavy: vramMb >= 2048,
+      });
+    }
+
+    if (isConfiguredChat) {
+      const actualCtx = Number(m?.context_length || m?.details?.context_length || 0);
+      if (Number.isFinite(actualCtx) && actualCtx > 0 && Math.abs(actualCtx - expectedContextLength) >= 1024) {
+        contextDrift = {
+          model: rawName,
+          actualContextLength: Math.round(actualCtx),
+          expectedContextLength,
+        };
+      }
+    }
+  }
+
+  const heavyForeignModels = foreignModels.filter((m) => m.isHeavy);
+  const hasDrift = heavyForeignModels.length > 0 || contextDrift !== null;
+  const warningsRu = [];
+  const warningsEn = [];
+  if (heavyForeignModels.length > 0) {
+    const names = heavyForeignModels.map((m) => m.name).join(', ');
+    warningsRu.push(`В Ollama загружена сторонняя модель (${names}), возможна конкуренция за слоты VRAM.`);
+    warningsEn.push(`External model loaded in Ollama (${names}); VRAM slot contention possible.`);
+  }
+  if (contextDrift) {
+    warningsRu.push(
+      `Контекст ${contextDrift.model} в Ollama (${contextDrift.actualContextLength}) отличается от целевого (${contextDrift.expectedContextLength}).`
+    );
+    warningsEn.push(
+      `Active Ollama context_length for ${contextDrift.model} (${contextDrift.actualContextLength}) differs from target (${contextDrift.expectedContextLength}).`
+    );
+  }
+
+  return {
+    hasDrift,
+    foreignModels,
+    heavyForeignModels,
+    contextDrift,
+    expectedContextLength,
+    warningRu: warningsRu.join(' '),
+    warningEn: warningsEn.join(' '),
+  };
+}
+
+/**
  * Builds deterministic Ollama serve environment variables with single-slot parallel KV-cache
  * to avoid unnecessary 2-4x VRAM reservation.
  * @param {object} [cfg]
@@ -894,14 +1047,22 @@ export function resolveResidentNumCtx(cfg = {}, hw = null, loadedModels = [], ta
  */
 export function buildOllamaSpawnEnv(cfg = {}, hostPort = '127.0.0.1:11434', baseEnv = process.env) {
   const resolved = cfg && typeof cfg === 'object' ? { ...DEFAULT_GPU_CONFIG, ...cfg } : loadGpuConfig();
+  const safeBaseEnv = baseEnv && typeof baseEnv === 'object' ? baseEnv : {};
+  const residentNumCtx = resolveResidentNumCtx(resolved);
+  const kvCacheType = resolveEffectiveKvCacheType(resolved, residentNumCtx);
+  const existingFitTarget =
+    typeof safeBaseEnv.LLAMA_ARG_FIT_TARGET === 'string' && safeBaseEnv.LLAMA_ARG_FIT_TARGET.trim()
+      ? safeBaseEnv.LLAMA_ARG_FIT_TARGET.trim()
+      : '';
   const spawnEnv = {
-    ...baseEnv,
+    ...safeBaseEnv,
     OLLAMA_MAX_LOADED_MODELS: '2',
     OLLAMA_NUM_PARALLEL: '1',
     OLLAMA_KEEP_ALIVE: resolved.gpuKeepAlive,
-    OLLAMA_CONTEXT_LENGTH: String(resolveResidentNumCtx(resolved)),
+    OLLAMA_CONTEXT_LENGTH: String(residentNumCtx),
     OLLAMA_FLASH_ATTENTION: '1',
-    OLLAMA_KV_CACHE_TYPE: 'q8_0',
+    OLLAMA_KV_CACHE_TYPE: kvCacheType,
+    LLAMA_ARG_FIT_TARGET: existingFitTarget || String(resolveLlamaFitTargetMb(resolved)),
     OLLAMA_HOST: hostPort,
   };
   if (resolved.gpuModelsDir) {
@@ -1188,11 +1349,14 @@ export async function warmGgufModelsInHostRam({
       { model: cfg.gpuChatModel, priority: 2 },
       { model: cfg.gpuEmbedModel, priority: 1 },
     ]);
+    const restrictToActivePair = priorityMap.size > 0;
 
     const minBytes = Math.max(1, Number(minBlobBytes) || (100 * 1024 * 1024));
     const candidates = [];
     for (const d of dirents) {
       if (!d.isFile()) continue;
+      const blobPriority = priorityMap.get(d.name) || 0;
+      if (restrictToActivePair && blobPriority <= 0) continue;
       const fullPath = join(blobsDir, d.name);
       try {
         const st = await fsPromises.stat(fullPath);
@@ -1202,7 +1366,7 @@ export async function warmGgufModelsInHostRam({
             path: fullPath,
             size: st.size,
             mtimeMs: st.mtimeMs,
-            priority: priorityMap.get(d.name) || 0,
+            priority: blobPriority,
           });
         }
       } catch {}
@@ -1375,6 +1539,14 @@ export async function getGpuStatusSnapshot(opts = {}) {
     hw,
   });
 
+  const ollamaDrift = diagnoseExternalOllamaDrift({
+    cfg,
+    psModels: psRes.data?.models || [],
+    reconciledModels: loadedModels,
+    hw,
+    tagModels: tagsRes.ok ? (tagsRes.data?.models || []) : null,
+  });
+
   const liveActivity = getGpuLiveActivity();
   const thermalGuard = evaluateGpuThermalAndLoadGuard(hw, { isBackground: true, liveActivity });
 
@@ -1401,7 +1573,9 @@ export async function getGpuStatusSnapshot(opts = {}) {
       downloadedModels,
       loadedModels,
       loadedVramMb: ollamaLoadedVramMb,
+      drift: ollamaDrift,
     },
+    ollamaDrift,
     vramFit,
     cascadeStatus,
     pullStatus: getGpuPullJobStatus(),

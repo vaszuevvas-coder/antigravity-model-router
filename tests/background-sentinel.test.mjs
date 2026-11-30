@@ -1479,3 +1479,158 @@ test('15. Wave A (#2): BackgroundSentinel P0 lease protects GPU passes during Pr
     try { fs.rmSync(tmpCache, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 });
+
+test('16. Wave B (#7): Embedder residency watchdog (idle/P0/utilPct<35%/cooldown/backoff) & dead/ephemeral workspace pruning', async () => {
+  const { isEphemeralSentinelWorkspacePath, pruneSentinelWorkspacesMap } = await import('../core/background-sentinel.mjs');
+  const { releaseForegroundGpuLease } = await import('../core/local-gpu-engine.mjs');
+  const tmpWs = makeTempDir('amr-sentinel-b7-ws-');
+  const tmpCache = makeTempDir('amr-sentinel-b7-cache-');
+
+  try {
+    fs.writeFileSync(path.join(tmpWs, 'ok.mjs'), 'export const x = 1;\n', 'utf8');
+    const s = new BackgroundSentinel({
+      cacheDir: tmpCache,
+      stateOverride: {
+        sentinelEnabled: true,
+        sentinelShadowGuard: true,
+        gpuEnabled: true,
+        gpuSemanticSearch: true,
+        gpuEmbedModel: 'qwen3-embedding:4b',
+      },
+    });
+
+    // 1) Watchdog guards: not_idle (<30s), utilPct >= 35%, P0 lease, warm recovery, 5m cooldown & error backoff
+    let warmCalls = 0;
+    const baseNow = Date.now();
+    s.lastActivityTs = baseNow - 10_000;
+    const notIdle = await s.runIdleEmbedResidencyWatchdog({
+      now: baseNow,
+      idleGpuMsOverride: 60_000,
+      hwProbeFn: () => ({ available: true, vendor: 'nvidia', tempC: 42, utilPct: 5 }),
+      ensureEmbedWarmFn: async () => { warmCalls++; return { ok: true }; },
+    });
+    assert.equal(notIdle.skipped, true);
+    assert.equal(notIdle.reason, 'not_idle');
+    assert.equal(warmCalls, 0);
+
+    // Idle >= 30s, but external GPU busy (utilPct = 42% >= 35%) -> must skip!
+    s.lastActivityTs = baseNow - 45_000;
+    const busyGpu = await s.runIdleEmbedResidencyWatchdog({
+      now: baseNow,
+      idleGpuMsOverride: 45_000,
+      gpuCfgOverride: { gpuEnabled: true, gpuSemanticSearch: true, gpuEmbedModel: 'qwen3-embedding:4b' },
+      hwProbeFn: () => ({ available: true, vendor: 'nvidia', tempC: 55, utilPct: 42 }),
+      ensureEmbedWarmFn: async () => { warmCalls++; return { ok: true }; },
+    });
+    assert.equal(busyGpu.skipped, true);
+    assert.equal(busyGpu.reason, 'external_gpu_busy');
+    assert.equal(warmCalls, 0);
+
+    // Clear backoff, test P0 lease guard
+    s.embedWatchdogBackoffUntilTs = 0;
+    s.preempt('pre_invocation', { leaseMs: 4000 });
+    const p0Skip = await s.runIdleEmbedResidencyWatchdog({
+      now: Date.now(),
+      idleGpuMsOverride: 45_000,
+      hwProbeFn: () => ({ available: true, vendor: 'nvidia', tempC: 40, utilPct: 5 }),
+      ensureEmbedWarmFn: async () => { warmCalls++; return { ok: true }; },
+    });
+    assert.equal(p0Skip.skipped, true);
+    assert.equal(p0Skip.reason, 'p0_lease');
+    releaseForegroundGpuLease();
+    s.p0LeaseUntilTs = 0;
+
+    // Idle >= 30s, utilPct = 12% (< 35%), tempC = 38°C -> warms evicted embedder!
+    const tWarm = baseNow + 120_000;
+    s.lastActivityTs = tWarm - 45_000;
+    const warmOk = await s.runIdleEmbedResidencyWatchdog({
+      now: tWarm,
+      idleGpuMsOverride: 45_000,
+      gpuCfgOverride: { gpuEnabled: true, gpuSemanticSearch: true, gpuEmbedModel: 'qwen3-embedding:4b' },
+      hwProbeFn: () => ({ available: true, vendor: 'nvidia', tempC: 38, utilPct: 12 }),
+      ensureEmbedWarmFn: async () => { warmCalls++; return { ok: true, alreadyWarm: false, model: 'qwen3-embedding:4b' }; },
+    });
+    assert.equal(warmOk.ok, true);
+    assert.equal(warmCalls, 1);
+
+    // Cooldown (< 5 min) skips duplicate warmup
+    const cooldownSkip = await s.runIdleEmbedResidencyWatchdog({
+      now: tWarm + 60_000,
+      idleGpuMsOverride: 105_000,
+      gpuCfgOverride: { gpuEnabled: true, gpuSemanticSearch: true, gpuEmbedModel: 'qwen3-embedding:4b' },
+      hwProbeFn: () => ({ available: true, vendor: 'nvidia', tempC: 38, utilPct: 10 }),
+      ensureEmbedWarmFn: async () => { warmCalls++; return { ok: true }; },
+    });
+    assert.equal(cooldownSkip.skipped, true);
+    assert.equal(cooldownSkip.reason, 'cooldown');
+    assert.equal(warmCalls, 1);
+
+    // After 5 min cooldown, failure triggers backoff
+    const tAfterCooldown = tWarm + 305_000;
+    const warmFail = await s.runIdleEmbedResidencyWatchdog({
+      now: tAfterCooldown,
+      idleGpuMsOverride: 350_000,
+      gpuCfgOverride: { gpuEnabled: true, gpuSemanticSearch: true, gpuEmbedModel: 'qwen3-embedding:4b' },
+      hwProbeFn: () => ({ available: true, vendor: 'nvidia', tempC: 38, utilPct: 8 }),
+      ensureEmbedWarmFn: async () => ({ ok: false, error: 'Ollama offline' }),
+    });
+    assert.equal(warmFail.ok, false);
+    assert.ok(warmFail.backoffMs >= 60_000);
+    assert.ok(s.embedWatchdogBackoffUntilTs > tAfterCooldown);
+
+    // 2) Ephemeral & non-existent workspace pruning across sentinel-health.json, sentinel-bugbot.json, sentinel-runtime.json
+    const brainScratchKey = 'c:/users/vasili/.gemini/antigravity/brain/e98ab423-2b61-419f-acbe-4b3d80d08309/scratch';
+    const vanishedWsKey = path.join(tmpCache, 'vanished-project-dir').toLowerCase();
+    const expiredTmpWs = makeTempDir('amr-expired-tmp-ws-');
+    const expiredTmpKey = process.platform === 'win32' ? path.resolve(expiredTmpWs).toLowerCase() : path.resolve(expiredTmpWs);
+    const activeKey = process.platform === 'win32' ? path.resolve(tmpWs).toLowerCase() : path.resolve(tmpWs);
+
+    assert.equal(isEphemeralSentinelWorkspacePath(brainScratchKey), true);
+    assert.equal(isEphemeralSentinelWorkspacePath(expiredTmpKey), true);
+    assert.equal(isEphemeralSentinelWorkspacePath('C:/Projects/antigravity-model-router'), false);
+
+    try {
+      const oldIso = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+      const prunedDirect = pruneSentinelWorkspacesMap(
+        {
+          [brainScratchKey]: { status: 'clean', lastRunAt: new Date().toISOString() },
+          [vanishedWsKey]: { status: 'clean', lastRunAt: new Date().toISOString() },
+          [expiredTmpKey]: { status: 'clean', lastRunAt: oldIso },
+          [activeKey]: { status: 'clean', lastRunAt: oldIso },
+        },
+        { activeWsKey: activeKey, ephemeralTtlMs: 15 * 60 * 1000 }
+      );
+      assert.deepEqual(Object.keys(prunedDirect), [activeKey], 'Dead, brain/scratch, and expired tmpdir workspaces must be pruned');
+
+      // Seed stale entries in sentinel-health.json, sentinel-bugbot.json, sentinel-runtime.json and verify persistence prunes them
+      const healthFile = path.join(tmpCache, 'sentinel-health.json');
+      const bugBotFile = path.join(tmpCache, 'sentinel-bugbot.json');
+      const runtimeFile = path.join(tmpCache, 'sentinel-runtime.json');
+      const seedMap = {
+        [brainScratchKey]: { status: 'clean', lastRunAt: oldIso },
+        [vanishedWsKey]: { status: 'clean', lastRunAt: new Date().toISOString() },
+        [expiredTmpKey]: { status: 'clean', lastRunAt: oldIso },
+      };
+      fs.writeFileSync(healthFile, JSON.stringify({ workspaces: seedMap }), 'utf8');
+      fs.writeFileSync(bugBotFile, JSON.stringify({ workspaces: seedMap }), 'utf8');
+      fs.writeFileSync(runtimeFile, JSON.stringify({ state: 'idle', workspaces: seedMap }), 'utf8');
+
+      await s.runShadowGuardPass(tmpWs, null);
+      await s.runAction({ action: 'clear_findings', wsPath: tmpWs });
+      s._saveShadowTestsState(activeKey, { enabled: false, lastStatus: 'idle', lastSummaryRu: '', lastRunAt: new Date().toISOString() });
+
+      const savedHealth = JSON.parse(fs.readFileSync(healthFile, 'utf8'));
+      const savedBugBot = JSON.parse(fs.readFileSync(bugBotFile, 'utf8'));
+      const savedRuntime = JSON.parse(fs.readFileSync(runtimeFile, 'utf8'));
+      assert.deepEqual(Object.keys(savedHealth.workspaces), [activeKey]);
+      assert.deepEqual(Object.keys(savedBugBot.workspaces), [activeKey]);
+      assert.deepEqual(Object.keys(savedRuntime.workspaces), [activeKey]);
+    } finally {
+      try { fs.rmSync(expiredTmpWs, { recursive: true, force: true }); } catch {}
+    }
+  } finally {
+    releaseForegroundGpuLease();
+    try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
+    try { fs.rmSync(tmpCache, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
+  }
+});

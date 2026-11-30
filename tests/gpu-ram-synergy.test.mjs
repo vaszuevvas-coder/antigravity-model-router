@@ -445,3 +445,176 @@ test('6. Live GPU thermal/external-load guard, exported VRAM helpers, MCP action
   assert.match(uiHtml, /gpu\.thermalGuard/);
   assert.match(uiHtml, /Ядро: ' \+ liveUtilPct/);
 });
+
+test('6. Wave B (#5 & #7): physicalCores/SMT topology, qwen3.5:9b harmonization, gpuKvCacheType auto/q4_0, LLAMA_ARG_FIT_TARGET, external drift & targeted GGUF warm', async () => {
+  const {
+    HF_GGUF_FALLBACK_MAP,
+    buildGpuCascadeBundleForHardware,
+    computeHardwareCeilings,
+    computeMaxCpuThreads,
+    recommendHardwareSettings,
+  } = await import('../core/hardware-profiler.mjs');
+  const {
+    diagnoseExternalOllamaDrift,
+    estimateModelVramMb,
+    resolveEffectiveKvCacheType,
+    selectBestInstalledPairForCap,
+  } = await import('../core/local-gpu-engine.mjs');
+
+  // 1) CPU physicalCores & smtEnabled topology (Zen 4 16C/32T, SMT-off 8C/8T, generic 16T SMT, 4C, Apple Silicon)
+  const ryzen7950x = detectCpuAndRam({
+    cpusOverride: Array.from({ length: 32 }, () => ({ model: 'AMD Ryzen 9 7950X 16-Core Processor' })),
+    totalMemBytesOverride: 64 * 1024 ** 3,
+  });
+  assert.equal(ryzen7950x.logicalCores, 32);
+  assert.equal(ryzen7950x.physicalCores, 16);
+  assert.equal(ryzen7950x.smtEnabled, true);
+  assert.equal(ryzen7950x.recommendedCpuThreads, computeRecommendedCpuThreads(32));
+  assert.equal(computeMaxCpuThreads(32), 28);
+
+  const ceil7950x = computeHardwareCeilings({ system: ryzen7950x, gpu: null });
+  assert.equal(ceil7950x.physicalCores, 16);
+  assert.equal(ceil7950x.smtEnabled, true);
+  assert.equal(ceil7950x.maxCpuThreads, 28);
+
+  const smtOff8 = detectCpuAndRam({
+    cpusOverride: Array.from({ length: 8 }, () => ({ model: 'AMD Ryzen 7 9700X 8-Core Processor' })),
+  });
+  assert.equal(smtOff8.physicalCores, 8);
+  assert.equal(smtOff8.smtEnabled, false);
+
+  const generic16 = detectCpuAndRam({
+    cpusOverride: Array.from({ length: 16 }, () => ({ model: 'Intel(R) Core(TM) i7-10700K' })),
+  });
+  assert.equal(generic16.physicalCores, 8);
+  assert.equal(generic16.smtEnabled, true);
+
+  const appleM3 = detectCpuAndRam({
+    platformOverride: 'darwin',
+    archOverride: 'arm64',
+    cpusOverride: Array.from({ length: 12 }, () => ({ model: 'Apple M3 Pro' })),
+  });
+  assert.equal(appleM3.physicalCores, 12);
+  assert.equal(appleM3.smtEnabled, false);
+
+  // 2) qwen3.5:9b harmonization (~5.5 GB VRAM) without displacing installed qwen3.5:9b or breaking clean 12-16GB presets
+  assert.equal(HF_GGUF_FALLBACK_MAP['qwen3.5:9b']?.role, 'chat');
+  assert.equal(HF_GGUF_FALLBACK_MAP['qwen3.5:9b']?.approxDiskGb, 5.5);
+  const estQwen9b = estimateModelVramMb('qwen3.5:9b');
+  assert.ok(estQwen9b >= 5000 && estQwen9b <= 6200, `Expected ~5.5 GB VRAM for qwen3.5:9b, got ${estQwen9b} MB`);
+
+  const recInstalled9b = recommendHardwareSettings({
+    system: ryzen7950x,
+    gpu: { available: true, vendor: 'nvidia', isDiscrete: true, totalMb: 16376 },
+    ollama: {
+      installed: true,
+      running: true,
+      downloadedModels: [
+        { name: 'qwen3.5:9b', sizeGb: 5.5 },
+        { name: 'qwen3-embedding:4b', sizeGb: 2.5 },
+      ],
+    },
+  });
+  assert.equal(recInstalled9b.recommendedPatch.gpuChatModel, 'qwen3.5:9b');
+  assert.equal(recInstalled9b.recommendedPatch.gpuEmbedModel, 'qwen3-embedding:4b');
+
+  const bundleInstalled9b = buildGpuCascadeBundleForHardware(16376, {
+    mode: 'active_only',
+    selectedCapMb: 16384,
+    downloadedModels: [{ name: 'qwen3.5:9b', sizeGb: 5.5 }, { name: 'qwen3-embedding:4b', sizeGb: 2.5 }],
+  });
+  assert.equal(bundleInstalled9b.missingModels.length, 0);
+
+  const pairWith9b = selectBestInstalledPairForCap({
+    capMb: 16384,
+    preferredChat: 'qwen3.5:9b',
+    tagModels: [
+      { name: 'qwen3.5:9b', size: Math.round(5.1 * 1024 ** 3) },
+      { name: 'gemma4:12b', size: Math.round(7.8 * 1024 ** 3) },
+      { name: 'qwen3-embedding:4b', size: Math.round(2.45 * 1024 ** 3) },
+    ],
+  });
+  assert.equal(pairWith9b.gpuChatModel, 'qwen3.5:9b');
+  assert.equal(pairWith9b.gpuEmbedModel, 'qwen3-embedding:4b');
+
+  // 3) gpuKvCacheType ('auto' -> 'q8_0' for <32768 and 'q4_0' for >=32768) + LLAMA_ARG_FIT_TARGET scaling & non-overwrite
+  const cfgAuto16k = loadGpuConfig({ gpuEnabled: true, gpuEndpoint: 'http://127.0.0.1:11434', gpuChatModel: 'qwen3.5:9b', gpuEmbedModel: 'qwen3-embedding:4b', gpuMaxVramMb: 16384, gpuContextTokens: 16384 });
+  assert.equal(cfgAuto16k.gpuKvCacheType, 'auto');
+  assert.equal(resolveEffectiveKvCacheType(cfgAuto16k, 16384), 'q8_0');
+  assert.equal(resolveEffectiveKvCacheType(cfgAuto16k, 32768), 'q4_0');
+
+  const env16k = buildOllamaSpawnEnv({ gpuMaxVramMb: 16384, gpuContextTokens: 16384 }, '127.0.0.1:11434', {});
+  assert.equal(env16k.OLLAMA_KV_CACHE_TYPE, 'q8_0');
+  assert.equal(env16k.LLAMA_ARG_FIT_TARGET, '1024');
+
+  const env32kAuto = buildOllamaSpawnEnv({ gpuMaxVramMb: 24576, gpuContextTokens: 32768, gpuKvCacheType: 'auto' }, '127.0.0.1:11434', {});
+  assert.equal(env32kAuto.OLLAMA_CONTEXT_LENGTH, '32768');
+  assert.equal(env32kAuto.OLLAMA_KV_CACHE_TYPE, 'q4_0');
+  assert.equal(env32kAuto.LLAMA_ARG_FIT_TARGET, '1536');
+
+  const envExplicitPreserve = buildOllamaSpawnEnv(
+    { gpuMaxVramMb: 4096, gpuContextTokens: 8192, gpuKvCacheType: 'q4_0' },
+    '127.0.0.1:11434',
+    { LLAMA_ARG_FIT_TARGET: '2048' }
+  );
+  assert.equal(envExplicitPreserve.OLLAMA_KV_CACHE_TYPE, 'q4_0');
+  assert.equal(envExplicitPreserve.LLAMA_ARG_FIT_TARGET, '2048', 'Must not overwrite pre-existing LLAMA_ARG_FIT_TARGET in baseEnv');
+
+  // 4) Soft external Ollama drift diagnostics (foreign heavy model + context_length mismatch)
+  const drift = diagnoseExternalOllamaDrift({
+    cfg: { gpuChatModel: 'qwen3.5:9b', gpuEmbedModel: 'qwen3-embedding:4b', gpuMaxVramMb: 16384, gpuContextTokens: 16384 },
+    psModels: [
+      { name: 'qwen3.5:9b', size_vram: Math.round(5.5 * 1024 ** 3), context_length: 4096 },
+      { name: 'gemma4:12b', size_vram: Math.round(8.2 * 1024 ** 3), context_length: 8192 },
+    ],
+  });
+  assert.equal(drift.hasDrift, true);
+  assert.equal(drift.heavyForeignModels.length, 1);
+  assert.equal(drift.heavyForeignModels[0].name, 'gemma4:12b');
+  assert.equal(drift.contextDrift?.actualContextLength, 4096);
+  assert.equal(drift.contextDrift?.expectedContextLength, 16384);
+
+  // 5) Targeted warmGgufModelsInHostRam: warms ONLY active pair when manifests exist, falls back when manifests absent
+  const tmpModels = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-gguf-targeted-'));
+  try {
+    const blobsDir = path.join(tmpModels, 'blobs');
+    const chatManifestDir = path.join(tmpModels, 'manifests', 'registry.ollama.ai', 'library', 'qwen3.5');
+    const embedManifestDir = path.join(tmpModels, 'manifests', 'registry.ollama.ai', 'library', 'qwen3-embedding');
+    const foreignManifestDir = path.join(tmpModels, 'manifests', 'registry.ollama.ai', 'library', 'gemma4');
+    fs.mkdirSync(blobsDir, { recursive: true });
+    fs.mkdirSync(chatManifestDir, { recursive: true });
+    fs.mkdirSync(embedManifestDir, { recursive: true });
+    fs.mkdirSync(foreignManifestDir, { recursive: true });
+
+    const chatDigest = 'sha256-' + 'a'.repeat(64);
+    const embedDigest = 'sha256-' + 'b'.repeat(64);
+    const foreignDigest = 'sha256-' + 'f'.repeat(64);
+    fs.writeFileSync(path.join(blobsDir, chatDigest), Buffer.alloc(8192, 1));
+    fs.writeFileSync(path.join(blobsDir, embedDigest), Buffer.alloc(8192, 2));
+    fs.writeFileSync(path.join(blobsDir, foreignDigest), Buffer.alloc(16384, 9));
+
+    const toColon = (s) => s.replace('sha256-', 'sha256:');
+    fs.writeFileSync(path.join(chatManifestDir, '9b'), JSON.stringify({ layers: [{ mediaType: 'application/vnd.ollama.image.model', digest: toColon(chatDigest) }] }));
+    fs.writeFileSync(path.join(embedManifestDir, '4b'), JSON.stringify({ layers: [{ mediaType: 'application/vnd.ollama.image.model', digest: toColon(embedDigest) }] }));
+    fs.writeFileSync(path.join(foreignManifestDir, '12b'), JSON.stringify({ layers: [{ mediaType: 'application/vnd.ollama.image.model', digest: toColon(foreignDigest) }] }));
+
+    const warmTargeted = await warmGgufModelsInHostRam({
+      cfgOverride: {
+        gpuEnabled: true,
+        gpuWarmHostRamCache: true,
+        gpuChatModel: 'qwen3.5:9b',
+        gpuEmbedModel: 'qwen3-embedding:4b',
+      },
+      freeRamMbOverride: 32768,
+      modelsDirOverride: tmpModels,
+      minBlobBytes: 1024,
+      force: true,
+    });
+    assert.equal(warmTargeted.ok, true);
+    assert.equal(warmTargeted.blobsWarmed, 2, 'Must warm only active chat + embed blobs');
+    assert.equal(warmTargeted.warmedFiles.includes(foreignDigest), false, 'Foreign heavy model blob must NOT be warmed');
+    assert.deepEqual(warmTargeted.warmedFiles, [chatDigest, embedDigest]);
+  } finally {
+    fs.rmSync(tmpModels, { recursive: true, force: true });
+  }
+});

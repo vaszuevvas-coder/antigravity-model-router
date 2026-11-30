@@ -132,6 +132,37 @@ export function computeMaxCpuThreads(logicalCores) {
 }
 
 /**
+ * Resolves physical core count and SMT status from CPU model string and logical thread count.
+ * Parses `N-Core` / `N Cores` markers (e.g. Ryzen 9 7950X 16-Core Processor -> 16C/32T),
+ * with safe fallback to `Math.floor(logicalCores / 2)` for SMT-capable processors >= 8 threads and `logicalCores` otherwise.
+ * @param {string} [cpuModel='']
+ * @param {number} [logicalCores=4]
+ * @param {string} [cpuVendor='']
+ * @returns {{ physicalCores: number, smtEnabled: boolean }}
+ */
+export function resolveCpuTopology(cpuModel = '', logicalCores = 4, cpuVendor = '') {
+  const cores = Math.max(1, Math.round(Number(logicalCores) || 4));
+  const modelStr = String(cpuModel || '');
+  const vendor = cpuVendor || classifyCpuVendor(modelStr, process.arch);
+  const coreMatch = /\b(\d+)\s*-\s*cores?\b|\b(\d+)\s+cores?\b/i.exec(modelStr);
+  let physicalCores = cores;
+  if (coreMatch) {
+    const parsed = Math.round(Number(coreMatch[1] || coreMatch[2]));
+    if (Number.isFinite(parsed) && parsed >= 1) {
+      physicalCores = Math.min(cores, parsed);
+    }
+  } else if (vendor === 'apple' || vendor === 'arm') {
+    physicalCores = cores;
+  } else if (cores >= 8) {
+    physicalCores = Math.max(1, Math.floor(cores / 2));
+  }
+  return {
+    physicalCores,
+    smtEnabled: cores > physicalCores,
+  };
+}
+
+/**
  * Detects CPU brand/threads and system RAM without spawning external processes (<0.5ms).
  * @param {object} [opts]
  */
@@ -142,6 +173,7 @@ export function detectCpuAndRam(opts = {}) {
   const logicalCores = Math.max(1, cpus.length || 4);
   const rawModel = String(cpus[0]?.model || 'Generic Multi-Core CPU').replace(/\s+/g, ' ').trim();
   const vendor = classifyCpuVendor(rawModel, arch);
+  const { physicalCores, smtEnabled } = resolveCpuTopology(rawModel, logicalCores, vendor);
 
   const totalBytes = Number(opts.totalMemBytesOverride ?? os.totalmem()) || (8 * 1024 ** 3);
   const freeBytes = Number(opts.freeMemBytesOverride ?? os.freemem()) || Math.round(totalBytes * 0.35);
@@ -155,6 +187,8 @@ export function detectCpuAndRam(opts = {}) {
     cpuModel: rawModel,
     cpuVendor: vendor,
     logicalCores,
+    physicalCores,
+    smtEnabled,
     isLowPowerCpu: logicalCores <= 6,
     totalRamMb,
     freeRamMb,
@@ -652,6 +686,7 @@ export const HF_GGUF_FALLBACK_MAP = Object.freeze({
   'qwen3:4b': { hfTag: 'hf.co/Qwen/Qwen3-4B-GGUF:Q4_K_M', approxDiskGb: 2.5, role: 'chat' },
   'qwen3:1.7b': { hfTag: 'hf.co/Qwen/Qwen3-1.7B-GGUF:Q4_K_M', approxDiskGb: 1.4, role: 'chat' },
   'qwen2.5-coder:3b': { hfTag: 'hf.co/Qwen/Qwen2.5-Coder-3B-Instruct-GGUF:Q4_K_M', approxDiskGb: 1.9, role: 'chat' },
+  'qwen3.5:9b': { hfTag: 'hf.co/Qwen/Qwen3.5-9B-GGUF:Q4_K_M', approxDiskGb: 5.5, role: 'chat' },
   'gemma4:12b': { hfTag: '', approxDiskGb: 8.0, role: 'chat' },
   'qwen3-embedding:0.6b': { hfTag: 'hf.co/Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0', approxDiskGb: 0.64, role: 'embed' },
   'qwen3-embedding:4b': { hfTag: 'hf.co/Qwen/Qwen3-Embedding-4B-GGUF:Q4_K_M', approxDiskGb: 2.5, role: 'embed' },
@@ -763,7 +798,13 @@ export function buildGpuCascadeBundleForHardware(
   const seenTags = new Set();
   for (const cap of selectedCaps) {
     const pair = resolveGpuModelPairForVramCap(cap);
-    for (const tag of [pair.gpuEmbedModel, pair.gpuChatModel]) {
+    const effectiveChat =
+      pair.gpuChatModel === 'gemma4:12b' &&
+      !installedSet.has('gemma4:12b') &&
+      installedSet.has('qwen3.5:9b')
+        ? 'qwen3.5:9b'
+        : pair.gpuChatModel;
+    for (const tag of [pair.gpuEmbedModel, effectiveChat]) {
       const norm = normProfilerOllamaTag(tag);
       if (!norm || seenTags.has(norm)) continue;
       seenTags.add(norm);
@@ -845,6 +886,12 @@ export function recommendHardwareSettings({
     tierId = 'workstation_12gb_plus';
     const capMb = vramMb >= 15360 ? 14336 : 12288;
     const pair = resolveGpuModelPairForVramCap(capMb);
+    const preferredChat =
+      downloadedSet.size > 0 &&
+      !downloadedSet.has(normProfilerOllamaTag(pair.gpuChatModel)) &&
+      downloadedSet.has('qwen3.5:9b')
+        ? 'qwen3.5:9b'
+        : pair.gpuChatModel;
     const preferredEmbed =
       downloadedSet.size > 0 &&
       !downloadedSet.has(normProfilerOllamaTag(pair.gpuEmbedModel)) &&
@@ -856,7 +903,7 @@ export function recommendHardwareSettings({
     tierLabelEn = `High-VRAM GPU (${vramGb} GB VRAM) · Full log distillation + semantic index`;
     gpuPreset = {
       gpuMaxVramMb: capMb,
-      gpuChatModel: pair.gpuChatModel,
+      gpuChatModel: preferredChat,
       gpuEmbedModel: preferredEmbed,
       gpuEmbedKeepAlive: '90m',
       gpuContextTokens: pair.gpuContextTokens,
@@ -1036,6 +1083,9 @@ export function computeHardwareCeilings({ system = null, gpu = undefined, plugin
   const gpuInfo = gpu !== undefined ? gpu : readCachedGpuFast(pluginRoot);
   const totalRamMb = Math.max(1024, Number(sys?.totalRamMb) || 8192);
   const logicalCores = Math.max(1, Math.round(Number(sys?.logicalCores) || 4));
+  const topo = resolveCpuTopology(sys?.cpuModel || '', logicalCores, sys?.cpuVendor || '');
+  const physicalCores = clampInt(sys?.physicalCores, 1, logicalCores, topo.physicalCores);
+  const smtEnabled = typeof sys?.smtEnabled === 'boolean' ? sys.smtEnabled : logicalCores > physicalCores;
   const gpuTotalVramMb = Math.max(0, Number(gpuInfo?.totalMb) || 0);
   const gpuAvailable = Boolean(
     gpuInfo && (gpuInfo.available || gpuInfo.isDiscrete || gpuInfo.vendor === 'apple') && gpuTotalVramMb >= MIN_USABLE_VRAM_MB
@@ -1044,6 +1094,8 @@ export function computeHardwareCeilings({ system = null, gpu = undefined, plugin
     totalRamMb,
     totalRamGb: Math.max(1, Math.round(totalRamMb / 1024)),
     logicalCores,
+    physicalCores,
+    smtEnabled,
     gpuAvailable,
     gpuName: String(gpuInfo?.name || ''),
     gpuTotalVramMb,

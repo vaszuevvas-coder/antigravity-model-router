@@ -54,6 +54,7 @@ export const DEFAULT_GPU_CONFIG = {
   gpuKeepAlive: '15m',
   gpuEmbedKeepAlive: '90m',
   gpuContextTokens: 12288,
+  gpuKvCacheType: 'auto',
   gpuModelsDir: '',
   gpuOllamaDir: '',
   gpuPreferHfMirror: false,
@@ -65,6 +66,12 @@ export const DEFAULT_GPU_CONFIG = {
   gpuPostEditCritic: true,
   gpuWarmHostRamCache: true,
 };
+
+export function normalizeGpuKvCacheType(raw = 'auto') {
+  const val = String(raw ?? '').trim().toLowerCase();
+  if (val === 'q8_0' || val === 'q4_0') return val;
+  return 'auto';
+}
 
 export function resolveDefaultGpuModelsDir(configuredDir = '', ollamaDir = '') {
   const configured = String(configuredDir || '').trim();
@@ -447,6 +454,7 @@ export function loadGpuConfig(override = {}) {
     gpuKeepAlive: String(merged.gpuKeepAlive || DEFAULT_GPU_CONFIG.gpuKeepAlive).trim(),
     gpuEmbedKeepAlive: String(merged.gpuEmbedKeepAlive || DEFAULT_GPU_CONFIG.gpuEmbedKeepAlive).trim(),
     gpuContextTokens: clampInt(merged.gpuContextTokens, 2048, 32768, DEFAULT_GPU_CONFIG.gpuContextTokens),
+    gpuKvCacheType: normalizeGpuKvCacheType(merged.gpuKvCacheType),
     gpuOllamaDir: String(merged.gpuOllamaDir || DEFAULT_GPU_CONFIG.gpuOllamaDir || '').trim(),
     gpuModelsDir: resolveDefaultGpuModelsDir(
       merged.gpuModelsDir || DEFAULT_GPU_CONFIG.gpuModelsDir,

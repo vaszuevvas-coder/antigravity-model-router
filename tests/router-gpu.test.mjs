@@ -1555,3 +1555,201 @@ test('Wave A (#1, #2, #4): resolveResidentNumCtx, OLLAMA_CONTEXT_LENGTH, MRL dim
   }
 });
 
+test('14. Wave B (#6): flatIndex SoA Int8 matrix + Float32 invNorm, mutation invalidation, and < 1e-4 cosine equivalence', async () => {
+  const {
+    buildStoreFlatIndex,
+    clearEmbedQueryVectorCache,
+    destroyOllamaKeepAliveAgents,
+    dotProductPrefix,
+    dotProductUnit,
+    ensureStoreFlatIndex,
+    indexSingleFileVector,
+    loadWorkspaceVectorStore,
+    peekWarmSemanticTargets,
+    quantizeUnitToInt8,
+    saveWorkspaceVectorStore,
+    semanticSearchWorkspace,
+  } = await import('../core/local-gpu-engine.mjs');
+  const { ramVectorCache } = await import('../core/gpu/gpu-shared-state.mjs');
+
+  const tmpDir = makeTempDir('amr-flatindex-b6-');
+  const wsDir = path.join(tmpDir, 'ws');
+  const cacheDir = path.join(tmpDir, 'cache');
+  const statePath = path.join(tmpDir, 'router-state.json');
+  fs.mkdirSync(wsDir, { recursive: true });
+  fs.mkdirSync(cacheDir, { recursive: true });
+
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  const prevState = process.env.TUNNEL_TEST_STATE_PATH;
+  const prevIso = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
+
+  const makeUnitVec = (dim, phase) => {
+    const out = new Float32Array(dim);
+    let sq = 0;
+    for (let i = 0; i < dim; i++) {
+      const v = Math.sin((i + 1) * 0.13 + phase) + 0.35 * Math.cos((i + 3) * 0.07 - phase * 1.7);
+      out[i] = v;
+      sq += v * v;
+    }
+    const inv = 1 / Math.sqrt(sq);
+    for (let i = 0; i < dim; i++) out[i] *= inv;
+    return out;
+  };
+
+  let mockServer = null;
+  try {
+    process.env.TUNNEL_CACHE_DIR = cacheDir;
+    process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+
+    // Spin up lightweight mock Ollama /api/embed returning deterministic 512-dim query vectors
+    const dim = 512;
+    const queryVecRaw = makeUnitVec(dim, 0.42);
+    mockServer = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (req.url === '/api/embed') {
+          const parsed = JSON.parse(body || '{}');
+          const inputs = Array.isArray(parsed.input) ? parsed.input : [parsed.input];
+          const embeddings = inputs.map((_, idx) => Array.from(idx === 0 ? queryVecRaw : makeUnitVec(dim, idx + 1.1)));
+          res.end(JSON.stringify({ embeddings }));
+          return;
+        }
+        res.end(JSON.stringify({ models: [{ name: 'qwen3-embedding:4b', size: 2_500_000_000 }] }));
+      });
+    });
+    await new Promise((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+    const port = mockServer.address().port;
+    const endpoint = `http://127.0.0.1:${port}`;
+
+    fs.writeFileSync(
+      statePath,
+      JSON.stringify({
+        gpuEnabled: true,
+        gpuSemanticSearch: true,
+        gpuEndpoint: endpoint,
+        gpuEmbedModel: 'qwen3-embedding:4b',
+        gpuEmbedDim: 512,
+        gpuMaxVramMb: 16384,
+      }),
+      'utf8'
+    );
+    process.env.TUNNEL_TEST_STATE_PATH = statePath;
+    ramVectorCache.clear();
+    clearEmbedQueryVectorCache();
+
+    // 1) Populate 150 chunks across 30 files (triggers >96 & >120 MRL 128-prefix coarse-to-fine path)
+    const store = loadWorkspaceVectorStore(wsDir, 'qwen3-embedding:4b', { cacheDir, forceReload: true });
+    for (let f = 0; f < 30; f++) {
+      const chunks = [];
+      for (let c = 0; c < 5; c++) {
+        const phase = f === 7 && c === 2 ? 0.421 : (f * 0.37 + c * 0.91);
+        chunks.push({
+          startLine: c * 20 + 1,
+          endLine: (c + 1) * 20,
+          vec: quantizeUnitToInt8(makeUnitVec(dim, phase)),
+        });
+      }
+      store.files.set(`src/module_${f}.mjs`, { sha1: `sha_${f}`, chunks });
+    }
+    const saveRes = saveWorkspaceVectorStore(wsDir, store);
+    assert.equal(saveRes.ok, true);
+
+    // Reload from i8bin-v2 disk format and verify flatIndex SoA layout
+    ramVectorCache.clear();
+    const reloaded = loadWorkspaceVectorStore(wsDir, 'qwen3-embedding:4b', { cacheDir, forceReload: true });
+    const flat = reloaded.flatIndex;
+    assert.ok(flat, 'flatIndex must be built on i8bin-v2 load');
+    assert.equal(flat.chunkCount, 150);
+    assert.equal(flat.dim, 512);
+    assert.equal(flat.matrix instanceof Int8Array, true);
+    assert.equal(flat.matrix.length, 150 * 512);
+    assert.equal(flat.invNormFull instanceof Float32Array, true);
+    assert.equal(flat.invNormFull.length, 150);
+    assert.equal(flat.invNormPrefix128 instanceof Float32Array, true);
+    assert.equal(flat.invNormPrefix128.length, 150);
+    assert.equal(flat.fileIds instanceof Uint32Array, true);
+    assert.equal(flat.startLines instanceof Int32Array, true);
+    assert.equal(flat.endLines instanceof Int32Array, true);
+    assert.equal(flat.relPaths.length, 30);
+
+    // 2) Verify numerical equivalence (< 1e-4) against legacy dotProductPrefix + dotProductUnit on every single chunk
+    let sumQ128 = 0;
+    for (let i = 0; i < 128; i++) sumQ128 += queryVecRaw[i] * queryVecRaw[i];
+    const qPrefixInvNorm = 1 / Math.sqrt(sumQ128);
+
+    let chunkCursor = 0;
+    for (const [, fData] of reloaded.files.entries()) {
+      for (const ch of fData.chunks) {
+        const legacyCoarse = dotProductPrefix(queryVecRaw, ch.vec, 128);
+        const legacyFull = dotProductUnit(queryVecRaw, ch.vec);
+        let dot128 = 0;
+        let dotFull = 0;
+        const off = chunkCursor * dim;
+        for (let i = 0; i < 128; i++) dot128 += queryVecRaw[i] * flat.matrix[off + i];
+        dotFull = dot128;
+        for (let i = 128; i < dim; i++) dotFull += queryVecRaw[i] * flat.matrix[off + i];
+        const flatCoarse = dot128 * qPrefixInvNorm * flat.invNormPrefix128[chunkCursor];
+        const flatFull = dotFull * flat.invNormFull[chunkCursor];
+        assert.ok(Math.abs(flatCoarse - legacyCoarse) < 1e-4, `Coarse diff ${Math.abs(flatCoarse - legacyCoarse)} >= 1e-4`);
+        assert.ok(Math.abs(flatFull - legacyFull) < 1e-4, `Full diff ${Math.abs(flatFull - legacyFull)} >= 1e-4`);
+        chunkCursor += 1;
+      }
+    }
+
+    // End-to-end semanticSearchWorkspace & peekWarmSemanticTargets locate planted best match (src/module_7.mjs L41-60)
+    const searchRes = await semanticSearchWorkspace(wsDir, 'find target logic', 5);
+    assert.equal(searchRes.ok, true);
+    assert.equal(searchRes.totalChunksSearched, 150);
+    assert.equal(searchRes.hits[0].relPath, 'src/module_7.mjs');
+    assert.equal(searchRes.hits[0].startLine, 41);
+
+    const warmTargets = await peekWarmSemanticTargets(wsDir, 'find target logic', { topK: 5, minSim: 0.3 });
+    assert.equal(warmTargets[0]?.file, 'src/module_7.mjs');
+
+    // 3)Guaranteed invalidation & rebuild on direct store.files mutation AND indexSingleFileVector
+    reloaded.files.delete('src/module_7.mjs');
+    assert.equal(reloaded.flatIndex, null, 'Direct store.files.delete must invalidate flatIndex immediately');
+    const rebuiltAfterDelete = ensureStoreFlatIndex(reloaded);
+    assert.equal(rebuiltAfterDelete.chunkCount, 145);
+    assert.equal(rebuiltAfterDelete.relPaths.includes('src/module_7.mjs'), false);
+
+    saveWorkspaceVectorStore(wsDir, reloaded);
+    const singleFileRes = await indexSingleFileVector(
+      wsDir,
+      'src/newly_added.mjs',
+      'export function brandNewFeatureVectorTarget(alpha, beta) {\n  return alpha + beta + 42;\n}\n',
+      {
+        cacheDir,
+        skipThermalGuard: true,
+        embedBatchFn: async (texts) => ({
+          ok: true,
+          embeddings: texts.map(() => makeUnitVec(dim, 0.42)),
+        }),
+      }
+    );
+    assert.equal(singleFileRes.ok, true);
+    const afterSingle = loadWorkspaceVectorStore(wsDir, 'qwen3-embedding:4b', { cacheDir });
+    const flatAfterSingle = ensureStoreFlatIndex(afterSingle);
+    assert.equal(flatAfterSingle.relPaths.includes('src/newly_added.mjs'), true);
+    const postMutSearch = await semanticSearchWorkspace(wsDir, 'find target logic', 3);
+    assert.equal(postMutSearch.hits[0].relPath, 'src/newly_added.mjs');
+  } finally {
+    try { clearEmbedQueryVectorCache(); } catch {}
+    ramVectorCache.clear();
+    try { destroyOllamaKeepAliveAgents(); } catch {}
+    if (mockServer) {
+      try { mockServer.closeAllConnections?.(); } catch {}
+      await new Promise((r) => mockServer.close(() => r()));
+    }
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+    if (prevState === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevState;
+    if (prevIso === undefined) delete process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
+    else process.env.TUNNEL_TEST_ISOLATE_INSTALLED = prevIso;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
