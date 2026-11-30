@@ -814,7 +814,7 @@ export async function runMegaDiagnostic(rawOpts = {}) {
   );
   contours.push({
     id: 'contour_1_hygiene',
-    name: 'Hygiene, Manifests & UI/A11y Gate (UI Sync, SemVer, 15 Skills, GitHub, Craft 20/20, A11y)',
+    name: 'Hygiene, Manifests & UI/A11y Gate (UI Sync, SemVer, 16 Skills, GitHub, Craft 20/20, A11y)',
     ok: Boolean(c1Ui?.ok) && c1Ver.ok && c1Skills.ok && c1Gh.ok && uiCraftOk && dogfoodOk,
     elapsedMs: c1Ver.elapsedMs + c1Skills.elapsedMs + c1Gh.elapsedMs + c1UiCraft.elapsedMs + c1Dogfood.elapsedMs,
     ...(c1UiError ? { error: c1UiError } : {}),

@@ -834,7 +834,7 @@ test('AUD-334 & AUD-335: pack-release strips BOM, fails fast on corrupt JSON, pr
   const sanitizedEmpty = createSanitizedMcpConfig({});
   assert.ok(sanitizedEmpty.mcpServers && typeof sanitizedEmpty.mcpServers === 'object');
 
-  const csSource = buildInstallerCSharpSource('4.11.3', 'en');
+  const csSource = buildInstallerCSharpSource('4.11.3');
   assert.match(csSource, /RunSilent\(SetupOptions opts\)[\s\S]*?try[\s\S]*?ExecuteInstallOrUninstall[\s\S]*?catch \(Exception ex\)[\s\S]*?return 1;/);
   assert.match(csSource, /UninstallFallbackWithoutNode[\s\S]*?CopyFileWithRetry[\s\S]*?DeleteDirectoryWithRetry/);
 

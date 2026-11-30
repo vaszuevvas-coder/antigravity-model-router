@@ -633,7 +633,7 @@ test('AUD-085: ram-context-packs honors cpuCrossRerank=false in searchComposerCo
   try {
     const compRes = searchComposerContextFastImpl(eng, tmpWs, 'validateAuthToken auth token');
     assert.equal(compRes.ok, true);
-    const chatRes = buildGroundedChatPackImpl(eng, tmpWs, 'validateAuthToken', [], { maxChars: 2000 });
+    const chatRes = buildGroundedChatPackImpl(eng, tmpWs, 'validateAuthToken', { messages: [], maxChars: 2000 });
     assert.equal(chatRes.ok, true);
   } finally {
     if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;

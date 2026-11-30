@@ -363,7 +363,8 @@ test('AUD-174, AUD-175, AUD-176, AUD-178, AUD-179: session-handoff normalization
 
   const wsLong = makeTempDir('amr-w3e-trunc-');
   tempDirs.push(wsLong);
-  recordHandoffGoal('[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[', {
+  recordHandoffGoal({
+    userPrompt: '[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[',
     workspaceRoot: wsLong,
     domain: 'general',
     conversationId: 'c1',

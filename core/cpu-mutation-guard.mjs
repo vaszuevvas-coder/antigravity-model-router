@@ -435,6 +435,7 @@ export function runSemanticMutationGuard(opts = {}) {
     }
 
     // Ensure baseline test passes before testing mutants
+    const budgetCappedBase = (baseRem - 200) <= timeoutMs;
     const baseRun = spawnSync(process.execPath, ['--test', relTest], {
       cwd: tempRoot,
       env: cleanEnv,
@@ -444,6 +445,20 @@ export function runSemanticMutationGuard(opts = {}) {
       shell: false,
     });
     if (baseRun.status !== 0) {
+      const baseTimedOut =
+        baseRun.error?.code === 'ETIMEDOUT' ||
+        baseRun.signal === 'SIGTERM' ||
+        baseRun.signal === 'SIGKILL';
+      if (baseTimedOut && (budgetCappedBase || Date.now() >= deadlineAt - 250)) {
+        return {
+          ok: false,
+          budgetExceeded: true,
+          elapsedMs: Date.now() - startedAt,
+          error: isEn
+            ? 'Mutation guard wall-clock budget exceeded during baseline test'
+            : 'Исчерпан общий лимит времени мутационной проверки во время базового теста',
+        };
+      }
       return {
         ok: false,
         error: isEn ? `Baseline test (${relTest}) already fails before mutations` : `Базовый тест (${relTest}) уже падает до внесения мутаций`,

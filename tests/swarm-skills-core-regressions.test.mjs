@@ -767,7 +767,7 @@ test('AUD-347: audit-github-publish handles EISDIR on README.md/CHANGELOG.md/ass
     assert.ok(unreadable.includes('CHANGELOG.md'));
     assert.ok(unreadable.includes('assets/banner.svg'));
 
-    const full = auditGithubPublish(tmp, { skipRemote: true });
+    const full = auditGithubPublish({ rootDir: tmp, checkRemote: false });
     assert.equal(typeof full.ok, 'boolean');
   } finally {
     rmSafe(tmp);

@@ -280,6 +280,25 @@ test('3D.1 AUD-245 & AUD-248: mutation guard rejects directory explicitTestPath 
   const afterTmpDirs = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('amr-mut-')).length;
   assert.equal(afterTmpDirs, beforeTmpDirs);
   assert.equal(mutRes.budgetExceeded, true);
+
+  // Baseline test timing out against totalBudgetMs must still report budgetExceeded: true
+  fs.writeFileSync(
+    path.join(ws, 'tests', 'calc.test.mjs'),
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { check } from '../src/calc.mjs';\ntest('very-slow', async () => { await new Promise((r) => setTimeout(r, 1500)); assert.equal(check(2, 3), 5); });\n",
+    'utf8'
+  );
+  const baseTimeoutRes = runSemanticMutationGuard({
+    workspaceRoot: ws,
+    filePath: 'src/calc.mjs',
+    testFilePath: 'tests/calc.test.mjs',
+    maxMutants: 2,
+    timeoutMs: 3000,
+    totalBudgetMs: 1200,
+    lang: 'en',
+  });
+  assert.equal(baseTimeoutRes.ok, false);
+  assert.equal(baseTimeoutRes.budgetExceeded, true);
+  assert.match(baseTimeoutRes.error, /budget exceeded during baseline/i);
 });
 
 test('3D.1 AUD-120, AUD-119 & AUD-118: SBFL relative paths, non-string Bitap guard, multiline comments/templates & chained clauses', () => {
