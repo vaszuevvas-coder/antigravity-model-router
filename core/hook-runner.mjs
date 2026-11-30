@@ -2360,6 +2360,8 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
         workspaceRoot: wsPath,
         phaseTransition: pendingPhaseTransition,
         lang: resolveUserLanguage(baseState),
+        modelProfile: activeModelProfile,
+        skipThresholdAutoScale: true,
       });
       if (compRes?.compactionNotice) {
         compactionNotice = compRes.compactionNotice;

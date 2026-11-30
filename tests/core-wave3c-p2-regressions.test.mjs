@@ -33,6 +33,29 @@ import {
   warmSemanticTriagePrototypes,
 } from '../core/semantic-triage.mjs';
 
+import {
+  clearExpiredComboCooldowns,
+  recordComboProviderCooldown,
+  resolveComboFailoverTarget,
+} from '../core/quota-pacer.mjs';
+import {
+  initAcceptanceGatesMarkdown,
+  parseAcceptanceGatesMarkdown,
+  parseTestPassFailCounts,
+} from '../core/completion-gates.mjs';
+import {
+  detectSwarmExecutionRole,
+  parseSwarmStatsFromTranscriptLines,
+} from '../core/swarm-controller.mjs';
+import {
+  buildCompactionDigest,
+  checkHistoryCompaction,
+} from '../core/history-compactor.mjs';
+import {
+  recordTaskStep,
+  updateTaskBlackboard,
+} from '../core/execution-tracker.mjs';
+
 registerSuiteLifecycle(test, {
   cleanupFns: [
     () => resetSemanticTriageCache(),
@@ -436,3 +459,202 @@ test('AUD-386 + AUD-385 + AUD-387: semantic-triage validates embedDim/cacheDir, 
     fs.rmSync(dirB, { recursive: true, force: true });
   }
 });
+
+// ---------------------------------------------------------------------------
+// Subgroup 3C.2 (11 AUD-ID + part of SEAM-004)
+// ---------------------------------------------------------------------------
+
+test('AUD-704 + AUD-104: quota-pacer prunes non-numeric until cooldowns and deduplicates activeCooldowns', () => {
+  const tmpDir = makeTempDir('w3c-quota-');
+  const nowMs = 1_795_200_000_000;
+  try {
+    const comboFile = path.join(tmpDir, 'combo-cooldowns.json');
+    fs.writeFileSync(
+      comboFile,
+      JSON.stringify({
+        cooldowns: {
+          'Gemini 4 Neon (High)': { model: 'gemini-4-neon-high', reason: 'quota_429', hitAt: nowMs - 1000, until: nowMs + 60_000 },
+          'corrupt-nan': { model: 'broken', reason: 'bad', hitAt: nowMs - 1000, until: 'not-a-number' },
+          'corrupt-null': { model: 'broken2', reason: 'bad', hitAt: nowMs - 1000, until: null },
+        },
+      }),
+      'utf8'
+    );
+
+    // Non-numeric until must be treated as expired in resolveComboFailoverTarget and deduplicated in activeCooldowns
+    const resolved = resolveComboFailoverTarget({
+      combo: 'daily_coding',
+      cacheDir: tmpDir,
+      nowMs,
+    });
+    assert.equal(resolved.activeCooldowns.length, 1, 'Same cooldown object must not be duplicated across raw/canonical keys');
+
+    // clearExpiredComboCooldowns must clear both corrupt non-numeric entries
+    const cleared = clearExpiredComboCooldowns({ cacheDir: tmpDir, nowMs });
+    assert.equal(cleared.clearedCount, 2);
+    assert.equal(cleared.activeCooldowns.length, 1);
+
+    // recordComboProviderCooldown must prune non-numeric until entries on write
+    fs.writeFileSync(
+      comboFile,
+      JSON.stringify({
+        cooldowns: {
+          'corrupt-nan': { model: 'broken', reason: 'bad', hitAt: nowMs - 1000, until: 'NaN' },
+        },
+      }),
+      'utf8'
+    );
+    recordComboProviderCooldown({ modelOrTier: 'claude-sonnet-4-6', cacheDir: tmpDir, nowMs });
+    const afterWrite = JSON.parse(fs.readFileSync(comboFile, 'utf8'));
+    assert.equal(Object.hasOwn(afterWrite.cooldowns, 'corrupt-nan'), false);
+    assert.equal(Object.hasOwn(afterWrite.cooldowns, 'claude-sonnet-4-6'), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AUD-114 + AUD-115: completion-gates returns items[] + lang support and strips ANSI codes in test counts', () => {
+  const tmpWs = makeTempDir('w3c-gates-');
+  try {
+    const ruInit = initAcceptanceGatesMarkdown(tmpWs, { lang: 'ru' });
+    assert.equal(ruInit.ok, true);
+    const md = fs.readFileSync(ruInit.outPath, 'utf8');
+    assert.match(md, /Ворота приёмки/);
+    assert.doesNotMatch(md, /Core implementation complete without stubs/);
+
+    const dupInit = initAcceptanceGatesMarkdown(tmpWs, { lang: 'ru', overwrite: false });
+    assert.equal(dupInit.ok, false);
+    assert.match(dupInit.reason, /уже существует/);
+
+    const parsed = parseAcceptanceGatesMarkdown([
+      '- [x] g1: Done gate',
+      '  CHECK: npm test',
+      '- [ ] g2: Open gate',
+      'ABANDON: g3 Out of scope',
+    ].join('\n'));
+    assert.equal(Array.isArray(parsed.items), true);
+    assert.equal(parsed.items.length, 3);
+    assert.equal(parsed.items[0].status, 'met');
+    assert.equal(parsed.items[1].status, 'unmet');
+    assert.equal(parsed.items[2].status, 'abandoned');
+
+    const ansiOutput = '\u001b[32mℹ pass 14\u001b[39m\n\u001b[31mℹ fail 0\u001b[39m\n';
+    const counts = parseTestPassFailCounts(ansiOutput);
+    assert.equal(counts.passed, 14);
+    assert.equal(counts.failed, 0);
+  } finally {
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+  }
+});
+
+test('AUD-208 + AUD-209: swarm-controller scans past early board wakeup, detects @verifier, skips non-string lines & caps copies', () => {
+  const tmpDir = makeTempDir('w3c-swarm-');
+  try {
+    const trPath = path.join(tmpDir, 'transcript.jsonl');
+    fs.writeFileSync(
+      trPath,
+      [
+        JSON.stringify({ type: 'USER_INPUT', content: '[swarm] new board message #1 from @coordinator' }),
+        JSON.stringify({
+          type: 'SYSTEM_MESSAGE',
+          content: '<swarm_worker name="verifier">\nYour assignment (recorded on the board as #2 for @verifier): review diffs.',
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    const sig = detectSwarmExecutionRole({ transcriptPath: trPath, conversationId: `w3c-sw-${Date.now()}` });
+    assert.equal(sig.role, 'swarm_worker');
+    assert.equal(sig.workerKind, 'verifier');
+
+    const stats = parseSwarmStatsFromTranscriptLines([
+      null,
+      12345,
+      { invalid: true },
+      JSON.stringify({
+        tool_calls: [{ name: 'swarm', args: { action: 'add', name: 'author', n: 99999, model: 'gemini-4-neon-medium' } }],
+      }),
+    ]);
+    assert.equal(stats.active, true);
+    assert.equal(stats.totalSpawned, 64);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AUD-144 + AUD-145 + AUD-146: history-compactor uses locked atomic rename, linear tag stripping, and preserves Flash threshold', async () => {
+  const tmpDir = makeTempDir('w3c-comp-');
+  try {
+    const hcSrc = fs.readFileSync(path.join(process.cwd(), 'core', 'history-compactor.mjs'), 'utf8');
+    assert.doesNotMatch(hcSrc, /\bcopyFileSync\b/);
+    assert.match(hcSrc, /withFileLockSync\(digestPath/);
+
+    const trPath = path.join(tmpDir, 'transcript.jsonl');
+    const unclosed = '<unclosed '.repeat(2500) + 'end of model message';
+    const lines = [];
+    for (let i = 0; i < 16; i++) {
+      lines.push(JSON.stringify({ type: 'PLANNER_RESPONSE', model: 'Gemini 4 Neon (High)', input_tokens: 130000, content: i === 0 ? unclosed : `Step ${i} completed cleanly without issues.` }));
+    }
+    fs.writeFileSync(trPath, lines.join('\n') + '\n', 'utf8');
+
+    const t0 = Date.now();
+    const digestRes = buildCompactionDigest(trPath, 'w3c-145-convo', tmpDir);
+    const elapsedMs = Date.now() - t0;
+    assert.ok(elapsedMs < 1500, `Linear stripping must complete quickly, took ${elapsedMs}ms`);
+    assert.ok(fs.existsSync(digestRes.digestPath));
+
+    const compRes = await checkHistoryCompaction({
+      conversationId: 'w3c-146-convo',
+      transcriptPath: trPath,
+      thresholdTokens: 120000,
+      modelProfile: { tier: 'flash', isFlash: true, isGemini4: false, displayRu: 'Flash 3.8' },
+      skipThresholdAutoScale: true,
+      readOnly: true,
+    });
+    assert.equal(compRes.thresholdTokens, 120000);
+    assert.equal(compRes.epoch, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AUD-381: execution-tracker normalizes corrupt edited and pendingDependents fields', () => {
+  const trackerFile = path.join(SUITE_CACHE_DIR, 'execution-tracker.json');
+  const tmpWs = makeTempDir('w3c-exec-');
+  try {
+    fs.writeFileSync(
+      trackerFile,
+      JSON.stringify({
+        tasks: {
+          'w3c-381': {
+            edited: ['not-an-object'],
+            pendingDependents: 'not-an-array',
+            brokenDependentsByProvider: ['bad'],
+            ts: Date.now(),
+            workspaceRoot: tmpWs,
+          },
+        },
+      }),
+      'utf8'
+    );
+
+    const bb = updateTaskBlackboard({
+      workspaceRoot: tmpWs,
+      conversationId: 'w3c-381',
+      goal: 'Verify normalization',
+    });
+    assert.equal(typeof bb.edited, 'object');
+    assert.equal(Array.isArray(bb.edited), false);
+    assert.equal(Array.isArray(bb.pendingDependents), true);
+
+    const stepRes = recordTaskStep({
+      workspaceRoot: tmpWs,
+      conversationId: 'w3c-381',
+      filePath: path.join(tmpWs, 'a.mjs'),
+      verifyOk: true,
+    });
+    assert.ok(stepRes);
+  } finally {
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+  }
+});
+

@@ -316,6 +316,8 @@ export function recordTaskStep({
       lastBarrierSummary: '',
       crysSignaled: false,
     };
+    if (!task.edited || typeof task.edited !== 'object' || Array.isArray(task.edited)) task.edited = {};
+    if (!Array.isArray(task.pendingDependents)) task.pendingDependents = [];
     if (!Array.isArray(task.activeContracts)) task.activeContracts = [];
     if (!Array.isArray(task.inspectedFiles)) task.inspectedFiles = [];
     if (!Array.isArray(task.invariants)) task.invariants = [];
@@ -551,6 +553,11 @@ export function updateTaskBlackboard({
       activeContracts: [],
       invariants: [],
     };
+    if (!task.edited || typeof task.edited !== 'object' || Array.isArray(task.edited)) task.edited = {};
+    if (!Array.isArray(task.pendingDependents)) task.pendingDependents = [];
+    if (!task.brokenDependentsByProvider || typeof task.brokenDependentsByProvider !== 'object' || Array.isArray(task.brokenDependentsByProvider)) {
+      task.brokenDependentsByProvider = {};
+    }
     if (!Array.isArray(task.activeContracts)) task.activeContracts = [];
     if (!Array.isArray(task.inspectedFiles)) task.inspectedFiles = [];
     if (!Array.isArray(task.invariants)) task.invariants = [];

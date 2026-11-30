@@ -473,7 +473,8 @@ export function recordComboProviderCooldown(opts = {}) {
     const doc = safeReadJsonSync(comboFile, () => ({ cooldowns: {} }), { selfHeal: false });
     const next = {};
     for (const [k, v] of Object.entries(doc?.cooldowns && typeof doc.cooldowns === 'object' ? doc.cooldowns : {})) {
-      if (!k || BLOCKED_KEYS.has(k) || !v || Number(v.until || 0) <= safeNow) continue;
+      const entryUntil = Number(v?.until);
+      if (!k || BLOCKED_KEYS.has(k) || !v || !Number.isFinite(entryUntil) || entryUntil <= safeNow) continue;
       next[k] = v;
     }
     next[modelKey] = { model: modelKey, reason: cleanReason, hitAt: safeNow, until };
@@ -501,7 +502,8 @@ export function clearExpiredComboCooldowns({ cacheDir = '', nowMs = Date.now(), 
     const next = {};
     for (const [k, v] of Object.entries(prev)) {
       if (!k || BLOCKED_KEYS.has(k) || !v) continue;
-      if (resetAll || Number(v.until || 0) <= safeNow) {
+      const entryUntil = Number(v?.until);
+      if (resetAll || !Number.isFinite(entryUntil) || entryUntil <= safeNow) {
         clearedCount += 1;
       } else {
         next[k] = v;
@@ -542,7 +544,8 @@ export function resolveComboFailoverTarget(opts = {}) {
   if (existsSync(comboFile)) {
     const doc = safeReadJsonSync(comboFile, () => ({ cooldowns: {} }), { selfHeal: false });
     for (const [k, v] of Object.entries(doc?.cooldowns && typeof doc.cooldowns === 'object' ? doc.cooldowns : {})) {
-      if (k && !BLOCKED_KEYS.has(k) && v && Number(v.until || 0) > safeNow) {
+      const entryUntil = Number(v?.until);
+      if (k && !BLOCKED_KEYS.has(k) && v && Number.isFinite(entryUntil) && entryUntil > safeNow) {
         const rawLow = k.toLowerCase();
         const canon = canonicalizeCooldownKey(rawLow);
         activeMap.set(rawLow, v);
@@ -584,7 +587,7 @@ export function resolveComboFailoverTarget(opts = {}) {
     selected,
     chain,
     skippedOnCooldown,
-    activeCooldowns: Array.from(activeMap.values()),
+    activeCooldowns: Array.from(new Set(activeMap.values())),
     allExhausted,
     localOfflineFallback,
   };

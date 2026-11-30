@@ -580,6 +580,18 @@ test('Regression 5 (AUD-103..105): display-name cooldown canonicalization, past-
     assert.ok(slugMatched.skippedOnCooldown.some((s) => s.model === 'orchestrator_neon'));
     assert.ok(slugMatched.skippedOnCooldown.some((s) => s.model === 'gemini-4-hydrogen-medium'));
     assert.ok(slugMatched.skippedOnCooldown.some((s) => s.model === 'claude-sonnet-4-6'));
+
+    // AUD-766: cooled model with maximal domainScores + warmTier must NEVER beat healthy candidate
+    clearExpiredComboCooldowns({ cacheDir: tmpDir, resetAll: true });
+    recordComboProviderCooldown({ modelOrTier: 'gemini-4-neon-high', reason: 'quota_429', cooldownMs: 60_000, nowMs, cacheDir: tmpDir });
+    const healthyOverMaxCooled = resolveScoreDrivenComboTarget({
+      customChain: ['gemini-4-neon-high', 'gemini-4-hydrogen-medium'],
+      warmTier: 'neon',
+      domainScores: { neon: 5.0, hydrogen: 0 },
+      nowMs: nowMs + 1000,
+      cacheDir: tmpDir,
+    });
+    assert.equal(healthyOverMaxCooled.selected, 'gemini-4-hydrogen-medium');
   } finally {
     cleanupDir(tmpDir);
   }

@@ -80,7 +80,7 @@ function pruneMapByTs(obj, nowMs = Date.now()) {
 export function parseAcceptanceGatesMarkdown(markdown = '') {
   const text = typeof markdown === 'string' ? markdown : String(markdown || '');
   if (!text.trim()) {
-    return { total: 0, met: [], unmet: [], abandoned: [], malformed: [] };
+    return { total: 0, met: [], unmet: [], abandoned: [], items: [], malformed: [] };
   }
 
   const lines = text.split(/\r?\n/);
@@ -135,20 +135,28 @@ export function parseAcceptanceGatesMarkdown(markdown = '') {
   const met = [];
   const unmet = [];
   const abandoned = [];
+  const items = [];
 
   for (const g of gates) {
     if (abandonedMap.has(g.id)) {
-      abandoned.push({ ...g, reason: abandonedMap.get(g.id) });
+      const reason = abandonedMap.get(g.id);
+      const abItem = { ...g, reason };
+      abandoned.push(abItem);
+      items.push({ ...abItem, status: 'abandoned' });
     } else if (g.checked) {
       met.push(g);
+      items.push({ ...g, status: 'met' });
     } else {
       unmet.push(g);
+      items.push({ ...g, status: 'unmet' });
     }
   }
 
   for (const [abId, reason] of abandonedMap.entries()) {
     if (!seenIds.has(abId)) {
-      abandoned.push({ id: abId, title: reason, checked: false, hasCheck: false, hasExpect: false, line: 0, reason });
+      const orphan = { id: abId, title: reason, checked: false, hasCheck: false, hasExpect: false, line: 0, reason };
+      abandoned.push(orphan);
+      items.push({ ...orphan, status: 'abandoned' });
     }
   }
 
@@ -157,6 +165,7 @@ export function parseAcceptanceGatesMarkdown(markdown = '') {
     met,
     unmet,
     abandoned,
+    items,
     malformed,
   };
 }
@@ -392,26 +401,38 @@ export function scanConstraintWeakeningInDiff(oldText = '', newText = '', filePa
 /**
  * Generates a read-only GATES.md acceptance ledger template in `targetDir`.
  * @param {string} [targetDir=process.cwd()]
- * @param {{ title?: string, gates?: Array<string|{ id?: string, title: string, check?: string, expect?: string }>, overwrite?: boolean }} [options={}]
+ * @param {{ title?: string, gates?: Array<string|{ id?: string, title: string, check?: string, expect?: string }>, overwrite?: boolean, lang?: string }} [options={}]
  */
 export function initAcceptanceGatesMarkdown(
   targetDir = process.cwd(),
-  { title = 'Acceptance Gates', gates = [], overwrite = false } = {}
+  { title = '', gates = [], overwrite = false, lang = 'en' } = {}
 ) {
+  const isRu = normalizeLang(lang, 'en') === 'ru';
   const dirAbs = resolve(targetDir || process.cwd());
   const outPath = join(dirAbs, 'GATES.md');
   if (existsSync(outPath) && !overwrite) {
-    return { ok: false, exists: true, outPath, reason: 'GATES.md already exists' };
+    return {
+      ok: false,
+      exists: true,
+      outPath,
+      reason: isRu ? 'GATES.md уже существует' : 'GATES.md already exists',
+    };
   }
 
+  const effectiveTitle = String(title || '').trim() || (isRu ? 'Ворота приёмки (Acceptance Gates)' : 'Acceptance Gates');
   const defaultGates = Array.isArray(gates) && gates.length > 0
     ? gates
-    : [
-        { id: 'g1', title: 'Core implementation complete without stubs or TODOs', check: 'npm test', expect: '0 failed' },
-        { id: 'g2', title: 'Static audit and lint pass cleanly', check: 'npm run audit', expect: 'CRITICAL=0 HIGH=0' },
-      ];
+    : (isRu
+        ? [
+            { id: 'g1', title: 'Основная реализация завершена без заглушек и TODO', check: 'npm test', expect: '0 failed' },
+            { id: 'g2', title: 'Статический аудит и проверка синтаксиса проходят чисто', check: 'npm run audit', expect: 'CRITICAL=0 HIGH=0' },
+          ]
+        : [
+            { id: 'g1', title: 'Core implementation complete without stubs or TODOs', check: 'npm test', expect: '0 failed' },
+            { id: 'g2', title: 'Static audit and lint pass cleanly', check: 'npm run audit', expect: 'CRITICAL=0 HIGH=0' },
+          ]);
 
-  const lines = [`# ${String(title || 'Acceptance Gates').trim()}`, ''];
+  const lines = [`# ${effectiveTitle}`, ''];
   defaultGates.forEach((raw, idx) => {
     const item = typeof raw === 'string' ? { id: `g${idx + 1}`, title: raw } : raw;
     const gid = String(item?.id || `g${idx + 1}`).replace(/[^A-Za-z0-9._-]/g, '-') || `g${idx + 1}`;
@@ -479,7 +500,7 @@ export function isVerificationTestCommand(commandLine = '') {
 }
 
 export function parseTestPassFailCounts(output = '') {
-  const str = String(output || '');
+  const str = String(output || '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '');
   const lastMatchNum = (text, re) => {
     const flags = re.flags.includes('g') ? re.flags : `${re.flags}g`;
     const globalRe = new RegExp(re.source, flags);
@@ -821,7 +842,7 @@ export function evaluateStopCompletionGates(opts = {}) {
           verification: pruneMapByTs(cur?.verification, nowMs),
           reuse: pruneMapByTs(cur?.reuse, nowMs),
         };
-      }, { spaces: 0, maxWaitMs: 400 });
+      }, { spaces: 0, maxWaitMs: 300 });
     } catch {}
     return { ok: true, shouldWarn: false, warnings: [], formattedSystemMessage: '' };
   }
@@ -840,7 +861,7 @@ export function evaluateStopCompletionGates(opts = {}) {
         verification: pruneMapByTs(cur?.verification, nowMs),
         reuse: pruneMapByTs(cur?.reuse, nowMs),
       };
-    }, { spaces: 0, maxWaitMs: 400 });
+    }, { spaces: 0, maxWaitMs: 300 });
   } catch {
     currentCount = 1;
   }

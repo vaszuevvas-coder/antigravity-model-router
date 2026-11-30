@@ -1104,7 +1104,7 @@ test('31. Stage 1-4 Polish Regressions: TAP/Stop/Badge/MCP/GPU/Drift/Pricing/Age
       grade: 'L',
       modelProfile: { displayNameRu: 'Hydrogen · Высокий' },
       pruningResult: { domain: 'algo_refactor' },
-      state: { showBadge: true, routingMode: 'auto_balance' },
+      state: { showBadge: true, routingMode: 'auto_balance', uiLanguage: 'ru' },
     });
     assert.equal(badgeStep.systemMessage.systemMessage, '');
     assert.ok(badgeStep.systemMessage.metadata.user_markdown.includes('**Сложность:** L'));
@@ -1114,7 +1114,7 @@ test('31. Stage 1-4 Polish Regressions: TAP/Stop/Badge/MCP/GPU/Drift/Pricing/Age
       grade: 'L',
       modelProfile: { displayNameRu: 'Carbon · Высокий' },
       pruningResult: { domain: 'algo_refactor' },
-      state: { showBadge: true, subscriptionTier: 'ultra' },
+      state: { showBadge: true, subscriptionTier: 'ultra', uiLanguage: 'ru' },
     });
     assert.ok(ultraBadgeStep.systemMessage.metadata.user_markdown.includes(`Автопилот v${pkgVersion} · Ultra`));
     assert.equal(buildZeroTokenUserBadgeStep({ state: { showBadge: false } }), null);

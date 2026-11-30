@@ -165,7 +165,9 @@ function peekSwarmSignalsFromTranscript(transcriptPath = '') {
     let hasWorkerSystemTag = false;
     let hasSwarmAdminCall = false;
     let hasBoardWorkerTools = false;
-    let firstUserPrompt = '';
+    let hasNarratorRole = false;
+    let hasMonitorRole = false;
+    let hasVerifierRole = false;
 
     let addedWorkers = 0;
     let killedWorkers = 0;
@@ -176,8 +178,18 @@ function peekSwarmSignalsFromTranscript(transcriptPath = '') {
       try {
         const obj = JSON.parse(trimmed);
         if ((obj.type === 'USER_INPUT' || obj.type === 'SYSTEM' || obj.type === 'SYSTEM_MESSAGE') && typeof obj.content === 'string') {
-          if (!firstUserPrompt && obj.type === 'USER_INPUT') {
-            firstUserPrompt = obj.content;
+          const isWorkerCandidateMsg =
+            obj.source !== 'USER_EXPLICIT' &&
+            obj.source !== 'SYSTEM_SDK' &&
+            !/<USER_REQUEST\b/i.test(obj.content);
+          if (isWorkerCandidateMsg) {
+            if (/^You are this swarm's narrator/m.test(obj.content)) {
+              hasNarratorRole = true;
+            } else if (/^You are this swarm's stall monitor/m.test(obj.content)) {
+              hasMonitorRole = true;
+            } else if (VERIFIER_ROLE_ASSIGN_RE.test(obj.content) || /\bfor\s+@verifier\b/i.test(obj.content)) {
+              hasVerifierRole = true;
+            }
           }
           if (
             obj.source !== 'USER_EXPLICIT' &&
@@ -188,9 +200,6 @@ function peekSwarmSignalsFromTranscript(transcriptPath = '') {
               /\bcontent=\[swarm\]\s+new board message\s+#\d+/i.test(obj.content))
           ) {
             hasWorkerSystemTag = true;
-            if (!firstUserPrompt) {
-              firstUserPrompt = obj.content;
-            }
           }
         }
         if (Array.isArray(obj.tool_calls)) {
@@ -216,11 +225,11 @@ function peekSwarmSignalsFromTranscript(transcriptPath = '') {
     }
 
     let inferredWorkerKind = '';
-    if (/^You are this swarm's narrator/m.test(firstUserPrompt)) {
+    if (hasNarratorRole) {
       inferredWorkerKind = 'narrator';
-    } else if (/^You are this swarm's stall monitor/m.test(firstUserPrompt)) {
+    } else if (hasMonitorRole) {
       inferredWorkerKind = 'monitor';
-    } else if (hasWorkerSystemTag && VERIFIER_ROLE_ASSIGN_RE.test(firstUserPrompt)) {
+    } else if (hasWorkerSystemTag && hasVerifierRole) {
       inferredWorkerKind = 'verifier';
     }
 
@@ -589,7 +598,7 @@ export function parseSwarmStatsFromTranscriptLines(lines = []) {
   };
 
   for (const line of lines) {
-    if (!line || (!line.includes('"swarm"') && !line.includes('"post_message"'))) continue;
+    if (typeof line !== 'string' || !line || (!line.includes('"swarm"') && !line.includes('"post_message"'))) continue;
     try {
       const obj = JSON.parse(line);
       if (!Array.isArray(obj.tool_calls)) continue;
@@ -617,7 +626,9 @@ export function parseSwarmStatsFromTranscriptLines(lines = []) {
           const baseName = nameArg.toLowerCase();
           const tasksLen = Array.isArray(args.tasks) ? args.tasks.length : 0;
           const nRaw = typeof args.n === 'string' ? Number(unwrapTranscriptStringArg(args.n)) : Number(args.n);
-          const copies = tasksLen > 0 ? tasksLen : Math.max(1, Number.isFinite(nRaw) ? nRaw : 1);
+          const copies = tasksLen > 0
+            ? Math.min(64, tasksLen)
+            : Math.min(64, Math.max(1, Number.isFinite(nRaw) ? Math.floor(nRaw) : 1));
           if (copies > 1) {
             for (let i = 1; i <= copies; i++) {
               registerMember(`${baseName}-${i}`, modelArg, workspaceArg, briefArg);

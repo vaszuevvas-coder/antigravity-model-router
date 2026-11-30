@@ -6,14 +6,14 @@
  * сохраняя 100% стабильность префикса между эпохами без мутирующих вставок.
  */
 
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isSubagentTranscriptFile, peekActiveModelFromTranscript, resolveEffectiveCompactionThreshold } from './model-profile.mjs';
 import { invalidateReadCacheForConvo } from './read-dedup.mjs';
-import { atomicWriteJsonSync, safeReadJsonSync, updateJsonAtomicSync } from './safe-json.mjs';
+import { atomicWriteJsonSync, safeReadJsonSync, updateJsonAtomicSync, withFileLockSync } from './safe-json.mjs';
 import { ensureTunnelCacheDir, isPidAlive, resolveTunnelCacheDir } from './cache-dir.mjs';
 import { extractDeterministicFactTable } from './cpu-sbfl-healer.mjs';
 import { normalizeLang, pickLang } from './i18n.mjs';
@@ -140,17 +140,87 @@ function saveCompactionState(state) {
   } catch {}
 }
 
+const RETRYABLE_FS_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const SLEEP_WAIT_ARR = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSyncMs(ms) {
+  const waitMs = Math.max(1, Math.min(250, Math.round(Number(ms) || 1)));
+  try {
+    Atomics.wait(SLEEP_WAIT_ARR, 0, 0, waitMs);
+  } catch {
+    const end = Date.now() + waitMs;
+    while (Date.now() < end) { /* fallback busy-wait */ }
+  }
+}
+
+function stripXmlLikeBlocksLinear(raw = '') {
+  const text = String(raw || '');
+  if (!text || !text.includes('<')) return text;
+  const lower = text.toLowerCase();
+  const out = [];
+  let pos = 0;
+  while (pos < text.length) {
+    const lt = text.indexOf('<', pos);
+    if (lt === -1) {
+      out.push(text.slice(pos));
+      break;
+    }
+    const gt = text.indexOf('>', lt + 1);
+    if (gt === -1) {
+      out.push(text.slice(pos));
+      break;
+    }
+    const inside = text.slice(lt + 1, gt).trim();
+    const tagMatch = /^([a-zA-Z_][a-zA-Z0-9_:-]*)(?:\s|$|\/)/.exec(inside);
+    if (!tagMatch) {
+      if (inside.startsWith('/') || inside.startsWith('!') || inside.startsWith('?')) {
+        out.push(text.slice(pos, lt), ' ');
+        pos = gt + 1;
+      } else {
+        out.push(text.slice(pos, lt + 1));
+        pos = lt + 1;
+      }
+      continue;
+    }
+    out.push(text.slice(pos, lt), ' ');
+    if (inside.endsWith('/')) {
+      pos = gt + 1;
+      continue;
+    }
+    const closeTag = `</${tagMatch[1].toLowerCase()}>`;
+    const closeIdx = lower.indexOf(closeTag, gt + 1);
+    pos = closeIdx !== -1 ? closeIdx + closeTag.length : gt + 1;
+  }
+  return out.join('');
+}
+
 function atomicWriteTextSync(filePath, text) {
+  const dir = dirname(filePath);
+  if (!existsSync(dir)) {
+    mkdirSync(dir, { recursive: true });
+  }
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
+  let renamed = false;
   try {
     writeFileSync(tmpPath, text, 'utf-8');
-    try {
-      renameSync(tmpPath, filePath);
-    } catch {
-      copyFileSync(tmpPath, filePath);
+    const maxAttempts = 12;
+    let lastErr = null;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        renameSync(tmpPath, filePath);
+        renamed = true;
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (!RETRYABLE_FS_CODES.has(err?.code) || attempt === maxAttempts) {
+          throw err;
+        }
+        sleepSyncMs(Math.min(60, 6 * attempt));
+      }
     }
+    if (!renamed && lastErr) throw lastErr;
   } finally {
-    if (existsSync(tmpPath)) {
+    if (!renamed && existsSync(tmpPath)) {
       try { unlinkSync(tmpPath); } catch {}
     }
   }
@@ -571,8 +641,8 @@ export function buildCompactionDigest(transcriptPath, conversationId = '', works
     }
 
     if ((step.type === 'PLANNER_RESPONSE' || step.source === 'MODEL') && typeof step.content === 'string') {
-      const cleanAssistant = step.content
-        .replace(/<[^>]+>[\s\S]*?<\/[^>]+>/g, ' ')
+      const boundedContent = step.content.length > 4000 ? step.content.slice(0, 4000) : step.content;
+      const cleanAssistant = stripXmlLikeBlocksLinear(boundedContent)
         .replace(/\r?\n/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
@@ -641,7 +711,9 @@ export function buildCompactionDigest(transcriptPath, conversationId = '', works
   ].join('\n'));
 
   try {
-    atomicWriteTextSync(digestPath, digestMarkdown);
+    withFileLockSync(digestPath, () => {
+      atomicWriteTextSync(digestPath, digestMarkdown);
+    }, { maxWaitMs: 400 });
     pruneCompactionDigests(10);
   } catch (err) {
     console.error('[compactor] Failed to write compaction digest:', err);
@@ -768,7 +840,9 @@ export async function enrichCompactionDigestWithGpu(digestRes, { timeoutMs = 450
         const updatedMarkdown = redactSecretsInText(`${digestRes.digestMarkdown}\n\n### 🎮 Local GPU Technical Summary (${gpuRes.model}):\n${safeGpuSummary}\n`);
         if (digestRes.digestPath) {
           try {
-            atomicWriteTextSync(digestRes.digestPath, updatedMarkdown);
+            withFileLockSync(digestRes.digestPath, () => {
+              atomicWriteTextSync(digestRes.digestPath, updatedMarkdown);
+            }, { maxWaitMs: 400 });
           } catch {}
         }
         return {
@@ -813,6 +887,8 @@ export async function checkHistoryCompaction(rawOpts = {}) {
     phaseTransition = '',
     strategicMinFillRatio = 0.55,
     lang = 'ru',
+    modelProfile: callerModelProfile = null,
+    skipThresholdAutoScale = false,
   } = (rawOpts && typeof rawOpts === 'object' ? rawOpts : {});
   const resolvedLang = normalizeLang(lang, 'ru');
   const isEn = resolvedLang === 'en';
@@ -820,8 +896,14 @@ export async function checkHistoryCompaction(rawOpts = {}) {
   const rawConvoId = String(resolved.conversationId || conversationId || 'default').trim() || 'default';
   const safeRawConvoId = UNSAFE_PROTO_KEYS.has(rawConvoId) ? 'default' : rawConvoId;
   const convoId = normalizeCompactionConvoId(safeRawConvoId);
-  const modelProfile = peekActiveModelFromTranscript(resolved.transcriptPath || '', convoId);
-  const effectiveThreshold = resolveEffectiveCompactionThreshold(thresholdTokens, modelProfile);
+  const modelProfile = callerModelProfile !== null && callerModelProfile !== undefined
+    ? callerModelProfile
+    : peekActiveModelFromTranscript(resolved.transcriptPath || '', convoId);
+  const rawThresh = Number(thresholdTokens);
+  const baseThreshold = Number.isFinite(rawThresh) && rawThresh > 0 ? rawThresh : 120000;
+  const effectiveThreshold = skipThresholdAutoScale
+    ? baseThreshold
+    : resolveEffectiveCompactionThreshold(baseThreshold, modelProfile);
 
   // Используем сверхбыстрый Tail-Read 256 КБ (<2 мс) с распознаванием сброса CHECKPOINT / <CONTEXT_SUMMARY>
   const tailInfo = fastPeekTranscriptTail(resolved.transcriptPath);
