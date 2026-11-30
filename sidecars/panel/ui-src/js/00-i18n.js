@@ -1661,6 +1661,9 @@
       if (typeof syncSmartSendButtonLabel === 'function') {
         syncSmartSendButtonLabel();
       }
+      if (typeof syncComposerActionButtonsUi === 'function') {
+        syncComposerActionButtonsUi();
+      }
       if (typeof renderPluginUpdateBanner === 'function') {
         renderPluginUpdateBanner();
       }

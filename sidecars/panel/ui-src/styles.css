@@ -12314,3 +12314,29 @@
       );
     }
 
+    /* Light-theme WCAG contrast overrides for hardware load, ghost text & graph empty state */
+    body[data-panel-theme="swiss_mono_light"] .hw-optical-unit {
+      --u-bright: #18181b;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .hw-optical-unit.gpu-unit {
+      --u-bright: #0f5e5f;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .hw-optical-unit.cpu-unit,
+    body[data-panel-theme="swiss_mono_light"] .hw-optical-unit.is-over-cap {
+      --u-bright: #b91c1c;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .hw-optical-unit.is-over-cap .hw-tank-pct {
+      color: #b91c1c;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .composer-mirror-ghost {
+      color: rgba(24, 24, 27, 0.62);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .pg-empty-state {
+      background: rgba(244, 244, 245, 0.88);
+    }
+

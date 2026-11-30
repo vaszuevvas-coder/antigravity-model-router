@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-YA+eWh1CN8THWVDWh/JkELvUeN1d/79hrNxJtjsF3/s='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-kHf/apFkM85aQzUDm4pE63e+1kS97I4vmTBoDJPYQ/c='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -12325,6 +12325,32 @@
       );
     }
 
+    /* Light-theme WCAG contrast overrides for hardware load, ghost text & graph empty state */
+    body[data-panel-theme="swiss_mono_light"] .hw-optical-unit {
+      --u-bright: #18181b;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .hw-optical-unit.gpu-unit {
+      --u-bright: #0f5e5f;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .hw-optical-unit.cpu-unit,
+    body[data-panel-theme="swiss_mono_light"] .hw-optical-unit.is-over-cap {
+      --u-bright: #b91c1c;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .hw-optical-unit.is-over-cap .hw-tank-pct {
+      color: #b91c1c;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .composer-mirror-ghost {
+      color: rgba(24, 24, 27, 0.62);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .pg-empty-state {
+      background: rgba(244, 244, 245, 0.88);
+    }
+
   </style>
 </head>
 <body data-subscription-tier="pro" data-panel-view="full">
@@ -16227,6 +16253,9 @@
       }
       if (typeof syncSmartSendButtonLabel === 'function') {
         syncSmartSendButtonLabel();
+      }
+      if (typeof syncComposerActionButtonsUi === 'function') {
+        syncComposerActionButtonsUi();
       }
       if (typeof renderPluginUpdateBanner === 'function') {
         renderPluginUpdateBanner();
@@ -32677,8 +32706,26 @@
     }
 
     let _localRagEpoch = 0;
+    let _localRagShowZeroTokBadge = false;
     let _localRagAbortCtrl = null;
     let _localRagActiveReqId = '';
+
+    function setAskLocalRagButtonLabel(btnEl, labelText) {
+      if (!btnEl) return;
+      const spanEl = typeof btnEl.querySelector === 'function' ? btnEl.querySelector('span') : null;
+      if (spanEl) {
+        spanEl.textContent = labelText;
+        return;
+      }
+      const hasSvg = Boolean(typeof btnEl.querySelector === 'function' && btnEl.querySelector('svg'));
+      if (hasSvg && typeof document !== 'undefined' && typeof document.createElement === 'function' && typeof btnEl.appendChild === 'function') {
+        const sp = document.createElement('span');
+        sp.textContent = labelText;
+        btnEl.appendChild(sp);
+        return;
+      }
+      btnEl.textContent = labelText;
+    }
 
     function insertRagSourceRef(refText) {
       const inputEl = document.getElementById('smartComposerInput');
@@ -32723,10 +32770,11 @@
       }
       if (typeof _localRagBusy === 'boolean') _localRagBusy = false;
       if (typeof _localRagLastHeaderMeta !== 'undefined') _localRagLastHeaderMeta = null;
+      _localRagShowZeroTokBadge = true;
       const btnEl = document.getElementById('btnAskLocalRag');
       if (btnEl) {
         btnEl.disabled = false;
-        btnEl.textContent = L('Локально · 0 тк', 'Local · 0 tok');
+        setAskLocalRagButtonLabel(btnEl, L('Локально · 0 тк', 'Local · 0 tok'));
       }
       _localRagHistory.length = 0;
       const labelEl = document.getElementById('localRagMetaLabel');
@@ -32781,9 +32829,10 @@
       const ragAbortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
       if (typeof _localRagAbortCtrl !== 'undefined') _localRagAbortCtrl = ragAbortCtrl;
       _localRagBusy = true;
+      _localRagShowZeroTokBadge = true;
       if (btnEl) {
         btnEl.disabled = true;
-        btnEl.textContent = L('Думает…', 'Thinking…');
+        setAskLocalRagButtonLabel(btnEl, L('Думает…', 'Thinking…'));
       }
       flashComposerStatus(L('Локальный RAG-поиск и ответ на GPU (0% квоты)…', 'Local RAG search & GPU answer (0% cloud quota)…'), 'info', 25000);
 
@@ -32854,11 +32903,11 @@
         if (typeof _localRagAbortCtrl !== 'undefined' && _localRagAbortCtrl === ragAbortCtrl) {
           _localRagAbortCtrl = null;
         }
-        if (typeof _localRagEpoch !== 'number' || ragEpoch === _localRagEpoch) {
+        if (typeof _localRagEpoch === 'number' && ragEpoch === _localRagEpoch || typeof _localRagEpoch !== 'number') {
           _localRagBusy = false;
           if (btnEl) {
             btnEl.disabled = false;
-            btnEl.textContent = L('Локально · 0 тк', 'Local · 0 tok');
+            setAskLocalRagButtonLabel(btnEl, L('Локально · 0 тк', 'Local · 0 tok'));
           }
           renderLocalRagMessages();
         }
@@ -33298,11 +33347,47 @@
     }
 
     let _composerVisionEpoch = 0;
+    let _composerCommitEpoch = 0;
+    let _composerVisionBusy = false;
+    let _composerCommitBusy = false;
+    let _composerCommitShowZeroTokBadge = false;
     let _composerVisionAbortCtrl = null;
     let _composerCommitAbortCtrl = null;
 
+    function syncComposerActionButtonsUi() {
+      const ragBtn = document.getElementById('btnAskLocalRag');
+      if (ragBtn) {
+        if (typeof _localRagBusy !== 'undefined' && _localRagBusy) {
+          setAskLocalRagButtonLabel(ragBtn, L('Думает…', 'Thinking…'));
+        } else if (_localRagShowZeroTokBadge) {
+          setAskLocalRagButtonLabel(ragBtn, L('Локально · 0 тк', 'Local · 0 tok'));
+        } else {
+          setAskLocalRagButtonLabel(ragBtn, L('Локально', 'Local'));
+        }
+      }
+      const commitBtn = document.getElementById('btnPrepareCommit');
+      if (commitBtn) {
+        if (_composerCommitBusy) {
+          commitBtn.textContent = L('Проверка…', 'Checking…');
+        } else if (_composerCommitShowZeroTokBadge) {
+          commitBtn.textContent = L('✓ Коммит · 0 тк', '✓ Commit · 0 tok');
+        } else {
+          commitBtn.textContent = L('✓ Коммит', '✓ Commit');
+        }
+      }
+      const visionBtn = document.getElementById('btnAnalyzeVision');
+      if (visionBtn) {
+        visionBtn.textContent = _composerVisionBusy
+          ? L('Анализ…', 'Analyzing…')
+          : L('Разобрать UI · 0 тк', 'Audit UI · 0 tok');
+      }
+    }
+
     function cancelPendingComposerAuxOps() {
       _composerVisionEpoch += 1;
+      _composerCommitEpoch += 1;
+      _composerVisionBusy = false;
+      _composerCommitBusy = false;
       if (_composerVisionAbortCtrl) {
         try { _composerVisionAbortCtrl.abort(); } catch {}
         _composerVisionAbortCtrl = null;
@@ -33314,7 +33399,11 @@
       const vBtn = document.getElementById('btnAnalyzeVision');
       if (vBtn) { vBtn.disabled = false; vBtn.textContent = L('Разобрать UI · 0 тк', 'Audit UI · 0 tok'); }
       const cBtn = document.getElementById('btnPrepareCommit');
-      if (cBtn) { cBtn.disabled = false; cBtn.textContent = L('✓ Коммит · 0 тк', '✓ Commit · 0 tok'); }
+      if (cBtn) {
+        _composerCommitShowZeroTokBadge = true;
+        cBtn.disabled = false;
+        cBtn.textContent = L('✓ Коммит · 0 тк', '✓ Commit · 0 tok');
+      }
     }
 
     function attachComposerScreenshotFile(file) {
@@ -33359,6 +33448,7 @@
       const snapshotB64 = _composerAttachedImageB64;
       const inputEl = document.getElementById('smartComposerInput');
       const btn = document.getElementById('btnAnalyzeVision');
+      _composerVisionBusy = true;
       if (btn) { btn.disabled = true; btn.textContent = L('Анализ…', 'Analyzing…'); }
       flashComposerStatus(L('Локальный визуальный разбор скриншота (Gemma 4, 0% квоты)…', 'Local visual screenshot audit (Gemma 4, 0% quota)…'), 'info', 25000);
       try {
@@ -33416,9 +33506,12 @@
         flashComposerStatus(L('! Ошибка обращения к /api/composer/vision', '! Error calling /api/composer/vision'), 'err', 4500);
       } finally {
         if (_composerVisionAbortCtrl === ac) _composerVisionAbortCtrl = null;
-        if (visionEpoch === _composerVisionEpoch && btn) {
-          btn.disabled = false;
-          btn.textContent = L('Разобрать UI · 0 тк', 'Audit UI · 0 tok');
+        if (visionEpoch === _composerVisionEpoch) {
+          _composerVisionBusy = false;
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = L('Разобрать UI · 0 тк', 'Audit UI · 0 tok');
+          }
         }
       }
     }
@@ -33427,9 +33520,12 @@
       if (_composerCommitAbortCtrl) {
         try { _composerCommitAbortCtrl.abort(); } catch {}
       }
+      const commitEpoch = ++_composerCommitEpoch;
       const ragEpoch = typeof _localRagEpoch === 'number' ? _localRagEpoch : 0;
       const ac = typeof AbortController === 'function' ? new AbortController() : null;
       _composerCommitAbortCtrl = ac;
+      _composerCommitBusy = true;
+      _composerCommitShowZeroTokBadge = true;
       const btn = document.getElementById('btnPrepareCommit');
       if (btn) { btn.disabled = true; btn.textContent = L('Проверка…', 'Checking…'); }
       flashComposerStatus(L('Локальный Pre-Commit (Shadow Guard + секреты + сообщение, 0 тк)…', 'Local Pre-Commit (Shadow Guard + secrets + message, 0 tok)…'), 'info', 20000);
@@ -33440,9 +33536,9 @@
         };
         if (ac) fetchOpts.signal = ac.signal;
         const res = await panelFetch('/api/sentinel', fetchOpts);
-        if ((typeof _localRagEpoch === 'number' && ragEpoch !== _localRagEpoch) || (ac && ac.signal.aborted)) return;
+        if (commitEpoch !== _composerCommitEpoch || (typeof _localRagEpoch === 'number' && ragEpoch !== _localRagEpoch) || (ac && ac.signal.aborted)) return;
         const data = res ? await res.json() : null;
-        if ((typeof _localRagEpoch === 'number' && ragEpoch !== _localRagEpoch) || (ac && ac.signal.aborted)) return;
+        if (commitEpoch !== _composerCommitEpoch || (typeof _localRagEpoch === 'number' && ragEpoch !== _localRagEpoch) || (ac && ac.signal.aborted)) return;
         const pc = data && data.preCommit ? data.preCommit : null;
         if (pc && pc.ok) {
           const statusLine = pc.readyToCommit
@@ -33470,13 +33566,16 @@
           flashComposerStatus('! ' + ((data && data.error) || L('Pre-Commit завершился с ошибкой', 'Pre-Commit failed')), 'err', 4500);
         }
       } catch (err) {
-        if ((typeof _localRagEpoch === 'number' && ragEpoch !== _localRagEpoch) || (err && err.name === 'AbortError')) return;
+        if (commitEpoch !== _composerCommitEpoch || (typeof _localRagEpoch === 'number' && ragEpoch !== _localRagEpoch) || (err && err.name === 'AbortError')) return;
         flashComposerStatus(L('! Ошибка вызова /api/sentinel prepare_commit', '! Error calling /api/sentinel prepare_commit'), 'err', 4500);
       } finally {
         if (_composerCommitAbortCtrl === ac) _composerCommitAbortCtrl = null;
-        if ((typeof _localRagEpoch !== 'number' || ragEpoch === _localRagEpoch) && btn) {
-          btn.disabled = false;
-          btn.textContent = L('✓ Коммит · 0 тк', '✓ Commit · 0 tok');
+        if (commitEpoch === _composerCommitEpoch && (typeof _localRagEpoch !== 'number' || ragEpoch === _localRagEpoch)) {
+          _composerCommitBusy = false;
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = L('✓ Коммит · 0 тк', '✓ Commit · 0 tok');
+          }
         }
       }
     }
@@ -35207,6 +35306,8 @@
       const nodes = pgState.nodes;
       const edges = pgState.edges;
       if (!nodes.length) {
+        pgState.webglActive = false;
+        if (typeof pgHideWebglCanvas === 'function') pgHideWebglCanvas();
         ctx.restore();
         return;
       }
@@ -38485,9 +38586,16 @@
 
     function pgSelectNodeById(nodeId) {
       let node = nodeId ? pgState.nodeById.get(nodeId) : null;
-      if (!node && nodeId && pgState.graphData && pgState.graphData.isMacro && pgState.rawGraphData) {
+      if (!node && nodeId && (pgState.viewLevel === 'symbols' || (pgState.graphData && pgState.graphData.isMacro)) && pgState.rawGraphData) {
         const rawNodes = Array.isArray(pgState.rawGraphData.nodes) ? pgState.rawGraphData.nodes : [];
         if (rawNodes.some(function (rn) { return rn.id === nodeId; })) {
+          if (pgState.viewLevel === 'symbols') {
+            pgState.symbolSeq = (pgState.symbolSeq || 0) + 1;
+            pgState.symbolLoading = false;
+            pgState._pendingSymbolTarget = '';
+            pgState.symbolFile = '';
+            pgState.symbolGraphData = null;
+          }
           pgState.viewLevel = 'files';
           pgState.selectedNodeId = nodeId;
           pgState.blastUseGitDiff = false;
@@ -40671,11 +40779,41 @@
       }
     }
 
+    function pgEnsureFileLevelForLens(preservedFileId) {
+      if (pgState.viewLevel === 'symbols' && pgState.rawGraphData) {
+        const targetFile = preservedFileId || pgState.symbolFile || (pgState.selectedNodeId ? pgResolveFileTargetFromNode(pgState.selectedNodeId) : '');
+        pgState.symbolSeq = (pgState.symbolSeq || 0) + 1;
+        pgState.symbolLoading = false;
+        pgState._pendingSymbolTarget = '';
+        pgState.viewLevel = 'files';
+        pgState.symbolFile = '';
+        pgState.symbolGraphData = null;
+        pgState.activeClusterId = '';
+        const emptyEl = typeof document !== 'undefined' ? document.getElementById('pgEmptyState') : null;
+        if (emptyEl) emptyEl.style.display = 'none';
+        pgHydrateSimulation(pgState.rawGraphData);
+        if (targetFile && pgState.nodeById && pgState.nodeById.has(targetFile)) {
+          pgState.selectedNodeId = targetFile;
+        }
+        return true;
+      }
+      if (pgState.viewLevel === 'folders' && pgState.mode === 'global' && !pgState.drillFolder && pgState.rawGraphData) {
+        pgState.viewLevel = 'files';
+        pgHydrateSimulation(pgState.rawGraphData);
+        return true;
+      }
+      return false;
+    }
+
     function pgSetLens(lens) {
       const valid = (lens === 'blast' || lens === 'cycles' || lens === 'path' || lens === 'hotspots') ? lens : 'arch';
       pgState.lens = valid;
 
       if (valid === 'blast') {
+        const prevFile = pgState.selectedNodeId ? pgResolveFileTargetFromNode(pgState.selectedNodeId) : (pgState.symbolFile || '');
+        if (pgState.viewLevel === 'symbols' && pgState.rawGraphData) {
+          pgEnsureFileLevelForLens(prevFile);
+        }
         if (!pgState.gitDiffLoaded) {
           void pgLoadGitDiff(false);
         }
@@ -40688,27 +40826,40 @@
         }
         pgComputeHotspotScores();
       } else if (valid === 'cycles') {
+        if (pgState.viewLevel === 'symbols' && pgState.rawGraphData) {
+          pgEnsureFileLevelForLens();
+          return;
+        }
         if (pgState.viewLevel === 'folders' && pgState.mode === 'global' && !pgState.drillFolder && pgState.cycles.length > 0 && pgState.rawGraphData) {
           pgState.viewLevel = 'files';
           pgHydrateSimulation(pgState.rawGraphData);
           return;
         }
       } else if (valid === 'path') {
+        const resolved = pgState.selectedNodeId ? pgResolveFileTargetFromNode(pgState.selectedNodeId) : (pgState.symbolFile || '');
+        if (pgState.viewLevel === 'symbols' && pgState.rawGraphData) {
+          pgEnsureFileLevelForLens(resolved);
+          if (resolved && !pgState.pathFrom) pgState.pathFrom = resolved;
+          pgRefreshLensState();
+          pgRenderToolbarAndStats();
+          pgRenderInspector();
+          pgStartLoop();
+          return;
+        }
         if (pgState.viewLevel === 'folders' && pgState.mode === 'global' && !pgState.drillFolder && pgState.rawGraphData) {
           pgState.viewLevel = 'files';
           pgHydrateSimulation(pgState.rawGraphData);
           if (pgState.selectedNodeId && !pgState.pathFrom) {
-            const resolved = pgResolveFileTargetFromNode(pgState.selectedNodeId);
-            if (resolved) pgState.pathFrom = resolved;
+            const folderResolved = pgResolveFileTargetFromNode(pgState.selectedNodeId);
+            if (folderResolved) pgState.pathFrom = folderResolved;
           }
           pgRefreshLensState();
           pgRenderInspector();
           pgStartLoop();
           return;
         }
-        if (!pgState.pathFrom && pgState.selectedNodeId) {
-          const resolved = pgResolveFileTargetFromNode(pgState.selectedNodeId);
-          if (resolved) pgState.pathFrom = resolved;
+        if (!pgState.pathFrom && resolved) {
+          pgState.pathFrom = resolved;
         }
       }
 
@@ -40760,9 +40911,8 @@
       pgState.pathTo = toFile;
       pgState.lens = 'path';
 
-      if (pgState.viewLevel === 'folders' && pgState.mode === 'global' && !pgState.drillFolder && pgState.rawGraphData) {
-        pgState.viewLevel = 'files';
-        pgHydrateSimulation(pgState.rawGraphData);
+      if ((pgState.viewLevel === 'symbols' || (pgState.viewLevel === 'folders' && pgState.mode === 'global' && !pgState.drillFolder)) && pgState.rawGraphData) {
+        pgEnsureFileLevelForLens(fromFile);
       }
 
       if (fromFile === toFile) {
@@ -40826,9 +40976,8 @@
       pgState.pathFrom = sel;
       pgState.pathTo = '';
       pgState.pathResult = null;
-      if (pgState.viewLevel === 'folders' && pgState.mode === 'global' && !pgState.drillFolder && pgState.rawGraphData) {
-        pgState.viewLevel = 'files';
-        pgHydrateSimulation(pgState.rawGraphData);
+      if ((pgState.viewLevel === 'symbols' || (pgState.viewLevel === 'folders' && pgState.mode === 'global' && !pgState.drillFolder)) && pgState.rawGraphData) {
+        pgEnsureFileLevelForLens(sel);
       }
       pgRefreshLensState();
       pgRenderToolbarAndStats();
@@ -41591,6 +41740,12 @@
         pgState.selectedNodeId = '';
         pgState.symbolGraphData = data;
         if (!Array.isArray(data.nodes) || data.nodes.length === 0) {
+          if (typeof pgStopLoop === 'function') pgStopLoop();
+          pgState.webglActive = false;
+          pgState.hoveredNodeId = '';
+          pgState.layeredColumns = [];
+          pgState.layerHeaderRects = [];
+          if (typeof pgHideWebglCanvas === 'function') pgHideWebglCanvas();
           pgState.nodes = [];
           pgState.edges = [];
           pgState.graphData = data;
@@ -42546,11 +42701,19 @@
           const matches = pgNodeMatchesFilters(n);
 
           let alpha = 1;
-          if (scene.hasBlastWave && waveHop === undefined) alpha *= 0.16;
-          else if (scene.hasCycleLens && scene.activeCycleNodes && scene.activeCycleNodes.size > 0 && !isCycle) alpha *= 0.18;
-          else if (scene.hasHotspotsLens && hs <= 0 && !isSel && !isCart) alpha *= 0.24;
-          else if (scene.hasPathLens && pgState.pathNodeSet && pgState.pathNodeSet.size > 0 && !isPath) alpha *= 0.16;
-          else if (activeId && scene.activeNeighbors && !scene.activeNeighbors.has(n.id) && !isCart) alpha *= 0.22;
+          if (scene.hasBlastWave) {
+            if (waveHop === undefined) alpha *= 0.16;
+          } else if (scene.hasCycleLens && scene.activeCycleNodes && scene.activeCycleNodes.size > 0) {
+            if (!isCycle) alpha *= (n.isOrphan ? 0.55 : 0.18);
+          } else if (scene.hasHotspotsLens) {
+            if (hs <= 0 && !isSel && !isCart) alpha *= 0.24;
+          } else if (scene.hasPathLens && pgState.pathNodeSet && pgState.pathNodeSet.size > 0) {
+            if (!isPath) alpha *= 0.16;
+          } else if (scene.hasAiSpotlight && pgState.aiSpotlightMap) {
+            if (!pgState.aiSpotlightMap.get(n.id) && !isSel && !isCart) alpha *= 0.24;
+          } else if (activeId && scene.activeNeighbors && !scene.activeNeighbors.has(n.id) && !isCart) {
+            alpha *= 0.22;
+          }
           if (scene.hasQueryOrCluster && !matches) alpha *= 0.18;
 
           const fillColStr = (hs >= 0.45 && typeof pgGetHotspotColor === 'function')
@@ -43034,6 +43197,7 @@
       prevBugsSubTab: 'snaps',
       prevMemorySubTab: 'recipes',
       prevBotLeft: null,
+      prevFocusEl: null,
       blurredEls: [],
       autoStartChecked: false,
       autoStartTimer: 0,
@@ -43453,6 +43617,39 @@
       mtScheduleReposition();
     }
 
+    function mtGetFocusableTourElements(overlay) {
+      if (!overlay || typeof overlay.querySelectorAll !== 'function') return [];
+      const list = Array.from(overlay.querySelectorAll('button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])'));
+      return list.filter(function (el) {
+        if (!el || el.hidden || el.disabled) return false;
+        let cur = el;
+        while (cur && cur !== overlay) {
+          if (cur.hidden) return false;
+          if (cur.style && cur.style.display === 'none') return false;
+          cur = cur.parentElement;
+        }
+        return true;
+      });
+    }
+
+    function mtFocusIntoTourOverlay(overlay) {
+      if (!overlay) return;
+      const focusables = mtGetFocusableTourElements(overlay);
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      if (activeEl && typeof overlay.contains === 'function' && overlay.contains(activeEl) && focusables.indexOf(activeEl) !== -1) {
+        return;
+      }
+      const preferred = focusables.find(function (el) {
+        return el.id === 'tunnelTourQuickBtn' || el.id === 'tunnelTourNextBtn' || el.id === 'tunnelTourCloseBtn';
+      }) || focusables[0] || overlay;
+      if (preferred === overlay && typeof overlay.getAttribute === 'function' && !overlay.getAttribute('tabindex')) {
+        if (typeof overlay.setAttribute === 'function') overlay.setAttribute('tabindex', '-1');
+      }
+      if (preferred && typeof preferred.focus === 'function') {
+        try { preferred.focus({ preventScroll: true }); } catch { try { preferred.focus(); } catch {} }
+      }
+    }
+
     function mtBindListeners() {
       if (_mascotTourState.listenersBound || typeof window === 'undefined' || typeof document === 'undefined') return;
       _mascotTourState.listenersBound = true;
@@ -43461,19 +43658,47 @@
       window.addEventListener('scroll', mtScheduleReposition, true);
       document.addEventListener('keydown', function (ev) {
         if (!_mascotTourState.open || !ev) return;
+        const overlay = document.getElementById('tunnelTourOverlay');
+        const activeEl = document.activeElement || null;
+        const insideOverlay = Boolean(overlay && activeEl && typeof overlay.contains === 'function' && overlay.contains(activeEl));
+        if (ev.key === 'Tab') {
+          ev.preventDefault();
+          if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+          const focusables = mtGetFocusableTourElements(overlay);
+          if (focusables.length > 0) {
+            const curIdx = focusables.indexOf(activeEl);
+            const nextIdx = ev.shiftKey
+              ? (curIdx <= 0 ? focusables.length - 1 : curIdx - 1)
+              : (curIdx < 0 || curIdx >= focusables.length - 1 ? 0 : curIdx + 1);
+            const target = focusables[nextIdx];
+            if (target && typeof target.focus === 'function') {
+              try { target.focus({ preventScroll: true }); } catch { try { target.focus(); } catch {} }
+            }
+          }
+          return;
+        }
         if (ev.key === 'Escape') {
           ev.preventDefault();
+          if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
           closeMascotTour();
-        } else if (_mascotTourState.mode === 'running' && (ev.key === 'ArrowRight' || ev.key === 'Enter')) {
-          const activeTag = document.activeElement && document.activeElement.tagName;
-          if (ev.key === 'Enter' && activeTag === 'BUTTON') return;
+        } else if (ev.key === 'Enter') {
+          const activeTag = activeEl && activeEl.tagName;
+          if (insideOverlay && (activeTag === 'BUTTON' || activeTag === 'A')) return;
           ev.preventDefault();
+          if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+          if (_mascotTourState.mode === 'running') {
+            nextMascotTourStep();
+          }
+        } else if (_mascotTourState.mode === 'running' && ev.key === 'ArrowRight') {
+          ev.preventDefault();
+          if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
           nextMascotTourStep();
         } else if (_mascotTourState.mode === 'running' && ev.key === 'ArrowLeft') {
           ev.preventDefault();
+          if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
           prevMascotTourStep();
         }
-      });
+      }, true);
 
       if (typeof ResizeObserver === 'function') {
         try {
@@ -43507,6 +43732,10 @@
       const overlay = document.getElementById('tunnelTourOverlay');
       if (!overlay) return;
 
+      const wasOpen = _mascotTourState.open;
+      if (!wasOpen) {
+        _mascotTourState.prevFocusEl = (typeof document.activeElement === 'object' && document.activeElement) ? document.activeElement : null;
+      }
       _mascotTourState.prevTab = (document.body && document.body.getAttribute('data-full-tab')) || 'cockpit';
       _mascotTourState.prevBugsSubTab = (document.body && document.body.getAttribute('data-bugs-subtab')) || 'snaps';
       _mascotTourState.prevMemorySubTab = (document.body && document.body.getAttribute('data-memory-subtab')) || 'recipes';
@@ -43529,6 +43758,7 @@
       }
       mtBindListeners();
       mtRenderUi();
+      mtFocusIntoTourOverlay(overlay);
     }
 
     function startMascotTourCourse(courseName) {
@@ -43622,6 +43852,11 @@
           ? loadBooleanMapFromStorage(INLINE_SECTIONS_STORAGE_KEY, INLINE_SECTION_IDS)
           : {};
         setInlineSectionOpen('expertRamGpuFieldset', savedMap.expertRamGpuFieldset === true, true);
+      }
+      const prevFocus = _mascotTourState.prevFocusEl;
+      _mascotTourState.prevFocusEl = null;
+      if (prevFocus && typeof prevFocus.focus === 'function' && (prevFocus.isConnected !== false)) {
+        try { prevFocus.focus({ preventScroll: true }); } catch { try { prevFocus.focus(); } catch {} }
       }
     }
 

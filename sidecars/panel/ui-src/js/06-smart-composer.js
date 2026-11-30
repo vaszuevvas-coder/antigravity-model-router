@@ -487,8 +487,26 @@
     }
 
     let _localRagEpoch = 0;
+    let _localRagShowZeroTokBadge = false;
     let _localRagAbortCtrl = null;
     let _localRagActiveReqId = '';
+
+    function setAskLocalRagButtonLabel(btnEl, labelText) {
+      if (!btnEl) return;
+      const spanEl = typeof btnEl.querySelector === 'function' ? btnEl.querySelector('span') : null;
+      if (spanEl) {
+        spanEl.textContent = labelText;
+        return;
+      }
+      const hasSvg = Boolean(typeof btnEl.querySelector === 'function' && btnEl.querySelector('svg'));
+      if (hasSvg && typeof document !== 'undefined' && typeof document.createElement === 'function' && typeof btnEl.appendChild === 'function') {
+        const sp = document.createElement('span');
+        sp.textContent = labelText;
+        btnEl.appendChild(sp);
+        return;
+      }
+      btnEl.textContent = labelText;
+    }
 
     function insertRagSourceRef(refText) {
       const inputEl = document.getElementById('smartComposerInput');
@@ -533,10 +551,11 @@
       }
       if (typeof _localRagBusy === 'boolean') _localRagBusy = false;
       if (typeof _localRagLastHeaderMeta !== 'undefined') _localRagLastHeaderMeta = null;
+      _localRagShowZeroTokBadge = true;
       const btnEl = document.getElementById('btnAskLocalRag');
       if (btnEl) {
         btnEl.disabled = false;
-        btnEl.textContent = L('Локально · 0 тк', 'Local · 0 tok');
+        setAskLocalRagButtonLabel(btnEl, L('Локально · 0 тк', 'Local · 0 tok'));
       }
       _localRagHistory.length = 0;
       const labelEl = document.getElementById('localRagMetaLabel');
@@ -591,9 +610,10 @@
       const ragAbortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
       if (typeof _localRagAbortCtrl !== 'undefined') _localRagAbortCtrl = ragAbortCtrl;
       _localRagBusy = true;
+      _localRagShowZeroTokBadge = true;
       if (btnEl) {
         btnEl.disabled = true;
-        btnEl.textContent = L('Думает…', 'Thinking…');
+        setAskLocalRagButtonLabel(btnEl, L('Думает…', 'Thinking…'));
       }
       flashComposerStatus(L('Локальный RAG-поиск и ответ на GPU (0% квоты)…', 'Local RAG search & GPU answer (0% cloud quota)…'), 'info', 25000);
 
@@ -664,11 +684,11 @@
         if (typeof _localRagAbortCtrl !== 'undefined' && _localRagAbortCtrl === ragAbortCtrl) {
           _localRagAbortCtrl = null;
         }
-        if (typeof _localRagEpoch !== 'number' || ragEpoch === _localRagEpoch) {
+        if (typeof _localRagEpoch === 'number' && ragEpoch === _localRagEpoch || typeof _localRagEpoch !== 'number') {
           _localRagBusy = false;
           if (btnEl) {
             btnEl.disabled = false;
-            btnEl.textContent = L('Локально · 0 тк', 'Local · 0 tok');
+            setAskLocalRagButtonLabel(btnEl, L('Локально · 0 тк', 'Local · 0 tok'));
           }
           renderLocalRagMessages();
         }
@@ -1108,11 +1128,47 @@
     }
 
     let _composerVisionEpoch = 0;
+    let _composerCommitEpoch = 0;
+    let _composerVisionBusy = false;
+    let _composerCommitBusy = false;
+    let _composerCommitShowZeroTokBadge = false;
     let _composerVisionAbortCtrl = null;
     let _composerCommitAbortCtrl = null;
 
+    function syncComposerActionButtonsUi() {
+      const ragBtn = document.getElementById('btnAskLocalRag');
+      if (ragBtn) {
+        if (typeof _localRagBusy !== 'undefined' && _localRagBusy) {
+          setAskLocalRagButtonLabel(ragBtn, L('Думает…', 'Thinking…'));
+        } else if (_localRagShowZeroTokBadge) {
+          setAskLocalRagButtonLabel(ragBtn, L('Локально · 0 тк', 'Local · 0 tok'));
+        } else {
+          setAskLocalRagButtonLabel(ragBtn, L('Локально', 'Local'));
+        }
+      }
+      const commitBtn = document.getElementById('btnPrepareCommit');
+      if (commitBtn) {
+        if (_composerCommitBusy) {
+          commitBtn.textContent = L('Проверка…', 'Checking…');
+        } else if (_composerCommitShowZeroTokBadge) {
+          commitBtn.textContent = L('✓ Коммит · 0 тк', '✓ Commit · 0 tok');
+        } else {
+          commitBtn.textContent = L('✓ Коммит', '✓ Commit');
+        }
+      }
+      const visionBtn = document.getElementById('btnAnalyzeVision');
+      if (visionBtn) {
+        visionBtn.textContent = _composerVisionBusy
+          ? L('Анализ…', 'Analyzing…')
+          : L('Разобрать UI · 0 тк', 'Audit UI · 0 tok');
+      }
+    }
+
     function cancelPendingComposerAuxOps() {
       _composerVisionEpoch += 1;
+      _composerCommitEpoch += 1;
+      _composerVisionBusy = false;
+      _composerCommitBusy = false;
       if (_composerVisionAbortCtrl) {
         try { _composerVisionAbortCtrl.abort(); } catch {}
         _composerVisionAbortCtrl = null;
@@ -1124,7 +1180,11 @@
       const vBtn = document.getElementById('btnAnalyzeVision');
       if (vBtn) { vBtn.disabled = false; vBtn.textContent = L('Разобрать UI · 0 тк', 'Audit UI · 0 tok'); }
       const cBtn = document.getElementById('btnPrepareCommit');
-      if (cBtn) { cBtn.disabled = false; cBtn.textContent = L('✓ Коммит · 0 тк', '✓ Commit · 0 tok'); }
+      if (cBtn) {
+        _composerCommitShowZeroTokBadge = true;
+        cBtn.disabled = false;
+        cBtn.textContent = L('✓ Коммит · 0 тк', '✓ Commit · 0 tok');
+      }
     }
 
     function attachComposerScreenshotFile(file) {
@@ -1169,6 +1229,7 @@
       const snapshotB64 = _composerAttachedImageB64;
       const inputEl = document.getElementById('smartComposerInput');
       const btn = document.getElementById('btnAnalyzeVision');
+      _composerVisionBusy = true;
       if (btn) { btn.disabled = true; btn.textContent = L('Анализ…', 'Analyzing…'); }
       flashComposerStatus(L('Локальный визуальный разбор скриншота (Gemma 4, 0% квоты)…', 'Local visual screenshot audit (Gemma 4, 0% quota)…'), 'info', 25000);
       try {
@@ -1226,9 +1287,12 @@
         flashComposerStatus(L('! Ошибка обращения к /api/composer/vision', '! Error calling /api/composer/vision'), 'err', 4500);
       } finally {
         if (_composerVisionAbortCtrl === ac) _composerVisionAbortCtrl = null;
-        if (visionEpoch === _composerVisionEpoch && btn) {
-          btn.disabled = false;
-          btn.textContent = L('Разобрать UI · 0 тк', 'Audit UI · 0 tok');
+        if (visionEpoch === _composerVisionEpoch) {
+          _composerVisionBusy = false;
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = L('Разобрать UI · 0 тк', 'Audit UI · 0 tok');
+          }
         }
       }
     }
@@ -1237,9 +1301,12 @@
       if (_composerCommitAbortCtrl) {
         try { _composerCommitAbortCtrl.abort(); } catch {}
       }
+      const commitEpoch = ++_composerCommitEpoch;
       const ragEpoch = typeof _localRagEpoch === 'number' ? _localRagEpoch : 0;
       const ac = typeof AbortController === 'function' ? new AbortController() : null;
       _composerCommitAbortCtrl = ac;
+      _composerCommitBusy = true;
+      _composerCommitShowZeroTokBadge = true;
       const btn = document.getElementById('btnPrepareCommit');
       if (btn) { btn.disabled = true; btn.textContent = L('Проверка…', 'Checking…'); }
       flashComposerStatus(L('Локальный Pre-Commit (Shadow Guard + секреты + сообщение, 0 тк)…', 'Local Pre-Commit (Shadow Guard + secrets + message, 0 tok)…'), 'info', 20000);
@@ -1250,9 +1317,9 @@
         };
         if (ac) fetchOpts.signal = ac.signal;
         const res = await panelFetch('/api/sentinel', fetchOpts);
-        if ((typeof _localRagEpoch === 'number' && ragEpoch !== _localRagEpoch) || (ac && ac.signal.aborted)) return;
+        if (commitEpoch !== _composerCommitEpoch || (typeof _localRagEpoch === 'number' && ragEpoch !== _localRagEpoch) || (ac && ac.signal.aborted)) return;
         const data = res ? await res.json() : null;
-        if ((typeof _localRagEpoch === 'number' && ragEpoch !== _localRagEpoch) || (ac && ac.signal.aborted)) return;
+        if (commitEpoch !== _composerCommitEpoch || (typeof _localRagEpoch === 'number' && ragEpoch !== _localRagEpoch) || (ac && ac.signal.aborted)) return;
         const pc = data && data.preCommit ? data.preCommit : null;
         if (pc && pc.ok) {
           const statusLine = pc.readyToCommit
@@ -1280,13 +1347,16 @@
           flashComposerStatus('! ' + ((data && data.error) || L('Pre-Commit завершился с ошибкой', 'Pre-Commit failed')), 'err', 4500);
         }
       } catch (err) {
-        if ((typeof _localRagEpoch === 'number' && ragEpoch !== _localRagEpoch) || (err && err.name === 'AbortError')) return;
+        if (commitEpoch !== _composerCommitEpoch || (typeof _localRagEpoch === 'number' && ragEpoch !== _localRagEpoch) || (err && err.name === 'AbortError')) return;
         flashComposerStatus(L('! Ошибка вызова /api/sentinel prepare_commit', '! Error calling /api/sentinel prepare_commit'), 'err', 4500);
       } finally {
         if (_composerCommitAbortCtrl === ac) _composerCommitAbortCtrl = null;
-        if ((typeof _localRagEpoch !== 'number' || ragEpoch === _localRagEpoch) && btn) {
-          btn.disabled = false;
-          btn.textContent = L('✓ Коммит · 0 тк', '✓ Commit · 0 tok');
+        if (commitEpoch === _composerCommitEpoch && (typeof _localRagEpoch !== 'number' || ragEpoch === _localRagEpoch)) {
+          _composerCommitBusy = false;
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = L('✓ Коммит · 0 тк', '✓ Commit · 0 tok');
+          }
         }
       }
     }

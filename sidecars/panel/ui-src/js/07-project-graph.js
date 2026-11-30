@@ -1480,6 +1480,8 @@
       const nodes = pgState.nodes;
       const edges = pgState.edges;
       if (!nodes.length) {
+        pgState.webglActive = false;
+        if (typeof pgHideWebglCanvas === 'function') pgHideWebglCanvas();
         ctx.restore();
         return;
       }
@@ -4758,9 +4760,16 @@
 
     function pgSelectNodeById(nodeId) {
       let node = nodeId ? pgState.nodeById.get(nodeId) : null;
-      if (!node && nodeId && pgState.graphData && pgState.graphData.isMacro && pgState.rawGraphData) {
+      if (!node && nodeId && (pgState.viewLevel === 'symbols' || (pgState.graphData && pgState.graphData.isMacro)) && pgState.rawGraphData) {
         const rawNodes = Array.isArray(pgState.rawGraphData.nodes) ? pgState.rawGraphData.nodes : [];
         if (rawNodes.some(function (rn) { return rn.id === nodeId; })) {
+          if (pgState.viewLevel === 'symbols') {
+            pgState.symbolSeq = (pgState.symbolSeq || 0) + 1;
+            pgState.symbolLoading = false;
+            pgState._pendingSymbolTarget = '';
+            pgState.symbolFile = '';
+            pgState.symbolGraphData = null;
+          }
           pgState.viewLevel = 'files';
           pgState.selectedNodeId = nodeId;
           pgState.blastUseGitDiff = false;

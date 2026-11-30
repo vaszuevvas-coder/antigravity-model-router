@@ -546,11 +546,41 @@
       }
     }
 
+    function pgEnsureFileLevelForLens(preservedFileId) {
+      if (pgState.viewLevel === 'symbols' && pgState.rawGraphData) {
+        const targetFile = preservedFileId || pgState.symbolFile || (pgState.selectedNodeId ? pgResolveFileTargetFromNode(pgState.selectedNodeId) : '');
+        pgState.symbolSeq = (pgState.symbolSeq || 0) + 1;
+        pgState.symbolLoading = false;
+        pgState._pendingSymbolTarget = '';
+        pgState.viewLevel = 'files';
+        pgState.symbolFile = '';
+        pgState.symbolGraphData = null;
+        pgState.activeClusterId = '';
+        const emptyEl = typeof document !== 'undefined' ? document.getElementById('pgEmptyState') : null;
+        if (emptyEl) emptyEl.style.display = 'none';
+        pgHydrateSimulation(pgState.rawGraphData);
+        if (targetFile && pgState.nodeById && pgState.nodeById.has(targetFile)) {
+          pgState.selectedNodeId = targetFile;
+        }
+        return true;
+      }
+      if (pgState.viewLevel === 'folders' && pgState.mode === 'global' && !pgState.drillFolder && pgState.rawGraphData) {
+        pgState.viewLevel = 'files';
+        pgHydrateSimulation(pgState.rawGraphData);
+        return true;
+      }
+      return false;
+    }
+
     function pgSetLens(lens) {
       const valid = (lens === 'blast' || lens === 'cycles' || lens === 'path' || lens === 'hotspots') ? lens : 'arch';
       pgState.lens = valid;
 
       if (valid === 'blast') {
+        const prevFile = pgState.selectedNodeId ? pgResolveFileTargetFromNode(pgState.selectedNodeId) : (pgState.symbolFile || '');
+        if (pgState.viewLevel === 'symbols' && pgState.rawGraphData) {
+          pgEnsureFileLevelForLens(prevFile);
+        }
         if (!pgState.gitDiffLoaded) {
           void pgLoadGitDiff(false);
         }
@@ -563,27 +593,40 @@
         }
         pgComputeHotspotScores();
       } else if (valid === 'cycles') {
+        if (pgState.viewLevel === 'symbols' && pgState.rawGraphData) {
+          pgEnsureFileLevelForLens();
+          return;
+        }
         if (pgState.viewLevel === 'folders' && pgState.mode === 'global' && !pgState.drillFolder && pgState.cycles.length > 0 && pgState.rawGraphData) {
           pgState.viewLevel = 'files';
           pgHydrateSimulation(pgState.rawGraphData);
           return;
         }
       } else if (valid === 'path') {
+        const resolved = pgState.selectedNodeId ? pgResolveFileTargetFromNode(pgState.selectedNodeId) : (pgState.symbolFile || '');
+        if (pgState.viewLevel === 'symbols' && pgState.rawGraphData) {
+          pgEnsureFileLevelForLens(resolved);
+          if (resolved && !pgState.pathFrom) pgState.pathFrom = resolved;
+          pgRefreshLensState();
+          pgRenderToolbarAndStats();
+          pgRenderInspector();
+          pgStartLoop();
+          return;
+        }
         if (pgState.viewLevel === 'folders' && pgState.mode === 'global' && !pgState.drillFolder && pgState.rawGraphData) {
           pgState.viewLevel = 'files';
           pgHydrateSimulation(pgState.rawGraphData);
           if (pgState.selectedNodeId && !pgState.pathFrom) {
-            const resolved = pgResolveFileTargetFromNode(pgState.selectedNodeId);
-            if (resolved) pgState.pathFrom = resolved;
+            const folderResolved = pgResolveFileTargetFromNode(pgState.selectedNodeId);
+            if (folderResolved) pgState.pathFrom = folderResolved;
           }
           pgRefreshLensState();
           pgRenderInspector();
           pgStartLoop();
           return;
         }
-        if (!pgState.pathFrom && pgState.selectedNodeId) {
-          const resolved = pgResolveFileTargetFromNode(pgState.selectedNodeId);
-          if (resolved) pgState.pathFrom = resolved;
+        if (!pgState.pathFrom && resolved) {
+          pgState.pathFrom = resolved;
         }
       }
 
@@ -635,9 +678,8 @@
       pgState.pathTo = toFile;
       pgState.lens = 'path';
 
-      if (pgState.viewLevel === 'folders' && pgState.mode === 'global' && !pgState.drillFolder && pgState.rawGraphData) {
-        pgState.viewLevel = 'files';
-        pgHydrateSimulation(pgState.rawGraphData);
+      if ((pgState.viewLevel === 'symbols' || (pgState.viewLevel === 'folders' && pgState.mode === 'global' && !pgState.drillFolder)) && pgState.rawGraphData) {
+        pgEnsureFileLevelForLens(fromFile);
       }
 
       if (fromFile === toFile) {
@@ -701,9 +743,8 @@
       pgState.pathFrom = sel;
       pgState.pathTo = '';
       pgState.pathResult = null;
-      if (pgState.viewLevel === 'folders' && pgState.mode === 'global' && !pgState.drillFolder && pgState.rawGraphData) {
-        pgState.viewLevel = 'files';
-        pgHydrateSimulation(pgState.rawGraphData);
+      if ((pgState.viewLevel === 'symbols' || (pgState.viewLevel === 'folders' && pgState.mode === 'global' && !pgState.drillFolder)) && pgState.rawGraphData) {
+        pgEnsureFileLevelForLens(sel);
       }
       pgRefreshLensState();
       pgRenderToolbarAndStats();

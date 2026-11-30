@@ -379,6 +379,7 @@
       prevBugsSubTab: 'snaps',
       prevMemorySubTab: 'recipes',
       prevBotLeft: null,
+      prevFocusEl: null,
       blurredEls: [],
       autoStartChecked: false,
       autoStartTimer: 0,
@@ -798,6 +799,39 @@
       mtScheduleReposition();
     }
 
+    function mtGetFocusableTourElements(overlay) {
+      if (!overlay || typeof overlay.querySelectorAll !== 'function') return [];
+      const list = Array.from(overlay.querySelectorAll('button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])'));
+      return list.filter(function (el) {
+        if (!el || el.hidden || el.disabled) return false;
+        let cur = el;
+        while (cur && cur !== overlay) {
+          if (cur.hidden) return false;
+          if (cur.style && cur.style.display === 'none') return false;
+          cur = cur.parentElement;
+        }
+        return true;
+      });
+    }
+
+    function mtFocusIntoTourOverlay(overlay) {
+      if (!overlay) return;
+      const focusables = mtGetFocusableTourElements(overlay);
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      if (activeEl && typeof overlay.contains === 'function' && overlay.contains(activeEl) && focusables.indexOf(activeEl) !== -1) {
+        return;
+      }
+      const preferred = focusables.find(function (el) {
+        return el.id === 'tunnelTourQuickBtn' || el.id === 'tunnelTourNextBtn' || el.id === 'tunnelTourCloseBtn';
+      }) || focusables[0] || overlay;
+      if (preferred === overlay && typeof overlay.getAttribute === 'function' && !overlay.getAttribute('tabindex')) {
+        if (typeof overlay.setAttribute === 'function') overlay.setAttribute('tabindex', '-1');
+      }
+      if (preferred && typeof preferred.focus === 'function') {
+        try { preferred.focus({ preventScroll: true }); } catch { try { preferred.focus(); } catch {} }
+      }
+    }
+
     function mtBindListeners() {
       if (_mascotTourState.listenersBound || typeof window === 'undefined' || typeof document === 'undefined') return;
       _mascotTourState.listenersBound = true;
@@ -806,19 +840,47 @@
       window.addEventListener('scroll', mtScheduleReposition, true);
       document.addEventListener('keydown', function (ev) {
         if (!_mascotTourState.open || !ev) return;
+        const overlay = document.getElementById('tunnelTourOverlay');
+        const activeEl = document.activeElement || null;
+        const insideOverlay = Boolean(overlay && activeEl && typeof overlay.contains === 'function' && overlay.contains(activeEl));
+        if (ev.key === 'Tab') {
+          ev.preventDefault();
+          if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+          const focusables = mtGetFocusableTourElements(overlay);
+          if (focusables.length > 0) {
+            const curIdx = focusables.indexOf(activeEl);
+            const nextIdx = ev.shiftKey
+              ? (curIdx <= 0 ? focusables.length - 1 : curIdx - 1)
+              : (curIdx < 0 || curIdx >= focusables.length - 1 ? 0 : curIdx + 1);
+            const target = focusables[nextIdx];
+            if (target && typeof target.focus === 'function') {
+              try { target.focus({ preventScroll: true }); } catch { try { target.focus(); } catch {} }
+            }
+          }
+          return;
+        }
         if (ev.key === 'Escape') {
           ev.preventDefault();
+          if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
           closeMascotTour();
-        } else if (_mascotTourState.mode === 'running' && (ev.key === 'ArrowRight' || ev.key === 'Enter')) {
-          const activeTag = document.activeElement && document.activeElement.tagName;
-          if (ev.key === 'Enter' && activeTag === 'BUTTON') return;
+        } else if (ev.key === 'Enter') {
+          const activeTag = activeEl && activeEl.tagName;
+          if (insideOverlay && (activeTag === 'BUTTON' || activeTag === 'A')) return;
           ev.preventDefault();
+          if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+          if (_mascotTourState.mode === 'running') {
+            nextMascotTourStep();
+          }
+        } else if (_mascotTourState.mode === 'running' && ev.key === 'ArrowRight') {
+          ev.preventDefault();
+          if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
           nextMascotTourStep();
         } else if (_mascotTourState.mode === 'running' && ev.key === 'ArrowLeft') {
           ev.preventDefault();
+          if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
           prevMascotTourStep();
         }
-      });
+      }, true);
 
       if (typeof ResizeObserver === 'function') {
         try {
@@ -852,6 +914,10 @@
       const overlay = document.getElementById('tunnelTourOverlay');
       if (!overlay) return;
 
+      const wasOpen = _mascotTourState.open;
+      if (!wasOpen) {
+        _mascotTourState.prevFocusEl = (typeof document.activeElement === 'object' && document.activeElement) ? document.activeElement : null;
+      }
       _mascotTourState.prevTab = (document.body && document.body.getAttribute('data-full-tab')) || 'cockpit';
       _mascotTourState.prevBugsSubTab = (document.body && document.body.getAttribute('data-bugs-subtab')) || 'snaps';
       _mascotTourState.prevMemorySubTab = (document.body && document.body.getAttribute('data-memory-subtab')) || 'recipes';
@@ -874,6 +940,7 @@
       }
       mtBindListeners();
       mtRenderUi();
+      mtFocusIntoTourOverlay(overlay);
     }
 
     function startMascotTourCourse(courseName) {
@@ -967,6 +1034,11 @@
           ? loadBooleanMapFromStorage(INLINE_SECTIONS_STORAGE_KEY, INLINE_SECTION_IDS)
           : {};
         setInlineSectionOpen('expertRamGpuFieldset', savedMap.expertRamGpuFieldset === true, true);
+      }
+      const prevFocus = _mascotTourState.prevFocusEl;
+      _mascotTourState.prevFocusEl = null;
+      if (prevFocus && typeof prevFocus.focus === 'function' && (prevFocus.isConnected !== false)) {
+        try { prevFocus.focus({ preventScroll: true }); } catch { try { prevFocus.focus(); } catch {} }
       }
     }
 

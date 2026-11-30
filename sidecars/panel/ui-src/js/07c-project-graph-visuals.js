@@ -315,6 +315,12 @@
         pgState.selectedNodeId = '';
         pgState.symbolGraphData = data;
         if (!Array.isArray(data.nodes) || data.nodes.length === 0) {
+          if (typeof pgStopLoop === 'function') pgStopLoop();
+          pgState.webglActive = false;
+          pgState.hoveredNodeId = '';
+          pgState.layeredColumns = [];
+          pgState.layerHeaderRects = [];
+          if (typeof pgHideWebglCanvas === 'function') pgHideWebglCanvas();
           pgState.nodes = [];
           pgState.edges = [];
           pgState.graphData = data;

@@ -676,11 +676,19 @@
           const matches = pgNodeMatchesFilters(n);
 
           let alpha = 1;
-          if (scene.hasBlastWave && waveHop === undefined) alpha *= 0.16;
-          else if (scene.hasCycleLens && scene.activeCycleNodes && scene.activeCycleNodes.size > 0 && !isCycle) alpha *= 0.18;
-          else if (scene.hasHotspotsLens && hs <= 0 && !isSel && !isCart) alpha *= 0.24;
-          else if (scene.hasPathLens && pgState.pathNodeSet && pgState.pathNodeSet.size > 0 && !isPath) alpha *= 0.16;
-          else if (activeId && scene.activeNeighbors && !scene.activeNeighbors.has(n.id) && !isCart) alpha *= 0.22;
+          if (scene.hasBlastWave) {
+            if (waveHop === undefined) alpha *= 0.16;
+          } else if (scene.hasCycleLens && scene.activeCycleNodes && scene.activeCycleNodes.size > 0) {
+            if (!isCycle) alpha *= (n.isOrphan ? 0.55 : 0.18);
+          } else if (scene.hasHotspotsLens) {
+            if (hs <= 0 && !isSel && !isCart) alpha *= 0.24;
+          } else if (scene.hasPathLens && pgState.pathNodeSet && pgState.pathNodeSet.size > 0) {
+            if (!isPath) alpha *= 0.16;
+          } else if (scene.hasAiSpotlight && pgState.aiSpotlightMap) {
+            if (!pgState.aiSpotlightMap.get(n.id) && !isSel && !isCart) alpha *= 0.24;
+          } else if (activeId && scene.activeNeighbors && !scene.activeNeighbors.has(n.id) && !isCart) {
+            alpha *= 0.22;
+          }
           if (scene.hasQueryOrCluster && !matches) alpha *= 0.18;
 
           const fillColStr = (hs >= 0.45 && typeof pgGetHotspotColor === 'function')

@@ -2258,6 +2258,7 @@ test('Wave 2E.3 (AUD-502, AUD-503): #btnAskLocalRag preserves child SVG, EN<->RU
   const commitBtn = { disabled: false, textContent: '✓ Commit' };
   const visionBtn = { disabled: false, textContent: 'Audit UI · 0 tok' };
 
+  const blockRagLabel = extractJsBlock(compSrc, /let _localRagShowZeroTokBadge = false;/, /\n\s*function insertRagSourceRef\(/);
   const blockAux = extractJsBlock(compSrc, /let _composerVisionEpoch = 0;/, /\n\s*function toggleComposerVoice\(/);
   let resolveFetch1;
   let fetchCount = 0;
@@ -2291,7 +2292,9 @@ test('Wave 2E.3 (AUD-502, AUD-503): #btnAskLocalRag preserves child SVG, EN<->RU
     },
   });
   vm.runInContext(
-    blockAux +
+    blockRagLabel +
+      '\n' +
+      blockAux +
       '\nthis.setAskLabel = setAskLocalRagButtonLabel;' +
       '\nthis.syncBtns = syncComposerActionButtonsUi;' +
       '\nthis.cancelAux = cancelPendingComposerAuxOps;' +
