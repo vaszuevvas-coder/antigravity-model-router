@@ -81,7 +81,7 @@ export function resolveUserLanguage(state = {}) {
   const raw = typeof state?.uiLanguage === 'string' ? state.uiLanguage.trim().toLowerCase() : '';
   if (raw === 'en') return 'en';
   if (raw === 'ru') return 'ru';
-  return 'ru';
+  return 'en';
 }
 
 function extractWorkspacePath(payload = {}, fallback = process.cwd()) {
@@ -222,7 +222,7 @@ export function recordTurnCriticalCheck({
       (cur) => {
         const conversations = pruneObjectMapByTimestamp(
           cur?.conversations && typeof cur.conversations === 'object' ? cur.conversations : {},
-          { maxEntries: 48, ttlMs: TURN_ENTRY_TTL_MS, now }
+          { maxEntries: 48, maxAgeMs: TURN_ENTRY_TTL_MS, now }
         );
         const existing = Object.hasOwn(conversations, convoKey) && conversations[convoKey] && typeof conversations[convoKey] === 'object'
           ? conversations[convoKey]
@@ -1829,6 +1829,7 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
         const preservePlanHandoff = Boolean(!preserveModelSwitchPause && cachedPrev?.planHandedOff && (isContinuationMetaTurn || isPlanReviewTurn));
         if (preserveModelSwitchPause) {
           const fallbackRec = cachedPrev?.selectorRecommended || selEval?.recommendedRu || '';
+          const fallbackRecEn = cachedPrev?.selectorRecommendedEn || selEval?.recommendedEn || '';
           pendingTurnEntry = {
             ...(pendingTurnEntry || { hash: turnHash || '', ts: Date.now(), editGateWarned: false, selectorWarned: false, boilerplateWarned: false, carryOverSent: false }),
             grade: (cachedPrev?.grade && cachedPrev.grade !== 'S') ? cachedPrev.grade : (budgetGrade || 'M'),
@@ -1848,6 +1849,7 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
             selectorCurrent: cachedPrev?.selectorCurrent || selEval?.currentDisplayRu || '',
             selectorCurrentEn: cachedPrev?.selectorCurrentEn || selEval?.currentDisplayEn || '',
             selectorRecommended: fallbackRec,
+            selectorRecommendedEn: fallbackRecEn,
             selectorTip: cachedPrev?.selectorTip || selEval?.tipRu || '',
           };
         } else if (isReadOnlyQuestion && !isContinuationMetaTurn && !preservePlanHandoff) {
@@ -1914,6 +1916,7 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
             selectorCurrent: selEval?.currentDisplayRu || '',
             selectorCurrentEn: selEval?.currentDisplayEn || '',
             selectorRecommended: selEval?.recommendedRu || '',
+            selectorRecommendedEn: selEval?.recommendedEn || '',
             selectorTip: selEval?.tipRu || '',
           };
         }
@@ -2134,22 +2137,42 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
       prevTurnSnapshot.preTaskGateRequired !== false
     ) {
       const isEnLang = resolveUserLanguage(state) === 'en';
+      const isProSub = String(baseState?.subscriptionTier || state?.subscriptionTier || '').trim().toLowerCase() === 'pro';
       const activeDisp = isEnLang
         ? (activeModelProfile?.displayEn || activeModelProfile?.displayRu || prevTurnSnapshot.selectorCurrentEn || prevTurnSnapshot.selectorCurrent || 'auto')
         : (activeModelProfile?.displayRu || prevTurnSnapshot.selectorCurrent || 'auto');
       const orchReminder = !activeModelProfile?.isOrchestrator
         ? (isEnLang
-            ? ` On multi-file L/XL, Deep, or High-Blast tasks, prefer Orchestrator (Neon · High/XHigh) / Orchestrator (Carbon · Medium/High) over standalone Carbon/Neon (-24% quota + fast Hydrogen edits) and include "💡 Mode tip" when active selector differs (if <plan_execute_protocol> or exit_plan_mode is active in your system prompt, UI is already in Orchestrator · ${activeDisp} — treat active selector as Orchestrator · ${activeDisp} and skip redundant standalone switch advice)!`
-            : ` On multi-file L/XL, Deep, or High-Blast tasks, prefer Orchestrator (Neon · Высокий/XHigh) / Orchestrator (Carbon · Средний/Высокий) over standalone Carbon/Neon (-24% quota + fast Hydrogen edits) and include "💡 Совет по режиму" when active selector differs (if <plan_execute_protocol> or exit_plan_mode is active in your system prompt, UI is already in Оркестратор · ${activeDisp} — treat active selector as Оркестратор · ${activeDisp} and skip redundant standalone switch advice)!`)
+            ? (isProSub
+                ? ` On multi-file L/XL, Deep, or High-Blast tasks, prefer Orchestrator (Neon · High/XHigh) over standalone Neon (-24% quota + fast Hydrogen edits) and include "💡 Mode tip" when active selector differs (if <plan_execute_protocol> or exit_plan_mode is active in your system prompt, UI is already in Orchestrator · ${activeDisp} — treat active selector as Orchestrator · ${activeDisp} and skip redundant standalone switch advice)!`
+                : ` On multi-file L/XL, Deep, or High-Blast tasks, prefer Orchestrator (Neon · High/XHigh) / Orchestrator (Carbon · Medium/High) over standalone Carbon/Neon (-24% quota + fast Hydrogen edits) and include "💡 Mode tip" when active selector differs (if <plan_execute_protocol> or exit_plan_mode is active in your system prompt, UI is already in Orchestrator · ${activeDisp} — treat active selector as Orchestrator · ${activeDisp} and skip redundant standalone switch advice)!`)
+            : (isProSub
+                ? ` On multi-file L/XL, Deep, or High-Blast tasks, prefer Orchestrator (Neon · Высокий/XHigh) over standalone Neon (-24% quota + fast Hydrogen edits) and include "💡 Совет по режиму" when active selector differs (if <plan_execute_protocol> or exit_plan_mode is active in your system prompt, UI is already in Оркестратор · ${activeDisp} — treat active selector as Оркестратор · ${activeDisp} and skip redundant standalone switch advice)!`
+                : ` On multi-file L/XL, Deep, or High-Blast tasks, prefer Orchestrator (Neon · Высокий/XHigh) / Orchestrator (Carbon · Средний/Высокий) over standalone Carbon/Neon (-24% quota + fast Hydrogen edits) and include "💡 Совет по режиму" when active selector differs (if <plan_execute_protocol> or exit_plan_mode is active in your system prompt, UI is already in Оркестратор · ${activeDisp} — treat active selector as Оркестратор · ${activeDisp} and skip redundant standalone switch advice)!`))
         : '';
+      const splitTurnRec = isEnLang
+        ? (prevTurnSnapshot.selectorRecommendedEn || prevTurnSnapshot.selectorRecommended || 'the optimal model')
+        : (prevTurnSnapshot.selectorRecommended || 'оптимальную модель');
       const splitTurnReminder = (prevTurnSnapshot.selectorMatch && prevTurnSnapshot.selectorMatch !== 'optimal')
         ? (isEnLang
-            ? ` [AGY 2.35.2+ Split-Turn] If post-scout confirms switching to ${prevTurnSnapshot.selectorRecommended || 'the optimal model'} is needed, do NOT call ask_question — output the plan + 3 numbered options + "💡 Mode tip" in plain text and end the turn so the next message runs on the new model (or include "⏸ End turn to switch model" if ask_question is required for architectural forks).`
-            : ` [AGY 2.35.2+ Split-Turn] Если после разведки смена модели на ${prevTurnSnapshot.selectorRecommended || 'оптимальную модель'} нужна, НЕ вызывай ask_question — выведи план + 3 пронумерованных варианта + "💡 Совет по режиму" обычным текстом и заверши ход, чтобы следующее сообщение пошло на новой модели (либо добавь вариант "⏸ Завершить ход, чтобы я переключил модель", если ask_question нужен для развилок).`)
+            ? ` [AGY 2.35.2+ Split-Turn] If post-scout confirms switching to ${splitTurnRec} is needed, do NOT call ask_question — output the plan + 3 numbered options + "💡 Mode tip" in plain text and end the turn so the next message runs on the new model (or include "⏸ End turn to switch model" if ask_question is required for architectural forks).`
+            : ` [AGY 2.35.2+ Split-Turn] Если после разведки смена модели на ${splitTurnRec} нужна, НЕ вызывай ask_question — выведи план + 3 пронумерованных варианта + "💡 Совет по режиму" обычным текстом и заверши ход, чтобы следующее сообщение пошло на новой модели (либо добавь вариант "⏸ Завершить ход, чтобы я переключил модель", если ask_question нужен для развилок).`)
         : '';
+      const carryExamplesEn = isProSub
+        ? 'Hydrogen · Medium/High, Neon · High/XHigh, Orchestrator (Neon · Medium/High/XHigh)'
+        : 'Hydrogen · Medium/High, Neon · High/XHigh, Carbon · High, Orchestrator (Neon · Medium/High/XHigh), Orchestrator (Carbon · Medium/High)';
+      const carryHeavyEn = isProSub
+        ? 'Neon · High/XHigh, Orchestrator (Neon · High)'
+        : 'Neon · High/XHigh, Carbon, Orchestrator (Neon · High)';
+      const carryExamplesRu = isProSub
+        ? 'Hydrogen · Средний/Высокий, Neon · Высокий/XHigh, Orchestrator (Neon · Средний/Высокий/XHigh)'
+        : 'Hydrogen · Средний/Высокий, Neon · Высокий/XHigh, Carbon · Высокий, Orchestrator (Neon · Средний/Высокий/XHigh), Orchestrator (Carbon · Средний/Высокий)';
+      const carryHeavyRu = isProSub
+        ? 'Neon · Высокий/XHigh, Orchestrator (Neon · Высокий)'
+        : 'Neon · Высокий/XHigh, Carbon, Orchestrator (Neon · Высокий)';
       const carryLine = isEnLang
-        ? `🧭 [Post-Scout AI Triage | Active Selector: ${activeDisp}] Base final scope (S/M/L/XL) & optimal model strictly on the files you just inspected (override pre-read ~${prevTurnSnapshot.grade || 'M'} if code is simpler or deeper), and keep EN chat, ask_question ("Scope", "Recommended power", "💡 Mode tip" if optimal != ${activeDisp}), and option #1 100% synchronized; ALWAYS include explicit thinking/planner depth for BOTH standalone models AND Orchestrator (e.g. Hydrogen · Medium/High, Neon · High/XHigh, Carbon · High, Orchestrator (Neon · Medium/High/XHigh), Orchestrator (Carbon · Medium/High) — never bare model or bare Orchestrator names). If post-scout downgrades scope to S (or routine M), MUST also downgrade Recommended power to Hydrogen · Medium (for S) or Hydrogen · Medium/High (for routine M) — NEVER echo a heavy active selector (Neon · High/XHigh, Carbon, Orchestrator (Neon · High)) for an S task, and append "💡 Mode tip" when active selector is heavier.${orchReminder}${splitTurnReminder}`
-        : `🧭 [Post-Scout AI Triage | Active Selector: ${activeDisp}] Base final scope (S/M/L/XL) & optimal model strictly on the files you just inspected (override pre-read ~${prevTurnSnapshot.grade || 'M'} if code is simpler or deeper), and keep RU chat, ask_question ("Объём", "Рекомендуемая мощность", "💡 Совет по режиму" if optimal != ${activeDisp}), and option #1 100% synchronized; ALWAYS include explicit thinking/planner depth for BOTH standalone models AND Orchestrator (e.g. Hydrogen · Средний/Высокий, Neon · Высокий/XHigh, Carbon · Высокий, Orchestrator (Neon · Средний/Высокий/XHigh), Orchestrator (Carbon · Средний/Высокий) — never bare model or bare Orchestrator names). Если после разведки объём понижен до S (или рутинного M), ОБЯЗАЛЬНО понизь и «Рекомендуемая мощность» до Hydrogen · Средний (для S) или Hydrogen · Средний/Высокий (для рутинного M) — НИКОГДА не копируй тяжёлый активный селектор (Neon · Высокий/XHigh, Carbon, Orchestrator (Neon · Высокий)) для задачи S, и добавь «💡 Совет по режиму» при избыточном селекторе.${orchReminder}${splitTurnReminder}`;
+        ? `🧭 [Post-Scout AI Triage | Active Selector: ${activeDisp}] Base final scope (S/M/L/XL) & optimal model strictly on the files you just inspected (override pre-read ~${prevTurnSnapshot.grade || 'M'} if code is simpler or deeper), and keep EN chat, ask_question ("Scope", "Recommended power", "💡 Mode tip" if optimal != ${activeDisp}), and option #1 100% synchronized; ALWAYS include explicit thinking/planner depth for BOTH standalone models AND Orchestrator (e.g. ${carryExamplesEn} — never bare model or bare Orchestrator names). If post-scout downgrades scope to S (or routine M), MUST also downgrade Recommended power to Hydrogen · Medium (for S) or Hydrogen · Medium/High (for routine M) — NEVER echo a heavy active selector (${carryHeavyEn}) for an S task, and append "💡 Mode tip" when active selector is heavier.${orchReminder}${splitTurnReminder}`
+        : `🧭 [Post-Scout AI Triage | Active Selector: ${activeDisp}] Base final scope (S/M/L/XL) & optimal model strictly on the files you just inspected (override pre-read ~${prevTurnSnapshot.grade || 'M'} if code is simpler or deeper), and keep RU chat, ask_question ("Объём", "Рекомендуемая мощность", "💡 Совет по режиму" if optimal != ${activeDisp}), and option #1 100% synchronized; ALWAYS include explicit thinking/planner depth for BOTH standalone models AND Orchestrator (e.g. ${carryExamplesRu} — never bare model or bare Orchestrator names). Если после разведки объём понижен до S (или рутинного M), ОБЯЗАЛЬНО понизь и «Рекомендуемая мощность» до Hydrogen · Средний (для S) или Hydrogen · Средний/Высокий (для рутинного M) — НИКОГДА не копируй тяжёлый активный селектор (${carryHeavyRu}) для задачи S, и добавь «💡 Совет по режиму» при избыточном селекторе.${orchReminder}${splitTurnReminder}`;
       thinkingBudgetHint = thinkingBudgetHint ? `${thinkingBudgetHint}\n${carryLine}` : carryLine;
       if (!prevTurnSnapshot.carryOverSent) {
         try {
@@ -2412,7 +2435,9 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
           (payload.transcriptPath && modelProfileMod?.isSubagentTranscriptFile?.(payload.transcriptPath))
         );
         quotaPacerMod.recordQuotaTurnSample({
-          tier: activeModelProfile?.tier || (activeModelProfile?.isOrchestrator ? 'orchestrator' : 'hydrogen'),
+          tier: (activeModelProfile?.tier && activeModelProfile.tier !== 'unknown')
+            ? activeModelProfile.tier
+            : (activeModelProfile?.isOrchestrator ? 'orchestrator' : 'hydrogen'),
           thinkingLevel: activeModelProfile?.thinkingLevel || undefined,
           convoId,
           tokens: Math.round((userInput.length || 0) / 3),
@@ -2748,18 +2773,19 @@ function evaluateAskQuestionSelectorGuard({ args = {}, convoId = 'default', stat
       }
 
       let updatedRecommended = prev.selectorRecommended;
+      let updatedRecommendedEn = prev.selectorRecommendedEn;
       if (declaredGrade && modelProfileMod) {
-        const isEnLang = resolveUserLanguage(state) === 'en';
-        const targetResolver = isEnLang
-          ? modelProfileMod.resolveOptimalModelTargetEn
-          : modelProfileMod.resolveOptimalModelTargetRu;
-        if (typeof targetResolver === 'function') {
-          updatedRecommended = targetResolver({
-            grade: effectiveGrade,
-            isDeepAuditOrArch: effectiveIsDeep,
-            matrix2D: effectiveMatrix2D,
-            subscriptionTier: state?.subscriptionTier || null,
-          });
+        const targetOpts = {
+          grade: effectiveGrade,
+          isDeepAuditOrArch: effectiveIsDeep,
+          matrix2D: effectiveMatrix2D,
+          subscriptionTier: state?.subscriptionTier || null,
+        };
+        if (typeof modelProfileMod.resolveOptimalModelTargetRu === 'function') {
+          updatedRecommended = modelProfileMod.resolveOptimalModelTargetRu(targetOpts);
+        }
+        if (typeof modelProfileMod.resolveOptimalModelTargetEn === 'function') {
+          updatedRecommendedEn = modelProfileMod.resolveOptimalModelTargetEn(targetOpts);
         }
       }
 
@@ -2769,6 +2795,7 @@ function evaluateAskQuestionSelectorGuard({ args = {}, convoId = 'default', stat
         matrix2D: effectiveMatrix2D,
         isDeepAuditOrArch: effectiveIsDeep,
         ...(updatedRecommended !== undefined ? { selectorRecommended: updatedRecommended } : {}),
+        ...(updatedRecommendedEn !== undefined ? { selectorRecommendedEn: updatedRecommendedEn } : {}),
         askQuestionCalled: true,
         modelSwitchPending: false,
         preTaskGateRequired: false,
@@ -2874,7 +2901,9 @@ function evaluateEditPreTaskGateGuard({
 
   const isEn = resolveUserLanguage(state) === 'en';
   if (prev.modelSwitchPending === true) {
-    const targetRec = prev.selectorRecommended || (isEn ? 'the recommended model' : 'рекомендуемую модель');
+    const targetRec = isEn
+      ? (prev.selectorRecommendedEn || prev.selectorRecommended || 'the recommended model')
+      : (prev.selectorRecommended || 'рекомендуемую модель');
     return {
       decision: 'deny',
       reason: isEn
@@ -2999,7 +3028,9 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
           if (mustBlock) {
             const isEnHook = resolveUserLanguage(state) === 'en';
             if (prev.modelSwitchPending === true) {
-              const targetRec = prev.selectorRecommended || (isEnHook ? 'the recommended model' : 'рекомендуемую модель');
+              const targetRec = isEnHook
+                ? (prev.selectorRecommendedEn || prev.selectorRecommended || 'the recommended model')
+                : (prev.selectorRecommended || 'рекомендуемую модель');
               return {
                 decision: 'deny',
                 reason: isEnHook

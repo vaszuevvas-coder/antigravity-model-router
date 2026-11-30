@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, posix as posixPath, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { atomicWriteJsonSync, safeReadJsonSync, updateJsonAtomicSync } from './safe-json.mjs';
-import { resolveTunnelCacheDir } from './cache-dir.mjs';
+import { pruneObjectMapByTimestamp, resolveTunnelCacheDir } from './cache-dir.mjs';
 import { normalizeLang, pickLang } from './i18n.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -47,6 +47,19 @@ const DOMAIN_KEYS = ['algo_refactor', 'ui_browser', 'backend_db', 'security', 'd
 
 // Базовые директории верхнего уровня
 const DIR_KEYS = ['dir:core', 'dir:sidecars', 'dir:skills', 'dir:root'];
+const BASE_PRIOR_KEY_SET = new Set([...DOMAIN_KEYS, ...DIR_KEYS]);
+const BASE_DOMAIN_KEY_SET = new Set(DOMAIN_KEYS);
+const DYNAMIC_PRIOR_MAX_AGE_MS = 45 * 24 * 60 * 60 * 1000;
+
+function getPriorUpdatedAtMs(val) {
+  if (!val || typeof val !== 'object') return 0;
+  if (typeof val.updatedAt === 'string' && val.updatedAt.trim()) {
+    const parsed = Date.parse(val.updatedAt);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  const num = Number(val.updatedAt || val.ts || 0);
+  return Number.isFinite(num) && num > 0 ? num : 0;
+}
 
 const SIGNAL_WEIGHTS = {
   syntax: { success: 0.65, failure: 0.75 },
@@ -562,6 +575,37 @@ function applyBetaOutcomeUpdate(prior, {
  * @param {number} [params.fragilityScore=0] Текущий индекс хрупкости файла (0..100)
  * @returns {{ confidence: number, alpha: number, beta: number, tierBucket: string, gradeBucket: string, contextualUpdates: number }}
  */
+function pruneDynamicPriorMapsInPlace(state, nowMs = Date.now()) {
+  if (!state || typeof state !== 'object') return;
+  if (isPlainObject(state.priors)) {
+    state.priors = pruneObjectMapByTimestamp(state.priors, {
+      maxEntries: 64,
+      maxAgeMs: DYNAMIC_PRIOR_MAX_AGE_MS,
+      now: nowMs,
+      getTs: getPriorUpdatedAtMs,
+      keepPredicate: (k) => BASE_PRIOR_KEY_SET.has(k),
+    });
+  }
+  if (isPlainObject(state.tierPriors)) {
+    state.tierPriors = pruneObjectMapByTimestamp(state.tierPriors, {
+      maxEntries: 96,
+      maxAgeMs: DYNAMIC_PRIOR_MAX_AGE_MS,
+      now: nowMs,
+      getTs: getPriorUpdatedAtMs,
+      keepPredicate: (k) => BASE_DOMAIN_KEY_SET.has(String(k).split('::')[0]),
+    });
+  }
+  if (isPlainObject(state.gradePriors)) {
+    state.gradePriors = pruneObjectMapByTimestamp(state.gradePriors, {
+      maxEntries: 128,
+      maxAgeMs: DYNAMIC_PRIOR_MAX_AGE_MS,
+      now: nowMs,
+      getTs: getPriorUpdatedAtMs,
+      keepPredicate: (k) => BASE_DOMAIN_KEY_SET.has(String(k).split('::')[0]),
+    });
+  }
+}
+
 export function recordModelOutcome(opts = {}) {
   const {
     domain = 'general',
@@ -610,14 +654,15 @@ export function recordModelOutcome(opts = {}) {
   });
 
   const updatedState = updateJsonAtomicSync(getPriorsFile(), createInitialState, (rawState) => {
-    const state = applyTimeDecayMut(
-      (isPlainObject(rawState) && isPlainObject(rawState.priors))
-        ? rawState
-        : createInitialState()
-    );
+    const nowMs = Date.now();
+    const baseRaw = (isPlainObject(rawState) && isPlainObject(rawState.priors))
+      ? rawState
+      : createInitialState();
+    pruneDynamicPriorMapsInPlace(baseRaw, nowMs);
+    const state = applyTimeDecayMut(baseRaw);
     state.version = '4.2';
 
-    const now = new Date().toISOString();
+    const now = new Date(nowMs).toISOString();
     const updatePayload = {
       success,
       effectiveWeight,
@@ -646,6 +691,8 @@ export function recordModelOutcome(opts = {}) {
     applyBetaOutcomeUpdate(state.gradePriors[gradeKey], updatePayload);
 
     updateContextualModelInPlace(state, ctxFeatures, success, effectiveWeight);
+
+    pruneDynamicPriorMapsInPlace(state, nowMs);
 
     state.updatedAt = now;
     return state;
@@ -1413,11 +1460,18 @@ export function evaluateTargetsFragility(opts = {}) {
     _state: sharedState,
   });
 
-  if ((isRoutineOrEditor || grade === 'S') && domain !== 'security') {
+  const isEn = normalizeLang(lang, 'ru') === 'en';
+  const recGemini4 = isEn
+    ? (route.recommendedGemini4En || route.recommendedGemini4)
+    : route.recommendedGemini4;
+  const recGemini4En = route.recommendedGemini4En || route.recommendedGemini4;
+
+  if ((isRoutineOrEditor || grade === 'S') && route.domain !== 'security') {
     return {
       domain: route.domain,
       domainConfidence: route.confidence,
-      recommendedGemini4: route.recommendedGemini4,
+      recommendedGemini4: recGemini4,
+      recommendedGemini4En: recGemini4En,
       maxFragilityScore,
       minFileReliability,
       fragileFiles,
@@ -1444,7 +1498,8 @@ export function evaluateTargetsFragility(opts = {}) {
   return {
     domain: route.domain,
     domainConfidence: route.confidence,
-    recommendedGemini4: route.recommendedGemini4,
+    recommendedGemini4: recGemini4,
+    recommendedGemini4En: recGemini4En,
     maxFragilityScore,
     minFileReliability,
     fragileFiles,

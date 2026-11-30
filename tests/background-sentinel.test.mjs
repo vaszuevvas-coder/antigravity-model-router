@@ -1031,6 +1031,7 @@ test('10. Orchestrator Synergy Persistence: Carbon Medium M/L/XL selector tips &
   fs.writeFileSync(path.join(tmpWs, 'modB.mjs'), 'export const b = 2;\n', 'utf8');
 
   const routerCfg = {
+    uiLanguage: 'ru',
     strategy: 'auto_balance',
     confirmBeforeRun: true,
     confirmThreshold: 'ALL',

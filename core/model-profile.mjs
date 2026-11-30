@@ -912,13 +912,13 @@ export function peekActiveModelFromTranscript(transcriptPath = '', conversationI
       const fallback = normalizeModelProfile(rawCand);
       if (fallback.isNeon || fallback.isCarbon || fallback.isArgon) {
         resolvedProfile = normalizeModelProfile(`Orchestrator ${rawCand}`);
-      } else if (fallback.family !== 'unknown') {
+      } else if (fallback.tier !== 'unknown') {
         resolvedProfile = fallback;
       }
     } else if (scanState.latestAnyPlannerModelRaw || scanState.latestPlannerModelRaw) {
       const rawCand = scanState.latestAnyPlannerModelRaw || scanState.latestPlannerModelRaw;
       const fallback = normalizeModelProfile(rawCand);
-      if (fallback.family !== 'unknown') {
+      if (fallback.tier !== 'unknown') {
         resolvedProfile = fallback;
       }
     }
@@ -1441,8 +1441,8 @@ export function evaluateSelectorMatchForTask({
   const res = evaluateSelectorMatchBase({ modelProfile, grade, isDeepAuditOrArch, matrix2D, subscriptionTier });
   if (!modelProfile || modelProfile.tier === 'unknown') return res;
 
-  const strategy = state?.strategy || 'balanced';
-  const threshold = state?.heavyThreshold || 'XL';
+  const strategy = state?.strategy || 'flash_dispatcher';
+  const threshold = state?.heavyThreshold || 'L';
   const cur = modelProfile.displayRu || modelProfile.shortLabel || modelProfile.label;
   const curEn = modelProfile.displayEn || modelProfile.shortLabel || modelProfile.label;
   const lvl = modelProfile.thinkingLevel;
@@ -1756,41 +1756,6 @@ function evaluateSelectorMatchBase({
     };
   }
 
-  // 0. 2D-ветка C: Широкая интеграция средней глубины без новой сложной архитектуры (Wide × Integrated)
-  if (breadth === 'wide' && depth === 'integrated' && !isDeepAuditOrArch) {
-    if (
-      isStrongOrch ||
-      (modelProfile.isHydrogen && lvl === 'xhigh') ||
-      (modelProfile.isNeon && lvl !== 'low') ||
-      (modelProfile.isCarbon && lvl !== 'low')
-    ) {
-      const orchTip = !isStrongOrch && (modelProfile.isCarbon || modelProfile.isNeon)
-        ? `💡 Совет по режиму: в логе IDE указан ${cur} (если это одиночная модель, а не Оркестратор) — для широкой интеграции нескольких модулей выгоднее включить Orchestrator (${modelProfile.isCarbon ? 'Carbon · Средний/Высокий' : 'Neon · Высокий'}) (план + быстрые правки на Hydrogen со скидкой -24%).`
-        : '';
-      const orchTipEn = !isStrongOrch && (modelProfile.isCarbon || modelProfile.isNeon)
-        ? `💡 Mode tip: IDE log shows ${curEn} — for wide cross-module integration, Orchestrator (${modelProfile.isCarbon ? 'Carbon · Medium/High' : 'Neon · High'}) saves -24% quota via Hydrogen edits.`
-        : '';
-      return {
-        match: 'optimal',
-        currentDisplayRu: cur,
-        currentDisplayEn: curEn,
-        recommendedRu: recTarget,
-        recommendedEn: recTargetEn,
-        tipRu: orchTip,
-        tipEn: orchTipEn,
-      };
-    }
-    return {
-      match: 'underprovisioned',
-      currentDisplayRu: cur,
-      currentDisplayEn: curEn,
-      recommendedRu: recTarget,
-      recommendedEn: recTargetEn,
-      tipRu: `💡 Совет по режиму (2D: широкая интеграция): сейчас выбран ${cur} — для надёжной связки нескольких модулей лучше включить ${recTarget}.`,
-      tipEn: `💡 Mode tip (2D: Wide Integration): currently on ${curEn} — switch to ${recTargetEn} for reliable multi-module wiring.`,
-    };
-  }
-
   // 0. 3D-ветка D: Высокий радиус поражения / критическое ядро (Z = critical_blast) при связной интеграции
   if (isHighBlast && depth !== 'routine' && grade !== 'XL') {
     if (
@@ -1823,6 +1788,41 @@ function evaluateSelectorMatchBase({
       recommendedEn: recTargetEn,
       tipRu: `💡 Совет по режиму (3D: высокий радиус поражения ядра): сейчас выбран ${cur} — правка затрагивает связующий модуль с обратными зависимостями, лучше включить ${recTarget}.`,
       tipEn: `💡 Mode tip (3D: High-Blast Core): currently on ${curEn} — edit touches core reverse-dependent modules; switch to ${recTargetEn}.`,
+    };
+  }
+
+  // 0. 2D-ветка C: Широкая интеграция средней глубины без новой сложной архитектуры (Wide × Integrated)
+  if (breadth === 'wide' && depth === 'integrated' && !isDeepAuditOrArch) {
+    if (
+      isStrongOrch ||
+      (modelProfile.isHydrogen && lvl === 'xhigh') ||
+      (modelProfile.isNeon && lvl !== 'low') ||
+      (modelProfile.isCarbon && lvl !== 'low')
+    ) {
+      const orchTip = !isStrongOrch && (modelProfile.isCarbon || modelProfile.isNeon)
+        ? `💡 Совет по режиму: в логе IDE указан ${cur} (если это одиночная модель, а не Оркестратор) — для широкой интеграции нескольких модулей выгоднее включить Orchestrator (${modelProfile.isCarbon ? 'Carbon · Средний/Высокий' : 'Neon · Высокий'}) (план + быстрые правки на Hydrogen со скидкой -24%).`
+        : '';
+      const orchTipEn = !isStrongOrch && (modelProfile.isCarbon || modelProfile.isNeon)
+        ? `💡 Mode tip: IDE log shows ${curEn} — for wide cross-module integration, Orchestrator (${modelProfile.isCarbon ? 'Carbon · Medium/High' : 'Neon · High'}) saves -24% quota via Hydrogen edits.`
+        : '';
+      return {
+        match: 'optimal',
+        currentDisplayRu: cur,
+        currentDisplayEn: curEn,
+        recommendedRu: recTarget,
+        recommendedEn: recTargetEn,
+        tipRu: orchTip,
+        tipEn: orchTipEn,
+      };
+    }
+    return {
+      match: 'underprovisioned',
+      currentDisplayRu: cur,
+      currentDisplayEn: curEn,
+      recommendedRu: recTarget,
+      recommendedEn: recTargetEn,
+      tipRu: `💡 Совет по режиму (2D: широкая интеграция): сейчас выбран ${cur} — для надёжной связки нескольких модулей лучше включить ${recTarget}.`,
+      tipEn: `💡 Mode tip (2D: Wide Integration): currently on ${curEn} — switch to ${recTargetEn} for reliable multi-module wiring.`,
     };
   }
 

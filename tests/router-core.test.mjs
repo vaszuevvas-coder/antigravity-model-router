@@ -1417,7 +1417,7 @@ test('36. AI-First Post-Scout Triage: UI label de-noising, XL->M post-read downg
       grade: 'XL',
       modelProfile: { displayNameRu: 'Hydrogen · Высокий' },
       pruningResult: { domain: 'ui_browser' },
-      state: { showBadge: true },
+      state: { showBadge: true, uiLanguage: 'ru' },
       isPreReadEstimate: true,
     });
     assert.match(preBadge.systemMessage.metadata.user_markdown, /\*\*Пред-оценка:\*\* ~XL/);
@@ -1568,7 +1568,7 @@ test('54. Audit Regressions: getSafeWorkerExecArgv strips V8 heap/inspect flags,
     grade: 'L',
     modelProfile: { displayRu: 'Carbon · Средний' },
     pruningResult: { domain: 'arch_design' },
-    state: { showBadge: true, strategy: 'pro_architect' },
+    state: { showBadge: true, strategy: 'pro_architect', uiLanguage: 'ru' },
   });
   const md = badge?.systemMessage?.metadata?.user_markdown || '';
   assert.match(md, /Pro-Архитектор/);

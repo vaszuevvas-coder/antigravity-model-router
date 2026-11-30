@@ -533,20 +533,26 @@ export function compileUserIntentToTechSpec(userPrompt = '', rawOptions = {}) {
   if (targetFiles.length < 4) {
     const fileScanText = promptText.length > 12000 ? promptText.slice(0, 12000) : promptText;
     const pathRefs = fileScanText.match(/(?<![a-zA-Z0-9_.\\/-])[a-zA-Z0-9_.-]+[\\/][a-zA-Z0-9_.\\/-]+\.[a-zA-Z0-9]{1,6}/g) || [];
-    const rootRefs = fileScanText.match(/\b[a-zA-Z0-9_-]+\.(?:mjs|cjs|js|ts|tsx|jsx|py|go|rs|java|cs|cpp|c|h|json|css|scss|html|vue|svelte|md|ya?ml|toml)\b/gi) || [];
-    for (const rawRef of [...pathRefs, ...rootRefs]) {
+    const rootRefs = fileScanText.match(/(?<![a-zA-Z0-9_.\\/-])[a-zA-Z0-9_-]+\.(?:mjs|cjs|js|ts|tsx|jsx|py|go|rs|java|cs|cpp|c|h|json|css|scss|html|vue|svelte|md|ya?ml|toml)\b/gi) || [];
+    const existingBasenames = new Set(targetFiles.map((f) => normalizeRelPath(f).split('/').pop().toLowerCase()));
+    const addFileRef = (rawRef, skipIfBasenameExists = false) => {
       const fileRef = normalizeRelPath(rawRef);
       const refKey = normalizeDepKey(fileRef);
-      if (!fileRef) continue;
+      if (!fileRef) return;
+      const baseLow = fileRef.split('/').pop().toLowerCase();
+      if (skipIfBasenameExists && existingBasenames.has(baseLow)) return;
       if (!targetFileSet.has(refKey) && targetFiles.length < 4) {
         targetFileSet.add(refKey);
         targetFiles.push(fileRef);
+        existingBasenames.add(baseLow);
       }
       if (/(?:^|\/)tests?\/|\.test\.|\.spec\./i.test(fileRef) && !verifySet.has(refKey)) {
         verifySet.add(refKey);
         verifyHints.push(fileRef);
       }
-    }
+    };
+    for (const rawRef of pathRefs) addFileRef(rawRef, false);
+    for (const rawRef of rootRefs) addFileRef(rawRef, true);
   }
 
   if (contracts.length < 6) {
@@ -1716,7 +1722,7 @@ export function estimateTaskGradeAndThinkingBudget(userPrompt = '', rawState = {
   }
 
   if (
-    signals.isApprovalFollowUp &&
+    (signals.isApprovalFollowUp || isShortProposalConfirmQuestion) &&
     (signals.isArtifactDocApproval ||
       isExplicitStructuredReply ||
       context.prevModelSwitchPending === true ||
@@ -1831,7 +1837,7 @@ export function estimateTaskGradeAndThinkingBudget(userPrompt = '', rawState = {
         ? ` | Strategy: ${state.strategy}`
         : '';
     const silentTag = state.confirmBeforeRun === false
-      ? ` | Silent Autopilot (${state.strategy || 'balanced'}/${gatePolicy.effectiveThreshold || state.heavyThreshold || 'XL'})`
+      ? ` | Silent Autopilot (${state.strategy || 'flash_dispatcher'}/${gatePolicy.effectiveThreshold || state.heavyThreshold || 'L'})`
       : '';
     const modeNote = `${gatePolicy.orchestratorBypassSM ? ' | Smart-Synergy: skip S/M gate' : silentTag}${!silentTag ? strategyTag : ''}`;
     const lines = [

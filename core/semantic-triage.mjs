@@ -227,7 +227,8 @@ export function buildClassCentroids(items = []) {
 export function classifyQueryVectorSemanticTriage(queryVec, store, opts = {}) {
   const qVec = queryVec instanceof Float32Array ? queryVec : normalizeUnitVector(queryVec);
   const items = Array.isArray(store?.items) ? store.items : [];
-  if (qVec.length === 0 || items.length === 0) {
+  const storeDim = Number(store?.dim || store?.embedDim || items[0]?.vec?.length || 0);
+  if (qVec.length === 0 || items.length === 0 || (storeDim > 0 && qVec.length !== storeDim)) {
     return {
       ok: false,
       predictedClass: '',
@@ -330,17 +331,19 @@ export function getSemanticTriageStorePath(embedModel = '', cacheDir = '') {
   return join(dir, `semantic-triage-prototypes.${safeModel}.json`);
 }
 
-export function loadSemanticTriageStore(embedModel = '', { cacheDir = '', forceReload = false } = {}) {
+export function loadSemanticTriageStore(embedModel = '', { cacheDir = '', forceReload = false, expectedDim = 0 } = {}) {
+  const filePath = getSemanticTriageStorePath(embedModel, cacheDir);
   if (
     !forceReload &&
     ramTriageStore &&
+    ramTriageStore.filePath === filePath &&
     ramTriageStore.prototypesHash === PROTOTYPES_HASH &&
-    sameEmbedModel(ramTriageStore.embedModel, embedModel)
+    sameEmbedModel(ramTriageStore.embedModel, embedModel) &&
+    (!expectedDim || ramTriageStore.dim === expectedDim)
   ) {
     return ramTriageStore;
   }
 
-  const filePath = getSemanticTriageStorePath(embedModel, cacheDir);
   if (!existsSync(filePath)) return null;
 
   const raw = safeReadJsonSync(filePath, null);
@@ -354,19 +357,26 @@ export function loadSemanticTriageStore(embedModel = '', { cacheDir = '', forceR
     return null;
   }
 
-  const items = raw.items
+  const rawItems = raw.items
     .filter((it) => it && typeof it.cls === 'string' && Array.isArray(it.vec) && it.vec.length > 0)
     .map((it) => ({
       cls: it.cls,
       vec: Float32Array.from(it.vec),
     }));
+  if (rawItems.length === 0) return null;
+
+  const storeDim = Number(raw.embedDim) || rawItems[0].vec.length;
+  if (expectedDim > 0 && storeDim !== expectedDim) return null;
+  const items = rawItems.filter((it) => it.vec.length === storeDim);
   if (items.length === 0) return null;
 
   const store = {
     version: raw.version || '1.0',
     embedModel: raw.embedModel,
+    embedDim: storeDim,
+    filePath,
     prototypesHash: raw.prototypesHash,
-    dim: items[0].vec.length,
+    dim: storeDim,
     items,
     centroids: buildClassCentroids(items),
   };
@@ -414,6 +424,7 @@ export async function warmSemanticTriagePrototypes(rawOpts = {}) {
   const serializableItems = [];
   for (let i = 0; i < SEMANTIC_TRIAGE_PROTOTYPES.length; i++) {
     const rawVec = res.data.embeddings[i];
+    if (!rawVec || typeof rawVec.length !== 'number' || rawVec.length === 0) continue;
     const unit = normalizeUnitVector(rawVec, resolveMrlDim(rawVec.length, model, cfg));
     if (unit.length === 0) continue;
     const cls = SEMANTIC_TRIAGE_PROTOTYPES[i].cls;
@@ -428,21 +439,29 @@ export async function warmSemanticTriagePrototypes(rawOpts = {}) {
     return { ok: false, error: 'Empty prototype vectors' };
   }
 
+  const embedDim = items[0].vec.length;
   const filePath = getSemanticTriageStorePath(model, cacheDir);
-  mkdirSync(dirname(filePath), { recursive: true });
-  atomicWriteJsonSync(filePath, {
-    version: '1.0',
-    embedModel: model,
-    prototypesHash: PROTOTYPES_HASH,
-    updatedAt: new Date().toISOString(),
-    items: serializableItems,
-  });
+  try {
+    mkdirSync(dirname(filePath), { recursive: true });
+    atomicWriteJsonSync(filePath, {
+      version: '1.0',
+      embedModel: model,
+      embedDim,
+      prototypesHash: PROTOTYPES_HASH,
+      updatedAt: new Date().toISOString(),
+      items: serializableItems,
+    });
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Failed to persist semantic triage store' };
+  }
 
   const store = {
     version: '1.0',
     embedModel: model,
+    embedDim,
+    filePath,
     prototypesHash: PROTOTYPES_HASH,
-    dim: items[0].vec.length,
+    dim: embedDim,
     items,
     centroids: buildClassCentroids(items),
   };
@@ -463,7 +482,7 @@ async function isLocalChatModelWarm(cfg, { psTimeoutMs = SEMANTIC_TRIAGE_DEFAULT
     ramPsCache.endpoint === cfg.gpuEndpoint &&
     now - ramPsCache.ts < SEMANTIC_TRIAGE_DEFAULTS.psCacheTtlMs
   ) {
-    return ramPsCache.loadedNames.some((n) => n === targetModel || n.startsWith(`${targetModel}:`) || targetModel.startsWith(`${n}:`));
+    return ramPsCache.loadedNames.some((n) => sameEmbedModel(n, targetModel));
   }
 
   const doHttp = httpFn || ollamaHttpJson;
@@ -477,7 +496,7 @@ async function isLocalChatModelWarm(cfg, { psTimeoutMs = SEMANTIC_TRIAGE_DEFAULT
   if (!httpFn) {
     ramPsCache = { ts: now, endpoint: cfg.gpuEndpoint, loadedNames };
   }
-  return loadedNames.some((n) => n === targetModel || n.startsWith(`${targetModel}:`) || targetModel.startsWith(`${n}:`));
+  return loadedNames.some((n) => sameEmbedModel(n, targetModel));
 }
 
 /**
@@ -699,21 +718,24 @@ export async function peekWarmSemanticTriage(
     return empty;
   }
 
+  const triggerWarmup = () => {
+    if (ramTriageWarmInFlight || httpFn) return;
+    if (detachedWarm && (typeof spawnFn === 'function' || !process.env.NODE_TEST_CONTEXT)) {
+      ramTriageWarmInFlight = true;
+      spawnDetachedPrototypeWarmup({ cacheDir, spawnFn });
+      ramTriageWarmInFlight = false;
+    } else {
+      ramTriageWarmInFlight = true;
+      warmSemanticTriagePrototypes({ cfgOverride: cfg, cacheDir }).catch(() => {}).finally(() => {
+        ramTriageWarmInFlight = false;
+      });
+    }
+  };
+
   const t0 = Date.now();
   const store = loadSemanticTriageStore(cfg.gpuEmbedModel, { cacheDir });
   if (!store) {
-    if (!ramTriageWarmInFlight && !httpFn) {
-      if (detachedWarm && (typeof spawnFn === 'function' || !process.env.NODE_TEST_CONTEXT)) {
-        ramTriageWarmInFlight = true;
-        spawnDetachedPrototypeWarmup({ cacheDir, spawnFn });
-        ramTriageWarmInFlight = false;
-      } else {
-        ramTriageWarmInFlight = true;
-        warmSemanticTriagePrototypes({ cfgOverride: cfg, cacheDir }).catch(() => {}).finally(() => {
-          ramTriageWarmInFlight = false;
-        });
-      }
-    }
+    triggerWarmup();
     return { ...empty, warming: true };
   }
 
@@ -738,6 +760,11 @@ export async function peekWarmSemanticTriage(
 
     const rawVec = res.data.embeddings[0];
     const qVec = normalizeUnitVector(rawVec, resolveMrlDim(rawVec.length, cfg.gpuEmbedModel, cfg));
+    if (store.dim > 0 && qVec.length !== store.dim) {
+      ramTriageStore = null;
+      triggerWarmup();
+      return { ...empty, warming: true };
+    }
     const knnRes = classifyQueryVectorSemanticTriage(qVec, store);
     if (!knnRes.ok) return empty;
     knnRes.latencyMs = Date.now() - t0;
@@ -749,19 +776,21 @@ export async function peekWarmSemanticTriage(
       knnRes.isGreyZone &&
       clean.length >= SEMANTIC_TRIAGE_DEFAULTS.greyZoneMinChars
     ) {
-      const llmRes = await classifyGreyZoneWithLocalLlm(clean, knnRes, {
-        cfgOverride: cfg,
-        timeoutMs: llmTimeoutMs,
-        requireWarm: requireWarmLlm,
-        httpFn,
-      });
-      if (llmRes?.ok) {
-        return {
-          ...llmRes,
-          knnFallback: knnRes,
-          latencyMs: Date.now() - t0,
-        };
-      }
+      try {
+        const llmRes = await classifyGreyZoneWithLocalLlm(clean, knnRes, {
+          cfgOverride: cfg,
+          timeoutMs: llmTimeoutMs,
+          requireWarm: requireWarmLlm,
+          httpFn,
+        });
+        if (llmRes?.ok) {
+          return {
+            ...llmRes,
+            knnFallback: knnRes,
+            latencyMs: Date.now() - t0,
+          };
+        }
+      } catch {}
     }
 
     return knnRes;

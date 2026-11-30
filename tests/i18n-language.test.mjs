@@ -65,7 +65,7 @@ test('1. State schema & defaults: fresh installs default to EN, sanitize accepts
 test('2. Hook-runner & tool-pruner: dynamic EN vs RU SessionStart banner & Pre-Task Gate', async () => {
   assert.equal(resolveUserLanguage({ uiLanguage: 'en' }), 'en');
   assert.equal(resolveUserLanguage({ uiLanguage: 'ru' }), 'ru');
-  assert.equal(resolveUserLanguage({}), 'ru');
+  assert.equal(resolveUserLanguage({}), 'en');
 
   const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'tunnel-i18n-'));
   try {
