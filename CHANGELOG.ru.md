@@ -4,7 +4,27 @@
 
 Все заметные изменения в **The Tunnel** (`antigravity-model-router`) документируются в этом файле в формате [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/) и [SemVer](https://semver.org/lang/ru/).
 
-> Хронология с `v3.8.0` по `v4.11.3` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`60` основных / `73` всего ESM-модулей ядра, `59` защитных контуров `GUARDRAIL_KEYS`, `15` навыков и `85` наборов автотестов).
+> Хронология с `v3.8.0` по `v4.12.0` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`60` основных / `73` всего ESM-модулей ядра, `59` защитных контуров `GUARDRAIL_KEYS`, `16` навыков и `107` наборов автотестов).
+
+---
+
+## [4.12.0] — 2026-12-01
+
+### Добавлено, улучшено и усилено (Wave A/B синергия RAM–GPU–CPU, перекалибровка 3D-роутинга, полный аудит Waves 1–3F, навык `rd-innovation-harvester`, Video Studio Waves 1–4 и 107 наборов тестов)
+- **Wave A и Wave B синергия RAM–GPU–CPU (`020c90f`, `a23b791`)**:
+  - **Wave A (ускорение GPU / SQLite / RAM)**: Выровнен резидентный `num_ctx` Ollama, добавлены MRL-512 / LRU / P0-лизинг и кэш векторов запросов ([core/gpu/gpu-vector-skills.mjs](core/gpu/gpu-vector-skills.mjs), [core/gpu/gpu-vram-runtime.mjs](core/gpu/gpu-vram-runtime.mjs)), оптимизация `PRAGMA` и кэш prepared statements в SQLite ([core/sqlite-knowledge-hub.mjs](core/sqlite-knowledge-hub.mjs)), а также метрики frozen-prefix, `tok/s` и `/api/show` ([core/gpu/gpu-shared-state.mjs](core/gpu/gpu-shared-state.mjs)).
+  - **Wave B (CPU-пул, плоский Int8-индекс и политики)**: Реализовано LPT-планирование воркеров (`partitionItemsLpt`, `resolveCpuBatchBudget`) в [core/cpu-worker-pool.mjs](core/cpu-worker-pool.mjs), плоский Int8-индекс векторов и усиленные политики Ollama/Sentinel в [core/background-sentinel.mjs](core/background-sentinel.mjs).
+- **Перекалибровка 3D-роутинга моделей (`1a27170`, `99f9656`, `8990ba9`)**:
+  - Откалибрована матрица Direct vs Orchestrator и защита от неэффективных зон (`dead-zone guards`) под бенчмарки Gemini 4 в [core/bayesian-router.mjs](core/bayesian-router.mjs), [core/model-profile.mjs](core/model-profile.mjs), [core/tool-pruner.mjs](core/tool-pruner.mjs) и [rules/AGENTS.md](rules/AGENTS.md).
+- **Устранение замечаний полного глубокого аудита — Waves 1, 2A–2I и 3A–3F (`8432fa6..cfbb94c`)**:
+  - Закрыты замечания уровней `P0`/`P1`/`P2` и межмодульные швы (`SEAM`) в `core/`, `sidecars/panel/`, `skills/`, `scripts/` и `tests/` с итогом `0/0/0/0` по стресс-аудиту, `100/100` по `github-publish-guard` и `3/3` по мега-диагностике.
+  - Усилены границы безопасности путей/UNC, повторы файловых блокировок, таймауты MCP/LSP, отказоустойчивость SQLite WAL, линзы WebGL2 и контраст светлой темы панели, а также изоляция автотестов (рост с `85` до `107` наборов).
+- **16-й встроенный навык — `rd-innovation-harvester` (`16c2b0f`, `5e68f54`)**:
+  - Добавлен автономный многоволновой сборщик R&D-инноваций ([skills/rd-innovation-harvester/SKILL.md](skills/rd-innovation-harvester/SKILL.md)) на базе `run_workflow` с чекпоинтами и отчётами в `docs/rd-reports/`.
+- **Programmatic Video Studio Waves 1–4 и локальный Higgs Audio v3 TTS (`671a1ba..fbe6679`)**:
+  - Обновлён [skills/programmatic-video-studio/SKILL.md](skills/programmatic-video-studio/SKILL.md): World-Space Zero-Drift риг, компилятор Storyboard IR, матрица 4×4 архетипов сцен, Pre-Render Lint Gate, CDP/PNG QA-цикл с VLM-рубрикой, 3-bus аудиомикшер, WebGL2-шейдеры, Blender/Manim/alpha CLI, вытеснение VRAM ComfyUI, локальный адаптер Higgs Audio v3 (4B) TTS ([scripts/lib/higgs-tts-local.mjs](scripts/lib/higgs-tts-local.mjs)) и конвейер Cinema v4.
+- **Улучшения панели управления и HUD прогресса (`da44d30`, `5664b7d`, `165d21a`)**:
+  - Дочерние агенты `run_workflow` сгруппированы в ветке родительского субагента, оценочный процент 5-часовой квоты заменён на реальный счётчик ходов субагентов за 5 часов, а тексты онбординг-тура Scan-Bot синхронизированы с подсвечиваемыми элементами интерфейса.
 
 ---
 

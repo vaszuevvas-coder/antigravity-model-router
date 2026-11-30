@@ -4,7 +4,27 @@
 
 All notable changes to **The Tunnel** (`antigravity-model-router`) are documented in this file in accordance with [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [SemVer](https://semver.org/).
 
-> The timeline from `v3.8.0` to `v4.11.3` was reconstructed from development logs and verified against the codebase (`60` primary / `73` total core ESM modules, `59` `GUARDRAIL_KEYS` contours, `15` built-in skills, and `85` automated test suites).
+> The timeline from `v3.8.0` to `v4.12.0` was reconstructed from development logs and verified against the codebase (`60` primary / `73` total core ESM modules, `59` `GUARDRAIL_KEYS` contours, `16` built-in skills, and `107` automated test suites).
+
+---
+
+## [4.12.0] — 2026-12-01
+
+### Added, Improved & Hardened (Wave A/B RAM–GPU–CPU Synergy, 3D Routing Recalibration, Full Audit Waves 1–3F, `rd-innovation-harvester`, Video Studio Waves 1–4 & 107 Test Suites)
+- **Wave A & Wave B RAM–GPU–CPU Synergy (`020c90f`, `a23b791`)**:
+  - **Wave A (GPU / SQLite / RAM Quick Wins)**: Aligned resident Ollama `num_ctx`, added MRL-512 / LRU / P0 lease eviction and query vector caching ([core/gpu/gpu-vector-skills.mjs](core/gpu/gpu-vector-skills.mjs), [core/gpu/gpu-vram-runtime.mjs](core/gpu/gpu-vram-runtime.mjs)), SQLite `PRAGMA` tuning + prepared statement caching ([core/sqlite-knowledge-hub.mjs](core/sqlite-knowledge-hub.mjs)), and frozen-prefix + `tok/s` + `/api/show` introspection ([core/gpu/gpu-shared-state.mjs](core/gpu/gpu-shared-state.mjs)).
+  - **Wave B (CPU Pool, Flat Int8 Index & Policies)**: Added LPT-scheduled multi-core worker partitioning (`partitionItemsLpt`, `resolveCpuBatchBudget`) in [core/cpu-worker-pool.mjs](core/cpu-worker-pool.mjs), flat Int8 vector index acceleration, and hardened Ollama/Sentinel policies in [core/background-sentinel.mjs](core/background-sentinel.mjs).
+- **3D Model Routing Recalibration (`1a27170`, `99f9656`, `8990ba9`)**:
+  - Recalibrated the Direct vs Orchestrator 3D routing matrix and dead-zone guards for Gemini 4 benchmarks across [core/bayesian-router.mjs](core/bayesian-router.mjs), [core/model-profile.mjs](core/model-profile.mjs), [core/tool-pruner.mjs](core/tool-pruner.mjs), and [rules/AGENTS.md](rules/AGENTS.md).
+- **Full Codebase Deep Audit Remediation — Waves 1, 2A–2I & 3A–3F (`8432fa6..cfbb94c`)**:
+  - Resolved `P0`/`P1`/`P2` and cross-module `SEAM` findings across `core/`, `sidecars/panel/`, `skills/`, `scripts/`, and `tests/`, reaching `0/0/0/0` stress audit findings, `100/100` publish guard score, and `3/3` mega-diagnostic pass.
+  - Hardened workspace/UNC security boundaries, lock retries, MCP/LSP timeouts, SQLite WAL fallbacks, panel WebGL2 lenses & light-theme contrast, and full test isolation (expanding automated coverage from `85` to `107` test suites).
+- **16th Built-in Skill — `rd-innovation-harvester` (`16c2b0f`, `5e68f54`)**:
+  - Added autonomous multi-wave R&D innovation harvester workflow skill ([skills/rd-innovation-harvester/SKILL.md](skills/rd-innovation-harvester/SKILL.md)) with checkpoint persistence and grounded R&D reports in `docs/rd-reports/`.
+- **Programmatic Video Studio Waves 1–4 & Local Higgs Audio v3 TTS (`671a1ba..fbe6679`)**:
+  - Upgraded [skills/programmatic-video-studio/SKILL.md](skills/programmatic-video-studio/SKILL.md) with World-Space Zero-Drift rig, Storyboard IR compiler, 4×4 scene archetypes, Pre-Render Lint Gate, CDP/PNG Keyframe QA loop + VLM rubric, 3-bus audio mixer, WebGL2 shaders, Blender/Manim/alpha CLI, ComfyUI VRAM preemption, local Higgs Audio v3 (4B) TTS adapter ([scripts/lib/higgs-tts-local.mjs](scripts/lib/higgs-tts-local.mjs)), and Cinema v4 showcase pipeline.
+- **Control Panel & Progress HUD Fixes (`da44d30`, `5664b7d`, `165d21a`)**:
+  - Grouped `run_workflow` child agents under the parent subagent drawer, replaced estimated 5h quota percentage with a live 5h subagent turn counter, and aligned Scan-Bot tour copy with spotlighted UI elements.
 
 ---
 
