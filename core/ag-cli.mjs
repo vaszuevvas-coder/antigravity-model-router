@@ -51,28 +51,60 @@ import { runCodemod } from '../skills/ast-codemod-refactor/scripts/run-codemod.m
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-function mapModelToGemini4Route(grade, recommendedModel = '', { batch = false } = {}) {
+function loadCliRouterState() {
+  const installedStateFile = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'antigravity-model-router', 'router-state.json');
+  const localStateFile = path.join(__dirname, '..', 'router-state.json');
+  const envState = typeof process.env.TUNNEL_TEST_STATE_PATH === 'string' && process.env.TUNNEL_TEST_STATE_PATH.trim()
+    ? path.resolve(process.env.TUNNEL_TEST_STATE_PATH.trim())
+    : '';
+  const isolateInstalled = process.env.TUNNEL_TEST_ISOLATE_INSTALLED === '1';
+  const candidates = envState
+    ? [envState]
+    : (isolateInstalled ? [localStateFile] : [installedStateFile, localStateFile]);
+
+  let fallbackState = {};
+  for (const stateFile of candidates) {
+    try {
+      if (!fs.existsSync(stateFile)) continue;
+      const st = JSON.parse(fs.readFileSync(stateFile, 'utf8').replace(/^\uFEFF/, ''));
+      if (st && typeof st === 'object' && !Array.isArray(st)) {
+        if (st.onboardingCompleted !== false || st.hardwareProfiled !== false || envState || isolateInstalled) {
+          return st;
+        }
+        fallbackState = st;
+      }
+    } catch {}
+  }
+  return fallbackState;
+}
+
+function mapModelToGemini4Route(grade, recommendedModel = '', { batch = false, subscriptionTier = 'pro' } = {}) {
+  const isUltra = subscriptionTier === 'ultra';
   const batchNote = batch
     ? ' | Batch API (-50%): $0.75/$3.75 (Hydrogen), $1.50/$7.50 (Neon)'
     : ' | Implicit Cache >=4096 tok prefix & >=2050 tok turn delta';
   if (grade === 'L' || grade === 'XL' || recommendedModel === 'pro') {
     return {
-      primary: 'Orchestrator (Neon ↔ Hydrogen) / Orchestrator (Carbon) / gemini-4-neon (XHigh)',
-      scout: 'gemini-flash-lite (scout) / gemini-4-hydrogen-medium or gemini-4-neon-medium (workers)',
-      mode: `Planner (Neon/Carbon) + Executor (Hydrogen)${batch ? ' [Batch Mode]' : ''}`,
+      primary: isUltra
+        ? 'Orchestrator (Neon · High/XHigh) / Orchestrator (Carbon · High) / gemini-4-neon (XHigh)'
+        : 'Orchestrator (Neon · High/XHigh) / gemini-4-neon (XHigh)',
+      scout: 'gemini-flash-lite (scout) / gemini-4-hydrogen (Medium) or gemini-4-neon (Medium) (workers)',
+      mode: isUltra
+        ? `Planner (Neon · High / Carbon · High) + Executor (Hydrogen · Medium)${batch ? ' [Batch Mode]' : ''}`
+        : `Planner (Neon · High) + Executor (Hydrogen · Medium)${batch ? ' [Batch Mode]' : ''}`,
       thinkingBudget: `Unthrottled Compact EN Thinking (set max_output_tokens >= 32768; preserve thoughtSignature)${batchNote}`,
     };
   }
   if (grade === 'M') {
     return {
-      primary: 'gemini-4-hydrogen (medium/high) — beats Argon baseline (51 vs 50) at $1.50/$7.50 (escalate to Neon $3/$15 only on Deep/Blast)',
+      primary: 'gemini-4-hydrogen (Medium/High) — beats Argon baseline (51 vs 50) at $1.50/$7.50 (escalate to Neon · High $3/$15 only on Deep/Blast)',
       scout: 'gemini-flash-lite',
       mode: `Direct Hydrogen Editor + CLI Guardrails${batch ? ' [Batch Mode]' : ''}`,
       thinkingBudget: `Compact EN Thinking (medium default; preserve thoughtSignature)${batchNote}`,
     };
   }
   return {
-    primary: 'gemini-4-hydrogen (medium) or gemini-3.8-flash',
+    primary: 'gemini-4-hydrogen (Medium) or gemini-3.8-flash (Medium)',
     scout: 'none (Zero-Turn CLI)',
     mode: `Single-Shot Fast Hydrogen${batch ? ' [Batch Mode]' : ''}`,
     thinkingBudget: `Minimal/Medium EN Thinking${batchNote}`,
@@ -194,37 +226,23 @@ async function main() {
       process.exit(1);
     }
 
-    const gradeInfo = estimateTaskGradeAndThinkingBudget(prompt, { heavyThreshold: 'L' }, { wsPath: rootDir });
+    const loadedState = loadCliRouterState();
+    const localGpuAvailable = Boolean(loadedState?.gpuEnabled);
+    const subscriptionTier = loadedState?.subscriptionTier === 'ultra' ? 'ultra' : 'pro';
+    const triageState = { heavyThreshold: 'L', ...loadedState, subscriptionTier };
+
+    const gradeInfo = estimateTaskGradeAndThinkingBudget(prompt, triageState, { wsPath: rootDir });
     const shouldEscalatePro = Boolean(
       gradeInfo.matrix3D?.isDeepAuditOrArch ||
-      gradeInfo.matrix3D?.depth === 'deep' ||
-      gradeInfo.matrix3D?.risk === 'critical_blast'
+      gradeInfo.matrix3D?.depth === 'deep_arch' ||
+      gradeInfo.matrix3D?.isHighBlast ||
+      gradeInfo.matrix3D?.riskMode === 'critical_blast'
     );
-    const route = mapModelToGemini4Route(gradeInfo.grade, shouldEscalatePro ? 'pro' : '', { batch: isBatch });
+    const route = mapModelToGemini4Route(gradeInfo.grade, shouldEscalatePro ? 'pro' : '', {
+      batch: isBatch,
+      subscriptionTier,
+    });
     const comboName = gradeInfo.grade === 'XL' || gradeInfo.grade === 'L' ? 'deep_architect' : (gradeInfo.grade === 'S' ? 'budget_fast' : 'daily_coding');
-    let localGpuAvailable = false;
-    let subscriptionTier = 'pro';
-    try {
-      const installedStateFile = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'antigravity-model-router', 'router-state.json');
-      const localStateFile = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'router-state.json');
-      const envState = typeof process.env.TUNNEL_TEST_STATE_PATH === 'string' && process.env.TUNNEL_TEST_STATE_PATH.trim()
-        ? path.resolve(process.env.TUNNEL_TEST_STATE_PATH.trim())
-        : '';
-      const candidates = envState ? [envState] : [installedStateFile, localStateFile];
-      for (const stateFile of candidates) {
-        if (!fs.existsSync(stateFile)) continue;
-        const st = JSON.parse(fs.readFileSync(stateFile, 'utf8').replace(/^\uFEFF/, ''));
-        if (st && typeof st === 'object') {
-          if (st.onboardingCompleted !== false || st.hardwareProfiled !== false || envState) {
-            localGpuAvailable = Boolean(st.gpuEnabled);
-            subscriptionTier = st.subscriptionTier === 'ultra' ? 'ultra' : 'pro';
-            break;
-          }
-          localGpuAvailable = Boolean(st.gpuEnabled);
-          subscriptionTier = st.subscriptionTier === 'ultra' ? 'ultra' : 'pro';
-        }
-      }
-    } catch {}
     const comboPick = resolveComboFailoverTarget({ combo: comboName, subscriptionTier, localGpuAvailable });
     const rawGateway = (gatewayFlag || process.env.OMNIROUTE_BASE_URL || '').trim();
     const safeGateway = /^https?:\/\/[^\s]+$/i.test(rawGateway) ? rawGateway : '';
@@ -499,10 +517,41 @@ async function main() {
   }
 
   if (cmd === 'run') {
-    const noGpu = args.includes('--no-gpu');
-    const rawCmd = args.slice(1).filter((a) => a !== '--gpu' && a !== '--no-gpu').join(' ');
+    let noGpu = false;
+    let timeoutMs = 120_000;
+    const cmdTokens = [];
+    const runArgs = args.slice(1);
+    for (let i = 0; i < runArgs.length; i++) {
+      const a = runArgs[i];
+      if (a === '--gpu') continue;
+      if (a === '--no-gpu') {
+        noGpu = true;
+        continue;
+      }
+      if (a === '--timeout' && i + 1 < runArgs.length) {
+        const parsed = Number(runArgs[++i]);
+        if (Number.isFinite(parsed) && parsed > 0) timeoutMs = Math.max(50, Math.min(600_000, Math.round(parsed)));
+        continue;
+      }
+      if (a.startsWith('--timeout=')) {
+        const parsed = Number(a.slice('--timeout='.length));
+        if (Number.isFinite(parsed) && parsed > 0) timeoutMs = Math.max(50, Math.min(600_000, Math.round(parsed)));
+        continue;
+      }
+      cmdTokens.push(a);
+    }
+
+    const isWin = process.platform === 'win32';
+    const quoteRunToken = (tok) => {
+      const s = String(tok ?? '');
+      if (!/[\s"'`]/.test(s)) return s;
+      return isWin ? `'${s.replace(/'/g, "''")}'` : `'${s.replace(/'/g, "'\\''")}'`;
+    };
+    const rawCmd = cmdTokens.length === 1
+      ? cmdTokens[0]
+      : cmdTokens.map(quoteRunToken).join(' ');
     if (!rawCmd) {
-      console.error('Usage: node ag-cli.mjs run "<shell command>" [--gpu|--no-gpu]');
+      console.error('Usage: node ag-cli.mjs run "<shell command>" [--gpu|--no-gpu] [--timeout <ms>]');
       process.exit(1);
     }
     const sec = checkCommandSecurity({ commandLine: rawCmd, workspaceRoot: process.cwd() });
@@ -511,21 +560,25 @@ async function main() {
       process.exit(2);
     }
 
-    const isWin = process.platform === 'win32';
     const shell = isWin ? 'powershell.exe' : '/bin/sh';
     const winUtf8Prefix = '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ';
     const shellArgs = isWin ? ['-NoProfile', '-Command', `${winUtf8Prefix}${rawCmd}`] : ['-c', rawCmd];
 
     const child = spawnSync(shell, shellArgs, {
       encoding: 'utf8',
-      maxBuffer: 10 * 1024 * 1024
+      maxBuffer: 10 * 1024 * 1024,
+      timeout: timeoutMs,
+      windowsHide: true,
     });
 
     const spawnErrText = child.error
       ? `[spawn ${child.error.code || 'ERROR'}] ${child.error.message || String(child.error)}`
       : '';
     const combined = `${child.stdout || ''}\n${child.stderr || ''}${spawnErrText ? `\n${spawnErrText}` : ''}`.trim();
-    const exitCode = child.error ? (child.status || 1) : (child.status ?? 1);
+    const isTimedOut = child.error?.code === 'ETIMEDOUT' || child.signal === 'SIGTERM';
+    const exitCode = child.error
+      ? (isTimedOut ? 124 : (child.status || 1))
+      : (child.status ?? 1);
     const cleaned = redactSecretsInText(combined);
     const masked = noGpu
       ? maskTerminalOutput(cleaned, exitCode, { recordToBreaker: false, enableCcr: true, workspaceRoot: process.cwd(), commandLine: rawCmd })
@@ -547,24 +600,67 @@ async function main() {
 
   if (cmd === 'codemod') {
     let rootDir = process.cwd();
+    let rootDirSet = false;
     let find = '';
     let replace = '';
     let isRegex = false;
     let wordBoundary = false;
     let dryRun = false;
+    let extensions;
+
+    const failCodemod = (msg) => {
+      console.log(JSON.stringify({ ok: false, error: msg }, null, 2));
+      process.exit(1);
+    };
 
     const codemodArgs = args.slice(1);
     for (let i = 0; i < codemodArgs.length; i++) {
       const a = codemodArgs[i];
-      if (a === '--find' && i + 1 < codemodArgs.length) find = codemodArgs[++i];
-      else if (a === '--replace' && i + 1 < codemodArgs.length) replace = codemodArgs[++i];
-      else if (a === '--word') wordBoundary = true;
-      else if (a === '--regex') isRegex = true;
-      else if (a === '--dry-run') dryRun = true;
-      else if (!a.startsWith('-')) rootDir = a;
+      if (a === '--help' || a === '-h') {
+        console.log('Usage: node ag-cli.mjs codemod [rootDir] --find <pattern> --replace <replacement> [--regex] [--word] [--ext <.js,.mjs,...>] [--dry-run]');
+        return;
+      } else if (a.startsWith('--find=')) {
+        find = a.slice('--find='.length);
+      } else if (a === '--find') {
+        if (i + 1 >= codemodArgs.length) failCodemod('Missing value for --find');
+        find = codemodArgs[++i];
+      } else if (a.startsWith('--replace=')) {
+        replace = a.slice('--replace='.length);
+      } else if (a === '--replace') {
+        if (i + 1 >= codemodArgs.length) failCodemod('Missing value for --replace');
+        replace = codemodArgs[++i];
+      } else if (a.startsWith('--ext=')) {
+        extensions = a.slice('--ext='.length).split(',').map((s) => s.trim()).filter(Boolean);
+      } else if (a === '--ext') {
+        if (i + 1 >= codemodArgs.length) failCodemod('Missing value for --ext');
+        extensions = codemodArgs[++i].split(',').map((s) => s.trim()).filter(Boolean);
+      } else if (a === '--word') {
+        wordBoundary = true;
+      } else if (a === '--regex') {
+        isRegex = true;
+      } else if (a === '--dry-run') {
+        dryRun = true;
+      } else if (a === '--no-gpu') {
+        // Accepted as documented no-op flag
+      } else if (a.startsWith('-')) {
+        failCodemod(`Unknown flag: ${a}`);
+      } else {
+        if (rootDirSet) failCodemod(`Unexpected positional argument: ${a}`);
+        rootDir = a;
+        rootDirSet = true;
+      }
     }
-    const res = runCodemod({ rootDir: path.resolve(rootDir), find, replace, isRegex, wordBoundary, dryRun });
+    const res = runCodemod({
+      rootDir: path.resolve(rootDir),
+      find,
+      replace,
+      isRegex,
+      wordBoundary,
+      dryRun,
+      ...(extensions ? { extensions } : {}),
+    });
     console.log(JSON.stringify(res, null, 2));
+    if (!res.ok) process.exit(1);
     return;
   }
 
@@ -851,7 +947,7 @@ async function main() {
       process.platform === 'win32' &&
       bin !== process.execPath &&
       !/\.(?:exe|com)$/i.test(bin);
-    if (useWinComSpec && [bin, ...childArgs].some((arg) => /[&|<>^%\r\n]/.test(String(arg)))) {
+    if (useWinComSpec && [bin, ...childArgs].some((arg) => /[&|;<>^%!`\r\n"]|\\$/.test(String(arg)))) {
       console.error('Security Guard blocked unsafe shell metacharacters in watch command.');
       process.exit(1);
     }
@@ -867,7 +963,7 @@ async function main() {
         const s = String(val ?? '');
         if (!s) return '""';
         if (!/[\s"]/.test(s)) return s;
-        const escaped = s.replace(/(\\*)"/g, isBin ? '$1' : '$1$1\\"').replace(/(\\+)$/, '$1$1');
+        const escaped = isBin ? s.replace(/"/g, '') : s.replace(/"/g, '""');
         return `"${escaped}"`;
       };
       const spawnBin = useWinComSpec ? (process.env.ComSpec || 'cmd.exe') : bin;
@@ -1003,7 +1099,23 @@ async function main() {
   process.exit(1);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+const isAgCliMain = (() => {
+  if (!process.argv[1]) return false;
+  const canonical = (p) => {
+    try {
+      return fs.realpathSync(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+  const selfPath = canonical(fileURLToPath(import.meta.url));
+  const argPath = canonical(process.argv[1]);
+  return process.platform === 'win32'
+    ? selfPath.toLowerCase() === argPath.toLowerCase()
+    : selfPath === argPath;
+})();
+
+if (isAgCliMain) {
   main().catch(err => {
     console.error(`Fatal CLI Error: ${err.message}`);
     process.exit(1);

@@ -5,12 +5,13 @@
  * and Skill-Architect Negative Transfer & sibling collision checks before any SKILL.md lands in `skills/`.
  */
 
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scanSkillFile } from './agent-shield.mjs';
 import { ensureTunnelCacheDir, resolveTunnelCacheDir } from './cache-dir.mjs';
 import { expandRuQueryToEnTerms } from './ru-en-lexicon.mjs';
+import { sleepSync, withFileLockSync } from './safe-json.mjs';
 import { auditSkill, DEFAULT_SKILLS_ROOT, parseYamlFrontmatter } from '../skills/skill-architect/scripts/audit-skill.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -626,31 +627,76 @@ export function installQuarantinedSkill(opts = {}) {
     return { ok: false, installed: false, blocked: true, error: 'unsafe_target_path' };
   }
 
-  try {
-    mkdirSync(destDir, { recursive: true });
-    const qRootAbs = resolve(audit.quarantineDir);
-    const destDirAbs = resolve(destDir);
-    const auditedFiles = Array.isArray(audit.auditedFiles) ? audit.auditedFiles : [];
-    for (const rel of auditedFiles) {
-      const safeRel = sanitizeRelativeSkillPath(rel);
-      if (!safeRel) continue;
-      const srcPath = resolve(qRootAbs, safeRel);
-      const dstPath = resolve(destDirAbs, safeRel);
-      if (!srcPath.startsWith(qRootAbs + sep) || !dstPath.startsWith(destDirAbs + sep)) continue;
+  const renameWithWinRetry = (src, dst) => {
+    const retryCodes = new Set(['EPERM', 'EBUSY', 'EACCES']);
+    for (let attempt = 0; attempt < 5; attempt++) {
       try {
-        const lst = lstatSync(srcPath);
-        if (!lst.isFile() || lst.isSymbolicLink()) continue;
-        mkdirSync(dirname(dstPath), { recursive: true });
-        copyFileSync(srcPath, dstPath);
-      } catch {}
+        renameSync(src, dst);
+        return;
+      } catch (err) {
+        if (attempt < 4 && retryCodes.has(err?.code)) {
+          sleepSync(25 * (attempt + 1));
+          continue;
+        }
+        throw err;
+      }
     }
-    try {
-      writeFileSync(
-        join(destDir, '.user-skill.json'),
-        JSON.stringify({ slug: cleanSlug, importedAt: new Date().toISOString(), source: String(source || 'external') }, null, 2),
-        'utf8'
-      );
-    } catch {}
+  };
+
+  try {
+    if (existsSync(rootAbs) && !statSync(rootAbs).isDirectory()) {
+      throw new Error(`Target skills path is not a directory: ${rootAbs}`);
+    }
+    withFileLockSync(destDir, () => {
+      mkdirSync(rootAbs, { recursive: true });
+      const suffix = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const stageDir = join(rootAbs, `.${cleanSlug}.stage-${suffix}`);
+      const backupDir = join(rootAbs, `.${cleanSlug}.bak-${suffix}`);
+      const qRootAbs = resolve(audit.quarantineDir);
+      const stageDirAbs = resolve(stageDir);
+      const auditedFiles = Array.isArray(audit.auditedFiles) ? audit.auditedFiles : [];
+
+      try {
+        mkdirSync(stageDirAbs, { recursive: true });
+        for (const rel of auditedFiles) {
+          const safeRel = sanitizeRelativeSkillPath(rel);
+          if (!safeRel) continue;
+          const srcPath = resolve(qRootAbs, safeRel);
+          const dstPath = resolve(stageDirAbs, safeRel);
+          if (!srcPath.startsWith(qRootAbs + sep) || !dstPath.startsWith(stageDirAbs + sep)) continue;
+          const lst = lstatSync(srcPath);
+          if (!lst.isFile() || lst.isSymbolicLink()) continue;
+          mkdirSync(dirname(dstPath), { recursive: true });
+          copyFileSync(srcPath, dstPath);
+        }
+        writeFileSync(
+          join(stageDirAbs, '.user-skill.json'),
+          JSON.stringify({ slug: cleanSlug, importedAt: new Date().toISOString(), source: String(source || 'external') }, null, 2),
+          'utf8'
+        );
+
+        const hadExisting = existsSync(destDir);
+        if (hadExisting) {
+          renameWithWinRetry(destDir, backupDir);
+        }
+        try {
+          renameWithWinRetry(stageDirAbs, destDir);
+        } catch (swapErr) {
+          if (hadExisting && existsSync(backupDir) && !existsSync(destDir)) {
+            try { renameWithWinRetry(backupDir, destDir); } catch {}
+          }
+          throw swapErr;
+        }
+        if (hadExisting && existsSync(backupDir)) {
+          try { rmSync(backupDir, { recursive: true, force: true }); } catch {}
+        }
+      } catch (innerErr) {
+        try {
+          if (existsSync(stageDirAbs)) rmSync(stageDirAbs, { recursive: true, force: true });
+        } catch {}
+        throw innerErr;
+      }
+    }, { maxWaitMs: 12000 });
   } finally {
     cleanupQuarantine(audit.quarantineDir);
     if (quarantineDir && resolve(quarantineDir) !== resolve(audit.quarantineDir)) {

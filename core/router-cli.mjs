@@ -42,7 +42,22 @@ const ROUTER_STATE_FILE = join(PLUGIN_ROOT, 'router-state.json');
 
 function getRouterStateFile() {
   const envPath = typeof process.env.TUNNEL_TEST_STATE_PATH === 'string' ? process.env.TUNNEL_TEST_STATE_PATH.trim() : '';
-  return envPath ? resolve(envPath) : ROUTER_STATE_FILE;
+  if (envPath) return resolve(envPath);
+  if (process.env.TUNNEL_TEST_ISOLATE_INSTALLED === '1') return ROUTER_STATE_FILE;
+
+  const installedStateFile = join(homedir(), '.gemini', 'config', 'plugins', 'antigravity-model-router', 'router-state.json');
+  const normCmp = (p) => (process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p));
+  if (normCmp(installedStateFile) !== normCmp(ROUTER_STATE_FILE) && fs.existsSync(installedStateFile)) {
+    let useInstalledFallback = !fs.existsSync(ROUTER_STATE_FILE);
+    if (!useInstalledFallback) {
+      const localState = safeReadJsonSync(ROUTER_STATE_FILE, null, { selfHeal: false });
+      if (!localState || (localState.onboardingCompleted === false && localState.hardwareProfiled === false)) {
+        useInstalledFallback = true;
+      }
+    }
+    if (useInstalledFallback) return installedStateFile;
+  }
+  return ROUTER_STATE_FILE;
 }
 
 const GUARDRAIL_KEYS = [
@@ -203,20 +218,40 @@ export function backupRouterProfile(backupPath = '', options = {}) {
       cacheFiles
     };
 
-    atomicWriteJsonSync(targetPath, snapshot);
+    withFileLockSync(targetPath, () => {
+      atomicWriteJsonSync(targetPath, snapshot);
+    });
 
     // Также дублируем в ~/.gemini/router-profile-backup.json для защиты от очистки .cache (только для дефолтного пути)
+    let homeBackupWarning = '';
     if (!backupPath && process.env.TUNNEL_TEST_ISOLATE_INSTALLED !== '1') {
-      try {
-        const geminiDir = join(homedir(), '.gemini');
-        if (!fs.existsSync(geminiDir)) {
-          fs.mkdirSync(geminiDir, { recursive: true });
+      const geminiDir = join(homedir(), '.gemini');
+      const homeBackupPath = join(geminiDir, 'router-profile-backup.json');
+      const isSameTarget = process.platform === 'win32'
+        ? resolve(homeBackupPath).toLowerCase() === resolve(targetPath).toLowerCase()
+        : resolve(homeBackupPath) === resolve(targetPath);
+      if (!isSameTarget) {
+        const hadExistingHomeBackup = fs.existsSync(homeBackupPath);
+        try {
+          if (!fs.existsSync(geminiDir)) {
+            fs.mkdirSync(geminiDir, { recursive: true });
+          }
+          withFileLockSync(homeBackupPath, () => {
+            atomicWriteJsonSync(homeBackupPath, snapshot);
+          });
+        } catch (homeErr) {
+          if (hadExistingHomeBackup) {
+            return {
+              ok: false,
+              path: targetPath,
+              keysSaved: 0,
+              error: `Failed to update existing global backup at ${homeBackupPath}: ${homeErr.message}`,
+              formatted: `❌ [Profile Backup Failed] Failed to update existing global backup: ${homeErr.message}`
+            };
+          }
+          homeBackupWarning = `Global backup mirror skipped: ${homeErr.message}`;
         }
-        const homeBackupPath = join(geminiDir, 'router-profile-backup.json');
-        if (resolve(homeBackupPath) !== resolve(targetPath)) {
-          atomicWriteJsonSync(homeBackupPath, snapshot);
-        }
-      } catch {}
+      }
     }
 
     const sectionsSaved = Object.keys(cacheFiles).length + 1;
@@ -227,6 +262,7 @@ export function backupRouterProfile(backupPath = '', options = {}) {
       path: targetPath,
       keysSaved,
       sectionsSaved,
+      ...(homeBackupWarning ? { warning: homeBackupWarning } : {}),
       formatted: `💾 [Profile Backup] Saved snapshot to ${targetPath} (${keysSaved} keys, ${sectionsSaved} sections preserved).`
     };
   } catch (err) {
@@ -546,31 +582,65 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
     console.log(`✅ [Symbol Patch OK] ${res.symbol} [L${res.startLine}-${res.endLine}] (${res.oldBytes}->${res.newBytes}B)`);
   } else if (cmd === 'codemod') {
     let rootDir = process.cwd();
+    let rootDirSet = false;
     let find = '';
     let replace = '';
     let isRegex = false;
     let wordBoundary = false;
     let dryRun = false;
+    let extensions;
+
+    const failCodemod = (msg) => {
+      console.log(JSON.stringify({ ok: false, error: msg }, null, 2));
+      process.exit(1);
+    };
 
     const codemodArgs = args.slice(1);
     for (let i = 0; i < codemodArgs.length; i++) {
       const a = codemodArgs[i];
-      if (a === '--find' && i + 1 < codemodArgs.length) {
+      if (a === '--help' || a === '-h') {
+        console.log('Usage: node router-cli.mjs codemod [rootDir] --find <pattern> --replace <replacement> [--regex] [--word] [--ext <.js,.mjs,...>] [--dry-run]');
+        process.exit(0);
+      } else if (a.startsWith('--find=')) {
+        find = a.slice('--find='.length);
+      } else if (a === '--find') {
+        if (i + 1 >= codemodArgs.length) failCodemod('Missing value for --find');
         find = codemodArgs[++i];
-      } else if (a === '--replace' && i + 1 < codemodArgs.length) {
+      } else if (a.startsWith('--replace=')) {
+        replace = a.slice('--replace='.length);
+      } else if (a === '--replace') {
+        if (i + 1 >= codemodArgs.length) failCodemod('Missing value for --replace');
         replace = codemodArgs[++i];
+      } else if (a.startsWith('--ext=')) {
+        extensions = a.slice('--ext='.length).split(',').map((s) => s.trim()).filter(Boolean);
+      } else if (a === '--ext') {
+        if (i + 1 >= codemodArgs.length) failCodemod('Missing value for --ext');
+        extensions = codemodArgs[++i].split(',').map((s) => s.trim()).filter(Boolean);
       } else if (a === '--word') {
         wordBoundary = true;
       } else if (a === '--regex') {
         isRegex = true;
       } else if (a === '--dry-run') {
         dryRun = true;
-      } else if (!a.startsWith('-')) {
+      } else if (a.startsWith('-')) {
+        failCodemod(`Unknown flag: ${a}`);
+      } else {
+        if (rootDirSet) failCodemod(`Unexpected positional argument: ${a}`);
         rootDir = a;
+        rootDirSet = true;
       }
     }
-    const res = runCodemod({ rootDir, find, replace, isRegex, wordBoundary, dryRun });
+    const res = runCodemod({
+      rootDir,
+      find,
+      replace,
+      isRegex,
+      wordBoundary,
+      dryRun,
+      ...(extensions ? { extensions } : {}),
+    });
     console.log(JSON.stringify(res, null, 2));
+    if (!res.ok) process.exit(1);
   } else if (cmd === 'backup') {
     const backupPath = args[1] || '';
     const res = backupRouterProfile(backupPath, { allowArbitraryPath: true });

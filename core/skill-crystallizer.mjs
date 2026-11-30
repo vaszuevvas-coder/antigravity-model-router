@@ -704,10 +704,12 @@ export async function findMatchingExistingSkillAi(slug, triggers = [], customRoo
   if (!queryText) return direct;
 
   try {
+    const wsAbsRoot = options.wsAbsRoot || options.workspaceRoot || '';
     const aiRes = await matchSkillsAi(queryText, {
       customRoot,
       allowLlmFallback: options.allowLlmFallback !== false,
       ...options,
+      ...(wsAbsRoot ? { wsAbsRoot } : {}),
     });
     if (aiRes?.bestSlug) {
       const semMatch = findMatchingExistingSkill(slug, triggers, customRoot, {
@@ -737,13 +739,14 @@ export function crystallizeSkill({
   scriptName = '',
   scriptContent = '',
   targetDir = '',
+  workspaceRoot = '',
   forceCapsule = false,
   semanticSlug = '',
   semanticSkills = []
 } = {}) {
   const sanitizedSlug = sanitizeSlug(slug);
   const isIsolatedTarget = Boolean(targetDir && String(targetDir).trim());
-  const match = findMatchingExistingSkill(sanitizedSlug, triggers, targetDir, { semanticSlug, semanticSkills });
+  const match = findMatchingExistingSkill(sanitizedSlug, triggers, targetDir, { semanticSlug, semanticSkills, workspaceRoot });
 
   const rawEffectiveSlug = match ? match.skill.slug : sanitizedSlug;
   const effectiveSlug = UNSAFE_KEYS.has(String(rawEffectiveSlug || '').trim().toLowerCase())
@@ -802,6 +805,10 @@ export function crystallizeSkill({
       const extPath = join(resolvedExtDir, 'references', 'extended-recipes.md');
       if (existsSync(extPath)) {
         const extRes = readTextWithWinRetry(extPath);
+        if (!extRes.ok && !extRes.notFound) {
+          readFailure = extRes.error || new Error('Failed to read extended-recipes.md');
+          return;
+        }
         if (extRes.ok && extRes.content) {
           const extParsed = parseExtendedRecipes(extRes.content);
           for (const inv of extParsed.invariants) {
@@ -999,6 +1006,7 @@ export function appendLearnedPattern({
   triggers = [],
   verifyCmd = '',
   targetDir = '',
+  workspaceRoot = '',
   semanticSlug = '',
   semanticSkills = []
 } = {}) {
@@ -1011,6 +1019,7 @@ export function appendLearnedPattern({
     recipeSteps: !isInvariant && cleanPattern ? [cleanPattern] : [],
     verifyCmd,
     targetDir,
+    workspaceRoot,
     semanticSlug,
     semanticSkills
   });
@@ -1027,13 +1036,15 @@ export async function appendLearnedPatternAi({
   triggers = [],
   verifyCmd = '',
   targetDir = '',
+  workspaceRoot = '',
   aiOptions = {}
 } = {}) {
+  const wsAbsRoot = aiOptions?.wsAbsRoot || workspaceRoot || '';
   const match = await findMatchingExistingSkillAi(
     slug,
     [...triggers, pattern].filter(Boolean),
     targetDir,
-    aiOptions
+    { ...aiOptions, ...(workspaceRoot ? { workspaceRoot } : {}), ...(wsAbsRoot ? { wsAbsRoot } : {}) }
   );
   return appendLearnedPattern({
     slug,
@@ -1042,6 +1053,7 @@ export async function appendLearnedPatternAi({
     triggers,
     verifyCmd,
     targetDir,
+    workspaceRoot,
     semanticSlug: match?.skill?.slug || ''
   });
 }
@@ -1082,10 +1094,12 @@ export async function inferTargetSkillFromContextAi(userPrompt = '', editedFiles
   if (!combinedQuery) return '';
 
   try {
+    const wsAbsRoot = options.wsAbsRoot || options.workspaceRoot || '';
     const res = await matchSkillsAi(combinedQuery, {
       customRoot: options.customRoot || '',
       allowLlmFallback: options.allowLlmFallback !== false,
-      ...options
+      ...options,
+      ...(wsAbsRoot ? { wsAbsRoot } : {}),
     });
     return res?.bestSlug || '';
   } catch {
@@ -1157,6 +1171,7 @@ export async function evaluateCrystallizationGateAi({
   semanticSkills = [],
   targetDir = '',
   customRoot = '',
+  workspaceRoot = '',
   timeoutMs = 2200,
   aiOptions = {}
 } = {}) {
@@ -1175,12 +1190,35 @@ export async function evaluateCrystallizationGateAi({
     };
   }
 
-  const suggestedSkill = await inferTargetSkillFromContextAi(promptText, editedFiles, {
+  const budgetMs = Math.max(400, Number(timeoutMs) || 2200);
+  const embedTimeoutMs = Number(aiOptions?.embedTimeoutMs) > 0
+    ? Number(aiOptions.embedTimeoutMs)
+    : Math.min(1200, Math.max(400, Math.floor(budgetMs * 0.5)));
+  const llmTimeoutMs = Number(aiOptions?.llmTimeoutMs) > 0
+    ? Number(aiOptions.llmTimeoutMs)
+    : Math.max(400, budgetMs - Math.floor(embedTimeoutMs * 0.5));
+  const wsAbsRoot = aiOptions?.wsAbsRoot || workspaceRoot || '';
+
+  let timer;
+  const aiLookupPromise = inferTargetSkillFromContextAi(promptText, editedFiles, {
     semanticSkills,
     customRoot: customRoot || targetDir || '',
-    llmTimeoutMs: timeoutMs,
+    workspaceRoot,
+    ...(wsAbsRoot ? { wsAbsRoot } : {}),
+    embedTimeoutMs,
+    llmTimeoutMs,
     ...aiOptions
   });
+  const timeoutPromise = new Promise((resolveTimeout) => {
+    timer = setTimeout(() => resolveTimeout(''), budgetMs);
+    if (typeof timer.unref === 'function') timer.unref();
+  });
+
+  const suggestedSkill = await Promise.race([aiLookupPromise, timeoutPromise])
+    .catch(() => '')
+    .finally(() => {
+      if (timer) clearTimeout(timer);
+    });
   return formatCrystallizerGateResult({ explicit, suggestedSkill, lastBarrierSummary });
 }
 
@@ -1198,7 +1236,7 @@ function appendPitfallToGroup(grouped, p, targetSlug) {
   }
 }
 
-function applyDistilledPitfallGroups(grouped, { dryRun = false, targetDir = '' } = {}) {
+function applyDistilledPitfallGroups(grouped, { dryRun = false, targetDir = '', workspaceRoot = '' } = {}) {
   const evolvedSkills = [];
   for (const [slug, invariants] of grouped.entries()) {
     if (dryRun) {
@@ -1212,7 +1250,8 @@ function applyDistilledPitfallGroups(grouped, { dryRun = false, targetDir = '' }
       const res = crystallizeSkill({
         slug,
         invariants,
-        targetDir
+        targetDir,
+        workspaceRoot
       });
       evolvedSkills.push({
         ...res,
@@ -1253,7 +1292,7 @@ export function distillPitfallsIntoSkills({
     appendPitfallToGroup(grouped, p, targetSlug);
   }
 
-  const evolvedSkills = applyDistilledPitfallGroups(grouped, { dryRun, targetDir });
+  const evolvedSkills = applyDistilledPitfallGroups(grouped, { dryRun, targetDir, workspaceRoot });
 
   return {
     ok: true,
@@ -1277,19 +1316,25 @@ export async function distillPitfallsIntoSkillsAi({
 } = {}) {
   const pitfalls = listPitfalls(limit, workspaceRoot);
   const grouped = new Map();
+  const wsAbsRoot = aiOptions?.wsAbsRoot || workspaceRoot || '';
 
   for (const p of pitfalls) {
     if (!p || !p.rule) continue;
     const matchedSlug = await inferTargetSkillFromContextAi(
       `${p.fileName || ''} ${p.rule}`,
       p.fileName ? [p.fileName] : [],
-      { customRoot: targetDir, ...aiOptions }
+      {
+        customRoot: targetDir,
+        workspaceRoot,
+        ...(wsAbsRoot ? { wsAbsRoot } : {}),
+        ...aiOptions,
+      }
     );
     const targetSlug = matchedSlug || (targetDir ? 'project-guardrails' : '');
     appendPitfallToGroup(grouped, p, targetSlug);
   }
 
-  const evolvedSkills = applyDistilledPitfallGroups(grouped, { dryRun, targetDir });
+  const evolvedSkills = applyDistilledPitfallGroups(grouped, { dryRun, targetDir, workspaceRoot });
 
   return {
     ok: true,

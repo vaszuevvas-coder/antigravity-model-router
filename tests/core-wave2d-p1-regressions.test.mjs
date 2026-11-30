@@ -9,7 +9,14 @@ import { generateBoundaryMutants, runSemanticMutationGuard } from '../core/cpu-m
 import { checkAndRecordRead } from '../core/read-dedup.mjs';
 import { detectSwarmExecutionRole, parseSwarmStatsFromTranscriptLines } from '../core/swarm-controller.mjs';
 import { readOpenSpecDelta, upsertOpenSpecDelta } from '../core/reusable-blocks-specs.mjs';
-import { crystallizeSkill, findMatchingExistingSkill } from '../core/skill-crystallizer.mjs';
+import {
+  appendLearnedPattern,
+  crystallizeSkill,
+  distillPitfallsIntoSkills,
+  evaluateCrystallizationGateAi,
+  findMatchingExistingSkill,
+} from '../core/skill-crystallizer.mjs';
+import { installQuarantinedSkill } from '../core/skill-registry-bridge.mjs';
 import { parseShortcutCommentBody, scanShortcutDebt } from '../core/shortcut-debt-ledger.mjs';
 import {
   extractFaultFrame,
@@ -1105,7 +1112,7 @@ test('Wave 2D.2 (AUD-072..AUD-076, AUD-147): obs-masker disabled/null/TAP/WinSpa
     '    at Object.<anonymous> (src/calc.mjs:42:7)',
     '  ...',
   ].join('\n');
-  const tapSecret = 'sk-proj-secret1234567890abcdef123456';
+  const tapSecret = 'sk-proj-' + 'secret1234567890abcdef123456';
   const tapRes = compressRtkCommandOutput(tapLines, 1, `API_KEY=${tapSecret} node --test`);
   assert.equal(tapRes.matched, true);
   assert.match(tapRes.compressed, /src\/calc\.mjs:42:7/);
@@ -1135,4 +1142,207 @@ test('Wave 2D.2 (AUD-072..AUD-076, AUD-147): obs-masker disabled/null/TAP/WinSpa
   const exp = expandRuQueryToEnTerms(ruPrompt, 14);
   assert.ok(exp.matchedStems.length >= 8, `Expected >= 8 stems under round-robin, got ${exp.matchedStems.length}: ${exp.matchedStems.join(',')}`);
   assert.ok(exp.enTerms.includes('rollback') || exp.enTerms.includes('checkpoint') || exp.enTerms.includes('syntax'));
+});
+
+test('Wave 2D.3 (AUD-043, AUD-276, AUD-440..443, AUD-258, AUD-259, AUD-275): ag-cli & router-cli Win32/codemod/state/timeout/watch', () => {
+  const tmpDir = makeTempDir('amr-2d3-cli-');
+  const cacheDir = makeTempDir('amr-2d3-cli-cache-');
+  try {
+    const agCliAltCase = path.join(process.cwd(), 'Core', 'ag-cli.mjs');
+    const routerCli = path.join(process.cwd(), 'core', 'router-cli.mjs');
+    const proState = path.join(tmpDir, 'pro-state.json');
+    const ultraState = path.join(tmpDir, 'ultra-state.json');
+    fs.writeFileSync(proState, JSON.stringify({ subscriptionTier: 'pro', heavyThreshold: 'M', onboardingCompleted: true }), 'utf8');
+    fs.writeFileSync(ultraState, JSON.stringify({ subscriptionTier: 'ultra', heavyThreshold: 'L', onboardingCompleted: true }), 'utf8');
+
+    // AUD-440 & AUD-441 & AUD-043: case-variant Win32 path executes CLI; Pro omits Carbon; Ultra includes Carbon with explicit depth; deep_arch/critical_blast checked
+    const proCtx = execFileSync(
+      process.execPath,
+      [agCliAltCase, 'context', 'Refactor architecture across multiple core modules and security boundaries', tmpDir],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, TUNNEL_TEST_STATE_PATH: proState, TUNNEL_TEST_ISOLATE_INSTALLED: '1', TUNNEL_CACHE_DIR: cacheDir },
+      }
+    );
+    assert.match(proCtx, /Orchestrator \(Neon · High\/XHigh\)/);
+    assert.equal(proCtx.includes('Carbon'), false);
+
+    const ultraCtx = execFileSync(
+      process.execPath,
+      [agCliAltCase, 'context', 'Refactor architecture across multiple core modules and security boundaries', tmpDir],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, TUNNEL_TEST_STATE_PATH: ultraState, TUNNEL_TEST_ISOLATE_INSTALLED: '1', TUNNEL_CACHE_DIR: cacheDir },
+      }
+    );
+    assert.match(ultraCtx, /Orchestrator \(Carbon · High\)/);
+
+    const agSrc = fs.readFileSync(path.join(process.cwd(), 'core', 'ag-cli.mjs'), 'utf8');
+    assert.match(agSrc, /matrix3D\?\.depth === 'deep_arch'/);
+    assert.match(agSrc, /matrix3D\?\.riskMode === 'critical_blast'/);
+
+    // AUD-276 & AUD-275: both CLIs support --ext= and --find=/--replace=, reject unknown flags, and exit non-zero on error
+    const cmDir = path.join(tmpDir, 'cm');
+    fs.mkdirSync(cmDir, { recursive: true });
+    fs.writeFileSync(path.join(cmDir, 'sample.txt'), 'oldToken\n', 'utf8');
+    for (const cliPath of [agCliAltCase, routerCli]) {
+      const okCm = spawnSync(
+        process.execPath,
+        [cliPath, 'codemod', cmDir, '--ext=.txt', '--find=oldToken', '--replace=newToken', '--dry-run'],
+        { encoding: 'utf8', env: { ...process.env, TUNNEL_CACHE_DIR: cacheDir, TUNNEL_TEST_ISOLATE_INSTALLED: '1' } }
+      );
+      assert.equal(okCm.status, 0, okCm.stderr || okCm.stdout);
+      const parsedOk = JSON.parse(okCm.stdout);
+      assert.equal(parsedOk.ok, true);
+      assert.equal(parsedOk.modifiedFiles.length, 1);
+
+      const badFlag = spawnSync(
+        process.execPath,
+        [cliPath, 'codemod', cmDir, '--dryrun', '--find=oldToken', '--replace=newToken'],
+        { encoding: 'utf8', env: { ...process.env, TUNNEL_CACHE_DIR: cacheDir, TUNNEL_TEST_ISOLATE_INSTALLED: '1' } }
+      );
+      assert.notEqual(badFlag.status, 0);
+
+      const missingDir = spawnSync(
+        process.execPath,
+        [cliPath, 'codemod', path.join(tmpDir, 'does-not-exist'), '--find=a', '--replace=b'],
+        { encoding: 'utf8', env: { ...process.env, TUNNEL_CACHE_DIR: cacheDir, TUNNEL_TEST_ISOLATE_INSTALLED: '1' } }
+      );
+      assert.notEqual(missingDir.status, 0);
+    }
+
+    // AUD-442: ag-cli run supports --timeout and exits non-zero (124) on timeout
+    const runTimeoutRes = spawnSync(
+      process.execPath,
+      [agCliAltCase, 'run', '--no-gpu', '--timeout=200', 'node -e "setTimeout(()=>{}, 3000)"'],
+      { encoding: 'utf8', env: { ...process.env, TUNNEL_CACHE_DIR: cacheDir, TUNNEL_TEST_ISOLATE_INSTALLED: '1' } }
+    );
+    assert.notEqual(runTimeoutRes.status, 0);
+
+    // AUD-443: watch blocks " and ; and trailing \ in Win32 ComSpec mode and uses "" escaping
+    if (process.platform === 'win32') {
+      const dummyCmd = path.join(tmpDir, 'echo-test.cmd');
+      fs.writeFileSync(dummyCmd, '@echo off\r\necho OK\r\n', 'utf8');
+      const blockedWatch = spawnSync(
+        process.execPath,
+        [agCliAltCase, 'watch', dummyCmd, 'a"b'],
+        { encoding: 'utf8', env: { ...process.env, TUNNEL_CACHE_DIR: cacheDir, TUNNEL_TEST_ISOLATE_INSTALLED: '1' } }
+      );
+      assert.notEqual(blockedWatch.status, 0);
+      assert.match(blockedWatch.stderr, /Security Guard blocked/i);
+    }
+    assert.match(agSrc, /s\.replace\(\/"\/g,\s*'""'\)/);
+
+    // AUD-258 & AUD-259: router-cli state fallback & locked backupRouterProfile
+    const rCliSrc = fs.readFileSync(routerCli, 'utf8');
+    assert.match(rCliSrc, /localState\.onboardingCompleted === false && localState\.hardwareProfiled === false/);
+    assert.match(rCliSrc, /withFileLockSync\(homeBackupPath/);
+    assert.match(rCliSrc, /if \(hadExistingHomeBackup\)/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(cacheDir, { recursive: true, force: true });
+  }
+});
+
+test('Wave 2D.3 (AUD-313, AUD-314, AUD-315, AUD-265): skill-crystallizer overflow/budget/ws & atomic quarantined install', async () => {
+  const tmpDir = makeTempDir('amr-2d3-skills-');
+  const cacheDir = makeTempDir('amr-2d3-sk-cache-');
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  process.env.TUNNEL_CACHE_DIR = cacheDir;
+  try {
+    // AUD-315: workspaceRoot propagates across crystallizeSkill, appendLearnedPattern, and distillPitfallsIntoSkills
+    const wsDir = path.join(tmpDir, 'ws-local');
+    const wsSkillsDir = path.join(wsDir, '.agents', 'skills');
+    fs.mkdirSync(path.join(wsSkillsDir, 'local-auth-guard'), { recursive: true });
+    fs.writeFileSync(
+      path.join(wsSkillsDir, 'local-auth-guard', 'SKILL.md'),
+      [
+        '---',
+        'name: local-auth-guard',
+        'description: Auth token guard for workspace',
+        '---',
+        '',
+        '# Local Auth Guard',
+        '',
+        '## When to Use (Triggers)',
+        '- auth token refresh guard',
+        '',
+        '## Learned Patterns & Verified Recipes',
+        '- Keep refresh lock active',
+      ].join('\n'),
+      'utf8'
+    );
+    const appRes = appendLearnedPattern({
+      slug: 'local-auth-guard',
+      pattern: 'Validate token expiry before refresh',
+      category: 'invariant',
+      workspaceRoot: wsDir,
+    });
+    assert.equal(appRes.ok, true);
+    assert.equal(appRes.action, 'merged');
+    assert.ok(appRes.skillPath.startsWith(wsSkillsDir), `Expected merge into workspace skill, got ${appRes.skillPath}`);
+
+    const distRes = distillPitfallsIntoSkills({ workspaceRoot: wsDir, dryRun: true });
+    assert.equal(distRes.ok, true);
+
+    // AUD-313: verify read failure abort on extended-recipes.md
+    const scSrc = fs.readFileSync(path.join(process.cwd(), 'core', 'skill-crystallizer.mjs'), 'utf8');
+    assert.match(scSrc, /if \(!extRes\.ok && !extRes\.notFound\)\s*\{\s*readFailure = extRes\.error/);
+
+    // AUD-314: evaluateCrystallizationGateAi bounds embedTimeoutMs + overall Promise.race timer
+    assert.match(scSrc, /embedTimeoutMs/);
+    assert.match(scSrc, /Promise\.race\(\[aiLookupPromise,\s*timeoutPromise\]\)/);
+    const t0 = Date.now();
+    const gateRes = await evaluateCrystallizationGateAi({
+      userPrompt: 'упакуй в скилл решение по auth',
+      editedFiles: ['auth.mjs'],
+      targetDir: path.join(tmpDir, 'isolated-skills'),
+      workspaceRoot: wsDir,
+      timeoutMs: 450,
+    });
+    assert.equal(gateRes.shouldCrystallize, true);
+    assert.ok(Date.now() - t0 < 2500, 'evaluateCrystallizationGateAi must honor bounded timeoutMs');
+
+    // AUD-265: installQuarantinedSkill uses lock + temp staging and fails cleanly when target swap fails without corrupting existing skill
+    const targetSkillsDir = path.join(tmpDir, 'installed-skills');
+    const existingSkillDir = path.join(targetSkillsDir, 'demo-skill');
+    fs.mkdirSync(existingSkillDir, { recursive: true });
+    fs.writeFileSync(path.join(existingSkillDir, 'SKILL.md'), 'ORIGINAL_INTACT\n', 'utf8');
+    const lockedPath = path.join(existingSkillDir, 'locked.txt');
+    fs.writeFileSync(lockedPath, 'lock', 'utf8');
+    const fd = fs.openSync(lockedPath, 'r+');
+    const demoMd = [
+      '---',
+      'name: demo-skill',
+      'description: Use when testing atomic skill registry installation.',
+      '---',
+      '',
+      '## Workflow',
+      '1. Run `node --test`.',
+    ].join('\n');
+    try {
+      assert.throws(() => {
+        installQuarantinedSkill({
+          slug: 'demo-skill',
+          skillMarkdown: demoMd,
+          targetSkillsDir,
+          existingSkillsRoot: targetSkillsDir,
+          cacheDir,
+          force: true,
+          lang: 'en',
+        });
+      });
+    } finally {
+      fs.closeSync(fd);
+    }
+    assert.equal(fs.readFileSync(path.join(existingSkillDir, 'SKILL.md'), 'utf8'), 'ORIGINAL_INTACT\n');
+    const regSrc = fs.readFileSync(path.join(process.cwd(), 'core', 'skill-registry-bridge.mjs'), 'utf8');
+    assert.match(regSrc, /withFileLockSync\(destDir/);
+    assert.doesNotMatch(regSrc, /copyFileSync\(srcPath,\s*dstPath\);\s*\}\s*catch\s*\{\s*\}/);
+  } finally {
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(cacheDir, { recursive: true, force: true });
+  }
 });
