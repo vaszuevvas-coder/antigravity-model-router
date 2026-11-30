@@ -618,6 +618,9 @@ function loadEvalPrompts(skillDir, explicitEvalFile = '') {
       error: foundExisting ? (lastParseError || `Failed to read eval file: ${explicitEvalFile}`) : `Eval file not found: ${explicitEvalFile}`,
     };
   }
+  if (foundExisting && lastParseError) {
+    return { positive: [], negative: [], error: lastParseError };
+  }
   return { positive: [], negative: [], error: '' };
 }
 
@@ -629,10 +632,14 @@ function loadEvalPrompts(skillDir, explicitEvalFile = '') {
  */
 export function auditSkill(targetPathOrSlug, { skillsRoot = DEFAULT_SKILLS_ROOT, evalFile = '' } = {}) {
   const rawTarget = String(targetPathOrSlug || '').trim();
+  const isBareSlug = rawTarget && !/[\\/]/.test(rawTarget) && rawTarget !== '.' && rawTarget !== '..';
+  const rootCandidate = isBareSlug ? join(resolve(skillsRoot), rawTarget) : '';
   const directCandidate = rawTarget ? resolve(rawTarget) : '';
   let skillDir = '';
 
-  if (directCandidate && existsSync(join(directCandidate, 'SKILL.md'))) {
+  if (rootCandidate && existsSync(join(rootCandidate, 'SKILL.md'))) {
+    skillDir = canonicalizeDirPath(rootCandidate);
+  } else if (directCandidate && existsSync(join(directCandidate, 'SKILL.md'))) {
     skillDir = canonicalizeDirPath(directCandidate);
   } else if (directCandidate && basename(directCandidate) === 'SKILL.md' && existsSync(directCandidate)) {
     skillDir = canonicalizeDirPath(dirname(directCandidate));
@@ -745,7 +752,7 @@ export function auditAllSkills(skillsRoot = DEFAULT_SKILLS_ROOT) {
     .map((d) => d.name)
     .sort();
 
-  const results = slugs.map((slug) => auditSkill(slug, { skillsRoot: root }));
+  const results = slugs.map((slug) => auditSkill(join(root, slug), { skillsRoot: root }));
   const total = results.length;
   const averageScore = total > 0 ? Math.round(results.reduce((sum, r) => sum + r.score, 0) / total) : 0;
   const ok = results.every((r) => r.ok);

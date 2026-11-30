@@ -96,8 +96,17 @@ function isTestOrFixtureFile(relPath) {
 }
 
 function isMaskedOrPlaceholderToken(token) {
-  const s = String(token || '').toLowerCase();
-  if (/(\*{4,}|x{4,}|0{8,}|1{8,}|a{8,}|example|sample|dummy|fake|test|placeholder|redacted)/i.test(s)) {
+  const raw = String(token || '').trim();
+  if (!raw) return true;
+  const body = raw.replace(/^(?:sk-(?:proj-|ant-|live-|test-)?|github_pat_|gh[pousr]_|akia|asia|aiza|xox[baprs]-)/i, '');
+  if (!body) return true;
+  if (/(\*{4,}|x{4,}|0{8,}|1{8,}|a{8,})/i.test(body)) {
+    return true;
+  }
+  if (
+    /(?:^|[-_./:])(example|sample|dummy|fake|test|placeholder|redacted)(?:$|[-_./:])/i.test(body) ||
+    /^(?:example|sample|dummy|fake|placeholder|redacted)(?=[0-9_.-]|$)/i.test(body)
+  ) {
     return true;
   }
   return false;
@@ -121,12 +130,74 @@ function isPlaceholderUser(userSegment) {
   return false;
 }
 
-function looksLikeRegexLiteralLine(line) {
-  const trimmed = String(line || '').replace(/https?:\/\/\S+/gi, '').trim();
-  return (
-    /(?:^|[=(,:!&|?+~^;{}\[\s])\/(?!\/)[^/\n]+\/[gimsuy]*/.test(trimmed)
-    && (trimmed.includes('RegExp') || trimmed.includes('_RE') || trimmed.includes('.test(') || trimmed.includes('.match(') || trimmed.includes('.replace('))
-  );
+function maskRegexLiteralsInLine(line) {
+  const src = String(line || '');
+  if (!src.includes('/')) return src;
+  let out = '';
+  let i = 0;
+  let quote = '';
+  let esc = false;
+  let lastNonWs = '';
+  while (i < src.length) {
+    const ch = src[i];
+    if (quote) {
+      out += ch;
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === quote) {
+        quote = '';
+        lastNonWs = ch;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '\'' || ch === '"' || ch === '`') {
+      quote = ch;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === '/' && src[i + 1] === '/') {
+      out += src.slice(i);
+      break;
+    }
+    if (ch === '/' && src[i + 1] !== '*') {
+      const tail = out.slice(-32);
+      const isUrlScheme = /https?:$/.test(tail);
+      const canRegex = !isUrlScheme && (!lastNonWs || '=(,:!&|?+~^;{}['.includes(lastNonWs) || /\b(?:return|throw|case|in|of|typeof|delete|void|else)\s*$/.test(tail));
+      if (canRegex) {
+        let j = i + 1;
+        let inClass = false;
+        let closed = false;
+        while (j < src.length) {
+          const rc = src[j];
+          if (rc === '\\' && j + 1 < src.length) {
+            j += 2;
+            continue;
+          }
+          if (rc === '[') inClass = true;
+          else if (rc === ']') inClass = false;
+          else if (rc === '/' && !inClass) {
+            j++;
+            while (j < src.length && /[dgimsuvy]/.test(src[j])) j++;
+            closed = true;
+            break;
+          }
+          j++;
+        }
+        if (closed) {
+          out += ' '.repeat(j - i);
+          lastNonWs = '/';
+          i = j;
+          continue;
+        }
+      }
+    }
+    out += ch;
+    if (!/\s/.test(ch)) lastNonWs = ch;
+    i++;
+  }
+  return out;
 }
 
 function runCmdSafe(bin, args, cwd, timeoutMs = 8000, opts = {}) {
@@ -154,8 +225,12 @@ function collectFilesToAudit(rootDir, stagedOnly = false) {
   const hasGitDir = fs.existsSync(path.join(rootDir, '.git'));
   const isGitRepo = hasGitDir || runCmdSafe('git', ['rev-parse', '--is-inside-work-tree'], rootDir).ok;
   if (isGitRepo) {
+    const topRes = runCmdSafe('git', ['rev-parse', '--show-toplevel'], rootDir);
+    const gitTopLevel = topRes.ok && topRes.stdout ? path.resolve(topRes.stdout) : path.resolve(rootDir);
+    const relPrefixRaw = toPosix(path.relative(gitTopLevel, path.resolve(rootDir))).replace(/^\.\//, '').replace(/\/+$/, '');
+    const repoRelPrefix = relPrefixRaw && relPrefixRaw !== '.' && !relPrefixRaw.startsWith('..') ? relPrefixRaw : '';
     const args = stagedOnly
-      ? ['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z']
+      ? ['diff', '--cached', '--name-only', '--diff-filter=ACMR', '--relative', '-z']
       : ['ls-files', '-z'];
     const res = runCmdSafe('git', args, rootDir, 8000, { trim: false });
     if (res.ok) {
@@ -169,10 +244,10 @@ function collectFilesToAudit(rootDir, stagedOnly = false) {
           }
         }
       }
-      return { isGit: true, files, stagedError: '' };
+      return { isGit: true, files, stagedError: '', gitTopLevel, repoRelPrefix };
     }
     if (stagedOnly) {
-      return { isGit: false, files: [], stagedError: res.stderr || 'Failed to read staged files from Git index' };
+      return { isGit: false, files: [], stagedError: res.stderr || 'Failed to read staged files from Git index', gitTopLevel, repoRelPrefix };
     }
   } else if (stagedOnly) {
     return { isGit: false, files: [], stagedError: 'Target directory is not a Git repository (--staged requires Git index)' };
@@ -223,9 +298,13 @@ export function scanTextForFingerprints(text, relPath, {
     if (!line) continue;
     const lineNum = i + 1;
     const seenOffsets = new Set();
-    const isRegexLine = line.length <= 4000 && looksLikeRegexLiteralLine(line);
+    const maskedLine = maskRegexLiteralsInLine(line);
+    const maskedChunks = maskedLine !== line ? chunkAuditLine(maskedLine) : null;
 
-    for (const { text: chunk, offset } of chunkAuditLine(line)) {
+    const rawChunks = chunkAuditLine(line);
+    for (let ci = 0; ci < rawChunks.length; ci += 1) {
+      const { text: chunk, offset } = rawChunks[ci];
+      const maskedChunk = maskedChunks ? (maskedChunks[ci]?.text ?? chunk) : chunk;
 
       // 1. Windows absolute user paths: C:\Users\<name>
       WIN_USER_PATH_RE.lastIndex = 0;
@@ -245,7 +324,14 @@ export function scanTextForFingerprints(text, relPath, {
             line: lineNum,
             message: `Current OS username leaked in Windows path: ${m[1]}${userSeg}`,
           });
-        } else if (!isTestFile && !isRegexLine && !isPlaceholderUser(userSeg)) {
+        }
+      }
+      if (!isTestFile) {
+        WIN_USER_PATH_RE.lastIndex = 0;
+        while ((m = WIN_USER_PATH_RE.exec(maskedChunk)) !== null) {
+          const userSeg = m[2];
+          const absPos = offset + m.index;
+          if (seenOffsets.has(`win:${absPos}`) || isPlaceholderUser(userSeg)) continue;
           seenOffsets.add(`win:${absPos}`);
           findings.push({
             severity: 'error',
@@ -275,7 +361,14 @@ export function scanTextForFingerprints(text, relPath, {
             line: lineNum,
             message: `Current OS username leaked in home path: ${m[1]}${userSeg}`,
           });
-        } else if (!isTestFile && !isRegexLine && !isPlaceholderUser(userSeg)) {
+        }
+      }
+      if (!isTestFile) {
+        UNIX_HOME_PATH_RE.lastIndex = 0;
+        while ((m = UNIX_HOME_PATH_RE.exec(maskedChunk)) !== null) {
+          const userSeg = m[2];
+          const absPos = offset + m.index;
+          if (seenOffsets.has(`unix:${absPos}`) || isPlaceholderUser(userSeg)) continue;
           seenOffsets.add(`unix:${absPos}`);
           findings.push({
             severity: 'error',
@@ -315,9 +408,9 @@ export function scanTextForFingerprints(text, relPath, {
       }
 
       // 4. Private LAN IPs in non-test files (skip loopback 127.0.0.1 and RFC 5737 doc ranges)
-      if (!isTestFile && !isRegexLine) {
+      if (!isTestFile) {
         LAN_IP_RE.lastIndex = 0;
-        while ((m = LAN_IP_RE.exec(chunk)) !== null) {
+        while ((m = LAN_IP_RE.exec(maskedChunk)) !== null) {
           const absPos = offset + m.index;
           if (seenOffsets.has(`lan:${absPos}`)) continue;
           seenOffsets.add(`lan:${absPos}`);
@@ -348,8 +441,8 @@ export function scanTextForSecrets(text, relPath) {
     const line = lines[i];
     if (!line) continue;
     const seenOffsets = new Set();
-    if (line.length <= 4000 && looksLikeRegexLiteralLine(line)) continue;
-    for (const { text: chunk, offset } of chunkAuditLine(line)) {
+    const scanLine = maskRegexLiteralsInLine(line);
+    for (const { text: chunk, offset } of chunkAuditLine(scanLine)) {
       for (const rule of SECRET_RULES) {
         rule.re.lastIndex = 0;
         let m;
@@ -888,7 +981,7 @@ export function auditGithubPublish({
   const resolvedHost = currentHostname || os.hostname() || '';
 
   const allFindings = [];
-  const { isGit, files, stagedError } = collectFilesToAudit(absRoot, stagedOnly);
+  const { isGit, files, stagedError, gitTopLevel, repoRelPrefix } = collectFilesToAudit(absRoot, stagedOnly);
   if (stagedOnly && stagedError) {
     allFindings.push({
       severity: 'error',
@@ -935,14 +1028,16 @@ export function auditGithubPublish({
   }
 
   let scannedFiles = 0;
+  const gitCwd = gitTopLevel || absRoot;
   for (const relPath of files) {
     let fileSize = 0;
+    const indexSpec = repoRelPrefix ? `${repoRelPrefix}/${relPath}` : relPath;
     if (stagedOnly && isGit) {
-      const lsRes = runCmdSafe('git', ['ls-files', '-s', '--', relPath], absRoot);
+      const lsRes = runCmdSafe('git', ['--literal-pathspecs', 'ls-files', '-s', '--', indexSpec], gitCwd);
       if (!lsRes.ok || !lsRes.stdout) continue;
       const mode = lsRes.stdout.split(/\s+/)[0];
       if (mode !== '100644' && mode !== '100755') continue; // skip submodules/symlinks
-      const szRes = runCmdSafe('git', ['cat-file', '-s', `:${relPath}`], absRoot);
+      const szRes = runCmdSafe('git', ['cat-file', '-s', `:${indexSpec}`], gitCwd);
       if (!szRes.ok) continue;
       fileSize = Number(szRes.stdout);
       if (!Number.isFinite(fileSize)) continue;
@@ -1021,8 +1116,8 @@ export function auditGithubPublish({
     let text = '';
     try {
       const buf = stagedOnly && isGit
-        ? execFileSync('git', ['show', `:${relPath}`], {
-            cwd: absRoot,
+        ? execFileSync('git', ['show', `:${indexSpec}`], {
+            cwd: gitCwd,
             maxBuffer: MAX_TEXT_SCAN_BYTES + 1024 * 1024,
             stdio: ['ignore', 'pipe', 'pipe'],
             timeout: 8000,

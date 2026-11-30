@@ -7,9 +7,12 @@ engineering report to disk.
 """
 
 import datetime
+import errno
 import json
 import os
 import re
+import time
+import uuid
 from pathlib import Path
 
 
@@ -200,10 +203,27 @@ def collect_repo_manifest(root_dir):
 def atomic_write_text(path_obj, text):
     target = Path(path_obj)
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = target.with_suffix(target.suffix + ".tmp")
-    with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(text)
-    os.replace(tmp_path, target)
+    tmp_path = target.parent / f".{target.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        retryable_errnos = {errno.EACCES, errno.EPERM, errno.EBUSY}
+        for attempt in range(6):
+            try:
+                os.replace(tmp_path, target)
+                return
+            except OSError as exc:
+                win_err = getattr(exc, "winerror", None)
+                is_retryable = isinstance(exc, PermissionError) or exc.errno in retryable_errnos or win_err in (5, 32)
+                if not is_retryable or attempt == 5:
+                    raise
+                time.sleep(0.05 * (2 ** attempt))
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
 
 
 def save_checkpoint(checkpoint_dir, name, data):
@@ -217,20 +237,59 @@ def write_progressive_report(output_path, md_text):
     return str(output_path)
 
 
+def safe_int(val, default=0):
+    try:
+        if val is None or isinstance(val, bool):
+            return default
+        return int(float(val))
+    except (TypeError, ValueError):
+        return default
+
+
+def parse_agent_dict(res):
+    if isinstance(res, dict):
+        return res
+    if isinstance(res, str):
+        raw = res.strip()
+        if raw.startswith("```"):
+            raw = re.sub(r"^```(?:json)?\s*", "", raw, flags=re.IGNORECASE)
+            raw = re.sub(r"\s*```$", "", raw).strip()
+        if raw:
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    return parsed
+            except (ValueError, TypeError):
+                return None
+    return None
+
+
 async def safe_run_agent(prompt, schema, role, model="inherit", fallback=None):
     last_err = None
     for attempt in range(2):
+        attempt_model = "flash" if (attempt == 1 and model == "inherit") else model
+        attempt_prompt = (
+            prompt
+            if attempt == 0
+            else (
+                f"{prompt}\n\nIMPORTANT: Return ONLY valid JSON matching the required schema via `finish`. "
+                "Do NOT defer with `plan_execute_protocol` or `enter_plan_mode`."
+            )
+        )
         try:
             res = await agent(
-                prompt,
+                attempt_prompt,
                 schema=schema,
                 role=role if attempt == 0 else f"{role} (retry)",
                 type_name="self",
                 workspace="inherit",
-                model=model,
+                model=attempt_model,
             )
-            if res is not None:
-                return res
+            parsed = parse_agent_dict(res)
+            if isinstance(parsed, dict):
+                return parsed
+            last_err = ValueError(f"Non-dict agent output ({type(res).__name__})")
+            log(f"Warning: agent '{role}' attempt {attempt + 1} returned non-dict ({type(res).__name__})")
         except Exception as exc:
             last_err = exc
             log(f"Warning: agent '{role}' attempt {attempt + 1} failed: {exc}")
@@ -556,7 +615,7 @@ wave1_results = await parallel(
 all_ideas = []
 for w_res in wave1_results:
     if isinstance(w_res, dict) and isinstance(w_res.get("ideas"), list):
-        all_ideas.extend(w_res["ideas"])
+        all_ideas.extend(item for item in w_res["ideas"] if isinstance(item, dict))
 
 save_checkpoint(checkpoint_dir, "phase2_wave1", {"tracks": wave1_results, "total_ideas": len(all_ideas)})
 log(f"Phase 2 complete: collected {len(all_ideas)} raw ideas across {len(tracks)} tracks")
@@ -578,7 +637,7 @@ if profile["wave2_enabled"] and all_ideas:
     phase("Phase 3: Deep-Dive Wave 2")
     sorted_ideas = sorted(
         all_ideas,
-        key=lambda x: int(x.get("novelty_1_to_5") or 0),
+        key=lambda x: safe_int(x.get("novelty_1_to_5"), 0),
         reverse=True,
     )
     top_candidates = sorted_ideas[: min(15, len(sorted_ideas))]
@@ -702,12 +761,30 @@ Rules:
 
 Return JSON via `finish`."""
 
+    fallback_accepted = [
+        {
+            "id": it.get("id", ""),
+            "category": "Core Architecture",
+            "title": it.get("title", ""),
+            "impact": "Medium",
+            "effort": it.get("effort", "M"),
+            "risk": "Medium",
+            "target_files": it.get("target_files") if isinstance(it.get("target_files"), list) else [],
+            "pain_solved": it.get("problem", ""),
+            "existing_analog_check": (it.get("reality_check") or {}).get("existing_overlap", "Checked") if isinstance(it.get("reality_check"), dict) else "Checked",
+            "hidden_cost": "Requires verification during implementation",
+            "counter_argument": "Phase 4B critique fallback — uncritiqued surviving idea",
+            "verification_plan": "Run targeted unit tests + node install.js",
+            "sources": it.get("sources") if isinstance(it.get("sources"), list) else [],
+        }
+        for it in surviving_ideas
+    ]
     critique_res = await safe_run_agent(
         skeptic_prompt,
         schema=SKEPTIC_FILTER_SCHEMA,
         role="Skeptical Architect Filter",
         model="inherit",
-        fallback={"accepted": [], "rejected": [], "summary_stats": "Critique fallback"},
+        fallback={"accepted": fallback_accepted, "rejected": [], "summary_stats": "Critique fallback (kept surviving ideas)"},
     )
 else:
     critique_res = {
@@ -733,12 +810,14 @@ else:
         "summary_stats": f"Express pass: {len(surviving_ideas)} kept without Phase 4B filter",
     }
 
-all_rejected = pre_rejected + list(critique_res.get("rejected") or [])
+raw_rejected = critique_res.get("rejected") if isinstance(critique_res, dict) else []
+raw_accepted = critique_res.get("accepted") if isinstance(critique_res, dict) else []
+all_rejected = pre_rejected + (list(raw_rejected) if isinstance(raw_rejected, list) else [])
 critique_bundle = {
     "reality_checks": reality_results,
-    "accepted": critique_res.get("accepted") or [],
+    "accepted": list(raw_accepted) if isinstance(raw_accepted, list) else [],
     "rejected": all_rejected,
-    "summary_stats": critique_res.get("summary_stats", ""),
+    "summary_stats": str(critique_res.get("summary_stats", "")) if isinstance(critique_res, dict) else "",
 }
 save_checkpoint(checkpoint_dir, "phase4_critique", critique_bundle)
 log(f"Phase 4B complete: {len(critique_bundle['accepted'])} accepted, {len(all_rejected)} rejected total")
@@ -805,9 +884,12 @@ final_res = await safe_run_agent(
     },
 )
 
-final_md = str(final_res.get("markdown") or "").strip()
+final_md = str((final_res.get("markdown") if isinstance(final_res, dict) else "") or "").strip()
 if not final_md:
     final_md = json.dumps(critique_bundle, ensure_ascii=False, indent=2)
+
+raw_highlights = final_res.get("top_highlights") if isinstance(final_res, dict) else []
+top_highlights = list(raw_highlights) if isinstance(raw_highlights, list) else []
 
 write_progressive_report(output_path, final_md + "\n")
 save_checkpoint(
@@ -819,12 +901,12 @@ save_checkpoint(
         "raw_ideas": len(all_ideas),
         "accepted": len(critique_bundle["accepted"]),
         "rejected": len(all_rejected),
-        "top_highlights": final_res.get("top_highlights") or [],
+        "top_highlights": top_highlights,
     },
 )
 
 log(f"R&D report saved to: {output_path}")
-for h in final_res.get("top_highlights") or []:
+for h in top_highlights:
     log(f"Highlight: {h}")
 
 print(
@@ -837,7 +919,7 @@ print(
             "raw_ideas": len(all_ideas),
             "accepted": len(critique_bundle["accepted"]),
             "rejected": len(all_rejected),
-            "top_highlights": final_res.get("top_highlights") or [],
+            "top_highlights": top_highlights,
         },
         ensure_ascii=False,
         indent=2,

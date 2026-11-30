@@ -209,6 +209,134 @@ function findSimpleAlias(line, symbolName) {
   return null;
 }
 
+function scanJsCodeLines(lines) {
+  let inBlockComment = false;
+  let inTemplate = false;
+  const templateExprBraceDepths = [];
+  let braceDepth = 0;
+  const scanned = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
+    let inQuote = null;
+    let esc = false;
+    let codeOnly = '';
+
+    for (let j = 0; j < rawLine.length; j++) {
+      const ch = rawLine[j];
+      const next = rawLine[j + 1];
+
+      if (inBlockComment) {
+        codeOnly += ' ';
+        if (ch === '*' && next === '/') {
+          inBlockComment = false;
+          codeOnly += ' ';
+          j++;
+        }
+        continue;
+      }
+
+      if (inTemplate) {
+        if (esc) {
+          esc = false;
+          codeOnly += ' ';
+        } else if (ch === '\\') {
+          esc = true;
+          codeOnly += ' ';
+        } else if (ch === '$' && next === '{') {
+          templateExprBraceDepths.push(braceDepth);
+          braceDepth++;
+          inTemplate = false;
+          codeOnly += '${';
+          j++;
+        } else if (ch === '`') {
+          inTemplate = false;
+          codeOnly += '`';
+        } else {
+          codeOnly += ' ';
+        }
+        continue;
+      }
+
+      if (inQuote) {
+        codeOnly += ch;
+        if (esc) {
+          esc = false;
+        } else if (ch === '\\') {
+          esc = true;
+        } else if (ch === inQuote) {
+          inQuote = null;
+        }
+        continue;
+      }
+
+      if (ch === '/' && next === '*') {
+        inBlockComment = true;
+        codeOnly += '  ';
+        j++;
+        continue;
+      }
+
+      if (ch === '/' && next === '/') {
+        break;
+      }
+
+      if (ch === '/') {
+        const before = codeOnly.replace(/[ \t]+$/, '');
+        const prevCh = before.slice(-1);
+        if (!prevCh || '=(,:!&|?+~^;{}['.includes(prevCh) || /\b(?:return|throw|case|in|of|typeof|delete|void|await|yield|else)\s*$/.test(before)) {
+          codeOnly += ch;
+          j++;
+          let inClass = false;
+          while (j < rawLine.length) {
+            const rc = rawLine[j];
+            codeOnly += rc;
+            if (rc === '\\' && j + 1 < rawLine.length) {
+              j++;
+              codeOnly += rawLine[j];
+              j++;
+              continue;
+            }
+            if (rc === '[') inClass = true;
+            else if (rc === ']') inClass = false;
+            else if (rc === '/' && !inClass) break;
+            j++;
+          }
+          continue;
+        }
+      }
+
+      if (ch === '`') {
+        inTemplate = true;
+        codeOnly += '`';
+        continue;
+      }
+
+      if (ch === '\'' || ch === '"') {
+        inQuote = ch;
+        codeOnly += ch;
+        continue;
+      }
+
+      if (ch === '{') {
+        braceDepth++;
+      } else if (ch === '}') {
+        braceDepth = Math.max(0, braceDepth - 1);
+        if (templateExprBraceDepths.length > 0 && braceDepth === templateExprBraceDepths[templateExprBraceDepths.length - 1]) {
+          templateExprBraceDepths.pop();
+          inTemplate = true;
+        }
+      }
+
+      codeOnly += ch;
+    }
+
+    scanned.push(codeOnly);
+  }
+
+  return scanned;
+}
+
 export function sliceSourceCode(sourceText, symbolName, options = {}) {
   if (typeof sourceText !== 'string' || !symbolName || typeof symbolName !== 'string') {
     return {
@@ -233,62 +361,20 @@ export function sliceSourceCode(sourceText, symbolName, options = {}) {
   const escapedSym = escapeRegex(symbolName);
   const baseRegex = makeIdentRegex(escapedSym);
 
-  // Phase 1: Scan for symbol matches and discover aliases
+  // Phase 1: Scan for symbol matches and discover aliases using unified comment/template/regex state machine
   const matchedLineIndices = new Set();
   const aliases = new Set();
-  let inBlockComment = false;
-  let inTemplate = false;
+  const scannedCodeLines = scanJsCodeLines(lines);
 
   for (let i = 0; i < lines.length; i++) {
-    const rawLine = lines[i];
-    const trimmed = rawLine.trim();
-    const wasInCommentOrTemplate = inBlockComment || inTemplate;
-
-    // Track multi-line block comment and template literal boundaries
-    let inQuote = null;
-    let esc = false;
-    for (let j = 0; j < rawLine.length; j++) {
-      const ch = rawLine[j];
-      const next = rawLine[j + 1];
-      if (inBlockComment) {
-        if (ch === '*' && next === '/') {
-          inBlockComment = false;
-          j++;
-        }
-        continue;
-      }
-      if (inTemplate) {
-        if (esc) esc = false;
-        else if (ch === '\\') esc = true;
-        else if (ch === '`') inTemplate = false;
-        continue;
-      }
-      if (inQuote) {
-        if (esc) esc = false;
-        else if (ch === '\\') esc = true;
-        else if (ch === inQuote) inQuote = null;
-        continue;
-      }
-      if (ch === '/' && next === '*') {
-        inBlockComment = true;
-        j++;
-      } else if (ch === '/' && next === '/') {
-        break;
-      } else if (ch === '`') {
-        inTemplate = true;
-      } else if (ch === '\'' || ch === '"') {
-        inQuote = ch;
-      }
-    }
-
+    const codeOnly = scannedCodeLines[i];
+    const trimmed = codeOnly.trim();
     if (!trimmed || isCommentOnlyLine(trimmed)) continue;
 
-    if (baseRegex.test(rawLine)) {
+    if (baseRegex.test(codeOnly)) {
       matchedLineIndices.add(i);
-      if (!wasInCommentOrTemplate) {
-        const alias = findSimpleAlias(rawLine, symbolName);
-        if (alias) aliases.add(alias);
-      }
+      const alias = findSimpleAlias(codeOnly, symbolName);
+      if (alias) aliases.add(alias);
     }
   }
 
@@ -297,10 +383,10 @@ export function sliceSourceCode(sourceText, symbolName, options = {}) {
     for (const alias of aliases) {
       const aliasRegex = makeIdentRegex(escapeRegex(alias));
       for (let i = 0; i < lines.length; i++) {
-        const rawLine = lines[i];
-        const trimmed = rawLine.trim();
+        const codeOnly = scannedCodeLines[i];
+        const trimmed = codeOnly.trim();
         if (!trimmed || isCommentOnlyLine(trimmed)) continue;
-        if (aliasRegex.test(rawLine)) {
+        if (aliasRegex.test(codeOnly)) {
           matchedLineIndices.add(i);
         }
       }

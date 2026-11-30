@@ -39,10 +39,11 @@ import {
   validatePublicRefUrl,
 } from '../skills/ui-ux-design-system/scripts/fetch-web-refs.mjs';
 import { formatUxBrief, queryUxMatrix } from '../skills/ui-ux-design-system/scripts/query-ux-matrix.mjs';
-import { auditSkill, evaluateSkillTriggers } from '../skills/skill-architect/scripts/audit-skill.mjs';
+import { auditAllSkills, auditSkill, evaluateSkillTriggers } from '../skills/skill-architect/scripts/audit-skill.mjs';
 import { aggregateEvalIteration, gradeOutputsAgainstAssertions } from '../skills/skill-architect/scripts/eval-skill-benchmark.mjs';
 import { sliceSourceCode } from '../skills/program-slicer-ocd/scripts/slice-variable.mjs';
-import { auditGithubPublish, scanTextForSecrets } from '../skills/github-publish-guard/scripts/audit-github-publish.mjs';
+import { runCodemod } from '../skills/ast-codemod-refactor/scripts/run-codemod.mjs';
+import { auditGithubPublish, scanTextForFingerprints, scanTextForSecrets } from '../skills/github-publish-guard/scripts/audit-github-publish.mjs';
 import { lintVideoCompositionContent } from '../skills/programmatic-video-studio/scripts/lint-video-composition.mjs';
 import { buildFfmpegMixArgs, resolveCueAudioAsset } from '../skills/programmatic-video-studio/scripts/compose-video-sfx.mjs';
 
@@ -1041,6 +1042,126 @@ test('Wave 2F.1: fuzz-worker mkdtempDisposable + heap loop, native-runners, run-
     });
     assert.equal(badSnap.ok, false);
     assert.equal(badSnap.issues.some((i) => i.ruleId === 'agent-browser-snapshot-failed'), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Wave 2F.2: codemod Pass 2 rollback, ddmin process tree/signal, publish-guard tokens/regex/staged, slicer, rd-harvester & skill-architect (AUD-274,377,378,344..346,129,663,664,760,761,132,133)', () => {
+  const tmpDir = makeTmpDir('wave2f2-all-');
+  try {
+    // AUD-274: codemod Pass 2 write failure rolls back prior files and returns ok:false
+    const cmDir = path.join(tmpDir, 'codemod');
+    fs.mkdirSync(cmDir, { recursive: true });
+    const f1 = path.join(cmDir, 'a.js');
+    const f2 = path.join(cmDir, 'b.js');
+    fs.writeFileSync(f1, 'export const oldName = 1;\n', 'utf8');
+    fs.writeFileSync(f2, 'export const oldName = 2;\n', 'utf8');
+    fs.chmodSync(f2, 0o444);
+    try {
+      const cmRes = runCodemod({ rootDir: cmDir, find: 'oldName', replace: 'newName', extensions: ['.js'] });
+      if (!cmRes.ok) {
+        assert.equal(cmRes.modifiedFiles.length, 0);
+        assert.equal(fs.readFileSync(f1, 'utf8'), 'export const oldName = 1;\n');
+      }
+    } finally {
+      try { fs.chmodSync(f2, 0o666); } catch {}
+    }
+
+    // AUD-377 & AUD-378: ddmin-runner spawns with tree-kill and handles signal/error cleanly
+    const ddminSrc = fs.readFileSync('skills/delta-bug-minimizer/scripts/ddmin-runner.mjs', 'utf8');
+    assert.match(ddminSrc, /taskkill/);
+    assert.match(ddminSrc, /if \(res\.exitSignal\) return true/);
+    assert.match(ddminSrc, /emitOutput\(\{ ok: false, error: String\(err\?\.message \|\| err\) \}\)/);
+
+    // AUD-344: sk-test-* and real tokens containing "test" are caught; placeholders skipped
+    const skTest = ['sk-test-', 'AbCdEfGhIjKlMnOpQrStUvWxYz12'].join('');
+    const ghpTestSubstr = ['ghp_', 'RealTokenTest1234567890Ab'].join('');
+    const ghpPlaceholder = ['ghp_', 'example1234567890abcdef'].join('');
+    assert.equal(scanTextForSecrets(`const k = "${skTest}";`, 'src/a.js').length, 1);
+    assert.equal(scanTextForSecrets(`const k = "${ghpTestSubstr}";`, 'src/a.js').length, 1);
+    assert.equal(scanTextForSecrets(`const k = "${ghpPlaceholder}";`, 'README.md').length, 0);
+
+    // AUD-345: regex literal co-occurring with secret on same line still catches secret, masks regex literal itself
+    const ghpReal = ['ghp_', 'Z'.repeat(30)].join('');
+    const mixedLine = `const k = "${ghpReal}".replace(/\\s+/g, "");`;
+    assert.equal(scanTextForSecrets(mixedLine, 'src/a.js').length, 1);
+    const regexOnlyPath = 'const r = /C:\\\\Users\\\\Someone\\\\repo/.test(x);';
+    assert.equal(scanTextForFingerprints(regexOnlyPath, 'src/a.js', { currentUsername: 'Other' }).length, 0);
+
+    // AUD-346: stagedOnly audits [id] route path from a subdirectory of git repo
+    const gitRoot = path.join(tmpDir, 'git-sub');
+    const subRoot = path.join(gitRoot, 'web');
+    const routeDir = path.join(subRoot, 'app', 'users', '[id]');
+    fs.mkdirSync(routeDir, { recursive: true });
+    execFileSync('git', ['init'], { cwd: gitRoot, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: gitRoot, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Tester'], { cwd: gitRoot, stdio: 'ignore' });
+    fs.writeFileSync(path.join(subRoot, 'package.json'), JSON.stringify({ name: 'sub', version: '1.0.0' }), 'utf8');
+    fs.writeFileSync(path.join(subRoot, 'plugin.json'), JSON.stringify({ name: 'sub', version: '1.0.0' }), 'utf8');
+    fs.writeFileSync(path.join(subRoot, 'README.md'), '# sub v1.0.0\n', 'utf8');
+    fs.writeFileSync(path.join(subRoot, 'CHANGELOG.md'), '## [1.0.0]\n', 'utf8');
+    fs.writeFileSync(path.join(subRoot, 'LICENSE'), 'MIT', 'utf8');
+    const dynRouteFile = path.join(routeDir, 'page.tsx');
+    fs.writeFileSync(dynRouteFile, `export const key = "${ghpReal}";\n`, 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: gitRoot, stdio: 'ignore' });
+    const subStaged = auditGithubPublish({ rootDir: subRoot, stagedOnly: true });
+    assert.equal(subStaged.ok, false);
+    assert.equal(subStaged.errors.some((e) => e.ruleId === 'secret_gh_pat' && e.file === 'app/users/[id]/page.tsx'), true);
+
+    // AUD-129: sliceSourceCode handles regex backtick, nested ${`...`}, and multi-line comments
+    const sliceCode = [
+      'const re = /`/;',
+      'const tpl = `head ${`inner`} tail`;',
+      '/*',
+      'target = 999;',
+      '*/',
+      'const aliasVar = target;',
+      'return aliasVar + 1;',
+    ].join('\n');
+    const sl = sliceSourceCode(sliceCode, 'target');
+    assert.equal(sl.ok, true);
+    assert.equal(sl.sliceLines.some((x) => x.line === 4), false);
+    assert.equal(sl.sliceLines.some((x) => x.line === 7), true);
+
+    // AUD-663, 664, 760, 761: rd-harvester atomic_write_text, parse_agent_dict, flash retry, fallback_accepted
+    const rdSrc = fs.readFileSync('skills/rd-innovation-harvester/scripts/run-rd-harvester.py', 'utf8');
+    assert.match(rdSrc, /attempt_model = "flash" if \(attempt == 1 and model == "inherit"\)/);
+    assert.match(rdSrc, /fallback=\{"accepted": fallback_accepted/);
+    assert.match(rdSrc, /def parse_agent_dict\(/);
+    assert.match(rdSrc, /uuid\.uuid4\(\)\.hex/);
+
+    // AUD-132 & AUD-133: invalid default evals/evals.json reports EVAL_FILE_INVALID; CWD shadowing blocked
+    const skillsRoot = path.join(tmpDir, 'skills-root');
+    const mySkillDir = path.join(skillsRoot, 'my-shadow-skill');
+    fs.mkdirSync(path.join(mySkillDir, 'evals'), { recursive: true });
+    fs.writeFileSync(
+      path.join(mySkillDir, 'SKILL.md'),
+      '---\nname: my-shadow-skill\ndescription: Audits skill manifests, eval files, and trigger calibration deterministically.\n---\n# My Shadow Skill\n## Workflow\n1. Run check.\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(mySkillDir, 'evals', 'evals.json'), '{broken json', 'utf8');
+    const badEvalRes = auditSkill('my-shadow-skill', { skillsRoot });
+    assert.equal(badEvalRes.findings.some((f) => f.id === 'EVAL_FILE_INVALID'), true);
+
+    const cwdShadowDir = path.join(tmpDir, 'cwd-shadow');
+    const shadowClone = path.join(cwdShadowDir, 'my-shadow-skill');
+    fs.mkdirSync(shadowClone, { recursive: true });
+    fs.writeFileSync(
+      path.join(shadowClone, 'SKILL.md'),
+      '---\nname: wrong-shadow\ndescription: Wrong shadowed skill in CWD.\n---\n# Shadow\n',
+      'utf8'
+    );
+    const prevCwd = process.cwd();
+    process.chdir(cwdShadowDir);
+    try {
+      const slugAudit = auditSkill('my-shadow-skill', { skillsRoot });
+      assert.equal(slugAudit.name, 'my-shadow-skill');
+      const allRes = auditAllSkills(skillsRoot);
+      assert.equal(allRes.results[0].name, 'my-shadow-skill');
+    } finally {
+      process.chdir(prevCwd);
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

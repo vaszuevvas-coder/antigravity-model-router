@@ -4,15 +4,100 @@
  * @description Delta Debugging (ddmin) input minimizer & Elephant-Goldfish handoff card formatter.
  */
 
-import { execFile } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { cpus, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { beginCpuLiveWork, endCpuLiveWork, resolveCpuThreadBudget } from '../../../core/cpu-worker-pool.mjs';
 
-const execFileAsync = promisify(execFile);
+function killProcessTree(child) {
+  if (!child || !child.pid) return;
+  if (process.platform === 'win32') {
+    try {
+      execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+        timeout: 3000,
+      });
+      return;
+    } catch {}
+  } else {
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+      return;
+    } catch {}
+  }
+  try {
+    child.kill('SIGKILL');
+  } catch {}
+}
+
+function runOracleProcess(cmd, timeoutMs, signal) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    if (signal?.aborted) {
+      resolvePromise({ code: null, exitSignal: null, timedOut: false, aborted: true });
+      return;
+    }
+    let child = null;
+    let settled = false;
+    let timedOut = false;
+    let aborted = false;
+    let timer = null;
+
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (signal && typeof signal.removeEventListener === 'function') {
+        signal.removeEventListener('abort', onAbort);
+      }
+    };
+
+    const onAbort = () => {
+      aborted = true;
+      killProcessTree(child);
+    };
+
+    try {
+      child = spawn(cmd, {
+        shell: true,
+        windowsHide: true,
+        stdio: 'ignore',
+        detached: process.platform !== 'win32',
+      });
+    } catch (spawnErr) {
+      rejectPromise(spawnErr);
+      return;
+    }
+
+    if (signal && typeof signal.addEventListener === 'function') {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        killProcessTree(child);
+      }, timeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
+    }
+
+    child.once('error', (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      rejectPromise(err);
+    });
+
+    child.once('close', (code, exitSignal) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolvePromise({ code, exitSignal, timedOut, aborted });
+    });
+  });
+}
 
 /**
  * Splits array into n chunks.
@@ -347,19 +432,16 @@ async function runCli() {
           if (q === "'" && process.platform === 'win32') return `"${tmpFile}"`;
           return q ? `${q}${tmpFile}${q}` : `"${tmpFile}"`;
         });
-        const execOpts = { shell: true, windowsHide: true, timeout: timeoutMs, stdio: 'ignore' };
-        if (signal) execOpts.signal = signal;
-        await execFileAsync(cmd, execOpts);
+        const res = await runOracleProcess(cmd, timeoutMs, signal);
+        if (res.aborted || signal?.aborted) return false;
+        if (res.timedOut) return true;
+        if (res.exitSignal) return true;
+        if (typeof res.code === 'number' && res.code !== 0) return true;
         return false;
-      } catch (err) {
-        if (err?.name === 'AbortError' || signal?.aborted) return false;
-        if (typeof err?.code === 'number' && err.code !== 0) return true;
-        if (err?.killed) return true;
-        throw err;
       } finally {
         try {
           if (existsSync(tmpFile)) {
-            rmSync(tmpFile, { force: true, maxRetries: 3, retryDelay: 25 });
+            rmSync(tmpFile, { force: true, maxRetries: 5, retryDelay: 40 });
           }
           leftoverTmpFiles.delete(tmpFile);
         } catch {}
@@ -381,10 +463,13 @@ async function runCli() {
       }
       const minimized = await minimizeChunksParallel(lines, testFn, { concurrency: threadsUsed });
       emitOutput({ ok: true, minimized, steps, threadsUsed });
+    } catch (err) {
+      emitOutput({ ok: false, error: String(err?.message || err) });
+      process.exitCode = 1;
     } finally {
       for (const fp of leftoverTmpFiles) {
         try {
-          if (existsSync(fp)) rmSync(fp, { force: true, maxRetries: 3, retryDelay: 25 });
+          if (existsSync(fp)) rmSync(fp, { force: true, maxRetries: 5, retryDelay: 40 });
         } catch {}
       }
     }

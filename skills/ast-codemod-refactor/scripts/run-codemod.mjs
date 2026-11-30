@@ -159,21 +159,36 @@ export function runCodemod(options = {}) {
       }
     }
 
-    // Pass 2: write pre-verified edits to disk
+    // Pass 2: write pre-verified edits to disk atomically; roll back all written files on any write failure
+    let writeError = null;
     for (const entry of pendingWrites) {
       const { filePath, content, newContent, verified } = entry;
       try {
-        fs.writeFileSync(filePath, newContent, 'utf8');
+        atomicWriteJsonSync(filePath, newContent, { raw: true });
       } catch (writeErr) {
+        writeError = writeErr;
         rolledBack.push({ path: filePath, reason: `Write failure: ${writeErr.message}` });
-        continue;
+        for (const written of modifiedFiles) {
+          const orig = backupSnapshot[written.path];
+          if (typeof orig !== 'string') continue;
+          try {
+            atomicWriteJsonSync(written.path, orig, { raw: true });
+            rolledBack.push({ path: written.path, reason: 'Rolled back after Pass 2 write failure' });
+          } catch (rbErr) {
+            rollbackFailed.push({ path: written.path, reason: `Rollback failure: ${rbErr.message}` });
+          }
+        }
+        modifiedFiles.length = 0;
+        syntaxVerified = 0;
+        break;
       }
       if (verified) syntaxVerified++;
       modifiedFiles.push({ path: filePath, originalSize: content.length, newSize: newContent.length });
     }
 
     return {
-      ok: rollbackFailed.length === 0,
+      ok: !writeError && rollbackFailed.length === 0,
+      ...(writeError ? { error: `Write failure: ${writeError.message}` } : {}),
       scannedFiles: allFiles.length,
       modifiedFiles,
       syntaxVerified,
