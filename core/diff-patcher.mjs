@@ -196,7 +196,7 @@ export function computePatchedContent(originalContent, patchText) {
 
     const firstIdx = currentContent.indexOf(searchTargetEol);
     if (firstIdx !== -1) {
-      if (searchTargetEol.length > 0 && currentContent.indexOf(searchTargetEol, firstIdx + searchTargetEol.length) !== -1) {
+      if (searchTargetEol.length > 0 && currentContent.indexOf(searchTargetEol, firstIdx + 1) !== -1) {
         const preview = block.search.slice(0, 80).replace(/\r?\n/g, '↵ ');
         throw new Error(`Block #${blockIndex} SEARCH matches multiple locations (add more context): "${preview}..."`);
       }
@@ -212,7 +212,7 @@ export function computePatchedContent(originalContent, patchText) {
 
     const normIdx = normalizedContent.indexOf(normalizedSearch);
     if (normIdx !== -1) {
-      if (normalizedSearch.length > 0 && normalizedContent.indexOf(normalizedSearch, normIdx + normalizedSearch.length) !== -1) {
+      if (normalizedSearch.length > 0 && normalizedContent.indexOf(normalizedSearch, normIdx + 1) !== -1) {
         const preview = block.search.slice(0, 80).replace(/\r?\n/g, '↵ ');
         throw new Error(`Block #${blockIndex} SEARCH matches multiple locations (add more context): "${preview}..."`);
       }
@@ -516,6 +516,9 @@ export function simulateToolEditInMemory(toolName, args = {}, opts = {}) {
   }
 
   const filePath = extractToolFilePath(args);
+  if (typeof filePath !== 'string' || !filePath || filePath.includes('\0')) {
+    return { valid: true, checked: false, checker: 'none', error: null, simulatedContent: null };
+  }
   const wsRoot = opts?.workspaceRoot || args.WorkspaceRoot || args.workspaceRoot || '';
   if (isSystemCacheOrBrainPath(filePath, { allowBrainScratchCheck: true })) {
     return { valid: true, checked: false, simulatedContent: null };
@@ -531,15 +534,17 @@ export function simulateToolEditInMemory(toolName, args = {}, opts = {}) {
     if (fs.existsSync(resolvedPath)) {
       try {
         const current = fs.readFileSync(resolvedPath, 'utf8');
+        const isCrlf = current.includes('\r\n');
         let simulatedContent = null;
         if (current.includes(targetStr)) {
           simulatedContent = current.split(targetStr).join(String(args.Replacement));
-        } else if (current.includes('\r\n')) {
-          const normCurrent = current.replace(/\r\n/g, '\n');
-          const normTarget = targetStr.replace(/\r\n/g, '\n');
+        } else {
+          const normCurrent = current.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+          const normTarget = targetStr.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
           if (normCurrent.includes(normTarget)) {
-            const normRepl = String(args.Replacement).replace(/\r\n/g, '\n');
-            simulatedContent = normCurrent.split(normTarget).join(normRepl).replace(/\n/g, '\r\n');
+            const normRepl = String(args.Replacement).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+            const replaced = normCurrent.split(normTarget).join(normRepl);
+            simulatedContent = isCrlf ? replaced.replace(/\n/g, '\r\n') : replaced;
           }
         }
         if (simulatedContent !== null) {

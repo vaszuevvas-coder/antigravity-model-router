@@ -148,7 +148,21 @@ function readShieldTargetFile(filePath, kind, findings, lang = 'ru') {
       return null;
     }
     raw = readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
-  } catch {
+  } catch (err) {
+    const code = err?.code || '';
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+      findings.push(
+        makeFinding({
+          file: filePath,
+          kind,
+          severity: 'high',
+          ruleId: `${kind}_read_error`,
+          message: isEn
+            ? `Failed to read ${kind} file (${code || err?.message || 'I/O error'})`
+            : `Не удалось прочитать файл (${kind}): ${code || err?.message || 'ошибка ввода-вывода'}`,
+        })
+      );
+    }
     return null;
   }
   return raw;
@@ -171,7 +185,7 @@ export function scanMcpConfigFile(filePath, opts = {}) {
   const resolvedLang = normalizeLang(opts?.lang, 'ru');
   const isEn = resolvedLang === 'en';
   const findings = [];
-  if (!filePath || !existsSync(filePath)) return findings;
+  if (!filePath || typeof filePath !== 'string') return findings;
   const raw = readShieldTargetFile(filePath, 'mcp', findings, resolvedLang);
   if (raw === null) return findings;
 
@@ -321,7 +335,7 @@ export function scanHooksConfigFile(filePath, opts = {}) {
   const resolvedLang = normalizeLang(opts?.lang, 'ru');
   const isEn = resolvedLang === 'en';
   const findings = [];
-  if (!filePath || !existsSync(filePath)) return findings;
+  if (!filePath || typeof filePath !== 'string') return findings;
   const raw = readShieldTargetFile(filePath, 'hooks', findings, resolvedLang);
   if (raw === null) return findings;
 
@@ -415,7 +429,7 @@ export function scanHooksConfigFile(filePath, opts = {}) {
 
     if (typeof node.url === 'string' && node.url.trim()) {
       const urlStr = node.url.trim();
-      if (!PLACEHOLDER_RE.test(urlStr)) {
+      if (!isPlaceholderSecret(urlStr)) {
         scanTextForSecrets(urlStr, filePath, 'hooks', findings, resolvedLang);
       }
     }
@@ -423,7 +437,7 @@ export function scanHooksConfigFile(filePath, opts = {}) {
     if (node.headers && typeof node.headers === 'object' && !Array.isArray(node.headers)) {
       for (const [hdrKey, hdrVal] of Object.entries(node.headers)) {
         const valStr = typeof hdrVal === 'string' ? hdrVal.trim() : '';
-        if (!valStr || PLACEHOLDER_RE.test(valStr)) continue;
+        if (!valStr || isPlaceholderSecret(valStr)) continue;
         scanTextForSecrets(`${hdrKey}: ${valStr}`, filePath, 'hooks', findings, resolvedLang);
       }
     }
@@ -431,7 +445,7 @@ export function scanHooksConfigFile(filePath, opts = {}) {
     if (node.env && typeof node.env === 'object' && !Array.isArray(node.env)) {
       for (const [envKey, envVal] of Object.entries(node.env)) {
         const valStr = typeof envVal === 'string' ? envVal.trim() : '';
-        if (!valStr || PLACEHOLDER_RE.test(valStr)) continue;
+        if (!valStr || isPlaceholderSecret(valStr)) continue;
         const hitPattern = scanTextForSecrets(`${envKey}=${valStr}`, filePath, 'hooks', findings, resolvedLang);
         if (
           !hitPattern &&
@@ -475,7 +489,7 @@ export function scanSkillFile(filePath, opts = {}) {
   const resolvedLang = normalizeLang(opts?.lang, 'ru');
   const isEn = resolvedLang === 'en';
   const findings = [];
-  if (!filePath || !existsSync(filePath)) return findings;
+  if (!filePath || typeof filePath !== 'string') return findings;
   const raw = readShieldTargetFile(filePath, 'skill', findings, resolvedLang);
   if (raw === null) return findings;
 

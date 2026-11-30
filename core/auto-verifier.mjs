@@ -721,7 +721,8 @@ export function verifyContentSyntax(content, filePath = '') {
   // 3. JSON (.json)
   if (ext === '.json') {
     try {
-      JSON.parse(content);
+      const jsonContent = content.charCodeAt(0) === 0xFEFF ? content.slice(1) : content;
+      JSON.parse(jsonContent);
       if (sha1) recordVerifiedSyntaxHash(sha1);
       return { valid: true, checked: true, checker: 'JSON.parse', error: null };
     } catch (err) {
@@ -916,14 +917,21 @@ export function verifyFileSyntax(filePath) {
  * @returns {{ valid: boolean, checked: boolean, checker: string, error: string|null, escalated: boolean }}
  */
 const CASCADE_TTL_MS = 30 * 60 * 1000;
+const UNSAFE_CASCADE_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty']);
+
+function sanitizeCascadeKey(rawKey, fallback = 'default') {
+  const trimmed = String(rawKey ?? '').trim();
+  if (!trimmed || UNSAFE_CASCADE_KEYS.has(trimmed)) return fallback;
+  return trimmed;
+}
 
 function normalizeCascadeStore(raw) {
   const now = Date.now();
-  const alerts = {};
+  const alerts = Object.create(null);
   if (raw && typeof raw === 'object') {
     if (raw.alerts && typeof raw.alerts === 'object' && !Array.isArray(raw.alerts)) {
       for (const [k, v] of Object.entries(raw.alerts)) {
-        if (!v || !v.filePath) continue;
+        if (!k || UNSAFE_CASCADE_KEYS.has(k) || !v || !v.filePath) continue;
         const ts = v.failedAt ? Date.parse(v.failedAt) : 0;
         if (!ts || now - ts <= CASCADE_TTL_MS) {
           alerts[k] = v;
@@ -931,9 +939,9 @@ function normalizeCascadeStore(raw) {
       }
     }
     if (raw.activeAlert && raw.activeAlert.filePath) {
-      const key = String(raw.activeAlert.conversationId || 'default').trim() || 'default';
+      const key = sanitizeCascadeKey(raw.activeAlert.conversationId, 'default');
       const ts = raw.activeAlert.failedAt ? Date.parse(raw.activeAlert.failedAt) : 0;
-      if ((!ts || now - ts <= CASCADE_TTL_MS) && !alerts[key]) {
+      if ((!ts || now - ts <= CASCADE_TTL_MS) && !Object.hasOwn(alerts, key)) {
         alerts[key] = raw.activeAlert;
       }
     }
@@ -958,7 +966,7 @@ export function recordVerifyAndCheckCascade(opts = {}) {
     : (typeof rootDir === 'string' && rootDir.trim() ? rootDir.trim() : '');
   const absPath = isAbsolute(cleanFile) ? resolve(cleanFile) : (baseRoot ? resolve(baseRoot, cleanFile) : resolve(cleanFile));
   const result = verifyFileSyntax(absPath);
-  const convKey = String(conversationId || 'default').trim() || 'default';
+  const convKey = sanitizeCascadeKey(conversationId, 'default');
 
   if (!result.valid) {
     ensureCacheDir();
@@ -981,12 +989,12 @@ export function recordVerifyAndCheckCascade(opts = {}) {
   } else {
     const existing = normalizeCascadeStore(loadCascadeState());
     const norm = (p) => (process.platform === 'win32' ? String(p || '').toLowerCase() : String(p || ''));
-    const curAlert = existing.alerts[convKey];
+    const curAlert = Object.hasOwn(existing.alerts, convKey) ? existing.alerts[convKey] : null;
     if (curAlert && norm(curAlert.filePath) === norm(absPath)) {
       ensureCacheDir();
       updateJsonAtomicSync(getCascadeStateFile(), () => ({ alerts: {} }), (raw) => {
         const state = normalizeCascadeStore(raw);
-        if (state.alerts[convKey] && norm(state.alerts[convKey].filePath) === norm(absPath)) {
+        if (Object.hasOwn(state.alerts, convKey) && state.alerts[convKey] && norm(state.alerts[convKey].filePath) === norm(absPath)) {
           delete state.alerts[convKey];
           state.lastCheckedAt = new Date().toISOString();
         }
@@ -1034,10 +1042,12 @@ export function formatLspDiagnosticsHint(filePath = '', lspRes = {}) {
  */
 export function peekCascadeAlert(conversationId = '') {
   const state = normalizeCascadeStore(loadCascadeState());
-  if (conversationId) {
-    return state.alerts[String(conversationId).trim()] || null;
+  const rawTrimmed = String(conversationId ?? '').trim();
+  if (rawTrimmed) {
+    if (UNSAFE_CASCADE_KEYS.has(rawTrimmed)) return null;
+    return Object.hasOwn(state.alerts, rawTrimmed) ? state.alerts[rawTrimmed] : null;
   }
-  return state.alerts.default || Object.values(state.alerts)[0] || null;
+  return (Object.hasOwn(state.alerts, 'default') ? state.alerts.default : null) || Object.values(state.alerts)[0] || null;
 }
 
 /**
@@ -1046,16 +1056,18 @@ export function peekCascadeAlert(conversationId = '') {
  * @returns {object|null} Извлечённый алерт или null.
  */
 export function popCascadeAlert(conversationId = '') {
-  const key = String(conversationId || '').trim();
+  const rawTrimmed = String(conversationId ?? '').trim();
+  if (rawTrimmed && UNSAFE_CASCADE_KEYS.has(rawTrimmed)) return null;
+  const key = rawTrimmed;
   const current = normalizeCascadeStore(loadCascadeState());
-  const hasCandidate = key ? Boolean(current.alerts[key]) : Object.keys(current.alerts).length > 0;
+  const hasCandidate = key ? Object.hasOwn(current.alerts, key) : Object.keys(current.alerts).length > 0;
   if (!hasCandidate) return null;
   let popped = null;
   ensureCacheDir();
   updateJsonAtomicSync(getCascadeStateFile(), () => ({ alerts: {} }), (raw) => {
     const state = normalizeCascadeStore(raw);
-    const targetKey = key || (state.alerts.default ? 'default' : Object.keys(state.alerts)[0]);
-    if (targetKey && state.alerts[targetKey]) {
+    const targetKey = key || (Object.hasOwn(state.alerts, 'default') ? 'default' : Object.keys(state.alerts)[0]);
+    if (targetKey && Object.hasOwn(state.alerts, targetKey)) {
       popped = state.alerts[targetKey];
       delete state.alerts[targetKey];
       state.lastCheckedAt = new Date().toISOString();

@@ -124,19 +124,38 @@ function readLiveRouterStateRaw() {
     return safeReadJsonSync(resolve(process.env.TUNNEL_TEST_STATE_PATH.trim()), () => ({}), { selfHeal: false }) || {};
   }
   const isolateInstalled = process.env.TUNNEL_TEST_ISOLATE_INSTALLED === '1';
-  const filesToCheck = isolateInstalled ? [LOCAL_STATE_FILE] : [LOCAL_STATE_FILE, INSTALLED_STATE_FILE];
+  const filesToCheck = isolateInstalled ? [LOCAL_STATE_FILE] : [INSTALLED_STATE_FILE, LOCAL_STATE_FILE];
+  const seenPaths = new Set();
   const candidates = [];
-  for (const p of filesToCheck) {
+  for (let idx = 0; idx < filesToCheck.length; idx++) {
+    const p = filesToCheck[idx];
+    const resolvedP = resolve(p);
+    const key = process.platform === 'win32' ? resolvedP.toLowerCase() : resolvedP;
+    if (seenPaths.has(key)) continue;
+    seenPaths.add(key);
     try {
-      if (existsSync(p)) {
-        const st = statSync(p);
-        candidates.push({ path: p, mtimeMs: st.mtimeMs || 0 });
-      }
+      if (!existsSync(resolvedP)) continue;
+      const st = statSync(resolvedP);
+      const data = safeReadJsonSync(resolvedP, () => null, { selfHeal: false });
+      if (!data || typeof data !== 'object' || Array.isArray(data)) continue;
+      const calibrated = data.hardwareProfiled === true || data.onboardingCompleted === true;
+      candidates.push({
+        path: resolvedP,
+        isInstalled: resolvedP === resolve(INSTALLED_STATE_FILE),
+        calibrated,
+        mtimeMs: st.mtimeMs || 0,
+        data,
+      });
     } catch {}
   }
   if (candidates.length === 0) return {};
-  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  return safeReadJsonSync(candidates[0].path, () => ({}), { selfHeal: false }) || {};
+  candidates.sort((a, b) => {
+    if (a.calibrated !== b.calibrated) return a.calibrated ? -1 : 1;
+    if (b.mtimeMs !== a.mtimeMs) return b.mtimeMs - a.mtimeMs;
+    if (a.isInstalled !== b.isInstalled) return a.isInstalled ? -1 : 1;
+    return 0;
+  });
+  return candidates[0].data || {};
 }
 
 export function loadSentinelConfig(stateOverride = null) {
@@ -857,12 +876,13 @@ export class BackgroundSentinel {
       const runtimeFile = join(this.cacheDir, 'sentinel-runtime.json');
       updateJsonAtomicSync(
         runtimeFile,
-        () => ({ state: 'idle', currentTaskRu: '', stateTs: 0, preemptedCount: 0, speculativeHits: 0, workspaces: {} }),
+        () => ({ state: 'idle', currentTaskRu: '', currentTaskEn: '', stateTs: 0, preemptedCount: 0, speculativeHits: 0, workspaces: {} }),
         (cur) => {
           const base = cur && typeof cur === 'object' ? cur : {};
           return patchFn({
             state: base.state || 'idle',
             currentTaskRu: base.currentTaskRu || '',
+            currentTaskEn: base.currentTaskEn || '',
             stateTs: Number(base.stateTs || 0),
             preemptedCount: Math.max(this.preemptedCount, Number(base.preemptedCount || 0)),
             speculativeHits: Math.max(this.speculativeHits, Number(base.speculativeHits || 0)),
@@ -1057,10 +1077,12 @@ export class BackgroundSentinel {
       this.currentState = 'preempted';
       this.lastPreemptTs = Date.now();
       this.currentTaskRu = '';
+      this.currentTaskEn = '';
       this._persistRuntimePatch((cur) => ({
         ...cur,
         state: 'preempted',
         currentTaskRu: '',
+        currentTaskEn: '',
         stateTs: this.lastPreemptTs,
         preemptedCount: this.preemptedCount,
         speculativeHits: this.speculativeHits,
@@ -2030,19 +2052,44 @@ export class BackgroundSentinel {
     const absRoot = resolve(wsPath || process.cwd());
     const wsState = this._getOrCreateWsState(absRoot);
 
-    let targetTests = Array.isArray(opts.testFiles)
-      ? opts.testFiles.map((f) => resolve(absRoot, f)).filter((f) => existsSync(f))
-      : [];
+    const resolveValidTestFile = (rawPath) => {
+      if (typeof rawPath !== 'string' || !rawPath.trim()) return '';
+      const absCand = resolve(absRoot, rawPath.trim());
+      const relCand = path.relative(absRoot, absCand);
+      if (!relCand || relCand.startsWith('..') || path.isAbsolute(relCand)) return '';
+      try {
+        return existsSync(absCand) && statSync(absCand).isFile() ? absCand : '';
+      } catch {
+        return '';
+      }
+    };
+
+    const targetTests = [];
+    if (Array.isArray(opts.testFiles)) {
+      for (const f of opts.testFiles) {
+        const valid = resolveValidTestFile(f);
+        if (valid && !targetTests.includes(valid)) {
+          targetTests.push(valid);
+        }
+      }
+    }
 
     if (targetTests.length === 0) {
       const candidateTargets = wsState.lastEditedFiles.length > 0 ? wsState.lastEditedFiles : [];
       const testsDir = join(absRoot, 'tests');
       for (const rel of candidateTargets) {
+        if (isTestRelPath(rel)) {
+          const directSelf = resolveValidTestFile(rel);
+          if (directSelf && !targetTests.includes(directSelf)) {
+            targetTests.push(directSelf);
+          }
+        }
         const stem = path.posix.basename(rel, extname(rel));
         for (const ext of ['.test.mjs', '.test.js', '.spec.mjs', '.spec.js']) {
           const direct = join(testsDir, `${stem}${ext}`);
-          if (existsSync(direct) && !targetTests.includes(direct)) {
-            targetTests.push(direct);
+          const validDirect = resolveValidTestFile(direct);
+          if (validDirect && !targetTests.includes(validDirect)) {
+            targetTests.push(validDirect);
           }
         }
       }
@@ -2383,24 +2430,25 @@ export class BackgroundSentinel {
     return this._withPassLock(async () => {
       const cfg = this._getConfig(cfgOverride);
       const forceRun = Boolean(force);
-      if ((mode === 'all' && cfg.sentinelShadowGuard !== false) || mode === 'shadow_guard') {
+      const sentinelAllowed = forceRun || cfg.sentinelEnabled !== false;
+      if (sentinelAllowed && ((mode === 'all' && cfg.sentinelShadowGuard !== false) || mode === 'shadow_guard')) {
         await this.runShadowGuardPass(targetWs, ramEngine || this.ramEngineRef);
       }
-      if ((mode === 'all' && cfg.sentinelSymbolCards !== false) || mode === 'symbol_cards') {
+      if (sentinelAllowed && ((mode === 'all' && cfg.sentinelSymbolCards !== false) || mode === 'symbol_cards')) {
         await this.runIdleSymbolCardsPass(targetWs, ramEngine || this.ramEngineRef, {
           force: forceRun || mode === 'symbol_cards',
           httpJsonFn,
           cfgOverride,
         });
       }
-      if ((mode === 'all' && cfg.sentinelLocalBugBot !== false) || mode === 'bugbot') {
+      if (sentinelAllowed && ((mode === 'all' && cfg.sentinelLocalBugBot !== false) || mode === 'bugbot')) {
         await this.runIdleLocalBugBotPass(targetWs, ramEngine || this.ramEngineRef, {
           force: forceRun || mode === 'bugbot',
           httpJsonFn,
           cfgOverride,
         });
       }
-      if (mode === 'shadow_tests' || (mode === 'all' && cfg.sentinelShadowTests)) {
+      if (sentinelAllowed && (mode === 'shadow_tests' || (mode === 'all' && cfg.sentinelShadowTests))) {
         await this.runIdleShadowMicroTests(targetWs, {
           force: forceRun || mode === 'shadow_tests',
           cfgOverride,

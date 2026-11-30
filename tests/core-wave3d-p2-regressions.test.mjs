@@ -25,6 +25,15 @@ import {
   healSearchBlockBitapAst,
   skimAstBranchesWithBraceBalance,
 } from '../core/cpu-sbfl-healer.mjs';
+import { BackgroundSentinel, loadSentinelConfig } from '../core/background-sentinel.mjs';
+import {
+  peekCascadeAlert,
+  popCascadeAlert,
+  recordVerifyAndCheckCascade,
+  verifyContentSyntax,
+} from '../core/auto-verifier.mjs';
+import { scanHooksConfigFile } from '../core/agent-shield.mjs';
+import { computePatchedContent, simulateToolEditInMemory } from '../core/diff-patcher.mjs';
 
 const cleanupFns = [];
 registerSuiteLifecycle(test, { cleanupFns });
@@ -318,3 +327,181 @@ test('3D.1 AUD-120, AUD-119 & AUD-118: SBFL relative paths, non-string Bitap gua
   assert.equal(skimmed.braceBalanced, true);
   assert.doesNotMatch(skimmed.formatted, /\/\* \.\.\. \[lines .* folded[\s\S]*\belse\b/);
 });
+
+// =============================================================================
+// Subgroup 3D.2 — Sentinel, Auto-Verifier, Agent-Shield & Diff-Patcher (10 AUD-IDs)
+// =============================================================================
+
+test('3D.2 AUD-240 & AUD-243: sentinel respects TUNNEL_TEST_ISOLATE_INSTALLED and persists/clears currentTaskEn', () => {
+  const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
+  const prevIsolate = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
+  delete process.env.TUNNEL_TEST_STATE_PATH;
+  process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+  try {
+    const cfg = loadSentinelConfig();
+    assert.equal(typeof cfg.sentinelEnabled, 'boolean');
+  } finally {
+    if (prevStatePath !== undefined) process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
+    if (prevIsolate === undefined) delete process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
+    else process.env.TUNNEL_TEST_ISOLATE_INSTALLED = prevIsolate;
+  }
+
+  const cacheDir = makeTempDir('amr-3d2-rt-');
+  const s = new BackgroundSentinel({ cacheDir });
+  const ac = new AbortController();
+  s._beginWorking('Фоновая задача', ac, 'Background task EN');
+  s._persistRuntimePatch((cur) => ({ ...cur, extraFlag: 1 }));
+  const rtWorking = JSON.parse(fs.readFileSync(path.join(cacheDir, 'sentinel-runtime.json'), 'utf8'));
+  assert.equal(rtWorking.currentTaskEn, 'Background task EN');
+
+  s.preempt('test_p0');
+  assert.equal(s.currentTaskEn, '');
+  const rtPreempted = JSON.parse(fs.readFileSync(path.join(cacheDir, 'sentinel-runtime.json'), 'utf8'));
+  assert.equal(rtPreempted.currentTaskEn, '');
+});
+
+test('3D.2 AUD-242 & AUD-241: runIdleShadowMicroTests validates testFiles/edited test paths & run_now honors sentinelEnabled:false', async () => {
+  const ws = makeTempDir('amr-3d2-micro-');
+  const cacheDir = makeTempDir('amr-3d2-cache-');
+  fs.mkdirSync(path.join(ws, 'tests'), { recursive: true });
+  fs.writeFileSync(
+    path.join(ws, 'tests', 'edited.test.mjs'),
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('ok', () => assert.equal(1, 1));\n",
+    'utf8'
+  );
+
+  const s = new BackgroundSentinel({ cacheDir });
+  // Directory entry and empty string in opts.testFiles must be ignored -> falls back to idle cleanly when no other tests
+  const wsEmpty = makeTempDir('amr-3d2-emptyws-');
+  fs.mkdirSync(path.join(wsEmpty, 'tests'), { recursive: true });
+  const dirOnlyRes = await s.runIdleShadowMicroTests(wsEmpty, {
+    force: true,
+    testFiles: ['', 'tests'],
+  });
+  assert.equal(dirOnlyRes.ok, true);
+  assert.equal(dirOnlyRes.lastStatus, 'idle');
+
+  // Directly edited test file (isTestRelPath) must be discovered and run without matching production stem
+  s.notifyFileChanged(ws, 'tests/edited.test.mjs');
+  const editedRun = await s.runIdleShadowMicroTests(ws, { force: true });
+  assert.equal(editedRun.ok, true);
+  assert.equal(editedRun.lastStatus, 'pass');
+  assert.match(editedRun.lastSummaryEn, /edited\.test\.mjs/);
+
+  // AUD-241: runAction('run_now') with sentinelEnabled:false and force:false must NOT run shadow_guard
+  const sDisabled = new BackgroundSentinel({ cacheDir: makeTempDir('amr-3d2-dis-') });
+  fs.writeFileSync(path.join(ws, 'broken.mjs'), 'export const x = (;\n', 'utf8');
+  sDisabled.notifyFileChanged(ws, 'broken.mjs');
+  const snapDisabled = await sDisabled.runAction({
+    action: 'run_now',
+    mode: 'shadow_guard',
+    force: false,
+    wsPath: ws,
+    cfgOverride: { sentinelEnabled: false, sentinelShadowGuard: true },
+  });
+  assert.equal(snapDisabled.shadowGuard.errorCount, 0);
+});
+
+test('3D.2 AUD-278 & AUD-094: verifyContentSyntax strips UTF-8 BOM on JSON and cascade store blocks prototype keys', () => {
+  const bomJson = verifyContentSyntax('\uFEFF{"valid":true,"n":1}', 'bom.json');
+  assert.equal(bomJson.valid, true);
+  assert.equal(bomJson.checked, true);
+
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  const cacheDir = makeTempDir('amr-3d2-av-');
+  process.env.TUNNEL_CACHE_DIR = cacheDir;
+  try {
+    assert.equal(peekCascadeAlert('toString'), null);
+    assert.equal(peekCascadeAlert('__proto__'), null);
+    assert.equal(popCascadeAlert('constructor'), null);
+
+    const tmpWs = makeTempDir('amr-3d2-avws-');
+    fs.writeFileSync(path.join(tmpWs, 'bad.mjs'), 'export const bad = (;\n', 'utf8');
+    const rec = recordVerifyAndCheckCascade({
+      filePath: 'bad.mjs',
+      workspaceRoot: tmpWs,
+      conversationId: '__proto__',
+    });
+    assert.equal(rec.valid, false);
+    // Unsafe key falls back to 'default' rather than mutating Object.prototype
+    const peeked = peekCascadeAlert('default');
+    assert.ok(peeked && /bad\.mjs$/.test(peeked.filePath));
+    const popped = popCascadeAlert('default');
+    assert.ok(popped);
+    assert.equal(peekCascadeAlert('toString'), null);
+  } finally {
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+  }
+});
+
+test('3D.2 AUD-236 & AUD-235: agent-shield fails closed on I/O errors and uses isPlaceholderSecret in hooks.json', () => {
+  const missingFindings = scanHooksConfigFile(path.join(makeTempDir('amr-3d2-sh-'), 'missing-hooks.json'), { lang: 'en' });
+  assert.equal(missingFindings.length, 0);
+
+  const ioFindings = scanHooksConfigFile(path.join(os.tmpdir(), 'bad\0hooks.json'), { lang: 'en' });
+  assert.ok(ioFindings.some((f) => f.ruleId === 'hooks_read_error' && f.severity === 'high'));
+
+  const ws = makeTempDir('amr-3d2-hooks-');
+  const hooksFile = path.join(ws, 'hooks.json');
+  fs.writeFileSync(
+    hooksFile,
+    JSON.stringify({
+      hooks: {
+        PostToolUse: [
+          {
+            hooks: [
+              {
+                type: 'http',
+                url: 'https://user:${HOOK_PASS}@example.com/hook',
+                headers: { Authorization: 'Bearer ${HOOK_TOKEN}' },
+                env: { DB_URL: 'postgres://app:${DB_PASS}@localhost:5432/app' },
+              },
+            ],
+          },
+        ],
+      },
+    }),
+    'utf8'
+  );
+  const hookFindings = scanHooksConfigFile(hooksFile, { lang: 'en' });
+  assert.equal(hookFindings.length, 0, JSON.stringify(hookFindings));
+});
+
+test('3D.2 AUD-098 & AUD-097: computePatchedContent detects overlapping matches & simulateToolEditInMemory handles CRLF on LF and NUL path', () => {
+  const overlapPatch = [
+    '<<<<<<< SEARCH',
+    'a',
+    'a',
+    '=======',
+    'b',
+    '>>>>>>> REPLACE',
+  ].join('\n');
+  assert.throws(() => computePatchedContent('a\na\na\n', overlapPatch), /multiple locations/);
+
+  const ws = makeTempDir('amr-3d2-dp-');
+  const lfFile = path.join(ws, 'sample.mjs');
+  fs.writeFileSync(lfFile, 'export function greet() {\n  return 1;\n}\n', 'utf8');
+
+  const simCrlf = simulateToolEditInMemory(
+    'edit_file',
+    {
+      Path: lfFile,
+      Target: 'export function greet() {\r\n  return 1;\r\n}',
+      Replacement: 'export function greet() {\r\n  return (;\r\n}',
+    },
+    { workspaceRoot: ws }
+  );
+  assert.equal(simCrlf.checked, true);
+  assert.equal(simCrlf.valid, false);
+  assert.equal(simCrlf.simulatedContent.includes('\r\n'), false);
+
+  const nulRes = simulateToolEditInMemory('edit_file', {
+    Path: 'bad\0path.mjs',
+    Target: 'a',
+    Replacement: 'b',
+  });
+  assert.equal(nulRes.valid, true);
+  assert.equal(nulRes.checked, false);
+});
+
