@@ -23,6 +23,18 @@ import { createShadowWorktree, discardShadowWorktree, promoteShadowWorktree } fr
 import { formatCompactProcessError, runImpactedMicroTests, verifyContentSyntax } from '../core/auto-verifier.mjs';
 import { healSearchBlockBitapAst, skimAstBranchesWithBraceBalance } from '../core/cpu-sbfl-healer.mjs';
 import { scanHooksConfigFile, scanMcpConfigFile } from '../core/agent-shield.mjs';
+import {
+  clearSessionHandoff,
+  getOrBuildProjectPassport,
+  getPinnedDecisions,
+  getSessionHandoff,
+  recordHandoffAction,
+  recordHandoffGoal,
+  recordUserDecision,
+} from '../core/session-handoff.mjs';
+import { clearPitfalls, listPitfalls, recordPitfall, resolvePitfallsForFile } from '../core/pitfall-ledger.mjs';
+import { compressRtkCommandOutput, extractTopFaultCodePin, maskTerminalOutputSmart } from '../core/obs-masker.mjs';
+import { expandRuQueryToEnTerms } from '../core/ru-en-lexicon.mjs';
 
 registerSuiteLifecycle(test);
 
@@ -936,4 +948,191 @@ test('Wave 2D.1 (AUD-116, AUD-117, AUD-234): SBFL URL preservation/comment splic
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('Wave 2D.2 (AUD-170, AUD-171, AUD-172, AUD-173): session-handoff mirror isolation, read-only getters & timestamp guard', () => {
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  const cacheDir = makeTempDir('amr-2d2-sh-cache-');
+  const wsA = makeTempDir('amr-2d2-sh-wsa-');
+  const wsB = makeTempDir('amr-2d2-sh-wsb-');
+  process.env.TUNNEL_CACHE_DIR = cacheDir;
+  try {
+    // Force primaryPath === mirrorFile for wsA and wsB by placing a file at .agents
+    fs.writeFileSync(path.join(wsA, '.agents'), 'lockfile', 'utf8');
+    fs.writeFileSync(path.join(wsB, '.agents'), 'lockfile', 'utf8');
+
+    // AUD-170: direct mirror writes isolate workspaces[wsA] and workspaces[wsB] without wiping workspaces map
+    recordHandoffGoal({ workspaceRoot: wsA, conversationId: 'c-a', userPrompt: 'Implement alpha router contract validation' });
+    recordHandoffAction({ workspaceRoot: wsA, conversationId: 'c-a', filePath: 'alpha.mjs', verifyOk: true });
+    recordUserDecision({ workspaceRoot: wsA, conversationId: 'c-a', question: 'Use SQLite?', answer: 'Yes' });
+
+    recordHandoffGoal({ workspaceRoot: wsB, conversationId: 'c-b', userPrompt: 'Refactor beta cache invalidation flow' });
+
+    const mirrorPath = path.join(cacheDir, 'session-handoff.json');
+    const mirrorDoc = JSON.parse(fs.readFileSync(mirrorPath, 'utf8'));
+    const normKey = (p) => (process.platform === 'win32'
+      ? path.resolve(p).replace(/\\/g, '/').toLowerCase()
+      : path.resolve(p).replace(/\\/g, '/'));
+    const keyA = normKey(wsA);
+    const keyB = normKey(wsB);
+    assert.ok(mirrorDoc.workspaces?.[keyA]);
+    assert.ok(mirrorDoc.workspaces?.[keyB]);
+    assert.equal(mirrorDoc.workspaces[keyA].touchedFiles[0]?.file, 'alpha.mjs');
+    assert.equal(mirrorDoc.workspaces[keyB].touchedFiles.length, 0);
+
+    // AUD-171: clearSessionHandoff on wsA preserves wsB in mirrorFile
+    clearSessionHandoff(wsA);
+    const mirrorAfterClear = JSON.parse(fs.readFileSync(mirrorPath, 'utf8'));
+    assert.equal(Object.hasOwn(mirrorAfterClear.workspaces || {}, keyA), false);
+    assert.ok(mirrorAfterClear.workspaces?.[keyB]);
+    assert.match(mirrorAfterClear.workspaces[keyB].recentGoals[0] || '', /Refactor beta/);
+
+    // AUD-172: read-only getters must NOT create .agents or overwrite corrupt JSON
+    const wsRo = makeTempDir('amr-2d2-sh-ro-');
+    try {
+      fs.writeFileSync(path.join(wsRo, 'package.json'), JSON.stringify({ name: 'ro-pkg' }), 'utf8');
+      getSessionHandoff(wsRo, { createDir: false });
+      getOrBuildProjectPassport(wsRo, { createDir: false });
+      getPinnedDecisions(wsRo);
+      assert.equal(fs.existsSync(path.join(wsRo, '.agents')), false);
+
+      // Corrupt mirror must NOT be self-healed by read-only getter
+      fs.writeFileSync(mirrorPath, '{corrupt', 'utf8');
+      getSessionHandoff(wsB, { createDir: false });
+      assert.equal(fs.readFileSync(mirrorPath, 'utf8'), '{corrupt');
+    } finally {
+      fs.rmSync(wsRo, { recursive: true, force: true });
+    }
+
+    // AUD-173: stale snapshot does not overwrite newer workspace entry in mirror
+    fs.writeFileSync(mirrorPath, JSON.stringify({ version: 1, workspaces: {} }), 'utf8');
+    const wsC = makeTempDir('amr-2d2-sh-wsc-');
+    try {
+      fs.writeFileSync(path.join(wsC, '.agents'), 'lockfile', 'utf8');
+      const keyC = normKey(wsC);
+      fs.writeFileSync(
+        mirrorPath,
+        JSON.stringify({
+          version: 1,
+          workspaceRoot: keyC,
+          updatedAt: '2030-01-01T00:00:00.000Z',
+          recentGoals: ['Future newer goal'],
+          workspaces: {
+            [keyC]: {
+              version: 1,
+              workspaceRoot: keyC,
+              updatedAt: '2030-01-01T00:00:00.000Z',
+              recentGoals: ['Future newer goal'],
+            },
+          },
+        }),
+        'utf8'
+      );
+      recordHandoffGoal({ workspaceRoot: wsC, conversationId: 'c-c', userPrompt: 'Older 2026 snapshot goal that must not clobber' });
+      const docAfterStale = JSON.parse(fs.readFileSync(mirrorPath, 'utf8'));
+      assert.equal(docAfterStale.workspaces[keyC].recentGoals[0], 'Future newer goal');
+    } finally {
+      fs.rmSync(wsC, { recursive: true, force: true });
+    }
+  } finally {
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+    fs.rmSync(cacheDir, { recursive: true, force: true });
+    fs.rmSync(wsA, { recursive: true, force: true });
+    fs.rmSync(wsB, { recursive: true, force: true });
+  }
+});
+
+test('Wave 2D.2 (AUD-099, AUD-100, AUD-679): pitfall-ledger mirror partitioning & unsafe workspaceRoot no-op', () => {
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  const cacheDir = makeTempDir('amr-2d2-pl-cache-');
+  const wsReal = makeTempDir('amr-2d2-pl-ws-');
+  process.env.TUNNEL_CACHE_DIR = cacheDir;
+  try {
+    recordPitfall({ workspaceRoot: wsReal, fileName: 'real.mjs', type: 'test_failure', summary: 'Real project pitfall' });
+    for (let i = 0; i < 18; i++) {
+      recordPitfall({ workspaceRoot: '', fileName: `g${i}.mjs`, type: 'test_failure', summary: `Global pitfall #${i}` });
+    }
+    const mirrorPath = path.join(cacheDir, 'pitfalls-ledger.json');
+    const mirrorItems = JSON.parse(fs.readFileSync(mirrorPath, 'utf8'));
+    // AUD-099: real workspace entry must NOT be evicted when global bucket hits 15 items
+    assert.equal(mirrorItems.some((it) => it && it.rule.includes('Real project pitfall')), true);
+
+    // AUD-100: resolving empty workspaceRoot must NOT delete wsReal pitfall from shared mirror
+    recordPitfall({ workspaceRoot: '', fileName: 'shared.mjs', type: 'test_failure', summary: 'Global shared failure' });
+    const mirrorBeforeResolve = JSON.parse(fs.readFileSync(mirrorPath, 'utf8'));
+    // Seed a wsReal item sharing the exact same fileName in mirror
+    recordPitfall({ workspaceRoot: wsReal, fileName: 'shared.mjs', type: 'test_failure', summary: 'Workspace shared failure' });
+    resolvePitfallsForFile({ fileName: 'shared.mjs', workspaceRoot: '' });
+    const mirrorAfterResolve = JSON.parse(fs.readFileSync(mirrorPath, 'utf8'));
+    assert.equal(mirrorAfterResolve.some((it) => it && it.rule.includes('Workspace shared failure')), true);
+    assert.equal(mirrorAfterResolve.some((it) => it && it.rule.includes('Global shared failure')), false);
+    assert.ok(mirrorBeforeResolve.length >= 1);
+
+    // AUD-679: unsafe/whitespace workspaceRoot is a safe no-op for list, clear, and resolve
+    assert.deepEqual(listPitfalls(15, '-unsafe'), []);
+    assert.deepEqual(listPitfalls(15, '   '), []);
+    assert.deepEqual(resolvePitfallsForFile({ fileName: 'real.mjs', workspaceRoot: '-unsafe' }), { removed: 0 });
+    clearPitfalls('-unsafe');
+    clearPitfalls('   ');
+    assert.equal(listPitfalls(15, wsReal).some((p) => p.rule.includes('Real project pitfall')), true);
+  } finally {
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+    fs.rmSync(cacheDir, { recursive: true, force: true });
+    fs.rmSync(wsReal, { recursive: true, force: true });
+  }
+});
+
+test('Wave 2D.2 (AUD-072..AUD-076, AUD-147): obs-masker disabled/null/TAP/WinSpaces/redact/symlink & RU-EN round-robin', async () => {
+  // AUD-072: options.enabled === false and null options do not crash or invoke GPU distill
+  const bigLog = Array.from({ length: 80 }, (_, i) => `line ${i}: payload text value=${i}`).join('\n');
+  const disabledRes = await maskTerminalOutputSmart(bigLog, 0, { enabled: false });
+  assert.equal(disabledRes.gpuDistilled, false);
+  assert.equal(disabledRes.masked, bigLog);
+  const nullOptRes = await maskTerminalOutputSmart('short ok line', 0, null);
+  assert.equal(nullOptRes.gpuDistilled, false);
+
+  // AUD-073 & AUD-075: TAP fail block preserves stack after YAML diagnostic line and redacts cmdHint secret
+  const tapLines = [
+    'TAP version 13',
+    ...Array.from({ length: 8 }, (_, i) => `ok ${i + 1} - passing test ${i + 1}`),
+    'not ok 9 - failing assertion',
+    '  ---',
+    "  name: 'AssertionError'",
+    "  operator: 'fail'",
+    '  stack: |-',
+    '    at Object.<anonymous> (src/calc.mjs:42:7)',
+    '  ...',
+  ].join('\n');
+  const tapSecret = 'sk-proj-secret1234567890abcdef123456';
+  const tapRes = compressRtkCommandOutput(tapLines, 1, `API_KEY=${tapSecret} node --test`);
+  assert.equal(tapRes.matched, true);
+  assert.match(tapRes.compressed, /src\/calc\.mjs:42:7/);
+  assert.equal(tapRes.compressed.includes(tapSecret), false);
+
+  // AUD-074 & AUD-076: Windows spaced path fault pin works; symlink inside workspace escaping root is blocked
+  const wsSpaced = makeTempDir('amr 2d2 spaced ');
+  const outsideDir = makeTempDir('amr-2d2-out-');
+  try {
+    const srcFile = path.join(wsSpaced, 'app main.mjs');
+    fs.writeFileSync(srcFile, 'const a = 1;\nthrow new Error("boom_pin_marker");\n', 'utf8');
+    const pin = extractTopFaultCodePin(`Error: boom\n    at main (${srcFile}:2:1)\n`, wsSpaced);
+    assert.match(pin, /boom_pin_marker/);
+
+    fs.writeFileSync(path.join(outsideDir, 'leak.mjs'), 'const secretOutside = "LEAK_OUTSIDE_WS";\n', 'utf8');
+    const linkedSub = path.join(wsSpaced, 'linked-out');
+    fs.symlinkSync(outsideDir, linkedSub, 'junction');
+    const blockedPin = extractTopFaultCodePin(`Error: leak\n    at fn (${path.join(linkedSub, 'leak.mjs')}:1:1)\n`, wsSpaced);
+    assert.equal(blockedPin, '');
+  } finally {
+    fs.rmSync(wsSpaced, { recursive: true, force: true });
+    fs.rmSync(outsideDir, { recursive: true, force: true });
+  }
+
+  // AUD-147: multi-word RU query expands round-robin so later tokens contribute primary EN terms
+  const ruPrompt = 'маршрутизатор слушатель событие утечка проверка кэш протухший файл контракт ошибка синтаксис откат чекпоинт';
+  const exp = expandRuQueryToEnTerms(ruPrompt, 14);
+  assert.ok(exp.matchedStems.length >= 8, `Expected >= 8 stems under round-robin, got ${exp.matchedStems.length}: ${exp.matchedStems.join(',')}`);
+  assert.ok(exp.enTerms.includes('rollback') || exp.enTerms.includes('checkpoint') || exp.enTerms.includes('syntax'));
 });

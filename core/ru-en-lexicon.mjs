@@ -365,6 +365,8 @@ export function expandRuQueryToEnTerms(query = '', options = {}) {
   const seenEn = new Set();
   const cap = Math.max(4, Math.min(64, Number(maxTerms) || 24));
 
+  const matchedEntries = [];
+  const seenCandidateEntries = new Set();
   for (const tok of tokens) {
     const candidateBuckets = [];
     const seenPrefixes = new Set();
@@ -401,21 +403,32 @@ export function expandRuQueryToEnTerms(query = '', options = {}) {
         continue;
       }
       acceptedStemsForTok.push(stem);
-      if (!seenStems.has(stem)) {
-        seenStems.add(stem);
-        matchedStems.push(stem);
+      if (!seenCandidateEntries.has(stem)) {
+        seenCandidateEntries.add(stem);
+        matchedEntries.push({ stem, terms });
       }
-      for (const rawEn of terms) {
-        const en = String(rawEn).toLowerCase();
-        if (!seenEn.has(en)) {
-          seenEn.add(en);
-          enTerms.push(en);
-          if (enTerms.length >= cap) {
-            return { matchedStems, enTerms };
-          }
+    }
+  }
+
+  for (let rank = 0; enTerms.length < cap; rank++) {
+    let anyAtRank = false;
+    for (const entry of matchedEntries) {
+      if (rank >= entry.terms.length) continue;
+      anyAtRank = true;
+      if (!seenStems.has(entry.stem)) {
+        seenStems.add(entry.stem);
+        matchedStems.push(entry.stem);
+      }
+      const en = String(entry.terms[rank]).toLowerCase();
+      if (!seenEn.has(en)) {
+        seenEn.add(en);
+        enTerms.push(en);
+        if (enTerms.length >= cap) {
+          return { matchedStems, enTerms };
         }
       }
     }
+    if (!anyAtRank) break;
   }
 
   return { matchedStems, enTerms };

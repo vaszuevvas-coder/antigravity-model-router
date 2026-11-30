@@ -108,7 +108,7 @@ export function compressRtkCommandOutput(cleanText = '', exitCode = 0, cmdHint =
         continue;
       }
       if (tapMetaRx.test(l) || /^\s*(?:AssertionError|ReferenceError|TypeError|SyntaxError|Error:|FAIL\b)/i.test(l) || (isFailure && RTK_FAULT_LINE_RE.test(l))) {
-        inFailBlock = /^\s*(?:AssertionError|ReferenceError|TypeError|SyntaxError|Error:|FAIL\b)/i.test(l);
+        inFailBlock = inFailBlock || /^\s*(?:AssertionError|ReferenceError|TypeError|SyntaxError|Error:|FAIL\b)/i.test(l);
         kept.push(l);
         continue;
       }
@@ -127,7 +127,8 @@ export function compressRtkCommandOutput(cleanText = '', exitCode = 0, cmdHint =
         kept.push(l);
       }
     }
-    const header = `[✓ RTK-Test Summary: ${tapPasses} passed, ${tapFails} failed across ${lines.length}L${cmdHint ? ` (${String(cmdHint).slice(0, 40)})` : ''}]`;
+    const safeCmdHint = cmdHint ? redactSecretsInText(String(cmdHint)).slice(0, 40) : '';
+    const header = `[✓ RTK-Test Summary: ${tapPasses} passed, ${tapFails} failed across ${lines.length}L${safeCmdHint ? ` (${safeCmdHint})` : ''}]`;
     const slicedKept = sliceRtkLines(kept, 35, isFailure);
     const compressed = [header, ...slicedKept].join('\n');
     if (compressed.length < text.length) {
@@ -389,7 +390,7 @@ function cleanTerminalRawText(rawOutput) {
   return redactSecretsInText(normalizedRaw);
 }
 
-const LINE_FRAME_RE = /(?:^|[\s(])(file:\/\/\/[^\s:()]{1,260}|[A-Za-z]:[\\/][^\s:()]{1,220}|[^\s:()]{1,220}\.(?:[cm]?[jt]sx?|py)):(\d{1,6})(?::\d{1,5})?/;
+const LINE_FRAME_RE = /(?:^|[\s(])(file:\/\/\/[^():\r\n]{1,260}|[A-Za-z]:[\\/][^():\r\n]{1,220}|[^\s:()]{1,220}\.(?:[cm]?[jt]sx?|py)):(\d{1,6})(?::\d{1,5})?/;
 
 /**
  * Zero-Turn Fault Frame Pinning: locates the first user-code stack frame (skipping node_modules / node:)
@@ -411,7 +412,7 @@ export function extractTopFaultCodePin(rawText = '', workspaceRoot = '') {
     if (!ln || ln.length > 400 || !ln.includes(':')) continue;
     const m = LINE_FRAME_RE.exec(ln);
     if (!m) continue;
-    let rawFile = m[1];
+    let rawFile = String(m[1] || '').trim();
     const lineNum = Number(m[2]);
     if (!rawFile || !Number.isFinite(lineNum) || lineNum < 1) continue;
     if (/^file:\/\//i.test(rawFile)) {
@@ -434,12 +435,20 @@ export function extractTopFaultCodePin(rawText = '', workspaceRoot = '') {
         const relCheck = path.relative(wsAbs, candidate);
         if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) continue;
       }
-      const sec = checkFileSecurity({ filePath: candidate, workspaceRoot: wsAbs, toolName: 'read_file' });
-      if (sec && sec.allow === false) continue;
       if (!existsSync(candidate)) continue;
-      const st = statSync(candidate);
+      const realCandidate = realpathSync(candidate);
+      if (wsAbs) {
+        const realWs = realpathSync(wsAbs);
+        const normWs = process.platform === 'win32' ? realWs.toLowerCase() : realWs;
+        const normCand = process.platform === 'win32' ? realCandidate.toLowerCase() : realCandidate;
+        const realRel = path.relative(normWs, normCand);
+        if (realRel.startsWith('..') || path.isAbsolute(realRel)) continue;
+      }
+      const sec = checkFileSecurity({ filePath: realCandidate, workspaceRoot: wsAbs, toolName: 'read_file' });
+      if (sec && sec.allow === false) continue;
+      const st = statSync(realCandidate);
       if (!st.isFile() || st.size > 512 * 1024) continue;
-      const fileLines = readFileSync(candidate, 'utf8').split(/\r?\n/);
+      const fileLines = readFileSync(realCandidate, 'utf8').split(/\r?\n/);
       if (lineNum > fileLines.length) continue;
       const codeLine = redactSecretsInText(String(fileLines[lineNum - 1] || '').trim()).slice(0, 140);
       if (!codeLine) continue;
@@ -721,12 +730,16 @@ export function maskTerminalOutput(rawOutput = '', exitCode = 0, options = {}) {
  * @param {object} [options={}]
  */
 export async function maskTerminalOutputSmart(rawOutput = '', exitCode = 0, options = {}) {
-  const base = maskTerminalOutput(rawOutput, exitCode, options);
+  const safeOptions = options && typeof options === 'object' ? options : {};
+  const base = maskTerminalOutput(rawOutput, exitCode, safeOptions);
+  if (safeOptions.enabled === false) {
+    return { ...base, gpuDistilled: false };
+  }
   if (base.cpuCompressed && base.maskedChars <= 1150 && base.savedChars >= base.originalChars * 0.45) {
     return { ...base, gpuDistilled: false };
   }
   const minChars = exitCode !== 0 ? 1500 : 2200;
-  if (options.useGpu === false || base.originalChars <= minChars) {
+  if (safeOptions.useGpu === false || base.originalChars <= minChars) {
     return { ...base, gpuDistilled: false };
   }
   if (exitCode === 0 && base.originalLines <= 32) {
@@ -742,12 +755,12 @@ export async function maskTerminalOutputSmart(rawOutput = '', exitCode = 0, opti
     const cleanForGpu = cleanTerminalRawText(rawOutput);
     const gpuRes = await distillText({
       text: cleanForGpu,
-      query: options.query || '',
+      query: safeOptions.query || '',
       mode: exitCode !== 0 ? 'error_log' : 'general',
-      maxOutputTokens: options.maxOutputTokens || 360,
-      timeoutMs: options.gpuTimeoutMs || (options.hookMode ? 4500 : 12000),
-      minFreeVramMb: options.minFreeVramMb ?? 5500,
-      strictTimeout: Boolean(options.hookMode),
+      maxOutputTokens: safeOptions.maxOutputTokens || 360,
+      timeoutMs: safeOptions.gpuTimeoutMs || (safeOptions.hookMode ? 4500 : 12000),
+      minFreeVramMb: safeOptions.minFreeVramMb ?? 5500,
+      strictTimeout: Boolean(safeOptions.hookMode),
       _skipAtFile: true,
     });
     if (gpuRes.ok && gpuRes.summary) {

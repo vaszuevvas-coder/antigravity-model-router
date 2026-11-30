@@ -401,10 +401,15 @@ test('AUD-131: pitfall-ledger normWs rejects whitespace-only and unsafe workspac
     assert.equal(blankEntry.workspaceRoot, '');
     assert.equal(dashEntry.workspaceRoot, '');
 
-    // Clearing '-unsafe' must NOT clear realWs pitfalls
+    // Clearing '-unsafe' or whitespace must NOT clear realWs pitfalls or global mirror entries
     clearPitfalls('-unsafe');
+    clearPitfalls('   ');
     const realList = listPitfalls(15, realWs);
     assert.equal(realList.some((p) => p.rule.includes('Real workspace')), true);
+    const mirrorAfter = JSON.parse(fs.readFileSync(path.join(tmpDir, 'pitfalls-ledger.json'), 'utf8'));
+    assert.equal(mirrorAfter.some((e) => e.rule.includes('Blank workspace')), true);
+    assert.equal(mirrorAfter.some((e) => e.rule.includes('Dash workspace')), true);
+    assert.equal(mirrorAfter.some((e) => e.rule.includes('Real workspace')), true);
   } finally {
     process.chdir(prevCwd);
     if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;

@@ -81,6 +81,10 @@ function getStoragePath(workspaceRoot = '', { createDir = true } = {}) {
   return getMirrorFile();
 }
 
+function isUnsafeOrWhitespaceWorkspace(workspaceRoot = '', normalizedWs = '') {
+  return typeof workspaceRoot === 'string' && workspaceRoot.length > 0 && !normalizedWs;
+}
+
 /**
  * Загружает список правил из файла с авто-исцелением при повреждении.
  * @param {string} filePath
@@ -221,7 +225,7 @@ export function recordPitfall(rawOpts = {}) {
     };
     list = list.filter(isNotExpired);
 
-    if (isMirrorPrimary && normalizedWs) {
+    if (isMirrorPrimary) {
       const sameWs = list.filter((item) => item && isSameWsItem(item) && item.normKey !== normKey);
       const otherWs = list.filter((item) => item && !isSameWsItem(item));
       sameWs.unshift(newEntry);
@@ -230,7 +234,7 @@ export function recordPitfall(rawOpts = {}) {
     }
 
     // Дедупликация: удаляем старый дубликат при наличии
-    list = list.filter((item) => item.normKey !== normKey);
+    list = list.filter((item) => item && item.normKey !== normKey);
     list.unshift(newEntry);
 
     // Ограничиваем не более MAX_PITFALLS (15) записей
@@ -269,6 +273,9 @@ export function recordPitfall(rawOpts = {}) {
 export function listPitfalls(limit = 15, workspaceRoot = '') {
   const primaryPath = getStoragePath(workspaceRoot, { createDir: false });
   const normalizedWs = normWs(workspaceRoot);
+  if (isUnsafeOrWhitespaceWorkspace(workspaceRoot, normalizedWs)) {
+    return [];
+  }
   let list = loadFromFile(primaryPath);
   if (list.length === 0 && primaryPath !== getMirrorFile()) {
     list = loadFromFile(getMirrorFile()).filter(
@@ -295,6 +302,9 @@ export function listPitfalls(limit = 15, workspaceRoot = '') {
 export function clearPitfalls(workspaceRoot = '') {
   const primaryPath = getStoragePath(workspaceRoot, { createDir: false });
   const normalizedWs = normWs(workspaceRoot);
+  if (isUnsafeOrWhitespaceWorkspace(workspaceRoot, normalizedWs)) {
+    return { ok: true };
+  }
   const isMirrorPrimary = primaryPath === getMirrorFile();
 
   if (isMirrorPrimary) {
@@ -346,10 +356,13 @@ export function resolvePitfallsForFile(opts = {}) {
   const primaryPath = getStoragePath(workspaceRoot, { createDir: false });
   const isMirrorPrimary = primaryPath === getMirrorFile();
   const normalizedWs = normWs(workspaceRoot);
+  if (isUnsafeOrWhitespaceWorkspace(workspaceRoot, normalizedWs)) {
+    return { removed: 0 };
+  }
   const isSameWs = (item) => (!normalizedWs ? !item?.workspaceRoot : item?.workspaceRoot === normalizedWs);
   const matchesResolved = (item) => {
     if (!item || !typeSet.has(item.type)) return false;
-    if (isMirrorPrimary && normalizedWs && !isSameWs(item)) return false;
+    if (isMirrorPrimary && !isSameWs(item)) return false;
     const itemBase = String(item.fileName || '').toLowerCase();
     const itemRule = String(item.rule || '').toLowerCase();
     return itemBase === cleanBase || itemRule.includes(`(${cleanBase})`);
@@ -361,7 +374,7 @@ export function resolvePitfallsForFile(opts = {}) {
   if (!isMirrorPrimary && existsSync(getMirrorFile())) {
     const mirrorPreview = loadFromFile(getMirrorFile());
     hasMirrorMatch = mirrorPreview.some(
-      (item) => (!normalizedWs || item.workspaceRoot === normalizedWs) && matchesResolved(item)
+      (item) => item && (!normalizedWs || item.workspaceRoot === normalizedWs) && matchesResolved(item)
     );
   }
 

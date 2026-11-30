@@ -4,7 +4,7 @@
  * to eliminate redundant repo exploration at session start.
  */
 
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -130,10 +130,16 @@ function getStoragePath(workspaceRoot = '', { createDir = true } = {}) {
   if (validWs) {
     try {
       const agentsDir = join(validWs, '.agents');
-      if (createDir && !existsSync(agentsDir)) {
-        mkdirSync(agentsDir, { recursive: true });
+      if (existsSync(agentsDir)) {
+        if (statSync(agentsDir).isDirectory()) {
+          return join(agentsDir, 'session-handoff.json');
+        }
+      } else {
+        if (createDir) {
+          mkdirSync(agentsDir, { recursive: true });
+        }
+        return join(agentsDir, 'session-handoff.json');
       }
-      return join(agentsDir, 'session-handoff.json');
     } catch {}
   }
   if (createDir) ensureCacheDir();
@@ -212,7 +218,7 @@ function isLiveNonEphemeralWorkspace(wsPath = '') {
 function readWorkspaceMirrorFallback(normWs = '') {
   const mirrorFile = getMirrorFile();
   if (!existsSync(mirrorFile)) return null;
-  const mirror = safeReadJsonSync(mirrorFile, createInitialState);
+  const mirror = safeReadJsonSync(mirrorFile, createInitialState, { selfHeal: false });
   if (!mirror || typeof mirror !== 'object') return null;
   const queryingEphemeral = Boolean(normWs && isEphemeralTestWorkspace(normWs));
 
@@ -242,8 +248,126 @@ function readWorkspaceMirrorFallback(normWs = '') {
   return null;
 }
 
-function syncWorkspaceToMirror(normWs = '', updatedState = {}) {
+function mergeWorkspaceIntoMirrorDoc(cur, normWs = '', cleanEntry = {}, isTempOrTestRun = false) {
   const wsKey = normWs || 'default';
+  const prevMap = cur && cur.workspaces && typeof cur.workspaces === 'object' && !Array.isArray(cur.workspaces)
+    ? { ...cur.workspaces }
+    : {};
+
+  // Prune dead ephemeral test workspaces from earlier runs while preserving active lookup key
+  for (const k of Object.keys(prevMap)) {
+    if (k !== wsKey && isEphemeralTestWorkspace(k) && !existsSync(k)) {
+      delete prevMap[k];
+    }
+  }
+
+  const incomingTs = Date.parse(cleanEntry?.updatedAt || '') || 0;
+  const existingEntry = prevMap[wsKey];
+  const existingTs = Date.parse(existingEntry?.updatedAt || '') || 0;
+  if (!existingEntry || incomingTs >= existingTs) {
+    prevMap[wsKey] = cleanEntry;
+  }
+
+  const keys = Object.keys(prevMap);
+  if (keys.length > 16) {
+    keys.sort((a, b) => {
+      const aReal = isLiveNonEphemeralWorkspace(prevMap[a]?.workspaceRoot || a) ? 1 : 0;
+      const bReal = isLiveNonEphemeralWorkspace(prevMap[b]?.workspaceRoot || b) ? 1 : 0;
+      if (bReal !== aReal) return bReal - aReal;
+      return Date.parse(prevMap[b]?.updatedAt || '') - Date.parse(prevMap[a]?.updatedAt || '');
+    });
+    for (let i = 16; i < keys.length; i++) {
+      if (keys[i] !== wsKey) delete prevMap[keys[i]];
+    }
+  }
+
+  if (!isTempOrTestRun) {
+    const curTopTs = Date.parse(cur?.updatedAt || '') || 0;
+    if (
+      cur &&
+      cur.workspaceRoot &&
+      curTopTs > incomingTs &&
+      isLiveNonEphemeralWorkspace(cur.workspaceRoot) &&
+      !isSyntheticTestConvoId(cur.lastConvoId)
+    ) {
+      const preservedTop = { ...cur };
+      delete preservedTop.workspaces;
+      return {
+        ...preservedTop,
+        workspaces: prevMap,
+      };
+    }
+    return {
+      ...cleanEntry,
+      workspaces: prevMap,
+    };
+  }
+
+  // Never overwrite top-level mirror fields with ephemeral/test entries
+  if (cur && isLiveNonEphemeralWorkspace(cur.workspaceRoot) && !isSyntheticTestConvoId(cur.lastConvoId)) {
+    const preservedTop = { ...cur };
+    delete preservedTop.workspaces;
+    return {
+      ...preservedTop,
+      workspaces: prevMap,
+    };
+  }
+
+  const bestReal = Object.values(prevMap)
+    .filter((w) => w && typeof w === 'object' && isLiveNonEphemeralWorkspace(w.workspaceRoot) && !isSyntheticTestConvoId(w.lastConvoId))
+    .sort((a, b) => Date.parse(b?.updatedAt || '') - Date.parse(a?.updatedAt || ''))[0];
+
+  if (bestReal) {
+    return {
+      ...bestReal,
+      workspaces: prevMap,
+    };
+  }
+
+  return {
+    ...createInitialState(),
+    workspaces: prevMap,
+  };
+}
+
+function updateMirrorEntryIsolated(mirrorFile, normWs = '', mutateFn) {
+  const wsKey = normWs || 'default';
+  let resultEntry = createInitialState();
+  updateJsonAtomicSync(mirrorFile, createInitialState, (cur) => {
+    const safeCur = cur && typeof cur === 'object' ? cur : createInitialState();
+    const prevMap = safeCur.workspaces && typeof safeCur.workspaces === 'object' && !Array.isArray(safeCur.workspaces)
+      ? safeCur.workspaces
+      : {};
+    let baseEntry;
+    if (Object.hasOwn(prevMap, wsKey) && prevMap[wsKey] && typeof prevMap[wsKey] === 'object') {
+      baseEntry = { ...prevMap[wsKey] };
+    } else if (
+      (normWs && normWsPath(safeCur.workspaceRoot || '') === normWs) ||
+      (!normWs && !safeCur.workspaceRoot)
+    ) {
+      baseEntry = { ...safeCur };
+    } else {
+      baseEntry = createInitialState();
+    }
+    delete baseEntry.workspaces;
+
+    const nextRaw = mutateFn(baseEntry);
+    const cleanEntry = { ...(nextRaw && typeof nextRaw === 'object' ? nextRaw : baseEntry) };
+    delete cleanEntry.workspaces;
+    resultEntry = cleanEntry;
+
+    const isTempOrTestRun =
+      isEphemeralTestWorkspace(normWs) ||
+      isEphemeralTestWorkspace(cleanEntry.workspaceRoot || '') ||
+      isSyntheticTestConvoId(cleanEntry.lastConvoId) ||
+      Boolean(process.env.NODE_TEST_CONTEXT && isEphemeralTestWorkspace(normWs));
+
+    return mergeWorkspaceIntoMirrorDoc(safeCur, normWs, cleanEntry, isTempOrTestRun);
+  });
+  return resultEntry;
+}
+
+function syncWorkspaceToMirror(normWs = '', updatedState = {}) {
   const cleanEntry = { ...updatedState };
   delete cleanEntry.workspaces;
   const isTempOrTestRun =
@@ -252,65 +376,9 @@ function syncWorkspaceToMirror(normWs = '', updatedState = {}) {
     isSyntheticTestConvoId(cleanEntry.lastConvoId) ||
     Boolean(process.env.NODE_TEST_CONTEXT && isEphemeralTestWorkspace(normWs));
 
-  updateJsonAtomicSync(getMirrorFile(), createInitialState, (cur) => {
-    const prevMap = cur && cur.workspaces && typeof cur.workspaces === 'object' && !Array.isArray(cur.workspaces)
-      ? { ...cur.workspaces }
-      : {};
-
-    // Prune dead ephemeral test workspaces from earlier runs while preserving active lookup key
-    for (const k of Object.keys(prevMap)) {
-      if (k !== wsKey && isEphemeralTestWorkspace(k) && !existsSync(k)) {
-        delete prevMap[k];
-      }
-    }
-
-    prevMap[wsKey] = cleanEntry;
-    const keys = Object.keys(prevMap);
-    if (keys.length > 16) {
-      keys.sort((a, b) => {
-        const aReal = isLiveNonEphemeralWorkspace(prevMap[a]?.workspaceRoot || a) ? 1 : 0;
-        const bReal = isLiveNonEphemeralWorkspace(prevMap[b]?.workspaceRoot || b) ? 1 : 0;
-        if (bReal !== aReal) return bReal - aReal;
-        return Date.parse(prevMap[b]?.updatedAt || '') - Date.parse(prevMap[a]?.updatedAt || '');
-      });
-      for (let i = 16; i < keys.length; i++) {
-        if (keys[i] !== wsKey) delete prevMap[keys[i]];
-      }
-    }
-
-    if (!isTempOrTestRun) {
-      return {
-        ...cleanEntry,
-        workspaces: prevMap,
-      };
-    }
-
-    // Never overwrite top-level mirror fields with ephemeral/test entries
-    if (cur && isLiveNonEphemeralWorkspace(cur.workspaceRoot) && !isSyntheticTestConvoId(cur.lastConvoId)) {
-      const preservedTop = { ...cur };
-      delete preservedTop.workspaces;
-      return {
-        ...preservedTop,
-        workspaces: prevMap,
-      };
-    }
-
-    const bestReal = Object.values(prevMap)
-      .filter((w) => w && typeof w === 'object' && isLiveNonEphemeralWorkspace(w.workspaceRoot) && !isSyntheticTestConvoId(w.lastConvoId))
-      .sort((a, b) => Date.parse(b?.updatedAt || '') - Date.parse(a?.updatedAt || ''))[0];
-
-    if (bestReal) {
-      return {
-        ...bestReal,
-        workspaces: prevMap,
-      };
-    }
-
-    return {
-      ...createInitialState(),
-      workspaces: prevMap,
-    };
-  });
+  updateJsonAtomicSync(getMirrorFile(), createInitialState, (cur) => (
+    mergeWorkspaceIntoMirrorDoc(cur, normWs, cleanEntry, isTempOrTestRun)
+  ));
 }
 
 /**
@@ -391,11 +459,12 @@ export function recordHandoffGoal(opts = {}) {
     };
   };
 
-  const updatedState = updateJsonAtomicSync(primaryPath, createInitialState, updater);
-
-  if (primaryPath !== mirrorFile) {
-    syncWorkspaceToMirror(normWs, updatedState);
+  if (primaryPath === mirrorFile) {
+    return updateMirrorEntryIsolated(mirrorFile, normWs, updater);
   }
+
+  const updatedState = updateJsonAtomicSync(primaryPath, createInitialState, updater);
+  syncWorkspaceToMirror(normWs, updatedState);
 
   return updatedState;
 }
@@ -513,11 +582,12 @@ export function recordHandoffAction(rawOpts = {}) {
     };
   };
 
-  const updatedState = updateJsonAtomicSync(primaryPath, createInitialState, updater);
-
-  if (primaryPath !== mirrorFile) {
-    syncWorkspaceToMirror(normWs, updatedState);
+  if (primaryPath === mirrorFile) {
+    return updateMirrorEntryIsolated(mirrorFile, normWs, updater);
   }
+
+  const updatedState = updateJsonAtomicSync(primaryPath, createInitialState, updater);
+  syncWorkspaceToMirror(normWs, updatedState);
 
   return updatedState;
 }
@@ -624,10 +694,13 @@ export function recordUserDecision(rawOpts = {}) {
     };
   };
 
-  const updatedState = updateJsonAtomicSync(primaryPath, createInitialState, updater);
-  if (primaryPath !== mirrorFile) {
-    syncWorkspaceToMirror(normWs, updatedState);
-  }
+  const updatedState = primaryPath === mirrorFile
+    ? updateMirrorEntryIsolated(mirrorFile, normWs, updater)
+    : (() => {
+        const next = updateJsonAtomicSync(primaryPath, createInitialState, updater);
+        syncWorkspaceToMirror(normWs, next);
+        return next;
+      })();
 
   // Also store in project-passport.json (decisions array so decisions persist across sessions)
   try {
@@ -660,11 +733,11 @@ export function recordUserDecision(rawOpts = {}) {
  * @returns {Array<object>}
  */
 export function getPinnedDecisions(workspaceRoot = '') {
-  const state = getSessionHandoff(workspaceRoot);
+  const state = getSessionHandoff(workspaceRoot, { createDir: false });
   if (Array.isArray(state?.pinnedDecisions) && state.pinnedDecisions.length > 0) {
     return state.pinnedDecisions;
   }
-  const passport = getOrBuildProjectPassport(workspaceRoot);
+  const passport = getOrBuildProjectPassport(workspaceRoot, { createDir: false });
   if (Array.isArray(passport?.decisions) && passport.decisions.length > 0) {
     return passport.decisions;
   }
@@ -685,7 +758,7 @@ export function getSessionHandoff(workspaceRoot = '', { createDir = true } = {})
   const primaryPath = getStoragePath(workspaceRoot, { createDir });
   const mirrorFile = getMirrorFile();
   const normWs = normWsPath(workspaceRoot);
-  let state = safeReadJsonSync(primaryPath, createInitialState);
+  let state = safeReadJsonSync(primaryPath, createInitialState, { selfHeal: false });
 
   if (
     primaryPath === mirrorFile &&
@@ -773,10 +846,16 @@ function getPassportPath(workspaceRoot = '', { createDir = true } = {}) {
   if (validWs) {
     try {
       const agentsDir = join(validWs, '.agents');
-      if (createDir && !existsSync(agentsDir)) {
-        mkdirSync(agentsDir, { recursive: true });
+      if (existsSync(agentsDir)) {
+        if (statSync(agentsDir).isDirectory()) {
+          return join(agentsDir, 'project-passport.json');
+        }
+      } else {
+        if (createDir) {
+          mkdirSync(agentsDir, { recursive: true });
+        }
+        return join(agentsDir, 'project-passport.json');
       }
-      return join(agentsDir, 'project-passport.json');
     } catch {}
   }
   if (createDir) ensureCacheDir();
@@ -892,7 +971,7 @@ export function getOrBuildProjectPassport(workspaceRoot = '', { createDir = true
     };
   }
   const passportPath = getPassportPath(workspaceRoot, { createDir });
-  const existing = safeReadJsonSync(passportPath, null);
+  const existing = safeReadJsonSync(passportPath, null, { selfHeal: false });
   if (existing && existing.stack) {
     if (!Array.isArray(existing.decisions)) {
       existing.decisions = [];
@@ -1209,8 +1288,38 @@ export function clearSessionHandoff(workspaceRoot = '') {
 
   const primaryPath = getStoragePath(workspaceRoot);
   ensureCacheDir();
+  if (primaryPath === mirrorFile) {
+    const wsKey = normWs || 'default';
+    updateJsonAtomicSync(mirrorFile, createInitialState, (cur) => {
+      const prevMap = cur && cur.workspaces && typeof cur.workspaces === 'object' && !Array.isArray(cur.workspaces)
+        ? { ...cur.workspaces }
+        : {};
+      delete prevMap[wsKey];
+      for (const k of Object.keys(prevMap)) {
+        if (isEphemeralTestWorkspace(k) && !existsSync(k)) {
+          delete prevMap[k];
+        }
+      }
+      if (
+        cur &&
+        cur.workspaceRoot &&
+        normWsPath(cur.workspaceRoot) !== normWs &&
+        isLiveNonEphemeralWorkspace(cur.workspaceRoot)
+      ) {
+        const preservedTop = { ...cur };
+        delete preservedTop.workspaces;
+        return { ...preservedTop, workspaces: prevMap };
+      }
+      const bestReal = Object.values(prevMap)
+        .filter((w) => w && typeof w === 'object' && isLiveNonEphemeralWorkspace(w.workspaceRoot))
+        .sort((a, b) => Date.parse(b?.updatedAt || '') - Date.parse(a?.updatedAt || ''))[0];
+      return bestReal ? { ...bestReal, workspaces: prevMap } : { ...emptyState, workspaces: prevMap };
+    });
+    return;
+  }
+
   updateJsonAtomicSync(primaryPath, createInitialState, () => emptyState);
-  if (primaryPath !== mirrorFile && existsSync(mirrorFile)) {
+  if (existsSync(mirrorFile)) {
     updateJsonAtomicSync(mirrorFile, createInitialState, (cur) => {
       const prevMap = cur && cur.workspaces && typeof cur.workspaces === 'object' && !Array.isArray(cur.workspaces)
         ? { ...cur.workspaces }
