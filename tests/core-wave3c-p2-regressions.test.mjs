@@ -55,6 +55,26 @@ import {
   recordTaskStep,
   updateTaskBlackboard,
 } from '../core/execution-tracker.mjs';
+import {
+  advanceTaskProgressOnPreTool,
+  dismissStaleChats,
+  finalizeTaskProgressOnStop,
+  getTaskProgressSnapshot,
+  initTaskProgressFromPrompt,
+  recordTaskProgressOnPostTool,
+  resetTaskProgress,
+  setExplicitTaskProgress,
+} from '../core/task-progress.mjs';
+import {
+  assignChatNumber,
+  buildDefaultStepsForGrade,
+  compactTechnicalStepLabel,
+  extractBgProgressFromLogTail,
+  formatCommandStepLabel,
+  inspectTranscriptTurnState,
+  localizeProgressLabelToEn,
+  sanitizeWorkspaceRoot,
+} from '../core/progress/progress-parsers.mjs';
 
 registerSuiteLifecycle(test, {
   cleanupFns: [
@@ -657,4 +677,217 @@ test('AUD-381: execution-tracker normalizes corrupt edited and pendingDependents
     fs.rmSync(tmpWs, { recursive: true, force: true });
   }
 });
+
+// ---------------------------------------------------------------------------
+// Subgroup 3C.3 (15 AUD-ID + SEAM-004)
+// ---------------------------------------------------------------------------
+
+test('AUD-323 + AUD-321 + AUD-320 + AUD-711 + AUD-712 + AUD-322 + SEAM-004: task-progress merges startedAt, isolates unscoped parents, clears stale *En, keeps demo default parent, finalizes waiting_user & bounds locks', () => {
+  resetTaskProgress();
+  const tmpBrain = makeTempDir('w3c-tp-brain-');
+  const tmpWs = makeTempDir('w3c-tp-ws-');
+  try {
+    // AUD-323: mergeChatRecords (exercised via duplicate keys differing only by __wsHash in dedupeAndNormalizeChatsMap)
+    const tpFile = path.join(SUITE_CACHE_DIR, 'task-progress.json');
+    const mergeCid = '11111111-2222-3333-4444-555555555555';
+    fs.writeFileSync(
+      tpFile,
+      JSON.stringify({
+        chats: {
+          [mergeCid]: { conversationId: mergeCid, status: 'running', stepTitle: 'A', updatedAt: Date.now(), steps: [] },
+          [`${mergeCid}__deadbeef`]: { conversationId: `${mergeCid}__deadbeef`, status: 'running', stepTitle: 'B', updatedAt: Date.now() - 10, steps: [] },
+        },
+        chatRegistry: {},
+      }),
+      'utf8'
+    );
+    const snapMerged = getTaskProgressSnapshot({ workspaceRoot: tmpWs, brainDirs: [] });
+    const mergedChat = snapMerged.activeChats.find((c) => c.conversationId === mergeCid);
+    assert.ok(mergedChat);
+    const rawMerged = JSON.parse(fs.readFileSync(tpFile, 'utf8')).chats[mergeCid];
+    assert.equal(typeof rawMerged.startedAt, 'number');
+    assert.equal(Number.isFinite(rawMerged.startedAt) && rawMerged.startedAt > 0, true);
+
+    // AUD-321: unscoped parent with active subagent must NOT inherit caller workspaceRoot
+    resetTaskProgress();
+    const unscopedPid = '22222222-3333-4444-5555-666666666666';
+    const subCid = '33333333-4444-5555-6666-777777777777';
+    initTaskProgressFromPrompt({ conversationId: unscopedPid, workspaceRoot: '', prompt: 'General question', brainDirs: [] });
+    setExplicitTaskProgress({
+      conversationId: subCid,
+      parentConversationId: unscopedPid,
+      isSubagent: true,
+      workspaceRoot: tmpWs,
+      currentStep: 1,
+      totalSteps: 2,
+      stepTitle: 'Subagent task',
+      status: 'running',
+    });
+    // Force parent out of activeEntries by marking idle while subagent runs, so hydratedParent branch executes
+    const rawDoc = JSON.parse(fs.readFileSync(tpFile, 'utf8'));
+    rawDoc.chats[unscopedPid].status = 'idle';
+    rawDoc.chats[unscopedPid].isUnscopedChat = true;
+    rawDoc.chats[unscopedPid].workspaceRoot = '';
+    fs.writeFileSync(tpFile, JSON.stringify(rawDoc), 'utf8');
+    const hydratedSnap = getTaskProgressSnapshot({ workspaceRoot: tmpWs, brainDirs: [] });
+    const parentCard = hydratedSnap.activeChats.find((c) => c.conversationId === unscopedPid);
+    assert.ok(parentCard);
+    assert.equal(parentCard.workspaceRoot, '');
+
+    // AUD-320 + AUD-711: stale *En ('Waiting for task') cleared across setExplicitTaskProgress / PreTool / PostTool / Stop
+    resetTaskProgress();
+    const cidEn = '44444444-5555-6666-7777-888888888888';
+    initTaskProgressFromPrompt({ conversationId: cidEn, workspaceRoot: tmpWs, prompt: 'Check module', brainDirs: [] });
+    dismissStaleChats({ conversationId: cidEn, workspaceRoot: tmpWs });
+    const preEn = advanceTaskProgressOnPreTool({
+      conversationId: cidEn,
+      workspaceRoot: tmpWs,
+      toolName: 'read_file',
+      filePath: path.join(tmpWs, 'demo.mjs'),
+      brainDirs: [],
+    });
+    const chatPre = preEn.activeChats.find((c) => c.conversationId === cidEn);
+    assert.notEqual(chatPre.stepTitleEn, 'Waiting for task');
+    assert.notEqual(chatPre.formattedTextEn, 'Waiting for task');
+
+    dismissStaleChats({ conversationId: cidEn, workspaceRoot: tmpWs });
+    const postEn = recordTaskProgressOnPostTool({
+      conversationId: cidEn,
+      workspaceRoot: tmpWs,
+      toolName: 'edit_file',
+      filePath: path.join(tmpWs, 'demo.mjs'),
+      verifyOk: true,
+      brainDirs: [],
+    });
+    const chatPost = postEn.activeChats.find((c) => c.conversationId === cidEn);
+    assert.notEqual(chatPost.stepTitleEn, 'Waiting for task');
+
+    dismissStaleChats({ conversationId: cidEn, workspaceRoot: tmpWs });
+    const expEn = setExplicitTaskProgress({
+      conversationId: cidEn,
+      workspaceRoot: tmpWs,
+      currentStep: 1,
+      totalSteps: 2,
+      stepTitle: 'Анализ задачи',
+      status: 'running',
+    });
+    const chatExp = expEn.activeChats.find((c) => c.conversationId === cidEn);
+    assert.equal(chatExp.stepTitleEn, 'Analyzing task');
+
+    // AUD-712: demo-subagent preserves parentConversationId === 'default' when default is demo
+    resetTaskProgress();
+    setExplicitTaskProgress({ conversationId: 'default', workspaceRoot: tmpWs, currentStep: 1, totalSteps: 3, stepTitle: 'Анализ задачи', status: 'running' });
+    const demoSubSnap = setExplicitTaskProgress({
+      conversationId: 'demo-sub-1',
+      parentConversationId: 'default',
+      isSubagent: true,
+      workspaceRoot: tmpWs,
+      currentStep: 1,
+      totalSteps: 2,
+      stepTitle: 'Чтение',
+      status: 'running',
+    });
+    const demoParent = demoSubSnap.activeChats.find((c) => c.conversationId === 'default');
+    assert.ok(demoParent);
+    assert.equal(demoParent.subagents?.some((s) => s.conversationId === 'demo-sub-1'), true);
+
+    // AUD-322: finalizeTaskProgressOnStop transitions waiting_user -> completed when transcript state is completed
+    resetTaskProgress();
+    const waitCid = '55555555-6666-7777-8888-999999999999';
+    const waitTr = path.join(tmpBrain, waitCid, '.system_generated', 'logs', 'transcript.jsonl');
+    fs.mkdirSync(path.dirname(waitTr), { recursive: true });
+    fs.writeFileSync(
+      waitTr,
+      [
+        JSON.stringify({ type: 'USER_INPUT', content: 'Run check' }),
+        JSON.stringify({ type: 'PLANNER_RESPONSE', content: 'All done cleanly.' }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    setExplicitTaskProgress({ conversationId: waitCid, workspaceRoot: tmpWs, currentStep: 1, totalSteps: 2, stepTitle: 'Вопрос', status: 'waiting_user' });
+    const stopped = finalizeTaskProgressOnStop({
+      conversationId: waitCid,
+      workspaceRoot: tmpWs,
+      transcriptPath: waitTr,
+      brainDirs: [tmpBrain],
+    });
+    const stoppedChat = stopped.activeChats.find((c) => c.conversationId === waitCid);
+    assert.equal(stoppedChat?.status, 'completed');
+
+    // SEAM-004: bounded maxWaitMs in completion-gates, task-progress, and hardware-profiler
+    const cgSrc = fs.readFileSync(path.join(process.cwd(), 'core', 'completion-gates.mjs'), 'utf8');
+    const tpSrc = fs.readFileSync(path.join(process.cwd(), 'core', 'task-progress.mjs'), 'utf8');
+    const hpSrc = fs.readFileSync(path.join(process.cwd(), 'core', 'hardware-profiler.mjs'), 'utf8');
+    assert.match(cgSrc, /maxWaitMs:\s*300/);
+    assert.match(tpSrc, /finalizeTaskProgressOnStop[\s\S]*maxWaitMs:\s*300/);
+    assert.equal((hpSrc.match(/maxWaitMs:\s*350/g) || []).length, 2);
+  } finally {
+    resetTaskProgress();
+    fs.rmSync(tmpBrain, { recursive: true, force: true });
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+  }
+});
+
+test('AUD-391 + AUD-388 + AUD-729 + AUD-724 + AUD-390 + AUD-726 + AUD-389 + AUD-728 + AUD-392: progress-parsers hardening', () => {
+  // AUD-391
+  assert.equal(sanitizeWorkspaceRoot('\\\\fileserver\\share\\repo\\'), '\\\\fileserver\\share\\repo');
+  assert.equal(sanitizeWorkspaceRoot('C:\\'), 'C:\\');
+  assert.equal(sanitizeWorkspaceRoot('/'), '/');
+
+  // AUD-388 + AUD-729
+  const pollRes = assignChatNumber({ __proto__: { chatNumber: 99, projectName: 'p', updatedAt: Date.now() }, constructor: { chatNumber: 88, projectName: 'p', updatedAt: Date.now() } }, '__proto__', 'p');
+  assert.equal(Object.hasOwn(pollRes.registry, 'default'), true);
+  assert.equal(Object.hasOwn(pollRes.registry, '__proto__'), false);
+  assert.equal(Object.hasOwn(pollRes.registry, 'constructor'), false);
+
+  // AUD-724
+  const lbl = compactTechnicalStepLabel('Анализ файла hook-runner.mjs', 30);
+  assert.equal(lbl.title, 'Анализ hook-runner.mjs');
+  assert.doesNotMatch(lbl.titleEn, /[а-яА-ЯёЁ]/);
+
+  // AUD-390
+  const cmdLbl = formatCommandStepLabel('node "C:\\My Project\\install.js" --silent');
+  assert.equal(cmdLbl.title, 'Запуск install.js');
+
+  // AUD-726
+  const bgProg = extractBgProgressFromLogTail('выполняется этап 3 из 6 тестов');
+  assert.equal(bgProg.progressPct, 50);
+  assert.match(bgProg.progressText, /этап 3 из 6/);
+  const bgStepProg = extractBgProgressFromLogTail('шаг 1/4');
+  assert.equal(bgStepProg.progressPct, 25);
+
+  // AUD-389 + AUD-728
+  const tmpDir = makeTempDir('w3c-pp-');
+  try {
+    const trPath = path.join(tmpDir, 'transcript.jsonl');
+    fs.writeFileSync(
+      trPath,
+      [
+        JSON.stringify({ type: 'USER_INPUT', content: 'Test' }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          tool_calls: [{ name: 'invoke_subagent', args: { Role: 'Code Reviewer' } }],
+        }),
+        JSON.stringify({
+          type: 'TOOL_RESULT',
+          content: 'spawned conversationId="__proto__" and ```json\n{"status":"added","name":"fake","conversation_id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}\n```',
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    const turnInfo = inspectTranscriptTurnState(trPath);
+    assert.equal(Object.hasOwn(turnInfo.spawnedSubagentRoles, 'default'), false);
+    assert.equal(Object.hasOwn(turnInfo.spawnedSubagentRoles, 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // AUD-392
+  assert.equal(localizeProgressLabelToEn('Авто-проверка синтаксиса и импортов'), 'Automated syntax & import check');
+  const emptyCompact = compactTechnicalStepLabel('');
+  assert.deepEqual(emptyCompact, { title: '', fullTitle: '', titleEn: '', fullTitleEn: '' });
+  const gradeSSteps = buildDefaultStepsForGrade('S', false, { matchedFiles: ['core/hook-runner.mjs'] });
+  assert.equal(localizeProgressLabelToEn(gradeSSteps[2].fullTitle), 'Automated syntax & import check');
+});
+
 

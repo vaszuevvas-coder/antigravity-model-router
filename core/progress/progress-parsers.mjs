@@ -150,6 +150,7 @@ const PROGRESS_EXACT_RU_TO_EN = new Map([
   ['Точечный diff-патч', 'Surgical diff patch'],
   ['Точечное изменение файла с контролем отката', 'Surgical file edit with rollback guard'],
   ['AST-чек синтаксиса', 'AST syntax check'],
+  ['Авто-проверка синтаксиса и импортов', 'Automated syntax & import check'],
   ['Авто-проверка синтаксиса и контрактов', 'Automated syntax & contract check'],
   ['Контракты AST (Blast Radius)', 'AST Contracts (Blast Radius)'],
   ['Сверка импортов, экспортов и обратных зависимостей', 'Checking imports, exports & reverse dependencies'],
@@ -411,15 +412,16 @@ export function extractTopicLabelFromPrompt(userPrompt = '') {
 }
 
 export function assignChatNumber(registryObj = {}, conversationId = 'default', projectName = 'antigravity-model-router', now = Date.now()) {
-  const cid = String(conversationId || 'default').trim() || 'default';
+  const cid = normalizeConversationId(conversationId);
   const proj = String(projectName || 'antigravity-model-router').trim();
   const nextReg = {};
   for (const [k, v] of Object.entries(registryObj || {})) {
+    if (!k || UNSAFE_PROTO_CID_KEYS.has(k)) continue;
     if (v && typeof v === 'object' && now - Number(v.updatedAt || v.createdAt || 0) <= REGISTRY_TTL_MS) {
       nextReg[k] = { ...v };
     }
   }
-  if (nextReg[cid] && nextReg[cid].projectName === proj && Number.isInteger(nextReg[cid].chatNumber) && nextReg[cid].chatNumber > 0) {
+  if (Object.hasOwn(nextReg, cid) && nextReg[cid].projectName === proj && Number.isInteger(nextReg[cid].chatNumber) && nextReg[cid].chatNumber > 0) {
     nextReg[cid].updatedAt = now;
     return { chatNumber: nextReg[cid].chatNumber, registry: nextReg };
   }
@@ -501,7 +503,7 @@ export function truncateAtCleanBoundary(text = '', limit = 30) {
  */
 export function compactTechnicalStepLabel(rawText = '', maxChars = 30) {
   let text = String(rawText || '').trim();
-  if (!text) return { title: '', fullTitle: '' };
+  if (!text) return { title: '', fullTitle: '', titleEn: '', fullTitleEn: '' };
 
   // Resolve markdown links `[label](file:///.../foo.mjs#L10)` -> `foo.mjs`
   text = text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, lbl, href) => {
@@ -540,7 +542,7 @@ export function compactTechnicalStepLabel(rawText = '', maxChars = 30) {
 
   // Drop redundant generic Russian nouns right before an explicit filename
   text = text.replace(
-    new RegExp(`\\b(?:файла|файлов|файл|модуля|модулей|модуль|скрипта|скрипт|компонента|компонент|теста)\\s+(?=[A-Za-z0-9_.-]+\\.${STEP_CODE_EXT_RE}\\b)`, 'gi'),
+    new RegExp(`(?:^|(?<=[^\\p{L}\\p{N}_]))(?:файла|файлов|файл|модуля|модулей|модуль|скрипта|скрипт|компонента|компонент|теста)\\s+(?=[A-Za-z0-9_.-]+\\.${STEP_CODE_EXT_RE}(?:$|[^\\p{L}\\p{N}_]))`, 'giu'),
     ''
   );
 
@@ -767,15 +769,20 @@ export function formatCommandStepLabel(commandLine = '', toolSummary = '', isPos
     };
   }
 
-  // 2. Named script execution (e.g. `node install.js`, `python build.py`)
+  // 2. Named script execution (e.g. `node install.js`, `node "C:\My Project\install.js"`, `python build.py`)
   let scriptMatch = null;
   if (!isReconCmd) {
-    const execArgsMatch = /(?:^|\s)(?:node|python3?|tsx|ts-node|pwsh|bash)\s+([^\n"'|;>&]+)/i.exec(cmd);
+    const execArgsMatch = /(?:^|\s)(?:node|python3?|tsx|ts-node|pwsh|bash)\s+([^\n|;>&]+)/i.exec(cmd);
     if (execArgsMatch) {
-      const tokens = execArgsMatch[1].trim().split(/\s+/);
-      for (const tok of tokens) {
-        if (!tok || tok.startsWith('-')) continue;
-        const mFile = /^([^\s"'|;>&]+\.(?:mjs|cjs|js|ts|py|sh|ps1))\b/i.exec(tok);
+      const argMatches = execArgsMatch[1].trim().matchAll(/(?:"([^"]+)"|'([^']+)'|(\S+))/g);
+      for (const am of argMatches) {
+        const tok = String(am[1] ?? am[2] ?? am[3] ?? '').trim();
+        if (!tok) continue;
+        if (tok.startsWith('-')) {
+          if (/^-(?:e|c|p|-eval|-print)$/i.test(tok)) break;
+          continue;
+        }
+        const mFile = /^([^\n|;>&]+\.(?:mjs|cjs|js|ts|py|sh|ps1))$/i.exec(tok);
         if (mFile) {
           scriptMatch = mFile;
         }
@@ -1166,7 +1173,7 @@ export function extractBgProgressFromLogTail(tailText = '') {
 
   let progressPct = null;
   const pctRe = /(?<![\d.%])(100|[1-9]?\d)(?:\.\d+)?\s*%/g;
-  const fracRe = /(?:\[|\(|\b(?:step|stage|task|file|files|test|tests|pass|passed|done|item|items|chunk|chunks|layer|batch|этап|шаг)\s*[:#]?\s*)(\d{1,5})\s*(?:\/|of|из)\s*(\d{1,5})(?:\]|\)|\b)/gi;
+  const fracRe = /(?:\[|\(|(?:^|(?<=[^\p{L}\p{N}_]))(?:step|stage|task|file|files|test|tests|pass|passed|done|item|items|chunk|chunks|layer|batch|этап|шаг)\s*[:#]?\s*)(\d{1,5})\s*(?:\/|of|из)\s*(\d{1,5})(?:\]|\)|(?=$|[^\p{L}\p{N}_]))/giu;
 
   for (const line of lines) {
     pctRe.lastIndex = 0;
@@ -1646,7 +1653,7 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
           updatedAt: entryTs || undefined,
         });
       }
-      if (entry.content.includes('"added"') && entry.content.includes('"conversation_id"')) {
+      if (!isCodeDump && entry.content.includes('"added"') && entry.content.includes('"conversation_id"')) {
         const addedMatches = entry.content.matchAll(
           /"status"\s*:\s*"added"[\s\S]*?"name"\s*:\s*"([a-zA-Z0-9_-]{1,48})"[\s\S]*?"conversation_id"\s*:\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[a-zA-Z0-9_-]{6,64})"/gi
         );
@@ -1669,7 +1676,7 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
           let lastRole = pendingInvokeRoles[0];
           for (let mIdx = 0; mIdx < cidMatches.length; mIdx++) {
             const foundCid = normalizeConversationId(cidMatches[mIdx][1]);
-            if (!foundCid || seenInEntry.has(foundCid)) continue;
+            if (!foundCid || foundCid === 'default' || seenInEntry.has(foundCid)) continue;
             seenInEntry.add(foundCid);
             const shifted = pendingInvokeRoles.length > 0 ? pendingInvokeRoles.shift() : '';
             if (shifted) lastRole = shifted;

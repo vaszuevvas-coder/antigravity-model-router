@@ -368,6 +368,14 @@ function sanitizeStepText(text = '') {
   return String(text || '').trim().replace(/\\?"+$/g, '').trim();
 }
 
+function clearStaleEnLabels(chatObj) {
+  if (!chatObj || typeof chatObj !== 'object') return chatObj;
+  delete chatObj.stepTitleEn;
+  delete chatObj.stageLabelEn;
+  delete chatObj.formattedTextEn;
+  return chatObj;
+}
+
 function mergeChatRecords(a, b) {
   if (!a) return b;
   if (!b) return a;
@@ -403,7 +411,10 @@ function mergeChatRecords(a, b) {
       ? primary.backgroundTasks
       : (Array.isArray(secondary.backgroundTasks) ? secondary.backgroundTasks : []),
     backgroundTasksTotalCount: Math.max(Number(a.backgroundTasksTotalCount || 0), Number(b.backgroundTasksTotalCount || 0)),
-    startedAt: Math.min(Number(a.startedAt || Infinity), Number(b.startedAt || Infinity)) || Date.now(),
+    startedAt: (() => {
+      const minStart = Math.min(Number(a.startedAt) || Infinity, Number(b.startedAt) || Infinity);
+      return Number.isFinite(minStart) && minStart > 0 ? minStart : Date.now();
+    })(),
     updatedAt: Math.max(Number(a.updatedAt || 0), Number(b.updatedAt || 0)),
   };
 }
@@ -936,12 +947,16 @@ function buildPublicChatView(chat, subagents = [], { now = Date.now(), completed
     ? runningBgCount
     : (hasLegacyRunningBg ? Math.max(0, Math.round(Number(chat.backgroundTasksCount || 0))) : 0);
   const stepTitle = sanitizeStepText(chat.stepTitle || '');
-  const stepTitleEn = localizeProgressLabelToEn(chat.stepTitleEn || stepTitle);
+  const isWaitingEn = (v) => /^Waiting for tasks?$/i.test(String(v || '').trim());
+  const rawStepTitleEn = chat.status !== 'idle' && isWaitingEn(chat.stepTitleEn) ? '' : chat.stepTitleEn;
+  const rawStageLabelEn = chat.status !== 'idle' && isWaitingEn(chat.stageLabelEn) ? '' : chat.stageLabelEn;
+  const rawFormattedTextEn = chat.status !== 'idle' && isWaitingEn(chat.formattedTextEn) ? '' : chat.formattedTextEn;
+  const stepTitleEn = localizeProgressLabelToEn(rawStepTitleEn || stepTitle);
   const stageLabel = chat.stageLabel || '';
-  const stageLabelEn = localizeProgressLabelToEn(chat.stageLabelEn || stageLabel);
+  const stageLabelEn = localizeProgressLabelToEn(rawStageLabelEn || stageLabel);
   const formattedText = sanitizeStepText(chat.formattedText || buildFormattedProgressText(chat));
   const formattedTextEn = sanitizeStepText(
-    chat.formattedTextEn || buildFormattedProgressTextEn({ ...chat, stepTitle, stepTitleEn })
+    rawFormattedTextEn || buildFormattedProgressTextEn({ ...chat, stepTitle, stepTitleEn })
   );
   return {
     conversationId: chat.conversationId || 'default',
@@ -1100,7 +1115,9 @@ function groupVisibleChatsWithSubagents({
 
   const resolveRootParentCid = (sub) => {
     let cur = normalizeConversationId(sub.parentConversationId || '');
-    if (!cur || cur === 'default' || cur === sub.conversationId) return '';
+    const isDemoSub = Boolean(sub.isDemo || String(sub.conversationId || '').startsWith('demo-'));
+    const hasDemoDefaultParent = Boolean(mainById.has('default') || chatsMap.default?.isDemo);
+    if (!cur || (cur === 'default' && !(isDemoSub && hasDemoDefaultParent)) || cur === sub.conversationId) return '';
     const visited = new Set([sub.conversationId]);
     let depth = 0;
     while (cur && depth < 16 && !visited.has(cur)) {
@@ -1108,7 +1125,7 @@ function groupVisibleChatsWithSubagents({
       const node = chatsMap[cur];
       if (node && node.isSubagent && node.parentConversationId) {
         const nextP = normalizeConversationId(node.parentConversationId);
-        if (nextP && nextP !== 'default' && nextP !== cur) {
+        if (nextP && (nextP !== 'default' || (isDemoSub && hasDemoDefaultParent)) && nextP !== cur) {
           cur = nextP;
           depth += 1;
           continue;
@@ -1149,8 +1166,23 @@ function groupVisibleChatsWithSubagents({
             sub.roleLabel = roleHintsBySubCid[sub.conversationId];
           }
         }
-        const pWs = sanitizeWorkspaceRoot(storedParent?.workspaceRoot || tInfo.detectedWorkspace || sub.workspaceRoot || workspaceRoot || '');
-        const pProj = storedParent?.projectName || extractProjectName(pWs, sub.projectName || defaultProj);
+        const pickSafeWs = (...cands) => {
+          for (const cand of cands) {
+            const clean = sanitizeWorkspaceRoot(cand || '');
+            if (clean && !isBrainOrTempWorkspacePath(clean)) return clean;
+          }
+          return '';
+        };
+        const isParentUnscoped = Boolean(
+          storedParent?.isUnscopedChat === true ||
+          storedParent?.projectName === UNSCOPED_CHAT_PROJECT_RU
+        );
+        const pWs = isParentUnscoped
+          ? pickSafeWs(storedParent?.workspaceRoot, tInfo.detectedWorkspace)
+          : pickSafeWs(storedParent?.workspaceRoot, tInfo.detectedWorkspace, sub.workspaceRoot, workspaceRoot);
+        const pProj = isParentUnscoped && !pWs
+          ? UNSCOPED_CHAT_PROJECT_RU
+          : (storedParent?.projectName || extractProjectName(pWs, sub.projectName || defaultProj));
         const { chatNumber, registry } = assignChatNumber(state.chatRegistry, rootPid, pProj, now);
         state.chatRegistry = registry;
         const baseSteps = Array.isArray(storedParent?.steps) && storedParent.steps.length > 0
@@ -1161,12 +1193,14 @@ function groupVisibleChatsWithSubagents({
         const pTitle = storedParent?.status === 'running' && storedParent?.stepTitle
           ? storedParent.stepTitle
           : 'Параллельная работа субагентов';
-        const hydratedParent = {
+        const hydratedParent = clearStaleEnLabels({
           ...(storedParent || {}),
           conversationId: rootPid,
           chatNumber,
           topicLabel: storedParent?.topicLabel || extractTopicLabelFromPrompt(tInfo.lastUserPrompt || '') || '',
           projectName: pProj,
+          projectNameEn: isParentUnscoped && !pWs ? UNSCOPED_CHAT_PROJECT_EN : pProj,
+          ...(isParentUnscoped && !pWs ? { isUnscopedChat: true } : {}),
           workspaceRoot: pWs,
           transcriptPath: parentTPath || storedParent?.transcriptPath || '',
           isSubagent: false,
@@ -1180,7 +1214,7 @@ function groupVisibleChatsWithSubagents({
           formattedText: buildFormattedProgressText({ status: 'running', currentStep: curStep, totalSteps: baseSteps.length, stepTitle: pTitle }),
           steps: syncStepsArray(baseSteps, curStep, 'running'),
           updatedAt: storedParent?.updatedAt || now,
-        };
+        });
         if (!chatsMap[rootPid]) {
           chatsMap[rootPid] = { ...hydratedParent, status: 'idle', completedAt: 0 };
         }
@@ -1278,6 +1312,7 @@ function applyTranscriptLiveSignalsToChat(chat, tInfo) {
       if (!chat.inFlightTool && chat.steps[calc.currentStep - 1]?.title) {
         chat.stepTitle = chat.steps[calc.currentStep - 1].title;
         chat.formattedText = buildFormattedProgressText(chat);
+        clearStaleEnLabels(chat);
       }
       return true;
     }
@@ -1854,6 +1889,7 @@ export function getTaskProgressSnapshot(opts = {}) {
           startedAt: Math.round(st.birthtimeMs || now),
           updatedAt: now,
         };
+        clearStaleEnLabels(discoveredChat);
         applyTranscriptLiveSignalsToChat(discoveredChat, tInfo);
         chatsMap[cid] = discoveredChat;
         dirty = true;
@@ -2021,6 +2057,7 @@ export function getTaskProgressSnapshot(opts = {}) {
               chat.stepTitle = 'Ожидание ответа пользователя';
               chat.stageLabel = `Этап ${curStep} из ${nextTotal}`;
               chat.formattedText = buildFormattedProgressText({ status: 'waiting_user', currentStep: curStep, totalSteps: nextTotal, stepTitle: chat.stepTitle });
+              clearStaleEnLabels(chat);
               chat.steps = syncStepsArray(nextSteps, curStep, 'waiting_user');
               chat.inFlightTool = false;
               chat.inFlightToolName = '';
@@ -3300,6 +3337,7 @@ export function advanceTaskProgressOnPreTool({
       completedAt: 0,
       updatedAt: now,
     };
+    clearStaleEnLabels(updatedChat);
     if (isUnscopedChat) updatedChat.isUnscopedChat = true;
     else delete updatedChat.isUnscopedChat;
 
@@ -3583,6 +3621,7 @@ export function recordTaskProgressOnPostTool({
       editedFilesCount,
       updatedAt: now,
     };
+    clearStaleEnLabels(updatedChat);
     if (isUnscopedChat) updatedChat.isUnscopedChat = true;
     else delete updatedChat.isUnscopedChat;
 
@@ -3626,7 +3665,8 @@ export function setExplicitTaskProgress({
     const existing = chatsMap[cid] || null;
     const effectiveIsSub = Boolean(isSubagent || existing?.isSubagent);
     let effectiveParentCid = normalizeConversationId(parentConversationId || existing?.parentConversationId || '');
-    if (effectiveParentCid === 'default' || effectiveParentCid === cid) effectiveParentCid = '';
+    const isDemoEntry = cid === 'demo' || cid.startsWith('demo-') || Boolean(existing?.isDemo) || Boolean(chatsMap.default?.isDemo);
+    if ((effectiveParentCid === 'default' && !isDemoEntry) || effectiveParentCid === cid) effectiveParentCid = '';
 
     const projName = extractProjectName(cleanWs || existing?.workspaceRoot || state.workspaceRoot || '');
     let chatNumber = existing?.chatNumber || 1;
@@ -3694,6 +3734,13 @@ export function setExplicitTaskProgress({
       startedAt: existing?.startedAt || now,
       updatedAt: now,
     };
+    if (cleanStatus === 'idle') {
+      updatedChat.stepTitleEn = 'Waiting for tasks';
+      updatedChat.stageLabelEn = 'Waiting for tasks';
+      updatedChat.formattedTextEn = 'Waiting for tasks';
+    } else {
+      clearStaleEnLabels(updatedChat);
+    }
 
     chatsMap[cid] = updatedChat;
     state.chatRegistry = registry;
@@ -3750,7 +3797,13 @@ export function finalizeTaskProgressOnStop({
     const isErr = Boolean(hasError) || /^ERROR$/i.test(termStr);
     const isCanceled = /^(?:USER_CANCELED|USER_CANCELLED|ABORTED)$/i.test(termStr);
 
-    if (existing.status === 'waiting_user' && !isErr && !isCanceled) {
+    const totalSteps = Math.max(1, clampInt(existing.totalSteps || existing.steps?.length, 1, MAX_TIMELINE_STEPS, 3));
+    const stopTranscript = resolveTranscriptPathForChat(cid, transcriptPath || existing.transcriptPath || '', brainDirs);
+    const stopTurnInfo = stopTranscript
+      ? inspectTranscriptTurnState(stopTranscript, now, { hostBootAt: Number(state.hostBootAt || 0) })
+      : { exists: false };
+
+    if (existing.status === 'waiting_user' && !isErr && !isCanceled && (!stopTurnInfo.exists || stopTurnInfo.state === 'waiting_user')) {
       chatsMap[cid] = {
         ...existing,
         inFlightTool: false,
@@ -3761,12 +3814,6 @@ export function finalizeTaskProgressOnStop({
       const visible = sweepAndBuildVisibleChats(chatsMap, state, cid, now, DEFAULT_COMPLETED_HOLD_MS, brainDirs, projName, effectiveWs);
       return hydrateStateWithPrimary(state, visible, projName, effectiveWs);
     }
-
-    const totalSteps = Math.max(1, clampInt(existing.totalSteps || existing.steps?.length, 1, MAX_TIMELINE_STEPS, 3));
-    const stopTranscript = resolveTranscriptPathForChat(cid, transcriptPath || existing.transcriptPath || '', brainDirs);
-    const stopTurnInfo = stopTranscript
-      ? inspectTranscriptTurnState(stopTranscript, now, { hostBootAt: Number(state.hostBootAt || 0) })
-      : { exists: false };
     const hasBgRunning = Boolean(!isErr && !isCanceled && stopTurnInfo?.hasRunningBackgroundTask);
     const isTerminalHandoff = !isErr && !isCanceled && !hasBgRunning && (
       isPendingPlanHandoffActive(existing, now) ||
@@ -3785,7 +3832,7 @@ export function finalizeTaskProgressOnStop({
         ? (Number(existing.preStopPercent || 0) || Number(existing.highWaterPercent || 0) || 65)
         : (Number(existing.percent || 0) || Number(existing.highWaterPercent || 0) || 25);
       const nextPct = clampInt(rawPrevPct, 15, MAX_RUNNING_PERCENT, 25);
-      chatsMap[cid] = {
+      chatsMap[cid] = clearStaleEnLabels({
         ...existing,
         transcriptPath: stopTranscript || transcriptPath || existing.transcriptPath || '',
         workspaceRoot: effectiveWs,
@@ -3818,7 +3865,7 @@ export function finalizeTaskProgressOnStop({
         lastStopReason: termStr,
         fullyIdle: false,
         updatedAt: now,
-      };
+      });
       state.chats = chatsMap;
       const visible = sweepAndBuildVisibleChats(chatsMap, state, cid, now, DEFAULT_COMPLETED_HOLD_MS, brainDirs, projName, effectiveWs);
       return hydrateStateWithPrimary(state, visible, projName, effectiveWs);
@@ -3894,7 +3941,7 @@ export function finalizeTaskProgressOnStop({
       ? Number(existing.preStopStep || 0)
       : clampInt(existing.highWaterStep || existing.currentStep || totalSteps, 1, totalSteps, totalSteps);
 
-    chatsMap[cid] = {
+    chatsMap[cid] = clearStaleEnLabels({
       ...existing,
       transcriptPath: transcriptPath || existing.transcriptPath || '',
       workspaceRoot: effectiveWs,
@@ -3936,12 +3983,12 @@ export function finalizeTaskProgressOnStop({
       ...(isErr && stopTurnInfo?.stepKey ? { lastHandledStepKey: stopTurnInfo.stepKey } : {}),
       completedAt: isErr ? 0 : (existing.completedAt || now),
       updatedAt: now,
-    };
+    });
 
     state.chats = chatsMap;
     const visible = sweepAndBuildVisibleChats(chatsMap, state, cid, now, DEFAULT_COMPLETED_HOLD_MS, brainDirs, projName, effectiveWs);
     return hydrateStateWithPrimary(state, visible, projName, effectiveWs);
-  }, { maxWaitMs: 1200, staleLockMs: 3500 });
+  }, { maxWaitMs: 300, staleLockMs: 3500 });
 }
 
 /**

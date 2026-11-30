@@ -1270,7 +1270,7 @@ export async function ensureHardwareCalibratedOnce(opts = {}) {
       };
       atomicWriteJsonSync(statePath, next, { spaces: 2 });
       return { calibrated: false, reason: 'existing_user_preserved' };
-    });
+    }, { maxWaitMs: 350 });
   }
 
   const profile = await getHardwareProfile({
@@ -1305,7 +1305,7 @@ export async function ensureHardwareCalibratedOnce(opts = {}) {
     };
     atomicWriteJsonSync(statePath, next, { spaces: 2 });
     return { applied: true, reason: 'calibrated', state: next };
-  });
+  }, { maxWaitMs: 350 });
 
   if (!commitRes.applied) {
     return { calibrated: false, reason: commitRes.reason };
