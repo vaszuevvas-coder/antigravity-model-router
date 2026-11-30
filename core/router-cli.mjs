@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 
 import { atomicWriteJsonSync, safeReadJsonSync, updateJsonAtomicSync, withFileLockSync } from './safe-json.mjs';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
-import { sanitizeStatePatch } from '../sidecars/panel/lib/panel-state-skills.mjs';
+import { DEFAULT_STATE, sanitizeStatePatch } from '../sidecars/panel/lib/panel-state-skills.mjs';
 import { diffRepoChronos, findDeadExports, findSymbolUsagesAcrossRepo } from './repo-mapper.mjs';
 import {
   appendLearnedPatternAi,
@@ -372,34 +372,82 @@ export function restoreRouterProfile(backupPath = '', options = {}) {
       }
     }
 
-    let sectionsRestored = 0;
-    let stateKeysRestored = 0;
-    if (snapshot.state && typeof snapshot.state === 'object' && !Array.isArray(snapshot.state)) {
-      const stateFile = getRouterStateFile();
-      const cleanPatch = sanitizeStatePatch(snapshot.state);
-      updateJsonAtomicSync(stateFile, () => ({}), (prevRaw) => {
-        const prevState = stripDeprecatedStateKeys(prevRaw && typeof prevRaw === 'object' && !Array.isArray(prevRaw) ? prevRaw : {});
-        const safeMerged = sanitizeStatePatch({ ...prevState, ...cleanPatch });
-        stateKeysRestored = Object.keys(safeMerged).length;
-        return {
-          ...safeMerged,
-          updatedAt: new Date().toISOString(),
-        };
-      });
-      sectionsRestored++;
-    }
+    const stateFile = getRouterStateFile();
+    const hasStatePatch = Boolean(snapshot.state && typeof snapshot.state === 'object' && !Array.isArray(snapshot.state));
+    const stateExisted = hasStatePatch && fs.existsSync(stateFile);
+    const prevStateRaw = stateExisted ? fs.readFileSync(stateFile, 'utf8') : null;
 
-    if (!fs.existsSync(cacheDir)) {
-      fs.mkdirSync(cacheDir, { recursive: true });
-    }
-
-    for (const [key, data] of Object.entries(cacheFiles)) {
+    const prevCacheSnapshots = new Map();
+    for (const key of Object.keys(cacheFiles)) {
       const targetName = ALLOWED_RESTORE_CACHE_MAP.get(key);
       const targetPath = join(cacheDir, targetName);
-      withFileLockSync(targetPath, () => {
-        atomicWriteJsonSync(targetPath, data);
-      });
-      sectionsRestored++;
+      if (!prevCacheSnapshots.has(targetPath)) {
+        const existed = fs.existsSync(targetPath);
+        const raw = existed ? fs.readFileSync(targetPath, 'utf8') : null;
+        prevCacheSnapshots.set(targetPath, { existed, raw });
+      }
+    }
+
+    let sectionsRestored = 0;
+    let stateKeysRestored = 0;
+    let stateMutated = false;
+    const writtenCachePaths = [];
+    try {
+      if (hasStatePatch) {
+        const cleanPatch = sanitizeStatePatch(snapshot.state);
+        updateJsonAtomicSync(stateFile, () => ({}), (prevRaw) => {
+          const prevState = stripDeprecatedStateKeys(prevRaw && typeof prevRaw === 'object' && !Array.isArray(prevRaw) ? prevRaw : {});
+          const safeMerged = sanitizeStatePatch({ ...prevState, ...cleanPatch });
+          stateKeysRestored = Object.keys(safeMerged).length;
+          return {
+            ...safeMerged,
+            updatedAt: new Date().toISOString(),
+          };
+        });
+        stateMutated = true;
+        sectionsRestored++;
+      }
+
+      if (!fs.existsSync(cacheDir)) {
+        fs.mkdirSync(cacheDir, { recursive: true });
+      }
+
+      for (const [key, data] of Object.entries(cacheFiles)) {
+        const targetName = ALLOWED_RESTORE_CACHE_MAP.get(key);
+        const targetPath = join(cacheDir, targetName);
+        withFileLockSync(targetPath, () => {
+          atomicWriteJsonSync(targetPath, data);
+        });
+        if (!writtenCachePaths.includes(targetPath)) {
+          writtenCachePaths.push(targetPath);
+        }
+        sectionsRestored++;
+      }
+    } catch (writeErr) {
+      for (const p of writtenCachePaths) {
+        try {
+          const snap = prevCacheSnapshots.get(p);
+          if (snap?.existed && snap.raw !== null) {
+            withFileLockSync(p, () => {
+              atomicWriteJsonSync(p, snap.raw, { raw: true });
+            });
+          } else if (fs.existsSync(p)) {
+            fs.unlinkSync(p);
+          }
+        } catch {}
+      }
+      if (stateMutated) {
+        try {
+          if (stateExisted && prevStateRaw !== null) {
+            withFileLockSync(stateFile, () => {
+              atomicWriteJsonSync(stateFile, prevStateRaw, { raw: true });
+            });
+          } else if (fs.existsSync(stateFile)) {
+            fs.unlinkSync(stateFile);
+          }
+        } catch {}
+      }
+      throw writeErr;
     }
 
     const restoredKeys = stateKeysRestored > 0 ? stateKeysRestored : sectionsRestored;
@@ -428,7 +476,10 @@ export function restoreRouterProfile(backupPath = '', options = {}) {
  */
 export function getRouterStatusSummary(workspaceRoot = process.cwd()) {
   const state = stripDeprecatedStateKeys(safeReadJsonSync(getRouterStateFile(), {}, { selfHeal: false }));
-  const activeGuardrails = GUARDRAIL_KEYS.filter(k => state[k] !== false).length;
+  const activeGuardrails = GUARDRAIL_KEYS.filter((k) => {
+    const defaultEnabled = Object.hasOwn(DEFAULT_STATE, k) ? Boolean(DEFAULT_STATE[k]) : true;
+    return defaultEnabled ? state[k] !== false : state[k] === true;
+  }).length;
   const totalGuardrails = GUARDRAIL_KEYS.length;
   const strategy = state.strategy || 'flash_dispatcher';
   const hookProfile = state.hookProfile || 'standard';
@@ -640,14 +691,22 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
       ...(extensions ? { extensions } : {}),
     });
     console.log(JSON.stringify(res, null, 2));
-    if (!res.ok) process.exit(1);
+    if (!res || res.ok === false) process.exit(1);
   } else if (cmd === 'backup') {
     const backupPath = args[1] || '';
     const res = backupRouterProfile(backupPath, { allowArbitraryPath: true });
+    if (!res || res.ok === false) {
+      console.error(res?.formatted || JSON.stringify(res, null, 2));
+      process.exit(1);
+    }
     console.log(res.formatted || JSON.stringify(res, null, 2));
   } else if (cmd === 'restore') {
     const backupPath = args[1] || '';
     const res = restoreRouterProfile(backupPath, { allowArbitraryPath: true });
+    if (!res || res.ok === false) {
+      console.error(res?.formatted || JSON.stringify(res, null, 2));
+      process.exit(1);
+    }
     console.log(res.formatted || JSON.stringify(res, null, 2));
   } else if (cmd === 'skills') {
     const skills = listCrystallizedSkills();
@@ -694,6 +753,10 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
       triggers,
       verifyCmd
     });
+    if (!res || res.ok === false) {
+      console.error(`❌ [Skill Learn Failed] ${res?.error || 'unknown error'}`);
+      process.exit(1);
+    }
     console.log(
       `💎 [Skill Evolved] ${res.slug} (${res.action} via ${res.mode} | ${res.linesCount}L | learned: ${res.learnedPatternsCount})`
     );
@@ -730,9 +793,13 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
     const sub = args[1] || '';
     const target = args[2] || '';
     if (sub === 'init' && target) {
-      console.log(JSON.stringify(initSkillEvalsTemplate(target), null, 2));
+      const res = initSkillEvalsTemplate(target);
+      console.log(JSON.stringify(res, null, 2));
+      if (!res || res.ok === false) process.exit(1);
     } else if (sub === 'aggregate' && target) {
-      console.log(JSON.stringify(aggregateEvalIteration(target), null, 2));
+      const res = aggregateEvalIteration(target);
+      console.log(JSON.stringify(res, null, 2));
+      if (!res || res.ok === false) process.exit(1);
     } else {
       console.error('Usage: node router-cli.mjs eval-skill (init <skillDir> | aggregate <iterationDir>)');
       process.exit(1);
@@ -763,20 +830,26 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
   } else if (cmd === 'distill-pitfalls') {
     const distillArgs = args.slice(1);
     let dryRun = false;
-    let customDir = '';
+    let wsDir = process.cwd();
+    let targetSkillsDir = '';
     let limit = 20;
     for (let i = 0; i < distillArgs.length; i++) {
       const a = distillArgs[i];
       if (a === '--dry-run') dryRun = true;
-      else if (a === '--dir' && i + 1 < distillArgs.length) customDir = distillArgs[++i];
+      else if (a === '--dir' && i + 1 < distillArgs.length) wsDir = resolve(distillArgs[++i]);
+      else if (a === '--skills-dir' && i + 1 < distillArgs.length) targetSkillsDir = resolve(distillArgs[++i]);
       else if (a === '--limit' && i + 1 < distillArgs.length) limit = Math.max(1, Number(distillArgs[++i]) || 20);
     }
     const res = await distillPitfallsIntoSkillsAi({
-      workspaceRoot: process.cwd(),
-      targetDir: customDir,
+      workspaceRoot: wsDir,
+      targetDir: targetSkillsDir,
       limit,
       dryRun
     });
+    if (!res || res.ok === false) {
+      console.error(`❌ [EvoSkill Distill Failed] ${res?.error || 'unknown error'}`);
+      process.exit(1);
+    }
     console.log(
       `🧪 [EvoSkill Distill] Scanned: ${res.scannedPitfalls} | Evolved: ${res.evolvedSkills.length}${res.dryRun ? ' (dry-run)' : ''}`
     );
@@ -937,9 +1010,29 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
         process.exit(1);
       }
     } else {
-      const targetDir = resolve(args.find((a, idx) => idx > 0 && !a.startsWith('-')) || process.cwd());
+      const startIdx = (sub === 'check' || sub === 'status') ? 1 : 0;
+      const targetDir = resolve(args.find((a, idx) => idx > startIdx && !a.startsWith('-')) || process.cwd());
+      const asJson = args.includes('--json');
+      let isValidDir = false;
+      try {
+        isValidDir = fs.existsSync(targetDir) && fs.statSync(targetDir).isDirectory();
+      } catch {
+        isValidDir = false;
+      }
+      if (!isValidDir) {
+        if (asJson) {
+          console.log(JSON.stringify({ ok: false, error: 'invalid_target_dir', targetDir }, null, 2));
+        } else {
+          console.error(
+            isEnCli
+              ? `❌ [Completion Gates] Target directory does not exist: ${targetDir}`
+              : `❌ [Completion Gates] Целевая директория не существует: ${targetDir}`
+          );
+        }
+        process.exit(1);
+      }
       const res = checkProjectCompletionInvariants(targetDir, [], { lang: cliLang });
-      if (args.includes('--json')) {
+      if (asJson) {
         console.log(JSON.stringify(res, null, 2));
       } else {
         console.log(`🚧 [Completion Gates] ${res.ok ? 'OK' : `Warnings: ${res.warnings.length}`} (${targetDir})`);
@@ -950,6 +1043,7 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
           console.log(`  - [${w.kind}] ${w.message}`);
         }
       }
+      if (!res.ok) process.exit(1);
     }
   } else if (cmd === 'doctor' || cmd === 'setup-recommend') {
     const targetDir = resolve(args.find((a, idx) => idx > 0 && !a.startsWith('-')) || process.cwd());
@@ -1045,7 +1139,15 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
     }
     if (reset) clearExpiredComboCooldowns({ resetAll: true });
     if (cooldownModel) {
-      recordComboProviderCooldown({ modelOrTier: cooldownModel, cooldownMs: minutes * 60 * 1000 });
+      const cdRes = recordComboProviderCooldown({ modelOrTier: cooldownModel, cooldownMs: minutes * 60 * 1000 });
+      if (cdRes && cdRes.ok === false) {
+        if (asJson) {
+          console.log(JSON.stringify(cdRes, null, 2));
+        } else {
+          console.error(`❌ [Combo Cooldown Failed] ${cdRes.error || 'unknown error'} (${cooldownModel})`);
+        }
+        process.exit(1);
+      }
     }
     let stateObj = {};
     try {
@@ -1074,6 +1176,7 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
     } else {
       console.log(formatUiAuditReport(report));
     }
+    if (!report || report.ok === false) process.exit(1);
   } else {
     console.error(`Unknown command: ${cmd}`);
     console.error('Available commands: status, usages, chronos, dead-exports, debt, slice, patch-symbol, codemod, skills, learn, audit-skill, eval-skill, spec, blocks, distill-pitfalls, instincts, evolve, shield, memory, ccr, gates, doctor, find-skills, import-skill, combo, audit-ui, backup, restore');

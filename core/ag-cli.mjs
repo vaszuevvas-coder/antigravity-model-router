@@ -32,6 +32,7 @@ import { estimateTaskGradeAndThinkingBudget, compileUserIntentToTechSpec } from 
 import { recordModelOutcome, getBayesianSummary } from './bayesian-router.mjs';
 import { resolveComboFailoverTarget } from './quota-pacer.mjs';
 import { checkCommandSecurity, redactSecretsInText } from './security-guard.mjs';
+import { resolveTunnelCacheDir } from './cache-dir.mjs';
 import { recordErrorFingerprint, recordCleanSuccess, getCircuitState } from './circuit-breaker.mjs';
 import { getRouterStatusSummary } from './router-cli.mjs';
 import {
@@ -388,14 +389,14 @@ async function main() {
 
     // 1. Create Shadow Checkpoint before modifying
     const cp = createShadowCheckpoint({ filePath: resolvedTarget, toolName: 'ag-cli:patch' });
+    const targetWsRoot = resolveRepoRootForFile(resolvedTarget, process.cwd());
     try {
       // 2. Apply transactional SEARCH/REPLACE (includes in-RAM syntax check)
       const res = applySearchReplace(resolvedTarget, patchText);
       // 3. Verify import contracts against the target file's repository root
-      const targetWsRoot = resolveRepoRootForFile(resolvedTarget, process.cwd());
       const contracts = verifyImportContracts(targetWsRoot, resolvedTarget);
       if (contracts.valid) {
-        recordCleanSuccess(resolvedTarget);
+        recordCleanSuccess({ filePath: resolvedTarget, workspaceRoot: targetWsRoot });
       } else {
         const brokenSummary = (contracts.brokenImports || [])
           .map((b) => `${b.dependentFile} expects ${(b.missingSymbols || []).join(', ')}`)
@@ -404,6 +405,7 @@ async function main() {
           source: 'edit',
           errorText: `Broken import contracts: ${brokenSummary || 'contract mismatch'}`,
           filePath: resolvedTarget,
+          workspaceRoot: targetWsRoot,
         });
       }
       recordHandoffAction({
@@ -424,7 +426,12 @@ async function main() {
         process.exit(1);
       }
     } catch (err) {
-      recordErrorFingerprint({ source: 'edit', errorText: err.message, filePath: resolvedTarget });
+      recordErrorFingerprint({
+        source: 'edit',
+        errorText: err.message,
+        filePath: resolvedTarget,
+        workspaceRoot: targetWsRoot,
+      });
       console.error(`❌ [Patch Aborted] ${err.message}`);
       process.exit(1);
     }
@@ -444,12 +451,12 @@ async function main() {
       ? fs.readFileSync(0, 'utf8')
       : fs.readFileSync(path.resolve(repSource), 'utf8');
     const cp = createShadowCheckpoint({ filePath: resolvedTarget, toolName: 'ag-cli:patch-symbol' });
+    const targetWsRoot = resolveRepoRootForFile(resolvedTarget, process.cwd());
     try {
       const res = applySymbolReplacement(resolvedTarget, symbolName, replacementCode);
-      const targetWsRoot = resolveRepoRootForFile(resolvedTarget, process.cwd());
       const contracts = verifyImportContracts(targetWsRoot, resolvedTarget);
       if (contracts.valid) {
-        recordCleanSuccess(resolvedTarget);
+        recordCleanSuccess({ filePath: resolvedTarget, workspaceRoot: targetWsRoot });
       } else {
         const brokenSummary = (contracts.brokenImports || [])
           .map((b) => `${b.dependentFile} expects ${(b.missingSymbols || []).join(', ')}`)
@@ -458,6 +465,7 @@ async function main() {
           source: 'edit',
           errorText: `Broken import contracts: ${brokenSummary || 'contract mismatch'}`,
           filePath: resolvedTarget,
+          workspaceRoot: targetWsRoot,
         });
       }
       console.log(`✅ [Symbol Patch OK] Replaced ${res.symbol} [L${res.startLine}-${res.endLine}] in ${path.basename(resolvedTarget)} (${res.oldBytes}->${res.newBytes}B).`);
@@ -469,7 +477,12 @@ async function main() {
         process.exit(1);
       }
     } catch (err) {
-      recordErrorFingerprint({ source: 'edit', errorText: err.message, filePath: resolvedTarget });
+      recordErrorFingerprint({
+        source: 'edit',
+        errorText: err.message,
+        filePath: resolvedTarget,
+        workspaceRoot: targetWsRoot,
+      });
       console.error(`❌ [Symbol Patch Aborted] ${err.message}`);
       process.exit(1);
     }
@@ -510,6 +523,7 @@ async function main() {
     recordModelOutcome({
       domain: 'algo_refactor',
       filePath: resolvedTarget,
+      workspaceRoot: rootDir,
       success: allOk
     });
     if (!allOk) process.exit(1);
@@ -585,13 +599,13 @@ async function main() {
       : await maskTerminalOutputSmart(cleaned, exitCode, { recordToBreaker: false, enableCcr: true, workspaceRoot: process.cwd(), commandLine: rawCmd, query: rawCmd.slice(0, 160) });
 
     if (exitCode !== 0) {
-      const cb = recordErrorFingerprint({ source: 'cmd', errorText: masked.masked });
+      const cb = recordErrorFingerprint({ source: 'cmd', errorText: masked.masked, workspaceRoot: process.cwd() });
       if (cb.tripped) {
         console.error(`\n⚡ [CIRCUIT BREAKER TRIPPED] ${cb.reason || 'Repeated command failure'}`);
         console.error(`👉 Escalate to Gemini 4 Neon / Carbon / Orchestrator and change architectural approach!`);
       }
     } else {
-      recordCleanSuccess();
+      recordCleanSuccess({ workspaceRoot: process.cwd() });
     }
 
     console.log(masked.masked);
@@ -660,7 +674,7 @@ async function main() {
       ...(extensions ? { extensions } : {}),
     });
     console.log(JSON.stringify(res, null, 2));
-    if (!res.ok) process.exit(1);
+    if (!res || res.ok === false) process.exit(1);
     return;
   }
 
@@ -671,8 +685,9 @@ async function main() {
       console.log(JSON.stringify(list, null, 2));
       return;
     }
-    const res = rollbackCheckpoint(target);
-    console.log(res.formatted || JSON.stringify(res, null, 2));
+    const res = rollbackCheckpoint(target, process.cwd());
+    console.log(res?.formatted || JSON.stringify(res, null, 2));
+    if (!res || res.ok === false) process.exit(1);
     return;
   }
 
@@ -1026,22 +1041,8 @@ async function main() {
     console.log(`💾 [Gemini 4 Cache Rules] Prefix floor: >=4,096 tokens | Multi-turn delta: >=2,050 tokens | Interactions API: store:true preserves thoughtSignature`);
     const localPluginRoot = path.resolve(__dirname, '..');
     const installedPluginRoot = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'antigravity-model-router');
-    const routerStateCandidates = [
-      path.join(installedPluginRoot, 'router-state.json'),
-      path.join(localPluginRoot, 'router-state.json'),
-    ];
-    let configuredRamBudgetMb = 4096;
-    for (const rsPath of routerStateCandidates) {
-      try {
-        if (fs.existsSync(rsPath)) {
-          const rs = JSON.parse(fs.readFileSync(rsPath, 'utf8'));
-          if (Number(rs?.ramMaxBudgetMb) > 0) {
-            configuredRamBudgetMb = Number(rs.ramMaxBudgetMb);
-            break;
-          }
-        }
-      } catch {}
-    }
+    const cliState = loadCliRouterState();
+    const configuredRamBudgetMb = Number(cliState?.ramMaxBudgetMb) > 0 ? Number(cliState.ramMaxBudgetMb) : 4096;
 
     const checkPidAlive = (pidVal) => {
       const pidNum = Number(pidVal);
@@ -1054,15 +1055,17 @@ async function main() {
       }
     };
 
-    const daemonCandidates = [
-      path.join(localPluginRoot, '.cache', 'ram-daemon.json'),
-      path.join(installedPluginRoot, '.cache', 'ram-daemon.json'),
-    ];
+    const daemonCandidates = Array.from(new Set([
+      path.join(resolveTunnelCacheDir(localPluginRoot), 'ram-daemon.json'),
+      ...(process.env.TUNNEL_TEST_ISOLATE_INSTALLED === '1'
+        ? []
+        : [path.join(resolveTunnelCacheDir(installedPluginRoot), 'ram-daemon.json')]),
+    ]));
     let ramStatus = `Standby (starts via MCP ram-memory, budget ${configuredRamBudgetMb} MB)`;
     for (const dFile of daemonCandidates) {
       try {
         if (!fs.existsSync(dFile)) continue;
-        const d = JSON.parse(fs.readFileSync(dFile, 'utf8'));
+        const d = JSON.parse(fs.readFileSync(dFile, 'utf8').replace(/^\uFEFF/, ''));
         const entries = [
           d,
           ...(d?.instances && typeof d.instances === 'object' ? Object.values(d.instances) : []),
@@ -1085,7 +1088,9 @@ async function main() {
         ? `Ollama ON (${gpuSnap.ollama.downloadedModels.length} downloaded, ${gpuSnap.ollama.loadedVramMb} MB VRAM loaded)`
         : `Ollama ${gpuSnap.ollama?.installed ? 'Installed/Standby' : 'Not installed'}`;
       console.log(`🎮 [Local GPU <=${gpuSnap.config.gpuMaxVramMb}MB] ${hwText} | ${ollText} | Saved: ~${gpuSnap.telemetry?.savedTokensEstimate || 0} tok`);
-    } catch {}
+    } catch (err) {
+      console.log(`🎮 [Local GPU] Unavailable (${err?.message || 'status check failed'})`);
+    }
     const isTripped = cb.status === 'TRIPPED';
     const domainCount = Array.isArray(bayes.domains)
       ? bayes.domains.length

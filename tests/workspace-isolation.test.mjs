@@ -913,7 +913,7 @@ test('12. session-handoff AUD-205..208 regressions: mirror hydration, relative d
     // AUD-208: non-existent/deleted ephemeral or invalid workspaceRoot must NOT read/overwrite global mirror or passport
     const globalMirror = path.join(cacheDir, 'session-handoff.json');
     const globalPassport = path.join(cacheDir, 'project-passport.json');
-    fs.writeFileSync(globalMirror, JSON.stringify({ version: 1, workspaceRoot: wsReal, recentGoals: ['Global secret goal'], touchedFiles: [], rationales: [], pinnedDecisions: [] }), 'utf8');
+    fs.writeFileSync(globalMirror, JSON.stringify({ version: 1, workspaceRoot: ROOT_DIR, recentGoals: ['Global secret goal'], touchedFiles: [], rationales: [], pinnedDecisions: [] }), 'utf8');
     fs.writeFileSync(globalPassport, JSON.stringify({ version: 1, name: 'GlobalApp', stack: 'Rust', entrypoints: ['src/main.rs'], invariants: [], decisions: [{ question: 'Q', answer: 'A' }] }), 'utf8');
 
     assert.deepEqual(getPinnedDecisions(wsGhost), []);

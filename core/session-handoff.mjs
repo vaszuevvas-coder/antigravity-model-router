@@ -30,6 +30,11 @@ function normWsPath(ws = '') {
   }
 }
 
+function parseSafeTs(raw) {
+  const ts = Date.parse(raw || '');
+  return Number.isFinite(ts) ? ts : 0;
+}
+
 const TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days retention TTL
 const MAX_GOALS = 4;
 const MAX_FILES = 8;
@@ -230,7 +235,7 @@ function readWorkspaceMirrorFallback(normWs = '') {
     return entry;
   }
   if (normWs) {
-    if (mirror.workspaceRoot === normWs) {
+    if (mirror.workspaceRoot && normWsPath(mirror.workspaceRoot) === normWs) {
       if (!queryingEphemeral && isEphemeralTestWorkspace(mirror.workspaceRoot)) return null;
       return mirror;
     }
@@ -242,7 +247,7 @@ function readWorkspaceMirrorFallback(normWs = '') {
   if (mirror.workspaces && typeof mirror.workspaces === 'object') {
     const realCandidates = Object.values(mirror.workspaces)
       .filter((w) => w && typeof w === 'object' && isLiveNonEphemeralWorkspace(w.workspaceRoot))
-      .sort((a, b) => Date.parse(b?.updatedAt || '') - Date.parse(a?.updatedAt || ''));
+      .sort((a, b) => parseSafeTs(b?.updatedAt) - parseSafeTs(a?.updatedAt));
     if (realCandidates.length > 0) return realCandidates[0];
   }
   return null;
@@ -261,9 +266,9 @@ function mergeWorkspaceIntoMirrorDoc(cur, normWs = '', cleanEntry = {}, isTempOr
     }
   }
 
-  const incomingTs = Date.parse(cleanEntry?.updatedAt || '') || 0;
+  const incomingTs = parseSafeTs(cleanEntry?.updatedAt);
   const existingEntry = prevMap[wsKey];
-  const existingTs = Date.parse(existingEntry?.updatedAt || '') || 0;
+  const existingTs = parseSafeTs(existingEntry?.updatedAt);
   if (!existingEntry || incomingTs >= existingTs) {
     prevMap[wsKey] = cleanEntry;
   }
@@ -274,7 +279,7 @@ function mergeWorkspaceIntoMirrorDoc(cur, normWs = '', cleanEntry = {}, isTempOr
       const aReal = isLiveNonEphemeralWorkspace(prevMap[a]?.workspaceRoot || a) ? 1 : 0;
       const bReal = isLiveNonEphemeralWorkspace(prevMap[b]?.workspaceRoot || b) ? 1 : 0;
       if (bReal !== aReal) return bReal - aReal;
-      return Date.parse(prevMap[b]?.updatedAt || '') - Date.parse(prevMap[a]?.updatedAt || '');
+      return parseSafeTs(prevMap[b]?.updatedAt) - parseSafeTs(prevMap[a]?.updatedAt);
     });
     for (let i = 16; i < keys.length; i++) {
       if (keys[i] !== wsKey) delete prevMap[keys[i]];
@@ -282,7 +287,7 @@ function mergeWorkspaceIntoMirrorDoc(cur, normWs = '', cleanEntry = {}, isTempOr
   }
 
   if (!isTempOrTestRun) {
-    const curTopTs = Date.parse(cur?.updatedAt || '') || 0;
+    const curTopTs = parseSafeTs(cur?.updatedAt);
     if (
       cur &&
       cur.workspaceRoot &&
@@ -970,7 +975,12 @@ export function getOrBuildProjectPassport(workspaceRoot = '', { createDir = true
       updatedAt: new Date().toISOString()
     };
   }
-  const passportPath = getPassportPath(workspaceRoot, { createDir });
+  const validWs = resolveValidWorkspaceDir(workspaceRoot);
+  const targetDir = validWs || (!workspaceRoot ? process.cwd() : '');
+  const isRealWsInTest = Boolean(targetDir && !isEphemeralTestWorkspace(targetDir) && process.env.NODE_TEST_CONTEXT);
+  const effectiveCreateDir = Boolean(createDir) && !isRealWsInTest;
+
+  const passportPath = getPassportPath(workspaceRoot, { createDir: effectiveCreateDir });
   const existing = safeReadJsonSync(passportPath, null, { selfHeal: false });
   if (existing && existing.stack) {
     if (!Array.isArray(existing.decisions)) {
@@ -979,8 +989,6 @@ export function getOrBuildProjectPassport(workspaceRoot = '', { createDir = true
     return existing;
   }
 
-  const validWs = resolveValidWorkspaceDir(workspaceRoot);
-  const targetDir = validWs || (!workspaceRoot ? process.cwd() : '');
   if (!targetDir) {
     return {
       version: 1,
@@ -1006,7 +1014,7 @@ export function getOrBuildProjectPassport(workspaceRoot = '', { createDir = true
     };
   }
 
-  if (!createDir) {
+  if (!effectiveCreateDir) {
     return {
       version: 1,
       name: detection.name || basename(targetDir),
@@ -1108,9 +1116,18 @@ function truncateCleanly(text = '', maxLen = 140, { preserveNewlines = false } =
     ? Math.max(slice.lastIndexOf('\n'), slice.lastIndexOf(' '), slice.lastIndexOf(','), slice.lastIndexOf(';'))
     : Math.max(slice.lastIndexOf(' '), slice.lastIndexOf(','), slice.lastIndexOf(';'));
   let head = (lastBreak > Math.floor(cap * 0.5) ? slice.slice(0, lastBreak) : slice).trim();
-  const openBrackets = (head.match(/\[/g) || []).length;
-  const closeBrackets = (head.match(/\]/g) || []).length;
-  const unclosed = Math.max(0, openBrackets - closeBrackets);
+  const countUnclosed = (s) => {
+    const openBrackets = (s.match(/\[/g) || []).length;
+    const closeBrackets = (s.match(/\]/g) || []).length;
+    return Math.max(0, openBrackets - closeBrackets);
+  };
+  let unclosed = countUnclosed(head);
+  while (unclosed > 0 && head.length + 3 + unclosed > cap) {
+    const maxHeadLen = Math.max(0, cap - 3 - unclosed);
+    if (head.length <= maxHeadLen) break;
+    head = head.slice(0, maxHeadLen).trimEnd();
+    unclosed = countUnclosed(head);
+  }
   if (unclosed > 0) {
     head = `${head}...${']'.repeat(unclosed)}`;
     return head;
@@ -1271,7 +1288,7 @@ export function clearSessionHandoff(workspaceRoot = '') {
           cur &&
           cur.workspaceRoot &&
           normWsPath(cur.workspaceRoot) !== normWs &&
-          resolveValidWorkspaceDir(cur.workspaceRoot)
+          isLiveNonEphemeralWorkspace(cur.workspaceRoot)
         ) {
           const preservedTop = { ...cur };
           delete preservedTop.workspaces;
@@ -1279,7 +1296,7 @@ export function clearSessionHandoff(workspaceRoot = '') {
         }
         const bestReal = Object.values(prevMap)
           .filter((w) => w && typeof w === 'object' && isLiveNonEphemeralWorkspace(w.workspaceRoot))
-          .sort((a, b) => Date.parse(b?.updatedAt || '') - Date.parse(a?.updatedAt || ''))[0];
+          .sort((a, b) => parseSafeTs(b?.updatedAt) - parseSafeTs(a?.updatedAt))[0];
         return bestReal ? { ...bestReal, workspaces: prevMap } : { ...emptyState, workspaces: prevMap };
       });
     }
@@ -1312,7 +1329,7 @@ export function clearSessionHandoff(workspaceRoot = '') {
       }
       const bestReal = Object.values(prevMap)
         .filter((w) => w && typeof w === 'object' && isLiveNonEphemeralWorkspace(w.workspaceRoot))
-        .sort((a, b) => Date.parse(b?.updatedAt || '') - Date.parse(a?.updatedAt || ''))[0];
+        .sort((a, b) => parseSafeTs(b?.updatedAt) - parseSafeTs(a?.updatedAt))[0];
       return bestReal ? { ...bestReal, workspaces: prevMap } : { ...emptyState, workspaces: prevMap };
     });
     return;
@@ -1333,7 +1350,7 @@ export function clearSessionHandoff(workspaceRoot = '') {
       if (
         cur &&
         cur.workspaceRoot &&
-        cur.workspaceRoot !== normWs &&
+        normWsPath(cur.workspaceRoot) !== normWs &&
         isLiveNonEphemeralWorkspace(cur.workspaceRoot)
       ) {
         const preservedTop = { ...cur };
@@ -1342,7 +1359,7 @@ export function clearSessionHandoff(workspaceRoot = '') {
       }
       const bestReal = Object.values(prevMap)
         .filter((w) => w && typeof w === 'object' && isLiveNonEphemeralWorkspace(w.workspaceRoot))
-        .sort((a, b) => Date.parse(b?.updatedAt || '') - Date.parse(a?.updatedAt || ''))[0];
+        .sort((a, b) => parseSafeTs(b?.updatedAt) - parseSafeTs(a?.updatedAt))[0];
       return bestReal ? { ...bestReal, workspaces: prevMap } : { ...emptyState, workspaces: prevMap };
     });
   }
