@@ -183,8 +183,22 @@ test('AUD-303..306 & AUD-402..403: video lint comment/regex scanner, <header>, s
   const vidDir = mkTmp('w3f2-vid-');
   const vidHtml = path.join(vidDir, 'index.html');
   fs.writeFileSync(vidHtml, '<body><header>Top</header></body>', 'utf8');
-  const snapRes = captureHtmlTimelineSnapshots(vidHtml, { timestampsSec: [0, -1, 0], outDir: vidDir });
-  assert.equal(typeof snapRes.ok, 'boolean');
+  const skippedRes = captureHtmlTimelineSnapshots(vidHtml, { timestampsSec: [0, -1, 0], outDir: vidDir, browserExe: '' });
+  assert.equal(skippedRes.ok, true);
+  assert.equal(skippedRes.skipped, true);
+  assert.equal(skippedRes.reason, 'no_headless_browser');
+  assert.deepEqual(skippedRes.snapshots, []);
+  const failRes = captureHtmlTimelineSnapshots(vidHtml, {
+    timestampsSec: [0],
+    outDir: vidDir,
+    browserExe: path.join(vidDir, 'missing-browser-exe.exe'),
+  });
+  assert.equal(failRes.ok, false);
+  assert.equal(failRes.skipped, false);
+  assert.ok(Array.isArray(failRes.errors) && failRes.errors.length > 0);
+  const rawVidHtml = fs.readFileSync(vidHtml, 'utf8');
+  assert.equal(rawVidHtml.includes('<header>Top</header>'), true);
+  assert.equal(/<head(?:\s[^>]*)?>/i.test(rawVidHtml), false, '<header> must not match <head> injection regex');
 
   // AUD-306: CLI --snapshot without explicit target runs against cwd
   const lintScript = path.resolve('skills/programmatic-video-studio/scripts/lint-video-composition.mjs');

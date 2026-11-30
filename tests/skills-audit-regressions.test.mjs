@@ -1,9 +1,12 @@
+import { makeTempDir, registerSuiteLifecycle, SUITE_CACHE_DIR } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+
+registerSuiteLifecycle(test);
 
 import { evaluateComplexityRatchet } from '../skills/deep-stress-auditor/scripts/run-stress-audit.mjs';
 import { auditFileItem } from '../skills/deep-stress-auditor/scripts/lib/file-worker-tasks.mjs';
@@ -22,9 +25,7 @@ import { generateDesignMdFromCode } from '../skills/ui-ux-design-system/scripts/
 import { auditUiContent, auditUiViewports } from '../skills/ui-ux-design-system/scripts/audit-ui.mjs';
 import { generateShowroomHtml } from '../skills/ui-ux-design-system/scripts/build-showroom.mjs';
 
-function makeTmpDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
+const makeTmpDir = makeTempDir;
 
 test('1. Complexity Ratchet reads `cyclomatic` from auditFileItem without field mismatch', () => {
   const item = auditFileItem({
@@ -174,7 +175,14 @@ test('7. ddmin-runner cleans up tmp files on exit 1 and accepts quoted "{FILE}"'
           encoding: 'utf8',
           stdio: 'pipe',
           windowsHide: true,
-          env: { ...process.env, TMP: ddminTmp, TEMP: ddminTmp, TMPDIR: ddminTmp },
+          env: {
+            ...process.env,
+            TMP: ddminTmp,
+            TEMP: ddminTmp,
+            TMPDIR: ddminTmp,
+            TUNNEL_CACHE_DIR: SUITE_CACHE_DIR,
+            TUNNEL_TEST_ISOLATE_INSTALLED: '1',
+          },
         }
       );
     } catch (err) {
@@ -316,7 +324,11 @@ test('13. Windows CLI entrypoints execute even with lowercase drive letter in ar
   if (process.platform !== 'win32') return;
   const absScript = path.resolve('skills/skill-architect/scripts/audit-skill.mjs');
   const lowerDrive = absScript[0].toLowerCase() + absScript.slice(1);
-  const out = execFileSync(process.execPath, [lowerDrive, 'skill-architect', '--json'], { encoding: 'utf8', windowsHide: true });
+  const out = execFileSync(process.execPath, [lowerDrive, 'skill-architect', '--json'], {
+    encoding: 'utf8',
+    windowsHide: true,
+    env: { ...process.env, TUNNEL_CACHE_DIR: SUITE_CACHE_DIR, TUNNEL_TEST_ISOLATE_INSTALLED: '1' },
+  });
   const parsed = JSON.parse(out);
   assert.equal(parsed.slug, 'skill-architect');
   assert.equal(parsed.ok, true);
@@ -376,6 +388,7 @@ test('14. Batch 7A fixes: dogfood nested DOM & SSRF, video comment masking, slic
         encoding: 'utf8',
         stdio: 'pipe',
         windowsHide: true,
+        env: { ...process.env, TUNNEL_CACHE_DIR: SUITE_CACHE_DIR, TUNNEL_TEST_ISOLATE_INSTALLED: '1' },
       });
     } catch (err) {
       cliCode = err.status ?? 0;

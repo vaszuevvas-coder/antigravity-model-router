@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -29,6 +30,7 @@ import { inspectSubagentTranscriptMeta, peekActiveModelFromTranscript } from '..
 import {
   cleanupDaemonFile,
   dispatchIpcRoute,
+  getRegisteredWorkspacesSnapshotForTest,
   registerDaemonWorkspace,
   resetStdioClientWorkspaceForTest,
 } from '../core/ram-memory-mcp.mjs';
@@ -440,16 +442,25 @@ test('AUD-051, AUD-055 & AUD-056: ram-memory-mcp makeActive:false eviction, TUNN
 
     // AUD-051: registering >32 workspaces with makeActive:false must not self-evict the new workspace
     const wsDirs = [];
-    for (let i = 0; i < 34; i++) {
+    for (let i = 0; i < 33; i++) {
       const d = path.join(tmpDir, `ws-${i}`);
       fs.mkdirSync(d, { recursive: true });
       wsDirs.push(d);
     }
     for (let i = 0; i < 32; i++) registerDaemonWorkspace(wsDirs[i], { makeActive: true });
     registerDaemonWorkspace(wsDirs[32], { makeActive: false });
-    // wsDirs[32] must still be considered non-evicted and active workspace must remain wsDirs[31]
-    const activeBefore = wsDirs[31];
-    assert.ok(activeBefore);
+    const snap = getRegisteredWorkspacesSnapshotForTest();
+    assert.ok(snap.workspaces.length <= 32, `Expected registered workspaces <= 32, got ${snap.workspaces.length}`);
+    assert.equal(
+      snap.workspaces.includes(path.resolve(wsDirs[32])),
+      true,
+      'wsDirs[32] registered with makeActive:false must not be self-evicted'
+    );
+    assert.equal(
+      snap.workspaces[snap.workspaces.length - 1],
+      path.resolve(wsDirs[31]),
+      'Active LRU tail must remain wsDirs[31]'
+    );
 
     // AUD-056: dispatchIpcRoute uses injected opts.engine & opts.knowledgeHub
     let warmedCustom = false;
@@ -602,28 +613,44 @@ test('AUD-070..AUD-074: obs-masker fault pin >40L, negative maxErrorLines, CLI B
   ).trim();
   assert.equal(cliOut, '404');
 
-  // AUD-071: maskTerminalOutputSmart preserves Fault Pin / tail when base.masked > 650 chars (via mocked fetch)
-  const prevFetch = globalThis.fetch;
+  // AUD-071: maskTerminalOutputSmart preserves Fault Pin / tail when base.masked > 650 chars (via local node:http Ollama mock)
   const prevTestState = process.env.TUNNEL_TEST_STATE_PATH;
   const gpuStatePath = path.join(wsDir, 'gpu-on.json');
-  fs.writeFileSync(gpuStatePath, JSON.stringify({ gpuEnabled: true, gpuAutoDistillLogs: true, obsMasking: true }), 'utf8');
+  const mockOllama = http.createServer((req, res) => {
+    const u = req.url || '';
+    if (u.startsWith('/api/tags')) {
+      res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
+      res.end(JSON.stringify({ models: [{ name: 'qwen3.5:9b' }] }));
+      return;
+    }
+    if (u.startsWith('/api/ps')) {
+      res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
+      res.end(JSON.stringify({ models: [{ name: 'qwen3.5:9b', size_vram: 4e9 }] }));
+      return;
+    }
+    if (u.startsWith('/api/generate') || u.startsWith('/api/chat')) {
+      res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
+      res.end(JSON.stringify({ response: 'Distilled summary', message: { content: 'Distilled summary' }, eval_count: 10 }));
+      return;
+    }
+    res.writeHead(404, { Connection: 'close' });
+    res.end('{}');
+  });
+  await new Promise((r) => mockOllama.listen(0, '127.0.0.1', r));
+  const ollamaPort = mockOllama.address().port;
+  fs.writeFileSync(
+    gpuStatePath,
+    JSON.stringify({
+      gpuEnabled: true,
+      gpuAutoDistillLogs: true,
+      gpuAutoStart: false,
+      gpuEndpoint: `http://127.0.0.1:${ollamaPort}`,
+      gpuChatModel: 'qwen3.5:9b',
+      obsMasking: true,
+    }),
+    'utf8'
+  );
   process.env.TUNNEL_TEST_STATE_PATH = gpuStatePath;
-  globalThis.fetch = async (url) => {
-    const u = String(url);
-    if (u.includes('/api/tags')) {
-      return { ok: true, json: async () => ({ models: [{ name: 'qwen3.5:9b' }] }) };
-    }
-    if (u.includes('/api/ps')) {
-      return { ok: true, json: async () => ({ models: [{ name: 'qwen3.5:9b', size_vram: 4e9 }] }) };
-    }
-    if (u.includes('/api/generate') || u.includes('/api/chat')) {
-      return {
-        ok: true,
-        json: async () => ({ response: 'Distilled summary', message: { content: 'Distilled summary' }, eval_count: 10 }),
-      };
-    }
-    return { ok: false, status: 404, json: async () => ({}) };
-  };
   try {
     const hugeErr = Array.from({ length: 45 }, (_, i) => `ERR_LINE_${i}: ${'x'.repeat(30)}`).join('\n') + `\n    at main (${srcFile}:2:1)\n`;
     const smartRes = await maskTerminalOutputSmart(hugeErr, 1, {
@@ -631,13 +658,11 @@ test('AUD-070..AUD-074: obs-masker fault pin >40L, negative maxErrorLines, CLI B
       minFreeVramMb: 0,
       maxErrorLines: 45,
     });
-    if (smartRes.gpuDistilled) {
-      assert.match(smartRes.masked, /deep failure/);
-    } else {
-      assert.match(smartRes.masked, /deep failure/);
-    }
+    assert.equal(smartRes.gpuDistilled, true, 'Expected live local HTTP Ollama mock to perform GPU distillation');
+    assert.match(smartRes.masked, /Verbatim Fault\/Tail/i);
+    assert.match(smartRes.masked, /deep failure/);
   } finally {
-    globalThis.fetch = prevFetch;
+    await new Promise((r) => mockOllama.close(r));
     if (prevTestState === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
     else process.env.TUNNEL_TEST_STATE_PATH = prevTestState;
   }

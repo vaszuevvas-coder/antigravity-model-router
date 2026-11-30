@@ -1013,6 +1013,11 @@ test('9. Security audit hardening: SIDECAR_TOKEN non-bypass, same-port loopback,
     // 7) AUD-114: recordVerifyAndCheckCascade resolves relative filePath against workspaceRoot when cwd differs
     const { recordVerifyAndCheckCascade } = await import('../core/auto-verifier.mjs');
     const wsCascade = makeTempDir('amr-cascade-ws-');
+    const cascadeCache = makeTempDir('amr-cascade-cache-');
+    const prevCascadeCache = process.env.TUNNEL_CACHE_DIR;
+    const prevCascadeIso = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
+    process.env.TUNNEL_CACHE_DIR = cascadeCache;
+    process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
     try {
       fs.mkdirSync(path.join(wsCascade, 'src'), { recursive: true });
       fs.writeFileSync(path.join(wsCascade, 'src', 'ok.mjs'), 'export const ok = 1;\n', 'utf8');
@@ -1024,6 +1029,11 @@ test('9. Security audit hardening: SIDECAR_TOKEN non-bypass, same-port loopback,
       assert.equal(cascadeRes.valid, true);
       assert.equal(cascadeRes.escalated, false);
     } finally {
+      if (prevCascadeCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+      else process.env.TUNNEL_CACHE_DIR = prevCascadeCache;
+      if (prevCascadeIso === undefined) delete process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
+      else process.env.TUNNEL_TEST_ISOLATE_INSTALLED = prevCascadeIso;
+      fs.rmSync(cascadeCache, { recursive: true, force: true });
       fs.rmSync(wsCascade, { recursive: true, force: true });
     }
   } finally {

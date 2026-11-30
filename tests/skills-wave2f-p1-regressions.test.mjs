@@ -763,6 +763,7 @@ test('Wave 2F Step 8a: slice-variable scope/decl, ddmin-runner oracle/tmp errors
     const inFile = path.join(tmpDir, 'in.txt');
     fs.writeFileSync(inFile, 'line1\nline2\n', 'utf8');
     let ddminFailed = false;
+    let ddminErr = null;
     try {
       execFileSync(
         process.execPath,
@@ -775,11 +776,16 @@ test('Wave 2F Step 8a: slice-variable scope/decl, ddmin-runner oracle/tmp errors
         ],
         { encoding: 'utf8', stdio: 'pipe' }
       );
-    } catch {
+    } catch (err) {
       ddminFailed = true;
+      ddminErr = err;
     }
-    // Note: shell:true on cmd/sh exits with numeric code 1/127 for unknown cmd, so verify ddmin-runner does not swallow disk/empty errors
-    assert.equal(typeof ddminFailed, 'boolean');
+    assert.equal(ddminFailed, true, 'ddmin-runner must fail on nonexistent oracle binary');
+    assert.ok(Number(ddminErr?.status) !== 0, `Expected non-zero exit code, got ${ddminErr?.status}`);
+    assert.ok(
+      String(ddminErr?.stderr || ddminErr?.stdout || ddminErr?.message || '').length > 0,
+      'Expected diagnostic error output on failed ddmin-runner run'
+    );
 
     // AUD-457: stagedOnly on non-git dir fails with gh_staged_git_error (no full walk fallback)
     fs.writeFileSync(path.join(tmpDir, 'plain.txt'), 'hello\n', 'utf8');

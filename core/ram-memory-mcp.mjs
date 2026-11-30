@@ -367,6 +367,13 @@ export function registerDaemonWorkspace(wsRoot, options = {}) {
   } catch {}
 }
 
+export function getRegisteredWorkspacesSnapshotForTest() {
+  return {
+    workspaces: Array.from(registeredWorkspaces.values()),
+    activeWorkspace: latestActiveWorkspace,
+  };
+}
+
 function refreshBudgetFromState() {
   const st = loadRamSettings();
   if (!st.enabled && engine.workspaces.size > 0) {

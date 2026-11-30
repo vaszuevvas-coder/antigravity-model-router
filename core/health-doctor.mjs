@@ -325,8 +325,12 @@ export async function applyHealthDoctorFix(opts = {}) {
         try {
           removeItem(item);
           removed += 1;
-        } catch {
-          failed += 1;
+        } catch (err) {
+          if (err?.code === 'ENOENT') {
+            removed += 1;
+          } else {
+            failed += 1;
+          }
         }
       }
       if (removed > 0) applied += 1;

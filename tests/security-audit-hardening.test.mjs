@@ -99,8 +99,15 @@ function createFakeLink(targetPath, linkPath, type = 'file') {
     return true;
   } catch (err) {
     if (process.platform === 'win32' && type === 'dir') {
-      fs.symlinkSync(targetPath, linkPath, 'junction');
-      return true;
+      try {
+        fs.symlinkSync(targetPath, linkPath, 'junction');
+        return true;
+      } catch (jErr) {
+        if (jErr?.code === 'EPERM' || jErr?.code === 'EACCES') {
+          return false;
+        }
+        throw jErr;
+      }
     }
     if (err?.code === 'EPERM' || err?.code === 'EACCES') {
       return false;
@@ -530,12 +537,13 @@ test('P1-2: hook-runner enforces fail-closed PreToolUse, AbsolutePath/TargetPath
   }
 });
 
-test('P1-3: Symlink escape prevention in shadow-worktree, shadow-guard, RamMemoryEngine & install.js', () => {
+test('P1-3: Symlink escape prevention in shadow-worktree, shadow-guard, RamMemoryEngine & install.js', (t) => {
   const tmp = makeTempDir('amr-sec-p13-');
   const outsideDir = path.join(tmp, 'outside');
   fs.mkdirSync(outsideDir, { recursive: true });
   const outsideSecret = path.join(outsideDir, 'target.txt');
   fs.writeFileSync(outsideSecret, 'DO_NOT_OVERWRITE', 'utf8');
+  let linkChecksRan = 0;
 
   // 1) shadow-guard: rollback removes replaced symlink and never overwrites external target
   const sgWs = path.join(tmp, 'sg-ws');
@@ -556,11 +564,14 @@ test('P1-3: Symlink escape prevention in shadow-worktree, shadow-guard, RamMemor
     assert.ok(cp?.id);
     fs.unlinkSync(localFile);
     if (createFakeLink(outsideSecret, localFile, 'file')) {
+      linkChecksRan += 1;
       const rb = rollbackCheckpoint(cp.id, sgWs, { lang: 'en' });
       assert.equal(rb.ok, true);
       assert.equal(fs.lstatSync(localFile).isSymbolicLink(), false);
       assert.equal(fs.readFileSync(localFile, 'utf8'), 'original-v1');
       assert.equal(fs.readFileSync(outsideSecret, 'utf8'), 'DO_NOT_OVERWRITE');
+    } else {
+      fs.writeFileSync(localFile, 'original-v1', 'utf8');
     }
 
     // Turn rollback test with symlink replacement
@@ -575,11 +586,14 @@ test('P1-3: Symlink escape prevention in shadow-worktree, shadow-guard, RamMemor
     assert.ok(cp2?.id);
     fs.unlinkSync(localFile2);
     if (createFakeLink(outsideSecret, localFile2, 'file')) {
+      linkChecksRan += 1;
       const trb = rollbackTurn('turn-sym-2', sgWs, { lang: 'en' });
       assert.equal(trb.ok, true);
       assert.equal(fs.lstatSync(localFile2).isSymbolicLink(), false);
       assert.equal(fs.readFileSync(localFile2, 'utf8'), 'turn-orig');
       assert.equal(fs.readFileSync(outsideSecret, 'utf8'), 'DO_NOT_OVERWRITE');
+    } else {
+      fs.writeFileSync(localFile2, 'turn-orig', 'utf8');
     }
   } finally {
     if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
@@ -601,9 +615,16 @@ test('P1-3: Symlink escape prevention in shadow-worktree, shadow-guard, RamMemor
   const wt = createShadowWorktree({ workspaceRoot: wtRepo, cacheDir: wtCache, label: 'sym-wt' });
   assert.equal(wt.ok, true);
   if (createFakeLink(outsideSecret, path.join(wt.worktreePath, 'evil-link.txt'), 'file')) {
+    linkChecksRan += 1;
     const prom = promoteShadowWorktree({ id: wt.id, workspaceRoot: wtRepo, cacheDir: wtCache, cleanup: false, lang: 'en' });
     assert.equal(prom.ok, false);
     assert.equal(fs.existsSync(path.join(wtRepo, 'evil-link.txt')), false);
+  }
+  if (createFakeLink(outsideDir, path.join(wt.worktreePath, 'evil-dir-link'), 'dir')) {
+    linkChecksRan += 1;
+    const promDir = promoteShadowWorktree({ id: wt.id, workspaceRoot: wtRepo, cacheDir: wtCache, cleanup: false, lang: 'en' });
+    assert.equal(promDir.ok, false);
+    assert.equal(fs.existsSync(path.join(wtRepo, 'evil-dir-link')), false);
   }
   discardShadowWorktree({ id: wt.id, workspaceRoot: wtRepo, cacheDir: wtCache });
 
@@ -613,11 +634,15 @@ test('P1-3: Symlink escape prevention in shadow-worktree, shadow-guard, RamMemor
   fs.writeFileSync(path.join(ramWs, 'ok.js'), 'export const ok = 1;\n', 'utf8');
   const ramLinkDir = path.join(ramWs, 'ext-link');
   if (createFakeLink(outsideDir, ramLinkDir, 'dir')) {
+    linkChecksRan += 1;
     const engine = new RamMemoryEngine({ budgetMb: 64 });
     const up = engine.upsertFile(ramWs, path.join(ramLinkDir, 'target.txt'));
     assert.equal(up, null);
     const loaded = engine._resolveAndLoadEntry(ramWs, path.join('ext-link', 'target.txt'));
     assert.equal(loaded.ok, false);
+  }
+  if (linkChecksRan === 0) {
+    t.skip('Neither file symlinks nor directory junctions are permitted in this environment');
   }
 
   // 4) install.js: skips symlink/junction pointing outside plugin source root

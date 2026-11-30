@@ -321,12 +321,22 @@ test('AUD-333: resetReadDedupState uses locked updateJsonAtomicSync without leav
   resetReadDedupState();
   const dir = makeTempDir('w3d-333-');
   const f = path.join(dir, 'a.mjs');
-  fs.writeFileSync(f, 'export const a = 1;\n', 'utf8');
-  checkAndRecordRead({ filePath: f, startLine: 1, endLine: 1, conversationId: 'conv-333' });
+  fs.writeFileSync(f, `export const a = 1; // ${'z'.repeat(620)}\n`, 'utf8');
+  const first = checkAndRecordRead({ filePath: f, startLine: 1, endLine: 1, conversationId: 'conv-333', stepIdx: 1 });
+  assert.equal(first.allow, true);
+  assert.equal(first.duplicate, false);
+  const second = checkAndRecordRead({ filePath: f, startLine: 1, endLine: 1, conversationId: 'conv-333', stepIdx: 2 });
+  assert.equal(second.duplicate, true, 'File >=600B must hit read-dedup before resetReadDedupState()');
   resetReadDedupState();
-  const after = checkAndRecordRead({ filePath: f, startLine: 1, endLine: 1, conversationId: 'conv-333' });
+  const after = checkAndRecordRead({ filePath: f, startLine: 1, endLine: 1, conversationId: 'conv-333', stepIdx: 3 });
   assert.equal(after.allow, true);
   assert.equal(after.duplicate, false);
+  const cacheEntries = fs.readdirSync(process.env.TUNNEL_CACHE_DIR || '');
+  assert.equal(
+    cacheEntries.some((n) => n.startsWith('read-dedup-state.json') && (n.endsWith('.tmp') || n.endsWith('.lock'))),
+    false,
+    `No leftover .tmp/.lock artifacts expected in cache dir: ${JSON.stringify(cacheEntries)}`
+  );
 });
 
 test('AUD-334: workspace-suffixed conversationId resolves Gemini 4 transcript window via baseConvoKey', () => {
@@ -721,10 +731,24 @@ test('AUD-448 & AUD-449: searchWorkspaceSemantic caps lexical fallback at maxRes
   const bigLines = Array.from({ length: 200 }, (_, i) => `export const line_${i + 1} = ${i + 1};`).join('\n') + '\n';
   fs.writeFileSync(path.join(ws, 'big200.mjs'), bigLines, 'utf8');
 
+  const offlineStatePath = path.join(ws, 'offline-gpu-state.json');
+  fs.writeFileSync(
+    offlineStatePath,
+    JSON.stringify({
+      gpuEnabled: true,
+      gpuSemanticSearch: true,
+      gpuAutoStart: false,
+      gpuEndpoint: 'http://127.0.0.1:1',
+      gpuEmbedModel: 'qwen3-embedding:4b',
+    }),
+    'utf8'
+  );
+  const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
+  process.env.TUNNEL_TEST_STATE_PATH = offlineStatePath;
   const engine = new RamMemoryEngine({ maxMb: 32, idleTtlMs: 60_000 });
   try {
     engine.warmWorkspace(ws);
-    // Force lexical fallback (offline Ollama endpoint or empty vector store)
+    // Force lexical fallback (unreachable Ollama endpoint exercises lines 769-799 deterministically)
     const semRes = await searchWorkspaceSemantic(engine, ws, 'needleMatch', { maxResults: 3, contextLines: 0 });
     assert.equal(semRes.mode, 'lexical_fallback');
     assert.ok(semRes.results.length <= 3, `Expected <= 3 results, got ${semRes.results.length}`);
@@ -744,6 +768,8 @@ test('AUD-448 & AUD-449: searchWorkspaceSemantic caps lexical fallback at maxRes
     assert.equal(negSlice.ok, true);
     assert.match(negSlice.formatted, /Lines 5-5\//);
   } finally {
+    if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
     engine.evict('all');
   }
 });
@@ -877,7 +903,6 @@ test('AUD-471..AUD-473: health-doctor ignores ENOENT stale locks, fails honest o
   const oldTime = new Date(Date.now() - 10 * 60 * 1000);
   fs.utimesSync(staleLock, oldTime, oldTime);
 
-  // AUD-471: unlink before default removeItem runs (simulated via concurrent deletion before call? Wait - test default remover with ENOENT after scan by deleting on custom? No: verify default remover succeeds on real stale file and check source/ENOENT handling)
   const cleanRes = await applyHealthDoctorFix({
     fixAction: 'clean_stale_locks',
     workspaceRoot: ws,
@@ -886,6 +911,35 @@ test('AUD-471..AUD-473: health-doctor ignores ENOENT stale locks, fails honest o
   });
   assert.equal(cleanRes.ok, true);
   assert.equal(fs.existsSync(staleLock), false);
+
+  // AUD-471 explicit ENOENT race simulation & real EBUSY failure distinction
+  const enoentLock = path.join(cacheDir, 'enoent-race.lock');
+  fs.writeFileSync(enoentLock, '123', 'utf8');
+  fs.utimesSync(enoentLock, oldTime, oldTime);
+  const enoentRes = await applyHealthDoctorFix({
+    fixAction: 'clean_stale_locks',
+    workspaceRoot: ws,
+    cacheDir,
+    nowMs: Date.now(),
+    removeStaleItemFn: () => {
+      throw Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' });
+    },
+  });
+  assert.equal(enoentRes.ok, true);
+  assert.equal(enoentRes.log[0].ok, true);
+  assert.equal(enoentRes.log[0].failed, 0);
+
+  const ebusyRes = await applyHealthDoctorFix({
+    fixAction: 'clean_stale_locks',
+    workspaceRoot: ws,
+    cacheDir,
+    nowMs: Date.now(),
+    removeStaleItemFn: () => {
+      throw Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' });
+    },
+  });
+  assert.equal(ebusyRes.log[0].ok, false);
+  assert.equal(ebusyRes.log[0].failed, 1);
 
   // AUD-472: orphans exist + pruneWorktreesFn absent or pruned:0 => ok:false
   const orphanWt = [{ id: 'wt-1', worktreePath: ws, ageMs: 48 * 60 * 60 * 1000 }];

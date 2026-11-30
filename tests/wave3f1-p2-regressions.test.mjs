@@ -145,30 +145,30 @@ test('AUD-506/507/508/509: scaffold-cli-harness validates real tests, prioritize
 });
 
 test('AUD-160/161: run-stress-audit preserves host warning listeners on import and avoids concurrent pool shutdown', async () => {
-  // AUD-161: importing run-stress-audit must not strip pre-existing warning listeners
+  // AUD-161: importing & running run-stress-audit must not strip pre-existing warning listeners
   const markerListener = () => {};
   process.on('warning', markerListener);
   try {
-    const beforeCount = process.listenerCount('warning');
-    assert.ok(beforeCount >= 1);
-    assert.ok(process.listeners('warning').includes(markerListener));
+    const freshMod = await import(`../skills/deep-stress-auditor/scripts/run-stress-audit.mjs?aud161=${Date.now()}`);
+    assert.ok(process.listeners('warning').includes(markerListener), 'Dynamic import must preserve pre-existing warning listeners');
+
+    // AUD-160: concurrent runStressAudit calls with >=20 files do not reject each other's CpuWorkerPool batches
+    const d1 = mkTmp('w3f1-sa1-');
+    const d2 = mkTmp('w3f1-sa2-');
+    for (let i = 0; i < 22; i++) {
+      fs.writeFileSync(path.join(d1, `m${i}.mjs`), `export const v${i} = ${i};\n`, 'utf8');
+      fs.writeFileSync(path.join(d2, `k${i}.mjs`), `export const w${i} = ${i};\n`, 'utf8');
+    }
+    const [r1, r2] = await Promise.all([
+      freshMod.runStressAudit(d1, { fuzz: false }),
+      freshMod.runStressAudit(d2, { fuzz: false }),
+    ]);
+    assert.equal(r1.status, 'PASSED');
+    assert.equal(r2.status, 'PASSED');
+    assert.ok(process.listeners('warning').includes(markerListener), 'runStressAudit must preserve pre-existing warning listeners');
   } finally {
     process.removeListener('warning', markerListener);
   }
-
-  // AUD-160: concurrent runStressAudit calls with >=20 files do not reject each other's CpuWorkerPool batches
-  const d1 = mkTmp('w3f1-sa1-');
-  const d2 = mkTmp('w3f1-sa2-');
-  for (let i = 0; i < 22; i++) {
-    fs.writeFileSync(path.join(d1, `m${i}.mjs`), `export const v${i} = ${i};\n`, 'utf8');
-    fs.writeFileSync(path.join(d2, `k${i}.mjs`), `export const w${i} = ${i};\n`, 'utf8');
-  }
-  const [r1, r2] = await Promise.all([
-    runStressAudit(d1, { fuzz: false }),
-    runStressAudit(d2, { fuzz: false }),
-  ]);
-  assert.equal(r1.status, 'PASSED');
-  assert.equal(r2.status, 'PASSED');
 });
 
 test('AUD-390/391/392: run-webapp-dogfood handles quoted hidden word, leading wrapping label text, bounded stream & cancels error bodies', async () => {

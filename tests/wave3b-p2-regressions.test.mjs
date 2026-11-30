@@ -290,22 +290,32 @@ test('AUD-120 & AUD-121: cpu-sbfl-healer multi-function brace skimming & relativ
   // AUD-120: multi-function file with brace closing below initial baseDepth must not merge functions or double-count budget
   const multiFn = [
     'function firstFn(x) {',
+    '  const b1 = x + 1;',
+    '  const b2 = b1 + 2;',
+    '  const b3 = b2 + 3;',
+    '  const b4 = b3 + 4;',
     '  if (x > 0) {',
-    '    const a = x + 1;',
-    '    return a;',
+    '    const a = b4 + 1;',
+    '    const c = a + 2;',
+    '    return c;',
     '  }',
     '  return 0;',
     '}',
     'function secondFn(y) {',
+    '  const s1 = y + 1;',
+    '  const s2 = s1 + 2;',
+    '  const s3 = s2 + 3;',
     '  if (y > 10) {',
-    '    const targetNeedle = y * 2;',
+    '    const targetNeedle = s3 * 2;',
     '    return targetNeedle;',
     '  }',
     '  return 1;',
     '}',
   ].join('\n');
-  const skimmed = skimAstBranchesWithBraceBalance(multiFn, 'targetNeedle', 9);
+  const skimmed = skimAstBranchesWithBraceBalance(multiFn, 'targetNeedle', { maxLines: 16 });
   assert.equal(skimmed.ok, true);
+  assert.equal(skimmed.skimmed, true, 'Expanded >20L file must be skimmed under { maxLines: 16 }');
+  assert.equal(skimmed.braceBalanced, true, 'Multi-function brace skimming must preserve brace balance');
   assert.ok(skimmed.formatted.includes('targetNeedle'));
 
   // AUD-121: relative failingTestPath / passingTestPaths resolved against rootDir even when cwd differs
