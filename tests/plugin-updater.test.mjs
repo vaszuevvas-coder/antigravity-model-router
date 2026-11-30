@@ -824,7 +824,7 @@ test('10. AUD-262 & AUD-263: normalized activeJobs keys, disk-first finished sta
     fs.writeFileSync(targetStatusFile, JSON.stringify({ active: true, sentinel: 'keep-target' }), 'utf8');
     const targetLockDir = `${targetStatusFile}.lock`;
     fs.mkdirSync(targetLockDir, { recursive: true });
-    fs.writeFileSync(path.join(targetLockDir, 'owner'), JSON.stringify({ pid: otherPid, ts: Date.now(), token: 'other' }), 'utf8');
+    fs.writeFileSync(path.join(targetLockDir, 'owner'), `${otherPid}:${Date.now()}:other`, 'utf8');
 
     const devStatusFile = path.join(devRoot, '.cache', 'plugin-update-status.json');
     fs.mkdirSync(path.join(devRoot, '.cache'), { recursive: true });

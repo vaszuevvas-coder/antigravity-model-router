@@ -881,6 +881,11 @@ test('Mega Cross-System E2E (Missions M1-M8): RAM + CPU + GPU + Sentinel + Hooks
     );
     assert.equal(pgChurn.status, 200);
     assert.equal(pgChurn.data.ok, true);
+    assert.equal(pgChurn.data.available, true, 'git-churn must be available for initialized git workspace');
+    assert.ok(
+      Number(pgChurn.data.churnByFile?.['backend/db.mjs'] || 0) >= 1,
+      `Expected git churn >= 1 for backend/db.mjs, got ${JSON.stringify(pgChurn.data.churnByFile)}`
+    );
 
     const pgDiff = await apiJson(
       originUrl,
@@ -889,6 +894,7 @@ test('Mega Cross-System E2E (Missions M1-M8): RAM + CPU + GPU + Sentinel + Hooks
     );
     assert.equal(pgDiff.status, 200);
     assert.equal(pgDiff.data.ok, true);
+    assert.equal(pgDiff.data.available, true, 'git-diff must be available for initialized git workspace');
 
     // =========================================================================
     // MISSION 8: Isolation, SQLite Federation, Shadow Worktree & 20x Lock Race

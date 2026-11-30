@@ -54,7 +54,16 @@ import {
   saveWorkspaceVectorStore,
 } from '../core/gpu/gpu-vector-skills.mjs';
 
-registerSuiteLifecycle(test);
+registerSuiteLifecycle(test, {
+  cleanupFns: [
+    () => {
+      if (gpuRuntime.distillCacheSaveTimer) {
+        clearTimeout(gpuRuntime.distillCacheSaveTimer);
+        gpuRuntime.distillCacheSaveTimer = null;
+      }
+    },
+  ],
+});
 
 test('AUD-213: unloadModelsExceedingBudget & unloadAllModels account only for confirmed unloads', async () => {
   const cfg = loadGpuConfig({

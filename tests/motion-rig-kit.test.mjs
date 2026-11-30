@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   ARCHETYPES,
   FORMATS,
@@ -133,11 +134,14 @@ test('motion-rig-kit CLI writes HTML scaffold and SFX cues JSON cleanly', () => 
   try {
     const outHtml = path.join(tmpDir, 'short.html');
     const outSfx = path.join(tmpDir, 'cues.json');
-    const scriptPath = path.resolve('skills/programmatic-video-studio/scripts/motion-rig-kit.mjs');
+    const scriptPath = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '../skills/programmatic-video-studio/scripts/motion-rig-kit.mjs'
+    );
     const stdout = execFileSync(
       process.execPath,
       [scriptPath, '--scaffold', 'feature-tour', '--format', '9:16', '--theme', 'light-editorial', '--out', outHtml, '--sfx-out', outSfx, '--json'],
-      { encoding: 'utf8', windowsHide: true }
+      { encoding: 'utf8', timeout: 10000, windowsHide: true }
     );
     const parsed = JSON.parse(stdout);
     assert.equal(parsed.ok, true);

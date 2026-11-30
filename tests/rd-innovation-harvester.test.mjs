@@ -34,7 +34,7 @@ function compilePythonScriptIfAvailable(pyFile) {
   for (const pyBin of ['python3', 'py', 'python']) {
     const cmdArgs = pyBin === 'py' ? ['-3', '-c', pySnippet, pyFile] : ['-c', pySnippet, pyFile];
     try {
-      execFileSync(pyBin, cmdArgs, { cwd: ROOT_DIR, encoding: 'utf8', stdio: 'pipe' });
+      execFileSync(pyBin, cmdArgs, { cwd: ROOT_DIR, encoding: 'utf8', stdio: 'pipe', timeout: 15_000, windowsHide: true });
       return { checked: true, bin: pyBin };
     } catch (err) {
       const errMsg = `${err?.stderr || ''}\n${err?.stdout || ''}\n${err?.message || ''}`;

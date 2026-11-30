@@ -584,6 +584,17 @@ test('Smart Composer (Ghost Text): two-stage RAM+GPU continuation, overlap sanit
   const gpuSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'local-gpu-engine.mjs'), 'utf8');
   assert.equal(/Win32_Process|-EncodedCommand/i.test(hudSrc), false);
   assert.equal(/Win32_Process|-EncodedCommand/i.test(gpuSrc), false);
+  const gpuDir = path.join(ROOT_DIR, 'core', 'gpu');
+  const gpuModules = fs.readdirSync(gpuDir).filter((f) => f.endsWith('.mjs'));
+  assert.ok(gpuModules.length >= 4, `Expected modularized core/gpu/*.mjs files, got ${gpuModules.length}`);
+  for (const modFile of gpuModules) {
+    const modSrc = fs.readFileSync(path.join(gpuDir, modFile), 'utf8');
+    assert.equal(
+      /Win32_Process|-EncodedCommand/i.test(modSrc),
+      false,
+      `Forbidden AV/WMI pattern found in core/gpu/${modFile}`
+    );
+  }
 });
 
 test('Smart Composer Chat Dispatch (/api/chat-send): active chat, new-conversation fallback, projectId resolution & iframe clipboard', async () => {
@@ -1071,7 +1082,7 @@ test('Local RAG Project Chat (0% cloud quota): runLocalProjectChat budgeting, VR
       'POST',
       '/ram/composer-rag',
       { wsPath: tmpWs, query: 'rebuildLocalVectorIndex' },
-      { engine: tmpRam }
+      { engine: tmpRam, sentinel: null }
     );
     assert.equal(ragRouteRes.status, 200);
     assert.equal(ragRouteRes.body.ok, true);

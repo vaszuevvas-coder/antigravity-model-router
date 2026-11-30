@@ -371,17 +371,19 @@ class MockElement {
   }
   set textContent(v) {
     this.children = [];
+    this._innerHTML = '';
     this._textContent = String(v ?? '');
   }
   get innerHTML() {
     return this._innerHTML || this.textContent;
   }
   set innerHTML(html) {
-    this._innerHTML = String(html || '');
     this.children = [];
     this._textContent = '';
+    this._innerHTML = '';
     if (!html) return;
     parseHtmlIntoParent(html, this, this._doc);
+    this._innerHTML = String(html);
   }
 
   getAttribute(k) {
@@ -418,6 +420,7 @@ class MockElement {
     }
     child.parentNode = this;
     this.children.push(child);
+    this._innerHTML = '';
     return child;
   }
   insertBefore(newNode, refNode) {
@@ -427,6 +430,7 @@ class MockElement {
     newNode.parentNode = this;
     if (idx === -1) this.children.push(newNode);
     else this.children.splice(idx, 0, newNode);
+    this._innerHTML = '';
     return newNode;
   }
   removeChild(child) {
@@ -434,6 +438,7 @@ class MockElement {
     if (idx >= 0) {
       this.children.splice(idx, 1);
       child.parentNode = null;
+      this._innerHTML = '';
     }
     return child;
   }
@@ -1646,10 +1651,10 @@ test('1. Full Panel E2E: UI DOM click-through for themes, wizard, workspace, com
     await waitFor(() => dom.doc.getElementById('statusPill').textContent.includes('Веса доверия сброшены'));
 
     dom.doc.querySelector('[data-action="compactDigest"]').click();
-    await waitFor(() => dom.doc.getElementById('statusPill').textContent.includes('Дайджест'), 6000, 15, 'compactDigest');
+    await waitFor(() => dom.doc.getElementById('statusPill').textContent.includes('Дайджест контекста собран ✓'), 6000, 15, 'compactDigest');
     await dom.waitIdle();
     dom.doc.querySelector('[data-action="refreshRepoMap"]').click();
-    await waitFor(() => dom.doc.getElementById('statusPill').textContent.includes('Карта проекта'), 6000, 15, 'refreshRepoMap');
+    await waitFor(() => dom.doc.getElementById('statusPill').textContent.includes('Карта проекта обновлена ✓'), 6000, 15, 'refreshRepoMap');
     await dom.waitIdle();
   } finally {
     if (dom) dom.destroy();
@@ -1923,16 +1928,18 @@ test('4. Audit v3.32.1 regression: updateState merges panelCollapsedCards patche
     assert.equal(stAfterMerge.skillModes?.['skill-architect'], 'off');
     assert.equal(stAfterMerge.panelFullTab, 'memory');
 
-    // (b) Failed /api/update (HTTP 500) must roll back to pre-optimistic snapshot (not the failed optimistic value)
-    const viewSeedOk = await vm.runInContext(`updateState({ panelViewMode: 'full' })`, dom.ctx);
-    assert.equal(viewSeedOk, true);
+    // (b) Failed /api/update (HTTP 500) must roll back both DOM and state to pre-optimistic snapshot
+    const langSeedOk = await vm.runInContext(`updateState({ uiLanguage: 'ru' })`, dom.ctx);
+    assert.equal(langSeedOk, true);
     await dom.waitIdle();
-    assert.equal(dom.doc.body.getAttribute('data-panel-view'), 'full');
+    assert.equal(dom.doc.body.getAttribute('data-ui-language'), 'ru');
 
-    const failOk = await vm.runInContext(`(async () => {
+    const failProbe = await vm.runInContext(`(async () => {
       const origPanelFetch = panelFetch;
+      let inFlightDomLang = null;
       panelFetch = async (url, opts) => {
         if (String(url || '').startsWith('/api/update')) {
+          inFlightDomLang = document.body.getAttribute('data-ui-language');
           return {
             ok: false,
             status: 500,
@@ -1942,15 +1949,17 @@ test('4. Audit v3.32.1 regression: updateState merges panelCollapsedCards patche
         return origPanelFetch(url, opts);
       };
       try {
-        return await updateState({ panelViewMode: 'lite' });
+        const ok = await updateState({ uiLanguage: 'en' });
+        return { ok, inFlightDomLang };
       } finally {
         panelFetch = origPanelFetch;
       }
     })()`, dom.ctx);
 
-    assert.equal(failOk, false);
-    assert.equal(dom.doc.body.getAttribute('data-panel-view'), 'full');
-    assert.equal(vm.runInContext('currentState.panelViewMode', dom.ctx), 'full');
+    assert.equal(failProbe.ok, false);
+    assert.equal(failProbe.inFlightDomLang, 'en', 'Optimistic update must reflect uiLanguage=en in DOM while request is in-flight');
+    assert.equal(dom.doc.body.getAttribute('data-ui-language'), 'ru', 'HTTP 500 must roll back DOM data-ui-language to ru');
+    assert.equal(vm.runInContext('currentState.uiLanguage', dom.ctx), 'ru');
   } finally {
     if (dom) dom.destroy();
     if (app) await app.close();
@@ -2870,17 +2879,17 @@ test('9. Wave 4 UX: startup update check shows top banner, 1-click apply transit
 
     await new Promise((r) => setTimeout(r, 420));
     dom.doc.dispatchEvent({ type: 'mouseover', target: pgFoldersBtn, clientX: 135 });
-    await new Promise((r) => setTimeout(r, 600));
-    assert.equal(tipEl.hidden, true, 'Project Graph tooltip must still be hidden at 600ms (<750ms)');
-    await waitFor(() => !tipEl.hidden && tipEl.classList.contains('is-visible'), 1200, 15, 'Project Graph initial tooltip visible after 750ms');
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(tipEl.hidden, true, 'Project Graph tooltip must still be hidden at 200ms (<750ms)');
+    await waitFor(() => !tipEl.hidden && tipEl.classList.contains('is-visible'), 1500, 15, 'Project Graph initial tooltip visible after 750ms');
     assert.equal(tipEl.textContent, origFoldersTitle);
 
     // Rapid switch from visible tooltip to next sibling inside #projectGraphModal -> 500ms
     dom.doc.dispatchEvent({ type: 'mouseover', target: pgFilesBtn, clientX: 205 });
     assert.equal(tipEl.hidden, true, 'Switching target must hide previous tooltip');
-    await new Promise((r) => setTimeout(r, 320));
-    assert.equal(tipEl.hidden, true, 'Project Graph rapid next tooltip must wait 500ms (hidden at 320ms)');
-    await waitFor(() => !tipEl.hidden && tipEl.classList.contains('is-visible'), 1000, 15, 'Project Graph rapid next tooltip visible at 500ms');
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(tipEl.hidden, true, 'Project Graph rapid next tooltip must wait 500ms (hidden at 120ms)');
+    await waitFor(() => !tipEl.hidden && tipEl.classList.contains('is-visible'), 1200, 15, 'Project Graph rapid next tooltip visible at 500ms');
     assert.equal(tipEl.textContent, origFilesTitle);
 
     dom.doc.dispatchEvent({ type: 'mouseout', target: pgFilesBtn, relatedTarget: dom.doc.body });

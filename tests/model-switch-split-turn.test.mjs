@@ -1,8 +1,7 @@
-import { ROOT_DIR, SUITE_CACHE_DIR, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
+import { ROOT_DIR, SUITE_CACHE_DIR, makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 
 registerSuiteLifecycle(test);
@@ -17,18 +16,29 @@ import {
   handlePreToolUse,
   handlePostToolUse,
 } from '../core/hook-runner.mjs';
+import { updateJsonAtomicSync } from '../core/safe-json.mjs';
 
 const TURN_CACHE_FILE = path.join(SUITE_CACHE_DIR, 'pre-invocation-turn.json');
 
-function cleanupConvoEntry(convoId) {
+function safeRmDir(dir) {
   try {
-    if (!fs.existsSync(TURN_CACHE_FILE)) return;
-    const parsed = JSON.parse(fs.readFileSync(TURN_CACHE_FILE, 'utf8'));
-    if (parsed?.turns && Object.hasOwn(parsed.turns, convoId)) {
-      delete parsed.turns[convoId];
-      fs.writeFileSync(TURN_CACHE_FILE, JSON.stringify(parsed, null, 2), 'utf8');
-    }
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 });
   } catch {}
+}
+
+function cleanupConvoEntry(convoId) {
+  if (!fs.existsSync(TURN_CACHE_FILE)) return;
+  updateJsonAtomicSync(
+    TURN_CACHE_FILE,
+    () => ({}),
+    (parsed) => {
+      const base = parsed && typeof parsed === 'object' ? parsed : {};
+      if (base.turns && Object.hasOwn(base.turns, convoId)) {
+        delete base.turns[convoId];
+      }
+      return base;
+    }
+  );
 }
 
 test('1. detectPromptIntentSignals recognizes switch-resume phrases and excludes Variant 1B pause option from approval', () => {
@@ -85,7 +95,7 @@ test('2. estimateTaskGradeAndThinkingBudget emits Split-Turn (1A + 1B) only on s
 });
 
 test('3. E2E Variant 1A: mismatch arms modelSwitchPending, blocks same-turn edit, and resumes after user switches model', async () => {
-  const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-split1a-'));
+  const tmpWs = makeTempDir('amr-split1a-');
   const convoId = `split-1a-${Date.now()}`;
   try {
     const targetFile = path.join(tmpWs, 'router.mjs');
@@ -156,12 +166,12 @@ test('3. E2E Variant 1A: mismatch arms modelSwitchPending, blocks same-turn edit
     assert.equal(allowEdit.decision, 'allow');
   } finally {
     cleanupConvoEntry(convoId);
-    fs.rmSync(tmpWs, { recursive: true, force: true });
+    safeRmDir(tmpWs);
   }
 });
 
 test('4. E2E Variant 1B: ask_question pause option arms modelSwitchPending in PostToolUse, blocks same-turn edit, and resumes next turn', async () => {
-  const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-split1b-'));
+  const tmpWs = makeTempDir('amr-split1b-');
   const convoId = `split-1b-${Date.now()}`;
   try {
     const targetFile = path.join(tmpWs, 'app.mjs');
@@ -262,12 +272,12 @@ test('4. E2E Variant 1B: ask_question pause option arms modelSwitchPending in Po
     assert.equal(allowNextTurn.decision, 'allow');
   } finally {
     cleanupConvoEntry(convoId);
-    fs.rmSync(tmpWs, { recursive: true, force: true });
+    safeRmDir(tmpWs);
   }
 });
 
 test('5. PostToolUse ask_question fallback on IDE "user cancelled ask_question" emits chat fallback directive and preserves askQuestionCalled', async () => {
-  const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-ask-cancel-'));
+  const tmpWs = makeTempDir('amr-ask-cancel-');
   const convoId = `ask-cancel-${Date.now()}`;
   try {
     const state = {
@@ -330,12 +340,12 @@ test('5. PostToolUse ask_question fallback on IDE "user cancelled ask_question" 
     assert.equal(allowEdit.decision, 'allow');
   } finally {
     cleanupConvoEntry(convoId);
-    fs.rmSync(tmpWs, { recursive: true, force: true });
+    safeRmDir(tmpWs);
   }
 });
 
 test('AUD-034 & Live-bug: PreInvocation preserves Variant 1B pause reply and keeps planHandedOff across [plan review] / short reply', async () => {
-  const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-aud034-live-'));
+  const tmpWs = makeTempDir('amr-aud034-live-');
   const convoId = `test-aud034-${process.pid}-${Date.now()}`;
   const targetFile = path.join(tmpWs, 'app.mjs');
   fs.writeFileSync(targetFile, 'export const a = 1;\n', 'utf8');
@@ -498,6 +508,6 @@ test('AUD-034 & Live-bug: PreInvocation preserves Variant 1B pause reply and kee
     }
   } finally {
     cleanupConvoEntry(convoId);
-    fs.rmSync(tmpWs, { recursive: true, force: true });
+    safeRmDir(tmpWs);
   }
 });

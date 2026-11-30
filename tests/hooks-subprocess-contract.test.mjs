@@ -121,12 +121,12 @@ function makeIsolatedEnvDirs(prefix = 'amr-hook-sub-') {
   return { tmpRoot, wsDir, cacheDir };
 }
 
-test('hooks.json defines valid hook-runner commands for all 5 lifecycle events', () => {
+test('hooks.json defines valid hook-runner commands for all 6 lifecycle events', () => {
   const hooksConfig = JSON.parse(fs.readFileSync(HOOKS_JSON_PATH, 'utf8'));
   const engine = hooksConfig['model-router-engine'];
   assert.ok(engine && typeof engine === 'object');
 
-  for (const eventName of ['SessionStart', 'PreInvocation', 'PreToolUse', 'PostToolUse', 'Stop']) {
+  for (const eventName of ['SessionStart', 'PreInvocation', 'PostInvocation', 'PreToolUse', 'PostToolUse', 'Stop']) {
     const entries = engine[eventName];
     assert.ok(Array.isArray(entries) && entries.length > 0, `Missing hooks.json entries for ${eventName}`);
     const flatCommands = entries.flatMap((e) => (Array.isArray(e.hooks) ? e.hooks.map((h) => h.command) : [e.command]));
@@ -309,7 +309,7 @@ test('Malformed/truncated JSON on stdin fails open with exit code 0 and valid JS
   const { tmpRoot, cacheDir } = makeIsolatedEnvDirs('amr-hook-malformed-');
 
   try {
-    for (const eventName of ['PreToolUse', 'PreInvocation', 'PostToolUse', 'SessionStart', 'Stop']) {
+    for (const eventName of ['PreToolUse', 'PreInvocation', 'PostInvocation', 'PostToolUse', 'SessionStart', 'Stop']) {
       const res = await runHookSubprocess(eventName, '{"broken":', { cacheDir });
       assert.equal(res.code, 0, `${eventName} malformed JSON exited with ${res.code}, stderr: ${res.stderr}`);
       const out = parseStrictSingleJsonStdout(res.stdout, `${eventName} malformed`);

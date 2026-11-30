@@ -348,7 +348,9 @@ test('3. Panel API routes (/api/plugin/changelog, /api/debug/*) and UI parity', 
 test('4. AUD-247/248/249 regressions: secret redaction across 1200-char boundary, full bundle entries/state, and RAM/GPU shapes', () => {
   const tmpPlugin = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-dbg-2c-'));
   const prevCacheEnv = process.env.TUNNEL_CACHE_DIR;
+  const prevDbgEnv = process.env.TUNNEL_DEBUG_LOG;
   process.env.TUNNEL_CACHE_DIR = path.join(tmpPlugin, '.cache');
+  delete process.env.TUNNEL_DEBUG_LOG;
 
   try {
     fs.writeFileSync(path.join(tmpPlugin, 'plugin.json'), JSON.stringify({ name: 'antigravity-model-router', version: '4.0.4' }), 'utf8');
@@ -405,6 +407,10 @@ test('4. AUD-247/248/249 regressions: secret redaction across 1200-char boundary
   } finally {
     if (prevCacheEnv === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prevCacheEnv;
-    fs.rmSync(tmpPlugin, { recursive: true, force: true });
+    if (prevDbgEnv === undefined) delete process.env.TUNNEL_DEBUG_LOG;
+    else process.env.TUNNEL_DEBUG_LOG = prevDbgEnv;
+    try {
+      fs.rmSync(tmpPlugin, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    } catch {}
   }
 });

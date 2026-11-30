@@ -225,7 +225,7 @@ test('4. Local RAG Chat suppresses fallback source pills on explicit no-context 
     ragContext: '// [file] core/router-cli.mjs\nexport const GUARDRAIL_KEYS = [];',
     ragSources: ['core/router-cli.mjs'],
     cfgOverride: { gpuEnabled: true, gpuChatModel: 'gemma4:12b', gpuMaxVramMb: 14336 },
-    hwProbeFn: () => ({ supported: true, freeVramMb: 12000, totalVramMb: 16384 }),
+    hwProbeFn: () => ({ available: true, vendor: 'nvidia', vramReliable: true, totalMb: 16384, usedMb: 4384, freeMb: 12000 }),
     httpJsonFn: async (_method, apiPath) => {
       if (apiPath === '/api/ps') return { ok: true, data: { models: [] } };
       if (apiPath === '/api/tags') return { ok: true, data: { models: [{ name: 'gemma4:12b', size: 8e9 }] } };
@@ -313,7 +313,11 @@ test('8. Feature toggles wired & runSemanticMutationGuard passes baseline on cor
     true
   );
   const hudDisabled = ensureFloatingHudRunning({ state: { floatingHudEnabled: false } });
-  assert.equal(hudDisabled.disabledByState, true);
+  if (process.platform === 'win32') {
+    assert.equal(hudDisabled.disabledByState, true);
+  } else {
+    assert.equal(hudDisabled.supported, false);
+  }
   assert.equal(hudDisabled.running, false);
 
   const mutRes = runSemanticMutationGuard({

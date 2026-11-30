@@ -324,5 +324,8 @@ test('3. Voice dictation prompt enforces Russian output when lang=ru and verbose
     if (prevIsolate === undefined) delete process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
     else process.env.TUNNEL_TEST_ISOLATE_INSTALLED = prevIsolate;
     if (app) await app.close();
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 30 });
+    } catch {}
   }
 });

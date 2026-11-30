@@ -17,7 +17,7 @@ import {
 } from '../scripts/lib/gemini-media-engine.mjs';
 import { synthesizeAllShowcaseVoices } from '../scripts/showcase-8m-audio.mjs';
 
-const HIGGS_ENV_KEYS = [
+const HIGGS_ENV_KEYS = Array.from(new Set([
   'HIGGS_TTS_URL',
   'HIGGS_API_KEY',
   'HIGGS_TTS_MODEL',
@@ -25,7 +25,8 @@ const HIGGS_ENV_KEYS = [
   'TTS_PROVIDER',
   'HIGGS_REF_AUDIO',
   'HIGGS_REF_TEXT',
-];
+  ...Object.keys(process.env).filter((k) => k === 'TTS_PROVIDER' || k.startsWith('HIGGS_')),
+]));
 const prevHiggsEnv = {};
 for (const key of HIGGS_ENV_KEYS) {
   prevHiggsEnv[key] = process.env[key];

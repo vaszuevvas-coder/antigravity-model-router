@@ -1,8 +1,10 @@
+import { makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+
+registerSuiteLifecycle(test);
 
 import { computeSymbolReplacement } from '../core/diff-patcher.mjs';
 import {
@@ -16,7 +18,7 @@ import {
 } from '../core/repo-mapper.mjs';
 
 function mkTmp(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return makeTempDir(prefix);
 }
 
 test('AUD-018: computeBraceEndLine scans beyond 120 lines so diff-patcher finds deep class methods and full functions', () => {

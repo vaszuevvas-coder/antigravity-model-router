@@ -1,8 +1,10 @@
+import { ROOT_DIR, makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+
+registerSuiteLifecycle(test);
 
 import {
   handlePostToolUse,
@@ -16,7 +18,13 @@ import { pinSwarmRole } from '../core/swarm-controller.mjs';
 import { knowledgeHub } from '../core/sqlite-knowledge-hub.mjs';
 
 function mkTmp(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return makeTempDir(prefix);
+}
+
+function safeRmDir(dir) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+  } catch {}
 }
 
 test('AUD-058: auditPrefixStability aligns convoId and staticPrefix between SessionStart and PreInvocation', async () => {
@@ -124,7 +132,10 @@ test('AUD-057: hook handlers consistently accept userPrompt, workspaceRoot, tool
 
 test('AUD-059: handleStop records episodic memory and evaluates completion gates for Swarm coordinator sessions', async () => {
   const tmpDir = mkTmp('amr-hook-stop-coord-');
-  const wsDir = path.resolve('.cache', `coord-stop-probe-${process.pid}-${Date.now()}`);
+  // handleStop skips os.tmpdir() ephemeral paths, so keep wsDir under ROOT_DIR/.cache with exit-safe cleanup
+  const wsDir = path.join(ROOT_DIR, '.cache', `coord-stop-probe-${process.pid}-${Date.now()}`);
+  const cleanupWsOnExit = () => safeRmDir(wsDir);
+  process.once('exit', cleanupWsOnExit);
   const cacheDir = path.join(tmpDir, '.cache');
   const prevCache = process.env.TUNNEL_CACHE_DIR;
   process.env.TUNNEL_CACHE_DIR = cacheDir;
@@ -186,11 +197,12 @@ test('AUD-059: handleStop records episodic memory and evaluates completion gates
     );
     assert.deepEqual(workerStopRes, {});
   } finally {
+    process.off('exit', cleanupWsOnExit);
     knowledgeHub.close();
     if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prevCache;
-    fs.rmSync(wsDir, { recursive: true, force: true });
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    safeRmDir(wsDir);
+    safeRmDir(tmpDir);
   }
 });
 

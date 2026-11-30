@@ -58,8 +58,23 @@ if (!process.env.TUNNEL_CACHE_DIR) {
 
 export const SUITE_CACHE_DIR = process.env.TUNNEL_CACHE_DIR;
 
+const createdTempDirs = new Set();
+
+function cleanupCreatedTempDirs() {
+  for (const dir of Array.from(createdTempDirs)) {
+    createdTempDirs.delete(dir);
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    } catch {}
+  }
+}
+
+process.once('exit', cleanupCreatedTempDirs);
+
 export function makeTempDir(prefix = 'amr-test-') {
-  return fs.mkdtempSync(path.join(resolveTunnelTempDir(), prefix));
+  const dir = fs.mkdtempSync(path.join(resolveTunnelTempDir(), prefix));
+  createdTempDirs.add(dir);
+  return dir;
 }
 
 export function registerSuiteLifecycle(testRunner, { cleanupFns = [] } = {}) {
@@ -74,6 +89,6 @@ export function registerSuiteLifecycle(testRunner, { cleanupFns = [] } = {}) {
       const { knowledgeHub } = await import('../../core/sqlite-knowledge-hub.mjs');
       knowledgeHub?.close?.();
     } catch {}
-    cleanupOwnedSuiteCacheDir();
+    cleanupCreatedTempDirs();
   });
 }

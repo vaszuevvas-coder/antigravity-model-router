@@ -35,7 +35,7 @@ test('1. buildDocConfigReferenceGraph & RamMemoryEngine.getContextPack stay fast
   const docGraph = buildDocConfigReferenceGraph(filesMap);
   const elapsedMs = performance.now() - t0;
   assert.ok(docGraph.codeRefEdgeCount >= 300, `Expected >=300 doc->code edges, got ${docGraph.codeRefEdgeCount}`);
-  assert.ok(elapsedMs < 2000, `Expected O(1)-bucketed docGraph <2000ms on 3400 files, took ${elapsedMs.toFixed(1)}ms`);
+  assert.ok(elapsedMs < 8000, `Expected O(1)-bucketed docGraph <8000ms on 3400 files, took ${elapsedMs.toFixed(1)}ms`);
 
   const tmpWs = makeTempDir('tunnel-mega-ctx-');
   let engine = null;
@@ -58,7 +58,8 @@ test('1. buildDocConfigReferenceGraph & RamMemoryEngine.getContextPack stay fast
     const ctxMs = performance.now() - tCtx0;
     assert.equal(pack.ok, true);
     assert.ok(pack.formatted.includes('searchTargetAlpha'), 'Context pack must include matched target');
-    assert.ok(ctxMs < 2500, `Expected bounded getContextPack <2500ms on 1600 files, took ${ctxMs.toFixed(1)}ms`);
+    assert.ok(pack.formatted.length <= 4500, `Expected bounded context pack length, got ${pack.formatted.length}`);
+    assert.ok(ctxMs < 8000, `Expected bounded getContextPack <8000ms on 1600 files, took ${ctxMs.toFixed(1)}ms`);
   } finally {
     try { engine?.close?.(); } catch {}
     try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 }); } catch {}

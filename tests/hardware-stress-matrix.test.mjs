@@ -16,8 +16,6 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-registerSuiteLifecycle(test);
-
 import {
   CsrInvertedIndex,
   EpisodicRepairIndex,
@@ -83,12 +81,35 @@ import {
   quantizeUnitToInt8,
 } from '../core/local-gpu-engine.mjs';
 import {
+  destroyOllamaKeepAliveAgents,
+  gpuRuntime,
+} from '../core/gpu/gpu-shared-state.mjs';
+import {
   mergeRamSavingsIntoTelemetry,
   safeGetCpuStatus,
 } from '../sidecars/panel/server.mjs';
 
+registerSuiteLifecycle(test, {
+  cleanupFns: [
+    () => {
+      if (gpuRuntime.distillCacheSaveTimer) {
+        clearTimeout(gpuRuntime.distillCacheSaveTimer);
+        gpuRuntime.distillCacheSaveTimer = null;
+      }
+      destroyOllamaKeepAliveAgents();
+    },
+    () => shutdownCpuPool(),
+  ],
+});
+
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function safeRmDir(dir) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+  } catch {}
 }
 
 function postJson(port, urlPath, body) {
@@ -206,7 +227,7 @@ test('Contour 1A — SharedRamArena heavy fragmentation (>45%), slab compaction 
   } finally {
     ram.close();
     await shutdownCpuPool();
-    fs.rmSync(wsDir, { recursive: true, force: true });
+    safeRmDir(wsDir);
   }
 });
 
@@ -259,7 +280,7 @@ test('Contour 1B — Tight RAM budgetBytes LRU eviction + hub reverseDeps preser
     assert.ok(Array.isArray(blast.dependents) && blast.dependents.length >= 1, `Expected surviving reverseDeps for core/hub.mjs, got ${JSON.stringify(blast)}`);
   } finally {
     ram.close();
-    fs.rmSync(wsDir, { recursive: true, force: true });
+    safeRmDir(wsDir);
   }
 });
 
@@ -429,10 +450,11 @@ test('Contour 1C — Multi-Context & Bilingual/Adversarial RAM Query Matrix + Mu
     assert.deepEqual(csr.intersectTerms(['ram', 'arena']), ['b.mjs']);
   } finally {
     try { await lspBridge.shutdownAll(); } catch {}
+    server.closeAllConnections?.();
     await new Promise((r) => server.close(r));
     ram.close();
-    fs.rmSync(wsAlpha, { recursive: true, force: true });
-    fs.rmSync(wsBeta, { recursive: true, force: true });
+    safeRmDir(wsAlpha);
+    safeRmDir(wsBeta);
   }
 });
 
@@ -595,6 +617,7 @@ test('Contour 2B — Int8 MRL Coarse-to-Fine Vector Search (>96 chunks), Concurr
     assert.equal(chatNetworkHits, hitsBeforeOom + 1, 'OOM fault injection must reach POST /api/chat');
     assert.match(String(oomRes.error || ''), /500|VRAM OOM/i);
   } finally {
+    mockOllamaServer.closeAllConnections?.();
     await new Promise((r) => mockOllamaServer.close(r));
   }
 
@@ -647,7 +670,7 @@ test('Contour 2B — Int8 MRL Coarse-to-Fine Vector Search (>96 chunks), Concurr
       else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
     }
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    safeRmDir(tmpDir);
   }
 });
 
@@ -1109,7 +1132,7 @@ test('AUD-095..097: hardware-profiler mock GPU cache isolation, locked syncMcpRa
       assert.equal(ceilings.gpuName.includes('Unified Memory'), false, 'Mocked Apple GPU must not leak into host computeHardwareCeilings');
     }
   } finally {
-    fs.rmSync(tmpNoCache, { recursive: true, force: true });
+    safeRmDir(tmpNoCache);
   }
 
   // AUD-097: syncMcpRamBudget must guard null/'' against clamping to 512MB and update mcp_config.json safely
@@ -1138,7 +1161,7 @@ test('AUD-095..097: hardware-profiler mock GPU cache isolation, locked syncMcpRa
     assert.ok(parsedMcp.mcpServers['ram-memory'].args.includes('--max-old-space-size=4096'));
     assert.equal(parsedMcp.mcpServers['ram-memory'].tools.gpu_distill.eager, true);
   } finally {
-    fs.rmSync(tmpPlugin, { recursive: true, force: true });
+    safeRmDir(tmpPlugin);
   }
 
   // AUD-095: ensureHardwareCalibratedOnce must not overwrite concurrent onboarding or corrupt state across async probe
@@ -1184,10 +1207,10 @@ test('AUD-095..097: hardware-profiler mock GPU cache isolation, locked syncMcpRa
       assert.equal(corruptRes.reason, 'corrupt_or_unreadable_state');
       assert.equal(fs.readFileSync(cStatePath, 'utf8'), '{corrupt');
     } finally {
-      fs.rmSync(tmpCorrupt, { recursive: true, force: true });
+      safeRmDir(tmpCorrupt);
     }
   } finally {
-    fs.rmSync(tmpCalib, { recursive: true, force: true });
+    safeRmDir(tmpCalib);
   }
 
   // AUD-086: fetchJsonFast / probeOllamaSummary must resolve quickly on premature FIN close and slow-drip streams
@@ -1236,6 +1259,7 @@ test('AUD-095..097: hardware-profiler mock GPU cache isolation, locked syncMcpRa
     assert.ok((performance.now() - tDrip) < 1500, 'Slow-drip HTTP stream must hit hard deadline instead of hanging');
   } finally {
     for (const iv of dripTimers) clearInterval(iv);
+    prematureSrv.closeAllConnections?.();
     await new Promise((r) => prematureSrv.close(r));
     dripSrv.closeAllConnections?.();
     await new Promise((r) => dripSrv.close(r));

@@ -198,7 +198,10 @@ test('6. Core modules emit zero Cyrillic in EN mode (hooks, model-profile, setup
 
     const setup = recommendProjectSetup({ workspaceRoot: tmpWs, currentState: { uiLanguage: 'en' }, lang: 'en' });
     const setupText = formatProjectSetupReport(setup, 'en');
-    assert.doesNotMatch(setupText, CYRILLIC_RE);
+    const sanitizedSetupText = setupText
+      .replaceAll(tmpWs, '<ws>')
+      .replaceAll(tmpWs.replace(/\\/g, '/'), '<ws>');
+    assert.doesNotMatch(sanitizedSetupText, CYRILLIC_RE);
 
     const hudScript = buildWpfFloatingHudScript({ lang: 'en' });
     assert.doesNotMatch(hudScript, CYRILLIC_RE);

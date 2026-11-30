@@ -96,9 +96,10 @@ test('1. Panel UI build check, CSP cleanliness, and #projectGraphModal DOM place
   }
 
   // Verify #projectGraphModal sits outside .lg-shell (direct child of <body>, before inline panel script)
-  const shellIdx = uiHtml.indexOf('class="lg-shell"');
-  const pgIdx = uiHtml.indexOf('id="projectGraphModal"');
-  const scriptIdx = uiHtml.indexOf('<script>\n    // =========================================================================');
+  const uiHtmlLf = uiHtml.replace(/\r\n/g, '\n');
+  const shellIdx = uiHtmlLf.indexOf('class="lg-shell"');
+  const pgIdx = uiHtmlLf.indexOf('id="projectGraphModal"');
+  const scriptIdx = uiHtmlLf.indexOf('<script>\n    // =========================================================================');
   assert.ok(shellIdx > 0 && pgIdx > shellIdx, '#projectGraphModal must appear after .lg-shell');
   assert.ok(scriptIdx > pgIdx, '#projectGraphModal must appear before inline panel script');
 });
@@ -4789,34 +4790,25 @@ test('30. Fragile file "Карта" deep-link: open-window focus param, path san
     process.env.TUNNEL_TEST_STATE_PATH = path.join(tmpPanelDir, 'router-state.json');
     process.env.TUNNEL_CACHE_DIR = path.join(tmpPanelDir, 'cache');
     panelApp = await startSidecarPanel({ SidecarAppClass: MiniSidecarApp, expectedToken: '' });
-    try {
-      const openWindowHandler = panelApp._routes.get('/api/project-graph/open-window')?.get('POST');
-      assert.equal(typeof openWindowHandler, 'function', '/api/project-graph/open-window POST route must exist');
-      const mockReq = { headers: { host: '127.0.0.1:41234', origin: 'http://127.0.0.1:41234', 'x-router-panel': 'antigravity-v38', 'x-sidecar-token': 'tok123' } };
+    const openWindowHandler = panelApp._routes.get('/api/project-graph/open-window')?.get('POST');
+    assert.equal(typeof openWindowHandler, 'function', '/api/project-graph/open-window POST route must exist');
+    const mockReq = { headers: { host: '127.0.0.1:41234', origin: 'http://127.0.0.1:41234', 'x-router-panel': 'antigravity-v38', 'x-sidecar-token': 'tok123' } };
 
-      // 1. /api/project-graph/open-window forwards sanitized focus param
-      const okJson = await openWindowHandler({ rootDir: tmpWs, focus: '.\\core\\auto-verifier.mjs', dryRun: true }, mockReq);
-      assert.equal(okJson.ok, true);
-      const okUrl = new URL(okJson.url);
-      assert.equal(okUrl.searchParams.get('view'), 'graph');
-      assert.equal(okUrl.searchParams.get('focus'), 'core/auto-verifier.mjs');
+    // 1. /api/project-graph/open-window forwards sanitized focus param
+    const okJson = await openWindowHandler({ rootDir: tmpWs, focus: '.\\core\\auto-verifier.mjs', dryRun: true }, mockReq);
+    assert.equal(okJson.ok, true);
+    const okUrl = new URL(okJson.url);
+    assert.equal(okUrl.searchParams.get('view'), 'graph');
+    assert.equal(okUrl.searchParams.get('focus'), 'core/auto-verifier.mjs');
 
-      // 2. /api/project-graph/open-window strips path traversal & schemes
-      const badJson = await openWindowHandler({ rootDir: tmpWs, focus: '../secrets.env', dryRun: true }, mockReq);
-      assert.equal(badJson.ok, true);
-      assert.equal(new URL(badJson.url).searchParams.get('focus'), null, 'Path traversal focus must be stripped');
+    // 2. /api/project-graph/open-window strips path traversal & schemes
+    const badJson = await openWindowHandler({ rootDir: tmpWs, focus: '../secrets.env', dryRun: true }, mockReq);
+    assert.equal(badJson.ok, true);
+    assert.equal(new URL(badJson.url).searchParams.get('focus'), null, 'Path traversal focus must be stripped');
 
-      const schemeJson = await openWindowHandler({ rootDir: tmpWs, focus: 'javascript:alert(1)', dryRun: true }, mockReq);
-      assert.equal(schemeJson.ok, true);
-      assert.equal(new URL(schemeJson.url).searchParams.get('focus'), null, 'Scheme focus must be stripped');
-    } finally {
-      if (prevIsolate === undefined) delete process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
-      else process.env.TUNNEL_TEST_ISOLATE_INSTALLED = prevIsolate;
-      if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
-      else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
-      if (prevCacheDir === undefined) delete process.env.TUNNEL_CACHE_DIR;
-      else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
-    }
+    const schemeJson = await openWindowHandler({ rootDir: tmpWs, focus: 'javascript:alert(1)', dryRun: true }, mockReq);
+    assert.equal(schemeJson.ok, true);
+    assert.equal(new URL(schemeJson.url).searchParams.get('focus'), null, 'Scheme focus must be stripped');
 
   // 3. Standalone boot with ?view=graph&focus=tests/router-core.test.mjs auto-enables tests, focuses & selects the file
   const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
@@ -5059,6 +5051,7 @@ test('30. Fragile file "Карта" deep-link: open-window focus param, path san
   assert.equal(openWindowPayloads[0].focus, 'core/auto-verifier.mjs');
   } finally {
     try { await panelApp?.close?.(); } catch {}
+    try { knowledgeHub.close(); } catch {}
     if (prevIsolate === undefined) delete process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
     else process.env.TUNNEL_TEST_ISOLATE_INSTALLED = prevIsolate;
     if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
@@ -5147,7 +5140,7 @@ test('30b. Project Map "Open question in Smart Composer" works in standalone (se
     else process.env.TUNNEL_TEST_ISOLATE_INSTALLED = prevIsolate;
     if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prevCache;
-    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 
   // 2) UI VM test: standalone click -> POST /api/composer/handoff + #pgStatusToast visible; main panel consumes handoff & expands collapsed card
@@ -5563,13 +5556,14 @@ test('32. Project Map preserves Russian language via open-window ?lang=, GET /ap
       await app.close();
     }
   } finally {
+    try { knowledgeHub.close(); } catch {}
     if (prevIso === undefined) delete process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
     else process.env.TUNNEL_TEST_ISOLATE_INSTALLED = prevIso;
     if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
     else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
     if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prevCache;
-    fs.rmSync(tmpWs, { recursive: true, force: true });
+    try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 
   // Verify standalone sync uses GET /api/state?sections=core and re-renders inspector & title in Russian
@@ -6235,7 +6229,7 @@ test('36. Project Map AI presets (risks/bugs/tests) enforce structured read-only
 });
 
 test('37. Project Map Ctrl+click multi-select chips, RMB bundle submenu & comprehensive cart audit (chat + composer)', async () => {
-  const html = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
+  const html = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8').replace(/\r\n/g, '\n');
   for (const marker of [
     'id="pgCartChips"',
     'id="pgCartAuditBtn"',
@@ -6314,11 +6308,13 @@ test('37. Project Map Ctrl+click multi-select chips, RMB bundle submenu & compre
   const activeTimers = new Set();
   const safeSetTimeout = (fn, ms) => {
     const id = setTimeout(() => { activeTimers.delete(id); fn(); }, Math.min(ms || 0, 50));
+    id.unref?.();
     activeTimers.add(id);
     return id;
   };
   const safeClearTimeout = (id) => { activeTimers.delete(id); clearTimeout(id); };
 
+  const bodyAttrs = new Map();
   const doc = {
     getElementById: (id) => elements.get(id) || null,
     querySelector: () => null,
@@ -6326,7 +6322,12 @@ test('37. Project Map Ctrl+click multi-select chips, RMB bundle submenu & compre
     addEventListener() {},
     removeEventListener() {},
     documentElement: { setAttribute() {} },
-    body: { classList: makeClassList(), appendChild() {} },
+    body: {
+      classList: makeClassList(),
+      appendChild() {},
+      setAttribute(k, v) { bodyAttrs.set(String(k), String(v)); },
+      getAttribute(k) { return bodyAttrs.has(String(k)) ? bodyAttrs.get(String(k)) : null; },
+    },
   };
   const win = {
     location: { href: 'http://127.0.0.1:41234/', search: '', pathname: '/' },
@@ -6465,7 +6466,7 @@ test('AUD-268 & AUD-270: aggregateSemanticGraphHits propagates semRes.ok/error w
     assert.equal(nodeLabels.some((l) => String(l).includes('helperA')), true);
   } finally {
     engine.close();
-    fs.rmSync(tmpWs, { recursive: true, force: true });
+    try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 });
 
@@ -6493,7 +6494,7 @@ test('AUD-249: buildFileSymbolGraphPayload checks callee uniqueness instead of c
     assert.equal(extLabels.includes('sharedTarget'), false, 'Unique caller must not link ambiguous unimported sharedTarget');
   } finally {
     engine.close();
-    fs.rmSync(tmpWs, { recursive: true, force: true });
+    try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 });
 

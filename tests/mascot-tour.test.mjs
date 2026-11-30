@@ -418,35 +418,69 @@ test('3. Real Headless CDP: 22-step full tour keeps spotlight, bubble, and flyin
 
     const wsUrl = await new Promise((resolveWs, rejectWs) => {
       let buf = '';
-      const timer = setTimeout(() => rejectWs(new Error('CDP startup timeout')), 10000);
+      let settled = false;
+      const done = (fn, val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        fn(val);
+      };
+      const timer = setTimeout(() => done(rejectWs, new Error('CDP startup timeout')), 10000);
+      browserProc.once('error', (err) => done(rejectWs, err));
+      browserProc.once('exit', (code, signal) => done(rejectWs, new Error(`CDP browser exited early (code=${code}, signal=${signal})`)));
       browserProc.stderr.on('data', (chunk) => {
         buf += chunk.toString();
         const m = /ws:\/\/[^\s]+/.exec(buf);
-        if (m) {
-          clearTimeout(timer);
-          resolveWs(m[0]);
-        }
+        if (m) done(resolveWs, m[0]);
       });
     });
 
-    const targets = await (await fetch(`http://127.0.0.1:${new URL(wsUrl).port}/json/list`)).json();
+    const targetsRes = await fetch(`http://127.0.0.1:${new URL(wsUrl).port}/json/list`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    const targets = await targetsRes.json();
     const pageTarget = targets.find((x) => x.type === 'page') || targets[0];
     ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
-    await new Promise((ok) => ws.addEventListener('open', ok));
+    await new Promise((ok, fail) => {
+      const openTimer = setTimeout(() => fail(new Error('CDP WebSocket open timeout')), 5000);
+      ws.addEventListener('open', () => { clearTimeout(openTimer); ok(); }, { once: true });
+      ws.addEventListener('error', (ev) => { clearTimeout(openTimer); fail(new Error(`CDP WebSocket open error: ${ev?.message || 'error'}`)); }, { once: true });
+      ws.addEventListener('close', () => { clearTimeout(openTimer); fail(new Error('CDP WebSocket closed before open')); }, { once: true });
+    });
 
     let msgId = 1;
     const pending = new Map();
+    const rejectAllPending = (err) => {
+      for (const [, entry] of pending) {
+        clearTimeout(entry.timer);
+        entry.reject(err);
+      }
+      pending.clear();
+    };
+    ws.addEventListener('error', (ev) => rejectAllPending(new Error(`CDP WebSocket error: ${ev?.message || 'error'}`)));
+    ws.addEventListener('close', () => rejectAllPending(new Error('CDP WebSocket closed')));
     ws.addEventListener('message', (ev) => {
       const m = JSON.parse(ev.data);
       if (m.id && pending.has(m.id)) {
-        const p = pending.get(m.id);
+        const entry = pending.get(m.id);
         pending.delete(m.id);
-        p(m.result);
+        clearTimeout(entry.timer);
+        if (m.error) entry.reject(new Error(`CDP ${entry.method}: ${m.error.message || JSON.stringify(m.error)}`));
+        else entry.resolve(m.result);
       }
     });
-    const send = (method, params = {}) => new Promise((ok) => {
+    const send = (method, params = {}) => new Promise((resolve, reject) => {
+      if (ws.readyState !== WebSocket.OPEN) {
+        reject(new Error(`CDP WebSocket not open for ${method}`));
+        return;
+      }
       const id = msgId++;
-      pending.set(id, ok);
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`CDP timeout on ${method}`));
+      }, 15000);
+      timer.unref?.();
+      pending.set(id, { resolve, reject, timer, method });
       ws.send(JSON.stringify({ id, method, params }));
     });
     const evalJs = async (expression) => {

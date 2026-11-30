@@ -18,6 +18,12 @@ import { gpuRuntime, ramVectorCache } from '../core/gpu/gpu-shared-state.mjs';
 
 registerSuiteLifecycle(test);
 
+function safeRmDir(dir) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+  } catch {}
+}
+
 test('AUD-378: queryKnowledgeGraph resolves case-mismatched absolute Windows paths in resolveTargetRel', () => {
   const wsDir = makeTempDir('amr-ram-378-');
   const srcDir = path.join(wsDir, 'src');
@@ -42,6 +48,7 @@ test('AUD-378: queryKnowledgeGraph resolves case-mismatched absolute Windows pat
     assert.match(expRes.formatted, /src\/AlphaCore\.mjs/);
   } finally {
     ram.close();
+    safeRmDir(wsDir);
   }
 });
 
@@ -62,6 +69,7 @@ test('AUD-446: searchWorkspace fastMode finds exact match line > 1 with Int32Arr
     assert.equal(res.results[0].line, 46);
   } finally {
     ram.close();
+    safeRmDir(wsDir);
   }
 });
 
@@ -118,6 +126,10 @@ test('AUD-447: searchWorkspaceSemantic snapshots ws.files and skips background r
     'utf8'
   );
   process.env.TUNNEL_TEST_STATE_PATH = statePath;
+  const prevOllamaOfflineUntilTs = gpuRuntime.ollamaOfflineUntilTs;
+  const prevNvidiaProbeCache = gpuRuntime.nvidiaProbeCache;
+  const prevOllamaTagsCache = gpuRuntime.ollamaTagsCache;
+  const prevOllamaPsCache = gpuRuntime.ollamaPsCache;
   gpuRuntime.ollamaOfflineUntilTs = 0;
   gpuRuntime.nvidiaProbeCache = {
     ts: Date.now(),
@@ -154,10 +166,17 @@ test('AUD-447: searchWorkspaceSemantic snapshots ws.files and skips background r
     assert.ok(store.files.size >= 8, `Expected disk vector store NOT to be wiped after ram.close(), got ${store.files.size}`);
   } finally {
     ram.close();
+    gpuRuntime.ollamaOfflineUntilTs = prevOllamaOfflineUntilTs;
+    gpuRuntime.nvidiaProbeCache = prevNvidiaProbeCache;
+    gpuRuntime.ollamaTagsCache = prevOllamaTagsCache;
+    gpuRuntime.ollamaPsCache = prevOllamaPsCache;
+    ramVectorCache.clear();
     if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
     else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
     server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
+    safeRmDir(wsDir);
+    safeRmDir(stateDir);
   }
 });
 
@@ -198,6 +217,7 @@ test('AUD-480: buildGroundedChatPack preserves focusFile and explicitQueryFiles 
     assert.ok(sourceFiles.includes('explicit-note.mjs'), `Expected explicit-note.mjs in sources, got ${sourceFiles.join(', ')}`);
   } finally {
     ram.close();
+    safeRmDir(wsDir);
   }
 });
 

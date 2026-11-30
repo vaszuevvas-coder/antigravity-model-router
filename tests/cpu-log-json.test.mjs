@@ -1,4 +1,4 @@
-import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
+import { ROOT_DIR, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -286,13 +286,14 @@ test('6. obs-masker Wave 2B P1 regressions (AUD-065..069): ANSI/CR order, failin
   assert.equal(atFileRes.gpuDistilled, false);
 
   // AUD-069: CLI entrypoint works even if argv[1] uses alternate case on Windows
-  const rawScriptPath = path.resolve('core/obs-masker.mjs');
+  const rawScriptPath = path.join(ROOT_DIR, 'core', 'obs-masker.mjs');
   const cliPath = process.platform === 'win32'
     ? rawScriptPath.replace(/^([a-z]):/i, (_, d) => `${d === d.toLowerCase() ? d.toUpperCase() : d.toLowerCase()}:`)
     : rawScriptPath;
   const cliRes = spawnSync(process.execPath, [cliPath, '--stdin', '--no-gpu', '--force'], {
     input: 'hello from obs-masker cli\n',
     encoding: 'utf8',
+    timeout: 5000,
     windowsHide: true,
   });
   assert.equal(cliRes.status, 0);

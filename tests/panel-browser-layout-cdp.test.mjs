@@ -273,7 +273,7 @@ async function launchHeadlessBrowser(browserExe, userDataDir) {
     const deadline = Date.now() + 8000;
     while (Date.now() < deadline && !pageWsUrl) {
       try {
-        const res = await fetch(listUrl);
+        const res = await fetch(listUrl, { signal: AbortSignal.timeout(2000) });
         if (res.ok) {
           const targets = await res.json();
           const pageTarget = Array.isArray(targets)
@@ -289,8 +289,8 @@ async function launchHeadlessBrowser(browserExe, userDataDir) {
     }
 
     if (!pageWsUrl) {
-      const newRes = await fetch(`http://127.0.0.1:${devToolsUrl.cdpPort}/json/new?about:blank`, { method: 'PUT' })
-        .catch(() => fetch(`http://127.0.0.1:${devToolsUrl.cdpPort}/json/new?about:blank`));
+      const newRes = await fetch(`http://127.0.0.1:${devToolsUrl.cdpPort}/json/new?about:blank`, { method: 'PUT', signal: AbortSignal.timeout(2000) })
+        .catch(() => fetch(`http://127.0.0.1:${devToolsUrl.cdpPort}/json/new?about:blank`, { signal: AbortSignal.timeout(2000) }));
       if (newRes?.ok) {
         const target = await newRes.json();
         pageWsUrl = target?.webSocketDebuggerUrl || null;
@@ -323,6 +323,10 @@ async function connectCdpClient(wsUrl) {
       clearTimeout(timer);
       try { ws.close(); } catch {}
       rejectOpen(err?.error || new Error('WebSocket CDP error'));
+    }, { once: true });
+    ws.addEventListener('close', () => {
+      clearTimeout(timer);
+      rejectOpen(new Error('WebSocket CDP closed before open'));
     }, { once: true });
   });
 
@@ -394,6 +398,9 @@ async function connectCdpClient(wsUrl) {
   }
 
   function waitForEvent(method, predicate = null, timeoutMs = 15000) {
+    if (ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error(`CDP socket not open while waiting for event ${method} (readyState=${ws.readyState})`));
+    }
     return new Promise((resolve, reject) => {
       const waiter = {
         method,

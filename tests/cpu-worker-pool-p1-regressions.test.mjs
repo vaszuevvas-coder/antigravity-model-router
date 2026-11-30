@@ -131,8 +131,8 @@ test('AUD-001 & AUD-002: warm idle pool respects smaller maxWorkers cap and time
     }
     assert.equal(b1.length, 24);
     assert.equal(b2.length, 24);
-    assert.equal(b1.every((r) => r.ok === true && String(r.file || '').endsWith('.mjs')), true);
-    assert.equal(b2.every((r) => r.ok === true && String(r.file || '').endsWith('.mjs')), true);
+    assert.equal(b1.every((r) => r.ok === true && String(r.file || '').startsWith('f_a_') && String(r.file || '').endsWith('.mjs')), true);
+    assert.equal(b2.every((r) => r.ok === true && String(r.file || '').startsWith('f_b_') && String(r.file || '').endsWith('.mjs')), true);
     assert.ok(maxObservedBusy <= 2, `AUD-001 budget cap violated on warm pool: maxObservedBusy=${maxObservedBusy}`);
     const statsAfterCap = getCpuPoolStats();
     assert.equal(statsAfterCap.busyWorkers, 0);

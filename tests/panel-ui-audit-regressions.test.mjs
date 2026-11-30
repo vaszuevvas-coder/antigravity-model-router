@@ -226,7 +226,7 @@ async function launchHeadlessBrowser(browserExe, userDataDir) {
     let pageWsUrl = null;
     for (let i = 0; i < 50 && !pageWsUrl; i++) {
       try {
-        const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
+        const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`, { signal: AbortSignal.timeout(1500) });
         if (res.ok) {
           const targets = await res.json();
           const page = Array.isArray(targets) ? targets.find((item) => item?.type === 'page' && item?.webSocketDebuggerUrl) : null;
@@ -273,6 +273,17 @@ async function connectCdp(wsUrl) {
   const consoleErrors = [];
   const pageErrors = [];
 
+  function rejectAllPending(reason) {
+    for (const [id, entry] of pending.entries()) {
+      pending.delete(id);
+      clearTimeout(entry.timer);
+      entry.reject(new Error(`${reason} (${entry.method})`));
+    }
+  }
+
+  ws.addEventListener('close', () => rejectAllPending('CDP socket closed'));
+  ws.addEventListener('error', () => rejectAllPending('CDP socket error'));
+
   ws.addEventListener('message', (event) => {
     let msg;
     try { msg = JSON.parse(String(event.data)); } catch { return; }
@@ -294,14 +305,24 @@ async function connectCdp(wsUrl) {
   });
 
   function send(method, params = {}, timeoutMs = 15000) {
+    if (ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error(`CDP socket not open for ${method}`));
+    }
     const id = nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(id);
         reject(new Error(`CDP ${method} timed out`));
       }, timeoutMs);
+      timer.unref?.();
       pending.set(id, { method, resolve, reject, timer });
-      ws.send(JSON.stringify({ id, method, params }));
+      try {
+        ws.send(JSON.stringify({ id, method, params }));
+      } catch (err) {
+        clearTimeout(timer);
+        pending.delete(id);
+        reject(err);
+      }
     });
   }
 
@@ -316,7 +337,16 @@ async function connectCdp(wsUrl) {
     return res.result?.value;
   }
 
-  return { send, evaluate, consoleErrors, pageErrors, close: () => { try { ws.close(); } catch {} } };
+  return {
+    send,
+    evaluate,
+    consoleErrors,
+    pageErrors,
+    close: () => {
+      rejectAllPending('CDP closed by caller');
+      try { ws.close(); } catch {}
+    },
+  };
 }
 
 test('1. Stale background tasks TTL auto-cancels hanging non-daemon & expired daemon tasks', () => {
@@ -774,8 +804,8 @@ test('6. Regression: __auto__ filters foreign-project tasks before openWorkspace
   const wizSrc = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui-src', 'js', '01-workspace-wizard.js'), 'utf8');
   const hudSrc = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui-src', 'js', '05-progress-hud.js'), 'utf8');
 
-  const autoBlockMatch = hudSrc.match(/const autoOpenWsKeys = new Set\(\);[\s\S]*?const chats = pinnedWsKey/);
-  assert.ok(autoBlockMatch, 'autoOpenWsKeys filter block must exist in 05-progress-hud.js');
+  const autoBlockMatch = hudSrc.match(/const autoOpenWsKeys = new Set\(\);[\s\S]*?(?=\n\s*_agHasLiveTasks = chats\.length > 0;)/);
+  assert.ok(autoBlockMatch, 'autoOpenWsKeys + chats filter block must exist in 05-progress-hud.js');
   assert.ok(
     !/if\s*\(_selectedWorkspaceMode === '__auto__'[\s\S]*?_cachedSidecarOpenWorkspaces\.length > 0\)\s*\{[\s\S]*?autoResKey/.test(autoBlockMatch[0]),
     'autoResKey must not be gated behind _cachedSidecarOpenWorkspaces.length > 0'
@@ -797,18 +827,6 @@ test('6. Regression: __auto__ filters foreign-project tasks before openWorkspace
         ? normalizeWsClientKey(_selectedWorkspaceMode)
         : '';
       ${autoBlockMatch[0]}
-        ? rawChats.filter(function (c) {
-            if (!c) return false;
-            if (c.isUnscopedChat || !c.workspaceRoot) return true;
-            return normalizeWsClientKey(c.workspaceRoot) === pinnedWsKey;
-          })
-        : (autoOpenWsKeys.size > 0
-            ? rawChats.filter(function (c) {
-                if (!c) return false;
-                if (c.isUnscopedChat || !c.workspaceRoot) return true;
-                return autoOpenWsKeys.has(normalizeWsClientKey(c.workspaceRoot));
-              })
-            : rawChats);
       return chats.map(function (c) { return c.conversationId; });
     }
   `;
