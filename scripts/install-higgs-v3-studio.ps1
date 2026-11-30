@@ -124,7 +124,9 @@ Show-GpuProfile
 
 # Clean up any leftover C:\Users\...\AppData\Local\HiggsAudioV3Studio when installing to D:\
 $legacyDir = Join-Path $env:LOCALAPPDATA 'HiggsAudioV3Studio'
-if (($InstallDir -ne $legacyDir) -and (Test-Path $legacyDir)) {
+$normInstallDir = [System.IO.Path]::GetFullPath($InstallDir).TrimEnd('\', '/')
+$normLegacyDir = [System.IO.Path]::GetFullPath($legacyDir).TrimEnd('\', '/')
+if (($normInstallDir -ine $normLegacyDir) -and (Test-Path $legacyDir)) {
   Write-Host "[Clean] Удаляю старую копию с диска C ($legacyDir) ..." -ForegroundColor DarkYellow
   Remove-Item -Path $legacyDir -Recurse -Force -ErrorAction SilentlyContinue
 }
@@ -226,7 +228,7 @@ if ($StartServer) {
   }
 
   Write-Host "[Server] Запускаю локальный CUDA-сервер Higgs Audio v3 на http://127.0.0.1:$Port ..." -ForegroundColor Cyan
-  $proc = Start-Process -FilePath $VenvPy -ArgumentList @($ServerScript) -WorkingDirectory $StudioRoot -RedirectStandardOutput $LogOut -RedirectStandardError $LogErr -WindowStyle Hidden -PassThru
+  $proc = Start-Process -FilePath $VenvPy -ArgumentList @("`"$ServerScript`"") -WorkingDirectory $StudioRoot -RedirectStandardOutput $LogOut -RedirectStandardError $LogErr -WindowStyle Hidden -PassThru
   Set-Content -Path $PidFile -Value $proc.Id -Encoding ascii
 
   $ready = $false

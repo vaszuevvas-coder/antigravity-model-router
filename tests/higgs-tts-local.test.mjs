@@ -280,3 +280,66 @@ test('synthesizeHiggsRussianVoiceover emits sanitized onProgress events without 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('AUD-639 & AUD-720: resolveHiggsTtsConfig ignores null/empty/boolean options and env strings', () => {
+  const prevTimeout = process.env.HIGGS_TTS_TIMEOUT_MS;
+  process.env.HIGGS_TTS_TIMEOUT_MS = '';
+  try {
+    const cfg = resolveHiggsTtsConfig({
+      timeoutMs: null,
+      temperature: '',
+      topP: null,
+      topK: false,
+      maxTokens: '',
+      seed: null,
+    });
+    assert.equal(cfg.timeoutMs, 240000);
+    assert.equal(cfg.temperature, 0.85);
+    assert.equal(cfg.topP, 0.95);
+    assert.equal(cfg.topK, 50);
+    assert.equal(cfg.maxTokens, 1024);
+    assert.equal(cfg.seed, null);
+
+    const custom = resolveHiggsTtsConfig({ timeoutMs: 45000, seed: 42, maxTokens: 512 });
+    assert.equal(custom.timeoutMs, 45000);
+    assert.equal(custom.seed, 42);
+    assert.equal(custom.maxTokens, 512);
+  } finally {
+    if (prevTimeout === undefined) delete process.env.HIGGS_TTS_TIMEOUT_MS;
+    else process.env.HIGGS_TTS_TIMEOUT_MS = prevTimeout;
+  }
+});
+
+test('AUD-640 & AUD-718: isHiggsTtsServerAvailable requires 2xx, checks loaded!==false, and falls back to Bearer /v1/models on 401/403/404', async () => {
+  assert.equal(await isHiggsTtsServerAvailable({
+    fetchImpl: async () => new Response(JSON.stringify({ status: 'loading', loaded: false }), { status: 200 }),
+  }), false);
+
+  assert.equal(await isHiggsTtsServerAvailable({
+    fetchImpl: async () => new Response('not found', { status: 404 }),
+  }), false);
+
+  let seenAuth = '';
+  const okAfter401 = await isHiggsTtsServerAvailable({
+    higgsApiKey: 'secret-tok',
+    fetchImpl: async (url, init = {}) => {
+      if (String(url).endsWith('/health')) return new Response('unauthorized', { status: 401 });
+      if (String(url).endsWith('/v1/models')) {
+        seenAuth = init.headers?.Authorization || '';
+        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      }
+      return new Response('err', { status: 500 });
+    },
+  });
+  assert.equal(okAfter401, true);
+  assert.equal(seenAuth, 'Bearer secret-tok');
+
+  const badModels = await isHiggsTtsServerAvailable({
+    fetchImpl: async (url) => {
+      if (String(url).endsWith('/health')) return new Response('forbidden', { status: 403 });
+      return new Response('forbidden', { status: 403 });
+    },
+  });
+  assert.equal(badModels, false);
+});
+

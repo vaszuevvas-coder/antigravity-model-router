@@ -21,6 +21,13 @@ import {
 const DEFAULT_HIGGS_URL = 'http://127.0.0.1:7077';
 const VALID_PROVIDERS = new Set(['auto', 'higgs', 'gemini', 'edge']);
 
+function parseOptionalFiniteNumber(val) {
+  if (val === undefined || val === null || typeof val === 'boolean') return null;
+  if (typeof val === 'string' && val.trim() === '') return null;
+  const num = Number(val);
+  return Number.isFinite(num) ? num : null;
+}
+
 export function resolveHiggsTtsConfig(rawOpts = {}) {
   const opts = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
   const rawUrl = String(
@@ -38,14 +45,17 @@ export function resolveHiggsTtsConfig(rawOpts = {}) {
     opts.provider || process.env.TTS_PROVIDER || 'auto'
   ).trim().toLowerCase();
   const provider = VALID_PROVIDERS.has(rawProvider) ? rawProvider : 'auto';
-  const timeoutMs = Number.isFinite(Number(opts.timeoutMs || process.env.HIGGS_TTS_TIMEOUT_MS))
-    ? Math.max(5000, Number(opts.timeoutMs || process.env.HIGGS_TTS_TIMEOUT_MS))
-    : 240000;
-  const temperature = Number.isFinite(Number(opts.temperature)) ? Number(opts.temperature) : 0.85;
-  const topP = Number.isFinite(Number(opts.topP)) ? Number(opts.topP) : 0.95;
-  const topK = Number.isFinite(Number(opts.topK)) ? Math.round(Number(opts.topK)) : 50;
-  const maxTokens = Number.isFinite(Number(opts.maxTokens)) ? Math.round(Number(opts.maxTokens)) : 1024;
-  const seed = Number.isFinite(Number(opts.seed)) ? Math.round(Number(opts.seed)) : null;
+  const rawTimeoutMs = parseOptionalFiniteNumber(opts.timeoutMs)
+    ?? parseOptionalFiniteNumber(process.env.HIGGS_TTS_TIMEOUT_MS);
+  const timeoutMs = rawTimeoutMs !== null ? Math.max(5000, Math.round(rawTimeoutMs)) : 240000;
+  const temperature = parseOptionalFiniteNumber(opts.temperature) ?? 0.85;
+  const topP = parseOptionalFiniteNumber(opts.topP) ?? 0.95;
+  const rawTopK = parseOptionalFiniteNumber(opts.topK);
+  const topK = rawTopK !== null ? Math.round(rawTopK) : 50;
+  const rawMaxTokens = parseOptionalFiniteNumber(opts.maxTokens);
+  const maxTokens = rawMaxTokens !== null ? Math.round(rawMaxTokens) : 1024;
+  const rawSeed = parseOptionalFiniteNumber(opts.seed);
+  const seed = rawSeed !== null ? Math.round(rawSeed) : null;
   const refAudioPath = String(
     opts.refAudioPath ?? process.env.HIGGS_REF_AUDIO ?? ''
   ).trim();
@@ -82,9 +92,8 @@ export async function isHiggsTtsServerAvailable(rawOpts = {}) {
   }
 
   const fetchImpl = opts.fetchImpl || fetch;
-  const probeTimeoutMs = Number.isFinite(Number(opts.probeTimeoutMs))
-    ? Math.max(200, Number(opts.probeTimeoutMs))
-    : 1500;
+  const rawProbeTimeoutMs = parseOptionalFiniteNumber(opts.probeTimeoutMs);
+  const probeTimeoutMs = rawProbeTimeoutMs !== null ? Math.max(200, Math.round(rawProbeTimeoutMs)) : 1500;
 
   async function probe(url, useAuth = false) {
     const controller = new AbortController();
@@ -95,21 +104,37 @@ export async function isHiggsTtsServerAvailable(rawOpts = {}) {
         headers.Authorization = `Bearer ${cfg.apiKey}`;
       }
       const res = await fetchImpl(url, { method: 'GET', headers, signal: controller.signal });
-      return res.status;
+      const status = Number(res?.status) || 0;
+      let data = null;
+      if (status >= 200 && status < 300) {
+        const bodyText = await res.text().catch(() => '');
+        if (bodyText) {
+          try { data = JSON.parse(bodyText); } catch {}
+        }
+      } else {
+        try { await res?.body?.cancel?.(); } catch {}
+      }
+      return { status, data };
     } catch {
-      return 0;
+      return { status: 0, data: null };
     } finally {
       clearTimeout(timer);
     }
   }
 
-  const healthStatus = await probe(cfg.healthUrl, false);
-  if (healthStatus >= 200 && healthStatus < 500 && healthStatus !== 404) {
+  const health = await probe(cfg.healthUrl, false);
+  if (health.status >= 200 && health.status < 300) {
+    if (health.data && typeof health.data === 'object') {
+      if (health.data.loaded === false) return false;
+      if (typeof health.data.status === 'string' && /^(loading|starting|initializing|error|unhealthy)$/i.test(health.data.status.trim())) {
+        return false;
+      }
+    }
     return true;
   }
-  if (healthStatus === 404 || healthStatus === 401 || healthStatus === 403) {
-    const modelsStatus = await probe(cfg.modelsUrl, true);
-    if (modelsStatus >= 200 && modelsStatus < 500) {
+  if (health.status === 404 || health.status === 401 || health.status === 403) {
+    const models = await probe(cfg.modelsUrl, true);
+    if (models.status >= 200 && models.status < 300) {
       return true;
     }
   }
@@ -156,6 +181,7 @@ export function detectHiggsWavSpeechBoundsMs(wavBuffer) {
     return { durationMs: 0, speechStartMs: 0, speechEndMs: 0 };
   }
 
+  let audioFormat = 1;
   let sampleRate = 24000;
   let channels = 1;
   let bitsPerSample = 16;
@@ -168,6 +194,7 @@ export function detectHiggsWavSpeechBoundsMs(wavBuffer) {
     const sz = wavBuffer.readUInt32LE(pos + 4);
     const body = pos + 8;
     if (id === 'fmt ' && body + 16 <= wavBuffer.length) {
+      audioFormat = wavBuffer.readUInt16LE(body) || 1;
       channels = wavBuffer.readUInt16LE(body + 2) || 1;
       sampleRate = wavBuffer.readUInt32LE(body + 4) || 24000;
       bitsPerSample = wavBuffer.readUInt16LE(body + 14) || 16;
@@ -179,7 +206,7 @@ export function detectHiggsWavSpeechBoundsMs(wavBuffer) {
     pos = body + sz + (sz % 2);
   }
 
-  if (dataOffset < 0 || bitsPerSample !== 16 || dataLength < 2) {
+  if (dataOffset < 0 || audioFormat !== 1 || bitsPerSample !== 16 || dataLength < 2) {
     return { durationMs: 0, speechStartMs: 0, speechEndMs: 0 };
   }
 
@@ -218,10 +245,14 @@ export function buildHiggsWeightedWordTimings(rawText = '', speechStartMs = 0, s
   const tokens = clean.split(/\s+/).filter(Boolean);
   if (tokens.length === 0) return [];
 
-  const span = Math.max(200, speechEndMs - speechStartMs);
+  const safeStart = Number.isFinite(speechStartMs) ? Math.max(0, Math.round(speechStartMs)) : 0;
+  const hasValidSpan = Number.isFinite(speechEndMs) && speechEndMs > safeStart;
+  const span = hasValidSpan
+    ? Math.max(200, Math.round(speechEndMs) - safeStart)
+    : Math.max(200, tokens.length * 320);
   const weights = tokens.map((t) => Math.max(2, t.replace(/[^\p{L}\p{N}]/gu, '').length));
   const totalW = weights.reduce((a, b) => a + b, 0) || 1;
-  let cursor = speechStartMs;
+  let cursor = safeStart;
   return tokens.map((tok, i) => {
     const dur = Math.max(60, Math.round((weights[i] / totalW) * span));
     const entry = { text: tok, offsetMs: cursor, durationMs: dur };
@@ -230,13 +261,39 @@ export function buildHiggsWeightedWordTimings(rawText = '', speechStartMs = 0, s
   });
 }
 
-function isRiffWaveBuffer(buf) {
-  return (
-    Buffer.isBuffer(buf)
-    && buf.length >= 44
-    && buf.toString('ascii', 0, 4) === 'RIFF'
-    && buf.toString('ascii', 8, 12) === 'WAVE'
-  );
+function isCanonicalPcm16Mono24kWav(buf) {
+  if (
+    !Buffer.isBuffer(buf)
+    || buf.length < 44
+    || buf.toString('ascii', 0, 4) !== 'RIFF'
+    || buf.toString('ascii', 8, 12) !== 'WAVE'
+  ) {
+    return false;
+  }
+  let hasFmt = false;
+  let audioFormat = 0;
+  let channels = 0;
+  let sampleRate = 0;
+  let bitsPerSample = 0;
+  let hasData = false;
+  let pos = 12;
+  while (pos + 8 <= buf.length) {
+    const id = buf.toString('ascii', pos, pos + 4);
+    const sz = buf.readUInt32LE(pos + 4);
+    const body = pos + 8;
+    if (id === 'fmt ' && body + 16 <= buf.length) {
+      hasFmt = true;
+      audioFormat = buf.readUInt16LE(body);
+      channels = buf.readUInt16LE(body + 2);
+      sampleRate = buf.readUInt32LE(body + 4);
+      bitsPerSample = buf.readUInt16LE(body + 14);
+    } else if (id === 'data') {
+      hasData = body < buf.length && sz > 0;
+      break;
+    }
+    pos = body + sz + (sz % 2);
+  }
+  return hasFmt && hasData && audioFormat === 1 && bitsPerSample === 16 && channels === 1 && sampleRate === 24000;
 }
 
 export async function synthesizeHiggsV3Segment(rawOpts = {}) {
@@ -249,6 +306,8 @@ export async function synthesizeHiggsV3Segment(rawOpts = {}) {
 
   const cfg = resolveHiggsTtsConfig(opts);
   const fetchImpl = opts.fetchImpl || fetch;
+  const execImpl = typeof opts.execFileSyncImpl === 'function' ? opts.execFileSyncImpl : execFileSync;
+  const ffmpegTimeoutMs = parseOptionalFiniteNumber(opts.ffmpegTimeoutMs) ?? 30000;
   const style = String(opts.style || '').trim();
   const transcript = prepareHiggsTranscript(text);
 
@@ -257,16 +316,22 @@ export async function synthesizeHiggsV3Segment(rawOpts = {}) {
     headers.Authorization = `Bearer ${cfg.apiKey}`;
   }
 
-  async function postJson(url, payload) {
+  async function postJsonAndRead(url, payload) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), cfg.timeoutMs);
     try {
-      return await fetchImpl(url, {
+      const res = await fetchImpl(url, {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
         signal: controller.signal,
       });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        return { ok: false, status: res.status, errText, rawBuf: null };
+      }
+      const rawBuf = Buffer.from(await res.arrayBuffer());
+      return { ok: true, status: res.status, errText: '', rawBuf };
     } finally {
       clearTimeout(timer);
     }
@@ -282,7 +347,7 @@ export async function synthesizeHiggsV3Segment(rawOpts = {}) {
 
   let res;
   if (cfg.refAudioPath) {
-    res = await postJson(cfg.voiceCloneUrl, {
+    res = await postJsonAndRead(cfg.voiceCloneUrl, {
       input: transcript,
       reference_audio_path: cfg.refAudioPath,
       ...(cfg.refText ? { reference_text: cfg.refText } : {}),
@@ -291,7 +356,7 @@ export async function synthesizeHiggsV3Segment(rawOpts = {}) {
     });
     if (res.status === 404) {
       // Fallback for SGLang-Omni / OpenAI-compatible servers that accept references on /v1/audio/speech.
-      res = await postJson(cfg.speechUrl, {
+      res = await postJsonAndRead(cfg.speechUrl, {
         model: cfg.model,
         input: transcript,
         references: [{ audio_path: cfg.refAudioPath, text: cfg.refText || '' }],
@@ -303,7 +368,7 @@ export async function synthesizeHiggsV3Segment(rawOpts = {}) {
       });
     }
   } else {
-    res = await postJson(cfg.speechUrl, {
+    res = await postJsonAndRead(cfg.speechUrl, {
       model: cfg.model,
       input: transcript,
       voice: cfg.voice,
@@ -314,39 +379,50 @@ export async function synthesizeHiggsV3Segment(rawOpts = {}) {
   }
 
   if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    const err = new Error(`Higgs TTS request failed (${res.status}): ${errText.slice(0, 320)}`);
+    const err = new Error(`Higgs TTS request failed (${res.status}): ${res.errText.slice(0, 320)}`);
     err.status = res.status;
     throw err;
   }
 
-  const rawBuf = Buffer.from(await res.arrayBuffer());
-  if (rawBuf.length === 0) {
+  const rawBuf = res.rawBuf;
+  if (!rawBuf || rawBuf.length === 0) {
     throw new Error('Higgs TTS returned an empty audio payload');
   }
 
   fs.mkdirSync(path.dirname(path.resolve(outWavPath)), { recursive: true });
   let wavBuf;
-  if (isRiffWaveBuffer(rawBuf)) {
+  if (isCanonicalPcm16Mono24kWav(rawBuf)) {
     fs.writeFileSync(outWavPath, rawBuf);
     wavBuf = rawBuf;
   } else {
     const tmpAudio = `${outWavPath}.tmp-${crypto.randomBytes(4).toString('hex')}.bin`;
     fs.writeFileSync(tmpAudio, rawBuf);
     try {
-      execFileSync('ffmpeg', [
+      execImpl('ffmpeg', [
         '-y', '-i', tmpAudio,
         '-ac', '1', '-ar', '24000', '-c:a', 'pcm_s16le',
         outWavPath,
-      ], { stdio: 'ignore', windowsHide: true });
+      ], { stdio: 'ignore', windowsHide: true, timeout: ffmpegTimeoutMs });
     } finally {
       try { fs.unlinkSync(tmpAudio); } catch {}
     }
     wavBuf = fs.readFileSync(outWavPath);
   }
 
-  const bounds = detectHiggsWavSpeechBoundsMs(wavBuf);
-  const durationSec = bounds.durationMs > 0 ? bounds.durationMs / 1000 : probeAudioDurationSec(outWavPath);
+  const rawBounds = detectHiggsWavSpeechBoundsMs(wavBuf);
+  let durationSec = rawBounds.durationMs > 0 ? rawBounds.durationMs / 1000 : 0;
+  if (durationSec <= 0) {
+    try { durationSec = probeAudioDurationSec(outWavPath, opts); } catch {}
+  }
+  const bounds = rawBounds.durationMs > 0
+    ? rawBounds
+    : (durationSec > 0
+        ? {
+            durationMs: Math.round(durationSec * 1000),
+            speechStartMs: 0,
+            speechEndMs: Math.round(durationSec * 1000),
+          }
+        : rawBounds);
 
   return {
     engine: 'higgs-audio-v3',

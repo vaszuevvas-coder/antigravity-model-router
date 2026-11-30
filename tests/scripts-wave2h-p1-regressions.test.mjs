@@ -505,3 +505,73 @@ test('AUD-644: explicit provider:"higgs" works with custom fetchImpl without ena
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('AUD-641, AUD-719, AUD-642 & AUD-721: higgs-tts-local keeps abort timer across body read, timeouts ffmpeg, and normalizes non-PCM16 WAVs', async () => {
+  const { synthesizeHiggsV3Segment, buildHiggsWeightedWordTimings } = await import('../scripts/lib/higgs-tts-local.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-w2h-higgs2-'));
+  try {
+    // AUD-641 / AUD-719: signal must NOT be aborted during headers, and MUST abort if body hangs
+    let signalWasActiveDuringArrayBuffer = false;
+    const pcm16 = makeTestPcm16Wav(1.2, 24000);
+    await synthesizeHiggsV3Segment({
+      text: 'Тест живого таймера.',
+      outWavPath: path.join(tmpDir, 'ok.wav'),
+      timeoutMs: 8000,
+      fetchImpl: async (_url, init = {}) => ({
+        ok: true,
+        status: 200,
+        async arrayBuffer() {
+          signalWasActiveDuringArrayBuffer = init.signal && !init.signal.aborted;
+          return pcm16.buffer.slice(pcm16.byteOffset, pcm16.byteOffset + pcm16.byteLength);
+        },
+      }),
+    });
+    assert.equal(signalWasActiveDuringArrayBuffer, true);
+
+    // AUD-642 / AUD-721: non-PCM16 (IEEE float32) WAV must go through ffmpeg normalization with explicit timeout
+    const floatWav = makeTestFloat32Wav(1.3, 24000);
+    let seenFfmpegOpts = null;
+    const resNorm = await synthesizeHiggsV3Segment({
+      text: 'Проверка нормализации float32 WAV',
+      outWavPath: path.join(tmpDir, 'norm.wav'),
+      ffmpegTimeoutMs: 25000,
+      fetchImpl: async () => new Response(floatWav, { status: 200 }),
+      execFileSyncImpl: (cmd, args, opts) => {
+        if (cmd === 'ffmpeg') {
+          seenFfmpegOpts = opts;
+          const outFile = args[args.length - 1];
+          fs.writeFileSync(outFile, makeTestPcm16Wav(1.3, 24000));
+          return '';
+        }
+        return '1.3\n';
+      },
+    });
+    assert.equal(seenFfmpegOpts.timeout, 25000);
+    assert.ok(resNorm.durationSec >= 1.2 && resNorm.speechEndMs >= 1100);
+
+    // Fallback when ffprobe is missing and bounds are 0 must not collapse timings to 200ms
+    const fallbackWords = buildHiggsWeightedWordTimings('Раз два три четыре пять', 0, 0);
+    assert.equal(fallbackWords.length, 5);
+    assert.ok(fallbackWords[4].offsetMs + fallbackWords[4].durationMs > 1000);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AUD-739 & AUD-742: install-higgs-v3-studio.ps1 quotes $ServerScript, normalizes $legacyDir, and parses cleanly', () => {
+  const psPath = path.join(process.cwd(), 'scripts', 'install-higgs-v3-studio.ps1');
+  const src = fs.readFileSync(psPath, 'utf8');
+  assert.match(src, /-ArgumentList\s+@\("`"\$ServerScript`""\)/);
+  assert.match(src, /\[System\.IO\.Path\]::GetFullPath\(\$InstallDir\)\.TrimEnd\('\\',\s*'\/'\)/);
+  assert.match(src, /\$normInstallDir\s+-ine\s+\$normLegacyDir/);
+
+  if (process.platform === 'win32') {
+    const checkOut = execFileSync('powershell', [
+      '-NoProfile',
+      '-Command',
+      `$errs=$null; [void][System.Management.Automation.Language.Parser]::ParseFile('${psPath.replace(/'/g, "''")}', [ref]$null, [ref]$errs); if ($errs.Count -gt 0) { throw ($errs | Out-String) }; 'PARSE_OK'`,
+    ], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
+    assert.match(checkOut, /PARSE_OK/);
+  }
+});
+
