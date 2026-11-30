@@ -409,7 +409,10 @@ if (isMain) {
     for (const item of res.items) {
       console.log(`  - ${item.attributionLine} -> ${item.localPath || item.url}`);
     }
+    if (!res.ok && res.error) {
+      console.error(`❌ [OpenMedia] Error: ${res.error}`);
+    }
     if (res.footerLine) console.log(`\n${res.footerLine}`);
   }
-  if (res.error === 'empty_query') process.exit(1);
+  if (!res.ok) process.exit(1);
 }

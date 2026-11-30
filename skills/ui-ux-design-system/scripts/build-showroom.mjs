@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { normalizeLang, readActiveUiLanguage } from '../../../core/i18n.mjs';
 
@@ -293,7 +293,7 @@ export function generateShowroomHtml(spec = {}, options = {}) {
           </div>
           <button type="button" class="btn-sm" onclick="replaySingle(${idx})">${isEn ? '↻ Replay' : '↻ Повтор'}</button>
         </div>
-        <div class="stage-wrap" id="wrap-${idx}" style="background: ${stageBgStyle};">
+        <div class="stage-wrap" id="wrap-${idx}" style="background-color: ${stageBgStyle};">
           <iframe id="frame-${idx}" class="stage-frame" sandbox="allow-scripts" srcdoc="${srcdoc}"></iframe>
         </div>${refMetaHtml}
       </div>`;
@@ -383,6 +383,7 @@ export function generateShowroomHtml(spec = {}, options = {}) {
     height: 280px; position: relative; background: #090d14;
   }
   .stage-wrap.checkerboard {
+    background-color: #0e131b !important;
     background-image:
       linear-gradient(45deg, #18202c 25%, transparent 25%),
       linear-gradient(-45deg, #18202c 25%, transparent 25%),
@@ -1272,6 +1273,34 @@ function buildSnapshotStandaloneHtml(rawVariant = {}, idx = 0, lang = '') {
 </html>`;
 }
 
+export function runHeadlessBrowserSync(browserExe, args = [], timeoutMs = 8000) {
+  const safeTimeout = Math.max(500, Number(timeoutMs) || 8000);
+  const runnerCode = [
+    "const { spawn, execFileSync } = require('node:child_process');",
+    "const [bin, msRaw, argsJson] = process.argv.slice(1);",
+    "const timeout = Math.max(500, Number(msRaw) || 8000);",
+    "const parsedArgs = JSON.parse(argsJson);",
+    "const child = spawn(bin, parsedArgs, { stdio: 'ignore', windowsHide: true, detached: process.platform !== 'win32' });",
+    "const killTree = () => {",
+    "  if (!child.pid) return;",
+    "  if (process.platform === 'win32') {",
+    "    try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 2500 }); } catch {}",
+    "  } else {",
+    "    try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch {} }",
+    "  }",
+    "};",
+    "const timer = setTimeout(() => { killTree(); process.exit(124); }, timeout);",
+    "child.once('error', () => { clearTimeout(timer); process.exit(1); });",
+    "child.once('close', (code) => { clearTimeout(timer); if (process.platform === 'win32' && child.pid) { killTree(); } process.exit(typeof code === 'number' ? code : 1); });",
+  ].join('\n');
+  const res = spawnSync(
+    process.execPath,
+    ['-e', runnerCode, browserExe, String(safeTimeout), JSON.stringify(args)],
+    { timeout: safeTimeout + 3500, stdio: 'ignore', windowsHide: true }
+  );
+  return { ok: res.status === 0, status: res.status, error: res.error || null };
+}
+
 /**
  * Generates visual PNG previews for each variant + an overview comparison PNG + Markdown carousel.
  * Uses headless Edge/Chrome when available and falls back to the built-in pure-Node PNG renderer.
@@ -1318,10 +1347,11 @@ export function generateShowroomVisualPreviews(spec = {}, outputDir, options = {
 
       if (browserExe && tmpProfileDir) {
         try {
+          try { if (fs.existsSync(pngPath)) fs.unlinkSync(pngPath); } catch {}
           const snapHtmlPath = path.join(tmpProfileDir, `snap-${badge}.html`);
           fs.writeFileSync(snapHtmlPath, buildSnapshotStandaloneHtml(v, i, prevLang), 'utf8');
           const fileUrl = pathToFileURL(snapHtmlPath).href;
-          execFileSync(
+          runHeadlessBrowserSync(
             browserExe,
             [
               '--headless',
@@ -1335,7 +1365,7 @@ export function generateShowroomVisualPreviews(spec = {}, outputDir, options = {
               `--screenshot=${pngPath}`,
               fileUrl
             ],
-            { timeout: 6000, stdio: 'ignore', windowsHide: true }
+            6000
           );
           if (fs.existsSync(pngPath) && fs.statSync(pngPath).size > 500) {
             capturedByBrowser = true;
@@ -1353,6 +1383,7 @@ export function generateShowroomVisualPreviews(spec = {}, outputDir, options = {
     let overviewCapturedByBrowser = false;
     if (browserExe && tmpProfileDir) {
       try {
+        try { if (fs.existsSync(overviewPath)) fs.unlinkSync(overviewPath); } catch {}
         const overviewSnapHtml = res.html
           .replace(/--anim-scale:\s*1;/g, '--anim-scale: 0.0001;')
           .replace(
@@ -1362,7 +1393,7 @@ export function generateShowroomVisualPreviews(spec = {}, outputDir, options = {
         const overviewHtmlPath = path.join(tmpProfileDir, 'snap-overview.html');
         fs.writeFileSync(overviewHtmlPath, overviewSnapHtml, 'utf8');
         const fileUrl = pathToFileURL(overviewHtmlPath).href;
-        execFileSync(
+        runHeadlessBrowserSync(
           browserExe,
           [
             '--headless',
@@ -1376,7 +1407,7 @@ export function generateShowroomVisualPreviews(spec = {}, outputDir, options = {
             `--screenshot=${overviewPath}`,
             fileUrl
           ],
-          { timeout: 7000, stdio: 'ignore', windowsHide: true }
+          7000
         );
         if (fs.existsSync(overviewPath) && fs.statSync(overviewPath).size > 1000) {
           overviewCapturedByBrowser = true;
@@ -1390,7 +1421,7 @@ export function generateShowroomVisualPreviews(spec = {}, outputDir, options = {
   } finally {
     if (tmpProfileDir) {
       try {
-        fs.rmSync(tmpProfileDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+        fs.rmSync(tmpProfileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
       } catch {}
     }
   }

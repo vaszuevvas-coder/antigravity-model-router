@@ -28,7 +28,7 @@ import {
   isAllowedDogfoodUrl,
   runWebappDogfoodAudit,
 } from '../skills/deep-stress-auditor/scripts/run-webapp-dogfood.mjs';
-import { formatUiAuditReport } from '../skills/ui-ux-design-system/scripts/audit-ui.mjs';
+import { auditUiViewports, formatUiAuditReport } from '../skills/ui-ux-design-system/scripts/audit-ui.mjs';
 import { generateShowroomHtml, generateShowroomVisualPreviews } from '../skills/ui-ux-design-system/scripts/build-showroom.mjs';
 import { searchOpenMedia } from '../skills/ui-ux-design-system/scripts/fetch-open-media.mjs';
 import {
@@ -44,7 +44,7 @@ import { aggregateEvalIteration, gradeOutputsAgainstAssertions } from '../skills
 import { sliceSourceCode } from '../skills/program-slicer-ocd/scripts/slice-variable.mjs';
 import { runCodemod } from '../skills/ast-codemod-refactor/scripts/run-codemod.mjs';
 import { auditGithubPublish, scanTextForFingerprints, scanTextForSecrets } from '../skills/github-publish-guard/scripts/audit-github-publish.mjs';
-import { lintVideoCompositionContent } from '../skills/programmatic-video-studio/scripts/lint-video-composition.mjs';
+import { lintVideoCompositionContent, lintVideoCompositionPath } from '../skills/programmatic-video-studio/scripts/lint-video-composition.mjs';
 import { buildFfmpegMixArgs, resolveCueAudioAsset } from '../skills/programmatic-video-studio/scripts/compose-video-sfx.mjs';
 
 function makeTmpDir(prefix = 'wave2f-') {
@@ -1162,6 +1162,86 @@ test('Wave 2F.2: codemod Pass 2 rollback, ddmin process tree/signal, publish-gua
     } finally {
       process.chdir(prevCwd);
     }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Wave 2F.3: audit-ui, build-showroom, fetch-open-media, fetch-web-refs DNS SSRF, query-ux-matrix & video-studio (AUD-227..229,162,163,349,299,305,306,291,223,224)', async () => {
+  const tmpDir = makeTmpDir('wave2f3-');
+  try {
+    // AUD-227, 228, 229: auditUiViewports rejects invalid widths and drains stderr + kills process tree before rmSync
+    const badW = await auditUiViewports('https://example.com', { widths: [-10, 0] });
+    assert.equal(badW.ok, false);
+    assert.equal(badW.skipped, false);
+    assert.equal(badW.error, 'invalid_widths');
+    const auditUiSrc = fs.readFileSync('skills/ui-ux-design-system/scripts/audit-ui.mjs', 'utf8');
+    assert.match(auditUiSrc, /proc\.stderr\?\.resume\(\)/);
+    assert.match(auditUiSrc, /if \(connected\)/);
+
+    // AUD-162 & AUD-163: build-showroom uses background-color inline (preserving .checkerboard) + runHeadlessBrowserSync
+    const showroomRes = generateShowroomHtml({
+      title: 'Checker Test',
+      variants: [{ id: 'A', label: 'Variant A', html: '<p>Hi</p>' }],
+    });
+    assert.equal(showroomRes.ok, true);
+    assert.match(showroomRes.html, /style="background-color:/);
+    assert.equal(/style="background:\s/.test(showroomRes.html), false);
+    const showroomSrc = fs.readFileSync('skills/ui-ux-design-system/scripts/build-showroom.mjs', 'utf8');
+    assert.match(showroomSrc, /export function runHeadlessBrowserSync/);
+
+    // AUD-349: fetch-open-media exits 1 on non-ok failures even when query is non-empty
+    const fomSrc = fs.readFileSync('skills/ui-ux-design-system/scripts/fetch-open-media.mjs', 'utf8');
+    assert.match(fomSrc, /if \(!res\.ok\) process\.exit\(1\)/);
+
+    // AUD-299: safeFetchWithRedirectGuard blocks DNS resolving to private/loopback IP
+    let fetchCalledOnPrivateDns = false;
+    const dnsSsrf = await safeFetchWithRedirectGuard('https://rebind.example.test/data', {
+      lookupImpl: async () => [{ address: '127.0.0.1', family: 4 }],
+      fetchImpl: async () => {
+        fetchCalledOnPrivateDns = true;
+        return { ok: true, status: 200 };
+      },
+    });
+    assert.equal(dnsSsrf.ok, false);
+    assert.equal(dnsSsrf.blocked, true);
+    assert.equal(dnsSsrf.reason, 'ssrf_private_ip_dns');
+    assert.equal(fetchCalledOnPrivateDns, false);
+
+    // AUD-305 & AUD-306: queryUxMatrix atomic BOM-safe history + accurate surfaceMode without ru-en-lexicon 'store' false hit
+    const historyFile = path.join(tmpDir, 'ux-history.json');
+    fs.writeFileSync(historyFile, '\uFEFF{"palettes":["Old"],"typography":["OldType"]}\n', 'utf8');
+    const kbRes = queryUxMatrix({ domain: 'база знаний', historyPath: historyFile });
+    assert.equal(kbRes.surfaceModeKey, 'read');
+    const panelRes = queryUxMatrix({ domain: 'панель состояния', historyPath: historyFile });
+    assert.equal(panelRes.surfaceModeKey, 'operate');
+    const dsRes = queryUxMatrix({ domain: 'datastore admin' });
+    assert.equal(dsRes.surfaceModeKey, 'operate');
+    const ssRes = queryUxMatrix({ domain: 'spreadsheet analytics' });
+    assert.equal(ssRes.surfaceModeKey, 'operate');
+    const savedHistory = JSON.parse(fs.readFileSync(historyFile, 'utf8'));
+    assert.equal(savedHistory.palettes.includes('Old'), true);
+
+    // AUD-291: compose-video-sfx checks ENOENT on Windows PATH .cmd/.bat earshot shim discovery
+    const sfxSrc = fs.readFileSync('skills/programmatic-video-studio/scripts/compose-video-sfx.mjs', 'utf8');
+    assert.match(sfxSrc, /probe\?\.error\?\.code === 'EINVAL' \|\| probe\?\.error\?\.code === 'ENOENT'/);
+
+    // AUD-223 & AUD-224: lintVideoCompositionPath finds video compositions even when 70+ ordinary .mjs files exist
+    const vidWs = path.join(tmpDir, 'vid-ws');
+    fs.mkdirSync(path.join(vidWs, 'src'), { recursive: true });
+    for (let i = 0; i < 65; i++) {
+      fs.writeFileSync(path.join(vidWs, 'src', `file-${String(i).padStart(2, '0')}.mjs`), `export const x${i} = ${i};\n`, 'utf8');
+    }
+    fs.writeFileSync(
+      path.join(vidWs, 'z-video.html'),
+      '<div data-composition-id="vid1" data-duration="4"></div><script>const tl=gsap.timeline({paused:true});tl.to("#a",{x:10});window.__timelines={vid1:tl};</script>',
+      'utf8'
+    );
+    const vidLint = lintVideoCompositionPath(vidWs);
+    assert.equal(vidLint.filesScanned, 1);
+    const lintVideoSrc = fs.readFileSync('skills/programmatic-video-studio/scripts/lint-video-composition.mjs', 'utf8');
+    assert.match(lintVideoSrc, /runHeadlessBrowserSync\(/);
+    assert.match(lintVideoSrc, /maxRetries:\s*5/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

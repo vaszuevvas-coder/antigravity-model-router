@@ -697,9 +697,53 @@ export async function readResponseJsonLimited(res, maxBytes = 2 * 1024 * 1024, o
   return JSON.parse(buf.toString('utf8'));
 }
 
+async function verifyResolvedHostIsPublic(rawUrl, lookupFn, remainingMs) {
+  let cleanHost = '';
+  try {
+    cleanHost = new URL(rawUrl).hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  } catch {
+    return { ok: false, reason: 'invalid_url' };
+  }
+  if (!cleanHost) return { ok: false, reason: 'invalid_url' };
+  if (net.isIP(cleanHost) !== 0) {
+    return isPrivateOrLoopbackHost(cleanHost)
+      ? { ok: false, reason: 'ssrf_private_ip_dns' }
+      : { ok: true };
+  }
+  let timer = null;
+  try {
+    const lookupPromise = Promise.resolve(lookupFn(cleanHost));
+    const records = await Promise.race([
+      lookupPromise,
+      new Promise((_, rej) => {
+        timer = setTimeout(() => rej(new Error('dns_timeout')), Math.max(100, Math.min(3000, remainingMs)));
+        if (typeof timer.unref === 'function') timer.unref();
+      }),
+    ]);
+    const list = Array.isArray(records) ? records : (records ? [records] : []);
+    if (list.length === 0) return { ok: false, reason: 'dns_lookup_failed' };
+    for (const rec of list) {
+      const addr = String(rec?.address || '').trim();
+      if (!addr || isPrivateOrLoopbackHost(addr)) {
+        return { ok: false, reason: 'ssrf_private_ip_dns' };
+      }
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, reason: 'dns_lookup_failed' };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function safeFetchWithRedirectGuard(rawUrl, rawOpts = {}) {
   const safeOpts = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
   const fetchImpl = safeOpts.fetchImpl !== undefined ? safeOpts.fetchImpl : globalThis.fetch;
+  const hasCustomLookup = typeof safeOpts.lookupImpl === 'function';
+  const shouldCheckDns = hasCustomLookup || fetchImpl === globalThis.fetch;
+  const lookupFn = hasCustomLookup
+    ? safeOpts.lookupImpl
+    : (h) => dns.lookup(h, { all: true });
   const rawTimeout = Number(safeOpts.timeoutMs);
   const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? Math.min(60_000, Math.floor(rawTimeout)) : 5000;
   const accept = safeOpts.accept || '*/*';
@@ -717,8 +761,15 @@ export async function safeFetchWithRedirectGuard(rawUrl, rawOpts = {}) {
       return { ok: false, blocked: true, reason: v.reason || 'invalid_url', status: 0, finalUrl: currentUrl, res: null };
     }
     const remainingMs = Math.max(1, overallDeadline - Date.now());
+    if (shouldCheckDns) {
+      const dnsVerdict = await verifyResolvedHostIsPublic(v.url, lookupFn, remainingMs);
+      if (!dnsVerdict.ok) {
+        return { ok: false, blocked: true, reason: dnsVerdict.reason || 'ssrf_private_ip_dns', status: 0, finalUrl: v.url, res: null };
+      }
+    }
+    const fetchRemainingMs = Math.max(1, overallDeadline - Date.now());
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), remainingMs);
+    const timer = setTimeout(() => controller.abort(), fetchRemainingMs);
     if (typeof timer.unref === 'function') timer.unref();
     let res;
     try {
@@ -765,6 +816,14 @@ export async function safeFetchWithRedirectGuard(rawUrl, rawOpts = {}) {
         clearTimeout(timer);
         await res?.body?.cancel?.().catch(() => {});
         return { ok: false, blocked: true, reason: repValid.reason || 'ssrf_redirect', status, finalUrl: reportedUrl, res: null };
+      }
+      if (shouldCheckDns && repValid.host !== v.host) {
+        const repDns = await verifyResolvedHostIsPublic(reportedUrl, lookupFn, Math.max(1, overallDeadline - Date.now()));
+        if (!repDns.ok) {
+          clearTimeout(timer);
+          await res?.body?.cancel?.().catch(() => {});
+          return { ok: false, blocked: true, reason: repDns.reason || 'ssrf_private_ip_dns', status, finalUrl: reportedUrl, res: null };
+        }
       }
     }
     return {

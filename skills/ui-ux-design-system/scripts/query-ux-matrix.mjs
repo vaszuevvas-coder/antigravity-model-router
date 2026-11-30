@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expandRuQueryToEnTerms } from '../../../core/ru-en-lexicon.mjs';
+import { safeReadJsonSync, updateJsonAtomicSync } from '../../../core/safe-json.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -47,20 +48,26 @@ const RU_UX_DOMAIN_SUPPLEMENTS = [
 function expandBilingualUxQuery(rawText = '') {
   const base = String(rawText || '').trim();
   if (!base || !/[а-яё]/i.test(base)) {
-    return { expandedText: base, extraTokens: [] };
+    return { expandedText: base, extraTokens: [], supplementTokens: [] };
   }
   const extra = new Set();
+  const supplement = new Set();
   const lex = expandRuQueryToEnTerms(base, { maxTerms: 24 });
   for (const term of lex.enTerms || []) extra.add(term.toLowerCase());
   const normBase = base.toLowerCase().replace(/ё/g, 'е');
   for (const [rx, terms] of RU_UX_DOMAIN_SUPPLEMENTS) {
     if (rx.test(normBase)) {
-      for (const t of terms) extra.add(t.toLowerCase());
+      for (const t of terms) {
+        const lowerT = t.toLowerCase();
+        extra.add(lowerT);
+        supplement.add(lowerT);
+      }
     }
   }
   const extraTokens = Array.from(extra);
+  const supplementTokens = Array.from(supplement);
   const expandedText = extraTokens.length > 0 ? `${base} ${extraTokens.join(' ')}` : base;
-  return { expandedText, extraTokens };
+  return { expandedText, extraTokens, supplementTokens };
 }
 
 function tokenize(text = '') {
@@ -126,9 +133,12 @@ function scoreItem(item, tokens, queryLower) {
 
 function readDealHistory(historyPath = '') {
   if (!historyPath || typeof historyPath !== 'string' || historyPath.includes('\0')) return { palettes: [], typography: [] };
+  const absHistory = path.resolve(historyPath);
   try {
-    if (!fs.existsSync(historyPath)) return { palettes: [], typography: [] };
-    const parsed = JSON.parse(fs.readFileSync(historyPath, 'utf8'));
+    const parsed = safeReadJsonSync(absHistory, () => ({ palettes: [], typography: [] }), {
+      selfHeal: true,
+      throwOnIoError: false,
+    });
     return {
       palettes: Array.isArray(parsed?.palettes) ? parsed.palettes.map(String) : [],
       typography: Array.isArray(parsed?.typography) ? parsed.typography.map(String) : [],
@@ -138,19 +148,24 @@ function readDealHistory(historyPath = '') {
   }
 }
 
-function writeDealHistory(historyPath = '', history = { palettes: [], typography: [] }, chosenPalette = null, chosenType = null) {
+function writeDealHistory(historyPath = '', _history = { palettes: [], typography: [] }, chosenPalette = null, chosenType = null) {
   if (!historyPath || typeof historyPath !== 'string' || historyPath.includes('\0')) return;
-  const next = {
-    palettes: [...(history.palettes || [])],
-    typography: [...(history.typography || [])],
-  };
   const pKey = chosenPalette ? String(chosenPalette.productType || chosenPalette.primary || '') : '';
   const tKey = chosenType ? String(chosenType.name || chosenType.heading || '') : '';
-  if (pKey) next.palettes = [...next.palettes.filter((x) => x !== pKey), pKey].slice(-12);
-  if (tKey) next.typography = [...next.typography.filter((x) => x !== tKey), tKey].slice(-12);
+  if (!pKey && !tKey) return;
   try {
-    fs.mkdirSync(path.dirname(path.resolve(historyPath)), { recursive: true });
-    fs.writeFileSync(path.resolve(historyPath), JSON.stringify(next, null, 2), 'utf8');
+    updateJsonAtomicSync(
+      path.resolve(historyPath),
+      () => ({ palettes: [], typography: [] }),
+      (current) => {
+        const curPalettes = Array.isArray(current?.palettes) ? current.palettes.map(String) : [];
+        const curTypography = Array.isArray(current?.typography) ? current.typography.map(String) : [];
+        return {
+          palettes: pKey ? [...curPalettes.filter((x) => x !== pKey), pKey].slice(-12) : curPalettes,
+          typography: tKey ? [...curTypography.filter((x) => x !== tKey), tKey].slice(-12) : curTypography,
+        };
+      }
+    );
   } catch {
     // Non-fatal: history persistence should never block matrix queries
   }
@@ -195,20 +210,21 @@ export function queryUxMatrix(opts = {}) {
   const matrix = loadUxMatrix(matrixPath);
   const history = readDealHistory(historyPath);
   const queryText = [domain, stack].filter(Boolean).join(' ').trim();
-  const { expandedText, extraTokens } = expandBilingualUxQuery(queryText);
-  const expandedLower = expandedText.toLowerCase();
+  const { expandedText, extraTokens, supplementTokens } = expandBilingualUxQuery(queryText);
+  const { supplementTokens: domainSupplements } = expandBilingualUxQuery(domain);
   const phraseLower = String(domain || '').trim().toLowerCase().replace(/ё/g, 'е');
+  const surfaceSource = [phraseLower, ...domainSupplements, ...supplementTokens].filter(Boolean).join(' ').toLowerCase();
   const tokens = Array.from(new Set([...tokenize(expandedText), ...extraTokens]));
   const safeLimit = Math.max(1, Math.min(10, Number(limit) || 3));
 
   const normMode = String(mode || '').trim().toLowerCase();
   const surfaceKey = matrix.surfaceModes && Object.hasOwn(matrix.surfaceModes, normMode)
     ? normMode
-    : (/landing|marketing|hero|store|shop|persuade/i.test(expandedLower)
+    : (/\b(?:landing|marketing|hero|store|shop|ecommerce|persuade)\b/i.test(surfaceSource)
         ? 'persuade'
-        : /docs|article|blog|guide|manual|read/i.test(expandedLower)
+        : /\b(?:docs|article|blog|guide|manual|read)\b/i.test(surfaceSource)
           ? 'read'
-          : /portfolio|gallery|showcase|3d|webgl|experience/i.test(expandedLower)
+          : /\b(?:portfolio|gallery|showcase|3d|webgl|experience)\b/i.test(surfaceSource)
             ? 'experience'
             : 'operate');
 

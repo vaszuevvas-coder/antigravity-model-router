@@ -349,7 +349,8 @@ export function formatUiAuditReport(report = {}) {
   return lines.join('\n');
 }
 
-export function sendCdpCommand(ws, id, method, params = {}) {
+export function sendCdpCommand(ws, id, method, params = {}, cmdTimeoutMs = 5000) {
+  const effectiveTimeout = Math.max(250, Number(cmdTimeoutMs) || 5000);
   return new Promise((resolvePromise, rejectPromise) => {
     let settled = false;
     const cleanup = () => {
@@ -363,7 +364,7 @@ export function sendCdpCommand(ws, id, method, params = {}) {
       settled = true;
       cleanup();
       rejectPromise(new Error(`CDP timeout: ${method}`));
-    }, 5000);
+    }, effectiveTimeout);
     function onClose() {
       if (settled) return;
       settled = true;
@@ -412,6 +413,19 @@ export async function auditUiViewports(targetUrlOrHtmlPath = '', rawOpts = {}) {
     rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
   const raw = String(targetUrlOrHtmlPath || '').trim();
   if (!raw) return { ok: false, skipped: false, error: 'missing_target', results: [] };
+  if (!Array.isArray(widths) || widths.length === 0) {
+    return { ok: false, skipped: false, error: 'invalid_widths', results: [] };
+  }
+  const normalizedWidths = [];
+  for (const wRaw of widths) {
+    const w = Number(wRaw);
+    if (!Number.isInteger(w) || w <= 0) {
+      return { ok: false, skipped: false, error: 'invalid_widths', results: [] };
+    }
+    normalizedWidths.push(w);
+  }
+  const safeTimeoutMs = Math.max(500, Number(timeoutMs) || 12000);
+  const cdpCmdTimeoutMs = Math.min(5000, safeTimeoutMs);
 
   let targetUrl = raw;
   if (!/^https?:\/\//i.test(raw) && !/^file:\/\//i.test(raw)) {
@@ -451,6 +465,7 @@ export async function auditUiViewports(targetUrlOrHtmlPath = '', rawOpts = {}) {
   const tmpProfile = fs.mkdtempSync(path.join(os.tmpdir(), 'ui-viewports-'));
   let proc = null;
   let ws = null;
+  let connected = false;
   try {
     proc = spawn(
       browserExe,
@@ -472,6 +487,7 @@ export async function auditUiViewports(targetUrlOrHtmlPath = '', rawOpts = {}) {
       const cleanupProc = () => {
         clearTimeout(t);
         proc.stderr?.off('data', onData);
+        proc.stderr?.resume();
         proc.off('exit', onExit);
         proc.off('error', onErr);
       };
@@ -480,7 +496,7 @@ export async function auditUiViewports(targetUrlOrHtmlPath = '', rawOpts = {}) {
         settled = true;
         cleanupProc();
         rejectUrl(new Error('devtools_listen_timeout'));
-      }, Math.min(6000, timeoutMs));
+      }, Math.min(6000, safeTimeoutMs));
       const onData = (chunk) => {
         if (settled) return;
         buf += chunk.toString('utf8');
@@ -512,7 +528,7 @@ export async function auditUiViewports(targetUrlOrHtmlPath = '', rawOpts = {}) {
 
     const httpBase = wsBaseUrl.replace(/^ws:/i, 'http:').replace(/\/devtools\/browser\/.*$/, '');
     let pageTarget = null;
-    const targetDeadline = Date.now() + Math.min(3000, timeoutMs);
+    const targetDeadline = Date.now() + Math.min(3000, safeTimeoutMs);
     while (Date.now() <= targetDeadline) {
       try {
         const targetsRes = await fetch(`${httpBase}/json/list`, { signal: AbortSignal.timeout(1500) });
@@ -529,35 +545,42 @@ export async function auditUiViewports(targetUrlOrHtmlPath = '', rawOpts = {}) {
 
     ws = new globalThis.WebSocket(pageTarget.webSocketDebuggerUrl);
     await new Promise((res, rej) => {
-      const t = setTimeout(() => rej(new Error('ws_open_timeout')), 3000);
+      const t = setTimeout(() => rej(new Error('ws_open_timeout')), Math.min(3000, safeTimeoutMs));
       ws.addEventListener('open', () => { clearTimeout(t); res(); }, { once: true });
       ws.addEventListener('error', (e) => { clearTimeout(t); rej(e?.error || new Error('ws_error')); }, { once: true });
     });
+    connected = true;
 
     let seq = 1;
-    await sendCdpCommand(ws, seq++, 'Page.enable');
-    await sendCdpCommand(ws, seq++, 'Runtime.enable');
-    const loadDeadline = Date.now() + Math.min(2500, timeoutMs);
+    await sendCdpCommand(ws, seq++, 'Page.enable', {}, cdpCmdTimeoutMs);
+    await sendCdpCommand(ws, seq++, 'Runtime.enable', {}, cdpCmdTimeoutMs);
+    const loadDeadline = Date.now() + Math.min(2500, safeTimeoutMs);
     while (Date.now() <= loadDeadline) {
+      if (ws.readyState !== 1 || proc.exitCode !== null || proc.signalCode !== null) {
+        throw new Error('cdp_connection_lost');
+      }
       try {
         const readyRes = await sendCdpCommand(ws, seq++, 'Runtime.evaluate', {
           returnByValue: true,
           expression: `(() => document.readyState === 'complete' && Array.from(document.images).every((im) => im.complete))()`,
-        });
+        }, cdpCmdTimeoutMs);
         if (readyRes?.result?.value === true) break;
-      } catch {}
+      } catch (pollErr) {
+        if (ws.readyState !== 1 || proc.exitCode !== null || proc.signalCode !== null) {
+          throw pollErr;
+        }
+      }
       await new Promise((r) => setTimeout(r, 100));
     }
 
     const results = [];
-    for (const width of widths) {
-      const w = Number(width) || 1440;
+    for (const w of normalizedWidths) {
       await sendCdpCommand(ws, seq++, 'Emulation.setDeviceMetricsOverride', {
         width: w,
         height: 900,
         deviceScaleFactor: 1,
         mobile: w <= 480,
-      });
+      }, cdpCmdTimeoutMs);
       await new Promise((r) => setTimeout(r, 120));
       const evalRes = await sendCdpCommand(ws, seq++, 'Runtime.evaluate', {
         returnByValue: true,
@@ -569,7 +592,7 @@ export async function auditUiViewports(targetUrlOrHtmlPath = '', rawOpts = {}) {
           const emptySections = Array.from(document.querySelectorAll('section, main')).filter((el) => el.getBoundingClientRect().height < 4 && el.children.length === 0).length;
           return { width: window.innerWidth, overflowPx, brokenImages, emptySections };
         })()`,
-      });
+      }, cdpCmdTimeoutMs);
       if (evalRes?.exceptionDetails || !evalRes?.result?.value || typeof evalRes.result.value !== 'object') {
         const evalErr = String(
           evalRes?.exceptionDetails?.exception?.description ||
@@ -603,6 +626,15 @@ export async function auditUiViewports(targetUrlOrHtmlPath = '', rawOpts = {}) {
       results,
     };
   } catch (err) {
+    if (connected) {
+      return {
+        ok: false,
+        skipped: false,
+        error: err?.message || 'viewport_probe_error',
+        target: targetUrl,
+        results: [],
+      };
+    }
     return {
       ok: true,
       skipped: true,
@@ -612,28 +644,21 @@ export async function auditUiViewports(targetUrlOrHtmlPath = '', rawOpts = {}) {
     };
   } finally {
     if (ws && ws.readyState === 1) {
+      let closeTimer = null;
       try {
         await Promise.race([
-          sendCdpCommand(ws, 9999, 'Browser.close'),
-          new Promise((r) => setTimeout(r, 300)),
+          sendCdpCommand(ws, 9999, 'Browser.close', {}, 500),
+          new Promise((r) => {
+            closeTimer = setTimeout(r, 300);
+          }),
         ]);
-      } catch {}
+      } catch {} finally {
+        if (closeTimer) clearTimeout(closeTimer);
+      }
     }
     try { ws?.close(); } catch {}
-    if (proc && proc.exitCode === null && proc.signalCode === null) {
-      try { proc.kill(); } catch {}
-      await new Promise((res) => {
-        if (proc.exitCode !== null || proc.signalCode !== null) {
-          res();
-          return;
-        }
-        const timer = setTimeout(res, 400);
-        proc.once('exit', () => {
-          clearTimeout(timer);
-          res();
-        });
-      });
-      if (process.platform === 'win32' && proc.pid && proc.exitCode === null && proc.signalCode === null) {
+    if (proc) {
+      if (process.platform === 'win32' && proc.pid) {
         try {
           execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
             stdio: 'ignore',
@@ -641,6 +666,20 @@ export async function auditUiViewports(targetUrlOrHtmlPath = '', rawOpts = {}) {
             timeout: 2000,
           });
         } catch {}
+      }
+      if (proc.exitCode === null && proc.signalCode === null) {
+        try { proc.kill(); } catch {}
+        await new Promise((res) => {
+          if (proc.exitCode !== null || proc.signalCode !== null) {
+            res();
+            return;
+          }
+          const timer = setTimeout(res, 400);
+          proc.once('exit', () => {
+            clearTimeout(timer);
+            res();
+          });
+        });
       }
     }
     try { fs.rmSync(tmpProfile, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 }); } catch {}

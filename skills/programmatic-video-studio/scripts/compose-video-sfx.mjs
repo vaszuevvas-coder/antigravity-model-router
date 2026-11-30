@@ -791,7 +791,7 @@ export function resolveCueAudioAsset(
         .trim() || kind;
       let runTarget = { bin: 'earshot', prefixArgs: [], verbatimCmd: false };
       let probe = spawnSyncImpl('earshot', ['--version'], { windowsHide: true, timeout: 1500, encoding: 'utf8', shell: false });
-      if (process.platform === 'win32' && probe?.error?.code === 'EINVAL') {
+      if (process.platform === 'win32' && (probe?.error?.code === 'EINVAL' || probe?.error?.code === 'ENOENT')) {
         const batchPath = findWinBatchOnPath('earshot');
         if (batchPath) {
           const nodeShim = resolveNodeNpmShim(batchPath);

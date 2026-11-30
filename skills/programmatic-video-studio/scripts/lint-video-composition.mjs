@@ -10,12 +10,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { collectFilesByExt, findHeadlessBrowserExecutable } from '../../ui-ux-design-system/scripts/build-showroom.mjs';
+import { collectFilesByExt, findHeadlessBrowserExecutable, runHeadlessBrowserSync } from '../../ui-ux-design-system/scripts/build-showroom.mjs';
 import { auditUiContent } from '../../ui-ux-design-system/scripts/audit-ui.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const VIDEO_EXT_RE = /\.(?:html?|tsx?|jsx?|mjs)$/i;
-const IGNORE_DIRS = new Set(['node_modules', '.git', '.cache', 'dist', 'build', 'coverage']);
+const IGNORE_DIRS = new Set(['node_modules', '.git', '.cache', 'dist', 'build', 'coverage', '.next', '.nuxt', 'out', 'snapshots']);
 
 function findLineNumber(text, index) {
   if (index <= 0) return 1;
@@ -650,14 +650,56 @@ export function lintPreRenderGate(content = '', filePath = 'composition.html', o
   });
 }
 
+function collectVideoCompositionFiles(targetAbs, maxMatches = 60, acc = [], depth = 0) {
+  if (depth > 5 || acc.length >= maxMatches) return acc;
+  let st;
+  try {
+    st = fs.statSync(targetAbs);
+  } catch {
+    return acc;
+  }
+  if (st.isFile()) {
+    if (VIDEO_EXT_RE.test(targetAbs)) {
+      try {
+        const content = fs.readFileSync(targetAbs, 'utf8');
+        acc.push({ filePath: targetAbs, content, mode: detectCompositionMode(content, targetAbs), isSingle: true });
+      } catch {}
+    }
+    return acc;
+  }
+  let entries = [];
+  try {
+    entries = fs.readdirSync(targetAbs, { withFileTypes: true });
+  } catch {
+    return acc;
+  }
+  for (const entry of entries) {
+    if (acc.length >= maxMatches) break;
+    if (IGNORE_DIRS.has(entry.name)) continue;
+    const full = path.join(targetAbs, entry.name);
+    if (entry.isDirectory()) {
+      collectVideoCompositionFiles(full, maxMatches, acc, depth + 1);
+    } else if (entry.isFile() && VIDEO_EXT_RE.test(entry.name)) {
+      try {
+        const content = fs.readFileSync(full, 'utf8');
+        const mode = detectCompositionMode(content, full);
+        if (mode !== 'unknown') {
+          acc.push({ filePath: full, content, mode, isSingle: false });
+        }
+      } catch {}
+    }
+  }
+  return acc;
+}
+
 export function lintVideoCompositionPath(targetPath = process.cwd(), options = {}) {
   const abs = path.resolve(targetPath);
   if (!fs.existsSync(abs)) {
     return { ok: false, error: 'path_not_found', target: abs, filesScanned: 0, results: [], errors: [], warnings: [], findings: [] };
   }
-  const files = collectFilesByExt(abs, VIDEO_EXT_RE, IGNORE_DIRS);
+  const files = collectVideoCompositionFiles(abs, 60);
   const results = files
-    .map((f) => lintVideoCompositionContent(fs.readFileSync(f, 'utf8'), path.relative(abs, f) || path.basename(f), options))
+    .map((item) => lintVideoCompositionContent(item.content, path.relative(abs, item.filePath) || path.basename(item.filePath), options))
     .filter((r) => r.mode !== 'unknown' || files.length === 1);
   const findings = results.flatMap((r) => r.findings);
   const errors = findings.filter((f) => f.severity === 'high');
@@ -747,7 +789,8 @@ export function captureHtmlTimelineSnapshots(
       const outPng = path.join(targetOutDir, `frame-${String(t).replace('.', '_')}s.png`);
 
       try {
-        execFileSync(
+        try { if (fs.existsSync(outPng)) fs.unlinkSync(outPng); } catch {}
+        const runRes = runHeadlessBrowserSync(
           browserExe,
           buildHeadlessChromiumArgs({
             outPng,
@@ -756,12 +799,15 @@ export function captureHtmlTimelineSnapshots(
             height,
             profileDir: path.join(tmpRoot, `prof-${i}`),
           }),
-          { timeout: 8000, stdio: 'ignore', windowsHide: true }
+          8000
         );
         if (fs.existsSync(outPng) && fs.statSync(outPng).size > 100) {
           snapshots.push({ t, path: outPng });
         } else {
-          errors.push({ t, message: 'snapshot_output_missing_or_empty' });
+          errors.push({
+            t,
+            message: runRes.status === 124 ? 'snapshot_capture_timeout' : 'snapshot_output_missing_or_empty',
+          });
         }
       } catch (err) {
         errors.push({ t, message: err?.message || 'snapshot_capture_failed' });
@@ -769,7 +815,7 @@ export function captureHtmlTimelineSnapshots(
     }
   } finally {
     try {
-      fs.rmSync(tmpRoot, { recursive: true, force: true });
+      fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
     } catch {}
   }
 
