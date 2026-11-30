@@ -6,7 +6,7 @@
  */
 
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scanSkillFile } from './agent-shield.mjs';
 import { ensureTunnelCacheDir, resolveTunnelCacheDir } from './cache-dir.mjs';
@@ -66,6 +66,7 @@ function collectLocalSkills(skillsRoots = []) {
       if (!existsSync(mdPath)) continue;
       try {
         const st = statSync(mdPath);
+        if (!st.isFile()) continue;
         const isQuarantinePath = /(?:^|[\\/])skill-quarantine(?:[\\/]|$)/i.test(mdPath);
         const cached = isQuarantinePath ? null : LOCAL_SKILL_MD_CACHE.get(mdPath);
         let entry = null;
@@ -116,8 +117,12 @@ export async function searchSkillsCatalog(opts = {}) {
     limit = 8,
   } = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const cleanQuery = String(query || '').trim();
+  const safeLimit = Math.max(1, Math.min(50, Math.round(Number(limit) || 8)));
+  const safeTimeoutMs = Math.max(500, Math.min(30000, Math.round(Number(timeoutMs) || 4500)));
+  const effectiveSkillsRoot =
+    typeof skillsRoot === 'string' && skillsRoot.trim() ? skillsRoot.trim() : DEFAULT_SKILLS_ROOT;
   const tokens = tokenizeQuery(cleanQuery);
-  const searchRoots = [resolve(skillsRoot)];
+  const searchRoots = [resolve(effectiveSkillsRoot)];
   if (workspaceRoot && existsSync(workspaceRoot)) {
     const seenRoots = new Set([searchRoots[0].toLowerCase()]);
     for (const cand of [
@@ -151,18 +156,18 @@ export async function searchSkillsCatalog(opts = {}) {
     .map((sk) => ({ ...sk, score: scoreText(`${sk.slug} ${sk.name} ${sk.description}`) }))
     .filter((sk) => (tokens.length === 0 ? true : sk.score > 0))
     .sort((a, b) => b.score - a.score || a.slug.localeCompare(b.slug))
-    .slice(0, limit);
+    .slice(0, safeLimit);
 
   let remoteMatches = [];
   let remoteError = '';
   let offlineFallback = false;
 
   if (includeRemote && cleanQuery && typeof fetchImpl === 'function') {
-    const url = `https://skills.sh/api/search?q=${encodeURIComponent(cleanQuery)}&limit=${Math.min(20, Math.max(4, limit))}`;
+    const url = `https://skills.sh/api/search?q=${encodeURIComponent(cleanQuery)}&limit=${Math.min(20, Math.max(4, safeLimit))}`;
     try {
       const resp = await fetchImpl(url, {
         headers: { Accept: 'application/json', 'User-Agent': 'antigravity-model-router/4.11.3' },
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.timeout(safeTimeoutMs),
       });
       if (!resp.ok) {
         remoteError = `http_${resp.status}`;
@@ -170,7 +175,7 @@ export async function searchSkillsCatalog(opts = {}) {
         const data = await resp.json();
         const rawList = Array.isArray(data) ? data : (Array.isArray(data?.skills) ? data.skills : []);
         remoteMatches = rawList
-          .slice(0, limit)
+          .slice(0, safeLimit)
           .map((item) => {
             const slug = validateSkillSlug(item?.slug || item?.skillId || item?.name || '');
             const sourceRepo = validateRepoSlug(item?.source || item?.repo || item?.repository || '');
@@ -203,11 +208,24 @@ export async function searchSkillsCatalog(opts = {}) {
   };
 }
 
+function isPathInsideRoot(rootAbs, targetAbs) {
+  const rel = relative(rootAbs, targetAbs);
+  return Boolean(rel) && !rel.startsWith('..') && !isAbsolute(rel);
+}
+
+const WIN_RESERVED_SEGMENT_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+const INVALID_WIN_PATH_CHARS_RE = /[\x00-\x1f<>:"|?*]/;
+
 function sanitizeRelativeSkillPath(relPath = '') {
   const raw = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '').trim();
-  if (!raw || raw.includes('\0') || /^[a-zA-Z]:/.test(raw)) return '';
+  if (!raw || INVALID_WIN_PATH_CHARS_RE.test(raw)) return '';
   const parts = raw.split('/').filter((seg) => seg && seg !== '.');
   if (parts.length === 0 || parts.includes('..')) return '';
+  for (const seg of parts) {
+    if (INVALID_WIN_PATH_CHARS_RE.test(seg) || WIN_RESERVED_SEGMENT_RE.test(seg) || /[. ]$/.test(seg)) {
+      return '';
+    }
+  }
   return parts.join('/');
 }
 
@@ -220,13 +238,6 @@ function collectFilesRecursive(dirAbs, baseAbs = dirAbs, depth = 0, out = [], op
     if (meta) {
       meta.truncated = true;
       meta.maxDepthExceeded = true;
-    }
-    return out;
-  }
-  if (out.length >= maxFiles) {
-    if (meta) {
-      meta.truncated = true;
-      meta.maxFilesExceeded = true;
     }
     return out;
   }
@@ -410,7 +421,7 @@ export function quarantineAndAuditSkillCandidate(opts = {}) {
           continue;
         }
         const dest = resolve(qDir, safeRel);
-        if (!dest.startsWith(resolve(qDir) + sep)) continue;
+        if (!isPathInsideRoot(resolve(qDir), dest)) continue;
         mkdirSync(dirname(dest), { recursive: true });
         writeFileSync(dest, rawText, 'utf8');
         stagedFilesCount += 1;
@@ -517,133 +528,126 @@ export function installQuarantinedSkill(opts = {}) {
     } catch {}
   };
   const isEn = String(lang || '').trim().toLowerCase() === 'en';
-
-  let md = typeof skillMarkdown === 'string' ? skillMarkdown : '';
-  const mergedExtra =
-    extraFiles && typeof extraFiles === 'object' && !Array.isArray(extraFiles) ? { ...extraFiles } : {};
-  if (!md && quarantineDir && existsSync(join(quarantineDir, 'SKILL.md'))) {
-    md = readFileSync(join(quarantineDir, 'SKILL.md'), 'utf8');
-    if (Object.keys(mergedExtra).length === 0) {
-      const qMeta = { truncated: false, maxDepthExceeded: false, maxFilesExceeded: false };
-      const qFiles = collectFilesRecursive(quarantineDir, quarantineDir, 0, [], {
-        maxDepth: MAX_QUARANTINE_DEPTH,
-        maxFiles: MAX_QUARANTINE_FILES,
-        meta: qMeta,
-      });
-      if (qMeta.truncated) {
-        cleanupQuarantine(quarantineDir);
-        return {
-          ok: false,
-          installed: false,
-          blocked: true,
-          securityBlocked: true,
-          error: 'skill_package_limits_exceeded',
-          reasons: [
-            isEn
-              ? `Skill package exceeds safety limits (max ${MAX_QUARANTINE_FILES} files, max depth ${MAX_QUARANTINE_DEPTH})`
-              : `Пакет навыка превышает безопасные лимиты (макс. ${MAX_QUARANTINE_FILES} файлов, макс. глубина ${MAX_QUARANTINE_DEPTH})`,
-          ],
-        };
-      }
-      for (const f of qFiles) {
-        if (f.relPath.toUpperCase() === 'SKILL.MD') continue;
-        try {
-          const st = statSync(f.fullPath);
-          if (FORBIDDEN_BINARY_EXT_RE.test(f.relPath) || st.size > MAX_QUARANTINE_FILE_BYTES) {
-            mergedExtra[f.relPath] = { oversizedOrBinary: true };
-          } else {
-            mergedExtra[f.relPath] = readFileSync(f.fullPath);
-          }
-        } catch {}
-      }
-    }
-  }
-
-  const resolvedTargetSkillsDir =
-    typeof targetSkillsDir === 'string' && targetSkillsDir.trim()
-      ? targetSkillsDir.trim()
-      : DEFAULT_SKILLS_ROOT;
-
-  const audit = quarantineAndAuditSkillCandidate({
-    slug: cleanSlug,
-    skillMarkdown: md,
-    extraFiles: mergedExtra,
-    existingSkillsRoot: existingSkillsRoot || resolvedTargetSkillsDir,
-    cacheDir,
-    lang,
-  });
-
-  if (!audit.ok) {
-    cleanupQuarantine(audit.quarantineDir);
-    cleanupQuarantine(quarantineDir);
-    return { ok: false, installed: false, blocked: true, error: audit.error, audit };
-  }
-
-  // Security threats from AgentShield are never bypassed, even with force=true.
-  if (audit.shieldBlockingCount > 0) {
-    cleanupQuarantine(audit.quarantineDir);
-    cleanupQuarantine(quarantineDir);
-    return {
-      ok: false,
-      installed: false,
-      blocked: true,
-      securityBlocked: true,
-      reasons: audit.reasons,
-      audit,
-    };
-  }
-
-  if (!audit.approved && !force) {
-    cleanupQuarantine(audit.quarantineDir);
-    cleanupQuarantine(quarantineDir);
-    return {
-      ok: false,
-      installed: false,
-      blocked: true,
-      reasons: audit.reasons,
-      audit,
-    };
-  }
-
-  if (dryRun) {
-    cleanupQuarantine(audit.quarantineDir);
-    cleanupQuarantine(quarantineDir);
-    return {
-      ok: true,
-      dryRun: true,
-      installed: false,
-      slug: cleanSlug,
-      audit,
-    };
-  }
-
-  const destDir = resolve(resolvedTargetSkillsDir, cleanSlug);
-  const rootAbs = resolve(resolvedTargetSkillsDir);
-  if (!destDir.startsWith(rootAbs + sep)) {
-    cleanupQuarantine(audit.quarantineDir);
-    if (quarantineDir && resolve(quarantineDir) !== resolve(audit.quarantineDir)) {
-      cleanupQuarantine(quarantineDir);
-    }
-    return { ok: false, installed: false, blocked: true, error: 'unsafe_target_path' };
-  }
-
-  const renameWithWinRetry = (src, dst) => {
-    const retryCodes = new Set(['EPERM', 'EBUSY', 'EACCES']);
-    for (let attempt = 0; attempt < 5; attempt++) {
-      try {
-        renameSync(src, dst);
-        return;
-      } catch (err) {
-        if (attempt < 4 && retryCodes.has(err?.code)) {
-          sleepSync(25 * (attempt + 1));
-          continue;
-        }
-        throw err;
-      }
-    }
-  };
+  let audit = null;
 
   try {
+    let md = typeof skillMarkdown === 'string' ? skillMarkdown : '';
+    const mergedExtra =
+      extraFiles && typeof extraFiles === 'object' && !Array.isArray(extraFiles) ? { ...extraFiles } : {};
+    const quarantineMdPath = quarantineDir ? join(quarantineDir, 'SKILL.md') : '';
+    if (!md && quarantineMdPath && existsSync(quarantineMdPath)) {
+      const mdStat = statSync(quarantineMdPath);
+      if (!mdStat.isFile()) {
+        return { ok: false, installed: false, error: 'skill_md_not_a_file' };
+      }
+      md = readFileSync(quarantineMdPath, 'utf8');
+      if (Object.keys(mergedExtra).length === 0) {
+        const qMeta = { truncated: false, maxDepthExceeded: false, maxFilesExceeded: false };
+        const qFiles = collectFilesRecursive(quarantineDir, quarantineDir, 0, [], {
+          maxDepth: MAX_QUARANTINE_DEPTH,
+          maxFiles: MAX_QUARANTINE_FILES,
+          meta: qMeta,
+        });
+        if (qMeta.truncated) {
+          return {
+            ok: false,
+            installed: false,
+            blocked: true,
+            securityBlocked: true,
+            error: 'skill_package_limits_exceeded',
+            reasons: [
+              isEn
+                ? `Skill package exceeds safety limits (max ${MAX_QUARANTINE_FILES} files, max depth ${MAX_QUARANTINE_DEPTH})`
+                : `Пакет навыка превышает безопасные лимиты (макс. ${MAX_QUARANTINE_FILES} файлов, макс. глубина ${MAX_QUARANTINE_DEPTH})`,
+            ],
+          };
+        }
+        for (const f of qFiles) {
+          if (f.relPath.toUpperCase() === 'SKILL.MD') continue;
+          try {
+            const st = statSync(f.fullPath);
+            if (FORBIDDEN_BINARY_EXT_RE.test(f.relPath) || st.size > MAX_QUARANTINE_FILE_BYTES) {
+              mergedExtra[f.relPath] = { oversizedOrBinary: true };
+            } else {
+              mergedExtra[f.relPath] = readFileSync(f.fullPath);
+            }
+          } catch {}
+        }
+      }
+    }
+
+    const resolvedTargetSkillsDir =
+      typeof targetSkillsDir === 'string' && targetSkillsDir.trim()
+        ? targetSkillsDir.trim()
+        : DEFAULT_SKILLS_ROOT;
+
+    audit = quarantineAndAuditSkillCandidate({
+      slug: cleanSlug,
+      skillMarkdown: md,
+      extraFiles: mergedExtra,
+      existingSkillsRoot: existingSkillsRoot || resolvedTargetSkillsDir,
+      cacheDir,
+      lang,
+    });
+
+    if (!audit.ok) {
+      return { ok: false, installed: false, blocked: true, error: audit.error, audit };
+    }
+
+    // Security threats from AgentShield are never bypassed, even with force=true.
+    if (audit.shieldBlockingCount > 0) {
+      return {
+        ok: false,
+        installed: false,
+        blocked: true,
+        securityBlocked: true,
+        reasons: audit.reasons,
+        audit,
+      };
+    }
+
+    if (!audit.approved && !force) {
+      return {
+        ok: false,
+        installed: false,
+        blocked: true,
+        reasons: audit.reasons,
+        audit,
+      };
+    }
+
+    if (dryRun) {
+      return {
+        ok: true,
+        dryRun: true,
+        installed: false,
+        slug: cleanSlug,
+        audit,
+      };
+    }
+
+    const destDir = resolve(resolvedTargetSkillsDir, cleanSlug);
+    const rootAbs = resolve(resolvedTargetSkillsDir);
+    if (!isPathInsideRoot(rootAbs, destDir)) {
+      return { ok: false, installed: false, blocked: true, error: 'unsafe_target_path' };
+    }
+
+    const renameWithWinRetry = (src, dst) => {
+      const retryCodes = new Set(['EPERM', 'EBUSY', 'EACCES']);
+      for (let attempt = 0; attempt < 5; attempt++) {
+        try {
+          renameSync(src, dst);
+          return;
+        } catch (err) {
+          if (attempt < 4 && retryCodes.has(err?.code)) {
+            sleepSync(25 * (attempt + 1));
+            continue;
+          }
+          throw err;
+        }
+      }
+    };
+
     if (existsSync(rootAbs) && !statSync(rootAbs).isDirectory()) {
       throw new Error(`Target skills path is not a directory: ${rootAbs}`);
     }
@@ -663,7 +667,7 @@ export function installQuarantinedSkill(opts = {}) {
           if (!safeRel) continue;
           const srcPath = resolve(qRootAbs, safeRel);
           const dstPath = resolve(stageDirAbs, safeRel);
-          if (!srcPath.startsWith(qRootAbs + sep) || !dstPath.startsWith(stageDirAbs + sep)) continue;
+          if (!isPathInsideRoot(qRootAbs, srcPath) || !isPathInsideRoot(stageDirAbs, dstPath)) continue;
           const lst = lstatSync(srcPath);
           if (!lst.isFile() || lst.isSymbolicLink()) continue;
           mkdirSync(dirname(dstPath), { recursive: true });
@@ -697,20 +701,58 @@ export function installQuarantinedSkill(opts = {}) {
         throw innerErr;
       }
     }, { maxWaitMs: 12000 });
+
+    return {
+      ok: true,
+      installed: true,
+      slug: cleanSlug,
+      installedDir: destDir,
+      audit,
+    };
   } finally {
-    cleanupQuarantine(audit.quarantineDir);
-    if (quarantineDir && resolve(quarantineDir) !== resolve(audit.quarantineDir)) {
+    if (audit?.quarantineDir) {
+      cleanupQuarantine(audit.quarantineDir);
+    }
+    if (quarantineDir && (!audit?.quarantineDir || resolve(quarantineDir) !== resolve(audit.quarantineDir))) {
       cleanupQuarantine(quarantineDir);
     }
   }
+}
 
-  return {
-    ok: true,
-    installed: true,
-    slug: cleanSlug,
-    installedDir: destDir,
-    audit,
-  };
+async function readResponseTextBounded(resp, maxBytes = MAX_QUARANTINE_FILE_BYTES) {
+  const rawLen = resp?.headers?.get?.('content-length');
+  if (rawLen !== null && rawLen !== undefined && rawLen !== '') {
+    const cl = Number(rawLen);
+    if (Number.isFinite(cl) && cl > maxBytes) {
+      return { ok: false, oversized: true, text: '' };
+    }
+  }
+  if (resp?.body && typeof resp.body.getReader === 'function') {
+    const reader = resp.body.getReader();
+    const chunks = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const buf = Buffer.isBuffer(value) ? value : Buffer.from(value);
+        totalBytes += buf.length;
+        if (totalBytes > maxBytes) {
+          try { await reader.cancel(); } catch {}
+          return { ok: false, oversized: true, text: '' };
+        }
+        chunks.push(buf);
+      }
+      return { ok: true, oversized: false, text: Buffer.concat(chunks).toString('utf8') };
+    } finally {
+      try { reader.releaseLock?.(); } catch {}
+    }
+  }
+  const text = await resp.text();
+  if (Buffer.byteLength(String(text || ''), 'utf8') > maxBytes) {
+    return { ok: false, oversized: true, text: '' };
+  }
+  return { ok: true, oversized: false, text: String(text || '') };
 }
 
 /**
@@ -736,6 +778,7 @@ export async function importSkillFromSource(opts = {}) {
     return { ok: false, installed: false, error: 'source_and_slug_required' };
   }
 
+  const safeTimeoutMs = Math.max(500, Math.min(30000, Math.round(Number(timeoutMs) || 5000)));
   const localAbs = resolve(cleanSource);
   if (existsSync(localAbs)) {
     const st = statSync(localAbs);
@@ -744,6 +787,9 @@ export async function importSkillFromSource(opts = {}) {
       return { ok: false, installed: false, error: 'local_skill_md_not_found' };
     }
     const mdSt = statSync(skillMdFile);
+    if (!mdSt.isFile()) {
+      return { ok: false, installed: false, error: 'local_skill_md_not_found' };
+    }
     if (mdSt.size > MAX_QUARANTINE_FILE_BYTES) {
       return {
         ok: false,
@@ -825,14 +871,21 @@ export async function importSkillFromSource(opts = {}) {
 
   let fetchedMd = '';
   let fetchedUrl = '';
+  let networkOrServerError = '';
+  let sawOversized = false;
   for (const url of candidateUrls) {
     try {
       const resp = await fetchImpl(url, {
         headers: { 'User-Agent': 'antigravity-model-router/3.28' },
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.timeout(safeTimeoutMs),
       });
       if (resp.ok) {
-        const text = await resp.text();
+        const readRes = await readResponseTextBounded(resp, MAX_QUARANTINE_FILE_BYTES);
+        if (!readRes.ok && readRes.oversized) {
+          sawOversized = true;
+          break;
+        }
+        const text = readRes.text;
         if (url.endsWith(`/${repo}/main/SKILL.md`)) {
           const repoShort = (repo.split('/')[1] || '').toLowerCase();
           const fmName = String(parseYamlFrontmatter(text)?.name || '').trim().toLowerCase();
@@ -844,10 +897,43 @@ export async function importSkillFromSource(opts = {}) {
         fetchedUrl = url;
         break;
       }
-    } catch {}
+      if (resp.status !== 404) {
+        networkOrServerError = `http_${resp.status}`;
+      }
+    } catch (err) {
+      networkOrServerError = String(err?.message || 'network_unavailable');
+    }
+  }
+
+  if (sawOversized) {
+    return {
+      ok: false,
+      installed: false,
+      blocked: true,
+      securityBlocked: true,
+      error: 'skill_file_oversized',
+      reasons: [
+        isEn
+          ? `SKILL.md exceeds safe limit ${Math.round(MAX_QUARANTINE_FILE_BYTES / 1024)} KB`
+          : `SKILL.md превышает безопасный лимит ${Math.round(MAX_QUARANTINE_FILE_BYTES / 1024)} КБ`,
+      ],
+      repo,
+      slug: cleanSlug,
+    };
   }
 
   if (!fetchedMd.trim()) {
+    if (networkOrServerError) {
+      return {
+        ok: false,
+        installed: false,
+        offlineFallback: true,
+        error: 'remote_fetch_failed',
+        details: networkOrServerError,
+        repo,
+        slug: cleanSlug,
+      };
+    }
     return { ok: false, installed: false, error: 'remote_skill_not_found', repo, slug: cleanSlug };
   }
 

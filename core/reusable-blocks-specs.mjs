@@ -8,7 +8,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureTunnelCacheDir, resolveTunnelCacheDir } from './cache-dir.mjs';
@@ -17,14 +17,15 @@ import { atomicWriteJsonSync, safeReadJsonSync, sleepSync, updateJsonAtomicSync,
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..');
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_WORKSPACES = 32;
 
 export const MAX_OPENSPEC_BYTES = 50 * 1024; // Strict 50 KB OpenSpec cap
 
-function resolveBaseCacheDir(customCacheDir = '') {
-  if (typeof customCacheDir === 'string' && customCacheDir.trim()) {
-    return ensureTunnelCacheDir(resolve(customCacheDir.trim()));
-  }
-  return ensureTunnelCacheDir(resolveTunnelCacheDir(PLUGIN_ROOT));
+function resolveBaseCacheDir(customCacheDir = '', { create = true } = {}) {
+  const dir = typeof customCacheDir === 'string' && customCacheDir.trim()
+    ? resolve(customCacheDir.trim())
+    : resolveTunnelCacheDir(PLUGIN_ROOT);
+  return create ? ensureTunnelCacheDir(dir) : dir;
 }
 
 function normWsHash(workspaceRoot = '') {
@@ -88,6 +89,24 @@ export function saveReusableBlock(opts = {}) {
       .sort((a, b) => Number(b[1]?.updatedAt || 0) - Number(a[1]?.updatedAt || 0))
       .slice(0, 40);
     workspaces[wsHash] = Object.fromEntries(entries);
+    const wsEntries = Object.entries(workspaces);
+    if (wsEntries.length > MAX_WORKSPACES) {
+      const bucketLatestTs = (b) => {
+        if (!b || typeof b !== 'object') return 0;
+        let maxTs = 0;
+        for (const item of Object.values(b)) {
+          const ts = Number(item?.updatedAt || 0);
+          if (Number.isFinite(ts) && ts > maxTs) maxTs = ts;
+        }
+        return maxTs;
+      };
+      wsEntries.sort((a, b) => {
+        if (a[0] === wsHash) return -1;
+        if (b[0] === wsHash) return 1;
+        return bucketLatestTs(b[1]) - bucketLatestTs(a[1]);
+      });
+      return { workspaces: Object.fromEntries(wsEntries.slice(0, MAX_WORKSPACES)) };
+    }
     return { workspaces };
   }, { spaces: 2 });
 
@@ -97,8 +116,9 @@ export function saveReusableBlock(opts = {}) {
 export function listReusableBlocks(opts = {}) {
   const { workspaceRoot = process.cwd(), query = '', cacheDir = '' } = opts && typeof opts === 'object' ? opts : {};
   const wsHash = normWsHash(workspaceRoot);
-  const file = join(resolveBaseCacheDir(cacheDir), 'reusable-blocks.json');
-  const doc = safeReadJsonSync(file, () => ({ workspaces: {} }), { selfHeal: true });
+  const file = join(resolveBaseCacheDir(cacheDir, { create: false }), 'reusable-blocks.json');
+  if (!existsSync(file)) return [];
+  const doc = safeReadJsonSync(file, () => ({ workspaces: {} }), { selfHeal: false });
   const bucket = doc?.workspaces?.[wsHash];
   if (!bucket || typeof bucket !== 'object') return [];
   const q = String(query || '').trim().toLowerCase();
@@ -106,10 +126,11 @@ export function listReusableBlocks(opts = {}) {
   if (!q) return all.sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0));
   const rawTokens = q.split(/\s+/).filter(Boolean);
   const longTokens = rawTokens.filter((t) => t.length >= 2);
-  const tokens = longTokens.length > 0 ? longTokens : [q];
+  const tokens = longTokens.length > 0 ? longTokens : rawTokens;
   return all
     .filter((b) => {
-      const hay = `${b.name} ${b.description || ''} ${(b.tags || []).join(' ')} ${b.command}`.toLowerCase();
+      const tagsStr = Array.isArray(b.tags) ? b.tags.join(' ') : '';
+      const hay = `${b.name} ${b.description || ''} ${tagsStr} ${b.command}`.toLowerCase();
       return tokens.some((t) => hay.includes(t));
     })
     .sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0));
@@ -121,9 +142,9 @@ export function listReusableBlocks(opts = {}) {
 
 const VALID_SPEC_PHASES = new Set(['explore', 'propose', 'apply', 'archive']);
 
-function resolveSpecsDir(workspaceRoot = process.cwd(), customCacheDir = '') {
-  const dir = join(resolveBaseCacheDir(customCacheDir), 'specs', normWsHash(workspaceRoot));
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+function resolveSpecsDir(workspaceRoot = process.cwd(), customCacheDir = '', { create = true } = {}) {
+  const dir = join(resolveBaseCacheDir(customCacheDir, { create }), 'specs', normWsHash(workspaceRoot));
+  if (create && !existsSync(dir)) mkdirSync(dir, { recursive: true });
   return dir;
 }
 
@@ -137,7 +158,9 @@ export function upsertOpenSpecDelta(opts = {}) {
     cacheDir = '',
     nowMs = Date.now(),
   } = opts && typeof opts === 'object' ? opts : {};
-  const slug = sanitizeSpecSlug(rawSlug || title);
+  const cleanRawSlug = String(rawSlug || '').trim();
+  const cleanTitle = String(title || '').trim();
+  const slug = sanitizeSpecSlug(cleanRawSlug || cleanTitle);
   if (!slug) {
     return { ok: false, error: 'invalid_spec_slug' };
   }
@@ -153,49 +176,39 @@ export function upsertOpenSpecDelta(opts = {}) {
     };
   }
 
-  const dir = resolveSpecsDir(workspaceRoot, cacheDir);
+  const rawNow = Number(nowMs);
+  const safeNowMs = Number.isFinite(rawNow) && Math.abs(rawNow) <= 8.64e15 ? rawNow : Date.now();
+  const dir = resolveSpecsDir(workspaceRoot, cacheDir, { create: true });
   const metaPath = join(dir, `${slug}.meta.json`);
   const mdPath = join(dir, `${slug}.md`);
   let savedMeta = null;
-  withFileLockSync(metaPath, () => {
-    const existingMeta = existsSync(metaPath)
-      ? safeReadJsonSync(metaPath, () => null, { selfHeal: false })
-      : null;
-    savedMeta = {
-      slug,
-      title: String(title || existingMeta?.title || slug).trim().slice(0, 140),
-      phase: cleanPhase,
-      byteLength,
-      updatedAt: new Date(nowMs).toISOString(),
-      updatedAtMs: nowMs,
-    };
-    const tmpMd = `${mdPath}.${process.pid}.${Date.now()}.tmp`;
-    try {
-      writeFileSync(tmpMd, filePayload, 'utf8');
-      for (let attempt = 0; attempt < 3; attempt++) {
-        try {
-          renameSync(tmpMd, mdPath);
-          break;
-        } catch (err) {
-          if ((err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES') && attempt < 2) {
-            sleepSync(25 * (attempt + 1));
-            continue;
-          }
-          throw err;
-        }
-      }
+  try {
+    withFileLockSync(metaPath, () => {
+      const existingMeta = existsSync(metaPath)
+        ? safeReadJsonSync(metaPath, () => null, { selfHeal: false })
+        : null;
+      savedMeta = {
+        slug,
+        title: (cleanTitle || String(existingMeta?.title || '').trim() || slug).slice(0, 140),
+        phase: cleanPhase,
+        byteLength,
+        updatedAt: new Date(safeNowMs).toISOString(),
+        updatedAtMs: safeNowMs,
+      };
+      atomicWriteJsonSync(mdPath, filePayload, { raw: true });
       atomicWriteJsonSync(metaPath, savedMeta);
-    } finally {
-      try { if (existsSync(tmpMd)) unlinkSync(tmpMd); } catch {}
-    }
-  });
+    });
+  } catch (err) {
+    return { ok: false, error: `spec_write_error: ${err?.message || 'unknown'}` };
+  }
 
   return { ok: true, spec: savedMeta, mdPath };
 }
 
 export function listOpenSpecDeltas(opts = {}) {
   const { workspaceRoot = process.cwd(), includeArchived = false, cacheDir = '' } = opts && typeof opts === 'object' ? opts : {};
-  const dir = resolveSpecsDir(workspaceRoot, cacheDir);
+  const dir = resolveSpecsDir(workspaceRoot, cacheDir, { create: false });
+  if (!existsSync(dir)) return [];
   let files = [];
   try {
     files = readdirSync(dir).filter((f) => f.endsWith('.meta.json'));
@@ -216,7 +229,8 @@ export function readOpenSpecDelta(opts = {}) {
   const { workspaceRoot = process.cwd(), slug: rawSlug = '', cacheDir = '' } = opts && typeof opts === 'object' ? opts : {};
   const slug = sanitizeSpecSlug(rawSlug);
   if (!slug) return { ok: false, error: 'invalid_spec_slug' };
-  const dir = resolveSpecsDir(workspaceRoot, cacheDir);
+  const dir = resolveSpecsDir(workspaceRoot, cacheDir, { create: false });
+  if (!existsSync(dir)) return { ok: false, error: 'spec_not_found' };
   const metaPath = join(dir, `${slug}.meta.json`);
   const mdPath = join(dir, `${slug}.md`);
   if (!existsSync(metaPath) || !existsSync(mdPath)) {

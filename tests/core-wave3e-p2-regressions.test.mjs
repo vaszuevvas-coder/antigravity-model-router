@@ -20,6 +20,22 @@ import {
   getSessionHandoff,
   recordHandoffGoal,
 } from '../core/session-handoff.mjs';
+import {
+  importSkillFromSource,
+  installQuarantinedSkill,
+  searchSkillsCatalog,
+} from '../core/skill-registry-bridge.mjs';
+import {
+  promoteInstinctToSkill,
+  resetSkillCrystallizerState,
+} from '../core/skill-crystallizer.mjs';
+import {
+  listOpenSpecDeltas,
+  listReusableBlocks,
+  readOpenSpecDelta,
+  saveReusableBlock,
+  upsertOpenSpecDelta,
+} from '../core/reusable-blocks-specs.mjs';
 
 const tempDirs = [];
 registerSuiteLifecycle(test, {
@@ -385,4 +401,211 @@ test('AUD-174, AUD-175, AUD-176, AUD-178, AUD-179: session-handoff normalization
   // AUD-175: mixed-case / backslash comparison in getSessionHandoff
   const readUpper = getSessionHandoff(realWs2.toUpperCase());
   assert.deepEqual(readUpper.recentGoals, ['fresh goal']);
+});
+
+// ============================================================================
+// Subgroup 3E.2 — skill-registry-bridge, skill-crystallizer, reusable-blocks-specs
+// ============================================================================
+
+test('AUD-266, AUD-267, AUD-268, AUD-269: skill-registry-bridge bounds, ADS/path sanitization, EISDIR & quarantine cleanup, fetch errors', async () => {
+  const tmpWs = makeTempDir('amr-w3e-srb-');
+  const skillsTarget = path.join(tmpWs, 'skills-out');
+  const cacheDir = path.join(tmpWs, 'cache');
+  tempDirs.push(tmpWs);
+
+  // AUD-269: empty skillsRoot falls back to DEFAULT_SKILLS_ROOT, limit clamped 1..50, timeoutMs clamped
+  const searchRes = await searchSkillsCatalog({
+    query: 'skill',
+    workspaceRoot: tmpWs,
+    skillsRoot: '   ',
+    includeRemote: false,
+    limit: 999,
+    timeoutMs: 10,
+  });
+  assert.equal(searchRes.ok, true);
+  assert.ok(searchRes.localMatches.length <= 50);
+
+  // AUD-269: 119 extra files + empty subdir must NOT trigger off-by-one maxFilesExceeded
+  const srcSkillDir = path.join(tmpWs, 'src-119');
+  fs.mkdirSync(path.join(srcSkillDir, 'references', 'empty-sub'), { recursive: true });
+  fs.writeFileSync(
+    path.join(srcSkillDir, 'SKILL.md'),
+    '---\nname: exact-limit-skill\ndescription: Helps verify exact quarantine file limit checks without off-by-one errors in local skill imports.\n---\n\n# Exact Limit Skill\n\n## When to use\nUse when verifying quarantine file count limits.\n\n## Workflow\n1. Run check.\n',
+    'utf8'
+  );
+  for (let i = 0; i < 119; i++) {
+    fs.writeFileSync(path.join(srcSkillDir, 'references', `ref-${i}.md`), `Ref ${i}\n`, 'utf8');
+  }
+  const exactRes = await importSkillFromSource({
+    source: srcSkillDir,
+    slug: 'exact-limit-skill',
+    targetSkillsDir: skillsTarget,
+    existingSkillsRoot: skillsTarget,
+    cacheDir,
+    dryRun: true,
+    force: true,
+    lang: 'en',
+  });
+  assert.notEqual(exactRes.error, 'skill_package_limits_exceeded');
+
+  // AUD-268: Windows NTFS ADS `::$DATA` and reserved names rejected during staging
+  const adsRes = installQuarantinedSkill({
+    slug: 'ads-check-skill',
+    skillMarkdown: '---\nname: ads-check-skill\ndescription: Checks NTFS ADS sanitization and root containment in skill-registry-bridge.\n---\n\n# ADS Check\n\n## When to use\nUse in tests.\n',
+    extraFiles: {
+      'references/evil.txt::$DATA': 'ads payload',
+      'references/CON.txt': 'reserved name',
+      'references/safe.md': 'safe content',
+    },
+    targetSkillsDir: skillsTarget,
+    existingSkillsRoot: skillsTarget,
+    cacheDir,
+    force: true,
+    lang: 'en',
+  });
+  assert.equal(adsRes.ok, true);
+  assert.equal(fs.existsSync(path.join(skillsTarget, 'ads-check-skill', 'references', 'safe.md')), true);
+  assert.equal(fs.existsSync(path.join(skillsTarget, 'ads-check-skill', 'references', 'CON.txt')), false);
+
+  // AUD-267: SKILL.md as directory must return structured error (not EISDIR) and clean quarantineDir
+  const qDirEisdir = path.join(tmpWs, 'skill-quarantine', 'q-eisdir', 'demo');
+  fs.mkdirSync(path.join(qDirEisdir, 'SKILL.md'), { recursive: true });
+  const eisdirRes = installQuarantinedSkill({
+    quarantineDir: qDirEisdir,
+    slug: 'eisdir-skill',
+    targetSkillsDir: skillsTarget,
+    existingSkillsRoot: skillsTarget,
+    cacheDir,
+    lang: 'en',
+  });
+  assert.equal(eisdirRes.ok, false);
+  assert.equal(eisdirRes.error, 'skill_md_not_a_file');
+  assert.equal(fs.existsSync(qDirEisdir), false);
+
+  // AUD-266: network/timeout error -> remote_fetch_failed + offlineFallback:true; 404 -> remote_skill_not_found; oversized stream -> skill_file_oversized
+  const netFail = await importSkillFromSource({
+    source: 'owner/repo',
+    slug: 'net-fail-skill',
+    targetSkillsDir: skillsTarget,
+    cacheDir,
+    fetchImpl: async () => {
+      throw new Error('connect ETIMEDOUT');
+    },
+  });
+  assert.equal(netFail.ok, false);
+  assert.equal(netFail.error, 'remote_fetch_failed');
+  assert.equal(netFail.offlineFallback, true);
+
+  const notFound = await importSkillFromSource({
+    source: 'owner/repo',
+    slug: 'missing-skill',
+    targetSkillsDir: skillsTarget,
+    cacheDir,
+    fetchImpl: async () => ({ ok: false, status: 404 }),
+  });
+  assert.equal(notFound.ok, false);
+  assert.equal(notFound.error, 'remote_skill_not_found');
+
+  const oversizedStream = await importSkillFromSource({
+    source: 'owner/repo',
+    slug: 'huge-skill',
+    targetSkillsDir: skillsTarget,
+    cacheDir,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(new Uint8Array(600 * 1024));
+          controller.close();
+        },
+      }),
+    }),
+  });
+  assert.equal(oversizedStream.ok, false);
+  assert.equal(oversizedStream.error, 'skill_file_oversized');
+});
+
+test('AUD-316, AUD-317: skill-crystallizer checks markInstinctPromoted result and atomically resets state', () => {
+  const tmpWs = makeTempDir('amr-w3e-crys-');
+  const skillsDir = path.join(tmpWs, 'skills');
+  tempDirs.push(tmpWs);
+
+  // AUD-317: markInstinctPromoted failure must propagate ok:false
+  const fakeHub = {
+    getInstinctById: () => ({ id: 'inst-1', pattern: 'Always verify lock return codes', category: 'invariant' }),
+    markInstinctPromoted: () => ({ ok: false, error: 'sqlite_busy' }),
+  };
+  const promRes = promoteInstinctToSkill({
+    instinctId: 'inst-1',
+    workspaceRoot: tmpWs,
+    skillSlug: 'promote-fail-test',
+    targetDir: skillsDir,
+    hub: fakeHub,
+  });
+  assert.equal(promRes.ok, false);
+  assert.equal(promRes.error, 'sqlite_busy');
+
+  // AUD-316: resetSkillCrystallizerState resets atomically under SUITE_CACHE_DIR
+  const resetState = resetSkillCrystallizerState();
+  assert.equal(resetState.totalCrystallized, 0);
+  const crysFile = path.join(SUITE_CACHE_DIR, 'skill-crystallizer.json');
+  assert.equal(fs.existsSync(crysFile), true);
+});
+
+test('AUD-254, AUD-255, AUD-256, AUD-257: reusable-blocks-specs read-only dir creation, workspace cap, tags/trim, and atomic write', () => {
+  const baseCache = makeTempDir('amr-w3e-rbs-');
+  const wsFresh = makeTempDir('amr-w3e-rbs-ws-');
+  tempDirs.push(baseCache, wsFresh);
+
+  // AUD-254: read-only calls must NOT create .cache/specs/<hash> or reusable-blocks.json
+  assert.deepEqual(listReusableBlocks({ workspaceRoot: wsFresh, cacheDir: baseCache }), []);
+  assert.deepEqual(listOpenSpecDeltas({ workspaceRoot: wsFresh, cacheDir: baseCache }), []);
+  assert.deepEqual(readOpenSpecDelta({ workspaceRoot: wsFresh, slug: 'missing', cacheDir: baseCache }), {
+    ok: false,
+    error: 'spec_not_found',
+  });
+  assert.equal(fs.existsSync(path.join(baseCache, 'specs')), false);
+  assert.equal(fs.existsSync(path.join(baseCache, 'reusable-blocks.json')), false);
+
+  // AUD-255: workspaces map is capped at 32 buckets
+  for (let i = 0; i < 40; i++) {
+    const wsI = path.join(baseCache, `ws-${i}`);
+    const saved = saveReusableBlock({
+      workspaceRoot: wsI,
+      name: `blk-${i}`,
+      command: `echo ${i}`,
+      cacheDir: baseCache,
+      nowMs: 1_700_000_000_000 + i * 1000,
+    });
+    assert.equal(saved.ok, true);
+  }
+  const blocksDoc = JSON.parse(fs.readFileSync(path.join(baseCache, 'reusable-blocks.json'), 'utf8'));
+  assert.ok(Object.keys(blocksDoc.workspaces).length <= 32);
+
+  // AUD-257: listReusableBlocks survives non-array tags and handles single-char query fallback
+  const wsTags = path.join(baseCache, 'ws-39');
+  const wsHash39 = Object.keys(blocksDoc.workspaces).find((h) => blocksDoc.workspaces[h]['blk-39']);
+  assert.ok(wsHash39);
+  blocksDoc.workspaces[wsHash39]['blk-39'].tags = 'not-an-array';
+  fs.writeFileSync(path.join(baseCache, 'reusable-blocks.json'), JSON.stringify(blocksDoc), 'utf8');
+  const foundShort = listReusableBlocks({ workspaceRoot: wsTags, query: '3', cacheDir: baseCache });
+  assert.equal(foundShort.length, 1);
+
+  // AUD-256 & AUD-257: upsertOpenSpecDelta trims whitespace slug/title, validates invalid nowMs, and writes atomically
+  const specRes = upsertOpenSpecDelta({
+    workspaceRoot: wsFresh,
+    slug: '   ',
+    title: '  My Feature Spec  ',
+    content: '# Spec body',
+    cacheDir: baseCache,
+    nowMs: Number.NaN,
+  });
+  assert.equal(specRes.ok, true);
+  assert.equal(specRes.spec.slug, 'my-feature-spec');
+  assert.equal(specRes.spec.title, 'My Feature Spec');
+  const readBack = readOpenSpecDelta({ workspaceRoot: wsFresh, slug: 'my-feature-spec', cacheDir: baseCache });
+  assert.equal(readBack.ok, true);
+  assert.match(readBack.content, /# Spec body/);
 });

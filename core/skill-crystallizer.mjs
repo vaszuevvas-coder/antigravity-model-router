@@ -1391,7 +1391,15 @@ export function promoteInstinctToSkill({
     return { ok: false, error: res?.error || 'crystallize_failed', instinctId, skillSlug: targetSlug };
   }
 
-  hub.markInstinctPromoted({ id: instinct.id, skillSlug: res.slug || targetSlug, workspaceRoot });
+  const markRes = hub.markInstinctPromoted({ id: instinct.id, skillSlug: res.slug || targetSlug, workspaceRoot });
+  if (!markRes?.ok) {
+    return {
+      ok: false,
+      error: markRes?.error || 'mark_promoted_failed',
+      instinctId: instinct.id,
+      skillSlug: res.slug || targetSlug,
+    };
+  }
   return {
     ok: true,
     instinctId: instinct.id,
@@ -1478,6 +1486,6 @@ export {
 export function resetSkillCrystallizerState() {
   ensureCacheDir();
   const initial = createInitialState();
-  atomicWriteJsonSync(getCrystallizerStateFile(), initial);
+  updateJsonAtomicSync(getCrystallizerStateFile(), createInitialState, () => initial);
   return initial;
 }
