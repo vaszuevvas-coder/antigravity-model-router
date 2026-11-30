@@ -19,7 +19,7 @@ const __filename = fileURLToPath(import.meta.url);
 const MAX_MEDIA_BYTES = 15 * 1024 * 1024;
 const MAX_API_JSON_BYTES = 2 * 1024 * 1024;
 const ALLOWED_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.svg', '.gif']);
-const ALLOWED_AUDIO_EXTS = new Set(['.mp3', '.wav', '.ogg', '.flac', '.m4a', '.aac']);
+const ALLOWED_AUDIO_EXTS = new Set(['.mp3', '.wav', '.ogg', '.flac', '.m4a', '.aac', '.webm']);
 const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif', 'image/svg+xml']);
 const ALLOWED_AUDIO_MIMES = new Set(['audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav', 'audio/wave', 'audio/ogg', 'audio/flac', 'audio/x-flac', 'audio/mp4', 'audio/aac', 'audio/webm']);
 
@@ -165,6 +165,9 @@ function inferMediaExt(rawUrl = '', contentType = '', mediaType = 'images') {
   if (ct.includes('flac')) return '.flac';
   if (ct.includes('wav')) return '.wav';
   if (ct.includes('ogg')) return '.ogg';
+  if (ct.includes('mp4')) return '.m4a';
+  if (ct.includes('aac')) return '.aac';
+  if (ct.includes('webm')) return '.webm';
   if (ct.includes('mpeg') || ct.includes('mp3')) return '.mp3';
   return isAudio ? '.mp3' : '.jpg';
 }
@@ -176,9 +179,25 @@ function matchesRequestedWikimediaLicense(itemLicense = '', requestedLicense = '
     .map((s) => s.trim())
     .filter(Boolean);
   if (reqTokens.length === 0) return true;
-  const onlyPdOrCc0 = reqTokens.every((t) => t === 'cc0' || t === 'pdm');
-  if (!onlyPdOrCc0) return true;
-  return /(?:cc0|public\s*domain|pd-)/i.test(String(itemLicense || ''));
+  const lic = String(itemLicense || '').toLowerCase().trim();
+  if (!lic || lic === 'cc') return false;
+  if (/\b(?:gfdl|fair\s*use|non-?free|copyrighted|all\s*rights\s*reserved)\b/i.test(lic)) {
+    return false;
+  }
+  if (/\bcc[\s-]*by\b/i.test(lic)) {
+    const hasSa = /(?:^|[\s-])sa\b/i.test(lic);
+    const hasNc = /(?:^|[\s-])nc\b/i.test(lic);
+    const hasNd = /(?:^|[\s-])nd\b/i.test(lic);
+    const parts = ['by'];
+    if (hasNc) parts.push('nc');
+    if (hasNd) parts.push('nd');
+    if (hasSa) parts.push('sa');
+    return reqTokens.includes(parts.join('-'));
+  }
+  if (/(?:cc0|cc-zero|public\s*domain|no\s*restrictions|\bpd\b|pd-)/i.test(lic)) {
+    return reqTokens.includes('cc0') || reqTokens.includes('pdm');
+  }
+  return false;
 }
 
 async function fetchWikimediaFallbackImages({ query, limit = 6, license = '', fetchImpl, timeoutMs }) {
@@ -306,6 +325,7 @@ export async function searchOpenMedia(opts = {}) {
   }
 
   const downloadedFiles = [];
+  const downloadErrors = [];
   if (download && outDir && items.length > 0) {
     const absOut = path.resolve(outDir);
     fs.mkdirSync(absOut, { recursive: true });
@@ -315,12 +335,22 @@ export async function searchOpenMedia(opts = {}) {
       try {
         assetGuard = await safeFetchWithRedirectGuard(item.url, { fetchImpl, timeoutMs: safeTimeoutMs });
         if (!assetGuard.ok || !assetGuard.res?.ok) {
+          downloadErrors.push({
+            url: item.url,
+            reason: !assetGuard.ok
+              ? (assetGuard.reason || 'fetch_failed')
+              : `http_${assetGuard.status || assetGuard.res?.status || 'error'}`,
+          });
           await releaseGuard(assetGuard);
           continue;
         }
         const ct = String(assetGuard.res.headers?.get?.('content-type') || '').toLowerCase();
         const resolvedUrl = assetGuard.finalUrl || item.url;
         if (!isAllowedMediaContentType(resolvedUrl, ct, mediaType)) {
+          downloadErrors.push({
+            url: item.url,
+            reason: `disallowed_content_type:${ct || 'unknown'}`,
+          });
           await releaseGuard(assetGuard);
           continue;
         }
@@ -328,14 +358,24 @@ export async function searchOpenMedia(opts = {}) {
           timeoutMs: assetGuard.remainingTimeoutMs || safeTimeoutMs,
           signal: assetGuard.signal,
         });
-        if (buf.length === 0 || buf.length > MAX_MEDIA_BYTES) continue;
+        if (buf.length === 0 || buf.length > MAX_MEDIA_BYTES) {
+          downloadErrors.push({
+            url: item.url,
+            reason: buf.length === 0 ? 'empty_response' : 'size_limit_exceeded',
+          });
+          continue;
+        }
         const ext = inferMediaExt(resolvedUrl, ct, mediaType);
         const fileName = `${String(i + 1).padStart(2, '0')}-${slugifyFilePart(item.title, 'asset')}${ext}`;
         const destPath = path.join(absOut, fileName);
         fs.writeFileSync(destPath, buf);
         item.localPath = destPath;
         downloadedFiles.push(destPath);
-      } catch {
+      } catch (err) {
+        downloadErrors.push({
+          url: item.url,
+          reason: err?.message || 'download_error',
+        });
       } finally {
         assetGuard?.clearDeadline?.();
       }
@@ -357,6 +397,7 @@ export async function searchOpenMedia(opts = {}) {
   return {
     ok,
     ...(error ? { error } : {}),
+    ...(downloadErrors.length > 0 ? { downloadErrors } : {}),
     source,
     query: cleanQuery,
     mediaType: mediaType === 'audio' ? 'audio' : 'images',

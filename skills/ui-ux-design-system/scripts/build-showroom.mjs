@@ -74,6 +74,9 @@ function resolveReferenceImageSrc(rawRef) {
   if (/^data:/i.test(trimmed) || /^[a-zA-Z][a-zA-Z0-9+.-]{1,31}:/.test(trimmed)) {
     return '';
   }
+  if (/^(?:\\\\|\/\/)/.test(trimmed)) {
+    return '';
+  }
   try {
     const resolved = path.resolve(trimmed);
     if (fs.existsSync(resolved)) {
@@ -1306,6 +1309,10 @@ export function runHeadlessBrowserSync(browserExe, args = [], timeoutMs = 8000) 
  * Uses headless Edge/Chrome when available and falls back to the built-in pure-Node PNG renderer.
  */
 export function generateShowroomVisualPreviews(spec = {}, outputDir, options = {}) {
+  if (typeof outputDir !== 'string' || !outputDir.trim()) {
+    return { ok: false, error: 'invalid_output_dir', screenshots: [], overviewScreenshot: '', carouselMarkdown: '' };
+  }
+  const absOutputDir = path.resolve(outputDir.trim());
   const safeOpts = options && typeof options === 'object' ? options : {};
   const safeSpec = spec && typeof spec === 'object' ? spec : {};
   const prevLang = normalizeLang(safeOpts.lang || safeSpec.lang || readActiveUiLanguage(), 'en');
@@ -1313,7 +1320,7 @@ export function generateShowroomVisualPreviews(spec = {}, outputDir, options = {
   const res = generateShowroomHtml(safeSpec, { lang: prevLang });
   if (!res.ok) return { ok: false, screenshots: [], overviewScreenshot: '', carouselMarkdown: '' };
 
-  fs.mkdirSync(outputDir, { recursive: true });
+  fs.mkdirSync(absOutputDir, { recursive: true });
   const variants = (res.variants || []).map((rawV) => (
     rawV && typeof rawV === 'object' && !Array.isArray(rawV) ? rawV : {}
   ));
@@ -1329,7 +1336,7 @@ export function generateShowroomVisualPreviews(spec = {}, outputDir, options = {
     }
   }
 
-  const overviewPath = path.join(outputDir, 'showroom-overview.png');
+  const overviewPath = path.join(absOutputDir, 'showroom-overview.png');
   const usedBadges = new Set();
   try {
     for (let i = 0; i < variants.length; i++) {
@@ -1342,7 +1349,7 @@ export function generateShowroomVisualPreviews(spec = {}, outputDir, options = {
         suffix++;
       }
       usedBadges.add(badge.toLowerCase());
-      const pngPath = path.join(outputDir, `variant-${badge}.png`);
+      const pngPath = path.join(absOutputDir, `variant-${badge}.png`);
       let capturedByBrowser = false;
 
       if (browserExe && tmpProfileDir) {
@@ -1513,14 +1520,34 @@ if (isMain) {
       shouldOpen = true;
     } else if (arg === '--fast-png') {
       fastPng = true;
-    } else if (arg === '--lang' && rawArgs[i + 1]) {
-      cliLang = rawArgs[++i];
+    } else if (arg === '--lang') {
+      const val = rawArgs[i + 1];
+      if (!val || val.startsWith('-')) {
+        console.error(JSON.stringify({ ok: false, error: 'Missing value for --lang' }));
+        process.exit(1);
+      }
+      cliLang = rawArgs[++i].trim();
     } else if (arg.startsWith('--lang=')) {
-      cliLang = arg.slice('--lang='.length);
-    } else if (arg === '--artifact-dir' && rawArgs[i + 1]) {
-      artifactDir = path.resolve(rawArgs[++i]);
+      const val = arg.slice('--lang='.length).trim();
+      if (!val) {
+        console.error(JSON.stringify({ ok: false, error: 'Empty value for --lang' }));
+        process.exit(1);
+      }
+      cliLang = val;
+    } else if (arg === '--artifact-dir') {
+      const val = rawArgs[i + 1];
+      if (!val || val.startsWith('-')) {
+        console.error(JSON.stringify({ ok: false, error: 'Missing value for --artifact-dir' }));
+        process.exit(1);
+      }
+      artifactDir = path.resolve(rawArgs[++i].trim());
     } else if (arg.startsWith('--artifact-dir=')) {
-      artifactDir = path.resolve(arg.slice('--artifact-dir='.length));
+      const val = arg.slice('--artifact-dir='.length).trim();
+      if (!val) {
+        console.error(JSON.stringify({ ok: false, error: 'Empty value for --artifact-dir' }));
+        process.exit(1);
+      }
+      artifactDir = path.resolve(val);
     } else if (arg !== '--demo' && !arg.startsWith('-')) {
       positional.push(arg);
     }

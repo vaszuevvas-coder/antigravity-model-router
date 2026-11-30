@@ -579,9 +579,17 @@ function detectImageExtensionFromBuffer(buf) {
   return '';
 }
 
+const MAX_SAFE_TIMEOUT_MS = 2_147_483_647;
+
+function normalizePositiveTimeoutMs(raw, maxMs = 60_000) {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(Math.min(maxMs, MAX_SAFE_TIMEOUT_MS), Math.floor(n));
+}
+
 export async function readResponseBufferLimited(res, maxBytes, opts = {}) {
   const safeOpts = opts && typeof opts === 'object' ? opts : {};
-  const timeoutMs = Number(safeOpts.timeoutMs) > 0 ? Math.floor(Number(safeOpts.timeoutMs)) : 0;
+  const timeoutMs = normalizePositiveTimeoutMs(safeOpts.timeoutMs, 60_000);
   const externalSignal = safeOpts.signal || null;
 
   if (res?.body && typeof res.body.getReader === 'function') {
@@ -640,7 +648,14 @@ export async function readResponseBufferLimited(res, maxBytes, opts = {}) {
   }
 
   let timer = null;
-  const readPromise = Promise.resolve(res.arrayBuffer()).then((ab) => Buffer.from(ab));
+  let readPromise;
+  if (typeof res?.arrayBuffer === 'function') {
+    readPromise = Promise.resolve(res.arrayBuffer()).then((ab) => Buffer.from(ab));
+  } else if (typeof res?.text === 'function') {
+    readPromise = Promise.resolve(res.text()).then((txt) => Buffer.from(String(txt ?? ''), 'utf8'));
+  } else {
+    throw new TypeError('Response does not provide body, arrayBuffer(), or text()');
+  }
   const raceList = [readPromise];
   if (timeoutMs > 0) {
     raceList.push(
@@ -668,7 +683,7 @@ export async function readResponseBufferLimited(res, maxBytes, opts = {}) {
 export async function readResponseJsonLimited(res, maxBytes = 2 * 1024 * 1024, opts = {}) {
   if (!res?.body && typeof res?.arrayBuffer !== 'function' && typeof res?.text !== 'function' && typeof res?.json === 'function') {
     const safeOpts = opts && typeof opts === 'object' ? opts : {};
-    const timeoutMs = Number(safeOpts.timeoutMs) > 0 ? Math.floor(Number(safeOpts.timeoutMs)) : 0;
+    const timeoutMs = normalizePositiveTimeoutMs(safeOpts.timeoutMs, 60_000);
     let timer = null;
     const race = [Promise.resolve(res.json())];
     if (timeoutMs > 0) {
@@ -851,8 +866,11 @@ function resolveAbsoluteCandidateUrl(candidate, baseUrl) {
 }
 
 export function buildSafeHeadlessScreenshotArgs({ hostname, resolvedIp, tmpProfileDir, outPngPath, targetUrl }) {
-  const hostRule = hostname && resolvedIp
-    ? `MAP ${hostname} ${resolvedIp}, MAP * ~NOTFOUND`
+  const formattedIp = resolvedIp && resolvedIp.includes(':') && !resolvedIp.startsWith('[')
+    ? `[${resolvedIp}]`
+    : resolvedIp;
+  const hostRule = hostname && formattedIp
+    ? `MAP ${hostname} ${formattedIp}, MAP * ~NOTFOUND`
     : 'MAP * ~NOTFOUND';
   return [
     '--headless',
@@ -871,6 +889,7 @@ export function buildSafeHeadlessScreenshotArgs({ hostname, resolvedIp, tmpProfi
 }
 
 async function tryCaptureHeadlessScreenshot(targetUrl, outPngPath, opts = {}) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
   const browserExe = findHeadlessBrowserExecutable();
   if (!browserExe) return false;
   const v = validatePublicRefUrl(targetUrl);
@@ -885,10 +904,18 @@ async function tryCaptureHeadlessScreenshot(targetUrl, outPngPath, opts = {}) {
   if (!cleanHost || net.isIP(cleanHost) !== 0 || !/^[a-z0-9.-]+$/i.test(cleanHost)) {
     return false;
   }
-  const lookupFn = typeof opts.lookupImpl === 'function' ? opts.lookupImpl : (h) => dns.lookup(h, { all: true });
+  const safeTimeoutMs = normalizePositiveTimeoutMs(safeOpts.timeoutMs, 60_000) || 7000;
+  const lookupFn = typeof safeOpts.lookupImpl === 'function' ? safeOpts.lookupImpl : (h) => dns.lookup(h, { all: true });
   let resolvedIp = '';
+  let dnsTimer = null;
   try {
-    const records = await lookupFn(cleanHost);
+    const records = await Promise.race([
+      Promise.resolve(lookupFn(cleanHost)),
+      new Promise((_, rej) => {
+        dnsTimer = setTimeout(() => rej(new Error('dns_timeout')), Math.max(100, Math.min(3000, safeTimeoutMs)));
+        if (typeof dnsTimer.unref === 'function') dnsTimer.unref();
+      }),
+    ]);
     const list = Array.isArray(records) ? records : [records];
     if (list.length === 0) return false;
     for (const rec of list) {
@@ -900,6 +927,8 @@ async function tryCaptureHeadlessScreenshot(targetUrl, outPngPath, opts = {}) {
     if (!resolvedIp || isPrivateOrLoopbackHost(resolvedIp)) return false;
   } catch {
     return false;
+  } finally {
+    if (dnsTimer) clearTimeout(dnsTimer);
   }
 
   let tmpProfileDir = null;
@@ -919,7 +948,6 @@ async function tryCaptureHeadlessScreenshot(targetUrl, outPngPath, opts = {}) {
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
-        try { proc.kill(); } catch {}
         if (process.platform === 'win32' && proc.pid) {
           try {
             execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
@@ -928,9 +956,25 @@ async function tryCaptureHeadlessScreenshot(targetUrl, outPngPath, opts = {}) {
               timeout: 2000,
             });
           } catch {}
+          try { proc.kill(); } catch {}
+          resolveDone(false);
+          return;
         }
-        resolveDone(false);
-      }, 7000);
+        try { proc.kill('SIGTERM'); } catch {}
+        if (proc.exitCode !== null || proc.signalCode !== null) {
+          resolveDone(false);
+          return;
+        }
+        const killWait = setTimeout(() => {
+          try { proc.kill('SIGKILL'); } catch {}
+          resolveDone(false);
+        }, 400);
+        if (typeof killWait.unref === 'function') killWait.unref();
+        proc.once('exit', () => {
+          clearTimeout(killWait);
+          resolveDone(false);
+        });
+      }, safeTimeoutMs);
       proc.once('error', () => {
         if (settled) return;
         settled = true;
@@ -976,15 +1020,78 @@ function loadCachedReference(cacheDir, url, ttlMs, lang = 'en') {
   }
 }
 
-function saveCachedReference(cacheDir, url, card, localImagePath, lang = 'en') {
+const MAX_CACHE_ENTRIES = 60;
+
+function atomicWriteFileSync(destPath, data, encoding = undefined) {
+  const tmpPath = `${destPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    if (encoding !== undefined) {
+      fs.writeFileSync(tmpPath, data, encoding);
+    } else {
+      fs.writeFileSync(tmpPath, data);
+    }
+    fs.renameSync(tmpPath, destPath);
+  } catch (err) {
+    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+    throw err;
+  }
+}
+
+function pruneWebRefCache(cacheDir, { ttlMs = DEFAULT_CACHE_TTL_MS, maxEntries = MAX_CACHE_ENTRIES } = {}) {
+  try {
+    if (!fs.existsSync(cacheDir)) return;
+    const entries = fs.readdirSync(cacheDir, { withFileTypes: true });
+    const now = Date.now();
+    const valid = [];
+    for (const ent of entries) {
+      if (!ent.isFile() || !ent.name.endsWith('.json')) continue;
+      const metaPath = path.join(cacheDir, ent.name);
+      try {
+        const data = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+        const cachedAt = Number(data?.cachedAt || 0);
+        const imgFile = data?.cachedImageFile ? path.join(cacheDir, data.cachedImageFile) : '';
+        if (!cachedAt || (ttlMs > 0 && now - cachedAt >= ttlMs) || (imgFile && !fs.existsSync(imgFile))) {
+          try { fs.unlinkSync(metaPath); } catch {}
+          if (imgFile) {
+            try { fs.unlinkSync(imgFile); } catch {}
+          }
+        } else {
+          valid.push({ metaPath, imgFile, cachedAt });
+        }
+      } catch {
+        try { fs.unlinkSync(metaPath); } catch {}
+      }
+    }
+    if (valid.length > maxEntries) {
+      valid.sort((a, b) => a.cachedAt - b.cachedAt);
+      const toEvict = valid.slice(0, valid.length - maxEntries);
+      for (const item of toEvict) {
+        try { fs.unlinkSync(item.metaPath); } catch {}
+        if (item.imgFile) {
+          try { fs.unlinkSync(item.imgFile); } catch {}
+        }
+      }
+    }
+  } catch {}
+}
+
+function saveCachedReference(cacheDir, url, card, localImagePath, lang = 'en', ttlMs = DEFAULT_CACHE_TTL_MS) {
   try {
     fs.mkdirSync(cacheDir, { recursive: true });
     const key = sha1Key(`${lang || 'en'}|${url}`);
     const ext = path.extname(localImagePath) || '.png';
     const cachedImageFile = `${key}${ext}`;
-    fs.copyFileSync(localImagePath, path.join(cacheDir, cachedImageFile));
+    const imgDest = path.join(cacheDir, cachedImageFile);
+    const tmpImg = `${imgDest}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    try {
+      fs.copyFileSync(localImagePath, tmpImg);
+      fs.renameSync(tmpImg, imgDest);
+    } catch (err) {
+      try { if (fs.existsSync(tmpImg)) fs.unlinkSync(tmpImg); } catch {}
+      throw err;
+    }
     const metaPath = path.join(cacheDir, `${key}.json`);
-    fs.writeFileSync(
+    atomicWriteFileSync(
       metaPath,
       JSON.stringify({
         cachedAt: Date.now(),
@@ -998,6 +1105,7 @@ function saveCachedReference(cacheDir, url, card, localImagePath, lang = 'en') {
       }, null, 2),
       'utf8'
     );
+    pruneWebRefCache(cacheDir, { ttlMs });
   } catch {}
 }
 
@@ -1221,7 +1329,9 @@ export async function fetchWebReferencesBatch(urls = [], rawOpts = {}) {
 
     if (!savedImgPath) {
       const pngTarget = path.join(artifactDir, `ref-${idx}.png`);
-      const captured = allowHeadlessFallback && !fastPng ? await tryCaptureHeadlessScreenshot(pageFetch.finalUrl, pngTarget) : false;
+      const captured = allowHeadlessFallback && !fastPng
+        ? await tryCaptureHeadlessScreenshot(pageFetch.finalUrl, pngTarget, { timeoutMs, lookupImpl: options.lookupImpl })
+        : false;
       if (captured) {
         savedImgPath = pngTarget;
       } else {
@@ -1245,13 +1355,22 @@ export async function fetchWebReferencesBatch(urls = [], rawOpts = {}) {
     }
 
     let notesSummary = formatTokensNotesRu(extracted.tokens, { lang: batchLang });
-    if (gpuDistill && !notesSummary) {
+    const hasDistillSource = Boolean(
+      String(extracted.meta.title || '').trim() ||
+      String(extracted.meta.description || '').trim() ||
+      (Array.isArray(extracted.tokens.cssVars) && extracted.tokens.cssVars.length > 0)
+    );
+    if (gpuDistill && !notesSummary && hasDistillSource) {
       try {
-        const gpuMod = await import('../../../core/local-gpu-engine.mjs');
-        if (gpuMod?.distillText) {
+        const gpuMod = options.gpuModImpl && typeof options.gpuModImpl === 'object'
+          ? options.gpuModImpl
+          : await import('../../../core/local-gpu-engine.mjs');
+        if (typeof gpuMod?.distillText === 'function') {
           const d = await gpuMod.distillText({
             text: `Title: ${extracted.meta.title}\nDesc: ${extracted.meta.description}\nVars: ${extracted.tokens.cssVars.join('; ')}`,
             mode: 'docs',
+            lang: batchLang,
+            timeoutMs: Math.min(timeoutMs, 15_000),
             maxOutputTokens: 120,
           });
           if (d?.ok && d.digest) {
@@ -1273,7 +1392,7 @@ export async function fetchWebReferencesBatch(urls = [], rawOpts = {}) {
     };
 
     if (!noCache) {
-      saveCachedReference(cacheDir, valid.url, card, savedImgPath, batchLang);
+      saveCachedReference(cacheDir, valid.url, card, savedImgPath, batchLang, cacheTtlMs);
     }
     cards.push(card);
   }

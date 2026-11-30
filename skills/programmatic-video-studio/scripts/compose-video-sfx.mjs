@@ -753,18 +753,23 @@ export function resolveCueAudioAsset(
     .slice(0, 6);
   const outWav = path.join(absOut, `${safeBase}-${kind}-${ms}ms-${disambig}.wav`);
 
-  if (cue.file && fs.existsSync(path.resolve(cue.file))) {
-    return {
-      ok: true,
-      engine: 'local_file',
-      kind,
-      timeSec: Number(cue.timeSec) || 0,
-      filePath: path.resolve(cue.file),
-      stereo: effStereo,
-      variantIndex: effVariant,
-      pan: effPan,
-      gain: effGain,
-    };
+  if (cue.file != null && String(cue.file).trim().length > 0) {
+    try {
+      const localPath = path.resolve(String(cue.file));
+      if (fs.existsSync(localPath) && fs.statSync(localPath).isFile()) {
+        return {
+          ok: true,
+          engine: 'local_file',
+          kind,
+          timeSec: Number(cue.timeSec) || 0,
+          filePath: localPath,
+          stereo: effStereo,
+          variantIndex: effVariant,
+          pan: effPan,
+          gain: effGain,
+        };
+      }
+    } catch {}
   }
 
   const packSample = findSfxPackSample(sfxPackDir, kind, effVariant);
@@ -1074,7 +1079,7 @@ export function buildFfmpegMixArgs(opts = {}) {
   if (hasAnyAudio) {
     args.push('-filter_complex', filterChains.join(';'));
     if (isVideoMux) {
-      args.push('-map', '0:v', '-map', '[sfxout]', '-c:v', 'copy', '-c:a', 'aac', '-shortest', outputVideoPath);
+      args.push('-map', '0:v', '-map', '[sfxout]', '-c:v', 'copy', '-ar', '48000', '-c:a', 'aac', '-shortest', outputVideoPath);
     } else {
       args.push('-map', '[sfxout]', '-ar', '48000', '-c:a', 'pcm_s16le');
       if (padToDuration && Number(durationSec) > 0) {

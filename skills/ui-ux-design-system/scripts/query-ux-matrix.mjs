@@ -368,6 +368,7 @@ if (isMain) {
   let includeCharts = false;
   let asJson = false;
   let initDir = '';
+  let initRequested = false;
   let historyPath = '';
   let overwrite = false;
   for (let i = 0; i < args.length; i++) {
@@ -382,14 +383,24 @@ if (isMain) {
     else if (a === '--limit' && i + 1 < args.length && !args[i + 1].startsWith('-')) limit = Number(args[++i]) || 3;
     else if (a.startsWith('--history=')) historyPath = a.slice('--history='.length);
     else if (a === '--history' && i + 1 < args.length && !args[i + 1].startsWith('-')) historyPath = args[++i];
-    else if (a.startsWith('--init-design-md=')) initDir = a.slice('--init-design-md='.length);
-    else if (a === '--init-design-md' && i + 1 < args.length && !args[i + 1].startsWith('-')) initDir = args[++i];
-    else if (a === '--charts') includeCharts = true;
+    else if (a.startsWith('--init-design-md=')) {
+      initRequested = true;
+      initDir = a.slice('--init-design-md='.length).trim();
+    } else if (a === '--init-design-md') {
+      initRequested = true;
+      if (i + 1 < args.length && !args[i + 1].startsWith('-')) {
+        initDir = args[++i].trim();
+      }
+    } else if (a === '--charts') includeCharts = true;
     else if (a === '--json') asJson = true;
     else if (a === '--overwrite') overwrite = true;
     else if (!a.startsWith('-') && !domain) domain = a;
   }
-  if (initDir) {
+  if (initRequested) {
+    if (!initDir) {
+      console.error(JSON.stringify({ ok: false, error: 'missing_init_dir', message: '--init-design-md requires a target directory path' }));
+      process.exit(1);
+    }
     const initRes = initDesignMd(initDir, { domain: domain || 'App UI', mode, stack, historyPath, overwrite });
     console.log(JSON.stringify(initRes, null, 2));
     process.exit(initRes.ok ? 0 : 1);

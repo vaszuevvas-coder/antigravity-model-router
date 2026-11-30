@@ -123,8 +123,8 @@ function stripCommentsPreservingLines(src = '') {
       }
     }
 
-    // Regex literal /.../
-    if (ch === '/') {
+    // Regex literal /.../ (skip JSX self-closing '/>')
+    if (ch === '/' && next !== '>') {
       const before = s.slice(Math.max(0, i - 48), i).replace(/[ \t]+$/, '');
       const prevCh = before.slice(-1);
       if (
@@ -414,10 +414,21 @@ export function lintVideoCompositionContent(content = '', filePath = 'compositio
     while ((im = interpRe.exec(text)) !== null) {
       let depth = 1;
       let idx = im.index + im[0].length;
+      let inStr = null;
+      let esc = false;
       while (idx < text.length && depth > 0) {
         const ch = text[idx];
-        if (ch === '(') depth += 1;
-        else if (ch === ')') depth -= 1;
+        if (inStr) {
+          if (esc) esc = false;
+          else if (ch === '\\') esc = true;
+          else if (ch === inStr) inStr = null;
+        } else if (ch === '\'' || ch === '"' || ch === '`') {
+          inStr = ch;
+        } else if (ch === '(') {
+          depth += 1;
+        } else if (ch === ')') {
+          depth -= 1;
+        }
         idx += 1;
       }
       const callBody = text.slice(im.index, idx);
@@ -650,8 +661,8 @@ export function lintPreRenderGate(content = '', filePath = 'composition.html', o
   });
 }
 
-function collectVideoCompositionFiles(targetAbs, maxMatches = 60, acc = [], depth = 0) {
-  if (depth > 5 || acc.length >= maxMatches) return acc;
+function collectVideoCompositionFiles(targetAbs, maxMatches = 200, acc = [], depth = 0, state = { truncated: false }) {
+  if (depth > 5) return acc;
   let st;
   try {
     st = fs.statSync(targetAbs);
@@ -660,6 +671,10 @@ function collectVideoCompositionFiles(targetAbs, maxMatches = 60, acc = [], dept
   }
   if (st.isFile()) {
     if (VIDEO_EXT_RE.test(targetAbs)) {
+      if (acc.length >= maxMatches) {
+        state.truncated = true;
+        return acc;
+      }
       try {
         const content = fs.readFileSync(targetAbs, 'utf8');
         acc.push({ filePath: targetAbs, content, mode: detectCompositionMode(content, targetAbs), isSingle: true });
@@ -674,16 +689,20 @@ function collectVideoCompositionFiles(targetAbs, maxMatches = 60, acc = [], dept
     return acc;
   }
   for (const entry of entries) {
-    if (acc.length >= maxMatches) break;
     if (IGNORE_DIRS.has(entry.name)) continue;
     const full = path.join(targetAbs, entry.name);
     if (entry.isDirectory()) {
-      collectVideoCompositionFiles(full, maxMatches, acc, depth + 1);
+      collectVideoCompositionFiles(full, maxMatches, acc, depth + 1, state);
+      if (state.truncated) break;
     } else if (entry.isFile() && VIDEO_EXT_RE.test(entry.name)) {
       try {
         const content = fs.readFileSync(full, 'utf8');
         const mode = detectCompositionMode(content, full);
         if (mode !== 'unknown') {
+          if (acc.length >= maxMatches) {
+            state.truncated = true;
+            break;
+          }
           acc.push({ filePath: full, content, mode, isSingle: false });
         }
       } catch {}
@@ -693,21 +712,37 @@ function collectVideoCompositionFiles(targetAbs, maxMatches = 60, acc = [], dept
 }
 
 export function lintVideoCompositionPath(targetPath = process.cwd(), options = {}) {
+  const safeOpts = options && typeof options === 'object' ? options : {};
+  if (typeof targetPath !== 'string' || !targetPath.trim()) {
+    return { ok: false, error: 'path_not_found', target: '', filesScanned: 0, results: [], errors: [], warnings: [], findings: [] };
+  }
   const abs = path.resolve(targetPath);
   if (!fs.existsSync(abs)) {
     return { ok: false, error: 'path_not_found', target: abs, filesScanned: 0, results: [], errors: [], warnings: [], findings: [] };
   }
-  const files = collectVideoCompositionFiles(abs, 60);
+  const maxFiles = Math.max(1, Math.min(2000, Number(safeOpts.maxFiles) || 200));
+  const scanState = { truncated: false };
+  const files = collectVideoCompositionFiles(abs, maxFiles, [], 0, scanState);
   const results = files
-    .map((item) => lintVideoCompositionContent(item.content, path.relative(abs, item.filePath) || path.basename(item.filePath), options))
+    .map((item) => lintVideoCompositionContent(item.content, path.relative(abs, item.filePath) || path.basename(item.filePath), safeOpts))
     .filter((r) => r.mode !== 'unknown' || files.length === 1);
   const findings = results.flatMap((r) => r.findings);
+  if (scanState.truncated) {
+    findings.push({
+      severity: 'low',
+      ruleId: 'scan-truncated',
+      line: 1,
+      file: abs,
+      message: `Composition scan reached maxFiles limit (${maxFiles}); some video composition files were skipped.`,
+    });
+  }
   const errors = findings.filter((f) => f.severity === 'high');
   const warnings = findings.filter((f) => f.severity !== 'high');
   return {
     ok: errors.length === 0,
     target: abs,
     filesScanned: results.length,
+    ...(scanState.truncated ? { truncated: true } : {}),
     results,
     errors,
     warnings,
@@ -745,12 +780,20 @@ export function buildHeadlessChromiumArgs({
 /**
  * Captures seeked PNG frames of a HyperFrames HTML composition at specified timestamps using local headless Chrome/Edge.
  */
-export function captureHtmlTimelineSnapshots(
-  htmlPath,
-  { timestampsSec = [0, 1], outDir = '', width = 1280, height = 720, browserExe = findHeadlessBrowserExecutable() } = {}
-) {
+export function captureHtmlTimelineSnapshots(htmlPath, options = {}) {
+  const safeOpts = options && typeof options === 'object' ? options : {};
+  const {
+    timestampsSec = [0, 1],
+    outDir = '',
+    width = 1280,
+    height = 720,
+    browserExe = findHeadlessBrowserExecutable(),
+  } = safeOpts;
+  if (typeof htmlPath !== 'string' || !htmlPath.trim()) {
+    return { ok: false, error: 'html_not_found', snapshots: [] };
+  }
   const absHtml = path.resolve(htmlPath);
-  if (!existsSyncOrFalse(absHtml)) {
+  if (!isFileSync(absHtml)) {
     return { ok: false, error: 'html_not_found', snapshots: [] };
   }
   if (!browserExe) {
@@ -827,9 +870,9 @@ export function captureHtmlTimelineSnapshots(
   };
 }
 
-function existsSyncOrFalse(p) {
+function isFileSync(p) {
   try {
-    return fs.existsSync(p);
+    return fs.existsSync(p) && fs.statSync(p).isFile();
   } catch {
     return false;
   }
@@ -840,15 +883,17 @@ function resolveOutDir(absHtml, outDir) {
 }
 
 function resolveHtmlTarget(absTarget) {
-  if (/\.html?$/i.test(absTarget) && existsSyncOrFalse(absTarget)) {
+  if (/\.html?$/i.test(absTarget) && isFileSync(absTarget)) {
     return absTarget;
   }
-  if (existsSyncOrFalse(absTarget) && fs.statSync(absTarget).isDirectory()) {
-    const indexCand = path.join(absTarget, 'index.html');
-    if (existsSyncOrFalse(indexCand)) return indexCand;
-    const htmlFiles = collectFilesByExt(absTarget, /\.html?$/i, IGNORE_DIRS);
-    if (htmlFiles[0]) return htmlFiles[0];
-  }
+  try {
+    if (fs.existsSync(absTarget) && fs.statSync(absTarget).isDirectory()) {
+      const indexCand = path.join(absTarget, 'index.html');
+      if (isFileSync(indexCand)) return indexCand;
+      const htmlFiles = collectFilesByExt(absTarget, /\.html?$/i, IGNORE_DIRS);
+      if (htmlFiles[0] && isFileSync(htmlFiles[0])) return htmlFiles[0];
+    }
+  } catch {}
   return '';
 }
 
@@ -940,6 +985,13 @@ if (isMain) {
     }
     if (snapRes) {
       console.log(`  📸 Snapshots: ${snapRes.skipped ? `skipped (${snapRes.reason})` : `${snapRes.snapshots.length} captured`}`);
+      if (Array.isArray(snapRes.errors) && snapRes.errors.length > 0) {
+        for (const err of snapRes.errors) {
+          console.log(`    - [SNAPSHOT ERROR] t=${err.t}s — ${err.message}`);
+        }
+      } else if (snapRes.error) {
+        console.log(`    - [SNAPSHOT ERROR] ${snapRes.error}`);
+      }
     }
     if (rubricAudit) {
       const ins = rubricAudit.inspection;
@@ -948,6 +1000,7 @@ if (isMain) {
       );
     }
   }
+  const hasSnapshotFailures = Boolean(snapRes && !snapRes.skipped && !snapRes.ok);
   const hasKeyframeFailures = Boolean(rubricAudit && !rubricAudit.inspection.skipped && !rubricAudit.inspection.ok);
-  if (!report.ok || hasKeyframeFailures) process.exit(1);
+  if (!report.ok || hasSnapshotFailures || hasKeyframeFailures) process.exit(1);
 }

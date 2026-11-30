@@ -534,24 +534,28 @@ export function computeVelocityBlurPx(
 export function computeCameraTransform({
   stageWidth = 1920,
   stageHeight = 1080,
-  targetX = stageWidth / 2,
-  targetY = stageHeight / 2,
+  targetX,
+  targetY,
   zoom = 1,
   rotateX = 0,
   rotateY = 0,
-  anchorX = stageWidth / 2,
-  anchorY = stageHeight / 2,
+  anchorX,
+  anchorY,
   clampToBounds = true,
   perspectivePx = 1400,
 } = {}) {
   const sw = Math.max(1, Number(stageWidth) || 1920);
   const sh = Math.max(1, Number(stageHeight) || 1080);
+  const txTarget = targetX !== undefined && targetX !== null && targetX !== '' && Number.isFinite(Number(targetX)) ? Number(targetX) : sw / 2;
+  const tyTarget = targetY !== undefined && targetY !== null && targetY !== '' && Number.isFinite(Number(targetY)) ? Number(targetY) : sh / 2;
+  const ax = anchorX !== undefined && anchorX !== null && anchorX !== '' && Number.isFinite(Number(anchorX)) ? Number(anchorX) : sw / 2;
+  const ay = anchorY !== undefined && anchorY !== null && anchorY !== '' && Number.isFinite(Number(anchorY)) ? Number(anchorY) : sh / 2;
   const scale = clamp(Number(zoom) || 1, 0.25, 4.0);
   const rx = clamp(Number(rotateX) || 0, -45, 45);
   const ry = clamp(Number(rotateY) || 0, -45, 45);
 
-  let tx = anchorX - targetX * scale;
-  let ty = anchorY - targetY * scale;
+  let tx = ax - txTarget * scale;
+  let ty = ay - tyTarget * scale;
 
   if (clampToBounds && scale >= 1) {
     tx = clamp(tx, sw * (1 - scale), 0);
@@ -577,8 +581,8 @@ export function computeCameraTransform({
     origin: '0 0',
     cssTransform,
     hudTarget: {
-      x: round(targetX * scale + tx, 2),
-      y: round(targetY * scale + ty, 2),
+      x: round(txTarget * scale + tx, 2),
+      y: round(tyTarget * scale + ty, 2),
     },
   };
 }
@@ -747,15 +751,18 @@ export function buildSyncedMotionSfxCues(events = [], { stageWidth = 1920 } = {}
     .filter((ev) => ev && typeof ev === 'object')
     .map((ev, idx) => {
       const type = String(ev.type || 'cursor_click').trim().toLowerCase();
-      const mapped = MOTION_EVENT_SFX_MAP[type] || { kind: 'click', gain: 0.52 };
-      const kind = String(ev.kind || mapped.kind);
+      const mapped = Object.hasOwn(MOTION_EVENT_SFX_MAP, type) ? MOTION_EVENT_SFX_MAP[type] : { kind: 'click', gain: 0.52 };
+      const kind = String(ev.kind || mapped.kind || 'click');
       const timeSec = Math.max(0, Number(ev.timeSec) || 0);
-      const x = Number.isFinite(Number(ev.x)) ? Number(ev.x) : sw / 2;
+      const hasX = ev.x !== undefined && ev.x !== null && ev.x !== '' && Number.isFinite(Number(ev.x));
+      const x = hasX ? Number(ev.x) : sw / 2;
       const pan = round(clamp(((x / sw) * 2 - 1) * 0.35, -0.35, 0.35), 3);
+      const rawGain = ev.gain !== undefined && ev.gain !== null && ev.gain !== '' ? Number(ev.gain) : Number(mapped.gain);
+      const safeGain = Number.isFinite(rawGain) && rawGain > 0 ? rawGain : 0.52;
       return {
         timeSec: round(timeSec, 3),
         kind,
-        gain: round(clamp(Number(ev.gain) || mapped.gain, 0.1, 1.0), 3),
+        gain: round(clamp(safeGain, 0.1, 1.0), 3),
         pan,
         stereo: true,
         label: String(ev.label || `${type}_${idx + 1}`).slice(0, 60),
@@ -946,7 +953,10 @@ function sanitizeCompositionId(raw = '') {
 function sanitizeOptionalScriptSrc(raw = '') {
   const s = String(raw || '').trim();
   if (!s) return '';
-  if (/^(?:javascript|data|vbscript):/i.test(s)) return '';
+  if (/[\u0000-\u001f\u007f]/.test(s)) return '';
+  const normalized = s.replace(/[\u0000-\u0020]+/g, '');
+  if (/^(?:javascript|data|vbscript|file):/i.test(normalized)) return '';
+  if (/^[a-z][a-z0-9+.-]*:/i.test(normalized) && !/^https?:/i.test(normalized)) return '';
   return s;
 }
 
@@ -997,7 +1007,12 @@ export function generateMotionScaffoldHtml({
     : (fmt.id === '16:9' || formatArchetype === 'cinema-promo' || formatArchetype === 'product-demo');
   const captionEnabled = typeof showCaption === 'boolean' ? showCaption : !cleanCanvasFlag;
 
-  const events = getArchetypePresetEvents(arch, fmt.id);
+  const rawEvents = getArchetypePresetEvents(arch, fmt.id);
+  const timeScale = dur / 6.0;
+  const events = rawEvents.map((ev) => ({
+    ...ev,
+    timeSec: round(clamp((Number(ev.timeSec) || 0) * timeScale, 0, Math.max(0, dur - 0.05)), 3),
+  }));
   const sfxCues = buildSyncedMotionSfxCues(events, { stageWidth: fmt.width });
 
   const stageConfig = {
@@ -1441,8 +1456,9 @@ ${getExtraArchetypeRuntimeJs()}
       }
 
       function applyFrameAt(rawSec) {
-        const t = clamp(Number(rawSec) || 0, 0, CFG.durationSec);
-        _prevCam.t = t;
+        const realT = clamp(Number(rawSec) || 0, 0, CFG.durationSec);
+        const t = CFG.durationSec > 0 ? (realT / CFG.durationSec) * 6.0 : 0;
+        _prevCam.t = realT;
         const enterP = easeOutCubic(t / 0.75);
         const titleP = easeOutCubic((t - 0.12) / 0.55);
         if (shellEl) {

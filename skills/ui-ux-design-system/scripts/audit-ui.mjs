@@ -29,6 +29,7 @@ function parseHexColorRgb(hex = '') {
   const clean = String(hex || '').trim().replace(/^#/, '');
   if (!/^[0-9a-fA-F]+$/.test(clean)) return null;
   if (clean.length === 3 || clean.length === 4) {
+    if (clean.length === 4 && parseInt(clean[3] + clean[3], 16) === 0) return null;
     return [
       parseInt(clean[0] + clean[0], 16),
       parseInt(clean[1] + clean[1], 16),
@@ -36,6 +37,7 @@ function parseHexColorRgb(hex = '') {
     ];
   }
   if (clean.length === 6 || clean.length === 8) {
+    if (clean.length === 8 && parseInt(clean.slice(6, 8), 16) === 0) return null;
     return [
       parseInt(clean.slice(0, 2), 16),
       parseInt(clean.slice(2, 4), 16),
@@ -96,7 +98,17 @@ function findLayoutKeyframeMatch(text) {
 }
 
 export function auditUiContent(content = '', filePath = 'ui.html') {
-  const text = typeof content === 'string' ? content : String(content || '');
+  const rawText = typeof content === 'string' ? content : String(content || '');
+  const isMarkupFile = /\.(?:html?|jsx|tsx|vue|svelte)$/i.test(filePath);
+  const scrubPreserveNewlines = (m) => m.replace(/[^\n]/g, ' ');
+  const styleAndMarkupText = isMarkupFile
+    ? rawText
+        .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, scrubPreserveNewlines)
+        .replace(/<!--[\s\S]*?-->/g, scrubPreserveNewlines)
+        .replace(/\/\*[\s\S]*?\*\//g, scrubPreserveNewlines)
+        .replace(/data:image\/[^"'\s)]+/gi, 'data:image/scrubbed')
+    : rawText.replace(/\/\*[\s\S]*?\*\//g, scrubPreserveNewlines);
+  const text = styleAndMarkupText;
   const findings = [];
   const deductions = { antiSlop: 0, accessibility: 0, performance: 0, responsive: 0, tokens: 0 };
 
@@ -236,27 +248,48 @@ function findClickableNonSemanticTag(text) {
   }
 
   // 5. Token & System Hygiene + WCAG Root Contrast + Localized Overflow
-  // For HTML/markup files, inspect CSS/inline styles & markup rather than JS canvas palettes or HTML numeric entities (&#039;)
-  const isMarkupFile = /\.(?:html?|jsx|tsx|vue|svelte)$/i.test(filePath);
-  const styleAndMarkupText = isMarkupFile
-    ? text
-        .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, (m) => m.replace(/[^\n]/g, ' '))
-        .replace(/data:image\/[^"'\s)]+/gi, 'data:image/scrubbed')
-    : text;
-  const rootMatch = /:root\s*\{[\s\S]*?\}/.exec(styleAndMarkupText);
-  if (rootMatch) {
-    const varMap = new Map();
-    const varRx = /(--[a-zA-Z0-9_-]+)\s*:\s*(#[0-9a-fA-F]{3,8})\b/g;
-    let vm;
-    while ((vm = varRx.exec(rootMatch[0])) !== null) {
-      varMap.set(vm[1].toLowerCase(), vm[2]);
+  const rootRe = /:root\s*\{[\s\S]*?\}/g;
+  const rootBlocks = [];
+  let rm;
+  while ((rm = rootRe.exec(styleAndMarkupText)) !== null) {
+    rootBlocks.push({ text: rm[0], index: rm.index });
+  }
+  if (rootBlocks.length > 0) {
+    const mergedVarMap = new Map();
+    const bgKeys = ['--bg-canvas', '--bg-primary', '--bg', '--bg-surface', '--surface'];
+    const fgKeys = ['--text-primary', '--fg', '--text', '--fg-primary', '--ink'];
+    let reportedLowContrast = false;
+    for (const blk of rootBlocks) {
+      const localMap = new Map();
+      const varRx = /(--[a-zA-Z0-9_-]+)\s*:\s*(#[0-9a-fA-F]{3,8})\b/g;
+      let vm;
+      while ((vm = varRx.exec(blk.text)) !== null) {
+        if (parseHexColorRgb(vm[2]) !== null) {
+          const k = vm[1].toLowerCase();
+          localMap.set(k, vm[2]);
+          mergedVarMap.set(k, vm[2]);
+        }
+      }
+      if (!reportedLowContrast) {
+        const bgEntry = bgKeys.map((k) => [k, localMap.get(k)]).find(([, v]) => Boolean(v));
+        const fgEntry = fgKeys.map((k) => [k, localMap.get(k)]).find(([, v]) => Boolean(v));
+        if (bgEntry && fgEntry) {
+          const ratio = computeWcagContrastRatio(bgEntry[1], fgEntry[1]);
+          if (ratio !== null && ratio < 4.5) {
+            reportedLowContrast = true;
+            add('accessibility', 'high', 'low-root-contrast', findLineNumber(styleAndMarkupText, blk.index), `Low WCAG contrast (${ratio}:1 < 4.5:1) between ${bgEntry[0]} (${bgEntry[1]}) and ${fgEntry[0]} (${fgEntry[1]}).`, 2);
+          }
+        }
+      }
     }
-    const bgEntry = ['--bg-canvas', '--bg-primary', '--bg', '--bg-surface', '--surface'].map((k) => [k, varMap.get(k)]).find(([, v]) => Boolean(v));
-    const fgEntry = ['--text-primary', '--fg', '--text', '--fg-primary', '--ink'].map((k) => [k, varMap.get(k)]).find(([, v]) => Boolean(v));
-    if (bgEntry && fgEntry) {
-      const ratio = computeWcagContrastRatio(bgEntry[1], fgEntry[1]);
-      if (ratio !== null && ratio < 4.5) {
-        add('accessibility', 'high', 'low-root-contrast', findLineNumber(styleAndMarkupText, rootMatch.index), `Low WCAG contrast (${ratio}:1 < 4.5:1) between ${bgEntry[0]} (${bgEntry[1]}) and ${fgEntry[0]} (${fgEntry[1]}).`, 2);
+    if (!reportedLowContrast) {
+      const bgEntry = bgKeys.map((k) => [k, mergedVarMap.get(k)]).find(([, v]) => Boolean(v));
+      const fgEntry = fgKeys.map((k) => [k, mergedVarMap.get(k)]).find(([, v]) => Boolean(v));
+      if (bgEntry && fgEntry) {
+        const ratio = computeWcagContrastRatio(bgEntry[1], fgEntry[1]);
+        if (ratio !== null && ratio < 4.5) {
+          add('accessibility', 'high', 'low-root-contrast', findLineNumber(styleAndMarkupText, rootBlocks[rootBlocks.length - 1].index), `Low WCAG contrast (${ratio}:1 < 4.5:1) between ${bgEntry[0]} (${bgEntry[1]}) and ${fgEntry[0]} (${fgEntry[1]}).`, 2);
+        }
       }
     }
   }
@@ -264,7 +297,8 @@ function findClickableNonSemanticTag(text) {
   if (nowrapClipMatch && !/text-overflow\s*:\s*ellipsis|overflow\s*:\s*hidden/i.test(nowrapClipMatch[0])) {
     add('responsive', 'low', 'nowrap-fixed-width-clip', findLineNumber(styleAndMarkupText, nowrapClipMatch.index), 'Fixed narrow px width with white-space: nowrap risks clipping localized RU/DE labels; use min-width or ellipsis.', 1);
   }
-  const bodyWithoutRoot = (rootMatch ? styleAndMarkupText.replace(rootMatch[0], '') : styleAndMarkupText)
+  const bodyWithoutRoot = styleAndMarkupText
+    .replace(/:root\s*\{[\s\S]*?\}/g, '')
     .replace(/--[a-zA-Z0-9_-]+\s*:\s*[^;\n}]+/g, '');
   const rawHexes = bodyWithoutRoot.match(/(?<!&)#[0-9a-fA-F]{3,8}\b/g) || [];
   const uniqNonVarHex = new Set(rawHexes.map((h) => h.toLowerCase()));
@@ -428,7 +462,30 @@ export async function auditUiViewports(targetUrlOrHtmlPath = '', rawOpts = {}) {
   const cdpCmdTimeoutMs = Math.min(5000, safeTimeoutMs);
 
   let targetUrl = raw;
-  if (!/^https?:\/\//i.test(raw) && !/^file:\/\//i.test(raw)) {
+  if (/^https?:\/\//i.test(raw) || /^file:\/\//i.test(raw)) {
+    let parsed;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      return { ok: false, skipped: false, error: 'invalid_url', target: raw, results: [] };
+    }
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+      const isBlockedMetadataHost =
+        host === '169.254.169.254' ||
+        host === 'metadata.google.internal' ||
+        host === 'metadata' ||
+        host === 'fd00:ec2::254' ||
+        host === '100.100.100.200' ||
+        host === '169.254.170.2' ||
+        /^::ffff:169\.254\.169\.254$/i.test(host) ||
+        /^::ffff:a9fe:a9fe$/i.test(host);
+      if (!host || isBlockedMetadataHost) {
+        return { ok: false, skipped: false, error: 'blocked_metadata_url', target: raw, results: [] };
+      }
+    }
+    targetUrl = parsed.href;
+  } else {
     const abs = path.resolve(raw);
     if (!fs.existsSync(abs)) {
       return { ok: false, skipped: false, error: 'target_not_found', target: abs, results: [] };
@@ -702,9 +759,18 @@ if (isMain) {
   const checkViewports = args.includes('--viewports');
   const target = args.find((a) => !a.startsWith('-')) || process.cwd();
   const isHttpTarget = /^https?:\/\//i.test(target);
+  const isFileUrlTarget = /^file:\/\//i.test(target);
+  let staticAuditTarget = target;
+  if (isFileUrlTarget) {
+    try {
+      staticAuditTarget = fileURLToPath(target);
+    } catch {
+      staticAuditTarget = target;
+    }
+  }
   const report = checkViewports && isHttpTarget
     ? { ok: true, target, filesScanned: 0, averageScore: 20, maxScore: 20, results: [], findings: [] }
-    : auditUiPath(target);
+    : auditUiPath(staticAuditTarget);
   if (checkViewports) {
     report.viewports = await auditUiViewports(target);
     if (report.viewports && !report.viewports.skipped && !report.viewports.ok) {
