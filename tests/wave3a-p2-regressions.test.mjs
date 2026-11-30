@@ -447,8 +447,8 @@ test('AUD-051, AUD-055 & AUD-056: ram-memory-mcp makeActive:false eviction, TUNN
       fs.mkdirSync(d, { recursive: true });
       wsDirs.push(d);
     }
-    for (let i = 0; i < 32; i++) registerDaemonWorkspace(wsDirs[i], { makeActive: true });
-    registerDaemonWorkspace(wsDirs[32], { makeActive: false });
+    for (let i = 0; i < 32; i++) registerDaemonWorkspace(wsDirs[i], { makeActive: true, allowEphemeralTest: true });
+    registerDaemonWorkspace(wsDirs[32], { makeActive: false, allowEphemeralTest: true });
     const snap = getRegisteredWorkspacesSnapshotForTest();
     assert.ok(snap.workspaces.length <= 32, `Expected registered workspaces <= 32, got ${snap.workspaces.length}`);
     assert.equal(

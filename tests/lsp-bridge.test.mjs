@@ -279,7 +279,7 @@ test('3. MCP tools registration, executeMcpTool & IPC /ipc/lsp-diagnostics and /
     const parsedDiag = JSON.parse(mcpDiag.text);
     assert.equal(parsedDiag.errorCount, 1);
 
-    const refArgs = { workspaceRoot: tmpWs, filePath: 'mod.ts', line: 1, character: 6 };
+    const refArgs = { workspaceRoot: tmpWs, filePath: 'mod.ts', line: 1, character: 6, timeoutMs: 2000 };
     const refSchemaKeys = Object.keys(MCP_TOOLS.find((t) => t.name === 'lsp_references')?.inputSchema?.properties || {});
     for (const k of Object.keys(refArgs)) {
       assert.ok(refSchemaKeys.includes(k), `lsp_references arg "${k}" must exist in inputSchema`);
@@ -293,6 +293,32 @@ test('3. MCP tools registration, executeMcpTool & IPC /ipc/lsp-diagnostics and /
     assert.equal(mcpRefs.isError, false);
     const parsedRefs = JSON.parse(mcpRefs.text);
     assert.equal(parsedRefs.references.length, 2);
+
+    const actionsArgs = { workspaceRoot: tmpWs, filePath: 'mod.ts', apply: false, timeoutMs: 2000 };
+    const actionsSchemaKeys = Object.keys(MCP_TOOLS.find((t) => t.name === 'lsp_code_actions')?.inputSchema?.properties || {});
+    for (const k of Object.keys(actionsArgs)) {
+      assert.ok(actionsSchemaKeys.includes(k), `lsp_code_actions arg "${k}" must exist in inputSchema`);
+    }
+    const mcpActions = await executeMcpTool(
+      'lsp_code_actions',
+      actionsArgs,
+      { engine, lspServerCmdOverride: override, settings: isoSettings }
+    );
+    assert.equal(mcpActions.isError, false);
+    const parsedActions = JSON.parse(mcpActions.text);
+    assert.equal(parsedActions.available, true);
+
+    await engine.warmWorkspaceAsync(tmpWs, { startWatcher: false });
+    const postEditRes = await dispatchIpcRoute(
+      'POST',
+      '/hook/post-edit',
+      { wsPath: tmpWs, filePath: 'mod.ts' },
+      { engine, lspServerCmdOverride: override, settings: isoSettings }
+    );
+    assert.equal(postEditRes.status, 200);
+    assert.equal(postEditRes.body.ok, true);
+    assert.equal(postEditRes.body.updated, true);
+    assert.ok(Array.isArray(postEditRes.body.lspDiagnostics));
 
     const tCached = performance.now();
     const ipcRes = await dispatchIpcRoute(

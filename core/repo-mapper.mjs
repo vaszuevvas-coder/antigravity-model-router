@@ -10,7 +10,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
-import { atomicWriteJsonSync, safeReadJsonSync, updateJsonAtomicSync } from './safe-json.mjs';
+import { atomicWriteJsonSync, removePathWithRetry, safeReadJsonSync, updateJsonAtomicSync } from './safe-json.mjs';
 
 // Директории, которые полностью исключаются из сканирования
 const IGNORED_DIRS = new Set([
@@ -527,6 +527,7 @@ function scanJsPreservingLines(content, mode = 'block_comments') {
   const len = content.length;
   const out = new Array(len);
   const templateStack = []; // { braceDepth }
+  const keepStringsAndTemplates = mode === 'block_comments' || mode === 'comments_only';
   let i = 0;
   let prevSigNonSpace = '';
   let prevIdent = '';
@@ -549,13 +550,13 @@ function scanJsPreservingLines(content, mode = 'block_comments') {
     // Continue template literal body when at top of templateStack with braceDepth === 0
     if (templateStack.length > 0 && templateStack[templateStack.length - 1].braceDepth === 0) {
       if (ch === '\\' && i + 1 < len) {
-        if (mode === 'block_comments') copyRange(i, i + 2);
+        if (keepStringsAndTemplates) copyRange(i, i + 2);
         else maskRange(i, i + 2);
         i += 2;
         continue;
       }
       if (ch === '$' && next === '{') {
-        if (mode === 'block_comments') copyRange(i, i + 2);
+        if (keepStringsAndTemplates) copyRange(i, i + 2);
         else maskRange(i, i + 2);
         templateStack[templateStack.length - 1].braceDepth = 1;
         prevSigNonSpace = '{';
@@ -564,7 +565,7 @@ function scanJsPreservingLines(content, mode = 'block_comments') {
         continue;
       }
       if (ch === '`') {
-        if (mode === 'block_comments') out[i] = '`';
+        if (keepStringsAndTemplates) out[i] = '`';
         else out[i] = ' ';
         templateStack.pop();
         prevSigNonSpace = '`';
@@ -572,7 +573,7 @@ function scanJsPreservingLines(content, mode = 'block_comments') {
         i++;
         continue;
       }
-      if (mode === 'block_comments') out[i] = ch;
+      if (keepStringsAndTemplates) out[i] = ch;
       else out[i] = (ch === '\r' || ch === '\n') ? ch : ' ';
       i++;
       continue;
@@ -616,7 +617,7 @@ function scanJsPreservingLines(content, mode = 'block_comments') {
         i++;
       }
       const keepFromString = mode === 'comments_and_non_from_strings' && lastWordBeforeString === 'from';
-      if (mode === 'block_comments' || keepFromString) copyRange(start, i);
+      if (keepStringsAndTemplates || keepFromString) copyRange(start, i);
       else maskRange(start, i);
       prevSigNonSpace = quote;
       prevIdent = '';
@@ -626,7 +627,7 @@ function scanJsPreservingLines(content, mode = 'block_comments') {
 
     // Template literal start `
     if (ch === '`') {
-      out[i] = mode === 'block_comments' ? '`' : ' ';
+      out[i] = keepStringsAndTemplates ? '`' : ' ';
       templateStack.push({ braceDepth: 0 });
       prevSigNonSpace = '`';
       prevIdent = '';
@@ -665,7 +666,7 @@ function scanJsPreservingLines(content, mode = 'block_comments') {
         j++;
       }
       if (validRegex) {
-        if (mode === 'block_comments') copyRange(i, j);
+        if (keepStringsAndTemplates) copyRange(i, j);
         else maskRange(i, j);
         prevSigNonSpace = '/';
         prevIdent = '';
@@ -681,7 +682,7 @@ function scanJsPreservingLines(content, mode = 'block_comments') {
       else if (ch === '}') {
         templateStack[templateStack.length - 1].braceDepth--;
         if (templateStack[templateStack.length - 1].braceDepth === 0) {
-          out[i] = mode === 'block_comments' ? '}' : ' ';
+          out[i] = keepStringsAndTemplates ? '}' : ' ';
           prevSigNonSpace = '}';
           prevIdent = '';
           i++;
@@ -732,6 +733,10 @@ function maskJsCommentsAndStrings(content) {
 
 function maskJsCommentsAndNonFromStrings(content) {
   return scanJsPreservingLines(content, 'comments_and_non_from_strings');
+}
+
+function maskJsCommentsOnly(content) {
+  return scanJsPreservingLines(content, 'comments_only');
 }
 
 /**
@@ -1588,28 +1593,30 @@ function buildDependencyGraph(filesIndex, absRootDir) {
       if (cleanImp.startsWith('./') || cleanImp.startsWith('../') || cleanImp === '.' || cleanImp === '..') {
         const absImp = path.resolve(uDir, cleanImp).replace(/\\/g, '/');
         const relImp = path.relative(absRootDir, absImp).replace(/\\/g, '/');
-        if (!relImp || relImp.startsWith('..') || path.isAbsolute(relImp)) {
+        if (relImp.startsWith('..') || path.isAbsolute(relImp)) {
           continue;
         }
 
-        const candidates = [
-          relImp,
-          relImp + '.js',
-          relImp + '.mjs',
-          relImp + '.cjs',
-          relImp + '.ts',
-          relImp + '.tsx',
-          relImp + '.mts',
-          relImp + '.cts',
-          relImp + '.d.ts',
-          relImp + '/index.js',
-          relImp + '/index.ts',
-          relImp + '/index.tsx',
-          relImp + '/index.mjs',
-          relImp + '/index.mts',
-          relImp + '/index.cts'
-        ];
-        if (/\.(?:[cm]?js|jsx)$/i.test(relImp)) {
+        const candidates = relImp === ''
+          ? ['index.js', 'index.mjs', 'index.cjs', 'index.ts', 'index.tsx', 'index.mts', 'index.cts', 'index.jsx']
+          : [
+              relImp,
+              relImp + '.js',
+              relImp + '.mjs',
+              relImp + '.cjs',
+              relImp + '.ts',
+              relImp + '.tsx',
+              relImp + '.mts',
+              relImp + '.cts',
+              relImp + '.d.ts',
+              relImp + '/index.js',
+              relImp + '/index.ts',
+              relImp + '/index.tsx',
+              relImp + '/index.mjs',
+              relImp + '/index.mts',
+              relImp + '/index.cts'
+            ];
+        if (relImp !== '' && /\.(?:[cm]?js|jsx)$/i.test(relImp)) {
           const stem = relImp.replace(/\.(?:[cm]?js|jsx)$/i, '');
           candidates.push(
             stem + '.ts',
@@ -2229,7 +2236,7 @@ function pruneRepoMapSnapshots(cacheDir, maxKeep = 6) {
       try {
         const st = fs.statSync(fullPath);
         if (st.size === 0) {
-          try { fs.unlinkSync(fullPath); } catch {}
+          removePathWithRetry(fullPath, { recursive: false });
           continue;
         }
         files.push({ fullPath, mtimeMs: st.mtimeMs });
@@ -2238,7 +2245,7 @@ function pruneRepoMapSnapshots(cacheDir, maxKeep = 6) {
     if (files.length <= maxKeep) return;
     files.sort((a, b) => b.mtimeMs - a.mtimeMs);
     for (let i = maxKeep; i < files.length; i++) {
-      try { fs.unlinkSync(files[i].fullPath); } catch {}
+      removePathWithRetry(files[i].fullPath, { recursive: false });
     }
   } catch {}
 }
@@ -2257,7 +2264,7 @@ export function invalidateRepoMapCache(rootDir = '') {
     const pluginRoot = path.resolve(path.dirname(currentFilePath), '..');
     const cacheFile = path.join(resolveTunnelCacheDir(pluginRoot), `repomap-${hash}.json`);
     if (fs.existsSync(cacheFile)) {
-      fs.unlinkSync(cacheFile);
+      removePathWithRetry(cacheFile, { recursive: false });
     }
   } catch {}
 }
@@ -2301,8 +2308,7 @@ export function getCachedRepoMap(rootDir, forceRefreshOrOpts = false) {
       try {
         const st = fs.statSync(cacheFile);
         if (st.size > 0) {
-          const raw = fs.readFileSync(cacheFile, 'utf8');
-          const cached = JSON.parse(raw);
+          const cached = safeReadJsonSync(cacheFile, () => null, { selfHeal: false });
           if (cached && cached.schemaVersion === REPOMAP_SCHEMA_VERSION && cached.timestamp && (Date.now() - cached.timestamp < TTL_MS)) {
             setRepoMapMemCache(normKey, { schemaVersion: REPOMAP_SCHEMA_VERSION, timestamp: cached.timestamp, fileMtimeMs: st.mtimeMs, data: cached.data });
             return cached.data;
@@ -2619,7 +2625,7 @@ export function findReverseImporters(rootDir, targetFilePath, maxDependents = 8)
       for (const entry of cached.filesIndex) {
         if (dependents.length >= maxDependents) break;
         const relFile = String(entry.file || '').replace(/\\/g, '/');
-        if (!relFile || relFile === relativeTarget) continue;
+        if (!relFile || samePath(relFile, relativeTarget)) continue;
 
         const fullFilePath = path.join(absRoot, relFile);
         const importerDir = path.dirname(fullFilePath);
@@ -2672,7 +2678,7 @@ export function findReverseImporters(rootDir, targetFilePath, maxDependents = 8)
 
     for (const relFile of fileList) {
       if (dependents.length >= maxDependents) break;
-      if (relFile === relativeTarget) continue;
+      if (samePath(relFile, relativeTarget)) continue;
 
       const fullFilePath = path.join(absRoot, relFile);
       let content = '';
@@ -3097,7 +3103,7 @@ export function getCompactRankedRepoMap(rootDir, maxChars = 4000) {
         break;
       }
       overviewLines.push(itemLine);
-      currentLength += itemLine.length + 1;
+      currentLength += neededExtra;
       overviewCount++;
     }
 
@@ -3614,7 +3620,7 @@ export function findDeadExports(rootDir) {
 
   const absRoot = path.resolve(rootDir);
   const map = generateRepoMap(absRoot);
-  const relFiles = walkProjectFiles(absRoot, absRoot);
+  const relFiles = (map.filesIndex || []).map((f) => f.file).filter(Boolean);
 
   const fileTokenSets = new Map();
   for (const relPath of relFiles) {
@@ -3824,6 +3830,187 @@ function maskCommentsAndStringsSameLength(src) {
  * @param {string} editedFilePath Путь к отредактированному файлу (относительный или абсолютный)
  * @returns {{ valid: boolean, issues: Array<{ type: string, file: string, detail: string }>, formattedAlert: string }}
  */
+function doesImportSpecTargetEdited(cleanSpec, depDir, normEditedCmp, ext, relativeEdited, relativeEditedNoExt, normCase) {
+  if (!cleanSpec) return false;
+  if (cleanSpec.startsWith('./') || cleanSpec.startsWith('../') || cleanSpec === '.' || cleanSpec === '..') {
+    const resolvedSpec = normCase(path.resolve(depDir, cleanSpec).replace(/\\/g, '/'));
+    if (
+      resolvedSpec === normEditedCmp ||
+      resolvedSpec + ext === normEditedCmp ||
+      resolvedSpec + '.js' === normEditedCmp ||
+      resolvedSpec + '.mjs' === normEditedCmp ||
+      resolvedSpec + '.cjs' === normEditedCmp ||
+      resolvedSpec + '.ts' === normEditedCmp ||
+      resolvedSpec + '.tsx' === normEditedCmp ||
+      resolvedSpec + '.mts' === normEditedCmp ||
+      resolvedSpec + '.cts' === normEditedCmp ||
+      resolvedSpec + '.jsx' === normEditedCmp ||
+      resolvedSpec + '.d.ts' === normEditedCmp ||
+      resolvedSpec + '/index.mjs' === normEditedCmp ||
+      resolvedSpec + '/index.js' === normEditedCmp ||
+      resolvedSpec + '/index.ts' === normEditedCmp ||
+      resolvedSpec + '/index.tsx' === normEditedCmp ||
+      resolvedSpec + '/index.mts' === normEditedCmp ||
+      resolvedSpec + '/index.cts' === normEditedCmp ||
+      resolvedSpec + '/index.jsx' === normEditedCmp
+    ) {
+      return true;
+    }
+    if (/\.(?:[cm]?js|jsx)$/i.test(resolvedSpec)) {
+      const stem = resolvedSpec.replace(/\.(?:[cm]?js|jsx)$/i, '');
+      for (const tsExt of ['.ts', '.tsx', '.mts', '.cts', '.d.ts', '.d.mts', '.d.cts', '.jsx']) {
+        if (stem + tsExt === normEditedCmp) return true;
+      }
+      for (const idxExt of ['/index.ts', '/index.tsx', '/index.mts', '/index.cts']) {
+        if (stem + idxExt === normEditedCmp) return true;
+      }
+    }
+    return false;
+  }
+  const relCmp = normCase(relativeEdited);
+  const relNoExtCmp = normCase(relativeEditedNoExt);
+  const matchNonRel = (specStr) => {
+    const sCmp = normCase(specStr);
+    const sNoJs = normCase(specStr.replace(/\.(?:[cm]?js|jsx)$/i, ''));
+    return (
+      sCmp === relCmp ||
+      sCmp === relNoExtCmp ||
+      (sNoJs !== sCmp && sNoJs === relNoExtCmp) ||
+      (relCmp.endsWith('/index' + normCase(ext)) && sNoJs === relCmp.slice(0, -(ext.length + 6)))
+    );
+  };
+  if (matchNonRel(cleanSpec)) return true;
+  const aliasStripped = cleanSpec.replace(/^(?:@\/|~\/|#\/|\/)/, '');
+  if (aliasStripped !== cleanSpec && aliasStripped) {
+    if (matchNonRel(aliasStripped)) return true;
+    if ((cleanSpec.startsWith('@/') || cleanSpec.startsWith('~/')) && matchNonRel('src/' + aliasStripped)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractImportedNamesForTarget(depContent, depDir, absEdited) {
+  const localToExported = new Map();
+  const ext = path.extname(absEdited).toLowerCase();
+  const normCase = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const normEditedCmp = normCase(absEdited.replace(/\\/g, '/'));
+  const relEdited = absEdited.replace(/\\/g, '/');
+  const escapedExt = ext.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const relEditedNoExt = escapedExt ? relEdited.replace(new RegExp(`${escapedExt}$`, process.platform === 'win32' ? 'i' : ''), '') : relEdited;
+  const commentFree = maskJsCommentsOnly(depContent);
+
+  const esmRegex = /(?:import|export)\s+(?:type\s+)?([\s\S]*?)\s+from\s*['"]([^'"]+)['"]/g;
+  let m;
+  while ((m = esmRegex.exec(commentFree)) !== null) {
+    const clause = m[1].trim();
+    const spec = m[2].split('?')[0].split('#')[0].trim().replace(/\\/g, '/');
+    if (!doesImportSpecTargetEdited(spec, depDir, normEditedCmp, ext, relEdited, relEditedNoExt, normCase)) continue;
+    const namedMatch = clause.match(/\{([^}]+)\}/);
+    if (namedMatch) {
+      for (const item of namedMatch[1].split(',')) {
+        const clean = item.trim().replace(/^type\s+/, '').trim();
+        if (!clean) continue;
+        const parts = clean.split(/\s+as\s+/);
+        const exported = parts[0].trim();
+        const local = (parts[1] || parts[0]).trim();
+        if (/^[A-Za-z0-9_$]+$/.test(local) && /^[A-Za-z0-9_$]+$/.test(exported)) {
+          localToExported.set(local, exported);
+        }
+      }
+    }
+  }
+
+  const cjsDestructRe = /(?:const|let|var)\s*\{([^}]+)\}\s*=\s*require\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+  while ((m = cjsDestructRe.exec(commentFree)) !== null) {
+    const spec = m[2].split('?')[0].split('#')[0].trim().replace(/\\/g, '/');
+    if (!doesImportSpecTargetEdited(spec, depDir, normEditedCmp, ext, relEdited, relEditedNoExt, normCase)) continue;
+    for (const item of m[1].split(',')) {
+      const clean = item.trim();
+      if (!clean) continue;
+      const parts = clean.split(':');
+      const exported = parts[0].trim();
+      const local = (parts[1] || parts[0]).trim().split('=')[0].trim();
+      if (/^[A-Za-z0-9_$]+$/.test(local) && /^[A-Za-z0-9_$]+$/.test(exported)) {
+        localToExported.set(local, exported);
+      }
+    }
+  }
+  return localToExported;
+}
+
+function isMethodDefinitionCallSite(depContent, objCloseEndIdx) {
+  let i = objCloseEndIdx;
+  const len = depContent.length;
+  let parenDepth = 1;
+  let braceDepth = 0;
+  let bracketDepth = 0;
+  while (i < len && parenDepth > 0) {
+    const ch = depContent[i];
+    if (ch === '(') parenDepth++;
+    else if (ch === ')') {
+      parenDepth--;
+      if (parenDepth === 0) {
+        i++;
+        break;
+      }
+    } else if (ch === '{') braceDepth++;
+    else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+    else if (ch === '[') bracketDepth++;
+    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === '\'' || ch === '"' || ch === '`') {
+      const q = ch;
+      i++;
+      while (i < len) {
+        if (depContent[i] === '\\') { i += 2; continue; }
+        if (depContent[i] === q) break;
+        i++;
+      }
+    }
+    i++;
+  }
+  if (parenDepth !== 0) return false;
+  while (i < len && /\s/.test(depContent[i])) i++;
+  if (depContent[i] === ':') {
+    i++;
+    let typeAngle = 0;
+    let typeParen = 0;
+    let typeBracket = 0;
+    let typeBrace = 0;
+    while (i < len) {
+      const ch = depContent[i];
+      if (ch === '<') typeAngle++;
+      else if (ch === '>') typeAngle = Math.max(0, typeAngle - 1);
+      else if (ch === '(') typeParen++;
+      else if (ch === ')') typeParen = Math.max(0, typeParen - 1);
+      else if (ch === '[') typeBracket++;
+      else if (ch === ']') typeBracket = Math.max(0, typeBracket - 1);
+      else if (ch === '{') {
+        if (typeAngle === 0 && typeParen === 0 && typeBracket === 0 && typeBrace === 0) {
+          // Determine whether '{' is a TS return object type or method body (if preceded by ':'/'|'/'&' -> wait, simplest: method body if previous non-space isn't ':'/'|'/'&')
+          let prevIdx = i - 1;
+          while (prevIdx >= 0 && /\s/.test(depContent[prevIdx])) prevIdx--;
+          const prevCh = prevIdx >= 0 ? depContent[prevIdx] : '';
+          if (prevCh === ':' || prevCh === '|' || prevCh === '&') {
+            typeBrace++;
+          } else {
+            return true;
+          }
+        } else {
+          typeBrace++;
+        }
+      } else if (ch === '}') {
+        typeBrace = Math.max(0, typeBrace - 1);
+      } else if ((ch === ';' || ch === '\n') && typeAngle === 0 && typeParen === 0 && typeBracket === 0 && typeBrace === 0) {
+        return false;
+      }
+      i++;
+    }
+    return false;
+  }
+  return depContent[i] === '{';
+}
+
 export function verifySemanticContracts(rootDir, editedFilePath, options = {}) {
   const absRoot = path.resolve(rootDir);
   const absEdited = path.isAbsolute(editedFilePath)
@@ -3875,7 +4062,7 @@ export function verifySemanticContracts(rootDir, editedFilePath, options = {}) {
   }
 
   const htmlFiles = siblingNames.filter((n) => n.toLowerCase().endsWith('.html'));
-  const jsFiles = siblingNames.filter((n) => /\.(m?js|cjs|tsx?)$/i.test(n));
+  const jsFiles = siblingNames.filter((n) => /\.(m?js|cjs|jsx|tsx?)$/i.test(n));
 
   if (htmlFiles.length > 0 && jsFiles.length > 0) {
     const staticHtmlIds = new Set();
@@ -3901,16 +4088,17 @@ export function verifySemanticContracts(rootDir, editedFilePath, options = {}) {
         const jsContent = jsContentMap.get(jf);
         if (!jsContent) continue;
         const jsPath = path.join(editedDir, jf);
+        const commentFreeJs = maskJsCommentsOnly(jsContent);
 
         const gebiRegex = /getElementById\s*\(\s*['"]([A-Za-z0-9_\-]+)['"]\s*\)/g;
         const qsRegex = /querySelector(?:All)?\s*\(\s*['"]#([A-Za-z0-9_\-]+)['"]\s*\)/g;
 
         const referencedIds = new Set();
         let m;
-        while ((m = gebiRegex.exec(jsContent)) !== null) {
+        while ((m = gebiRegex.exec(commentFreeJs)) !== null) {
           referencedIds.add(m[1]);
         }
-        while ((m = qsRegex.exec(jsContent)) !== null) {
+        while ((m = qsRegex.exec(commentFreeJs)) !== null) {
           referencedIds.add(m[1]);
         }
 
@@ -4004,12 +4192,16 @@ export function verifySemanticContracts(rootDir, editedFilePath, options = {}) {
           const depAbs = path.resolve(absRoot, depRel);
           const depContent = readText(depAbs);
           if (depContent === null) continue;
+          const importedNames = extractImportedNamesForTarget(depContent, path.dirname(depAbs), absEdited);
+          if (importedNames.size === 0) continue;
           const maskedDep = maskCommentsAndStringsSameLength(depContent);
 
-          for (const [funcName, allowedKeys] of destructuredFunctions.entries()) {
-            if (!depContent.includes(funcName)) continue;
+          for (const [localName, exportedName] of importedNames.entries()) {
+            const allowedKeys = destructuredFunctions.get(exportedName);
+            if (!allowedKeys) continue;
+            if (!depContent.includes(localName)) continue;
 
-            const escapedFn = funcName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const escapedFn = localName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
             const callRegex = new RegExp(`(?<![A-Za-z0-9_$.])${escapedFn}\\s*\\(\\s*\\{`, 'g');
             let callMatch;
             while ((callMatch = callRegex.exec(maskedDep)) !== null) {
@@ -4019,6 +4211,7 @@ export function verifySemanticContracts(rootDir, editedFilePath, options = {}) {
               const startIndex = callRegex.lastIndex;
               const balanced = extractBalancedBraceBody(depContent, startIndex);
               if (!balanced) continue;
+              if (isMethodDefinitionCallSite(depContent, balanced.endIndex)) continue;
               const objBody = balanced.body;
 
               const props = splitTopLevelCommas(objBody);
@@ -4034,7 +4227,7 @@ export function verifySemanticContracts(rootDir, editedFilePath, options = {}) {
                     issues.push({
                       type: 'param_key_mismatch',
                       file: depRel.replace(/\\/g, '/'),
-                      detail: `Call to ${funcName}({ ${passedKey}: ... }) in ${path.basename(depRel)} passes unknown parameter key "${passedKey}" (expected: ${Array.from(allowedKeys).join(', ')})`
+                      detail: `Call to ${localName}({ ${passedKey}: ... }) in ${path.basename(depRel)} passes unknown parameter key "${passedKey}" (expected: ${Array.from(allowedKeys).join(', ')})`
                     });
                   }
                 }

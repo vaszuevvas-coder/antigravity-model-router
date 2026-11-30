@@ -579,47 +579,119 @@ function isPidAlive(pid) {
 }
 
 /**
+ * Returns live RAM daemon candidates ordered by workspace match then newest start time.
+ * @param {object} info
+ * @param {string} [wsPath='']
+ * @returns {Array<object>}
+ */
+function rankLiveRamDaemons(info, wsPath = '') {
+  if (!info || typeof info !== 'object') return [];
+  const rawCandidates = [];
+  if (info.instances && typeof info.instances === 'object') {
+    for (const inst of Object.values(info.instances)) {
+      if (inst && inst.port && inst.token && isPidAlive(inst.pid)) {
+        rawCandidates.push(inst);
+      }
+    }
+  }
+  if (rawCandidates.length === 0 && info.port && info.token && isPidAlive(info.pid)) {
+    rawCandidates.push(info);
+  }
+  if (rawCandidates.length === 0) return [];
+
+  const deduped = [];
+  const seen = new Set();
+  for (const c of rawCandidates) {
+    const key = `${c.pid || ''}:${c.port || ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(c);
+  }
+
+  let normTarget = '';
+  if (wsPath) {
+    try {
+      const absTarget = resolve(wsPath);
+      normTarget = process.platform === 'win32' ? absTarget.toLowerCase() : absTarget;
+    } catch {}
+  }
+
+  const isWsMatch = (c) =>
+    Boolean(normTarget) &&
+    Array.isArray(c.workspaces) &&
+    c.workspaces.some((w) => {
+      try {
+        const nw = process.platform === 'win32' ? resolve(String(w)).toLowerCase() : resolve(String(w));
+        return nw === normTarget;
+      } catch {
+        return false;
+      }
+    });
+
+  const matching = [];
+  const other = [];
+  for (const c of deduped) {
+    if (isWsMatch(c)) matching.push(c);
+    else other.push(c);
+  }
+  const byNewest = (a, b) => String(b.startedAt || '').localeCompare(String(a.startedAt || ''));
+  matching.sort(byNewest);
+  other.sort(byNewest);
+  return [...matching, ...other];
+}
+
+/**
  * Selects a live RAM daemon entry matching the workspace (or newest live daemon).
  * @param {object} info
  * @param {string} [wsPath='']
  * @returns {object|null}
  */
 function pickLiveRamDaemon(info, wsPath = '') {
-  if (!info || typeof info !== 'object') return null;
-  const candidates = [];
-  if (info.instances && typeof info.instances === 'object') {
-    for (const inst of Object.values(info.instances)) {
-      if (inst && inst.port && inst.token && isPidAlive(inst.pid)) {
-        candidates.push(inst);
+  return rankLiveRamDaemons(info, wsPath)[0] || null;
+}
+
+function querySingleRamDaemon(info, endpoint, bodyStr, timeoutMs) {
+  return new Promise((resolveReq) => {
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port: Number(info.port),
+        path: endpoint,
+        method: 'POST',
+        timeout: timeoutMs,
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(bodyStr),
+          'x-ram-token': info.token,
+        },
+      },
+      (res) => {
+        let raw = '';
+        res.setEncoding('utf8');
+        res.on('data', (c) => { raw += c; });
+        res.on('end', () => {
+          try {
+            const parsed = raw ? JSON.parse(raw) : null;
+            resolveReq(parsed && typeof parsed === 'object' ? parsed : null);
+          } catch {
+            resolveReq(null);
+          }
+        });
       }
-    }
-  }
-  if (candidates.length === 0 && info.port && info.token && isPidAlive(info.pid)) {
-    candidates.push(info);
-  }
-  if (candidates.length === 0) return null;
-
-  if (wsPath) {
-    const absTarget = resolve(wsPath);
-    const normTarget = process.platform === 'win32' ? absTarget.toLowerCase() : absTarget;
-    const wsMatch = candidates.find(
-      (c) =>
-        Array.isArray(c.workspaces) &&
-        c.workspaces.some((w) => {
-          const nw = process.platform === 'win32' ? resolve(String(w)).toLowerCase() : resolve(String(w));
-          return nw === normTarget;
-        })
     );
-    if (wsMatch) return wsMatch;
-  }
-
-  candidates.sort((a, b) => String(b.startedAt || '').localeCompare(String(a.startedAt || '')));
-  return candidates[0];
+    req.on('timeout', () => {
+      try { req.destroy(); } catch {}
+      resolveReq(null);
+    });
+    req.on('error', () => resolveReq(null));
+    req.end(bodyStr);
+  });
 }
 
 /**
- * Queries the persistent in-RAM MCP daemon over localhost IPC with a strict millisecond timeout.
- * Returns null silently if the daemon is offline or slow, allowing seamless disk fallback.
+ * Queries the persistent in-RAM MCP daemon over localhost IPC with a strict millisecond timeout,
+ * falling back across remaining live daemon instances if the primary is shutting down or unreachable.
+ * Returns null silently if all daemons are offline or slow, allowing seamless disk fallback.
  * @param {string} endpoint
  * @param {object} payload
  * @param {number} [timeoutMs=60]
@@ -630,48 +702,24 @@ async function queryRamDaemon(endpoint, payload = {}, timeoutMs = 60) {
     if (!existsSync(getRamDaemonFile())) return null;
     const rawInfo = safeReadJsonSync(getRamDaemonFile(), () => null, { selfHeal: false });
     if (!rawInfo) return null;
-    const info = pickLiveRamDaemon(rawInfo, payload?.wsPath || '');
-    if (!info?.port || !info?.token) return null;
+    const candidates = rankLiveRamDaemons(rawInfo, payload?.wsPath || '').slice(0, 3);
+    if (candidates.length === 0) return null;
 
     const bodyStr = JSON.stringify(payload || {});
-    return await new Promise((resolveReq) => {
-      const req = http.request(
-        {
-          hostname: '127.0.0.1',
-          port: Number(info.port),
-          path: endpoint,
-          method: 'POST',
-          timeout: timeoutMs,
-          headers: {
-            'Content-Type': 'application/json',
-            'Content-Length': Buffer.byteLength(bodyStr),
-            'x-ram-token': info.token,
-          },
-        },
-        (res) => {
-          let raw = '';
-          res.setEncoding('utf8');
-          res.on('data', (c) => { raw += c; });
-          res.on('end', () => {
-            try {
-              resolveReq(raw ? JSON.parse(raw) : null);
-            } catch {
-              resolveReq(null);
-            }
-          });
-        }
-      );
-      req.on('timeout', () => {
-        try { req.destroy(); } catch {}
-        resolveReq(null);
-      });
-      req.on('error', () => resolveReq(null));
-      req.end(bodyStr);
-    });
+    const deadline = Date.now() + Math.max(20, Number(timeoutMs) || 60);
+    for (const cand of candidates) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs < 10) break;
+      const res = await querySingleRamDaemon(cand, endpoint, bodyStr, remainingMs);
+      if (res) return res;
+    }
+    return null;
   } catch {
     return null;
   }
 }
+
+export { pickLiveRamDaemon, queryRamDaemon, rankLiveRamDaemons };
 
 // Ленивые кэши модулей: каждый обработчик хука подгружает только нужные модули параллельно
 let shadowGuard = null;

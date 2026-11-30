@@ -711,8 +711,8 @@ export class RamMemoryEngine {
       ws.partialLazyLoad = false;
     }
 
-    const absPath = path.isAbsolute(filePath) ? path.resolve(filePath) : path.resolve(ws.absRoot, filePath);
-    const relPath = toRelPath(ws.absRoot, absPath);
+    let absPath = path.isAbsolute(filePath) ? path.resolve(filePath) : path.resolve(ws.absRoot, filePath);
+    let relPath = toRelPath(ws.absRoot, absPath);
     if (!relPath || relPath.startsWith('..') || path.isAbsolute(relPath)) return null;
 
     const realInfo = this._resolveSafeRealPathInWorkspace(ws, absPath);
@@ -751,8 +751,27 @@ export class RamMemoryEngine {
       return null;
     }
 
-    const prevKey = this._resolveCanonicalRel(ws, relPath);
+    let prevKey = this._resolveCanonicalRel(ws, relPath);
     const prev = ws.files.get(prevKey);
+    if (process.platform === 'win32' && prev && prevKey !== relPath && prevKey.toLowerCase() === relPath.toLowerCase()) {
+      let diskRel = prev.relPath;
+      try {
+        const nativeTarget = fs.realpathSync.native ? fs.realpathSync.native(absPath) : fs.realpathSync(absPath);
+        const nativeRoot = fs.realpathSync.native ? fs.realpathSync.native(ws.absRoot) : fs.realpathSync(ws.absRoot);
+        const computed = toRelPath(nativeRoot, nativeTarget);
+        if (computed && !computed.startsWith('..') && !path.isAbsolute(computed)) {
+          diskRel = computed;
+        }
+      } catch {}
+      if (diskRel === prev.relPath) {
+        relPath = prev.relPath;
+        absPath = prev.absPath || path.resolve(ws.absRoot, prev.relPath);
+        prevKey = prev.relPath;
+      } else {
+        relPath = diskRel;
+        absPath = path.resolve(ws.absRoot, diskRel);
+      }
+    }
     if (prev && prevKey === relPath && prev.mtimeMs === stat.mtimeMs && prev.sizeBytes === stat.size) {
       this._touchEntry(ws, prev);
       return prev;

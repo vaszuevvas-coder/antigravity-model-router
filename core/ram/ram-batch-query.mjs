@@ -142,6 +142,7 @@ export function executeRamBatchQuery(engine, wsRoot, args = {}, opts = {}) {
 
   const stepOutputs = [];
   const sections = [];
+  let hasStepValidationError = false;
 
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i] && typeof steps[i] === 'object' ? steps[i] : {};
@@ -149,6 +150,7 @@ export function executeRamBatchQuery(engine, wsRoot, args = {}, opts = {}) {
     const topN = clampInt(step.topN, 1, 5, 2);
 
     if (!ALLOWED_OPS.has(op)) {
+      hasStepValidationError = true;
       stepOutputs.push({ op, files: [], matchesByFile: new Map() });
       sections.push(`## Step ${i} (${op || 'unknown'})\nError: unsupported op "${op}". Allowed: search, slice, graph, symbols.`);
       continue;
@@ -157,6 +159,7 @@ export function executeRamBatchQuery(engine, wsRoot, args = {}, opts = {}) {
     if (op === 'search') {
       const q = String(step.query || '').trim();
       if (!q) {
+        hasStepValidationError = true;
         stepOutputs.push({ op, files: [], matchesByFile: new Map() });
         sections.push(`## Step ${i} (search)\nError: query is required for search step.`);
         continue;
@@ -187,6 +190,7 @@ export function executeRamBatchQuery(engine, wsRoot, args = {}, opts = {}) {
     if (op === 'slice') {
       const chained = resolveFromStepFiles(stepOutputs, step.fromStep, topN, wsRoot);
       if (!chained.ok) {
+        hasStepValidationError = true;
         stepOutputs.push({ op, files: [], matchesByFile: new Map() });
         sections.push(`## Step ${i} (slice)\nError: ${chained.error}`);
         continue;
@@ -234,6 +238,7 @@ export function executeRamBatchQuery(engine, wsRoot, args = {}, opts = {}) {
     if (op === 'graph') {
       const chained = resolveFromStepFiles(stepOutputs, step.fromStep, topN, wsRoot);
       if (!chained.ok) {
+        hasStepValidationError = true;
         stepOutputs.push({ op, files: [], matchesByFile: new Map() });
         sections.push(`## Step ${i} (graph)\nError: ${chained.error}`);
         continue;
@@ -305,6 +310,7 @@ export function executeRamBatchQuery(engine, wsRoot, args = {}, opts = {}) {
     if (op === 'symbols') {
       const chained = resolveFromStepFiles(stepOutputs, step.fromStep, topN, wsRoot);
       if (!chained.ok) {
+        hasStepValidationError = true;
         stepOutputs.push({ op, files: [], matchesByFile: new Map() });
         sections.push(`## Step ${i} (symbols)\nError: ${chained.error}`);
         continue;
@@ -357,6 +363,7 @@ export function executeRamBatchQuery(engine, wsRoot, args = {}, opts = {}) {
   return {
     ok: true,
     isError: false,
+    hasValidationError: hasStepValidationError,
     text: finalText,
     stepCount: steps.length,
     truncated,

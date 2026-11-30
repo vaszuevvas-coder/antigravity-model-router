@@ -141,6 +141,7 @@ export function loadRamSettings() {
 const initialSettings = loadRamSettings();
 const engine = new RamMemoryEngine({
   budgetMb: initialSettings.budgetMb,
+  sqliteKnowledgeEnabled: initialSettings.sqliteKnowledgeEnabled,
   onFileUpsert: (wsAbsRoot, entry) => {
     try {
       const sentinel = loadedSentinel;
@@ -180,15 +181,30 @@ function normWsKey(p) {
   }
 }
 
-function parseClientRootCandidate(raw) {
+function isWinDriveRelative(p = '') {
+  return typeof p === 'string' && /^[A-Za-z]:(?![\\/])/.test(p.trim());
+}
+
+function normalizeWorkspacePathInput(raw = '') {
   if (!raw || typeof raw !== 'string') return '';
   const trimmed = raw.trim();
-  if (!trimmed) return '';
+  if (!trimmed || isWinDriveRelative(trimmed)) return '';
   try {
-    const resolved = trimmed.startsWith('file://')
-      ? path.resolve(fileURLToPath(trimmed))
-      : path.resolve(trimmed);
-    return existsSync(resolved) ? resolved : '';
+    if (/^file:\/\//i.test(trimmed)) {
+      const normalizedUri = `file://${trimmed.slice(7)}`;
+      return path.resolve(fileURLToPath(normalizedUri));
+    }
+    return path.resolve(trimmed);
+  } catch {
+    return '';
+  }
+}
+
+function parseClientRootCandidate(raw) {
+  const resolved = normalizeWorkspacePathInput(raw);
+  if (!resolved) return '';
+  try {
+    return statSync(resolved).isDirectory() ? resolved : '';
   } catch {
     return '';
   }
@@ -211,14 +227,22 @@ export function isEphemeralOrScratchWorkspace(wsPath = '') {
 
 export function extractClientRootFromInitialize(params = {}) {
   const opts = params && typeof params === 'object' ? params : {};
-  const candidates = [
-    opts.workspaceFolders?.[0]?.uri,
-    opts.workspaceFolders?.[0]?.path,
-    opts.roots?.[0]?.uri,
-    opts.roots?.[0]?.path,
-    opts.rootUri,
-    opts.rootPath,
-  ];
+  const candidates = [];
+  if (Array.isArray(opts.workspaceFolders)) {
+    for (const wf of opts.workspaceFolders) {
+      if (wf && typeof wf === 'object') {
+        candidates.push(wf.uri, wf.path);
+      }
+    }
+  }
+  if (Array.isArray(opts.roots)) {
+    for (const r of opts.roots) {
+      if (r && typeof r === 'object') {
+        candidates.push(r.uri, r.path);
+      }
+    }
+  }
+  candidates.push(opts.rootUri, opts.rootPath);
   for (const cand of candidates) {
     const resolved = parseClientRootCandidate(cand);
     if (resolved && !isEphemeralOrScratchWorkspace(resolved)) {
@@ -239,7 +263,10 @@ export function resetStdioClientWorkspaceForTest(ws = '') {
 
 export function resolveDefaultWorkspace(explicitWs, targetRelFile = '') {
   if (explicitWs && typeof explicitWs === 'string' && explicitWs.trim()) {
-    return path.resolve(explicitWs.trim());
+    const normalizedExplicit = normalizeWorkspacePathInput(explicitWs);
+    if (normalizedExplicit) {
+      return normalizedExplicit;
+    }
   }
   const cwd = process.cwd();
   let primary = cwd;
@@ -260,14 +287,20 @@ export function resolveDefaultWorkspace(explicitWs, targetRelFile = '') {
     else if (latestAnyWs) primary = latestAnyWs;
   }
 
-  if (targetRelFile && typeof targetRelFile === 'string' && targetRelFile.trim() && !path.isAbsolute(targetRelFile)) {
+  if (
+    targetRelFile &&
+    typeof targetRelFile === 'string' &&
+    targetRelFile.trim() &&
+    !path.isAbsolute(targetRelFile) &&
+    !isWinDriveRelative(targetRelFile)
+  ) {
     const cleanRel = targetRelFile.trim();
     const primaryTarget = path.resolve(primary, cleanRel);
     const primaryRel = path.relative(primary, primaryTarget);
     const existsInPrimary = !primaryRel.startsWith('..') && !path.isAbsolute(primaryRel) && existsSync(primaryTarget);
     if (!existsInPrimary && registeredWorkspaces.size > 0) {
       for (const candWs of Array.from(registeredWorkspaces.values()).reverse()) {
-        if (isEphemeralOrScratchWorkspace(candWs)) continue;
+        if (isEphemeralOrScratchWorkspace(candWs) || isEphemeralTestWorkspace(candWs)) continue;
         const candTarget = path.resolve(candWs, cleanRel);
         const candRel = path.relative(candWs, candTarget);
         if (!candRel.startsWith('..') && !path.isAbsolute(candRel) && existsSync(candTarget)) {
@@ -324,7 +357,7 @@ export function registerDaemonWorkspace(wsRoot, options = {}) {
     try {
       isDir = statSync(abs).isDirectory();
     } catch {}
-    if (!isDir || isEphemeralOrScratchWorkspace(abs)) return;
+    if (!isDir || isEphemeralOrScratchWorkspace(abs) || (isEphemeralTestWorkspace(abs) && options?.allowEphemeralTest !== true)) return;
     const makeActive = options?.makeActive !== false;
     const norm = normWsKey(abs);
     const prevLastKey = registeredWorkspaces.size > 0 ? Array.from(registeredWorkspaces.keys()).pop() : '';
@@ -376,6 +409,7 @@ export function getRegisteredWorkspacesSnapshotForTest() {
 
 function refreshBudgetFromState() {
   const st = loadRamSettings();
+  engine.sqliteKnowledgeEnabled = st.sqliteKnowledgeEnabled;
   if (!st.enabled && engine.workspaces.size > 0) {
     engine.evict('all');
     if (ipcPort > 0) {
@@ -871,7 +905,7 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
   }
 
   if (method === 'POST' && url === '/hook/session-start') {
-    const wsPath = body.wsPath || '';
+    const wsPath = typeof body.wsPath === 'string' ? body.wsPath.trim() : '';
     const maxChars = Number(body.maxChars || 12000);
     if (!st.enabled || !wsPath) return { status: 200, body: { ok: false } };
 
@@ -944,7 +978,7 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
     }
     const archiveArgs = {
       convoId: body.convoId,
-      wsPath: body.wsPath,
+      wsPath: typeof body.wsPath === 'string' ? body.wsPath.trim() : '',
       rawText: body.rawText,
       steps: body.steps,
     };
@@ -962,9 +996,10 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
   }
 
   if (method === 'POST' && url === '/graph/overview') {
-    const wsPath = body.wsPath || latestActiveWorkspace || stdioClientWorkspace || process.cwd();
+    const wsPath = resolveDefaultWorkspace(typeof body.wsPath === 'string' ? body.wsPath : '');
     if (!st.enabled || !wsPath) return { status: 200, body: { ok: false } };
-    registerDaemonWorkspace(wsPath, { makeActive: false });
+    const isEphemeral = isEphemeralOrScratchWorkspace(wsPath) || isEphemeralTestWorkspace(wsPath);
+    if (!isEphemeral) registerDaemonWorkspace(wsPath, { makeActive: false });
     const res = targetEngine.queryKnowledgeGraph(wsPath, {
       mode: 'report',
       maxClusters: Number(body.maxClusters) || 8,
@@ -974,7 +1009,7 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
   }
 
   if (method === 'POST' && url === '/graph/project-map') {
-    const wsPath = body.wsPath || latestActiveWorkspace || stdioClientWorkspace || process.cwd();
+    const wsPath = resolveDefaultWorkspace(typeof body.wsPath === 'string' ? body.wsPath : '');
     if (!st.enabled || !wsPath) return { status: 200, body: { ok: false } };
     const isEphemeral = isEphemeralOrScratchWorkspace(wsPath) || isEphemeralTestWorkspace(wsPath);
     if (!isEphemeral) registerDaemonWorkspace(wsPath, { makeActive: false });
@@ -991,7 +1026,7 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
   }
 
   if (method === 'POST' && url === '/graph/path') {
-    const wsPath = body.wsPath || latestActiveWorkspace || stdioClientWorkspace || process.cwd();
+    const wsPath = resolveDefaultWorkspace(typeof body.wsPath === 'string' ? body.wsPath : '');
     if (!st.enabled || !wsPath) return { status: 200, body: { ok: false, found: false } };
     const isEphemeral = isEphemeralOrScratchWorkspace(wsPath) || isEphemeralTestWorkspace(wsPath);
     if (!isEphemeral) registerDaemonWorkspace(wsPath, { makeActive: false });
@@ -1005,7 +1040,7 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
   }
 
   if (method === 'POST' && url === '/graph/symbols') {
-    const wsPath = body.wsPath || latestActiveWorkspace || stdioClientWorkspace || process.cwd();
+    const wsPath = resolveDefaultWorkspace(typeof body.wsPath === 'string' ? body.wsPath : '');
     if (!st.enabled || !wsPath || !body.file) {
       return { status: 200, body: { ok: false, isSymbolsView: true, nodes: [], edges: [] } };
     }
@@ -1020,7 +1055,7 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
   }
 
   if (method === 'POST' && url === '/graph/semantic-search') {
-    const wsPath = body.wsPath || latestActiveWorkspace || stdioClientWorkspace || process.cwd();
+    const wsPath = resolveDefaultWorkspace(typeof body.wsPath === 'string' ? body.wsPath : '');
     const query = String(body.query || '').trim();
     if (!st.enabled || !wsPath || query.length < 2) {
       return { status: 200, body: { ok: false, query, scoresByFile: {}, matches: [] } };
@@ -1040,8 +1075,8 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
     try {
       sentinel?.preempt?.('pre_invocation');
     } catch {}
-    const wsPath = body.wsPath || '';
-    const query = body.query || '';
+    const wsPath = typeof body.wsPath === 'string' ? body.wsPath.trim() : '';
+    const query = typeof body.query === 'string' ? body.query : '';
     const convoId = typeof body.convoId === 'string' && body.convoId.trim() ? body.convoId.trim() : 'default';
     const epoch = Number.isFinite(Number(body.epoch)) ? Number(body.epoch) : 0;
     if (!st.enabled || !wsPath || !query) return { status: 200, body: { ok: false } };
@@ -1202,8 +1237,8 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
   }
 
   if (method === 'POST' && url === '/hook/post-edit') {
-    const wsPath = body.wsPath || '';
-    const filePath = body.filePath || '';
+    const wsPath = typeof body.wsPath === 'string' ? body.wsPath.trim() : '';
+    const filePath = typeof body.filePath === 'string' ? body.filePath.trim() : '';
     if (!st.enabled || !wsPath || !filePath) return { status: 200, body: { ok: false } };
 
     if (st.ramSotaEngines !== false) {
@@ -1858,13 +1893,13 @@ export async function handleMcpDaemonExit({
   try {
     loadedSentinel?.stopDaemonLoop?.();
   } catch {}
+  const cleanupRes = cleanupFn() || { remainingLiveCount: 0 };
   try {
     await lspBridge.shutdownAll();
   } catch {}
   try {
     knowledgeHub.close();
   } catch {}
-  const cleanupRes = cleanupFn() || { remainingLiveCount: 0 };
   const remaining = Math.max(0, Number(cleanupRes.remainingLiveCount) || 0);
   if (remaining > 0) {
     return {
@@ -2089,6 +2124,7 @@ export const MCP_TOOLS = [
         zeroIndexed: { type: 'boolean', description: 'Set true when line is already 0-indexed.' },
         includeDeclaration: { type: 'boolean', description: 'Include symbol declaration in references (default true).' },
         workspaceRoot: { type: 'string', description: 'Workspace root directory (defaults to CWD).' },
+        timeoutMs: { type: 'integer', description: 'Optional timeout in milliseconds (default 550).' },
       },
       required: ['filePath'],
     },
@@ -2109,6 +2145,7 @@ export const MCP_TOOLS = [
         filePath: { type: 'string', description: 'Absolute or workspace-relative file path.' },
         apply: { type: 'boolean', description: 'When true, computes updated file text by applying the first WorkspaceEdit action.' },
         workspaceRoot: { type: 'string', description: 'Workspace root directory (defaults to CWD).' },
+        timeoutMs: { type: 'integer', description: 'Optional timeout in milliseconds (default 550).' },
       },
       required: ['filePath'],
     },
@@ -2150,7 +2187,7 @@ export const MCP_TOOLS = [
       properties: {
         mode: {
           type: 'string',
-          enum: ['path', 'clusters', 'god_nodes', 'doc_refs', 'explain', 'summary', 'surprising_bridges', 'questions', 'affected', 'report'],
+          enum: ['path', 'clusters', 'god_nodes', 'doc_refs', 'explain', 'summary', 'surprising_bridges', 'bridges', 'questions', 'affected', 'report'],
           description: 'Graph query mode (default summary).',
         },
         from: { type: 'string', description: 'Starting symbol or file path for mode="path".' },
@@ -2275,6 +2312,8 @@ export const MCP_TOOLS = [
               to: { type: 'string', description: 'Destination symbol/file for graph mode="path".' },
               maxDepth: { type: 'integer', description: 'Max BFS hops for graph (1..8).' },
               direction: { type: 'string', enum: ['both', 'directed'], description: 'Graph traversal direction.' },
+              maxClusters: { type: 'integer', description: 'Maximum clusters to return in graph summary/report.' },
+              maxGodNodes: { type: 'integer', description: 'Maximum God Nodes to return in graph summary/report.' },
             },
             required: ['op'],
           },
@@ -2416,9 +2455,47 @@ export function formatSemanticSearchHeader(res = {}) {
   return `[⚡ RAM Lexical Fallback${res?.gpuError ? ` (${res.gpuError})` : ''}]\n`;
 }
 
+function validateMcpToolArgs(toolName, safeArgs) {
+  const toolDef = MCP_TOOLS.find((t) => t.name === toolName);
+  const schema = toolDef?.inputSchema;
+  if (!schema || typeof schema !== 'object') return null;
+
+  const props = schema.properties && typeof schema.properties === 'object' ? schema.properties : {};
+  const required = Array.isArray(schema.required) ? schema.required : [];
+  for (const reqKey of required) {
+    const val = safeArgs[reqKey];
+    const propType = props[reqKey]?.type;
+    const missing =
+      val === undefined ||
+      val === null ||
+      (propType === 'string' && (typeof val !== 'string' || !val.trim())) ||
+      (propType === 'array' && (!Array.isArray(val) || val.length === 0));
+    if (missing) {
+      return { text: `Validation error for ${toolName}: missing required argument "${reqKey}".`, isError: true };
+    }
+  }
+
+  for (const [propName, propDef] of Object.entries(props)) {
+    if (!Array.isArray(propDef?.enum) || !Object.hasOwn(safeArgs, propName)) continue;
+    const rawVal = safeArgs[propName];
+    if (rawVal === undefined || rawVal === null || rawVal === '') continue;
+    if (!propDef.enum.includes(rawVal)) {
+      return {
+        text: `Validation error for ${toolName}: invalid "${propName}" (${String(rawVal)}). Allowed: ${propDef.enum.join(', ')}.`,
+        isError: true,
+      };
+    }
+  }
+  return null;
+}
+
 export async function executeMcpTool(name, args = {}, opts = {}) {
   const safeArgs = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
   args = safeArgs;
+  const validationError = validateMcpToolArgs(name, safeArgs);
+  if (validationError) {
+    return validationError;
+  }
   const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const activeEngine = safeOpts.engine || engine;
   const registerWs = safeOpts.engine ? () => {} : registerDaemonWorkspace;
@@ -2750,7 +2827,7 @@ export async function executeMcpTool(name, args = {}, opts = {}) {
       const res = executeRamBatchQuery(activeEngine, wsRoot, safeArgs, {
         startWatcher: !safeOpts.engine,
       });
-      return { text: res.text, isError: Boolean(res.isError) };
+      return { text: res.text, isError: Boolean(res.isError || res.hasValidationError) };
     }
     default:
       return { text: `Unknown tool: ${name}`, isError: true };

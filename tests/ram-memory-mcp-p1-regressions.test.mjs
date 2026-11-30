@@ -257,7 +257,7 @@ test('AUD-054, AUD-055, AUD-056, SEAM-007, SEAM-008: readHttpJson disconnect/abo
     assert.ok(timerTicks >= 1, `Expected event loop timer ticks while subprocess ran, got ${timerTicks}`);
     assert.equal(typeof asyncMut.text, 'string');
 
-    // AUD-055: after handleMcpDaemonExit sets daemonShuttingDown, registerDaemonWorkspace does not recreate ram-daemon.json
+    // AUD-055 & SEAM-011: handleMcpDaemonExit invokes cleanupFn before lspBridge shutdown; registerDaemonWorkspace respects daemonShuttingDown
     const daemonFile = path.join(tmpRoot, 'daemon-test.json');
     await handleMcpDaemonExit({
       cleanupFn: () => cleanupDaemonFile(daemonFile),
@@ -265,6 +265,12 @@ test('AUD-054, AUD-055, AUD-056, SEAM-007, SEAM-008: readHttpJson disconnect/abo
     });
     registerDaemonWorkspace(wsDir);
     assert.equal(fs.existsSync(daemonFile), false);
+
+    // SEAM-009: executeMcpTool validates required fields & enum values
+    const reqErr = await executeMcpTool('ram_context_pack', { workspaceRoot: wsDir });
+    assert.equal(reqErr.isError, true);
+    const enumErr = await executeMcpTool('gpu_status', { action: 'nonexistent_op' });
+    assert.equal(enumErr.isError, true);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
