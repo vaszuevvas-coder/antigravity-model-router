@@ -321,7 +321,7 @@
           primaryBtn = gdMakeActionBtn(L('Исправить всё', 'Fix all'), 'fixLiteSentinelFindings', '', 'is-primary-err', L('Отправить все находки на исправление в отдельный чат', 'Send all findings to a separate chat to fix'));
         } else if (b.wiretapList.length > 0 && b.sentinelList.length === 0) {
           primaryBtn = gdMakeActionBtn(L('Очистить сбои', 'Clear faults'), 'clearWiretapFaults', '', '', L('Очистить журнал сбоев Wiretap', 'Clear Wiretap fault log'));
-        } else if (b.count === 0) {
+        } else {
           primaryBtn = gdMakeActionBtn(L('Проверить', 'Scan'), 'runGuardAudit', 'bugs', '', L('Запустить проверку Фонового Дозора', 'Run Background Sentinel scan'));
         }
         if (surf === 'full') {
@@ -353,6 +353,8 @@
         }
         if (b.count === 0) {
           rows.push('<div class="gd-empty-note">' + L('✓ Контракты, BugBot, SimHash-клоны и Wiretap без ошибок.', '✓ Contracts, BugBot, SimHash clones, and Wiretap are clean.') + '</div>');
+        } else if (rows.length === 0) {
+          rows.push('<div class="gd-empty-note">' + L('Найдено замечаний: ' + b.count + '. Нажмите «Проверить» или откройте Дозор для деталей.', 'Findings reported: ' + b.count + '. Click Scan or open Sentinel for details.') + '</div>');
         }
       } else if (tab === 'shield') {
         const s = buckets.shield;
@@ -680,9 +682,26 @@
         if (!res || !res.ok) return;
         const data = await res.json().catch(function () { return null; });
         if (typeof _gdResetEpoch === 'number' && (epoch !== _gdResetEpoch || reqSeq !== _gdPulseReqSeq)) return;
-        if (data && data.ok && data.guardPulse) {
-          if (lastPayloadCache) lastPayloadCache.guardPulse = data.guardPulse;
-          renderGuardDock(data.guardPulse);
+        if (data && data.ok) {
+          const st = typeof currentState === 'object' && currentState ? currentState : {};
+          if (data.sentinel && typeof data.sentinel === 'object') {
+            if (lastPayloadCache) lastPayloadCache.sentinel = data.sentinel;
+            if (typeof renderSentinelStatus === 'function') {
+              renderSentinelStatus(data.sentinel, st);
+            } else if (typeof syncSentinelNormalizedFindings === 'function') {
+              syncSentinelNormalizedFindings(data.sentinel);
+            }
+          }
+          if (Array.isArray(data.wiretapFaults)) {
+            if (lastPayloadCache) lastPayloadCache.wiretapFaults = data.wiretapFaults;
+            if (typeof renderWiretapAndQuota === 'function') {
+              renderWiretapAndQuota(data.wiretapFaults, null);
+            }
+          }
+          if (data.guardPulse) {
+            if (lastPayloadCache) lastPayloadCache.guardPulse = data.guardPulse;
+            renderGuardDock(data.guardPulse);
+          }
         }
       } catch {}
     }

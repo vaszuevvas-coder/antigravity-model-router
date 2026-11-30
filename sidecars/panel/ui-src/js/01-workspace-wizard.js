@@ -418,10 +418,12 @@
 
     const nativeFetch = window.fetch.bind(window);
     let _exchangedSidecarToken = '';
+    let _initialQueryToken = '';
     const _initialAuthCode = (function () {
       try {
         const sp = new URLSearchParams(window.location.search);
         const code = (sp.get('authCode') || '').trim();
+        _initialQueryToken = (sp.get('token') || sp.get('sidecarToken') || '').trim();
         const hasSensitiveQueryParam = Boolean(code || sp.has('token') || sp.has('sidecarToken'));
         if (hasSensitiveQueryParam && window.history && typeof window.history.replaceState === 'function') {
           sp.delete('authCode');
@@ -436,6 +438,19 @@
         return '';
       }
     })();
+    function getEffectiveSidecarToken() {
+      try {
+        const sp = new URLSearchParams(window.location.search || '');
+        return (window.sidecar && window.sidecar.token)
+          || _exchangedSidecarToken
+          || _initialQueryToken
+          || sp.get('token')
+          || sp.get('sidecarToken')
+          || '';
+      } catch {
+        return (window.sidecar && window.sidecar.token) || _exchangedSidecarToken || _initialQueryToken || '';
+      }
+    }
     let _authCodeExchangePromise = null;
     function ensureExchangedSidecarToken() {
       if (_exchangedSidecarToken || !_initialAuthCode) return Promise.resolve(_exchangedSidecarToken);
@@ -467,10 +482,7 @@
       if (_initialAuthCode && !_exchangedSidecarToken && targetUrl !== '/api/project-graph/exchange-auth') {
         await ensureExchangedSidecarToken();
       }
-      const sidecarToken = (window.sidecar && window.sidecar.token)
-        || _exchangedSidecarToken
-        || new URLSearchParams(window.location.search).get('token')
-        || '';
+      const sidecarToken = getEffectiveSidecarToken();
       const hdrs = Object.assign({ 'X-Router-Panel': PANEL_AUTH_HEADER }, opts.headers || {});
       if (sidecarToken && !hdrs['X-Sidecar-Token'] && !hdrs['x-sidecar-token']) {
         hdrs['X-Sidecar-Token'] = sidecarToken;

@@ -467,11 +467,45 @@
         if (typeof _agLastTrackedChatsByCid === 'object' && _agLastTrackedChatsByCid) {
           delete _agLastTrackedChatsByCid[dismissCid];
         }
+        if (_agPinnedCompletedTask && (! _agPinnedCompletedTask.conversationId || String(_agPinnedCompletedTask.conversationId || '') === dismissCid)) {
+          _agPinnedCompletedTask = null;
+        }
         if (payload && Array.isArray(payload.activeChats)) {
+          const remainingChats = payload.activeChats.filter(function (row) {
+            return !row || String(row.conversationId || '') !== dismissCid;
+          });
+          if (remainingChats.length === 0) {
+            _agLastProgressPayload = Object.assign({}, payload, {
+              activeChats: [],
+              status: 'idle',
+              totalSteps: 0,
+              currentStep: 0,
+              percent: 0,
+              activeConversationId: '',
+              taskTitle: '',
+              currentFocus: '',
+              steps: [],
+              subagents: [],
+              backgroundTasks: [],
+            });
+          } else {
+            _agLastProgressPayload = Object.assign({}, payload, {
+              activeChats: remainingChats,
+            });
+          }
+        } else if (payload) {
           _agLastProgressPayload = Object.assign({}, payload, {
-            activeChats: payload.activeChats.filter(function (row) {
-              return !row || String(row.conversationId || '') !== dismissCid;
-            }),
+            activeChats: [],
+            status: 'idle',
+            totalSteps: 0,
+            currentStep: 0,
+            percent: 0,
+            activeConversationId: '',
+            taskTitle: '',
+            currentFocus: '',
+            steps: [],
+            subagents: [],
+            backgroundTasks: [],
           });
         }
         renderTaskProgressAndHud(_agLastProgressPayload || { status: 'idle', activeChats: [] });
@@ -1719,10 +1753,16 @@
           });
         }
 
-        const ctxRowEl = itemEl.querySelector('.ag-context-pills-row');
+        let ctxRowEl = itemEl.querySelector('.ag-context-pills-row');
+        if (!ctxRowEl && typeof document !== 'undefined' && typeof document.createElement === 'function' && typeof itemEl.appendChild === 'function') {
+          ctxRowEl = document.createElement('div');
+          ctxRowEl.className = 'ag-context-pills-row';
+          ctxRowEl.style.display = 'none';
+          itemEl.appendChild(ctxRowEl);
+        }
         if (ctxRowEl) {
           const skills = Array.isArray(c.activeSkills) ? c.activeSkills.slice(0, 4) : [];
-          const sig = skills.join(',') + '|' + getUiLanguage();
+          const sig = skills.join(',') + '|' + (typeof getUiLanguage === 'function' ? getUiLanguage() : 'ru');
           if (skills.length === 0) {
             agSmoothHideInlineStrip(ctxRowEl, function () {
               if (ctxRowEl.children.length > 0) ctxRowEl.textContent = '';

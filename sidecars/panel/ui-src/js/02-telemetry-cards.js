@@ -1230,7 +1230,7 @@
     const _inFlightPanelSections = new Set();
     let _pendingHwRenderArgs = null;
 
-    function isBlockRenderable(blockId) {
+    function isBlockRenderable(blockId, opts) {
       const el = document.getElementById(blockId);
       if (!el) return false;
       if (el.classList.contains('is-collapsed')) return false;
@@ -1240,7 +1240,7 @@
         const ownTab = tabHost && typeof tabHost.getAttribute === 'function' ? tabHost.getAttribute('data-tab-panel') : '';
         if (ownTab && ownTab !== curTab) return false;
       }
-      if (_blockObserverReady && _visibleBlockIds.size > 0) {
+      if (!(opts && opts.ignoreObserver) && _blockObserverReady && _visibleBlockIds.size > 0) {
         if (_visibleBlockIds.has(blockId)) return true;
         const tabHost = el.closest ? el.closest('[data-tab-panel]') : null;
         if (tabHost && tabHost.id && _visibleBlockIds.has(tabHost.id)) {
@@ -1290,12 +1290,12 @@
       _pendingBlockRenders.expertRamGpuFieldset = runHwOnce;
     }
 
-    function flushVisibleBlockRenders() {
+    function flushVisibleBlockRenders(opts) {
       const keys = Object.keys(_pendingBlockRenders);
       for (let i = 0; i < keys.length; i++) {
         const blockId = keys[i];
         const fn = _pendingBlockRenders[blockId];
-        if (typeof fn === 'function' && isBlockRenderable(blockId)) {
+        if (typeof fn === 'function' && isBlockRenderable(blockId, opts)) {
           delete _pendingBlockRenders[blockId];
           fn();
         }
@@ -1304,23 +1304,35 @@
 
     function syncLoadedSectionsFromPayload(payload) {
       if (!payload || typeof payload !== 'object') return;
-      if (Array.isArray(payload.includedSections)) {
-        for (let i = 0; i < payload.includedSections.length; i++) {
-          _loadedPanelSections.add(payload.includedSections[i]);
-        }
-        return;
-      }
       if (payload.telemetry !== undefined) {
         _loadedPanelSections.add('core');
-        _loadedPanelSections.add('swarm');
+        if (payload.telemetry && typeof payload.telemetry === 'object' && payload.telemetry.swarm !== undefined) {
+          _loadedPanelSections.add('swarm');
+        }
       }
       if (payload.skills !== undefined) _loadedPanelSections.add('skills');
-      if (payload.checkpoints !== undefined) _loadedPanelSections.add('checkpoints');
+      if (
+        payload.checkpoints !== undefined ||
+        payload.turnCheckpoints !== undefined ||
+        payload.shadowWorktrees !== undefined
+      ) {
+        _loadedPanelSections.add('checkpoints');
+      }
       if (payload.bayesian !== undefined) _loadedPanelSections.add('bayesian');
       if (payload.circuitBreaker !== undefined) _loadedPanelSections.add('circuit');
       if (payload.compaction !== undefined) _loadedPanelSections.add('compaction');
-      if (payload.pitfalls !== undefined) _loadedPanelSections.add('pitfalls');
-      if (payload.gpu !== undefined || payload.ramCache !== undefined || payload.cpu !== undefined) {
+      if (
+        payload.pitfalls !== undefined ||
+        payload.victoryRecipes !== undefined ||
+        payload.knowledgeStats !== undefined
+      ) {
+        _loadedPanelSections.add('pitfalls');
+      }
+      if (
+        payload.gpu !== undefined ||
+        payload.ramCache !== undefined ||
+        payload.cpu !== undefined
+      ) {
         _loadedPanelSections.add('hw');
       }
     }
@@ -1328,6 +1340,17 @@
     let _refreshAllSeq = 0;
     let _refreshAllAbortCtrl = null;
     let _telemetryPollSeq = 0;
+    let _telemetryPollAbortCtrl = null;
+
+    function invalidateInFlightTelemetryPoll() {
+      _telemetryPollSeq += 1;
+      telemetryLastSig = '';
+      telemetryPollInFlight = false;
+      if (_telemetryPollAbortCtrl) {
+        try { _telemetryPollAbortCtrl.abort(); } catch {}
+        _telemetryPollAbortCtrl = null;
+      }
+    }
 
     function getWsEpochSafe() {
       return typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
@@ -1353,16 +1376,20 @@
         const data = await res.json();
         if (wsEpoch !== getWsEpochSafe()) return null;
         if (!data || data.ok === false) return null;
-        for (let i = 0; i < missing.length; i++) {
-          _loadedPanelSections.add(missing[i]);
-        }
-        if (Array.isArray(data.includedSections)) {
-          for (let i = 0; i < data.includedSections.length; i++) {
-            _loadedPanelSections.add(data.includedSections[i]);
-          }
-        }
+        syncLoadedSectionsFromPayload(data);
         if (!lastPayloadCache) {
           lastPayloadCache = { state: currentState };
+        }
+        if (data.telemetry !== undefined) {
+          lastPayloadCache.telemetry = data.telemetry;
+          _lastTelemetrySnapshot = data.telemetry;
+          syncSwarmHeaderPills(data.telemetry, currentState);
+          scheduleBlockRender('swarmBehaviorCard', function () {
+            renderSwarmTelemetry(data.telemetry ? data.telemetry.swarm : null, currentState);
+          });
+          scheduleBlockRender('swarmTelemetryCard', function () {
+            renderTelemetry(data.telemetry);
+          });
         }
         if (data.skills !== undefined) lastPayloadCache.skills = data.skills;
         if (data.checkpoints !== undefined) lastPayloadCache.checkpoints = data.checkpoints;
@@ -1451,10 +1478,10 @@
       }
     }
 
-    function maybeLoadMissingSectionsForBlock(blockId) {
+    function maybeLoadMissingSectionsForBlock(blockId, opts) {
       const req = BLOCK_REQUIRED_SECTIONS[blockId];
       if (!req || req.length === 0) return;
-      if (!isBlockRenderable(blockId)) return;
+      if (!isBlockRenderable(blockId, opts)) return;
       void ensurePanelSectionsLoaded(req);
     }
 
@@ -1471,20 +1498,17 @@
         secs.push('circuit');
       }
       if (curTab === 'bugs') {
-        secs.push('checkpoints');
         secs.push('bayesian');
-        secs.push('pitfalls');
       }
       if (curTab === 'memory' || curTab === 'settings') {
         secs.push('compaction');
-      }
-      if (curTab === 'memory') {
-        secs.push('pitfalls');
       }
       return secs;
     }
 
     function refreshBlockVisibilityObserver() {
+      _visibleBlockIds.clear();
+      _blockObserverReady = false;
       if (!_blockIntersectionObserver) return;
       _blockIntersectionObserver.disconnect();
       for (let i = 0; i < DEFAULT_PANEL_BLOCK_ORDER.length; i++) {
@@ -1846,14 +1870,19 @@
       if (payload && payload.telemetry) {
         _lastTelemetrySnapshot = payload.telemetry;
         syncSwarmHeaderPills(payload.telemetry, s);
+        scheduleBlockRender('swarmBehaviorCard', function () {
+          renderSwarmTelemetry(payload.telemetry.swarm, s);
+        });
         scheduleBlockRender('swarmTelemetryCard', function () {
           renderTelemetry(payload.telemetry);
           renderRoiTimeline(payload.roiTimeline || _lastRoiTimeline, payload.quotaPacer || _lastQuotaPacerSnap, false);
         });
       } else {
         syncSwarmHeaderPills(null, s);
-        scheduleBlockRender('swarmTelemetryCard', function () {
+        scheduleBlockRender('swarmBehaviorCard', function () {
           renderSwarmTelemetry(null, s);
+        });
+        scheduleBlockRender('swarmTelemetryCard', function () {
           if (_lastRoiTimeline) renderRoiTimeline(_lastRoiTimeline, payload ? payload.quotaPacer : _lastQuotaPacerSnap, false);
         });
       }
@@ -2232,6 +2261,9 @@
       }
       _lastTelemetrySnapshot = data.telemetry;
       syncSwarmHeaderPills(data.telemetry, currentState);
+      scheduleBlockRender('swarmBehaviorCard', function () {
+        renderSwarmTelemetry(data.telemetry ? data.telemetry.swarm : null, currentState);
+      });
       scheduleBlockRender('swarmTelemetryCard', function () {
         renderTelemetry(data.telemetry);
         if (data.roiTimeline || _lastRoiTimeline) {
@@ -2298,13 +2330,16 @@
       const wsEpoch = typeof getWsEpochSafe === 'function' ? getWsEpochSafe() : 0;
       const pollSeq = (typeof _telemetryPollSeq === 'number' ? _telemetryPollSeq : 0) + 1;
       if (typeof _telemetryPollSeq === 'number') _telemetryPollSeq = pollSeq;
+      const abortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+      _telemetryPollAbortCtrl = abortCtrl;
       try {
         if (typeof refreshSidecarOpenWorkspacesFast === 'function') {
           await refreshSidecarOpenWorkspacesFast(false);
         }
-        if (wsEpoch !== (typeof getWsEpochSafe === 'function' ? getWsEpochSafe() : 0)) return;
+        if (wsEpoch !== (typeof getWsEpochSafe === 'function' ? getWsEpochSafe() : 0) || pollSeq !== _telemetryPollSeq) return;
         const activeSections = computeActiveTelemetrySections();
-        const res = await panelFetch('/api/telemetry?sections=' + encodeURIComponent(activeSections.join(',')), { method: 'GET' });
+        const fetchOpts = abortCtrl ? { method: 'GET', signal: abortCtrl.signal } : { method: 'GET' };
+        const res = await panelFetch('/api/telemetry?sections=' + encodeURIComponent(activeSections.join(',')), fetchOpts);
         if (wsEpoch !== (typeof getWsEpochSafe === 'function' ? getWsEpochSafe() : 0) || (typeof _telemetryPollSeq === 'number' && pollSeq !== _telemetryPollSeq)) return;
         if (res && res.ok) {
           const data = await res.json();
@@ -2316,7 +2351,12 @@
       } catch (e) {
         // Silent retry on next tick to keep panel responsive if sidecar restarts
       } finally {
-        telemetryPollInFlight = false;
+        if (pollSeq === _telemetryPollSeq) {
+          telemetryPollInFlight = false;
+        }
+        if (_telemetryPollAbortCtrl === abortCtrl) {
+          _telemetryPollAbortCtrl = null;
+        }
         scheduleTelemetryPoll();
       }
     }
@@ -2454,6 +2494,7 @@
     async function flushPendingStateUpdates() {
       if (_updateFlushInFlight) return;
       _updateFlushInFlight = true;
+      invalidateInFlightTelemetryPoll();
       try {
         while (_pendingUpdatePatch) {
           const patchToSend = _pendingUpdatePatch;
@@ -2815,9 +2856,9 @@
     function setPanelViewMode() {
       const valid = applyPanelViewModeDom('full', true);
       void updateState({ panelViewMode: valid });
-      flushVisibleBlockRenders();
+      flushVisibleBlockRenders({ ignoreObserver: true });
       for (let i = 0; i < DEFAULT_PANEL_BLOCK_ORDER.length; i++) {
-        maybeLoadMissingSectionsForBlock(DEFAULT_PANEL_BLOCK_ORDER[i]);
+        maybeLoadMissingSectionsForBlock(DEFAULT_PANEL_BLOCK_ORDER[i], { ignoreObserver: true });
       }
       void pollTelemetryTick();
       if (typeof renderGuardDock === 'function') {
@@ -2858,14 +2899,14 @@
         btn.setAttribute('aria-selected', on ? 'true' : 'false');
       });
       if (typeof refreshBlockVisibilityObserver === 'function') refreshBlockVisibilityObserver();
-      if (typeof flushVisibleBlockRenders === 'function') flushVisibleBlockRenders();
+      if (typeof flushVisibleBlockRenders === 'function') flushVisibleBlockRenders({ ignoreObserver: true });
       if (valid === 'pitfalls') {
-        if (typeof maybeLoadMissingSectionsForBlock === 'function') maybeLoadMissingSectionsForBlock('expertPitfallsBox');
+        if (typeof maybeLoadMissingSectionsForBlock === 'function') maybeLoadMissingSectionsForBlock('expertPitfallsBox', { ignoreObserver: true });
         renderPitfalls();
       } else if (valid === 'fragile') {
-        if (typeof maybeLoadMissingSectionsForBlock === 'function') maybeLoadMissingSectionsForBlock('intelligenceBayesianCard');
+        if (typeof maybeLoadMissingSectionsForBlock === 'function') maybeLoadMissingSectionsForBlock('intelligenceBayesianCard', { ignoreObserver: true });
       } else {
-        if (typeof maybeLoadMissingSectionsForBlock === 'function') maybeLoadMissingSectionsForBlock('checkpointsCard');
+        if (typeof maybeLoadMissingSectionsForBlock === 'function') maybeLoadMissingSectionsForBlock('checkpointsCard', { ignoreObserver: true });
       }
       if (typeof scheduleSyncAllSlidingPills === 'function') scheduleSyncAllSlidingPills();
       if (typeof scheduleCategoryScrollFadeSync === 'function') scheduleCategoryScrollFadeSync();
@@ -2977,11 +3018,11 @@
       }
       void updateState({ panelFullTab: valid });
       if (typeof refreshBlockVisibilityObserver === 'function') refreshBlockVisibilityObserver();
-      if (typeof flushVisibleBlockRenders === 'function') flushVisibleBlockRenders();
+      if (typeof flushVisibleBlockRenders === 'function') flushVisibleBlockRenders({ ignoreObserver: true });
       if (typeof maybeLoadMissingSectionsForBlock === 'function') {
         const owned = FULL_TAB_OWNED_BLOCKS[valid] || [];
         for (let i = 0; i < owned.length; i++) {
-          maybeLoadMissingSectionsForBlock(owned[i]);
+          maybeLoadMissingSectionsForBlock(owned[i], { ignoreObserver: true });
         }
       }
       if (valid === 'memory' && typeof loadProjectInstincts === 'function') {
@@ -3294,6 +3335,7 @@
       const wsEpoch = typeof getWsEpochSafe === 'function' ? getWsEpochSafe() : 0;
       const reqSeq = (typeof _refreshAllSeq === 'number' ? _refreshAllSeq : 0) + 1;
       if (typeof _refreshAllSeq === 'number') _refreshAllSeq = reqSeq;
+      invalidateInFlightTelemetryPoll();
       if (typeof _refreshAllAbortCtrl !== 'undefined' && _refreshAllAbortCtrl) {
         try { _refreshAllAbortCtrl.abort(); } catch {}
         _refreshAllAbortCtrl = null;
@@ -3341,6 +3383,7 @@
     }
 
     async function rollbackLastCheckpoint() {
+      invalidateInFlightTelemetryPoll();
       try {
         flashStatus(L('Откат последней правки...', 'Rolling back last edit...'));
         const res = await panelFetch('/api/rollback', {
@@ -3360,6 +3403,7 @@
     }
 
     async function rollbackSpecific(cpId, wsRoot) {
+      invalidateInFlightTelemetryPoll();
       try {
         flashStatus(L('Откат чекпоинта...', 'Rolling back snapshot...'));
         const payload = { checkpointId: cpId };
@@ -3386,6 +3430,7 @@
     }
 
     async function rollbackTurnById(turnId, wsRoot) {
+      invalidateInFlightTelemetryPoll();
       try {
         flashStatus(L('Откат всех правок хода...', 'Rolling back turn edits...'));
         const payload = { turnId: turnId || 'latest' };
@@ -3455,6 +3500,7 @@
     }
 
     async function resetCircuitBreaker() {
+      invalidateInFlightTelemetryPoll();
       try {
         flashStatus(L('Сброс автомата Circuit Breaker...', 'Resetting Circuit Breaker...'));
         const res = await panelFetch('/api/circuit-reset', { method: 'POST' });
@@ -3548,6 +3594,7 @@
     }
 
     async function resetWorkspaceFragility() {
+      invalidateInFlightTelemetryPoll();
       try {
         flashStatus(L('Сброс хрупкости файлов выбранного проекта...', 'Resetting workspace file fragility...'));
         const res = await panelFetch('/api/bayesian-reset', {
@@ -3570,6 +3617,7 @@
     }
 
     async function resetBayesianPriors() {
+      invalidateInFlightTelemetryPoll();
       try {
         flashStatus(L('Сброс весов Байесовского доверия...', 'Resetting Bayesian confidence priors...'));
         const res = await panelFetch('/api/bayesian-reset', { method: 'POST' });
@@ -3589,6 +3637,7 @@
     }
 
     async function compactDigest() {
+      invalidateInFlightTelemetryPoll();
       try {
         flashStatus(L('Сборка дайджеста контекста...', 'Building context digest...'));
         const res = await panelFetch('/api/compact-digest', {
@@ -3628,6 +3677,7 @@
     }
 
     async function clearPitfalls() {
+      invalidateInFlightTelemetryPoll();
       try {
         flashStatus(L('Очистка реестра граблей...', 'Clearing pitfall ledger...'));
         const res = await panelFetch('/api/pitfalls-clear', { method: 'POST' });
@@ -4998,6 +5048,7 @@
     }
 
     async function resetComboCooldowns() {
+      invalidateInFlightTelemetryPoll();
       try {
         const res = await panelFetch('/api/quota/reset-cooldowns', { method: 'POST', body: '{}' });
         const data = await res.json();
@@ -5293,8 +5344,9 @@
       const telSnap = (p && p.telemetry) || (typeof _lastTelemetrySnapshot !== 'undefined' ? _lastTelemetrySnapshot : null);
       if (telSnap && typeof renderTelemetry === 'function') {
         try { renderTelemetry(telSnap); } catch {}
-      } else if (typeof renderSwarmTelemetry === 'function') {
-        try { renderSwarmTelemetry(p && p.telemetry ? p.telemetry.swarm : null, s); } catch {}
+      }
+      if (typeof renderSwarmTelemetry === 'function') {
+        try { renderSwarmTelemetry(telSnap ? telSnap.swarm : null, s); } catch {}
       }
       if (p && p.circuitBreaker !== undefined && typeof renderCircuitBreaker === 'function') {
         try { renderCircuitBreaker(p.circuitBreaker); } catch {}

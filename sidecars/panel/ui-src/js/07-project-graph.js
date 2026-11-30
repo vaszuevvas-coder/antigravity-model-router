@@ -4370,9 +4370,9 @@
           if (typeof flashStatus === 'function') {
             flashStatus(L('Открытие карты проекта в отдельном окне…', 'Opening project map in standalone window…'));
           }
-          const tok = (window.sidecar && window.sidecar.token) ||
-            new URLSearchParams(window.location.search).get('token') ||
-            '';
+          const tok = typeof getEffectiveSidecarToken === 'function'
+            ? getEffectiveSidecarToken()
+            : ((window.sidecar && window.sidecar.token) || new URLSearchParams(window.location.search).get('token') || '');
           const curGraphWs = pgGetEffectiveWorkspaceRoot();
           const openBody = { token: tok };
           const openParams = new URLSearchParams();

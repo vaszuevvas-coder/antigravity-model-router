@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-e+ewEdXCaS382hOCTIrTKjkB0TO0t2QPo2tv2FuH4MY='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-YA+eWh1CN8THWVDWh/JkELvUeN1d/79hrNxJtjsF3/s='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -16717,10 +16717,12 @@
 
     const nativeFetch = window.fetch.bind(window);
     let _exchangedSidecarToken = '';
+    let _initialQueryToken = '';
     const _initialAuthCode = (function () {
       try {
         const sp = new URLSearchParams(window.location.search);
         const code = (sp.get('authCode') || '').trim();
+        _initialQueryToken = (sp.get('token') || sp.get('sidecarToken') || '').trim();
         const hasSensitiveQueryParam = Boolean(code || sp.has('token') || sp.has('sidecarToken'));
         if (hasSensitiveQueryParam && window.history && typeof window.history.replaceState === 'function') {
           sp.delete('authCode');
@@ -16735,6 +16737,19 @@
         return '';
       }
     })();
+    function getEffectiveSidecarToken() {
+      try {
+        const sp = new URLSearchParams(window.location.search || '');
+        return (window.sidecar && window.sidecar.token)
+          || _exchangedSidecarToken
+          || _initialQueryToken
+          || sp.get('token')
+          || sp.get('sidecarToken')
+          || '';
+      } catch {
+        return (window.sidecar && window.sidecar.token) || _exchangedSidecarToken || _initialQueryToken || '';
+      }
+    }
     let _authCodeExchangePromise = null;
     function ensureExchangedSidecarToken() {
       if (_exchangedSidecarToken || !_initialAuthCode) return Promise.resolve(_exchangedSidecarToken);
@@ -16766,10 +16781,7 @@
       if (_initialAuthCode && !_exchangedSidecarToken && targetUrl !== '/api/project-graph/exchange-auth') {
         await ensureExchangedSidecarToken();
       }
-      const sidecarToken = (window.sidecar && window.sidecar.token)
-        || _exchangedSidecarToken
-        || new URLSearchParams(window.location.search).get('token')
-        || '';
+      const sidecarToken = getEffectiveSidecarToken();
       const hdrs = Object.assign({ 'X-Router-Panel': PANEL_AUTH_HEADER }, opts.headers || {});
       if (sidecarToken && !hdrs['X-Sidecar-Token'] && !hdrs['x-sidecar-token']) {
         hdrs['X-Sidecar-Token'] = sidecarToken;
@@ -18170,7 +18182,7 @@
     const _inFlightPanelSections = new Set();
     let _pendingHwRenderArgs = null;
 
-    function isBlockRenderable(blockId) {
+    function isBlockRenderable(blockId, opts) {
       const el = document.getElementById(blockId);
       if (!el) return false;
       if (el.classList.contains('is-collapsed')) return false;
@@ -18180,7 +18192,7 @@
         const ownTab = tabHost && typeof tabHost.getAttribute === 'function' ? tabHost.getAttribute('data-tab-panel') : '';
         if (ownTab && ownTab !== curTab) return false;
       }
-      if (_blockObserverReady && _visibleBlockIds.size > 0) {
+      if (!(opts && opts.ignoreObserver) && _blockObserverReady && _visibleBlockIds.size > 0) {
         if (_visibleBlockIds.has(blockId)) return true;
         const tabHost = el.closest ? el.closest('[data-tab-panel]') : null;
         if (tabHost && tabHost.id && _visibleBlockIds.has(tabHost.id)) {
@@ -18230,12 +18242,12 @@
       _pendingBlockRenders.expertRamGpuFieldset = runHwOnce;
     }
 
-    function flushVisibleBlockRenders() {
+    function flushVisibleBlockRenders(opts) {
       const keys = Object.keys(_pendingBlockRenders);
       for (let i = 0; i < keys.length; i++) {
         const blockId = keys[i];
         const fn = _pendingBlockRenders[blockId];
-        if (typeof fn === 'function' && isBlockRenderable(blockId)) {
+        if (typeof fn === 'function' && isBlockRenderable(blockId, opts)) {
           delete _pendingBlockRenders[blockId];
           fn();
         }
@@ -18244,23 +18256,35 @@
 
     function syncLoadedSectionsFromPayload(payload) {
       if (!payload || typeof payload !== 'object') return;
-      if (Array.isArray(payload.includedSections)) {
-        for (let i = 0; i < payload.includedSections.length; i++) {
-          _loadedPanelSections.add(payload.includedSections[i]);
-        }
-        return;
-      }
       if (payload.telemetry !== undefined) {
         _loadedPanelSections.add('core');
-        _loadedPanelSections.add('swarm');
+        if (payload.telemetry && typeof payload.telemetry === 'object' && payload.telemetry.swarm !== undefined) {
+          _loadedPanelSections.add('swarm');
+        }
       }
       if (payload.skills !== undefined) _loadedPanelSections.add('skills');
-      if (payload.checkpoints !== undefined) _loadedPanelSections.add('checkpoints');
+      if (
+        payload.checkpoints !== undefined ||
+        payload.turnCheckpoints !== undefined ||
+        payload.shadowWorktrees !== undefined
+      ) {
+        _loadedPanelSections.add('checkpoints');
+      }
       if (payload.bayesian !== undefined) _loadedPanelSections.add('bayesian');
       if (payload.circuitBreaker !== undefined) _loadedPanelSections.add('circuit');
       if (payload.compaction !== undefined) _loadedPanelSections.add('compaction');
-      if (payload.pitfalls !== undefined) _loadedPanelSections.add('pitfalls');
-      if (payload.gpu !== undefined || payload.ramCache !== undefined || payload.cpu !== undefined) {
+      if (
+        payload.pitfalls !== undefined ||
+        payload.victoryRecipes !== undefined ||
+        payload.knowledgeStats !== undefined
+      ) {
+        _loadedPanelSections.add('pitfalls');
+      }
+      if (
+        payload.gpu !== undefined ||
+        payload.ramCache !== undefined ||
+        payload.cpu !== undefined
+      ) {
         _loadedPanelSections.add('hw');
       }
     }
@@ -18268,6 +18292,17 @@
     let _refreshAllSeq = 0;
     let _refreshAllAbortCtrl = null;
     let _telemetryPollSeq = 0;
+    let _telemetryPollAbortCtrl = null;
+
+    function invalidateInFlightTelemetryPoll() {
+      _telemetryPollSeq += 1;
+      telemetryLastSig = '';
+      telemetryPollInFlight = false;
+      if (_telemetryPollAbortCtrl) {
+        try { _telemetryPollAbortCtrl.abort(); } catch {}
+        _telemetryPollAbortCtrl = null;
+      }
+    }
 
     function getWsEpochSafe() {
       return typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
@@ -18293,16 +18328,20 @@
         const data = await res.json();
         if (wsEpoch !== getWsEpochSafe()) return null;
         if (!data || data.ok === false) return null;
-        for (let i = 0; i < missing.length; i++) {
-          _loadedPanelSections.add(missing[i]);
-        }
-        if (Array.isArray(data.includedSections)) {
-          for (let i = 0; i < data.includedSections.length; i++) {
-            _loadedPanelSections.add(data.includedSections[i]);
-          }
-        }
+        syncLoadedSectionsFromPayload(data);
         if (!lastPayloadCache) {
           lastPayloadCache = { state: currentState };
+        }
+        if (data.telemetry !== undefined) {
+          lastPayloadCache.telemetry = data.telemetry;
+          _lastTelemetrySnapshot = data.telemetry;
+          syncSwarmHeaderPills(data.telemetry, currentState);
+          scheduleBlockRender('swarmBehaviorCard', function () {
+            renderSwarmTelemetry(data.telemetry ? data.telemetry.swarm : null, currentState);
+          });
+          scheduleBlockRender('swarmTelemetryCard', function () {
+            renderTelemetry(data.telemetry);
+          });
         }
         if (data.skills !== undefined) lastPayloadCache.skills = data.skills;
         if (data.checkpoints !== undefined) lastPayloadCache.checkpoints = data.checkpoints;
@@ -18391,10 +18430,10 @@
       }
     }
 
-    function maybeLoadMissingSectionsForBlock(blockId) {
+    function maybeLoadMissingSectionsForBlock(blockId, opts) {
       const req = BLOCK_REQUIRED_SECTIONS[blockId];
       if (!req || req.length === 0) return;
-      if (!isBlockRenderable(blockId)) return;
+      if (!isBlockRenderable(blockId, opts)) return;
       void ensurePanelSectionsLoaded(req);
     }
 
@@ -18411,20 +18450,17 @@
         secs.push('circuit');
       }
       if (curTab === 'bugs') {
-        secs.push('checkpoints');
         secs.push('bayesian');
-        secs.push('pitfalls');
       }
       if (curTab === 'memory' || curTab === 'settings') {
         secs.push('compaction');
-      }
-      if (curTab === 'memory') {
-        secs.push('pitfalls');
       }
       return secs;
     }
 
     function refreshBlockVisibilityObserver() {
+      _visibleBlockIds.clear();
+      _blockObserverReady = false;
       if (!_blockIntersectionObserver) return;
       _blockIntersectionObserver.disconnect();
       for (let i = 0; i < DEFAULT_PANEL_BLOCK_ORDER.length; i++) {
@@ -18786,14 +18822,19 @@
       if (payload && payload.telemetry) {
         _lastTelemetrySnapshot = payload.telemetry;
         syncSwarmHeaderPills(payload.telemetry, s);
+        scheduleBlockRender('swarmBehaviorCard', function () {
+          renderSwarmTelemetry(payload.telemetry.swarm, s);
+        });
         scheduleBlockRender('swarmTelemetryCard', function () {
           renderTelemetry(payload.telemetry);
           renderRoiTimeline(payload.roiTimeline || _lastRoiTimeline, payload.quotaPacer || _lastQuotaPacerSnap, false);
         });
       } else {
         syncSwarmHeaderPills(null, s);
-        scheduleBlockRender('swarmTelemetryCard', function () {
+        scheduleBlockRender('swarmBehaviorCard', function () {
           renderSwarmTelemetry(null, s);
+        });
+        scheduleBlockRender('swarmTelemetryCard', function () {
           if (_lastRoiTimeline) renderRoiTimeline(_lastRoiTimeline, payload ? payload.quotaPacer : _lastQuotaPacerSnap, false);
         });
       }
@@ -19172,6 +19213,9 @@
       }
       _lastTelemetrySnapshot = data.telemetry;
       syncSwarmHeaderPills(data.telemetry, currentState);
+      scheduleBlockRender('swarmBehaviorCard', function () {
+        renderSwarmTelemetry(data.telemetry ? data.telemetry.swarm : null, currentState);
+      });
       scheduleBlockRender('swarmTelemetryCard', function () {
         renderTelemetry(data.telemetry);
         if (data.roiTimeline || _lastRoiTimeline) {
@@ -19238,13 +19282,16 @@
       const wsEpoch = typeof getWsEpochSafe === 'function' ? getWsEpochSafe() : 0;
       const pollSeq = (typeof _telemetryPollSeq === 'number' ? _telemetryPollSeq : 0) + 1;
       if (typeof _telemetryPollSeq === 'number') _telemetryPollSeq = pollSeq;
+      const abortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+      _telemetryPollAbortCtrl = abortCtrl;
       try {
         if (typeof refreshSidecarOpenWorkspacesFast === 'function') {
           await refreshSidecarOpenWorkspacesFast(false);
         }
-        if (wsEpoch !== (typeof getWsEpochSafe === 'function' ? getWsEpochSafe() : 0)) return;
+        if (wsEpoch !== (typeof getWsEpochSafe === 'function' ? getWsEpochSafe() : 0) || pollSeq !== _telemetryPollSeq) return;
         const activeSections = computeActiveTelemetrySections();
-        const res = await panelFetch('/api/telemetry?sections=' + encodeURIComponent(activeSections.join(',')), { method: 'GET' });
+        const fetchOpts = abortCtrl ? { method: 'GET', signal: abortCtrl.signal } : { method: 'GET' };
+        const res = await panelFetch('/api/telemetry?sections=' + encodeURIComponent(activeSections.join(',')), fetchOpts);
         if (wsEpoch !== (typeof getWsEpochSafe === 'function' ? getWsEpochSafe() : 0) || (typeof _telemetryPollSeq === 'number' && pollSeq !== _telemetryPollSeq)) return;
         if (res && res.ok) {
           const data = await res.json();
@@ -19256,7 +19303,12 @@
       } catch (e) {
         // Silent retry on next tick to keep panel responsive if sidecar restarts
       } finally {
-        telemetryPollInFlight = false;
+        if (pollSeq === _telemetryPollSeq) {
+          telemetryPollInFlight = false;
+        }
+        if (_telemetryPollAbortCtrl === abortCtrl) {
+          _telemetryPollAbortCtrl = null;
+        }
         scheduleTelemetryPoll();
       }
     }
@@ -19394,6 +19446,7 @@
     async function flushPendingStateUpdates() {
       if (_updateFlushInFlight) return;
       _updateFlushInFlight = true;
+      invalidateInFlightTelemetryPoll();
       try {
         while (_pendingUpdatePatch) {
           const patchToSend = _pendingUpdatePatch;
@@ -19755,9 +19808,9 @@
     function setPanelViewMode() {
       const valid = applyPanelViewModeDom('full', true);
       void updateState({ panelViewMode: valid });
-      flushVisibleBlockRenders();
+      flushVisibleBlockRenders({ ignoreObserver: true });
       for (let i = 0; i < DEFAULT_PANEL_BLOCK_ORDER.length; i++) {
-        maybeLoadMissingSectionsForBlock(DEFAULT_PANEL_BLOCK_ORDER[i]);
+        maybeLoadMissingSectionsForBlock(DEFAULT_PANEL_BLOCK_ORDER[i], { ignoreObserver: true });
       }
       void pollTelemetryTick();
       if (typeof renderGuardDock === 'function') {
@@ -19798,14 +19851,14 @@
         btn.setAttribute('aria-selected', on ? 'true' : 'false');
       });
       if (typeof refreshBlockVisibilityObserver === 'function') refreshBlockVisibilityObserver();
-      if (typeof flushVisibleBlockRenders === 'function') flushVisibleBlockRenders();
+      if (typeof flushVisibleBlockRenders === 'function') flushVisibleBlockRenders({ ignoreObserver: true });
       if (valid === 'pitfalls') {
-        if (typeof maybeLoadMissingSectionsForBlock === 'function') maybeLoadMissingSectionsForBlock('expertPitfallsBox');
+        if (typeof maybeLoadMissingSectionsForBlock === 'function') maybeLoadMissingSectionsForBlock('expertPitfallsBox', { ignoreObserver: true });
         renderPitfalls();
       } else if (valid === 'fragile') {
-        if (typeof maybeLoadMissingSectionsForBlock === 'function') maybeLoadMissingSectionsForBlock('intelligenceBayesianCard');
+        if (typeof maybeLoadMissingSectionsForBlock === 'function') maybeLoadMissingSectionsForBlock('intelligenceBayesianCard', { ignoreObserver: true });
       } else {
-        if (typeof maybeLoadMissingSectionsForBlock === 'function') maybeLoadMissingSectionsForBlock('checkpointsCard');
+        if (typeof maybeLoadMissingSectionsForBlock === 'function') maybeLoadMissingSectionsForBlock('checkpointsCard', { ignoreObserver: true });
       }
       if (typeof scheduleSyncAllSlidingPills === 'function') scheduleSyncAllSlidingPills();
       if (typeof scheduleCategoryScrollFadeSync === 'function') scheduleCategoryScrollFadeSync();
@@ -19917,11 +19970,11 @@
       }
       void updateState({ panelFullTab: valid });
       if (typeof refreshBlockVisibilityObserver === 'function') refreshBlockVisibilityObserver();
-      if (typeof flushVisibleBlockRenders === 'function') flushVisibleBlockRenders();
+      if (typeof flushVisibleBlockRenders === 'function') flushVisibleBlockRenders({ ignoreObserver: true });
       if (typeof maybeLoadMissingSectionsForBlock === 'function') {
         const owned = FULL_TAB_OWNED_BLOCKS[valid] || [];
         for (let i = 0; i < owned.length; i++) {
-          maybeLoadMissingSectionsForBlock(owned[i]);
+          maybeLoadMissingSectionsForBlock(owned[i], { ignoreObserver: true });
         }
       }
       if (valid === 'memory' && typeof loadProjectInstincts === 'function') {
@@ -20234,6 +20287,7 @@
       const wsEpoch = typeof getWsEpochSafe === 'function' ? getWsEpochSafe() : 0;
       const reqSeq = (typeof _refreshAllSeq === 'number' ? _refreshAllSeq : 0) + 1;
       if (typeof _refreshAllSeq === 'number') _refreshAllSeq = reqSeq;
+      invalidateInFlightTelemetryPoll();
       if (typeof _refreshAllAbortCtrl !== 'undefined' && _refreshAllAbortCtrl) {
         try { _refreshAllAbortCtrl.abort(); } catch {}
         _refreshAllAbortCtrl = null;
@@ -20281,6 +20335,7 @@
     }
 
     async function rollbackLastCheckpoint() {
+      invalidateInFlightTelemetryPoll();
       try {
         flashStatus(L('Откат последней правки...', 'Rolling back last edit...'));
         const res = await panelFetch('/api/rollback', {
@@ -20300,6 +20355,7 @@
     }
 
     async function rollbackSpecific(cpId, wsRoot) {
+      invalidateInFlightTelemetryPoll();
       try {
         flashStatus(L('Откат чекпоинта...', 'Rolling back snapshot...'));
         const payload = { checkpointId: cpId };
@@ -20326,6 +20382,7 @@
     }
 
     async function rollbackTurnById(turnId, wsRoot) {
+      invalidateInFlightTelemetryPoll();
       try {
         flashStatus(L('Откат всех правок хода...', 'Rolling back turn edits...'));
         const payload = { turnId: turnId || 'latest' };
@@ -20395,6 +20452,7 @@
     }
 
     async function resetCircuitBreaker() {
+      invalidateInFlightTelemetryPoll();
       try {
         flashStatus(L('Сброс автомата Circuit Breaker...', 'Resetting Circuit Breaker...'));
         const res = await panelFetch('/api/circuit-reset', { method: 'POST' });
@@ -20488,6 +20546,7 @@
     }
 
     async function resetWorkspaceFragility() {
+      invalidateInFlightTelemetryPoll();
       try {
         flashStatus(L('Сброс хрупкости файлов выбранного проекта...', 'Resetting workspace file fragility...'));
         const res = await panelFetch('/api/bayesian-reset', {
@@ -20510,6 +20569,7 @@
     }
 
     async function resetBayesianPriors() {
+      invalidateInFlightTelemetryPoll();
       try {
         flashStatus(L('Сброс весов Байесовского доверия...', 'Resetting Bayesian confidence priors...'));
         const res = await panelFetch('/api/bayesian-reset', { method: 'POST' });
@@ -20529,6 +20589,7 @@
     }
 
     async function compactDigest() {
+      invalidateInFlightTelemetryPoll();
       try {
         flashStatus(L('Сборка дайджеста контекста...', 'Building context digest...'));
         const res = await panelFetch('/api/compact-digest', {
@@ -20568,6 +20629,7 @@
     }
 
     async function clearPitfalls() {
+      invalidateInFlightTelemetryPoll();
       try {
         flashStatus(L('Очистка реестра граблей...', 'Clearing pitfall ledger...'));
         const res = await panelFetch('/api/pitfalls-clear', { method: 'POST' });
@@ -21938,6 +22000,7 @@
     }
 
     async function resetComboCooldowns() {
+      invalidateInFlightTelemetryPoll();
       try {
         const res = await panelFetch('/api/quota/reset-cooldowns', { method: 'POST', body: '{}' });
         const data = await res.json();
@@ -22233,8 +22296,9 @@
       const telSnap = (p && p.telemetry) || (typeof _lastTelemetrySnapshot !== 'undefined' ? _lastTelemetrySnapshot : null);
       if (telSnap && typeof renderTelemetry === 'function') {
         try { renderTelemetry(telSnap); } catch {}
-      } else if (typeof renderSwarmTelemetry === 'function') {
-        try { renderSwarmTelemetry(p && p.telemetry ? p.telemetry.swarm : null, s); } catch {}
+      }
+      if (typeof renderSwarmTelemetry === 'function') {
+        try { renderSwarmTelemetry(telSnap ? telSnap.swarm : null, s); } catch {}
       }
       if (p && p.circuitBreaker !== undefined && typeof renderCircuitBreaker === 'function') {
         try { renderCircuitBreaker(p.circuitBreaker); } catch {}
@@ -25089,8 +25153,17 @@
     }
 
     let _sentinelActionBusy = false;
+    let _sentinelOpSeq = 0;
     let _lastNormalizedSentinelFindings = [];
     let _lastSentinelAlertCounts = { errs: 0, warns: 0, bugbot: 0 };
+
+    function getSentinelWsEpoch() {
+      return typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
+    }
+
+    function isSentinelOpCurrent(opSeq, wsEpoch) {
+      return opSeq === _sentinelOpSeq && wsEpoch === getSentinelWsEpoch();
+    }
 
     // Hybrid A+B+C UI motion helpers (Vaul easing + sliding pill + GPU WAAPI FLIP)
     function uiPrefersReducedMotion() {
@@ -25639,6 +25712,8 @@
     }
 
     function resetSentinelTransientState() {
+      if (typeof _sentinelOpSeq === 'number') _sentinelOpSeq += 1;
+      _sentinelActionBusy = false;
       _lastNormalizedSentinelFindings = [];
       _lastSentinelAlertCounts = { errs: 0, warns: 0, bugbot: 0 };
       if (typeof _latestWiretapFault !== 'undefined') {
@@ -25831,6 +25906,9 @@
 
     async function runSentinelNow() {
       if (_sentinelActionBusy) return;
+      const opSeq = ++_sentinelOpSeq;
+      const wsEpoch = getSentinelWsEpoch();
+      if (typeof invalidateInFlightTelemetryPoll === 'function') invalidateInFlightTelemetryPoll();
       _sentinelActionBusy = true;
       renderSentinelStatus(lastPayloadCache ? lastPayloadCache.sentinel : null, currentState);
       try {
@@ -25839,7 +25917,9 @@
           method: 'POST',
           body: JSON.stringify({ action: 'run_now', force: true }),
         });
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
         const data = await res.json();
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
         if (!res || !res.ok || !data || data.ok === false) {
           throw new Error((data && data.error) ? data.error : L('Сбой запуска Дозора', 'Sentinel launch error'));
         }
@@ -25849,6 +25929,7 @@
         renderSentinelStatus(snap, currentState);
         flashStatus(L('Проверка Фонового Дозора завершена ✓', 'Background Sentinel check complete ✓'));
       } catch (err) {
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
         console.error(err);
         _sentinelActionBusy = false;
         renderSentinelStatus(lastPayloadCache ? lastPayloadCache.sentinel : null, currentState);
@@ -25858,13 +25939,18 @@
 
     async function clearSentinelFindings() {
       if (_sentinelActionBusy) return;
+      const opSeq = ++_sentinelOpSeq;
+      const wsEpoch = getSentinelWsEpoch();
+      if (typeof invalidateInFlightTelemetryPoll === 'function') invalidateInFlightTelemetryPoll();
       _sentinelActionBusy = true;
       try {
         const res = await panelFetch('/api/sentinel', {
           method: 'POST',
           body: JSON.stringify({ action: 'clear_findings' }),
         });
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
         const data = await res.json();
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
         if (!res || !res.ok || !data || data.ok === false) {
           throw new Error((data && data.error) ? data.error : L('Сбой сброса находок', 'Failed to clear findings'));
         }
@@ -25874,6 +25960,7 @@
         renderSentinelStatus(snap, currentState);
         flashStatus(L('Находки Фонового Дозора сброшены ✓', 'Sentinel findings cleared ✓'));
       } catch (err) {
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
         console.error(err);
         _sentinelActionBusy = false;
         renderSentinelStatus(lastPayloadCache ? lastPayloadCache.sentinel : null, currentState);
@@ -26042,9 +26129,14 @@
     }
 
     async function clearWiretapFaults() {
+      const opSeq = ++_sentinelOpSeq;
+      const wsEpoch = getSentinelWsEpoch();
+      if (typeof invalidateInFlightTelemetryPoll === 'function') invalidateInFlightTelemetryPoll();
       try {
         const res = await panelFetch('/api/wiretap/clear', { method: 'POST', body: '{}' });
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
         const data = res ? await res.json().catch(function () { return null; }) : null;
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
         if (!res || !res.ok || (data && data.ok === false)) {
           const statusSuffix = res && res.status ? (' (HTTP ' + res.status + ')') : '';
           throw new Error((data && data.error) || (L('Не удалось очистить журнал Wiretap', 'Failed to clear Wiretap fault log') + statusSuffix));
@@ -26058,8 +26150,10 @@
         if (typeof refreshGuardPulseSilent === 'function') {
           await refreshGuardPulseSilent(true);
         }
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
         flashStatus(L('Журнал сбоев Wiretap очищен ✓', 'Wiretap fault log cleared ✓'));
       } catch (err) {
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
         console.error(err);
         flashStatus((err && err.message) || L('Ошибка очистки журнала Wiretap', 'Failed to clear Wiretap fault log'));
       }
@@ -27334,6 +27428,8 @@
     let _pluginUpdateToastTimer = null;
     let _pluginUpdateOverlayDismissed = false;
     let _pluginUpdateOpSeq = 0;
+    let _pluginUpdatePollFailCount = 0;
+    const PLUGIN_UPDATE_MAX_POLL_FAILURES = 4;
 
     function getDismissedUpdateVersion() {
       try {
@@ -27425,12 +27521,21 @@
       renderPluginUpdateToast();
     }
 
-    function schedulePluginUpdatePoll() {
+    function schedulePluginUpdatePoll(delayMs) {
       clearPluginUpdatePollTimer();
       if (document.visibilityState === 'hidden') return;
+      const waitMs = Number.isFinite(Number(delayMs)) && Number(delayMs) >= 0 ? Number(delayMs) : 350;
       _pluginUpdatePollTimer = setTimeout(() => {
         void pollPluginUpdateStatus();
-      }, 350);
+      }, waitMs);
+    }
+
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && _latestPluginUpdateStatus && _latestPluginUpdateStatus.active) {
+          void pollPluginUpdateStatus();
+        }
+      });
     }
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -27684,17 +27789,49 @@
       renderPluginUpdateToast();
     }
 
+    function handlePluginUpdatePollFailure(seq, reason) {
+      if (seq !== _pluginUpdateOpSeq) return;
+      _pluginUpdatePollFailCount += 1;
+      if (_latestPluginUpdateStatus && _latestPluginUpdateStatus.active) {
+        if (_pluginUpdatePollFailCount < PLUGIN_UPDATE_MAX_POLL_FAILURES) {
+          const backoffMs = Math.min(2500, 350 * Math.pow(2, _pluginUpdatePollFailCount - 1));
+          schedulePluginUpdatePoll(backoffMs);
+          return;
+        }
+        clearPluginUpdatePollTimer();
+        const errMsg = reason || L('Потеряна связь со статусом обновления плагина', 'Lost connection while polling plugin update status');
+        renderPluginUpdateBanner(undefined, {
+          ok: false,
+          active: false,
+          phase: 'error',
+          targetVersion: _latestPluginUpdateStatus.targetVersion || (_latestPluginUpdateCheck && _latestPluginUpdateCheck.latestVersion) || '',
+          error: errMsg,
+          statusTextRu: errMsg,
+          statusTextEn: errMsg,
+          dismissed: false,
+        });
+        flashStatus(L('Ошибка обновления: ', 'Update error: ') + errMsg);
+        return;
+      }
+      clearPluginUpdatePollTimer();
+    }
+
     async function pollPluginUpdateStatus() {
       const seq = _pluginUpdateOpSeq;
       try {
         const res = await panelFetch('/api/plugin/update-status', { method: 'GET' });
         if (seq !== _pluginUpdateOpSeq) return;
         if (!res || !res.ok) {
-          clearPluginUpdatePollTimer();
+          handlePluginUpdatePollFailure(seq, L('Сервер обновления временно недоступен', 'Plugin update status endpoint error'));
           return;
         }
-        const data = await res.json();
+        const data = await res.json().catch(function () { return null; });
         if (seq !== _pluginUpdateOpSeq) return;
+        if (!data || typeof data !== 'object') {
+          handlePluginUpdatePollFailure(seq, L('Некорректный ответ статуса обновления', 'Invalid update status response'));
+          return;
+        }
+        _pluginUpdatePollFailCount = 0;
         const st = (data && data.status) || null;
         renderPluginUpdateBanner(undefined, st);
         if (st && st.active) {
@@ -27709,7 +27846,7 @@
           }
         }
       } catch {
-        if (seq === _pluginUpdateOpSeq) clearPluginUpdatePollTimer();
+        handlePluginUpdatePollFailure(seq, L('Ошибка связи при опросе статуса обновления', 'Network error polling plugin update status'));
       }
     }
 
@@ -27718,6 +27855,7 @@
       const force = Boolean(o.force);
       const silent = o.silent !== false;
       if (_pluginUpdateCheckInFlight) return null;
+      const seq = _pluginUpdateOpSeq;
       _pluginUpdateCheckInFlight = true;
       const hdrBtn = document.getElementById('checkPluginUpdateBtn');
       if (!silent) {
@@ -27731,6 +27869,7 @@
       try {
         const url = force ? '/api/plugin/update-check?force=1' : '/api/plugin/update-check';
         const res = await panelFetch(url, { method: 'GET' });
+        if (seq !== _pluginUpdateOpSeq) return null;
         if (!res || !res.ok) {
           if (!silent) {
             flashStatus(L('Не удалось проверить обновления', 'Failed to check for updates'));
@@ -27739,6 +27878,7 @@
           return null;
         }
         const data = await res.json();
+        if (seq !== _pluginUpdateOpSeq) return null;
         if (!data || typeof data !== 'object') {
           if (!silent) {
             showPluginUpdateToast({ kind: 'error', error: L('некорректный ответ сервера', 'invalid server response') }, 6000);
@@ -27763,6 +27903,7 @@
         }
         return data;
       } catch {
+        if (seq !== _pluginUpdateOpSeq) return null;
         if (!silent) {
           flashStatus(L('Ошибка связи при проверке обновлений', 'Connection error checking updates'));
           showPluginUpdateToast({ kind: 'error', error: L('ошибка связи', 'connection error') }, 6000);
@@ -27776,6 +27917,7 @@
 
     async function applyPluginUpdateFromPanel() {
       const seq = ++_pluginUpdateOpSeq;
+      _pluginUpdatePollFailCount = 0;
       clearPluginUpdatePollTimer();
       const info = _latestPluginUpdateCheck || {};
       setDismissedUpdateVersion('');
@@ -27848,7 +27990,7 @@
     }
 
     async function dismissPluginUpdateBanner() {
-      _pluginUpdateOpSeq += 1;
+      const seq = ++_pluginUpdateOpSeq;
       clearPluginUpdatePollTimer();
       _pluginUpdateOverlayDismissed = true;
       if (_latestPluginUpdateCheck && _latestPluginUpdateCheck.latestVersion) {
@@ -27856,11 +27998,15 @@
       }
       try {
         const res = await panelFetch('/api/plugin/update-dismiss', { method: 'POST', body: '{}' });
+        if (seq !== _pluginUpdateOpSeq) return;
         const data = await res.json();
+        if (seq !== _pluginUpdateOpSeq) return;
         _latestPluginUpdateStatus = (data && data.status) || { active: false, phase: 'idle', dismissed: true };
       } catch {
+        if (seq !== _pluginUpdateOpSeq) return;
         _latestPluginUpdateStatus = { active: false, phase: 'idle', dismissed: true };
       }
+      if (seq !== _pluginUpdateOpSeq) return;
       renderPluginUpdateBanner(undefined, _latestPluginUpdateStatus);
     }
 
@@ -28970,7 +29116,11 @@
           setDebugActionFeedback(formatPanelApiHttpError(res, 'Не удалось очистить лог', 'Failed to clear log'));
           return;
         }
-        const data = await res.json();
+        const data = await res.json().catch(function () { return null; });
+        if (!data || data.ok === false) {
+          setDebugActionFeedback((data && data.error) || L('Не удалось очистить лог', 'Failed to clear log'));
+          return;
+        }
         _debugLastError = '';
         _debugLastStatus = (data && data.status) || { mode: (currentState && currentState.debugLogMode) || 'errors', totalEntries: 0, errorCount: 0, fileSizeBytes: 0 };
         _debugLastEntries = [];
@@ -29379,7 +29529,7 @@
           primaryBtn = gdMakeActionBtn(L('Исправить всё', 'Fix all'), 'fixLiteSentinelFindings', '', 'is-primary-err', L('Отправить все находки на исправление в отдельный чат', 'Send all findings to a separate chat to fix'));
         } else if (b.wiretapList.length > 0 && b.sentinelList.length === 0) {
           primaryBtn = gdMakeActionBtn(L('Очистить сбои', 'Clear faults'), 'clearWiretapFaults', '', '', L('Очистить журнал сбоев Wiretap', 'Clear Wiretap fault log'));
-        } else if (b.count === 0) {
+        } else {
           primaryBtn = gdMakeActionBtn(L('Проверить', 'Scan'), 'runGuardAudit', 'bugs', '', L('Запустить проверку Фонового Дозора', 'Run Background Sentinel scan'));
         }
         if (surf === 'full') {
@@ -29411,6 +29561,8 @@
         }
         if (b.count === 0) {
           rows.push('<div class="gd-empty-note">' + L('✓ Контракты, BugBot, SimHash-клоны и Wiretap без ошибок.', '✓ Contracts, BugBot, SimHash clones, and Wiretap are clean.') + '</div>');
+        } else if (rows.length === 0) {
+          rows.push('<div class="gd-empty-note">' + L('Найдено замечаний: ' + b.count + '. Нажмите «Проверить» или откройте Дозор для деталей.', 'Findings reported: ' + b.count + '. Click Scan or open Sentinel for details.') + '</div>');
         }
       } else if (tab === 'shield') {
         const s = buckets.shield;
@@ -29738,9 +29890,26 @@
         if (!res || !res.ok) return;
         const data = await res.json().catch(function () { return null; });
         if (typeof _gdResetEpoch === 'number' && (epoch !== _gdResetEpoch || reqSeq !== _gdPulseReqSeq)) return;
-        if (data && data.ok && data.guardPulse) {
-          if (lastPayloadCache) lastPayloadCache.guardPulse = data.guardPulse;
-          renderGuardDock(data.guardPulse);
+        if (data && data.ok) {
+          const st = typeof currentState === 'object' && currentState ? currentState : {};
+          if (data.sentinel && typeof data.sentinel === 'object') {
+            if (lastPayloadCache) lastPayloadCache.sentinel = data.sentinel;
+            if (typeof renderSentinelStatus === 'function') {
+              renderSentinelStatus(data.sentinel, st);
+            } else if (typeof syncSentinelNormalizedFindings === 'function') {
+              syncSentinelNormalizedFindings(data.sentinel);
+            }
+          }
+          if (Array.isArray(data.wiretapFaults)) {
+            if (lastPayloadCache) lastPayloadCache.wiretapFaults = data.wiretapFaults;
+            if (typeof renderWiretapAndQuota === 'function') {
+              renderWiretapAndQuota(data.wiretapFaults, null);
+            }
+          }
+          if (data.guardPulse) {
+            if (lastPayloadCache) lastPayloadCache.guardPulse = data.guardPulse;
+            renderGuardDock(data.guardPulse);
+          }
         }
       } catch {}
     }
@@ -30393,11 +30562,45 @@
         if (typeof _agLastTrackedChatsByCid === 'object' && _agLastTrackedChatsByCid) {
           delete _agLastTrackedChatsByCid[dismissCid];
         }
+        if (_agPinnedCompletedTask && (! _agPinnedCompletedTask.conversationId || String(_agPinnedCompletedTask.conversationId || '') === dismissCid)) {
+          _agPinnedCompletedTask = null;
+        }
         if (payload && Array.isArray(payload.activeChats)) {
+          const remainingChats = payload.activeChats.filter(function (row) {
+            return !row || String(row.conversationId || '') !== dismissCid;
+          });
+          if (remainingChats.length === 0) {
+            _agLastProgressPayload = Object.assign({}, payload, {
+              activeChats: [],
+              status: 'idle',
+              totalSteps: 0,
+              currentStep: 0,
+              percent: 0,
+              activeConversationId: '',
+              taskTitle: '',
+              currentFocus: '',
+              steps: [],
+              subagents: [],
+              backgroundTasks: [],
+            });
+          } else {
+            _agLastProgressPayload = Object.assign({}, payload, {
+              activeChats: remainingChats,
+            });
+          }
+        } else if (payload) {
           _agLastProgressPayload = Object.assign({}, payload, {
-            activeChats: payload.activeChats.filter(function (row) {
-              return !row || String(row.conversationId || '') !== dismissCid;
-            }),
+            activeChats: [],
+            status: 'idle',
+            totalSteps: 0,
+            currentStep: 0,
+            percent: 0,
+            activeConversationId: '',
+            taskTitle: '',
+            currentFocus: '',
+            steps: [],
+            subagents: [],
+            backgroundTasks: [],
           });
         }
         renderTaskProgressAndHud(_agLastProgressPayload || { status: 'idle', activeChats: [] });
@@ -31645,10 +31848,16 @@
           });
         }
 
-        const ctxRowEl = itemEl.querySelector('.ag-context-pills-row');
+        let ctxRowEl = itemEl.querySelector('.ag-context-pills-row');
+        if (!ctxRowEl && typeof document !== 'undefined' && typeof document.createElement === 'function' && typeof itemEl.appendChild === 'function') {
+          ctxRowEl = document.createElement('div');
+          ctxRowEl.className = 'ag-context-pills-row';
+          ctxRowEl.style.display = 'none';
+          itemEl.appendChild(ctxRowEl);
+        }
         if (ctxRowEl) {
           const skills = Array.isArray(c.activeSkills) ? c.activeSkills.slice(0, 4) : [];
-          const sig = skills.join(',') + '|' + getUiLanguage();
+          const sig = skills.join(',') + '|' + (typeof getUiLanguage === 'function' ? getUiLanguage() : 'ru');
           if (skills.length === 0) {
             agSmoothHideInlineStrip(ctxRowEl, function () {
               if (ctxRowEl.children.length > 0) ctxRowEl.textContent = '';
@@ -37888,9 +38097,9 @@
           if (typeof flashStatus === 'function') {
             flashStatus(L('Открытие карты проекта в отдельном окне…', 'Opening project map in standalone window…'));
           }
-          const tok = (window.sidecar && window.sidecar.token) ||
-            new URLSearchParams(window.location.search).get('token') ||
-            '';
+          const tok = typeof getEffectiveSidecarToken === 'function'
+            ? getEffectiveSidecarToken()
+            : ((window.sidecar && window.sidecar.token) || new URLSearchParams(window.location.search).get('token') || '');
           const curGraphWs = pgGetEffectiveWorkspaceRoot();
           const openBody = { token: tok };
           const openParams = new URLSearchParams();

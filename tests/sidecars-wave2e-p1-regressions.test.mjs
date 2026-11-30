@@ -1975,3 +1975,272 @@ test('Wave 2E.1 (SEAM-013): GET /api/panel-sections?sections=swarm returns telem
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('Wave 2E.2 (AUD-481, SEAM-012): ?token= / ?sidecarToken= preserved in _initialQueryToken after history.replaceState scrub', async () => {
+  const wizSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/01-workspace-wizard.js'), 'utf8');
+  const pgSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/07-project-graph.js'), 'utf8');
+  const uiHtml = fs.readFileSync(path.resolve('sidecars/panel/ui.html'), 'utf8');
+  assert.ok(uiHtml.includes('getEffectiveSidecarToken'), 'ui.html must include getEffectiveSidecarToken');
+
+  const block = extractJsBlock(wizSrc, /const nativeFetch = window\.fetch\.bind\(window\);/, /\n\s*let discoveredSkills = \[\];/);
+  let currentSearch = '?token=secret-tok-123&foo=bar';
+  const fetchCalls = [];
+  const ctx = vm.createContext({
+    URLSearchParams,
+    Object,
+    String,
+    Boolean,
+    Promise,
+    encodeURIComponent,
+    PANEL_AUTH_HEADER: 'antigravity-v38',
+    _cachedSidecarOpenWorkspaces: [],
+    getEffectivePanelRootParam: () => '',
+    window: {
+      location: {
+        get search() { return currentSearch; },
+        pathname: '/',
+        hash: '',
+      },
+      history: {
+        replaceState(_s, _t, nextUrl) {
+          const qIdx = String(nextUrl).indexOf('?');
+          currentSearch = qIdx >= 0 ? String(nextUrl).slice(qIdx) : '';
+        },
+      },
+      fetch: async (url, init) => {
+        fetchCalls.push({ url, headers: init?.headers || {} });
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      },
+      sidecar: {},
+    },
+  });
+  vm.runInContext(block + '\nthis.__panelFetch = panelFetch; this.__getToken = getEffectiveSidecarToken;', ctx);
+  assert.equal(currentSearch, '?foo=bar', 'token must be scrubbed from location.search');
+  assert.equal(ctx.__getToken(), 'secret-tok-123', 'scrubbed token must remain accessible via getEffectiveSidecarToken()');
+  await ctx.__panelFetch('/api/state', { method: 'GET' });
+  assert.equal(fetchCalls[0].headers['X-Sidecar-Token'], 'secret-tok-123');
+  assert.ok(pgSrc.includes('getEffectiveSidecarToken'), 'openProjectGraphModal must use getEffectiveSidecarToken()');
+});
+
+test('Wave 2E.2 (AUD-482, AUD-483, AUD-749, AUD-750): tab switch bypasses stale observer, poll seq invalidates on mutation, swarm binds to swarmBehaviorCard, and includedSections is not poisoned', async () => {
+  const telSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/02-telemetry-cards.js'), 'utf8');
+  assert.ok(telSrc.includes("scheduleBlockRender('swarmBehaviorCard'"), 'renderSwarmTelemetry must be scheduled on swarmBehaviorCard');
+  assert.ok(!telSrc.includes("secs.push('checkpoints')"), 'computeActiveTelemetrySections must not request checkpoints from /api/telemetry');
+  assert.ok(!telSrc.includes("secs.push('pitfalls')"), 'computeActiveTelemetrySections must not request pitfalls from /api/telemetry');
+
+  // AUD-482 + AUD-750 in VM
+  const blockSections = extractJsBlock(telSrc, /const BLOCK_REQUIRED_SECTIONS = \{/, /\n\s*function initBlockVisibilityObserver\(/);
+  const fetchUrls = [];
+  const loadedSections = [];
+  const ctx = vm.createContext({
+    Set,
+    Object,
+    Array,
+    Promise,
+    encodeURIComponent,
+    document: {
+      body: { getAttribute: (k) => (k === 'data-panel-view' ? 'full' : 'bugs') },
+      getElementById: (id) => ({
+        id,
+        classList: { contains: () => false },
+        closest: () => ({ id: 'tabHost', getAttribute: () => 'bugs' }),
+      }),
+    },
+    normalizePanelFullTab: (t) => t || 'cockpit',
+    currentState: {},
+    lastPayloadCache: {},
+    _lastTelemetrySnapshot: null,
+    syncSwarmHeaderPills() {},
+    renderSwarmTelemetry() {},
+    renderTelemetry() {},
+    renderCheckpoints() {},
+    renderPitfalls() {},
+    renderKnowledgeHub() {},
+    renderBayesian() {},
+    renderCircuitBreaker() {},
+    updateAutopilotLiveText() {},
+    renderCompaction() {},
+    renderSentinelStatus() {},
+    renderSkills() {},
+    panelFetch: async (url) => {
+      fetchUrls.push(url);
+      return {
+        ok: true,
+        json: async () => ({ ok: true, includedSections: ['checkpoints', 'pitfalls'], checkpoints: [{ id: 'cp1' }] }),
+      };
+    },
+  });
+  vm.runInContext(
+    blockSections +
+      '\nthis.__syncLoaded = syncLoadedSectionsFromPayload;' +
+      '\nthis.__getLoaded = () => Array.from(_loadedPanelSections);' +
+      '\nthis.__setStaleVisible = () => { _blockObserverReady = true; _visibleBlockIds.add("smartComposerCard"); };' +
+      '\nthis.__isRenderable = isBlockRenderable;' +
+      '\nthis.__maybeLoad = maybeLoadMissingSectionsForBlock;' +
+      '\nthis.__refreshObs = refreshBlockVisibilityObserver;',
+    ctx
+  );
+
+  // Stale observer from previous tab would return false without ignoreObserver, true after refreshBlockVisibilityObserver or ignoreObserver
+  ctx.__setStaleVisible();
+  assert.equal(ctx.__isRenderable('checkpointsCard'), false);
+  assert.equal(ctx.__isRenderable('checkpointsCard', { ignoreObserver: true }), true);
+  ctx.__refreshObs();
+  assert.equal(ctx.__isRenderable('checkpointsCard'), true);
+
+  // AUD-750: /api/telemetry echoing includedSections=['checkpoints','pitfalls'] without data must NOT mark them loaded
+  ctx.__syncLoaded({ includedSections: ['core', 'checkpoints', 'pitfalls'], telemetry: { totalTokensSaved: 10 } });
+  const afterTel = ctx.__getLoaded();
+  assert.ok(afterTel.includes('core'));
+  assert.equal(afterTel.includes('checkpoints'), false);
+  assert.equal(afterTel.includes('pitfalls'), false);
+
+  // maybeLoadMissingSectionsForBlock fetches checkpointsCard immediately with ignoreObserver
+  ctx.__maybeLoad('checkpointsCard', { ignoreObserver: true });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.ok(fetchUrls.some((u) => u.includes('checkpoints')));
+  const afterFetch = ctx.__getLoaded();
+  assert.ok(afterFetch.includes('checkpoints'), 'checkpoints present in payload -> marked loaded');
+  assert.equal(afterFetch.includes('pitfalls'), false, 'pitfalls absent in payload -> NOT poisoned by includedSections');
+  void loadedSections;
+
+  // AUD-483: invalidateInFlightTelemetryPoll increments _telemetryPollSeq and aborts in-flight controller
+  assert.ok(telSrc.includes('function invalidateInFlightTelemetryPoll()'));
+  assert.ok(telSrc.includes('invalidateInFlightTelemetryPoll();'));
+});
+
+test('Wave 2E.2 (AUD-491, AUD-753, AUD-754, AUD-755): plugin update visibility/retry, sentinel op epoch, and debug clear ok:false handling', async () => {
+  const senSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/04-sentinel-layout.js'), 'utf8');
+  assert.ok(senSrc.includes("document.addEventListener('visibilitychange'"), 'visibilitychange listener must resume update poll');
+  assert.ok(senSrc.includes('PLUGIN_UPDATE_MAX_POLL_FAILURES'), 'bounded poll retries must exit is-busy on repeated errors');
+
+  // AUD-753: Sentinel workspace-switch epoch & _sentinelActionBusy reset
+  const opBlock = extractJsBlock(senSrc, /let _sentinelActionBusy = false;/, /\n\s*\/\/ Hybrid A\+B\+C UI motion helpers/);
+  const resetBlock = extractJsBlock(senSrc, /function resetSentinelTransientState\(\)/, /\n\s*function renderSentinelStatus\(/);
+  const runBlock = extractJsBlock(senSrc, /async function runSentinelNow\(\)/, /\n\s*function sendSentinelToComposer\(/);
+  const ctxSen = vm.createContext({
+    Object,
+    String,
+    Boolean,
+    Promise,
+    console: { error() {} },
+    wsEpoch: 1,
+    getPanelWorkspaceEpoch: () => ctxSen.wsEpoch,
+    invalidateInFlightTelemetryPoll() {},
+    lastPayloadCache: { sentinel: { state: 'idle' } },
+    currentState: {},
+    renderSentinelStatus() {},
+    flashStatus() {},
+    L: (ru) => ru,
+    panelFetch: async () => {
+      // Simulate workspace switch while /api/sentinel is in flight
+      ctxSen.wsEpoch = 2;
+      ctxSen.resetSentinelTransientState();
+      return {
+        ok: true,
+        json: async () => ({ ok: true, sentinel: { state: 'stale-ws1' } }),
+      };
+    },
+  });
+  vm.runInContext(
+    opBlock +
+      '\n' +
+      resetBlock +
+      '\n' +
+      runBlock +
+      '\nthis.resetSentinelTransientState = resetSentinelTransientState;' +
+      '\nthis.runSentinelNow = runSentinelNow;' +
+      '\nthis.isBusy = () => _sentinelActionBusy;',
+    ctxSen
+  );
+  await ctxSen.runSentinelNow();
+  assert.equal(ctxSen.isBusy(), false, '_sentinelActionBusy must be false after workspace switch');
+  assert.equal(ctxSen.lastPayloadCache.sentinel.state, 'idle', 'late workspace A sentinel response must not overwrite workspace B cache');
+
+  // AUD-754: clearDebugLogFromPanel rejects HTTP 200 { ok: false }
+  const dbgBlock = extractJsBlock(senSrc, /async function clearDebugLogFromPanel\(\)/, /\n\s*let _clientErrorReporting = false;/);
+  const feedback = [];
+  const ctxDbg = vm.createContext({
+    Object,
+    _debugLastError: '',
+    _debugLastStatus: { totalEntries: 5 },
+    _debugLastEntries: [{ msg: 'keep' }],
+    currentState: { debugLogMode: 'errors' },
+    L: (ru) => ru,
+    setDebugActionFeedback: (msg) => feedback.push(msg),
+    renderDebugLogModal() { throw new Error('must not re-render cleared state on ok:false'); },
+    panelFetch: async () => ({ ok: true, json: async () => ({ ok: false, error: 'EBUSY locked' }) }),
+  });
+  vm.runInContext(dbgBlock + '\nthis.clearDebug = clearDebugLogFromPanel;', ctxDbg);
+  await ctxDbg.clearDebug();
+  assert.equal(ctxDbg._debugLastEntries.length, 1, '_debugLastEntries must remain intact on { ok: false }');
+  assert.equal(feedback[0], 'EBUSY locked');
+
+  // AUD-755: checkPluginUpdate and dismissPluginUpdateBanner check _pluginUpdateOpSeq
+  assert.ok(senSrc.includes('const seq = _pluginUpdateOpSeq;') && senSrc.includes('const seq = ++_pluginUpdateOpSeq;'));
+});
+
+test('Wave 2E.2 (AUD-493): Guard Dock bugs drawer shows fallback action/note when bugs.count > 0 without detail lists and syncs pulse arrays', async () => {
+  const gdSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/04b-guard-dock.js'), 'utf8');
+  assert.ok(gdSrc.includes('data.sentinel') && gdSrc.includes('data.wiretapFaults'), 'refreshGuardPulseSilent must sync sentinel and wiretapFaults');
+  const modelBlock = extractJsBlock(gdSrc, /function gdBuildDrawerModel\(/, /\n\s*function renderGuardDrawer\(/);
+  const ctxGd = vm.createContext({
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Math,
+    L: (ru) => ru,
+    gdEsc: (s) => String(s || ''),
+    gdMakeActionBtn: (label, action) => `[BTN:${action}:${label}]`,
+    gdClassifyTone: () => 'ok',
+    gdCollectBuckets: () => ({
+      bugs: { count: 2, severity: 'warn', sentinelList: [], wiretapList: [] },
+      shield: { count: 0, severity: 'ok', grade: 'A', score: 100, findings: [] },
+      instincts: { count: 0, severity: 'ok', items: [] },
+      risks: { count: 0, severity: 'ok', cbStatus: 'CLOSED', cbFails: 0, fragileList: [], pitfalls: [] },
+      env: { count: 0, severity: 'ok', blockers: [], debtCount: 0, gatesUnmetCount: 0, gatesTotal: 0, gatesExists: true, debtFiles: [] },
+    }),
+  });
+  vm.runInContext(modelBlock + '\nthis.buildModel = gdBuildDrawerModel;', ctxGd);
+  const model = ctxGd.buildModel('bugs', 'full', {
+    bugs: { count: 2, severity: 'warn', sentinelList: [], wiretapList: [] },
+  });
+  assert.ok(model.primaryBtn.includes('runGuardAudit'), 'Bugs drawer must provide fallback Scan button when detail arrays are empty');
+  assert.ok(Array.isArray(model.rows) && model.rows.length > 0 && model.rows[0].includes('2'), 'Bugs drawer rows must not be blank when bugs.count > 0');
+});
+
+test('Wave 2E.2 (AUD-496, AUD-497): dismissLastCompletedTask clears single-chat fallback and renderSingleChatRow creates .ag-context-pills-row', () => {
+  const hudSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/05-progress-hud.js'), 'utf8');
+  const headHtml = fs.readFileSync(path.resolve('sidecars/panel/ui-src/head-body.html'), 'utf8');
+  assert.ok(headHtml.includes('ag-context-pills-row'), 'head-body.html primary slot must include .ag-context-pills-row');
+  assert.ok(hudSrc.includes("ctxRowEl = document.createElement('div')"), 'renderSingleChatRow must lazily create .ag-context-pills-row if missing');
+
+  const dismissBlock = extractJsBlock(hudSrc, /function dismissLastCompletedTask\(/, /\n\s*function clearRecentCompletedTasks\(/);
+  const renderedPayloads = [];
+  const ctxHud = vm.createContext({
+    Array,
+    Object,
+    String,
+    _agLastTrackedChatsByCid: { 'chat-1': { conversationId: 'chat-1', status: 'completed' } },
+    _agPinnedCompletedTask: { conversationId: 'chat-1', status: 'completed', totalSteps: 3 },
+    _agLastProgressPayload: {
+      status: 'completed',
+      totalSteps: 3,
+      currentStep: 3,
+      percent: 100,
+      activeConversationId: 'chat-1',
+      activeChats: [{ conversationId: 'chat-1', status: 'completed', totalSteps: 3, currentStep: 3, percent: 100 }],
+    },
+    renderTaskProgressAndHud: (p) => renderedPayloads.push(p),
+    resetStaleProgressChats: () => Promise.resolve(),
+  });
+  vm.runInContext(dismissBlock + '\nthis.dismiss = dismissLastCompletedTask;', ctxHud);
+  ctxHud.dismiss('chat-1');
+  assert.equal(ctxHud._agLastProgressPayload.activeChats.length, 0);
+  assert.equal(ctxHud._agLastProgressPayload.status, 'idle');
+  assert.equal(ctxHud._agLastProgressPayload.totalSteps, 0);
+  assert.equal(ctxHud._agPinnedCompletedTask, null);
+  assert.equal(renderedPayloads[0].status, 'idle');
+});

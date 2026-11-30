@@ -1,6 +1,15 @@
     let _sentinelActionBusy = false;
+    let _sentinelOpSeq = 0;
     let _lastNormalizedSentinelFindings = [];
     let _lastSentinelAlertCounts = { errs: 0, warns: 0, bugbot: 0 };
+
+    function getSentinelWsEpoch() {
+      return typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
+    }
+
+    function isSentinelOpCurrent(opSeq, wsEpoch) {
+      return opSeq === _sentinelOpSeq && wsEpoch === getSentinelWsEpoch();
+    }
 
     // Hybrid A+B+C UI motion helpers (Vaul easing + sliding pill + GPU WAAPI FLIP)
     function uiPrefersReducedMotion() {
@@ -549,6 +558,8 @@
     }
 
     function resetSentinelTransientState() {
+      if (typeof _sentinelOpSeq === 'number') _sentinelOpSeq += 1;
+      _sentinelActionBusy = false;
       _lastNormalizedSentinelFindings = [];
       _lastSentinelAlertCounts = { errs: 0, warns: 0, bugbot: 0 };
       if (typeof _latestWiretapFault !== 'undefined') {
@@ -741,6 +752,9 @@
 
     async function runSentinelNow() {
       if (_sentinelActionBusy) return;
+      const opSeq = ++_sentinelOpSeq;
+      const wsEpoch = getSentinelWsEpoch();
+      if (typeof invalidateInFlightTelemetryPoll === 'function') invalidateInFlightTelemetryPoll();
       _sentinelActionBusy = true;
       renderSentinelStatus(lastPayloadCache ? lastPayloadCache.sentinel : null, currentState);
       try {
@@ -749,7 +763,9 @@
           method: 'POST',
           body: JSON.stringify({ action: 'run_now', force: true }),
         });
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
         const data = await res.json();
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
         if (!res || !res.ok || !data || data.ok === false) {
           throw new Error((data && data.error) ? data.error : L('Сбой запуска Дозора', 'Sentinel launch error'));
         }
@@ -759,6 +775,7 @@
         renderSentinelStatus(snap, currentState);
         flashStatus(L('Проверка Фонового Дозора завершена ✓', 'Background Sentinel check complete ✓'));
       } catch (err) {
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
         console.error(err);
         _sentinelActionBusy = false;
         renderSentinelStatus(lastPayloadCache ? lastPayloadCache.sentinel : null, currentState);
@@ -768,13 +785,18 @@
 
     async function clearSentinelFindings() {
       if (_sentinelActionBusy) return;
+      const opSeq = ++_sentinelOpSeq;
+      const wsEpoch = getSentinelWsEpoch();
+      if (typeof invalidateInFlightTelemetryPoll === 'function') invalidateInFlightTelemetryPoll();
       _sentinelActionBusy = true;
       try {
         const res = await panelFetch('/api/sentinel', {
           method: 'POST',
           body: JSON.stringify({ action: 'clear_findings' }),
         });
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
         const data = await res.json();
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
         if (!res || !res.ok || !data || data.ok === false) {
           throw new Error((data && data.error) ? data.error : L('Сбой сброса находок', 'Failed to clear findings'));
         }
@@ -784,6 +806,7 @@
         renderSentinelStatus(snap, currentState);
         flashStatus(L('Находки Фонового Дозора сброшены ✓', 'Sentinel findings cleared ✓'));
       } catch (err) {
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
         console.error(err);
         _sentinelActionBusy = false;
         renderSentinelStatus(lastPayloadCache ? lastPayloadCache.sentinel : null, currentState);
@@ -952,9 +975,14 @@
     }
 
     async function clearWiretapFaults() {
+      const opSeq = ++_sentinelOpSeq;
+      const wsEpoch = getSentinelWsEpoch();
+      if (typeof invalidateInFlightTelemetryPoll === 'function') invalidateInFlightTelemetryPoll();
       try {
         const res = await panelFetch('/api/wiretap/clear', { method: 'POST', body: '{}' });
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
         const data = res ? await res.json().catch(function () { return null; }) : null;
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
         if (!res || !res.ok || (data && data.ok === false)) {
           const statusSuffix = res && res.status ? (' (HTTP ' + res.status + ')') : '';
           throw new Error((data && data.error) || (L('Не удалось очистить журнал Wiretap', 'Failed to clear Wiretap fault log') + statusSuffix));
@@ -968,8 +996,10 @@
         if (typeof refreshGuardPulseSilent === 'function') {
           await refreshGuardPulseSilent(true);
         }
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
         flashStatus(L('Журнал сбоев Wiretap очищен ✓', 'Wiretap fault log cleared ✓'));
       } catch (err) {
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
         console.error(err);
         flashStatus((err && err.message) || L('Ошибка очистки журнала Wiretap', 'Failed to clear Wiretap fault log'));
       }
@@ -2244,6 +2274,8 @@
     let _pluginUpdateToastTimer = null;
     let _pluginUpdateOverlayDismissed = false;
     let _pluginUpdateOpSeq = 0;
+    let _pluginUpdatePollFailCount = 0;
+    const PLUGIN_UPDATE_MAX_POLL_FAILURES = 4;
 
     function getDismissedUpdateVersion() {
       try {
@@ -2335,12 +2367,21 @@
       renderPluginUpdateToast();
     }
 
-    function schedulePluginUpdatePoll() {
+    function schedulePluginUpdatePoll(delayMs) {
       clearPluginUpdatePollTimer();
       if (document.visibilityState === 'hidden') return;
+      const waitMs = Number.isFinite(Number(delayMs)) && Number(delayMs) >= 0 ? Number(delayMs) : 350;
       _pluginUpdatePollTimer = setTimeout(() => {
         void pollPluginUpdateStatus();
-      }, 350);
+      }, waitMs);
+    }
+
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && _latestPluginUpdateStatus && _latestPluginUpdateStatus.active) {
+          void pollPluginUpdateStatus();
+        }
+      });
     }
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -2594,17 +2635,49 @@
       renderPluginUpdateToast();
     }
 
+    function handlePluginUpdatePollFailure(seq, reason) {
+      if (seq !== _pluginUpdateOpSeq) return;
+      _pluginUpdatePollFailCount += 1;
+      if (_latestPluginUpdateStatus && _latestPluginUpdateStatus.active) {
+        if (_pluginUpdatePollFailCount < PLUGIN_UPDATE_MAX_POLL_FAILURES) {
+          const backoffMs = Math.min(2500, 350 * Math.pow(2, _pluginUpdatePollFailCount - 1));
+          schedulePluginUpdatePoll(backoffMs);
+          return;
+        }
+        clearPluginUpdatePollTimer();
+        const errMsg = reason || L('Потеряна связь со статусом обновления плагина', 'Lost connection while polling plugin update status');
+        renderPluginUpdateBanner(undefined, {
+          ok: false,
+          active: false,
+          phase: 'error',
+          targetVersion: _latestPluginUpdateStatus.targetVersion || (_latestPluginUpdateCheck && _latestPluginUpdateCheck.latestVersion) || '',
+          error: errMsg,
+          statusTextRu: errMsg,
+          statusTextEn: errMsg,
+          dismissed: false,
+        });
+        flashStatus(L('Ошибка обновления: ', 'Update error: ') + errMsg);
+        return;
+      }
+      clearPluginUpdatePollTimer();
+    }
+
     async function pollPluginUpdateStatus() {
       const seq = _pluginUpdateOpSeq;
       try {
         const res = await panelFetch('/api/plugin/update-status', { method: 'GET' });
         if (seq !== _pluginUpdateOpSeq) return;
         if (!res || !res.ok) {
-          clearPluginUpdatePollTimer();
+          handlePluginUpdatePollFailure(seq, L('Сервер обновления временно недоступен', 'Plugin update status endpoint error'));
           return;
         }
-        const data = await res.json();
+        const data = await res.json().catch(function () { return null; });
         if (seq !== _pluginUpdateOpSeq) return;
+        if (!data || typeof data !== 'object') {
+          handlePluginUpdatePollFailure(seq, L('Некорректный ответ статуса обновления', 'Invalid update status response'));
+          return;
+        }
+        _pluginUpdatePollFailCount = 0;
         const st = (data && data.status) || null;
         renderPluginUpdateBanner(undefined, st);
         if (st && st.active) {
@@ -2619,7 +2692,7 @@
           }
         }
       } catch {
-        if (seq === _pluginUpdateOpSeq) clearPluginUpdatePollTimer();
+        handlePluginUpdatePollFailure(seq, L('Ошибка связи при опросе статуса обновления', 'Network error polling plugin update status'));
       }
     }
 
@@ -2628,6 +2701,7 @@
       const force = Boolean(o.force);
       const silent = o.silent !== false;
       if (_pluginUpdateCheckInFlight) return null;
+      const seq = _pluginUpdateOpSeq;
       _pluginUpdateCheckInFlight = true;
       const hdrBtn = document.getElementById('checkPluginUpdateBtn');
       if (!silent) {
@@ -2641,6 +2715,7 @@
       try {
         const url = force ? '/api/plugin/update-check?force=1' : '/api/plugin/update-check';
         const res = await panelFetch(url, { method: 'GET' });
+        if (seq !== _pluginUpdateOpSeq) return null;
         if (!res || !res.ok) {
           if (!silent) {
             flashStatus(L('Не удалось проверить обновления', 'Failed to check for updates'));
@@ -2649,6 +2724,7 @@
           return null;
         }
         const data = await res.json();
+        if (seq !== _pluginUpdateOpSeq) return null;
         if (!data || typeof data !== 'object') {
           if (!silent) {
             showPluginUpdateToast({ kind: 'error', error: L('некорректный ответ сервера', 'invalid server response') }, 6000);
@@ -2673,6 +2749,7 @@
         }
         return data;
       } catch {
+        if (seq !== _pluginUpdateOpSeq) return null;
         if (!silent) {
           flashStatus(L('Ошибка связи при проверке обновлений', 'Connection error checking updates'));
           showPluginUpdateToast({ kind: 'error', error: L('ошибка связи', 'connection error') }, 6000);
@@ -2686,6 +2763,7 @@
 
     async function applyPluginUpdateFromPanel() {
       const seq = ++_pluginUpdateOpSeq;
+      _pluginUpdatePollFailCount = 0;
       clearPluginUpdatePollTimer();
       const info = _latestPluginUpdateCheck || {};
       setDismissedUpdateVersion('');
@@ -2758,7 +2836,7 @@
     }
 
     async function dismissPluginUpdateBanner() {
-      _pluginUpdateOpSeq += 1;
+      const seq = ++_pluginUpdateOpSeq;
       clearPluginUpdatePollTimer();
       _pluginUpdateOverlayDismissed = true;
       if (_latestPluginUpdateCheck && _latestPluginUpdateCheck.latestVersion) {
@@ -2766,11 +2844,15 @@
       }
       try {
         const res = await panelFetch('/api/plugin/update-dismiss', { method: 'POST', body: '{}' });
+        if (seq !== _pluginUpdateOpSeq) return;
         const data = await res.json();
+        if (seq !== _pluginUpdateOpSeq) return;
         _latestPluginUpdateStatus = (data && data.status) || { active: false, phase: 'idle', dismissed: true };
       } catch {
+        if (seq !== _pluginUpdateOpSeq) return;
         _latestPluginUpdateStatus = { active: false, phase: 'idle', dismissed: true };
       }
+      if (seq !== _pluginUpdateOpSeq) return;
       renderPluginUpdateBanner(undefined, _latestPluginUpdateStatus);
     }
 
@@ -3880,7 +3962,11 @@
           setDebugActionFeedback(formatPanelApiHttpError(res, 'Не удалось очистить лог', 'Failed to clear log'));
           return;
         }
-        const data = await res.json();
+        const data = await res.json().catch(function () { return null; });
+        if (!data || data.ok === false) {
+          setDebugActionFeedback((data && data.error) || L('Не удалось очистить лог', 'Failed to clear log'));
+          return;
+        }
         _debugLastError = '';
         _debugLastStatus = (data && data.status) || { mode: (currentState && currentState.debugLogMode) || 'errors', totalEntries: 0, errorCount: 0, fileSizeBytes: 0 };
         _debugLastEntries = [];
