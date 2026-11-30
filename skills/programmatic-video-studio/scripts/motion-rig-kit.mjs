@@ -97,6 +97,94 @@ export const THEMES = Object.freeze({
     pillBg: 'rgba(18, 19, 22, 0.94)',
     pillText: '#ece9e2',
   }),
+  'clean-editorial': Object.freeze({
+    id: 'clean-editorial',
+    label: 'Clean Editorial',
+    bg: '#faf8f5',
+    bgGlow: 'radial-gradient(circle at 20% 15%, rgba(15, 118, 110, 0.07), transparent 55%)',
+    gridLine: 'transparent',
+    surface: 'rgba(255, 255, 255, 0.96)',
+    surfaceElevated: '#ffffff',
+    border: 'rgba(20, 20, 19, 0.12)',
+    text: '#141413',
+    muted: '#57534e',
+    accent: '#0f766e',
+    accentAlt: '#b45309',
+    accentText: '#ffffff',
+    scrim: 'rgba(20, 20, 19, 0.28)',
+    shadow: '0 24px 64px rgba(20, 20, 19, 0.10)',
+    pillBg: 'rgba(20, 20, 19, 0.92)',
+    pillText: '#faf8f5',
+    typographyScale: Object.freeze({ heroPx: 62, subPx: 27, bodyPx: 22, captionPx: 30 }),
+    radii: Object.freeze({ shellPx: 24, cardPx: 18, pillPx: 999 }),
+    spacing: Object.freeze({ padPx: 42, gapPx: 22 }),
+  }),
+  'tactile-light': Object.freeze({
+    id: 'tactile-light',
+    label: 'Tactile Light',
+    bg: '#f3f4f6',
+    bgGlow: 'radial-gradient(circle at 80% 18%, rgba(29, 78, 216, 0.07), transparent 52%)',
+    gridLine: 'transparent',
+    surface: 'rgba(255, 255, 255, 0.97)',
+    surfaceElevated: '#ffffff',
+    border: 'rgba(15, 23, 42, 0.11)',
+    text: '#0f172a',
+    muted: '#475569',
+    accent: '#1d4ed8',
+    accentAlt: '#047857',
+    accentText: '#ffffff',
+    scrim: 'rgba(15, 23, 42, 0.26)',
+    shadow: '0 22px 58px rgba(15, 23, 42, 0.11)',
+    pillBg: 'rgba(15, 23, 42, 0.93)',
+    pillText: '#f8fafc',
+    typographyScale: Object.freeze({ heroPx: 62, subPx: 27, bodyPx: 22, captionPx: 30 }),
+    radii: Object.freeze({ shellPx: 26, cardPx: 18, pillPx: 999 }),
+    spacing: Object.freeze({ padPx: 40, gapPx: 22 }),
+  }),
+  'minimal-dark-studio': Object.freeze({
+    id: 'minimal-dark-studio',
+    label: 'Minimal Dark Studio',
+    bg: '#111214',
+    bgGlow: 'radial-gradient(circle at 24% 18%, rgba(16, 185, 129, 0.10), transparent 54%)',
+    gridLine: 'transparent',
+    surface: 'rgba(24, 26, 31, 0.95)',
+    surfaceElevated: '#1f2229',
+    border: 'rgba(244, 244, 245, 0.14)',
+    text: '#f4f4f5',
+    muted: '#a1a1aa',
+    accent: '#10b981',
+    accentAlt: '#f59e0b',
+    accentText: '#052e16',
+    scrim: 'rgba(9, 10, 12, 0.60)',
+    shadow: '0 28px 80px rgba(0, 0, 0, 0.52)',
+    pillBg: 'rgba(24, 26, 31, 0.95)',
+    pillText: '#f4f4f5',
+    typographyScale: Object.freeze({ heroPx: 64, subPx: 28, bodyPx: 22, captionPx: 30 }),
+    radii: Object.freeze({ shellPx: 24, cardPx: 18, pillPx: 999 }),
+    spacing: Object.freeze({ padPx: 42, gapPx: 24 }),
+  }),
+  'bento-product': Object.freeze({
+    id: 'bento-product',
+    label: 'Bento Product',
+    bg: '#141518',
+    bgGlow: 'radial-gradient(circle at 78% 20%, rgba(234, 88, 12, 0.11), transparent 50%)',
+    gridLine: 'transparent',
+    surface: 'rgba(26, 28, 34, 0.95)',
+    surfaceElevated: '#22252e',
+    border: 'rgba(248, 250, 252, 0.13)',
+    text: '#f8fafc',
+    muted: '#94a3b8',
+    accent: '#ea580c',
+    accentAlt: '#0ea5e9',
+    accentText: '#ffffff',
+    scrim: 'rgba(10, 11, 14, 0.58)',
+    shadow: '0 28px 76px rgba(0, 0, 0, 0.50)',
+    pillBg: 'rgba(20, 21, 24, 0.95)',
+    pillText: '#f8fafc',
+    typographyScale: Object.freeze({ heroPx: 62, subPx: 26, bodyPx: 21, captionPx: 30 }),
+    radii: Object.freeze({ shellPx: 28, cardPx: 20, pillPx: 999 }),
+    spacing: Object.freeze({ padPx: 40, gapPx: 22 }),
+  }),
 });
 
 export const ARCHETYPES = Object.freeze([
@@ -147,15 +235,117 @@ export function resolveFormatSpec(raw = '16:9') {
   return FORMATS['16:9'];
 }
 
-export function resolveThemeSpec(raw = 'dark-tech-glass') {
-  const key = String(raw || 'dark-tech-glass').trim().toLowerCase();
+export function resolveThemeSpec(raw = 'minimal-dark-studio') {
+  const key = String(raw || 'minimal-dark-studio').trim().toLowerCase();
+  if (key === 'clean-editorial' || key === 'clean') {
+    return THEMES['clean-editorial'];
+  }
+  if (key === 'tactile-light') {
+    return THEMES['tactile-light'];
+  }
+  if (key === 'minimal-dark-studio' || key === 'minimal-dark' || key === 'studio') {
+    return THEMES['minimal-dark-studio'];
+  }
+  if (key === 'bento-product' || key === 'bento') {
+    return THEMES['bento-product'];
+  }
   if (key === 'light-editorial' || key === 'light' || key === 'editorial') {
     return THEMES['light-editorial'];
   }
   if (key === 'tactile-editorial-2026' || key === 'tactile') {
     return THEMES['tactile-editorial-2026'];
   }
-  return THEMES['dark-tech-glass'];
+  if (key === 'dark-tech-glass') {
+    return THEMES['dark-tech-glass'];
+  }
+  return THEMES['minimal-dark-studio'];
+}
+
+function parseHexRgb(hex = '') {
+  const clean = String(hex || '').trim().replace(/^#/, '');
+  if (/^[0-9a-f]{3}$/i.test(clean)) {
+    return [
+      parseInt(clean[0] + clean[0], 16),
+      parseInt(clean[1] + clean[1], 16),
+      parseInt(clean[2] + clean[2], 16),
+    ];
+  }
+  if (/^[0-9a-f]{6}$/i.test(clean)) {
+    return [
+      parseInt(clean.slice(0, 2), 16),
+      parseInt(clean.slice(2, 4), 16),
+      parseInt(clean.slice(4, 6), 16),
+    ];
+  }
+  return null;
+}
+
+function srgbRelativeLuminance([r, g, b]) {
+  const lin = [r, g, b].map((v) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+}
+
+/**
+ * Computes WCAG 2.1 contrast ratio between two hex colors (#RGB or #RRGGBB).
+ * @param {string} fgHex
+ * @param {string} bgHex
+ * @returns {number}
+ */
+export function computeWcagContrastRatio(fgHex, bgHex) {
+  const fg = parseHexRgb(fgHex);
+  const bg = parseHexRgb(bgHex);
+  if (!fg || !bg) return 1;
+  const l1 = srgbRelativeLuminance(fg);
+  const l2 = srgbRelativeLuminance(bg);
+  const hi = Math.max(l1, l2);
+  const lo = Math.min(l1, l2);
+  return round((hi + 0.05) / (lo + 0.05), 2);
+}
+
+function hashSeedInt(seed = 1) {
+  if (typeof seed === 'number' && Number.isFinite(seed)) {
+    return (Math.trunc(seed) >>> 0) || 1;
+  }
+  const str = String(seed ?? '1');
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) || 1;
+}
+
+/**
+ * Deterministic 32-bit Mulberry32 PRNG replacing Math.random() in frame renders.
+ * @param {number|string} [seed=1]
+ * @returns {() => number}
+ */
+export function createSeededRandom(seed = 1) {
+  let state = hashSeedInt(seed);
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Stateless pure frame/index seeded PRNG safe for arbitrary frame-seek order.
+ * @param {number|string} [seed=1]
+ * @param {number} [frameOrIndex=0]
+ * @returns {number}
+ */
+export function seededRandomAt(seed = 1, frameOrIndex = 0) {
+  const s = hashSeedInt(seed);
+  const idx = Math.trunc(Number(frameOrIndex) || 0) >>> 0;
+  let z = (s ^ Math.imul(idx + 1, 0x9e3779b1)) >>> 0;
+  z = Math.imul(z ^ (z >>> 16), 0x85ebca6b) >>> 0;
+  z = Math.imul(z ^ (z >>> 13), 0xc2b2ae35) >>> 0;
+  return ((z ^ (z >>> 16)) >>> 0) / 4294967296;
 }
 
 export function resolveArchetype(raw = 'ui-spotlight') {
@@ -234,6 +424,52 @@ export function evaluateAnticipationOvershoot(
   const settleK = (u - riseEnd) / (1 - riseEnd);
   const settleEase = settleK * settleK * (3 - 2 * settleK);
   return round((1 + over) - over * settleEase, 4);
+}
+
+/**
+ * Standalone deterministic anticipation curve (0 -> negative wind-up dip -> 1).
+ * @param {number} tSec
+ * @param {number} [durationSec=0.5]
+ * @param {{ anticipationPct?: number, dip?: number }} [config]
+ * @returns {number}
+ */
+export function evaluateAnticipation(tSec, durationSec = 0.5, { anticipationPct = 0.18, dip = -0.09 } = {}) {
+  const dur = Math.max(0.05, Number(durationSec) || 0.5);
+  const t = Number(tSec);
+  if (!Number.isFinite(t) || t <= 0) return 0;
+  if (t >= dur) return 1;
+  const p = clamp(t / dur, 0, 1);
+  const ant = clamp(Number(anticipationPct) || 0.18, 0.05, 0.4);
+  const d = Number.isFinite(Number(dip)) ? Number(dip) : -0.09;
+  if (p < ant) {
+    return round(Math.sin((p / ant) * Math.PI) * d, 4);
+  }
+  const u = (p - ant) / (1 - ant);
+  return round(1 - (1 - u) ** 3, 4);
+}
+
+/**
+ * Standalone deterministic overshoot curve (0 -> >1 peak -> settle to 1).
+ * @param {number} tSec
+ * @param {number} [durationSec=0.5]
+ * @param {{ overshoot?: number, peakPct?: number }} [config]
+ * @returns {number}
+ */
+export function evaluateOvershoot(tSec, durationSec = 0.5, { overshoot = 0.07, peakPct = 0.76 } = {}) {
+  const dur = Math.max(0.05, Number(durationSec) || 0.5);
+  const t = Number(tSec);
+  if (!Number.isFinite(t) || t <= 0) return 0;
+  if (t >= dur) return 1;
+  const p = clamp(t / dur, 0, 1);
+  const peak = clamp(Number(peakPct) || 0.76, 0.4, 0.92);
+  const over = Math.max(0, Number(overshoot) || 0.07);
+  if (p <= peak) {
+    const k = p / peak;
+    return round((1 - (1 - k) ** 3) * (1 + over), 4);
+  }
+  const s = (p - peak) / (1 - peak);
+  const smooth = s * s * (3 - 2 * s);
+  return round((1 + over) - over * smooth, 4);
 }
 
 /**
@@ -721,9 +957,10 @@ function sanitizeOptionalScriptSrc(raw = '') {
 export function generateMotionScaffoldHtml({
   archetype = 'ui-spotlight',
   format = '16:9',
-  theme = 'dark-tech-glass',
+  theme = 'minimal-dark-studio',
   formatArchetype = '',
   cleanCanvas = undefined,
+  showGrid = false,
   windowChrome = false,
   eyebrow = '',
   cards = null,
@@ -800,6 +1037,15 @@ export function generateMotionScaffoldHtml({
   });
 
   const optionalGsapTag = safeGsapSrc ? `  <script src="${escapeHtml(safeGsapSrc)}"></script>\n` : '';
+  const bgGridCss = (!cleanCanvasFlag || showGrid) && th.gridLine !== 'transparent'
+    ? `background-image: var(--bg-glow),
+        linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+      background-size: 100% 100%, 64px 64px, 64px 64px;`
+    : 'background-image: var(--bg-glow);';
+  const typo = th.typographyScale || { heroPx: 64, subPx: 28, bodyPx: 22, captionPx: 30 };
+  const radii = th.radii || { shellPx: 28, cardPx: 20, pillPx: 999 };
+  const spacing = th.spacing || { padPx: 44, gapPx: 24 };
   const dataSfxTags = sfxCues
     .map((c) => `      <span data-start="${c.timeSec}" data-sfx="${escapeHtml(c.kind)}" data-label="${escapeHtml(c.label)}"></span>`)
     .join('\n');
@@ -856,10 +1102,7 @@ export function generateMotionScaffoldHtml({
       height: ${fmt.height}px;
       overflow: hidden;
       background-color: var(--bg);
-      background-image: var(--bg-glow),
-        linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
-        linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
-      background-size: 100% 100%, 64px 64px, 64px 64px;
+      ${bgGridCss}
       perspective: 1400px;
     }
     .camera-rig {
@@ -872,16 +1115,16 @@ export function generateMotionScaffoldHtml({
       position: absolute;
       left: ${isPortrait ? 72 : 210}px;
       top: ${isPortrait ? 310 : 140}px;
-      width: ${isPortrait ? 936 : 1500}px;
+      width: ${isPortrait ? 880 : 1500}px;
       height: ${isPortrait ? 920 : 760}px;
-      border-radius: 28px;
+      border-radius: ${radii.shellPx}px;
       background: var(--surface);
       border: 1px solid var(--border);
       box-shadow: var(--shadow);
-      padding: ${isPortrait ? 36 : 44}px;
+      padding: ${isPortrait ? 34 : spacing.padPx}px;
       display: flex;
       flex-direction: column;
-      gap: 24px;
+      gap: ${spacing.gapPx}px;
       overflow: hidden;
       will-change: transform, opacity;
     }
@@ -907,7 +1150,7 @@ export function generateMotionScaffoldHtml({
     .title-mask { overflow: hidden; }
     .hero-title {
       margin: 0;
-      font-size: ${isPortrait ? 48 : 54}px;
+      font-size: ${isPortrait ? Math.min(48, Math.round(typo.heroPx * 0.78)) : typo.heroPx}px;
       font-weight: 800;
       line-height: 1.1;
       letter-spacing: -0.02em;
@@ -915,7 +1158,7 @@ export function generateMotionScaffoldHtml({
     }
     .hero-sub {
       margin: 8px 0 0;
-      font-size: ${isPortrait ? 24 : 26}px;
+      font-size: ${isPortrait ? 24 : typo.subPx}px;
       color: var(--muted);
       line-height: 1.35;
     }
@@ -1135,6 +1378,7 @@ ${dataSfxTags}
       const calloutPillEl = document.getElementById('callout-pill');
       const calloutLineEl = document.getElementById('callout-line');
       const captionEl = document.getElementById('caption-pill');
+      const _prevCam = { t: -1, tx: 0, ty: 0, z: 1 };
 
       const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
       const lerp = (a, b, t) => a + (b - a) * t;
@@ -1178,13 +1422,27 @@ ${getExtraArchetypeRuntimeJs()}
         const z = clamp(zoom, 0.5, 3.0);
         let tx = txOverride !== undefined ? txOverride : clamp(anchorX - targetX * z, CFG.width * (1 - z), 0);
         let ty = tyOverride !== undefined ? tyOverride : clamp(anchorY - targetY * z, CFG.height * (1 - z), 0);
-        const tilt = (rx !== 0 || ry !== 0) ? \` perspective(1400px) rotateX(\${rx.toFixed(2)}deg) rotateY(\${ry.toFixed(2)}deg)\` : '';
+        const tilt = (rx !== 0 || ry !== 0) ? \` perspective(1600px) rotateX(\${rx.toFixed(2)}deg) rotateY(\${ry.toFixed(2)}deg)\` : '';
         cameraEl.style.transform = \`translate3d(\${tx.toFixed(2)}px, \${ty.toFixed(2)}px, 0) scale(\${z.toFixed(4)})\${tilt}\`;
+        const dtFrame = 1 / Math.max(12, CFG.fps || 30);
+        if (_prevCam.t >= 0 && Math.abs(_prevCam.t - _prevCam.lastT) > 1e-4) {
+          const dt = Math.max(dtFrame, Math.abs(_prevCam.t - _prevCam.lastT));
+          const vPx = Math.hypot(tx - _prevCam.tx, ty - _prevCam.ty) / dt;
+          const blurPx = vPx > 650 ? clamp((vPx - 650) * 0.0035, 0, 5.5) : 0;
+          cameraEl.style.filter = blurPx > 0.15 ? \`blur(\${blurPx.toFixed(2)}px)\` : 'none';
+        } else {
+          cameraEl.style.filter = 'none';
+        }
+        _prevCam.lastT = _prevCam.t;
+        _prevCam.tx = tx;
+        _prevCam.ty = ty;
+        _prevCam.z = z;
         return projectStagePointToHud(targetX, targetY, z, tx, ty);
       }
 
       function applyFrameAt(rawSec) {
         const t = clamp(Number(rawSec) || 0, 0, CFG.durationSec);
+        _prevCam.t = t;
         const enterP = easeOutCubic(t / 0.75);
         const titleP = easeOutCubic((t - 0.12) / 0.55);
         if (shellEl) {
@@ -1194,18 +1452,18 @@ ${getExtraArchetypeRuntimeJs()}
             shellEl.style.clipPath = \`inset(0 \${((1 - enterP) * 100).toFixed(2)}% 0 0)\`;
             shellEl.style.transform = 'translate3d(0, 0, 0)';
           } else if (tr === 'depth-zoom') {
-            shellEl.style.opacity = enterP.toFixed(3);
+            shellEl.style.opacity = clamp(0.35 + 0.65 * enterP, 0, 1).toFixed(3);
             shellEl.style.clipPath = 'none';
-            shellEl.style.transform = \`translate3d(0, \${((1 - enterP) * 32).toFixed(2)}px, 0) scale(\${(0.88 + 0.12 * enterP).toFixed(4)})\`;
+            shellEl.style.transform = \`translate3d(0, \${((1 - enterP) * 28).toFixed(2)}px, 0) scale(\${(0.92 + 0.08 * enterP).toFixed(4)})\`;
           } else {
-            shellEl.style.opacity = enterP.toFixed(3);
+            shellEl.style.opacity = clamp(0.35 + 0.65 * enterP, 0, 1).toFixed(3);
             shellEl.style.clipPath = 'none';
-            shellEl.style.transform = \`translate3d(0, \${((1 - enterP) * 44).toFixed(2)}px, 0) scale(\${(0.94 + 0.06 * enterP).toFixed(4)})\`;
+            shellEl.style.transform = \`translate3d(0, \${((1 - enterP) * 32).toFixed(2)}px, 0) scale(\${(0.95 + 0.05 * enterP).toFixed(4)})\`;
           }
         }
         if (titleEl) {
-          titleEl.style.transform = \`translate3d(0, \${((1 - titleP) * 105).toFixed(2)}%, 0)\`;
-          titleEl.style.opacity = titleP.toFixed(3);
+          titleEl.style.transform = \`translate3d(0, \${((1 - titleP) * 85).toFixed(2)}%, 0)\`;
+          titleEl.style.opacity = clamp(0.25 + 0.75 * titleP, 0, 1).toFixed(3);
         }
 
         const pushIn = easeInOutCubic((t - 0.95) / 0.85);
@@ -1215,8 +1473,8 @@ ${getExtraArchetypeRuntimeJs()}
         const driftDy = CFG.cameraDrift !== false ? Math.cos(t * 1.6) * 4 : 0;
         const driftDz = CFG.cameraDrift !== false ? Math.sin(t * 1.3) * 0.012 : 0;
         const activeZoom = Math.max(1.0, lerp(1, zoomMax, pushIn) - (zoomMax - 1) * pullBack + driftDz);
-        const rx = lerp(8, 0, enterP);
-        const ry = lerp(-9, 0, enterP);
+        const rx = lerp(3.2, 0, enterP);
+        const ry = lerp(-2.5, 0, enterP);
 
         const baseTx = clamp(anchorX - targetX * activeZoom + driftDx, CFG.width * (1 - activeZoom), 0);
         const baseTy = clamp(anchorY - targetY * activeZoom + driftDy, CFG.height * (1 - activeZoom), 0);

@@ -4,7 +4,7 @@
 
 ---
 
-## 1. Canonical JSON Schema
+## 1. Canonical JSON Schema (`scenes[]` IR)
 
 ```json
 {
@@ -13,7 +13,7 @@
     "title": "The Tunnel Smart Routing",
     "formatArchetype": "viral-shorts",
     "aesthetic": "apple_bento",
-    "theme": "dark-tech-glass",
+    "theme": "minimal-dark-studio",
     "fps": 30
   },
   "voiceover": {
@@ -21,14 +21,19 @@
     "targetWps": 2.2,
     "script": "Забудьте про слив квоты на чтение огромных файлов..."
   },
-  "beats": [
+  "scenes": [
     {
       "id": "hook-01",
+      "startSec": 0.0,
+      "durationSec": 2.0,
+      "format": "9:16",
+      "visualType": "motion_graphic",
       "archetype": "apple-bento-morph",
-      "durationSec": 2.2,
-      "title": "35% меньше токенов",
+      "cameraMove": "tilt_3d",
+      "onScreenText": "35% меньше токенов",
       "subtitle": "Мгновенный AST-срез из RAM",
       "visualMetaphor": "Bento-ячейка сжимает 3000 строк в 25-строчный срез",
+      "voiceoverText": "Хватит сжигать квоту.",
       "targetXNorm": 0.62,
       "targetYNorm": 0.54,
       "zoom": 1.45,
@@ -36,7 +41,7 @@
       "rotateY": -5,
       "tier": "tier1",
       "transition": { "type": "j-cut", "audioLeadMs": 320, "audioTailMs": 0 },
-      "sfx": [{ "offsetSec": 0.05, "type": "scene_impact", "label": "hook_hit" }],
+      "sfxCues": [{ "offsetSec": 0.05, "type": "scene_impact", "label": "hook_hit" }],
       "broll": { "provider": "none", "durationSec": 0, "src": "", "prompt": "" }
     }
   ]
@@ -45,11 +50,12 @@
 
 ## 2. Field Rules & Guardrails
 
+- **`scenes[]` (alias `beats[]`)**: required fields normalized by `normalizeStoryboardIr()`: `id`, `startSec`, `durationSec`, `format` (`'16:9' | '9:16'`), `visualType` (`'live_ui' | 'motion_graphic' | 'kinetic_type' | 'ai_broll'`), `cameraMove`, `onScreenText`, `voiceoverText`, `sfxCues[]`.
 - **`meta.formatArchetype`:** `'product-demo' | 'viral-shorts' | 'youtube-essay' | 'cinema-promo'`
-- **`meta.aesthetic`:** `'apple_bento' | 'vox_editorial' | 'webgl_rive_3d' | 'hybrid_broll'`
-- **`beats[].archetype`:** any of the 7 archetypes in `motion-rig-kit.mjs` (`ui-spotlight`, `before-after`, `feature-tour`, `apple-bento-morph`, `editorial-doc-map`, `webgl-shader-stage`, `hybrid-broll-overlay`).
-- **`beats[].visualMetaphor`:** mandatory concise description of what visually demonstrates the idea (prevents text-wall slides).
-- **`beats[].transition`:** `'cut' | 'j-cut' | 'l-cut' | 'match-cut' | 'whip-pan'`; `j-cut` places an anticipatory SFX cue at `startSec - audioLeadMs / 1000`, while `l-cut` carries a trailing sweep at `endSec + audioTailMs / 1000`.
+- **`meta.theme`:** clean WCAG AA presets `'clean-editorial' | 'tactile-light' | 'minimal-dark-studio' | 'bento-product'` (plus legacy presets).
+- **Retention & Rhythm:** `0.0–2.5s` must open with an active hook (slow logo intros forbidden), visual accent shifts every `1.5–2.2s`, `product-demo` mix `>=40% live_ui / >=35% motion_graphic / <=25% kinetic_type`, static screenshot slideshows rejected.
+- **`9:16` Safe-Zones & Subtitles:** keep graphics inside `x: 42..960, y: 150..1360` and split captions into `2–4` word chunks (`chunkShortSubtitles`).
+- **`ai_broll` Rule:** generative T2V/I2V clips are background-only (`renderUiText: false`); never ask AI video to render small UI or text.
 - **`voiceover`:** validated against total duration so `estimatedAtempo <= 1.02`.
 - **`tier` & `broll.provider`:** `'tier1'` (`$0`) or `'tier2'` (`veo-3.1`, `veo-3.1-fast`, `runway-gen4.5`, `kling`, `comfyui-ltx`, `rive`), audited by `--estimate-cost`.
 

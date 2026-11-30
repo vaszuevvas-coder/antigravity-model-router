@@ -31,6 +31,13 @@ export const FORMAT_ARCHETYPES = Object.freeze([
   'cinema-promo',
 ]);
 
+export const VISUAL_TYPES = Object.freeze([
+  'live_ui',
+  'motion_graphic',
+  'kinetic_type',
+  'ai_broll',
+]);
+
 export const AESTHETIC_PRESETS = Object.freeze([
   'apple_bento',
   'vox_editorial',
@@ -98,6 +105,12 @@ function isLtxFrameCompliant(frames) {
  * @returns {object}
  */
 export function createSampleStoryboard(formatArchetype = 'viral-shorts') {
+  const raw = buildRawSampleStoryboard(formatArchetype);
+  const norm = normalizeStoryboardIr(raw);
+  return norm.ok && norm.storyboard ? norm.storyboard : raw;
+}
+
+function buildRawSampleStoryboard(formatArchetype = 'viral-shorts') {
   const fmtArch = FORMAT_ARCHETYPES.includes(formatArchetype) ? formatArchetype : 'viral-shorts';
 
   if (fmtArch === 'youtube-essay') {
@@ -178,7 +191,7 @@ export function createSampleStoryboard(formatArchetype = 'viral-shorts') {
         title: 'The Tunnel Studio Engine',
         formatArchetype: 'cinema-promo',
         aesthetic: 'webgl_rive_3d',
-        theme: 'dark-tech-glass',
+        theme: 'minimal-dark-studio',
         fps: 30,
       },
       voiceover: {
@@ -249,7 +262,7 @@ export function createSampleStoryboard(formatArchetype = 'viral-shorts') {
         title: 'AI Autopilot Live Demo',
         formatArchetype: 'product-demo',
         aesthetic: 'apple_bento',
-        theme: 'light-editorial',
+        theme: 'clean-editorial',
         cleanCanvas: true,
         fps: 30,
       },
@@ -376,7 +389,7 @@ export function createSampleStoryboard(formatArchetype = 'viral-shorts') {
       title: 'Не сжигай квоту вслепую',
       formatArchetype: 'viral-shorts',
       aesthetic: 'apple_bento',
-      theme: 'dark-tech-glass',
+      theme: 'minimal-dark-studio',
       fps: 30,
     },
     voiceover: {
@@ -441,9 +454,12 @@ export function createSampleStoryboard(formatArchetype = 'viral-shorts') {
 }
 
 function inferBeatContentType(beat = {}) {
-  const explicit = String(beat?.contentType || '').trim().toLowerCase();
-  if (explicit === 'live_ui' || explicit === 'motion_graphic' || explicit === 'kinetic_type') {
+  const explicit = String(beat?.visualType || beat?.contentType || '').trim().toLowerCase();
+  if (explicit === 'live_ui' || explicit === 'motion_graphic' || explicit === 'kinetic_type' || explicit === 'ai_broll') {
     return explicit;
+  }
+  if (beat?.broll?.provider && beat.broll.provider !== 'none') {
+    return 'ai_broll';
   }
   const arch = resolveArchetype(beat?.archetype || 'ui-spotlight');
   if (arch === 'live-ui-capture' || arch === 'ui-spotlight' || String(beat?.mediaSrc || '').trim()) {
@@ -453,6 +469,143 @@ function inferBeatContentType(beat = {}) {
     return 'kinetic_type';
   }
   return 'motion_graphic';
+}
+
+function inferDefaultCameraMove(beat = {}) {
+  const raw = String(beat?.cameraMove || '').trim();
+  if (raw) return raw;
+  const z = Number(beat?.zoom);
+  const rx = Number(beat?.rotateX) || 0;
+  const ry = Number(beat?.rotateY) || 0;
+  const tr = String(beat?.transition?.type || '').toLowerCase();
+  if (tr === 'whip-pan') return 'whip_pan';
+  if (rx !== 0 || ry !== 0) return 'tilt_3d';
+  if (Number.isFinite(z) && z > 1.05) return 'focus_zoom';
+  if (beat?.focusRect) return 'focus_zoom';
+  return 'drift';
+}
+
+/**
+ * Splits voiceover or caption text into short 2-4 word phrases for 9:16 readability.
+ * @param {string} text
+ * @param {{ maxWords?: number }} [options]
+ * @returns {string[]}
+ */
+export function chunkShortSubtitles(text = '', { maxWords = 4 } = {}) {
+  const cap = clamp(Math.round(Number(maxWords) || 4), 2, 4);
+  const words = String(text || '').trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
+  if (words.length <= cap) return [words.join(' ')];
+
+  const chunks = [];
+  let i = 0;
+  while (i < words.length) {
+    const remaining = words.length - i;
+    let take = Math.min(cap, remaining);
+    if (remaining > cap && remaining - cap === 1) {
+      take = Math.max(2, cap - 1);
+    }
+    chunks.push(words.slice(i, i + take).join(' '));
+    i += take;
+  }
+  return chunks;
+}
+
+/**
+ * Normalizes a storyboard object with either canonical `scenes[]` or legacy `beats[]`
+ * into a unified Storyboard IR containing synchronized `scenes[]` and `beats[]`.
+ * @param {object} storyboard
+ */
+export function normalizeStoryboardIr(storyboard = {}) {
+  if (!storyboard || typeof storyboard !== 'object' || Array.isArray(storyboard)) {
+    return {
+      ok: false,
+      error: 'raw_prompt_single_pass_forbidden',
+      storyboard: null,
+    };
+  }
+  const hasRawPromptOnly =
+    Boolean(String(storyboard.prompt || storyboard.rawPrompt || '').trim()) &&
+    (!Array.isArray(storyboard.scenes) || storyboard.scenes.length === 0) &&
+    (!Array.isArray(storyboard.beats) || storyboard.beats.length === 0);
+  if (hasRawPromptOnly) {
+    return {
+      ok: false,
+      error: 'raw_prompt_single_pass_forbidden',
+      storyboard: null,
+    };
+  }
+
+  const meta = storyboard.meta && typeof storyboard.meta === 'object' ? { ...storyboard.meta } : {};
+  const defaultFmt = meta.format && FORMATS[meta.format]
+    ? meta.format
+    : (meta.formatArchetype === 'viral-shorts' ? '9:16' : '16:9');
+  const rawList = Array.isArray(storyboard.scenes) && storyboard.scenes.length > 0
+    ? storyboard.scenes
+    : (Array.isArray(storyboard.beats) ? storyboard.beats : []);
+
+  let cursor = 0;
+  const normalizedScenes = rawList.map((item, idx) => {
+    const s = item && typeof item === 'object' ? { ...item } : {};
+    const dur = Number(s.durationSec);
+    const safeDur = Number.isFinite(dur) && dur > 0 ? round(dur, 3) : 2.0;
+    const explicitStart = Number(s.startSec);
+    const startSec = Number.isFinite(explicitStart) && explicitStart >= 0 ? round(explicitStart, 3) : round(cursor, 3);
+    cursor = Math.max(cursor + safeDur, startSec + safeDur);
+
+    const visualTypeRaw = String(s.visualType || s.contentType || '').trim().toLowerCase();
+    const visualType = visualTypeRaw || inferBeatContentType(s);
+    const fmt = s.format && FORMATS[s.format] ? s.format : defaultFmt;
+    const rawSfx = Array.isArray(s.sfxCues) ? s.sfxCues : (Array.isArray(s.sfx) ? s.sfx : []);
+    const sfxCues = rawSfx.map((cue, cIdx) => {
+      if (typeof cue === 'string') {
+        return { offsetSec: round(cIdx * 0.4, 3), type: cue, kind: cue, label: `${s.id || `scene-${idx}`}_${cIdx}` };
+      }
+      return {
+        offsetSec: Number.isFinite(Number(cue?.offsetSec)) ? Number(cue.offsetSec) : Math.max(0, Number(cue?.timeSec) - startSec || 0),
+        type: String(cue?.type || cue?.kind || 'pop_out'),
+        kind: cue?.kind ? String(cue.kind) : undefined,
+        label: String(cue?.label || `${s.id || `scene-${idx}`}_${cIdx}`),
+      };
+    });
+
+    const onScreenText = String(s.onScreenText ?? s.title ?? '').trim();
+    const voiceoverText = String(s.voiceoverText ?? '').trim();
+    const cameraMove = inferDefaultCameraMove(s);
+    const defaultArch = visualType === 'ai_broll'
+      ? 'hybrid-broll-overlay'
+      : (visualType === 'kinetic_type' ? 'frameless-kinetic' : (visualType === 'live_ui' ? 'live-ui-capture' : 'apple-bento-morph'));
+
+    return {
+      ...s,
+      id: String(s.id || `scene-${idx + 1}`),
+      startSec,
+      durationSec: Number.isFinite(dur) ? dur : safeDur,
+      format: fmt,
+      visualType,
+      contentType: s.contentType || (visualType === 'ai_broll' ? 'motion_graphic' : visualType),
+      archetype: s.archetype || defaultArch,
+      cameraMove,
+      onScreenText,
+      title: String(s.title ?? onScreenText),
+      voiceoverText,
+      sfxCues,
+      sfx: Array.isArray(s.sfx) ? s.sfx : sfxCues,
+    };
+  });
+
+  return {
+    ok: true,
+    storyboard: {
+      ...storyboard,
+      meta: {
+        ...meta,
+        format: defaultFmt,
+      },
+      scenes: normalizedScenes,
+      beats: normalizedScenes,
+    },
+  };
 }
 
 /**
@@ -469,33 +622,39 @@ export function validateStoryboard(storyboard = {}, options = {}) {
     else warnings.push(issue);
   };
 
-  if (!storyboard || typeof storyboard !== 'object' || Array.isArray(storyboard)) {
+  const normRes = normalizeStoryboardIr(storyboard);
+  if (!normRes.ok || !normRes.storyboard) {
     return {
       ok: false,
       strict,
-      errors: [{ code: 'invalid_storyboard', message: 'Storyboard must be a JSON object.' }],
+      errors: [{
+        code: normRes.error || 'invalid_storyboard',
+        message: 'Single-pass render from a raw prompt is forbidden; provide structured storyboard.json with scenes[]/beats[].',
+      }],
       warnings,
-      metrics: { totalDurationSec: 0, beatCount: 0, wordCount: 0, estimatedWps: 0, estimatedAtempo: 1 },
+      metrics: { totalDurationSec: 0, beatCount: 0, sceneCount: 0, wordCount: 0, estimatedWps: 0, estimatedAtempo: 1 },
     };
   }
 
-  const meta = storyboard.meta && typeof storyboard.meta === 'object' ? storyboard.meta : {};
+  const normBoard = normRes.storyboard;
+  const meta = normBoard.meta && typeof normBoard.meta === 'object' ? normBoard.meta : {};
   const formatArchetype = FORMAT_ARCHETYPES.includes(meta.formatArchetype) ? meta.formatArchetype : 'product-demo';
   if (!String(meta.id || '').trim()) {
     errors.push({ code: 'missing_meta_id', message: 'meta.id is required.' });
   }
 
-  const beats = Array.isArray(storyboard.beats) ? storyboard.beats : [];
+  const beats = Array.isArray(normBoard.scenes) ? normBoard.scenes : [];
   if (beats.length === 0) {
-    errors.push({ code: 'empty_beats', message: 'beats[] must contain at least one scene beat.' });
+    errors.push({ code: 'empty_beats', message: 'scenes[] / beats[] must contain at least one scene.' });
   }
 
   const holdLimit = FORMAT_HOLD_LIMIT_SEC[formatArchetype] || 3.2;
   let totalDurationSec = 0;
-  const contentDurations = { live_ui: 0, motion_graphic: 0, kinetic_type: 0 };
+  const contentDurations = { live_ui: 0, motion_graphic: 0, kinetic_type: 0, ai_broll: 0 };
   let prevSig = '';
   let stagnationStreak = 0;
   let stagnationReported = false;
+  let staticSlideshowBeats = 0;
 
   beats.forEach((beat, idx) => {
     const dur = Number(beat?.durationSec);
@@ -504,9 +663,103 @@ export function validateStoryboard(storyboard = {}, options = {}) {
       return;
     }
     totalDurationSec += dur;
-    contentDurations[inferBeatContentType(beat)] += dur;
+    const vType = inferBeatContentType(beat);
+    contentDurations[vType] = (contentDurations[vType] || 0) + dur;
 
     const beatArch = resolveArchetype(beat?.archetype || 'ui-spotlight');
+    const camMove = String(beat?.cameraMove || '').toLowerCase();
+    const hasStaticMedia = /\.(?:png|jpe?g|webp|bmp)(?:[?#].*)?$/i.test(String(beat?.mediaSrc || beat?.broll?.src || ''));
+
+    // Reject slow logo splashes or passive hooks in 0.0-2.5s
+    if (idx === 0) {
+      const hookSig = `${String(beat?.id || '')} ${camMove} ${String(beat?.visualType || '')}`;
+      if (beat?.introLogoSplash === true || beat?.visualType === 'logo_intro' || /^(?:logo[-_\s]?(?:intro|splash)|slow[-_\s]?intro)$/i.test(hookSig.trim())) {
+        errors.push({
+          code: 'opening-hook-missing',
+          beatIndex: 0,
+          beatId: beat?.id || 'scene-1',
+          message: 'Scene 0.0-2.5s must open mid-action with a hook; slow logo intros/splash screens are forbidden.',
+        });
+      } else if (camMove === 'none' && Number(beat?.zoom ?? 1.0) <= 1.02 && !Number(beat?.rotateX) && !Number(beat?.rotateY)) {
+        pushRuleIssue({
+          code: 'opening-hook-missing',
+          beatIndex: 0,
+          beatId: beat?.id || 'scene-1',
+          message: 'Opening scene (0.0-2.5s) lacks active camera motion or hook.',
+        });
+      }
+    }
+
+    // Reject static screenshot slideshows
+    if (beat?.visualType === 'static_slideshow') {
+      errors.push({
+        code: 'static-screenshot-slideshow',
+        beatIndex: idx,
+        beatId: beat?.id || `scene-${idx + 1}`,
+        message: 'Static screenshot slideshows are forbidden; use live_ui interactions or bespoke motion_graphic.',
+      });
+    } else if (hasStaticMedia && camMove === 'none' && Number(beat?.zoom ?? 1.0) <= 1.02) {
+      staticSlideshowBeats += 1;
+    }
+
+    // Visual accent cadence (1.5-2.2s): long scenes without camera motion or internal accents fail
+    const accents = Array.isArray(beat?.accentTimestampsSec) ? beat.accentTimestampsSec : [];
+    const sfxOffsets = Array.isArray(beat?.sfxCues) ? beat.sfxCues : [];
+    const isPassiveCam = camMove === 'none' || (Number(beat?.zoom ?? 1.2) <= 1.02 && !Number(beat?.rotateX) && !Number(beat?.rotateY) && !beat?.focusRect);
+    if (dur > 2.2 && isPassiveCam && accents.length === 0 && sfxOffsets.length < 2) {
+      pushRuleIssue({
+        code: 'visual-accent-cadence-violation',
+        beatIndex: idx,
+        beatId: beat?.id || `scene-${idx + 1}`,
+        message: `Scene #${idx + 1} (${dur}s) exceeds 2.2s visual accent cadence without camera motion or internal accents.`,
+      });
+    }
+
+    // Generative AI B-roll guardrail: background-only, never render small UI or text via T2V/I2V
+    const hasAiBroll = vType === 'ai_broll' || (beat?.broll?.provider && beat.broll.provider !== 'none');
+    if (hasAiBroll) {
+      const bPrompt = String(beat?.broll?.prompt || '');
+      if (beat?.broll?.renderUiText === true || /\b(?:render\s+text|small\s+text|ui\s+screenshot|dashboard\s+text|subtitles|typography)\b/i.test(bPrompt)) {
+        errors.push({
+          code: 'ai-broll-ui-text-forbidden',
+          beatIndex: idx,
+          beatId: beat?.id || `scene-${idx + 1}`,
+          message: 'Never trust generative AI video (ai_broll) to render small text or UI; keep AI clips background-only and overlay DOM/SVG text.',
+        });
+      }
+    }
+
+    // 9:16 Safe-Zone & 2-4 word subtitle chunk checks
+    const beatFmt = beat?.format || (formatArchetype === 'viral-shorts' ? '9:16' : '16:9');
+    if (beatFmt === '9:16') {
+      if (beat?.layoutBox && typeof beat.layoutBox === 'object') {
+        const bx = Number(beat.layoutBox.x) || 0;
+        const by = Number(beat.layoutBox.y) || 0;
+        const bw = Number(beat.layoutBox.width) || 0;
+        const bh = Number(beat.layoutBox.height) || 0;
+        const sz = FORMATS['9:16'].safeZone;
+        if (bx < sz.xMin || by < sz.yMin || bx + bw > sz.xMax || by + bh > sz.yMax) {
+          errors.push({
+            code: 'safe-zone-9x16-violation',
+            beatIndex: idx,
+            beatId: beat?.id || `scene-${idx + 1}`,
+            message: `9:16 scene #${idx + 1} layoutBox (${bx},${by},${bw}x${bh}) violates safeZone (${sz.xMin}..${sz.xMax}, ${sz.yMin}..${sz.yMax}).`,
+          });
+        }
+      }
+      if (Array.isArray(beat?.subtitleChunks)) {
+        const longChunk = beat.subtitleChunks.find((c) => String(c || '').trim().split(/\s+/).filter(Boolean).length > 4);
+        if (longChunk) {
+          pushRuleIssue({
+            code: 'shorts-subtitle-word-limit',
+            beatIndex: idx,
+            beatId: beat?.id || `scene-${idx + 1}`,
+            message: `9:16 subtitle phrase exceeds 4 words ("${longChunk}"); split into 2-4 word phrases.`,
+          });
+        }
+      }
+    }
+
     const camSig = [
       beatArch,
       Number(beat?.zoom ?? 1.35).toFixed(2),
@@ -531,7 +784,14 @@ export function validateStoryboard(storyboard = {}, options = {}) {
       stagnationStreak = 1;
     }
 
-    if (!String(beat?.visualMetaphor || '').trim()) {
+    if (!String(beat?.visualMetaphor || '').trim() && !String(beat?.cameraMove || '').trim()) {
+      warnings.push({
+        code: 'missing-visual-metaphor',
+        beatIndex: idx,
+        beatId: beat?.id || `beat-${idx}`,
+        message: `Beat #${idx} lacks visualMetaphor; add a visual mechanism instead of text-wall slides.`,
+      });
+    } else if (!String(beat?.visualMetaphor || '').trim() && !Array.isArray(storyboard?.scenes)) {
       warnings.push({
         code: 'missing-visual-metaphor',
         beatIndex: idx,
@@ -550,10 +810,17 @@ export function validateStoryboard(storyboard = {}, options = {}) {
     }
   });
 
+  if (staticSlideshowBeats >= 2 || (beats.length > 0 && staticSlideshowBeats === beats.length)) {
+    pushRuleIssue({
+      code: 'static-screenshot-slideshow',
+      message: 'Composition relies on static screenshots without motion; use live UI interaction or dynamic motion graphics.',
+    });
+  }
+
   const contentMix = totalDurationSec > 0
     ? {
         live_ui: round(contentDurations.live_ui / totalDurationSec, 3),
-        motion_graphic: round(contentDurations.motion_graphic / totalDurationSec, 3),
+        motion_graphic: round((contentDurations.motion_graphic + (contentDurations.ai_broll || 0)) / totalDurationSec, 3),
         kinetic_type: round(contentDurations.kinetic_type / totalDurationSec, 3),
       }
     : { live_ui: 0, motion_graphic: 0, kinetic_type: 0 };
@@ -569,8 +836,9 @@ export function validateStoryboard(storyboard = {}, options = {}) {
     }
   }
 
-  const vo = storyboard.voiceover && typeof storyboard.voiceover === 'object' ? storyboard.voiceover : {};
-  const scriptText = String(vo.script || '').trim();
+  const vo = normBoard.voiceover && typeof normBoard.voiceover === 'object' ? normBoard.voiceover : {};
+  const sceneVoiceScript = beats.map((b) => b.voiceoverText).filter(Boolean).join(' ');
+  const scriptText = String(vo.script || sceneVoiceScript || '').trim();
   const words = scriptText ? scriptText.split(/\s+/).filter(Boolean) : [];
   const wordCount = words.length;
   const targetWps = clamp(Number(vo.targetWps) || 2.2, 1.2, 3.6);
@@ -595,6 +863,7 @@ export function validateStoryboard(storyboard = {}, options = {}) {
     metrics: {
       totalDurationSec: round(totalDurationSec, 3),
       beatCount: beats.length,
+      sceneCount: beats.length,
       wordCount,
       estimatedWps,
       estimatedAtempo,
@@ -819,15 +1088,23 @@ function buildSingleTargetHtml(storyboard, formatKey, gsapSrc, sfxCues) {
   const fmt = resolveFormatSpec(formatKey);
   const isPortrait = fmt.id === '9:16';
   const meta = storyboard.meta || {};
-  const th = resolveThemeSpec(meta.theme || 'dark-tech-glass');
+  const th = resolveThemeSpec(meta.theme || 'minimal-dark-studio');
   const fps = clamp(Math.round(Number(meta.fps) || 30), 12, 120);
   const safeGsapSrc = sanitizeOptionalScriptSrc(gsapSrc);
   const compId = `${String(meta.id || 'storyboard').replace(/[^a-zA-Z0-9_-]+/g, '-').toLowerCase()}-${isPortrait ? '9x16' : '16x9'}`;
   const defaultCleanCanvas = fmt.id === '16:9' || meta.formatArchetype === 'cinema-promo' || meta.formatArchetype === 'product-demo';
   const cleanCanvas = typeof meta.cleanCanvas === 'boolean' ? meta.cleanCanvas : defaultCleanCanvas;
   const showCaptions = typeof meta.showCaptions === 'boolean' ? meta.showCaptions : !cleanCanvas;
+  const showGrid = Boolean(meta.showGrid);
+  const bgGridCss = (!cleanCanvas || showGrid) && th.gridLine !== 'transparent'
+    ? `background-image: var(--bg-glow),
+        linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+      background-size: 100% 100%, 64px 64px, 64px 64px;`
+    : 'background-image: var(--bg-glow);';
 
   let cursorSec = 0;
+  const captionCues = [];
   const compiledBeats = (storyboard.beats || []).map((b, idx) => {
     const dur = Math.max(0.2, Number(b?.durationSec) || 2.0);
     const startSec = round(cursorSec, 3);
@@ -839,12 +1116,28 @@ function buildSingleTargetHtml(storyboard, formatKey, gsapSrc, sfxCues) {
     const maxZoom = clamp(Number(b?.zoom) || 1.35, 1.0, fmt.maxRecommendedZoom);
     const beatArch = resolveArchetype(b?.archetype || 'ui-spotlight');
     const showCursor = typeof b?.cursor === 'boolean' ? b.cursor : beatArch === 'ui-spotlight';
+
+    const rawCapSrc = String(b?.voiceoverText || b?.onScreenText || b?.title || '').trim();
+    const phrases = Array.isArray(b?.subtitleChunks) && b.subtitleChunks.length > 0
+      ? b.subtitleChunks.map((p) => String(p || '').trim()).filter(Boolean)
+      : chunkShortSubtitles(rawCapSrc, { maxWords: isPortrait ? 4 : 6 });
+    if (phrases.length > 0) {
+      const sliceDur = dur / phrases.length;
+      phrases.forEach((phrase, pIdx) => {
+        captionCues.push({
+          startSec: round(startSec + pIdx * sliceDur, 3),
+          endSec: round(startSec + (pIdx + 1) * sliceDur, 3),
+          text: phrase,
+        });
+      });
+    }
+
     return {
       idx,
       id: String(b?.id || `beat-${idx}`),
       archetype: beatArch,
       showCursor,
-      title: String(b?.title || ''),
+      title: String(b?.onScreenText || b?.title || ''),
       startSec,
       durationSec: round(dur, 3),
       endSec: round(cursorSec, 3),
@@ -877,10 +1170,12 @@ function buildSingleTargetHtml(storyboard, formatKey, gsapSrc, sfxCues) {
     cleanCanvas,
     safeZone: fmt.safeZone,
     beats: compiledBeats,
+    captionCues,
   };
 
+  const initCaptionText = captionCues[0]?.text || compiledBeats[0]?.title || meta.title || compId;
   const captionMarkup = showCaptions
-    ? `      <div id="caption-pill" class="caption-pill">${escapeHtml(meta.title || compId)}</div>\n`
+    ? `      <div id="caption-pill" class="caption-pill">${escapeHtml(initCaptionText)}</div>\n`
     : '';
 
   const optionalGsapTag = safeGsapSrc ? `  <script src="${escapeHtml(safeGsapSrc)}"></script>\n` : '';
@@ -926,10 +1221,7 @@ function buildSingleTargetHtml(storyboard, formatKey, gsapSrc, sfxCues) {
       height: ${fmt.height}px;
       overflow: hidden;
       background-color: var(--bg);
-      background-image: var(--bg-glow),
-        linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
-        linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
-      background-size: 100% 100%, 64px 64px, 64px 64px;
+      ${bgGridCss}
       perspective: 1400px;
     }
     .camera-rig {
@@ -949,7 +1241,7 @@ function buildSingleTargetHtml(storyboard, formatKey, gsapSrc, sfxCues) {
       position: absolute;
       left: ${isPortrait ? 64 : 180}px;
       top: ${isPortrait ? 250 : 120}px;
-      width: ${isPortrait ? 952 : 1560}px;
+      width: ${isPortrait ? 880 : 1560}px;
       height: ${isPortrait ? 1040 : 800}px;
       border-radius: 28px;
       background: var(--surface);
@@ -1088,9 +1380,10 @@ ${dataSfxTags}
         const u = clamp(t, 0, 1);
         return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
       };
-      const anchorX = CFG.isPortrait ? 520 : 960;
+      const anchorX = CFG.isPortrait ? 500 : 960;
       const anchorY = CFG.isPortrait ? 760 : 540;
       const shaderStates = new Map();
+      const _prevCam = { t: -1, lastT: -1, tx: 0, ty: 0 };
 
       function projectStagePointToHud(sx, sy, z, tx, ty) {
         if (anchorPinEl && rootEl) {
@@ -1267,7 +1560,8 @@ ${dataSfxTags}
           if (!b) return;
           const isActive = b.id === activeBeat.id;
           const localT = clamp(t - b.startSec, 0, b.durationSec);
-          const fadeIn = easeOutCubic(localT / 0.25);
+          const rawFade = easeOutCubic(localT / 0.25);
+          const fadeIn = idx === 0 ? clamp(0.4 + 0.6 * rawFade, 0, 1) : rawFade;
           if (!isActive) {
             el.style.opacity = '0';
             el.style.clipPath = 'none';
@@ -1309,6 +1603,19 @@ ${dataSfxTags}
         const ry = lerp(activeBeat.rotateY, 0, easeOutCubic(localP));
         const tilt = (rx !== 0 || ry !== 0) ? \` perspective(1400px) rotateX(\${rx.toFixed(2)}deg) rotateY(\${ry.toFixed(2)}deg)\` : '';
         cameraEl.style.transform = \`translate3d(\${tx.toFixed(2)}px, \${ty.toFixed(2)}px, 0) scale(\${z.toFixed(4)})\${tilt}\`;
+        const dtFrame = 1 / Math.max(12, CFG.fps || 30);
+        if (_prevCam.t >= 0 && _prevCam.lastT >= 0 && Math.abs(t - _prevCam.lastT) > 1e-4) {
+          const dt = Math.max(dtFrame, Math.abs(t - _prevCam.lastT));
+          const vPx = Math.hypot(tx - _prevCam.tx, ty - _prevCam.ty) / dt;
+          const blurPx = vPx > 1400 ? clamp((vPx - 1400) * 0.0025, 0, 2.5) : 0;
+          cameraEl.style.filter = blurPx > 0.2 ? \`blur(\${blurPx.toFixed(2)}px)\` : 'none';
+        } else {
+          cameraEl.style.filter = 'none';
+        }
+        _prevCam.lastT = t;
+        _prevCam.t = t;
+        _prevCam.tx = tx;
+        _prevCam.ty = ty;
 
         if (activeBeat.showCursor) {
           const activeBeatEl = beatEls[activeBeat.idx];
@@ -1352,7 +1659,19 @@ ${dataSfxTags}
           rippleEl.style.opacity = '0';
         }
 
-        if (captionEl) captionEl.textContent = activeBeat.title || CFG.compositionId;
+        if (captionEl) {
+          let cueText = '';
+          if (Array.isArray(CFG.captionCues) && CFG.captionCues.length > 0) {
+            for (const c of CFG.captionCues) {
+              if (t >= c.startSec && t <= c.endSec + 0.001) {
+                cueText = c.text;
+                break;
+              }
+            }
+            if (!cueText) cueText = CFG.captionCues[CFG.captionCues.length - 1].text;
+          }
+          captionEl.textContent = cueText || activeBeat.title || CFG.compositionId;
+        }
       }
 
       const controller = {
@@ -1399,9 +1718,11 @@ ${dataSfxTags}
                   vid.removeEventListener('seeked', finish);
                   resolve();
                 };
-                setTimeout(finish, 300);
                 vid.addEventListener('seeked', finish, { once: true });
                 vid.currentTime = target;
+                if (vid.readyState < 2) {
+                  requestAnimationFrame(() => requestAnimationFrame(finish));
+                }
               });
             }
           }
@@ -1433,8 +1754,10 @@ ${dataSfxTags}
  * @param {{ formats?: string[], gsapSrc?: string, strict?: boolean }} [options]
  */
 export function compileStoryboardToTargets(storyboard = {}, { formats = ['16:9', '9:16'], gsapSrc = '', strict = false } = {}) {
+  const normRes = normalizeStoryboardIr(storyboard);
   const validation = validateStoryboard(storyboard, { strict });
-  const costEstimate = estimateStoryboardCostAndVram(storyboard);
+  const normalizedBoard = normRes.ok && normRes.storyboard ? normRes.storyboard : storyboard;
+  const costEstimate = estimateStoryboardCostAndVram(normalizedBoard);
   if (!validation.ok) {
     return { ok: false, validation, costEstimate, targets: {}, sfxCues: [] };
   }
@@ -1445,7 +1768,7 @@ export function compileStoryboardToTargets(storyboard = {}, { formats = ['16:9',
 
   const rawEvents = [];
   let cursorSec = 0;
-  (storyboard.beats || []).forEach((beat, idx) => {
+  (normalizedBoard.beats || []).forEach((beat, idx) => {
     const startSec = cursorSec;
     const dur = Math.max(0.2, Number(beat?.durationSec) || 2.0);
     const endSec = startSec + dur;
@@ -1494,7 +1817,7 @@ export function compileStoryboardToTargets(storyboard = {}, { formats = ['16:9',
   const sfxCues = buildSyncedMotionSfxCues(rawEvents, { stageWidth: 1920 });
   const targets = {};
   for (const fmtId of requestedFormats) {
-    targets[fmtId] = buildSingleTargetHtml(storyboard, fmtId, gsapSrc, sfxCues);
+    targets[fmtId] = buildSingleTargetHtml(normalizedBoard, fmtId, gsapSrc, sfxCues);
   }
 
   return {

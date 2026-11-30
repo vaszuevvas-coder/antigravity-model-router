@@ -435,6 +435,51 @@ function normalizeRect(raw) {
     cy: y + height / 2,
     opacity: raw.opacity === undefined ? 1 : Number(raw.opacity),
     visible: raw.visible === undefined ? true : Boolean(raw.visible),
+    scrollWidth: Number.isFinite(Number(raw.scrollWidth)) ? Number(raw.scrollWidth) : width,
+    scrollHeight: Number.isFinite(Number(raw.scrollHeight)) ? Number(raw.scrollHeight) : height,
+    clientWidth: Number.isFinite(Number(raw.clientWidth)) ? Number(raw.clientWidth) : width,
+    clientHeight: Number.isFinite(Number(raw.clientHeight)) ? Number(raw.clientHeight) : height,
+    overflowX: String(raw.overflowX || ''),
+    overflowY: String(raw.overflowY || ''),
+    present: raw.present === undefined ? true : Boolean(raw.present),
+  };
+}
+
+/**
+ * Inspects decoded PNG RGBA buffer to detect completely black or empty/uniform frames.
+ * @param {Buffer} pngBuffer
+ */
+export function analyzePngFrameIntegrity(pngBuffer) {
+  if (!Buffer.isBuffer(pngBuffer) || pngBuffer.length < 32) {
+    return { ok: false, isBlackOrBlank: true, meanLuma: 0, maxLuma: 0, lumaStdDev: 0, reason: 'empty_png_buffer' };
+  }
+  const decoded = decodePngRgba(pngBuffer);
+  const { width, height, rgba } = decoded;
+  const step = Math.max(1, Math.floor((width * height) / 4096));
+  let sum = 0;
+  let sumSq = 0;
+  let maxLuma = 0;
+  let count = 0;
+  for (let p = 0; p < width * height; p += step) {
+    const idx = p * 4;
+    const lum = 0.299 * rgba[idx] + 0.587 * rgba[idx + 1] + 0.114 * rgba[idx + 2];
+    if (lum > maxLuma) maxLuma = lum;
+    sum += lum;
+    sumSq += lum * lum;
+    count += 1;
+  }
+  const meanLuma = count > 0 ? sum / count : 0;
+  const variance = count > 0 ? Math.max(0, sumSq / count - meanLuma * meanLuma) : 0;
+  const lumaStdDev = Math.sqrt(variance);
+  const isBlack = maxLuma < 4;
+  const isUniformBlank = lumaStdDev < 0.6;
+  return {
+    ok: !isBlack && !isUniformBlank,
+    isBlackOrBlank: isBlack || isUniformBlank,
+    meanLuma: Number(meanLuma.toFixed(2)),
+    maxLuma: Number(maxLuma.toFixed(2)),
+    lumaStdDev: Number(lumaStdDev.toFixed(2)),
+    reason: isBlack ? 'solid_black_frame' : (isUniformBlank ? 'uniform_blank_frame' : ''),
   };
 }
 
@@ -491,6 +536,8 @@ export function evaluateStageDomMetrics(snapshot = {}, options = {}) {
 
   const rawEls = safeSnap.elements && typeof safeSnap.elements === 'object' ? safeSnap.elements : {};
   const heroTitle = normalizeRect(rawEls.heroTitle || rawEls['#hero-title']);
+  const uiShell = normalizeRect(rawEls.uiShell || rawEls['#ui-shell']);
+  const ctaBtn = normalizeRect(rawEls.ctaBtn || rawEls['#cta-btn']);
   const calloutPill = normalizeRect(rawEls.calloutPill || rawEls['#callout-pill']);
   const captionPill = normalizeRect(rawEls.captionPill || rawEls['#caption-pill']);
   const anchorPin = normalizeRect(rawEls.cursorAnchorPin || rawEls['#cursor-anchor-pin']);
@@ -499,6 +546,24 @@ export function evaluateStageDomMetrics(snapshot = {}, options = {}) {
 
   const findings = [];
   const anchors = [];
+
+  const hasVisibleCanvas = Array.isArray(safeSnap.canvases) && safeSnap.canvases.some((c) => c && c.visible !== false && (Number(c.width) || 0) > 0);
+  const frameT = Number(safeSnap.t ?? options.t ?? 0);
+  const shellHidden = uiShell && uiShell.opacity <= 0.01;
+  const heroHidden = heroTitle && heroTitle.opacity <= 0.01;
+  if (
+    rawEls.activeBeatVisible === false ||
+    (safeSnap.expectVisibleStage === true && shellHidden && !hasVisibleCanvas) ||
+    (safeSnap.expectVisibleStage === true && !uiShell && heroHidden && !hasVisibleCanvas) ||
+    (safeSnap.expectVisibleStage === true && frameT >= 0.45 && heroHidden && !hasVisibleCanvas)
+  ) {
+    findings.push({
+      severity: 'high',
+      ruleId: 'zero-opacity-key-element',
+      elementId: rawEls.activeBeatVisible === false ? '.beat-layer' : (shellHidden ? '#ui-shell' : '#hero-title'),
+      message: 'Active stage or key hero element has zero opacity (invisible frame content).',
+    });
+  }
 
   const registerAnchor = (id, role, rect) => {
     if (!rect) return;
@@ -515,15 +580,16 @@ export function evaluateStageDomMetrics(snapshot = {}, options = {}) {
     });
   };
 
+  const cameraZoom = Number(safeSnap.cameraZoom || options.cameraZoom || 1);
   const safeZoneTargets = [
-    { id: '#hero-title', role: 'hero_title', rect: heroTitle },
-    { id: '#callout-pill', role: 'callout_pill', rect: calloutPill },
+    { id: '#hero-title', role: 'hero_title', rect: heroTitle, worldSpaceZoomed: cameraZoom > 1.12 },
+    { id: '#callout-pill', role: 'callout_pill', rect: calloutPill, worldSpaceZoomed: false },
   ];
   for (const item of safeZoneTargets) {
     if (!isElementVisible(item.rect)) continue;
     registerAnchor(item.id, item.role, item.rect);
     const check = checkOutsideZone(item.rect, safeZone, tol);
-    if (check.outside) {
+    if (check.outside && !item.worldSpaceZoomed) {
       findings.push({
         severity: 'high',
         ruleId: 'safe-zone-overflow',
@@ -531,6 +597,26 @@ export function evaluateStageDomMetrics(snapshot = {}, options = {}) {
         overflowPx: check.maxOverflowPx,
         box2d: normalizeRectToBirchBox(item.rect, width, height),
         message: `${item.id} overflows ${format} safeZone by ${check.maxOverflowPx}px.`,
+      });
+    }
+    if (item.rect.clientWidth > 0 && item.rect.scrollWidth > item.rect.clientWidth + Math.max(4, tol)) {
+      findings.push({
+        severity: 'high',
+        ruleId: 'text-container-overflow',
+        elementId: item.id,
+        overflowPx: Number((item.rect.scrollWidth - item.rect.clientWidth).toFixed(1)),
+        box2d: normalizeRectToBirchBox(item.rect, width, height),
+        message: `${item.id} text overflows container horizontally (${item.rect.scrollWidth}px > ${item.rect.clientWidth}px).`,
+      });
+    }
+    if (item.rect.clientHeight > 0 && item.rect.overflowY === 'hidden' && item.rect.scrollHeight > item.rect.clientHeight + 6) {
+      findings.push({
+        severity: 'high',
+        ruleId: 'text-container-overflow',
+        elementId: item.id,
+        overflowPx: Number((item.rect.scrollHeight - item.rect.clientHeight).toFixed(1)),
+        box2d: normalizeRectToBirchBox(item.rect, width, height),
+        message: `${item.id} text clipped vertically (${item.rect.scrollHeight}px > ${item.rect.clientHeight}px).`,
       });
     }
   }
@@ -546,6 +632,16 @@ export function evaluateStageDomMetrics(snapshot = {}, options = {}) {
         overflowPx: capCheck.maxOverflowPx,
         box2d: normalizeRectToBirchBox(captionPill, width, height),
         message: `#caption-pill overflows ${format} captionZone by ${capCheck.maxOverflowPx}px.`,
+      });
+    }
+    if (captionPill.clientWidth > 0 && captionPill.scrollWidth > captionPill.clientWidth + Math.max(4, tol)) {
+      findings.push({
+        severity: 'high',
+        ruleId: 'text-container-overflow',
+        elementId: '#caption-pill',
+        overflowPx: Number((captionPill.scrollWidth - captionPill.clientWidth).toFixed(1)),
+        box2d: normalizeRectToBirchBox(captionPill, width, height),
+        message: `#caption-pill text overflows container horizontally (${captionPill.scrollWidth}px > ${captionPill.clientWidth}px).`,
       });
     }
   }
@@ -611,6 +707,36 @@ export function evaluateStageDomMetrics(snapshot = {}, options = {}) {
 
   if (isElementVisible(cursorEl)) {
     registerAnchor('#cursor', 'cursor', cursorEl);
+    if (rippleVisible) {
+      const tipX = cursorEl.left + 5;
+      const tipY = cursorEl.top + 4;
+      const maxCursorDist = Number.isFinite(Number(options.maxCursorTargetDistPx)) ? Number(options.maxCursorTargetDistPx) : 32;
+      if (ctaBtn && isElementVisible(ctaBtn)) {
+        const dxBtn = tipX < ctaBtn.left ? ctaBtn.left - tipX : (tipX > ctaBtn.right ? tipX - ctaBtn.right : 0);
+        const dyBtn = tipY < ctaBtn.top ? ctaBtn.top - tipY : (tipY > ctaBtn.bottom ? tipY - ctaBtn.bottom : 0);
+        const btnDist = Number(Math.hypot(dxBtn, dyBtn).toFixed(2));
+        if (btnDist > maxCursorDist) {
+          findings.push({
+            severity: 'high',
+            ruleId: 'cursor-target-misaligned',
+            elements: ['#cursor', '[data-role="cta-btn"]'],
+            driftPx: btnDist,
+            message: `Cursor pointer tip is ${btnDist}px outside target CTA button at click moment (> ${maxCursorDist}px).`,
+          });
+        }
+      } else if (anchorPin) {
+        const pinDist = Number(Math.hypot(tipX - anchorPin.cx, tipY - anchorPin.cy).toFixed(2));
+        if (pinDist > maxCursorDist) {
+          findings.push({
+            severity: 'high',
+            ruleId: 'cursor-target-misaligned',
+            elements: ['#cursor', '#cursor-anchor-pin'],
+            driftPx: pinDist,
+            message: `Cursor pointer tip is ${pinDist}px away from #cursor-anchor-pin at click moment (> ${maxCursorDist}px).`,
+          });
+        }
+      }
+    }
   }
 
   const canvases = Array.isArray(safeSnap.canvases) ? safeSnap.canvases : [];
@@ -695,8 +821,24 @@ function inferHtmlDimensions(rawHtml = '', explicitFormat = '', explicitW = 0, e
 
 function buildDomProbeExpression() {
   return `(() => {
-    const readEl = (sel) => {
-      const el = document.querySelector(sel);
+    const beatLayers = Array.from(document.querySelectorAll('.beat-layer'));
+    let activeScope = document;
+    let activeBeatVisible = true;
+    if (beatLayers.length > 0) {
+      let bestLayer = null;
+      let bestOp = -1;
+      for (const bl of beatLayers) {
+        const op = parseFloat(getComputedStyle(bl).opacity || '0');
+        if (op > bestOp) {
+          bestOp = op;
+          bestLayer = bl;
+        }
+      }
+      if (bestLayer) activeScope = bestLayer;
+      activeBeatVisible = bestOp > 0.05;
+    }
+    const readEl = (sel, scope = document) => {
+      const el = scope.querySelector(sel) || document.querySelector(sel);
       if (!el) return null;
       const r = el.getBoundingClientRect();
       const cs = getComputedStyle(el);
@@ -707,12 +849,30 @@ function buildDomProbeExpression() {
         y: r.top,
         width: r.width,
         height: r.height,
+        scrollWidth: el.scrollWidth || r.width,
+        scrollHeight: el.scrollHeight || r.height,
+        clientWidth: el.clientWidth || r.width,
+        clientHeight: el.clientHeight || r.height,
+        overflowX: cs.overflowX || '',
+        overflowY: cs.overflowY || '',
         opacity: Number.isFinite(opacity) ? opacity : 1,
         visible,
+        present: true,
       };
     };
     const rootEl = document.getElementById('root') || document.body;
     const rootRect = rootEl ? rootEl.getBoundingClientRect() : { width: window.innerWidth, height: window.innerHeight };
+    const camEl = document.getElementById('camera');
+    let cameraZoom = 1;
+    if (camEl) {
+      const m = getComputedStyle(camEl).transform;
+      if (m && m !== 'none') {
+        const nums = m.replace(/^matrix3d\(|^matrix\(|\)$/g, '').split(',').map(Number);
+        if (nums.length >= 4 && Number.isFinite(nums[0]) && Number.isFinite(nums[1])) {
+          cameraZoom = Number(Math.hypot(nums[0], nums[1]).toFixed(3)) || 1;
+        }
+      }
+    }
     const isTreeVisible = (node) => {
       let cur = node;
       while (cur && cur.nodeType === 1) {
@@ -782,13 +942,18 @@ function buildDomProbeExpression() {
     return {
       width: rootRect.width || window.innerWidth,
       height: rootRect.height || window.innerHeight,
+      cameraZoom,
+      expectVisibleStage: true,
       elements: {
-        heroTitle: readEl('#hero-title'),
-        calloutPill: readEl('#callout-pill'),
-        captionPill: readEl('#caption-pill'),
-        cursorAnchorPin: readEl('#cursor-anchor-pin'),
-        clickRipple: readEl('#click-ripple'),
-        cursor: readEl('#cursor'),
+        activeBeatVisible,
+        heroTitle: readEl('#hero-title, .hero-title', activeScope),
+        uiShell: readEl('#ui-shell, .ui-shell', activeScope),
+        ctaBtn: readEl('[data-role="cta-btn"], #cta-btn', activeScope),
+        calloutPill: readEl('#callout-pill', activeScope),
+        captionPill: readEl('#caption-pill', document),
+        cursorAnchorPin: readEl('#cursor-anchor-pin', document),
+        clickRipple: readEl('#click-ripple', document),
+        cursor: readEl('#cursor', document),
       },
       canvases,
     };
@@ -988,12 +1153,20 @@ export async function inspectVideoKeyframes(htmlPath, rawOptions = {}) {
       });
       const domSnap = probeRes?.result?.value || { width: dims.width, height: dims.height, elements: {}, canvases: [] };
       const domEval = evaluateStageDomMetrics(
-        { ...domSnap, format: dims.format, width: dims.width, height: dims.height },
-        { maxDriftPx: opts.maxDriftPx }
+        { ...domSnap, t, format: dims.format, width: dims.width, height: dims.height },
+        { maxDriftPx: opts.maxDriftPx, t }
       );
 
       const shotRes = await sendCdpCommand(ws, seq++, 'Page.captureScreenshot', { format: 'png' });
       const pngBuffer = Buffer.from(String(shotRes?.data || ''), 'base64');
+      const pngCheck = analyzePngFrameIntegrity(pngBuffer);
+      if (!pngCheck.ok) {
+        domEval.findings.push({
+          severity: 'high',
+          ruleId: 'blank-or-black-frame',
+          message: `Keyframe at t=${t}s failed PNG integrity (${pngCheck.reason}, maxLuma=${pngCheck.maxLuma}, stdDev=${pngCheck.lumaStdDev}).`,
+        });
+      }
       let outPngPath = '';
       if (resolvedOutDir && pngBuffer.length > 0) {
         outPngPath = path.join(resolvedOutDir, `keyframe-${String(i).padStart(2, '0')}-${String(t).replace('.', '_')}s.png`);
@@ -1004,6 +1177,7 @@ export async function inspectVideoKeyframes(htmlPath, rawOptions = {}) {
         t,
         path: outPngPath,
         pngBuffer,
+        pngIntegrity: pngCheck,
         findings: domEval.findings.map((f) => ({ ...f, t })),
         birchAnchors: domEval.anchors,
         metrics: domEval.metrics,
@@ -1171,6 +1345,56 @@ export function buildVlmRubricPacket(inspectionReport = {}, options = {}) {
     birchAnchors,
     rubricCriteria: VLM_RUBRIC_CRITERIA,
     agentPrompt,
+  };
+}
+
+const VLM_AXIS_REMEDIATIONS = Object.freeze({
+  composition_and_safe_zones: 'Adjust layoutBox / .ui-shell bounds and font sizes so hero titles and captions fit strictly inside safeZone/captionZone without clipping.',
+  contrast_and_legibility: 'Switch to a WCAG AA >= 4.5:1 theme preset (clean-editorial, tactile-light, minimal-dark-studio, bento-product) or darken scrim opacity.',
+  motion_physics_and_pacing: 'Eliminate static intervals > 2.2s, add spring/anticipation/overshoot curves, and verify camera focus transitions.',
+  world_space_zero_drift: 'Keep #click-ripple and #cursor-anchor-pin inside World-Space #camera and project #cursor via getBoundingClientRect().',
+  anti_ai_slop_and_craft: 'Remove acid #00f2fe neon glow, decorative grids, .window-bar chrome, or blank WebGL canvases.',
+});
+
+/**
+ * Evaluates multimodal VLM rubric axis scores (0..4 each, max 20) against threshold
+ * and returns concrete remediation fixes when below threshold before final MP4 export.
+ */
+export function evaluateVlmQaScorecard(scorecard = {}, { minTotalScore = 16, minAxisScore = 2 } = {}) {
+  const raw = scorecard && typeof scorecard === 'object' ? scorecard : {};
+  const scores = raw.scores && typeof raw.scores === 'object' ? raw.scores : raw;
+  let totalScore = 0;
+  const failedAxes = [];
+  const remediationFixes = [];
+
+  for (const crit of VLM_RUBRIC_CRITERIA) {
+    const val = Math.max(0, Math.min(crit.maxScore, Number(scores[crit.id]) || 0));
+    totalScore += val;
+    if (val < minAxisScore) {
+      failedAxes.push({ id: crit.id, score: val, maxScore: crit.maxScore });
+      remediationFixes.push({
+        axis: crit.id,
+        score: val,
+        fix: VLM_AXIS_REMEDIATIONS[crit.id] || crit.question,
+      });
+    }
+  }
+
+  if (totalScore < minTotalScore && remediationFixes.length === 0) {
+    remediationFixes.push({
+      axis: 'overall',
+      score: totalScore,
+      fix: 'Overall VLM rubric score is below ship threshold; refine spacing, contrast, and motion cadence before MP4 encode.',
+    });
+  }
+
+  return {
+    ok: totalScore >= minTotalScore && failedAxes.length === 0,
+    totalScore,
+    maxScore: 20,
+    minTotalScore,
+    failedAxes,
+    remediationFixes,
   };
 }
 

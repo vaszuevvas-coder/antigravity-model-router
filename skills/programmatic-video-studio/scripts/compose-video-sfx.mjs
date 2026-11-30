@@ -551,16 +551,27 @@ export function auditSfxCueVariety(cues = []) {
           timeSec: Number(c.timeSec) || 0,
           kind: normalizeCueKind(c.kind || c.label || 'click'),
           variantIndex: Number.isFinite(Number(c.variantIndex)) ? Math.trunc(Number(c.variantIndex)) : 0,
+          filePath: c.filePath ? path.normalize(String(c.filePath)) : '',
         }))
         .sort((a, b) => a.timeSec - b.timeSec)
     : [];
 
   const distinctKinds = new Set(list.map((c) => c.kind));
   const duplicateAdjacencies = [];
+  const duplicateFileAdjacencies = [];
   for (let i = 1; i < list.length; i++) {
     const prev = list[i - 1];
     const curr = list[i];
-    if (curr.timeSec - prev.timeSec <= 0.8 && prev.kind === curr.kind && prev.variantIndex === curr.variantIndex) {
+    if (prev.filePath && curr.filePath && prev.filePath === curr.filePath) {
+      duplicateFileAdjacencies.push({
+        index: i,
+        timeSec: curr.timeSec,
+        kind: curr.kind,
+        filePath: curr.filePath,
+      });
+    }
+    const maxGap = (prev.filePath || curr.filePath) ? 2.5 : 0.8;
+    if (curr.timeSec - prev.timeSec <= maxGap && prev.kind === curr.kind && prev.variantIndex === curr.variantIndex) {
       duplicateAdjacencies.push({
         index: i,
         timeSec: curr.timeSec,
@@ -571,6 +582,7 @@ export function auditSfxCueVariety(cues = []) {
   }
 
   const issues = [];
+  if (duplicateFileAdjacencies.length > 0) issues.push('consecutive_identical_sfx_file');
   if (duplicateAdjacencies.length > 0) issues.push('consecutive_identical_cue');
   if (list.length >= 4 && distinctKinds.size < 4) issues.push('insufficient_timbre_variety');
 
@@ -579,6 +591,7 @@ export function auditSfxCueVariety(cues = []) {
     totalCues: list.length,
     distinctKinds: Array.from(distinctKinds),
     duplicateAdjacencies,
+    duplicateFileAdjacencies,
     issues,
   };
 }
@@ -849,6 +862,96 @@ export function resolveCueAudioAsset(
   };
 }
 
+const ROUND_ROBIN_PAN_PATTERN = Object.freeze([-0.22, 0.18, -0.14, 0.24, -0.08, 0.15]);
+
+/**
+ * Resolves timeline SFX cues with strict round-robin variation and stereo micro-panning,
+ * guaranteeing two consecutive cues never resolve to the exact same WAV file.
+ */
+export function resolveTimelineCuesRoundRobin(cues = [], options = {}) {
+  const list = Array.isArray(cues)
+    ? cues.filter((c) => c && typeof c === 'object').slice().sort((a, b) => (Number(a.timeSec) || 0) - (Number(b.timeSec) || 0))
+    : [];
+  const kindCounters = new Map();
+  let prevResolvedFile = '';
+  let prevKind = '';
+  let prevVariant = -1;
+
+  return list.map((c, idx) => {
+    const kind = normalizeCueKind(c.kind || c.label || 'click');
+    const count = kindCounters.get(kind) || 0;
+    kindCounters.set(kind, count + 1);
+    let variantIndex = Number.isFinite(Number(c.variantIndex)) ? Math.trunc(Number(c.variantIndex)) : (count % 6);
+    if (kind === prevKind && variantIndex === prevVariant) {
+      variantIndex = (variantIndex + 1) % 6;
+    }
+
+    const explicitPan = Number(c.pan);
+    const pan = Number.isFinite(explicitPan) && Math.abs(explicitPan) > 0.001
+      ? explicitPan
+      : ROUND_ROBIN_PAN_PATTERN[idx % ROUND_ROBIN_PAN_PATTERN.length];
+
+    let resolved = resolveCueAudioAsset(c, {
+      ...options,
+      seed: (Number(options.seed) || 1) + idx,
+      variantIndex,
+      stereo: typeof c.stereo === 'boolean' ? c.stereo : true,
+      pan,
+      gain: Number.isFinite(Number(c.gain)) ? Number(c.gain) : 1.0,
+    });
+
+    if (prevResolvedFile && resolved.filePath && path.normalize(resolved.filePath) === prevResolvedFile) {
+      const altVariant = (variantIndex + 1) % 6;
+      const altResolved = resolveCueAudioAsset(c, {
+        ...options,
+        seed: (Number(options.seed) || 1) + idx + 101,
+        variantIndex: altVariant,
+        stereo: typeof c.stereo === 'boolean' ? c.stereo : true,
+        pan,
+        gain: Number.isFinite(Number(c.gain)) ? Number(c.gain) : 1.0,
+      });
+      if (altResolved.filePath && path.normalize(altResolved.filePath) !== prevResolvedFile) {
+        resolved = altResolved;
+        variantIndex = altVariant;
+      } else {
+        // Fallback to deterministic procedural stereo synth with rotated variantIndex when pack has only 1 sample
+        const targetDir = path.resolve(options.outDir || process.cwd());
+        fs.mkdirSync(targetDir, { recursive: true });
+        const fallbackWav = path.join(
+          targetDir,
+          `cue-${String((Number(options.seed) || 1) + idx).padStart(2, '0')}-${kind}-v${altVariant}.wav`
+        );
+        const wavBuf = synthesizeProceduralWavBuffer(kind, {
+          seed: (Number(options.seed) || 1) + idx + 101,
+          stereo: typeof c.stereo === 'boolean' ? c.stereo : true,
+          variantIndex: altVariant,
+          pan,
+          gain: Number.isFinite(Number(c.gain)) ? Number(c.gain) : 1.0,
+        });
+        fs.writeFileSync(fallbackWav, wavBuf);
+        resolved = {
+          ok: true,
+          engine: 'builtin_pcm_synth_rr',
+          kind,
+          timeSec: Number(c.timeSec) || 0,
+          filePath: fallbackWav,
+          stereo: typeof c.stereo === 'boolean' ? c.stereo : true,
+          variantIndex: altVariant,
+          pan,
+          gain: Number.isFinite(Number(c.gain)) ? Number(c.gain) : 1.0,
+          metrics: analyzeWavBufferAcousticMetrics(wavBuf),
+        };
+        variantIndex = altVariant;
+      }
+    }
+
+    prevResolvedFile = resolved.filePath ? path.normalize(resolved.filePath) : '';
+    prevKind = kind;
+    prevVariant = variantIndex;
+    return resolved;
+  });
+}
+
 /**
  * Builds deterministic FFmpeg filtergraph arguments for frame-locked 3-bus audio (VO + sidechain-ducked Music + SFX) + loudnorm.
  */
@@ -868,6 +971,7 @@ export function buildFfmpegMixArgs(opts = {}) {
     musicFadeInSec = 0.6,
     musicFadeOutSec = 1.2,
     durationSec = 0,
+    padToDuration = false,
     mute = false,
   } = safe;
 
@@ -875,7 +979,8 @@ export function buildFfmpegMixArgs(opts = {}) {
   const defaultLufs = isShortsPreset ? -14 : -16;
   const defaultTp = isShortsPreset ? -1.2 : -1.5;
   const normLufs = Math.max(-24, Math.min(-10, Number.isFinite(Number(targetLufs)) ? Number(targetLufs) : defaultLufs));
-  const tpDb = Number.isFinite(Number(truePeakDb)) ? Number(truePeakDb) : defaultTp;
+  const rawTp = Number.isFinite(Number(truePeakDb)) ? Number(truePeakDb) : defaultTp;
+  const tpDb = Math.min(-1.2, rawTp);
 
   if (mute) {
     return {
@@ -922,7 +1027,10 @@ export function buildFfmpegMixArgs(opts = {}) {
   }
 
   const isVideoMux = Boolean(videoPath && outputVideoPath);
-  const padSuffix = isVideoMux ? ',apad' : '';
+  const exactDurPad = !isVideoMux && padToDuration && Number(durationSec) > 0
+    ? `,apad=whole_dur=${Number(durationSec).toFixed(3)}`
+    : '';
+  const padSuffix = isVideoMux ? ',apad' : exactDurPad;
   const hasThreeBus = hasVo || hasMusic;
 
   if (!hasThreeBus && sfxLabels.length > 0) {
@@ -968,7 +1076,11 @@ export function buildFfmpegMixArgs(opts = {}) {
     if (isVideoMux) {
       args.push('-map', '0:v', '-map', '[sfxout]', '-c:v', 'copy', '-c:a', 'aac', '-shortest', outputVideoPath);
     } else {
-      args.push('-map', '[sfxout]', '-ar', '48000', '-c:a', 'pcm_s16le', outputWavPath);
+      args.push('-map', '[sfxout]', '-ar', '48000', '-c:a', 'pcm_s16le');
+      if (padToDuration && Number(durationSec) > 0) {
+        args.push('-t', Number(durationSec).toFixed(3));
+      }
+      args.push(outputWavPath);
     }
   }
   return {
@@ -980,6 +1092,43 @@ export function buildFfmpegMixArgs(opts = {}) {
     hasMusic,
     targetLufs: normLufs,
     truePeakDb: tpDb,
+  };
+}
+
+/**
+ * Verifies mastered audio WAV for silence, clipping/true-peak spikes, and video duration desync.
+ * @param {string|Buffer} wavInput
+ * @param {{ expectedDurationSec?: number, maxDesyncSec?: number, maxPeakDb?: number, minRmsDb?: number }} [options]
+ */
+export function auditMasteredAudioTrack(
+  wavInput,
+  { expectedDurationSec = 0, maxDesyncSec = 0.25, maxPeakDb = -1.0, minRmsDb = -55 } = {}
+) {
+  let buf = null;
+  if (Buffer.isBuffer(wavInput)) {
+    buf = wavInput;
+  } else {
+    const absPath = wavInput ? path.resolve(String(wavInput)) : '';
+    if (!absPath || !fs.existsSync(absPath)) {
+      return { ok: false, durationDeltaSec: 0, issues: ['missing_master_audio_file'], metrics: null };
+    }
+    buf = fs.readFileSync(absPath);
+  }
+  const metrics = analyzeWavBufferAcousticMetrics(buf);
+  if (!metrics || metrics.error) {
+    return { ok: false, durationDeltaSec: 0, issues: [metrics?.error || 'invalid_master_audio'], metrics };
+  }
+  const issues = [];
+  if (metrics.rmsDb < minRmsDb) issues.push('silent_master_track');
+  if (metrics.clippingSamples > 0 || metrics.peakDb > maxPeakDb) issues.push('master_clipping_or_true_peak_exceeded');
+  const expDur = Number(expectedDurationSec);
+  const delta = expDur > 0 ? Number(Math.abs(metrics.durationSec - expDur).toFixed(3)) : 0;
+  if (expDur > 0 && delta > maxDesyncSec) issues.push('audio_video_duration_desync');
+  return {
+    ok: issues.length === 0,
+    durationDeltaSec: delta,
+    issues,
+    metrics,
   };
 }
 
@@ -1046,23 +1195,12 @@ if (isMain) {
     } else {
       const srcText = fs.readFileSync(absSrc, 'utf8');
       const parsed = extractTimelineAudioCues(srcText, absSrc);
-      const kindCounts = new Map();
       const resolvedCues = isMuted
         ? []
-        : parsed.cues.map((c, idx) => {
-            const k = normalizeCueKind(c.kind || c.label || 'click');
-            const cnt = kindCounts.get(k) || 0;
-            kindCounts.set(k, cnt + 1);
-            const variantIndex = Number.isFinite(Number(c.variantIndex)) ? Math.trunc(Number(c.variantIndex)) : (cnt % 6);
-            return resolveCueAudioAsset(c, {
-              outDir,
-              seed: idx + 1,
-              sfxPackDir,
-              variantIndex,
-              stereo: typeof c.stereo === 'boolean' ? c.stereo : true,
-              pan: Number.isFinite(Number(c.pan)) ? Number(c.pan) : 0,
-              gain: Number.isFinite(Number(c.gain)) ? Number(c.gain) : 1.0,
-            });
+        : resolveTimelineCuesRoundRobin(parsed.cues, {
+            outDir,
+            seed: 1,
+            sfxPackDir,
           });
       const varietyAudit = isMuted ? { ok: true, totalCues: 0, distinctKinds: [], duplicateAdjacencies: [], issues: [] } : auditSfxCueVariety(resolvedCues);
       const voiceoverAudit = voiceoverPath ? auditVoiceoverAudio(voiceoverPath) : null;

@@ -209,6 +209,7 @@ export function lintVideoCompositionContent(content = '', filePath = 'compositio
   const mode = detectCompositionMode(text, filePath);
   const findings = [];
   const opts = options && typeof options === 'object' ? options : {};
+  const strictMode = Boolean(opts.strict || opts.preRenderGate);
 
   const add = (severity, ruleId, index, message) => {
     findings.push({
@@ -223,11 +224,43 @@ export function lintVideoCompositionContent(content = '', filePath = 'compositio
   // Shared non-determinism checks
   const mathRandom = /\bMath\.random\s*\(/.exec(text);
   if (mathRandom) {
-    add('high', 'nondeterministic-random', mathRandom.index, 'Math.random() causes frame-to-frame flicker during seek/parallel render; use a seeded PRNG or Remotion random(seed).');
+    add('high', 'nondeterministic-random', mathRandom.index, 'Math.random() causes frame-to-frame flicker during seek/parallel render; use createSeededRandom() or Remotion random(seed).');
   }
   const dateNow = /\b(?:Date\.now\s*\(|new\s+Date\s*\(\s*\))/.exec(text);
   if (dateNow) {
-    add('medium', 'nondeterministic-clock', dateNow.index, 'Wall-clock Date.now()/new Date() breaks repeatable frame rendering; derive time from timeline seconds or frame index.');
+    add(strictMode ? 'high' : 'medium', 'nondeterministic-clock', dateNow.index, 'Wall-clock Date.now()/new Date() breaks repeatable frame rendering; derive time from timeline seconds or frame index.');
+  }
+  const perfNow = /\bperformance\.now\s*\(/.exec(text);
+  if (perfNow) {
+    add('high', 'nondeterministic-clock', perfNow.index, 'performance.now() breaks frame-to-frame determinism; derive motion strictly from timeline seconds or frame index.');
+  }
+  const setIntervalHit = /\bsetInterval\s*\(/.exec(text);
+  if (setIntervalHit) {
+    add('high', mode === 'remotion' ? 'remotion-async-timer' : 'async-timer-in-render', setIntervalHit.index, 'setInterval() desyncs headless frame stepping; drive all state from seek(t) or useCurrentFrame().');
+  } else {
+    const setTimeoutRe = /\bsetTimeout\s*\(/g;
+    let stm;
+    while ((stm = setTimeoutRe.exec(text)) !== null) {
+      const ctx = text.slice(Math.max(0, stm.index - 120), Math.min(text.length, stm.index + 320));
+      const isMediaSeekGuard = !strictMode && /removeEventListener\s*\(\s*['"](?:seeked|loadeddata|canplay)['"]/.test(ctx);
+      if (!isMediaSeekGuard) {
+        add('high', mode === 'remotion' ? 'remotion-async-timer' : 'async-timer-in-render', stm.index, 'setTimeout() desyncs headless frame stepping; drive all state from seek(t) or useCurrentFrame().');
+        break;
+      }
+    }
+  }
+  const cssTransRe = /(?<![-\w])transition\s*:\s*([^;}\n]+)/gi;
+  let ctm;
+  while ((ctm = cssTransRe.exec(text)) !== null) {
+    const val = String(ctm[1] || '').trim().toLowerCase();
+    if (val && val !== 'none' && !/^none\s*!important$/i.test(val) && mode !== 'remotion') {
+      add('high', 'unmanaged-css-transition', ctm.index, 'Unmanaged CSS transition breaks frame-accurate seek capture; animate via paused GSAP timeline or seek(t) math.');
+      break;
+    }
+  }
+  const inlineLayoutStyle = /\.style\.(?:top|left|right|bottom|width|height|margin)\s*=/.exec(text);
+  if (inlineLayoutStyle) {
+    add(strictMode ? 'high' : 'medium', 'layout-property-animation', inlineLayoutStyle.index, 'Mutating style.top/left/width/height/margin during animation triggers layout reflow jitter; use transform: translate3d/scale.');
   }
   const kfHeaderRe = /@keyframes\s+[A-Za-z0-9_-]+\s*\{/gi;
   let kfMatch;
@@ -242,7 +275,7 @@ export function lintVideoCompositionContent(content = '', filePath = 'compositio
     const blockBody = text.slice(kfMatch.index + kfMatch[0].length, Math.max(kfMatch.index + kfMatch[0].length, i - 1));
     const propHit = /(?<![-\w])(?:width|height|top|left|margin|padding)\s*:/i.exec(blockBody);
     if (propHit) {
-      add('medium', 'layout-keyframe-animation', kfMatch.index + kfMatch[0].length + propHit.index, 'Animating layout properties (width/height/top/left) causes jitter; animate transform and opacity.');
+      add(strictMode ? 'high' : 'medium', 'layout-keyframe-animation', kfMatch.index + kfMatch[0].length + propHit.index, 'Animating layout properties (width/height/top/left) causes jitter; animate transform and opacity.');
       break;
     }
   }
@@ -313,24 +346,24 @@ export function lintVideoCompositionContent(content = '', filePath = 'compositio
         const layoutHit = /(?<![-\w])(?:top|left|right|bottom|width|height|margin|padding)\s*:/i.exec(objSlice);
         if (layoutHit) {
           add(
-            'medium',
+            strictMode ? 'high' : 'medium',
             'gsap-layout-property',
             gtm.index + gtm[0].length + braceStart + layoutHit.index,
             'Animating layout properties (top/left/width/height/margin/padding) in GSAP causes subpixel jitter; animate x, y, and scale.'
           );
           break;
         }
-        const linearEaseHit = /\bease\s*:\s*['"](?:none|linear)['"]/i.exec(objSlice);
+        const linearEaseHit = /\bease\s*:\s*['"](?:none|linear|ease)['"]/i.exec(objSlice);
         if (
           linearEaseHit &&
           /(?:hero|camera|card|btn|button|title|stage|panel|modal)/i.test(targetArg) &&
           !/(?:progress|bar|scrub|marquee|ticker|spin|rotate|proxy)/i.test(targetArg)
         ) {
           add(
-            'low',
+            strictMode ? 'high' : 'low',
             'video-linear-hero-ease',
             gtm.index + gtm[0].length + braceStart + linearEaseHit.index,
-            'Linear/none ease on hero UI or camera motion feels robotic; use spring, cubic-out, or anticipation-overshoot.'
+            'Linear/none/default ease on hero UI or camera motion feels robotic; use spring, cubic-out, or anticipation-overshoot.'
           );
         }
         if (
@@ -339,7 +372,7 @@ export function lintVideoCompositionContent(content = '', filePath = 'compositio
           !/(?:progress|bar|scrub|marquee|ticker|spin|rotate|proxy)/i.test(targetArg)
         ) {
           add(
-            'medium',
+            strictMode ? 'high' : 'medium',
             'repetitive-easing-or-static-hold',
             gtm.index + gtm[0].length + braceStart + linearEaseHit.index,
             'Linear/none easing on UI/scene tween looks mechanical; use easeOutCubic, power3.out, or spring.'
@@ -349,7 +382,7 @@ export function lintVideoCompositionContent(content = '', filePath = 'compositio
           const holdDur = /\bduration\s*:\s*(\d+(?:\.\d+)?)/.exec(objSlice);
           if (holdDur && Number(holdDur[1]) > 2.5) {
             add(
-              'medium',
+              strictMode ? 'high' : 'medium',
               'repetitive-easing-or-static-hold',
               gtm.index + gtm[0].length + braceStart + holdDur.index,
               `Static empty tween hold (${holdDur[1]}s > 2.5s) stalls retention; add micro-drift or cut to next beat.`
@@ -359,7 +392,7 @@ export function lintVideoCompositionContent(content = '', filePath = 'compositio
         const posRelHit = /['"]\+=(\d+(?:\.\d+)?)['"]/.exec(tweenBody);
         if (posRelHit && Number(posRelHit[1]) > 2.5) {
           add(
-            'medium',
+            strictMode ? 'high' : 'medium',
             'repetitive-easing-or-static-hold',
             gtm.index + gtm[0].length + posRelHit.index,
             `Timeline gap (+=${posRelHit[1]}s > 2.5s) leaves scene frozen too long; keep visual shifts under 2.5s.`
@@ -467,10 +500,20 @@ export function lintVideoCompositionContent(content = '', filePath = 'compositio
     const staticHoldAttr = /data-static-hold-sec\s*=\s*["'](\d+(?:\.\d+)?)["']/i.exec(text);
     if (staticHoldAttr && Number(staticHoldAttr[1]) > 2.5) {
       add(
-        'medium',
+        strictMode ? 'high' : 'medium',
         'repetitive-easing-or-static-hold',
         staticHoldAttr.index,
         `Static hold (${staticHoldAttr[1]}s > 2.5s) stalls visual pacing; keep camera drift or motion active.`
+      );
+    }
+
+    const neonGlowHit = /box-shadow\s*:[^;}\n]*(?:0\s+0\s+(?:[3-9]\d|\d{3,})px[^;}\n]*#00f2fe|#00f2fe[^;}\n]*0\s+0\s+(?:[3-9]\d|\d{3,})px)/i.exec(text);
+    if (neonGlowHit) {
+      add(
+        'high',
+        'ai-slop-neon-glow',
+        neonGlowHit.index,
+        'Acid #00f2fe neon box-shadow glow is a banned AI-slop cliché; use clean editorial surface elevation.'
       );
     }
 
@@ -504,6 +547,68 @@ export function lintVideoCompositionContent(content = '', filePath = 'compositio
       }
     }
 
+    // Scene text overload & 9:16 safe-zone static gate
+    const isPortraitComp =
+      /data-width\s*=\s*["']1080["'][^>]*data-height\s*=\s*["']1920["']|\bwidth\s*:\s*1080px\s*;[^}]*\bheight\s*:\s*1920px|\bdata-portrait\s*=\s*["']1["']/i.test(text);
+    const bodyWithoutScriptStyle = text
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ');
+    const beatBlocks = bodyWithoutScriptStyle.match(/<div\b[^>]*class\s*=\s*["'][^"']*\bbeat-layer\b[^"']*["'][^>]*>[\s\S]*?(?=<div\b[^>]*class\s*=\s*["'][^"']*\bbeat-layer\b|<div\b[^>]*id\s*=\s*["']click-ripple["']|<\/body>|$)/gi) || [];
+    const multiViewBlocks = beatBlocks.length > 0
+      ? beatBlocks
+      : (bodyWithoutScriptStyle.match(/<(?:section|div)\b[^>]*(?:class\s*=\s*["'][^"']*\b(?:ui-shell|stage-view|scene-view)\b|id\s*=\s*["']view[A-Z]\w*)[^>]*>[\s\S]*?<\/(?:section|div)>/gi) || []);
+    const isMultiSceneCustom = /\bSCENES\s*=\s*\[|\bdata-scene\b/i.test(text);
+    const textTargets = multiViewBlocks.length > 0
+      ? multiViewBlocks
+      : (isMultiSceneCustom && !strictMode ? [] : [bodyWithoutScriptStyle]);
+    const wordCap = isPortraitComp ? 55 : 85;
+    for (const blk of textTargets) {
+      const plainWords = blk.replace(/<[^>]+>/g, ' ').trim().split(/\s+/).filter(Boolean);
+      if (plainWords.length > wordCap) {
+        add(
+          'high',
+          'scene-text-overload',
+          Math.max(0, text.indexOf(blk.slice(0, 32))),
+          `Scene exceeds word budget (${plainWords.length} > ${wordCap} words for ${isPortraitComp ? '9:16' : '16:9'}); trim copy to avoid container overflow.`
+        );
+        break;
+      }
+    }
+
+    if (isPortraitComp) {
+      const shellMatch = /\.(?:ui-shell|hero-card|safe-panel)\s*\{([^}]*)\}/i.exec(text);
+      const inlineShell = /<section\b[^>]*class\s*=\s*["'][^"']*\bui-shell\b[^"']*["'][^>]*style\s*=\s*["']([^"']+)["']/i.exec(bodyWithoutScriptStyle);
+      const cssCheck = shellMatch?.[1] || inlineShell?.[1] || '';
+      if (cssCheck) {
+        const topPx = /\btop\s*:\s*(\d+(?:\.\d+)?)px/i.exec(cssCheck);
+        const leftPx = /\bleft\s*:\s*(\d+(?:\.\d+)?)px/i.exec(cssCheck);
+        const widthPx = /\bwidth\s*:\s*(\d+(?:\.\d+)?)px/i.exec(cssCheck);
+        const topVal = topPx ? Number(topPx[1]) : 250;
+        const leftVal = leftPx ? Number(leftPx[1]) : 64;
+        const widthVal = widthPx ? Number(widthPx[1]) : 880;
+        if (topVal < 130 || topVal > 1360 || leftVal < 24 || leftVal + widthVal > 970) {
+          add(
+            'high',
+            'safe-zone-9x16-violation',
+            shellMatch ? shellMatch.index : (inlineShell?.index || 0),
+            `9:16 primary container (left=${leftVal}px, top=${topVal}px, width=${widthVal}px) overlaps Shorts/Reels UI overlays (must stay within x:24..970, y:130..1360).`
+          );
+        }
+      }
+    }
+
+    if (strictMode && opts.mute !== true && !opts.hasExternalAudio) {
+      const hasInlineCues = /data-sfx\s*=|data-audio-cue\s*=|<Sequence\b/i.test(text) || (Array.isArray(opts.sfxCues) && opts.sfxCues.length > 0);
+      if (!hasInlineCues) {
+        add(
+          'high',
+          'missing-sfx-cues',
+          0,
+          'Sound cue map (sfxCues / data-sfx) is empty and --mute was not specified; silent renders are blocked by Pre-Render Gate.'
+        );
+      }
+    }
+
     // Cross-skill anti-AI-slop bridge from ui-ux-design-system
     const uiAudit = auditUiContent(rawText, filePath);
     const seenAntiSlop = new Set();
@@ -511,7 +616,7 @@ export function lintVideoCompositionContent(content = '', filePath = 'compositio
       if (f?.dimension !== 'antiSlop' || seenAntiSlop.has(f.ruleId)) continue;
       seenAntiSlop.add(f.ruleId);
       findings.push({
-        severity: f.severity === 'high' ? 'medium' : (f.severity || 'low'),
+        severity: (f.ruleId === 'legacy-preset-clone' || strictMode) && f.severity === 'high' ? 'high' : (f.ruleId === 'legacy-preset-clone' ? 'high' : (f.severity === 'high' ? 'medium' : (f.severity || 'low'))),
         ruleId: f.ruleId,
         line: f.line || 1,
         file: filePath,
@@ -520,29 +625,50 @@ export function lintVideoCompositionContent(content = '', filePath = 'compositio
     }
   }
 
+  const errors = findings.filter((f) => f.severity === 'high');
+  const warnings = findings.filter((f) => f.severity !== 'high');
+
   return {
-    ok: findings.every((f) => f.severity !== 'high'),
+    ok: errors.length === 0,
     mode,
     file: filePath,
+    errors,
+    warnings,
     findings,
   };
 }
 
-export function lintVideoCompositionPath(targetPath = process.cwd()) {
+/**
+ * Strict Pre-Render Gate wrapper blocking nondeterminism, layout animations, static holds,
+ * text overload, 9:16 safe-zone violations, and silent tracks without --mute.
+ */
+export function lintPreRenderGate(content = '', filePath = 'composition.html', options = {}) {
+  return lintVideoCompositionContent(content, filePath, {
+    ...options,
+    strict: true,
+    preRenderGate: true,
+  });
+}
+
+export function lintVideoCompositionPath(targetPath = process.cwd(), options = {}) {
   const abs = path.resolve(targetPath);
   if (!fs.existsSync(abs)) {
-    return { ok: false, error: 'path_not_found', target: abs, filesScanned: 0, results: [], findings: [] };
+    return { ok: false, error: 'path_not_found', target: abs, filesScanned: 0, results: [], errors: [], warnings: [], findings: [] };
   }
   const files = collectFilesByExt(abs, VIDEO_EXT_RE, IGNORE_DIRS);
   const results = files
-    .map((f) => lintVideoCompositionContent(fs.readFileSync(f, 'utf8'), path.relative(abs, f) || path.basename(f)))
+    .map((f) => lintVideoCompositionContent(fs.readFileSync(f, 'utf8'), path.relative(abs, f) || path.basename(f), options))
     .filter((r) => r.mode !== 'unknown' || files.length === 1);
   const findings = results.flatMap((r) => r.findings);
+  const errors = findings.filter((f) => f.severity === 'high');
+  const warnings = findings.filter((f) => f.severity !== 'high');
   return {
-    ok: findings.every((f) => f.severity !== 'high'),
+    ok: errors.length === 0,
     target: abs,
     filesScanned: results.length,
     results,
+    errors,
+    warnings,
     findings,
   };
 }
@@ -711,11 +837,13 @@ const isMain = (() => {
 if (isMain) {
   const args = process.argv.slice(2);
   if (args.includes('--help') || args.includes('-h')) {
-    console.log('Usage: node lint-video-composition.mjs <file-or-dir> [--snapshot 0,1.5,3] [--vlm-rubric] [--out-dir <dir>] [--json]');
+    console.log('Usage: node lint-video-composition.mjs <file-or-dir> [--strict|--gate] [--mute] [--snapshot 0,1.5,3] [--vlm-rubric] [--out-dir <dir>] [--json]');
     process.exit(0);
   }
   let asJson = false;
   let useVlmRubric = false;
+  let strict = false;
+  let mute = false;
   let target = '';
   let snapRaw = '';
   let outDir = '';
@@ -723,6 +851,8 @@ if (isMain) {
     const a = args[i];
     if (a === '--json') asJson = true;
     else if (a === '--vlm-rubric') useVlmRubric = true;
+    else if (a === '--strict' || a === '--gate') strict = true;
+    else if (a === '--mute') mute = true;
     else if (a.startsWith('--snapshot=')) snapRaw = a.slice('--snapshot='.length);
     else if (a === '--snapshot' && i + 1 < args.length && !args[i + 1].startsWith('-')) snapRaw = args[++i];
     else if (a.startsWith('--out-dir=')) outDir = a.slice('--out-dir='.length);
@@ -730,7 +860,7 @@ if (isMain) {
     else if (!a.startsWith('-') && !target) target = a;
   }
   const effectiveTarget = target || process.cwd();
-  const report = lintVideoCompositionPath(effectiveTarget);
+  const report = lintVideoCompositionPath(effectiveTarget, { strict, preRenderGate: strict, mute });
   const absTarget = path.resolve(effectiveTarget);
   const htmlTarget = (snapRaw || useVlmRubric) && effectiveTarget ? resolveHtmlTarget(absTarget) : '';
   const parsedTimes = snapRaw
