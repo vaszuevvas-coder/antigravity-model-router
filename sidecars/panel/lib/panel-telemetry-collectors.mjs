@@ -139,10 +139,33 @@ export async function safeGetHudAndProgressStatus(state = {}, activeWs = '') {
 const GPU_PANEL_CACHE_TTL_MS = 2500;
 const GPU_PANEL_ERROR_GRACE_MS = 10_000;
 
-export const gpuStatusPanelCache = { ts: 0, value: null };
+export const gpuStatusPanelCache = { ts: 0, epoch: 0, value: null };
 let gpuStatusInFlight = null;
 let gpuStatusSeq = 0;
 let gpuStatusAppliedSeq = 0;
+
+export function invalidateGpuStatusPanelCache() {
+  gpuStatusSeq += 1;
+  gpuStatusAppliedSeq = gpuStatusSeq;
+  gpuStatusPanelCache.epoch = (Number(gpuStatusPanelCache.epoch) || 0) + 1;
+  gpuStatusPanelCache.ts = 0;
+  gpuStatusPanelCache.value = null;
+  gpuStatusInFlight = null;
+}
+
+export function writeGpuStatusPanelCache(snap) {
+  gpuStatusSeq += 1;
+  gpuStatusAppliedSeq = gpuStatusSeq;
+  gpuStatusPanelCache.epoch = (Number(gpuStatusPanelCache.epoch) || 0) + 1;
+  gpuStatusInFlight = null;
+  if (snap && typeof snap === 'object') {
+    Object.assign(gpuStatusPanelCache, { ts: Date.now(), value: snap });
+  } else {
+    gpuStatusPanelCache.ts = 0;
+    gpuStatusPanelCache.value = null;
+  }
+  return snap;
+}
 
 export async function safeGetGpuStatus(rawOpts = {}) {
   const { force = false } = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
@@ -170,10 +193,12 @@ export async function safeGetGpuStatus(rawOpts = {}) {
         return await gpuStatusInFlight;
       }
       const reqSeq = ++gpuStatusSeq;
+      const startEpoch = Number(gpuStatusPanelCache.epoch) || 0;
       const runFetch = (async () => {
         const snap = await mod.getGpuStatusSnapshot({ force });
-        if (snap && reqSeq >= gpuStatusAppliedSeq) {
+        if (snap && reqSeq >= gpuStatusAppliedSeq && (Number(gpuStatusPanelCache.epoch) || 0) === startEpoch) {
           gpuStatusAppliedSeq = reqSeq;
+          gpuStatusPanelCache.epoch = startEpoch + 1;
           Object.assign(gpuStatusPanelCache, { ts: Date.now(), value: snap });
         }
         return snap;

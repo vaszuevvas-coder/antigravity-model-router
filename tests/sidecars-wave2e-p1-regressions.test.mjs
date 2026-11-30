@@ -23,6 +23,18 @@ import {
   getBackgroundSentinelMod,
 } from '../sidecars/panel/lib/panel-sentinel-adapter.mjs';
 import { collectRoiTimeline } from '../sidecars/panel/lib/panel-telemetry-collectors.mjs';
+import {
+  gpuStatusPanelCache,
+  invalidateGpuStatusPanelCache,
+  writeGpuStatusPanelCache,
+  safeGetGpuStatus,
+} from '../sidecars/panel/lib/panel-telemetry-collectors.mjs';
+import {
+  SAFE_SIDE_ID_RE,
+  dispatchChatMessageFromSidecar,
+} from '../sidecars/panel/lib/panel-composer-engine.mjs';
+import { normalizeSentinelSnapshotPayload } from '../sidecars/panel/lib/panel-sentinel-adapter.mjs';
+import { readRamDaemonCandidates } from '../sidecars/panel/lib/panel-state-skills.mjs';
 import { startSidecarPanel } from '../sidecars/panel/server.mjs';
 
 registerSuiteLifecycle(test);
@@ -1807,4 +1819,159 @@ test('AUD-635, AUD-636, AUD-634: WebGL2 context loss fallback, VAO/attribute iso
   contextLostFlag = false;
   assert.equal(ctx.pgShouldUseWebglRenderer(2000), true);
   assert.ok(drawGraphCalls >= 1);
+});
+
+test('Wave 2E.1 (AUD-429): SAFE_SIDE_ID_RE and dispatchChatMessageFromSidecar reject leading-hyphen CLI option injection', async () => {
+  assert.equal(SAFE_SIDE_ID_RE.test('--help1234'), false);
+  assert.equal(SAFE_SIDE_ID_RE.test('-flag_1234'), false);
+  assert.equal(SAFE_SIDE_ID_RE.test('conv_1234-abcd'), true);
+
+  const calls = [];
+  const res = await dispatchChatMessageFromSidecar(
+    {
+      message: 'hello world',
+      conversationId: '--model=flash',
+      allowNewConversation: false,
+    },
+    {
+      env: { ANTIGRAVITY_API_PORT: '12345' },
+      execAgentApiFn: async (args) => {
+        calls.push(args);
+        return { ok: true };
+      },
+    }
+  );
+  assert.equal(calls.length, 0);
+  assert.equal(res.ok, false);
+});
+
+test('Wave 2E.1 (AUD-413, AUD-414): normalizeSentinelSnapshotPayload honors sentinelEnabled:true and commitIfFresh bumps epoch on same-ms writes', async () => {
+  const norm = normalizeSentinelSnapshotPayload(
+    {
+      ok: true,
+      enabled: false,
+      state: 'disabled',
+      currentTaskRu: 'Выключен',
+      currentTaskEn: 'Disabled',
+    },
+    { sentinelEnabled: true }
+  );
+  assert.equal(norm.enabled, true);
+  assert.equal(norm.state, 'idle');
+  assert.notEqual(norm.currentTaskRu, 'Выключен');
+  assert.notEqual(norm.currentTaskEn, 'Disabled');
+
+  invalidateSentinelPanelCache();
+  const prevCacheDir = process.env.TUNNEL_CACHE_DIR;
+  const prevIso = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
+  const tmpCache = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-sen-2e1-'));
+  try {
+    process.env.TUNNEL_CACHE_DIR = tmpCache;
+    process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+    const epochBefore = sentinelPanelCache.epoch;
+    await Promise.all([
+      fetchSentinelPanelStatus(tmpCache, { sentinelEnabled: true }, { force: true }),
+      fetchSentinelPanelStatus(tmpCache, { sentinelEnabled: false }, { force: true }),
+    ]);
+    assert.ok(sentinelPanelCache.epoch > epochBefore, 'commitIfFresh must increment sentinelPanelCache.epoch');
+  } finally {
+    if (prevCacheDir === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
+    if (prevIso === undefined) delete process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
+    else process.env.TUNNEL_TEST_ISOLATE_INSTALLED = prevIso;
+    invalidateSentinelPanelCache();
+    fs.rmSync(tmpCache, { recursive: true, force: true });
+  }
+});
+
+test('Wave 2E.1 (AUD-067): readRamDaemonCandidates does not overwrite corrupt or empty ram-daemon.json with null', () => {
+  const prevCacheDir = process.env.TUNNEL_CACHE_DIR;
+  const tmpCache = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-daemon-ro-'));
+  const daemonPath = path.join(tmpCache, 'ram-daemon.json');
+  try {
+    process.env.TUNNEL_CACHE_DIR = tmpCache;
+    fs.writeFileSync(daemonPath, '{"broken":', 'utf8');
+    const cands = readRamDaemonCandidates();
+    assert.deepEqual(cands, []);
+    assert.equal(fs.readFileSync(daemonPath, 'utf8'), '{"broken":');
+  } finally {
+    if (prevCacheDir === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
+    fs.rmSync(tmpCache, { recursive: true, force: true });
+  }
+});
+
+test('Wave 2E.1 (AUD-270): writeGpuStatusPanelCache and invalidateGpuStatusPanelCache prevent stale safeGetGpuStatus overwrites', async () => {
+  invalidateGpuStatusPanelCache();
+  const epoch0 = gpuStatusPanelCache.epoch;
+  const freshSnap = { ok: true, tag: 'fresh-post-action' };
+  writeGpuStatusPanelCache(freshSnap);
+  assert.ok(gpuStatusPanelCache.epoch > epoch0);
+  assert.equal(gpuStatusPanelCache.value.tag, 'fresh-post-action');
+
+  invalidateGpuStatusPanelCache();
+  assert.equal(gpuStatusPanelCache.value, null);
+  assert.equal(gpuStatusPanelCache.ts, 0);
+  const res = await safeGetGpuStatus({ force: false });
+  assert.ok(res === null || typeof res === 'object');
+});
+
+test('Wave 2E.1 (SEAM-013): GET /api/panel-sections?sections=swarm returns telemetry with swarm data', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-seam013-'));
+  const statePath = path.join(tmpRoot, 'router-state.json');
+  fs.writeFileSync(statePath, JSON.stringify({ uiLanguage: 'en', panelViewMode: 'full', panelFullTab: 'behavior' }), 'utf8');
+  const prevState = process.env.TUNNEL_TEST_STATE_PATH;
+  const prevIso = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
+  class MiniApp {
+    constructor() { this._apis = new Map(); this._server = null; }
+    page() {}
+    api(p, handler, method = 'POST') {
+      if (!this._apis.has(p)) this._apis.set(p, new Map());
+      this._apis.get(p).set(method.toUpperCase(), handler);
+    }
+    get port() { return this._server?.address()?.port || 0; }
+    run() {
+      const srv = http.createServer(async (req, res) => {
+        const u = new URL(req.url || '/', 'http://127.0.0.1');
+        const handler = this._apis.get(u.pathname)?.get(req.method);
+        if (!handler) { res.writeHead(404); res.end('Not found'); return; }
+        const data = {};
+        for (const [k, v] of u.searchParams.entries()) data[k] = v;
+        const result = await handler(data, req);
+        res.writeHead(typeof result?.status === 'number' ? result.status : 200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(result));
+      });
+      this._server = srv;
+      return new Promise((resolveListen) => srv.listen(0, '127.0.0.1', () => resolveListen(srv)));
+    }
+    close() {
+      const srv = this._server;
+      this._server = null;
+      if (!srv) return Promise.resolve();
+      if (typeof srv.closeAllConnections === 'function') try { srv.closeAllConnections(); } catch {}
+      return new Promise((resolveClose) => srv.close(() => resolveClose()));
+    }
+  }
+  let app = null;
+  try {
+    process.env.TUNNEL_TEST_STATE_PATH = statePath;
+    process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+    app = await startSidecarPanel({ SidecarAppClass: MiniApp, disableWatchdog: true });
+    const res = await fetch(`http://127.0.0.1:${app.port}/api/panel-sections?sections=swarm&rootDir=${encodeURIComponent(tmpRoot)}`, {
+      headers: { Origin: `http://127.0.0.1:${app.port}`, 'X-Router-Panel': 'antigravity-v38' },
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.ok, true);
+    assert.ok(Array.isArray(body.includedSections) && body.includedSections.includes('swarm'));
+    assert.ok(body.telemetry && typeof body.telemetry === 'object', 'telemetry must be returned when swarm section is included');
+    assert.ok(body.telemetry.swarm && typeof body.telemetry.swarm === 'object', 'telemetry.swarm must be populated');
+  } finally {
+    if (app) await app.close();
+    if (prevState === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevState;
+    if (prevIso === undefined) delete process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
+    else process.env.TUNNEL_TEST_ISOLATE_INSTALLED = prevIso;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });

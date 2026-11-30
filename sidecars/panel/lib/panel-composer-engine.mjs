@@ -885,7 +885,7 @@ export async function getAutocompleteWorkspaceContext(explicitRoot = '', { allow
   }
 }
 
-export const SAFE_SIDE_ID_RE = /^[a-zA-Z0-9_-]{8,128}$/;
+export const SAFE_SIDE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{7,127}$/;
 
 const UUID_V4_LIKE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -1680,7 +1680,7 @@ export async function dispatchChatMessageFromSidecar({
     };
   }
 
-  const cleanConvoId = typeof conversationId === 'string' && SAFE_SIDE_ID_RE.test(conversationId.trim())
+  const cleanConvoId = typeof conversationId === 'string' && SAFE_SIDE_ID_RE.test(conversationId.trim()) && !conversationId.trim().startsWith('-')
     ? conversationId.trim()
     : '';
   const cleanTitle = typeof title === 'string'

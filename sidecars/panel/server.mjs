@@ -91,7 +91,9 @@ import {
   collectTelemetry,
   discoverUserProjectsForGraph,
   gpuStatusPanelCache,
+  invalidateGpuStatusPanelCache,
   invalidateGuardPulseCache,
+  writeGpuStatusPanelCache,
   mergeRamSavingsIntoTelemetry,
   parseWorkspaceUriToPath,
   primeGuardPulseShieldCache,
@@ -731,7 +733,9 @@ export async function startSidecarPanel(options = {}) {
       const activeWs = await resolvePanelWorkspaceFromRequest(data, req);
       const cpWs = resolveCheckpointScopeWs(data, activeWs);
       const sec = resolvePanelFetchSections(data, state, { endpoint: 'sections', defaultNone: true });
-      const telemetry = sec.compaction ? collectTelemetry(state.compactionTokenThreshold || 120000, { workspaceRoot: activeWs }) : null;
+      const telemetry = (sec.compaction || sec.swarm)
+        ? collectTelemetry(state.compactionTokenThreshold || 120000, { workspaceRoot: activeWs })
+        : undefined;
       const [checkpoints, turnCheckpoints, shadowWorktrees, circuitBreaker, compaction, pitfalls, bayesian, ramCache, gpu, hardwareProfile, sentinel, knowledgeSnap] = await Promise.all([
         sec.checkpoints ? safeListCheckpoints(isAllScope ? 20 : 10, cpWs) : Promise.resolve(undefined),
         sec.checkpoints ? safeListTurnCheckpoints(isAllScope ? 16 : 10, cpWs) : Promise.resolve(undefined),
@@ -753,6 +757,7 @@ export async function startSidecarPanel(options = {}) {
       return {
         ok: true,
         includedSections: sec.included,
+        ...(sec.swarm && telemetry ? { telemetry } : {}),
         ...(skills !== undefined ? { skills } : {}),
         ...(checkpoints !== undefined ? { checkpoints } : {}),
         ...(turnCheckpoints !== undefined ? { turnCheckpoints } : {}),
@@ -871,9 +876,9 @@ export async function startSidecarPanel(options = {}) {
         } catch (err) {
           logServerErr('gpu_vram_enforce_failed', err);
         }
-        gpuStatusPanelCache.ts = 0;
+        invalidateGpuStatusPanelCache();
       } else if (hasGpuPatch) {
-        gpuStatusPanelCache.ts = 0;
+        invalidateGpuStatusPanelCache();
       }
       const hasSentinelPatch = patchKeys.some((k) => k.startsWith('sentinel')) || Boolean(data && typeof data === 'object' && Object.hasOwn(data, 'hookProfile'));
       if (hasSentinelPatch) {
@@ -1679,7 +1684,7 @@ export async function startSidecarPanel(options = {}) {
         startOllamaFn: async () => {
           const mod = await getLocalGpuMod();
           if (!mod || typeof mod.ensureOllamaRunning !== 'function') return { ok: false, error: 'GPU module unavailable' };
-          gpuStatusPanelCache.ts = 0;
+          invalidateGpuStatusPanelCache();
           return mod.ensureOllamaRunning();
         },
         warmRamFn: async (wsRoot) => {
@@ -1717,7 +1722,7 @@ export async function startSidecarPanel(options = {}) {
         },
       });
       if (!fixRes.ok) return fixRes;
-      gpuStatusPanelCache.ts = 0;
+      invalidateGpuStatusPanelCache();
       invalidateGuardPulseCache(activeWs, ['env']);
       const [freshGpu, freshRam, freshWts] = await Promise.all([
         safeGetGpuStatus(),
@@ -3062,7 +3067,7 @@ export async function startSidecarPanel(options = {}) {
       if (data?.action === 'restore') {
         const res = cli.restoreRouterProfile('');
         if (res?.ok) {
-          gpuStatusPanelCache.ts = 0;
+          invalidateGpuStatusPanelCache();
           invalidateSentinelPanelCache();
           invalidateGuardPulseCache('', ['env', 'fast']);
           if (panelRuntime?.discoverSkillsCache) {
@@ -3117,11 +3122,11 @@ export async function startSidecarPanel(options = {}) {
       if (!mod) return { ok: false, error: pickLang(lang, 'Модуль GPU недоступен', 'Local GPU module unavailable') };
       const action = data?.action || 'status';
       if (action === 'unload' || action === 'warm' || action === 'enforce_cap' || action === 'warm_host_ram') {
-        gpuStatusPanelCache.ts = 0;
+        invalidateGpuStatusPanelCache();
       }
       const fetchFreshGpuSnap = async () => {
         const snap = await mod.getGpuStatusSnapshot({ force: true });
-        if (snap) Object.assign(gpuStatusPanelCache, { ts: Date.now(), value: snap });
+        if (snap) writeGpuStatusPanelCache(snap);
         return snap;
       };
       if (action === 'enforce_cap') {
@@ -3142,12 +3147,12 @@ export async function startSidecarPanel(options = {}) {
       }
       if (action === 'pull_cancel') {
         const pullStatus = typeof mod.cancelGpuPullJob === 'function' ? mod.cancelGpuPullJob() : null;
-        gpuStatusPanelCache.ts = 0;
+        invalidateGpuStatusPanelCache();
         return { ok: true, pullStatus };
       }
       if (action === 'pull_dismiss_error') {
         const pullStatus = typeof mod.clearGpuPullErrorStatus === 'function' ? mod.clearGpuPullErrorStatus() : null;
-        gpuStatusPanelCache.ts = 0;
+        invalidateGpuStatusPanelCache();
         return { ok: true, pullStatus };
       }
       if (action === 'install_status') {
@@ -3156,7 +3161,7 @@ export async function startSidecarPanel(options = {}) {
       }
       if (action === 'install_dismiss') {
         const installStatus = typeof mod.clearOllamaInstallJobStatus === 'function' ? mod.clearOllamaInstallJobStatus() : null;
-        gpuStatusPanelCache.ts = 0;
+        invalidateGpuStatusPanelCache();
         return { ok: true, installStatus };
       }
       if (action === 'install_ollama') {
@@ -3199,7 +3204,7 @@ export async function startSidecarPanel(options = {}) {
               lang: normalizeLang(saved?.uiLanguage, lang),
             })
           : { ok: false, phase: 'error', error: pickLang(lang, 'Установщик Ollama недоступен', 'Ollama installer unavailable') };
-        gpuStatusPanelCache.ts = 0;
+        invalidateGpuStatusPanelCache();
         const snap = await fetchFreshGpuSnap();
         return {
           ok: installStatus?.ok !== false && installStatus?.phase !== 'error',
@@ -3249,7 +3254,7 @@ export async function startSidecarPanel(options = {}) {
               lang: normalizeLang(curState?.uiLanguage, lang),
             })
           : null;
-        gpuStatusPanelCache.ts = 0;
+        invalidateGpuStatusPanelCache();
         return { ok: true, bundle, pullStatus, gpu: snap };
       }
       if (action === 'unload') {

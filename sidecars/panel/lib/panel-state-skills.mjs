@@ -1593,7 +1593,7 @@ export async function querySingleRamDaemon(inst) {
 export function readRamDaemonCandidates() {
   const daemonFile = getRamDaemonCachePath();
   if (!existsSync(daemonFile)) return [];
-  const info = safeReadJsonSync(daemonFile, null, { selfHeal: true });
+  const info = safeReadJsonSync(daemonFile, null, { selfHeal: false });
   if (!info || typeof info !== 'object') return [];
   const candidates = [];
   const seen = new Set();

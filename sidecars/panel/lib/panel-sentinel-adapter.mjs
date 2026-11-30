@@ -83,19 +83,23 @@ function buildDefaultSentinelSnapshot(currentState = {}) {
 export function normalizeSentinelSnapshotPayload(rawSnap, currentState = {}) {
   const st = currentState && typeof currentState === 'object' ? currentState : {};
   const explicitDisabled = st.sentinelEnabled === false;
+  const explicitEnabled = st.sentinelEnabled === true;
   const hasExplicitShadowTests = typeof st.sentinelShadowTests === 'boolean';
   const base = buildDefaultSentinelSnapshot(st);
   if (!rawSnap || typeof rawSnap !== 'object') return base;
   const src = rawSnap.sentinel && typeof rawSnap.sentinel === 'object' ? rawSnap.sentinel : rawSnap;
+  const srcDisabled = src.enabled === false || String(src.state || '').trim().toLowerCase() === 'disabled';
+  const overrideStaleDisabled = explicitEnabled && srcDisabled;
   return {
     ...base,
     ...src,
     ok: true,
     ...(explicitDisabled ? { enabled: false, state: 'disabled' } : {}),
-    currentTaskRu: explicitDisabled
+    ...(overrideStaleDisabled ? { enabled: true, state: 'idle' } : {}),
+    currentTaskRu: (explicitDisabled || overrideStaleDisabled)
       ? base.currentTaskRu
       : ((typeof src.currentTaskRu === 'string' && src.currentTaskRu.trim()) ? src.currentTaskRu : base.currentTaskRu),
-    currentTaskEn: explicitDisabled
+    currentTaskEn: (explicitDisabled || overrideStaleDisabled)
       ? base.currentTaskEn
       : ((typeof src.currentTaskEn === 'string' && src.currentTaskEn.trim()) ? src.currentTaskEn : base.currentTaskEn),
     shadowGuard: {
@@ -174,6 +178,7 @@ export async function fetchSentinelPanelStatus(wsRoot, currentState = {}, { forc
     const curEpoch = Number(sentinelPanelCache.epoch) || 0;
     const curTs = Number(sentinelPanelCache.ts) || 0;
     if (curEpoch === startEpoch && (startTs === 0 ? curTs === 0 : curTs === startTs)) {
+      sentinelPanelCache.epoch = curEpoch + 1;
       Object.assign(sentinelPanelCache, { ts: Date.now(), wsKey, enabled, shadowTests, value });
     }
   };
