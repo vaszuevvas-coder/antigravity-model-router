@@ -185,25 +185,19 @@ export function atomicWriteLedger(ledgerPath, data) {
   try {
     writeFileSync(tmpPath, payload, 'utf8');
     let lastErr = null;
-    for (let attempt = 0; attempt < 6; attempt++) {
+    for (let attempt = 0; attempt < 12; attempt++) {
       try {
         renameSync(tmpPath, ledgerPath);
         lastErr = null;
         break;
       } catch (err) {
         lastErr = err;
-        if (!RETRYABLE_WIN_CODES.has(err?.code) || attempt === 5) break;
-        sleepSync(20 * (attempt + 1));
+        if (!RETRYABLE_WIN_CODES.has(err?.code) || attempt === 11) break;
+        sleepSync(Math.min(60, 10 * (attempt + 1)));
       }
     }
     if (lastErr) {
-      // Fallback if Windows antivirus temporarily holds rename target
-      if (RETRYABLE_WIN_CODES.has(lastErr?.code)) {
-        writeFileSync(ledgerPath, payload, 'utf8');
-        try { unlinkSync(tmpPath); } catch {}
-      } else {
-        throw lastErr;
-      }
+      throw lastErr;
     }
   } catch (err) {
     try { if (existsSync(tmpPath)) unlinkSync(tmpPath); } catch {}
@@ -213,17 +207,43 @@ export function atomicWriteLedger(ledgerPath, data) {
 
 function readLedgerOrNull(ledgerPath) {
   if (!existsSync(ledgerPath)) return null;
-  try {
-    const raw = readFileSync(ledgerPath, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || parsed.schemaVersion !== 1 || typeof parsed.files !== 'object') {
-      return null;
+  let raw = '';
+  let lastErr = null;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      raw = readFileSync(ledgerPath, 'utf8');
+      lastErr = null;
+      break;
+    } catch (err) {
+      if (err?.code === 'ENOENT') return null;
+      lastErr = err;
+      if (!RETRYABLE_WIN_CODES.has(err?.code) || attempt === 5) break;
+      sleepSync(20 * (attempt + 1));
     }
-    if (!Array.isArray(parsed.findings)) parsed.findings = [];
-    return parsed;
-  } catch {
-    return null;
   }
+  if (lastErr) {
+    throw new Error(`Audit ledger unreadable at ${ledgerPath}: ${lastErr?.message || lastErr}`);
+  }
+  const cleanRaw = raw.charCodeAt(0) === 0xFEFF ? raw.slice(1) : raw;
+  let parsed;
+  try {
+    parsed = JSON.parse(cleanRaw);
+  } catch (err) {
+    throw new Error(`Audit ledger contains invalid JSON at ${ledgerPath}: ${err?.message || err}. Use --fresh to reinitialize.`);
+  }
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    Array.isArray(parsed) ||
+    parsed.schemaVersion !== 1 ||
+    !parsed.files ||
+    typeof parsed.files !== 'object' ||
+    Array.isArray(parsed.files)
+  ) {
+    throw new Error(`Audit ledger has invalid schema at ${ledgerPath}. Use --fresh to reinitialize.`);
+  }
+  if (!Array.isArray(parsed.findings)) parsed.findings = [];
+  return parsed;
 }
 
 function requireLedger(ledgerPath) {
@@ -509,6 +529,39 @@ export function initLedger(targetDir, options = {}) {
   });
 }
 
+export function unclaimFiles(targetDir, options = {}) {
+  const absRoot = resolve(targetDir || process.cwd());
+  const ledgerPath = resolveDefaultLedgerPath(absRoot, options);
+  const files = Array.isArray(options.files) ? options.files : [];
+
+  return withLedgerLock(ledgerPath, () => {
+    const ledger = requireLedger(ledgerPath);
+    const now = new Date().toISOString();
+    const unclaimedFiles = [];
+
+    for (const rawFile of files) {
+      const rel = safeNormalizeRelPath(absRoot, rawFile);
+      const entry = ledger.files[rel];
+      if (entry && entry.status === 'in_progress') {
+        entry.status = 'pending';
+        entry.claimedAt = null;
+        unclaimedFiles.push(rel);
+      }
+    }
+
+    if (unclaimedFiles.length > 0) {
+      ledger.updatedAt = now;
+      atomicWriteLedger(ledgerPath, ledger);
+    }
+
+    return {
+      ledgerPath,
+      unclaimedCount: unclaimedFiles.length,
+      unclaimedFiles,
+    };
+  });
+}
+
 export function nextBatches(targetDir, options = {}) {
   const absRoot = resolve(targetDir || process.cwd());
   const ledgerPath = resolveDefaultLedgerPath(absRoot, options);
@@ -721,29 +774,30 @@ const PRIORITY_RANK = { P0: 0, P1: 1, P2: 2 };
 export function listFindings(targetDir, options = {}) {
   const absRoot = resolve(targetDir || process.cwd());
   const ledgerPath = resolveDefaultLedgerPath(absRoot, options);
-  const ledger = requireLedger(ledgerPath);
-
   const filterStatus = options.status ? new Set(String(options.status).split(',').map((s) => s.trim().toLowerCase())) : null;
   const filterPrio = options.priority ? new Set(String(options.priority).split(',').map((s) => s.trim().toUpperCase())) : null;
   const filterFile = options.file ? String(options.file).replace(/\\/g, '/').replace(/^\.\//, '') : '';
   const includeStale = options.includeStale !== false;
 
-  return ledger.findings
-    .filter((f) => {
-      if (filterStatus && !filterStatus.has(f.status)) return false;
-      if (filterPrio && !filterPrio.has(f.priority)) return false;
-      if (filterFile && f.file !== filterFile && !f.file.startsWith(`${filterFile}/`)) return false;
-      if (!includeStale && f.staleFileChanged) return false;
-      return true;
-    })
-    .slice()
-    .sort((a, b) => {
-      const p = (PRIORITY_RANK[a.priority] ?? 9) - (PRIORITY_RANK[b.priority] ?? 9);
-      if (p !== 0) return p;
-      const f = a.file.localeCompare(b.file);
-      if (f !== 0) return f;
-      return (a.lineStart || 0) - (b.lineStart || 0);
-    });
+  return withLedgerLock(ledgerPath, () => {
+    const ledger = requireLedger(ledgerPath);
+    return ledger.findings
+      .filter((f) => {
+        if (filterStatus && !filterStatus.has(f.status)) return false;
+        if (filterPrio && !filterPrio.has(f.priority)) return false;
+        if (filterFile && f.file !== filterFile && !f.file.startsWith(`${filterFile}/`)) return false;
+        if (!includeStale && f.staleFileChanged) return false;
+        return true;
+      })
+      .slice()
+      .sort((a, b) => {
+        const p = (PRIORITY_RANK[a.priority] ?? 9) - (PRIORITY_RANK[b.priority] ?? 9);
+        if (p !== 0) return p;
+        const f = a.file.localeCompare(b.file);
+        if (f !== 0) return f;
+        return (a.lineStart || 0) - (b.lineStart || 0);
+      });
+  });
 }
 
 function summarizeLedger(ledger) {
@@ -774,27 +828,29 @@ function summarizeLedger(ledger) {
 export function getLedgerStatus(targetDir, options = {}) {
   const absRoot = resolve(targetDir || process.cwd());
   const ledgerPath = resolveDefaultLedgerPath(absRoot, options);
-  const ledger = requireLedger(ledgerPath);
-  const stats = summarizeLedger(ledger);
-  const batchesRemaining = buildPendingBatches(ledger).length;
+  return withLedgerLock(ledgerPath, () => {
+    const ledger = requireLedger(ledgerPath);
+    const stats = summarizeLedger(ledger);
+    const batchesRemaining = buildPendingBatches(ledger).length;
 
-  let recommendedNextStep = 'report';
-  if (stats.files.pending > 0 || stats.files.inProgress > 0) {
-    recommendedNextStep = 'next --claim (continue scanning pending files)';
-  } else if (stats.findings.byStatus.raw > 0) {
-    recommendedNextStep = 'list --status raw (verify raw findings against callers)';
-  } else if (stats.findings.byStatus.verified > 0) {
-    recommendedNextStep = 'list --status verified (fix verified findings)';
-  }
+    let recommendedNextStep = 'report';
+    if (stats.files.pending > 0 || stats.files.inProgress > 0) {
+      recommendedNextStep = 'next --claim (continue scanning pending files)';
+    } else if (stats.findings.byStatus.raw > 0) {
+      recommendedNextStep = 'list --status raw (verify raw findings against callers)';
+    } else if (stats.findings.byStatus.verified > 0) {
+      recommendedNextStep = 'list --status verified (fix verified findings)';
+    }
 
-  return {
-    ledgerPath,
-    targetRoot: ledger.targetRoot,
-    updatedAt: ledger.updatedAt,
-    ...stats,
-    batchesRemaining,
-    recommendedNextStep,
-  };
+    return {
+      ledgerPath,
+      targetRoot: ledger.targetRoot,
+      updatedAt: ledger.updatedAt,
+      ...stats,
+      batchesRemaining,
+      recommendedNextStep,
+    };
+  });
 }
 
 function subsystemOf(relPath = '') {
@@ -805,8 +861,10 @@ function subsystemOf(relPath = '') {
 export function renderMarkdownReport(targetDir, options = {}) {
   const absRoot = resolve(targetDir || process.cwd());
   const ledgerPath = resolveDefaultLedgerPath(absRoot, options);
-  const ledger = requireLedger(ledgerPath);
-  const stats = summarizeLedger(ledger);
+  const { ledger, stats } = withLedgerLock(ledgerPath, () => {
+    const l = requireLedger(ledgerPath);
+    return { ledger: l, stats: summarizeLedger(l) };
+  });
   const includeFp = Boolean(options.includeFalsePositives);
 
   const visible = ledger.findings
@@ -996,6 +1054,16 @@ function runCli() {
           : [];
     const findings = Array.isArray(payload) ? payload : Array.isArray(payload.findings) ? payload.findings : [];
     out = recordScanResult(targetDir, { ledgerPath, files, findings });
+  } else if (cmd === 'unclaim') {
+    const payload = readJsonPayloadFromFlags(flags) || {};
+    const files = Array.isArray(payload.files)
+      ? payload.files
+      : Array.isArray(payload.scanned_files)
+        ? payload.scanned_files
+        : typeof flags.files === 'string'
+          ? flags.files.split(',').map((s) => s.trim()).filter(Boolean)
+          : [];
+    out = unclaimFiles(targetDir, { ledgerPath, files });
   } else if (cmd === 'triage') {
     const payload = readJsonPayloadFromFlags(flags);
     let updates = [];
@@ -1040,7 +1108,7 @@ function runCli() {
   } else if (cmd === 'reset') {
     out = resetLedger(targetDir, { ledgerPath, pendingOnly: Boolean(flags['pending-only']) });
   } else {
-    throw new Error(`Unknown command: ${cmd}. Use: init|status|next|record|triage|list|report|reset`);
+    throw new Error(`Unknown command: ${cmd}. Use: init|status|next|record|unclaim|triage|list|report|reset`);
   }
 
   process.stdout.write(JSON.stringify(out, null, 2) + '\n');

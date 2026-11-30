@@ -85,7 +85,7 @@ function installZeroMutationSandbox() {
   if (typeof fs.unwatchFile === 'function') fs.unwatchFile = () => {};
   const blockedAsyncFs = [
     'writeFile', 'appendFile', 'rm', 'rmdir', 'unlink',
-    'mkdir', 'mkdtemp', 'rename', 'copyFile', 'cp',
+    'mkdir', 'mkdtemp', 'mkdtempDisposable', 'rename', 'copyFile', 'cp',
     'chmod', 'lchmod', 'chown', 'lchown', 'utimes', 'lutimes',
     'truncate', 'symlink', 'link',
   ];
@@ -436,10 +436,11 @@ async function runModuleFuzz({ file, relPath, candidates }) {
 
     // 200-step memory leak micro-benchmark on fast pure benign functions
     if ((acceptsString || acceptsObject) && baselineMs < 5 && performance.now() - modStart < 1200) {
-      const sampleInput = acceptsString ? 'steady_state_probe_payload' : { ok: true };
+      const sampleInput = acceptsString ? 'steady_state_probe_payload' : { sample: true, key: 'value' };
       forceWorkerGc();
       const startHeap = process.memoryUsage().heapUsed;
       for (let step = 0; step < 200; step++) {
+        if (performance.now() - modStart > 1600) break;
         try {
           await invokeWithTimeoutCheck(fn, sampleInput);
         } catch {}

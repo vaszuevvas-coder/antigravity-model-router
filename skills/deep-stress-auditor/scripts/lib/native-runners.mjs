@@ -82,6 +82,8 @@ async function runToolSafe(cmd, args, cwd, timeoutMs = 6000, opts = {}) {
               code: 0,
               stdout: stdout || '',
               stderr: stderr || '',
+              timedOut: false,
+              truncated: false,
             });
           }
         );
@@ -126,27 +128,36 @@ async function runToolSafe(cmd, args, cwd, timeoutMs = 6000, opts = {}) {
       !/\.[a-z0-9]+$/i.test(String(cmd || ''))
     ) {
       const pathCmd = findCmdOnWinPath(cmd);
-      const nodeShim = pathCmd ? resolveNpmCmdShimNodeEntry(pathCmd) : null;
-      if (nodeShim) {
+      if (pathCmd) {
         try {
-          return await execOnce(nodeShim.bin, [...nodeShim.prefixArgs, ...args]);
+          return await runDirectOrShim(pathCmd);
         } catch (retryErr) {
           err = retryErr;
         }
       }
     }
-    if (err?.code === 'ENOENT' || err?.code === 'EINVAL' || err?.code === 'EACCES') {
-      return { available: false, code: -1, stdout: '', stderr: '' };
+    const timedOut = Boolean(err?.killed || err?.signal === 'SIGTERM' || err?.code === 'ETIMEDOUT');
+    const truncated = err?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+    if (!timedOut && !truncated && (err?.code === 'ENOENT' || err?.code === 'EINVAL' || err?.code === 'EACCES')) {
+      return { available: false, code: -1, stdout: '', stderr: '', timedOut: false, truncated: false };
     }
     const exitCode = typeof err?.code === 'number' ? err.code : 1;
-    if (process.platform === 'win32' && exitCode === 9009 && !String(err?.stdout || '').trim()) {
-      return { available: false, code: -1, stdout: '', stderr: '' };
+    if (
+      !timedOut &&
+      !truncated &&
+      process.platform === 'win32' &&
+      (exitCode === 9009 || exitCode === 49) &&
+      !String(err?.stdout || '').trim()
+    ) {
+      return { available: false, code: -1, stdout: '', stderr: '', timedOut: false, truncated: false };
     }
     return {
       available: true,
       code: exitCode,
       stdout: String(err?.stdout || ''),
       stderr: String(err?.stderr || err?.message || ''),
+      timedOut,
+      truncated,
     };
   }
 }
@@ -184,6 +195,27 @@ export async function runNativeCheckers(opts = {}) {
   const tools = [];
   const langs = new Set(stack?.languages || []);
   const tasks = [];
+  const recordToolMeta = (tool, r) => {
+    tools.push({
+      tool,
+      exitCode: r.code,
+      ...(r.timedOut ? { timedOut: true } : {}),
+      ...(r.truncated ? { truncated: true } : {}),
+    });
+    if (r.timedOut || r.truncated) {
+      findings.push({
+        tier: 'NATIVE',
+        ruleId: 'NATIVE_RUNNER_INCOMPLETE',
+        severity: 'MEDIUM',
+        cwe: 'CWE-1006',
+        confidence: 0.9,
+        file: '.',
+        line: 1,
+        message: `${tool} ${r.timedOut ? 'timed out' : 'exceeded maxBuffer'} — output may be incomplete`,
+        evidence: r.timedOut ? 'timedOut' : 'truncated',
+      });
+    }
+  };
 
   // 1. JS/TS: oxlint / biome / tsc
   if (langs.has('javascript') || langs.has('typescript')) {
@@ -192,7 +224,7 @@ export async function runNativeCheckers(opts = {}) {
       const bin = existsSync(localOxlint) ? localOxlint : 'oxlint';
       const r = await runToolSafe(bin, ['--format', 'json', '.'], rootDir, 5000, { allowNpmCmdShim: true, execFileImpl });
       if (!r.available) return;
-      tools.push({ tool: 'oxlint', exitCode: r.code });
+      recordToolMeta('oxlint', r);
       try {
         const parsed = JSON.parse(r.stdout || '{}');
         const errDiags = (parsed.diagnostics || []).filter((d) => d?.severity === 'error' || d?.severity === 'deny');
@@ -209,7 +241,21 @@ export async function runNativeCheckers(opts = {}) {
             evidence: 'oxlint',
           });
         }
-      } catch {}
+      } catch (parseErr) {
+        if (!r.timedOut && !r.truncated && String(r.stdout || '').trim()) {
+          findings.push({
+            tier: 'NATIVE',
+            ruleId: 'NATIVE_RUNNER_INCOMPLETE',
+            severity: 'MEDIUM',
+            cwe: 'CWE-1006',
+            confidence: 0.85,
+            file: '.',
+            line: 1,
+            message: `oxlint produced invalid JSON: ${String(parseErr?.message || parseErr).slice(0, 100)}`,
+            evidence: 'oxlint',
+          });
+        }
+      }
     })());
 
     if (safeManifests.biomeJsonPaths?.length > 0) {
@@ -218,7 +264,7 @@ export async function runNativeCheckers(opts = {}) {
         const bin = existsSync(localBiome) ? localBiome : 'biome';
         const r = await runToolSafe(bin, ['check', '--reporter=json', '.'], rootDir, 5000, { allowNpmCmdShim: true, execFileImpl });
         if (!r.available) return;
-        tools.push({ tool: 'biome', exitCode: r.code });
+        recordToolMeta('biome', r);
         try {
           const parsed = JSON.parse(r.stdout || '{}');
           for (const d of (parsed.diagnostics || []).filter((x) => x.severity === 'error').slice(0, 25)) {
@@ -234,7 +280,21 @@ export async function runNativeCheckers(opts = {}) {
               evidence: d.category || 'biome',
             });
           }
-        } catch {}
+        } catch (parseErr) {
+          if (!r.timedOut && !r.truncated && String(r.stdout || '').trim()) {
+            findings.push({
+              tier: 'NATIVE',
+              ruleId: 'NATIVE_RUNNER_INCOMPLETE',
+              severity: 'MEDIUM',
+              cwe: 'CWE-1006',
+              confidence: 0.85,
+              file: '.',
+              line: 1,
+              message: `biome produced invalid JSON: ${String(parseErr?.message || parseErr).slice(0, 100)}`,
+              evidence: 'biome',
+            });
+          }
+        }
       })());
     }
 
@@ -244,7 +304,7 @@ export async function runNativeCheckers(opts = {}) {
         const bin = existsSync(localTsc) ? localTsc : 'tsc';
         const r = await runToolSafe(bin, ['--noEmit', '--pretty', 'false'], rootDir, 7000, { allowNpmCmdShim: true, execFileImpl });
         if (!r.available) return;
-        tools.push({ tool: 'tsc', exitCode: r.code });
+        recordToolMeta('tsc', r);
         if (r.code !== 0) {
           for (const line of `${r.stdout}\n${r.stderr}`.split(/\r?\n/).slice(0, 25)) {
             const m = line.match(/^(.+?)\((\d+),\d+\):\s*error\s+(TS\d+):\s*(.+)/);
@@ -272,7 +332,7 @@ export async function runNativeCheckers(opts = {}) {
     tasks.push((async () => {
       const r = await runToolSafe('ruff', ['check', '--output-format', 'json', '.'], rootDir, 5000, { execFileImpl });
       if (!r.available) return;
-      tools.push({ tool: 'ruff', exitCode: r.code });
+      recordToolMeta('ruff', r);
       try {
         const arr = JSON.parse(r.stdout || '[]');
         for (const d of arr.slice(0, 30)) {
@@ -288,7 +348,21 @@ export async function runNativeCheckers(opts = {}) {
             evidence: d.code || 'ruff',
           });
         }
-      } catch {}
+      } catch (parseErr) {
+        if (!r.timedOut && !r.truncated && String(r.stdout || '').trim()) {
+          findings.push({
+            tier: 'NATIVE',
+            ruleId: 'NATIVE_RUNNER_INCOMPLETE',
+            severity: 'MEDIUM',
+            cwe: 'CWE-1006',
+            confidence: 0.85,
+            file: '.',
+            line: 1,
+            message: `ruff produced invalid JSON: ${String(parseErr?.message || parseErr).slice(0, 100)}`,
+            evidence: 'ruff',
+          });
+        }
+      }
     })());
 
     const pyFiles = safeFiles.filter((f) => f.language === 'python' && !f.readError).slice(0, 80).map((f) => f.relPath);
@@ -322,7 +396,7 @@ export async function runNativeCheckers(opts = {}) {
           });
         }
         if (!r.available) return;
-        tools.push({ tool: 'python-ast', exitCode: r.code });
+        recordToolMeta('python-ast', r);
         try {
           for (const e of JSON.parse(r.stdout || '[]')) {
             findings.push({
@@ -337,7 +411,21 @@ export async function runNativeCheckers(opts = {}) {
               evidence: 'python ast.parse',
             });
           }
-        } catch {}
+        } catch (parseErr) {
+          if (!r.timedOut && !r.truncated && String(r.stdout || '').trim()) {
+            findings.push({
+              tier: 'NATIVE',
+              ruleId: 'NATIVE_RUNNER_INCOMPLETE',
+              severity: 'MEDIUM',
+              cwe: 'CWE-1006',
+              confidence: 0.85,
+              file: '.',
+              line: 1,
+              message: `python-ast produced invalid JSON: ${String(parseErr?.message || parseErr).slice(0, 100)}`,
+              evidence: 'python-ast',
+            });
+          }
+        }
       })());
     }
   }
@@ -347,7 +435,7 @@ export async function runNativeCheckers(opts = {}) {
     tasks.push((async () => {
       const r = await runToolSafe('go', ['vet', './...'], rootDir, 7000, { execFileImpl });
       if (!r.available) return;
-      tools.push({ tool: 'go-vet', exitCode: r.code });
+      recordToolMeta('go-vet', r);
       if (r.code !== 0) {
         for (const line of `${r.stdout}\n${r.stderr}`.split(/\r?\n/).slice(0, 20)) {
           const m = line.match(/^([^:\s]+\.go):(\d+):(?:\d+:)?\s*(.+)/);
@@ -374,7 +462,7 @@ export async function runNativeCheckers(opts = {}) {
     tasks.push((async () => {
       const r = await runToolSafe('cargo', ['check', '--message-format=json', '-q'], rootDir, 8000, { execFileImpl });
       if (!r.available) return;
-      tools.push({ tool: 'cargo-check', exitCode: r.code });
+      recordToolMeta('cargo-check', r);
       for (const line of r.stdout.split(/\r?\n/)) {
         if (!line.startsWith('{')) continue;
         try {

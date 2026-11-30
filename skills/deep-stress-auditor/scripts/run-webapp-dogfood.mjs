@@ -357,6 +357,60 @@ function isBlockedMetadataIpv4(host) {
   return false;
 }
 
+function parseIpv6Hextets(host) {
+  const clean = String(host || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!clean.includes(':')) return null;
+  const doubleColons = clean.split('::');
+  if (doubleColons.length > 2) return null;
+  const parsePart = (part) => {
+    if (!part) return [];
+    const tokens = part.split(':');
+    const out = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (tok.includes('.')) {
+        if (i !== tokens.length - 1) return null;
+        const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(tok);
+        if (!m) return null;
+        const octets = m.slice(1, 5).map(Number);
+        if (octets.some((o) => o > 255)) return null;
+        out.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]);
+      } else if (/^[0-9a-f]{1,4}$/.test(tok)) {
+        out.push(parseInt(tok, 16));
+      } else {
+        return null;
+      }
+    }
+    return out;
+  };
+  if (doubleColons.length === 1) {
+    const groups = parsePart(clean);
+    return groups && groups.length === 8 ? groups : null;
+  }
+  const head = parsePart(doubleColons[0]);
+  const tail = parsePart(doubleColons[1]);
+  if (!head || !tail || head.length + tail.length > 8) return null;
+  const zeros = new Array(8 - head.length - tail.length).fill(0);
+  return [...head, ...zeros, ...tail];
+}
+
+function isEmbeddedMetadataIpv6(host) {
+  const h = parseIpv6Hextets(host);
+  if (!h) return false;
+  // ::/96 (excluding ::1 loopback), ::ffff:0/96, ::ffff:0:0/96 (IPv4-translated), 64:ff9b::/96, 64:ff9b:1::/48 (RFC 8215 NAT64)
+  const isV4Compat = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0;
+  if (isV4Compat && h[6] === 0 && h[7] === 1) return false;
+  const isV4Mapped = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0xffff;
+  const isV4Translated = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0xffff && h[5] === 0;
+  const isNat64WellKnown = h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0;
+  const isNat64Local = h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0x0001;
+  if (!isV4Compat && !isV4Mapped && !isV4Translated && !isNat64WellKnown && !isNat64Local) {
+    return false;
+  }
+  const dotted = `${(h[6] >> 8) & 255}.${h[6] & 255}.${(h[7] >> 8) & 255}.${h[7] & 255}`;
+  return isBlockedMetadataIpv4(dotted);
+}
+
 export function isAllowedDogfoodUrl(raw = '') {
   if (typeof raw !== 'string' || /[\r\n\0]/.test(raw)) return false;
   try {
@@ -382,6 +436,7 @@ export function isAllowedDogfoodUrl(raw = '') {
       return false;
     }
     if (isBlockedMetadataIpv4(h)) return false;
+    if (isEmbeddedMetadataIpv6(h)) return false;
     const v6Embedded = /^(?:(?:0+:){5}(?:0+|ffff):|::(?:ffff:)?|64:ff9b::)([0-9a-f.:]+)$/i.exec(h);
     if (v6Embedded) {
       const v4Part = v6Embedded[1];
@@ -459,7 +514,17 @@ export async function runWebappDogfoodAudit(opts = {}) {
             targetForBrowser = curUrl;
             break;
           }
-        } catch {}
+        } catch (err) {
+          return {
+            ok: false,
+            error: 'redirect_probe_failed',
+            detail: String(err?.message || err),
+            engine: 'none',
+            interactiveCount: 0,
+            refs: [],
+            issues: [],
+          };
+        }
       }
 
       const safeSession = (sessionName || `dogfood-${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 48);
@@ -476,11 +541,23 @@ export async function runWebappDogfoodAudit(opts = {}) {
             timeout: 8000,
             encoding: 'utf8',
           });
-          if (snapRes.status === 0 && snapRes.stdout) {
+          if (snapRes.status === 0 && String(snapRes.stdout || '').trim()) {
             try {
               const parsed = JSON.parse(snapRes.stdout);
               refs = Array.isArray(parsed?.refs) ? parsed.refs : (Array.isArray(parsed) ? parsed : []);
-            } catch {}
+            } catch (parseErr) {
+              issues.push({
+                severity: 'high',
+                ruleId: 'agent-browser-snapshot-failed',
+                detail: `Invalid JSON from agent-browser snapshot: ${String(parseErr?.message || parseErr)}`,
+              });
+            }
+          } else {
+            issues.push({
+              severity: 'high',
+              ruleId: 'agent-browser-snapshot-failed',
+              detail: `agent-browser snapshot failed (status=${snapRes.status ?? 'null'})`,
+            });
           }
           const errRes = runAgentBrowserCli(spawnSyncImpl, ['--session', safeSession, 'errors'], {
             windowsHide: true,

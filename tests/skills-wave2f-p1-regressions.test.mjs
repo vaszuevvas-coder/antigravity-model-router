@@ -6,18 +6,28 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
+  getLedgerStatus,
   initLedger,
+  listFindings,
+  nextBatches,
   parseCliArgs,
+  renderMarkdownReport,
+  unclaimFiles,
   withLedgerLock,
 } from '../skills/deep-stress-auditor/scripts/audit-ledger.mjs';
-import { auditFileItem } from '../skills/deep-stress-auditor/scripts/lib/file-worker-tasks.mjs';
+import { auditFileItem, maskCommentsPreservingLines } from '../skills/deep-stress-auditor/scripts/lib/file-worker-tasks.mjs';
 import { analyzeCrossFileAndContracts } from '../skills/deep-stress-auditor/scripts/lib/graph-and-contracts.mjs';
 import { runDeslopLint } from '../skills/deep-stress-auditor/scripts/lib/deslop-lint.mjs';
 import { runNativeCheckers } from '../skills/deep-stress-auditor/scripts/lib/native-runners.mjs';
 import { runSandboxedPropertyFuzz } from '../skills/deep-stress-auditor/scripts/lib/sandbox-fuzzer.mjs';
 import { collectAndDetectStack } from '../skills/deep-stress-auditor/scripts/lib/stack-detector.mjs';
-import { evaluateComplexityRatchet, runStressAudit } from '../skills/deep-stress-auditor/scripts/run-stress-audit.mjs';
-import { diffInteractiveSnapshots, extractCompactInteractiveRefTree } from '../skills/deep-stress-auditor/scripts/run-webapp-dogfood.mjs';
+import { evaluateComplexityRatchet, parseAuditCliArgs, runStressAudit } from '../skills/deep-stress-auditor/scripts/run-stress-audit.mjs';
+import {
+  diffInteractiveSnapshots,
+  extractCompactInteractiveRefTree,
+  isAllowedDogfoodUrl,
+  runWebappDogfoodAudit,
+} from '../skills/deep-stress-auditor/scripts/run-webapp-dogfood.mjs';
 import { formatUiAuditReport } from '../skills/ui-ux-design-system/scripts/audit-ui.mjs';
 import { generateShowroomHtml, generateShowroomVisualPreviews } from '../skills/ui-ux-design-system/scripts/build-showroom.mjs';
 import { searchOpenMedia } from '../skills/ui-ux-design-system/scripts/fetch-open-media.mjs';
@@ -864,4 +874,174 @@ test('Wave 2F Step 8b: video-studio gsap.timeline/seek-only snapshot and earshot
   });
   const fcWav = wavOnlyMix.args[wavOnlyMix.args.indexOf('-filter_complex') + 1];
   assert.equal(fcWav.includes('apad'), false);
+});
+
+test('Wave 2F.1: audit-ledger BOM/schema/lock/unclaim & run-file-audit.py unclaim flow (AUD-371,372,527,519)', () => {
+  const tmpDir = makeTmpDir('wave2f1-ledger-');
+  try {
+    const ledgerPath = path.join(tmpDir, 'ledger.json');
+    fs.mkdirSync(path.join(tmpDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'src', 'a.mjs'), 'export const a = 1;\n', 'utf8');
+
+    initLedger(tmpDir, { ledgerPath });
+    // Corrupt JSON must throw instead of silently wiping existing ledger
+    fs.writeFileSync(ledgerPath, '{corrupt', 'utf8');
+    assert.throws(() => initLedger(tmpDir, { ledgerPath }), /invalid JSON/i);
+
+    // Non-object files (null / Array) must throw instead of silently wiping or TypeError
+    fs.writeFileSync(ledgerPath, JSON.stringify({ schemaVersion: 1, files: null, findings: [] }), 'utf8');
+    assert.throws(() => initLedger(tmpDir, { ledgerPath }), /invalid schema/i);
+    fs.writeFileSync(ledgerPath, JSON.stringify({ schemaVersion: 1, files: [], findings: [] }), 'utf8');
+    assert.throws(() => initLedger(tmpDir, { ledgerPath }), /invalid schema/i);
+
+    // Fresh reinit + BOM handling
+    initLedger(tmpDir, { ledgerPath, fresh: true });
+    const raw = fs.readFileSync(ledgerPath, 'utf8');
+    fs.writeFileSync(ledgerPath, `\uFEFF${raw}`, 'utf8');
+    const st = getLedgerStatus(tmpDir, { ledgerPath });
+    assert.equal(st.files.total, 1);
+    assert.equal(Array.isArray(listFindings(tmpDir, { ledgerPath })), true);
+    assert.match(renderMarkdownReport(tmpDir, { ledgerPath }), /Per-File Deep Audit Report/);
+
+    // Lock protection on read-only functions
+    const ledgerSrc = fs.readFileSync('skills/deep-stress-auditor/scripts/audit-ledger.mjs', 'utf8');
+    assert.equal(ledgerSrc.includes('writeFileSync(ledgerPath, payload'), false);
+
+    // AUD-519: unclaim returns claimed in_progress file back to pending
+    const claimed = nextBatches(tmpDir, { ledgerPath, count: 1, claim: true });
+    assert.equal(claimed.batches.length, 1);
+    const uncl = unclaimFiles(tmpDir, { ledgerPath, files: ['src/a.mjs'] });
+    assert.equal(uncl.unclaimedCount, 1);
+    assert.equal(getLedgerStatus(tmpDir, { ledgerPath }).files.pending, 1);
+
+    const pySrc = fs.readFileSync('skills/deep-stress-auditor/scripts/run-file-audit.py', 'utf8');
+    assert.match(pySrc, /run_ledger_with_retry\s*\(\s*"unclaim"/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Wave 2F.1: file-worker-tasks ReDoS, nested template ${...}, CJS return, nested module.exports, O(N) slash scan (AUD-123,285..288)', () => {
+  // AUD-123: ReDoS in ctorRe must complete fast on unclosed new RegExp(" + many backslashes
+  const t0 = performance.now();
+  const redosCode = `const r = new RegExp("${'\\'.repeat(40)}x\n`;
+  auditFileItem({ relPath: 'src/redos.js', file: 'src/redos.js', language: 'javascript', text: redosCode, size: redosCode.length });
+  assert.ok(performance.now() - t0 < 500, 'ctorRe must not exhibit exponential ReDoS');
+
+  // AUD-285: nested template ${...} keeps outer template intact so // inside inner backtick does not break masking
+  const tplCode = 'const u = `a ${ok ? `https://x.com` : "b"} c`;\n// trailing comment\nconst z = 1;\n';
+  const masked = maskCommentsPreservingLines(tplCode, 'javascript');
+  assert.ok(masked.includes('const z = 1;'));
+  assert.equal(masked.includes('trailing comment'), false);
+
+  // AUD-286: CJS .js file with top-level return + await inside async fn + import in comment must not fail SYNTAX_ERROR
+  const cjsCode = [
+    '// example: import foo from "bar";',
+    'const helper = require("./helper");',
+    'async function run() { await Promise.resolve(1); }',
+    'if (!helper) return;',
+    'module.exports = { run };',
+  ].join('\n');
+  const cjsRes = auditFileItem({ relPath: 'src/cjs-ret.js', file: 'src/cjs-ret.js', language: 'javascript', text: cjsCode, size: cjsCode.length });
+  assert.equal(cjsRes.findings.some((f) => f.ruleId === 'SYNTAX_ERROR'), false);
+
+  // AUD-287: nested braces in module.exports = { ... } preserve later exports without false BROKEN_NAMED_EXPORT
+  const nestedCjs = [
+    'module.exports = {',
+    '  config: { port: 3000 },',
+    '  startServer() { return { ok: true }; },',
+    '  afterNested: 42,',
+    '};',
+  ].join('\n');
+  const expRes = auditFileItem({ relPath: 'src/mod.cjs', file: 'src/mod.cjs', language: 'javascript', text: nestedCjs, size: nestedCjs.length });
+  assert.deepEqual(expRes.exports.namedExports.sort(), ['afterNested', 'config', 'startServer']);
+  assert.equal(expRes.exports.isDynamicCjsExports, false);
+
+  // AUD-288: many division operators stay linear (well under 500ms for 150KB)
+  const divCode = 'const x = a / b;\n'.repeat(8000);
+  const t1 = performance.now();
+  maskCommentsPreservingLines(divCode, 'javascript');
+  assert.ok(performance.now() - t1 < 500, 'maskCommentsPreservingLines must be linear on / tokens');
+});
+
+test('Wave 2F.1: fuzz-worker mkdtempDisposable + heap loop, native-runners, run-stress-audit & dogfood SSRF (AUD-522,523,339,340,122,124,279..281)', async () => {
+  // AUD-522 & AUD-523: fuzz-worker blocks mkdtempDisposable and caps 200-step loop with matching probe
+  const tmpDir = makeTmpDir('wave2f1-fuzz-');
+  try {
+    const fuzzedFile = path.join(tmpDir, 'mkdtemp-disposable.mjs');
+    fs.writeFileSync(
+      fuzzedFile,
+      "import fsp from 'node:fs/promises';\nexport async function tryDisposable(x) { if (typeof fsp.mkdtempDisposable === 'function') { return await fsp.mkdtempDisposable('leak-'); } return x; }\n",
+      'utf8'
+    );
+    const fuzzFindings = await runSandboxedPropertyFuzz([{ file: fuzzedFile, relPath: 'mkdtemp-disposable.mjs', language: 'javascript', exports: { namedExports: ['tryDisposable'] } }]);
+    assert.equal(fuzzFindings.some((f) => f.ruleId === 'FUZZ_SANDBOX_ESCAPE'), false);
+    const fwSrc = fs.readFileSync('skills/deep-stress-auditor/scripts/lib/fuzz-worker.mjs', 'utf8');
+    assert.match(fwSrc, /'mkdtempDisposable'/);
+    assert.match(fwSrc, /performance\.now\(\)\s*-\s*modStart\s*>\s*1600/);
+
+    // AUD-340: native-runners detects timeout/maxBuffer and Win11 Store alias code 49
+    const mockExecTimeout = (_bin, _args, _opts, cb) => {
+      const err = new Error('timed out');
+      err.killed = true;
+      err.signal = 'SIGTERM';
+      cb(err, '', '');
+      return { stdin: { on() {}, end() {} } };
+    };
+    const natTimeout = await runNativeCheckers({
+      rootDir: tmpDir,
+      stack: { languages: ['javascript'] },
+      manifests: {},
+      files: [],
+      execFileImpl: mockExecTimeout,
+    });
+    assert.equal(natTimeout.tools.some((t) => t.tool === 'oxlint' && t.timedOut === true), true);
+    assert.equal(natTimeout.findings.some((f) => f.ruleId === 'NATIVE_RUNNER_INCOMPLETE'), true);
+
+    // AUD-124: parseAuditCliArgs rejects missing flag values and invalid --fail-on
+    assert.throws(() => parseAuditCliArgs(['.', '--ratchet', '--json']), /Missing value for --ratchet/);
+    assert.throws(() => parseAuditCliArgs(['.', '--fail-on', 'bogus']), /Invalid --fail-on/);
+    assert.throws(() => parseAuditCliArgs(['.', '--max-files=0']), /Invalid --max-files/);
+
+    // AUD-122: library runStressAudit leaves CpuWorkerPool alive unless shutdownPool: true
+    const runAuditSrc = fs.readFileSync('skills/deep-stress-auditor/scripts/run-stress-audit.mjs', 'utf8');
+    assert.match(runAuditSrc, /const shouldShutdownPool = options\.shutdownPool === true/);
+
+    // AUD-281: isAllowedDogfoodUrl blocks ::ffff:0:0/96 and RFC 8215 64:ff9b:1::/48 metadata SSRF while allowing [::1]
+    assert.equal(isAllowedDogfoodUrl('http://[::ffff:0:169.254.169.254]/'), false);
+    assert.equal(isAllowedDogfoodUrl('http://[64:ff9b:1::169.254.169.254]/'), false);
+    assert.equal(isAllowedDogfoodUrl('http://[::1]:5173/'), true);
+
+    // AUD-280: redirect pre-flight failure fails closed instead of running agent-browser open
+    let openedCalled = false;
+    const mockSpawnBrowser = (_bin, args) => {
+      if (args?.[0] === '--version') return { status: 0, stdout: '1.0.0' };
+      if (args?.includes('open')) openedCalled = true;
+      return { status: 0, stdout: '{}' };
+    };
+    const probeFail = await runWebappDogfoodAudit({
+      target: 'https://example.com/start',
+      fetchImpl: async () => { throw new Error('network_timeout'); },
+      spawnSyncImpl: mockSpawnBrowser,
+    });
+    assert.equal(probeFail.ok, false);
+    assert.equal(probeFail.error, 'redirect_probe_failed');
+    assert.equal(openedCalled, false);
+
+    // AUD-279: agent-browser snapshot failure/invalid JSON must not return ok: true
+    const badSnap = await runWebappDogfoodAudit({
+      target: 'https://example.com/ok',
+      fetchImpl: async () => ({ ok: true, status: 200, url: 'https://example.com/ok', body: { cancel: async () => {} } }),
+      spawnSyncImpl: (_bin, args) => {
+        if (args?.[0] === '--version') return { status: 0, stdout: '1.0.0' };
+        if (args?.includes('snapshot')) return { status: 1, stdout: '' };
+        if (args?.includes('errors')) return { status: 0, stdout: '' };
+        return { status: 0, stdout: '' };
+      },
+    });
+    assert.equal(badSnap.ok, false);
+    assert.equal(badSnap.issues.some((i) => i.ruleId === 'agent-browser-snapshot-failed'), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

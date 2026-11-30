@@ -22,6 +22,15 @@ const execFileAsync = promisify(execFile);
 
 let activeAuditPoolUsers = 0;
 
+const VALID_FAIL_ON_VALUES = new Set(['critical', 'high', 'medium', 'none']);
+
+function requireCliFlagValue(safeArgv, index, flagName) {
+  if (index + 1 >= safeArgv.length || safeArgv[index + 1].startsWith('-')) {
+    throw new Error(`Missing value for ${flagName}`);
+  }
+  return safeArgv[index + 1];
+}
+
 export function parseAuditCliArgs(argv = []) {
   const safeArgv = Array.isArray(argv) ? argv : [];
   let targetDir = process.cwd();
@@ -51,12 +60,12 @@ export function parseAuditCliArgs(argv = []) {
       deslop = true;
     } else if (arg.startsWith('--allow=')) {
       const val = arg.slice('--allow='.length);
-      if (val) {
-        allowPath = resolve(val);
-        deslop = true;
-      }
-    } else if (arg === '--allow' && i + 1 < safeArgv.length && !safeArgv[i + 1].startsWith('-')) {
-      allowPath = resolve(safeArgv[++i]);
+      if (!val) throw new Error('Missing value for --allow=');
+      allowPath = resolve(val);
+      deslop = true;
+    } else if (arg === '--allow') {
+      allowPath = resolve(requireCliFlagValue(safeArgv, i, '--allow'));
+      i++;
       deslop = true;
     } else if (arg === '--deep') {
       deep = true;
@@ -68,26 +77,47 @@ export function parseAuditCliArgs(argv = []) {
     else if (arg === '--update-ratchet') updateRatchet = true;
     else if (arg.startsWith('--ratchet=')) {
       const val = arg.slice('--ratchet='.length);
-      if (val) ratchetPath = resolve(val);
-    } else if (arg === '--ratchet' && i + 1 < safeArgv.length && !safeArgv[i + 1].startsWith('-')) {
-      ratchetPath = resolve(safeArgv[++i]);
+      if (!val) throw new Error('Missing value for --ratchet=');
+      ratchetPath = resolve(val);
+    } else if (arg === '--ratchet') {
+      ratchetPath = resolve(requireCliFlagValue(safeArgv, i, '--ratchet'));
+      i++;
     } else if (arg.startsWith('--fail-on=')) {
-      failOn = arg.slice('--fail-on='.length);
-    } else if (arg === '--fail-on' && i + 1 < safeArgv.length && !safeArgv[i + 1].startsWith('-')) {
-      failOn = safeArgv[++i];
+      const val = arg.slice('--fail-on='.length).trim().toLowerCase();
+      if (!VALID_FAIL_ON_VALUES.has(val)) {
+        throw new Error(`Invalid --fail-on value "${val}". Expected critical|high|medium|none`);
+      }
+      failOn = val;
+    } else if (arg === '--fail-on') {
+      const val = requireCliFlagValue(safeArgv, i, '--fail-on').trim().toLowerCase();
+      i++;
+      if (!VALID_FAIL_ON_VALUES.has(val)) {
+        throw new Error(`Invalid --fail-on value "${val}". Expected critical|high|medium|none`);
+      }
+      failOn = val;
     } else if (arg.startsWith('--max-files=')) {
-      const n = Number(arg.slice('--max-files='.length));
-      if (Number.isFinite(n) && n > 0) maxFiles = Math.max(100, Math.min(50000, Math.floor(n)));
-    } else if (arg === '--max-files' && i + 1 < safeArgv.length && !safeArgv[i + 1].startsWith('-')) {
-      const n = Number(safeArgv[++i]);
-      if (Number.isFinite(n) && n > 0) maxFiles = Math.max(100, Math.min(50000, Math.floor(n)));
+      const raw = arg.slice('--max-files='.length);
+      const n = Number(raw);
+      if (!raw || !Number.isFinite(n) || n <= 0) {
+        throw new Error(`Invalid --max-files value "${raw}". Expected a positive integer`);
+      }
+      maxFiles = Math.max(100, Math.min(50000, Math.floor(n)));
+    } else if (arg === '--max-files') {
+      const raw = requireCliFlagValue(safeArgv, i, '--max-files');
+      i++;
+      const n = Number(raw);
+      if (!Number.isFinite(n) || n <= 0) {
+        throw new Error(`Invalid --max-files value "${raw}". Expected a positive integer`);
+      }
+      maxFiles = Math.max(100, Math.min(50000, Math.floor(n)));
     } else if (arg.startsWith('--output=')) {
       const val = arg.slice('--output='.length);
-      if (val) output = resolve(val);
-    } else if ((arg === '--output' || arg === '-o') && i + 1 < safeArgv.length && !safeArgv[i + 1].startsWith('-')) {
-      output = resolve(safeArgv[++i]);
-    }
-    else if (!arg.startsWith('-') && !dirSet) {
+      if (!val) throw new Error('Missing value for --output=');
+      output = resolve(val);
+    } else if (arg === '--output' || arg === '-o') {
+      output = resolve(requireCliFlagValue(safeArgv, i, arg));
+      i++;
+    } else if (!arg.startsWith('-') && !dirSet) {
       targetDir = resolve(arg);
       dirSet = true;
     }
@@ -225,7 +255,7 @@ export async function runStressAudit(targetDir, options = {}) {
   });
 
   // 2. Contour A: Parallel per-file analysis via CpuWorkerPool (or local when < 20 files)
-  const shouldShutdownPool = options.shutdownPool !== false;
+  const shouldShutdownPool = options.shutdownPool === true;
   activeAuditPoolUsers++;
   try {
     const batchPayload = workspace.files.map((f) => ({
@@ -383,14 +413,14 @@ if (isMain) {
     if (w?.name !== 'ExperimentalWarning') console.warn(w);
   });
   (async () => {
-    const opts = parseAuditCliArgs(process.argv.slice(2));
-    if (opts.help) {
-      console.log('Usage: node run-stress-audit.mjs [targetDir] [--deslop] [--allow <path>] [--update-allow] [--fuzz] [--deep] [--native] [--json] [--output <path>] [--fail-on=critical|high|medium|none]');
-      process.exitCode = 0;
-      return;
-    }
     try {
-      const report = await runStressAudit(opts.targetDir, opts);
+      const opts = parseAuditCliArgs(process.argv.slice(2));
+      if (opts.help) {
+        console.log('Usage: node run-stress-audit.mjs [targetDir] [--deslop] [--allow <path>] [--update-allow] [--fuzz] [--deep] [--native] [--json] [--output <path>] [--fail-on=critical|high|medium|none]');
+        process.exitCode = 0;
+        return;
+      }
+      const report = await runStressAudit(opts.targetDir, { ...opts, shutdownPool: true });
       const rendered = opts.json ? JSON.stringify(report, null, 2) : formatCliMarkdownReport(report);
       if (opts.output) {
         mkdirSync(dirname(opts.output), { recursive: true });

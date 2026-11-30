@@ -136,13 +136,37 @@ export function maskCommentsPreservingLines(code, language = 'javascript') {
   if (!code) return '';
   const useHashComments = language === 'python' || language === 'shell' || language === 'config';
   const useSlashComments = !useHashComments;
+  const useJsTemplates = useSlashComments && language !== 'go';
   let out = '';
   let i = 0;
   const n = code.length;
+  const tplStack = [];
+  let inTemplate = false;
 
   while (i < n) {
     const ch = code[i];
     const next = code[i + 1];
+
+    if (useJsTemplates && inTemplate) {
+      if (ch === '\\' && i + 1 < n) {
+        out += ch + code[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === '$' && next === '{') {
+        out += '${';
+        tplStack.push(0);
+        inTemplate = false;
+        i += 2;
+        continue;
+      }
+      out += ch;
+      i++;
+      if (ch === '`') {
+        inTemplate = false;
+      }
+      continue;
+    }
 
     // Triple-quoted strings in Python
     if (useHashComments && (ch === '"' || ch === "'") && code[i + 1] === ch && code[i + 2] === ch) {
@@ -213,8 +237,37 @@ export function maskCommentsPreservingLines(code, language = 'javascript') {
       continue;
     }
 
-    // Standard strings (single, double, backtick)
-    if (ch === '"' || ch === "'" || (useSlashComments && ch === '`')) {
+    // JS/TS template literal start
+    if (useJsTemplates && ch === '`') {
+      out += '`';
+      inTemplate = true;
+      i++;
+      continue;
+    }
+
+    // Track braces inside JS/TS template interpolations ${...}
+    if (useJsTemplates && tplStack.length > 0) {
+      if (ch === '{') {
+        tplStack[tplStack.length - 1]++;
+        out += '{';
+        i++;
+        continue;
+      }
+      if (ch === '}') {
+        if (tplStack[tplStack.length - 1] > 0) {
+          tplStack[tplStack.length - 1]--;
+        } else {
+          tplStack.pop();
+          inTemplate = true;
+        }
+        out += '}';
+        i++;
+        continue;
+      }
+    }
+
+    // Standard strings (single, double)
+    if (ch === '"' || ch === "'") {
       const q = ch;
       out += q;
       i++;
@@ -228,7 +281,7 @@ export function maskCommentsPreservingLines(code, language = 'javascript') {
         out += c;
         i++;
         if (c === q) break;
-        if (q !== '`' && c === '\n') break;
+        if (c === '\n') break;
       }
       continue;
     }
@@ -258,8 +311,9 @@ export function maskCommentsPreservingLines(code, language = 'javascript') {
 
     // Preserve regex literals cleanly in JS/TS so // inside /.../ is not treated as comment
     if (useSlashComments && ch === '/' && next !== '/' && next !== '*') {
-      const prevNonWs = out.replace(/[ \t]+$/, '').slice(-1);
-      if (!prevNonWs || '=(,:!&|?+~^;{}\n['.includes(prevNonWs) || /\b(?:return|throw|case)\s*$/.test(out)) {
+      const tail = out.slice(-32);
+      const prevNonWs = tail.replace(/[ \t]+$/, '').slice(-1);
+      if (!prevNonWs || '=(,:!&|?+~^;{}\n['.includes(prevNonWs) || /\b(?:return|throw|case)\s*$/.test(tail)) {
         out += ch;
         i++;
         let inClass = false;
@@ -402,8 +456,9 @@ function stripStringsAndRegexesPreservingLines(codeNoComments, language = 'javas
       continue;
     }
     if (allowRegexLiterals && ch === '/' && codeNoComments[i + 1] !== '/' && codeNoComments[i + 1] !== '*') {
-      const prevNonWs = out.replace(/[ \t]+$/, '').slice(-1);
-      if (!prevNonWs || '=(,:!&|?+~^;{}\n['.includes(prevNonWs) || /\b(?:return|throw|case)\s*$/.test(out)) {
+      const tail = out.slice(-32);
+      const prevNonWs = tail.replace(/[ \t]+$/, '').slice(-1);
+      if (!prevNonWs || '=(,:!&|?+~^;{}\n['.includes(prevNonWs) || /\b(?:return|throw|case)\s*$/.test(tail)) {
         out += '/';
         i++;
         let inClass = false;
@@ -460,6 +515,7 @@ function stripJsLiteralsAndComments(code) {
   let escaped = false;
   let inRegexClass = false;
   let lastNonWs = '';
+  const tplStack = [];
 
   for (let i = 0; i < code.length; i++) {
     const ch = code[i];
@@ -484,8 +540,30 @@ function stripJsLiteralsAndComments(code) {
       }
       continue;
     }
-    if (state === 'single' || state === 'double' || state === 'template') {
-      const q = state === 'single' ? '\'' : state === 'double' ? '"' : '`';
+    if (state === 'template') {
+      if (escaped) {
+        escaped = false;
+        out += ch === '\n' ? '\n' : ' ';
+      } else if (ch === '\\') {
+        escaped = true;
+        out += ' ';
+      } else if (ch === '$' && next === '{') {
+        tplStack.push(0);
+        state = 'code';
+        out += '${';
+        lastNonWs = '{';
+        i++;
+      } else if (ch === '`') {
+        state = 'code';
+        out += ' ';
+        lastNonWs = '`';
+      } else {
+        out += ch === '\n' ? '\n' : ' ';
+      }
+      continue;
+    }
+    if (state === 'single' || state === 'double') {
+      const q = state === 'single' ? '\'' : '"';
       if (escaped) {
         escaped = false;
         out += ch === '\n' ? '\n' : ' ';
@@ -555,6 +633,21 @@ function stripJsLiteralsAndComments(code) {
       out += ' ';
       continue;
     }
+    if (tplStack.length > 0) {
+      if (ch === '{') {
+        tplStack[tplStack.length - 1]++;
+      } else if (ch === '}') {
+        if (tplStack[tplStack.length - 1] > 0) {
+          tplStack[tplStack.length - 1]--;
+        } else {
+          tplStack.pop();
+          state = 'template';
+          out += '}';
+          lastNonWs = '}';
+          continue;
+        }
+      }
+    }
     if (ch === '/') {
       if (!lastNonWs || '=(,:!&|?+~^;{}['.includes(lastNonWs) || /\b(?:return|throw|case|in|of|typeof|delete|void|await|yield|else)$/.test(code.slice(Math.max(0, i - 16), i).trimEnd())) {
         state = 'regex';
@@ -573,16 +666,16 @@ function checkJsTsSyntax(file, ext, code, findings, relPath = file) {
   if (isIntentionalErrorFixture(relPath) || isGitSymlinkStub(file, code)) {
     return { syntaxOk: true, needsSubprocessCheck: false };
   }
-  const isModuleLike = ext === '.mjs' || ext === '.mts' || ext === '.ts' || ext === '.tsx' ||
-    (ext === '.js' && /\b(?:import|export)\b|\bawait\b/.test(code));
-
-  const codeForJsxScan = ext === '.js' ? stripJsLiteralsAndComments(code) : '';
+  const codeForJsxScan = (ext === '.js' || ext === '.cjs') ? stripJsLiteralsAndComments(code) : '';
   const hasJsxMarkup = ext === '.js' && (
     /<\/[A-Za-z][A-Za-z0-9.]*>|<>|<\/>/.test(codeForJsxScan) ||
     /(?:return\s*\(\s*|=>\s*\(?|[\s(=:?])<[A-Z][A-Za-z0-9.]*(?:\s|\/?>)/.test(codeForJsxScan)
   );
+  const hasStaticEsm = ext === '.js' && /(?:^|[\n;])\s*(?:import\s+(?!\s*\()|export\b)/m.test(codeForJsxScan);
+  const isModuleLike = ext === '.mjs' || ext === '.mts' || ext === '.ts' || ext === '.tsx' || hasStaticEsm;
 
   if (ext === '.cjs' || (ext === '.js' && !isModuleLike)) {
+    let fallthroughToModule = false;
     try {
       new vm.Script(code, { filename: file });
       return { syntaxOk: true, needsSubprocessCheck: false };
@@ -590,24 +683,32 @@ function checkJsTsSyntax(file, ext, code, findings, relPath = file) {
       if (hasJsxMarkup) {
         return { syntaxOk: true, needsSubprocessCheck: false };
       }
-      if (/Illegal return statement/i.test(String(err?.message || '')) && /\b(?:module\.exports|exports\.|require\s*\()/.test(code)) {
+      const errMsg = String(err?.message || '');
+      if (/Illegal return statement/i.test(errMsg) && /\b(?:module\.exports|exports\.|require\s*\()/.test(codeForJsxScan)) {
         try {
           new vm.Script(`(function(exports,require,module,__filename,__dirname){\n${code}\n})`, { filename: file });
           return { syntaxOk: true, needsSubprocessCheck: false };
         } catch {}
       }
-      findings.push({
-        tier: 'T1',
-        ruleId: 'SYNTAX_ERROR',
-        severity: 'CRITICAL',
-        cwe: 'CWE-1006',
-        confidence: 0.99,
-        file: relPath,
-        line: 1,
-        message: 'JavaScript syntax error',
-        evidence: String(err?.message || err).slice(0, 180),
-      });
-      return { syntaxOk: false, needsSubprocessCheck: false };
+      if (ext === '.js' && /await is only valid/i.test(errMsg)) {
+        fallthroughToModule = true;
+      } else {
+        findings.push({
+          tier: 'T1',
+          ruleId: 'SYNTAX_ERROR',
+          severity: 'CRITICAL',
+          cwe: 'CWE-1006',
+          confidence: 0.99,
+          file: relPath,
+          line: 1,
+          message: 'JavaScript syntax error',
+          evidence: String(err?.message || err).slice(0, 180),
+        });
+        return { syntaxOk: false, needsSubprocessCheck: false };
+      }
+    }
+    if (!fallthroughToModule) {
+      return { syntaxOk: true, needsSubprocessCheck: false };
     }
   }
 
@@ -640,6 +741,17 @@ function checkJsTsSyntax(file, ext, code, findings, relPath = file) {
     } catch (err) {
       if (err?.code === 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX') {
         return { syntaxOk: true, needsSubprocessCheck: false };
+      }
+      const errMsg = String(err?.message || '');
+      if (
+        ext === '.js' &&
+        /Return statement is not allowed here|Illegal return statement/i.test(errMsg) &&
+        /\b(?:module\.exports|exports\.|require\s*\()/.test(codeForJsxScan)
+      ) {
+        try {
+          new vm.Script(`(function(exports,require,module,__filename,__dirname){\n${code}\n})`, { filename: file });
+          return { syntaxOk: true, needsSubprocessCheck: false };
+        } catch {}
       }
       findings.push({
         tier: 'T1',
@@ -1542,12 +1654,71 @@ function extractJsTsImportsAndExports(relPath, cleanCode, findings) {
   const cjsPropRe = /^(?:module\.)?exports\.([A-Za-z0-9_$]+)\s*=/gm;
   while ((m = cjsPropRe.exec(cleanCode)) !== null) namedExports.push(m[1]);
 
-  const cjsObjMatch = cleanCode.match(/^\s*module\.exports\s*=\s*\{([\s\S]*?)\}/m);
-  if (cjsObjMatch) {
+  const cjsObjHead = /^\s*module\.exports\s*=\s*\{/m.exec(cleanCode);
+  if (cjsObjHead) {
     hasDefaultExport = true;
-    for (const part of cjsObjMatch[1].split(',')) {
-      const k = part.trim().split(/[:=]/)[0].trim();
-      if (/^[A-Za-z0-9_$]+$/.test(k)) namedExports.push(k);
+    const openIdx = cjsObjHead.index + cjsObjHead[0].length - 1;
+    let braceDepth = 0;
+    let parenDepth = 0;
+    let bracketDepth = 0;
+    let quote = '';
+    let esc = false;
+    let segStart = openIdx + 1;
+    let closed = false;
+    const segments = [];
+    for (let idx = openIdx; idx < cleanCode.length; idx++) {
+      const ch = cleanCode[idx];
+      if (quote) {
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === quote) quote = '';
+        continue;
+      }
+      if (ch === '\'' || ch === '"' || ch === '`') {
+        quote = ch;
+        continue;
+      }
+      if (ch === '{') {
+        braceDepth++;
+      } else if (ch === '}') {
+        braceDepth--;
+        if (braceDepth === 0) {
+          segments.push(cleanCode.slice(segStart, idx));
+          closed = true;
+          break;
+        }
+      } else if (ch === '(') {
+        parenDepth++;
+      } else if (ch === ')') {
+        parenDepth = Math.max(0, parenDepth - 1);
+      } else if (ch === '[') {
+        bracketDepth++;
+      } else if (ch === ']') {
+        bracketDepth = Math.max(0, bracketDepth - 1);
+      } else if (ch === ',' && braceDepth === 1 && parenDepth === 0 && bracketDepth === 0) {
+        segments.push(cleanCode.slice(segStart, idx));
+        segStart = idx + 1;
+      }
+    }
+    if (!closed) {
+      isDynamicCjsExports = true;
+    } else {
+      for (const rawSeg of segments) {
+        const seg = rawSeg.trim();
+        if (!seg) continue;
+        if (seg.startsWith('...') || seg.startsWith('[')) {
+          isDynamicCjsExports = true;
+          continue;
+        }
+        const keyMatch =
+          /^(?:async\s+)?(?:(?:get|set)\s+)?\*?\s*([A-Za-z0-9_$]+)\s*(?:[:,(=]|$)/.exec(seg) ||
+          /^(['"])([A-Za-z0-9_$]+)\1\s*:/.exec(seg);
+        if (keyMatch) {
+          namedExports.push(keyMatch[2] || keyMatch[1]);
+        } else {
+          isDynamicCjsExports = true;
+        }
+      }
     }
   } else if (/^\s*module\.exports\s*=/m.test(cleanCode)) {
     hasDefaultExport = true;
@@ -1804,7 +1975,7 @@ function scanRedos(item, cleanCode, fuzzEnabled, findings) {
         candidates.push({ pattern: m[1], flags: m[2] || '' });
       }
     }
-    const ctorRe = /new\s+RegExp\s*\(\s*(['"])((?:\\.|(?!\1).)+)\1(?:\s*,\s*(['"])([dgimsuvy]*)\3)?/g;
+    const ctorRe = /new\s+RegExp\s*\(\s*(['"])((?:\\.|(?!\1)[^\\])+)\1(?:\s*,\s*(['"])([dgimsuvy]*)\3)?/g;
     while ((m = ctorRe.exec(line)) !== null) {
       candidates.push({ pattern: unescapeJsStringLiteral(m[2]), flags: m[4] || '' });
     }

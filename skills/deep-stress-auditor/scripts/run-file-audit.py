@@ -7,6 +7,7 @@ verifies every raw finding (P0/P1/P2) against real callers, and builds the final
 import json
 import os
 import subprocess
+import time
 
 
 def normalize_str_list(raw, default=None, upper=False):
@@ -97,6 +98,18 @@ def run_ledger(subcmd, extra_args=None, stdin_obj=None, parse_json=True):
     if not parse_json:
         return proc.stdout
     return json.loads(proc.stdout)
+
+
+def run_ledger_with_retry(subcmd, extra_args=None, stdin_obj=None, parse_json=True, retries=3):
+    last_exc = None
+    for attempt in range(max(1, int(retries))):
+        try:
+            return run_ledger(subcmd, extra_args=extra_args, stdin_obj=stdin_obj, parse_json=parse_json)
+        except Exception as exc:
+            last_exc = exc
+            if attempt + 1 < retries:
+                time.sleep(0.25 * (attempt + 1))
+    raise last_exc
 
 
 SCAN_SCHEMA = {
@@ -275,6 +288,9 @@ log(
 
 phase("Per-File Deep Scan")
 processed_batches = 0
+file_retry_counts = {}
+max_file_retries = 2
+consecutive_failed_waves = 0
 while max_batches <= 0 or processed_batches < max_batches:
     wave_count = concurrency if max_batches <= 0 else min(concurrency, max_batches - processed_batches)
     next_res = run_ledger("next", ["--count", wave_count, "--claim", "--json"])
@@ -294,26 +310,66 @@ while max_batches <= 0 or processed_batches < max_batches:
     )
 
     wave_added = 0
+    wave_recorded = 0
+    wave_unclaimed = 0
     for batch, res in zip(batches, results):
         expected_files = [f["relPath"] for f in batch["files"]]
+        recorded_ok = False
         if not isinstance(res, dict) or ("scanned_files" not in res and "findings" not in res):
-            log(f"Warning: skipping malformed scan result for {batch['batchId']} ({', '.join(expected_files)})")
+            log(f"Warning: malformed scan result for {batch['batchId']} ({', '.join(expected_files)})")
+        else:
+            # Strictly record only the claimed batch files so 1-hop inspection never skips neighbor scans.
+            valid_findings, dropped_findings = sanitize_scan_findings(target_dir, res.get("findings") or [])
+            if dropped_findings:
+                log(f"Warning: dropped {dropped_findings} invalid finding(s) in {batch['batchId']}")
+            try:
+                rec = run_ledger_with_retry(
+                    "record",
+                    ["--stdin", "--json"],
+                    stdin_obj={"scanned_files": expected_files, "findings": valid_findings},
+                )
+                wave_added += int(rec.get("addedFindings", 0))
+                wave_recorded += 1
+                processed_batches += 1
+                recorded_ok = True
+            except Exception as exc:
+                log(f"Warning: record failed for {batch['batchId']} after retries: {exc}")
+        if recorded_ok:
             continue
-        # Strictly record only the claimed batch files so 1-hop inspection never skips neighbor scans.
-        valid_findings, dropped_findings = sanitize_scan_findings(target_dir, res.get("findings") or [])
-        if dropped_findings:
-            log(f"Warning: dropped {dropped_findings} invalid finding(s) in {batch['batchId']}")
-        try:
-            rec = run_ledger(
-                "record",
-                ["--stdin", "--json"],
-                stdin_obj={"scanned_files": expected_files, "findings": valid_findings},
-            )
-            wave_added += int(rec.get("addedFindings", 0))
-        except Exception as exc:
-            log(f"Warning: record failed for {batch['batchId']}: {exc}")
-    processed_batches += len(batches)
-    log(f"Wave complete: +{len(batches)} batches ({processed_batches} total), +{wave_added} raw findings saved")
+
+        retryable_files = []
+        for rel in expected_files:
+            attempts = file_retry_counts.get(rel, 0)
+            if attempts < max_file_retries:
+                file_retry_counts[rel] = attempts + 1
+                retryable_files.append(rel)
+        if retryable_files:
+            try:
+                unclaim_res = run_ledger_with_retry(
+                    "unclaim",
+                    ["--stdin", "--json"],
+                    stdin_obj={"files": retryable_files},
+                )
+                wave_unclaimed += int(unclaim_res.get("unclaimedCount", 0))
+            except Exception as exc:
+                log(f"Warning: unclaim failed for {batch['batchId']}: {exc}")
+                processed_batches += 1
+        else:
+            log(f"Warning: max retries exhausted for {batch['batchId']}; leaving batch failed")
+            processed_batches += 1
+
+    if wave_recorded == 0:
+        consecutive_failed_waves += 1
+        if consecutive_failed_waves >= 3:
+            log("Warning: aborting scan loop after 3 consecutive failed waves with zero recorded batches")
+            break
+    else:
+        consecutive_failed_waves = 0
+
+    log(
+        f"Wave complete: recorded={wave_recorded}/{len(batches)} "
+        f"(unclaimed={wave_unclaimed}, total_recorded={processed_batches}), +{wave_added} raw findings saved"
+    )
 
 if verify_raw:
     phase("Verify Findings (P0/P1/P2)")
