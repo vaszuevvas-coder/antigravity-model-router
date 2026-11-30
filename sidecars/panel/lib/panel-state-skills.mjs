@@ -459,29 +459,43 @@ export function clampSafeInt(val, min, max, fallback) {
 }
 
 export function getRuntimeHardwareCeilings(ceilingsOverride = null) {
-  if (ceilingsOverride && typeof ceilingsOverride === 'object') {
-    return ceilingsOverride;
-  }
+  let baseCeilings = null;
   try {
     if (panelRuntime.hardwareProfilerSync?.computeHardwareCeilings) {
-      return panelRuntime.hardwareProfilerSync.computeHardwareCeilings({
+      baseCeilings = panelRuntime.hardwareProfilerSync.computeHardwareCeilings({
         pluginRoot: join(__dirname, '..', '..', '..'),
       });
     }
   } catch {}
-  const ramMb = Math.max(1024, Math.round(totalmem() / (1024 * 1024)));
-  const cores = Math.max(1, (cpus() || []).length || 4);
-  return {
-    totalRamMb: ramMb,
-    totalRamGb: Math.max(1, Math.round(ramMb / 1024)),
-    logicalCores: cores,
-    gpuAvailable: false,
-    gpuName: '',
-    gpuTotalVramMb: 0,
-    maxVramMb: 4096,
-    maxRamBudgetMb: ramMb <= 8700 ? 4096 : ramMb <= 17500 ? 8192 : ramMb <= 35000 ? 16384 : 32768,
-    maxCpuThreads: Math.max(2, Math.min(64, cores - 4)),
+  if (!baseCeilings || typeof baseCeilings !== 'object' || Array.isArray(baseCeilings)) {
+    const ramMb = Math.max(1024, Math.round(totalmem() / (1024 * 1024)));
+    const cores = Math.max(1, (cpus() || []).length || 4);
+    baseCeilings = {
+      totalRamMb: ramMb,
+      totalRamGb: Math.max(1, Math.round(ramMb / 1024)),
+      logicalCores: cores,
+      gpuAvailable: false,
+      gpuName: '',
+      gpuTotalVramMb: 0,
+      maxVramMb: 4096,
+      maxRamBudgetMb: ramMb <= 8700 ? 4096 : ramMb <= 17500 ? 8192 : ramMb <= 35000 ? 16384 : 32768,
+      maxCpuThreads: Math.max(2, Math.min(64, cores - 4)),
+    };
+  }
+  const positiveOrFallback = (val, fallback) => {
+    const n = Number(val);
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : fallback;
   };
+  const merged = (ceilingsOverride && typeof ceilingsOverride === 'object' && !Array.isArray(ceilingsOverride))
+    ? { ...baseCeilings, ...ceilingsOverride }
+    : { ...baseCeilings };
+  const fallbackRam = positiveOrFallback(baseCeilings.maxRamBudgetMb, 4096);
+  const fallbackVram = positiveOrFallback(baseCeilings.maxVramMb, 4096);
+  const fallbackCpu = positiveOrFallback(baseCeilings.maxCpuThreads, 4);
+  merged.maxRamBudgetMb = positiveOrFallback(merged.maxRamBudgetMb, fallbackRam);
+  merged.maxVramMb = positiveOrFallback(merged.maxVramMb, fallbackVram);
+  merged.maxCpuThreads = positiveOrFallback(merged.maxCpuThreads, fallbackCpu);
+  return merged;
 }
 
 export function sanitizeStatePatch(patch = {}, options = {}) {
@@ -1022,18 +1036,37 @@ export async function getFloatingHudMod() {
   return panelRuntime.coreFloatingHud;
 }
 
+let taskProgressLoadInFlight = null;
+
 export async function getTaskProgressMod() {
   const tpPath = join(__dirname, '..', '..', '..', 'core', 'task-progress.mjs');
   try {
     const st = statSync(tpPath);
     if (!panelRuntime.coreTaskProgress?.getTaskProgressSnapshot || st.mtimeMs !== panelRuntime.coreTaskProgressMtime) {
-      panelRuntime.coreTaskProgressMtime = st.mtimeMs;
-      panelRuntime.coreTaskProgress = await import(`../../../core/task-progress.mjs?v=${Math.round(st.mtimeMs)}`).catch(() => panelRuntime.coreTaskProgress);
+      if (!taskProgressLoadInFlight) {
+        const targetMtime = st.mtimeMs;
+        taskProgressLoadInFlight = (async () => {
+          try {
+            const loaded = await import(`../../../core/task-progress.mjs?v=${Math.round(targetMtime)}`);
+            if (loaded && typeof loaded.getTaskProgressSnapshot === 'function') {
+              panelRuntime.coreTaskProgress = loaded;
+              panelRuntime.coreTaskProgressMtime = targetMtime;
+            }
+          } catch {} finally {
+            taskProgressLoadInFlight = null;
+          }
+          return panelRuntime.coreTaskProgress;
+        })();
+      }
+      return await taskProgressLoadInFlight;
     }
   } catch {
     if (!panelRuntime.coreTaskProgress?.getTaskProgressSnapshot) {
       try {
-        panelRuntime.coreTaskProgress = await import('../../../core/task-progress.mjs').catch(() => null);
+        const loaded = await import('../../../core/task-progress.mjs');
+        if (loaded && typeof loaded.getTaskProgressSnapshot === 'function') {
+          panelRuntime.coreTaskProgress = loaded;
+        }
       } catch {}
     }
   }
@@ -1183,17 +1216,24 @@ export function sanitizeSkillModesPatch(modesObj) {
   return cleaned;
 }
 
+function isPlainStateRecord(val) {
+  return Boolean(val && typeof val === 'object' && !Array.isArray(val));
+}
+
 export function loadState(options = {}) {
   const raw = safeReadJsonSync(resolvePanelStatePath(), () => ({}), { selfHeal: false });
-  const src = raw && typeof raw === 'object' ? { ...raw } : {};
+  const src = isPlainStateRecord(raw) ? { ...raw } : {};
   delete src.domains;
   for (const k of DEPRECATED_STATE_KEYS) {
     delete src[k];
   }
   const ceilings = getRuntimeHardwareCeilings(options?.ceilings);
+  const migratedCollapsed = migrateLegacyPanelCollapsedCards(src);
+  const sanitizedSrc = sanitizeStatePatch(src, { ceilings });
   const merged = {
     ...DEFAULT_STATE,
-    ...src,
+    ...sanitizedSrc,
+    ...(typeof src.updatedAt === 'string' && src.updatedAt.trim() ? { updatedAt: src.updatedAt } : {}),
     skillModes: sanitizeSkillModes(src.skillModes),
   };
   merged.ramMaxBudgetMb = clampSafeInt(
@@ -1216,7 +1256,6 @@ export function loadState(options = {}) {
   );
   merged.subscriptionTier = merged.subscriptionTier === 'ultra' ? 'ultra' : 'pro';
   merged.swarmWorkerTier = sanitizeSwarmWorkerTierForSubscription(merged.subscriptionTier, merged.swarmWorkerTier);
-  const migratedCollapsed = migrateLegacyPanelCollapsedCards(src);
   merged.panelTheme = normalizePanelThemeValue(merged.panelTheme) || 'glass_teal';
   merged.panelUiScale = normalizePanelUiScaleValue(merged.panelUiScale, 'auto') || 'auto';
   merged.panelViewMode = normalizePanelViewModeValue(merged.panelViewMode) || 'full';
@@ -1224,7 +1263,7 @@ export function loadState(options = {}) {
   const explicitLang = normalizeUiLanguageValue(src.uiLanguage);
   if (explicitLang) {
     merged.uiLanguage = explicitLang;
-  } else if (src.onboardingCompleted === true || src.hardwareProfiled === true) {
+  } else if (merged.onboardingCompleted === true || merged.hardwareProfiled === true) {
     merged.uiLanguage = 'ru';
   } else {
     merged.uiLanguage = 'en';
@@ -1243,15 +1282,20 @@ export function saveState(patch, options = {}) {
     resolvePanelStatePath(),
     () => ({ ...DEFAULT_STATE }),
     (prev) => {
-      const currentRaw = prev && typeof prev === 'object' ? { ...prev } : {};
+      const currentRaw = isPlainStateRecord(prev) ? { ...prev } : {};
       delete currentRaw.domains;
+      for (const k of DEPRECATED_STATE_KEYS) {
+        delete currentRaw[k];
+      }
       const migratedCurrentCollapsed = migrateLegacyPanelCollapsedCards(currentRaw);
       const baseCollapsed = migratedCurrentCollapsed !== null ? migratedCurrentCollapsed : { ...DEFAULT_COLLAPSED_PANEL_CARDS };
+      const sanitizedCurrent = sanitizeStatePatch(currentRaw, { ceilings });
       const current = {
         ...DEFAULT_STATE,
-        ...currentRaw,
+        ...sanitizedCurrent,
         uiLanguage: normalizeUiLanguageValue(currentRaw.uiLanguage)
-          || ((currentRaw.onboardingCompleted === true || currentRaw.hardwareProfiled === true) ? 'ru' : 'en'),
+          || ((sanitizedCurrent.onboardingCompleted === true || sanitizedCurrent.hardwareProfiled === true) ? 'ru' : 'en'),
+        panelTheme: normalizePanelThemeValue(currentRaw.panelTheme) || 'glass_teal',
         panelUiScale: normalizePanelUiScaleValue(currentRaw.panelUiScale, 'auto') || 'auto',
         panelViewMode: normalizePanelViewModeValue(currentRaw.panelViewMode) || 'full',
         panelFullTab: normalizePanelFullTabValue(currentRaw.panelFullTab) || 'cockpit',
@@ -1267,6 +1311,7 @@ export function saveState(patch, options = {}) {
       const next = {
         ...current,
         ...sanitized,
+        panelTheme: normalizePanelThemeValue(sanitized.panelTheme !== undefined ? sanitized.panelTheme : current.panelTheme) || 'glass_teal',
         skillModes: sanitizeSkillModes(mergedModes),
         panelBlockOrder: sanitizePanelBlockOrder(sanitized.panelBlockOrder || current.panelBlockOrder) || [...DEFAULT_PANEL_BLOCK_ORDER],
         panelCollapsedCards: sanitizeBooleanIdMap(
@@ -1334,17 +1379,39 @@ export function saveState(patch, options = {}) {
 }
 
 const PROJECT_PROFILE_TTL_MS = 30_000;
+const PROJECT_PROFILE_CACHE_MAX = 64;
 
 const projectProfileCache = new Map();
 
-// Авто-определение профиля проекта по файлам воркспейса (TTL 30с)
+function normPanelPathCacheKey(dir = '') {
+  const abs = resolve(String(dir || ''));
+  return process.platform === 'win32' ? abs.toLowerCase() : abs;
+}
+
+// Авто-определение профиля проекта по файлам воркспейса (TTL 30с, LRU<=64)
 export function detectProjectProfile(rootDir = process.cwd()) {
   const targetDir = (typeof rootDir === 'string' && rootDir.trim()) ? rootDir.trim() : process.cwd();
-  const key = resolve(targetDir);
+  const key = normPanelPathCacheKey(targetDir);
   const now = Date.now();
   const cached = projectProfileCache.get(key);
   if (cached && now - cached.ts < PROJECT_PROFILE_TTL_MS) {
+    // Refresh LRU order on hit
+    projectProfileCache.delete(key);
+    projectProfileCache.set(key, cached);
     return cached.value;
+  }
+  if (cached) {
+    projectProfileCache.delete(key);
+  }
+  for (const [k, entry] of projectProfileCache.entries()) {
+    if (!entry || now - entry.ts >= PROJECT_PROFILE_TTL_MS) {
+      projectProfileCache.delete(k);
+    }
+  }
+  while (projectProfileCache.size >= PROJECT_PROFILE_CACHE_MAX) {
+    const oldestKey = projectProfileCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    projectProfileCache.delete(oldestKey);
   }
   const value = detectProjectProfileUncached(targetDir);
   projectProfileCache.set(key, { ts: now, value });
@@ -1417,14 +1484,26 @@ const PLUGIN_SOURCE_LABELS = {
 };
 
 export function discoverSkills(activeWs = '') {
-  const wsKey = activeWs ? resolve(activeWs) : '';
+  const resolvedWs = activeWs ? resolve(activeWs) : '';
+  const wsKey = resolvedWs ? normPanelPathCacheKey(resolvedWs) : '';
   const now = Date.now();
   if (panelRuntime.discoverSkillsCache.value && panelRuntime.discoverSkillsCache.ws === wsKey && now - panelRuntime.discoverSkillsCache.ts < DISCOVER_SKILLS_TTL_MS) {
     return panelRuntime.discoverSkillsCache.value;
   }
-  const value = discoverSkillsUncached(wsKey);
+  const value = discoverSkillsUncached(resolvedWs);
   panelRuntime.discoverSkillsCache = { ts: now, ws: wsKey, value };
   return value;
+}
+
+function isDirOrSymlinkDir(parentDir, entry) {
+  if (!entry) return false;
+  if (entry.isDirectory()) return true;
+  if (!entry.isSymbolicLink()) return false;
+  try {
+    return statSync(join(parentDir, entry.name)).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 function discoverSkillsUncached(activeWs = '') {
@@ -1447,7 +1526,8 @@ function discoverSkillsUncached(activeWs = '') {
     if (!existsSync(skillsBaseDir)) return;
     try {
       for (const entry of readdirSync(skillsBaseDir, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue;
+        if (!isDirOrSymlinkDir(skillsBaseDir, entry)) continue;
+        if (BLOCKED_PROTO_KEYS.has(entry.name)) continue;
         const skillMdPath = join(skillsBaseDir, entry.name, 'SKILL.md');
         if (!existsSync(skillMdPath)) continue;
 
@@ -1461,17 +1541,18 @@ function discoverSkillsUncached(activeWs = '') {
           if (descMatch) desc = descMatch[1].trim().replace(/^['"]|['"]$/g, '');
         } catch {}
 
+        if (!name || BLOCKED_PROTO_KEYS.has(name)) continue;
         if (seen.has(name)) continue;
         seen.add(name);
 
         results.push({
           id: name,
-          title: SKILL_RU_TITLES[name] || name,
-          titleEn: SKILL_EN_TITLES[name] || name,
+          title: Object.hasOwn(SKILL_RU_TITLES, name) ? SKILL_RU_TITLES[name] : name,
+          titleEn: Object.hasOwn(SKILL_EN_TITLES, name) ? SKILL_EN_TITLES[name] : name,
           source: sourceLabel,
           sourceEn: sourceLabelEn || sourceLabel,
-          hint: SKILL_RU_HINTS[name] || desc.slice(0, 110) || 'Включается автоматически по смыслу вашей задачи',
-          hintEn: SKILL_EN_HINTS[name] || desc.slice(0, 110) || 'Activates automatically when relevant to your task',
+          hint: (Object.hasOwn(SKILL_RU_HINTS, name) ? SKILL_RU_HINTS[name] : '') || desc.slice(0, 110) || 'Включается автоматически по смыслу вашей задачи',
+          hintEn: (Object.hasOwn(SKILL_EN_HINTS, name) ? SKILL_EN_HINTS[name] : '') || desc.slice(0, 110) || 'Activates automatically when relevant to your task',
         });
       }
     } catch {}
@@ -1482,7 +1563,8 @@ function discoverSkillsUncached(activeWs = '') {
   if (existsSync(pluginsDir)) {
     try {
       for (const p of readdirSync(pluginsDir, { withFileTypes: true })) {
-        if (!p.isDirectory()) continue;
+        if (!isDirOrSymlinkDir(pluginsDir, p)) continue;
+        if (BLOCKED_PROTO_KEYS.has(p.name)) continue;
         const pluginDir = join(pluginsDir, p.name);
         const manifestPath = join(pluginDir, 'plugin.json');
         if (!existsSync(manifestPath)) continue;
@@ -1491,10 +1573,11 @@ function discoverSkillsUncached(activeWs = '') {
           if (entryCfg && entryCfg.enabled === false) continue;
           if (!entryCfg && p.name !== 'antigravity-model-router') continue;
         }
-        let shortLabel = PLUGIN_SOURCE_LABELS[p.name] || p.name;
+        const hasKnownLabel = Object.hasOwn(PLUGIN_SOURCE_LABELS, p.name);
+        let shortLabel = hasKnownLabel ? PLUGIN_SOURCE_LABELS[p.name] : p.name;
         try {
           const manifest = JSON.parse(readFileSync(manifestPath, 'utf-8'));
-          if (!PLUGIN_SOURCE_LABELS[p.name] && manifest?.displayName) {
+          if (!hasKnownLabel && manifest?.displayName) {
             shortLabel = String(manifest.displayName).trim();
           }
         } catch {}
@@ -1522,7 +1605,7 @@ function discoverSkillsUncached(activeWs = '') {
   if (existsSync(builtinPluginsDir)) {
     try {
       for (const bp of readdirSync(builtinPluginsDir, { withFileTypes: true })) {
-        if (bp.isDirectory()) {
+        if (isDirOrSymlinkDir(builtinPluginsDir, bp) && !BLOCKED_PROTO_KEYS.has(bp.name)) {
           scanSkillsDir(join(builtinPluginsDir, bp.name, 'skills'), 'Встроенный', 'Built-in');
         }
       }

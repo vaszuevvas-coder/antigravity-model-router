@@ -1757,6 +1757,14 @@ export async function dispatchChatMessageFromSidecar({
   if (cleanTitle) newArgs.push(`--title=${cleanTitle}`);
   newArgs.push(cliMessage);
   const newRes = await runner(newArgs);
+  if (signal?.aborted || newRes?.aborted) {
+    return {
+      ok: false,
+      aborted: true,
+      code: 'ABORTED',
+      error: String(newRes?.error || pickLang(uiLang, 'Отправка отменена по таймауту', 'Chat dispatch aborted')),
+    };
+  }
   if (!newRes || !newRes.ok) {
     return {
       ok: false,

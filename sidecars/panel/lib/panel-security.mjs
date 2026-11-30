@@ -50,7 +50,7 @@ export function isSafeCreatableFolderPath(rawPath = '') {
   if (/^[A-Za-z]:(?![\\/])/.test(trimmed)) return false;
   if (/[\r\n\0<>|"?*:]/.test(trimmed.replace(/^[A-Za-z]:/, ''))) return false;
   const parts = trimmed.split(/[\\/]/).filter(Boolean);
-  if (parts.some((p) => p === '..' || BLOCKED_PROTO_KEYS.has(p))) return false;
+  if (parts.some((p) => p === '..')) return false;
   return true;
 }
 
@@ -62,8 +62,6 @@ export function isValidWorkspaceDir(dir = '') {
   }
   if (/^[\\/]{2}/.test(trimmed)) return false;
   if (/^[A-Za-z]:(?![\\/])/.test(trimmed)) return false;
-  const parts = trimmed.split(/[\\/]/).filter(Boolean);
-  if (parts.some((p) => BLOCKED_PROTO_KEYS.has(p))) return false;
   try {
     const resolved = resolve(trimmed);
     if (/^[\\/]{2}/.test(resolved)) return false;
@@ -142,6 +140,7 @@ export function validateRequestOrigin(req, options = {}) {
   };
 
   const method = String(req.method || '').trim().toUpperCase();
+  if (!method) return false;
   const isReadMethod = method === 'GET' || method === 'HEAD' || method === 'OPTIONS';
   if (isReadMethod && !options.enforceGetOrigin) {
     return true;
@@ -177,8 +176,8 @@ export function validateRequestOrigin(req, options = {}) {
   }
   const hasValidToken = Boolean(expectedToken && providedToken && isValidSidecarToken(providedToken, expectedToken));
   const requireToken = Boolean(expectedToken && !options.allowAuthCodeExchange);
-  const isPost = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
-  if (requireToken && (isPost || options.enforceGetOrigin) && !hasValidToken) {
+  const isMutatingOrUnknown = !isReadMethod;
+  if (requireToken && (isMutatingOrUnknown || options.enforceGetOrigin) && !hasValidToken) {
     return false;
   }
   const hasSidecarAuth = Boolean(hasValidToken || secFetchSite === 'same-origin');
@@ -218,7 +217,7 @@ export function validateRequestOrigin(req, options = {}) {
   if (rawOrigin === undefined || rawOrigin === null || rawOrigin === '') {
     const rawReferer = getHdr('referer');
     if (!rawReferer) {
-      if (isPost) return hasValidPanelHdr || hasSidecarAuth;
+      if (isMutatingOrUnknown) return hasValidPanelHdr || hasSidecarAuth;
       if (secFetchSite === 'cross-site' && !hasValidPanelHdr && !hasSidecarAuth) return false;
       if (options.enforceGetOrigin && secFetchSite === 'same-site' && !hasValidPanelHdr && !hasSidecarAuth) return false;
       return true;
@@ -226,10 +225,10 @@ export function validateRequestOrigin(req, options = {}) {
     try {
       const refUrl = new URL(String(rawReferer));
       if (isWebviewScheme(refUrl.protocol)) {
-        return isPost ? (hasValidPanelHdr || hasSidecarAuth || secFetchSite !== 'cross-site') : true;
+        return isMutatingOrUnknown ? (hasValidPanelHdr || hasSidecarAuth || secFetchSite !== 'cross-site') : true;
       }
       if (isLoopbackHttpUrl(rawReferer) && isMatchingLoopbackPort(refUrl)) {
-        return isPost ? (hasValidPanelHdr || hasSidecarAuth || secFetchSite !== 'cross-site') : true;
+        return isMutatingOrUnknown ? (hasValidPanelHdr || hasSidecarAuth || secFetchSite !== 'cross-site') : true;
       }
       return false;
     } catch {
@@ -240,15 +239,15 @@ export function validateRequestOrigin(req, options = {}) {
   const originStr = String(rawOrigin).trim();
   if (!originStr) return false;
   if (originStr.toLowerCase() === 'null') {
-    return (isPost || options.enforceGetOrigin) ? (hasValidPanelHdr || hasSidecarAuth) : true;
+    return (isMutatingOrUnknown || options.enforceGetOrigin) ? (hasValidPanelHdr || hasSidecarAuth) : true;
   }
   try {
     const u = new URL(originStr);
     if (isWebviewScheme(u.protocol)) {
-      return isPost ? (hasValidPanelHdr || hasSidecarAuth) : true;
+      return isMutatingOrUnknown ? (hasValidPanelHdr || hasSidecarAuth) : true;
     }
     if (isLoopbackHttpUrl(originStr) && isMatchingLoopbackPort(u)) {
-      return isPost ? (hasValidPanelHdr || hasSidecarAuth) : true;
+      return isMutatingOrUnknown ? (hasValidPanelHdr || hasSidecarAuth) : true;
     }
     return false;
   } catch {

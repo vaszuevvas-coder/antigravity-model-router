@@ -22,7 +22,7 @@ export function writeSentinelPanelCache(wsRoot, currentState = {}, value = null)
   sentinelPanelCache.epoch = (Number(sentinelPanelCache.epoch) || 0) + 1;
   Object.assign(sentinelPanelCache, {
     ts: Date.now(),
-    wsKey: String(wsRoot || ''),
+    wsKey: normDaemonWsKey(wsRoot) || '',
     enabled: st.sentinelEnabled !== false,
     shadowTests: Boolean(st.sentinelShadowTests),
     value,
@@ -154,7 +154,7 @@ export async function fetchSentinelPanelStatus(wsRoot, currentState = {}, { forc
   const st = currentState && typeof currentState === 'object' ? currentState : {};
   const enabled = st.sentinelEnabled !== false;
   const shadowTests = Boolean(st.sentinelShadowTests);
-  const wsKey = String(wsRoot || '');
+  const wsKey = normDaemonWsKey(wsRoot) || '';
   const now = Date.now();
   if (
     !force &&
