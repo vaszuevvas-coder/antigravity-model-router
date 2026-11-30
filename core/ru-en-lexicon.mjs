@@ -252,7 +252,7 @@ export const RU_EN_STEM_ENTRIES = [
   ['сборк', ['build', 'pack', 'bundle', 'compile']],
   ['релиз', ['release', 'dist', 'manifest', 'pack']],
   ['установ', ['install', 'setup', 'deploy', 'copy']],
-  ['удалени', ['uninstall', 'remove', 'cleanup', 'purge']],
+  ['удалени', ['uninstall', 'remove', 'delete', 'unlink', 'cleanup', 'purge']],
   ['верси', ['version', 'semver', 'bump', 'tag']],
   ['реестр', ['registry', 'reg', 'hklm', 'win32']],
   ['процесс', ['process', 'pid', 'spawn', 'exec']],
@@ -302,7 +302,11 @@ export const RU_EN_STEM_ENTRIES = [
 
   // 16. Errors, Logs, Diagnostics & Localization
   ['ошибк', ['error', 'err', 'fault', 'fail', 'exception']],
-  ['сбо', ['fail', 'fault', 'crash', 'error']],
+  ['сбой', ['fail', 'fault', 'crash', 'error']],
+  ['сбоя', ['fail', 'fault', 'crash', 'error']],
+  ['сбоев', ['fail', 'fault', 'crash', 'error']],
+  ['сбои', ['fail', 'fault', 'crash', 'error']],
+  ['сбоем', ['fail', 'fault', 'crash', 'error']],
   ['исключен', ['exception', 'throw', 'catch', 'error']],
   ['стек', ['stack', 'trace', 'stacktrace', 'frame']],
   ['трасс', ['trace', 'stack', 'frame', 'span']],
@@ -332,6 +336,7 @@ export const LEXICON_ENTRY_COUNT = RU_EN_STEM_ENTRIES.length;
 
 // 3-character lowercase prefix bucket index for O(1) candidate lookup
 const PREFIX_INDEX = new Map();
+const PREFIX_ONLY_STEMS = new Set(['ключ']);
 for (const entry of RU_EN_STEM_ENTRIES) {
   const stem = entry[0];
   const key = stem.slice(0, 3);
@@ -389,7 +394,10 @@ export function expandRuQueryToEnTerms(query = '', options = {}) {
     for (const { bucket, headMatch } of candidateBuckets) {
       for (const [stem, terms] of bucket) {
         if (seenCandidateStems.has(stem)) continue;
-        const matched = headMatch ? (tok.startsWith(stem) || (stem.length >= 4 && tok.includes(stem))) : (stem.length >= 4 && tok.includes(stem));
+        const allowInfix = stem.length >= 4 && !PREFIX_ONLY_STEMS.has(stem);
+        const matched = headMatch
+          ? (tok.startsWith(stem) || (allowInfix && tok.includes(stem)))
+          : (allowInfix && tok.includes(stem));
         if (matched) {
           seenCandidateStems.add(stem);
           tokCandidates.push({ stem, terms, headMatch });

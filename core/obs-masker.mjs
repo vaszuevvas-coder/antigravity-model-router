@@ -782,9 +782,11 @@ export async function maskTerminalOutputSmart(rawOutput = '', exitCode = 0, opti
         ? `\n--- Verbatim Fault/Tail ---\n${verbatimBody}`
         : '';
       let masked = `${header}\n${gpuRes.summary}${verbatimFault}`;
-      let ccrHash = base.ccrHash || '';
+      const gpuSavedChars = base.originalChars - masked.length;
+      const ccrNetSavingsOk = base.originalChars >= 1200 && gpuSavedChars >= 600 && (masked.length + 140) < base.originalChars;
+      let ccrHash = ccrNetSavingsOk ? (base.ccrHash || '') : '';
       const ccrActive = options.enableCcr !== false && (Boolean(options.enableCcr || options.ccrHub) || base.originalChars >= 10000);
-      if (ccrActive && !ccrHash && base.originalChars >= 1200) {
+      if (ccrActive && ccrNetSavingsOk && !ccrHash) {
         try {
           const hub = options.ccrHub || knowledgeHub;
           const stored = hub?.storeCcrBlob?.({
@@ -797,10 +799,15 @@ export async function maskTerminalOutputSmart(rawOutput = '', exitCode = 0, opti
           if (stored?.ok && stored.hash) ccrHash = stored.hash;
         } catch {}
       }
-      if (ccrActive && ccrHash && !masked.includes(`CCR #${ccrHash}`)) {
+      if (ccrActive && ccrNetSavingsOk && ccrHash && !masked.includes(`CCR #${ccrHash}`)) {
         const maskedLines = masked.split('\n').length;
         const pct = Math.max(1, Math.min(99, Math.round((1 - (masked.length / Math.max(1, base.originalChars))) * 100)));
-        masked += `\n[📦 CCR #${ccrHash} | ${base.originalLines}L->${maskedLines}L (-${pct}%) · Retrieve: ram_ccr_retrieve(hash="${ccrHash}", query="...")]`;
+        const crumb = `\n[📦 CCR #${ccrHash} | ${base.originalLines}L->${maskedLines}L (-${pct}%) · Retrieve: ram_ccr_retrieve(hash="${ccrHash}", query="...")]`;
+        if ((masked.length + crumb.length) < base.originalChars) {
+          masked += crumb;
+        } else {
+          ccrHash = '';
+        }
       }
       return {
         masked,

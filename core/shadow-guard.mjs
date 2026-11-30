@@ -382,7 +382,7 @@ export function createShadowCheckpoint(params = {}) {
 
     if (preExisted && statOk && preSizeBytes <= MAX_BACKUP_SIZE_BYTES) {
       try {
-        copyFileSync(absPath, bakPath);
+        copyFileWithRetrySync(absPath, bakPath);
         backedUp = true;
       } catch {
         backedUp = false;
@@ -440,7 +440,7 @@ export function createShadowCheckpoint(params = {}) {
       const oldBak = join(checkpointsDir, `${old.id}.bak`);
       try {
         if (existsSync(oldBak)) {
-          unlinkSync(oldBak);
+          unlinkWithRetrySync(oldBak);
         }
       } catch {}
     }
@@ -963,13 +963,20 @@ export function rollbackTurn(turnId = 'latest', workspaceRoot = '', opts = {}) {
         return { ok: false, error: isEn ? `Turn not found: ${resolvedTurnId}` : `Ход не найден: ${resolvedTurnId}` };
       }
 
-      // Group earliest checkpoint per unique filePath so repeated edits in one turn revert to pre-turn baseline
-      const baselineByFile = new Map();
+      // First select true earliest pre-turn baseline per file across ALL turnCps;
+      // if that earliest baseline is already restored, skip the file instead of falling back to a mid-turn snapshot.
+      const earliestByFile = new Map();
       for (let i = turnCps.length - 1; i >= 0; i--) {
         const cp = turnCps[i];
-        if (!cp?.filePath || cp.restored) continue;
+        if (!cp?.filePath) continue;
         const fKey = normPathKey(cp.filePath);
-        if (!baselineByFile.has(fKey)) {
+        if (!earliestByFile.has(fKey)) {
+          earliestByFile.set(fKey, cp);
+        }
+      }
+      const baselineByFile = new Map();
+      for (const [fKey, cp] of earliestByFile.entries()) {
+        if (!cp.restored) {
           baselineByFile.set(fKey, cp);
         }
       }

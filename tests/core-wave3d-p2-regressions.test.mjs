@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -34,6 +35,16 @@ import {
 } from '../core/auto-verifier.mjs';
 import { scanHooksConfigFile } from '../core/agent-shield.mjs';
 import { computePatchedContent, simulateToolEditInMemory } from '../core/diff-patcher.mjs';
+import { createShadowCheckpoint, rollbackTurn } from '../core/shadow-guard.mjs';
+import {
+  createShadowWorktree,
+  discardShadowWorktree,
+  getShadowWorktreeDiff,
+  runInShadowWorktree,
+} from '../core/shadow-worktree.mjs';
+import { maskTerminalOutputSmart } from '../core/obs-masker.mjs';
+import { listPitfalls, recordPitfall } from '../core/pitfall-ledger.mjs';
+import { expandRuQueryToEnTerms } from '../core/ru-en-lexicon.mjs';
 
 const cleanupFns = [];
 registerSuiteLifecycle(test, { cleanupFns });
@@ -504,4 +515,241 @@ test('3D.2 AUD-098 & AUD-097: computePatchedContent detects overlapping matches 
   assert.equal(nulRes.valid, true);
   assert.equal(nulRes.checked, false);
 });
+
+// =============================================================================
+// Subgroup 3D.3 — Shadow Guard/Worktree, Obs-Masker, Pitfall Ledger & Lexicon (9 AUD-IDs)
+// =============================================================================
+
+test('3D.3 AUD-154 & AUD-153: shadow-guard uses retry copy/unlink on eviction and skips file when earliest turn baseline already restored', () => {
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  const cacheDir = makeTempDir('amr-3d3-sgcache-');
+  process.env.TUNNEL_CACHE_DIR = cacheDir;
+  try {
+    const ws = makeTempDir('amr-3d3-sgws-');
+    const target = path.join(ws, 'app.mjs');
+    fs.writeFileSync(target, 'export const v = 0;\n', 'utf8');
+
+    // Create two checkpoints in the same turn
+    const cp1 = createShadowCheckpoint({
+      filePath: target,
+      workspaceRoot: ws,
+      turnId: 'turn-153',
+      stepIdx: 1,
+    });
+    fs.writeFileSync(target, 'export const v = 1;\n', 'utf8');
+    const cp2 = createShadowCheckpoint({
+      filePath: target,
+      workspaceRoot: ws,
+      turnId: 'turn-153',
+      stepIdx: 2,
+    });
+    fs.writeFileSync(target, 'export const v = 2;\n', 'utf8');
+
+    // Simulate earliest baseline (cp1) already restored while mid-turn (cp2) is still restored:false
+    const cpDir = path.join(cacheDir, 'shadow-checkpoints');
+    const indexPath = path.join(cpDir, 'index.json');
+    const list = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+    for (const item of list) {
+      if (item.id === cp1.id) item.restored = true;
+      if (item.id === cp2.id) item.restored = false;
+    }
+    fs.writeFileSync(indexPath, JSON.stringify(list, null, 2), 'utf8');
+
+    const rb = rollbackTurn('turn-153', ws, { lang: 'en' });
+    assert.equal(rb.ok, false);
+    assert.equal(fs.readFileSync(target, 'utf8'), 'export const v = 2;\n');
+
+    // AUD-154: verify eviction deletes old .bak cleanly without throwing (MAX_CHECKPOINTS_PER_WORKSPACE=60)
+    for (let i = 0; i < 65; i++) {
+      fs.writeFileSync(target, `export const v = ${100 + i};\n`, 'utf8');
+      createShadowCheckpoint({ filePath: target, workspaceRoot: ws, turnId: `ev-${i}`, stepIdx: i });
+    }
+    const bakFiles = fs.readdirSync(cpDir).filter((f) => f.endsWith('.bak'));
+    assert.ok(bakFiles.length <= 60, `expected evicted .bak files <= 60, got ${bakFiles.length}`);
+  } finally {
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+  }
+});
+
+test('3D.3 AUD-206, AUD-207 & AUD-205: shadow-worktree prunes evicted sandboxes, preserves empty args & quoted PATH, and handles arrow/copy porcelain lines', () => {
+  const repo = makeTempDir('amr-3d3-wt-');
+  const cacheDir = makeTempDir('amr-3d3-wtcache-');
+  const git = (args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true });
+  git(['init']);
+  git(['config', 'user.email', 'test@example.com']);
+  git(['config', 'user.name', 'Test']);
+  fs.writeFileSync(path.join(repo, 'base.txt'), 'hello\n', 'utf8');
+  git(['add', 'base.txt']);
+  git(['commit', '-m', 'init']);
+
+  const wtIds = [];
+  for (let i = 0; i < 14; i++) {
+    const wt = createShadowWorktree({ workspaceRoot: repo, cacheDir, label: `wt-${i}` });
+    assert.equal(wt.ok, true, wt.error || 'createShadowWorktree failed');
+    wtIds.push(wt);
+  }
+  const wtList = git(['worktree', 'list', '--porcelain']);
+  // MAX_WORKTREES is 12, plus main repo = 13 max entries after eviction + prune
+  const worktreeCount = wtList.split(/\r?\n/).filter((l) => l.startsWith('worktree ')).length;
+  assert.ok(worktreeCount <= 13, `expected pruned worktree list <= 13, got ${worktreeCount}`);
+
+  const activeWt = wtIds[wtIds.length - 1];
+  try {
+    // AUD-207: empty-string arg preserved + quoted PATH entry handled
+    const prevPath = process.env.PATH;
+    if (process.platform === 'win32') {
+      process.env.PATH = `"${path.dirname(process.execPath)}";${prevPath || ''}`;
+    }
+    try {
+      const runRes = runInShadowWorktree({
+        id: activeWt.id,
+        cacheDir,
+        command: process.execPath,
+        args: ['-e', 'process.stdout.write(JSON.stringify(process.argv.slice(1)))', '--', 'first', '', 'third'],
+      });
+      assert.equal(runRes.ok, true);
+      assert.equal(runRes.stdout.trim(), '["first","","third"]');
+    } finally {
+      process.env.PATH = prevPath;
+    }
+
+    // AUD-205: git C (copy) porcelain classifies newPath as created without deleting oldPath;
+    // and non-win32 filenames containing ' -> ' are not split
+    fs.writeFileSync(path.join(activeWt.worktreePath, 'base.txt'), 'hello world line 1\nhello world line 2\n', 'utf8');
+    execFileSync('git', ['add', 'base.txt'], { cwd: activeWt.worktreePath, windowsHide: true });
+    execFileSync('git', ['commit', '-m', 'update base'], { cwd: activeWt.worktreePath, windowsHide: true });
+    execFileSync('git', ['config', 'diff.renames', 'copies'], { cwd: activeWt.worktreePath, windowsHide: true });
+    fs.copyFileSync(path.join(activeWt.worktreePath, 'base.txt'), path.join(activeWt.worktreePath, 'base-copy.txt'));
+    execFileSync('git', ['add', 'base-copy.txt'], { cwd: activeWt.worktreePath, windowsHide: true });
+    if (process.platform !== 'win32') {
+      fs.writeFileSync(path.join(activeWt.worktreePath, 'a -> b.txt'), 'arrow name\n', 'utf8');
+    }
+    const diffRes = getShadowWorktreeDiff({ id: activeWt.id, cacheDir });
+    assert.equal(diffRes.ok, true);
+    assert.ok(diffRes.changedFiles.some((f) => f.path === 'base-copy.txt' && f.status === 'created'));
+    assert.equal(diffRes.changedFiles.some((f) => f.path === 'base.txt' && f.status === 'deleted'), false);
+    if (process.platform !== 'win32') {
+      assert.ok(diffRes.changedFiles.some((f) => f.path === 'a -> b.txt' && f.status === 'created'));
+    }
+  } finally {
+    for (const wt of wtIds) {
+      try { discardShadowWorktree({ id: wt.id, cacheDir }); } catch {}
+    }
+  }
+});
+
+test('3D.3 AUD-077: maskTerminalOutputSmart skips CCR SmartCrumb when GPU summary bloats beyond net-savings guard', async () => {
+  const bloatedSummary = 'SUMMARY_LINE '.repeat(260); // ~3380 chars
+  const server = http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/api/tags') {
+      res.end(JSON.stringify({ models: [{ name: 'qwen3.5:9b', size: 6 * 1024 * 1024 * 1024 }] }));
+      return;
+    }
+    if (req.url === '/api/ps') {
+      res.end(JSON.stringify({ models: [{ name: 'qwen3.5:9b', size_vram: 6 * 1024 * 1024 * 1024 }] }));
+      return;
+    }
+    if (req.url === '/api/chat' || req.url === '/api/generate') {
+      res.end(JSON.stringify({ message: { content: bloatedSummary }, response: bloatedSummary }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end('{}');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+
+  const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
+  const tmpState = path.join(makeTempDir('amr-3d3-gpu-'), 'state.json');
+  fs.writeFileSync(
+    tmpState,
+    JSON.stringify({
+      gpuEnabled: true,
+      gpuAutoDistillLogs: true,
+      gpuEndpoint: `http://127.0.0.1:${port}`,
+      gpuChatModel: 'qwen3.5:9b',
+      gpuModel: 'qwen3.5:9b',
+      gpuMaxVramMb: 16384,
+    }),
+    'utf8'
+  );
+  process.env.TUNNEL_TEST_STATE_PATH = tmpState;
+  try {
+    let storeCalls = 0;
+    const fakeHub = {
+      storeCcrBlob() {
+        storeCalls++;
+        return { ok: true, hash: 'deadbeef77' };
+      },
+    };
+    // ~1700 chars in 18 unique lines with exitCode=1: maskTerminalOutput keeps verbatim (savedChars < 600),
+    // then maskTerminalOutputSmart invokes GPU which returns oversized bloatedSummary (> originalChars)
+    const inputLog = Array.from(
+      { length: 18 },
+      (_, i) => `err_${i} alpha_${i * 7} beta_${i * 13} gamma_${'w'.repeat((i % 7) + 4)} delta_${i * 19} omega_${i * 23} payload_${'z'.repeat(28)}`
+    ).join('\n');
+    const out = await maskTerminalOutputSmart(inputLog, 1, {
+      useGpu: true,
+      enableCcr: true,
+      ccrHub: fakeHub,
+      gpuTimeoutMs: 4000,
+      minFreeVramMb: 0,
+    });
+    assert.equal(out.gpuDistilled, true);
+    assert.equal(storeCalls, 0);
+    assert.doesNotMatch(out.masked, /CCR #/);
+  } finally {
+    if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('3D.3 AUD-101: pitfall-ledger keeps mirror aligned with primary and clamps non-numeric listPitfalls limit to 15', () => {
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  const cacheDir = makeTempDir('amr-3d3-plcache-');
+  const ws = makeTempDir('amr-3d3-plws-');
+  process.env.TUNNEL_CACHE_DIR = cacheDir;
+  try {
+    for (let i = 0; i < 6; i++) {
+      recordPitfall({
+        type: 'syntax_error',
+        fileName: `f${i}.mjs`,
+        summary: `Rule number ${i} avoid syntax issue`,
+        workspaceRoot: ws,
+      });
+    }
+    assert.equal(listPitfalls(null, ws).length, 6);
+    assert.equal(listPitfalls(Number.NaN, ws).length, 6);
+    assert.equal(listPitfalls('', ws).length, 6);
+    assert.equal(listPitfalls(2, ws).length, 2);
+
+    const mirrorList = JSON.parse(fs.readFileSync(path.join(cacheDir, 'pitfalls-ledger.json'), 'utf8'));
+    assert.equal(mirrorList.filter((x) => x.workspaceRoot).length, 6);
+  } finally {
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+  }
+});
+
+test('3D.3 AUD-148 & AUD-149: ru-en-lexicon blocks infix ключ / сборка->crash and maps удаление->delete,unlink', () => {
+  const benign = expandRuQueryToEnTerms('подключение и сборка модуля');
+  assert.equal(benign.matchedStems.includes('ключ'), false);
+  assert.equal(benign.enTerms.includes('key'), false);
+  assert.equal(benign.enTerms.includes('crash'), false);
+  assert.equal(benign.enTerms.includes('fail'), false);
+
+  const realFault = expandRuQueryToEnTerms('ключ доступа и сбой сети');
+  assert.equal(realFault.matchedStems.includes('ключ'), true);
+  assert.equal(realFault.enTerms.includes('key'), true);
+  assert.equal(realFault.enTerms.includes('crash'), true);
+
+  const delRes = expandRuQueryToEnTerms('удаление файла');
+  assert.equal(delRes.enTerms.includes('delete'), true);
+  assert.equal(delRes.enTerms.includes('unlink'), true);
+  assert.equal(delRes.enTerms.includes('remove'), true);
+});
+
 

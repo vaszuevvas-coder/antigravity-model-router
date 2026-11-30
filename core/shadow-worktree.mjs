@@ -179,8 +179,23 @@ export function createShadowWorktree(opts = {}) {
   const wtDir = join(paths.worktreesDir, id);
   const label = asStr(safeOpts.label, 120).replace(/\s+/g, ' ').trim() || (isEn ? `Sandbox ${basename(repoRoot)}` : `Песочница ${basename(repoRoot)}`);
 
+  const cleanupOrphanWorktree = (dir, repo) => {
+    try {
+      runGit(['worktree', 'remove', '--force', dir], repo, 6000);
+    } catch {}
+    try {
+      if (existsSync(dir)) {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 40 });
+      }
+    } catch {}
+    try {
+      runGit(['worktree', 'prune'], repo, 4000);
+    } catch {}
+  };
+
   const addRes = runGit(['worktree', 'add', '--detach', wtDir, headRes.stdout], repoRoot, 15000);
   if (!addRes.ok || !existsSync(wtDir)) {
+    if (existsSync(wtDir)) cleanupOrphanWorktree(wtDir, repoRoot);
     return { ok: false, error: addRes.stderr || (isEn ? 'Failed to create git worktree' : 'Не удалось создать git worktree') };
   }
 
@@ -195,14 +210,22 @@ export function createShadowWorktree(opts = {}) {
   };
 
   let evicted = [];
-  withFileLockSync(paths.indexFile, () => {
-    const entries = loadIndex(paths.indexFile).filter((e) => e && e.worktreePath && existsSync(e.worktreePath));
-    entries.unshift(entry);
-    if (entries.length > MAX_WORKTREES) {
-      evicted = entries.splice(MAX_WORKTREES);
-    }
-    atomicWriteJsonSync(paths.indexFile, { entries });
-  });
+  try {
+    withFileLockSync(paths.indexFile, () => {
+      const entries = loadIndex(paths.indexFile).filter((e) => e && e.worktreePath && existsSync(e.worktreePath));
+      entries.unshift(entry);
+      if (entries.length > MAX_WORKTREES) {
+        evicted = entries.splice(MAX_WORKTREES);
+      }
+      atomicWriteJsonSync(paths.indexFile, { entries });
+    });
+  } catch (lockErr) {
+    cleanupOrphanWorktree(wtDir, repoRoot);
+    return {
+      ok: false,
+      error: lockErr?.message || (isEn ? 'Failed to update git worktree index' : 'Не удалось обновить индекс git worktree'),
+    };
+  }
 
   for (const old of evicted) {
     try {
@@ -211,6 +234,14 @@ export function createShadowWorktree(opts = {}) {
         rmSync(old.worktreePath, { recursive: true, force: true, maxRetries: 6, retryDelay: 40 });
       }
     } catch {}
+  }
+  if (evicted.length > 0) {
+    const pruneRepos = new Set(evicted.map((old) => old.repoRoot || repoRoot));
+    for (const r of pruneRepos) {
+      try {
+        runGit(['worktree', 'prune'], r, 4000);
+      } catch {}
+    }
   }
 
   return { ok: true, ...entry };
@@ -288,7 +319,10 @@ function resolveWinExecutable(bin, cwd = '') {
   }
   const pathDirs = [
     dirname(process.execPath),
-    ...String(process.env.PATH || '').split(';').map((d) => d.trim()).filter(Boolean),
+    ...String(process.env.PATH || '')
+      .split(';')
+      .map((d) => d.trim().replace(/^"+|"+$/g, '').trim())
+      .filter(Boolean),
   ];
   for (const dir of pathDirs) {
     const hit = checkWithExts(join(dir, bin));
@@ -346,10 +380,11 @@ export function runInShadowWorktree(opts = {}) {
   }
 
   const rawCmd = asStr(safeOpts.command, 512).trim();
-  const explicitArgs = Array.isArray(safeOpts.args)
-    ? safeOpts.args.map((a) => asStr(a, 512)).filter(Boolean)
+  const hasExplicitArgs = Array.isArray(safeOpts.args) && safeOpts.args.some((a) => a !== null && a !== undefined);
+  const explicitArgs = hasExplicitArgs
+    ? safeOpts.args.filter((a) => a !== null && a !== undefined).map((a) => asStr(a, 512))
     : [];
-  const tokens = explicitArgs.length > 0 ? [rawCmd, ...explicitArgs] : parseArgvTokens(rawCmd);
+  const tokens = hasExplicitArgs ? [rawCmd, ...explicitArgs] : parseArgvTokens(rawCmd);
   if (tokens.length === 0 || !tokens[0]) {
     return { ok: false, exitCode: 1, stdout: '', stderr: '', error: isEn ? 'Command is not specified' : 'Команда не указана' };
   }
@@ -465,13 +500,18 @@ function computeDiffForEntry(entry, isEn) {
     const code = rawLine.slice(0, 2);
     const rawRest = rawLine.slice(3).trim();
     const isRename = code[0] === 'R' || code[1] === 'R';
-    if (isRename && rawRest.includes(' -> ')) {
+    const isCopy = code[0] === 'C' || code[1] === 'C';
+    if ((isRename || isCopy) && rawRest.includes(' -> ')) {
       const pair = splitGitRenamePaths(rawRest);
       if (pair) {
         const oldSafe = validateSafeRelPath(pair.oldPath);
         const newSafe = validateSafeRelPath(pair.newPath);
-        if (oldSafe && newSafe && oldSafe !== newSafe) {
+        if (isRename && oldSafe && newSafe && oldSafe !== newSafe) {
           changedFiles.push({ path: oldSafe, status: 'deleted' });
+          changedFiles.push({ path: newSafe, status: 'created' });
+          continue;
+        }
+        if (isCopy && newSafe) {
           changedFiles.push({ path: newSafe, status: 'created' });
           continue;
         }
@@ -481,16 +521,11 @@ function computeDiffForEntry(entry, isEn) {
         }
       }
     }
-    let rel = rawRest;
-    if (rel.includes(' -> ')) {
-      const pair = splitGitRenamePaths(rel);
-      rel = pair ? pair.newPath : rel.split(' -> ').pop().trim();
-    }
-    rel = unquoteGitPorcelainPath(rel);
+    const rel = unquoteGitPorcelainPath(rawRest);
     const safeRel = validateSafeRelPath(rel);
     if (!safeRel) continue;
     const isDeleted = code.includes('D');
-    const isAdded = code.includes('?') || code.includes('A');
+    const isAdded = code.includes('?') || code.includes('A') || isCopy;
     changedFiles.push({
       path: safeRel,
       status: isDeleted ? 'deleted' : (isAdded ? 'created' : 'modified'),

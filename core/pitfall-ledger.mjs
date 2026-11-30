@@ -250,7 +250,12 @@ export function recordPitfall(rawOpts = {}) {
       const others = Array.isArray(mirrorExisting)
         ? mirrorExisting.filter((item) => item && (!item.workspaceRoot || item.workspaceRoot !== normalizedWs))
         : [];
-      const sameWsList = updatedList.slice(0, MAX_PITFALLS);
+      // Re-read primaryPath inside mirror lock so concurrent recordPitfall calls never overwrite newer entries
+      const freshPrimary = loadFromFile(primaryPath);
+      const sourceList = freshPrimary.length > 0 ? freshPrimary : updatedList;
+      const sameWsList = sourceList
+        .filter((item) => item && (!normalizedWs || item.workspaceRoot === normalizedWs))
+        .slice(0, MAX_PITFALLS);
       return [...sameWsList, ...others].slice(0, MAX_PITFALLS * 4);
     });
   }
@@ -285,7 +290,9 @@ export function listPitfalls(limit = 15, workspaceRoot = '') {
     list = list.filter((item) => Boolean(item.workspaceRoot) && item.workspaceRoot === normalizedWs);
   }
 
-  return list.slice(0, Math.max(1, limit)).map((item) => ({
+  const rawLimit = (limit === null || limit === undefined || limit === '') ? NaN : Number(limit);
+  const safeLimit = Number.isFinite(rawLimit) ? Math.max(1, Math.round(rawLimit)) : 15;
+  return list.slice(0, safeLimit).map((item) => ({
     id: item.id,
     type: item.type,
     fileName: item.fileName,
