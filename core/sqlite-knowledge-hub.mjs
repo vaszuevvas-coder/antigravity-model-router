@@ -12,7 +12,7 @@ import os from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expandQueryBilingualStems } from './cpu-reranker.mjs';
-import { atomicWriteJsonSync, safeReadJsonSync, sleepSync, updateJsonAtomicSync } from './safe-json.mjs';
+import { safeReadJsonSync, sleepSync, updateJsonAtomicSync } from './safe-json.mjs';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
 import { redactSecretsInText } from './security-guard.mjs';
 

@@ -6,7 +6,6 @@
       --glass-inset: #08090b;
       --glass-pill-track: #0b0c0f;
       --glass-pill-active: #1e2028;
-      --specular-rim: none;
       --border-subtle: rgba(255, 255, 255, 0.10);
       --border-strong: rgba(255, 255, 255, 0.16);
       --border-hairline: rgba(255, 255, 255, 0.075);
@@ -46,16 +45,12 @@
       --text-rgb: 243, 244, 246;
       --gpu-chart-accent: #cbd5e1;
       --gpu-chart-soft: #e2e8f0;
-      --orb-a: transparent;
-      --orb-b: transparent;
-      --orb-c: transparent;
       --spring-ios: cubic-bezier(0.28, 1.12, 0.36, 1);
       --ease-apple: cubic-bezier(0.22, 1, 0.36, 1);
       --ease-enter: cubic-bezier(0.23, 1, 0.32, 1);
       --ease-exit: cubic-bezier(0.32, 0.72, 0, 1);
       --ease-vaul-drawer: cubic-bezier(0.32, 0.72, 0, 1);
       --ease-spring: cubic-bezier(0.34, 1.32, 0.64, 1);
-      --ease-flip-glide: cubic-bezier(0.2, 0, 0, 1);
       --ease-bar: cubic-bezier(0.22, 1, 0.36, 1);
       --motion-micro: 150ms;
       --motion-exit: 210ms;
@@ -64,7 +59,6 @@
       --motion-bar: 360ms;
       --press-scale: 0.97;
       --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.04);
-      --shadow-pill: none;
       --panel-ui-scale: 1;
       --shell-max-w: 780px;
       --r-xs: 2px;
@@ -121,7 +115,6 @@
       --c-teal-soft: #8ec5c6;
       --c-sand: #e3aa8b;
       --c-slate: #64748b;
-      --c-slate-dark: #334155;
       --c-slate-mid: #71757e;
       --c-slate-light: #cbd5e1;
       --c-sky: #7dd3fc;
@@ -14010,7 +14003,6 @@
       --c-teal-soft: #0f766e;
       --c-sand: #9a3412;
       --c-slate: #3f3f46;
-      --c-slate-dark: #18181b;
       --c-slate-mid: #52525b;
       --c-slate-light: #3f3f46;
       --c-sky: #1d4ed8;

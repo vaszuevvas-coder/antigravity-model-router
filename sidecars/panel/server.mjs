@@ -71,7 +71,6 @@ import {
   getBackgroundSentinelMod,
   invalidateSentinelPanelCache,
   normalizeSentinelSnapshotPayload,
-  sentinelPanelCache,
   writeSentinelPanelCache,
 } from './lib/panel-sentinel-adapter.mjs';
 import {
@@ -91,7 +90,6 @@ import {
   collectRoiTimeline,
   collectTelemetry,
   discoverUserProjectsForGraph,
-  gpuStatusPanelCache,
   invalidateGpuStatusPanelCache,
   invalidateGuardPulseCache,
   writeGpuStatusPanelCache,

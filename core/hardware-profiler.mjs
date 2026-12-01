@@ -12,7 +12,7 @@ import os from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
-import { atomicWriteJsonSync, safeReadJsonSync, updateJsonAtomicSync, withFileLockSync } from './safe-json.mjs';
+import { atomicWriteJsonSync, safeReadJsonSync, withFileLockSync } from './safe-json.mjs';
 import { normalizeLang } from './i18n.mjs';
 import {
   buildCatalogFallbackMap,

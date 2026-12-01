@@ -15,7 +15,7 @@ import os from 'node:os';
 import path, { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
-import { atomicWriteJsonSync, safeReadJsonSync, updateJsonAtomicSync } from './safe-json.mjs';
+import { safeReadJsonSync, updateJsonAtomicSync } from './safe-json.mjs';
 import {
   buildWorkspaceSimHashIndex,
   findNearDuplicateFunctions,
@@ -37,7 +37,7 @@ import {
   reviewGitDiffHunkLocally,
 } from './local-gpu-engine.mjs';
 import { redactSecretsInText } from './security-guard.mjs';
-import { normalizeLang, pickLang } from './i18n.mjs';
+import { normalizeLang } from './i18n.mjs';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
 import { lspBridge } from './lsp-bridge.mjs';
 import { knowledgeHub } from './sqlite-knowledge-hub.mjs';

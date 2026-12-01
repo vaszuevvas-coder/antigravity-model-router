@@ -13,7 +13,6 @@ import { atomicWriteJsonSync, safeReadJsonSync } from './safe-json.mjs';
 import { normalizeLang, readActiveUiLanguage } from './i18n.mjs';
 import { isPidAlive, resolveTunnelCacheDir } from './cache-dir.mjs';
 import {
-  TASK_PROGRESS_FILE,
   getTaskProgressSnapshot,
   setExplicitTaskProgress,
 } from './task-progress.mjs';

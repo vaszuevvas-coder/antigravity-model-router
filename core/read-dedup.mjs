@@ -9,7 +9,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, sta
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { peekActiveModelFromTranscript, resolveReadDedupPolicy } from './model-profile.mjs';
-import { atomicWriteJsonSync, safeReadJsonSync, updateJsonAtomicSync } from './safe-json.mjs';
+import { safeReadJsonSync, updateJsonAtomicSync } from './safe-json.mjs';
 import {
   clearReadSnapshots,
   computeMyersLineDelta,

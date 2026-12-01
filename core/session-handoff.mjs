@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { atomicWriteJsonSync, safeReadJsonSync, updateJsonAtomicSync } from './safe-json.mjs';
+import { safeReadJsonSync, updateJsonAtomicSync } from './safe-json.mjs';
 import { redactSecretsInText } from './security-guard.mjs';
 import { formatActiveSpecsForHandoff } from './reusable-blocks-specs.mjs';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';

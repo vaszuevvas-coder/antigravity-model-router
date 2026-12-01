@@ -233,15 +233,16 @@ export const MEDIA_RENDER_HARNESS_PROFILES = Object.freeze({
 /**
  * Builds shell-free FFmpeg arguments to merge RGB + luminance Matte into Windows Chromium-compatible WebM VP9 Alpha.
  */
-export function buildFfmpegAlphaMergeArgs({
-  rgbInput = 'rgb.mp4',
-  matteInput = 'matte.mp4',
-  outputPath = 'overlay-alpha.webm',
-  fps = 30,
-  width = 1920,
-  height = 1080,
-  crf = 18,
-} = {}) {
+export function buildFfmpegAlphaMergeArgs(rawOptions = {}) {
+  const {
+    rgbInput = 'rgb.mp4',
+    matteInput = 'matte.mp4',
+    outputPath = 'overlay-alpha.webm',
+    fps = 30,
+    width = 1920,
+    height = 1080,
+    crf = 18,
+  } = rawOptions && typeof rawOptions === 'object' && !Array.isArray(rawOptions) ? rawOptions : {};
   const safeW = Math.max(64, Math.round(Number(width) || 1920));
   const safeH = Math.max(64, Math.round(Number(height) || 1080));
   const safeFps = Math.max(12, Math.min(120, Math.round(Number(fps) || 30)));

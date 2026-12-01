@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-bwNNmzUh6gg4CjqGBReZWjkSUEuqlvLspabwtEBfLSo='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-8Y3LOjpRrN6A0VrWfvpgpy4RV+7Gwswf7FKVMq3kavw='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -17,7 +17,6 @@
       --glass-inset: #08090b;
       --glass-pill-track: #0b0c0f;
       --glass-pill-active: #1e2028;
-      --specular-rim: none;
       --border-subtle: rgba(255, 255, 255, 0.10);
       --border-strong: rgba(255, 255, 255, 0.16);
       --border-hairline: rgba(255, 255, 255, 0.075);
@@ -57,16 +56,12 @@
       --text-rgb: 243, 244, 246;
       --gpu-chart-accent: #cbd5e1;
       --gpu-chart-soft: #e2e8f0;
-      --orb-a: transparent;
-      --orb-b: transparent;
-      --orb-c: transparent;
       --spring-ios: cubic-bezier(0.28, 1.12, 0.36, 1);
       --ease-apple: cubic-bezier(0.22, 1, 0.36, 1);
       --ease-enter: cubic-bezier(0.23, 1, 0.32, 1);
       --ease-exit: cubic-bezier(0.32, 0.72, 0, 1);
       --ease-vaul-drawer: cubic-bezier(0.32, 0.72, 0, 1);
       --ease-spring: cubic-bezier(0.34, 1.32, 0.64, 1);
-      --ease-flip-glide: cubic-bezier(0.2, 0, 0, 1);
       --ease-bar: cubic-bezier(0.22, 1, 0.36, 1);
       --motion-micro: 150ms;
       --motion-exit: 210ms;
@@ -75,7 +70,6 @@
       --motion-bar: 360ms;
       --press-scale: 0.97;
       --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.04);
-      --shadow-pill: none;
       --panel-ui-scale: 1;
       --shell-max-w: 780px;
       --r-xs: 2px;
@@ -132,7 +126,6 @@
       --c-teal-soft: #8ec5c6;
       --c-sand: #e3aa8b;
       --c-slate: #64748b;
-      --c-slate-dark: #334155;
       --c-slate-mid: #71757e;
       --c-slate-light: #cbd5e1;
       --c-sky: #7dd3fc;
@@ -14021,7 +14014,6 @@
       --c-teal-soft: #0f766e;
       --c-sand: #9a3412;
       --c-slate: #3f3f46;
-      --c-slate-dark: #18181b;
       --c-slate-mid: #52525b;
       --c-slate-light: #3f3f46;
       --c-sky: #1d4ed8;
@@ -18753,7 +18745,6 @@
       '«Авто»': '"Auto"',
       '— они не загружаются заранее и активируются только под профильный запрос.': '— they are not preloaded and activate only for matching requests.',
       'Все в Авто': 'All to Auto',
-      'Импорт': 'Import',
       'Пресеты:': 'Presets:',
       'Найти в каталоге': 'Search catalog',
       'Проверить и импортировать': 'Audit & import',
@@ -18780,7 +18771,6 @@
       'Где показывать собранный ТЗ-промпт перед выполнением: скрытно в размышлениях или компактным блоком в чате.': 'Where to display the compiled spec prompt before execution: silently in thinking or as a compact block in chat.',
       'Скрытно в размышлениях, не засоряя чат': 'Silently in thinking without cluttering chat',
       'Выводить компактный детальный ТЗ-промпт в чат перед выполнением': 'Output a compact detailed spec prompt in chat before executing',
-      'Выкл': 'Off',
       'Авто M+': 'Auto M+',
       'Режим «Авто M+»: предлагает детальный опрос по развилкам в стартовом окне на крупных или новых задачах.': '"Auto M+" mode: offers a decision-tree interview in the Pre-Task Gate for large or ambiguous tasks.',
       'Режим «Авто M+»: на задачах M/L/XL агент сам собирает внутренний промпт по файлам, строкам и контрактам и сразу идёт по нему.': '"Auto M+" mode: on M/L/XL tasks the agent silently compiles an internal file/line/contract prompt and executes against it.',
@@ -18853,8 +18843,6 @@
       '↓ Скачать каскад под все лимиты': '↓ Download cascade for all limits',
       'Подобрать в чате': 'Pick in chat',
       'Лимит VRAM:': 'VRAM Limit:',
-      'Лимит': 'Limit',
-      'Потоки': 'Threads',
       'Включить GPU-помощник': 'Enable GPU copilot',
       'Включить пул потоков CPU': 'Enable CPU worker pool',
       '4 ГБ': '4 GB',
@@ -19033,7 +19021,6 @@
       'AgentShield и инстинкты проекта': 'AgentShield & Project Instincts',
       'Не проверено': 'Not checked',
       'Проверить AgentShield': 'Run AgentShield',
-      'Инстинкты проекта': 'Project Instincts',
       'Аудит конфигов MCP, хуков и': 'Audits MCP configs, hooks, and',
       'на секреты и prompt-injection.': 'for secrets and prompt injection.',
       'Нажмите «Инстинкты проекта» для просмотра накопленных паттернов.': 'Click "Project Instincts" to view learned workspace patterns.',
@@ -19093,11 +19080,6 @@
       'Карта графа': 'Graph Map',
       'Техдолг': 'Tech Debt',
       'Пульс защиты': 'Guard Pulse',
-      'Баги': 'Bugs',
-      'Щит': 'Shield',
-      'Инстинкты': 'Instincts',
-      'Риски': 'Risks',
-      'Среда': 'Env',
       '↻ Проверить всё': '↻ Check all',
       '↻ Всё': '↻ All',
       'Проверить всё (0 тк)': 'Check all (0 tok)',
@@ -19106,20 +19088,6 @@
       'Грабли, хрупкость и CB': 'Pitfalls, Fragility & CB',
       'Среда, GATES и техдолг': 'Env, GATES & Tech Debt',
       'Глубокий стресс-аудит (в чат)': 'Deep Stress Audit (to chat)',
-      'Карта': 'Map',
-      'Влияние и Diff': 'Blast & Diff',
-      'Горячие точки': 'Hotspots',
-      'Радиус влияния (0)': 'Blast Radius (0)',
-      'Хаб': 'God Node',
-      'Вид ⚙': 'View ⚙',
-      'Экспорт ▾': 'Export ▾',
-      'Слои и рендер': 'Layers & Render',
-      'Лимит узлов': 'Node Limit',
-      'Глубина обхода': 'Hop Depth',
-      'Снимок PNG': 'PNG Snapshot',
-      'Копировать': 'Copy',
-      'Зависимости и радиус влияния': 'Dependencies & Blast Radius',
-      'Карта проекта': 'Project Map',
       'Проект': 'Project',
       '0 узлов · 0 связей': '0 nodes · 0 edges',
       'Глобальный': 'Global',
@@ -19178,7 +19146,6 @@
       'CPU · 6 пот.': 'CPU · 6 thr.',
       '6 пот.': '6 thr.',
       'Активно': 'Active',
-      'Пауза': 'Paused',
       'Вручную': 'Manual',
       'GPU · Выкл': 'GPU · Off',
       'RAM · Выкл': 'RAM · Off',
@@ -19297,7 +19264,6 @@
       'Защита линтеров': 'Linter Guard',
       'без --no-verify': 'blocks --no-verify',
       'стойкость тестов': 'test strength',
-      'Плашка в ответе': 'Reply Badge',
       'модель и скиллы': 'model & skills',
       'инстинкты в навыки': 'instincts to skills',
       'заглушки и GATES': 'stubs & GATES',
@@ -19450,7 +19416,6 @@
       'Знакомство с The Tunnel': 'Meet The Tunnel',
       'Язык': 'Language',
       'Тариф': 'Plan',
-      'Режим': 'Mode',
       'Советник': 'Advisor',
       'Автопилот': 'Autopilot',
       'Профиль': 'Profile',
@@ -19656,7 +19621,6 @@
       'Если у воркера Роя закончилась квота модели, автоматически переключать его на доступную модель без потери памяти диалога': 'If a Swarm worker hits quota limits, automatically switch it to an available model without losing memory',
       'Скорость расхода квоты за 30/60 мин (Quota Burn-Rate Pacer)': 'Quota burn rate over 30/60 min (Quota Burn-Rate Pacer)',
       'Сбросить временные паузы (cooldown) моделей после ошибок 429': 'Reset temporary model cooldowns after 429 errors',
-      'Сводный статус буфера In-RAM и локальной видеомодели': 'Summary status of In-RAM buffer and local GPU model',
       'Сэкономлено токенов за счёт быстрых срезов и поиска в ОЗУ': 'Tokens saved via fast In-RAM slicing & search',
       'Сэкономлено токенов локальной видеомоделью GPU': 'Tokens saved via local GPU model',
       'Индекс триграмм BM25F, батчи воркеров и скорость CPU Cross-Reranker': 'BM25F trigram index, worker batches & CPU Cross-Reranker speed',
@@ -19682,8 +19646,6 @@
       'Собрать список установленных моделей и сразу отправить запрос в чат для поиска актуальных версий': 'Collect installed models and ask chat to check for newer versions',
       'Скачать дедуплицированный каскад моделей под все лимиты вашей видеокарты (с автофоллбэком на Hugging Face)': 'Download deduplicated model cascade for your VRAM limits (with Hugging Face fallback)',
       'Переключить на рекомендуемую GPU-модель': 'Switch to recommended GPU model',
-      'Сколько оперативной памяти выделить под быстрый кэш файлов и индекс проекта (ramMaxBudgetMb)': 'RAM budget allocated for fast file cache and project index (ramMaxBudgetMb)',
-      'Сколько рабочих потоков выделить пулу процессора для параллельного разбора AST, чанков и проверок (cpuMaxThreads)': 'Worker threads allocated to CPU pool for parallel AST parsing, chunking & checks (cpuMaxThreads)',
       'Сверхбыстрая проверка добавленных строк на необъявленные переменные и опциональный разбор диффа на локальной GPU': 'Ultra-fast check of added lines for undeclared variables and optional local GPU diff review',
       'Запустить мгновенную фоновую проверку контрактов и индексацию': 'Trigger immediate background contract check & indexing',
       'Сбросить накопленные предупреждения и находки Фонового Дозора': 'Clear accumulated Background Sentinel warnings & findings',
@@ -19860,19 +19822,8 @@
       'Общий переключатель связки RAM + GPU: ставит на паузу или восстанавливает активные модули': 'Master RAM + GPU switch: pauses or restores active local acceleration modules',
       'Кликните, чтобы включить или выключить быстрый кэш кода в оперативной памяти (RAM)': 'Click to toggle fast In-RAM code cache',
       'Кликните, чтобы включить или выключить локальную видеомодель GPU (Ollama)': 'Click to toggle local GPU model (Ollama)',
-      'Что делает: управляет локальным ускорением на вашем ПК — кэшем файлов в RAM, видеомоделями Ollama (GPU) и пулом потоков CPU. Зачем: переносит поиск, сжатие логов и первичный аудит на ваше железо с нулевой тратой облачных токенов.': 'What it does: manages local PC acceleration — In-RAM file cache, Ollama GPU models, and CPU worker pool.\nWhy: offloads search, log distillation, and pre-audit to your hardware at zero cloud token cost.',
       'Сводный статус буфера In-RAM и локальной видеомодели': 'Combined status of In-RAM cache and local GPU model',
-      'Память In-RAM: держит разобранные файлы, AST-карту и зависимости проекта в ОЗУ для срезов <1 мс.': 'In-RAM Memory: keeps parsed files, AST map, and project dependencies in RAM for <1 ms slices.',
-      'Включить или выключить быстрый кэш проекта в оперативной памяти (In-RAM)': 'Enable or disable fast In-RAM project cache',
-      'Включить In-RAM кэш': 'Enable In-RAM cache',
-      'Видеомодель GPU (Ollama): локальное сжатие логов, поиск по смыслу и ревью диффов без расхода облачной квоты.': 'GPU Model (Ollama): local log distillation, semantic search, and diff review at zero cloud quota.',
-      'Включить или выключить локального GPU-помощника (Ollama)': 'Enable or disable local GPU assistant (Ollama)',
-      'Включить GPU-помощник': 'Enable GPU assistant',
-      'Потоки CPU: пул фоновых воркеров для индекса триграмм BM25F, ранжирования поиска и микро-тестов.': 'CPU Threads: background worker pool for BM25F trigram indexing, search reranking, and micro-tests.',
-      'Включить или выключить многопоточный пул CPU (разбор AST, чанки, поиск)': 'Enable or disable multi-core CPU worker pool (AST parsing, chunking, search)',
-      'Включить пул потоков CPU': 'Enable CPU thread pool',
       'Сколько оперативной памяти выделить под быстрый кэш файлов и индекс проекта (ramMaxBudgetMb)': 'How much system RAM to allocate for the fast file cache and project index (ramMaxBudgetMb)',
-      'Сколько видеопамяти (VRAM) разрешено занимать локальным моделям Ollama, чтобы не мешать ОС, играм и рендеру': 'Maximum GPU VRAM local Ollama models may occupy so OS, games, and rendering stay responsive',
       'Сколько рабочих потоков выделить пулу процессора для параллельного разбора AST, чанков и проверок (cpuMaxThreads)': 'How many worker threads to allocate to the CPU pool for parallel AST parsing, chunking, and checks (cpuMaxThreads)',
       'Лимит оперативной памяти In-RAM': 'In-RAM cache budget limit',
       'Лимит видеопамяти GPU (VRAM)': 'GPU video memory limit (VRAM)',
@@ -23111,7 +23062,11 @@
         document.body.setAttribute('data-panel-theme', typeof normalizeUiTheme === 'function' ? normalizeUiTheme(s.panelTheme) : 'glass_teal');
       }
       if (typeof applyPanelCustomColorsDom === 'function') {
-        applyPanelCustomColorsDom(s.panelCustomColors || {}, s.panelTheme, true);
+        if (typeof isPanelCustomColorsSavePending === 'function' && isPanelCustomColorsSavePending()) {
+          applyPanelCustomColorsDom(undefined, s.panelTheme, false);
+        } else {
+          applyPanelCustomColorsDom(s.panelCustomColors || {}, s.panelTheme, true);
+        }
       }
 
       const activeLang = normalizeUiLanguage(s.uiLanguage);
@@ -37416,8 +37371,6 @@
       }
     });
 
-    let _suppressBlockClickUntil = 0;
-
     document.addEventListener('click', function (ev) {
       const optBtn = ev.target && ev.target.closest ? ev.target.closest('#lgCustomSelectMenu .lg-select-option') : null;
       if (optBtn && _openCustomSelectId) {
@@ -37434,13 +37387,6 @@
         ev.preventDefault();
         ev.stopPropagation();
         return;
-      } else if (Date.now() < _suppressBlockClickUntil && ev.target && ev.target.closest) {
-        const inDragHeader = ev.target.closest('.lg-card-head, summary, .ag-progress-top-row, .gd-full-rail, .unified-preset-top, #expertCircuitHeadRow, #expertPitfallsHeadRow, #expertKnowledgeHeadRow');
-        if (inDragHeader) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          return;
-        }
       }
       const clickedControl = ev.target && ev.target.closest ? ev.target.closest('button, summary') : null;
       if (ev && ev.detail > 0 && clickedControl && typeof clickedControl.blur === 'function') {
@@ -37451,10 +37397,6 @@
       if (target.tagName === 'INPUT' && target.type === 'checkbox') return;
       dispatchPanelAction(target, ev);
     });
-
-    (function setupBlockPointerDragAndDrop() {
-      // Drag-and-drop block reordering removed in favor of categorized left navigation.
-    })();
 
     document.addEventListener('keydown', function (ev) {
       if (_openCustomSelectId) {
@@ -42714,13 +42656,15 @@
               )) + '</div>'
             : '';
           if (!items.length) {
-            listEl.innerHTML = scopeHintHtml + '<div class="pg-insp-placeholder">' + (
+            const emptyMsgHtml = escapeHtml(
               pgState.inspectorTab === 'imports'
                 ? L('Нет видимых исходящих связей среди текущих узлов графа.', 'No visible outgoing dependencies among shown nodes.')
                 : L('Ни один из показанных узлов напрямую не зависит от этого элемента.', 'No shown nodes directly depend on this item.')
-            ) + '</div>';
+            );
+            const placeholderHtml = scopeHintHtml + '<div class="pg-insp-placeholder">' + emptyMsgHtml + '</div>';
+            listEl.innerHTML = placeholderHtml;
           } else {
-            listEl.innerHTML = scopeHintHtml + items.map(function (edgeItem) {
+            const rowsHtml = items.map(function (edgeItem) {
               const targetNode = pgState.nodeById.get(edgeItem.id);
               const displayLabel = targetNode && targetNode.isFolder ? targetNode.label : edgeItem.id;
               const kindBadge = node.isFolder && edgeItem.weight
@@ -42732,6 +42676,8 @@
                 '<span class="pg-dep-kind is-tag">' + escapeHtml(kindBadge) + '</span>' +
               '</button>';
             }).join('');
+            const depListHtml = scopeHintHtml + rowsHtml;
+            listEl.innerHTML = depListHtml;
           }
         }
       }
@@ -50296,7 +50242,13 @@
     let _activeCustomColors = {};
     let _appliedCustomVarNames = [];
     let _colorSaveTimer = 0;
+    let _colorSaveInFlight = 0;
+    let _colorSaveSeq = 0;
     let _colorRedrawRaf = 0;
+
+    function isPanelCustomColorsSavePending() {
+      return Boolean(_colorSaveTimer || _colorSaveInFlight > 0);
+    }
 
     function panelColorHexToRgb(hex) {
       if (typeof hex !== 'string' || !PANEL_HEX6_RE.test(hex.trim())) return null;
@@ -50752,18 +50704,34 @@
       const clean = sanitizeClientCustomColors(nextColors);
       const immediate = Boolean(opts && opts.immediate);
       const statusMsg = opts && opts.statusMsg ? String(opts.statusMsg) : '';
+      const mySeq = ++_colorSaveSeq;
       applyPanelCustomColorsDom(clean, _activePanelTheme, true);
-      if (currentState && typeof currentState === 'object') {
-        currentState.panelCustomColors = clean;
-      }
 
       const commit = function () {
         _colorSaveTimer = 0;
-        void updateState({ panelCustomColors: clean }).then(function (ok) {
-          if (ok && statusMsg) {
-            flashStatus(statusMsg);
-          }
-        });
+        _colorSaveInFlight += 1;
+        Promise.resolve()
+          .then(function () {
+            return updateState({ panelCustomColors: clean });
+          })
+          .then(function (ok) {
+            _colorSaveInFlight = Math.max(0, _colorSaveInFlight - 1);
+            if (ok) {
+              if (mySeq === _colorSaveSeq && statusMsg) {
+                flashStatus(statusMsg);
+              }
+            } else if (mySeq === _colorSaveSeq && !isPanelCustomColorsSavePending()) {
+              const fallbackColors = currentState && typeof currentState === 'object' ? (currentState.panelCustomColors || {}) : {};
+              applyPanelCustomColorsDom(fallbackColors, _activePanelTheme, true);
+            }
+          })
+          .catch(function () {
+            _colorSaveInFlight = Math.max(0, _colorSaveInFlight - 1);
+            if (mySeq === _colorSaveSeq && !isPanelCustomColorsSavePending()) {
+              const fallbackColors = currentState && typeof currentState === 'object' ? (currentState.panelCustomColors || {}) : {};
+              applyPanelCustomColorsDom(fallbackColors, _activePanelTheme, true);
+            }
+          });
       };
 
       if (_colorSaveTimer) {

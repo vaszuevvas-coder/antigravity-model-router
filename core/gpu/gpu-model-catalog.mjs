@@ -349,7 +349,9 @@ export function loadBundledModelCatalog(pluginRoot = DEFAULT_PLUGIN_ROOT) {
  * Loads the effective catalog synchronously: uses a valid remote cache if it is at least as fresh
  * as the bundled catalog, otherwise falls back cleanly to bundled models-catalog.json.
  */
-export function loadEffectiveModelCatalog({ pluginRoot = DEFAULT_PLUGIN_ROOT, cacheDir = '', bypassMemoryCache = false } = {}) {
+export function loadEffectiveModelCatalog(rawOptions = {}) {
+  const { pluginRoot = DEFAULT_PLUGIN_ROOT, cacheDir = '', bypassMemoryCache = false } =
+    rawOptions && typeof rawOptions === 'object' && !Array.isArray(rawOptions) ? rawOptions : {};
   const root = pluginRoot ? resolve(String(pluginRoot)) : DEFAULT_PLUGIN_ROOT;
   const cachePath = resolveCatalogCachePath(root, cacheDir);
   const cacheKey = `${root}::${cachePath}`;
@@ -380,7 +382,8 @@ export function loadEffectiveModelCatalog({ pluginRoot = DEFAULT_PLUGIN_ROOT, ca
   return effective;
 }
 
-export function getModelCatalogMeta(opts = {}) {
+export function getModelCatalogMeta(rawOpts = {}) {
+  const opts = rawOpts && typeof rawOpts === 'object' && !Array.isArray(rawOpts) ? rawOpts : {};
   const catalog = loadEffectiveModelCatalog(opts);
   const root = opts.pluginRoot ? resolve(String(opts.pluginRoot)) : DEFAULT_PLUGIN_ROOT;
   const cachePath = resolveCatalogCachePath(root, opts.cacheDir || '');
@@ -484,15 +487,16 @@ function defaultFetchHttpsJson(urlStr, timeoutMs = CATALOG_REMOTE_TIMEOUT_MS) {
  * Fetches fresh models-catalog.json from GitHub raw URL (TTL 7 days, strict schema validation,
  * offline fallback to cached/bundled catalog).
  */
-export async function refreshModelCatalogFromRemote({
-  pluginRoot = DEFAULT_PLUGIN_ROOT,
-  cacheDir = '',
-  remoteUrl = '',
-  force = false,
-  timeoutMs = CATALOG_REMOTE_TIMEOUT_MS,
-  fetchFn = null,
-  allowInTests = false,
-} = {}) {
+export async function refreshModelCatalogFromRemote(rawOptions = {}) {
+  const {
+    pluginRoot = DEFAULT_PLUGIN_ROOT,
+    cacheDir = '',
+    remoteUrl = '',
+    force = false,
+    timeoutMs = CATALOG_REMOTE_TIMEOUT_MS,
+    fetchFn = null,
+    allowInTests = false,
+  } = rawOptions && typeof rawOptions === 'object' && !Array.isArray(rawOptions) ? rawOptions : {};
   const root = pluginRoot ? resolve(String(pluginRoot)) : DEFAULT_PLUGIN_ROOT;
   const cachePath = resolveCatalogCachePath(root, cacheDir);
   const current = loadEffectiveModelCatalog({ pluginRoot: root, cacheDir, bypassMemoryCache: true });
@@ -784,13 +788,14 @@ export function selectOptimalModelPairFromCatalog(
  * Picks the next smaller fitting catalog model for a given role when Reality Check detects
  * RAM spill or unacceptable inference speed on the current model.
  */
-export function selectDowngradeModelFromCatalog({
-  currentModel = '',
-  role = 'chat',
-  currentVramMb = 0,
-  vramCapMb = 4096,
-  catalog = null,
-} = {}) {
+export function selectDowngradeModelFromCatalog(rawOptions = {}) {
+  const {
+    currentModel = '',
+    role = 'chat',
+    currentVramMb = 0,
+    vramCapMb = 4096,
+    catalog = null,
+  } = rawOptions && typeof rawOptions === 'object' && !Array.isArray(rawOptions) ? rawOptions : {};
   const cat = catalog || loadEffectiveModelCatalog();
   const list = role === 'embed' ? cat.embedModels : cat.chatModels;
   const curNorm = normalizeCatalogTag(currentModel);
@@ -810,7 +815,9 @@ export function selectDowngradeModelFromCatalog({
  * Passive zero-network, zero-spawn scanner of Ollama local manifest files on disk (<2ms).
  * Used during synchronous `install.js` first-run calibration so already-installed models are respected.
  */
-export function scanLocalOllamaManifestsSync({ modelsDir = '', env = process.env } = {}) {
+export function scanLocalOllamaManifestsSync(rawOptions = {}) {
+  const { modelsDir = '', env = process.env } =
+    rawOptions && typeof rawOptions === 'object' && !Array.isArray(rawOptions) ? rawOptions : {};
   const dirsToCheck = [];
   const pushDir = (d) => {
     const clean = String(d || '').trim();

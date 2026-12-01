@@ -242,7 +242,13 @@
     let _activeCustomColors = {};
     let _appliedCustomVarNames = [];
     let _colorSaveTimer = 0;
+    let _colorSaveInFlight = 0;
+    let _colorSaveSeq = 0;
     let _colorRedrawRaf = 0;
+
+    function isPanelCustomColorsSavePending() {
+      return Boolean(_colorSaveTimer || _colorSaveInFlight > 0);
+    }
 
     function panelColorHexToRgb(hex) {
       if (typeof hex !== 'string' || !PANEL_HEX6_RE.test(hex.trim())) return null;
@@ -698,18 +704,34 @@
       const clean = sanitizeClientCustomColors(nextColors);
       const immediate = Boolean(opts && opts.immediate);
       const statusMsg = opts && opts.statusMsg ? String(opts.statusMsg) : '';
+      const mySeq = ++_colorSaveSeq;
       applyPanelCustomColorsDom(clean, _activePanelTheme, true);
-      if (currentState && typeof currentState === 'object') {
-        currentState.panelCustomColors = clean;
-      }
 
       const commit = function () {
         _colorSaveTimer = 0;
-        void updateState({ panelCustomColors: clean }).then(function (ok) {
-          if (ok && statusMsg) {
-            flashStatus(statusMsg);
-          }
-        });
+        _colorSaveInFlight += 1;
+        Promise.resolve()
+          .then(function () {
+            return updateState({ panelCustomColors: clean });
+          })
+          .then(function (ok) {
+            _colorSaveInFlight = Math.max(0, _colorSaveInFlight - 1);
+            if (ok) {
+              if (mySeq === _colorSaveSeq && statusMsg) {
+                flashStatus(statusMsg);
+              }
+            } else if (mySeq === _colorSaveSeq && !isPanelCustomColorsSavePending()) {
+              const fallbackColors = currentState && typeof currentState === 'object' ? (currentState.panelCustomColors || {}) : {};
+              applyPanelCustomColorsDom(fallbackColors, _activePanelTheme, true);
+            }
+          })
+          .catch(function () {
+            _colorSaveInFlight = Math.max(0, _colorSaveInFlight - 1);
+            if (mySeq === _colorSaveSeq && !isPanelCustomColorsSavePending()) {
+              const fallbackColors = currentState && typeof currentState === 'object' ? (currentState.panelCustomColors || {}) : {};
+              applyPanelCustomColorsDom(fallbackColors, _activePanelTheme, true);
+            }
+          });
       };
 
       if (_colorSaveTimer) {

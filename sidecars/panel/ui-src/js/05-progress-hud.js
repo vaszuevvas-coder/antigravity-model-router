@@ -1929,8 +1929,6 @@
       }
     });
 
-    let _suppressBlockClickUntil = 0;
-
     document.addEventListener('click', function (ev) {
       const optBtn = ev.target && ev.target.closest ? ev.target.closest('#lgCustomSelectMenu .lg-select-option') : null;
       if (optBtn && _openCustomSelectId) {
@@ -1947,13 +1945,6 @@
         ev.preventDefault();
         ev.stopPropagation();
         return;
-      } else if (Date.now() < _suppressBlockClickUntil && ev.target && ev.target.closest) {
-        const inDragHeader = ev.target.closest('.lg-card-head, summary, .ag-progress-top-row, .gd-full-rail, .unified-preset-top, #expertCircuitHeadRow, #expertPitfallsHeadRow, #expertKnowledgeHeadRow');
-        if (inDragHeader) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          return;
-        }
       }
       const clickedControl = ev.target && ev.target.closest ? ev.target.closest('button, summary') : null;
       if (ev && ev.detail > 0 && clickedControl && typeof clickedControl.blur === 'function') {
@@ -1964,10 +1955,6 @@
       if (target.tagName === 'INPUT' && target.type === 'checkbox') return;
       dispatchPanelAction(target, ev);
     });
-
-    (function setupBlockPointerDragAndDrop() {
-      // Drag-and-drop block reordering removed in favor of categorized left navigation.
-    })();
 
     document.addEventListener('keydown', function (ev) {
       if (_openCustomSelectId) {

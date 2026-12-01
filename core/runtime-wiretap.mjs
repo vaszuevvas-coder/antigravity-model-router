@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { maskTerminalOutput } from './obs-masker.mjs';
 import { atomicWriteJsonSync, safeReadJsonSync, withFileLockSync } from './safe-json.mjs';
 import { checkCommandSecurity, checkFileSecurity, redactSecretsInText } from './security-guard.mjs';
-import { normalizeLang, pickLang } from './i18n.mjs';
+import { normalizeLang } from './i18n.mjs';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));

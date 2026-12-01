@@ -3454,13 +3454,15 @@
               )) + '</div>'
             : '';
           if (!items.length) {
-            listEl.innerHTML = scopeHintHtml + '<div class="pg-insp-placeholder">' + (
+            const emptyMsgHtml = escapeHtml(
               pgState.inspectorTab === 'imports'
                 ? L('Нет видимых исходящих связей среди текущих узлов графа.', 'No visible outgoing dependencies among shown nodes.')
                 : L('Ни один из показанных узлов напрямую не зависит от этого элемента.', 'No shown nodes directly depend on this item.')
-            ) + '</div>';
+            );
+            const placeholderHtml = scopeHintHtml + '<div class="pg-insp-placeholder">' + emptyMsgHtml + '</div>';
+            listEl.innerHTML = placeholderHtml;
           } else {
-            listEl.innerHTML = scopeHintHtml + items.map(function (edgeItem) {
+            const rowsHtml = items.map(function (edgeItem) {
               const targetNode = pgState.nodeById.get(edgeItem.id);
               const displayLabel = targetNode && targetNode.isFolder ? targetNode.label : edgeItem.id;
               const kindBadge = node.isFolder && edgeItem.weight
@@ -3472,6 +3474,8 @@
                 '<span class="pg-dep-kind is-tag">' + escapeHtml(kindBadge) + '</span>' +
               '</button>';
             }).join('');
+            const depListHtml = scopeHintHtml + rowsHtml;
+            listEl.innerHTML = depListHtml;
           }
         }
       }

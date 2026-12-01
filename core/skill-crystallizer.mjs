@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { safeReadJsonSync, sleepSync, updateJsonAtomicSync, atomicWriteJsonSync, withFileLockSync } from './safe-json.mjs';
+import { sleepSync, updateJsonAtomicSync, atomicWriteJsonSync, withFileLockSync } from './safe-json.mjs';
 import { ensureTunnelCacheDir, resolveTunnelCacheDir } from './cache-dir.mjs';
 import { listPitfalls } from './pitfall-ledger.mjs';
 import { matchSkillsAi } from './local-gpu-engine.mjs';

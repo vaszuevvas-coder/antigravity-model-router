@@ -1723,7 +1723,11 @@
         document.body.setAttribute('data-panel-theme', typeof normalizeUiTheme === 'function' ? normalizeUiTheme(s.panelTheme) : 'glass_teal');
       }
       if (typeof applyPanelCustomColorsDom === 'function') {
-        applyPanelCustomColorsDom(s.panelCustomColors || {}, s.panelTheme, true);
+        if (typeof isPanelCustomColorsSavePending === 'function' && isPanelCustomColorsSavePending()) {
+          applyPanelCustomColorsDom(undefined, s.panelTheme, false);
+        } else {
+          applyPanelCustomColorsDom(s.panelCustomColors || {}, s.panelTheme, true);
+        }
       }
 
       const activeLang = normalizeUiLanguage(s.uiLanguage);

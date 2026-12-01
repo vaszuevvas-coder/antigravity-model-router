@@ -13,7 +13,7 @@ import { basename, delimiter, dirname, extname, isAbsolute, join, relative, reso
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import vm from 'node:vm';
-import { atomicWriteJsonSync, safeReadJsonSync, updateJsonAtomicSync } from './safe-json.mjs';
+import { safeReadJsonSync, updateJsonAtomicSync } from './safe-json.mjs';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
 import { beginCpuLiveWork, endCpuLiveWork, loadCpuConfig, resolveCpuThreadBudget } from './cpu-worker-pool.mjs';
 import { localizeFaultWithV8Sbfl } from './cpu-sbfl-healer.mjs';

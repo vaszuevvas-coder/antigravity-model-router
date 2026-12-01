@@ -10,8 +10,8 @@ import http from 'node:http';
 import https from 'node:https';
 import os from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
-import { normalizeLang, pickLang, readActiveUiLanguage } from '../i18n.mjs';
-import { HF_GGUF_FALLBACK_MAP, buildGpuCascadeBundleForHardware, probeAnyGpu, resolveGpuModelPairForVramCap } from '../hardware-profiler.mjs';
+import { normalizeLang, readActiveUiLanguage } from '../i18n.mjs';
+import { HF_GGUF_FALLBACK_MAP, buildGpuCascadeBundleForHardware, resolveGpuModelPairForVramCap } from '../hardware-profiler.mjs';
 import {
   buildCatalogFallbackMap,
   buildCatalogVramMap,
