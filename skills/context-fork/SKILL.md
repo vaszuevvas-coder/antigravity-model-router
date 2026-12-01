@@ -7,9 +7,18 @@ description: Token-economy and context-isolation protocol for The Tunnel v4.12.2
 
 Save 80–95% context tokens while preserving EN-Internal / RU-User boundaries.
 
-## 1. RAM-First & Zero-Turn Slicing
+## 1. RAM-First, One-Shot Local Scout & Zero-Turn Slicing
 - Rely on `[Zero-Turn Gold Context]`, Function X-Ray badges, `ram_search`, `ram_slice`, and `ram_context_pack` before touching disk.
 - Avoid full reads on files `>150` lines because raw dumps evict active cache; use targeted `StartLine..EndLine` or `node <pluginRoot>/skills/program-slicer-ocd/scripts/slice-variable.mjs <file> <symbol>`.
+- **One-Shot Local Scout (`M+` tasks — 0 extra cloud turns)**:
+  - Multi-step recon -> `ram_batch_query` (chain up to 6 ops: `search` -> `fromStep: 0` `slice` -> `graph`/`symbols` in 1 call).
+  - Dependency/impact tracing -> `ram_graph_query` (`mode: "path" | "affected" | "clusters" | "god_nodes"`).
+  - Symbol refactors / type checks -> `lsp_references` + `lsp_diagnostics` (CPU compiler precision, 0 cloud reads).
+  - Test strength / regression hunt -> `mutation_guard_check` (1-point mutants) / `git_bisect_auto` (isolated worktree).
+  - Masked logs / past decisions -> `ram_ccr_retrieve(hash, query)` / `ram_memory_recall(mode: "index", query)`.
+```json
+{"steps":[{"op":"search","query":"handlePostToolUse"},{"op":"slice","fromStep":0,"topN":2,"skeleton":true}]}
+```
 
 ## 2. Subagent Search Forking (`SSSM 2026`)
 - Offload broad multi-file search or log triage to `research` (`Model: "flash_lite"`) so noise never enters main context. Pass `Role` in Russian (for user UI cards) and `Prompt` in compact English:

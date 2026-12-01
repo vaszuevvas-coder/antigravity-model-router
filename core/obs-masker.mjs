@@ -844,6 +844,226 @@ export async function maskTerminalOutputSmart(rawOutput = '', exitCode = 0, opti
   return { ...base, gpuDistilled: false };
 }
 
+const STACK_FRAME_PATTERNS = [
+  // Node / V8 / ESM file:// URL or path with line(:col) (allows Win32 drive colon like file:///C:/...)
+  /(?:at\s+[^\n(]*\(|\bat\s+|\()?(file:\/\/\/(?:[A-Za-z]:)?[^\s):'"<>]+):(\d+)(?::\d+)?\)?/g,
+  // Node / JS / TS / Go / Rust / Windows or POSIX path:line(:col)
+  /(?:^|[\s(['"`])((?:[A-Za-z]:[\\/]|[./\\])?[^\s:'"<>|()*?]+\.(?:mjs|cjs|js|jsx|ts|tsx|mts|cts|py|go|rs|java|kt|cs|cpp|c|h|hpp|rb|php|vue|svelte|json)):(\d+)(?::\d+)?/g,
+  // Python traceback: File "/path/to/file.py", line 42
+  /File\s+["']([^"'\n]+)["'],\s*line\s+(\d+)/g,
+  // TypeScript / MSBuild compiler style: path/file.ts(42,10)
+  /(?:^|[\s(['"`])((?:[A-Za-z]:[\\/]|[./\\])?[^\s:'"<>|()*?]+\.(?:mjs|cjs|js|jsx|ts|tsx|mts|cts|cs|cpp|c|h|hpp))\((\d+),\d+\)/g,
+];
+
+function isPathInsideWorkspaceRoot(absPath, absWsRoot) {
+  if (!absPath || !absWsRoot) return true;
+  const rel = path.relative(absWsRoot, absPath);
+  if (!rel || rel === '.') return true;
+  return !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+/**
+ * Extracts deduplicated workspace-scoped stack trace frames (`file` + `line`) from raw error/test output.
+ * Filters out `node:internal`, `node_modules`, URLs, UNC hosts, and paths outside `workspaceRoot`.
+ * @param {string} [rawText='']
+ * @param {{ workspaceRoot?: string, maxFrames?: number }} [options={}]
+ * @returns {Array<{ file: string, absPath: string, line: number }>}
+ */
+export function extractStackTraceFrames(rawText = '', { workspaceRoot = '', maxFrames = 3 } = {}) {
+  if (!rawText || typeof rawText !== 'string') return [];
+  const cap = Math.max(1, Math.min(6, Math.round(Number(maxFrames) || 3)));
+  const absWsRoot = workspaceRoot ? path.resolve(String(workspaceRoot)) : '';
+  const cleaned = rawText.slice(0, 128 * 1024).replace(ANSI_REGEX, '');
+  const lines = cleaned.split(/\r?\n/).slice(0, 400);
+  const frames = [];
+  const seenBuckets = new Set();
+
+  for (const rawLine of lines) {
+    if (!rawLine || rawLine.length > 2000) continue;
+    if (NOISY_FRAME_PATTERNS.some((rx) => rx.test(rawLine))) continue;
+
+    for (const baseRx of STACK_FRAME_PATTERNS) {
+      baseRx.lastIndex = 0;
+      let match;
+      while ((match = baseRx.exec(rawLine)) !== null) {
+        let rawPath = String(match[1] || '').trim();
+        const lineNum = Number.parseInt(match[2], 10);
+        if (!rawPath || !Number.isInteger(lineNum) || lineNum < 1 || lineNum > 2_000_000) continue;
+        if (/^(?:https?:|node:|webpack:|vite:|data:|<)/i.test(rawPath)) continue;
+        if (detectRemoteUncHost(rawPath)) continue;
+
+        if (/^file:\/\//i.test(rawPath)) {
+          try {
+            rawPath = fileURLToPath(rawPath);
+          } catch {
+            continue;
+          }
+        }
+        if (/(?:^|[\\/])node_modules(?:[\\/]|$)/i.test(rawPath)) continue;
+
+        let absPath = '';
+        if (path.isAbsolute(rawPath)) {
+          absPath = path.resolve(rawPath);
+        } else if (absWsRoot) {
+          absPath = path.resolve(absWsRoot, rawPath);
+        } else {
+          absPath = path.resolve(rawPath);
+        }
+
+        if (absWsRoot && !isPathInsideWorkspaceRoot(absPath, absWsRoot)) continue;
+
+        const relPath = absWsRoot
+          ? path.relative(absWsRoot, absPath).replace(/\\/g, '/')
+          : rawPath.replace(/\\/g, '/');
+        if (!relPath || relPath.startsWith('..')) continue;
+
+        const bucketKey = `${relPath.toLowerCase()}:${Math.floor(lineNum / 10)}`;
+        if (seenBuckets.has(bucketKey)) continue;
+        seenBuckets.add(bucketKey);
+
+        frames.push({ file: relPath, absPath, line: lineNum });
+        if (frames.length >= cap) return frames;
+      }
+    }
+  }
+
+  return frames;
+}
+
+/**
+ * Safe disk fallback for slicing failing stacktrace lines when RAM daemon is cold/unavailable.
+ * Strictly enforces workspace boundary, `.agentignore`, secret redaction, and hard byte/char caps.
+ * @param {Array<{ file?: string, absPath?: string, line?: number }>} [frames=[]]
+ * @param {{ workspaceRoot?: string, radius?: number, maxTotalChars?: number, maxFileBytes?: number }} [options={}]
+ * @returns {Array<{ file: string, line: number, startLine: number, endLine: number, snippet: string }>}
+ */
+export function sliceFailureFramesFromDiskFallback(
+  frames = [],
+  { workspaceRoot = '', radius = 8, maxTotalChars = 1600, maxFileBytes = 512 * 1024 } = {}
+) {
+  if (!Array.isArray(frames) || frames.length === 0 || !workspaceRoot) return [];
+  const absWsRoot = path.resolve(String(workspaceRoot));
+  const safeRadius = Math.max(2, Math.min(16, Math.round(Number(radius) || 8)));
+  const budget = Math.max(256, Math.min(3000, Math.round(Number(maxTotalChars) || 1600)));
+  const slices = [];
+  let usedChars = 0;
+
+  for (const frame of frames.slice(0, 5)) {
+    if (usedChars >= budget) break;
+    const rawTarget = frame?.absPath || frame?.file || '';
+    const lineNum = Number.parseInt(frame?.line, 10);
+    if (!rawTarget || !Number.isInteger(lineNum) || lineNum < 1) continue;
+
+    const absTarget = path.isAbsolute(rawTarget)
+      ? path.resolve(rawTarget)
+      : path.resolve(absWsRoot, rawTarget);
+    const sec = checkFileSecurity({
+      filePath: absTarget,
+      workspaceRoot: absWsRoot,
+      toolName: 'failure_triage',
+      enforceWorkspaceBoundary: true,
+    });
+    if (!sec?.allow) continue;
+
+    try {
+      if (!existsSync(absTarget)) continue;
+      const st = statSync(absTarget);
+      if (!st.isFile() || st.size <= 0 || st.size > maxFileBytes) continue;
+      const buf = readFileSync(absTarget);
+      if (buf.subarray(0, 512).includes(0)) continue;
+      const fileLines = buf.toString('utf8').split(/\r?\n/);
+      if (fileLines.length === 0) continue;
+
+      const startLine = Math.max(1, lineNum - safeRadius);
+      const endLine = Math.min(fileLines.length, lineNum + safeRadius);
+      const rendered = [];
+      for (let ln = startLine; ln <= endLine; ln++) {
+        const prefix = ln === lineNum ? `>L${ln}: ` : ` L${ln}: `;
+        rendered.push(`${prefix}${fileLines[ln - 1] ?? ''}`);
+      }
+      const cleanSnippet = redactSecretsInText(rendered.join('\n'));
+      const remaining = budget - usedChars;
+      const finalSnippet = cleanSnippet.length > remaining
+        ? `${cleanSnippet.slice(0, Math.max(0, remaining - 4)).trimEnd()}\n...`
+        : cleanSnippet;
+      if (!finalSnippet) continue;
+
+      const relFile = path.relative(absWsRoot, absTarget).replace(/\\/g, '/');
+      slices.push({
+        file: relFile,
+        line: lineNum,
+        startLine,
+        endLine,
+        snippet: finalSnippet,
+      });
+      usedChars += finalSnippet.length + relFile.length + 24;
+    } catch {}
+  }
+
+  return slices;
+}
+
+/**
+ * Formats a unified, bounded Failure Triage Packet combining masked fault output, RAM/disk stacktrace slices,
+ * optional SBFL suspect line, and optional bounded local GPU summary.
+ * @param {object} [params={}]
+ * @returns {string}
+ */
+export function formatFailureTriagePacket({
+  commandLine = '',
+  exitCode = 1,
+  maskedFault = '',
+  ccrHash = '',
+  slices = [],
+  sbflHint = '',
+  gpuSummary = '',
+  maxTotalChars = 2600,
+} = {}) {
+  const budget = Math.max(400, Math.min(4000, Math.round(Number(maxTotalChars) || 2600)));
+  const cleanCmd = String(commandLine || '').replace(/\s+/g, ' ').trim().slice(0, 72);
+  const cmdSuffix = cleanCmd ? ` | ${cleanCmd}` : '';
+  const safeCode = Number.isFinite(Number(exitCode)) && Number(exitCode) !== 0 ? Number(exitCode) : 1;
+
+  const parts = [`🩺 [Failure Triage Packet | exit=${safeCode}${cmdSuffix}]`];
+
+  const cleanGpu = String(gpuSummary || '').trim();
+  if (cleanGpu) {
+    parts.push(`🎮 GPU: ${cleanGpu.slice(0, 520)}`);
+  }
+
+  const cleanSbfl = String(sbflHint || '').trim();
+  if (cleanSbfl) {
+    parts.push(cleanSbfl.slice(0, 260));
+  }
+
+  const cleanFault = String(maskedFault || '').trim();
+  if (cleanFault) {
+    const faultBudget = slices.length > 0 ? 900 : 1650;
+    parts.push(cleanFault.length > faultBudget ? `${cleanFault.slice(0, faultBudget - 4).trimEnd()}\n...` : cleanFault);
+  }
+
+  if (Array.isArray(slices) && slices.length > 0) {
+    const sliceBlocks = [];
+    for (const s of slices.slice(0, 3)) {
+      if (!s?.file || !s?.snippet) continue;
+      sliceBlocks.push(`📍 ${s.file}:L${s.line || s.startLine} [L${s.startLine}-L${s.endLine}]\n${s.snippet}`);
+    }
+    if (sliceBlocks.length > 0) {
+      parts.push(sliceBlocks.join('\n'));
+    }
+  }
+
+  const cleanHash = String(ccrHash || '').trim();
+  const joinedSoFar = parts.join('\n');
+  if (cleanHash && !joinedSoFar.includes(cleanHash)) {
+    parts.push(`[📦 CCR #${cleanHash} · ram_ccr_retrieve(hash="${cleanHash}", query="...")]`);
+  }
+
+  const finalText = redactSecretsInText(parts.join('\n'));
+  if (finalText.length <= budget) return finalText;
+  return `${finalText.slice(0, Math.max(0, budget - 4)).trimEnd()}\n...`;
+}
+
 function isObsMaskerMainEntry() {
   const entry = process.argv[1];
   if (!entry) return false;

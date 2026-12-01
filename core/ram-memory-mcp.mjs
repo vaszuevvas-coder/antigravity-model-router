@@ -1335,6 +1335,88 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
     return { status: 200, body: { ok: false } };
   }
 
+  if (method === 'POST' && url === '/hook/failure-slices') {
+    const wsPath = typeof body.wsPath === 'string' ? body.wsPath.trim() : '';
+    const frames = Array.isArray(body.frames) ? body.frames.slice(0, 5) : [];
+    const radius = Math.max(2, Math.min(16, Math.round(Number(body.radius) || 8)));
+    const maxTotalChars = Math.max(256, Math.min(3000, Math.round(Number(body.maxTotalChars) || 1600)));
+    if (!st.enabled || !wsPath || frames.length === 0) {
+      return { status: 200, body: { ok: true, warm: false, slices: [] } };
+    }
+    const hasWarm = typeof targetEngine.hasWarmWorkspace === 'function'
+      ? targetEngine.hasWarmWorkspace(wsPath)
+      : false;
+    const ws = hasWarm ? targetEngine.getOrCreateWorkspace(wsPath) : null;
+    if (!ws || !ws.files || ws.files.size === 0) {
+      return { status: 200, body: { ok: true, warm: false, slices: [] } };
+    }
+
+    const slices = [];
+    let usedChars = 0;
+    for (const frame of frames) {
+      if (usedChars >= maxTotalChars) break;
+      const rawFile = typeof frame?.file === 'string' ? frame.file.trim() : '';
+      const rawAbs = typeof frame?.absPath === 'string' ? frame.absPath.trim() : '';
+      const lineNum = Number.parseInt(frame?.line, 10);
+      if ((!rawFile && !rawAbs) || !Number.isInteger(lineNum) || lineNum < 1) continue;
+
+      const absTarget = rawAbs && path.isAbsolute(rawAbs)
+        ? path.resolve(rawAbs)
+        : path.resolve(ws.absRoot, rawFile);
+      const sec = checkFileSecurity({
+        filePath: absTarget,
+        workspaceRoot: ws.absRoot,
+        toolName: 'failure_triage',
+        enforceWorkspaceBoundary: true,
+      });
+      if (!sec?.allow) continue;
+
+      const relNorm = path.relative(ws.absRoot, absTarget).replace(/\\/g, '/');
+      if (!relNorm || relNorm.startsWith('..')) continue;
+      const canonRel = typeof targetEngine._resolveCanonicalRel === 'function'
+        ? targetEngine._resolveCanonicalRel(ws, relNorm)
+        : relNorm;
+      const entry = ws.files.get(canonRel);
+      const buf = entry?.buf;
+      if (!buf || buf.length === 0) continue;
+
+      const lineOffsets = entry.lineOffsets;
+      const totalLines = Number(entry.lineCount || (lineOffsets ? lineOffsets.length : 0));
+      if (totalLines <= 0) continue;
+      const actualStart = Math.max(1, Math.min(totalLines, lineNum - radius));
+      const actualEnd = Math.max(actualStart, Math.min(totalLines, lineNum + radius));
+      let rawLines;
+      if (lineOffsets && lineOffsets.length >= actualStart) {
+        const startByte = lineOffsets[actualStart - 1] ?? 0;
+        const endByte = actualEnd < lineOffsets.length ? lineOffsets[actualEnd] : buf.length;
+        rawLines = buf.subarray(startByte, endByte).toString('utf8').replace(/\r?\n$/, '').split(/\r?\n/);
+      } else {
+        rawLines = buf.toString('utf8').split(/\r?\n/).slice(actualStart - 1, actualEnd);
+      }
+      const rendered = rawLines.map((lnText, idx) => {
+        const ln = actualStart + idx;
+        return `${ln === lineNum ? `>L${ln}: ` : ` L${ln}: `}${lnText}`;
+      });
+      const cleanSnippet = redactSecretsInText(rendered.join('\n'));
+      const remaining = maxTotalChars - usedChars;
+      const finalSnippet = cleanSnippet.length > remaining
+        ? `${cleanSnippet.slice(0, Math.max(0, remaining - 4)).trimEnd()}\n...`
+        : cleanSnippet;
+      if (!finalSnippet) continue;
+
+      slices.push({
+        file: canonRel,
+        line: lineNum,
+        startLine: actualStart,
+        endLine: actualEnd,
+        snippet: finalSnippet,
+      });
+      usedChars += finalSnippet.length + canonRel.length + 24;
+    }
+
+    return { status: 200, body: { ok: true, warm: true, slices } };
+  }
+
   if (method === 'GET' && url === '/gpu/status') {
     const snap = await getGpuStatusSnapshot();
     return { status: 200, body: { ok: true, ...snap } };

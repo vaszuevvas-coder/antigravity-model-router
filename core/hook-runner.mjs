@@ -768,6 +768,36 @@ async function queryRamDaemon(endpoint, payload = {}, timeoutMs = 60) {
 
 export { pickLiveRamDaemon, queryRamDaemon, rankLiveRamDaemons };
 
+const LOCAL_SCOUT_REFACTOR_RE = /\b(?:refactor|rename|migrate|contract|signature|interface|symbol|extract|split|decouple)\b|(?:рефактор|переимен|миграц|контракт|сигнатур|интерфейс|вынеси|раздели)/i;
+const LOCAL_SCOUT_DEBUG_RE = /\b(?:debug|fix|bug|error|fail|crash|regress|bisect|trace|flaky|broken)\b|(?:отлад|почин|исправ|баг|ошибк|упал|краш|регресс|бисект|падает|сломал)/i;
+
+/**
+ * Builds a single-line context-aware One-Shot Local Scout directive for M/L/XL tasks
+ * so the cloud model leverages lazy RAM/CPU/LSP tools without bloating static rules or S-grade turns.
+ * @param {{ grade?: string, intent?: string, prompt?: string, ramCacheEnabled?: boolean, isReadOnly?: boolean }} [params={}]
+ * @returns {string}
+ */
+export function buildLocalScoutDirective({
+  grade = 'M',
+  intent = '',
+  prompt = '',
+  ramCacheEnabled = true,
+  isReadOnly = false,
+} = {}) {
+  if (!ramCacheEnabled || isReadOnly) return '';
+  const normGrade = String(grade || '').trim().toUpperCase();
+  if (!normGrade || normGrade === 'S') return '';
+
+  const text = `${String(intent || '')} ${String(prompt || '')}`.trim();
+  if (LOCAL_SCOUT_REFACTOR_RE.test(text)) {
+    return '🧭 [Local Scout] Chain search+slice into 1 ram_batch_query + use lsp_references/lsp_diagnostics before symbol refactors.';
+  }
+  if (LOCAL_SCOUT_DEBUG_RE.test(text)) {
+    return '🧭 [Local Scout] Use ram_graph_query(mode="affected"), git_bisect_auto for regressions, or ram_ccr_retrieve for masked logs.';
+  }
+  return '🧭 [Local Scout] Batch multi-file recon into 1 ram_batch_query (search->slice->graph) & check ram_graph_query before serial reads.';
+}
+
 // Ленивые кэши модулей: каждый обработчик хука подгружает только нужные модули параллельно
 let shadowGuard = null;
 let autoVerifierMod = null;
@@ -2113,6 +2143,20 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
           }
         }
       } catch {}
+    }
+
+    // 2.7. One-Shot Local Scout: контекстная 1-строчная подсказка по скрытым RAM/CPU/LSP инструментам (M/L/XL)
+    if (!isContinuationMetaTurn) {
+      const scoutDir = buildLocalScoutDirective({
+        grade: budgetGrade,
+        intent: pruningResult?.domain || '',
+        prompt: userInput,
+        ramCacheEnabled: baseState.ramCacheEnabled !== false,
+        isReadOnly: isReadOnlyQuestion,
+      });
+      if (scoutDir) {
+        thinkingBudgetHint = thinkingBudgetHint ? `${thinkingBudgetHint}\n${scoutDir}` : scoutDir;
+      }
     }
 
     // 3.1. Запись текущей цели в Session Handoff и на общую доску задачи (Shared Task Blackboard)
@@ -4014,6 +4058,134 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
             charLen: safeCmdOutput.length,
             stepIdx,
           }, 35);
+        }
+      } catch {}
+    }
+
+    const rawExitCode = payload.exitCode ?? tr?.exitCode;
+    const parsedExitCode = (
+      rawExitCode !== undefined &&
+      rawExitCode !== null &&
+      rawExitCode !== '' &&
+      Number.isFinite(Number(rawExitCode))
+    )
+      ? Number(rawExitCode)
+      : null;
+    const exitCodeMatch = /\bCommand exited with code ([1-9]\d*)\b/i.exec(safeCmdOutput.slice(0, 600));
+    const effectiveExitCode = parsedExitCode !== null && parsedExitCode !== 0
+      ? parsedExitCode
+      : (exitCodeMatch ? Number(exitCodeMatch[1]) : (payload.error ? 1 : 0));
+    const isFailedCmd = Boolean(payload.error) || effectiveExitCode !== 0;
+
+    if (isFailedCmd && obsMasker?.formatFailureTriagePacket) {
+      try {
+        const cmdStr = String(args.CommandLine || args.command || args.cmd || '');
+        const rawFaultText = safeCmdOutput || safeErrStr;
+        if (rawFaultText) {
+          const enableCcr = state.sqliteKnowledgeEnabled !== false && !isEphemeralPostWs;
+          const maskedRes = obsMasker.maskTerminalOutput
+            ? obsMasker.maskTerminalOutput(rawFaultText, effectiveExitCode || 1, {
+                enabled: state.obsMasking !== false,
+                commandLine: cmdStr,
+                enableCcr,
+                workspaceRoot: wsPath,
+              })
+            : null;
+          const maskedFault = maskedRes?.masked || rawFaultText.slice(0, 1200);
+          let ccrHash = maskedRes?.ccrHash || '';
+
+          const frames = typeof obsMasker.extractStackTraceFrames === 'function'
+            ? obsMasker.extractStackTraceFrames(rawFaultText, { workspaceRoot: wsPath, maxFrames: 3 })
+            : [];
+          let slices = [];
+          if (frames.length > 0 && wsPath) {
+            let daemonSlicesRes = null;
+            if (state.ramCacheEnabled !== false) {
+              daemonSlicesRes = await queryRamDaemon('/hook/failure-slices', {
+                wsPath,
+                frames,
+                radius: 8,
+                maxTotalChars: 1600,
+              }, 80);
+            }
+            if (daemonSlicesRes?.warm && Array.isArray(daemonSlicesRes.slices) && daemonSlicesRes.slices.length > 0) {
+              slices = daemonSlicesRes.slices;
+            } else if (typeof obsMasker.sliceFailureFramesFromDiskFallback === 'function') {
+              slices = obsMasker.sliceFailureFramesFromDiskFallback(frames, {
+                workspaceRoot: wsPath,
+                radius: 8,
+                maxTotalChars: 1600,
+              });
+            }
+          }
+
+          let gpuSummary = '';
+          if (
+            rawFaultText.length > 4096 &&
+            Boolean(state.gpuEnabled) &&
+            state.gpuAutoDistillLogs !== false &&
+            remainingBudgetMs() >= 3200
+          ) {
+            try {
+              if (!ccrHash && enableCcr) {
+                const [hubMod] = await loadDepsByNames(['knowledgeHub']);
+                const ccrRes = hubMod?.knowledgeHub?.storeCcrBlob?.({
+                  text: rawFaultText,
+                  workspaceRoot: wsPath,
+                  source: 'failure_triage',
+                  commandHint: cmdStr,
+                  compressedChars: 900,
+                });
+                if (ccrRes?.ok && ccrRes.hash) ccrHash = ccrRes.hash;
+              }
+              const gpuBudgetMs = Math.min(2000, Math.max(800, remainingBudgetMs() - 1200));
+              const distillReq = {
+                text: rawFaultText,
+                workspaceRoot: wsPath,
+                mode: 'error_log',
+                query: cmdStr.slice(0, 160),
+                maxOutputTokens: 160,
+                minFreeVramMb: 5500,
+                strictTimeout: true,
+                timeoutMs: gpuBudgetMs,
+              };
+              let distillRes = await queryRamDaemon('/gpu/distill', distillReq, gpuBudgetMs);
+              if (!distillRes && localGpuMod?.distillText && remainingBudgetMs() >= 2600) {
+                const fbMs = Math.min(2000, Math.max(800, remainingBudgetMs() - 1000));
+                distillRes = await localGpuMod.distillText({ ...distillReq, timeoutMs: fbMs });
+              }
+              if (distillRes?.ok && distillRes.summary) {
+                gpuSummary = String(distillRes.summary).trim();
+              }
+            } catch {}
+          }
+
+          const shouldEmitPacket = slices.length > 0
+            || Boolean(gpuSummary)
+            || (state.obsMasking !== false && rawFaultText.length > 600 && maskedFault.length < rawFaultText.length);
+          if (shouldEmitPacket) {
+            if (maskedRes?.cpuCompressed && maskedRes.savedChars > 0) {
+              try {
+                const poolMod = await loadDepsByNames(['cpuWorkerPool']).then((r) => r[0]);
+                const cpuSavingKind = maskedRes.compressionKind === 'json' || maskedRes.wasCrushed ? 'json' : 'drain';
+                poolMod?.recordCpuCompressionSaving?.({
+                  kind: cpuSavingKind,
+                  savedChars: maskedRes.savedChars,
+                });
+              } catch {}
+            }
+            const packet = obsMasker.formatFailureTriagePacket({
+              commandLine: cmdStr,
+              exitCode: effectiveExitCode || 1,
+              maskedFault,
+              ccrHash,
+              slices,
+              gpuSummary,
+              maxTotalChars: 2600,
+            });
+            enqueuePostCommandHint(postConvoKey, packet);
+          }
+          return {};
         }
       } catch {}
     }

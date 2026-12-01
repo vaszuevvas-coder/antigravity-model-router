@@ -27,9 +27,11 @@ State: `~/.gemini/config/plugins/antigravity-model-router/router-state.json`
 
 ## 3. Cache Hygiene & Guardrails (v4.12.2)
 1. **Implicit Cache (`>=4096`/`>=2050`) & RAM-First**: Batch independent reads/turn; prefer `ram_search`/`ram_slice`/`ram_context_pack` & `[Zero-Turn Gold Context]` over full reads `>150L`.
-2. **Diff-Only & Masked CLI**: Never overwrite `>50L` (`edit_file`/`core/diff-patcher.mjs`). Quiet CLI (`-q`/`--silent`, pipe noisy output via `| node core/obs-masker.mjs --stdin`).
-3. **Self-Healing & Dedup**: Obey `[Blast Radius]`, `[Test-Impact]`, `[Pitfall Ledger]`, `[Read-Once Guard]`, `Auto-Handoff`, `CIRCUIT BREAKER TRIPPED`.
-4. **Local GPU Copilot (`gpu_distill`,`gpu_semantic_search`,`gpu_status`)**: Offload large logs/dumps/docs (`>150L`) via `gpu_distill` (`filePath` or `@file:<path>`, 0 cloud tokens) before reading exact edit lines via `ram_slice`; NEVER edit code on 12B.
-5. **SOTA**: `Context7` before `search_web`; `ast-codemod-refactor`(`>=3F`), `program-slicer-ocd`(`>150L`), `delta-bug-minimizer`(`ddmin`).
-6. **Karpathy Surgical Discipline**: Keep diffs strictly scoped to the request (`Simplicity First`); avoid speculative abstractions or shallow pass-through wrappers, and state assumptions explicitly before editing.
-7. **Badge (`showBadge:true`, `M/L/XL`)**: If `showBadge:true`, include a concise 1-line mode/scope summary in active UI language in chat text when starting `M/L/XL` work.
+2. **One-Shot Local Scout (`M+`)**: Chain multi-step lookup into 1 `ram_batch_query` (up to 6 ops: `search->slice->graph->symbols`) instead of 3–6 serial reads; use `ram_graph_query` (`path`/`affected`/`clusters`) for dependency tracing.
+3. **CPU/LSP Precision**: Use `lsp_references`/`lsp_diagnostics` before symbol refactors, `mutation_guard_check` to verify edge-case tests, `git_bisect_auto` for regression hunting, `ram_ccr_retrieve`/`ram_memory_recall` for masked logs & past episodes.
+4. **Diff-Only & Masked CLI**: Never overwrite `>50L` (`edit_file`/`core/diff-patcher.mjs`). Quiet CLI (`-q`/`--silent`, pipe noisy output via `| node core/obs-masker.mjs --stdin`).
+5. **Self-Healing & Dedup**: Obey `[Blast Radius]`, `[Test-Impact]`, `[Pitfall Ledger]`, `[Read-Once Guard]`, `Auto-Handoff`, `CIRCUIT BREAKER TRIPPED`.
+6. **Local GPU Copilot (`gpu_distill`,`gpu_semantic_search`,`gpu_status`)**: Offload large logs/dumps/docs (`>150L`) via `gpu_distill` (`filePath` or `@file:<path>`, 0 cloud tokens) before reading exact edit lines via `ram_slice`; NEVER edit code on 12B.
+7. **SOTA**: `Context7` before `search_web`; `ast-codemod-refactor`(`>=3F`), `program-slicer-ocd`(`>150L`), `delta-bug-minimizer`(`ddmin`).
+8. **Karpathy Surgical Discipline**: Keep diffs strictly scoped to the request (`Simplicity First`); avoid speculative abstractions or shallow pass-through wrappers, and state assumptions explicitly before editing.
+9. **Badge (`showBadge:true`, `M/L/XL`)**: If `showBadge:true`, include a concise 1-line mode/scope summary in active UI language in chat text when starting `M/L/XL` work.
