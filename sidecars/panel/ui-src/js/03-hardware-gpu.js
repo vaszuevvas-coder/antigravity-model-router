@@ -1027,6 +1027,7 @@
       const gpuBadge = document.getElementById('gpuUnitStateBadge');
       const gpuMetric = document.getElementById('gpuUnitMetricVal');
       const gpuGgufPill = document.getElementById('gpuUnitGgufPill');
+      const gpuTempPill = document.getElementById('gpuUnitTempPill');
       const gpuOp = document.getElementById('gpuUnitOpText');
       const gpuFill = document.getElementById('gpuUnitAfterglowFill');
       const gpuCapPct = document.getElementById('gpuUnitCapPct');
@@ -1064,8 +1065,20 @@
           ? (L(' · Скорость: prefill ', ' · Speed: prefill ') + (lastPrefillTps > 0 ? lastPrefillTps.toFixed(1) : '—') + ' / decode ' + (lastDecodeTps > 0 ? lastDecodeTps.toFixed(1) : '—') + ' tok/s')
           : '';
         const hwSensorsSuffix = (gpuEnabled && gpuHw.available && (liveTempC > 0 || liveUtilPct > 0))
-          ? ((isRu() ? ' · Ядро ' : ' · Core ') + liveUtilPct + '%' + (liveTempC > 0 ? (' ' + liveTempC + '°C') : ''))
+          ? ((isRu() ? ' · Ядро ' : ' · Core ') + liveUtilPct + '%')
           : '';
+        if (gpuTempPill) {
+          if (gpuEnabled && gpuHw.available && liveTempC > 0) {
+            gpuTempPill.style.display = 'inline-flex';
+            setHwTextIfChanged(gpuTempPill, liveTempC + '°C');
+            gpuTempPill.classList.toggle('is-warm', liveTempC >= 72 && liveTempC < 82);
+            gpuTempPill.classList.toggle('is-hot', liveTempC >= 82);
+            setHwTooltipTitle(gpuTempPill, L('Температура GPU: ', 'GPU temperature: ') + liveTempC + '°C');
+          } else {
+            gpuTempPill.style.display = 'none';
+            gpuTempPill.classList.remove('is-warm', 'is-hot');
+          }
+        }
         setHwMetricSplit(gpuMetric, usedVramGb, '/ ' + capGb + L(' ГБ', ' GB'));
         if (gpuCapPct) {
           setHwTextIfChanged(gpuCapPct, !gpuEnabled

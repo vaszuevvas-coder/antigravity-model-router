@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-gSvYZouG3mZZS7C0u40qSzYc68agxVaN5Mq2bLSKGow='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-lKtmgT7tRF5T80VljMiuMNZH9XoM+xf/0UJIX0lCV60='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -12715,17 +12715,33 @@
     }
 
     #swarmModeGroup.swarm-mode-grid {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 3px;
-      width: 100%;
-      max-width: 310px;
+      display: inline-flex;
+      flex-wrap: nowrap;
+      align-items: center;
+      gap: 2px;
+      width: auto;
+      max-width: 100%;
     }
 
     #swarmModeGroup.swarm-mode-grid .win-btn {
       justify-content: center;
-      padding: 3px 6px;
+      padding: 3px 7px;
       font-size: 10px;
+      white-space: nowrap;
+    }
+
+    @media (max-width: 560px) {
+      #swarmModeGroup.swarm-mode-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 3px;
+        width: 100%;
+        max-width: 310px;
+      }
+
+      #swarmModeGroup.swarm-mode-grid .win-btn {
+        padding: 3px 5px;
+      }
     }
 
     /* 7. Statistics: clickable legend buttons, crisp active period & non-error GPU accent */
@@ -12744,6 +12760,10 @@
 
     body:not([data-panel-theme="swiss_mono_light"]) .roi-legend-dot.is-gpu {
       background: var(--gpu-chart-accent);
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .stats-u3-layer-btn.is-gpu {
+      border-left-color: var(--gpu-chart-accent);
     }
 
     body:not([data-panel-theme="swiss_mono_light"]) .stats-u3-layer-btn.is-gpu .stats-u3-layer-pct {
@@ -12873,16 +12893,73 @@
       font-size: 10px;
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) label.toggle-chip-inline:has(#chk-gpuPreferHfMirror) {
+    body:not([data-panel-theme="swiss_mono_light"]) .full-workspace-shell > .window-body label.toggle-chip-inline:has(#chk-gpuPreferHfMirror) {
       width: 100%;
       box-sizing: border-box;
-      display: flex;
+      display: flex !important;
+      flex-direction: row !important;
       align-items: center;
       justify-content: space-between;
-      padding: 6px 10px;
+      gap: 10px;
+      padding: 7px 10px !important;
+      margin-top: 8px !important;
+      border-radius: var(--r-sm) !important;
+      background: var(--glass-inset) !important;
+      border: 1px solid var(--border-hairline) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .full-workspace-shell > .window-body label.toggle-chip-inline:has(#chk-gpuPreferHfMirror) .toggle-chip-text {
+      order: 1 !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .full-workspace-shell > .window-body label.toggle-chip-inline:has(#chk-gpuPreferHfMirror) input[type="checkbox"] {
+      order: 2 !important;
+      margin-left: auto !important;
+    }
+
+    .hw-unit-temp-pill {
+      display: inline-flex;
+      align-items: center;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 9px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.2;
+      padding: 1px 5px;
       border-radius: var(--r-sm);
+      white-space: nowrap;
+      flex-shrink: 0;
       background: var(--glass-inset);
       border: 1px solid var(--border-hairline);
+      color: var(--text-sub);
+    }
+
+    .hw-unit-temp-pill.is-warm {
+      color: var(--swiss-sand-soft);
+      border-color: rgba(212, 140, 87, 0.38);
+    }
+
+    .hw-unit-temp-pill.is-hot {
+      color: var(--status-err);
+      border-color: rgba(240, 72, 72, 0.42);
+    }
+
+    body[data-panel-view="full"][data-full-tab="hardware"] .full-workspace-shell > .window-body {
+      gap: 4px;
+    }
+
+    .full-workspace-shell > .window-body > #expertRamGpuFieldset.is-inline-accordion .lg-card-title.tune-summary-label {
+      font-size: 11.5px;
+      font-weight: 600;
+      line-height: 1.35;
+      letter-spacing: 0;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .skill-btn.active-auto {
+      background: var(--ui-active-bg) !important;
+      border-color: var(--ui-active-border) !important;
+      color: var(--ui-active-ink) !important;
+      box-shadow: none !important;
     }
 
     /* 9. Bugs tab: 2 top-level views, NO nested scroll-trap, readable KPI labels, clean wrapping */
@@ -14240,6 +14317,7 @@
                       <span class="hw-unit-badge" id="gpuUnitStateBadge">Проверка</span>
                       <span class="hw-unit-title" title="Видеомодель GPU (Ollama): локальное сжатие логов, поиск по смыслу и ревью диффов без расхода облачной квоты.">GPU</span>
                       <span class="hw-unit-gguf-pill" id="gpuUnitGgufPill" style="display: none;"></span>
+                      <span class="hw-unit-temp-pill" id="gpuUnitTempPill" style="display: none;"></span>
                     </span>
                     <label class="hw-unit-switch gpu-switch" id="gpuEnableSwitchLabel" title="Включить или выключить локального GPU-помощника (Ollama)">
                       <input type="checkbox" id="chk-gpuEnabled" data-action="toggleOption" data-key="gpuEnabled" aria-label="Включить GPU-помощник" />
@@ -24839,6 +24917,7 @@
       const gpuBadge = document.getElementById('gpuUnitStateBadge');
       const gpuMetric = document.getElementById('gpuUnitMetricVal');
       const gpuGgufPill = document.getElementById('gpuUnitGgufPill');
+      const gpuTempPill = document.getElementById('gpuUnitTempPill');
       const gpuOp = document.getElementById('gpuUnitOpText');
       const gpuFill = document.getElementById('gpuUnitAfterglowFill');
       const gpuCapPct = document.getElementById('gpuUnitCapPct');
@@ -24876,8 +24955,20 @@
           ? (L(' · Скорость: prefill ', ' · Speed: prefill ') + (lastPrefillTps > 0 ? lastPrefillTps.toFixed(1) : '—') + ' / decode ' + (lastDecodeTps > 0 ? lastDecodeTps.toFixed(1) : '—') + ' tok/s')
           : '';
         const hwSensorsSuffix = (gpuEnabled && gpuHw.available && (liveTempC > 0 || liveUtilPct > 0))
-          ? ((isRu() ? ' · Ядро ' : ' · Core ') + liveUtilPct + '%' + (liveTempC > 0 ? (' ' + liveTempC + '°C') : ''))
+          ? ((isRu() ? ' · Ядро ' : ' · Core ') + liveUtilPct + '%')
           : '';
+        if (gpuTempPill) {
+          if (gpuEnabled && gpuHw.available && liveTempC > 0) {
+            gpuTempPill.style.display = 'inline-flex';
+            setHwTextIfChanged(gpuTempPill, liveTempC + '°C');
+            gpuTempPill.classList.toggle('is-warm', liveTempC >= 72 && liveTempC < 82);
+            gpuTempPill.classList.toggle('is-hot', liveTempC >= 82);
+            setHwTooltipTitle(gpuTempPill, L('Температура GPU: ', 'GPU temperature: ') + liveTempC + '°C');
+          } else {
+            gpuTempPill.style.display = 'none';
+            gpuTempPill.classList.remove('is-warm', 'is-hot');
+          }
+        }
         setHwMetricSplit(gpuMetric, usedVramGb, '/ ' + capGb + L(' ГБ', ' GB'));
         if (gpuCapPct) {
           setHwTextIfChanged(gpuCapPct, !gpuEnabled
