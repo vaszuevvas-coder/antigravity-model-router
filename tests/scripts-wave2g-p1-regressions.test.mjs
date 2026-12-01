@@ -569,6 +569,14 @@ test('AUD-545 & AUD-547: capture-live-media reads real engine telemetry fields a
 });
 
 test('AUD-546, AUD-550..552, AUD-557, AUD-560, AUD-563..565: CDP scripts fail fast on early exit, kill tree before SIGKILL, and clean WS/timers', async () => {
+  const sharedRuntimeText = fs.readFileSync(path.join(ROOT_DIR, 'scripts', 'lib', 'media-runtime.mjs'), 'utf8');
+  const sharedTaskkillIdx = sharedRuntimeText.indexOf("'taskkill'");
+  const sharedSigkillIdx = sharedRuntimeText.indexOf("proc.kill('SIGKILL')");
+  assert.ok(
+    sharedTaskkillIdx > 0 && sharedSigkillIdx > sharedTaskkillIdx,
+    'scripts/lib/media-runtime.mjs: taskkill /T /F must run before proc.kill(\'SIGKILL\')'
+  );
+
   const cdpFiles = [
     'scripts/capture-live-media.mjs',
     'scripts/capture-shorts-ru-media.mjs',
@@ -578,9 +586,12 @@ test('AUD-546, AUD-550..552, AUD-557, AUD-560, AUD-563..565: CDP scripts fail fa
   ];
   for (const rel of cdpFiles) {
     const text = fs.readFileSync(path.join(ROOT_DIR, rel), 'utf8');
-    const taskkillIdx = text.indexOf("'taskkill'");
-    const sigkillIdx = text.indexOf("proc.kill('SIGKILL')");
-    assert.ok(taskkillIdx > 0 && sigkillIdx > taskkillIdx, `${rel}: taskkill /T /F must run before proc.kill('SIGKILL')`);
+    const usesSharedKill = /import\s*\{[^}]*\bkillBrowser\b[^}]*\}\s*from\s*'\.\/lib\/media-runtime\.mjs'/.test(text);
+    if (!usesSharedKill) {
+      const taskkillIdx = text.indexOf("'taskkill'");
+      const sigkillIdx = text.indexOf("proc.kill('SIGKILL')");
+      assert.ok(taskkillIdx > 0 && sigkillIdx > taskkillIdx, `${rel}: taskkill /T /F must run before proc.kill('SIGKILL')`);
+    }
     assert.match(text, /maxRetries:\s*5/);
     assert.match(text, /proc\.once\('exit'/);
     assert.match(text, /ws\.addEventListener\('close'/);
@@ -1112,6 +1123,58 @@ test('AUD-658, AUD-660 & AUD-744: render-showcase-8m-ru validates chapter cache/
   assert.equal(siblingSettled, true, 'All workers must settle before worker pool rejects');
   assert.ok(abortedHandles >= 1, 'Active handles must be aborted on first worker failure');
 });
+
+test('Shared media-runtime helpers and encodeStereoPcm16Wav clamp preserve contracts and edge safety', async () => {
+  const { decodeMonoWavSamples, createFfmpegPipeController } = await import('../scripts/lib/media-runtime.mjs');
+  const { encodeStereoPcm16Wav } = await import(
+    '../skills/programmatic-video-studio/scripts/compose-video-sfx.mjs'
+  );
+
+  // Short/invalid WAV buffers return empty Float32Array instead of throwing
+  assert.equal(decodeMonoWavSamples(null).length, 0);
+  assert.equal(decodeMonoWavSamples(Buffer.alloc(12)).length, 0);
+
+  // Round-trip mono PCM16 decode (3 samples: 0, +0.5, -0.5)
+  const monoBuf = Buffer.alloc(44 + 6);
+  monoBuf.write('RIFF', 0, 'ascii');
+  monoBuf.writeUInt32LE(36 + 6, 4);
+  monoBuf.write('WAVE', 8, 'ascii');
+  monoBuf.write('fmt ', 12, 'ascii');
+  monoBuf.writeUInt32LE(16, 16);
+  monoBuf.writeUInt16LE(1, 20);
+  monoBuf.writeUInt16LE(1, 22);
+  monoBuf.writeUInt32LE(48000, 24);
+  monoBuf.writeUInt32LE(96000, 28);
+  monoBuf.writeUInt16LE(2, 32);
+  monoBuf.writeUInt16LE(16, 34);
+  monoBuf.write('data', 36, 'ascii');
+  monoBuf.writeUInt32LE(6, 40);
+  monoBuf.writeInt16LE(0, 44);
+  monoBuf.writeInt16LE(16384, 46);
+  monoBuf.writeInt16LE(-16384, 48);
+  const decoded = decodeMonoWavSamples(monoBuf);
+  assert.equal(decoded.length, 3);
+  assert.ok(Math.abs(decoded[1] - 0.5) < 0.001);
+  assert.ok(Math.abs(decoded[2] + 0.5) < 0.001);
+
+  // encodeStereoPcm16Wav honors custom clamp and caps invalid/over-1 clamp values safely
+  const clampedWav = encodeStereoPcm16Wav(new Float32Array([1.5]), new Float32Array([-1.5]), 48000, { clamp: 0.98 });
+  assert.equal(clampedWav.readInt16LE(44), Math.round(0.98 * 32767));
+  assert.equal(clampedWav.readInt16LE(46), Math.round(-0.98 * 32767));
+  const cappedWav = encodeStereoPcm16Wav(new Float32Array([1.5]), new Float32Array([-1.5]), 48000, { clamp: 2.5 });
+  assert.equal(cappedWav.readInt16LE(44), 32767);
+  assert.equal(cappedWav.readInt16LE(46), -32767);
+
+  // createFfmpegPipeController respects errorPrefix on non-zero exit
+  const proc = spawn(process.execPath, ['-e', 'process.exit(2)'], {
+    stdio: ['pipe', 'ignore', 'pipe'],
+    windowsHide: true,
+  });
+  const ctrl = createFfmpegPipeController(proc, { errorPrefix: 'Custom FFmpeg failure' });
+  await assert.rejects(ctrl.finish(), /Custom FFmpeg failure \(2\)/);
+  assert.doesNotThrow(() => ctrl.abort());
+});
+
 
 
 

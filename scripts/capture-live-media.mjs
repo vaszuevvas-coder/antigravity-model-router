@@ -12,43 +12,14 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { findBrowserExecutable, killBrowser } from './lib/media-runtime.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 const OUT_MEDIA_DIR = path.join(ROOT_DIR, 'docs', 'media');
 
-function findBrowserExecutable() {
-  const envOverride = process.env.CDP_BROWSER_PATH || process.env.CHROME_PATH || process.env.EDGE_PATH;
-  if (envOverride && fs.existsSync(envOverride)) return envOverride;
-
-  const candidates = [];
-  if (process.platform === 'win32') {
-    const localAppData = process.env.LOCALAPPDATA || '';
-    const pf = process.env.ProgramFiles || 'C:\\Program Files';
-    const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
-    candidates.push(
-      path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-      path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-      path.join(localAppData, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-      path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-      path.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-      path.join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-    );
-  } else if (process.platform === 'darwin') {
-    candidates.push(
-      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-    );
-  } else {
-    candidates.push('/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/microsoft-edge');
-  }
-
-  for (const p of candidates) {
-    if (p && fs.existsSync(p)) return p;
-  }
-  return null;
-}
+export { killBrowser };
 
 function createIsolatedSidecarAppClass() {
   return class IsolatedSidecarApp {
@@ -160,22 +131,6 @@ function createIsolatedSidecarAppClass() {
       return new Promise((resolveClose) => srv.close(() => resolveClose()));
     }
   };
-}
-
-export function killBrowser(proc) {
-  if (!proc) return;
-  if (process.platform === 'win32' && proc.pid) {
-    try {
-      execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
-        stdio: 'ignore',
-        timeout: 5000,
-        windowsHide: true,
-      });
-    } catch {}
-  }
-  try {
-    if (!proc.killed) proc.kill('SIGKILL');
-  } catch {}
 }
 
 export async function launchBrowserCdp(browserExe, userDataDir) {

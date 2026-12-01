@@ -5,34 +5,20 @@
  *              for the 25s vertical Shorts/Reels promo video (`.cache/shorts-ru-frames/`).
  */
 
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findBrowserExecutable, killBrowser } from './lib/media-runtime.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 const OUT_ROOT = path.join(ROOT_DIR, '.cache', 'shorts-ru-frames');
 
-function findBrowserExecutable() {
-  const envOverride = process.env.CDP_BROWSER_PATH || process.env.CHROME_PATH || process.env.EDGE_PATH;
-  if (envOverride && fs.existsSync(envOverride)) return envOverride;
-  const pf = process.env.ProgramFiles || 'C:\\Program Files';
-  const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
-  const local = process.env.LOCALAPPDATA || '';
-  const candidates = process.platform === 'win32'
-    ? [
-        path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-        path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-        path.join(local, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-        path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-      ]
-    : ['/usr/bin/google-chrome', '/usr/bin/chromium', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];
-  return candidates.find((p) => p && fs.existsSync(p)) || null;
-}
+export { killBrowser };
 
 function createIsolatedSidecarAppClass() {
   return class IsolatedSidecarApp {
@@ -144,22 +130,6 @@ function createIsolatedSidecarAppClass() {
       return new Promise((resolveClose) => srv.close(() => resolveClose()));
     }
   };
-}
-
-export function killBrowser(proc) {
-  if (!proc) return;
-  if (process.platform === 'win32' && proc.pid) {
-    try {
-      execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
-        stdio: 'ignore',
-        timeout: 5000,
-        windowsHide: true,
-      });
-    } catch {}
-  }
-  try {
-    if (!proc.killed) proc.kill('SIGKILL');
-  } catch {}
 }
 
 export async function launchBrowserCdp(browserExe, userDataDir) {

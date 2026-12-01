@@ -17,9 +17,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   analyzeWavBufferAcousticMetrics,
+  encodeStereoPcm16Wav,
   synthesizeProceduralWavBuffer,
 } from '../skills/programmatic-video-studio/scripts/compose-video-sfx.mjs';
 import { lintVideoCompositionContent } from '../skills/programmatic-video-studio/scripts/lint-video-composition.mjs';
+import {
+  createFfmpegPipeController as createSharedFfmpegPipeController,
+  decodeMonoWavSamples,
+  findBrowserExecutable,
+  killBrowser,
+} from './lib/media-runtime.mjs';
+
+export { killBrowser };
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -61,39 +70,6 @@ const VIDEO_SFX_CUES = [
   { timeSec: 27.40, kind: 'hit', gain: 0.85, label: 'outro_lockup' },
   { timeSec: 28.15, kind: 'chime', gain: 0.68, label: 'outro_chord' },
 ];
-
-function findBrowserExecutable() {
-  const envOverride = process.env.CDP_BROWSER_PATH || process.env.CHROME_PATH || process.env.EDGE_PATH;
-  if (envOverride && fs.existsSync(envOverride)) return envOverride;
-  const pf = process.env.ProgramFiles || 'C:\\Program Files';
-  const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
-  const local = process.env.LOCALAPPDATA || '';
-  const candidates = process.platform === 'win32'
-    ? [
-        path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-        path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-        path.join(local, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-        path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-      ]
-    : ['/usr/bin/google-chrome', '/usr/bin/chromium', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];
-  return candidates.find((p) => p && fs.existsSync(p)) || null;
-}
-
-export function killBrowser(proc) {
-  if (!proc) return;
-  if (process.platform === 'win32' && proc.pid) {
-    try {
-      execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
-        stdio: 'ignore',
-        timeout: 5000,
-        windowsHide: true,
-      });
-    } catch {}
-  }
-  try {
-    if (!proc.killed) proc.kill('SIGKILL');
-  } catch {}
-}
 
 export async function launchCdp(browserExe, userDataDir) {
   const proc = spawn(browserExe, [
@@ -295,215 +271,13 @@ export async function launchCdp(browserExe, userDataDir) {
   }
 }
 
-export function createFfmpegPipeController(ff, { writeTimeoutMs = 60000, finishTimeoutMs = 120000 } = {}) {
-  let ffStderr = '';
-  let settled = false;
-  let exited = false;
-  let exitCode = null;
-  let fatalErr = null;
-  const drainWaiters = new Set();
-
-  const failDrainWaiters = (err) => {
-    for (const w of Array.from(drainWaiters)) {
-      drainWaiters.delete(w);
-      w.cleanup();
-      w.reject(err);
-    }
-  };
-
-  const closePromise = new Promise((resolve, reject) => {
-    const finishOk = () => {
-      if (settled) return;
-      settled = true;
-      resolve();
-    };
-    const finishErr = (err) => {
-      if (settled) return;
-      settled = true;
-      fatalErr = fatalErr || err;
-      failDrainWaiters(err);
-      reject(err);
-    };
-
-    ff.stderr?.on('data', (c) => {
-      ffStderr += c.toString('utf8');
-    });
-    ff.once('error', (err) => {
-      exited = true;
-      finishErr(err instanceof Error ? err : new Error(String(err)));
-    });
-    ff.stdin?.on('error', (err) => {
-      const wrapped = err instanceof Error ? err : new Error(String(err));
-      fatalErr = fatalErr || wrapped;
-      failDrainWaiters(wrapped);
-    });
-    ff.once('close', (code, signal) => {
-      exited = true;
-      exitCode = code;
-      if (code === 0 && !fatalErr) {
-        failDrainWaiters(new Error('FFmpeg exited during write'));
-        finishOk();
-      } else {
-        const reason = fatalErr || new Error(`FFmpeg video encode failed (${code ?? signal}): ${ffStderr.slice(-600)}`);
-        finishErr(reason);
-      }
-    });
+export function createFfmpegPipeController(ff, options = {}) {
+  return createSharedFfmpegPipeController(ff, {
+    writeTimeoutMs: 60000,
+    finishTimeoutMs: 120000,
+    errorPrefix: 'FFmpeg video encode failed',
+    ...options,
   });
-  closePromise.catch(() => {});
-
-  const writeFrame = async (buf) => {
-    if (fatalErr) throw fatalErr;
-    if (exited || !ff.stdin || ff.stdin.destroyed || ff.stdin.writableEnded) {
-      throw fatalErr || new Error(`FFmpeg stdin closed early (${exitCode}): ${ffStderr.slice(-600)}`);
-    }
-    let ok = false;
-    try {
-      ok = ff.stdin.write(buf);
-    } catch (err) {
-      fatalErr = fatalErr || err;
-      throw err;
-    }
-    if (ok) return;
-    if (fatalErr) throw fatalErr;
-    if (exited || ff.stdin.destroyed || ff.stdin.writableEnded) {
-      throw fatalErr || new Error(`FFmpeg exited during backpressure (${exitCode}): ${ffStderr.slice(-600)}`);
-    }
-    await new Promise((resolve, reject) => {
-      let drainTimer = null;
-      const waiter = {
-        reject,
-        cleanup() {
-          if (drainTimer) {
-            clearTimeout(drainTimer);
-            drainTimer = null;
-          }
-          ff.stdin?.off('drain', onDrain);
-          ff.stdin?.off('close', onStdinClose);
-        },
-      };
-      function onDrain() {
-        drainWaiters.delete(waiter);
-        waiter.cleanup();
-        resolve();
-      }
-      function onStdinClose() {
-        drainWaiters.delete(waiter);
-        waiter.cleanup();
-        reject(fatalErr || new Error(`FFmpeg stdin closed while draining (${exitCode}): ${ffStderr.slice(-600)}`));
-      }
-      if (Number.isFinite(writeTimeoutMs) && writeTimeoutMs > 0) {
-        drainTimer = setTimeout(() => {
-          drainWaiters.delete(waiter);
-          waiter.cleanup();
-          const timeoutErr = new Error(`FFmpeg stdin drain timeout after ${writeTimeoutMs}ms: ${ffStderr.slice(-600)}`);
-          fatalErr = fatalErr || timeoutErr;
-          reject(timeoutErr);
-        }, writeTimeoutMs);
-        drainTimer.unref?.();
-      }
-      drainWaiters.add(waiter);
-      ff.stdin.once('drain', onDrain);
-      ff.stdin.once('close', onStdinClose);
-    });
-  };
-
-  const finish = async () => {
-    if (fatalErr) throw fatalErr;
-    try {
-      if (ff.stdin && !ff.stdin.destroyed && !ff.stdin.writableEnded) {
-        ff.stdin.end();
-      }
-    } catch (err) {
-      fatalErr = fatalErr || err;
-    }
-    if (Number.isFinite(finishTimeoutMs) && finishTimeoutMs > 0) {
-      let finishTimer = null;
-      try {
-        await Promise.race([
-          closePromise,
-          new Promise((_, reject) => {
-            finishTimer = setTimeout(() => {
-              const timeoutErr = new Error(`FFmpeg finish timeout after ${finishTimeoutMs}ms: ${ffStderr.slice(-600)}`);
-              fatalErr = fatalErr || timeoutErr;
-              reject(timeoutErr);
-            }, finishTimeoutMs);
-            finishTimer.unref?.();
-          }),
-        ]);
-      } finally {
-        if (finishTimer) clearTimeout(finishTimer);
-      }
-      return;
-    }
-    await closePromise;
-  };
-
-  const abort = () => {
-    try { ff.stdin?.destroy?.(); } catch {}
-    if (process.platform === 'win32' && ff.pid) {
-      try {
-        execFileSync('taskkill', ['/PID', String(ff.pid), '/T', '/F'], {
-          stdio: 'ignore',
-          timeout: 5000,
-          windowsHide: true,
-        });
-      } catch {}
-    }
-    try {
-      if (!ff.killed && ff.exitCode === null) ff.kill('SIGKILL');
-    } catch {}
-  };
-
-  return { writeFrame, finish, abort, getStderr: () => ffStderr };
-}
-
-function decodeMonoWavSamples(wavBuf) {
-  let pos = 12;
-  let dataOffset = 44;
-  let dataLength = wavBuf.length - 44;
-  while (pos + 8 <= wavBuf.length) {
-    const id = wavBuf.toString('ascii', pos, pos + 4);
-    const sz = wavBuf.readUInt32LE(pos + 4);
-    if (id === 'data') {
-      dataOffset = pos + 8;
-      dataLength = Math.min(sz, wavBuf.length - dataOffset);
-      break;
-    }
-    pos += 8 + sz + (sz % 2);
-  }
-  const count = Math.floor(dataLength / 2);
-  const arr = new Float32Array(count);
-  for (let i = 0; i < count; i++) {
-    arr[i] = wavBuf.readInt16LE(dataOffset + i * 2) / 32768;
-  }
-  return arr;
-}
-
-function encodeStereoPcm16Wav(left, right, sampleRate = SAMPLE_RATE) {
-  const n = Math.min(left.length, right.length);
-  const dataBytes = n * 4;
-  const buf = Buffer.alloc(44 + dataBytes);
-  buf.write('RIFF', 0, 'ascii');
-  buf.writeUInt32LE(36 + dataBytes, 4);
-  buf.write('WAVE', 8, 'ascii');
-  buf.write('fmt ', 12, 'ascii');
-  buf.writeUInt32LE(16, 16);
-  buf.writeUInt16LE(1, 20);
-  buf.writeUInt16LE(2, 22);
-  buf.writeUInt32LE(sampleRate, 24);
-  buf.writeUInt32LE(sampleRate * 4, 28);
-  buf.writeUInt16LE(4, 32);
-  buf.writeUInt16LE(16, 34);
-  buf.write('data', 36, 'ascii');
-  buf.writeUInt32LE(dataBytes, 40);
-
-  for (let i = 0; i < n; i++) {
-    const l = Math.max(-0.98, Math.min(0.98, left[i]));
-    const r = Math.max(-0.98, Math.min(0.98, right[i]));
-    buf.writeInt16LE(Math.round(l * 32767), 44 + i * 4);
-    buf.writeInt16LE(Math.round(r * 32767), 44 + i * 4 + 2);
-  }
-  return buf;
 }
 
 /**
@@ -598,7 +372,7 @@ function buildStudioSoundtrackWav(outWavPath) {
     right[i] *= scale;
   }
 
-  const stereoWav = encodeStereoPcm16Wav(left, right, SAMPLE_RATE);
+  const stereoWav = encodeStereoPcm16Wav(left, right, SAMPLE_RATE, { clamp: 0.98 });
   fs.writeFileSync(outWavPath, stereoWav);
   return analyzeWavBufferAcousticMetrics(stereoWav);
 }

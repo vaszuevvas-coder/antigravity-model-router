@@ -196,7 +196,9 @@ function encodeMonoPcm16Wav(samples, sampleRate = DEFAULT_SAMPLE_RATE) {
   return buf;
 }
 
-export function encodeStereoPcm16Wav(leftSamples, rightSamples, sampleRate = DEFAULT_SAMPLE_RATE) {
+export function encodeStereoPcm16Wav(leftSamples, rightSamples, sampleRate = DEFAULT_SAMPLE_RATE, { clamp = 1 } = {}) {
+  const rawClamp = Number(clamp);
+  const limit = Number.isFinite(rawClamp) && rawClamp > 0 ? Math.min(1, rawClamp) : 1;
   const n = Math.min(leftSamples.length, rightSamples.length);
   const dataBytes = n * 4;
   const buf = Buffer.alloc(44 + dataBytes);
@@ -215,8 +217,8 @@ export function encodeStereoPcm16Wav(leftSamples, rightSamples, sampleRate = DEF
   buf.writeUInt32LE(dataBytes, 40);
 
   for (let i = 0; i < n; i++) {
-    const l = Math.max(-1, Math.min(1, leftSamples[i]));
-    const r = Math.max(-1, Math.min(1, rightSamples[i]));
+    const l = Math.max(-limit, Math.min(limit, leftSamples[i]));
+    const r = Math.max(-limit, Math.min(limit, rightSamples[i]));
     buf.writeInt16LE(Math.round(l * 32767), 44 + i * 4);
     buf.writeInt16LE(Math.round(r * 32767), 44 + i * 4 + 2);
   }
