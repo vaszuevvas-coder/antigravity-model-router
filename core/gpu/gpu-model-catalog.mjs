@@ -123,6 +123,50 @@ const EMERGENCY_FALLBACK_CATALOG = Object.freeze({
       labelRu: 'Qwen 3 1.7B',
       labelEn: 'Qwen 3 1.7B',
     },
+    {
+      tag: 'gemma4:26b',
+      family: 'gemma4',
+      role: 'chat',
+      minCapMb: 14336,
+      estVramMb: 12288,
+      kvHeadroomMb: 1024,
+      approxDiskGb: 18.0,
+      contextTokens: 16384,
+      hfTag: '',
+      qualityScore: 98,
+      supportsThinking: true,
+      vision: true,
+      optInOnly: true,
+      architecture: 'moe',
+      recommendedEmbedTag: 'qwen3-embedding:0.6b',
+      minFreeRamMb: 24000,
+      minFreeDiskGb: 20,
+      backends: ['cuda', 'metal', 'rocm_or_vulkan', 'vulkan'],
+      labelRu: 'Gemma 4 26B A4B (Opt-In MoE)',
+      labelEn: 'Gemma 4 26B A4B (Opt-In MoE)',
+    },
+    {
+      tag: 'qwen3.5:35b-a3b',
+      family: 'qwen3.5',
+      role: 'chat',
+      minCapMb: 14336,
+      estVramMb: 12288,
+      kvHeadroomMb: 1024,
+      approxDiskGb: 21.0,
+      contextTokens: 16384,
+      hfTag: '',
+      qualityScore: 97,
+      supportsThinking: true,
+      vision: false,
+      optInOnly: true,
+      architecture: 'moe',
+      recommendedEmbedTag: 'qwen3-embedding:0.6b',
+      minFreeRamMb: 24000,
+      minFreeDiskGb: 20,
+      backends: ['cuda', 'metal', 'rocm_or_vulkan', 'vulkan'],
+      labelRu: 'Qwen 3.5 35B-A3B (Opt-In MoE)',
+      labelEn: 'Qwen 3.5 35B-A3B (Opt-In MoE)',
+    },
   ],
   embedModels: [
     {
@@ -236,6 +280,16 @@ function sanitizeCatalogEntry(raw, expectedRole) {
     .map((b) => String(b || '').trim().toLowerCase())
     .filter((b) => VALID_BACKENDS.has(b));
   const family = String(raw.family || tag.split(':')[0] || '').trim().slice(0, 48);
+  const optInOnly = raw.optInOnly === true;
+  const rawArch = String(raw.architecture || '').trim().toLowerCase();
+  const architecture = rawArch === 'moe' ? 'moe' : '';
+  const rawRecEmbed = String(raw.recommendedEmbedTag || '').trim();
+  const recommendedEmbedTag =
+    rawRecEmbed && SAFE_OLLAMA_TAG_RE.test(rawRecEmbed) && !rawRecEmbed.includes('..') && !/\s/.test(rawRecEmbed)
+      ? rawRecEmbed
+      : '';
+  const minFreeRamMb = Number(raw.minFreeRamMb) > 0 ? Math.round(clampFinite(raw.minFreeRamMb, 1024, 524288, 0)) : 0;
+  const minFreeDiskGb = Number(raw.minFreeDiskGb) > 0 ? Math.round(clampFinite(raw.minFreeDiskGb, 1, 1024, 0)) : 0;
 
   return {
     tag,
@@ -250,6 +304,11 @@ function sanitizeCatalogEntry(raw, expectedRole) {
     hfTag: rawHfTag,
     qualityScore,
     ...(role === 'chat' ? { supportsThinking: Boolean(raw.supportsThinking), vision: Boolean(raw.vision) } : {}),
+    ...(optInOnly ? { optInOnly: true } : {}),
+    ...(architecture ? { architecture } : {}),
+    ...(recommendedEmbedTag ? { recommendedEmbedTag } : {}),
+    ...(minFreeRamMb > 0 ? { minFreeRamMb } : {}),
+    ...(minFreeDiskGb > 0 ? { minFreeDiskGb } : {}),
     backends: backends.length > 0 ? backends : ['cuda', 'metal', 'rocm_or_vulkan', 'vulkan'],
     labelRu: String(raw.labelRu || tag).trim().slice(0, 120),
     labelEn: String(raw.labelEn || tag).trim().slice(0, 120),
@@ -394,15 +453,33 @@ export function getModelCatalogMeta(rawOpts = {}) {
   }
   const fetchedMs = fetchedAt ? (Date.parse(fetchedAt) || 0) : 0;
   const stale = !fetchedMs || (Date.now() - fetchedMs) > CATALOG_REFRESH_TTL_MS;
+  const updatedMs = catalog.updatedAt ? (Date.parse(catalog.updatedAt) || 0) : 0;
+  const ageDays = updatedMs > 0 ? Math.max(0, Math.floor((Date.now() - updatedMs) / (24 * 60 * 60 * 1000))) : 0;
+  const toUiSummary = (m) => ({
+    tag: m.tag,
+    role: m.role,
+    minCapMb: m.minCapMb,
+    estVramMb: m.estVramMb,
+    approxDiskGb: m.approxDiskGb,
+    qualityScore: m.qualityScore,
+    hasHfMirror: Boolean(m.hfTag),
+    ...(m.optInOnly ? { optInOnly: true } : {}),
+    ...(m.architecture ? { architecture: m.architecture } : {}),
+    labelRu: m.labelRu || m.tag,
+    labelEn: m.labelEn || m.tag,
+  });
   return {
     version: catalog.version,
     source: catalog.source || 'bundled',
     updatedAt: catalog.updatedAt,
     fetchedAt: fetchedAt || '',
     stale,
+    ageDays,
     chatCount: catalog.chatModels.length,
     embedCount: catalog.embedModels.length,
     modelCount: catalog.chatModels.length + catalog.embedModels.length,
+    chatModels: catalog.chatModels.map(toUiSummary),
+    embedModels: catalog.embedModels.map(toUiSummary),
   };
 }
 
@@ -638,8 +715,21 @@ export function findCatalogModelEntry(modelName = '', catalog = null) {
 }
 
 /**
+ * Returns true if the catalog entry (or tag looked up in catalog) is an opt-in native MoE model.
+ * @param {string|object} modelOrEntry
+ * @param {object|null} [catalog=null]
+ * @returns {boolean}
+ */
+export function isCatalogModelOptInMoe(modelOrEntry, catalog = null) {
+  if (!modelOrEntry) return false;
+  const entry = typeof modelOrEntry === 'object' ? modelOrEntry : findCatalogModelEntry(modelOrEntry, catalog);
+  if (!entry || typeof entry !== 'object') return false;
+  return entry.optInOnly === true && entry.architecture === 'moe';
+}
+
+/**
  * Constraint-based solver picking the highest-quality Chat + Embed model pair from the catalog
- * that fits strictly inside `vramCapMb` without RAM swap.
+ * that fits strictly inside `vramCapMb` without RAM swap (or opt-in native Ollama MoE when explicitly allowed).
  */
 export function selectOptimalModelPairFromCatalog(
   catalogInput = null,
@@ -648,21 +738,45 @@ export function selectOptimalModelPairFromCatalog(
     backendHint = '',
     downloadedModels = [],
     preferredChat = '',
+    allowOptInMoe = false,
+    gpuMoeOptIn = false,
+    freeRamMb = null,
+    freeDiskGb = null,
   } = {}
 ) {
   const catalog = catalogInput && Array.isArray(catalogInput.chatModels) ? catalogInput : loadEffectiveModelCatalog();
   const cap = Math.max(2048, Math.round(Number(vramCapMb) || 4096));
   const cleanBackend = String(backendHint || '').trim().toLowerCase();
+  const optInAllowed = allowOptInMoe === true || gpuMoeOptIn === true;
+  const hasFreeRam = freeRamMb !== null && freeRamMb !== undefined && Number.isFinite(Number(freeRamMb));
+  const hasFreeDisk = freeDiskGb !== null && freeDiskGb !== undefined && Number.isFinite(Number(freeDiskGb));
+  const numericFreeRamMb = hasFreeRam ? Math.max(0, Number(freeRamMb)) : null;
+  const numericFreeDiskGb = hasFreeDisk ? Math.max(0, Number(freeDiskGb)) : null;
+
+  const isAllowedByOptInGate = (m) => {
+    if (!m?.optInOnly) return true;
+    if (!optInAllowed) return false;
+    if (cap < Math.max(14336, Number(m.minCapMb || 14336))) return false;
+    const reqRam = Number(m.minFreeRamMb || 24000);
+    const reqDisk = Number(m.minFreeDiskGb || 20);
+    if (numericFreeRamMb !== null && numericFreeRamMb < reqRam) return false;
+    if (numericFreeDiskGb !== null && numericFreeDiskGb < reqDisk) return false;
+    return true;
+  };
 
   const matchesBackend = (m) => {
     if (!cleanBackend || cleanBackend === 'cpu' || !Array.isArray(m.backends) || m.backends.length === 0) return true;
     return m.backends.includes(cleanBackend);
   };
 
-  const chats = catalog.chatModels.filter(matchesBackend);
-  const embeds = catalog.embedModels.filter(matchesBackend);
-  const chatPool = chats.length > 0 ? chats : catalog.chatModels;
-  const embedPool = embeds.length > 0 ? embeds : catalog.embedModels;
+  const eligibleChats = catalog.chatModels.filter(isAllowedByOptInGate);
+  const eligibleEmbeds = catalog.embedModels.filter(isAllowedByOptInGate);
+  const chats = eligibleChats.filter(matchesBackend);
+  const embeds = eligibleEmbeds.filter(matchesBackend);
+  const denseChatsFallback = catalog.chatModels.filter((m) => !m.optInOnly);
+  const denseEmbedsFallback = catalog.embedModels.filter((m) => !m.optInOnly);
+  const chatPool = chats.length > 0 ? chats : (eligibleChats.length > 0 ? eligibleChats : denseChatsFallback);
+  const embedPool = embeds.length > 0 ? embeds : (eligibleEmbeds.length > 0 ? eligibleEmbeds : denseEmbedsFallback);
 
   let bestPair = null;
   for (const chat of chatPool) {
@@ -672,8 +786,10 @@ export function selectOptimalModelPairFromCatalog(
       if (embed.minCapMb > cap) continue;
       const totalRequired = chatFootprint + embed.estVramMb;
       if (totalRequired > cap) continue;
-      // Weight chat quality 3x over embedder size (BM25F + CPU reranker already boosts compact MRL embedders)
-      const score = chat.qualityScore * 3 + embed.qualityScore;
+      // Weight chat quality 3x over embedder size (BM25F + CPU reranker already boosts compact MRL embedders).
+      // When user explicitly opted into native MoE and passed hardware floors, prefer eligible MoE + compact embedder over dense.
+      const moeOptInBonus = (optInAllowed && chat.optInOnly && chat.architecture === 'moe') ? 24 : 0;
+      const score = chat.qualityScore * 3 + embed.qualityScore + moeOptInBonus;
       if (
         !bestPair ||
         score > bestPair.score ||
@@ -822,14 +938,15 @@ export function selectOptimalModelPairFromCatalog(
     idealChatModel: bestPair.chat.tag,
     idealEmbedModel: bestPair.embed.tag,
     upgradeAvailable,
+    isOptInMoe: Boolean(chosenChat?.optInOnly && chosenChat?.architecture === 'moe'),
     catalogSource: catalog.source || 'bundled',
     catalogUpdatedAt: catalog.updatedAt || '',
   };
 }
 
 /**
- * Picks the next smaller fitting catalog model for a given role when Reality Check detects
- * RAM spill or unacceptable inference speed on the current model.
+ * Picks the next smaller fitting dense catalog model for a given role when Reality Check detects
+ * RAM spill or unacceptable inference speed on the current model. Never downgrades into an optInOnly MoE model.
  */
 export function selectDowngradeModelFromCatalog(rawOptions = {}) {
   const {
@@ -840,9 +957,9 @@ export function selectDowngradeModelFromCatalog(rawOptions = {}) {
     catalog = null,
   } = rawOptions && typeof rawOptions === 'object' && !Array.isArray(rawOptions) ? rawOptions : {};
   const cat = catalog || loadEffectiveModelCatalog();
-  const list = role === 'embed' ? cat.embedModels : cat.chatModels;
+  const list = (role === 'embed' ? cat.embedModels : cat.chatModels).filter((m) => !m?.optInOnly);
   const curNorm = normalizeCatalogTag(currentModel);
-  const curEntry = list.find((m) => normalizeCatalogTag(m.tag) === curNorm) || null;
+  const curEntry = (role === 'embed' ? cat.embedModels : cat.chatModels).find((m) => normalizeCatalogTag(m.tag) === curNorm) || null;
   const curFootprint = Number(currentVramMb) > 0
     ? Number(currentVramMb)
     : (curEntry ? curEntry.estVramMb : Math.max(2048, Number(vramCapMb) || 4096));

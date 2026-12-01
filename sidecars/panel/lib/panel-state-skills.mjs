@@ -391,6 +391,7 @@ export const DEFAULT_STATE = {
   gpuShowPreTaskAdvice: true,
   gpuUnloadOnExit: true,
   gpuPostEditCritic: true,
+  gpuMoeOptIn: false,
   cpuMulticoreEnabled: true,
   cpuMaxThreads: 6,
   cpuTrigramIndex: true,

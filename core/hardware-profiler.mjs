@@ -18,6 +18,7 @@ import {
   buildCatalogFallbackMap,
   buildCatalogVramMap,
   getModelCatalogMeta,
+  isCatalogModelOptInMoe,
   loadEffectiveModelCatalog,
   refreshModelCatalogFromRemote,
   scanLocalOllamaManifestsSync,
@@ -29,6 +30,7 @@ export {
   buildCatalogFallbackMap,
   buildCatalogVramMap,
   getModelCatalogMeta,
+  isCatalogModelOptInMoe,
   loadEffectiveModelCatalog,
   refreshModelCatalogFromRemote,
   scanLocalOllamaManifestsSync,
@@ -744,6 +746,9 @@ export function resolveGpuModelPairForVramCap(vramCapMb = 4096, opts = {}) {
     backendHint: safeOpts.backendHint || '',
     downloadedModels: safeOpts.downloadedModels || [],
     preferredChat: safeOpts.preferredChat || '',
+    allowOptInMoe: safeOpts.allowOptInMoe === true || safeOpts.gpuMoeOptIn === true,
+    freeRamMb: safeOpts.freeRamMb ?? null,
+    freeDiskGb: safeOpts.freeDiskGb ?? null,
   });
 }
 

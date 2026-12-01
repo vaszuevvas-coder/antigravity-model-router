@@ -4,20 +4,23 @@
  */
 
 import { execFileSync, spawn } from 'node:child_process';
-import { createWriteStream, existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, readFileSync, statfsSync, unlinkSync } from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
 import os from 'node:os';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { normalizeLang, readActiveUiLanguage } from '../i18n.mjs';
 import { HF_GGUF_FALLBACK_MAP, buildGpuCascadeBundleForHardware, resolveGpuModelPairForVramCap } from '../hardware-profiler.mjs';
 import {
   buildCatalogFallbackMap,
   buildCatalogVramMap,
+  findCatalogModelEntry,
   getModelCatalogMeta,
+  isCatalogModelOptInMoe,
   loadEffectiveModelCatalog,
   selectDowngradeModelFromCatalog,
+  selectOptimalModelPairFromCatalog,
 } from './gpu-model-catalog.mjs';
 import { atomicWriteJsonSync, safeReadJsonSync, sleepSync } from '../safe-json.mjs';
 import {
@@ -30,6 +33,7 @@ import {
   OLLAMA_SPAWN_COOLDOWN_MS,
   OLLAMA_TAGS_TTL_MS,
   clampInt,
+  computeOllamaSpeedMetrics,
   destroyOllamaKeepAliveAgents,
   getGpuLiveActivity,
   getGpuTelemetry,
@@ -931,6 +935,10 @@ export function resolveEffectiveKvCacheType(cfg = {}, residentNumCtx = 0) {
  */
 export function resolveLlamaFitTargetMb(cfg = {}) {
   const capMb = clampInt(cfg?.gpuMaxVramMb, 2048, 32768, DEFAULT_GPU_CONFIG.gpuMaxVramMb);
+  if (cfg?.gpuMoeOptIn === true && capMb >= 14336 && capMb <= 16384) {
+    // Reserve extra headroom for compact embedder + OS while Ollama native LLAMA_ARG_FIT offloads cold MoE experts to RAM
+    return 1536;
+  }
   if (capMb <= 6144) return 512;
   if (capMb <= 12288) return 768;
   if (capMb <= 16384) return 1024;
@@ -1051,6 +1059,10 @@ export function buildOllamaSpawnEnv(cfg = {}, hostPort = '127.0.0.1:11434', base
     typeof safeBaseEnv.LLAMA_ARG_FIT_TARGET === 'string' && safeBaseEnv.LLAMA_ARG_FIT_TARGET.trim()
       ? safeBaseEnv.LLAMA_ARG_FIT_TARGET.trim()
       : '';
+  const existingFitMode =
+    typeof safeBaseEnv.LLAMA_ARG_FIT === 'string' && safeBaseEnv.LLAMA_ARG_FIT.trim()
+      ? safeBaseEnv.LLAMA_ARG_FIT.trim()
+      : '';
   const spawnEnv = {
     ...safeBaseEnv,
     OLLAMA_MAX_LOADED_MODELS: '2',
@@ -1062,6 +1074,10 @@ export function buildOllamaSpawnEnv(cfg = {}, hostPort = '127.0.0.1:11434', base
     LLAMA_ARG_FIT_TARGET: existingFitTarget || String(resolveLlamaFitTargetMb(resolved)),
     OLLAMA_HOST: hostPort,
   };
+  if (resolved.gpuMoeOptIn === true) {
+    // Guardrail 2: 100% native Ollama auto-fit (LLAMA_ARG_FIT) without any second LLM engine
+    spawnEnv.LLAMA_ARG_FIT = existingFitMode || 'on';
+  }
   if (resolved.gpuModelsDir) {
     spawnEnv.OLLAMA_MODELS = resolved.gpuModelsDir;
   }
@@ -2643,6 +2659,7 @@ export async function verifyPulledModelRealityCheck({
 
   // 2) Run tiny warm probe to measure actual throughput & force residency in /api/ps
   let tokPerSec = 0;
+  let prefillTokPerSec = 0;
   let latencyMs = 0;
   let probeOk = false;
   let probeError = '';
@@ -2680,9 +2697,13 @@ export async function verifyPulledModelRealityCheck({
       latencyMs = Math.max(1, Date.now() - attemptStartedAt);
       probeOk = Boolean(genRes?.ok && genRes?.data);
       if (probeOk) {
+        const speed = computeOllamaSpeedMetrics(genRes.data);
+        prefillTokPerSec = Number(speed.prefillTokPerSec || 0);
         const evalCount = Number(genRes.data.eval_count || 0);
         const evalDurNs = Number(genRes.data.eval_duration || 0);
-        if (evalCount > 0 && evalDurNs > 0) {
+        if (speed.decodeTokPerSec > 0) {
+          tokPerSec = speed.decodeTokPerSec;
+        } else if (evalCount > 0 && evalDurNs > 0) {
           tokPerSec = Number((evalCount / (evalDurNs / 1e9)).toFixed(1));
         } else if (evalCount > 0 && latencyMs > 0) {
           tokPerSec = Number((evalCount / (latencyMs / 1000)).toFixed(1));
@@ -2715,9 +2736,19 @@ export async function verifyPulledModelRealityCheck({
     }
   } catch {}
 
+  const activeCatalog = catalog || loadEffectiveModelCatalog();
+  const isOptInMoe = effectiveRole === 'chat' && isCatalogModelOptInMoe(cleanName, activeCatalog);
+
   let status = 'ok';
   if (!probeOk) {
     status = 'probe_failed';
+  } else if (isOptInMoe) {
+    // Opt-In MoE intentionally offloads cold experts via LLAMA_ARG_FIT; gate strictly on live tok/s thresholds
+    const slowDecode = tokPerSec < MOE_PREFLIGHT_MIN_DECODE_TPS;
+    const slowPrefill = prefillTokPerSec > 0 && prefillTokPerSec < MOE_PREFLIGHT_MIN_PREFILL_TPS;
+    if (slowDecode || slowPrefill) {
+      status = 'slow';
+    }
   } else if (ramSpillPct > REALITY_CHECK_SPILL_PCT_THRESHOLD) {
     status = 'ram_spill';
   } else if (effectiveRole === 'chat' && tokPerSec > 0 && tokPerSec < REALITY_CHECK_MIN_CHAT_TPS) {
@@ -2726,7 +2757,6 @@ export async function verifyPulledModelRealityCheck({
 
   let suggestedDowngrade = null;
   if (status === 'ram_spill' || status === 'slow') {
-    const activeCatalog = catalog || loadEffectiveModelCatalog();
     const smaller = selectDowngradeModelFromCatalog({
       currentModel: cleanName,
       role: effectiveRole,
@@ -2745,20 +2775,25 @@ export async function verifyPulledModelRealityCheck({
         labelEn: smaller.labelEn,
         reasonRu: status === 'ram_spill'
           ? `Обнаружен своп в ОЗУ (${ramSpillPct}% вне VRAM) — рекомендуем перейти на ${smaller.tag} (~${(smaller.estVramMb / 1024).toFixed(1)} ГБ)`
-          : `Низкая скорость генерации (${tokPerSec} tok/s) — рекомендуем более быструю модель ${smaller.tag}`,
+          : isOptInMoe
+            ? `MoE-профиль не прошёл порог скорости (${tokPerSec} decode / ${prefillTokPerSec} prefill tok/s) — откат на плотную модель ${smaller.tag}`
+            : `Низкая скорость генерации (${tokPerSec} tok/s) — рекомендуем более быструю модель ${smaller.tag}`,
         reasonEn: status === 'ram_spill'
           ? `RAM spill detected (${ramSpillPct}% outside VRAM) — step down to ${smaller.tag} (~${(smaller.estVramMb / 1024).toFixed(1)} GB)`
-          : `Slow generation speed (${tokPerSec} tok/s) — step down to faster ${smaller.tag}`,
+          : isOptInMoe
+            ? `MoE profile failed speed gate (${tokPerSec} decode / ${prefillTokPerSec} prefill tok/s) — roll back to dense ${smaller.tag}`
+            : `Slow generation speed (${tokPerSec} tok/s) — step down to faster ${smaller.tag}`,
       };
     }
   }
 
+  const minTpsLabel = isOptInMoe ? MOE_PREFLIGHT_MIN_DECODE_TPS : REALITY_CHECK_MIN_CHAT_TPS;
   const summaryRu = status === 'ok'
     ? `Проверка пройдена: ${cleanName} в VRAM (${actualVramMb || totalSizeMb} МБ, своп ${ramSpillPct}%${tokPerSec ? `, ${tokPerSec} tok/s` : ''})`
     : status === 'ram_spill'
       ? `Своп в ОЗУ (${ramSpillPct}%): ${cleanName} не влезает полностью в VRAM (${actualVramMb}/${totalSizeMb} МБ)`
       : status === 'slow'
-        ? `Медленный отклик: ${cleanName} выдаёт ${tokPerSec} tok/s (< ${REALITY_CHECK_MIN_CHAT_TPS} tok/s)`
+        ? `Медленный отклик: ${cleanName} выдаёт ${tokPerSec} tok/s (< ${minTpsLabel} tok/s)`
         : `Не удалось проверить ${cleanName}: ${probeError || 'Ollama недоступна'}`;
 
   const summaryEn = status === 'ok'
@@ -2766,7 +2801,7 @@ export async function verifyPulledModelRealityCheck({
     : status === 'ram_spill'
       ? `RAM spill detected (${ramSpillPct}%): ${cleanName} exceeds VRAM (${actualVramMb}/${totalSizeMb} MB)`
       : status === 'slow'
-        ? `Slow throughput: ${cleanName} runs at ${tokPerSec} tok/s (< ${REALITY_CHECK_MIN_CHAT_TPS} tok/s)`
+        ? `Slow throughput: ${cleanName} runs at ${tokPerSec} tok/s (< ${minTpsLabel} tok/s)`
         : `Could not verify ${cleanName}: ${probeError || 'Ollama unreachable'}`;
 
   const report = {
@@ -2774,11 +2809,14 @@ export async function verifyPulledModelRealityCheck({
     status,
     model: cleanName,
     role: effectiveRole,
+    isOptInMoe,
     vramCapMb: capMb,
     actualVramMb,
     totalSizeMb,
     ramSpillPct,
     tokPerSec,
+    decodeTokPerSec: tokPerSec,
+    prefillTokPerSec,
     latencyMs,
     contextLength,
     embeddingLength,
@@ -2800,6 +2838,458 @@ export async function verifyPulledModelRealityCheck({
     } catch {}
   }
 
+  return report;
+}
+
+// --- Stage C (Wave 5): Opt-In Native MoE GPU+RAM Guardrails & Pre-Flight Benchmark ---
+
+export const MOE_MIN_VRAM_CAP_MB = 14336;
+export const MOE_MIN_FREE_RAM_MB = 24000;
+export const MOE_MIN_FREE_DISK_GB = 20;
+export const MOE_PREFLIGHT_MIN_DECODE_TPS = 25;
+export const MOE_PREFLIGHT_MIN_PREFILL_TPS = 120;
+
+const MOE_PREFLIGHT_FILE_NAME = 'gpu-moe-preflight.json';
+const MOE_PREFLIGHT_BENCHMARK_PROMPT = [
+  'Analyze the following Node.js cache guard snippet and summarize in one short sentence what invariant it enforces:',
+  '```js',
+  'export function enforceBudget(entries, maxBytes) {',
+  '  let total = 0;',
+  '  for (const e of entries) total += e.bytes;',
+  '  while (total > maxBytes && entries.length > 0) {',
+  '    const victim = entries.shift();',
+  '    total -= victim.bytes;',
+  '  }',
+  '  return { count: entries.length, totalBytes: total };',
+  '}',
+  '```',
+  'Reply with one concise sentence.',
+].join('\n');
+
+function getMoePreflightFilePath() {
+  return join(getGpuCacheDir(), MOE_PREFLIGHT_FILE_NAME);
+}
+
+export function getLastMoePreflightReport() {
+  const raw = safeReadJsonSync(getMoePreflightFilePath(), () => null, { selfHeal: false });
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  return raw;
+}
+
+/**
+ * Probes available free disk space (GB) for Ollama model storage via Node `fs.statfsSync`.
+ * Fails closed (`0`) if filesystem statistics are unavailable.
+ * @param {string} [targetDir='']
+ * @returns {number}
+ */
+export function probeFreeDiskGbSync(targetDir = '') {
+  if (typeof statfsSync !== 'function') return 0;
+  let probePath = String(targetDir || '').trim() || resolveDefaultGpuModelsDir() || os.homedir();
+  try {
+    probePath = resolve(probePath);
+    while (probePath && !existsSync(probePath)) {
+      const parent = dirname(probePath);
+      if (!parent || parent === probePath) break;
+      probePath = parent;
+    }
+    if (!probePath || !existsSync(probePath)) {
+      probePath = os.homedir();
+    }
+    const stat = statfsSync(probePath);
+    const blockSize = Number(stat?.bsize || 0);
+    const availBlocks = Number(stat?.bavail ?? stat?.bfree ?? 0);
+    if (blockSize > 0 && availBlocks > 0) {
+      return Number(((blockSize * availBlocks) / (1024 ** 3)).toFixed(1));
+    }
+  } catch {}
+  return 0;
+}
+
+/**
+ * Evaluates Guardrails 1, 3, and 4 for Opt-In Native MoE GPU+RAM profile in Ollama:
+ * - Guardrail 1: `gpuMoeOptIn` strictly false by default.
+ * - Guardrail 3: Hardware floor (`gpuMaxVramMb >= 14336 && freeRamMb >= 24000 && freeDiskGb >= 20`).
+ * - Guardrail 4: Embedder pairing control (`qwen3-embedding:0.6b` recommended on 16 GB VRAM; explicit RAM-spill warning for `4b`/`8b`).
+ */
+export function evaluateMoeProfileGuardrails({
+  cfg = null,
+  chatModel = '',
+  embedModel = '',
+  vramCapMb = null,
+  freeRamMb = null,
+  freeDiskGb = null,
+  modelsDir = '',
+  catalog = null,
+  lang = '',
+} = {}) {
+  const resolvedCfg = cfg ? loadGpuConfig(cfg) : loadGpuConfig();
+  const activeCatalog = catalog || loadEffectiveModelCatalog();
+  const resolvedLang = normalizeLang(lang || resolvedCfg.uiLanguage || readActiveUiLanguage(), 'ru');
+  const isEn = resolvedLang === 'en';
+
+  const targetChat = String(chatModel || resolvedCfg.gpuChatModel || '').trim();
+  const targetEmbed = String(embedModel || resolvedCfg.gpuEmbedModel || '').trim() || 'qwen3-embedding:0.6b';
+  const optInEnabled = resolvedCfg.gpuMoeOptIn === true;
+  const chatEntry = findCatalogModelEntry(targetChat, activeCatalog);
+  const embedEntry = findCatalogModelEntry(targetEmbed, activeCatalog);
+  const isMoeModel = isCatalogModelOptInMoe(chatEntry || targetChat, activeCatalog);
+
+  const effectiveVramCapMb = Number.isFinite(Number(vramCapMb)) && Number(vramCapMb) > 0
+    ? Math.round(Number(vramCapMb))
+    : Math.max(0, Number(resolvedCfg.gpuMaxVramMb) || 0);
+  const effectiveFreeRamMb = freeRamMb !== null && freeRamMb !== undefined && Number.isFinite(Number(freeRamMb))
+    ? Math.max(0, Math.round(Number(freeRamMb)))
+    : Math.max(0, Math.round(os.freemem() / (1024 * 1024)));
+  const effectiveFreeDiskGb = freeDiskGb !== null && freeDiskGb !== undefined && Number.isFinite(Number(freeDiskGb))
+    ? Math.max(0, Number(Number(freeDiskGb).toFixed(1)))
+    : probeFreeDiskGbSync(modelsDir || resolvedCfg.gpuModelsDir || '');
+
+  const minVramCapMb = Math.max(MOE_MIN_VRAM_CAP_MB, Number(chatEntry?.minCapMb || MOE_MIN_VRAM_CAP_MB));
+  const minFreeRamMb = Math.max(MOE_MIN_FREE_RAM_MB, Number(chatEntry?.minFreeRamMb || MOE_MIN_FREE_RAM_MB));
+  const minFreeDiskGb = Math.max(MOE_MIN_FREE_DISK_GB, Number(chatEntry?.minFreeDiskGb || MOE_MIN_FREE_DISK_GB));
+
+  const hardwareBlockedReasons = [];
+  if (effectiveVramCapMb < minVramCapMb) hardwareBlockedReasons.push('vram_below_floor');
+  if (effectiveFreeRamMb < minFreeRamMb) hardwareBlockedReasons.push('ram_below_floor');
+  if (effectiveFreeDiskGb < minFreeDiskGb) hardwareBlockedReasons.push('disk_below_floor');
+
+  const hardwarePassed = hardwareBlockedReasons.length === 0;
+  const blockedReasons = optInEnabled ? [...hardwareBlockedReasons] : ['opt_in_disabled', ...hardwareBlockedReasons];
+  const eligible = optInEnabled && hardwarePassed;
+
+  // Guardrail 4: On <= 16 GB VRAM cap with MoE, recommend compact qwen3-embedding:0.6b and warn on 4b/8b spill
+  const recommendedEmbedModel = String(chatEntry?.recommendedEmbedTag || 'qwen3-embedding:0.6b');
+  const embedEstMb = Number(embedEntry?.estVramMb || (/(?:^|[:_-])(?:4b|8b)/i.test(targetEmbed) ? 3150 : 950));
+  const isHeavyEmbed = embedEstMb >= 2500 || /(?:^|[:_-])(?:4b|8b)(?:$|[._-])/i.test(targetEmbed);
+  const spillRisk = effectiveVramCapMb <= 16384 && isHeavyEmbed;
+  const warningRu = spillRisk
+    ? `⚠️ На 16 ГБ VRAM связка MoE (${targetChat || 'MoE'}) + ${targetEmbed} (~${(embedEstMb / 1024).toFixed(1)} ГБ) вызовет дополнительный спилл слоёв в ОЗУ. Рекомендуем переключить эмбеддер на ${recommendedEmbedModel} (~0.7 ГБ).`
+    : '';
+  const warningEn = spillRisk
+    ? `⚠️ On 16 GB VRAM, pairing MoE (${targetChat || 'MoE'}) with ${targetEmbed} (~${(embedEstMb / 1024).toFixed(1)} GB) will cause extra RAM spill. Recommend switching embedder to ${recommendedEmbedModel} (~0.7 GB).`
+    : '';
+
+  const summaryRu = eligible
+    ? `Аппаратный ценз MoE пройден (VRAM ${effectiveVramCapMb} МБ, свободная RAM ${effectiveFreeRamMb} МБ, диск ${effectiveFreeDiskGb} ГБ).`
+    : !optInEnabled
+      ? 'Opt-In MoE отключён (`gpuMoeOptIn: false`). Автоподбор использует плотные модели.'
+      : `Аппаратный ценз MoE не пройден (${hardwareBlockedReasons.join(', ')}): требуется VRAM >= ${minVramCapMb} МБ, свободная RAM >= ${minFreeRamMb} МБ, диск >= ${minFreeDiskGb} ГБ.`;
+  const summaryEn = eligible
+    ? `MoE hardware gate passed (VRAM ${effectiveVramCapMb} MB, free RAM ${effectiveFreeRamMb} MB, disk ${effectiveFreeDiskGb} GB).`
+    : !optInEnabled
+      ? 'Opt-In MoE is disabled (`gpuMoeOptIn: false`). Auto-selection uses dense models.'
+      : `MoE hardware gate failed (${hardwareBlockedReasons.join(', ')}): requires VRAM >= ${minVramCapMb} MB, free RAM >= ${minFreeRamMb} MB, disk >= ${minFreeDiskGb} GB.`;
+
+  return {
+    eligible,
+    optInEnabled,
+    hardwarePassed,
+    isMoeModel,
+    chatModel: targetChat,
+    blockedReasons,
+    hardwareBlockedReasons,
+    hardware: {
+      vramCapMb: effectiveVramCapMb,
+      freeRamMb: effectiveFreeRamMb,
+      freeDiskGb: effectiveFreeDiskGb,
+      minVramCapMb,
+      minFreeRamMb,
+      minFreeDiskGb,
+    },
+    embedderCheck: {
+      currentEmbedModel: targetEmbed,
+      recommendedEmbedModel,
+      spillRisk,
+      warningRu,
+      warningEn,
+      warning: isEn ? warningEn : warningRu,
+    },
+    summaryRu,
+    summaryEn,
+    summary: isEn ? summaryEn : summaryRu,
+  };
+}
+
+/**
+ * Guardrail 5: Pre-Flight Live Benchmark (`tok/s` Gate) for Opt-In Native MoE profile in Ollama.
+ * Requires `decodeTokPerSec >= 25` AND `prefillTokPerSec >= 120` without timeout.
+ * On hardware gate failure, slow throughput, or timeout, computes a safe dense rollback pair and
+ * optionally applies rollback via `onRollback(rollbackPatch)`.
+ */
+export async function runMoePreflightBenchmark({
+  modelName = '',
+  cfg = null,
+  httpJsonFn = null,
+  catalog = null,
+  vramCapMb = null,
+  freeRamMb = null,
+  freeDiskGb = null,
+  modelsDir = '',
+  downloadedModels = [],
+  timeoutMs = 15000,
+  forceProbe = false,
+  autoRollback = true,
+  onRollback = null,
+  persist = true,
+  lang = '',
+} = {}) {
+  const resolvedCfg = cfg ? loadGpuConfig(cfg) : loadGpuConfig();
+  const activeCatalog = catalog || loadEffectiveModelCatalog();
+  const resolvedLang = normalizeLang(lang || resolvedCfg.uiLanguage || readActiveUiLanguage(), 'ru');
+  const isEn = resolvedLang === 'en';
+  const checkedAt = new Date().toISOString();
+  const cleanModel = String(modelName || resolvedCfg.gpuChatModel || 'gemma4:26b').trim();
+  const normModel = normalizeOllamaTag(cleanModel);
+
+  const guardrails = evaluateMoeProfileGuardrails({
+    cfg: resolvedCfg,
+    chatModel: cleanModel,
+    embedModel: resolvedCfg.gpuEmbedModel,
+    vramCapMb,
+    freeRamMb,
+    freeDiskGb,
+    modelsDir,
+    catalog: activeCatalog,
+    lang: resolvedLang,
+  });
+
+  const buildDenseRollbackPatch = () => {
+    const densePair = selectOptimalModelPairFromCatalog(activeCatalog, {
+      vramCapMb: Math.max(4096, guardrails.hardware.vramCapMb || resolvedCfg.gpuMaxVramMb || 14336),
+      downloadedModels,
+      allowOptInMoe: false,
+      gpuMoeOptIn: false,
+    });
+    return {
+      gpuMoeOptIn: false,
+      gpuChatModel: densePair.gpuChatModel,
+      gpuEmbedModel: densePair.gpuEmbedModel,
+      gpuContextTokens: densePair.gpuContextTokens,
+    };
+  };
+
+  const maybeApplyRollback = async (patch) => {
+    if (!autoRollback || !patch || typeof onRollback !== 'function') return false;
+    try {
+      await onRollback(patch);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const persistReport = (rep) => {
+    if (!persist) return;
+    try {
+      const dir = getGpuCacheDir();
+      if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+      atomicWriteJsonSync(getMoePreflightFilePath(), rep, { spaces: 0 });
+    } catch {}
+  };
+
+  if (!cleanModel || !SAFE_OLLAMA_TAG_RE.test(cleanModel) || cleanModel.includes('..')) {
+    return {
+      ok: false,
+      passed: false,
+      status: 'invalid_model',
+      model: cleanModel,
+      decodeTokPerSec: 0,
+      prefillTokPerSec: 0,
+      thresholds: { minDecodeTokPerSec: MOE_PREFLIGHT_MIN_DECODE_TPS, minPrefillTokPerSec: MOE_PREFLIGHT_MIN_PREFILL_TPS },
+      guardrails,
+      embedderCheck: guardrails.embedderCheck,
+      rollbackRecommended: false,
+      rollbackApplied: false,
+      rollbackPatch: null,
+      summaryRu: 'Некорректный тег MoE-модели для pre-flight бенчмарка.',
+      summaryEn: 'Invalid MoE model tag for pre-flight benchmark.',
+      summary: isEn ? 'Invalid MoE model tag for pre-flight benchmark.' : 'Некорректный тег MoE-модели для pre-flight бенчмарка.',
+      error: 'invalid_model_tag',
+      checkedAt,
+    };
+  }
+
+  if (!guardrails.optInEnabled && !forceProbe) {
+    const rep = {
+      ok: false,
+      passed: false,
+      status: 'opt_in_disabled',
+      model: cleanModel,
+      decodeTokPerSec: 0,
+      prefillTokPerSec: 0,
+      thresholds: { minDecodeTokPerSec: MOE_PREFLIGHT_MIN_DECODE_TPS, minPrefillTokPerSec: MOE_PREFLIGHT_MIN_PREFILL_TPS },
+      guardrails,
+      embedderCheck: guardrails.embedderCheck,
+      rollbackRecommended: false,
+      rollbackApplied: false,
+      rollbackPatch: null,
+      summaryRu: guardrails.summaryRu,
+      summaryEn: guardrails.summaryEn,
+      summary: guardrails.summary,
+      error: 'opt_in_disabled',
+      checkedAt,
+    };
+    persistReport(rep);
+    return rep;
+  }
+
+  if (!guardrails.hardwarePassed) {
+    const rollbackPatch = buildDenseRollbackPatch();
+    const rollbackApplied = await maybeApplyRollback(rollbackPatch);
+    const rep = {
+      ok: false,
+      passed: false,
+      status: 'hardware_blocked',
+      model: cleanModel,
+      decodeTokPerSec: 0,
+      prefillTokPerSec: 0,
+      thresholds: { minDecodeTokPerSec: MOE_PREFLIGHT_MIN_DECODE_TPS, minPrefillTokPerSec: MOE_PREFLIGHT_MIN_PREFILL_TPS },
+      guardrails,
+      embedderCheck: guardrails.embedderCheck,
+      rollbackRecommended: true,
+      rollbackApplied,
+      rollbackPatch,
+      summaryRu: `${guardrails.summaryRu} Авто-откат на плотную пару: ${rollbackPatch.gpuChatModel} + ${rollbackPatch.gpuEmbedModel}.`,
+      summaryEn: `${guardrails.summaryEn} Auto-rollback to dense pair: ${rollbackPatch.gpuChatModel} + ${rollbackPatch.gpuEmbedModel}.`,
+      summary: isEn
+        ? `${guardrails.summaryEn} Auto-rollback to dense pair: ${rollbackPatch.gpuChatModel} + ${rollbackPatch.gpuEmbedModel}.`
+        : `${guardrails.summaryRu} Авто-откат на плотную пару: ${rollbackPatch.gpuChatModel} + ${rollbackPatch.gpuEmbedModel}.`,
+      error: guardrails.hardwareBlockedReasons.join(','),
+      checkedAt,
+    };
+    persistReport(rep);
+    return rep;
+  }
+
+  const callHttp = httpJsonFn || ((method, urlPath, body, ms) => ollamaHttpJson(method, urlPath, body, ms, resolvedCfg.gpuEndpoint));
+  const safeTimeoutMs = clampInt(timeoutMs, 1000, 60000, 15000);
+  const genBody = {
+    model: cleanModel,
+    prompt: MOE_PREFLIGHT_BENCHMARK_PROMPT,
+    stream: false,
+    options: { num_predict: 24, temperature: 0 },
+    keep_alive: '3m',
+  };
+  const chatEntry = findCatalogModelEntry(cleanModel, activeCatalog);
+  if (chatEntry?.supportsThinking || FALLBACK_REASONING_MODEL_RE.test(cleanModel)) {
+    genBody.think = false;
+  }
+
+  let probeOk = false;
+  let probeError = '';
+  let decodeTokPerSec = 0;
+  let prefillTokPerSec = 0;
+  let latencyMs = 0;
+  const startedAt = Date.now();
+  try {
+    let genRes = await callHttp('POST', '/api/generate', genBody, safeTimeoutMs);
+    if (!genRes?.ok && Object.hasOwn(genBody, 'think') && /think/i.test(String(genRes?.error || ''))) {
+      const { think: _omitThink, ...retryBody } = genBody;
+      genRes = await callHttp('POST', '/api/generate', retryBody, safeTimeoutMs);
+    }
+    latencyMs = Math.max(1, Date.now() - startedAt);
+    probeOk = Boolean(genRes?.ok && genRes?.data);
+    if (probeOk) {
+      const speed = computeOllamaSpeedMetrics(genRes.data);
+      decodeTokPerSec = Number(speed.decodeTokPerSec || 0);
+      prefillTokPerSec = Number(speed.prefillTokPerSec || 0);
+      if (decodeTokPerSec <= 0) {
+        const evalCount = Number(genRes.data.eval_count || 0);
+        if (evalCount > 0 && latencyMs > 0) {
+          decodeTokPerSec = Number((evalCount / (latencyMs / 1000)).toFixed(1));
+        }
+      }
+    } else {
+      probeError = String(genRes?.error || 'preflight_probe_failed');
+    }
+  } catch (err) {
+    latencyMs = Math.max(1, Date.now() - startedAt);
+    probeError = String(err?.message || 'preflight_exception');
+  }
+
+  let totalSizeMb = 0;
+  let actualVramMb = 0;
+  let ramSpillPct = 0;
+  try {
+    const psRes = await callHttp('GET', '/api/ps', null, 1500);
+    const list = Array.isArray(psRes?.data?.models) ? psRes.data.models : [];
+    const entry = list.find((m) => normalizeOllamaTag(m?.name || m?.model || '') === normModel) || null;
+    if (entry) {
+      const sizeBytes = Number(entry.size || 0);
+      const vramBytes = Number(entry.size_vram ?? sizeBytes);
+      if (sizeBytes > 0) {
+        totalSizeMb = Math.round(sizeBytes / (1024 * 1024));
+        actualVramMb = Math.max(0, Math.round(vramBytes / (1024 * 1024)));
+        ramSpillPct = Math.max(0, Math.min(100, Math.round(((sizeBytes - Math.min(sizeBytes, Math.max(0, vramBytes))) / sizeBytes) * 100)));
+      }
+    }
+  } catch {}
+
+  let status = 'passed';
+  if (!probeOk) {
+    status = /timeout|timed?\s*out|abort/i.test(probeError) ? 'timeout' : 'probe_failed';
+  } else if (decodeTokPerSec < MOE_PREFLIGHT_MIN_DECODE_TPS) {
+    status = 'slow_decode';
+  } else if (prefillTokPerSec < MOE_PREFLIGHT_MIN_PREFILL_TPS) {
+    status = 'slow_prefill';
+  }
+
+  const passed = status === 'passed';
+  let rollbackPatch = null;
+  let rollbackApplied = false;
+  if (!passed) {
+    rollbackPatch = buildDenseRollbackPatch();
+    rollbackApplied = await maybeApplyRollback(rollbackPatch);
+  }
+
+  const summaryRu = passed
+    ? `Pre-flight MoE пройден: ${cleanModel} (${decodeTokPerSec} decode tok/s, ${prefillTokPerSec} prefill tok/s${totalSizeMb ? `, VRAM ${actualVramMb}/${totalSizeMb} МБ` : ''}).${guardrails.embedderCheck.warningRu ? ` ${guardrails.embedderCheck.warningRu}` : ''}`
+    : status === 'slow_decode'
+      ? `Pre-flight MoE отклонён: decode ${decodeTokPerSec} tok/s < ${MOE_PREFLIGHT_MIN_DECODE_TPS} tok/s. Откат на плотную пару ${rollbackPatch.gpuChatModel} + ${rollbackPatch.gpuEmbedModel}.`
+      : status === 'slow_prefill'
+        ? `Pre-flight MoE отклонён: prefill ${prefillTokPerSec} tok/s < ${MOE_PREFLIGHT_MIN_PREFILL_TPS} tok/s. Откат на плотную пару ${rollbackPatch.gpuChatModel} + ${rollbackPatch.gpuEmbedModel}.`
+        : status === 'timeout'
+          ? `Pre-flight MoE прерван по таймауту (${safeTimeoutMs} мс). Откат на плотную пару ${rollbackPatch.gpuChatModel} + ${rollbackPatch.gpuEmbedModel}.`
+          : `Pre-flight MoE завершился ошибкой (${probeError || 'probe_failed'}). Откат на плотную пару ${rollbackPatch.gpuChatModel} + ${rollbackPatch.gpuEmbedModel}.`;
+
+  const summaryEn = passed
+    ? `MoE pre-flight passed: ${cleanModel} (${decodeTokPerSec} decode tok/s, ${prefillTokPerSec} prefill tok/s${totalSizeMb ? `, VRAM ${actualVramMb}/${totalSizeMb} MB` : ''}).${guardrails.embedderCheck.warningEn ? ` ${guardrails.embedderCheck.warningEn}` : ''}`
+    : status === 'slow_decode'
+      ? `MoE pre-flight rejected: decode ${decodeTokPerSec} tok/s < ${MOE_PREFLIGHT_MIN_DECODE_TPS} tok/s. Rolling back to dense pair ${rollbackPatch.gpuChatModel} + ${rollbackPatch.gpuEmbedModel}.`
+      : status === 'slow_prefill'
+        ? `MoE pre-flight rejected: prefill ${prefillTokPerSec} tok/s < ${MOE_PREFLIGHT_MIN_PREFILL_TPS} tok/s. Rolling back to dense pair ${rollbackPatch.gpuChatModel} + ${rollbackPatch.gpuEmbedModel}.`
+        : status === 'timeout'
+          ? `MoE pre-flight timed out (${safeTimeoutMs} ms). Rolling back to dense pair ${rollbackPatch.gpuChatModel} + ${rollbackPatch.gpuEmbedModel}.`
+          : `MoE pre-flight failed (${probeError || 'probe_failed'}). Rolling back to dense pair ${rollbackPatch.gpuChatModel} + ${rollbackPatch.gpuEmbedModel}.`;
+
+  const report = {
+    ok: passed,
+    passed,
+    status,
+    model: cleanModel,
+    decodeTokPerSec,
+    prefillTokPerSec,
+    latencyMs,
+    actualVramMb,
+    totalSizeMb,
+    ramSpillPct,
+    thresholds: {
+      minDecodeTokPerSec: MOE_PREFLIGHT_MIN_DECODE_TPS,
+      minPrefillTokPerSec: MOE_PREFLIGHT_MIN_PREFILL_TPS,
+    },
+    guardrails,
+    embedderCheck: guardrails.embedderCheck,
+    rollbackRecommended: !passed,
+    rollbackApplied,
+    rollbackPatch,
+    summaryRu,
+    summaryEn,
+    summary: isEn ? summaryEn : summaryRu,
+    error: passed ? '' : (probeError || status),
+    checkedAt,
+  };
+
+  persistReport(report);
   return report;
 }
 

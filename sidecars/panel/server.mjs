@@ -3391,6 +3391,41 @@ export async function startSidecarPanel(options = {}) {
         const snap = await fetchFreshGpuSnap();
         return { ok: true, report, gpu: snap };
       }
+      if (action === 'moe_guardrails') {
+        const curState = loadState();
+        if (typeof mod.evaluateMoeProfileGuardrails !== 'function') {
+          return { ok: false, error: pickLang(lang, 'Модуль проверки MoE недоступен', 'MoE guardrails unavailable') };
+        }
+        const guardrails = mod.evaluateMoeProfileGuardrails({
+          cfg: curState,
+          chatModel: typeof data?.model === 'string' && data.model.trim() ? data.model.trim() : curState.gpuChatModel,
+          embedModel: typeof data?.embedModel === 'string' && data.embedModel.trim() ? data.embedModel.trim() : curState.gpuEmbedModel,
+          vramCapMb: Number(curState.gpuMaxVramMb) || 4096,
+          lang,
+        });
+        return { ok: true, guardrails };
+      }
+      if (action === 'moe_preflight') {
+        const curState = loadState();
+        if (typeof mod.runMoePreflightBenchmark !== 'function') {
+          return { ok: false, error: pickLang(lang, 'Модуль pre-flight бенчмарка MoE недоступен', 'MoE pre-flight benchmark unavailable') };
+        }
+        const rawModel = typeof data?.model === 'string' && data.model.trim() ? data.model.trim() : curState.gpuChatModel;
+        let updatedState = curState;
+        const report = await mod.runMoePreflightBenchmark({
+          modelName: rawModel,
+          cfg: curState,
+          vramCapMb: Number(curState.gpuMaxVramMb) || 4096,
+          autoRollback: data?.autoRollback !== false,
+          forceProbe: data?.forceProbe === true,
+          onRollback: (rollbackPatch) => {
+            updatedState = saveState(rollbackPatch);
+          },
+          lang,
+        });
+        const snap = await fetchFreshGpuSnap();
+        return { ok: true, report, state: updatedState, gpu: snap };
+      }
       if (action === 'dismiss_reality_check') {
         if (typeof mod.clearRealityCheckReport === 'function') {
           mod.clearRealityCheckReport();

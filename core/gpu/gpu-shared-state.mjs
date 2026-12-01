@@ -65,6 +65,7 @@ export const DEFAULT_GPU_CONFIG = {
   gpuUnloadOnExit: true,
   gpuPostEditCritic: true,
   gpuWarmHostRamCache: true,
+  gpuMoeOptIn: false,
 };
 
 export function normalizeGpuKvCacheType(raw = 'auto') {
@@ -737,6 +738,7 @@ export function loadGpuConfig(override = {}) {
     gpuUnloadOnExit: merged.gpuUnloadOnExit !== false,
     gpuPostEditCritic: merged.gpuPostEditCritic !== false,
     gpuWarmHostRamCache: merged.gpuWarmHostRamCache !== false,
+    gpuMoeOptIn: merged.gpuMoeOptIn === true,
   };
 }
 
