@@ -11799,6 +11799,15 @@
     body.is-tunnel-tour-open .full-workspace-shell > .window-body,
     body.is-tunnel-tour-open #fullTabsBar {
       padding-bottom: 220px;
+      -webkit-mask-image: none;
+      mask-image: none;
+    }
+
+    /* Disable card entry translate/scale animations during tour so spotlight measures settled rects immediately */
+    body.is-tunnel-tour-open .lg-card,
+    body.is-tunnel-tour-open .sunken-box,
+    body.is-tunnel-tour-open .expert-spoiler {
+      animation: none !important;
     }
 
     @keyframes tunnelBotScan {

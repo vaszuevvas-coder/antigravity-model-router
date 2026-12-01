@@ -501,18 +501,30 @@ test('3. Real Headless CDP: 22-step full tour keeps spotlight, bubble, and flyin
     const bubbleXs = new Set();
     for (let i = 0; i < 22; i++) {
       const m = await evalJs(`(function(){
+        const steps = mtGetCurrentSteps();
+        const step = steps[_mascotTourState.stepIdx];
         const spEl = document.getElementById('tunnelTourSpotlight');
         const sp = spEl.getBoundingClientRect();
         const bb = document.getElementById('tunnelTourBubble').getBoundingClientRect();
         const ms = document.getElementById('tunnelTourMascot').getBoundingClientRect();
         const hud = document.getElementById('lgStickyHud').getBoundingClientRect();
         const wb = document.querySelector('.full-workspace-shell > .window-body')?.getBoundingClientRect();
+        const tgt = mtResolveStepTarget(step);
+        const tr = tgt ? tgt.el.getBoundingClientRect() : null;
         const vis = spEl.classList.contains('is-visible');
         const overlap = (a, b) => !(a.right <= b.left + 1 || a.left >= b.right - 1 || a.bottom <= b.top + 1 || a.top >= b.bottom - 1);
+        const dockLimit = Math.min(bb.top, ms.top) - 14;
         return {
           step: ${i + 1},
+          id: step ? step.id : '',
           vis,
           sp: { l: Math.round(sp.left), t: Math.round(sp.top), r: Math.round(sp.right), b: Math.round(sp.bottom), w: Math.round(sp.width), h: Math.round(sp.height) },
+          tr: tr ? { l: Math.round(tr.left), t: Math.round(tr.top), r: Math.round(tr.right), b: Math.round(tr.bottom) } : null,
+          gapT: tr ? +(tr.top - sp.top).toFixed(1) : null,
+          gapB: tr ? +(sp.bottom - tr.bottom).toFixed(1) : null,
+          gapL: tr ? +(tr.left - sp.left).toFixed(1) : null,
+          gapR: tr ? +(sp.right - tr.right).toFixed(1) : null,
+          fitsAboveDock: tr ? (tr.bottom + 8 <= dockLimit && (!wb || tr.bottom <= wb.bottom + 1)) : false,
           bb: { l: Math.round(bb.left), t: Math.round(bb.top), r: Math.round(bb.right), b: Math.round(bb.bottom) },
           ms: { l: Math.round(ms.left), t: Math.round(ms.top), r: Math.round(ms.right), b: Math.round(ms.bottom) },
           hudB: Math.round(hud.bottom),
@@ -532,6 +544,12 @@ test('3. Real Headless CDP: 22-step full tour keeps spotlight, bubble, and flyin
       if (m.step >= 2) {
         assert.equal(m.vis, true, `Step ${m.step}: spotlight must be visible`);
         assert.equal(m.bbHitSp, false, `Step ${m.step}: bubble overlaps spotlight (${JSON.stringify(m.bb)} vs ${JSON.stringify(m.sp)})`);
+        assert.ok(m.gapT !== null && m.gapT >= 4, `Step ${m.step} (${m.id}): spotlight top overlaps/hugs target (gapT=${m.gapT}, sp=${JSON.stringify(m.sp)}, tr=${JSON.stringify(m.tr)})`);
+        assert.ok(m.gapL !== null && m.gapL >= 4, `Step ${m.step} (${m.id}): spotlight left overlaps/hugs target (gapL=${m.gapL})`);
+        assert.ok(m.gapR !== null && m.gapR >= 4, `Step ${m.step} (${m.id}): spotlight right overlaps/hugs target (gapR=${m.gapR})`);
+        if (m.fitsAboveDock) {
+          assert.ok(m.gapB !== null && m.gapB >= 4, `Step ${m.step} (${m.id}): spotlight bottom overlaps/hugs target (gapB=${m.gapB})`);
+        }
         if (m.step >= 5) {
           assert.ok(m.sp.t >= m.hudB - 2, `Step ${m.step}: spotlight top (${m.sp.t}) intruded into sticky HUD (${m.hudB})`);
           assert.ok(m.sp.b <= m.wbB + 4, `Step ${m.step}: spotlight bottom (${m.sp.b}) exceeded window-body (${m.wbB})`);
@@ -549,19 +567,28 @@ test('3. Real Headless CDP: 22-step full tour keeps spotlight, bubble, and flyin
     assert.equal(bubbleXs.size, 1, `Bottom dock must stay in one consistent X position (saw ${[...bubbleXs].join(', ')})`);
     assert.equal(botXs.size, 1, `Scan-Bot must stay calmly in one spot on the left without jumping (saw ${[...botXs].join(', ')})`);
 
-    // Also verify zoomed layout (115% scale at 1100x860) on key tall/scroll steps (7, 19)
+    // Also verify zoomed layout (115% scale at 1100x860) on key tab-switch & tall/scroll steps (7, 10, 11, 13, 18, 19, 21)
     await send('Emulation.setDeviceMetricsOverride', { width: 1100, height: 860, deviceScaleFactor: 1, mobile: false });
     await evalJs('document.getElementById("tunnelTourCloseBtn").click(); applyPanelUiScaleDom("115", false); openMascotTour("full");');
     await new Promise((ok) => setTimeout(ok, 220));
-    for (let s = 1; s <= 19; s++) {
-      if (s === 7 || s === 19) {
-        await new Promise((ok) => setTimeout(ok, 500));
+    const zoomCheckSteps = new Set([7, 10, 11, 13, 18, 19, 21]);
+    for (let s = 1; s <= 21; s++) {
+      if (zoomCheckSteps.has(s)) {
+        await new Promise((ok) => setTimeout(ok, 450));
         const zm = await evalJs(`(function(){
+          const steps = mtGetCurrentSteps();
+          const step = steps[_mascotTourState.stepIdx];
           const sp = document.getElementById('tunnelTourSpotlight').getBoundingClientRect();
           const bb = document.getElementById('tunnelTourBubble').getBoundingClientRect();
           const ms = document.getElementById('tunnelTourMascot').getBoundingClientRect();
+          const tgt = mtResolveStepTarget(step);
+          const tr = tgt ? tgt.el.getBoundingClientRect() : null;
           const overlap = (a, b) => !(a.right <= b.left + 1 || a.left >= b.right - 1 || a.bottom <= b.top + 1 || a.top >= b.bottom - 1);
           return {
+            id: step ? step.id : '',
+            gapT: tr ? +(tr.top - sp.top).toFixed(1) : null,
+            gapL: tr ? +(tr.left - sp.left).toFixed(1) : null,
+            gapR: tr ? +(sp.right - tr.right).toFixed(1) : null,
             bbClip: bb.top < 0 || bb.left < 0 || bb.right > window.innerWidth || bb.bottom > window.innerHeight,
             bbHitSp: overlap(bb, sp),
             msHitSp: overlap(ms, sp),
@@ -572,8 +599,11 @@ test('3. Real Headless CDP: 22-step full tour keeps spotlight, bubble, and flyin
         assert.equal(zm.bbHitSp, false, `Zoom 115% step ${s}: bubble overlaps spotlight`);
         assert.equal(zm.msHitSp, false, `Zoom 115% step ${s}: mascot overlaps spotlight`);
         assert.equal(zm.msHitBb, false, `Zoom 115% step ${s}: mascot overlaps bubble`);
+        assert.ok(zm.gapT !== null && zm.gapT >= 4, `Zoom 115% step ${s} (${zm.id}): spotlight top hugs/overlaps target (gapT=${zm.gapT})`);
+        assert.ok(zm.gapL !== null && zm.gapL >= 4, `Zoom 115% step ${s} (${zm.id}): spotlight left hugs/overlaps target (gapL=${zm.gapL})`);
+        assert.ok(zm.gapR !== null && zm.gapR >= 4, `Zoom 115% step ${s} (${zm.id}): spotlight right hugs/overlaps target (gapR=${zm.gapR})`);
       }
-      if (s < 19) {
+      if (s < 21) {
         await evalJs('document.getElementById("tunnelTourNextBtn").click();');
         await new Promise((ok) => setTimeout(ok, 120));
       }

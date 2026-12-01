@@ -387,6 +387,7 @@
       resizeObserver: null,
       rafId: 0,
       tiltTimer: 0,
+      settleTimer: 0,
       showSetup: false,
       setupDirty: false,
       setup: {
@@ -496,7 +497,7 @@
 
     function mtComputeHighlightBox(rect, el, vw, vh, dockTop) {
       if (!rect || rect.width <= 0 || rect.height <= 0) return null;
-      const pad = 6;
+      const pad = 8;
       const hud = document.getElementById('lgStickyHud');
       const wb = document.querySelector('.full-workspace-shell > .window-body');
       const inHud = Boolean(hud && el && typeof hud.contains === 'function' && hud.contains(el));
@@ -509,8 +510,9 @@
         : null;
 
       const dockLimit = (typeof dockTop === 'number' && Number.isFinite(dockTop)) ? Math.floor(dockTop - 4) : (vh - 4);
+      const wbTopUnclipped = Boolean(wbRect && rect.top >= wbRect.top - 1);
       const minTop = inWb && wbRect
-        ? Math.max(4, hudBottom + 2, Math.floor(wbRect.top) - 2)
+        ? Math.max(4, hudBottom + 2, Math.floor(wbRect.top) - (wbTopUnclipped ? pad : 2))
         : Math.max(4, hudBottom + 2);
       const maxBottom = inWb && wbRect
         ? Math.min(vh - 4, dockLimit, Math.ceil(wbRect.bottom) + 2)
@@ -556,7 +558,7 @@
         if (sRect && eRect && visHeight > 40 && eRect.height > 0) {
           const zoom = typeof uiGetElementZoom === 'function' ? uiGetElementZoom(el) : 1;
           const safeZoom = (Number.isFinite(zoom) && zoom > 0.25) ? zoom : 1;
-          const pad = 10;
+          const pad = 12;
           let deltaPx = 0;
           if (eRect.height >= visHeight - pad * 2) {
             deltaPx = eRect.top - (sRect.top + pad);
@@ -913,9 +915,18 @@
         subscriptionTier: cleanTier,
         confirmBeforeRun: draft.confirmBeforeRun !== false
       };
-      if (cleanTier === 'pro' && typeof currentState === 'object' && currentState) {
-        if (currentState.swarmWorkerTier === 'carbon_auto') patch.swarmWorkerTier = 'neon_auto';
-        else if (currentState.swarmWorkerTier === 'argon_auto') patch.swarmWorkerTier = 'hydrogen_auto';
+      if (typeof currentState === 'object' && currentState) {
+        if (cleanTier === 'pro' && currentState.swarmWorkerTier === 'carbon_auto') {
+          patch.swarmWorkerTier = 'neon_auto';
+        } else if (
+          currentState.swarmWorkerTier &&
+          currentState.swarmWorkerTier !== 'hydrogen_auto' &&
+          currentState.swarmWorkerTier !== 'neon_auto' &&
+          currentState.swarmWorkerTier !== 'carbon_auto' &&
+          currentState.swarmWorkerTier !== 'inherit'
+        ) {
+          patch.swarmWorkerTier = 'hydrogen_auto';
+        }
       }
       const presetKey = (draft.preset === 'eco' || draft.preset === 'turbo') ? draft.preset : 'balance';
       if (typeof UNIFIED_PRESETS === 'object' && UNIFIED_PRESETS && UNIFIED_PRESETS[presetKey] && typeof TOGGLE_PRESET_GROUPS === 'object' && TOGGLE_PRESET_GROUPS) {
@@ -1101,6 +1112,18 @@
 
       mtPositionOverlay();
       mtScheduleReposition();
+      if (_mascotTourState.settleTimer && typeof clearTimeout === 'function') {
+        clearTimeout(_mascotTourState.settleTimer);
+        _mascotTourState.settleTimer = 0;
+      }
+      if (typeof setTimeout === 'function') {
+        _mascotTourState.settleTimer = setTimeout(function () {
+          _mascotTourState.settleTimer = 0;
+          if (_mascotTourState.open && _mascotTourState.mode === 'running') {
+            mtPositionOverlay();
+          }
+        }, 220);
+      }
     }
 
     function mtGetFocusableTourElements(overlay) {
@@ -1338,6 +1361,10 @@
       if (_mascotTourState.tiltTimer) {
         clearTimeout(_mascotTourState.tiltTimer);
         _mascotTourState.tiltTimer = 0;
+      }
+      if (_mascotTourState.settleTimer && typeof clearTimeout === 'function') {
+        clearTimeout(_mascotTourState.settleTimer);
+        _mascotTourState.settleTimer = 0;
       }
       const overlay = document.getElementById('tunnelTourOverlay');
       if (overlay) {
