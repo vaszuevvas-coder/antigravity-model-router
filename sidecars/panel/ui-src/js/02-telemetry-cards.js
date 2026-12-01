@@ -319,10 +319,16 @@
       if (summaryEl) {
         if (ac && ac.steps > 0) {
           const acSaved = Number(ac.ramSavedTokens || 0);
-          const compThreshold = Math.max(1000, Number((currentState && currentState.compactionTokenThreshold) || 120000));
-          const lastCtx = Number(ac.lastContextTokens || 0);
-          const epochPct = Math.min(100, Math.round(((lastCtx % compThreshold) / compThreshold) * 100));
-          const threshK = Math.round(compThreshold / 1000) + 'k';
+          const compSnap = (_lastCompactionSnapshot && typeof _lastCompactionSnapshot === 'object') ? _lastCompactionSnapshot : null;
+          const baseThreshold = Math.max(1000, Number((currentState && currentState.compactionTokenThreshold) || 120000));
+          const compThreshold = (compSnap && Number(compSnap.thresholdTokens) > 0)
+            ? Number(compSnap.thresholdTokens)
+            : baseThreshold;
+          const lastCtx = Number(ac.lastContextTokens || (compSnap && compSnap.lastPromptTokens) || 0);
+          const epochPct = (compSnap && compSnap.fillPercent !== undefined && compSnap.fillPercent !== null)
+            ? Math.max(0, Math.min(100, Math.round(Number(compSnap.fillPercent))))
+            : Math.min(100, Math.round(((lastCtx % compThreshold) / compThreshold) * 100));
+          const threshK = formatK(compThreshold);
           summaryEl.textContent =
             L('Текущий чат: ~', 'Current chat: ~') + formatExactInt(acSaved) +
             L(' ток. · эпоха ', ' tok · epoch ') + epochPct + '%' +
@@ -344,6 +350,7 @@
     let _roiLayerFilter = null;
     let _lastRoiTimeline = null;
     let _lastQuotaPacerSnap = null;
+    let _lastCompactionSnapshot = null;
     let _roiAnimRaf = 0;
     let _roiAnimCurrentHeights = [];
 
@@ -367,13 +374,13 @@
       }
       return {
         ram: '#8ec5c6',
-        cpu: '#c87d55',
-        gpu: '#cbd5e1',
+        cpu: '#d48c57',
+        gpu: '#7dd3fc',
         grid: 'rgba(255, 255, 255, 0.06)',
         dotGrid: 'rgba(255, 255, 255, 0.10)',
         baseline: 'rgba(255, 255, 255, 0.14)',
         crosshair: 'rgba(255, 255, 255, 0.22)',
-        tick: '#9ca3af',
+        tick: '#a9b1bd',
         tickActive: '#f3f4f6',
       };
     }
@@ -461,9 +468,17 @@
       }
 
       const shownVal = (b) => (_roiLayerFilter ? Number((b && b[_roiLayerFilter]) || 0) : Number((b && b.total) || 0));
-      const maxTotal = Array.isArray(buckets) && buckets.length > 0
-        ? Math.max(1, ...buckets.map(shownVal)) * 1.15
+      const rawPeak = Array.isArray(buckets) && buckets.length > 0
+        ? Math.max(1, ...buckets.map(shownVal))
         : 1;
+      const computeNiceMax = (peak) => {
+        const target = Math.max(10, peak * 1.12);
+        const exp = Math.pow(10, Math.floor(Math.log10(target)));
+        const norm = target / exp;
+        const niceNorm = norm <= 1.2 ? 1.2 : (norm <= 1.5 ? 1.5 : (norm <= 2 ? 2 : (norm <= 3 ? 3 : (norm <= 4 ? 4 : (norm <= 5 ? 5 : (norm <= 6 ? 6 : (norm <= 8 ? 8 : 10)))))));
+        return Math.max(2, Math.round(niceNorm * exp));
+      };
+      const maxTotal = computeNiceMax(rawPeak);
 
       ctx.strokeStyle = pal.grid;
       ctx.lineWidth = 1;
@@ -1012,6 +1027,9 @@
     }
 
     function renderCompaction(comp) {
+      if (comp && typeof comp === 'object') {
+        _lastCompactionSnapshot = comp;
+      }
       const label = document.getElementById('compactionLabel');
       const bar = document.getElementById('compactionBar');
       if (!label || !bar) return;
@@ -1019,11 +1037,23 @@
       const epoch = Number(comp && comp.epoch !== undefined ? comp.epoch : 0);
       const fill = Math.max(0, Math.min(100, Math.round(comp && comp.fillPercent !== undefined ? comp.fillPercent : 0)));
       const fallbackThresh = (currentState && Number(currentState.compactionTokenThreshold)) || 120000;
-      const threshK = formatK(comp && comp.thresholdTokens ? comp.thresholdTokens : fallbackThresh);
+      const effectiveThresh = (comp && Number(comp.thresholdTokens) > 0) ? Number(comp.thresholdTokens) : fallbackThresh;
+      const threshK = formatK(effectiveThresh);
       const totalTok = Number(comp && comp.lastPromptTokens ? comp.lastPromptTokens : 0);
       const totalSuffix = epoch > 0 && totalTok > 0 ? (L(' (всего ', ' (total ') + formatK(totalTok) + ')') : '';
+      const autoScaledNote = effectiveThresh !== fallbackThresh
+        ? L(' (авто ' + threshK + ')', ' (auto ' + threshK + ')')
+        : '';
 
       label.textContent = L('Эпоха #', 'Epoch #') + epoch + ' · ' + fill + L('% от ', '% of ') + threshK + totalSuffix;
+      if (autoScaledNote) {
+        const scaleTip = L(
+          'Базовый порог ' + formatK(fallbackThresh) + ' автоматически расширен до ' + threshK + ' под 1M-окно текущей модели',
+          'Base threshold ' + formatK(fallbackThresh) + ' auto-scaled to ' + threshK + ' for the active 1M model window'
+        );
+        if (typeof setTooltipTitle === 'function') setTooltipTitle(label, scaleTip);
+        else label.title = scaleTip;
+      }
       bar.style.width = fill + '%';
       bar.style.setProperty('--fill-scale', (fill / 100).toFixed(4));
       bar.classList.toggle('is-crit', fill >= 90);
@@ -1036,7 +1066,7 @@
         if (fill >= 70) {
           topEpochPill.style.display = 'inline-flex';
           topEpochPill.className = 'ws-epoch-seg ' + (fill >= 90 ? 'is-crit' : 'is-warn');
-          topEpochPill.textContent = fill + '%';
+          topEpochPill.textContent = L('Эпоха ', 'Epoch ') + fill + '%';
           topEpochPill.style.setProperty('--epoch-fill', fill + '%');
           const epochTip = L(
             'Контекст эпохи #' + epoch + ': ' + fill + '% от ' + threshK + totalSuffix + ' — нажмите, чтобы открыть настройки порога сжатия',
@@ -1051,6 +1081,19 @@
       }
       if (wsCapsule) {
         wsCapsule.classList.toggle('has-epoch', fill >= 70);
+      }
+      if (_lastTelemetrySnapshot && _lastTelemetrySnapshot.activeChat && _lastTelemetrySnapshot.activeChat.steps > 0) {
+        const summaryEl = document.getElementById('allChatsSummaryLabel');
+        if (summaryEl) {
+          const ac = _lastTelemetrySnapshot.activeChat;
+          const acSaved = Number(ac.ramSavedTokens || 0);
+          const lastCtx = Number(ac.lastContextTokens || totalTok || 0);
+          summaryEl.textContent =
+            L('Текущий чат: ~', 'Current chat: ~') + formatExactInt(acSaved) +
+            L(' ток. · эпоха ', ' tok · epoch ') + fill + '%' +
+            L(' от ', ' of ') + threshK +
+            L(' (всего ', ' (total ') + formatK(lastCtx) + ')';
+        }
       }
     }
 
@@ -1810,9 +1853,15 @@
         const fineParts = [];
         if (activeAutoSpecMode === 'always') fineParts.push(L('ТЗ: Всегда', 'Spec: Always'));
         else if (activeAutoSpecMode === 'auto') fineParts.push(L('ТЗ: Авто', 'Spec: Auto'));
-        if (activeLeanMode !== 'off') fineParts.push(activeLeanMode === 'lite' ? 'Lite' : (activeLeanMode === 'ultra' ? 'Ultra' : 'Full'));
-        if (activeTerseMode === 'caveman') fineParts.push('Caveman');
-        else if (activeTerseMode === 'ultracave') fineParts.push('Ultra');
+        if (activeLeanMode !== 'off') {
+          fineParts.push(
+            activeLeanMode === 'lite'
+              ? L('Мягкий', 'Soft')
+              : (activeLeanMode === 'ultra' ? L('Макс', 'Max') : L('Строгий', 'Strict'))
+          );
+        }
+        if (activeTerseMode === 'caveman') fineParts.push(L('Кратко', 'Brief'));
+        else if (activeTerseMode === 'ultracave') fineParts.push(L('Сверхкратко', 'Ultra-brief'));
         if (fineParts.length === 0 && activeGrillMode !== 'off') {
           fineParts.push(activeGrillMode === 'always' ? L('Опрос: Всегда', 'Grill: Always') : L('Опрос: Авто', 'Grill: Auto'));
         }
@@ -3186,8 +3235,11 @@
       }
       const pct = Math.round(factor * 100);
       const btnText = valid === 'auto'
-        ? (pct === 100 ? L('Авто', 'Auto') : (L('Авто ', 'Auto ') + pct + '%'))
+        ? L('Авто', 'Auto')
         : (valid + '%');
+      const scaleTip = valid === 'auto'
+        ? L('Масштаб интерфейса: Авто (' + pct + '%) — нажмите для переключения (Авто / 100% / 115% / 130% / 90%)', 'UI scale: Auto (' + pct + '%) — click to cycle (Auto / 100% / 115% / 130% / 90%)')
+        : L('Масштаб интерфейса: ' + valid + '% — нажмите для переключения', 'UI scale: ' + valid + '% — click to cycle');
       const scaleBtnIds = ['panelUiScaleBtn', 'pgUiScaleBtn'];
       for (let i = 0; i < scaleBtnIds.length; i++) {
         const btn = document.getElementById(scaleBtnIds[i]);
@@ -3196,6 +3248,8 @@
           if (lbl) lbl.textContent = btnText;
           else btn.textContent = btnText;
           btn.setAttribute('data-scale-factor', String(factor));
+          if (typeof setTooltipTitle === 'function') setTooltipTitle(btn, scaleTip);
+          else btn.title = scaleTip;
         }
       }
       if (syncStorage) {
@@ -4320,6 +4374,15 @@
       const customPill = document.getElementById('unifiedPresetCustomPill');
       if (customPill) {
         customPill.style.display = matched ? 'none' : 'inline-flex';
+      }
+      const ctxModeEl = document.getElementById('composerCtxMode');
+      if (ctxModeEl) {
+        const presetLabelMap = {
+          eco: L('Эконом', 'Eco'),
+          balance: L('Баланс', 'Balanced'),
+          turbo: L('Турбо', 'Turbo'),
+        };
+        ctxModeEl.textContent = L('Режим: ', 'Mode: ') + (matched && presetLabelMap[matched] ? presetLabelMap[matched] : L('Свой', 'Custom'));
       }
       const sumEl = document.getElementById('unifiedPresetSummary');
       const summaryText = (matched && UNIFIED_PRESETS[matched])

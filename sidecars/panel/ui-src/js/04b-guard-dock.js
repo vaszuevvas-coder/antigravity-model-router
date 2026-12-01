@@ -216,8 +216,11 @@
       }
       const ctxModeEl = document.getElementById('composerCtxMode');
       const activePresetBtn = document.querySelector('#unifiedPresetGroup .win-btn.active span');
-      if (ctxModeEl && activePresetBtn && activePresetBtn.textContent) {
-        ctxModeEl.textContent = L('Режим: ', 'Mode: ') + activePresetBtn.textContent.trim();
+      if (ctxModeEl) {
+        const modeLabel = (activePresetBtn && activePresetBtn.textContent && activePresetBtn.textContent.trim())
+          ? activePresetBtn.textContent.trim()
+          : L('Свой', 'Custom');
+        ctxModeEl.textContent = L('Режим: ', 'Mode: ') + modeLabel;
       }
 
       syncFullGuardActivePill();

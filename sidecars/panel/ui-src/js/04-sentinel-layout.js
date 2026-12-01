@@ -689,6 +689,10 @@
       }
 
       const listEl = document.getElementById('sentinelFindingsList');
+      const emptyEl = document.getElementById('sentinelEmptyState');
+      if (emptyEl) {
+        emptyEl.style.display = normalizedFindings.length === 0 ? 'flex' : 'none';
+      }
       if (listEl) {
         listEl.textContent = '';
         if (normalizedFindings.length === 0) {

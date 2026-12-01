@@ -13,9 +13,9 @@
       --glass-hover: rgba(255, 255, 255, 0.05);
       --text-main: #f3f4f6;
       --text-primary: var(--text-main);
-      --text-sub: #a9b1bd;
+      --text-sub: #b4bcc8;
       --text-secondary: var(--text-sub);
-      --text-muted: #868f9e;
+      --text-muted: #9ca5b4;
       --accent-primary: #e5e7eb;
       --accent-cyan: #2dd4bf;
       --accent-blue: #38b2ac;
@@ -24,9 +24,9 @@
       --status-warn: #d48c57;
       --status-err: #f04848;
       --progress-ok: #2dd4bf;
-      --ui-active-bg: rgba(243, 244, 246, 0.10);
-      --ui-active-border: rgba(243, 244, 246, 0.34);
-      --ui-active-ink: #f8fafc;
+      --ui-active-bg: rgba(243, 244, 246, 0.14);
+      --ui-active-border: rgba(243, 244, 246, 0.48);
+      --ui-active-ink: #ffffff;
       --ui-subhead: #f3f4f6;
       --ui-switch-bg: rgba(45, 212, 191, 0.28);
       --ui-switch-border: rgba(45, 212, 191, 0.72);
@@ -13298,6 +13298,357 @@
     }
 
     /* =========================================================================
+       UI Craft Polish Pass: Contrast, Badge vs Button, Compact HUD & Balance
+       ========================================================================= */
+
+    /* 1. Prevent horizontal jump when scrollbar appears on Settings tab */
+    .full-workspace-shell > .window-body {
+      scrollbar-gutter: stable;
+    }
+
+    /* 2. Neutral amber-slate Custom preset pill (reserve red strictly for danger/errors) */
+    .preset-custom-pill {
+      background: rgba(212, 140, 87, 0.14) !important;
+      border: 1px solid rgba(212, 140, 87, 0.42) !important;
+      color: var(--swiss-sand-soft, #f0b889) !important;
+      border-radius: 999px !important;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+    }
+
+    /* 3. Visible inactive radio circle on Behavior mode cards */
+    .mode-card .win-radio {
+      width: 14px;
+      height: 14px;
+      border: 1.5px solid rgba(255, 255, 255, 0.38) !important;
+      background: rgba(255, 255, 255, 0.04) !important;
+      box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
+      transition: border-color 140ms ease, background-color 140ms ease;
+    }
+
+    .mode-card:hover .win-radio {
+      border-color: rgba(255, 255, 255, 0.62) !important;
+    }
+
+    .mode-card.active-card .win-radio {
+      border-color: var(--ui-active-ink, #ffffff) !important;
+      background: rgba(45, 212, 191, 0.14) !important;
+    }
+
+    /* 4. Clear active state on segmented controls (instant visual scan) */
+    body:not([data-panel-theme="swiss_mono_light"]) .win-btn-group > .win-btn.active {
+      background: var(--ui-active-bg) !important;
+      border-color: var(--ui-active-border) !important;
+      color: var(--ui-active-ink) !important;
+      font-weight: 600;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .bugs-top-view-bar > .win-btn.active {
+      background: var(--ui-active-bg) !important;
+      border-color: var(--ui-active-border) !important;
+      color: var(--ui-active-ink) !important;
+    }
+
+    /* 5. Visual separation: Non-interactive Status Badges vs Clickable Action Buttons */
+    body:not([data-panel-theme="swiss_mono_light"]) .mode-card .badge,
+    body:not([data-panel-theme="swiss_mono_light"]) .sentinel-live-badge,
+    body:not([data-panel-theme="swiss_mono_light"]) #agentShieldBadge,
+    body:not([data-panel-theme="swiss_mono_light"]) #swarmModeStatusPill,
+    body:not([data-panel-theme="swiss_mono_light"]) .swarm-pill {
+      border-radius: 999px !important;
+      border-color: transparent !important;
+      background: rgba(255, 255, 255, 0.07) !important;
+      color: var(--text-sub) !important;
+      cursor: default;
+      user-select: none;
+      padding: 2px 8px;
+      font-weight: 500;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) #mode-advisor .badge {
+      background: rgba(45, 212, 191, 0.14) !important;
+      color: #99f6e4 !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) #mode-autopilot .badge {
+      background: rgba(212, 140, 87, 0.14) !important;
+      color: #f0b889 !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.composer-send-btn):not(.win-btn-danger):not(.win-btn-caution) {
+      background: var(--c-surface-dim, #181a20) !important;
+      border-color: rgba(255, 255, 255, 0.18) !important;
+      color: var(--text-main) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.composer-send-btn):not(.win-btn-danger):not(.win-btn-caution):hover:not(:disabled) {
+      background: #22252e !important;
+      border-color: rgba(255, 255, 255, 0.34) !important;
+      color: #ffffff !important;
+    }
+
+    /* Caution / Destructive buttons: readable contrast when active, clean muted when empty/disabled */
+    body:not([data-panel-theme="swiss_mono_light"]) .win-btn-caution {
+      background: rgba(212, 140, 87, 0.10) !important;
+      border-color: rgba(212, 140, 87, 0.34) !important;
+      color: #f0b889 !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .win-btn-caution:hover:not(:disabled) {
+      background: rgba(212, 140, 87, 0.18) !important;
+      border-color: rgba(212, 140, 87, 0.56) !important;
+      color: #fed7aa !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .knowledge-head-actions .win-btn-danger,
+    body:not([data-panel-theme="swiss_mono_light"]) .win-btn-danger {
+      color: #fca5a5 !important;
+      border-color: rgba(240, 72, 72, 0.38) !important;
+      background: rgba(240, 72, 72, 0.10) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .win-btn-danger:hover:not(:disabled) {
+      color: #fecaca !important;
+      border-color: rgba(240, 72, 72, 0.62) !important;
+      background: rgba(240, 72, 72, 0.18) !important;
+    }
+
+    .knowledge-head-actions .win-btn.is-empty-muted,
+    .win-btn:disabled {
+      opacity: 0.42 !important;
+      cursor: not-allowed;
+    }
+
+    /* 6. Compact Sticky HUD (reclaim ~45-55px vertical space + improve telemetry legibility) */
+    .lg-sticky-hud {
+      padding-top: 6px !important;
+      padding-bottom: 4px !important;
+      gap: 4px !important;
+    }
+
+    .lg-header-top {
+      min-height: 28px;
+      padding-bottom: 2px;
+    }
+
+    .ag-progress-wrap {
+      padding: 4px 8px !important;
+      gap: 4px !important;
+    }
+
+    .ag-progress-top-row {
+      min-height: 24px;
+    }
+
+    .hw-mini-strip,
+    .ag-hw-mini-strip,
+    .ag-hw-strip {
+      font-size: 10.5px !important;
+      color: var(--text-sub) !important;
+      padding-top: 2px !important;
+      padding-bottom: 2px !important;
+    }
+
+    .gd-full-wrap {
+      padding-top: 3px !important;
+      padding-bottom: 2px !important;
+      border-top: 1px solid var(--border-hairline);
+    }
+
+    .gd-full-rail {
+      min-height: 26px !important;
+      padding: 1px 0 !important;
+    }
+
+    /* Step pills prefix so [1][2][3][4][5] never float unexplained */
+    .ag-steps-mini-list::before {
+      content: "Шаги:";
+      font-size: 10px;
+      font-weight: 500;
+      color: var(--text-muted);
+      margin-right: 4px;
+      flex-shrink: 0;
+    }
+
+    html[lang="en"] .ag-steps-mini-list::before {
+      content: "Steps:";
+    }
+
+    /* 7. Distinct sidebar Mode block vs Navigation tabs */
+    .full-left-rail .full-rail-divider {
+      margin: 6px 4px;
+      border-top: 1px solid var(--border-subtle);
+    }
+
+    .full-left-rail .unified-preset-bar {
+      background: rgba(255, 255, 255, 0.025);
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--r-md);
+      padding: 6px 4px 5px;
+    }
+
+    /* 8. Smart Chat: taller composer, readable shortcuts, clear Local RAG hint */
+    #smartComposerCard .composer-textarea,
+    #smartComposerCard .composer-mirror {
+      min-height: 112px !important;
+      line-height: 1.48;
+    }
+
+    #smartComposerCard .composer-shortcuts {
+      font-size: 11px;
+      color: var(--text-sub);
+      gap: 10px;
+    }
+
+    #smartComposerCard .composer-kbd-hint {
+      color: var(--text-main);
+      border-color: var(--border-strong);
+      background: rgba(255, 255, 255, 0.06);
+    }
+
+    .composer-head-sep {
+      width: 1px;
+      height: 16px;
+      background: var(--border-strong);
+      margin: 0 2px;
+      display: inline-block;
+      vertical-align: middle;
+    }
+
+    .composer-local-hint {
+      font-size: 10.5px;
+      color: var(--text-muted);
+      margin-top: 4px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    /* 9. Stats chart: taller canvas + sky-blue GPU series color */
+    .stats-u3-chart-box .roi-canvas-stage canvas {
+      height: 152px !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .stats-u3-layer-btn.is-gpu .stats-u3-layer-bar > span,
+    body:not([data-panel-theme="swiss_mono_light"]) .roi-legend-dot.is-gpu {
+      background: #7dd3fc !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .stats-u3-layer-btn.is-gpu .saved-breakdown-pct {
+      color: #7dd3fc !important;
+    }
+
+    /* 10. Resources (Hardware): grouped action buttons & clean 2-col catalog alignment */
+    .hw-quick-actions-main {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+
+    .hw-actions-divider {
+      width: 1px;
+      height: 18px;
+      background: var(--border-strong);
+      margin: 0 3px;
+      flex-shrink: 0;
+    }
+
+    .gpu-models-picker {
+      display: grid !important;
+      grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+      gap: 8px !important;
+    }
+
+    @media (max-width: 520px) {
+      .gpu-models-picker {
+        grid-template-columns: 1fr !important;
+      }
+    }
+
+    .gpu-catalog-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .expert-hf-mirror-row {
+      grid-column: 1 / -1;
+      margin-top: 2px;
+    }
+
+    /* 11. Bugs & Memory: calm empty states & unified subtabs track */
+    .sentinel-empty-state {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: var(--r-md);
+      background: rgba(45, 212, 191, 0.04);
+      border: 1px solid rgba(45, 212, 191, 0.16);
+      color: var(--text-sub);
+      font-size: 11px;
+      line-height: 1.4;
+    }
+
+    .sentinel-empty-state-main {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .sentinel-empty-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--status-ok);
+      flex-shrink: 0;
+    }
+
+    .memory-hub-tile .bento-subtabs-bar {
+      background: var(--glass-inset) !important;
+      border: 1px solid var(--border-hairline) !important;
+      border-radius: var(--r-md) !important;
+      padding: 3px !important;
+      gap: 4px !important;
+    }
+
+    .memory-empty-state {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 6px;
+      color: var(--text-sub);
+      font-size: 11px;
+      line-height: 1.4;
+    }
+
+    /* 12. Settings: readable subtitles, taller skills list with soft bottom scroll fade */
+    .bento-guard-row .toggle-chip-inline .toggle-chip-sub,
+    .bento-shield-sub {
+      font-size: 11px !important;
+      color: var(--text-sub) !important;
+    }
+
+    #skillsContainer.skills-scroll {
+      max-height: 360px !important;
+      padding-bottom: 18px;
+      mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 22px), transparent 100%);
+      -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 22px), transparent 100%);
+    }
+
+    /* 13. Compact footer */
+    .status-bar {
+      padding-top: 4px !important;
+      padding-bottom: 4px !important;
+      min-height: 28px !important;
+    }
+
+    /* =========================================================================
        Light Theme: Variant D — Swiss Monochrome (High-Contrast Readability)
        ========================================================================= */
     html[data-panel-theme="swiss_mono_light"] {
@@ -13661,5 +14012,39 @@
 
     body[data-panel-theme="swiss_mono_light"] .pg-empty-state {
       background: rgba(244, 244, 245, 0.88);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .mode-card .win-radio {
+      border-color: rgba(9, 9, 11, 0.36) !important;
+      background: #ffffff !important;
+      box-shadow: none;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .mode-card.active-card .win-radio {
+      border-color: #18181b !important;
+      background: rgba(24, 24, 27, 0.08) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .preset-custom-pill {
+      background: rgba(180, 83, 9, 0.10) !important;
+      border-color: rgba(180, 83, 9, 0.36) !important;
+      color: #92400e !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .win-btn-caution {
+      background: rgba(180, 83, 9, 0.08) !important;
+      border-color: rgba(180, 83, 9, 0.34) !important;
+      color: #92400e !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .sentinel-empty-state {
+      background: rgba(13, 115, 104, 0.06);
+      border-color: rgba(13, 115, 104, 0.22);
+      color: #3f3f46;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .full-left-rail .unified-preset-bar {
+      background: rgba(9, 9, 11, 0.03);
+      border-color: rgba(9, 9, 11, 0.12);
     }
 
