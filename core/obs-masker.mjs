@@ -9,7 +9,7 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { checkFileSecurity, redactSecretsInText } from './security-guard.mjs';
+import { checkFileSecurity, detectRemoteUncHost, redactSecretsInText } from './security-guard.mjs';
 import { compressLogsDrain3, crushStructuredPayload } from './cpu-log-json-compressor.mjs';
 import { knowledgeHub } from './sqlite-knowledge-hub.mjs';
 
@@ -403,6 +403,17 @@ const LINE_FRAME_RE = /(?:^|[\s(])(file:\/\/\/[^():\r\n]{1,260}|[A-Za-z]:[\\/][^
 export function extractTopFaultCodePin(rawText = '', workspaceRoot = '') {
   const clean = String(rawText || '');
   if (!clean) return '';
+  const effectiveWs = workspaceRoot ? path.resolve(workspaceRoot) : path.resolve(process.cwd());
+  let realWs = effectiveWs;
+  try {
+    realWs = realpathSync(effectiveWs);
+  } catch {}
+  const isInsideLexical = (baseDir, targetPath) => {
+    const normBase = process.platform === 'win32' ? baseDir.toLowerCase() : baseDir;
+    const normTarget = process.platform === 'win32' ? targetPath.toLowerCase() : targetPath;
+    const rel = path.relative(normBase, normTarget);
+    return Boolean(rel) && rel !== '..' && !rel.startsWith('../') && !rel.startsWith('..\\') && !path.isAbsolute(rel);
+  };
   const bounded = clean.length > 131072
     ? `${clean.slice(0, 65536)}\n${clean.slice(-65536)}`
     : clean;
@@ -415,50 +426,55 @@ export function extractTopFaultCodePin(rawText = '', workspaceRoot = '') {
     let rawFile = String(m[1] || '').trim();
     const lineNum = Number(m[2]);
     if (!rawFile || !Number.isFinite(lineNum) || lineNum < 1) continue;
+    if (detectRemoteUncHost(rawFile) || /^file:\/\/\/\//i.test(rawFile)) continue;
     if (/^file:\/\//i.test(rawFile)) {
       try {
         rawFile = fileURLToPath(rawFile);
       } catch {
         rawFile = rawFile.replace(/^file:\/\/(?:localhost)?\/?/i, '');
       }
+      if (detectRemoteUncHost(rawFile)) continue;
     }
     const norm = rawFile.replace(/\\/g, '/');
     if (norm.includes('node_modules/') || norm.startsWith('node:') || norm.startsWith('internal/')) {
       continue;
     }
     try {
-      const wsAbs = workspaceRoot ? path.resolve(workspaceRoot) : '';
       const candidate = path.isAbsolute(rawFile)
         ? path.resolve(rawFile)
-        : path.resolve(wsAbs || process.cwd(), rawFile);
-      if (wsAbs) {
-        const relCheck = path.relative(wsAbs, candidate);
-        if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) continue;
+        : path.resolve(effectiveWs, rawFile);
+      if (detectRemoteUncHost(candidate)) continue;
+      if (!isInsideLexical(effectiveWs, candidate) && !isInsideLexical(realWs, candidate)) {
+        continue;
       }
+      const preSec = checkFileSecurity({
+        filePath: candidate,
+        workspaceRoot: effectiveWs,
+        toolName: 'read_file',
+        enforceWorkspaceBoundary: true,
+      });
+      if (!preSec || preSec.allow === false) continue;
       if (!existsSync(candidate)) continue;
       const realCandidate = realpathSync(candidate);
-      if (wsAbs) {
-        const realWs = realpathSync(wsAbs);
-        const normWs = process.platform === 'win32' ? realWs.toLowerCase() : realWs;
-        const normCand = process.platform === 'win32' ? realCandidate.toLowerCase() : realCandidate;
-        const realRel = path.relative(normWs, normCand);
-        if (realRel.startsWith('..') || path.isAbsolute(realRel)) continue;
+      if (!isInsideLexical(realWs, realCandidate)) continue;
+      if (realCandidate !== candidate) {
+        const realSec = checkFileSecurity({
+          filePath: realCandidate,
+          workspaceRoot: effectiveWs,
+          toolName: 'read_file',
+          enforceWorkspaceBoundary: true,
+        });
+        if (!realSec || realSec.allow === false) continue;
       }
-      const sec = checkFileSecurity({ filePath: realCandidate, workspaceRoot: wsAbs, toolName: 'read_file' });
-      if (sec && sec.allow === false) continue;
       const st = statSync(realCandidate);
       if (!st.isFile() || st.size > 512 * 1024) continue;
       const fileLines = readFileSync(realCandidate, 'utf8').split(/\r?\n/);
       if (lineNum > fileLines.length) continue;
       const codeLine = redactSecretsInText(String(fileLines[lineNum - 1] || '').trim()).slice(0, 140);
       if (!codeLine) continue;
-      let relPosix = norm;
-      if (wsAbs) {
-        const rel = path.relative(wsAbs, candidate).replace(/\\/g, '/');
-        if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) relPosix = rel;
-      } else {
-        relPosix = path.basename(candidate);
-      }
+      let relPosix = path.basename(candidate);
+      const rel = path.relative(effectiveWs, candidate).replace(/\\/g, '/');
+      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) relPosix = rel;
       return `📌 [Fault Pin ${relPosix}:${lineNum}] -> ${codeLine}`;
     } catch {}
   }

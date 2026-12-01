@@ -11,7 +11,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { fileURLToPath } from 'node:url';
 import { safeReadJsonSync, updateJsonAtomicSync } from './safe-json.mjs';
 import { ensureTunnelCacheDir, pruneObjectMapByTimestamp, resolveTunnelCacheDir } from './cache-dir.mjs';
-import { redactSecretsInText } from './security-guard.mjs';
+import { checkFileSecurity, detectRemoteUncHost, redactSecretsInText } from './security-guard.mjs';
 
 const SECRET_FAULT_FILENAME_RE =
   /^\.env(?:\..+)?$|\.(?:pem|key|pfx|p12)$|(?:^|[\\/])(?:id_rsa|id_ed25519|\.npmrc|\.netrc|\.pypirc)$/i;
@@ -134,12 +134,19 @@ function sanitizeKey(key, fallback = 'default') {
 export function extractFaultFrame(errorText = '', workspaceRoot = '') {
   if (!errorText || typeof errorText !== 'string') return '';
   const root = workspaceRoot || process.cwd();
+  const absRoot = resolve(root);
   let realRoot = '';
   try {
-    realRoot = realpathSync(resolve(root));
+    realRoot = realpathSync(absRoot);
   } catch {
     return '';
   }
+  const isInsideLexical = (baseDir, targetPath) => {
+    const normBase = process.platform === 'win32' ? baseDir.toLowerCase() : baseDir;
+    const normTarget = process.platform === 'win32' ? targetPath.toLowerCase() : targetPath;
+    const rel = relative(normBase, normTarget);
+    return Boolean(rel) && rel !== '..' && !rel.startsWith('../') && !rel.startsWith('..\\') && !isAbsolute(rel);
+  };
 
   const pyPattern = /File\s+"([^"]+)",\s+line\s+(\d+)/i;
   const faultMatchers = [
@@ -173,12 +180,16 @@ export function extractFaultFrame(errorText = '', workspaceRoot = '') {
     if (!rawPath || !lineStr) continue;
 
     let cleanPath = rawPath.trim().replace(/^["']|["']$/g, '');
+    if (!cleanPath || detectRemoteUncHost(rawPath) || detectRemoteUncHost(cleanPath) || /^file:\/\/\/\//i.test(cleanPath)) {
+      continue;
+    }
     if (/^file:\/\//i.test(cleanPath)) {
       try {
         cleanPath = fileURLToPath(cleanPath);
       } catch {
-        cleanPath = cleanPath.replace(/^file:\/\//i, '');
+        cleanPath = cleanPath.replace(/^file:\/\/(?:localhost)?\/?/i, '');
       }
+      if (detectRemoteUncHost(cleanPath)) continue;
     }
     if (/^\/[a-zA-Z]:/.test(cleanPath)) {
       cleanPath = cleanPath.slice(1);
@@ -193,7 +204,18 @@ export function extractFaultFrame(errorText = '', workspaceRoot = '') {
       continue;
     }
 
-    const resolvedPath = isAbsolute(cleanPath) ? resolve(cleanPath) : resolve(root, cleanPath);
+    const resolvedPath = isAbsolute(cleanPath) ? resolve(cleanPath) : resolve(absRoot, cleanPath);
+    if (detectRemoteUncHost(resolvedPath)) continue;
+    if (!isInsideLexical(absRoot, resolvedPath) && !isInsideLexical(realRoot, resolvedPath)) {
+      continue;
+    }
+    const secCheck = checkFileSecurity({
+      filePath: resolvedPath,
+      workspaceRoot: absRoot,
+      toolName: 'read_file',
+      enforceWorkspaceBoundary: true,
+    });
+    if (!secCheck || secCheck.allow === false) continue;
     if (!existsSync(resolvedPath)) continue;
 
     try {

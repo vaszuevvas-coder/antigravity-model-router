@@ -31,11 +31,12 @@ import { formatHandoffForSessionStart, recordHandoffAction } from './session-han
 import { estimateTaskGradeAndThinkingBudget, compileUserIntentToTechSpec } from './tool-pruner.mjs';
 import { recordModelOutcome, getBayesianSummary } from './bayesian-router.mjs';
 import { resolveComboFailoverTarget } from './quota-pacer.mjs';
-import { checkCommandSecurity, redactSecretsInText } from './security-guard.mjs';
+import { checkCommandSecurity, checkFileSecurity, redactSecretsInText } from './security-guard.mjs';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
 import { recordErrorFingerprint, recordCleanSuccess, getCircuitState } from './circuit-breaker.mjs';
 import { getRouterStatusSummary } from './router-cli.mjs';
 import {
+  distillLocalFile,
   distillText,
   ensureEmbedModelWarm,
   getGpuStatusSnapshot,
@@ -135,6 +136,39 @@ function resolveTargetAgainstRoot(targetFile, rootDir) {
   if (path.isAbsolute(targetFile)) return path.resolve(targetFile);
   const candidate = path.resolve(rootDir, targetFile);
   return fs.existsSync(candidate) ? candidate : path.resolve(targetFile);
+}
+
+function assertCliFileAllowed(rawFilePath, { toolName = 'read_file', configProtection = false, enforceWorkspaceBoundary = false, newContent = '' } = {}) {
+  const cwdRoot = path.resolve(process.cwd());
+  const preSec = checkFileSecurity({
+    filePath: rawFilePath,
+    workspaceRoot: cwdRoot,
+    toolName,
+    configProtection,
+    enforceWorkspaceBoundary,
+    newContent,
+  });
+  if (!preSec || preSec.allow === false) {
+    console.error(preSec?.reason || `🔒 [Security Guard] Access denied for '${rawFilePath}'.`);
+    process.exit(1);
+  }
+  const resolved = path.resolve(rawFilePath);
+  const repoRoot = resolveRepoRootForFile(resolved, cwdRoot);
+  if (repoRoot && path.resolve(repoRoot).toLowerCase() !== cwdRoot.toLowerCase()) {
+    const repoSec = checkFileSecurity({
+      filePath: resolved,
+      workspaceRoot: repoRoot,
+      toolName,
+      configProtection,
+      enforceWorkspaceBoundary,
+      newContent,
+    });
+    if (!repoSec || repoSec.allow === false) {
+      console.error(repoSec?.reason || `🔒 [Security Guard] Access denied for '${rawFilePath}'.`);
+      process.exit(1);
+    }
+  }
+  return { resolved, repoRoot };
 }
 
 function printHelp() {
@@ -320,8 +354,9 @@ async function main() {
       console.error('Usage: node ag-cli.mjs slice <file> <symbol> [focusLine]');
       process.exit(1);
     }
-    const res = extractVariableSlice(file, symbol, { focusLine });
-    console.log(res.formatted || res.summary || JSON.stringify(res, null, 2));
+    const { resolved } = assertCliFileAllowed(file, { toolName: 'read_file' });
+    const res = extractVariableSlice(resolved, symbol, { focusLine });
+    console.log(redactSecretsInText(res.formatted || res.summary || JSON.stringify(res, null, 2)));
     return;
   }
 
@@ -382,14 +417,27 @@ async function main() {
       console.error('Usage: node ag-cli.mjs patch <targetFile> [patchFile | - for stdin]');
       process.exit(1);
     }
-    const resolvedTarget = path.resolve(targetFile);
-    const patchText = patchSource === '-'
-      ? fs.readFileSync(0, 'utf8')
-      : fs.readFileSync(path.resolve(patchSource), 'utf8');
+    const { resolved: resolvedTarget, repoRoot: targetWsRoot } = assertCliFileAllowed(targetFile, {
+      toolName: 'edit_file',
+      configProtection: true,
+    });
+    let patchText = '';
+    if (patchSource === '-') {
+      patchText = fs.readFileSync(0, 'utf8');
+    } else {
+      const { resolved: resolvedPatch } = assertCliFileAllowed(patchSource, { toolName: 'read_file' });
+      patchText = fs.readFileSync(resolvedPatch, 'utf8');
+    }
+    if (path.basename(resolvedTarget).toLowerCase() === 'package.json') {
+      assertCliFileAllowed(resolvedTarget, {
+        toolName: 'edit_file',
+        configProtection: true,
+        newContent: patchText,
+      });
+    }
 
     // 1. Create Shadow Checkpoint before modifying
     const cp = createShadowCheckpoint({ filePath: resolvedTarget, toolName: 'ag-cli:patch' });
-    const targetWsRoot = resolveRepoRootForFile(resolvedTarget, process.cwd());
     try {
       // 2. Apply transactional SEARCH/REPLACE (includes in-RAM syntax check)
       const res = applySearchReplace(resolvedTarget, patchText);
@@ -446,12 +494,18 @@ async function main() {
       console.error('Usage: node ag-cli.mjs patch-symbol <targetFile> <symbol> [replacementFile | - for stdin]');
       process.exit(1);
     }
-    const resolvedTarget = path.resolve(targetFile);
-    const replacementCode = repSource === '-'
-      ? fs.readFileSync(0, 'utf8')
-      : fs.readFileSync(path.resolve(repSource), 'utf8');
+    const { resolved: resolvedTarget, repoRoot: targetWsRoot } = assertCliFileAllowed(targetFile, {
+      toolName: 'edit_file',
+      configProtection: true,
+    });
+    let replacementCode = '';
+    if (repSource === '-') {
+      replacementCode = fs.readFileSync(0, 'utf8');
+    } else {
+      const { resolved: resolvedRep } = assertCliFileAllowed(repSource, { toolName: 'read_file' });
+      replacementCode = fs.readFileSync(resolvedRep, 'utf8');
+    }
     const cp = createShadowCheckpoint({ filePath: resolvedTarget, toolName: 'ag-cli:patch-symbol' });
-    const targetWsRoot = resolveRepoRootForFile(resolvedTarget, process.cwd());
     try {
       const res = applySymbolReplacement(resolvedTarget, symbolName, replacementCode);
       const contracts = verifyImportContracts(targetWsRoot, resolvedTarget);
@@ -767,8 +821,28 @@ async function main() {
     if (sub === 'distill') {
       const query = args[2] || '';
       const src = args[3] || '-';
-      const text = src === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(path.resolve(src), 'utf8');
-      const res = await distillText({ text, query, mode: 'general' });
+      let res;
+      if (src === '-') {
+        const text = fs.readFileSync(0, 'utf8');
+        res = await distillText({ text, query, mode: 'general' });
+      } else {
+        const preSec = checkFileSecurity({
+          filePath: src,
+          workspaceRoot: process.cwd(),
+          toolName: 'gpu_distill',
+          enforceWorkspaceBoundary: true,
+        });
+        if (!preSec || preSec.allow === false) {
+          console.error(`ERROR: ${preSec?.reason || 'Access denied by Security Guard'}`);
+          process.exit(1);
+        }
+        res = await distillLocalFile({
+          filePath: src,
+          workspaceRoot: process.cwd(),
+          query,
+          mode: 'general',
+        });
+      }
       console.log(res.ok ? res.summary : `ERROR: ${res.error}`);
       if (!res.ok) process.exit(1);
       return;
