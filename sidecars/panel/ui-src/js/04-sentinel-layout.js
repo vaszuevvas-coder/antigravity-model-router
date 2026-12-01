@@ -1236,6 +1236,7 @@
         case 'pgRefreshGraph': pgRefreshGraph(); break;
         case 'pgClearSearch': pgClearSearch(); break;
         case 'pgToggleFilter': pgToggleFilter(arg); break;
+        case 'pgToggleToolbarPopover': if (typeof pgToggleToolbarPopover === 'function') pgToggleToolbarPopover(arg); break;
         case 'pgZoomStep': pgZoomStep(arg); break;
         case 'pgFilterCluster': pgFilterCluster(arg); break;
         case 'pgClearLayerFilter': pgToggleLayerFilter(null); break;

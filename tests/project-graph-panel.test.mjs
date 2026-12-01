@@ -6701,6 +6701,41 @@ test('Project Graph legend describes incoming/outgoing/doc lines and edge weight
   assert.equal(res.enLinks, 'Links');
 });
 
+test('38. Project Map editorial redesign: .worktrees default exclusion, View/Export popovers, distinct Copy button & reliability KPI color', async () => {
+  const { buildProjectGraphPayload, isGraphWorktreeFile } = await import('../core/project-graph-builder.mjs');
+  assert.equal(isGraphWorktreeFile('.worktrees/ui-redesign/core/a.mjs'), true);
+  assert.equal(isGraphWorktreeFile('.shadow/snap/core/a.mjs'), true);
+  assert.equal(isGraphWorktreeFile('core/a.mjs'), false);
+
+  const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-pg-wt-'));
+  let engine = null;
+  try {
+    fs.mkdirSync(path.join(tmpWs, 'core'), { recursive: true });
+    fs.mkdirSync(path.join(tmpWs, '.worktrees', 'ui-redesign', 'core'), { recursive: true });
+    fs.writeFileSync(path.join(tmpWs, 'core', 'main.mjs'), 'export const ok = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(tmpWs, '.worktrees', 'ui-redesign', 'core', 'main.mjs'), 'export const ok = 2;\n', 'utf8');
+
+    engine = new RamMemoryEngine({ budgetMb: 64, sqliteKnowledgeEnabled: false });
+    const defaultPayload = buildProjectGraphPayload(engine, tmpWs, { includeTests: false, includeDocs: false });
+    assert.equal(defaultPayload.nodes.some((n) => n.id.includes('.worktrees/')), false, '.worktrees must be excluded by default');
+    assert.equal(defaultPayload.nodes.some((n) => n.id === 'core/main.mjs'), true);
+
+    const withWtPayload = buildProjectGraphPayload(engine, tmpWs, { includeTests: false, includeDocs: false, includeWorktrees: true });
+    assert.equal(withWtPayload.nodes.some((n) => n.id.includes('.worktrees/')), true, 'includeWorktrees=true must include .worktrees');
+  } finally {
+    try { engine?.dispose?.(); } catch {}
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+  }
+
+  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
+  assert.ok(uiHtml.includes('id="pgViewPopoverBtn"'), 'View popover trigger must exist');
+  assert.ok(uiHtml.includes('id="pgExportPopoverBtn"'), 'Export popover trigger must exist');
+  assert.ok(uiHtml.includes('id="pgToggleWorktreesBtn"'), 'Worktrees toggle must exist inside View popover');
+  assert.ok(uiHtml.includes('class="pg-canvas-zoom-dock pg-zoom-group"'), 'Floating canvas zoom dock must exist');
+  assert.ok(uiHtml.includes('id="pgActionCopyBtn"') && uiHtml.includes('<span>Копировать</span>'), 'Copy button must be renamed from duplicate Путь to Копировать');
+  assert.ok(uiHtml.includes("relPct < 75\n            ? 'var(--status-err)'"), 'Reliability KPI must color by percentage threshold instead of folder isFragile flag');
+});
+
 
 
 

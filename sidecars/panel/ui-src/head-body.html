@@ -2047,38 +2047,52 @@
       </div>
       <div class="pg-mode-switch pg-lens-switch" role="group" aria-label="Инженерная линза">
         <button type="button" class="pg-seg-btn pg-lens-btn active" id="pgLensArchBtn" data-action="pgSetLens" data-arg="arch" title="Что делает: включает стандартную карту структуры, кластеров и импортов. Зачем: базовый режим для навигации по модулям проекта.">Архитектура</button>
-        <button type="button" class="pg-seg-btn pg-lens-btn" id="pgLensBlastBtn" data-action="pgSetLens" data-arg="blast" title="Что делает: показывает транзитивную волну влияния на 1–3 шага от выбранного файла или текущего git diff. Зачем: позволяет заранее увидеть все модули, которые заденет правка.">Blast &amp; Diff</button>
+        <button type="button" class="pg-seg-btn pg-lens-btn" id="pgLensBlastBtn" data-action="pgSetLens" data-arg="blast" title="Что делает: показывает транзитивную волну влияния на 1–3 шага от выбранного файла или текущего git diff. Зачем: позволяет заранее увидеть все модули, которые заденет правка.">Влияние и Diff</button>
         <button type="button" class="pg-seg-btn pg-lens-btn" id="pgLensCyclesBtn" data-action="pgSetLens" data-arg="cycles" title="Что делает: находит циклические импорты (Tarjan SCC) и изолированные файлы без связей. Зачем: помогает выявить архитектурные петли и мёртвые модули.">Циклы</button>
-        <button type="button" class="pg-seg-btn pg-lens-btn" id="pgLensHotspotsBtn" data-action="pgSetLens" data-arg="hotspots" title="Что делает: сопоставляет частоту изменений в Git (churn) с числом зависимостей файла. Зачем: подсвечивает горячие точки риска, где правки происходят чаще всего и влияют на многое.">Hotspots</button>
+        <button type="button" class="pg-seg-btn pg-lens-btn" id="pgLensHotspotsBtn" data-action="pgSetLens" data-arg="hotspots" title="Что делает: сопоставляет частоту изменений в Git (churn) с числом зависимостей файла. Зачем: подсвечивает горячие точки риска, где правки происходят чаще всего и влияют на многое.">Горячие точки</button>
         <button type="button" class="pg-seg-btn pg-lens-btn" id="pgLensPathBtn" data-action="pgSetLens" data-arg="path" title="Что делает: строит кратчайшую цепочку зависимостей между двумя выбранными узлами (Shift+клик). Зачем: объясняет, как именно один модуль связан с другим.">Путь A→B</button>
       </div>
       <div class="pg-filter-group">
         <button type="button" class="pg-toggle-pill" id="pgToggleTestsBtn" data-action="pgToggleFilter" data-arg="tests" title="Что делает: добавляет или скрывает тестовые файлы на карте. Зачем: помогает либо очистить граф от тестов, либо проверить покрытие модулей.">Тесты</button>
         <button type="button" class="pg-toggle-pill active" id="pgToggleDocsBtn" data-action="pgToggleFilter" data-arg="docs" title="Что делает: включает связи из документации и конфигов к коду. Зачем: показывает, какие гайды и конфиги ссылаются на конкретные модули.">Доки</button>
         <button type="button" class="pg-toggle-pill active" id="pgToggleLabelsBtn" data-action="pgToggleFilter" data-arg="labels" title="Что делает: показывает или скрывает текстовые подписи узлов на канвасе. Зачем: убирает наложение текста в очень плотных графах.">Подписи</button>
-        <button type="button" class="pg-toggle-pill active" id="pgToggleHullsBtn" data-action="pgToggleFilter" data-arg="hulls" title="Что делает: рисует полупрозрачные контуры-острова вокруг подсистем в режиме Облака. Зачем: визуально группирует связанные файлы по доменам.">Острова</button>
-        <button type="button" class="pg-toggle-pill active" id="pgToggleBundlingBtn" data-action="pgToggleFilter" data-arg="bundling" title="Что делает: объединяет межкластерные рёбра в плавные общие пучки (Edge Bundling). Зачем: убирает визуальную «паутину» и делает потоки связей читаемыми.">Пучки</button>
-        <button type="button" class="pg-toggle-pill active" id="pgToggleMinimapBtn" data-action="pgToggleFilter" data-arg="minimap" title="Что делает: включает интерактивную миникарту в правом нижнем углу сцены. Зачем: помогает ориентироваться и быстро перетаскивать камеру по большому графу.">Карта</button>
-        <button type="button" class="pg-toggle-pill" id="pgToggleWebglBtn" data-action="pgToggleFilter" data-arg="webgl" title="Что делает: переключает рендеринг узлов на аппаратное ускорение WebGL2 Instanced (автоматически при ≥1200 узлов). Зачем: сохраняет плавные 60 FPS на огромных репозиториях.">WebGL2</button>
-        <select id="pgLimitSelect" class="pg-depth-select" data-change-action="pgChangeNodeLimit" title="Что делает: задаёт максимальное число узлов на карте (от 220 до 15 000). Зачем: балансирует между чистотой обзора и полнотой крупных монорепозиториев." aria-label="Максимум узлов карты">
-          <option value="220" selected>220 узл.</option>
-          <option value="1500">1.5k</option>
-          <option value="5000">5k</option>
-          <option value="15000">15k</option>
-        </select>
-        <select id="pgDepthSelect" class="pg-depth-select" data-change-action="pgChangeDepth" title="Что делает: задаёт глубину обхода зависимостей в локальном режиме и в линзе Blast (1–3 шага). Зачем: позволяет сузить или расширить радиус анализа вокруг файла." aria-label="Глубина локального обхода">
-          <option value="1">1 хоп</option>
-          <option value="2" selected>2 хопа</option>
-          <option value="3">3 хопа</option>
-        </select>
-      </div>
-      <div class="pg-zoom-group">
-        <button type="button" class="pg-mini-btn pg-export-btn" id="pgExportMermaidBtn" data-action="pgExportMermaid" title="Что делает: копирует текущий граф или подграф в буфер обмена как диаграмму Mermaid. Зачем: удобно вставлять схему архитектуры прямо в документацию или промпт.">MMD</button>
-        <button type="button" class="pg-mini-btn pg-export-btn" id="pgExportPngBtn" data-action="pgExportPng" title="Что делает: сохраняет снимок текущей видимой карты в PNG-файл. Зачем: позволяет поделиться схемой архитектуры или прикрепить её к отчёту.">PNG</button>
-        <button type="button" class="pg-mini-btn" data-action="pgZoomStep" data-arg="out" title="Что делает: уменьшает масштаб графа на канвасе. Зачем: помогает охватить взглядом больше подсистем сразу.">−</button>
-        <button type="button" class="pg-mini-btn" data-action="pgZoomStep" data-arg="fit" title="Что делает: автоматически центрирует и масштабирует весь граф под размер окна. Зачем: возвращает потерявшийся вид одним нажатием.">⌖</button>
-        <button type="button" class="pg-mini-btn" id="pgAlignLayersBtn" data-action="pgResetLayeredPositions" title="Что делает: выравнивает слои и возвращает вручную сдвинутые узлы в исходную сетку. Зачем: наводит порядок после ручной перестановки узлов.">⊞</button>
-        <button type="button" class="pg-mini-btn" data-action="pgZoomStep" data-arg="in" title="Что делает: приближает граф на канвасе. Зачем: облегчает чтение подписей и клик по плотным узлам.">+</button>
+        <div class="pg-popover-wrap">
+          <button type="button" class="pg-toggle-pill pg-popover-trigger" id="pgViewPopoverBtn" data-action="pgToggleToolbarPopover" data-arg="view" aria-haspopup="true" aria-expanded="false" title="Дополнительные настройки отображения: острова, пучки, миникарта, WebGL2, лимит узлов, хопы и worktrees.">Вид ⚙</button>
+          <div class="pg-popover-panel" id="pgViewPopover" role="dialog" aria-label="Настройки вида карты" hidden>
+            <div class="pg-popover-title">Слои и рендер</div>
+            <div class="pg-popover-toggles">
+              <button type="button" class="pg-toggle-pill active" id="pgToggleHullsBtn" data-action="pgToggleFilter" data-arg="hulls" title="Что делает: рисует полупрозрачные контуры-острова вокруг подсистем в режиме Облака. Зачем: визуально группирует связанные файлы по доменам.">Острова</button>
+              <button type="button" class="pg-toggle-pill active" id="pgToggleBundlingBtn" data-action="pgToggleFilter" data-arg="bundling" title="Что делает: объединяет межкластерные рёбра в плавные общие пучки (Edge Bundling). Зачем: убирает визуальную «паутину» и делает потоки связей читаемыми.">Пучки</button>
+              <button type="button" class="pg-toggle-pill active" id="pgToggleMinimapBtn" data-action="pgToggleFilter" data-arg="minimap" title="Что делает: включает интерактивную миникарту в правом нижнем углу сцены (автоскрывается на малых графах ≤14 узлов). Зачем: помогает ориентироваться по большому графу.">Карта</button>
+              <button type="button" class="pg-toggle-pill" id="pgToggleWebglBtn" data-action="pgToggleFilter" data-arg="webgl" title="Что делает: переключает рендеринг узлов на аппаратное ускорение WebGL2 Instanced (автоматически при ≥1200 узлов). Зачем: сохраняет плавные 60 FPS на огромных репозиториях.">WebGL2</button>
+              <button type="button" class="pg-toggle-pill" id="pgToggleWorktreesBtn" data-action="pgToggleFilter" data-arg="worktrees" title="Что делает: включает отображение папок .worktrees и .shadow на карте. Зачем: по умолчанию скрыты, чтобы рабочие копии не зашумляли архитектуру.">Worktrees</button>
+            </div>
+            <div class="pg-popover-row">
+              <label class="pg-popover-label" for="pgLimitSelect">Лимит узлов</label>
+              <select id="pgLimitSelect" class="pg-depth-select" data-change-action="pgChangeNodeLimit" title="Что делает: задаёт максимальное число узлов на карте (от 220 до 15 000). Зачем: балансирует между чистотой обзора и полнотой крупных монорепозиториев." aria-label="Максимум узлов карты">
+                <option value="220" selected>220 узл.</option>
+                <option value="1500">1.5k</option>
+                <option value="5000">5k</option>
+                <option value="15000">15k</option>
+              </select>
+            </div>
+            <div class="pg-popover-row">
+              <label class="pg-popover-label" for="pgDepthSelect">Глубина обхода</label>
+              <select id="pgDepthSelect" class="pg-depth-select" data-change-action="pgChangeDepth" title="Что делает: задаёт глубину обхода зависимостей в локальном режиме и в линзе Влияние (1–3 шага). Зачем: позволяет сузить или расширить радиус анализа вокруг файла." aria-label="Глубина локального обхода">
+                <option value="1">1 хоп</option>
+                <option value="2" selected>2 хопа</option>
+                <option value="3">3 хопа</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        <div class="pg-popover-wrap">
+          <button type="button" class="pg-toggle-pill pg-popover-trigger" id="pgExportPopoverBtn" data-action="pgToggleToolbarPopover" data-arg="export" aria-haspopup="menu" aria-expanded="false" title="Экспорт текущей схемы в Mermaid (буфер обмена) или PNG.">Экспорт ▾</button>
+          <div class="pg-popover-panel pg-popover-export" id="pgExportPopover" role="menu" aria-label="Экспорт карты" hidden>
+            <button type="button" class="pg-popover-menu-item pg-export-btn" id="pgExportMermaidBtn" role="menuitem" data-action="pgExportMermaid" title="Что делает: копирует текущий граф или подграф в буфер обмена как диаграмму Mermaid. Зачем: удобно вставлять схему архитектуры прямо в документацию или промпт.">Mermaid (MMD)</button>
+            <button type="button" class="pg-popover-menu-item pg-export-btn" id="pgExportPngBtn" role="menuitem" data-action="pgExportPng" title="Что делает: сохраняет снимок текущей видимой карты в PNG-файл. Зачем: позволяет поделиться схемой архитектуры или прикрепить её к отчёту.">Снимок PNG</button>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -2088,6 +2102,12 @@
       <div class="pg-canvas-stage" id="pgCanvasStage">
         <canvas id="projectGraphWebglCanvas" class="pg-webgl-canvas" aria-hidden="true"></canvas>
         <canvas id="projectGraphCanvas"></canvas>
+        <div class="pg-canvas-zoom-dock pg-zoom-group" role="group" aria-label="Управление камерой карты">
+          <button type="button" class="pg-mini-btn" data-action="pgZoomStep" data-arg="in" title="Приблизить граф (+)">+</button>
+          <button type="button" class="pg-mini-btn" data-action="pgZoomStep" data-arg="out" title="Отдалить граф (−)">−</button>
+          <button type="button" class="pg-mini-btn" data-action="pgZoomStep" data-arg="fit" title="Вместить весь граф в окно (центровка)">⌖</button>
+          <button type="button" class="pg-mini-btn" id="pgAlignLayersBtn" data-action="pgResetLayeredPositions" title="Выровнять слои и вернуть смещённые узлы в сетку">⊞</button>
+        </div>
         <div class="pg-empty-state" id="pgEmptyState" style="display: none;">
           <div class="pg-empty-title" id="pgEmptyTitle">Карта проекта готовится…</div>
           <div class="pg-empty-sub" id="pgEmptySub">Сканируем файлы и связи в оперативной памяти</div>
@@ -2097,10 +2117,10 @@
         <div class="pg-node-ctx-menu" id="pgNodeContextMenu" role="menu" aria-label="Меню действий узла" hidden></div>
         <div class="pg-status-toast" id="pgStatusToast" role="status" aria-live="polite" hidden></div>
         <div class="pg-legend-strip" id="pgLegendStrip">
-          <span class="pg-legend-item" title="Что делает: помечает ключевой хаб проекта с наибольшим числом связей (God Node). Зачем: правки в таком файле несут повышенный риск каскадных поломок."><span class="pg-dot-god"></span><span id="pgLegendGodText">God Node (хаб)</span></span>
+          <span class="pg-legend-item" title="Что делает: помечает ключевой хаб проекта с наибольшим числом связей. Зачем: правки в таком файле несут повышенный риск каскадных поломок."><span class="pg-dot-god"></span><span id="pgLegendGodText">Хаб</span></span>
           <span class="pg-legend-item" title="Что делает: выделяет файл с пониженным индексом надёжности Bayesian v2 (<80%). Зачем: предупреждает о модулях, где ранее часто случались откаты или сбои тестов."><span class="pg-dot-fragile"></span><span id="pgLegendFragileText">Хрупкий файл</span></span>
-          <span class="pg-legend-item" title="Что делает: красная линия показывает входящие связи — кто импортирует выбранный узел (зона влияния / Blast Radius). Зачем: сразу видно, какие модули заденет правка этого узла."><span class="pg-line-imp"></span><span id="pgLegendImportText">Входящие ←</span></span>
-          <span class="pg-legend-item" title="Что делает: зелёная линия показывает исходящие связи — кого импортирует сам выбранный узел. Зачем: помогает увидеть, от каких модулей и контрактов он зависит."><span class="pg-line-out"></span><span id="pgLegendOutgoingText">Исходящие →</span></span>
+          <span class="pg-legend-item" title="Что делает: коралловая линия показывает входящие связи — кто импортирует выбранный узел (радиус влияния). Зачем: сразу видно, какие модули заденет правка этого узла."><span class="pg-line-imp"></span><span id="pgLegendImportText">Входящие ←</span></span>
+          <span class="pg-legend-item" title="Что делает: изумрудная линия показывает исходящие связи — кого импортирует сам выбранный узел. Зачем: помогает увидеть, от каких модулей и контрактов он зависит."><span class="pg-line-out"></span><span id="pgLegendOutgoingText">Исходящие →</span></span>
           <span class="pg-legend-item" title="Что делает: пунктирная линия обозначает связь из документации или конфига к коду (сплошная — прямой import / require). Зачем: помогает не забыть обновить гайды и конфиги при рефакторинге."><span class="pg-line-doc"></span><span id="pgLegendDocText">Док/конфиг</span></span>
           <span class="pg-legend-item" title="Что делает: число на линии в режиме «Папки» показывает количество файловых связей между двумя папками (от 2 и больше); наведите на число при выбранном узле для деталей. Зачем: помогает оценить силу связности между подсистемами."><span class="pg-badge-weight" aria-hidden="true">N</span><span id="pgLegendWeightText">Связей</span></span>
           <span class="pg-legend-extra" id="pgLegendExtra" style="display: none;"></span>
@@ -2136,7 +2156,7 @@
         </div>
 
         <div class="pg-insp-tabs" id="pgInspTabs" style="display: none;">
-          <button type="button" class="pg-insp-tab active" data-action="pgSetInspectorTab" data-arg="blast" id="pgTabBlast" title="Что делает: выводит зависимые файлы в 1–2 шагах от выбранного модуля. Зачем: показывает, какие части проекта нужно проверить после правки.">Blast Radius (0)</button>
+          <button type="button" class="pg-insp-tab active" data-action="pgSetInspectorTab" data-arg="blast" id="pgTabBlast" title="Что делает: выводит зависимые файлы, отображённые на текущей карте. Зачем: показывает, какие части проекта нужно проверить после правки.">Радиус влияния (0)</button>
           <button type="button" class="pg-insp-tab" data-action="pgSetInspectorTab" data-arg="imports" id="pgTabImports" title="Что делает: показывает модули, от которых напрямую зависит выбранный файл. Зачем: помогает проследить входные контракты и утилиты.">Импорты (0)</button>
           <button type="button" class="pg-insp-tab" data-action="pgSetInspectorTab" data-arg="overview" id="pgTabOverview" title="Что делает: отображает экспортируемые функции, классы и краткий паспорт файла. Зачем: даёт быстрое представление о назначении модуля без открытия исходника.">Обзор</button>
         </div>
@@ -2191,10 +2211,10 @@
         <div class="pg-insp-actions" id="pgInspActions" style="display: none;">
           <div class="pg-insp-ai-row">
             <div class="pg-ai-menu-wrap">
-              <button type="button" class="win-btn active pg-btn-full" id="pgActionAskAiBtn" data-action="pgToggleAskAiMenu" aria-haspopup="menu" aria-expanded="false" title="Что делает: открывает меню быстрых ИИ-действий и вопросов по выбранному узлу. Зачем: позволяет в 1 клик получить разбор назначения, рисков, багов и тестов файла.">Спросить ИИ о файле ▾</button>
+              <button type="button" class="win-btn active pg-btn-full pg-cta-primary" id="pgActionAskAiBtn" data-action="pgToggleAskAiMenu" aria-haspopup="menu" aria-expanded="false" title="Что делает: открывает меню быстрых ИИ-действий и вопросов по выбранному узлу. Зачем: позволяет в 1 клик получить разбор назначения, рисков, багов и тестов файла.">Спросить ИИ о файле ▾</button>
               <div class="pg-ai-menu" id="pgAskAiMenu" role="menu" hidden>
                 <button type="button" class="pg-ai-menu-item" role="menuitem" data-action="pgRunAiPreset" data-arg="explain" title="Что делает: запрашивает у локального ИИ краткое описание роли файла и его ключевых функций. Зачем: экономит время на ручном чтении незнакомого модуля.">Объяснить, за что отвечает файл</button>
-                <button type="button" class="pg-ai-menu-item" role="menuitem" data-action="pgRunAiPreset" data-arg="risks" title="Что делает: анализирует входящие и исходящие связи файла и потенциальный радиус поломок. Зачем: помогает оценить риски до внесения изменений.">Зависимости и риски (Blast Radius)</button>
+                <button type="button" class="pg-ai-menu-item" role="menuitem" data-action="pgRunAiPreset" data-arg="risks" title="Что делает: анализирует входящие и исходящие связи файла и потенциальный радиус поломок. Зачем: помогает оценить риски до внесения изменений.">Зависимости и радиус влияния</button>
                 <button type="button" class="pg-ai-menu-item" role="menuitem" data-action="pgRunAiPreset" data-arg="bugs" title="Что делает: проверяет файл на потенциальные гонки, утечки и слабые места. Зачем: выявляет скрытые проблемы до коммита.">Найти баги и слабые места</button>
                 <button type="button" class="pg-ai-menu-item" role="menuitem" data-action="pgRunAiPreset" data-arg="tests" title="Что делает: предлагает конкретные сценарии и edge-кейсы для тестового покрытия файла. Зачем: помогает сфокусировать тестирование на критичных ветках.">Что проверить тестами</button>
                 <button type="button" class="pg-ai-menu-item" role="menuitem" data-action="pgRunAiPreset" data-arg="custom" title="Что делает: открывает поле ввода произвольного вопроса по выбранному файлу. Зачем: позволяет задать узкоспециализированный вопрос локальному ИИ.">Задать свой вопрос…</button>
@@ -2202,15 +2222,15 @@
               </div>
             </div>
           </div>
-          <div class="pg-insp-action-row">
-            <button type="button" class="win-btn pg-btn-half" id="pgActionFocusBtn" data-action="pgFocusSelectedNode" title="Что делает: переключает карту в локальный режим с центром на выбранном файле. Зачем: убирает несвязанные модули и оставляет 1–3 шага зависимостей."><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true" style="vertical-align:-1.5px;margin-right:3px"><circle cx="8" cy="8" r="5" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/></svg><span>Фокус</span></button>
-            <button type="button" class="win-btn pg-btn-half" id="pgActionSymbolsBtn" data-action="pgOpenSymbolsForSelected" title="Что делает: переводит карту на 3-й уровень детализации — AST-символы и вызовы внутри файла. Зачем: помогает изучить внутренние связи функций и классов.">ƒ Символы</button>
-            <button type="button" class="win-btn pg-btn-half" id="pgActionPathBtn" data-action="pgStartPathFromSelected" title="Что делает: задаёт выбранный узел как начало маршрута для поиска пути A→B (или Shift+клик по цели). Зачем: показывает точную цепочку импортов до другого модуля.">⇄ Путь</button>
-            <button type="button" class="win-btn pg-btn-half" id="pgActionCopyBtn" data-action="pgCopySelectedPath" title="Что делает: копирует относительный путь выбранного файла в буфер обмена. Зачем: удобно вставлять точный путь в терминал, чат или документацию."><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true" style="vertical-align:-1.5px;margin-right:3px"><rect x="5" y="4" width="8" height="9" rx="1.5" stroke="currentColor" stroke-width="1.3"/><path d="M3 10V2.5h7" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg><span>Путь</span></button>
+          <div class="pg-insp-action-row pg-insp-util-row">
+            <button type="button" class="win-btn pg-btn-half pg-btn-util" id="pgActionFocusBtn" data-action="pgFocusSelectedNode" title="Что делает: переключает карту в локальный режим с центром на выбранном файле. Зачем: убирает несвязанные модули и оставляет 1–3 шага зависимостей."><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true" style="vertical-align:-1.5px;margin-right:3px"><circle cx="8" cy="8" r="5" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/></svg><span>Фокус</span></button>
+            <button type="button" class="win-btn pg-btn-half pg-btn-util" id="pgActionSymbolsBtn" data-action="pgOpenSymbolsForSelected" title="Что делает: переводит карту на 3-й уровень детализации — AST-символы и вызовы внутри файла. Зачем: помогает изучить внутренние связи функций и классов.">ƒ Символы</button>
+            <button type="button" class="win-btn pg-btn-half pg-btn-util" id="pgActionPathBtn" data-action="pgStartPathFromSelected" title="Что делает: задаёт выбранный узел как начало маршрута для поиска пути A→B (или Shift+клик по цели). Зачем: показывает точную цепочку импортов до другого модуля.">⇄ Путь</button>
+            <button type="button" class="win-btn pg-btn-half pg-btn-util" id="pgActionCopyBtn" data-action="pgCopySelectedPath" title="Что делает: копирует относительный путь выбранного файла в буфер обмена. Зачем: удобно вставлять точный путь в терминал, чат или документацию."><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true" style="vertical-align:-1.5px;margin-right:3px"><rect x="5" y="4" width="8" height="9" rx="1.5" stroke="currentColor" stroke-width="1.3"/><path d="M3 10V2.5h7" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg><span>Копировать</span></button>
           </div>
           <div class="pg-insp-action-row">
-            <button type="button" class="win-btn pg-btn-half" id="pgActionCartToggleBtn" data-action="pgToggleNodeInCart" title="Что делает: добавляет или удаляет файл из пакета контекста (быстрая клавиша Ctrl+клик на узле). Зачем: позволяет собрать несколько нужных файлов перед отправкой в Композер.">＋ В пакет</button>
-            <button type="button" class="win-btn active pg-btn-half" id="pgActionComposerBtn" data-action="pgSendToComposer" title="Что делает: сразу добавляет ссылку @file: выбранного модуля в Умный Композер. Зачем: в 1 клик прикрепляет нужный файл к следующему запросу.">В Композер</button>
+            <button type="button" class="win-btn pg-btn-half pg-btn-util" id="pgActionCartToggleBtn" data-action="pgToggleNodeInCart" title="Что делает: добавляет или удаляет файл из пакета контекста (быстрая клавиша Ctrl+клик на узле). Зачем: позволяет собрать несколько нужных файлов перед отправкой в Композер.">＋ В пакет</button>
+            <button type="button" class="win-btn active pg-btn-half pg-cta-secondary" id="pgActionComposerBtn" data-action="pgSendToComposer" title="Что делает: сразу добавляет ссылку @file: выбранного модуля в Умный Композер. Зачем: в 1 клик прикрепляет нужный файл к следующему запросу.">В Композер</button>
           </div>
         </div>
       </aside>

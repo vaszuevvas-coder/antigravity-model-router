@@ -2,14 +2,14 @@
     // 07. INTERACTIVE PROJECT GRAPH (OBSIDIAN GRAPH + SPLIT INSPECTOR)
     // =========================================================================
     const PG_CLUSTER_PALETTE_DARK = [
-      '#f04848', '#3fb950', '#e09f3e', '#d4a373',
-      '#e07a5f', '#9ca3af', '#84a98c', '#c98a5b',
-      '#7c8696', '#b56576'
+      '#60a5fa', '#34d399', '#fbbf24', '#a78bfa',
+      '#2dd4bf', '#f472b6', '#93c5fd', '#86efac',
+      '#94a3b8', '#fb923c'
     ];
     const PG_CLUSTER_PALETTE_LIGHT = [
-      '#dc2626', '#15803d', '#b45309', '#9a3412',
-      '#be123c', '#3f3f46', '#0f766e', '#1d4ed8',
-      '#52525b', '#7e22ce'
+      '#2563eb', '#059669', '#d97706', '#7c3aed',
+      '#0d9488', '#db2777', '#0284c7', '#4f46e5',
+      '#475569', '#ea580c'
     ];
 
     function pgIsLightTheme() {
@@ -31,7 +31,10 @@
       depth: 2,
       includeTests: false,
       includeDocs: true,
+      includeWorktrees: false,
       showLabels: true,
+      minimapUserOverride: false,
+      openPopover: '',
       searchQuery: '',
       activeClusterId: '',
       inspectorTab: 'blast', // 'blast' | 'imports' | 'overview' | 'files'
@@ -362,28 +365,28 @@
       const isLight = pgIsLightTheme();
       if (role === 'entry') {
         return isLight
-          ? { accentRgb: '180, 83, 9', accentHex: '#b45309', laneEvenAlpha: 0.06, laneOddAlpha: 0.06 }
-          : { accentRgb: '224, 159, 62', accentHex: '#e09f3e', laneEvenAlpha: 0.05, laneOddAlpha: 0.05 };
+          ? { accentRgb: '180, 83, 9', accentHex: '#b45309', laneEvenAlpha: 0.045, laneOddAlpha: 0.045 }
+          : { accentRgb: '217, 159, 68', accentHex: '#e0a94f', laneEvenAlpha: 0.04, laneOddAlpha: 0.04 };
       }
       if (role === 'core') {
         return isLight
-          ? { accentRgb: '220, 38, 38', accentHex: '#dc2626', laneEvenAlpha: 0.06, laneOddAlpha: 0.06 }
-          : { accentRgb: '240, 72, 72', accentHex: '#f04848', laneEvenAlpha: 0.055, laneOddAlpha: 0.055 };
+          ? { accentRgb: '37, 99, 235', accentHex: '#2563eb', laneEvenAlpha: 0.05, laneOddAlpha: 0.05 }
+          : { accentRgb: '59, 130, 246', accentHex: '#60a5fa', laneEvenAlpha: 0.05, laneOddAlpha: 0.05 };
       }
       if (role === 'single') {
         return isLight
-          ? { accentRgb: '82, 82, 91', accentHex: '#52525b', laneEvenAlpha: 0.05, laneOddAlpha: 0.05 }
-          : { accentRgb: '156, 163, 175', accentHex: '#9ca3af', laneEvenAlpha: 0.045, laneOddAlpha: 0.045 };
+          ? { accentRgb: '71, 85, 105', accentHex: '#475569', laneEvenAlpha: 0.04, laneOddAlpha: 0.04 }
+          : { accentRgb: '148, 163, 184', accentHex: '#94a3b8', laneEvenAlpha: 0.035, laneOddAlpha: 0.035 };
       }
       const even = (Number(colIndex) || 0) % 2 === 0;
       if (isLight) {
         return even
-          ? { accentRgb: '63, 63, 70', accentHex: '#3f3f46', laneEvenAlpha: 0.045, laneOddAlpha: 0.02 }
-          : { accentRgb: '82, 82, 91', accentHex: '#52525b', laneEvenAlpha: 0.045, laneOddAlpha: 0.02 };
+          ? { accentRgb: '71, 85, 105', accentHex: '#475569', laneEvenAlpha: 0.038, laneOddAlpha: 0.018 }
+          : { accentRgb: '100, 116, 139', accentHex: '#64748b', laneEvenAlpha: 0.038, laneOddAlpha: 0.018 };
       }
       return even
-        ? { accentRgb: '148, 163, 184', accentHex: '#94a3b8', laneEvenAlpha: 0.035, laneOddAlpha: 0.016 }
-        : { accentRgb: '113, 113, 122', accentHex: '#71717a', laneEvenAlpha: 0.035, laneOddAlpha: 0.016 };
+        ? { accentRgb: '148, 163, 184', accentHex: '#94a3b8', laneEvenAlpha: 0.03, laneOddAlpha: 0.014 }
+        : { accentRgb: '100, 116, 139', accentHex: '#71717a', laneEvenAlpha: 0.03, laneOddAlpha: 0.014 };
     }
 
     function pgFindLayerHeaderAtScreen(sx, sy) {
@@ -517,15 +520,19 @@
         if (n.y > maxY) maxY = n.y;
       }
       const uiScale = pgGetUiScale();
-      const headerPad = pgState.layoutMode === 'layered' ? Math.round(42 * uiScale) : 0;
-      const spanX = Math.max(140, (maxX - minX) + 90);
-      const spanY = Math.max(120, (maxY - minY) + 90);
-      const w = Math.max(240, pgState.width || 600);
-      const h = Math.max(180, (pgState.height || 420) - headerPad);
+      const headerPad = pgState.layoutMode === 'layered' ? Math.round(36 * uiScale) : 12;
+      const legendPad = Math.round(30 * uiScale);
+      const isMacroNodes = nodes.length > 0 && Boolean(nodes[0].isFolder);
+      const padX = isMacroNodes ? 160 : 72;
+      const padY = isMacroNodes ? 76 : 56;
+      const spanX = Math.max(140, (maxX - minX) + padX);
+      const spanY = Math.max(120, (maxY - minY) + padY);
+      const w = Math.max(240, (pgState.width || 600) - 24);
+      const h = Math.max(180, (pgState.height || 420) - headerPad - legendPad);
       const minScale = pgState.layoutMode === 'layered' ? 0.16 : 0.28;
-      const scale = Math.max(minScale, Math.min(2.1, Math.min(w / spanX, h / spanY) * 0.88));
+      const scale = Math.max(minScale, Math.min(2.1, Math.min(w / spanX, h / spanY) * 0.92));
       pgState.camX = (minX + maxX) * 0.5;
-      pgState.camY = (minY + maxY) * 0.5 - (headerPad * 0.5) / scale;
+      pgState.camY = (minY + maxY) * 0.5 - ((headerPad - legendPad) * 0.5) / scale;
       pgState.camScale = scale;
       pgDrawGraph();
     }
@@ -936,8 +943,20 @@
         }
       }
 
-      const colGap = isMacro ? 235 : 205;
-      const rowGap = isMacro ? 74 : (len > 80 ? 23 : 34);
+      let maxColNodes = 1;
+      for (let k = 0; k < colCount; k++) {
+        const cnt = tiers.get(tierKeys[k]).length;
+        if (cnt > maxColNodes) maxColNodes = cnt;
+      }
+      const stageW = Math.max(480, pgState.width || 900);
+      const stageH = Math.max(360, pgState.height || 640);
+      const colGap = isMacro
+        ? 235
+        : (colCount >= 6 ? 168 : (colCount >= 4 ? 186 : 205));
+      const targetHeightSpan = Math.max(stageH * 0.86, (colCount * colGap) * (stageH / Math.max(420, stageW)) * 0.88);
+      const rowGap = isMacro
+        ? Math.max(78, Math.min(112, Math.round(targetHeightSpan / Math.max(2, maxColNodes))))
+        : Math.max(26, Math.min(48, Math.round(targetHeightSpan / Math.max(2, maxColNodes))));
       const startX = -((colCount - 1) * colGap) * 0.5;
       const columns = [];
 
@@ -966,8 +985,8 @@
         let role = 'mid';
         let labelRu = 'Слой ' + (k + 1);
         let labelEn = 'Layer ' + (k + 1);
-        let shortRu = 'С' + (k + 1);
-        let shortEn = 'L' + (k + 1);
+        let shortRu = 'Слой ' + (k + 1);
+        let shortEn = 'Layer ' + (k + 1);
 
         if (colCount === 1) {
           role = 'single';
@@ -1717,30 +1736,9 @@
               ? (isDimmed ? 'rgba(255, 255, 255, 0.45)' : 'rgba(255, 255, 255, 0.78)')
               : (isDimmed ? 'rgba(18, 19, 22, 0.24)' : 'rgba(18, 19, 22, 0.56)');
             ctx.fill();
-            ctx.strokeStyle = 'rgba(' + pal.accentRgb + ', ' + (isDimmed ? '0.09' : '0.28') + ')';
+            ctx.strokeStyle = 'rgba(' + pal.accentRgb + ', ' + (isDimmed ? '0.09' : '0.24') + ')';
             ctx.lineWidth = 1;
             ctx.stroke();
-          }
-
-          if (fTop > laneTop + 18 * uiScale && fW >= 68 * uiScale) {
-            const cornerTxt = (isRu() ? col.shortRu : col.shortEn) + ' · ' + tb.count;
-            ctx.save();
-            ctx.font = '700 ' + cornerFontPx + 'px -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif';
-            const badgeW = Math.min(fW - 12, ctx.measureText(cornerTxt).width + 12 * uiScale);
-            const badgeH = Math.round(15 * uiScale);
-            const bx = fLeft + 8;
-            const by = fTop - badgeH * 0.5;
-            pgDrawRoundedRectPath(ctx, bx, by, badgeW, badgeH, 4);
-            ctx.fillStyle = isLightTheme ? '#ffffff' : '#121316';
-            ctx.fill();
-            ctx.strokeStyle = 'rgba(' + pal.accentRgb + ', ' + (isFocused ? '0.65' : '0.35') + ')';
-            ctx.lineWidth = 1;
-            ctx.stroke();
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillStyle = isFocused ? pal.accentHex : (isLightTheme ? '#09090b' : '#e4e6eb');
-            ctx.fillText(cornerTxt, bx + badgeW * 0.5, by + badgeH * 0.5 + 0.5);
-            ctx.restore();
           }
         }
 
@@ -1988,9 +1986,10 @@
           ctx.lineWidth = Math.max(2.1, weightWidth + 0.85);
         } else if (isActiveEdge) {
           const isIncoming = e.target.id === activeId;
+          const isLight = pgIsLightTheme();
           edgeStrokeColor = isIncoming
-            ? 'rgba(240, 72, 72, 0.92)'
-            : 'rgba(34, 197, 94, 0.86)';
+            ? (isLight ? 'rgba(225, 29, 72, 0.90)' : 'rgba(251, 113, 133, 0.92)')
+            : (isLight ? 'rgba(5, 150, 105, 0.88)' : 'rgba(52, 211, 153, 0.90)');
           ctx.strokeStyle = edgeStrokeColor;
           ctx.lineWidth = Math.max(1.7, weightWidth + 0.45);
         } else {
@@ -2200,26 +2199,58 @@
         ctx.restore();
       }
 
-      // Draw edge weight pills for active macro folder links
+      // Draw de-collided edge weight pills with directional color dot for active macro folder links
       if (edgeMidBadges.length > 0) {
         ctx.save();
+        const isLightB = pgIsLightTheme();
         ctx.font = '700 ' + Math.max(8.5, Math.round(9 * uiScale)) + 'px -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
+        const placedBadges = [];
+        edgeMidBadges.sort(function (a, b) { return a.y - b.y || a.x - b.x; });
         for (let i = 0; i < edgeMidBadges.length; i++) {
           const b = edgeMidBadges[i];
-          const bw = Math.max(16, ctx.measureText(b.text).width + 8);
-          const bx = b.x - bw * 0.5;
-          const by = b.y - 7.5;
-          const bh = 15;
+          const bw = Math.max(22, ctx.measureText(b.text).width + 15);
+          const bh = 16;
+          let cx = b.x;
+          let cy = b.y;
+          // Resolve vertical/horizontal collisions among adjacent edge badges
+          for (let attempt = 0; attempt < 10; attempt++) {
+            const bx0 = cx - bw * 0.5;
+            const by0 = cy - bh * 0.5;
+            let hit = null;
+            for (let p = 0; p < placedBadges.length; p++) {
+              const r = placedBadges[p];
+              if (bx0 < r.x + r.w + 3 && bx0 + bw + 3 > r.x && by0 < r.y + r.h + 3 && by0 + bh + 3 > r.y) {
+                hit = r;
+                break;
+              }
+            }
+            if (!hit) break;
+            const stepSign = (attempt % 2 === 0) ? 1 : -1;
+            const stepMag = Math.ceil((attempt + 1) / 2);
+            if (attempt < 6) {
+              cy = b.y + stepSign * stepMag * (bh + 4);
+            } else {
+              cx = b.x + stepSign * (bw * 0.72);
+              cy = b.y;
+            }
+          }
+          const bx = cx - bw * 0.5;
+          const by = cy - bh * 0.5;
+          placedBadges.push({ x: bx, y: by, w: bw, h: bh });
           pgDrawRoundedRectPath(ctx, bx, by, bw, bh, 4);
-          ctx.fillStyle = pgIsLightTheme() ? '#ffffff' : '#121316';
+          ctx.fillStyle = isLightB ? '#ffffff' : '#121316';
           ctx.fill();
           ctx.strokeStyle = b.color;
-          ctx.lineWidth = 1;
+          ctx.lineWidth = 1.1;
           ctx.stroke();
-          ctx.fillStyle = pgIsLightTheme() ? '#09090b' : '#e4e6eb';
-          ctx.fillText(b.text, b.x, b.y + 0.5);
+          ctx.beginPath();
+          ctx.arc(bx + 6, cy, 2.4, 0, Math.PI * 2);
+          ctx.fillStyle = b.color;
+          ctx.fill();
+          ctx.fillStyle = isLightB ? '#09090b' : '#f3f4f6';
+          ctx.fillText(b.text, cx + 3.5, cy + 0.5);
           pgState.edgeBadgeRects.push({
             x: bx,
             y: by,
@@ -2293,19 +2324,19 @@
 
         let alpha = 1;
         if (hasBlastWave) {
-          if (!isWaveNode) alpha *= 0.16;
+          if (!isWaveNode) alpha *= 0.32;
         } else if (hasCycleLens && activeCycleNodes && activeCycleNodes.size > 0) {
-          if (!isCycleNode) alpha *= (isOrphanNode ? 0.55 : 0.15);
+          if (!isCycleNode) alpha *= (isOrphanNode ? 0.62 : 0.30);
         } else if (hasHotspotsLens) {
-          if (hotspotScore <= 0 && !isSelected && !isHovered) alpha *= 0.24;
+          if (hotspotScore <= 0 && !isSelected && !isHovered) alpha *= 0.38;
         } else if (hasPathLens && pgState.pathNodeSet && pgState.pathNodeSet.size > 0) {
-          if (!isPathNode) alpha *= 0.15;
+          if (!isPathNode) alpha *= 0.32;
         } else if (hasAiSpotlight) {
-          if (!aiRank && !isSelected && !isHovered) alpha *= 0.24;
+          if (!aiRank && !isSelected && !isHovered) alpha *= 0.38;
         } else if (activeId && !isNeighbor && !isCartNode) {
-          alpha *= 0.22;
+          alpha *= 0.46;
         }
-        if (hasQueryOrCluster && !matchesFilter) alpha *= 0.18;
+        if (hasQueryOrCluster && !matchesFilter) alpha *= 0.36;
 
         if (!renderedWebgl) {
           ctx.save();
@@ -2313,33 +2344,34 @@
 
           if (n.isFolder) {
             const isLightTheme = pgIsLightTheme();
+            const accentFocusHex = isLightTheme ? '#2563eb' : '#3b82f6';
             const x0 = n._sx - n._bw * 0.5;
             const y0 = n._sy - n._bh * 0.5;
             pgDrawRoundedRectPath(ctx, x0, y0, n._bw, n._bh, 5 * cardScale);
-            ctx.fillStyle = isLightTheme ? '#ffffff' : '#14161a';
+            ctx.fillStyle = isLightTheme ? '#ffffff' : '#16181e';
             ctx.fill();
-            let cardBorderColor = isLightTheme ? 'rgba(9, 9, 11, 0.20)' : '#2a2d35';
+            let cardBorderColor = isLightTheme ? 'rgba(9, 9, 11, 0.22)' : '#343946';
             let cardBorderWidth = 1.1;
             if (isWaveNode && typeof pgGetHopColor === 'function') {
               cardBorderColor = pgGetHopColor(waveHop);
               cardBorderWidth = waveHop === 0 ? 2.4 : 1.7;
             } else if (isCycleNode) {
-              cardBorderColor = '#f04848';
+              cardBorderColor = '#ef4444';
               cardBorderWidth = 2.1;
             } else if (hotspotScore > 0.15 && typeof pgGetHotspotColor === 'function') {
               cardBorderColor = pgGetHotspotColor(hotspotScore);
               cardBorderWidth = hotspotScore >= 0.65 ? 2.3 : 1.7;
             } else if (semanticScore > 0.15) {
-              cardBorderColor = '#22c55e';
+              cardBorderColor = '#10b981';
               cardBorderWidth = 2.1;
             } else if (isPathNode) {
-              cardBorderColor = '#f04848';
+              cardBorderColor = accentFocusHex;
               cardBorderWidth = isPathEndpoint ? 2.4 : 1.8;
             } else if (isSelected || isHovered) {
-              cardBorderColor = '#f04848';
-              cardBorderWidth = 2;
+              cardBorderColor = accentFocusHex;
+              cardBorderWidth = 2.1;
             } else if (n.isFragile) {
-              cardBorderColor = '#f04848';
+              cardBorderColor = '#f59e0b';
             }
             ctx.lineWidth = cardBorderWidth;
             ctx.strokeStyle = cardBorderColor;
@@ -2347,14 +2379,14 @@
 
             if (isCartNode) {
               pgDrawRoundedRectPath(ctx, x0 - 2.5, y0 - 2.5, n._bw + 5, n._bh + 5, 6 * cardScale);
-              ctx.strokeStyle = '#22c55e';
+              ctx.strokeStyle = '#10b981';
               ctx.lineWidth = 1.6;
               ctx.stroke();
             }
 
             if (aiRank > 0) {
               pgDrawRoundedRectPath(ctx, x0 - 3, y0 - 3, n._bw + 6, n._bh + 6, 6 * cardScale);
-              ctx.strokeStyle = '#f04848';
+              ctx.strokeStyle = accentFocusHex;
               ctx.lineWidth = 2.1;
               ctx.stroke();
             }
@@ -2394,9 +2426,9 @@
               ctx.fillText(titleTxt, x0 + 9 * cardScale, n._sy - 5.5 * cardScale);
 
               ctx.font = '500 ' + subFont + 'px -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif';
-              ctx.fillStyle = pgIsLightTheme() ? '#52525b' : '#8a8f98';
+              ctx.fillStyle = pgIsLightTheme() ? '#52525b' : '#9ca5b4';
               const metaTxt = L(n.filesCount + ' ф.', n.filesCount + ' f.') +
-                (n.godCount > 0 ? ' · HUB' : '') +
+                (n.godCount > 0 ? L(' · ХАБ', ' · HUB') : '') +
                 (n.fragileCount > 0 ? ' · !' : '');
               ctx.fillText(metaTxt, x0 + 9 * cardScale, n._sy + 7 * cardScale);
             }
@@ -2453,7 +2485,7 @@
           } else if (isPathNode) {
             ctx.beginPath();
             ctx.arc(n._sx, n._sy, n._sr + (isPathEndpoint ? 4.5 : 3.2), 0, Math.PI * 2);
-            ctx.strokeStyle = '#f04848';
+            ctx.strokeStyle = pgIsLightTheme() ? '#2563eb' : '#3b82f6';
             ctx.lineWidth = isPathEndpoint ? 2.4 : 1.7;
             ctx.stroke();
           } else if (hotspotScore > 0.12 && typeof pgGetHotspotColor === 'function') {
@@ -2491,9 +2523,9 @@
           const isLightTheme = pgIsLightTheme();
           if (isSelected || isHovered || n.hop === 0) {
             ctx.beginPath();
-            ctx.arc(n._sx, n._sy, n._sr + (isSelected ? 3.8 : 2.8), 0, Math.PI * 2);
-            ctx.strokeStyle = isLightTheme ? '#09090b' : '#ffffff';
-            ctx.lineWidth = isSelected ? 1.9 : 1.4;
+            ctx.arc(n._sx, n._sy, n._sr + (isSelected ? 4.0 : 2.8), 0, Math.PI * 2);
+            ctx.strokeStyle = isSelected ? (isLightTheme ? '#2563eb' : '#60a5fa') : (isLightTheme ? '#09090b' : '#ffffff');
+            ctx.lineWidth = isSelected ? 2.1 : 1.4;
             ctx.stroke();
           }
 
@@ -2607,10 +2639,19 @@
           (hasSemanticHeat && semanticScore >= 0.72)
         );
         const isAlwaysLabel = isHovered || isSelected || n.hop === 0 || isLensForceLabel;
+        const isZoomReveal = scale >= 1.25 || lodTier === 2;
+        const isActiveNeighborLabel = Boolean(activeId && isNeighbor);
+        const isHubCandidate = Boolean(n.isGod || Number(n.inDeg || 0) >= 3 || (Number(n.inDeg || 0) + Number(n.outDeg || 0)) >= 5);
         const isToggleLabel = showLabels && (
-          lodTier >= 1
-            ? (n.isGod || isSymbolsView || (hasSearch && matchesFilter) || isPathNode || (hasBlastWave && waveHop === 1) || semanticScore > 0.25 || hotspotScore > 0.35 || lodTier === 2)
-            : (n.isGod || (hasSearch && matchesFilter) || semanticScore >= 0.5)
+          isZoomReveal ||
+          isActiveNeighborLabel ||
+          isHubCandidate ||
+          isSymbolsView ||
+          (hasSearch && matchesFilter) ||
+          isPathNode ||
+          (hasBlastWave && waveHop === 1) ||
+          semanticScore > 0.25 ||
+          hotspotScore > 0.35
         );
         if ((isAlwaysLabel || isToggleLabel) && alpha > 0.25) {
           const priority = isHovered ? 5000
@@ -2621,8 +2662,10 @@
             : (hotspotScore >= 0.55) ? (3100 + Math.round(hotspotScore * 100))
             : n.hop === 0 ? 3000
             : isCycleNode ? 2500
-            : (hasSearch && matchesFilter) ? (2000 + Number(n.inDeg || 0))
-            : (1000 + Number(n.inDeg || 0));
+            : (hasSearch && matchesFilter) ? (2200 + Number(n.inDeg || 0))
+            : isActiveNeighborLabel ? (1900 + Number(n.inDeg || 0) * 3)
+            : n.isGod ? (1600 + Number(n.inDeg || 0) * 3)
+            : (1000 + Number(n.inDeg || 0) * 2 + Number(n.outDeg || 0));
           let subCaption = '';
           if (lodTier === 2) {
             if (semanticScore > 0.2) subCaption = Math.round(semanticScore * 100) + '% GPU';
@@ -2639,14 +2682,14 @@
         }
       }
 
-      // Draw non-overlapping labels above all dots in crisp scaled screen font
+      // Draw non-overlapping labels above all dots with crisp pill backdrop & anti-collision budget
       if (labelCandidates.length > 0) {
         labelCandidates.sort(function (a, b) {
           return b.priority - a.priority;
         });
         const lblFontPx = Math.max(9.5, Math.round(10.5 * uiScale));
         const subFontPx = Math.max(8, Math.round(8.8 * uiScale));
-        const lblLineH = Math.round(13 * uiScale);
+        const lblLineH = Math.round(14 * uiScale);
         ctx.save();
         ctx.font = '600 ' + lblFontPx + 'px -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif';
         ctx.textAlign = 'center';
@@ -2654,48 +2697,82 @@
         ctx.lineJoin = 'round';
         ctx.lineWidth = 3;
         const isLightTheme = pgIsLightTheme();
-        const outlineColor = isLightTheme ? 'rgba(244, 244, 245, 0.94)' : 'rgba(8, 12, 22, 0.92)';
-        const fillColor = isLightTheme ? 'rgba(9, 9, 11, 0.94)' : 'rgba(245, 245, 247, 0.94)';
+        const pillBg = isLightTheme ? 'rgba(255, 255, 255, 0.90)' : 'rgba(14, 16, 22, 0.86)';
+        const pillBorder = isLightTheme ? 'rgba(9, 9, 11, 0.14)' : 'rgba(255, 255, 255, 0.11)';
+        const pillBorderSel = isLightTheme ? 'rgba(37, 99, 235, 0.65)' : 'rgba(96, 165, 250, 0.65)';
+        const fillColor = isLightTheme ? '#09090b' : '#f3f4f6';
         const placedBoxes = [];
-        const maxLabelsDraw = renderedWebgl ? 160 : labelCandidates.length;
+        const maxLabelsDraw = renderedWebgl ? 120 : (scale >= 1.25 ? 80 : 32);
 
         for (let i = 0; i < labelCandidates.length && placedBoxes.length < maxLabelsDraw; i++) {
           const item = labelCandidates[i];
           const n = item.node;
-          const tw = Math.min(200 * uiScale, ctx.measureText(n.label).width);
-          const lx = n._sx;
-          const ly = n._sy + n._sr + 5;
-          const box = {
-            x1: lx - tw * 0.5 - 4,
-            y1: ly - 2,
-            x2: lx + tw * 0.5 + 4,
-            y2: ly + lblLineH
-          };
-
-          let overlaps = false;
-          if (!item.force) {
+          const lblTxt = String(n.label || '');
+          const tw = Math.min(200 * uiScale, ctx.measureText(lblTxt).width);
+          const padX = 5;
+          const padY = 2;
+          const totalH = lblLineH + (item.subCaption ? Math.round(10 * uiScale) : 0);
+          // Try below node first, then above, then right/left to maximize readable labels without overlap
+          const offsets = [
+            { dx: 0, dy: n._sr + 4, align: 'center' },
+            { dx: 0, dy: -(n._sr + totalH + 4), align: 'center' },
+            { dx: n._sr + tw * 0.5 + 8, dy: -totalH * 0.5, align: 'center' },
+            { dx: -(n._sr + tw * 0.5 + 8), dy: -totalH * 0.5, align: 'center' },
+          ];
+          let chosen = null;
+          for (let oi = 0; oi < offsets.length; oi++) {
+            const off = offsets[oi];
+            const lx = n._sx + off.dx;
+            const ly = n._sy + off.dy;
+            const box = {
+              x1: lx - tw * 0.5 - padX,
+              y1: ly - padY,
+              x2: lx + tw * 0.5 + padX,
+              y2: ly + totalH + padY
+            };
+            if (box.y1 < 34 * uiScale || box.y2 > h - 26 * uiScale) {
+              if (!item.force) continue;
+            }
+            let overlaps = false;
             for (let b = 0; b < placedBoxes.length; b++) {
               const p = placedBoxes[b];
-              if (box.x1 < p.x2 && box.x2 > p.x1 && box.y1 < p.y2 && box.y2 > p.y1) {
+              if (box.x1 < p.x2 + 2 && box.x2 + 2 > p.x1 && box.y1 < p.y2 + 2 && box.y2 + 2 > p.y1) {
                 overlaps = true;
                 break;
               }
             }
+            if (!overlaps) {
+              chosen = { lx, ly, box };
+              break;
+            }
           }
-          if (overlaps) continue;
+          if (!chosen && item.force) {
+            const lx = n._sx;
+            const ly = n._sy + n._sr + 4;
+            chosen = {
+              lx,
+              ly,
+              box: { x1: lx - tw * 0.5 - padX, y1: ly - padY, x2: lx + tw * 0.5 + padX, y2: ly + totalH + padY }
+            };
+          }
+          if (!chosen) continue;
 
-          placedBoxes.push(box);
-          if (typeof ctx.strokeText === 'function') {
-            ctx.strokeStyle = outlineColor;
-            ctx.strokeText(n.label, lx, ly);
-          }
+          placedBoxes.push(chosen.box);
+          const isFocusLbl = n.id === pgState.selectedNodeId || n.id === pgState.hoveredNodeId;
+          pgDrawRoundedRectPath(ctx, chosen.box.x1, chosen.box.y1, chosen.box.x2 - chosen.box.x1, chosen.box.y2 - chosen.box.y1, 3.5);
+          ctx.fillStyle = pillBg;
+          ctx.fill();
+          ctx.strokeStyle = isFocusLbl ? pillBorderSel : pillBorder;
+          ctx.lineWidth = isFocusLbl ? 1.2 : 0.8;
+          ctx.stroke();
+
           ctx.fillStyle = fillColor;
-          ctx.fillText(n.label, lx, ly);
+          ctx.fillText(lblTxt, chosen.lx, chosen.ly + 0.5);
           if (item.subCaption) {
             ctx.save();
             ctx.font = '500 ' + subFontPx + 'px -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif';
             ctx.fillStyle = isLightTheme ? 'rgba(63, 63, 70, 0.88)' : 'rgba(185, 200, 224, 0.78)';
-            ctx.fillText(item.subCaption, lx, ly + Math.round(11.5 * uiScale));
+            ctx.fillText(item.subCaption, chosen.lx, chosen.ly + Math.round(12 * uiScale));
             ctx.restore();
           }
         }
@@ -2833,7 +2910,8 @@
         ctx.restore();
       }
 
-      if (pgState.showMinimap && typeof pgDrawMinimap === 'function') {
+      const shouldShowMinimap = pgState.showMinimap && (pgState.minimapUserOverride || !isMacro || nodes.length > 14);
+      if (shouldShowMinimap && typeof pgDrawMinimap === 'function') {
         pgDrawMinimap(ctx, w, h);
       } else {
         pgState.minimapRect = null;
@@ -2990,6 +3068,7 @@
       const bundlingBtn = document.getElementById('pgToggleBundlingBtn');
       const minimapBtn = document.getElementById('pgToggleMinimapBtn');
       const webglBtn = document.getElementById('pgToggleWebglBtn');
+      const worktreesBtn = document.getElementById('pgToggleWorktreesBtn');
       const semBtn = document.getElementById('pgSemanticSearchBtn');
       const limitSel = document.getElementById('pgLimitSelect');
       const depthSel = document.getElementById('pgDepthSelect');
@@ -3048,6 +3127,9 @@
       if (webglBtn) {
         const isGlOn = Boolean(pgState.webglActive || pgState.renderMode === 'webgl2');
         webglBtn.classList.toggle('active', isGlOn);
+      }
+      if (worktreesBtn) {
+        worktreesBtn.classList.toggle('active', Boolean(pgState.includeWorktrees));
       }
       if (semBtn) {
         semBtn.classList.toggle('active', pgState.semanticSearchEnabled);
@@ -3206,15 +3288,15 @@
         const cColor = pgGetClusterColor(node.clusterId);
         bList.push('<span class="pg-badge-pill"><span class="pg-cluster-dot" style="background:' + escapeHtml(cColor) + ';"></span>' + escapeHtml(node.clusterLabel) + '</span>');
         if (node.isFolder) {
-          if (node.godCount > 0) bList.push('<span class="pg-badge-pill is-god">God ×' + Number(node.godCount) + '</span>');
+          if (node.godCount > 0) bList.push('<span class="pg-badge-pill is-god">' + L('Хаб ×', 'Hub ×') + Number(node.godCount) + '</span>');
           if (node.fragileCount > 0) bList.push('<span class="pg-badge-pill is-fragile">! ' + L('Хрупких: ', 'Fragile: ') + Number(node.fragileCount) + '</span>');
         } else if (node.isSymbol) {
           bList.push('<span class="pg-symbol-kind-pill">' + escapeHtml(node.kind || 'function') + '</span>');
           if (node.isExternal) bList.push('<span class="pg-badge-pill">' + L('Внешний файл', 'External file') + '</span>');
-          if (node.isGod) bList.push('<span class="pg-badge-pill is-god">God Symbol</span>');
+          if (node.isGod) bList.push('<span class="pg-badge-pill is-god">' + L('Хаб-символ', 'God Symbol') + '</span>');
           if (nodeInCart) bList.push('<span class="pg-badge-pill is-cart">✓ ' + L('В пакете', 'In Cart') + '</span>');
         } else {
-          if (node.isGod) bList.push('<span class="pg-badge-pill is-god">God Node</span>');
+          if (node.isGod) bList.push('<span class="pg-badge-pill is-god">' + L('Хаб', 'God Node') + '</span>');
           if (node.isFragile) bList.push('<span class="pg-badge-pill is-fragile">! ' + L('Хрупкий', 'Fragile') + '</span>');
           if (node.isTest) bList.push('<span class="pg-badge-pill">' + L('Тест', 'Test') + '</span>');
           const churnCnt = pgState.churnByFile && pgState.churnByFile[node.id] ? Number(pgState.churnByFile[node.id]) : 0;
@@ -3223,7 +3305,7 @@
           if (semPct > 0) bList.push('<span class="pg-sem-pill">GPU ' + Math.round(semPct * 100) + '%</span>');
           if (pgState.cycleNodeSet && pgState.cycleNodeSet.has(node.id)) bList.push('<span class="pg-badge-pill is-cycle">⟳ ' + L('Цикл', 'Cycle') + '</span>');
           if (pgState.orphanSet && pgState.orphanSet.has(node.id)) bList.push('<span class="pg-badge-pill is-orphan">○ ' + L('Сирота', 'Orphan') + '</span>');
-          if (pgState.gitDiffSet && pgState.gitDiffSet.has(node.id)) bList.push('<span class="pg-badge-pill is-diff">Diff</span>');
+          if (pgState.gitDiffSet && pgState.gitDiffSet.has(node.id)) bList.push('<span class="pg-badge-pill is-diff">' + L('Правки', 'Diff') + '</span>');
           if (nodeInCart) bList.push('<span class="pg-badge-pill is-cart">✓ ' + L('В пакете', 'In Cart') + '</span>');
         }
         badgesEl.innerHTML = bList.join('');
@@ -3231,6 +3313,12 @@
 
       const incoming = pgState.inNeighbors.get(node.id) || [];
       const outgoing = pgState.outNeighbors.get(node.id) || [];
+      const totalInDeg = Math.max(incoming.length, Number(node.inDeg || 0));
+      const totalOutDeg = Math.max(outgoing.length, Number(node.outDeg || 0));
+      const fmtInt = function (v) {
+        const n = Math.max(0, Math.round(Number(v) || 0));
+        return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+      };
 
       if (metricsEl) {
         metricsEl.style.display = 'grid';
@@ -3238,12 +3326,15 @@
         const mOut = document.getElementById('pgMetricOut');
         const mLines = document.getElementById('pgMetricLines');
         const mRel = document.getElementById('pgMetricRel');
-        if (mIn) mIn.textContent = String(Math.max(incoming.length, Number(node.inDeg || 0)));
-        if (mOut) mOut.textContent = String(Math.max(outgoing.length, Number(node.outDeg || 0)));
-        if (mLines) mLines.textContent = String(Number(node.lines || 0));
+        if (mIn) mIn.textContent = fmtInt(totalInDeg);
+        if (mOut) mOut.textContent = fmtInt(totalOutDeg);
+        if (mLines) mLines.textContent = fmtInt(node.lines || 0);
         if (mRel) {
-          mRel.textContent = Number(node.reliabilityPercent ?? 100) + '%';
-          mRel.style.color = node.isFragile ? 'var(--status-err)' : '';
+          const relPct = Math.max(0, Math.min(100, Math.round(Number(node.reliabilityPercent ?? 100))));
+          mRel.textContent = relPct + '%';
+          mRel.style.color = relPct < 75
+            ? 'var(--status-err)'
+            : (relPct < 90 ? 'var(--status-warn)' : 'var(--status-ok)');
         }
       }
 
@@ -3259,7 +3350,7 @@
         if (tBlast) {
           tBlast.textContent = node.isFolder
             ? (L('Файлы', 'Files') + ' (' + (node.fileIds ? node.fileIds.length : 0) + ')')
-            : (node.isSymbol ? (L('Кто вызывает', 'Callers') + ' (' + incoming.length + ')') : ('Blast Radius (' + incoming.length + ')'));
+            : (node.isSymbol ? (L('Кто вызывает', 'Callers') + ' (' + incoming.length + ')') : (L('Радиус влияния', 'Blast Radius') + ' (' + incoming.length + ')'));
           tBlast.classList.toggle('active', pgState.inspectorTab === 'blast' || (node.isFolder && pgState.inspectorTab === 'files'));
         }
         if (tImp) {
@@ -3326,11 +3417,13 @@
           if (!fList.length) {
             listEl.innerHTML = '<div class="pg-insp-placeholder">' + L('Папка пуста.', 'Folder is empty.') + '</div>';
           } else {
+            const folderPrefix = (node.folderKey && node.folderKey !== 'root' && node.folderKey !== '.') ? (node.folderKey + '/') : '';
             listEl.innerHTML = fList.slice(0, 60).map(function (fId) {
               const isHub = fId === node.topHubFile;
+              const shortName = folderPrefix && fId.startsWith(folderPrefix) ? fId.slice(folderPrefix.length) : fId;
               return '<button type="button" class="pg-dep-row" data-action="pgOpenFileFromFolder" data-arg="' + escapeHtml(fId) + '" title="' + escapeHtml(fId) + '">' +
-                '<span class="pg-dep-name">' + escapeHtml(fId) + (isHub ? ' [HUB]' : '') + '</span>' +
-                '<span class="pg-dep-kind">' + L('откр.', 'open') + '</span>' +
+                '<span class="pg-dep-name">' + escapeHtml(shortName) + (isHub ? L(' [ХАБ]', ' [HUB]') : '') + '</span>' +
+                '<span class="pg-dep-kind is-action">' + L('откр.', 'open') + '</span>' +
               '</button>';
             }).join('');
           }
@@ -3348,29 +3441,35 @@
             listEl.innerHTML =
               '<div class="pg-ov-row"><span>' + L('Папка', 'Directory') + '</span><code>' + escapeHtml(node.dir || '.') + '</code></div>' +
               '<div class="pg-ov-row"><span>' + L('Подсистема', 'Subsystem') + '</span><strong>' + escapeHtml(node.clusterLabel) + '</strong></div>' +
-              '<div class="pg-ov-row"><span>' + L('Символов AST', 'AST Symbols') + '</span><strong>' + Number(node.symbolsCount || 0) + '</strong></div>' +
-              '<div class="pg-ov-row"><span>' + L('Строк кода', 'Lines') + '</span><strong>' + Number(node.lines || 0) + '</strong></div>' +
+              '<div class="pg-ov-row"><span>' + L('Символов AST', 'AST Symbols') + '</span><strong>' + fmtInt(node.symbolsCount || 0) + '</strong></div>' +
+              '<div class="pg-ov-row"><span>' + L('Строк кода', 'Lines') + '</span><strong>' + fmtInt(node.lines || 0) + '</strong></div>' +
               '<div class="pg-ov-row"><span>' + L('Модульность проекта Q', 'Project Modularity Q') + '</span><strong>' + Number(pgState.graphData?.modularityQ || 0) + '</strong></div>';
           }
         } else {
           const items = pgState.inspectorTab === 'imports' ? outgoing : incoming;
+          const scopeHintHtml = (pgState.inspectorTab !== 'imports' && !node.isFolder && !node.isSymbol && totalInDeg > incoming.length)
+            ? '<div class="pg-insp-scope-hint">' + escapeHtml(L(
+                'На карте показано ' + incoming.length + ' из ' + totalInDeg + ' входящих (остальные — тесты или вне лимита узлов)',
+                'Showing ' + incoming.length + ' of ' + totalInDeg + ' total incoming (others are tests or outside node limit)'
+              )) + '</div>'
+            : '';
           if (!items.length) {
-            listEl.innerHTML = '<div class="pg-insp-placeholder">' + (
+            listEl.innerHTML = scopeHintHtml + '<div class="pg-insp-placeholder">' + (
               pgState.inspectorTab === 'imports'
                 ? L('Нет видимых исходящих связей среди текущих узлов графа.', 'No visible outgoing dependencies among shown nodes.')
                 : L('Ни один из показанных узлов напрямую не зависит от этого элемента.', 'No shown nodes directly depend on this item.')
             ) + '</div>';
           } else {
-            listEl.innerHTML = items.map(function (edgeItem) {
+            listEl.innerHTML = scopeHintHtml + items.map(function (edgeItem) {
               const targetNode = pgState.nodeById.get(edgeItem.id);
               const displayLabel = targetNode && targetNode.isFolder ? targetNode.label : edgeItem.id;
               const kindBadge = node.isFolder && edgeItem.weight
                 ? (edgeItem.weight + ' ' + (edgeItem.kind === 'doc' ? L('док', 'doc') : L('св.', 'lnk')))
                 : (edgeItem.kind === 'doc' ? L('док', 'doc') : L('имп.', 'imp'));
-              const extraBadge = targetNode && targetNode.isFragile ? ' [!]' : (targetNode && targetNode.isGod ? ' [HUB]' : '');
+              const extraBadge = targetNode && targetNode.isFragile ? ' [!]' : (targetNode && targetNode.isGod ? L(' [ХАБ]', ' [HUB]') : '');
               return '<button type="button" class="pg-dep-row" data-action="pgSelectNodeById" data-arg="' + escapeHtml(edgeItem.id) + '" title="' + escapeHtml(edgeItem.id) + '">' +
                 '<span class="pg-dep-name">' + escapeHtml(displayLabel) + escapeHtml(extraBadge) + '</span>' +
-                '<span class="pg-dep-kind">' + escapeHtml(kindBadge) + '</span>' +
+                '<span class="pg-dep-kind is-tag">' + escapeHtml(kindBadge) + '</span>' +
               '</button>';
             }).join('');
           }
@@ -3400,6 +3499,7 @@
         params.set('maxNodes', pgState.mode === 'local' ? '140' : String(pgState.maxNodes || 220));
         params.set('includeTests', pgState.includeTests ? '1' : '0');
         params.set('includeDocs', pgState.includeDocs ? '1' : '0');
+        params.set('includeWorktrees', pgState.includeWorktrees ? '1' : '0');
         if (opts && opts.refresh) params.set('refresh', '1');
 
         const res = await panelFetch('/api/project-graph?' + params.toString());
@@ -4740,6 +4840,48 @@
       void pgLoadGraph({ silent: false, refresh: true });
     }
 
+    function pgCloseToolbarPopovers() {
+      pgState.openPopover = '';
+      const pairs = [
+        ['pgViewPopover', 'pgViewPopoverBtn'],
+        ['pgExportPopover', 'pgExportPopoverBtn'],
+      ];
+      for (let i = 0; i < pairs.length; i++) {
+        const panel = document.getElementById(pairs[i][0]);
+        const btn = document.getElementById(pairs[i][1]);
+        if (panel) panel.hidden = true;
+        if (btn) btn.setAttribute('aria-expanded', 'false');
+      }
+    }
+
+    function pgToggleToolbarPopover(which) {
+      const target = which === 'export' ? 'export' : 'view';
+      const next = pgState.openPopover === target ? '' : target;
+      pgCloseToolbarPopovers();
+      if (!next) return;
+      pgState.openPopover = next;
+      const panelId = next === 'export' ? 'pgExportPopover' : 'pgViewPopover';
+      const btnId = next === 'export' ? 'pgExportPopoverBtn' : 'pgViewPopoverBtn';
+      const panel = document.getElementById(panelId);
+      const btn = document.getElementById(btnId);
+      if (panel) panel.hidden = false;
+      if (btn) btn.setAttribute('aria-expanded', 'true');
+    }
+
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('pointerdown', function (ev) {
+        if (!pgState.openPopover) return;
+        const tgt = ev && ev.target;
+        if (tgt && typeof tgt.closest === 'function' && tgt.closest('.pg-popover-wrap')) return;
+        pgCloseToolbarPopovers();
+      });
+      document.addEventListener('keydown', function (ev) {
+        if (ev && ev.key === 'Escape' && pgState.openPopover) {
+          pgCloseToolbarPopovers();
+        }
+      });
+    }
+
     function pgToggleFilter(kind) {
       if (kind === 'tests') {
         pgState.includeTests = !pgState.includeTests;
@@ -4747,6 +4889,10 @@
         void pgLoadGraph({ silent: true });
       } else if (kind === 'docs') {
         pgState.includeDocs = !pgState.includeDocs;
+        pgRenderToolbarAndStats();
+        void pgLoadGraph({ silent: true });
+      } else if (kind === 'worktrees') {
+        pgState.includeWorktrees = !pgState.includeWorktrees;
         pgRenderToolbarAndStats();
         void pgLoadGraph({ silent: true });
       } else if (kind === 'labels') {
@@ -4763,6 +4909,7 @@
         pgDrawGraph();
       } else if (kind === 'minimap') {
         pgState.showMinimap = !pgState.showMinimap;
+        pgState.minimapUserOverride = true;
         pgRenderToolbarAndStats();
         pgDrawGraph();
       } else if (kind === 'webgl') {

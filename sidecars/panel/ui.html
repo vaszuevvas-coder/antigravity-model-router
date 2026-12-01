@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-7CAt9CzwGir/xb7NgdIL7nXSGvKdpCLMhU4GLNg90hE='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-oYFhxY8lVcUgT9CRVbRk2dz8IL77Sdy3HWA6QqqAqM8='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -14846,6 +14846,399 @@
       background: var(--c-emerald-forest);
     }
 
+    /* =========================================================================
+       Project Graph Editorial Redesign (SPEC.md — Compact Chrome, Semantic Blue
+       Accent, Popovers, Canvas Zoom HUD, Inspector Hierarchy)
+       ========================================================================= */
+    .pg-overlay {
+      --pg-accent: #3b82f6;
+      --pg-accent-ink: #ffffff;
+      --pg-accent-soft: rgba(59, 130, 246, 0.16);
+      --pg-accent-border: rgba(59, 130, 246, 0.56);
+      --pg-edge-in: #fb7185;
+      --pg-edge-out: #34d399;
+      --pg-edge-doc: #94a3b8;
+      --pg-crumb-bg: rgba(255, 255, 255, 0.05);
+      --pg-crumb-border: var(--border-subtle);
+      --pg-crumb-ink: var(--text-main);
+      padding: 8px 10px;
+      gap: 5px;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .pg-overlay {
+      --pg-accent: #2563eb;
+      --pg-accent-ink: #ffffff;
+      --pg-accent-soft: rgba(37, 99, 235, 0.11);
+      --pg-accent-border: rgba(37, 99, 235, 0.52);
+      --pg-edge-in: #e11d48;
+      --pg-edge-out: #059669;
+      --pg-edge-doc: #64748b;
+      --pg-crumb-bg: rgba(9, 9, 11, 0.045);
+      --pg-crumb-border: rgba(9, 9, 11, 0.16);
+      --pg-crumb-ink: #18181b;
+    }
+
+    /* 1. Single-row compact header (brand + project + controls on one line) */
+    .pg-overlay .pg-header {
+      flex-wrap: nowrap;
+      gap: 8px;
+      min-height: 28px;
+    }
+
+    .pg-overlay .pg-header .lg-brand {
+      min-width: 0;
+      flex: 1 1 auto;
+      gap: 6px;
+    }
+
+    .pg-overlay .pg-ws-picker {
+      max-width: 310px;
+      flex: 0 1 280px;
+      min-width: 0;
+    }
+
+    .pg-overlay .pg-ws-select {
+      max-width: 260px;
+      min-width: 120px;
+    }
+
+    .pg-overlay .pg-header-controls {
+      flex-wrap: nowrap;
+      flex-shrink: 0;
+      gap: 4px;
+    }
+
+    @media (max-width: 1080px) {
+      .pg-overlay .pg-header {
+        flex-wrap: wrap;
+      }
+      .pg-overlay .pg-header-controls {
+        flex-wrap: wrap;
+      }
+    }
+
+    /* 2. Semantic blue accent for active controls (replacing red overload) */
+    .pg-overlay .pg-seg-btn.active {
+      background: var(--pg-accent-soft);
+      border-color: var(--pg-accent-border);
+      color: var(--text-main);
+    }
+
+    .pg-overlay .pg-toggle-pill:hover,
+    .pg-overlay .pg-mini-btn:hover {
+      border-color: var(--pg-accent-border);
+      color: var(--text-main);
+    }
+
+    .pg-overlay .pg-toggle-pill.active,
+    .pg-overlay .pg-popover-trigger[aria-expanded="true"] {
+      background: var(--pg-accent-soft);
+      border-color: var(--pg-accent-border);
+      color: var(--text-main);
+    }
+
+    .pg-overlay .pg-cluster-chip.active {
+      background: var(--pg-accent-soft);
+      border-color: var(--pg-accent-border);
+      color: var(--text-main);
+    }
+
+    .pg-overlay .pg-dep-row:hover {
+      border-color: var(--pg-accent-border);
+    }
+
+    .pg-overlay .pg-insp-tab.active {
+      border-bottom-color: var(--pg-accent);
+      color: var(--text-main);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .pg-overlay .pg-seg-btn.active,
+    body[data-panel-theme="swiss_mono_light"] .pg-overlay .pg-toggle-pill.active,
+    body[data-panel-theme="swiss_mono_light"] .pg-overlay .pg-cluster-chip.active {
+      background: var(--pg-accent) !important;
+      border-color: var(--pg-accent) !important;
+      color: var(--pg-accent-ink) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .pg-overlay .pg-cluster-chip.active .pg-cluster-cnt {
+      color: var(--pg-accent-ink);
+      opacity: 0.88;
+    }
+
+    /* 3. Distinct navigation breadcrumb (not identical to active filter pills) */
+    .pg-overlay .pg-breadcrumb-chip {
+      background: var(--pg-crumb-bg);
+      border: 1px solid var(--pg-crumb-border);
+      color: var(--pg-crumb-ink);
+      padding: 2px 8px;
+      font-weight: 600;
+    }
+
+    .pg-overlay .pg-breadcrumb-chip:hover {
+      border-color: var(--pg-accent-border);
+      background: var(--pg-accent-soft);
+    }
+
+    .pg-overlay .pg-layer-filter-chip {
+      background: var(--pg-accent-soft);
+      border-color: var(--pg-accent-border);
+      color: var(--text-main);
+    }
+
+    .pg-overlay .pg-cluster-bar {
+      max-height: 30px;
+      padding: 1px 0;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      overflow-y: hidden;
+      scrollbar-width: thin;
+    }
+
+    /* 4. Compact toolbar + View / Export popovers */
+    .pg-overlay .pg-toolbar {
+      padding: 4px 7px;
+      gap: 5px;
+      flex-wrap: nowrap;
+    }
+
+    @media (max-width: 980px) {
+      .pg-overlay .pg-toolbar {
+        flex-wrap: wrap;
+      }
+    }
+
+    .pg-popover-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+    }
+
+    .pg-popover-panel {
+      position: absolute;
+      top: calc(100% + 5px);
+      right: 0;
+      z-index: 40;
+      min-width: 248px;
+      padding: 9px 10px;
+      border-radius: var(--r-md);
+      background: var(--glass-card);
+      border: 1px solid var(--border-strong);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .pg-popover-panel[hidden] {
+      display: none !important;
+    }
+
+    .pg-popover-export {
+      min-width: 152px;
+      padding: 5px;
+      gap: 3px;
+    }
+
+    .pg-popover-title {
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+    }
+
+    .pg-popover-toggles {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+
+    .pg-popover-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .pg-popover-label {
+      font-size: 10.5px;
+      color: var(--text-sub);
+      font-weight: 600;
+    }
+
+    .pg-popover-menu-item {
+      appearance: none;
+      width: 100%;
+      text-align: left;
+      padding: 6px 8px;
+      border-radius: var(--r-sm);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-main);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+
+    .pg-popover-menu-item:hover {
+      background: var(--pg-accent-soft);
+      border-color: var(--pg-accent-border);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .pg-popover-panel {
+      background: #ffffff;
+      border-color: rgba(9, 9, 11, 0.18);
+      box-shadow: 0 12px 28px rgba(9, 9, 11, 0.14);
+    }
+
+    /* 5. Floating Canvas Zoom HUD */
+    .pg-canvas-zoom-dock {
+      position: absolute;
+      top: 44px;
+      right: 10px;
+      z-index: 6;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      padding: 4px;
+      border-radius: var(--r-md);
+      background: var(--glass-card);
+      border: 1px solid var(--border-subtle);
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.34);
+    }
+
+    .pg-canvas-zoom-dock .pg-mini-btn {
+      width: 26px;
+      height: 26px;
+      min-width: 26px;
+      padding: 0;
+      font-size: 13px;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .pg-canvas-zoom-dock {
+      background: rgba(255, 255, 255, 0.94);
+      border-color: rgba(9, 9, 11, 0.16);
+      box-shadow: 0 6px 16px rgba(9, 9, 11, 0.10);
+    }
+
+    /* 6. Synchronized Legend Swatches (1:1 with canvas edge colors) */
+    .pg-overlay .pg-dot-god {
+      background: var(--pg-accent);
+      border-color: var(--pg-accent-border);
+    }
+
+    .pg-overlay .pg-line-imp {
+      background: var(--pg-edge-in);
+    }
+
+    .pg-overlay .pg-line-out {
+      background: var(--pg-edge-out);
+    }
+
+    .pg-overlay .pg-line-doc {
+      border-top-color: var(--pg-edge-doc);
+    }
+
+    .pg-overlay .pg-badge-weight {
+      border-color: var(--pg-accent-border);
+    }
+
+    .pg-overlay .pg-dot-path {
+      background: var(--pg-accent);
+    }
+
+    /* 7. Inspector row badge (role) vs action (open) separation + metric hints */
+    .pg-dep-kind {
+      padding: 1px 5px;
+      border-radius: var(--r-xs);
+      font-size: 9px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+
+    .pg-dep-kind.is-tag {
+      color: var(--text-sub);
+      background: var(--glass-card-active);
+      border: 1px solid var(--border-hairline);
+    }
+
+    .pg-dep-kind.is-action {
+      color: var(--pg-accent);
+      background: var(--pg-accent-soft);
+      border: 1px solid var(--pg-accent-border);
+      font-weight: 700;
+    }
+
+    .pg-metric-sub {
+      display: block;
+      font-size: 8.5px;
+      color: var(--text-muted);
+      margin-top: 1px;
+      line-height: 1.1;
+    }
+
+    .pg-insp-scope-hint {
+      font-size: 9.5px;
+      color: var(--text-muted);
+      padding: 3px 6px;
+      border-radius: var(--r-sm);
+      background: var(--glass-inset);
+      border: 1px solid var(--border-hairline);
+      line-height: 1.3;
+    }
+
+    /* 8. Two-tier CTA hierarchy in Inspector dock */
+    .pg-overlay .pg-insp-actions .pg-cta-primary,
+    body[data-panel-theme="swiss_mono_light"] .pg-overlay .pg-insp-actions .pg-cta-primary {
+      background: var(--pg-accent) !important;
+      border-color: var(--pg-accent) !important;
+      color: var(--pg-accent-ink) !important;
+      font-weight: 700;
+    }
+
+    .pg-overlay .pg-insp-actions .pg-cta-primary:hover {
+      filter: brightness(1.08);
+    }
+
+    .pg-overlay .pg-insp-actions .pg-cta-secondary,
+    body[data-panel-theme="swiss_mono_light"] .pg-overlay .pg-insp-actions .pg-cta-secondary {
+      background: var(--pg-accent-soft) !important;
+      border-color: var(--pg-accent-border) !important;
+      color: var(--text-main) !important;
+      font-weight: 700;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .pg-overlay .pg-insp-actions .pg-cta-secondary {
+      color: var(--pg-accent) !important;
+    }
+
+    .pg-overlay .pg-insp-actions .pg-btn-util {
+      background: var(--glass-inset) !important;
+      border-color: var(--border-subtle) !important;
+      color: var(--text-sub) !important;
+    }
+
+    .pg-overlay .pg-insp-actions .pg-btn-util:hover {
+      color: var(--text-main) !important;
+      border-color: var(--pg-accent-border) !important;
+      background: var(--glass-card-active) !important;
+    }
+
+    .pg-overlay .pg-insp-util-row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
+      gap: 4px;
+    }
+
+    .pg-overlay .pg-insp-util-row .pg-btn-half {
+      padding: 4px 5px !important;
+      font-size: 10px !important;
+      white-space: nowrap;
+    }
+
+
 
   </style>
 </head>
@@ -16884,38 +17277,52 @@
       </div>
       <div class="pg-mode-switch pg-lens-switch" role="group" aria-label="Инженерная линза">
         <button type="button" class="pg-seg-btn pg-lens-btn active" id="pgLensArchBtn" data-action="pgSetLens" data-arg="arch" title="Что делает: включает стандартную карту структуры, кластеров и импортов. Зачем: базовый режим для навигации по модулям проекта.">Архитектура</button>
-        <button type="button" class="pg-seg-btn pg-lens-btn" id="pgLensBlastBtn" data-action="pgSetLens" data-arg="blast" title="Что делает: показывает транзитивную волну влияния на 1–3 шага от выбранного файла или текущего git diff. Зачем: позволяет заранее увидеть все модули, которые заденет правка.">Blast &amp; Diff</button>
+        <button type="button" class="pg-seg-btn pg-lens-btn" id="pgLensBlastBtn" data-action="pgSetLens" data-arg="blast" title="Что делает: показывает транзитивную волну влияния на 1–3 шага от выбранного файла или текущего git diff. Зачем: позволяет заранее увидеть все модули, которые заденет правка.">Влияние и Diff</button>
         <button type="button" class="pg-seg-btn pg-lens-btn" id="pgLensCyclesBtn" data-action="pgSetLens" data-arg="cycles" title="Что делает: находит циклические импорты (Tarjan SCC) и изолированные файлы без связей. Зачем: помогает выявить архитектурные петли и мёртвые модули.">Циклы</button>
-        <button type="button" class="pg-seg-btn pg-lens-btn" id="pgLensHotspotsBtn" data-action="pgSetLens" data-arg="hotspots" title="Что делает: сопоставляет частоту изменений в Git (churn) с числом зависимостей файла. Зачем: подсвечивает горячие точки риска, где правки происходят чаще всего и влияют на многое.">Hotspots</button>
+        <button type="button" class="pg-seg-btn pg-lens-btn" id="pgLensHotspotsBtn" data-action="pgSetLens" data-arg="hotspots" title="Что делает: сопоставляет частоту изменений в Git (churn) с числом зависимостей файла. Зачем: подсвечивает горячие точки риска, где правки происходят чаще всего и влияют на многое.">Горячие точки</button>
         <button type="button" class="pg-seg-btn pg-lens-btn" id="pgLensPathBtn" data-action="pgSetLens" data-arg="path" title="Что делает: строит кратчайшую цепочку зависимостей между двумя выбранными узлами (Shift+клик). Зачем: объясняет, как именно один модуль связан с другим.">Путь A→B</button>
       </div>
       <div class="pg-filter-group">
         <button type="button" class="pg-toggle-pill" id="pgToggleTestsBtn" data-action="pgToggleFilter" data-arg="tests" title="Что делает: добавляет или скрывает тестовые файлы на карте. Зачем: помогает либо очистить граф от тестов, либо проверить покрытие модулей.">Тесты</button>
         <button type="button" class="pg-toggle-pill active" id="pgToggleDocsBtn" data-action="pgToggleFilter" data-arg="docs" title="Что делает: включает связи из документации и конфигов к коду. Зачем: показывает, какие гайды и конфиги ссылаются на конкретные модули.">Доки</button>
         <button type="button" class="pg-toggle-pill active" id="pgToggleLabelsBtn" data-action="pgToggleFilter" data-arg="labels" title="Что делает: показывает или скрывает текстовые подписи узлов на канвасе. Зачем: убирает наложение текста в очень плотных графах.">Подписи</button>
-        <button type="button" class="pg-toggle-pill active" id="pgToggleHullsBtn" data-action="pgToggleFilter" data-arg="hulls" title="Что делает: рисует полупрозрачные контуры-острова вокруг подсистем в режиме Облака. Зачем: визуально группирует связанные файлы по доменам.">Острова</button>
-        <button type="button" class="pg-toggle-pill active" id="pgToggleBundlingBtn" data-action="pgToggleFilter" data-arg="bundling" title="Что делает: объединяет межкластерные рёбра в плавные общие пучки (Edge Bundling). Зачем: убирает визуальную «паутину» и делает потоки связей читаемыми.">Пучки</button>
-        <button type="button" class="pg-toggle-pill active" id="pgToggleMinimapBtn" data-action="pgToggleFilter" data-arg="minimap" title="Что делает: включает интерактивную миникарту в правом нижнем углу сцены. Зачем: помогает ориентироваться и быстро перетаскивать камеру по большому графу.">Карта</button>
-        <button type="button" class="pg-toggle-pill" id="pgToggleWebglBtn" data-action="pgToggleFilter" data-arg="webgl" title="Что делает: переключает рендеринг узлов на аппаратное ускорение WebGL2 Instanced (автоматически при ≥1200 узлов). Зачем: сохраняет плавные 60 FPS на огромных репозиториях.">WebGL2</button>
-        <select id="pgLimitSelect" class="pg-depth-select" data-change-action="pgChangeNodeLimit" title="Что делает: задаёт максимальное число узлов на карте (от 220 до 15 000). Зачем: балансирует между чистотой обзора и полнотой крупных монорепозиториев." aria-label="Максимум узлов карты">
-          <option value="220" selected>220 узл.</option>
-          <option value="1500">1.5k</option>
-          <option value="5000">5k</option>
-          <option value="15000">15k</option>
-        </select>
-        <select id="pgDepthSelect" class="pg-depth-select" data-change-action="pgChangeDepth" title="Что делает: задаёт глубину обхода зависимостей в локальном режиме и в линзе Blast (1–3 шага). Зачем: позволяет сузить или расширить радиус анализа вокруг файла." aria-label="Глубина локального обхода">
-          <option value="1">1 хоп</option>
-          <option value="2" selected>2 хопа</option>
-          <option value="3">3 хопа</option>
-        </select>
-      </div>
-      <div class="pg-zoom-group">
-        <button type="button" class="pg-mini-btn pg-export-btn" id="pgExportMermaidBtn" data-action="pgExportMermaid" title="Что делает: копирует текущий граф или подграф в буфер обмена как диаграмму Mermaid. Зачем: удобно вставлять схему архитектуры прямо в документацию или промпт.">MMD</button>
-        <button type="button" class="pg-mini-btn pg-export-btn" id="pgExportPngBtn" data-action="pgExportPng" title="Что делает: сохраняет снимок текущей видимой карты в PNG-файл. Зачем: позволяет поделиться схемой архитектуры или прикрепить её к отчёту.">PNG</button>
-        <button type="button" class="pg-mini-btn" data-action="pgZoomStep" data-arg="out" title="Что делает: уменьшает масштаб графа на канвасе. Зачем: помогает охватить взглядом больше подсистем сразу.">−</button>
-        <button type="button" class="pg-mini-btn" data-action="pgZoomStep" data-arg="fit" title="Что делает: автоматически центрирует и масштабирует весь граф под размер окна. Зачем: возвращает потерявшийся вид одним нажатием.">⌖</button>
-        <button type="button" class="pg-mini-btn" id="pgAlignLayersBtn" data-action="pgResetLayeredPositions" title="Что делает: выравнивает слои и возвращает вручную сдвинутые узлы в исходную сетку. Зачем: наводит порядок после ручной перестановки узлов.">⊞</button>
-        <button type="button" class="pg-mini-btn" data-action="pgZoomStep" data-arg="in" title="Что делает: приближает граф на канвасе. Зачем: облегчает чтение подписей и клик по плотным узлам.">+</button>
+        <div class="pg-popover-wrap">
+          <button type="button" class="pg-toggle-pill pg-popover-trigger" id="pgViewPopoverBtn" data-action="pgToggleToolbarPopover" data-arg="view" aria-haspopup="true" aria-expanded="false" title="Дополнительные настройки отображения: острова, пучки, миникарта, WebGL2, лимит узлов, хопы и worktrees.">Вид ⚙</button>
+          <div class="pg-popover-panel" id="pgViewPopover" role="dialog" aria-label="Настройки вида карты" hidden>
+            <div class="pg-popover-title">Слои и рендер</div>
+            <div class="pg-popover-toggles">
+              <button type="button" class="pg-toggle-pill active" id="pgToggleHullsBtn" data-action="pgToggleFilter" data-arg="hulls" title="Что делает: рисует полупрозрачные контуры-острова вокруг подсистем в режиме Облака. Зачем: визуально группирует связанные файлы по доменам.">Острова</button>
+              <button type="button" class="pg-toggle-pill active" id="pgToggleBundlingBtn" data-action="pgToggleFilter" data-arg="bundling" title="Что делает: объединяет межкластерные рёбра в плавные общие пучки (Edge Bundling). Зачем: убирает визуальную «паутину» и делает потоки связей читаемыми.">Пучки</button>
+              <button type="button" class="pg-toggle-pill active" id="pgToggleMinimapBtn" data-action="pgToggleFilter" data-arg="minimap" title="Что делает: включает интерактивную миникарту в правом нижнем углу сцены (автоскрывается на малых графах ≤14 узлов). Зачем: помогает ориентироваться по большому графу.">Карта</button>
+              <button type="button" class="pg-toggle-pill" id="pgToggleWebglBtn" data-action="pgToggleFilter" data-arg="webgl" title="Что делает: переключает рендеринг узлов на аппаратное ускорение WebGL2 Instanced (автоматически при ≥1200 узлов). Зачем: сохраняет плавные 60 FPS на огромных репозиториях.">WebGL2</button>
+              <button type="button" class="pg-toggle-pill" id="pgToggleWorktreesBtn" data-action="pgToggleFilter" data-arg="worktrees" title="Что делает: включает отображение папок .worktrees и .shadow на карте. Зачем: по умолчанию скрыты, чтобы рабочие копии не зашумляли архитектуру.">Worktrees</button>
+            </div>
+            <div class="pg-popover-row">
+              <label class="pg-popover-label" for="pgLimitSelect">Лимит узлов</label>
+              <select id="pgLimitSelect" class="pg-depth-select" data-change-action="pgChangeNodeLimit" title="Что делает: задаёт максимальное число узлов на карте (от 220 до 15 000). Зачем: балансирует между чистотой обзора и полнотой крупных монорепозиториев." aria-label="Максимум узлов карты">
+                <option value="220" selected>220 узл.</option>
+                <option value="1500">1.5k</option>
+                <option value="5000">5k</option>
+                <option value="15000">15k</option>
+              </select>
+            </div>
+            <div class="pg-popover-row">
+              <label class="pg-popover-label" for="pgDepthSelect">Глубина обхода</label>
+              <select id="pgDepthSelect" class="pg-depth-select" data-change-action="pgChangeDepth" title="Что делает: задаёт глубину обхода зависимостей в локальном режиме и в линзе Влияние (1–3 шага). Зачем: позволяет сузить или расширить радиус анализа вокруг файла." aria-label="Глубина локального обхода">
+                <option value="1">1 хоп</option>
+                <option value="2" selected>2 хопа</option>
+                <option value="3">3 хопа</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        <div class="pg-popover-wrap">
+          <button type="button" class="pg-toggle-pill pg-popover-trigger" id="pgExportPopoverBtn" data-action="pgToggleToolbarPopover" data-arg="export" aria-haspopup="menu" aria-expanded="false" title="Экспорт текущей схемы в Mermaid (буфер обмена) или PNG.">Экспорт ▾</button>
+          <div class="pg-popover-panel pg-popover-export" id="pgExportPopover" role="menu" aria-label="Экспорт карты" hidden>
+            <button type="button" class="pg-popover-menu-item pg-export-btn" id="pgExportMermaidBtn" role="menuitem" data-action="pgExportMermaid" title="Что делает: копирует текущий граф или подграф в буфер обмена как диаграмму Mermaid. Зачем: удобно вставлять схему архитектуры прямо в документацию или промпт.">Mermaid (MMD)</button>
+            <button type="button" class="pg-popover-menu-item pg-export-btn" id="pgExportPngBtn" role="menuitem" data-action="pgExportPng" title="Что делает: сохраняет снимок текущей видимой карты в PNG-файл. Зачем: позволяет поделиться схемой архитектуры или прикрепить её к отчёту.">Снимок PNG</button>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -16925,6 +17332,12 @@
       <div class="pg-canvas-stage" id="pgCanvasStage">
         <canvas id="projectGraphWebglCanvas" class="pg-webgl-canvas" aria-hidden="true"></canvas>
         <canvas id="projectGraphCanvas"></canvas>
+        <div class="pg-canvas-zoom-dock pg-zoom-group" role="group" aria-label="Управление камерой карты">
+          <button type="button" class="pg-mini-btn" data-action="pgZoomStep" data-arg="in" title="Приблизить граф (+)">+</button>
+          <button type="button" class="pg-mini-btn" data-action="pgZoomStep" data-arg="out" title="Отдалить граф (−)">−</button>
+          <button type="button" class="pg-mini-btn" data-action="pgZoomStep" data-arg="fit" title="Вместить весь граф в окно (центровка)">⌖</button>
+          <button type="button" class="pg-mini-btn" id="pgAlignLayersBtn" data-action="pgResetLayeredPositions" title="Выровнять слои и вернуть смещённые узлы в сетку">⊞</button>
+        </div>
         <div class="pg-empty-state" id="pgEmptyState" style="display: none;">
           <div class="pg-empty-title" id="pgEmptyTitle">Карта проекта готовится…</div>
           <div class="pg-empty-sub" id="pgEmptySub">Сканируем файлы и связи в оперативной памяти</div>
@@ -16934,10 +17347,10 @@
         <div class="pg-node-ctx-menu" id="pgNodeContextMenu" role="menu" aria-label="Меню действий узла" hidden></div>
         <div class="pg-status-toast" id="pgStatusToast" role="status" aria-live="polite" hidden></div>
         <div class="pg-legend-strip" id="pgLegendStrip">
-          <span class="pg-legend-item" title="Что делает: помечает ключевой хаб проекта с наибольшим числом связей (God Node). Зачем: правки в таком файле несут повышенный риск каскадных поломок."><span class="pg-dot-god"></span><span id="pgLegendGodText">God Node (хаб)</span></span>
+          <span class="pg-legend-item" title="Что делает: помечает ключевой хаб проекта с наибольшим числом связей. Зачем: правки в таком файле несут повышенный риск каскадных поломок."><span class="pg-dot-god"></span><span id="pgLegendGodText">Хаб</span></span>
           <span class="pg-legend-item" title="Что делает: выделяет файл с пониженным индексом надёжности Bayesian v2 (<80%). Зачем: предупреждает о модулях, где ранее часто случались откаты или сбои тестов."><span class="pg-dot-fragile"></span><span id="pgLegendFragileText">Хрупкий файл</span></span>
-          <span class="pg-legend-item" title="Что делает: красная линия показывает входящие связи — кто импортирует выбранный узел (зона влияния / Blast Radius). Зачем: сразу видно, какие модули заденет правка этого узла."><span class="pg-line-imp"></span><span id="pgLegendImportText">Входящие ←</span></span>
-          <span class="pg-legend-item" title="Что делает: зелёная линия показывает исходящие связи — кого импортирует сам выбранный узел. Зачем: помогает увидеть, от каких модулей и контрактов он зависит."><span class="pg-line-out"></span><span id="pgLegendOutgoingText">Исходящие →</span></span>
+          <span class="pg-legend-item" title="Что делает: коралловая линия показывает входящие связи — кто импортирует выбранный узел (радиус влияния). Зачем: сразу видно, какие модули заденет правка этого узла."><span class="pg-line-imp"></span><span id="pgLegendImportText">Входящие ←</span></span>
+          <span class="pg-legend-item" title="Что делает: изумрудная линия показывает исходящие связи — кого импортирует сам выбранный узел. Зачем: помогает увидеть, от каких модулей и контрактов он зависит."><span class="pg-line-out"></span><span id="pgLegendOutgoingText">Исходящие →</span></span>
           <span class="pg-legend-item" title="Что делает: пунктирная линия обозначает связь из документации или конфига к коду (сплошная — прямой import / require). Зачем: помогает не забыть обновить гайды и конфиги при рефакторинге."><span class="pg-line-doc"></span><span id="pgLegendDocText">Док/конфиг</span></span>
           <span class="pg-legend-item" title="Что делает: число на линии в режиме «Папки» показывает количество файловых связей между двумя папками (от 2 и больше); наведите на число при выбранном узле для деталей. Зачем: помогает оценить силу связности между подсистемами."><span class="pg-badge-weight" aria-hidden="true">N</span><span id="pgLegendWeightText">Связей</span></span>
           <span class="pg-legend-extra" id="pgLegendExtra" style="display: none;"></span>
@@ -16973,7 +17386,7 @@
         </div>
 
         <div class="pg-insp-tabs" id="pgInspTabs" style="display: none;">
-          <button type="button" class="pg-insp-tab active" data-action="pgSetInspectorTab" data-arg="blast" id="pgTabBlast" title="Что делает: выводит зависимые файлы в 1–2 шагах от выбранного модуля. Зачем: показывает, какие части проекта нужно проверить после правки.">Blast Radius (0)</button>
+          <button type="button" class="pg-insp-tab active" data-action="pgSetInspectorTab" data-arg="blast" id="pgTabBlast" title="Что делает: выводит зависимые файлы, отображённые на текущей карте. Зачем: показывает, какие части проекта нужно проверить после правки.">Радиус влияния (0)</button>
           <button type="button" class="pg-insp-tab" data-action="pgSetInspectorTab" data-arg="imports" id="pgTabImports" title="Что делает: показывает модули, от которых напрямую зависит выбранный файл. Зачем: помогает проследить входные контракты и утилиты.">Импорты (0)</button>
           <button type="button" class="pg-insp-tab" data-action="pgSetInspectorTab" data-arg="overview" id="pgTabOverview" title="Что делает: отображает экспортируемые функции, классы и краткий паспорт файла. Зачем: даёт быстрое представление о назначении модуля без открытия исходника.">Обзор</button>
         </div>
@@ -17028,10 +17441,10 @@
         <div class="pg-insp-actions" id="pgInspActions" style="display: none;">
           <div class="pg-insp-ai-row">
             <div class="pg-ai-menu-wrap">
-              <button type="button" class="win-btn active pg-btn-full" id="pgActionAskAiBtn" data-action="pgToggleAskAiMenu" aria-haspopup="menu" aria-expanded="false" title="Что делает: открывает меню быстрых ИИ-действий и вопросов по выбранному узлу. Зачем: позволяет в 1 клик получить разбор назначения, рисков, багов и тестов файла.">Спросить ИИ о файле ▾</button>
+              <button type="button" class="win-btn active pg-btn-full pg-cta-primary" id="pgActionAskAiBtn" data-action="pgToggleAskAiMenu" aria-haspopup="menu" aria-expanded="false" title="Что делает: открывает меню быстрых ИИ-действий и вопросов по выбранному узлу. Зачем: позволяет в 1 клик получить разбор назначения, рисков, багов и тестов файла.">Спросить ИИ о файле ▾</button>
               <div class="pg-ai-menu" id="pgAskAiMenu" role="menu" hidden>
                 <button type="button" class="pg-ai-menu-item" role="menuitem" data-action="pgRunAiPreset" data-arg="explain" title="Что делает: запрашивает у локального ИИ краткое описание роли файла и его ключевых функций. Зачем: экономит время на ручном чтении незнакомого модуля.">Объяснить, за что отвечает файл</button>
-                <button type="button" class="pg-ai-menu-item" role="menuitem" data-action="pgRunAiPreset" data-arg="risks" title="Что делает: анализирует входящие и исходящие связи файла и потенциальный радиус поломок. Зачем: помогает оценить риски до внесения изменений.">Зависимости и риски (Blast Radius)</button>
+                <button type="button" class="pg-ai-menu-item" role="menuitem" data-action="pgRunAiPreset" data-arg="risks" title="Что делает: анализирует входящие и исходящие связи файла и потенциальный радиус поломок. Зачем: помогает оценить риски до внесения изменений.">Зависимости и радиус влияния</button>
                 <button type="button" class="pg-ai-menu-item" role="menuitem" data-action="pgRunAiPreset" data-arg="bugs" title="Что делает: проверяет файл на потенциальные гонки, утечки и слабые места. Зачем: выявляет скрытые проблемы до коммита.">Найти баги и слабые места</button>
                 <button type="button" class="pg-ai-menu-item" role="menuitem" data-action="pgRunAiPreset" data-arg="tests" title="Что делает: предлагает конкретные сценарии и edge-кейсы для тестового покрытия файла. Зачем: помогает сфокусировать тестирование на критичных ветках.">Что проверить тестами</button>
                 <button type="button" class="pg-ai-menu-item" role="menuitem" data-action="pgRunAiPreset" data-arg="custom" title="Что делает: открывает поле ввода произвольного вопроса по выбранному файлу. Зачем: позволяет задать узкоспециализированный вопрос локальному ИИ.">Задать свой вопрос…</button>
@@ -17039,15 +17452,15 @@
               </div>
             </div>
           </div>
-          <div class="pg-insp-action-row">
-            <button type="button" class="win-btn pg-btn-half" id="pgActionFocusBtn" data-action="pgFocusSelectedNode" title="Что делает: переключает карту в локальный режим с центром на выбранном файле. Зачем: убирает несвязанные модули и оставляет 1–3 шага зависимостей."><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true" style="vertical-align:-1.5px;margin-right:3px"><circle cx="8" cy="8" r="5" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/></svg><span>Фокус</span></button>
-            <button type="button" class="win-btn pg-btn-half" id="pgActionSymbolsBtn" data-action="pgOpenSymbolsForSelected" title="Что делает: переводит карту на 3-й уровень детализации — AST-символы и вызовы внутри файла. Зачем: помогает изучить внутренние связи функций и классов.">ƒ Символы</button>
-            <button type="button" class="win-btn pg-btn-half" id="pgActionPathBtn" data-action="pgStartPathFromSelected" title="Что делает: задаёт выбранный узел как начало маршрута для поиска пути A→B (или Shift+клик по цели). Зачем: показывает точную цепочку импортов до другого модуля.">⇄ Путь</button>
-            <button type="button" class="win-btn pg-btn-half" id="pgActionCopyBtn" data-action="pgCopySelectedPath" title="Что делает: копирует относительный путь выбранного файла в буфер обмена. Зачем: удобно вставлять точный путь в терминал, чат или документацию."><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true" style="vertical-align:-1.5px;margin-right:3px"><rect x="5" y="4" width="8" height="9" rx="1.5" stroke="currentColor" stroke-width="1.3"/><path d="M3 10V2.5h7" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg><span>Путь</span></button>
+          <div class="pg-insp-action-row pg-insp-util-row">
+            <button type="button" class="win-btn pg-btn-half pg-btn-util" id="pgActionFocusBtn" data-action="pgFocusSelectedNode" title="Что делает: переключает карту в локальный режим с центром на выбранном файле. Зачем: убирает несвязанные модули и оставляет 1–3 шага зависимостей."><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true" style="vertical-align:-1.5px;margin-right:3px"><circle cx="8" cy="8" r="5" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/></svg><span>Фокус</span></button>
+            <button type="button" class="win-btn pg-btn-half pg-btn-util" id="pgActionSymbolsBtn" data-action="pgOpenSymbolsForSelected" title="Что делает: переводит карту на 3-й уровень детализации — AST-символы и вызовы внутри файла. Зачем: помогает изучить внутренние связи функций и классов.">ƒ Символы</button>
+            <button type="button" class="win-btn pg-btn-half pg-btn-util" id="pgActionPathBtn" data-action="pgStartPathFromSelected" title="Что делает: задаёт выбранный узел как начало маршрута для поиска пути A→B (или Shift+клик по цели). Зачем: показывает точную цепочку импортов до другого модуля.">⇄ Путь</button>
+            <button type="button" class="win-btn pg-btn-half pg-btn-util" id="pgActionCopyBtn" data-action="pgCopySelectedPath" title="Что делает: копирует относительный путь выбранного файла в буфер обмена. Зачем: удобно вставлять точный путь в терминал, чат или документацию."><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true" style="vertical-align:-1.5px;margin-right:3px"><rect x="5" y="4" width="8" height="9" rx="1.5" stroke="currentColor" stroke-width="1.3"/><path d="M3 10V2.5h7" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg><span>Копировать</span></button>
           </div>
           <div class="pg-insp-action-row">
-            <button type="button" class="win-btn pg-btn-half" id="pgActionCartToggleBtn" data-action="pgToggleNodeInCart" title="Что делает: добавляет или удаляет файл из пакета контекста (быстрая клавиша Ctrl+клик на узле). Зачем: позволяет собрать несколько нужных файлов перед отправкой в Композер.">＋ В пакет</button>
-            <button type="button" class="win-btn active pg-btn-half" id="pgActionComposerBtn" data-action="pgSendToComposer" title="Что делает: сразу добавляет ссылку @file: выбранного модуля в Умный Композер. Зачем: в 1 клик прикрепляет нужный файл к следующему запросу.">В Композер</button>
+            <button type="button" class="win-btn pg-btn-half pg-btn-util" id="pgActionCartToggleBtn" data-action="pgToggleNodeInCart" title="Что делает: добавляет или удаляет файл из пакета контекста (быстрая клавиша Ctrl+клик на узле). Зачем: позволяет собрать несколько нужных файлов перед отправкой в Композер.">＋ В пакет</button>
+            <button type="button" class="win-btn active pg-btn-half pg-cta-secondary" id="pgActionComposerBtn" data-action="pgSendToComposer" title="Что делает: сразу добавляет ссылку @file: выбранного модуля в Умный Композер. Зачем: в 1 клик прикрепляет нужный файл к следующему запросу.">В Композер</button>
           </div>
         </div>
       </aside>
@@ -17702,6 +18115,18 @@
       'Среда, GATES и техдолг': 'Env, GATES & Tech Debt',
       'Глубокий стресс-аудит (в чат)': 'Deep Stress Audit (to chat)',
       'Карта': 'Map',
+      'Влияние и Diff': 'Blast & Diff',
+      'Горячие точки': 'Hotspots',
+      'Радиус влияния (0)': 'Blast Radius (0)',
+      'Хаб': 'God Node',
+      'Вид ⚙': 'View ⚙',
+      'Экспорт ▾': 'Export ▾',
+      'Слои и рендер': 'Layers & Render',
+      'Лимит узлов': 'Node Limit',
+      'Глубина обхода': 'Hop Depth',
+      'Снимок PNG': 'PNG Snapshot',
+      'Копировать': 'Copy',
+      'Зависимости и радиус влияния': 'Dependencies & Blast Radius',
       'Карта проекта': 'Project Map',
       'Проект': 'Project',
       '0 узлов · 0 связей': '0 nodes · 0 edges',
@@ -17976,6 +18401,18 @@
       'Приёмка GATES': 'GATES Acceptance',
       'Граф и Техдолг': 'Graph & Tech Debt',
       'Карта': 'Map',
+      'Влияние и Diff': 'Blast & Diff',
+      'Горячие точки': 'Hotspots',
+      'Радиус влияния (0)': 'Blast Radius (0)',
+      'Хаб': 'God Node',
+      'Вид ⚙': 'View ⚙',
+      'Экспорт ▾': 'Export ▾',
+      'Слои и рендер': 'Layers & Render',
+      'Лимит узлов': 'Node Limit',
+      'Глубина обхода': 'Hop Depth',
+      'Снимок PNG': 'PNG Snapshot',
+      'Копировать': 'Copy',
+      'Зависимости и радиус влияния': 'Dependencies & Blast Radius',
       'Graphify v2 · Готов': 'Graphify v2 · Ready',
       'Снимки и откат': 'Snapshots & Rollback',
       'Хрупкие файлы': 'Fragile Files',
@@ -29589,6 +30026,7 @@
         case 'pgRefreshGraph': pgRefreshGraph(); break;
         case 'pgClearSearch': pgClearSearch(); break;
         case 'pgToggleFilter': pgToggleFilter(arg); break;
+        case 'pgToggleToolbarPopover': if (typeof pgToggleToolbarPopover === 'function') pgToggleToolbarPopover(arg); break;
         case 'pgZoomStep': pgZoomStep(arg); break;
         case 'pgFilterCluster': pgFilterCluster(arg); break;
         case 'pgClearLayerFilter': pgToggleLayerFilter(null); break;
@@ -37172,14 +37610,14 @@
     // 07. INTERACTIVE PROJECT GRAPH (OBSIDIAN GRAPH + SPLIT INSPECTOR)
     // =========================================================================
     const PG_CLUSTER_PALETTE_DARK = [
-      '#f04848', '#3fb950', '#e09f3e', '#d4a373',
-      '#e07a5f', '#9ca3af', '#84a98c', '#c98a5b',
-      '#7c8696', '#b56576'
+      '#60a5fa', '#34d399', '#fbbf24', '#a78bfa',
+      '#2dd4bf', '#f472b6', '#93c5fd', '#86efac',
+      '#94a3b8', '#fb923c'
     ];
     const PG_CLUSTER_PALETTE_LIGHT = [
-      '#dc2626', '#15803d', '#b45309', '#9a3412',
-      '#be123c', '#3f3f46', '#0f766e', '#1d4ed8',
-      '#52525b', '#7e22ce'
+      '#2563eb', '#059669', '#d97706', '#7c3aed',
+      '#0d9488', '#db2777', '#0284c7', '#4f46e5',
+      '#475569', '#ea580c'
     ];
 
     function pgIsLightTheme() {
@@ -37201,7 +37639,10 @@
       depth: 2,
       includeTests: false,
       includeDocs: true,
+      includeWorktrees: false,
       showLabels: true,
+      minimapUserOverride: false,
+      openPopover: '',
       searchQuery: '',
       activeClusterId: '',
       inspectorTab: 'blast', // 'blast' | 'imports' | 'overview' | 'files'
@@ -37532,28 +37973,28 @@
       const isLight = pgIsLightTheme();
       if (role === 'entry') {
         return isLight
-          ? { accentRgb: '180, 83, 9', accentHex: '#b45309', laneEvenAlpha: 0.06, laneOddAlpha: 0.06 }
-          : { accentRgb: '224, 159, 62', accentHex: '#e09f3e', laneEvenAlpha: 0.05, laneOddAlpha: 0.05 };
+          ? { accentRgb: '180, 83, 9', accentHex: '#b45309', laneEvenAlpha: 0.045, laneOddAlpha: 0.045 }
+          : { accentRgb: '217, 159, 68', accentHex: '#e0a94f', laneEvenAlpha: 0.04, laneOddAlpha: 0.04 };
       }
       if (role === 'core') {
         return isLight
-          ? { accentRgb: '220, 38, 38', accentHex: '#dc2626', laneEvenAlpha: 0.06, laneOddAlpha: 0.06 }
-          : { accentRgb: '240, 72, 72', accentHex: '#f04848', laneEvenAlpha: 0.055, laneOddAlpha: 0.055 };
+          ? { accentRgb: '37, 99, 235', accentHex: '#2563eb', laneEvenAlpha: 0.05, laneOddAlpha: 0.05 }
+          : { accentRgb: '59, 130, 246', accentHex: '#60a5fa', laneEvenAlpha: 0.05, laneOddAlpha: 0.05 };
       }
       if (role === 'single') {
         return isLight
-          ? { accentRgb: '82, 82, 91', accentHex: '#52525b', laneEvenAlpha: 0.05, laneOddAlpha: 0.05 }
-          : { accentRgb: '156, 163, 175', accentHex: '#9ca3af', laneEvenAlpha: 0.045, laneOddAlpha: 0.045 };
+          ? { accentRgb: '71, 85, 105', accentHex: '#475569', laneEvenAlpha: 0.04, laneOddAlpha: 0.04 }
+          : { accentRgb: '148, 163, 184', accentHex: '#94a3b8', laneEvenAlpha: 0.035, laneOddAlpha: 0.035 };
       }
       const even = (Number(colIndex) || 0) % 2 === 0;
       if (isLight) {
         return even
-          ? { accentRgb: '63, 63, 70', accentHex: '#3f3f46', laneEvenAlpha: 0.045, laneOddAlpha: 0.02 }
-          : { accentRgb: '82, 82, 91', accentHex: '#52525b', laneEvenAlpha: 0.045, laneOddAlpha: 0.02 };
+          ? { accentRgb: '71, 85, 105', accentHex: '#475569', laneEvenAlpha: 0.038, laneOddAlpha: 0.018 }
+          : { accentRgb: '100, 116, 139', accentHex: '#64748b', laneEvenAlpha: 0.038, laneOddAlpha: 0.018 };
       }
       return even
-        ? { accentRgb: '148, 163, 184', accentHex: '#94a3b8', laneEvenAlpha: 0.035, laneOddAlpha: 0.016 }
-        : { accentRgb: '113, 113, 122', accentHex: '#71717a', laneEvenAlpha: 0.035, laneOddAlpha: 0.016 };
+        ? { accentRgb: '148, 163, 184', accentHex: '#94a3b8', laneEvenAlpha: 0.03, laneOddAlpha: 0.014 }
+        : { accentRgb: '100, 116, 139', accentHex: '#71717a', laneEvenAlpha: 0.03, laneOddAlpha: 0.014 };
     }
 
     function pgFindLayerHeaderAtScreen(sx, sy) {
@@ -37687,15 +38128,19 @@
         if (n.y > maxY) maxY = n.y;
       }
       const uiScale = pgGetUiScale();
-      const headerPad = pgState.layoutMode === 'layered' ? Math.round(42 * uiScale) : 0;
-      const spanX = Math.max(140, (maxX - minX) + 90);
-      const spanY = Math.max(120, (maxY - minY) + 90);
-      const w = Math.max(240, pgState.width || 600);
-      const h = Math.max(180, (pgState.height || 420) - headerPad);
+      const headerPad = pgState.layoutMode === 'layered' ? Math.round(36 * uiScale) : 12;
+      const legendPad = Math.round(30 * uiScale);
+      const isMacroNodes = nodes.length > 0 && Boolean(nodes[0].isFolder);
+      const padX = isMacroNodes ? 160 : 72;
+      const padY = isMacroNodes ? 76 : 56;
+      const spanX = Math.max(140, (maxX - minX) + padX);
+      const spanY = Math.max(120, (maxY - minY) + padY);
+      const w = Math.max(240, (pgState.width || 600) - 24);
+      const h = Math.max(180, (pgState.height || 420) - headerPad - legendPad);
       const minScale = pgState.layoutMode === 'layered' ? 0.16 : 0.28;
-      const scale = Math.max(minScale, Math.min(2.1, Math.min(w / spanX, h / spanY) * 0.88));
+      const scale = Math.max(minScale, Math.min(2.1, Math.min(w / spanX, h / spanY) * 0.92));
       pgState.camX = (minX + maxX) * 0.5;
-      pgState.camY = (minY + maxY) * 0.5 - (headerPad * 0.5) / scale;
+      pgState.camY = (minY + maxY) * 0.5 - ((headerPad - legendPad) * 0.5) / scale;
       pgState.camScale = scale;
       pgDrawGraph();
     }
@@ -38106,8 +38551,20 @@
         }
       }
 
-      const colGap = isMacro ? 235 : 205;
-      const rowGap = isMacro ? 74 : (len > 80 ? 23 : 34);
+      let maxColNodes = 1;
+      for (let k = 0; k < colCount; k++) {
+        const cnt = tiers.get(tierKeys[k]).length;
+        if (cnt > maxColNodes) maxColNodes = cnt;
+      }
+      const stageW = Math.max(480, pgState.width || 900);
+      const stageH = Math.max(360, pgState.height || 640);
+      const colGap = isMacro
+        ? 235
+        : (colCount >= 6 ? 168 : (colCount >= 4 ? 186 : 205));
+      const targetHeightSpan = Math.max(stageH * 0.86, (colCount * colGap) * (stageH / Math.max(420, stageW)) * 0.88);
+      const rowGap = isMacro
+        ? Math.max(78, Math.min(112, Math.round(targetHeightSpan / Math.max(2, maxColNodes))))
+        : Math.max(26, Math.min(48, Math.round(targetHeightSpan / Math.max(2, maxColNodes))));
       const startX = -((colCount - 1) * colGap) * 0.5;
       const columns = [];
 
@@ -38136,8 +38593,8 @@
         let role = 'mid';
         let labelRu = 'Слой ' + (k + 1);
         let labelEn = 'Layer ' + (k + 1);
-        let shortRu = 'С' + (k + 1);
-        let shortEn = 'L' + (k + 1);
+        let shortRu = 'Слой ' + (k + 1);
+        let shortEn = 'Layer ' + (k + 1);
 
         if (colCount === 1) {
           role = 'single';
@@ -38887,30 +39344,9 @@
               ? (isDimmed ? 'rgba(255, 255, 255, 0.45)' : 'rgba(255, 255, 255, 0.78)')
               : (isDimmed ? 'rgba(18, 19, 22, 0.24)' : 'rgba(18, 19, 22, 0.56)');
             ctx.fill();
-            ctx.strokeStyle = 'rgba(' + pal.accentRgb + ', ' + (isDimmed ? '0.09' : '0.28') + ')';
+            ctx.strokeStyle = 'rgba(' + pal.accentRgb + ', ' + (isDimmed ? '0.09' : '0.24') + ')';
             ctx.lineWidth = 1;
             ctx.stroke();
-          }
-
-          if (fTop > laneTop + 18 * uiScale && fW >= 68 * uiScale) {
-            const cornerTxt = (isRu() ? col.shortRu : col.shortEn) + ' · ' + tb.count;
-            ctx.save();
-            ctx.font = '700 ' + cornerFontPx + 'px -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif';
-            const badgeW = Math.min(fW - 12, ctx.measureText(cornerTxt).width + 12 * uiScale);
-            const badgeH = Math.round(15 * uiScale);
-            const bx = fLeft + 8;
-            const by = fTop - badgeH * 0.5;
-            pgDrawRoundedRectPath(ctx, bx, by, badgeW, badgeH, 4);
-            ctx.fillStyle = isLightTheme ? '#ffffff' : '#121316';
-            ctx.fill();
-            ctx.strokeStyle = 'rgba(' + pal.accentRgb + ', ' + (isFocused ? '0.65' : '0.35') + ')';
-            ctx.lineWidth = 1;
-            ctx.stroke();
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillStyle = isFocused ? pal.accentHex : (isLightTheme ? '#09090b' : '#e4e6eb');
-            ctx.fillText(cornerTxt, bx + badgeW * 0.5, by + badgeH * 0.5 + 0.5);
-            ctx.restore();
           }
         }
 
@@ -39158,9 +39594,10 @@
           ctx.lineWidth = Math.max(2.1, weightWidth + 0.85);
         } else if (isActiveEdge) {
           const isIncoming = e.target.id === activeId;
+          const isLight = pgIsLightTheme();
           edgeStrokeColor = isIncoming
-            ? 'rgba(240, 72, 72, 0.92)'
-            : 'rgba(34, 197, 94, 0.86)';
+            ? (isLight ? 'rgba(225, 29, 72, 0.90)' : 'rgba(251, 113, 133, 0.92)')
+            : (isLight ? 'rgba(5, 150, 105, 0.88)' : 'rgba(52, 211, 153, 0.90)');
           ctx.strokeStyle = edgeStrokeColor;
           ctx.lineWidth = Math.max(1.7, weightWidth + 0.45);
         } else {
@@ -39370,26 +39807,58 @@
         ctx.restore();
       }
 
-      // Draw edge weight pills for active macro folder links
+      // Draw de-collided edge weight pills with directional color dot for active macro folder links
       if (edgeMidBadges.length > 0) {
         ctx.save();
+        const isLightB = pgIsLightTheme();
         ctx.font = '700 ' + Math.max(8.5, Math.round(9 * uiScale)) + 'px -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
+        const placedBadges = [];
+        edgeMidBadges.sort(function (a, b) { return a.y - b.y || a.x - b.x; });
         for (let i = 0; i < edgeMidBadges.length; i++) {
           const b = edgeMidBadges[i];
-          const bw = Math.max(16, ctx.measureText(b.text).width + 8);
-          const bx = b.x - bw * 0.5;
-          const by = b.y - 7.5;
-          const bh = 15;
+          const bw = Math.max(22, ctx.measureText(b.text).width + 15);
+          const bh = 16;
+          let cx = b.x;
+          let cy = b.y;
+          // Resolve vertical/horizontal collisions among adjacent edge badges
+          for (let attempt = 0; attempt < 10; attempt++) {
+            const bx0 = cx - bw * 0.5;
+            const by0 = cy - bh * 0.5;
+            let hit = null;
+            for (let p = 0; p < placedBadges.length; p++) {
+              const r = placedBadges[p];
+              if (bx0 < r.x + r.w + 3 && bx0 + bw + 3 > r.x && by0 < r.y + r.h + 3 && by0 + bh + 3 > r.y) {
+                hit = r;
+                break;
+              }
+            }
+            if (!hit) break;
+            const stepSign = (attempt % 2 === 0) ? 1 : -1;
+            const stepMag = Math.ceil((attempt + 1) / 2);
+            if (attempt < 6) {
+              cy = b.y + stepSign * stepMag * (bh + 4);
+            } else {
+              cx = b.x + stepSign * (bw * 0.72);
+              cy = b.y;
+            }
+          }
+          const bx = cx - bw * 0.5;
+          const by = cy - bh * 0.5;
+          placedBadges.push({ x: bx, y: by, w: bw, h: bh });
           pgDrawRoundedRectPath(ctx, bx, by, bw, bh, 4);
-          ctx.fillStyle = pgIsLightTheme() ? '#ffffff' : '#121316';
+          ctx.fillStyle = isLightB ? '#ffffff' : '#121316';
           ctx.fill();
           ctx.strokeStyle = b.color;
-          ctx.lineWidth = 1;
+          ctx.lineWidth = 1.1;
           ctx.stroke();
-          ctx.fillStyle = pgIsLightTheme() ? '#09090b' : '#e4e6eb';
-          ctx.fillText(b.text, b.x, b.y + 0.5);
+          ctx.beginPath();
+          ctx.arc(bx + 6, cy, 2.4, 0, Math.PI * 2);
+          ctx.fillStyle = b.color;
+          ctx.fill();
+          ctx.fillStyle = isLightB ? '#09090b' : '#f3f4f6';
+          ctx.fillText(b.text, cx + 3.5, cy + 0.5);
           pgState.edgeBadgeRects.push({
             x: bx,
             y: by,
@@ -39463,19 +39932,19 @@
 
         let alpha = 1;
         if (hasBlastWave) {
-          if (!isWaveNode) alpha *= 0.16;
+          if (!isWaveNode) alpha *= 0.32;
         } else if (hasCycleLens && activeCycleNodes && activeCycleNodes.size > 0) {
-          if (!isCycleNode) alpha *= (isOrphanNode ? 0.55 : 0.15);
+          if (!isCycleNode) alpha *= (isOrphanNode ? 0.62 : 0.30);
         } else if (hasHotspotsLens) {
-          if (hotspotScore <= 0 && !isSelected && !isHovered) alpha *= 0.24;
+          if (hotspotScore <= 0 && !isSelected && !isHovered) alpha *= 0.38;
         } else if (hasPathLens && pgState.pathNodeSet && pgState.pathNodeSet.size > 0) {
-          if (!isPathNode) alpha *= 0.15;
+          if (!isPathNode) alpha *= 0.32;
         } else if (hasAiSpotlight) {
-          if (!aiRank && !isSelected && !isHovered) alpha *= 0.24;
+          if (!aiRank && !isSelected && !isHovered) alpha *= 0.38;
         } else if (activeId && !isNeighbor && !isCartNode) {
-          alpha *= 0.22;
+          alpha *= 0.46;
         }
-        if (hasQueryOrCluster && !matchesFilter) alpha *= 0.18;
+        if (hasQueryOrCluster && !matchesFilter) alpha *= 0.36;
 
         if (!renderedWebgl) {
           ctx.save();
@@ -39483,33 +39952,34 @@
 
           if (n.isFolder) {
             const isLightTheme = pgIsLightTheme();
+            const accentFocusHex = isLightTheme ? '#2563eb' : '#3b82f6';
             const x0 = n._sx - n._bw * 0.5;
             const y0 = n._sy - n._bh * 0.5;
             pgDrawRoundedRectPath(ctx, x0, y0, n._bw, n._bh, 5 * cardScale);
-            ctx.fillStyle = isLightTheme ? '#ffffff' : '#14161a';
+            ctx.fillStyle = isLightTheme ? '#ffffff' : '#16181e';
             ctx.fill();
-            let cardBorderColor = isLightTheme ? 'rgba(9, 9, 11, 0.20)' : '#2a2d35';
+            let cardBorderColor = isLightTheme ? 'rgba(9, 9, 11, 0.22)' : '#343946';
             let cardBorderWidth = 1.1;
             if (isWaveNode && typeof pgGetHopColor === 'function') {
               cardBorderColor = pgGetHopColor(waveHop);
               cardBorderWidth = waveHop === 0 ? 2.4 : 1.7;
             } else if (isCycleNode) {
-              cardBorderColor = '#f04848';
+              cardBorderColor = '#ef4444';
               cardBorderWidth = 2.1;
             } else if (hotspotScore > 0.15 && typeof pgGetHotspotColor === 'function') {
               cardBorderColor = pgGetHotspotColor(hotspotScore);
               cardBorderWidth = hotspotScore >= 0.65 ? 2.3 : 1.7;
             } else if (semanticScore > 0.15) {
-              cardBorderColor = '#22c55e';
+              cardBorderColor = '#10b981';
               cardBorderWidth = 2.1;
             } else if (isPathNode) {
-              cardBorderColor = '#f04848';
+              cardBorderColor = accentFocusHex;
               cardBorderWidth = isPathEndpoint ? 2.4 : 1.8;
             } else if (isSelected || isHovered) {
-              cardBorderColor = '#f04848';
-              cardBorderWidth = 2;
+              cardBorderColor = accentFocusHex;
+              cardBorderWidth = 2.1;
             } else if (n.isFragile) {
-              cardBorderColor = '#f04848';
+              cardBorderColor = '#f59e0b';
             }
             ctx.lineWidth = cardBorderWidth;
             ctx.strokeStyle = cardBorderColor;
@@ -39517,14 +39987,14 @@
 
             if (isCartNode) {
               pgDrawRoundedRectPath(ctx, x0 - 2.5, y0 - 2.5, n._bw + 5, n._bh + 5, 6 * cardScale);
-              ctx.strokeStyle = '#22c55e';
+              ctx.strokeStyle = '#10b981';
               ctx.lineWidth = 1.6;
               ctx.stroke();
             }
 
             if (aiRank > 0) {
               pgDrawRoundedRectPath(ctx, x0 - 3, y0 - 3, n._bw + 6, n._bh + 6, 6 * cardScale);
-              ctx.strokeStyle = '#f04848';
+              ctx.strokeStyle = accentFocusHex;
               ctx.lineWidth = 2.1;
               ctx.stroke();
             }
@@ -39564,9 +40034,9 @@
               ctx.fillText(titleTxt, x0 + 9 * cardScale, n._sy - 5.5 * cardScale);
 
               ctx.font = '500 ' + subFont + 'px -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif';
-              ctx.fillStyle = pgIsLightTheme() ? '#52525b' : '#8a8f98';
+              ctx.fillStyle = pgIsLightTheme() ? '#52525b' : '#9ca5b4';
               const metaTxt = L(n.filesCount + ' ф.', n.filesCount + ' f.') +
-                (n.godCount > 0 ? ' · HUB' : '') +
+                (n.godCount > 0 ? L(' · ХАБ', ' · HUB') : '') +
                 (n.fragileCount > 0 ? ' · !' : '');
               ctx.fillText(metaTxt, x0 + 9 * cardScale, n._sy + 7 * cardScale);
             }
@@ -39623,7 +40093,7 @@
           } else if (isPathNode) {
             ctx.beginPath();
             ctx.arc(n._sx, n._sy, n._sr + (isPathEndpoint ? 4.5 : 3.2), 0, Math.PI * 2);
-            ctx.strokeStyle = '#f04848';
+            ctx.strokeStyle = pgIsLightTheme() ? '#2563eb' : '#3b82f6';
             ctx.lineWidth = isPathEndpoint ? 2.4 : 1.7;
             ctx.stroke();
           } else if (hotspotScore > 0.12 && typeof pgGetHotspotColor === 'function') {
@@ -39661,9 +40131,9 @@
           const isLightTheme = pgIsLightTheme();
           if (isSelected || isHovered || n.hop === 0) {
             ctx.beginPath();
-            ctx.arc(n._sx, n._sy, n._sr + (isSelected ? 3.8 : 2.8), 0, Math.PI * 2);
-            ctx.strokeStyle = isLightTheme ? '#09090b' : '#ffffff';
-            ctx.lineWidth = isSelected ? 1.9 : 1.4;
+            ctx.arc(n._sx, n._sy, n._sr + (isSelected ? 4.0 : 2.8), 0, Math.PI * 2);
+            ctx.strokeStyle = isSelected ? (isLightTheme ? '#2563eb' : '#60a5fa') : (isLightTheme ? '#09090b' : '#ffffff');
+            ctx.lineWidth = isSelected ? 2.1 : 1.4;
             ctx.stroke();
           }
 
@@ -39777,10 +40247,19 @@
           (hasSemanticHeat && semanticScore >= 0.72)
         );
         const isAlwaysLabel = isHovered || isSelected || n.hop === 0 || isLensForceLabel;
+        const isZoomReveal = scale >= 1.25 || lodTier === 2;
+        const isActiveNeighborLabel = Boolean(activeId && isNeighbor);
+        const isHubCandidate = Boolean(n.isGod || Number(n.inDeg || 0) >= 3 || (Number(n.inDeg || 0) + Number(n.outDeg || 0)) >= 5);
         const isToggleLabel = showLabels && (
-          lodTier >= 1
-            ? (n.isGod || isSymbolsView || (hasSearch && matchesFilter) || isPathNode || (hasBlastWave && waveHop === 1) || semanticScore > 0.25 || hotspotScore > 0.35 || lodTier === 2)
-            : (n.isGod || (hasSearch && matchesFilter) || semanticScore >= 0.5)
+          isZoomReveal ||
+          isActiveNeighborLabel ||
+          isHubCandidate ||
+          isSymbolsView ||
+          (hasSearch && matchesFilter) ||
+          isPathNode ||
+          (hasBlastWave && waveHop === 1) ||
+          semanticScore > 0.25 ||
+          hotspotScore > 0.35
         );
         if ((isAlwaysLabel || isToggleLabel) && alpha > 0.25) {
           const priority = isHovered ? 5000
@@ -39791,8 +40270,10 @@
             : (hotspotScore >= 0.55) ? (3100 + Math.round(hotspotScore * 100))
             : n.hop === 0 ? 3000
             : isCycleNode ? 2500
-            : (hasSearch && matchesFilter) ? (2000 + Number(n.inDeg || 0))
-            : (1000 + Number(n.inDeg || 0));
+            : (hasSearch && matchesFilter) ? (2200 + Number(n.inDeg || 0))
+            : isActiveNeighborLabel ? (1900 + Number(n.inDeg || 0) * 3)
+            : n.isGod ? (1600 + Number(n.inDeg || 0) * 3)
+            : (1000 + Number(n.inDeg || 0) * 2 + Number(n.outDeg || 0));
           let subCaption = '';
           if (lodTier === 2) {
             if (semanticScore > 0.2) subCaption = Math.round(semanticScore * 100) + '% GPU';
@@ -39809,14 +40290,14 @@
         }
       }
 
-      // Draw non-overlapping labels above all dots in crisp scaled screen font
+      // Draw non-overlapping labels above all dots with crisp pill backdrop & anti-collision budget
       if (labelCandidates.length > 0) {
         labelCandidates.sort(function (a, b) {
           return b.priority - a.priority;
         });
         const lblFontPx = Math.max(9.5, Math.round(10.5 * uiScale));
         const subFontPx = Math.max(8, Math.round(8.8 * uiScale));
-        const lblLineH = Math.round(13 * uiScale);
+        const lblLineH = Math.round(14 * uiScale);
         ctx.save();
         ctx.font = '600 ' + lblFontPx + 'px -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif';
         ctx.textAlign = 'center';
@@ -39824,48 +40305,82 @@
         ctx.lineJoin = 'round';
         ctx.lineWidth = 3;
         const isLightTheme = pgIsLightTheme();
-        const outlineColor = isLightTheme ? 'rgba(244, 244, 245, 0.94)' : 'rgba(8, 12, 22, 0.92)';
-        const fillColor = isLightTheme ? 'rgba(9, 9, 11, 0.94)' : 'rgba(245, 245, 247, 0.94)';
+        const pillBg = isLightTheme ? 'rgba(255, 255, 255, 0.90)' : 'rgba(14, 16, 22, 0.86)';
+        const pillBorder = isLightTheme ? 'rgba(9, 9, 11, 0.14)' : 'rgba(255, 255, 255, 0.11)';
+        const pillBorderSel = isLightTheme ? 'rgba(37, 99, 235, 0.65)' : 'rgba(96, 165, 250, 0.65)';
+        const fillColor = isLightTheme ? '#09090b' : '#f3f4f6';
         const placedBoxes = [];
-        const maxLabelsDraw = renderedWebgl ? 160 : labelCandidates.length;
+        const maxLabelsDraw = renderedWebgl ? 120 : (scale >= 1.25 ? 80 : 32);
 
         for (let i = 0; i < labelCandidates.length && placedBoxes.length < maxLabelsDraw; i++) {
           const item = labelCandidates[i];
           const n = item.node;
-          const tw = Math.min(200 * uiScale, ctx.measureText(n.label).width);
-          const lx = n._sx;
-          const ly = n._sy + n._sr + 5;
-          const box = {
-            x1: lx - tw * 0.5 - 4,
-            y1: ly - 2,
-            x2: lx + tw * 0.5 + 4,
-            y2: ly + lblLineH
-          };
-
-          let overlaps = false;
-          if (!item.force) {
+          const lblTxt = String(n.label || '');
+          const tw = Math.min(200 * uiScale, ctx.measureText(lblTxt).width);
+          const padX = 5;
+          const padY = 2;
+          const totalH = lblLineH + (item.subCaption ? Math.round(10 * uiScale) : 0);
+          // Try below node first, then above, then right/left to maximize readable labels without overlap
+          const offsets = [
+            { dx: 0, dy: n._sr + 4, align: 'center' },
+            { dx: 0, dy: -(n._sr + totalH + 4), align: 'center' },
+            { dx: n._sr + tw * 0.5 + 8, dy: -totalH * 0.5, align: 'center' },
+            { dx: -(n._sr + tw * 0.5 + 8), dy: -totalH * 0.5, align: 'center' },
+          ];
+          let chosen = null;
+          for (let oi = 0; oi < offsets.length; oi++) {
+            const off = offsets[oi];
+            const lx = n._sx + off.dx;
+            const ly = n._sy + off.dy;
+            const box = {
+              x1: lx - tw * 0.5 - padX,
+              y1: ly - padY,
+              x2: lx + tw * 0.5 + padX,
+              y2: ly + totalH + padY
+            };
+            if (box.y1 < 34 * uiScale || box.y2 > h - 26 * uiScale) {
+              if (!item.force) continue;
+            }
+            let overlaps = false;
             for (let b = 0; b < placedBoxes.length; b++) {
               const p = placedBoxes[b];
-              if (box.x1 < p.x2 && box.x2 > p.x1 && box.y1 < p.y2 && box.y2 > p.y1) {
+              if (box.x1 < p.x2 + 2 && box.x2 + 2 > p.x1 && box.y1 < p.y2 + 2 && box.y2 + 2 > p.y1) {
                 overlaps = true;
                 break;
               }
             }
+            if (!overlaps) {
+              chosen = { lx, ly, box };
+              break;
+            }
           }
-          if (overlaps) continue;
+          if (!chosen && item.force) {
+            const lx = n._sx;
+            const ly = n._sy + n._sr + 4;
+            chosen = {
+              lx,
+              ly,
+              box: { x1: lx - tw * 0.5 - padX, y1: ly - padY, x2: lx + tw * 0.5 + padX, y2: ly + totalH + padY }
+            };
+          }
+          if (!chosen) continue;
 
-          placedBoxes.push(box);
-          if (typeof ctx.strokeText === 'function') {
-            ctx.strokeStyle = outlineColor;
-            ctx.strokeText(n.label, lx, ly);
-          }
+          placedBoxes.push(chosen.box);
+          const isFocusLbl = n.id === pgState.selectedNodeId || n.id === pgState.hoveredNodeId;
+          pgDrawRoundedRectPath(ctx, chosen.box.x1, chosen.box.y1, chosen.box.x2 - chosen.box.x1, chosen.box.y2 - chosen.box.y1, 3.5);
+          ctx.fillStyle = pillBg;
+          ctx.fill();
+          ctx.strokeStyle = isFocusLbl ? pillBorderSel : pillBorder;
+          ctx.lineWidth = isFocusLbl ? 1.2 : 0.8;
+          ctx.stroke();
+
           ctx.fillStyle = fillColor;
-          ctx.fillText(n.label, lx, ly);
+          ctx.fillText(lblTxt, chosen.lx, chosen.ly + 0.5);
           if (item.subCaption) {
             ctx.save();
             ctx.font = '500 ' + subFontPx + 'px -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif';
             ctx.fillStyle = isLightTheme ? 'rgba(63, 63, 70, 0.88)' : 'rgba(185, 200, 224, 0.78)';
-            ctx.fillText(item.subCaption, lx, ly + Math.round(11.5 * uiScale));
+            ctx.fillText(item.subCaption, chosen.lx, chosen.ly + Math.round(12 * uiScale));
             ctx.restore();
           }
         }
@@ -40003,7 +40518,8 @@
         ctx.restore();
       }
 
-      if (pgState.showMinimap && typeof pgDrawMinimap === 'function') {
+      const shouldShowMinimap = pgState.showMinimap && (pgState.minimapUserOverride || !isMacro || nodes.length > 14);
+      if (shouldShowMinimap && typeof pgDrawMinimap === 'function') {
         pgDrawMinimap(ctx, w, h);
       } else {
         pgState.minimapRect = null;
@@ -40160,6 +40676,7 @@
       const bundlingBtn = document.getElementById('pgToggleBundlingBtn');
       const minimapBtn = document.getElementById('pgToggleMinimapBtn');
       const webglBtn = document.getElementById('pgToggleWebglBtn');
+      const worktreesBtn = document.getElementById('pgToggleWorktreesBtn');
       const semBtn = document.getElementById('pgSemanticSearchBtn');
       const limitSel = document.getElementById('pgLimitSelect');
       const depthSel = document.getElementById('pgDepthSelect');
@@ -40218,6 +40735,9 @@
       if (webglBtn) {
         const isGlOn = Boolean(pgState.webglActive || pgState.renderMode === 'webgl2');
         webglBtn.classList.toggle('active', isGlOn);
+      }
+      if (worktreesBtn) {
+        worktreesBtn.classList.toggle('active', Boolean(pgState.includeWorktrees));
       }
       if (semBtn) {
         semBtn.classList.toggle('active', pgState.semanticSearchEnabled);
@@ -40376,15 +40896,15 @@
         const cColor = pgGetClusterColor(node.clusterId);
         bList.push('<span class="pg-badge-pill"><span class="pg-cluster-dot" style="background:' + escapeHtml(cColor) + ';"></span>' + escapeHtml(node.clusterLabel) + '</span>');
         if (node.isFolder) {
-          if (node.godCount > 0) bList.push('<span class="pg-badge-pill is-god">God ×' + Number(node.godCount) + '</span>');
+          if (node.godCount > 0) bList.push('<span class="pg-badge-pill is-god">' + L('Хаб ×', 'Hub ×') + Number(node.godCount) + '</span>');
           if (node.fragileCount > 0) bList.push('<span class="pg-badge-pill is-fragile">! ' + L('Хрупких: ', 'Fragile: ') + Number(node.fragileCount) + '</span>');
         } else if (node.isSymbol) {
           bList.push('<span class="pg-symbol-kind-pill">' + escapeHtml(node.kind || 'function') + '</span>');
           if (node.isExternal) bList.push('<span class="pg-badge-pill">' + L('Внешний файл', 'External file') + '</span>');
-          if (node.isGod) bList.push('<span class="pg-badge-pill is-god">God Symbol</span>');
+          if (node.isGod) bList.push('<span class="pg-badge-pill is-god">' + L('Хаб-символ', 'God Symbol') + '</span>');
           if (nodeInCart) bList.push('<span class="pg-badge-pill is-cart">✓ ' + L('В пакете', 'In Cart') + '</span>');
         } else {
-          if (node.isGod) bList.push('<span class="pg-badge-pill is-god">God Node</span>');
+          if (node.isGod) bList.push('<span class="pg-badge-pill is-god">' + L('Хаб', 'God Node') + '</span>');
           if (node.isFragile) bList.push('<span class="pg-badge-pill is-fragile">! ' + L('Хрупкий', 'Fragile') + '</span>');
           if (node.isTest) bList.push('<span class="pg-badge-pill">' + L('Тест', 'Test') + '</span>');
           const churnCnt = pgState.churnByFile && pgState.churnByFile[node.id] ? Number(pgState.churnByFile[node.id]) : 0;
@@ -40393,7 +40913,7 @@
           if (semPct > 0) bList.push('<span class="pg-sem-pill">GPU ' + Math.round(semPct * 100) + '%</span>');
           if (pgState.cycleNodeSet && pgState.cycleNodeSet.has(node.id)) bList.push('<span class="pg-badge-pill is-cycle">⟳ ' + L('Цикл', 'Cycle') + '</span>');
           if (pgState.orphanSet && pgState.orphanSet.has(node.id)) bList.push('<span class="pg-badge-pill is-orphan">○ ' + L('Сирота', 'Orphan') + '</span>');
-          if (pgState.gitDiffSet && pgState.gitDiffSet.has(node.id)) bList.push('<span class="pg-badge-pill is-diff">Diff</span>');
+          if (pgState.gitDiffSet && pgState.gitDiffSet.has(node.id)) bList.push('<span class="pg-badge-pill is-diff">' + L('Правки', 'Diff') + '</span>');
           if (nodeInCart) bList.push('<span class="pg-badge-pill is-cart">✓ ' + L('В пакете', 'In Cart') + '</span>');
         }
         badgesEl.innerHTML = bList.join('');
@@ -40401,6 +40921,12 @@
 
       const incoming = pgState.inNeighbors.get(node.id) || [];
       const outgoing = pgState.outNeighbors.get(node.id) || [];
+      const totalInDeg = Math.max(incoming.length, Number(node.inDeg || 0));
+      const totalOutDeg = Math.max(outgoing.length, Number(node.outDeg || 0));
+      const fmtInt = function (v) {
+        const n = Math.max(0, Math.round(Number(v) || 0));
+        return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+      };
 
       if (metricsEl) {
         metricsEl.style.display = 'grid';
@@ -40408,12 +40934,15 @@
         const mOut = document.getElementById('pgMetricOut');
         const mLines = document.getElementById('pgMetricLines');
         const mRel = document.getElementById('pgMetricRel');
-        if (mIn) mIn.textContent = String(Math.max(incoming.length, Number(node.inDeg || 0)));
-        if (mOut) mOut.textContent = String(Math.max(outgoing.length, Number(node.outDeg || 0)));
-        if (mLines) mLines.textContent = String(Number(node.lines || 0));
+        if (mIn) mIn.textContent = fmtInt(totalInDeg);
+        if (mOut) mOut.textContent = fmtInt(totalOutDeg);
+        if (mLines) mLines.textContent = fmtInt(node.lines || 0);
         if (mRel) {
-          mRel.textContent = Number(node.reliabilityPercent ?? 100) + '%';
-          mRel.style.color = node.isFragile ? 'var(--status-err)' : '';
+          const relPct = Math.max(0, Math.min(100, Math.round(Number(node.reliabilityPercent ?? 100))));
+          mRel.textContent = relPct + '%';
+          mRel.style.color = relPct < 75
+            ? 'var(--status-err)'
+            : (relPct < 90 ? 'var(--status-warn)' : 'var(--status-ok)');
         }
       }
 
@@ -40429,7 +40958,7 @@
         if (tBlast) {
           tBlast.textContent = node.isFolder
             ? (L('Файлы', 'Files') + ' (' + (node.fileIds ? node.fileIds.length : 0) + ')')
-            : (node.isSymbol ? (L('Кто вызывает', 'Callers') + ' (' + incoming.length + ')') : ('Blast Radius (' + incoming.length + ')'));
+            : (node.isSymbol ? (L('Кто вызывает', 'Callers') + ' (' + incoming.length + ')') : (L('Радиус влияния', 'Blast Radius') + ' (' + incoming.length + ')'));
           tBlast.classList.toggle('active', pgState.inspectorTab === 'blast' || (node.isFolder && pgState.inspectorTab === 'files'));
         }
         if (tImp) {
@@ -40496,11 +41025,13 @@
           if (!fList.length) {
             listEl.innerHTML = '<div class="pg-insp-placeholder">' + L('Папка пуста.', 'Folder is empty.') + '</div>';
           } else {
+            const folderPrefix = (node.folderKey && node.folderKey !== 'root' && node.folderKey !== '.') ? (node.folderKey + '/') : '';
             listEl.innerHTML = fList.slice(0, 60).map(function (fId) {
               const isHub = fId === node.topHubFile;
+              const shortName = folderPrefix && fId.startsWith(folderPrefix) ? fId.slice(folderPrefix.length) : fId;
               return '<button type="button" class="pg-dep-row" data-action="pgOpenFileFromFolder" data-arg="' + escapeHtml(fId) + '" title="' + escapeHtml(fId) + '">' +
-                '<span class="pg-dep-name">' + escapeHtml(fId) + (isHub ? ' [HUB]' : '') + '</span>' +
-                '<span class="pg-dep-kind">' + L('откр.', 'open') + '</span>' +
+                '<span class="pg-dep-name">' + escapeHtml(shortName) + (isHub ? L(' [ХАБ]', ' [HUB]') : '') + '</span>' +
+                '<span class="pg-dep-kind is-action">' + L('откр.', 'open') + '</span>' +
               '</button>';
             }).join('');
           }
@@ -40518,29 +41049,35 @@
             listEl.innerHTML =
               '<div class="pg-ov-row"><span>' + L('Папка', 'Directory') + '</span><code>' + escapeHtml(node.dir || '.') + '</code></div>' +
               '<div class="pg-ov-row"><span>' + L('Подсистема', 'Subsystem') + '</span><strong>' + escapeHtml(node.clusterLabel) + '</strong></div>' +
-              '<div class="pg-ov-row"><span>' + L('Символов AST', 'AST Symbols') + '</span><strong>' + Number(node.symbolsCount || 0) + '</strong></div>' +
-              '<div class="pg-ov-row"><span>' + L('Строк кода', 'Lines') + '</span><strong>' + Number(node.lines || 0) + '</strong></div>' +
+              '<div class="pg-ov-row"><span>' + L('Символов AST', 'AST Symbols') + '</span><strong>' + fmtInt(node.symbolsCount || 0) + '</strong></div>' +
+              '<div class="pg-ov-row"><span>' + L('Строк кода', 'Lines') + '</span><strong>' + fmtInt(node.lines || 0) + '</strong></div>' +
               '<div class="pg-ov-row"><span>' + L('Модульность проекта Q', 'Project Modularity Q') + '</span><strong>' + Number(pgState.graphData?.modularityQ || 0) + '</strong></div>';
           }
         } else {
           const items = pgState.inspectorTab === 'imports' ? outgoing : incoming;
+          const scopeHintHtml = (pgState.inspectorTab !== 'imports' && !node.isFolder && !node.isSymbol && totalInDeg > incoming.length)
+            ? '<div class="pg-insp-scope-hint">' + escapeHtml(L(
+                'На карте показано ' + incoming.length + ' из ' + totalInDeg + ' входящих (остальные — тесты или вне лимита узлов)',
+                'Showing ' + incoming.length + ' of ' + totalInDeg + ' total incoming (others are tests or outside node limit)'
+              )) + '</div>'
+            : '';
           if (!items.length) {
-            listEl.innerHTML = '<div class="pg-insp-placeholder">' + (
+            listEl.innerHTML = scopeHintHtml + '<div class="pg-insp-placeholder">' + (
               pgState.inspectorTab === 'imports'
                 ? L('Нет видимых исходящих связей среди текущих узлов графа.', 'No visible outgoing dependencies among shown nodes.')
                 : L('Ни один из показанных узлов напрямую не зависит от этого элемента.', 'No shown nodes directly depend on this item.')
             ) + '</div>';
           } else {
-            listEl.innerHTML = items.map(function (edgeItem) {
+            listEl.innerHTML = scopeHintHtml + items.map(function (edgeItem) {
               const targetNode = pgState.nodeById.get(edgeItem.id);
               const displayLabel = targetNode && targetNode.isFolder ? targetNode.label : edgeItem.id;
               const kindBadge = node.isFolder && edgeItem.weight
                 ? (edgeItem.weight + ' ' + (edgeItem.kind === 'doc' ? L('док', 'doc') : L('св.', 'lnk')))
                 : (edgeItem.kind === 'doc' ? L('док', 'doc') : L('имп.', 'imp'));
-              const extraBadge = targetNode && targetNode.isFragile ? ' [!]' : (targetNode && targetNode.isGod ? ' [HUB]' : '');
+              const extraBadge = targetNode && targetNode.isFragile ? ' [!]' : (targetNode && targetNode.isGod ? L(' [ХАБ]', ' [HUB]') : '');
               return '<button type="button" class="pg-dep-row" data-action="pgSelectNodeById" data-arg="' + escapeHtml(edgeItem.id) + '" title="' + escapeHtml(edgeItem.id) + '">' +
                 '<span class="pg-dep-name">' + escapeHtml(displayLabel) + escapeHtml(extraBadge) + '</span>' +
-                '<span class="pg-dep-kind">' + escapeHtml(kindBadge) + '</span>' +
+                '<span class="pg-dep-kind is-tag">' + escapeHtml(kindBadge) + '</span>' +
               '</button>';
             }).join('');
           }
@@ -40570,6 +41107,7 @@
         params.set('maxNodes', pgState.mode === 'local' ? '140' : String(pgState.maxNodes || 220));
         params.set('includeTests', pgState.includeTests ? '1' : '0');
         params.set('includeDocs', pgState.includeDocs ? '1' : '0');
+        params.set('includeWorktrees', pgState.includeWorktrees ? '1' : '0');
         if (opts && opts.refresh) params.set('refresh', '1');
 
         const res = await panelFetch('/api/project-graph?' + params.toString());
@@ -41910,6 +42448,48 @@
       void pgLoadGraph({ silent: false, refresh: true });
     }
 
+    function pgCloseToolbarPopovers() {
+      pgState.openPopover = '';
+      const pairs = [
+        ['pgViewPopover', 'pgViewPopoverBtn'],
+        ['pgExportPopover', 'pgExportPopoverBtn'],
+      ];
+      for (let i = 0; i < pairs.length; i++) {
+        const panel = document.getElementById(pairs[i][0]);
+        const btn = document.getElementById(pairs[i][1]);
+        if (panel) panel.hidden = true;
+        if (btn) btn.setAttribute('aria-expanded', 'false');
+      }
+    }
+
+    function pgToggleToolbarPopover(which) {
+      const target = which === 'export' ? 'export' : 'view';
+      const next = pgState.openPopover === target ? '' : target;
+      pgCloseToolbarPopovers();
+      if (!next) return;
+      pgState.openPopover = next;
+      const panelId = next === 'export' ? 'pgExportPopover' : 'pgViewPopover';
+      const btnId = next === 'export' ? 'pgExportPopoverBtn' : 'pgViewPopoverBtn';
+      const panel = document.getElementById(panelId);
+      const btn = document.getElementById(btnId);
+      if (panel) panel.hidden = false;
+      if (btn) btn.setAttribute('aria-expanded', 'true');
+    }
+
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('pointerdown', function (ev) {
+        if (!pgState.openPopover) return;
+        const tgt = ev && ev.target;
+        if (tgt && typeof tgt.closest === 'function' && tgt.closest('.pg-popover-wrap')) return;
+        pgCloseToolbarPopovers();
+      });
+      document.addEventListener('keydown', function (ev) {
+        if (ev && ev.key === 'Escape' && pgState.openPopover) {
+          pgCloseToolbarPopovers();
+        }
+      });
+    }
+
     function pgToggleFilter(kind) {
       if (kind === 'tests') {
         pgState.includeTests = !pgState.includeTests;
@@ -41917,6 +42497,10 @@
         void pgLoadGraph({ silent: true });
       } else if (kind === 'docs') {
         pgState.includeDocs = !pgState.includeDocs;
+        pgRenderToolbarAndStats();
+        void pgLoadGraph({ silent: true });
+      } else if (kind === 'worktrees') {
+        pgState.includeWorktrees = !pgState.includeWorktrees;
         pgRenderToolbarAndStats();
         void pgLoadGraph({ silent: true });
       } else if (kind === 'labels') {
@@ -41933,6 +42517,7 @@
         pgDrawGraph();
       } else if (kind === 'minimap') {
         pgState.showMinimap = !pgState.showMinimap;
+        pgState.minimapUserOverride = true;
         pgRenderToolbarAndStats();
         pgDrawGraph();
       } else if (kind === 'webgl') {
@@ -45126,7 +45711,7 @@
           dotCol = pgGetHotspotColor(hs);
           r = 2.6;
         } else if (n.id === pgState.selectedNodeId) {
-          dotCol = '#f04848';
+          dotCol = isLightTheme ? '#2563eb' : '#3b82f6';
           r = 3.0;
         }
         ctx.fillStyle = dotCol;
@@ -45145,9 +45730,9 @@
       const vy = offY + (viewTop - minY) * mScale;
       const vw = Math.max(8, viewW * mScale);
       const vh = Math.max(8, viewH * mScale);
-      ctx.strokeStyle = '#f04848';
-      ctx.fillStyle = 'rgba(240, 72, 72, 0.14)';
-      ctx.lineWidth = 1.1;
+      ctx.strokeStyle = isLightTheme ? '#2563eb' : '#60a5fa';
+      ctx.fillStyle = isLightTheme ? 'rgba(37, 99, 235, 0.14)' : 'rgba(59, 130, 246, 0.18)';
+      ctx.lineWidth = 1.3;
       ctx.fillRect(vx, vy, vw, vh);
       ctx.strokeRect(vx, vy, vw, vh);
 

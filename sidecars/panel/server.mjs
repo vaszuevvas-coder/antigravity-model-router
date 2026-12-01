@@ -35,6 +35,7 @@ import {
 import {
   buildProjectGraphPayload,
   buildFileSymbolGraphPayload,
+  isGraphWorktreeFile,
   parseGitChurnOutput,
   aggregateSemanticGraphHits,
 } from '../../core/project-graph-builder.mjs';
@@ -2212,6 +2213,7 @@ export async function startSidecarPanel(options = {}) {
       const maxNodes = Math.max(30, Math.min(25000, Math.floor(Number(data?.maxNodes) || 220)));
       const includeTests = data?.includeTests === true || data?.includeTests === '1' || data?.includeTests === 'true';
       const includeDocs = data?.includeDocs !== false && data?.includeDocs !== '0' && data?.includeDocs !== 'false';
+      const includeWorktrees = data?.includeWorktrees === true || data?.includeWorktrees === '1' || data?.includeWorktrees === 'true';
       const forceRefresh = data?.refresh === true || data?.refresh === '1' || data?.refresh === 'true';
 
       const fragileMap = await loadFragileFileMap(activeWs);
@@ -2219,10 +2221,34 @@ export async function startSidecarPanel(options = {}) {
       if (!forceRefresh && !shouldBypassHostDaemonForGraph(activeWs)) {
         const daemonRes = await postRamDaemonJson(
           '/graph/project-map',
-          { wsPath: activeWs, focus: focusRaw, depth, maxNodes, includeTests, includeDocs },
+          { wsPath: activeWs, focus: focusRaw, depth, maxNodes, includeTests, includeDocs, includeWorktrees },
           1200
         );
         if (daemonRes && daemonRes.ok) {
+          // Strip sandbox worktree/shadow noise even if host daemon runs an older build
+          if (!includeWorktrees && Array.isArray(daemonRes.nodes) && daemonRes.nodes.some((n) => n?.id && isGraphWorktreeFile(n.id))) {
+            const keptNodes = daemonRes.nodes.filter((n) => !n?.id || !isGraphWorktreeFile(n.id));
+            const keptIds = new Set(keptNodes.map((n) => n.id));
+            const keptEdges = Array.isArray(daemonRes.edges)
+              ? daemonRes.edges.filter((e) => keptIds.has(e?.source) && keptIds.has(e?.target))
+              : [];
+            const clusterCounts = new Map();
+            for (const n of keptNodes) {
+              if (n.clusterId) clusterCounts.set(n.clusterId, (clusterCounts.get(n.clusterId) || 0) + 1);
+            }
+            daemonRes.nodes = keptNodes;
+            daemonRes.edges = keptEdges;
+            daemonRes.shownNodes = keptNodes.length;
+            daemonRes.shownEdges = keptEdges.length;
+            if (Array.isArray(daemonRes.clusters)) {
+              daemonRes.clusters = daemonRes.clusters
+                .filter((c) => clusterCounts.has(c?.id))
+                .map((c) => ({ ...c, shownSize: clusterCounts.get(c.id) || 0 }));
+            }
+            if (Array.isArray(daemonRes.orphanIds)) {
+              daemonRes.orphanIds = daemonRes.orphanIds.filter((id) => keptIds.has(id));
+            }
+          }
           if (Array.isArray(daemonRes.nodes) && fragileMap.size > 0) {
             for (const n of daemonRes.nodes) {
               const frag = fragileMap.get(n.id);
@@ -2244,6 +2270,7 @@ export async function startSidecarPanel(options = {}) {
           maxNodes,
           includeTests,
           includeDocs,
+          includeWorktrees,
           fragileMap,
           startWatcher: false,
           source: 'local_cache',
