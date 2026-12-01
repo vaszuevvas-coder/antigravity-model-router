@@ -128,7 +128,9 @@ test('P0-1: checkCommandSecurity blocks -e interpreters, nested shells/wsl, dept
   // 1) -e flag: safe search & safe node/git vs dangerous interpreter payloads & cat -e .env
   assert.equal(checkCommandSecurity('node -e "console.log(1)"', ws).allow, true);
   assert.equal(checkCommandSecurity('rg -e "git reset --hard" core/', ws).allow, true);
-  assert.equal(checkCommandSecurity('git commit -m "fix `git reset --hard` docs"', ws).allow, true);
+  assert.equal(checkCommandSecurity('git commit -m "fix \\`git reset --hard\\` docs"', ws).allow, true);
+  assert.equal(checkCommandSecurity("git commit -m 'fix `git reset --hard` docs'", ws).allow, true);
+  assert.equal(checkCommandSecurity('git commit -m "fix `git reset --hard` docs"', ws).allow, false);
 
   for (const dangerousOneLiner of [
     'node -e "require(\'child_process\').execSync(\'git reset --hard\')"',

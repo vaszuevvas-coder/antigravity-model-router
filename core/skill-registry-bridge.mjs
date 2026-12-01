@@ -5,7 +5,7 @@
  * and Skill-Architect Negative Transfer & sibling collision checks before any SKILL.md lands in `skills/`.
  */
 
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scanSkillFile } from './agent-shield.mjs';
@@ -517,13 +517,47 @@ export function installQuarantinedSkill(opts = {}) {
     return { ok: false, installed: false, blocked: true, error: 'invalid_skill_slug' };
   }
 
+  const hasSkillQuarantineAncestor = (targetPath) => {
+    let cur = resolve(targetPath);
+    let parent = dirname(cur);
+    while (parent && parent !== cur) {
+      if (basename(parent) === 'skill-quarantine') return true;
+      cur = parent;
+      parent = dirname(cur);
+    }
+    return false;
+  };
+
   const cleanupQuarantine = (dir) => {
     try {
-      if (!dir) return;
-      if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
-      const parent = dirname(resolve(dir));
-      if (basename(parent).startsWith('q-') && basename(dirname(parent)) === 'skill-quarantine' && existsSync(parent)) {
-        rmSync(parent, { recursive: true, force: true });
+      if (!dir || typeof dir !== 'string') return;
+      const absDir = resolve(dir);
+      if (!hasSkillQuarantineAncestor(absDir)) return;
+      if (existsSync(absDir)) {
+        let realDir = '';
+        try {
+          realDir = realpathSync(absDir);
+        } catch {
+          return;
+        }
+        if (!hasSkillQuarantineAncestor(realDir)) return;
+        rmSync(absDir, { recursive: true, force: true });
+      }
+      const parent = dirname(absDir);
+      if (
+        basename(parent).startsWith('q-') &&
+        basename(dirname(parent)) === 'skill-quarantine' &&
+        existsSync(parent)
+      ) {
+        let realParent = '';
+        try {
+          realParent = realpathSync(parent);
+        } catch {
+          return;
+        }
+        if (hasSkillQuarantineAncestor(realParent)) {
+          rmSync(parent, { recursive: true, force: true });
+        }
       }
     } catch {}
   };
@@ -713,7 +747,7 @@ export function installQuarantinedSkill(opts = {}) {
     if (audit?.quarantineDir) {
       cleanupQuarantine(audit.quarantineDir);
     }
-    if (quarantineDir && (!audit?.quarantineDir || resolve(quarantineDir) !== resolve(audit.quarantineDir))) {
+    if (!dryRun && quarantineDir && (!audit?.quarantineDir || resolve(quarantineDir) !== resolve(audit.quarantineDir))) {
       cleanupQuarantine(quarantineDir);
     }
   }

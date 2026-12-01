@@ -130,6 +130,13 @@ function isPlaceholderUser(userSegment) {
   return false;
 }
 
+const JS_TS_EXTS = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx']);
+
+function isJsOrTsFile(relPath) {
+  const ext = path.extname(String(relPath || '')).toLowerCase();
+  return JS_TS_EXTS.has(ext);
+}
+
 function maskRegexLiteralsInLine(line) {
   const src = String(line || '');
   if (!src.includes('/')) return src;
@@ -169,6 +176,7 @@ function maskRegexLiteralsInLine(line) {
         let j = i + 1;
         let inClass = false;
         let closed = false;
+        let closeIdx = -1;
         while (j < src.length) {
           const rc = src[j];
           if (rc === '\\' && j + 1 < src.length) {
@@ -178,6 +186,7 @@ function maskRegexLiteralsInLine(line) {
           if (rc === '[') inClass = true;
           else if (rc === ']') inClass = false;
           else if (rc === '/' && !inClass) {
+            closeIdx = j;
             j++;
             while (j < src.length && /[dgimsuvy]/.test(src[j])) j++;
             closed = true;
@@ -186,10 +195,17 @@ function maskRegexLiteralsInLine(line) {
           j++;
         }
         if (closed) {
-          out += ' '.repeat(j - i);
-          lastNonWs = '/';
-          i = j;
-          continue;
+          const body = src.slice(i + 1, closeIdx);
+          const flags = src.slice(closeIdx + 1, j);
+          const nextAfterFlags = src[j] || '';
+          const hasTrailingFlags = flags.length > 0 && !/[A-Za-z0-9_$/]/.test(nextAfterFlags);
+          const looksLikeUnixPath = /^(?:Users|home|private|var|etc|opt|root)\b/.test(body) && !hasTrailingFlags;
+          if (!looksLikeUnixPath) {
+            out += ' '.repeat(j - i);
+            lastNonWs = '/';
+            i = j;
+            continue;
+          }
         }
       }
     }
@@ -295,6 +311,7 @@ export function scanTextForFingerprints(text, relPath, {
   const findings = [];
   const lines = String(text || '').split(/\r?\n/);
   const isTestFile = isTestOrFixtureFile(relPath);
+  const canMaskRegex = isJsOrTsFile(relPath);
   const normUser = String(currentUsername || '').trim().toLowerCase();
   const normHost = String(currentHostname || '').trim().toLowerCase();
   const checkHost = normHost.length >= 5 && !GENERIC_HOSTNAMES.has(normHost);
@@ -304,7 +321,7 @@ export function scanTextForFingerprints(text, relPath, {
     if (!line) continue;
     const lineNum = i + 1;
     const seenOffsets = new Set();
-    const maskedLine = maskRegexLiteralsInLine(line);
+    const maskedLine = canMaskRegex ? maskRegexLiteralsInLine(line) : line;
     const maskedChunks = maskedLine !== line ? chunkAuditLine(maskedLine) : null;
 
     const rawChunks = chunkAuditLine(line);
@@ -449,12 +466,13 @@ export function scanTextForSecrets(text, relPath) {
   const findings = [];
   const lines = String(text || '').split(/\r?\n/);
   const isTestFile = isTestOrFixtureFile(relPath);
+  const canMaskRegex = isJsOrTsFile(relPath);
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     if (!line) continue;
     const seenOffsets = new Set();
-    const scanLine = maskRegexLiteralsInLine(line);
+    const scanLine = canMaskRegex ? maskRegexLiteralsInLine(line) : line;
     for (const { text: chunk, offset } of chunkAuditLine(scanLine)) {
       for (const rule of SECRET_RULES) {
         rule.re.lastIndex = 0;

@@ -6,11 +6,15 @@
  */
 
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { safeReadJsonSync, updateJsonAtomicSync } from './safe-json.mjs';
 import { ensureTunnelCacheDir, pruneObjectMapByTimestamp, resolveTunnelCacheDir } from './cache-dir.mjs';
+import { redactSecretsInText } from './security-guard.mjs';
+
+const SECRET_FAULT_FILENAME_RE =
+  /^\.env(?:\..+)?$|\.(?:pem|key|pfx|p12)$|(?:^|[\\/])(?:id_rsa|id_ed25519|\.npmrc|\.netrc|\.pypirc)$/i;
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..');
@@ -130,6 +134,12 @@ function sanitizeKey(key, fallback = 'default') {
 export function extractFaultFrame(errorText = '', workspaceRoot = '') {
   if (!errorText || typeof errorText !== 'string') return '';
   const root = workspaceRoot || process.cwd();
+  let realRoot = '';
+  try {
+    realRoot = realpathSync(resolve(root));
+  } catch {
+    return '';
+  }
 
   const pyPattern = /File\s+"([^"]+)",\s+line\s+(\d+)/i;
   const faultMatchers = [
@@ -183,17 +193,38 @@ export function extractFaultFrame(errorText = '', workspaceRoot = '') {
       continue;
     }
 
-    const resolvedPath = isAbsolute(cleanPath) ? cleanPath : resolve(root, cleanPath);
+    const resolvedPath = isAbsolute(cleanPath) ? resolve(cleanPath) : resolve(root, cleanPath);
     if (!existsSync(resolvedPath)) continue;
 
     try {
-      const st = statSync(resolvedPath);
+      const realFile = realpathSync(resolvedPath);
+      const relFromRealRoot = relative(realRoot, realFile);
+      if (
+        !relFromRealRoot ||
+        relFromRealRoot === '..' ||
+        relFromRealRoot.startsWith('../') ||
+        relFromRealRoot.startsWith('..\\') ||
+        isAbsolute(relFromRealRoot)
+      ) {
+        continue;
+      }
+
+      if (
+        SECRET_FAULT_FILENAME_RE.test(basename(resolvedPath)) ||
+        SECRET_FAULT_FILENAME_RE.test(basename(realFile)) ||
+        SECRET_FAULT_FILENAME_RE.test(resolvedPath) ||
+        SECRET_FAULT_FILENAME_RE.test(realFile)
+      ) {
+        continue;
+      }
+
+      const st = statSync(realFile);
       if (!st.isFile() || st.size > 2 * 1024 * 1024) continue;
 
       const lineNum = parseInt(lineStr, 10);
       if (isNaN(lineNum) || lineNum < 1) continue;
 
-      const content = readFileSync(resolvedPath, 'utf8');
+      const content = readFileSync(realFile, 'utf8');
       const fileLines = content.split(/\r?\n/);
       if (fileLines.length === 0) continue;
 
@@ -201,21 +232,25 @@ export function extractFaultFrame(errorText = '', workspaceRoot = '') {
       const start = Math.max(1, actualLine - 5);
       const end = Math.min(fileLines.length, actualLine + 5);
 
+      const windowRaw = fileLines.slice(start - 1, end).join('\n');
+      const windowRedacted = windowRaw.replace(
+        /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+        (m) => m.split(/\r?\n/).map(() => '[REDACTED_SECRET]').join('\n')
+      );
+      const windowLines = windowRedacted.split(/\r?\n/);
+
       const framedLines = [];
       for (let l = start; l <= end; l++) {
         const marker = l === lineNum ? '>' : ' ';
-        const lineText = (fileLines[l - 1] || '').slice(0, 140);
+        const lineText = redactSecretsInText(windowLines[l - start] || '').slice(0, 140);
         framedLines.push(`${marker}L${l}: ${lineText}`);
       }
 
-      let relPath = relative(root, resolvedPath).replace(/\\/g, '/');
-      if (relPath.startsWith('../') || relPath.startsWith('..\\')) {
-        relPath = basename(resolvedPath);
-      }
+      const relPath = relFromRealRoot.replace(/\\/g, '/');
 
       const header = `🔬 [Fault Frame: ${relPath}:L${start}-L${end}]`;
       const codeBlock = `\`\`\`\n${framedLines.join('\n')}\n\`\`\``;
-      const result = `${header}\n${codeBlock}`;
+      const result = redactSecretsInText(`${header}\n${codeBlock}`);
       return result.length > 650 ? result.slice(0, 647) + '...' : result;
     } catch {
       // Continue to next trace line
@@ -412,7 +447,7 @@ export function recordTaskStep({
     }
 
     if (filePath || brokenContractAlert) {
-      task.brokenContractAlert = brokenContractAlert || '';
+      task.brokenContractAlert = redactSecretsInText(brokenContractAlert || '');
     }
 
     const hasBrokenDeps = Array.isArray(brokenDependents) && brokenDependents.length > 0;
@@ -427,7 +462,7 @@ export function recordTaskStep({
           task.failedFiles[prevFailIdx] = currentRelFile;
         }
       }
-      const rawErrLine = String(errorText || brokenContractAlert || 'Verification barrier')
+      const rawErrLine = redactSecretsInText(String(errorText || brokenContractAlert || 'Verification barrier'))
         .split(/\r?\n/)
         .map((l) => l.trim())
         .find((l) => l.length > 3);
@@ -437,7 +472,7 @@ export function recordTaskStep({
     }
 
     if (errorText || !verifyOk) {
-      task.faultFrame = extractFaultFrame(errorText, workspaceRoot) || '';
+      task.faultFrame = redactSecretsInText(extractFaultFrame(errorText, workspaceRoot) || '');
     } else {
       task.faultFrame = '';
     }

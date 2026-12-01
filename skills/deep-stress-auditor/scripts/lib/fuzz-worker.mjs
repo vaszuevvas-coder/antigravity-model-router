@@ -5,12 +5,16 @@
  */
 
 import childProcess from 'node:child_process';
+import cluster from 'node:cluster';
+import dgram from 'node:dgram';
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import http from 'node:http';
+import http2 from 'node:http2';
 import https from 'node:https';
-import { syncBuiltinESMExports } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import net from 'node:net';
+import tls from 'node:tls';
 import { pathToFileURL } from 'node:url';
 import v8 from 'node:v8';
 import vm from 'node:vm';
@@ -75,7 +79,7 @@ async function denyAsync() {
 function installZeroMutationSandbox() {
   const blockedSyncFs = [
     'writeFileSync', 'appendFileSync', 'rmSync', 'rmdirSync', 'unlinkSync',
-    'mkdirSync', 'mkdtempSync', 'renameSync', 'copyFileSync', 'cpSync',
+    'mkdirSync', 'mkdtempSync', 'mkdtempDisposableSync', 'renameSync', 'copyFileSync', 'cpSync',
     'chmodSync', 'lchmodSync', 'chownSync', 'lchownSync', 'utimesSync', 'lutimesSync',
     'truncateSync', 'symlinkSync', 'linkSync', 'createWriteStream', 'watch', 'watchFile',
   ];
@@ -211,8 +215,36 @@ function installZeroMutationSandbox() {
   if (typeof net.connect === 'function') net.connect = denySync;
   if (typeof net.createConnection === 'function') net.createConnection = denySync;
   if (typeof net.createServer === 'function') net.createServer = denySync;
+  if (typeof tls.connect === 'function') tls.connect = denySync;
+  if (typeof tls.createServer === 'function') tls.createServer = denySync;
+  if (typeof http2.connect === 'function') http2.connect = denySync;
+  if (typeof http2.createServer === 'function') http2.createServer = denySync;
+  if (typeof http2.createSecureServer === 'function') http2.createSecureServer = denySync;
+  if (typeof dgram.createSocket === 'function') dgram.createSocket = denySync;
+  if (typeof cluster.fork === 'function') cluster.fork = denySync;
+  if (typeof cluster.setupPrimary === 'function') cluster.setupPrimary = denySync;
+  if (typeof cluster.setupMaster === 'function') cluster.setupMaster = denySync;
+  try {
+    const req = createRequire(import.meta.url);
+    const sqlite = req('node:sqlite');
+    if (sqlite && typeof sqlite === 'object') {
+      if ('DatabaseSync' in sqlite) {
+        sqlite.DatabaseSync = function BlockedSandboxDatabaseSync() {
+          denySync();
+        };
+      }
+      if (typeof sqlite.backup === 'function') {
+        sqlite.backup = denyAsync;
+      }
+    }
+  } catch {}
 
   globalThis.fetch = denyAsync;
+  try {
+    globalThis.WebSocket = function BlockedSandboxWebSocket() {
+      denySync();
+    };
+  } catch {}
   globalThis.setInterval = () => ({ unref() {}, ref() {}, hasRef() { return false; } });
   globalThis.setTimeout = (...args) => {
     const handle = origSetTimeout(...args);

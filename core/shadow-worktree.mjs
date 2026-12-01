@@ -401,10 +401,24 @@ export function runInShadowWorktree(opts = {}) {
     };
   }
 
-  const fullCmdStr = tokens.join(' ');
+  const quoteTokenForSecurity = (tok) => {
+    const s = String(tok ?? '');
+    if (!s) return '""';
+    if (/[\s"'`;|&<>()$^%]/.test(s)) {
+      return `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+    }
+    return s;
+  };
+  const fullCmdStr = tokens.map(quoteTokenForSecurity).join(' ');
   const sec = checkCommandSecurity(fullCmdStr, entry.worktreePath);
   if (sec && sec.allowed === false) {
     return { ok: false, exitCode: 1, stdout: '', stderr: '', error: sec.reason || (isEn ? 'Command blocked by Security Guard' : 'Команда заблокирована Security Guard') };
+  }
+  if (!hasExplicitArgs && rawCmd) {
+    const rawSec = checkCommandSecurity(rawCmd, entry.worktreePath);
+    if (rawSec && rawSec.allowed === false) {
+      return { ok: false, exitCode: 1, stdout: '', stderr: '', error: rawSec.reason || (isEn ? 'Command blocked by Security Guard' : 'Команда заблокирована Security Guard') };
+    }
   }
   for (const arg of explicitArgs) {
     const argSec = checkCommandSecurity(arg, entry.worktreePath);

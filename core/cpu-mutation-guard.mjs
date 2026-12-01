@@ -5,7 +5,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { resolveTunnelTempDir } from './cache-dir.mjs';
 
@@ -325,11 +325,41 @@ function isRegularFileSync(filePath) {
   }
 }
 
-function resolveMatchingTestRelPath(wsRoot, relSource, explicitTestPath = '') {
+function isContainedInRealRoot(realWsRoot, candidatePath) {
+  if (!realWsRoot || !candidatePath) return false;
+  try {
+    const realCandidate = realpathSync(candidatePath);
+    const rel = relative(realWsRoot, realCandidate);
+    if (!rel || rel === '..' || rel.startsWith('../') || rel.startsWith('..\\') || isAbsolute(rel)) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveMatchingTestRelPath(wsRoot, relSource, explicitTestPath = '', realWsRoot = '') {
+  let effectiveRealWs = realWsRoot;
+  if (!effectiveRealWs) {
+    try {
+      effectiveRealWs = realpathSync(wsRoot);
+    } catch {
+      return '';
+    }
+  }
   if (explicitTestPath) {
     const absT = isAbsolute(explicitTestPath) ? resolve(explicitTestPath) : resolve(wsRoot, explicitTestPath);
     const relT = relative(wsRoot, absT);
-    if (relT && !relT.startsWith('..') && !isAbsolute(relT) && isRegularFileSync(absT)) {
+    if (
+      relT &&
+      relT !== '..' &&
+      !relT.startsWith('../') &&
+      !relT.startsWith('..\\') &&
+      !isAbsolute(relT) &&
+      isRegularFileSync(absT) &&
+      isContainedInRealRoot(effectiveRealWs, absT)
+    ) {
       return relT.replace(/\\/g, '/');
     }
     return '';
@@ -340,7 +370,7 @@ function resolveMatchingTestRelPath(wsRoot, relSource, explicitTestPath = '') {
     join(dirname(resolve(wsRoot, relSource)), `${stem}.test.mjs`),
   ];
   for (const cand of candidates) {
-    if (isRegularFileSync(cand)) {
+    if (isRegularFileSync(cand) && isContainedInRealRoot(effectiveRealWs, cand)) {
       return relative(wsRoot, cand).replace(/\\/g, '/');
     }
   }
@@ -369,10 +399,31 @@ export function runSemanticMutationGuard(opts = {}) {
   }
 
   const wsRoot = resolve(rawWs);
+  let realWsRoot = '';
+  try {
+    realWsRoot = realpathSync(wsRoot);
+  } catch {
+    return { ok: false, error: isEn ? 'Valid workspaceRoot and filePath are required' : 'Не указаны корректные workspaceRoot и filePath' };
+  }
   const absFile = isAbsolute(rawFile) ? resolve(rawFile) : resolve(wsRoot, rawFile);
   const relFile = relative(wsRoot, absFile);
-  if (!relFile || relFile.startsWith('..') || isAbsolute(relFile) || !existsSync(absFile)) {
+  if (
+    !relFile ||
+    relFile === '..' ||
+    relFile.startsWith('../') ||
+    relFile.startsWith('..\\') ||
+    isAbsolute(relFile) ||
+    !existsSync(absFile)
+  ) {
     return { ok: false, error: isEn ? 'Target file not found inside workspace root' : 'Целевой файл не найден в рабочей директории' };
+  }
+  if (!isContainedInRealRoot(realWsRoot, absFile)) {
+    return {
+      ok: false,
+      error: isEn
+        ? 'Target file resolves outside workspace root (symlink escape blocked)'
+        : 'Целевой файл выходит за пределы рабочей директории (симлинк заблокирован)',
+    };
   }
   try {
     const targetStat = statSync(absFile);
@@ -383,7 +434,7 @@ export function runSemanticMutationGuard(opts = {}) {
     return { ok: false, error: isEn ? `Cannot stat target file: ${err?.message || 'stat error'}` : `Не удалось проверить целевой файл: ${err?.message || 'ошибка stat'}` };
   }
 
-  const relTest = resolveMatchingTestRelPath(wsRoot, relFile, asStr(safeOpts.testFilePath, 1024).trim());
+  const relTest = resolveMatchingTestRelPath(wsRoot, relFile, asStr(safeOpts.testFilePath, 1024).trim(), realWsRoot);
   if (!relTest) {
     return { ok: false, error: isEn ? 'No matching test (*.test.mjs) found for mutation guard' : 'Не найден связанный тест (*.test.mjs) для мутационной проверки' };
   }
@@ -481,6 +532,7 @@ export function runSemanticMutationGuard(opts = {}) {
         break;
       }
       writeFileSync(tempTarget, m.mutatedCode, 'utf8');
+      const budgetCappedMutant = (remMs - 300) <= timeoutMs;
       const run = spawnSync(process.execPath, ['--test', relTest], {
         cwd: tempRoot,
         env: cleanEnv,
@@ -489,13 +541,21 @@ export function runSemanticMutationGuard(opts = {}) {
         windowsHide: true,
         shell: false,
       });
+      writeFileSync(tempTarget, origCode, 'utf8');
+      const mutantTimedOut =
+        run.error?.code === 'ETIMEDOUT' ||
+        run.signal === 'SIGTERM' ||
+        run.signal === 'SIGKILL';
       if (run.status === 0) {
         survived += 1;
         survivors.push({ line: m.line, operator: m.operator, original: m.original, mutated: m.mutated });
+      } else if (mutantTimedOut && (budgetCappedMutant || Date.now() >= deadlineAt - 250)) {
+        budgetExceeded = true;
+        skippedMutants = mutants.length - i;
+        break;
       } else {
         killed += 1;
       }
-      writeFileSync(tempTarget, origCode, 'utf8');
     }
 
     const totalMutants = killed + survived;

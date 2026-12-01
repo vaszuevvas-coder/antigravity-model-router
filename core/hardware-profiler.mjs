@@ -598,6 +598,12 @@ function findOllamaBinaryPassive() {
   }
 }
 
+const LOOPBACK_PROBE_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+function isLoopbackProbeHostname(hostname = '') {
+  return LOOPBACK_PROBE_HOSTS.has(String(hostname || '').trim().toLowerCase());
+}
+
 function fetchJsonFast(endpoint, urlPath, timeoutMs = 550) {
   return new Promise((resolve) => {
     let u;
@@ -607,6 +613,9 @@ function fetchJsonFast(endpoint, urlPath, timeoutMs = 550) {
       return resolve({ ok: false });
     }
     if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+      return resolve({ ok: false });
+    }
+    if (!isLoopbackProbeHostname(u.hostname)) {
       return resolve({ ok: false });
     }
     const mod = u.protocol === 'https:' ? https : http;
@@ -684,9 +693,19 @@ function fetchJsonFast(endpoint, urlPath, timeoutMs = 550) {
 export async function probeOllamaSummary(opts = {}) {
   const endpoint = String(opts.endpoint || 'http://127.0.0.1:11434').replace(/\/+$/, '');
   const binaryPath = typeof opts.binaryProbeFn === 'function' ? opts.binaryProbeFn() : findOllamaBinaryPassive();
-  const tagsRes = typeof opts.httpProbeFn === 'function'
-    ? await opts.httpProbeFn(endpoint, '/api/tags')
-    : await fetchJsonFast(endpoint, '/api/tags', 550);
+  let isAllowedLoopback = false;
+  try {
+    const u = new URL('/api/tags', endpoint);
+    isAllowedLoopback =
+      (u.protocol === 'http:' || u.protocol === 'https:') && isLoopbackProbeHostname(u.hostname);
+  } catch {
+    isAllowedLoopback = false;
+  }
+  const tagsRes = !isAllowedLoopback
+    ? { ok: false }
+    : typeof opts.httpProbeFn === 'function'
+      ? await opts.httpProbeFn(endpoint, '/api/tags')
+      : await fetchJsonFast(endpoint, '/api/tags', 550);
 
   const downloadedModels = Array.isArray(tagsRes?.data?.models)
     ? tagsRes.data.models.map((m) => ({

@@ -555,7 +555,7 @@ export function buildExtraArchetypeMarkup(
           </div>`);
       });
       if (ctaLabel || showCursor) {
-        const safeCta = escapeHtmlSafe(ctaLabel || title);
+        const safeCta = ctaLabel ? escapeHtmlSafe(ctaLabel) : title;
         cells.push(`          <div class="bento-cell" data-bento-idx="${cells.length}">
             <button id="cta-btn" class="pop-btn" type="button"><span>${safeCta}</span><span id="cta-sheen" class="pop-btn-sheen"></span></button>
           </div>`);
@@ -566,7 +566,7 @@ export function buildExtraArchetypeMarkup(
             <div class="kpi-label">${heroNote}</div>
           </div>`);
       if (ctaLabel || showCursor) {
-        const safeCta = escapeHtmlSafe(ctaLabel || title);
+        const safeCta = ctaLabel ? escapeHtmlSafe(ctaLabel) : title;
         cells.push(`          <div class="bento-cell" data-bento-idx="1">
             <button id="cta-btn" class="pop-btn" type="button"><span>${safeCta}</span><span id="cta-sheen" class="pop-btn-sheen"></span></button>
           </div>`);
@@ -879,7 +879,7 @@ ${bodyHtml}
   }
 
   // hybrid-broll-overlay
-  const rawBroll = brollSrc || escapeHtmlSafe(mediaSrc || '');
+  const rawBroll = escapeHtmlSafe(brollSrc || mediaSrc || '');
   const srcAttr = rawBroll ? ` src="${rawBroll}"` : '';
   const m0 = metricList[0];
   const brollMetricVal = m0 ? escapeHtmlSafe(m0.value ?? '') : '';

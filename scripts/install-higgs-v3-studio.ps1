@@ -168,6 +168,41 @@ $EngineDir = Join-Path $StudioRoot 'resources\engine'
 $ModelsRoot = Join-Path $StudioRoot 'models'
 $TargetModelDir = Join-Path $ModelsRoot $ModelId
 
+function Resolve-SafeAssetPath {
+  param(
+    [Parameter(Mandatory = $true)][string]$BaseDir,
+    [AllowEmptyString()][string]$RelName
+  )
+  if ([string]::IsNullOrWhiteSpace($RelName)) {
+    throw "Недопустимое пустое имя файла ассета в manifest.json"
+  }
+  $trimmed = $RelName.Trim()
+  if ($trimmed -match '[\x00-\x1f]') {
+    throw "Недопустимые управляющие символы в имени ассета: '$RelName'"
+  }
+  if ($trimmed.StartsWith('\\') -or $trimmed.StartsWith('//')) {
+    throw "Запрещён UNC-путь в имени ассета: '$RelName'"
+  }
+  if ($trimmed.Contains(':')) {
+    throw "Запрещён спецификатор диска или ADS (':') в имени ассета: '$RelName'"
+  }
+  if ([System.IO.Path]::IsPathRooted($trimmed) -or $trimmed.StartsWith('\') -or $trimmed.StartsWith('/')) {
+    throw "Запрещён абсолютный путь в имени ассета: '$RelName'"
+  }
+  $segments = $trimmed -split '[\\/]'
+  foreach ($seg in $segments) {
+    if ($seg -eq '..') {
+      throw "Запрещён выход за пределы каталога ('..') в имени ассета: '$RelName'"
+    }
+  }
+  $baseFull = [System.IO.Path]::GetFullPath($BaseDir).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+  $destFull = [System.IO.Path]::GetFullPath((Join-Path $BaseDir $trimmed))
+  if (-not $destFull.StartsWith($baseFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "Путь ассета '$RelName' выходит за пределы базового каталога '$BaseDir'"
+  }
+  return $destFull
+}
+
 if ($DownloadAssets) {
   Write-Host "[Manifest] Загружаю манифест весов и движка..." -ForegroundColor Cyan
   $manifest = Invoke-RestMethod -Uri $ManifestUrl -TimeoutSec 20
@@ -176,7 +211,7 @@ if ($DownloadAssets) {
   Write-Host "[Engine] Скачиваю CUDA 13 DLL-движок в $EngineDir ..." -ForegroundColor Cyan
   foreach ($f in $manifest.engine.package_files) {
     $fileUrl = "$baseUrl/$($f.file)"
-    $destPath = Join-Path $EngineDir $f.filename
+    $destPath = Resolve-SafeAssetPath -BaseDir $EngineDir -RelName $f.filename
     Invoke-ResumableDownload -Url $fileUrl -OutFile $destPath -ExpectedSha256 $f.sha256
   }
 
@@ -187,7 +222,7 @@ if ($DownloadAssets) {
   Write-Host "[Model] Скачиваю модель $($modelSpec.name) в $TargetModelDir ..." -ForegroundColor Cyan
   foreach ($f in $modelSpec.package_files) {
     $fileUrl = "$baseUrl/$($f.file)"
-    $destPath = Join-Path $TargetModelDir $f.filename
+    $destPath = Resolve-SafeAssetPath -BaseDir $TargetModelDir -RelName $f.filename
     Invoke-ResumableDownload -Url $fileUrl -OutFile $destPath -ExpectedSha256 $f.sha256
   }
 }

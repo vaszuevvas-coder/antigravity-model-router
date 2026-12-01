@@ -1084,6 +1084,12 @@ export function buildOllamaSpawnOpts(spawnEnv = process.env, platform = process.
   };
 }
 
+const LOOPBACK_OLLAMA_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+function isLoopbackOllamaHostname(hostname = '') {
+  return LOOPBACK_OLLAMA_HOSTS.has(String(hostname || '').trim().toLowerCase());
+}
+
 /**
  * Гарантирует, что локальный сервер Ollama запущен (при необходимости лениво поднимает процесс).
  * @param {object} [cfgInput]
@@ -1102,10 +1108,23 @@ async function ensureOllamaRunningImpl(cfgInput = null) {
     return { ok: false, running: false, error: 'GPU engine disabled in router-state.json' };
   }
 
-  let targetOrigin = '';
+  let parsedEndpoint;
   try {
-    targetOrigin = new URL(cfg.gpuEndpoint || 'http://127.0.0.1:11434').origin;
-  } catch {}
+    parsedEndpoint = new URL(cfg.gpuEndpoint || 'http://127.0.0.1:11434');
+  } catch {
+    return { ok: false, running: false, error: 'Invalid gpuEndpoint URL' };
+  }
+  if (
+    (parsedEndpoint.protocol !== 'http:' && parsedEndpoint.protocol !== 'https:') ||
+    !isLoopbackOllamaHostname(parsedEndpoint.hostname)
+  ) {
+    return {
+      ok: false,
+      running: false,
+      error: 'Refused non-loopback gpuEndpoint (only 127.0.0.1, localhost, ::1 allowed)',
+    };
+  }
+  const targetOrigin = parsedEndpoint.origin;
   if (
     !cfg.gpuAutoStart &&
     gpuRuntime.ollamaOfflineUntilTs > Date.now() &&
@@ -1133,11 +1152,7 @@ async function ensureOllamaRunningImpl(cfgInput = null) {
     return { ok: false, running: false, installed: false, error: 'Ollama binary not found' };
   }
 
-  let hostPort = '127.0.0.1:11434';
-  try {
-    const u = new URL(cfg.gpuEndpoint);
-    hostPort = u.host;
-  } catch {}
+  const hostPort = parsedEndpoint.host || '127.0.0.1:11434';
 
   gpuRuntime.lastOllamaSpawnTs = Date.now();
   let spawnErr = null;

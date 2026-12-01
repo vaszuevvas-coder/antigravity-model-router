@@ -720,18 +720,55 @@ function findSingleQuoteEnd(str, openIdx) {
 function findDoubleQuoteEnd(str, openIdx) {
   const len = str.length;
   let j = openIdx + 1;
+  let inBacktick = false;
   while (j < len) {
-    if (str[j] === '`' && j + 1 < len && (str[j + 1] === '"' || str[j + 1] === '`')) {
-      if (str[j + 1] === '"') {
-        const restAfter = str.slice(j + 2);
-        if (AFTER_QUOTE_CTRL_RE.test(restAfter) || /^\s*[><$`]/.test(restAfter)) {
-          return j + 1;
+    if (str[j] === '`') {
+      let bsBeforeTick = 0;
+      let kb = j - 1;
+      while (kb > openIdx && str[kb] === '\\') {
+        bsBeforeTick += 1;
+        kb -= 1;
+      }
+      if (bsBeforeTick % 2 === 1) {
+        j += 1;
+        continue;
+      }
+      if (inBacktick) {
+        inBacktick = false;
+        j += 1;
+        continue;
+      }
+      if (j + 1 < len && str[j + 1] === '`') {
+        j += 2;
+        continue;
+      }
+      if (j + 1 < len && str[j + 1] === '"') {
+        let nextTick = -1;
+        for (let nt = j + 2; nt < len; nt++) {
+          if (str[nt] === '\\' && nt + 1 < len && (str[nt + 1] === '`' || str[nt + 1] === '\\')) {
+            nt += 1;
+            continue;
+          }
+          if (str[nt] === '`') {
+            nextTick = nt;
+            break;
+          }
+        }
+        const looksLikeBacktickSubcmdWithQuote = nextTick !== -1 && str.slice(j + 2, nextTick).includes('"');
+        if (!looksLikeBacktickSubcmdWithQuote) {
+          const restAfter = str.slice(j + 2);
+          if (AFTER_QUOTE_CTRL_RE.test(restAfter) || /^\s*[><$`]/.test(restAfter)) {
+            return j + 1;
+          }
+          j += 2;
+          continue;
         }
       }
-      j += 2;
+      inBacktick = true;
+      j += 1;
       continue;
     }
-    if (str[j] === '"') {
+    if (!inBacktick && str[j] === '"') {
       let bsCount = 0;
       let k = j - 1;
       while (k > openIdx && str[k] === '\\') {
@@ -1131,15 +1168,40 @@ function extractNestedShellInfo(tokens = [], headIdx = 0, cmdHead = '') {
     for (let i = headIdx + 1; i < tokens.length; i++) {
       const u = tokens[i].unquoted;
       const lower = u.toLowerCase();
-      if (lower === '-e' || lower === '--eval' || lower === '-p' || lower === '--print') {
+      if (lower === '--') break;
+      const isEvalFlag = lower === '-e' || lower === '--eval';
+      const isPrintFlag = lower === '-p' || lower === '--print' || /^-[icp]*p$/i.test(u);
+      const isCombinedEvalFlag = /^-[icp]*[ep]+$/i.test(u);
+      if (isEvalFlag || isPrintFlag || isCombinedEvalFlag) {
         if (i + 1 < tokens.length && tokens[i + 1].unquoted) {
-          return { payload: tokens[i + 1].unquoted, isInterpreter: true };
+          const nextU = tokens[i + 1].unquoted;
+          const isNodeEvalLikeToken = (tokU) => {
+            const tokL = tokU.toLowerCase();
+            return (
+              tokL === '-e' ||
+              tokL === '--eval' ||
+              tokL === '-p' ||
+              tokL === '--print' ||
+              /^--(?:eval|print)=/i.test(tokU) ||
+              /^-[icp]*[ep]/i.test(tokU)
+            );
+          };
+          if (
+            isPrintFlag &&
+            (isNodeEvalLikeToken(nextU) ||
+              (nextU.startsWith('-') &&
+                nextU.length > 1 &&
+                tokens.slice(i + 2).some((t) => isNodeEvalLikeToken(t.unquoted))))
+          ) {
+            continue;
+          }
+          return { payload: nextU, isInterpreter: true };
         }
         return null;
       }
       const eqMatch = /^--(?:eval|print)=([\s\S]+)$/i.exec(u);
       if (eqMatch) return { payload: eqMatch[1], isInterpreter: true };
-      const compactMatch = /^-[ep]([\s\S]+)$/i.exec(u);
+      const compactMatch = /^-[icp]*(?:pe|ep|[ep])([\s\S]+)$/i.exec(u);
       if (compactMatch) return { payload: compactMatch[1], isInterpreter: true };
     }
     return null;
@@ -1147,13 +1209,14 @@ function extractNestedShellInfo(tokens = [], headIdx = 0, cmdHead = '') {
   if (cmdHead === 'python' || cmdHead === 'python3' || cmdHead === 'python2' || cmdHead === 'py') {
     for (let i = headIdx + 1; i < tokens.length; i++) {
       const u = tokens[i].unquoted;
-      if (u === '-c') {
+      if (u === '--') break;
+      if (/^-[bBdEiIOPlqsSuvVx0-9]*c$/.test(u)) {
         if (i + 1 < tokens.length && tokens[i + 1].unquoted) {
           return { payload: tokens[i + 1].unquoted, isInterpreter: true };
         }
         return null;
       }
-      const compactPy = /^-c([\s\S]+)$/.exec(u);
+      const compactPy = /^-[bBdEiIOPlqsSuvVx0-9]*c([\s\S]+)$/.exec(u);
       if (compactPy) return { payload: compactPy[1], isInterpreter: true };
     }
     return null;
@@ -1390,22 +1453,58 @@ function extractBacktickSubcommands(commandStr = '') {
   const out = [];
   const s = String(commandStr || '');
   let i = 0;
+  let inDoubleQuote = false;
   while (i < s.length) {
     const ch = s[i];
-    if (ch === "'") {
+    if (!inDoubleQuote && ch === "'") {
       const end = findSingleQuoteEnd(s, i);
       i = end !== -1 ? end + 1 : i + 1;
       continue;
     }
+    if (
+      ch === '\\' &&
+      i + 1 < s.length &&
+      (s[i + 1] === '`' || s[i + 1] === '"' || s[i + 1] === '\\' || (!inDoubleQuote && s[i + 1] === "'"))
+    ) {
+      i += 2;
+      continue;
+    }
+    if (ch === '"') {
+      inDoubleQuote = !inDoubleQuote;
+      i += 1;
+      continue;
+    }
     if (ch === '`') {
-      if (i + 1 < s.length && (s[i + 1] === '"' || s[i + 1] === '`')) {
+      if (i + 1 < s.length && s[i + 1] === '`') {
         i += 2;
         continue;
       }
-      const closeIdx = s.indexOf('`', i + 1);
+      let closeIdx = -1;
+      for (let j = i + 1; j < s.length; j++) {
+        if (s[j] === '\\' && j + 1 < s.length && (s[j + 1] === '`' || s[j + 1] === '\\')) {
+          j += 1;
+          continue;
+        }
+        if (s[j] === '`') {
+          closeIdx = j;
+          break;
+        }
+      }
+      if (
+        inDoubleQuote &&
+        i + 1 < s.length &&
+        s[i + 1] === '"' &&
+        (closeIdx === -1 || (s[closeIdx + 1] === '"' && !s.slice(i + 2, closeIdx).includes('"')))
+      ) {
+        i += 2;
+        continue;
+      }
       if (closeIdx > i + 1) {
-        const inner = s.slice(i + 1, closeIdx).trim();
-        if (inner && !inner.includes('\n')) {
+        const rawInner = s.slice(i + 1, closeIdx).replace(/\\\r?\n/g, '');
+        const inner = (
+          inDoubleQuote ? rawInner.replace(/\\(["$`\\])/g, '$1') : rawInner.replace(/\\([$`\\])/g, '$1')
+        ).trim();
+        if (inner) {
           out.push(inner);
         }
         i = closeIdx + 1;
@@ -1469,7 +1568,7 @@ function extractDollarParenSubcommands(commandStr = '') {
         j += 1;
       }
       if (pDepth === 0) {
-        const inner = s.slice(i + 2, j).trim();
+        const inner = s.slice(i + 2, j).replace(/\\\r?\n/g, '').trim();
         const isPureArith = inner.startsWith('(') && inner.endsWith(')') && !/\$\(|[`|;&]/.test(inner);
         if (inner && !isPureArith) {
           out.push(inner);
@@ -1624,20 +1723,13 @@ function checkCommandSecurityImpl(opts = {}, positionalWorkspaceRoot = '') {
   }
 
   // Inspect backtick and $(...) command substitutions outside single quotes per segment
-  const backtickSafeCmds = new Set(['powershell', 'pwsh', 'rg', 'grep', 'egrep', 'fgrep', 'findstr', 'select-string', 'sls', 'sed']);
+  const backtickSafeCmds = new Set(['powershell', 'pwsh']);
   for (const seg of segments) {
     const segTokens = tokenizeShellSegmentWinSafe(seg.text);
-    const { index: headIdx, head } = resolveSegmentCommandHead(segTokens);
-    const isGitMsg =
-      head === 'git' &&
-      headIdx >= 0 &&
-      segTokens[headIdx + 1] &&
-      /^(?:commit|tag)$/i.test(segTokens[headIdx + 1].unquoted);
+    const { head } = resolveSegmentCommandHead(segTokens);
 
-    const dollarCmds = (!SAFE_LITERAL_COMMANDS.has(head) || head === 'echo' || head === 'write-output' || head === 'write-host' || head === 'printf') && !isGitMsg
-      ? extractDollarParenSubcommands(seg.text)
-      : [];
-    const backtickCmds = (backtickSafeCmds.has(head) || isGitMsg)
+    const dollarCmds = extractDollarParenSubcommands(seg.text);
+    const backtickCmds = backtickSafeCmds.has(head)
       ? []
       : extractBacktickSubcommands(seg.text);
     const subCmds = [...backtickCmds, ...dollarCmds];

@@ -959,7 +959,7 @@ function buildStoryboardBeatMarkup(beat, beatIdx, isPortrait, cleanCanvas = true
   const title = escapeHtml(beat?.title || '');
   const subtitle = escapeHtml(beat?.subtitle || '');
   const metaphor = escapeHtml(beat?.visualMetaphor || '');
-  const brollSrc = escapeHtml(beat?.broll?.src || '');
+  const brollSrc = beat?.broll?.src || '';
   const beatClean = typeof beat?.cleanCanvas === 'boolean' ? beat.cleanCanvas : cleanCanvas;
   const windowChrome = Boolean(beat?.windowChrome);
   const showCursor = typeof beat?.cursor === 'boolean' ? beat.cursor : arch === 'ui-spotlight';

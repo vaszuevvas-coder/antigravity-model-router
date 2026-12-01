@@ -721,7 +721,7 @@ function resolveRelativeImportExists(absRoot, fromRel, spec, filesMap) {
 }
 
 function filterLockfilesFromGitDiff(rawDiff = '') {
-  if (!rawDiff) return { diffSlice: '', touchedFiles: [] };
+  if (!rawDiff) return { diffSlice: '', fullDiffClean: '', touchedFiles: [] };
   const chunks = rawDiff.split(/(?=^diff --git )/m);
   const kept = [];
   const touched = [];
@@ -740,8 +740,10 @@ function filterLockfilesFromGitDiff(rawDiff = '') {
     if (bFile && !touched.includes(bFile)) touched.push(bFile);
     kept.push(chunk);
   }
+  const fullDiffClean = kept.join('').slice(0, 2 * 1024 * 1024);
   return {
-    diffSlice: kept.join('').slice(0, 12 * 1024),
+    diffSlice: fullDiffClean.slice(0, 12 * 1024),
+    fullDiffClean,
     touchedFiles: touched,
   };
 }
@@ -2500,7 +2502,7 @@ export class BackgroundSentinel {
             rawDiff = String(execFileSync('git', ['-c', 'core.quotepath=false', '--no-pager', 'diff', '-U2', '--no-color'], { cwd: targetWs, encoding: 'utf8', timeout: 5000, windowsHide: true }) || '');
           } catch {}
         }
-        const { diffSlice, touchedFiles } = filterLockfilesFromGitDiff(rawDiff);
+        const { diffSlice, fullDiffClean, touchedFiles } = filterLockfilesFromGitDiff(rawDiff);
         const changedFiles = touchedFiles.length > 0
           ? touchedFiles
           : statusOut.split(/\r?\n/).filter((l) => l.length >= 4).map((l) => l.slice(3).trim().replace(/^"|"$/g, '')).filter(Boolean);
@@ -2514,8 +2516,8 @@ export class BackgroundSentinel {
               : `Найдены ошибки синтаксиса/типов (${sgRes.errorCount})`
           );
         }
-        // Scan added diff lines only for leaked tokens/keys
-        const addedLines = diffSlice.split(/\r?\n/).filter((l) => /^\+[^+]/.test(l)).join('\n');
+        // Scan added diff lines only for leaked tokens/keys across full cleaned diff (up to 2 MB)
+        const addedLines = (fullDiffClean || diffSlice).split(/\r?\n/).filter((l) => /^\+[^+]/.test(l)).join('\n');
         const secretRx = /(?:ghp_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9]{20,}|AIza[A-Za-z0-9_-]{20,}|-----BEGIN (?:RSA|EC|OPENSSH) PRIVATE KEY-----)/;
         if (secretRx.test(addedLines) || (addedLines && redactSecretsInText(addedLines) !== addedLines)) {
           blockers.push(
@@ -2556,7 +2558,7 @@ export class BackgroundSentinel {
         }
 
         const commitMeta = await generateLocalCommitSummary({
-          diffText: diffSlice || addedLines,
+          diffText: diffSlice || addedLines.slice(0, 12 * 1024),
           changedFiles,
           issuesCount: blockers.length + warnings.length,
           httpJsonFn,

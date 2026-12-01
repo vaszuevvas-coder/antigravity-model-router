@@ -53,8 +53,11 @@ function isUnsafeRedosPattern(pattern = '') {
   // Walk pattern respecting escapes and character classes to detect nested quantifiers
   const stack = [{ hasQuantifier: false, hasAlternation: false }];
   let inClass = false;
+  let afterGroupOpen = false;
   for (let i = 0; i < src.length; i++) {
     const ch = src[i];
+    const isGroupModifier = ch === '?' && afterGroupOpen;
+    afterGroupOpen = false;
     if (ch === '\\') {
       i++;
       continue;
@@ -69,6 +72,7 @@ function isUnsafeRedosPattern(pattern = '') {
     }
     if (ch === '(') {
       stack.push({ hasQuantifier: false, hasAlternation: false });
+      afterGroupOpen = true;
       continue;
     }
     if (ch === '|') {
@@ -82,8 +86,9 @@ function isUnsafeRedosPattern(pattern = '') {
       if (isQuantifiedGroup) {
         if (frame.hasQuantifier || frame.hasAlternation) return true;
         stack[stack.length - 1].hasQuantifier = true;
-      } else if (frame.hasQuantifier) {
-        stack[stack.length - 1].hasQuantifier = true;
+      } else {
+        if (frame.hasQuantifier) stack[stack.length - 1].hasQuantifier = true;
+        if (frame.hasAlternation) stack[stack.length - 1].hasAlternation = true;
       }
       continue;
     }
@@ -91,6 +96,14 @@ function isUnsafeRedosPattern(pattern = '') {
       stack[stack.length - 1].hasQuantifier = true;
       const next = src[i + 1] || '';
       if (next === '+' || next === '*') return true;
+      continue;
+    }
+    if (ch === '?') {
+      if (!isGroupModifier) {
+        stack[stack.length - 1].hasQuantifier = true;
+        const next = src[i + 1] || '';
+        if (next === '+' || next === '*') return true;
+      }
       continue;
     }
     if (ch === '{') {
