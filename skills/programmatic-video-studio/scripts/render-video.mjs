@@ -322,6 +322,179 @@ function checkFfmpegAvailable() {
   }
 }
 
+function killChildProcessTree(proc) {
+  if (!proc) return;
+  const stillRunning = proc.exitCode == null && proc.signalCode == null && !proc.killed;
+  if (process.platform === 'win32' && proc.pid && stillRunning) {
+    try {
+      spawnSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
+        stdio: 'ignore',
+        timeout: 5000,
+        windowsHide: true,
+      });
+    } catch {}
+  }
+  try {
+    if (proc.exitCode == null && proc.signalCode == null && !proc.killed) proc.kill('SIGKILL');
+  } catch {}
+}
+
+export function createRenderFfmpegPipe(
+  ff,
+  { writeTimeoutMs = 60000, finishTimeoutMs = 180000, errorPrefix = 'ffmpeg_exit' } = {}
+) {
+  let ffStderr = '';
+  let settled = false;
+  let exited = false;
+  let exitCode = null;
+  let fatalErr = null;
+  const drainWaiters = new Set();
+
+  const failDrainWaiters = (err) => {
+    for (const w of Array.from(drainWaiters)) {
+      drainWaiters.delete(w);
+      w.cleanup();
+      w.reject(err);
+    }
+  };
+
+  const closePromise = new Promise((resolveExit, rejectExit) => {
+    const finishOk = () => {
+      if (settled) return;
+      settled = true;
+      resolveExit();
+    };
+    const finishErr = (err) => {
+      if (settled) return;
+      settled = true;
+      fatalErr = fatalErr || err;
+      failDrainWaiters(err);
+      rejectExit(err);
+    };
+
+    ff.stderr?.on('data', (chunk) => {
+      ffStderr += chunk.toString('utf8');
+      if (ffStderr.length > 16384) ffStderr = ffStderr.slice(-8192);
+    });
+    ff.once('error', (err) => {
+      exited = true;
+      finishErr(err instanceof Error ? err : new Error(String(err)));
+    });
+    ff.stdin?.on('error', (err) => {
+      const wrapped = err instanceof Error ? err : new Error(String(err));
+      fatalErr = fatalErr || wrapped;
+      failDrainWaiters(wrapped);
+    });
+    ff.once('close', (code, signal) => {
+      exited = true;
+      exitCode = code;
+      if (code === 0 && !fatalErr) {
+        failDrainWaiters(new Error('ffmpeg_exited_during_write'));
+        finishOk();
+      } else {
+        const reason = fatalErr || new Error(`${errorPrefix}_${code ?? signal}: ${ffStderr.trim().slice(-600)}`);
+        finishErr(reason);
+      }
+    });
+  });
+  closePromise.catch(() => {});
+
+  const writeFrame = async (buf) => {
+    if (fatalErr) throw fatalErr;
+    if (exited || !ff.stdin || ff.stdin.destroyed || ff.stdin.writableEnded) {
+      throw fatalErr || new Error(`ffmpeg_exited_early_${exitCode}: ${ffStderr.trim().slice(-600)}`);
+    }
+    let ok = false;
+    try {
+      ok = ff.stdin.write(buf);
+    } catch (err) {
+      fatalErr = fatalErr || err;
+      throw err;
+    }
+    if (ok) return;
+    if (fatalErr) throw fatalErr;
+    if (exited || ff.stdin.destroyed || ff.stdin.writableEnded) {
+      throw fatalErr || new Error(`ffmpeg_exited_during_backpressure_${exitCode}: ${ffStderr.trim().slice(-600)}`);
+    }
+    await new Promise((resolveDrain, rejectDrain) => {
+      let drainTimer = null;
+      const waiter = {
+        reject: rejectDrain,
+        cleanup() {
+          if (drainTimer) {
+            clearTimeout(drainTimer);
+            drainTimer = null;
+          }
+          ff.stdin?.off('drain', onDrain);
+          ff.stdin?.off('close', onStdinClose);
+        },
+      };
+      function onDrain() {
+        drainWaiters.delete(waiter);
+        waiter.cleanup();
+        resolveDrain();
+      }
+      function onStdinClose() {
+        drainWaiters.delete(waiter);
+        waiter.cleanup();
+        rejectDrain(fatalErr || new Error(`ffmpeg_stdin_closed_draining_${exitCode}: ${ffStderr.trim().slice(-600)}`));
+      }
+      if (Number.isFinite(writeTimeoutMs) && writeTimeoutMs > 0) {
+        drainTimer = setTimeout(() => {
+          drainWaiters.delete(waiter);
+          waiter.cleanup();
+          const timeoutErr = new Error(`ffmpeg_drain_timeout_${writeTimeoutMs}ms: ${ffStderr.trim().slice(-600)}`);
+          fatalErr = fatalErr || timeoutErr;
+          rejectDrain(timeoutErr);
+        }, writeTimeoutMs);
+        drainTimer.unref?.();
+      }
+      drainWaiters.add(waiter);
+      ff.stdin.once('drain', onDrain);
+      ff.stdin.once('close', onStdinClose);
+    });
+  };
+
+  const finish = async () => {
+    if (fatalErr) throw fatalErr;
+    try {
+      if (ff.stdin && !ff.stdin.destroyed && !ff.stdin.writableEnded) {
+        ff.stdin.end();
+      }
+    } catch (err) {
+      fatalErr = fatalErr || err;
+    }
+    if (Number.isFinite(finishTimeoutMs) && finishTimeoutMs > 0) {
+      let finishTimer = null;
+      try {
+        await Promise.race([
+          closePromise,
+          new Promise((_, rejectTimeout) => {
+            finishTimer = setTimeout(() => {
+              const timeoutErr = new Error('ffmpeg_render_timeout');
+              fatalErr = fatalErr || timeoutErr;
+              killChildProcessTree(ff);
+              rejectTimeout(timeoutErr);
+            }, finishTimeoutMs);
+            finishTimer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (finishTimer) clearTimeout(finishTimer);
+      }
+      return;
+    }
+    await closePromise;
+  };
+
+  const abort = () => {
+    try { ff.stdin?.destroy?.(); } catch {}
+    killChildProcessTree(ff);
+  };
+
+  return { writeFrame, finish, abort, getStderr: () => ffStderr };
+}
+
 async function captureCdpFramesToFfmpeg({
   htmlPath,
   browserExe,
@@ -350,21 +523,34 @@ async function captureCdpFramesToFfmpeg({
     const wsBaseUrl = await new Promise((resolveUrl, rejectUrl) => {
       let buf = '';
       let settled = false;
+      const cleanupProc = () => {
+        clearTimeout(timer);
+        proc.stderr?.off('data', onData);
+        proc.stderr?.resume();
+        proc.off('exit', onExit);
+        proc.off('error', onErr);
+      };
       const done = (fn, val) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
+        cleanupProc();
         fn(val);
       };
       const timer = setTimeout(() => done(rejectUrl, new Error('devtools_listen_timeout')), 8000);
-      proc.stderr?.on('data', (chunk) => {
+      const onData = (chunk) => {
+        if (settled) return;
         buf += chunk.toString('utf8');
+        if (buf.length > 65536) buf = buf.slice(-16384);
         const m = /DevTools listening on (ws:\/\/[^\s]+)/i.exec(buf);
         if (m) done(resolveUrl, m[1]);
-      });
-      proc.once('exit', (code) => done(rejectUrl, new Error(`browser_exited_${code}`)));
-      proc.once('error', (err) => done(rejectUrl, err || new Error('browser_spawn_error')));
+      };
+      const onExit = (code) => done(rejectUrl, new Error(`browser_exited_${code}`));
+      const onErr = (err) => done(rejectUrl, err || new Error('browser_spawn_error'));
+      proc.stderr?.on('data', onData);
+      proc.once('exit', onExit);
+      proc.once('error', onErr);
     });
+    proc.on('error', () => {});
 
     const httpBase = wsBaseUrl.replace(/^ws:/i, 'http:').replace(/\/devtools\/browser\/.*$/, '');
     let pageTarget = null;
@@ -408,29 +594,14 @@ async function captureCdpFramesToFfmpeg({
     }
 
     ff = spawn('ffmpeg', ffmpegArgs, { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] });
-    let ffStderr = '';
-    ff.stderr?.on('data', (chunk) => {
-      ffStderr += chunk.toString('utf8');
-      if (ffStderr.length > 16384) ffStderr = ffStderr.slice(-8192);
+    const ffPipe = createRenderFfmpegPipe(ff, {
+      writeTimeoutMs: Math.min(60000, timeoutMs),
+      finishTimeoutMs: timeoutMs,
+      errorPrefix: 'ffmpeg_exit',
     });
-    const ffExitPromise = new Promise((resolveExit, rejectExit) => {
-      const killTimer = setTimeout(() => {
-        try { ff.kill('SIGKILL'); } catch {}
-        rejectExit(new Error('ffmpeg_render_timeout'));
-      }, timeoutMs);
-      ff.once('error', (err) => { clearTimeout(killTimer); rejectExit(err); });
-      ff.once('close', (code) => {
-        clearTimeout(killTimer);
-        if (code === 0) resolveExit();
-        else rejectExit(new Error(`ffmpeg_exit_${code}: ${ffStderr.trim()}`));
-      });
-    });
-    ffExitPromise.catch(() => {});
 
     let capturedFrames = 0;
-    let captureAborted = null;
     for (let frame = 0; frame < totalFrames; frame++) {
-      if (captureAborted) break;
       const t = Math.min(durationSec, frame / fps);
       await sendCdpCommand(ws, seq++, 'Runtime.evaluate', {
         awaitPromise: true,
@@ -450,20 +621,11 @@ async function captureCdpFramesToFfmpeg({
       });
       if (!shot?.data) throw new Error(`empty_screenshot_at_frame_${frame}`);
       const pngBuf = Buffer.from(shot.data, 'base64');
-      if (ff.exitCode !== null || ff.killed) {
-        captureAborted = new Error('ffmpeg_exited_early');
-        break;
-      }
-      const canContinue = ff.stdin.write(pngBuf);
-      if (!canContinue) {
-        await new Promise((resolveDrain) => ff.stdin.once('drain', resolveDrain));
-      }
+      await ffPipe.writeFrame(pngBuf);
       capturedFrames += 1;
     }
 
-    try { ff.stdin.end(); } catch {}
-    await ffExitPromise;
-    if (captureAborted) throw captureAborted;
+    await ffPipe.finish();
 
     return {
       totalFrames: capturedFrames,
@@ -471,8 +633,9 @@ async function captureCdpFramesToFfmpeg({
     };
   } finally {
     try { ws?.close(); } catch {}
-    try { if (proc && proc.exitCode === null) proc.kill(); } catch {}
-    try { if (ff && ff.exitCode === null) ff.kill(); } catch {}
+    killChildProcessTree(proc);
+    try { ff?.stdin?.destroy?.(); } catch {}
+    killChildProcessTree(ff);
     try { fs.rmSync(tmpProfile, { recursive: true, force: true }); } catch {}
   }
 }
@@ -529,7 +692,15 @@ export async function renderVideoComposition(opts = {}) {
       const target = compiled.targets[targetFormat];
       htmlPath = path.join(tmpWork, `${targetFormat.replace(':', '-')}.html`);
       htmlContent = target.html;
-      fs.writeFileSync(htmlPath, htmlContent, 'utf8');
+      // Inject <base href> pointing to source storyboard directory so relative mediaSrc/broll.src resolve from tmpWork
+      const baseHref = new URL('./', pathToFileURL(absInput)).href;
+      const baseTag = `<base href="${baseHref}">`;
+      const htmlWithBase = /<base\s+href=/i.test(htmlContent)
+        ? htmlContent
+        : (/<head(?:\s[^>]*)?>/i.test(htmlContent)
+            ? htmlContent.replace(/<head(?:\s[^>]*)?>/i, (m) => `${m}${baseTag}`)
+            : `${baseTag}\n${htmlContent}`);
+      fs.writeFileSync(htmlPath, htmlWithBase, 'utf8');
       durationSec = target.durationSec;
       beats = Array.isArray(norm.storyboard?.beats) ? norm.storyboard.beats : [];
       rawCues = compiled.sfxCues || [];

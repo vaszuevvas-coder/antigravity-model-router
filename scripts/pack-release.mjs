@@ -872,6 +872,7 @@ namespace AntigravityModelRouterSetup
 
             HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             string fallbackNode = "";
+            int fallbackMajor = 0;
             foreach (string c in candidates)
             {
                 try
@@ -881,11 +882,15 @@ namespace AntigravityModelRouterSetup
                     if (!seen.Add(fullPath) || !File.Exists(fullPath)) continue;
                     string ver = GetNodeVersion(fullPath);
                     int major = ParseNodeMajorVersion(ver);
-                    if (major >= 22 || (major == 0 && string.IsNullOrEmpty(fallbackNode)))
+                    if (major >= 22)
                     {
                         return fullPath;
                     }
-                    if (string.IsNullOrEmpty(fallbackNode)) fallbackNode = fullPath;
+                    if (string.IsNullOrEmpty(fallbackNode) || (fallbackMajor == 0 && major > 0))
+                    {
+                        fallbackNode = fullPath;
+                        fallbackMajor = major;
+                    }
                 }
                 catch { }
             }

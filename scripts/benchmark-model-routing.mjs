@@ -110,7 +110,7 @@ export function classifyModelToken(rawToken = '') {
     const isCarbon = /carbon/i.test(low);
     const isNeon = /neon/i.test(low);
     const hasXHigh = /(?:\bxhigh\b|сверхвысокий)/i.test(low);
-    const hasHigh = /(?:высокий|\bhigh)/i.test(low);
+    const hasHigh = /(?:(?<![а-яё])высокий|\bhigh\b)/i.test(low);
     const hasMed = /(?:средний|medium)/i.test(low);
     const hasLow = /(?:низкий|low)/i.test(low);
 
@@ -158,7 +158,7 @@ export function classifyModelToken(rawToken = '') {
   }
   if (/^neon/i.test(low)) {
     const hasXHigh = /(?:\bxhigh\b|сверхвысокий)/i.test(low);
-    const hasHigh = /(?:высокий|\bhigh)/i.test(low);
+    const hasHigh = /(?:(?<![а-яё])высокий|\bhigh\b)/i.test(low);
     const hasMed = /(?:средний|medium)/i.test(low);
     if (hasXHigh && !hasHigh && !hasMed) {
       return { token: tok, tier: 5, upperTier: 5, isOrchestrator: false, isOrchNeonMed: false };

@@ -378,14 +378,17 @@ internal static class Wave2GSetupTest
         string driveRoot = Path.GetPathRoot(tmpBase);
         if (Program.NormalizeTargetPath(driveRoot) != driveRoot) throw new Exception("Root normalization changed drive root");
 
-        // AUD-384: Quoted and malformed PATH entries must not throw in FindNodeExecutable / HasWinget
+        // AUD-384 + HIGH-50: Quoted and malformed PATH entries must not throw, and broken major==0 node.exe is skipped in favor of real Node v22+
+        string brokenNodeDir = Path.Combine(tmpBase, "broken node bin");
+        Directory.CreateDirectory(brokenNodeDir);
+        File.WriteAllText(Path.Combine(brokenNodeDir, "node.exe"), "stub");
         string quotedNodeDir = Path.Combine(tmpBase, "quoted node bin");
         Directory.CreateDirectory(quotedNodeDir);
-        string fakeNode = Path.Combine(quotedNodeDir, "node.exe");
-        File.WriteAllText(fakeNode, "stub");
-        Environment.SetEnvironmentVariable("PATH", "\\"" + quotedNodeDir + "\\";\\"C:\\\\bad|path<>\\";");
+        string realQuotedNode = Path.Combine(quotedNodeDir, "node.exe");
+        File.Copy(args[1], realQuotedNode, true);
+        Environment.SetEnvironmentVariable("PATH", "\\"" + brokenNodeDir + "\\";\\"" + quotedNodeDir + "\\";\\"C:\\\\bad|path<>\\";");
         string foundNode = Program.FindNodeExecutable();
-        if (!string.Equals(foundNode, fakeNode, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(foundNode, realQuotedNode, StringComparison.OrdinalIgnoreCase))
         {
             throw new Exception("FindNodeExecutable failed on quoted PATH: " + foundNode);
         }
@@ -428,7 +431,7 @@ internal static class Wave2GSetupTest
       { encoding: 'utf8', timeout: 30000 }
     );
 
-    const runOut = execFileSync(testExe, [tmpRoot], { encoding: 'utf8', timeout: 15000, windowsHide: true });
+    const runOut = execFileSync(testExe, [tmpRoot, process.execPath], { encoding: 'utf8', timeout: 15000, windowsHide: true });
     assert.match(runOut, /CS_TEST_OK/);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
@@ -1032,8 +1035,10 @@ test('AUD-658, AUD-660 & AUD-744: render-showcase-8m-ru validates chapter cache/
   } = await import('../scripts/render-showcase-8m-ru.mjs');
 
   const src = fs.readFileSync(path.join(ROOT_DIR, 'scripts', 'render-showcase-8m-ru.mjs'), 'utf8');
+  const mediaRuntimeSrc = fs.readFileSync(path.join(ROOT_DIR, 'scripts', 'lib', 'media-runtime.mjs'), 'utf8');
   assert.match(src, /if\s*\(onlyChapter\)\s*\{[\s\S]*?return;/);
-  assert.match(src, /if\s*\(!ff\.killed\s*&&\s*ff\.exitCode\s*===\s*null\)\s*ff\.kill\('SIGKILL'\)/);
+  assert.match(src, /createSharedFfmpegPipeController\(/);
+  assert.match(mediaRuntimeSrc, /if\s*\(!ff\.killed\s*&&\s*ff\.exitCode\s*==\s*null\s*&&\s*ff\.signalCode\s*==\s*null\)\s*ff\.kill\('SIGKILL'\)/);
 
   // AUD-658: cache key changes with frame/audio/htmlHash; --chapter selects only target chapter
   const k1 = computeChapterCacheKey({

@@ -160,7 +160,7 @@ function isPrivateOrLoopbackHost(rawHost = '') {
     }
     return false;
   }
-  if (host.startsWith('fc') || host.startsWith('fd') || /^fe[89ab][0-9a-f]:/.test(host)) return true;
+  if (/^(?:fc|fd)[0-9a-f]{2}:|^fe[89ab][0-9a-f]:/i.test(host)) return true;
   return false;
 }
 

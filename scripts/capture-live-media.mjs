@@ -155,6 +155,8 @@ export async function launchBrowserCdp(browserExe, userDataDir) {
         clearTimeout(timer);
         proc.stderr?.off('data', onData);
         proc.stdout?.off('data', onData);
+        proc.stderr?.resume();
+        proc.stdout?.resume();
         proc.off('error', onError);
         proc.off('exit', onExit);
       };

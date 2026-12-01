@@ -136,6 +136,8 @@ export async function launchCdp(browserExe, userDataDir) {
         clearTimeout(timer);
         proc.stderr?.off('data', onData);
         proc.stdout?.off('data', onData);
+        proc.stderr?.resume();
+        proc.stdout?.resume();
         proc.off('error', onError);
         proc.off('exit', onExit);
       };
@@ -1932,7 +1934,11 @@ async function main() {
       rawMp4Path,
     ], { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true });
 
-    ffCtrl = createFfmpegPipeController(ff);
+    ffCtrl = createFfmpegPipeController(ff, {
+      writeTimeoutMs: 60000,
+      finishTimeoutMs: 180000,
+      errorPrefix: 'FFmpeg shorts encode failed',
+    });
 
     for (let f = 0; f < TOTAL_FRAMES; f++) {
       const tSec = Number((f / FPS).toFixed(4));

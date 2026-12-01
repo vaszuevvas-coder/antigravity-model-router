@@ -412,7 +412,8 @@ export async function runNativeCheckers(opts = {}) {
         const pyScript = [
           'import ast, json, sys',
           'errs = []',
-          'files = json.loads(sys.stdin.read() or "[]")',
+          'raw = sys.stdin.buffer.read().decode("utf-8", "strict")',
+          'files = json.loads(raw or "[]")',
           'for p in files:',
           '  try:',
           '    with open(p, "rb") as fh:',
@@ -424,13 +425,13 @@ export async function runNativeCheckers(opts = {}) {
           'print(json.dumps(errs))',
         ].join('\n');
         const stdinJson = JSON.stringify(pyFiles);
-        let r = await runToolSafe('python', ['-B', '-c', pyScript], rootDir, 5000, {
+        let r = await runToolSafe('python', ['-X', 'utf8', '-B', '-c', pyScript], rootDir, 5000, {
           stdinText: stdinJson,
           allowNpmCmdShim: false,
           execFileImpl,
         });
         if (!r.available) {
-          r = await runToolSafe('python3', ['-B', '-c', pyScript], rootDir, 5000, {
+          r = await runToolSafe('python3', ['-X', 'utf8', '-B', '-c', pyScript], rootDir, 5000, {
             stdinText: stdinJson,
             allowNpmCmdShim: false,
             execFileImpl,

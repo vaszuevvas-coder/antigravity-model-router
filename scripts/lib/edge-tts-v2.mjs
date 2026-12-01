@@ -917,11 +917,15 @@ export async function synthesizeRussianVoiceover(segments, outDir, rawOpts = {})
   const resolvedOutDir = path.resolve(outDir);
   fs.mkdirSync(resolvedOutDir, { recursive: true });
 
-  let serverUnixSec = Math.floor(Date.now() / 1000);
+  const nowSec = () => Math.floor(Date.now() / 1000);
+  let clockOffsetSec = 0;
   try {
-    serverUnixSec = await fetchEdgeServerUnixSec(fetchImpl);
+    const fetchedSec = await fetchEdgeServerUnixSec(fetchImpl);
+    if (Number.isFinite(fetchedSec)) {
+      clockOffsetSec = fetchedSec - nowSec();
+    }
   } catch {
-    serverUnixSec = Math.floor(Date.now() / 1000);
+    clockOffsetSec = 0;
   }
 
   const results = [];
@@ -957,6 +961,7 @@ export async function synthesizeRussianVoiceover(segments, outDir, rawOpts = {})
       : 6;
     for (let attempt = 1; attempt <= maxEdgeAttempts; attempt++) {
       try {
+        const currentServerUnixSec = nowSec() + clockOffsetSec;
         res = await synthesizeEdgeNeuralSegment({
           text: segText,
           outMp3Path: mp3Path,
@@ -967,7 +972,7 @@ export async function synthesizeRussianVoiceover(segments, outDir, rawOpts = {})
           breakMs: segBreakMs,
           allowBreaks: useSsmlExtras && attempt <= 2,
           allowContour: useSsmlExtras && attempt === 1,
-          serverUnixSec,
+          serverUnixSec: currentServerUnixSec,
           ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
           ...(options.connectFn ? { connectFn: options.connectFn } : {}),
           fetchImpl,
@@ -975,6 +980,15 @@ export async function synthesizeRussianVoiceover(segments, outDir, rawOpts = {})
         break;
       } catch (edgeErr) {
         lastEdgeErr = edgeErr;
+        // Refresh clock offset if Edge rejected Sec-MS-GEC with 403/upgrade error
+        if (attempt < maxEdgeAttempts && /\b403\b|upgrade/i.test(String(edgeErr?.message || ''))) {
+          try {
+            const refreshedSec = await fetchEdgeServerUnixSec(fetchImpl);
+            if (Number.isFinite(refreshedSec)) {
+              clockOffsetSec = refreshedSec - nowSec();
+            }
+          } catch {}
+        }
         if (attempt < maxEdgeAttempts && !options.connectFn) {
           await new Promise((r) => setTimeout(r, 350 * attempt));
         }

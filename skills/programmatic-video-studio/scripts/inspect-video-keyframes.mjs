@@ -1033,6 +1033,7 @@ export async function inspectVideoKeyframes(htmlPath, rawOptions = {}) {
       const cleanupProc = () => {
         clearTimeout(t);
         proc.stderr?.off('data', onData);
+        proc.stderr?.resume();
         proc.off('exit', onExit);
         proc.off('error', onErr);
       };
@@ -1228,7 +1229,16 @@ export async function inspectVideoKeyframes(htmlPath, rawOptions = {}) {
     }
     try { ws?.close(); } catch {}
     if (proc && proc.exitCode === null && proc.signalCode === null) {
-      try { proc.kill(); } catch {}
+      if (process.platform === 'win32' && proc.pid) {
+        try {
+          execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
+            stdio: 'ignore',
+            windowsHide: true,
+            timeout: 3000,
+          });
+        } catch {}
+      }
+      try { if (proc.exitCode === null && proc.signalCode === null) proc.kill(); } catch {}
       await new Promise((res) => {
         if (proc.exitCode !== null || proc.signalCode !== null) {
           res();

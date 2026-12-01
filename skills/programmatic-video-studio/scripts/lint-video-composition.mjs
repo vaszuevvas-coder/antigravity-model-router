@@ -242,7 +242,7 @@ export function lintVideoCompositionContent(content = '', filePath = 'compositio
     let stm;
     while ((stm = setTimeoutRe.exec(text)) !== null) {
       const ctx = text.slice(Math.max(0, stm.index - 120), Math.min(text.length, stm.index + 320));
-      const isMediaSeekGuard = !strictMode && /removeEventListener\s*\(\s*['"](?:seeked|loadeddata|canplay)['"]/.test(ctx);
+      const isMediaSeekGuard = /removeEventListener\s*\(\s*['"](?:seeked|loadeddata|canplay)['"]/.test(ctx);
       if (!isMediaSeekGuard) {
         add('high', mode === 'remotion' ? 'remotion-async-timer' : 'async-timer-in-render', stm.index, 'setTimeout() desyncs headless frame stepping; drive all state from seek(t) or useCurrentFrame().');
         break;

@@ -13,6 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawn } from 'node:child_process';
 import http from 'node:http';
+import { createFfmpegPipeController, killBrowser } from './lib/media-runtime.mjs';
 import { SHOWCASE_META } from './showcase-8m-data.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -36,22 +37,6 @@ function findBrowserExecutable() {
       ]
     : ['/usr/bin/google-chrome', '/usr/bin/chromium', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];
   return candidates.find((p) => p && fs.existsSync(p)) || null;
-}
-
-function killBrowser(proc) {
-  if (!proc) return;
-  if (process.platform === 'win32' && proc.pid) {
-    try {
-      execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
-        stdio: 'ignore',
-        timeout: 5000,
-        windowsHide: true,
-      });
-    } catch {}
-  }
-  try {
-    if (!proc.killed) proc.kill('SIGKILL');
-  } catch {}
 }
 
 function createIsolatedSidecarAppClass() {
@@ -180,6 +165,8 @@ async function launchBrowserCdp(browserExe, userDataDir) {
         clearTimeout(timer);
         proc.stderr?.off('data', onData);
         proc.stdout?.off('data', onData);
+        proc.stderr?.resume();
+        proc.stdout?.resume();
         proc.off('error', onError);
         proc.off('exit', onExit);
       };
@@ -346,38 +333,24 @@ async function recordLiveClip(cdp, outMp4Path, { frames = 150, fps = 30, onFrame
     outMp4Path,
   ], { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true });
 
-  let ffErr = '';
-  let exited = false;
-  let exitCode = null;
-  ff.stderr.on('data', (c) => { ffErr = (ffErr + c.toString('utf8')).slice(-2000); });
-  const exitPromise = new Promise((resolve, reject) => {
-    ff.once('error', (err) => { exited = true; reject(err); });
-    ff.once('close', (code) => {
-      exited = true;
-      exitCode = code;
-      if (code === 0) resolve();
-      else reject(new Error(`FFmpeg clip encode failed (${code}): ${ffErr}`));
-    });
+  const ffCtrl = createFfmpegPipeController(ff, {
+    writeTimeoutMs: 60000,
+    finishTimeoutMs: 120000,
+    errorPrefix: 'FFmpeg clip encode failed',
   });
-  exitPromise.catch(() => {});
 
   try {
     for (let f = 0; f < frames; f++) {
-      if (exited) throw new Error(`FFmpeg exited early (${exitCode}): ${ffErr}`);
       const p = frames > 1 ? f / (frames - 1) : 1;
       if (typeof onFrame === 'function') await onFrame(f, p, frames);
       const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
       if (!shot?.data) throw new Error(`Empty frame ${f} for ${outMp4Path}`);
       const buf = Buffer.from(shot.data, 'base64');
-      if (!ff.stdin.write(buf)) {
-        await new Promise((res) => ff.stdin.once('drain', res));
-      }
+      await ffCtrl.writeFrame(buf);
     }
-    ff.stdin.end();
-    await exitPromise;
+    await ffCtrl.finish();
   } catch (err) {
-    try { ff.stdin.destroy(); } catch {}
-    try { ff.kill('SIGKILL'); } catch {}
+    ffCtrl.abort();
     throw err;
   }
 }

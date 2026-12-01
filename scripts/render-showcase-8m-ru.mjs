@@ -26,6 +26,7 @@ import {
   synthesizeAllShowcaseVoices,
 } from './showcase-8m-audio.mjs';
 import { buildShowcaseHtml } from './showcase-8m-html.mjs';
+import { createFfmpegPipeController as createSharedFfmpegPipeController, killBrowser } from './lib/media-runtime.mjs';
 import { ensureStudioSfxPack } from './lib/studio-sfx-library.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -55,22 +56,6 @@ function findBrowserExecutable() {
   return candidates.find((p) => p && fs.existsSync(p)) || null;
 }
 
-function killBrowser(proc) {
-  if (!proc) return;
-  if (process.platform === 'win32' && proc.pid) {
-    try {
-      execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
-        stdio: 'ignore',
-        timeout: 5000,
-        windowsHide: true,
-      });
-    } catch {}
-  }
-  try {
-    if (!proc.killed) proc.kill('SIGKILL');
-  } catch {}
-}
-
 async function launchCdp(browserExe, userDataDir) {
   const proc = spawn(browserExe, [
     '--headless=new',
@@ -93,6 +78,8 @@ async function launchCdp(browserExe, userDataDir) {
         clearTimeout(timer);
         proc.stderr?.off('data', onData);
         proc.stdout?.off('data', onData);
+        proc.stderr?.resume();
+        proc.stdout?.resume();
         proc.off('error', onError);
         proc.off('exit', onExit);
       };
@@ -232,72 +219,13 @@ async function launchCdp(browserExe, userDataDir) {
   }
 }
 
-export function createFfmpegPipeController(ff) {
-  let ffStderr = '';
-  let settled = false;
-  let exited = false;
-  let fatalErr = null;
-  const drainWaiters = new Set();
-  const failDrain = (err) => {
-    for (const w of Array.from(drainWaiters)) {
-      drainWaiters.delete(w);
-      w.cleanup();
-      w.reject(err);
-    }
-  };
-  const closePromise = new Promise((resolve, reject) => {
-    ff.stderr?.on('data', (c) => { ffStderr += c.toString('utf8'); });
-    ff.once('error', (err) => { exited = true; if (!settled) { settled = true; fatalErr = err; failDrain(err); reject(err); } });
-    ff.stdin?.on('error', (err) => { fatalErr = fatalErr || err; failDrain(err); });
-    ff.once('close', (code) => {
-      exited = true;
-      if (code === 0 && !fatalErr) {
-        failDrain(new Error('FFmpeg closed'));
-        if (!settled) { settled = true; resolve(); }
-      } else {
-        const err = fatalErr || new Error(`FFmpeg failed (${code}): ${ffStderr.slice(-500)}`);
-        fatalErr = err;
-        failDrain(err);
-        if (!settled) { settled = true; reject(err); }
-      }
-    });
+export function createFfmpegPipeController(ff, opts = {}) {
+  return createSharedFfmpegPipeController(ff, {
+    writeTimeoutMs: 60000,
+    finishTimeoutMs: 180000,
+    errorPrefix: 'FFmpeg failed',
+    ...opts,
   });
-  closePromise.catch(() => {});
-
-  const writeFrame = async (buf) => {
-    if (fatalErr) throw fatalErr;
-    if (exited || !ff.stdin || ff.stdin.destroyed || ff.stdin.writableEnded) {
-      throw fatalErr || new Error(`FFmpeg stdin closed: ${ffStderr.slice(-500)}`);
-    }
-    const ok = ff.stdin.write(buf);
-    if (ok) return;
-    await new Promise((resolve, reject) => {
-      const waiter = {
-        reject,
-        cleanup() { ff.stdin?.off('drain', onDrain); ff.stdin?.off('close', onClose); },
-      };
-      function onDrain() { drainWaiters.delete(waiter); waiter.cleanup(); resolve(); }
-      function onClose() { drainWaiters.delete(waiter); waiter.cleanup(); reject(fatalErr || new Error('FFmpeg stdin closed on drain')); }
-      drainWaiters.add(waiter);
-      ff.stdin.once('drain', onDrain);
-      ff.stdin.once('close', onClose);
-    });
-  };
-  const finish = async () => {
-    if (fatalErr) throw fatalErr;
-    if (ff.stdin && !ff.stdin.destroyed && !ff.stdin.writableEnded) ff.stdin.end();
-    await closePromise;
-  };
-  const abort = () => {
-    try { ff.stdin?.destroy?.(); } catch {}
-    if (process.platform === 'win32' && ff.pid) {
-      try { execFileSync('taskkill', ['/PID', String(ff.pid), '/T', '/F'], { stdio: 'ignore', timeout: 4000, windowsHide: true }); } catch {}
-    }
-    try {
-      if (!ff.killed && ff.exitCode === null) ff.kill('SIGKILL');
-    } catch {}
-  };
-  return { writeFrame, finish, abort };
 }
 
 export function startStaticServer(docsDir, framesRoot) {
@@ -507,6 +435,20 @@ export async function runChapterWorkerPool(pendingJobs, rawOpts = {}) {
   if (firstErr) throw firstErr;
 }
 
+export function writeChapterCacheMetaAtomic(metaPath, payload) {
+  const tmpMetaPath = `${metaPath}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+  try {
+    fs.writeFileSync(tmpMetaPath, JSON.stringify(payload, null, 2), 'utf8');
+    fs.renameSync(tmpMetaPath, metaPath);
+  } finally {
+    try { if (fs.existsSync(tmpMetaPath)) fs.unlinkSync(tmpMetaPath); } catch {}
+  }
+}
+
+export function createAtomicChapterStagingPath(outMp4Path) {
+  return `${outMp4Path}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}.mp4`;
+}
+
 async function renderChapterSegment({
   chapter,
   startFrame,
@@ -515,6 +457,7 @@ async function renderChapterSegment({
   port,
   htmlRelPath = 'demo/showcase-8m-ru.html',
   outMp4Path,
+  cacheMetaPath = '',
   tmpProfileDir,
   isAborted = () => false,
   registerHandle = () => {},
@@ -522,7 +465,11 @@ async function renderChapterSegment({
 }) {
   let cdp = null;
   let ffCtrl = null;
+  const tmpMp4Path = createAtomicChapterStagingPath(outMp4Path);
   try {
+    if (cacheMetaPath) {
+      try { if (fs.existsSync(cacheMetaPath)) fs.unlinkSync(cacheMetaPath); } catch {}
+    }
     if (isAborted()) throw new Error(`Aborted before starting ${chapter.id}`);
     cdp = await launchCdp(browserExe, tmpProfileDir);
     registerHandle(cdp);
@@ -546,7 +493,7 @@ async function renderChapterSegment({
       '-c:v', 'libx264', '-preset', 'medium', '-crf', '16', '-profile:v', 'high', '-level', '4.1',
       '-pix_fmt', 'yuv420p', '-r', String(SHOWCASE_META.fps), '-g', '60', '-bf', '2',
       '-video_track_timescale', '15360',
-      outMp4Path,
+      tmpMp4Path,
     ], { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true });
     ffCtrl = createFfmpegPipeController(ff);
     registerHandle(ffCtrl);
@@ -569,11 +516,13 @@ async function renderChapterSegment({
     await ffCtrl.finish();
     unregisterHandle(ffCtrl);
     ffCtrl = null;
+    fs.renameSync(tmpMp4Path, outMp4Path);
   } finally {
     unregisterHandle(ffCtrl);
     unregisterHandle(cdp);
     try { ffCtrl?.abort?.(); } catch {}
     try { cdp?.close?.(); } catch {}
+    try { if (fs.existsSync(tmpMp4Path)) fs.unlinkSync(tmpMp4Path); } catch {}
   }
 }
 
@@ -756,22 +705,19 @@ async function main() {
           port: staticSrv.port,
           htmlRelPath,
           outMp4Path: job.outMp4Path,
+          cacheMetaPath: job.cacheMetaPath,
           tmpProfileDir: profDir,
           isAborted: ctx.isAborted,
           registerHandle: ctx.registerHandle,
           unregisterHandle: ctx.unregisterHandle,
         });
-        fs.writeFileSync(
-          job.cacheMetaPath,
-          JSON.stringify({
-            cacheKey: job.cacheKey,
-            chapterId: job.chapter.id,
-            startFrame: job.startFrame,
-            endFrame: job.endFrame,
-            updatedAt: new Date().toISOString(),
-          }, null, 2),
-          'utf8'
-        );
+        writeChapterCacheMetaAtomic(job.cacheMetaPath, {
+          cacheKey: job.cacheKey,
+          chapterId: job.chapter.id,
+          startFrame: job.startFrame,
+          endFrame: job.endFrame,
+          updatedAt: new Date().toISOString(),
+        });
       },
     });
 

@@ -715,7 +715,7 @@ export async function auditUiViewports(targetUrlOrHtmlPath = '', rawOpts = {}) {
     }
     try { ws?.close(); } catch {}
     if (proc) {
-      if (process.platform === 'win32' && proc.pid) {
+      if (process.platform === 'win32' && proc.pid && proc.exitCode === null && proc.signalCode === null) {
         try {
           execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
             stdio: 'ignore',

@@ -55,7 +55,8 @@ export function findBrowserExecutable() {
  */
 export function killBrowser(proc) {
   if (!proc) return;
-  if (process.platform === 'win32' && proc.pid) {
+  const stillRunning = proc.exitCode == null && proc.signalCode == null && !proc.killed;
+  if (process.platform === 'win32' && proc.pid && stillRunning) {
     try {
       execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
         stdio: 'ignore',
@@ -65,7 +66,7 @@ export function killBrowser(proc) {
     } catch {}
   }
   try {
-    if (!proc.killed) proc.kill('SIGKILL');
+    if (proc.exitCode == null && proc.signalCode == null && !proc.killed) proc.kill('SIGKILL');
   } catch {}
 }
 
@@ -109,6 +110,7 @@ export function createFfmpegPipeController(
 
     ff.stderr?.on('data', (c) => {
       ffStderr += c.toString('utf8');
+      if (ffStderr.length > 32768) ffStderr = ffStderr.slice(-16384);
     });
     ff.once('error', (err) => {
       exited = true;
@@ -222,7 +224,8 @@ export function createFfmpegPipeController(
 
   const abort = () => {
     try { ff.stdin?.destroy?.(); } catch {}
-    if (process.platform === 'win32' && ff.pid) {
+    const stillRunning = ff.exitCode == null && ff.signalCode == null && !ff.killed;
+    if (process.platform === 'win32' && ff.pid && stillRunning) {
       try {
         execFileSync('taskkill', ['/PID', String(ff.pid), '/T', '/F'], {
           stdio: 'ignore',
@@ -232,7 +235,7 @@ export function createFfmpegPipeController(
       } catch {}
     }
     try {
-      if (!ff.killed && ff.exitCode === null) ff.kill('SIGKILL');
+      if (!ff.killed && ff.exitCode == null && ff.signalCode == null) ff.kill('SIGKILL');
     } catch {}
   };
 
