@@ -800,7 +800,27 @@
       'Тонкая настройка диалога и промптов': 'Fine-tune dialog & prompts',
       'Авто M+ · Full': 'Auto M+ · Full',
       'Дежурный': 'Standby',
-      'Разведка и токены': 'Recon & Tokens'
+      'Разведка и токены': 'Recon & Tokens',
+      'Механика по масштабу задачи': 'Behavior by task scale',
+      'Автопилот по масштабу задачи': 'Autopilot by task scale',
+      'Спрашивать план до кода': 'Ask plan before code',
+      'Порог Pre-Task Gate': 'Pre-Task Gate threshold',
+      'Умн. связка': 'Smart-Synergy',
+      'Опрос развилок (Grill-Me)': 'Decision interview (Grill-Me)',
+      'Короткое интервью по спорным развилкам до правок': 'Short decision-tree interview before edits',
+      'Внутреннее ТЗ (Auto-Spec)': 'Internal Spec (Auto-Spec)',
+      'Карта файлов и контрактов до кода': 'File & contract spec before edits',
+      'Стиль кода и плотность ответа': 'Code reuse & response brevity',
+      'Порог старшей модели': 'Senior model threshold',
+      'Переход с Hydrogen на Neon / Carbon': 'Switch from Hydrogen to Neon / Carbon',
+      'Плашка модели в ответе': 'Model badge in replies',
+      'Итог режима и навыков в чате на M+': 'Mode & skills summary in chat on M+',
+      'Порог запуска Роя': 'Swarm activation scale',
+      'Спрос': 'Ask',
+      'Воркеры:': 'Workers:',
+      'Ревизор': 'Verifier',
+      'Превью до кода:': 'Pre-code preview:',
+      'Источник:': 'Source:'
     };
 
     const UI_RU_TO_EN_ATTR = {

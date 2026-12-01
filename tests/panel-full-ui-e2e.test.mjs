@@ -3407,7 +3407,7 @@ test('12. Phase 2 Variant C: Left mini-rail, embedded Sticky Progress, native Un
           b.offsetLeft = 0;
           b.offsetTop = idx * 42;
         });
-        const swarmGroup = document.getElementById('swarmModeGroup');
+        const swarmGroup = document.getElementById('swarmWorkerTierGroup');
         const swarmBtns = swarmGroup ? swarmGroup.querySelectorAll('button.win-btn') : [];
         swarmBtns.forEach(function (b, idx) {
           b.offsetWidth = 64;

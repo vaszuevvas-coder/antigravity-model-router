@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-0PtdyYhfrD2t0TTFvt3beOT9GDEtkcvKxwRJ9B63+b0='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-dv2skd8tON+d2Sk83bNNXS+SIDpZzJSKK19pRQeWtO8='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -14059,6 +14059,693 @@
       border-color: rgba(9, 9, 11, 0.12);
     }
 
+    /* ============================================================================
+       BEHAVIOR S-XL MATRIX & FRAMELESS EDITORIAL DE-BOX (Поведение, Память, Настройки)
+       ============================================================================ */
+    .full-workspace-shell > .window-body .editorial-section {
+      border-top: 0;
+    }
+
+    /* Sleek hairline 2-column mode switcher (replaces chunky boxed mode cards) */
+    .full-workspace-shell > .window-body .editorial-mode-strip {
+      gap: 0 !important;
+      border-top: 1px solid var(--border-hairline);
+      border-bottom: 1px solid var(--border-hairline);
+      margin-bottom: 10px;
+    }
+
+    .full-workspace-shell > .window-body .editorial-mode-strip > .mode-card {
+      background: transparent !important;
+      border: none !important;
+      border-radius: 0 !important;
+      box-shadow: none !important;
+      padding: 9px 12px 10px !important;
+      position: relative;
+      transition: background var(--motion-micro) ease;
+    }
+
+    .full-workspace-shell > .window-body .editorial-mode-strip > .mode-card + .mode-card {
+      border-left: 1px solid var(--border-hairline) !important;
+    }
+
+    .full-workspace-shell > .window-body .editorial-mode-strip > .mode-card:hover {
+      background: var(--glass-hover) !important;
+    }
+
+    .full-workspace-shell > .window-body .editorial-mode-strip > .mode-card.active-card {
+      background: rgba(255, 255, 255, 0.035) !important;
+      box-shadow: inset 0 -2px 0 var(--accent-cyan) !important;
+    }
+
+    /* Behavior S / M / L / XL Matrix */
+    .editorial-matrix-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+    }
+
+    .editorial-matrix-group {
+      display: none;
+      flex-direction: column;
+      margin-top: 0 !important;
+      padding: 0 !important;
+      border: none !important;
+      background: transparent !important;
+    }
+
+    .editorial-matrix-group.visible {
+      display: flex !important;
+    }
+
+    .bmx-head {
+      display: grid;
+      grid-template-columns: minmax(168px, 1fr) 34px 34px 34px 34px 144px;
+      gap: 4px;
+      align-items: center;
+      padding: 2px 2px 6px;
+      border-bottom: 1px solid var(--border-subtle);
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+    }
+
+    .bmx-col-scale {
+      text-align: center;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    .bmx-col-extra {
+      text-align: right;
+      padding-right: 2px;
+    }
+
+    .bmx-row {
+      display: grid;
+      grid-template-columns: minmax(168px, 1fr) 148px 144px;
+      gap: 8px;
+      align-items: center;
+      padding: 8px 2px;
+      border-bottom: 1px solid var(--border-hairline);
+      transition: background var(--motion-micro) ease;
+    }
+
+    .bmx-row:hover {
+      background: rgba(255, 255, 255, 0.02);
+    }
+
+    .bmx-row-shared {
+      border-bottom: 1px solid var(--border-hairline);
+    }
+
+    .bmx-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .bmx-title {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-main);
+      line-height: 1.25;
+    }
+
+    .bmx-sub {
+      font-size: 10px;
+      color: var(--text-sub);
+      line-height: 1.3;
+    }
+
+    .bmx-meta-inline {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .bmx-cells-with-extra {
+      display: contents;
+    }
+
+    .bmx-cells {
+      display: grid !important;
+      grid-template-columns: repeat(4, 34px);
+      gap: 4px;
+      align-items: center;
+      justify-content: center;
+      background: transparent !important;
+      border: none !important;
+      padding: 0 !important;
+      box-shadow: none !important;
+    }
+
+    .bmx-scale-group > .seg-active-pill,
+    .bmx-cells > .seg-active-pill {
+      display: none !important;
+    }
+
+    .bmx-cell {
+      display: inline-flex !important;
+      align-items: center;
+      justify-content: center;
+      height: 24px !important;
+      min-height: 24px !important;
+      width: 34px;
+      padding: 0 !important;
+      margin: 0 !important;
+      border-radius: var(--r-sm) !important;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important;
+      font-size: 10px !important;
+      font-weight: 600 !important;
+      color: var(--text-muted) !important;
+      background: transparent !important;
+      border: 1px solid var(--border-hairline) !important;
+      box-shadow: none !important;
+      transition: background var(--motion-micro) ease, border-color var(--motion-micro) ease, color var(--motion-micro) ease;
+    }
+
+    button.bmx-cell:hover {
+      border-color: var(--border-strong) !important;
+      color: var(--text-main) !important;
+      background: var(--glass-hover) !important;
+    }
+
+    .bmx-cell[data-covered="true"] {
+      background: rgba(45, 212, 191, 0.13) !important;
+      border-color: rgba(45, 212, 191, 0.38) !important;
+      color: var(--text-main) !important;
+    }
+
+    button.bmx-cell.active,
+    .bmx-scale-group.has-sliding-pill > button.bmx-cell.active {
+      background: rgba(45, 212, 191, 0.25) !important;
+      border-color: var(--accent-cyan) !important;
+      color: var(--ui-active-ink) !important;
+      font-weight: 700 !important;
+    }
+
+    .bmx-cell[data-synergy-skip="true"] {
+      border-style: dashed !important;
+      opacity: 0.68;
+    }
+
+    .bmx-cell-tail {
+      pointer-events: none;
+      cursor: default;
+    }
+
+    .bmx-cell-dim {
+      opacity: 0.42;
+      border-style: dashed !important;
+      pointer-events: none;
+    }
+
+    .bmx-extra {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .bmx-off-btn,
+    .bmx-pill-btn {
+      padding: 3px 7px !important;
+      font-size: 10px !important;
+      min-height: 24px !important;
+      border-radius: var(--r-sm) !important;
+      background: transparent !important;
+      border: 1px solid var(--border-hairline) !important;
+      color: var(--text-sub) !important;
+    }
+
+    .bmx-off-btn:hover,
+    .bmx-pill-btn:hover {
+      border-color: var(--border-strong) !important;
+      color: var(--text-main) !important;
+    }
+
+    .bmx-off-btn.active,
+    .bmx-pill-btn.active {
+      background: var(--ui-active-bg) !important;
+      border-color: var(--ui-active-border) !important;
+      color: var(--ui-active-ink) !important;
+      font-weight: 600 !important;
+    }
+
+    .bmx-swarm-specials {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      flex-wrap: nowrap;
+    }
+
+    .bmx-swarm-specials .bmx-pill-btn {
+      padding: 3px 5.5px !important;
+      font-size: 9.5px !important;
+    }
+
+    .bmx-inline-switch {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      font-size: 10px;
+      color: var(--text-sub);
+      user-select: none;
+    }
+
+    .bmx-inline-switch:hover {
+      color: var(--text-main);
+    }
+
+    .bmx-inline-switch input[type="checkbox"] {
+      appearance: none;
+      -webkit-appearance: none;
+      width: 28px;
+      height: 16px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid var(--border-strong);
+      position: relative;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background var(--motion-micro) ease, border-color var(--motion-micro) ease;
+    }
+
+    .bmx-inline-switch input[type="checkbox"]::after {
+      content: '';
+      position: absolute;
+      top: 1.5px;
+      left: 1.5px;
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: var(--text-sub);
+      transition: transform var(--motion-micro) ease, background var(--motion-micro) ease;
+    }
+
+    .bmx-inline-switch input[type="checkbox"]:checked {
+      background: var(--ui-switch-bg);
+      border-color: var(--ui-switch-border);
+    }
+
+    .bmx-inline-switch input[type="checkbox"]:checked::after {
+      transform: translateX(12px);
+      background: var(--ui-switch-knob);
+    }
+
+    .bmx-mini-seg {
+      background: transparent !important;
+      border: none !important;
+      padding: 0 !important;
+      margin: 0 !important;
+      display: inline-flex !important;
+    }
+
+    .bmx-mini-seg.is-sub-disabled {
+      opacity: 0.4;
+      pointer-events: none;
+    }
+
+    .bmx-mini-seg-inner {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+    }
+
+    .bmx-mini-seg-inner .win-btn {
+      padding: 1px 6px !important;
+      font-size: 9.5px !important;
+      min-height: 18px !important;
+      border-radius: var(--r-sm) !important;
+      background: transparent !important;
+      border: 1px solid transparent !important;
+      color: var(--text-muted) !important;
+    }
+
+    .bmx-mini-seg-inner .win-btn.active {
+      background: var(--ui-active-bg) !important;
+      border-color: var(--border-strong) !important;
+      color: var(--text-main) !important;
+    }
+
+    /* Compact flat rows under matrix (Crew, Design Gate) */
+    .editorial-flat-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 14px;
+      padding: 9px 2px;
+      border-bottom: 1px solid var(--border-hairline);
+    }
+
+    .bmx-flat-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-sub);
+      white-space: nowrap;
+    }
+
+    .bmx-crew-models,
+    .bmx-crew-guards,
+    .editorial-design-pair {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .bmx-guard-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border-hairline);
+      background: transparent;
+      font-size: 10.5px;
+      color: var(--text-sub);
+      cursor: pointer;
+      user-select: none;
+      transition: border-color var(--motion-micro) ease, color var(--motion-micro) ease, background var(--motion-micro) ease;
+    }
+
+    .bmx-guard-chip:hover {
+      border-color: var(--border-strong);
+      color: var(--text-main);
+    }
+
+    .bmx-guard-chip:has(input:checked) {
+      border-color: rgba(45, 212, 191, 0.45);
+      background: rgba(45, 212, 191, 0.10);
+      color: var(--text-main);
+    }
+
+    .bmx-guard-chip input[type="checkbox"] {
+      width: 12px;
+      height: 12px;
+      margin: 0;
+      accent-color: var(--accent-cyan);
+      cursor: pointer;
+    }
+
+    .bmx-guard-chip code {
+      font-size: 10px;
+      color: var(--text-sub);
+    }
+
+    .swarm-editorial-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .swarm-inline-headline {
+      font-size: 10.5px;
+      color: var(--text-sub);
+    }
+
+    .editorial-design-strip {
+      border-top: 1px solid var(--border-hairline);
+    }
+
+    /* Ghost segmented controls inside editorial sections (no heavy nested dark troughs) */
+    .editorial-section .win-btn-group.bmx-ghost-seg,
+    .editorial-section .win-btn-group.bmx-compact-seg {
+      background: transparent !important;
+      border-color: transparent !important;
+      padding: 0 !important;
+      gap: 2px;
+    }
+
+    .editorial-section .win-btn-group.bmx-ghost-seg > .win-btn,
+    .editorial-section .win-btn-group.bmx-compact-seg > .win-btn {
+      padding: 3px 8px !important;
+      font-size: 10.5px !important;
+      border-radius: var(--r-sm) !important;
+      border: 1px solid transparent !important;
+    }
+
+    .editorial-section .win-btn-group.bmx-ghost-seg > .win-btn:hover,
+    .editorial-section .win-btn-group.bmx-compact-seg > .win-btn:hover {
+      background: var(--glass-hover) !important;
+      color: var(--text-main) !important;
+    }
+
+    .editorial-section .editorial-accordion {
+      margin-top: 0 !important;
+      border: none !important;
+      border-bottom: 1px solid var(--border-hairline) !important;
+      border-radius: 0 !important;
+      background: transparent !important;
+    }
+
+    .editorial-section .editorial-accordion > .tune-section-head {
+      background: transparent !important;
+      border-radius: 0 !important;
+      padding: 8px 2px !important;
+    }
+
+    .editorial-section .editorial-accordion > .tune-section-head:hover {
+      background: var(--glass-hover) !important;
+    }
+
+    /* ============================================================================
+       DE-BOX: ПАМЯТЬ И НАСТРОЙКИ (Убираем «матрёшку» карточек — чистые hairline-линии)
+       ============================================================================ */
+    .full-workspace-shell > .window-body .editorial-section .bento-tile,
+    .full-workspace-shell > .window-body .editorial-section .bento-toggle-tile,
+    .full-workspace-shell > .window-body .editorial-section .bento-control-tile,
+    .full-workspace-shell > .window-body .editorial-section .memory-hub-tile,
+    .full-workspace-shell > .window-body .editorial-section .bento-guard-checks-tile {
+      background: transparent !important;
+      border: none !important;
+      border-radius: 0 !important;
+      box-shadow: none !important;
+    }
+
+    /* Память: Контекст эпохи и разведка (2 колонки через 1px вертикальный hairline) */
+    #memoryContextCard .memory-context-grid {
+      gap: 0 !important;
+      border-top: 1px solid var(--border-hairline);
+      border-bottom: 1px solid var(--border-hairline);
+    }
+
+    #memoryContextCard .memory-context-tile {
+      padding: 10px 12px 10px 2px !important;
+    }
+
+    #memoryContextCard .memory-context-tile + .memory-context-tile {
+      padding: 10px 2px 10px 14px !important;
+      border-left: 1px solid var(--border-hairline) !important;
+    }
+
+    #memoryContextCard #intelBudgetSection {
+      border: none !important;
+      border-top: 1px solid var(--border-hairline) !important;
+      border-radius: 0 !important;
+      margin-top: 8px !important;
+      padding-top: 4px !important;
+      background: transparent !important;
+    }
+
+    #memoryContextCard #intelBudgetSection > .tune-section-head {
+      background: transparent !important;
+      padding: 6px 2px !important;
+    }
+
+    /* Память: База опыта — 2 плоских тумблера в одну полосу + underline-табы без внешней коробки */
+    #expertKnowledgeBox .bento-quick-toggles {
+      gap: 0 !important;
+      border-top: 1px solid var(--border-hairline);
+      border-bottom: 1px solid var(--border-hairline);
+      margin-bottom: 6px;
+    }
+
+    #expertKnowledgeBox .bento-toggle-tile {
+      padding: 8px 12px 8px 2px !important;
+    }
+
+    #expertKnowledgeBox .bento-toggle-tile + .bento-toggle-tile {
+      padding: 8px 2px 8px 14px !important;
+      border-left: 1px solid var(--border-hairline) !important;
+    }
+
+    #expertKnowledgeBox .memory-hub-tile {
+      padding: 4px 0 0 !important;
+    }
+
+    #expertKnowledgeBox .bento-subtabs-bar {
+      background: transparent !important;
+      border: none !important;
+      border-bottom: 1px solid var(--border-hairline) !important;
+      border-radius: 0 !important;
+      padding: 0 0 6px !important;
+      gap: 4px;
+    }
+
+    /* Настройки: Язык и профиль — 1 единая 3-колоночная hairline-полоса */
+    #expertProfileCard .profile-settings-grid {
+      gap: 0 !important;
+      border-top: 1px solid var(--border-hairline);
+      border-bottom: 1px solid var(--border-hairline);
+    }
+
+    #expertProfileCard .bento-control-tile {
+      padding: 9px 12px 9px 2px !important;
+    }
+
+    #expertProfileCard .bento-control-tile + .bento-control-tile {
+      padding: 9px 12px !important;
+      border-left: 1px solid var(--border-hairline) !important;
+    }
+
+    #expertProfileCard .bento-control-tile:last-child {
+      padding-right: 2px !important;
+    }
+
+    /* Настройки: Профиль хуков и контуры — единый безрамочный поток */
+    #expertGuardrailsCard > .bento-grid-2 {
+      gap: 0 !important;
+      border-top: 1px solid var(--border-hairline);
+      border-bottom: 1px solid var(--border-hairline);
+    }
+
+    #expertGuardrailsCard > .bento-grid-2 > .bento-control-tile {
+      padding: 10px 14px 10px 2px !important;
+    }
+
+    #expertGuardrailsCard > .bento-grid-2 > .bento-control-tile + .bento-control-tile {
+      padding: 10px 2px 10px 14px !important;
+      border-left: 1px solid var(--border-hairline) !important;
+    }
+
+    #expertGuardrailsCard > .bento-tile {
+      margin-top: 0 !important;
+      padding: 0 !important;
+    }
+
+    #expertGuardrailsCard #safetyContoursSection {
+      border: none !important;
+      border-bottom: 1px solid var(--border-hairline) !important;
+      border-radius: 0 !important;
+      background: transparent !important;
+    }
+
+    #expertGuardrailsCard #safetyContoursSection > .tune-section-head {
+      background: transparent !important;
+      padding: 9px 2px !important;
+    }
+
+    #expertGuardrailsCard #safetyContoursSection > .tune-section-head:hover {
+      background: var(--glass-hover) !important;
+    }
+
+    #expertGuardrailsCard .bento-guard-row {
+      padding: 9px 2px !important;
+      border-bottom: 1px solid var(--border-hairline);
+    }
+
+    /* Настройки: Навыки ИИ-Пилота — без вложенной рамки вокруг списка */
+    #skillsSectionCard > .bento-tile {
+      padding: 4px 0 0 !important;
+    }
+
+    #skillsSectionCard #skillsContainer {
+      background: transparent !important;
+      border: none !important;
+      border-top: 1px solid var(--border-hairline) !important;
+      border-radius: 0 !important;
+      padding: 4px 0 8px !important;
+    }
+
+    /* Responsive Matrix & De-box fallback for narrow sidebar widths (<560px) */
+    @media (max-width: 560px) {
+      .bmx-head {
+        display: none;
+      }
+
+      .bmx-row {
+        grid-template-columns: 1fr;
+        gap: 6px;
+        padding: 9px 2px;
+      }
+
+      .bmx-cells {
+        justify-content: flex-start;
+      }
+
+      .bmx-extra {
+        justify-content: flex-start;
+      }
+
+      #memoryContextCard .memory-context-tile + .memory-context-tile,
+      #expertKnowledgeBox .bento-toggle-tile + .bento-toggle-tile,
+      #expertProfileCard .bento-control-tile + .bento-control-tile,
+      #expertGuardrailsCard > .bento-grid-2 > .bento-control-tile + .bento-control-tile {
+        border-left: none !important;
+        border-top: 1px solid var(--border-hairline) !important;
+        padding-left: 2px !important;
+      }
+    }
+
+    /* Light-theme (swiss_mono_light) tokenized overrides for Matrix & Editorial De-Box */
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .editorial-section .bento-tile,
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .editorial-section .bento-toggle-tile,
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .editorial-section .bento-control-tile,
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .editorial-section .memory-hub-tile,
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .editorial-section .bento-guard-checks-tile,
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .editorial-mode-strip > .mode-card {
+      background: transparent !important;
+      border-color: var(--border-hairline) !important;
+      box-shadow: none !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .editorial-mode-strip > .mode-card.active-card {
+      background: rgba(9, 9, 11, 0.035) !important;
+      box-shadow: inset 0 -2px 0 var(--text-main) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .bmx-cell[data-covered="true"] {
+      background: rgba(13, 115, 104, 0.11) !important;
+      border-color: rgba(13, 115, 104, 0.36) !important;
+      color: var(--text-main) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] button.bmx-cell.active,
+    body[data-panel-theme="swiss_mono_light"] .bmx-scale-group.has-sliding-pill > button.bmx-cell.active {
+      background: var(--text-main) !important;
+      border-color: var(--text-main) !important;
+      color: var(--c-white) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .bmx-guard-chip:has(input:checked) {
+      border-color: rgba(13, 115, 104, 0.44);
+      background: rgba(13, 115, 104, 0.09);
+      color: var(--text-main);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .bmx-inline-switch input[type="checkbox"] {
+      background: rgba(9, 9, 11, 0.08);
+      border-color: var(--border-strong);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .bmx-inline-switch input[type="checkbox"]:checked {
+      background: rgba(13, 115, 104, 0.18);
+      border-color: rgba(13, 115, 104, 0.56);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .bmx-inline-switch input[type="checkbox"]:checked::after {
+      background: var(--c-emerald-forest);
+    }
+
+
   </style>
 </head>
 <body data-subscription-tier="pro" data-panel-view="full">
@@ -14450,15 +15137,15 @@
         </div>
       </section>
 
-      <!-- 2. ПОВЕДЕНИЕ: РЕЖИМ РАБОТЫ АГЕНТА -->
-      <section class="lg-card" id="agentModeCard" data-tab-panel="behavior">
+      <!-- 2. ПОВЕДЕНИЕ: МАТРИЦА S–XL И РЕЖИМ РАБОТЫ АГЕНТА -->
+      <section class="lg-card editorial-section behavior-matrix-section" id="agentModeCard" data-tab-panel="behavior">
         <div class="lg-card-head">
           <span class="lg-card-title" title="Что делает: задаёт политику диалога и выбора моделей (спрашивать ли план перед правками, глубина интервью, стиль кода и лаконичность).
 Зачем: балансирует между скоростью работы и жёстким контролем над изменениями.">Режим работы агента</span>
         </div>
 
-        <!-- Выбор режима 50/50 -->
-        <div class="bento-mode-grid">
+        <!-- Компактный безрамочный выбор режима 50/50 -->
+        <div class="bento-mode-grid editorial-mode-strip">
           <button type="button" id="mode-advisor" class="mode-card" data-action="setAdvisorMode" data-arg="true">
             <span class="card-head">
               <span class="card-name" title="Что делает: перед началом правок оценивает масштаб задачи (S/M/L/XL), подбирает модель и при необходимости задаёт уточняющие вопросы.
@@ -14484,65 +15171,99 @@
           </button>
         </div>
 
-        <!-- Параметры выбранного режима (100% ширины) -->
-        <div class="bento-tile bento-mode-params">
+        <!-- Единая Матрица поведения S / M / L / XL (без вложенных карточек) -->
+        <div class="editorial-matrix-wrap">
           <div class="card-desc ui-hint-collapsed">
             Агент оценивает задачу и предлагает оптимальную связку моделей и навыков перед стартом.
           </div>
-          <div id="advisorBox" class="sub-settings settings-group-list">
-            <div class="control-row">
-              <span title="Что делает: выбирает, начиная с какого масштаба задачи показывать окно подтверждения плана (Pre-Task Gate).
-Зачем: позволяет делать мелкие правки без пауз, но спрашивать перед крупными.">Спрашивать в чате:</span>
-              <div class="win-btn-group" id="confirmThresholdGroup">
-                <button type="button" class="win-btn" data-val="ALL" data-action="setConfirmThreshold" data-arg="ALL" title="Перед любой задачей (S, M, L, XL)">Всегда</button>
-                <button type="button" class="win-btn" data-val="M" data-action="setConfirmThreshold" data-arg="M" title="Мелкие задачи S делать сразу, спрашивать начиная со средних M">От M+</button>
-                <button type="button" class="win-btn" data-val="L" data-action="setConfirmThreshold" data-arg="L" title="Задачи S и M делать сразу, спрашивать только на крупных L/XL">Только L/XL</button>
+
+          <div id="advisorBox" class="sub-settings editorial-matrix-group">
+            <div class="bmx-head" aria-hidden="true">
+              <span class="bmx-col-label" data-i18n-ru="Механика по масштабу задачи" data-i18n-en="Behavior by task scale">Механика по масштабу задачи</span>
+              <span class="bmx-col-scale">S</span>
+              <span class="bmx-col-scale">M</span>
+              <span class="bmx-col-scale">L</span>
+              <span class="bmx-col-scale">XL</span>
+              <span class="bmx-col-extra" data-i18n-ru="Режим" data-i18n-en="Mode">Режим</span>
+            </div>
+
+            <!-- Строка 1: План до кода -->
+            <div class="bmx-row" id="bmxRowConfirm">
+              <div class="bmx-meta">
+                <span class="bmx-title" title="Что делает: выбирает, начиная с какого масштаба задачи показывать окно подтверждения плана (Pre-Task Gate).
+Зачем: позволяет делать мелкие правки без пауз, но спрашивать перед крупными.">Спрашивать план до кода</span>
+                <span class="bmx-sub" id="bmxConfirmSub">Порог Pre-Task Gate</span>
+              </div>
+              <div class="bmx-cells win-btn-group bmx-scale-group" id="confirmThresholdGroup" role="group" aria-label="Спрашивать в чате">
+                <button type="button" class="win-btn bmx-cell" data-val="ALL" data-scale="S" data-action="setConfirmThreshold" data-arg="ALL" title="Перед любой задачей (S, M, L, XL)">S</button>
+                <button type="button" class="win-btn bmx-cell" data-val="M" data-scale="M" data-action="setConfirmThreshold" data-arg="M" title="Мелкие задачи S делать сразу, спрашивать начиная со средних M">M</button>
+                <button type="button" class="win-btn bmx-cell" data-val="L" data-scale="L" data-action="setConfirmThreshold" data-arg="L" title="Задачи S и M делать сразу, спрашивать только на крупных L/XL">L</button>
+                <span class="bmx-cell bmx-cell-tail" data-scale="XL" title="Крупные задачи XL всегда подтверждаются в режиме Советника">XL</span>
+              </div>
+              <div class="bmx-extra">
+                <label class="bmx-inline-switch" id="orchestratorSmartSynergyLabel" title="Когда выбран Orchestrator (Neon), штатный движок сам передаёт правки на Hydrogen (-24% квоты), поэтому на S/M лишние опросы не показываются">
+                  <span class="bmx-inline-switch-lbl" data-i18n-ru="Умн. связка" data-i18n-en="Smart-Synergy">Умн. связка</span>
+                  <input type="checkbox" id="chk-orchestratorSmartSynergy" data-action="toggleOption" data-key="orchestratorSmartSynergy" aria-label="Orchestrator Smart-Synergy" />
+                </label>
               </div>
             </div>
-            <div class="tune-section-box is-inline-accordion" id="advisorFineTuneSection">
-              <button type="button" class="tune-section-head" data-action="toggleInlineSection" data-arg="advisorFineTuneSection" aria-expanded="false" title="Дополнительные правила интервью перед кодом, компиляции внутреннего ТЗ, переиспользования кода и плотности ответов">
-                <span class="tune-summary-label" data-i18n-ru="Тонкая настройка диалога и промптов" data-i18n-en="Fine-tune dialog &amp; prompts">Тонкая настройка диалога и промптов</span>
-                <span class="tune-count-pill" id="advisorFineTuneBadge">Авто M+ · Full</span>
+
+            <!-- Строка 2: Опрос развилок (Grill-Me) -->
+            <div class="bmx-row" id="bmxRowGrill">
+              <div class="bmx-meta">
+                <span class="bmx-title" title="Что делает: перед написанием кода проводит короткое интервью по развилкам архитектуры и крайним случаям (метод Grill-Me).
+Зачем: проясняет спорные места до редактирования файлов и снижает риск переделок.">Опрос развилок (Grill-Me)</span>
+                <span class="bmx-sub" id="grillModeHint">Короткое интервью по спорным развилкам до правок</span>
+              </div>
+              <div class="bmx-cells-with-extra" id="grillModeGroup" role="group" aria-label="Детальный опрос Grill-Me">
+                <div class="bmx-cells">
+                  <button type="button" class="win-btn bmx-cell" data-val="always" data-scale="S" data-action="setGrillMode" data-arg="always" title="Всегда проводить детальный опрос по развилкам перед реализацией">S</button>
+                  <button type="button" class="win-btn bmx-cell active" data-val="auto" data-scale="M" data-action="setGrillMode" data-arg="auto" title="Предлагать выбор детального опроса в окне Pre-Task Gate для задач M/L/XL">M</button>
+                  <span class="bmx-cell bmx-cell-tail" data-scale="L">L</span>
+                  <span class="bmx-cell bmx-cell-tail" data-scale="XL">XL</span>
+                </div>
+                <div class="bmx-extra">
+                  <button type="button" class="win-btn bmx-off-btn" data-val="off" data-action="setGrillMode" data-arg="off" title="Не предлагать углублённый опрос по дереву решений">Выкл</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Строка 3: Внутреннее ТЗ (Auto-Spec) -->
+            <div class="bmx-row" id="bmxRowAutoSpec">
+              <div class="bmx-meta">
+                <span class="bmx-title" title="Что делает: перед планом и правками агент сам изучает файлы, строки и зависимости и скрытно собирает для себя подробное внутреннее ТЗ-промпт в размышлениях.
+Зачем: даёт глубину ручной команды «напиши промпт» автоматически, без вывода лишнего текста в чат.">Внутреннее ТЗ (Auto-Spec)</span>
+                <div class="bmx-meta-inline">
+                  <span class="bmx-sub" id="autoSpecModeHint">Карта файлов и контрактов до кода</span>
+                  <div class="bmx-mini-seg win-btn-group" id="autoSpecOutputRow">
+                    <div class="bmx-mini-seg-inner" id="autoSpecOutputGroup">
+                      <button type="button" class="win-btn active" data-val="thinking" data-action="setAutoSpecOutput" data-arg="thinking" title="Скрытно в размышлениях, не засоряя чат">Скрыто</button>
+                      <button type="button" class="win-btn" data-val="chat" data-action="setAutoSpecOutput" data-arg="chat" title="Выводить компактный детальный ТЗ-промпт в чат перед выполнением">В чат</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="bmx-cells-with-extra" id="autoSpecModeGroup" role="group" aria-label="Внутреннее ТЗ Auto-Spec">
+                <div class="bmx-cells">
+                  <button type="button" class="win-btn bmx-cell" data-val="always" data-scale="S" data-action="setAutoSpecMode" data-arg="always" title="Всегда скрытно собирать внутренний ТЗ-промпт перед любыми правками кода">S</button>
+                  <button type="button" class="win-btn bmx-cell active" data-val="auto" data-scale="M" data-action="setAutoSpecMode" data-arg="auto" title="Скрытно собирать внутренний ТЗ-промпт для задач M/L/XL и сложной архитектуры">M</button>
+                  <span class="bmx-cell bmx-cell-tail" data-scale="L">L</span>
+                  <span class="bmx-cell bmx-cell-tail" data-scale="XL">XL</span>
+                </div>
+                <div class="bmx-extra">
+                  <button type="button" class="win-btn bmx-off-btn" data-val="off" data-action="setAutoSpecMode" data-arg="off" title="Отключить автоматическую компиляцию внутреннего ТЗ-промпта">Выкл</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Свёрнутая строка: Стиль кода и текста (Ponytail / Caveman) -->
+            <div class="tune-section-box is-inline-accordion editorial-accordion" id="advisorFineTuneSection">
+              <button type="button" class="tune-section-head" data-action="toggleInlineSection" data-arg="advisorFineTuneSection" aria-expanded="false" title="Дополнительные правила переиспользования кода (Ponytail) и плотности ответов (Caveman)">
+                <span class="tune-summary-label" data-i18n-ru="Стиль кода и плотность ответа" data-i18n-en="Code reuse &amp; response brevity">Стиль кода и плотность ответа</span>
+                <span class="tune-count-pill" id="advisorFineTuneBadge">Авто M+ · Строгий</span>
                 <svg class="tune-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.5 4.25L6 7.75L9.5 4.25" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></svg>
               </button>
               <div class="inline-accordion-body advisor-fine-tune-body">
-                <div class="control-row control-row-jargon">
-                  <div class="control-label-stack">
-                    <span title="Что делает: перед написанием кода проводит короткое интервью по развилкам архитектуры и крайним случаям (метод Grill-Me).
-Зачем: проясняет спорные места до редактирования файлов и снижает риск переделок.">Детальный опрос (Grill-Me):</span>
-                    <span class="control-sub-hint" data-i18n-ru="Короткое интервью по спорным развилкам до правок кода" data-i18n-en="Short decision-tree interview before code edits">Короткое интервью по спорным развилкам до правок кода</span>
-                  </div>
-                  <div class="win-btn-group" id="grillModeGroup">
-                    <button type="button" class="win-btn" data-val="off" data-action="setGrillMode" data-arg="off" title="Не предлагать углублённый опрос по дереву решений">Выкл</button>
-                    <button type="button" class="win-btn active" data-val="auto" data-action="setGrillMode" data-arg="auto" title="Предлагать выбор детального опроса в окне Pre-Task Gate для сложных и размытых задач">Авто M+</button>
-                    <button type="button" class="win-btn" data-val="always" data-action="setGrillMode" data-arg="always" title="Всегда проводить детальный опрос по развилкам перед реализацией">Всегда</button>
-                  </div>
-                </div>
-                <div id="grillModeHint" class="ui-hint-collapsed" style="font-size: 10.5px; color: var(--text-sub); margin-top: 4px; line-height: 1.35;">
-                  Режим «Авто M+»: предлагает детальный опрос по развилкам в стартовом окне на крупных или новых задачах.
-                </div>
-                <div class="control-row control-row-jargon">
-                  <div class="control-label-stack">
-                    <span title="Что делает: перед планом и правками агент сам изучает файлы, строки и зависимости и скрытно собирает для себя подробное внутреннее ТЗ-промпт в размышлениях.
-Зачем: даёт глубину ручной команды «напиши промпт» автоматически, без вывода лишнего текста в чат.">Внутреннее ТЗ (Auto-Spec):</span>
-                    <span class="control-sub-hint" data-i18n-ru="Сборка карты файлов, контрактов и проверок перед кодом" data-i18n-en="Auto-compiles files, contracts &amp; checks before edits">Сборка карты файлов, контрактов и проверок перед кодом</span>
-                  </div>
-                  <div class="win-btn-group" id="autoSpecModeGroup">
-                    <button type="button" class="win-btn" data-val="off" data-action="setAutoSpecMode" data-arg="off" title="Отключить автоматическую компиляцию внутреннего ТЗ-промпта">Выкл</button>
-                    <button type="button" class="win-btn active" data-val="auto" data-action="setAutoSpecMode" data-arg="auto" title="Скрытно собирать внутренний ТЗ-промпт для задач M/L/XL и сложной архитектуры">Авто M+</button>
-                    <button type="button" class="win-btn" data-val="always" data-action="setAutoSpecMode" data-arg="always" title="Всегда скрытно собирать внутренний ТЗ-промпт перед любыми правками кода">Всегда</button>
-                  </div>
-                </div>
-                <div id="autoSpecModeHint" class="ui-hint-collapsed" style="font-size: 10.5px; color: var(--text-sub); margin-top: 4px; line-height: 1.35;">
-                  Режим «Авто M+»: на задачах M/L/XL агент сам собирает внутренний промпт по файлам, строкам и контрактам и сразу идёт по нему.
-                </div>
-                <div class="control-row control-row-sub" id="autoSpecOutputRow">
-                  <span title="Где показывать собранный ТЗ-промпт перед выполнением: скрытно в размышлениях или компактным блоком в чате.">Вывод ТЗ-промпта:</span>
-                  <div class="win-btn-group" id="autoSpecOutputGroup">
-                    <button type="button" class="win-btn active" data-val="thinking" data-action="setAutoSpecOutput" data-arg="thinking" title="Скрытно в размышлениях, не засоряя чат">Скрыто</button>
-                    <button type="button" class="win-btn" data-val="chat" data-action="setAutoSpecOutput" data-arg="chat" title="Выводить компактный детальный ТЗ-промпт в чат перед выполнением">В чат</button>
-                  </div>
-                </div>
                 <div class="control-row control-row-jargon">
                   <div class="control-label-stack">
                     <span title="Что делает: заставляет агента сначала искать готовые функции в проекте и стандартной библиотеке, прежде чем писать новый код с нуля.
@@ -14578,145 +15299,147 @@
             </div>
           </div>
 
-          <div id="autopilotBox" class="sub-settings settings-group-list">
-            <div class="control-row">
-              <span title="Что делает: определяет приоритет скорости/экономии против максимальной глубины рассуждений в автопилоте.
-Зачем: позволяет выбрать жёсткую экономию квоты (Hydrogen), баланс или старшие модели (Neon).">Шаблон:</span>
-              <div class="win-btn-group" id="strategyGroup">
-                <button type="button" class="win-btn" data-val="flash_dispatcher" data-action="selectStrategy" data-arg="flash_dispatcher" title="Что делает: направляет большинство задач на быстрый Gemini 4 Hydrogen, оставляя старшие модели лишь для критичных случаев.
-Зачем: максимальная скорость отклика и минимальный расход квоты.">Hydrogen</button>
-                <button type="button" class="win-btn" data-val="auto_balance" data-action="selectStrategy" data-arg="auto_balance" title="Что делает: автоматически подбирает модель по матрице 3D-триажа (Hydrogen для S/M, Orchestrator/Neon для сложных L/XL).
-Зачем: оптимальный баланс качества и квоты.">Авто-баланс</button>
-                <button type="button" class="win-btn" id="btnStrategyProArchitect" data-val="pro_architect" data-action="selectStrategy" data-arg="pro_architect" title="Максимальная точность и архитектурный контроль через Orchestrator (Neon) / Neon">Neon</button>
-              </div>
+          <!-- Ветка Автопилота в том же безрамочном матричном стиле -->
+          <div id="autopilotBox" class="sub-settings editorial-matrix-group">
+            <div class="bmx-head" aria-hidden="true">
+              <span class="bmx-col-label" data-i18n-ru="Автопилот по масштабу задачи" data-i18n-en="Autopilot by task scale">Автопилот по масштабу задачи</span>
+              <span class="bmx-col-scale">S</span>
+              <span class="bmx-col-scale">M</span>
+              <span class="bmx-col-scale">L</span>
+              <span class="bmx-col-scale">XL</span>
+              <span class="bmx-col-extra" data-i18n-ru="Профиль" data-i18n-en="Profile">Профиль</span>
             </div>
-            <div class="control-row">
-              <span id="heavyThresholdLabel" title="Что делает: задаёт порог сложности задачи, с которого автопилот переключается на старшую модель (Neon/Carbon).
-Зачем: не тратить тяжёлую модель на мелкие правки.">Порог Neon:</span>
-              <div class="win-btn-group" id="thresholdGroup">
-                <button type="button" class="win-btn" data-val="M" data-action="setThreshold" data-arg="M" title="Подключать старшую модель уже со средних задач M и выше">M+</button>
-                <button type="button" class="win-btn" data-val="L" data-action="setThreshold" data-arg="L" title="Подключать старшую модель на многофайловых/сложных задачах L и XL (рекомендуется)">L+</button>
-                <button type="button" class="win-btn" data-val="XL" data-action="setThreshold" data-arg="XL" title="Подключать старшую модель только на самых масштабных задачах XL">XL</button>
+            <div class="bmx-row" id="bmxRowThreshold">
+              <div class="bmx-meta">
+                <span class="bmx-title" id="heavyThresholdLabel" title="Что делает: задаёт порог сложности задачи, с которого автопилот переключается на старшую модель (Neon/Carbon).
+Зачем: не тратить тяжёлую модель на мелкие правки.">Порог старшей модели</span>
+                <span class="bmx-sub">Переход с Hydrogen на Neon / Carbon</span>
+              </div>
+              <div class="bmx-cells win-btn-group bmx-scale-group" id="thresholdGroup" role="group" aria-label="Порог Neon">
+                <span class="bmx-cell bmx-cell-dim" data-scale="S" title="Мелкие задачи S всегда идут на быстром Hydrogen">S</span>
+                <button type="button" class="win-btn bmx-cell" data-val="M" data-scale="M" data-action="setThreshold" data-arg="M" title="Подключать старшую модель уже со средних задач M и выше">M</button>
+                <button type="button" class="win-btn bmx-cell" data-val="L" data-scale="L" data-action="setThreshold" data-arg="L" title="Подключать старшую модель на многофайловых/сложных задачах L и XL (рекомендуется)">L</button>
+                <button type="button" class="win-btn bmx-cell" data-val="XL" data-scale="XL" data-action="setThreshold" data-arg="XL" title="Подключать старшую модель только на самых масштабных задачах XL">XL</button>
+              </div>
+              <div class="bmx-extra">
+                <div class="win-btn-group bmx-compact-seg" id="strategyGroup">
+                  <button type="button" class="win-btn" data-val="flash_dispatcher" data-action="selectStrategy" data-arg="flash_dispatcher" title="Направляет большинство задач на быстрый Gemini 4 Hydrogen">Hydrogen</button>
+                  <button type="button" class="win-btn" data-val="auto_balance" data-action="selectStrategy" data-arg="auto_balance" title="Автоматически подбирает модель по матрице 3D-триажа">Баланс</button>
+                  <button type="button" class="win-btn" id="btnStrategyProArchitect" data-val="pro_architect" data-action="selectStrategy" data-arg="pro_architect" title="Максимальная точность и архитектурный контроль через Orchestrator (Neon) / Neon">Neon</button>
+                </div>
               </div>
             </div>
           </div>
-        </div>
 
-        <!-- Отдельный ряд Bento-тумблеров: Умная связка, Плашка в ответе (Тариф перенесён в Настройки: Язык и профиль) -->
-        <div class="bento-grid-2 bento-quick-toggles">
-          <label class="toggle-row bento-tile bento-toggle-tile" id="orchestratorSmartSynergyLabel" title="Когда выбран Orchestrator (Neon), штатный движок сам передаёт правки на Hydrogen (-24% квоты), поэтому на S/M лишние опросы не показываются">
-            <span class="bento-toggle-meta">
-              <span class="bento-toggle-title">Умная связка Orchestrator</span>
-              <span class="bento-toggle-sub">Без опросов на S/M</span>
-            </span>
-            <input type="checkbox" id="chk-orchestratorSmartSynergy" data-action="toggleOption" data-key="orchestratorSmartSynergy" aria-label="Orchestrator Smart-Synergy" />
-          </label>
-
-          <label class="toggle-row bento-tile bento-toggle-tile" title="Что делает: добавляет компактную итоговую строку о режиме, сложности, модели и подключённых навыках на крупных задачах M/L/XL.
-Зачем: вы всегда видите, какая модель реально выполняла работу.">
-            <span class="bento-toggle-meta">
-              <span class="bento-toggle-title">Плашка в ответе</span>
-              <span class="bento-toggle-sub">Модель и скиллы на M+</span>
-            </span>
-            <input type="checkbox" id="chk-showBadge" data-action="toggleOption" data-key="showBadge" aria-label="Show Mode Badge" />
-          </label>
+          <!-- Общая строка матрицы: Плашка модели в ответе (активна на M / L / XL) -->
+          <div class="bmx-row bmx-row-shared" id="bmxRowBadge">
+            <div class="bmx-meta">
+              <span class="bmx-title" title="Что делает: добавляет компактную итоговую строку о режиме, сложности, модели и подключённых навыках на крупных задачах M/L/XL.
+Зачем: вы всегда видите, какая модель реально выполняла работу.">Плашка модели в ответе</span>
+              <span class="bmx-sub">Итог режима и навыков в чате на M+</span>
+            </div>
+            <div class="bmx-cells bmx-cells-readonly" id="bmxBadgeSpan" aria-hidden="true">
+              <span class="bmx-cell bmx-cell-dim" data-scale="S">S</span>
+              <span class="bmx-cell bmx-cell-tail" data-scale="M">M</span>
+              <span class="bmx-cell bmx-cell-tail" data-scale="L">L</span>
+              <span class="bmx-cell bmx-cell-tail" data-scale="XL">XL</span>
+            </div>
+            <div class="bmx-extra">
+              <label class="bmx-inline-switch" title="Показывать компактную плашку режима, модели и навыков на задачах M/L/XL">
+                <input type="checkbox" id="chk-showBadge" data-action="toggleOption" data-key="showBadge" aria-label="Show Mode Badge" />
+              </label>
+            </div>
+          </div>
         </div>
       </section>
 
-      <!-- ДИЗАЙН-ВИТРИНА (A/B/C) -->
-      <section class="lg-card" id="skillProfilesFieldset" data-tab-panel="behavior">
+      <!-- КОМАНДНЫЙ РОЙ (/swarm) — продолжение единой Матрицы S–XL + плоская строка отряда -->
+      <section class="lg-card editorial-section behavior-matrix-section" id="swarmBehaviorCard" data-tab-panel="behavior">
+        <div class="lg-card-head">
+          <span class="lg-card-title" title="Что делает: управляет параллельным Командным Роем (/swarm), моделью воркеров и проверкой диффов.
+Зачем: ускоряет крупные многомодульные задачи без перерасхода квоты на мелких.">Командный Рой (/swarm)</span>
+          <div class="lg-card-head-actions swarm-editorial-status">
+            <span class="swarm-dot" id="swarmStatusDot"></span>
+            <span class="swarm-inline-headline" id="swarmStatusHeadline">Рой в дежурном режиме</span>
+            <span class="swarm-pill idle" id="swarmStatusBadge" title="Живой статус Командного Роя (Дежурный / Активен / Откл.)">Дежурный</span>
+            <button type="button" class="win-btn bento-mini-btn" data-action="refreshAll" title="Обновить статус Роя">↻</button>
+          </div>
+        </div>
+
+        <div class="swarm-member-chips" id="swarmMembersBar" style="display: none;"></div>
+
+        <div class="editorial-matrix-wrap">
+          <!-- Строка матрицы: Когда включать Рой (все 6 нативных режимов в #swarmModeGroup) -->
+          <div class="bmx-row bmx-row-swarm" id="bmxRowSwarm">
+            <div class="bmx-meta">
+              <span class="bmx-title" title="Задаёт масштаб задачи, при котором агент предлагает или автоматически запускает параллельный Рой воркеров">Порог запуска Роя</span>
+              <span class="bmx-sub" id="swarmStatusDetails">На S/M/L работает одиночный агент · На XL включается Рой</span>
+            </div>
+            <div class="bmx-cells-with-extra bmx-swarm-controls" id="swarmModeGroup" role="group" aria-label="Когда включать Рой">
+              <div class="bmx-cells">
+                <button type="button" class="win-btn bmx-cell" data-val="auto_all" data-scale="S" data-action="setSwarmMode" data-arg="auto_all" title="Разрешить адаптивный Рой на любой многомодульной задаче (кроме простых вопросов)">S</button>
+                <span class="bmx-cell bmx-cell-tail" data-scale="M">M</span>
+                <button type="button" class="win-btn bmx-cell" data-val="aggressive_l" data-scale="L" data-action="setSwarmMode" data-arg="aggressive_l" title="Разрешить командный Рой начиная со средних многофайловых задач L (3+ независимых файлов)">L</button>
+                <button type="button" class="win-btn bmx-cell" data-val="auto_xl" data-scale="XL" data-action="setSwarmMode" data-arg="auto_xl" title="Бережёт квоту на мелких и средних задачах; предлагает Рой только на масштабных XL-задачах (4+ модулей)">XL</button>
+              </div>
+              <div class="bmx-extra bmx-swarm-specials">
+                <button type="button" class="win-btn bmx-pill-btn" data-val="always_ask" data-action="setSwarmMode" data-arg="always_ask" title="На крупных задачах L/XL предлагает Рой и ждёт подтверждения перед запуском воркеров">Спрос</button>
+                <button type="button" class="win-btn bmx-pill-btn" data-val="manual_only" data-action="setSwarmMode" data-arg="manual_only" title="Сам не предлагает Рой, но включает защиту воркеров и квот, когда вы сами пишете /swarm">/swarm</button>
+                <button type="button" class="win-btn bmx-pill-btn bmx-off-btn" data-val="off" data-action="setSwarmMode" data-arg="off" title="Работать только одиночным агентом или штатным Оркестратором">Выкл</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Плоская строка состава отряда: модель воркеров + 2 встроенных тоггла без карточек -->
+          <div class="editorial-flat-row bmx-crew-row">
+            <div class="bmx-crew-models">
+              <span class="bmx-flat-label" title="Выбирает модель, на которой запускаются рабочие воркеры-авторы в изолированных ветках share при работе Роя">Воркеры:</span>
+              <div class="win-btn-group bmx-ghost-seg" id="swarmWorkerTierGroup">
+                <button type="button" class="win-btn" id="btnSwarmTierHydrogen" data-val="hydrogen_auto" data-action="setSwarmWorkerTier" data-arg="hydrogen_auto" title="Координатор планирует на вашей основной модели (Neon), а рабочие авторы пишут код на быстром Gemini 4 Hydrogen в изолированных ветках share">Hydrogen</button>
+                <button type="button" class="win-btn" data-val="neon_auto" data-action="setSwarmWorkerTier" data-arg="neon_auto" title="Авторы правок работают на кодинг-модели Gemini 4 Neon (Medium/High) в изолированных ветках share">Neon</button>
+                <button type="button" class="win-btn" data-min-tier="ultra" data-val="carbon_auto" data-action="setSwarmWorkerTier" data-arg="carbon_auto" title="Авторы правок работают на старшей модели Gemini 4 Carbon (High) в изолированных ветках share">Carbon</button>
+                <button type="button" class="win-btn" data-val="inherit" data-action="setSwarmWorkerTier" data-arg="inherit" title="Все воркеры запускаются на той же модели, что выбрана у вас в чате">Как в чате</button>
+              </div>
+            </div>
+            <div class="bmx-crew-guards">
+              <label class="bmx-guard-chip" title="Добавлять независимого проверочного агента @verifier на каждые 2–4 автора для проверки кода и тестов перед сдачей">
+                <input type="checkbox" id="chk-swarmAutoVerifier" data-action="toggleOption" data-key="swarmAutoVerifier" aria-label="Swarm Auto-Verifier" />
+                <span class="bmx-guard-text">Ревизор <code>@verifier</code></span>
+              </label>
+              <label class="bmx-guard-chip" title="Если у воркера Роя закончилась квота модели, автоматически переключать его на доступную модель без потери памяти диалога">
+                <input type="checkbox" id="chk-swarmQuotaFailover" data-action="toggleOption" data-key="swarmQuotaFailover" aria-label="Swarm Quota Failover" />
+                <span class="bmx-guard-text">Страховка квоты</span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ДИЗАЙН-ВИТРИНА (A/B/C) — 1 плоская строка без вложенных коробок -->
+      <section class="lg-card editorial-section" id="skillProfilesFieldset" data-tab-panel="behavior">
         <div class="lg-card-head">
           <span class="lg-card-title" title="Что делает: управляет обязательным показом 3 интерактивных концептов (A/B/C) и поиском референсов до правки CSS/HTML/VFX.
 Зачем: исключает шаблонные интерфейсы и экономит попытки за счёт согласования стиля до кода.">Дизайн-витрина и превью UI</span>
         </div>
-        <div class="bento-tile settings-group-list">
-          <div class="control-row">
-            <span title="Перед обновлением UI агент уточняет визуальное направление и готовит 3 интерактивных примера (A/B/C).">Превью дизайна и анимаций (A/B/C):</span>
-            <div class="win-btn-group" id="uiDesignGateGroup">
+        <div class="editorial-flat-row editorial-design-strip">
+          <div class="editorial-design-pair">
+            <span class="bmx-flat-label" title="Перед обновлением UI агент уточняет визуальное направление и готовит 3 интерактивных примера (A/B/C).">Превью до кода:</span>
+            <div class="win-btn-group bmx-ghost-seg" id="uiDesignGateGroup">
               <button type="button" class="win-btn active" data-val="on" data-action="setUiDesignGate" data-arg="true" title="Перед изменением внешнего вида ИИ спросит желаемый стиль и покажет 3 примера на выбор">Показывать</button>
               <button type="button" class="win-btn" data-val="off" data-action="setUiDesignGate" data-arg="false" title="Делать дизайн и анимации сразу в коде без предварительной витрины вариантов">Сразу в код</button>
             </div>
           </div>
-          <div class="ui-hint-collapsed" style="font-size: 10.5px; color: var(--text-sub); margin-top: 4px; line-height: 1.4;">
-            Перед обновлением UI агент уточняет визуальное направление и готовит 3 интерактивных примера.
-          </div>
-
-          <div id="uiInspirationModeRow" class="control-row">
-            <span title="Определяет, откуда агент берёт визуальные идеи: спрашивает вас, строит локальную A/B/C-витрину или парсит реальные веб-референсы без траты токенов">Источник вдохновения:</span>
-            <div class="win-btn-group" id="uiInspirationModeGroup">
+          <div id="uiInspirationModeRow" class="editorial-design-pair">
+            <span class="bmx-flat-label" title="Определяет, откуда агент берёт визуальные идеи: спрашивает вас, строит локальную A/B/C-витрину или парсит реальные веб-референсы без траты токенов">Источник:</span>
+            <div class="win-btn-group bmx-ghost-seg" id="uiInspirationModeGroup">
               <button type="button" class="win-btn active" data-val="ask" data-action="setUiInspirationMode" data-arg="ask" title="При старте UI-задачи спрашивать: сгенерировать 3 варианта A/B/C, поискать референсы в интернете или сделать гибрид">Спрашивать</button>
               <button type="button" class="win-btn" data-val="showroom" data-action="setUiInspirationMode" data-arg="showroom" title="Всегда сразу собирать 3 авторских варианта A/B/C в локальной интерактивной витрине">Витрина A/B/C</button>
               <button type="button" class="win-btn" data-val="web_refs" data-action="setUiInspirationMode" data-arg="web_refs" title="Всегда сначала собирать живые референсы и CSS-токены через локальный Zero-LLM экстрактор (fetch-web-refs) с кэшем — без расхода токенов на браузерного субагента">Веб-рефы</button>
             </div>
           </div>
-          <div id="uiInspirationModeHint" class="ui-hint-collapsed" style="font-size: 10.5px; color: var(--text-sub); margin-top: 4px; line-height: 1.35;">
-            Режим «Спрашивать»: выбор между 3 прототипами A/B/C, поиском примеров в сети и гибридом.
-          </div>
         </div>
-      </section>
-
-      <!-- КОМАНДНЫЙ РОЙ (/swarm) -->
-      <section class="lg-card" id="swarmBehaviorCard" data-tab-panel="behavior">
-        <div class="lg-card-head">
-          <span class="lg-card-title" title="Что делает: управляет параллельным Командным Роем (/swarm), моделью воркеров и проверкой диффов.
-Зачем: ускоряет крупные многомодульные задачи без перерасхода квоты на мелких.">Командный Рой (/swarm)</span>
-          <div class="lg-card-head-actions">
-            <span class="swarm-pill idle" id="swarmStatusBadge" title="Живой статус Командного Роя (Дежурный / Активен / Откл.)">Дежурный</span>
-          </div>
-        </div>
-        <div class="bento-tile bento-swarm-box">
-          <div class="swarm-status-banner" title="Что делает: отображает состояние параллельной команды агентов (/swarm) и активных воркеров с их ролями и моделями.
-Зачем: позволяет следить за распределённым выполнением крупных задач.">
-            <div class="swarm-status-head">
-              <div class="swarm-status-title">
-                <span class="swarm-dot" id="swarmStatusDot"></span>
-                <span id="swarmStatusHeadline">Рой в дежурном режиме</span>
-              </div>
-              <button type="button" class="win-btn" data-action="refreshAll" title="Обновить статус Роя">↻</button>
-            </div>
-            <div class="swarm-meta-row">
-              <span id="swarmStatusDetails">На S/M/L работает Hydrogen · На XL (4+ модулей) включается параллельный Рой</span>
-            </div>
-            <div class="swarm-member-chips" id="swarmMembersBar" style="display: none;"></div>
-          </div>
-          <div class="sub-settings visible settings-group-list">
-            <div class="control-row">
-              <span title="Задаёт масштаб задачи, при котором агент предлагает или автоматически запускает параллельный Рой воркеров">Когда включать Рой:</span>
-              <div class="win-btn-group swarm-mode-grid" id="swarmModeGroup">
-                <button type="button" class="win-btn" data-val="auto_xl" data-action="setSwarmMode" data-arg="auto_xl" title="Бережёт квоту на мелких и средних задачах; предлагает Рой только на масштабных XL-задачах (4+ независимых модулей)">Авто XL</button>
-                <button type="button" class="win-btn" data-val="aggressive_l" data-action="setSwarmMode" data-arg="aggressive_l" title="Разрешить командный Рой начиная со средних многофайловых задач L (3+ независимых файлов)">L+</button>
-                <button type="button" class="win-btn" data-val="auto_all" data-action="setSwarmMode" data-arg="auto_all" title="Разрешить адаптивный Рой на любой многомодульной задаче (кроме простых вопросов)">Авто все</button>
-                <button type="button" class="win-btn" data-val="always_ask" data-action="setSwarmMode" data-arg="always_ask" title="На крупных задачах L/XL предлагает Рой и ждёт подтверждения перед запуском воркеров">Спрашивать</button>
-                <button type="button" class="win-btn" data-val="manual_only" data-action="setSwarmMode" data-arg="manual_only" title="Сам не предлагает Рой, но включает защиту воркеров и квот, когда вы сами пишете /swarm">По /swarm</button>
-                <button type="button" class="win-btn" data-val="off" data-action="setSwarmMode" data-arg="off" title="Работать только одиночным агентом или штатным Оркестратором">Выкл</button>
-              </div>
-            </div>
-            <div class="control-row">
-              <span title="Выбирает модель, на которой запускаются рабочие воркеры-авторы в изолированных ветках share при работе Роя">Модель воркеров:</span>
-              <div class="win-btn-group" id="swarmWorkerTierGroup">
-                <button type="button" class="win-btn" id="btnSwarmTierHydrogen" data-val="hydrogen_auto" data-action="setSwarmWorkerTier" data-arg="hydrogen_auto" title="Координатор планирует на вашей основной модели (Neon), а рабочие авторы пишут код на быстром Gemini 4 Hydrogen в изолированных ветках share">Hydrogen</button>
-                <button type="button" class="win-btn" data-val="neon_auto" data-action="setSwarmWorkerTier" data-arg="neon_auto" title="Авторы правок работают на кодинг-модели Gemini 4 Neon (Medium/High, Индекс 61) в изолированных ветках share">Neon</button>
-                <button type="button" class="win-btn" data-min-tier="ultra" data-val="carbon_auto" data-action="setSwarmWorkerTier" data-arg="carbon_auto" title="Авторы правок работают на старшей модели Gemini 4 Carbon (High) в изолированных ветках share">Carbon</button>
-                <button type="button" class="win-btn" data-val="inherit" data-action="setSwarmWorkerTier" data-arg="inherit" title="Все воркеры запускаются на той же модели, что выбрана у вас в чате">Как в чате</button>
-              </div>
-            </div>
-          </div>
-        </div>
-        <div class="bento-grid-2 bento-quick-toggles">
-          <label class="toggle-row bento-tile bento-toggle-tile" title="Добавлять независимого проверочного агента @verifier на каждые 2–4 автора для проверки кода и тестов перед сдачей">
-            <span class="bento-toggle-meta">
-              <span class="bento-toggle-title">Авто-Ревизор (<code>@verifier</code>)</span>
-              <span class="bento-toggle-sub">Проверка диффов и тестов</span>
-            </span>
-            <input type="checkbox" id="chk-swarmAutoVerifier" data-action="toggleOption" data-key="swarmAutoVerifier" aria-label="Swarm Auto-Verifier" />
-          </label>
-          <label class="toggle-row bento-tile bento-toggle-tile" title="Если у воркера Роя закончилась квота модели, автоматически переключать его на доступную модель без потери памяти диалога">
-            <span class="bento-toggle-meta">
-              <span class="bento-toggle-title">Страховка квоты</span>
-              <span class="bento-toggle-sub">Пересадка без сброса памяти</span>
-            </span>
-            <input type="checkbox" id="chk-swarmQuotaFailover" data-action="toggleOption" data-key="swarmQuotaFailover" aria-label="Swarm Quota Failover" />
-          </label>
+        <div id="uiInspirationModeHint" class="ui-hint-collapsed" style="font-size: 10.5px; color: var(--text-sub); margin-top: 4px; line-height: 1.35;">
+          Режим «Спрашивать»: выбор между 3 прототипами A/B/C, поиском примеров в сети и гибридом.
         </div>
       </section>
 
@@ -15522,7 +16245,7 @@
       </section>
 
       <!-- 6. ПАМЯТЬ: КОНТЕКСТ ЭПОХИ И РАЗВЕДКА КОДА -->
-      <section class="lg-card" id="memoryContextCard" data-tab-panel="memory">
+      <section class="lg-card editorial-section" id="memoryContextCard" data-tab-panel="memory">
         <div class="lg-card-head">
           <span class="lg-card-title" title="Что делает: отслеживает заполнение эпохи диалога, сжимает контекст и управляет 12 модулями разведки кода и памяти.
 Зачем: экономит 60–80% входных токенов и удерживает фокус в длинных сессиях.">Контекст эпохи и разведка кода</span>
@@ -15672,7 +16395,7 @@
       </section>
 
       <!-- БАЗА ОПЫТА И ПАМЯТЬ ПРОЕКТА SQLITE (вкладка Память) -->
-      <section class="lg-card" id="expertKnowledgeBox" data-tab-panel="memory">
+      <section class="lg-card editorial-section" id="expertKnowledgeBox" data-tab-panel="memory">
         <div id="expertKnowledgeHeadRow" class="lg-card-head" style="gap: 6px;">
           <span class="lg-card-title" style="margin-right: auto;" title="Что делает: локальная база знаний проекта на SQLite WAL — хранит удачные починки багов («рецепты побед»), эпизоды прошлых чатов, инстинкты и связи с соседними репозиториями.
 Зачем: позволяет мгновенно находить проверенные решения и адаптировать навыки под проект.">База опыта и память проекта</span>
@@ -15741,7 +16464,7 @@
       </section>
 
       <!-- 7. НАСТРОЙКИ: НАВЫКИ ИИ-ПИЛОТА -->
-      <section class="lg-card" id="skillsSectionCard" data-tab-panel="settings">
+      <section class="lg-card editorial-section" id="skillsSectionCard" data-tab-panel="settings">
         <div class="lg-card-head">
           <span class="lg-card-title" title="Что делает: управляет специализированными инструкциями (SKILL.md), которые подгружаются только при совпадении темы запроса.
 Зачем: даёт агенту экспертные рецепты (дизайн, видео, аудит, книги) без раздувания базового промпта.">Навыки ИИ-Пилота</span>
@@ -15783,7 +16506,7 @@
       </section>
 
       <!-- ПРОФИЛЬ ХУКОВ И КОНТУРЫ БЕЗОПАСНОСТИ (вкладка Настройки) -->
-      <section class="lg-card" id="expertGuardrailsCard" data-tab-panel="settings">
+      <section class="lg-card editorial-section" id="expertGuardrailsCard" data-tab-panel="settings">
         <div class="lg-card-head">
           <span class="lg-card-title" title="Что делает: настраивает строгость хуков, 12 контуров безопасности, Unlazy Gate и сканер AgentShield.
 Зачем: предотвращает поломки, утечки секретов и ошибки без проверки.">Профиль хуков и контуры безопасности</span>
@@ -15954,7 +16677,7 @@
       </section>
 
       <!-- ЯЗЫК И ПРОФИЛЬ (вкладка Настройки) -->
-      <section class="lg-card" id="expertProfileCard" data-tab-panel="settings">
+      <section class="lg-card editorial-section" id="expertProfileCard" data-tab-panel="settings">
         <div class="lg-card-head">
           <span class="lg-card-title" title="Экспорт и восстановление файла router-state.json со всеми вашими настройками и лимитами">Язык и профиль</span>
         </div>
@@ -17232,7 +17955,27 @@
       'Тонкая настройка диалога и промптов': 'Fine-tune dialog & prompts',
       'Авто M+ · Full': 'Auto M+ · Full',
       'Дежурный': 'Standby',
-      'Разведка и токены': 'Recon & Tokens'
+      'Разведка и токены': 'Recon & Tokens',
+      'Механика по масштабу задачи': 'Behavior by task scale',
+      'Автопилот по масштабу задачи': 'Autopilot by task scale',
+      'Спрашивать план до кода': 'Ask plan before code',
+      'Порог Pre-Task Gate': 'Pre-Task Gate threshold',
+      'Умн. связка': 'Smart-Synergy',
+      'Опрос развилок (Grill-Me)': 'Decision interview (Grill-Me)',
+      'Короткое интервью по спорным развилкам до правок': 'Short decision-tree interview before edits',
+      'Внутреннее ТЗ (Auto-Spec)': 'Internal Spec (Auto-Spec)',
+      'Карта файлов и контрактов до кода': 'File & contract spec before edits',
+      'Стиль кода и плотность ответа': 'Code reuse & response brevity',
+      'Порог старшей модели': 'Senior model threshold',
+      'Переход с Hydrogen на Neon / Carbon': 'Switch from Hydrogen to Neon / Carbon',
+      'Плашка модели в ответе': 'Model badge in replies',
+      'Итог режима и навыков в чате на M+': 'Mode & skills summary in chat on M+',
+      'Порог запуска Роя': 'Swarm activation scale',
+      'Спрос': 'Ask',
+      'Воркеры:': 'Workers:',
+      'Ревизор': 'Verifier',
+      'Превью до кода:': 'Pre-code preview:',
+      'Источник:': 'Source:'
     };
 
     const UI_RU_TO_EN_ATTR = {
@@ -20705,27 +21448,12 @@
       }
       const autoSpecHintEl = document.getElementById('autoSpecModeHint');
       if (autoSpecHintEl) {
-        const outSuffixRu = activeAutoSpecOutput === 'chat'
-          ? ' Вывод промпта: компактным блоком в чат перед выполнением.'
-          : ' Вывод промпта: скрытно в размышлениях (<thinking>).';
-        const outSuffixEn = activeAutoSpecOutput === 'chat'
-          ? ' Output: compact prompt shown in chat before executing.'
-          : ' Output: silent in <thinking>.';
         if (activeAutoSpecMode === 'off') {
-          autoSpecHintEl.textContent = L(
-            'Режим «Выкл»: скрытый внутренний промпт не собирается (можно включить разово через /spec в чате).',
-            '"Off" mode: silent internal spec prompt is disabled (trigger once with /spec in chat).'
-          );
+          autoSpecHintEl.textContent = L('Выкл · разово через /spec', 'Off · trigger once via /spec');
         } else if (activeAutoSpecMode === 'always') {
-          autoSpecHintEl.textContent = L(
-            'Режим «Всегда»: перед любыми правками агент компилирует детальный промпт по файлам, контрактам и проверкам.' + outSuffixRu,
-            '"Always" mode: before any code edit, the agent compiles a detailed file/contract/verify prompt.' + outSuffixEn
-          );
+          autoSpecHintEl.textContent = L('Карта файлов и контрактов на S–XL', 'Files & contracts spec on S–XL');
         } else {
-          autoSpecHintEl.textContent = L(
-            'Режим «Авто M+»: на задачах M/L/XL агент сам собирает промпт по файлам, строкам и контрактам и сразу идёт по нему.' + outSuffixRu,
-            '"Auto M+" mode: on M/L/XL tasks the agent compiles a file/line/contract prompt and executes against it.' + outSuffixEn
-          );
+          autoSpecHintEl.textContent = L('Карта файлов и контрактов на M–XL', 'Files & contracts spec on M–XL');
         }
       }
 
@@ -20784,39 +21512,25 @@
       const advisorFineTuneBadgeEl = document.getElementById('advisorFineTuneBadge');
       if (advisorFineTuneBadgeEl) {
         const fineParts = [];
-        if (activeAutoSpecMode === 'always') fineParts.push(L('ТЗ: Всегда', 'Spec: Always'));
-        else if (activeAutoSpecMode === 'auto') fineParts.push(L('ТЗ: Авто', 'Spec: Auto'));
         if (activeLeanMode !== 'off') {
           fineParts.push(
             activeLeanMode === 'lite'
-              ? L('Мягкий', 'Soft')
-              : (activeLeanMode === 'ultra' ? L('Макс', 'Max') : L('Строгий', 'Strict'))
+              ? L('Ponytail: Мягкий', 'Ponytail: Soft')
+              : (activeLeanMode === 'ultra' ? L('Ponytail: Макс', 'Ponytail: Max') : L('Ponytail: Строгий', 'Ponytail: Strict'))
           );
         }
         if (activeTerseMode === 'caveman') fineParts.push(L('Кратко', 'Brief'));
         else if (activeTerseMode === 'ultracave') fineParts.push(L('Сверхкратко', 'Ultra-brief'));
-        if (fineParts.length === 0 && activeGrillMode !== 'off') {
-          fineParts.push(activeGrillMode === 'always' ? L('Опрос: Всегда', 'Grill: Always') : L('Опрос: Авто', 'Grill: Auto'));
-        }
-        advisorFineTuneBadgeEl.textContent = fineParts.length > 0 ? fineParts.join(' · ') : L('Выкл', 'Off');
+        advisorFineTuneBadgeEl.textContent = fineParts.length > 0 ? fineParts.join(' · ') : L('Стандарт', 'Default');
       }
       const grillHintEl = document.getElementById('grillModeHint');
       if (grillHintEl) {
         if (activeGrillMode === 'off') {
-          grillHintEl.textContent = L(
-            'Режим «Выкл»: детальный опрос не предлагается (можно включить разово кнопкой «Опрос» в Композере).',
-            '"Off" mode: deep interview is not offered automatically (you can trigger it once via "Grill-Me" in Composer).'
-          );
+          grillHintEl.textContent = L('Выкл · разово кнопкой Grill-Me', 'Off · trigger once via Grill-Me');
         } else if (activeGrillMode === 'always') {
-          grillHintEl.textContent = L(
-            'Режим «Всегда»: перед кодом агент проверяет дерево решений и уточняет независимые развилки раундами.',
-            '"Always" mode: before coding, the agent walks the decision tree and clarifies open design forks in rounds.'
-          );
+          grillHintEl.textContent = L('Интервью по развилкам на S–XL', 'Decision-tree interview on S–XL');
         } else {
-          grillHintEl.textContent = L(
-            'Режим «Авто M+»: предлагает детальный опрос по развилкам в стартовом окне на крупных или новых задачах.',
-            '"Auto M+" mode: offers a decision-tree interview in the Pre-Task Gate for large or ambiguous tasks.'
-          );
+          grillHintEl.textContent = L('Опрос развилок на задачах M–XL', 'Decision-tree interview on M–XL');
         }
       }
 
@@ -20827,6 +21541,44 @@
       if (showBadgeEl) showBadgeEl.checked = !!s.showBadge;
       const skillCrysEl = document.getElementById('chk-skillCrystallizer');
       if (skillCrysEl) skillCrysEl.checked = s.skillCrystallizer !== false;
+
+      // Синхронизация подсветки диапазонов Матрицы S / M / L / XL
+      const BMX_RANK = { S: 0, M: 1, L: 2, XL: 3 };
+      const markBmxSpan = (rootId, startIdx, opts) => {
+        const root = document.getElementById(rootId);
+        if (!root) return;
+        const skipSm = Boolean(opts && opts.synergySkipSm);
+        root.querySelectorAll('.bmx-cell[data-scale]').forEach((cell) => {
+          const rank = BMX_RANK[cell.dataset.scale];
+          const covered = typeof rank === 'number' && rank >= startIdx;
+          if (covered) cell.setAttribute('data-covered', 'true');
+          else cell.removeAttribute('data-covered');
+          if (covered && skipSm && rank <= 1) cell.setAttribute('data-synergy-skip', 'true');
+          else cell.removeAttribute('data-synergy-skip');
+        });
+      };
+      const smartSynergyOn = s.orchestratorSmartSynergy !== false;
+      const confirmStartRank = !isAdvisor ? 99 : (confirmThr === 'ALL' ? 0 : (confirmThr === 'L' ? 2 : 1));
+      markBmxSpan('confirmThresholdGroup', confirmStartRank, { synergySkipSm: isAdvisor && smartSynergyOn && confirmThr !== 'ALL' });
+      const bmxConfirmSubEl = document.getElementById('bmxConfirmSub');
+      if (bmxConfirmSubEl) {
+        if (confirmThr === 'ALL') {
+          bmxConfirmSubEl.textContent = L('Подтверждение плана на всех S–XL', 'Plan gate on all S–XL tasks');
+        } else if (confirmThr === 'L') {
+          bmxConfirmSubEl.textContent = L('S/M сразу · опрос только на L–XL', 'S/M auto · gate on L–XL only');
+        } else {
+          bmxConfirmSubEl.textContent = smartSynergyOn
+            ? L('С M+ (Orchestrator без опросов на S/M)', 'From M+ (Orchestrator skips S/M)')
+            : L('S сразу · опрос на задачах M–XL', 'S auto · gate on M–XL tasks');
+        }
+      }
+      markBmxSpan('grillModeGroup', activeGrillMode === 'always' ? 0 : (activeGrillMode === 'auto' ? 1 : 99));
+      markBmxSpan('autoSpecModeGroup', activeAutoSpecMode === 'always' ? 0 : (activeAutoSpecMode === 'auto' ? 1 : 99));
+      const thrStartRank = s.heavyThreshold === 'M' ? 1 : (s.heavyThreshold === 'XL' ? 3 : 2);
+      markBmxSpan('thresholdGroup', thrStartRank);
+      markBmxSpan('bmxBadgeSpan', s.showBadge ? 1 : 99);
+      const swarmStartRank = activeSwarmMode === 'auto_all' ? 0 : (activeSwarmMode === 'aggressive_l' ? 2 : (activeSwarmMode === 'auto_xl' ? 3 : 99));
+      markBmxSpan('swarmModeGroup', swarmStartRank);
 
       const activeHookProfile = (s.hookProfile === 'minimal' || s.hookProfile === 'strict') ? s.hookProfile : 'standard';
       document.querySelectorAll('#hookProfileGroup button').forEach((btn) => {

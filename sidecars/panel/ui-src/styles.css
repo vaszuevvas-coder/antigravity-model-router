@@ -14048,3 +14048,690 @@
       border-color: rgba(9, 9, 11, 0.12);
     }
 
+    /* ============================================================================
+       BEHAVIOR S-XL MATRIX & FRAMELESS EDITORIAL DE-BOX (Поведение, Память, Настройки)
+       ============================================================================ */
+    .full-workspace-shell > .window-body .editorial-section {
+      border-top: 0;
+    }
+
+    /* Sleek hairline 2-column mode switcher (replaces chunky boxed mode cards) */
+    .full-workspace-shell > .window-body .editorial-mode-strip {
+      gap: 0 !important;
+      border-top: 1px solid var(--border-hairline);
+      border-bottom: 1px solid var(--border-hairline);
+      margin-bottom: 10px;
+    }
+
+    .full-workspace-shell > .window-body .editorial-mode-strip > .mode-card {
+      background: transparent !important;
+      border: none !important;
+      border-radius: 0 !important;
+      box-shadow: none !important;
+      padding: 9px 12px 10px !important;
+      position: relative;
+      transition: background var(--motion-micro) ease;
+    }
+
+    .full-workspace-shell > .window-body .editorial-mode-strip > .mode-card + .mode-card {
+      border-left: 1px solid var(--border-hairline) !important;
+    }
+
+    .full-workspace-shell > .window-body .editorial-mode-strip > .mode-card:hover {
+      background: var(--glass-hover) !important;
+    }
+
+    .full-workspace-shell > .window-body .editorial-mode-strip > .mode-card.active-card {
+      background: rgba(255, 255, 255, 0.035) !important;
+      box-shadow: inset 0 -2px 0 var(--accent-cyan) !important;
+    }
+
+    /* Behavior S / M / L / XL Matrix */
+    .editorial-matrix-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+    }
+
+    .editorial-matrix-group {
+      display: none;
+      flex-direction: column;
+      margin-top: 0 !important;
+      padding: 0 !important;
+      border: none !important;
+      background: transparent !important;
+    }
+
+    .editorial-matrix-group.visible {
+      display: flex !important;
+    }
+
+    .bmx-head {
+      display: grid;
+      grid-template-columns: minmax(168px, 1fr) 34px 34px 34px 34px 144px;
+      gap: 4px;
+      align-items: center;
+      padding: 2px 2px 6px;
+      border-bottom: 1px solid var(--border-subtle);
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+    }
+
+    .bmx-col-scale {
+      text-align: center;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    .bmx-col-extra {
+      text-align: right;
+      padding-right: 2px;
+    }
+
+    .bmx-row {
+      display: grid;
+      grid-template-columns: minmax(168px, 1fr) 148px 144px;
+      gap: 8px;
+      align-items: center;
+      padding: 8px 2px;
+      border-bottom: 1px solid var(--border-hairline);
+      transition: background var(--motion-micro) ease;
+    }
+
+    .bmx-row:hover {
+      background: rgba(255, 255, 255, 0.02);
+    }
+
+    .bmx-row-shared {
+      border-bottom: 1px solid var(--border-hairline);
+    }
+
+    .bmx-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .bmx-title {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-main);
+      line-height: 1.25;
+    }
+
+    .bmx-sub {
+      font-size: 10px;
+      color: var(--text-sub);
+      line-height: 1.3;
+    }
+
+    .bmx-meta-inline {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .bmx-cells-with-extra {
+      display: contents;
+    }
+
+    .bmx-cells {
+      display: grid !important;
+      grid-template-columns: repeat(4, 34px);
+      gap: 4px;
+      align-items: center;
+      justify-content: center;
+      background: transparent !important;
+      border: none !important;
+      padding: 0 !important;
+      box-shadow: none !important;
+    }
+
+    .bmx-scale-group > .seg-active-pill,
+    .bmx-cells > .seg-active-pill {
+      display: none !important;
+    }
+
+    .bmx-cell {
+      display: inline-flex !important;
+      align-items: center;
+      justify-content: center;
+      height: 24px !important;
+      min-height: 24px !important;
+      width: 34px;
+      padding: 0 !important;
+      margin: 0 !important;
+      border-radius: var(--r-sm) !important;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important;
+      font-size: 10px !important;
+      font-weight: 600 !important;
+      color: var(--text-muted) !important;
+      background: transparent !important;
+      border: 1px solid var(--border-hairline) !important;
+      box-shadow: none !important;
+      transition: background var(--motion-micro) ease, border-color var(--motion-micro) ease, color var(--motion-micro) ease;
+    }
+
+    button.bmx-cell:hover {
+      border-color: var(--border-strong) !important;
+      color: var(--text-main) !important;
+      background: var(--glass-hover) !important;
+    }
+
+    .bmx-cell[data-covered="true"] {
+      background: rgba(45, 212, 191, 0.13) !important;
+      border-color: rgba(45, 212, 191, 0.38) !important;
+      color: var(--text-main) !important;
+    }
+
+    button.bmx-cell.active,
+    .bmx-scale-group.has-sliding-pill > button.bmx-cell.active {
+      background: rgba(45, 212, 191, 0.25) !important;
+      border-color: var(--accent-cyan) !important;
+      color: var(--ui-active-ink) !important;
+      font-weight: 700 !important;
+    }
+
+    .bmx-cell[data-synergy-skip="true"] {
+      border-style: dashed !important;
+      opacity: 0.68;
+    }
+
+    .bmx-cell-tail {
+      pointer-events: none;
+      cursor: default;
+    }
+
+    .bmx-cell-dim {
+      opacity: 0.42;
+      border-style: dashed !important;
+      pointer-events: none;
+    }
+
+    .bmx-extra {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .bmx-off-btn,
+    .bmx-pill-btn {
+      padding: 3px 7px !important;
+      font-size: 10px !important;
+      min-height: 24px !important;
+      border-radius: var(--r-sm) !important;
+      background: transparent !important;
+      border: 1px solid var(--border-hairline) !important;
+      color: var(--text-sub) !important;
+    }
+
+    .bmx-off-btn:hover,
+    .bmx-pill-btn:hover {
+      border-color: var(--border-strong) !important;
+      color: var(--text-main) !important;
+    }
+
+    .bmx-off-btn.active,
+    .bmx-pill-btn.active {
+      background: var(--ui-active-bg) !important;
+      border-color: var(--ui-active-border) !important;
+      color: var(--ui-active-ink) !important;
+      font-weight: 600 !important;
+    }
+
+    .bmx-swarm-specials {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      flex-wrap: nowrap;
+    }
+
+    .bmx-swarm-specials .bmx-pill-btn {
+      padding: 3px 5.5px !important;
+      font-size: 9.5px !important;
+    }
+
+    .bmx-inline-switch {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      font-size: 10px;
+      color: var(--text-sub);
+      user-select: none;
+    }
+
+    .bmx-inline-switch:hover {
+      color: var(--text-main);
+    }
+
+    .bmx-inline-switch input[type="checkbox"] {
+      appearance: none;
+      -webkit-appearance: none;
+      width: 28px;
+      height: 16px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid var(--border-strong);
+      position: relative;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background var(--motion-micro) ease, border-color var(--motion-micro) ease;
+    }
+
+    .bmx-inline-switch input[type="checkbox"]::after {
+      content: '';
+      position: absolute;
+      top: 1.5px;
+      left: 1.5px;
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: var(--text-sub);
+      transition: transform var(--motion-micro) ease, background var(--motion-micro) ease;
+    }
+
+    .bmx-inline-switch input[type="checkbox"]:checked {
+      background: var(--ui-switch-bg);
+      border-color: var(--ui-switch-border);
+    }
+
+    .bmx-inline-switch input[type="checkbox"]:checked::after {
+      transform: translateX(12px);
+      background: var(--ui-switch-knob);
+    }
+
+    .bmx-mini-seg {
+      background: transparent !important;
+      border: none !important;
+      padding: 0 !important;
+      margin: 0 !important;
+      display: inline-flex !important;
+    }
+
+    .bmx-mini-seg.is-sub-disabled {
+      opacity: 0.4;
+      pointer-events: none;
+    }
+
+    .bmx-mini-seg-inner {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+    }
+
+    .bmx-mini-seg-inner .win-btn {
+      padding: 1px 6px !important;
+      font-size: 9.5px !important;
+      min-height: 18px !important;
+      border-radius: var(--r-sm) !important;
+      background: transparent !important;
+      border: 1px solid transparent !important;
+      color: var(--text-muted) !important;
+    }
+
+    .bmx-mini-seg-inner .win-btn.active {
+      background: var(--ui-active-bg) !important;
+      border-color: var(--border-strong) !important;
+      color: var(--text-main) !important;
+    }
+
+    /* Compact flat rows under matrix (Crew, Design Gate) */
+    .editorial-flat-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 14px;
+      padding: 9px 2px;
+      border-bottom: 1px solid var(--border-hairline);
+    }
+
+    .bmx-flat-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-sub);
+      white-space: nowrap;
+    }
+
+    .bmx-crew-models,
+    .bmx-crew-guards,
+    .editorial-design-pair {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .bmx-guard-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border-hairline);
+      background: transparent;
+      font-size: 10.5px;
+      color: var(--text-sub);
+      cursor: pointer;
+      user-select: none;
+      transition: border-color var(--motion-micro) ease, color var(--motion-micro) ease, background var(--motion-micro) ease;
+    }
+
+    .bmx-guard-chip:hover {
+      border-color: var(--border-strong);
+      color: var(--text-main);
+    }
+
+    .bmx-guard-chip:has(input:checked) {
+      border-color: rgba(45, 212, 191, 0.45);
+      background: rgba(45, 212, 191, 0.10);
+      color: var(--text-main);
+    }
+
+    .bmx-guard-chip input[type="checkbox"] {
+      width: 12px;
+      height: 12px;
+      margin: 0;
+      accent-color: var(--accent-cyan);
+      cursor: pointer;
+    }
+
+    .bmx-guard-chip code {
+      font-size: 10px;
+      color: var(--text-sub);
+    }
+
+    .swarm-editorial-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .swarm-inline-headline {
+      font-size: 10.5px;
+      color: var(--text-sub);
+    }
+
+    .editorial-design-strip {
+      border-top: 1px solid var(--border-hairline);
+    }
+
+    /* Ghost segmented controls inside editorial sections (no heavy nested dark troughs) */
+    .editorial-section .win-btn-group.bmx-ghost-seg,
+    .editorial-section .win-btn-group.bmx-compact-seg {
+      background: transparent !important;
+      border-color: transparent !important;
+      padding: 0 !important;
+      gap: 2px;
+    }
+
+    .editorial-section .win-btn-group.bmx-ghost-seg > .win-btn,
+    .editorial-section .win-btn-group.bmx-compact-seg > .win-btn {
+      padding: 3px 8px !important;
+      font-size: 10.5px !important;
+      border-radius: var(--r-sm) !important;
+      border: 1px solid transparent !important;
+    }
+
+    .editorial-section .win-btn-group.bmx-ghost-seg > .win-btn:hover,
+    .editorial-section .win-btn-group.bmx-compact-seg > .win-btn:hover {
+      background: var(--glass-hover) !important;
+      color: var(--text-main) !important;
+    }
+
+    .editorial-section .editorial-accordion {
+      margin-top: 0 !important;
+      border: none !important;
+      border-bottom: 1px solid var(--border-hairline) !important;
+      border-radius: 0 !important;
+      background: transparent !important;
+    }
+
+    .editorial-section .editorial-accordion > .tune-section-head {
+      background: transparent !important;
+      border-radius: 0 !important;
+      padding: 8px 2px !important;
+    }
+
+    .editorial-section .editorial-accordion > .tune-section-head:hover {
+      background: var(--glass-hover) !important;
+    }
+
+    /* ============================================================================
+       DE-BOX: ПАМЯТЬ И НАСТРОЙКИ (Убираем «матрёшку» карточек — чистые hairline-линии)
+       ============================================================================ */
+    .full-workspace-shell > .window-body .editorial-section .bento-tile,
+    .full-workspace-shell > .window-body .editorial-section .bento-toggle-tile,
+    .full-workspace-shell > .window-body .editorial-section .bento-control-tile,
+    .full-workspace-shell > .window-body .editorial-section .memory-hub-tile,
+    .full-workspace-shell > .window-body .editorial-section .bento-guard-checks-tile {
+      background: transparent !important;
+      border: none !important;
+      border-radius: 0 !important;
+      box-shadow: none !important;
+    }
+
+    /* Память: Контекст эпохи и разведка (2 колонки через 1px вертикальный hairline) */
+    #memoryContextCard .memory-context-grid {
+      gap: 0 !important;
+      border-top: 1px solid var(--border-hairline);
+      border-bottom: 1px solid var(--border-hairline);
+    }
+
+    #memoryContextCard .memory-context-tile {
+      padding: 10px 12px 10px 2px !important;
+    }
+
+    #memoryContextCard .memory-context-tile + .memory-context-tile {
+      padding: 10px 2px 10px 14px !important;
+      border-left: 1px solid var(--border-hairline) !important;
+    }
+
+    #memoryContextCard #intelBudgetSection {
+      border: none !important;
+      border-top: 1px solid var(--border-hairline) !important;
+      border-radius: 0 !important;
+      margin-top: 8px !important;
+      padding-top: 4px !important;
+      background: transparent !important;
+    }
+
+    #memoryContextCard #intelBudgetSection > .tune-section-head {
+      background: transparent !important;
+      padding: 6px 2px !important;
+    }
+
+    /* Память: База опыта — 2 плоских тумблера в одну полосу + underline-табы без внешней коробки */
+    #expertKnowledgeBox .bento-quick-toggles {
+      gap: 0 !important;
+      border-top: 1px solid var(--border-hairline);
+      border-bottom: 1px solid var(--border-hairline);
+      margin-bottom: 6px;
+    }
+
+    #expertKnowledgeBox .bento-toggle-tile {
+      padding: 8px 12px 8px 2px !important;
+    }
+
+    #expertKnowledgeBox .bento-toggle-tile + .bento-toggle-tile {
+      padding: 8px 2px 8px 14px !important;
+      border-left: 1px solid var(--border-hairline) !important;
+    }
+
+    #expertKnowledgeBox .memory-hub-tile {
+      padding: 4px 0 0 !important;
+    }
+
+    #expertKnowledgeBox .bento-subtabs-bar {
+      background: transparent !important;
+      border: none !important;
+      border-bottom: 1px solid var(--border-hairline) !important;
+      border-radius: 0 !important;
+      padding: 0 0 6px !important;
+      gap: 4px;
+    }
+
+    /* Настройки: Язык и профиль — 1 единая 3-колоночная hairline-полоса */
+    #expertProfileCard .profile-settings-grid {
+      gap: 0 !important;
+      border-top: 1px solid var(--border-hairline);
+      border-bottom: 1px solid var(--border-hairline);
+    }
+
+    #expertProfileCard .bento-control-tile {
+      padding: 9px 12px 9px 2px !important;
+    }
+
+    #expertProfileCard .bento-control-tile + .bento-control-tile {
+      padding: 9px 12px !important;
+      border-left: 1px solid var(--border-hairline) !important;
+    }
+
+    #expertProfileCard .bento-control-tile:last-child {
+      padding-right: 2px !important;
+    }
+
+    /* Настройки: Профиль хуков и контуры — единый безрамочный поток */
+    #expertGuardrailsCard > .bento-grid-2 {
+      gap: 0 !important;
+      border-top: 1px solid var(--border-hairline);
+      border-bottom: 1px solid var(--border-hairline);
+    }
+
+    #expertGuardrailsCard > .bento-grid-2 > .bento-control-tile {
+      padding: 10px 14px 10px 2px !important;
+    }
+
+    #expertGuardrailsCard > .bento-grid-2 > .bento-control-tile + .bento-control-tile {
+      padding: 10px 2px 10px 14px !important;
+      border-left: 1px solid var(--border-hairline) !important;
+    }
+
+    #expertGuardrailsCard > .bento-tile {
+      margin-top: 0 !important;
+      padding: 0 !important;
+    }
+
+    #expertGuardrailsCard #safetyContoursSection {
+      border: none !important;
+      border-bottom: 1px solid var(--border-hairline) !important;
+      border-radius: 0 !important;
+      background: transparent !important;
+    }
+
+    #expertGuardrailsCard #safetyContoursSection > .tune-section-head {
+      background: transparent !important;
+      padding: 9px 2px !important;
+    }
+
+    #expertGuardrailsCard #safetyContoursSection > .tune-section-head:hover {
+      background: var(--glass-hover) !important;
+    }
+
+    #expertGuardrailsCard .bento-guard-row {
+      padding: 9px 2px !important;
+      border-bottom: 1px solid var(--border-hairline);
+    }
+
+    /* Настройки: Навыки ИИ-Пилота — без вложенной рамки вокруг списка */
+    #skillsSectionCard > .bento-tile {
+      padding: 4px 0 0 !important;
+    }
+
+    #skillsSectionCard #skillsContainer {
+      background: transparent !important;
+      border: none !important;
+      border-top: 1px solid var(--border-hairline) !important;
+      border-radius: 0 !important;
+      padding: 4px 0 8px !important;
+    }
+
+    /* Responsive Matrix & De-box fallback for narrow sidebar widths (<560px) */
+    @media (max-width: 560px) {
+      .bmx-head {
+        display: none;
+      }
+
+      .bmx-row {
+        grid-template-columns: 1fr;
+        gap: 6px;
+        padding: 9px 2px;
+      }
+
+      .bmx-cells {
+        justify-content: flex-start;
+      }
+
+      .bmx-extra {
+        justify-content: flex-start;
+      }
+
+      #memoryContextCard .memory-context-tile + .memory-context-tile,
+      #expertKnowledgeBox .bento-toggle-tile + .bento-toggle-tile,
+      #expertProfileCard .bento-control-tile + .bento-control-tile,
+      #expertGuardrailsCard > .bento-grid-2 > .bento-control-tile + .bento-control-tile {
+        border-left: none !important;
+        border-top: 1px solid var(--border-hairline) !important;
+        padding-left: 2px !important;
+      }
+    }
+
+    /* Light-theme (swiss_mono_light) tokenized overrides for Matrix & Editorial De-Box */
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .editorial-section .bento-tile,
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .editorial-section .bento-toggle-tile,
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .editorial-section .bento-control-tile,
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .editorial-section .memory-hub-tile,
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .editorial-section .bento-guard-checks-tile,
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .editorial-mode-strip > .mode-card {
+      background: transparent !important;
+      border-color: var(--border-hairline) !important;
+      box-shadow: none !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body .editorial-mode-strip > .mode-card.active-card {
+      background: rgba(9, 9, 11, 0.035) !important;
+      box-shadow: inset 0 -2px 0 var(--text-main) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .bmx-cell[data-covered="true"] {
+      background: rgba(13, 115, 104, 0.11) !important;
+      border-color: rgba(13, 115, 104, 0.36) !important;
+      color: var(--text-main) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] button.bmx-cell.active,
+    body[data-panel-theme="swiss_mono_light"] .bmx-scale-group.has-sliding-pill > button.bmx-cell.active {
+      background: var(--text-main) !important;
+      border-color: var(--text-main) !important;
+      color: var(--c-white) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .bmx-guard-chip:has(input:checked) {
+      border-color: rgba(13, 115, 104, 0.44);
+      background: rgba(13, 115, 104, 0.09);
+      color: var(--text-main);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .bmx-inline-switch input[type="checkbox"] {
+      background: rgba(9, 9, 11, 0.08);
+      border-color: var(--border-strong);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .bmx-inline-switch input[type="checkbox"]:checked {
+      background: rgba(13, 115, 104, 0.18);
+      border-color: rgba(13, 115, 104, 0.56);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .bmx-inline-switch input[type="checkbox"]:checked::after {
+      background: var(--c-emerald-forest);
+    }
+
+

@@ -1772,27 +1772,12 @@
       }
       const autoSpecHintEl = document.getElementById('autoSpecModeHint');
       if (autoSpecHintEl) {
-        const outSuffixRu = activeAutoSpecOutput === 'chat'
-          ? ' Вывод промпта: компактным блоком в чат перед выполнением.'
-          : ' Вывод промпта: скрытно в размышлениях (<thinking>).';
-        const outSuffixEn = activeAutoSpecOutput === 'chat'
-          ? ' Output: compact prompt shown in chat before executing.'
-          : ' Output: silent in <thinking>.';
         if (activeAutoSpecMode === 'off') {
-          autoSpecHintEl.textContent = L(
-            'Режим «Выкл»: скрытый внутренний промпт не собирается (можно включить разово через /spec в чате).',
-            '"Off" mode: silent internal spec prompt is disabled (trigger once with /spec in chat).'
-          );
+          autoSpecHintEl.textContent = L('Выкл · разово через /spec', 'Off · trigger once via /spec');
         } else if (activeAutoSpecMode === 'always') {
-          autoSpecHintEl.textContent = L(
-            'Режим «Всегда»: перед любыми правками агент компилирует детальный промпт по файлам, контрактам и проверкам.' + outSuffixRu,
-            '"Always" mode: before any code edit, the agent compiles a detailed file/contract/verify prompt.' + outSuffixEn
-          );
+          autoSpecHintEl.textContent = L('Карта файлов и контрактов на S–XL', 'Files & contracts spec on S–XL');
         } else {
-          autoSpecHintEl.textContent = L(
-            'Режим «Авто M+»: на задачах M/L/XL агент сам собирает промпт по файлам, строкам и контрактам и сразу идёт по нему.' + outSuffixRu,
-            '"Auto M+" mode: on M/L/XL tasks the agent compiles a file/line/contract prompt and executes against it.' + outSuffixEn
-          );
+          autoSpecHintEl.textContent = L('Карта файлов и контрактов на M–XL', 'Files & contracts spec on M–XL');
         }
       }
 
@@ -1851,39 +1836,25 @@
       const advisorFineTuneBadgeEl = document.getElementById('advisorFineTuneBadge');
       if (advisorFineTuneBadgeEl) {
         const fineParts = [];
-        if (activeAutoSpecMode === 'always') fineParts.push(L('ТЗ: Всегда', 'Spec: Always'));
-        else if (activeAutoSpecMode === 'auto') fineParts.push(L('ТЗ: Авто', 'Spec: Auto'));
         if (activeLeanMode !== 'off') {
           fineParts.push(
             activeLeanMode === 'lite'
-              ? L('Мягкий', 'Soft')
-              : (activeLeanMode === 'ultra' ? L('Макс', 'Max') : L('Строгий', 'Strict'))
+              ? L('Ponytail: Мягкий', 'Ponytail: Soft')
+              : (activeLeanMode === 'ultra' ? L('Ponytail: Макс', 'Ponytail: Max') : L('Ponytail: Строгий', 'Ponytail: Strict'))
           );
         }
         if (activeTerseMode === 'caveman') fineParts.push(L('Кратко', 'Brief'));
         else if (activeTerseMode === 'ultracave') fineParts.push(L('Сверхкратко', 'Ultra-brief'));
-        if (fineParts.length === 0 && activeGrillMode !== 'off') {
-          fineParts.push(activeGrillMode === 'always' ? L('Опрос: Всегда', 'Grill: Always') : L('Опрос: Авто', 'Grill: Auto'));
-        }
-        advisorFineTuneBadgeEl.textContent = fineParts.length > 0 ? fineParts.join(' · ') : L('Выкл', 'Off');
+        advisorFineTuneBadgeEl.textContent = fineParts.length > 0 ? fineParts.join(' · ') : L('Стандарт', 'Default');
       }
       const grillHintEl = document.getElementById('grillModeHint');
       if (grillHintEl) {
         if (activeGrillMode === 'off') {
-          grillHintEl.textContent = L(
-            'Режим «Выкл»: детальный опрос не предлагается (можно включить разово кнопкой «Опрос» в Композере).',
-            '"Off" mode: deep interview is not offered automatically (you can trigger it once via "Grill-Me" in Composer).'
-          );
+          grillHintEl.textContent = L('Выкл · разово кнопкой Grill-Me', 'Off · trigger once via Grill-Me');
         } else if (activeGrillMode === 'always') {
-          grillHintEl.textContent = L(
-            'Режим «Всегда»: перед кодом агент проверяет дерево решений и уточняет независимые развилки раундами.',
-            '"Always" mode: before coding, the agent walks the decision tree and clarifies open design forks in rounds.'
-          );
+          grillHintEl.textContent = L('Интервью по развилкам на S–XL', 'Decision-tree interview on S–XL');
         } else {
-          grillHintEl.textContent = L(
-            'Режим «Авто M+»: предлагает детальный опрос по развилкам в стартовом окне на крупных или новых задачах.',
-            '"Auto M+" mode: offers a decision-tree interview in the Pre-Task Gate for large or ambiguous tasks.'
-          );
+          grillHintEl.textContent = L('Опрос развилок на задачах M–XL', 'Decision-tree interview on M–XL');
         }
       }
 
@@ -1894,6 +1865,44 @@
       if (showBadgeEl) showBadgeEl.checked = !!s.showBadge;
       const skillCrysEl = document.getElementById('chk-skillCrystallizer');
       if (skillCrysEl) skillCrysEl.checked = s.skillCrystallizer !== false;
+
+      // Синхронизация подсветки диапазонов Матрицы S / M / L / XL
+      const BMX_RANK = { S: 0, M: 1, L: 2, XL: 3 };
+      const markBmxSpan = (rootId, startIdx, opts) => {
+        const root = document.getElementById(rootId);
+        if (!root) return;
+        const skipSm = Boolean(opts && opts.synergySkipSm);
+        root.querySelectorAll('.bmx-cell[data-scale]').forEach((cell) => {
+          const rank = BMX_RANK[cell.dataset.scale];
+          const covered = typeof rank === 'number' && rank >= startIdx;
+          if (covered) cell.setAttribute('data-covered', 'true');
+          else cell.removeAttribute('data-covered');
+          if (covered && skipSm && rank <= 1) cell.setAttribute('data-synergy-skip', 'true');
+          else cell.removeAttribute('data-synergy-skip');
+        });
+      };
+      const smartSynergyOn = s.orchestratorSmartSynergy !== false;
+      const confirmStartRank = !isAdvisor ? 99 : (confirmThr === 'ALL' ? 0 : (confirmThr === 'L' ? 2 : 1));
+      markBmxSpan('confirmThresholdGroup', confirmStartRank, { synergySkipSm: isAdvisor && smartSynergyOn && confirmThr !== 'ALL' });
+      const bmxConfirmSubEl = document.getElementById('bmxConfirmSub');
+      if (bmxConfirmSubEl) {
+        if (confirmThr === 'ALL') {
+          bmxConfirmSubEl.textContent = L('Подтверждение плана на всех S–XL', 'Plan gate on all S–XL tasks');
+        } else if (confirmThr === 'L') {
+          bmxConfirmSubEl.textContent = L('S/M сразу · опрос только на L–XL', 'S/M auto · gate on L–XL only');
+        } else {
+          bmxConfirmSubEl.textContent = smartSynergyOn
+            ? L('С M+ (Orchestrator без опросов на S/M)', 'From M+ (Orchestrator skips S/M)')
+            : L('S сразу · опрос на задачах M–XL', 'S auto · gate on M–XL tasks');
+        }
+      }
+      markBmxSpan('grillModeGroup', activeGrillMode === 'always' ? 0 : (activeGrillMode === 'auto' ? 1 : 99));
+      markBmxSpan('autoSpecModeGroup', activeAutoSpecMode === 'always' ? 0 : (activeAutoSpecMode === 'auto' ? 1 : 99));
+      const thrStartRank = s.heavyThreshold === 'M' ? 1 : (s.heavyThreshold === 'XL' ? 3 : 2);
+      markBmxSpan('thresholdGroup', thrStartRank);
+      markBmxSpan('bmxBadgeSpan', s.showBadge ? 1 : 99);
+      const swarmStartRank = activeSwarmMode === 'auto_all' ? 0 : (activeSwarmMode === 'aggressive_l' ? 2 : (activeSwarmMode === 'auto_xl' ? 3 : 99));
+      markBmxSpan('swarmModeGroup', swarmStartRank);
 
       const activeHookProfile = (s.hookProfile === 'minimal' || s.hookProfile === 'strict') ? s.hookProfile : 'standard';
       document.querySelectorAll('#hookProfileGroup button').forEach((btn) => {
