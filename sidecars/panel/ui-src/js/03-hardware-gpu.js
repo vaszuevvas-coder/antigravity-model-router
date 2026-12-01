@@ -1064,7 +1064,7 @@
           ? (L(' · Скорость: prefill ', ' · Speed: prefill ') + (lastPrefillTps > 0 ? lastPrefillTps.toFixed(1) : '—') + ' / decode ' + (lastDecodeTps > 0 ? lastDecodeTps.toFixed(1) : '—') + ' tok/s')
           : '';
         const hwSensorsSuffix = (gpuEnabled && gpuHw.available && (liveTempC > 0 || liveUtilPct > 0))
-          ? ((isRu() ? ' · Ядро ' : ' · Core ') + liveUtilPct + '% · ' + (liveTempC > 0 ? (liveTempC + '°C') : '—'))
+          ? ((isRu() ? ' · Ядро ' : ' · Core ') + liveUtilPct + '%' + (liveTempC > 0 ? (' ' + liveTempC + '°C') : ''))
           : '';
         setHwMetricSplit(gpuMetric, usedVramGb, '/ ' + capGb + L(' ГБ', ' GB'));
         if (gpuCapPct) {
@@ -2384,7 +2384,7 @@
           const vramText = vramMb > 0 ? ('VRAM ' + (vramMb / 1024).toFixed(1) + L(' ГБ', ' GB')) : '';
           const parts = [];
           if (sizeText) parts.push(sizeText);
-          if (vramMb > 0) parts.push(L('в VRAM ', 'in VRAM ') + (vramMb / 1024).toFixed(1) + L(' ГБ', ' GB'));
+          if (vramMb > 0) parts.push('VRAM ' + (vramMb / 1024).toFixed(1) + L(' ГБ', ' GB'));
           if (checkBudget && chatBudgetMb > 0) {
             const estMb = estimateClientModelVramMb(name, downloaded, loadedMap);
             if (estMb > chatBudgetMb + 128) {
@@ -2401,7 +2401,7 @@
           const estMb = checkBudget && chatBudgetMb > 0 ? estimateClientModelVramMb(currentVal, downloaded, loadedMap) : 0;
           const overTag = estMb > chatBudgetMb + 128 ? (' · > ' + capGb + L(' ГБ', ' GB')) : '';
           const suffix = vramMb > 0
-            ? (L(' (в VRAM ', ' (in VRAM ') + (vramMb / 1024).toFixed(1) + L(' ГБ', ' GB') + overTag + ')')
+            ? (' (VRAM ' + (vramMb / 1024).toFixed(1) + L(' ГБ', ' GB') + overTag + ')')
             : (missingText ? (' (' + missingText + overTag + ')') : (overTag ? (' (' + overTag.replace(/^ · /, '') + ')') : ''));
           opts.unshift({ value: currentVal, label: currentVal + suffix, sizeText: '', vramText: vramText, missingText: missingText });
         }

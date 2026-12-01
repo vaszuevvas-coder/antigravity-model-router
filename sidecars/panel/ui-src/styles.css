@@ -35,6 +35,8 @@
       --swiss-teal-soft: #99f6e4;
       --swiss-ink-dark: #0b0c0f;
       --swiss-sand-soft: #f0b889;
+      --gpu-chart-accent: #cbd5e1;
+      --gpu-chart-soft: #e2e8f0;
       --orb-a: transparent;
       --orb-b: transparent;
       --orb-c: transparent;
@@ -12134,60 +12136,99 @@
       background: rgba(243, 244, 246, 0.42);
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) .win-btn.active,
-    body:not([data-panel-theme="swiss_mono_light"]) .win-btn[aria-pressed="true"] {
-      background: rgba(243, 244, 246, 0.11);
-      border-color: rgba(243, 244, 246, 0.36);
-      color: var(--ui-active-ink);
+    body:not([data-panel-theme="swiss_mono_light"]) .seg-active-pill {
+      background: var(--ui-active-bg) !important;
+      border: 1px solid var(--ui-active-border) !important;
       box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) .mode-card.active {
-      background: rgba(243, 244, 246, 0.07);
-      border-color: rgba(243, 244, 246, 0.34);
+    body:not([data-panel-theme="swiss_mono_light"]) .win-btn:hover:not(:disabled),
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):hover:not(:disabled) {
+      border-color: var(--border-strong) !important;
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) .mode-card.active .mode-radio {
+    body:not([data-panel-theme="swiss_mono_light"]) .win-btn.active,
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn.active,
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn.is-active,
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn[aria-pressed="true"] {
+      background: var(--ui-active-bg) !important;
+      border-color: var(--ui-active-border) !important;
+      color: var(--ui-active-ink) !important;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .win-btn-group.has-sliding-pill > button.win-btn.active,
+    body:not([data-panel-theme="swiss_mono_light"]) .win-btn-group.has-sliding-pill > button.win-btn.is-active,
+    body:not([data-panel-theme="swiss_mono_light"]) .win-btn-group.has-sliding-pill > button.win-btn[aria-pressed="true"] {
+      background: transparent !important;
+      border-color: transparent !important;
+      box-shadow: none !important;
+      color: var(--ui-active-ink) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .full-workspace-shell > .window-body .bento-mode-grid > .mode-card.active-card,
+    body:not([data-panel-theme="swiss_mono_light"]) .mode-card.active,
+    body:not([data-panel-theme="swiss_mono_light"]) .mode-card.active-card {
+      background: rgba(243, 244, 246, 0.065) !important;
+      border-color: var(--ui-active-border) !important;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .mode-card.active .mode-radio,
+    body:not([data-panel-theme="swiss_mono_light"]) .mode-card.active-card .mode-radio {
       border-color: var(--swiss-teal-bright);
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) .mode-card.active .mode-radio::after {
+    body:not([data-panel-theme="swiss_mono_light"]) .mode-card.active .mode-radio::after,
+    body:not([data-panel-theme="swiss_mono_light"]) .mode-card.active-card .mode-radio::after {
       background: var(--swiss-teal-bright);
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) .mode-badge-warn {
-      background: rgba(212, 140, 87, 0.14);
-      border-color: rgba(212, 140, 87, 0.42);
-      color: var(--swiss-sand-soft);
+    body:not([data-panel-theme="swiss_mono_light"]) .mode-badge-warn,
+    body:not([data-panel-theme="swiss_mono_light"]) .badge-autopilot {
+      background: rgba(212, 140, 87, 0.14) !important;
+      border-color: rgba(212, 140, 87, 0.42) !important;
+      color: var(--swiss-sand-soft) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .toggle-chip:has(input:checked) {
+      border-color: rgba(45, 212, 191, 0.34);
+      background: rgba(45, 212, 191, 0.06);
     }
 
     body:not([data-panel-theme="swiss_mono_light"]) .composer-send-btn,
-    body:not([data-panel-theme="swiss_mono_light"]) .composer-send-btn.active {
-      background: var(--text-main);
-      border-color: var(--text-main);
-      color: var(--swiss-ink-dark);
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn.composer-send-btn,
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn.composer-send-btn.active {
+      background: var(--text-main) !important;
+      border-color: var(--text-main) !important;
+      color: var(--swiss-ink-dark) !important;
       font-weight: 700;
+      box-shadow: none !important;
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) .composer-send-btn:hover {
-      background: var(--c-white);
-      border-color: var(--c-white);
-      color: var(--swiss-ink-dark);
+    body:not([data-panel-theme="swiss_mono_light"]) .composer-send-btn:hover:not(:disabled),
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn.composer-send-btn:hover:not(:disabled) {
+      background: var(--c-white) !important;
+      border-color: var(--c-white) !important;
+      color: var(--swiss-ink-dark) !important;
+      box-shadow: none !important;
     }
 
     /* Destructive / Danger buttons strictly separated in red */
     .win-btn-danger,
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn.win-btn-danger,
     body:not([data-panel-theme="swiss_mono_light"]) .win-btn.win-btn-danger {
-      color: var(--c-crimson-soft);
-      border-color: rgba(240, 72, 72, 0.38);
-      background: rgba(240, 72, 72, 0.07);
+      color: var(--c-crimson-soft) !important;
+      border-color: rgba(240, 72, 72, 0.42) !important;
+      background: rgba(240, 72, 72, 0.08) !important;
     }
 
     .win-btn-danger:hover,
-    body:not([data-panel-theme="swiss_mono_light"]) .win-btn.win-btn-danger:hover {
-      color: var(--c-crimson-pale);
-      border-color: rgba(240, 72, 72, 0.68);
-      background: rgba(240, 72, 72, 0.16);
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn.win-btn-danger:hover:not(:disabled),
+    body:not([data-panel-theme="swiss_mono_light"]) .win-btn.win-btn-danger:hover:not(:disabled) {
+      color: var(--c-crimson-pale) !important;
+      border-color: rgba(240, 72, 72, 0.72) !important;
+      background: rgba(240, 72, 72, 0.18) !important;
     }
 
     /* Healthy progress bars & live task accents -> calm teal instead of red alarm */
@@ -12264,11 +12305,11 @@
     }
 
     .lg-sticky-hud #agLiveProgressWrap {
-      padding: 4px 2px 4px;
+      padding: 2px 2px 2px;
     }
 
     .ag-progress-top-row {
-      margin-bottom: 4px;
+      margin-bottom: 3px;
       gap: 6px;
     }
 
@@ -12281,20 +12322,24 @@
     .ag-hud-row2-grid {
       display: flex;
       flex-direction: column;
-      gap: 4px;
+      gap: 3px;
     }
 
     .hw-header-live-bar {
-      margin-bottom: 4px;
+      margin-bottom: 3px;
       border-radius: var(--r-sm);
     }
 
     .hw-live-pill {
-      padding: 2.5px 6px;
+      padding: 2px 6px;
       font-size: 9.5px;
     }
 
-    /* Calm neutral dot for standby hardware (no false orange alarm) */
+    /* Calm neutral dot for standby hardware (no false orange alarm) + readable idle contrast */
+    body:not([data-panel-theme="swiss_mono_light"]) .hw-live-pill.is-idle {
+      color: var(--text-sub);
+    }
+
     body:not([data-panel-theme="swiss_mono_light"]) .hw-live-pill.is-standby {
       color: var(--c-slate-light);
     }
@@ -12312,26 +12357,49 @@
       background: var(--swiss-teal-bright);
     }
 
-    .ag-progress-capsule {
-      padding: 4px 8px;
-      min-height: 26px;
+    .ag-chats-stack {
+      gap: 3px;
+      max-height: 126px;
     }
 
-    .ag-steps-mini-list {
-      margin-top: 3px;
+    .ag-chat-task-item {
+      gap: 2px;
+    }
+
+    .ag-chat-task-item + .ag-chat-task-item {
+      padding-top: 4px;
+    }
+
+    .ag-project-group {
+      gap: 3px;
+      padding: 4px 6px;
+    }
+
+    .ag-project-group-chats {
       gap: 3px;
     }
 
+    .ag-progress-capsule {
+      padding: 3px 7px;
+      min-height: 22px;
+    }
+
+    .ag-steps-mini-list {
+      margin-top: 1px;
+      gap: 2px;
+    }
+
     .ag-steps-mini-list .ag-step-mini-pill,
+    .ag-steps-mini-list .ag-step-chip,
     .ag-steps-mini-list button {
-      min-width: 18px;
-      height: 18px;
-      font-size: 9.5px;
-      padding: 0 5px;
+      min-width: 16px;
+      height: 16px;
+      font-size: 9px;
+      padding: 0 4px;
     }
 
     .lg-sticky-hud #fullGuardRailWrap {
-      padding: 3px 0 4px;
+      padding: 2px 0 3px;
     }
 
     .lg-sticky-hud #fullGuardRailWrap .gd-full-rail {
@@ -12426,11 +12494,28 @@
       color: var(--text-main);
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) #unifiedPresetGroup .win-btn.active {
-      background: rgba(45, 212, 191, 0.14);
-      border-color: rgba(45, 212, 191, 0.46);
-      color: var(--swiss-teal-soft);
-      box-shadow: none;
+    body:not([data-panel-theme="swiss_mono_light"]) #unifiedPresetGroup .seg-active-pill {
+      background: rgba(45, 212, 191, 0.14) !important;
+      border: 1px solid rgba(45, 212, 191, 0.50) !important;
+      box-shadow: none !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) #unifiedPresetGroup .win-btn.active,
+    body:not([data-panel-theme="swiss_mono_light"]) #unifiedPresetGroup button.win-btn.active {
+      background: rgba(45, 212, 191, 0.14) !important;
+      border-color: rgba(45, 212, 191, 0.50) !important;
+      color: var(--swiss-teal-soft) !important;
+      box-shadow: none !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) #unifiedPresetGroup.has-sliding-pill > button.win-btn.active {
+      background: transparent !important;
+      border-color: transparent !important;
+      color: var(--swiss-teal-soft) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) #unifiedPresetGroup button.win-btn.active svg {
+      color: var(--swiss-teal-bright) !important;
     }
 
     /* 4. Unified Toggle Switches across ALL tabs (right-aligned, teal ON, white knob) */
@@ -12452,9 +12537,11 @@
       text-align: left;
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) .bento-toggle-tile input[type="checkbox"] {
+    body:not([data-panel-theme="swiss_mono_light"]) .bento-toggle-tile input[type="checkbox"],
+    body:not([data-panel-theme="swiss_mono_light"]) .bento-toggle-tile > .win-btn-group {
       order: 2;
       margin-left: auto;
+      flex-shrink: 0;
     }
 
     body:not([data-panel-theme="swiss_mono_light"]) .toggle-row input[type="checkbox"]:checked,
@@ -12630,11 +12717,30 @@
       font-size: 10px;
     }
 
-    /* 7. Statistics: clickable legend buttons & clean visual separator */
+    /* 7. Statistics: clickable legend buttons, crisp active period & non-error GPU accent */
     .stats-u3-topreserve::before {
       content: "·";
       margin-right: 4px;
       opacity: 0.6;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .roi-scale-btn.active {
+      background: var(--ui-active-bg) !important;
+      border: 1px solid var(--ui-active-border) !important;
+      color: var(--ui-active-ink) !important;
+      font-weight: 600;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .roi-legend-dot.is-gpu {
+      background: var(--gpu-chart-accent);
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .stats-u3-layer-btn.is-gpu .stats-u3-layer-pct {
+      color: var(--gpu-chart-soft);
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .stats-u3-layer-btn.is-gpu .stats-u3-layer-bar > span {
+      background: var(--gpu-chart-accent);
     }
 
     .roi-legend-row .roi-legend-btn {
@@ -12642,10 +12748,10 @@
       display: inline-flex;
       align-items: center;
       gap: 4px;
-      padding: 2px 6px;
+      padding: 2px 7px;
       border-radius: var(--r-sm);
-      border: 1px solid transparent;
-      background: transparent;
+      border: 1px solid var(--border-hairline);
+      background: rgba(255, 255, 255, 0.025);
       color: var(--text-sub);
       font-family: inherit;
       font-size: 10px;
@@ -12655,12 +12761,13 @@
 
     .roi-legend-row .roi-legend-btn:hover {
       background: var(--glass-hover);
+      border-color: var(--border-strong);
       color: var(--text-main);
     }
 
     .roi-legend-row .roi-legend-btn.is-selected {
-      background: rgba(243, 244, 246, 0.10);
-      border-color: rgba(243, 244, 246, 0.30);
+      background: var(--ui-active-bg);
+      border-color: var(--ui-active-border);
       color: var(--ui-active-ink);
     }
 
@@ -12668,25 +12775,45 @@
       opacity: 0.42;
     }
 
-    /* 8. PC / Hardware: no GPU/Embed truncation, grouped quick actions + separated Reset VRAM */
+    /* 8. PC / Hardware: aligned LED bars, teal standby dots, non-truncated Embed select, boxed HF Mirror */
     .hw-unit-metric-row {
-      flex-wrap: wrap;
-      row-gap: 2px;
+      flex-wrap: nowrap;
       align-items: baseline;
+      min-height: 20px;
+      gap: 4px;
     }
 
     #gpuUnitCapPct.hw-tank-pct {
-      white-space: normal;
-      overflow: visible;
-      text-overflow: clip;
-      line-height: 1.25;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      line-height: 1.2;
       text-align: right;
-      font-size: 9.5px;
+      font-size: 9px;
+      letter-spacing: -0.015em;
+      flex-shrink: 1;
+      min-width: 0;
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) .hw-optical-unit .hw-unit-badge::before,
-    body:not([data-panel-theme="swiss_mono_light"]) .hw-optical-unit.is-standby .hw-unit-dot {
+    body:not([data-panel-theme="swiss_mono_light"]) .hw-optical-unit.is-standby .hw-unit-badge {
       background: rgba(45, 212, 191, 0.65);
+      box-shadow: none;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .hw-optical-unit.cpu-unit {
+      --unit-accent: var(--status-warn);
+      --unit-accent-2: var(--c-amber-ochre);
+      --u-rgb: 212, 140, 87;
+      --u-bright: var(--swiss-sand-soft);
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .hw-optical-unit.cpu-unit.is-working {
+      border-color: rgba(212, 140, 87, 0.56);
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .hw-optical-unit.cpu-unit.is-working .hw-unit-badge {
+      background: var(--status-warn);
+      box-shadow: 0 0 6px rgba(212, 140, 87, 0.75);
     }
 
     .hw-quick-actions-bar {
@@ -12712,12 +12839,39 @@
       border-left: 1px solid var(--border-subtle);
     }
 
-    .gpu-models-picker .gpu-model-col {
+    .gpu-models-picker {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.16fr) auto;
+    }
+
+    @media (max-width: 460px) {
+      .gpu-models-picker {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      }
+    }
+
+    .gpu-models-picker .gpu-model-col,
+    .gpu-models-picker .gpu-model-field {
       min-width: 0;
     }
 
+    .gpu-models-picker .lg-select-trigger {
+      padding: 4px 20px 4px 7px;
+    }
+
     .gpu-models-picker .lg-select-trigger-text {
-      font-size: 10.5px;
+      font-size: 10px;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) label.toggle-chip-inline:has(#chk-gpuPreferHfMirror) {
+      width: 100%;
+      box-sizing: border-box;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 10px;
+      border-radius: var(--r-sm);
+      background: var(--glass-inset);
+      border: 1px solid var(--border-hairline);
     }
 
     /* 9. Bugs tab: 2 top-level views, NO nested scroll-trap, readable KPI labels, clean wrapping */
@@ -12781,7 +12935,13 @@
       font-size: 10.5px;
     }
 
-    /* 10. Memory & Settings: 2-line recipes, separate Unlazy Gate & AgentShield rows */
+    /* 10. Memory & Settings: 2-line recipes, clear hierarchy, full-width Unlazy Gate & AgentShield rows */
+    #memoryContextCard .control-row > span {
+      font-size: 10.5px;
+      font-weight: 500;
+      color: var(--text-sub);
+    }
+
     #victoryRecipesContainer .pitfall-item,
     #victoryRecipesContainer .victory-recipe-row {
       white-space: normal;
@@ -12792,6 +12952,8 @@
     .bento-guard-footer {
       display: flex;
       flex-direction: column;
+      align-items: stretch !important;
+      flex-wrap: nowrap;
       gap: 8px;
       margin-top: 8px;
       padding-top: 8px;
@@ -12799,32 +12961,38 @@
     }
 
     .bento-guard-row {
+      width: 100%;
+      box-sizing: border-box;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      padding: 6px 8px;
+      padding: 7px 10px;
       border-radius: var(--r-sm);
       background: var(--glass-inset);
       border: 1px solid var(--border-hairline);
     }
 
     .bento-guard-row .toggle-chip-inline {
-      display: flex;
+      display: flex !important;
+      flex-direction: row !important;
       align-items: center;
       justify-content: space-between;
       width: 100%;
+      margin: 0;
       gap: 10px;
-      background: transparent;
-      border: none;
-      padding: 0;
+      background: transparent !important;
+      border: none !important;
+      padding: 0 !important;
     }
 
     .bento-guard-row .toggle-chip-inline .toggle-chip-text {
-      order: 1;
+      order: 1 !important;
       display: flex;
       flex-direction: column;
       gap: 1px;
+      flex: 1 1 auto;
+      min-width: 0;
     }
 
     .bento-guard-row .toggle-chip-inline .toggle-chip-title {
@@ -12840,8 +13008,9 @@
     }
 
     .bento-guard-row .toggle-chip-inline input[type="checkbox"] {
-      order: 2;
-      margin-left: auto;
+      order: 2 !important;
+      margin-left: auto !important;
+      flex-shrink: 0;
     }
 
     .bento-shield-meta {

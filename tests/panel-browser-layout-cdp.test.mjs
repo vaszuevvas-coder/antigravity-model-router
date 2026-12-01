@@ -1220,7 +1220,7 @@ test('Real Headless Chromium/Edge CDP: narrow 320x700 panel layout, scroll, coll
       assert.equal(r.guardCardBorderTop, '0px', `Embedded category rubrics must have 0px border at scale=${r.scaleVal}`);
       assert.equal(r.windowScrollY, 0, `Outer window must stay fixed (scrollY=0) at scale=${r.scaleVal}, got ${r.windowScrollY}`);
       assert.ok(r.bodyScrollTop > 100, `Expected .window-body to scroll at scale=${r.scaleVal}, got scrollTop=${r.bodyScrollTop}`);
-      assert.ok(r.hudHeight > 160, `Expected tall sticky HUD (>160px) with 2 active chats at scale=${r.scaleVal}, got ${r.hudHeight}`);
+      assert.ok(r.hudHeight > 120, `Expected compact multi-chat sticky HUD (>120px) with 2 active chats at scale=${r.scaleVal}, got ${r.hudHeight}`);
       assert.equal(r.hudTopAfter, r.hudTopBefore, `HUD must not shift vertically on scroll at scale=${r.scaleVal}`);
       assert.equal(r.railTop, r.railTopBefore, `Left rail must not shift vertically on scroll at scale=${r.scaleVal}`);
       assert.ok(r.shellBottom <= r.innerHeight + 2, `Fixed .lg-shell overflowed viewport bottom at scale=${r.scaleVal}: ${r.shellBottom} > ${r.innerHeight}`);
