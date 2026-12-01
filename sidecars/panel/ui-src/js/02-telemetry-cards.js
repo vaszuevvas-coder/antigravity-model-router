@@ -104,7 +104,7 @@
       } else {
         dotEl.className = 'swarm-dot';
         badgeEl.className = 'swarm-pill idle';
-        badgeEl.textContent = getSwarmModeLabel(modeKey);
+        badgeEl.textContent = modeKey === 'off' ? L('Откл.', 'Off') : L('Дежурный', 'Standby');
         chipsBar.style.display = 'none';
         chipsBar.innerHTML = '';
 
@@ -164,7 +164,7 @@
           badgeEl.textContent = 'Hydrogen: ' + (sw.hydrogenWorkers || 0) + neonPart + L(' · Проверок: ', ' · Verifiers: ') + (sw.verifiers || 0);
         } else {
           badgeEl.className = 'swarm-pill idle';
-          badgeEl.textContent = getSwarmModeLabel(modeKey);
+          badgeEl.textContent = modeKey === 'off' ? L('Откл.', 'Off') : L('Дежурный', 'Standby');
         }
       }
     }
@@ -1131,6 +1131,7 @@
       const rList = _latestVictoryRecipes;
       const pList = _latestFederatedPeers;
       const curStats = _latestKnowledgeStats;
+      if (clearBtn) clearBtn.classList.toggle('is-empty-muted', !sqlEnabled || rList.length === 0);
       if (badge) {
         if (!sqlEnabled) {
           badge.textContent = L('Откл.', 'Off');
@@ -1722,6 +1723,10 @@
       document.querySelectorAll('#autoSpecOutputGroup button').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.val === activeAutoSpecOutput);
       });
+      const autoSpecOutputRowEl = document.getElementById('autoSpecOutputRow');
+      if (autoSpecOutputRowEl) {
+        autoSpecOutputRowEl.classList.toggle('is-sub-disabled', activeAutoSpecMode === 'off');
+      }
       const autoSpecHintEl = document.getElementById('autoSpecModeHint');
       if (autoSpecHintEl) {
         const outSuffixRu = activeAutoSpecOutput === 'chat'
@@ -1799,6 +1804,19 @@
             '"Off" mode: standard concise replies without strict per-sentence word cap.'
           );
         }
+      }
+      const advisorFineTuneBadgeEl = document.getElementById('advisorFineTuneBadge');
+      if (advisorFineTuneBadgeEl) {
+        const fineParts = [];
+        if (activeAutoSpecMode === 'always') fineParts.push(L('ТЗ: Всегда', 'Spec: Always'));
+        else if (activeAutoSpecMode === 'auto') fineParts.push(L('ТЗ: Авто', 'Spec: Auto'));
+        if (activeLeanMode !== 'off') fineParts.push(activeLeanMode === 'lite' ? 'Lite' : (activeLeanMode === 'ultra' ? 'Ultra' : 'Full'));
+        if (activeTerseMode === 'caveman') fineParts.push('Caveman');
+        else if (activeTerseMode === 'ultracave') fineParts.push('Ultra');
+        if (fineParts.length === 0 && activeGrillMode !== 'off') {
+          fineParts.push(activeGrillMode === 'always' ? L('Опрос: Всегда', 'Grill: Always') : L('Опрос: Авто', 'Grill: Auto'));
+        }
+        advisorFineTuneBadgeEl.textContent = fineParts.length > 0 ? fineParts.join(' · ') : L('Выкл', 'Off');
       }
       const grillHintEl = document.getElementById('grillModeHint');
       if (grillHintEl) {

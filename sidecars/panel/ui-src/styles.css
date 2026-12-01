@@ -12944,11 +12944,193 @@
       letter-spacing: 0;
     }
 
+    body:not([data-panel-theme="swiss_mono_light"]) .skill-mode-group {
+      border-radius: 999px;
+      padding: 2px;
+      gap: 2px;
+      background: var(--glass-inset);
+      border: 1px solid var(--border-hairline);
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .skill-btn {
+      border-radius: 999px;
+      border-color: transparent !important;
+      padding: 2px 9px;
+      font-size: 10px;
+      color: var(--text-muted) !important;
+    }
+
     body:not([data-panel-theme="swiss_mono_light"]) .skill-btn.active-auto {
+      background: var(--ui-switch-bg) !important;
+      border-color: transparent !important;
+      color: var(--status-ok) !important;
+      box-shadow: none !important;
+      font-weight: 600;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .skill-btn.active-off {
+      background: rgba(240, 72, 72, 0.16) !important;
+      border-color: transparent !important;
+      color: var(--c-crimson-pale) !important;
+      font-weight: 600;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .skill-title {
+      font-weight: 500;
+    }
+
+    /* Behavior fine-tune accordion & sub-row indentation */
+    #advisorFineTuneSection {
+      margin-top: 6px;
+      padding-top: 6px;
+      border-top: 1px solid var(--border-hairline);
+    }
+
+    .advisor-fine-tune-body {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding-top: 6px;
+    }
+
+    .control-row.control-row-sub {
+      padding-left: 12px;
+      margin-left: 2px;
+      border-left: 2px solid var(--border-hairline);
+      transition: opacity 150ms ease;
+    }
+
+    .control-row.is-sub-disabled {
+      opacity: 0.42;
+    }
+
+    /* Memory balanced 2-column cards, separate action buttons & flat underline tabs */
+    .memory-context-grid {
+      align-items: stretch;
+    }
+
+    .memory-context-tile {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .memory-context-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: auto;
+      padding-top: 4px;
+    }
+
+    .memory-context-actions .win-btn {
+      flex: 1 1 0;
+      justify-content: center;
+    }
+
+    .memory-intel-preset-group {
+      display: flex;
+      width: 100%;
+    }
+
+    .memory-intel-preset-group .win-btn {
+      flex: 1 1 0;
+      justify-content: center;
+    }
+
+    .knowledge-head-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .knowledge-head-actions .win-btn.is-empty-muted {
+      opacity: 0.42;
+    }
+
+    .memory-hub-tile .bento-subtabs-head {
+      margin-bottom: 10px;
+    }
+
+    .memory-hub-tile .bento-subtabs-bar {
+      background: transparent !important;
+      border: none !important;
+      border-bottom: 1px solid var(--border-hairline) !important;
+      border-radius: 0 !important;
+      padding: 0 0 6px 0 !important;
+      gap: 6px;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .memory-hub-tile .bento-subtabs-bar > .win-btn {
+      background: transparent !important;
+      border-color: transparent !important;
+      color: var(--text-sub) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .memory-hub-tile .bento-subtabs-bar > .win-btn:hover {
+      background: var(--glass-inset) !important;
+      color: var(--text-main) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .memory-hub-tile .bento-subtabs-bar > .win-btn.active {
       background: var(--ui-active-bg) !important;
       border-color: var(--ui-active-border) !important;
       color: var(--ui-active-ink) !important;
-      box-shadow: none !important;
+    }
+
+    /* Settings symmetric stacked pair, clean hairline guard checks & 3-col profile strip */
+    .bento-control-tile-stacked {
+      flex-direction: column !important;
+      align-items: stretch !important;
+      justify-content: flex-start !important;
+      gap: 8px !important;
+    }
+
+    .bento-control-tile-stacked > .win-btn-group {
+      width: 100%;
+      display: flex;
+      align-self: stretch;
+    }
+
+    .bento-control-tile-stacked > .win-btn-group .win-btn {
+      flex: 1 1 0;
+      justify-content: center;
+    }
+
+    .bento-guard-checks-tile .bento-guard-footer {
+      margin-top: 0;
+      padding-top: 0;
+      border-top: none;
+      gap: 0;
+    }
+
+    .bento-guard-checks-tile .bento-guard-row {
+      background: transparent;
+      border: none;
+      border-radius: 0;
+      padding: 8px 2px;
+    }
+
+    .bento-guard-checks-tile .bento-guard-row + .bento-guard-row {
+      border-top: 1px solid var(--border-hairline);
+    }
+
+    .bento-guard-checks-tile .bento-guard-row:first-child {
+      padding-top: 2px;
+    }
+
+    .bento-guard-checks-tile .bento-guard-row:last-child {
+      padding-bottom: 2px;
+    }
+
+    .profile-settings-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    @media (max-width: 560px) {
+      .profile-settings-grid {
+        grid-template-columns: 1fr;
+      }
     }
 
     /* 9. Bugs tab: 2 top-level views, NO nested scroll-trap, readable KPI labels, clean wrapping */

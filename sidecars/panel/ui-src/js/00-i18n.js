@@ -790,7 +790,11 @@
       'Барьеры, откаты и грабли': 'Barriers, Rollback & Pitfalls',
       '↺ Всё': '↺ All',
       'Контроль TODO-заглушек, свежести ui.html и GATES.md': 'Blocks TODO stubs, stale ui.html & unmet GATES.md',
-      'Аудит MCP, хуков и SKILL.md на утечки и инъекции': 'Audits MCP, hooks & SKILL.md for leaks and injections'
+      'Аудит MCP, хуков и SKILL.md на утечки и инъекции': 'Audits MCP, hooks & SKILL.md for leaks and injections',
+      'Тонкая настройка диалога и промптов': 'Fine-tune dialog & prompts',
+      'Авто M+ · Full': 'Auto M+ · Full',
+      'Дежурный': 'Standby',
+      'Разведка и токены': 'Recon & Tokens'
     };
 
     const UI_RU_TO_EN_ATTR = {
@@ -1470,7 +1474,13 @@
       'Разделы вкладки Баги': 'Bugs tab sections',
       'Фоновый Дозор, контракты CPU, паспорта GPU, BugBot и список находок': 'Background Sentinel, CPU contracts, GPU passports, BugBot & findings list',
       'Стоп-кран, Надёжность ИИ, приёмка GATES, снимки отката, хрупкие файлы и грабли': 'Circuit Breaker, AI Reliability, GATES acceptance, rollback snapshots, fragile files & pitfalls',
-      'Включить локальную GPU (Ollama)': 'Enable local GPU (Ollama)'
+      'Включить локальную GPU (Ollama)': 'Enable local GPU (Ollama)',
+      'Разведка и токены': 'Recon & Tokens',
+      'Тонкая настройка диалога и промптов': 'Fine-tune dialog & prompts',
+      'Авто M+ · Full': 'Auto M+ · Full',
+      'Дополнительные правила интервью перед кодом, компиляции внутреннего ТЗ, переиспользования кода и плотности ответов': 'Extra rules for pre-code interview, internal spec compilation, code reuse, and response density',
+      'Живой статус Командного Роя (Дежурный / Активен / Откл.)': 'Live Agent Swarm status (Standby / Active / Off)',
+      'Дежурный': 'Standby'
     };
 
     function translateUiString(raw, dict) {

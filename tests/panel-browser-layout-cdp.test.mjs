@@ -1302,7 +1302,7 @@ test('Real Headless Chromium/Edge CDP: narrow 320x700 panel layout, scroll, coll
     assert.ok(regressionAudit.onAuto.autoH > 20, 'Autopilot sub-settings must be visible when active');
     assert.equal(regressionAudit.onAdv.autoDisp, 'none', 'Autopilot sub-settings must hide when Advisor is active');
     assert.equal(regressionAudit.onAdv.autoH, 0, 'Autopilot sub-settings height must be 0 when hidden');
-    assert.ok(regressionAudit.onAdv.advH > 100, 'Advisor sub-settings must be visible when active');
+    assert.ok(regressionAudit.onAdv.advH > 40, 'Advisor sub-settings must be visible when active');
     assert.equal(regressionAudit.scrollAfterSwitch, 0, 'Tab switch must reset .window-body scrollTop to 0');
     assert.deepEqual(regressionAudit.stuckZeroOpacity, [], 'No visible card/container may remain stuck at opacity < 1');
 

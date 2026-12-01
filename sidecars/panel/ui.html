@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-lKtmgT7tRF5T80VljMiuMNZH9XoM+xf/0UJIX0lCV60='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-pBmL7MHlsHvKkaX87zpOXpORX/2AX4DVionb0eklKIM='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -12955,11 +12955,193 @@
       letter-spacing: 0;
     }
 
+    body:not([data-panel-theme="swiss_mono_light"]) .skill-mode-group {
+      border-radius: 999px;
+      padding: 2px;
+      gap: 2px;
+      background: var(--glass-inset);
+      border: 1px solid var(--border-hairline);
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .skill-btn {
+      border-radius: 999px;
+      border-color: transparent !important;
+      padding: 2px 9px;
+      font-size: 10px;
+      color: var(--text-muted) !important;
+    }
+
     body:not([data-panel-theme="swiss_mono_light"]) .skill-btn.active-auto {
+      background: var(--ui-switch-bg) !important;
+      border-color: transparent !important;
+      color: var(--status-ok) !important;
+      box-shadow: none !important;
+      font-weight: 600;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .skill-btn.active-off {
+      background: rgba(240, 72, 72, 0.16) !important;
+      border-color: transparent !important;
+      color: var(--c-crimson-pale) !important;
+      font-weight: 600;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .skill-title {
+      font-weight: 500;
+    }
+
+    /* Behavior fine-tune accordion & sub-row indentation */
+    #advisorFineTuneSection {
+      margin-top: 6px;
+      padding-top: 6px;
+      border-top: 1px solid var(--border-hairline);
+    }
+
+    .advisor-fine-tune-body {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding-top: 6px;
+    }
+
+    .control-row.control-row-sub {
+      padding-left: 12px;
+      margin-left: 2px;
+      border-left: 2px solid var(--border-hairline);
+      transition: opacity 150ms ease;
+    }
+
+    .control-row.is-sub-disabled {
+      opacity: 0.42;
+    }
+
+    /* Memory balanced 2-column cards, separate action buttons & flat underline tabs */
+    .memory-context-grid {
+      align-items: stretch;
+    }
+
+    .memory-context-tile {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .memory-context-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: auto;
+      padding-top: 4px;
+    }
+
+    .memory-context-actions .win-btn {
+      flex: 1 1 0;
+      justify-content: center;
+    }
+
+    .memory-intel-preset-group {
+      display: flex;
+      width: 100%;
+    }
+
+    .memory-intel-preset-group .win-btn {
+      flex: 1 1 0;
+      justify-content: center;
+    }
+
+    .knowledge-head-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .knowledge-head-actions .win-btn.is-empty-muted {
+      opacity: 0.42;
+    }
+
+    .memory-hub-tile .bento-subtabs-head {
+      margin-bottom: 10px;
+    }
+
+    .memory-hub-tile .bento-subtabs-bar {
+      background: transparent !important;
+      border: none !important;
+      border-bottom: 1px solid var(--border-hairline) !important;
+      border-radius: 0 !important;
+      padding: 0 0 6px 0 !important;
+      gap: 6px;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .memory-hub-tile .bento-subtabs-bar > .win-btn {
+      background: transparent !important;
+      border-color: transparent !important;
+      color: var(--text-sub) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .memory-hub-tile .bento-subtabs-bar > .win-btn:hover {
+      background: var(--glass-inset) !important;
+      color: var(--text-main) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .memory-hub-tile .bento-subtabs-bar > .win-btn.active {
       background: var(--ui-active-bg) !important;
       border-color: var(--ui-active-border) !important;
       color: var(--ui-active-ink) !important;
-      box-shadow: none !important;
+    }
+
+    /* Settings symmetric stacked pair, clean hairline guard checks & 3-col profile strip */
+    .bento-control-tile-stacked {
+      flex-direction: column !important;
+      align-items: stretch !important;
+      justify-content: flex-start !important;
+      gap: 8px !important;
+    }
+
+    .bento-control-tile-stacked > .win-btn-group {
+      width: 100%;
+      display: flex;
+      align-self: stretch;
+    }
+
+    .bento-control-tile-stacked > .win-btn-group .win-btn {
+      flex: 1 1 0;
+      justify-content: center;
+    }
+
+    .bento-guard-checks-tile .bento-guard-footer {
+      margin-top: 0;
+      padding-top: 0;
+      border-top: none;
+      gap: 0;
+    }
+
+    .bento-guard-checks-tile .bento-guard-row {
+      background: transparent;
+      border: none;
+      border-radius: 0;
+      padding: 8px 2px;
+    }
+
+    .bento-guard-checks-tile .bento-guard-row + .bento-guard-row {
+      border-top: 1px solid var(--border-hairline);
+    }
+
+    .bento-guard-checks-tile .bento-guard-row:first-child {
+      padding-top: 2px;
+    }
+
+    .bento-guard-checks-tile .bento-guard-row:last-child {
+      padding-bottom: 2px;
+    }
+
+    .profile-settings-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    @media (max-width: 560px) {
+      .profile-settings-grid {
+        grid-template-columns: 1fr;
+      }
     }
 
     /* 9. Bugs tab: 2 top-level views, NO nested scroll-trap, readable KPI labels, clean wrapping */
@@ -13931,73 +14113,82 @@
                 <button type="button" class="win-btn" data-val="L" data-action="setConfirmThreshold" data-arg="L" title="Задачи S и M делать сразу, спрашивать только на крупных L/XL">Только L/XL</button>
               </div>
             </div>
-            <div class="control-row control-row-jargon">
-              <div class="control-label-stack">
-                <span title="Что делает: перед написанием кода проводит короткое интервью по развилкам архитектуры и крайним случаям (метод Grill-Me).
+            <div class="tune-section-box is-inline-accordion" id="advisorFineTuneSection">
+              <button type="button" class="tune-section-head" data-action="toggleInlineSection" data-arg="advisorFineTuneSection" aria-expanded="false" title="Дополнительные правила интервью перед кодом, компиляции внутреннего ТЗ, переиспользования кода и плотности ответов">
+                <span class="tune-summary-label" data-i18n-ru="Тонкая настройка диалога и промптов" data-i18n-en="Fine-tune dialog &amp; prompts">Тонкая настройка диалога и промптов</span>
+                <span class="tune-count-pill" id="advisorFineTuneBadge">Авто M+ · Full</span>
+                <svg class="tune-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.5 4.25L6 7.75L9.5 4.25" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <div class="inline-accordion-body advisor-fine-tune-body">
+                <div class="control-row control-row-jargon">
+                  <div class="control-label-stack">
+                    <span title="Что делает: перед написанием кода проводит короткое интервью по развилкам архитектуры и крайним случаям (метод Grill-Me).
 Зачем: проясняет спорные места до редактирования файлов и снижает риск переделок.">Детальный опрос (Grill-Me):</span>
-                <span class="control-sub-hint" data-i18n-ru="Короткое интервью по спорным развилкам до правок кода" data-i18n-en="Short decision-tree interview before code edits">Короткое интервью по спорным развилкам до правок кода</span>
-              </div>
-              <div class="win-btn-group" id="grillModeGroup">
-                <button type="button" class="win-btn" data-val="off" data-action="setGrillMode" data-arg="off" title="Не предлагать углублённый опрос по дереву решений">Выкл</button>
-                <button type="button" class="win-btn active" data-val="auto" data-action="setGrillMode" data-arg="auto" title="Предлагать выбор детального опроса в окне Pre-Task Gate для сложных и размытых задач">Авто M+</button>
-                <button type="button" class="win-btn" data-val="always" data-action="setGrillMode" data-arg="always" title="Всегда проводить детальный опрос по развилкам перед реализацией">Всегда</button>
-              </div>
-            </div>
-            <div id="grillModeHint" class="ui-hint-collapsed" style="font-size: 10.5px; color: var(--text-sub); margin-top: 4px; line-height: 1.35;">
-              Режим «Авто M+»: предлагает детальный опрос по развилкам в стартовом окне на крупных или новых задачах.
-            </div>
-            <div class="control-row control-row-jargon">
-              <div class="control-label-stack">
-                <span title="Что делает: перед планом и правками агент сам изучает файлы, строки и зависимости и скрытно собирает для себя подробное внутреннее ТЗ-промпт в размышлениях.
+                    <span class="control-sub-hint" data-i18n-ru="Короткое интервью по спорным развилкам до правок кода" data-i18n-en="Short decision-tree interview before code edits">Короткое интервью по спорным развилкам до правок кода</span>
+                  </div>
+                  <div class="win-btn-group" id="grillModeGroup">
+                    <button type="button" class="win-btn" data-val="off" data-action="setGrillMode" data-arg="off" title="Не предлагать углублённый опрос по дереву решений">Выкл</button>
+                    <button type="button" class="win-btn active" data-val="auto" data-action="setGrillMode" data-arg="auto" title="Предлагать выбор детального опроса в окне Pre-Task Gate для сложных и размытых задач">Авто M+</button>
+                    <button type="button" class="win-btn" data-val="always" data-action="setGrillMode" data-arg="always" title="Всегда проводить детальный опрос по развилкам перед реализацией">Всегда</button>
+                  </div>
+                </div>
+                <div id="grillModeHint" class="ui-hint-collapsed" style="font-size: 10.5px; color: var(--text-sub); margin-top: 4px; line-height: 1.35;">
+                  Режим «Авто M+»: предлагает детальный опрос по развилкам в стартовом окне на крупных или новых задачах.
+                </div>
+                <div class="control-row control-row-jargon">
+                  <div class="control-label-stack">
+                    <span title="Что делает: перед планом и правками агент сам изучает файлы, строки и зависимости и скрытно собирает для себя подробное внутреннее ТЗ-промпт в размышлениях.
 Зачем: даёт глубину ручной команды «напиши промпт» автоматически, без вывода лишнего текста в чат.">Внутреннее ТЗ (Auto-Spec):</span>
-                <span class="control-sub-hint" data-i18n-ru="Сборка карты файлов, контрактов и проверок перед кодом" data-i18n-en="Auto-compiles files, contracts & checks before edits">Сборка карты файлов, контрактов и проверок перед кодом</span>
-              </div>
-              <div class="win-btn-group" id="autoSpecModeGroup">
-                <button type="button" class="win-btn" data-val="off" data-action="setAutoSpecMode" data-arg="off" title="Отключить автоматическую компиляцию внутреннего ТЗ-промпта">Выкл</button>
-                <button type="button" class="win-btn active" data-val="auto" data-action="setAutoSpecMode" data-arg="auto" title="Скрытно собирать внутренний ТЗ-промпт для задач M/L/XL и сложной архитектуры">Авто M+</button>
-                <button type="button" class="win-btn" data-val="always" data-action="setAutoSpecMode" data-arg="always" title="Всегда скрытно собирать внутренний ТЗ-промпт перед любыми правками кода">Всегда</button>
-              </div>
-            </div>
-            <div id="autoSpecModeHint" class="ui-hint-collapsed" style="font-size: 10.5px; color: var(--text-sub); margin-top: 4px; line-height: 1.35;">
-              Режим «Авто M+»: на задачах M/L/XL агент сам собирает внутренний промпт по файлам, строкам и контрактам и сразу идёт по нему.
-            </div>
-            <div class="control-row" id="autoSpecOutputRow">
-              <span title="Где показывать собранный ТЗ-промпт перед выполнением: скрытно в размышлениях или компактным блоком в чате.">Вывод ТЗ-промпта:</span>
-              <div class="win-btn-group" id="autoSpecOutputGroup">
-                <button type="button" class="win-btn active" data-val="thinking" data-action="setAutoSpecOutput" data-arg="thinking" title="Скрытно в размышлениях, не засоряя чат">Скрыто</button>
-                <button type="button" class="win-btn" data-val="chat" data-action="setAutoSpecOutput" data-arg="chat" title="Выводить компактный детальный ТЗ-промпт в чат перед выполнением">В чат</button>
-              </div>
-            </div>
-            <div class="control-row control-row-jargon">
-              <div class="control-label-stack">
-                <span title="Что делает: заставляет агента сначала искать готовые функции в проекте и стандартной библиотеке, прежде чем писать новый код с нуля.
+                    <span class="control-sub-hint" data-i18n-ru="Сборка карты файлов, контрактов и проверок перед кодом" data-i18n-en="Auto-compiles files, contracts &amp; checks before edits">Сборка карты файлов, контрактов и проверок перед кодом</span>
+                  </div>
+                  <div class="win-btn-group" id="autoSpecModeGroup">
+                    <button type="button" class="win-btn" data-val="off" data-action="setAutoSpecMode" data-arg="off" title="Отключить автоматическую компиляцию внутреннего ТЗ-промпта">Выкл</button>
+                    <button type="button" class="win-btn active" data-val="auto" data-action="setAutoSpecMode" data-arg="auto" title="Скрытно собирать внутренний ТЗ-промпт для задач M/L/XL и сложной архитектуры">Авто M+</button>
+                    <button type="button" class="win-btn" data-val="always" data-action="setAutoSpecMode" data-arg="always" title="Всегда скрытно собирать внутренний ТЗ-промпт перед любыми правками кода">Всегда</button>
+                  </div>
+                </div>
+                <div id="autoSpecModeHint" class="ui-hint-collapsed" style="font-size: 10.5px; color: var(--text-sub); margin-top: 4px; line-height: 1.35;">
+                  Режим «Авто M+»: на задачах M/L/XL агент сам собирает внутренний промпт по файлам, строкам и контрактам и сразу идёт по нему.
+                </div>
+                <div class="control-row control-row-sub" id="autoSpecOutputRow">
+                  <span title="Где показывать собранный ТЗ-промпт перед выполнением: скрытно в размышлениях или компактным блоком в чате.">Вывод ТЗ-промпта:</span>
+                  <div class="win-btn-group" id="autoSpecOutputGroup">
+                    <button type="button" class="win-btn active" data-val="thinking" data-action="setAutoSpecOutput" data-arg="thinking" title="Скрытно в размышлениях, не засоряя чат">Скрыто</button>
+                    <button type="button" class="win-btn" data-val="chat" data-action="setAutoSpecOutput" data-arg="chat" title="Выводить компактный детальный ТЗ-промпт в чат перед выполнением">В чат</button>
+                  </div>
+                </div>
+                <div class="control-row control-row-jargon">
+                  <div class="control-label-stack">
+                    <span title="Что делает: заставляет агента сначала искать готовые функции в проекте и стандартной библиотеке, прежде чем писать новый код с нуля.
 Зачем: предотвращает раздувание кодовой базы, дубликаты и лишние зависимости.">Лестница лени (Ponytail):</span>
-                <span class="control-sub-hint" data-i18n-ru="Сначала переиспользовать код и stdlib · Lite мягко, Full строго, Ultra оспаривает лишнее" data-i18n-en="Reuse existing code & stdlib first · Lite soft, Full strict, Ultra challenges scope">Сначала переиспользовать код и stdlib · Lite мягко, Full строго, Ultra оспаривает лишнее</span>
-              </div>
-              <div class="win-btn-group" id="leanModeGroup">
-                <button type="button" class="win-btn" data-val="off" data-action="setLeanMode" data-arg="off" title="Отключить правила экономии нового кода Ponytail">Выкл</button>
-                <button type="button" class="win-btn" data-val="lite" data-action="setLeanMode" data-arg="lite" title="Мягкий режим: подсказывать компактные альтернативы на базе существующих функций">Lite</button>
-                <button type="button" class="win-btn active" data-val="full" data-action="setLeanMode" data-arg="full" title="Полная 7-ступенчатая лестница переиспользования кода и метки shortcut:">Full</button>
-                <button type="button" class="win-btn" data-val="ultra" data-action="setLeanMode" data-arg="ultra" title="Максимальная строгость: оспаривать избыточные требования до написания кода">Ultra</button>
-              </div>
-            </div>
-            <div id="leanModeHint" class="control-hint ui-hint-collapsed">
-              Режим «Full»: 7-ступенчатая лестница переиспользования кода и метки shortcut:.
-            </div>
-            <div class="control-row control-row-jargon">
-              <div class="control-label-stack">
-                <span title="Что делает: ограничивает «воду» во внутренних рассуждениях и формулировках ответов по стандарту ASD-STE100 (код не сокращается).
+                    <span class="control-sub-hint" data-i18n-ru="Сначала переиспользовать код и stdlib · Lite мягко, Full строго, Ultra оспаривает лишнее" data-i18n-en="Reuse existing code &amp; stdlib first · Lite soft, Full strict, Ultra challenges scope">Сначала переиспользовать код и stdlib · Lite мягко, Full строго, Ultra оспаривает лишнее</span>
+                  </div>
+                  <div class="win-btn-group" id="leanModeGroup">
+                    <button type="button" class="win-btn" data-val="off" data-action="setLeanMode" data-arg="off" title="Отключить правила экономии нового кода Ponytail">Выкл</button>
+                    <button type="button" class="win-btn" data-val="lite" data-action="setLeanMode" data-arg="lite" title="Мягкий режим: подсказывать компактные альтернативы на базе существующих функций">Lite</button>
+                    <button type="button" class="win-btn active" data-val="full" data-action="setLeanMode" data-arg="full" title="Полная 7-ступенчатая лестница переиспользования кода и метки shortcut:">Full</button>
+                    <button type="button" class="win-btn" data-val="ultra" data-action="setLeanMode" data-arg="ultra" title="Максимальная строгость: оспаривать избыточные требования до написания кода">Ultra</button>
+                  </div>
+                </div>
+                <div id="leanModeHint" class="control-hint ui-hint-collapsed">
+                  Режим «Full»: 7-ступенчатая лестница переиспользования кода и метки shortcut:.
+                </div>
+                <div class="control-row control-row-jargon">
+                  <div class="control-label-stack">
+                    <span title="Что делает: ограничивает «воду» во внутренних рассуждениях и формулировках ответов по стандарту ASD-STE100 (код не сокращается).
 Зачем: ускоряет генерацию и экономит выходные токены квоты.">Плотность ответа (Caveman):</span>
-                <span class="control-sub-hint" data-i18n-ru="Убирает воду в тексте без сокращения кода · Caveman ≤20 слов, Ultra ≤12 слов" data-i18n-en="Cuts prose fluff without shrinking code · Caveman ≤20w, Ultra ≤12w">Убирает воду в тексте без сокращения кода · Caveman ≤20 слов, Ultra ≤12 слов</span>
+                    <span class="control-sub-hint" data-i18n-ru="Убирает воду в тексте без сокращения кода · Caveman ≤20 слов, Ultra ≤12 слов" data-i18n-en="Cuts prose fluff without shrinking code · Caveman ≤20w, Ultra ≤12w">Убирает воду в тексте без сокращения кода · Caveman ≤20 слов, Ultra ≤12 слов</span>
+                  </div>
+                  <div class="win-btn-group" id="terseModeGroup">
+                    <button type="button" class="win-btn active" data-val="off" data-action="setTerseMode" data-arg="off" title="Стандартный лаконичный стиль ответов">Выкл</button>
+                    <button type="button" class="win-btn" data-val="caveman" data-action="setTerseMode" data-arg="caveman" title="Стандарт ASD-STE100: до 20 слов в предложении без вводных фраз, код без сокращений">Caveman</button>
+                    <button type="button" class="win-btn" data-val="ultracave" data-action="setTerseMode" data-arg="ultracave" title="Сверхплотный телеграфный ответ до 12 слов в предложении">Ultra</button>
+                  </div>
+                </div>
+                <div id="terseModeHint" class="control-hint ui-hint-collapsed">
+                  Режим «Выкл»: стандартный лаконичный стиль ответов без жёсткого лимита слов.
+                </div>
               </div>
-              <div class="win-btn-group" id="terseModeGroup">
-                <button type="button" class="win-btn active" data-val="off" data-action="setTerseMode" data-arg="off" title="Стандартный лаконичный стиль ответов">Выкл</button>
-                <button type="button" class="win-btn" data-val="caveman" data-action="setTerseMode" data-arg="caveman" title="Стандарт ASD-STE100: до 20 слов в предложении без вводных фраз, код без сокращений">Caveman</button>
-                <button type="button" class="win-btn" data-val="ultracave" data-action="setTerseMode" data-arg="ultracave" title="Сверхплотный телеграфный ответ до 12 слов в предложении">Ultra</button>
-              </div>
-            </div>
-            <div id="terseModeHint" class="control-hint ui-hint-collapsed">
-              Режим «Выкл»: стандартный лаконичный стиль ответов без жёсткого лимита слов.
             </div>
           </div>
 
@@ -14025,26 +14216,8 @@
           </div>
         </div>
 
-        <!-- Отдельный ряд Bento-квадратиков: Тариф, Умная связка, Плашка в ответе -->
-        <div class="bento-grid-3 bento-quick-toggles">
-          <div class="bento-tile bento-toggle-tile bento-tier-tile">
-            <div class="bento-toggle-meta">
-              <span class="bento-toggle-title" title="Что делает: сообщает роутеру ваш уровень подписки Antigravity (Pro или Ultra).
-Зачем: в Pro бережёт лимиты и опирается на Hydrogen/Neon, в Ultra открывает Orchestrator (Carbon) и Carbon.">Тариф подписки</span>
-              <span class="bento-toggle-sub">Pro / Ultra</span>
-            </div>
-            <div class="win-btn-group" id="subscriptionTierGroup">
-              <button type="button" class="win-btn" data-val="pro" data-action="setSubscriptionTier" data-arg="pro" title="Тариф Pro: экономия квоты — Hydrogen для S/M и типовых задач, Orchestrator (Neon) / Neon для сложных L/XL">Pro</button>
-              <button type="button" class="win-btn" data-val="ultra" data-action="setSubscriptionTier" data-arg="ultra" title="Тариф Ultra: повышенный лимит — раннее подключение Orchestrator (Carbon) и Carbon на сложных задачах">Ultra</button>
-            </div>
-            <div id="subscriptionTierHint" class="ui-hint-collapsed">
-              Подписка Pro: бережёт квоту — Hydrogen на S/M и Orchestrator (Neon) на сложных задачах.
-            </div>
-            <div id="subscriptionTierGateNote" class="ui-hint-collapsed">
-              Режим Pro: скрыты настройки моделей Ultra (Carbon).
-            </div>
-          </div>
-
+        <!-- Отдельный ряд Bento-тумблеров: Умная связка, Плашка в ответе (Тариф перенесён в Настройки: Язык и профиль) -->
+        <div class="bento-grid-2 bento-quick-toggles">
           <label class="toggle-row bento-tile bento-toggle-tile" id="orchestratorSmartSynergyLabel" title="Когда выбран Orchestrator (Neon), штатный движок сам передаёт правки на Hydrogen (-24% квоты), поэтому на S/M лишние опросы не показываются">
             <span class="bento-toggle-meta">
               <span class="bento-toggle-title">Умная связка Orchestrator</span>
@@ -14102,7 +14275,7 @@
           <span class="lg-card-title" title="Что делает: управляет параллельным Командным Роем (/swarm), моделью воркеров и проверкой диффов.
 Зачем: ускоряет крупные многомодульные задачи без перерасхода квоты на мелких.">Командный Рой (/swarm)</span>
           <div class="lg-card-head-actions">
-            <span class="swarm-pill idle" id="swarmStatusBadge" title="Текущий режим срабатывания Командного Роя (Авто XL, L+, Спрашивать и др.)">Авто XL</span>
+            <span class="swarm-pill idle" id="swarmStatusBadge" title="Живой статус Командного Роя (Дежурный / Активен / Откл.)">Дежурный</span>
           </div>
         </div>
         <div class="bento-tile bento-swarm-box">
@@ -14960,8 +15133,8 @@
 Зачем: экономит 60–80% входных токенов и удерживает фокус в длинных сессиях.">Контекст эпохи и разведка кода</span>
         </div>
 
-        <div class="bento-grid-2">
-          <div class="bento-tile">
+        <div class="bento-grid-2 memory-context-grid">
+          <div class="bento-tile memory-context-tile">
             <div class="bento-tile-head">
               <span class="bento-tile-title" title="Показывает, насколько заполнен текущий бюджет токенов до автоматической сборки дайджеста эпохи">Бюджет эпохи</span>
               <span class="bento-tile-sub" id="compactionLabel">Эпоха #0 · 0% от 120k</span>
@@ -14978,28 +15151,23 @@
                 <button type="button" class="win-btn" data-val="250000" data-action="setCompactionThreshold" data-arg="250000" title="250k токенов: максимальный буфер истории до сборки дайджеста">250k</button>
               </div>
             </div>
-            <div class="control-row" style="margin-top: 6px;">
-              <span>Контекст и карта кода:</span>
-              <div class="win-btn-group">
-                <button type="button" class="win-btn" data-action="compactDigest" title="Принудительно собрать компактный дайджест истории диалога">Сжать дайджест</button>
-                <button type="button" class="win-btn" data-action="refreshRepoMap" title="Пересобрать AST-карту символов текущего проекта">Обновить карту</button>
-              </div>
+            <div class="bento-action-group memory-context-actions">
+              <button type="button" class="win-btn" data-action="compactDigest" title="Принудительно собрать компактный дайджест истории диалога">Сжать дайджест</button>
+              <button type="button" class="win-btn" data-action="refreshRepoMap" title="Пересобрать AST-карту символов текущего проекта">Обновить карту</button>
             </div>
           </div>
 
-          <div class="bento-tile">
-            <div class="preset-row" style="margin-top: 0;">
-              <div class="preset-label-wrap">
-                <span class="preset-label" title="Набор модулей разведки кода, памяти между чатами и экономии токенов">Разведка и токены:</span>
-                <span class="preset-custom-pill" id="intelPresetCustomPill" style="display: none;" title="Выбрана ручная комбинация модулей разведки и бюджета">Свой</span>
-              </div>
-              <div class="win-btn-group" id="intelPresetGroup">
-                <button type="button" class="win-btn" data-val="base" data-action="applyTogglePreset" data-arg="intel:base" title="Основная карта, срезы, триаж и сжатие без Bayesian/PageRank">Базовый</button>
-                <button type="button" class="win-btn" data-val="full" data-action="applyTogglePreset" data-arg="intel:full" title="Включены все 12 контуров разведки, памяти и экономии токенов">Полный</button>
-                <button type="button" class="win-btn" data-val="raw" data-action="applyTogglePreset" data-arg="intel:raw" title="Только карта проекта; срезы, триаж и экономия токенов выключены">Без экономии</button>
-              </div>
+          <div class="bento-tile memory-context-tile">
+            <div class="bento-tile-head">
+              <span class="bento-tile-title" title="Набор модулей разведки кода, памяти между чатами и экономии токенов">Разведка и токены</span>
+              <span class="preset-custom-pill" id="intelPresetCustomPill" style="display: none;" title="Выбрана ручная комбинация модулей разведки и бюджета">Свой</span>
             </div>
-            <div class="tune-section-box is-inline-accordion" id="intelBudgetSection" style="margin-top: 6px;">
+            <div class="win-btn-group memory-intel-preset-group" id="intelPresetGroup">
+              <button type="button" class="win-btn" data-val="base" data-action="applyTogglePreset" data-arg="intel:base" title="Основная карта, срезы, триаж и сжатие без Bayesian/PageRank">Базовый</button>
+              <button type="button" class="win-btn" data-val="full" data-action="applyTogglePreset" data-arg="intel:full" title="Включены все 12 контуров разведки, памяти и экономии токенов">Полный</button>
+              <button type="button" class="win-btn" data-val="raw" data-action="applyTogglePreset" data-arg="intel:raw" title="Только карта проекта; срезы, триаж и экономия токенов выключены">Без экономии</button>
+            </div>
+            <div class="tune-section-box is-inline-accordion" id="intelBudgetSection" style="margin-top: auto;">
               <button type="button" class="tune-section-head" data-action="toggleInlineSection" data-arg="intelBudgetSection" aria-expanded="false" title="Отдельные контуры разведки проекта, памяти сессий и экономии токенов">
                 <span class="tune-summary-label">Модули разведки и бюджета</span>
                 <span class="tune-count-pill" id="intelBudgetCountBadge">12/12</span>
@@ -15113,7 +15281,11 @@
         <div id="expertKnowledgeHeadRow" class="lg-card-head" style="gap: 6px;">
           <span class="lg-card-title" style="margin-right: auto;" title="Что делает: локальная база знаний проекта на SQLite WAL — хранит удачные починки багов («рецепты побед»), эпизоды прошлых чатов, инстинкты и связи с соседними репозиториями.
 Зачем: позволяет мгновенно находить проверенные решения и адаптировать навыки под проект.">База опыта и память проекта</span>
-          <span id="knowledgeStatsBadge" style="font-size: 10px; color: var(--text-sub);" title="Количество сохранённых рецептов починки и проиндексированных AST-файлов в SQLite">0 рец.</span>
+          <div class="lg-card-head-actions knowledge-head-actions">
+            <span id="knowledgeStatsBadge" style="font-size: 10px; color: var(--text-sub);" title="Количество сохранённых рецептов починки и проиндексированных AST-файлов в SQLite">0 рец.</span>
+            <button type="button" class="win-btn bento-mini-btn" data-action="loadSessionEpisodes" title="Показать сохранённые эпизоды прошлых сессий (SQLite FTS5)">Эпизоды</button>
+            <button type="button" class="win-btn bento-mini-btn win-btn-danger is-empty-muted" data-action="clearVictoryRecipes" title="Очистить сохранённые рецепты успешных починок">Очистить</button>
+          </div>
         </div>
 
         <div class="bento-grid-2 bento-quick-toggles">
@@ -15147,10 +15319,6 @@
           </div>
 
           <div class="bento-subpanel" data-memory-panel="recipes">
-            <div class="bento-subpanel-actions">
-              <button type="button" class="win-btn bento-mini-btn" data-action="loadSessionEpisodes" title="Показать сохранённые эпизоды прошлых сессий (SQLite FTS5)">Эпизоды</button>
-              <button type="button" class="win-btn bento-mini-btn win-btn-danger" data-action="clearVictoryRecipes" title="Очистить сохранённые рецепты успешных починок">Очистить</button>
-            </div>
             <div class="pitfalls-scroll" id="victoryRecipesContainer">
               <div style="color: var(--text-sub); font-size: 10.5px; padding: 2px;">Пока нет сохранённых рецептов побед</div>
             </div>
@@ -15226,7 +15394,7 @@
 Зачем: предотвращает поломки, утечки секретов и ошибки без проверки.">Профиль хуков и контуры безопасности</span>
         </div>
         <div class="bento-grid-2">
-          <div class="bento-tile bento-control-tile">
+          <div class="bento-tile bento-control-tile bento-control-tile-stacked">
             <span class="bento-tile-title" title="Быстрый пресет строгости проверок: Лёгкий (минимум задержек), Стандарт (по вашим галочкам) или Строгий (принудительно включает все щиты)">Профиль хуков</span>
             <div class="win-btn-group" id="hookProfileGroup">
               <button type="button" class="win-btn" data-val="minimal" data-action="setHookProfile" data-arg="minimal" title="Минимальные задержки для прототипов: отключает тяжёлые каскадные и мутационные проверки">Лёгкий</button>
@@ -15238,7 +15406,7 @@
             </div>
           </div>
 
-          <div class="bento-tile bento-control-tile">
+          <div class="bento-tile bento-control-tile bento-control-tile-stacked">
             <div class="preset-label-wrap">
               <span class="bento-tile-title" title="Набор контуров безопасности, отката и автопроверки правок">Защита правок</span>
               <span class="preset-custom-pill" id="safetyPresetCustomPill" style="display: none;" title="Выбрана ручная комбинация контуров безопасности">Свой</span>
@@ -15358,6 +15526,9 @@
             </div>
           </div>
 
+        </div>
+
+        <div class="bento-tile bento-guard-checks-tile" style="margin-top: 8px;">
           <div class="bento-guard-footer">
             <div class="bento-guard-row">
               <label class="toggle-chip toggle-chip-inline" title="Что делает: проверяет перед завершением ответа, что не оставлены TODO/FIXME-заглушки, пересобрана панель ui.html и выполнены условия GATES.md.
@@ -15365,19 +15536,19 @@
                 <input type="checkbox" id="chk-completionGates" data-action="toggleOption" data-key="completionGates" />
                 <span class="toggle-chip-text">
                   <span class="toggle-chip-title">Unlazy Gate</span>
-                  <span class="toggle-chip-sub" data-i18n-ru="Контроль TODO-заглушек, свежести ui.html и GATES.md" data-i18n-en="Blocks TODO stubs, stale ui.html & unmet GATES.md">Контроль TODO-заглушек, свежести ui.html и GATES.md</span>
+                  <span class="toggle-chip-sub" data-i18n-ru="Контроль TODO-заглушек, свежести ui.html и GATES.md" data-i18n-en="Blocks TODO stubs, stale ui.html &amp; unmet GATES.md">Контроль TODO-заглушек, свежести ui.html и GATES.md</span>
                 </span>
               </label>
             </div>
             <div class="bento-guard-row">
               <div class="bento-shield-meta">
                 <span class="bento-shield-title">AgentShield</span>
-                <span class="bento-shield-sub" data-i18n-ru="Аудит MCP, хуков и SKILL.md на утечки и инъекции" data-i18n-en="Audits MCP, hooks & SKILL.md for leaks and injections">Аудит MCP, хуков и SKILL.md на утечки и инъекции</span>
+                <span class="bento-shield-sub" data-i18n-ru="Аудит MCP, хуков и SKILL.md на утечки и инъекции" data-i18n-en="Audits MCP, hooks &amp; SKILL.md for leaks and injections">Аудит MCP, хуков и SKILL.md на утечки и инъекции</span>
               </div>
               <div class="bento-shield-inline">
                 <span class="swarm-pill idle" id="agentShieldBadge" title="Оценка безопасности конфигов, хуков и навыков проекта от 0 до 100 (A–F)">Не проверено</span>
                 <button type="button" class="win-btn" style="padding: 3px 9px; font-size: 10.5px;" data-action="runAgentShield" title="Что делает: сканирует конфиги MCP, хуки, переменные окружения и файлы SKILL.md на утечки секретов, опасные команды (curl|sh) и prompt-injection.
-Зачем: находит уязвимости в окружении агента до их срабатывания.">Проверить AgentShield</button>
+Зачем: находит уязвимости в окружении агента до их срабатывания.">Проверить</button>
               </div>
             </div>
           </div>
@@ -15392,12 +15563,26 @@
         <div class="lg-card-head">
           <span class="lg-card-title" title="Экспорт и восстановление файла router-state.json со всеми вашими настройками и лимитами">Язык и профиль</span>
         </div>
-        <div class="bento-grid-2">
+        <div class="bento-grid-3 profile-settings-grid">
           <div class="bento-tile bento-control-tile">
             <span class="bento-tile-title" title="Язык интерфейса боковой панели и уведомлений">Язык интерфейса</span>
             <div class="win-btn-group" id="settingsLanguageGroup">
               <button type="button" class="win-btn lang-pill-btn" data-lang="ru" data-action="setUiLanguage" data-arg="ru" title="Русский">RU</button>
               <button type="button" class="win-btn lang-pill-btn" data-lang="en" data-action="setUiLanguage" data-arg="en" title="English">EN</button>
+            </div>
+          </div>
+          <div class="bento-tile bento-control-tile bento-tier-tile">
+            <span class="bento-tile-title" title="Что делает: сообщает роутеру ваш уровень подписки Antigravity (Pro или Ultra).
+Зачем: в Pro бережёт лимиты и опирается на Hydrogen/Neon, в Ultra открывает Orchestrator (Carbon) и Carbon.">Тариф подписки</span>
+            <div class="win-btn-group" id="subscriptionTierGroup">
+              <button type="button" class="win-btn" data-val="pro" data-action="setSubscriptionTier" data-arg="pro" title="Тариф Pro: экономия квоты — Hydrogen для S/M и типовых задач, Orchestrator (Neon) / Neon для сложных L/XL">Pro</button>
+              <button type="button" class="win-btn" data-val="ultra" data-action="setSubscriptionTier" data-arg="ultra" title="Тариф Ultra: повышенный лимит — раннее подключение Orchestrator (Carbon) и Carbon на сложных задачах">Ultra</button>
+            </div>
+            <div id="subscriptionTierHint" class="ui-hint-collapsed">
+              Подписка Pro: бережёт квоту — Hydrogen на S/M и Orchestrator (Neon) на сложных задачах.
+            </div>
+            <div id="subscriptionTierGateNote" class="ui-hint-collapsed">
+              Режим Pro: скрыты настройки моделей Ultra (Carbon).
             </div>
           </div>
           <div class="bento-tile bento-control-tile">
@@ -16642,7 +16827,11 @@
       'Барьеры, откаты и грабли': 'Barriers, Rollback & Pitfalls',
       '↺ Всё': '↺ All',
       'Контроль TODO-заглушек, свежести ui.html и GATES.md': 'Blocks TODO stubs, stale ui.html & unmet GATES.md',
-      'Аудит MCP, хуков и SKILL.md на утечки и инъекции': 'Audits MCP, hooks & SKILL.md for leaks and injections'
+      'Аудит MCP, хуков и SKILL.md на утечки и инъекции': 'Audits MCP, hooks & SKILL.md for leaks and injections',
+      'Тонкая настройка диалога и промптов': 'Fine-tune dialog & prompts',
+      'Авто M+ · Full': 'Auto M+ · Full',
+      'Дежурный': 'Standby',
+      'Разведка и токены': 'Recon & Tokens'
     };
 
     const UI_RU_TO_EN_ATTR = {
@@ -17322,7 +17511,13 @@
       'Разделы вкладки Баги': 'Bugs tab sections',
       'Фоновый Дозор, контракты CPU, паспорта GPU, BugBot и список находок': 'Background Sentinel, CPU contracts, GPU passports, BugBot & findings list',
       'Стоп-кран, Надёжность ИИ, приёмка GATES, снимки отката, хрупкие файлы и грабли': 'Circuit Breaker, AI Reliability, GATES acceptance, rollback snapshots, fragile files & pitfalls',
-      'Включить локальную GPU (Ollama)': 'Enable local GPU (Ollama)'
+      'Включить локальную GPU (Ollama)': 'Enable local GPU (Ollama)',
+      'Разведка и токены': 'Recon & Tokens',
+      'Тонкая настройка диалога и промптов': 'Fine-tune dialog & prompts',
+      'Авто M+ · Full': 'Auto M+ · Full',
+      'Дополнительные правила интервью перед кодом, компиляции внутреннего ТЗ, переиспользования кода и плотности ответов': 'Extra rules for pre-code interview, internal spec compilation, code reuse, and response density',
+      'Живой статус Командного Роя (Дежурный / Активен / Откл.)': 'Live Agent Swarm status (Standby / Active / Off)',
+      'Дежурный': 'Standby'
     };
 
     function translateUiString(raw, dict) {
@@ -18441,7 +18636,7 @@
       } else {
         dotEl.className = 'swarm-dot';
         badgeEl.className = 'swarm-pill idle';
-        badgeEl.textContent = getSwarmModeLabel(modeKey);
+        badgeEl.textContent = modeKey === 'off' ? L('Откл.', 'Off') : L('Дежурный', 'Standby');
         chipsBar.style.display = 'none';
         chipsBar.innerHTML = '';
 
@@ -18501,7 +18696,7 @@
           badgeEl.textContent = 'Hydrogen: ' + (sw.hydrogenWorkers || 0) + neonPart + L(' · Проверок: ', ' · Verifiers: ') + (sw.verifiers || 0);
         } else {
           badgeEl.className = 'swarm-pill idle';
-          badgeEl.textContent = getSwarmModeLabel(modeKey);
+          badgeEl.textContent = modeKey === 'off' ? L('Откл.', 'Off') : L('Дежурный', 'Standby');
         }
       }
     }
@@ -19468,6 +19663,7 @@
       const rList = _latestVictoryRecipes;
       const pList = _latestFederatedPeers;
       const curStats = _latestKnowledgeStats;
+      if (clearBtn) clearBtn.classList.toggle('is-empty-muted', !sqlEnabled || rList.length === 0);
       if (badge) {
         if (!sqlEnabled) {
           badge.textContent = L('Откл.', 'Off');
@@ -20059,6 +20255,10 @@
       document.querySelectorAll('#autoSpecOutputGroup button').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.val === activeAutoSpecOutput);
       });
+      const autoSpecOutputRowEl = document.getElementById('autoSpecOutputRow');
+      if (autoSpecOutputRowEl) {
+        autoSpecOutputRowEl.classList.toggle('is-sub-disabled', activeAutoSpecMode === 'off');
+      }
       const autoSpecHintEl = document.getElementById('autoSpecModeHint');
       if (autoSpecHintEl) {
         const outSuffixRu = activeAutoSpecOutput === 'chat'
@@ -20136,6 +20336,19 @@
             '"Off" mode: standard concise replies without strict per-sentence word cap.'
           );
         }
+      }
+      const advisorFineTuneBadgeEl = document.getElementById('advisorFineTuneBadge');
+      if (advisorFineTuneBadgeEl) {
+        const fineParts = [];
+        if (activeAutoSpecMode === 'always') fineParts.push(L('ТЗ: Всегда', 'Spec: Always'));
+        else if (activeAutoSpecMode === 'auto') fineParts.push(L('ТЗ: Авто', 'Spec: Auto'));
+        if (activeLeanMode !== 'off') fineParts.push(activeLeanMode === 'lite' ? 'Lite' : (activeLeanMode === 'ultra' ? 'Ultra' : 'Full'));
+        if (activeTerseMode === 'caveman') fineParts.push('Caveman');
+        else if (activeTerseMode === 'ultracave') fineParts.push('Ultra');
+        if (fineParts.length === 0 && activeGrillMode !== 'off') {
+          fineParts.push(activeGrillMode === 'always' ? L('Опрос: Всегда', 'Grill: Always') : L('Опрос: Авто', 'Grill: Auto'));
+        }
+        advisorFineTuneBadgeEl.textContent = fineParts.length > 0 ? fineParts.join(' · ') : L('Выкл', 'Off');
       }
       const grillHintEl = document.getElementById('grillModeHint');
       if (grillHintEl) {
