@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-8Y3LOjpRrN6A0VrWfvpgpy4RV+7Gwswf7FKVMq3kavw='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-PvwBrLPJKS/THpiutGvICnkfXWr6yxRSowwlqTFFSdE='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -15406,11 +15406,21 @@
        Project Graph Editorial Redesign (SPEC.md — Compact Chrome, Semantic Blue
        Accent, Popovers, Canvas Zoom HUD, Inspector Hierarchy)
        ========================================================================= */
-    .pg-overlay {
+    :root {
       --pg-accent: #3b82f6;
       --pg-accent-ink: #ffffff;
       --pg-accent-soft: rgba(59, 130, 246, 0.16);
       --pg-accent-border: rgba(59, 130, 246, 0.56);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] {
+      --pg-accent: #2563eb;
+      --pg-accent-ink: #ffffff;
+      --pg-accent-soft: rgba(37, 99, 235, 0.11);
+      --pg-accent-border: rgba(37, 99, 235, 0.52);
+    }
+
+    .pg-overlay {
       --pg-edge-in: #fb7185;
       --pg-edge-out: #34d399;
       --pg-edge-doc: #94a3b8;
@@ -15422,10 +15432,6 @@
     }
 
     body[data-panel-theme="swiss_mono_light"] .pg-overlay {
-      --pg-accent: #2563eb;
-      --pg-accent-ink: #ffffff;
-      --pg-accent-soft: rgba(37, 99, 235, 0.11);
-      --pg-accent-border: rgba(37, 99, 235, 0.52);
       --pg-edge-in: #e11d48;
       --pg-edge-out: #059669;
       --pg-edge-doc: #64748b;
@@ -20739,8 +20745,15 @@
               if (_sidecarWsRefreshTimer) clearTimeout(_sidecarWsRefreshTimer);
               _sidecarWsRefreshTimer = setTimeout(function () {
                 _sidecarWsRefreshTimer = null;
+                const switchSeq = bumpPanelWorkspaceEpoch();
+                if (typeof resetWorkspaceScopedClientState === 'function') {
+                  resetWorkspaceScopedClientState();
+                }
                 if (typeof refreshAll === 'function') {
-                  void refreshAll({ silent: true });
+                  Promise.resolve(refreshAll({ silent: true })).then(function () {
+                    if (switchSeq !== getPanelWorkspaceEpoch()) return;
+                    if (typeof loadSmartComposerContext === 'function') loadSmartComposerContext();
+                  });
                 }
               }, 25);
             }
@@ -21022,6 +21035,25 @@
       try {
         localStorage.setItem(WORKSPACE_SELECT_STORAGE_KEY, clean);
       } catch {}
+      resetWorkspaceScopedClientState();
+      syncWorkspaceSwitcherBadge();
+      const label = clean === '__all__'
+        ? L('Все проекты', 'All projects')
+        : (clean === '__auto__' ? L('Авто (активный чат)', 'Auto (active chat)') : getSelectedWorkspaceDisplayName());
+      flashStatus(L('Переключение на «' + label + '»...', 'Switching to "' + label + '"...'));
+      await refreshAll({ silent: true });
+      if (switchSeq !== getPanelWorkspaceEpoch()) return;
+      loadSmartComposerContext();
+      const activeFullTab = document.body ? (document.body.getAttribute('data-full-tab') || 'cockpit') : 'cockpit';
+      if (activeFullTab === 'memory' && typeof loadProjectInstincts === 'function') {
+        loadProjectInstincts({ silent: true });
+      }
+      if (activeFullTab === 'bugs' && typeof refreshGatesStatus === 'function') {
+        refreshGatesStatus({ silent: true });
+      }
+    }
+
+    function resetWorkspaceScopedClientState() {
       _activeFallbackSidecarConvId = '';
       _activeTurnDiffPreview = null;
       _loadedPanelSections.clear();
@@ -21039,6 +21071,7 @@
         }
       }
       telemetryLastSig = '';
+      if (typeof resetWorkspaceTelemetryCaches === 'function') resetWorkspaceTelemetryCaches();
       if (typeof resetSentinelTransientState === 'function') resetSentinelTransientState();
       if (typeof resetGuardDockTransientState === 'function') resetGuardDockTransientState();
       if (typeof clearLocalRagChat === 'function') {
@@ -21046,6 +21079,22 @@
       } else {
         _localRagHistory.length = 0;
         renderLocalRagMessages();
+      }
+      if (typeof closeSetupDoctor === 'function') {
+        closeSetupDoctor({ immediate: true });
+      }
+      const doctorBoxEl = document.getElementById('setupDoctorBox');
+      if (doctorBoxEl) {
+        doctorBoxEl.style.display = 'none';
+        doctorBoxEl.innerHTML = '';
+      }
+      if (typeof closeGraphDebtDrawer === 'function') {
+        closeGraphDebtDrawer();
+      }
+      const graphDebtBadgeEl = document.getElementById('graphDebtStatusBadge');
+      if (graphDebtBadgeEl) {
+        graphDebtBadgeEl.textContent = '';
+        graphDebtBadgeEl.style.color = '';
       }
       const shieldBadgeEl = document.getElementById('agentShieldBadge');
       if (shieldBadgeEl) {
@@ -21070,11 +21119,6 @@
         );
         instinctsEl.appendChild(hintDiv);
       }
-      const doctorBoxEl = document.getElementById('setupDoctorBox');
-      if (doctorBoxEl) {
-        doctorBoxEl.style.display = 'none';
-        doctorBoxEl.innerHTML = '';
-      }
       const episodesBoxEl = document.getElementById('sessionEpisodesContainer');
       if (episodesBoxEl) {
         episodesBoxEl.style.display = 'none';
@@ -21084,21 +21128,6 @@
       if (gatesBadgeEl) {
         gatesBadgeEl.textContent = L('GATES.md: не проверен', 'GATES.md: not checked');
         gatesBadgeEl.style.color = 'var(--text-sub)';
-      }
-      syncWorkspaceSwitcherBadge();
-      const label = clean === '__all__'
-        ? L('Все проекты', 'All projects')
-        : (clean === '__auto__' ? L('Авто (активный чат)', 'Auto (active chat)') : getSelectedWorkspaceDisplayName());
-      flashStatus(L('Переключение на «' + label + '»...', 'Switching to "' + label + '"...'));
-      await refreshAll({ silent: true });
-      if (switchSeq !== getPanelWorkspaceEpoch()) return;
-      loadSmartComposerContext();
-      const activeFullTab = document.body ? (document.body.getAttribute('data-full-tab') || 'cockpit') : 'cockpit';
-      if (activeFullTab === 'memory' && typeof loadProjectInstincts === 'function') {
-        loadProjectInstincts({ silent: true });
-      }
-      if (activeFullTab === 'bugs' && typeof refreshGatesStatus === 'function') {
-        refreshGatesStatus({ silent: true });
       }
     }
 
@@ -21251,9 +21280,6 @@
           });
         }
         return window.sidecar.fetch(targetUrl, opts);
-      }
-      if (sidecarToken && targetUrl.indexOf('/api/') === 0 && targetUrl.indexOf('token=') === -1) {
-        targetUrl += (targetUrl.indexOf('?') === -1 ? '?token=' : '&token=') + encodeURIComponent(sidecarToken);
       }
       return nativeFetch(targetUrl, opts);
     }
@@ -23629,12 +23655,31 @@
         prog.formattedText || '',
         Array.isArray(prog.activeChats)
           ? prog.activeChats.map(function (c) {
-              return (c.conversationId || '') + ':' + (c.status || '') + ':' + (c.percent || 0) + ':' + (c.formattedText || '');
+              const subs = Array.isArray(c.subagents)
+                ? c.subagents.map(function (s) { return (s.id || s.name || '') + ':' + (s.status || '') + ':' + (s.step || ''); }).join(',')
+                : '';
+              const bgs = Array.isArray(c.backgroundTasks)
+                ? c.backgroundTasks.map(function (b) { return (b.id || b.label || '') + ':' + (b.status || ''); }).join(',')
+                : '';
+              const stepsSig = Array.isArray(c.steps)
+                ? c.steps.map(function (st) { return (st.status || '') + ':' + (st.label || st.title || ''); }).join(',')
+                : '';
+              const skillsSig = Array.isArray(c.activeSkills) ? c.activeSkills.join(',') : '';
+              return (c.conversationId || '') + ':' + (c.status || '') + ':' + (c.percent || 0) + ':' + (c.formattedText || '') +
+                '[' + subs + '|' + bgs + '|' + stepsSig + '|' + skillsSig + ']';
             }).join(';')
           : '',
         hud.running ? 1 : 0,
         Array.isArray(data.wiretapFaults) ? (data.wiretapFaults.length + ':' + ((data.wiretapFaults[0] && data.wiretapFaults[0].occurrences) || 0)) : '0',
-        data.quotaPacer ? (data.quotaPacer.status + ':' + (data.quotaPacer.utilizationPct || 0)) : 'calm',
+        data.quotaPacer ? (
+          (data.quotaPacer.status || 'calm') + ':' + (data.quotaPacer.utilizationPct || 0) + ':' +
+          (data.quotaPacer.combo ? (
+            (data.quotaPacer.combo.selected || '') + ':' +
+            (Array.isArray(data.quotaPacer.combo.activeCooldowns) ? data.quotaPacer.combo.activeCooldowns.length : 0) + ':' +
+            (Array.isArray(data.quotaPacer.combo.skippedOnCooldown) ? data.quotaPacer.combo.skippedOnCooldown.length : 0)
+          ) : '')
+        ) : 'calm',
+        data.composerHandoff ? String(data.composerHandoff.seq || 0) : '0',
         Array.isArray(data.includedSections) ? data.includedSections.join(',') : 'all',
         data.activeWorkspace || '',
         data.autoWorkspace || '',
@@ -23700,15 +23745,26 @@
         !_autoWorkspaceRefreshInFlight
       ) {
         _autoWorkspaceRefreshInFlight = true;
-        if (typeof bumpPanelWorkspaceEpoch === 'function') bumpPanelWorkspaceEpoch();
-        _activeTurnDiffPreview = null;
-        _loadedPanelSections.clear();
-        if (typeof _inFlightPanelSections !== 'undefined' && _inFlightPanelSections) _inFlightPanelSections.clear();
-        telemetryLastSig = '';
-        Promise.resolve(refreshAll()).finally(function () {
+        const switchSeq = typeof bumpPanelWorkspaceEpoch === 'function' ? bumpPanelWorkspaceEpoch() : 0;
+        if (typeof resetWorkspaceScopedClientState === 'function') {
+          resetWorkspaceScopedClientState();
+        } else {
+          _activeTurnDiffPreview = null;
+          _loadedPanelSections.clear();
+          if (typeof _inFlightPanelSections !== 'undefined' && _inFlightPanelSections) _inFlightPanelSections.clear();
+          telemetryLastSig = '';
+          resetWorkspaceTelemetryCaches();
+        }
+        Promise.resolve(refreshAll({ silent: true })).then(function () {
+          if (typeof getPanelWorkspaceEpoch === 'function' && switchSeq !== getPanelWorkspaceEpoch()) return;
+          if (typeof loadSmartComposerContext === 'function') loadSmartComposerContext();
+        }).finally(function () {
           _autoWorkspaceRefreshInFlight = false;
         });
         return;
+      }
+      if (data.composerHandoff && typeof applyExternalComposerHandoff === 'function') {
+        applyExternalComposerHandoff(data.composerHandoff);
       }
       const sig = buildTelemetrySignature(data);
       if (sig && sig === telemetryLastSig) return;
@@ -23786,9 +23842,6 @@
       }
       if (data.taskProgress || data.floatingHud) {
         renderTaskProgressAndHud(data.taskProgress, data.floatingHud, currentState);
-      }
-      if (data.composerHandoff && typeof applyExternalComposerHandoff === 'function') {
-        applyExternalComposerHandoff(data.composerHandoff);
       }
     }
 
@@ -26097,6 +26150,27 @@
     let _lastShortcutDebtData = null;
     let _lastGraphDebtKind = '';
 
+    function resetWorkspaceTelemetryCaches() {
+      _latestCheckpointsList = [];
+      _latestTurnCheckpointsList = [];
+      _latestWorktreesList = [];
+      _latestVictoryRecipes = [];
+      _latestFederatedPeers = [];
+      _latestKnowledgeStats = null;
+      _latestPitfallsList = [];
+      _lastCompactionSnapshot = null;
+      _lastAgentShieldData = null;
+      _lastProjectInstinctsData = null;
+      _lastSetupDoctorData = null;
+      _lastHealthDoctorData = null;
+      _lastHealthDoctorLog = [];
+      _lastSessionEpisodesData = null;
+      _lastGatesData = null;
+      _lastGraphifyData = null;
+      _lastShortcutDebtData = null;
+      _lastGraphDebtKind = '';
+    }
+
     function renderAgentShieldData(data) {
       if (!data) return;
       _lastAgentShieldData = data;
@@ -26124,6 +26198,7 @@
     }
 
     async function runAgentShield() {
+      const wsEpoch = typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
       const badge = document.getElementById('agentShieldBadge');
       const sumEl = document.getElementById('agentShieldSummary');
       if (badge) {
@@ -26132,13 +26207,16 @@
       }
       try {
         const res = await panelFetch('/api/shield', { method: 'GET' });
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         const data = await res.json();
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         if (!res || !res.ok || !data || data.ok === false) {
           throw new Error((data && data.error) || L('Ошибка аудита AgentShield', 'AgentShield audit error'));
         }
         renderAgentShieldData(data);
         flashStatus(L('Аудит AgentShield завершён ✓', 'AgentShield audit completed ✓'));
       } catch (err) {
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         if (badge) {
           badge.textContent = L('Ошибка', 'Error');
           badge.className = 'swarm-pill warn';
@@ -26240,16 +26318,20 @@
     }
 
     async function loadProjectInstincts(opts) {
+      const wsEpoch = typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
       const silent = Boolean(opts && opts.silent);
       try {
         const res = await panelFetch('/api/instincts', { method: 'GET' });
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         const data = await res.json();
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         if (res && res.ok && data && data.ok) {
           renderProjectInstinctsList(data.items || []);
           if (data.stats) renderKnowledgeHub(undefined, undefined, data.stats);
           if (!silent) flashStatus(L('Список инстинктов обновлён ✓', 'Project instincts refreshed ✓'));
         }
       } catch {
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         if (!silent) flashStatus(L('Ошибка загрузки инстинктов проекта', 'Error loading project instincts'));
       }
     }
@@ -26466,6 +26548,7 @@
     }
 
     async function runHealthDoctorFix(fixAction) {
+      const wsEpoch = typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
       const act = String(fixAction || '').trim();
       if (!act) return { ok: false, error: 'empty fixAction', applied: 0, log: [] };
       if (_healthDoctorFixBusyAction) {
@@ -26486,6 +26569,9 @@
         });
         const data = res ? await res.json().catch(function () { return null; }) : null;
         _healthDoctorFixBusyAction = '';
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) {
+          return { ok: false, stale: true, applied: 0, log: [] };
+        }
         if (res && res.ok && data && data.ok) {
           const logList = Array.isArray(data.log) ? data.log : [];
           renderSetupDoctorReport(_lastSetupDoctorData, data.health || _lastHealthDoctorData, logList);
@@ -26529,6 +26615,9 @@
         return { ok: false, error: errMsg, applied: 0, log: [] };
       } catch (err) {
         _healthDoctorFixBusyAction = '';
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) {
+          return { ok: false, stale: true, applied: 0, log: [] };
+        }
         if (box && box.style.display !== 'none' && (_lastSetupDoctorData || _lastHealthDoctorData)) {
           renderSetupDoctorReport(_lastSetupDoctorData, _lastHealthDoctorData, _lastHealthDoctorLog);
         }
@@ -26539,6 +26628,7 @@
     }
 
     async function loadSetupDoctor() {
+      const wsEpoch = typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
       const box = document.getElementById('setupDoctorBox');
       if (!box) return;
       const loadSeq = ++_setupDoctorLoadSeq;
@@ -26591,7 +26681,7 @@
           panelFetch('/api/setup-recommendations', { method: 'GET' }).then((r) => r.json()),
           panelFetch('/api/health-doctor', { method: 'GET' }).then((r) => r.json()),
         ]);
-        if (loadSeq !== _setupDoctorLoadSeq) return;
+        if (loadSeq !== _setupDoctorLoadSeq || (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch())) return;
         const data = recSettled.status === 'fulfilled' ? recSettled.value : { ok: false, error: L('Ошибка запроса Setup Doctor', 'Setup Doctor request failed') };
         const healthData = healthSettled.status === 'fulfilled' ? healthSettled.value : null;
         _lastHealthDoctorLog = [];
@@ -26603,7 +26693,7 @@
           animateDisclosurePanel(box, true, { display: 'block', duration: 210, prevHeight: prevBoxH });
         }
       } catch {
-        if (loadSeq !== _setupDoctorLoadSeq) return;
+        if (loadSeq !== _setupDoctorLoadSeq || (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch())) return;
         renderSetupDoctorReport({ ok: false, error: L('Ошибка запроса Setup Doctor', 'Setup Doctor request failed') }, null, []);
       } finally {
         const releaseLock = function () {
@@ -26797,6 +26887,7 @@
     }
 
     async function loadSessionEpisodes() {
+      const wsEpoch = typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
       const box = document.getElementById('sessionEpisodesContainer');
       if (!box) return;
       box.innerHTML = '<div style="color:var(--text-sub);padding:2px;">' + L('Загрузка эпизодов памяти...', 'Loading memory episodes...') + '</div>';
@@ -26807,7 +26898,9 @@
       }
       try {
         const res = await panelFetch('/api/knowledge/episodes?limit=12', { method: 'GET' });
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         const data = await res.json();
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         const items = Array.isArray(data && data.items) ? data.items : [];
         if (data && data.stats) renderKnowledgeHub(undefined, undefined, data.stats);
         const prevH = typeof uiMeasureLayoutHeight === 'function'
@@ -26821,6 +26914,7 @@
           flashStatus(L('Загружено эпизодов памяти: ', 'Loaded memory episodes: ') + items.length + ' ✓');
         }
       } catch {
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         box.innerHTML = '<div style="color:var(--status-warn);padding:2px;">' + L('Ошибка загрузки эпизодов памяти', 'Error loading memory episodes') + '</div>';
       }
     }
@@ -26861,17 +26955,21 @@
     }
 
     async function refreshGatesStatus(opts) {
+      const wsEpoch = typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
       const silent = Boolean(opts && opts.silent);
       const badge = document.getElementById('gatesStatusBadge');
       if (!badge) return;
       try {
         const res = await panelFetch('/api/gates', { method: 'GET' });
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         const data = await res.json();
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         if (res && res.ok && data && data.ok) {
           renderGatesStatusData(data);
           if (!silent) flashStatus(L('Статус GATES.md обновлён ✓', 'GATES.md status updated ✓'));
         }
       } catch {
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         if (!silent) flashStatus(L('Ошибка проверки GATES.md', 'Error checking GATES.md'));
       }
     }
@@ -26986,6 +27084,7 @@
     }
 
     async function loadGraphifyOverview(opts) {
+      const wsEpoch = typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
       const drawer = document.getElementById('graphDebtDrawer');
       if (!drawer) return;
       if (!(opts && opts.force) && drawer.style.display !== 'none' && _lastGraphDebtKind === 'graph') {
@@ -27003,9 +27102,9 @@
       }
       try {
         const res = await panelFetch('/api/graph', { method: 'GET' });
-        if (reqSeq !== _graphDebtReqSeq) return;
+        if (reqSeq !== _graphDebtReqSeq || (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch())) return;
         const data = await res.json();
-        if (reqSeq !== _graphDebtReqSeq) return;
+        if (reqSeq !== _graphDebtReqSeq || (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch())) return;
         if (!res || !res.ok || !data || !data.ok) {
           drawer.innerHTML = '<div style="color:var(--status-warn);">' + L('Граф недоступен: ', 'Graph unavailable: ') + escapeHtml((data && data.error) || L('ошибка', 'error')) + '</div>';
           return;
@@ -27019,7 +27118,7 @@
         }
         flashStatus(L('Карта архитектуры Graphify v2 обновлена ✓', 'Graphify v2 architecture map updated ✓'));
       } catch {
-        if (reqSeq !== _graphDebtReqSeq) return;
+        if (reqSeq !== _graphDebtReqSeq || (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch())) return;
         drawer.innerHTML = '<div style="color:var(--status-warn);">' + L('Ошибка загрузки графа архитектуры', 'Error loading architecture graph') + '</div>';
       }
     }
@@ -27064,6 +27163,7 @@
     }
 
     async function loadShortcutDebt(opts) {
+      const wsEpoch = typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
       const drawer = document.getElementById('graphDebtDrawer');
       if (!drawer) return;
       if (!(opts && opts.force) && drawer.style.display !== 'none' && _lastGraphDebtKind === 'debt') {
@@ -27081,9 +27181,9 @@
       }
       try {
         const res = await panelFetch('/api/debt', { method: 'GET' });
-        if (reqSeq !== _graphDebtReqSeq) return;
+        if (reqSeq !== _graphDebtReqSeq || (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch())) return;
         const data = await res.json();
-        if (reqSeq !== _graphDebtReqSeq) return;
+        if (reqSeq !== _graphDebtReqSeq || (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch())) return;
         if (!res || !res.ok || !data || !data.ok) {
           drawer.innerHTML = '<div style="color:var(--status-warn);">' + L('Ошибка сканирования техдолга', 'Error scanning tech debt') + '</div>';
           return;
@@ -27102,7 +27202,7 @@
           flashStatus(L('Найдено меток shortcut: ', 'Found shortcut markers: ') + items.length + ' ✓');
         }
       } catch {
-        if (reqSeq !== _graphDebtReqSeq) return;
+        if (reqSeq !== _graphDebtReqSeq || (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch())) return;
         drawer.innerHTML = '<div style="color:var(--status-warn);">' + L('Ошибка чтения реестра техдолга', 'Error reading tech debt ledger') + '</div>';
       }
     }
@@ -31642,6 +31742,7 @@
       'sentinelEnginesSection',
       'intelBudgetSection',
       'safetyContoursSection',
+      'advisorFineTuneSection',
     ]);
     const COLLAPSIBLE_CARD_IDS = new Set();
     const DEFAULT_COLLAPSED_CARDS_MAP = {};
@@ -38688,6 +38789,8 @@
 
     function clearComposerScreenshot() {
       _composerVisionEpoch += 1;
+      _composerAttachSeq += 1;
+      _composerVisionBusy = false;
       if (_composerVisionAbortCtrl) {
         try { _composerVisionAbortCtrl.abort(); } catch {}
         _composerVisionAbortCtrl = null;
@@ -38702,6 +38805,7 @@
     }
 
     let _composerVisionEpoch = 0;
+    let _composerAttachSeq = 0;
     let _composerCommitEpoch = 0;
     let _composerVisionBusy = false;
     let _composerCommitBusy = false;
@@ -38767,8 +38871,10 @@
         flashComposerStatus(L('Скриншот превышает лимит 4 МБ', 'Screenshot exceeds 4 MB limit'), 'warn', 4000);
         return;
       }
+      const attachSeq = ++_composerAttachSeq;
       const reader = new FileReader();
       reader.onload = function () {
+        if (attachSeq !== _composerAttachSeq) return;
         const resultStr = String(reader.result || '');
         if (!resultStr) return;
         if (resultStr.length > 7.5 * 1024 * 1024) {
@@ -38776,6 +38882,13 @@
           return;
         }
         _composerVisionEpoch += 1;
+        _composerVisionBusy = false;
+        if (_composerVisionAbortCtrl) {
+          try { _composerVisionAbortCtrl.abort(); } catch {}
+          _composerVisionAbortCtrl = null;
+        }
+        const vBtn = document.getElementById('btnAnalyzeVision');
+        if (vBtn) { vBtn.disabled = false; vBtn.textContent = L('Разобрать UI · 0 тк', 'Audit UI · 0 tok'); }
         _composerAttachedImageB64 = resultStr;
         const bar = document.getElementById('composerImagePreviewBar');
         const thumb = document.getElementById('composerImageThumb');
@@ -40434,6 +40547,10 @@
       pgState.nodes = simNodes;
       pgState.nodeById = nodeById;
       pgState.edges = simEdges;
+      const emptyEl = document.getElementById('pgEmptyState');
+      if (emptyEl && simNodes.length > 0) {
+        emptyEl.style.display = 'none';
+      }
       pgState.inNeighbors = inNeighbors;
       pgState.outNeighbors = outNeighbors;
       pgState.hoveredNodeId = '';
@@ -41091,7 +41208,7 @@
       }
 
       // Optional Zero-Deps WebGL2 Instanced layer for large graphs (5k-50k+ nodes)
-      const wantWebgl = typeof pgShouldUseWebglRenderer === 'function' && pgShouldUseWebglRenderer(nodes.length);
+      const wantWebgl = typeof pgShouldUseWebglRenderer === 'function' && pgShouldUseWebglRenderer(nodes.length, isMacro);
       const renderedWebgl = Boolean(wantWebgl && typeof pgRenderWebgl2Scene === 'function' && pgRenderWebgl2Scene({
         nodes,
         edges,
@@ -43265,8 +43382,16 @@
         if (ev.key === 'Escape') {
           if (ev.defaultPrevented) return;
           ev.preventDefault();
+          if (pgState.openPopover) {
+            pgCloseToolbarPopovers();
+            return;
+          }
           if (pgState.ctxMenuOpen) {
             pgCloseNodeContextMenu();
+            return;
+          }
+          if (pgState.cartAuditMenuOpen) {
+            if (typeof pgToggleCartAuditMenu === 'function') pgToggleCartAuditMenu(false);
             return;
           }
           if (pgState.aiMenuOpen) {
@@ -43341,6 +43466,9 @@
           } else if (document.body) {
             const normTheme = typeof normalizeUiTheme === 'function' ? normalizeUiTheme(st.panelTheme) : 'glass_teal';
             document.body.setAttribute('data-panel-theme', normTheme);
+          }
+          if (typeof applyPanelCustomColorsDom === 'function') {
+            applyPanelCustomColorsDom(st.panelCustomColors || {}, st.panelTheme, true);
           }
           const lang = typeof normalizeUiLanguage === 'function'
             ? normalizeUiLanguage(st.uiLanguage || (typeof getUiLanguage === 'function' ? getUiLanguage() : 'ru'))
@@ -43857,6 +43985,9 @@
       pgState.semanticSeq = (pgState.semanticSeq || 0) + 1;
       pgState.semanticLoading = false;
       pgStopLoop();
+      if (typeof pgCloseToolbarPopovers === 'function') pgCloseToolbarPopovers();
+      if (typeof pgToggleAskAiMenu === 'function') pgToggleAskAiMenu(false);
+      if (typeof pgToggleCartAuditMenu === 'function') pgToggleCartAuditMenu(false);
       pgCloseNodeContextMenu();
       pgUpdateHoverTooltip(null, 0, 0);
     }
@@ -43939,7 +44070,14 @@
       pgState.activeLayerTier = null;
       pgState.hoveredLayerTier = null;
       pgState.layerHeaderRects = [];
-      if (pgState.rawGraphData) {
+      if (pgState.viewLevel === 'symbols') {
+        const symData = pgState.symbolGraphData;
+        if (symData && Array.isArray(symData.nodes) && symData.nodes.length > 0) {
+          pgHydrateSimulation(symData);
+        } else {
+          pgRenderToolbarAndStats();
+        }
+      } else if (pgState.rawGraphData) {
         pgHydrateSimulation(pgState.rawGraphData);
       } else {
         pgRenderToolbarAndStats();
@@ -44082,7 +44220,11 @@
         pgCloseToolbarPopovers();
       });
       document.addEventListener('keydown', function (ev) {
+        if (!pgState.open) return;
         if (ev && ev.key === 'Escape' && pgState.openPopover) {
+          if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+          if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
           pgCloseToolbarPopovers();
         }
       });
@@ -44200,7 +44342,7 @@
 
     function pgSelectNodeById(nodeId) {
       let node = nodeId ? pgState.nodeById.get(nodeId) : null;
-      if (!node && nodeId && (pgState.viewLevel === 'symbols' || (pgState.graphData && pgState.graphData.isMacro)) && pgState.rawGraphData) {
+      if (!node && nodeId && (pgState.viewLevel === 'symbols' || (pgState.graphData && pgState.graphData.isMacro) || Boolean(pgState.drillFolder)) && pgState.rawGraphData) {
         const rawNodes = Array.isArray(pgState.rawGraphData.nodes) ? pgState.rawGraphData.nodes : [];
         if (rawNodes.some(function (rn) { return rn.id === nodeId; })) {
           if (pgState.viewLevel === 'symbols') {
@@ -44210,6 +44352,7 @@
             pgState.symbolFile = '';
             pgState.symbolGraphData = null;
           }
+          pgState.drillFolder = '';
           pgState.viewLevel = 'files';
           pgState.selectedNodeId = nodeId;
           pgState.blastUseGitDiff = false;
@@ -44341,26 +44484,29 @@
         pgToggleAskAiMenu(false);
       });
       document.addEventListener('keydown', function (ev) {
-        if (ev.key === 'Escape' && pgState.ctxMenuOpen) {
-          if (typeof ev.preventDefault === 'function') ev.preventDefault();
-          if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
-          if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
-          pgCloseNodeContextMenu();
-          return;
-        }
-        if (ev.key === 'Escape' && pgState.cartAuditMenuOpen) {
-          if (typeof ev.preventDefault === 'function') ev.preventDefault();
-          if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
-          if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
-          if (typeof pgToggleCartAuditMenu === 'function') pgToggleCartAuditMenu(false);
-          return;
-        }
-        if (ev.key === 'Escape' && pgState.aiMenuOpen) {
-          if (typeof ev.preventDefault === 'function') ev.preventDefault();
-          if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
-          if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
-          pgToggleAskAiMenu(false);
-          return;
+        if (ev.key === 'Escape') {
+          if (!pgState.open) return;
+          if (pgState.ctxMenuOpen) {
+            if (typeof ev.preventDefault === 'function') ev.preventDefault();
+            if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+            if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+            pgCloseNodeContextMenu();
+            return;
+          }
+          if (pgState.cartAuditMenuOpen) {
+            if (typeof ev.preventDefault === 'function') ev.preventDefault();
+            if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+            if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+            if (typeof pgToggleCartAuditMenu === 'function') pgToggleCartAuditMenu(false);
+            return;
+          }
+          if (pgState.aiMenuOpen) {
+            if (typeof ev.preventDefault === 'function') ev.preventDefault();
+            if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+            if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+            pgToggleAskAiMenu(false);
+            return;
+          }
         }
         if (ev.key === 'Enter' && !ev.shiftKey && ev.target && ev.target.id === 'pgAiQuestionInput') {
           if (typeof ev.preventDefault === 'function') ev.preventDefault();
@@ -48190,8 +48336,12 @@
       }
     }
 
-    function pgShouldUseWebglRenderer(nodeCount) {
+    function pgShouldUseWebglRenderer(nodeCount, isMacro) {
       if (pgGlState.failed || pgGlState.contextLost) return false;
+      const macroActive = isMacro !== undefined
+        ? Boolean(isMacro)
+        : Boolean(pgState.graphData && pgState.graphData.isMacro);
+      if (macroActive) return false;
       const mode = pgState.renderMode || 'auto';
       if (mode === '2d') return false;
       if (mode === 'webgl2') return true;
@@ -49963,9 +50113,11 @@
       const dbg = document.getElementById('debugLogModalOverlay');
       const pg = document.getElementById('projectGraphModal');
       return Boolean(
+        (document.body && document.body.classList && document.body.classList.contains('pg-standalone')) ||
+        (typeof pgState === 'object' && pgState && pgState.open) ||
         (ch && ch.style && ch.style.display === 'flex') ||
         (dbg && dbg.style && dbg.style.display === 'flex') ||
-        (pg && pg.classList && pg.classList.contains('is-open'))
+        (pg && pg.classList && (pg.classList.contains('visible') || pg.classList.contains('is-open')))
       );
     }
 

@@ -1232,6 +1232,10 @@
       pgState.nodes = simNodes;
       pgState.nodeById = nodeById;
       pgState.edges = simEdges;
+      const emptyEl = document.getElementById('pgEmptyState');
+      if (emptyEl && simNodes.length > 0) {
+        emptyEl.style.display = 'none';
+      }
       pgState.inNeighbors = inNeighbors;
       pgState.outNeighbors = outNeighbors;
       pgState.hoveredNodeId = '';
@@ -1889,7 +1893,7 @@
       }
 
       // Optional Zero-Deps WebGL2 Instanced layer for large graphs (5k-50k+ nodes)
-      const wantWebgl = typeof pgShouldUseWebglRenderer === 'function' && pgShouldUseWebglRenderer(nodes.length);
+      const wantWebgl = typeof pgShouldUseWebglRenderer === 'function' && pgShouldUseWebglRenderer(nodes.length, isMacro);
       const renderedWebgl = Boolean(wantWebgl && typeof pgRenderWebgl2Scene === 'function' && pgRenderWebgl2Scene({
         nodes,
         edges,
@@ -4063,8 +4067,16 @@
         if (ev.key === 'Escape') {
           if (ev.defaultPrevented) return;
           ev.preventDefault();
+          if (pgState.openPopover) {
+            pgCloseToolbarPopovers();
+            return;
+          }
           if (pgState.ctxMenuOpen) {
             pgCloseNodeContextMenu();
+            return;
+          }
+          if (pgState.cartAuditMenuOpen) {
+            if (typeof pgToggleCartAuditMenu === 'function') pgToggleCartAuditMenu(false);
             return;
           }
           if (pgState.aiMenuOpen) {
@@ -4139,6 +4151,9 @@
           } else if (document.body) {
             const normTheme = typeof normalizeUiTheme === 'function' ? normalizeUiTheme(st.panelTheme) : 'glass_teal';
             document.body.setAttribute('data-panel-theme', normTheme);
+          }
+          if (typeof applyPanelCustomColorsDom === 'function') {
+            applyPanelCustomColorsDom(st.panelCustomColors || {}, st.panelTheme, true);
           }
           const lang = typeof normalizeUiLanguage === 'function'
             ? normalizeUiLanguage(st.uiLanguage || (typeof getUiLanguage === 'function' ? getUiLanguage() : 'ru'))
@@ -4655,6 +4670,9 @@
       pgState.semanticSeq = (pgState.semanticSeq || 0) + 1;
       pgState.semanticLoading = false;
       pgStopLoop();
+      if (typeof pgCloseToolbarPopovers === 'function') pgCloseToolbarPopovers();
+      if (typeof pgToggleAskAiMenu === 'function') pgToggleAskAiMenu(false);
+      if (typeof pgToggleCartAuditMenu === 'function') pgToggleCartAuditMenu(false);
       pgCloseNodeContextMenu();
       pgUpdateHoverTooltip(null, 0, 0);
     }
@@ -4737,7 +4755,14 @@
       pgState.activeLayerTier = null;
       pgState.hoveredLayerTier = null;
       pgState.layerHeaderRects = [];
-      if (pgState.rawGraphData) {
+      if (pgState.viewLevel === 'symbols') {
+        const symData = pgState.symbolGraphData;
+        if (symData && Array.isArray(symData.nodes) && symData.nodes.length > 0) {
+          pgHydrateSimulation(symData);
+        } else {
+          pgRenderToolbarAndStats();
+        }
+      } else if (pgState.rawGraphData) {
         pgHydrateSimulation(pgState.rawGraphData);
       } else {
         pgRenderToolbarAndStats();
@@ -4880,7 +4905,11 @@
         pgCloseToolbarPopovers();
       });
       document.addEventListener('keydown', function (ev) {
+        if (!pgState.open) return;
         if (ev && ev.key === 'Escape' && pgState.openPopover) {
+          if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+          if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
           pgCloseToolbarPopovers();
         }
       });
@@ -4998,7 +5027,7 @@
 
     function pgSelectNodeById(nodeId) {
       let node = nodeId ? pgState.nodeById.get(nodeId) : null;
-      if (!node && nodeId && (pgState.viewLevel === 'symbols' || (pgState.graphData && pgState.graphData.isMacro)) && pgState.rawGraphData) {
+      if (!node && nodeId && (pgState.viewLevel === 'symbols' || (pgState.graphData && pgState.graphData.isMacro) || Boolean(pgState.drillFolder)) && pgState.rawGraphData) {
         const rawNodes = Array.isArray(pgState.rawGraphData.nodes) ? pgState.rawGraphData.nodes : [];
         if (rawNodes.some(function (rn) { return rn.id === nodeId; })) {
           if (pgState.viewLevel === 'symbols') {
@@ -5008,6 +5037,7 @@
             pgState.symbolFile = '';
             pgState.symbolGraphData = null;
           }
+          pgState.drillFolder = '';
           pgState.viewLevel = 'files';
           pgState.selectedNodeId = nodeId;
           pgState.blastUseGitDiff = false;
@@ -5139,26 +5169,29 @@
         pgToggleAskAiMenu(false);
       });
       document.addEventListener('keydown', function (ev) {
-        if (ev.key === 'Escape' && pgState.ctxMenuOpen) {
-          if (typeof ev.preventDefault === 'function') ev.preventDefault();
-          if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
-          if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
-          pgCloseNodeContextMenu();
-          return;
-        }
-        if (ev.key === 'Escape' && pgState.cartAuditMenuOpen) {
-          if (typeof ev.preventDefault === 'function') ev.preventDefault();
-          if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
-          if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
-          if (typeof pgToggleCartAuditMenu === 'function') pgToggleCartAuditMenu(false);
-          return;
-        }
-        if (ev.key === 'Escape' && pgState.aiMenuOpen) {
-          if (typeof ev.preventDefault === 'function') ev.preventDefault();
-          if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
-          if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
-          pgToggleAskAiMenu(false);
-          return;
+        if (ev.key === 'Escape') {
+          if (!pgState.open) return;
+          if (pgState.ctxMenuOpen) {
+            if (typeof ev.preventDefault === 'function') ev.preventDefault();
+            if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+            if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+            pgCloseNodeContextMenu();
+            return;
+          }
+          if (pgState.cartAuditMenuOpen) {
+            if (typeof ev.preventDefault === 'function') ev.preventDefault();
+            if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+            if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+            if (typeof pgToggleCartAuditMenu === 'function') pgToggleCartAuditMenu(false);
+            return;
+          }
+          if (pgState.aiMenuOpen) {
+            if (typeof ev.preventDefault === 'function') ev.preventDefault();
+            if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+            if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+            pgToggleAskAiMenu(false);
+            return;
+          }
         }
         if (ev.key === 'Enter' && !ev.shiftKey && ev.target && ev.target.id === 'pgAiQuestionInput') {
           if (typeof ev.preventDefault === 'function') ev.preventDefault();

@@ -494,8 +494,12 @@
       }
     }
 
-    function pgShouldUseWebglRenderer(nodeCount) {
+    function pgShouldUseWebglRenderer(nodeCount, isMacro) {
       if (pgGlState.failed || pgGlState.contextLost) return false;
+      const macroActive = isMacro !== undefined
+        ? Boolean(isMacro)
+        : Boolean(pgState.graphData && pgState.graphData.isMacro);
+      if (macroActive) return false;
       const mode = pgState.renderMode || 'auto';
       if (mode === '2d') return false;
       if (mode === 'webgl2') return true;

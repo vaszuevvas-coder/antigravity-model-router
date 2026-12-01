@@ -15395,11 +15395,21 @@
        Project Graph Editorial Redesign (SPEC.md — Compact Chrome, Semantic Blue
        Accent, Popovers, Canvas Zoom HUD, Inspector Hierarchy)
        ========================================================================= */
-    .pg-overlay {
+    :root {
       --pg-accent: #3b82f6;
       --pg-accent-ink: #ffffff;
       --pg-accent-soft: rgba(59, 130, 246, 0.16);
       --pg-accent-border: rgba(59, 130, 246, 0.56);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] {
+      --pg-accent: #2563eb;
+      --pg-accent-ink: #ffffff;
+      --pg-accent-soft: rgba(37, 99, 235, 0.11);
+      --pg-accent-border: rgba(37, 99, 235, 0.52);
+    }
+
+    .pg-overlay {
       --pg-edge-in: #fb7185;
       --pg-edge-out: #34d399;
       --pg-edge-doc: #94a3b8;
@@ -15411,10 +15421,6 @@
     }
 
     body[data-panel-theme="swiss_mono_light"] .pg-overlay {
-      --pg-accent: #2563eb;
-      --pg-accent-ink: #ffffff;
-      --pg-accent-soft: rgba(37, 99, 235, 0.11);
-      --pg-accent-border: rgba(37, 99, 235, 0.52);
       --pg-edge-in: #e11d48;
       --pg-edge-out: #059669;
       --pg-edge-doc: #64748b;

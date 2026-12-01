@@ -1450,6 +1450,7 @@
       'sentinelEnginesSection',
       'intelBudgetSection',
       'safetyContoursSection',
+      'advisorFineTuneSection',
     ]);
     const COLLAPSIBLE_CARD_IDS = new Set();
     const DEFAULT_COLLAPSED_CARDS_MAP = {};

@@ -1474,9 +1474,11 @@
       const dbg = document.getElementById('debugLogModalOverlay');
       const pg = document.getElementById('projectGraphModal');
       return Boolean(
+        (document.body && document.body.classList && document.body.classList.contains('pg-standalone')) ||
+        (typeof pgState === 'object' && pgState && pgState.open) ||
         (ch && ch.style && ch.style.display === 'flex') ||
         (dbg && dbg.style && dbg.style.display === 'flex') ||
-        (pg && pg.classList && pg.classList.contains('is-open'))
+        (pg && pg.classList && (pg.classList.contains('visible') || pg.classList.contains('is-open')))
       );
     }
 

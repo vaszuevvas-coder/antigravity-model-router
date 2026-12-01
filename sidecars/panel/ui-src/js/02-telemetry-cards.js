@@ -2290,12 +2290,31 @@
         prog.formattedText || '',
         Array.isArray(prog.activeChats)
           ? prog.activeChats.map(function (c) {
-              return (c.conversationId || '') + ':' + (c.status || '') + ':' + (c.percent || 0) + ':' + (c.formattedText || '');
+              const subs = Array.isArray(c.subagents)
+                ? c.subagents.map(function (s) { return (s.id || s.name || '') + ':' + (s.status || '') + ':' + (s.step || ''); }).join(',')
+                : '';
+              const bgs = Array.isArray(c.backgroundTasks)
+                ? c.backgroundTasks.map(function (b) { return (b.id || b.label || '') + ':' + (b.status || ''); }).join(',')
+                : '';
+              const stepsSig = Array.isArray(c.steps)
+                ? c.steps.map(function (st) { return (st.status || '') + ':' + (st.label || st.title || ''); }).join(',')
+                : '';
+              const skillsSig = Array.isArray(c.activeSkills) ? c.activeSkills.join(',') : '';
+              return (c.conversationId || '') + ':' + (c.status || '') + ':' + (c.percent || 0) + ':' + (c.formattedText || '') +
+                '[' + subs + '|' + bgs + '|' + stepsSig + '|' + skillsSig + ']';
             }).join(';')
           : '',
         hud.running ? 1 : 0,
         Array.isArray(data.wiretapFaults) ? (data.wiretapFaults.length + ':' + ((data.wiretapFaults[0] && data.wiretapFaults[0].occurrences) || 0)) : '0',
-        data.quotaPacer ? (data.quotaPacer.status + ':' + (data.quotaPacer.utilizationPct || 0)) : 'calm',
+        data.quotaPacer ? (
+          (data.quotaPacer.status || 'calm') + ':' + (data.quotaPacer.utilizationPct || 0) + ':' +
+          (data.quotaPacer.combo ? (
+            (data.quotaPacer.combo.selected || '') + ':' +
+            (Array.isArray(data.quotaPacer.combo.activeCooldowns) ? data.quotaPacer.combo.activeCooldowns.length : 0) + ':' +
+            (Array.isArray(data.quotaPacer.combo.skippedOnCooldown) ? data.quotaPacer.combo.skippedOnCooldown.length : 0)
+          ) : '')
+        ) : 'calm',
+        data.composerHandoff ? String(data.composerHandoff.seq || 0) : '0',
         Array.isArray(data.includedSections) ? data.includedSections.join(',') : 'all',
         data.activeWorkspace || '',
         data.autoWorkspace || '',
@@ -2361,15 +2380,26 @@
         !_autoWorkspaceRefreshInFlight
       ) {
         _autoWorkspaceRefreshInFlight = true;
-        if (typeof bumpPanelWorkspaceEpoch === 'function') bumpPanelWorkspaceEpoch();
-        _activeTurnDiffPreview = null;
-        _loadedPanelSections.clear();
-        if (typeof _inFlightPanelSections !== 'undefined' && _inFlightPanelSections) _inFlightPanelSections.clear();
-        telemetryLastSig = '';
-        Promise.resolve(refreshAll()).finally(function () {
+        const switchSeq = typeof bumpPanelWorkspaceEpoch === 'function' ? bumpPanelWorkspaceEpoch() : 0;
+        if (typeof resetWorkspaceScopedClientState === 'function') {
+          resetWorkspaceScopedClientState();
+        } else {
+          _activeTurnDiffPreview = null;
+          _loadedPanelSections.clear();
+          if (typeof _inFlightPanelSections !== 'undefined' && _inFlightPanelSections) _inFlightPanelSections.clear();
+          telemetryLastSig = '';
+          resetWorkspaceTelemetryCaches();
+        }
+        Promise.resolve(refreshAll({ silent: true })).then(function () {
+          if (typeof getPanelWorkspaceEpoch === 'function' && switchSeq !== getPanelWorkspaceEpoch()) return;
+          if (typeof loadSmartComposerContext === 'function') loadSmartComposerContext();
+        }).finally(function () {
           _autoWorkspaceRefreshInFlight = false;
         });
         return;
+      }
+      if (data.composerHandoff && typeof applyExternalComposerHandoff === 'function') {
+        applyExternalComposerHandoff(data.composerHandoff);
       }
       const sig = buildTelemetrySignature(data);
       if (sig && sig === telemetryLastSig) return;
@@ -2447,9 +2477,6 @@
       }
       if (data.taskProgress || data.floatingHud) {
         renderTaskProgressAndHud(data.taskProgress, data.floatingHud, currentState);
-      }
-      if (data.composerHandoff && typeof applyExternalComposerHandoff === 'function') {
-        applyExternalComposerHandoff(data.composerHandoff);
       }
     }
 
@@ -4758,6 +4785,27 @@
     let _lastShortcutDebtData = null;
     let _lastGraphDebtKind = '';
 
+    function resetWorkspaceTelemetryCaches() {
+      _latestCheckpointsList = [];
+      _latestTurnCheckpointsList = [];
+      _latestWorktreesList = [];
+      _latestVictoryRecipes = [];
+      _latestFederatedPeers = [];
+      _latestKnowledgeStats = null;
+      _latestPitfallsList = [];
+      _lastCompactionSnapshot = null;
+      _lastAgentShieldData = null;
+      _lastProjectInstinctsData = null;
+      _lastSetupDoctorData = null;
+      _lastHealthDoctorData = null;
+      _lastHealthDoctorLog = [];
+      _lastSessionEpisodesData = null;
+      _lastGatesData = null;
+      _lastGraphifyData = null;
+      _lastShortcutDebtData = null;
+      _lastGraphDebtKind = '';
+    }
+
     function renderAgentShieldData(data) {
       if (!data) return;
       _lastAgentShieldData = data;
@@ -4785,6 +4833,7 @@
     }
 
     async function runAgentShield() {
+      const wsEpoch = typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
       const badge = document.getElementById('agentShieldBadge');
       const sumEl = document.getElementById('agentShieldSummary');
       if (badge) {
@@ -4793,13 +4842,16 @@
       }
       try {
         const res = await panelFetch('/api/shield', { method: 'GET' });
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         const data = await res.json();
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         if (!res || !res.ok || !data || data.ok === false) {
           throw new Error((data && data.error) || L('Ошибка аудита AgentShield', 'AgentShield audit error'));
         }
         renderAgentShieldData(data);
         flashStatus(L('Аудит AgentShield завершён ✓', 'AgentShield audit completed ✓'));
       } catch (err) {
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         if (badge) {
           badge.textContent = L('Ошибка', 'Error');
           badge.className = 'swarm-pill warn';
@@ -4901,16 +4953,20 @@
     }
 
     async function loadProjectInstincts(opts) {
+      const wsEpoch = typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
       const silent = Boolean(opts && opts.silent);
       try {
         const res = await panelFetch('/api/instincts', { method: 'GET' });
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         const data = await res.json();
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         if (res && res.ok && data && data.ok) {
           renderProjectInstinctsList(data.items || []);
           if (data.stats) renderKnowledgeHub(undefined, undefined, data.stats);
           if (!silent) flashStatus(L('Список инстинктов обновлён ✓', 'Project instincts refreshed ✓'));
         }
       } catch {
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         if (!silent) flashStatus(L('Ошибка загрузки инстинктов проекта', 'Error loading project instincts'));
       }
     }
@@ -5127,6 +5183,7 @@
     }
 
     async function runHealthDoctorFix(fixAction) {
+      const wsEpoch = typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
       const act = String(fixAction || '').trim();
       if (!act) return { ok: false, error: 'empty fixAction', applied: 0, log: [] };
       if (_healthDoctorFixBusyAction) {
@@ -5147,6 +5204,9 @@
         });
         const data = res ? await res.json().catch(function () { return null; }) : null;
         _healthDoctorFixBusyAction = '';
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) {
+          return { ok: false, stale: true, applied: 0, log: [] };
+        }
         if (res && res.ok && data && data.ok) {
           const logList = Array.isArray(data.log) ? data.log : [];
           renderSetupDoctorReport(_lastSetupDoctorData, data.health || _lastHealthDoctorData, logList);
@@ -5190,6 +5250,9 @@
         return { ok: false, error: errMsg, applied: 0, log: [] };
       } catch (err) {
         _healthDoctorFixBusyAction = '';
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) {
+          return { ok: false, stale: true, applied: 0, log: [] };
+        }
         if (box && box.style.display !== 'none' && (_lastSetupDoctorData || _lastHealthDoctorData)) {
           renderSetupDoctorReport(_lastSetupDoctorData, _lastHealthDoctorData, _lastHealthDoctorLog);
         }
@@ -5200,6 +5263,7 @@
     }
 
     async function loadSetupDoctor() {
+      const wsEpoch = typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
       const box = document.getElementById('setupDoctorBox');
       if (!box) return;
       const loadSeq = ++_setupDoctorLoadSeq;
@@ -5252,7 +5316,7 @@
           panelFetch('/api/setup-recommendations', { method: 'GET' }).then((r) => r.json()),
           panelFetch('/api/health-doctor', { method: 'GET' }).then((r) => r.json()),
         ]);
-        if (loadSeq !== _setupDoctorLoadSeq) return;
+        if (loadSeq !== _setupDoctorLoadSeq || (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch())) return;
         const data = recSettled.status === 'fulfilled' ? recSettled.value : { ok: false, error: L('Ошибка запроса Setup Doctor', 'Setup Doctor request failed') };
         const healthData = healthSettled.status === 'fulfilled' ? healthSettled.value : null;
         _lastHealthDoctorLog = [];
@@ -5264,7 +5328,7 @@
           animateDisclosurePanel(box, true, { display: 'block', duration: 210, prevHeight: prevBoxH });
         }
       } catch {
-        if (loadSeq !== _setupDoctorLoadSeq) return;
+        if (loadSeq !== _setupDoctorLoadSeq || (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch())) return;
         renderSetupDoctorReport({ ok: false, error: L('Ошибка запроса Setup Doctor', 'Setup Doctor request failed') }, null, []);
       } finally {
         const releaseLock = function () {
@@ -5458,6 +5522,7 @@
     }
 
     async function loadSessionEpisodes() {
+      const wsEpoch = typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
       const box = document.getElementById('sessionEpisodesContainer');
       if (!box) return;
       box.innerHTML = '<div style="color:var(--text-sub);padding:2px;">' + L('Загрузка эпизодов памяти...', 'Loading memory episodes...') + '</div>';
@@ -5468,7 +5533,9 @@
       }
       try {
         const res = await panelFetch('/api/knowledge/episodes?limit=12', { method: 'GET' });
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         const data = await res.json();
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         const items = Array.isArray(data && data.items) ? data.items : [];
         if (data && data.stats) renderKnowledgeHub(undefined, undefined, data.stats);
         const prevH = typeof uiMeasureLayoutHeight === 'function'
@@ -5482,6 +5549,7 @@
           flashStatus(L('Загружено эпизодов памяти: ', 'Loaded memory episodes: ') + items.length + ' ✓');
         }
       } catch {
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         box.innerHTML = '<div style="color:var(--status-warn);padding:2px;">' + L('Ошибка загрузки эпизодов памяти', 'Error loading memory episodes') + '</div>';
       }
     }
@@ -5522,17 +5590,21 @@
     }
 
     async function refreshGatesStatus(opts) {
+      const wsEpoch = typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
       const silent = Boolean(opts && opts.silent);
       const badge = document.getElementById('gatesStatusBadge');
       if (!badge) return;
       try {
         const res = await panelFetch('/api/gates', { method: 'GET' });
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         const data = await res.json();
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         if (res && res.ok && data && data.ok) {
           renderGatesStatusData(data);
           if (!silent) flashStatus(L('Статус GATES.md обновлён ✓', 'GATES.md status updated ✓'));
         }
       } catch {
+        if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         if (!silent) flashStatus(L('Ошибка проверки GATES.md', 'Error checking GATES.md'));
       }
     }
@@ -5647,6 +5719,7 @@
     }
 
     async function loadGraphifyOverview(opts) {
+      const wsEpoch = typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
       const drawer = document.getElementById('graphDebtDrawer');
       if (!drawer) return;
       if (!(opts && opts.force) && drawer.style.display !== 'none' && _lastGraphDebtKind === 'graph') {
@@ -5664,9 +5737,9 @@
       }
       try {
         const res = await panelFetch('/api/graph', { method: 'GET' });
-        if (reqSeq !== _graphDebtReqSeq) return;
+        if (reqSeq !== _graphDebtReqSeq || (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch())) return;
         const data = await res.json();
-        if (reqSeq !== _graphDebtReqSeq) return;
+        if (reqSeq !== _graphDebtReqSeq || (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch())) return;
         if (!res || !res.ok || !data || !data.ok) {
           drawer.innerHTML = '<div style="color:var(--status-warn);">' + L('Граф недоступен: ', 'Graph unavailable: ') + escapeHtml((data && data.error) || L('ошибка', 'error')) + '</div>';
           return;
@@ -5680,7 +5753,7 @@
         }
         flashStatus(L('Карта архитектуры Graphify v2 обновлена ✓', 'Graphify v2 architecture map updated ✓'));
       } catch {
-        if (reqSeq !== _graphDebtReqSeq) return;
+        if (reqSeq !== _graphDebtReqSeq || (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch())) return;
         drawer.innerHTML = '<div style="color:var(--status-warn);">' + L('Ошибка загрузки графа архитектуры', 'Error loading architecture graph') + '</div>';
       }
     }
@@ -5725,6 +5798,7 @@
     }
 
     async function loadShortcutDebt(opts) {
+      const wsEpoch = typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
       const drawer = document.getElementById('graphDebtDrawer');
       if (!drawer) return;
       if (!(opts && opts.force) && drawer.style.display !== 'none' && _lastGraphDebtKind === 'debt') {
@@ -5742,9 +5816,9 @@
       }
       try {
         const res = await panelFetch('/api/debt', { method: 'GET' });
-        if (reqSeq !== _graphDebtReqSeq) return;
+        if (reqSeq !== _graphDebtReqSeq || (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch())) return;
         const data = await res.json();
-        if (reqSeq !== _graphDebtReqSeq) return;
+        if (reqSeq !== _graphDebtReqSeq || (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch())) return;
         if (!res || !res.ok || !data || !data.ok) {
           drawer.innerHTML = '<div style="color:var(--status-warn);">' + L('Ошибка сканирования техдолга', 'Error scanning tech debt') + '</div>';
           return;
@@ -5763,7 +5837,7 @@
           flashStatus(L('Найдено меток shortcut: ', 'Found shortcut markers: ') + items.length + ' ✓');
         }
       } catch {
-        if (reqSeq !== _graphDebtReqSeq) return;
+        if (reqSeq !== _graphDebtReqSeq || (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch())) return;
         drawer.innerHTML = '<div style="color:var(--status-warn);">' + L('Ошибка чтения реестра техдолга', 'Error reading tech debt ledger') + '</div>';
       }
     }

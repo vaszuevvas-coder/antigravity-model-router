@@ -1130,6 +1130,8 @@
 
     function clearComposerScreenshot() {
       _composerVisionEpoch += 1;
+      _composerAttachSeq += 1;
+      _composerVisionBusy = false;
       if (_composerVisionAbortCtrl) {
         try { _composerVisionAbortCtrl.abort(); } catch {}
         _composerVisionAbortCtrl = null;
@@ -1144,6 +1146,7 @@
     }
 
     let _composerVisionEpoch = 0;
+    let _composerAttachSeq = 0;
     let _composerCommitEpoch = 0;
     let _composerVisionBusy = false;
     let _composerCommitBusy = false;
@@ -1209,8 +1212,10 @@
         flashComposerStatus(L('Скриншот превышает лимит 4 МБ', 'Screenshot exceeds 4 MB limit'), 'warn', 4000);
         return;
       }
+      const attachSeq = ++_composerAttachSeq;
       const reader = new FileReader();
       reader.onload = function () {
+        if (attachSeq !== _composerAttachSeq) return;
         const resultStr = String(reader.result || '');
         if (!resultStr) return;
         if (resultStr.length > 7.5 * 1024 * 1024) {
@@ -1218,6 +1223,13 @@
           return;
         }
         _composerVisionEpoch += 1;
+        _composerVisionBusy = false;
+        if (_composerVisionAbortCtrl) {
+          try { _composerVisionAbortCtrl.abort(); } catch {}
+          _composerVisionAbortCtrl = null;
+        }
+        const vBtn = document.getElementById('btnAnalyzeVision');
+        if (vBtn) { vBtn.disabled = false; vBtn.textContent = L('Разобрать UI · 0 тк', 'Audit UI · 0 tok'); }
         _composerAttachedImageB64 = resultStr;
         const bar = document.getElementById('composerImagePreviewBar');
         const thumb = document.getElementById('composerImageThumb');

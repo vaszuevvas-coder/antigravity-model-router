@@ -1151,9 +1151,8 @@ export async function resolveActiveWorkspaceForPanel(requestedRoot = '', options
     if (!trimmed || trimmed === '__all__' || trimmed === '__auto__') return null;
     try {
       if (
-        !existsSync(trimmed) ||
-        (!options?.allowEphemeralCandidates && isEphemeralPanelCandidatePath(trimmed, hMod)) ||
-        !isValidWorkspaceDir(trimmed)
+        !isValidWorkspaceDir(trimmed) ||
+        (!options?.allowEphemeralCandidates && isEphemeralPanelCandidatePath(trimmed, hMod))
       ) {
         return null;
       }
@@ -1862,7 +1861,7 @@ export async function safeGetRamCacheStatus(state = {}) {
         lastActiveRamCacheSnap = { ts: 0, pids: [], data: null };
         return { enabled, active: false, budgetMb, totalRamMb, cacheUsedMb: 0, workspaces: [], instancesCount: 0 };
       }
-      const info = safeReadJsonSync(daemonFile, null, { selfHeal: true });
+      const info = safeReadJsonSync(daemonFile, null, { selfHeal: false });
       if (!info || typeof info !== 'object') {
         lastActiveRamCacheSnap = { ts: 0, pids: [], data: null };
         return { enabled, active: false, budgetMb, totalRamMb, cacheUsedMb: 0, workspaces: [], instancesCount: 0 };
@@ -2826,7 +2825,7 @@ export async function safeGetGuardPulse(workspaceRoot = '', state = {}, options 
   // 3. AgentShield (offline config/secret/prompt-injection audit, cached 60s per uiLanguage)
   let shieldRaw = entry.shield;
   let shieldUpdated = false;
-  const shieldLangMismatch = Boolean(shieldRaw && entry.shieldLang && entry.shieldLang !== lang);
+  const shieldLangMismatch = Boolean(shieldRaw && (!entry.shieldLang || entry.shieldLang !== lang));
   if (!shieldRaw || forceShield || shieldLangMismatch || (now - entry.shieldTs > GUARD_PULSE_SHIELD_TTL_MS)) {
     try {
       const { auditAgentEnvironment } = await import('../../../core/agent-shield.mjs');

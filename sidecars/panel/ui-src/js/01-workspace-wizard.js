@@ -53,8 +53,15 @@
               if (_sidecarWsRefreshTimer) clearTimeout(_sidecarWsRefreshTimer);
               _sidecarWsRefreshTimer = setTimeout(function () {
                 _sidecarWsRefreshTimer = null;
+                const switchSeq = bumpPanelWorkspaceEpoch();
+                if (typeof resetWorkspaceScopedClientState === 'function') {
+                  resetWorkspaceScopedClientState();
+                }
                 if (typeof refreshAll === 'function') {
-                  void refreshAll({ silent: true });
+                  Promise.resolve(refreshAll({ silent: true })).then(function () {
+                    if (switchSeq !== getPanelWorkspaceEpoch()) return;
+                    if (typeof loadSmartComposerContext === 'function') loadSmartComposerContext();
+                  });
                 }
               }, 25);
             }
@@ -336,6 +343,25 @@
       try {
         localStorage.setItem(WORKSPACE_SELECT_STORAGE_KEY, clean);
       } catch {}
+      resetWorkspaceScopedClientState();
+      syncWorkspaceSwitcherBadge();
+      const label = clean === '__all__'
+        ? L('Все проекты', 'All projects')
+        : (clean === '__auto__' ? L('Авто (активный чат)', 'Auto (active chat)') : getSelectedWorkspaceDisplayName());
+      flashStatus(L('Переключение на «' + label + '»...', 'Switching to "' + label + '"...'));
+      await refreshAll({ silent: true });
+      if (switchSeq !== getPanelWorkspaceEpoch()) return;
+      loadSmartComposerContext();
+      const activeFullTab = document.body ? (document.body.getAttribute('data-full-tab') || 'cockpit') : 'cockpit';
+      if (activeFullTab === 'memory' && typeof loadProjectInstincts === 'function') {
+        loadProjectInstincts({ silent: true });
+      }
+      if (activeFullTab === 'bugs' && typeof refreshGatesStatus === 'function') {
+        refreshGatesStatus({ silent: true });
+      }
+    }
+
+    function resetWorkspaceScopedClientState() {
       _activeFallbackSidecarConvId = '';
       _activeTurnDiffPreview = null;
       _loadedPanelSections.clear();
@@ -353,6 +379,7 @@
         }
       }
       telemetryLastSig = '';
+      if (typeof resetWorkspaceTelemetryCaches === 'function') resetWorkspaceTelemetryCaches();
       if (typeof resetSentinelTransientState === 'function') resetSentinelTransientState();
       if (typeof resetGuardDockTransientState === 'function') resetGuardDockTransientState();
       if (typeof clearLocalRagChat === 'function') {
@@ -360,6 +387,22 @@
       } else {
         _localRagHistory.length = 0;
         renderLocalRagMessages();
+      }
+      if (typeof closeSetupDoctor === 'function') {
+        closeSetupDoctor({ immediate: true });
+      }
+      const doctorBoxEl = document.getElementById('setupDoctorBox');
+      if (doctorBoxEl) {
+        doctorBoxEl.style.display = 'none';
+        doctorBoxEl.innerHTML = '';
+      }
+      if (typeof closeGraphDebtDrawer === 'function') {
+        closeGraphDebtDrawer();
+      }
+      const graphDebtBadgeEl = document.getElementById('graphDebtStatusBadge');
+      if (graphDebtBadgeEl) {
+        graphDebtBadgeEl.textContent = '';
+        graphDebtBadgeEl.style.color = '';
       }
       const shieldBadgeEl = document.getElementById('agentShieldBadge');
       if (shieldBadgeEl) {
@@ -384,11 +427,6 @@
         );
         instinctsEl.appendChild(hintDiv);
       }
-      const doctorBoxEl = document.getElementById('setupDoctorBox');
-      if (doctorBoxEl) {
-        doctorBoxEl.style.display = 'none';
-        doctorBoxEl.innerHTML = '';
-      }
       const episodesBoxEl = document.getElementById('sessionEpisodesContainer');
       if (episodesBoxEl) {
         episodesBoxEl.style.display = 'none';
@@ -398,21 +436,6 @@
       if (gatesBadgeEl) {
         gatesBadgeEl.textContent = L('GATES.md: не проверен', 'GATES.md: not checked');
         gatesBadgeEl.style.color = 'var(--text-sub)';
-      }
-      syncWorkspaceSwitcherBadge();
-      const label = clean === '__all__'
-        ? L('Все проекты', 'All projects')
-        : (clean === '__auto__' ? L('Авто (активный чат)', 'Auto (active chat)') : getSelectedWorkspaceDisplayName());
-      flashStatus(L('Переключение на «' + label + '»...', 'Switching to "' + label + '"...'));
-      await refreshAll({ silent: true });
-      if (switchSeq !== getPanelWorkspaceEpoch()) return;
-      loadSmartComposerContext();
-      const activeFullTab = document.body ? (document.body.getAttribute('data-full-tab') || 'cockpit') : 'cockpit';
-      if (activeFullTab === 'memory' && typeof loadProjectInstincts === 'function') {
-        loadProjectInstincts({ silent: true });
-      }
-      if (activeFullTab === 'bugs' && typeof refreshGatesStatus === 'function') {
-        refreshGatesStatus({ silent: true });
       }
     }
 
@@ -565,9 +588,6 @@
           });
         }
         return window.sidecar.fetch(targetUrl, opts);
-      }
-      if (sidecarToken && targetUrl.indexOf('/api/') === 0 && targetUrl.indexOf('token=') === -1) {
-        targetUrl += (targetUrl.indexOf('?') === -1 ? '?token=' : '&token=') + encodeURIComponent(sidecarToken);
       }
       return nativeFetch(targetUrl, opts);
     }

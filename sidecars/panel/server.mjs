@@ -1376,12 +1376,14 @@ export async function startSidecarPanel(options = {}) {
         targetPeers = [];
         for (const rawPeer of data.peers.slice(0, 24)) {
           if (typeof rawPeer !== 'string' || !rawPeer.trim()) continue;
-          const candAbs = isAbsolute(rawPeer.trim()) ? resolve(rawPeer.trim()) : resolve(activeWs, rawPeer.trim());
+          const rawTrimmed = rawPeer.trim();
+          if (/^[\\/]{2}/.test(rawTrimmed) || /^[A-Za-z]:(?![\\/])/.test(rawTrimmed)) continue;
+          const candAbs = isAbsolute(rawTrimmed) ? resolve(rawTrimmed) : resolve(activeWs, rawTrimmed);
           const candNorm = normPeer(candAbs);
           if (candNorm === activeNorm || seenPeers.has(candNorm)) continue;
           let isDir = false;
           try {
-            isDir = existsSync(candAbs) && statSync(candAbs).isDirectory() && isValidWorkspaceDir(candAbs);
+            isDir = isValidWorkspaceDir(candAbs);
           } catch {
             isDir = false;
           }
@@ -1393,12 +1395,15 @@ export async function startSidecarPanel(options = {}) {
       }
       if (!targetPeers && typeof data?.addPeer === 'string' && data.addPeer.trim()) {
         const rawAdd = data.addPeer.trim();
-        const candAbs = isAbsolute(rawAdd) ? resolve(rawAdd) : resolve(activeWs, rawAdd);
+        const unsafeRawAdd = /^[\\/]{2}/.test(rawAdd) || /^[A-Za-z]:(?![\\/])/.test(rawAdd);
+        const candAbs = unsafeRawAdd ? '' : (isAbsolute(rawAdd) ? resolve(rawAdd) : resolve(activeWs, rawAdd));
         let isDir = false;
-        try {
-          isDir = existsSync(candAbs) && statSync(candAbs).isDirectory() && isValidWorkspaceDir(candAbs);
-        } catch {
-          isDir = false;
+        if (candAbs) {
+          try {
+            isDir = isValidWorkspaceDir(candAbs);
+          } catch {
+            isDir = false;
+          }
         }
         if (!isDir || normPeer(candAbs) === activeNorm) {
           return {
@@ -1445,7 +1450,9 @@ export async function startSidecarPanel(options = {}) {
       const { auditAgentEnvironment } = await import('../../core/agent-shield.mjs');
       const includeGlobal = !(data?.workspaceOnly === '1' || data?.workspaceOnly === true || data?.workspaceOnly === 'true');
       const report = auditAgentEnvironment({ workspaceRoot: activeWs, includeGlobal, lang });
-      primeGuardPulseShieldCache(activeWs, report);
+      if (includeGlobal) {
+        primeGuardPulseShieldCache(activeWs, report, lang);
+      }
       return report;
     } catch (err) {
       logServerErr('api_shield_failed', err);
@@ -3429,7 +3436,10 @@ export async function startSidecarPanel(options = {}) {
       const mod = await getHardwareProfilerMod();
       if (!mod) return { ok: false, error: pickLang(lang, 'Модуль профилирования железа недоступен', 'Hardware profiler module unavailable') };
       const action = String(data?.action || 'scan');
-      const subTier = data?.subscriptionTier === 'ultra' || curState.subscriptionTier === 'ultra' ? 'ultra' : 'pro';
+      const rawTier = typeof data?.subscriptionTier === 'string' ? data.subscriptionTier.trim().toLowerCase() : '';
+      const subTier = (rawTier === 'ultra' || rawTier === 'pro')
+        ? rawTier
+        : (curState.subscriptionTier === 'ultra' ? 'ultra' : 'pro');
 
       if (action === 'refresh_catalog') {
         const refreshRes = typeof mod.refreshModelCatalogFromRemote === 'function'
@@ -3581,6 +3591,7 @@ export async function startSidecarPanel(options = {}) {
   });
 
   app.api('/api/autocomplete', async (data, req) => {
+    req = resolveReq(req);
     if (!isRouteAuthorized(req)) return { ok: false, status: 403, error: 'Forbidden origin' };
     const seq = Number(data?.seq) || 0;
     const mode = String(data?.mode || 'suggest');
@@ -3667,15 +3678,18 @@ export async function startSidecarPanel(options = {}) {
       const ac = new AbortController();
       activeAutocompleteAbort = ac;
       const onClientAbort = () => {
-        if (!req?.res?.writableEnded) {
+        if (!ac.signal.aborted) {
           try { ac.abort(); } catch {}
         }
       };
+      if (req?.aborted || req?.destroyed || req?.socket?.destroyed) {
+        onClientAbort();
+      }
       if (req && typeof req.on === 'function') {
         req.on('aborted', onClientAbort);
-        if (req.socket && typeof req.socket.on === 'function') {
-          req.socket.on('close', onClientAbort);
-        }
+      }
+      if (req?.socket && typeof req.socket.on === 'function') {
+        req.socket.on('close', onClientAbort);
       }
       const cleanupClientAbort = () => {
         if (req && typeof req.off === 'function') {
@@ -3685,6 +3699,11 @@ export async function startSidecarPanel(options = {}) {
           try { req.socket.off('close', onClientAbort); } catch {}
         }
       };
+      if (ac.signal.aborted) {
+        cleanupClientAbort();
+        if (activeAutocompleteAbort === ac) activeAutocompleteAbort = null;
+        return { ok: false, aborted: true, seq, continuation: '' };
+      }
 
       const gpuRes = await autocompleteGpuQueue.enqueue(
         async ({ signal }) => {
