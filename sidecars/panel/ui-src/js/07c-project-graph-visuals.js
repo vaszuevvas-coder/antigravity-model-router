@@ -229,7 +229,7 @@
           dotCol = pgGetHotspotColor(hs);
           r = 2.6;
         } else if (n.id === pgState.selectedNodeId) {
-          dotCol = '#f04848';
+          dotCol = isLightTheme ? '#2563eb' : '#3b82f6';
           r = 3.0;
         }
         ctx.fillStyle = dotCol;
@@ -248,9 +248,9 @@
       const vy = offY + (viewTop - minY) * mScale;
       const vw = Math.max(8, viewW * mScale);
       const vh = Math.max(8, viewH * mScale);
-      ctx.strokeStyle = '#f04848';
-      ctx.fillStyle = 'rgba(240, 72, 72, 0.14)';
-      ctx.lineWidth = 1.1;
+      ctx.strokeStyle = isLightTheme ? '#2563eb' : '#60a5fa';
+      ctx.fillStyle = isLightTheme ? 'rgba(37, 99, 235, 0.14)' : 'rgba(59, 130, 246, 0.18)';
+      ctx.lineWidth = 1.3;
       ctx.fillRect(vx, vy, vw, vh);
       ctx.strokeRect(vx, vy, vw, vh);
 

@@ -9,6 +9,7 @@ import { buildSymbolCallGraph } from './cpu-ast-graph-compressor.mjs';
 import { ensureSymbolGraph } from './ram/ram-graph-queries.mjs';
 
 const TEST_FILE_RE = /(?:^|\/)(?:tests?|__tests__|fixtures|scratch)\/|\.(?:test|spec)\./i;
+const WORKTREE_NOISE_RE = /(?:^|\/)(?:\.worktrees|\.shadow|worktrees)\//i;
 const ENTRYPOINT_FILE_RE = /(?:^|\/)(?:index|main|cli|server|install|hook-runner|app)\.[^/]+$/i;
 const ENTRYPOINT_DIR_RE = /^(?:scripts|bin|tests?|__tests__|fixtures|scratch)\//i;
 const NON_CODE_EXTS = new Set([
@@ -23,6 +24,15 @@ const NON_CODE_EXTS = new Set([
  */
 export function isGraphTestFile(rel = '') {
   return TEST_FILE_RE.test(String(rel || ''));
+}
+
+/**
+ * Checks whether a workspace-relative path belongs to a sandbox worktree or shadow mirror.
+ * @param {string} rel
+ * @returns {boolean}
+ */
+export function isGraphWorktreeFile(rel = '') {
+  return WORKTREE_NOISE_RE.test(String(rel || '').replace(/\\/g, '/'));
 }
 
 /**
@@ -224,6 +234,7 @@ export function buildProjectGraphPayload(engine, workspaceRoot, options = {}) {
   const maxNodes = Math.max(30, Math.min(25000, Math.floor(Number(options.maxNodes) || 220)));
   const includeTests = options.includeTests === true || options.includeTests === '1' || options.includeTests === 'true';
   const includeDocs = options.includeDocs !== false && options.includeDocs !== '0' && options.includeDocs !== 'false';
+  const includeWorktrees = options.includeWorktrees === true || options.includeWorktrees === '1' || options.includeWorktrees === 'true';
   const startWatcher = options.startWatcher === true;
   const fragileMap = options.fragileMap instanceof Map ? options.fragileMap : new Map();
   const source = typeof options.source === 'string' && options.source ? options.source : 'local_cache';
@@ -285,9 +296,11 @@ export function buildProjectGraphPayload(engine, workspaceRoot, options = {}) {
   if (includeDocs && docRefGraph?.codeFromDoc instanceof Map) {
     for (const [docRel, edgeArr] of docRefGraph.codeFromDoc.entries()) {
       if (!ws.files.has(docRel)) continue;
+      if (!includeWorktrees && isGraphWorktreeFile(docRel)) continue;
       for (const edge of edgeArr || []) {
         const codeRel = edge?.codeFile;
         if (!codeRel || codeRel === docRel || !ws.files.has(codeRel)) continue;
+        if (!includeWorktrees && isGraphWorktreeFile(codeRel)) continue;
         let tSet = docTargetsByDoc.get(docRel);
         if (!tSet) {
           tSet = new Set();
@@ -335,6 +348,7 @@ export function buildProjectGraphPayload(engine, workspaceRoot, options = {}) {
       for (const nb of sortedNeighbors) {
         if (selectedHopMap.size >= maxNodes) break;
         if (!ws.files.has(nb) || selectedHopMap.has(nb)) continue;
+        if (!includeWorktrees && nb !== resolvedFocus && isGraphWorktreeFile(nb)) continue;
         if (!includeTests && nb !== resolvedFocus && isGraphTestFile(nb)) continue;
         selectedHopMap.set(nb, cur.hop + 1);
         queue.push({ id: nb, hop: cur.hop + 1 });
@@ -343,10 +357,25 @@ export function buildProjectGraphPayload(engine, workspaceRoot, options = {}) {
   } else {
     const ranked = [];
     for (const [rel, entry] of ws.files.entries()) {
+      if (!includeWorktrees && isGraphWorktreeFile(rel)) continue;
       const testFlag = isGraphTestFile(rel);
       if (!includeTests && testFlag) continue;
-      const inDeg = (ws.reverseDeps?.get(rel)?.size || 0) + (docSourcesByCode.get(rel)?.size || 0);
-      const outDeg = (ws.forwardDeps?.get(rel)?.size || 0) + (docTargetsByDoc.get(rel)?.size || 0);
+      let revCnt = 0;
+      const revSet = ws.reverseDeps?.get(rel);
+      if (revSet) {
+        for (const d of revSet) {
+          if (includeWorktrees || !isGraphWorktreeFile(d)) revCnt += 1;
+        }
+      }
+      let fwdCnt = 0;
+      const fwdSet = ws.forwardDeps?.get(rel);
+      if (fwdSet) {
+        for (const d of fwdSet) {
+          if (includeWorktrees || !isGraphWorktreeFile(d)) fwdCnt += 1;
+        }
+      }
+      const inDeg = revCnt + (docSourcesByCode.get(rel)?.size || 0);
+      const outDeg = fwdCnt + (docTargetsByDoc.get(rel)?.size || 0);
       const isGod = godMap.has(rel);
       const frag = fragileMap.get(rel);
       const isFragile = Boolean(frag && frag.runs > 0 && frag.reliabilityPercent < 80);
@@ -405,8 +434,22 @@ export function buildProjectGraphPayload(engine, workspaceRoot, options = {}) {
   for (const rel of selectedSet) {
     const entry = ws.files.get(rel);
     if (!entry) continue;
-    const inDeg = (ws.reverseDeps?.get(rel)?.size || 0) + (docSourcesByCode.get(rel)?.size || 0);
-    const outDeg = (ws.forwardDeps?.get(rel)?.size || 0) + (docTargetsByDoc.get(rel)?.size || 0);
+    let revCnt = 0;
+    const revSet = ws.reverseDeps?.get(rel);
+    if (revSet) {
+      for (const d of revSet) {
+        if (includeWorktrees || !isGraphWorktreeFile(d)) revCnt += 1;
+      }
+    }
+    let fwdCnt = 0;
+    const fwdSet = ws.forwardDeps?.get(rel);
+    if (fwdSet) {
+      for (const d of fwdSet) {
+        if (includeWorktrees || !isGraphWorktreeFile(d)) fwdCnt += 1;
+      }
+    }
+    const inDeg = revCnt + (docSourcesByCode.get(rel)?.size || 0);
+    const outDeg = fwdCnt + (docTargetsByDoc.get(rel)?.size || 0);
     const frag = fragileMap.get(rel);
     const isFragile = Boolean(frag && frag.runs > 0 && frag.reliabilityPercent < 80);
     const fallbackDir = fallbackClusterDir(rel);
