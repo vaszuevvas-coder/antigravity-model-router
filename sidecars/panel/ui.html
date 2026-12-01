@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-pBmL7MHlsHvKkaX87zpOXpORX/2AX4DVionb0eklKIM='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-0PtdyYhfrD2t0TTFvt3beOT9GDEtkcvKxwRJ9B63+b0='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -24,9 +24,9 @@
       --glass-hover: rgba(255, 255, 255, 0.05);
       --text-main: #f3f4f6;
       --text-primary: var(--text-main);
-      --text-sub: #a9b1bd;
+      --text-sub: #b4bcc8;
       --text-secondary: var(--text-sub);
-      --text-muted: #868f9e;
+      --text-muted: #9ca5b4;
       --accent-primary: #e5e7eb;
       --accent-cyan: #2dd4bf;
       --accent-blue: #38b2ac;
@@ -35,9 +35,9 @@
       --status-warn: #d48c57;
       --status-err: #f04848;
       --progress-ok: #2dd4bf;
-      --ui-active-bg: rgba(243, 244, 246, 0.10);
-      --ui-active-border: rgba(243, 244, 246, 0.34);
-      --ui-active-ink: #f8fafc;
+      --ui-active-bg: rgba(243, 244, 246, 0.14);
+      --ui-active-border: rgba(243, 244, 246, 0.48);
+      --ui-active-ink: #ffffff;
       --ui-subhead: #f3f4f6;
       --ui-switch-bg: rgba(45, 212, 191, 0.28);
       --ui-switch-border: rgba(45, 212, 191, 0.72);
@@ -13309,6 +13309,357 @@
     }
 
     /* =========================================================================
+       UI Craft Polish Pass: Contrast, Badge vs Button, Compact HUD & Balance
+       ========================================================================= */
+
+    /* 1. Prevent horizontal jump when scrollbar appears on Settings tab */
+    .full-workspace-shell > .window-body {
+      scrollbar-gutter: stable;
+    }
+
+    /* 2. Neutral amber-slate Custom preset pill (reserve red strictly for danger/errors) */
+    .preset-custom-pill {
+      background: rgba(212, 140, 87, 0.14) !important;
+      border: 1px solid rgba(212, 140, 87, 0.42) !important;
+      color: var(--swiss-sand-soft) !important;
+      border-radius: 999px !important;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+    }
+
+    /* 3. Visible inactive radio circle on Behavior mode cards */
+    .mode-card .win-radio {
+      width: 14px;
+      height: 14px;
+      border: 1.5px solid rgba(255, 255, 255, 0.38) !important;
+      background: rgba(255, 255, 255, 0.04) !important;
+      box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
+      transition: border-color 140ms ease, background-color 140ms ease;
+    }
+
+    .mode-card:hover .win-radio {
+      border-color: rgba(255, 255, 255, 0.62) !important;
+    }
+
+    .mode-card.active-card .win-radio {
+      border-color: var(--ui-active-ink) !important;
+      background: rgba(45, 212, 191, 0.14) !important;
+    }
+
+    /* 4. Clear active state on segmented controls (instant visual scan) */
+    body:not([data-panel-theme="swiss_mono_light"]) .win-btn-group > .win-btn.active {
+      background: var(--ui-active-bg) !important;
+      border-color: var(--ui-active-border) !important;
+      color: var(--ui-active-ink) !important;
+      font-weight: 600;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .bugs-top-view-bar > .win-btn.active {
+      background: var(--ui-active-bg) !important;
+      border-color: var(--ui-active-border) !important;
+      color: var(--ui-active-ink) !important;
+    }
+
+    /* 5. Visual separation: Non-interactive Status Badges vs Clickable Action Buttons */
+    body:not([data-panel-theme="swiss_mono_light"]) .mode-card .badge,
+    body:not([data-panel-theme="swiss_mono_light"]) .sentinel-live-badge,
+    body:not([data-panel-theme="swiss_mono_light"]) #agentShieldBadge,
+    body:not([data-panel-theme="swiss_mono_light"]) #swarmModeStatusPill,
+    body:not([data-panel-theme="swiss_mono_light"]) .swarm-pill {
+      border-radius: 999px !important;
+      border-color: transparent !important;
+      background: rgba(255, 255, 255, 0.07) !important;
+      color: var(--text-sub) !important;
+      cursor: default;
+      user-select: none;
+      padding: 2px 8px;
+      font-weight: 500;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) #mode-advisor .badge {
+      background: rgba(45, 212, 191, 0.14) !important;
+      color: var(--swiss-teal-soft) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) #mode-autopilot .badge {
+      background: rgba(212, 140, 87, 0.14) !important;
+      color: var(--swiss-sand-soft) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.composer-send-btn):not(.win-btn-danger):not(.win-btn-caution) {
+      background: var(--c-surface-dim) !important;
+      border-color: rgba(255, 255, 255, 0.18) !important;
+      color: var(--text-main) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.composer-send-btn):not(.win-btn-danger):not(.win-btn-caution):hover:not(:disabled) {
+      background: var(--glass-pill-active) !important;
+      border-color: rgba(255, 255, 255, 0.34) !important;
+      color: var(--c-white) !important;
+    }
+
+    /* Caution / Destructive buttons: readable contrast when active, clean muted when empty/disabled */
+    body:not([data-panel-theme="swiss_mono_light"]) .win-btn-caution {
+      background: rgba(212, 140, 87, 0.10) !important;
+      border-color: rgba(212, 140, 87, 0.34) !important;
+      color: var(--swiss-sand-soft) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .win-btn-caution:hover:not(:disabled) {
+      background: rgba(212, 140, 87, 0.18) !important;
+      border-color: rgba(212, 140, 87, 0.56) !important;
+      color: var(--c-amber-pale) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .knowledge-head-actions .win-btn-danger,
+    body:not([data-panel-theme="swiss_mono_light"]) .win-btn-danger {
+      color: var(--c-crimson-soft) !important;
+      border-color: rgba(240, 72, 72, 0.38) !important;
+      background: rgba(240, 72, 72, 0.10) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .win-btn-danger:hover:not(:disabled) {
+      color: var(--c-crimson-pale) !important;
+      border-color: rgba(240, 72, 72, 0.62) !important;
+      background: rgba(240, 72, 72, 0.18) !important;
+    }
+
+    .knowledge-head-actions .win-btn.is-empty-muted,
+    .win-btn:disabled {
+      opacity: 0.42 !important;
+      cursor: not-allowed;
+    }
+
+    /* 6. Compact Sticky HUD (reclaim ~45-55px vertical space + improve telemetry legibility) */
+    .lg-sticky-hud {
+      padding-top: 6px !important;
+      padding-bottom: 4px !important;
+      gap: 4px !important;
+    }
+
+    .lg-header-top {
+      min-height: 28px;
+      padding-bottom: 2px;
+    }
+
+    .ag-progress-wrap {
+      padding: 4px 8px !important;
+      gap: 4px !important;
+    }
+
+    .ag-progress-top-row {
+      min-height: 24px;
+    }
+
+    .hw-mini-strip,
+    .ag-hw-mini-strip,
+    .ag-hw-strip {
+      font-size: 10.5px !important;
+      color: var(--text-sub) !important;
+      padding-top: 2px !important;
+      padding-bottom: 2px !important;
+    }
+
+    .gd-full-wrap {
+      padding-top: 3px !important;
+      padding-bottom: 2px !important;
+      border-top: 1px solid var(--border-hairline);
+    }
+
+    .gd-full-rail {
+      min-height: 26px !important;
+      padding: 1px 0 !important;
+    }
+
+    /* Step pills prefix so [1][2][3][4][5] never float unexplained */
+    .ag-steps-mini-list::before {
+      content: "Шаги:";
+      font-size: 10px;
+      font-weight: 500;
+      color: var(--text-muted);
+      margin-right: 4px;
+      flex-shrink: 0;
+    }
+
+    html[lang="en"] .ag-steps-mini-list::before {
+      content: "Steps:";
+    }
+
+    /* 7. Distinct sidebar Mode block vs Navigation tabs */
+    .full-left-rail .full-rail-divider {
+      margin: 6px 4px;
+      border-top: 1px solid var(--border-subtle);
+    }
+
+    .full-left-rail .unified-preset-bar {
+      background: rgba(255, 255, 255, 0.025);
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--r-md);
+      padding: 6px 4px 5px;
+    }
+
+    /* 8. Smart Chat: taller composer, readable shortcuts, clear Local RAG hint */
+    #smartComposerCard .composer-textarea,
+    #smartComposerCard .composer-mirror {
+      min-height: 112px !important;
+      line-height: 1.48;
+    }
+
+    #smartComposerCard .composer-shortcuts {
+      font-size: 11px;
+      color: var(--text-sub);
+      gap: 10px;
+    }
+
+    #smartComposerCard .composer-kbd-hint {
+      color: var(--text-main);
+      border-color: var(--border-strong);
+      background: rgba(255, 255, 255, 0.06);
+    }
+
+    .composer-head-sep {
+      width: 1px;
+      height: 16px;
+      background: var(--border-strong);
+      margin: 0 2px;
+      display: inline-block;
+      vertical-align: middle;
+    }
+
+    .composer-local-hint {
+      font-size: 10.5px;
+      color: var(--text-muted);
+      margin-top: 4px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    /* 9. Stats chart: taller canvas + sky-blue GPU series color */
+    .stats-u3-chart-box .roi-canvas-stage canvas {
+      height: 152px !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .stats-u3-layer-btn.is-gpu .stats-u3-layer-bar > span,
+    body:not([data-panel-theme="swiss_mono_light"]) .roi-legend-dot.is-gpu {
+      background: var(--c-sky) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .stats-u3-layer-btn.is-gpu .saved-breakdown-pct {
+      color: var(--c-sky) !important;
+    }
+
+    /* 10. Resources (Hardware): grouped action buttons & clean 2-col catalog alignment */
+    .hw-quick-actions-main {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+
+    .hw-actions-divider {
+      width: 1px;
+      height: 18px;
+      background: var(--border-strong);
+      margin: 0 3px;
+      flex-shrink: 0;
+    }
+
+    .gpu-models-picker {
+      display: grid !important;
+      grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+      gap: 8px !important;
+    }
+
+    @media (max-width: 520px) {
+      .gpu-models-picker {
+        grid-template-columns: 1fr !important;
+      }
+    }
+
+    .gpu-catalog-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .expert-hf-mirror-row {
+      grid-column: 1 / -1;
+      margin-top: 2px;
+    }
+
+    /* 11. Bugs & Memory: calm empty states & unified subtabs track */
+    .sentinel-empty-state {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: var(--r-md);
+      background: rgba(45, 212, 191, 0.04);
+      border: 1px solid rgba(45, 212, 191, 0.16);
+      color: var(--text-sub);
+      font-size: 11px;
+      line-height: 1.4;
+    }
+
+    .sentinel-empty-state-main {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .sentinel-empty-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--status-ok);
+      flex-shrink: 0;
+    }
+
+    .memory-hub-tile .bento-subtabs-bar {
+      background: var(--glass-inset) !important;
+      border: 1px solid var(--border-hairline) !important;
+      border-radius: var(--r-md) !important;
+      padding: 3px !important;
+      gap: 4px !important;
+    }
+
+    .memory-empty-state {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 6px;
+      color: var(--text-sub);
+      font-size: 11px;
+      line-height: 1.4;
+    }
+
+    /* 12. Settings: readable subtitles, taller skills list with soft bottom scroll fade */
+    .bento-guard-row .toggle-chip-inline .toggle-chip-sub,
+    .bento-shield-sub {
+      font-size: 11px !important;
+      color: var(--text-sub) !important;
+    }
+
+    #skillsContainer.skills-scroll {
+      max-height: 360px !important;
+      padding-bottom: 18px;
+      mask-image: linear-gradient(to bottom, var(--c-white) 0%, var(--c-white) calc(100% - 22px), transparent 100%);
+      -webkit-mask-image: linear-gradient(to bottom, var(--c-white) 0%, var(--c-white) calc(100% - 22px), transparent 100%);
+    }
+
+    /* 13. Compact footer */
+    .status-bar {
+      padding-top: 4px !important;
+      padding-bottom: 4px !important;
+      min-height: 28px !important;
+    }
+
+    /* =========================================================================
        Light Theme: Variant D — Swiss Monochrome (High-Contrast Readability)
        ========================================================================= */
     html[data-panel-theme="swiss_mono_light"] {
@@ -13674,6 +14025,40 @@
       background: rgba(244, 244, 245, 0.88);
     }
 
+    body[data-panel-theme="swiss_mono_light"] .mode-card .win-radio {
+      border-color: rgba(9, 9, 11, 0.36) !important;
+      background: var(--glass-card) !important;
+      box-shadow: none;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .mode-card.active-card .win-radio {
+      border-color: var(--ui-active-border) !important;
+      background: rgba(24, 24, 27, 0.08) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .preset-custom-pill {
+      background: rgba(180, 83, 9, 0.10) !important;
+      border-color: rgba(180, 83, 9, 0.36) !important;
+      color: var(--c-amber-dark) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .win-btn-caution {
+      background: rgba(180, 83, 9, 0.08) !important;
+      border-color: rgba(180, 83, 9, 0.34) !important;
+      color: var(--c-amber-dark) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .sentinel-empty-state {
+      background: rgba(13, 115, 104, 0.06);
+      border-color: rgba(13, 115, 104, 0.22);
+      color: var(--text-sub);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .full-left-rail .unified-preset-bar {
+      background: rgba(9, 9, 11, 0.03);
+      border-color: rgba(9, 9, 11, 0.12);
+    }
+
   </style>
 </head>
 <body data-subscription-tier="pro" data-panel-view="full">
@@ -13927,9 +14312,9 @@
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 12.5V8.5M6.5 12.5V5M10.5 12.5V7M14 12.5V3.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/></svg>
               <span>Статистика</span>
             </button>
-            <button type="button" class="full-rail-btn" id="fullTabBtn-hardware" role="tab" aria-selected="false" data-full-tab="hardware" data-action="setPanelFullTab" data-arg="hardware" title="ПК: ресурсы RAM, GPU VRAM, CPU потоки, модели Ollama и движки ускорения">
+            <button type="button" class="full-rail-btn" id="fullTabBtn-hardware" role="tab" aria-selected="false" data-full-tab="hardware" data-action="setPanelFullTab" data-arg="hardware" title="Ресурсы ПК: RAM, GPU VRAM, CPU потоки, модели Ollama и движки ускорения">
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5" stroke="currentColor" stroke-width="1.35"/><path d="M6 1.5v2M10 1.5v2M6 12.5v2M10 12.5v2M1.5 6h2M1.5 10h2M12.5 6h2M12.5 10h2" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>
-              <span>ПК</span>
+              <span>Ресурсы</span>
             </button>
             <button type="button" class="full-rail-btn" id="fullTabBtn-bugs" role="tab" aria-selected="false" data-full-tab="bugs" data-action="setPanelFullTab" data-arg="bugs" title="Баги и Дозор: Фоновый Дозор, снимки отката, Git-песочницы, Circuit Breaker и хрупкость файлов">
               <span class="full-tab-alert-dot is-warn" id="fullTabCoreDot" style="display: none;" aria-hidden="true"></span>
@@ -14010,7 +14395,7 @@
         <div class="composer-well" style="position: relative;">
           <div class="composer-editor-stack">
             <div class="composer-mirror" id="composerMirror" aria-hidden="true"><span class="composer-mirror-typed" id="composerMirrorTyped"></span><span class="composer-mirror-ghost" id="composerMirrorGhost"></span><kbd class="composer-ghost-kbd" id="composerGhostTabPill" data-action="acceptSmartComposerGhost" style="display: none;" title="Нажмите Tab или кликните, чтобы подставить подсказку">Tab</kbd></div>
-            <textarea id="smartComposerInput" class="composer-textarea" rows="2" maxlength="32000" data-input-action="onSmartComposerInput" placeholder="Начните писать мысль или @файл — серый текст подскажет продолжение, Ctrl+V вставит скриншот..."></textarea>
+            <textarea id="smartComposerInput" class="composer-textarea" rows="4" maxlength="32000" data-input-action="onSmartComposerInput" placeholder="Начните писать мысль или @файл — серый текст подскажет продолжение, Ctrl+V вставит скриншот..."></textarea>
           </div>
           <div id="composerAtMenu" style="display: none; margin-top: 6px; max-height: 150px; overflow-y: auto; border: 1px solid var(--border-hairline); border-radius: var(--r-md); background: var(--glass-surface, var(--c-surface-alt)); padding: 4px;"></div>
         </div>
@@ -14040,6 +14425,7 @@
             <button type="button" class="win-btn active composer-send-btn" id="btnSendSmartComposer" data-action="sendSmartComposer" title="Отправить запрос в активный чат Antigravity (Enter)">В чат ↑</button>
           </div>
         </div>
+        <div class="composer-local-hint" id="composerLocalHint" data-i18n-ru="Кнопка «Локально» открывает офлайн-ответ по индексу проекта прямо здесь (0 тк облака)" data-i18n-en="Local answers offline from the project index right below (0 cloud tokens)">Кнопка «Локально» открывает офлайн-ответ по индексу проекта прямо здесь (0 тк облака)</div>
         <div class="local-rag-box" id="localRagChatBox" style="display: none;">
           <div class="local-rag-head">
             <span class="local-rag-title" id="localRagMetaLabel" title="Что делает: мини-чат с вашей локальной видеомоделью (Ollama) по индексу проекта в RAM и GPU.
@@ -14403,7 +14789,7 @@
                 </div>
               </div>
               <div class="roi-canvas-stage">
-                <canvas id="roiTimelineCanvas" height="116" role="img" aria-label="График экономии токенов по слоям"></canvas>
+                <canvas id="roiTimelineCanvas" height="152" role="img" aria-label="График экономии токенов по слоям"></canvas>
               </div>
               <div class="stats-u3-chart-foot">
                 <span class="stats-u3-chat-summary" id="allChatsSummaryLabel">Текущий чат: ожидание первого хода</span>
@@ -14568,6 +14954,7 @@
               <div class="hw-quick-actions-main">
                 <button type="button" class="win-btn" data-action="autoCalibrateHardware" title="Автоматически определить CPU, ОЗУ и видеокарту и выставить безопасные лимиты">Калибровка</button>
                 <button type="button" class="win-btn" data-action="sendHardwareTunePrompt" title="Сформировать паспорт вашего ПК и отправить в чат ИИ для подбора моделей">Подбор в чате</button>
+                <span class="hw-actions-divider" aria-hidden="true"></span>
                 <button type="button" class="win-btn" data-action="runGpuPanelAction" data-arg="warm" title="Проиндексировать текущий проект для поиска по смыслу">Индекс</button>
                 <button type="button" class="win-btn" data-action="runGpuPanelAction" data-arg="test_distill" title="Проверить сжатие тестового лога на видеокарте">Тест GPU</button>
                 <button type="button" class="win-btn" data-action="runGpuRealityCheck" title="Проверить фактический VRAM (своп в ОЗУ) и скорость tok/s активной модели">Проверка VRAM</button>
@@ -14599,19 +14986,14 @@
                     </button>
                   </div>
                 </div>
-                <button type="button" class="win-btn gpu-model-search-btn" data-action="prepareModelSearchPrompt" title="Собрать список установленных моделей и сразу отправить запрос в чат для поиска актуальных версий">Поиск моделей</button>
               </div>
-              <div id="gpuModelCatalogBar" style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 4px; flex-wrap: wrap;">
-                <span id="gpuModelCatalogMeta" style="font-size: 10.5px; color: var(--text-sub);">Каталог моделей: локальный</span>
-                <button type="button" class="win-btn" id="btnRefreshModelCatalog" style="padding: 2px 7px; font-size: 10px;" data-action="refreshModelCatalogFromPanel" title="Обновить каталог рекомендуемых моделей Ollama с GitHub">↻ Каталог</button>
+              <div id="gpuModelCatalogBar" style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 6px; flex-wrap: wrap;">
+                <span id="gpuModelCatalogMeta" style="font-size: 11px; color: var(--text-sub);">Каталог моделей: локальный</span>
+                <div class="gpu-catalog-actions">
+                  <button type="button" class="win-btn gpu-model-search-btn" data-action="prepareModelSearchPrompt" title="Собрать список установленных моделей и сразу отправить запрос в чат для поиска актуальных версий">Поиск моделей</button>
+                  <button type="button" class="win-btn" id="btnRefreshModelCatalog" style="padding: 2px 7px; font-size: 10.5px;" data-action="refreshModelCatalogFromPanel" title="Обновить каталог рекомендуемых моделей Ollama с GitHub">↻ Каталог</button>
+                </div>
               </div>
-              <label class="toggle-chip toggle-chip-inline" style="margin-top: 6px;" title="При скачивании моделей сразу использовать зеркало Hugging Face (GGUF), если оно доступно для модели">
-                <input type="checkbox" id="chk-gpuPreferHfMirror" data-action="toggleOption" data-key="gpuPreferHfMirror" />
-                <span class="toggle-chip-text">
-                  <span class="toggle-chip-title">Зеркало Hugging Face</span>
-                  <span class="toggle-chip-sub">скачивать GGUF с hf.co</span>
-                </span>
-              </label>
               <div id="gpuCascadeToolbarRow" style="display: none; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px;">
                 <button type="button" class="win-btn" id="btnPullCascadeToolbar" data-action="startGpuCascadePull" data-arg="cascade" title="Скачать дедуплицированный каскад моделей под все лимиты вашей видеокарты (с автофоллбэком на Hugging Face)">↓ Каскад моделей</button>
                 <button type="button" class="win-btn" id="btnPullCascadeHfToolbar" data-action="startGpuCascadePullHf" title="Скачать модели напрямую через зеркало Hugging Face (GGUF)">Через HuggingFace</button>
@@ -14833,6 +15215,13 @@
               <button type="button" class="win-btn expert-dir-pick-btn" id="btnPickExpertModelsDir" data-action="pickGpuFolder" data-arg="models" title="Выбрать папку хранения моделей Ollama">Папка…</button>
             </div>
           </div>
+          <label class="toggle-chip toggle-chip-inline expert-hf-mirror-row" title="При скачивании моделей сразу использовать зеркало Hugging Face (GGUF), если оно доступно для модели">
+            <input type="checkbox" id="chk-gpuPreferHfMirror" data-action="toggleOption" data-key="gpuPreferHfMirror" />
+            <span class="toggle-chip-text">
+              <span class="toggle-chip-title">Зеркало Hugging Face</span>
+              <span class="toggle-chip-sub">скачивать GGUF с hf.co</span>
+            </span>
+          </label>
         </div>
         <div class="expert-gpu-actions">
           <button type="button" class="win-btn" data-action="saveExpertGpuConfig" title="Сохранить изменённые параметры Ollama, моделей и лимита In-RAM в настройки плагина">Применить параметры Ollama / RAM</button>
@@ -14846,8 +15235,8 @@
           <span data-i18n-ru="Дозор и находки" data-i18n-en="Sentinel & Findings">Дозор и находки</span>
           <span class="bento-tab-count" id="bugsTopCountSentinel"></span>
         </button>
-        <button type="button" class="win-btn" role="tab" aria-selected="false" data-bugs-view-tab="barriers" data-action="setBugsTopView" data-arg="barriers" title="Стоп-кран, Надёжность ИИ, приёмка GATES, снимки отката, хрупкие файлы и грабли">
-          <span data-i18n-ru="Барьеры, откаты и грабли" data-i18n-en="Barriers, Rollback & Pitfalls">Барьеры, откаты и грабли</span>
+        <button type="button" class="win-btn" role="tab" aria-selected="false" data-bugs-view-tab="barriers" data-action="setBugsTopView" data-arg="barriers" title="Стоп-кран, Надёжность ИИ, приёмка GATES, снимки отката, хрупкие файлы и уроки проекта">
+          <span data-i18n-ru="Барьеры, откаты и уроки" data-i18n-en="Barriers, Rollback &amp; Pitfalls">Барьеры, откаты и уроки</span>
           <span class="bento-tab-count" id="bugsTopCountBarriers"></span>
         </button>
       </div>
@@ -14889,6 +15278,12 @@
           </div>
 
           <div class="sentinel-findings-list" id="sentinelFindingsList" style="display: none;"></div>
+          <div class="sentinel-empty-state" id="sentinelEmptyState">
+            <div class="sentinel-empty-state-main">
+              <span class="sentinel-empty-dot" aria-hidden="true"></span>
+              <span data-i18n-ru="Замечаний нет · Фоновый Дозор тихо следит за контрактами, импортами и git diff в паузах" data-i18n-en="All clear · Background Sentinel monitors contracts, imports &amp; git diff while idle">Замечаний нет · Фоновый Дозор тихо следит за контрактами, импортами и git diff в паузах</span>
+            </div>
+          </div>
 
           <div class="bento-tile sentinel-toggles-wrap">
             <div class="preset-row">
@@ -15589,7 +15984,7 @@
             <span class="bento-tile-title" title="Экспорт и восстановление файла router-state.json со всеми вашими настройками и лимитами">Резервная копия</span>
             <div class="bento-action-group">
               <button type="button" class="win-btn" data-action="backupProfile" title="Сохранить копию текущих настроек роутера (router-state.json)">Сохранить</button>
-              <button type="button" class="win-btn" data-action="restoreProfile" title="Восстановить ранее сохранённый профиль настроек роутера">Восстановить</button>
+              <button type="button" class="win-btn win-btn-caution" data-action="restoreProfile" title="Восстановить ранее сохранённый профиль настроек роутера (перезапишет текущие значения)">Восстановить</button>
             </div>
           </div>
         </div>
@@ -16825,6 +17220,12 @@
       'Убирает воду в тексте без сокращения кода · Caveman ≤20 слов, Ultra ≤12 слов': 'Cuts prose fluff without shrinking code · Caveman ≤20w, Ultra ≤12w',
       'Дозор и находки': 'Sentinel & Findings',
       'Барьеры, откаты и грабли': 'Barriers, Rollback & Pitfalls',
+      'Барьеры, откаты и уроки': 'Barriers, Rollback & Pitfalls',
+      'Ресурсы': 'Resources',
+      'Ресурсы ПК: RAM, GPU VRAM, CPU потоки, модели Ollama и движки ускорения': 'PC Resources: RAM, GPU VRAM, CPU threads, Ollama models & acceleration engines',
+      'Кнопка «Локально» открывает офлайн-ответ по индексу проекта прямо здесь (0 тк облака)': 'Local answers offline from the project index right below (0 cloud tokens)',
+      'Замечаний нет · Фоновый Дозор тихо следит за контрактами, импортами и git diff в паузах': 'All clear · Background Sentinel monitors contracts, imports & git diff while idle',
+      'Восстановить ранее сохранённый профиль настроек роутера (перезапишет текущие значения)': 'Restore a saved router settings profile (overwrites current settings)',
       '↺ Всё': '↺ All',
       'Контроль TODO-заглушек, свежести ui.html и GATES.md': 'Blocks TODO stubs, stale ui.html & unmet GATES.md',
       'Аудит MCP, хуков и SKILL.md на утечки и инъекции': 'Audits MCP, hooks & SKILL.md for leaks and injections',
@@ -18851,10 +19252,16 @@
       if (summaryEl) {
         if (ac && ac.steps > 0) {
           const acSaved = Number(ac.ramSavedTokens || 0);
-          const compThreshold = Math.max(1000, Number((currentState && currentState.compactionTokenThreshold) || 120000));
-          const lastCtx = Number(ac.lastContextTokens || 0);
-          const epochPct = Math.min(100, Math.round(((lastCtx % compThreshold) / compThreshold) * 100));
-          const threshK = Math.round(compThreshold / 1000) + 'k';
+          const compSnap = (_lastCompactionSnapshot && typeof _lastCompactionSnapshot === 'object') ? _lastCompactionSnapshot : null;
+          const baseThreshold = Math.max(1000, Number((currentState && currentState.compactionTokenThreshold) || 120000));
+          const compThreshold = (compSnap && Number(compSnap.thresholdTokens) > 0)
+            ? Number(compSnap.thresholdTokens)
+            : baseThreshold;
+          const lastCtx = Number(ac.lastContextTokens || (compSnap && compSnap.lastPromptTokens) || 0);
+          const epochPct = (compSnap && compSnap.fillPercent !== undefined && compSnap.fillPercent !== null)
+            ? Math.max(0, Math.min(100, Math.round(Number(compSnap.fillPercent))))
+            : Math.min(100, Math.round(((lastCtx % compThreshold) / compThreshold) * 100));
+          const threshK = formatK(compThreshold);
           summaryEl.textContent =
             L('Текущий чат: ~', 'Current chat: ~') + formatExactInt(acSaved) +
             L(' ток. · эпоха ', ' tok · epoch ') + epochPct + '%' +
@@ -18876,6 +19283,7 @@
     let _roiLayerFilter = null;
     let _lastRoiTimeline = null;
     let _lastQuotaPacerSnap = null;
+    let _lastCompactionSnapshot = null;
     let _roiAnimRaf = 0;
     let _roiAnimCurrentHeights = [];
 
@@ -18899,13 +19307,13 @@
       }
       return {
         ram: '#8ec5c6',
-        cpu: '#c87d55',
-        gpu: '#cbd5e1',
+        cpu: '#d48c57',
+        gpu: '#7dd3fc',
         grid: 'rgba(255, 255, 255, 0.06)',
         dotGrid: 'rgba(255, 255, 255, 0.10)',
         baseline: 'rgba(255, 255, 255, 0.14)',
         crosshair: 'rgba(255, 255, 255, 0.22)',
-        tick: '#9ca3af',
+        tick: '#a9b1bd',
         tickActive: '#f3f4f6',
       };
     }
@@ -18993,9 +19401,17 @@
       }
 
       const shownVal = (b) => (_roiLayerFilter ? Number((b && b[_roiLayerFilter]) || 0) : Number((b && b.total) || 0));
-      const maxTotal = Array.isArray(buckets) && buckets.length > 0
-        ? Math.max(1, ...buckets.map(shownVal)) * 1.15
+      const rawPeak = Array.isArray(buckets) && buckets.length > 0
+        ? Math.max(1, ...buckets.map(shownVal))
         : 1;
+      const computeNiceMax = (peak) => {
+        const target = Math.max(10, peak * 1.12);
+        const exp = Math.pow(10, Math.floor(Math.log10(target)));
+        const norm = target / exp;
+        const niceNorm = norm <= 1.2 ? 1.2 : (norm <= 1.5 ? 1.5 : (norm <= 2 ? 2 : (norm <= 3 ? 3 : (norm <= 4 ? 4 : (norm <= 5 ? 5 : (norm <= 6 ? 6 : (norm <= 8 ? 8 : 10)))))));
+        return Math.max(2, Math.round(niceNorm * exp));
+      };
+      const maxTotal = computeNiceMax(rawPeak);
 
       ctx.strokeStyle = pal.grid;
       ctx.lineWidth = 1;
@@ -19544,6 +19960,9 @@
     }
 
     function renderCompaction(comp) {
+      if (comp && typeof comp === 'object') {
+        _lastCompactionSnapshot = comp;
+      }
       const label = document.getElementById('compactionLabel');
       const bar = document.getElementById('compactionBar');
       if (!label || !bar) return;
@@ -19551,11 +19970,23 @@
       const epoch = Number(comp && comp.epoch !== undefined ? comp.epoch : 0);
       const fill = Math.max(0, Math.min(100, Math.round(comp && comp.fillPercent !== undefined ? comp.fillPercent : 0)));
       const fallbackThresh = (currentState && Number(currentState.compactionTokenThreshold)) || 120000;
-      const threshK = formatK(comp && comp.thresholdTokens ? comp.thresholdTokens : fallbackThresh);
+      const effectiveThresh = (comp && Number(comp.thresholdTokens) > 0) ? Number(comp.thresholdTokens) : fallbackThresh;
+      const threshK = formatK(effectiveThresh);
       const totalTok = Number(comp && comp.lastPromptTokens ? comp.lastPromptTokens : 0);
       const totalSuffix = epoch > 0 && totalTok > 0 ? (L(' (всего ', ' (total ') + formatK(totalTok) + ')') : '';
+      const autoScaledNote = effectiveThresh !== fallbackThresh
+        ? L(' (авто ' + threshK + ')', ' (auto ' + threshK + ')')
+        : '';
 
       label.textContent = L('Эпоха #', 'Epoch #') + epoch + ' · ' + fill + L('% от ', '% of ') + threshK + totalSuffix;
+      if (autoScaledNote) {
+        const scaleTip = L(
+          'Базовый порог ' + formatK(fallbackThresh) + ' автоматически расширен до ' + threshK + ' под 1M-окно текущей модели',
+          'Base threshold ' + formatK(fallbackThresh) + ' auto-scaled to ' + threshK + ' for the active 1M model window'
+        );
+        if (typeof setTooltipTitle === 'function') setTooltipTitle(label, scaleTip);
+        else label.title = scaleTip;
+      }
       bar.style.width = fill + '%';
       bar.style.setProperty('--fill-scale', (fill / 100).toFixed(4));
       bar.classList.toggle('is-crit', fill >= 90);
@@ -19568,7 +19999,7 @@
         if (fill >= 70) {
           topEpochPill.style.display = 'inline-flex';
           topEpochPill.className = 'ws-epoch-seg ' + (fill >= 90 ? 'is-crit' : 'is-warn');
-          topEpochPill.textContent = fill + '%';
+          topEpochPill.textContent = L('Эпоха ', 'Epoch ') + fill + '%';
           topEpochPill.style.setProperty('--epoch-fill', fill + '%');
           const epochTip = L(
             'Контекст эпохи #' + epoch + ': ' + fill + '% от ' + threshK + totalSuffix + ' — нажмите, чтобы открыть настройки порога сжатия',
@@ -19583,6 +20014,19 @@
       }
       if (wsCapsule) {
         wsCapsule.classList.toggle('has-epoch', fill >= 70);
+      }
+      if (_lastTelemetrySnapshot && _lastTelemetrySnapshot.activeChat && _lastTelemetrySnapshot.activeChat.steps > 0) {
+        const summaryEl = document.getElementById('allChatsSummaryLabel');
+        if (summaryEl) {
+          const ac = _lastTelemetrySnapshot.activeChat;
+          const acSaved = Number(ac.ramSavedTokens || 0);
+          const lastCtx = Number(ac.lastContextTokens || totalTok || 0);
+          summaryEl.textContent =
+            L('Текущий чат: ~', 'Current chat: ~') + formatExactInt(acSaved) +
+            L(' ток. · эпоха ', ' tok · epoch ') + fill + '%' +
+            L(' от ', ' of ') + threshK +
+            L(' (всего ', ' (total ') + formatK(lastCtx) + ')';
+        }
       }
     }
 
@@ -20342,9 +20786,15 @@
         const fineParts = [];
         if (activeAutoSpecMode === 'always') fineParts.push(L('ТЗ: Всегда', 'Spec: Always'));
         else if (activeAutoSpecMode === 'auto') fineParts.push(L('ТЗ: Авто', 'Spec: Auto'));
-        if (activeLeanMode !== 'off') fineParts.push(activeLeanMode === 'lite' ? 'Lite' : (activeLeanMode === 'ultra' ? 'Ultra' : 'Full'));
-        if (activeTerseMode === 'caveman') fineParts.push('Caveman');
-        else if (activeTerseMode === 'ultracave') fineParts.push('Ultra');
+        if (activeLeanMode !== 'off') {
+          fineParts.push(
+            activeLeanMode === 'lite'
+              ? L('Мягкий', 'Soft')
+              : (activeLeanMode === 'ultra' ? L('Макс', 'Max') : L('Строгий', 'Strict'))
+          );
+        }
+        if (activeTerseMode === 'caveman') fineParts.push(L('Кратко', 'Brief'));
+        else if (activeTerseMode === 'ultracave') fineParts.push(L('Сверхкратко', 'Ultra-brief'));
         if (fineParts.length === 0 && activeGrillMode !== 'off') {
           fineParts.push(activeGrillMode === 'always' ? L('Опрос: Всегда', 'Grill: Always') : L('Опрос: Авто', 'Grill: Auto'));
         }
@@ -21718,8 +22168,11 @@
       }
       const pct = Math.round(factor * 100);
       const btnText = valid === 'auto'
-        ? (pct === 100 ? L('Авто', 'Auto') : (L('Авто ', 'Auto ') + pct + '%'))
+        ? L('Авто', 'Auto')
         : (valid + '%');
+      const scaleTip = valid === 'auto'
+        ? L('Масштаб интерфейса: Авто (' + pct + '%) — нажмите для переключения (Авто / 100% / 115% / 130% / 90%)', 'UI scale: Auto (' + pct + '%) — click to cycle (Auto / 100% / 115% / 130% / 90%)')
+        : L('Масштаб интерфейса: ' + valid + '% — нажмите для переключения', 'UI scale: ' + valid + '% — click to cycle');
       const scaleBtnIds = ['panelUiScaleBtn', 'pgUiScaleBtn'];
       for (let i = 0; i < scaleBtnIds.length; i++) {
         const btn = document.getElementById(scaleBtnIds[i]);
@@ -21728,6 +22181,8 @@
           if (lbl) lbl.textContent = btnText;
           else btn.textContent = btnText;
           btn.setAttribute('data-scale-factor', String(factor));
+          if (typeof setTooltipTitle === 'function') setTooltipTitle(btn, scaleTip);
+          else btn.title = scaleTip;
         }
       }
       if (syncStorage) {
@@ -22852,6 +23307,15 @@
       const customPill = document.getElementById('unifiedPresetCustomPill');
       if (customPill) {
         customPill.style.display = matched ? 'none' : 'inline-flex';
+      }
+      const ctxModeEl = document.getElementById('composerCtxMode');
+      if (ctxModeEl) {
+        const presetLabelMap = {
+          eco: L('Эконом', 'Eco'),
+          balance: L('Баланс', 'Balanced'),
+          turbo: L('Турбо', 'Turbo'),
+        };
+        ctxModeEl.textContent = L('Режим: ', 'Mode: ') + (matched && presetLabelMap[matched] ? presetLabelMap[matched] : L('Свой', 'Custom'));
       }
       const sumEl = document.getElementById('unifiedPresetSummary');
       const summaryText = (matched && UNIFIED_PRESETS[matched])
@@ -27727,6 +28191,10 @@
       }
 
       const listEl = document.getElementById('sentinelFindingsList');
+      const emptyEl = document.getElementById('sentinelEmptyState');
+      if (emptyEl) {
+        emptyEl.style.display = normalizedFindings.length === 0 ? 'flex' : 'none';
+      }
       if (listEl) {
         listEl.textContent = '';
         if (normalizedFindings.length === 0) {
@@ -31370,8 +31838,11 @@
       }
       const ctxModeEl = document.getElementById('composerCtxMode');
       const activePresetBtn = document.querySelector('#unifiedPresetGroup .win-btn.active span');
-      if (ctxModeEl && activePresetBtn && activePresetBtn.textContent) {
-        ctxModeEl.textContent = L('Режим: ', 'Mode: ') + activePresetBtn.textContent.trim();
+      if (ctxModeEl) {
+        const modeLabel = (activePresetBtn && activePresetBtn.textContent && activePresetBtn.textContent.trim())
+          ? activePresetBtn.textContent.trim()
+          : L('Свой', 'Custom');
+        ctxModeEl.textContent = L('Режим: ', 'Mode: ') + modeLabel;
       }
 
       syncFullGuardActivePill();

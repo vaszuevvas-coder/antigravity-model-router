@@ -1792,7 +1792,7 @@ test('2. All 56 Boolean Toggles: UI checkbox sync, server persistence & real dow
       await waitFor(() => checkFn(loadState()), 3500, 15, label);
       await dom.waitIdle();
     };
-    assert.ok(dom.doc.getElementById('chk-gpuPreferHfMirror')?.closest('#gpuRamCard'), 'chk-gpuPreferHfMirror must live in #gpuRamCard');
+    assert.ok(dom.doc.getElementById('chk-gpuPreferHfMirror')?.closest('#expertRamGpuFieldset'), 'chk-gpuPreferHfMirror must live in #expertRamGpuFieldset');
     assert.ok(dom.doc.getElementById('chk-runtimeWiretapEnabled')?.closest('#sentinelSectionCard'), 'chk-runtimeWiretapEnabled must live in #sentinelSectionCard');
     assert.ok(dom.doc.getElementById('chk-composerVoiceEnabled')?.closest('#smartComposerCard'), 'chk-composerVoiceEnabled must live in #smartComposerCard');
     assert.ok(dom.doc.getElementById('chk-ramCacheEnabled')?.closest('#gpuRamCard'), 'chk-ramCacheEnabled must live in #gpuRamCard');
@@ -3240,7 +3240,7 @@ test('11. Phase 1 UI Polish: Variant A tokens, scoped expert-spoiler, top quota/
     assert.equal(epochPill.style.display, 'inline-flex');
     assert.ok(epochPill.classList.contains('ws-epoch-seg'));
     assert.ok(epochPill.classList.contains('is-warn'));
-    assert.equal(epochPill.textContent, '78%');
+    assert.equal(epochPill.textContent, 'Эпоха 78%');
     assert.equal(epochPill.style.getPropertyValue('--epoch-fill'), '78%');
     assert.ok(wsCapsule && wsCapsule.classList.contains('has-epoch'));
     assert.equal(epochPill.closest('#wsSwitcherCapsule')?.id, 'wsSwitcherCapsule');

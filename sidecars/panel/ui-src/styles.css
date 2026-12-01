@@ -13310,7 +13310,7 @@
     .preset-custom-pill {
       background: rgba(212, 140, 87, 0.14) !important;
       border: 1px solid rgba(212, 140, 87, 0.42) !important;
-      color: var(--swiss-sand-soft, #f0b889) !important;
+      color: var(--swiss-sand-soft) !important;
       border-radius: 999px !important;
       font-weight: 600;
       letter-spacing: 0.01em;
@@ -13331,7 +13331,7 @@
     }
 
     .mode-card.active-card .win-radio {
-      border-color: var(--ui-active-ink, #ffffff) !important;
+      border-color: var(--ui-active-ink) !important;
       background: rgba(45, 212, 191, 0.14) !important;
     }
 
@@ -13368,48 +13368,48 @@
 
     body:not([data-panel-theme="swiss_mono_light"]) #mode-advisor .badge {
       background: rgba(45, 212, 191, 0.14) !important;
-      color: #99f6e4 !important;
+      color: var(--swiss-teal-soft) !important;
     }
 
     body:not([data-panel-theme="swiss_mono_light"]) #mode-autopilot .badge {
       background: rgba(212, 140, 87, 0.14) !important;
-      color: #f0b889 !important;
+      color: var(--swiss-sand-soft) !important;
     }
 
     body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.composer-send-btn):not(.win-btn-danger):not(.win-btn-caution) {
-      background: var(--c-surface-dim, #181a20) !important;
+      background: var(--c-surface-dim) !important;
       border-color: rgba(255, 255, 255, 0.18) !important;
       color: var(--text-main) !important;
     }
 
     body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.composer-send-btn):not(.win-btn-danger):not(.win-btn-caution):hover:not(:disabled) {
-      background: #22252e !important;
+      background: var(--glass-pill-active) !important;
       border-color: rgba(255, 255, 255, 0.34) !important;
-      color: #ffffff !important;
+      color: var(--c-white) !important;
     }
 
     /* Caution / Destructive buttons: readable contrast when active, clean muted when empty/disabled */
     body:not([data-panel-theme="swiss_mono_light"]) .win-btn-caution {
       background: rgba(212, 140, 87, 0.10) !important;
       border-color: rgba(212, 140, 87, 0.34) !important;
-      color: #f0b889 !important;
+      color: var(--swiss-sand-soft) !important;
     }
 
     body:not([data-panel-theme="swiss_mono_light"]) .win-btn-caution:hover:not(:disabled) {
       background: rgba(212, 140, 87, 0.18) !important;
       border-color: rgba(212, 140, 87, 0.56) !important;
-      color: #fed7aa !important;
+      color: var(--c-amber-pale) !important;
     }
 
     body:not([data-panel-theme="swiss_mono_light"]) .knowledge-head-actions .win-btn-danger,
     body:not([data-panel-theme="swiss_mono_light"]) .win-btn-danger {
-      color: #fca5a5 !important;
+      color: var(--c-crimson-soft) !important;
       border-color: rgba(240, 72, 72, 0.38) !important;
       background: rgba(240, 72, 72, 0.10) !important;
     }
 
     body:not([data-panel-theme="swiss_mono_light"]) .win-btn-danger:hover:not(:disabled) {
-      color: #fecaca !important;
+      color: var(--c-crimson-pale) !important;
       border-color: rgba(240, 72, 72, 0.62) !important;
       background: rgba(240, 72, 72, 0.18) !important;
     }
@@ -13532,11 +13532,11 @@
 
     body:not([data-panel-theme="swiss_mono_light"]) .stats-u3-layer-btn.is-gpu .stats-u3-layer-bar > span,
     body:not([data-panel-theme="swiss_mono_light"]) .roi-legend-dot.is-gpu {
-      background: #7dd3fc !important;
+      background: var(--c-sky) !important;
     }
 
     body:not([data-panel-theme="swiss_mono_light"]) .stats-u3-layer-btn.is-gpu .saved-breakdown-pct {
-      color: #7dd3fc !important;
+      color: var(--c-sky) !important;
     }
 
     /* 10. Resources (Hardware): grouped action buttons & clean 2-col catalog alignment */
@@ -13637,8 +13637,8 @@
     #skillsContainer.skills-scroll {
       max-height: 360px !important;
       padding-bottom: 18px;
-      mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 22px), transparent 100%);
-      -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 22px), transparent 100%);
+      mask-image: linear-gradient(to bottom, var(--c-white) 0%, var(--c-white) calc(100% - 22px), transparent 100%);
+      -webkit-mask-image: linear-gradient(to bottom, var(--c-white) 0%, var(--c-white) calc(100% - 22px), transparent 100%);
     }
 
     /* 13. Compact footer */
@@ -14016,31 +14016,31 @@
 
     body[data-panel-theme="swiss_mono_light"] .mode-card .win-radio {
       border-color: rgba(9, 9, 11, 0.36) !important;
-      background: #ffffff !important;
+      background: var(--glass-card) !important;
       box-shadow: none;
     }
 
     body[data-panel-theme="swiss_mono_light"] .mode-card.active-card .win-radio {
-      border-color: #18181b !important;
+      border-color: var(--ui-active-border) !important;
       background: rgba(24, 24, 27, 0.08) !important;
     }
 
     body[data-panel-theme="swiss_mono_light"] .preset-custom-pill {
       background: rgba(180, 83, 9, 0.10) !important;
       border-color: rgba(180, 83, 9, 0.36) !important;
-      color: #92400e !important;
+      color: var(--c-amber-dark) !important;
     }
 
     body[data-panel-theme="swiss_mono_light"] .win-btn-caution {
       background: rgba(180, 83, 9, 0.08) !important;
       border-color: rgba(180, 83, 9, 0.34) !important;
-      color: #92400e !important;
+      color: var(--c-amber-dark) !important;
     }
 
     body[data-panel-theme="swiss_mono_light"] .sentinel-empty-state {
       background: rgba(13, 115, 104, 0.06);
       border-color: rgba(13, 115, 104, 0.22);
-      color: #3f3f46;
+      color: var(--text-sub);
     }
 
     body[data-panel-theme="swiss_mono_light"] .full-left-rail .unified-preset-bar {
