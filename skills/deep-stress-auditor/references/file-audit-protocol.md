@@ -25,15 +25,16 @@ node <skillRoot>/scripts/audit-ledger.mjs record [targetDir] --stdin --json
 node <skillRoot>/scripts/audit-ledger.mjs triage [targetDir] --id AUD-001 --status verified --note "Confirmed caller X passes null" --json
 node <skillRoot>/scripts/audit-ledger.mjs triage [targetDir] --stdin --json
 
-# 6. List filtered findings or export grouped Markdown report
+# 6. List filtered findings, plan locality-grouped fix waves, or export Markdown report
 node <skillRoot>/scripts/audit-ledger.mjs list [targetDir] --status verified --priority P0,P1 --json
+node <skillRoot>/scripts/audit-ledger.mjs next-fix-wave [targetDir] --priority P1,P2 --max-bugs 5 --max-files 3 --count 1 --json
 node <skillRoot>/scripts/audit-ledger.mjs report [targetDir] [--out report.md] [--include-fp]
 
 # 7. Reclaim stale in-progress claims or wipe ledger for a clean restart
 node <skillRoot>/scripts/audit-ledger.mjs reset [targetDir] --pending-only
 ```
 
-## Automated `run_workflow` Orchestration (`scripts/run-file-audit.py`)
+## Automated `run_workflow` Orchestration (`scripts/run-file-audit.py` & `scripts/run-wave-fixer.py`)
 Invoke `run_workflow` with `ScriptPath` pointing to `<skillRoot>/scripts/run-file-audit.py` and optional `Args`:
 - `target_dir` (string): Repository root (defaults to active workspace).
 - `concurrency` (int, default `5`): Parallel agents per wave; every wave writes checkpoints to disk immediately.
@@ -41,6 +42,15 @@ Invoke `run_workflow` with `ScriptPath` pointing to `<skillRoot>/scripts/run-fil
 - `verify_raw` (bool, default `true`): Runs caller-verification agents across `P0`, `P1`, and `P2` findings.
 - `exclude_tests` (bool, default `false`): Skip test files when `true`.
 - `report_out` (string, optional): Output path for the final Markdown report.
+
+### Autonomous 5-Layer Wave Fixer (`scripts/run-wave-fixer.py`)
+Invoke `run_workflow` with `ScriptPath` pointing to `<skillRoot>/scripts/run-wave-fixer.py` to resolve verified `P1`/`P2` findings sequentially in clean-context waves with zero-trust verification:
+- **Layer 1**: Clean git baseline + locality-clustered wave slicing (`next-fix-wave`) + PID/TTL/file-scope `workflow-wave-lease.json` (`scripts/wave-verifier.mjs`).
+- **Layer 2**: Fresh-context Fixer agent per wave (repro-first regression tests + surgical root-cause patches).
+- **Layer 3**: Deterministic diff-scope check, anti-test-tampering audit, syntax & contract checks, impacted tests, plus periodic/final full test suite.
+- **Layer 4**: Independent read-only Critic agent (`type_name="research"`) inspecting only findings + `git diff` + test summary.
+- **Layer 5**: Atomic per-wave `git commit` + ledger update (`tested`), or 1 bounded repair turn, or clean rollback + `blocked` marking + 2-rollback circuit breaker.
+- Key `Args`: `priorities` (`"P1,P2"`), `max_bugs_per_wave` (`5`), `max_files_per_wave` (`3`), `max_waves` (`5`), `full_suite_every` (`3`), `auto_commit` (`true`), `fix_model` (`"inherit"`), `critic_model` (`"inherit"`).
 
 ## Priority & Anti-Nitpick Rubric
 - **P0**: Crash, silent data loss/corruption, security vulnerability, deadlock, or permanently broken core path.

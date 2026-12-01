@@ -1,0 +1,329 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  getLedgerStatus,
+  initLedger,
+  planFixWaves,
+  recordScanResult,
+  renderMarkdownReport,
+  triageFindings,
+} from '../skills/deep-stress-auditor/scripts/audit-ledger.mjs';
+import {
+  acquireWorkflowLease,
+  detectTestTamperingInDiff,
+  evaluateWaveDiffGuard,
+  parseNodeTestSummary,
+  releaseWorkflowLease,
+  runWaveNodeTests,
+} from '../skills/deep-stress-auditor/scripts/wave-verifier.mjs';
+import {
+  handlePreInvocation,
+  handlePreToolUse,
+  isPathAllowedByWorkflowLease,
+  resolveActiveWorkflowWaveLease,
+} from '../core/hook-runner.mjs';
+
+const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const LEDGER_CLI = path.join(ROOT_DIR, 'skills', 'deep-stress-auditor', 'scripts', 'audit-ledger.mjs');
+const WAVE_FIXER_PY = path.join(ROOT_DIR, 'skills', 'deep-stress-auditor', 'scripts', 'run-wave-fixer.py');
+
+function makeTmpDir(prefix = 'wave-fixer-test-') {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function rmSafe(dir) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 });
+  } catch {}
+}
+
+test('1. audit-ledger planFixWaves groups by file & subsystem, supports blocked status & CLI next-fix-wave', () => {
+  const dir = makeTmpDir('wf-ledger-');
+  const ledgerPath = path.join(dir, '.ledger.json');
+  try {
+    fs.mkdirSync(path.join(dir, 'core'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'sidecars'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'core', 'a.mjs'), 'export const a = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'core', 'b.mjs'), 'export const b = 2;\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'sidecars', 's.mjs'), 'export const s = 3;\n', 'utf8');
+
+    initLedger(dir, { ledgerPath });
+    recordScanResult(dir, {
+      ledgerPath,
+      files: ['core/a.mjs', 'core/b.mjs', 'sidecars/s.mjs'],
+      findings: [
+        { file: 'core/a.mjs', lineStart: 1, lineEnd: 1, priority: 'P1', category: 'bug', title: 'Bug A1', scenario: 's', fixHint: 'f' },
+        { file: 'core/a.mjs', lineStart: 2, lineEnd: 2, priority: 'P2', category: 'bug', title: 'Bug A2', scenario: 's', fixHint: 'f' },
+        { file: 'core/b.mjs', lineStart: 1, lineEnd: 1, priority: 'P1', category: 'race', title: 'Bug B1', scenario: 's', fixHint: 'f' },
+        { file: 'sidecars/s.mjs', lineStart: 1, lineEnd: 1, priority: 'P1', category: 'leak', title: 'Bug S1', scenario: 's', fixHint: 'f' },
+        { file: 'core/a.mjs', lineStart: 3, lineEnd: 3, priority: 'P0', category: 'security', title: 'Bug P0', scenario: 's', fixHint: 'f' },
+      ],
+    });
+
+    triageFindings(dir, {
+      ledgerPath,
+      updates: [
+        { id: 'AUD-001', status: 'verified' },
+        { id: 'AUD-002', status: 'verified' },
+        { id: 'AUD-003', status: 'verified' },
+        { id: 'AUD-004', status: 'verified' },
+        { id: 'AUD-005', status: 'verified' },
+      ],
+    });
+
+    // P1,P2 waves must never mix core/ and sidecars/, and must exclude P0 by default
+    const plan = planFixWaves(dir, { ledgerPath, priority: 'P1,P2', maxBugsPerWave: 4, maxFilesPerWave: 3 });
+    assert.equal(plan.totalEligibleFindings, 4);
+    assert.equal(plan.totalWaves, 2);
+    assert.equal(plan.waves[0].subsystem, 'core');
+    assert.deepEqual(plan.waves[0].files.map((f) => f.relPath).sort(), ['core/a.mjs', 'core/b.mjs']);
+    assert.equal(plan.waves[1].subsystem, 'sidecars');
+    assert.deepEqual(plan.waves[1].files.map((f) => f.relPath), ['sidecars/s.mjs']);
+
+    // CLI next-fix-wave with --count 1 and --exclude-ids
+    const cliOut = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [LEDGER_CLI, 'next-fix-wave', dir, '--ledger', ledgerPath, '--priority', 'P1,P2', '--exclude-ids', 'AUD-001,AUD-002,AUD-003', '--count', '1', '--json'],
+        { encoding: 'utf8' }
+      )
+    );
+    assert.equal(cliOut.waves.length, 1);
+    assert.equal(cliOut.waves[0].findings[0].id, 'AUD-004');
+
+    // Mark finding as blocked -> excluded from verified waves & shown in status/report
+    triageFindings(dir, {
+      ledgerPath,
+      updates: [{ id: 'AUD-004', status: 'blocked', note: 'Needs human review' }],
+    });
+    const st = getLedgerStatus(dir, { ledgerPath });
+    assert.equal(st.findings.byStatus.blocked, 1);
+    const md = renderMarkdownReport(dir, { ledgerPath });
+    assert.match(md, /blocked=1/);
+  } finally {
+    rmSafe(dir);
+  }
+});
+
+test('2. detectTestTamperingInDiff catches skipped tests, deleted assertions & deleted test blocks, allows stronger tests', () => {
+  const tamperingDiff = [
+    'diff --git a/tests/foo.test.mjs b/tests/foo.test.mjs',
+    '--- a/tests/foo.test.mjs',
+    '+++ b/tests/foo.test.mjs',
+    '@@ -10,4 +10,3 @@',
+    '-test("old case", () => {',
+    '-  assert.equal(fn(1), 2);',
+    '-  assert.equal(fn(2), 4);',
+    '+test.skip("old case", () => {',
+    '+  assert.equal(fn(1), 2);',
+  ].join('\n');
+
+  const v = detectTestTamperingInDiff(tamperingDiff);
+  const kinds = new Set(v.map((x) => x.kind));
+  assert.equal(kinds.has('test_skip_added'), true);
+  assert.equal(kinds.has('assertions_weakened'), true);
+  assert.equal(kinds.has('tests_deleted'), true);
+
+  const healthyDiff = [
+    'diff --git a/tests/foo.test.mjs b/tests/foo.test.mjs',
+    '--- a/tests/foo.test.mjs',
+    '+++ b/tests/foo.test.mjs',
+    '@@ -10,2 +10,5 @@',
+    '-  assert.equal(fn(1), 2);',
+    '+  assert.strictEqual(fn(1), 2);',
+    '+  assert.strictEqual(fn(0), 0);',
+    '+test("regression AUD-001", () => {',
+    '+  assert.throws(() => fn(null));',
+    '+});',
+  ].join('\n');
+  assert.deepEqual(detectTestTamperingInDiff(healthyDiff), []);
+
+  const parsed = parseNodeTestSummary('ℹ tests 12\nℹ pass 11\nℹ fail 1\nℹ skipped 0\nℹ cancelled 0\n');
+  assert.deepEqual(parsed, { total: 12, pass: 11, fail: 1, skipped: 0, cancelled: 0 });
+});
+
+test('3. hook-runner workflow wave lease bypasses Pre-Task Gate strictly within scope and fails closed on invalid leases', async () => {
+  const wsDir = makeTmpDir('wf-lease-ws-');
+  const cacheDir = makeTmpDir('wf-lease-cache-');
+  const prevCacheEnv = process.env.TUNNEL_CACHE_DIR;
+  process.env.TUNNEL_CACHE_DIR = cacheDir;
+
+  try {
+    fs.mkdirSync(path.join(wsDir, 'core'), { recursive: true });
+    fs.mkdirSync(path.join(wsDir, 'tests'), { recursive: true });
+    const targetFile = path.join(wsDir, 'core', 'target.mjs');
+    const unrelatedFile = path.join(wsDir, 'core', 'other.mjs');
+    const testFile = path.join(wsDir, 'tests', 'target.test.mjs');
+    fs.writeFileSync(targetFile, 'export const v = 1;\n', 'utf8');
+    fs.writeFileSync(unrelatedFile, 'export const o = 1;\n', 'utf8');
+    fs.writeFileSync(testFile, 'import assert from "node:assert/strict";\nassert.equal(1, 1);\n', 'utf8');
+
+    const { lease } = acquireWorkflowLease({
+      workspaceRoot: wsDir,
+      leaseId: 'wave-01-core',
+      pid: process.pid,
+      allowedFiles: ['core/target.mjs'],
+      allowTests: true,
+      ttlMs: 60_000,
+      cacheDir,
+    });
+
+    // Direct validation checks
+    const valid = resolveActiveWorkflowWaveLease({ wsPath: wsDir, expectedToken: lease.token });
+    assert.ok(valid && valid.leaseId === 'wave-01-core');
+    assert.equal(resolveActiveWorkflowWaveLease({ wsPath: wsDir, expectedToken: '00000000000000000000000000000000' }), null);
+    assert.equal(resolveActiveWorkflowWaveLease({ wsPath: wsDir, expectedToken: lease.token, pidCheck: () => false }), null);
+    assert.equal(resolveActiveWorkflowWaveLease({ wsPath: wsDir, expectedToken: lease.token, nowMs: lease.expiresAt + 1000 }), null);
+    assert.equal(isPathAllowedByWorkflowLease(valid, targetFile, wsDir), true);
+    assert.equal(isPathAllowedByWorkflowLease(valid, testFile, wsDir), true);
+    assert.equal(isPathAllowedByWorkflowLease(valid, unrelatedFile, wsDir), false);
+
+    const hookState = {
+      confirmBeforeRun: true,
+      confirmThreshold: 'ALL',
+      ramCacheEnabled: false,
+      gpuEnabled: false,
+      securityGuard: false,
+      transactionalPatch: false,
+      circuitBreaker: false,
+      selfVerify: false,
+      sessionHandoff: false,
+    };
+
+    // Wave worker convo WITH valid [WAVE_LEASE:<token>]
+    const workerConvo = `wf-worker-${Date.now()}`;
+    await handlePreInvocation(
+      {
+        conversationId: workerConvo,
+        workspacePaths: [wsDir],
+        lastUserInput: `[WAVE_LEASE:${lease.token}]\nFix bug in core/target.mjs and add regression test.`,
+        modelName: 'Gemini 4 Neon (High)',
+      },
+      hookState
+    );
+
+    const allowTarget = await handlePreToolUse(
+      {
+        conversationId: workerConvo,
+        workspacePaths: [wsDir],
+        toolName: 'edit_file',
+        args: { Path: targetFile, Target: 'v = 1', Replacement: 'v = 2' },
+      },
+      hookState
+    );
+    assert.equal(allowTarget.decision, 'allow', 'Allowed wave target must bypass Pre-Task Gate');
+
+    const allowTest = await handlePreToolUse(
+      {
+        conversationId: workerConvo,
+        workspacePaths: [wsDir],
+        toolName: 'edit_file',
+        args: { Path: testFile, Target: '1, 1', Replacement: '2, 2' },
+      },
+      hookState
+    );
+    assert.equal(allowTest.decision, 'allow', 'Workspace test file must be allowed by wave lease');
+
+    const denyOutOfScope = await handlePreToolUse(
+      {
+        conversationId: workerConvo,
+        workspacePaths: [wsDir],
+        toolName: 'edit_file',
+        args: { Path: unrelatedFile, Target: 'o = 1', Replacement: 'o = 2' },
+      },
+      { ...hookState, confirmBeforeRun: false }
+    );
+    assert.equal(denyOutOfScope.decision, 'deny', 'Out-of-scope file must be denied even when confirmBeforeRun=false');
+    assert.match(denyOutOfScope.reason, /Workflow Wave Scope Guard/);
+
+    // Normal user conversation WITHOUT token must still hit Pre-Task Gate Guard
+    const normalConvo = `wf-normal-${Date.now()}`;
+    await handlePreInvocation(
+      {
+        conversationId: normalConvo,
+        workspacePaths: [wsDir],
+        lastUserInput: 'Fix bug in core/target.mjs now',
+        modelName: 'Gemini 4 Hydrogen (Medium)',
+      },
+      hookState
+    );
+    const normalDeny = await handlePreToolUse(
+      {
+        conversationId: normalConvo,
+        workspacePaths: [wsDir],
+        toolName: 'edit_file',
+        args: { Path: targetFile, Target: 'v = 1', Replacement: 'v = 2' },
+      },
+      hookState
+    );
+    assert.equal(normalDeny.decision, 'deny');
+    assert.match(normalDeny.reason, /Pre-Task Gate Guard|Model-Switch Gate Guard/);
+
+    // Release with wrong token is ignored; release with matching token removes file
+    const wrongRel = releaseWorkflowLease({ token: 'deadbeefdeadbeefdeadbeefdeadbeef', cacheDir });
+    assert.equal(wrongRel.skippedMismatch, true);
+    const okRel = releaseWorkflowLease({ token: lease.token, cacheDir });
+    assert.equal(okRel.removed, true);
+    assert.equal(resolveActiveWorkflowWaveLease({ wsPath: wsDir, expectedToken: lease.token }), null);
+  } finally {
+    if (prevCacheEnv === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCacheEnv;
+    rmSafe(wsDir);
+    rmSafe(cacheDir);
+  }
+});
+
+test('4. wave-verifier E2E on git repo enforces scope, syntax, test pass/fail & run-wave-fixer.py syntax is valid', () => {
+  const repoDir = makeTmpDir('wf-git-repo-');
+  try {
+    execFileSync('git', ['init'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir, stdio: 'ignore' });
+
+    fs.mkdirSync(path.join(repoDir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(repoDir, 'tests'), { recursive: true });
+    fs.writeFileSync(path.join(repoDir, 'src', 'calc.mjs'), 'export function add(a, b) { return a + b; }\n', 'utf8');
+    fs.writeFileSync(path.join(repoDir, 'src', 'other.mjs'), 'export const x = 1;\n', 'utf8');
+    fs.writeFileSync(
+      path.join(repoDir, 'tests', 'calc.test.mjs'),
+      "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/calc.mjs';\ntest('add', () => { assert.equal(add(2, 3), 5); });\n",
+      'utf8'
+    );
+    execFileSync('git', ['add', '.'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir, stdio: 'ignore' });
+
+    // Valid scoped edit + real test
+    fs.writeFileSync(path.join(repoDir, 'src', 'calc.mjs'), 'export function add(a, b) { return Number(a) + Number(b); }\n', 'utf8');
+    const okGuard = evaluateWaveDiffGuard({ targetDir: repoDir, allowedFiles: ['src/calc.mjs'], checkContracts: false });
+    assert.equal(okGuard.ok, true);
+    const okTests = runWaveNodeTests({ targetDir: repoDir, testFiles: ['tests/calc.test.mjs'] });
+    assert.equal(okTests.ok, true);
+    assert.equal(okTests.summary.pass, 1);
+
+    // Out-of-scope edit fails Layer 3
+    fs.writeFileSync(path.join(repoDir, 'src', 'other.mjs'), 'export const x = 2;\n', 'utf8');
+    const badScope = evaluateWaveDiffGuard({ targetDir: repoDir, allowedFiles: ['src/calc.mjs'], checkContracts: false });
+    assert.equal(badScope.ok, false);
+    assert.deepEqual(badScope.outOfScopeFiles, ['src/other.mjs']);
+
+    // Verify run-wave-fixer.py parses cleanly inside an async workflow wrapper (matching run_workflow runtime)
+    const pyCode = fs.readFileSync(WAVE_FIXER_PY, 'utf8');
+    const checkScript = [
+      'import ast, sys',
+      'src = sys.stdin.read()',
+      'wrapped = "async def _wf():\\n" + "\\n".join(("    " + l) if l.strip() else "" for l in src.splitlines()) + "\\n"',
+      'ast.parse(wrapped)',
+      'print("AST_OK")',
+    ].join('\n');
+    const pyOut = execFileSync('python', ['-c', checkScript], { input: pyCode, encoding: 'utf8' }).trim();
+    assert.equal(pyOut, 'AST_OK');
+    assert.match(pyCode, /run_git\(\["reset", "HEAD", "--", "\."\], check=False\)\s*\r?\n\s*run_git\(\["checkout", "HEAD", "--", "\."\]/);
+  } finally {
+    rmSafe(repoDir);
+  }
+});

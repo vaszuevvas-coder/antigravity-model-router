@@ -24,6 +24,10 @@ const getRamDaemonFile = () => join(getCacheDir(), 'ram-daemon.json');
 const getPostCmdHintsFile = () => join(getCacheDir(), 'post-cmd-hints.json');
 const getPreEditSnapshotFile = () => join(getCacheDir(), 'pre-edit-last.json');
 const getPostInvocationGuardFile = () => join(getCacheDir(), 'post-invocation-guard.json');
+const getWorkflowWaveLeaseFile = () => join(getCacheDir(), 'workflow-wave-lease.json');
+const MAX_WORKFLOW_LEASE_TTL_MS = 45 * 60 * 1000;
+const WAVE_LEASE_PROMPT_RE = /\[WAVE_LEASE:([a-f0-9]{16,64})\]/i;
+const SAFE_WAVE_LEASE_TOKEN_RE = /^[a-f0-9]{16,64}$/i;
 const MAX_PRE_EDIT_SNAPSHOT_BYTES = 256 * 1024;
 const MAX_TURN_ENTRIES = 64;
 const TURN_ENTRY_TTL_MS = 2 * 60 * 60 * 1000;
@@ -1603,7 +1607,7 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
         hasQuotaSignal: false,
         isolationKey: String(payload.conversationId || 'default'),
       };
-  const baseState = swarmController?.applySwarmWorkerStateOverrides
+  const swarmBaseState = swarmController?.applySwarmWorkerStateOverrides
     ? swarmController.applySwarmWorkerStateOverrides(state, swarmCtx)
     : state;
   const convoId = swarmCtx.isolationKey || String(payload.conversationId || 'default');
@@ -1623,6 +1627,19 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
   const turnFile = join(getCacheDir(), 'pre-invocation-turn.json');
   const cachedTurns = safeReadJsonSync(turnFile, () => ({ turns: {} }), { selfHeal: false });
   const cachedPrev = (cachedTurns?.turns && Object.hasOwn(cachedTurns.turns, convoId)) ? cachedTurns.turns[convoId] : null;
+  const leasePromptMatch = WAVE_LEASE_PROMPT_RE.exec(userInput || '');
+  const candidateLeaseToken = leasePromptMatch?.[1] || cachedPrev?.workflowLeaseToken || '';
+  const activeWaveLease = candidateLeaseToken
+    ? resolveActiveWorkflowWaveLease({ wsPath, expectedToken: candidateLeaseToken })
+    : null;
+  const baseState = activeWaveLease
+    ? {
+        ...swarmBaseState,
+        confirmBeforeRun: false,
+        uiDesignPreviewGate: false,
+        showBadge: false,
+      }
+    : swarmBaseState;
   if (userInput.trim() && !payload._forceFullPreInvocation) {
     turnHash = createHash('sha1').update(`${convoId}::${userInput.trim()}`).digest('hex').slice(0, 16);
     const now = Date.now();
@@ -1718,7 +1735,9 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
           wasReadOnly: false,
           askQuestionCalled: false,
           modelSwitchPending: false,
-          preTaskGateRequired: null,
+          preTaskGateRequired: activeWaveLease ? false : null,
+          workflowLeaseId: activeWaveLease?.leaseId || '',
+          workflowLeaseToken: activeWaveLease?.token || '',
           editGateWarned: false,
           planHandedOff: false,
           proposedGrade: null,
@@ -2973,6 +2992,119 @@ function isExemptPreTaskGateEditTarget(filePath = '', wsPath = '', args = {}) {
   return false;
 }
 
+function normalizeComparePath(p = '') {
+  const norm = resolve(String(p || '')).replace(/\\/g, '/').replace(/\/+$/, '');
+  return process.platform === 'win32' ? norm.toLowerCase() : norm;
+}
+
+function normalizeLeaseRelPath(raw = '') {
+  const cleaned = String(raw || '').trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+  if (!cleaned || cleaned === '.' || cleaned.startsWith('/') || cleaned.includes('\0')) return '';
+  const parts = cleaned.split('/');
+  if (parts.some((seg) => seg === '..' || seg === '')) return '';
+  return cleaned;
+}
+
+/**
+ * Validates an active file-backed workflow wave lease (PID + TTL + workspace + nonce token).
+ * Fail-closed: returns null on missing, expired, dead-PID, or mismatched workspace/token leases.
+ * @param {object} [params={}]
+ * @returns {object|null}
+ */
+export function resolveActiveWorkflowWaveLease({
+  wsPath = '',
+  expectedToken = '',
+  nowMs = Date.now(),
+  pidCheck = isPidAlive,
+} = {}) {
+  const leaseFile = getWorkflowWaveLeaseFile();
+  if (!existsSync(leaseFile)) return null;
+  const raw = safeReadJsonSync(leaseFile, () => null, { selfHeal: false });
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+
+  const token = typeof raw.token === 'string' ? raw.token.trim() : '';
+  const leaseId = typeof raw.leaseId === 'string' ? raw.leaseId.trim() : '';
+  if (!leaseId || !SAFE_WAVE_LEASE_TOKEN_RE.test(token)) return null;
+  if (expectedToken && String(expectedToken).trim().toLowerCase() !== token.toLowerCase()) return null;
+
+  const createdAt = Number(raw.createdAt);
+  const expiresAt = Number(raw.expiresAt);
+  if (!Number.isFinite(createdAt) || !Number.isFinite(expiresAt)) return null;
+  if (expiresAt <= nowMs || expiresAt - createdAt <= 0 || expiresAt - createdAt > MAX_WORKFLOW_LEASE_TTL_MS) {
+    return null;
+  }
+
+  const pid = Number(raw.pid);
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  try {
+    if (!pidCheck(pid)) return null;
+  } catch {
+    return null;
+  }
+
+  const leaseWs = typeof raw.workspaceRoot === 'string' ? raw.workspaceRoot.trim() : '';
+  if (!leaseWs) return null;
+  if (wsPath && normalizeComparePath(leaseWs) !== normalizeComparePath(wsPath)) {
+    return null;
+  }
+
+  const allowedFiles = Array.isArray(raw.allowedFiles)
+    ? [...new Set(raw.allowedFiles.map(normalizeLeaseRelPath).filter(Boolean))]
+    : [];
+  if (allowedFiles.length === 0) return null;
+
+  return {
+    leaseId,
+    token,
+    pid,
+    workspaceRoot: resolve(leaseWs),
+    allowedFiles,
+    allowTests: raw.allowTests !== false,
+    createdAt,
+    expiresAt,
+  };
+}
+
+/**
+ * Checks whether an edit target stays strictly inside an active workflow wave lease scope
+ * (target wave files, workspace test files when allowTests !== false, or exempt scratch/artifact paths).
+ * @param {object} lease
+ * @param {string} [filePath='']
+ * @param {string} [wsPath='']
+ * @param {object} [args={}]
+ * @returns {boolean}
+ */
+export function isPathAllowedByWorkflowLease(lease, filePath = '', wsPath = '', args = {}) {
+  if (!lease || typeof lease !== 'object') return false;
+  if (isExemptPreTaskGateEditTarget(filePath, wsPath || lease.workspaceRoot, args)) return true;
+  if (!filePath || typeof filePath !== 'string') return false;
+
+  const baseRoot = resolve(lease.workspaceRoot || wsPath || process.cwd());
+  const resolvedTarget = resolveToolFilePath(filePath, baseRoot);
+  if (!resolvedTarget) return false;
+  const relRaw = relative(baseRoot, resolve(resolvedTarget)).replace(/\\/g, '/');
+  if (!relRaw || relRaw === '.' || relRaw === '..' || relRaw.startsWith('../') || isAbsolute(relRaw)) {
+    return false;
+  }
+
+  const normRel = process.platform === 'win32' ? relRaw.toLowerCase() : relRaw;
+  const allowedSet = new Set(
+    (lease.allowedFiles || []).map((f) => (process.platform === 'win32' ? f.toLowerCase() : f))
+  );
+  if (allowedSet.has(normRel)) return true;
+
+  if (lease.allowTests !== false) {
+    if (
+      normRel.startsWith('tests/') ||
+      normRel.startsWith('test/') ||
+      /(?:^|\/)[^/]+\.(?:test|spec)\.[a-z0-9]+$/i.test(normRel)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * One-shot warn-then-allow PreToolUse gate blocking unconfirmed workspace edits when Pre-Task Gate requires ask_question.
  * @param {object} [params={}]
@@ -2991,6 +3123,36 @@ function evaluateEditPreTaskGateGuard({
   if (toolName !== 'edit_file' && toolName !== 'write_file') {
     return { decision: 'allow' };
   }
+
+  const turnFile = join(getCacheDir(), 'pre-invocation-turn.json');
+  const cachedTurns = existsSync(turnFile)
+    ? safeReadJsonSync(turnFile, () => ({ turns: {} }), { selfHeal: false })
+    : null;
+  const prev = cachedTurns?.turns && Object.hasOwn(cachedTurns.turns, convoId)
+    ? cachedTurns.turns[convoId]
+    : null;
+
+  // Authorized run_workflow wave worker: bypass interactive Pre-Task Gate, but enforce strict wave file scope.
+  if (prev?.workflowLeaseToken) {
+    const activeLease = resolveActiveWorkflowWaveLease({
+      wsPath,
+      expectedToken: prev.workflowLeaseToken,
+    });
+    if (activeLease) {
+      if (isPathAllowedByWorkflowLease(activeLease, filePath, wsPath, args)) {
+        return { decision: 'allow' };
+      }
+      const isEnScope = resolveUserLanguage(state) === 'en';
+      const allowedPreview = activeLease.allowedFiles.slice(0, 6).join(', ');
+      return {
+        decision: 'deny',
+        reason: isEnScope
+          ? `🛡️ [Workflow Wave Scope Guard] File "${filePath}" is outside active wave "${activeLease.leaseId}" scope (allowed: ${allowedPreview}${activeLease.allowTests ? ' + tests/**' : ''}). Edit only target wave files or tests.`
+          : `🛡️ [Workflow Wave Scope Guard] Файл "${filePath}" вне области текущей волны "${activeLease.leaseId}" (разрешены: ${allowedPreview}${activeLease.allowTests ? ' + tests/**' : ''}). Редактируйте только целевые файлы волны или тесты.`,
+      };
+    }
+  }
+
   if (state.confirmBeforeRun === false || swarmCtx?.role === 'swarm_worker') {
     return { decision: 'allow' };
   }
@@ -2998,14 +3160,6 @@ function evaluateEditPreTaskGateGuard({
     return { decision: 'allow' };
   }
 
-  const turnFile = join(getCacheDir(), 'pre-invocation-turn.json');
-  if (!existsSync(turnFile)) {
-    return { decision: 'allow' };
-  }
-  const cachedTurns = safeReadJsonSync(turnFile, () => ({ turns: {} }), { selfHeal: false });
-  const prev = cachedTurns?.turns && Object.hasOwn(cachedTurns.turns, convoId)
-    ? cachedTurns.turns[convoId]
-    : null;
   if (!prev || typeof prev !== 'object') {
     return { decision: 'allow' };
   }

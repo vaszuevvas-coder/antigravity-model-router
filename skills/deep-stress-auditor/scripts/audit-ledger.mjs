@@ -45,6 +45,7 @@ export const VALID_FINDING_STATUSES = new Set([
   'false_positive',
   'fixed',
   'tested',
+  'blocked',
   'wontfix',
 ]);
 export const VALID_CATEGORIES = new Set([
@@ -814,6 +815,167 @@ export function listFindings(targetDir, options = {}) {
   });
 }
 
+function clampWaveInt(raw, fallback, minVal, maxVal) {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(minVal, Math.min(maxVal, Math.floor(num)));
+}
+
+/**
+ * Group eligible verified findings into locality-aware fix waves (by file & subsystem).
+ * Keeps each wave scoped to 1..maxFilesPerWave files and 1..maxBugsPerWave findings
+ * so an autonomous fixer agent inspects surrounding contracts deeply without cross-module sprawl.
+ */
+export function planFixWaves(targetDir, options = {}) {
+  const absRoot = resolve(targetDir || process.cwd());
+  const ledgerPath = resolveDefaultLedgerPath(absRoot, options);
+  const rawStatuses = options.status || options.statuses || 'verified';
+  const filterStatus = new Set(
+    (Array.isArray(rawStatuses) ? rawStatuses : String(rawStatuses).split(','))
+      .map((s) => String(s || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const rawPrios = options.priority || options.priorities || 'P1,P2';
+  const filterPrio = new Set(
+    (Array.isArray(rawPrios) ? rawPrios : String(rawPrios).split(','))
+      .map((s) => String(s || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+  const includePrefixes = normalizePrefixList(options.include);
+  const excludePrefixes = normalizePrefixList(options.exclude);
+  const excludeIds = new Set(
+    (Array.isArray(options.excludeIds) ? options.excludeIds : String(options.excludeIds || '').split(','))
+      .map((s) => String(s || '').trim())
+      .filter(Boolean)
+  );
+  const includeStale = options.includeStale !== false;
+  const maxBugsPerWave = clampWaveInt(options.maxBugsPerWave ?? options.maxBugs, 6, 1, 20);
+  const maxFilesPerWave = clampWaveInt(options.maxFilesPerWave ?? options.maxFiles, 3, 1, 10);
+  const countLimit = options.count === undefined || options.count === null ? 0 : Math.max(0, Math.floor(Number(options.count) || 0));
+
+  return withLedgerLock(ledgerPath, () => {
+    const ledger = requireLedger(ledgerPath);
+    const eligible = (ledger.findings || []).filter((f) => {
+      if (!f || !f.file) return false;
+      if (filterStatus.size > 0 && !filterStatus.has(String(f.status || '').toLowerCase())) return false;
+      if (filterPrio.size > 0 && !filterPrio.has(String(f.priority || '').toUpperCase())) return false;
+      if (excludeIds.has(f.id)) return false;
+      if (!includeStale && f.staleFileChanged) return false;
+      if (includePrefixes.length > 0 && !includePrefixes.some((p) => f.file === p || f.file.startsWith(`${p}/`))) {
+        return false;
+      }
+      if (excludePrefixes.length > 0 && excludePrefixes.some((p) => f.file === p || f.file.startsWith(`${p}/`))) {
+        return false;
+      }
+      return true;
+    });
+
+    // Group by file first so bugs in the same file always stay together when possible.
+    const byFile = new Map();
+    for (const f of eligible) {
+      if (!byFile.has(f.file)) byFile.set(f.file, []);
+      byFile.get(f.file).push(f);
+    }
+
+    const fileGroups = [];
+    for (const [relPath, items] of byFile.entries()) {
+      items.sort((a, b) => {
+        const p = (PRIORITY_RANK[a.priority] ?? 9) - (PRIORITY_RANK[b.priority] ?? 9);
+        if (p !== 0) return p;
+        return (a.lineStart || 0) - (b.lineStart || 0);
+      });
+      const meta = ledger.files && ledger.files[relPath] ? ledger.files[relPath] : {};
+      const minPriorityRank = items.reduce((acc, it) => Math.min(acc, PRIORITY_RANK[it.priority] ?? 9), 9);
+      fileGroups.push({
+        relPath,
+        absPath: join(ledger.targetRoot, relPath),
+        subsystem: subsystemOf(relPath),
+        lines: Number(meta.lines || 0),
+        blastScore: Number(meta.blastScore || 0),
+        imports: Array.isArray(meta.imports) ? meta.imports : [],
+        importers: Array.isArray(meta.importers) ? meta.importers : [],
+        minPriorityRank,
+        findings: items,
+      });
+    }
+
+    fileGroups.sort((a, b) => {
+      if (a.minPriorityRank !== b.minPriorityRank) return a.minPriorityRank - b.minPriorityRank;
+      const subCmp = a.subsystem.localeCompare(b.subsystem);
+      if (subCmp !== 0) return subCmp;
+      if (b.blastScore !== a.blastScore) return b.blastScore - a.blastScore;
+      return a.relPath.localeCompare(b.relPath);
+    });
+
+    const waves = [];
+    const flushWave = (buf) => {
+      if (!buf || buf.findings.length === 0) return;
+      const idx = waves.length + 1;
+      waves.push({
+        waveIndex: idx,
+        waveId: `fix-wave-${String(idx).padStart(3, '0')}`,
+        subsystem: buf.subsystem,
+        priorities: [...new Set(buf.findings.map((f) => f.priority))].sort(
+          (a, b) => (PRIORITY_RANK[a] ?? 9) - (PRIORITY_RANK[b] ?? 9)
+        ),
+        files: buf.files.map((g) => ({
+          relPath: g.relPath,
+          absPath: g.absPath,
+          lines: g.lines,
+          blastScore: g.blastScore,
+          imports: g.imports,
+          importers: g.importers,
+        })),
+        findings: buf.findings,
+      });
+    };
+
+    let current = null;
+    for (const group of fileGroups) {
+      if (group.findings.length > maxBugsPerWave) {
+        flushWave(current);
+        current = null;
+        for (let i = 0; i < group.findings.length; i += maxBugsPerWave) {
+          flushWave({
+            subsystem: group.subsystem,
+            files: [group],
+            findings: group.findings.slice(i, i + maxBugsPerWave),
+          });
+        }
+        continue;
+      }
+
+      const canMerge =
+        current !== null &&
+        current.subsystem === group.subsystem &&
+        current.files.length < maxFilesPerWave &&
+        current.findings.length + group.findings.length <= maxBugsPerWave;
+
+      if (!canMerge) {
+        flushWave(current);
+        current = {
+          subsystem: group.subsystem,
+          files: [group],
+          findings: [...group.findings],
+        };
+      } else {
+        current.files.push(group);
+        current.findings.push(...group.findings);
+      }
+    }
+    flushWave(current);
+
+    const sliced = countLimit > 0 ? waves.slice(0, countLimit) : waves;
+    return {
+      ledgerPath,
+      targetRoot: ledger.targetRoot,
+      totalEligibleFindings: eligible.length,
+      totalWaves: waves.length,
+      waves: sliced,
+    };
+  });
+}
+
 function summarizeLedger(ledger) {
   const files = { total: 0, pending: 0, inProgress: 0, scanned: 0, removed: 0 };
   for (const entry of Object.values(ledger.files || {})) {
@@ -827,7 +989,7 @@ function summarizeLedger(ledger) {
     else if (entry.status === 'scanned') files.scanned++;
   }
 
-  const byStatus = { raw: 0, verified: 0, false_positive: 0, fixed: 0, tested: 0, wontfix: 0 };
+  const byStatus = { raw: 0, verified: 0, false_positive: 0, fixed: 0, tested: 0, blocked: 0, wontfix: 0 };
   const activeByPriority = { P0: 0, P1: 0, P2: 0 };
   for (const f of ledger.findings || []) {
     byStatus[f.status] = (byStatus[f.status] || 0) + 1;
@@ -899,7 +1061,7 @@ export function renderMarkdownReport(targetDir, options = {}) {
     `- **Ledger:** \`${ledgerPath}\``,
     `- **Updated:** ${ledger.updatedAt}`,
     `- **Files:** ${stats.files.scanned}/${stats.files.total} scanned (${stats.files.pending} pending, ${stats.files.inProgress} in_progress, ${stats.files.removed} removed)`,
-    `- **Findings:** total=${stats.findings.total} | raw=${stats.findings.byStatus.raw} | verified=${stats.findings.byStatus.verified} | false_positive=${stats.findings.byStatus.false_positive} | fixed=${stats.findings.byStatus.fixed} | tested=${stats.findings.byStatus.tested}`,
+    `- **Findings:** total=${stats.findings.total} | raw=${stats.findings.byStatus.raw} | verified=${stats.findings.byStatus.verified} | false_positive=${stats.findings.byStatus.false_positive} | fixed=${stats.findings.byStatus.fixed} | tested=${stats.findings.byStatus.tested} | blocked=${stats.findings.byStatus.blocked || 0}`,
     '',
   ];
 
@@ -1043,8 +1205,9 @@ const CLI_USAGE = [
   '  record   Record scanned files and raw findings (--stdin | --findings-file | --findings-json)',
   '  unclaim  Release claimed in_progress files (--stdin | --files a,b)',
   '  triage   Update finding statuses/notes (--stdin | --id AUD-001 --status verified)',
-  '  list     List findings (--status, --priority, --file, --exclude-stale)',
-  '  report   Render Markdown audit report (--out <path>, --include-fp, --json)',
+  '  list          List findings (--status, --priority, --file, --exclude-stale)',
+  '  next-fix-wave Plan locality-grouped fix waves (--priority P1,P2 --max-bugs 6 --max-files 3 --count 1)',
+  '  report        Render Markdown audit report (--out <path>, --include-fp, --json)',
   '  reset    Reset ledger (--pending-only to only reclaim in_progress)',
   '',
   'Common options: --ledger <path> --json --help|-h',
@@ -1130,6 +1293,19 @@ function runCli() {
       file: flags.file,
       includeStale: !flags['exclude-stale'],
     });
+  } else if (cmd === 'next-fix-wave') {
+    out = planFixWaves(targetDir, {
+      ledgerPath,
+      status: flags.status || 'verified',
+      priority: flags.priority || 'P1,P2',
+      include: flags.include,
+      exclude: flags.exclude,
+      excludeIds: flags['exclude-ids'],
+      includeStale: !flags['exclude-stale'],
+      maxBugsPerWave: flags['max-bugs'],
+      maxFilesPerWave: flags['max-files'],
+      count: flags.count !== undefined ? flags.count : 1,
+    });
   } else if (cmd === 'report') {
     const md = renderMarkdownReport(targetDir, {
       ledgerPath,
@@ -1145,7 +1321,7 @@ function runCli() {
   } else if (cmd === 'reset') {
     out = resetLedger(targetDir, { ledgerPath, pendingOnly: Boolean(flags['pending-only']) });
   } else {
-    throw new Error(`Unknown command: ${cmd}. Use: init|status|next|record|unclaim|triage|list|report|reset`);
+    throw new Error(`Unknown command: ${cmd}. Use: init|status|next|record|unclaim|triage|list|next-fix-wave|report|reset`);
   }
 
   process.stdout.write(JSON.stringify(out, null, 2) + '\n');

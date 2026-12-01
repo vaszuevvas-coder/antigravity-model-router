@@ -1,0 +1,553 @@
+#!/usr/bin/env node
+/**
+ * @file wave-verifier.mjs
+ * @description Deterministic Layer-3 verification & workflow-lease manager for run-wave-fixer.py.
+ *              Checks diff scope, detects test tampering (removed assertions / .skip), validates
+ *              syntax & cross-file contracts, discovers & runs impacted/full tests, and manages
+ *              PID+TTL-scoped workflow-wave-lease.json atomically.
+ */
+
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import path, { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { resolveTunnelCacheDir } from '../../../core/cache-dir.mjs';
+import { atomicWriteJsonSync, safeReadJsonSync } from '../../../core/safe-json.mjs';
+import { discoverImpactedTests } from '../../../core/auto-verifier.mjs';
+import { analyzeCrossFileAndContracts } from './lib/graph-and-contracts.mjs';
+import { collectAndDetectStack } from './lib/stack-detector.mjs';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const PLUGIN_ROOT = resolve(__dirname, '..', '..', '..');
+const MAX_LEASE_TTL_MS = 45 * 60 * 1000;
+const TEST_FILE_RE = /(?:^|\/)(?:tests?\/.*|[^/]+\.(?:test|spec)\.[a-z0-9]+)$/i;
+const ASSERTION_LINE_RE = /\b(?:assert(?:\.[a-zA-Z0-9_]+)?|expect)\s*\(/;
+const TEST_DEF_LINE_RE = /^\s*(?:test|it|describe)\s*\(/;
+const SKIP_GUARD_RE = /\b(?:test|it|describe)\.(?:skip|todo)\s*\(|\{\s*skip\s*:\s*true\b|\{\s*todo\s*:\s*true\b/;
+
+function normalizeRel(raw = '') {
+  return String(raw || '').trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+}
+
+function compareKey(rel = '') {
+  const n = normalizeRel(rel);
+  return process.platform === 'win32' ? n.toLowerCase() : n;
+}
+
+export function isTestRelPath(relPath = '') {
+  return TEST_FILE_RE.test(normalizeRel(relPath));
+}
+
+export function resolveLeasePath(cacheDir = '') {
+  const base = cacheDir ? resolve(cacheDir) : resolveTunnelCacheDir(PLUGIN_ROOT);
+  return join(base, 'workflow-wave-lease.json');
+}
+
+export function acquireWorkflowLease({
+  workspaceRoot = process.cwd(),
+  leaseId = '',
+  pid = process.pid,
+  allowedFiles = [],
+  allowTests = true,
+  ttlMs = 20 * 60 * 1000,
+  cacheDir = '',
+} = {}) {
+  const absWs = resolve(workspaceRoot || process.cwd());
+  const cleanFiles = [...new Set((Array.isArray(allowedFiles) ? allowedFiles : String(allowedFiles || '').split(','))
+    .map(normalizeRel)
+    .filter((f) => f && !f.startsWith('..') && !f.includes('/../') && !isAbsolute(f)))];
+  if (cleanFiles.length === 0) {
+    throw new Error('acquireWorkflowLease requires at least one allowed relative file');
+  }
+  const safePid = Number(pid);
+  if (!Number.isInteger(safePid) || safePid <= 0) {
+    throw new Error('acquireWorkflowLease requires a positive integer pid');
+  }
+  const clampedTtl = Math.max(30_000, Math.min(MAX_LEASE_TTL_MS, Math.floor(Number(ttlMs) || 20 * 60 * 1000)));
+  const now = Date.now();
+  const token = randomBytes(16).toString('hex');
+  const lease = {
+    leaseId: String(leaseId || `wave-${now}`).trim(),
+    token,
+    pid: safePid,
+    workspaceRoot: absWs,
+    allowedFiles: cleanFiles,
+    allowTests: allowTests !== false,
+    createdAt: now,
+    expiresAt: now + clampedTtl,
+  };
+  const leasePath = resolveLeasePath(cacheDir);
+  atomicWriteJsonSync(leasePath, lease, { spaces: 2 });
+  return { ok: true, leasePath, lease };
+}
+
+export function releaseWorkflowLease({ leaseId = '', token = '', cacheDir = '' } = {}) {
+  const leasePath = resolveLeasePath(cacheDir);
+  if (!existsSync(leasePath)) {
+    return { ok: true, removed: false, leasePath };
+  }
+  if (leaseId || token) {
+    const cur = safeReadJsonSync(leasePath, () => null, { selfHeal: false });
+    if (cur && typeof cur === 'object') {
+      if (token && String(cur.token || '').toLowerCase() !== String(token).toLowerCase()) {
+        return { ok: true, removed: false, skippedMismatch: true, leasePath };
+      }
+      if (!token && leaseId && String(cur.leaseId || '') !== String(leaseId)) {
+        return { ok: true, removed: false, skippedMismatch: true, leasePath };
+      }
+    }
+  }
+  try {
+    rmSync(leasePath, { force: true, maxRetries: 4, retryDelay: 30 });
+  } catch {}
+  return { ok: true, removed: true, leasePath };
+}
+
+function runGit(targetDir, args, timeoutMs = 15_000) {
+  return execFileSync('git', args, {
+    cwd: targetDir,
+    encoding: 'utf8',
+    timeout: timeoutMs,
+    maxBuffer: 16 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+export function getChangedFilesFromGit(targetDir, baseRef = 'HEAD') {
+  const absRoot = resolve(targetDir || process.cwd());
+  const trackedRaw = runGit(absRoot, ['diff', '--name-only', baseRef]);
+  const stagedRaw = runGit(absRoot, ['diff', '--cached', '--name-only']);
+  const statusRaw = runGit(absRoot, ['status', '--porcelain=v1', '-z']);
+
+  const modified = new Set();
+  const untracked = new Set();
+  for (const line of `${trackedRaw}\n${stagedRaw}`.split(/\r?\n/)) {
+    const rel = normalizeRel(line);
+    if (rel) modified.add(rel);
+  }
+  const entries = statusRaw.split('\0').filter(Boolean);
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    const code = entry.slice(0, 2);
+    const filePath = normalizeRel(entry.slice(3));
+    if (!filePath) continue;
+    if (code === '??') {
+      untracked.add(filePath);
+    } else {
+      modified.add(filePath);
+      if (code.includes('R') || code.includes('C')) i++;
+    }
+  }
+  const all = [...new Set([...modified, ...untracked])].sort();
+  return { modified: [...modified].sort(), untracked: [...untracked].sort(), all };
+}
+
+/**
+ * Inspects unified git diff text for test tampering:
+ *  - Net deletion of assertions in a modified test file
+ *  - Net deletion of test()/it()/describe() blocks in a modified test file
+ *  - Newly added .skip() / .todo() / { skip: true } guards
+ */
+export function detectTestTamperingInDiff(unifiedDiff = '') {
+  const violations = [];
+  if (!unifiedDiff || typeof unifiedDiff !== 'string') return violations;
+
+  const lines = unifiedDiff.split(/\r?\n/);
+  let currentFile = '';
+  const perFile = new Map();
+
+  const ensureFile = (f) => {
+    if (!perFile.has(f)) {
+      perFile.set(f, {
+        assertAdded: 0,
+        assertRemoved: 0,
+        testsAdded: 0,
+        testsRemoved: 0,
+        skipsAdded: [],
+      });
+    }
+    return perFile.get(f);
+  };
+
+  for (const line of lines) {
+    if (line.startsWith('+++ b/')) {
+      currentFile = normalizeRel(line.slice(6));
+      continue;
+    }
+    if (!currentFile || !isTestRelPath(currentFile)) continue;
+    if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@')) continue;
+
+    const bucket = ensureFile(currentFile);
+    if (line.startsWith('+')) {
+      const body = line.slice(1);
+      if (ASSERTION_LINE_RE.test(body)) bucket.assertAdded++;
+      if (TEST_DEF_LINE_RE.test(body)) bucket.testsAdded++;
+      if (SKIP_GUARD_RE.test(body)) bucket.skipsAdded.push(body.trim().slice(0, 120));
+    } else if (line.startsWith('-')) {
+      const body = line.slice(1);
+      if (ASSERTION_LINE_RE.test(body)) bucket.assertRemoved++;
+      if (TEST_DEF_LINE_RE.test(body)) bucket.testsRemoved++;
+    }
+  }
+
+  for (const [file, stats] of perFile.entries()) {
+    if (stats.skipsAdded.length > 0) {
+      violations.push({
+        file,
+        kind: 'test_skip_added',
+        detail: `Added skip/todo guard in ${file}: ${stats.skipsAdded[0]}`,
+      });
+    }
+    if (stats.testsRemoved > stats.testsAdded) {
+      violations.push({
+        file,
+        kind: 'tests_deleted',
+        detail: `Net test blocks decreased in ${file} (-${stats.testsRemoved}/+${stats.testsAdded})`,
+      });
+    }
+    if (stats.assertRemoved > stats.assertAdded) {
+      violations.push({
+        file,
+        kind: 'assertions_weakened',
+        detail: `Net assertions decreased in ${file} (-${stats.assertRemoved}/+${stats.assertAdded})`,
+      });
+    }
+  }
+
+  return violations;
+}
+
+export function checkTouchedFilesSyntax(targetDir, relFiles = []) {
+  const absRoot = resolve(targetDir || process.cwd());
+  const errors = [];
+  for (const rel of relFiles) {
+    const abs = resolve(absRoot, rel);
+    if (!existsSync(abs)) continue;
+    const ext = extname(rel).toLowerCase();
+    try {
+      if (ext === '.mjs' || ext === '.js' || ext === '.cjs') {
+        execFileSync(process.execPath, ['--check', abs], {
+          cwd: absRoot,
+          encoding: 'utf8',
+          timeout: 15_000,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      } else if (ext === '.json') {
+        JSON.parse(readFileSync(abs, 'utf8'));
+      }
+    } catch (err) {
+      const msg = String(err?.stderr || err?.message || err).trim().slice(0, 400);
+      errors.push({ file: rel, error: msg });
+    }
+  }
+  return errors;
+}
+
+export function checkTouchedContracts(targetDir, touchedFiles = []) {
+  const absRoot = resolve(targetDir || process.cwd());
+  const jsFiles = touchedFiles.filter((f) => /\.(?:mjs|cjs|js)$/i.test(f) && existsSync(resolve(absRoot, f)));
+  if (jsFiles.length === 0) return { checked: false, brokenImports: [], arityIssues: [] };
+
+  try {
+    const stack = collectAndDetectStack(absRoot, { includeTests: true });
+    const touchedSet = new Set(touchedFiles.map(compareKey));
+    const graph = analyzeCrossFileAndContracts(absRoot, stack.files || []);
+    const brokenImports = [];
+    const arityIssues = [];
+
+    for (const item of graph.findings || []) {
+      const fRel = normalizeRel(item.file || '');
+      const affectsTouched =
+        touchedSet.has(compareKey(fRel)) ||
+        (item.evidence && touchedFiles.some((tf) => String(item.evidence).includes(path.basename(tf))));
+      if (!affectsTouched) continue;
+      if (item.category === 'contract' && item.severity === 'P0') {
+        brokenImports.push({ file: fRel, title: item.title, detail: item.detail || item.evidence || '' });
+      } else if (item.category === 'contract' && /missing export|unresolved import/i.test(String(item.title || ''))) {
+        brokenImports.push({ file: fRel, title: item.title, detail: item.detail || item.evidence || '' });
+      } else if (item.category === 'contract' && /arity/i.test(String(item.title || ''))) {
+        arityIssues.push({ file: fRel, title: item.title, detail: item.detail || item.evidence || '' });
+      }
+    }
+
+    return { checked: true, brokenImports, arityIssues };
+  } catch (err) {
+    return { checked: false, error: String(err?.message || err), brokenImports: [], arityIssues: [] };
+  }
+}
+
+export function evaluateWaveDiffGuard({
+  targetDir = process.cwd(),
+  baseRef = 'HEAD',
+  allowedFiles = [],
+  allowTests = true,
+  checkContracts = true,
+} = {}) {
+  const absRoot = resolve(targetDir || process.cwd());
+  const changed = getChangedFilesFromGit(absRoot, baseRef);
+  const allowedSet = new Set(
+    (Array.isArray(allowedFiles) ? allowedFiles : String(allowedFiles || '').split(','))
+      .map(compareKey)
+      .filter(Boolean)
+  );
+
+  const outOfScopeFiles = [];
+  if (allowedSet.size > 0) {
+    for (const rel of changed.all) {
+      if (allowedSet.has(compareKey(rel))) continue;
+      if (allowTests && isTestRelPath(rel)) continue;
+      outOfScopeFiles.push(rel);
+    }
+  }
+
+  let unifiedDiff = '';
+  try {
+    unifiedDiff = runGit(absRoot, ['diff', '--unified=0', baseRef]);
+  } catch {}
+  const tamperingViolations = detectTestTamperingInDiff(unifiedDiff);
+  const syntaxErrors = checkTouchedFilesSyntax(absRoot, changed.all);
+  const contracts = checkContracts ? checkTouchedContracts(absRoot, changed.all) : { checked: false, brokenImports: [], arityIssues: [] };
+
+  const ok =
+    outOfScopeFiles.length === 0 &&
+    tamperingViolations.length === 0 &&
+    syntaxErrors.length === 0 &&
+    contracts.brokenImports.length === 0;
+
+  return {
+    ok,
+    changedFiles: changed.all,
+    modifiedFiles: changed.modified,
+    untrackedFiles: changed.untracked,
+    outOfScopeFiles,
+    tamperingViolations,
+    syntaxErrors,
+    contracts,
+  };
+}
+
+export function discoverWaveTestFiles({ targetDir = process.cwd(), touchedFiles = [], maxTests = 10 } = {}) {
+  const absRoot = resolve(targetDir || process.cwd());
+  const selected = new Set();
+
+  for (const rel of touchedFiles) {
+    const clean = normalizeRel(rel);
+    if (!clean) continue;
+    const abs = resolve(absRoot, clean);
+    if (!existsSync(abs)) continue;
+    if (isTestRelPath(clean) && /\.(?:mjs|js|cjs)$/i.test(clean)) {
+      selected.add(clean);
+      continue;
+    }
+    try {
+      const impacted = discoverImpactedTests(absRoot, abs, [], maxTests);
+      for (const tAbs of impacted || []) {
+        const tRel = normalizeRel(relative(absRoot, tAbs));
+        if (tRel && !tRel.startsWith('..') && existsSync(resolve(absRoot, tRel))) {
+          selected.add(tRel);
+        }
+      }
+    } catch {}
+  }
+
+  return [...selected].sort().slice(0, Math.max(1, Math.min(30, Number(maxTests) || 10)));
+}
+
+function collectAllRepoTestFiles(absRoot) {
+  const testsDir = join(absRoot, 'tests');
+  if (!existsSync(testsDir)) return [];
+  const out = [];
+  const walk = (dir) => {
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, ent.name);
+      if (ent.isDirectory()) {
+        if (ent.name === 'node_modules' || ent.name === 'helpers' || ent.name === 'fixtures') continue;
+        walk(full);
+      } else if (ent.isFile() && /\.(?:test|spec)\.(?:mjs|js|cjs)$/i.test(ent.name)) {
+        out.push(normalizeRel(relative(absRoot, full)));
+      }
+    }
+  };
+  walk(testsDir);
+  return out.sort();
+}
+
+export function parseNodeTestSummary(output = '') {
+  const text = String(output || '').replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
+  const pickLast = (re) => {
+    let last = null;
+    for (const m of text.matchAll(re)) last = Number(m[1]);
+    return last;
+  };
+  const total = pickLast(/^\s*[#ℹi]\s*tests\s+(\d+)/gim);
+  const pass = pickLast(/^\s*[#ℹi]\s*pass\s+(\d+)/gim);
+  const fail = pickLast(/^\s*[#ℹi]\s*fail\s+(\d+)/gim);
+  const skipped = pickLast(/^\s*[#ℹi]\s*skipped\s+(\d+)/gim);
+  const cancelled = pickLast(/^\s*[#ℹi]\s*cancelled\s+(\d+)/gim);
+  return {
+    total: Number.isFinite(total) ? total : null,
+    pass: Number.isFinite(pass) ? pass : null,
+    fail: Number.isFinite(fail) ? fail : null,
+    skipped: Number.isFinite(skipped) ? skipped : null,
+    cancelled: Number.isFinite(cancelled) ? cancelled : null,
+  };
+}
+
+export function runWaveNodeTests({
+  targetDir = process.cwd(),
+  testFiles = [],
+  fullSuite = false,
+  timeoutMs = 180_000,
+} = {}) {
+  const absRoot = resolve(targetDir || process.cwd());
+  const files = fullSuite
+    ? collectAllRepoTestFiles(absRoot)
+    : [...new Set((Array.isArray(testFiles) ? testFiles : String(testFiles || '').split(','))
+        .map(normalizeRel)
+        .filter((f) => f && existsSync(resolve(absRoot, f))))];
+
+  if (files.length === 0) {
+    return {
+      ok: true,
+      skipped: true,
+      reason: 'no_matching_test_files',
+      files: [],
+      exitCode: 0,
+      summary: { total: 0, pass: 0, fail: 0, skipped: 0, cancelled: 0 },
+      tail: '',
+    };
+  }
+
+  const startMs = Date.now();
+  let stdout = '';
+  let stderr = '';
+  let exitCode = 0;
+  const childEnv = { ...process.env };
+  delete childEnv.NODE_TEST_CONTEXT;
+  try {
+    stdout = execFileSync(process.execPath, ['--test', '--test-reporter=spec', ...files], {
+      cwd: absRoot,
+      env: childEnv,
+      encoding: 'utf8',
+      timeout: Math.max(10_000, Number(timeoutMs) || 180_000),
+      maxBuffer: 24 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (err) {
+    exitCode = typeof err?.status === 'number' ? err.status : 1;
+    stdout = String(err?.stdout || '');
+    stderr = String(err?.stderr || err?.message || '');
+  }
+
+  const combined = `${stdout}\n${stderr}`.trim();
+  const summary = parseNodeTestSummary(combined);
+  const hasZeroExecutedTests = summary.total === 0 || (summary.pass === 0 && summary.fail === 0);
+  const ok =
+    exitCode === 0 &&
+    (summary.fail === null || summary.fail === 0) &&
+    (summary.cancelled === null || summary.cancelled === 0) &&
+    !hasZeroExecutedTests;
+
+  return {
+    ok,
+    skipped: false,
+    files,
+    exitCode,
+    durationMs: Date.now() - startMs,
+    summary,
+    hasZeroExecutedTests,
+    tail: combined.slice(-3000),
+  };
+}
+
+function parseCli(argv) {
+  const cmd = argv[0] && !argv[0].startsWith('-') ? argv[0] : 'help';
+  const positional = [];
+  const flags = {};
+  const boolFlags = new Set(['json', 'full', 'no-tests-allowed', 'no-contracts', 'help', 'h']);
+  for (let i = cmd === argv[0] ? 1 : 0; i < argv.length; i++) {
+    const tok = argv[i];
+    if (!tok.startsWith('-')) {
+      positional.push(tok);
+      continue;
+    }
+    const eq = tok.indexOf('=');
+    const key = (eq === -1 ? tok : tok.slice(0, eq)).replace(/^--?/, '');
+    const inline = eq === -1 ? null : tok.slice(eq + 1);
+    if (boolFlags.has(key)) {
+      flags[key] = inline !== null ? !(inline === 'false' || inline === '0') : true;
+    } else {
+      flags[key] = inline !== null ? inline : argv[i + 1] && !argv[i + 1].startsWith('-') ? argv[++i] : true;
+    }
+  }
+  return { cmd, targetDir: positional[0] || process.cwd(), flags };
+}
+
+function runCli() {
+  const { cmd, targetDir, flags } = parseCli(process.argv.slice(2));
+  let out;
+  if (cmd === 'lease-acquire') {
+    out = acquireWorkflowLease({
+      workspaceRoot: targetDir,
+      leaseId: flags['lease-id'] || '',
+      pid: Number(flags.pid || process.pid),
+      allowedFiles: flags['allowed-files'] || '',
+      allowTests: !flags['no-tests-allowed'],
+      ttlMs: flags['ttl-ms'] ? Number(flags['ttl-ms']) : undefined,
+      cacheDir: flags['cache-dir'] || '',
+    });
+  } else if (cmd === 'lease-release') {
+    out = releaseWorkflowLease({
+      leaseId: flags['lease-id'] || '',
+      token: flags.token || '',
+      cacheDir: flags['cache-dir'] || '',
+    });
+  } else if (cmd === 'check-diff') {
+    out = evaluateWaveDiffGuard({
+      targetDir,
+      baseRef: flags['base-ref'] || 'HEAD',
+      allowedFiles: flags['allowed-files'] || '',
+      allowTests: !flags['no-tests-allowed'],
+      checkContracts: !flags['no-contracts'],
+    });
+  } else if (cmd === 'discover-tests') {
+    const touched = String(flags.files || '').split(',').map(normalizeRel).filter(Boolean);
+    out = {
+      targetDir: resolve(targetDir),
+      testFiles: discoverWaveTestFiles({
+        targetDir,
+        touchedFiles: touched,
+        maxTests: flags['max-tests'] ? Number(flags['max-tests']) : 10,
+      }),
+    };
+  } else if (cmd === 'run-tests') {
+    out = runWaveNodeTests({
+      targetDir,
+      testFiles: flags.files || '',
+      fullSuite: Boolean(flags.full),
+      timeoutMs: flags['timeout-ms'] ? Number(flags['timeout-ms']) : 180_000,
+    });
+  } else {
+    throw new Error(`Unknown command: ${cmd}. Use: lease-acquire|lease-release|check-diff|discover-tests|run-tests`);
+  }
+  process.stdout.write(JSON.stringify(out, null, 2) + '\n');
+}
+
+const isMain = (() => {
+  if (!process.argv[1]) return false;
+  const selfPath = resolve(fileURLToPath(import.meta.url));
+  const argPath = resolve(process.argv[1]);
+  return process.platform === 'win32'
+    ? selfPath.toLowerCase() === argPath.toLowerCase()
+    : selfPath === argPath;
+})();
+
+if (isMain) {
+  try {
+    runCli();
+  } catch (err) {
+    process.stderr.write(`[wave-verifier] ERROR: ${err?.message || err}\n`);
+    process.exit(1);
+  }
+}
