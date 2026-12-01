@@ -376,8 +376,12 @@
       course: 'quick',
       stepIdx: 0,
       prevTab: 'cockpit',
+      prevBehaviorTopView: 'mode',
+      prevBugsTopView: 'sentinel',
       prevBugsSubTab: 'snaps',
+      prevMemoryTopView: 'context',
       prevMemorySubTab: 'recipes',
+      prevSettingsTopView: 'profile',
       prevBotLeft: null,
       prevFocusEl: null,
       blurredEls: [],
@@ -591,6 +595,12 @@
           setPanelFullTab(step.tab, { silent: true, preserveScroll: false });
         }
       }
+      if (step.tab === 'behavior' && typeof setBehaviorTopView === 'function') {
+        const sel = String(step.selector || '');
+        if (sel.indexOf('swarmBehaviorCard') !== -1) setBehaviorTopView('swarm');
+        else if (sel.indexOf('skillProfilesFieldset') !== -1) setBehaviorTopView('design');
+        else setBehaviorTopView('mode');
+      }
       if (step.bugsSubTab && typeof setBugsSubTab === 'function') {
         if (typeof setBugsTopView === 'function') setBugsTopView('barriers');
         setBugsSubTab(step.bugsSubTab);
@@ -603,7 +613,22 @@
         }
       }
       if (step.memorySubTab && typeof setMemorySubTab === 'function') {
+        if (typeof setMemoryTopView === 'function') setMemoryTopView('knowledge');
         setMemorySubTab(step.memorySubTab);
+      } else if (step.tab === 'memory' && typeof setMemoryTopView === 'function') {
+        const sel = String(step.selector || '');
+        if (sel.indexOf('expertKnowledgeBox') !== -1 || sel.indexOf('memorySubTabsBar') !== -1 || sel.indexOf('projectInstinctsWrap') !== -1) {
+          setMemoryTopView('knowledge');
+        } else {
+          setMemoryTopView('context');
+        }
+      }
+      if (step.tab === 'settings' && typeof setSettingsTopView === 'function') {
+        const sel = String(step.selector || '');
+        if (sel.indexOf('panelAppearanceCard') !== -1) setSettingsTopView('appearance');
+        else if (sel.indexOf('expertGuardrailsCard') !== -1) setSettingsTopView('safety');
+        else if (sel.indexOf('skillsSectionCard') !== -1) setSettingsTopView('skills');
+        else setSettingsTopView('profile');
       }
       if (step.accordionId && typeof setInlineSectionOpen === 'function') {
         setInlineSectionOpen(step.accordionId, true, true);
@@ -1265,8 +1290,12 @@
       if (!wasOpen) {
         _mascotTourState.prevFocusEl = (typeof document.activeElement === 'object' && document.activeElement) ? document.activeElement : null;
         _mascotTourState.prevTab = (document.body && document.body.getAttribute('data-full-tab')) || 'cockpit';
+        _mascotTourState.prevBehaviorTopView = (document.body && document.body.getAttribute('data-behavior-view')) || 'mode';
+        _mascotTourState.prevBugsTopView = (document.body && document.body.getAttribute('data-bugs-view')) || 'sentinel';
         _mascotTourState.prevBugsSubTab = (document.body && document.body.getAttribute('data-bugs-subtab')) || 'snaps';
+        _mascotTourState.prevMemoryTopView = (document.body && document.body.getAttribute('data-memory-view')) || 'context';
         _mascotTourState.prevMemorySubTab = (document.body && document.body.getAttribute('data-memory-subtab')) || 'recipes';
+        _mascotTourState.prevSettingsTopView = (document.body && document.body.getAttribute('data-settings-view')) || 'profile';
         const scrollBody = typeof document.querySelector === 'function'
           ? document.querySelector('.full-workspace-shell > .window-body')
           : null;
@@ -1388,11 +1417,23 @@
       if (typeof setPanelFullTab === 'function' && _mascotTourState.prevTab) {
         setPanelFullTab(_mascotTourState.prevTab, { silent: true, preserveScroll: true });
       }
+      if (typeof setBehaviorTopView === 'function' && _mascotTourState.prevBehaviorTopView) {
+        setBehaviorTopView(_mascotTourState.prevBehaviorTopView);
+      }
       if (typeof setBugsSubTab === 'function' && _mascotTourState.prevBugsSubTab) {
         setBugsSubTab(_mascotTourState.prevBugsSubTab);
       }
+      if (typeof setBugsTopView === 'function' && _mascotTourState.prevBugsTopView) {
+        setBugsTopView(_mascotTourState.prevBugsTopView);
+      }
       if (typeof setMemorySubTab === 'function' && _mascotTourState.prevMemorySubTab) {
         setMemorySubTab(_mascotTourState.prevMemorySubTab);
+      }
+      if (typeof setMemoryTopView === 'function' && _mascotTourState.prevMemoryTopView) {
+        setMemoryTopView(_mascotTourState.prevMemoryTopView);
+      }
+      if (typeof setSettingsTopView === 'function' && _mascotTourState.prevSettingsTopView) {
+        setSettingsTopView(_mascotTourState.prevSettingsTopView);
       }
       if (typeof setInlineSectionOpen === 'function') {
         const savedMap = typeof loadBooleanMapFromStorage === 'function' && typeof INLINE_SECTIONS_STORAGE_KEY !== 'undefined' && typeof INLINE_SECTION_IDS !== 'undefined'

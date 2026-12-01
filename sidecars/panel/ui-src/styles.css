@@ -35,6 +35,12 @@
       --swiss-teal-soft: #99f6e4;
       --swiss-ink-dark: #0b0c0f;
       --swiss-sand-soft: #f0b889;
+      --accent-rgb: 45, 212, 191;
+      --ok-rgb: 56, 178, 172;
+      --warn-rgb: 212, 140, 87;
+      --err-rgb: 240, 72, 72;
+      --info-rgb: 94, 162, 255;
+      --border-rgb: 255, 255, 255;
       --gpu-chart-accent: #cbd5e1;
       --gpu-chart-soft: #e2e8f0;
       --orb-a: transparent;
@@ -11915,7 +11921,11 @@
       margin-left: auto;
     }
 
-    /* Section visual order inside Bugs / Memory / Settings */
+    /* Section visual order inside Behavior / Bugs / Memory / Settings */
+    .full-workspace-shell > .window-body .bugs-top-view-bar { order: 0; }
+    .full-workspace-shell > .window-body #agentModeCard { order: 10; }
+    .full-workspace-shell > .window-body #swarmBehaviorCard { order: 20; }
+    .full-workspace-shell > .window-body #skillProfilesFieldset { order: 30; }
     .full-workspace-shell > .window-body #sentinelSectionCard { order: 10; }
     .full-workspace-shell > .window-body #intelligenceBayesianCard { order: 20; }
     .full-workspace-shell > .window-body #checkpointsCard { order: 30; }
@@ -11923,6 +11933,7 @@
     .full-workspace-shell > .window-body #memoryContextCard { order: 10; }
     .full-workspace-shell > .window-body #expertKnowledgeBox { order: 20; }
     .full-workspace-shell > .window-body #expertProfileCard { order: 10; }
+    .full-workspace-shell > .window-body #panelAppearanceCard { order: 15; }
     .full-workspace-shell > .window-body #expertGuardrailsCard { order: 20; }
     .full-workspace-shell > .window-body #skillsSectionCard { order: 30; }
 
@@ -12406,21 +12417,21 @@
     body:not([data-panel-theme="swiss_mono_light"]) button.win-btn.win-btn-danger,
     body:not([data-panel-theme="swiss_mono_light"]) .win-btn.win-btn-danger {
       color: var(--c-crimson-soft) !important;
-      border-color: rgba(240, 72, 72, 0.42) !important;
-      background: rgba(240, 72, 72, 0.08) !important;
+      border-color: rgba(var(--err-rgb), 0.42) !important;
+      background: rgba(var(--err-rgb), 0.08) !important;
     }
 
     .win-btn-danger:hover,
     body:not([data-panel-theme="swiss_mono_light"]) button.win-btn.win-btn-danger:hover:not(:disabled),
     body:not([data-panel-theme="swiss_mono_light"]) .win-btn.win-btn-danger:hover:not(:disabled) {
       color: var(--c-crimson-pale) !important;
-      border-color: rgba(240, 72, 72, 0.72) !important;
-      background: rgba(240, 72, 72, 0.18) !important;
+      border-color: rgba(var(--err-rgb), 0.72) !important;
+      background: rgba(var(--err-rgb), 0.18) !important;
     }
 
     /* Healthy progress bars & live task accents -> calm teal instead of red alarm */
     body:not([data-panel-theme="swiss_mono_light"]) .ag-chat-task-item {
-      border-left-color: rgba(45, 212, 191, 0.55);
+      border-left-color: rgba(var(--accent-rgb), 0.55);
     }
 
     body:not([data-panel-theme="swiss_mono_light"]) .ag-chat-task-item.is-error,
@@ -12430,7 +12441,7 @@
 
     body:not([data-panel-theme="swiss_mono_light"]) .ag-bloom-dot {
       background: var(--swiss-teal-bright);
-      box-shadow: 0 0 6px rgba(45, 212, 191, 0.5);
+      box-shadow: 0 0 6px rgba(var(--accent-rgb), 0.5);
     }
 
     body:not([data-panel-theme="swiss_mono_light"]) .ag-bloom-dot.idle {
@@ -13003,24 +13014,24 @@
     }
 
     body:not([data-panel-theme="swiss_mono_light"]) .hw-optical-unit.is-standby .hw-unit-badge {
-      background: rgba(45, 212, 191, 0.65);
+      background: rgba(var(--accent-rgb), 0.65);
       box-shadow: none;
     }
 
     body:not([data-panel-theme="swiss_mono_light"]) .hw-optical-unit.cpu-unit {
       --unit-accent: var(--status-warn);
       --unit-accent-2: var(--c-amber-ochre);
-      --u-rgb: 212, 140, 87;
+      --u-rgb: var(--warn-rgb);
       --u-bright: var(--swiss-sand-soft);
     }
 
     body:not([data-panel-theme="swiss_mono_light"]) .hw-optical-unit.cpu-unit.is-working {
-      border-color: rgba(212, 140, 87, 0.56);
+      border-color: rgba(var(--warn-rgb), 0.56);
     }
 
     body:not([data-panel-theme="swiss_mono_light"]) .hw-optical-unit.cpu-unit.is-working .hw-unit-badge {
       background: var(--status-warn);
-      box-shadow: 0 0 6px rgba(212, 140, 87, 0.75);
+      box-shadow: 0 0 6px rgba(var(--warn-rgb), 0.75);
     }
 
     .hw-quick-actions-bar {
@@ -13320,10 +13331,11 @@
       }
     }
 
-    /* 9. Bugs tab: 2 top-level views, NO nested scroll-trap, readable KPI labels, clean wrapping */
+    /* 9. Top-level segmented view bar (Bugs / Behavior / Memory / Settings): clean single-screen sub-views */
     .bugs-top-view-bar {
       display: flex;
       align-items: center;
+      flex-wrap: wrap;
       gap: 6px;
       margin-bottom: 8px;
       padding: 3px;
@@ -13334,11 +13346,19 @@
 
     .bugs-top-view-bar .win-btn {
       flex: 1 1 0;
+      min-width: 112px;
       justify-content: center;
       gap: 6px;
       padding: 5px 10px;
       font-size: 11px;
       font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .bugs-top-view-bar.is-4-tabs .win-btn {
+      flex: 1 1 calc(25% - 6px);
+      min-width: 102px;
+      padding: 5px 8px;
     }
 
     body[data-full-tab="bugs"][data-bugs-view="sentinel"] #intelligenceBayesianCard,
@@ -13348,6 +13368,38 @@
     }
 
     body[data-full-tab="bugs"][data-bugs-view="barriers"] #sentinelSectionCard {
+      display: none !important;
+    }
+
+    /* Behavior top-view visibility */
+    body[data-full-tab="behavior"]:not([data-behavior-view="swarm"]):not([data-behavior-view="design"]) #swarmBehaviorCard,
+    body[data-full-tab="behavior"]:not([data-behavior-view="swarm"]):not([data-behavior-view="design"]) #skillProfilesFieldset,
+    body[data-full-tab="behavior"][data-behavior-view="swarm"] #agentModeCard,
+    body[data-full-tab="behavior"][data-behavior-view="swarm"] #skillProfilesFieldset,
+    body[data-full-tab="behavior"][data-behavior-view="design"] #agentModeCard,
+    body[data-full-tab="behavior"][data-behavior-view="design"] #swarmBehaviorCard {
+      display: none !important;
+    }
+
+    /* Memory top-view visibility */
+    body[data-full-tab="memory"]:not([data-memory-view="knowledge"]) #expertKnowledgeBox,
+    body[data-full-tab="memory"][data-memory-view="knowledge"] #memoryContextCard {
+      display: none !important;
+    }
+
+    /* Settings top-view visibility */
+    body[data-full-tab="settings"]:not([data-settings-view="appearance"]):not([data-settings-view="safety"]):not([data-settings-view="skills"]) #panelAppearanceCard,
+    body[data-full-tab="settings"]:not([data-settings-view="appearance"]):not([data-settings-view="safety"]):not([data-settings-view="skills"]) #expertGuardrailsCard,
+    body[data-full-tab="settings"]:not([data-settings-view="appearance"]):not([data-settings-view="safety"]):not([data-settings-view="skills"]) #skillsSectionCard,
+    body[data-full-tab="settings"][data-settings-view="appearance"] #expertProfileCard,
+    body[data-full-tab="settings"][data-settings-view="appearance"] #expertGuardrailsCard,
+    body[data-full-tab="settings"][data-settings-view="appearance"] #skillsSectionCard,
+    body[data-full-tab="settings"][data-settings-view="safety"] #expertProfileCard,
+    body[data-full-tab="settings"][data-settings-view="safety"] #panelAppearanceCard,
+    body[data-full-tab="settings"][data-settings-view="safety"] #skillsSectionCard,
+    body[data-full-tab="settings"][data-settings-view="skills"] #expertProfileCard,
+    body[data-full-tab="settings"][data-settings-view="skills"] #panelAppearanceCard,
+    body[data-full-tab="settings"][data-settings-view="skills"] #expertGuardrailsCard {
       display: none !important;
     }
 
@@ -13774,8 +13826,8 @@
       gap: 10px;
       padding: 10px 12px;
       border-radius: var(--r-md);
-      background: rgba(45, 212, 191, 0.04);
-      border: 1px solid rgba(45, 212, 191, 0.16);
+      background: rgba(var(--accent-rgb), 0.04);
+      border: 1px solid rgba(var(--accent-rgb), 0.16);
       color: var(--text-sub);
       font-size: 11px;
       line-height: 1.4;
@@ -13898,6 +13950,12 @@
       --swiss-teal-bright: #0f766e;
       --swiss-sand-soft: #92400e;
       --swiss-ink-dark: #ffffff;
+      --accent-rgb: 13, 115, 104;
+      --ok-rgb: 13, 115, 104;
+      --warn-rgb: 180, 83, 9;
+      --err-rgb: 220, 38, 38;
+      --info-rgb: 2, 132, 199;
+      --border-rgb: 9, 9, 11;
       --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.05);
       --c-surface-elev: #ffffff;
       --c-surface-alt: #f4f4f5;
@@ -15726,6 +15784,237 @@
       font-size: 10px !important;
       white-space: nowrap;
     }
+
+    /* =========================================================================
+       Appearance & Full Color Palette Customizer (#panelAppearanceCard)
+       ========================================================================= */
+    .color-palette-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .color-palette-head-actions {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-left: auto;
+    }
+
+    .color-palette-presets-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-bottom: 10px;
+      padding: 9px 10px;
+      border-radius: var(--r-md);
+      background: var(--glass-inset);
+      border: 1px solid var(--border-hairline);
+    }
+
+    .color-palette-presets-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .color-palette-section-lbl {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-main);
+    }
+
+    .color-palette-mode-badge {
+      font-size: 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: var(--text-sub);
+      padding: 2px 7px;
+      border-radius: var(--r-sm);
+      background: var(--glass-card);
+      border: 1px solid var(--border-hairline);
+    }
+
+    .color-palette-presets-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .color-preset-chip {
+      display: inline-flex !important;
+      align-items: center;
+      gap: 6px;
+      min-height: 28px;
+      padding: 4px 9px !important;
+      font-size: 11px !important;
+    }
+
+    .color-preset-dots {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      flex: 0 0 auto;
+    }
+
+    .color-preset-dots i {
+      display: inline-block;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      border: 1px solid var(--border-strong);
+    }
+
+    .color-contrast-warn {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+      padding: 8px 10px;
+      border-radius: var(--r-md);
+      background: rgba(var(--warn-rgb), 0.12);
+      border: 1px solid rgba(var(--warn-rgb), 0.45);
+      color: var(--text-main);
+      font-size: 11px;
+    }
+
+    .color-contrast-warn[hidden] {
+      display: none !important;
+    }
+
+    .color-palette-groups {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
+      gap: 8px;
+    }
+
+    .color-group-tile {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .color-token-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .color-token-row {
+      display: grid;
+      grid-template-columns: 28px minmax(0, 1fr) 74px 26px;
+      align-items: center;
+      gap: 7px;
+      padding: 4px 6px;
+      border-radius: var(--r-sm);
+      background: var(--glass-inset);
+      border: 1px solid var(--border-hairline);
+      transition: border-color 140ms ease, background 140ms ease;
+    }
+
+    .color-token-row.is-customized {
+      border-color: rgba(var(--accent-rgb), 0.48);
+    }
+
+    .color-swatch-wrap {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--border-strong);
+      overflow: hidden;
+      cursor: pointer;
+      flex: 0 0 auto;
+    }
+
+    .color-swatch-wrap:focus-within {
+      outline: 2px solid var(--accent-cyan);
+      outline-offset: 1px;
+    }
+
+    .color-swatch-input {
+      appearance: none;
+      -webkit-appearance: none;
+      width: 34px;
+      height: 34px;
+      padding: 0;
+      margin: -4px;
+      border: 0;
+      background: transparent;
+      cursor: pointer;
+    }
+
+    .color-swatch-input::-webkit-color-swatch-wrapper {
+      padding: 0;
+    }
+
+    .color-swatch-input::-webkit-color-swatch {
+      border: 0;
+    }
+
+    .color-token-name {
+      font-size: 11px;
+      color: var(--text-main);
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .color-hex-input {
+      width: 74px !important;
+      min-width: 0 !important;
+      height: 26px !important;
+      padding: 2px 6px !important;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important;
+      font-size: 10.5px !important;
+      text-align: center;
+      text-transform: lowercase;
+    }
+
+    .color-reset-one-btn {
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      padding: 0;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--border-subtle);
+      background: var(--glass-card);
+      color: var(--text-sub);
+      font-size: 12px;
+      line-height: 1;
+      cursor: pointer;
+      transition: background 140ms ease, color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+    }
+
+    .color-reset-one-btn:hover:not(:disabled) {
+      background: var(--glass-hover);
+      color: var(--text-main);
+      border-color: var(--border-strong);
+    }
+
+    .color-reset-one-btn:focus-visible {
+      outline: 2px solid var(--accent-cyan);
+      outline-offset: 1px;
+    }
+
+    .color-reset-one-btn:disabled {
+      opacity: 0.28;
+      cursor: default;
+    }
+
 
 
 

@@ -110,6 +110,28 @@ test('1. Sidecar Panel: validateRequestOrigin, sanitizeSkillModesPatch, CSP UI H
   assert.equal(sanitizeStatePatch({ panelTheme: 'amber_hive' }).panelTheme, 'glass_teal');
   assert.equal(sanitizeStatePatch({ panelTheme: 'conductor_paper' }).panelTheme, 'glass_teal');
   assert.equal(Object.hasOwn(sanitizeStatePatch({ panelTheme: 'unknown_theme' }), 'panelTheme'), false);
+  assert.deepEqual(DEFAULT_STATE.panelCustomColors, {});
+  assert.equal(ALLOWED_STATE_KEYS.has('panelCustomColors'), true);
+  const cleanCustomColors = sanitizeStatePatch({
+    panelCustomColors: JSON.parse(
+      '{"dark":{"accent":"#3B82F6","bgCanvas":"#090d16","statusErr":"red; } body{display:none}","unknownKey":"#ffffff","__proto__":"#000000"},"light":{"cardBg":"#FFFDF8","textMain":"not-hex"},"__proto__":{"accent":"#111111"}}'
+    ),
+  }).panelCustomColors;
+  assert.deepEqual(cleanCustomColors, {
+    dark: { accent: '#3b82f6', bgCanvas: '#090d16' },
+    light: { cardBg: '#fffdf8' },
+  });
+  assert.deepEqual(sanitizeStatePatch({ panelCustomColors: { dark: {}, light: { accent: 'invalid' } } }).panelCustomColors, {});
+  assert.equal(Object.hasOwn(sanitizeStatePatch({ panelCustomColors: ['#ffffff'] }), 'panelCustomColors'), false);
+  assert.deepEqual(
+    sanitizeMergedState({
+      panelCustomColors: {
+        dark: { accent: '#10B981', bad: '#ffffff', textMain: 'javascript:alert(1)' },
+        light: { bgCanvas: '#EAE3D6' },
+      },
+    }).panelCustomColors,
+    { dark: { accent: '#10b981' }, light: { bgCanvas: '#eae3d6' } }
+  );
   assert.equal(DEFAULT_STATE.panelViewMode, 'full');
   assert.equal(ALLOWED_STATE_KEYS.has('panelViewMode'), true);
   assert.equal(sanitizeStatePatch({ panelViewMode: 'lite' }).panelViewMode, 'lite');
@@ -223,10 +245,34 @@ test('1. Sidecar Panel: validateRequestOrigin, sanitizeSkillModesPatch, CSP UI H
   assert.match(uiHtml, /id="gpuRamCard"[^>]*data-tab-panel="hardware"/);
   assert.match(uiHtml, /id="sentinelSectionCard"[^>]*data-tab-panel="bugs"/);
   assert.match(uiHtml, /id="expertPitfallsBox"[^>]*data-tab-panel="bugs"/);
+  assert.match(uiHtml, /id="bugsTopViewBar"[^>]*data-tab-panel="bugs"/);
+  assert.match(uiHtml, /id="behaviorTopViewBar"[^>]*data-tab-panel="behavior"/);
+  assert.match(uiHtml, /id="memoryTopViewBar"[^>]*data-tab-panel="memory"/);
+  assert.match(uiHtml, /id="settingsTopViewBar"[^>]*data-tab-panel="settings"/);
   assert.match(uiHtml, /id="bugsSubTabsBar"/);
   assert.match(uiHtml, /id="memorySubTabsBar"/);
   assert.match(uiHtml, /id="memoryContextCard"[^>]*data-tab-panel="memory"/);
   assert.match(uiHtml, /id="skillsSectionCard"[^>]*data-tab-panel="settings"/);
+  assert.match(uiHtml, /id="panelAppearanceCard"[^>]*data-tab-panel="settings"/);
+  for (const colorKey of [
+    'bgCanvas',
+    'shellBg',
+    'cardBg',
+    'textMain',
+    'textSub',
+    'borderColor',
+    'accent',
+    'activeBg',
+    'statusOk',
+    'statusWarn',
+    'statusErr',
+    'statusInfo',
+  ]) {
+    assert.ok(uiHtml.includes(`data-color-key="${colorKey}"`), `Missing color swatch control for "${colorKey}"`);
+    assert.ok(uiHtml.includes(`data-color-hex="${colorKey}"`), `Missing HEX input for "${colorKey}"`);
+  }
+  assert.ok(uiHtml.includes('id="colorPalettePresetsRow"'), 'ui.html must include #colorPalettePresetsRow');
+  assert.ok(uiHtml.includes('id="colorPaletteContrastWarn"'), 'ui.html must include #colorPaletteContrastWarn');
   assert.equal(/id="telemetrySwarmSpoiler"|id="hardwareResourcesSpoiler"|<details class="expert-spoiler"|<details class="tune-spoiler"/.test(uiHtml), false);
 
   const serverSource = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'server.mjs'), 'utf8');

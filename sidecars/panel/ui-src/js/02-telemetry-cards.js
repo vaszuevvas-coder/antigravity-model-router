@@ -71,6 +71,10 @@
         : (rawTierKey === 'hydrogen_auto' || rawTierKey === 'neon_auto' || rawTierKey === 'carbon_auto' || rawTierKey === 'inherit' ? rawTierKey : 'hydrogen_auto');
       const tierHint = getSwarmTierHint(tierKey);
       const isSwarmActive = Boolean(sw && sw.active && sw.totalSpawned > 0);
+      const topSwarmCnt = document.getElementById('behaviorTopCountSwarm');
+      if (topSwarmCnt) {
+        topSwarmCnt.textContent = isSwarmActive ? String(sw.activeWorkers || sw.totalSpawned || '') : '';
+      }
 
       if (isSwarmActive) {
         dotEl.className = 'swarm-dot active';
@@ -357,30 +361,57 @@
         document.body &&
         typeof document.body.getAttribute === 'function' &&
         document.body.getAttribute('data-panel-theme') === 'swiss_mono_light';
-      if (isLight) {
-        return {
-          ram: '#0f766e',
-          cpu: '#b45309',
-          gpu: '#0284c7',
-          grid: 'rgba(9, 9, 11, 0.08)',
-          dotGrid: 'rgba(9, 9, 11, 0.14)',
-          baseline: 'rgba(9, 9, 11, 0.22)',
-          crosshair: 'rgba(9, 9, 11, 0.34)',
-          tick: '#3f3f46',
-          tickActive: '#09090b',
-        };
+      const base = isLight
+        ? {
+            ram: '#0f766e',
+            cpu: '#b45309',
+            gpu: '#0284c7',
+            grid: 'rgba(9, 9, 11, 0.08)',
+            dotGrid: 'rgba(9, 9, 11, 0.14)',
+            baseline: 'rgba(9, 9, 11, 0.22)',
+            crosshair: 'rgba(9, 9, 11, 0.34)',
+            tick: '#3f3f46',
+            tickActive: '#09090b',
+          }
+        : {
+            ram: '#8ec5c6',
+            cpu: '#d48c57',
+            gpu: '#7dd3fc',
+            grid: 'rgba(255, 255, 255, 0.06)',
+            dotGrid: 'rgba(255, 255, 255, 0.10)',
+            baseline: 'rgba(255, 255, 255, 0.14)',
+            crosshair: 'rgba(255, 255, 255, 0.22)',
+            tick: '#a9b1bd',
+            tickActive: '#f3f4f6',
+          };
+      if (
+        typeof document !== 'undefined' &&
+        document.body &&
+        typeof document.body.getAttribute === 'function' &&
+        document.body.getAttribute('data-custom-colors') === 'on' &&
+        typeof getComputedStyle === 'function'
+      ) {
+        try {
+          const cs = getComputedStyle(document.body);
+          const pick = (v, fb) => {
+            const s = (cs.getPropertyValue(v) || '').trim();
+            return s || fb;
+          };
+          base.ram = pick('--status-ok', base.ram);
+          base.cpu = pick('--status-warn', base.cpu);
+          base.gpu = pick('--gpu-chart-accent', base.gpu);
+          base.tick = pick('--text-sub', base.tick);
+          base.tickActive = pick('--text-main', base.tickActive);
+          const borderRgb = (cs.getPropertyValue('--border-rgb') || '').trim();
+          if (borderRgb) {
+            base.grid = 'rgba(' + borderRgb + ', 0.16)';
+            base.dotGrid = 'rgba(' + borderRgb + ', 0.24)';
+            base.baseline = 'rgba(' + borderRgb + ', 0.36)';
+            base.crosshair = 'rgba(' + borderRgb + ', 0.52)';
+          }
+        } catch {}
       }
-      return {
-        ram: '#8ec5c6',
-        cpu: '#d48c57',
-        gpu: '#7dd3fc',
-        grid: 'rgba(255, 255, 255, 0.06)',
-        dotGrid: 'rgba(255, 255, 255, 0.10)',
-        baseline: 'rgba(255, 255, 255, 0.14)',
-        crosshair: 'rgba(255, 255, 255, 0.22)',
-        tick: '#a9b1bd',
-        tickActive: '#f3f4f6',
-      };
+      return base;
     }
 
     function toggleRoiLayerFilter(layer) {
@@ -939,6 +970,10 @@
           ? (L('Авто: ', 'Auto: ') + (discoveredSkills.length - offCount) + L(', Выкл: ', ', Off: ') + offCount)
           : (L('Все ', 'All ') + discoveredSkills.length + L(' в умном Авто-режиме', ' in Smart Auto mode'));
       }
+      const topSkillsCnt = document.getElementById('settingsTopCountSkills');
+      if (topSkillsCnt) {
+        topSkillsCnt.textContent = discoveredSkills.length > 0 ? String(discoveredSkills.length) : '';
+      }
 
       if (!discoveredSkills.length) {
         _lastSkillsDomSig = '';
@@ -1172,6 +1207,11 @@
       const rList = _latestVictoryRecipes;
       const pList = _latestFederatedPeers;
       const curStats = _latestKnowledgeStats;
+      const topKnowledgeCnt = document.getElementById('memoryTopCountKnowledge');
+      if (topKnowledgeCnt) {
+        const totalKnowledge = rList.length + Number(curStats && curStats.instinctsCount || 0);
+        topKnowledgeCnt.textContent = (sqlEnabled && totalKnowledge > 0) ? String(totalKnowledge) : '';
+      }
       if (clearBtn) clearBtn.classList.toggle('is-empty-muted', !sqlEnabled || rList.length === 0);
       if (badge) {
         if (!sqlEnabled) {
@@ -1680,6 +1720,9 @@
         applyPanelThemeDom(s.panelTheme, true);
       } else {
         document.body.setAttribute('data-panel-theme', typeof normalizeUiTheme === 'function' ? normalizeUiTheme(s.panelTheme) : 'glass_teal');
+      }
+      if (typeof applyPanelCustomColorsDom === 'function') {
+        applyPanelCustomColorsDom(s.panelCustomColors || {}, s.panelTheme, true);
       }
 
       const activeLang = normalizeUiLanguage(s.uiLanguage);
@@ -3022,12 +3065,84 @@
       hardware: ['gpuRamCard', 'expertRamGpuFieldset'],
       bugs: ['sentinelSectionCard', 'checkpointsCard', 'intelligenceBayesianCard', 'expertCircuitBox', 'expertPitfallsBox'],
       memory: ['memoryContextCard', 'expertKnowledgeBox'],
-      settings: ['skillsSectionCard', 'expertGuardrailsCard', 'expertProfileCard'],
+      settings: ['skillsSectionCard', 'expertGuardrailsCard', 'panelAppearanceCard', 'expertProfileCard'],
     };
 
+    let _behaviorTopViewActive = 'mode';
     let _bugsTopViewActive = 'sentinel';
     let _bugsSubTabActive = 'snaps';
+    let _memoryTopViewActive = 'context';
     let _memorySubTabActive = 'recipes';
+    let _settingsTopViewActive = 'profile';
+
+    function setBehaviorTopView(view) {
+      const valid = (view === 'swarm' || view === 'design') ? view : 'mode';
+      _behaviorTopViewActive = valid;
+      if (document.body) {
+        document.body.setAttribute('data-behavior-view', valid);
+      }
+      document.querySelectorAll('#behaviorTopViewBar [data-behavior-view-tab]').forEach(function (btn) {
+        const on = btn.getAttribute('data-behavior-view-tab') === valid;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      if (typeof refreshBlockVisibilityObserver === 'function') refreshBlockVisibilityObserver();
+      if (typeof flushVisibleBlockRenders === 'function') flushVisibleBlockRenders({ ignoreObserver: true });
+      if (valid === 'swarm' && typeof maybeLoadMissingSectionsForBlock === 'function') {
+        maybeLoadMissingSectionsForBlock('swarmBehaviorCard', { ignoreObserver: true });
+      }
+      if (typeof scheduleSyncAllSlidingPills === 'function') scheduleSyncAllSlidingPills();
+      if (typeof scheduleCategoryScrollFadeSync === 'function') scheduleCategoryScrollFadeSync();
+    }
+
+    function setMemoryTopView(view) {
+      const valid = view === 'knowledge' ? 'knowledge' : 'context';
+      _memoryTopViewActive = valid;
+      if (document.body) {
+        document.body.setAttribute('data-memory-view', valid);
+      }
+      document.querySelectorAll('#memoryTopViewBar [data-memory-view-tab]').forEach(function (btn) {
+        const on = btn.getAttribute('data-memory-view-tab') === valid;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      if (typeof refreshBlockVisibilityObserver === 'function') refreshBlockVisibilityObserver();
+      if (typeof flushVisibleBlockRenders === 'function') flushVisibleBlockRenders({ ignoreObserver: true });
+      if (valid === 'knowledge') {
+        if (typeof maybeLoadMissingSectionsForBlock === 'function') {
+          maybeLoadMissingSectionsForBlock('expertKnowledgeBox', { ignoreObserver: true });
+        }
+        if (_memorySubTabActive === 'instincts' && typeof loadProjectInstincts === 'function') {
+          void loadProjectInstincts({ silent: true });
+        }
+      } else if (typeof maybeLoadMissingSectionsForBlock === 'function') {
+        maybeLoadMissingSectionsForBlock('memoryContextCard', { ignoreObserver: true });
+      }
+      if (typeof scheduleSyncAllSlidingPills === 'function') scheduleSyncAllSlidingPills();
+      if (typeof scheduleCategoryScrollFadeSync === 'function') scheduleCategoryScrollFadeSync();
+    }
+
+    function setSettingsTopView(view) {
+      const valid = (view === 'appearance' || view === 'safety' || view === 'skills') ? view : 'profile';
+      _settingsTopViewActive = valid;
+      if (document.body) {
+        document.body.setAttribute('data-settings-view', valid);
+      }
+      document.querySelectorAll('#settingsTopViewBar [data-settings-view-tab]').forEach(function (btn) {
+        const on = btn.getAttribute('data-settings-view-tab') === valid;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      if (typeof refreshBlockVisibilityObserver === 'function') refreshBlockVisibilityObserver();
+      if (typeof flushVisibleBlockRenders === 'function') flushVisibleBlockRenders({ ignoreObserver: true });
+      if (valid === 'safety' && typeof maybeLoadMissingSectionsForBlock === 'function') {
+        maybeLoadMissingSectionsForBlock('expertGuardrailsCard', { ignoreObserver: true });
+      } else if (valid === 'skills' && typeof maybeLoadMissingSectionsForBlock === 'function') {
+        maybeLoadMissingSectionsForBlock('skillsSectionCard', { ignoreObserver: true });
+      }
+      if (typeof scheduleSyncAllSlidingPills === 'function') scheduleSyncAllSlidingPills();
+      if (typeof scheduleCategoryScrollFadeSync === 'function') scheduleCategoryScrollFadeSync();
+    }
 
     function setBugsTopView(view) {
       const valid = view === 'barriers' ? 'barriers' : 'sentinel';
@@ -3083,6 +3198,9 @@
     function setMemorySubTab(sub) {
       const valid = (sub === 'instincts' || sub === 'peers') ? sub : 'recipes';
       _memorySubTabActive = valid;
+      if (_memoryTopViewActive !== 'knowledge') {
+        setMemoryTopView('knowledge');
+      }
       if (document.body) {
         document.body.setAttribute('data-memory-subtab', valid);
       }
@@ -3144,14 +3262,23 @@
       _panelFullTabActiveLocal = valid;
       if (document.body) {
         document.body.setAttribute('data-full-tab', valid);
+        if (!document.body.getAttribute('data-behavior-view')) {
+          document.body.setAttribute('data-behavior-view', _behaviorTopViewActive);
+        }
         if (!document.body.getAttribute('data-bugs-view')) {
           document.body.setAttribute('data-bugs-view', _bugsTopViewActive);
         }
         if (!document.body.getAttribute('data-bugs-subtab')) {
           document.body.setAttribute('data-bugs-subtab', _bugsSubTabActive);
         }
+        if (!document.body.getAttribute('data-memory-view')) {
+          document.body.setAttribute('data-memory-view', _memoryTopViewActive);
+        }
         if (!document.body.getAttribute('data-memory-subtab')) {
           document.body.setAttribute('data-memory-subtab', _memorySubTabActive);
+        }
+        if (!document.body.getAttribute('data-settings-view')) {
+          document.body.setAttribute('data-settings-view', _settingsTopViewActive);
         }
       }
       document.querySelectorAll('#fullTabsBar [data-full-tab]').forEach(function (btn) {
@@ -3373,6 +3500,9 @@
         } catch {}
       }
       if (prevTheme !== valid) {
+        if (typeof applyPanelCustomColorsDom === 'function') {
+          try { applyPanelCustomColorsDom(undefined, valid, false); } catch {}
+        }
         if (typeof _lastRoiTimeline !== 'undefined' && _lastRoiTimeline && typeof renderRoiTimeline === 'function') {
           try { renderRoiTimeline(_lastRoiTimeline, _lastQuotaPacerSnap, true); } catch {}
         }
@@ -4688,12 +4818,22 @@
           setPanelFullTab(ownerTab, { silent: true, skipAutoExpand: true, preserveScroll: true });
         }
       }
-      if (id === 'checkpointsCard') setBugsSubTab('snaps');
-      else if (id === 'bayesianWidget') setBugsSubTab('fragile');
+      if (id === 'sentinelSectionCard') setBugsTopView('sentinel');
+      else if (id === 'checkpointsCard') setBugsSubTab('snaps');
+      else if (id === 'bayesianWidget' || id === 'intelligenceBayesianCard') setBugsSubTab('fragile');
       else if (id === 'expertPitfallsBox' || id === 'pitfallsContainer') setBugsSubTab('pitfalls');
+      else if (id === 'agentModeCard' || (el.closest && el.closest('#agentModeCard'))) setBehaviorTopView('mode');
+      else if (id === 'swarmBehaviorCard' || (el.closest && el.closest('#swarmBehaviorCard'))) setBehaviorTopView('swarm');
+      else if (id === 'skillProfilesFieldset' || (el.closest && el.closest('#skillProfilesFieldset'))) setBehaviorTopView('design');
+      else if (id === 'memoryContextCard' || (el.closest && el.closest('#memoryContextCard'))) setMemoryTopView('context');
       else if (id === 'projectInstinctsWrap' || id === 'projectInstinctsList') setMemorySubTab('instincts');
       else if (id === 'victoryRecipesContainer' || id === 'sessionEpisodesContainer') setMemorySubTab('recipes');
       else if (id === 'federatedPeersContainer' || id === 'federatedPeerInput') setMemorySubTab('peers');
+      else if (id === 'expertKnowledgeBox' || (el.closest && el.closest('#expertKnowledgeBox'))) setMemoryTopView('knowledge');
+      else if (id === 'expertProfileCard' || (el.closest && el.closest('#expertProfileCard'))) setSettingsTopView('profile');
+      else if (id === 'panelAppearanceCard' || (el.closest && el.closest('#panelAppearanceCard'))) setSettingsTopView('appearance');
+      else if (id === 'expertGuardrailsCard' || (el.closest && el.closest('#expertGuardrailsCard'))) setSettingsTopView('safety');
+      else if (id === 'skillsSectionCard' || (el.closest && el.closest('#skillsSectionCard'))) setSettingsTopView('skills');
       let cur = el.parentElement;
       while (cur) {
         if (cur.tagName === 'DETAILS' && !cur.open) {

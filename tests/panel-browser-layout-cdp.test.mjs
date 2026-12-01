@@ -807,18 +807,22 @@ test('Real Headless Chromium/Edge CDP: narrow 320x700 panel layout, scroll, coll
         '#skillsContainer',
       ]);
 
-      const readOnTab = async (tabId, selectors) => {
+      const readOnTab = async (tabId, selectors, preClickSelector) => {
         document.getElementById('fullTabBtn-' + tabId)?.click();
         await new Promise((r) => setTimeout(r, 60));
+        if (preClickSelector) {
+          document.querySelector(preClickSelector)?.click();
+          await new Promise((r) => setTimeout(r, 40));
+        }
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
         return inspectElements(selectors);
       };
 
-      const behaviorInner = await readOnTab('behavior', ['#swarmStatusBadge']);
+      const behaviorInner = await readOnTab('behavior', ['#behaviorTopViewBar', '#swarmStatusBadge'], '#behaviorTopViewBar [data-behavior-view-tab="swarm"]');
       const telemetryInner = await readOnTab('economy', ['#metricTotalSaved', '#metricSavedBreakdownGrid']);
       const hwInner = await readOnTab('hardware', ['#hwCardHeaderSummaryBadge', '#ramUnitStateBadge', '#gpuModelsPicker', '#btn-gpuChatModel']);
       const sentinelInner = await readOnTab('bugs', ['#sentinelLiveBadge', '#sentinelStatusBox', '#btnRunSentinelNow']);
-      const skillsBody = await readOnTab('settings', ['#skillsSectionCard .skill-search-bar', '#skillsContainer']);
+      const skillsBody = await readOnTab('settings', ['#settingsTopViewBar', '#skillsSectionCard .skill-search-bar', '#skillsContainer'], '#settingsTopViewBar [data-settings-view-tab="skills"]');
 
       return {
         hasLegacyTelemetrySpoiler: Boolean(document.getElementById('telemetrySwarmSpoiler')),
@@ -1177,15 +1181,25 @@ test('Real Headless Chromium/Edge CDP: narrow 320x700 panel layout, scroll, coll
         const settingsBtn = document.getElementById('fullTabBtn-settings');
         if (settingsBtn) settingsBtn.click();
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        document.querySelector('#settingsTopViewBar [data-settings-view-tab="safety"]')?.click();
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
         const safetyAcc = document.getElementById('safetyContoursSection');
         if (safetyAcc && !safetyAcc.classList.contains('is-open')) {
           safetyAcc.querySelector('[data-action="toggleInlineSection"]')?.click();
         }
         await new Promise((r) => setTimeout(r, 60));
 
-        const scroller = document.querySelector('.full-workspace-shell > .window-body') || document.scrollingElement;
         const guardCard = document.getElementById('expertGuardrailsCard');
         const guardCardBorderTop = guardCard ? getComputedStyle(guardCard).borderTopWidth : '';
+        document.getElementById('fullTabBtn-hardware')?.click();
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const ollamaAcc = document.getElementById('expertRamGpuFieldset');
+        if (ollamaAcc && !ollamaAcc.classList.contains('is-open')) {
+          ollamaAcc.querySelector('[data-action="toggleInlineSection"]')?.click();
+        }
+        await new Promise((r) => setTimeout(r, 60));
+
+        const scroller = document.querySelector('.full-workspace-shell > .window-body') || document.scrollingElement;
         const hudBefore = document.getElementById('lgStickyHud').getBoundingClientRect();
         const railBefore = document.getElementById('fullTabsBar').getBoundingClientRect();
 
@@ -1250,6 +1264,8 @@ test('Real Headless Chromium/Edge CDP: narrow 320x700 panel layout, scroll, coll
       const tabAfterStale = document.body.getAttribute('data-full-tab');
 
       // 2. Advisor vs Autopilot sub-settings mutual exclusion
+      document.querySelector('#behaviorTopViewBar [data-behavior-view-tab="mode"]')?.click();
+      await sleep(80);
       const advCard = document.getElementById('mode-advisor');
       const autoCard = document.getElementById('mode-autopilot');
       const advBox = document.getElementById('advisorBox');

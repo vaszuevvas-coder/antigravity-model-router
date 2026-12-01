@@ -401,6 +401,20 @@
         </div>
       </section>
 
+      <!-- 2. ПОВЕДЕНИЕ: ВЕРХНЕЕ РАЗДЕЛЕНИЕ НА РЕЖИМ, РОЙ И ДИЗАЙН-ВИТРИНУ -->
+      <div class="bugs-top-view-bar" id="behaviorTopViewBar" data-tab-panel="behavior" role="tablist" aria-label="Разделы вкладки Поведение">
+        <button type="button" class="win-btn active" role="tab" aria-selected="true" data-behavior-view-tab="mode" data-action="setBehaviorTopView" data-arg="mode" title="Советник или автопилот, матрица S–XL, интервью Grill-Me, авто-ТЗ и стиль ответов">
+          <span data-i18n-ru="Режим и матрица" data-i18n-en="Mode &amp; Matrix">Режим и матрица</span>
+        </button>
+        <button type="button" class="win-btn" role="tab" aria-selected="false" data-behavior-view-tab="swarm" data-action="setBehaviorTopView" data-arg="swarm" title="Параллельный Командный Рой (/swarm), модель воркеров, ревизор @verifier и страховка квоты">
+          <span data-i18n-ru="Командный Рой" data-i18n-en="Team Swarm">Командный Рой</span>
+          <span class="bento-tab-count" id="behaviorTopCountSwarm"></span>
+        </button>
+        <button type="button" class="win-btn" role="tab" aria-selected="false" data-behavior-view-tab="design" data-action="setBehaviorTopView" data-arg="design" title="Превью дизайна до кода, витрина A/B/C и локальные веб-референсы">
+          <span data-i18n-ru="Дизайн-витрина" data-i18n-en="Design Showcase">Дизайн-витрина</span>
+        </button>
+      </div>
+
       <!-- 2. ПОВЕДЕНИЕ: МАТРИЦА S–XL И РЕЖИМ РАБОТЫ АГЕНТА -->
       <section class="lg-card editorial-section behavior-matrix-section" id="agentModeCard" data-tab-panel="behavior">
         <div class="lg-card-head">
@@ -1508,6 +1522,17 @@
         </div>
       </section>
 
+      <!-- 6. ПАМЯТЬ: ВЕРХНЕЕ РАЗДЕЛЕНИЕ НА КОНТЕКСТ/РАЗВЕДКУ И БАЗУ ОПЫТА -->
+      <div class="bugs-top-view-bar" id="memoryTopViewBar" data-tab-panel="memory" role="tablist" aria-label="Разделы вкладки Память">
+        <button type="button" class="win-btn active" role="tab" aria-selected="true" data-memory-view-tab="context" data-action="setMemoryTopView" data-arg="context" title="Бюджет эпохи, порог сжатия контекста и 12 модулей разведки кода">
+          <span data-i18n-ru="Контекст и разведка" data-i18n-en="Context &amp; Recon">Контекст и разведка</span>
+        </button>
+        <button type="button" class="win-btn" role="tab" aria-selected="false" data-memory-view-tab="knowledge" data-action="setMemoryTopView" data-arg="knowledge" title="NVMe-память SQLite, Skill Crystallizer, рецепты побед, инстинкты и связанные репозитории">
+          <span data-i18n-ru="База опыта (SQLite)" data-i18n-en="Knowledge Base (SQLite)">База опыта (SQLite)</span>
+          <span class="bento-tab-count" id="memoryTopCountKnowledge"></span>
+        </button>
+      </div>
+
       <!-- 6. ПАМЯТЬ: КОНТЕКСТ ЭПОХИ И РАЗВЕДКА КОДА -->
       <section class="lg-card editorial-section" id="memoryContextCard" data-tab-panel="memory">
         <div class="lg-card-head">
@@ -1727,6 +1752,23 @@
         </div>
       </section>
 
+      <!-- 7. НАСТРОЙКИ: ВЕРХНЕЕ РАЗДЕЛЕНИЕ НА ПРОФИЛЬ, ОФОРМЛЕНИЕ, БЕЗОПАСНОСТЬ И НАВЫКИ -->
+      <div class="bugs-top-view-bar is-4-tabs" id="settingsTopViewBar" data-tab-panel="settings" role="tablist" aria-label="Разделы вкладки Настройки">
+        <button type="button" class="win-btn active" role="tab" aria-selected="true" data-settings-view-tab="profile" data-action="setSettingsTopView" data-arg="profile" title="Язык интерфейса RU/EN, тариф подписки Pro/Ultra и резервная копия профиля">
+          <span data-i18n-ru="Язык и профиль" data-i18n-en="Language &amp; Profile">Язык и профиль</span>
+        </button>
+        <button type="button" class="win-btn" role="tab" aria-selected="false" data-settings-view-tab="appearance" data-action="setSettingsTopView" data-arg="appearance" title="Тёмная и светлая тема, готовые палитры и тонкая настройка всех цветов интерфейса">
+          <span data-i18n-ru="Оформление" data-i18n-en="Appearance">Оформление</span>
+        </button>
+        <button type="button" class="win-btn" role="tab" aria-selected="false" data-settings-view-tab="safety" data-action="setSettingsTopView" data-arg="safety" title="Профиль хуков, защита правок, 12 контуров безопасности, Unlazy Gate и AgentShield">
+          <span data-i18n-ru="Хуки и щиты" data-i18n-en="Hooks &amp; Safety">Хуки и щиты</span>
+        </button>
+        <button type="button" class="win-btn" role="tab" aria-selected="false" data-settings-view-tab="skills" data-action="setSettingsTopView" data-arg="skills" title="Поиск, импорт и управление авто-навыками ИИ-Пилота (SKILL.md)">
+          <span data-i18n-ru="Навыки" data-i18n-en="Skills">Навыки</span>
+          <span class="bento-tab-count" id="settingsTopCountSkills"></span>
+        </button>
+      </div>
+
       <!-- 7. НАСТРОЙКИ: НАВЫКИ ИИ-ПИЛОТА -->
       <section class="lg-card editorial-section" id="skillsSectionCard" data-tab-panel="settings">
         <div class="lg-card-head">
@@ -1936,6 +1978,156 @@
           </div>
           <div id="agentShieldSummary" hidden style="font-size: 10.5px; color: var(--text-sub); margin-top: 6px;">
             Аудит конфигов MCP, хуков и <code>SKILL.md</code> на секреты и prompt-injection.
+          </div>
+        </div>
+      </section>
+
+      <!-- ОФОРМЛЕНИЕ И ПАЛИТРА ЦВЕТОВ (вкладка Настройки) -->
+      <section class="lg-card editorial-section" id="panelAppearanceCard" data-tab-panel="settings">
+        <div class="lg-card-head color-palette-card-head">
+          <span class="lg-card-title" title="Тонкая настройка всех цветов интерфейса, статусов, графиков и карты проекта раздельно для тёмной и светлой тем">Оформление и палитра цветов</span>
+          <div class="color-palette-head-actions">
+            <div class="win-btn-group color-mode-switch" id="colorPaletteThemeGroup" role="group" aria-label="Редактируемая тема">
+              <button type="button" class="win-btn" data-color-mode="glass_teal" data-action="setPanelThemeMode" data-arg="glass_teal" title="Настроить цвета тёмной темы">Тёмная</button>
+              <button type="button" class="win-btn" data-color-mode="swiss_mono_light" data-action="setPanelThemeMode" data-arg="swiss_mono_light" title="Настроить цвета светлой темы">Светлая</button>
+            </div>
+            <button type="button" class="win-btn" id="btnResetThemeColors" data-action="resetPanelColorsTheme" title="Вернуть стандартные цвета только для текущей темы">Сбросить тему</button>
+            <button type="button" class="win-btn win-btn-caution" id="btnResetAllColors" data-action="resetPanelColorsAll" title="Сбросить пользовательские цвета для обеих тем">Сбросить всё</button>
+          </div>
+        </div>
+
+        <div class="color-palette-presets-wrap">
+          <div class="color-palette-presets-head">
+            <span class="color-palette-section-lbl" data-i18n-ru="Готовые палитры" data-i18n-en="Palette presets">Готовые палитры</span>
+            <span class="color-palette-mode-badge" id="colorPaletteModeBadge">Тёмная тема · по умолчанию</span>
+          </div>
+          <div class="color-palette-presets-row" id="colorPalettePresetsRow" role="group" aria-label="Готовые цветовые палитры"></div>
+        </div>
+
+        <div class="color-contrast-warn" id="colorPaletteContrastWarn" hidden role="status" aria-live="polite">
+          <span class="color-contrast-warn-text" id="colorPaletteContrastText">Низкий контраст текста и фона</span>
+          <button type="button" class="win-btn" id="btnFixColorContrast" data-action="fixPanelColorContrast" title="Автоматически подобрать контрастный цвет текста под текущий фон карточек">Исправить контраст</button>
+        </div>
+
+        <div class="color-palette-groups" id="colorPaletteGroups">
+          <div class="bento-tile color-group-tile">
+            <span class="bento-tile-title" data-i18n-ru="Фон и поверхности" data-i18n-en="Background & Surfaces">Фон и поверхности</span>
+            <div class="color-token-list">
+              <div class="color-token-row" data-color-row="bgCanvas">
+                <label class="color-swatch-wrap" title="Выбрать цвет основного фона окна и графа">
+                  <input type="color" class="color-swatch-input" id="clr-bgCanvas" data-color-key="bgCanvas" aria-label="Фон окна" />
+                </label>
+                <span class="color-token-name" title="Основной фон окна, треков и полотна карты проекта">Фон окна</span>
+                <input type="text" class="lg-input color-hex-input" id="hex-bgCanvas" data-color-hex="bgCanvas" maxlength="7" spellcheck="false" autocomplete="off" aria-label="HEX фон окна" />
+                <button type="button" class="color-reset-one-btn" data-color-reset="bgCanvas" data-action="resetSinglePanelColor" data-arg="bgCanvas" title="Сбросить цвет" aria-label="Сбросить фон окна">↺</button>
+              </div>
+              <div class="color-token-row" data-color-row="shellBg">
+                <label class="color-swatch-wrap" title="Выбрать цвет бокового меню и оболочки">
+                  <input type="color" class="color-swatch-input" id="clr-shellBg" data-color-key="shellBg" aria-label="Оболочка и меню" />
+                </label>
+                <span class="color-token-name" title="Фон рабочей оболочки, левого меню и вложенных секций">Оболочка и меню</span>
+                <input type="text" class="lg-input color-hex-input" id="hex-shellBg" data-color-hex="shellBg" maxlength="7" spellcheck="false" autocomplete="off" aria-label="HEX оболочка и меню" />
+                <button type="button" class="color-reset-one-btn" data-color-reset="shellBg" data-action="resetSinglePanelColor" data-arg="shellBg" title="Сбросить цвет" aria-label="Сбросить оболочку">↺</button>
+              </div>
+              <div class="color-token-row" data-color-row="cardBg">
+                <label class="color-swatch-wrap" title="Выбрать цвет карточек и плиток">
+                  <input type="color" class="color-swatch-input" id="clr-cardBg" data-color-key="cardBg" aria-label="Карточки" />
+                </label>
+                <span class="color-token-name" title="Фон карточек, диалогов, инспектора и плиток настроек">Карточки</span>
+                <input type="text" class="lg-input color-hex-input" id="hex-cardBg" data-color-hex="cardBg" maxlength="7" spellcheck="false" autocomplete="off" aria-label="HEX карточки" />
+                <button type="button" class="color-reset-one-btn" data-color-reset="cardBg" data-action="resetSinglePanelColor" data-arg="cardBg" title="Сбросить цвет" aria-label="Сбросить карточки">↺</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="bento-tile color-group-tile">
+            <span class="bento-tile-title" data-i18n-ru="Текст и границы" data-i18n-en="Text & Borders">Текст и границы</span>
+            <div class="color-token-list">
+              <div class="color-token-row" data-color-row="textMain">
+                <label class="color-swatch-wrap" title="Выбрать цвет основного текста и заголовков">
+                  <input type="color" class="color-swatch-input" id="clr-textMain" data-color-key="textMain" aria-label="Основной текст" />
+                </label>
+                <span class="color-token-name" title="Заголовки, значения метрик и основной текст интерфейса">Основной текст</span>
+                <input type="text" class="lg-input color-hex-input" id="hex-textMain" data-color-hex="textMain" maxlength="7" spellcheck="false" autocomplete="off" aria-label="HEX основной текст" />
+                <button type="button" class="color-reset-one-btn" data-color-reset="textMain" data-action="resetSinglePanelColor" data-arg="textMain" title="Сбросить цвет" aria-label="Сбросить основной текст">↺</button>
+              </div>
+              <div class="color-token-row" data-color-row="textSub">
+                <label class="color-swatch-wrap" title="Выбрать цвет подписей и вторичного текста">
+                  <input type="color" class="color-swatch-input" id="clr-textSub" data-color-key="textSub" aria-label="Вторичный текст" />
+                </label>
+                <span class="color-token-name" title="Подписи, пояснения, оси графиков и вторичные метки">Вторичный текст</span>
+                <input type="text" class="lg-input color-hex-input" id="hex-textSub" data-color-hex="textSub" maxlength="7" spellcheck="false" autocomplete="off" aria-label="HEX вторичный текст" />
+                <button type="button" class="color-reset-one-btn" data-color-reset="textSub" data-action="resetSinglePanelColor" data-arg="textSub" title="Сбросить цвет" aria-label="Сбросить вторичный текст">↺</button>
+              </div>
+              <div class="color-token-row" data-color-row="borderColor">
+                <label class="color-swatch-wrap" title="Выбрать цвет рамок и разделителей">
+                  <input type="color" class="color-swatch-input" id="clr-borderColor" data-color-key="borderColor" aria-label="Границы и рамки" />
+                </label>
+                <span class="color-token-name" title="Контуры карточек, кнопок, разделителей и сетки графиков">Границы и рамки</span>
+                <input type="text" class="lg-input color-hex-input" id="hex-borderColor" data-color-hex="borderColor" maxlength="7" spellcheck="false" autocomplete="off" aria-label="HEX границы и рамки" />
+                <button type="button" class="color-reset-one-btn" data-color-reset="borderColor" data-action="resetSinglePanelColor" data-arg="borderColor" title="Сбросить цвет" aria-label="Сбросить границы">↺</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="bento-tile color-group-tile">
+            <span class="bento-tile-title" data-i18n-ru="Акценты и элементы" data-i18n-en="Accents & Controls">Акценты и элементы</span>
+            <div class="color-token-list">
+              <div class="color-token-row" data-color-row="accent">
+                <label class="color-swatch-wrap" title="Выбрать главный акцентный цвет">
+                  <input type="color" class="color-swatch-input" id="clr-accent" data-color-key="accent" aria-label="Главный акцент" />
+                </label>
+                <span class="color-token-name" title="Тумблеры ON, индикаторы прогресса, живые статусы и подсветка">Главный акцент</span>
+                <input type="text" class="lg-input color-hex-input" id="hex-accent" data-color-hex="accent" maxlength="7" spellcheck="false" autocomplete="off" aria-label="HEX главный акцент" />
+                <button type="button" class="color-reset-one-btn" data-color-reset="accent" data-action="resetSinglePanelColor" data-arg="accent" title="Сбросить цвет" aria-label="Сбросить главный акцент">↺</button>
+              </div>
+              <div class="color-token-row" data-color-row="activeBg">
+                <label class="color-swatch-wrap" title="Выбрать цвет активных кнопок и выбранных вкладок">
+                  <input type="color" class="color-swatch-input" id="clr-activeBg" data-color-key="activeBg" aria-label="Активные кнопки" />
+                </label>
+                <span class="color-token-name" title="Заливка активных кнопок, сегментов и выбранных режимов">Активные кнопки</span>
+                <input type="text" class="lg-input color-hex-input" id="hex-activeBg" data-color-hex="activeBg" maxlength="7" spellcheck="false" autocomplete="off" aria-label="HEX активные кнопки" />
+                <button type="button" class="color-reset-one-btn" data-color-reset="activeBg" data-action="resetSinglePanelColor" data-arg="activeBg" title="Сбросить цвет" aria-label="Сбросить активные кнопки">↺</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="bento-tile color-group-tile">
+            <span class="bento-tile-title" data-i18n-ru="Статусы, графики и карта" data-i18n-en="Statuses, Charts & Graph">Статусы, графики и карта</span>
+            <div class="color-token-list">
+              <div class="color-token-row" data-color-row="statusOk">
+                <label class="color-swatch-wrap" title="Выбрать цвет статуса Успех и слоя RAM">
+                  <input type="color" class="color-swatch-input" id="clr-statusOk" data-color-key="statusOk" aria-label="Успех и RAM" />
+                </label>
+                <span class="color-token-name" title="Успешные проверки, нормальное состояние и слой RAM на графиках">Успех / RAM</span>
+                <input type="text" class="lg-input color-hex-input" id="hex-statusOk" data-color-hex="statusOk" maxlength="7" spellcheck="false" autocomplete="off" aria-label="HEX успех и RAM" />
+                <button type="button" class="color-reset-one-btn" data-color-reset="statusOk" data-action="resetSinglePanelColor" data-arg="statusOk" title="Сбросить цвет" aria-label="Сбросить успех">↺</button>
+              </div>
+              <div class="color-token-row" data-color-row="statusWarn">
+                <label class="color-swatch-wrap" title="Выбрать цвет предупреждений и слоя CPU">
+                  <input type="color" class="color-swatch-input" id="clr-statusWarn" data-color-key="statusWarn" aria-label="Предупреждения и CPU" />
+                </label>
+                <span class="color-token-name" title="Предупреждения, осторожные действия и слой CPU на графиках">Предупр. / CPU</span>
+                <input type="text" class="lg-input color-hex-input" id="hex-statusWarn" data-color-hex="statusWarn" maxlength="7" spellcheck="false" autocomplete="off" aria-label="HEX предупреждения и CPU" />
+                <button type="button" class="color-reset-one-btn" data-color-reset="statusWarn" data-action="resetSinglePanelColor" data-arg="statusWarn" title="Сбросить цвет" aria-label="Сбросить предупреждения">↺</button>
+              </div>
+              <div class="color-token-row" data-color-row="statusErr">
+                <label class="color-swatch-wrap" title="Выбрать цвет ошибок и опасных кнопок">
+                  <input type="color" class="color-swatch-input" id="clr-statusErr" data-color-key="statusErr" aria-label="Ошибки и опасное" />
+                </label>
+                <span class="color-token-name" title="Ошибки, критичные алерты, циклы в графе и кнопки удаления">Ошибки / опасное</span>
+                <input type="text" class="lg-input color-hex-input" id="hex-statusErr" data-color-hex="statusErr" maxlength="7" spellcheck="false" autocomplete="off" aria-label="HEX ошибки" />
+                <button type="button" class="color-reset-one-btn" data-color-reset="statusErr" data-action="resetSinglePanelColor" data-arg="statusErr" title="Сбросить цвет" aria-label="Сбросить ошибки">↺</button>
+              </div>
+              <div class="color-token-row" data-color-row="statusInfo">
+                <label class="color-swatch-wrap" title="Выбрать цвет инфо-акцента, GPU и карты проекта">
+                  <input type="color" class="color-swatch-input" id="clr-statusInfo" data-color-key="statusInfo" aria-label="Инфо и GPU" />
+                </label>
+                <span class="color-token-name" title="Информационные бейджи, слой GPU на графиках и фокус карты проекта">Инфо / GPU / карта</span>
+                <input type="text" class="lg-input color-hex-input" id="hex-statusInfo" data-color-hex="statusInfo" maxlength="7" spellcheck="false" autocomplete="off" aria-label="HEX инфо и GPU" />
+                <button type="button" class="color-reset-one-btn" data-color-reset="statusInfo" data-action="resetSinglePanelColor" data-arg="statusInfo" title="Сбросить цвет" aria-label="Сбросить инфо">↺</button>
+              </div>
+            </div>
           </div>
         </div>
       </section>

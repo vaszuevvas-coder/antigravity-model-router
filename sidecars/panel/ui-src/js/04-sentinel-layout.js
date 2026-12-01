@@ -1125,6 +1125,12 @@
         case 'removeFederatedPeer': removeFederatedPeer(arg); break;
         case 'backupProfile': backupProfile(); break;
         case 'restoreProfile': restoreProfile(); break;
+        case 'setPanelThemeMode': if (typeof setPanelThemeMode === 'function') setPanelThemeMode(arg); break;
+        case 'applyPanelColorPreset': if (typeof applyPanelColorPreset === 'function') applyPanelColorPreset(arg); break;
+        case 'resetSinglePanelColor': if (typeof resetSinglePanelColor === 'function') resetSinglePanelColor(arg); break;
+        case 'resetPanelColorsTheme': if (typeof resetPanelColorsTheme === 'function') resetPanelColorsTheme(); break;
+        case 'resetPanelColorsAll': if (typeof resetPanelColorsAll === 'function') resetPanelColorsAll(); break;
+        case 'fixPanelColorContrast': if (typeof fixPanelColorContrast === 'function') fixPanelColorContrast(); break;
         case 'setRamBudget': setRamBudget(Number(arg)); break;
         case 'saveExpertGpuConfig': saveExpertGpuConfig(); break;
         case 'toggleSubagentsList': toggleSubagentsList(arg, actionEl); break;
@@ -1175,8 +1181,11 @@
         case 'jumpToPanelSection': if (typeof jumpToPanelSection === 'function') jumpToPanelSection(arg); break;
         case 'toggleInlineSection': if (typeof toggleInlineSection === 'function') toggleInlineSection(arg); break;
         case 'setPanelFullTab': if (typeof setPanelFullTab === 'function') setPanelFullTab(arg); break;
+        case 'setBehaviorTopView': if (typeof setBehaviorTopView === 'function') setBehaviorTopView(arg); break;
         case 'setBugsTopView': if (typeof setBugsTopView === 'function') setBugsTopView(arg); break;
         case 'setBugsSubTab': if (typeof setBugsSubTab === 'function') setBugsSubTab(arg); break;
+        case 'setMemoryTopView': if (typeof setMemoryTopView === 'function') setMemoryTopView(arg); break;
+        case 'setSettingsTopView': if (typeof setSettingsTopView === 'function') setSettingsTopView(arg); break;
         case 'toggleSentinelFindingsShowAll': {
           if (typeof window !== 'undefined') {
             window.__sentinelFindingsShowAll = !window.__sentinelFindingsShowAll;

@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-lQQddJTII5YQczN6qJKZJdzt5t55dXa9lPk35bdjLZ0='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-6sJzHkiZOzXicia8ibbJfE5Os/aeOgjrgQpEe8SFu/s='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -46,6 +46,12 @@
       --swiss-teal-soft: #99f6e4;
       --swiss-ink-dark: #0b0c0f;
       --swiss-sand-soft: #f0b889;
+      --accent-rgb: 45, 212, 191;
+      --ok-rgb: 56, 178, 172;
+      --warn-rgb: 212, 140, 87;
+      --err-rgb: 240, 72, 72;
+      --info-rgb: 94, 162, 255;
+      --border-rgb: 255, 255, 255;
       --gpu-chart-accent: #cbd5e1;
       --gpu-chart-soft: #e2e8f0;
       --orb-a: transparent;
@@ -11926,7 +11932,11 @@
       margin-left: auto;
     }
 
-    /* Section visual order inside Bugs / Memory / Settings */
+    /* Section visual order inside Behavior / Bugs / Memory / Settings */
+    .full-workspace-shell > .window-body .bugs-top-view-bar { order: 0; }
+    .full-workspace-shell > .window-body #agentModeCard { order: 10; }
+    .full-workspace-shell > .window-body #swarmBehaviorCard { order: 20; }
+    .full-workspace-shell > .window-body #skillProfilesFieldset { order: 30; }
     .full-workspace-shell > .window-body #sentinelSectionCard { order: 10; }
     .full-workspace-shell > .window-body #intelligenceBayesianCard { order: 20; }
     .full-workspace-shell > .window-body #checkpointsCard { order: 30; }
@@ -11934,6 +11944,7 @@
     .full-workspace-shell > .window-body #memoryContextCard { order: 10; }
     .full-workspace-shell > .window-body #expertKnowledgeBox { order: 20; }
     .full-workspace-shell > .window-body #expertProfileCard { order: 10; }
+    .full-workspace-shell > .window-body #panelAppearanceCard { order: 15; }
     .full-workspace-shell > .window-body #expertGuardrailsCard { order: 20; }
     .full-workspace-shell > .window-body #skillsSectionCard { order: 30; }
 
@@ -12417,21 +12428,21 @@
     body:not([data-panel-theme="swiss_mono_light"]) button.win-btn.win-btn-danger,
     body:not([data-panel-theme="swiss_mono_light"]) .win-btn.win-btn-danger {
       color: var(--c-crimson-soft) !important;
-      border-color: rgba(240, 72, 72, 0.42) !important;
-      background: rgba(240, 72, 72, 0.08) !important;
+      border-color: rgba(var(--err-rgb), 0.42) !important;
+      background: rgba(var(--err-rgb), 0.08) !important;
     }
 
     .win-btn-danger:hover,
     body:not([data-panel-theme="swiss_mono_light"]) button.win-btn.win-btn-danger:hover:not(:disabled),
     body:not([data-panel-theme="swiss_mono_light"]) .win-btn.win-btn-danger:hover:not(:disabled) {
       color: var(--c-crimson-pale) !important;
-      border-color: rgba(240, 72, 72, 0.72) !important;
-      background: rgba(240, 72, 72, 0.18) !important;
+      border-color: rgba(var(--err-rgb), 0.72) !important;
+      background: rgba(var(--err-rgb), 0.18) !important;
     }
 
     /* Healthy progress bars & live task accents -> calm teal instead of red alarm */
     body:not([data-panel-theme="swiss_mono_light"]) .ag-chat-task-item {
-      border-left-color: rgba(45, 212, 191, 0.55);
+      border-left-color: rgba(var(--accent-rgb), 0.55);
     }
 
     body:not([data-panel-theme="swiss_mono_light"]) .ag-chat-task-item.is-error,
@@ -12441,7 +12452,7 @@
 
     body:not([data-panel-theme="swiss_mono_light"]) .ag-bloom-dot {
       background: var(--swiss-teal-bright);
-      box-shadow: 0 0 6px rgba(45, 212, 191, 0.5);
+      box-shadow: 0 0 6px rgba(var(--accent-rgb), 0.5);
     }
 
     body:not([data-panel-theme="swiss_mono_light"]) .ag-bloom-dot.idle {
@@ -13014,24 +13025,24 @@
     }
 
     body:not([data-panel-theme="swiss_mono_light"]) .hw-optical-unit.is-standby .hw-unit-badge {
-      background: rgba(45, 212, 191, 0.65);
+      background: rgba(var(--accent-rgb), 0.65);
       box-shadow: none;
     }
 
     body:not([data-panel-theme="swiss_mono_light"]) .hw-optical-unit.cpu-unit {
       --unit-accent: var(--status-warn);
       --unit-accent-2: var(--c-amber-ochre);
-      --u-rgb: 212, 140, 87;
+      --u-rgb: var(--warn-rgb);
       --u-bright: var(--swiss-sand-soft);
     }
 
     body:not([data-panel-theme="swiss_mono_light"]) .hw-optical-unit.cpu-unit.is-working {
-      border-color: rgba(212, 140, 87, 0.56);
+      border-color: rgba(var(--warn-rgb), 0.56);
     }
 
     body:not([data-panel-theme="swiss_mono_light"]) .hw-optical-unit.cpu-unit.is-working .hw-unit-badge {
       background: var(--status-warn);
-      box-shadow: 0 0 6px rgba(212, 140, 87, 0.75);
+      box-shadow: 0 0 6px rgba(var(--warn-rgb), 0.75);
     }
 
     .hw-quick-actions-bar {
@@ -13331,10 +13342,11 @@
       }
     }
 
-    /* 9. Bugs tab: 2 top-level views, NO nested scroll-trap, readable KPI labels, clean wrapping */
+    /* 9. Top-level segmented view bar (Bugs / Behavior / Memory / Settings): clean single-screen sub-views */
     .bugs-top-view-bar {
       display: flex;
       align-items: center;
+      flex-wrap: wrap;
       gap: 6px;
       margin-bottom: 8px;
       padding: 3px;
@@ -13345,11 +13357,19 @@
 
     .bugs-top-view-bar .win-btn {
       flex: 1 1 0;
+      min-width: 112px;
       justify-content: center;
       gap: 6px;
       padding: 5px 10px;
       font-size: 11px;
       font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .bugs-top-view-bar.is-4-tabs .win-btn {
+      flex: 1 1 calc(25% - 6px);
+      min-width: 102px;
+      padding: 5px 8px;
     }
 
     body[data-full-tab="bugs"][data-bugs-view="sentinel"] #intelligenceBayesianCard,
@@ -13359,6 +13379,38 @@
     }
 
     body[data-full-tab="bugs"][data-bugs-view="barriers"] #sentinelSectionCard {
+      display: none !important;
+    }
+
+    /* Behavior top-view visibility */
+    body[data-full-tab="behavior"]:not([data-behavior-view="swarm"]):not([data-behavior-view="design"]) #swarmBehaviorCard,
+    body[data-full-tab="behavior"]:not([data-behavior-view="swarm"]):not([data-behavior-view="design"]) #skillProfilesFieldset,
+    body[data-full-tab="behavior"][data-behavior-view="swarm"] #agentModeCard,
+    body[data-full-tab="behavior"][data-behavior-view="swarm"] #skillProfilesFieldset,
+    body[data-full-tab="behavior"][data-behavior-view="design"] #agentModeCard,
+    body[data-full-tab="behavior"][data-behavior-view="design"] #swarmBehaviorCard {
+      display: none !important;
+    }
+
+    /* Memory top-view visibility */
+    body[data-full-tab="memory"]:not([data-memory-view="knowledge"]) #expertKnowledgeBox,
+    body[data-full-tab="memory"][data-memory-view="knowledge"] #memoryContextCard {
+      display: none !important;
+    }
+
+    /* Settings top-view visibility */
+    body[data-full-tab="settings"]:not([data-settings-view="appearance"]):not([data-settings-view="safety"]):not([data-settings-view="skills"]) #panelAppearanceCard,
+    body[data-full-tab="settings"]:not([data-settings-view="appearance"]):not([data-settings-view="safety"]):not([data-settings-view="skills"]) #expertGuardrailsCard,
+    body[data-full-tab="settings"]:not([data-settings-view="appearance"]):not([data-settings-view="safety"]):not([data-settings-view="skills"]) #skillsSectionCard,
+    body[data-full-tab="settings"][data-settings-view="appearance"] #expertProfileCard,
+    body[data-full-tab="settings"][data-settings-view="appearance"] #expertGuardrailsCard,
+    body[data-full-tab="settings"][data-settings-view="appearance"] #skillsSectionCard,
+    body[data-full-tab="settings"][data-settings-view="safety"] #expertProfileCard,
+    body[data-full-tab="settings"][data-settings-view="safety"] #panelAppearanceCard,
+    body[data-full-tab="settings"][data-settings-view="safety"] #skillsSectionCard,
+    body[data-full-tab="settings"][data-settings-view="skills"] #expertProfileCard,
+    body[data-full-tab="settings"][data-settings-view="skills"] #panelAppearanceCard,
+    body[data-full-tab="settings"][data-settings-view="skills"] #expertGuardrailsCard {
       display: none !important;
     }
 
@@ -13785,8 +13837,8 @@
       gap: 10px;
       padding: 10px 12px;
       border-radius: var(--r-md);
-      background: rgba(45, 212, 191, 0.04);
-      border: 1px solid rgba(45, 212, 191, 0.16);
+      background: rgba(var(--accent-rgb), 0.04);
+      border: 1px solid rgba(var(--accent-rgb), 0.16);
       color: var(--text-sub);
       font-size: 11px;
       line-height: 1.4;
@@ -13909,6 +13961,12 @@
       --swiss-teal-bright: #0f766e;
       --swiss-sand-soft: #92400e;
       --swiss-ink-dark: #ffffff;
+      --accent-rgb: 13, 115, 104;
+      --ok-rgb: 13, 115, 104;
+      --warn-rgb: 180, 83, 9;
+      --err-rgb: 220, 38, 38;
+      --info-rgb: 2, 132, 199;
+      --border-rgb: 9, 9, 11;
       --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.05);
       --c-surface-elev: #ffffff;
       --c-surface-alt: #f4f4f5;
@@ -15738,6 +15796,237 @@
       white-space: nowrap;
     }
 
+    /* =========================================================================
+       Appearance & Full Color Palette Customizer (#panelAppearanceCard)
+       ========================================================================= */
+    .color-palette-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .color-palette-head-actions {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-left: auto;
+    }
+
+    .color-palette-presets-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-bottom: 10px;
+      padding: 9px 10px;
+      border-radius: var(--r-md);
+      background: var(--glass-inset);
+      border: 1px solid var(--border-hairline);
+    }
+
+    .color-palette-presets-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .color-palette-section-lbl {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-main);
+    }
+
+    .color-palette-mode-badge {
+      font-size: 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: var(--text-sub);
+      padding: 2px 7px;
+      border-radius: var(--r-sm);
+      background: var(--glass-card);
+      border: 1px solid var(--border-hairline);
+    }
+
+    .color-palette-presets-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .color-preset-chip {
+      display: inline-flex !important;
+      align-items: center;
+      gap: 6px;
+      min-height: 28px;
+      padding: 4px 9px !important;
+      font-size: 11px !important;
+    }
+
+    .color-preset-dots {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      flex: 0 0 auto;
+    }
+
+    .color-preset-dots i {
+      display: inline-block;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      border: 1px solid var(--border-strong);
+    }
+
+    .color-contrast-warn {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+      padding: 8px 10px;
+      border-radius: var(--r-md);
+      background: rgba(var(--warn-rgb), 0.12);
+      border: 1px solid rgba(var(--warn-rgb), 0.45);
+      color: var(--text-main);
+      font-size: 11px;
+    }
+
+    .color-contrast-warn[hidden] {
+      display: none !important;
+    }
+
+    .color-palette-groups {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
+      gap: 8px;
+    }
+
+    .color-group-tile {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .color-token-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .color-token-row {
+      display: grid;
+      grid-template-columns: 28px minmax(0, 1fr) 74px 26px;
+      align-items: center;
+      gap: 7px;
+      padding: 4px 6px;
+      border-radius: var(--r-sm);
+      background: var(--glass-inset);
+      border: 1px solid var(--border-hairline);
+      transition: border-color 140ms ease, background 140ms ease;
+    }
+
+    .color-token-row.is-customized {
+      border-color: rgba(var(--accent-rgb), 0.48);
+    }
+
+    .color-swatch-wrap {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--border-strong);
+      overflow: hidden;
+      cursor: pointer;
+      flex: 0 0 auto;
+    }
+
+    .color-swatch-wrap:focus-within {
+      outline: 2px solid var(--accent-cyan);
+      outline-offset: 1px;
+    }
+
+    .color-swatch-input {
+      appearance: none;
+      -webkit-appearance: none;
+      width: 34px;
+      height: 34px;
+      padding: 0;
+      margin: -4px;
+      border: 0;
+      background: transparent;
+      cursor: pointer;
+    }
+
+    .color-swatch-input::-webkit-color-swatch-wrapper {
+      padding: 0;
+    }
+
+    .color-swatch-input::-webkit-color-swatch {
+      border: 0;
+    }
+
+    .color-token-name {
+      font-size: 11px;
+      color: var(--text-main);
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .color-hex-input {
+      width: 74px !important;
+      min-width: 0 !important;
+      height: 26px !important;
+      padding: 2px 6px !important;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important;
+      font-size: 10.5px !important;
+      text-align: center;
+      text-transform: lowercase;
+    }
+
+    .color-reset-one-btn {
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      padding: 0;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--border-subtle);
+      background: var(--glass-card);
+      color: var(--text-sub);
+      font-size: 12px;
+      line-height: 1;
+      cursor: pointer;
+      transition: background 140ms ease, color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+    }
+
+    .color-reset-one-btn:hover:not(:disabled) {
+      background: var(--glass-hover);
+      color: var(--text-main);
+      border-color: var(--border-strong);
+    }
+
+    .color-reset-one-btn:focus-visible {
+      outline: 2px solid var(--accent-cyan);
+      outline-offset: 1px;
+    }
+
+    .color-reset-one-btn:disabled {
+      opacity: 0.28;
+      cursor: default;
+    }
+
+
 
 
   </style>
@@ -16130,6 +16419,20 @@
           </div>
         </div>
       </section>
+
+      <!-- 2. ПОВЕДЕНИЕ: ВЕРХНЕЕ РАЗДЕЛЕНИЕ НА РЕЖИМ, РОЙ И ДИЗАЙН-ВИТРИНУ -->
+      <div class="bugs-top-view-bar" id="behaviorTopViewBar" data-tab-panel="behavior" role="tablist" aria-label="Разделы вкладки Поведение">
+        <button type="button" class="win-btn active" role="tab" aria-selected="true" data-behavior-view-tab="mode" data-action="setBehaviorTopView" data-arg="mode" title="Советник или автопилот, матрица S–XL, интервью Grill-Me, авто-ТЗ и стиль ответов">
+          <span data-i18n-ru="Режим и матрица" data-i18n-en="Mode &amp; Matrix">Режим и матрица</span>
+        </button>
+        <button type="button" class="win-btn" role="tab" aria-selected="false" data-behavior-view-tab="swarm" data-action="setBehaviorTopView" data-arg="swarm" title="Параллельный Командный Рой (/swarm), модель воркеров, ревизор @verifier и страховка квоты">
+          <span data-i18n-ru="Командный Рой" data-i18n-en="Team Swarm">Командный Рой</span>
+          <span class="bento-tab-count" id="behaviorTopCountSwarm"></span>
+        </button>
+        <button type="button" class="win-btn" role="tab" aria-selected="false" data-behavior-view-tab="design" data-action="setBehaviorTopView" data-arg="design" title="Превью дизайна до кода, витрина A/B/C и локальные веб-референсы">
+          <span data-i18n-ru="Дизайн-витрина" data-i18n-en="Design Showcase">Дизайн-витрина</span>
+        </button>
+      </div>
 
       <!-- 2. ПОВЕДЕНИЕ: МАТРИЦА S–XL И РЕЖИМ РАБОТЫ АГЕНТА -->
       <section class="lg-card editorial-section behavior-matrix-section" id="agentModeCard" data-tab-panel="behavior">
@@ -17238,6 +17541,17 @@
         </div>
       </section>
 
+      <!-- 6. ПАМЯТЬ: ВЕРХНЕЕ РАЗДЕЛЕНИЕ НА КОНТЕКСТ/РАЗВЕДКУ И БАЗУ ОПЫТА -->
+      <div class="bugs-top-view-bar" id="memoryTopViewBar" data-tab-panel="memory" role="tablist" aria-label="Разделы вкладки Память">
+        <button type="button" class="win-btn active" role="tab" aria-selected="true" data-memory-view-tab="context" data-action="setMemoryTopView" data-arg="context" title="Бюджет эпохи, порог сжатия контекста и 12 модулей разведки кода">
+          <span data-i18n-ru="Контекст и разведка" data-i18n-en="Context &amp; Recon">Контекст и разведка</span>
+        </button>
+        <button type="button" class="win-btn" role="tab" aria-selected="false" data-memory-view-tab="knowledge" data-action="setMemoryTopView" data-arg="knowledge" title="NVMe-память SQLite, Skill Crystallizer, рецепты побед, инстинкты и связанные репозитории">
+          <span data-i18n-ru="База опыта (SQLite)" data-i18n-en="Knowledge Base (SQLite)">База опыта (SQLite)</span>
+          <span class="bento-tab-count" id="memoryTopCountKnowledge"></span>
+        </button>
+      </div>
+
       <!-- 6. ПАМЯТЬ: КОНТЕКСТ ЭПОХИ И РАЗВЕДКА КОДА -->
       <section class="lg-card editorial-section" id="memoryContextCard" data-tab-panel="memory">
         <div class="lg-card-head">
@@ -17457,6 +17771,23 @@
         </div>
       </section>
 
+      <!-- 7. НАСТРОЙКИ: ВЕРХНЕЕ РАЗДЕЛЕНИЕ НА ПРОФИЛЬ, ОФОРМЛЕНИЕ, БЕЗОПАСНОСТЬ И НАВЫКИ -->
+      <div class="bugs-top-view-bar is-4-tabs" id="settingsTopViewBar" data-tab-panel="settings" role="tablist" aria-label="Разделы вкладки Настройки">
+        <button type="button" class="win-btn active" role="tab" aria-selected="true" data-settings-view-tab="profile" data-action="setSettingsTopView" data-arg="profile" title="Язык интерфейса RU/EN, тариф подписки Pro/Ultra и резервная копия профиля">
+          <span data-i18n-ru="Язык и профиль" data-i18n-en="Language &amp; Profile">Язык и профиль</span>
+        </button>
+        <button type="button" class="win-btn" role="tab" aria-selected="false" data-settings-view-tab="appearance" data-action="setSettingsTopView" data-arg="appearance" title="Тёмная и светлая тема, готовые палитры и тонкая настройка всех цветов интерфейса">
+          <span data-i18n-ru="Оформление" data-i18n-en="Appearance">Оформление</span>
+        </button>
+        <button type="button" class="win-btn" role="tab" aria-selected="false" data-settings-view-tab="safety" data-action="setSettingsTopView" data-arg="safety" title="Профиль хуков, защита правок, 12 контуров безопасности, Unlazy Gate и AgentShield">
+          <span data-i18n-ru="Хуки и щиты" data-i18n-en="Hooks &amp; Safety">Хуки и щиты</span>
+        </button>
+        <button type="button" class="win-btn" role="tab" aria-selected="false" data-settings-view-tab="skills" data-action="setSettingsTopView" data-arg="skills" title="Поиск, импорт и управление авто-навыками ИИ-Пилота (SKILL.md)">
+          <span data-i18n-ru="Навыки" data-i18n-en="Skills">Навыки</span>
+          <span class="bento-tab-count" id="settingsTopCountSkills"></span>
+        </button>
+      </div>
+
       <!-- 7. НАСТРОЙКИ: НАВЫКИ ИИ-ПИЛОТА -->
       <section class="lg-card editorial-section" id="skillsSectionCard" data-tab-panel="settings">
         <div class="lg-card-head">
@@ -17666,6 +17997,156 @@
           </div>
           <div id="agentShieldSummary" hidden style="font-size: 10.5px; color: var(--text-sub); margin-top: 6px;">
             Аудит конфигов MCP, хуков и <code>SKILL.md</code> на секреты и prompt-injection.
+          </div>
+        </div>
+      </section>
+
+      <!-- ОФОРМЛЕНИЕ И ПАЛИТРА ЦВЕТОВ (вкладка Настройки) -->
+      <section class="lg-card editorial-section" id="panelAppearanceCard" data-tab-panel="settings">
+        <div class="lg-card-head color-palette-card-head">
+          <span class="lg-card-title" title="Тонкая настройка всех цветов интерфейса, статусов, графиков и карты проекта раздельно для тёмной и светлой тем">Оформление и палитра цветов</span>
+          <div class="color-palette-head-actions">
+            <div class="win-btn-group color-mode-switch" id="colorPaletteThemeGroup" role="group" aria-label="Редактируемая тема">
+              <button type="button" class="win-btn" data-color-mode="glass_teal" data-action="setPanelThemeMode" data-arg="glass_teal" title="Настроить цвета тёмной темы">Тёмная</button>
+              <button type="button" class="win-btn" data-color-mode="swiss_mono_light" data-action="setPanelThemeMode" data-arg="swiss_mono_light" title="Настроить цвета светлой темы">Светлая</button>
+            </div>
+            <button type="button" class="win-btn" id="btnResetThemeColors" data-action="resetPanelColorsTheme" title="Вернуть стандартные цвета только для текущей темы">Сбросить тему</button>
+            <button type="button" class="win-btn win-btn-caution" id="btnResetAllColors" data-action="resetPanelColorsAll" title="Сбросить пользовательские цвета для обеих тем">Сбросить всё</button>
+          </div>
+        </div>
+
+        <div class="color-palette-presets-wrap">
+          <div class="color-palette-presets-head">
+            <span class="color-palette-section-lbl" data-i18n-ru="Готовые палитры" data-i18n-en="Palette presets">Готовые палитры</span>
+            <span class="color-palette-mode-badge" id="colorPaletteModeBadge">Тёмная тема · по умолчанию</span>
+          </div>
+          <div class="color-palette-presets-row" id="colorPalettePresetsRow" role="group" aria-label="Готовые цветовые палитры"></div>
+        </div>
+
+        <div class="color-contrast-warn" id="colorPaletteContrastWarn" hidden role="status" aria-live="polite">
+          <span class="color-contrast-warn-text" id="colorPaletteContrastText">Низкий контраст текста и фона</span>
+          <button type="button" class="win-btn" id="btnFixColorContrast" data-action="fixPanelColorContrast" title="Автоматически подобрать контрастный цвет текста под текущий фон карточек">Исправить контраст</button>
+        </div>
+
+        <div class="color-palette-groups" id="colorPaletteGroups">
+          <div class="bento-tile color-group-tile">
+            <span class="bento-tile-title" data-i18n-ru="Фон и поверхности" data-i18n-en="Background & Surfaces">Фон и поверхности</span>
+            <div class="color-token-list">
+              <div class="color-token-row" data-color-row="bgCanvas">
+                <label class="color-swatch-wrap" title="Выбрать цвет основного фона окна и графа">
+                  <input type="color" class="color-swatch-input" id="clr-bgCanvas" data-color-key="bgCanvas" aria-label="Фон окна" />
+                </label>
+                <span class="color-token-name" title="Основной фон окна, треков и полотна карты проекта">Фон окна</span>
+                <input type="text" class="lg-input color-hex-input" id="hex-bgCanvas" data-color-hex="bgCanvas" maxlength="7" spellcheck="false" autocomplete="off" aria-label="HEX фон окна" />
+                <button type="button" class="color-reset-one-btn" data-color-reset="bgCanvas" data-action="resetSinglePanelColor" data-arg="bgCanvas" title="Сбросить цвет" aria-label="Сбросить фон окна">↺</button>
+              </div>
+              <div class="color-token-row" data-color-row="shellBg">
+                <label class="color-swatch-wrap" title="Выбрать цвет бокового меню и оболочки">
+                  <input type="color" class="color-swatch-input" id="clr-shellBg" data-color-key="shellBg" aria-label="Оболочка и меню" />
+                </label>
+                <span class="color-token-name" title="Фон рабочей оболочки, левого меню и вложенных секций">Оболочка и меню</span>
+                <input type="text" class="lg-input color-hex-input" id="hex-shellBg" data-color-hex="shellBg" maxlength="7" spellcheck="false" autocomplete="off" aria-label="HEX оболочка и меню" />
+                <button type="button" class="color-reset-one-btn" data-color-reset="shellBg" data-action="resetSinglePanelColor" data-arg="shellBg" title="Сбросить цвет" aria-label="Сбросить оболочку">↺</button>
+              </div>
+              <div class="color-token-row" data-color-row="cardBg">
+                <label class="color-swatch-wrap" title="Выбрать цвет карточек и плиток">
+                  <input type="color" class="color-swatch-input" id="clr-cardBg" data-color-key="cardBg" aria-label="Карточки" />
+                </label>
+                <span class="color-token-name" title="Фон карточек, диалогов, инспектора и плиток настроек">Карточки</span>
+                <input type="text" class="lg-input color-hex-input" id="hex-cardBg" data-color-hex="cardBg" maxlength="7" spellcheck="false" autocomplete="off" aria-label="HEX карточки" />
+                <button type="button" class="color-reset-one-btn" data-color-reset="cardBg" data-action="resetSinglePanelColor" data-arg="cardBg" title="Сбросить цвет" aria-label="Сбросить карточки">↺</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="bento-tile color-group-tile">
+            <span class="bento-tile-title" data-i18n-ru="Текст и границы" data-i18n-en="Text & Borders">Текст и границы</span>
+            <div class="color-token-list">
+              <div class="color-token-row" data-color-row="textMain">
+                <label class="color-swatch-wrap" title="Выбрать цвет основного текста и заголовков">
+                  <input type="color" class="color-swatch-input" id="clr-textMain" data-color-key="textMain" aria-label="Основной текст" />
+                </label>
+                <span class="color-token-name" title="Заголовки, значения метрик и основной текст интерфейса">Основной текст</span>
+                <input type="text" class="lg-input color-hex-input" id="hex-textMain" data-color-hex="textMain" maxlength="7" spellcheck="false" autocomplete="off" aria-label="HEX основной текст" />
+                <button type="button" class="color-reset-one-btn" data-color-reset="textMain" data-action="resetSinglePanelColor" data-arg="textMain" title="Сбросить цвет" aria-label="Сбросить основной текст">↺</button>
+              </div>
+              <div class="color-token-row" data-color-row="textSub">
+                <label class="color-swatch-wrap" title="Выбрать цвет подписей и вторичного текста">
+                  <input type="color" class="color-swatch-input" id="clr-textSub" data-color-key="textSub" aria-label="Вторичный текст" />
+                </label>
+                <span class="color-token-name" title="Подписи, пояснения, оси графиков и вторичные метки">Вторичный текст</span>
+                <input type="text" class="lg-input color-hex-input" id="hex-textSub" data-color-hex="textSub" maxlength="7" spellcheck="false" autocomplete="off" aria-label="HEX вторичный текст" />
+                <button type="button" class="color-reset-one-btn" data-color-reset="textSub" data-action="resetSinglePanelColor" data-arg="textSub" title="Сбросить цвет" aria-label="Сбросить вторичный текст">↺</button>
+              </div>
+              <div class="color-token-row" data-color-row="borderColor">
+                <label class="color-swatch-wrap" title="Выбрать цвет рамок и разделителей">
+                  <input type="color" class="color-swatch-input" id="clr-borderColor" data-color-key="borderColor" aria-label="Границы и рамки" />
+                </label>
+                <span class="color-token-name" title="Контуры карточек, кнопок, разделителей и сетки графиков">Границы и рамки</span>
+                <input type="text" class="lg-input color-hex-input" id="hex-borderColor" data-color-hex="borderColor" maxlength="7" spellcheck="false" autocomplete="off" aria-label="HEX границы и рамки" />
+                <button type="button" class="color-reset-one-btn" data-color-reset="borderColor" data-action="resetSinglePanelColor" data-arg="borderColor" title="Сбросить цвет" aria-label="Сбросить границы">↺</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="bento-tile color-group-tile">
+            <span class="bento-tile-title" data-i18n-ru="Акценты и элементы" data-i18n-en="Accents & Controls">Акценты и элементы</span>
+            <div class="color-token-list">
+              <div class="color-token-row" data-color-row="accent">
+                <label class="color-swatch-wrap" title="Выбрать главный акцентный цвет">
+                  <input type="color" class="color-swatch-input" id="clr-accent" data-color-key="accent" aria-label="Главный акцент" />
+                </label>
+                <span class="color-token-name" title="Тумблеры ON, индикаторы прогресса, живые статусы и подсветка">Главный акцент</span>
+                <input type="text" class="lg-input color-hex-input" id="hex-accent" data-color-hex="accent" maxlength="7" spellcheck="false" autocomplete="off" aria-label="HEX главный акцент" />
+                <button type="button" class="color-reset-one-btn" data-color-reset="accent" data-action="resetSinglePanelColor" data-arg="accent" title="Сбросить цвет" aria-label="Сбросить главный акцент">↺</button>
+              </div>
+              <div class="color-token-row" data-color-row="activeBg">
+                <label class="color-swatch-wrap" title="Выбрать цвет активных кнопок и выбранных вкладок">
+                  <input type="color" class="color-swatch-input" id="clr-activeBg" data-color-key="activeBg" aria-label="Активные кнопки" />
+                </label>
+                <span class="color-token-name" title="Заливка активных кнопок, сегментов и выбранных режимов">Активные кнопки</span>
+                <input type="text" class="lg-input color-hex-input" id="hex-activeBg" data-color-hex="activeBg" maxlength="7" spellcheck="false" autocomplete="off" aria-label="HEX активные кнопки" />
+                <button type="button" class="color-reset-one-btn" data-color-reset="activeBg" data-action="resetSinglePanelColor" data-arg="activeBg" title="Сбросить цвет" aria-label="Сбросить активные кнопки">↺</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="bento-tile color-group-tile">
+            <span class="bento-tile-title" data-i18n-ru="Статусы, графики и карта" data-i18n-en="Statuses, Charts & Graph">Статусы, графики и карта</span>
+            <div class="color-token-list">
+              <div class="color-token-row" data-color-row="statusOk">
+                <label class="color-swatch-wrap" title="Выбрать цвет статуса Успех и слоя RAM">
+                  <input type="color" class="color-swatch-input" id="clr-statusOk" data-color-key="statusOk" aria-label="Успех и RAM" />
+                </label>
+                <span class="color-token-name" title="Успешные проверки, нормальное состояние и слой RAM на графиках">Успех / RAM</span>
+                <input type="text" class="lg-input color-hex-input" id="hex-statusOk" data-color-hex="statusOk" maxlength="7" spellcheck="false" autocomplete="off" aria-label="HEX успех и RAM" />
+                <button type="button" class="color-reset-one-btn" data-color-reset="statusOk" data-action="resetSinglePanelColor" data-arg="statusOk" title="Сбросить цвет" aria-label="Сбросить успех">↺</button>
+              </div>
+              <div class="color-token-row" data-color-row="statusWarn">
+                <label class="color-swatch-wrap" title="Выбрать цвет предупреждений и слоя CPU">
+                  <input type="color" class="color-swatch-input" id="clr-statusWarn" data-color-key="statusWarn" aria-label="Предупреждения и CPU" />
+                </label>
+                <span class="color-token-name" title="Предупреждения, осторожные действия и слой CPU на графиках">Предупр. / CPU</span>
+                <input type="text" class="lg-input color-hex-input" id="hex-statusWarn" data-color-hex="statusWarn" maxlength="7" spellcheck="false" autocomplete="off" aria-label="HEX предупреждения и CPU" />
+                <button type="button" class="color-reset-one-btn" data-color-reset="statusWarn" data-action="resetSinglePanelColor" data-arg="statusWarn" title="Сбросить цвет" aria-label="Сбросить предупреждения">↺</button>
+              </div>
+              <div class="color-token-row" data-color-row="statusErr">
+                <label class="color-swatch-wrap" title="Выбрать цвет ошибок и опасных кнопок">
+                  <input type="color" class="color-swatch-input" id="clr-statusErr" data-color-key="statusErr" aria-label="Ошибки и опасное" />
+                </label>
+                <span class="color-token-name" title="Ошибки, критичные алерты, циклы в графе и кнопки удаления">Ошибки / опасное</span>
+                <input type="text" class="lg-input color-hex-input" id="hex-statusErr" data-color-hex="statusErr" maxlength="7" spellcheck="false" autocomplete="off" aria-label="HEX ошибки" />
+                <button type="button" class="color-reset-one-btn" data-color-reset="statusErr" data-action="resetSinglePanelColor" data-arg="statusErr" title="Сбросить цвет" aria-label="Сбросить ошибки">↺</button>
+              </div>
+              <div class="color-token-row" data-color-row="statusInfo">
+                <label class="color-swatch-wrap" title="Выбрать цвет инфо-акцента, GPU и карты проекта">
+                  <input type="color" class="color-swatch-input" id="clr-statusInfo" data-color-key="statusInfo" aria-label="Инфо и GPU" />
+                </label>
+                <span class="color-token-name" title="Информационные бейджи, слой GPU на графиках и фокус карты проекта">Инфо / GPU / карта</span>
+                <input type="text" class="lg-input color-hex-input" id="hex-statusInfo" data-color-hex="statusInfo" maxlength="7" spellcheck="false" autocomplete="off" aria-label="HEX инфо и GPU" />
+                <button type="button" class="color-reset-one-btn" data-color-reset="statusInfo" data-action="resetSinglePanelColor" data-arg="statusInfo" title="Сбросить цвет" aria-label="Сбросить инфо">↺</button>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -19021,7 +19502,32 @@
       'Воркеры:': 'Workers:',
       'Ревизор': 'Verifier',
       'Превью до кода:': 'Pre-code preview:',
-      'Источник:': 'Source:'
+      'Источник:': 'Source:',
+      'Оформление и палитра цветов': 'Appearance & Color Palette',
+      'Тёмная': 'Dark',
+      'Светлая': 'Light',
+      'Сбросить тему': 'Reset theme',
+      'Сбросить всё': 'Reset all',
+      'Готовые палитры': 'Palette presets',
+      'Тёмная тема · по умолчанию': 'Dark theme · default',
+      'Низкий контраст текста и фона': 'Low text and background contrast',
+      'Исправить контраст': 'Fix contrast',
+      'Фон и поверхности': 'Background & Surfaces',
+      'Фон окна': 'Window background',
+      'Оболочка и меню': 'Shell & sidebar',
+      'Карточки': 'Cards',
+      'Текст и границы': 'Text & Borders',
+      'Основной текст': 'Primary text',
+      'Вторичный текст': 'Secondary text',
+      'Границы и рамки': 'Borders & dividers',
+      'Акценты и элементы': 'Accents & Controls',
+      'Главный акцент': 'Primary accent',
+      'Активные кнопки': 'Active buttons',
+      'Статусы, графики и карта': 'Statuses, Charts & Graph',
+      'Успех / RAM': 'Success / RAM',
+      'Предупр. / CPU': 'Warning / CPU',
+      'Ошибки / опасное': 'Errors / danger',
+      'Инфо / GPU / карта': 'Info / GPU / map'
     };
 
     const UI_RU_TO_EN_ATTR = {
@@ -19664,6 +20170,91 @@
       '180k токенов: длинная эпоха для масштабных многофайловых сессий': '180k tokens: long epoch for large multi-file sessions',
       '250k токенов: максимальный буфер истории до сборки дайджеста': '250k tokens: maximum history buffer before building a digest',
       'Язык интерфейса боковой панели и уведомлений': 'Sidecar panel and notification language',
+      'Оформление и палитра цветов': 'Appearance & Color Palette',
+      'Тонкая настройка всех цветов интерфейса, статусов, графиков и карты проекта раздельно для тёмной и светлой тем': 'Customize all interface, status, chart, and project map colors separately for dark and light themes',
+      'Редактируемая тема': 'Theme being edited',
+      'Тёмная': 'Dark',
+      'Светлая': 'Light',
+      'Настроить цвета тёмной темы': 'Customize dark theme colors',
+      'Настроить цвета светлой темы': 'Customize light theme colors',
+      'Сбросить тему': 'Reset theme',
+      'Сбросить всё': 'Reset all',
+      'Вернуть стандартные цвета только для текущей темы': 'Restore default colors for the active theme only',
+      'Сбросить пользовательские цвета для обеих тем': 'Reset custom colors for both dark and light themes',
+      'Готовые палитры': 'Palette presets',
+      'Готовые цветовые палитры': 'Curated color palettes',
+      'Низкий контраст текста и фона': 'Low text and background contrast',
+      'Исправить контраст': 'Fix contrast',
+      'Автоматически подобрать контрастный цвет текста под текущий фон карточек': 'Automatically pick a WCAG-readable text color for the current card background',
+      'Фон и поверхности': 'Background & Surfaces',
+      'Текст и границы': 'Text & Borders',
+      'Акценты и элементы': 'Accents & Controls',
+      'Статусы, графики и карта': 'Statuses, Charts & Graph',
+      'Фон окна': 'Window background',
+      'Оболочка и меню': 'Shell & sidebar',
+      'Карточки': 'Cards',
+      'Основной текст': 'Primary text',
+      'Вторичный текст': 'Secondary text',
+      'Границы и рамки': 'Borders & dividers',
+      'Главный акцент': 'Primary accent',
+      'Активные кнопки': 'Active buttons',
+      'Успех / RAM': 'Success / RAM',
+      'Предупр. / CPU': 'Warning / CPU',
+      'Ошибки / опасное': 'Errors / danger',
+      'Инфо / GPU / карта': 'Info / GPU / map',
+      'Сбросить цвет': 'Reset color',
+      'Выбрать цвет основного фона окна и графа': 'Pick main window and graph canvas color',
+      'Основной фон окна, треков и полотна карты проекта': 'Main window canvas, tracks, and project map background',
+      'Выбрать цвет бокового меню и оболочки': 'Pick sidebar and shell color',
+      'Фон рабочей оболочки, левого меню и вложенных секций': 'Workspace shell, left navigation rail, and nested section fill',
+      'Выбрать цвет карточек и плиток': 'Pick cards and tiles color',
+      'Фон карточек, диалогов, инспектора и плиток настроек': 'Cards, dialogs, inspector, and settings tile fill',
+      'Выбрать цвет основного текста и заголовков': 'Pick primary text and headings color',
+      'Заголовки, значения метрик и основной текст интерфейса': 'Headings, metric values, and primary UI text',
+      'Выбрать цвет подписей и вторичного текста': 'Pick secondary text and labels color',
+      'Подписи, пояснения, оси графиков и вторичные метки': 'Captions, hints, chart axes, and secondary labels',
+      'Выбрать цвет рамок и разделителей': 'Pick borders and dividers color',
+      'Контуры карточек, кнопок, разделителей и сетки графиков': 'Card outlines, button borders, dividers, and chart grid',
+      'Выбрать главный акцентный цвет': 'Pick primary accent color',
+      'Тумблеры ON, индикаторы прогресса, живые статусы и подсветка': 'ON switches, progress bars, live indicators, and highlights',
+      'Выбрать цвет активных кнопок и выбранных вкладок': 'Pick active button and tab fill color',
+      'Заливка активных кнопок, сегментов и выбранных режимов': 'Fill of active buttons, segmented controls, and selected modes',
+      'Выбрать цвет статуса Успех и слоя RAM': 'Pick Success status and RAM layer color',
+      'Успешные проверки, нормальное состояние и слой RAM на графиках': 'Passing checks, healthy state, and RAM chart layer',
+      'Выбрать цвет предупреждений и слоя CPU': 'Pick Warning status and CPU layer color',
+      'Предупреждения, осторожные действия и слой CPU на графиках': 'Warnings, caution actions, and CPU chart layer',
+      'Выбрать цвет ошибок и опасных кнопок': 'Pick Error status and danger button color',
+      'Ошибки, критичные алерты, циклы в графе и кнопки удаления': 'Errors, critical alerts, graph cycles, and destructive buttons',
+      'Выбрать цвет инфо-акцента, GPU и карты проекта': 'Pick Info accent, GPU, and project map color',
+      'Информационные бейджи, слой GPU на графиках и фокус карты проекта': 'Info badges, GPU chart layer, and project map focus accent',
+      'HEX фон окна': 'Window background HEX',
+      'Сбросить фон окна': 'Reset window background',
+      'HEX оболочка и меню': 'Shell & sidebar HEX',
+      'Сбросить оболочку': 'Reset shell color',
+      'HEX карточки': 'Cards HEX',
+      'Сбросить карточки': 'Reset cards color',
+      'HEX основной текст': 'Primary text HEX',
+      'Сбросить основной текст': 'Reset primary text color',
+      'HEX вторичный текст': 'Secondary text HEX',
+      'Сбросить вторичный текст': 'Reset secondary text color',
+      'HEX границы и рамки': 'Borders HEX',
+      'Сбросить границы': 'Reset border color',
+      'HEX главный акцент': 'Primary accent HEX',
+      'Сбросить главный акцент': 'Reset primary accent color',
+      'HEX активные кнопки': 'Active buttons HEX',
+      'Сбросить активные кнопки': 'Reset active button color',
+      'Успех и RAM': 'Success & RAM',
+      'HEX успех и RAM': 'Success & RAM HEX',
+      'Сбросить успех': 'Reset success color',
+      'Предупреждения и CPU': 'Warnings & CPU',
+      'HEX предупреждения и CPU': 'Warnings & CPU HEX',
+      'Сбросить предупреждения': 'Reset warning color',
+      'HEX ошибки': 'Errors HEX',
+      'Ошибки и опасное': 'Errors & danger',
+      'Сбросить ошибки': 'Reset error color',
+      'Инфо и GPU': 'Info & GPU',
+      'HEX инфо и GPU': 'Info & GPU HEX',
+      'Сбросить инфо': 'Reset info color',
       'Списки диагностики': 'Diagnostic lists',
       'Резервные снимки файлов, откат ходов и Git-песочницы': 'File rollback snapshots, turn rollbacks, and Git sandboxes',
       'Рейтинг файлов с повторными сбоями и отказами тестов (Bayesian v2)': 'Ranking of files with repeat failures and test breaks (Bayesian v2)',
@@ -19701,6 +20292,18 @@
       'Разделы вкладки Баги': 'Bugs tab sections',
       'Фоновый Дозор, контракты CPU, паспорта GPU, BugBot и список находок': 'Background Sentinel, CPU contracts, GPU passports, BugBot & findings list',
       'Стоп-кран, Надёжность ИИ, приёмка GATES, снимки отката, хрупкие файлы и грабли': 'Circuit Breaker, AI Reliability, GATES acceptance, rollback snapshots, fragile files & pitfalls',
+      'Разделы вкладки Поведение': 'Behavior tab sections',
+      'Советник или автопилот, матрица S–XL, интервью Grill-Me, авто-ТЗ и стиль ответов': 'Advisor or autopilot, S-XL matrix, Grill-Me interview, Auto-Spec & response style',
+      'Параллельный Командный Рой (/swarm), модель воркеров, ревизор @verifier и страховка квоты': 'Parallel Team Swarm (/swarm), worker model, @verifier review & quota failover',
+      'Превью дизайна до кода, витрина A/B/C и локальные веб-референсы': 'Pre-code UI preview, A/B/C showcase & local web references',
+      'Разделы вкладки Память': 'Memory tab sections',
+      'Бюджет эпохи, порог сжатия контекста и 12 модулей разведки кода': 'Epoch budget, compaction threshold & 12 code recon modules',
+      'NVMe-память SQLite, Skill Crystallizer, рецепты побед, инстинкты и связанные репозитории': 'NVMe SQLite memory, Skill Crystallizer, win recipes, instincts & federated repos',
+      'Разделы вкладки Настройки': 'Settings tab sections',
+      'Язык интерфейса RU/EN, тариф подписки Pro/Ultra и резервная копия профиля': 'RU/EN interface language, Pro/Ultra subscription tier & profile backup',
+      'Тёмная и светлая тема, готовые палитры и тонкая настройка всех цветов интерфейса': 'Dark & light themes, palette presets & fine-grained interface color controls',
+      'Профиль хуков, защита правок, 12 контуров безопасности, Unlazy Gate и AgentShield': 'Hook profile, edit protection, 12 safety contours, Unlazy Gate & AgentShield',
+      'Поиск, импорт и управление авто-навыками ИИ-Пилота (SKILL.md)': 'Search, import & manage AI Pilot auto-skills (SKILL.md)',
       'Включить локальную GPU (Ollama)': 'Enable local GPU (Ollama)',
       'Разведка и токены': 'Recon & Tokens',
       'Тонкая настройка диалога и промптов': 'Fine-tune dialog & prompts',
@@ -19963,6 +20566,9 @@
       } catch {}
       if (!alreadyApplied && document.body) {
         walkAndTranslateDom(document.body, valid);
+      }
+      if (typeof syncColorPaletteUi === 'function') {
+        try { syncColorPaletteUi(); } catch {}
       }
       try {
         const defaultPairs = [
@@ -20839,6 +21445,10 @@
         : (rawTierKey === 'hydrogen_auto' || rawTierKey === 'neon_auto' || rawTierKey === 'carbon_auto' || rawTierKey === 'inherit' ? rawTierKey : 'hydrogen_auto');
       const tierHint = getSwarmTierHint(tierKey);
       const isSwarmActive = Boolean(sw && sw.active && sw.totalSpawned > 0);
+      const topSwarmCnt = document.getElementById('behaviorTopCountSwarm');
+      if (topSwarmCnt) {
+        topSwarmCnt.textContent = isSwarmActive ? String(sw.activeWorkers || sw.totalSpawned || '') : '';
+      }
 
       if (isSwarmActive) {
         dotEl.className = 'swarm-dot active';
@@ -21125,30 +21735,57 @@
         document.body &&
         typeof document.body.getAttribute === 'function' &&
         document.body.getAttribute('data-panel-theme') === 'swiss_mono_light';
-      if (isLight) {
-        return {
-          ram: '#0f766e',
-          cpu: '#b45309',
-          gpu: '#0284c7',
-          grid: 'rgba(9, 9, 11, 0.08)',
-          dotGrid: 'rgba(9, 9, 11, 0.14)',
-          baseline: 'rgba(9, 9, 11, 0.22)',
-          crosshair: 'rgba(9, 9, 11, 0.34)',
-          tick: '#3f3f46',
-          tickActive: '#09090b',
-        };
+      const base = isLight
+        ? {
+            ram: '#0f766e',
+            cpu: '#b45309',
+            gpu: '#0284c7',
+            grid: 'rgba(9, 9, 11, 0.08)',
+            dotGrid: 'rgba(9, 9, 11, 0.14)',
+            baseline: 'rgba(9, 9, 11, 0.22)',
+            crosshair: 'rgba(9, 9, 11, 0.34)',
+            tick: '#3f3f46',
+            tickActive: '#09090b',
+          }
+        : {
+            ram: '#8ec5c6',
+            cpu: '#d48c57',
+            gpu: '#7dd3fc',
+            grid: 'rgba(255, 255, 255, 0.06)',
+            dotGrid: 'rgba(255, 255, 255, 0.10)',
+            baseline: 'rgba(255, 255, 255, 0.14)',
+            crosshair: 'rgba(255, 255, 255, 0.22)',
+            tick: '#a9b1bd',
+            tickActive: '#f3f4f6',
+          };
+      if (
+        typeof document !== 'undefined' &&
+        document.body &&
+        typeof document.body.getAttribute === 'function' &&
+        document.body.getAttribute('data-custom-colors') === 'on' &&
+        typeof getComputedStyle === 'function'
+      ) {
+        try {
+          const cs = getComputedStyle(document.body);
+          const pick = (v, fb) => {
+            const s = (cs.getPropertyValue(v) || '').trim();
+            return s || fb;
+          };
+          base.ram = pick('--status-ok', base.ram);
+          base.cpu = pick('--status-warn', base.cpu);
+          base.gpu = pick('--gpu-chart-accent', base.gpu);
+          base.tick = pick('--text-sub', base.tick);
+          base.tickActive = pick('--text-main', base.tickActive);
+          const borderRgb = (cs.getPropertyValue('--border-rgb') || '').trim();
+          if (borderRgb) {
+            base.grid = 'rgba(' + borderRgb + ', 0.16)';
+            base.dotGrid = 'rgba(' + borderRgb + ', 0.24)';
+            base.baseline = 'rgba(' + borderRgb + ', 0.36)';
+            base.crosshair = 'rgba(' + borderRgb + ', 0.52)';
+          }
+        } catch {}
       }
-      return {
-        ram: '#8ec5c6',
-        cpu: '#d48c57',
-        gpu: '#7dd3fc',
-        grid: 'rgba(255, 255, 255, 0.06)',
-        dotGrid: 'rgba(255, 255, 255, 0.10)',
-        baseline: 'rgba(255, 255, 255, 0.14)',
-        crosshair: 'rgba(255, 255, 255, 0.22)',
-        tick: '#a9b1bd',
-        tickActive: '#f3f4f6',
-      };
+      return base;
     }
 
     function toggleRoiLayerFilter(layer) {
@@ -21707,6 +22344,10 @@
           ? (L('Авто: ', 'Auto: ') + (discoveredSkills.length - offCount) + L(', Выкл: ', ', Off: ') + offCount)
           : (L('Все ', 'All ') + discoveredSkills.length + L(' в умном Авто-режиме', ' in Smart Auto mode'));
       }
+      const topSkillsCnt = document.getElementById('settingsTopCountSkills');
+      if (topSkillsCnt) {
+        topSkillsCnt.textContent = discoveredSkills.length > 0 ? String(discoveredSkills.length) : '';
+      }
 
       if (!discoveredSkills.length) {
         _lastSkillsDomSig = '';
@@ -21940,6 +22581,11 @@
       const rList = _latestVictoryRecipes;
       const pList = _latestFederatedPeers;
       const curStats = _latestKnowledgeStats;
+      const topKnowledgeCnt = document.getElementById('memoryTopCountKnowledge');
+      if (topKnowledgeCnt) {
+        const totalKnowledge = rList.length + Number(curStats && curStats.instinctsCount || 0);
+        topKnowledgeCnt.textContent = (sqlEnabled && totalKnowledge > 0) ? String(totalKnowledge) : '';
+      }
       if (clearBtn) clearBtn.classList.toggle('is-empty-muted', !sqlEnabled || rList.length === 0);
       if (badge) {
         if (!sqlEnabled) {
@@ -22448,6 +23094,9 @@
         applyPanelThemeDom(s.panelTheme, true);
       } else {
         document.body.setAttribute('data-panel-theme', typeof normalizeUiTheme === 'function' ? normalizeUiTheme(s.panelTheme) : 'glass_teal');
+      }
+      if (typeof applyPanelCustomColorsDom === 'function') {
+        applyPanelCustomColorsDom(s.panelCustomColors || {}, s.panelTheme, true);
       }
 
       const activeLang = normalizeUiLanguage(s.uiLanguage);
@@ -23790,12 +24439,84 @@
       hardware: ['gpuRamCard', 'expertRamGpuFieldset'],
       bugs: ['sentinelSectionCard', 'checkpointsCard', 'intelligenceBayesianCard', 'expertCircuitBox', 'expertPitfallsBox'],
       memory: ['memoryContextCard', 'expertKnowledgeBox'],
-      settings: ['skillsSectionCard', 'expertGuardrailsCard', 'expertProfileCard'],
+      settings: ['skillsSectionCard', 'expertGuardrailsCard', 'panelAppearanceCard', 'expertProfileCard'],
     };
 
+    let _behaviorTopViewActive = 'mode';
     let _bugsTopViewActive = 'sentinel';
     let _bugsSubTabActive = 'snaps';
+    let _memoryTopViewActive = 'context';
     let _memorySubTabActive = 'recipes';
+    let _settingsTopViewActive = 'profile';
+
+    function setBehaviorTopView(view) {
+      const valid = (view === 'swarm' || view === 'design') ? view : 'mode';
+      _behaviorTopViewActive = valid;
+      if (document.body) {
+        document.body.setAttribute('data-behavior-view', valid);
+      }
+      document.querySelectorAll('#behaviorTopViewBar [data-behavior-view-tab]').forEach(function (btn) {
+        const on = btn.getAttribute('data-behavior-view-tab') === valid;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      if (typeof refreshBlockVisibilityObserver === 'function') refreshBlockVisibilityObserver();
+      if (typeof flushVisibleBlockRenders === 'function') flushVisibleBlockRenders({ ignoreObserver: true });
+      if (valid === 'swarm' && typeof maybeLoadMissingSectionsForBlock === 'function') {
+        maybeLoadMissingSectionsForBlock('swarmBehaviorCard', { ignoreObserver: true });
+      }
+      if (typeof scheduleSyncAllSlidingPills === 'function') scheduleSyncAllSlidingPills();
+      if (typeof scheduleCategoryScrollFadeSync === 'function') scheduleCategoryScrollFadeSync();
+    }
+
+    function setMemoryTopView(view) {
+      const valid = view === 'knowledge' ? 'knowledge' : 'context';
+      _memoryTopViewActive = valid;
+      if (document.body) {
+        document.body.setAttribute('data-memory-view', valid);
+      }
+      document.querySelectorAll('#memoryTopViewBar [data-memory-view-tab]').forEach(function (btn) {
+        const on = btn.getAttribute('data-memory-view-tab') === valid;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      if (typeof refreshBlockVisibilityObserver === 'function') refreshBlockVisibilityObserver();
+      if (typeof flushVisibleBlockRenders === 'function') flushVisibleBlockRenders({ ignoreObserver: true });
+      if (valid === 'knowledge') {
+        if (typeof maybeLoadMissingSectionsForBlock === 'function') {
+          maybeLoadMissingSectionsForBlock('expertKnowledgeBox', { ignoreObserver: true });
+        }
+        if (_memorySubTabActive === 'instincts' && typeof loadProjectInstincts === 'function') {
+          void loadProjectInstincts({ silent: true });
+        }
+      } else if (typeof maybeLoadMissingSectionsForBlock === 'function') {
+        maybeLoadMissingSectionsForBlock('memoryContextCard', { ignoreObserver: true });
+      }
+      if (typeof scheduleSyncAllSlidingPills === 'function') scheduleSyncAllSlidingPills();
+      if (typeof scheduleCategoryScrollFadeSync === 'function') scheduleCategoryScrollFadeSync();
+    }
+
+    function setSettingsTopView(view) {
+      const valid = (view === 'appearance' || view === 'safety' || view === 'skills') ? view : 'profile';
+      _settingsTopViewActive = valid;
+      if (document.body) {
+        document.body.setAttribute('data-settings-view', valid);
+      }
+      document.querySelectorAll('#settingsTopViewBar [data-settings-view-tab]').forEach(function (btn) {
+        const on = btn.getAttribute('data-settings-view-tab') === valid;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      if (typeof refreshBlockVisibilityObserver === 'function') refreshBlockVisibilityObserver();
+      if (typeof flushVisibleBlockRenders === 'function') flushVisibleBlockRenders({ ignoreObserver: true });
+      if (valid === 'safety' && typeof maybeLoadMissingSectionsForBlock === 'function') {
+        maybeLoadMissingSectionsForBlock('expertGuardrailsCard', { ignoreObserver: true });
+      } else if (valid === 'skills' && typeof maybeLoadMissingSectionsForBlock === 'function') {
+        maybeLoadMissingSectionsForBlock('skillsSectionCard', { ignoreObserver: true });
+      }
+      if (typeof scheduleSyncAllSlidingPills === 'function') scheduleSyncAllSlidingPills();
+      if (typeof scheduleCategoryScrollFadeSync === 'function') scheduleCategoryScrollFadeSync();
+    }
 
     function setBugsTopView(view) {
       const valid = view === 'barriers' ? 'barriers' : 'sentinel';
@@ -23851,6 +24572,9 @@
     function setMemorySubTab(sub) {
       const valid = (sub === 'instincts' || sub === 'peers') ? sub : 'recipes';
       _memorySubTabActive = valid;
+      if (_memoryTopViewActive !== 'knowledge') {
+        setMemoryTopView('knowledge');
+      }
       if (document.body) {
         document.body.setAttribute('data-memory-subtab', valid);
       }
@@ -23912,14 +24636,23 @@
       _panelFullTabActiveLocal = valid;
       if (document.body) {
         document.body.setAttribute('data-full-tab', valid);
+        if (!document.body.getAttribute('data-behavior-view')) {
+          document.body.setAttribute('data-behavior-view', _behaviorTopViewActive);
+        }
         if (!document.body.getAttribute('data-bugs-view')) {
           document.body.setAttribute('data-bugs-view', _bugsTopViewActive);
         }
         if (!document.body.getAttribute('data-bugs-subtab')) {
           document.body.setAttribute('data-bugs-subtab', _bugsSubTabActive);
         }
+        if (!document.body.getAttribute('data-memory-view')) {
+          document.body.setAttribute('data-memory-view', _memoryTopViewActive);
+        }
         if (!document.body.getAttribute('data-memory-subtab')) {
           document.body.setAttribute('data-memory-subtab', _memorySubTabActive);
+        }
+        if (!document.body.getAttribute('data-settings-view')) {
+          document.body.setAttribute('data-settings-view', _settingsTopViewActive);
         }
       }
       document.querySelectorAll('#fullTabsBar [data-full-tab]').forEach(function (btn) {
@@ -24141,6 +24874,9 @@
         } catch {}
       }
       if (prevTheme !== valid) {
+        if (typeof applyPanelCustomColorsDom === 'function') {
+          try { applyPanelCustomColorsDom(undefined, valid, false); } catch {}
+        }
         if (typeof _lastRoiTimeline !== 'undefined' && _lastRoiTimeline && typeof renderRoiTimeline === 'function') {
           try { renderRoiTimeline(_lastRoiTimeline, _lastQuotaPacerSnap, true); } catch {}
         }
@@ -25456,12 +26192,22 @@
           setPanelFullTab(ownerTab, { silent: true, skipAutoExpand: true, preserveScroll: true });
         }
       }
-      if (id === 'checkpointsCard') setBugsSubTab('snaps');
-      else if (id === 'bayesianWidget') setBugsSubTab('fragile');
+      if (id === 'sentinelSectionCard') setBugsTopView('sentinel');
+      else if (id === 'checkpointsCard') setBugsSubTab('snaps');
+      else if (id === 'bayesianWidget' || id === 'intelligenceBayesianCard') setBugsSubTab('fragile');
       else if (id === 'expertPitfallsBox' || id === 'pitfallsContainer') setBugsSubTab('pitfalls');
+      else if (id === 'agentModeCard' || (el.closest && el.closest('#agentModeCard'))) setBehaviorTopView('mode');
+      else if (id === 'swarmBehaviorCard' || (el.closest && el.closest('#swarmBehaviorCard'))) setBehaviorTopView('swarm');
+      else if (id === 'skillProfilesFieldset' || (el.closest && el.closest('#skillProfilesFieldset'))) setBehaviorTopView('design');
+      else if (id === 'memoryContextCard' || (el.closest && el.closest('#memoryContextCard'))) setMemoryTopView('context');
       else if (id === 'projectInstinctsWrap' || id === 'projectInstinctsList') setMemorySubTab('instincts');
       else if (id === 'victoryRecipesContainer' || id === 'sessionEpisodesContainer') setMemorySubTab('recipes');
       else if (id === 'federatedPeersContainer' || id === 'federatedPeerInput') setMemorySubTab('peers');
+      else if (id === 'expertKnowledgeBox' || (el.closest && el.closest('#expertKnowledgeBox'))) setMemoryTopView('knowledge');
+      else if (id === 'expertProfileCard' || (el.closest && el.closest('#expertProfileCard'))) setSettingsTopView('profile');
+      else if (id === 'panelAppearanceCard' || (el.closest && el.closest('#panelAppearanceCard'))) setSettingsTopView('appearance');
+      else if (id === 'expertGuardrailsCard' || (el.closest && el.closest('#expertGuardrailsCard'))) setSettingsTopView('safety');
+      else if (id === 'skillsSectionCard' || (el.closest && el.closest('#skillsSectionCard'))) setSettingsTopView('skills');
       let cur = el.parentElement;
       while (cur) {
         if (cur.tagName === 'DETAILS' && !cur.open) {
@@ -30572,6 +31318,12 @@
         case 'removeFederatedPeer': removeFederatedPeer(arg); break;
         case 'backupProfile': backupProfile(); break;
         case 'restoreProfile': restoreProfile(); break;
+        case 'setPanelThemeMode': if (typeof setPanelThemeMode === 'function') setPanelThemeMode(arg); break;
+        case 'applyPanelColorPreset': if (typeof applyPanelColorPreset === 'function') applyPanelColorPreset(arg); break;
+        case 'resetSinglePanelColor': if (typeof resetSinglePanelColor === 'function') resetSinglePanelColor(arg); break;
+        case 'resetPanelColorsTheme': if (typeof resetPanelColorsTheme === 'function') resetPanelColorsTheme(); break;
+        case 'resetPanelColorsAll': if (typeof resetPanelColorsAll === 'function') resetPanelColorsAll(); break;
+        case 'fixPanelColorContrast': if (typeof fixPanelColorContrast === 'function') fixPanelColorContrast(); break;
         case 'setRamBudget': setRamBudget(Number(arg)); break;
         case 'saveExpertGpuConfig': saveExpertGpuConfig(); break;
         case 'toggleSubagentsList': toggleSubagentsList(arg, actionEl); break;
@@ -30622,8 +31374,11 @@
         case 'jumpToPanelSection': if (typeof jumpToPanelSection === 'function') jumpToPanelSection(arg); break;
         case 'toggleInlineSection': if (typeof toggleInlineSection === 'function') toggleInlineSection(arg); break;
         case 'setPanelFullTab': if (typeof setPanelFullTab === 'function') setPanelFullTab(arg); break;
+        case 'setBehaviorTopView': if (typeof setBehaviorTopView === 'function') setBehaviorTopView(arg); break;
         case 'setBugsTopView': if (typeof setBugsTopView === 'function') setBugsTopView(arg); break;
         case 'setBugsSubTab': if (typeof setBugsSubTab === 'function') setBugsSubTab(arg); break;
+        case 'setMemoryTopView': if (typeof setMemoryTopView === 'function') setMemoryTopView(arg); break;
+        case 'setSettingsTopView': if (typeof setSettingsTopView === 'function') setSettingsTopView(arg); break;
         case 'toggleSentinelFindingsShowAll': {
           if (typeof window !== 'undefined') {
             window.__sentinelFindingsShowAll = !window.__sentinelFindingsShowAll;
@@ -46534,11 +47289,21 @@
       pgState.minimapRect = { mx, my, mw, mh, minX, minY, spanX, spanY, mScale, offX, offY };
 
       const isLightTheme = typeof pgIsLightTheme === 'function' && pgIsLightTheme();
+      const hasCustomColors = typeof document !== 'undefined' &&
+        document.body &&
+        typeof document.body.getAttribute === 'function' &&
+        document.body.getAttribute('data-custom-colors') === 'on' &&
+        typeof getComputedStyle === 'function';
+      const customCs = hasCustomColors ? getComputedStyle(document.body) : null;
+      const customCardBg = customCs ? (customCs.getPropertyValue('--glass-card') || '').trim() : '';
+      const customBorder = customCs ? (customCs.getPropertyValue('--border-strong') || '').trim() : '';
+      const customInfo = customCs ? (customCs.getPropertyValue('--gd-info') || '').trim() : '';
+      const customOk = customCs ? (customCs.getPropertyValue('--status-ok') || '').trim() : '';
       ctx.save();
       pgDrawRoundedRectPath(ctx, mx, my, mw, mh, 5);
-      ctx.fillStyle = isLightTheme ? 'rgba(255, 255, 255, 0.94)' : 'rgba(18, 19, 22, 0.92)';
+      ctx.fillStyle = customCardBg || (isLightTheme ? 'rgba(255, 255, 255, 0.94)' : 'rgba(18, 19, 22, 0.92)');
       ctx.fill();
-      ctx.strokeStyle = isLightTheme ? 'rgba(9, 9, 11, 0.18)' : '#2a2d35';
+      ctx.strokeStyle = customBorder || (isLightTheme ? 'rgba(9, 9, 11, 0.18)' : '#2a2d35');
       ctx.lineWidth = 1;
       ctx.stroke();
 
@@ -46555,13 +47320,13 @@
         let dotCol = pgGetClusterColor(n.clusterId);
         let r = n.isFolder ? 2.6 : 1.7;
         if (sem > 0.2) {
-          dotCol = '#22c55e';
+          dotCol = customOk || '#22c55e';
           r = 2.8;
         } else if (hs > 0.45 && typeof pgGetHotspotColor === 'function') {
           dotCol = pgGetHotspotColor(hs);
           r = 2.6;
         } else if (n.id === pgState.selectedNodeId) {
-          dotCol = isLightTheme ? '#2563eb' : '#3b82f6';
+          dotCol = customInfo || (isLightTheme ? '#2563eb' : '#3b82f6');
           r = 3.0;
         }
         ctx.fillStyle = dotCol;
@@ -48107,8 +48872,12 @@
       course: 'quick',
       stepIdx: 0,
       prevTab: 'cockpit',
+      prevBehaviorTopView: 'mode',
+      prevBugsTopView: 'sentinel',
       prevBugsSubTab: 'snaps',
+      prevMemoryTopView: 'context',
       prevMemorySubTab: 'recipes',
+      prevSettingsTopView: 'profile',
       prevBotLeft: null,
       prevFocusEl: null,
       blurredEls: [],
@@ -48322,6 +49091,12 @@
           setPanelFullTab(step.tab, { silent: true, preserveScroll: false });
         }
       }
+      if (step.tab === 'behavior' && typeof setBehaviorTopView === 'function') {
+        const sel = String(step.selector || '');
+        if (sel.indexOf('swarmBehaviorCard') !== -1) setBehaviorTopView('swarm');
+        else if (sel.indexOf('skillProfilesFieldset') !== -1) setBehaviorTopView('design');
+        else setBehaviorTopView('mode');
+      }
       if (step.bugsSubTab && typeof setBugsSubTab === 'function') {
         if (typeof setBugsTopView === 'function') setBugsTopView('barriers');
         setBugsSubTab(step.bugsSubTab);
@@ -48334,7 +49109,22 @@
         }
       }
       if (step.memorySubTab && typeof setMemorySubTab === 'function') {
+        if (typeof setMemoryTopView === 'function') setMemoryTopView('knowledge');
         setMemorySubTab(step.memorySubTab);
+      } else if (step.tab === 'memory' && typeof setMemoryTopView === 'function') {
+        const sel = String(step.selector || '');
+        if (sel.indexOf('expertKnowledgeBox') !== -1 || sel.indexOf('memorySubTabsBar') !== -1 || sel.indexOf('projectInstinctsWrap') !== -1) {
+          setMemoryTopView('knowledge');
+        } else {
+          setMemoryTopView('context');
+        }
+      }
+      if (step.tab === 'settings' && typeof setSettingsTopView === 'function') {
+        const sel = String(step.selector || '');
+        if (sel.indexOf('panelAppearanceCard') !== -1) setSettingsTopView('appearance');
+        else if (sel.indexOf('expertGuardrailsCard') !== -1) setSettingsTopView('safety');
+        else if (sel.indexOf('skillsSectionCard') !== -1) setSettingsTopView('skills');
+        else setSettingsTopView('profile');
       }
       if (step.accordionId && typeof setInlineSectionOpen === 'function') {
         setInlineSectionOpen(step.accordionId, true, true);
@@ -48996,8 +49786,12 @@
       if (!wasOpen) {
         _mascotTourState.prevFocusEl = (typeof document.activeElement === 'object' && document.activeElement) ? document.activeElement : null;
         _mascotTourState.prevTab = (document.body && document.body.getAttribute('data-full-tab')) || 'cockpit';
+        _mascotTourState.prevBehaviorTopView = (document.body && document.body.getAttribute('data-behavior-view')) || 'mode';
+        _mascotTourState.prevBugsTopView = (document.body && document.body.getAttribute('data-bugs-view')) || 'sentinel';
         _mascotTourState.prevBugsSubTab = (document.body && document.body.getAttribute('data-bugs-subtab')) || 'snaps';
+        _mascotTourState.prevMemoryTopView = (document.body && document.body.getAttribute('data-memory-view')) || 'context';
         _mascotTourState.prevMemorySubTab = (document.body && document.body.getAttribute('data-memory-subtab')) || 'recipes';
+        _mascotTourState.prevSettingsTopView = (document.body && document.body.getAttribute('data-settings-view')) || 'profile';
         const scrollBody = typeof document.querySelector === 'function'
           ? document.querySelector('.full-workspace-shell > .window-body')
           : null;
@@ -49119,11 +49913,23 @@
       if (typeof setPanelFullTab === 'function' && _mascotTourState.prevTab) {
         setPanelFullTab(_mascotTourState.prevTab, { silent: true, preserveScroll: true });
       }
+      if (typeof setBehaviorTopView === 'function' && _mascotTourState.prevBehaviorTopView) {
+        setBehaviorTopView(_mascotTourState.prevBehaviorTopView);
+      }
       if (typeof setBugsSubTab === 'function' && _mascotTourState.prevBugsSubTab) {
         setBugsSubTab(_mascotTourState.prevBugsSubTab);
       }
+      if (typeof setBugsTopView === 'function' && _mascotTourState.prevBugsTopView) {
+        setBugsTopView(_mascotTourState.prevBugsTopView);
+      }
       if (typeof setMemorySubTab === 'function' && _mascotTourState.prevMemorySubTab) {
         setMemorySubTab(_mascotTourState.prevMemorySubTab);
+      }
+      if (typeof setMemoryTopView === 'function' && _mascotTourState.prevMemoryTopView) {
+        setMemoryTopView(_mascotTourState.prevMemoryTopView);
+      }
+      if (typeof setSettingsTopView === 'function' && _mascotTourState.prevSettingsTopView) {
+        setSettingsTopView(_mascotTourState.prevSettingsTopView);
       }
       if (typeof setInlineSectionOpen === 'function') {
         const savedMap = typeof loadBooleanMapFromStorage === 'function' && typeof INLINE_SECTIONS_STORAGE_KEY !== 'undefined' && typeof INLINE_SECTION_IDS !== 'undefined'
@@ -49199,6 +50005,881 @@
         openMascotTour();
       }
     }
+    // =========================================================================
+    // 09. APPEARANCE & FULL COLOR PALETTE CUSTOMIZER (Dark / Light Separate)
+    // =========================================================================
+    const PANEL_CUSTOM_COLORS_STORAGE_KEY = 'tunnel.panelCustomColors';
+    const PANEL_COLOR_KEYS = [
+      'bgCanvas',
+      'shellBg',
+      'cardBg',
+      'textMain',
+      'textSub',
+      'borderColor',
+      'accent',
+      'activeBg',
+      'statusOk',
+      'statusWarn',
+      'statusErr',
+      'statusInfo',
+    ];
+    const PANEL_HEX6_RE = /^#[0-9a-f]{6}$/i;
+
+    const PANEL_DEFAULT_PALETTES = {
+      dark: {
+        bgCanvas: '#0a0b0d',
+        shellBg: '#0f1014',
+        cardBg: '#121316',
+        textMain: '#f3f4f6',
+        textSub: '#b4bcc8',
+        borderColor: '#2c303a',
+        accent: '#2dd4bf',
+        activeBg: '#272a33',
+        statusOk: '#38b2ac',
+        statusWarn: '#d48c57',
+        statusErr: '#f04848',
+        statusInfo: '#5ea2ff',
+      },
+      light: {
+        bgCanvas: '#e4e4e7',
+        shellBg: '#f4f4f5',
+        cardBg: '#ffffff',
+        textMain: '#09090b',
+        textSub: '#3f3f46',
+        borderColor: '#c4c4cc',
+        accent: '#0d7368',
+        activeBg: '#18181b',
+        statusOk: '#0d7368',
+        statusWarn: '#b45309',
+        statusErr: '#dc2626',
+        statusInfo: '#0284c7',
+      },
+    };
+
+    const PANEL_COLOR_PRESETS = {
+      dark: [
+        {
+          id: 'default',
+          ru: 'Swiss Teal',
+          en: 'Swiss Teal',
+          dots: ['#0a0b0d', '#121316', '#2dd4bf'],
+          colors: {},
+        },
+        {
+          id: 'cobalt',
+          ru: 'Кобальт',
+          en: 'Cobalt',
+          dots: ['#090d16', '#131a29', '#3b82f6'],
+          colors: {
+            bgCanvas: '#090d16',
+            shellBg: '#0e1422',
+            cardBg: '#131a29',
+            borderColor: '#293752',
+            accent: '#3b82f6',
+            activeBg: '#1d4ed8',
+            statusOk: '#10b981',
+            statusInfo: '#38bdf8',
+          },
+        },
+        {
+          id: 'emerald',
+          ru: 'Изумруд',
+          en: 'Emerald',
+          dots: ['#070e0c', '#101b17', '#10b981'],
+          colors: {
+            bgCanvas: '#070e0c',
+            shellBg: '#0c1512',
+            cardBg: '#101b17',
+            borderColor: '#223a31',
+            accent: '#10b981',
+            activeBg: '#065f46',
+            statusOk: '#34d399',
+            statusInfo: '#38bdf8',
+          },
+        },
+        {
+          id: 'amber',
+          ru: 'Янтарь',
+          en: 'Amber',
+          dots: ['#0e0c0a', '#181411', '#f59e0b'],
+          colors: {
+            bgCanvas: '#0e0c0a',
+            shellBg: '#13100d',
+            cardBg: '#181411',
+            textMain: '#fafaf9',
+            textSub: '#b8b0a8',
+            borderColor: '#3a3128',
+            accent: '#f59e0b',
+            activeBg: '#92400e',
+            statusOk: '#22c55e',
+            statusWarn: '#fbbf24',
+          },
+        },
+        {
+          id: 'violet',
+          ru: 'Аметист',
+          en: 'Amethyst',
+          dots: ['#0b0a11', '#14121f', '#a78bfa'],
+          colors: {
+            bgCanvas: '#0b0a11',
+            shellBg: '#100e19',
+            cardBg: '#14121f',
+            borderColor: '#312c47',
+            accent: '#a78bfa',
+            activeBg: '#5b21b6',
+            statusOk: '#34d399',
+            statusInfo: '#60a5fa',
+          },
+        },
+        {
+          id: 'oled',
+          ru: 'OLED Ночь',
+          en: 'OLED Black',
+          dots: ['#000000', '#0c0e12', '#22d3ee'],
+          colors: {
+            bgCanvas: '#000000',
+            shellBg: '#06070a',
+            cardBg: '#0c0e12',
+            borderColor: '#232732',
+            accent: '#22d3ee',
+            activeBg: '#164e63',
+            statusOk: '#2dd4bf',
+            statusInfo: '#38bdf8',
+          },
+        },
+      ],
+      light: [
+        {
+          id: 'default',
+          ru: 'Swiss Light',
+          en: 'Swiss Light',
+          dots: ['#e4e4e7', '#ffffff', '#0d7368'],
+          colors: {},
+        },
+        {
+          id: 'scandi_blue',
+          ru: 'Сканди Синий',
+          en: 'Nordic Blue',
+          dots: ['#e5ecf4', '#ffffff', '#2563eb'],
+          colors: {
+            bgCanvas: '#e5ecf4',
+            shellBg: '#f3f7fb',
+            cardBg: '#ffffff',
+            textMain: '#0f172a',
+            textSub: '#475569',
+            borderColor: '#cbd5e1',
+            accent: '#2563eb',
+            activeBg: '#1d4ed8',
+            statusOk: '#059669',
+            statusInfo: '#0284c7',
+          },
+        },
+        {
+          id: 'sage',
+          ru: 'Шалфей',
+          en: 'Sage',
+          dots: ['#e4ece7', '#fbfdfb', '#047857'],
+          colors: {
+            bgCanvas: '#e4ece7',
+            shellBg: '#f1f6f3',
+            cardBg: '#fbfdfb',
+            textMain: '#111c17',
+            textSub: '#3f5349',
+            borderColor: '#c2d3c9',
+            accent: '#047857',
+            activeBg: '#065f46',
+            statusOk: '#059669',
+          },
+        },
+        {
+          id: 'warm_paper',
+          ru: 'Тёплая бумага',
+          en: 'Warm Paper',
+          dots: ['#eae3d6', '#fffdf8', '#b45309'],
+          colors: {
+            bgCanvas: '#eae3d6',
+            shellBg: '#f5f0e6',
+            cardBg: '#fffdf8',
+            textMain: '#1c1917',
+            textSub: '#57534e',
+            borderColor: '#d4cab9',
+            accent: '#b45309',
+            activeBg: '#292524',
+            statusOk: '#0f766e',
+            statusWarn: '#c2410c',
+          },
+        },
+        {
+          id: 'lavender',
+          ru: 'Лаванда',
+          en: 'Lavender',
+          dots: ['#eae6f4', '#ffffff', '#6d28d9'],
+          colors: {
+            bgCanvas: '#eae6f4',
+            shellBg: '#f5f2fb',
+            cardBg: '#ffffff',
+            textMain: '#171126',
+            textSub: '#4c4363',
+            borderColor: '#cfc8e2',
+            accent: '#6d28d9',
+            activeBg: '#5b21b6',
+            statusInfo: '#2563eb',
+          },
+        },
+        {
+          id: 'graphite',
+          ru: 'Графит',
+          en: 'Graphite',
+          dots: ['#dadbdf', '#f8f9fb', '#18181b'],
+          colors: {
+            bgCanvas: '#dadbdf',
+            shellBg: '#eceef1',
+            cardBg: '#f8f9fb',
+            textMain: '#111318',
+            textSub: '#454a54',
+            borderColor: '#b9bec8',
+            accent: '#18181b',
+            activeBg: '#18181b',
+            statusOk: '#047857',
+          },
+        },
+      ],
+    };
+
+    let _activeCustomColors = {};
+    let _appliedCustomVarNames = [];
+    let _colorSaveTimer = 0;
+    let _colorRedrawRaf = 0;
+
+    function panelColorHexToRgb(hex) {
+      if (typeof hex !== 'string' || !PANEL_HEX6_RE.test(hex.trim())) return null;
+      const h = hex.trim().slice(1);
+      return [
+        parseInt(h.slice(0, 2), 16),
+        parseInt(h.slice(2, 4), 16),
+        parseInt(h.slice(4, 6), 16),
+      ];
+    }
+
+    function panelColorRgbToHex(r, g, b) {
+      const clamp = (n) => Math.max(0, Math.min(255, Math.round(n)));
+      return '#' + [clamp(r), clamp(g), clamp(b)].map((c) => c.toString(16).padStart(2, '0')).join('');
+    }
+
+    function panelColorMixHex(hexA, hexB, weightA) {
+      const a = panelColorHexToRgb(hexA);
+      const b = panelColorHexToRgb(hexB);
+      if (!a || !b) return hexA || hexB || '#000000';
+      const w = Math.max(0, Math.min(1, Number(weightA)));
+      return panelColorRgbToHex(
+        a[0] * w + b[0] * (1 - w),
+        a[1] * w + b[1] * (1 - w),
+        a[2] * w + b[2] * (1 - w)
+      );
+    }
+
+    function panelColorRgba(hex, alpha) {
+      const rgb = panelColorHexToRgb(hex);
+      if (!rgb) return '';
+      return 'rgba(' + rgb[0] + ', ' + rgb[1] + ', ' + rgb[2] + ', ' + alpha + ')';
+    }
+
+    function panelColorRelLuminance(hex) {
+      const rgb = panelColorHexToRgb(hex);
+      if (!rgb) return 0;
+      const lin = rgb.map((v) => {
+        const s = v / 255;
+        return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+      });
+      return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+    }
+
+    function panelColorContrastRatio(hexA, hexB) {
+      const l1 = panelColorRelLuminance(hexA);
+      const l2 = panelColorRelLuminance(hexB);
+      const hi = Math.max(l1, l2);
+      const lo = Math.min(l1, l2);
+      return (hi + 0.05) / (lo + 0.05);
+    }
+
+    function panelColorPickReadableInk(bgHex) {
+      const cDark = panelColorContrastRatio(bgHex, '#09090b');
+      const cLight = panelColorContrastRatio(bgHex, '#ffffff');
+      return cDark >= cLight ? '#09090b' : '#ffffff';
+    }
+
+    function sanitizeClientCustomColors(raw) {
+      const out = {};
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+      for (const mode of ['dark', 'light']) {
+        const bucket = raw[mode];
+        if (!bucket || typeof bucket !== 'object' || Array.isArray(bucket)) continue;
+        const clean = {};
+        let count = 0;
+        for (let i = 0; i < PANEL_COLOR_KEYS.length; i++) {
+          const k = PANEL_COLOR_KEYS[i];
+          const val = typeof bucket[k] === 'string' ? bucket[k].trim() : '';
+          if (PANEL_HEX6_RE.test(val)) {
+            clean[k] = val.toLowerCase();
+            count += 1;
+          }
+        }
+        if (count > 0) out[mode] = clean;
+      }
+      return out;
+    }
+
+    function getActiveColorThemeMode(rawTheme) {
+      const t = rawTheme || (typeof _activePanelTheme === 'string' ? _activePanelTheme : 'glass_teal');
+      return t === 'swiss_mono_light' ? 'light' : 'dark';
+    }
+
+    function buildPanelColorCssVars(overrides, isLight) {
+      if (!overrides || typeof overrides !== 'object') return {};
+      const keys = Object.keys(overrides);
+      if (keys.length === 0) return {};
+      const vars = {};
+      const mode = isLight ? 'light' : 'dark';
+      const def = PANEL_DEFAULT_PALETTES[mode];
+      const effCard = overrides.cardBg || def.cardBg;
+
+      if (overrides.bgCanvas) {
+        const c = overrides.bgCanvas;
+        vars['--bg-canvas'] = c;
+        vars['--glass-inset'] = isLight ? panelColorMixHex(c, '#000000', 0.96) : panelColorMixHex(c, '#000000', 0.82);
+        vars['--glass-pill-track'] = isLight ? c : panelColorMixHex(c, '#ffffff', 0.96);
+        vars['--c-surface-deep'] = c;
+      }
+
+      if (overrides.shellBg) {
+        const c = overrides.shellBg;
+        vars['--shell-bg'] = c;
+        vars['--c-surface-alt'] = c;
+        vars['--c-surface-slate'] = panelColorMixHex(c, isLight ? '#000000' : '#ffffff', 0.96);
+      }
+
+      if (overrides.cardBg) {
+        const c = overrides.cardBg;
+        vars['--glass-card'] = c;
+        vars['--glass-card-active'] = panelColorMixHex(c, isLight ? '#000000' : '#ffffff', 0.94);
+        vars['--c-surface-elev'] = c;
+        vars['--c-surface-card'] = panelColorMixHex(c, isLight ? '#000000' : '#ffffff', 0.95);
+        vars['--c-surface-dim'] = panelColorMixHex(c, isLight ? '#000000' : '#ffffff', 0.92);
+      }
+
+      if (overrides.textMain) {
+        const c = overrides.textMain;
+        vars['--text-main'] = c;
+        vars['--text-primary'] = c;
+        vars['--ui-subhead'] = c;
+        vars['--accent-primary'] = c;
+        vars['--c-offwhite'] = c;
+      }
+
+      if (overrides.textSub) {
+        const c = overrides.textSub;
+        vars['--text-sub'] = c;
+        vars['--text-secondary'] = c;
+        vars['--text-muted'] = panelColorMixHex(c, effCard, 0.82);
+        vars['--c-slate'] = c;
+        vars['--c-slate-mid'] = panelColorMixHex(c, effCard, 0.78);
+      }
+
+      if (overrides.borderColor) {
+        const c = overrides.borderColor;
+        const rgb = panelColorHexToRgb(c);
+        if (rgb) {
+          vars['--border-rgb'] = rgb.join(', ');
+          vars['--border-subtle'] = panelColorRgba(c, isLight ? 0.55 : 0.45);
+          vars['--border-strong'] = panelColorRgba(c, isLight ? 0.85 : 0.78);
+          vars['--border-hairline'] = panelColorRgba(c, isLight ? 0.34 : 0.28);
+          vars['--glass-hover'] = panelColorRgba(c, isLight ? 0.14 : 0.16);
+        }
+      }
+
+      if (overrides.accent) {
+        const c = overrides.accent;
+        const rgb = panelColorHexToRgb(c);
+        const soft = isLight ? c : panelColorMixHex(c, '#ffffff', 0.52);
+        const muted = panelColorMixHex(c, effCard, isLight ? 0.88 : 0.78);
+        vars['--accent-cyan'] = c;
+        vars['--accent-blue'] = muted;
+        vars['--accent-green'] = muted;
+        vars['--progress-ok'] = c;
+        vars['--swiss-teal-bright'] = c;
+        vars['--swiss-teal-soft'] = soft;
+        vars['--ui-switch-bg'] = isLight ? c : panelColorRgba(c, 0.30);
+        vars['--ui-switch-border'] = isLight ? panelColorMixHex(c, '#000000', 0.88) : panelColorRgba(c, 0.75);
+        vars['--ui-switch-knob'] = isLight ? panelColorPickReadableInk(c) : '#f8fafc';
+        if (rgb) vars['--accent-rgb'] = rgb.join(', ');
+      }
+
+      if (overrides.activeBg) {
+        const c = overrides.activeBg;
+        const ink = panelColorPickReadableInk(c);
+        vars['--ui-active-bg'] = c;
+        vars['--ui-active-border'] = panelColorMixHex(c, isLight ? '#000000' : '#ffffff', 0.76);
+        vars['--ui-active-ink'] = ink;
+        vars['--glass-pill-active'] = c;
+      }
+
+      if (overrides.statusOk) {
+        const c = overrides.statusOk;
+        const rgb = panelColorHexToRgb(c);
+        const soft = isLight ? panelColorMixHex(c, '#000000', 0.88) : panelColorMixHex(c, '#ffffff', 0.56);
+        const deep = panelColorMixHex(c, '#000000', 0.72);
+        vars['--status-ok'] = c;
+        vars['--c-emerald'] = c;
+        vars['--c-emerald-bright'] = c;
+        vars['--c-emerald-ios'] = c;
+        vars['--c-emerald-glow'] = c;
+        vars['--c-emerald-rich'] = c;
+        vars['--c-emerald-mint'] = soft;
+        vars['--c-emerald-soft'] = soft;
+        vars['--c-emerald-pale'] = soft;
+        vars['--c-emerald-light'] = soft;
+        vars['--c-emerald-deep'] = deep;
+        vars['--c-emerald-forest'] = deep;
+        vars['--c-teal'] = c;
+        vars['--c-teal-soft'] = soft;
+        if (rgb) vars['--ok-rgb'] = rgb.join(', ');
+      }
+
+      if (overrides.statusWarn) {
+        const c = overrides.statusWarn;
+        const rgb = panelColorHexToRgb(c);
+        const soft = isLight ? panelColorMixHex(c, '#000000', 0.86) : panelColorMixHex(c, '#ffffff', 0.60);
+        const deep = panelColorMixHex(c, '#000000', 0.72);
+        vars['--status-warn'] = c;
+        vars['--swiss-sand-soft'] = soft;
+        vars['--c-amber'] = c;
+        vars['--c-amber-soft'] = soft;
+        vars['--c-amber-pale'] = soft;
+        vars['--c-amber-cream'] = soft;
+        vars['--c-amber-warm'] = c;
+        vars['--c-amber-terra'] = c;
+        vars['--c-amber-ochre'] = deep;
+        vars['--c-amber-dark'] = deep;
+        vars['--c-amber-deep'] = deep;
+        vars['--c-amber-rust'] = deep;
+        vars['--c-gold'] = c;
+        vars['--c-gold-soft'] = soft;
+        vars['--c-orange'] = c;
+        vars['--c-sand'] = soft;
+        if (rgb) vars['--warn-rgb'] = rgb.join(', ');
+      }
+
+      if (overrides.statusErr) {
+        const c = overrides.statusErr;
+        const rgb = panelColorHexToRgb(c);
+        const soft = isLight ? panelColorMixHex(c, '#000000', 0.84) : panelColorMixHex(c, '#ffffff', 0.56);
+        const pale = isLight ? panelColorMixHex(c, '#000000', 0.74) : panelColorMixHex(c, '#ffffff', 0.36);
+        const deep = panelColorMixHex(c, '#000000', 0.65);
+        vars['--status-err'] = c;
+        vars['--c-crimson'] = c;
+        vars['--c-crimson-bright'] = c;
+        vars['--c-crimson-400'] = c;
+        vars['--c-crimson-soft'] = soft;
+        vars['--c-crimson-pale'] = pale;
+        vars['--c-crimson-mid'] = deep;
+        vars['--c-crimson-dark'] = deep;
+        vars['--c-crimson-deep'] = deep;
+        vars['--c-rose'] = c;
+        vars['--c-rose-soft'] = soft;
+        vars['--c-coral'] = c;
+        vars['--c-coral-soft'] = soft;
+        vars['--c-coral-pale'] = pale;
+        vars['--c-brick'] = c;
+        if (rgb) vars['--err-rgb'] = rgb.join(', ');
+      }
+
+      if (overrides.statusInfo) {
+        const c = overrides.statusInfo;
+        const rgb = panelColorHexToRgb(c);
+        const soft = isLight ? panelColorMixHex(c, '#000000', 0.86) : panelColorMixHex(c, '#ffffff', 0.62);
+        vars['--gd-info'] = c;
+        vars['--gd-info-deep'] = panelColorMixHex(c, '#000000', 0.74);
+        vars['--gd-info-ink'] = panelColorPickReadableInk(c);
+        vars['--gd-info-tint'] = panelColorRgba(c, isLight ? 0.14 : 0.16);
+        vars['--gd-info-border'] = panelColorRgba(c, isLight ? 0.42 : 0.44);
+        vars['--pg-accent'] = c;
+        vars['--pg-accent-ink'] = panelColorPickReadableInk(c);
+        vars['--pg-accent-soft'] = panelColorRgba(c, isLight ? 0.12 : 0.16);
+        vars['--pg-accent-border'] = panelColorRgba(c, isLight ? 0.42 : 0.48);
+        vars['--gpu-chart-accent'] = c;
+        vars['--gpu-chart-soft'] = soft;
+        vars['--c-sky'] = soft;
+        if (rgb) vars['--info-rgb'] = rgb.join(', ');
+      }
+
+      return vars;
+    }
+
+    function scheduleColorDependentRedraws() {
+      if (typeof requestAnimationFrame !== 'function') return;
+      if (_colorRedrawRaf) cancelAnimationFrame(_colorRedrawRaf);
+      _colorRedrawRaf = requestAnimationFrame(function () {
+        _colorRedrawRaf = 0;
+        if (typeof _lastRoiTimeline !== 'undefined' && _lastRoiTimeline && typeof renderRoiTimeline === 'function') {
+          try { renderRoiTimeline(_lastRoiTimeline, _lastQuotaPacerSnap, true); } catch {}
+        }
+        if (typeof pgState === 'object' && pgState && pgState.open) {
+          try {
+            if (typeof pgRenderClusterPills === 'function') pgRenderClusterPills();
+            if (typeof pgDrawGraph === 'function') pgDrawGraph();
+          } catch {}
+        }
+      });
+    }
+
+    function applyPanelCustomColorsDom(rawColors, rawTheme, syncStorage) {
+      const clean = sanitizeClientCustomColors(rawColors !== undefined ? rawColors : _activeCustomColors);
+      _activeCustomColors = clean;
+      const mode = getActiveColorThemeMode(rawTheme);
+      const isLight = mode === 'light';
+      const bucket = clean[mode] || {};
+      const nextVars = buildPanelColorCssVars(bucket, isLight);
+      const targets = [document.documentElement, document.body].filter(function (el) {
+        return el && el.style && typeof el.style.setProperty === 'function';
+      });
+
+      for (let i = 0; i < _appliedCustomVarNames.length; i++) {
+        const oldVar = _appliedCustomVarNames[i];
+        if (!Object.prototype.hasOwnProperty.call(nextVars, oldVar)) {
+          for (let t = 0; t < targets.length; t++) {
+            targets[t].style.removeProperty(oldVar);
+          }
+        }
+      }
+
+      const nextNames = Object.keys(nextVars);
+      for (let i = 0; i < nextNames.length; i++) {
+        const varName = nextNames[i];
+        const varVal = nextVars[varName];
+        for (let t = 0; t < targets.length; t++) {
+          targets[t].style.setProperty(varName, varVal);
+        }
+      }
+      _appliedCustomVarNames = nextNames;
+
+      if (document.body && typeof document.body.setAttribute === 'function') {
+        if (nextNames.length > 0) {
+          document.body.setAttribute('data-custom-colors', 'on');
+        } else {
+          document.body.removeAttribute('data-custom-colors');
+        }
+      }
+
+      if (syncStorage) {
+        try {
+          if (Object.keys(clean).length > 0) {
+            localStorage.setItem(PANEL_CUSTOM_COLORS_STORAGE_KEY, JSON.stringify(clean));
+          } else {
+            localStorage.removeItem(PANEL_CUSTOM_COLORS_STORAGE_KEY);
+          }
+        } catch {}
+      }
+
+      syncColorPaletteUi(clean, rawTheme);
+      scheduleColorDependentRedraws();
+      return clean;
+    }
+
+    function isPresetMatchingBucket(presetColors, bucket) {
+      const pKeys = Object.keys(presetColors || {});
+      const bKeys = Object.keys(bucket || {});
+      if (pKeys.length !== bKeys.length) return false;
+      for (let i = 0; i < pKeys.length; i++) {
+        const k = pKeys[i];
+        if ((bucket[k] || '').toLowerCase() !== (presetColors[k] || '').toLowerCase()) return false;
+      }
+      return true;
+    }
+
+    function syncColorPaletteUi(colorsObj, rawTheme) {
+      const card = document.getElementById('panelAppearanceCard');
+      if (!card) return;
+      const mode = getActiveColorThemeMode(rawTheme);
+      const isLight = mode === 'light';
+      const themeId = isLight ? 'swiss_mono_light' : 'glass_teal';
+      const clean = colorsObj || _activeCustomColors || {};
+      const bucket = clean[mode] || {};
+      const defaults = PANEL_DEFAULT_PALETTES[mode];
+      const customCount = Object.keys(bucket).length;
+      const totalCustomCount = Object.keys(clean.dark || {}).length + Object.keys(clean.light || {}).length;
+
+      card.querySelectorAll('#colorPaletteThemeGroup button[data-color-mode]').forEach(function (btn) {
+        const active = btn.getAttribute('data-color-mode') === themeId;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+
+      const badge = document.getElementById('colorPaletteModeBadge');
+      if (badge) {
+        const modeTitle = isLight ? L('Светлая тема', 'Light theme') : L('Тёмная тема', 'Dark theme');
+        badge.textContent = customCount > 0
+          ? modeTitle + ' · ' + L('изменено: ' + customCount, 'customized: ' + customCount)
+          : modeTitle + ' · ' + L('по умолчанию', 'default');
+      }
+
+      const resetThemeBtn = document.getElementById('btnResetThemeColors');
+      if (resetThemeBtn) resetThemeBtn.disabled = customCount === 0;
+      const resetAllBtn = document.getElementById('btnResetAllColors');
+      if (resetAllBtn) resetAllBtn.disabled = totalCustomCount === 0;
+
+      const presetsRow = document.getElementById('colorPalettePresetsRow');
+      if (presetsRow) {
+        const presets = PANEL_COLOR_PRESETS[mode] || [];
+        let html = '';
+        for (let i = 0; i < presets.length; i++) {
+          const p = presets[i];
+          const active = isPresetMatchingBucket(p.colors, bucket);
+          const lbl = typeof getUiLanguage === 'function' && getUiLanguage() === 'en' ? p.en : p.ru;
+          html +=
+            '<button type="button" class="win-btn color-preset-chip' + (active ? ' active' : '') + '"' +
+            ' data-action="applyPanelColorPreset" data-arg="' + p.id + '"' +
+            ' aria-pressed="' + (active ? 'true' : 'false') + '">' +
+            '<span class="color-preset-dots" aria-hidden="true">' +
+            '<i style="background:' + p.dots[0] + '"></i>' +
+            '<i style="background:' + p.dots[1] + '"></i>' +
+            '<i style="background:' + p.dots[2] + '"></i>' +
+            '</span>' +
+            '<span>' + lbl + '</span>' +
+            '</button>';
+        }
+        presetsRow.innerHTML = html;
+      }
+
+      for (let i = 0; i < PANEL_COLOR_KEYS.length; i++) {
+        const k = PANEL_COLOR_KEYS[i];
+        const isCustom = Boolean(bucket[k]);
+        const effVal = bucket[k] || defaults[k];
+        const picker = document.getElementById('clr-' + k);
+        if (picker && picker.value.toLowerCase() !== effVal.toLowerCase()) {
+          picker.value = effVal;
+        }
+        const hexInp = document.getElementById('hex-' + k);
+        if (hexInp && document.activeElement !== hexInp && hexInp.value.toLowerCase() !== effVal.toLowerCase()) {
+          hexInp.value = effVal;
+        }
+        const row = card.querySelector('.color-token-row[data-color-row="' + k + '"]');
+        if (row) row.classList.toggle('is-customized', isCustom);
+        const resetOne = card.querySelector('.color-reset-one-btn[data-color-reset="' + k + '"]');
+        if (resetOne) resetOne.disabled = !isCustom;
+      }
+
+      const warnEl = document.getElementById('colorPaletteContrastWarn');
+      const warnTxt = document.getElementById('colorPaletteContrastText');
+      if (warnEl && warnTxt) {
+        const effCard = bucket.cardBg || defaults.cardBg;
+        const effText = bucket.textMain || defaults.textMain;
+        const ratio = panelColorContrastRatio(effText, effCard);
+        if (ratio < 4.5) {
+          warnEl.hidden = false;
+          const rStr = ratio.toFixed(1) + ':1';
+          warnTxt.textContent = L(
+            'Низкий контраст текста и карточек (' + rStr + ', норма ≥ 4.5:1)',
+            'Low text-to-card contrast (' + rStr + ', WCAG min 4.5:1)'
+          );
+        } else {
+          warnEl.hidden = true;
+        }
+      }
+    }
+
+    function persistPanelCustomColors(nextColors, opts) {
+      const clean = sanitizeClientCustomColors(nextColors);
+      const immediate = Boolean(opts && opts.immediate);
+      const statusMsg = opts && opts.statusMsg ? String(opts.statusMsg) : '';
+      applyPanelCustomColorsDom(clean, _activePanelTheme, true);
+      if (currentState && typeof currentState === 'object') {
+        currentState.panelCustomColors = clean;
+      }
+
+      const commit = function () {
+        _colorSaveTimer = 0;
+        void updateState({ panelCustomColors: clean }).then(function (ok) {
+          if (ok && statusMsg) {
+            flashStatus(statusMsg);
+          }
+        });
+      };
+
+      if (_colorSaveTimer) {
+        clearTimeout(_colorSaveTimer);
+        _colorSaveTimer = 0;
+      }
+      if (immediate) {
+        commit();
+      } else {
+        _colorSaveTimer = setTimeout(commit, 220);
+      }
+    }
+
+    function setSinglePanelColor(colorKey, rawHex, immediate) {
+      if (PANEL_COLOR_KEYS.indexOf(colorKey) === -1) return;
+      const hex = String(rawHex || '').trim().toLowerCase();
+      if (!PANEL_HEX6_RE.test(hex)) return;
+      const mode = getActiveColorThemeMode(_activePanelTheme);
+      const defaults = PANEL_DEFAULT_PALETTES[mode];
+      const next = sanitizeClientCustomColors(_activeCustomColors);
+      const bucket = Object.assign({}, next[mode] || {});
+      if (hex === defaults[colorKey].toLowerCase()) {
+        delete bucket[colorKey];
+      } else {
+        bucket[colorKey] = hex;
+      }
+      if (Object.keys(bucket).length > 0) next[mode] = bucket;
+      else delete next[mode];
+      persistPanelCustomColors(next, { immediate: Boolean(immediate) });
+    }
+
+    function resetSinglePanelColor(colorKey) {
+      if (PANEL_COLOR_KEYS.indexOf(colorKey) === -1) return;
+      const mode = getActiveColorThemeMode(_activePanelTheme);
+      const next = sanitizeClientCustomColors(_activeCustomColors);
+      if (!next[mode] || !next[mode][colorKey]) return;
+      const bucket = Object.assign({}, next[mode]);
+      delete bucket[colorKey];
+      if (Object.keys(bucket).length > 0) next[mode] = bucket;
+      else delete next[mode];
+      persistPanelCustomColors(next, {
+        immediate: true,
+        statusMsg: L('Цвет сброшен к стандартному ✓', 'Color reset to default ✓'),
+      });
+    }
+
+    function applyPanelColorPreset(presetId) {
+      const mode = getActiveColorThemeMode(_activePanelTheme);
+      const presets = PANEL_COLOR_PRESETS[mode] || [];
+      const found = presets.find(function (p) { return p.id === presetId; });
+      if (!found) return;
+      const next = sanitizeClientCustomColors(_activeCustomColors);
+      const pColors = found.colors || {};
+      if (Object.keys(pColors).length > 0) {
+        next[mode] = Object.assign({}, pColors);
+      } else {
+        delete next[mode];
+      }
+      const lbl = typeof getUiLanguage === 'function' && getUiLanguage() === 'en' ? found.en : found.ru;
+      persistPanelCustomColors(next, {
+        immediate: true,
+        statusMsg: L('Палитра: ' + lbl + ' ✓', 'Palette: ' + lbl + ' ✓'),
+      });
+    }
+
+    function resetPanelColorsTheme() {
+      const mode = getActiveColorThemeMode(_activePanelTheme);
+      const next = sanitizeClientCustomColors(_activeCustomColors);
+      if (!next[mode]) return;
+      delete next[mode];
+      persistPanelCustomColors(next, {
+        immediate: true,
+        statusMsg: L('Цвета текущей темы сброшены ✓', 'Current theme colors reset ✓'),
+      });
+    }
+
+    function resetPanelColorsAll() {
+      if (Object.keys(_activeCustomColors || {}).length === 0) return;
+      persistPanelCustomColors({}, {
+        immediate: true,
+        statusMsg: L('Все пользовательские цвета сброшены ✓', 'All custom colors reset ✓'),
+      });
+    }
+
+    function fixPanelColorContrast() {
+      const mode = getActiveColorThemeMode(_activePanelTheme);
+      const defaults = PANEL_DEFAULT_PALETTES[mode];
+      const next = sanitizeClientCustomColors(_activeCustomColors);
+      const bucket = Object.assign({}, next[mode] || {});
+      const effCard = bucket.cardBg || defaults.cardBg;
+      const bestInk = panelColorPickReadableInk(effCard);
+      const bestSub = bestInk === '#ffffff' ? '#cbd5e1' : '#3f3f46';
+      bucket.textMain = bestInk;
+      if (panelColorContrastRatio(bucket.textSub || defaults.textSub, effCard) < 3.5) {
+        bucket.textSub = bestSub;
+      }
+      next[mode] = bucket;
+      persistPanelCustomColors(next, {
+        immediate: true,
+        statusMsg: L('Контраст текста выровнен по WCAG ✓', 'Text contrast fixed to WCAG ✓'),
+      });
+    }
+
+    function setPanelThemeMode(rawTheme) {
+      const target = rawTheme === 'swiss_mono_light' ? 'swiss_mono_light' : 'glass_teal';
+      const cur = (currentState && currentState.panelTheme) || _activePanelTheme;
+      const validCur = typeof normalizeUiTheme === 'function' ? normalizeUiTheme(cur) : 'glass_teal';
+      if (validCur === target) return;
+      applyPanelThemeDom(target, false);
+      void updateState({ panelTheme: target }).then(function (ok) {
+        if (ok) {
+          applyPanelThemeDom(target, true);
+          flashStatus(
+            target === 'swiss_mono_light'
+              ? L('Тема: Светлая (Монохром) ✓', 'Theme: Light (Mono) ✓')
+              : L('Тема: Тёмная ✓', 'Theme: Dark ✓')
+          );
+        } else {
+          applyPanelThemeDom(validCur, true);
+        }
+      });
+    }
+
+    // Delegated input & change listeners for native color swatches and HEX text inputs (CSP-clean)
+    (function bindPanelColorPaletteInputs() {
+      if (typeof document === 'undefined' || !document.addEventListener) return;
+      document.addEventListener('input', function (ev) {
+        const el = ev.target;
+        if (!el || !el.getAttribute) return;
+        const cKey = el.getAttribute('data-color-key');
+        if (cKey) {
+          const hexInp = document.getElementById('hex-' + cKey);
+          if (hexInp) hexInp.value = String(el.value || '').toLowerCase();
+          setSinglePanelColor(cKey, el.value, false);
+          return;
+        }
+        const hKey = el.getAttribute('data-color-hex');
+        if (hKey) {
+          let raw = String(el.value || '').trim();
+          if (raw && raw[0] !== '#') raw = '#' + raw;
+          if (PANEL_HEX6_RE.test(raw)) {
+            setSinglePanelColor(hKey, raw, false);
+          }
+        }
+      });
+      document.addEventListener('change', function (ev) {
+        const el = ev.target;
+        if (!el || !el.getAttribute) return;
+        const cKey = el.getAttribute('data-color-key');
+        if (cKey) {
+          setSinglePanelColor(cKey, el.value, true);
+          return;
+        }
+        const hKey = el.getAttribute('data-color-hex');
+        if (hKey) {
+          let raw = String(el.value || '').trim();
+          if (raw && raw[0] !== '#') raw = '#' + raw;
+          if (PANEL_HEX6_RE.test(raw)) {
+            el.value = raw.toLowerCase();
+            setSinglePanelColor(hKey, raw, true);
+          } else {
+            syncColorPaletteUi(_activeCustomColors, _activePanelTheme);
+          }
+        }
+      });
+    })();
+
+    // Fast-boot restore from localStorage before first /api/state response (zero flash)
+    try {
+      const savedColorsRaw = localStorage.getItem(PANEL_CUSTOM_COLORS_STORAGE_KEY);
+      if (savedColorsRaw) {
+        const parsedColors = JSON.parse(savedColorsRaw);
+        applyPanelCustomColorsDom(parsedColors, _activePanelTheme, false);
+      } else {
+        syncColorPaletteUi({}, _activePanelTheme);
+      }
+    } catch {}
 </script>
 </body>
 </html>

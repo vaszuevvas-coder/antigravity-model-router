@@ -3368,10 +3368,32 @@ test('12. Phase 2 Variant C: Left mini-rail, embedded Sticky Progress, native Un
     await vm.runInContext('jumpToPanelSection("memoryContextCard")', dom.ctx);
     await waitFor(() => loadState().panelFullTab === 'memory', 3000, 15, 'memoryContextCard switches to memory');
     assert.equal(dom.doc.body.getAttribute('data-full-tab'), 'memory');
+    assert.equal(dom.doc.body.getAttribute('data-memory-view'), 'context');
+
+    dom.doc.querySelector('#memoryTopViewBar [data-memory-view-tab="knowledge"]').click();
+    assert.equal(dom.doc.body.getAttribute('data-memory-view'), 'knowledge');
+    assert.equal(dom.doc.querySelector('#memoryTopViewBar [data-memory-view-tab="knowledge"]').classList.contains('active'), true);
+
+    await vm.runInContext('jumpToPanelSection("swarmBehaviorCard")', dom.ctx);
+    await waitFor(() => loadState().panelFullTab === 'behavior', 3000, 15, 'swarmBehaviorCard switches to behavior');
+    assert.equal(dom.doc.body.getAttribute('data-behavior-view'), 'swarm');
+    dom.doc.querySelector('#behaviorTopViewBar [data-behavior-view-tab="design"]').click();
+    assert.equal(dom.doc.body.getAttribute('data-behavior-view'), 'design');
+    dom.doc.querySelector('#behaviorTopViewBar [data-behavior-view-tab="mode"]').click();
+    assert.equal(dom.doc.body.getAttribute('data-behavior-view'), 'mode');
 
     dom.doc.getElementById('fullTabBtn-settings').click();
     await waitFor(() => loadState().panelFullTab === 'settings', 3000, 15, 'switch to settings tab');
     assert.equal(dom.doc.body.getAttribute('data-full-tab'), 'settings');
+    assert.equal(dom.doc.body.getAttribute('data-settings-view'), 'profile');
+    dom.doc.querySelector('#settingsTopViewBar [data-settings-view-tab="appearance"]').click();
+    assert.equal(dom.doc.body.getAttribute('data-settings-view'), 'appearance');
+    await vm.runInContext('jumpToPanelSection("expertGuardrailsCard")', dom.ctx);
+    assert.equal(dom.doc.body.getAttribute('data-settings-view'), 'safety');
+    await vm.runInContext('jumpToPanelSection("skillsSectionCard")', dom.ctx);
+    assert.equal(dom.doc.body.getAttribute('data-settings-view'), 'skills');
+    dom.doc.querySelector('#settingsTopViewBar [data-settings-view-tab="profile"]').click();
+    assert.equal(dom.doc.body.getAttribute('data-settings-view'), 'profile');
 
     // Unified Presets: Eco -> Turbo -> Balance
     dom.doc.querySelector('#unifiedPresetGroup button[data-unified-preset="eco"]').click();
