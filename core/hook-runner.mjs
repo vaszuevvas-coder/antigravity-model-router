@@ -238,11 +238,19 @@ export function recordTurnCriticalCheck(opts = {}) {
           editedFiles.push(normFile);
           if (editedFiles.length > 32) editedFiles.shift();
         }
+        const hasDir = (p) => typeof p === 'string' && /[\\/]/.test(p);
+        const matchesTrackedFile = (err) => {
+          if (!err) return false;
+          if (normFile && err.filePath === normFile) return true;
+          const errHasDir = hasDir(err.filePath);
+          const targetHasDir = hasDir(normFile);
+          return (!errHasDir || !targetHasDir) && Boolean(fileBase) && err.file === fileBase;
+        };
         let criticalErrors = sameTurn && Array.isArray(existing.criticalErrors) ? [...existing.criticalErrors] : [];
         if (ok) {
           criticalErrors = criticalErrors.filter((err) => {
             if (!err) return false;
-            const sameFile = normFile && (err.filePath === normFile || (fileBase && err.file === fileBase));
+            const sameFile = matchesTrackedFile(err);
             if (!sameFile) return true;
             if (source && source !== 'all' && err.source !== source) return true;
             return false;
@@ -251,7 +259,7 @@ export function recordTurnCriticalCheck(opts = {}) {
           const cleanSource = String(source || 'lsp').trim() || 'lsp';
           const cleanSummary = String(summary || 'Verification error').replace(/\s+/g, ' ').trim().slice(0, 180);
           const idx = criticalErrors.findIndex(
-            (e) => e && e.source === cleanSource && (e.filePath === normFile || (fileBase && e.file === fileBase))
+            (e) => e && e.source === cleanSource && matchesTrackedFile(e)
           );
           const entry = {
             file: fileBase || normFile || 'file',
@@ -548,7 +556,8 @@ function enqueuePostCommandHint(convoKey = 'default', hintText = '') {
         else delete queues[k];
       }
       const prev = Array.isArray(queues[key]) ? queues[key] : [];
-      queues[key] = [...prev.slice(-2), { text: cleanHint, ts: now }];
+      const deduped = prev.filter((it) => it && it.text !== cleanHint);
+      queues[key] = [...deduped.slice(-2), { text: cleanHint, ts: now }];
       return { queues };
     }, { maxWaitMs: 800, staleLockMs: 3000 });
   } catch {}
@@ -710,6 +719,11 @@ function querySingleRamDaemon(info, endpoint, bodyStr, timeoutMs) {
           },
         },
         (res) => {
+          if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) {
+            try { res.resume(); } catch {}
+            finish(null);
+            return;
+          }
           let raw = '';
           res.setEncoding('utf8');
           res.on('data', (c) => { raw += c; });
@@ -2396,6 +2410,7 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
       const crysRes = await gateFn({
         userPrompt: isFirstStepOfTurn ? userInput : '',
         conversationId: convoId,
+        workspaceRoot: wsPath,
         overcameBarrier: Boolean(crysSignals?.overcameBarrier),
         verifiedFilesCount: Number(crysSignals?.verifiedFilesCount || 0),
         recoveredFilesCount: Number(crysSignals?.recoveredFilesCount || 0),
@@ -2502,6 +2517,13 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
         modelProfile: activeModelProfile,
         skipThresholdAutoScale: true,
       });
+      if (
+        baseState.sessionHandoff !== false &&
+        !sessionHandoff &&
+        (compRes?.anchoredLedger || compRes?.compactionNotice)
+      ) {
+        await loadDepsByNames(['sessionHandoff']);
+      }
       if (
         compRes?.anchoredLedger &&
         baseState.sessionHandoff !== false &&
@@ -3606,7 +3628,7 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
     try {
       const cb = circuitBreaker.getCircuitState({
         filePath: absPath,
-        workspaceRoot: effectiveFileWs,
+        workspaceRoot: wsPath,
         conversationId: convoKey,
       });
       if (
@@ -3634,7 +3656,7 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
           source: sim.checker || 'transactional-patch',
           errorText: sim.error || 'Patch simulation failed',
           filePath: absPath || filePath,
-          workspaceRoot: effectiveFileWs,
+          workspaceRoot: wsPath,
           conversationId: convoKey,
         });
         const safeErrText = securityGuard?.redactSecretsInText
@@ -3656,7 +3678,7 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
         const cbRes = circuitBreaker.recordEditStateHash({
           filePath: absPath || filePath,
           content: sim.simulatedContent,
-          workspaceRoot: effectiveFileWs,
+          workspaceRoot: wsPath,
           conversationId: convoKey,
         });
         if (cbRes?.tripped) {
@@ -3677,7 +3699,7 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
         const cbRes = circuitBreaker.recordEditStateHash({
           filePath: absPath || filePath,
           content: writeContent,
-          workspaceRoot: effectiveFileWs,
+          workspaceRoot: wsPath,
           conversationId: convoKey,
         });
         if (cbRes?.tripped) {
@@ -3769,8 +3791,21 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
 
 const TEST_RUNNER_CMD_RE = /\b(?:node\s+--test\b|node\s+[^\s;|&]*\.(?:test|spec)\.[cm]?[jt]sx?|pytest|vitest|jest|npm\s+test|pnpm\s+test|yarn\s+test)\b/i;
 const EXPLICIT_TEST_FILE_RE = /(?:^|[\s"'`\\/])([A-Za-z0-9_.-]+\.(?:test|spec)\.[cm]?[jt]sx?|test_[A-Za-z0-9_.-]+\.py|[A-Za-z0-9_.-]+_test\.py)(?=$|[\s"'`])/gi;
-const TEST_OUTPUT_FAIL_RE = /^\s*[✖✗]\s|\bnot ok\b|\bfail\s+[1-9]\d*|\b[1-9]\d*\s+failed\b|(?:^|\n)\s*(?:AssertionError|ReferenceError|SyntaxError|TypeError)\b/im;
+const TEST_OUTPUT_FAIL_RE = /^\s*[✖✗]\s|\bnot ok\b|\b(?:fail|cancelled)\s+[1-9]\d*|\b[1-9]\d*\s+failed\b|(?:^|\n)\s*(?:AssertionError|ReferenceError|SyntaxError|TypeError)\b/im;
 const TEST_OUTPUT_PASS_RE = /\bfail\s+0\b|\b0\s+failed\b|\b\d+\s+passed\b/i;
+
+function filterPassingTestOutputLines(rawOutput = '') {
+  return String(rawOutput || '')
+    .split(/\r?\n/)
+    .filter((line) => {
+      if (/^\s*(?:[✔✓]|>\s*[✔✓])/.test(line)) return false;
+      if (/^\s*ℹ/.test(line)) {
+        return /\b(?:fail|failed|cancelled)\s+[1-9]\d*\b/i.test(line);
+      }
+      return true;
+    })
+    .join('\n');
+}
 
 function extractFailedTestBasenames(filteredOut = '') {
   const failed = new Set();
@@ -3803,7 +3838,7 @@ export function resolveTestPitfallsFromCommand({
     return { resolved: 0, targets: [] };
   }
   const out = String(output || '');
-  const filteredOut = out.replace(/^\s*(?:[✔✓ℹ]|>\s*[✔✓]).*$/gm, '');
+  const filteredOut = filterPassingTestOutputLines(out);
   const hasFailures = Boolean(filteredOut && TEST_OUTPUT_FAIL_RE.test(filteredOut));
   const failedBasenames = hasFailures ? extractFailedTestBasenames(filteredOut) : new Set();
 
@@ -3896,7 +3931,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
   const postConvoKey = swarmController?.resolveSwarmIsolationKey
     ? swarmController.resolveSwarmIsolationKey({
         conversationId: payload.conversationId || 'default',
-        workspaceRoot: wsPath,
+        workspaceRoot: extractWorkspacePath(payload, ''),
       })
     : String(payload.conversationId || 'default');
 
@@ -4062,24 +4097,28 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
     } else {
       const cmdLine = String(args.CommandLine || args.command || args.cmd || '');
       if (TEST_RUNNER_CMD_RE.test(cmdLine)) {
-        try {
-          const turnFile = join(getCacheDir(), 'pre-invocation-turn.json');
-          updateJsonAtomicSync(turnFile, () => ({ turns: {} }), (tState) => {
-            const rawTurns = tState?.turns && typeof tState.turns === 'object' ? { ...tState.turns } : {};
-            const prev = Object.hasOwn(rawTurns, postConvoKey) ? rawTurns[postConvoKey] : { hash: '', ts: Date.now() };
-            rawTurns[postConvoKey] = {
-              ...prev,
-              pendingPhaseTransition: 'verify_passed',
-              ts: Date.now(),
-            };
-            const turns = pruneObjectMapByTimestamp(rawTurns, {
-              maxEntries: MAX_TURN_ENTRIES,
-              maxAgeMs: TURN_ENTRY_TTL_MS,
-              getTs: (v) => Number(v?.ts || 0),
-            });
-            return { turns };
-          }, { spaces: 0 });
-        } catch {}
+        const filteredCmdTestOut = filterPassingTestOutputLines(safeCmdOutput);
+        const hasTestOutputFailures = Boolean(filteredCmdTestOut && TEST_OUTPUT_FAIL_RE.test(filteredCmdTestOut));
+        if (!hasTestOutputFailures) {
+          try {
+            const turnFile = join(getCacheDir(), 'pre-invocation-turn.json');
+            updateJsonAtomicSync(turnFile, () => ({ turns: {} }), (tState) => {
+              const rawTurns = tState?.turns && typeof tState.turns === 'object' ? { ...tState.turns } : {};
+              const prev = Object.hasOwn(rawTurns, postConvoKey) ? rawTurns[postConvoKey] : { hash: '', ts: Date.now() };
+              rawTurns[postConvoKey] = {
+                ...prev,
+                pendingPhaseTransition: 'verify_passed',
+                ts: Date.now(),
+              };
+              const turns = pruneObjectMapByTimestamp(rawTurns, {
+                maxEntries: MAX_TURN_ENTRIES,
+                maxAgeMs: TURN_ENTRY_TTL_MS,
+                getTs: (v) => Number(v?.ts || 0),
+              });
+              return { turns };
+            }, { spaces: 0 });
+          } catch {}
+        }
         if (state.pitfallLedger !== false) {
           try {
             await loadDepsByNames(['pitfallLedger']);
@@ -4089,7 +4128,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
               workspaceRoot: wsPath,
               pitfallLedgerMod: pitfallLedger,
             });
-            if (resolvedRes?.resolved > 0 && state.sqliteKnowledgeEnabled !== false && !isEphemeralPostWs) {
+            if (!hasTestOutputFailures && resolvedRes?.resolved > 0 && state.sqliteKnowledgeEnabled !== false && !isEphemeralPostWs) {
               try {
                 await loadDepsByNames(['knowledgeHub', 'sessionHandoff']);
                 const handoff = sessionHandoff?.getSessionHandoff?.(wsPath, { createDir: false });
@@ -4304,7 +4343,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
                 timeoutMs: gpuBudgetMs,
               };
               let distillRes = await queryRamDaemon('/gpu/distill', distillReq, gpuBudgetMs);
-              if (!distillRes && localGpuMod?.distillText && remainingBudgetMs() >= 2600) {
+              if (!distillRes?.ok && localGpuMod?.distillText && remainingBudgetMs() >= 2600) {
                 const fbMs = Math.min(2000, Math.max(800, remainingBudgetMs() - 1000));
                 distillRes = await localGpuMod.distillText({ ...distillReq, timeoutMs: fbMs });
               }
@@ -4488,7 +4527,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
             try {
               circuitBreaker?.recordCleanSuccess?.({
                 filePath: targetPostPath,
-                workspaceRoot: effectiveFileWs,
+                workspaceRoot: wsPath,
                 conversationId: postConvoKey,
               });
             } catch {}
@@ -4556,7 +4595,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
         if (state.completionGates !== false) {
           completionGates?.recordSessionCodeEdit?.({
             conversationId: postConvoKey,
-            workspaceRoot: effectiveFileWs,
+            workspaceRoot: wsPath,
             filePath: targetPostPath,
           });
           if (completionGates?.computeDiffReuseMetrics && prevEditText) {
@@ -4589,7 +4628,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
             if (!reuseRes?.skipped) {
               completionGates.recordSessionReuseMetrics?.({
                 conversationId: postConvoKey,
-                workspaceRoot: effectiveFileWs,
+                workspaceRoot: wsPath,
                 reusedSymbols: reuseRes.reusedSymbols,
                 newSymbols: reuseRes.newSymbols,
               });
@@ -4634,7 +4673,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
             if (mergedIssues.length > 0) {
               completionGates.recordSessionFileStubs?.({
                 conversationId: postConvoKey,
-                workspaceRoot: effectiveFileWs,
+                workspaceRoot: wsPath,
                 filePath: targetPostPath,
                 issues: mergedIssues,
               });
@@ -4657,7 +4696,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
                         : `🚧 [Unlazy Stub Check (${basename(targetPostPath)})] Обнаружены новые заглушки/TODO: ${locList}. Доведите реализацию до конца до финального ответа.`)
               );
             } else if (toolName === 'write_file' || toolName === 'edit_file') {
-              const prevStubSnap = completionGates.getSessionStubSummary?.({ conversationId: postConvoKey, workspaceRoot: effectiveFileWs });
+              const prevStubSnap = completionGates.getSessionStubSummary?.({ conversationId: postConvoKey, workspaceRoot: wsPath });
               const normTargetRaw = normalizeTrackedPath(filePath);
               const normTargetAbs = normalizeTrackedPath(targetPostPath);
               const prevEntry = prevStubSnap?.files?.find((f) => {
@@ -4667,7 +4706,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
               if (prevEntry && Array.isArray(prevEntry.issues)) {
                 const stillPresent = prevEntry.issues.some((iss) => iss?.excerpt && newCodeForGate.includes(iss.excerpt));
                 if (!stillPresent) {
-                  completionGates.clearSessionFileStubs?.({ conversationId: postConvoKey, workspaceRoot: effectiveFileWs, filePath: prevEntry.filePath || targetPostPath });
+                  completionGates.clearSessionFileStubs?.({ conversationId: postConvoKey, workspaceRoot: wsPath, filePath: prevEntry.filePath || targetPostPath });
                 }
               }
             }
@@ -4733,6 +4772,9 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
             }
           }
         }
+      }
+      if (ramPost?.ok && typeof ramPost.cloneWarning === 'string' && ramPost.cloneWarning.trim()) {
+        enqueuePostCommandHint(postConvoKey, ramPost.cloneWarning);
       }
       if (state.lspBridgeEnabled !== false && ramPost?.lspAlert) {
         lspCriticalAlert = String(ramPost.lspAlert);
@@ -5001,7 +5043,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
     if (executionTracker?.recordTaskStep) {
       try {
         executionTracker.recordTaskStep({
-          workspaceRoot: effectiveFileWs,
+          workspaceRoot: wsPath,
           conversationId: postConvoKey,
           filePath: targetPostPath,
           dependents: br?.dependents || [],
@@ -5065,45 +5107,61 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
       : 'standalone';
     if (postSwarmRole !== 'swarm_worker') {
       const turnKeyForGuard = resolvePostInvocationTurnKey(payload, postConvoKey);
-      if (!isSyntaxValid) {
+      const baseGuardOpts = {
+        conversationId: postConvoKey,
+        turnKey: turnKeyForGuard,
+        workspaceRoot: effectiveFileWs,
+        filePath: targetPostPath,
+      };
+      if (isSyntaxValid && brokenDependents.length === 0 && !lspCriticalAlert) {
         recordTurnCriticalCheck({
-          conversationId: postConvoKey,
-          turnKey: turnKeyForGuard,
-          workspaceRoot: effectiveFileWs,
-          filePath: targetPostPath,
-          source: 'syntax',
-          summary: verifyErrorText || 'Syntax check failed',
-          ok: false,
-        });
-      } else if (brokenDependents.length > 0) {
-        recordTurnCriticalCheck({
-          conversationId: postConvoKey,
-          turnKey: turnKeyForGuard,
-          workspaceRoot: effectiveFileWs,
-          filePath: targetPostPath,
-          source: 'shadow_guard',
-          summary: brokenContractAlert || `Broken contract in ${brokenDependents.map((b) => b.dependentFile).join(', ')}`,
-          ok: false,
-        });
-      } else if (lspCriticalAlert) {
-        recordTurnCriticalCheck({
-          conversationId: postConvoKey,
-          turnKey: turnKeyForGuard,
-          workspaceRoot: effectiveFileWs,
-          filePath: targetPostPath,
-          source: 'lsp',
-          summary: lspCriticalAlert,
-          ok: false,
-        });
-      } else if (verifyAllOk) {
-        recordTurnCriticalCheck({
-          conversationId: postConvoKey,
-          turnKey: turnKeyForGuard,
-          workspaceRoot: effectiveFileWs,
-          filePath: targetPostPath,
+          ...baseGuardOpts,
           source: 'all',
           ok: true,
         });
+      } else {
+        if (!isSyntaxValid) {
+          recordTurnCriticalCheck({
+            ...baseGuardOpts,
+            source: 'syntax',
+            summary: verifyErrorText || 'Syntax check failed',
+            ok: false,
+          });
+        } else {
+          recordTurnCriticalCheck({
+            ...baseGuardOpts,
+            source: 'syntax',
+            ok: true,
+          });
+        }
+        if (brokenDependents.length > 0) {
+          recordTurnCriticalCheck({
+            ...baseGuardOpts,
+            source: 'shadow_guard',
+            summary: brokenContractAlert || `Broken contract in ${brokenDependents.map((b) => b.dependentFile).join(', ')}`,
+            ok: false,
+          });
+        } else if (isSyntaxValid || ramContractHandled) {
+          recordTurnCriticalCheck({
+            ...baseGuardOpts,
+            source: 'shadow_guard',
+            ok: true,
+          });
+        }
+        if (lspCriticalAlert) {
+          recordTurnCriticalCheck({
+            ...baseGuardOpts,
+            source: 'lsp',
+            summary: lspCriticalAlert,
+            ok: false,
+          });
+        } else {
+          recordTurnCriticalCheck({
+            ...baseGuardOpts,
+            source: 'lsp',
+            ok: true,
+          });
+        }
       }
     }
 
@@ -5166,7 +5224,7 @@ export async function handleStop(payload = {}, rawState = {}) {
   const stopConvoKey = swarmController?.resolveSwarmIsolationKey
     ? swarmController.resolveSwarmIsolationKey({
         conversationId: payload.conversationId || 'default',
-        workspaceRoot: wsPath,
+        workspaceRoot: extractWorkspacePath(payload, ''),
       })
     : String(payload.conversationId || 'default');
 
@@ -5245,7 +5303,7 @@ export async function handleStop(payload = {}, rawState = {}) {
         ? executionTracker.getEditedFilesForConversation({ conversationId: stopConvoKey, workspaceRoot: wsPath })
         : [];
       const stubSum = completionGates?.getSessionStubSummary
-        ? completionGates.getSessionStubSummary({ conversationId: stopConvoKey })
+        ? completionGates.getSessionStubSummary({ conversationId: stopConvoKey, workspaceRoot: wsPath })
         : { totalIssues: 0 };
       if (turnEdited.length > 0 || Number(stubSum?.totalIssues || 0) > 0) {
         const gateRes = completionGates.evaluateStopCompletionGates({

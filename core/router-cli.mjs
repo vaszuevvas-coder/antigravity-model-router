@@ -710,7 +710,15 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
     }
     console.log(res.formatted || JSON.stringify(res, null, 2));
   } else if (cmd === 'skills') {
-    const skills = listCrystallizedSkills();
+    let skillsWorkspaceRoot = process.cwd();
+    const skillsArgs = args.slice(1);
+    for (let i = 0; i < skillsArgs.length; i++) {
+      const a = skillsArgs[i];
+      if ((a === '--dir' || a === '-d' || a === '--workspace') && i + 1 < skillsArgs.length) {
+        skillsWorkspaceRoot = resolve(skillsArgs[++i]);
+      }
+    }
+    const skills = listCrystallizedSkills('', { workspaceRoot: skillsWorkspaceRoot });
     console.log(`💎 [Skills Registry] Total: ${skills.length}`);
     for (const s of skills) {
       const modeTag = s.isRichSkill ? 'Rich Skill' : 'Capsule';
@@ -722,6 +730,7 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
     let pattern = '';
     let category = 'recipe';
     let verifyCmd = '';
+    let learnWorkspaceRoot = process.cwd();
     const triggers = [];
 
     const learnArgs = args.slice(1);
@@ -735,6 +744,8 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
         category = learnArgs[++i];
       } else if ((a === '--verify' || a === '-v') && i + 1 < learnArgs.length) {
         verifyCmd = learnArgs[++i];
+      } else if ((a === '--dir' || a === '-d' || a === '--workspace') && i + 1 < learnArgs.length) {
+        learnWorkspaceRoot = resolve(learnArgs[++i]);
       } else if ((a === '--trigger' || a === '-t') && i + 1 < learnArgs.length) {
         triggers.push(learnArgs[++i]);
       } else if (!a.startsWith('-') && !pattern) {
@@ -743,7 +754,7 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
     }
 
     if (!pattern) {
-      console.error('Usage: node router-cli.mjs learn --skill <slug> --pattern "<verified lesson>" [--category recipe|invariant] [--trigger <kw>]');
+      console.error('Usage: node router-cli.mjs learn --skill <slug> --pattern "<verified lesson>" [--category recipe|invariant] [--trigger <kw>] [--dir <workspace>]');
       process.exit(1);
     }
 
@@ -752,7 +763,8 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
       pattern,
       category,
       triggers,
-      verifyCmd
+      verifyCmd,
+      workspaceRoot: learnWorkspaceRoot,
     });
     if (!res || res.ok === false) {
       console.error(`❌ [Skill Learn Failed] ${res?.error || 'unknown error'}`);

@@ -546,8 +546,14 @@ function fallbackInvalidateObservationFile(wsPath = '', filePath = '') {
   }
 }
 
+function normalizeRepairConvoId(convoId = 'default') {
+  const raw = String(convoId || 'default').trim().replace(/^["'\s]+|["'\s]+$/g, '') || 'default';
+  const stripped = raw.replace(/__[0-9a-f]{8}$/i, '') || 'default';
+  return (stripped === '__proto__' || stripped === 'constructor' || stripped === 'prototype') ? 'default' : stripped;
+}
+
 function fallbackArchiveCompactionFacts({ convoId = 'default', wsPath = '', rawText = '', steps = [] } = {}) {
-  const cid = String(convoId || 'default');
+  const cid = normalizeRepairConvoId(convoId);
   const wsKey = wsPath ? normWsKey(wsPath) : '';
   const bucketKey = `${cid}|${wsKey}`;
   const prev = fallbackRepairMap.get(bucketKey) || [];
@@ -583,7 +589,7 @@ function fallbackArchiveCompactionFacts({ convoId = 'default', wsPath = '', rawT
 }
 
 function fallbackRecallCompactionFacts({ convoId = 'default', wsPath = '', query = '', topK = 3 } = {}) {
-  const cid = String(convoId || 'default');
+  const cid = normalizeRepairConvoId(convoId);
   const wsKey = wsPath ? normWsKey(wsPath) : '';
   const exactBucket = fallbackRepairMap.get(`${cid}|${wsKey}`) || [];
   const genericBucket = wsKey ? (fallbackRepairMap.get(`${cid}|`) || []) : [];
@@ -1322,6 +1328,7 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
           dependents: blast?.dependents || [],
           contractValid: contracts.valid,
           contractAlert: contracts.alert || '',
+          cloneWarning: contracts.cloneWarning || '',
           brokenImports: contracts.brokenImports || [],
           semanticIssues: contracts.semanticIssues || [],
           lspDiagnostics: Array.isArray(lspRes?.diagnostics) ? lspRes.diagnostics : [],

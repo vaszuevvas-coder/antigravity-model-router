@@ -609,8 +609,13 @@ export class EpisodicRepairIndex {
   }
 
   _bucketKey(convoId = 'default', wsPath = '') {
+    const rawCid = String(convoId ?? 'default').trim().replace(/^["'\s]+|["'\s]+$/g, '') || 'default';
+    const strippedCid = rawCid.replace(/__[0-9a-f]{8}$/i, '') || 'default';
+    const baseCid = (strippedCid === '__proto__' || strippedCid === 'constructor' || strippedCid === 'prototype')
+      ? 'default'
+      : strippedCid;
     const normWs = normalizeArenaPath(wsPath).replace(/\/+$/, '');
-    return `${convoId ?? 'default'}|${normWs}`;
+    return `${baseCid}|${normWs}`;
   }
 
   _buildFactRecord(line) {
