@@ -1200,6 +1200,7 @@
         case 'fixGuardItemInChat': if (typeof fixGuardItemInChat === 'function') fixGuardItemInChat(actionEl.getAttribute('data-prompt') || arg); break;
         case 'fixGuardAllShieldInChat': if (typeof fixGuardAllShieldInChat === 'function') fixGuardAllShieldInChat(); break;
         case 'runHealthDoctorFixFromDock': if (typeof runHealthDoctorFixFromDock === 'function') void runHealthDoctorFixFromDock(arg || 'fix_all'); break;
+        case 'clearGuardDoctorFeedback': if (typeof clearGuardDoctorFeedback === 'function') clearGuardDoctorFeedback(); break;
         case 'clearPitfallsFromDock': if (typeof clearPitfallsFromDock === 'function') void clearPitfallsFromDock(); break;
         case 'resetFragilityFromDock': if (typeof resetFragilityFromDock === 'function') void resetFragilityFromDock(); break;
         case 'resetCircuitFromDock': if (typeof resetCircuitFromDock === 'function') void resetCircuitFromDock(); break;

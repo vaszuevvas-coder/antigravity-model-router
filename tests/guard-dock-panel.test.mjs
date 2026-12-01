@@ -542,3 +542,231 @@ test('5. /api/telemetry detects Health-Doctor issues even when sec.hw=false & in
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 }); } catch {}
   }
 });
+
+test('6. Guard Dock Doctor fix shows busy state, inline result/error feedback & global panelStatusToast', async () => {
+  const vm = await import('node:vm');
+  const telSrc = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui-src', 'js', '02-telemetry-cards.js'), 'utf8');
+  const dockSrc = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui-src', 'js', '04b-guard-dock.js'), 'utf8');
+  const builtHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
+
+  assert.ok(builtHtml.includes('id="panelStatusToast"'), 'Compiled ui.html must include #panelStatusToast');
+  assert.ok(builtHtml.includes("case 'clearGuardDoctorFeedback'"), 'Compiled ui.html must wire clearGuardDoctorFeedback');
+
+  const extractFn = (src, sig) => {
+    const start = src.indexOf(sig);
+    assert.ok(start >= 0, `Missing function ${sig}`);
+    const braceIdx = src.indexOf('{', start);
+    let depth = 0;
+    for (let i = braceIdx; i < src.length; i++) {
+      if (src[i] === '{') depth++;
+      else if (src[i] === '}') {
+        depth--;
+        if (depth === 0) return src.slice(start, i + 1);
+      }
+    }
+    throw new Error(`Unclosed function ${sig}`);
+  };
+
+  const makeClassList = () => {
+    const set = new Set();
+    return {
+      add: (...cls) => cls.forEach((c) => set.add(c)),
+      remove: (...cls) => cls.forEach((c) => set.delete(c)),
+      contains: (c) => set.has(c),
+      list: () => Array.from(set),
+    };
+  };
+
+  const statusPill = { textContent: '' };
+  const panelStatusToastText = { textContent: '' };
+  const panelStatusToast = { hidden: true, classList: makeClassList() };
+  const pgStatusToast = { hidden: true, textContent: '' };
+  const pgModal = { classList: makeClassList() };
+  const byId = {
+    statusPill,
+    panelStatusToast,
+    panelStatusToastText,
+    pgStatusToast,
+    projectGraphModal: pgModal,
+  };
+
+  let fetchCalls = 0;
+  let resolvePendingFix = null;
+  let nextFixPayload = null;
+  let renderCalls = 0;
+  let pulseRefreshCalls = 0;
+
+  const sandbox = {
+    L: (ru) => ru,
+    isRu: () => true,
+    escapeHtml: (s) => String(s ?? ''),
+    pickText: (obj, ruK, enK, fb) => (obj && (obj[ruK] || obj[enK])) || fb || '',
+    console,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    flashStatusTimer: null,
+    pgStatusToastTimer: null,
+    panelStatusToastTimer: null,
+    _lastSetupDoctorData: null,
+    _lastHealthDoctorData: null,
+    _lastHealthDoctorLog: [],
+    _healthDoctorFixBusyAction: '',
+    _lastGuardPulse: {
+      env: {
+        count: 1,
+        severity: 'warn',
+        doctorCount: 1,
+        doctorScore: 92,
+        doctorIssues: [
+          {
+            id: 'ram_daemon_cold',
+            severity: 'info',
+            fixAction: 'warm_ram_cache',
+            canAutoFix: true,
+            titleRu: 'Буфер In-RAM проекта не прогрет',
+            titleEn: 'In-RAM workspace buffer is cold',
+          },
+        ],
+        gatesExists: true,
+        gatesTotal: 1,
+        gatesUnmetCount: 0,
+        gatesItems: [],
+        debtTotal: 0,
+        debtNoTriggerCount: 0,
+        debtItems: [],
+      },
+    },
+    _gdActiveTab: { lite: null, full: 'env' },
+    _gdAutoOpenedBugsLite: false,
+    _gdDismissedBugsSig: '',
+    _gdAuditBusy: false,
+    _gdOpenMenu: null,
+    _gdResetEpoch: 0,
+    _gdPulseReqSeq: 0,
+    _gdDoctorFixBusyAction: '',
+    _gdDoctorFixStatus: null,
+    _gdDoctorFixClearTimer: null,
+    _lastNormalizedSentinelFindings: [],
+    _lastSentinelAlertCounts: { errs: 0, warns: 0, bugbot: 0 },
+    _latestWiretapFault: null,
+    lastPayloadCache: null,
+    document: {
+      body: { classList: makeClassList() },
+      getElementById: (id) => byId[id] || null,
+    },
+    renderSetupDoctorReport: () => {},
+    refreshAll: async () => {},
+    closeAllGuardMenus: () => {},
+    renderGuardDock: () => {},
+    renderGuardDrawer: () => { renderCalls += 1; },
+    refreshGuardPulseSilent: async () => { pulseRefreshCalls += 1; },
+    panelFetch: () => {
+      fetchCalls += 1;
+      return new Promise((resolve) => {
+        resolvePendingFix = () => resolve({
+          ok: true,
+          status: 200,
+          json: async () => nextFixPayload,
+        });
+      });
+    },
+  };
+
+  const snippet = [
+    extractFn(telSrc, 'function inferFlashStatusTone('),
+    extractFn(telSrc, 'function flashStatus('),
+    extractFn(telSrc, 'function describeHealthDoctorActionProgress('),
+    extractFn(telSrc, 'function formatHealthDoctorMessage('),
+    extractFn(telSrc, 'async function runHealthDoctorFix('),
+    extractFn(dockSrc, 'function gdEsc('),
+    extractFn(dockSrc, 'function gdGetComputedBuckets('),
+    extractFn(dockSrc, 'function gdMakeActionBtn('),
+    extractFn(dockSrc, 'function gdBuildDrawerModel('),
+    extractFn(dockSrc, 'function gdDescribeDoctorFixAction('),
+    extractFn(dockSrc, 'function gdFormatDoctorDetail('),
+    extractFn(dockSrc, 'function clearGuardDoctorFeedback('),
+    extractFn(dockSrc, 'async function runHealthDoctorFixFromDock('),
+  ].join('\n');
+
+  vm.runInNewContext(snippet, sandbox);
+
+  // 1. In-flight state: buttons disabled with "Чиним…", running banner & visible toast, duplicate click blocked
+  const fixPromise1 = sandbox.runHealthDoctorFixFromDock('warm_ram_cache');
+  const dupPromise = sandbox.runHealthDoctorFixFromDock('warm_ram_cache');
+  await dupPromise;
+  assert.equal(fetchCalls, 1, 'Duplicate click while fix is in-flight must not send second request');
+  assert.equal(panelStatusToast.hidden, false, 'panelStatusToast must become visible on flashStatus');
+  assert.ok(panelStatusToast.classList.contains('is-running'), 'Toast should use running tone while in flight');
+  assert.ok(panelStatusToastText.textContent.includes('Прогреваем буфер In-RAM'), 'Toast must describe active fix');
+
+  const runningModel = sandbox.gdBuildDrawerModel('env', 'full', sandbox.gdGetComputedBuckets());
+  assert.ok(runningModel.primaryBtn.includes('Чиним…') && runningModel.primaryBtn.includes('disabled'), 'Primary Fix-All button must show busy disabled state');
+  assert.ok(runningModel.rows[0].includes('gd-doctor-feedback is-running'), 'Drawer must render running inline feedback banner');
+  assert.ok(runningModel.rows[1].includes('Чиним…') && runningModel.rows[1].includes('disabled'), 'Row Fix button must show busy disabled state');
+
+  // 2. Failure outcome (daemon-offline): surfaces is-err feedback + explanation + error toast
+  nextFixPayload = {
+    ok: true,
+    applied: 0,
+    log: [
+      {
+        action: 'warm_ram_cache',
+        ok: false,
+        messageRu: 'Не удалось прогреть In-RAM буфер: daemon-offline',
+        messageEn: 'Failed to warm In-RAM buffer: daemon-offline',
+      },
+    ],
+    health: { ok: true, score: 92, issues: sandbox._lastGuardPulse.env.doctorIssues },
+  };
+  resolvePendingFix();
+  await fixPromise1;
+
+  assert.equal(pulseRefreshCalls, 1);
+  assert.ok(renderCalls >= 2);
+  assert.ok(panelStatusToast.classList.contains('is-err'), 'Failed log entry must trigger error toast tone');
+  assert.ok(panelStatusToastText.textContent.includes('RAM-демон не запущен'), 'daemon-offline must include human-readable hint');
+  const errModel = sandbox.gdBuildDrawerModel('env', 'full', sandbox.gdGetComputedBuckets());
+  assert.ok(errModel.rows[0].includes('gd-doctor-feedback is-err'), 'Drawer must show error feedback banner');
+  assert.ok(errModel.rows[0].includes('RAM-демон не запущен'), 'Drawer feedback must explain daemon-offline');
+  assert.ok(!errModel.primaryBtn.includes('disabled'), 'Fix buttons must re-enable after completion');
+
+  // 3. Success outcome after issue resolves: shows is-ok banner + clean empty note, dismissible via clearGuardDoctorFeedback
+  const fixPromise2 = sandbox.runHealthDoctorFixFromDock('warm_ram_cache');
+  nextFixPayload = {
+    ok: true,
+    applied: 1,
+    log: [
+      {
+        action: 'warm_ram_cache',
+        ok: true,
+        messageRu: 'In-RAM буфер прогрет (42 ф.)',
+        messageEn: 'Warmed In-RAM buffer (42 files)',
+      },
+    ],
+    health: { ok: true, score: 100, issues: [] },
+  };
+  sandbox._lastGuardPulse.env.doctorCount = 0;
+  sandbox._lastGuardPulse.env.doctorScore = 100;
+  sandbox._lastGuardPulse.env.doctorIssues = [];
+  resolvePendingFix();
+  await fixPromise2;
+
+  assert.ok(panelStatusToast.classList.contains('is-ok'), 'Success fix must set is-ok toast tone');
+  const okModel = sandbox.gdBuildDrawerModel('env', 'full', sandbox.gdGetComputedBuckets());
+  assert.ok(okModel.rows[0].includes('gd-doctor-feedback is-ok'), 'Drawer must keep green success feedback banner');
+  assert.ok(okModel.rows[0].includes('In-RAM буфер прогрет (42 ф.)'), 'Drawer feedback must show exact server result');
+  assert.ok(okModel.rows.some((r) => r.includes('gd-empty-note')), 'Clean empty-state note must remain visible below feedback');
+
+  sandbox.clearGuardDoctorFeedback();
+  const clearedModel = sandbox.gdBuildDrawerModel('env', 'full', sandbox.gdGetComputedBuckets());
+  assert.ok(!clearedModel.rows.some((r) => r.includes('gd-doctor-feedback')), 'Dismiss action must clear inline feedback banner');
+
+  // 4. When Project Graph modal is open, flashStatus routes to pgStatusToast instead of panelStatusToast
+  panelStatusToast.hidden = true;
+  pgModal.classList.add('open');
+  sandbox.flashStatus('Узел сфокусирован ✓');
+  assert.equal(pgStatusToast.hidden, false);
+  assert.equal(panelStatusToast.hidden, true, 'panelStatusToast must stay hidden while Project Graph modal is open');
+  assert.equal(statusPill.textContent, 'Узел сфокусирован ✓');
+});
+

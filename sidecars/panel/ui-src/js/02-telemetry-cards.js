@@ -2457,6 +2457,7 @@
 
     let flashStatusTimer = null;
     let pgStatusToastTimer = null;
+    let panelStatusToastTimer = null;
     let _lastComposerHandoffSeq = 0;
 
     function insertIntoLocalSmartComposer(opts) {
@@ -2520,10 +2521,24 @@
       return ok;
     }
 
-    function flashStatus(text) {
+    function inferFlashStatusTone(text, explicitTone) {
+      if (explicitTone === 'running' || explicitTone === 'ok' || explicitTone === 'warn' || explicitTone === 'err' || explicitTone === 'info') {
+        return explicitTone;
+      }
+      const msg = String(text || '');
+      if (/(?:ошибк|не удалось|сбой|failed|error|✕|❌|blocked)/i.test(msg)) return 'err';
+      if (/(?:✓|✔|готово|выполнено|сохранен|применен|прогрет|запущен|очищен|сброшен|добавлен|completed|applied|saved|warmed|started|cleared|reset)/i.test(msg)) return 'ok';
+      if (/(?:предупрежд|не найден|отключ|warning|offline|unavailable|skipped)/i.test(msg)) return 'warn';
+      if (/(?:\.\.\.|…)/.test(msg)) return 'running';
+      return 'info';
+    }
+
+    function flashStatus(text, opts) {
+      const msg = String(text == null ? '' : text);
+      const safeOpts = opts && typeof opts === 'object' ? opts : {};
       const pill = document.getElementById('statusPill');
       if (pill) {
-        pill.textContent = text;
+        pill.textContent = msg;
         if (flashStatusTimer) clearTimeout(flashStatusTimer);
         flashStatusTimer = setTimeout(() => {
           flashStatusTimer = null;
@@ -2538,13 +2553,34 @@
         (pgModal && pgModal.classList && (pgModal.classList.contains('visible') || pgModal.classList.contains('open')))
       );
       if (pgToast && isPgVisible) {
-        pgToast.textContent = text;
+        pgToast.textContent = msg;
         pgToast.hidden = false;
         if (pgStatusToastTimer) clearTimeout(pgStatusToastTimer);
         pgStatusToastTimer = setTimeout(() => {
           pgStatusToastTimer = null;
           pgToast.hidden = true;
         }, 3200);
+        return;
+      }
+      const panelToast = document.getElementById('panelStatusToast');
+      const panelToastText = document.getElementById('panelStatusToastText');
+      if (panelToast && msg.trim()) {
+        const tone = inferFlashStatusTone(msg, safeOpts.tone);
+        if (panelToastText) panelToastText.textContent = msg;
+        else panelToast.textContent = msg;
+        if (panelToast.classList) {
+          panelToast.classList.remove('is-running', 'is-ok', 'is-warn', 'is-err', 'is-info');
+          panelToast.classList.add('is-' + tone);
+        }
+        panelToast.hidden = false;
+        if (panelStatusToastTimer) clearTimeout(panelStatusToastTimer);
+        const ttl = Number(safeOpts.durationMs) > 0
+          ? Number(safeOpts.durationMs)
+          : (tone === 'err' || tone === 'warn' ? 5000 : (tone === 'running' ? 15000 : 3400));
+        panelStatusToastTimer = setTimeout(() => {
+          panelStatusToastTimer = null;
+          panelToast.hidden = true;
+        }, ttl);
       }
     }
 
@@ -4751,7 +4787,27 @@
     let _setupDoctorAutoCloseTimer = 0;
     let _lastHealthDoctorData = null;
     let _lastHealthDoctorLog = [];
+    let _healthDoctorFixBusyAction = '';
     let _setupDoctorLoadSeq = 0;
+
+    function describeHealthDoctorActionProgress(fixAction) {
+      const act = String(fixAction || '').trim();
+      if (act === 'warm_ram_cache') return L('Прогреваем буфер In-RAM проекта…', 'Warming In-RAM workspace buffer…');
+      if (act === 'start_ollama') return L('Запускаем локальный сервер Ollama…', 'Starting local Ollama server…');
+      if (act === 'clean_stale_locks') return L('Удаляем зависшие lock/tmp-файлы…', 'Cleaning stale .lock/.tmp files…');
+      if (act === 'prune_orphan_worktrees') return L('Очищаем сиротские git-песочницы…', 'Pruning orphaned git worktrees…');
+      if (act === 'apply_vram_fallback') return L('Переключаем модель под лимит VRAM…', 'Switching model to fit VRAM cap…');
+      return L('Выполняем авто-исправления Health-Doctor…', 'Running Health-Doctor auto-fixes…');
+    }
+
+    function formatHealthDoctorMessage(rawMsg) {
+      const msg = String(rawMsg || '').trim();
+      if (!msg) return '';
+      if (/daemon-offline/i.test(msg) && !/RAM-демон|RAM daemon/i.test(msg)) {
+        return msg + L(' (RAM-демон не запущен — проверьте MCP ram-memory или перезапустите Antigravity)', ' (RAM daemon is offline — check ram-memory MCP or restart Antigravity)');
+      }
+      return msg;
+    }
 
     function closeSetupDoctor(opts) {
       _setupDoctorLoadSeq += 1;
@@ -4854,6 +4910,7 @@
         const hScore = Number(activeHealth.score ?? 100);
         const hasHigh = hIssues.some(function (i) { return i.severity === 'high'; });
         const scoreCls = hasHigh ? 'health-doctor-score is-high' : (hIssues.length > 0 ? 'health-doctor-score is-warn' : 'health-doctor-score');
+        const fixBusy = Boolean(_healthDoctorFixBusyAction);
         html += '<div class="health-doctor-section" id="healthDoctorSection">';
         html += '<div class="health-doctor-head">' +
           '<div style="display:inline-flex;align-items:center;gap:6px;">' +
@@ -4861,26 +4918,30 @@
             '<span class="' + scoreCls + '">' + hScore + '/100</span>' +
           '</div>' +
           (hIssues.length > 0
-            ? '<button type="button" class="win-btn active" style="padding:1px 7px;font-size:10px;" data-action="runHealthDoctorFix" data-arg="fix_all">' + L('Починить всё (1 клик)', 'Fix all (1-click)') + '</button>'
+            ? '<button type="button" class="win-btn active" style="padding:1px 7px;font-size:10px;" data-action="runHealthDoctorFix" data-arg="fix_all"' + (fixBusy ? ' disabled aria-busy="true"' : '') + '>' + (fixBusy ? L('Чиним…', 'Fixing…') : L('Починить всё (1 клик)', 'Fix all (1-click)')) + '</button>'
             : '<span style="color:var(--status-ok);font-size:10px;">' + L('✓ Все службы в норме', '✓ All systems healthy') + '</span>') +
           '</div>';
         if (hIssues.length > 0) {
           html += hIssues.map(function (it) {
             const sevCol = it.severity === 'high' ? 'var(--status-err)' : (it.severity === 'warn' ? 'var(--status-warn)' : 'var(--text-sub)');
+            const isItemBusy = Boolean(fixBusy && (_healthDoctorFixBusyAction === 'fix_all' || _healthDoctorFixBusyAction === it.fixAction));
             return '<div class="pitfall-item" style="justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">' +
               '<span style="min-width:0;flex:1 1 160px;color:' + sevCol + ';" title="' + escapeHtml(pickText(it, 'detailRu', 'detailEn', '')) + '">' +
                 escapeHtml(pickText(it, 'titleRu', 'titleEn', it.id)) +
               '</span>' +
               (it.canAutoFix
-                ? '<button type="button" class="win-btn" style="padding:1px 6px;font-size:10px;flex-shrink:0;" data-action="runHealthDoctorFix" data-arg="' + escapeHtml(it.fixAction) + '">' + L('Исправить', 'Fix') + '</button>'
+                ? '<button type="button" class="win-btn" style="padding:1px 6px;font-size:10px;flex-shrink:0;" data-action="runHealthDoctorFix" data-arg="' + escapeHtml(it.fixAction) + '"' + (fixBusy ? ' disabled aria-busy="true"' : '') + '>' + (isItemBusy ? L('Чиним…', 'Fixing…') : L('Исправить', 'Fix')) + '</button>'
                 : '') +
               '</div>';
           }).join('');
         }
-        if (_lastHealthDoctorLog.length > 0) {
+        if (fixBusy) {
+          html += '<div class="health-doctor-log is-running" role="status" aria-live="polite"><div>⏳ ' + escapeHtml(describeHealthDoctorActionProgress(_healthDoctorFixBusyAction)) + '</div></div>';
+        } else if (_lastHealthDoctorLog.length > 0) {
           html += '<div class="health-doctor-log">' +
             _lastHealthDoctorLog.map(function (entry) {
-              return '<div>' + (entry.ok ? '✓ ' : '✕ ') + escapeHtml(pickText(entry, 'messageRu', 'messageEn', entry.action || '')) + '</div>';
+              const rawEntryTxt = pickText(entry, 'messageRu', 'messageEn', entry.action || '');
+              return '<div>' + (entry.ok ? '✓ ' : '✕ ') + escapeHtml(formatHealthDoctorMessage(rawEntryTxt)) + '</div>';
             }).join('') +
             '</div>';
         }
@@ -4892,33 +4953,75 @@
     }
 
     async function runHealthDoctorFix(fixAction) {
-      if (!fixAction) return;
+      const act = String(fixAction || '').trim();
+      if (!act) return { ok: false, error: 'empty fixAction', applied: 0, log: [] };
+      if (_healthDoctorFixBusyAction) {
+        return { ok: false, busy: true, applied: 0, log: [] };
+      }
+      _healthDoctorFixBusyAction = act;
+      const box = document.getElementById('setupDoctorBox');
+      if (box && box.style.display !== 'none' && (_lastSetupDoctorData || _lastHealthDoctorData)) {
+        renderSetupDoctorReport(_lastSetupDoctorData, _lastHealthDoctorData, _lastHealthDoctorLog);
+      }
+      const progressTxt = describeHealthDoctorActionProgress(act);
+      flashStatus('Health-Doctor: ' + progressTxt, { tone: 'running', durationMs: 22000 });
       try {
-        flashStatus(L('Запуск авто-исправления Health-Doctor...', 'Running Health-Doctor auto-fix...'));
         const res = await panelFetch('/api/health-doctor/fix', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ fixAction: fixAction }),
+          body: JSON.stringify({ fixAction: act }),
         });
-        const data = await res.json();
+        const data = res ? await res.json().catch(function () { return null; }) : null;
+        _healthDoctorFixBusyAction = '';
         if (res && res.ok && data && data.ok) {
           const logList = Array.isArray(data.log) ? data.log : [];
           renderSetupDoctorReport(_lastSetupDoctorData, data.health || _lastHealthDoctorData, logList);
           const appliedCount = Number(data.applied || 0);
           const failedEntry = logList.find(function (entry) { return entry && entry.ok === false; });
-          const primaryEntry = failedEntry || (appliedCount === 0 ? logList[0] : null);
-          const entryMsg = primaryEntry ? L(primaryEntry.messageRu || primaryEntry.messageEn || '', primaryEntry.messageEn || primaryEntry.messageRu || '') : '';
-          if (entryMsg) {
-            flashStatus('Health-Doctor: ' + entryMsg);
+          const primaryEntry = failedEntry || logList[0] || null;
+          const rawEntryMsg = primaryEntry ? L(primaryEntry.messageRu || primaryEntry.messageEn || '', primaryEntry.messageEn || primaryEntry.messageRu || '') : '';
+          const entryMsg = formatHealthDoctorMessage(rawEntryMsg);
+          let outcomeTone = 'ok';
+          let summaryText = '';
+          if (failedEntry) {
+            outcomeTone = appliedCount > 0 ? 'warn' : 'err';
+            summaryText = 'Health-Doctor: ' + (entryMsg || L('часть исправлений не выполнена', 'some fixes failed'));
+          } else if (appliedCount === 0 && entryMsg) {
+            outcomeTone = 'info';
+            summaryText = 'Health-Doctor: ' + entryMsg;
+          } else if (logList.length === 1 && entryMsg) {
+            outcomeTone = 'ok';
+            summaryText = 'Health-Doctor: ' + entryMsg + ' ✓';
           } else {
-            flashStatus(L('Health-Doctor: выполнено исправлений ', 'Health-Doctor: fixes applied ') + appliedCount + ' ✓');
+            outcomeTone = 'ok';
+            summaryText = L('Health-Doctor: выполнено исправлений ', 'Health-Doctor: fixes applied ') + appliedCount + ' ✓';
           }
+          flashStatus(summaryText, { tone: outcomeTone, durationMs: failedEntry ? 5600 : 3800 });
           await refreshAll({ silent: true });
-        } else {
-          flashStatus('Health-Doctor: ' + ((data && data.error) || L('не удалось выполнить', 'failed')));
+          return {
+            ok: true,
+            applied: appliedCount,
+            log: logList,
+            health: data.health || _lastHealthDoctorData,
+            hasFailures: Boolean(failedEntry),
+            summaryText: summaryText,
+          };
         }
-      } catch {
-        flashStatus(L('Ошибка авто-исправления Health-Doctor', 'Health-Doctor auto-fix error'));
+        const statusSuffix = res && res.status ? (' (HTTP ' + res.status + ')') : '';
+        const errMsg = formatHealthDoctorMessage((data && data.error) || (L('не удалось выполнить', 'failed') + statusSuffix));
+        if (box && box.style.display !== 'none' && (_lastSetupDoctorData || _lastHealthDoctorData)) {
+          renderSetupDoctorReport(_lastSetupDoctorData, _lastHealthDoctorData, _lastHealthDoctorLog);
+        }
+        flashStatus('Health-Doctor: ' + errMsg, { tone: 'err', durationMs: 5600 });
+        return { ok: false, error: errMsg, applied: 0, log: [] };
+      } catch (err) {
+        _healthDoctorFixBusyAction = '';
+        if (box && box.style.display !== 'none' && (_lastSetupDoctorData || _lastHealthDoctorData)) {
+          renderSetupDoctorReport(_lastSetupDoctorData, _lastHealthDoctorData, _lastHealthDoctorLog);
+        }
+        const errMsg = formatHealthDoctorMessage((err && err.message) || L('Ошибка авто-исправления Health-Doctor', 'Health-Doctor auto-fix error'));
+        flashStatus(errMsg, { tone: 'err', durationMs: 5600 });
+        return { ok: false, error: errMsg, applied: 0, log: [] };
       }
     }
 

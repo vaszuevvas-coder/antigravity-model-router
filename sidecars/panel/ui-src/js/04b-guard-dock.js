@@ -10,6 +10,9 @@
     let _gdOpenMenu = null;
     let _gdResetEpoch = 0;
     let _gdPulseReqSeq = 0;
+    let _gdDoctorFixBusyAction = '';
+    let _gdDoctorFixStatus = null;
+    let _gdDoctorFixClearTimer = null;
 
     function gdEsc(str) {
       return typeof escapeHtml === 'function'
@@ -315,6 +318,12 @@
     function resetGuardDockTransientState() {
       if (typeof _gdResetEpoch === 'number') _gdResetEpoch += 1;
       if (typeof _gdPulseReqSeq === 'number') _gdPulseReqSeq += 1;
+      if (typeof _gdDoctorFixClearTimer !== 'undefined' && _gdDoctorFixClearTimer) {
+        clearTimeout(_gdDoctorFixClearTimer);
+        _gdDoctorFixClearTimer = null;
+      }
+      if (typeof _gdDoctorFixBusyAction !== 'undefined') _gdDoctorFixBusyAction = '';
+      if (typeof _gdDoctorFixStatus !== 'undefined') _gdDoctorFixStatus = null;
       _gdAuditBusy = false;
       _lastGuardPulse = null;
       _gdDismissedBugsSig = '';
@@ -324,12 +333,13 @@
       renderGuardDock(null);
     }
 
-    function gdMakeActionBtn(label, action, arg, extraClass, titleText, promptAttr) {
+    function gdMakeActionBtn(label, action, arg, extraClass, titleText, promptAttr, isDisabled) {
       return '<button type="button" class="win-btn gd-mini-btn' + (extraClass ? (' ' + extraClass) : '') + '"' +
         ' data-action="' + gdEsc(action) + '"' +
         (arg !== undefined && arg !== null && arg !== '' ? (' data-arg="' + gdEsc(arg) + '"') : '') +
         (promptAttr ? (' data-prompt="' + gdEsc(promptAttr) + '"') : '') +
         (titleText ? (' title="' + gdEsc(titleText) + '"') : '') +
+        (isDisabled ? ' disabled aria-busy="true"' : '') +
         '>' + gdEsc(label) + '</button>';
     }
 
@@ -515,22 +525,63 @@
         }
       } else {
         const e = buckets.env;
+        const docFixBusy = (typeof _gdDoctorFixBusyAction === 'string') ? _gdDoctorFixBusyAction : '';
+        const docFixStatus = (typeof _gdDoctorFixStatus !== 'undefined' && _gdDoctorFixStatus && _gdDoctorFixStatus.text)
+          ? _gdDoctorFixStatus
+          : null;
         tone = e.severity;
         title = L('Среда · Доктор ' + e.doctorScore + '/100 · GATES: ' + e.gatesUnmetCount + ' · Долг: ' + e.debtNoTriggerCount, 'Env · Doctor ' + e.doctorScore + '/100 · GATES: ' + e.gatesUnmetCount + ' · Debt: ' + e.debtNoTriggerCount);
         if (e.doctorCount > 0) {
-          primaryBtn = gdMakeActionBtn(L('Починить всё', 'Fix all'), 'runHealthDoctorFixFromDock', 'fix_all', 'is-primary-err', L('Автоматически исправить найденные проблемы среды (Health-Doctor)', 'Auto-fix runtime environment issues (Health-Doctor)'));
+          primaryBtn = docFixBusy
+            ? gdMakeActionBtn(L('Чиним…', 'Fixing…'), 'runHealthDoctorFixFromDock', 'fix_all', 'is-primary-err is-busy', L('Идёт авто-исправление Health-Doctor', 'Health-Doctor auto-fix in progress'), '', true)
+            : gdMakeActionBtn(L('Починить всё', 'Fix all'), 'runHealthDoctorFixFromDock', 'fix_all', 'is-primary-err', L('Автоматически исправить найденные проблемы среды (Health-Doctor)', 'Auto-fix runtime environment issues (Health-Doctor)'));
         } else if (!e.gatesExists) {
           primaryBtn = gdMakeActionBtn(L('+ GATES.md', '+ GATES.md'), 'initGatesFromDock', '', '', L('Создать шаблон обязательных проверок GATES.md', 'Create GATES.md acceptance checklist'));
         } else {
           primaryBtn = gdMakeActionBtn(L('Проверить', 'Check'), 'runGuardAudit', 'env', '', L('Перепроверить Health-Doctor, GATES.md и техдолг', 'Recheck Health-Doctor, GATES.md, and tech debt'));
         }
+        if (docFixStatus) {
+          const stKind = (docFixStatus.kind === 'running' || docFixStatus.kind === 'ok' || docFixStatus.kind === 'warn' || docFixStatus.kind === 'err')
+            ? docFixStatus.kind
+            : 'info';
+          const detailsArr = Array.isArray(docFixStatus.details) ? docFixStatus.details.filter(Boolean) : [];
+          const detailsHtml = detailsArr.length > 0
+            ? detailsArr.map(function (line) {
+                return '<div class="gd-doctor-feedback-sub">' + gdEsc(line) + '</div>';
+              }).join('')
+            : '';
+          const closeBtnHtml = stKind !== 'running'
+            ? '<button type="button" class="gd-doctor-feedback-close" data-action="clearGuardDoctorFeedback" aria-label="' + L('Скрыть уведомление', 'Dismiss notice') + '" title="' + L('Скрыть', 'Dismiss') + '">✕</button>'
+            : '';
+          rows.push(
+            '<div class="gd-doctor-feedback is-' + stKind + '" role="status" aria-live="polite">' +
+              '<span class="gd-feedback-dot" aria-hidden="true"></span>' +
+              '<div class="gd-doctor-feedback-body">' +
+                '<div class="gd-doctor-feedback-text">' + gdEsc(docFixStatus.text) + '</div>' +
+                detailsHtml +
+              '</div>' +
+              closeBtnHtml +
+            '</div>'
+          );
+        }
+        let hasContentRows = false;
         const docList = Array.isArray(e.doctorIssues) ? e.doctorIssues : [];
         for (let i = 0; i < Math.min(3, docList.length); i++) {
           const di = docList[i];
           const dTxt = isRu() ? (di.titleRu || di.titleEn) : (di.titleEn || di.titleRu);
+          const isRowBusy = Boolean(docFixBusy && (docFixBusy === 'fix_all' || docFixBusy === di.fixAction));
           const fixBtn = (di.canAutoFix && di.fixAction)
-            ? gdMakeActionBtn(L('Починить', 'Fix'), 'runHealthDoctorFixFromDock', di.fixAction, '', L('Авто-исправление в 1 клик', '1-click auto-fix'))
+            ? gdMakeActionBtn(
+                isRowBusy ? L('Чиним…', 'Fixing…') : L('Починить', 'Fix'),
+                'runHealthDoctorFixFromDock',
+                di.fixAction,
+                isRowBusy ? 'is-busy' : '',
+                isRowBusy ? L('Идёт авто-исправление…', 'Auto-fix in progress…') : L('Авто-исправление в 1 клик', '1-click auto-fix'),
+                '',
+                Boolean(docFixBusy)
+              )
             : '';
+          hasContentRows = true;
           rows.push(
             '<div class="gd-item-row">' +
               '<div class="gd-item-left"><span class="gd-item-tag ' + (di.severity === 'high' ? 'tone-err' : 'tone-warn') + '">' + L('Доктор', 'Doctor') + '</span><span class="gd-item-text" title="' + gdEsc(dTxt) + '">' + gdEsc(dTxt) + '</span></div>' +
@@ -542,6 +593,7 @@
         for (let g = 0; g < Math.min(2, gateList.length); g++) {
           const gt = gateList[g] && gateList[g].text ? gateList[g].text : '';
           if (!gt) continue;
+          hasContentRows = true;
           rows.push(
             '<div class="gd-item-row">' +
               '<div class="gd-item-left"><span class="gd-item-tag tone-warn">GATES</span><span class="gd-item-text" title="' + gdEsc(gt) + '">' + gdEsc(gt) + '</span></div>' +
@@ -553,6 +605,7 @@
           const dm = debtList[d];
           const dmTxt = (dm.file ? (dm.file + (dm.line ? ':L' + dm.line : '') + ' — ') : '') + (dm.ceiling || 'shortcut:');
           const dmPrompt = L('Разбери и закрой метку техдолга shortcut: в ' + dmTxt, 'Resolve shortcut: tech debt marker in ' + dmTxt);
+          hasContentRows = true;
           rows.push(
             '<div class="gd-item-row">' +
               '<div class="gd-item-left"><span class="gd-item-tag ' + (dm.rotRisk ? 'tone-warn' : 'tone-ok') + '">' + L('Долг', 'Debt') + '</span><span class="gd-item-text" title="' + gdEsc(dmTxt) + '">' + gdEsc(dmTxt) + '</span></div>' +
@@ -564,6 +617,7 @@
           const eErrTxt = e.error
             ? String(e.error)
             : L('Ошибка проверки Health-Doctor — повторите проверку.', 'Health-Doctor check failed — retry check.');
+          hasContentRows = true;
           rows.push(
             '<div class="gd-item-row">' +
               '<div class="gd-item-left"><span class="gd-item-tag tone-warn">' + L('Доктор', 'Doctor') + '</span><span class="gd-item-text" title="' + gdEsc(eErrTxt) + '">' + gdEsc(eErrTxt) + '</span></div>' +
@@ -571,7 +625,7 @@
             '</div>'
           );
         }
-        if (rows.length === 0) {
+        if (!hasContentRows) {
           rows.push('<div class="gd-empty-note">' + L('✓ Службы RAM/GPU, GATES.md и техдолг shortcut: в порядке.', '✓ RAM/GPU runtime, GATES.md, and shortcut: tech debt are clean.') + '</div>');
         }
       }
@@ -824,31 +878,169 @@
       fixGuardItemInChat(prompt);
     }
 
+    function gdDescribeDoctorFixAction(fixAction) {
+      if (typeof describeHealthDoctorActionProgress === 'function') {
+        return describeHealthDoctorActionProgress(fixAction);
+      }
+      const act = String(fixAction || '').trim();
+      if (act === 'warm_ram_cache') return L('Прогреваем буфер In-RAM проекта…', 'Warming In-RAM workspace buffer…');
+      if (act === 'start_ollama') return L('Запускаем локальный сервер Ollama…', 'Starting local Ollama server…');
+      if (act === 'clean_stale_locks') return L('Удаляем зависшие lock/tmp-файлы…', 'Cleaning stale .lock/.tmp files…');
+      if (act === 'prune_orphan_worktrees') return L('Очищаем сиротские git-песочницы…', 'Pruning orphaned git worktrees…');
+      if (act === 'apply_vram_fallback') return L('Переключаем модель под лимит VRAM…', 'Switching model to fit VRAM cap…');
+      return L('Выполняем авто-исправления Health-Doctor…', 'Running Health-Doctor auto-fixes…');
+    }
+
+    function gdFormatDoctorDetail(rawMsg) {
+      if (typeof formatHealthDoctorMessage === 'function') {
+        return formatHealthDoctorMessage(rawMsg);
+      }
+      const msg = String(rawMsg || '').trim();
+      if (/daemon-offline/i.test(msg) && !/RAM-демон|RAM daemon/i.test(msg)) {
+        return msg + L(' (RAM-демон не запущен — проверьте MCP ram-memory или перезапустите Antigravity)', ' (RAM daemon is offline — check ram-memory MCP or restart Antigravity)');
+      }
+      return msg;
+    }
+
+    function clearGuardDoctorFeedback() {
+      if (_gdDoctorFixClearTimer) {
+        clearTimeout(_gdDoctorFixClearTimer);
+        _gdDoctorFixClearTimer = null;
+      }
+      _gdDoctorFixStatus = null;
+      if (_gdActiveTab.full === 'env') {
+        renderGuardDrawer('full');
+      }
+    }
+
     async function runHealthDoctorFixFromDock(fixAction) {
-      if (typeof runHealthDoctorFix === 'function') {
-        await runHealthDoctorFix(fixAction || 'fix_all');
-      } else {
-        try {
+      if (_gdDoctorFixBusyAction) return;
+      const act = String(fixAction || 'fix_all').trim() || 'fix_all';
+      const epoch = typeof _gdResetEpoch === 'number' ? _gdResetEpoch : 0;
+      if (_gdDoctorFixClearTimer) {
+        clearTimeout(_gdDoctorFixClearTimer);
+        _gdDoctorFixClearTimer = null;
+      }
+      _gdDoctorFixBusyAction = act;
+      _gdDoctorFixStatus = {
+        kind: 'running',
+        text: gdDescribeDoctorFixAction(act),
+        details: [],
+      };
+      if (_gdActiveTab.full === 'env') {
+        renderGuardDrawer('full');
+      }
+
+      let outcome = null;
+      try {
+        if (typeof runHealthDoctorFix === 'function') {
+          outcome = await runHealthDoctorFix(act);
+        } else {
+          if (typeof flashStatus === 'function') {
+            flashStatus('Health-Doctor: ' + gdDescribeDoctorFixAction(act), { tone: 'running', durationMs: 22000 });
+          }
           const res = await panelFetch('/api/health-doctor/fix', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ fixAction: fixAction || 'fix_all' }),
+            body: JSON.stringify({ fixAction: act }),
           });
           const data = res ? await res.json().catch(function () { return null; }) : null;
           if (!res || !res.ok || !data || data.ok === false) {
             const statusSuffix = res && res.status ? (' (HTTP ' + res.status + ')') : '';
             throw new Error((data && data.error) || (L('Не удалось применить исправление Health-Doctor', 'Health-Doctor fix failed') + statusSuffix));
           }
+          const logList = Array.isArray(data.log) ? data.log : [];
+          const appliedCount = Number(data.applied || 0);
+          const failedEntry = logList.find(function (entry) { return entry && entry.ok === false; });
+          outcome = {
+            ok: true,
+            applied: appliedCount,
+            log: logList,
+            hasFailures: Boolean(failedEntry),
+          };
           if (typeof flashStatus === 'function') {
-            flashStatus(L('Исправление Health-Doctor выполнено ✓', 'Health-Doctor fix completed ✓'));
-          }
-        } catch (err) {
-          console.error(err);
-          if (typeof flashStatus === 'function') {
-            flashStatus((err && err.message) || L('Ошибка исправления Health-Doctor', 'Health-Doctor fix error'));
+            const firstMsg = (failedEntry || logList[0])
+              ? gdFormatDoctorDetail(L((failedEntry || logList[0]).messageRu || (failedEntry || logList[0]).messageEn || '', (failedEntry || logList[0]).messageEn || (failedEntry || logList[0]).messageRu || ''))
+              : '';
+            flashStatus(
+              firstMsg
+                ? ('Health-Doctor: ' + firstMsg + (failedEntry ? '' : ' ✓'))
+                : L('Исправление Health-Doctor выполнено ✓', 'Health-Doctor fix completed ✓'),
+              { tone: failedEntry ? (appliedCount > 0 ? 'warn' : 'err') : 'ok', durationMs: failedEntry ? 5600 : 3800 }
+            );
           }
         }
+      } catch (err) {
+        console.error(err);
+        const errMsg = gdFormatDoctorDetail((err && err.message) || L('Ошибка исправления Health-Doctor', 'Health-Doctor fix error'));
+        outcome = { ok: false, error: errMsg, applied: 0, log: [] };
+        if (typeof flashStatus === 'function') {
+          flashStatus(errMsg, { tone: 'err', durationMs: 5600 });
+        }
+      } finally {
+        if (typeof _gdResetEpoch !== 'number' || epoch === _gdResetEpoch) {
+          _gdDoctorFixBusyAction = '';
+        }
       }
+
+      if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
+
+      if (outcome && outcome.busy) {
+        _gdDoctorFixStatus = null;
+        if (_gdActiveTab.full === 'env') renderGuardDrawer('full');
+        return;
+      }
+
+      const logList = (outcome && Array.isArray(outcome.log)) ? outcome.log : [];
+      const formattedLines = logList.map(function (entry) {
+        const rawTxt = L(entry.messageRu || entry.messageEn || entry.action || '', entry.messageEn || entry.messageRu || entry.action || '');
+        const txt = gdFormatDoctorDetail(rawTxt);
+        return (entry && entry.ok === false ? '✕ ' : '✓ ') + txt;
+      }).filter(Boolean);
+      const appliedCount = Number((outcome && outcome.applied) || 0);
+      const hasFailures = Boolean(
+        (outcome && outcome.hasFailures) ||
+        logList.some(function (entry) { return entry && entry.ok === false; })
+      );
+
+      let nextKind = 'ok';
+      let nextText = '';
+      let nextDetails = [];
+      if (!outcome || outcome.ok === false) {
+        nextKind = 'err';
+        nextText = '✕ ' + gdFormatDoctorDetail((outcome && outcome.error) || L('Не удалось применить исправление Health-Doctor', 'Health-Doctor fix failed'));
+      } else if (hasFailures) {
+        nextKind = appliedCount > 0 ? 'warn' : 'err';
+        nextText = formattedLines[0] || L('✕ Часть исправлений Health-Doctor не выполнена', '✕ Some Health-Doctor fixes failed');
+        nextDetails = formattedLines.slice(1, 4);
+      } else if (formattedLines.length === 1) {
+        nextKind = appliedCount > 0 ? 'ok' : 'info';
+        nextText = formattedLines[0];
+      } else if (formattedLines.length > 1) {
+        nextKind = appliedCount > 0 ? 'ok' : 'info';
+        nextText = L('✓ Выполнено исправлений: ', '✓ Fixes applied: ') + appliedCount;
+        nextDetails = formattedLines.slice(0, 4);
+      } else {
+        nextKind = 'ok';
+        nextText = L('✓ Исправление Health-Doctor выполнено', '✓ Health-Doctor fix completed');
+      }
+
+      _gdDoctorFixStatus = {
+        kind: nextKind,
+        text: nextText,
+        details: nextDetails,
+      };
+      if (_gdActiveTab.full === 'env') {
+        renderGuardDrawer('full');
+      }
+      const clearMs = (nextKind === 'err' || nextKind === 'warn') ? 18000 : 12000;
+      _gdDoctorFixClearTimer = setTimeout(function () {
+        _gdDoctorFixClearTimer = null;
+        if (_gdDoctorFixBusyAction) return;
+        _gdDoctorFixStatus = null;
+        if (_gdActiveTab.full === 'env') renderGuardDrawer('full');
+      }, clearMs);
+
       await refreshGuardPulseSilent(true);
     }
 
