@@ -3355,6 +3355,101 @@
       color: var(--c-sand);
     }
 
+    .lg-select-group-label {
+      margin: 6px 4px 3px 4px;
+      padding: 5px 6px 2px 6px;
+      border-top: 1px dashed var(--border-hairline);
+      font-size: 9.5px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      user-select: none;
+    }
+
+    .lg-select-option.is-catalog-downloadable {
+      opacity: 0.74;
+      color: var(--text-muted);
+      cursor: default;
+    }
+
+    .lg-select-option.is-catalog-downloadable:hover,
+    .lg-select-option.is-catalog-downloadable.is-focused {
+      opacity: 0.96;
+      background: rgba(255, 255, 255, 0.05);
+    }
+
+    .lg-select-option.is-catalog-downloadable .lg-select-opt-check {
+      opacity: 0.45;
+    }
+
+    .lg-select-opt-badge.is-downloadable {
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px dashed rgba(255, 255, 255, 0.18);
+      color: var(--text-muted);
+    }
+
+    .lg-select-dl-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 20px;
+      padding: 0;
+      margin-left: 2px;
+      border-radius: var(--r-sm);
+      border: 1px solid rgba(var(--ok-tint-rgb), 0.34);
+      background: rgba(var(--ok-tint-rgb), 0.14);
+      color: var(--c-emerald-mint);
+      font-size: 12px;
+      font-weight: 700;
+      line-height: 1;
+      cursor: pointer;
+      transition: background 120ms ease, border-color 120ms ease, transform 120ms ease;
+    }
+
+    .lg-select-dl-btn:hover:not(:disabled) {
+      background: rgba(var(--ok-tint-rgb), 0.28);
+      border-color: rgba(var(--ok-tint-rgb), 0.58);
+      transform: translateY(1px);
+    }
+
+    .lg-select-dl-btn:focus-visible {
+      outline: 2px solid var(--c-emerald-mint);
+      outline-offset: 1px;
+    }
+
+    .lg-select-dl-btn.is-busy,
+    .lg-select-dl-btn:disabled {
+      opacity: 0.55;
+      cursor: wait;
+      transform: none;
+    }
+
+    .lg-select-footer-action {
+      width: 100%;
+      margin-top: 6px;
+      padding: 6px 8px;
+      border: 0;
+      border-top: 1px solid var(--border-hairline);
+      border-radius: 0 0 var(--r-sm) var(--r-sm);
+      background: transparent;
+      color: var(--text-sub);
+      font-family: inherit;
+      font-size: 10.5px;
+      font-weight: 600;
+      text-align: left;
+      cursor: pointer;
+      transition: background 120ms ease, color 120ms ease;
+    }
+
+    .lg-select-footer-action:hover,
+    .lg-select-footer-action:focus-visible {
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text-main);
+      outline: none;
+    }
+
     .gpu-model-search-btn {
       white-space: nowrap;
       height: 26px;

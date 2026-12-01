@@ -1930,10 +1930,40 @@
     });
 
     document.addEventListener('click', function (ev) {
+      const dlBtn = ev.target && ev.target.closest ? ev.target.closest('#lgCustomSelectMenu .lg-select-dl-btn') : null;
+      if (dlBtn && _openCustomSelectId) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (!dlBtn.disabled && typeof startSingleGpuModelPull === 'function') {
+          void startSingleGpuModelPull(dlBtn.getAttribute('data-pull-model'), dlBtn.getAttribute('data-pull-key'));
+        }
+        return;
+      }
+      const footerBtn = ev.target && ev.target.closest ? ev.target.closest('#lgCustomSelectMenu .lg-select-footer-action') : null;
+      if (footerBtn && _openCustomSelectId) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeCustomSelectMenu(false);
+        if (footerBtn.getAttribute('data-menu-action') === 'prepareModelSearchPrompt' && typeof prepareModelSearchPrompt === 'function') {
+          void prepareModelSearchPrompt();
+        }
+        return;
+      }
       const optBtn = ev.target && ev.target.closest ? ev.target.closest('#lgCustomSelectMenu .lg-select-option') : null;
       if (optBtn && _openCustomSelectId) {
         ev.preventDefault();
         ev.stopPropagation();
+        if (optBtn.getAttribute('data-catalog-download') === '1') {
+          const rowDlBtn = optBtn.querySelector('.lg-select-dl-btn');
+          if (rowDlBtn && typeof rowDlBtn.focus === 'function') {
+            try { rowDlBtn.focus({ preventScroll: true }); } catch {}
+          }
+          const tag = optBtn.getAttribute('data-select-value') || '';
+          if (typeof flashStatus === 'function' && tag) {
+            flashStatus(L('Нажмите ↓ справа, чтобы скачать ', 'Click ↓ on the right to download ') + tag);
+          }
+          return;
+        }
         commitCustomSelectOption(_openCustomSelectId, optBtn.getAttribute('data-select-value'));
         return;
       }
@@ -1993,7 +2023,13 @@
           const items = menu ? Array.from(menu.querySelectorAll('.lg-select-option')) : [];
           const picked = items[_openCustomSelectFocusIdx] || items[0];
           if (picked) {
-            commitCustomSelectOption(_openCustomSelectId, picked.getAttribute('data-select-value'));
+            if (picked.getAttribute('data-catalog-download') === '1') {
+              if (typeof startSingleGpuModelPull === 'function') {
+                void startSingleGpuModelPull(picked.getAttribute('data-select-value'), picked.getAttribute('data-pull-key'));
+              }
+            } else {
+              commitCustomSelectOption(_openCustomSelectId, picked.getAttribute('data-select-value'));
+            }
           } else {
             closeCustomSelectMenu(true);
           }

@@ -524,6 +524,32 @@ test('AUD-490: syncGpuModelSelects normalizes loadedMap keys via normPanelOllama
   const optTagged = optionsCreated.find((o) => o.value === 'QWEN3:LATEST');
   assert.ok(optBare && optBare.textContent.includes('VRAM 4.0 GB'), 'Bare qwen3 must match qwen3:latest in VRAM');
   assert.ok(optTagged && optTagged.textContent.includes('VRAM 4.0 GB'), 'Mixed-case QWEN3:LATEST must match qwen3:latest in VRAM');
+
+  // Un-downloaded catalog models appear as muted downloadable options without duplicating installed ones
+  optionsCreated.length = 0;
+  ctx.syncGpuModelSelects(
+    { gpuChatModel: 'qwen3.5:9b' },
+    {},
+    { running: true, downloadedModels: [{ name: 'qwen3.5:9b', sizeGb: 6.1 }] },
+    { loadedModels: [] },
+    { chatVramBudgetMb: 8192, capGb: 8 },
+    {
+      chatModels: [
+        { tag: 'qwen3.5:9b', approxDiskGb: 5.5, estVramMb: 5600, labelEn: 'Qwen 3.5 9B' },
+        { tag: 'gemma4:12b', approxDiskGb: 8.0, estVramMb: 8900, labelEn: 'Gemma 4 12B' },
+      ],
+      embedModels: [],
+    }
+  );
+  const installedQwen = optionsCreated.filter((o) => o.value === 'qwen3.5:9b');
+  const catalogGemma = optionsCreated.find((o) => o.value === 'gemma4:12b');
+  assert.equal(installedQwen.length, 1, 'Installed model must not be duplicated from catalog');
+  assert.equal(installedQwen[0].dataset.catalog, undefined);
+  assert.ok(catalogGemma, 'Un-downloaded catalog model must be appended to select');
+  assert.equal(catalogGemma.dataset.catalog, '1');
+  assert.equal(catalogGemma.dataset.pullKey, 'gpuChatModel');
+  assert.equal(catalogGemma.dataset.size, '~8.0 GB');
+  assert.equal(catalogGemma.dataset.overCap, '> 8 GB');
 });
 
 // =========================================================================

@@ -423,7 +423,7 @@
 
       const ollResolved = resolvePanelOllamaVram(oll, hw);
       const vramFit = computeClientVramFit(s, cfg, oll, ollResolved, gpu && gpu.vramFit);
-      syncGpuModelSelects(s, cfg, oll, ollResolved, vramFit);
+      syncGpuModelSelects(s, cfg, oll, ollResolved, vramFit, gpu && gpu.modelCatalog);
       renderGpuVramFitAlert(s, vramFit);
       renderGpuModelCatalogMeta(gpu);
       renderGpuRealityCheckAlert(s, gpu);
@@ -2308,24 +2308,55 @@
       menu.innerHTML = '';
       const opts = Array.from(sel.options || []);
       let selectedIdx = 0;
+      let catalogGroupAdded = false;
+      const livePull = (typeof lastPayloadCache !== 'undefined' && lastPayloadCache && lastPayloadCache.gpu && lastPayloadCache.gpu.pullStatus) || null;
+      const activePullTags = new Set();
+      if (livePull && livePull.active) {
+        if (livePull.currentModel) activePullTags.add(normPanelOllamaTag(livePull.currentModel));
+        if (Array.isArray(livePull.items)) {
+          livePull.items.forEach(function (it) {
+            if (it && it.name && (it.status === 'downloading' || it.status === 'pending')) {
+              activePullTags.add(normPanelOllamaTag(it.name));
+            }
+          });
+        }
+      }
 
       opts.forEach(function (opt, idx) {
-        const isSelected = opt.value === sel.value;
+        const isCatalogOpt = opt.dataset && opt.dataset.catalog === '1';
+        const isSelected = !isCatalogOpt && opt.value === sel.value;
         if (isSelected) selectedIdx = idx;
 
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'lg-select-option' + (isSelected ? ' is-selected' : '');
+        if (isCatalogOpt && !catalogGroupAdded) {
+          catalogGroupAdded = true;
+          const groupEl = document.createElement('div');
+          groupEl.className = 'lg-select-group-label';
+          groupEl.textContent = L('Из каталога · можно скачать', 'From catalog · available to download');
+          menu.appendChild(groupEl);
+        }
+
+        const btn = document.createElement(isCatalogOpt ? 'div' : 'button');
+        if (!isCatalogOpt) {
+          btn.type = 'button';
+        } else {
+          btn.tabIndex = -1;
+        }
+        btn.className = 'lg-select-option' + (isSelected ? ' is-selected' : '') + (isCatalogOpt ? ' is-catalog-downloadable' : '');
         btn.setAttribute('role', 'option');
         btn.setAttribute('aria-selected', isSelected ? 'true' : 'false');
         btn.setAttribute('data-select-value', opt.value);
+        if (isCatalogOpt) {
+          btn.setAttribute('data-catalog-download', '1');
+          if (opt.dataset.pullKey) btn.setAttribute('data-pull-key', opt.dataset.pullKey);
+          if (opt.dataset.catalogTitle) btn.setAttribute('title', opt.dataset.catalogTitle);
+        }
 
         const mainEl = document.createElement('span');
         mainEl.className = 'lg-select-opt-main';
 
         const checkEl = document.createElement('span');
         checkEl.className = 'lg-select-opt-check';
-        checkEl.textContent = '✓';
+        checkEl.textContent = isCatalogOpt ? '○' : '✓';
 
         const nameEl = document.createElement('span');
         nameEl.className = 'lg-select-opt-name';
@@ -2338,9 +2369,17 @@
         const sizeText = opt.dataset.size || '';
         const vramText = opt.dataset.vram || '';
         const missingText = opt.dataset.missing || '';
-        if (sizeText || vramText || missingText) {
+        const overCapText = opt.dataset.overCap || '';
+        const moeText = opt.dataset.moe || '';
+        if (sizeText || vramText || missingText || overCapText || moeText || isCatalogOpt) {
           const metaEl = document.createElement('span');
           metaEl.className = 'lg-select-opt-meta';
+          if (moeText) {
+            const moeBadge = document.createElement('span');
+            moeBadge.className = 'lg-select-opt-badge';
+            moeBadge.textContent = moeText;
+            metaEl.appendChild(moeBadge);
+          }
           if (sizeText) {
             const sizeBadge = document.createElement('span');
             sizeBadge.className = 'lg-select-opt-badge';
@@ -2353,17 +2392,52 @@
             vramBadge.textContent = vramText;
             metaEl.appendChild(vramBadge);
           }
+          if (overCapText) {
+            const overBadge = document.createElement('span');
+            overBadge.className = 'lg-select-opt-badge is-missing';
+            overBadge.textContent = overCapText;
+            metaEl.appendChild(overBadge);
+          }
           if (missingText) {
             const missBadge = document.createElement('span');
-            missBadge.className = 'lg-select-opt-badge is-missing';
+            missBadge.className = 'lg-select-opt-badge ' + (isCatalogOpt ? 'is-downloadable' : 'is-missing');
             missBadge.textContent = missingText;
             metaEl.appendChild(missBadge);
+          }
+          if (isCatalogOpt) {
+            const isPullingThis = activePullTags.has(normPanelOllamaTag(opt.value));
+            const dlBtn = document.createElement('button');
+            dlBtn.type = 'button';
+            dlBtn.className = 'lg-select-dl-btn' + (isPullingThis ? ' is-busy' : '');
+            dlBtn.setAttribute('data-pull-model', opt.value);
+            if (opt.dataset.pullKey) dlBtn.setAttribute('data-pull-key', opt.dataset.pullKey);
+            dlBtn.setAttribute('title', isPullingThis
+              ? L('Модель уже скачивается...', 'Model is already downloading...')
+              : (L('Скачать модель ', 'Download model ') + opt.value));
+            dlBtn.setAttribute('aria-label', L('Скачать модель ', 'Download model ') + opt.value);
+            if (isPullingThis) dlBtn.disabled = true;
+            dlBtn.textContent = isPullingThis ? '…' : '↓';
+            metaEl.appendChild(dlBtn);
           }
           btn.appendChild(metaEl);
         }
 
         menu.appendChild(btn);
       });
+
+      if (selId === 'sel-gpuChatModel' || selId === 'sel-gpuEmbedModel') {
+        const catalogMeta = (typeof lastPayloadCache !== 'undefined' && lastPayloadCache && lastPayloadCache.gpu && lastPayloadCache.gpu.modelCatalog) ||
+          (typeof currentHardwareProfile !== 'undefined' && currentHardwareProfile && currentHardwareProfile.modelCatalog) || null;
+        const staleDays = catalogMeta && Number(catalogMeta.ageDays) >= 45 ? Number(catalogMeta.ageDays) : 0;
+        const footerBtn = document.createElement('button');
+        footerBtn.type = 'button';
+        footerBtn.className = 'lg-select-footer-action';
+        footerBtn.setAttribute('data-menu-action', 'prepareModelSearchPrompt');
+        footerBtn.textContent = staleDays > 0
+          ? (L('🔍 Найти новинки через ИИ (каталогу ', '🔍 Find newer models via AI (catalog ') + staleDays + L(' дн.)', 'd old)'))
+          : L('🔍 Найти новинки моделей через ИИ…', '🔍 Find newer models via AI…');
+        menu.appendChild(footerBtn);
+      }
 
       if (opts.length === 0) {
         const emptyEl = document.createElement('div');
@@ -2724,9 +2798,24 @@
         : (hasError ? Math.round((done / total) * 100) : 100);
 
       if (titleEl) {
-        titleEl.textContent = isActive
-          ? (L('↓ Загрузка каскада моделей (', '↓ Downloading model cascade (') + Math.min(done + 1, total) + '/' + total + ')')
-          : (hasError ? L('Ошибка скачивания моделей Ollama', 'Ollama model download error') : L('✓ Каскад моделей готов', '✓ Model cascade ready'));
+        const singleModelName = total === 1
+          ? String(
+              (effectiveStatus && effectiveStatus.currentModel) ||
+              (effectiveStatus && Array.isArray(effectiveStatus.items) && effectiveStatus.items[0] && effectiveStatus.items[0].name) ||
+              ''
+            ).trim()
+          : '';
+        if (singleModelName) {
+          titleEl.textContent = isActive
+            ? (L('↓ Загрузка модели ', '↓ Downloading model ') + singleModelName + ' (' + overallPct + '%)')
+            : (hasError
+                ? (L('Ошибка скачивания ', 'Failed to download ') + singleModelName)
+                : (L('✓ Модель готова: ', '✓ Model ready: ') + singleModelName));
+        } else {
+          titleEl.textContent = isActive
+            ? (L('↓ Загрузка каскада моделей (', '↓ Downloading model cascade (') + Math.min(done + 1, total) + '/' + total + ')')
+            : (hasError ? L('Ошибка скачивания моделей Ollama', 'Ollama model download error') : L('✓ Каскад моделей готов', '✓ Model cascade ready'));
+        }
       }
       if (cancelBtn) cancelBtn.style.display = isActive ? 'inline-flex' : 'none';
       if (trackEl) trackEl.style.display = (hasError && !isActive && done === 0) ? 'none' : '';
@@ -2833,6 +2922,77 @@
 
     function startGpuCascadePullHf() {
       return startGpuCascadePull('cascade', (currentState && currentState.gpuMaxVramMb) || 4096, 'huggingface');
+    }
+
+    async function startSingleGpuModelPull(modelTag, targetStateKey) {
+      const cleanTag = String(modelTag || '').trim();
+      if (!cleanTag || !/^[a-z0-9._:/-]{2,128}$/i.test(cleanTag)) return;
+      if (typeof closeCustomSelectMenu === 'function') {
+        closeCustomSelectMenu(false);
+      }
+      try {
+        _lastClientPullError = null;
+        const effectiveMirror = (currentState && currentState.gpuPreferHfMirror) ? 'huggingface' : 'auto';
+        flashStatus(L('Начата загрузка модели: ', 'Starting model download: ') + cleanTag + '...');
+        const res = await panelFetch('/api/gpu', {
+          method: 'POST',
+          body: JSON.stringify({
+            action: 'pull_cascade',
+            mode: 'active_only',
+            models: [cleanTag],
+            mirrorMode: effectiveMirror,
+            selectedCapMb: Number((currentState && currentState.gpuMaxVramMb) || 4096),
+          }),
+        });
+        const data = await res.json();
+        if (data && data.ok) {
+          renderGpuCascadePullStatus(data.pullStatus, data.gpu, currentState);
+          if (data.pullStatus && data.pullStatus.active) {
+            flashStatus(L('Скачивается модель ', 'Downloading model ') + cleanTag + L(' (прогресс ниже)...', ' (progress below)...'));
+            scheduleTelemetryPoll();
+          } else if (data.pullStatus && (data.pullStatus.statusText || data.pullStatus.statusTextRu || data.pullStatus.statusTextEn)) {
+            flashStatus(formatGpuPullStatusText(data.pullStatus));
+          } else {
+            flashStatus(L('Модель готова: ', 'Model ready: ') + cleanTag + ' ✓');
+          }
+        } else {
+          const errMsg = (data && data.error) ? data.error : L('неизвестная ошибка', 'unknown error');
+          _lastClientPullError = {
+            active: false,
+            error: errMsg,
+            dismissed: false,
+            finishedAt: Date.now(),
+            totalCount: 1,
+            completedCount: 0,
+            currentModel: cleanTag,
+            source: effectiveMirror === 'huggingface' ? 'huggingface' : 'ollama',
+            statusTextRu: errMsg,
+            statusTextEn: errMsg,
+            items: [{ name: cleanTag, status: 'error', error: errMsg }],
+          };
+          renderGpuCascadePullStatus(_lastClientPullError, data && data.gpu, currentState);
+          if (data && data.code === 'OLLAMA_NOT_INSTALLED') {
+            renderGpuOllamaInstallStatus(null, data.gpu, currentState);
+          }
+          flashStatus(L('Ошибка загрузки ', 'Download failed for ') + cleanTag + ': ' + errMsg);
+        }
+      } catch (e) {
+        const connMsg = L('Ошибка связи с сервером панели при загрузке модели', 'Panel server connection error starting model download');
+        _lastClientPullError = {
+          active: false,
+          error: connMsg,
+          dismissed: false,
+          finishedAt: Date.now(),
+          totalCount: 1,
+          completedCount: 0,
+          currentModel: cleanTag,
+          statusTextRu: connMsg,
+          statusTextEn: connMsg,
+          items: [{ name: cleanTag, status: 'error', error: connMsg }],
+        };
+        renderGpuCascadePullStatus(_lastClientPullError);
+        flashStatus(L('Ошибка связи с сервером панели', 'Panel server connection error'));
+      }
     }
 
     async function dismissGpuPullError() {
@@ -3092,7 +3252,7 @@
       }
     }
 
-    function syncGpuModelSelects(s, cfg, oll, ollResolved, vramFit) {
+    function syncGpuModelSelects(s, cfg, oll, ollResolved, vramFit, modelCatalog) {
       const downloaded = Array.isArray(oll && oll.downloadedModels) ? oll.downloadedModels : [];
       const loadedMap = new Map();
       const loadedList = Array.isArray(ollResolved && ollResolved.loadedModels) ? ollResolved.loadedModels : [];
@@ -3105,19 +3265,30 @@
       const chatBudgetMb = vramFit ? Number(vramFit.chatVramBudgetMb || 0) : 0;
       const capGb = vramFit ? Number(vramFit.capGb || 4) : 4;
 
+      const effectiveCatalog = modelCatalog ||
+        (typeof lastPayloadCache !== 'undefined' && lastPayloadCache && lastPayloadCache.gpu && lastPayloadCache.gpu.modelCatalog) ||
+        (typeof currentHardwareProfile !== 'undefined' && currentHardwareProfile && currentHardwareProfile.modelCatalog) ||
+        null;
+      const catalogChatList = Array.isArray(effectiveCatalog && effectiveCatalog.chatModels) ? effectiveCatalog.chatModels : [];
+      const catalogEmbedList = Array.isArray(effectiveCatalog && effectiveCatalog.embedModels) ? effectiveCatalog.embedModels : [];
+
       const chatList = downloaded.filter(function (m) { return m && m.name && !isOllamaEmbedModelName(m.name); });
       const embedList = downloaded.filter(function (m) { return m && m.name && isOllamaEmbedModelName(m.name); });
 
-      function fillSelect(selId, items, currentVal, checkBudget) {
+      function fillSelect(selId, items, catalogItems, currentVal, checkBudget) {
         const sel = document.getElementById(selId);
         if (!sel) return;
         const opts = [];
         const seen = new Set();
+        const seenNorm = new Set();
+        const pullKey = selId === 'sel-gpuEmbedModel' ? 'gpuEmbedModel' : 'gpuChatModel';
         items.forEach(function (m) {
           const name = String(m.name || '').trim();
-          if (!name || seen.has(name)) return;
+          const norm = normPanelOllamaTag(name);
+          if (!name || seen.has(name) || (norm && seenNorm.has(norm))) return;
           seen.add(name);
-          const vramMb = loadedMap.get(normPanelOllamaTag(name)) || 0;
+          if (norm) seenNorm.add(norm);
+          const vramMb = loadedMap.get(norm) || 0;
           const sizeText = Number(m.sizeGb) > 0 ? (Number(m.sizeGb).toFixed(1) + L(' ГБ', ' GB')) : '';
           const vramText = vramMb > 0 ? ('VRAM ' + (vramMb / 1024).toFixed(1) + L(' ГБ', ' GB')) : '';
           const parts = [];
@@ -3130,10 +3301,13 @@
             }
           }
           const label = parts.length > 0 ? (name + ' (' + parts.join(' · ') + ')') : name;
-          opts.push({ value: name, label: label, sizeText: sizeText, vramText: vramText, missingText: '' });
+          opts.push({ value: name, label: label, sizeText: sizeText, vramText: vramText, missingText: '', isCatalog: false });
         });
+        const curNorm = normPanelOllamaTag(currentVal);
         if (currentVal && !seen.has(currentVal)) {
-          const vramMb = loadedMap.get(normPanelOllamaTag(currentVal)) || 0;
+          seen.add(currentVal);
+          if (curNorm) seenNorm.add(curNorm);
+          const vramMb = loadedMap.get(curNorm) || 0;
           const vramText = vramMb > 0 ? ('VRAM ' + (vramMb / 1024).toFixed(1) + L(' ГБ', ' GB')) : '';
           const missingText = vramMb <= 0 && oll && oll.running ? L('не скачана', 'not downloaded') : '';
           const estMb = checkBudget && chatBudgetMb > 0 ? estimateClientModelVramMb(currentVal, downloaded, loadedMap) : 0;
@@ -3141,9 +3315,45 @@
           const suffix = vramMb > 0
             ? (' (VRAM ' + (vramMb / 1024).toFixed(1) + L(' ГБ', ' GB') + overTag + ')')
             : (missingText ? (' (' + missingText + overTag + ')') : (overTag ? (' (' + overTag.replace(/^ · /, '') + ')') : ''));
-          opts.unshift({ value: currentVal, label: currentVal + suffix, sizeText: '', vramText: vramText, missingText: missingText });
+          opts.unshift({ value: currentVal, label: currentVal + suffix, sizeText: '', vramText: vramText, missingText: missingText, isCatalog: false });
         }
-        const sig = getUiLanguage() + '|' + currentVal + '|' + opts.map(function (o) { return o.value + ':' + o.label; }).join(';');
+        (catalogItems || []).forEach(function (cm) {
+          const tag = String((cm && cm.tag) || '').trim();
+          const norm = normPanelOllamaTag(tag);
+          if (!tag || seen.has(tag) || (norm && seenNorm.has(norm))) return;
+          seen.add(tag);
+          if (norm) seenNorm.add(norm);
+          const diskGb = Number(cm.approxDiskGb || 0);
+          const sizeText = diskGb > 0 ? ('~' + diskGb.toFixed(1) + L(' ГБ', ' GB')) : '';
+          const estVramMb = Number(cm.estVramMb || 0);
+          const overCapText = (checkBudget && chatBudgetMb > 0 && estVramMb > chatBudgetMb + 128)
+            ? ('> ' + capGb + L(' ГБ', ' GB'))
+            : '';
+          const moeText = cm.architecture === 'moe' ? 'MoE' : '';
+          const missingText = L('можно скачать', 'download');
+          const parts = [];
+          if (moeText) parts.push(moeText);
+          if (sizeText) parts.push(sizeText);
+          if (overCapText) parts.push(overCapText);
+          parts.push(missingText);
+          const label = tag + ' (' + parts.join(' · ') + ')';
+          const catalogTitle = (typeof getUiLanguage === 'function' && getUiLanguage() === 'en')
+            ? String(cm.labelEn || cm.labelRu || tag)
+            : String(cm.labelRu || cm.labelEn || tag);
+          opts.push({
+            value: tag,
+            label: label,
+            sizeText: sizeText,
+            vramText: '',
+            missingText: missingText,
+            overCapText: overCapText,
+            moeText: moeText,
+            catalogTitle: catalogTitle,
+            pullKey: pullKey,
+            isCatalog: true,
+          });
+        });
+        const sig = getUiLanguage() + '|' + currentVal + '|' + opts.map(function (o) { return o.value + ':' + o.label + (o.isCatalog ? ':cat' : ''); }).join(';');
         if (_openCustomSelectId === selId || document.activeElement === sel) return;
         if (sel.getAttribute('data-opts-sig') !== sig) {
           sel.innerHTML = '';
@@ -3155,6 +3365,13 @@
             if (o.sizeText) optEl.dataset.size = o.sizeText;
             if (o.vramText) optEl.dataset.vram = o.vramText;
             if (o.missingText) optEl.dataset.missing = o.missingText;
+            if (o.overCapText) optEl.dataset.overCap = o.overCapText;
+            if (o.moeText) optEl.dataset.moe = o.moeText;
+            if (o.catalogTitle) optEl.dataset.catalogTitle = o.catalogTitle;
+            if (o.isCatalog) {
+              optEl.dataset.catalog = '1';
+              optEl.dataset.pullKey = o.pullKey;
+            }
             sel.appendChild(optEl);
           });
           sel.setAttribute('data-opts-sig', sig);
@@ -3165,8 +3382,8 @@
         syncCustomSelectTrigger(selId);
       }
 
-      fillSelect('sel-gpuChatModel', chatList, curChat, true);
-      fillSelect('sel-gpuEmbedModel', embedList, curEmbed, false);
+      fillSelect('sel-gpuChatModel', chatList, catalogChatList, curChat, true);
+      fillSelect('sel-gpuEmbedModel', embedList, catalogEmbedList, curEmbed, false);
     }
 
     async function selectGpuModel(key, modelName) {
@@ -3575,6 +3792,11 @@
         if (data.gpu) {
           if (lastPayloadCache) lastPayloadCache.gpu = data.gpu;
           renderGpuModelCatalogMeta(data.gpu);
+          const refOll = (data.gpu && data.gpu.ollama) || {};
+          const refHw = (data.gpu && data.gpu.hardware) || {};
+          const refOllResolved = resolvePanelOllamaVram(refOll, refHw);
+          const refVramFit = computeClientVramFit(currentState || {}, (data.gpu && data.gpu.config) || {}, refOll, refOllResolved, data.gpu && data.gpu.vramFit);
+          syncGpuModelSelects(currentState || {}, (data.gpu && data.gpu.config) || {}, refOll, refOllResolved, refVramFit, data.gpu.modelCatalog || data.modelCatalog);
         }
         const ref = data.refresh || {};
         if (ref.ok && ref.refreshed) {

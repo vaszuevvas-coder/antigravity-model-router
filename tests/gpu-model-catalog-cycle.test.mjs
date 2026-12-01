@@ -290,7 +290,7 @@ test('5. Post-Pull Reality Check detects healthy VRAM, RAM spill (>15%) -> downg
   }
 });
 
-test('6. Compiled ui.html includes model catalog bar, Reality Check alert, and 3-way GPU mode selector in Quick Setup', () => {
+test('6. Compiled ui.html includes model catalog bar, Reality Check alert, downloadable catalog dropdowns, and 3-way GPU mode selector', () => {
   const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
   assert.ok(uiHtml.includes('id="gpuModelCatalogBar"'));
   assert.ok(uiHtml.includes('id="btnRefreshModelCatalog"'));
@@ -301,4 +301,93 @@ test('6. Compiled ui.html includes model catalog bar, Reality Check alert, and 3
   assert.ok(uiHtml.includes('data-tour-setup="gpuMode:cpu"'));
   assert.ok(uiHtml.includes('refreshModelCatalogFromPanel'));
   assert.ok(uiHtml.includes('runGpuRealityCheck'));
+  assert.ok(uiHtml.includes('is-catalog-downloadable'));
+  assert.ok(uiHtml.includes('lg-select-dl-btn'));
+  assert.ok(uiHtml.includes('lg-select-footer-action'));
+  assert.ok(uiHtml.includes('startSingleGpuModelPull'));
+});
+
+test('7. getModelCatalogMeta exposes compact UI model lists and scripts/update-models-catalog.mjs safely discovers & merges new models', async () => {
+  const meta = getModelCatalogMeta({ pluginRoot: ROOT_DIR });
+  assert.ok(Array.isArray(meta.chatModels) && meta.chatModels.length >= 5);
+  assert.ok(Array.isArray(meta.embedModels) && meta.embedModels.length >= 3);
+  assert.equal(typeof meta.ageDays, 'number');
+  assert.ok(meta.chatModels.every((m) => typeof m.tag === 'string' && Number(m.approxDiskGb) > 0 && Number(m.estVramMb) > 0));
+
+  const {
+    parseOllamaTagsHtml,
+    matchHfMirrorTag,
+    runCatalogUpdate,
+  } = await import('../scripts/update-models-catalog.mjs');
+
+  const parsed = parseOllamaTagsHtml(
+    'qwen4',
+    '<a href="/library/qwen4:9b">qwen4:9b</a><span>5.8GB</span><a href="/library/qwen4:9b-fp16">qwen4:9b-fp16</a><span>18GB</span><a href="/library/qwen4:30b-a3b">qwen4:30b-a3b</a><span>19.2 GB</span>'
+  );
+  assert.deepEqual(
+    parsed.map((p) => p.tag),
+    ['qwen4:9b', 'qwen4:30b-a3b']
+  );
+  assert.equal(parsed[0].approxDiskGb, 5.8);
+  assert.equal(parsed[1].approxDiskGb, 19.2);
+
+  const hfMatch = matchHfMirrorTag('qwen4:9b', [{ id: 'Qwen/Qwen4-9B-GGUF' }]);
+  assert.equal(hfMatch, 'hf.co/Qwen/Qwen4-9B-GGUF:Q4_K_M');
+
+  const tmpDir = makeTempDir('amr-catalog-updater-');
+  const tmpCatalogPath = path.join(tmpDir, 'models-catalog.json');
+  const tmpSummaryPath = path.join(tmpDir, 'summary.md');
+  fs.copyFileSync(path.join(ROOT_DIR, 'models-catalog.json'), tmpCatalogPath);
+
+  const fakeFetch = async (url) => {
+    if (url.includes('huggingface.co/api/models') && url.includes('author=Qwen')) {
+      return {
+        ok: true,
+        status: 200,
+        text: JSON.stringify([
+          { id: 'Qwen/Qwen4-9B-GGUF' },
+          { id: 'Qwen/Qwen4-Embedding-2B-GGUF' },
+        ]),
+      };
+    }
+    if (url.includes('/library/qwen4/tags')) {
+      return { ok: true, status: 200, text: '<div>qwen4:9b · 5.7GB</div><div>qwen4:30b-a3b · 19.5GB</div>' };
+    }
+    if (url.includes('/library/qwen4-embedding/tags')) {
+      return { ok: true, status: 200, text: '<div>qwen4-embedding:2b · 1.2GB</div>' };
+    }
+    return { ok: false, status: 404, error: 'http_404', text: '' };
+  };
+
+  const upd = await runCatalogUpdate({
+    catalogPath: tmpCatalogPath,
+    summaryFile: tmpSummaryPath,
+    write: true,
+    nowIso: '2026-12-10T12:00:00Z',
+    fetchFn: fakeFetch,
+  });
+  assert.equal(upd.ok, true);
+  assert.equal(upd.changed, true);
+  assert.ok(upd.added.includes('qwen4:9b'));
+  assert.ok(upd.added.includes('qwen4:30b-a3b'));
+  assert.ok(upd.added.includes('qwen4-embedding:2b'));
+
+  const written = JSON.parse(fs.readFileSync(tmpCatalogPath, 'utf8'));
+  const qwen4Entry = written.chatModels.find((m) => m.tag === 'qwen4:9b');
+  const qwen4Moe = written.chatModels.find((m) => m.tag === 'qwen4:30b-a3b');
+  const gemmaOrig = written.chatModels.find((m) => m.tag === 'gemma4:12b');
+  assert.equal(qwen4Entry?.hfTag, 'hf.co/Qwen/Qwen4-9B-GGUF:Q4_K_M');
+  assert.equal(qwen4Moe?.optInOnly, true);
+  assert.equal(qwen4Moe?.architecture, 'moe');
+  assert.equal(gemmaOrig?.qualityScore, 95, 'Existing hand-curated entries must remain intact');
+  assert.ok(fs.readFileSync(tmpSummaryPath, 'utf8').includes('qwen4:9b'));
+
+  // Re-running against updated catalog is idempotent (changed=false)
+  const updAgain = await runCatalogUpdate({
+    catalogPath: tmpCatalogPath,
+    write: true,
+    fetchFn: fakeFetch,
+  });
+  assert.equal(updAgain.ok, true);
+  assert.equal(updAgain.changed, false);
 });
