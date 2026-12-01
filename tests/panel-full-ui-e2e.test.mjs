@@ -1792,7 +1792,7 @@ test('2. All 56 Boolean Toggles: UI checkbox sync, server persistence & real dow
       await waitFor(() => checkFn(loadState()), 3500, 15, label);
       await dom.waitIdle();
     };
-    assert.ok(dom.doc.getElementById('chk-gpuPreferHfMirror')?.closest('#gpuRamCard'), 'chk-gpuPreferHfMirror must live in #gpuRamCard');
+    assert.ok(dom.doc.getElementById('chk-gpuPreferHfMirror')?.closest('#expertRamGpuFieldset'), 'chk-gpuPreferHfMirror must live in #expertRamGpuFieldset');
     assert.ok(dom.doc.getElementById('chk-runtimeWiretapEnabled')?.closest('#sentinelSectionCard'), 'chk-runtimeWiretapEnabled must live in #sentinelSectionCard');
     assert.ok(dom.doc.getElementById('chk-composerVoiceEnabled')?.closest('#smartComposerCard'), 'chk-composerVoiceEnabled must live in #smartComposerCard');
     assert.ok(dom.doc.getElementById('chk-ramCacheEnabled')?.closest('#gpuRamCard'), 'chk-ramCacheEnabled must live in #gpuRamCard');
@@ -3240,7 +3240,7 @@ test('11. Phase 1 UI Polish: Variant A tokens, scoped expert-spoiler, top quota/
     assert.equal(epochPill.style.display, 'inline-flex');
     assert.ok(epochPill.classList.contains('ws-epoch-seg'));
     assert.ok(epochPill.classList.contains('is-warn'));
-    assert.equal(epochPill.textContent, '78%');
+    assert.equal(epochPill.textContent, 'Эпоха 78%');
     assert.equal(epochPill.style.getPropertyValue('--epoch-fill'), '78%');
     assert.ok(wsCapsule && wsCapsule.classList.contains('has-epoch'));
     assert.equal(epochPill.closest('#wsSwitcherCapsule')?.id, 'wsSwitcherCapsule');
@@ -3407,7 +3407,7 @@ test('12. Phase 2 Variant C: Left mini-rail, embedded Sticky Progress, native Un
           b.offsetLeft = 0;
           b.offsetTop = idx * 42;
         });
-        const swarmGroup = document.getElementById('swarmModeGroup');
+        const swarmGroup = document.getElementById('swarmWorkerTierGroup');
         const swarmBtns = swarmGroup ? swarmGroup.querySelectorAll('button.win-btn') : [];
         swarmBtns.forEach(function (b, idx) {
           b.offsetWidth = 64;
@@ -3415,8 +3415,8 @@ test('12. Phase 2 Variant C: Left mini-rail, embedded Sticky Progress, native Un
           b.offsetLeft = 2 + idx * 66;
           b.offsetTop = 2;
         });
-        const compactActionBtn = document.querySelector('[data-action="compactDigest"]');
-        const actionGroup = compactActionBtn ? compactActionBtn.parentElement : null;
+        const gatesActionBtn = document.querySelector('[data-action="refreshGatesStatus"]');
+        const actionGroup = gatesActionBtn ? gatesActionBtn.parentElement : null;
         if (actionGroup) {
           actionGroup.querySelectorAll('button.win-btn').forEach(function (b, idx) {
             b.offsetWidth = 70;
@@ -3425,6 +3425,10 @@ test('12. Phase 2 Variant C: Left mini-rail, embedded Sticky Progress, native Un
             b.offsetTop = 2;
           });
         }
+        const compactActionBtn = document.querySelector('[data-action="compactDigest"]');
+        const compactIsStandaloneActionGroup = Boolean(
+          compactActionBtn && compactActionBtn.parentElement && compactActionBtn.parentElement.classList.contains('bento-action-group')
+        );
         const backupBtn = document.querySelector('[data-action="backupProfile"]');
         const backupIsStandaloneActionGroup = Boolean(
           backupBtn && backupBtn.parentElement && backupBtn.parentElement.classList.contains('bento-action-group')
@@ -3444,6 +3448,7 @@ test('12. Phase 2 Variant C: Left mini-rail, embedded Sticky Progress, native Un
           segTransform: segPill ? segPill.style.transform : '',
           actionHasClass: Boolean(actionGroup && actionGroup.classList.contains('has-sliding-pill')),
           actionOpacity: actionPill ? actionPill.style.opacity : '',
+          compactIsStandaloneActionGroup,
           backupIsStandaloneActionGroup,
         };
       })()
@@ -3454,6 +3459,7 @@ test('12. Phase 2 Variant C: Left mini-rail, embedded Sticky Progress, native Un
     assert.match(pillCheck.segTransform, /translate3d\(/);
     assert.equal(pillCheck.actionHasClass, false, 'action-only button group without active item must not activate sliding pill');
     assert.equal(pillCheck.actionOpacity, '0');
+    assert.equal(pillCheck.compactIsStandaloneActionGroup, true, 'compactDigest/refreshRepoMap buttons must use .bento-action-group instead of segmented track');
     assert.equal(pillCheck.backupIsStandaloneActionGroup, true, 'backup/restore buttons must use .bento-action-group instead of segmented track');
 
     // Verify segmented compaction threshold control (#compactionThresholdGroup) and smooth collapse/spoiler helpers

@@ -198,6 +198,29 @@
           else railBtn.title = tip;
         }
         gdApplyBadge(railBadge, count, sev);
+        if (tab === 'bugs') {
+          const navBugsBadge = document.getElementById('fullTabBadge-bugs');
+          if (navBugsBadge) {
+            navBugsBadge.textContent = count > 0 ? String(count > 99 ? '99+' : count) : '';
+            navBugsBadge.classList.toggle('is-visible', count > 0);
+            navBugsBadge.classList.toggle('is-warn', count > 0 && sev !== 'err');
+          }
+        }
+      }
+
+      // Sync Smart Chat session context pills (project + active preset)
+      const ctxProjEl = document.getElementById('composerCtxProject');
+      const projBadgeEl = document.getElementById('agProgressProjectBadge');
+      if (ctxProjEl && projBadgeEl && projBadgeEl.textContent) {
+        ctxProjEl.textContent = L('Проект: ', 'Project: ') + projBadgeEl.textContent.trim();
+      }
+      const ctxModeEl = document.getElementById('composerCtxMode');
+      const activePresetBtn = document.querySelector('#unifiedPresetGroup .win-btn.active span');
+      if (ctxModeEl) {
+        const modeLabel = (activePresetBtn && activePresetBtn.textContent && activePresetBtn.textContent.trim())
+          ? activePresetBtn.textContent.trim()
+          : L('Свой', 'Custom');
+        ctxModeEl.textContent = L('Режим: ', 'Mode: ') + modeLabel;
       }
 
       syncFullGuardActivePill();

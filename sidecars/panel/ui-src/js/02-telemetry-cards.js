@@ -104,39 +104,37 @@
       } else {
         dotEl.className = 'swarm-dot';
         badgeEl.className = 'swarm-pill idle';
-        badgeEl.textContent = getSwarmModeLabel(modeKey);
+        badgeEl.textContent = modeKey === 'off' ? L('Откл.', 'Off') : L('Дежурный', 'Standby');
         chipsBar.style.display = 'none';
         chipsBar.innerHTML = '';
 
+        const shortTier = tierKey === 'neon_auto'
+          ? 'Neon'
+          : (tierKey === 'carbon_auto' ? 'Carbon' : (tierKey === 'inherit' ? L('модель чата', 'chat model') : 'Hydrogen'));
         if (modeKey === 'off') {
           headEl.textContent = L('Командный Рой отключён', 'Agent Swarm disabled');
           detailsEl.textContent = L(
-            'Все задачи выполняются одиночной моделью или штатным Оркестратором без подъёма доски Роя',
-            'All tasks run on a single model or native Orchestrator without spawning a Swarm board'
+            'Одиночный агент или Оркестратор без доски Роя',
+            'Single agent or Orchestrator without Swarm board'
           );
         } else if (modeKey === 'manual_only') {
           headEl.textContent = L('Дежурный режим · Запуск только вручную (/swarm)', 'Standby mode · Manual trigger only (/swarm)');
           detailsEl.textContent = L(
-            'Защита фоновых воркеров от зависаний и страховка квот включатся сразу после команды /swarm',
-            'Worker stall monitor and quota failover activate as soon as you type /swarm'
+            'Запуск только по команде /swarm · страховка квот активна',
+            'Manual /swarm trigger only · quota failover ready'
           );
         } else if (modeKey === 'always_ask') {
           headEl.textContent = L('Режим с подтверждением на задачах L и XL', 'Ask before spawning on L and XL tasks');
-          detailsEl.textContent = L('Агент предложит подключить Рой перед стартом: ', 'Agent will suggest enabling Swarm before starting: ') + tierHint;
+          detailsEl.textContent = L('Спрашивает запуск Роя на L–XL · воркеры: ', 'Asks before spawning on L–XL · workers: ') + shortTier;
         } else if (modeKey === 'auto_all') {
           headEl.textContent = L('Максимальный Рой: подключается на многомодульных задачах', 'Max Swarm: enabled on multi-module tasks');
-          detailsEl.textContent = L('Координатор планирует, а ', 'Coordinator plans while ') + tierHint;
+          detailsEl.textContent = L('Авто-Рой на всех S–XL · воркеры: ', 'Auto Swarm on S–XL · workers: ') + shortTier;
         } else if (modeKey === 'aggressive_l') {
           headEl.textContent = L('Готов к запуску на многофайловых задачах (L и XL)', 'Ready for multi-file tasks (L and XL)');
-          detailsEl.textContent = L('Координатор планирует на вашей модели, а ', 'Coordinator plans on your chat model while ') + tierHint;
+          detailsEl.textContent = L('Авто-Рой на L–XL (3+ файлов) · воркеры: ', 'Auto Swarm on L–XL (3+ files) · workers: ') + shortTier;
         } else {
           headEl.textContent = L('Адаптивный режим: бережёт квоту на S/M/L, включает Рой на XL', 'Adaptive mode: saves quota on S/M/L, enables Swarm on XL');
-          detailsEl.textContent = tierKey === 'hydrogen_auto'
-            ? L(
-                'На обычных задачах работает быстрый контур · На крупных XL (4+ модулей) поднимется экономный Hydrogen-Рой + Ревизор',
-                'Fast single-agent loop for standard tasks · On XL (4+ modules), spawns economical Hydrogen Swarm + Verifier'
-              )
-            : (L('На крупных XL (4+ модулей) поднимется Рой: ', 'On large XL (4+ modules) Swarm spawns: ') + tierHint);
+          detailsEl.textContent = L('S/M/L одиночно · XL (4+ мод.) Рой на ', 'S/M/L solo · XL (4+ mod.) Swarm on ') + shortTier;
         }
       }
     }
@@ -164,7 +162,7 @@
           badgeEl.textContent = 'Hydrogen: ' + (sw.hydrogenWorkers || 0) + neonPart + L(' · Проверок: ', ' · Verifiers: ') + (sw.verifiers || 0);
         } else {
           badgeEl.className = 'swarm-pill idle';
-          badgeEl.textContent = getSwarmModeLabel(modeKey);
+          badgeEl.textContent = modeKey === 'off' ? L('Откл.', 'Off') : L('Дежурный', 'Standby');
         }
       }
     }
@@ -284,25 +282,56 @@
       );
 
       const pctTotal = ramSaved + cpuSaved + gpuSaved;
-      const setLayerShare = (pctId, barId, val) => {
-        const share = pctTotal > 0 ? Math.round((Number(val || 0) / pctTotal) * 100) : 0;
+      const layerShares = { ram: 0, cpu: 0, gpu: 0 };
+      if (pctTotal > 0) {
+        const raw = [
+          { k: 'ram', v: (Number(ramSaved || 0) / pctTotal) * 100 },
+          { k: 'cpu', v: (Number(cpuSaved || 0) / pctTotal) * 100 },
+          { k: 'gpu', v: (Number(gpuSaved || 0) / pctTotal) * 100 },
+        ];
+        const floors = raw.map(function (r) {
+          return { k: r.k, fl: Math.floor(r.v), rem: r.v - Math.floor(r.v) };
+        });
+        let remPts = 100 - floors.reduce(function (acc, f) { return acc + f.fl; }, 0);
+        floors.slice().sort(function (a, b) { return b.rem - a.rem; }).forEach(function (f) {
+          if (remPts > 0) {
+            f.fl += 1;
+            remPts -= 1;
+          }
+        });
+        for (let i = 0; i < floors.length; i++) {
+          layerShares[floors[i].k] = floors[i].fl;
+        }
+      }
+      const setLayerShare = (pctId, barId, share) => {
         const pctEl = document.getElementById(pctId);
         if (pctEl) pctEl.textContent = share + '%';
         const barEl = document.getElementById(barId);
         if (barEl) barEl.style.width = share + '%';
       };
-      setLayerShare('metricSavedRamPct', 'metricSavedRamBar', ramSaved);
-      setLayerShare('metricSavedCpuPct', 'metricSavedCpuBar', cpuSaved);
-      setLayerShare('metricSavedGpuPct', 'metricSavedGpuBar', gpuSaved);
+      setLayerShare('metricSavedRamPct', 'metricSavedRamBar', layerShares.ram);
+      setLayerShare('metricSavedCpuPct', 'metricSavedCpuBar', layerShares.cpu);
+      setLayerShare('metricSavedGpuPct', 'metricSavedGpuBar', layerShares.gpu);
 
       const summaryEl = document.getElementById('allChatsSummaryLabel');
       if (summaryEl) {
         if (ac && ac.steps > 0) {
           const acSaved = Number(ac.ramSavedTokens || 0);
+          const compSnap = (_lastCompactionSnapshot && typeof _lastCompactionSnapshot === 'object') ? _lastCompactionSnapshot : null;
+          const baseThreshold = Math.max(1000, Number((currentState && currentState.compactionTokenThreshold) || 120000));
+          const compThreshold = (compSnap && Number(compSnap.thresholdTokens) > 0)
+            ? Number(compSnap.thresholdTokens)
+            : baseThreshold;
+          const lastCtx = Number(ac.lastContextTokens || (compSnap && compSnap.lastPromptTokens) || 0);
+          const epochPct = (compSnap && compSnap.fillPercent !== undefined && compSnap.fillPercent !== null)
+            ? Math.max(0, Math.min(100, Math.round(Number(compSnap.fillPercent))))
+            : Math.min(100, Math.round(((lastCtx % compThreshold) / compThreshold) * 100));
+          const threshK = formatK(compThreshold);
           summaryEl.textContent =
             L('Текущий чат: ~', 'Current chat: ~') + formatExactInt(acSaved) +
-            L(' ток. · контекст ', ' tok · ctx ') + formatK(ac.lastContextTokens || 0) +
-            ' (' + ctxPct + '%)';
+            L(' ток. · эпоха ', ' tok · epoch ') + epochPct + '%' +
+            L(' от ', ' of ') + threshK +
+            L(' (всего ', ' (total ') + formatK(lastCtx) + ')';
         } else {
           summaryEl.textContent = L(
             'Текущий чат: ожидание первого хода',
@@ -319,6 +348,7 @@
     let _roiLayerFilter = null;
     let _lastRoiTimeline = null;
     let _lastQuotaPacerSnap = null;
+    let _lastCompactionSnapshot = null;
     let _roiAnimRaf = 0;
     let _roiAnimCurrentHeights = [];
 
@@ -342,13 +372,13 @@
       }
       return {
         ram: '#8ec5c6',
-        cpu: '#c87d55',
-        gpu: '#f04848',
+        cpu: '#d48c57',
+        gpu: '#7dd3fc',
         grid: 'rgba(255, 255, 255, 0.06)',
         dotGrid: 'rgba(255, 255, 255, 0.10)',
         baseline: 'rgba(255, 255, 255, 0.14)',
         crosshair: 'rgba(255, 255, 255, 0.22)',
-        tick: '#9ca3af',
+        tick: '#a9b1bd',
         tickActive: '#f3f4f6',
       };
     }
@@ -356,7 +386,7 @@
     function toggleRoiLayerFilter(layer) {
       const valid = (layer === 'ram' || layer === 'cpu' || layer === 'gpu') ? layer : null;
       _roiLayerFilter = (_roiLayerFilter === valid) ? null : valid;
-      document.querySelectorAll('#metricSavedBreakdownGrid .stats-u3-layer-btn').forEach(function (btn) {
+      document.querySelectorAll('#metricSavedBreakdownGrid .stats-u3-layer-btn, #roiLegendRow .roi-legend-btn').forEach(function (btn) {
         const key = btn.getAttribute('data-layer');
         const isSel = _roiLayerFilter === key;
         const isDim = Boolean(_roiLayerFilter && _roiLayerFilter !== key);
@@ -436,9 +466,17 @@
       }
 
       const shownVal = (b) => (_roiLayerFilter ? Number((b && b[_roiLayerFilter]) || 0) : Number((b && b.total) || 0));
-      const maxTotal = Array.isArray(buckets) && buckets.length > 0
-        ? Math.max(1, ...buckets.map(shownVal)) * 1.15
+      const rawPeak = Array.isArray(buckets) && buckets.length > 0
+        ? Math.max(1, ...buckets.map(shownVal))
         : 1;
+      const computeNiceMax = (peak) => {
+        const target = Math.max(10, peak * 1.12);
+        const exp = Math.pow(10, Math.floor(Math.log10(target)));
+        const norm = target / exp;
+        const niceNorm = norm <= 1.2 ? 1.2 : (norm <= 1.5 ? 1.5 : (norm <= 2 ? 2 : (norm <= 3 ? 3 : (norm <= 4 ? 4 : (norm <= 5 ? 5 : (norm <= 6 ? 6 : (norm <= 8 ? 8 : 10)))))));
+        return Math.max(2, Math.round(niceNorm * exp));
+      };
+      const maxTotal = computeNiceMax(rawPeak);
 
       ctx.strokeStyle = pal.grid;
       ctx.lineWidth = 1;
@@ -615,7 +653,7 @@
         ? formatComboModelHuman(comboObj.selected)
         : 'Hydrogen';
 
-      if (statusEl) statusEl.textContent = L('Субагенты 5ч', '5h Subagents');
+      if (statusEl) statusEl.textContent = L('Субагенты (5 ч):', 'Subagents (5h):');
       if (valEl) {
         valEl.textContent = sub5h + L(' ход.', ' turns');
         valEl.classList.remove('is-elevated', 'is-critical');
@@ -987,6 +1025,9 @@
     }
 
     function renderCompaction(comp) {
+      if (comp && typeof comp === 'object') {
+        _lastCompactionSnapshot = comp;
+      }
       const label = document.getElementById('compactionLabel');
       const bar = document.getElementById('compactionBar');
       if (!label || !bar) return;
@@ -994,11 +1035,23 @@
       const epoch = Number(comp && comp.epoch !== undefined ? comp.epoch : 0);
       const fill = Math.max(0, Math.min(100, Math.round(comp && comp.fillPercent !== undefined ? comp.fillPercent : 0)));
       const fallbackThresh = (currentState && Number(currentState.compactionTokenThreshold)) || 120000;
-      const threshK = formatK(comp && comp.thresholdTokens ? comp.thresholdTokens : fallbackThresh);
+      const effectiveThresh = (comp && Number(comp.thresholdTokens) > 0) ? Number(comp.thresholdTokens) : fallbackThresh;
+      const threshK = formatK(effectiveThresh);
       const totalTok = Number(comp && comp.lastPromptTokens ? comp.lastPromptTokens : 0);
       const totalSuffix = epoch > 0 && totalTok > 0 ? (L(' (всего ', ' (total ') + formatK(totalTok) + ')') : '';
+      const autoScaledNote = effectiveThresh !== fallbackThresh
+        ? L(' (авто ' + threshK + ')', ' (auto ' + threshK + ')')
+        : '';
 
       label.textContent = L('Эпоха #', 'Epoch #') + epoch + ' · ' + fill + L('% от ', '% of ') + threshK + totalSuffix;
+      if (autoScaledNote) {
+        const scaleTip = L(
+          'Базовый порог ' + formatK(fallbackThresh) + ' автоматически расширен до ' + threshK + ' под 1M-окно текущей модели',
+          'Base threshold ' + formatK(fallbackThresh) + ' auto-scaled to ' + threshK + ' for the active 1M model window'
+        );
+        if (typeof setTooltipTitle === 'function') setTooltipTitle(label, scaleTip);
+        else label.title = scaleTip;
+      }
       bar.style.width = fill + '%';
       bar.style.setProperty('--fill-scale', (fill / 100).toFixed(4));
       bar.classList.toggle('is-crit', fill >= 90);
@@ -1011,7 +1064,7 @@
         if (fill >= 70) {
           topEpochPill.style.display = 'inline-flex';
           topEpochPill.className = 'ws-epoch-seg ' + (fill >= 90 ? 'is-crit' : 'is-warn');
-          topEpochPill.textContent = fill + '%';
+          topEpochPill.textContent = L('Эпоха ', 'Epoch ') + fill + '%';
           topEpochPill.style.setProperty('--epoch-fill', fill + '%');
           const epochTip = L(
             'Контекст эпохи #' + epoch + ': ' + fill + '% от ' + threshK + totalSuffix + ' — нажмите, чтобы открыть настройки порога сжатия',
@@ -1026,6 +1079,19 @@
       }
       if (wsCapsule) {
         wsCapsule.classList.toggle('has-epoch', fill >= 70);
+      }
+      if (_lastTelemetrySnapshot && _lastTelemetrySnapshot.activeChat && _lastTelemetrySnapshot.activeChat.steps > 0) {
+        const summaryEl = document.getElementById('allChatsSummaryLabel');
+        if (summaryEl) {
+          const ac = _lastTelemetrySnapshot.activeChat;
+          const acSaved = Number(ac.ramSavedTokens || 0);
+          const lastCtx = Number(ac.lastContextTokens || totalTok || 0);
+          summaryEl.textContent =
+            L('Текущий чат: ~', 'Current chat: ~') + formatExactInt(acSaved) +
+            L(' ток. · эпоха ', ' tok · epoch ') + fill + '%' +
+            L(' от ', ' of ') + threshK +
+            L(' (всего ', ' (total ') + formatK(lastCtx) + ')';
+        }
       }
     }
 
@@ -1106,6 +1172,7 @@
       const rList = _latestVictoryRecipes;
       const pList = _latestFederatedPeers;
       const curStats = _latestKnowledgeStats;
+      if (clearBtn) clearBtn.classList.toggle('is-empty-muted', !sqlEnabled || rList.length === 0);
       if (badge) {
         if (!sqlEnabled) {
           badge.textContent = L('Откл.', 'Off');
@@ -1697,29 +1764,18 @@
       document.querySelectorAll('#autoSpecOutputGroup button').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.val === activeAutoSpecOutput);
       });
+      const autoSpecOutputRowEl = document.getElementById('autoSpecOutputRow');
+      if (autoSpecOutputRowEl) {
+        autoSpecOutputRowEl.classList.toggle('is-sub-disabled', activeAutoSpecMode === 'off');
+      }
       const autoSpecHintEl = document.getElementById('autoSpecModeHint');
       if (autoSpecHintEl) {
-        const outSuffixRu = activeAutoSpecOutput === 'chat'
-          ? ' Вывод промпта: компактным блоком в чат перед выполнением.'
-          : ' Вывод промпта: скрытно в размышлениях (<thinking>).';
-        const outSuffixEn = activeAutoSpecOutput === 'chat'
-          ? ' Output: compact prompt shown in chat before executing.'
-          : ' Output: silent in <thinking>.';
         if (activeAutoSpecMode === 'off') {
-          autoSpecHintEl.textContent = L(
-            'Режим «Выкл»: скрытый внутренний промпт не собирается (можно включить разово через /spec в чате).',
-            '"Off" mode: silent internal spec prompt is disabled (trigger once with /spec in chat).'
-          );
+          autoSpecHintEl.textContent = L('Выкл · разово через /spec', 'Off · trigger once via /spec');
         } else if (activeAutoSpecMode === 'always') {
-          autoSpecHintEl.textContent = L(
-            'Режим «Всегда»: перед любыми правками агент компилирует детальный промпт по файлам, контрактам и проверкам.' + outSuffixRu,
-            '"Always" mode: before any code edit, the agent compiles a detailed file/contract/verify prompt.' + outSuffixEn
-          );
+          autoSpecHintEl.textContent = L('Карта файлов и контрактов на S–XL', 'Files & contracts spec on S–XL');
         } else {
-          autoSpecHintEl.textContent = L(
-            'Режим «Авто M+»: на задачах M/L/XL агент сам собирает промпт по файлам, строкам и контрактам и сразу идёт по нему.' + outSuffixRu,
-            '"Auto M+" mode: on M/L/XL tasks the agent compiles a file/line/contract prompt and executes against it.' + outSuffixEn
-          );
+          autoSpecHintEl.textContent = L('Карта файлов и контрактов на M–XL', 'Files & contracts spec on M–XL');
         }
       }
 
@@ -1775,23 +1831,28 @@
           );
         }
       }
+      const advisorFineTuneBadgeEl = document.getElementById('advisorFineTuneBadge');
+      if (advisorFineTuneBadgeEl) {
+        const fineParts = [];
+        if (activeLeanMode !== 'off') {
+          fineParts.push(
+            activeLeanMode === 'lite'
+              ? L('Ponytail: Мягкий', 'Ponytail: Soft')
+              : (activeLeanMode === 'ultra' ? L('Ponytail: Макс', 'Ponytail: Max') : L('Ponytail: Строгий', 'Ponytail: Strict'))
+          );
+        }
+        if (activeTerseMode === 'caveman') fineParts.push(L('Кратко', 'Brief'));
+        else if (activeTerseMode === 'ultracave') fineParts.push(L('Сверхкратко', 'Ultra-brief'));
+        advisorFineTuneBadgeEl.textContent = fineParts.length > 0 ? fineParts.join(' · ') : L('Стандарт', 'Default');
+      }
       const grillHintEl = document.getElementById('grillModeHint');
       if (grillHintEl) {
         if (activeGrillMode === 'off') {
-          grillHintEl.textContent = L(
-            'Режим «Выкл»: детальный опрос не предлагается (можно включить разово кнопкой «Опрос» в Композере).',
-            '"Off" mode: deep interview is not offered automatically (you can trigger it once via "Grill-Me" in Composer).'
-          );
+          grillHintEl.textContent = L('Выкл · разово кнопкой Grill-Me', 'Off · trigger once via Grill-Me');
         } else if (activeGrillMode === 'always') {
-          grillHintEl.textContent = L(
-            'Режим «Всегда»: перед кодом агент проверяет дерево решений и уточняет независимые развилки раундами.',
-            '"Always" mode: before coding, the agent walks the decision tree and clarifies open design forks in rounds.'
-          );
+          grillHintEl.textContent = L('Интервью по развилкам на S–XL', 'Decision-tree interview on S–XL');
         } else {
-          grillHintEl.textContent = L(
-            'Режим «Авто M+»: предлагает детальный опрос по развилкам в стартовом окне на крупных или новых задачах.',
-            '"Auto M+" mode: offers a decision-tree interview in the Pre-Task Gate for large or ambiguous tasks.'
-          );
+          grillHintEl.textContent = L('Опрос развилок на задачах M–XL', 'Decision-tree interview on M–XL');
         }
       }
 
@@ -1802,6 +1863,44 @@
       if (showBadgeEl) showBadgeEl.checked = !!s.showBadge;
       const skillCrysEl = document.getElementById('chk-skillCrystallizer');
       if (skillCrysEl) skillCrysEl.checked = s.skillCrystallizer !== false;
+
+      // Синхронизация подсветки диапазонов Матрицы S / M / L / XL
+      const BMX_RANK = { S: 0, M: 1, L: 2, XL: 3 };
+      const markBmxSpan = (rootId, startIdx, opts) => {
+        const root = document.getElementById(rootId);
+        if (!root) return;
+        const skipSm = Boolean(opts && opts.synergySkipSm);
+        root.querySelectorAll('.bmx-cell[data-scale]').forEach((cell) => {
+          const rank = BMX_RANK[cell.dataset.scale];
+          const covered = typeof rank === 'number' && rank >= startIdx;
+          if (covered) cell.setAttribute('data-covered', 'true');
+          else cell.removeAttribute('data-covered');
+          if (covered && skipSm && rank <= 1) cell.setAttribute('data-synergy-skip', 'true');
+          else cell.removeAttribute('data-synergy-skip');
+        });
+      };
+      const smartSynergyOn = s.orchestratorSmartSynergy !== false;
+      const confirmStartRank = !isAdvisor ? 99 : (confirmThr === 'ALL' ? 0 : (confirmThr === 'L' ? 2 : 1));
+      markBmxSpan('confirmThresholdGroup', confirmStartRank, { synergySkipSm: isAdvisor && smartSynergyOn && confirmThr !== 'ALL' });
+      const bmxConfirmSubEl = document.getElementById('bmxConfirmSub');
+      if (bmxConfirmSubEl) {
+        if (confirmThr === 'ALL') {
+          bmxConfirmSubEl.textContent = L('Подтверждение плана на всех S–XL', 'Plan gate on all S–XL tasks');
+        } else if (confirmThr === 'L') {
+          bmxConfirmSubEl.textContent = L('S/M сразу · опрос только на L–XL', 'S/M auto · gate on L–XL only');
+        } else {
+          bmxConfirmSubEl.textContent = smartSynergyOn
+            ? L('С M+ (Orchestrator без опросов на S/M)', 'From M+ (Orchestrator skips S/M)')
+            : L('S сразу · опрос на задачах M–XL', 'S auto · gate on M–XL tasks');
+        }
+      }
+      markBmxSpan('grillModeGroup', activeGrillMode === 'always' ? 0 : (activeGrillMode === 'auto' ? 1 : 99));
+      markBmxSpan('autoSpecModeGroup', activeAutoSpecMode === 'always' ? 0 : (activeAutoSpecMode === 'auto' ? 1 : 99));
+      const thrStartRank = s.heavyThreshold === 'M' ? 1 : (s.heavyThreshold === 'XL' ? 3 : 2);
+      markBmxSpan('thresholdGroup', thrStartRank);
+      markBmxSpan('bmxBadgeSpan', s.showBadge ? 1 : 99);
+      const swarmStartRank = activeSwarmMode === 'auto_all' ? 0 : (activeSwarmMode === 'aggressive_l' ? 2 : (activeSwarmMode === 'auto_xl' ? 3 : 99));
+      markBmxSpan('swarmModeGroup', swarmStartRank);
 
       const activeHookProfile = (s.hookProfile === 'minimal' || s.hookProfile === 'strict') ? s.hookProfile : 'standard';
       document.querySelectorAll('#hookProfileGroup button').forEach((btn) => {
@@ -2890,12 +2989,39 @@
       settings: ['skillsSectionCard', 'expertGuardrailsCard', 'expertProfileCard'],
     };
 
+    let _bugsTopViewActive = 'sentinel';
     let _bugsSubTabActive = 'snaps';
     let _memorySubTabActive = 'recipes';
+
+    function setBugsTopView(view) {
+      const valid = view === 'barriers' ? 'barriers' : 'sentinel';
+      _bugsTopViewActive = valid;
+      if (document.body) {
+        document.body.setAttribute('data-bugs-view', valid);
+      }
+      document.querySelectorAll('#bugsTopViewBar [data-bugs-view-tab]').forEach(function (btn) {
+        const on = btn.getAttribute('data-bugs-view-tab') === valid;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      if (typeof refreshBlockVisibilityObserver === 'function') refreshBlockVisibilityObserver();
+      if (typeof flushVisibleBlockRenders === 'function') flushVisibleBlockRenders({ ignoreObserver: true });
+      if (valid === 'barriers') {
+        if (typeof maybeLoadMissingSectionsForBlock === 'function') {
+          maybeLoadMissingSectionsForBlock('intelligenceBayesianCard', { ignoreObserver: true });
+          maybeLoadMissingSectionsForBlock('checkpointsCard', { ignoreObserver: true });
+        }
+      }
+      if (typeof scheduleSyncAllSlidingPills === 'function') scheduleSyncAllSlidingPills();
+      if (typeof scheduleCategoryScrollFadeSync === 'function') scheduleCategoryScrollFadeSync();
+    }
 
     function setBugsSubTab(sub) {
       const valid = (sub === 'fragile' || sub === 'pitfalls') ? sub : 'snaps';
       _bugsSubTabActive = valid;
+      if (_bugsTopViewActive !== 'barriers') {
+        setBugsTopView('barriers');
+      }
       if (document.body) {
         document.body.setAttribute('data-bugs-subtab', valid);
       }
@@ -2982,6 +3108,9 @@
       _panelFullTabActiveLocal = valid;
       if (document.body) {
         document.body.setAttribute('data-full-tab', valid);
+        if (!document.body.getAttribute('data-bugs-view')) {
+          document.body.setAttribute('data-bugs-view', _bugsTopViewActive);
+        }
         if (!document.body.getAttribute('data-bugs-subtab')) {
           document.body.setAttribute('data-bugs-subtab', _bugsSubTabActive);
         }
@@ -3113,14 +3242,21 @@
       }
       const pct = Math.round(factor * 100);
       const btnText = valid === 'auto'
-        ? (pct === 100 ? L('Авто', 'Auto') : (L('Авто ', 'Auto ') + pct + '%'))
+        ? L('Авто', 'Auto')
         : (valid + '%');
+      const scaleTip = valid === 'auto'
+        ? L('Масштаб интерфейса: Авто (' + pct + '%) — нажмите для переключения (Авто / 100% / 115% / 130% / 90%)', 'UI scale: Auto (' + pct + '%) — click to cycle (Auto / 100% / 115% / 130% / 90%)')
+        : L('Масштаб интерфейса: ' + valid + '% — нажмите для переключения', 'UI scale: ' + valid + '% — click to cycle');
       const scaleBtnIds = ['panelUiScaleBtn', 'pgUiScaleBtn'];
       for (let i = 0; i < scaleBtnIds.length; i++) {
         const btn = document.getElementById(scaleBtnIds[i]);
         if (btn) {
-          btn.textContent = btnText;
+          const lbl = typeof btn.querySelector === 'function' ? btn.querySelector('.scale-btn-label') : null;
+          if (lbl) lbl.textContent = btnText;
+          else btn.textContent = btnText;
           btn.setAttribute('data-scale-factor', String(factor));
+          if (typeof setTooltipTitle === 'function') setTooltipTitle(btn, scaleTip);
+          else btn.title = scaleTip;
         }
       }
       if (syncStorage) {
@@ -4245,6 +4381,15 @@
       const customPill = document.getElementById('unifiedPresetCustomPill');
       if (customPill) {
         customPill.style.display = matched ? 'none' : 'inline-flex';
+      }
+      const ctxModeEl = document.getElementById('composerCtxMode');
+      if (ctxModeEl) {
+        const presetLabelMap = {
+          eco: L('Эконом', 'Eco'),
+          balance: L('Баланс', 'Balanced'),
+          turbo: L('Турбо', 'Turbo'),
+        };
+        ctxModeEl.textContent = L('Режим: ', 'Mode: ') + (matched && presetLabelMap[matched] ? presetLabelMap[matched] : L('Свой', 'Custom'));
       }
       const sumEl = document.getElementById('unifiedPresetSummary');
       const summaryText = (matched && UNIFIED_PRESETS[matched])

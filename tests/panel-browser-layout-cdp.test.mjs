@@ -1220,7 +1220,7 @@ test('Real Headless Chromium/Edge CDP: narrow 320x700 panel layout, scroll, coll
       assert.equal(r.guardCardBorderTop, '0px', `Embedded category rubrics must have 0px border at scale=${r.scaleVal}`);
       assert.equal(r.windowScrollY, 0, `Outer window must stay fixed (scrollY=0) at scale=${r.scaleVal}, got ${r.windowScrollY}`);
       assert.ok(r.bodyScrollTop > 100, `Expected .window-body to scroll at scale=${r.scaleVal}, got scrollTop=${r.bodyScrollTop}`);
-      assert.ok(r.hudHeight > 160, `Expected tall sticky HUD (>160px) with 2 active chats at scale=${r.scaleVal}, got ${r.hudHeight}`);
+      assert.ok(r.hudHeight > 120, `Expected compact multi-chat sticky HUD (>120px) with 2 active chats at scale=${r.scaleVal}, got ${r.hudHeight}`);
       assert.equal(r.hudTopAfter, r.hudTopBefore, `HUD must not shift vertically on scroll at scale=${r.scaleVal}`);
       assert.equal(r.railTop, r.railTopBefore, `Left rail must not shift vertically on scroll at scale=${r.scaleVal}`);
       assert.ok(r.shellBottom <= r.innerHeight + 2, `Fixed .lg-shell overflowed viewport bottom at scale=${r.scaleVal}: ${r.shellBottom} > ${r.innerHeight}`);
@@ -1302,7 +1302,7 @@ test('Real Headless Chromium/Edge CDP: narrow 320x700 panel layout, scroll, coll
     assert.ok(regressionAudit.onAuto.autoH > 20, 'Autopilot sub-settings must be visible when active');
     assert.equal(regressionAudit.onAdv.autoDisp, 'none', 'Autopilot sub-settings must hide when Advisor is active');
     assert.equal(regressionAudit.onAdv.autoH, 0, 'Autopilot sub-settings height must be 0 when hidden');
-    assert.ok(regressionAudit.onAdv.advH > 100, 'Advisor sub-settings must be visible when active');
+    assert.ok(regressionAudit.onAdv.advH > 40, 'Advisor sub-settings must be visible when active');
     assert.equal(regressionAudit.scrollAfterSwitch, 0, 'Tab switch must reset .window-body scrollTop to 0');
     assert.deepEqual(regressionAudit.stuckZeroOpacity, [], 'No visible card/container may remain stuck at opacity < 1');
 

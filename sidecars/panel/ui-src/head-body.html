@@ -56,7 +56,7 @@
               <path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
             </svg>
           </button>
-          <button class="lg-icon-btn scale-header-btn" type="button" id="panelUiScaleBtn" data-action="cyclePanelUiScale" title="Масштаб интерфейса под 1080p / 2K / 4K (Авто / 100% / 115% / 130% / 90%)" aria-label="Масштаб интерфейса">Авто</button>
+          <button class="lg-icon-btn scale-header-btn" type="button" id="panelUiScaleBtn" data-action="cyclePanelUiScale" title="Масштаб интерфейса под 1080p / 2K / 4K (Авто / 100% / 115% / 130% / 90%)" aria-label="Масштаб интерфейса"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="scale-btn-label">Авто</span></button>
           <button class="lg-icon-btn graph-header-btn" type="button" id="openProjectGraphBtn" data-action="openProjectGraphModal" title="Интерактивная карта зависимостей и связей проекта" aria-label="Открыть карту проекта">
             <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.5" />
@@ -263,12 +263,13 @@
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 12.5V8.5M6.5 12.5V5M10.5 12.5V7M14 12.5V3.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/></svg>
               <span>Статистика</span>
             </button>
-            <button type="button" class="full-rail-btn" id="fullTabBtn-hardware" role="tab" aria-selected="false" data-full-tab="hardware" data-action="setPanelFullTab" data-arg="hardware" title="ПК: ресурсы RAM, GPU VRAM, CPU потоки, модели Ollama и движки ускорения">
+            <button type="button" class="full-rail-btn" id="fullTabBtn-hardware" role="tab" aria-selected="false" data-full-tab="hardware" data-action="setPanelFullTab" data-arg="hardware" title="Ресурсы ПК: RAM, GPU VRAM, CPU потоки, модели Ollama и движки ускорения">
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5" stroke="currentColor" stroke-width="1.35"/><path d="M6 1.5v2M10 1.5v2M6 12.5v2M10 12.5v2M1.5 6h2M1.5 10h2M12.5 6h2M12.5 10h2" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>
-              <span>ПК</span>
+              <span>Ресурсы</span>
             </button>
             <button type="button" class="full-rail-btn" id="fullTabBtn-bugs" role="tab" aria-selected="false" data-full-tab="bugs" data-action="setPanelFullTab" data-arg="bugs" title="Баги и Дозор: Фоновый Дозор, снимки отката, Git-песочницы, Circuit Breaker и хрупкость файлов">
               <span class="full-tab-alert-dot is-warn" id="fullTabCoreDot" style="display: none;" aria-hidden="true"></span>
+              <span class="full-rail-badge" id="fullTabBadge-bugs" aria-hidden="true"></span>
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3.5v9M4.5 6.5h7M4.5 10h7M5.5 4.5a2.5 2.5 0 0 1 5 0v5a2.5 2.5 0 0 1-5 0v-5z" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>
               <span>Баги</span>
             </button>
@@ -277,7 +278,7 @@
               <span>Память</span>
             </button>
             <button type="button" class="full-rail-btn" id="fullTabBtn-settings" role="tab" aria-selected="false" data-full-tab="settings" data-action="setPanelFullTab" data-arg="settings" title="Настройки: навыки ИИ-Пилота, профиль хуков, контуры безопасности, AgentShield и бэкап профиля">
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.35"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.15 1.15M11.25 11.25l1.15 1.15M12.4 3.6l-1.15 1.15M4.75 11.25L3.6 12.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6.6 2.2h2.8l.45 1.65a4.6 4.6 0 0 1 1.15.66l1.62-.46 1.4 2.42-1.18 1.2c.06.22.09.45.09.68s-.03.46-.09.68l1.18 1.2-1.4 2.42-1.62-.46a4.6 4.6 0 0 1-1.15.66l-.45 1.65H6.6l-.45-1.65a4.6 4.6 0 0 1-1.15-.66l-1.62.46-1.4-2.42 1.18-1.2A4.5 4.5 0 0 1 3.07 8c0-.23.03-.46.09-.68l-1.18-1.2 1.4-2.42 1.62.46c.35-.28.74-.5 1.15-.66L6.6 2.2z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" stroke="currentColor" stroke-width="1.25"/></svg>
               <span>Настройки</span>
             </button>
           </div>
@@ -285,6 +286,7 @@
         <div class="full-rail-divider" aria-hidden="true"></div>
         <!-- ЕДИНЫЙ ПРОФИЛЬ (Эконом / Баланс / Турбо), прикреплённый к левому пульту -->
         <div class="unified-preset-bar" id="unifiedPresetBar" role="region" aria-label="Единый профиль работы">
+          <span class="unified-preset-caption" data-i18n-ru="Режим" data-i18n-en="Mode">Режим</span>
           <div class="unified-preset-top">
             <div class="unified-preset-actions">
               <span class="preset-custom-pill" id="unifiedPresetCustomPill" style="display: none;">Свой</span>
@@ -318,10 +320,13 @@
             <label class="composer-voice-toggle" title="Что делает: добавляет кнопку микрофона в Умный Композер (диктовка + структурирование текста локально).
 Зачем: удобно надиктовывать длинные задачи голосом.">
               <input type="checkbox" id="chk-composerVoiceEnabled" data-action="toggleOption" data-key="composerVoiceEnabled" />
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="5.8" y="2" width="4.4" height="7.2" rx="2.2" stroke="currentColor" stroke-width="1.4"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.2M5.8 14.2h4.4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>
               <span>Микрофон</span>
             </label>
             <button type="button" class="win-btn" id="btnToggleComposerGrill" data-action="toggleComposerGrillMe" aria-pressed="false" title="Что делает: помечает следующий запрос флагом Grill-Me — перед кодом агент проведёт короткое интервью по развилкам архитектуры.
-Зачем: исключает неверные догадки на сложных или новых фичах." style="padding: 1px 7px; font-size: 10px;"><svg width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden="true" style="vertical-align:-1px;margin-right:3px"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.5"/><path d="M8 5v3l2 1.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span>Grill-Me</span></button>
+Зачем: исключает неверные догадки на сложных или новых фичах." style="padding: 2px 8px; font-size: 10px;"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true" style="vertical-align:-1.5px;margin-right:3px"><circle cx="4" cy="3.5" r="1.5" stroke="currentColor" stroke-width="1.35"/><circle cx="12" cy="5.5" r="1.5" stroke="currentColor" stroke-width="1.35"/><circle cx="4" cy="12.5" r="1.5" stroke="currentColor" stroke-width="1.35"/><path d="M4 5v6M4 8.5c2.2 0 4-.5 6.5-2.2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg><span>Grill-Me</span></button>
+            <span class="composer-head-sep" aria-hidden="true"></span>
+            <button type="button" class="win-btn" id="btnPrepareCommit" data-action="prepareLocalCommit" style="padding: 2px 8px; font-size: 10px;" title="Локальный Pre-Commit: Shadow Guard, секреты и текст коммита (0% облачной квоты)">✓ Коммит</button>
           </div>
         </div>
         <div id="wiretapAlertBar" class="sunken-box" style="display: none; margin-bottom: 6px; padding: 6px 8px; border-color: rgba(240, 72, 72, 0.45); background: rgba(240, 72, 72, 0.08);">
@@ -341,7 +346,7 @@
         <div class="composer-well" style="position: relative;">
           <div class="composer-editor-stack">
             <div class="composer-mirror" id="composerMirror" aria-hidden="true"><span class="composer-mirror-typed" id="composerMirrorTyped"></span><span class="composer-mirror-ghost" id="composerMirrorGhost"></span><kbd class="composer-ghost-kbd" id="composerGhostTabPill" data-action="acceptSmartComposerGhost" style="display: none;" title="Нажмите Tab или кликните, чтобы подставить подсказку">Tab</kbd></div>
-            <textarea id="smartComposerInput" class="composer-textarea" rows="2" maxlength="32000" data-input-action="onSmartComposerInput" placeholder="Начните писать мысль или @файл — серый текст подскажет продолжение, Ctrl+V вставит скриншот..."></textarea>
+            <textarea id="smartComposerInput" class="composer-textarea" rows="4" maxlength="32000" data-input-action="onSmartComposerInput" placeholder="Начните писать мысль или @файл — серый текст подскажет продолжение, Ctrl+V вставит скриншот..."></textarea>
           </div>
           <div id="composerAtMenu" style="display: none; margin-top: 6px; max-height: 150px; overflow-y: auto; border: 1px solid var(--border-hairline); border-radius: var(--r-md); background: var(--glass-surface, var(--c-surface-alt)); padding: 4px;"></div>
         </div>
@@ -367,11 +372,11 @@
           <div class="composer-actions">
             <button type="button" class="win-btn" id="btnClearComposer" data-action="clearSmartComposer" style="display: none;" title="Очистить поле ввода">Очистить</button>
             <button type="button" class="win-btn" id="btnVoiceComposer" data-action="toggleComposerVoice" style="display: none; padding: 4px 8px;" title="Голосовой ввод и структурирование промпта (Web Speech + локальная очистка)" aria-label="Голосовой ввод"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="6" y="2" width="4" height="7" rx="2" stroke="currentColor" stroke-width="1.4"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></button>
-            <button type="button" class="win-btn" id="btnPrepareCommit" data-action="prepareLocalCommit" title="Локальный Pre-Commit: Shadow Guard, секреты и текст коммита (0% облачной квоты)">✓ Коммит</button>
             <button type="button" class="win-btn composer-local-btn" id="btnAskLocalRag" data-action="askLocalRagChat" title="Спросить локальную модель по индексу CPU+GPU+RAM без затрат облачной квоты (Ctrl+Enter)"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true" style="vertical-align:-1.5px;margin-right:3px"><path d="M2.5 3.5h11v7.5H6.5L3.5 13.5V11h-1z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg><span id="btnAskLocalRagLabel">Локально</span></button>
             <button type="button" class="win-btn active composer-send-btn" id="btnSendSmartComposer" data-action="sendSmartComposer" title="Отправить запрос в активный чат Antigravity (Enter)">В чат ↑</button>
           </div>
         </div>
+        <div class="composer-local-hint" id="composerLocalHint" data-i18n-ru="Кнопка «Локально» открывает офлайн-ответ по индексу проекта прямо здесь (0 тк облака)" data-i18n-en="Local answers offline from the project index right below (0 cloud tokens)">Кнопка «Локально» открывает офлайн-ответ по индексу проекта прямо здесь (0 тк облака)</div>
         <div class="local-rag-box" id="localRagChatBox" style="display: none;">
           <div class="local-rag-head">
             <span class="local-rag-title" id="localRagMetaLabel" title="Что делает: мини-чат с вашей локальной видеомоделью (Ollama) по индексу проекта в RAM и GPU.
@@ -380,17 +385,31 @@
           </div>
           <div class="local-rag-messages" id="localRagMessages" role="log" aria-live="polite"></div>
         </div>
+        <div class="composer-context-strip" id="composerSessionContextBar">
+          <div class="composer-context-head">
+            <span class="composer-context-title" data-i18n-ru="Контекст сессии и быстрые файлы" data-i18n-en="Session context & quick files">Контекст сессии и быстрые файлы</span>
+            <div class="composer-context-meta" id="composerContextMeta">
+              <span class="composer-context-pill" id="composerCtxProject">Проект: авто</span>
+              <span class="composer-context-pill" id="composerCtxMode">Режим: Баланс</span>
+            </div>
+          </div>
+          <div class="composer-quick-files" id="composerQuickFilesRow">
+            <button type="button" class="composer-quick-file-btn" data-action="applyComposerChip" data-prompt="@README.md " title="Вставить @README.md в поле ввода">@README.md</button>
+            <button type="button" class="composer-quick-file-btn" data-action="applyComposerChip" data-prompt="@package.json " title="Вставить @package.json в поле ввода">@package.json</button>
+            <button type="button" class="composer-quick-file-btn" data-action="applyComposerChip" data-prompt="Покажи последние изменённые файлы (git status) и проверь дифф" title="Быстрая проверка git status и диффа">git diff</button>
+          </div>
+        </div>
       </section>
 
-      <!-- 2. ПОВЕДЕНИЕ: РЕЖИМ РАБОТЫ АГЕНТА -->
-      <section class="lg-card" id="agentModeCard" data-tab-panel="behavior">
+      <!-- 2. ПОВЕДЕНИЕ: МАТРИЦА S–XL И РЕЖИМ РАБОТЫ АГЕНТА -->
+      <section class="lg-card editorial-section behavior-matrix-section" id="agentModeCard" data-tab-panel="behavior">
         <div class="lg-card-head">
           <span class="lg-card-title" title="Что делает: задаёт политику диалога и выбора моделей (спрашивать ли план перед правками, глубина интервью, стиль кода и лаконичность).
 Зачем: балансирует между скоростью работы и жёстким контролем над изменениями.">Режим работы агента</span>
         </div>
 
-        <!-- Выбор режима 50/50 -->
-        <div class="bento-mode-grid">
+        <!-- Компактный безрамочный выбор режима 50/50 -->
+        <div class="bento-mode-grid editorial-mode-strip">
           <button type="button" id="mode-advisor" class="mode-card" data-action="setAdvisorMode" data-arg="true">
             <span class="card-head">
               <span class="card-name" title="Что делает: перед началом правок оценивает масштаб задачи (S/M/L/XL), подбирает модель и при необходимости задаёт уточняющие вопросы.
@@ -416,236 +435,275 @@
           </button>
         </div>
 
-        <!-- Параметры выбранного режима (100% ширины) -->
-        <div class="bento-tile bento-mode-params">
+        <!-- Единая Матрица поведения S / M / L / XL (без вложенных карточек) -->
+        <div class="editorial-matrix-wrap">
           <div class="card-desc ui-hint-collapsed">
             Агент оценивает задачу и предлагает оптимальную связку моделей и навыков перед стартом.
           </div>
-          <div id="advisorBox" class="sub-settings settings-group-list">
-            <div class="control-row">
-              <span title="Что делает: выбирает, начиная с какого масштаба задачи показывать окно подтверждения плана (Pre-Task Gate).
-Зачем: позволяет делать мелкие правки без пауз, но спрашивать перед крупными.">Спрашивать в чате:</span>
-              <div class="win-btn-group" id="confirmThresholdGroup">
-                <button type="button" class="win-btn" data-val="ALL" data-action="setConfirmThreshold" data-arg="ALL" title="Перед любой задачей (S, M, L, XL)">Всегда</button>
-                <button type="button" class="win-btn" data-val="M" data-action="setConfirmThreshold" data-arg="M" title="Мелкие задачи S делать сразу, спрашивать начиная со средних M">От M+</button>
-                <button type="button" class="win-btn" data-val="L" data-action="setConfirmThreshold" data-arg="L" title="Задачи S и M делать сразу, спрашивать только на крупных L/XL">Только L/XL</button>
+
+          <div id="advisorBox" class="sub-settings editorial-matrix-group">
+            <div class="bmx-head" aria-hidden="true">
+              <span class="bmx-col-label" data-i18n-ru="Механика по масштабу задачи" data-i18n-en="Behavior by task scale">Механика по масштабу задачи</span>
+              <span class="bmx-col-scale">S</span>
+              <span class="bmx-col-scale">M</span>
+              <span class="bmx-col-scale">L</span>
+              <span class="bmx-col-scale">XL</span>
+              <span class="bmx-col-extra" data-i18n-ru="Режим" data-i18n-en="Mode">Режим</span>
+            </div>
+
+            <!-- Строка 1: План до кода -->
+            <div class="bmx-row" id="bmxRowConfirm">
+              <div class="bmx-meta">
+                <span class="bmx-title" title="Что делает: выбирает, начиная с какого масштаба задачи показывать окно подтверждения плана (Pre-Task Gate).
+Зачем: позволяет делать мелкие правки без пауз, но спрашивать перед крупными.">Спрашивать план до кода</span>
+                <span class="bmx-sub" id="bmxConfirmSub">Порог Pre-Task Gate</span>
+              </div>
+              <div class="bmx-cells win-btn-group bmx-scale-group" id="confirmThresholdGroup" role="group" aria-label="Спрашивать в чате">
+                <button type="button" class="win-btn bmx-cell" data-val="ALL" data-scale="S" data-action="setConfirmThreshold" data-arg="ALL" title="Перед любой задачей (S, M, L, XL)">S</button>
+                <button type="button" class="win-btn bmx-cell" data-val="M" data-scale="M" data-action="setConfirmThreshold" data-arg="M" title="Мелкие задачи S делать сразу, спрашивать начиная со средних M">M</button>
+                <button type="button" class="win-btn bmx-cell" data-val="L" data-scale="L" data-action="setConfirmThreshold" data-arg="L" title="Задачи S и M делать сразу, спрашивать только на крупных L/XL">L</button>
+                <span class="bmx-cell bmx-cell-tail" data-scale="XL" aria-label="XL входит автоматически" title="XL: всегда входит в диапазон подтверждения в режиме Советника"></span>
+              </div>
+              <div class="bmx-extra">
+                <label class="bmx-inline-switch" id="orchestratorSmartSynergyLabel" title="Когда выбран Orchestrator (Neon), штатный движок сам передаёт правки на Hydrogen (-24% квоты), поэтому на S/M лишние опросы не показываются">
+                  <span class="bmx-inline-switch-lbl" data-i18n-ru="Умн. связка" data-i18n-en="Smart-Synergy">Умн. связка</span>
+                  <input type="checkbox" id="chk-orchestratorSmartSynergy" data-action="toggleOption" data-key="orchestratorSmartSynergy" aria-label="Orchestrator Smart-Synergy" />
+                </label>
               </div>
             </div>
-            <div class="control-row">
-              <span title="Что делает: перед написанием кода проводит короткое интервью по развилкам архитектуры и крайним случаям (метод Grill-Me).
-Зачем: проясняет спорные места до редактирования файлов и снижает риск переделок.">Детальный опрос (Grill-Me):</span>
-              <div class="win-btn-group" id="grillModeGroup">
-                <button type="button" class="win-btn" data-val="off" data-action="setGrillMode" data-arg="off" title="Не предлагать углублённый опрос по дереву решений">Выкл</button>
-                <button type="button" class="win-btn active" data-val="auto" data-action="setGrillMode" data-arg="auto" title="Предлагать выбор детального опроса в окне Pre-Task Gate для сложных и размытых задач">Авто M+</button>
-                <button type="button" class="win-btn" data-val="always" data-action="setGrillMode" data-arg="always" title="Всегда проводить детальный опрос по развилкам перед реализацией">Всегда</button>
+
+            <!-- Строка 2: Опрос развилок (Grill-Me) -->
+            <div class="bmx-row" id="bmxRowGrill">
+              <div class="bmx-meta">
+                <span class="bmx-title" title="Что делает: перед написанием кода проводит короткое интервью по развилкам архитектуры и крайним случаям (метод Grill-Me).
+Зачем: проясняет спорные места до редактирования файлов и снижает риск переделок.">Опрос развилок (Grill-Me)</span>
+                <span class="bmx-sub" id="grillModeHint">Короткое интервью по спорным развилкам до правок</span>
+              </div>
+              <div class="bmx-cells-with-extra" id="grillModeGroup" role="group" aria-label="Детальный опрос Grill-Me">
+                <div class="bmx-cells">
+                  <button type="button" class="win-btn bmx-cell" data-val="always" data-scale="S" data-action="setGrillMode" data-arg="always" title="Всегда проводить детальный опрос по развилкам перед реализацией (S–XL)">S</button>
+                  <button type="button" class="win-btn bmx-cell active" data-val="auto" data-scale="M" data-action="setGrillMode" data-arg="auto" title="Предлагать выбор детального опроса в окне Pre-Task Gate для задач M–XL">M</button>
+                  <span class="bmx-cell bmx-cell-tail" data-scale="L" aria-label="L входит автоматически" title="L: включается автоматически при выборе S или M"></span>
+                  <span class="bmx-cell bmx-cell-tail" data-scale="XL" aria-label="XL входит автоматически" title="XL: включается автоматически при выборе S или M"></span>
+                </div>
+                <div class="bmx-extra">
+                  <button type="button" class="win-btn bmx-off-btn" data-val="off" data-action="setGrillMode" data-arg="off" title="Не предлагать углублённый опрос по дереву решений">Выкл</button>
+                </div>
               </div>
             </div>
-            <div id="grillModeHint" class="ui-hint-collapsed" style="font-size: 10.5px; color: var(--text-sub); margin-top: 4px; line-height: 1.35;">
-              Режим «Авто M+»: предлагает детальный опрос по развилкам в стартовом окне на крупных или новых задачах.
-            </div>
-            <div class="control-row">
-              <span title="Что делает: перед планом и правками агент сам изучает файлы, строки и зависимости и скрытно собирает для себя подробное внутреннее ТЗ-промпт в размышлениях.
-Зачем: даёт глубину ручной команды «напиши промпт» автоматически, без вывода лишнего текста в чат.">Внутреннее ТЗ (Auto-Spec):</span>
-              <div class="win-btn-group" id="autoSpecModeGroup">
-                <button type="button" class="win-btn" data-val="off" data-action="setAutoSpecMode" data-arg="off" title="Отключить автоматическую компиляцию внутреннего ТЗ-промпта">Выкл</button>
-                <button type="button" class="win-btn active" data-val="auto" data-action="setAutoSpecMode" data-arg="auto" title="Скрытно собирать внутренний ТЗ-промпт для задач M/L/XL и сложной архитектуры">Авто M+</button>
-                <button type="button" class="win-btn" data-val="always" data-action="setAutoSpecMode" data-arg="always" title="Всегда скрытно собирать внутренний ТЗ-промпт перед любыми правками кода">Всегда</button>
+
+            <!-- Строка 3: Внутреннее ТЗ (Auto-Spec) -->
+            <div class="bmx-row" id="bmxRowAutoSpec">
+              <div class="bmx-meta">
+                <span class="bmx-title" title="Что делает: перед планом и правками агент сам изучает файлы, строки и зависимости и скрытно собирает для себя подробное внутреннее ТЗ-промпт в размышлениях.
+Зачем: даёт глубину ручной команды «напиши промпт» автоматически, без вывода лишнего текста в чат.">Внутреннее ТЗ (Auto-Spec)</span>
+                <div class="bmx-meta-inline">
+                  <span class="bmx-sub" id="autoSpecModeHint">Карта файлов и контрактов до кода</span>
+                  <div class="bmx-mini-seg win-btn-group" id="autoSpecOutputRow">
+                    <div class="bmx-mini-seg-inner" id="autoSpecOutputGroup">
+                      <button type="button" class="win-btn bmx-mini-btn active" data-val="thinking" data-action="setAutoSpecOutput" data-arg="thinking" title="Скрытно в размышлениях, не засоряя чат">Скрыто</button>
+                      <button type="button" class="win-btn bmx-mini-btn" data-val="chat" data-action="setAutoSpecOutput" data-arg="chat" title="Выводить компактный детальный ТЗ-промпт в чат перед выполнением">В чат</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="bmx-cells-with-extra" id="autoSpecModeGroup" role="group" aria-label="Внутреннее ТЗ Auto-Spec">
+                <div class="bmx-cells">
+                  <button type="button" class="win-btn bmx-cell" data-val="always" data-scale="S" data-action="setAutoSpecMode" data-arg="always" title="Всегда собирать внутренний ТЗ-промпт перед любыми правками кода (S–XL)">S</button>
+                  <button type="button" class="win-btn bmx-cell active" data-val="auto" data-scale="M" data-action="setAutoSpecMode" data-arg="auto" title="Собирать внутренний ТЗ-промпт для задач M–XL и сложной архитектуры">M</button>
+                  <span class="bmx-cell bmx-cell-tail" data-scale="L" aria-label="L входит автоматически" title="L: включается автоматически при выборе S или M"></span>
+                  <span class="bmx-cell bmx-cell-tail" data-scale="XL" aria-label="XL входит автоматически" title="XL: включается автоматически при выборе S или M"></span>
+                </div>
+                <div class="bmx-extra">
+                  <button type="button" class="win-btn bmx-off-btn" data-val="off" data-action="setAutoSpecMode" data-arg="off" title="Отключить автоматическую компиляцию внутреннего ТЗ-промпта">Выкл</button>
+                </div>
               </div>
             </div>
-            <div id="autoSpecModeHint" class="ui-hint-collapsed" style="font-size: 10.5px; color: var(--text-sub); margin-top: 4px; line-height: 1.35;">
-              Режим «Авто M+»: на задачах M/L/XL агент сам собирает внутренний промпт по файлам, строкам и контрактам и сразу идёт по нему.
-            </div>
-            <div class="control-row" id="autoSpecOutputRow">
-              <span title="Где показывать собранный ТЗ-промпт перед выполнением: скрытно в размышлениях или компактным блоком в чате.">Вывод ТЗ-промпта:</span>
-              <div class="win-btn-group" id="autoSpecOutputGroup">
-                <button type="button" class="win-btn active" data-val="thinking" data-action="setAutoSpecOutput" data-arg="thinking" title="Скрытно в размышлениях, не засоряя чат">Скрыто</button>
-                <button type="button" class="win-btn" data-val="chat" data-action="setAutoSpecOutput" data-arg="chat" title="Выводить компактный детальный ТЗ-промпт в чат перед выполнением">В чат</button>
-              </div>
-            </div>
-            <div class="control-row">
-              <span title="Что делает: заставляет агента сначала искать готовые функции в проекте и стандартной библиотеке, прежде чем писать новый код с нуля.
+
+            <!-- Свёрнутая строка: Стиль кода и текста (Ponytail / Caveman) -->
+            <div class="tune-section-box is-inline-accordion editorial-accordion" id="advisorFineTuneSection">
+              <button type="button" class="tune-section-head" data-action="toggleInlineSection" data-arg="advisorFineTuneSection" aria-expanded="false" title="Дополнительные правила переиспользования кода (Ponytail) и плотности ответов (Caveman)">
+                <span class="tune-summary-label" data-i18n-ru="Стиль кода и плотность ответа" data-i18n-en="Code reuse &amp; response brevity">Стиль кода и плотность ответа</span>
+                <span class="tune-count-pill" id="advisorFineTuneBadge">Авто M+ · Строгий</span>
+                <svg class="tune-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.5 4.25L6 7.75L9.5 4.25" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <div class="inline-accordion-body advisor-fine-tune-body">
+                <div class="control-row control-row-jargon">
+                  <div class="control-label-stack">
+                    <span title="Что делает: заставляет агента сначала искать готовые функции в проекте и стандартной библиотеке, прежде чем писать новый код с нуля.
 Зачем: предотвращает раздувание кодовой базы, дубликаты и лишние зависимости.">Лестница лени (Ponytail):</span>
-              <div class="win-btn-group" id="leanModeGroup">
-                <button type="button" class="win-btn" data-val="off" data-action="setLeanMode" data-arg="off" title="Отключить правила экономии нового кода Ponytail">Выкл</button>
-                <button type="button" class="win-btn" data-val="lite" data-action="setLeanMode" data-arg="lite" title="Мягкий режим: подсказывать компактные альтернативы на базе существующих функций">Lite</button>
-                <button type="button" class="win-btn active" data-val="full" data-action="setLeanMode" data-arg="full" title="Полная 7-ступенчатая лестница переиспользования кода и метки shortcut:">Full</button>
-                <button type="button" class="win-btn" data-val="ultra" data-action="setLeanMode" data-arg="ultra" title="Максимальная строгость: оспаривать избыточные требования до написания кода">Ultra</button>
-              </div>
-            </div>
-            <div id="leanModeHint" class="control-hint ui-hint-collapsed">
-              Режим «Full»: 7-ступенчатая лестница переиспользования кода и метки shortcut:.
-            </div>
-            <div class="control-row">
-              <span title="Что делает: ограничивает «воду» во внутренних рассуждениях и формулировках ответов по стандарту ASD-STE100 (код не сокращается).
+                    <span class="control-sub-hint" data-i18n-ru="Сначала переиспользовать код и stdlib · Lite мягко, Full строго, Ultra оспаривает лишнее" data-i18n-en="Reuse existing code &amp; stdlib first · Lite soft, Full strict, Ultra challenges scope">Сначала переиспользовать код и stdlib · Lite мягко, Full строго, Ultra оспаривает лишнее</span>
+                  </div>
+                  <div class="win-btn-group" id="leanModeGroup">
+                    <button type="button" class="win-btn" data-val="off" data-action="setLeanMode" data-arg="off" title="Отключить правила экономии нового кода Ponytail">Выкл</button>
+                    <button type="button" class="win-btn" data-val="lite" data-action="setLeanMode" data-arg="lite" title="Мягкий режим: подсказывать компактные альтернативы на базе существующих функций">Lite</button>
+                    <button type="button" class="win-btn active" data-val="full" data-action="setLeanMode" data-arg="full" title="Полная 7-ступенчатая лестница переиспользования кода и метки shortcut:">Full</button>
+                    <button type="button" class="win-btn" data-val="ultra" data-action="setLeanMode" data-arg="ultra" title="Максимальная строгость: оспаривать избыточные требования до написания кода">Ultra</button>
+                  </div>
+                </div>
+                <div id="leanModeHint" class="control-hint ui-hint-collapsed">
+                  Режим «Full»: 7-ступенчатая лестница переиспользования кода и метки shortcut:.
+                </div>
+                <div class="control-row control-row-jargon">
+                  <div class="control-label-stack">
+                    <span title="Что делает: ограничивает «воду» во внутренних рассуждениях и формулировках ответов по стандарту ASD-STE100 (код не сокращается).
 Зачем: ускоряет генерацию и экономит выходные токены квоты.">Плотность ответа (Caveman):</span>
-              <div class="win-btn-group" id="terseModeGroup">
-                <button type="button" class="win-btn active" data-val="off" data-action="setTerseMode" data-arg="off" title="Стандартный лаконичный стиль ответов">Выкл</button>
-                <button type="button" class="win-btn" data-val="caveman" data-action="setTerseMode" data-arg="caveman" title="Стандарт ASD-STE100: до 20 слов в предложении без вводных фраз, код без сокращений">Caveman</button>
-                <button type="button" class="win-btn" data-val="ultracave" data-action="setTerseMode" data-arg="ultracave" title="Сверхплотный телеграфный ответ до 12 слов в предложении">Ultra</button>
-              </div>
-            </div>
-            <div id="terseModeHint" class="control-hint ui-hint-collapsed">
-              Режим «Выкл»: стандартный лаконичный стиль ответов без жёсткого лимита слов.
-            </div>
-          </div>
-
-          <div id="autopilotBox" class="sub-settings settings-group-list">
-            <div class="control-row">
-              <span title="Что делает: определяет приоритет скорости/экономии против максимальной глубины рассуждений в автопилоте.
-Зачем: позволяет выбрать жёсткую экономию квоты (Hydrogen), баланс или старшие модели (Neon).">Шаблон:</span>
-              <div class="win-btn-group" id="strategyGroup">
-                <button type="button" class="win-btn" data-val="flash_dispatcher" data-action="selectStrategy" data-arg="flash_dispatcher" title="Что делает: направляет большинство задач на быстрый Gemini 4 Hydrogen, оставляя старшие модели лишь для критичных случаев.
-Зачем: максимальная скорость отклика и минимальный расход квоты.">Hydrogen</button>
-                <button type="button" class="win-btn" data-val="auto_balance" data-action="selectStrategy" data-arg="auto_balance" title="Что делает: автоматически подбирает модель по матрице 3D-триажа (Hydrogen для S/M, Orchestrator/Neon для сложных L/XL).
-Зачем: оптимальный баланс качества и квоты.">Авто-баланс</button>
-                <button type="button" class="win-btn" id="btnStrategyProArchitect" data-val="pro_architect" data-action="selectStrategy" data-arg="pro_architect" title="Максимальная точность и архитектурный контроль через Orchestrator (Neon) / Neon">Neon</button>
-              </div>
-            </div>
-            <div class="control-row">
-              <span id="heavyThresholdLabel" title="Что делает: задаёт порог сложности задачи, с которого автопилот переключается на старшую модель (Neon/Carbon).
-Зачем: не тратить тяжёлую модель на мелкие правки.">Порог Neon:</span>
-              <div class="win-btn-group" id="thresholdGroup">
-                <button type="button" class="win-btn" data-val="M" data-action="setThreshold" data-arg="M" title="Подключать старшую модель уже со средних задач M и выше">M+</button>
-                <button type="button" class="win-btn" data-val="L" data-action="setThreshold" data-arg="L" title="Подключать старшую модель на многофайловых/сложных задачах L и XL (рекомендуется)">L+</button>
-                <button type="button" class="win-btn" data-val="XL" data-action="setThreshold" data-arg="XL" title="Подключать старшую модель только на самых масштабных задачах XL">XL</button>
+                    <span class="control-sub-hint" data-i18n-ru="Убирает воду в тексте без сокращения кода · Caveman ≤20 слов, Ultra ≤12 слов" data-i18n-en="Cuts prose fluff without shrinking code · Caveman ≤20w, Ultra ≤12w">Убирает воду в тексте без сокращения кода · Caveman ≤20 слов, Ultra ≤12 слов</span>
+                  </div>
+                  <div class="win-btn-group" id="terseModeGroup">
+                    <button type="button" class="win-btn active" data-val="off" data-action="setTerseMode" data-arg="off" title="Стандартный лаконичный стиль ответов">Выкл</button>
+                    <button type="button" class="win-btn" data-val="caveman" data-action="setTerseMode" data-arg="caveman" title="Стандарт ASD-STE100: до 20 слов в предложении без вводных фраз, код без сокращений">Caveman</button>
+                    <button type="button" class="win-btn" data-val="ultracave" data-action="setTerseMode" data-arg="ultracave" title="Сверхплотный телеграфный ответ до 12 слов в предложении">Ultra</button>
+                  </div>
+                </div>
+                <div id="terseModeHint" class="control-hint ui-hint-collapsed">
+                  Режим «Выкл»: стандартный лаконичный стиль ответов без жёсткого лимита слов.
+                </div>
               </div>
             </div>
           </div>
-        </div>
 
-        <!-- Отдельный ряд Bento-квадратиков: Тариф, Умная связка, Плашка в ответе -->
-        <div class="bento-grid-3 bento-quick-toggles">
-          <div class="bento-tile bento-toggle-tile bento-tier-tile">
-            <div class="bento-toggle-meta">
-              <span class="bento-toggle-title" title="Что делает: сообщает роутеру ваш уровень подписки Antigravity (Pro или Ultra).
-Зачем: в Pro бережёт лимиты и опирается на Hydrogen/Neon, в Ultra открывает Orchestrator (Carbon) и Carbon.">Тариф подписки</span>
-              <span class="bento-toggle-sub">Pro / Ultra</span>
+          <!-- Ветка Автопилота в том же безрамочном матричном стиле -->
+          <div id="autopilotBox" class="sub-settings editorial-matrix-group">
+            <div class="bmx-head" aria-hidden="true">
+              <span class="bmx-col-label" data-i18n-ru="Автопилот по масштабу задачи" data-i18n-en="Autopilot by task scale">Автопилот по масштабу задачи</span>
+              <span class="bmx-col-scale">S</span>
+              <span class="bmx-col-scale">M</span>
+              <span class="bmx-col-scale">L</span>
+              <span class="bmx-col-scale">XL</span>
+              <span class="bmx-col-extra" data-i18n-ru="Профиль" data-i18n-en="Profile">Профиль</span>
             </div>
-            <div class="win-btn-group" id="subscriptionTierGroup">
-              <button type="button" class="win-btn" data-val="pro" data-action="setSubscriptionTier" data-arg="pro" title="Тариф Pro: экономия квоты — Hydrogen для S/M и типовых задач, Orchestrator (Neon) / Neon для сложных L/XL">Pro</button>
-              <button type="button" class="win-btn" data-val="ultra" data-action="setSubscriptionTier" data-arg="ultra" title="Тариф Ultra: повышенный лимит — раннее подключение Orchestrator (Carbon) и Carbon на сложных задачах">Ultra</button>
-            </div>
-            <div id="subscriptionTierHint" class="ui-hint-collapsed">
-              Подписка Pro: бережёт квоту — Hydrogen на S/M и Orchestrator (Neon) на сложных задачах.
-            </div>
-            <div id="subscriptionTierGateNote" class="ui-hint-collapsed">
-              Режим Pro: скрыты настройки моделей Ultra (Carbon).
+            <div class="bmx-row" id="bmxRowThreshold">
+              <div class="bmx-meta">
+                <span class="bmx-title" id="heavyThresholdLabel" title="Что делает: задаёт порог сложности задачи, с которого автопилот переключается на старшую модель (Neon/Carbon).
+Зачем: не тратить тяжёлую модель на мелкие правки.">Порог старшей модели</span>
+                <span class="bmx-sub">Переход с Hydrogen на Neon / Carbon</span>
+              </div>
+              <div class="bmx-cells win-btn-group bmx-scale-group" id="thresholdGroup" role="group" aria-label="Порог Neon">
+                <span class="bmx-cell bmx-cell-dim" data-scale="S" aria-label="S идёт на Hydrogen" title="S: мелкие задачи всегда идут на быстром Hydrogen"></span>
+                <button type="button" class="win-btn bmx-cell" data-val="M" data-scale="M" data-action="setThreshold" data-arg="M" title="Подключать старшую модель уже со средних задач M и выше">M</button>
+                <button type="button" class="win-btn bmx-cell" data-val="L" data-scale="L" data-action="setThreshold" data-arg="L" title="Подключать старшую модель на многофайловых/сложных задачах L и XL (рекомендуется)">L</button>
+                <button type="button" class="win-btn bmx-cell" data-val="XL" data-scale="XL" data-action="setThreshold" data-arg="XL" title="Подключать старшую модель только на самых масштабных задачах XL">XL</button>
+              </div>
+              <div class="bmx-extra">
+                <div class="win-btn-group bmx-compact-seg" id="strategyGroup">
+                  <button type="button" class="win-btn" data-val="flash_dispatcher" data-action="selectStrategy" data-arg="flash_dispatcher" title="Направляет большинство задач на быстрый Gemini 4 Hydrogen">Hydrogen</button>
+                  <button type="button" class="win-btn" data-val="auto_balance" data-action="selectStrategy" data-arg="auto_balance" title="Автоматически подбирает модель по матрице 3D-триажа">Баланс</button>
+                  <button type="button" class="win-btn" id="btnStrategyProArchitect" data-val="pro_architect" data-action="selectStrategy" data-arg="pro_architect" title="Максимальная точность и архитектурный контроль через Orchestrator (Neon) / Neon">Neon</button>
+                </div>
+              </div>
             </div>
           </div>
 
-          <label class="toggle-row bento-tile bento-toggle-tile" id="orchestratorSmartSynergyLabel" title="Когда выбран Orchestrator (Neon), штатный движок сам передаёт правки на Hydrogen (-24% квоты), поэтому на S/M лишние опросы не показываются">
-            <span class="bento-toggle-meta">
-              <span class="bento-toggle-title">Умная связка Orchestrator</span>
-              <span class="bento-toggle-sub">Без опросов на S/M</span>
-            </span>
-            <input type="checkbox" id="chk-orchestratorSmartSynergy" data-action="toggleOption" data-key="orchestratorSmartSynergy" aria-label="Orchestrator Smart-Synergy" />
-          </label>
-
-          <label class="toggle-row bento-tile bento-toggle-tile" title="Что делает: добавляет компактную итоговую строку о режиме, сложности, модели и подключённых навыках на крупных задачах M/L/XL.
-Зачем: вы всегда видите, какая модель реально выполняла работу.">
-            <span class="bento-toggle-meta">
-              <span class="bento-toggle-title">Плашка в ответе</span>
-              <span class="bento-toggle-sub">Модель и скиллы на M+</span>
-            </span>
-            <input type="checkbox" id="chk-showBadge" data-action="toggleOption" data-key="showBadge" aria-label="Show Mode Badge" />
-          </label>
+          <!-- Общая строка матрицы: Плашка модели в ответе (активна на M / L / XL; клик переключает тумблер) -->
+          <div class="bmx-row bmx-row-shared" id="bmxRowBadge">
+            <div class="bmx-meta">
+              <span class="bmx-title" title="Что делает: добавляет компактную итоговую строку о режиме, сложности, модели и подключённых навыках на крупных задачах M/L/XL.
+Зачем: вы всегда видите, какая модель реально выполняла работу.">Плашка модели в ответе</span>
+              <span class="bmx-sub">Итог режима и навыков в чате на M+</span>
+            </div>
+            <label class="bmx-cells bmx-cells-badge-toggle" id="bmxBadgeSpan" for="chk-showBadge" title="Нажмите, чтобы включить или выключить плашку модели на задачах M–XL">
+              <span class="bmx-cell bmx-cell-dim" data-scale="S" aria-hidden="true"></span>
+              <span class="bmx-cell bmx-cell-tail bmx-cell-badge-slot" data-scale="M" aria-hidden="true"></span>
+              <span class="bmx-cell bmx-cell-tail bmx-cell-badge-slot" data-scale="L" aria-hidden="true"></span>
+              <span class="bmx-cell bmx-cell-tail bmx-cell-badge-slot" data-scale="XL" aria-hidden="true"></span>
+            </label>
+            <div class="bmx-extra">
+              <label class="bmx-inline-switch" title="Показывать компактную плашку режима, модели и навыков на задачах M/L/XL">
+                <input type="checkbox" id="chk-showBadge" data-action="toggleOption" data-key="showBadge" aria-label="Show Mode Badge" />
+              </label>
+            </div>
+          </div>
         </div>
       </section>
 
-      <!-- ДИЗАЙН-ВИТРИНА (A/B/C) -->
-      <section class="lg-card" id="skillProfilesFieldset" data-tab-panel="behavior">
+      <!-- КОМАНДНЫЙ РОЙ (/swarm) — продолжение единой Матрицы S–XL + плоская строка отряда -->
+      <section class="lg-card editorial-section behavior-matrix-section" id="swarmBehaviorCard" data-tab-panel="behavior">
+        <div class="lg-card-head">
+          <span class="lg-card-title" title="Что делает: управляет параллельным Командным Роем (/swarm), моделью воркеров и проверкой диффов.
+Зачем: ускоряет крупные многомодульные задачи без перерасхода квоты на мелких.">Командный Рой (/swarm)</span>
+          <div class="lg-card-head-actions swarm-editorial-status">
+            <span class="swarm-dot" id="swarmStatusDot"></span>
+            <span class="swarm-inline-headline" id="swarmStatusHeadline">Рой в дежурном режиме</span>
+            <span class="swarm-pill idle" id="swarmStatusBadge" title="Живой статус Командного Роя (Дежурный / Активен / Откл.)">Дежурный</span>
+            <button type="button" class="win-btn bento-mini-btn" data-action="refreshAll" title="Обновить статус Роя">↻</button>
+          </div>
+        </div>
+
+        <div class="swarm-member-chips" id="swarmMembersBar" style="display: none;"></div>
+
+        <div class="editorial-matrix-wrap">
+          <!-- Строка матрицы: Когда включать Рой (все 6 нативных режимов в #swarmModeGroup) -->
+          <div class="bmx-row bmx-row-swarm" id="bmxRowSwarm">
+            <div class="bmx-meta">
+              <span class="bmx-title" title="Задаёт масштаб задачи, при котором агент предлагает или автоматически запускает параллельный Рой воркеров">Порог запуска Роя</span>
+              <span class="bmx-sub" id="swarmStatusDetails">На S/M/L работает одиночный агент · На XL включается Рой</span>
+            </div>
+            <div class="bmx-cells-with-extra bmx-swarm-controls" id="swarmModeGroup" role="group" aria-label="Когда включать Рой">
+              <div class="bmx-cells">
+                <button type="button" class="win-btn bmx-cell" data-val="auto_all" data-scale="S" data-action="setSwarmMode" data-arg="auto_all" title="Разрешить адаптивный Рой на любой многомодульной задаче (S–XL)">S</button>
+                <span class="bmx-cell bmx-cell-tail" data-scale="M" aria-label="M входит при выборе S" title="M: входит в диапазон при выборе S (все многомодульные)"></span>
+                <button type="button" class="win-btn bmx-cell" data-val="aggressive_l" data-scale="L" data-action="setSwarmMode" data-arg="aggressive_l" title="Разрешить командный Рой начиная со средних многофайловых задач L (L–XL)">L</button>
+                <button type="button" class="win-btn bmx-cell" data-val="auto_xl" data-scale="XL" data-action="setSwarmMode" data-arg="auto_xl" title="Бережёт квоту на мелких и средних задачах; включает Рой только на масштабных XL (4+ модулей)">XL</button>
+              </div>
+              <div class="bmx-extra bmx-swarm-specials">
+                <button type="button" class="win-btn bmx-pill-btn" data-val="always_ask" data-action="setSwarmMode" data-arg="always_ask" title="На крупных задачах L/XL предлагает Рой и ждёт подтверждения перед запуском воркеров">Спрос</button>
+                <button type="button" class="win-btn bmx-pill-btn" data-val="manual_only" data-action="setSwarmMode" data-arg="manual_only" title="Сам не предлагает Рой, но включает защиту воркеров и квот, когда вы сами пишете /swarm">/swarm</button>
+                <button type="button" class="win-btn bmx-pill-btn bmx-off-btn" data-val="off" data-action="setSwarmMode" data-arg="off" title="Работать только одиночным агентом или штатным Оркестратором">Выкл</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Плоская строка состава отряда: модель воркеров + 2 встроенных тоггла без карточек -->
+          <div class="editorial-flat-row bmx-crew-row">
+            <div class="bmx-crew-models">
+              <span class="bmx-flat-label" title="Выбирает модель, на которой запускаются рабочие воркеры-авторы в изолированных ветках share при работе Роя">Воркеры:</span>
+              <div class="win-btn-group bmx-ghost-seg" id="swarmWorkerTierGroup">
+                <button type="button" class="win-btn" id="btnSwarmTierHydrogen" data-val="hydrogen_auto" data-action="setSwarmWorkerTier" data-arg="hydrogen_auto" title="Координатор планирует на вашей основной модели (Neon), а рабочие авторы пишут код на быстром Gemini 4 Hydrogen в изолированных ветках share">Hydrogen</button>
+                <button type="button" class="win-btn" data-val="neon_auto" data-action="setSwarmWorkerTier" data-arg="neon_auto" title="Авторы правок работают на кодинг-модели Gemini 4 Neon (Medium/High) в изолированных ветках share">Neon</button>
+                <button type="button" class="win-btn" data-min-tier="ultra" data-val="carbon_auto" data-action="setSwarmWorkerTier" data-arg="carbon_auto" title="Авторы правок работают на старшей модели Gemini 4 Carbon (High) в изолированных ветках share">Carbon</button>
+                <button type="button" class="win-btn" data-val="inherit" data-action="setSwarmWorkerTier" data-arg="inherit" title="Все воркеры запускаются на той же модели, что выбрана у вас в чате">Как в чате</button>
+              </div>
+            </div>
+            <div class="bmx-crew-guards">
+              <label class="bmx-guard-chip" title="Добавлять независимого проверочного агента @verifier на каждые 2–4 автора для проверки кода и тестов перед сдачей">
+                <input type="checkbox" id="chk-swarmAutoVerifier" data-action="toggleOption" data-key="swarmAutoVerifier" aria-label="Swarm Auto-Verifier" />
+                <span class="bmx-guard-text">Ревизор <code>@verifier</code></span>
+              </label>
+              <label class="bmx-guard-chip" title="Если у воркера Роя закончилась квота модели, автоматически переключать его на доступную модель без потери памяти диалога">
+                <input type="checkbox" id="chk-swarmQuotaFailover" data-action="toggleOption" data-key="swarmQuotaFailover" aria-label="Swarm Quota Failover" />
+                <span class="bmx-guard-text">Страховка квоты</span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ДИЗАЙН-ВИТРИНА (A/B/C) — 1 плоская строка без вложенных коробок -->
+      <section class="lg-card editorial-section" id="skillProfilesFieldset" data-tab-panel="behavior">
         <div class="lg-card-head">
           <span class="lg-card-title" title="Что делает: управляет обязательным показом 3 интерактивных концептов (A/B/C) и поиском референсов до правки CSS/HTML/VFX.
 Зачем: исключает шаблонные интерфейсы и экономит попытки за счёт согласования стиля до кода.">Дизайн-витрина и превью UI</span>
         </div>
-        <div class="bento-tile settings-group-list">
-          <div class="control-row">
-            <span title="Перед обновлением UI агент уточняет визуальное направление и готовит 3 интерактивных примера (A/B/C).">Превью дизайна и анимаций (A/B/C):</span>
-            <div class="win-btn-group" id="uiDesignGateGroup">
+        <div class="editorial-flat-row editorial-design-strip">
+          <div class="editorial-design-pair">
+            <span class="bmx-flat-label" title="Перед обновлением UI агент уточняет визуальное направление и готовит 3 интерактивных примера (A/B/C).">Превью до кода:</span>
+            <div class="win-btn-group bmx-ghost-seg" id="uiDesignGateGroup">
               <button type="button" class="win-btn active" data-val="on" data-action="setUiDesignGate" data-arg="true" title="Перед изменением внешнего вида ИИ спросит желаемый стиль и покажет 3 примера на выбор">Показывать</button>
               <button type="button" class="win-btn" data-val="off" data-action="setUiDesignGate" data-arg="false" title="Делать дизайн и анимации сразу в коде без предварительной витрины вариантов">Сразу в код</button>
             </div>
           </div>
-          <div class="ui-hint-collapsed" style="font-size: 10.5px; color: var(--text-sub); margin-top: 4px; line-height: 1.4;">
-            Перед обновлением UI агент уточняет визуальное направление и готовит 3 интерактивных примера.
-          </div>
-
-          <div id="uiInspirationModeRow" class="control-row">
-            <span title="Определяет, откуда агент берёт визуальные идеи: спрашивает вас, строит локальную A/B/C-витрину или парсит реальные веб-референсы без траты токенов">Источник вдохновения:</span>
-            <div class="win-btn-group" id="uiInspirationModeGroup">
+          <div id="uiInspirationModeRow" class="editorial-design-pair">
+            <span class="bmx-flat-label" title="Определяет, откуда агент берёт визуальные идеи: спрашивает вас, строит локальную A/B/C-витрину или парсит реальные веб-референсы без траты токенов">Источник:</span>
+            <div class="win-btn-group bmx-ghost-seg" id="uiInspirationModeGroup">
               <button type="button" class="win-btn active" data-val="ask" data-action="setUiInspirationMode" data-arg="ask" title="При старте UI-задачи спрашивать: сгенерировать 3 варианта A/B/C, поискать референсы в интернете или сделать гибрид">Спрашивать</button>
               <button type="button" class="win-btn" data-val="showroom" data-action="setUiInspirationMode" data-arg="showroom" title="Всегда сразу собирать 3 авторских варианта A/B/C в локальной интерактивной витрине">Витрина A/B/C</button>
               <button type="button" class="win-btn" data-val="web_refs" data-action="setUiInspirationMode" data-arg="web_refs" title="Всегда сначала собирать живые референсы и CSS-токены через локальный Zero-LLM экстрактор (fetch-web-refs) с кэшем — без расхода токенов на браузерного субагента">Веб-рефы</button>
             </div>
           </div>
-          <div id="uiInspirationModeHint" class="ui-hint-collapsed" style="font-size: 10.5px; color: var(--text-sub); margin-top: 4px; line-height: 1.35;">
-            Режим «Спрашивать»: выбор между 3 прототипами A/B/C, поиском примеров в сети и гибридом.
-          </div>
         </div>
-      </section>
-
-      <!-- КОМАНДНЫЙ РОЙ (/swarm) -->
-      <section class="lg-card" id="swarmBehaviorCard" data-tab-panel="behavior">
-        <div class="lg-card-head">
-          <span class="lg-card-title" title="Что делает: управляет параллельным Командным Роем (/swarm), моделью воркеров и проверкой диффов.
-Зачем: ускоряет крупные многомодульные задачи без перерасхода квоты на мелких.">Командный Рой (/swarm)</span>
-          <div class="lg-card-head-actions">
-            <span class="swarm-pill idle" id="swarmStatusBadge" title="Текущий режим срабатывания Командного Роя (Авто XL, L+, Спрашивать и др.)">Авто XL</span>
-          </div>
-        </div>
-        <div class="bento-tile bento-swarm-box">
-          <div class="swarm-status-banner" title="Что делает: отображает состояние параллельной команды агентов (/swarm) и активных воркеров с их ролями и моделями.
-Зачем: позволяет следить за распределённым выполнением крупных задач.">
-            <div class="swarm-status-head">
-              <div class="swarm-status-title">
-                <span class="swarm-dot" id="swarmStatusDot"></span>
-                <span id="swarmStatusHeadline">Рой в дежурном режиме</span>
-              </div>
-              <button type="button" class="win-btn" data-action="refreshAll" title="Обновить статус Роя">↻</button>
-            </div>
-            <div class="swarm-meta-row">
-              <span id="swarmStatusDetails">На S/M/L работает Hydrogen · На XL (4+ модулей) включается параллельный Рой</span>
-            </div>
-            <div class="swarm-member-chips" id="swarmMembersBar" style="display: none;"></div>
-          </div>
-          <div class="sub-settings visible settings-group-list">
-            <div class="control-row">
-              <span title="Задаёт масштаб задачи, при котором агент предлагает или автоматически запускает параллельный Рой воркеров">Когда включать Рой:</span>
-              <div class="win-btn-group" id="swarmModeGroup">
-                <button type="button" class="win-btn" data-val="auto_xl" data-action="setSwarmMode" data-arg="auto_xl" title="Бережёт квоту на мелких и средних задачах; предлагает Рой только на масштабных XL-задачах (4+ независимых модулей)">Авто XL</button>
-                <button type="button" class="win-btn" data-val="aggressive_l" data-action="setSwarmMode" data-arg="aggressive_l" title="Разрешить командный Рой начиная со средних многофайловых задач L (3+ независимых файлов)">L+</button>
-                <button type="button" class="win-btn" data-val="auto_all" data-action="setSwarmMode" data-arg="auto_all" title="Разрешить адаптивный Рой на любой многомодульной задаче (кроме простых вопросов)">Авто все</button>
-                <button type="button" class="win-btn" data-val="always_ask" data-action="setSwarmMode" data-arg="always_ask" title="На крупных задачах L/XL предлагает Рой и ждёт подтверждения перед запуском воркеров">Спрашивать</button>
-                <button type="button" class="win-btn" data-val="manual_only" data-action="setSwarmMode" data-arg="manual_only" title="Сам не предлагает Рой, но включает защиту воркеров и квот, когда вы сами пишете /swarm">По /swarm</button>
-                <button type="button" class="win-btn" data-val="off" data-action="setSwarmMode" data-arg="off" title="Работать только одиночным агентом или штатным Оркестратором">Выкл</button>
-              </div>
-            </div>
-            <div class="control-row">
-              <span title="Выбирает модель, на которой запускаются рабочие воркеры-авторы в изолированных ветках share при работе Роя">Модель воркеров:</span>
-              <div class="win-btn-group" id="swarmWorkerTierGroup">
-                <button type="button" class="win-btn" id="btnSwarmTierHydrogen" data-val="hydrogen_auto" data-action="setSwarmWorkerTier" data-arg="hydrogen_auto" title="Координатор планирует на вашей основной модели (Neon), а рабочие авторы пишут код на быстром Gemini 4 Hydrogen в изолированных ветках share">Hydrogen</button>
-                <button type="button" class="win-btn" data-val="neon_auto" data-action="setSwarmWorkerTier" data-arg="neon_auto" title="Авторы правок работают на кодинг-модели Gemini 4 Neon (Medium/High, Индекс 61) в изолированных ветках share">Neon</button>
-                <button type="button" class="win-btn" data-min-tier="ultra" data-val="carbon_auto" data-action="setSwarmWorkerTier" data-arg="carbon_auto" title="Авторы правок работают на старшей модели Gemini 4 Carbon (High) в изолированных ветках share">Carbon</button>
-                <button type="button" class="win-btn" data-val="inherit" data-action="setSwarmWorkerTier" data-arg="inherit" title="Все воркеры запускаются на той же модели, что выбрана у вас в чате">Как в чате</button>
-              </div>
-            </div>
-          </div>
-        </div>
-        <div class="bento-grid-2 bento-quick-toggles">
-          <label class="toggle-row bento-tile bento-toggle-tile" title="Добавлять независимого проверочного агента @verifier на каждые 2–4 автора для проверки кода и тестов перед сдачей">
-            <span class="bento-toggle-meta">
-              <span class="bento-toggle-title">Авто-Ревизор (<code>@verifier</code>)</span>
-              <span class="bento-toggle-sub">Проверка диффов и тестов</span>
-            </span>
-            <input type="checkbox" id="chk-swarmAutoVerifier" data-action="toggleOption" data-key="swarmAutoVerifier" aria-label="Swarm Auto-Verifier" />
-          </label>
-          <label class="toggle-row bento-tile bento-toggle-tile" title="Если у воркера Роя закончилась квота модели, автоматически переключать его на доступную модель без потери памяти диалога">
-            <span class="bento-toggle-meta">
-              <span class="bento-toggle-title">Страховка квоты</span>
-              <span class="bento-toggle-sub">Пересадка без сброса памяти</span>
-            </span>
-            <input type="checkbox" id="chk-swarmQuotaFailover" data-action="toggleOption" data-key="swarmQuotaFailover" aria-label="Swarm Quota Failover" />
-          </label>
+        <div id="uiInspirationModeHint" class="ui-hint-collapsed" style="font-size: 10.5px; color: var(--text-sub); margin-top: 4px; line-height: 1.35;">
+          Режим «Спрашивать»: выбор между 3 прототипами A/B/C, поиском примеров в сети и гибридом.
         </div>
       </section>
 
@@ -718,14 +776,14 @@
                 </div>
               </div>
               <div class="roi-canvas-stage">
-                <canvas id="roiTimelineCanvas" height="116" role="img" aria-label="График экономии токенов по слоям"></canvas>
+                <canvas id="roiTimelineCanvas" height="152" role="img" aria-label="График экономии токенов по слоям"></canvas>
               </div>
               <div class="stats-u3-chart-foot">
                 <span class="stats-u3-chat-summary" id="allChatsSummaryLabel">Текущий чат: ожидание первого хода</span>
                 <div class="roi-legend-row" id="roiLegendRow">
-                  <span><i class="roi-legend-dot is-ram"></i>RAM</span>
-                  <span><i class="roi-legend-dot is-cpu"></i>CPU</span>
-                  <span><i class="roi-legend-dot is-gpu"></i>GPU</span>
+                  <button type="button" class="roi-legend-btn" data-layer="ram" data-action="toggleRoiLayerFilter" data-arg="ram" aria-pressed="false" title="Фильтровать слой RAM"><i class="roi-legend-dot is-ram"></i>RAM</button>
+                  <button type="button" class="roi-legend-btn" data-layer="cpu" data-action="toggleRoiLayerFilter" data-arg="cpu" aria-pressed="false" title="Фильтровать слой CPU"><i class="roi-legend-dot is-cpu"></i>CPU</button>
+                  <button type="button" class="roi-legend-btn" data-layer="gpu" data-action="toggleRoiLayerFilter" data-arg="gpu" aria-pressed="false" title="Фильтровать слой GPU"><i class="roi-legend-dot is-gpu"></i>GPU</button>
                 </div>
               </div>
             </div>
@@ -805,6 +863,7 @@
                       <span class="hw-unit-badge" id="gpuUnitStateBadge">Проверка</span>
                       <span class="hw-unit-title" title="Видеомодель GPU (Ollama): локальное сжатие логов, поиск по смыслу и ревью диффов без расхода облачной квоты.">GPU</span>
                       <span class="hw-unit-gguf-pill" id="gpuUnitGgufPill" style="display: none;"></span>
+                      <span class="hw-unit-temp-pill" id="gpuUnitTempPill" style="display: none;"></span>
                     </span>
                     <label class="hw-unit-switch gpu-switch" id="gpuEnableSwitchLabel" title="Включить или выключить локального GPU-помощника (Ollama)">
                       <input type="checkbox" id="chk-gpuEnabled" data-action="toggleOption" data-key="gpuEnabled" aria-label="Включить GPU-помощник" />
@@ -879,12 +938,17 @@
             </div>
 
             <div id="hwQuickActionsBar" class="hw-quick-actions-bar">
-              <button type="button" class="win-btn" data-action="autoCalibrateHardware" title="Автоматически определить CPU, ОЗУ и видеокарту и выставить безопасные лимиты">Калибровка</button>
-              <button type="button" class="win-btn" data-action="sendHardwareTunePrompt" title="Сформировать паспорт вашего ПК и отправить в чат ИИ для подбора моделей">Подбор в чате</button>
-              <button type="button" class="win-btn" data-action="runGpuPanelAction" data-arg="warm" title="Проиндексировать текущий проект для поиска по смыслу">Индекс</button>
-              <button type="button" class="win-btn" data-action="runGpuPanelAction" data-arg="test_distill" title="Проверить сжатие тестового лога на видеокарте">Тест GPU</button>
-              <button type="button" class="win-btn" data-action="runGpuRealityCheck" title="Проверить фактический VRAM (своп в ОЗУ) и скорость tok/s активной модели">Проверка VRAM</button>
-              <button type="button" class="win-btn" data-action="runGpuPanelAction" data-arg="unload" title="Мгновенно выгрузить нейросети из видеопамяти">Сброс VRAM</button>
+              <div class="hw-quick-actions-main">
+                <button type="button" class="win-btn" data-action="autoCalibrateHardware" title="Автоматически определить CPU, ОЗУ и видеокарту и выставить безопасные лимиты">Калибровка</button>
+                <button type="button" class="win-btn" data-action="sendHardwareTunePrompt" title="Сформировать паспорт вашего ПК и отправить в чат ИИ для подбора моделей">Подбор в чате</button>
+                <span class="hw-actions-divider" aria-hidden="true"></span>
+                <button type="button" class="win-btn" data-action="runGpuPanelAction" data-arg="warm" title="Проиндексировать текущий проект для поиска по смыслу">Индекс</button>
+                <button type="button" class="win-btn" data-action="runGpuPanelAction" data-arg="test_distill" title="Проверить сжатие тестового лога на видеокарте">Тест GPU</button>
+                <button type="button" class="win-btn" data-action="runGpuRealityCheck" title="Проверить фактический VRAM (своп в ОЗУ) и скорость tok/s активной модели">Проверка VRAM</button>
+              </div>
+              <div class="hw-quick-actions-danger">
+                <button type="button" class="win-btn win-btn-danger" data-action="runGpuPanelAction" data-arg="unload" title="Мгновенно выгрузить нейросети из видеопамяти">Сброс VRAM</button>
+              </div>
             </div>
 
             <div class="sunken-box" style="margin-top: 0;">
@@ -909,19 +973,14 @@
                     </button>
                   </div>
                 </div>
-                <button type="button" class="win-btn gpu-model-search-btn" data-action="prepareModelSearchPrompt" title="Собрать список установленных моделей и сразу отправить запрос в чат для поиска актуальных версий">Поиск моделей</button>
               </div>
-              <div id="gpuModelCatalogBar" style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 4px; flex-wrap: wrap;">
-                <span id="gpuModelCatalogMeta" style="font-size: 10.5px; color: var(--text-sub);">Каталог моделей: локальный</span>
-                <button type="button" class="win-btn" id="btnRefreshModelCatalog" style="padding: 2px 7px; font-size: 10px;" data-action="refreshModelCatalogFromPanel" title="Обновить каталог рекомендуемых моделей Ollama с GitHub">↻ Каталог</button>
+              <div id="gpuModelCatalogBar" style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 6px; flex-wrap: wrap;">
+                <span id="gpuModelCatalogMeta" style="font-size: 11px; color: var(--text-sub);">Каталог моделей: локальный</span>
+                <div class="gpu-catalog-actions">
+                  <button type="button" class="win-btn gpu-model-search-btn" data-action="prepareModelSearchPrompt" title="Собрать список установленных моделей и сразу отправить запрос в чат для поиска актуальных версий">Поиск моделей</button>
+                  <button type="button" class="win-btn" id="btnRefreshModelCatalog" style="padding: 2px 7px; font-size: 10.5px;" data-action="refreshModelCatalogFromPanel" title="Обновить каталог рекомендуемых моделей Ollama с GitHub">↻ Каталог</button>
+                </div>
               </div>
-              <label class="toggle-chip toggle-chip-inline" style="margin-top: 6px;" title="При скачивании моделей сразу использовать зеркало Hugging Face (GGUF), если оно доступно для модели">
-                <input type="checkbox" id="chk-gpuPreferHfMirror" data-action="toggleOption" data-key="gpuPreferHfMirror" />
-                <span class="toggle-chip-text">
-                  <span class="toggle-chip-title">Зеркало Hugging Face</span>
-                  <span class="toggle-chip-sub">скачивать GGUF с hf.co</span>
-                </span>
-              </label>
               <div id="gpuCascadeToolbarRow" style="display: none; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px;">
                 <button type="button" class="win-btn" id="btnPullCascadeToolbar" data-action="startGpuCascadePull" data-arg="cascade" title="Скачать дедуплицированный каскад моделей под все лимиты вашей видеокарты (с автофоллбэком на Hugging Face)">↓ Каскад моделей</button>
                 <button type="button" class="win-btn" id="btnPullCascadeHfToolbar" data-action="startGpuCascadePullHf" title="Скачать модели напрямую через зеркало Hugging Face (GGUF)">Через HuggingFace</button>
@@ -1143,12 +1202,31 @@
               <button type="button" class="win-btn expert-dir-pick-btn" id="btnPickExpertModelsDir" data-action="pickGpuFolder" data-arg="models" title="Выбрать папку хранения моделей Ollama">Папка…</button>
             </div>
           </div>
+          <label class="toggle-chip toggle-chip-inline expert-hf-mirror-row" title="При скачивании моделей сразу использовать зеркало Hugging Face (GGUF), если оно доступно для модели">
+            <input type="checkbox" id="chk-gpuPreferHfMirror" data-action="toggleOption" data-key="gpuPreferHfMirror" />
+            <span class="toggle-chip-text">
+              <span class="toggle-chip-title">Зеркало Hugging Face</span>
+              <span class="toggle-chip-sub">скачивать GGUF с hf.co</span>
+            </span>
+          </label>
         </div>
         <div class="expert-gpu-actions">
           <button type="button" class="win-btn" data-action="saveExpertGpuConfig" title="Сохранить изменённые параметры Ollama, моделей и лимита In-RAM в настройки плагина">Применить параметры Ollama / RAM</button>
         </div>
         </div>
       </section>
+
+      <!-- 5. БАГИ: ВЕРХНЕЕ РАЗДЕЛЕНИЕ НА ДОЗОР И БАРЬЕРЫ/ОТКАТ -->
+      <div class="bugs-top-view-bar" id="bugsTopViewBar" data-tab-panel="bugs" role="tablist" aria-label="Разделы вкладки Баги">
+        <button type="button" class="win-btn active" role="tab" aria-selected="true" data-bugs-view-tab="sentinel" data-action="setBugsTopView" data-arg="sentinel" title="Фоновый Дозор, контракты CPU, паспорта GPU, BugBot и список находок">
+          <span data-i18n-ru="Дозор и находки" data-i18n-en="Sentinel & Findings">Дозор и находки</span>
+          <span class="bento-tab-count" id="bugsTopCountSentinel"></span>
+        </button>
+        <button type="button" class="win-btn" role="tab" aria-selected="false" data-bugs-view-tab="barriers" data-action="setBugsTopView" data-arg="barriers" title="Стоп-кран, Надёжность ИИ, приёмка GATES, снимки отката, хрупкие файлы и уроки проекта">
+          <span data-i18n-ru="Барьеры, откаты и уроки" data-i18n-en="Barriers, Rollback &amp; Pitfalls">Барьеры, откаты и уроки</span>
+          <span class="bento-tab-count" id="bugsTopCountBarriers"></span>
+        </button>
+      </div>
 
       <!-- 5. БАГИ: ФОНОВЫЙ ДОЗОР (IDLE SENTINEL · P0 AUTO-YIELD) -->
       <section class="lg-card" id="sentinelSectionCard" data-tab-panel="bugs">
@@ -1187,6 +1265,12 @@
           </div>
 
           <div class="sentinel-findings-list" id="sentinelFindingsList" style="display: none;"></div>
+          <div class="sentinel-empty-state" id="sentinelEmptyState">
+            <div class="sentinel-empty-state-main">
+              <span class="sentinel-empty-dot" aria-hidden="true"></span>
+              <span data-i18n-ru="Замечаний нет · Фоновый Дозор тихо следит за контрактами, импортами и git diff в паузах" data-i18n-en="All clear · Background Sentinel monitors contracts, imports &amp; git diff while idle">Замечаний нет · Фоновый Дозор тихо следит за контрактами, импортами и git diff в паузах</span>
+            </div>
+          </div>
 
           <div class="bento-tile sentinel-toggles-wrap">
             <div class="preset-row">
@@ -1310,7 +1394,7 @@
 Зачем: к хрупким файлам роутер автоматически назначает более глубокую проверку и старшую модель.">Надёжность ИИ</span>
               <div class="win-btn-group">
                 <button type="button" class="win-btn bento-mini-btn" data-action="resetWorkspaceFragility" title="Сбросить список хрупких файлов только для выбранного проекта">↺ Хрупкость</button>
-                <button type="button" class="win-btn bento-mini-btn" data-action="resetBayesianPriors" title="Полный сброс глобальных весов и хрупкости">↺</button>
+                <button type="button" class="win-btn bento-mini-btn win-btn-danger" data-action="resetBayesianPriors" title="Полный сброс глобальных весов и хрупкости">↺ Всё</button>
               </div>
             </div>
             <div class="bento-tile-value" id="bayesianSummaryMeta" title="Средняя оценка доверия модели по накопленной статистике успешных правок с 1-го прохода">Доверие: —</div>
@@ -1415,7 +1499,7 @@
         <div id="expertPitfallsHeadRow" class="lg-card-head" style="gap: 6px;">
           <span class="lg-card-title" style="margin-right: auto;" title="Что делает: записывает ошибки тестов, откаты и опасные места проекта, затем автоматически подкладывает их в начало новых сессий.
 Зачем: агент помнит прошлые «грабли» и не наступает на те же ошибки повторно.">Реестр граблей (Pitfall Ledger)</span>
-          <button type="button" class="win-btn" data-action="clearPitfalls" title="Удалить все накопленные записи об ошибках и откатах для текущего проекта">
+          <button type="button" class="win-btn win-btn-danger" data-action="clearPitfalls" title="Удалить все накопленные записи об ошибках и откатах для текущего проекта">
             Очистить
           </button>
         </div>
@@ -1425,14 +1509,14 @@
       </section>
 
       <!-- 6. ПАМЯТЬ: КОНТЕКСТ ЭПОХИ И РАЗВЕДКА КОДА -->
-      <section class="lg-card" id="memoryContextCard" data-tab-panel="memory">
+      <section class="lg-card editorial-section" id="memoryContextCard" data-tab-panel="memory">
         <div class="lg-card-head">
           <span class="lg-card-title" title="Что делает: отслеживает заполнение эпохи диалога, сжимает контекст и управляет 12 модулями разведки кода и памяти.
 Зачем: экономит 60–80% входных токенов и удерживает фокус в длинных сессиях.">Контекст эпохи и разведка кода</span>
         </div>
 
-        <div class="bento-grid-2">
-          <div class="bento-tile">
+        <div class="bento-grid-2 memory-context-grid">
+          <div class="bento-tile memory-context-tile">
             <div class="bento-tile-head">
               <span class="bento-tile-title" title="Показывает, насколько заполнен текущий бюджет токенов до автоматической сборки дайджеста эпохи">Бюджет эпохи</span>
               <span class="bento-tile-sub" id="compactionLabel">Эпоха #0 · 0% от 120k</span>
@@ -1449,28 +1533,23 @@
                 <button type="button" class="win-btn" data-val="250000" data-action="setCompactionThreshold" data-arg="250000" title="250k токенов: максимальный буфер истории до сборки дайджеста">250k</button>
               </div>
             </div>
-            <div class="control-row" style="margin-top: 6px;">
-              <span>Контекст и карта кода:</span>
-              <div class="win-btn-group">
-                <button type="button" class="win-btn" data-action="compactDigest" title="Принудительно собрать компактный дайджест истории диалога">Сжать дайджест</button>
-                <button type="button" class="win-btn" data-action="refreshRepoMap" title="Пересобрать AST-карту символов текущего проекта">Обновить карту</button>
-              </div>
+            <div class="bento-action-group memory-context-actions">
+              <button type="button" class="win-btn" data-action="compactDigest" title="Принудительно собрать компактный дайджест истории диалога">Сжать дайджест</button>
+              <button type="button" class="win-btn" data-action="refreshRepoMap" title="Пересобрать AST-карту символов текущего проекта">Обновить карту</button>
             </div>
           </div>
 
-          <div class="bento-tile">
-            <div class="preset-row" style="margin-top: 0;">
-              <div class="preset-label-wrap">
-                <span class="preset-label" title="Набор модулей разведки кода, памяти между чатами и экономии токенов">Разведка и токены:</span>
-                <span class="preset-custom-pill" id="intelPresetCustomPill" style="display: none;" title="Выбрана ручная комбинация модулей разведки и бюджета">Свой</span>
-              </div>
-              <div class="win-btn-group" id="intelPresetGroup">
-                <button type="button" class="win-btn" data-val="base" data-action="applyTogglePreset" data-arg="intel:base" title="Основная карта, срезы, триаж и сжатие без Bayesian/PageRank">Базовый</button>
-                <button type="button" class="win-btn" data-val="full" data-action="applyTogglePreset" data-arg="intel:full" title="Включены все 12 контуров разведки, памяти и экономии токенов">Полный</button>
-                <button type="button" class="win-btn" data-val="raw" data-action="applyTogglePreset" data-arg="intel:raw" title="Только карта проекта; срезы, триаж и экономия токенов выключены">Без экономии</button>
-              </div>
+          <div class="bento-tile memory-context-tile">
+            <div class="bento-tile-head">
+              <span class="bento-tile-title" title="Набор модулей разведки кода, памяти между чатами и экономии токенов">Разведка и токены</span>
+              <span class="preset-custom-pill" id="intelPresetCustomPill" style="display: none;" title="Выбрана ручная комбинация модулей разведки и бюджета">Свой</span>
             </div>
-            <div class="tune-section-box is-inline-accordion" id="intelBudgetSection" style="margin-top: 6px;">
+            <div class="win-btn-group memory-intel-preset-group" id="intelPresetGroup">
+              <button type="button" class="win-btn" data-val="base" data-action="applyTogglePreset" data-arg="intel:base" title="Основная карта, срезы, триаж и сжатие без Bayesian/PageRank">Базовый</button>
+              <button type="button" class="win-btn" data-val="full" data-action="applyTogglePreset" data-arg="intel:full" title="Включены все 12 контуров разведки, памяти и экономии токенов">Полный</button>
+              <button type="button" class="win-btn" data-val="raw" data-action="applyTogglePreset" data-arg="intel:raw" title="Только карта проекта; срезы, триаж и экономия токенов выключены">Без экономии</button>
+            </div>
+            <div class="tune-section-box is-inline-accordion" id="intelBudgetSection" style="margin-top: auto;">
               <button type="button" class="tune-section-head" data-action="toggleInlineSection" data-arg="intelBudgetSection" aria-expanded="false" title="Отдельные контуры разведки проекта, памяти сессий и экономии токенов">
                 <span class="tune-summary-label">Модули разведки и бюджета</span>
                 <span class="tune-count-pill" id="intelBudgetCountBadge">12/12</span>
@@ -1580,11 +1659,15 @@
       </section>
 
       <!-- БАЗА ОПЫТА И ПАМЯТЬ ПРОЕКТА SQLITE (вкладка Память) -->
-      <section class="lg-card" id="expertKnowledgeBox" data-tab-panel="memory">
+      <section class="lg-card editorial-section" id="expertKnowledgeBox" data-tab-panel="memory">
         <div id="expertKnowledgeHeadRow" class="lg-card-head" style="gap: 6px;">
           <span class="lg-card-title" style="margin-right: auto;" title="Что делает: локальная база знаний проекта на SQLite WAL — хранит удачные починки багов («рецепты побед»), эпизоды прошлых чатов, инстинкты и связи с соседними репозиториями.
 Зачем: позволяет мгновенно находить проверенные решения и адаптировать навыки под проект.">База опыта и память проекта</span>
-          <span id="knowledgeStatsBadge" style="font-size: 10px; color: var(--text-sub);" title="Количество сохранённых рецептов починки и проиндексированных AST-файлов в SQLite">0 рец.</span>
+          <div class="lg-card-head-actions knowledge-head-actions">
+            <span id="knowledgeStatsBadge" style="font-size: 10px; color: var(--text-sub);" title="Количество сохранённых рецептов починки и проиндексированных AST-файлов в SQLite">0 рец.</span>
+            <button type="button" class="win-btn bento-mini-btn" data-action="loadSessionEpisodes" title="Показать сохранённые эпизоды прошлых сессий (SQLite FTS5)">Эпизоды</button>
+            <button type="button" class="win-btn bento-mini-btn win-btn-danger is-empty-muted" data-action="clearVictoryRecipes" title="Очистить сохранённые рецепты успешных починок">Очистить</button>
+          </div>
         </div>
 
         <div class="bento-grid-2 bento-quick-toggles">
@@ -1618,10 +1701,6 @@
           </div>
 
           <div class="bento-subpanel" data-memory-panel="recipes">
-            <div class="bento-subpanel-actions">
-              <button type="button" class="win-btn bento-mini-btn" data-action="loadSessionEpisodes" title="Показать сохранённые эпизоды прошлых сессий (SQLite FTS5)">Эпизоды</button>
-              <button type="button" class="win-btn bento-mini-btn" data-action="clearVictoryRecipes" title="Очистить сохранённые рецепты успешных починок">Очистить</button>
-            </div>
             <div class="pitfalls-scroll" id="victoryRecipesContainer">
               <div style="color: var(--text-sub); font-size: 10.5px; padding: 2px;">Пока нет сохранённых рецептов побед</div>
             </div>
@@ -1649,7 +1728,7 @@
       </section>
 
       <!-- 7. НАСТРОЙКИ: НАВЫКИ ИИ-ПИЛОТА -->
-      <section class="lg-card" id="skillsSectionCard" data-tab-panel="settings">
+      <section class="lg-card editorial-section" id="skillsSectionCard" data-tab-panel="settings">
         <div class="lg-card-head">
           <span class="lg-card-title" title="Что делает: управляет специализированными инструкциями (SKILL.md), которые подгружаются только при совпадении темы запроса.
 Зачем: даёт агенту экспертные рецепты (дизайн, видео, аудит, книги) без раздувания базового промпта.">Навыки ИИ-Пилота</span>
@@ -1691,13 +1770,13 @@
       </section>
 
       <!-- ПРОФИЛЬ ХУКОВ И КОНТУРЫ БЕЗОПАСНОСТИ (вкладка Настройки) -->
-      <section class="lg-card" id="expertGuardrailsCard" data-tab-panel="settings">
+      <section class="lg-card editorial-section" id="expertGuardrailsCard" data-tab-panel="settings">
         <div class="lg-card-head">
           <span class="lg-card-title" title="Что делает: настраивает строгость хуков, 12 контуров безопасности, Unlazy Gate и сканер AgentShield.
 Зачем: предотвращает поломки, утечки секретов и ошибки без проверки.">Профиль хуков и контуры безопасности</span>
         </div>
         <div class="bento-grid-2">
-          <div class="bento-tile bento-control-tile">
+          <div class="bento-tile bento-control-tile bento-control-tile-stacked">
             <span class="bento-tile-title" title="Быстрый пресет строгости проверок: Лёгкий (минимум задержек), Стандарт (по вашим галочкам) или Строгий (принудительно включает все щиты)">Профиль хуков</span>
             <div class="win-btn-group" id="hookProfileGroup">
               <button type="button" class="win-btn" data-val="minimal" data-action="setHookProfile" data-arg="minimal" title="Минимальные задержки для прототипов: отключает тяжёлые каскадные и мутационные проверки">Лёгкий</button>
@@ -1709,7 +1788,7 @@
             </div>
           </div>
 
-          <div class="bento-tile bento-control-tile">
+          <div class="bento-tile bento-control-tile bento-control-tile-stacked">
             <div class="preset-label-wrap">
               <span class="bento-tile-title" title="Набор контуров безопасности, отката и автопроверки правок">Защита правок</span>
               <span class="preset-custom-pill" id="safetyPresetCustomPill" style="display: none;" title="Выбрана ручная комбинация контуров безопасности">Свой</span>
@@ -1829,19 +1908,30 @@
             </div>
           </div>
 
+        </div>
+
+        <div class="bento-tile bento-guard-checks-tile" style="margin-top: 8px;">
           <div class="bento-guard-footer">
-            <label class="toggle-chip toggle-chip-inline" title="Что делает: проверяет перед завершением ответа, что не оставлены TODO/FIXME-заглушки, пересобрана панель ui.html и выполнены условия GATES.md.
+            <div class="bento-guard-row">
+              <label class="toggle-chip toggle-chip-inline" title="Что делает: проверяет перед завершением ответа, что не оставлены TODO/FIXME-заглушки, пересобрана панель ui.html и выполнены условия GATES.md.
 Зачем: не даёт агенту бросить задачу на полпути.">
-              <input type="checkbox" id="chk-completionGates" data-action="toggleOption" data-key="completionGates" />
-              <span class="toggle-chip-text">
-                <span class="toggle-chip-title">Unlazy Gate</span>
-                <span class="toggle-chip-sub">заглушки и GATES</span>
-              </span>
-            </label>
-            <div class="bento-shield-inline">
-              <span class="swarm-pill idle" id="agentShieldBadge" title="Оценка безопасности конфигов, хуков и навыков проекта от 0 до 100 (A–F)">Не проверено</span>
-              <button type="button" class="win-btn" style="padding: 2px 8px; font-size: 10.5px;" data-action="runAgentShield" title="Что делает: сканирует конфиги MCP, хуки, переменные окружения и файлы SKILL.md на утечки секретов, опасные команды (curl|sh) и prompt-injection.
-Зачем: находит уязвимости в окружении агента до их срабатывания.">Проверить AgentShield</button>
+                <input type="checkbox" id="chk-completionGates" data-action="toggleOption" data-key="completionGates" />
+                <span class="toggle-chip-text">
+                  <span class="toggle-chip-title">Unlazy Gate</span>
+                  <span class="toggle-chip-sub" data-i18n-ru="Контроль TODO-заглушек, свежести ui.html и GATES.md" data-i18n-en="Blocks TODO stubs, stale ui.html &amp; unmet GATES.md">Контроль TODO-заглушек, свежести ui.html и GATES.md</span>
+                </span>
+              </label>
+            </div>
+            <div class="bento-guard-row">
+              <div class="bento-shield-meta">
+                <span class="bento-shield-title">AgentShield</span>
+                <span class="bento-shield-sub" data-i18n-ru="Аудит MCP, хуков и SKILL.md на утечки и инъекции" data-i18n-en="Audits MCP, hooks &amp; SKILL.md for leaks and injections">Аудит MCP, хуков и SKILL.md на утечки и инъекции</span>
+              </div>
+              <div class="bento-shield-inline">
+                <span class="swarm-pill idle" id="agentShieldBadge" title="Оценка безопасности конфигов, хуков и навыков проекта от 0 до 100 (A–F)">Не проверено</span>
+                <button type="button" class="win-btn" style="padding: 3px 9px; font-size: 10.5px;" data-action="runAgentShield" title="Что делает: сканирует конфиги MCP, хуки, переменные окружения и файлы SKILL.md на утечки секретов, опасные команды (curl|sh) и prompt-injection.
+Зачем: находит уязвимости в окружении агента до их срабатывания.">Проверить</button>
+              </div>
             </div>
           </div>
           <div id="agentShieldSummary" hidden style="font-size: 10.5px; color: var(--text-sub); margin-top: 6px;">
@@ -1851,11 +1941,11 @@
       </section>
 
       <!-- ЯЗЫК И ПРОФИЛЬ (вкладка Настройки) -->
-      <section class="lg-card" id="expertProfileCard" data-tab-panel="settings">
+      <section class="lg-card editorial-section" id="expertProfileCard" data-tab-panel="settings">
         <div class="lg-card-head">
           <span class="lg-card-title" title="Экспорт и восстановление файла router-state.json со всеми вашими настройками и лимитами">Язык и профиль</span>
         </div>
-        <div class="bento-grid-2">
+        <div class="bento-grid-3 profile-settings-grid">
           <div class="bento-tile bento-control-tile">
             <span class="bento-tile-title" title="Язык интерфейса боковой панели и уведомлений">Язык интерфейса</span>
             <div class="win-btn-group" id="settingsLanguageGroup">
@@ -1863,11 +1953,25 @@
               <button type="button" class="win-btn lang-pill-btn" data-lang="en" data-action="setUiLanguage" data-arg="en" title="English">EN</button>
             </div>
           </div>
+          <div class="bento-tile bento-control-tile bento-tier-tile">
+            <span class="bento-tile-title" title="Что делает: сообщает роутеру ваш уровень подписки Antigravity (Pro или Ultra).
+Зачем: в Pro бережёт лимиты и опирается на Hydrogen/Neon, в Ultra открывает Orchestrator (Carbon) и Carbon.">Тариф подписки</span>
+            <div class="win-btn-group" id="subscriptionTierGroup">
+              <button type="button" class="win-btn" data-val="pro" data-action="setSubscriptionTier" data-arg="pro" title="Тариф Pro: экономия квоты — Hydrogen для S/M и типовых задач, Orchestrator (Neon) / Neon для сложных L/XL">Pro</button>
+              <button type="button" class="win-btn" data-val="ultra" data-action="setSubscriptionTier" data-arg="ultra" title="Тариф Ultra: повышенный лимит — раннее подключение Orchestrator (Carbon) и Carbon на сложных задачах">Ultra</button>
+            </div>
+            <div id="subscriptionTierHint" class="ui-hint-collapsed">
+              Подписка Pro: бережёт квоту — Hydrogen на S/M и Orchestrator (Neon) на сложных задачах.
+            </div>
+            <div id="subscriptionTierGateNote" class="ui-hint-collapsed">
+              Режим Pro: скрыты настройки моделей Ultra (Carbon).
+            </div>
+          </div>
           <div class="bento-tile bento-control-tile">
             <span class="bento-tile-title" title="Экспорт и восстановление файла router-state.json со всеми вашими настройками и лимитами">Резервная копия</span>
             <div class="bento-action-group">
               <button type="button" class="win-btn" data-action="backupProfile" title="Сохранить копию текущих настроек роутера (router-state.json)">Сохранить</button>
-              <button type="button" class="win-btn" data-action="restoreProfile" title="Восстановить ранее сохранённый профиль настроек роутера">Восстановить</button>
+              <button type="button" class="win-btn win-btn-caution" data-action="restoreProfile" title="Восстановить ранее сохранённый профиль настроек роутера (перезапишет текущие значения)">Восстановить</button>
             </div>
           </div>
         </div>
@@ -2282,7 +2386,7 @@
           </div>
         </div>
         <label id="tunnelTourSetupGpuRow" class="tunnel-tour-gpu-opt" hidden>
-          <input type="checkbox" id="tunnelTourSetupGpuChk" />
+          <input type="checkbox" id="tunnelTourSetupGpuChk" aria-label="Включить локальную GPU (Ollama)" />
           <span class="tunnel-tour-gpu-copy">
             <span id="tunnelTourSetupGpuTitle" class="tunnel-tour-gpu-title"></span>
             <span id="tunnelTourSetupGpuHint" class="tunnel-tour-gpu-hint"></span>

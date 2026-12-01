@@ -448,11 +448,11 @@
       }
       badgeEl.className = 'swarm-pill idle';
       if (ramOn && gpuOn) {
-        badgeEl.textContent = ramGb + L(' ГБ RAM · ', ' GB RAM · ') + vramGb + L(' ГБ GPU', ' GB GPU');
+        badgeEl.textContent = L('RAM + GPU активны', 'RAM + GPU ready');
       } else if (ramOn) {
-        badgeEl.textContent = ramGb + L(' ГБ RAM · CPU', ' GB RAM · CPU');
+        badgeEl.textContent = L('RAM + CPU активны', 'RAM + CPU ready');
       } else if (gpuOn) {
-        badgeEl.textContent = vramGb + L(' ГБ GPU', ' GB GPU');
+        badgeEl.textContent = L('GPU активна', 'GPU ready');
       } else {
         badgeEl.textContent = L('CPU-режим', 'CPU mode');
       }
@@ -573,7 +573,7 @@
       cpu: { level: 0, target: 0, mode: 'off' },
     };
     const _hwB4CanvasIds = { ram: 'ramB4Canvas', gpu: 'gpuB4Canvas', cpu: 'cpuB4Canvas' };
-    const _hwB4Colors = { ram: [148, 163, 184], gpu: [77, 139, 140], cpu: [240, 72, 72], over: [239, 68, 68] };
+    const _hwB4Colors = { ram: [148, 163, 184], gpu: [56, 178, 172], cpu: [200, 125, 85], over: [240, 72, 72] };
     const _hwB4Rates = { ram: { scan: 0.48, wave: 2.8 }, gpu: { scan: 0.65, wave: 3.8 }, cpu: { scan: 0.92, wave: 6.0 } };
     let _hwB4RafId = 0;
     let _hwB4LastTs = 0;
@@ -905,7 +905,7 @@
         ramPillText = 'RAM · ' + shortOp;
       } else if (ramWarm) {
         ramPillCls = 'is-standby';
-        ramPillText = L('RAM · В фоне (', 'RAM · Standby (') + Math.round(ramCache.cacheUsedMb || 0) + L(' МБ)', ' MB)');
+        ramPillText = 'RAM · ' + Math.round(ramCache.cacheUsedMb || 0) + L(' МБ', ' MB');
       }
 
       const topRamPill = document.getElementById('topRamLivePill');
@@ -927,7 +927,7 @@
         gpuPillText = 'GPU · ' + activeModShort;
       } else if (gpuWarmInVram) {
         gpuPillCls = 'is-standby';
-        gpuPillText = L('GPU · В фоне (', 'GPU · Standby (') + (loadedVramMb / 1024).toFixed(1) + L(' ГБ)', ' GB)');
+        gpuPillText = 'GPU · ' + (loadedVramMb / 1024).toFixed(1) + L(' ГБ', ' GB');
       }
 
       const topGpuPill = document.getElementById('topGpuLivePill');
@@ -954,7 +954,7 @@
           topCpuTxt.textContent = 'CPU · ' + shortCpuOp;
         } else {
           topCpuPill.className = 'hw-live-pill is-standby';
-          topCpuTxt.textContent = L('CPU · В фоне (', 'CPU · Standby (') + effThreads + L(' пот.)', ' thr.)');
+          topCpuTxt.textContent = 'CPU · ' + effThreads + L(' пот.', ' thr.');
         }
       }
 
@@ -1027,6 +1027,7 @@
       const gpuBadge = document.getElementById('gpuUnitStateBadge');
       const gpuMetric = document.getElementById('gpuUnitMetricVal');
       const gpuGgufPill = document.getElementById('gpuUnitGgufPill');
+      const gpuTempPill = document.getElementById('gpuUnitTempPill');
       const gpuOp = document.getElementById('gpuUnitOpText');
       const gpuFill = document.getElementById('gpuUnitAfterglowFill');
       const gpuCapPct = document.getElementById('gpuUnitCapPct');
@@ -1064,8 +1065,20 @@
           ? (L(' · Скорость: prefill ', ' · Speed: prefill ') + (lastPrefillTps > 0 ? lastPrefillTps.toFixed(1) : '—') + ' / decode ' + (lastDecodeTps > 0 ? lastDecodeTps.toFixed(1) : '—') + ' tok/s')
           : '';
         const hwSensorsSuffix = (gpuEnabled && gpuHw.available && (liveTempC > 0 || liveUtilPct > 0))
-          ? ((isRu() ? ' · Ядро ' : ' · Core ') + liveUtilPct + '% · ' + (liveTempC > 0 ? (liveTempC + '°C') : '—'))
+          ? ((isRu() ? ' · Ядро ' : ' · Core ') + liveUtilPct + '%')
           : '';
+        if (gpuTempPill) {
+          if (gpuEnabled && gpuHw.available && liveTempC > 0) {
+            gpuTempPill.style.display = 'inline-flex';
+            setHwTextIfChanged(gpuTempPill, liveTempC + '°C');
+            gpuTempPill.classList.toggle('is-warm', liveTempC >= 72 && liveTempC < 82);
+            gpuTempPill.classList.toggle('is-hot', liveTempC >= 82);
+            setHwTooltipTitle(gpuTempPill, L('Температура GPU: ', 'GPU temperature: ') + liveTempC + '°C');
+          } else {
+            gpuTempPill.style.display = 'none';
+            gpuTempPill.classList.remove('is-warm', 'is-hot');
+          }
+        }
         setHwMetricSplit(gpuMetric, usedVramGb, '/ ' + capGb + L(' ГБ', ' GB'));
         if (gpuCapPct) {
           setHwTextIfChanged(gpuCapPct, !gpuEnabled
@@ -1214,7 +1227,7 @@
             : L('Дежурит в пуле · внутренних задач сейчас нет', 'Standing by in pool · no background tasks')) + batchStat + rerankStat;
           setHwTooltipTitle(cpuOp, cpuOp.textContent);
           cpuFill.style.setProperty('--hw-fill', standbyCpuFill > 0 ? standbyCpuFill.toFixed(3) : '0');
-          syncHwB4Unit('cpu', standbyCpuFill > 0 ? standbyCpuFill : 0.02, 'standby');
+          syncHwB4Unit('cpu', standbyCpuFill, 'standby');
         }
         setHwTooltipTitle(cpuCard, cpuBadge.textContent + ' · ' + cpuOp.textContent);
       }
@@ -2384,7 +2397,7 @@
           const vramText = vramMb > 0 ? ('VRAM ' + (vramMb / 1024).toFixed(1) + L(' ГБ', ' GB')) : '';
           const parts = [];
           if (sizeText) parts.push(sizeText);
-          if (vramMb > 0) parts.push(L('в VRAM ', 'in VRAM ') + (vramMb / 1024).toFixed(1) + L(' ГБ', ' GB'));
+          if (vramMb > 0) parts.push('VRAM ' + (vramMb / 1024).toFixed(1) + L(' ГБ', ' GB'));
           if (checkBudget && chatBudgetMb > 0) {
             const estMb = estimateClientModelVramMb(name, downloaded, loadedMap);
             if (estMb > chatBudgetMb + 128) {
@@ -2401,7 +2414,7 @@
           const estMb = checkBudget && chatBudgetMb > 0 ? estimateClientModelVramMb(currentVal, downloaded, loadedMap) : 0;
           const overTag = estMb > chatBudgetMb + 128 ? (' · > ' + capGb + L(' ГБ', ' GB')) : '';
           const suffix = vramMb > 0
-            ? (L(' (в VRAM ', ' (in VRAM ') + (vramMb / 1024).toFixed(1) + L(' ГБ', ' GB') + overTag + ')')
+            ? (' (VRAM ' + (vramMb / 1024).toFixed(1) + L(' ГБ', ' GB') + overTag + ')')
             : (missingText ? (' (' + missingText + overTag + ')') : (overTag ? (' (' + overTag.replace(/^ · /, '') + ')') : ''));
           opts.unshift({ value: currentVal, label: currentVal + suffix, sizeText: '', vramText: vramText, missingText: missingText });
         }
