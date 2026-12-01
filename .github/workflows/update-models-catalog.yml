@@ -1,0 +1,76 @@
+name: Update Ollama Models Catalog
+
+on:
+  schedule:
+    # Every Monday at 06:00 UTC
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Run discovery without opening a pull request'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: update-models-catalog
+  cancel-in-progress: true
+
+jobs:
+  update-catalog:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Discover and validate catalog updates
+        id: discover
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            node scripts/update-models-catalog.mjs --summary-file /tmp/catalog-pr-body.md
+          else
+            node scripts/update-models-catalog.mjs --write --summary-file /tmp/catalog-pr-body.md
+          fi
+          if git diff --quiet -- models-catalog.json; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run catalog validation & unit tests
+        run: |
+          node scripts/update-models-catalog.mjs --validate-only
+          node --test tests/gpu-model-catalog-cycle.test.mjs
+
+      - name: Open or update Pull Request
+        if: steps.discover.outputs.changed == 'true' && inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BRANCH="chore/auto-update-models-catalog"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add models-catalog.json
+          git commit -m "chore(catalog): auto-update Ollama models-catalog.json"
+          git push --force origin "$BRANCH"
+
+          EXISTING_PR=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$EXISTING_PR" ]; then
+            gh pr edit "$EXISTING_PR" --body-file /tmp/catalog-pr-body.md
+          else
+            gh pr create \
+              --base main \
+              --head "$BRANCH" \
+              --title "chore(catalog): обновление каталога моделей Ollama" \
+              --body-file /tmp/catalog-pr-body.md
+          fi
