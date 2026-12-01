@@ -218,7 +218,9 @@
         ctxProjEl.textContent = L('Проект: ', 'Project: ') + projBadgeEl.textContent.trim();
       }
       const ctxModeEl = document.getElementById('composerCtxMode');
-      const activePresetBtn = document.querySelector('#unifiedPresetGroup .win-btn.active span');
+      const activePresetBtn = typeof document.querySelector === 'function'
+        ? document.querySelector('#unifiedPresetGroup .win-btn.active span')
+        : null;
       if (ctxModeEl) {
         const modeLabel = (activePresetBtn && activePresetBtn.textContent && activePresetBtn.textContent.trim())
           ? activePresetBtn.textContent.trim()

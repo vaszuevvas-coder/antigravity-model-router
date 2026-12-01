@@ -66,7 +66,7 @@ test('2. Smart Composer @-menu keyboard navigation, RAG RU<->EN dynamic meta, an
   assert.equal(uiSync.ok, true, 'ui.html must stay in sync with ui-src');
 
   const uiHtml = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'panel', 'ui.html'), 'utf8');
-  assert.ok(uiHtml.includes('id="smartComposerInput" class="composer-textarea" rows="2" maxlength="32000"'));
+  assert.ok(uiHtml.includes('id="smartComposerInput" class="composer-textarea" rows="4" maxlength="32000"'));
 
   const i18nSrc = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'panel', 'ui-src', 'js', '00-i18n.js'), 'utf8');
   for (const ruKey of [

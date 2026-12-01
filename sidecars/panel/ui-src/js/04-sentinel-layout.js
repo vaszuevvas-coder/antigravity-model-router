@@ -2041,6 +2041,7 @@
       'expertPitfallsBox',
       'memoryContextCard',
       'expertKnowledgeBox',
+      'panelAppearanceCard',
       'expertProfileCard',
       'expertGuardrailsCard',
       'skillsSectionCard'

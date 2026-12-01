@@ -522,8 +522,8 @@ test('AUD-490: syncGpuModelSelects normalizes loadedMap keys via normPanelOllama
   );
   const optBare = optionsCreated.find((o) => o.value === 'qwen3');
   const optTagged = optionsCreated.find((o) => o.value === 'QWEN3:LATEST');
-  assert.ok(optBare && optBare.textContent.includes('in VRAM 4.0 GB'), 'Bare qwen3 must match qwen3:latest in VRAM');
-  assert.ok(optTagged && optTagged.textContent.includes('in VRAM 4.0 GB'), 'Mixed-case QWEN3:LATEST must match qwen3:latest in VRAM');
+  assert.ok(optBare && optBare.textContent.includes('VRAM 4.0 GB'), 'Bare qwen3 must match qwen3:latest in VRAM');
+  assert.ok(optTagged && optTagged.textContent.includes('VRAM 4.0 GB'), 'Mixed-case QWEN3:LATEST must match qwen3:latest in VRAM');
 });
 
 // =========================================================================

@@ -53,10 +53,54 @@ export const DEFAULT_PANEL_BLOCK_ORDER = [
   'expertPitfallsBox',
   'skillsSectionCard',
   'expertGuardrailsCard',
+  'panelAppearanceCard',
   'expertProfileCard',
 ];
 
 const VALID_PANEL_BLOCK_IDS = new Set(DEFAULT_PANEL_BLOCK_ORDER);
+
+export const PANEL_CUSTOM_COLOR_MODES = new Set(['dark', 'light']);
+
+export const PANEL_CUSTOM_COLOR_KEYS = new Set([
+  'bgCanvas',
+  'shellBg',
+  'cardBg',
+  'textMain',
+  'textSub',
+  'borderColor',
+  'accent',
+  'activeBg',
+  'statusOk',
+  'statusWarn',
+  'statusErr',
+  'statusInfo',
+]);
+
+const HEX_COLOR_6_RE = /^#[0-9a-f]{6}$/i;
+
+export function sanitizePanelCustomColors(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out = {};
+  for (const mode of ['dark', 'light']) {
+    if (!Object.hasOwn(raw, mode)) continue;
+    const bucket = raw[mode];
+    if (!bucket || typeof bucket !== 'object' || Array.isArray(bucket)) continue;
+    const cleanBucket = {};
+    let count = 0;
+    for (const [k, v] of Object.entries(bucket)) {
+      if (BLOCKED_PROTO_KEYS.has(k) || !PANEL_CUSTOM_COLOR_KEYS.has(k)) continue;
+      const hex = typeof v === 'string' ? v.trim() : '';
+      if (HEX_COLOR_6_RE.test(hex)) {
+        cleanBucket[k] = hex.toLowerCase();
+        count += 1;
+      }
+    }
+    if (count > 0) {
+      out[mode] = cleanBucket;
+    }
+  }
+  return out;
+}
 
 export const COLLAPSIBLE_PANEL_CARD_IDS = new Set();
 
@@ -156,6 +200,13 @@ export function sanitizePanelBlockOrder(rawOrder) {
         const anchorIdx = out.indexOf('gpuRamCard');
         if (anchorIdx >= 0) {
           out.splice(anchorIdx + 1, 0, defId);
+          continue;
+        }
+      }
+      if (defId === 'panelAppearanceCard') {
+        const anchorIdx = out.indexOf('expertProfileCard');
+        if (anchorIdx >= 0) {
+          out.splice(anchorIdx, 0, defId);
           continue;
         }
       }
@@ -273,6 +324,7 @@ export const DEFAULT_STATE = {
   swarmAutoVerifier: true,
   swarmQuotaFailover: true,
   panelTheme: 'glass_teal',
+  panelCustomColors: {},
   panelViewMode: 'full',
   panelFullTab: 'cockpit',
   panelUiScale: 'auto',
@@ -528,6 +580,11 @@ export function sanitizeStatePatch(patch = {}, options = {}) {
       case 'panelTheme': {
         const normTheme = normalizePanelThemeValue(val);
         if (normTheme) out[key] = normTheme;
+        break;
+      }
+      case 'panelCustomColors': {
+        const cleanColors = sanitizePanelCustomColors(val);
+        if (cleanColors !== null) out[key] = cleanColors;
         break;
       }
       case 'panelViewMode': {
@@ -1260,6 +1317,7 @@ export function loadState(options = {}) {
   merged.subscriptionTier = merged.subscriptionTier === 'ultra' ? 'ultra' : 'pro';
   merged.swarmWorkerTier = sanitizeSwarmWorkerTierForSubscription(merged.subscriptionTier, merged.swarmWorkerTier);
   merged.panelTheme = normalizePanelThemeValue(merged.panelTheme) || 'glass_teal';
+  merged.panelCustomColors = sanitizePanelCustomColors(merged.panelCustomColors) || {};
   merged.panelUiScale = normalizePanelUiScaleValue(merged.panelUiScale, 'auto') || 'auto';
   merged.panelViewMode = normalizePanelViewModeValue(merged.panelViewMode) || 'full';
   merged.panelFullTab = normalizePanelFullTabValue(merged.panelFullTab) || 'cockpit';
@@ -1315,6 +1373,9 @@ export function saveState(patch, options = {}) {
         ...current,
         ...sanitized,
         panelTheme: normalizePanelThemeValue(sanitized.panelTheme !== undefined ? sanitized.panelTheme : current.panelTheme) || 'glass_teal',
+        panelCustomColors: sanitizePanelCustomColors(
+          sanitized.panelCustomColors !== undefined ? sanitized.panelCustomColors : current.panelCustomColors
+        ) || {},
         skillModes: sanitizeSkillModes(mergedModes),
         panelBlockOrder: sanitizePanelBlockOrder(sanitized.panelBlockOrder || current.panelBlockOrder) || [...DEFAULT_PANEL_BLOCK_ORDER],
         panelCollapsedCards: sanitizeBooleanIdMap(

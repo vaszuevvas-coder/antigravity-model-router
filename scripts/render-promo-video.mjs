@@ -1347,8 +1347,18 @@ export function buildInteractiveVideoHtml(metrics) {
         for (const img of imgs) {
           if (!img.complete) {
             await new Promise((res) => {
-              img.addEventListener('load', res, { once: true });
-              img.addEventListener('error', res, { once: true });
+              let settled = false;
+              const onDone = () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                img.removeEventListener('load', onDone);
+                img.removeEventListener('error', onDone);
+                res();
+              };
+              const timer = setTimeout(onDone, 4000);
+              img.addEventListener('load', onDone);
+              img.addEventListener('error', onDone);
             });
           }
           if (typeof img.decode === 'function') {
@@ -1385,9 +1395,20 @@ export function buildInteractiveVideoHtml(metrics) {
           if (!soundOn) return null;
           if (!audioCtx) {
             const Ctx = window.AudioContext || window.webkitAudioContext;
-            if (Ctx) audioCtx = new Ctx();
+            if (!Ctx) { soundOn = false; return null; }
+            try {
+              audioCtx = new Ctx();
+            } catch {
+              soundOn = false;
+              return null;
+            }
           }
-          if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+          if (audioCtx && audioCtx.state === 'suspended' && typeof audioCtx.resume === 'function') {
+            try {
+              const p = audioCtx.resume();
+              if (p && typeof p.catch === 'function') p.catch(() => {});
+            } catch {}
+          }
           return audioCtx;
         }
 

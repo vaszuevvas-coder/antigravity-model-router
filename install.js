@@ -29,6 +29,7 @@ import {
   normalizePanelViewModeValue,
   sanitizeBooleanIdMap,
   sanitizePanelBlockOrder,
+  sanitizePanelCustomColors,
 } from './sidecars/panel/lib/panel-state-skills.mjs';
 
 function stripBom(raw) {
@@ -142,6 +143,9 @@ export function sanitizeMergedState(mergedState) {
     next.panelTheme = VALID_PANEL_THEMES.has(rawTheme)
       ? rawTheme
       : (Object.hasOwn(LEGACY_PANEL_THEME_MAP, rawTheme) ? LEGACY_PANEL_THEME_MAP[rawTheme] : 'glass_teal');
+  }
+  if (Object.hasOwn(next, 'panelCustomColors')) {
+    next.panelCustomColors = sanitizePanelCustomColors(next.panelCustomColors) || {};
   }
   if (Object.hasOwn(next, 'panelViewMode')) {
     next.panelViewMode = normalizePanelViewModeValue(next.panelViewMode, 'full') || 'full';

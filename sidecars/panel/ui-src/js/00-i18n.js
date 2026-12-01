@@ -872,7 +872,15 @@
       'Успех / RAM': 'Success / RAM',
       'Предупр. / CPU': 'Warning / CPU',
       'Ошибки / опасное': 'Errors / danger',
-      'Инфо / GPU / карта': 'Info / GPU / map'
+      'Инфо / GPU / карта': 'Info / GPU / map',
+      'Режим и матрица': 'Mode & Matrix',
+      'Командный Рой': 'Team Swarm',
+      'Дизайн-витрина': 'Design Showroom',
+      'Контекст и разведка': 'Context & Recon',
+      'База опыта (SQLite)': 'Knowledge Base (SQLite)',
+      'Оформление': 'Appearance',
+      'Хуки и щиты': 'Hooks & Safety',
+      'Навыки': 'Skills'
     };
 
     const UI_RU_TO_EN_ATTR = {

@@ -202,11 +202,21 @@
       pgState.minimapRect = { mx, my, mw, mh, minX, minY, spanX, spanY, mScale, offX, offY };
 
       const isLightTheme = typeof pgIsLightTheme === 'function' && pgIsLightTheme();
+      const hasCustomColors = typeof document !== 'undefined' &&
+        document.body &&
+        typeof document.body.getAttribute === 'function' &&
+        document.body.getAttribute('data-custom-colors') === 'on' &&
+        typeof getComputedStyle === 'function';
+      const customCs = hasCustomColors ? getComputedStyle(document.body) : null;
+      const customCardBg = customCs ? (customCs.getPropertyValue('--glass-card') || '').trim() : '';
+      const customBorder = customCs ? (customCs.getPropertyValue('--border-strong') || '').trim() : '';
+      const customInfo = customCs ? (customCs.getPropertyValue('--gd-info') || '').trim() : '';
+      const customOk = customCs ? (customCs.getPropertyValue('--status-ok') || '').trim() : '';
       ctx.save();
       pgDrawRoundedRectPath(ctx, mx, my, mw, mh, 5);
-      ctx.fillStyle = isLightTheme ? 'rgba(255, 255, 255, 0.94)' : 'rgba(18, 19, 22, 0.92)';
+      ctx.fillStyle = customCardBg || (isLightTheme ? 'rgba(255, 255, 255, 0.94)' : 'rgba(18, 19, 22, 0.92)');
       ctx.fill();
-      ctx.strokeStyle = isLightTheme ? 'rgba(9, 9, 11, 0.18)' : '#2a2d35';
+      ctx.strokeStyle = customBorder || (isLightTheme ? 'rgba(9, 9, 11, 0.18)' : '#2a2d35');
       ctx.lineWidth = 1;
       ctx.stroke();
 
@@ -223,13 +233,13 @@
         let dotCol = pgGetClusterColor(n.clusterId);
         let r = n.isFolder ? 2.6 : 1.7;
         if (sem > 0.2) {
-          dotCol = '#22c55e';
+          dotCol = customOk || '#22c55e';
           r = 2.8;
         } else if (hs > 0.45 && typeof pgGetHotspotColor === 'function') {
           dotCol = pgGetHotspotColor(hs);
           r = 2.6;
         } else if (n.id === pgState.selectedNodeId) {
-          dotCol = isLightTheme ? '#2563eb' : '#3b82f6';
+          dotCol = customInfo || (isLightTheme ? '#2563eb' : '#3b82f6');
           r = 3.0;
         }
         ctx.fillStyle = dotCol;

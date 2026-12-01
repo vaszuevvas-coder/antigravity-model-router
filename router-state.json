@@ -10,6 +10,7 @@
   "swarmAutoVerifier": true,
   "swarmQuotaFailover": true,
   "panelTheme": "glass_teal",
+  "panelCustomColors": {},
   "panelViewMode": "full",
   "panelFullTab": "cockpit",
   "panelUiScale": "auto",
@@ -34,6 +35,7 @@
     "expertPitfallsBox",
     "skillsSectionCard",
     "expertGuardrailsCard",
+    "panelAppearanceCard",
     "expertProfileCard"
   ],
   "panelCollapsedCards": {},
