@@ -4,7 +4,7 @@
  * Обеспечивает:
  *  1) распознавание роли текущего процесса (Coordinator / фоновый Swarm Worker / Standalone),
  *  2) защиту фоновых воркеров Роя от зависаний на пользовательских опросах (ask_question) и гонок кэша между ветками workspace:"share",
- *  3) умное распределение моделей (Координатор Carbon/Argon/Orchestrator + авторы Gemini 4 Hydrogen + Ревизор),
+ *  3) умное распределение моделей (Координатор Carbon/Neon/Orchestrator + авторы Gemini 4 Hydrogen + Ревизор),
  *  4) протокол бесшовного переключения моделей при исчерпании квоты (Quota Failover без потери контекста),
  *  5) сбор живой телеметрии Роя из транскрипта сессии для боковой панели управления.
  */
@@ -82,7 +82,7 @@ export function unpinSwarmRole(isolationKey) {
 }
 
 export const SWARM_MODES = new Set(['auto_xl', 'aggressive_l', 'manual_only', 'off', 'always_ask', 'auto_all']);
-export const SWARM_WORKER_TIERS = new Set(['hydrogen_auto', 'neon_auto', 'inherit', 'argon_auto', 'carbon_auto']);
+export const SWARM_WORKER_TIERS = new Set(['hydrogen_auto', 'neon_auto', 'inherit', 'carbon_auto']);
 
 const EXPLICIT_SWARM_RE = /(?:^|\s)\/swarm\b|(?:запусти|включи|подними|собери|используй|через)\s+(?:рой|swarm)\b|\bswarm[-\s]?(?:режим|воркер|агент)/i;
 const QUOTA_SIGNAL_RE = /\[quota\]|quota[\s_-]*exhausted|out of quota|resource_exhausted|quota limit|исчерпан[аы]?\s+квот/i;
@@ -409,7 +409,6 @@ export function evaluateSwarmRoutingDirective(rawOpts = {}) {
   const primaryWorkerModelByTier = {
     hydrogen_auto: 'gemini-4-hydrogen-medium',
     neon_auto: 'gemini-4-neon-medium',
-    argon_auto: 'gemini-4-argon-medium',
     carbon_auto: 'gemini-4-carbon-high',
     inherit: modelProfile?.rawName || 'gemini-4-hydrogen-medium',
   };
@@ -439,7 +438,7 @@ export function evaluateSwarmRoutingDirective(rawOpts = {}) {
       const comboPick = resolveComboFailoverTarget({ combo: 'swarm_worker', localGpuAvailable: gpuEnabled, cacheDir, subscriptionTier: failoverSubTier });
       const nextTarget = comboPick?.selected || 'gemini-4-neon-medium';
       directives.push(
-        `🛟 [Quota Recovery] Low/exhausted quota detected: call swarm{action:"models"} to check separate buckets; switch your own model via swarm{action:"model", model:"${nextTarget}"} (or "claude-sonnet-5-5-thinking" / "claude-sonnet-4-6" / "gpt-oss-120b-medium" if Gemini bucket is 0%) to continue without losing context. Active combo target: "${nextTarget}".`
+        `🛟 [Quota Recovery] Low/exhausted quota detected: call swarm{action:"models"} to check available Gemini 4 buckets; switch your own model via swarm{action:"model", model:"${nextTarget}"} to continue without losing context. Active combo target: "${nextTarget}".`
       );
     }
     return {
@@ -493,7 +492,7 @@ export function evaluateSwarmRoutingDirective(rawOpts = {}) {
     const comboPick = resolveComboFailoverTarget({ combo: 'swarm_worker', localGpuAvailable: gpuEnabled, cacheDir, subscriptionTier: failoverSubTier });
     const nextTarget = comboPick?.selected || 'gemini-4-neon-medium';
     directives.push(
-      `🛟 [Swarm Quota Failover Active] Quota alert detected: call swarm{action:"models"} to check live quota_remaining/quota_resets across buckets, then hot-swap any stalled waiting worker via swarm{action:"model", name:"<worker>", model:"${nextTarget}"} (fallback: "claude-sonnet-4-6" or "gpt-oss-120b-medium" if shared Gemini bucket is 0%). NEVER kill+add on quota exhaustion so worker memory is preserved. Combo chain next: "${nextTarget}".`
+      `🛟 [Swarm Quota Failover Active] Quota alert detected: call swarm{action:"models"} to check live quota_remaining/quota_resets across available Gemini 4 buckets, then hot-swap any stalled waiting worker via swarm{action:"model", name:"<worker>", model:"${nextTarget}"}. NEVER kill+add on quota exhaustion so worker memory is preserved. Combo chain next: "${nextTarget}".`
     );
   }
 
@@ -513,10 +512,8 @@ export function evaluateSwarmRoutingDirective(rawOpts = {}) {
       : 'User-configured Swarm Auto-Tiering is ON (router-state.json -> swarmWorkerTier:"hydrogen_auto"): pin parallel coding authors to model:"gemini-4-hydrogen-medium" (or "gemini-4-hydrogen-high" for intricate logic) with workspace:"share" so Carbon/Pro quota is preserved!';
   } else if (workerTier === 'neon_auto') {
     modelPinRule = 'User-configured Swarm Auto-Tiering is ON (router-state.json -> swarmWorkerTier:"neon_auto"): pin parallel coding authors to model:"gemini-4-neon-medium" (or "gemini-4-neon-high" for complex modules) with workspace:"share".';
-  } else if (workerTier === 'argon_auto') {
-    modelPinRule = 'User-configured Swarm Auto-Tiering is ON (router-state.json -> swarmWorkerTier:"argon_auto"): pin parallel coding authors to model:"gemini-4-argon-medium" with workspace:"share".';
   } else if (workerTier === 'carbon_auto') {
-    modelPinRule = 'User-configured Swarm Auto-Tiering is ON (router-state.json -> swarmWorkerTier:"carbon_auto"): pin parallel coding authors to model:"gemini-4-carbon-medium" with workspace:"share".';
+    modelPinRule = 'User-configured Swarm Auto-Tiering is ON (router-state.json -> swarmWorkerTier:"carbon_auto"): pin parallel coding authors to model:"gemini-4-carbon-high" with workspace:"share".';
   }
 
   const askConfirmTip = swarmMode === 'always_ask' && !isActiveCoordinator && !isExplicit

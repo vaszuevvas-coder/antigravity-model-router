@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * @file ag-cli.mjs
- * @description Universal Terminal AI Toolkit (Gemini 4 Hydrogen / Neon / Carbon / Argon + Orchestrator Edition).
+ * @description Universal Terminal AI Toolkit (Gemini 4 Hydrogen / Neon / Carbon + Orchestrator Edition).
  * Exposes all Gen-3 SOTA token-saving & self-healing mechanisms via a single CLI
  * for terminal coding agents, scripts, and Batch API workflows.
  */
@@ -98,14 +98,14 @@ function mapModelToGemini4Route(grade, recommendedModel = '', { batch = false, s
   }
   if (grade === 'M') {
     return {
-      primary: 'gemini-4-hydrogen (Medium/High) — beats Argon baseline (51 vs 50) at $1.50/$7.50 (escalate to Neon · High $3/$15 only on Deep/Blast)',
+      primary: 'gemini-4-hydrogen (Medium/High) at $1.50/$7.50 (escalate to Neon · High $3/$15 only on Deep/Blast)',
       scout: 'gemini-flash-lite',
       mode: `Direct Hydrogen Editor + CLI Guardrails${batch ? ' [Batch Mode]' : ''}`,
       thinkingBudget: `Compact EN Thinking (medium default; preserve thoughtSignature)${batchNote}`,
     };
   }
   return {
-    primary: 'gemini-4-hydrogen (Medium) or gemini-3.8-flash (Medium)',
+    primary: 'gemini-4-hydrogen (Medium)',
     scout: 'none (Zero-Turn CLI)',
     mode: `Single-Shot Fast Hydrogen${batch ? ' [Batch Mode]' : ''}`,
     thinkingBudget: `Minimal/Medium EN Thinking${batchNote}`,

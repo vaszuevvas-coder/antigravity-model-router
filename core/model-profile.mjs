@@ -1,7 +1,7 @@
 /**
  * @file model-profile.mjs
- * @description Детектор активной модели сессии Antigravity (Gemini 4 Carbon / Neon / Argon / Hydrogen,
- * режимы Orchestrator Carbon / Neon / Argon и Gemini 3.8 Flash) и адаптивных порогов контекстного окна 1M (Implicit Cache -95%).
+ * @description Детектор активной модели сессии Antigravity (Gemini 4 Carbon / Neon / Hydrogen
+ * и режимы Orchestrator Carbon / Neon) и адаптивных порогов контекстного окна 1M (Implicit Cache -95%).
  */
 
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs';
@@ -14,26 +14,25 @@ export const GEMINI4_IMPLICIT_CACHE_MIN_TOKENS = 4_096;
 export const GEMINI4_MULTI_TURN_DELTA_TOKENS = 2_050;
 
 export const LEGACY_REPOMAP_MAX_CHARS = 4_000;
-export const GEMINI4_REPOMAP_MAX_CHARS = 12_000; // ~3k токенов -> вместе с правилами пробивает порог 4096 токенов Implicit Cache (-95% на Hydrogen/Neon/Carbon/Argon)
+export const GEMINI4_REPOMAP_MAX_CHARS = 12_000; // ~3k токенов -> вместе с правилами пробивает порог 4096 токенов Implicit Cache (-95% на Hydrogen/Neon/Carbon)
 export const GEMINI4_MAX_ADAPTIVE_REPOMAP_CHARS = 18_000; // Потолок добора карты на старте, если handoff/pitfalls короткие
 
 export const GEMINI4_PRICING_META = {
   promoEndIso: '2026-12-01T00:00:00Z',
   hydrogen: { inputPer1M: 1.5, outputPer1M: 7.5, batchInputPer1M: 0.75, batchOutputPer1M: 3.75, cachedInputPer1M: 0.075, indexHigh: 51, indexXHigh: 54, cai: 52 },
   neon: { inputPer1M: 3.0, outputPer1M: 15.0, batchInputPer1M: 1.5, batchOutputPer1M: 7.5, cachedInputPer1M: 0.15, indexHigh: 60, indexXHigh: 61, cai: 58.6 },
-  argon: { promoInputPer1M: 2.0, promoOutputPer1M: 10.0, postInputPer1M: 4.0, postOutputPer1M: 20.0, indexBaseline: 50 },
   carbon: { promoInputPer1M: 2.0, promoOutputPer1M: 10.0, postInputPer1M: 4.0, postOutputPer1M: 20.0, indexV5: 59, cai: 55 },
 };
 
 export const LEGACY_READ_DEDUP_WINDOW_MS = 3 * 60 * 1000;
-export const GEMINI4_READ_DEDUP_WINDOW_MS = 25 * 60 * 1000; // 25 минут под окно 1M (Carbon / Argon / Hydrogen)
+export const GEMINI4_READ_DEDUP_WINDOW_MS = 25 * 60 * 1000; // 25 минут под окно 1M (Carbon / Neon / Hydrogen)
 export const ORCHESTRATOR_READ_DEDUP_WINDOW_MS = 30 * 60 * 1000; // 30 минут под двусторонние переходы Планировщик <-> Hydrogen
 export const LEGACY_READ_DEDUP_STEP_GAP = 18;
 export const GEMINI4_READ_DEDUP_STEP_GAP = 45;
 export const ORCHESTRATOR_READ_DEDUP_STEP_GAP = 55;
 
 const THINKING_LEVEL_RU_MAP = {
-  xhigh: 'XHigh',
+  xhigh: 'Сверхвысокий',
   high: 'Высокий',
   medium: 'Средний',
   low: 'Низкий',
@@ -78,7 +77,7 @@ function parseThinkingLevel(lower = '') {
 
 /**
  * Нормализует сырое имя модели (например, "Gemini 4 Neon (High)", "Orchestrator (Neon)",
- * "Оркестратор Gemini 4 Neon Extra High", "Orchestrator Gemini 4 Carbon High", "gemini-pro-orchestrator-argon") в структурный профиль.
+ * "Оркестратор Gemini 4 Neon Сверхвысокий", "Orchestrator Gemini 4 Carbon High") в структурный профиль.
  * @param {string} [rawModelName='']
  */
 export function normalizeModelProfile(rawModelName = '') {
@@ -92,30 +91,28 @@ export function normalizeModelProfile(rawModelName = '') {
   const suffixRu = thinkingLevelRu ? ` · ${thinkingLevelRu}` : '';
   const suffixEn = thinkingLevelEn ? ` · ${thinkingLevelEn}` : '';
 
-  // 1. Штатные мульти-модельные режимы Antigravity Orchestrator (Планировщик Neon/Carbon/Argon с выбором глубины <-> Исполнитель Hydrogen)
+  // 1. Штатные мульти-модельные режимы Antigravity Orchestrator (Планировщик Neon/Carbon с выбором глубины <-> Исполнитель Hydrogen)
   if (lower.includes('orchestrator') || lower.includes('оркестратор')) {
     const isNeonOrch = lower.includes('neon') || lower.includes('неон');
-    const isArgonOrch = !isNeonOrch && (lower.includes('argon') || lower.includes('аргон'));
-    const plannerName = isNeonOrch ? 'Neon' : (isArgonOrch ? 'Argon' : 'Carbon');
+    const plannerName = isNeonOrch ? 'Neon' : 'Carbon';
     const orchLevelEn = thinkingLevel
       ? (thinkingLevel === 'xhigh' ? 'XHigh' : `${thinkingLevel[0].toUpperCase()}${thinkingLevel.slice(1)}`)
       : '';
     return {
-      id: isNeonOrch ? 'gemini-orchestrator-neon' : (isArgonOrch ? 'gemini-orchestrator-argon' : 'gemini-orchestrator-carbon'),
+      id: isNeonOrch ? 'gemini-orchestrator-neon' : 'gemini-orchestrator-carbon',
       rawName: raw,
       label: orchLevelEn ? `Orchestrator (${plannerName} · ${orchLevelEn})` : `Orchestrator (${plannerName})`,
       shortLabel: orchLevelEn ? `Orch (${plannerName} · ${orchLevelEn})` : `Orch (${plannerName})`,
       displayRu: thinkingLevelRu ? `Оркестратор · ${plannerName} · ${thinkingLevelRu}` : `Оркестратор · ${plannerName}`,
       displayEn: thinkingLevelEn ? `Orchestrator · ${plannerName} · ${thinkingLevelEn}` : `Orchestrator · ${plannerName}`,
-      tier: isNeonOrch ? 'orchestrator_neon' : (isArgonOrch ? 'orchestrator_argon' : 'orchestrator_carbon'),
-      plannerTier: isNeonOrch ? 'neon' : (isArgonOrch ? 'argon' : 'carbon'),
+      tier: isNeonOrch ? 'orchestrator_neon' : 'orchestrator_carbon',
+      plannerTier: isNeonOrch ? 'neon' : 'carbon',
       executorTier: 'hydrogen',
       thinkingLevel,
       thinkingLevelRu: thinkingLevelRu || 'Авто',
       thinkingLevelEn: thinkingLevelEn || 'Auto',
       isOrchestrator: true,
       isCarbon: false,
-      isArgon: false,
       isHydrogen: false,
       isNeon: false,
       isGemini4: true,
@@ -142,7 +139,6 @@ export function normalizeModelProfile(rawModelName = '') {
       thinkingLevelEn,
       isOrchestrator: false,
       isCarbon: false,
-      isArgon: false,
       isHydrogen: true,
       isNeon: false,
       isGemini4: true,
@@ -169,7 +165,6 @@ export function normalizeModelProfile(rawModelName = '') {
       thinkingLevelEn,
       isOrchestrator: false,
       isCarbon: false,
-      isArgon: false,
       isHydrogen: false,
       isNeon: true,
       isGemini4: true,
@@ -179,7 +174,7 @@ export function normalizeModelProfile(rawModelName = '') {
     };
   }
 
-  // 4. Gemini 4 Carbon — флагманский глубокий архитектор и аудитор 1M
+  // 4. Gemini 4 Carbon — флагманский глубокий архитектор и аудитор 1M (Low / Medium / High)
   if (lower.includes('carbon') || lower.includes('карбон')) {
     return {
       id: 'gemini-4-carbon',
@@ -196,7 +191,6 @@ export function normalizeModelProfile(rawModelName = '') {
       thinkingLevelEn,
       isOrchestrator: false,
       isCarbon: true,
-      isArgon: false,
       isHydrogen: false,
       isNeon: false,
       isGemini4: true,
@@ -206,34 +200,7 @@ export function normalizeModelProfile(rawModelName = '') {
     };
   }
 
-  // 5. Gemini 4 Argon — сбалансированная рассуждающая модель 1M
-  if (lower.includes('argon') || lower.includes('аргон') || lower.includes('gemini 4 pro') || lower.includes('gemini-4-pro')) {
-    return {
-      id: 'gemini-4-argon',
-      rawName: raw,
-      label: `Gemini 4 Argon${suffix}`,
-      shortLabel: `Argon${suffix}`,
-      displayRu: `Argon${suffixRu}`,
-      displayEn: `Argon${suffixEn}`,
-      tier: 'argon',
-      plannerTier: 'argon',
-      executorTier: null,
-      thinkingLevel,
-      thinkingLevelRu,
-      thinkingLevelEn,
-      isOrchestrator: false,
-      isCarbon: false,
-      isArgon: true,
-      isHydrogen: false,
-      isNeon: false,
-      isGemini4: true,
-      isFlash: false,
-      contextWindowTokens: 1_000_000,
-      defaultCompactionThreshold: GEMINI4_DEFAULT_COMPACTION_THRESHOLD,
-    };
-  }
-
-  // 6. Gemini Flash-Lite (разведка и быстрые чтения)
+  // 5. Gemini Flash-Lite (внутренний subagent-уровень для разведки и быстрых чтений)
   if (lower.includes('flash_lite') || lower.includes('flash-lite') || lower.includes('flash lite')) {
     return {
       id: 'gemini-flash-lite',
@@ -250,41 +217,9 @@ export function normalizeModelProfile(rawModelName = '') {
       thinkingLevelEn,
       isOrchestrator: false,
       isCarbon: false,
-      isArgon: false,
       isHydrogen: false,
       isNeon: false,
       isGemini4: lower.includes('4'),
-      isFlash: true,
-      contextWindowTokens: 1_000_000,
-      defaultCompactionThreshold: LEGACY_DEFAULT_COMPACTION_THRESHOLD,
-    };
-  }
-
-  // 7. Gemini 3.8 Flash / Gemini Flash (с поддержкой версии 3.8 и уровней мышления)
-  if (lower.includes('flash')) {
-    const is38 = lower.includes('3.8') || lower.includes('3-8');
-    const isG4 = !is38 && lower.includes('4');
-    const baseLabel = is38 ? 'Gemini 3.8 Flash' : (isG4 ? 'Gemini 4 Flash' : 'Gemini Flash');
-    const baseShort = is38 ? 'Flash 3.8' : 'Flash';
-    return {
-      id: is38 ? 'gemini-3.8-flash' : 'gemini-flash',
-      rawName: raw,
-      label: `${baseLabel}${suffix}`,
-      shortLabel: `${baseShort}${suffix}`,
-      displayRu: `${baseShort}${suffixRu}`,
-      displayEn: `${baseShort}${suffixEn}`,
-      tier: 'flash',
-      plannerTier: null,
-      executorTier: 'flash',
-      thinkingLevel,
-      thinkingLevelRu,
-      thinkingLevelEn,
-      isOrchestrator: false,
-      isCarbon: false,
-      isArgon: false,
-      isHydrogen: false,
-      isNeon: false,
-      isGemini4: isG4,
       isFlash: true,
       contextWindowTokens: 1_000_000,
       defaultCompactionThreshold: LEGACY_DEFAULT_COMPACTION_THRESHOLD,
@@ -309,7 +244,6 @@ export function normalizeModelProfile(rawModelName = '') {
       thinkingLevelEn,
       isOrchestrator: false,
       isCarbon: false,
-      isArgon: false,
       isHydrogen: false,
       isNeon: false,
       isGemini4: isG4,
@@ -334,7 +268,6 @@ export function normalizeModelProfile(rawModelName = '') {
     thinkingLevelEn: null,
     isOrchestrator: false,
     isCarbon: false,
-    isArgon: false,
     isHydrogen: false,
     isNeon: false,
     isGemini4: false,
@@ -346,7 +279,7 @@ export function normalizeModelProfile(rawModelName = '') {
 
 /**
  * Извлекает последнее переключение `Model Selection` из блока `<USER_SETTINGS_CHANGE>` в тексте или JSONL.
- * Корректно сохраняет точки внутри версий моделей (например, `Gemini 3.8 Flash`, `Claude Opus 4.6`).
+ * Корректно сохраняет точки и уровни мышления внутри названий моделей (например, `Gemini 4 Neon (High)`).
  * @param {string} [text='']
  * @returns {string} Найденное название модели или пустая строка.
  */
@@ -729,7 +662,7 @@ function scanTranscriptModelState(lines, scanState) {
           scanState.latestParsed = parsed;
         }
         if (scanState.pendingHydrogenStep) {
-          if (parsed.isNeon || parsed.isCarbon || parsed.isArgon || parsed.isOrchestrator) {
+          if (parsed.isNeon || parsed.isCarbon || parsed.isOrchestrator) {
             scanState.sawHydrogenUnderPlanner = true;
           }
           scanState.pendingHydrogenStep = false;
@@ -842,7 +775,7 @@ export function peekActiveModelFromTranscript(transcriptPath = '', conversationI
         scanState.latestParsed &&
           (annState.exists ||
             scanState.latestParsed.isOrchestrator ||
-            !(scanState.latestParsed.isNeon || scanState.latestParsed.isCarbon || scanState.latestParsed.isArgon) ||
+            !(scanState.latestParsed.isNeon || scanState.latestParsed.isCarbon) ||
             scanState.sawPlanExecuteMarker ||
             scanState.sawHydrogenUnderPlanner ||
             scanState.stoppedAtPriorStandaloneSwitch)
@@ -901,7 +834,7 @@ export function peekActiveModelFromTranscript(transcriptPath = '', conversationI
       if (
         isOrchSession &&
         !scanState.latestParsed.isOrchestrator &&
-        (scanState.latestParsed.isNeon || scanState.latestParsed.isCarbon || scanState.latestParsed.isArgon)
+        (scanState.latestParsed.isNeon || scanState.latestParsed.isCarbon)
       ) {
         resolvedProfile = normalizeModelProfile(`Orchestrator ${scanState.latestSelectionRaw}`);
       } else {
@@ -910,7 +843,7 @@ export function peekActiveModelFromTranscript(transcriptPath = '', conversationI
     } else if (isOrchSession && (scanState.latestPlannerModelRaw || scanState.latestAnyPlannerModelRaw)) {
       const rawCand = scanState.latestPlannerModelRaw || scanState.latestAnyPlannerModelRaw;
       const fallback = normalizeModelProfile(rawCand);
-      if (fallback.isNeon || fallback.isCarbon || fallback.isArgon) {
+      if (fallback.isNeon || fallback.isCarbon) {
         resolvedProfile = normalizeModelProfile(`Orchestrator ${rawCand}`);
       } else if (fallback.tier !== 'unknown') {
         resolvedProfile = fallback;
@@ -971,7 +904,7 @@ export function resolveActiveModelProfile(rawOpts = {}) {
   );
   const promoteIfOrchestratorActive = (profile, rawLabel = '') => {
     if (!profile || profile.isOrchestrator) return profile;
-    if (profile.isNeon || profile.isCarbon || profile.isArgon) {
+    if (profile.isNeon || profile.isCarbon) {
       if (annState.exists) {
         return annState.planExecute === true
           ? normalizeModelProfile(`Orchestrator ${rawLabel || profile.rawName}`)
@@ -1045,7 +978,7 @@ export function resolveActiveModelProfile(rawOpts = {}) {
 
 /**
  * Вычисляет адаптивный порог эпохи сжатия контекста.
- * Если в router-state.json стоит дефолт 120k, для моделей Gemini 4 (Carbon / Argon) с окном 1M
+ * Если в router-state.json стоит дефолт 120k, для моделей Gemini 4 (Carbon / Neon / Hydrogen) с окном 1M
  * и 95% скидкой на кэш автоматически поднимает порог до 250k токенов, уважая ручные переопределения.
  * @param {number} [configuredThreshold=120000]
  * @param {ReturnType<typeof normalizeModelProfile>|null} [modelProfile=null]
@@ -1062,7 +995,7 @@ export function resolveEffectiveCompactionThreshold(configuredThreshold = LEGACY
 
 /**
  * Определяет оптимальный лимит символов статического RepoMap для SessionStart.
- * На моделях Gemini 4 (Carbon / Argon) расширяет карту с 4k до 12k символов (~3k токенов),
+ * На моделях Gemini 4 (Carbon / Neon / Hydrogen) расширяет карту с 4k до 12k символов (~3k токенов),
  * чтобы вместе с системными правилами преодолеть порог 4 096 токенов Implicit Caching (-95% скидка)
  * и дать модели полный граф сигнатур проекта с 1-го хода.
  * @param {ReturnType<typeof normalizeModelProfile>|null} [modelProfile=null]
@@ -1097,7 +1030,7 @@ export function resolveAdaptiveRepoMapMaxChars(modelProfile = null, existingPref
 }
 
 /**
- * Проверяет, вступило ли удвоение тарифа Argon/Carbon ($2/$10 -> $4/$20 с 1 декабря 2026).
+ * Проверяет, вступило ли удвоение тарифа Carbon ($2/$10 -> $4/$20 с 1 декабря 2026).
  * @param {Date} [now=new Date()]
  * @returns {boolean}
  */
@@ -1117,7 +1050,6 @@ export function isPostPromoRateActive(now = new Date()) {
  *   ratesPer1M: {
  *     hydrogen: { input: number, output: number, cachedInput: number },
  *     neon: { input: number, output: number, cachedInput: number },
- *     argon: { input: number, output: number },
  *     carbon: { input: number, output: number },
  *   }
  * }}
@@ -1128,8 +1060,6 @@ export function getPricingPhaseStatus(now = new Date()) {
   const promoEndMs = Date.parse(GEMINI4_PRICING_META.promoEndIso);
   const postPromo = nowMs >= promoEndMs;
   const daysRemaining = postPromo ? 0 : Math.max(0, Math.ceil((promoEndMs - nowMs) / 86_400_000));
-  const argonIn = postPromo ? GEMINI4_PRICING_META.argon.postInputPer1M : GEMINI4_PRICING_META.argon.promoInputPer1M;
-  const argonOut = postPromo ? GEMINI4_PRICING_META.argon.postOutputPer1M : GEMINI4_PRICING_META.argon.promoOutputPer1M;
   const carbonIn = postPromo ? GEMINI4_PRICING_META.carbon.postInputPer1M : GEMINI4_PRICING_META.carbon.promoInputPer1M;
   const carbonOut = postPromo ? GEMINI4_PRICING_META.carbon.postOutputPer1M : GEMINI4_PRICING_META.carbon.promoOutputPer1M;
   return {
@@ -1138,10 +1068,10 @@ export function getPricingPhaseStatus(now = new Date()) {
     promoEndIso: GEMINI4_PRICING_META.promoEndIso,
     daysRemaining,
     labelRu: postPromo
-      ? `Стандартный тариф Argon/Carbon ($${carbonIn}/$${carbonOut} за 1M) · Neon ($3/$15)`
+      ? `Стандартный тариф Carbon ($${carbonIn}/$${carbonOut} за 1M) · Neon ($3/$15)`
       : `Промо-тариф Gemini 4 ($${carbonIn}/$${carbonOut} за 1M, осталось ${daysRemaining} дн. до 01.12.2026) · Neon ($3/$15)`,
     labelEn: postPromo
-      ? `Standard Argon/Carbon rate ($${carbonIn}/$${carbonOut} per 1M) · Neon ($3/$15)`
+      ? `Standard Carbon rate ($${carbonIn}/$${carbonOut} per 1M) · Neon ($3/$15)`
       : `Gemini 4 Promo rate ($${carbonIn}/$${carbonOut} per 1M, ${daysRemaining}d left until Dec 1, 2026) · Neon ($3/$15)`,
     ratesPer1M: {
       hydrogen: {
@@ -1154,7 +1084,6 @@ export function getPricingPhaseStatus(now = new Date()) {
         output: GEMINI4_PRICING_META.neon.outputPer1M,
         cachedInput: GEMINI4_PRICING_META.neon.cachedInputPer1M,
       },
-      argon: { input: argonIn, output: argonOut },
       carbon: { input: carbonIn, output: carbonOut },
     },
   };
@@ -1162,7 +1091,7 @@ export function getPricingPhaseStatus(now = new Date()) {
 
 /**
  * Определяет политику удержания контекста Read-Once Guard (read-dedup.mjs).
- * Учитывает окно 1M моделей Gemini 4 (Carbon / Argon / Hydrogen — 25 мин и 45 шагов)
+ * Учитывает окно 1M моделей Gemini 4 (Carbon / Neon / Hydrogen — 25 мин и 45 шагов)
  * и двусторонние переходы Планировщик <-> Hydrogen в режимах Orchestrator (30 мин и 55 шагов).
  * @param {ReturnType<typeof normalizeModelProfile>|null} [modelProfile=null]
  * @returns {{ activeWindowMs: number, maxStepGap: number }}
@@ -1222,11 +1151,8 @@ export function resolveEffectivePreTaskGatePolicy({
 
   const lvl = String(modelProfile?.thinkingLevel || '').trim().toLowerCase();
   const isSynergyDepth = !lvl || lvl === 'medium' || lvl === 'high';
-  const isNonArgonOrch = Boolean(
-    modelProfile?.isOrchestrator && modelProfile?.plannerTier !== 'argon' && !modelProfile?.isArgon
-  );
   const isOrchSynergy = Boolean(
-    (isNonArgonOrch || modelProfile?.isHydrogen) &&
+    (modelProfile?.isOrchestrator || modelProfile?.isHydrogen) &&
     isSynergyDepth &&
     state.orchestratorSmartSynergy !== false
   );
@@ -1246,7 +1172,7 @@ export function resolveEffectivePreTaskGatePolicy({
 
 /**
  * Анализирует расход выходных токенов (включая thinking) относительно профиля модели (FinOps-индикатор).
- * Учитывает специфику Carbon, Argon, Hydrogen (включая XHigh) и автоматических режимов Orchestrator.
+ * Учитывает специфику Carbon, Neon, Hydrogen (включая Сверхвысокий / XHigh) и автоматических режимов Orchestrator.
  * @param {object} [params={}]
  * @param {ReturnType<typeof normalizeModelProfile>|null} [params.modelProfile=null]
  * @param {number} [params.steps=0]
@@ -1300,13 +1226,13 @@ export function evaluateThinkingBurnAdvisory({
     return { status: 'optimal', outputPerStep, advisoryRu: '', advisoryEn: '' };
   }
 
-  // Gemini 4 Hydrogen: контроль избыточного уровня XHigh на коротких шагах
+  // Gemini 4 Hydrogen: контроль избыточного уровня Сверхвысокий (XHigh) на коротких шагах
   if (modelProfile.isHydrogen) {
     if (modelProfile.thinkingLevel === 'xhigh' && stepCount >= 5 && outputPerStep > 0 && outputPerStep < 420) {
       return {
         status: 'overprovisioned_high',
         outputPerStep,
-        advisoryRu: 'Профиль Hydrogen · XHigh избыточен для коротких шагов — на рутине S/M быстрее и экономнее Hydrogen · Средний',
+        advisoryRu: 'Профиль Hydrogen · Сверхвысокий избыточен для коротких шагов — на рутине S/M быстрее и экономнее Hydrogen · Средний',
         advisoryEn: 'Hydrogen · XHigh is excessive for short steps — Hydrogen · Medium is faster and cheaper on S/M routine tasks',
       };
     }
@@ -1314,7 +1240,7 @@ export function evaluateThinkingBurnAdvisory({
       return {
         status: 'heavy_reasoning',
         outputPerStep,
-        advisoryRu: 'Высокий расход thinking-токенов на Hydrogen · XHigh — для тяжёлой архитектуры выгоднее Orchestrator (Neon · Высокий/XHigh) или Orchestrator (Carbon · Высокий)',
+        advisoryRu: 'Высокий расход thinking-токенов на Hydrogen · Сверхвысокий — для тяжёлой архитектуры выгоднее Orchestrator (Neon · Высокий/Сверхвысокий) или Orchestrator (Carbon · Высокий)',
         advisoryEn: 'High thinking burn on Hydrogen · XHigh — for heavy architecture prefer Orchestrator (Neon · High/XHigh) or Orchestrator (Carbon · High)',
       };
     }
@@ -1348,7 +1274,7 @@ export function evaluateThinkingBurnAdvisory({
     return { status: 'optimal', outputPerStep, advisoryRu: '', advisoryEn: '' };
   }
 
-  if (!modelProfile.isCarbon && !modelProfile.isArgon) {
+  if (!modelProfile.isCarbon) {
     return { status: 'optimal', outputPerStep, advisoryRu: '', advisoryEn: '' };
   }
 
@@ -1377,26 +1303,26 @@ export const SUBSCRIPTION_TIER_CAPABILITIES = {
   pro: {
     tier: 'pro',
     supportsCarbon: false,
-    allowedModels: ['hydrogen', 'neon', 'argon', 'flash'],
-    allowedOrchestratorPlanners: ['neon', 'argon'],
+    allowedModels: ['hydrogen', 'neon'],
+    allowedOrchestratorPlanners: ['neon'],
     allowedSwarmWorkerTiers: ['hydrogen_auto', 'neon_auto', 'inherit'],
     allowedSwarmModes: ['auto_xl', 'aggressive_l', 'auto_all', 'always_ask', 'manual_only', 'off'],
-    maxModelLabelRu: 'Orchestrator (Neon · Высокий/XHigh) / Neon · XHigh',
+    maxModelLabelRu: 'Orchestrator (Neon · Высокий/Сверхвысокий) / Neon · Сверхвысокий',
     maxModelLabelEn: 'Orchestrator (Neon · High/XHigh) / Neon · XHigh',
   },
   ultra: {
     tier: 'ultra',
     supportsCarbon: true,
-    allowedModels: ['hydrogen', 'neon', 'argon', 'carbon', 'flash'],
-    allowedOrchestratorPlanners: ['neon', 'argon', 'carbon'],
-    allowedSwarmWorkerTiers: ['hydrogen_auto', 'neon_auto', 'argon_auto', 'carbon_auto', 'inherit'],
+    allowedModels: ['hydrogen', 'neon', 'carbon'],
+    allowedOrchestratorPlanners: ['neon', 'carbon'],
+    allowedSwarmWorkerTiers: ['hydrogen_auto', 'neon_auto', 'carbon_auto', 'inherit'],
     allowedSwarmModes: ['auto_xl', 'aggressive_l', 'auto_all', 'always_ask', 'manual_only', 'off'],
     maxModelLabelRu: 'Orchestrator (Carbon · Высокий) / Carbon · Высокий',
     maxModelLabelEn: 'Orchestrator (Carbon · High) / Carbon · High',
   },
 };
 
-const VALID_SWARM_TIERS_SET = new Set(['hydrogen_auto', 'neon_auto', 'argon_auto', 'carbon_auto', 'inherit']);
+const VALID_SWARM_TIERS_SET = new Set(['hydrogen_auto', 'neon_auto', 'carbon_auto', 'inherit']);
 
 export function normalizeSubscriptionTier(rawTier = 'pro') {
   return String(rawTier || '').trim().toLowerCase() === 'ultra' ? 'ultra' : 'pro';
@@ -1411,16 +1337,15 @@ export function sanitizeSwarmWorkerTierForSubscription(rawTier = 'pro', workerTi
   const cleanSub = normalizeSubscriptionTier(rawTier);
   const rawWorker = String(workerTier || '').trim().toLowerCase();
   const validWorker = VALID_SWARM_TIERS_SET.has(rawWorker) ? rawWorker : 'hydrogen_auto';
-  if (cleanSub === 'pro') {
-    if (validWorker === 'carbon_auto') return 'neon_auto';
-    if (validWorker === 'argon_auto') return 'hydrogen_auto';
+  if (cleanSub === 'pro' && validWorker === 'carbon_auto') {
+    return 'neon_auto';
   }
   return validWorker;
 }
 
 /**
- * Оценивает соответствие выбранной в UI модели (Carbon / Neon / Argon / Hydrogen / Orchestrator / Flash 3.8
- * и уровней Низкий / Средний / Высокий / XHigh) реальному масштабу текущей задачи.
+ * Оценивает соответствие выбранной в UI модели (Carbon / Neon / Hydrogen / Orchestrator
+ * и уровней Низкий / Средний / Высокий / Сверхвысокий) реальному масштабу текущей задачи.
  * Выдаёт ненавязчивый совет ТОЛЬКО при явном перекосе.
  * @param {object} [params={}]
  * @param {ReturnType<typeof normalizeModelProfile>|null} [params.modelProfile=null]
@@ -1483,9 +1408,6 @@ export function evaluateSelectorMatchForTask({
   }
 
   if (isEcon) {
-    if (grade === 'L' && !isDeepAuditOrArch && depth !== 'deep_arch' && modelProfile.isFlash && res.match === 'underprovisioned') {
-      return { ...res, match: 'optimal', tipRu: '', tipEn: '' };
-    }
     if (
       grade === 'M' &&
       !isDeepAuditOrArch &&
@@ -1494,7 +1416,6 @@ export function evaluateSelectorMatchForTask({
       !isHighBlast &&
       (modelProfile.isCarbon ||
         (modelProfile.isNeon && (lvl === 'high' || lvl === 'xhigh')) ||
-        (modelProfile.isArgon && lvl === 'high') ||
         (modelProfile.isOrchestrator &&
           ((modelProfile.plannerTier === 'carbon' && lvl !== 'low') ||
             (modelProfile.plannerTier === 'neon' && (lvl === 'high' || lvl === 'xhigh')))))
@@ -1503,10 +1424,10 @@ export function evaluateSelectorMatchForTask({
         match: 'overprovisioned',
         currentDisplayRu: cur,
         currentDisplayEn: curEn,
-        recommendedRu: 'Hydrogen · Средний / Flash 3.8 · Средний (Economy)',
-        recommendedEn: 'Hydrogen · Medium / Flash 3.8 · Medium (Economy)',
-        tipRu: `💰 Стратегия ${strategy}: на рутинной задаче ${grade} профиль ${cur} избыточен — выгоднее переключить на Hydrogen · Средний или Flash 3.8 · Средний.`,
-        tipEn: `💰 Strategy ${strategy}: ${curEn} is overkill for routine ${grade} — switch to Hydrogen · Medium or Flash 3.8 · Medium.`,
+        recommendedRu: 'Hydrogen · Средний (Economy)',
+        recommendedEn: 'Hydrogen · Medium (Economy)',
+        tipRu: `💰 Стратегия ${strategy}: на рутинной задаче ${grade} профиль ${cur} избыточен — выгоднее переключить на Hydrogen · Средний.`,
+        tipEn: `💰 Strategy ${strategy}: ${curEn} is overkill for routine ${grade} — switch to Hydrogen · Medium.`,
       };
     }
   }
@@ -1566,8 +1487,8 @@ export function resolveOptimalModelTargetRu({ grade = 'M', isDeepAuditOrArch = f
   if (depth === 'deep_arch' && (breadth === 'narrow' || breadth === 'moderate')) {
     if (isHighBlast) {
       return isProSub
-        ? 'Neon · Высокий/XHigh'
-        : 'Neon · XHigh или Carbon · Высокий';
+        ? 'Neon · Высокий/Сверхвысокий'
+        : 'Neon · Сверхвысокий или Carbon · Высокий';
     }
     return 'Neon · Высокий';
   }
@@ -1585,8 +1506,8 @@ export function resolveOptimalModelTargetRu({ grade = 'M', isDeepAuditOrArch = f
   // 7. Wide x Deep/Integrated x Critical-Blast -> Direct Neon XHigh / Carbon High (Ultra) or Direct Neon High/XHigh / Orch Neon XHigh (Pro)
   if (breadth === 'wide' && depth !== 'routine' && isHighBlast) {
     return isProSub
-      ? 'Neon · Высокий/XHigh или Orchestrator (Neon · XHigh)'
-      : 'Neon · XHigh или Carbon · Высокий';
+      ? 'Neon · Высокий/Сверхвысокий или Orchestrator (Neon · Сверхвысокий)'
+      : 'Neon · Сверхвысокий или Carbon · Высокий';
   }
 
   // 3. Wide x Integrated x Clear (ordinary files <450L, no high blast) -> Orchestrator (Neon High), NO Carbon
@@ -1598,12 +1519,12 @@ export function resolveOptimalModelTargetRu({ grade = 'M', isDeepAuditOrArch = f
   if (grade === 'XL' || isDeepAuditOrArch || (breadth === 'wide' && depth === 'deep_arch')) {
     if (preferDirectExecution) {
       return isProSub
-        ? 'Neon · Высокий/XHigh или Orchestrator (Neon · XHigh)'
-        : 'Neon · XHigh или Carbon · Высокий';
+        ? 'Neon · Высокий/Сверхвысокий или Orchestrator (Neon · Сверхвысокий)'
+        : 'Neon · Сверхвысокий или Carbon · Высокий';
     }
     return isProSub
-      ? 'Orchestrator (Neon · XHigh)'
-      : 'Orchestrator (Neon · XHigh) или Orchestrator (Carbon · Высокий)';
+      ? 'Orchestrator (Neon · Сверхвысокий)'
+      : 'Orchestrator (Neon · Сверхвысокий) или Orchestrator (Carbon · Высокий)';
   }
 
   // 3. Ordinary L (Moderate x Integrated x Clear, non-dense) -> Orchestrator (Neon High) or Hydrogen High (NO Carbon)
@@ -1625,8 +1546,8 @@ export function resolveOptimalModelTargetRu({ grade = 'M', isDeepAuditOrArch = f
     return 'Hydrogen · Средний/Высокий';
   }
 
-  // 1. Grade S -> Hydrogen Medium / Flash 3.8 Medium
-  return 'Hydrogen · Средний / Flash 3.8 · Средний';
+  // 1. Grade S -> Hydrogen Medium
+  return 'Hydrogen · Средний';
 }
 
 export function resolveOptimalModelTargetEn({ grade = 'M', isDeepAuditOrArch = false, matrix2D = null, subscriptionTier = null } = {}) {
@@ -1688,7 +1609,7 @@ export function resolveOptimalModelTargetEn({ grade = 'M', isDeepAuditOrArch = f
     return 'Hydrogen · Medium/High';
   }
 
-  return 'Hydrogen · Medium / Flash 3.8 · Medium';
+  return 'Hydrogen · Medium';
 }
 
 export function formatModelDisplay(profile = null, lang = 'en') {
@@ -1737,15 +1658,14 @@ function evaluateSelectorMatchBase({
   const isStrongOrch = isStrongOrchBase && lvl !== 'low';
   const isOrchLow = isStrongOrchBase && lvl === 'low';
   const isOrchCarbonMed = modelProfile.isOrchestrator && modelProfile.plannerTier === 'carbon' && lvl === 'medium';
-  const isArgonOrch = modelProfile.isOrchestrator && modelProfile.plannerTier === 'argon';
   const isNeonLow = modelProfile.isNeon && lvl === 'low';
   const isCarbonMed = modelProfile.isCarbon && lvl === 'medium';
-  const orchDepthTargetRu = modelProfile.plannerTier === 'neon' ? 'Высокий / Сверхвысокий (XHigh)' : 'Высокий';
+  const orchDepthTargetRu = modelProfile.plannerTier === 'neon' ? 'Высокий / Сверхвысокий' : 'Высокий';
   const orchDepthTargetEn = modelProfile.plannerTier === 'neon' ? 'High / XHigh' : 'High';
 
   const buildOrchCarbonMedPrecisionTip = (isXlTask = false) => {
     const targetRu = isXlTask
-      ? (isProSub ? 'Neon · Высокий/XHigh' : 'Carbon · Высокий или Neon · XHigh')
+      ? (isProSub ? 'Neon · Высокий/Сверхвысокий' : 'Carbon · Высокий или Neon · Сверхвысокий')
       : 'Neon · Высокий';
     const targetEn = isXlTask
       ? (isProSub ? 'Neon · High/XHigh' : 'Carbon · High or Neon · XHigh')
@@ -1864,7 +1784,7 @@ function evaluateSelectorMatchBase({
         tipEn: '',
       };
     }
-    if (modelProfile.isCarbon || modelProfile.isNeon || modelProfile.isArgon || isArgonOrch) {
+    if (modelProfile.isCarbon || modelProfile.isNeon) {
       if (isHighBlast) {
         return {
           match: 'optimal',
@@ -2023,7 +1943,7 @@ function evaluateSelectorMatchBase({
       (modelProfile.isNeon && (lvl === 'xhigh' || (lvl === 'high' && (isProSub || preferDirectExecution))))
     ) {
       const orchTip = !preferDirectExecution
-        ? `💡 Совет по режиму: в логе IDE указан ${cur} (если это одиночная модель, а не Оркестратор) — для широкой архитектуры XL без критического стейта ядра выгоднее Orchestrator (${modelProfile.isCarbon ? 'Carbon · Высокий' : 'Neon · XHigh'}) (план + быстрые правки кода на Hydrogen со скидкой -24%).`
+        ? `💡 Совет по режиму: в логе IDE указан ${cur} (если это одиночная модель, а не Оркестратор) — для широкой архитектуры XL без критического стейта ядра выгоднее Orchestrator (${modelProfile.isCarbon ? 'Carbon · Высокий' : 'Neon · Сверхвысокий'}) (план + быстрые правки кода на Hydrogen со скидкой -24%).`
         : '';
       const orchTipEn = !preferDirectExecution
         ? `💡 Mode tip: IDE log shows ${curEn} — for broad non-critical XL architecture, Orchestrator (${modelProfile.isCarbon ? 'Carbon · High' : 'Neon · XHigh'}) pairs deep planning with Hydrogen edits (-24% quota).`
@@ -2108,23 +2028,6 @@ function evaluateSelectorMatchBase({
 
   // 2. Крупная мульти-файловая задача (L: Moderate × Integrated × Clear, без плотного/критичного ядра)
   if (grade === 'L') {
-    if (modelProfile.isArgon || isArgonOrch) {
-      const rateSuffix = isPostPromoRateActive()
-        ? ' (Argon $4/$20 уступает Neon $3/$15 и Hydrogen $1.50/$7.50)'
-        : ' (Hydrogen High 51 и Neon High 60 обходят Argon 50 и выгоднее)';
-      const rateSuffixEn = isPostPromoRateActive()
-        ? ' (Argon $4/$20 trails Neon $3/$15 and Hydrogen $1.50/$7.50)'
-        : ' (Hydrogen High 51 and Neon High 60 outperform Argon 50 at lower cost)';
-      return {
-        match: 'overprovisioned',
-        currentDisplayRu: cur,
-        currentDisplayEn: curEn,
-        recommendedRu: 'Orchestrator (Neon · Высокий) или Hydrogen · Высокий',
-        recommendedEn: 'Orchestrator (Neon · High) or Hydrogen · High',
-        tipRu: `💡 Совет по режиму и цене: сейчас выбран ${cur}${rateSuffix} — для задачи L быстрее и выгоднее Orchestrator (Neon · Высокий) или Hydrogen · Высокий.`,
-        tipEn: `💡 Mode & price tip: currently on ${curEn}${rateSuffixEn} — Orchestrator (Neon · High) or Hydrogen · High is faster and cheaper for grade L.`,
-      };
-    }
     if (isOrchCarbonMed && preferDirectExecution) {
       const pTip = buildOrchCarbonMedPrecisionTip(false);
       return {
@@ -2202,17 +2105,6 @@ function evaluateSelectorMatchBase({
     const mRecEn = isRoutineM
       ? 'Hydrogen · Medium/High'
       : (isDenseLocalM ? 'Neon · Medium/High' : 'Hydrogen · High or Orchestrator (Neon · Medium/High)');
-    if (modelProfile.isArgon || isArgonOrch) {
-      return {
-        match: 'overprovisioned',
-        currentDisplayRu: cur,
-        currentDisplayEn: curEn,
-        recommendedRu: mRecRu,
-        recommendedEn: mRecEn,
-        tipRu: `💡 Совет по квоте: сейчас выбран ${cur} — Hydrogen · Средний/Высокий быстрее, точнее базового Argon (51 vs 50) и обходится дешевле ($1.50/$7.50).`,
-        tipEn: `💡 Quota tip: currently on ${curEn} — Hydrogen · Medium/High is faster, stronger than baseline Argon (51 vs 50), and cheaper ($1.50/$7.50).`,
-      };
-    }
     if (
       (modelProfile.isCarbon ||
         ((lvl === 'high' || lvl === 'xhigh') && modelProfile.isNeon) ||
@@ -2267,18 +2159,16 @@ function evaluateSelectorMatchBase({
     modelProfile.isCarbon ||
     modelProfile.isNeon ||
     (lvl === 'xhigh' && modelProfile.isHydrogen) ||
-    (isStrongOrchBase && (lvl === 'high' || lvl === 'xhigh' || modelProfile.plannerTier === 'carbon')) ||
-    modelProfile.isArgon ||
-    isArgonOrch
+    (isStrongOrchBase && (lvl === 'high' || lvl === 'xhigh' || modelProfile.plannerTier === 'carbon'))
   ) {
     return {
       match: 'overprovisioned',
       currentDisplayRu: cur,
       currentDisplayEn: curEn,
-      recommendedRu: 'Hydrogen · Средний / Flash 3.8 · Средний',
-      recommendedEn: 'Hydrogen · Medium / Flash 3.8 · Medium',
-      tipRu: `💡 Совет по квоте: выбран ${cur} — на мелких правках S мгновенно и экономно работает Hydrogen · Средний (или Flash 3.8 · Средний).`,
-      tipEn: `💡 Quota tip: currently on ${curEn} — Hydrogen · Medium (or Flash 3.8 · Medium) handles small S fixes rapidly with minimal quota.`,
+      recommendedRu: 'Hydrogen · Средний',
+      recommendedEn: 'Hydrogen · Medium',
+      tipRu: `💡 Совет по квоте: выбран ${cur} — на мелких правках S мгновенно и экономно работает Hydrogen · Средний.`,
+      tipEn: `💡 Quota tip: currently on ${curEn} — Hydrogen · Medium handles small S fixes rapidly with minimal quota.`,
     };
   }
 
@@ -2286,8 +2176,8 @@ function evaluateSelectorMatchBase({
     match: 'optimal',
     currentDisplayRu: cur,
     currentDisplayEn: curEn,
-    recommendedRu: 'Hydrogen · Средний / Flash 3.8 · Средний',
-    recommendedEn: 'Hydrogen · Medium / Flash 3.8 · Medium',
+    recommendedRu: 'Hydrogen · Средний',
+    recommendedEn: 'Hydrogen · Medium',
     tipRu: '',
     tipEn: '',
   };

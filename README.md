@@ -76,7 +76,7 @@ Explore real architecture, transitive impact waves, dependency cycles, and AST s
 ### 3D Routing (`Breadth × Depth × Risk`) + Gemini 4 Smart-Synergy
 | Task Grade | Recommended Power | How The Tunnel Optimizes It |
 | :--- | :--- | :--- |
-| **`S / M` Routine** | `Hydrogen · Medium` | Direct `1–3` file edits, zero planner overhead, `Flash 3.8` for micro-tasks |
+| **`S / M` Routine** | `Hydrogen · Medium` | Direct `1–3` file edits, zero planner overhead, fast `1M` context execution |
 | **`L` Multi-File** | `Orchestrator (Neon · High)` | **Smart-Synergy** (`-24%` quota vs standalone heavy models), **Auto-Spec** (`thinking \| chat`), **Grill-Me Frontier** |
 | **`XL` / Critical-Blast** | `Carbon · High` + **Adaptive Swarm** | Isolated git worktrees (`workspace: "share"`), auto-attached `@verifier`, **QuotaPacer v2** (`5h` rolling window) & failover |
 

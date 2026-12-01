@@ -103,8 +103,8 @@ function isValidPrior(p) {
 function normalizeModelTierBucket(rawTier = '') {
   const s = String(rawTier || '').trim().toLowerCase();
   if (!s) return 'light';
-  if (/^heavy$|carbon|карбон|opus|ultra_arch/.test(s)) return 'heavy';
-  if (/^mid$|neon|неон|argon|аргон|pro|sonnet|gpt-oss/.test(s)) return 'mid';
+  if (/^heavy$|carbon|карбон|ultra_arch/.test(s)) return 'heavy';
+  if (/^mid$|neon|неон|pro/.test(s)) return 'mid';
   return 'light';
 }
 
@@ -868,8 +868,8 @@ export function evaluateBayesianRoute(opts = {}) {
   } else if (effectiveConfidence < 0.62) {
     recommendedTier = 'pro';
     recommendedGemini4 = isProSub
-      ? 'Neon · Высокий/XHigh или Orchestrator (Neon · XHigh)'
-      : 'Neon · XHigh / Carbon · Высокий или Orchestrator (Neon · XHigh)';
+      ? 'Neon · Высокий/Сверхвысокий или Orchestrator (Neon · Сверхвысокий)'
+      : 'Neon · Сверхвысокий / Carbon · Высокий или Orchestrator (Neon · Сверхвысокий)';
     recommendedGemini4En = isProSub
       ? 'Neon · High/XHigh or Orchestrator (Neon · XHigh)'
       : 'Neon · XHigh / Carbon · High or Orchestrator (Neon · XHigh)';
@@ -899,7 +899,7 @@ export function evaluateBayesianRoute(opts = {}) {
   } else {
     recommendedTier = (grade === 'L' || grade === 'XL') ? 'pro' : 'flash';
     recommendedGemini4 = (grade === 'XL')
-      ? (isProSub ? 'Orchestrator (Neon · XHigh) / Neon · XHigh' : 'Orchestrator (Neon · XHigh) / Orchestrator (Carbon · Высокий)')
+      ? (isProSub ? 'Orchestrator (Neon · Сверхвысокий) / Neon · Сверхвысокий' : 'Orchestrator (Neon · Сверхвысокий) / Orchestrator (Carbon · Высокий)')
       : (grade === 'L' ? 'Orchestrator (Neon · Высокий) или Hydrogen · Высокий' : 'Hydrogen · Средний/Высокий');
     recommendedGemini4En = (grade === 'XL')
       ? (isProSub ? 'Orchestrator (Neon · XHigh) / Neon · XHigh' : 'Orchestrator (Neon · XHigh) / Orchestrator (Carbon · High)')
@@ -992,8 +992,8 @@ export function getBayesianSummary(workspaceRoot = '', opts = {}) {
     const recommendedGemini4 =
       confidencePercent < 62
         ? (isProSub
-            ? 'Orchestrator (Neon · XHigh) / Neon · XHigh'
-            : 'Orchestrator (Carbon · Высокий) / Orchestrator (Neon · XHigh) / Neon · XHigh')
+            ? 'Orchestrator (Neon · Сверхвысокий) / Neon · Сверхвысокий'
+            : 'Orchestrator (Carbon · Высокий) / Orchestrator (Neon · Сверхвысокий) / Neon · Сверхвысокий')
         : confidencePercent < 72
           ? 'Orchestrator (Neon · Высокий) / Neon · Высокий'
           : 'Hydrogen · Средний';

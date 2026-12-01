@@ -247,11 +247,11 @@ test('Must-have 6: computeCacheWarmthStatus cold/cooling/default-fallback & reso
 
     // domainScores boost in resolveScoreDrivenComboTarget
     const scored = resolveScoreDrivenComboTarget({
-      customChain: ['gemini-4-hydrogen-medium', 'gemini-4-argon-medium'],
-      domainScores: { argon: 3.0 },
+      customChain: ['gemini-4-hydrogen-medium', 'gemini-4-neon-medium'],
+      domainScores: { neon: 3.0 },
       cacheDir: tmpDir,
     });
-    assert.equal(scored.selected, 'gemini-4-argon-medium');
+    assert.equal(scored.selected, 'gemini-4-neon-medium');
   } finally {
     cleanupDir(tmpDir);
   }
@@ -540,7 +540,7 @@ test('Regression 5 (AUD-103..105): display-name cooldown canonicalization, past-
 
     // AUD-104: all cloud models exhausted on daily_coding + localGpuAvailable=true preserves 'local_ollama'
     clearExpiredComboCooldowns({ cacheDir: tmpDir, resetAll: true });
-    for (const m of ['gemini-4-hydrogen-medium', 'orchestrator_neon', 'gemini-4-neon-medium', 'claude-sonnet-4-6', 'gpt-oss-120b-medium']) {
+    for (const m of ['gemini-4-hydrogen-medium', 'orchestrator_neon', 'gemini-4-neon-medium', 'gemini-4-hydrogen-high']) {
       recordComboProviderCooldown({ modelOrTier: m, reason: 'quota_429', cooldownMs: 60_000, nowMs, cacheDir: tmpDir });
     }
     const allExhausted = resolveScoreDrivenComboTarget({
@@ -562,24 +562,21 @@ test('Regression 5 (AUD-103..105): display-name cooldown canonicalization, past-
       cacheDir: tmpDir,
     });
     assert.notEqual(clampedScorePick.selected, 'gemini-4-hydrogen-medium');
-    assert.equal(clampedScorePick.selected, 'orchestrator_neon');
+    assert.equal(clampedScorePick.selected, 'gemini-4-hydrogen-high');
 
-    // AUD-103 & AUD-703: orchestrator slugs, bare gemini-4-* slugs & dotted Claude names match DEFAULT_COMBO_CHAINS
+    // AUD-103 & AUD-703: orchestrator slugs & bare gemini-4-* slugs match DEFAULT_COMBO_CHAINS
     clearExpiredComboCooldowns({ cacheDir: tmpDir, resetAll: true });
     recordComboProviderCooldown({ modelOrTier: 'gemini-pro-orchestrator-neon', reason: 'quota_429', cooldownMs: 60_000, nowMs, cacheDir: tmpDir });
     recordComboProviderCooldown({ modelOrTier: 'orchestrator-carbon', reason: 'quota_429', cooldownMs: 60_000, nowMs, cacheDir: tmpDir });
     recordComboProviderCooldown({ modelOrTier: 'gemini-4-hydrogen', reason: 'quota_429', cooldownMs: 60_000, nowMs, cacheDir: tmpDir });
-    recordComboProviderCooldown({ modelOrTier: 'gemini-4-neon-medium', reason: 'quota_429', cooldownMs: 60_000, nowMs, cacheDir: tmpDir });
-    recordComboProviderCooldown({ modelOrTier: 'Claude Sonnet 4.6', reason: 'quota_429', cooldownMs: 60_000, nowMs, cacheDir: tmpDir });
     const slugMatched = resolveComboFailoverTarget({
       combo: 'daily_coding',
       nowMs: nowMs + 1000,
       cacheDir: tmpDir,
     });
-    assert.equal(slugMatched.selected, 'gpt-oss-120b-medium');
+    assert.equal(slugMatched.selected, 'gemini-4-neon-medium');
     assert.ok(slugMatched.skippedOnCooldown.some((s) => s.model === 'orchestrator_neon'));
     assert.ok(slugMatched.skippedOnCooldown.some((s) => s.model === 'gemini-4-hydrogen-medium'));
-    assert.ok(slugMatched.skippedOnCooldown.some((s) => s.model === 'claude-sonnet-4-6'));
 
     // AUD-766: cooled model with maximal domainScores + warmTier must NEVER beat healthy candidate
     clearExpiredComboCooldowns({ cacheDir: tmpDir, resetAll: true });

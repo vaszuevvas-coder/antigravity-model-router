@@ -496,7 +496,7 @@ test('6. Wave 3.5: OmniRoute Combo Failover Chains, Cooldown TTL & Swarm Directi
       nowMs: t0 + 1000,
     });
     const afterSecond = resolveComboFailoverTarget({ combo: 'swarm_worker', cacheDir: tmpDir, nowMs: t0 + 2000 });
-    assert.equal(afterSecond.selected, 'claude-sonnet-4-6');
+    assert.equal(afterSecond.selected, 'gemini-4-hydrogen-high');
 
     // After TTL expires, primary recovers automatically
     const recovered = resolveComboFailoverTarget({ combo: 'swarm_worker', cacheDir: tmpDir, nowMs: t0 + 120_000 });
@@ -521,7 +521,7 @@ test('6. Wave 3.5: OmniRoute Combo Failover Chains, Cooldown TTL & Swarm Directi
       cacheDir: tmpDir,
     });
     assert.match(dir.directiveEn, /gemini-4-neon-medium/);
-    assert.match(dir.directiveEn, /claude-sonnet-4-6/);
+    assert.doesNotMatch(dir.directiveEn, /claude-sonnet|gpt-oss/i);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

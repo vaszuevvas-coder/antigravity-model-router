@@ -25,7 +25,7 @@ Save 80–95% context tokens while preserving EN-Internal / RU-User boundaries.
 ## 3. Model Synergy & Gemini 4 Implicit Cache Hygiene
 - Batch independent `read_file`/search calls into one turn (`>=4096` prefix / `>=2050` delta) because serial micro-turns break prefix cache hits.
 - **Orchestrator (`Neon`/`Carbon`)**: Let native Hydrogen edit `1-3` files directly (avoid `invoke_subagent(Model: "flash")` for edits because downgrade degrades precision); fan out `>=4` disjoint modules via `/swarm` (`workspace: "share"`) or `Model: "inherit"`.
-- **Hydrogen / Neon / Carbon**: On Hydrogen or Neon keep edits native (`Model: "inherit"` for parallel shares, and keep Neon thinking concise on routine edits); on standalone Carbon/Argon offload read-only search to `flash_lite`. Cap subagent replies at `<=6` EN lines: `DONE: <files> | exports: <list> | verify: 0 err`.
+- **Hydrogen / Neon / Carbon**: On Hydrogen or Neon keep edits native (`Model: "inherit"` for parallel shares, and keep Neon thinking concise on routine edits); on standalone Carbon offload read-only search to `flash_lite`. Cap subagent replies at `<=6` EN lines: `DONE: <files> | exports: <list> | verify: 0 err`.
 
 ## 4. Diff-Only, Masking & Cross-Session Deduplication
 - Patch via `edit_file` or `node "<pluginRoot>/core/diff-patcher.mjs" <target> <patch>` (avoid overwriting `>50L` files so diff history stays intact); use `node <pluginRoot>/skills/ast-codemod-refactor/scripts/run-codemod.mjs` for `>=3`-file renames.

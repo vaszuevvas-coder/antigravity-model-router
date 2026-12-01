@@ -1825,8 +1825,8 @@ export function estimateTaskGradeAndThinkingBudget(userPrompt = '', rawState = {
         ? 'Hydrogen · Medium/High, Neon · High/XHigh, or Orchestrator (Neon · Medium/High/XHigh)'
         : 'Hydrogen · Medium/High, Neon · High/XHigh, Carbon · High, Orchestrator (Neon · Medium/High/XHigh), or Orchestrator (Carbon · High)')
     : (isProSub
-        ? 'Hydrogen · Средний/Высокий, Neon · Высокий/XHigh, or Orchestrator (Neon · Средний/Высокий/XHigh)'
-        : 'Hydrogen · Средний/Высокий, Neon · Высокий/XHigh, Carbon · Высокий, Orchestrator (Neon · Средний/Высокий/XHigh), or Orchestrator (Carbon · Высокий)');
+        ? 'Hydrogen · Средний/Высокий, Neon · Высокий/Сверхвысокий, или Orchestrator (Neon · Средний/Высокий/Сверхвысокий)'
+        : 'Hydrogen · Средний/Высокий, Neon · Высокий/Сверхвысокий, Carbon · Высокий, Orchestrator (Neon · Средний/Высокий/Сверхвысокий), или Orchestrator (Carbon · Высокий)');
   const noBareRuleEn = isProSub
     ? 'NEVER write bare Hydrogen/Neon or bare Orchestrator (Neon) without depth; NEVER recommend Carbon on Pro'
     : 'NEVER write bare Hydrogen/Neon/Carbon or bare Orchestrator (Neon/Carbon) without depth';

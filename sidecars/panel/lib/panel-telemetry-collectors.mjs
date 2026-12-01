@@ -1110,7 +1110,7 @@ function collectTelemetryUncached(configuredThreshold = 120000, options = {}) {
     if (totalPrompt > 0) {
       stats.cacheHitRate = Math.round((stats.cacheReadTokens / totalPrompt) * 100);
     }
-    // Implicit Cache для Gemini 4 (Hydrogen / Neon / Carbon / Argon) экономит 95% стоимости прочитанных из кэша токенов
+    // Implicit Cache для Gemini 4 (Hydrogen / Neon / Carbon) экономит 95% стоимости прочитанных из кэша токенов
     stats.cacheSavedTokens = Math.round(stats.cacheReadTokens * 0.95);
     finalizeLocalSavings();
     stats.burnRateTokensPerStep = stats.steps > 0 ? Math.round((stats.inputTokens + stats.outputTokens) / stats.steps) : 0;

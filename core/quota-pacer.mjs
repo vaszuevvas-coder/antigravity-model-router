@@ -19,12 +19,9 @@ const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 const TIER_WEIGHTS = {
   hydrogen: 1.0,
-  flash: 0.7,
   orchestrator: 1.35,
   orchestrator_neon: 1.35,
-  orchestrator_argon: 1.45,
   orchestrator_carbon: 1.75,
-  argon: 2.0,
   neon: 2.2,
   carbon: 3.5,
   unknown: 1.4,
@@ -79,15 +76,12 @@ function normalizeTierKey(rawTier = '') {
   if (!s) return 'unknown';
   if (s.includes('orchestrator') || s.includes('оркестратор')) {
     if (s.includes('carbon') || s.includes('карбон')) return 'orchestrator_carbon';
-    if (s.includes('argon') || s.includes('аргон')) return 'orchestrator_argon';
     if (s.includes('neon') || s.includes('неон')) return 'orchestrator_neon';
     return 'orchestrator';
   }
   if (s.includes('carbon') || s.includes('карбон')) return 'carbon';
   if (s.includes('neon') || s.includes('неон')) return 'neon';
-  if (s.includes('argon') || s.includes('аргон') || /\bgemini[-_\s]*4[-_\s]*pro\b/.test(s)) return 'argon';
   if (s.includes('hydrogen') || s.includes('водород')) return 'hydrogen';
-  if (s.includes('flash')) return 'flash';
   return 'unknown';
 }
 
@@ -99,12 +93,7 @@ function canonicalizeCooldownKey(rawModelOrTier = '') {
   if (tier.startsWith('orchestrator')) return tier;
 
   const think = normalizeThinkingKey('', trimmed);
-  if (trimmed.includes('flash')) {
-    return trimmed.includes('3.8') || trimmed.includes('3-8') || trimmed.includes('gemini')
-      ? 'gemini-3-8-flash'
-      : 'flash';
-  }
-  if (tier === 'hydrogen' || tier === 'neon' || tier === 'argon' || tier === 'carbon') {
+  if (tier === 'hydrogen' || tier === 'neon' || tier === 'carbon') {
     if (trimmed.includes('gemini') || think) {
       return `gemini-4-${tier}-${think || 'medium'}`;
     }
@@ -131,10 +120,10 @@ function resolveCachePaths(cacheDir = '', { createDir = true } = {}) {
 }
 
 export const DEFAULT_COMBO_CHAINS = {
-  deep_architect: ['orchestrator_carbon', 'orchestrator_neon', 'gemini-4-neon-high', 'claude-sonnet-5-5-thinking', 'gemini-4-hydrogen-high'],
-  daily_coding: ['gemini-4-hydrogen-medium', 'orchestrator_neon', 'gemini-4-neon-medium', 'claude-sonnet-4-6', 'gpt-oss-120b-medium'],
-  swarm_worker: ['gemini-4-hydrogen-medium', 'gemini-4-neon-medium', 'claude-sonnet-4-6', 'gpt-oss-120b-medium', 'gemini-3-8-flash'],
-  budget_fast: ['gemini-4-hydrogen-medium', 'gemini-3-8-flash', 'gpt-oss-120b-medium', 'local_ollama'],
+  deep_architect: ['orchestrator_carbon', 'orchestrator_neon', 'gemini-4-neon-high', 'gemini-4-hydrogen-high'],
+  daily_coding: ['gemini-4-hydrogen-medium', 'orchestrator_neon', 'gemini-4-neon-medium', 'gemini-4-hydrogen-high'],
+  swarm_worker: ['gemini-4-hydrogen-medium', 'gemini-4-neon-medium', 'gemini-4-hydrogen-high'],
+  budget_fast: ['gemini-4-hydrogen-medium', 'gemini-4-hydrogen-low', 'local_ollama'],
 };
 
 const QUOTA_PACER_SCHEMA_VERSION = 2;

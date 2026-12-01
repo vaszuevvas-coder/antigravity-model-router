@@ -533,7 +533,7 @@
             </div>
           </div>
 
-          <label class="toggle-row bento-tile bento-toggle-tile" id="orchestratorSmartSynergyLabel" title="Когда выбран Orchestrator (Neon / Argon), штатный движок сам передаёт правки на Hydrogen (-24% квоты), поэтому на S/M лишние опросы не показываются">
+          <label class="toggle-row bento-tile bento-toggle-tile" id="orchestratorSmartSynergyLabel" title="Когда выбран Orchestrator (Neon), штатный движок сам передаёт правки на Hydrogen (-24% квоты), поэтому на S/M лишние опросы не показываются">
             <span class="bento-toggle-meta">
               <span class="bento-toggle-title">Умная связка Orchestrator</span>
               <span class="bento-toggle-sub">Без опросов на S/M</span>
@@ -625,8 +625,7 @@
               <div class="win-btn-group" id="swarmWorkerTierGroup">
                 <button type="button" class="win-btn" id="btnSwarmTierHydrogen" data-val="hydrogen_auto" data-action="setSwarmWorkerTier" data-arg="hydrogen_auto" title="Координатор планирует на вашей основной модели (Neon), а рабочие авторы пишут код на быстром Gemini 4 Hydrogen в изолированных ветках share">Hydrogen</button>
                 <button type="button" class="win-btn" data-val="neon_auto" data-action="setSwarmWorkerTier" data-arg="neon_auto" title="Авторы правок работают на кодинг-модели Gemini 4 Neon (Medium/High, Индекс 61) в изолированных ветках share">Neon</button>
-                <button type="button" class="win-btn" data-min-tier="ultra" data-val="argon_auto" data-action="setSwarmWorkerTier" data-arg="argon_auto" title="Авторы правок работают на сбалансированной модели Gemini 4 Argon (Medium) в изолированных ветках share">Argon</button>
-                <button type="button" class="win-btn" data-min-tier="ultra" data-val="carbon_auto" data-action="setSwarmWorkerTier" data-arg="carbon_auto" title="Авторы правок работают на старшей модели Gemini 4 Carbon (Medium) в изолированных ветках share">Carbon</button>
+                <button type="button" class="win-btn" data-min-tier="ultra" data-val="carbon_auto" data-action="setSwarmWorkerTier" data-arg="carbon_auto" title="Авторы правок работают на старшей модели Gemini 4 Carbon (High) в изолированных ветках share">Carbon</button>
                 <button type="button" class="win-btn" data-val="inherit" data-action="setSwarmWorkerTier" data-arg="inherit" title="Все воркеры запускаются на той же модели, что выбрана у вас в чате">Как в чате</button>
               </div>
             </div>

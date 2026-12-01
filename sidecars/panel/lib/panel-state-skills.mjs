@@ -372,7 +372,7 @@ const VALID_THRESHOLDS = new Set(['ALL', 'S', 'M', 'L', 'XL', 'OFF']);
 
 const VALID_SWARM_MODES = new Set(['auto_xl', 'aggressive_l', 'manual_only', 'off', 'always_ask', 'auto_all']);
 
-const VALID_SWARM_TIERS = new Set(['hydrogen_auto', 'neon_auto', 'inherit', 'argon_auto', 'carbon_auto']);
+const VALID_SWARM_TIERS = new Set(['hydrogen_auto', 'neon_auto', 'inherit', 'carbon_auto']);
 
 const VALID_THEMES = new Set(['glass_teal', 'swiss_mono_light']);
 const VALID_PANEL_VIEW_MODES = new Set(['full', 'lite']);
@@ -519,9 +519,12 @@ export function sanitizeStatePatch(patch = {}, options = {}) {
       case 'swarmMode':
         if (VALID_SWARM_MODES.has(String(val))) out[key] = String(val);
         break;
-      case 'swarmWorkerTier':
-        if (VALID_SWARM_TIERS.has(String(val))) out[key] = String(val);
+      case 'swarmWorkerTier': {
+        const sVal = String(val);
+        if (sVal === 'argon_auto') out[key] = 'hydrogen_auto';
+        else if (VALID_SWARM_TIERS.has(sVal)) out[key] = sVal;
         break;
+      }
       case 'panelTheme': {
         const normTheme = normalizePanelThemeValue(val);
         if (normTheme) out[key] = normTheme;

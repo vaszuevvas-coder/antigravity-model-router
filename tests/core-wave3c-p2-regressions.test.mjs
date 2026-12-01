@@ -302,7 +302,7 @@ test('AUD-065: wide + integrated + critical_blast (grade L) aligns resolveOptima
     state: { strategy: 'balanced', subscriptionTier: 'pro' },
   });
   assert.equal(resHyd.match, 'underprovisioned');
-  assert.equal(resHyd.recommendedRu, 'Neon · Высокий/XHigh или Orchestrator (Neon · XHigh)');
+  assert.equal(resHyd.recommendedRu, 'Neon · Высокий/Сверхвысокий или Orchestrator (Neon · Сверхвысокий)');
   assert.equal(resHyd.recommendedEn, 'Neon · High/XHigh or Orchestrator (Neon · XHigh)');
 
   const resNeon = evaluateSelectorMatchForTask({

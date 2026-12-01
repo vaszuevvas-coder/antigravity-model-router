@@ -36,12 +36,12 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
 
 export const TIER_SCALE = [
-  { tier: 0, id: 'flash', short: 'T0:Flash', label: 'Flash 3.8 · Средний' },
+  { tier: 0, id: 'hydrogen_low', short: 'T0:Hyd-L', label: 'Hydrogen · Низкий' },
   { tier: 1, id: 'hydrogen_med', short: 'T1:Hyd-M', label: 'Hydrogen · Средний' },
   { tier: 2, id: 'hydrogen_high', short: 'T2:Hyd-H', label: 'Hydrogen · Высокий' },
   { tier: 3, id: 'orch_neon_med', short: 'T3:OrchN-M', label: 'Orchestrator (Neon · Средний) / Neon · Средний' },
   { tier: 4, id: 'orch_neon_high', short: 'T4:NeonH', label: 'Neon · Высокий / Orchestrator (Neon · Высокий)' },
-  { tier: 5, id: 'orch_heavy_xl', short: 'T5:XL/Carb', label: 'Neon · XHigh / Carbon · Высокий / Orchestrator (XL)' },
+  { tier: 5, id: 'orch_heavy_xl', short: 'T5:XL/Carb', label: 'Neon · Сверхвысокий / Carbon · Высокий / Orchestrator (XL)' },
 ];
 
 export const DEFAULT_BENCH_STATE = {
@@ -109,7 +109,7 @@ export function classifyModelToken(rawToken = '') {
   if (isOrch) {
     const isCarbon = /carbon/i.test(low);
     const isNeon = /neon/i.test(low);
-    const hasXHigh = /\bxhigh\b/i.test(low);
+    const hasXHigh = /(?:\bxhigh\b|сверхвысокий)/i.test(low);
     const hasHigh = /(?:высокий|\bhigh)/i.test(low);
     const hasMed = /(?:средний|medium)/i.test(low);
     const hasLow = /(?:низкий|low)/i.test(low);
@@ -141,12 +141,13 @@ export function classifyModelToken(rawToken = '') {
     return { token: tok, tier: 3, upperTier: 3, isOrchestrator: true, isOrchNeonMed: false };
   }
 
-  if (/^flash/i.test(low)) {
-    return { token: tok, tier: 0, upperTier: 0, isOrchestrator: false, isOrchNeonMed: false };
-  }
   if (/^hydrogen/i.test(low)) {
-    const hasMed = /(?:средний|medium|низкий|low)/i.test(low);
-    const hasHigh = /(?:высокий|high|xhigh)/i.test(low);
+    const hasLow = /(?:низкий|low)/i.test(low);
+    const hasMed = /(?:средний|medium)/i.test(low);
+    const hasHigh = /(?:высокий|high|xhigh|сверхвысокий)/i.test(low);
+    if (hasLow && !hasMed && !hasHigh) {
+      return { token: tok, tier: 0, upperTier: 0, isOrchestrator: false, isOrchNeonMed: false };
+    }
     if (hasMed && hasHigh) {
       return { token: tok, tier: 1, upperTier: 2, isOrchestrator: false, isOrchNeonMed: false };
     }
@@ -156,7 +157,7 @@ export function classifyModelToken(rawToken = '') {
     return { token: tok, tier: 1, upperTier: 1, isOrchestrator: false, isOrchNeonMed: false };
   }
   if (/^neon/i.test(low)) {
-    const hasXHigh = /\bxhigh\b/i.test(low);
+    const hasXHigh = /(?:\bxhigh\b|сверхвысокий)/i.test(low);
     const hasHigh = /(?:высокий|\bhigh)/i.test(low);
     const hasMed = /(?:средний|medium)/i.test(low);
     if (hasXHigh && !hasHigh && !hasMed) {
@@ -171,7 +172,7 @@ export function classifyModelToken(rawToken = '') {
     return { token: tok, tier: 3, upperTier: 3, isOrchestrator: false, isOrchNeonMed: false };
   }
   if (/^carbon/i.test(low)) {
-    const hasHigh = /(?:высокий|high|xhigh)/i.test(low);
+    const hasHigh = /(?:высокий|high|xhigh|сверхвысокий)/i.test(low);
     const hasMed = /(?:средний|medium)/i.test(low);
     if (hasHigh && !hasMed) {
       return { token: tok, tier: 5, upperTier: 5, isOrchestrator: false, isOrchNeonMed: false };
@@ -180,9 +181,6 @@ export function classifyModelToken(rawToken = '') {
       return { token: tok, tier: 5, upperTier: 5, isOrchestrator: false, isOrchNeonMed: false };
     }
     return { token: tok, tier: 4, upperTier: 4, isOrchestrator: false, isOrchNeonMed: false };
-  }
-  if (/^argon/i.test(low)) {
-    return { token: tok, tier: 3, upperTier: 3, isOrchestrator: false, isOrchNeonMed: false };
   }
   return null;
 }
@@ -196,7 +194,7 @@ export function parseRecommendedTiers(recText = '') {
     .replace(/\((?:Performance|Economy)\)/gi, '')
     .trim();
   const tokenRx =
-    /Orchestrator\s*\([^)]+\)|(?:Flash\s+3\.8|Flash|Hydrogen|Neon|Carbon|Argon)(?:\s*·\s*(?:Низкий|Средний|Высокий|Low|Medium|High|XHigh)(?:\/(?:Низкий|Средний|Высокий|Low|Medium|High|XHigh))*)?/gi;
+    /Orchestrator\s*\([^)]+\)|(?:Hydrogen|Neon|Carbon)(?:\s*·\s*(?:Низкий|Средний|Высокий|Сверхвысокий|Low|Medium|High|XHigh)(?:\/(?:Низкий|Средний|Высокий|Сверхвысокий|Low|Medium|High|XHigh))*)?/gi;
   const matches = [...cleaned.matchAll(tokenRx)].map((m) => m[0].trim());
   const tokens = matches.map(classifyModelToken).filter(Boolean);
 
@@ -1616,7 +1614,7 @@ export const BENCHMARK_CASES = [
 // SELECTOR × SUBSCRIPTION × STRATEGY MATRIX AUDIT (504 COMBINATIONS)
 // ============================================================================
 export const SELECTOR_PROFILES = [
-  { id: 'flash_med', name: 'Gemini 3.8 Flash (Medium)', tier: 0 },
+  { id: 'hyd_low', name: 'Gemini 4 Hydrogen (Low)', tier: 0 },
   { id: 'hyd_med', name: 'Gemini 4 Hydrogen (Medium)', tier: 1 },
   { id: 'hyd_high', name: 'Gemini 4 Hydrogen (High)', tier: 2 },
   { id: 'neon_med', name: 'Gemini 4 Neon (Medium)', tier: 3 },

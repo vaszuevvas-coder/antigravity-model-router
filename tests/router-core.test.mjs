@@ -1663,7 +1663,7 @@ test('55b. Gemini 4 Neon & Orchestrator (Neon) full routing, FinOps, Guard, Baye
     const tel = collectTelemetry(120000, { brainDirs: [tmpBrain], skipGlobalGpuTelemetry: true });
     assert.equal(tel.activeModel, '');
     assert.equal(tel.isNeon, true);
-    assert.equal(tel.activeChat.activeModel, 'Neon · XHigh');
+    assert.equal(tel.activeChat.activeModel, 'Neon · Сверхвысокий');
     assert.equal(tel.thinkingBurnStatus, 'heavy_reasoning');
     assert.match(tel.thinkingBurnAdvisory, /Orchestrator \(Neon · Высокий\)/);
 
@@ -1722,21 +1722,6 @@ test('55b. Gemini 4 Neon & Orchestrator (Neon) full routing, FinOps, Guard, Baye
     assert.equal(wideRoutineNeon.match, 'overprovisioned');
     assert.match(wideRoutineNeon.recommendedRu, /Hydrogen/i);
 
-    const argonL = evaluateSelectorMatchForTask({
-      modelProfile: normalizeModelProfile('Gemini 4 Argon (High)'),
-      grade: 'L',
-      matrix2D: { breadth: 'moderate', depth: 'integrated', riskMode: 'clear' },
-    });
-    assert.equal(argonL.match, 'overprovisioned');
-    assert.match(argonL.recommendedRu, /Orchestrator \(Neon · Высокий\)/);
-
-    const orchArgonL = evaluateSelectorMatchForTask({
-      modelProfile: normalizeModelProfile('Orchestrator (Argon)'),
-      grade: 'L',
-      matrix2D: { breadth: 'moderate', depth: 'integrated', riskMode: 'clear' },
-    });
-    assert.equal(orchArgonL.match, 'overprovisioned');
-
     const proCritHydrogen = evaluateSelectorMatchForTask({
       modelProfile: normalizeModelProfile('Gemini 4 Hydrogen (Medium)'),
       grade: 'L',
@@ -1763,7 +1748,7 @@ test('55b. Gemini 4 Neon & Orchestrator (Neon) full routing, FinOps, Guard, Baye
       state: { subscriptionTier: 'ultra' },
     });
     assert.equal(ultraWideDeepCrit.match, 'underprovisioned');
-    assert.match(ultraWideDeepCrit.recommendedRu, /Neon · XHigh или Carbon · Высокий/);
+    assert.match(ultraWideDeepCrit.recommendedRu, /Neon · Сверхвысокий или Carbon · Высокий/);
 
     // 5) ask_question Selector Guard allows Neon recommendations on L/XL/Deep and catches Neon XHigh on S
     const concreteNeonOpts = [
@@ -1823,7 +1808,7 @@ test('55b. Gemini 4 Neon & Orchestrator (Neon) full routing, FinOps, Guard, Baye
     recordModelOutcome({ domain: domLow, success: false });
     const bayLow = evaluateBayesianRoute({ domain: domLow, grade: 'M' });
     assert.equal(bayLow.depthBoost, 2);
-    assert.match(bayLow.recommendedGemini4, /^Neon · XHigh \/ Carbon · Высокий или Orchestrator \(Neon · XHigh\)/);
+    assert.match(bayLow.recommendedGemini4, /^Neon · Сверхвысокий \/ Carbon · Высокий или Orchestrator \(Neon · Сверхвысокий\)/);
 
     const baySum = getBayesianSummary();
     assert.ok(Array.isArray(baySum.domains) && baySum.domains.length > 0);
@@ -1848,7 +1833,7 @@ test('55b. Gemini 4 Neon & Orchestrator (Neon) full routing, FinOps, Guard, Baye
       swarmCtx: { role: 'coordinator', hasQuotaSignal: true },
     });
     assert.match(swQuotaDir.directiveEn, /gemini-4-neon-medium/);
-    assert.match(swQuotaDir.directiveEn, /claude-sonnet-4-6/);
+    assert.doesNotMatch(swQuotaDir.directiveEn, /claude-sonnet|gpt-oss/i);
 
     const swStats = parseSwarmStatsFromTranscriptLines([
       JSON.stringify({
@@ -2207,13 +2192,13 @@ test('Wave 2C.1 regressions (AUD-105..108, SEAM-032..035): Bayesian isolation, P
   try {
     resetBayesianPriors();
 
-    // AUD-105: Argon and localized tiers stay isolated from light priors
-    for (const tier of ['argon', 'orchestrator_argon', 'аргон', 'неон']) {
+    // AUD-105: Mid/Heavy and localized tiers stay isolated from light priors
+    for (const tier of ['neon', 'orchestrator_neon', 'pro', 'неон']) {
       recordModelOutcome({ domain: 'backend_db', grade: 'M', modelTier: tier, success: false, signalType: 'micro_test' });
     }
     recordModelOutcome({ domain: 'backend_db', grade: 'M', modelTier: 'карбон', success: true, firstPass: true });
     const priorsDoc = JSON.parse(fs.readFileSync(path.join(isoDir, 'domain-priors.json'), 'utf8'));
-    assert.equal(priorsDoc.priors.backend_db.runs, 0, 'Argon/localized tiers must not pollute light domain priors');
+    assert.equal(priorsDoc.priors.backend_db.runs, 0, 'Mid/localized tiers must not pollute light domain priors');
     assert.equal(priorsDoc.tierPriors['backend_db::mid'].runs, 4);
     assert.equal(priorsDoc.tierPriors['backend_db::heavy'].runs, 1);
 
@@ -2487,11 +2472,11 @@ test('60. Gemini 4 Benchmark 3D Recalibration (Direct vs Orchestrator, Density, 
   const wideDeepCrit = { breadth: 'wide', depth: 'deep_arch', riskMode: 'critical_blast', isHighBlast: true, preferDirectExecution: true };
   assert.equal(
     resolveOptimalModelTargetRu({ grade: 'XL', isDeepAuditOrArch: true, matrix2D: wideDeepCrit, subscriptionTier: 'ultra' }),
-    'Neon · XHigh или Carbon · Высокий'
+    'Neon · Сверхвысокий или Carbon · Высокий'
   );
   assert.equal(
     resolveOptimalModelTargetRu({ grade: 'XL', isDeepAuditOrArch: true, matrix2D: wideDeepCrit, subscriptionTier: 'pro' }),
-    'Neon · Высокий/XHigh или Orchestrator (Neon · XHigh)'
+    'Neon · Высокий/Сверхвысокий или Orchestrator (Neon · Сверхвысокий)'
   );
   for (const prof of [neonHigh, neonXHigh, carbonHigh]) {
     const ev = evaluateSelectorMatchForTask({

@@ -43,10 +43,6 @@
           'авторы правок будут работать на мощной кодинг-модели Gemini 4 Neon в ветках share',
           'workers code on Gemini 4 Neon in share workspaces'
         ),
-        argon_auto: L(
-          'авторы правок будут работать на сбалансированном Gemini 4 Argon в ветках share',
-          'workers code on balanced Gemini 4 Argon in share workspaces'
-        ),
         carbon_auto: L(
           'авторы правок будут работать на старшем архитекторе Gemini 4 Carbon в ветках share',
           'workers code on flagship architect Gemini 4 Carbon in share workspaces'
@@ -72,7 +68,7 @@
       const rawTierKey = (s && s.swarmWorkerTier) ? s.swarmWorkerTier : 'hydrogen_auto';
       const tierKey = activeSub === 'pro' && rawTierKey === 'carbon_auto'
         ? 'neon_auto'
-        : (activeSub === 'pro' && rawTierKey === 'argon_auto' ? 'hydrogen_auto' : rawTierKey);
+        : (rawTierKey === 'hydrogen_auto' || rawTierKey === 'neon_auto' || rawTierKey === 'carbon_auto' || rawTierKey === 'inherit' ? rawTierKey : 'hydrogen_auto');
       const tierHint = getSwarmTierHint(tierKey);
       const isSwarmActive = Boolean(sw && sw.active && sw.totalSpawned > 0);
 
@@ -187,14 +183,10 @@
       if (!s || s === 'ready') return 'Hydrogen';
       if (s.includes('local_ollama') || s.includes('ollama')) return L('Локальная GPU', 'Local GPU');
       if (s.includes('orchestrator_carbon')) return 'Orch · Carbon';
-      if (s.includes('orchestrator_argon')) return 'Orch · Argon';
       if (s.includes('orchestrator_neon') || s === 'orchestrator') return 'Orch · Neon';
       if (s.includes('hydrogen')) return 'Hydrogen';
       if (s.includes('neon')) return 'Neon';
       if (s.includes('carbon')) return 'Carbon';
-      if (s.includes('argon')) return 'Argon';
-      if (s.includes('claude')) return 'Claude Sonnet';
-      if (s.includes('flash')) return 'Flash 3.8';
       return String(raw);
     }
 
@@ -585,12 +577,9 @@
     function formatQuotaTierDisplay(tierKey) {
       const map = {
         hydrogen: 'Hydrogen',
-        flash: 'Flash 3.8',
         orchestrator: 'Orch',
         orchestrator_neon: 'Orch · Neon',
-        orchestrator_argon: 'Orch · Argon',
         orchestrator_carbon: 'Orch · Carbon',
-        argon: 'Argon',
         neon: 'Neon',
         carbon: 'Carbon',
       };
@@ -1615,7 +1604,7 @@
       const rawSwarmTier = s.swarmWorkerTier || 'hydrogen_auto';
       const activeSwarmTier = activeSubTier === 'pro' && rawSwarmTier === 'carbon_auto'
         ? 'neon_auto'
-        : (activeSubTier === 'pro' && rawSwarmTier === 'argon_auto' ? 'hydrogen_auto' : rawSwarmTier);
+        : (rawSwarmTier === 'hydrogen_auto' || rawSwarmTier === 'neon_auto' || rawSwarmTier === 'carbon_auto' || rawSwarmTier === 'inherit' ? rawSwarmTier : 'hydrogen_auto');
       document.querySelectorAll('#swarmWorkerTierGroup button').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.val === activeSwarmTier);
       });
@@ -2791,12 +2780,12 @@
       if (synLblEl) {
         synLblEl.title = cleanTier === 'ultra'
           ? L(
-              'Когда выбран Orchestrator (Neon / Carbon / Argon), штатный движок сам передаёт правки на Hydrogen (-24% квоты), поэтому на S/M лишние опросы не показываются',
-              'When Orchestrator (Neon / Carbon / Argon) is selected, the native engine delegates edits to Hydrogen (-24% quota), skipping extra S/M prompts'
+              'Когда выбран Orchestrator (Neon / Carbon), штатный движок сам передаёт правки на Hydrogen (-24% квоты), поэтому на S/M лишние опросы не показываются',
+              'When Orchestrator (Neon / Carbon) is selected, the native engine delegates edits to Hydrogen (-24% quota), skipping extra S/M prompts'
             )
           : L(
-              'Когда выбран Orchestrator (Neon / Argon), штатный движок сам передаёт правки на Hydrogen (-24% квоты), поэтому на S/M лишние опросы не показываются',
-              'When Orchestrator (Neon / Argon) is selected, the native engine delegates edits to Hydrogen (-24% quota), skipping extra S/M prompts'
+              'Когда выбран Orchestrator (Neon), штатный движок сам передаёт правки на Hydrogen (-24% квоты), поэтому на S/M лишние опросы не показываются',
+              'When Orchestrator (Neon) is selected, the native engine delegates edits to Hydrogen (-24% quota), skipping extra S/M prompts'
             );
       }
       const swHydBtn = document.getElementById('btnSwarmTierHydrogen');
@@ -2816,12 +2805,16 @@
     function setSubscriptionTier(tier) {
       const cleanTier = tier === 'ultra' ? 'ultra' : 'pro';
       const patch = { subscriptionTier: cleanTier };
-      if (cleanTier === 'pro') {
-        if (currentState.swarmWorkerTier === 'carbon_auto') {
-          patch.swarmWorkerTier = 'neon_auto';
-        } else if (currentState.swarmWorkerTier === 'argon_auto') {
-          patch.swarmWorkerTier = 'hydrogen_auto';
-        }
+      if (cleanTier === 'pro' && currentState.swarmWorkerTier === 'carbon_auto') {
+        patch.swarmWorkerTier = 'neon_auto';
+      } else if (
+        currentState.swarmWorkerTier &&
+        currentState.swarmWorkerTier !== 'hydrogen_auto' &&
+        currentState.swarmWorkerTier !== 'neon_auto' &&
+        currentState.swarmWorkerTier !== 'carbon_auto' &&
+        currentState.swarmWorkerTier !== 'inherit'
+      ) {
+        patch.swarmWorkerTier = 'hydrogen_auto';
       }
       void updateState(patch);
     }

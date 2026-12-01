@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-U0IxAaVW/IREmXWItbeS6wSEJWMJg7QX2BxU8aFg7kI='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-5vWodztfPV8CxMqOPdriLcAYUAJDF4nA52LkYg52OFo='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -11810,6 +11810,15 @@
     body.is-tunnel-tour-open .full-workspace-shell > .window-body,
     body.is-tunnel-tour-open #fullTabsBar {
       padding-bottom: 220px;
+      -webkit-mask-image: none;
+      mask-image: none;
+    }
+
+    /* Disable card entry translate/scale animations during tour so spotlight measures settled rects immediately */
+    body.is-tunnel-tour-open .lg-card,
+    body.is-tunnel-tour-open .sunken-box,
+    body.is-tunnel-tour-open .expert-spoiler {
+      animation: none !important;
     }
 
     @keyframes tunnelBotScan {
@@ -13000,7 +13009,7 @@
             </div>
           </div>
 
-          <label class="toggle-row bento-tile bento-toggle-tile" id="orchestratorSmartSynergyLabel" title="Когда выбран Orchestrator (Neon / Argon), штатный движок сам передаёт правки на Hydrogen (-24% квоты), поэтому на S/M лишние опросы не показываются">
+          <label class="toggle-row bento-tile bento-toggle-tile" id="orchestratorSmartSynergyLabel" title="Когда выбран Orchestrator (Neon), штатный движок сам передаёт правки на Hydrogen (-24% квоты), поэтому на S/M лишние опросы не показываются">
             <span class="bento-toggle-meta">
               <span class="bento-toggle-title">Умная связка Orchestrator</span>
               <span class="bento-toggle-sub">Без опросов на S/M</span>
@@ -13092,8 +13101,7 @@
               <div class="win-btn-group" id="swarmWorkerTierGroup">
                 <button type="button" class="win-btn" id="btnSwarmTierHydrogen" data-val="hydrogen_auto" data-action="setSwarmWorkerTier" data-arg="hydrogen_auto" title="Координатор планирует на вашей основной модели (Neon), а рабочие авторы пишут код на быстром Gemini 4 Hydrogen в изолированных ветках share">Hydrogen</button>
                 <button type="button" class="win-btn" data-val="neon_auto" data-action="setSwarmWorkerTier" data-arg="neon_auto" title="Авторы правок работают на кодинг-модели Gemini 4 Neon (Medium/High, Индекс 61) в изолированных ветках share">Neon</button>
-                <button type="button" class="win-btn" data-min-tier="ultra" data-val="argon_auto" data-action="setSwarmWorkerTier" data-arg="argon_auto" title="Авторы правок работают на сбалансированной модели Gemini 4 Argon (Medium) в изолированных ветках share">Argon</button>
-                <button type="button" class="win-btn" data-min-tier="ultra" data-val="carbon_auto" data-action="setSwarmWorkerTier" data-arg="carbon_auto" title="Авторы правок работают на старшей модели Gemini 4 Carbon (Medium) в изолированных ветках share">Carbon</button>
+                <button type="button" class="win-btn" data-min-tier="ultra" data-val="carbon_auto" data-action="setSwarmWorkerTier" data-arg="carbon_auto" title="Авторы правок работают на старшей модели Gemini 4 Carbon (High) в изолированных ветках share">Carbon</button>
                 <button type="button" class="win-btn" data-val="inherit" data-action="setSwarmWorkerTier" data-arg="inherit" title="Все воркеры запускаются на той же модели, что выбрана у вас в чате">Как в чате</button>
               </div>
             </div>
@@ -15630,7 +15638,7 @@
       'Перед любой задачей (S, M, L, XL)': 'Before any task (S, M, L, XL)',
       'Мелкие задачи S делать сразу, спрашивать начиная со средних M': 'Run small S tasks immediately, ask starting from medium M',
       'Задачи S и M делать сразу, спрашивать только на крупных L/XL': 'Run S and M tasks immediately, ask only on large L/XL',
-      'Когда выбран Orchestrator (Neon / Argon), штатный движок сам передаёт правки на Hydrogen (-24% квоты), поэтому на S/M лишние опросы не показываются': 'When Orchestrator (Neon / Argon) is active, native engine delegates edits to Hydrogen (-24% quota), skipping extra S/M prompts',
+      'Когда выбран Orchestrator (Neon), штатный движок сам передаёт правки на Hydrogen (-24% квоты), поэтому на S/M лишние опросы не показываются': 'When Orchestrator (Neon) is active, native engine delegates edits to Hydrogen (-24% quota), skipping extra S/M prompts',
       'Не предлагать углублённый опрос по дереву решений': 'Do not offer deep decision-tree interview',
       'Предлагать выбор детального опроса в окне Pre-Task Gate для сложных и размытых задач': 'Offer deep interview option in Pre-Task Gate for complex or ambiguous tasks',
       'Всегда проводить детальный опрос по развилкам перед реализацией': 'Always run a detailed decision-tree interview before implementing',
@@ -15669,8 +15677,7 @@
       'Работать только одиночным агентом или штатным Оркестратором': 'Work only with a single agent or native Orchestrator',
       'Координатор планирует на вашей основной модели (Neon), а рабочие авторы пишут код на быстром Gemini 4 Hydrogen в изолированных ветках share': 'Coordinator plans on your main model (Neon) while workers edit code on fast Gemini 4 Hydrogen in isolated share workspaces',
       'Авторы правок работают на кодинг-модели Gemini 4 Neon (Medium/High, Индекс 61) в изолированных ветках share': 'Workers edit on Gemini 4 Neon (Medium/High) in isolated share workspaces',
-      'Авторы правок работают на сбалансированной модели Gemini 4 Argon (Medium) в изолированных ветках share': 'Workers edit on balanced Gemini 4 Argon (Medium) in isolated share workspaces',
-      'Авторы правок работают на старшей модели Gemini 4 Carbon (Medium) в изолированных ветках share': 'Workers edit on flagship Gemini 4 Carbon (Medium) in isolated share workspaces',
+      'Авторы правок работают на старшей модели Gemini 4 Carbon (High) в изолированных ветках share': 'Workers edit on flagship Gemini 4 Carbon (High) in isolated share workspaces',
       'Все воркеры запускаются на той же модели, что выбрана у вас в чате': 'All workers run on the same model currently selected in chat',
       'Добавлять независимого проверочного агента @verifier на каждые 2–4 автора для проверки кода и тестов перед сдачей': 'Add an independent @verifier agent for every 2–4 workers to audit diffs and tests',
       'Если у воркера Роя закончилась квота модели, автоматически переключать его на доступную модель без потери памяти диалога': 'If a Swarm worker hits quota limits, automatically switch it to an available model without losing memory',
@@ -17288,10 +17295,6 @@
           'авторы правок будут работать на мощной кодинг-модели Gemini 4 Neon в ветках share',
           'workers code on Gemini 4 Neon in share workspaces'
         ),
-        argon_auto: L(
-          'авторы правок будут работать на сбалансированном Gemini 4 Argon в ветках share',
-          'workers code on balanced Gemini 4 Argon in share workspaces'
-        ),
         carbon_auto: L(
           'авторы правок будут работать на старшем архитекторе Gemini 4 Carbon в ветках share',
           'workers code on flagship architect Gemini 4 Carbon in share workspaces'
@@ -17317,7 +17320,7 @@
       const rawTierKey = (s && s.swarmWorkerTier) ? s.swarmWorkerTier : 'hydrogen_auto';
       const tierKey = activeSub === 'pro' && rawTierKey === 'carbon_auto'
         ? 'neon_auto'
-        : (activeSub === 'pro' && rawTierKey === 'argon_auto' ? 'hydrogen_auto' : rawTierKey);
+        : (rawTierKey === 'hydrogen_auto' || rawTierKey === 'neon_auto' || rawTierKey === 'carbon_auto' || rawTierKey === 'inherit' ? rawTierKey : 'hydrogen_auto');
       const tierHint = getSwarmTierHint(tierKey);
       const isSwarmActive = Boolean(sw && sw.active && sw.totalSpawned > 0);
 
@@ -17432,14 +17435,10 @@
       if (!s || s === 'ready') return 'Hydrogen';
       if (s.includes('local_ollama') || s.includes('ollama')) return L('Локальная GPU', 'Local GPU');
       if (s.includes('orchestrator_carbon')) return 'Orch · Carbon';
-      if (s.includes('orchestrator_argon')) return 'Orch · Argon';
       if (s.includes('orchestrator_neon') || s === 'orchestrator') return 'Orch · Neon';
       if (s.includes('hydrogen')) return 'Hydrogen';
       if (s.includes('neon')) return 'Neon';
       if (s.includes('carbon')) return 'Carbon';
-      if (s.includes('argon')) return 'Argon';
-      if (s.includes('claude')) return 'Claude Sonnet';
-      if (s.includes('flash')) return 'Flash 3.8';
       return String(raw);
     }
 
@@ -17830,12 +17829,9 @@
     function formatQuotaTierDisplay(tierKey) {
       const map = {
         hydrogen: 'Hydrogen',
-        flash: 'Flash 3.8',
         orchestrator: 'Orch',
         orchestrator_neon: 'Orch · Neon',
-        orchestrator_argon: 'Orch · Argon',
         orchestrator_carbon: 'Orch · Carbon',
-        argon: 'Argon',
         neon: 'Neon',
         carbon: 'Carbon',
       };
@@ -18860,7 +18856,7 @@
       const rawSwarmTier = s.swarmWorkerTier || 'hydrogen_auto';
       const activeSwarmTier = activeSubTier === 'pro' && rawSwarmTier === 'carbon_auto'
         ? 'neon_auto'
-        : (activeSubTier === 'pro' && rawSwarmTier === 'argon_auto' ? 'hydrogen_auto' : rawSwarmTier);
+        : (rawSwarmTier === 'hydrogen_auto' || rawSwarmTier === 'neon_auto' || rawSwarmTier === 'carbon_auto' || rawSwarmTier === 'inherit' ? rawSwarmTier : 'hydrogen_auto');
       document.querySelectorAll('#swarmWorkerTierGroup button').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.val === activeSwarmTier);
       });
@@ -20036,12 +20032,12 @@
       if (synLblEl) {
         synLblEl.title = cleanTier === 'ultra'
           ? L(
-              'Когда выбран Orchestrator (Neon / Carbon / Argon), штатный движок сам передаёт правки на Hydrogen (-24% квоты), поэтому на S/M лишние опросы не показываются',
-              'When Orchestrator (Neon / Carbon / Argon) is selected, the native engine delegates edits to Hydrogen (-24% quota), skipping extra S/M prompts'
+              'Когда выбран Orchestrator (Neon / Carbon), штатный движок сам передаёт правки на Hydrogen (-24% квоты), поэтому на S/M лишние опросы не показываются',
+              'When Orchestrator (Neon / Carbon) is selected, the native engine delegates edits to Hydrogen (-24% quota), skipping extra S/M prompts'
             )
           : L(
-              'Когда выбран Orchestrator (Neon / Argon), штатный движок сам передаёт правки на Hydrogen (-24% квоты), поэтому на S/M лишние опросы не показываются',
-              'When Orchestrator (Neon / Argon) is selected, the native engine delegates edits to Hydrogen (-24% quota), skipping extra S/M prompts'
+              'Когда выбран Orchestrator (Neon), штатный движок сам передаёт правки на Hydrogen (-24% квоты), поэтому на S/M лишние опросы не показываются',
+              'When Orchestrator (Neon) is selected, the native engine delegates edits to Hydrogen (-24% quota), skipping extra S/M prompts'
             );
       }
       const swHydBtn = document.getElementById('btnSwarmTierHydrogen');
@@ -20061,12 +20057,16 @@
     function setSubscriptionTier(tier) {
       const cleanTier = tier === 'ultra' ? 'ultra' : 'pro';
       const patch = { subscriptionTier: cleanTier };
-      if (cleanTier === 'pro') {
-        if (currentState.swarmWorkerTier === 'carbon_auto') {
-          patch.swarmWorkerTier = 'neon_auto';
-        } else if (currentState.swarmWorkerTier === 'argon_auto') {
-          patch.swarmWorkerTier = 'hydrogen_auto';
-        }
+      if (cleanTier === 'pro' && currentState.swarmWorkerTier === 'carbon_auto') {
+        patch.swarmWorkerTier = 'neon_auto';
+      } else if (
+        currentState.swarmWorkerTier &&
+        currentState.swarmWorkerTier !== 'hydrogen_auto' &&
+        currentState.swarmWorkerTier !== 'neon_auto' &&
+        currentState.swarmWorkerTier !== 'carbon_auto' &&
+        currentState.swarmWorkerTier !== 'inherit'
+      ) {
+        patch.swarmWorkerTier = 'hydrogen_auto';
       }
       void updateState(patch);
     }
@@ -43948,6 +43948,7 @@
       resizeObserver: null,
       rafId: 0,
       tiltTimer: 0,
+      settleTimer: 0,
       showSetup: false,
       setupDirty: false,
       setup: {
@@ -44057,7 +44058,7 @@
 
     function mtComputeHighlightBox(rect, el, vw, vh, dockTop) {
       if (!rect || rect.width <= 0 || rect.height <= 0) return null;
-      const pad = 6;
+      const pad = 8;
       const hud = document.getElementById('lgStickyHud');
       const wb = document.querySelector('.full-workspace-shell > .window-body');
       const inHud = Boolean(hud && el && typeof hud.contains === 'function' && hud.contains(el));
@@ -44070,8 +44071,9 @@
         : null;
 
       const dockLimit = (typeof dockTop === 'number' && Number.isFinite(dockTop)) ? Math.floor(dockTop - 4) : (vh - 4);
+      const wbTopUnclipped = Boolean(wbRect && rect.top >= wbRect.top - 1);
       const minTop = inWb && wbRect
-        ? Math.max(4, hudBottom + 2, Math.floor(wbRect.top) - 2)
+        ? Math.max(4, hudBottom + 2, Math.floor(wbRect.top) - (wbTopUnclipped ? pad : 2))
         : Math.max(4, hudBottom + 2);
       const maxBottom = inWb && wbRect
         ? Math.min(vh - 4, dockLimit, Math.ceil(wbRect.bottom) + 2)
@@ -44117,7 +44119,7 @@
         if (sRect && eRect && visHeight > 40 && eRect.height > 0) {
           const zoom = typeof uiGetElementZoom === 'function' ? uiGetElementZoom(el) : 1;
           const safeZoom = (Number.isFinite(zoom) && zoom > 0.25) ? zoom : 1;
-          const pad = 10;
+          const pad = 12;
           let deltaPx = 0;
           if (eRect.height >= visHeight - pad * 2) {
             deltaPx = eRect.top - (sRect.top + pad);
@@ -44474,9 +44476,18 @@
         subscriptionTier: cleanTier,
         confirmBeforeRun: draft.confirmBeforeRun !== false
       };
-      if (cleanTier === 'pro' && typeof currentState === 'object' && currentState) {
-        if (currentState.swarmWorkerTier === 'carbon_auto') patch.swarmWorkerTier = 'neon_auto';
-        else if (currentState.swarmWorkerTier === 'argon_auto') patch.swarmWorkerTier = 'hydrogen_auto';
+      if (typeof currentState === 'object' && currentState) {
+        if (cleanTier === 'pro' && currentState.swarmWorkerTier === 'carbon_auto') {
+          patch.swarmWorkerTier = 'neon_auto';
+        } else if (
+          currentState.swarmWorkerTier &&
+          currentState.swarmWorkerTier !== 'hydrogen_auto' &&
+          currentState.swarmWorkerTier !== 'neon_auto' &&
+          currentState.swarmWorkerTier !== 'carbon_auto' &&
+          currentState.swarmWorkerTier !== 'inherit'
+        ) {
+          patch.swarmWorkerTier = 'hydrogen_auto';
+        }
       }
       const presetKey = (draft.preset === 'eco' || draft.preset === 'turbo') ? draft.preset : 'balance';
       if (typeof UNIFIED_PRESETS === 'object' && UNIFIED_PRESETS && UNIFIED_PRESETS[presetKey] && typeof TOGGLE_PRESET_GROUPS === 'object' && TOGGLE_PRESET_GROUPS) {
@@ -44662,6 +44673,18 @@
 
       mtPositionOverlay();
       mtScheduleReposition();
+      if (_mascotTourState.settleTimer && typeof clearTimeout === 'function') {
+        clearTimeout(_mascotTourState.settleTimer);
+        _mascotTourState.settleTimer = 0;
+      }
+      if (typeof setTimeout === 'function') {
+        _mascotTourState.settleTimer = setTimeout(function () {
+          _mascotTourState.settleTimer = 0;
+          if (_mascotTourState.open && _mascotTourState.mode === 'running') {
+            mtPositionOverlay();
+          }
+        }, 220);
+      }
     }
 
     function mtGetFocusableTourElements(overlay) {
@@ -44899,6 +44922,10 @@
       if (_mascotTourState.tiltTimer) {
         clearTimeout(_mascotTourState.tiltTimer);
         _mascotTourState.tiltTimer = 0;
+      }
+      if (_mascotTourState.settleTimer && typeof clearTimeout === 'function') {
+        clearTimeout(_mascotTourState.settleTimer);
+        _mascotTourState.settleTimer = 0;
       }
       const overlay = document.getElementById('tunnelTourOverlay');
       if (overlay) {

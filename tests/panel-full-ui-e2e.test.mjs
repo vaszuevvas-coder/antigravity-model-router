@@ -1140,7 +1140,7 @@ test('1. Full Panel E2E: UI DOM click-through for themes, wizard, workspace, com
       await clickAndWaitState(`[data-action="setThreshold"][data-arg="${thr}"]`, (s) => s.heavyThreshold === thr, `heavyThreshold=${thr}`);
     }
     const selEvalPerf = evaluateSelectorMatchForTask({
-      modelProfile: normalizeModelProfile('Gemini 3.8 Flash'),
+      modelProfile: normalizeModelProfile('Gemini 4 Hydrogen (Low)'),
       grade: 'M',
       state: loadState(),
     });
@@ -1188,8 +1188,8 @@ test('1. Full Panel E2E: UI DOM click-through for themes, wizard, workspace, com
     assert.equal(dom.doc.getElementById('btnStrategyProArchitect').textContent, 'Neon');
     assert.equal(dom.doc.getElementById('heavyThresholdLabel').textContent, 'Порог Neon:');
     assert.equal(
-      dom.doc.querySelector('[data-action="setSwarmWorkerTier"][data-arg="argon_auto"]').getAttribute('data-min-tier'),
-      'ultra'
+      dom.doc.querySelector('[data-action="setSwarmWorkerTier"][data-arg="argon_auto"]'),
+      null
     );
     assert.equal(
       dom.doc.querySelector('[data-action="setSwarmWorkerTier"][data-arg="carbon_auto"]').getAttribute('data-min-tier'),
@@ -1202,19 +1202,17 @@ test('1. Full Panel E2E: UI DOM click-through for themes, wizard, workspace, com
     for (const wt of ['hydrogen_auto', 'neon_auto', 'inherit']) {
       await clickAndWaitState(`[data-action="setSwarmWorkerTier"][data-arg="${wt}"]`, (s) => s.swarmWorkerTier === wt, `proSwarmTier=${wt}`);
     }
-    // Pro backend sanitization clamps direct carbon_auto/argon_auto attempts
+    // Pro backend sanitization clamps direct carbon_auto attempts
     dom.doc.querySelector('[data-action="setSwarmWorkerTier"][data-arg="carbon_auto"]').click();
     await waitFor(() => loadState().swarmWorkerTier === 'neon_auto');
-    dom.doc.querySelector('[data-action="setSwarmWorkerTier"][data-arg="argon_auto"]').click();
-    await waitFor(() => loadState().swarmWorkerTier === 'hydrogen_auto');
 
-    // Switch to Ultra: unlocks full UI labels and all 5 swarm worker tiers
+    // Switch to Ultra: unlocks full UI labels and all 4 swarm worker tiers
     await clickAndWaitState('[data-action="setSubscriptionTier"][data-arg="ultra"]', (s) => s.subscriptionTier === 'ultra', 'sub ultra');
     assert.equal(dom.doc.body.getAttribute('data-subscription-tier'), 'ultra');
     assert.equal(gateNoteEl.style.display, 'none');
     assert.equal(dom.doc.getElementById('btnStrategyProArchitect').textContent, 'Neon / Carbon');
     assert.equal(dom.doc.getElementById('heavyThresholdLabel').textContent, 'Порог Neon/Carbon:');
-    for (const wt of ['hydrogen_auto', 'neon_auto', 'argon_auto', 'inherit', 'carbon_auto']) {
+    for (const wt of ['hydrogen_auto', 'neon_auto', 'inherit', 'carbon_auto']) {
       await clickAndWaitState(`[data-action="setSwarmWorkerTier"][data-arg="${wt}"]`, (s) => s.swarmWorkerTier === wt, `ultraSwarmTier=${wt}`);
     }
 

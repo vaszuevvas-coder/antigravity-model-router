@@ -23,7 +23,7 @@ import { DEPRECATED_STATE_KEYS, stripDeprecatedStateKeys } from '../core/router-
 import { buildWpfFloatingHudScript, isPidAlive } from '../core/floating-hud.mjs';
 import { DEFAULT_STATE } from '../sidecars/panel/lib/panel-state-skills.mjs';
 
-const ORCHESTRATOR_EXPLICIT_DEPTH_RE = /^Orchestrator\s*\(\s*(?:Neon|Carbon|Argon)\s*·\s*(?:Низкий|Средний|Высокий|XHigh)(?:\/(?:Низкий|Средний|Высокий|XHigh))?(?:\s*\/\s*(?:Neon|Carbon|Argon)\s*·\s*(?:Низкий|Средний|Высокий|XHigh)(?:\/(?:Низкий|Средний|Высокий|XHigh))?)*\s*\)$/i;
+const ORCHESTRATOR_EXPLICIT_DEPTH_RE = /^Orchestrator\s*\(\s*(?:Neon|Carbon)\s*·\s*(?:Низкий|Средний|Высокий|Сверхвысокий|XHigh)(?:\/(?:Низкий|Средний|Высокий|Сверхвысокий|XHigh))?(?:\s*\/\s*(?:Neon|Carbon)\s*·\s*(?:Низкий|Средний|Высокий|Сверхвысокий|XHigh)(?:\/(?:Низкий|Средний|Высокий|Сверхвысокий|XHigh))?)*\s*\)$/i;
 
 function assertNoBareOrchestrator(text, label) {
   for (const m of String(text || '').matchAll(/Orchestrator\s*\([^)]*\)/gi)) {
@@ -40,7 +40,7 @@ function assertNoBareStandaloneModel(text, label) {
   assert.ok(text.trim().length > 0, `${label}: expected non-empty string`);
   assertNoBareOrchestrator(text, label);
   const withoutOrchestrator = text.replace(/Orchestrator\s*\([^)]+\)/gi, 'ORCH_MODE');
-  const barePattern = /\b(Hydrogen|Neon|Carbon|Argon|Flash\s+3\.8|Flash(?!\s*3\.8))\b(?!\s*·\s*(?:Низкий|Средний|Высокий|XHigh)(?:\/(?:Низкий|Средний|Высокий|XHigh))?)/gi;
+  const barePattern = /\b(Hydrogen|Neon|Carbon)\b(?!\s*·\s*(?:Низкий|Средний|Высокий|Сверхвысокий|XHigh)(?:\/(?:Низкий|Средний|Высокий|Сверхвысокий|XHigh))?)/gi;
   const badMatches = [...withoutOrchestrator.matchAll(barePattern)].map((m) => m[0]);
   assert.deepEqual(
     badMatches,
@@ -61,19 +61,18 @@ test('Suite A: 3D Model Depth Invariant across full tensor, strategies, profiles
     'Gemini 4 Hydrogen (Medium)',
     'Gemini 4 Hydrogen (High)',
     'Gemini 4 Hydrogen (XHigh)',
+    'Gemini 4 Neon (Low)',
     'Gemini 4 Neon (Medium)',
     'Gemini 4 Neon (High)',
     'Gemini 4 Neon (XHigh)',
+    'Gemini 4 Carbon (Low)',
     'Gemini 4 Carbon (Medium)',
     'Gemini 4 Carbon (High)',
-    'Gemini 4 Argon (Medium)',
-    'Gemini 3.8 Flash',
     'Orchestrator (Neon)',
     'Orchestrator (Carbon)',
     'Оркестратор Gemini 4 Neon Extra High',
     'Orchestrator Gemini 4 Neon Low',
     'Оркестратор Gemini 4 Carbon Высокий',
-    'Оркестратор Gemini 4 Argon Средний',
   ];
   const profiles = profileInputs.map((name) => normalizeModelProfile(name));
 
@@ -95,12 +94,12 @@ test('Suite A: 3D Model Depth Invariant across full tensor, strategies, profiles
   assert.equal(orchNeonXHigh.isOrchestrator, true);
   assert.equal(orchNeonXHigh.plannerTier, 'neon');
   assert.equal(orchNeonXHigh.thinkingLevel, 'xhigh');
-  assert.equal(orchNeonXHigh.thinkingLevelRu, 'XHigh');
+  assert.equal(orchNeonXHigh.thinkingLevelRu, 'Сверхвысокий');
   assert.equal(orchNeonXHigh.label, 'Orchestrator (Neon · XHigh)');
-  assert.equal(orchNeonXHigh.displayRu, 'Оркестратор · Neon · XHigh');
+  assert.equal(orchNeonXHigh.displayRu, 'Оркестратор · Neon · Сверхвысокий');
   assert.equal(
     formatSelectorSnapshotForPrompt(orchNeonXHigh),
-    '[Active Selector: Оркестратор · Neon · XHigh]'
+    '[Active Selector: Оркестратор · Neon · Сверхвысокий]'
   );
   assert.equal(
     evaluateSelectorMatchForTask({
@@ -162,7 +161,7 @@ test('Suite A: 3D Model Depth Invariant across full tensor, strategies, profiles
     });
     assert.equal(resolvedOrchFromTr.id, 'gemini-orchestrator-neon');
     assert.equal(resolvedOrchFromTr.thinkingLevel, 'xhigh');
-    assert.equal(resolvedOrchFromTr.displayRu, 'Оркестратор · Neon · XHigh');
+    assert.equal(resolvedOrchFromTr.displayRu, 'Оркестратор · Neon · Сверхвысокий');
 
     const prevNodeTestCtx = process.env.NODE_TEST_CONTEXT;
     delete process.env.NODE_TEST_CONTEXT;
@@ -1010,12 +1009,12 @@ test('Suite F: AUD-046 & AUD-047 (prevent false Orchestrator promotion and respe
     );
     assert.doesNotMatch(offDeepEst.budgetHint, /\[Pre-Task Gate: ON/);
 
-    // SEAM-036: Smart-Synergy excludes Argon and Low/XHigh depths, allowing Hydrogen Medium/High and Orchestrator (Neon/Carbon Medium/High)
-    const argonOrch = normalizeModelProfile('Orchestrator (Argon · Medium)');
+    // SEAM-036: Smart-Synergy excludes Low/XHigh depths, allowing Hydrogen Medium/High and Orchestrator (Neon/Carbon Medium/High)
+    const orchNeonLow = normalizeModelProfile('Orchestrator (Neon · Low)');
     const hydroLow = normalizeModelProfile('Gemini 4 Hydrogen (Low)');
     const hydroXHigh = normalizeModelProfile('Gemini 4 Hydrogen (XHigh)');
     const hydroMed = normalizeModelProfile('Gemini 4 Hydrogen (Medium)');
-    for (const disProf of [argonOrch, hydroLow, hydroXHigh]) {
+    for (const disProf of [orchNeonLow, hydroLow, hydroXHigh]) {
       const pol = resolveEffectivePreTaskGatePolicy({
         state: { confirmBeforeRun: true, confirmThreshold: 'M', orchestratorSmartSynergy: true },
         modelProfile: disProf,

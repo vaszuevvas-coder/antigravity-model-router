@@ -543,9 +543,10 @@ test('11. UI & Server v3.21.0 sync: footer version, 32GB/64-thread controls, Swa
   for (const swMode of ['auto_all', 'always_ask']) {
     assert.ok(uiHtml.includes(`data-action="setSwarmMode" data-arg="${swMode}"`), `Swarm modes must include ${swMode}`);
   }
-  for (const swTier of ['neon_auto', 'argon_auto', 'carbon_auto']) {
+  for (const swTier of ['hydrogen_auto', 'neon_auto', 'carbon_auto', 'inherit']) {
     assert.ok(uiHtml.includes(`data-action="setSwarmWorkerTier" data-arg="${swTier}"`), `Swarm worker tiers must include ${swTier}`);
   }
+  assert.equal(uiHtml.includes('data-arg="argon_auto"'), false, 'Removed Argon tier must not appear in ui.html');
   assert.ok(uiHtml.includes('overallFirstPassPercent'), 'ui.html renderBayesian must surface CoDyn first-pass metrics');
 
   const { getBayesianSummary } = await import('../core/bayesian-router.mjs');
