@@ -209,18 +209,23 @@ export function withFileLockSync(targetPath, fn, options = {}) {
 
   while (Date.now() - startTime < maxWaitMs) {
     try {
-      mkdirSync(activeLockDir);
+      fs.mkdirSync(activeLockDir);
       consecutiveEnoentCount = 0;
       try {
-        writeFileSync(activeOwnerFile, ownerToken, 'utf-8');
+        fs.writeFileSync(activeOwnerFile, ownerToken, { encoding: 'utf-8', flag: 'wx' });
         acquired = true;
         break;
       } catch (writeErr) {
-        removePathWithRetry(activeLockDir, { recursive: true });
-        if (writeErr && writeErr.code === 'ENOENT' && existsSync(dir)) {
-          sleepSync(3 + Math.floor(Math.random() * 5));
-          continue;
+        if (writeErr && (writeErr.code === 'EEXIST' || writeErr.code === 'ENOENT')) {
+          if (writeErr.code === 'EEXIST' || existsSync(dir)) {
+            sleepSync(3 + Math.floor(Math.random() * 5));
+            continue;
+          }
+          throw writeErr;
         }
+        try {
+          fs.rmdirSync(activeLockDir);
+        } catch {}
         throw writeErr;
       }
     } catch (err) {
@@ -458,10 +463,6 @@ export function safeReadJsonSync(filePath, defaultFactory, options = {}) {
     return resolveDefault(defaultFactory);
   }
 
-  if (!existsSync(filePath)) {
-    return resolveDefault(defaultFactory);
-  }
-
   const maxAttempts = 5;
   let readOk = false;
   let ioError = false;
@@ -509,19 +510,10 @@ export function safeReadJsonSync(filePath, defaultFactory, options = {}) {
     return resolveDefault(defaultFactory);
   }
 
-  // Never recreate a file that was concurrently deleted before acquiring the lock
-  if (!existsSync(filePath)) {
-    return resolveDefault(defaultFactory);
-  }
-
   try {
     return withFileLockSync(
       filePath,
       () => {
-        if (!existsSync(filePath)) {
-          return resolveDefault(defaultFactory);
-        }
-
         let latestRaw = '';
         let latestReadOk = false;
         let lastLockReadErr = null;
@@ -576,6 +568,9 @@ export function safeReadJsonSync(filePath, defaultFactory, options = {}) {
       { maxWaitMs: lockWaitMs, createDir: false }
     );
   } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return resolveDefault(defaultFactory);
+    }
     if (throwOnIoError) {
       throw err;
     }

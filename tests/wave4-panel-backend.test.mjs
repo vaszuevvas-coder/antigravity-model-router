@@ -11,6 +11,7 @@ process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
 
 import { resolveTunnelCacheDir } from '../core/cache-dir.mjs';
 import { startSidecarPanel } from '../sidecars/panel/server.mjs';
+import { panelRuntime } from '../sidecars/panel/lib/panel-state-skills.mjs';
 import {
   safeGetRamCacheStatus,
   resolveActiveWorkspaceForPanel,
@@ -131,7 +132,7 @@ test('HIGH-38: /api/autocomplete resolves req via AsyncLocalStorage and aborts o
   const autoSnippet = serverSrc.slice(autoIdx, autoIdx + 4800);
   assert.match(autoSnippet, /req = resolveReq\(req\);/, '/api/autocomplete must call resolveReq(req)');
   assert.doesNotMatch(autoSnippet, /req\?\.res\?\.writableEnded/, 'invalid IncomingMessage.res.writableEnded check must be removed');
-  assert.match(autoSnippet, /req\?\.aborted \|\| req\?\.destroyed \|\| req\?\.socket\?\.destroyed/);
+  assert.match(autoSnippet, /req\?\.aborted \|\| \(req\?\.destroyed && !req\?\.complete\) \|\| req\?\.socket\?\.destroyed/);
 
   // Live 1-arg SidecarApp test: verify handler authorizes via AsyncLocalStorage req and honors pre-aborted/live socket disconnect
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunnel-w4-auto-'));
@@ -140,6 +141,8 @@ test('HIGH-38: /api/autocomplete resolves req via AsyncLocalStorage and aborts o
   fs.mkdirSync(wsDir, { recursive: true });
   fs.writeFileSync(statePath, JSON.stringify({ uiLanguage: 'ru', gpuEnabled: false }), 'utf8');
   const prevStateEnv = process.env.TUNNEL_TEST_STATE_PATH;
+  const prevGpuMod = panelRuntime.coreLocalGpu;
+  const prevGpuMtime = panelRuntime.coreLocalGpuMtimeMs;
   process.env.TUNNEL_TEST_STATE_PATH = statePath;
   const SdkApp = createSdkSingleArgSidecarAppClass();
   const handle = await startSidecarPanel({
@@ -159,6 +162,32 @@ test('HIGH-38: /api/autocomplete resolves req via AsyncLocalStorage and aborts o
     assert.equal(okRes.status, 200);
     assert.equal(okRes.data.ok, true);
 
+    // AUD-016: Real HTTP POST with stage:'gpu' and gpuEnabled:true must NOT falsely abort after body autoDestroy
+    fs.writeFileSync(statePath, JSON.stringify({ uiLanguage: 'ru', gpuEnabled: true }), 'utf8');
+    const gpuEnginePath = path.join(ROOT_DIR, 'core/local-gpu-engine.mjs');
+    panelRuntime.coreLocalGpuMtimeMs = fs.existsSync(gpuEnginePath) ? Number(fs.statSync(gpuEnginePath).mtimeMs) || 0 : 0;
+    panelRuntime.coreLocalGpu = {
+      getGpuStatusSnapshot: async () => ({ ok: true, available: true }),
+      generatePromptContinuation: async () => ({
+        ok: true,
+        continuation: ' продолжение',
+        model: 'mock-gpu',
+        latencyMs: 3,
+      }),
+    };
+    const gpuStageRes = await reqJson(baseUrl, '/api/autocomplete', 'POST', {
+      mode: 'suggest',
+      stage: 'gpu',
+      seq: 9,
+      draft: 'проверка',
+      rootDir: wsDir,
+    });
+    assert.equal(gpuStageRes.status, 200);
+    assert.equal(gpuStageRes.data.ok, true);
+    assert.notEqual(gpuStageRes.data.aborted, true, 'Real HTTP GPU autocomplete must not return aborted:true');
+    assert.equal(gpuStageRes.data.source, 'gpu');
+    assert.equal(gpuStageRes.data.continuation, ' продолжение');
+
     // Invalid foreign Origin must be rejected even under 1-arg SidecarApp
     const badRes = await reqJson(
       baseUrl,
@@ -170,6 +199,8 @@ test('HIGH-38: /api/autocomplete resolves req via AsyncLocalStorage and aborts o
     assert.equal(badRes.status, 403);
     assert.equal(badRes.data.ok, false);
   } finally {
+    panelRuntime.coreLocalGpu = prevGpuMod;
+    panelRuntime.coreLocalGpuMtimeMs = prevGpuMtime;
     if (prevStateEnv === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
     else process.env.TUNNEL_TEST_STATE_PATH = prevStateEnv;
     await handle.close();

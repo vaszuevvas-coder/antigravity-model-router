@@ -6,14 +6,15 @@
  */
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync, rmSync, statSync, unlinkSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import fs, { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
 import { maskTerminalOutput } from './obs-masker.mjs';
 import { atomicWriteJsonSync, safeReadJsonSync, withFileLockSync } from './safe-json.mjs';
 import { checkCommandSecurity } from './security-guard.mjs';
-import { createShadowCheckpoint, rollbackTurn } from './shadow-guard.mjs';
+import { createShadowCheckpoint, rollbackCheckpoint } from './shadow-guard.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..');
@@ -212,13 +213,13 @@ export function createShadowWorktree(opts = {}) {
   let evicted = [];
   try {
     withFileLockSync(paths.indexFile, () => {
-      const entries = loadIndex(paths.indexFile).filter((e) => e && e.worktreePath && existsSync(e.worktreePath));
+      const entries = loadIndex(paths.indexFile, { throwOnIoError: true }).filter((e) => e && e.worktreePath && existsSync(e.worktreePath));
       entries.unshift(entry);
       if (entries.length > MAX_WORKTREES) {
         evicted = entries.splice(MAX_WORKTREES);
       }
       atomicWriteJsonSync(paths.indexFile, { entries });
-    });
+    }, { maxWaitMs: 12000 });
   } catch (lockErr) {
     cleanupOrphanWorktree(wtDir, repoRoot);
     return {
@@ -275,11 +276,11 @@ export function listShadowWorktrees(workspaceRoot = '', opts = {}) {
   if (dirty) {
     try {
       withFileLockSync(paths.indexFile, () => {
-        const latest = loadIndex(paths.indexFile).filter(
+        const latest = loadIndex(paths.indexFile, { throwOnIoError: true }).filter(
           (e) => e && e.id && e.worktreePath && existsSync(e.worktreePath)
         );
         atomicWriteJsonSync(paths.indexFile, { entries: latest });
-      });
+      }, { maxWaitMs: 12000 });
     } catch {}
   }
   if (!wsFilter) return alive;
@@ -507,7 +508,7 @@ function computeDiffForEntry(entry, isEn) {
     return { ok: false, error: statusRes.stderr || (isEn ? 'Failed to inspect sandbox status' : 'Не удалось получить статус песочницы'), changedFiles: [] };
   }
 
-  const changedFiles = [];
+  const rawChangedFiles = [];
   const lines = statusRes.stdout ? statusRes.stdout.split(/\r?\n/) : [];
   for (const rawLine of lines) {
     if (!rawLine || rawLine.length < 4) continue;
@@ -520,17 +521,23 @@ function computeDiffForEntry(entry, isEn) {
       if (pair) {
         const oldSafe = validateSafeRelPath(pair.oldPath);
         const newSafe = validateSafeRelPath(pair.newPath);
+        if (code[1] === 'D') {
+          if (isRename && oldSafe) {
+            rawChangedFiles.push({ path: oldSafe, status: 'deleted' });
+          }
+          continue;
+        }
         if (isRename && oldSafe && newSafe && oldSafe !== newSafe) {
-          changedFiles.push({ path: oldSafe, status: 'deleted' });
-          changedFiles.push({ path: newSafe, status: 'created' });
+          rawChangedFiles.push({ path: oldSafe, status: 'deleted' });
+          rawChangedFiles.push({ path: newSafe, status: 'created' });
           continue;
         }
         if (isCopy && newSafe) {
-          changedFiles.push({ path: newSafe, status: 'created' });
+          rawChangedFiles.push({ path: newSafe, status: 'created' });
           continue;
         }
         if (newSafe) {
-          changedFiles.push({ path: newSafe, status: 'modified' });
+          rawChangedFiles.push({ path: newSafe, status: 'modified' });
           continue;
         }
       }
@@ -540,10 +547,42 @@ function computeDiffForEntry(entry, isEn) {
     if (!safeRel) continue;
     const isDeleted = code.includes('D');
     const isAdded = code.includes('?') || code.includes('A') || isCopy;
-    changedFiles.push({
+    rawChangedFiles.push({
       path: safeRel,
       status: isDeleted ? 'deleted' : (isAdded ? 'created' : 'modified'),
     });
+  }
+
+  // Deduplicate colliding paths so live status ('created'/'modified') wins over 'deleted',
+  // while preserving both entries when casing differs on Windows (case-only rename Foo.mjs -> foo.mjs).
+  const byCanonKey = new Map();
+  for (const item of rawChangedFiles) {
+    const key = process.platform === 'win32' ? item.path.toLowerCase() : item.path;
+    let slot = byCanonKey.get(key);
+    if (!slot) {
+      slot = { deleted: null, live: null };
+      byCanonKey.set(key, slot);
+    }
+    if (item.status === 'deleted') {
+      slot.deleted = item;
+    } else {
+      slot.live = slot.live && slot.live.status === 'created'
+        ? { path: item.path, status: 'created' }
+        : item;
+    }
+  }
+  const changedFiles = [];
+  for (const slot of byCanonKey.values()) {
+    if (slot.deleted && slot.live) {
+      if (slot.deleted.path !== slot.live.path) {
+        changedFiles.push(slot.deleted);
+      }
+      changedFiles.push(slot.live);
+    } else if (slot.deleted) {
+      changedFiles.push(slot.deleted);
+    } else if (slot.live) {
+      changedFiles.push(slot.live);
+    }
   }
 
   const statRes = runGit(['-c', 'core.quotepath=false', 'diff', '--stat', 'HEAD'], entry.worktreePath, 6000);
@@ -747,9 +786,27 @@ export function promoteShadowWorktree(opts = {}) {
       };
     }
 
+    const computeFileSha256Safe = (filePath, maxBytes = 2 * 1024 * 1024) => {
+      try {
+        const st = lstatSync(filePath);
+        if (!st.isFile() || st.size > maxBytes) return null;
+        return createHash('sha256').update(readFileSync(filePath)).digest('hex');
+      } catch {
+        return null;
+      }
+    };
+
+    const orderedOps = [
+      ...validatedOps.filter((op) => op.item.status === 'deleted'),
+      ...validatedOps.filter((op) => op.item.status !== 'deleted'),
+    ];
+
     // Pass 1b: create shadow checkpoints fail-closed before touching repoRoot
-    for (const op of validatedOps) {
+    for (const op of orderedOps) {
       if (op.targetIsDir) continue;
+      if (op.targetLst && op.targetLst.isFile()) {
+        op.preSha256 = computeFileSha256Safe(op.targetAbs);
+      }
       let cp = null;
       let cpError = '';
       try {
@@ -763,12 +820,13 @@ export function promoteShadowWorktree(opts = {}) {
       } catch (err) {
         cpError = String(err?.message || err);
       }
-      const needsBackup = Boolean(op.targetLst && op.targetLst.isFile());
       if (!cp) {
         failedFiles.push({
           path: op.item.path,
           error: cpError || 'Failed to create shadow backup checkpoint before promote',
         });
+      } else {
+        op.checkpoint = cp;
       }
     }
 
@@ -789,41 +847,80 @@ export function promoteShadowWorktree(opts = {}) {
       };
     }
 
-    // Pass 2: apply validated mutations
-    for (const op of validatedOps) {
+    // Pass 2: apply validated mutations (pure deletions strictly before creations/modifications)
+    const attemptedPaths = new Set();
+    const attemptedOps = [];
+    for (const op of orderedOps) {
       const { item, targetAbs, srcAbs, targetLst } = op;
       if (item.status === 'deleted') {
+        if (!targetLst) continue;
+        attemptedPaths.add(item.path);
+        attemptedOps.push(op);
         try {
-          if (targetLst) {
-            unlinkSync(targetAbs);
-            deletedFiles.push(item.path);
-          }
+          fs.unlinkSync(targetAbs);
+          deletedFiles.push(item.path);
         } catch (err) {
           failedFiles.push({ path: item.path, error: String(err?.message || err) });
+          break;
         }
       } else {
+        attemptedPaths.add(item.path);
+        attemptedOps.push(op);
         try {
-          mkdirSync(dirname(targetAbs), { recursive: true });
-          copyFileSync(srcAbs, targetAbs);
+          fs.mkdirSync(dirname(targetAbs), { recursive: true });
+          fs.copyFileSync(srcAbs, targetAbs);
           promotedFiles.push(item.path);
         } catch (err) {
           failedFiles.push({ path: item.path, error: String(err?.message || err) });
+          break;
         }
       }
     }
 
     if (failedFiles.length > 0) {
-      const hasMutated = promotedFiles.length > 0 || deletedFiles.length > 0;
-      let rollbackRes = { ok: true };
-      if (hasMutated) {
-        try {
-          rollbackRes = rollbackTurn(promoteTurnId, entry.repoRoot, { lang: safeOpts.lang }) || { ok: false, error: 'Rollback returned empty result' };
-        } catch (err) {
-          rollbackRes = { ok: false, error: String(err?.message || err) };
+      const rollbackErrors = [];
+      if (attemptedPaths.size > 0) {
+        const seenCpIds = new Set();
+        for (let i = attemptedOps.length - 1; i >= 0; i--) {
+          const op = attemptedOps[i];
+          const cp = op.checkpoint;
+          if (!cp || !cp.id) continue;
+          if (op.item.status !== 'deleted' && cp.filePath && op.targetAbs !== cp.filePath) {
+            try {
+              if (existsSync(op.targetAbs)) fs.unlinkSync(op.targetAbs);
+            } catch {}
+          }
+          if (seenCpIds.has(cp.id)) continue;
+          seenCpIds.add(cp.id);
+
+          // Skip writing onto an unmodified failed target (e.g. read-only EACCES on op itself)
+          const wasUnmodified = cp.existed
+            ? Boolean(op.preSha256 && computeFileSha256Safe(op.targetAbs) === op.preSha256)
+            : !existsSync(op.targetAbs);
+          if (wasUnmodified && !promotedFiles.includes(op.item.path) && !deletedFiles.includes(op.item.path)) {
+            continue;
+          }
+
+          let rbRes = null;
+          try {
+            rbRes = rollbackCheckpoint(cp.id, entry.repoRoot, { lang: safeOpts.lang });
+          } catch (rbErr) {
+            rbRes = { ok: false, error: String(rbErr?.message || rbErr) };
+          }
+          if (!rbRes || !rbRes.ok) {
+            const intactNow = cp.existed
+              ? Boolean(op.preSha256 && computeFileSha256Safe(op.targetAbs) === op.preSha256)
+              : !existsSync(op.targetAbs);
+            if (!intactNow) {
+              rollbackErrors.push(`${op.item.path}: ${String(rbRes?.error || 'Rollback failed')}`);
+            }
+          }
         }
       }
-      const rolledBack = Boolean(rollbackRes?.ok);
-      const rollbackError = rolledBack ? '' : String(rollbackRes?.error || (isEn ? 'Rollback failed' : 'Ошибка отката'));
+      const rolledBack = rollbackErrors.length === 0;
+      const rollbackError = rolledBack
+        ? ''
+        : (rollbackErrors.join('; ') || (isEn ? 'Rollback failed' : 'Ошибка отката'));
       return {
         ok: false,
         id: entry.id,

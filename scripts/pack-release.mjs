@@ -21,10 +21,11 @@ const __dirname = path.dirname(__filename);
 const DEFAULT_REPO_ROOT = path.resolve(__dirname, '..');
 
 const MANAGED_DIRS = ['agents', 'assets', 'core', 'rules', 'sidecars', 'skills'];
-const ROOT_FILES = [
+export const ROOT_FILES = [
   'plugin.json',
   'package.json',
   'hooks.json',
+  'models-catalog.json',
   'README.md',
   'CHANGELOG.md',
   'CHANGELOG.ru.md',
@@ -68,7 +69,7 @@ const UNINSTALL_BAT_CONTENT = [
   'call :FIND_NODE',
   '',
   'if not defined NODE_EXE (',
-  '  echo [ОШИБКА] Node.js не найден. Запустите Setup.exe с параметром --uninstall или удалите папку плагина вручную.',
+  '  echo [ОШИБКА] Node.js v22+ не найден. Запустите Setup.exe с параметром --uninstall или удалите папку плагина вручную.',
   '  if "!SILENT_MODE!"=="0" pause',
   '  exit /b 1',
   ')',
@@ -88,20 +89,34 @@ const UNINSTALL_BAT_CONTENT = [
   ':FIND_NODE',
   'set "NODE_EXE="',
   'for /f "delims=" %%P in (\'where node.exe 2^>nul\') do (',
-  '  if not defined NODE_EXE if exist "%%~P" set "NODE_EXE=%%~P"',
+  '  if not defined NODE_EXE call :CHECK_NODE_CANDIDATE "%%~P"',
   ')',
   'if defined NODE_EXE goto :EOF',
-  'for %%D in (',
-  '  "%ProgramFiles%\\nodejs"',
-  '  "%ProgramFiles(x86)%\\nodejs"',
-  '  "%LOCALAPPDATA%\\Programs\\nodejs"',
-  '  "%NVM_SYMLINK%"',
-  '  "%VOLTA_HOME%\\bin"',
-  '  "%USERPROFILE%\\scoop\\apps\\nodejs\\current"',
-  '  "%USERPROFILE%\\scoop\\apps\\nodejs-lts\\current"',
-  ') do (',
-  '  if not defined NODE_EXE if not "%%~D"=="" if exist "%%~D\\node.exe" set "NODE_EXE=%%~D\\node.exe"',
-  ')',
+  'if defined ProgramFiles call :CHECK_NODE_DIR "%ProgramFiles%\\nodejs"',
+  'if defined ProgramFiles(x86) call :CHECK_NODE_DIR "%ProgramFiles(x86)%\\nodejs"',
+  'if defined LOCALAPPDATA call :CHECK_NODE_DIR "%LOCALAPPDATA%\\Programs\\nodejs"',
+  'if defined NVM_SYMLINK call :CHECK_NODE_DIR "%NVM_SYMLINK%"',
+  'if defined VOLTA_HOME call :CHECK_NODE_DIR "%VOLTA_HOME%\\bin"',
+  'if defined USERPROFILE call :CHECK_NODE_DIR "%USERPROFILE%\\scoop\\apps\\nodejs\\current"',
+  'if defined USERPROFILE call :CHECK_NODE_DIR "%USERPROFILE%\\scoop\\apps\\nodejs-lts\\current"',
+  'goto :EOF',
+  '',
+  ':CHECK_NODE_DIR',
+  'if defined NODE_EXE goto :EOF',
+  'if "%~1"=="" goto :EOF',
+  'call :CHECK_NODE_CANDIDATE "%~1\\node.exe"',
+  'goto :EOF',
+  '',
+  ':CHECK_NODE_CANDIDATE',
+  'if defined NODE_EXE goto :EOF',
+  'if "%~1"=="" goto :EOF',
+  'if not exist "%~1" goto :EOF',
+  'set "_NODE_MAJOR="',
+  'for /f "usebackq tokens=1 delims=v." %%V in (`""%~1" -v" 2^>nul`) do set "_NODE_MAJOR=%%V"',
+  'if not defined _NODE_MAJOR goto :EOF',
+  'for /f "delims=0123456789" %%X in ("!_NODE_MAJOR!") do goto :EOF',
+  'if !_NODE_MAJOR! GEQ 22 set "NODE_EXE=%~1"',
+  'set "_NODE_MAJOR="',
   'goto :EOF',
   '',
 ].join('\r\n');
@@ -121,7 +136,7 @@ const UNINSTALL_BAT_EN_CONTENT = [
   'call :FIND_NODE',
   '',
   'if not defined NODE_EXE (',
-  '  echo [ERROR] Node.js was not found. Run Setup.exe --uninstall or delete the plugin folder manually.',
+  '  echo [ERROR] Node.js v22+ was not found. Run Setup.exe --uninstall or delete the plugin folder manually.',
   '  if "!SILENT_MODE!"=="0" pause',
   '  exit /b 1',
   ')',
@@ -141,20 +156,34 @@ const UNINSTALL_BAT_EN_CONTENT = [
   ':FIND_NODE',
   'set "NODE_EXE="',
   'for /f "delims=" %%P in (\'where node.exe 2^>nul\') do (',
-  '  if not defined NODE_EXE if exist "%%~P" set "NODE_EXE=%%~P"',
+  '  if not defined NODE_EXE call :CHECK_NODE_CANDIDATE "%%~P"',
   ')',
   'if defined NODE_EXE goto :EOF',
-  'for %%D in (',
-  '  "%ProgramFiles%\\nodejs"',
-  '  "%ProgramFiles(x86)%\\nodejs"',
-  '  "%LOCALAPPDATA%\\Programs\\nodejs"',
-  '  "%NVM_SYMLINK%"',
-  '  "%VOLTA_HOME%\\bin"',
-  '  "%USERPROFILE%\\scoop\\apps\\nodejs\\current"',
-  '  "%USERPROFILE%\\scoop\\apps\\nodejs-lts\\current"',
-  ') do (',
-  '  if not defined NODE_EXE if not "%%~D"=="" if exist "%%~D\\node.exe" set "NODE_EXE=%%~D\\node.exe"',
-  ')',
+  'if defined ProgramFiles call :CHECK_NODE_DIR "%ProgramFiles%\\nodejs"',
+  'if defined ProgramFiles(x86) call :CHECK_NODE_DIR "%ProgramFiles(x86)%\\nodejs"',
+  'if defined LOCALAPPDATA call :CHECK_NODE_DIR "%LOCALAPPDATA%\\Programs\\nodejs"',
+  'if defined NVM_SYMLINK call :CHECK_NODE_DIR "%NVM_SYMLINK%"',
+  'if defined VOLTA_HOME call :CHECK_NODE_DIR "%VOLTA_HOME%\\bin"',
+  'if defined USERPROFILE call :CHECK_NODE_DIR "%USERPROFILE%\\scoop\\apps\\nodejs\\current"',
+  'if defined USERPROFILE call :CHECK_NODE_DIR "%USERPROFILE%\\scoop\\apps\\nodejs-lts\\current"',
+  'goto :EOF',
+  '',
+  ':CHECK_NODE_DIR',
+  'if defined NODE_EXE goto :EOF',
+  'if "%~1"=="" goto :EOF',
+  'call :CHECK_NODE_CANDIDATE "%~1\\node.exe"',
+  'goto :EOF',
+  '',
+  ':CHECK_NODE_CANDIDATE',
+  'if defined NODE_EXE goto :EOF',
+  'if "%~1"=="" goto :EOF',
+  'if not exist "%~1" goto :EOF',
+  'set "_NODE_MAJOR="',
+  'for /f "usebackq tokens=1 delims=v." %%V in (`""%~1" -v" 2^>nul`) do set "_NODE_MAJOR=%%V"',
+  'if not defined _NODE_MAJOR goto :EOF',
+  'for /f "delims=0123456789" %%X in ("!_NODE_MAJOR!") do goto :EOF',
+  'if !_NODE_MAJOR! GEQ 22 set "NODE_EXE=%~1"',
+  'set "_NODE_MAJOR="',
   'goto :EOF',
   '',
 ].join('\r\n');
@@ -194,6 +223,8 @@ export function createSanitizedDefaultState(rawState = {}) {
     gpuMaxVramMb: 4096,
     gpuContextTokens: 4096,
     gpuPostEditCritic: true,
+    gpuMoeOptIn: false,
+    sentinelSleepConsolidator: true,
     cpuMaxThreads: 6,
     lspBridgeEnabled: true,
     sqliteKnowledgeEnabled: true,
@@ -565,18 +596,73 @@ export function buildIconBuffer() {
   return Buffer.concat([header, ...dibs]);
 }
 
-function copyFilteredDir(srcDir, destDir) {
-  fs.mkdirSync(destDir, { recursive: true });
-  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
-    if (SKIP_DIR_NAMES.has(entry.name) || SKIP_FILE_NAMES.has(entry.name)) continue;
-    if (entry.name.endsWith('.log')) continue;
-    const srcPath = path.join(srcDir, entry.name);
-    const destPath = path.join(destDir, entry.name);
-    if (entry.isDirectory()) {
-      copyFilteredDir(srcPath, destPath);
-    } else {
-      fs.copyFileSync(srcPath, destPath);
+export function copyFilteredDir(srcDir, destDir, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  let realRepoRoot = '';
+  try {
+    realRepoRoot = fs.realpathSync(opts.repoRoot || srcDir);
+  } catch {
+    realRepoRoot = path.resolve(opts.repoRoot || srcDir);
+  }
+  const visitedRealDirs = opts.visitedRealDirs instanceof Set ? opts.visitedRealDirs : new Set();
+
+  let realSrcDir = '';
+  try {
+    realSrcDir = fs.realpathSync(srcDir);
+  } catch {
+    return;
+  }
+  const normDirKey = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const isInsideRepoRoot = (candidateRealPath) => {
+    const rootCmp = normDirKey(realRepoRoot);
+    const candCmp = normDirKey(candidateRealPath);
+    const rel = path.relative(rootCmp, candCmp);
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  };
+
+  if (!isInsideRepoRoot(realSrcDir)) return;
+  const srcKey = normDirKey(realSrcDir);
+  if (visitedRealDirs.has(srcKey)) return;
+  visitedRealDirs.add(srcKey);
+
+  try {
+    fs.mkdirSync(destDir, { recursive: true });
+    for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+      if (SKIP_DIR_NAMES.has(entry.name) || SKIP_FILE_NAMES.has(entry.name)) continue;
+      if (entry.name.endsWith('.log')) continue;
+      const srcPath = path.join(srcDir, entry.name);
+      const destPath = path.join(destDir, entry.name);
+
+      if (entry.isSymbolicLink()) {
+        let realTarget = '';
+        let targetStat = null;
+        try {
+          realTarget = fs.realpathSync(srcPath);
+          targetStat = fs.statSync(realTarget);
+        } catch {
+          continue;
+        }
+        if (!isInsideRepoRoot(realTarget) || realTarget.endsWith('.log')) continue;
+        const relSegments = path.relative(realRepoRoot, realTarget).split(/[\\/]+/).filter(Boolean);
+        if (relSegments.some((seg) => SKIP_DIR_NAMES.has(seg) || SKIP_FILE_NAMES.has(seg))) continue;
+
+        if (targetStat.isDirectory()) {
+          if (visitedRealDirs.has(normDirKey(realTarget))) continue;
+          copyFilteredDir(realTarget, destPath, { repoRoot: realRepoRoot, visitedRealDirs });
+        } else if (targetStat.isFile()) {
+          fs.copyFileSync(realTarget, destPath);
+        }
+        continue;
+      }
+
+      if (entry.isDirectory()) {
+        copyFilteredDir(srcPath, destPath, { repoRoot: realRepoRoot, visitedRealDirs });
+      } else if (entry.isFile()) {
+        fs.copyFileSync(srcPath, destPath);
+      }
     }
+  } finally {
+    visitedRealDirs.delete(srcKey);
   }
 }
 
@@ -897,6 +983,31 @@ namespace AntigravityModelRouterSetup
             return fallbackNode;
         }
 
+        internal static bool IsNode22OrNewer(string nodeExe, out string detectedVersion)
+        {
+            detectedVersion = "";
+            if (string.IsNullOrEmpty(nodeExe) || !File.Exists(nodeExe)) return false;
+            detectedVersion = GetNodeVersion(nodeExe);
+            int nodeMajor = ParseNodeMajorVersion(detectedVersion);
+            if (!string.IsNullOrEmpty(nodeExe) && nodeMajor >= 22)
+            {
+                return true;
+            }
+            return false;
+        }
+
+        internal static bool IsNode22OrNewer(string nodeExe)
+        {
+            string ver;
+            return IsNode22OrNewer(nodeExe, out ver);
+        }
+
+        internal static string FindNode22Executable()
+        {
+            string cand = FindNodeExecutable();
+            return IsNode22OrNewer(cand) ? cand : "";
+        }
+
         internal static string GetNodeVersion(string nodeExe)
         {
             if (string.IsNullOrEmpty(nodeExe) || !File.Exists(nodeExe)) return "";
@@ -1113,9 +1224,8 @@ namespace AntigravityModelRouterSetup
 
             if (opts.Uninstall)
             {
-                string nodeVer = !string.IsNullOrEmpty(nodeExe) ? GetNodeVersion(nodeExe) : "";
-                int nodeMajor = ParseNodeMajorVersion(nodeVer);
-                if (!string.IsNullOrEmpty(nodeExe) && nodeMajor >= 22)
+                string nodeVer = "";
+                if (IsNode22OrNewer(nodeExe, out nodeVer))
                 {
                     string tempDir = "";
                     try
@@ -1150,15 +1260,30 @@ namespace AntigravityModelRouterSetup
                 return UninstallFallbackWithoutNode(targetDir, log);
             }
 
-            if (string.IsNullOrEmpty(nodeExe))
+            string installNodeVer = "";
+            if (!IsNode22OrNewer(nodeExe, out installNodeVer))
             {
                 if (opts.Silent && HasWinget())
                 {
-                    if (log != null) log(T("[i] Node.js не найден. Установка OpenJS.NodeJS.LTS через winget...", "[i] Node.js not found. Installing OpenJS.NodeJS.LTS via winget..."));
+                    if (log != null)
+                    {
+                        if (string.IsNullOrEmpty(nodeExe))
+                        {
+                            log(T("[i] Node.js не найден. Установка OpenJS.NodeJS.LTS через winget...", "[i] Node.js not found. Installing OpenJS.NodeJS.LTS via winget..."));
+                        }
+                        else
+                        {
+                            log(T("[i] Обнаружен Node.js ", "[i] Detected Node.js ") + (installNodeVer.Length > 0 ? installNodeVer : "< v22") + T(" (требуется v22+). Установка OpenJS.NodeJS.LTS через winget...", " (v22+ required). Installing OpenJS.NodeJS.LTS via winget..."));
+                        }
+                    }
                     RunExternalProcess("winget", "install --id OpenJS.NodeJS.LTS -e --silent --accept-package-agreements --accept-source-agreements", "", log);
-                    nodeExe = FindNodeExecutable();
+                    nodeExe = FindNode22Executable();
                 }
-                if (string.IsNullOrEmpty(nodeExe))
+                else
+                {
+                    nodeExe = "";
+                }
+                if (!IsNode22OrNewer(nodeExe))
                 {
                     if (log != null) log(T("[ОШИБКА] Node.js v22+ не найден. Установите Node.js LTS с https://nodejs.org/", "[ERROR] Node.js v22+ was not found. Install Node.js LTS from https://nodejs.org/"));
                     return 2;
@@ -1180,6 +1305,129 @@ namespace AntigravityModelRouterSetup
             }
         }
 
+        internal static string ReadPluginManifestName(string pluginJsonPath)
+        {
+            if (string.IsNullOrEmpty(pluginJsonPath) || !File.Exists(pluginJsonPath)) return null;
+            try
+            {
+                FileInfo fi = new FileInfo(pluginJsonPath);
+                if (fi.Length <= 0 || fi.Length > 1024 * 1024) return "";
+                string raw = File.ReadAllText(pluginJsonPath, Encoding.UTF8);
+                if (string.IsNullOrWhiteSpace(raw)) return "";
+                raw = raw.TrimStart('\\uFEFF').Trim();
+                if (!raw.StartsWith("{") || !raw.EndsWith("}")) return "";
+
+                int i = 0;
+                int n = raw.Length;
+                int depth = 0;
+                while (i < n)
+                {
+                    char c = raw[i];
+                    if (c == '"')
+                    {
+                        StringBuilder sb = new StringBuilder();
+                        i++;
+                        bool closed = false;
+                        while (i < n)
+                        {
+                            char sc = raw[i];
+                            if (sc == '\\\\')
+                            {
+                                i++;
+                                if (i >= n) return "";
+                                char esc = raw[i];
+                                if (esc == '"' || esc == '\\\\' || esc == '/') sb.Append(esc);
+                                else if (esc == 'n') sb.Append('\\n');
+                                else if (esc == 'r') sb.Append('\\r');
+                                else if (esc == 't') sb.Append('\\t');
+                                else if (esc == 'u' && i + 4 < n)
+                                {
+                                    int hexVal;
+                                    if (int.TryParse(raw.Substring(i + 1, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out hexVal))
+                                    {
+                                        sb.Append((char)hexVal);
+                                        i += 4;
+                                    }
+                                }
+                                else sb.Append(esc);
+                            }
+                            else if (sc == '"')
+                            {
+                                closed = true;
+                                i++;
+                                break;
+                            }
+                            else
+                            {
+                                sb.Append(sc);
+                            }
+                            i++;
+                        }
+                        if (!closed) return "";
+                        if (depth == 1)
+                        {
+                            int j = i;
+                            while (j < n && char.IsWhiteSpace(raw[j])) j++;
+                            if (j < n && raw[j] == ':')
+                            {
+                                string key = sb.ToString();
+                                i = j + 1;
+                                while (i < n && char.IsWhiteSpace(raw[i])) i++;
+                                if (key == "name" && i < n && raw[i] == '"')
+                                {
+                                    StringBuilder valSb = new StringBuilder();
+                                    i++;
+                                    while (i < n)
+                                    {
+                                        char vc = raw[i];
+                                        if (vc == '\\\\')
+                                        {
+                                            i++;
+                                            if (i >= n) return "";
+                                            char vesc = raw[i];
+                                            if (vesc == 'u' && i + 4 < n)
+                                            {
+                                                int vhex;
+                                                if (int.TryParse(raw.Substring(i + 1, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out vhex))
+                                                {
+                                                    valSb.Append((char)vhex);
+                                                    i += 4;
+                                                }
+                                            }
+                                            else
+                                            {
+                                                valSb.Append(vesc);
+                                            }
+                                        }
+                                        else if (vc == '"')
+                                        {
+                                            return valSb.ToString();
+                                        }
+                                        else
+                                        {
+                                            valSb.Append(vc);
+                                        }
+                                        i++;
+                                    }
+                                    return "";
+                                }
+                                continue;
+                            }
+                        }
+                        continue;
+                    }
+                    if (c == '{' || c == '[') depth++;
+                    else if (c == '}' || c == ']') depth--;
+                    i++;
+                }
+                return "";
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
         internal static bool IsSafeUninstallTarget(string targetDir)
         {
             if (string.IsNullOrEmpty(targetDir)) return false;
@@ -1190,10 +1438,25 @@ namespace AntigravityModelRouterSetup
             {
                 return false;
             }
-            if (File.Exists(Path.Combine(full, "plugin.json"))) return true;
+            string pluginJsonPath = Path.Combine(full, "plugin.json");
+            if (File.Exists(pluginJsonPath))
+            {
+                string manifestName = ReadPluginManifestName(pluginJsonPath);
+                if (string.Equals(manifestName, PluginName, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+                if (!string.IsNullOrEmpty(manifestName))
+                {
+                    return false;
+                }
+            }
             if (string.Equals(Path.GetFileName(full), PluginName, StringComparison.OrdinalIgnoreCase))
             {
-                return File.Exists(Path.Combine(full, "router-state.json")) || File.Exists(Path.Combine(full, "hooks.json"));
+                return File.Exists(Path.Combine(full, "router-state.json"))
+                    || File.Exists(Path.Combine(full, "hooks.json"))
+                    || File.Exists(Path.Combine(full, "mcp_config.json"))
+                    || File.Exists(Path.Combine(full, Path.Combine("core", "hook-runner.mjs")));
             }
             return false;
         }
@@ -1548,16 +1811,23 @@ namespace AntigravityModelRouterSetup
             _btnUninstall.Enabled = !_busy && Directory.Exists(_targetDir);
 
             string nodeExe = Program.FindNodeExecutable();
-            if (!string.IsNullOrEmpty(nodeExe))
+            string nodeVer = "";
+            if (Program.IsNode22OrNewer(nodeExe, out nodeVer))
             {
-                string ver = Program.GetNodeVersion(nodeExe);
-                _lblNodeStatus.Text = Program.T("Найден (", "Found (") + (ver.Length > 0 ? ver : nodeExe) + ")";
+                _lblNodeStatus.Text = Program.T("Найден (", "Found (") + (nodeVer.Length > 0 ? nodeVer : nodeExe) + ")";
+            }
+            else if (!string.IsNullOrEmpty(nodeExe))
+            {
+                string oldLabel = nodeVer.Length > 0 ? nodeVer : "< v22";
+                _lblNodeStatus.Text = Program.HasWinget()
+                    ? Program.T("Устаревший " + oldLabel + " (требуется v22+, доступно обновление через winget)", "Outdated " + oldLabel + " (v22+ required, winget upgrade available)")
+                    : Program.T("Устаревший " + oldLabel + " (требуется Node.js v22+ LTS)", "Outdated " + oldLabel + " (Node.js v22+ LTS required)");
             }
             else
             {
                 _lblNodeStatus.Text = Program.HasWinget()
                     ? Program.T("Не найден (доступна автоустановка через winget)", "Not found (auto-install via winget available)")
-                    : Program.T("Не найден (требуется Node.js LTS)", "Not found (Node.js LTS required)");
+                    : Program.T("Не найден (требуется Node.js v22+ LTS)", "Not found (Node.js v22+ LTS required)");
             }
 
             string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -1649,18 +1919,19 @@ namespace AntigravityModelRouterSetup
         {
             if (_busy) return;
             string nodeExe = Program.FindNodeExecutable();
+            string detectedVer = "";
             bool installWingetNode = false;
-            if (string.IsNullOrEmpty(nodeExe))
+            if (!Program.IsNode22OrNewer(nodeExe, out detectedVer))
             {
                 if (!Program.HasWinget())
                 {
                     MessageBox.Show(
                         this,
                         Program.T(
-                            "Node.js не найден в системе. Пожалуйста, установите Node.js LTS с сайта https://nodejs.org/ и повторите запуск.",
-                            "Node.js was not found on this system. Please install Node.js LTS from https://nodejs.org/ and retry."
+                            "Требуется Node.js v22+ LTS" + (detectedVer.Length > 0 ? " (обнаружен " + detectedVer + "). " : ". ") + "Пожалуйста, установите актуальный Node.js LTS с сайта https://nodejs.org/ и повторите запуск.",
+                            "Node.js v22+ LTS is required" + (detectedVer.Length > 0 ? " (detected " + detectedVer + "). " : ". ") + "Please install current Node.js LTS from https://nodejs.org/ and retry."
                         ),
-                        Program.T("Требуется Node.js", "Node.js required"),
+                        Program.T("Требуется Node.js v22+", "Node.js v22+ required"),
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Warning
                     );
@@ -1669,10 +1940,10 @@ namespace AntigravityModelRouterSetup
                 DialogResult ans = MessageBox.Show(
                     this,
                     Program.T(
-                        "Для работы плагина требуется Node.js LTS.\\nУстановить OpenJS.NodeJS.LTS автоматически через winget прямо сейчас?",
-                        "Node.js LTS is required to run this plugin.\\nInstall OpenJS.NodeJS.LTS automatically via winget now?"
+                        "Для работы плагина требуется Node.js v22+ LTS" + (detectedVer.Length > 0 ? " (сейчас " + detectedVer + ").\\n" : ".\\n") + "Установить OpenJS.NodeJS.LTS автоматически через winget прямо сейчас?",
+                        "Node.js v22+ LTS is required to run this plugin" + (detectedVer.Length > 0 ? " (currently " + detectedVer + ").\\n" : ".\\n") + "Install OpenJS.NodeJS.LTS automatically via winget now?"
                     ),
-                    Program.T("Автоустановка Node.js", "Auto-install Node.js"),
+                    Program.T("Автоустановка Node.js LTS", "Auto-install Node.js LTS"),
                     MessageBoxButtons.YesNo,
                     MessageBoxIcon.Question
                 );
@@ -1850,7 +2121,7 @@ export function buildReleasePackages(rawOpts = {}) {
     for (const dirName of MANAGED_DIRS) {
       const srcSub = path.join(repoRoot, dirName);
       if (fs.existsSync(srcSub)) {
-        copyFilteredDir(srcSub, path.join(stageDir, dirName));
+        copyFilteredDir(srcSub, path.join(stageDir, dirName), { repoRoot });
       }
     }
 

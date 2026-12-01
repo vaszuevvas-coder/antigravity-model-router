@@ -1446,6 +1446,14 @@ export async function startSidecarPanel(options = {}) {
       }
       if (!targetPeers) targetPeers = hub.getFederatedWorkspaces(activeWs).map((p) => p.path);
       const res = hub.setFederatedWorkspaces(activeWs, targetPeers);
+      if (!res || res.ok === false) {
+        return {
+          ok: false,
+          error: res?.error || pickLang(lang, 'Ошибка обновления федерации репозиториев', 'Failed to update repository federation'),
+          peers: hub.getFederatedWorkspaces(activeWs),
+          stats: hub.getStats(activeWs),
+        };
+      }
       const nextState = saveState({
         federatedWorkspaces: Array.isArray(res.peers) ? res.peers.map((p) => p.path) : [],
       });
@@ -2036,7 +2044,7 @@ export async function startSidecarPanel(options = {}) {
       const { RamMemoryEngine } = await import('../../core/ram-memory-engine.mjs');
       const { computeCacheWarmthStatus } = await import('../../core/quota-pacer.mjs');
       const { getSessionReuseSummary, getSessionVerificationFreshness } = await import('../../core/completion-gates.mjs');
-      const tmpEngine = new RamMemoryEngine({ budgetMb: 256 });
+      const tmpEngine = new RamMemoryEngine({ budgetMb: 256, startWatcher: false });
       let graphReport = null;
       try {
         graphReport = tmpEngine.queryKnowledgeGraph(activeWs, {
@@ -2171,7 +2179,7 @@ export async function startSidecarPanel(options = {}) {
   const getOrCreateFallbackGraphEngine = async (activeWs, { forceRefresh = false } = {}) => {
     if (shouldBypassHostDaemonForGraph(activeWs)) {
       const { RamMemoryEngine } = await import('../../core/ram-memory-engine.mjs');
-      const ephEngine = new RamMemoryEngine({ budgetMb: 256 });
+      const ephEngine = new RamMemoryEngine({ budgetMb: 256, startWatcher: false });
       let released = false;
       return {
         engine: ephEngine,
@@ -2200,7 +2208,7 @@ export async function startSidecarPanel(options = {}) {
     const myGen = ++fallbackGraphGen;
     const initPromise = (async () => {
       const { RamMemoryEngine } = await import('../../core/ram-memory-engine.mjs');
-      const nextEngine = new RamMemoryEngine({ budgetMb: 256 });
+      const nextEngine = new RamMemoryEngine({ budgetMb: 256, startWatcher: false });
       const entry = { engine: nextEngine, wsPath: activeWs, updatedAt: Date.now(), activeUsers: 0, retired: false };
       if (myGen !== fallbackGraphGen) {
         entry.retired = true;
@@ -2355,7 +2363,7 @@ export async function startSidecarPanel(options = {}) {
 
       const { engine, release } = await getOrCreateFallbackGraphEngine(activeWs, { forceRefresh: false });
       try {
-        const res = engine.findGraphPath(activeWs, from, to, { maxDepth, direction });
+        const res = engine.findGraphPath(activeWs, from, to, { maxDepth, direction, startWatcher: false });
         return {
           ok: true,
           found: Boolean(res?.found),
@@ -3349,7 +3357,7 @@ export async function startSidecarPanel(options = {}) {
           return { ...daemonRes, gpu: snap, viaDaemon: true };
         }
         const { RamMemoryEngine } = await import('../../core/ram-memory-engine.mjs');
-        const ram = new RamMemoryEngine();
+        const ram = new RamMemoryEngine({ startWatcher: false });
         try {
           const warmRes = await ram.warmWorkspaceAsync(wsRoot, { startWatcher: false });
           const ws = warmRes?.files
@@ -3731,7 +3739,7 @@ export async function startSidecarPanel(options = {}) {
           try { ac.abort(); } catch {}
         }
       };
-      if (req?.aborted || req?.destroyed || req?.socket?.destroyed) {
+      if (req?.aborted || (req?.destroyed && !req?.complete) || req?.socket?.destroyed) {
         onClientAbort();
       }
       if (req && typeof req.on === 'function') {
@@ -4005,7 +4013,7 @@ export async function startSidecarPanel(options = {}) {
     const triggerClientAbort = () => {
       if (!reqAbort.signal.aborted) reqAbort.abort('client_disconnected');
     };
-    if (activeReq?.aborted || activeReq?.destroyed || activeReq?.socket?.destroyed) {
+    if (activeReq?.aborted || (activeReq?.destroyed && !activeReq?.complete) || activeReq?.socket?.destroyed) {
       triggerClientAbort();
     }
     const onReqAborted = () => triggerClientAbort();
@@ -4783,9 +4791,20 @@ export async function startSidecarPanel(options = {}) {
   if (app && typeof app.close === 'function') {
     const origClose = app.close.bind(app);
     app.close = async (...args) => {
+      cleanupPanelResources();
+      try {
+        activeHttpServer?.closeIdleConnections?.();
+      } catch {}
+      const drainIdleTimer = activeHttpServer && typeof activeHttpServer.closeIdleConnections === 'function'
+        ? setInterval(() => {
+            try { activeHttpServer?.closeIdleConnections?.(); } catch {}
+          }, 20)
+        : null;
+      drainIdleTimer?.unref?.();
       try {
         return await origClose(...args);
       } finally {
+        if (drainIdleTimer) clearInterval(drainIdleTimer);
         cleanupPanelResources();
       }
     };
