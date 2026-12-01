@@ -4,7 +4,23 @@
 
 All notable changes to **The Tunnel** (`antigravity-model-router`) are documented in this file in accordance with [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [SemVer](https://semver.org/).
 
-> The timeline from `v3.8.0` to `v4.12.0` was reconstructed from development logs and verified against the codebase (`60` primary / `73` total core ESM modules, `59` `GUARDRAIL_KEYS` contours, `16` built-in skills, and `107` automated test suites).
+> The timeline from `v3.8.0` to `v4.12.1` was reconstructed from development logs and verified against the codebase (`60` primary / `73` total core ESM modules, `59` `GUARDRAIL_KEYS` contours, `16` built-in skills, and `109` automated test suites).
+
+---
+
+## [4.12.1] — 2026-12-01
+
+### Added, Redesigned & Fixed (Swiss Monochrome Dark/Light UI Parity, Project Graph Editorial Polish, Anchored Task Ledger & Media Refresh)
+- **Swiss Monochrome UI Redesign & Full Light Theme Parity (`504dc88`, `5f2f599`, `d827fdf`, `d14b44f`, `f54810d`, `c371f39`, `581dcef`)**:
+  - Redesigned the 7-tab sidecar panel ([sidecars/panel/ui-src/styles.css](sidecars/panel/ui-src/styles.css), [sidecars/panel/ui-src/head-body.html](sidecars/panel/ui-src/head-body.html), [sidecars/panel/ui.html](sidecars/panel/ui.html)) into **Swiss Monochrome** with a compact 3-row HUD, unified S–XL routing matrix, editorial de-boxed Memory/Settings tabs, 2-view Bugs tab, zero red accent leaks, and complete `swiss_mono_light` light-theme parity.
+  - Added Health-Doctor inline fix status and a visible global status toast (`941f8bb`), and prevented tour spotlight overlap from card entrance animations (`1808135`).
+- **Interactive Project Graph Editorial Polish (`6a8e86d`)**:
+  - Compacted Project Map chrome with an editorial blue (`#3b82f6`) accent, smart zoom-aware labels, worktree filtering, and inspector polish ([sidecars/panel/ui-src/js/07-project-graph.js](sidecars/panel/ui-src/js/07-project-graph.js)).
+- **Anchored Task Ledger & Model Roster Cleanup (`0413a56`, `5f2dec2`)**:
+  - Added deterministic **Anchored Task Ledger** extraction and one-shot post-`CHECKPOINT` restore across [core/history-compactor.mjs](core/history-compactor.mjs) and [core/session-handoff.mjs](core/session-handoff.mjs) with dedicated coverage ([tests/anchored-compaction-ledger.test.mjs](tests/anchored-compaction-ledger.test.mjs), expanding suite count to `109`).
+  - Removed deprecated Antigravity models (`Argon`, `Flash 3.8`, `Claude`, `GPT-OSS`) and localized Russian `XHigh` depth labels to `Сверхвысокий`.
+- **Swiss Monochrome Brand Assets & Live Media Refresh ([assets/banner.svg](assets/banner.svg), [assets/logo.svg](assets/logo.svg), [README.md](README.md), [scripts/capture-live-media.mjs](scripts/capture-live-media.mjs), [scripts/render-promo-video.mjs](scripts/render-promo-video.mjs))**:
+  - Re-themed GitHub banner, logo, README badges, and promo showcase from `Crimson Rail` to **Swiss Monochrome** (`#2dd4bf` teal + `#3b82f6` editorial blue), re-rendered live panel & Project Map GIFs (including Dark ↔ Light switch) and 30-second demo media, and hardened synthetic secret test fixture for `100/100` GitHub Publish Guard compliance.
 
 ---
 

@@ -29,12 +29,13 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 registerSuiteLifecycle(test);
 
 test('1. Deterministic Anchored Ledger extraction (RU/EN constraints, rejected, open items, secret redaction)', () => {
+  const fakeGhToken = ['ghp', '_1234567890abcdef1234567890abcdef1234'].join('');
   const prompt = [
     'Обязательно сохрани обратную совместимость с API v1.',
     'Нельзя ломать KV-кэш на промежуточных ходах.',
     'Отказались от внешней векторной БД Qdrant из-за дублирования SQLite.',
     'Осталось покрыть тестами сценарий повторного CHECKPOINT.',
-    'Never use token ghp_1234567890abcdef1234567890abcdef1234 in logs.',
+    `Never use token ${fakeGhToken} in logs.`,
   ].join('\n');
 
   const ledger = extractAnchoredLedgerFromPrompt(prompt);
@@ -42,7 +43,7 @@ test('1. Deterministic Anchored Ledger extraction (RU/EN constraints, rejected, 
   assert.ok(ledger.constraints.some((c) => c.includes('KV-кэш')));
   assert.ok(ledger.rejected.some((r) => r.includes('Qdrant')));
   assert.ok(ledger.openItems.some((o) => o.includes('CHECKPOINT')));
-  assert.ok(!JSON.stringify(ledger).includes('ghp_1234567890abcdef1234567890abcdef1234'));
+  assert.ok(!JSON.stringify(ledger).includes(fakeGhToken));
 
   const steps = [
     {

@@ -4,7 +4,23 @@
 
 Все заметные изменения в **The Tunnel** (`antigravity-model-router`) документируются в этом файле в формате [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/) и [SemVer](https://semver.org/lang/ru/).
 
-> Хронология с `v3.8.0` по `v4.12.0` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`60` основных / `73` всего ESM-модулей ядра, `59` защитных контуров `GUARDRAIL_KEYS`, `16` навыков и `107` наборов автотестов).
+> Хронология с `v3.8.0` по `v4.12.1` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`60` основных / `73` всего ESM-модулей ядра, `59` защитных контуров `GUARDRAIL_KEYS`, `16` навыков и `109` наборов автотестов).
+
+---
+
+## [4.12.1] — 2026-12-01
+
+### Добавлено, переработано и исправлено (редизайн Swiss Monochrome с паритетом светлой темы, обновление Project Graph, Anchored Task Ledger и свежие медиа)
+- **Редизайн панели Swiss Monochrome и полный паритет светлой темы (`504dc88`, `5f2f599`, `d827fdf`, `d14b44f`, `f54810d`, `c371f39`, `581dcef`)**:
+  - 7-вкладочная панель ([sidecars/panel/ui-src/styles.css](sidecars/panel/ui-src/styles.css), [sidecars/panel/ui-src/head-body.html](sidecars/panel/ui-src/head-body.html), [sidecars/panel/ui.html](sidecars/panel/ui.html)) переведена на стиль **Swiss Monochrome**: компактный 3-строчный HUD, матрица роутинга S–XL, чистая редакционная вёрстка вкладок «Память» и «Настройки», 2-режимная вкладка «Баги», отсутствие красных утечек акцента и полный визуальный паритет темы `swiss_mono_light`.
+  - Добавлен inline-статус исправлений Health-Doctor и заметный глобальный toast-статус (`941f8bb`), исправлено наложение подсветки тура при анимации карточек (`1808135`).
+- **Редакционная полировка интерактивной карты проекта (`6a8e86d`)**:
+  - Компактная верхняя панель карты проекта, синий редакционный акцент (`#3b82f6`), умные подписи при зуме, фильтр worktree и полировка инспектора ([sidecars/panel/ui-src/js/07-project-graph.js](sidecars/panel/ui-src/js/07-project-graph.js)).
+- **Anchored Task Ledger и очистка списка моделей (`0413a56`, `5f2dec2`)**:
+  - Добавлен детерминированный **Anchored Task Ledger** и одноразовое восстановление контекста после `CHECKPOINT` ([core/history-compactor.mjs](core/history-compactor.mjs), [core/session-handoff.mjs](core/session-handoff.mjs), [tests/anchored-compaction-ledger.test.mjs](tests/anchored-compaction-ledger.test.mjs) — всего `109` тестовых наборов).
+  - Удалены устаревшие модели Antigravity (`Argon`, `Flash 3.8`, `Claude`, `GPT-OSS`), а русская подпись глубины `XHigh` локализована как `Сверхвысокий`.
+- **Обновление баннера, логотипа и живых GIF-демо ([assets/banner.svg](assets/banner.svg), [assets/logo.svg](assets/logo.svg), [README.md](README.md), [scripts/capture-live-media.mjs](scripts/capture-live-media.mjs), [scripts/render-promo-video.mjs](scripts/render-promo-video.mjs))**:
+  - Баннер GitHub, логотип, бейджи `README.md` и промо-сцена переведены из `Crimson Rail` в палитру **Swiss Monochrome** (`#2dd4bf` + `#3b82f6`), перерендерены живые GIF/скриншоты панели (включая переключение тёмной и светлой темы), карты проекта и 30-секундное демо; тестовый фикстурный токен приведён к формату без ложного срабатывания `github-publish-guard` (`100/100`).
 
 ---
 

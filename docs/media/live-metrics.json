@@ -1,20 +1,20 @@
 {
-  "generatedAt": "2026-11-27T06:56:03.272Z",
+  "generatedAt": "2026-12-01T04:42:03.886Z",
   "telemetry": {
-    "version": "4.0.9",
+    "version": "4.12.1",
     "counts": {
-      "topCore": 59,
-      "totalCore": 71,
-      "testSuites": 60,
-      "builtInSkills": 15,
+      "topCore": 60,
+      "totalCore": 74,
+      "testSuites": 109,
+      "builtInSkills": 16,
       "guardrails": 59
     },
     "ramEngine": {
-      "cachedFiles": 239,
-      "warmMs": 953,
-      "searchMs": 42.35,
+      "cachedFiles": 355,
+      "warmMs": 3312,
+      "searchMs": 75.29,
       "searchHits": 5,
-      "sliceMs": 0.86,
+      "sliceMs": 1.41,
       "sliceLines": 80
     },
     "triageExamples": {
@@ -24,30 +24,30 @@
       },
       "L": {
         "grade": "L",
-        "label": "Orchestrator (Neon · High)"
+        "label": "Orchestrator (Neon · High) or Hydrogen · High"
       },
       "XL": {
         "grade": "L",
-        "label": "Orchestrator (Neon · XHigh)"
+        "label": "Neon · XHigh or Carbon · High"
       }
     }
   },
   "projectGraph": {
-    "folderNodes": 14,
-    "folderEdges": 25,
-    "stats": "186 nodes · 419 edges",
-    "fileNodes": 186,
-    "fileEdges": 419,
+    "folderNodes": 16,
+    "folderEdges": 35,
+    "stats": "220 nodes · 612 edges",
+    "fileNodes": 220,
+    "fileEdges": 612,
     "hubId": "core/ram-memory-engine.mjs",
     "hubX": 0,
-    "hubY": 23,
+    "hubY": 117,
     "baseCamX": 0,
-    "baseCamY": -81.55547409579668,
-    "baseCamScale": 0.25749344520188777,
+    "baseCamY": -14.180850205694925,
+    "baseCamScale": 0.2115529010238908,
     "cyclesCount": 0
   },
   "clips": {
-    "cockpitFrameCount": 111,
+    "cockpitFrameCount": 130,
     "mapFrameCount": 177,
     "cockpitMilestones": {
       "composerEndFrame": 33,

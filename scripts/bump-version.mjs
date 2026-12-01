@@ -211,7 +211,7 @@ const COMPANION_VERSION_RULES = [
       [reVer('(Диспетчер моделей ИИ \\((?:Liquid Glass\\s+)?v)', '(\\))', 'g'), (v) => `$1${v}$2`],
       [reVer('(панели The Tunnel \\((?:Liquid Glass\\s+)?v)', '(\\))', 'g'), (v) => `$1${v}$2`],
       [reVer('(THE TUNNEL\\s+·\\s+v)', '', 'g'), (v) => `$1${v}`],
-      [reVer('(<tspan fill="(?:#38bdf8|#f04848)">v)', '(<\\/tspan>)', 'g'), (v) => `$1${v}$2`],
+      [reVer('(<tspan fill="(?:#38bdf8|#f04848|#2dd4bf)">v)', '(<\\/tspan>)', 'g'), (v) => `$1${v}$2`],
       [reVer('(aria-label="The Tunnel v)', '(\\s|")', 'g'), (v) => `$1${v}$2`],
     ],
   },

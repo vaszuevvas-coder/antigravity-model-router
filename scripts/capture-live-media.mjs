@@ -638,11 +638,11 @@ async function main() {
       await new Promise((r) => setTimeout(r, 350));
       // Sanitize live progress cards & hardware heading for clean public English showcase screenshots
       const SHOWCASE_CHAT_HTML =
-        '<div class="ag-chat-task-item" style="padding:7px 10px;border:1px solid rgba(255,255,255,0.09);border-radius:5px;background:#0c0d10;margin-top:4px;">' +
+        '<div class="ag-chat-task-item" style="padding:7px 10px;border:1px solid var(--border-subtle,rgba(255,255,255,0.09));border-radius:5px;background:var(--glass-inset,#0c0d10);margin-top:4px;">' +
         '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px;">' +
-        '<span style="display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;"><span style="width:7px;height:7px;border-radius:50%;background:#f04848;flex:none;"></span><span style="background:#2a1417;color:#f04848;border:1px solid rgba(240,72,72,0.5);padding:1px 6px;border-radius:3px;font-weight:700;font-size:10px;flex:none;">Chat #1</span><strong style="color:#f3f4f6;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">@file:core/ram-memory-engine.mjs · 3D Blast Check</strong></span>' +
-        '<span style="font-family:ui-monospace,monospace;color:#f04848;font-weight:700;flex:none;">74%</span></div>' +
-        '<div style="height:4px;background:#1a1c22;border-radius:2px;margin-top:6px;overflow:hidden;"><div style="width:74%;height:100%;background:#f04848;"></div></div>' +
+        '<span style="display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;"><span style="width:7px;height:7px;border-radius:50%;background:var(--progress-ok,#2dd4bf);flex:none;"></span><span style="background:rgba(45,212,191,0.14);color:var(--progress-ok,#2dd4bf);border:1px solid rgba(45,212,191,0.45);padding:1px 6px;border-radius:3px;font-weight:700;font-size:10px;flex:none;">Chat #1</span><strong style="color:var(--text-main,#f3f4f6);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">@file:core/ram-memory-engine.mjs · 3D Blast Check</strong></span>' +
+        '<span style="font-family:ui-monospace,monospace;color:var(--progress-ok,#2dd4bf);font-weight:700;flex:none;">74%</span></div>' +
+        '<div style="height:4px;background:var(--border-hairline,#1a1c22);border-radius:2px;margin-top:6px;overflow:hidden;"><div style="width:74%;height:100%;background:var(--progress-ok,#2dd4bf);"></div></div>' +
         '</div>';
       const cleanLivePanelForShowcase = () => {
         const convoPill = document.getElementById('agProgressProjectBadge');
@@ -714,17 +714,17 @@ async function main() {
       for (let tid = 1; tid < 5000; tid++) { try { clearInterval(tid); } catch {} }
       cleanLivePanelForShowcase();
 
-      // Inject synthetic Crimson pointer & click ripple for live interactive capture
+      // Inject synthetic Swiss Teal pointer & click ripple for live interactive capture
       if (!document.getElementById('demoCursorStyle')) {
         const st = document.createElement('style');
         st.id = 'demoCursorStyle';
         st.textContent =
           '#demoCursor{position:fixed;z-index:999999;pointer-events:none;width:22px;height:22px;transform:translate(-2px,-2px);display:none;}' +
-          '#demoRipple{position:fixed;z-index:999998;pointer-events:none;width:36px;height:36px;border-radius:50%;border:2px solid #f04848;background:rgba(240,72,72,0.18);transform:translate(-50%,-50%) scale(0.3);opacity:0;}';
+          '#demoRipple{position:fixed;z-index:999998;pointer-events:none;width:36px;height:36px;border-radius:50%;border:2px solid #2dd4bf;background:rgba(45,212,191,0.22);transform:translate(-50%,-50%) scale(0.3);opacity:0;}';
         document.head.appendChild(st);
         const cur = document.createElement('div');
         cur.id = 'demoCursor';
-        cur.innerHTML = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none"><path d="M4 3l14 7.5-6.2 1.9L9.4 19 4 3z" fill="#f3f4f6" stroke="#f04848" stroke-width="1.8" stroke-linejoin="round"/></svg>';
+        cur.innerHTML = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none"><path d="M4 3l14 7.5-6.2 1.9L9.4 19 4 3z" fill="#f3f4f6" stroke="#2dd4bf" stroke-width="1.8" stroke-linejoin="round"/></svg>';
         const rip = document.createElement('div');
         rip.id = 'demoRipple';
         document.body.appendChild(cur);
@@ -902,13 +902,26 @@ async function main() {
         if (typeof window.__cleanShowcase === 'function') window.__cleanShowcase();
       });
     });
-    cIdx = await captureFrameBurst(cdp, cockpitFramesDir, cIdx, 12, 55);
+    cIdx = await captureFrameBurst(cdp, cockpitFramesDir, cIdx, 10, 55);
 
-    // Hide cursor & return to EN for Project Map
+    // Showcase live Dark -> Swiss Light theme toggle parity inside demo-cockpit.gif
+    cIdx = await moveAndClickPanel('#panelThemeToggleBtn', cockpitFramesDir, cIdx, async () => {
+      await cdp.evaluate(async () => {
+        if (typeof applyPanelThemeDom === 'function') applyPanelThemeDom('swiss_mono_light', false);
+        else document.body?.setAttribute('data-panel-theme', 'swiss_mono_light');
+        await new Promise((r) => setTimeout(r, 260));
+        if (typeof window.__cleanShowcase === 'function') window.__cleanShowcase();
+      });
+    });
+    cIdx = await captureFrameBurst(cdp, cockpitFramesDir, cIdx, 14, 55);
+
+    // Hide cursor & return to Dark + EN for Project Map
     await cdp.evaluate(async () => {
       window.__demoCursor?.hide();
+      if (typeof applyPanelThemeDom === 'function') applyPanelThemeDom('glass_teal', false);
+      else document.body?.setAttribute('data-panel-theme', 'glass_teal');
       if (typeof setUiLanguage === 'function') await setUiLanguage('en');
-      await new Promise((r) => setTimeout(r, 200));
+      await new Promise((r) => setTimeout(r, 220));
     });
 
     // === CAPTURE C: REAL LIVE INTERACTIVE PROJECT MAP WITH SMOOTH ZOOM & PAN (1360x760) ===
@@ -1130,23 +1143,23 @@ async function main() {
       encodeGifFromFrames(cockpitFramesDir, cockpitGifPath, { fps: 10, width: 740, maxColors: 128 });
     }
 
-    // Create crisp 2x2 full-width Crimson Rail Cockpit composite PNG (zero text truncation!)
+    // Create crisp 2x2 full-width Swiss Monochrome Cockpit composite PNG (zero text truncation!)
     const compositeHtml = `<!doctype html><html><head><meta charset="utf-8"/><style>
       *{box-sizing:border-box;margin:0;padding:0}
       body{width:1680px;height:1260px;background:#0a0b0d;font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#f3f4f6;padding:24px 28px;overflow:hidden}
       .top{display:flex;justify-content:space-between;align-items:center;padding-bottom:14px;margin-bottom:18px;border-bottom:1px solid rgba(255,255,255,0.1)}
-      .title{font-size:20px;font-weight:700;letter-spacing:-0.2px}.title span{color:#f04848}
-      .sub{font:600 12px ui-monospace,Consolas,monospace;color:#9ca3af;letter-spacing:.6px}
+      .title{font-size:20px;font-weight:700;letter-spacing:-0.2px}.title span{color:#2dd4bf}
+      .sub{font:600 12px ui-monospace,Consolas,monospace;color:#9ca5b4;letter-spacing:.6px}
       .grid{display:grid;grid-template-columns:repeat(2,1fr);grid-template-rows:repeat(2,1fr);gap:20px;height:1158px}
       .col{background:#0f1014;border:1px solid #262830;border-radius:6px;overflow:hidden;display:flex;flex-direction:column}
       .cap{padding:9px 14px;background:#121316;border-bottom:1px solid rgba(255,255,255,0.08);display:flex;justify-content:space-between;align-items:center;font-size:13px;font-weight:600}
-      .cap i{font-style:normal;font:600 11px ui-monospace,Consolas,monospace;color:#f04848}
+      .cap i{font-style:normal;font:600 11px ui-monospace,Consolas,monospace;color:#2dd4bf}
       .img-wrap{flex:1;min-height:0;background:#08090b;overflow:hidden}
       .img-wrap img{width:100%;height:100%;object-fit:contain;object-position:top center;display:block}
     </style></head><body>
       <div class="top">
-        <div class="title">The Tunnel <span>v${telemetry.version}</span> · 7-Tab Crimson Rail Sidecar Cockpit (Full Working Width)</div>
-        <div class="sub">SMART COMPOSER 2.0 · 3D TASK TENSOR · LOCAL RAM/CPU/GPU · 5-CONTOUR GUARD DOCK</div>
+        <div class="title">The Tunnel <span>v${telemetry.version}</span> · 7-Tab Swiss Monochrome Sidecar Cockpit (Full Working Width)</div>
+        <div class="sub">SMART COMPOSER 2.0 · 3D TASK TENSOR · LOCAL RAM/CPU/GPU · DARK &amp; LIGHT PARITY</div>
       </div>
       <div class="grid">
         <div class="col"><div class="cap"><span>01 · Cockpit &amp; Smart Composer 2.0</span><i>LIVE CAPTURE</i></div><div class="img-wrap"><img src="data:image/png;base64,${fs.readFileSync(path.join(OUT_MEDIA_DIR, 'panel-cockpit.png')).toString('base64')}"/></div></div>
