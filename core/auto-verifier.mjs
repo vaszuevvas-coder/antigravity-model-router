@@ -170,7 +170,8 @@ function checkJsSyntaxFast(content, filename, extLabel = 'node --input-type=modu
 }
 
 function stripJsxForSyntaxCheck(source = '', isTsx = false) {
-  const src = String(source || '');
+  const rawSrc = String(source || '');
+  const src = rawSrc.charCodeAt(0) === 0xFEFF ? rawSrc.slice(1) : rawSrc;
   const len = src.length;
   let out = '';
   let i = 0;
@@ -192,6 +193,49 @@ function stripJsxForSyntaxCheck(source = '', isTsx = false) {
     if (lastSigChar === '>' || lastSigChar === ')') return false;
     if (lastSigChar === '' || '(=?:,[!&|{};+-\n'.includes(lastSigChar)) return true;
     return EXPR_START_KW.has(lastWord);
+  };
+
+  const skipLeadingWsAndComments = (s, startPos = 0) => {
+    let p = startPos;
+    const n = s.length;
+    while (p < n) {
+      const c = s[p];
+      if (c === ' ' || c === '\t' || c === '\r' || c === '\n') {
+        p++;
+        continue;
+      }
+      if (c === '/' && s[p + 1] === '/') {
+        const nl = s.indexOf('\n', p + 2);
+        p = nl === -1 ? n : nl + 1;
+        continue;
+      }
+      if (c === '/' && s[p + 1] === '*') {
+        const end = s.indexOf('*/', p + 2);
+        p = end === -1 ? n : end + 2;
+        continue;
+      }
+      break;
+    }
+    return p;
+  };
+
+  const isJsxTagAfterprev = (sigCh, prevSig, word, p) => {
+    const isArrow = sigCh === '>' && prevSig === '=';
+    const okPrev =
+      isArrow ||
+      sigCh === '' ||
+      '(=?:,[!&|{};+-\n'.includes(sigCh) ||
+      EXPR_START_KW.has(word);
+    if (!okPrev) return false;
+    if (src[p + 1] === '>') return true;
+    const m = src.slice(p + 1).match(/^([A-Za-z_$][A-Za-z0-9_$.:-]*)/);
+    if (!m) return false;
+    if (!isTsx) return true;
+    const afterTag = src.slice(p + 1 + m[1].length);
+    if (/^\s*,\s*(?:>|[A-Za-z_$])/.test(afterTag) || /^\s+extends\b/.test(afterTag) || /^\s*=/.test(afterTag)) {
+      return false;
+    }
+    return true;
   };
 
   const skipSpacesAndComments = (pos, preserveNewlines = true) => {
@@ -228,8 +272,21 @@ function stripJsxForSyntaxCheck(source = '', isTsx = false) {
 
   const readBalanced = (pos, openCh, closeCh, emitToOut = true) => {
     let depth = 0;
+    let rbLastSig = '';
+    let rbPrevSig = '';
+    let rbLastWord = '';
+    const pushRbSig = (c) => {
+      rbPrevSig = rbLastSig;
+      rbLastSig = c;
+    };
     while (pos < len) {
       const ch = src[pos];
+      if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+        if (emitToOut) out += ch;
+        if (ch === '\n' && rbLastSig !== '\\') rbLastWord = '';
+        pos++;
+        continue;
+      }
       if (ch === "'" || ch === '"') {
         const q = ch;
         let p = pos + 1;
@@ -239,12 +296,16 @@ function stripJsxForSyntaxCheck(source = '', isTsx = false) {
           p++;
         }
         if (emitToOut) out += src.slice(pos, p);
+        pushRbSig(q);
+        rbLastWord = '';
         pos = p;
         continue;
       }
       if (ch === '`') {
         const tRes = scanTemplate(pos, emitToOut);
         if (!tRes.ok) return tRes;
+        pushRbSig('`');
+        rbLastWord = '';
         pos = tRes.pos;
         continue;
       }
@@ -262,47 +323,65 @@ function stripJsxForSyntaxCheck(source = '', isTsx = false) {
         pos = end + 2;
         continue;
       }
+      if (ch === '/' && (NON_DIV_PREV_CHARS.has(rbLastSig) || EXPR_START_KW.has(rbLastWord))) {
+        let p = pos + 1;
+        let inClass = false;
+        while (p < len) {
+          if (src[p] === '\\') { p += 2; continue; }
+          if (src[p] === '[') { inClass = true; p++; continue; }
+          if (src[p] === ']') { inClass = false; p++; continue; }
+          if (src[p] === '/' && !inClass) { p++; break; }
+          if (src[p] === '\n') break;
+          p++;
+        }
+        while (p < len && /[a-z]/i.test(src[p])) p++;
+        if (emitToOut) out += src.slice(pos, p);
+        pushRbSig('/');
+        rbLastWord = '';
+        pos = p;
+        continue;
+      }
       if (ch === openCh) {
         depth++;
         if (emitToOut) out += ch;
+        pushRbSig(ch);
+        rbLastWord = '';
         pos++;
         continue;
       }
       if (ch === closeCh) {
         depth--;
         if (emitToOut) out += ch;
+        pushRbSig(ch);
+        rbLastWord = '';
         pos++;
         if (depth === 0) return { ok: true, pos };
         continue;
       }
-      if (ch === '<' && openCh === '{' && canStartJsxAt(src, pos, isTsx)) {
+      if (ch === '<' && openCh === '{' && isJsxTagAfterprev(rbLastSig, rbPrevSig, rbLastWord, pos)) {
         const jRes = scanJsxElement(pos, emitToOut);
         if (!jRes.ok) return jRes;
+        pushRbSig(')');
+        rbLastWord = '';
         pos = jRes.pos;
         continue;
       }
+      if (/[A-Za-z_$]/.test(ch)) {
+        const wm = src.slice(pos).match(/^[A-Za-z_$][A-Za-z0-9_$]*/);
+        const w = wm ? wm[0] : ch;
+        if (emitToOut) out += w;
+        rbLastWord = w;
+        pushRbSig(w[w.length - 1]);
+        pos += w.length;
+        continue;
+      }
       if (emitToOut) out += ch;
+      pushRbSig(ch);
+      rbLastWord = '';
       pos++;
     }
     return { ok: false, error: `Unterminated ${openCh}...${closeCh}` };
   };
-
-  function canStartJsxAt(s, p, tsxMode) {
-    const prevSlice = s.slice(Math.max(0, p - 32), p).trimEnd();
-    const prevCh = prevSlice ? prevSlice[prevSlice.length - 1] : '';
-    const isArrowPrev = prevSlice.endsWith('=>');
-    const prevWMatch = prevSlice.match(/([A-Za-z_$][A-Za-z0-9_$]*)$/);
-    const prevW = prevWMatch ? prevWMatch[1] : '';
-    const okPrev = isArrowPrev || prevCh === '' || '(=?:,[!&|{};+-'.includes(prevCh) || EXPR_START_KW.has(prevW);
-    if (!okPrev) return false;
-    if (s[p + 1] === '>') return true;
-    const m = s.slice(p + 1).match(/^([A-Za-z_$][A-Za-z0-9_$.-]*)/);
-    if (!m) return false;
-    if (!tsxMode) return true;
-    const afterTag = s.slice(p + 1 + m[1].length);
-    if (/^\s*,\s*(?:>|[A-Za-z_$])/.test(afterTag) || /^\s+extends\b/.test(afterTag)) return false;
-    return true;
-  }
 
   function scanTemplate(pos, emitToOut = true) {
     if (emitToOut) out += '`';
@@ -319,37 +398,15 @@ function stripJsxForSyntaxCheck(source = '', isTsx = false) {
         return { ok: true, pos: pos + 1 };
       }
       if (ch === '$' && src[pos + 1] === '{') {
-        if (emitToOut) out += '${';
-        pos += 2;
-        let depth = 1;
-        while (pos < len && depth > 0) {
-          const c = src[pos];
-          if (c === '{') { depth++; if (emitToOut) out += c; pos++; continue; }
-          if (c === '}') { depth--; if (emitToOut) out += c; pos++; continue; }
-          if (c === "'" || c === '"') {
-            const q = c;
-            let p = pos + 1;
-            while (p < len) { if (src[p] === '\\') { p += 2; continue; } if (src[p] === q) { p++; break; } p++; }
-            if (emitToOut) out += src.slice(pos, p);
-            pos = p;
-            continue;
-          }
-          if (c === '`') {
-            const inner = scanTemplate(pos, emitToOut);
-            if (!inner.ok) return inner;
-            pos = inner.pos;
-            continue;
-          }
-          if (c === '<' && canStartJsxAt(src, pos, isTsx)) {
-            const jRes = scanJsxElement(pos, emitToOut);
-            if (!jRes.ok) return jRes;
-            pos = jRes.pos;
-            continue;
-          }
-          if (emitToOut) out += c;
-          pos++;
+        if (emitToOut) out += '$';
+        const exprRes = readBalanced(pos + 1, '{', '}', emitToOut);
+        if (!exprRes.ok) {
+          return {
+            ok: false,
+            error: exprRes.error === 'Unterminated {...}' ? 'Unterminated template expression' : exprRes.error,
+          };
         }
-        if (depth !== 0) return { ok: false, error: 'Unterminated template expression' };
+        pos = exprRes.pos;
         continue;
       }
       if (emitToOut) out += ch;
@@ -358,9 +415,20 @@ function stripJsxForSyntaxCheck(source = '', isTsx = false) {
     return { ok: false, error: 'Unterminated template literal' };
   }
 
+  function captureJsxExpr(pos) {
+    const beforeOut = out;
+    out = '';
+    const res = scanJsxExprContainer(pos, true);
+    const rawInner = out;
+    out = beforeOut;
+    if (!res.ok) return res;
+    return { ok: true, pos: res.pos, rawInner };
+  }
+
   function scanJsxElement(pos, emit = true) {
     if (src[pos] !== '<') return { ok: false, error: 'Expected < for JSX' };
     pos++;
+    const exprParts = [];
     let tagName = '';
     if (src[pos] === '>') {
       tagName = '';
@@ -371,59 +439,79 @@ function stripJsxForSyntaxCheck(source = '', isTsx = false) {
       tagName = nameMatch[1];
       pos += tagName.length;
 
-      if (isTsx) {
-        const ws = skipSpacesAndComments(pos, false);
-        if (ws.unclosed) return { ok: false, error: 'Unterminated comment in JSX tag' };
-        if (src[ws.pos] === '<') {
-          let p = ws.pos;
-          let gDepth = 0;
-          while (p < len) {
-            if (src[p] === '<') gDepth++;
-            else if (src[p] === '>') { gDepth--; if (gDepth === 0) { p++; break; } }
-            else if (src[p] === "'" || src[p] === '"') {
-              const q = src[p]; p++;
-              while (p < len && src[p] !== q) { if (src[p] === '\\') p++; p++; }
-            }
+      if (isTsx && src[pos] === '<' && src[pos + 1] !== '/' && src[pos + 1] !== '>') {
+        let p = pos;
+        let gDepth = 0;
+        while (p < len) {
+          if (src[p] === '<') {
+            gDepth++;
+            p++;
+          } else if (src[p] === '>' && src[p - 1] !== '=') {
+            gDepth--;
+            p++;
+            if (gDepth === 0) break;
+          } else if (src[p] === '/' && src[p + 1] === '*') {
+            const end = src.indexOf('*/', p + 2);
+            if (end === -1) return { ok: false, error: 'Unterminated comment in TSX type arguments' };
+            p = end + 2;
+          } else if (src[p] === '`') {
+            const tplRes = scanTemplate(p, false);
+            if (!tplRes.ok) return tplRes;
+            p = tplRes.pos;
+          } else if (src[p] === "'" || src[p] === '"') {
+            const q = src[p++];
+            while (p < len && src[p] !== q) { if (src[p] === '\\') p++; p++; }
+            p++;
+          } else {
             p++;
           }
-          if (gDepth !== 0) return { ok: false, error: `Unterminated TSX type arguments on <${tagName}>` };
-          pos = p;
         }
+        if (gDepth !== 0) return { ok: false, error: `Unterminated TSX type arguments on <${tagName}>` };
+        pos = p;
       }
 
       while (pos < len) {
-        while (pos < len && /\s/.test(src[pos])) {
-          if (emit && src[pos] === '\n') out += '\n';
-          pos++;
-        }
+        const ws = skipSpacesAndComments(pos, emit);
+        if (ws.unclosed) return { ok: false, error: 'Unterminated comment in JSX tag' };
+        pos = ws.pos;
         if (pos >= len) return { ok: false, error: `Unterminated JSX opening tag <${tagName}>` };
         if (src[pos] === '/' && src[pos + 1] === '>') {
-          if (emit) out += 'null';
-          return { ok: true, pos: pos + 2 };
+          if (emit) {
+            out += exprParts.length > 0 ? `[${exprParts.join(',')}]` : 'null';
+          }
+          return { ok: true, pos: pos + 2, exprParts };
         }
         if (src[pos] === '>') {
           pos++;
           break;
         }
         if (src[pos] === '{') {
-          const exprRes = scanJsxExprContainer(pos, false);
+          const exprRes = captureJsxExpr(pos);
           if (!exprRes.ok) return exprRes;
+          const rawInner = exprRes.rawInner;
+          const firstIdx = skipLeadingWsAndComments(rawInner, 0);
+          if (!rawInner.startsWith('...', firstIdx)) {
+            return { ok: false, error: `Expected spread attribute {...expr} in <${tagName}>` };
+          }
+          const spreadExpr = rawInner.slice(firstIdx + 3);
+          if (skipLeadingWsAndComments(spreadExpr, 0) >= spreadExpr.length) {
+            return { ok: false, error: `Empty spread attribute in <${tagName}>` };
+          }
+          exprParts.push(`(${spreadExpr})`);
           pos = exprRes.pos;
           continue;
         }
         const attrMatch = src.slice(pos).match(/^[A-Za-z_$][A-Za-z0-9_.:-]*/);
         if (!attrMatch) return { ok: false, error: `Unexpected token in JSX tag <${tagName}>` };
         pos += attrMatch[0].length;
-        while (pos < len && /\s/.test(src[pos])) {
-          if (emit && src[pos] === '\n') out += '\n';
-          pos++;
-        }
+        const afterAttrWs = skipSpacesAndComments(pos, emit);
+        if (afterAttrWs.unclosed) return { ok: false, error: 'Unterminated comment in JSX tag' };
+        pos = afterAttrWs.pos;
         if (src[pos] === '=') {
           pos++;
-          while (pos < len && /\s/.test(src[pos])) {
-            if (emit && src[pos] === '\n') out += '\n';
-            pos++;
-          }
+          const afterEqWs = skipSpacesAndComments(pos, emit);
+          if (afterEqWs.unclosed) return { ok: false, error: 'Unterminated comment in JSX tag' };
+          pos = afterEqWs.pos;
           if (src[pos] === '"' || src[pos] === "'") {
             const q = src[pos++];
             while (pos < len && src[pos] !== q) {
@@ -434,12 +522,19 @@ function stripJsxForSyntaxCheck(source = '', isTsx = false) {
             if (pos >= len) return { ok: false, error: `Unterminated string attribute in <${tagName}>` };
             pos++;
           } else if (src[pos] === '{') {
-            const exprRes = scanJsxExprContainer(pos, false);
+            const exprRes = captureJsxExpr(pos);
             if (!exprRes.ok) return exprRes;
+            const rawInner = exprRes.rawInner;
+            const firstIdx = skipLeadingWsAndComments(rawInner, 0);
+            if (firstIdx >= rawInner.length) {
+              return { ok: false, error: `Empty JSX attribute expression in <${tagName}>` };
+            }
+            exprParts.push(`(${rawInner})`);
             pos = exprRes.pos;
           } else if (src[pos] === '<') {
             const nested = scanJsxElement(pos, false);
             if (!nested.ok) return nested;
+            if (nested.exprParts?.length) exprParts.push(...nested.exprParts);
             pos = nested.pos;
           } else {
             return { ok: false, error: `Invalid attribute value in <${tagName}>` };
@@ -448,7 +543,6 @@ function stripJsxForSyntaxCheck(source = '', isTsx = false) {
       }
     }
 
-    const exprParts = [];
     while (pos < len) {
       const ch = src[pos];
       if (ch === '<') {
@@ -471,22 +565,33 @@ function stripJsxForSyntaxCheck(source = '', isTsx = false) {
           if (emit) {
             out += exprParts.length > 0 ? `[${exprParts.join(',')}]` : 'null';
           }
-          return { ok: true, pos: p };
+          return { ok: true, pos: p, exprParts };
         }
         const childRes = scanJsxElement(pos, false);
         if (!childRes.ok) return childRes;
+        if (childRes.exprParts?.length) exprParts.push(...childRes.exprParts);
         pos = childRes.pos;
         continue;
       }
       if (ch === '{') {
-        const beforeOut = out;
-        out = '';
-        const exprRes = scanJsxExprContainer(pos, true);
-        const captured = out.trim();
-        out = beforeOut;
+        const exprRes = captureJsxExpr(pos);
         if (!exprRes.ok) return exprRes;
-        if (captured && !/^\.\.\./.test(captured)) {
-          exprParts.push(`(${captured})`);
+        const rawInner = exprRes.rawInner;
+        const firstIdx = skipLeadingWsAndComments(rawInner, 0);
+        if (firstIdx >= rawInner.length) {
+          if (emit) {
+            for (let k = 0; k < rawInner.length; k++) {
+              if (rawInner[k] === '\n') out += '\n';
+            }
+          }
+        } else if (rawInner.startsWith('...', firstIdx)) {
+          const spreadExpr = rawInner.slice(firstIdx + 3);
+          if (skipLeadingWsAndComments(spreadExpr, 0) >= spreadExpr.length) {
+            return { ok: false, error: 'Empty JSX spread child' };
+          }
+          exprParts.push(`(${spreadExpr})`);
+        } else {
+          exprParts.push(`(${rawInner})`);
         }
         pos = exprRes.pos;
         continue;
@@ -502,8 +607,8 @@ function stripJsxForSyntaxCheck(source = '', isTsx = false) {
     const res = readBalanced(pos, '{', '}', keepExpr);
     if (!res.ok) return res;
     if (keepExpr) {
-      const inner = out.slice(startOutLen + 1, -1).trim();
-      out = out.slice(0, startOutLen) + (inner || 'null');
+      const inner = out.slice(startOutLen + 1, -1);
+      out = out.slice(0, startOutLen) + inner;
     }
     return res;
   }
@@ -573,13 +678,13 @@ function stripJsxForSyntaxCheck(source = '', isTsx = false) {
     if (ch === '<' && canStartJsx()) {
       let isJsx = src[i + 1] === '>';
       if (!isJsx) {
-        const tagM = src.slice(i + 1).match(/^([A-Za-z_$][A-Za-z0-9_$.-]*)/);
+        const tagM = src.slice(i + 1).match(/^([A-Za-z_$][A-Za-z0-9_$.:-]*)/);
         if (tagM) {
           if (!isTsx) {
             isJsx = true;
           } else {
             const afterTag = src.slice(i + 1 + tagM[1].length);
-            isJsx = !(/^\s*,\s*(?:>|[A-Za-z_$])/.test(afterTag) || /^\s+extends\b/.test(afterTag));
+            isJsx = !(/^\s*,\s*(?:>|[A-Za-z_$])/.test(afterTag) || /^\s+extends\b/.test(afterTag) || /^\s*=/.test(afterTag));
           }
         }
       }
@@ -623,10 +728,11 @@ export function verifyContentSyntax(content, filePath = '') {
 
   const ext = filePath ? extname(filePath).toLowerCase() : '';
   const sha1 = ext ? computeSyntaxSha1(ext, content) : '';
+  const cleanContent = content.charCodeAt(0) === 0xFEFF ? content.slice(1) : content;
 
   // 1. JavaScript / ESM (.js, .mjs)
   if (ext === '.js' || ext === '.mjs') {
-    const res = checkJsSyntaxFast(content, filePath || 'in-memory.mjs', 'node --input-type=module --check');
+    const res = checkJsSyntaxFast(cleanContent, filePath || 'in-memory.mjs', 'node --input-type=module --check');
     if (res.valid && res.checked && sha1) recordVerifiedSyntaxHash(sha1);
     return res;
   }
@@ -634,7 +740,7 @@ export function verifyContentSyntax(content, filePath = '') {
   // 1a. JSX / TSX (.jsx, .tsx)
   if (ext === '.jsx' || ext === '.tsx') {
     const isTsx = ext === '.tsx';
-    const jsxRes = stripJsxForSyntaxCheck(content, isTsx);
+    const jsxRes = stripJsxForSyntaxCheck(cleanContent, isTsx);
     if (!jsxRes.ok) {
       return {
         valid: false,
@@ -681,7 +787,7 @@ export function verifyContentSyntax(content, filePath = '') {
     }
     let stripped = '';
     try {
-      stripped = nodeModule.stripTypeScriptTypes(content, { mode: 'strip' });
+      stripped = nodeModule.stripTypeScriptTypes(cleanContent, { mode: 'strip' });
     } catch (err) {
       if (err?.code === 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX') {
         return { valid: true, checked: false, checker: 'ts-strip (skipped enum/ns)', error: null };
@@ -705,7 +811,7 @@ export function verifyContentSyntax(content, filePath = '') {
   // 2. CommonJS (.cjs)
   if (ext === '.cjs') {
     try {
-      new vm.Script(content, { filename: filePath || 'in-memory.cjs' });
+      new vm.Script(cleanContent, { filename: filePath || 'in-memory.cjs' });
       if (sha1) recordVerifiedSyntaxHash(sha1);
       return { valid: true, checked: true, checker: 'vm.Script (.cjs)', error: null };
     } catch (err) {
@@ -721,8 +827,7 @@ export function verifyContentSyntax(content, filePath = '') {
   // 3. JSON (.json)
   if (ext === '.json') {
     try {
-      const jsonContent = content.charCodeAt(0) === 0xFEFF ? content.slice(1) : content;
-      JSON.parse(jsonContent);
+      JSON.parse(cleanContent);
       if (sha1) recordVerifiedSyntaxHash(sha1);
       return { valid: true, checked: true, checker: 'JSON.parse', error: null };
     } catch (err) {
@@ -744,7 +849,7 @@ export function verifyContentSyntax(content, filePath = '') {
       let checkedScripts = 0;
       let moduleSubprocessCount = 0;
 
-      while ((match = scriptRegex.exec(content)) !== null) {
+      while ((match = scriptRegex.exec(cleanContent)) !== null) {
         scriptIndex += 1;
         const attrs = match[1] || '';
         const code = match[2] || '';
@@ -810,12 +915,13 @@ export function verifyContentSyntax(content, filePath = '') {
   if (ext === '.py') {
     try {
       execFileSync('python', ['-c', 'import ast, sys; ast.parse(sys.stdin.read())'], {
-        input: content,
+        input: cleanContent,
         timeout: 4000,
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'pipe'],
         env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1', PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
       });
+      if (sha1) recordVerifiedSyntaxHash(sha1);
       return { valid: true, checked: true, checker: 'python-ast', error: null };
     } catch (err) {
       const errMsg = (err.stderr?.toString() || err.stdout?.toString() || err.message || '').trim();
@@ -852,7 +958,7 @@ export function verifyFileSyntax(filePath) {
   }
 
   const ext = extname(absPath).toLowerCase();
-  const inProcExts = new Set(['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.json', '.html', '.htm']);
+  const inProcExts = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx', '.json', '.html', '.htm']);
 
   if (inProcExts.has(ext)) {
     try {
@@ -882,6 +988,22 @@ export function verifyFileSyntax(filePath) {
   // Python (.py)
   if (ext === '.py') {
     try {
+      const st = statSync(absPath);
+      if (!st.isFile()) {
+        return { valid: false, checked: true, checker: 'fs', error: `Not a file: ${absPath}` };
+      }
+      if (st.size > 4 * 1024 * 1024) {
+        return { valid: true, checked: false, checker: 'skip (>4MB)', error: null };
+      }
+      const rawBuf = readFileSync(absPath);
+      if (rawBuf.length >= 3 && rawBuf[0] === 0xef && rawBuf[1] === 0xbb && rawBuf[2] === 0xbf) {
+        const rawContent = rawBuf.toString('utf-8');
+        const sha1 = computeSyntaxSha1(ext, rawContent);
+        if (hasVerifiedSyntaxHash(sha1)) {
+          return { valid: true, checked: true, checker: 'sha1-cache (pre-verified)', error: null };
+        }
+        return verifyContentSyntax(rawContent, absPath);
+      }
       execFileSync('python', ['-m', 'py_compile', absPath], {
         timeout: 4000,
         windowsHide: true,

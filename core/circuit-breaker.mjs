@@ -7,7 +7,7 @@
 
 import { createHash } from 'node:crypto';
 import { statSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { updateJsonAtomicSync, safeReadJsonSync } from './safe-json.mjs';
 import { ensureTunnelCacheDir, pruneObjectMapByTimestamp, resolveTunnelCacheDir } from './cache-dir.mjs';
@@ -37,14 +37,28 @@ const DEFAULT_STATE = {
   errorFingerprints: [] // [{ fingerprint, source, filePath, preview, ts }]
 };
 
+function resolveScopedFilePath(filePath = '', workspaceRoot = '') {
+  const cleanFile = typeof filePath === 'string' ? filePath.trim() : '';
+  if (!cleanFile) return '';
+  if (isAbsolute(cleanFile)) return resolve(cleanFile);
+  const cleanWs = typeof workspaceRoot === 'string' ? workspaceRoot.trim() : '';
+  if (cleanWs && cleanWs !== '__all__' && cleanWs !== '__auto__') {
+    return resolve(cleanWs, cleanFile);
+  }
+  return resolve(cleanFile);
+}
+
 /**
  * Resolves an isolated bucket key per workspace + conversation (or directory fallback).
  */
 function resolveBucketKey({ filePath = '', workspaceRoot = '', conversationId = '' } = {}) {
-  const wsSource = workspaceRoot
-    ? resolve(workspaceRoot)
-    : filePath
-      ? dirname(resolve(filePath))
+  const cleanWs = typeof workspaceRoot === 'string' ? workspaceRoot.trim() : '';
+  const effectiveWs = (cleanWs && cleanWs !== '__all__' && cleanWs !== '__auto__') ? cleanWs : '';
+  const scopedFile = resolveScopedFilePath(filePath, effectiveWs);
+  const wsSource = effectiveWs
+    ? resolve(effectiveWs)
+    : scopedFile
+      ? dirname(scopedFile)
       : '';
   const wsPart = wsSource
     ? createHash('sha1').update(process.platform === 'win32' ? wsSource.toLowerCase() : wsSource).digest('hex').slice(0, 10)
@@ -286,11 +300,12 @@ function loadStore() {
 function loadState(scope = {}) {
   const store = loadStore();
   const rawWs = (scope && typeof scope.workspaceRoot === 'string') ? scope.workspaceRoot.trim() : '';
-  const effectiveWs = rawWs === '__all__' ? '' : rawWs;
+  const effectiveWs = (rawWs === '__all__' || rawWs === '__auto__') ? '' : rawWs;
   const cleanConvId = (scope && typeof scope.conversationId === 'string') ? scope.conversationId.trim() : '';
   const cleanFilePath = (scope && typeof scope.filePath === 'string') ? scope.filePath.trim() : '';
+  const scopedFilePath = resolveScopedFilePath(cleanFilePath, effectiveWs);
   const hasConv = Boolean(cleanConvId);
-  const hasFile = Boolean(cleanFilePath);
+  const hasFile = Boolean(scopedFilePath);
 
   if (effectiveWs && !hasConv && !hasFile) {
     const wsPrefix = resolveBucketKey({ workspaceRoot: effectiveWs });
@@ -305,7 +320,7 @@ function loadState(scope = {}) {
   }
 
   if (effectiveWs || hasConv || hasFile) {
-    const key = resolveBucketKey({ ...scope, workspaceRoot: effectiveWs, conversationId: cleanConvId, filePath: cleanFilePath });
+    const key = resolveBucketKey({ ...scope, workspaceRoot: effectiveWs, conversationId: cleanConvId, filePath: scopedFilePath });
     return store.buckets[key] || createInitialState();
   }
   const list = Object.values(store.buckets);
@@ -345,11 +360,11 @@ function normalizeError(rawText = '') {
  */
 export function recordEditStateHash(opts = {}) {
   const { filePath, content = '', workspaceRoot = '', conversationId = '' } = (opts && typeof opts === 'object') ? opts : {};
-  if (!filePath) {
+  const absPath = resolveScopedFilePath(filePath, workspaceRoot);
+  if (!absPath) {
     return { tripped: false, status: 'CLOSED', repeatCount: 0, reason: '' };
   }
 
-  const absPath = resolve(filePath);
   const normTarget = process.platform === 'win32' ? absPath.toLowerCase() : absPath;
   const bucketKey = resolveBucketKey({ filePath: absPath, workspaceRoot, conversationId });
   const hash = createHash('sha1')
@@ -379,7 +394,7 @@ export function recordEditStateHash(opts = {}) {
     const fileEdits = state.editHashes
       .filter((e) => {
         if (!e || typeof e.filePath !== 'string' || !e.filePath.trim()) return false;
-        const ep = resolve(e.filePath);
+        const ep = resolveScopedFilePath(e.filePath, workspaceRoot);
         return (process.platform === 'win32' ? ep.toLowerCase() : ep) === normTarget;
       })
       .slice(-8);
@@ -410,13 +425,16 @@ export function recordEditStateHash(opts = {}) {
   }, { spaces: 0 });
   invalidateCircuitStoreCache();
 
+  const resolvedBucketTarget = bucketSnapshot.targetFile
+    ? resolveScopedFilePath(bucketSnapshot.targetFile, workspaceRoot)
+    : '';
   const trippedThisFile =
     count >= 3 ||
     (bucketSnapshot.status === 'TRIPPED' &&
-      Boolean(bucketSnapshot.targetFile) &&
+      Boolean(resolvedBucketTarget) &&
       (process.platform === 'win32'
-        ? resolve(bucketSnapshot.targetFile).toLowerCase() === normTarget
-        : resolve(bucketSnapshot.targetFile) === normTarget));
+        ? resolvedBucketTarget.toLowerCase() === normTarget
+        : resolvedBucketTarget === normTarget));
 
   const repeatReason = trippedThisFile
     ? bucketSnapshot.reason
@@ -449,9 +467,10 @@ export function recordErrorFingerprint(opts = {}) {
     return { tripped: false, status: 'CLOSED', repeatCount: 0, reason: '' };
   }
 
+  const scopedFile = resolveScopedFilePath(filePath, workspaceRoot);
   const cleanPreview = normalized.slice(0, 200);
   const fingerprint = createHash('sha1').update(normalized).digest('hex');
-  const bucketKey = resolveBucketKey({ filePath, workspaceRoot, conversationId });
+  const bucketKey = resolveBucketKey({ filePath: scopedFile, workspaceRoot, conversationId });
 
   ensureCacheDir();
 
@@ -465,7 +484,7 @@ export function recordErrorFingerprint(opts = {}) {
     state.errorFingerprints.push({
       fingerprint,
       source,
-      filePath: filePath ? resolve(filePath) : '',
+      filePath: scopedFile,
       preview: cleanPreview,
       ts: now
     });
@@ -488,12 +507,12 @@ export function recordErrorFingerprint(opts = {}) {
       state.repeatCount = Math.max(3, countInLast5);
       state.reason = `Repeated error 3x (${source}): ${cleanPreview}`;
       state.trippedAt = now;
-      state.targetFile = filePath ? resolve(filePath) : state.targetFile;
+      state.targetFile = scopedFile || state.targetFile;
     } else if ((consecutive2 || countInLast5 === 2) && state.status !== 'TRIPPED') {
       state.status = 'WARNING';
       state.repeatCount = 2;
       state.reason = `Warning: repeated error 2x (${source}): ${cleanPreview}`;
-      if (filePath) state.targetFile = resolve(filePath);
+      if (scopedFile) state.targetFile = scopedFile;
     }
 
     store.buckets[bucketKey] = state;
@@ -515,12 +534,15 @@ export function recordErrorFingerprint(opts = {}) {
  * @returns {{ status: string, reason: string, trippedAt: string|null, targetFile: string|null, repeatCount: number }}
  */
 export function getCircuitState(scope = {}) {
-  const state = loadState(scope);
+  const safeScope = scope && typeof scope === 'object' ? scope : {};
+  const scopedFilePath = resolveScopedFilePath(safeScope.filePath, safeScope.workspaceRoot);
+  const state = loadState(scopedFilePath ? { ...safeScope, filePath: scopedFilePath } : safeScope);
+  const targetFile = state.targetFile ? resolveScopedFilePath(state.targetFile, safeScope.workspaceRoot) : state.targetFile;
   return {
     status: state.status,
     reason: state.reason,
     trippedAt: state.trippedAt,
-    targetFile: state.targetFile,
+    targetFile,
     repeatCount: state.repeatCount
   };
 }
@@ -539,8 +561,9 @@ export function recordCleanSuccess(filePathOrOpts = '') {
   const workspaceRoot = opts.workspaceRoot || '';
   const conversationId = opts.conversationId || '';
   ensureCacheDir();
-  const normTarget = filePath ? (process.platform === 'win32' ? resolve(filePath).toLowerCase() : resolve(filePath)) : '';
-  const bucketKey = resolveBucketKey({ filePath, workspaceRoot, conversationId });
+  const scopedFile = resolveScopedFilePath(filePath, workspaceRoot);
+  const normTarget = scopedFile ? (process.platform === 'win32' ? scopedFile.toLowerCase() : scopedFile) : '';
+  const bucketKey = resolveBucketKey({ filePath: scopedFile, workspaceRoot, conversationId });
 
   let bucketSnapshot = createInitialState();
   updateJsonAtomicSync(getCircuitFile(), createInitialStore, (rawStore) => {
@@ -550,22 +573,27 @@ export function recordCleanSuccess(filePathOrOpts = '') {
 
     // Очищаем старые отпечатки ошибок и хеши повторов по данному файлу (или командные при общем успехе)
     if (normTarget && state.errorFingerprints.length > 0) {
-      state.errorFingerprints = state.errorFingerprints.filter(
-        (ef) => !ef.filePath || (process.platform === 'win32' ? resolve(ef.filePath).toLowerCase() : resolve(ef.filePath)) !== normTarget
-      );
+      state.errorFingerprints = state.errorFingerprints.filter((ef) => {
+        if (!ef.filePath) return true;
+        const resolvedEf = resolveScopedFilePath(ef.filePath, workspaceRoot);
+        return (process.platform === 'win32' ? resolvedEf.toLowerCase() : resolvedEf) !== normTarget;
+      });
     } else if (!normTarget && state.errorFingerprints.length > 0) {
       state.errorFingerprints = state.errorFingerprints.filter((ef) => Boolean(ef.filePath));
     }
     if (normTarget && state.editHashes.length > 0) {
-      state.editHashes = state.editHashes.filter(
-        (eh) => !eh.filePath || (process.platform === 'win32' ? resolve(eh.filePath).toLowerCase() : resolve(eh.filePath)) !== normTarget
-      );
+      state.editHashes = state.editHashes.filter((eh) => {
+        if (!eh.filePath) return true;
+        const resolvedEh = resolveScopedFilePath(eh.filePath, workspaceRoot);
+        return (process.platform === 'win32' ? resolvedEh.toLowerCase() : resolvedEh) !== normTarget;
+      });
     }
 
     // Если был статус WARNING или TRIPPED по этому файлу (или общий), сбрасываем в CLOSED
     if (state.status === 'WARNING' || state.status === 'TRIPPED') {
-      const targetNorm = state.targetFile
-        ? (process.platform === 'win32' ? resolve(state.targetFile).toLowerCase() : resolve(state.targetFile))
+      const resolvedStateTarget = state.targetFile ? resolveScopedFilePath(state.targetFile, workspaceRoot) : '';
+      const targetNorm = resolvedStateTarget
+        ? (process.platform === 'win32' ? resolvedStateTarget.toLowerCase() : resolvedStateTarget)
         : '';
       if (!targetNorm || !normTarget || targetNorm === normTarget) {
         state.status = 'CLOSED';
@@ -592,11 +620,12 @@ export function resetCircuitBreaker(scope = null) {
   ensureCacheDir();
   const circuitFile = getCircuitFile();
   const rawWs = (scope && typeof scope === 'object' && typeof scope.workspaceRoot === 'string') ? scope.workspaceRoot.trim() : '';
-  const effectiveWs = rawWs === '__all__' ? '' : rawWs;
+  const effectiveWs = (rawWs === '__all__' || rawWs === '__auto__') ? '' : rawWs;
   const cleanConvId = (scope && typeof scope === 'object' && typeof scope.conversationId === 'string') ? scope.conversationId.trim() : '';
   const cleanFilePath = (scope && typeof scope === 'object' && typeof scope.filePath === 'string') ? scope.filePath.trim() : '';
+  const scopedFilePath = resolveScopedFilePath(cleanFilePath, effectiveWs);
   const hasConv = Boolean(cleanConvId);
-  const hasFile = Boolean(cleanFilePath);
+  const hasFile = Boolean(scopedFilePath);
   if (effectiveWs && !hasConv && !hasFile) {
     const wsPrefix = resolveBucketKey({ workspaceRoot: effectiveWs });
     updateJsonAtomicSync(circuitFile, createInitialStore, (rawStore) => {
@@ -610,7 +639,7 @@ export function resetCircuitBreaker(scope = null) {
       return store;
     }, { spaces: 0 });
   } else if (effectiveWs || hasConv || hasFile) {
-    const key = resolveBucketKey({ ...(scope || {}), workspaceRoot: effectiveWs, conversationId: cleanConvId, filePath: cleanFilePath });
+    const key = resolveBucketKey({ ...(scope || {}), workspaceRoot: effectiveWs, conversationId: cleanConvId, filePath: scopedFilePath });
     updateJsonAtomicSync(circuitFile, createInitialStore, (rawStore) => {
       const store = normalizeStore(rawStore);
       store.buckets[key] = { ...createInitialState(), updatedAt: new Date().toISOString() };
@@ -675,9 +704,11 @@ export function detectSemanticOscillation(bucketOrOpts = {}) {
   });
 
   const countsByFile = new Map();
+  const oscWs = typeof bucketOrOpts.workspaceRoot === 'string' ? bucketOrOpts.workspaceRoot : '';
   for (const e of recentEdits) {
     if (!e?.filePath) continue;
-    const norm = process.platform === 'win32' ? resolve(e.filePath).toLowerCase() : resolve(e.filePath);
+    const ep = resolveScopedFilePath(e.filePath, oscWs);
+    const norm = process.platform === 'win32' ? ep.toLowerCase() : ep;
     if (!countsByFile.has(norm)) countsByFile.set(norm, { raw: e.filePath, edits: [], hashes: new Set() });
     const rec = countsByFile.get(norm);
     rec.edits.push(e);

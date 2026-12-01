@@ -267,6 +267,15 @@ function extractSearchStems(text = '', files = []) {
   return Array.from(stems).slice(0, 64);
 }
 
+function isTransientSqliteBusy(err) {
+  const msg = String(err?.message || '');
+  return (
+    /SQLITE_BUSY|SQLITE_LOCKED|database is locked|database table is locked|busy/i.test(msg) ||
+    err?.errcode === 5 ||
+    err?.errcode === 6
+  );
+}
+
 export class SqliteKnowledgeHub {
   constructor(opts = {}) {
     const safeOpts = asObj(opts);
@@ -346,11 +355,10 @@ export class SqliteKnowledgeHub {
 
     const maxAttempts = 3;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      const attemptStart = Date.now();
       let db = null;
       try {
         db = new DatabaseSyncCtor(this.dbPath);
-        db.exec('PRAGMA busy_timeout = 2000;');
+        db.exec('PRAGMA busy_timeout = 750;');
         db.exec('PRAGMA journal_mode = WAL;');
         db.exec('PRAGMA synchronous = NORMAL;');
         const pragmaTuning = resolveSqlitePragmaTuning(this.dbPath);
@@ -459,14 +467,9 @@ export class SqliteKnowledgeHub {
           db = null;
         }
         this.db = null;
-        const msg = String(err?.message || '');
-        const isTransientBusy =
-          /SQLITE_BUSY|SQLITE_LOCKED|database is locked|database table is locked|busy/i.test(msg) ||
-          err?.errcode === 5 ||
-          err?.errcode === 6;
-        if (isTransientBusy) {
-          if (attempt + 1 < maxAttempts && (Date.now() - attemptStart) < 150) {
-            sleepSync(20 * (attempt + 1));
+        if (isTransientSqliteBusy(err)) {
+          if (attempt + 1 < maxAttempts) {
+            sleepSync(25 * (attempt + 1));
             continue;
           }
           // Transient SQLITE_BUSY: fail soft for this call without permanently latching json_fallback
@@ -608,9 +611,15 @@ export class SqliteKnowledgeHub {
           throw err;
         }
         return { ok: true, savedBuckets: matched.length };
-      } catch {
+      } catch (err) {
+        if (isTransientSqliteBusy(err)) {
+          return { ok: false, savedBuckets: 0, error: 'sqlite_busy', transient: true };
+        }
         return { ok: false, savedBuckets: 0 };
       }
+    }
+    if (this.backend !== 'json_fallback') {
+      return { ok: false, savedBuckets: 0, error: 'sqlite_busy', transient: true };
     }
 
     const persisted = this._updateFallbackDoc((doc) => {
@@ -654,6 +663,9 @@ export class SqliteKnowledgeHub {
       } catch {
         return out;
       }
+    }
+    if (this.backend !== 'json_fallback') {
+      return out;
     }
 
     const doc = this._readFallbackDoc();
@@ -733,9 +745,15 @@ export class SqliteKnowledgeHub {
           throw err;
         }
         return { ok: true, saved: toSave.length };
-      } catch {
+      } catch (err) {
+        if (isTransientSqliteBusy(err)) {
+          return { ok: false, saved: 0, error: 'sqlite_busy', transient: true };
+        }
         return { ok: false, saved: 0 };
       }
+    }
+    if (this.backend !== 'json_fallback') {
+      return { ok: false, saved: 0, error: 'sqlite_busy', transient: true };
     }
 
     const persisted = this._updateFallbackDoc((doc) => {
@@ -778,6 +796,9 @@ export class SqliteKnowledgeHub {
       } catch {
         return out;
       }
+    }
+    if (this.backend !== 'json_fallback') {
+      return out;
     }
 
     const doc = this._readFallbackDoc();
@@ -853,9 +874,15 @@ export class SqliteKnowledgeHub {
           ok: true,
           recipe: { id: outId, errorExcerpt: rawErr, touchedFiles, fixSummary: rawFix || rawErr, updatedAt: new Date(now).toISOString() },
         };
-      } catch {
+      } catch (err) {
+        if (isTransientSqliteBusy(err)) {
+          return { ok: false, error: 'sqlite_busy', transient: true };
+        }
         return { ok: false, error: 'SQLite error' };
       }
+    }
+    if (this.backend !== 'json_fallback') {
+      return { ok: false, error: 'sqlite_busy', transient: true };
     }
 
     let outId = id;
@@ -915,6 +942,9 @@ export class SqliteKnowledgeHub {
         return [];
       }
     }
+    if (this.backend !== 'json_fallback') {
+      return [];
+    }
 
     const doc = this._readFallbackDoc();
     const list = Array.isArray(doc.victoryRecipes[wsKey])
@@ -940,9 +970,15 @@ export class SqliteKnowledgeHub {
       try {
         const info = this._prepare(db, 'DELETE FROM victory_recipes WHERE ws_key = ?').run(wsKey);
         return { ok: true, removed: Number(info?.changes || 0) };
-      } catch {
+      } catch (err) {
+        if (isTransientSqliteBusy(err)) {
+          return { ok: false, removed: 0, error: 'sqlite_busy', transient: true };
+        }
         return { ok: false, removed: 0 };
       }
+    }
+    if (this.backend !== 'json_fallback') {
+      return { ok: false, removed: 0, error: 'sqlite_busy', transient: true };
     }
 
     let prev = 0;
@@ -1044,9 +1080,15 @@ export class SqliteKnowledgeHub {
           throw err;
         }
         return { ok: true, peers: cleanPeers };
-      } catch {
+      } catch (err) {
+        if (isTransientSqliteBusy(err)) {
+          return { ok: false, peers: [], error: 'sqlite_busy', transient: true };
+        }
         return { ok: false, peers: [] };
       }
+    }
+    if (this.backend !== 'json_fallback') {
+      return { ok: false, peers: [], error: 'sqlite_busy', transient: true };
     }
 
     const persisted = this._updateFallbackDoc((doc) => {
@@ -1072,6 +1114,9 @@ export class SqliteKnowledgeHub {
       } catch {
         return [];
       }
+    }
+    if (this.backend !== 'json_fallback') {
+      return [];
     }
 
     const doc = this._readFallbackDoc();
@@ -1309,8 +1354,14 @@ export class SqliteKnowledgeHub {
         }
         return txRes;
       } catch (err) {
+        if (isTransientSqliteBusy(err)) {
+          return { ok: false, error: 'sqlite_busy', transient: true };
+        }
         return { ok: false, error: err?.message || 'sqlite_instinct_error' };
       }
+    }
+    if (this.backend !== 'json_fallback') {
+      return { ok: false, error: 'sqlite_busy', transient: true };
     }
 
     let outcome = null;
@@ -1411,9 +1462,14 @@ export class SqliteKnowledgeHub {
         rawRows = wsKey
           ? this._prepare(db, 'SELECT * FROM project_instincts WHERE ws_key = ? ORDER BY updated_at DESC').all(wsKey)
           : this._prepare(db, 'SELECT * FROM project_instincts ORDER BY updated_at DESC').all();
-      } catch {
+      } catch (err) {
+        if (isTransientSqliteBusy(err)) {
+          return { ok: false, error: 'sqlite_busy', transient: true, items: [] };
+        }
         rawRows = [];
       }
+    } else if (this.backend !== 'json_fallback') {
+      return { ok: false, error: 'sqlite_busy', transient: true, items: [] };
     } else {
       const doc = this._readFallbackDoc();
       if (wsKey) {
@@ -1451,6 +1507,9 @@ export class SqliteKnowledgeHub {
         return null;
       }
     }
+    if (this.backend !== 'json_fallback') {
+      return null;
+    }
 
     const doc = this._readFallbackDoc();
     const lists = wsKey
@@ -1477,9 +1536,15 @@ export class SqliteKnowledgeHub {
           ? this._prepare(db, 'UPDATE project_instincts SET promoted_skill = ?, updated_at = ? WHERE id = ? AND ws_key = ?').run(cleanSlug, now, cleanId, wsKey)
           : this._prepare(db, 'UPDATE project_instincts SET promoted_skill = ?, updated_at = ? WHERE id = ?').run(cleanSlug, now, cleanId);
         return { ok: Number(info?.changes || 0) > 0, id: cleanId, skillSlug: cleanSlug };
-      } catch {
+      } catch (err) {
+        if (isTransientSqliteBusy(err)) {
+          return { ok: false, id: cleanId, skillSlug: cleanSlug, error: 'sqlite_busy', transient: true };
+        }
         return { ok: false, id: cleanId, skillSlug: cleanSlug };
       }
+    }
+    if (this.backend !== 'json_fallback') {
+      return { ok: false, id: cleanId, skillSlug: cleanSlug, error: 'sqlite_busy', transient: true };
     }
 
     let updated = false;
@@ -1513,9 +1578,15 @@ export class SqliteKnowledgeHub {
           : this._prepare(db, 'DELETE FROM project_instincts WHERE id = ?').run(cleanId);
         const deleted = Number(info?.changes || 0) > 0;
         return { ok: deleted, deleted, id: cleanId };
-      } catch {
+      } catch (err) {
+        if (isTransientSqliteBusy(err)) {
+          return { ok: false, deleted: false, id: cleanId, error: 'sqlite_busy', transient: true };
+        }
         return { ok: false, deleted: false, id: cleanId };
       }
+    }
+    if (this.backend !== 'json_fallback') {
+      return { ok: false, deleted: false, id: cleanId, error: 'sqlite_busy', transient: true };
     }
     let deleted = false;
     const persisted = this._updateFallbackDoc((doc) => {
@@ -1562,9 +1633,15 @@ export class SqliteKnowledgeHub {
           throw err;
         }
         return { ok: true, removed };
-      } catch {
+      } catch (err) {
+        if (isTransientSqliteBusy(err)) {
+          return { ok: false, removed: 0, error: 'sqlite_busy', transient: true };
+        }
         return { ok: false, removed: 0 };
       }
+    }
+    if (this.backend !== 'json_fallback') {
+      return { ok: false, removed: 0, error: 'sqlite_busy', transient: true };
     }
 
     const persisted = this._updateFallbackDoc((doc) => {
@@ -1669,8 +1746,14 @@ export class SqliteKnowledgeHub {
         }
         return { ok: true, hash, originalChars, originalLines, compressedChars: compChars, expiresAt };
       } catch (err) {
+        if (isTransientSqliteBusy(err)) {
+          return { ok: false, error: 'sqlite_busy', transient: true };
+        }
         return { ok: false, error: err?.message || 'sqlite_ccr_store_error' };
       }
+    }
+    if (this.backend !== 'json_fallback') {
+      return { ok: false, error: 'sqlite_busy', transient: true };
     }
 
     const persisted = this._updateFallbackDoc((doc) => {
@@ -1741,8 +1824,13 @@ export class SqliteKnowledgeHub {
           originalLines: Number(row.original_lines || 0),
         };
       } catch (err) {
+        if (isTransientSqliteBusy(err)) {
+          return { ok: false, error: 'sqlite_busy', transient: true };
+        }
         return { ok: false, error: err?.message || 'sqlite_ccr_read_error' };
       }
+    } else if (this.backend !== 'json_fallback') {
+      return { ok: false, error: 'sqlite_busy', transient: true };
     } else {
       const doc = this._readFallbackDoc();
       const entry = Object.hasOwn(doc.ccrBlobs, cleanHash) ? doc.ccrBlobs[cleanHash] : null;
@@ -1885,9 +1973,15 @@ export class SqliteKnowledgeHub {
           )
         `).run(safeMax);
         return { ok: true, removed: Number(expInfo?.changes || 0) + Number(capInfo?.changes || 0) };
-      } catch {
+      } catch (err) {
+        if (isTransientSqliteBusy(err)) {
+          return { ok: false, removed: 0, error: 'sqlite_busy', transient: true };
+        }
         return { ok: false, removed: 0 };
       }
+    }
+    if (this.backend !== 'json_fallback') {
+      return { ok: false, removed: 0, error: 'sqlite_busy', transient: true };
     }
     let removed = 0;
     const persisted = this._updateFallbackDoc((doc) => {
@@ -2047,8 +2141,14 @@ export class SqliteKnowledgeHub {
         }
         return txOutcome;
       } catch (err) {
+        if (isTransientSqliteBusy(err)) {
+          return { ok: false, error: 'sqlite_busy', transient: true };
+        }
         return { ok: false, error: err?.message || 'sqlite_episode_error' };
       }
+    }
+    if (this.backend !== 'json_fallback') {
+      return { ok: false, error: 'sqlite_busy', transient: true };
     }
 
     let outcome = null;
@@ -2107,6 +2207,9 @@ export class SqliteKnowledgeHub {
       } catch {
         return [];
       }
+    }
+    if (this.backend !== 'json_fallback') {
+      return [];
     }
     const doc = this._readFallbackDoc();
     const rawList = wsKey
@@ -2263,11 +2366,13 @@ export class SqliteKnowledgeHub {
           sessionEpisodesCount: Number(epRow?.cnt || 0),
         };
       } catch (err) {
+        const busy = isTransientSqliteBusy(err);
         return {
           ok: false,
           backend: this.backend,
           dbPath: this.dbPath,
-          error: err?.message || 'SQLite getStats error',
+          error: err?.message || (busy ? 'sqlite_busy' : 'SQLite getStats error'),
+          ...(busy ? { transient: true } : {}),
           repairBucketsCount: 0,
           astCachedFilesCount: 0,
           recipesCount: 0,
@@ -2277,6 +2382,22 @@ export class SqliteKnowledgeHub {
           sessionEpisodesCount: 0,
         };
       }
+    }
+    if (this.backend !== 'json_fallback') {
+      return {
+        ok: false,
+        backend: 'sqlite_wal',
+        dbPath: this.dbPath,
+        error: 'sqlite_busy',
+        transient: true,
+        repairBucketsCount: 0,
+        astCachedFilesCount: 0,
+        recipesCount: 0,
+        federatedCount: 0,
+        instinctsCount: 0,
+        ccrBlobsCount: 0,
+        sessionEpisodesCount: 0,
+      };
     }
 
     const doc = this._readFallbackDoc();

@@ -7,6 +7,7 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { setDefaultResultOrder } from 'node:dns';
 import {
+  chmodSync,
   closeSync,
   copyFileSync,
   cpSync,
@@ -19,6 +20,7 @@ import {
   readSync,
   readdirSync,
   realpathSync,
+  rmdirSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -350,8 +352,8 @@ function compactUpdateError(err, maxLen = 220) {
   return `${raw.slice(0, maxLen - 1)}…`;
 }
 
-function formatUpdateError(err, lang = 'ru') {
-  const raw = compactUpdateError(err);
+function formatUpdateError(err, lang = 'ru', maxLen = 220) {
+  const raw = compactUpdateError(err, maxLen);
   const isEn = normalizeLang(lang, 'ru') === 'en';
   if (/HTTP\s*403\b|rate\s*limit/i.test(raw)) {
     return isEn ? `GitHub rate limit reached (${raw})` : `Лимит запросов GitHub (${raw})`;
@@ -1303,7 +1305,7 @@ async function downloadUpdateArchive(
   return buf.length;
 }
 
-const REPLACEABLE_UPDATE_ENTRIES = [
+export const REPLACEABLE_UPDATE_ENTRIES = [
   'core',
   'sidecars',
   'skills',
@@ -1311,6 +1313,7 @@ const REPLACEABLE_UPDATE_ENTRIES = [
   'agents',
   'scripts',
   'assets',
+  'models-catalog.json',
   'CHANGELOG.md',
   'CHANGELOG.ru.md',
   'plugin.json',
@@ -1320,16 +1323,246 @@ const REPLACEABLE_UPDATE_ENTRIES = [
   'install.js',
 ];
 
-function stageRollbackTree(installTarget, rollbackDir) {
-  mkdirSync(rollbackDir, { recursive: true });
-  for (const name of REPLACEABLE_UPDATE_ENTRIES) {
-    const src = join(installTarget, name);
-    if (!existsSync(src)) continue;
-    cpSync(src, join(rollbackDir, name), { recursive: true, force: true });
+const ROLLBACK_MANIFEST_FILE = '.rollback-manifest.json';
+const RETRYABLE_FS_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
+const IGNORABLE_EMPTY_DIR_LOCK_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY']);
+
+function runFsOpWithRetry(fn, { attempts = 3, baseDelayMs = 45, onRetry = null } = {}) {
+  let lastErr = null;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      return { ok: true, value: fn() };
+    } catch (err) {
+      lastErr = err;
+      if (err?.code === 'ENOENT') {
+        return { ok: false, error: err, enoent: true };
+      }
+      if (RETRYABLE_FS_CODES.has(err?.code) && attempt + 1 < attempts) {
+        if (typeof onRetry === 'function') {
+          try { onRetry(err, attempt); } catch {}
+        }
+        sleepSync(baseDelayMs * (attempt + 1));
+        continue;
+      }
+      break;
+    }
   }
+  return { ok: false, error: lastErr, enoent: false };
 }
 
-function restoreRollbackTree(rollbackDir, installTarget) {
+function pruneExtraEntryInPlace(targetPath, errors, relLabel) {
+  let st = null;
+  try {
+    st = lstatSync(targetPath);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { hasRemainingFiles: false };
+    errors.push(`${relLabel}: ${err?.message || err}`);
+    return { hasRemainingFiles: true };
+  }
+
+  if (st.isDirectory() && !st.isSymbolicLink()) {
+    let children = [];
+    try {
+      children = readdirSync(targetPath, { withFileTypes: true });
+    } catch (err) {
+      if (err?.code === 'ENOENT') return { hasRemainingFiles: false };
+      errors.push(`${relLabel}: ${err?.message || err}`);
+      return { hasRemainingFiles: true };
+    }
+
+    let hasRemainingFiles = false;
+    for (const child of children) {
+      const childPath = join(targetPath, child.name);
+      const childLabel = relLabel ? `${relLabel}/${child.name}` : child.name;
+      const childRes = pruneExtraEntryInPlace(childPath, errors, childLabel);
+      if (childRes.hasRemainingFiles) {
+        hasRemainingFiles = true;
+      }
+    }
+
+    if (hasRemainingFiles) {
+      return { hasRemainingFiles: true };
+    }
+
+    const rmDirRes = runFsOpWithRetry(() => rmdirSync(targetPath), { attempts: 3, baseDelayMs: 35 });
+    if (!rmDirRes.ok && rmDirRes.error?.code !== 'ENOENT') {
+      const code = rmDirRes.error?.code;
+      // Ignore empty directory shell lock when a running process holds cwd inside it
+      if (!IGNORABLE_EMPTY_DIR_LOCK_CODES.has(code)) {
+        errors.push(`${relLabel}: ${rmDirRes.error?.message || rmDirRes.error}`);
+      }
+    }
+    return { hasRemainingFiles: false };
+  }
+
+  const unlinkRes = runFsOpWithRetry(
+    () => {
+      if (st.isSymbolicLink() && process.platform === 'win32') {
+        rmSync(targetPath, { recursive: false, force: true });
+      } else {
+        unlinkSync(targetPath);
+      }
+    },
+    {
+      attempts: 3,
+      baseDelayMs: 45,
+      onRetry: () => {
+        try { chmodSync(targetPath, 0o666); } catch {}
+      },
+    }
+  );
+  if (!unlinkRes.ok && unlinkRes.error?.code !== 'ENOENT') {
+    errors.push(`${relLabel}: ${unlinkRes.error?.message || unlinkRes.error}`);
+    return { hasRemainingFiles: true };
+  }
+  return { hasRemainingFiles: false };
+}
+
+function restoreFileInPlace(srcFile, dstFile, errors, relLabel) {
+  let dstStat = null;
+  try {
+    dstStat = lstatSync(dstFile);
+  } catch (err) {
+    if (err?.code !== 'ENOENT') {
+      errors.push(`${relLabel}: ${err?.message || err}`);
+      return false;
+    }
+  }
+
+  if (dstStat && dstStat.isDirectory() && !dstStat.isSymbolicLink()) {
+    const pruneRes = pruneExtraEntryInPlace(dstFile, errors, relLabel);
+    if (pruneRes.hasRemainingFiles) return false;
+    if (existsSync(dstFile)) {
+      errors.push(`${relLabel}: EBUSY cannot replace locked directory with file`);
+      return false;
+    }
+  }
+
+  const parentDir = dirname(dstFile);
+  const mkRes = runFsOpWithRetry(() => mkdirSync(parentDir, { recursive: true }), { attempts: 3, baseDelayMs: 35 });
+  if (!mkRes.ok) {
+    errors.push(`${relLabel}: ${mkRes.error?.message || mkRes.error}`);
+    return false;
+  }
+
+  const copyRes = runFsOpWithRetry(
+    () => copyFileSync(srcFile, dstFile),
+    {
+      attempts: 3,
+      baseDelayMs: 45,
+      onRetry: () => {
+        try { chmodSync(dstFile, 0o666); } catch {}
+      },
+    }
+  );
+  if (!copyRes.ok) {
+    errors.push(`${relLabel}: ${copyRes.error?.message || copyRes.error}`);
+    return false;
+  }
+  return true;
+}
+
+export function restoreDirInPlace(srcDir, dstDir, errors = [], relLabel = '') {
+  let dstStat = null;
+  try {
+    dstStat = lstatSync(dstDir);
+  } catch (err) {
+    if (err?.code !== 'ENOENT') {
+      errors.push(`${relLabel || dstDir}: ${err?.message || err}`);
+      return { ok: false, errors };
+    }
+  }
+
+  if (dstStat && (!dstStat.isDirectory() || dstStat.isSymbolicLink())) {
+    const unlinkRes = runFsOpWithRetry(
+      () => {
+        if (dstStat.isSymbolicLink() && process.platform === 'win32') {
+          rmSync(dstDir, { recursive: false, force: true });
+        } else {
+          unlinkSync(dstDir);
+        }
+      },
+      {
+        attempts: 3,
+        baseDelayMs: 45,
+        onRetry: () => {
+          try { chmodSync(dstDir, 0o666); } catch {}
+        },
+      }
+    );
+    if (!unlinkRes.ok && unlinkRes.error?.code !== 'ENOENT') {
+      errors.push(`${relLabel || dstDir}: ${unlinkRes.error?.message || unlinkRes.error}`);
+      return { ok: false, errors };
+    }
+    dstStat = null;
+  }
+
+  if (!dstStat) {
+    const mkRes = runFsOpWithRetry(() => mkdirSync(dstDir, { recursive: true }), { attempts: 3, baseDelayMs: 35 });
+    if (!mkRes.ok) {
+      errors.push(`${relLabel || dstDir}: ${mkRes.error?.message || mkRes.error}`);
+      return { ok: false, errors };
+    }
+  }
+
+  let srcEntries = [];
+  try {
+    srcEntries = readdirSync(srcDir, { withFileTypes: true });
+  } catch (err) {
+    errors.push(`${relLabel || srcDir}: ${err?.message || err}`);
+    return { ok: false, errors };
+  }
+
+  const srcNames = new Set();
+  for (const sEntry of srcEntries) {
+    srcNames.add(sEntry.name);
+    const childSrc = join(srcDir, sEntry.name);
+    const childDst = join(dstDir, sEntry.name);
+    const childLabel = relLabel ? `${relLabel}/${sEntry.name}` : sEntry.name;
+    if (sEntry.isDirectory() && !sEntry.isSymbolicLink()) {
+      restoreDirInPlace(childSrc, childDst, errors, childLabel);
+    } else {
+      restoreFileInPlace(childSrc, childDst, errors, childLabel);
+    }
+  }
+
+  let dstEntries = [];
+  try {
+    dstEntries = readdirSync(dstDir, { withFileTypes: true });
+  } catch (err) {
+    errors.push(`${relLabel || dstDir}: ${err?.message || err}`);
+    return { ok: false, errors };
+  }
+
+  for (const dEntry of dstEntries) {
+    if (srcNames.has(dEntry.name)) continue;
+    const extraDst = join(dstDir, dEntry.name);
+    const extraLabel = relLabel ? `${relLabel}/${dEntry.name}` : dEntry.name;
+    pruneExtraEntryInPlace(extraDst, errors, extraLabel);
+  }
+
+  return { ok: errors.length === 0, errors };
+}
+
+export function stageRollbackTree(installTarget, rollbackDir) {
+  mkdirSync(rollbackDir, { recursive: true });
+  const absentEntries = [];
+  for (const name of REPLACEABLE_UPDATE_ENTRIES) {
+    const src = join(installTarget, name);
+    if (!existsSync(src)) {
+      absentEntries.push(name);
+      continue;
+    }
+    cpSync(src, join(rollbackDir, name), { recursive: true, force: true });
+  }
+  writeFileSync(
+    join(rollbackDir, ROLLBACK_MANIFEST_FILE),
+    JSON.stringify({ absentEntries }, null, 2),
+    'utf8'
+  );
+}
+
+export function restoreRollbackTree(rollbackDir, installTarget) {
   if (!rollbackDir || !existsSync(rollbackDir)) return { ok: true, errors: [] };
   let entries = [];
   try {
@@ -1339,33 +1572,44 @@ function restoreRollbackTree(rollbackDir, installTarget) {
   }
   mkdirSync(installTarget, { recursive: true });
   const errors = [];
-  for (const entry of entries) {
-    const src = join(rollbackDir, entry.name);
-    const dst = join(installTarget, entry.name);
-    let restored = false;
-    let lastErr = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        if (entry.isDirectory() && existsSync(dst)) {
-          rmSync(dst, { recursive: true, force: true, maxRetries: 4, retryDelay: 80 });
-        }
-        cpSync(src, dst, { recursive: true, force: true });
-        restored = true;
-        break;
-      } catch (err) {
-        lastErr = err;
-        const code = err?.code;
-        if ((code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') && attempt < 2) {
-          sleepSync(60 * (attempt + 1));
-          continue;
-        }
-        break;
-      }
-    }
-    if (!restored && lastErr) {
-      errors.push(`${entry.name}: ${lastErr?.message || lastErr}`);
+
+  let absentEntries = [];
+  const manifestPath = join(rollbackDir, ROLLBACK_MANIFEST_FILE);
+  if (existsSync(manifestPath)) {
+    const manifest = safeReadJsonSync(manifestPath, null, { selfHeal: false });
+    if (Array.isArray(manifest?.absentEntries)) {
+      absentEntries = manifest.absentEntries.filter(
+        (name) => typeof name === 'string' && REPLACEABLE_UPDATE_ENTRIES.includes(name)
+      );
     }
   }
+
+  const stagedNames = new Set();
+  for (const entry of entries) {
+    if (entry.name === ROLLBACK_MANIFEST_FILE) continue;
+    stagedNames.add(entry.name);
+    const src = join(rollbackDir, entry.name);
+    const dst = join(installTarget, entry.name);
+    if (entry.isDirectory() && !entry.isSymbolicLink()) {
+      restoreDirInPlace(src, dst, errors, entry.name);
+    } else {
+      restoreFileInPlace(src, dst, errors, entry.name);
+    }
+  }
+
+  for (const absentName of absentEntries) {
+    if (stagedNames.has(absentName)) continue;
+    const dst = join(installTarget, absentName);
+    if (!existsSync(dst)) {
+      try {
+        lstatSync(dst);
+      } catch {
+        continue;
+      }
+    }
+    pruneExtraEntryInPlace(dst, errors, absentName);
+  }
+
   return { ok: errors.length === 0, errors };
 }
 
@@ -1544,6 +1788,8 @@ export async function applyPluginUpdate(options = {}) {
 
   const runUpdate = async () => {
     let tempWorkDir = '';
+    let rollbackDir = '';
+    let keepRollbackDir = false;
     try {
       if (!effectiveDownloadUrl) {
         const checkRes = await checkForPluginUpdate({
@@ -1794,7 +2040,7 @@ export async function applyPluginUpdate(options = {}) {
         statusTextEn: `Installing ${verLabel} into plugin folder...`,
       });
 
-      const rollbackDir = join(tempWorkDir, 'rollback');
+      rollbackDir = join(tempWorkDir, 'rollback');
       stageRollbackTree(installTarget, rollbackDir);
 
       const restoreRouterStateIfNeeded = () => {
@@ -1837,15 +2083,16 @@ export async function applyPluginUpdate(options = {}) {
           restoreRouterStateIfNeeded();
         } catch {}
         if (!rbRes.ok) {
+          keepRollbackDir = true;
           const rbMsg = rbRes.errors.join('; ');
           appendDebugLog({
             level: 'error',
             source: 'plugin-updater',
             event: 'update_rollback_failed',
-            message: rbMsg,
-            meta: { targetVersion: effectiveVersion || meta.version },
+            message: `${rbMsg} (rollbackDir: ${rollbackDir})`,
+            meta: { targetVersion: effectiveVersion || meta.version, rollbackDir },
           }, { pluginRoot: root });
-          throw new Error(`${installErr?.message || installErr} (rollback failed: ${rbMsg})`);
+          throw new Error(`${installErr?.message || installErr} (rollback failed [rollbackDir: ${rollbackDir}]: ${rbMsg})`);
         }
         throw installErr;
       }
@@ -1887,16 +2134,21 @@ export async function applyPluginUpdate(options = {}) {
       });
       return { ...job.status };
     } catch (err) {
-      const msg = compactUpdateError(err);
+      const errMaxLen = keepRollbackDir ? 420 : 220;
+      const msg = compactUpdateError(err, errMaxLen);
       appendDebugLog({
         level: 'error',
         source: 'plugin-updater',
         event: 'update_apply_error',
         message: msg,
-        meta: { targetVersion: effectiveVersion || meta.version, name: err?.name || 'Error' },
+        meta: {
+          targetVersion: effectiveVersion || meta.version,
+          name: err?.name || 'Error',
+          ...(keepRollbackDir && rollbackDir ? { rollbackDir } : {}),
+        },
       }, { pluginRoot: root });
-      const ruErr = formatUpdateError(err, 'ru');
-      const enErr = formatUpdateError(err, 'en');
+      const ruErr = formatUpdateError(err, 'ru', errMaxLen);
+      const enErr = formatUpdateError(err, 'en', errMaxLen);
       setStatus({
         ok: false,
         active: false,
@@ -1904,6 +2156,7 @@ export async function applyPluginUpdate(options = {}) {
         finishedAt: Date.now(),
         needsRestart: false,
         error: msg,
+        ...(keepRollbackDir && rollbackDir ? { rollbackDir } : {}),
         statusText: isEn ? enErr : ruErr,
         statusTextRu: ruErr,
         statusTextEn: enErr,
@@ -1913,9 +2166,21 @@ export async function applyPluginUpdate(options = {}) {
       job.active = false;
       releaseJobKeys();
       if (tempWorkDir) {
-        try {
-          rmSync(tempWorkDir, { recursive: true, force: true });
-        } catch {}
+        if (keepRollbackDir && rollbackDir) {
+          try {
+            for (const entryName of readdirSync(tempWorkDir)) {
+              const childPath = join(tempWorkDir, entryName);
+              if (normJobKey(childPath) === normJobKey(rollbackDir)) continue;
+              try {
+                rmSync(childPath, { recursive: true, force: true });
+              } catch {}
+            }
+          } catch {}
+        } else {
+          try {
+            rmSync(tempWorkDir, { recursive: true, force: true });
+          } catch {}
+        }
       }
     }
   };

@@ -279,7 +279,8 @@ async function runBatchTaskLocally(type, items = []) {
       const file = String(item.file || '');
       const ext = extname(file).toLowerCase();
       try {
-        const code = resolveWorkerItemText(item, 'code');
+        const rawCode = resolveWorkerItemText(item, 'code');
+        const code = rawCode.charCodeAt(0) === 0xFEFF ? rawCode.slice(1) : rawCode;
         if (/\.d\.[cm]?ts$/i.test(file)) {
           out.push({ file, ok: true });
         } else if (ext === '.jsx' || ext === '.tsx') {

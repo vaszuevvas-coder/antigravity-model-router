@@ -229,13 +229,22 @@ function findNearestMarkerRoot(filePath = '') {
  * @param {string} [workspaceRoot='']
  * @returns {string}
  */
+function resolveScopedShadowFilePath(cleanFile = '', cleanWs = '') {
+  if (!cleanFile) return '';
+  return isAbsolute(cleanFile)
+    ? resolve(cleanFile)
+    : (cleanWs && cleanWs !== '__all__' && cleanWs !== '__auto__'
+        ? resolve(cleanWs, cleanFile)
+        : resolve(cleanFile));
+}
+
 export function resolveEffectiveProjectRoot(filePath = '', workspaceRoot = '') {
   const cleanFile = safeStr(filePath, 1024).trim();
   const cleanWs = safeStr(workspaceRoot, 1024).trim();
   if (!cleanFile) {
-    return cleanWs ? resolve(cleanWs) : process.cwd();
+    return (cleanWs && cleanWs !== '__all__' && cleanWs !== '__auto__') ? resolve(cleanWs) : process.cwd();
   }
-  const absFile = resolve(cleanFile);
+  const absFile = resolveScopedShadowFilePath(cleanFile, cleanWs);
   const markerRoot = findNearestMarkerRoot(absFile);
   if (!cleanWs || cleanWs === '__all__' || cleanWs === '__auto__') {
     return markerRoot || dirname(absFile);
@@ -290,7 +299,7 @@ function matchesWorkspaceCheckpoint(cp, workspaceRoot = '') {
   const normCpWs = cpEffective ? normalizeRootForMatch(cpEffective) : '';
   if (normCpWs && normCpWs === normTarget) return true;
   if (cp.filePath) {
-    const normFile = normalizeRootForMatch(cp.filePath);
+    const normFile = normalizeRootForMatch(resolveScopedShadowFilePath(safeStr(cp.filePath, 1024).trim(), safeStr(cp.workspaceRoot, 1024).trim()));
     if (normFile === normTarget || normFile.startsWith(`${normTarget}/`)) {
       const targetBase = basename(normTarget).toLowerCase();
       if (!UMBRELLA_DIR_NAMES.has(targetBase) && (!normCpWs || normCpWs.startsWith(`${normTarget}/`))) {
@@ -309,6 +318,10 @@ export function createShadowCheckpoint(params = {}) {
     return null;
   }
   const workspaceRoot = safeStr(safe.workspaceRoot, 1024).trim();
+  const absPath = resolveScopedShadowFilePath(filePath, workspaceRoot);
+  if (isIgnoredPath(absPath)) {
+    return null;
+  }
   const conversationId = safeStr(safe.conversationId, 128);
   const toolName = safeStr(safe.toolName, 64) || 'edit_file';
   const stepIdx = Number(safe.stepIdx || 0) || 0;
@@ -318,7 +331,6 @@ export function createShadowCheckpoint(params = {}) {
   const grade = safeStr(safe.grade, 8).trim();
 
   ensureStorage();
-  const absPath = resolve(filePath);
   const absKey = process.platform === 'win32' ? absPath.toLowerCase() : absPath;
   const effectiveWs = resolveEffectiveProjectRoot(absPath, workspaceRoot);
 

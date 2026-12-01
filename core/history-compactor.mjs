@@ -91,16 +91,37 @@ export function normalizeCompactionConvoId(rawCid = 'default') {
   return UNSAFE_PROTO_KEYS.has(stripped) ? 'default' : stripped;
 }
 
+const NON_BOUNDARY_STEP_TYPES = new Set([
+  'GENERIC',
+  'USER_INPUT',
+  'PLANNER_RESPONSE',
+  'TOOL_CALL',
+  'TOOL_RESULT',
+]);
+const ALLOWED_BOUNDARY_STEP_TYPES = new Set(['SYSTEM', 'SYSTEM_MESSAGE', 'SUMMARY', 'COMPACTION']);
+
 /**
  * Checks whether a transcript step represents a compaction boundary (IDE CHECKPOINT or CONTEXT_SUMMARY).
+ * Rejects tool outputs (`GENERIC`) and chat turns (`USER_INPUT`/`PLANNER_RESPONSE`) that merely quote markers.
  * @param {object} step
  * @returns {boolean}
  */
 export function isCompactionBoundaryStep(step) {
   if (!step || typeof step !== 'object') return false;
-  if (step.type === 'CHECKPOINT') return true;
+  const typeUpper = String(step.type || '').trim().toUpperCase();
+  if (typeUpper === 'CHECKPOINT') return true;
+  if (NON_BOUNDARY_STEP_TYPES.has(typeUpper)) return false;
+  if (typeUpper && !ALLOWED_BOUNDARY_STEP_TYPES.has(typeUpper)) return false;
+  const sourceUpper = String(step.source || '').trim().toUpperCase();
+  if (sourceUpper === 'USER_EXPLICIT' || (!typeUpper && sourceUpper === 'MODEL')) return false;
   const content = typeof step.content === 'string' ? step.content : '';
-  return content.includes('<CONTEXT_SUMMARY>') || content.includes('# Resuming from a compaction');
+  if (!content) return false;
+  const trimmed = content.trimStart();
+  return (
+    trimmed.startsWith('<CONTEXT_SUMMARY>') ||
+    /^#\s*Resuming from a compaction/.test(trimmed) ||
+    /(?:^|\r?\n)\s*<SYSTEM_MESSAGE>\s*(?:<CONTEXT_SUMMARY>|#\s*Resuming from a compaction)/.test(trimmed)
+  );
 }
 
 /**
@@ -343,6 +364,7 @@ export function fastPeekTranscriptTail(transcriptPath, tailBytes = 262144) {
       lastStepPromptTokens > 0 &&
       lastStepIndex >= 0 &&
       !line.includes('CHECKPOINT') &&
+      !line.includes('checkpoint') &&
       !line.includes('<CONTEXT_SUMMARY>') &&
       !line.includes('Resuming from a compaction')
     ) {
@@ -655,6 +677,15 @@ function pushAnchorCandidate(targetList, seenSet, rawClause, maxItems = 4, maxCh
   targetList.push(clean);
 }
 
+const CODE_DUMP_CLAUSE_RE =
+  /^L\d+\s*:|^\d+\s*:\s{2,}|^\d+\s*:\s+(?:[A-Za-z_$/*{}()[\]'"`]|$)|^(?:export\s+(?:default\s+)?|async\s+)?(?:const|let|var|function|class|return|import|if|for|while|switch|try|catch|throw)\b|^(?:\/\/|\/\*)|\/\/\s*AUD-\d+|=>|[{};]\s*$|['")\]}],\s*$|^[a-zA-Z_$][\w$]*(?:\.[a-zA-Z_$][\w$]*)+\s*\(|^(?:await\s+|void\s+)?[a-z_$][A-Za-z0-9_$]*\(\s*[A-Za-z0-9_$'"`{[)]|\b[a-z_$][A-Za-z0-9_$]*\(\s*[A-Za-z_$][A-Za-z0-9_$.]*\s*,|\b(?:[a-z_$][a-z0-9]*[A-Z_$][A-Za-z0-9_$]*|[a-z]+_[a-z0-9_]+)\s*\(\s*[A-Za-z_$][A-Za-z0-9_$.]*\s*,|^[a-zA-Z_$][\w$.[\]]*\s*={1,3}\s*/;
+
+function isCodeDumpFragment(fragment = '') {
+  const s = String(fragment || '').trim();
+  if (!s) return false;
+  return CODE_DUMP_CLAUSE_RE.test(s);
+}
+
 /**
  * Deterministically extracts explicit constraints, rejected approaches, and open items
  * from a single user prompt or assistant summary text (zero LLM calls, linear scan).
@@ -669,11 +700,25 @@ export function extractAnchoredLedgerFromPrompt(text = '') {
     return { constraints, rejected, openItems };
   }
   const bounded = text.length > 3000 ? text.slice(0, 3000) : text;
-  const cleaned = stripXmlLikeBlocksLinear(bounded);
-  const clauses = cleaned
-    .split(/(?:\r?\n|[.!?;]+(?:\s+|$))/)
-    .map((s) => s.trim())
-    .filter((s) => s.length >= 10 && s.length <= 240);
+  const withoutFences = bounded.replace(/```[\s\S]*?```/g, '\n');
+  const cleaned = stripXmlLikeBlocksLinear(withoutFences);
+  const clauses = [];
+  let inUnclosedFence = false;
+  for (const rawLine of cleaned.split(/\r?\n/)) {
+    const trimmedLine = rawLine.trim();
+    if (!trimmedLine) continue;
+    if (trimmedLine.startsWith('```')) {
+      inUnclosedFence = !inUnclosedFence;
+      continue;
+    }
+    if (inUnclosedFence || isCodeDumpFragment(trimmedLine)) continue;
+    for (const part of trimmedLine.split(/[.!?;]+(?:\s+|$)/)) {
+      const s = part.trim();
+      if (s.length >= 10 && s.length <= 240 && !isCodeDumpFragment(s)) {
+        clauses.push(s);
+      }
+    }
+  }
 
   const seenC = new Set();
   const seenR = new Set();
@@ -713,8 +758,9 @@ export function extractAnchoredLedgerFromSteps(steps = []) {
   for (let i = recentSteps.length - 1; i >= 0; i--) {
     const step = recentSteps[i];
     if (!step || typeof step !== 'object' || isCompactionBoundaryStep(step)) continue;
-    const isUser = step.type === 'USER_INPUT' || step.source === 'USER_EXPLICIT';
-    const isModel = step.type === 'PLANNER_RESPONSE' || step.source === 'MODEL';
+    const stepType = String(step.type || '').toUpperCase();
+    const isUser = stepType === 'USER_INPUT' || (!stepType && step.source === 'USER_EXPLICIT');
+    const isModel = stepType === 'PLANNER_RESPONSE' || (!stepType && step.source === 'MODEL');
     if (!isUser && !isModel) continue;
 
     let rawText = typeof step.content === 'string' ? step.content : '';
@@ -789,7 +835,9 @@ export function buildCompactionDigest(transcriptPath, conversationId = '', works
       }
     }
 
-    if ((step.type === 'PLANNER_RESPONSE' || step.source === 'MODEL') && typeof step.content === 'string') {
+    const stepType = String(step.type || '').toUpperCase();
+    const isModel = stepType === 'PLANNER_RESPONSE' || (!stepType && step.source === 'MODEL');
+    if (isModel && typeof step.content === 'string') {
       const boundedContent = step.content.length > 4000 ? step.content.slice(0, 4000) : step.content;
       const cleanAssistant = stripXmlLikeBlocksLinear(boundedContent)
         .replace(/\r?\n/g, ' ')

@@ -1014,19 +1014,21 @@ export function parseCliArgs(argv) {
   return { cmd, targetDir: positional[0] || process.cwd(), flags };
 }
 
-function readJsonPayloadFromFlags(flags) {
+const stripUtf8Bom = (s) => (typeof s === 'string' && s.charCodeAt(0) === 0xFEFF ? s.slice(1) : s);
+
+export function readJsonPayloadFromFlags(flags) {
   if (flags.stdin) {
-    const raw = readFileSync(0, 'utf8').trim();
+    const raw = stripUtf8Bom(readFileSync(0, 'utf8')).trim();
     return raw ? JSON.parse(raw) : {};
   }
   if (typeof flags['findings-file'] === 'string') {
-    return JSON.parse(readFileSync(resolve(flags['findings-file']), 'utf8'));
+    return JSON.parse(stripUtf8Bom(readFileSync(resolve(flags['findings-file']), 'utf8')));
   }
   if (typeof flags['batch-file'] === 'string') {
-    return JSON.parse(readFileSync(resolve(flags['batch-file']), 'utf8'));
+    return JSON.parse(stripUtf8Bom(readFileSync(resolve(flags['batch-file']), 'utf8')));
   }
   if (typeof flags['findings-json'] === 'string') {
-    return JSON.parse(flags['findings-json']);
+    return JSON.parse(stripUtf8Bom(flags['findings-json']));
   }
   return null;
 }

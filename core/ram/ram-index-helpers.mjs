@@ -370,7 +370,8 @@ export function loadJsAliasRules(absRoot = '') {
       const st = fs.statSync(filePath);
       if (!st.isFile() || st.size > MAX_CONFIG_BYTES) return null;
       const raw = fs.readFileSync(filePath, 'utf8');
-      return JSON.parse(stripJsonComments(raw));
+      const cleanRaw = raw.charCodeAt(0) === 0xFEFF ? raw.slice(1) : raw;
+      return JSON.parse(stripJsonComments(cleanRaw));
     } catch {
       return null;
     }
@@ -442,7 +443,9 @@ export function loadJsAliasRules(absRoot = '') {
     if (fs.existsSync(pkgPath)) {
       const st = fs.statSync(pkgPath);
       if (st.isFile() && st.size <= MAX_CONFIG_BYTES) {
-        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+        const rawPkg = fs.readFileSync(pkgPath, 'utf8');
+        const cleanPkg = rawPkg.charCodeAt(0) === 0xFEFF ? rawPkg.slice(1) : rawPkg;
+        const pkg = JSON.parse(cleanPkg);
         if (pkg?.imports && typeof pkg.imports === 'object') {
           for (const [pat, val] of Object.entries(pkg.imports)) {
             if (!pat.startsWith('#')) continue;

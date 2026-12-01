@@ -6,7 +6,7 @@
 
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { peekActiveModelFromTranscript, resolveReadDedupPolicy } from './model-profile.mjs';
 import { safeReadJsonSync, updateJsonAtomicSync } from './safe-json.mjs';
@@ -41,6 +41,19 @@ function normalizeDedupPath(filePath = '') {
     resolved = filePath;
   }
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function resolveDedupFilePath(filePath = '', workspaceRoot = '') {
+  if (!filePath || typeof filePath !== 'string') return '';
+  const ws = typeof workspaceRoot === 'string' ? workspaceRoot.trim() : '';
+  if (!isAbsolute(filePath) && ws && ws !== '__all__' && ws !== '__auto__') {
+    try {
+      return resolve(ws, filePath);
+    } catch {
+      return filePath;
+    }
+  }
+  return filePath;
 }
 
 /**
@@ -90,6 +103,33 @@ function createInitialState() {
   };
 }
 
+const NON_BOUNDARY_STEP_TYPES = new Set([
+  'GENERIC',
+  'USER_INPUT',
+  'PLANNER_RESPONSE',
+  'TOOL_CALL',
+  'TOOL_RESULT',
+]);
+const ALLOWED_BOUNDARY_STEP_TYPES = new Set(['SYSTEM', 'SYSTEM_MESSAGE', 'SUMMARY', 'COMPACTION']);
+
+function isCompactionBoundaryStep(step) {
+  if (!step || typeof step !== 'object') return false;
+  const typeUpper = String(step.type || '').trim().toUpperCase();
+  if (typeUpper === 'CHECKPOINT') return true;
+  if (NON_BOUNDARY_STEP_TYPES.has(typeUpper)) return false;
+  if (typeUpper && !ALLOWED_BOUNDARY_STEP_TYPES.has(typeUpper)) return false;
+  const sourceUpper = String(step.source || '').trim().toUpperCase();
+  if (sourceUpper === 'USER_EXPLICIT' || (!typeUpper && sourceUpper === 'MODEL')) return false;
+  const content = typeof step.content === 'string' ? step.content : '';
+  if (!content) return false;
+  const trimmed = content.trimStart();
+  return (
+    trimmed.startsWith('<CONTEXT_SUMMARY>') ||
+    /^#\s*Resuming from a compaction/.test(trimmed) ||
+    /(?:^|\r?\n)\s*<SYSTEM_MESSAGE>\s*(?:<CONTEXT_SUMMARY>|#\s*Resuming from a compaction)/.test(trimmed)
+  );
+}
+
 function peekTranscriptCompactionTailTs(transcriptPath = '') {
   if (!transcriptPath || typeof transcriptPath !== 'string' || !existsSync(transcriptPath)) {
     return 0;
@@ -120,6 +160,7 @@ function peekTranscriptCompactionTailTs(transcriptPath = '') {
   if (
     !tailText.includes('<CONTEXT_SUMMARY>') &&
     !tailText.includes('CHECKPOINT') &&
+    !tailText.includes('checkpoint') &&
     !tailText.includes('Resuming from a compaction')
   ) {
     return 0;
@@ -132,17 +173,14 @@ function peekTranscriptCompactionTailTs(transcriptPath = '') {
       !line ||
       (!line.includes('<CONTEXT_SUMMARY>') &&
         !line.includes('CHECKPOINT') &&
+        !line.includes('checkpoint') &&
         !line.includes('Resuming from a compaction'))
     ) {
       continue;
     }
     try {
       const obj = JSON.parse(line);
-      const isBoundary =
-        obj?.type === 'CHECKPOINT' ||
-        (typeof obj?.content === 'string' &&
-          (obj.content.includes('<CONTEXT_SUMMARY>') || obj.content.includes('# Resuming from a compaction')));
-      if (isBoundary) {
+      if (isCompactionBoundaryStep(obj)) {
         const parsedTs = obj.created_at ? Date.parse(obj.created_at) : NaN;
         return Number.isFinite(parsedTs) && parsedTs > 0 ? parsedTs : stat.mtimeMs;
       }
@@ -169,6 +207,7 @@ function peekTranscriptCompactionTailTs(transcriptPath = '') {
 export function checkAndRecordRead(opts = {}) {
   const {
     filePath = '',
+    workspaceRoot = '',
     startLine = 1,
     endLine = 999999,
     byteOffset = 0,
@@ -186,23 +225,25 @@ export function checkAndRecordRead(opts = {}) {
     return { allow: true, duplicate: false, savedBytes: 0, reason: '' };
   }
 
+  const targetPath = resolveDedupFilePath(filePath, workspaceRoot);
+
   // Normalize path and ignore internal caches
   const rawSlash = filePath.replace(/\\/g, '/');
-  let resolvedSlash = rawSlash;
+  let resolvedSlash = targetPath.replace(/\\/g, '/');
   try {
-    resolvedSlash = resolve(filePath).replace(/\\/g, '/');
+    resolvedSlash = resolve(targetPath).replace(/\\/g, '/');
   } catch {}
   if (INTERNAL_CACHE_DIR_RE.test(rawSlash) || INTERNAL_CACHE_DIR_RE.test(resolvedSlash)) {
     return { allow: true, duplicate: false, savedBytes: 0, reason: '' };
   }
 
-  if (!existsSync(filePath)) {
+  if (!existsSync(targetPath)) {
     return { allow: true, duplicate: false, savedBytes: 0, reason: '' };
   }
 
   let stat;
   try {
-    stat = statSync(filePath);
+    stat = statSync(targetPath);
   } catch {
     return { allow: true, duplicate: false, savedBytes: 0, reason: '' };
   }
@@ -212,7 +253,7 @@ export function checkAndRecordRead(opts = {}) {
     return { allow: true, duplicate: false, savedBytes: 0, reason: '' };
   }
 
-  const normPath = normalizeDedupPath(filePath);
+  const normPath = normalizeDedupPath(targetPath);
 
   const rawConvo = String(conversationId || 'default');
   const convoKey = UNSAFE_PROTO_KEYS.has(rawConvo) ? 'default' : rawConvo;
@@ -269,7 +310,7 @@ export function checkAndRecordRead(opts = {}) {
   } else {
     let content = '';
     try {
-      content = readFileSync(filePath, 'utf-8');
+      content = readFileSync(targetPath, 'utf-8');
     } catch {
       return { allow: true, duplicate: false, savedBytes: 0, reason: '' };
     }
@@ -412,7 +453,7 @@ export function checkAndRecordRead(opts = {}) {
         entries[existingIdx] = {
           convoKey,
           normPath,
-          fileName: basename(filePath),
+          fileName: basename(targetPath),
           sha1,
           mtimeMs: stat.mtimeMs,
           fileSize: stat.size,
@@ -428,7 +469,7 @@ export function checkAndRecordRead(opts = {}) {
           ts: curTime,
         };
         if (totalLines >= 60 && stat.size <= 384 * 1024) {
-          snapshotToSave = { sha1, text: rawContent, normPath, filePath, convoKey };
+          snapshotToSave = { sha1, text: rawContent, normPath, filePath: targetPath, convoKey };
         }
         deltaTelemetry = { savedChars: deltaRes.savedBytes, latencyMs: deltaRes.elapsedMs };
         result = {
@@ -437,7 +478,7 @@ export function checkAndRecordRead(opts = {}) {
           deltaCompressed: true,
           savedBytes: deltaRes.savedBytes,
           sha1: shortHash,
-          reason: `⚡ [CPU Delta-on-Reread] \`${basename(filePath)}\` [L${effStart}-L${effEnd}] (+${deltaRes.addedLines}/-${deltaRes.removedLines}L, saved ${deltaRes.savedBytes}B / ~${deltaRes.savedTokensEstimate} tok, SHA-1 ${shortHash}):\n${deltaRes.diffText}`,
+          reason: `⚡ [CPU Delta-on-Reread] \`${basename(targetPath)}\` [L${effStart}-L${effEnd}] (+${deltaRes.addedLines}/-${deltaRes.removedLines}L, saved ${deltaRes.savedBytes}B / ~${deltaRes.savedTokensEstimate} tok, SHA-1 ${shortHash}):\n${deltaRes.diffText}`,
         };
       } else if (isCovered && entry.blockedOnce !== true && !isSameStepHookEcho) {
         // Mark as blocked once to ensure zero-deadlock fail-safe on retry
@@ -449,7 +490,7 @@ export function checkAndRecordRead(opts = {}) {
           duplicate: true,
           savedBytes: sliceBytes,
           sha1: shortHash,
-          reason: `♻️ [Read-Once Guard] \`${basename(filePath)}\` [L${effStart}-L${effEnd}] is unchanged on disk (SHA-1 ${shortHash}). Reuse content already in chat context instead of re-reading.`
+          reason: `♻️ [Read-Once Guard] \`${basename(targetPath)}\` [L${effStart}-L${effEnd}] is unchanged on disk (SHA-1 ${shortHash}). Reuse content already in chat context instead of re-reading.`
         };
       } else {
         // First read, disk content changed, post-compaction reset, disjoint/wider range, or blockedOnce consumed
@@ -458,7 +499,7 @@ export function checkAndRecordRead(opts = {}) {
         const newEntry = {
           convoKey,
           normPath,
-          fileName: basename(filePath),
+          fileName: basename(targetPath),
           sha1,
           mtimeMs: stat.mtimeMs,
           fileSize: stat.size,
@@ -481,7 +522,7 @@ export function checkAndRecordRead(opts = {}) {
         }
 
         if (rawContent !== null && totalLines >= 60 && stat.size <= 384 * 1024) {
-          snapshotToSave = { sha1, text: rawContent, normPath, filePath, convoKey };
+          snapshotToSave = { sha1, text: rawContent, normPath, filePath: targetPath, convoKey };
         }
 
         result = {
@@ -530,10 +571,12 @@ export function checkAndRecordRead(opts = {}) {
  * Marks read cache entries for a modified file as edited so the next re-read can
  * serve a Myers line delta without losing the previous SHA-1 or snapshot.
  * @param {string} [filePath='']
+ * @param {string} [workspaceRoot='']
  */
-export function markFileEditedForDelta(filePath = '') {
+export function markFileEditedForDelta(filePath = '', workspaceRoot = '') {
   if (!filePath || typeof filePath !== 'string') return;
-  const targetNorm = normalizeDedupPath(filePath);
+  const targetPath = resolveDedupFilePath(filePath, workspaceRoot);
+  const targetNorm = normalizeDedupPath(targetPath);
 
   try {
     ensureCacheDir();
@@ -556,10 +599,12 @@ export function markFileEditedForDelta(filePath = '') {
 /**
  * Invalidates read cache entries for a modified file.
  * @param {string} [filePath='']
+ * @param {string} [workspaceRoot='']
  */
-export function invalidateReadCacheForFile(filePath = '') {
+export function invalidateReadCacheForFile(filePath = '', workspaceRoot = '') {
   if (!filePath || typeof filePath !== 'string') return;
-  const targetNorm = normalizeDedupPath(filePath);
+  const targetPath = resolveDedupFilePath(filePath, workspaceRoot);
+  const targetNorm = normalizeDedupPath(targetPath);
 
   try {
     ensureCacheDir();
@@ -572,7 +617,7 @@ export function invalidateReadCacheForFile(filePath = '') {
     }, { maxWaitMs: 800, staleLockMs: 3000 });
   } catch {}
   try {
-    clearReadSnapshots({ filePath, normPath: targetNorm });
+    clearReadSnapshots({ filePath: targetPath, normPath: targetNorm });
   } catch {}
 }
 

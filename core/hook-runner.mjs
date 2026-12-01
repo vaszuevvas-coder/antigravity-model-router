@@ -337,7 +337,8 @@ function resolvePostInvocationIsolationKey(conversationId = 'default', workspace
   if (!workspaceRoot || typeof workspaceRoot !== 'string') {
     return rawConvo;
   }
-  const normWs = workspaceRoot.replace(/\\/g, '/').toLowerCase().trim();
+  const slash = workspaceRoot.replace(/\\/g, '/').trim();
+  const normWs = (slash.length > 1 ? slash.replace(/\/+$/, '') : slash).toLowerCase();
   const wsHash = createHash('sha1').update(normWs).digest('hex').slice(0, 8);
   return `${rawConvo}__${wsHash}`;
 }
@@ -348,11 +349,28 @@ function isSwarmWorkerForPostInvocation(payload = {}, rawConvoKey = '', isoConvo
     const rolesFile = join(getCacheDir(), 'swarm-roles.json');
     if (!existsSync(rolesFile)) return false;
     const rolesData = safeReadJsonSync(rolesFile, () => null, { selfHeal: false });
-    const convos = rolesData?.conversations;
-    if (!convos || typeof convos !== 'object') return false;
-    for (const k of [isoConvoKey, rawConvoKey]) {
-      if (k && Object.hasOwn(convos, k) && convos[k]?.role === 'swarm_worker') {
-        return true;
+    if (!rolesData || typeof rolesData !== 'object') return false;
+    for (const mapCand of [rolesData.roles, rolesData.conversations]) {
+      if (!mapCand || typeof mapCand !== 'object' || Array.isArray(mapCand)) continue;
+      for (const k of [isoConvoKey, rawConvoKey]) {
+        if (!k || !Object.hasOwn(mapCand, k)) continue;
+        const entry = mapCand[k];
+        if (entry?.role !== 'swarm_worker') continue;
+        const rawTs = entry.updatedAt !== undefined && entry.updatedAt !== null ? entry.updatedAt : entry.ts;
+        if (rawTs === undefined || rawTs === null) {
+          return true;
+        }
+        const ts = typeof rawTs === 'number'
+          ? rawTs
+          : (Number.isFinite(Number(rawTs)) && String(rawTs).trim() !== ''
+              ? Number(rawTs)
+              : Date.parse(String(rawTs)));
+        if (Number.isFinite(ts)) {
+          const age = Date.now() - ts;
+          if (age >= -60_000 && age <= 12 * 60 * 60 * 1000) {
+            return true;
+          }
+        }
       }
     }
   } catch {}
@@ -652,40 +670,68 @@ function pickLiveRamDaemon(info, wsPath = '') {
 }
 
 function querySingleRamDaemon(info, endpoint, bodyStr, timeoutMs) {
+  const effectiveTimeoutMs = Math.max(20, Number(timeoutMs) || 120);
   return new Promise((resolveReq) => {
-    const req = http.request(
-      {
-        hostname: '127.0.0.1',
-        port: Number(info.port),
-        path: endpoint,
-        method: 'POST',
-        timeout: timeoutMs,
-        headers: {
-          'Content-Type': 'application/json',
-          'Content-Length': Buffer.byteLength(bodyStr),
-          'x-ram-token': info.token,
-        },
-      },
-      (res) => {
-        let raw = '';
-        res.setEncoding('utf8');
-        res.on('data', (c) => { raw += c; });
-        res.on('end', () => {
-          try {
-            const parsed = raw ? JSON.parse(raw) : null;
-            resolveReq(parsed && typeof parsed === 'object' ? parsed : null);
-          } catch {
-            resolveReq(null);
-          }
-        });
+    let settled = false;
+    let hardTimer = null;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      if (hardTimer !== null) {
+        clearTimeout(hardTimer);
+        hardTimer = null;
       }
-    );
-    req.on('timeout', () => {
-      try { req.destroy(); } catch {}
-      resolveReq(null);
-    });
-    req.on('error', () => resolveReq(null));
-    req.end(bodyStr);
+      resolveReq(val);
+    };
+
+    let req = null;
+    hardTimer = setTimeout(() => {
+      try { req?.destroy(); } catch {}
+      finish(null);
+    }, effectiveTimeoutMs);
+    hardTimer.unref?.();
+
+    try {
+      req = http.request(
+        {
+          hostname: '127.0.0.1',
+          port: Number(info.port),
+          path: endpoint,
+          method: 'POST',
+          timeout: effectiveTimeoutMs,
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(bodyStr),
+            'x-ram-token': info.token,
+          },
+        },
+        (res) => {
+          let raw = '';
+          res.setEncoding('utf8');
+          res.on('data', (c) => { raw += c; });
+          res.on('error', () => finish(null));
+          res.on('close', () => {
+            if (!res.complete) finish(null);
+          });
+          res.on('end', () => {
+            try {
+              const parsed = raw ? JSON.parse(raw) : null;
+              finish(parsed && typeof parsed === 'object' ? parsed : null);
+            } catch {
+              finish(null);
+            }
+          });
+        }
+      );
+      req.on('timeout', () => {
+        try { req.destroy(); } catch {}
+        finish(null);
+      });
+      req.on('error', () => finish(null));
+      req.end(bodyStr);
+    } catch {
+      finish(null);
+    }
   });
 }
 
@@ -2875,7 +2921,8 @@ function isExemptPreTaskGateEditTarget(filePath = '', wsPath = '', args = {}) {
   if (/^(?:\.\/)?scratch(?:\/|$)/i.test(normPath)) return true;
   if (wsPath && typeof wsPath === 'string') {
     try {
-      const rel = relative(resolve(wsPath), resolve(filePath)).replace(/\\/g, '/');
+      const resolvedTarget = resolveToolFilePath(filePath, wsPath);
+      const rel = relative(resolve(wsPath), resolve(resolvedTarget || filePath)).replace(/\\/g, '/');
       if (rel === 'scratch' || rel.startsWith('scratch/')) return true;
     } catch {}
   }
@@ -3302,7 +3349,8 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
       try {
         const activeProfile = resolvePreToolModelProfile();
         const rd = readDedup.checkAndRecordRead({
-          filePath,
+          filePath: absPath || filePath,
+          workspaceRoot: wsPath,
           startLine: reqStartLine,
           endLine: reqEndLine,
           byteOffset: Number(args.ByteOffset || 0),
@@ -3503,7 +3551,7 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
         preModelProfile = resolvePreToolModelProfile();
       } catch {}
       shadowGuard.createShadowCheckpoint({
-        filePath,
+        filePath: absPath || filePath,
         workspaceRoot: effectiveFileWs,
         conversationId: payload.conversationId || '',
         toolName,
@@ -4077,19 +4125,20 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
     const effectiveFileWs = (absFilePath && shadowGuard?.resolveEffectiveProjectRoot)
       ? shadowGuard.resolveEffectiveProjectRoot(absFilePath, wsPath)
       : wsPath;
-    const resolvedPostPath = resolveToolFilePath(filePath, effectiveFileWs || wsPath);
+    const resolvedPostPath = absFilePath || resolveToolFilePath(filePath, effectiveFileWs || wsPath);
+    const targetPostPath = resolvedPostPath || absFilePath || filePath;
     try {
       if (readDedup?.markFileEditedForDelta) {
-        readDedup.markFileEditedForDelta(filePath);
+        readDedup.markFileEditedForDelta(targetPostPath);
       } else {
-        readDedup?.invalidateReadCacheForFile?.(filePath);
+        readDedup?.invalidateReadCacheForFile?.(targetPostPath);
       }
     } catch {}
     let warmRepoMapBeforeInvalidate = null;
     try {
       await loadDepsByNames(['repoMapper']);
       warmRepoMapBeforeInvalidate = repoMapper?.getCachedRepoMap?.(effectiveFileWs, { skipWrite: true, readOnlyIfWarm: true }) || null;
-      repoMapper?.invalidateRepoMapCache?.(effectiveFileWs, filePath);
+      repoMapper?.invalidateRepoMapCache?.(effectiveFileWs, targetPostPath);
     } catch {}
 
     let isSyntaxValid = true;
@@ -4099,7 +4148,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
     if (state.selfVerify !== false && state.cascadeVerify !== false && autoVerifierMod?.recordVerifyAndCheckCascade) {
       try {
         const vRes = autoVerifierMod.recordVerifyAndCheckCascade({
-          filePath,
+          filePath: targetPostPath,
           conversationId: postConvoKey,
           workspaceRoot: effectiveFileWs,
           modelName: payload.modelName || '',
@@ -4107,12 +4156,12 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
         if (vRes) {
           isSyntaxValid = !!vRes.valid;
           if (!vRes.valid && vRes.error) {
-            verifyErrorText = `${filePath}:1\n${String(vRes.error)}`;
+            verifyErrorText = `${targetPostPath}:1\n${String(vRes.error)}`;
           }
           if (vRes.valid) {
             try {
               circuitBreaker?.recordCleanSuccess?.({
-                filePath,
+                filePath: targetPostPath,
                 workspaceRoot: effectiveFileWs,
                 conversationId: postConvoKey,
               });
@@ -4123,8 +4172,8 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
             if (state.pitfallLedger !== false && pitfallLedger?.recordPitfall) {
               pitfallLedger.recordPitfall({
                 type: 'syntax_error',
-                fileName: basename(filePath),
-                summary: `Syntax error (${vRes.checker || 'syntax'}) in ${basename(filePath)}: ${String(vRes.error || '').slice(0, 90)}`,
+                fileName: basename(targetPostPath),
+                summary: `Syntax error (${vRes.checker || 'syntax'}) in ${basename(targetPostPath)}: ${String(vRes.error || '').slice(0, 90)}`,
                 workspaceRoot: effectiveFileWs,
               });
             }
@@ -4136,7 +4185,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
     }
 
     let oldTextBeforeEdit = '';
-    const snapKey = resolve(resolvedPostPath || filePath).toLowerCase();
+    const snapKey = resolve(targetPostPath).toLowerCase();
     try {
       const snapStore = safeReadJsonSync(getPreEditSnapshotFile(), () => ({ entries: {} }), { selfHeal: false });
       if (snapStore?.entries && Object.hasOwn(snapStore.entries, snapKey)) {
@@ -4182,7 +4231,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
           completionGates?.recordSessionCodeEdit?.({
             conversationId: postConvoKey,
             workspaceRoot: effectiveFileWs,
-            filePath,
+            filePath: targetPostPath,
           });
           if (completionGates?.computeDiffReuseMetrics && prevEditText) {
             const cachedMap = warmRepoMapBeforeInvalidate || repoMapper?.getCachedRepoMap?.(effectiveFileWs, { skipWrite: true, readOnlyIfWarm: true });
@@ -4210,7 +4259,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
                 }
               }
             }
-            const reuseRes = completionGates.computeDiffReuseMetrics(prevEditText, newCodeForGate, filePath, knownSyms);
+            const reuseRes = completionGates.computeDiffReuseMetrics(prevEditText, newCodeForGate, targetPostPath, knownSyms);
             if (!reuseRes?.skipped) {
               completionGates.recordSessionReuseMetrics?.({
                 conversationId: postConvoKey,
@@ -4225,15 +4274,15 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
         if (state.leanMode !== 'off' && (newCodeForGate.includes('shortcut:') || newCodeForGate.includes('ponytail:'))) {
           try {
             const [debtMod] = await loadDepsByNames(['shortcutDebt']);
-            const debtHits = debtMod?.extractFileShortcutMarkers?.(basename(filePath), newCodeForGate) || [];
+            const debtHits = debtMod?.extractFileShortcutMarkers?.(basename(targetPostPath), newCodeForGate) || [];
             const rotHits = debtHits.filter((h) => h.rotRisk);
             if (rotHits.length > 0) {
               const isEnDebt = resolveUserLanguage(state) === 'en';
               enqueuePostCommandHint(
                 postConvoKey,
                 isEnDebt
-                  ? `📌 [Shortcut Debt (${basename(filePath)})] ${rotHits.length} marker(s) missing upgrade trigger (L${rotHits[0].line}). Use \`// shortcut: <ceiling>, <when to upgrade>\`.`
-                  : `📌 [Техдолг shortcut: (${basename(filePath)})] ${rotHits.length} мет. без триггера апгрейда (L${rotHits[0].line}). Укажите \`// shortcut: <лимит>, <когда обновить>\`.`
+                  ? `📌 [Shortcut Debt (${basename(targetPostPath)})] ${rotHits.length} marker(s) missing upgrade trigger (L${rotHits[0].line}). Use \`// shortcut: <ceiling>, <when to upgrade>\`.`
+                  : `📌 [Техдолг shortcut: (${basename(targetPostPath)})] ${rotHits.length} мет. без триггера апгрейда (L${rotHits[0].line}). Укажите \`// shortcut: <лимит>, <когда обновить>\`.`
               );
             }
           } catch {}
@@ -4241,13 +4290,13 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
 
         if (state.completionGates !== false && (completionGates?.scanAddedStubsInDiff || completionGates?.scanAddedSkippedTestsInDiff || completionGates?.scanConstraintWeakeningInDiff)) {
           const stubRes = completionGates.scanAddedStubsInDiff
-            ? completionGates.scanAddedStubsInDiff(prevEditText, newCodeForGate, filePath)
+            ? completionGates.scanAddedStubsInDiff(prevEditText, newCodeForGate, targetPostPath)
             : { ok: true, skipped: true, issues: [] };
           const skipRes = completionGates.scanAddedSkippedTestsInDiff
-            ? completionGates.scanAddedSkippedTestsInDiff(prevEditText, newCodeForGate, filePath)
+            ? completionGates.scanAddedSkippedTestsInDiff(prevEditText, newCodeForGate, targetPostPath)
             : { ok: true, skipped: true, issues: [] };
           const constraintRes = completionGates.scanConstraintWeakeningInDiff
-            ? completionGates.scanConstraintWeakeningInDiff(prevEditText, newCodeForGate, filePath)
+            ? completionGates.scanConstraintWeakeningInDiff(prevEditText, newCodeForGate, targetPostPath)
             : { ok: true, skipped: true, issues: [] };
           const mergedIssues = [
             ...(!stubRes.skipped && !stubRes.ok ? stubRes.issues : []),
@@ -4260,7 +4309,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
               completionGates.recordSessionFileStubs?.({
                 conversationId: postConvoKey,
                 workspaceRoot: effectiveFileWs,
-                filePath,
+                filePath: targetPostPath,
                 issues: mergedIssues,
               });
               const locList = mergedIssues.slice(0, 3).map((it) => `L${it.line} (${it.kind})`).join(', ');
@@ -4271,20 +4320,20 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
                 postConvoKey,
                 hasConstraintDrop
                   ? (isEnPost
-                      ? `🛡️ [Constraint Diff Guard (${basename(filePath)})] Quality bar weakened in diff: ${locList}. Fix the root issue instead of silencing checks or dropping assertions.`
-                      : `🛡️ [Constraint Diff Guard (${basename(filePath)})] В диффе ослаблены проверки качества: ${locList}. Исправьте причину вместо подавления линтеров или удаления проверок.`)
+                      ? `🛡️ [Constraint Diff Guard (${basename(targetPostPath)})] Quality bar weakened in diff: ${locList}. Fix the root issue instead of silencing checks or dropping assertions.`
+                      : `🛡️ [Constraint Diff Guard (${basename(targetPostPath)})] В диффе ослаблены проверки качества: ${locList}. Исправьте причину вместо подавления линтеров или удаления проверок.`)
                   : hasSkippedTest
                     ? (isEnPost
-                        ? `🚧 [Unlazy Test Gate (${basename(filePath)})] Skipped tests or stubs added in diff: ${locList}. Remove skip/todo before final reply.`
-                        : `🚧 [Unlazy Test Gate (${basename(filePath)})] В диффе добавлены отключённые тесты или заглушки: ${locList}. Уберите skip/todo до финального ответа.`)
+                        ? `🚧 [Unlazy Test Gate (${basename(targetPostPath)})] Skipped tests or stubs added in diff: ${locList}. Remove skip/todo before final reply.`
+                        : `🚧 [Unlazy Test Gate (${basename(targetPostPath)})] В диффе добавлены отключённые тесты или заглушки: ${locList}. Уберите skip/todo до финального ответа.`)
                     : (isEnPost
-                        ? `🚧 [Unlazy Stub Check (${basename(filePath)})] New stubs/TODOs detected: ${locList}. Finish the implementation before final reply.`
-                        : `🚧 [Unlazy Stub Check (${basename(filePath)})] Обнаружены новые заглушки/TODO: ${locList}. Доведите реализацию до конца до финального ответа.`)
+                        ? `🚧 [Unlazy Stub Check (${basename(targetPostPath)})] New stubs/TODOs detected: ${locList}. Finish the implementation before final reply.`
+                        : `🚧 [Unlazy Stub Check (${basename(targetPostPath)})] Обнаружены новые заглушки/TODO: ${locList}. Доведите реализацию до конца до финального ответа.`)
               );
             } else if (toolName === 'write_file' || toolName === 'edit_file') {
               const prevStubSnap = completionGates.getSessionStubSummary?.({ conversationId: postConvoKey, workspaceRoot: effectiveFileWs });
               const normTargetRaw = normalizeTrackedPath(filePath);
-              const normTargetAbs = normalizeTrackedPath(resolvedPostPath);
+              const normTargetAbs = normalizeTrackedPath(targetPostPath);
               const prevEntry = prevStubSnap?.files?.find((f) => {
                 const nf = normalizeTrackedPath(f.filePath || '');
                 return nf && (nf === normTargetRaw || (normTargetAbs && nf === normTargetAbs));
@@ -4292,7 +4341,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
               if (prevEntry && Array.isArray(prevEntry.issues)) {
                 const stillPresent = prevEntry.issues.some((iss) => iss?.excerpt && newCodeForGate.includes(iss.excerpt));
                 if (!stillPresent) {
-                  completionGates.clearSessionFileStubs?.({ conversationId: postConvoKey, workspaceRoot: effectiveFileWs, filePath: prevEntry.filePath || filePath });
+                  completionGates.clearSessionFileStubs?.({ conversationId: postConvoKey, workspaceRoot: effectiveFileWs, filePath: prevEntry.filePath || targetPostPath });
                 }
               }
             }
@@ -4308,7 +4357,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
         ) {
           const churn = frictionObserver.detectEditChurnFriction({
             conversationId: postConvoKey,
-            filePath,
+            filePath: targetPostPath,
             targetText: String(args.Target || ''),
             replacementText: String(args.Replacement || ''),
             workspaceRoot: effectiveFileWs,
@@ -4343,7 +4392,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
 
     // Синхронизация изменённого файла в RAM и мгновенная проверка Blast Radius + контрактов из оперативки
     if (state.ramCacheEnabled !== false && effectiveFileWs) {
-      const ramPost = await queryRamDaemon('/hook/post-edit', { wsPath: effectiveFileWs, filePath }, 60);
+      const ramPost = await queryRamDaemon('/hook/post-edit', { wsPath: effectiveFileWs, filePath: targetPostPath }, 60);
       if (ramPost?.ok && ramPost.updated && Array.isArray(ramPost.dependents)) {
         br = { dependents: ramPost.dependents, formattedHint: ramPost.blastRadiusHint || '' };
       }
@@ -4362,7 +4411,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
       if (state.lspBridgeEnabled !== false && ramPost?.lspAlert) {
         lspCriticalAlert = String(ramPost.lspAlert);
         const lspHint = autoVerifierMod?.formatLspDiagnosticsHint
-          ? autoVerifierMod.formatLspDiagnosticsHint(filePath, ramPost)
+          ? autoVerifierMod.formatLspDiagnosticsHint(targetPostPath, ramPost)
           : `🧬 [LSP Type Check] ${String(ramPost.lspAlert).replace(/^🧬\s*/, '').trim()}`;
         if (lspHint) {
           enqueuePostCommandHint(postConvoKey, lspHint);
@@ -4379,13 +4428,13 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
     if (state.blastRadius !== false && (br || (repoMapper && typeof repoMapper.findReverseImporters === 'function'))) {
       try {
         if (!br && repoMapper?.findReverseImporters) {
-          br = repoMapper.findReverseImporters(effectiveFileWs, filePath);
+          br = repoMapper.findReverseImporters(effectiveFileWs, targetPostPath);
         }
 
         if (br && (br.formattedHint || (Array.isArray(br.dependents) && br.dependents.length > 0))) {
           const hint =
             br.formattedHint ||
-            `🎯 [Blast Radius] Edits in ${basename(filePath)} affect imports in: ${br.dependents.map((d) => d.file).join(', ')}. Keep exported signatures backward-compatible!`;
+            `🎯 [Blast Radius] Edits in ${basename(targetPostPath)} affect imports in: ${br.dependents.map((d) => d.file).join(', ')}. Keep exported signatures backward-compatible!`;
           updateJsonAtomicSync(
             join(getCacheDir(), 'blast-radius-queue.json'),
             () => ({ queues: {} }),
@@ -4402,7 +4451,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
     }
 
     // Запись синтаксического исхода в Байесовский маршрутизатор с risk-weighted учётом Blast Radius и тира модели
-    const fpLower = filePath.toLowerCase();
+    const fpLower = targetPostPath.toLowerCase();
     const inferredDomain = /(?:security|auth|guard|secret|token|crypt|firewall)/i.test(fpLower)
       ? 'security'
       : /\.(?:css|scss|less|html|vue|svelte|jsx|tsx)$|(?:view|ui|component|style|theme|modal|panel|particle|anim)/i.test(fpLower)
@@ -4440,7 +4489,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
     try {
       postFragilityScore = Number(
         bayesianRouter?.evaluateFileFragility?.({
-          filePath,
+          filePath: targetPostPath,
           workspaceRoot: effectiveFileWs,
           dependentsCount: br?.dependents?.length || 0,
         })?.fragilityScore || 0
@@ -4450,7 +4499,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
       if (bayesianRouter && typeof bayesianRouter.recordModelOutcome === 'function') {
         bayesianRouter.recordModelOutcome({
           domain: inferredDomain,
-          filePath,
+          filePath: targetPostPath,
           workspaceRoot: effectiveFileWs,
           success: isSyntaxValid,
           signalType: 'syntax',
@@ -4465,7 +4514,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
     // Проверка целостности импортов и семантических контрактов (если ещё не проверено в RAM-демоне)
     if (isSyntaxValid && !ramContractHandled && repoMapper?.verifyImportContracts && effectiveFileWs) {
       try {
-        const contractRes = repoMapper.verifyImportContracts(effectiveFileWs, filePath);
+        const contractRes = repoMapper.verifyImportContracts(effectiveFileWs, targetPostPath);
         if (contractRes && !contractRes.valid) {
           brokenContractAlert = contractRes.formattedAlert || '';
           brokenDependents = contractRes.brokenImports || [];
@@ -4477,7 +4526,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
 
     if (isSyntaxValid && !ramContractHandled && repoMapper?.verifySemanticContracts && effectiveFileWs) {
       try {
-        const semRes = repoMapper.verifySemanticContracts(effectiveFileWs, filePath);
+        const semRes = repoMapper.verifySemanticContracts(effectiveFileWs, targetPostPath);
         if (semRes && !semRes.valid && semRes.formattedAlert) {
           brokenContractAlert = brokenContractAlert
             ? `${brokenContractAlert}\n${semRes.formattedAlert}`
@@ -4497,7 +4546,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
       try {
         bayesianRouter?.recordModelOutcome?.({
           domain: inferredDomain || 'algo_refactor',
-          filePath,
+          filePath: targetPostPath,
           workspaceRoot: effectiveFileWs,
           success: false,
           signalType: 'contract_break',
@@ -4522,7 +4571,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
           if (typeof runMicroTests === 'function') {
             const tRes = await runMicroTests({
               rootDir: effectiveFileWs,
-              filePath,
+              filePath: targetPostPath,
               reverseImporters: br?.dependents || [],
               timeoutMs: microBudget,
               conversationId: postConvoKey,
@@ -4541,7 +4590,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
                 if (bayesianRouter && typeof bayesianRouter.recordModelOutcome === 'function') {
                   bayesianRouter.recordModelOutcome({
                     domain: inferredDomain || 'algo_refactor',
-                    filePath,
+                    filePath: targetPostPath,
                     workspaceRoot: effectiveFileWs,
                     success: false,
                     signalType: 'micro_test',
@@ -4556,7 +4605,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
                 const testName = tRes.testFiles?.[0] ? basename(tRes.testFiles[0]) : 'test';
                 pitfallLedger.recordPitfall({
                   type: 'test_failure',
-                  fileName: basename(filePath),
+                  fileName: basename(targetPostPath),
                   summary: `Test-Impact fail (${testName}): ${String(tRes.error || '').slice(0, 90)}`,
                   workspaceRoot: effectiveFileWs,
                 });
@@ -4566,7 +4615,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
                 if (bayesianRouter && typeof bayesianRouter.recordModelOutcome === 'function') {
                   bayesianRouter.recordModelOutcome({
                     domain: inferredDomain || 'algo_refactor',
-                    filePath,
+                    filePath: targetPostPath,
                     workspaceRoot: effectiveFileWs,
                     success: true,
                     signalType: 'micro_test',
@@ -4592,7 +4641,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
         const typesToResolve = microTestsRan
           ? ['syntax_abort', 'syntax_error', 'test_failure', 'test_fail']
           : ['syntax_abort', 'syntax_error'];
-        const editedBase = basename(filePath);
+        const editedBase = basename(targetPostPath);
         const resolveTargets = new Set([editedBase]);
         if (microTestsRan) {
           for (const tf of impactedTestFiles) {
@@ -4614,7 +4663,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
     if (bayesianRouter?.recordFileFragility) {
       try {
         bayesianRouter.recordFileFragility({
-          filePath,
+          filePath: targetPostPath,
           workspaceRoot: effectiveFileWs,
           success: verifyAllOk,
           dependentsCount: br?.dependents?.length || 0,
@@ -4628,7 +4677,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
         executionTracker.recordTaskStep({
           workspaceRoot: effectiveFileWs,
           conversationId: postConvoKey,
-          filePath,
+          filePath: targetPostPath,
           dependents: br?.dependents || [],
           brokenDependents,
           verifyOk: verifyAllOk,
@@ -4650,7 +4699,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
           workspaceRoot: taskProgressWs,
           transcriptPath: payload.transcriptPath || '',
           toolName,
-          filePath,
+          filePath: targetPostPath,
           verifyOk: verifyAllOk,
           microTestsRan,
           dependentsCount: br?.dependents?.length || 0,
@@ -4676,7 +4725,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
           workspaceRoot: effectiveFileWs,
           conversationId: payload.conversationId || '',
           toolName,
-          filePath,
+          filePath: targetPostPath,
           verifyOk: verifyAllOk,
           rationale: rationaleMsg,
           rejectedApproach: rejectedMsg,
@@ -4695,7 +4744,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
           conversationId: postConvoKey,
           turnKey: turnKeyForGuard,
           workspaceRoot: effectiveFileWs,
-          filePath,
+          filePath: targetPostPath,
           source: 'syntax',
           summary: verifyErrorText || 'Syntax check failed',
           ok: false,
@@ -4705,7 +4754,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
           conversationId: postConvoKey,
           turnKey: turnKeyForGuard,
           workspaceRoot: effectiveFileWs,
-          filePath,
+          filePath: targetPostPath,
           source: 'shadow_guard',
           summary: brokenContractAlert || `Broken contract in ${brokenDependents.map((b) => b.dependentFile).join(', ')}`,
           ok: false,
@@ -4715,7 +4764,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
           conversationId: postConvoKey,
           turnKey: turnKeyForGuard,
           workspaceRoot: effectiveFileWs,
-          filePath,
+          filePath: targetPostPath,
           source: 'lsp',
           summary: lspCriticalAlert,
           ok: false,
@@ -4725,7 +4774,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
           conversationId: postConvoKey,
           turnKey: turnKeyForGuard,
           workspaceRoot: effectiveFileWs,
-          filePath,
+          filePath: targetPostPath,
           source: 'all',
           ok: true,
         });
@@ -4735,8 +4784,8 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
     if (
       verifyAllOk &&
       state.mutationGuardEnabled === true &&
-      /\.[cm]?js$/i.test(filePath) &&
-      !/\.(?:test|spec)\.[cm]?js$/i.test(filePath)
+      /\.[cm]?js$/i.test(targetPostPath) &&
+      !/\.(?:test|spec)\.[cm]?js$/i.test(targetPostPath)
     ) {
       const remForMut = remainingBudgetMs();
       if (remForMut >= 3000) {
@@ -4750,7 +4799,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
             const mutTimeoutMs = Math.max(1000, Math.min(2500, Math.floor((mutTotalBudgetMs - 400) / (maxMutants + 1))));
             const mutRes = mutMod.runSemanticMutationGuard({
               workspaceRoot: effectiveFileWs,
-              filePath,
+              filePath: targetPostPath,
               maxMutants,
               timeoutMs: mutTimeoutMs,
               totalBudgetMs: mutTotalBudgetMs,
