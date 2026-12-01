@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-LpYM7nrhqmoHdKnMMz7/k1Sg19J4bL9e56Uyc2Fq+kE='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-PJkODWx1lEyPXBc1LBeSm31lvpcU+OyYgz7zQc09Vy8='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -6948,9 +6948,10 @@
       position: absolute;
       left: 10px;
       bottom: 10px;
+      max-width: calc(100% - 178px);
       display: flex;
       flex-wrap: wrap;
-      gap: 10px;
+      gap: 8px 10px;
       padding: 4px 8px;
       border-radius: var(--r-sm);
       background: var(--glass-card);
@@ -6990,10 +6991,36 @@
       background: var(--accent-primary);
     }
 
+    .pg-line-out {
+      width: 12px;
+      height: 2px;
+      background: #22c55e;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .pg-line-out {
+      background: #16a34a;
+    }
+
     .pg-line-doc {
       width: 12px;
       height: 0;
       border-top: 2px dashed var(--text-muted);
+    }
+
+    .pg-badge-weight {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 14px;
+      height: 13px;
+      padding: 0 3px;
+      border-radius: 3px;
+      font-size: 8.5px;
+      font-weight: 700;
+      line-height: 1;
+      color: var(--text-main);
+      background: var(--glass-inset);
+      border: 1px solid var(--accent-primary);
     }
 
     .pg-inspector {
@@ -14422,8 +14449,10 @@
         <div class="pg-legend-strip" id="pgLegendStrip">
           <span class="pg-legend-item" title="Что делает: помечает ключевой хаб проекта с наибольшим числом связей (God Node). Зачем: правки в таком файле несут повышенный риск каскадных поломок."><span class="pg-dot-god"></span><span id="pgLegendGodText">God Node (хаб)</span></span>
           <span class="pg-legend-item" title="Что делает: выделяет файл с пониженным индексом надёжности Bayesian v2 (<80%). Зачем: предупреждает о модулях, где ранее часто случались откаты или сбои тестов."><span class="pg-dot-fragile"></span><span id="pgLegendFragileText">Хрупкий файл</span></span>
-          <span class="pg-legend-item" title="Что делает: обозначает прямую зависимость кода (import / require). Зачем: показывает реальное направление связности между модулями."><span class="pg-line-imp"></span><span id="pgLegendImportText">Импорт</span></span>
-          <span class="pg-legend-item" title="Что делает: обозначает связь из документации или конфигурации к файлу кода. Зачем: помогает не забыть обновить гайды и конфиги при рефакторинге."><span class="pg-line-doc"></span><span id="pgLegendDocText">Док/конфиг</span></span>
+          <span class="pg-legend-item" title="Что делает: красная линия показывает входящие связи — кто импортирует выбранный узел (зона влияния / Blast Radius). Зачем: сразу видно, какие модули заденет правка этого узла."><span class="pg-line-imp"></span><span id="pgLegendImportText">Входящие ←</span></span>
+          <span class="pg-legend-item" title="Что делает: зелёная линия показывает исходящие связи — кого импортирует сам выбранный узел. Зачем: помогает увидеть, от каких модулей и контрактов он зависит."><span class="pg-line-out"></span><span id="pgLegendOutgoingText">Исходящие →</span></span>
+          <span class="pg-legend-item" title="Что делает: пунктирная линия обозначает связь из документации или конфига к коду (сплошная — прямой import / require). Зачем: помогает не забыть обновить гайды и конфиги при рефакторинге."><span class="pg-line-doc"></span><span id="pgLegendDocText">Док/конфиг</span></span>
+          <span class="pg-legend-item" title="Что делает: число на линии в режиме «Папки» показывает количество файловых связей между двумя папками (от 2 и больше); наведите на число при выбранном узле для деталей. Зачем: помогает оценить силу связности между подсистемами."><span class="pg-badge-weight" aria-hidden="true">N</span><span id="pgLegendWeightText">Связей</span></span>
           <span class="pg-legend-extra" id="pgLegendExtra" style="display: none;"></span>
         </div>
       </div>
@@ -15190,7 +15219,10 @@
       'God Node (хаб)': 'God Node (hub)',
       'Хрупкий файл': 'Fragile file',
       'Импорт': 'Import',
+      'Входящие ←': 'Incoming ←',
+      'Исходящие →': 'Outgoing →',
       'Док/конфиг': 'Doc/config',
+      'Связей': 'Links',
       'Выберите узел на карте': 'Select a node on the graph',
       'Кликните по точке, чтобы увидеть Blast Radius и зависимости': 'Click a node to inspect Blast Radius and dependencies',
       'Входящие': 'Incoming',
@@ -15705,7 +15737,11 @@
       'Что делает: помечает ключевой хаб проекта с наибольшим числом связей (God Node). Зачем: правки в таком файле несут повышенный риск каскадных поломок.': 'What it does: marks a high-coupling project hub (God Node).\nWhy: edits to these files carry higher risk of cascading regressions.',
       'Что делает: выделяет файл с пониженным индексом надёжности Bayesian v2 (<80%). Зачем: предупреждает о модулях, где ранее часто случались откаты или сбои тестов.': 'What it does: highlights a file with lowered Bayesian v2 reliability (<80%).\nWhy: warns about modules with frequent rollbacks or test failures.',
       'Что делает: обозначает прямую зависимость кода (import / require). Зачем: показывает реальное направление связности между модулями.': 'What it does: marks a direct code dependency (import / require).\nWhy: shows actual coupling direction between modules.',
+      'Что делает: красная линия показывает входящие связи — кто импортирует выбранный узел (зона влияния / Blast Radius). Зачем: сразу видно, какие модули заденет правка этого узла.': 'What it does: red line shows incoming dependencies — modules that import the active node (Blast Radius).\nWhy: reveals at a glance what may be affected when editing this node.',
+      'Что делает: зелёная линия показывает исходящие связи — кого импортирует сам выбранный узел. Зачем: помогает увидеть, от каких модулей и контрактов он зависит.': 'What it does: green line shows outgoing dependencies — modules imported by the active node.\nWhy: helps you see which modules and contracts it relies on.',
       'Что делает: обозначает связь из документации или конфигурации к файлу кода. Зачем: помогает не забыть обновить гайды и конфиги при рефакторинге.': 'What it does: marks a reference from docs or configs to a code file.\nWhy: reminds you to update guides and configs during refactoring.',
+      'Что делает: пунктирная линия обозначает связь из документации или конфига к коду (сплошная — прямой import / require). Зачем: помогает не забыть обновить гайды и конфиги при рефакторинге.': 'What it does: dashed line marks a reference from docs or configs to code (solid line is a direct import / require).\nWhy: reminds you to update guides and configs during refactoring.',
+      'Что делает: число на линии в режиме «Папки» показывает количество файловых связей между двумя папками (от 2 и больше); наведите на число при выбранном узле для деталей. Зачем: помогает оценить силу связности между подсистемами.': 'What it does: number pill on an edge in Folders view shows the total file-level links between two folders (2 or more); hover a number while a node is selected for details.\nWhy: helps gauge coupling strength between subsystems.',
       'Что делает: показывает число других файлов, которые импортируют этот модуль. Зачем: чем выше показатель, тем шире Blast Radius и риск при изменении контрактов.': 'What it does: shows how many other files import this module.\nWhy: higher counts mean wider Blast Radius and higher risk when changing contracts.',
       'Что делает: показывает количество модулей и зависимостей, которые импортирует сам файл. Зачем: отражает степень связанности файла с остальной кодовой базой.': 'What it does: shows how many modules and dependencies this file imports.\nWhy: reflects how tightly coupled the file is to the rest of the codebase.',
       'Что делает: отображает размер выбранного файла в строках кода. Зачем: помогает оценить объём модуля перед чтением или добавлением в контекст.': 'What it does: displays the size of the selected file in lines of code.\nWhy: helps estimate module size before reading or adding to context.',
@@ -34232,6 +34268,7 @@
       activeLayerTier: null,
       hoveredLayerTier: null,
       layerHeaderRects: [],
+      edgeBadgeRects: [],
       dragLayerTier: null,
       dragLayerOrigin: null,
       alpha: 0,
@@ -35760,6 +35797,7 @@
 
       // Draw Combo Swimlanes (1) + Focus Lane Highlight (2) + Node-Bounding Layer Frames (3); sticky headers draw after nodes
       pgState.layerHeaderRects = [];
+      pgState.edgeBadgeRects = [];
       let deferredLayeredHeaders = null;
       if (isLayered && pgState.layeredColumns.length > 0) {
         const cols = pgState.layeredColumns;
@@ -36317,7 +36355,20 @@
           activePulseGeoms.push(pulseGeom);
         }
         if (isMacro && isActiveEdge && e.weight > 1) {
-          edgeMidBadges.push({ x: midX, y: midY, text: String(e.weight), color: edgeStrokeColor });
+          const edgeDir = activeId
+            ? (e.target.id === activeId ? 'in' : (e.source.id === activeId ? 'out' : ''))
+            : '';
+          edgeMidBadges.push({
+            x: midX,
+            y: midY,
+            text: String(e.weight),
+            weight: Number(e.weight || 0),
+            kind: e.kind === 'doc' ? 'doc' : 'import',
+            dir: edgeDir,
+            sourceLabel: e.source.label || e.source.id || '',
+            targetLabel: e.target.label || e.target.id || '',
+            color: edgeStrokeColor,
+          });
         }
       }
 
@@ -36377,7 +36428,10 @@
         for (let i = 0; i < edgeMidBadges.length; i++) {
           const b = edgeMidBadges[i];
           const bw = Math.max(16, ctx.measureText(b.text).width + 8);
-          pgDrawRoundedRectPath(ctx, b.x - bw * 0.5, b.y - 7.5, bw, 15, 4);
+          const bx = b.x - bw * 0.5;
+          const by = b.y - 7.5;
+          const bh = 15;
+          pgDrawRoundedRectPath(ctx, bx, by, bw, bh, 4);
           ctx.fillStyle = pgIsLightTheme() ? '#ffffff' : '#121316';
           ctx.fill();
           ctx.strokeStyle = b.color;
@@ -36385,6 +36439,17 @@
           ctx.stroke();
           ctx.fillStyle = pgIsLightTheme() ? '#09090b' : '#e4e6eb';
           ctx.fillText(b.text, b.x, b.y + 0.5);
+          pgState.edgeBadgeRects.push({
+            x: bx,
+            y: by,
+            w: bw,
+            h: bh,
+            weight: b.weight,
+            kind: b.kind,
+            dir: b.dir,
+            sourceLabel: b.sourceLabel,
+            targetLabel: b.targetLabel,
+          });
         }
         ctx.restore();
       }
@@ -37042,6 +37107,68 @@
       return best;
     }
 
+    function pgFindEdgeBadgeAtScreen(sx, sy) {
+      const rects = Array.isArray(pgState.edgeBadgeRects) ? pgState.edgeBadgeRects : [];
+      const pad = 3;
+      for (let i = rects.length - 1; i >= 0; i--) {
+        const r = rects[i];
+        if (sx >= r.x - pad && sx <= r.x + r.w + pad && sy >= r.y - pad && sy <= r.y + r.h + pad) {
+          return r;
+        }
+      }
+      return null;
+    }
+
+    function pgFormatLinksCount(count) {
+      const n = Math.max(0, Math.round(Number(count) || 0));
+      const mod100 = n % 100;
+      const mod10 = n % 10;
+      let ruWord = 'связей';
+      if (mod100 < 11 || mod100 > 14) {
+        if (mod10 === 1) ruWord = 'связь';
+        else if (mod10 >= 2 && mod10 <= 4) ruWord = 'связи';
+      }
+      return L(n + ' ' + ruWord, n + (n === 1 ? ' link' : ' links'));
+    }
+
+    function pgPositionHoverTooltip(tip, sx, sy) {
+      tip.style.left = '0px';
+      tip.style.top = '0px';
+      tip.style.display = 'block';
+      const stageW = Math.max(200, pgState.width || 400);
+      const stageH = Math.max(160, pgState.height || 300);
+      const tipW = Math.min(stageW - 20, Math.max(80, Number(tip.offsetWidth) || 260));
+      const tipH = Math.max(24, Number(tip.offsetHeight) || 28);
+      let left = sx + 12;
+      if (left + tipW > stageW - 10) {
+        left = sx - tipW - 12;
+      }
+      const maxLeft = Math.max(10, stageW - tipW - 10);
+      const maxTop = Math.max(10, stageH - tipH - 10);
+      let top = sy - tipH - 8;
+      if (top < 10) top = sy + 14;
+      tip.style.left = Math.min(maxLeft, Math.max(10, left)) + 'px';
+      tip.style.top = Math.min(maxTop, Math.max(10, top)) + 'px';
+    }
+
+    function pgUpdateEdgeBadgeTooltip(badge, sx, sy) {
+      const tip = document.getElementById('pgHoverTooltip');
+      if (!tip) return;
+      if (!badge) {
+        tip.style.display = 'none';
+        return;
+      }
+      const kindLabel = badge.kind === 'doc'
+        ? L('док/конфиг', 'doc/config')
+        : L('импорт кода', 'code imports');
+      const dirLabel = badge.dir === 'in'
+        ? L('входящие', 'incoming')
+        : (badge.dir === 'out' ? L('исходящие', 'outgoing') : '');
+      const meta = dirLabel ? (kindLabel + ' · ' + dirLabel) : kindLabel;
+      tip.textContent = badge.sourceLabel + ' → ' + badge.targetLabel + ' · ' + pgFormatLinksCount(badge.weight) + ' (' + meta + ')';
+      pgPositionHoverTooltip(tip, sx, sy);
+    }
+
     function pgUpdateHoverTooltip(node, sx, sy) {
       const tip = document.getElementById('pgHoverTooltip');
       if (!tip) return;
@@ -37061,23 +37188,7 @@
         const churnStr = (pgState.lens === 'hotspots' && churnCnt > 0) ? (' · ' + churnCnt + 'c') : '';
         tip.textContent = node.id + '  (← ' + inCount + ' · → ' + outCount + relStr + churnStr + ')';
       }
-      tip.style.left = '0px';
-      tip.style.top = '0px';
-      tip.style.display = 'block';
-      const stageW = Math.max(200, pgState.width || 400);
-      const stageH = Math.max(160, pgState.height || 300);
-      const tipW = Math.min(stageW - 20, Math.max(80, Number(tip.offsetWidth) || 260));
-      const tipH = Math.max(24, Number(tip.offsetHeight) || 28);
-      let left = sx + 12;
-      if (left + tipW > stageW - 10) {
-        left = sx - tipW - 12;
-      }
-      const maxLeft = Math.max(10, stageW - tipW - 10);
-      const maxTop = Math.max(10, stageH - tipH - 10);
-      let top = sy - tipH - 8;
-      if (top < 10) top = sy + 14;
-      tip.style.left = Math.min(maxLeft, Math.max(10, left)) + 'px';
-      tip.style.top = Math.min(maxTop, Math.max(10, top)) + 'px';
+      pgPositionHoverTooltip(tip, sx, sy);
     }
 
     function pgRenderToolbarAndStats() {
@@ -37860,14 +37971,27 @@
           pgDrawGraph();
         }
 
+        const prevHoverId = pgState.hoveredNodeId;
         const hit = pgFindNodeAtScreen(sx, sy);
         const nextHoverId = hit ? hit.id : '';
-        if (nextHoverId !== pgState.hoveredNodeId) {
+        if (nextHoverId !== prevHoverId) {
           pgState.hoveredNodeId = nextHoverId;
           canvas.style.cursor = hit ? 'pointer' : 'grab';
           pgStartLoop();
         }
-        pgUpdateHoverTooltip(hit, sx, sy);
+        if (hit) {
+          pgUpdateHoverTooltip(hit, sx, sy);
+        } else {
+          const leavingTransientHover = Boolean(prevHoverId && !pgState.selectedNodeId);
+          const badgeHit = leavingTransientHover ? null : pgFindEdgeBadgeAtScreen(sx, sy);
+          if (badgeHit) {
+            canvas.style.cursor = 'help';
+            pgUpdateEdgeBadgeTooltip(badgeHit, sx, sy);
+          } else {
+            canvas.style.cursor = 'grab';
+            pgUpdateHoverTooltip(null, 0, 0);
+          }
+        }
       });
 
       function endPointerDrag(ev) {

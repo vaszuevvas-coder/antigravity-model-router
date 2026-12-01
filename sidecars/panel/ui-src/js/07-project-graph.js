@@ -49,6 +49,7 @@
       activeLayerTier: null,
       hoveredLayerTier: null,
       layerHeaderRects: [],
+      edgeBadgeRects: [],
       dragLayerTier: null,
       dragLayerOrigin: null,
       alpha: 0,
@@ -1577,6 +1578,7 @@
 
       // Draw Combo Swimlanes (1) + Focus Lane Highlight (2) + Node-Bounding Layer Frames (3); sticky headers draw after nodes
       pgState.layerHeaderRects = [];
+      pgState.edgeBadgeRects = [];
       let deferredLayeredHeaders = null;
       if (isLayered && pgState.layeredColumns.length > 0) {
         const cols = pgState.layeredColumns;
@@ -2134,7 +2136,20 @@
           activePulseGeoms.push(pulseGeom);
         }
         if (isMacro && isActiveEdge && e.weight > 1) {
-          edgeMidBadges.push({ x: midX, y: midY, text: String(e.weight), color: edgeStrokeColor });
+          const edgeDir = activeId
+            ? (e.target.id === activeId ? 'in' : (e.source.id === activeId ? 'out' : ''))
+            : '';
+          edgeMidBadges.push({
+            x: midX,
+            y: midY,
+            text: String(e.weight),
+            weight: Number(e.weight || 0),
+            kind: e.kind === 'doc' ? 'doc' : 'import',
+            dir: edgeDir,
+            sourceLabel: e.source.label || e.source.id || '',
+            targetLabel: e.target.label || e.target.id || '',
+            color: edgeStrokeColor,
+          });
         }
       }
 
@@ -2194,7 +2209,10 @@
         for (let i = 0; i < edgeMidBadges.length; i++) {
           const b = edgeMidBadges[i];
           const bw = Math.max(16, ctx.measureText(b.text).width + 8);
-          pgDrawRoundedRectPath(ctx, b.x - bw * 0.5, b.y - 7.5, bw, 15, 4);
+          const bx = b.x - bw * 0.5;
+          const by = b.y - 7.5;
+          const bh = 15;
+          pgDrawRoundedRectPath(ctx, bx, by, bw, bh, 4);
           ctx.fillStyle = pgIsLightTheme() ? '#ffffff' : '#121316';
           ctx.fill();
           ctx.strokeStyle = b.color;
@@ -2202,6 +2220,17 @@
           ctx.stroke();
           ctx.fillStyle = pgIsLightTheme() ? '#09090b' : '#e4e6eb';
           ctx.fillText(b.text, b.x, b.y + 0.5);
+          pgState.edgeBadgeRects.push({
+            x: bx,
+            y: by,
+            w: bw,
+            h: bh,
+            weight: b.weight,
+            kind: b.kind,
+            dir: b.dir,
+            sourceLabel: b.sourceLabel,
+            targetLabel: b.targetLabel,
+          });
         }
         ctx.restore();
       }
@@ -2859,6 +2888,68 @@
       return best;
     }
 
+    function pgFindEdgeBadgeAtScreen(sx, sy) {
+      const rects = Array.isArray(pgState.edgeBadgeRects) ? pgState.edgeBadgeRects : [];
+      const pad = 3;
+      for (let i = rects.length - 1; i >= 0; i--) {
+        const r = rects[i];
+        if (sx >= r.x - pad && sx <= r.x + r.w + pad && sy >= r.y - pad && sy <= r.y + r.h + pad) {
+          return r;
+        }
+      }
+      return null;
+    }
+
+    function pgFormatLinksCount(count) {
+      const n = Math.max(0, Math.round(Number(count) || 0));
+      const mod100 = n % 100;
+      const mod10 = n % 10;
+      let ruWord = 'связей';
+      if (mod100 < 11 || mod100 > 14) {
+        if (mod10 === 1) ruWord = 'связь';
+        else if (mod10 >= 2 && mod10 <= 4) ruWord = 'связи';
+      }
+      return L(n + ' ' + ruWord, n + (n === 1 ? ' link' : ' links'));
+    }
+
+    function pgPositionHoverTooltip(tip, sx, sy) {
+      tip.style.left = '0px';
+      tip.style.top = '0px';
+      tip.style.display = 'block';
+      const stageW = Math.max(200, pgState.width || 400);
+      const stageH = Math.max(160, pgState.height || 300);
+      const tipW = Math.min(stageW - 20, Math.max(80, Number(tip.offsetWidth) || 260));
+      const tipH = Math.max(24, Number(tip.offsetHeight) || 28);
+      let left = sx + 12;
+      if (left + tipW > stageW - 10) {
+        left = sx - tipW - 12;
+      }
+      const maxLeft = Math.max(10, stageW - tipW - 10);
+      const maxTop = Math.max(10, stageH - tipH - 10);
+      let top = sy - tipH - 8;
+      if (top < 10) top = sy + 14;
+      tip.style.left = Math.min(maxLeft, Math.max(10, left)) + 'px';
+      tip.style.top = Math.min(maxTop, Math.max(10, top)) + 'px';
+    }
+
+    function pgUpdateEdgeBadgeTooltip(badge, sx, sy) {
+      const tip = document.getElementById('pgHoverTooltip');
+      if (!tip) return;
+      if (!badge) {
+        tip.style.display = 'none';
+        return;
+      }
+      const kindLabel = badge.kind === 'doc'
+        ? L('док/конфиг', 'doc/config')
+        : L('импорт кода', 'code imports');
+      const dirLabel = badge.dir === 'in'
+        ? L('входящие', 'incoming')
+        : (badge.dir === 'out' ? L('исходящие', 'outgoing') : '');
+      const meta = dirLabel ? (kindLabel + ' · ' + dirLabel) : kindLabel;
+      tip.textContent = badge.sourceLabel + ' → ' + badge.targetLabel + ' · ' + pgFormatLinksCount(badge.weight) + ' (' + meta + ')';
+      pgPositionHoverTooltip(tip, sx, sy);
+    }
+
     function pgUpdateHoverTooltip(node, sx, sy) {
       const tip = document.getElementById('pgHoverTooltip');
       if (!tip) return;
@@ -2878,23 +2969,7 @@
         const churnStr = (pgState.lens === 'hotspots' && churnCnt > 0) ? (' · ' + churnCnt + 'c') : '';
         tip.textContent = node.id + '  (← ' + inCount + ' · → ' + outCount + relStr + churnStr + ')';
       }
-      tip.style.left = '0px';
-      tip.style.top = '0px';
-      tip.style.display = 'block';
-      const stageW = Math.max(200, pgState.width || 400);
-      const stageH = Math.max(160, pgState.height || 300);
-      const tipW = Math.min(stageW - 20, Math.max(80, Number(tip.offsetWidth) || 260));
-      const tipH = Math.max(24, Number(tip.offsetHeight) || 28);
-      let left = sx + 12;
-      if (left + tipW > stageW - 10) {
-        left = sx - tipW - 12;
-      }
-      const maxLeft = Math.max(10, stageW - tipW - 10);
-      const maxTop = Math.max(10, stageH - tipH - 10);
-      let top = sy - tipH - 8;
-      if (top < 10) top = sy + 14;
-      tip.style.left = Math.min(maxLeft, Math.max(10, left)) + 'px';
-      tip.style.top = Math.min(maxTop, Math.max(10, top)) + 'px';
+      pgPositionHoverTooltip(tip, sx, sy);
     }
 
     function pgRenderToolbarAndStats() {
@@ -3677,14 +3752,27 @@
           pgDrawGraph();
         }
 
+        const prevHoverId = pgState.hoveredNodeId;
         const hit = pgFindNodeAtScreen(sx, sy);
         const nextHoverId = hit ? hit.id : '';
-        if (nextHoverId !== pgState.hoveredNodeId) {
+        if (nextHoverId !== prevHoverId) {
           pgState.hoveredNodeId = nextHoverId;
           canvas.style.cursor = hit ? 'pointer' : 'grab';
           pgStartLoop();
         }
-        pgUpdateHoverTooltip(hit, sx, sy);
+        if (hit) {
+          pgUpdateHoverTooltip(hit, sx, sy);
+        } else {
+          const leavingTransientHover = Boolean(prevHoverId && !pgState.selectedNodeId);
+          const badgeHit = leavingTransientHover ? null : pgFindEdgeBadgeAtScreen(sx, sy);
+          if (badgeHit) {
+            canvas.style.cursor = 'help';
+            pgUpdateEdgeBadgeTooltip(badgeHit, sx, sy);
+          } else {
+            canvas.style.cursor = 'grab';
+            pgUpdateHoverTooltip(null, 0, 0);
+          }
+        }
       });
 
       function endPointerDrag(ev) {

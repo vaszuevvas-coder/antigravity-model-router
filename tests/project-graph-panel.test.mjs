@@ -6498,6 +6498,210 @@ test('AUD-249: buildFileSymbolGraphPayload checks callee uniqueness instead of c
   }
 });
 
+test('Project Graph legend describes incoming/outgoing/doc lines and edge weight badge hover tooltip works in RU/EN', () => {
+  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
+  assert.match(uiHtml, /id="pgLegendImportText">Входящие ←</);
+  assert.match(uiHtml, /id="pgLegendOutgoingText">Исходящие →</);
+  assert.match(uiHtml, /id="pgLegendWeightText">Связей</);
+  assert.match(uiHtml, /\.pg-line-out\s*\{/);
+  assert.match(uiHtml, /\.pg-badge-weight\s*\{/);
+
+  const scriptMatch = uiHtml.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch && scriptMatch[1], 'Missing inline script in sidecars/panel/ui.html');
+
+  const elements = new Map();
+  const makeEl = (id, tag = 'div') => {
+    const listeners = new Map();
+    return {
+      id,
+      tagName: tag.toUpperCase(),
+      style: {},
+      classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+      textContent: '',
+      innerHTML: '',
+      offsetWidth: id === 'pgHoverTooltip' ? 280 : 120,
+      offsetHeight: id === 'pgHoverTooltip' ? 28 : 24,
+      clientWidth: 1000,
+      clientHeight: 700,
+      setAttribute() {},
+      getAttribute() { return ''; },
+      removeAttribute() {},
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 700 }),
+      getContext: () => ({
+        save() {}, restore() {}, clearRect() {}, fillRect() {}, strokeRect() {}, beginPath() {}, closePath() {},
+        arc() {}, rect() {}, clip() {}, fill() {}, stroke() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {},
+        bezierCurveTo() {}, roundRect() {}, setLineDash() {}, setTransform() {}, scale() {}, translate() {},
+        fillText() {}, strokeText() {},
+        measureText: (s) => ({ width: String(s || '').length * 7 }),
+      }),
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatchEvent(ev) {
+        for (const fn of listeners.get(ev.type) || []) fn(ev);
+      },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    };
+  };
+
+  for (const id of [
+    'projectGraphModal', 'pgCanvasStage', 'projectGraphCanvas', 'pgHoverTooltip',
+    'pgStatsPill', 'pgProjectBadge', 'pgClusterPills', 'pgLegendExtra',
+    'pgEmptyState', 'pgEmptyTitle', 'pgEmptySub', 'pgInspFilename', 'pgInspPath',
+    'pgInspBadges', 'pgInspMetrics', 'pgInspTabs', 'pgInspList', 'pgInspActions',
+    'pgInspLensPanel', 'pgContextCart', 'pgCartSummary',
+  ]) {
+    elements.set(id, makeEl(id, id === 'projectGraphCanvas' ? 'canvas' : 'div'));
+  }
+
+  const doc = {
+    visibilityState: 'visible',
+    body: { getAttribute: () => '', setAttribute() {}, classList: { add() {}, remove() {}, toggle() {}, contains: () => false } },
+    documentElement: { style: { setProperty() {} } },
+    getElementById: (id) => elements.get(id) || null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener() {},
+    createElement: (tag) => makeEl('dyn-' + tag, tag),
+  };
+
+  const mockFetch = async () => ({ ok: true, json: async () => ({}) });
+  const ctx = vm.createContext({
+    window: {
+      location: { search: '', pathname: '/', hash: '' },
+      devicePixelRatio: 1,
+      innerWidth: 1200,
+      innerHeight: 800,
+      matchMedia: () => ({ matches: false }),
+      addEventListener() {},
+      history: { replaceState() {} },
+      fetch: mockFetch,
+    },
+    document: doc,
+    navigator: { clipboard: { writeText: async () => {} } },
+    performance: { now: () => 1000 },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+    setTimeout: () => 1,
+    clearTimeout() {},
+    setInterval: () => 1,
+    clearInterval() {},
+    fetch: mockFetch,
+    console,
+    Promise, Set, Map, WeakMap, Array, Object, String, Number, Boolean, Math, Date, JSON, RegExp, Error,
+    URLSearchParams, encodeURIComponent, decodeURIComponent,
+  });
+
+  vm.runInContext(scriptMatch[1], ctx, { filename: 'sidecars/panel/ui.html' });
+
+  const res = vm.runInContext(`(() => {
+    currentUiLanguage = 'ru';
+    pgState.open = true;
+    pgState.width = 1000;
+    pgState.height = 700;
+    pgState.viewLevel = 'folders';
+    pgState.layoutMode = 'layered';
+    pgState.rawGraphData = {
+      ok: true,
+      nodes: [
+        { id: 'core/a.mjs', label: 'a.mjs', lines: 100, inDeg: 3, outDeg: 2, isGod: true },
+        { id: 'core/b.mjs', label: 'b.mjs', lines: 80, inDeg: 2, outDeg: 1 },
+        { id: 'skills/x.mjs', label: 'x.mjs', lines: 50, inDeg: 2, outDeg: 3 },
+        { id: 'skills/y.mjs', label: 'y.mjs', lines: 40, inDeg: 0, outDeg: 1 },
+        { id: 'docs/g1.md', label: 'g1.md', lines: 30, inDeg: 0, outDeg: 2 },
+        { id: 'docs/g2.md', label: 'g2.md', lines: 30, inDeg: 0, outDeg: 1 },
+      ],
+      edges: [
+        { source: 'skills/x.mjs', target: 'core/a.mjs', kind: 'import' },
+        { source: 'skills/x.mjs', target: 'core/b.mjs', kind: 'import' },
+        { source: 'skills/y.mjs', target: 'core/a.mjs', kind: 'import' },
+        { source: 'core/a.mjs', target: 'skills/x.mjs', kind: 'import' },
+        { source: 'core/b.mjs', target: 'skills/x.mjs', kind: 'import' },
+        { source: 'docs/g1.md', target: 'core/a.mjs', kind: 'doc' },
+        { source: 'docs/g1.md', target: 'core/b.mjs', kind: 'doc' },
+        { source: 'docs/g2.md', target: 'core/a.mjs', kind: 'doc' },
+        { source: 'docs/g2.md', target: 'core/b.mjs', kind: 'doc' },
+        { source: 'docs/g2.md', target: 'core/a.mjs', kind: 'doc' },
+      ],
+    };
+    pgHydrateSimulation(pgState.rawGraphData);
+    pgState.selectedNodeId = 'folder:core';
+    pgBindCanvasEvents();
+    pgDrawGraph();
+
+    const badges = pgState.edgeBadgeRects.slice();
+    const inCode = badges.find((b) => b.sourceLabel === 'skills' && b.targetLabel === 'core');
+    const outCode = badges.find((b) => b.sourceLabel === 'core' && b.targetLabel === 'skills');
+    const inDoc = badges.find((b) => b.sourceLabel === 'docs' && b.targetLabel === 'core');
+
+    const canvas = document.getElementById('projectGraphCanvas');
+    const tip = document.getElementById('pgHoverTooltip');
+
+    let hoverTipRu = '';
+    let hoverCursor = '';
+    if (inCode) {
+      canvas.dispatchEvent({
+        type: 'pointermove',
+        pointerType: 'mouse',
+        clientX: inCode.x + inCode.w * 0.5,
+        clientY: inCode.y + inCode.h * 0.5,
+      });
+      hoverTipRu = tip.textContent;
+      hoverCursor = canvas.style.cursor;
+    }
+
+    let outTipRu = '';
+    if (outCode) {
+      pgUpdateEdgeBadgeTooltip(outCode, outCode.x, outCode.y);
+      outTipRu = tip.textContent;
+    }
+
+    let docTipRu = '';
+    if (inDoc) {
+      pgUpdateEdgeBadgeTooltip(inDoc, inDoc.x, inDoc.y);
+      docTipRu = tip.textContent;
+    }
+
+    currentUiLanguage = 'en';
+    let outTipEn = '';
+    if (outCode) {
+      pgUpdateEdgeBadgeTooltip(outCode, outCode.x, outCode.y);
+      outTipEn = tip.textContent;
+    }
+
+    return {
+      badgeCount: badges.length,
+      inCodeWeight: inCode ? inCode.weight : 0,
+      outCodeWeight: outCode ? outCode.weight : 0,
+      inDocWeight: inDoc ? inDoc.weight : 0,
+      hoverTipRu,
+      hoverCursor,
+      outTipRu,
+      docTipRu,
+      outTipEn,
+      enIncoming: UI_RU_TO_EN_TEXT['Входящие ←'],
+      enOutgoing: UI_RU_TO_EN_TEXT['Исходящие →'],
+      enLinks: UI_RU_TO_EN_TEXT['Связей'],
+    };
+  })()`, ctx);
+
+  assert.equal(res.badgeCount, 3, 'All 3 active macro edges with weight > 1 must record badge hit rects');
+  assert.equal(res.inCodeWeight, 3);
+  assert.equal(res.outCodeWeight, 2);
+  assert.equal(res.inDocWeight, 5);
+  assert.equal(res.hoverCursor, 'help');
+  assert.equal(res.hoverTipRu, 'skills → core · 3 связи (импорт кода · входящие)');
+  assert.equal(res.outTipRu, 'core → skills · 2 связи (импорт кода · исходящие)');
+  assert.equal(res.docTipRu, 'docs → core · 5 связей (док/конфиг · входящие)');
+  assert.equal(res.outTipEn, 'core → skills · 2 links (code imports · outgoing)');
+  assert.equal(res.enIncoming, 'Incoming ←');
+  assert.equal(res.enOutgoing, 'Outgoing →');
+  assert.equal(res.enLinks, 'Links');
+});
+
+
 
 
 

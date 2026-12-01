@@ -6937,9 +6937,10 @@
       position: absolute;
       left: 10px;
       bottom: 10px;
+      max-width: calc(100% - 178px);
       display: flex;
       flex-wrap: wrap;
-      gap: 10px;
+      gap: 8px 10px;
       padding: 4px 8px;
       border-radius: var(--r-sm);
       background: var(--glass-card);
@@ -6979,10 +6980,36 @@
       background: var(--accent-primary);
     }
 
+    .pg-line-out {
+      width: 12px;
+      height: 2px;
+      background: #22c55e;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .pg-line-out {
+      background: #16a34a;
+    }
+
     .pg-line-doc {
       width: 12px;
       height: 0;
       border-top: 2px dashed var(--text-muted);
+    }
+
+    .pg-badge-weight {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 14px;
+      height: 13px;
+      padding: 0 3px;
+      border-radius: 3px;
+      font-size: 8.5px;
+      font-weight: 700;
+      line-height: 1;
+      color: var(--text-main);
+      background: var(--glass-inset);
+      border: 1px solid var(--accent-primary);
     }
 
     .pg-inspector {
