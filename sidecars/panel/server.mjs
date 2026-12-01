@@ -925,12 +925,22 @@ export async function startSidecarPanel(options = {}) {
         const hasRamOrCpuPatch = patchKeys.some(
           (k) => k.startsWith('ram') || k.startsWith('cpu') || k === 'hookProfile' || k === 'lspBridgeEnabled'
         );
-        const [gpu, sentinel, ramCache] = await Promise.all([
+        const hasCompactionPatch = Boolean(data && typeof data === 'object' && Object.hasOwn(data, 'compactionTokenThreshold'));
+        const activeWsFast = (hasSentinelPatch || hasCompactionPatch)
+          ? await resolvePanelWorkspaceFromRequest(data, req)
+          : '';
+        const [gpu, sentinel, ramCache, compactionFast] = await Promise.all([
           hasGpuPatch ? safeGetGpuStatus({ force: true }) : Promise.resolve(undefined),
           hasSentinelPatch
-            ? resolvePanelWorkspaceFromRequest(data, req).then((ws) => fetchSentinelPanelStatus(ws, next, { force: true }))
+            ? fetchSentinelPanelStatus(activeWsFast, next, { force: true })
             : Promise.resolve(undefined),
           hasRamOrCpuPatch ? safeGetRamCacheStatus(next) : Promise.resolve(undefined),
+          hasCompactionPatch
+            ? (() => {
+                const fastTel = collectTelemetry(next.compactionTokenThreshold || 120000, { workspaceRoot: activeWsFast });
+                return safeCheckCompaction(fastTel.compactionThresholdTokens || next.compactionTokenThreshold || 120000, fastTel);
+              })()
+            : Promise.resolve(undefined),
         ]);
         const cpu = hasRamOrCpuPatch ? safeGetCpuStatus(next, ramCache) : undefined;
         return {
@@ -942,6 +952,7 @@ export async function startSidecarPanel(options = {}) {
           ...(sentinel !== undefined ? { sentinel } : {}),
           ...(ramCache !== undefined ? { ramCache } : {}),
           ...(cpu !== undefined ? { cpu } : {}),
+          ...(compactionFast !== undefined ? { compaction: compactionFast } : {}),
           subscriptionCapabilities: getSubscriptionCapabilities(next?.subscriptionTier),
           pluginVersion: getPluginVersion(),
           uiBuildVersion: getUiBuildVersion(),

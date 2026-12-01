@@ -2354,7 +2354,7 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
       }
       const effectiveCompactionThreshold = modelProfileMod?.resolveEffectiveCompactionThreshold
         ? modelProfileMod.resolveEffectiveCompactionThreshold(
-            baseState.compactionTokenThreshold || 120000,
+            baseState.compactionTokenThreshold,
             activeModelProfile
           )
         : baseState.compactionTokenThreshold || 120000;

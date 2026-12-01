@@ -387,6 +387,33 @@ test('24. Auto-Digest & Handoff: intra-epoch fillPercent, CHECKPOINT compaction 
     assert.equal(secondEpoch1.fillPercent, 6);
     assert.equal(secondEpoch1.needsCompaction, true);
     assert.match(secondEpoch1.compactionNotice || '', /Epoch #1 \(106%/);
+
+    // 7) Explicit 120k threshold on Gemini 4 Neon must NOT silently auto-scale to 250k; unset threshold auto-scales to 250k
+    const g4TranscriptPath = path.join(tmpBrain, 'g4-explicit-120k.jsonl');
+    fs.writeFileSync(
+      g4TranscriptPath,
+      JSON.stringify({ type: 'USER_INPUT', model: 'Gemini 4 Neon (High)', content: 'Check 120k epoch' }) + '\n' +
+      JSON.stringify({ type: 'PLANNER_RESPONSE', model: 'Gemini 4 Neon (High)', input_tokens: 5700, cache_read_tokens: 120000, output_tokens: 200 }) + '\n',
+      'utf8'
+    );
+    const explicit120k = await checkHistoryCompaction({
+      conversationId: `${cid}-g4-120k`,
+      transcriptPath: g4TranscriptPath,
+      thresholdTokens: 120000,
+      readOnly: true,
+    });
+    assert.equal(explicit120k.thresholdTokens, 120000);
+    assert.equal(explicit120k.epoch, 1);
+    assert.equal(explicit120k.fillPercent, 5);
+
+    const unsetAuto250k = await checkHistoryCompaction({
+      conversationId: `${cid}-g4-auto`,
+      transcriptPath: g4TranscriptPath,
+      readOnly: true,
+    });
+    assert.equal(unsetAuto250k.thresholdTokens, 250000);
+    assert.equal(unsetAuto250k.epoch, 0);
+    assert.equal(unsetAuto250k.fillPercent, 50);
   } finally {
     resetReadDedupState();
     if (prevStateRaw !== null) {

@@ -1615,7 +1615,10 @@ test('55b. Gemini 4 Neon & Orchestrator (Neon) full routing, FinOps, Guard, Baye
     assert.equal(p.isNeon, true, `Expected isNeon=true for ${raw}`);
     assert.equal(p.isGemini4, true, `Expected isGemini4=true for ${raw}`);
     assert.equal(p.thinkingLevel, lvl, `Expected thinkingLevel=${lvl} for ${raw}`);
-    assert.equal(resolveEffectiveCompactionThreshold(120000, p), 250000);
+    assert.equal(resolveEffectiveCompactionThreshold(undefined, p), 250000);
+    assert.equal(resolveEffectiveCompactionThreshold(0, p), 250000);
+    assert.equal(resolveEffectiveCompactionThreshold(120000, p), 120000);
+    assert.equal(resolveEffectiveCompactionThreshold(80000, p), 80000);
     assert.equal(resolveRepoMapMaxChars(p), 12000);
     assert.deepEqual(resolveReadDedupPolicy(p), { activeWindowMs: 25 * 60 * 1000, maxStepGap: 45 });
   }

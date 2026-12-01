@@ -3491,7 +3491,12 @@ test('12. Phase 2 Variant C: Left mini-rail, embedded Sticky Progress, native Un
         const grp = document.getElementById('compactionThresholdGroup');
         const btns = grp ? Array.from(grp.querySelectorAll('button.win-btn')) : [];
         const activeBefore = btns.find((b) => b.classList.contains('active'))?.dataset?.val || '';
+        renderCompaction({ epoch: 0, fillPercent: 50, thresholdTokens: 250000, lastPromptTokens: 125700 });
+        setCompactionThreshold('120000');
+        const labelAfter120k = document.getElementById('compactionLabel')?.textContent || '';
+        const titleAfter120k = document.getElementById('compactionLabel')?.getAttribute('title') || '';
         setCompactionThreshold('180000');
+        const labelAfter180k = document.getElementById('compactionLabel')?.textContent || '';
         const activeAfter = btns.find((b) => b.classList.contains('active'))?.dataset?.val || '';
         const modeAdvisor = document.getElementById('mode-advisor');
         const advisorBox = document.getElementById('advisorBox');
@@ -3505,6 +3510,9 @@ test('12. Phase 2 Variant C: Left mini-rail, embedded Sticky Progress, native Un
           btnValues: btns.map((b) => b.dataset.val),
           activeBefore,
           activeAfter,
+          labelAfter120k,
+          titleAfter120k,
+          labelAfter180k,
           autopilotVisible,
           advisorHidden,
           hasCardAnim: typeof animateCardCollapseTransition === 'function',
@@ -3517,6 +3525,9 @@ test('12. Phase 2 Variant C: Left mini-rail, embedded Sticky Progress, native Un
     assert.deepEqual(compactionUi.btnValues, ['80000', '120000', '180000', '250000']);
     assert.equal(compactionUi.activeBefore, '120000');
     assert.equal(compactionUi.activeAfter, '180000');
+    assert.match(compactionUi.labelAfter120k, /#1 · 5% (от|of) 120k/i);
+    assert.equal(compactionUi.titleAfter120k, '');
+    assert.match(compactionUi.labelAfter180k, /#0 · 70% (от|of) 180k/i);
     assert.equal(compactionUi.autopilotVisible, true);
     assert.equal(compactionUi.advisorHidden, true);
     assert.equal(compactionUi.hasCardAnim, true);

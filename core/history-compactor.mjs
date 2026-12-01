@@ -1045,7 +1045,7 @@ export async function checkHistoryCompaction(rawOpts = {}) {
   const {
     conversationId = '',
     transcriptPath = '',
-    thresholdTokens = 120000,
+    thresholdTokens,
     readOnly = false,
     workspaceRoot = '',
     phaseTransition = '',
@@ -1063,11 +1063,14 @@ export async function checkHistoryCompaction(rawOpts = {}) {
   const modelProfile = callerModelProfile !== null && callerModelProfile !== undefined
     ? callerModelProfile
     : peekActiveModelFromTranscript(resolved.transcriptPath || '', convoId);
-  const rawThresh = Number(thresholdTokens);
-  const baseThreshold = Number.isFinite(rawThresh) && rawThresh > 0 ? rawThresh : 120000;
+  const rawThresh =
+    thresholdTokens === undefined || thresholdTokens === null || thresholdTokens === ''
+      ? 0
+      : Number(thresholdTokens);
+  const hasExplicitThreshold = Number.isFinite(rawThresh) && rawThresh > 0;
   const effectiveThreshold = skipThresholdAutoScale
-    ? baseThreshold
-    : resolveEffectiveCompactionThreshold(baseThreshold, modelProfile);
+    ? (hasExplicitThreshold ? Math.max(20_000, Math.round(rawThresh)) : 120000)
+    : resolveEffectiveCompactionThreshold(hasExplicitThreshold ? rawThresh : null, modelProfile);
 
   // Используем сверхбыстрый Tail-Read 256 КБ (<2 мс) с распознаванием сброса CHECKPOINT / <CONTEXT_SUMMARY>
   const tailInfo = fastPeekTranscriptTail(resolved.transcriptPath);

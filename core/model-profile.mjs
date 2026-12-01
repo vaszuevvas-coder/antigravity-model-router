@@ -977,20 +977,25 @@ export function resolveActiveModelProfile(rawOpts = {}) {
 }
 
 /**
- * Вычисляет адаптивный порог эпохи сжатия контекста.
- * Если в router-state.json стоит дефолт 120k, для моделей Gemini 4 (Carbon / Neon / Hydrogen) с окном 1M
- * и 95% скидкой на кэш автоматически поднимает порог до 250k токенов, уважая ручные переопределения.
- * @param {number} [configuredThreshold=120000]
+ * Resolves the effective context compaction epoch threshold.
+ * Auto-scales to 250k on Gemini 4 (Carbon / Neon / Hydrogen) only when threshold is unset (null/undefined/0),
+ * strictly honoring explicit user selections including 120k.
+ * @param {number|null|undefined} [configuredThreshold=null]
  * @param {ReturnType<typeof normalizeModelProfile>|null} [modelProfile=null]
  * @returns {number}
  */
-export function resolveEffectiveCompactionThreshold(configuredThreshold = LEGACY_DEFAULT_COMPACTION_THRESHOLD, modelProfile = null) {
-  const num = Number(configuredThreshold || 0);
-  const isDefaultOrUnset = !num || num === LEGACY_DEFAULT_COMPACTION_THRESHOLD;
-  if (isDefaultOrUnset && modelProfile?.isGemini4 && !modelProfile?.isFlash) {
-    return GEMINI4_DEFAULT_COMPACTION_THRESHOLD;
+export function resolveEffectiveCompactionThreshold(configuredThreshold = null, modelProfile = null) {
+  const num = configuredThreshold === null || configuredThreshold === undefined || configuredThreshold === ''
+    ? 0
+    : Number(configuredThreshold);
+  const isUnset = !Number.isFinite(num) || num <= 0;
+  if (isUnset) {
+    if (modelProfile?.isGemini4 && !modelProfile?.isFlash) {
+      return GEMINI4_DEFAULT_COMPACTION_THRESHOLD;
+    }
+    return LEGACY_DEFAULT_COMPACTION_THRESHOLD;
   }
-  return Math.max(20_000, num || LEGACY_DEFAULT_COMPACTION_THRESHOLD);
+  return Math.max(20_000, Math.round(num));
 }
 
 /**

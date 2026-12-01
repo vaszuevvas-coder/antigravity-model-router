@@ -1074,18 +1074,19 @@
       const threshK = formatK(effectiveThresh);
       const totalTok = Number(comp && comp.lastPromptTokens ? comp.lastPromptTokens : 0);
       const totalSuffix = epoch > 0 && totalTok > 0 ? (L(' (всего ', ' (total ') + formatK(totalTok) + ')') : '';
-      const autoScaledNote = effectiveThresh !== fallbackThresh
-        ? L(' (авто ' + threshK + ')', ' (auto ' + threshK + ')')
-        : '';
+      const isAutoScaled = effectiveThresh !== fallbackThresh;
 
       label.textContent = L('Эпоха #', 'Epoch #') + epoch + ' · ' + fill + L('% от ', '% of ') + threshK + totalSuffix;
-      if (autoScaledNote) {
+      if (isAutoScaled) {
         const scaleTip = L(
           'Базовый порог ' + formatK(fallbackThresh) + ' автоматически расширен до ' + threshK + ' под 1M-окно текущей модели',
           'Base threshold ' + formatK(fallbackThresh) + ' auto-scaled to ' + threshK + ' for the active 1M model window'
         );
         if (typeof setTooltipTitle === 'function') setTooltipTitle(label, scaleTip);
         else label.title = scaleTip;
+      } else {
+        if (typeof setTooltipTitle === 'function') setTooltipTitle(label, '');
+        else label.removeAttribute('title');
       }
       bar.style.width = fill + '%';
       bar.style.setProperty('--fill-scale', (fill / 100).toFixed(4));
@@ -4711,7 +4712,36 @@
       if (typeof scheduleSyncAllSlidingPills === 'function') {
         scheduleSyncAllSlidingPills();
       }
+      const prevComp = (_lastCompactionSnapshot && typeof _lastCompactionSnapshot === 'object')
+        ? _lastCompactionSnapshot
+        : (lastPayloadCache && lastPayloadCache.compaction && typeof lastPayloadCache.compaction === 'object'
+            ? lastPayloadCache.compaction
+            : null);
+      const prevPromptTokens = Math.max(
+        0,
+        Number(
+          (prevComp && prevComp.lastPromptTokens) ||
+          (_lastTelemetrySnapshot && _lastTelemetrySnapshot.activeChat && _lastTelemetrySnapshot.activeChat.lastContextTokens) ||
+          0
+        ) || 0
+      );
+      const optEpoch = Math.floor(prevPromptTokens / clean);
+      const optInEpoch = prevPromptTokens % clean;
+      const optFill = Math.min(100, Math.round((optInEpoch / clean) * 100));
+      const optComp = Object.assign({}, prevComp || {}, {
+        epoch: optEpoch,
+        lastPromptTokens: prevPromptTokens,
+        tokensInEpoch: optInEpoch,
+        thresholdTokens: clean,
+        fillPercent: optFill,
+        totalFillPercent: Math.round((prevPromptTokens / clean) * 100),
+      });
+      _lastCompactionSnapshot = optComp;
+      if (lastPayloadCache && typeof lastPayloadCache === 'object') {
+        lastPayloadCache = Object.assign({}, lastPayloadCache, { compaction: optComp });
+      }
       void updateState({ compactionTokenThreshold: clean });
+      renderCompaction(optComp);
       flashStatus(L('Порог сжатия эпохи: ', 'Epoch compaction threshold: ') + Math.round(clean / 1000) + 'k ✓');
     }
 
