@@ -10,7 +10,11 @@ import path from 'node:path';
 import { extractFileAllMetadata } from './repo-mapper.mjs';
 import { loadCpuConfig } from './cpu-worker-pool.mjs';
 import { buildSymbolCallGraph, foldCodeWithKnapsack } from './cpu-ast-graph-compressor.mjs';
-import { buildWorkspaceSimHashIndex, computeFileSimHashes } from './cpu-graph-contracts.mjs';
+import {
+  buildWorkspaceSimHashIndex,
+  computeFileSimHashes,
+  queryCoChangePartners,
+} from './cpu-graph-contracts.mjs';
 import { checkFileSecurity } from './security-guard.mjs';
 import {
   CsrInvertedIndex,
@@ -73,6 +77,29 @@ export { inferContextPruningPhase, enrichMultiTurnChatQuery } from './ram/ram-in
 
 const RAM_RECENT_OPS_MAX = 24;
 const RAM_DEFAULT_BUCKET_COUNT = 32;
+const SPECULATIVE_SKELETON_MAX_BYTES = 18 * 1024 * 1024;
+
+/**
+ * Scales per-workspace speculative skeleton cache bounds by RAM budget (0 MB VRAM,
+ * hard 18 MB byte ceiling so combined Sentinel 12 MB + RAM 18 MB stays <= 30 MB).
+ * @param {number} [budgetMb=4096]
+ * @returns {{ maxEntries: number, maxBytes: number }}
+ */
+export function resolveSkeletonCacheLimits(budgetMb = 4096) {
+  const mb = Number(budgetMb);
+  let maxEntries = 160;
+  if (!Number.isFinite(mb) || mb <= 2048) maxEntries = 96;
+  else if (mb <= 4096) maxEntries = 160;
+  else maxEntries = 256;
+  return { maxEntries, maxBytes: SPECULATIVE_SKELETON_MAX_BYTES };
+}
+
+function estimateSkeletonRecordBytes(record = {}) {
+  if (!record || typeof record !== 'object') return 0;
+  const resObj = record.res && typeof record.res === 'object' ? record.res : {};
+  const formattedBytes = Buffer.byteLength(String(resObj.formatted || resObj.skeleton || ''), 'utf8');
+  return formattedBytes + 256;
+}
 
 /**
  * Deterministic FNV-1a bucket mapping for a relative file or directory path.
@@ -144,6 +171,7 @@ export class RamMemoryEngine {
     this.repairIndex = new EpisodicRepairIndex();
     this.sotaStats = {
       speculativePrefetches: 0,
+      trajectoryPrefetches: 0,
       csrLookups: 0,
       zeroCopyBatches: 0,
       sliceSavedChars: 0,
@@ -364,7 +392,10 @@ export class RamMemoryEngine {
         arena: new SharedRamArena(),
         csrIndex: null,
         speculativeSkeletonCache: new Map(),
+        speculativeSkeletonBytes: 0,
         prefetchTimer: null,
+        trajectoryPrefetchTimer: null,
+        trajectoryAnchorQueue: new Set(),
         watcher: null,
         watchTimers: new Map(),
         warmedAt: 0,
@@ -483,23 +514,48 @@ export class RamMemoryEngine {
   }
 
   /**
-   * Bounded LRU insertion into `ws.speculativeSkeletonCache`.
+   * Bounded LRU insertion into `ws.speculativeSkeletonCache` with both entry-count
+   * and hard byte-ceiling eviction (<= 18 MB).
    * @param {object} ws
    * @param {string} relPath
    * @param {object} record
-   * @param {number} [maxEntries=96]
+   * @param {number|null} [maxEntries=null]
+   * @param {number|null} [maxBytes=null]
    */
-  _setSpeculativeSkeleton(ws, relPath, record, maxEntries = 96) {
-    if (!ws?.speculativeSkeletonCache || !relPath) return;
+  _setSpeculativeSkeleton(ws, relPath, record, maxEntries = null, maxBytes = null) {
+    if (!ws?.speculativeSkeletonCache || !relPath || !record || typeof record !== 'object') return;
+    const limits = resolveSkeletonCacheLimits(this.budgetMb);
+    const effMaxEntries = Number.isFinite(Number(maxEntries)) && Number(maxEntries) > 0
+      ? Math.round(Number(maxEntries))
+      : limits.maxEntries;
+    const effMaxBytes = Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0
+      ? Math.round(Number(maxBytes))
+      : limits.maxBytes;
+
+    const entryBytes = estimateSkeletonRecordBytes(record);
+    if (entryBytes > effMaxBytes) return;
+
+    const storedRecord = { ...record, _bytes: entryBytes };
     if (ws.speculativeSkeletonCache.has(relPath)) {
+      const prev = ws.speculativeSkeletonCache.get(relPath);
+      ws.speculativeSkeletonBytes = Math.max(0, (Number(ws.speculativeSkeletonBytes) || 0) - (Number(prev?._bytes) || 0));
       ws.speculativeSkeletonCache.delete(relPath);
     }
-    ws.speculativeSkeletonCache.set(relPath, record);
-    while (ws.speculativeSkeletonCache.size > maxEntries) {
+
+    while (
+      ws.speculativeSkeletonCache.size > 0 &&
+      (ws.speculativeSkeletonCache.size >= effMaxEntries ||
+        (Number(ws.speculativeSkeletonBytes) || 0) + entryBytes > effMaxBytes)
+    ) {
       const oldestKey = ws.speculativeSkeletonCache.keys().next().value;
       if (oldestKey === undefined) break;
+      const oldestRec = ws.speculativeSkeletonCache.get(oldestKey);
+      ws.speculativeSkeletonBytes = Math.max(0, (Number(ws.speculativeSkeletonBytes) || 0) - (Number(oldestRec?._bytes) || 0));
       ws.speculativeSkeletonCache.delete(oldestKey);
     }
+
+    ws.speculativeSkeletonCache.set(relPath, storedRecord);
+    ws.speculativeSkeletonBytes = (Number(ws.speculativeSkeletonBytes) || 0) + entryBytes;
   }
 
   /**
@@ -1915,8 +1971,193 @@ export class RamMemoryEngine {
   }
 
   /**
+   * Collects prioritized 1-hop (reverseDeps + imports), git co-change partners, and 2-hop
+   * trajectory neighbors for a set of anchor relative paths (0 MB VRAM, pure CPU+RAM).
+   * @param {object} ws
+   * @param {string[]} anchorRels
+   * @param {{ maxNeighbors?: number, includeCoChange?: boolean, coChangeFn?: Function|null }} [opts={}]
+   * @returns {string[]}
+   */
+  _collectTrajectoryNeighbors(ws, anchorRels = [], { maxNeighbors = 6, includeCoChange = true, coChangeFn = null } = {}) {
+    if (!ws || !Array.isArray(anchorRels) || anchorRels.length === 0) return [];
+    const cap = Math.max(1, Math.min(12, Math.round(Number(maxNeighbors) || 6)));
+    const anchorSet = new Set(anchorRels.filter(Boolean));
+    const ordered = [];
+    const seen = new Set(anchorSet);
+    const pushIfValid = (rel) => {
+      if (!rel || ordered.length >= cap) return;
+      const canon = this._resolveCanonicalRel(ws, rel);
+      if (!canon || seen.has(canon) || !ws.files.has(canon)) return;
+      seen.add(canon);
+      ordered.push(canon);
+    };
+
+    // 1. 1-hop reverseDeps + forwardDeps (imports)
+    const hop1 = [];
+    for (const anchor of anchorSet) {
+      for (const rev of ws.reverseDeps?.get?.(anchor) || []) {
+        pushIfValid(rev);
+        if (ordered.length <= cap) hop1.push(rev);
+        if (ordered.length >= cap) break;
+      }
+      if (ordered.length >= cap) break;
+      for (const fwd of ws.forwardDeps?.get?.(anchor) || []) {
+        pushIfValid(fwd);
+        if (ordered.length <= cap) hop1.push(fwd);
+        if (ordered.length >= cap) break;
+      }
+      if (ordered.length >= cap) break;
+    }
+
+    // 2. Implicit git co-change partners
+    if (includeCoChange && ordered.length < cap) {
+      const fn = typeof coChangeFn === 'function' ? coChangeFn : queryCoChangePartners;
+      const hasGit = typeof coChangeFn === 'function' || fs.existsSync(path.join(ws.absRoot, '.git'));
+      if (hasGit) {
+        for (const anchor of Array.from(anchorSet).slice(0, 3)) {
+          if (ordered.length >= cap) break;
+          try {
+            const coRes = fn(ws.absRoot, anchor, { minConfidence: 0.5, minSupport: 2, topK: 3 });
+            for (const partner of coRes?.partners || []) {
+              if (ordered.length >= cap) break;
+              if (partner?.file) pushIfValid(partner.file);
+            }
+          } catch {}
+        }
+      }
+    }
+
+    // 3. 2-hop reverseDeps + forwardDeps from 1-hop neighbors
+    if (ordered.length < cap) {
+      for (const mid of hop1.slice(0, 8)) {
+        if (ordered.length >= cap) break;
+        const canonMid = this._resolveCanonicalRel(ws, mid);
+        for (const rev2 of ws.reverseDeps?.get?.(canonMid) || []) {
+          if (ordered.length >= cap) break;
+          pushIfValid(rev2);
+        }
+        for (const fwd2 of ws.forwardDeps?.get?.(canonMid) || []) {
+          if (ordered.length >= cap) break;
+          pushIfValid(fwd2);
+        }
+      }
+    }
+
+    return ordered;
+  }
+
+  /**
+   * Pre-warms Knapsack skeletons for candidate neighbor paths, skipping entries whose SHA-1 is already warm.
+   * @param {object} ws
+   * @param {string[]} depRels
+   * @param {{ source?: string, maxChars?: number }} [opts={}]
+   */
+  _warmSkeletonCandidates(ws, depRels = [], { source = 'trajectory', maxChars = 3200 } = {}) {
+    let warmed = 0;
+    let cacheHits = 0;
+    for (const depRel of depRels) {
+      const depEntry = ws.files.get(depRel);
+      if (!depEntry?.buf) continue;
+      const sha1 = depEntry.sha1 || computeBufSha1(depEntry.buf);
+      const cached = ws.speculativeSkeletonCache?.get(depRel);
+      if (cached && cached.sha1 === sha1 && cached.maxChars === maxChars) {
+        cacheHits += 1;
+        continue;
+      }
+      const skelRes = foldCodeWithKnapsack(depEntry.buf.toString('utf8'), {
+        query: '',
+        focusSymbol: '',
+        maxBudgetChars: maxChars,
+        ext: depEntry.ext,
+      });
+      if (skelRes?.ok) {
+        this._setSpeculativeSkeleton(ws, depRel, {
+          sha1,
+          maxChars,
+          res: skelRes,
+          ts: Date.now(),
+          source,
+        });
+        warmed += 1;
+      }
+    }
+    return { warmed, cacheHits };
+  }
+
+  /**
+   * Wave 4: Schedules a debounced 50ms trajectory prefetch (0 MB VRAM, <= 18 MB skeleton cache)
+   * warming up to 6 neighbor files across 1..2-hop reverseDeps, imports, and git co-change partners.
+   * Triggered by `ram_slice`, `post-edit`, and idle `git diff` passes.
+   */
+  scheduleTrajectoryPrefetch(
+    rootDir,
+    anchorPaths = [],
+    { source = 'ram_slice', maxNeighbors = 6, debounceMs = 50, includeCoChange = true, coChangeFn = null } = {}
+  ) {
+    const ws = this.getOrCreateWorkspace(rootDir);
+    if (!ws) return { ok: false, scheduled: false, anchors: [] };
+
+    const rawList = Array.isArray(anchorPaths) ? anchorPaths : [anchorPaths];
+    const addedAnchors = [];
+    for (const rawPath of rawList) {
+      if (typeof rawPath !== 'string' || !rawPath.trim()) continue;
+      const absTarget = path.isAbsolute(rawPath)
+        ? path.resolve(rawPath)
+        : path.resolve(ws.absRoot, rawPath);
+      const rel = toRelPath(ws.absRoot, absTarget);
+      if (!rel || rel.startsWith('..')) continue;
+      const canon = this._resolveCanonicalRel(ws, rel);
+      ws.trajectoryAnchorQueue.add(canon);
+      addedAnchors.push(canon);
+    }
+    if (ws.trajectoryAnchorQueue.size === 0) {
+      return { ok: false, scheduled: false, anchors: [] };
+    }
+
+    if (ws.trajectoryPrefetchTimer) {
+      clearTimeout(ws.trajectoryPrefetchTimer);
+      ws.trajectoryPrefetchTimer = null;
+    }
+
+    const waitMs = Math.max(5, Number(debounceMs) || 50);
+    ws.trajectoryPrefetchTimer = setTimeout(() => {
+      ws.trajectoryPrefetchTimer = null;
+      if (!this.workspaces.has(ws.wsKey)) return;
+      const anchors = Array.from(ws.trajectoryAnchorQueue);
+      ws.trajectoryAnchorQueue.clear();
+      if (anchors.length === 0) return;
+
+      const t0 = performance.now();
+      try {
+        const neighbors = this._collectTrajectoryNeighbors(ws, anchors, {
+          maxNeighbors,
+          includeCoChange,
+          coChangeFn,
+        });
+        if (neighbors.length > 0) {
+          this._warmSkeletonCandidates(ws, neighbors, { source, maxChars: 3200 });
+        }
+        this.sotaStats.speculativePrefetches += 1;
+        this.sotaStats.trajectoryPrefetches = (this.sotaStats.trajectoryPrefetches || 0) + 1;
+        this.recordCompletedOp('speculative_prefetch', {
+          target: `${source}:${anchors[0]}`,
+          latencyMs: performance.now() - t0,
+        });
+      } catch {
+        this.errorStats.prefetch += 1;
+      }
+    }, waitMs);
+
+    if (typeof ws.trajectoryPrefetchTimer.unref === 'function') {
+      ws.trajectoryPrefetchTimer.unref();
+    }
+
+    return { ok: true, scheduled: true, source, anchors: addedAnchors };
+  }
+
+  /**
    * Schedules a debounced 25ms speculative prefetch warming symbolGraph, simHashIndex,
-   * and skeleton caches for up to 3 reverse dependents of an edited file.
+   * and skeleton caches for up to 6 trajectory neighbors (1..2-hop reverseDeps, imports, co-change).
    */
   scheduleSpeculativePrefetch(rootDir, editedFilePath) {
     const ws = this.getOrCreateWorkspace(rootDir);
@@ -1965,25 +2206,11 @@ export class RamMemoryEngine {
           }
         }
 
-        const revDeps = Array.from(ws.reverseDeps.get(canonicalEdited) || []).slice(0, 3);
-        for (const depRel of revDeps) {
-          const depEntry = ws.files.get(depRel);
-          if (!depEntry) continue;
-          const skelRes = foldCodeWithKnapsack(depEntry.buf.toString('utf8'), {
-            query: '',
-            focusSymbol: '',
-            maxBudgetChars: 3200,
-            ext: depEntry.ext,
-          });
-          if (skelRes?.ok) {
-            this._setSpeculativeSkeleton(ws, depRel, {
-              sha1: depEntry.sha1 || computeBufSha1(depEntry.buf),
-              maxChars: 3200,
-              res: skelRes,
-              ts: Date.now(),
-            });
-          }
-        }
+        const neighbors = this._collectTrajectoryNeighbors(ws, [canonicalEdited], {
+          maxNeighbors: 6,
+          includeCoChange: true,
+        });
+        this._warmSkeletonCandidates(ws, neighbors, { source: 'post_edit', maxChars: 3200 });
 
         this.sotaStats.speculativePrefetches += 1;
         this.recordCompletedOp('speculative_prefetch', {
@@ -2129,6 +2356,11 @@ export class RamMemoryEngine {
       clearTimeout(ws.prefetchTimer);
       ws.prefetchTimer = null;
     }
+    if (ws.trajectoryPrefetchTimer) {
+      clearTimeout(ws.trajectoryPrefetchTimer);
+      ws.trajectoryPrefetchTimer = null;
+    }
+    ws.trajectoryAnchorQueue?.clear();
     if (ws.watchTimers) {
       for (const t of ws.watchTimers.values()) clearTimeout(t);
       ws.watchTimers.clear();
@@ -2158,6 +2390,7 @@ export class RamMemoryEngine {
     ws.reverseDeps?.clear();
     ws.repoMapCache?.clear();
     ws.speculativeSkeletonCache?.clear();
+    ws.speculativeSkeletonBytes = 0;
     ws.arena?.clear();
     ws.totalBytes = 0;
   }

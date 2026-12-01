@@ -2346,3 +2346,321 @@ export async function reviewGitDiffHunkLocally(rawOpts = {}) {
     }
   }
 }
+
+function normalizeInstinctTextForDedup(text = '') {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9а-яё\s]/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function computeInstinctTokenJaccard(a = '', b = '') {
+  const toksA = new Set(normalizeInstinctTextForDedup(a).split(' ').filter((w) => w.length >= 3));
+  const toksB = new Set(normalizeInstinctTextForDedup(b).split(' ').filter((w) => w.length >= 3));
+  if (toksA.size === 0 || toksB.size === 0) return 0;
+  let inter = 0;
+  for (const t of toksA) {
+    if (toksB.has(t)) inter += 1;
+  }
+  const union = toksA.size + toksB.size - inter;
+  return union > 0 ? inter / union : 0;
+}
+
+/**
+ * Sleep-Time Compute: consolidates recent session episodes and pitfall ledger entries
+ * into concise, grounded project instinct candidates using idle local GPU (Ollama).
+ * Every candidate is strictly vetted against `auditLocalChatAnswerGrounding` when a
+ * `groundingIndex` is supplied so hallucinated files or symbols are never stored.
+ *
+ * @param {object} [rawOpts={}]
+ */
+export async function consolidateMemoryEpisodesLocally(rawOpts = {}) {
+  const {
+    episodes = [],
+    pitfalls = [],
+    existingInstincts = [],
+    groundingIndex = null,
+    timeoutMs = 18000,
+    httpJsonFn = null,
+    cfgOverride = null,
+    signal = null,
+    enforceVramGuard = false,
+    hwProbeFn = null,
+  } = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
+
+  if (signal?.aborted) {
+    return { ok: false, aborted: true, candidates: [], rejected: [], error: 'Ollama request aborted' };
+  }
+
+  const cfg = loadGpuConfig(cfgOverride || {});
+  if (!cfg.gpuEnabled && !httpJsonFn) {
+    return { ok: false, aborted: false, skippedGpuDisabled: true, candidates: [], rejected: [], error: 'GPU disabled' };
+  }
+
+  const cleanEpisodes = Array.isArray(episodes)
+    ? episodes
+        .filter((e) => e && typeof e === 'object' && (e.title || e.summary))
+        .slice(0, 12)
+    : [];
+  const cleanPitfalls = Array.isArray(pitfalls)
+    ? pitfalls
+        .filter((p) => p && typeof p === 'object' && (p.rule || p.fileName))
+        .slice(0, 10)
+    : [];
+  if (cleanEpisodes.length === 0 && cleanPitfalls.length === 0) {
+    return { ok: true, empty: true, candidates: [], rejected: [] };
+  }
+
+  if (!httpJsonFn) {
+    if (isLocalChatActive()) {
+      return { ok: false, aborted: false, throttled: true, candidates: [], rejected: [], error: 'Local chat active' };
+    }
+    const hw = typeof hwProbeFn === 'function' ? hwProbeFn() : probeNvidiaGpu();
+    const guard = evaluateGpuThermalAndLoadGuard(hw, { isBackground: true, maxExternalUtilPct: 20 });
+    if (guard.throttled || (hw?.available && Number(hw.utilPct || 0) >= 20)) {
+      return { ok: false, aborted: false, throttled: true, candidates: [], rejected: [], error: guard.message || guard.reason || 'GPU busy' };
+    }
+  }
+
+  const bgCtrl = new AbortController();
+  const unregisterBg = registerBackgroundGpuController(bgCtrl);
+  let onExtAbort = null;
+  if (signal && typeof signal.addEventListener === 'function') {
+    onExtAbort = () => {
+      try { bgCtrl.abort(); } catch {}
+    };
+    signal.addEventListener('abort', onExtAbort, { once: true });
+  }
+
+  try {
+    if (!httpJsonFn) {
+      const ready = await ensureOllamaRunning(cfg);
+      if (bgCtrl.signal.aborted || signal?.aborted) {
+        return { ok: false, aborted: true, candidates: [], rejected: [], error: 'Ollama request aborted' };
+      }
+      if (!ready.ok) {
+        return { ok: false, aborted: false, candidates: [], rejected: [], error: ready.error || 'Ollama not reachable' };
+      }
+    }
+
+    let targetModel = cfg.gpuChatModel || DEFAULT_GPU_CONFIG.gpuChatModel;
+    if (!httpJsonFn || enforceVramGuard === true) {
+      const rawVramCallHttp = httpJsonFn || ollamaHttpJson;
+      const vramCallHttp = (m, p, b, t, e, o) => rawVramCallHttp(m, p, b, t, e, {
+        ...(o || {}),
+        priority: 'background',
+        signal: bgCtrl.signal,
+        _skipBgRegister: true,
+      });
+      const hw = typeof hwProbeFn === 'function' ? hwProbeFn() : probeNvidiaGpu();
+      const psRes = await vramCallHttp('GET', '/api/ps', null, 800, cfg.gpuEndpoint).catch(() => null);
+      if (bgCtrl.signal.aborted || signal?.aborted || psRes?.aborted) {
+        return { ok: false, aborted: true, candidates: [], rejected: [], error: 'Ollama request aborted' };
+      }
+      const loadedModels = Array.isArray(psRes?.data?.models) ? psRes.data.models : [];
+      const tagSource = httpJsonFn
+        ? await vramCallHttp('GET', '/api/tags', null, 800, cfg.gpuEndpoint).then((r) => (r?.ok && Array.isArray(r.data?.models) ? r.data.models : null)).catch(() => null)
+        : await getCachedOrFetchOllamaTagMap(cfg).catch(() => null);
+      if (bgCtrl.signal.aborted || signal?.aborted) {
+        return { ok: false, aborted: true, candidates: [], rejected: [], error: 'Ollama request aborted' };
+      }
+      const fit = evaluateVramModelFit({ cfg: { ...cfg, gpuChatModel: targetModel }, tagModels: tagSource, loadedModels, hw });
+      const tagKnown = Array.isArray(tagSource) || (tagSource instanceof Map && tagSource.size > 0);
+      if (fit.selectedSizeFits && (!tagKnown || fit.selectedChatDownloaded)) {
+        targetModel = fit.selectedChatModel || targetModel;
+      } else if (fit.bestFallbackChatModel) {
+        targetModel = fit.bestFallbackChatModel;
+      } else {
+        await unloadModelsExceedingBudget({ cfg, loadedModels, tagModels: tagSource, hw, callHttp: vramCallHttp }).catch(() => {});
+        if (bgCtrl.signal.aborted || signal?.aborted) {
+          return { ok: false, aborted: true, candidates: [], rejected: [], error: 'Ollama request aborted' };
+        }
+        return { ok: false, aborted: false, skippedVramCap: true, candidates: [], rejected: [], error: fit.reasonEn || fit.reasonRu || 'VRAM limit exceeded' };
+      }
+      targetModel = await applyLiveVramGuardAndEvict({
+        cfg,
+        targetModel,
+        fit,
+        loadedModels,
+        tagSource,
+        hw,
+        callHttp: vramCallHttp,
+      });
+      if (bgCtrl.signal.aborted || signal?.aborted) {
+        return { ok: false, aborted: true, candidates: [], rejected: [], error: 'Ollama request aborted' };
+      }
+    }
+
+    const existingPatterns = (Array.isArray(existingInstincts) ? existingInstincts : [])
+      .map((item) => (typeof item === 'string' ? item : String(item?.pattern || '')).trim())
+      .filter(Boolean)
+      .slice(0, 30);
+
+    const episodeLines = cleanEpisodes.map((ep, idx) => {
+      const files = Array.isArray(ep.touchedFiles) ? ep.touchedFiles.slice(0, 6).join(', ') : '';
+      const decisions = Array.isArray(ep.decisions) ? ep.decisions.slice(0, 3).join('; ') : '';
+      return [
+        `E${idx + 1}: ${String(ep.title || '').trim().slice(0, 120)}`,
+        ep.summary ? `  summary: ${String(ep.summary).trim().slice(0, 260)}` : '',
+        decisions ? `  decisions: ${decisions.slice(0, 220)}` : '',
+        files ? `  files: ${files}` : '',
+      ].filter(Boolean).join('\n');
+    });
+
+    const pitfallLines = cleanPitfalls.map((pf, idx) => {
+      const f = String(pf.fileName || '').trim();
+      const t = String(pf.type || 'pitfall').trim();
+      const r = String(pf.rule || '').trim().slice(0, 200);
+      return `P${idx + 1} [${t}${f ? ` · ${f}` : ''}]: ${r}`;
+    });
+
+    const userSections = [];
+    if (episodeLines.length > 0) userSections.push(`SESSION EPISODES:\n${episodeLines.join('\n')}`);
+    if (pitfallLines.length > 0) userSections.push(`PITFALL LEDGER:\n${pitfallLines.join('\n')}`);
+    if (existingPatterns.length > 0) {
+      userSections.push(`EXISTING INSTINCTS (DO NOT REPEAT):\n${existingPatterns.map((p) => `- ${p.slice(0, 160)}`).join('\n')}`);
+    }
+    const safeUserContent = redactSecretsInText(userSections.join('\n\n').slice(0, 9500));
+
+    const isThinking = await resolveModelThinkingCapability(targetModel, cfg, httpJsonFn);
+    const body = {
+      model: targetModel,
+      stream: false,
+      ...(isThinking ? { think: false } : {}),
+      format: 'json',
+      keep_alive: cfg.gpuKeepAlive,
+      messages: [
+        {
+          role: 'system',
+          content:
+            'You are a strict engineering memory consolidator. Distill recurring invariants, pitfalls, or workflows strictly from the provided episodes and pitfalls. NEVER invent file paths, function names, or symbols not present in the input. Output strict JSON: {"instincts":[{"pattern":"concise rule <=160 chars","category":"invariant"|"pitfall"|"workflow","evidence":"short ref"}]} (max 3 items, empty array if no durable pattern).',
+        },
+        {
+          role: 'user',
+          content: safeUserContent,
+        },
+      ],
+      options: {
+        temperature: 0.05,
+        num_predict: 420,
+        num_ctx: resolveResidentNumCtx(cfg),
+      },
+    };
+
+    const callHttp = httpJsonFn || ollamaHttpJson;
+    const reqOpts = {
+      priority: 'background',
+      signal: bgCtrl.signal,
+      _skipBgRegister: true,
+      workInfoOverride: {
+        op: 'sleep_consolidator',
+        model: body.model,
+        detail: (readActiveUiLanguage() === 'en')
+          ? 'Sleep-Time memory consolidation'
+          : 'Sleep-Time консолидация памяти',
+      },
+    };
+
+    const budgetMs = clampInt(timeoutMs, 1500, 60000, 18000);
+    const t0 = Date.now();
+    let res = await callHttp('POST', '/api/chat', body, budgetMs, cfg.gpuEndpoint, reqOpts);
+    if (!res?.ok && Object.hasOwn(body, 'think') && /think/i.test(String(res?.error || '')) && !bgCtrl.signal.aborted && !signal?.aborted) {
+      const remMs = budgetMs - (Date.now() - t0);
+      if (remMs >= 1000) {
+        delete body.think;
+        res = await callHttp('POST', '/api/chat', body, remMs, cfg.gpuEndpoint, reqOpts);
+      }
+    }
+
+    if (bgCtrl.signal.aborted || signal?.aborted || res?.aborted) {
+      return { ok: false, aborted: true, candidates: [], rejected: [], error: 'Ollama request aborted' };
+    }
+    if (!res?.ok) {
+      return { ok: false, aborted: false, candidates: [], rejected: [], error: res?.error || 'Ollama consolidation call failed' };
+    }
+
+    const rawReply =
+      typeof res.data?.message?.content === 'string'
+        ? res.data.message.content
+        : typeof res.data?.response === 'string'
+          ? res.data.response
+          : res.data && typeof res.data === 'object' && Array.isArray(res.data.instincts)
+            ? JSON.stringify(res.data)
+            : '';
+
+    const parsed = parseStrictBackgroundJson(rawReply);
+    if (!parsed || !Array.isArray(parsed.instincts)) {
+      return { ok: false, aborted: false, candidates: [], rejected: [], error: 'Invalid sleep consolidator JSON' };
+    }
+
+    const hasGroundingIndex = Boolean(
+      groundingIndex &&
+      typeof groundingIndex === 'object' &&
+      ((Array.isArray(groundingIndex.repoFiles) && groundingIndex.repoFiles.length > 0) ||
+        (Array.isArray(groundingIndex.symbols) && groundingIndex.symbols.length > 0))
+    );
+
+    const allowedCats = new Set(['invariant', 'pitfall', 'workflow']);
+    const candidates = [];
+    const rejected = [];
+    const seenNormKeys = new Set(existingPatterns.map((p) => normalizeInstinctTextForDedup(p)).filter(Boolean));
+    const acceptedPatterns = [...existingPatterns];
+
+    for (const rawItem of parsed.instincts) {
+      if (candidates.length >= 3) break;
+      if (!rawItem || typeof rawItem !== 'object') continue;
+      const cleanPattern = trimWordBoundary(
+        redactSecretsInText(String(rawItem.pattern || '').replace(/\s+/g, ' ').trim()),
+        160
+      );
+      if (cleanPattern.length < 12) {
+        rejected.push({ pattern: cleanPattern, reason: 'too_short' });
+        continue;
+      }
+
+      const normKey = normalizeInstinctTextForDedup(cleanPattern);
+      const isDup =
+        !normKey ||
+        seenNormKeys.has(normKey) ||
+        acceptedPatterns.some((ex) => computeInstinctTokenJaccard(ex, cleanPattern) >= 0.72);
+      if (isDup) {
+        rejected.push({ pattern: cleanPattern, reason: 'duplicate' });
+        continue;
+      }
+
+      if (hasGroundingIndex) {
+        const audit = auditLocalChatAnswerGrounding(cleanPattern, groundingIndex);
+        if (!audit.grounded) {
+          rejected.push({
+            pattern: cleanPattern,
+            reason: 'ungrounded',
+            unverifiedFiles: audit.unverifiedFiles || [],
+            unverifiedSymbols: audit.unverifiedSymbols || [],
+            crossFileMismatches: audit.crossFileMismatches || [],
+          });
+          continue;
+        }
+      }
+
+      const rawCat = String(rawItem.category || 'invariant').trim().toLowerCase();
+      const category = allowedCats.has(rawCat) ? rawCat : 'invariant';
+      const evidence = trimWordBoundary(redactSecretsInText(String(rawItem.evidence || '').trim()), 120);
+
+      seenNormKeys.add(normKey);
+      acceptedPatterns.push(cleanPattern);
+      candidates.push({
+        pattern: cleanPattern,
+        category,
+        evidence,
+      });
+    }
+
+    return { ok: true, candidates, rejected, model: body.model };
+  } finally {
+    unregisterBg();
+    if (signal && onExtAbort && typeof signal.removeEventListener === 'function') {
+      try { signal.removeEventListener('abort', onExtAbort); } catch {}
+    }
+  }
+}

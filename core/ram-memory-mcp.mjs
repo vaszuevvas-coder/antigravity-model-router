@@ -2761,6 +2761,15 @@ export async function executeMcpTool(name, args = {}, opts = {}) {
         query: args.query || '',
         maxChars: args.maxChars || 3200,
       });
+      if (res?.ok && res?.file && typeof activeEngine.scheduleTrajectoryPrefetch === 'function') {
+        try {
+          activeEngine.scheduleTrajectoryPrefetch(wsRoot, [res.file], {
+            source: 'ram_slice',
+            maxNeighbors: 6,
+            debounceMs: 50,
+          });
+        } catch {}
+      }
       return { text: res.formatted, isError: !res.ok };
     }
     case 'ram_context_pack': {

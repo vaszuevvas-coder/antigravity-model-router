@@ -35,7 +35,8 @@ import {
   runCpuBatch,
   shutdownCpuPool,
 } from '../core/cpu-worker-pool.mjs';
-import { RamMemoryEngine } from '../core/ram-memory-engine.mjs';
+import { RamMemoryEngine, resolveSkeletonCacheLimits } from '../core/ram-memory-engine.mjs';
+import { executeMcpTool } from '../core/ram-memory-mcp.mjs';
 
 registerSuiteLifecycle(test, {
   cleanupFns: [
@@ -476,6 +477,101 @@ test('5. RamMemoryEngine integration: warmWorkspaceAsync zero-copy, speculative 
     })();
     assert.equal(afterEvictStats.sota.arenaBytes, 0);
     assert.equal(afterEvictStats.sota.csrBytes, 0);
+  } finally {
+    try { ram?.close?.(); } catch {}
+    await shutdownCpuPool();
+    try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
+  }
+});
+
+test('6. Wave 4 Trajectory RAM Prefetch: 1..2-hop + co-change skeleton warming, ram_slice trigger, sha1 hit, and 18 MB byte ceiling', async () => {
+  assert.deepEqual(resolveSkeletonCacheLimits(1024), { maxEntries: 96, maxBytes: 18 * 1024 * 1024 });
+  assert.deepEqual(resolveSkeletonCacheLimits(4096), { maxEntries: 160, maxBytes: 18 * 1024 * 1024 });
+  assert.deepEqual(resolveSkeletonCacheLimits(16384), { maxEntries: 256, maxBytes: 18 * 1024 * 1024 });
+
+  const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'ram-trajectory-'));
+  let ram = null;
+  try {
+    fs.mkdirSync(path.join(tmpWs, 'core'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpWs, 'core/leafDep.mjs'),
+      'export function leafCalc(x) {\n  return x * 2;\n}\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpWs, 'core/anchor.mjs'),
+      'import { leafCalc } from "./leafDep.mjs";\nexport function runAnchor(x) {\n  return leafCalc(x) + 1;\n}\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpWs, 'core/caller1.mjs'),
+      'import { runAnchor } from "./anchor.mjs";\nexport function callOne(x) {\n  return runAnchor(x);\n}\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpWs, 'core/caller2.mjs'),
+      'import { callOne } from "./caller1.mjs";\nexport function callTwo(x) {\n  return callOne(x);\n}\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpWs, 'core/coPartner.mjs'),
+      'export function siblingSync() {\n  return "synced";\n}\n',
+      'utf8'
+    );
+
+    ram = new RamMemoryEngine({ budgetMb: 16384, sqliteKnowledgeEnabled: false, startWatcher: false });
+    ram.warmWorkspace(tmpWs, { startWatcher: false });
+    const ws = ram.getOrCreateWorkspace(tmpWs);
+
+    // Trigger trajectory prefetch with mock co-change partner
+    const sched = ram.scheduleTrajectoryPrefetch(tmpWs, ['core/anchor.mjs'], {
+      source: 'test_trajectory',
+      maxNeighbors: 6,
+      debounceMs: 15,
+      coChangeFn: () => ({ ok: true, partners: [{ file: 'core/coPartner.mjs', confidence: 0.85 }] }),
+    });
+    assert.equal(sched.ok, true);
+    assert.equal(sched.scheduled, true);
+
+    const deadline = Date.now() + 1500;
+    while (
+      Date.now() < deadline &&
+      !(
+        ws.speculativeSkeletonCache.has('core/caller1.mjs') &&
+        ws.speculativeSkeletonCache.has('core/leafDep.mjs') &&
+        ws.speculativeSkeletonCache.has('core/coPartner.mjs') &&
+        ws.speculativeSkeletonCache.has('core/caller2.mjs')
+      )
+    ) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+
+    assert.equal(ws.speculativeSkeletonCache.has('core/caller1.mjs'), true, '1-hop reverseDep must be warmed');
+    assert.equal(ws.speculativeSkeletonCache.has('core/leafDep.mjs'), true, '1-hop import must be warmed');
+    assert.equal(ws.speculativeSkeletonCache.has('core/coPartner.mjs'), true, 'co-change partner must be warmed');
+    assert.equal(ws.speculativeSkeletonCache.has('core/caller2.mjs'), true, '2-hop neighbor must be warmed');
+    assert.ok(ws.speculativeSkeletonBytes > 0 && ws.speculativeSkeletonBytes <= 18 * 1024 * 1024);
+
+    // Byte ceiling enforcement: tight 1500-byte limit evicts oldest entries cleanly
+    const bigPayload = 'x'.repeat(600);
+    ram._setSpeculativeSkeleton(ws, 'b1.mjs', { sha1: '1', maxChars: 3200, res: { ok: true, formatted: bigPayload }, ts: 1 }, 64, 1500);
+    ram._setSpeculativeSkeleton(ws, 'b2.mjs', { sha1: '2', maxChars: 3200, res: { ok: true, formatted: bigPayload }, ts: 2 }, 64, 1500);
+    assert.ok(ws.speculativeSkeletonBytes <= 1500, 'Skeleton cache must enforce byte ceiling');
+
+    // MCP ram_slice triggers non-blocking trajectory prefetch automatically
+    ws.speculativeSkeletonCache.clear();
+    ws.speculativeSkeletonBytes = 0;
+    const mcpSlice = await executeMcpTool(
+      'ram_slice',
+      { workspaceRoot: tmpWs, filePath: 'core/anchor.mjs', startLine: 1, endLine: 10 },
+      { engine: ram, settings: { enabled: true, budgetMb: 16384 } }
+    );
+    assert.equal(mcpSlice.isError, false);
+    const mcpDeadline = Date.now() + 1500;
+    while (Date.now() < mcpDeadline && !ws.speculativeSkeletonCache.has('core/caller1.mjs')) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(ws.speculativeSkeletonCache.has('core/caller1.mjs'), true, 'MCP ram_slice must warm neighbor skeletons asynchronously');
   } finally {
     try { ram?.close?.(); } catch {}
     await shutdownCpuPool();

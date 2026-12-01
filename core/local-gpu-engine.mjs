@@ -144,4 +144,5 @@ export {
   runLocalProjectChat,
   generateIdleModuleSymbolCard,
   reviewGitDiffHunkLocally,
+  consolidateMemoryEpisodesLocally,
 } from './gpu/gpu-critic-chat.mjs';

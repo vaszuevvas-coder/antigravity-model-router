@@ -25,6 +25,7 @@ import {
 import { expandQueryBilingualStems } from './cpu-reranker.mjs';
 import { extractFileSymbolsWithRanges } from './repo-mapper.mjs';
 import {
+  consolidateMemoryEpisodesLocally,
   ensureEmbedModelWarm,
   evaluateGpuThermalAndLoadGuard,
   generateIdleModuleSymbolCard,
@@ -41,6 +42,7 @@ import { normalizeLang } from './i18n.mjs';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
 import { lspBridge } from './lsp-bridge.mjs';
 import { knowledgeHub } from './sqlite-knowledge-hub.mjs';
+import { listPitfalls } from './pitfall-ledger.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..');
@@ -61,6 +63,7 @@ export const DEFAULT_SENTINEL_CONFIG = {
   sentinelLocalBugBot: true,
   sentinelSymbolCards: true,
   sentinelSpeculativeWarm: true,
+  sentinelSleepConsolidator: true,
   sentinelShadowTests: false,
 };
 
@@ -81,12 +84,39 @@ const IGNORED_DIRS = new Set([
 const ELIGIBLE_CARD_EXTS = new Set(['.mjs', '.js', '.cjs', '.ts', '.tsx', '.jsx', '.py', '.go', '.rs']);
 const JS_TS_EXTS = new Set(['.mjs', '.js', '.cjs', '.ts', '.tsx', '.jsx']);
 const SPECULATIVE_TTL_MS = 45_000;
-const SPECULATIVE_MAX_ENTRIES = 16;
+const SPECULATIVE_MAX_BYTES = 12 * 1024 * 1024;
 const SENTINEL_EPHEMERAL_WS_TTL_MS = 15 * 60 * 1000;
 const SENTINEL_STALE_WS_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const EMBED_WATCHDOG_MIN_IDLE_MS = 30_000;
 const EMBED_WATCHDOG_COOLDOWN_MS = 5 * 60 * 1000;
 const EMBED_WATCHDOG_MAX_UTIL_PCT = 35;
+const SLEEP_CONSOLIDATOR_MIN_IDLE_MS = 60_000;
+const SLEEP_CONSOLIDATOR_COOLDOWN_MS = 45 * 60 * 1000;
+const SLEEP_CONSOLIDATOR_MAX_UTIL_PCT = 20;
+const SLEEP_CONSOLIDATOR_MIN_ITEMS = 3;
+const SLEEP_CONSOLIDATOR_CONFIDENCE = 0.55;
+
+/**
+ * Scales Sentinel speculative RAM LRU capacity by configured `ramMaxBudgetMb`
+ * (0 MB VRAM, strictly bounded by `SPECULATIVE_MAX_BYTES = 12 MB`).
+ * @param {number} [ramMaxBudgetMb=4096]
+ * @returns {number}
+ */
+export function resolveSpeculativeMaxEntries(ramMaxBudgetMb = 4096) {
+  const mb = Number(ramMaxBudgetMb);
+  if (!Number.isFinite(mb) || mb <= 2048) return 16;
+  if (mb <= 4096) return 64;
+  if (mb <= 8192) return 128;
+  return 256;
+}
+
+function estimateSpeculativeEntryBytes(entry = {}) {
+  if (!entry || typeof entry !== 'object') return 0;
+  const hintBytes = Buffer.byteLength(String(entry.goldContextHint || ''), 'utf8');
+  const queryBytes = Buffer.byteLength(String(entry.normQuery || ''), 'utf8');
+  const filesBytes = Array.isArray(entry.semanticFiles) ? entry.semanticFiles.length * 96 : 0;
+  return hintBytes + queryBytes + filesBytes + 256;
+}
 
 /**
  * Identifies ephemeral or scratch workspace paths (`brain/<uuid>/scratch`, OS `tmpdir` test directories).
@@ -281,12 +311,14 @@ export function loadSentinelConfig(stateOverride = null) {
     ? rawEnvProf
     : ((rawStateProf === 'minimal' || rawStateProf === 'standard' || rawStateProf === 'strict') ? rawStateProf : 'standard');
   const explicitBugBotOverride = Boolean(stateOverride && typeof stateOverride === 'object' && Object.hasOwn(stateOverride, 'sentinelLocalBugBot'));
+  const explicitSleepOverride = Boolean(stateOverride && typeof stateOverride === 'object' && Object.hasOwn(stateOverride, 'sentinelSleepConsolidator'));
   return {
     sentinelEnabled: merged.sentinelEnabled !== false,
     sentinelShadowGuard: merged.sentinelShadowGuard !== false,
     sentinelLocalBugBot: (!explicitBugBotOverride && effectiveProfile === 'minimal') ? false : merged.sentinelLocalBugBot !== false,
     sentinelSymbolCards: merged.sentinelSymbolCards !== false,
     sentinelSpeculativeWarm: merged.sentinelSpeculativeWarm !== false,
+    sentinelSleepConsolidator: (!explicitSleepOverride && effectiveProfile === 'minimal') ? false : merged.sentinelSleepConsolidator !== false,
     sentinelShadowTests: Boolean(merged.sentinelShadowTests === true),
   };
 }
@@ -835,6 +867,20 @@ function defaultShadowTestsRecord(enabled = false) {
   };
 }
 
+function defaultSleepConsolidatorRecord(enabled = true) {
+  return {
+    enabled: Boolean(enabled),
+    lastStatus: 'idle',
+    savedCount: 0,
+    rejectedCount: 0,
+    processedHash: '',
+    processedIds: [],
+    lastCursorTs: 0,
+    lastAttemptTs: 0,
+    lastRunAt: null,
+  };
+}
+
 /**
  * Fast, zero-GPU reader of cached Sentinel status across processes (used by UI sidecar server).
  */
@@ -848,11 +894,13 @@ export function readCachedSentinelSnapshot(wsPath = '', stateOverride = null, { 
 
   const healthFile = join(effCacheDir, 'sentinel-health.json');
   const bugBotFile = join(effCacheDir, 'sentinel-bugbot.json');
+  const sleepFile = join(effCacheDir, 'sentinel-sleep.json');
   const runtimeFile = join(effCacheDir, 'sentinel-runtime.json');
   const cardsFile = wsHash ? join(effCacheDir, 'symbol-cards', `${wsHash}.json`) : '';
 
   const healthAll = safeReadJsonSync(healthFile, () => ({ workspaces: {} }), { selfHeal: false }) || { workspaces: {} };
   const bugBotAll = safeReadJsonSync(bugBotFile, () => ({ workspaces: {} }), { selfHeal: false }) || { workspaces: {} };
+  const sleepAll = safeReadJsonSync(sleepFile, () => ({ workspaces: {} }), { selfHeal: false }) || { workspaces: {} };
   const runtime = safeReadJsonSync(runtimeFile, () => ({}), { selfHeal: false }) || {};
   const cardsDoc = cardsFile && existsSync(cardsFile)
     ? safeReadJsonSync(cardsFile, () => ({ files: {} }), { selfHeal: false }) || { files: {} }
@@ -869,6 +917,15 @@ export function readCachedSentinelSnapshot(wsPath = '', stateOverride = null, { 
 
   const shadowGuard = pickWsEntry(healthAll.workspaces, defaultHealthRecord);
   const bugBot = pickWsEntry(bugBotAll.workspaces, defaultBugBotRecord);
+  const sleepRaw = pickWsEntry(sleepAll.workspaces, () => defaultSleepConsolidatorRecord(config.sentinelSleepConsolidator));
+  const sleepConsolidator = {
+    enabled: Boolean(config.sentinelSleepConsolidator),
+    lastStatus: String(sleepRaw.lastStatus || 'idle'),
+    savedCount: Number(sleepRaw.savedCount || 0),
+    rejectedCount: Number(sleepRaw.rejectedCount || 0),
+    processedHash: String(sleepRaw.processedHash || ''),
+    lastRunAt: sleepRaw.lastRunAt || null,
+  };
   const rtWs = pickWsEntry(runtime.workspaces, () => ({ shadowTests: defaultShadowTestsRecord(config.sentinelShadowTests) }));
   const shadowTests = {
     ...defaultShadowTestsRecord(config.sentinelShadowTests),
@@ -923,6 +980,7 @@ export function readCachedSentinelSnapshot(wsPath = '', stateOverride = null, { 
       lastFile: String(cardsDoc?.lastFile || ''),
       lastRunAt: cardsDoc?.lastRunAt || null,
     },
+    sleepConsolidator,
     shadowTests,
   };
 }
@@ -949,7 +1007,8 @@ export class BackgroundSentinel {
     this.ramEngineRef = null;
     this.workspaces = new Map(); // wsKey -> { absRoot, dirtyFiles: Set, shadowGuardDirty, bugBotDirty, symbolCardsDirty, shadowTestsDirty, shadowDebounceTimer, specDebounceTimer, specDebounceSeq }
     this.syntaxSha1Cache = new Map(); // sha1 -> { valid, error }
-    this.speculativeLru = new Map(); // lruKey -> { wsKey, normQuery, tokens, goldContextHint, semanticFiles, createdAt, buildLatencyMs }
+    this.speculativeLru = new Map(); // lruKey -> { wsKey, normQuery, tokens, goldContextHint, semanticFiles, createdAt, buildLatencyMs, bytes }
+    this.speculativeLruBytes = 0;
     this.daemonTimer = null;
     this.tickInFlight = false;
     this.lastEmbedWatchdogTs = 0;
@@ -1037,6 +1096,7 @@ export class BackgroundSentinel {
         bugBotDirty: true,
         symbolCardsDirty: true,
         shadowTestsDirty: false,
+        trajectoryDiffHash: '',
         gpuBackoffUntilTs: 0,
         shadowDebounceTimer: null,
         specDebounceTimer: null,
@@ -2070,23 +2130,26 @@ export class BackgroundSentinel {
     const buildLatencyMs = Number((performance.now() - t0).toFixed(2));
     const lruKey = `${wsKey}::${norm}`;
 
-    // Evict stale or overflow entries
+    // Evict stale or overflow entries (count cap scaled by RAM budget + strict 12 MB byte ceiling)
     const now = Date.now();
+    const maxEntries = resolveSpeculativeMaxEntries(this._resolveRamBudgetMb());
+    const deleteLruKey = (key) => {
+      const existing = this.speculativeLru.get(key);
+      if (existing) {
+        this.speculativeLruBytes = Math.max(0, this.speculativeLruBytes - (Number(existing.bytes) || 0));
+        this.speculativeLru.delete(key);
+      }
+    };
     for (const [k, v] of this.speculativeLru.entries()) {
       if (now - v.createdAt > SPECULATIVE_TTL_MS) {
-        this.speculativeLru.delete(k);
+        deleteLruKey(k);
       }
     }
     if (this.speculativeLru.has(lruKey)) {
-      this.speculativeLru.delete(lruKey);
-    }
-    while (this.speculativeLru.size >= SPECULATIVE_MAX_ENTRIES) {
-      const oldest = this.speculativeLru.keys().next().value;
-      if (!oldest) break;
-      this.speculativeLru.delete(oldest);
+      deleteLruKey(lruKey);
     }
 
-    this.speculativeLru.set(lruKey, {
+    const entryRecord = {
       wsKey,
       normQuery: norm,
       tokens,
@@ -2094,9 +2157,388 @@ export class BackgroundSentinel {
       semanticFiles,
       createdAt: now,
       buildLatencyMs,
-    });
+      bytes: 0,
+    };
+    entryRecord.bytes = estimateSpeculativeEntryBytes(entryRecord);
+    if (entryRecord.bytes <= SPECULATIVE_MAX_BYTES) {
+      while (
+        this.speculativeLru.size > 0 &&
+        (this.speculativeLru.size >= maxEntries || this.speculativeLruBytes + entryRecord.bytes > SPECULATIVE_MAX_BYTES)
+      ) {
+        const oldest = this.speculativeLru.keys().next().value;
+        if (!oldest) break;
+        deleteLruKey(oldest);
+      }
+      this.speculativeLru.set(lruKey, entryRecord);
+      this.speculativeLruBytes += entryRecord.bytes;
+    }
 
     return { ok: true, goldContextHint, semanticFiles, latencyMs: buildLatencyMs };
+  }
+
+  _resolveRamBudgetMb() {
+    if (Number.isFinite(Number(this.stateOverride?.ramMaxBudgetMb)) && Number(this.stateOverride.ramMaxBudgetMb) > 0) {
+      return Number(this.stateOverride.ramMaxBudgetMb);
+    }
+    if (Number.isFinite(Number(this.ramEngineRef?.budgetMb)) && Number(this.ramEngineRef.budgetMb) > 0) {
+      return Number(this.ramEngineRef.budgetMb);
+    }
+    try {
+      const disk = readLiveRouterStateRaw();
+      if (Number.isFinite(Number(disk?.ramMaxBudgetMb)) && Number(disk.ramMaxBudgetMb) > 0) {
+        return Number(disk.ramMaxBudgetMb);
+      }
+    } catch {}
+    return 4096;
+  }
+
+  /**
+   * Wave 4: Pure CPU+RAM idle trajectory prefetch (0 MB VRAM).
+   * Inspects dirty workspace files and `git diff --name-only` to pre-warm neighbor skeletons in RAM.
+   */
+  async runIdleTrajectoryPrefetchPass(wsPath, ramEngine = null, opts = {}) {
+    const cfg = this._getConfig(opts.cfgOverride);
+    if ((!cfg.sentinelEnabled || !cfg.sentinelSpeculativeWarm) && !opts.force) {
+      return { ok: false, skipped: true, reason: 'disabled' };
+    }
+    if (!opts.force && this.isP0LeaseActive()) {
+      return { ok: true, skipped: true, skippedP0Lease: true, reason: 'p0_lease' };
+    }
+    const eng = ramEngine || this.ramEngineRef;
+    if (!eng || typeof eng.scheduleTrajectoryPrefetch !== 'function') {
+      return { ok: false, skipped: true, reason: 'ram_engine_unavailable' };
+    }
+
+    const absRoot = resolve(wsPath || process.cwd());
+    const wsState = this._getOrCreateWsState(absRoot);
+    const anchorSet = new Set();
+    for (const f of wsState.lastEditedFiles || []) {
+      const rel = toPosixRel(absRoot, f);
+      if (rel && !isIgnoredRelPath(rel)) anchorSet.add(rel);
+    }
+    for (const f of wsState.dirtyFiles || []) {
+      const rel = toPosixRel(absRoot, f);
+      if (rel && !isIgnoredRelPath(rel)) anchorSet.add(rel);
+    }
+
+    if (existsSync(join(absRoot, '.git'))) {
+      for (const gitArgs of [
+        ['-c', 'core.quotepath=false', 'diff', '--name-only'],
+        ['-c', 'core.quotepath=false', 'diff', '--cached', '--name-only'],
+      ]) {
+        const diffRes = await execFileWithAbort('git', gitArgs, {
+          cwd: absRoot,
+          timeout: 1500,
+          maxBuffer: 256 * 1024,
+          windowsHide: true,
+        });
+        if (diffRes.ok && diffRes.stdout) {
+          for (const line of diffRes.stdout.split(/\r?\n/)) {
+            const rel = toPosixRel(absRoot, line.trim().replace(/^"|"$/g, ''));
+            if (rel && !isIgnoredRelPath(rel)) anchorSet.add(rel);
+          }
+        }
+      }
+    }
+
+    const anchors = Array.from(anchorSet).sort().slice(0, 8);
+    if (anchors.length === 0) {
+      return { ok: true, skipped: true, reason: 'no_anchors', anchors: [] };
+    }
+    const diffHash = sha1Hex(anchors.join('\n'));
+    if (!opts.force && wsState.trajectoryDiffHash === diffHash) {
+      return { ok: true, skipped: true, dedupSkipped: true, anchors };
+    }
+
+    const schedRes = eng.scheduleTrajectoryPrefetch(absRoot, anchors, {
+      source: 'idle_git_diff',
+      maxNeighbors: Number(opts.maxNeighbors) || 6,
+      debounceMs: opts.debounceMs !== undefined ? Number(opts.debounceMs) : 50,
+    });
+    if (schedRes?.ok) {
+      wsState.trajectoryDiffHash = diffHash;
+    }
+    return {
+      ok: Boolean(schedRes?.ok),
+      scheduled: Boolean(schedRes?.scheduled),
+      anchors,
+      source: 'idle_git_diff',
+    };
+  }
+
+  /**
+   * Wave 3 (Sleep-Time Compute): Idle-GPU memory consolidation from recent session episodes
+   * and pitfall-ledger entries into grounded `project_instincts` (non-destructive cursor).
+   */
+  async runIdleSleepConsolidatorPass(wsPath, ramEngine = null, opts = {}) {
+    const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+    const cfg = this._getConfig(opts.cfgOverride);
+    if ((!cfg.sentinelEnabled || !cfg.sentinelSleepConsolidator) && !opts.force) {
+      return { ok: false, skipped: true, reason: 'disabled', savedCount: 0, rejectedCount: 0 };
+    }
+
+    const absRoot = resolve(wsPath || process.cwd());
+    if (!opts.force && isEphemeralSentinelWorkspacePath(absRoot)) {
+      return { ok: false, skipped: true, reason: 'ephemeral_workspace', savedCount: 0, rejectedCount: 0 };
+    }
+
+    const wsState = this._getOrCreateWsState(absRoot);
+    if (!opts.force && (this.isP0LeaseActive(now) || (!opts.httpJsonFn && isForegroundGpuLeaseActive(now)))) {
+      return { ok: true, skipped: true, skippedP0Lease: true, reason: 'p0_lease', savedCount: 0, rejectedCount: 0 };
+    }
+
+    const minIdleMs = Math.max(1000, Number(opts.minIdleMs) || SLEEP_CONSOLIDATOR_MIN_IDLE_MS);
+    if (!opts.force) {
+      const idleLocalMs = Math.max(0, now - this.lastActivityTs);
+      const idleGpuMs = opts.idleGpuMsOverride !== undefined
+        ? Math.max(0, Number(opts.idleGpuMsOverride) || 0)
+        : getMsSinceLastForegroundGpu();
+      const effectiveIdleMs = Math.min(idleLocalMs, idleGpuMs);
+      if (effectiveIdleMs < minIdleMs) {
+        return { ok: true, skipped: true, reason: 'not_idle', effectiveIdleMs, savedCount: 0, rejectedCount: 0 };
+      }
+    }
+
+    if (!opts.force && (!opts.httpJsonFn || opts.cfgOverride?.gpuEnabled === false)) {
+      const gpuCfg = loadGpuConfig(opts.cfgOverride || this.stateOverride || {});
+      if (!gpuCfg.gpuEnabled) {
+        wsState.gpuBackoffUntilTs = now + 60_000;
+        return { ok: false, skipped: true, skippedGpuDisabled: true, reason: 'gpu_disabled', savedCount: 0, rejectedCount: 0 };
+      }
+    }
+
+    if (!opts.force && (!opts.httpJsonFn || typeof opts.hwProbeFn === 'function')) {
+      const probeHwFn = typeof opts.hwProbeFn === 'function' ? opts.hwProbeFn : probeNvidiaGpu;
+      const hw = probeHwFn(false);
+      const utilPct = Number(hw?.utilPct || 0);
+      const guard = evaluateGpuThermalAndLoadGuard(hw, {
+        isBackground: true,
+        maxExternalUtilPct: SLEEP_CONSOLIDATOR_MAX_UTIL_PCT,
+      });
+      if (guard.throttled || (hw?.available && utilPct >= SLEEP_CONSOLIDATOR_MAX_UTIL_PCT)) {
+        wsState.gpuBackoffUntilTs = now + 60_000;
+        return {
+          ok: false,
+          skipped: true,
+          throttled: true,
+          reason: guard.reason || 'util_guard',
+          utilPct,
+          savedCount: 0,
+          rejectedCount: 0,
+        };
+      }
+    }
+
+    this._ensureCacheDirs();
+    const sleepFile = join(this.cacheDir, 'sentinel-sleep.json');
+    const sleepAll = safeReadJsonSync(sleepFile, () => ({ workspaces: {} }), { selfHeal: false }) || { workspaces: {} };
+    const prevRec = {
+      ...defaultSleepConsolidatorRecord(cfg.sentinelSleepConsolidator),
+      ...(sleepAll.workspaces?.[wsState.wsKey] || {}),
+    };
+
+    const cooldownMs = Math.max(0, Number(opts.cooldownMs ?? SLEEP_CONSOLIDATOR_COOLDOWN_MS));
+    if (!opts.force && prevRec.lastAttemptTs > 0 && now - Number(prevRec.lastAttemptTs) < cooldownMs) {
+      return { ok: true, skipped: true, reason: 'cooldown', savedCount: 0, rejectedCount: 0 };
+    }
+
+    const hub = opts.knowledgeHub || knowledgeHub;
+    const processedIdSet = new Set(Array.isArray(prevRec.processedIds) ? prevRec.processedIds : []);
+    const lastCursorTs = Number(prevRec.lastCursorTs || 0);
+
+    // Non-destructive read of recent episodes and pitfall ledger entries
+    let fullEpisodes = [];
+    try {
+      if (hub && typeof hub.searchSessionEpisodes === 'function') {
+        const idxRes = hub.searchSessionEpisodes({ workspaceRoot: absRoot, query: '', limit: 25 });
+        const ids = (Array.isArray(idxRes?.items) ? idxRes.items : []).map((it) => it?.id).filter(Boolean);
+        if (ids.length > 0 && typeof hub.getSessionEpisodesByIds === 'function') {
+          const detRes = hub.getSessionEpisodesByIds({ workspaceRoot: absRoot, ids });
+          fullEpisodes = Array.isArray(detRes?.items) ? detRes.items : [];
+        } else {
+          fullEpisodes = Array.isArray(idxRes?.items) ? idxRes.items : [];
+        }
+      }
+    } catch {}
+
+    let pitfalls = [];
+    try {
+      const pfList = typeof opts.listPitfallsFn === 'function'
+        ? opts.listPitfallsFn(15, absRoot)
+        : listPitfalls(15, absRoot);
+      pitfalls = Array.isArray(pfList) ? pfList : [];
+    } catch {}
+
+    const newEpisodes = fullEpisodes.filter((ep) => {
+      if (!ep) return false;
+      const epKey = `ep:${ep.id || ''}`;
+      const epTs = Number(ep.updatedAt || ep.createdAt || 0);
+      if (processedIdSet.has(epKey)) return false;
+      if (lastCursorTs > 0 && epTs > 0 && epTs <= lastCursorTs) return false;
+      return true;
+    });
+    const newPitfalls = pitfalls.filter((pf) => {
+      if (!pf) return false;
+      const pfKey = `pf:${pf.id || ''}`;
+      const pfTs = pf.createdAt ? Date.parse(pf.createdAt) : 0;
+      if (processedIdSet.has(pfKey)) return false;
+      if (lastCursorTs > 0 && Number.isFinite(pfTs) && pfTs > 0 && pfTs <= lastCursorTs) return false;
+      return true;
+    });
+
+    const targetEpisodes = newEpisodes.length > 0 ? newEpisodes : (opts.force ? fullEpisodes : []);
+    const targetPitfalls = newPitfalls.length > 0 ? newPitfalls : (opts.force ? pitfalls : []);
+    const itemCount = targetEpisodes.length + targetPitfalls.length;
+    const minItems = Math.max(1, Number(opts.minItems) || SLEEP_CONSOLIDATOR_MIN_ITEMS);
+    if (!opts.force && itemCount < minItems) {
+      return { ok: true, skipped: true, reason: 'insufficient_items', itemCount, savedCount: 0, rejectedCount: 0 };
+    }
+    if (itemCount === 0) {
+      return { ok: true, skipped: true, reason: 'empty', itemCount: 0, savedCount: 0, rejectedCount: 0 };
+    }
+
+    const batchDigestInput = [
+      ...targetEpisodes.map((e) => `ep:${e.id || ''}:${e.updatedAt || e.createdAt || ''}:${String(e.title || '').slice(0, 60)}`).sort(),
+      ...targetPitfalls.map((p) => `pf:${p.id || ''}:${p.createdAt || ''}:${String(p.rule || '').slice(0, 60)}`).sort(),
+    ].join('\n');
+    const batchHash = sha256Hex(batchDigestInput);
+    if (!opts.force && prevRec.processedHash && prevRec.processedHash === batchHash) {
+      return {
+        ok: true,
+        skipped: true,
+        dedupSkipped: true,
+        reason: 'hash_unchanged',
+        processedHash: batchHash,
+        savedCount: 0,
+        rejectedCount: 0,
+      };
+    }
+
+    // Build RAM grounding index (repoFiles, symbols, symbolsByFile) for mandatory anti-hallucination verification
+    let groundingIndex = opts.groundingIndexOverride || null;
+    if (!groundingIndex) {
+      try {
+        const { filesMap } = await this._resolveWorkspaceFiles(absRoot, ramEngine);
+        if (filesMap instanceof Map && filesMap.size > 0) {
+          const repoFiles = [];
+          const symbolsSet = new Set();
+          const symbolsByFile = {};
+          for (const [rel, entry] of filesMap.entries()) {
+            repoFiles.push(rel);
+            const fSyms = [];
+            if (Array.isArray(entry?.symbols)) {
+              for (const sym of entry.symbols) {
+                const sName = typeof sym === 'string' ? sym : String(sym?.name || '').trim();
+                if (sName) {
+                  symbolsSet.add(sName);
+                  fSyms.push(sName);
+                }
+              }
+            }
+            if (fSyms.length > 0) symbolsByFile[rel] = fSyms;
+          }
+          groundingIndex = { repoFiles, symbols: Array.from(symbolsSet), symbolsByFile };
+        }
+      } catch {}
+    }
+
+    let existingInstincts = [];
+    try {
+      if (hub && typeof hub.listInstincts === 'function') {
+        const listed = hub.listInstincts({ workspaceRoot: absRoot, includePromoted: true, minConfidence: 0.05, limit: 50, nowMs: now });
+        existingInstincts = Array.isArray(listed?.items) ? listed.items : [];
+      }
+    } catch {}
+
+    const ac = new AbortController();
+    this._beginWorking('Sleep-Time: консолидация памяти', ac, 'Sleep-Time: consolidating memory');
+    try {
+      const res = await consolidateMemoryEpisodesLocally({
+        episodes: targetEpisodes,
+        pitfalls: targetPitfalls,
+        existingInstincts,
+        groundingIndex,
+        timeoutMs: opts.timeoutMs || 18000,
+        httpJsonFn: opts.httpJsonFn || null,
+        cfgOverride: opts.cfgOverride || this.stateOverride || null,
+        signal: ac.signal,
+        hwProbeFn: opts.hwProbeFn || null,
+      });
+
+      if (ac.signal.aborted || res?.aborted) {
+        return { ok: false, aborted: true, savedCount: 0, rejectedCount: 0, error: 'aborted' };
+      }
+      if (!res?.ok) {
+        if (res?.throttled || res?.skippedVramCap || res?.skippedGpuDisabled) {
+          wsState.gpuBackoffUntilTs = now + 60_000;
+        }
+        return {
+          ok: false,
+          aborted: false,
+          ...(res?.throttled ? { throttled: true } : {}),
+          ...(res?.skippedVramCap ? { skippedVramCap: true } : {}),
+          ...(res?.skippedGpuDisabled ? { skippedGpuDisabled: true } : {}),
+          savedCount: 0,
+          rejectedCount: 0,
+          error: res?.error || 'Sleep consolidator failed',
+        };
+      }
+
+      const saved = [];
+      for (const cand of (res.candidates || []).slice(0, 3)) {
+        if (hub && typeof hub.recordInstinct === 'function') {
+          const rec = hub.recordInstinct({
+            workspaceRoot: absRoot,
+            pattern: cand.pattern,
+            category: cand.category,
+            initialConfidence: SLEEP_CONSOLIDATOR_CONFIDENCE,
+            confidenceDelta: 0.12,
+            nowMs: now,
+          });
+          if (rec?.ok) saved.push(rec);
+        }
+      }
+
+      let maxItemTs = lastCursorTs;
+      for (const ep of targetEpisodes) {
+        if (ep?.id) processedIdSet.add(`ep:${ep.id}`);
+        const t = Number(ep?.updatedAt || ep?.createdAt || 0);
+        if (t > maxItemTs) maxItemTs = t;
+      }
+      for (const pf of targetPitfalls) {
+        if (pf?.id) processedIdSet.add(`pf:${pf.id}`);
+        const t = pf?.createdAt ? Date.parse(pf.createdAt) : 0;
+        if (Number.isFinite(t) && t > maxItemTs) maxItemTs = t;
+      }
+
+      const nextRec = {
+        enabled: Boolean(cfg.sentinelSleepConsolidator),
+        lastStatus: saved.length > 0 ? 'consolidated' : 'clean',
+        savedCount: saved.length,
+        rejectedCount: Array.isArray(res.rejected) ? res.rejected.length : 0,
+        processedHash: batchHash,
+        processedIds: Array.from(processedIdSet).slice(-120),
+        lastCursorTs: maxItemTs,
+        lastAttemptTs: now,
+        lastRunAt: new Date(now).toISOString(),
+      };
+      updateJsonAtomicSync(sleepFile, () => ({ workspaces: {} }), (cur) => ({
+        workspaces: pruneSentinelWorkspacesMap(
+          { ...(cur?.workspaces || {}), [wsState.wsKey]: nextRec },
+          { activeWsKey: wsState.wsKey, now }
+        ),
+      }));
+
+      return {
+        ok: true,
+        ...nextRec,
+        saved,
+        rejected: Array.isArray(res.rejected) ? res.rejected : [],
+        model: res.model || '',
+      };
+    } finally {
+      this._endWorking(ac);
+    }
   }
 
   /**
@@ -2159,6 +2601,7 @@ export class BackgroundSentinel {
 
     for (const [k, entry] of this.speculativeLru.entries()) {
       if (now - entry.createdAt > SPECULATIVE_TTL_MS) {
+        this.speculativeLruBytes = Math.max(0, this.speculativeLruBytes - (Number(entry.bytes) || 0));
         this.speculativeLru.delete(k);
         continue;
       }
@@ -2622,6 +3065,13 @@ export class BackgroundSentinel {
           cfgOverride,
         });
       }
+      if (sentinelAllowed && (mode === 'sleep_consolidator')) {
+        await this.runIdleSleepConsolidatorPass(targetWs, ramEngine || this.ramEngineRef, {
+          force: forceRun || mode === 'sleep_consolidator',
+          httpJsonFn,
+          cfgOverride,
+        });
+      }
       if (sentinelAllowed && (mode === 'shadow_tests' || (mode === 'all' && cfg.sentinelShadowTests))) {
         await this.runIdleShadowMicroTests(targetWs, {
           force: forceRun || mode === 'shadow_tests',
@@ -2779,6 +3229,10 @@ export class BackgroundSentinel {
               } catch {}
             }
 
+            if (effectiveIdleMs >= 5000 && cfg.sentinelSpeculativeWarm && this.ramEngineRef) {
+              await this.runIdleTrajectoryPrefetchPass(wsState.absRoot, this.ramEngineRef);
+            }
+
             if (
               Date.now() - this.lastActivityTs >= 15_000 &&
               getMsSinceLastForegroundGpu() >= 15_000 &&
@@ -2800,6 +3254,17 @@ export class BackgroundSentinel {
               ) {
                 const bbRes = await this.runIdleLocalBugBotPass(wsState.absRoot, this.ramEngineRef);
                 if (bbRes?.throttled || bbRes?.skippedVramCap || bbRes?.skippedGpuDisabled) {
+                  wsState.gpuBackoffUntilTs = Date.now() + 60_000;
+                }
+              }
+              if (
+                Date.now() - this.lastActivityTs >= SLEEP_CONSOLIDATOR_MIN_IDLE_MS &&
+                getMsSinceLastForegroundGpu() >= SLEEP_CONSOLIDATOR_MIN_IDLE_MS &&
+                Date.now() >= (wsState.gpuBackoffUntilTs || 0) &&
+                cfg.sentinelSleepConsolidator
+              ) {
+                const sleepRes = await this.runIdleSleepConsolidatorPass(wsState.absRoot, this.ramEngineRef);
+                if (sleepRes?.throttled || sleepRes?.skippedVramCap || sleepRes?.skippedGpuDisabled) {
                   wsState.gpuBackoffUntilTs = Date.now() + 60_000;
                 }
               }

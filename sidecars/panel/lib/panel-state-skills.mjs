@@ -402,6 +402,7 @@ export const DEFAULT_STATE = {
   sentinelLocalBugBot: true,
   sentinelSymbolCards: true,
   sentinelSpeculativeWarm: true,
+  sentinelSleepConsolidator: true,
   sentinelShadowTests: false,
   lspBridgeEnabled: true,
   sqliteKnowledgeEnabled: true,

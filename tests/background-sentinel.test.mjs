@@ -1634,3 +1634,62 @@ test('16. Wave B (#7): Embedder residency watchdog (idle/P0/utilPct<35%/cooldown
     try { fs.rmSync(tmpCache, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 });
+
+test('17. Wave 4 Trajectory RAM Prefetch in Sentinel: budget-scaled LRU (16/64/128/256), 12 MB ceiling & idle git diff prefetch', async () => {
+  const { resolveSpeculativeMaxEntries } = await import('../core/background-sentinel.mjs');
+  assert.equal(resolveSpeculativeMaxEntries(1024), 16);
+  assert.equal(resolveSpeculativeMaxEntries(4096), 64);
+  assert.equal(resolveSpeculativeMaxEntries(8192), 128);
+  assert.equal(resolveSpeculativeMaxEntries(16384), 256);
+
+  const tmpWs = makeTempDir('amr-sentinel-traj-ws-');
+  const tmpCache = makeTempDir('amr-sentinel-traj-cache-');
+  const ramEng = new RamMemoryEngine({ budgetMb: 8192, sqliteKnowledgeEnabled: false, startWatcher: false });
+
+  try {
+    execFileSync('git', ['init'], { cwd: tmpWs, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpWs, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: tmpWs, stdio: 'ignore' });
+    fs.writeFileSync(path.join(tmpWs, 'base.mjs'), 'export function baseFn() { return 1; }\n', 'utf8');
+    fs.writeFileSync(path.join(tmpWs, 'consumer.mjs'), 'import { baseFn } from "./base.mjs";\nexport function useBase() { return baseFn() + 1; }\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: tmpWs, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: tmpWs, stdio: 'ignore' });
+
+    // Modify base.mjs so git diff --name-only reports it
+    fs.writeFileSync(path.join(tmpWs, 'base.mjs'), 'export function baseFn() { return 2; }\n', 'utf8');
+    ramEng.warmWorkspace(tmpWs, { startWatcher: false });
+
+    const s = new BackgroundSentinel({
+      cacheDir: tmpCache,
+      stateOverride: { sentinelEnabled: true, sentinelSpeculativeWarm: true, ramMaxBudgetMb: 8192 },
+    });
+
+    const pass1 = await s.runIdleTrajectoryPrefetchPass(tmpWs, ramEng, { debounceMs: 15 });
+    assert.equal(pass1.ok, true);
+    assert.equal(pass1.scheduled, true);
+    assert.ok(pass1.anchors.includes('base.mjs'));
+
+    const ws = ramEng.getOrCreateWorkspace(tmpWs);
+    const deadline = Date.now() + 1500;
+    while (Date.now() < deadline && !ws.speculativeSkeletonCache.has('consumer.mjs')) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(ws.speculativeSkeletonCache.has('consumer.mjs'), true, 'Idle git diff prefetch must warm neighbor skeleton');
+
+    // Second pass with unchanged git diff is deduplicated
+    const pass2 = await s.runIdleTrajectoryPrefetchPass(tmpWs, ramEng, { debounceMs: 15 });
+    assert.equal(pass2.ok, true);
+    assert.equal(pass2.dedupSkipped, true);
+
+    // Budget-scaled LRU holds > 16 entries on 8192 MB budget and tracks speculativeLruBytes <= 12 MB
+    for (let i = 0; i < 24; i++) {
+      s.warmSpeculativeContextNow(tmpWs, `baseFn consumer query token_${i}`, ramEng);
+    }
+    assert.ok(s.speculativeLru.size > 16, `Expected >16 entries at 8192 MB budget, got ${s.speculativeLru.size}`);
+    assert.ok(s.speculativeLruBytes > 0 && s.speculativeLruBytes <= 12 * 1024 * 1024);
+  } finally {
+    try { ramEng.close(); } catch {}
+    try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
+    try { fs.rmSync(tmpCache, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
+  }
+});

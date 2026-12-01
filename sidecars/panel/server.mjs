@@ -1076,7 +1076,7 @@ export async function startSidecarPanel(options = {}) {
       const wsRoot = await resolvePanelWorkspaceFromRequest(data, req);
       const curState = loadState();
       const ALLOWED_SENTINEL_ACTIONS = new Set(['run_now', 'clear_findings', 'speculative_warm', 'preempt', 'prepare_commit']);
-      const ALLOWED_SENTINEL_MODES = new Set(['all', 'shadow_guard', 'bugbot', 'symbol_cards', 'shadow_tests']);
+      const ALLOWED_SENTINEL_MODES = new Set(['all', 'shadow_guard', 'bugbot', 'symbol_cards', 'shadow_tests', 'sleep_consolidator']);
       const rawAction = typeof data?.action === 'string' ? data.action.trim() : 'run_now';
       const rawMode = typeof data?.mode === 'string' ? data.mode.trim() : 'all';
       const actionPayload = {
