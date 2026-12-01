@@ -18,6 +18,7 @@ import { ensureTunnelCacheDir, isPidAlive, resolveTunnelCacheDir } from './cache
 import { extractDeterministicFactTable } from './cpu-sbfl-healer.mjs';
 import { normalizeLang, pickLang } from './i18n.mjs';
 import { redactSecretsInText } from './security-guard.mjs';
+import { formatPostCompactionLedger } from './session-handoff.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..');
@@ -36,7 +37,8 @@ function pruneCompactionRecords(
   epochs = {},
   resetTimestamps = {},
   maxEntries = MAX_COMPACTION_ENTRIES,
-  strategicNotifiedEpochs = {}
+  strategicNotifiedEpochs = {},
+  reinjectedCheckpoints = {}
 ) {
   const safeEpochs = epochs && typeof epochs === 'object' && !Array.isArray(epochs) ? epochs : {};
   const safeResets = resetTimestamps && typeof resetTimestamps === 'object' && !Array.isArray(resetTimestamps) ? resetTimestamps : {};
@@ -44,8 +46,18 @@ function pruneCompactionRecords(
     strategicNotifiedEpochs && typeof strategicNotifiedEpochs === 'object' && !Array.isArray(strategicNotifiedEpochs)
       ? strategicNotifiedEpochs
       : {};
-  const allKeys = Array.from(new Set([...Object.keys(safeEpochs), ...Object.keys(safeResets), ...Object.keys(safeStrategic)]))
-    .filter((k) => k && !UNSAFE_PROTO_KEYS.has(k));
+  const safeReinjected =
+    reinjectedCheckpoints && typeof reinjectedCheckpoints === 'object' && !Array.isArray(reinjectedCheckpoints)
+      ? reinjectedCheckpoints
+      : {};
+  const allKeys = Array.from(
+    new Set([
+      ...Object.keys(safeEpochs),
+      ...Object.keys(safeResets),
+      ...Object.keys(safeStrategic),
+      ...Object.keys(safeReinjected),
+    ])
+  ).filter((k) => k && !UNSAFE_PROTO_KEYS.has(k));
   if (allKeys.length > maxEntries) {
     allKeys.sort((a, b) => (Number(safeResets[b] || 0) || 0) - (Number(safeResets[a] || 0) || 0));
   }
@@ -53,12 +65,19 @@ function pruneCompactionRecords(
   const nextEpochs = {};
   const nextResets = {};
   const nextStrategic = {};
+  const nextReinjected = {};
   for (const k of kept) {
     if (Object.hasOwn(safeEpochs, k)) nextEpochs[k] = safeEpochs[k];
     if (Object.hasOwn(safeResets, k)) nextResets[k] = safeResets[k];
     if (Object.hasOwn(safeStrategic, k)) nextStrategic[k] = safeStrategic[k];
+    if (Object.hasOwn(safeReinjected, k)) nextReinjected[k] = safeReinjected[k];
   }
-  return { epochs: nextEpochs, resetTimestamps: nextResets, strategicNotifiedEpochs: nextStrategic };
+  return {
+    epochs: nextEpochs,
+    resetTimestamps: nextResets,
+    strategicNotifiedEpochs: nextStrategic,
+    reinjectedCheckpoints: nextReinjected,
+  };
 }
 
 /**
@@ -115,7 +134,7 @@ function loadCompactionState() {
   ensureCacheDir();
   const raw = safeReadJsonSync(
     getStateFile(),
-    () => ({ epochs: {}, resetTimestamps: {}, strategicNotifiedEpochs: {}, totalCompactions: 0 }),
+    () => ({ epochs: {}, resetTimestamps: {}, strategicNotifiedEpochs: {}, reinjectedCheckpoints: {}, totalCompactions: 0 }),
     { selfHeal: true }
   );
   return {
@@ -124,6 +143,10 @@ function loadCompactionState() {
     strategicNotifiedEpochs:
       raw && raw.strategicNotifiedEpochs && typeof raw.strategicNotifiedEpochs === 'object'
         ? raw.strategicNotifiedEpochs
+        : {},
+    reinjectedCheckpoints:
+      raw && raw.reinjectedCheckpoints && typeof raw.reinjectedCheckpoints === 'object'
+        ? raw.reinjectedCheckpoints
         : {},
     totalCompactions: Number(raw?.totalCompactions || 0),
   };
@@ -263,19 +286,19 @@ function pruneCompactionDigests(maxKeep = 10) {
  */
 export function fastPeekTranscriptTail(transcriptPath, tailBytes = 262144) {
   if (!transcriptPath || !existsSync(transcriptPath)) {
-    return { lastStepPromptTokens: 0, approxSteps: 0, fileSize: 0, contextSummaryReset: false, hasExplicitTokens: false };
+    return { lastStepPromptTokens: 0, approxSteps: 0, fileSize: 0, contextSummaryReset: false, hasExplicitTokens: false, checkpointKey: null };
   }
 
   let stat;
   try {
     stat = statSync(transcriptPath);
   } catch {
-    return { lastStepPromptTokens: 0, approxSteps: 0, fileSize: 0, contextSummaryReset: false, hasExplicitTokens: false };
+    return { lastStepPromptTokens: 0, approxSteps: 0, fileSize: 0, contextSummaryReset: false, hasExplicitTokens: false, checkpointKey: null };
   }
 
   const fileSize = stat.size;
   if (fileSize === 0) {
-    return { lastStepPromptTokens: 0, approxSteps: 0, fileSize: 0, contextSummaryReset: false, hasExplicitTokens: false };
+    return { lastStepPromptTokens: 0, approxSteps: 0, fileSize: 0, contextSummaryReset: false, hasExplicitTokens: false, checkpointKey: null };
   }
 
   const bytesToRead = Math.min(fileSize, tailBytes);
@@ -287,7 +310,7 @@ export function fastPeekTranscriptTail(transcriptPath, tailBytes = 262144) {
     fd = openSync(transcriptPath, 'r');
     readSync(fd, buffer, 0, bytesToRead, position);
   } catch {
-    return { lastStepPromptTokens: 0, approxSteps: 0, fileSize, contextSummaryReset: false, hasExplicitTokens: false };
+    return { lastStepPromptTokens: 0, approxSteps: 0, fileSize, contextSummaryReset: false, hasExplicitTokens: false, checkpointKey: null };
   } finally {
     if (fd !== null) {
       try {
@@ -311,6 +334,7 @@ export function fastPeekTranscriptTail(transcriptPath, tailBytes = 262144) {
   let totalTailTokens = 0;
   let contextSummaryReset = false;
   let hasExplicitTokens = false;
+  let checkpointKey = null;
 
   for (let i = validLines.length - 1; i >= 0; i--) {
     const line = validLines[i].trim();
@@ -337,6 +361,12 @@ export function fastPeekTranscriptTail(transcriptPath, tailBytes = 262144) {
       // Check compaction boundary BEFORE reading tokens: IDE CHECKPOINT steps carry pre-compaction cache_read_tokens
       if (isCompactionBoundaryStep(step)) {
         contextSummaryReset = true;
+        const rawCpId =
+          (typeof step.created_at === 'string' && step.created_at.trim()) ||
+          (typeof step.timestamp === 'string' && step.timestamp.trim()) ||
+          (typeof step.step_index === 'number' ? `step:${step.step_index}` : '') ||
+          `cp:${String(step.type || 'reset')}:${stepContent.slice(0, 64).replace(/\s+/g, ' ').trim()}`;
+        checkpointKey = rawCpId.slice(0, 96);
         postResetTokens += stepTok;
         break;
       }
@@ -371,7 +401,7 @@ export function fastPeekTranscriptTail(transcriptPath, tailBytes = 262144) {
     }
   }
 
-  return { lastStepPromptTokens, approxSteps, fileSize, contextSummaryReset, hasExplicitTokens };
+  return { lastStepPromptTokens, approxSteps, fileSize, contextSummaryReset, hasExplicitTokens, checkpointKey };
 }
 
 /**
@@ -601,6 +631,125 @@ export function postCompactionArchiveBestEffort(opts = {}) {
   }
 }
 
+const ANCHOR_CONSTRAINT_RE =
+  /(?:^|[\s,(])(?:нельзя|не\s+трогай(?:те)?|не\s+меняй(?:те)?|не\s+ломай(?:те)?|не\s+удаляй(?:те)?|не\s+используй(?:те)?|обязательно|строго|без\s+ломки|сохрани(?:ть)?\s+обратн|must\s+not|do\s+not|don't\s+(?:touch|break|change|use|remove)|never\s+(?:use|modify|overwrite|delete)|strictly\s+|backward(?:s)?\s+compat)/i;
+const ANCHOR_REJECTED_RE =
+  /(?:^|[\s,(])(?:отклонил[аи]?|отказал(?:ись|ся)\s+от|не\s+подходит|не\s+будем\s+(?:делать|использовать|добавлять)|вместо\s+этого|rejected|ruled\s+out|won't\s+use|avoid\s+using|non-goal)/i;
+const ANCHOR_OPEN_RE =
+  /(?:^|[\s,(])(?:осталось|нужно\s+ещё|нужно\s+еще|следующий\s+шаг|потом\s+сдела|TODO:|FIXME:|remaining:|next\s+step:|still\s+need(?:s)?\s+to|pending:)/i;
+
+function pushAnchorCandidate(targetList, seenSet, rawClause, maxItems = 4, maxChars = 110) {
+  if (targetList.length >= maxItems) return;
+  let clean = redactSecretsInText(String(rawClause || ''))
+    .replace(/^[\s\-*•\d.)]+/, '')
+    .replace(/\r?\n/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean || clean.length < 10 || clean.startsWith('<')) return;
+  if (clean.length > maxChars) {
+    clean = `${clean.slice(0, maxChars - 3).trimEnd()}...`;
+  }
+  const key = clean.toLowerCase();
+  if (seenSet.has(key)) return;
+  seenSet.add(key);
+  targetList.push(clean);
+}
+
+/**
+ * Deterministically extracts explicit constraints, rejected approaches, and open items
+ * from a single user prompt or assistant summary text (zero LLM calls, linear scan).
+ * @param {string} [text='']
+ * @returns {{ constraints: string[], rejected: string[], openItems: string[] }}
+ */
+export function extractAnchoredLedgerFromPrompt(text = '') {
+  const constraints = [];
+  const rejected = [];
+  const openItems = [];
+  if (!text || typeof text !== 'string') {
+    return { constraints, rejected, openItems };
+  }
+  const bounded = text.length > 3000 ? text.slice(0, 3000) : text;
+  const cleaned = stripXmlLikeBlocksLinear(bounded);
+  const clauses = cleaned
+    .split(/(?:\r?\n|[.!?;]+(?:\s+|$))/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 10 && s.length <= 240);
+
+  const seenC = new Set();
+  const seenR = new Set();
+  const seenO = new Set();
+  for (const clause of clauses) {
+    if (ANCHOR_REJECTED_RE.test(clause)) {
+      pushAnchorCandidate(rejected, seenR, clause);
+    } else if (ANCHOR_CONSTRAINT_RE.test(clause)) {
+      pushAnchorCandidate(constraints, seenC, clause);
+    }
+    if (ANCHOR_OPEN_RE.test(clause)) {
+      pushAnchorCandidate(openItems, seenO, clause);
+    }
+  }
+  return { constraints, rejected, openItems };
+}
+
+/**
+ * Extracts compact anchored task ledger (constraints, rejected approaches, open items)
+ * from parsed transcript steps without extra LLM calls.
+ * @param {Array<object>} [steps=[]]
+ * @returns {{ constraints: string[], rejected: string[], openItems: string[] }}
+ */
+export function extractAnchoredLedgerFromSteps(steps = []) {
+  const constraints = [];
+  const rejected = [];
+  const openItems = [];
+  if (!Array.isArray(steps) || steps.length === 0) {
+    return { constraints, rejected, openItems };
+  }
+  const seenC = new Set();
+  const seenR = new Set();
+  const seenO = new Set();
+  const recentSteps = steps.length > 80 ? steps.slice(-80) : steps;
+
+  // Scan newest-first so most recent constraints/rejections/open items win priority
+  for (let i = recentSteps.length - 1; i >= 0; i--) {
+    const step = recentSteps[i];
+    if (!step || typeof step !== 'object' || isCompactionBoundaryStep(step)) continue;
+    const isUser = step.type === 'USER_INPUT' || step.source === 'USER_EXPLICIT';
+    const isModel = step.type === 'PLANNER_RESPONSE' || step.source === 'MODEL';
+    if (!isUser && !isModel) continue;
+
+    let rawText = typeof step.content === 'string' ? step.content : '';
+    if (!rawText) continue;
+    if (isUser) {
+      const reqMatch = rawText.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i);
+      if (reqMatch) {
+        rawText = reqMatch[1];
+      } else {
+        rawText = rawText
+          .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, '')
+          .replace(/<SYSTEM_MESSAGE>[\s\S]*?<\/SYSTEM_MESSAGE>/gi, '')
+          .replace(/<USER_SETTINGS_CHANGE>[\s\S]*?<\/USER_SETTINGS_CHANGE>/gi, '');
+      }
+    } else {
+      rawText = rawText.length > 2500 ? rawText.slice(0, 2500) : rawText;
+    }
+
+    const extracted = extractAnchoredLedgerFromPrompt(rawText);
+    for (const c of extracted.constraints) {
+      if (isUser) pushAnchorCandidate(constraints, seenC, c);
+    }
+    for (const r of extracted.rejected) {
+      pushAnchorCandidate(rejected, seenR, r);
+    }
+    for (const o of extracted.openItems) {
+      pushAnchorCandidate(openItems, seenO, o);
+    }
+    if (constraints.length >= 4 && rejected.length >= 4 && openItems.length >= 4) {
+      break;
+    }
+  }
+  return { constraints, rejected, openItems };
+}
+
 /**
  * Создаёт замороженный дайджест ранней истории диалога.
  * @param {string} transcriptPath Путь к transcript.jsonl
@@ -689,6 +838,17 @@ export function buildCompactionDigest(transcriptPath, conversationId = '', works
 
   const agentDiet = analyzeAgentDietTrajectoryWaste(earlySteps);
   const cpuFactBlock = extractDeterministicFactTable(earlySteps);
+  const anchoredLedger = extractAnchoredLedgerFromSteps(steps);
+  const ledgerLines = [];
+  if (anchoredLedger.constraints.length > 0) {
+    ledgerLines.push(`- Constraints: ${anchoredLedger.constraints.join('; ')}`);
+  }
+  if (anchoredLedger.rejected.length > 0) {
+    ledgerLines.push(`- Rejected: ${anchoredLedger.rejected.join('; ')}`);
+  }
+  if (anchoredLedger.openItems.length > 0) {
+    ledgerLines.push(`- Open: ${anchoredLedger.openItems.join('; ')}`);
+  }
 
   const digestMarkdown = redactSecretsInText([
     `# History Digest`,
@@ -704,6 +864,7 @@ export function buildCompactionDigest(transcriptPath, conversationId = '', works
     ``,
     `### User goals:`,
     queriesList.length > 0 ? queriesList.map((q) => `- ${q}`).join('\n') : `- (none)`,
+    ...(ledgerLines.length > 0 ? ['', '### Anchored Ledger:', ...ledgerLines] : []),
     ...(cpuFactBlock ? ['', cpuFactBlock] : []),
     ``,
     `### Subagents:`,
@@ -731,6 +892,9 @@ export function buildCompactionDigest(transcriptPath, conversationId = '', works
     digestMarkdown,
     rawEarlySummaryText,
     agentDiet,
+    anchoredLedger,
+    filesList,
+    queriesList,
   };
 }
 
@@ -932,7 +1096,7 @@ export async function checkHistoryCompaction(rawOpts = {}) {
     if (!readOnly) {
       updateJsonAtomicSync(
         getStateFile(),
-        () => ({ epochs: {}, resetTimestamps: {}, strategicNotifiedEpochs: {}, totalCompactions: 0 }),
+        () => ({ epochs: {}, resetTimestamps: {}, strategicNotifiedEpochs: {}, reinjectedCheckpoints: {}, totalCompactions: 0 }),
         (st) => {
           const epochs = st?.epochs && typeof st.epochs === 'object' ? { ...st.epochs } : {};
           const resetTimestamps = st?.resetTimestamps && typeof st.resetTimestamps === 'object' ? { ...st.resetTimestamps } : {};
@@ -940,14 +1104,25 @@ export async function checkHistoryCompaction(rawOpts = {}) {
             st?.strategicNotifiedEpochs && typeof st.strategicNotifiedEpochs === 'object'
               ? { ...st.strategicNotifiedEpochs }
               : {};
+          const reinjectedCheckpoints =
+            st?.reinjectedCheckpoints && typeof st.reinjectedCheckpoints === 'object'
+              ? { ...st.reinjectedCheckpoints }
+              : {};
           epochs[convoId] = currentEpoch;
           if (safeRawConvoId !== convoId) {
             delete epochs[safeRawConvoId];
             delete strategicNotifiedEpochs[safeRawConvoId];
+            delete reinjectedCheckpoints[safeRawConvoId];
           }
           delete strategicNotifiedEpochs[convoId];
           resetTimestamps[convoId] = Date.now();
-          const pruned = pruneCompactionRecords(epochs, resetTimestamps, MAX_COMPACTION_ENTRIES, strategicNotifiedEpochs);
+          const pruned = pruneCompactionRecords(
+            epochs,
+            resetTimestamps,
+            MAX_COMPACTION_ENTRIES,
+            strategicNotifiedEpochs,
+            reinjectedCheckpoints
+          );
           return { ...pruned, totalCompactions: Number(st?.totalCompactions || 0) };
         },
         { spaces: 0 }
@@ -966,6 +1141,9 @@ export async function checkHistoryCompaction(rawOpts = {}) {
   let needsCompaction = false;
   let epochHandledByConcurrentRacer = false;
   let strategicCompactionSuggested = false;
+  let postCompactionReinject = false;
+  let postCompactionLedgerNotice = null;
+  let anchoredLedger = null;
   let digestPath = null;
   let compactionNotice = null;
   let earlyDigestRes = null;
@@ -980,7 +1158,86 @@ export async function checkHistoryCompaction(rawOpts = {}) {
     try {
       earlyDigestRes = buildCompactionDigest(resolved.transcriptPath, convoId, workspaceRoot);
       digestPath = earlyDigestRes.digestPath;
+      anchoredLedger = earlyDigestRes.anchoredLedger || anchoredLedger;
     } catch {}
+  }
+
+  // Одноразовая авто-инъекция Anchored Task Ledger сразу после CHECKPOINT / /compact
+  if (tailInfo.contextSummaryReset && tailInfo.checkpointKey) {
+    const cpKey = String(tailInfo.checkpointKey);
+    const prevBaseCp = Object.hasOwn(state.reinjectedCheckpoints, convoId) ? String(state.reinjectedCheckpoints[convoId] || '') : '';
+    const prevRawCp = Object.hasOwn(state.reinjectedCheckpoints, safeRawConvoId)
+      ? String(state.reinjectedCheckpoints[safeRawConvoId] || '')
+      : '';
+    if (prevBaseCp !== cpKey && prevRawCp !== cpKey) {
+      if (readOnly) {
+        postCompactionReinject = true;
+      } else {
+        let claimedNow = false;
+        updateJsonAtomicSync(
+          getStateFile(),
+          () => ({ epochs: {}, resetTimestamps: {}, strategicNotifiedEpochs: {}, reinjectedCheckpoints: {}, totalCompactions: 0 }),
+          (st) => {
+            const epochs = st?.epochs && typeof st.epochs === 'object' ? { ...st.epochs } : {};
+            const resetTimestamps = st?.resetTimestamps && typeof st.resetTimestamps === 'object' ? { ...st.resetTimestamps } : {};
+            const strategicNotifiedEpochs =
+              st?.strategicNotifiedEpochs && typeof st.strategicNotifiedEpochs === 'object'
+                ? { ...st.strategicNotifiedEpochs }
+                : {};
+            const reinjectedCheckpoints =
+              st?.reinjectedCheckpoints && typeof st.reinjectedCheckpoints === 'object'
+                ? { ...st.reinjectedCheckpoints }
+                : {};
+            const curBase = Object.hasOwn(reinjectedCheckpoints, convoId) ? String(reinjectedCheckpoints[convoId] || '') : '';
+            const curRaw = Object.hasOwn(reinjectedCheckpoints, safeRawConvoId)
+              ? String(reinjectedCheckpoints[safeRawConvoId] || '')
+              : '';
+            if (curBase === cpKey || curRaw === cpKey) {
+              return st;
+            }
+            reinjectedCheckpoints[convoId] = cpKey;
+            if (safeRawConvoId !== convoId) {
+              delete reinjectedCheckpoints[safeRawConvoId];
+            }
+            resetTimestamps[convoId] = resetTimestamps[convoId] || Date.now();
+            claimedNow = true;
+            const pruned = pruneCompactionRecords(
+              epochs,
+              resetTimestamps,
+              MAX_COMPACTION_ENTRIES,
+              strategicNotifiedEpochs,
+              reinjectedCheckpoints
+            );
+            return { ...pruned, totalCompactions: Number(st?.totalCompactions || 0) };
+          },
+          { spaces: 0 }
+        );
+
+        if (claimedNow) {
+          let cpDigestRes = earlyDigestRes;
+          if (!cpDigestRes && resolved.transcriptPath) {
+            try {
+              cpDigestRes = buildCompactionDigest(resolved.transcriptPath, convoId, workspaceRoot);
+              digestPath = cpDigestRes?.digestPath || digestPath;
+            } catch {}
+          }
+          if (cpDigestRes?.anchoredLedger) {
+            anchoredLedger = cpDigestRes.anchoredLedger;
+          }
+          const formattedLedger = formatPostCompactionLedger(workspaceRoot, {
+            digestLedger: anchoredLedger,
+            digestGoals: cpDigestRes?.queriesList || [],
+            digestFiles: cpDigestRes?.filesList || [],
+            lang: resolvedLang,
+            maxChars: 1100,
+          });
+          if (formattedLedger) {
+            postCompactionReinject = true;
+            postCompactionLedgerNotice = formattedLedger;
+          }
+        }
+      }
+    }
   }
 
   // Ключевая логика: только при переходе на НОВУЮ эпоху (> savedEpoch и > 0)
@@ -996,19 +1253,24 @@ export async function checkHistoryCompaction(rawOpts = {}) {
           preBuiltDigestRes = earlyDigestRes || buildCompactionDigest(resolved.transcriptPath, convoId, workspaceRoot);
           preBuiltDigestRes = await enrichCompactionDigestWithGpu(preBuiltDigestRes, { timeoutMs: 2800 });
           digestPath = preBuiltDigestRes.digestPath;
+          anchoredLedger = preBuiltDigestRes.anchoredLedger || anchoredLedger;
         } catch {}
       }
 
       let updatedNow = false;
       updateJsonAtomicSync(
         getStateFile(),
-        () => ({ epochs: {}, resetTimestamps: {}, strategicNotifiedEpochs: {}, totalCompactions: 0 }),
+        () => ({ epochs: {}, resetTimestamps: {}, strategicNotifiedEpochs: {}, reinjectedCheckpoints: {}, totalCompactions: 0 }),
         (st) => {
           const epochs = st?.epochs && typeof st.epochs === 'object' ? { ...st.epochs } : {};
           const resetTimestamps = st?.resetTimestamps && typeof st.resetTimestamps === 'object' ? { ...st.resetTimestamps } : {};
           const strategicNotifiedEpochs =
             st?.strategicNotifiedEpochs && typeof st.strategicNotifiedEpochs === 'object'
               ? { ...st.strategicNotifiedEpochs }
+              : {};
+          const reinjectedCheckpoints =
+            st?.reinjectedCheckpoints && typeof st.reinjectedCheckpoints === 'object'
+              ? { ...st.reinjectedCheckpoints }
               : {};
           const prevBase = Object.hasOwn(epochs, convoId) ? Number(epochs[convoId] || 0) : 0;
           const prevRaw = Object.hasOwn(epochs, safeRawConvoId) ? Number(epochs[safeRawConvoId] || 0) : 0;
@@ -1018,10 +1280,17 @@ export async function checkHistoryCompaction(rawOpts = {}) {
             if (safeRawConvoId !== convoId) {
               delete epochs[safeRawConvoId];
               delete strategicNotifiedEpochs[safeRawConvoId];
+              delete reinjectedCheckpoints[safeRawConvoId];
             }
             resetTimestamps[convoId] = Date.now();
             updatedNow = true;
-            const pruned = pruneCompactionRecords(epochs, resetTimestamps, MAX_COMPACTION_ENTRIES, strategicNotifiedEpochs);
+            const pruned = pruneCompactionRecords(
+              epochs,
+              resetTimestamps,
+              MAX_COMPACTION_ENTRIES,
+              strategicNotifiedEpochs,
+              reinjectedCheckpoints
+            );
             return { ...pruned, totalCompactions: Number(st?.totalCompactions || 0) + 1 };
           }
           return st;
@@ -1095,13 +1364,17 @@ export async function checkHistoryCompaction(rawOpts = {}) {
         let markedNow = false;
         updateJsonAtomicSync(
           getStateFile(),
-          () => ({ epochs: {}, resetTimestamps: {}, strategicNotifiedEpochs: {}, totalCompactions: 0 }),
+          () => ({ epochs: {}, resetTimestamps: {}, strategicNotifiedEpochs: {}, reinjectedCheckpoints: {}, totalCompactions: 0 }),
           (st) => {
             const epochs = st?.epochs && typeof st.epochs === 'object' ? { ...st.epochs } : {};
             const resetTimestamps = st?.resetTimestamps && typeof st.resetTimestamps === 'object' ? { ...st.resetTimestamps } : {};
             const strategicNotifiedEpochs =
               st?.strategicNotifiedEpochs && typeof st.strategicNotifiedEpochs === 'object'
                 ? { ...st.strategicNotifiedEpochs }
+                : {};
+            const reinjectedCheckpoints =
+              st?.reinjectedCheckpoints && typeof st.reinjectedCheckpoints === 'object'
+                ? { ...st.reinjectedCheckpoints }
                 : {};
             const prevNotified = Object.hasOwn(strategicNotifiedEpochs, convoId)
               ? Number(strategicNotifiedEpochs[convoId])
@@ -1110,7 +1383,13 @@ export async function checkHistoryCompaction(rawOpts = {}) {
               strategicNotifiedEpochs[convoId] = currentEpoch;
               resetTimestamps[convoId] = resetTimestamps[convoId] || Date.now();
               markedNow = true;
-              const pruned = pruneCompactionRecords(epochs, resetTimestamps, MAX_COMPACTION_ENTRIES, strategicNotifiedEpochs);
+              const pruned = pruneCompactionRecords(
+                epochs,
+                resetTimestamps,
+                MAX_COMPACTION_ENTRIES,
+                strategicNotifiedEpochs,
+                reinjectedCheckpoints
+              );
               return { ...pruned, totalCompactions: Number(st?.totalCompactions || 0) };
             }
             return st;
@@ -1123,6 +1402,7 @@ export async function checkHistoryCompaction(rawOpts = {}) {
             try {
               const digestRes = earlyDigestRes || buildCompactionDigest(resolved.transcriptPath, convoId, workspaceRoot);
               digestPath = digestRes?.digestPath || digestPath;
+              anchoredLedger = digestRes?.anchoredLedger || anchoredLedger;
             } catch {}
           }
           strategicCompactionSuggested = true;
@@ -1156,6 +1436,9 @@ export async function checkHistoryCompaction(rawOpts = {}) {
     totalFillPercent,
     needsCompaction,
     strategicCompactionSuggested,
+    postCompactionReinject,
+    postCompactionLedgerNotice,
+    anchoredLedger,
     phaseTransition: cleanPhase || null,
     digestPath,
     compactionNotice,
@@ -1176,7 +1459,7 @@ export async function triggerManualCompactionDigest(conversationId = '') {
 
   updateJsonAtomicSync(
     getStateFile(),
-    () => ({ epochs: {}, resetTimestamps: {}, strategicNotifiedEpochs: {}, totalCompactions: 0 }),
+    () => ({ epochs: {}, resetTimestamps: {}, strategicNotifiedEpochs: {}, reinjectedCheckpoints: {}, totalCompactions: 0 }),
     (st) => {
       const epochs = st?.epochs && typeof st.epochs === 'object' ? { ...st.epochs } : {};
       const resetTimestamps = st?.resetTimestamps && typeof st.resetTimestamps === 'object' ? { ...st.resetTimestamps } : {};
@@ -1184,9 +1467,19 @@ export async function triggerManualCompactionDigest(conversationId = '') {
         st?.strategicNotifiedEpochs && typeof st.strategicNotifiedEpochs === 'object'
           ? { ...st.strategicNotifiedEpochs }
           : {};
+      const reinjectedCheckpoints =
+        st?.reinjectedCheckpoints && typeof st.reinjectedCheckpoints === 'object'
+          ? { ...st.reinjectedCheckpoints }
+          : {};
       resetTimestamps[convoId] = Date.now();
       delete strategicNotifiedEpochs[convoId];
-      const pruned = pruneCompactionRecords(epochs, resetTimestamps, MAX_COMPACTION_ENTRIES, strategicNotifiedEpochs);
+      const pruned = pruneCompactionRecords(
+        epochs,
+        resetTimestamps,
+        MAX_COMPACTION_ENTRIES,
+        strategicNotifiedEpochs,
+        reinjectedCheckpoints
+      );
       return {
         ...pruned,
         totalCompactions: Number(st?.totalCompactions || 0) + 1,

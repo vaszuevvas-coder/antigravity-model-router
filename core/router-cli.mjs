@@ -34,6 +34,7 @@ import { extractVariableSlice } from '../skills/program-slicer-ocd/scripts/slice
 import { runCodemod } from '../skills/ast-codemod-refactor/scripts/run-codemod.mjs';
 import { applySymbolReplacement } from './diff-patcher.mjs';
 import { normalizeLang, readActiveUiLanguage } from './i18n.mjs';
+import { formatPostCompactionLedger, getSessionHandoff } from './session-handoff.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(__dirname, '..');
@@ -547,7 +548,7 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
             'Commands:',
             '  Status & Health:  status, doctor, shield, gates, debt, combo',
             '  Code & AST:       usages, chronos, dead-exports, slice, patch-symbol, codemod',
-            '  Memory & Specs:   memory, ccr, distill-pitfalls, spec, blocks',
+            '  Memory & Specs:   memory, handoff, ccr, distill-pitfalls, spec, blocks',
             '  Skills & UI:      skills, learn, audit-skill, eval-skill, find-skills, import-skill, evolve, instincts, audit-ui',
             '  Profile & Meta:   backup, restore, --version, --help',
           ].join('\n')
@@ -558,7 +559,7 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
             'Команды:',
             '  Статус и защита:  status, doctor, shield, gates, debt, combo',
             '  Код и AST:        usages, chronos, dead-exports, slice, patch-symbol, codemod',
-            '  Память и спеки:   memory, ccr, distill-pitfalls, spec, blocks',
+            '  Память и спеки:   memory, handoff, ccr, distill-pitfalls, spec, blocks',
             '  Навыки и UI:      skills, learn, audit-skill, eval-skill, find-skills, import-skill, evolve, instincts, audit-ui',
             '  Профиль и мета:   backup, restore, --version, --help',
           ].join('\n')
@@ -932,35 +933,68 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
     if (strictMode && Number(res?.counts?.critical || 0) > 0) {
       process.exit(1);
     }
-  } else if (cmd === 'memory') {
+  } else if (cmd === 'memory' || cmd === 'handoff') {
     const memArgs = args.slice(1);
     let wsDir = process.cwd();
     let query = '';
     let timelineId = '';
     let detailIds = [];
     let asJson = false;
+    let handoffOnly = cmd === 'handoff';
     for (let i = 0; i < memArgs.length; i++) {
       const a = memArgs[i];
       if (a === '--json') asJson = true;
+      else if (a === '--handoff' || a === '--ledger') handoffOnly = true;
       else if (a === '--dir' && i + 1 < memArgs.length) wsDir = resolve(memArgs[++i]);
       else if (a === '--timeline' && i + 1 < memArgs.length) timelineId = memArgs[++i];
       else if (a === '--details' && i + 1 < memArgs.length) detailIds = memArgs[++i].split(',').map((s) => s.trim()).filter(Boolean);
       else if (!a.startsWith('-') && !query) query = a;
     }
-    const res = timelineId
-      ? knowledgeHub.getSessionEpisodeTimeline({ workspaceRoot: wsDir, anchorId: timelineId })
-      : detailIds.length > 0
-        ? knowledgeHub.getSessionEpisodesByIds({ workspaceRoot: wsDir, ids: detailIds })
-        : knowledgeHub.searchSessionEpisodes({ workspaceRoot: wsDir, query, limit: 12 });
-    if (asJson) {
-      console.log(JSON.stringify(res, null, 2));
+    const handoffState = getSessionHandoff(wsDir, { createDir: false });
+    const ledgerPreview = formatPostCompactionLedger(wsDir, { lang: cliLang, maxChars: 1100 });
+    if (handoffOnly) {
+      if (asJson) {
+        console.log(JSON.stringify({
+          ok: true,
+          workspaceRoot: wsDir,
+          handoff: handoffState,
+          ledgerMarkdown: ledgerPreview,
+        }, null, 2));
+      } else if (ledgerPreview) {
+        console.log(ledgerPreview);
+      } else {
+        console.log(
+          isEnCli
+            ? `📌 [Anchored Task Ledger] No saved handoff or anchored items yet (${wsDir})`
+            : `📌 [Якорный реестр задачи] Пока нет сохранённого handoff или якорных записей (${wsDir})`
+        );
+      }
     } else {
-      console.log(`🧠 [3-Layer Session Memory] (${wsDir})`);
-      for (const it of res.items || []) {
-        if (it.summary !== undefined) {
-          console.log(`  [${it.id}] (${it.kind}) ${it.title}\n    Summary: ${it.summary}\n    Decisions: ${(it.decisions || []).join(' | ')}`);
-        } else {
-          console.log(`  - [#${it.shortId || it.id?.slice(0, 6)} ${it.date || ''} | ${it.kind}] ${it.title} (~${it.estTokens || 0}t)`);
+      const res = timelineId
+        ? knowledgeHub.getSessionEpisodeTimeline({ workspaceRoot: wsDir, anchorId: timelineId })
+        : detailIds.length > 0
+          ? knowledgeHub.getSessionEpisodesByIds({ workspaceRoot: wsDir, ids: detailIds })
+          : knowledgeHub.searchSessionEpisodes({ workspaceRoot: wsDir, query, limit: 12 });
+      if (asJson) {
+        console.log(JSON.stringify({
+          ...res,
+          handoff: {
+            recentGoals: handoffState.recentGoals || [],
+            pinnedDecisions: handoffState.pinnedDecisions || [],
+            anchoredLedger: handoffState.anchoredLedger || { constraints: [], rejected: [], openItems: [] },
+          },
+        }, null, 2));
+      } else {
+        if (ledgerPreview) {
+          console.log(`${ledgerPreview}\n`);
+        }
+        console.log(`🧠 [3-Layer Session Memory] (${wsDir})`);
+        for (const it of res.items || []) {
+          if (it.summary !== undefined) {
+            console.log(`  [${it.id}] (${it.kind}) ${it.title}\n    Summary: ${it.summary}\n    Decisions: ${(it.decisions || []).join(' | ')}`);
+          } else {
+            console.log(`  - [#${it.shortId || it.id?.slice(0, 6)} ${it.date || ''} | ${it.kind}] ${it.title} (~${it.estTokens || 0}t)`);
+          }
         }
       }
     }

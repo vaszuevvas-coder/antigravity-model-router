@@ -38,6 +38,70 @@ function parseSafeTs(raw) {
 const TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days retention TTL
 const MAX_GOALS = 4;
 const MAX_FILES = 8;
+const MAX_LEDGER_ITEMS = 4;
+const MAX_LEDGER_ITEM_CHARS = 110;
+
+function createEmptyAnchoredLedger() {
+  return {
+    constraints: [],
+    rejected: [],
+    openItems: [],
+  };
+}
+
+function sanitizeLedgerList(items = [], maxItems = MAX_LEDGER_ITEMS, maxChars = MAX_LEDGER_ITEM_CHARS) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const seen = new Set();
+  const out = [];
+  for (const raw of items) {
+    if (typeof raw !== 'string') continue;
+    let clean = redactSecretsInText(raw)
+      .replace(/^[\s\-*•]+/, '')
+      .replace(/\r?\n/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!clean || clean.length < 4) continue;
+    if (clean.length > maxChars) {
+      clean = `${clean.slice(0, maxChars - 3).trimEnd()}...`;
+    }
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function normalizeAnchoredLedger(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return createEmptyAnchoredLedger();
+  }
+  return {
+    constraints: sanitizeLedgerList(raw.constraints),
+    rejected: sanitizeLedgerList(raw.rejected),
+    openItems: sanitizeLedgerList(raw.openItems),
+  };
+}
+
+function hasAnchoredLedgerContent(ledger) {
+  if (!ledger || typeof ledger !== 'object') return false;
+  return Boolean(
+    (Array.isArray(ledger.constraints) && ledger.constraints.length > 0) ||
+    (Array.isArray(ledger.rejected) && ledger.rejected.length > 0) ||
+    (Array.isArray(ledger.openItems) && ledger.openItems.length > 0)
+  );
+}
+
+function mergeAnchoredLedger(prev, incoming) {
+  const base = normalizeAnchoredLedger(prev);
+  const inc = normalizeAnchoredLedger(incoming);
+  return {
+    constraints: sanitizeLedgerList([...inc.constraints, ...base.constraints]),
+    rejected: sanitizeLedgerList([...inc.rejected, ...base.rejected]),
+    openItems: sanitizeLedgerList([...inc.openItems, ...base.openItems]),
+  };
+}
 const UNSAFE_WORKSPACE_NAMES = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty']);
 const EPHEMERAL_WS_SEGMENT_RE = /^(?:amr-|ag-local-rag-|antigravity-test-)/i;
 const SYNTHETIC_TEST_CONVO_RE = /^(?:test-|chat-pre-modal-)/i;
@@ -165,7 +229,8 @@ function createInitialState() {
     recentGoals: [],
     touchedFiles: [],
     rationales: [],
-    pinnedDecisions: []
+    pinnedDecisions: [],
+    anchoredLedger: createEmptyAnchoredLedger()
   };
 }
 
@@ -211,6 +276,9 @@ function hydrateStateFromMirror(state, mirror) {
     pinnedDecisions: Array.isArray(s.pinnedDecisions) && s.pinnedDecisions.length > 0
       ? s.pinnedDecisions
       : (Array.isArray(mirror.pinnedDecisions) ? mirror.pinnedDecisions : []),
+    anchoredLedger: hasAnchoredLedgerContent(s.anchoredLedger)
+      ? normalizeAnchoredLedger(s.anchoredLedger)
+      : normalizeAnchoredLedger(mirror.anchoredLedger),
   };
 }
 
@@ -460,7 +528,8 @@ export function recordHandoffGoal(opts = {}) {
       recentGoals: goals,
       touchedFiles: Array.isArray(state.touchedFiles) ? state.touchedFiles : [],
       rationales: Array.isArray(state.rationales) ? state.rationales : [],
-      pinnedDecisions: Array.isArray(state.pinnedDecisions) ? state.pinnedDecisions : []
+      pinnedDecisions: Array.isArray(state.pinnedDecisions) ? state.pinnedDecisions : [],
+      anchoredLedger: normalizeAnchoredLedger(state.anchoredLedger)
     };
   };
 
@@ -583,7 +652,8 @@ export function recordHandoffAction(rawOpts = {}) {
       recentGoals: Array.isArray(state.recentGoals) ? state.recentGoals : [],
       touchedFiles: touched,
       rationales,
-      pinnedDecisions: Array.isArray(state.pinnedDecisions) ? state.pinnedDecisions : []
+      pinnedDecisions: Array.isArray(state.pinnedDecisions) ? state.pinnedDecisions : [],
+      anchoredLedger: normalizeAnchoredLedger(state.anchoredLedger)
     };
   };
 
@@ -695,7 +765,8 @@ export function recordUserDecision(rawOpts = {}) {
       recentGoals: Array.isArray(state.recentGoals) ? state.recentGoals : [],
       touchedFiles: Array.isArray(state.touchedFiles) ? state.touchedFiles : [],
       rationales: Array.isArray(state.rationales) ? state.rationales : [],
-      pinnedDecisions: decisions
+      pinnedDecisions: decisions,
+      anchoredLedger: normalizeAnchoredLedger(state.anchoredLedger)
     };
   };
 
@@ -750,6 +821,78 @@ export function getPinnedDecisions(workspaceRoot = '') {
 }
 
 /**
+ * Merges structured anchored task ledger items (constraints, rejected approaches, open items)
+ * into persistent cross-chat handoff state without overwriting prior valid anchors.
+ *
+ * @param {object} [rawOpts={}]
+ * @param {string} [rawOpts.workspaceRoot='']
+ * @param {string} [rawOpts.conversationId='']
+ * @param {string[]} [rawOpts.constraints=[]]
+ * @param {string[]} [rawOpts.rejected=[]]
+ * @param {string[]} [rawOpts.openItems=[]]
+ * @returns {object|undefined}
+ */
+export function recordAnchoredLedger(rawOpts = {}) {
+  const {
+    workspaceRoot = '',
+    conversationId = '',
+    constraints = [],
+    rejected = [],
+    openItems = [],
+  } = (rawOpts && typeof rawOpts === 'object' ? rawOpts : {});
+
+  const incoming = normalizeAnchoredLedger({ constraints, rejected, openItems });
+  if (!hasAnchoredLedgerContent(incoming)) return undefined;
+
+  if (
+    !isEphemeralTestWorkspace(workspaceRoot) &&
+    (Boolean(process.env.NODE_TEST_CONTEXT) || isSyntheticTestConvoId(conversationId))
+  ) {
+    return getSessionHandoff(workspaceRoot, { createDir: false });
+  }
+  if (workspaceRoot && !resolveValidWorkspaceDir(workspaceRoot)) {
+    return createInitialState();
+  }
+
+  const primaryPath = getStoragePath(workspaceRoot);
+  const mirrorFile = getMirrorFile();
+  const normWs = normWsPath(workspaceRoot);
+  ensureCacheDir();
+
+  const updater = (current) => {
+    let state = current && typeof current === 'object' ? current : createInitialState();
+    if (!hasAnchoredLedgerContent(state.anchoredLedger) && primaryPath !== mirrorFile) {
+      const mirror = readWorkspaceMirrorFallback(normWs);
+      if (mirror) {
+        state = hydrateStateFromMirror(state, mirror);
+      }
+    }
+    const mergedLedger = mergeAnchoredLedger(state.anchoredLedger, incoming);
+    const now = new Date().toISOString();
+    return {
+      version: 1,
+      workspaceRoot: normWs || state.workspaceRoot || '',
+      lastConvoId: conversationId || state.lastConvoId || '',
+      lastDomain: state.lastDomain || 'general',
+      updatedAt: now,
+      recentGoals: Array.isArray(state.recentGoals) ? state.recentGoals : [],
+      touchedFiles: Array.isArray(state.touchedFiles) ? state.touchedFiles : [],
+      rationales: Array.isArray(state.rationales) ? state.rationales : [],
+      pinnedDecisions: Array.isArray(state.pinnedDecisions) ? state.pinnedDecisions : [],
+      anchoredLedger: mergedLedger,
+    };
+  };
+
+  if (primaryPath === mirrorFile) {
+    return updateMirrorEntryIsolated(mirrorFile, normWs, updater);
+  }
+
+  const updatedState = updateJsonAtomicSync(primaryPath, createInitialState, updater);
+  syncWorkspaceToMirror(normWs, updatedState);
+  return updatedState;
+}
+
+/**
  * Loads current handoff state with fallback to mirror and TTL check.
  * @param {string} [workspaceRoot='']
  * @returns {{ version: number, lastConvoId: string, lastDomain: string, updatedAt: string|null, recentGoals: Array<string>, touchedFiles: Array<object> }}
@@ -784,7 +927,8 @@ export function getSessionHandoff(workspaceRoot = '', { createDir = true } = {})
     (Array.isArray(state.recentGoals) && state.recentGoals.length > 0) ||
     (Array.isArray(state.touchedFiles) && state.touchedFiles.length > 0) ||
     (Array.isArray(state.rationales) && state.rationales.length > 0) ||
-    (Array.isArray(state.pinnedDecisions) && state.pinnedDecisions.length > 0)
+    (Array.isArray(state.pinnedDecisions) && state.pinnedDecisions.length > 0) ||
+    hasAnchoredLedgerContent(state.anchoredLedger)
   );
 
   if (!hasContent && primaryPath !== mirrorFile) {
@@ -794,7 +938,8 @@ export function getSessionHandoff(workspaceRoot = '', { createDir = true } = {})
       ((Array.isArray(mirrorState.recentGoals) && mirrorState.recentGoals.length > 0) ||
         (Array.isArray(mirrorState.touchedFiles) && mirrorState.touchedFiles.length > 0) ||
         (Array.isArray(mirrorState.rationales) && mirrorState.rationales.length > 0) ||
-        (Array.isArray(mirrorState.pinnedDecisions) && mirrorState.pinnedDecisions.length > 0))
+        (Array.isArray(mirrorState.pinnedDecisions) && mirrorState.pinnedDecisions.length > 0) ||
+        hasAnchoredLedgerContent(mirrorState.anchoredLedger))
     ) {
       state = mirrorState;
     }
@@ -836,7 +981,8 @@ export function getSessionHandoff(workspaceRoot = '', { createDir = true } = {})
     recentGoals,
     touchedFiles,
     rationales: Array.isArray(state?.rationales) ? state.rationales : [],
-    pinnedDecisions: Array.isArray(state?.pinnedDecisions) ? state.pinnedDecisions : []
+    pinnedDecisions: Array.isArray(state?.pinnedDecisions) ? state.pinnedDecisions : [],
+    anchoredLedger: normalizeAnchoredLedger(state?.anchoredLedger)
   };
 }
 
@@ -1179,8 +1325,15 @@ export function formatHandoffForSessionStart(workspaceRoot = '', currentConversa
   const decisions = Array.isArray(state?.pinnedDecisions) && state.pinnedDecisions.length > 0
     ? state.pinnedDecisions
     : (Array.isArray(passport?.decisions) ? passport.decisions : []);
+  const ledger = normalizeAnchoredLedger(state?.anchoredLedger);
 
-  const hasHandoffState = (goals.length > 0 || files.length > 0 || rationales.length > 0 || decisions.length > 0);
+  const hasHandoffState = (
+    goals.length > 0 ||
+    files.length > 0 ||
+    rationales.length > 0 ||
+    decisions.length > 0 ||
+    hasAnchoredLedgerContent(ledger)
+  );
   const hasPassport = Boolean(passport && (passport.stack || (Array.isArray(passport.invariants) && passport.invariants.length > 0)));
 
   if (!hasHandoffState && !hasPassport) {
@@ -1245,6 +1398,16 @@ export function formatHandoffForSessionStart(workspaceRoot = '', currentConversa
     }
   }
 
+  if (ledger.constraints.length > 0) {
+    lines.push(`- Constraints: ${ledger.constraints.slice(0, 2).map((c) => truncateCleanly(c, 85)).join('; ')}`);
+  }
+  if (ledger.rejected.length > 0) {
+    lines.push(`- Rejected: ${ledger.rejected.slice(0, 2).map((r) => truncateCleanly(r, 85)).join('; ')}`);
+  }
+  if (ledger.openItems.length > 0) {
+    lines.push(`- Open: ${ledger.openItems.slice(0, 2).map((o) => truncateCleanly(o, 85)).join('; ')}`);
+  }
+
   try {
     const activeSpecsLine = formatActiveSpecsForHandoff(workspaceRoot);
     if (activeSpecsLine) {
@@ -1259,6 +1422,108 @@ export function formatHandoffForSessionStart(workspaceRoot = '', currentConversa
     text = truncateCleanly(text, 760, { preserveNewlines: true });
   }
 
+  return text;
+}
+
+/**
+ * Formats a compact, Frozen-Prefix-safe Anchored Task Ledger for one-shot auto-injection
+ * right after an IDE CHECKPOINT / /compact boundary.
+ *
+ * @param {string} [workspaceRoot='']
+ * @param {object} [options={}]
+ * @param {object|null} [options.digestLedger=null] Optional ledger extracted from transcript/digest
+ * @param {string[]} [options.digestGoals=[]] Optional recent user goals extracted from digest
+ * @param {string[]} [options.digestFiles=[]] Optional touched files extracted from digest
+ * @param {string} [options.lang='ru']
+ * @param {number} [options.maxChars=1100]
+ * @returns {string}
+ */
+export function formatPostCompactionLedger(workspaceRoot = '', options = {}) {
+  const {
+    digestLedger = null,
+    digestGoals = [],
+    digestFiles = [],
+    lang = 'ru',
+    maxChars = 1100,
+  } = (options && typeof options === 'object' ? options : {});
+
+  const state = workspaceRoot && !resolveValidWorkspaceDir(workspaceRoot)
+    ? createInitialState()
+    : getSessionHandoff(workspaceRoot, { createDir: false });
+  const passport = workspaceRoot && !resolveValidWorkspaceDir(workspaceRoot)
+    ? null
+    : getOrBuildProjectPassport(workspaceRoot, { createDir: false });
+
+  const stateGoals = Array.isArray(state?.recentGoals) ? state.recentGoals : [];
+  const mergedGoals = sanitizeLedgerList([...stateGoals, ...(Array.isArray(digestGoals) ? digestGoals : [])], 2, 120);
+  const decisions = Array.isArray(state?.pinnedDecisions) && state.pinnedDecisions.length > 0
+    ? state.pinnedDecisions
+    : (Array.isArray(passport?.decisions) ? passport.decisions : []);
+  const rationales = Array.isArray(state?.rationales) ? state.rationales : [];
+  const rationaleRejected = rationales
+    .map((r) => (r?.rejected ? `${r.file ? `${normalizeDisplayPath(r.file, workspaceRoot)}: ` : ''}${r.rejected}` : ''))
+    .filter(Boolean);
+
+  const mergedLedger = mergeAnchoredLedger(
+    {
+      ...normalizeAnchoredLedger(state?.anchoredLedger),
+      rejected: [...normalizeAnchoredLedger(state?.anchoredLedger).rejected, ...rationaleRejected],
+    },
+    digestLedger
+  );
+
+  const stateFiles = Array.isArray(state?.touchedFiles)
+    ? state.touchedFiles.map((f) => `${normalizeDisplayPath(f.file, workspaceRoot)}${f.ok === false ? ' (ERR)' : ''}`).filter(Boolean)
+    : [];
+  const extraFiles = (Array.isArray(digestFiles) ? digestFiles : [])
+    .map((f) => normalizeDisplayPath(String(f || ''), workspaceRoot))
+    .filter(Boolean);
+  const mergedFiles = sanitizeLedgerList([...stateFiles, ...extraFiles], 5, 64);
+
+  const hasSignal = Boolean(
+    mergedGoals.length > 0 ||
+    decisions.length > 0 ||
+    hasAnchoredLedgerContent(mergedLedger) ||
+    mergedFiles.length > 0
+  );
+  if (!hasSignal) return '';
+
+  const isEn = String(lang || 'ru').toLowerCase() === 'en';
+  const lines = ['📌 [Anchored Task Ledger · Post-Compact Restore]'];
+
+  if (mergedGoals.length > 0) {
+    lines.push(`- Goal: ${mergedGoals.join('; ')}`);
+  }
+  if (mergedLedger.constraints.length > 0) {
+    lines.push(`- Constraints: ${mergedLedger.constraints.join('; ')}`);
+  }
+  if (decisions.length > 0) {
+    const decPreview = decisions
+      .slice(0, 3)
+      .map((d) => `"${truncateCleanly(d.question, 55)}" -> ${truncateCleanly(d.answer, 55)}`)
+      .join('; ');
+    if (decPreview) lines.push(`- Decisions: ${decPreview}`);
+  }
+  if (mergedLedger.rejected.length > 0) {
+    lines.push(`- Rejected: ${mergedLedger.rejected.join('; ')}`);
+  }
+  if (mergedLedger.openItems.length > 0) {
+    lines.push(`- Open: ${mergedLedger.openItems.join('; ')}`);
+  }
+  if (mergedFiles.length > 0) {
+    lines.push(`- Files: ${mergedFiles.map((f) => `\`${f}\``).join(', ')}`);
+  }
+  lines.push(
+    isEn
+      ? 'Preserve these anchored decisions/constraints after compaction; call ram_memory_recall if deeper past details are needed.'
+      : 'Сохраняй эти якорные решения и ограничения после сжатия чата; при нехватке старых деталей вызови ram_memory_recall.'
+  );
+
+  const cap = Math.max(320, Math.min(1600, Number(maxChars) || 1100));
+  let text = redactSecretsInText(lines.join('\n'));
+  if (text.length > cap) {
+    text = truncateCleanly(text, cap, { preserveNewlines: true });
+  }
   return text;
 }
 

@@ -2358,6 +2358,31 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
             activeModelProfile
           )
         : baseState.compactionTokenThreshold || 120000;
+      // 6a. Извлечение явных ограничений/отказов из промпта пользователя в Anchored Task Ledger (0 мс, без LLM)
+      if (
+        isFirstStepOfTurn &&
+        userInput.trim().length >= 12 &&
+        baseState.sessionHandoff !== false &&
+        sessionHandoff?.recordAnchoredLedger &&
+        historyCompactor?.extractAnchoredLedgerFromPrompt
+      ) {
+        try {
+          const promptLedger = historyCompactor.extractAnchoredLedgerFromPrompt(userInput);
+          if (
+            promptLedger &&
+            (promptLedger.constraints.length > 0 || promptLedger.rejected.length > 0 || promptLedger.openItems.length > 0)
+          ) {
+            sessionHandoff.recordAnchoredLedger({
+              workspaceRoot: wsPath,
+              conversationId: payload.conversationId || convoId || '',
+              constraints: promptLedger.constraints,
+              rejected: promptLedger.rejected,
+              openItems: promptLedger.openItems,
+            });
+          }
+        } catch {}
+      }
+
       const compRes = await historyCompactor.checkHistoryCompaction({
         conversationId: convoId || payload.conversationId || '',
         transcriptPath: payload.transcriptPath || '',
@@ -2368,6 +2393,21 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
         modelProfile: activeModelProfile,
         skipThresholdAutoScale: true,
       });
+      if (
+        compRes?.anchoredLedger &&
+        baseState.sessionHandoff !== false &&
+        sessionHandoff?.recordAnchoredLedger
+      ) {
+        try {
+          sessionHandoff.recordAnchoredLedger({
+            workspaceRoot: wsPath,
+            conversationId: payload.conversationId || convoId || '',
+            constraints: compRes.anchoredLedger.constraints,
+            rejected: compRes.anchoredLedger.rejected,
+            openItems: compRes.anchoredLedger.openItems,
+          });
+        } catch {}
+      }
       if (compRes?.compactionNotice) {
         compactionNotice = compRes.compactionNotice;
         if (baseState.sessionHandoff !== false && sessionHandoff?.recordHandoffGoal && userInput.trim()) {
@@ -2380,6 +2420,11 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
             });
           } catch {}
         }
+      }
+      if (compRes?.postCompactionLedgerNotice) {
+        compactionNotice = compactionNotice
+          ? `${compRes.postCompactionLedgerNotice}\n\n${compactionNotice}`
+          : compRes.postCompactionLedgerNotice;
       }
     } catch (err) {
       console.error('[hook] checkHistoryCompaction failed in PreInvocation:', err);
