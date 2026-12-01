@@ -7,7 +7,7 @@
   <img src="https://img.shields.io/badge/node-%3E%3D22_ESM_(0_deps)-3fb950?style=flat-square&labelColor=121316" alt="Node 22 ESM Zero Dependencies" />
   <img src="https://img.shields.io/badge/guardrails-59_active-f3f4f6?style=flat-square&labelColor=121316" alt="59 Guardrails" />
   <img src="https://img.shields.io/badge/skills-16_built--in-e09f3e?style=flat-square&labelColor=121316" alt="16 Built-in Skills" />
-  <img src="https://img.shields.io/badge/tests-107_suites-3fb950?style=flat-square&labelColor=121316" alt="107 Test Suites" />
+  <img src="https://img.shields.io/badge/tests-108_suites-3fb950?style=flat-square&labelColor=121316" alt="108 Test Suites" />
   <img src="https://img.shields.io/badge/UI-EN_%2F_RU-f04848?style=flat-square&labelColor=121316" alt="Bilingual EN and RU" />
 </p>
 
@@ -136,7 +136,7 @@ antigravity-model-router/
 ├── core/                      # 60 core / 73 total ESM modules (gpu/, progress/, ram/)
 ├── sidecars/panel/            # 7-tab Crimson Rail Control Panel & Project Map
 ├── skills/                    # 16 built-in skills & deterministic scripts
-├── tests/                     # 107 automated test suites (node:test)
+├── tests/                     # 108 automated test suites (node:test)
 ├── docs/                      # Real engine media captures & interactive HTML5 demo
 └── rules/ / agents/           # Autopilot rules (AGENTS.md) & @verifier agent
 ```
