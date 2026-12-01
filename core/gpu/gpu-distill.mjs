@@ -757,10 +757,129 @@ export async function distillLocalFile(rawOpts = {}) {
           const CHUNK_SIZE = 256 * 1024;
           const readBuf = Buffer.alloc(CHUNK_SIZE);
           let pos = 0;
-          let curLine = 1;
-          let carry = '';
-          const collected = [];
-          let collectedBytes = 0;
+          const sliceUtf8ToMaxBytes = (str, maxBytes) => {
+            if (maxBytes <= 0 || !str) return '';
+            const totalBytes = Buffer.byteLength(str, 'utf8');
+            if (totalBytes <= maxBytes) return str;
+            if (totalBytes === str.length) return str.slice(0, maxBytes);
+            const buf = Buffer.from(str, 'utf8');
+            let cut = Math.min(maxBytes, buf.length);
+            while (cut > 0 && (buf[cut] & 0xc0) === 0x80) {
+              cut--;
+            }
+            return buf.subarray(0, cut).toString('utf8');
+          };
+          const createBoundedLineCollector = () => {
+            let curLine = 1;
+            const carryParts = [];
+            let carryBytes = 0;
+            const collected = [];
+            let collectedBytes = 0;
+            let truncated = false;
+            let pendingCr = false;
+
+            const flushCurrentLine = (addNewlineByte) => {
+              const lineStr = carryParts.length === 0
+                ? ''
+                : (carryParts.length === 1 ? carryParts[0] : carryParts.join(''));
+              collected.push(lineStr);
+              collectedBytes += carryBytes + (addNewlineByte ? 1 : 0);
+              carryParts.length = 0;
+              carryBytes = 0;
+              if (collectedBytes >= MAX_FULL_READ_BYTES) {
+                truncated = true;
+              }
+            };
+
+            const appendToCarry = (seg) => {
+              if (!seg || truncated) return;
+              const remaining = MAX_FULL_READ_BYTES - (collectedBytes + carryBytes);
+              if (remaining <= 0) {
+                if (carryParts.length > 0) flushCurrentLine(false);
+                truncated = true;
+                return;
+              }
+              const segBytes = Buffer.byteLength(seg, 'utf8');
+              if (segBytes <= remaining) {
+                carryParts.push(seg);
+                carryBytes += segBytes;
+                return;
+              }
+              const clipped = sliceUtf8ToMaxBytes(seg, remaining);
+              if (clipped) {
+                carryParts.push(clipped);
+                carryBytes += Buffer.byteLength(clipped, 'utf8');
+              }
+              if (carryParts.length > 0) {
+                flushCurrentLine(false);
+              }
+              truncated = true;
+            };
+
+            const pushChunk = (chunkStr) => {
+              if (!chunkStr || curLine > eReq || truncated) return;
+              const len = chunkStr.length;
+              let idx = 0;
+              if (pendingCr) {
+                pendingCr = false;
+                if (chunkStr.charCodeAt(0) === 10) {
+                  if (curLine >= sReq) {
+                    flushCurrentLine(true);
+                  }
+                  curLine++;
+                  idx = 1;
+                } else if (curLine >= sReq) {
+                  appendToCarry('\r');
+                }
+              }
+              while (idx < len && curLine <= eReq && !truncated) {
+                const nl = chunkStr.indexOf('\n', idx);
+                if (nl === -1) {
+                  let tailEnd = len;
+                  if (chunkStr.charCodeAt(len - 1) === 13) {
+                    pendingCr = true;
+                    tailEnd = len - 1;
+                  }
+                  // Discard skipped pre-startLine chunks instead of buffering in carry
+                  if (curLine >= sReq && tailEnd > idx) {
+                    appendToCarry(chunkStr.slice(idx, tailEnd));
+                  }
+                  break;
+                }
+                const segEnd = (nl > idx && chunkStr.charCodeAt(nl - 1) === 13) ? nl - 1 : nl;
+                if (curLine >= sReq) {
+                  if (segEnd > idx) {
+                    appendToCarry(chunkStr.slice(idx, segEnd));
+                  }
+                  if (!truncated) {
+                    flushCurrentLine(true);
+                  }
+                }
+                curLine++;
+                idx = nl + 1;
+              }
+            };
+
+            const finish = () => {
+              if (pendingCr && !truncated) {
+                pendingCr = false;
+                if (curLine >= sReq && curLine <= eReq) {
+                  appendToCarry('\r');
+                }
+              }
+              if (!truncated && carryParts.length > 0 && curLine >= sReq && curLine <= eReq) {
+                flushCurrentLine(false);
+              }
+            };
+
+            return {
+              pushChunk,
+              finish,
+              isDone: () => curLine > eReq || truncated,
+              getResult: () => ({ collected, truncated }),
+            };
+          };
+
           const probeBytes = readSync(fd, readBuf, 0, Math.min(4096, st.size), 0);
           const probeRes = decodeTextBufferAutoUtf(readBuf.subarray(0, probeBytes), 4096);
           if (!probeRes.ok) {
@@ -770,32 +889,26 @@ export async function distillLocalFile(rawOpts = {}) {
             chunkedSliceAttempted = true;
             pos = probeRes.encoding === 'utf8-bom' ? 3 : 0;
             const decoder = new StringDecoder('utf8');
-            while (pos < st.size && curLine <= eReq && collectedBytes < MAX_FULL_READ_BYTES) {
+            const collector = createBoundedLineCollector();
+            while (pos < st.size && !collector.isDone()) {
               const n = readSync(fd, readBuf, 0, Math.min(CHUNK_SIZE, st.size - pos), pos);
               if (n <= 0) break;
               pos += n;
               const chunkStr = decoder.write(readBuf.subarray(0, n)) + (pos >= st.size ? decoder.end() : '');
-              const str = carry + chunkStr;
-              const parts = str.split(/\r?\n/);
-              carry = pos < st.size ? (parts.pop() ?? '') : '';
-              for (const ln of parts) {
-                if (curLine >= sReq && curLine <= eReq) {
-                  collected.push(ln);
-                  collectedBytes += Buffer.byteLength(ln, 'utf8') + 1;
-                  if (collectedBytes >= MAX_FULL_READ_BYTES) break;
-                }
-                curLine++;
-              }
+              collector.pushChunk(chunkStr);
             }
-            const trailing = decoder.end();
-            if (trailing) carry += trailing;
-            if (carry && curLine >= sReq && curLine <= eReq && collectedBytes < MAX_FULL_READ_BYTES) {
-              collected.push(carry);
+            if (!collector.isDone()) {
+              const trailing = decoder.end();
+              if (trailing) collector.pushChunk(trailing);
             }
+            collector.finish();
+            const { collected, truncated } = collector.getResult();
             if (collected.length === 0) {
               sliceOutOfRange = true;
             } else {
-              rawText = collected.join('\n');
+              rawText = truncated
+                ? `${collected.join('\n')}\n... [TRUNCATED SLICE ${sliceRangeLabel}: exceeded ${MAX_FULL_READ_BYTES} bytes] ...`
+                : collected.join('\n');
               lineStartOffset = sReq;
             }
           } else if (probeRes.encoding === 'utf16le' || probeRes.encoding === 'utf16be') {
@@ -807,8 +920,9 @@ export async function distillLocalFile(rawOpts = {}) {
                 (isBe && readBuf[0] === 0xfe && readBuf[1] === 0xff));
             pos = hasBom ? 2 : 0;
             const decoder = new StringDecoder('utf16le');
+            const collector = createBoundedLineCollector();
             let oddByteCarry = null;
-            while (pos < st.size && curLine <= eReq && collectedBytes < MAX_FULL_READ_BYTES) {
+            while (pos < st.size && !collector.isDone()) {
               const n = readSync(fd, readBuf, 0, Math.min(CHUNK_SIZE, st.size - pos), pos);
               if (n <= 0) break;
               pos += n;
@@ -833,27 +947,20 @@ export async function distillLocalFile(rawOpts = {}) {
                 decodeSlice = swapped;
               }
               const chunkStr = decoder.write(decodeSlice) + (pos >= st.size ? decoder.end() : '');
-              const str = carry + chunkStr;
-              const parts = str.split(/\r?\n/);
-              carry = pos < st.size ? (parts.pop() ?? '') : '';
-              for (const ln of parts) {
-                if (curLine >= sReq && curLine <= eReq) {
-                  collected.push(ln);
-                  collectedBytes += Buffer.byteLength(ln, 'utf8') + 1;
-                  if (collectedBytes >= MAX_FULL_READ_BYTES) break;
-                }
-                curLine++;
-              }
+              collector.pushChunk(chunkStr);
             }
-            const trailing = decoder.end();
-            if (trailing) carry += trailing;
-            if (carry && curLine >= sReq && curLine <= eReq && collectedBytes < MAX_FULL_READ_BYTES) {
-              collected.push(carry);
+            if (!collector.isDone()) {
+              const trailing = decoder.end();
+              if (trailing) collector.pushChunk(trailing);
             }
+            collector.finish();
+            const { collected, truncated } = collector.getResult();
             if (collected.length === 0) {
               sliceOutOfRange = true;
             } else {
-              rawText = collected.join('\n');
+              rawText = truncated
+                ? `${collected.join('\n')}\n... [TRUNCATED SLICE ${sliceRangeLabel}: exceeded ${MAX_FULL_READ_BYTES} bytes] ...`
+                : collected.join('\n');
               lineStartOffset = sReq;
             }
           } else {

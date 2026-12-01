@@ -928,9 +928,10 @@ export function readCachedSentinelSnapshot(wsPath = '', stateOverride = null, { 
 }
 
 export class BackgroundSentinel {
-  constructor({ cacheDir = '', stateOverride = null } = {}) {
+  constructor({ cacheDir = '', stateOverride = null, execFileSyncFn = null } = {}) {
     this._customCacheDir = cacheDir && cacheDir !== DEFAULT_CACHE_DIR ? String(cacheDir) : '';
     this.stateOverride = stateOverride;
+    this._execFileSync = typeof execFileSyncFn === 'function' ? execFileSyncFn : execFileSync;
     this.lastActivityTs = Date.now();
     this.lastPreemptTs = 0;
     this.p0LeaseUntilTs = 0;
@@ -1287,7 +1288,7 @@ export class BackgroundSentinel {
       const base = path.posix.basename(relPath).toLowerCase();
       if (!base.startsWith('tsconfig') && !base.endsWith('.jsonc')) {
         try {
-          JSON.parse(text);
+          JSON.parse(text.replace(/^\uFEFF/, ''));
         } catch (err) {
           result = { valid: false, error: `Invalid JSON in ${relPath}: ${err.message}` };
         }
@@ -1302,7 +1303,7 @@ export class BackgroundSentinel {
         }
       } else {
         try {
-          execFileSync(process.execPath, ['--input-type=module', '--check'], {
+          this._execFileSync(process.execPath, ['--input-type=module', '--check'], {
             input: text,
             encoding: 'utf8',
             timeout: 1500,
@@ -1310,6 +1311,16 @@ export class BackgroundSentinel {
             stdio: ['pipe', 'pipe', 'pipe'],
           });
         } catch (err) {
+          // Transient timeout/signal/spawn failures must not poison the deterministic syntax cache
+          const isTransient =
+            err?.code === 'ETIMEDOUT' ||
+            err?.killed === true ||
+            Boolean(err?.signal) ||
+            err?.status === null ||
+            typeof err?.status !== 'number';
+          if (isTransient) {
+            return { valid: true, error: '', transient: true };
+          }
           const stderr = String(err?.stderr || err?.message || '').trim();
           const firstErr =
             stderr

@@ -355,7 +355,8 @@ test('3D.1 AUD-120, AUD-119 & AUD-118: SBFL relative paths, non-string Bitap gua
   const skimmed = skimAstBranchesWithBraceBalance(fnWithMultiAndChained, 'fallback', { maxLines: 16 });
   assert.equal(skimmed.ok, true);
   assert.equal(skimmed.braceBalanced, true);
-  assert.doesNotMatch(skimmed.formatted, /\/\* \.\.\. \[lines .* folded[\s\S]*\belse\b/);
+  assert.match(skimmed.formatted, /\bif\s*\(flag\)\s*\{[\s\S]*\belse\s*\{/);
+  assert.doesNotMatch(skimmed.formatted, /\/\* \.\.\. \[lines .* folded[^\n]*\*\/\s*(?:\/\/[^\n]*\s*)?\belse\b/);
 });
 
 // =============================================================================

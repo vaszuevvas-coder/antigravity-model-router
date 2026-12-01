@@ -13,6 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { checkFileSecurity } from './security-guard.mjs';
 
 const DEFAULT_IDLE_UNLOAD_MS = 10 * 60 * 1000;
+const DEFAULT_INIT_TIMEOUT_MS = 10 * 1000;
 const DISCOVERY_CACHE_TTL_MS = 30 * 1000;
 const MAX_OPEN_DOCS = 128;
 const HEADER_DELIM_CRLF = Buffer.from('\r\n\r\n', 'ascii');
@@ -510,13 +511,15 @@ function normalizeLocations(wsRoot, rawLocs) {
 }
 
 class LspSession {
-  constructor({ wsRoot, langGroup, serverCmd, idleUnloadMs, spawnFn, onDispose }) {
+  constructor({ wsRoot, langGroup, serverCmd, idleUnloadMs, initTimeoutMs, spawnFn, onDispose }) {
     this.wsRoot = resolve(wsRoot);
     this.rootUri = filePathToUri(this.wsRoot);
     this.langGroup = langGroup;
     this.serverName = serverCmd.serverName;
     this.serverCmd = serverCmd;
     this.idleUnloadMs = Math.max(500, Number(idleUnloadMs) || DEFAULT_IDLE_UNLOAD_MS);
+    this.hasCustomInitTimeout = initTimeoutMs !== undefined && initTimeoutMs !== null;
+    this.initTimeoutMs = clampNum(initTimeoutMs, 200, 60_000, DEFAULT_INIT_TIMEOUT_MS);
     this.spawnFn = typeof spawnFn === 'function' ? spawnFn : spawn;
     this.onDispose = typeof onDispose === 'function' ? onDispose : () => {};
 
@@ -579,12 +582,20 @@ class LspSession {
     this.openDocs.set(key, doc);
   }
 
-  async ensureStarted(timeoutMs = 1500) {
+  async ensureStarted(timeoutMs = 1500, opts = {}) {
     if (this.disposed) return false;
     if (this.initialized && this.proc && !this.proc.killed) return true;
     if (this.initPromise) {
       return await this._raceTimeout(this.initPromise, timeoutMs, false);
     }
+
+    const safeOpts = asObj(opts);
+    const hasExplicitInitTimeout = safeOpts.initTimeoutMs !== undefined && safeOpts.initTimeoutMs !== null;
+    const initBudgetMs = hasExplicitInitTimeout
+      ? clampNum(safeOpts.initTimeoutMs, 200, 60_000, this.initTimeoutMs)
+      : (this.hasCustomInitTimeout
+          ? this.initTimeoutMs
+          : Math.max(this.initTimeoutMs, (Number(timeoutMs) || 0) + 1000));
 
     this.initPromise = (async () => {
       let spawnedProc = null;
@@ -651,7 +662,7 @@ class LspSession {
               workspace: { workspaceFolders: true },
             },
           },
-          Math.max(400, Math.min(4000, timeoutMs + 500))
+          initBudgetMs
         );
         if (!initRes || this.disposed) {
           if (spawnedProc) this._terminateProc(spawnedProc);
@@ -912,6 +923,8 @@ export class LspBridgeManager {
   constructor(opts = {}) {
     const safeOpts = asObj(opts);
     this.idleUnloadMs = Math.max(500, Number(safeOpts.idleUnloadMs) || DEFAULT_IDLE_UNLOAD_MS);
+    this.hasCustomInitTimeout = safeOpts.initTimeoutMs !== undefined && safeOpts.initTimeoutMs !== null;
+    this.initTimeoutMs = clampNum(safeOpts.initTimeoutMs, 200, 60_000, DEFAULT_INIT_TIMEOUT_MS);
     this.serverCmdOverride = safeOpts.serverCmdOverride || null;
     this.spawnFn = typeof safeOpts.spawnFn === 'function' ? safeOpts.spawnFn : null;
     this.sessions = new Map(); // `${normWs}::${langGroup}` -> LspSession
@@ -953,6 +966,9 @@ export class LspBridgeManager {
         langGroup,
         serverCmd: cmd,
         idleUnloadMs: opts.idleUnloadMs || this.idleUnloadMs,
+        initTimeoutMs: opts.initTimeoutMs !== undefined && opts.initTimeoutMs !== null
+          ? opts.initTimeoutMs
+          : (this.hasCustomInitTimeout ? this.initTimeoutMs : undefined),
         spawnFn: opts.spawnFn || this.spawnFn,
         onDispose: () => {
           if (this.sessions.get(key) === session) {
@@ -1047,7 +1063,9 @@ export class LspBridgeManager {
       };
     }
 
-    const ready = await session.ensureStarted(Math.max(25, timeoutMs - 10));
+    const ready = await session.ensureStarted(Math.max(25, timeoutMs - 10), {
+      initTimeoutMs: safeOpts.initTimeoutMs,
+    });
     if (!ready) {
       return {
         ok: true,
@@ -1125,7 +1143,9 @@ export class LspBridgeManager {
     const session = await this._getOrStartSession(absRoot, langInfo.langGroup, safeOpts);
     if (!session) return { ok: false, available: false, filePath: relPath, hover: '', definitions: [], references: [] };
 
-    const ready = await session.ensureStarted(Math.max(80, Math.floor(timeoutMs * 0.6)));
+    const ready = await session.ensureStarted(Math.max(80, Math.floor(timeoutMs * 0.6)), {
+      initTimeoutMs: safeOpts.initTimeoutMs,
+    });
     if (!ready) return { ok: false, available: true, warming: true, filePath: relPath, hover: '', definitions: [], references: [] };
 
     const docText = this._readTargetText(absFile, safeOpts.contentText);
@@ -1193,7 +1213,9 @@ export class LspBridgeManager {
     const session = await this._getOrStartSession(absRoot, langInfo.langGroup, safeOpts);
     if (!session) return { ok: false, available: false, filePath: relPath, actions: [], appliedText: '' };
 
-    const ready = await session.ensureStarted(Math.max(80, Math.floor(timeoutMs * 0.6)));
+    const ready = await session.ensureStarted(Math.max(80, Math.floor(timeoutMs * 0.6)), {
+      initTimeoutMs: safeOpts.initTimeoutMs,
+    });
     if (!ready) return { ok: false, available: true, warming: true, filePath: relPath, actions: [], appliedText: '' };
 
     const docText = this._readTargetText(absFile, safeOpts.contentText);

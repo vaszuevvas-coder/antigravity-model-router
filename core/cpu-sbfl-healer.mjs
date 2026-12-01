@@ -660,18 +660,23 @@ function stripStringsAndLineComments(line = '') {
   return stripStringsAndCommentsStateful(line, { inBlockComment: false, inTemplate: false, tplStack: [] });
 }
 
-function countBraceDelta(lineArr = []) {
+function analyzeBraceAndLexicalState(lineArr = []) {
   let delta = 0;
   const scanState = { inBlockComment: false, inTemplate: false, tplStack: [] };
   for (const l of lineArr) {
-    if (/^\s*\/\*\s*\.\.\.\s*\[lines\s+\d+-\d+\s+folded/.test(l)) continue;
     const clean = stripStringsAndCommentsStateful(l, scanState);
     for (const ch of clean) {
       if (ch === '{') delta++;
       else if (ch === '}') delta--;
     }
   }
-  return delta;
+  return {
+    delta,
+    inBlockComment: scanState.inBlockComment,
+    inTemplate: scanState.inTemplate,
+    tplDepth: scanState.tplStack.length,
+    balancedLexical: !scanState.inBlockComment && !scanState.inTemplate && scanState.tplStack.length === 0,
+  };
 }
 
 /**
@@ -719,7 +724,8 @@ export function skimAstBranchesWithBraceBalance(codeText = '', query = '', { max
       else if (ch === '}') baseDepth--;
     }
     headerEnd = i + 1;
-    if (clean.includes('{') && baseDepth > 0 && parenDepth === 0) break;
+    const headerLexicalClean = !scanState.inBlockComment && !scanState.inTemplate && scanState.tplStack.length === 0;
+    if (clean.includes('{') && baseDepth > 0 && parenDepth === 0 && headerLexicalClean) break;
   }
 
   const tailStart = Math.max(headerEnd, lines.length - 1);
@@ -734,6 +740,7 @@ export function skimAstBranchesWithBraceBalance(codeText = '', query = '', { max
     braceDelta: 0,
     hasCode: false,
     hasDoStart: false,
+    forceKeep: false,
   });
   let cur = newRegion(headerEnd);
 
@@ -762,14 +769,16 @@ export function skimAstBranchesWithBraceBalance(codeText = '', query = '', { max
     if (declMatch) cur.declaredVars.add(declMatch[1]);
     for (const id of clean.match(/[A-Za-z_$][A-Za-z0-9_$]{2,}/g) || []) cur.usedVars.add(id);
 
-    if (baseDepth === 0 && depth > 0) {
+    const inLexicalBlock = scanState.inBlockComment || scanState.inTemplate || scanState.tplStack.length > 0;
+
+    if (!inLexicalBlock && baseDepth === 0 && depth > 0) {
       regions.push(cur);
       baseDepth = depth;
       cur = newRegion(i + 1);
       continue;
     }
 
-    if (depth < baseDepth) {
+    if (!inLexicalBlock && depth < baseDepth) {
       regions.push(cur);
       baseDepth = Math.max(0, depth);
       cur = newRegion(i + 1);
@@ -792,13 +801,22 @@ export function skimAstBranchesWithBraceBalance(codeText = '', query = '', { max
     const chainedClause =
       /^(?:else\b|catch\b|finally\b)/.test(nextTrim) ||
       (cur.hasDoStart && /^while\b/.test(nextTrim));
-    const isBalancedBoundary = depth <= baseDepth && cur.braceDelta === 0 && !chainedClause;
+    const isBalancedBoundary =
+      !inLexicalBlock &&
+      depth <= baseDepth &&
+      cur.braceDelta === 0 &&
+      !chainedClause;
     if (isBalancedBoundary && (cur.lines.length >= 2 || clean.includes('}') || trimmedClean.endsWith(';'))) {
       regions.push(cur);
       cur = newRegion(i + 1);
     }
   }
-  if (cur.lines.length > 0) regions.push(cur);
+  if (cur.lines.length > 0) {
+    if (scanState.inBlockComment || scanState.inTemplate || scanState.tplStack.length > 0) {
+      cur.forceKeep = true;
+    }
+    regions.push(cur);
+  }
 
   for (const reg of regions) {
     const txt = reg.lines.join('\n').toLowerCase();
@@ -829,7 +847,7 @@ export function skimAstBranchesWithBraceBalance(codeText = '', query = '', { max
   const keepSet = new Set();
   let remaining = Math.max(4, budget - headerEnd - (lines.length - tailStart));
   for (const reg of regions) {
-    if (reg.braceDelta !== 0) {
+    if (reg.braceDelta !== 0 || reg.forceKeep) {
       keepSet.add(reg.start);
       remaining -= reg.lines.length;
     }
@@ -870,16 +888,16 @@ export function skimAstBranchesWithBraceBalance(codeText = '', query = '', { max
   for (let i = tailStart; i < lines.length; i++) out.push(lines[i]);
 
   const formatted = out.join('\n');
-  const origDelta = countBraceDelta(lines);
-  const outDelta = countBraceDelta(out);
-  if (origDelta !== outDelta) {
+  const origScan = analyzeBraceAndLexicalState(lines);
+  const outScan = analyzeBraceAndLexicalState(out);
+  if (origScan.delta !== outScan.delta || !outScan.balancedLexical) {
     return {
       ok: true,
       skimmed: false,
       originalLines: lines.length,
       keptLines: lines.length,
       savedChars: 0,
-      braceBalanced: true,
+      braceBalanced: origScan.delta === 0 && origScan.balancedLexical,
       formatted: raw,
     };
   }

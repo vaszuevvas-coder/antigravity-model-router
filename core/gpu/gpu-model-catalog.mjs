@@ -690,6 +690,8 @@ export function selectOptimalModelPairFromCatalog(
     }
   }
 
+  const hasValidPair = Boolean(bestPair);
+
   if (!bestPair) {
     const smallestChat = [...chatPool].sort((a, b) => a.estVramMb - b.estVramMb)[0];
     const smallestEmbed = [...embedPool].sort((a, b) => a.estVramMb - b.estVramMb)[0];
@@ -712,35 +714,76 @@ export function selectOptimalModelPairFromCatalog(
   let chosenChat = bestPair.chat;
   let chosenEmbed = bestPair.embed;
 
+  const getChatFootprintMb = (c) => (c?.estVramMb || 0) + (c?.kvHeadroomMb || 0);
+  const fitsWithinCap = (c, e) => Boolean(
+    c && e &&
+    (c.minCapMb || 0) <= cap &&
+    (e.minCapMb || 0) <= cap &&
+    getChatFootprintMb(c) + (e.estVramMb || 0) <= cap
+  );
+  const pickCompatibleEmbedForChat = (chatCandidate) => {
+    const remaining = cap - getChatFootprintMb(chatCandidate);
+    if (remaining <= 0) return null;
+    // Prefer already-downloaded compatible embedder, then best-scoring catalog embedder
+    const downloadedCompat = embedPool
+      .filter((e) => (e.minCapMb || 0) <= cap && downloadedSet.has(normalizeCatalogTag(e.tag)) && e.estVramMb <= remaining)
+      .sort((a, b) => (b.qualityScore - a.qualityScore) || (a.estVramMb - b.estVramMb));
+    if (downloadedCompat.length > 0) return downloadedCompat[0];
+    if (fitsWithinCap(chatCandidate, bestPair.embed)) return bestPair.embed;
+    const catalogCompat = embedPool
+      .filter((e) => (e.minCapMb || 0) <= cap && e.estVramMb <= remaining)
+      .sort((a, b) => (b.qualityScore - a.qualityScore) || (a.estVramMb - b.estVramMb));
+    return catalogCompat.length > 0 ? catalogCompat[0] : null;
+  };
+
   // Respect already-downloaded compatible catalog models to avoid redundant multi-GB downloads
-  if (downloadedSet.size > 0) {
+  if (downloadedSet.size > 0 && hasValidPair) {
     const idealChatInstalled = downloadedSet.has(normalizeCatalogTag(bestPair.chat.tag));
     if (!idealChatInstalled) {
       const prefNorm = preferredChat ? normalizeCatalogTag(preferredChat) : '';
-      const prefMatch = prefNorm
-        ? chatPool.find((c) => normalizeCatalogTag(c.tag) === prefNorm && downloadedSet.has(prefNorm) && c.estVramMb + (c.kvHeadroomMb || 0) + bestPair.embed.estVramMb <= cap)
+      const prefCandidate = prefNorm
+        ? chatPool.find((c) => normalizeCatalogTag(c.tag) === prefNorm && downloadedSet.has(prefNorm) && (c.minCapMb || 0) <= cap)
         : null;
-      if (prefMatch) {
-        chosenChat = prefMatch;
+      const prefEmbed = prefCandidate
+        ? (fitsWithinCap(prefCandidate, bestPair.embed) ? bestPair.embed : pickCompatibleEmbedForChat(prefCandidate))
+        : null;
+      if (prefCandidate && prefEmbed && fitsWithinCap(prefCandidate, prefEmbed)) {
+        chosenChat = prefCandidate;
+        chosenEmbed = prefEmbed;
       } else {
         const installedCatalogChats = chatPool
-          .filter((c) => downloadedSet.has(normalizeCatalogTag(c.tag)) && c.estVramMb + (c.kvHeadroomMb || 0) <= cap - 900)
+          .filter((c) => downloadedSet.has(normalizeCatalogTag(c.tag)) && (c.minCapMb || 0) <= cap)
           .sort((a, b) => b.qualityScore - a.qualityScore);
-        if (installedCatalogChats.length > 0 && (bestPair.chat.qualityScore - installedCatalogChats[0].qualityScore) <= 12) {
-          chosenChat = installedCatalogChats[0];
+        for (const candidate of installedCatalogChats) {
+          if ((bestPair.chat.qualityScore - candidate.qualityScore) > 12) break;
+          const compatEmbed = fitsWithinCap(candidate, bestPair.embed)
+            ? bestPair.embed
+            : pickCompatibleEmbedForChat(candidate);
+          if (!compatEmbed || !fitsWithinCap(candidate, compatEmbed)) continue;
+          const candidateScore = candidate.qualityScore * 3 + compatEmbed.qualityScore;
+          if ((bestPair.score - candidateScore) > 36) continue;
+          chosenChat = candidate;
+          chosenEmbed = compatEmbed;
+          break;
         }
       }
     }
 
-    const idealEmbedInstalled = downloadedSet.has(normalizeCatalogTag(bestPair.embed.tag));
-    if (!idealEmbedInstalled) {
-      const remainingForEmbed = cap - (chosenChat.estVramMb + (chosenChat.kvHeadroomMb || 0));
+    const chosenEmbedInstalled = downloadedSet.has(normalizeCatalogTag(chosenEmbed.tag));
+    if (!chosenEmbedInstalled) {
+      const remainingForEmbed = cap - getChatFootprintMb(chosenChat);
       const installedCatalogEmbeds = embedPool
-        .filter((e) => downloadedSet.has(normalizeCatalogTag(e.tag)) && e.estVramMb <= remainingForEmbed)
-        .sort((a, b) => b.qualityScore - a.qualityScore);
+        .filter((e) => (e.minCapMb || 0) <= cap && downloadedSet.has(normalizeCatalogTag(e.tag)) && e.estVramMb <= remainingForEmbed)
+        .sort((a, b) => (b.qualityScore - a.qualityScore) || (a.estVramMb - b.estVramMb));
       if (installedCatalogEmbeds.length > 0) {
         chosenEmbed = installedCatalogEmbeds[0];
       }
+    }
+
+    // Invariant guard: never exceed vramCapMb or minCapMb when a valid catalog pair exists
+    if (!fitsWithinCap(chosenChat, chosenEmbed)) {
+      chosenChat = bestPair.chat;
+      chosenEmbed = bestPair.embed;
     }
   }
 

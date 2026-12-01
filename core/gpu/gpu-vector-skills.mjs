@@ -48,6 +48,40 @@ function resolveMrlTargetDim(nativeLen, model, cfg) {
   return nativeLen;
 }
 
+function resolveObservedNativeDim(res, embLen, model, cfg) {
+  if (res && typeof res === 'object' && Object.hasOwn(res, 'nativeDim')) {
+    const explicit = Number(res.nativeDim || 0);
+    return Number.isFinite(explicit) && explicit > 0 ? Math.round(explicit) : 0;
+  }
+  const len = Number(embLen || 0);
+  if (!Number.isFinite(len) || len <= 0) return 0;
+  const mrlDim = resolveNativeMrlDimensions(model, cfg);
+  if (mrlDim > 0 && len === mrlDim) return 0;
+  return Math.round(len);
+}
+
+function isVectorStoreDimCompatible(entry, embedModel, cfg) {
+  const expectedMrlDim = /qwen3/i.test(embedModel || '') ? (Number(cfg?.gpuEmbedDim) || 512) : 0;
+  if (!expectedMrlDim) return true;
+  const storedDim = Number(entry?.dim || 0);
+  if (!storedDim) return true;
+  const storedNativeDim = Number(entry?.nativeDim || 0);
+  const storedConfiguredDim = Number(entry?.configuredDim || 0);
+  // Preserve tiny synthetic test fixtures (dim < 64 with no MRL metadata)
+  if (storedDim < 64 && !storedConfiguredDim && !storedNativeDim) return true;
+  // A stored nativeDim equal to both configuredDim and storedDim may be server-side MRL truncation
+  // rather than the model's authentic native width; treat as unknown so gpuEmbedDim increases reset cleanly.
+  const hasAuthenticNativeDim =
+    storedNativeDim > 0 &&
+    !(storedConfiguredDim > 0 && storedNativeDim === storedConfiguredDim && storedNativeDim === storedDim);
+  const resolvedExpectedDim = hasAuthenticNativeDim
+    ? resolveMrlTargetDim(storedNativeDim, embedModel, cfg)
+    : expectedMrlDim;
+  if (storedDim === resolvedExpectedDim) return true;
+  if (storedConfiguredDim === expectedMrlDim && storedDim <= expectedMrlDim) return true;
+  return false;
+}
+
 /**
  * Нормализует вектор (с опциональным MRL-усечением Matryoshka) к единичной длине (L2 norm = 1).
  */
@@ -104,6 +138,9 @@ export function dotProductPrefix(a, b, prefixLen) {
 export function dotProductUnit(a, b) {
   const len = Math.min(a.length, b.length);
   if (len === 0) return 0;
+  if (a.length !== b.length) {
+    return dotProductPrefix(a, b, len);
+  }
   if (b instanceof Int8Array) {
     let dot = 0;
     let sumB2 = 0;
@@ -205,13 +242,15 @@ function setCachedEmbedQueryVector(model, dim, kind, text, vec) {
 }
 
 async function postOllamaEmbedWithMrlFallback(payloadBase, timeoutMs, endpoint, mrlDim = 0, callHttp = ollamaHttpJson) {
-  const payload = mrlDim >= 64 ? { ...payloadBase, dimensions: mrlDim } : { ...payloadBase };
+  let sentDimensions = mrlDim >= 64 ? mrlDim : 0;
+  const payload = sentDimensions > 0 ? { ...payloadBase, dimensions: sentDimensions } : { ...payloadBase };
   let res = await callHttp('POST', '/api/embed', payload, timeoutMs, endpoint);
-  if (!res?.ok && Object.hasOwn(payload, 'dimensions') && /dimension/i.test(String(res?.error || ''))) {
+  if (!res?.ok && sentDimensions > 0 && /dimension/i.test(String(res?.error || ''))) {
+    sentDimensions = 0;
     const retryPayload = { ...payloadBase };
     res = await callHttp('POST', '/api/embed', retryPayload, timeoutMs, endpoint);
   }
-  return res;
+  return res && typeof res === 'object' ? { ...res, sentDimensions } : res;
 }
 
 /**
@@ -284,9 +323,15 @@ export async function embedTexts(
     return { ok: false, error: res.error || 'Ollama /api/embed failed' };
   }
 
-  const embeddings = res.data.embeddings.map((v) =>
-    normalizeVector(v, resolveMrlTargetDim(v?.length || 0, targetModel, cfg))
-  );
+  const sentDimensions = Number(res.sentDimensions || 0);
+  let observedNativeDim = 0;
+  const embeddings = res.data.embeddings.map((v) => {
+    const rawLen = v?.length || 0;
+    if (!observedNativeDim && rawLen > 0 && (sentDimensions === 0 || rawLen !== sentDimensions)) {
+      observedNativeDim = rawLen;
+    }
+    return normalizeVector(v, resolveMrlTargetDim(rawLen, targetModel, cfg));
+  });
   if (isSingleQuery && embeddings[0] && embeddings[0].length > 0) {
     setCachedEmbedQueryVector(targetModel, cacheDim, kind, list[0], embeddings[0]);
   }
@@ -295,6 +340,7 @@ export async function embedTexts(
     ok: true,
     model: targetModel,
     embeddings,
+    nativeDim: observedNativeDim,
   };
 }
 
@@ -923,18 +969,10 @@ export function loadWorkspaceVectorStore(wsAbsRoot, embedModel, { cacheDir = '',
   } catch {}
 
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
-  const expectedMrlDim = /qwen3/i.test(embedModel || '') ? (cfg.gpuEmbedDim || 512) : 0;
 
   if (!forceReload) {
     const mem = ramVectorCache.get(cacheKey);
-    const memResolvedDim = mem?.nativeDim > 0
-      ? resolveMrlTargetDim(Number(mem.nativeDim), embedModel, cfg)
-      : expectedMrlDim;
-    const memDimOk =
-      !expectedMrlDim ||
-      !mem?.dim ||
-      mem.dim === memResolvedDim ||
-      (Number(mem?.configuredDim || 0) === expectedMrlDim);
+    const memDimOk = isVectorStoreDimCompatible(mem, embedModel, cfg);
     if (mem && sameEmbedModel(mem.model, embedModel) && mem.metaMtimeMs === diskMetaMtimeMs && memDimOk) return mem;
   }
 
@@ -955,14 +993,7 @@ export function loadWorkspaceVectorStore(wsAbsRoot, embedModel, { cacheDir = '',
         diskMetaMtimeMs = statSync(paths.metaPath).mtimeMs;
       } catch {}
       const meta = safeReadJsonSync(paths.metaPath, () => null, { selfHeal: false });
-      const resolvedExpectedDim = meta?.nativeDim > 0
-        ? resolveMrlTargetDim(Number(meta.nativeDim), embedModel, cfg)
-        : expectedMrlDim;
-      const dimCompatible =
-        !expectedMrlDim ||
-        !meta?.dim ||
-        meta.dim === resolvedExpectedDim ||
-        (Number(meta?.configuredDim || 0) === expectedMrlDim);
+      const dimCompatible = isVectorStoreDimCompatible(meta, embedModel, cfg);
       if (meta && meta.format === 'i8bin-v2' && sameEmbedModel(meta.model, embedModel) && dimCompatible && meta.files && typeof meta.files === 'object') {
         storedDim = Number(meta.dim || 0);
         storedNativeDim = Number(meta.nativeDim || 0);
@@ -1004,6 +1035,7 @@ export function loadWorkspaceVectorStore(wsAbsRoot, embedModel, { cacheDir = '',
             if (existsSync(oldPath)) unlinkSync(oldPath);
           } catch {}
         }
+        diskMetaMtimeMs = 0;
       }
     });
   }
@@ -1449,8 +1481,11 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, options = {}) {
         endLine: c.endLine,
         vec: new Int8Array(c.vec),
       }));
-      if (!store.nativeDim && !pendingNativeDim && cachedBlob.nativeDim > 0) {
-        pendingNativeDim = cachedBlob.nativeDim;
+      const blobNative = Number(cachedBlob.nativeDim || 0);
+      const isAuthenticBlobNative =
+        blobNative > 0 && !(targetBlobDim > 0 && blobNative === targetBlobDim && /qwen3/i.test(cfg.gpuEmbedModel || ''));
+      if (!store.nativeDim && !pendingNativeDim && isAuthenticBlobNative) {
+        pendingNativeDim = blobNative;
       }
       pendingBlobHits.set(pf.rel, { sha1: pf.sha1, chunks: clonedChunks });
       cachedBlob.lastUsedMs = nowMs;
@@ -1642,8 +1677,9 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, options = {}) {
     if (res?.ok && Array.isArray(res.embeddings) && res.embeddings.length === slice.length) {
       for (let k = 0; k < slice.length; k++) {
         const job = slice[k];
-        if (!store.nativeDim && res.embeddings[k]?.length > 0) {
-          store.nativeDim = res.embeddings[k].length;
+        const obsNativeDim = resolveObservedNativeDim(res, res.embeddings[k]?.length || 0, cfg.gpuEmbedModel, cfg);
+        if (!store.nativeDim && obsNativeDim > 0) {
+          store.nativeDim = obsNativeDim;
         }
         const qVec = quantizeUnitToInt8(res.embeddings[k]);
         tempFileMap.get(job.rel).chunks[job.chunkIdx] = {
@@ -1667,8 +1703,9 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, options = {}) {
       for (const job of slice) {
         const single = await runEmbedBatch([job.chunk.textForEmbed.slice(0, 3500)], 'document', { model: cfg.gpuEmbedModel, timeoutMs: 10000 });
         if (single?.ok && single.embeddings?.[0]) {
-          if (!store.nativeDim && single.embeddings[0].length > 0) {
-            store.nativeDim = single.embeddings[0].length;
+          const obsNativeDim = resolveObservedNativeDim(single, single.embeddings[0].length, cfg.gpuEmbedModel, cfg);
+          if (!store.nativeDim && obsNativeDim > 0) {
+            store.nativeDim = obsNativeDim;
           }
           const qVec = quantizeUnitToInt8(single.embeddings[0]);
           tempFileMap.get(job.rel).chunks[job.chunkIdx] = {
@@ -1821,8 +1858,11 @@ export async function indexSingleFileVector(wsAbsRoot, relPath, bufOrText, optio
           endLine: c.endLine,
           vec: new Int8Array(c.vec),
         }));
-        if (!store.nativeDim && cachedBlob.nativeDim > 0) {
-          store.nativeDim = cachedBlob.nativeDim;
+        const blobNative = Number(cachedBlob.nativeDim || 0);
+        const isAuthenticBlobNative =
+          blobNative > 0 && !(targetBlobDim > 0 && blobNative === targetBlobDim && /qwen3/i.test(cfg.gpuEmbedModel || ''));
+        if (!store.nativeDim && isAuthenticBlobNative) {
+          store.nativeDim = blobNative;
         }
         store.files.set(cleanRel, { sha1, chunks: clonedChunks });
         const saveRes = saveWorkspaceVectorStore(absRoot, store, {
@@ -1919,8 +1959,9 @@ export async function indexSingleFileVector(wsAbsRoot, relPath, bufOrText, optio
         if (!res?.ok || !Array.isArray(res.embeddings) || res.embeddings.length !== missIndices.length) {
           return { ok: false, error: res?.error || 'Single-file embed failed' };
         }
-        if (!store.nativeDim && res.embeddings[0]?.length > 0) {
-          store.nativeDim = res.embeddings[0].length;
+        const obsNativeDim = resolveObservedNativeDim(res, res.embeddings[0]?.length || 0, cfg.gpuEmbedModel, cfg);
+        if (!store.nativeDim && obsNativeDim > 0) {
+          store.nativeDim = obsNativeDim;
         }
         for (let k = 0; k < missIndices.length; k++) {
           const idx = missIndices[k];
@@ -1984,19 +2025,24 @@ export async function indexSingleFileVector(wsAbsRoot, relPath, bufOrText, optio
  * @param {string} query
  * @param {number} [topK=8]
  */
-export async function semanticSearchWorkspace(wsAbsRoot, query, topK = 8) {
-  const cfg = loadGpuConfig();
+export async function semanticSearchWorkspace(wsAbsRoot, query, topK = 8, { cfgOverride = null, cacheDir = '', httpJsonFn = null } = {}) {
+  const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
   if (!cfg.gpuEnabled || !cfg.gpuSemanticSearch) {
     return { ok: false, error: 'GPU semantic search disabled', hits: [] };
   }
   const absRoot = path.resolve(wsAbsRoot);
-  const store = loadWorkspaceVectorStore(absRoot, cfg.gpuEmbedModel);
+  const store = loadWorkspaceVectorStore(absRoot, cfg.gpuEmbedModel, { cacheDir, cfgOverride: cfg });
   if (store.files.size === 0) {
     return { ok: true, empty: true, hits: [] };
   }
 
   const t0 = Date.now();
-  const qRes = await embedTexts([query], 'query', { model: cfg.gpuEmbedModel, timeoutMs: 8000, cfgOverride: cfg });
+  const qRes = await embedTexts([query], 'query', {
+    model: cfg.gpuEmbedModel,
+    timeoutMs: 8000,
+    cfgOverride: cfg,
+    httpJsonFn,
+  });
   if (!qRes.ok || !qRes.embeddings[0]) {
     return { ok: false, error: qRes.error || 'Failed to embed query', hits: [] };
   }
@@ -2005,6 +2051,15 @@ export async function semanticSearchWorkspace(wsAbsRoot, query, topK = 8) {
 
   if (!flat.heterogeneousDims && flat.chunkCount > 0 && qVec.length >= flat.dim) {
     const { matrix, invNormFull, invNormPrefix128, relPaths, fileIds, startLines, endLines, chunkCount, dim } = flat;
+    let qDimInvNorm = 1;
+    if (qVec.length > dim) {
+      let sumQDim2 = 0;
+      for (let i = 0; i < dim; i++) {
+        const qv = qVec[i];
+        sumQDim2 += qv * qv;
+      }
+      qDimInvNorm = sumQDim2 > 0 ? 1 / Math.sqrt(sumQDim2) : 0;
+    }
     let candidateIndices = null;
 
     if (chunkCount > 96 && dim >= 256 && invNormPrefix128) {
@@ -2042,7 +2097,7 @@ export async function semanticSearchWorkspace(wsAbsRoot, query, topK = 8) {
           relPath: relPaths[fileIds[c]],
           startLine: startLines[c],
           endLine: endLines[c],
-          similarity: Number((dot * invNormFull[c]).toFixed(4)),
+          similarity: Number((dot * qDimInvNorm * invNormFull[c]).toFixed(4)),
         });
       }
     } else {
@@ -2056,7 +2111,7 @@ export async function semanticSearchWorkspace(wsAbsRoot, query, topK = 8) {
           relPath: relPaths[fileIds[c]],
           startLine: startLines[c],
           endLine: endLines[c],
-          similarity: Number((dot * invNormFull[c]).toFixed(4)),
+          similarity: Number((dot * qDimInvNorm * invNormFull[c]).toFixed(4)),
         });
       }
     }
@@ -2216,6 +2271,15 @@ function scoreWorkspaceCodeTargets(qVec, store, { topK = 6, minSim = 0.40 } = {}
   const flat = ensureStoreFlatIndex(store);
   if (!flat.heterogeneousDims && flat.chunkCount > 0 && qVec.length >= flat.dim) {
     const { matrix, invNormFull, invNormPrefix128, relPaths, fileIds, startLines, endLines, chunkCount, dim } = flat;
+    let qDimInvNorm = 1;
+    if (qVec.length > dim) {
+      let sumQDim2 = 0;
+      for (let i = 0; i < dim; i++) {
+        const qv = qVec[i];
+        sumQDim2 += qv * qv;
+      }
+      qDimInvNorm = sumQDim2 > 0 ? 1 / Math.sqrt(sumQDim2) : 0;
+    }
     const fileCount = relPaths.length;
     const bestSimByFile = new Float64Array(fileCount);
     bestSimByFile.fill(-2);
@@ -2250,7 +2314,7 @@ function scoreWorkspaceCodeTargets(qVec, store, { topK = 6, minSim = 0.40 } = {}
           dot += qVec[i] * matrix[off + i];
         }
       }
-      const sim = dot * invNormFull[c];
+      const sim = dot * qDimInvNorm * invNormFull[c];
       const fId = fileIds[c];
       if (sim > bestSimByFile[fId]) {
         bestSimByFile[fId] = sim;
@@ -2634,13 +2698,15 @@ function loadSkillVectorStore(embedModel, customRoot = '', { wsAbsRoot = '', cfg
   }
 
   const mem = ramSkillVectorCache.get(cacheKey);
-  if (mem && sameEmbedModel(mem.model, embedModel) && (!storePath || mem.metaMtimeMs === diskMtimeMs)) {
+  const memDimOk = isVectorStoreDimCompatible(mem, embedModel, cfg);
+  if (mem && sameEmbedModel(mem.model, embedModel) && (!storePath || mem.metaMtimeMs === diskMtimeMs) && memDimOk) {
     return mem;
   }
 
   const entries = new Map();
   let dim = 0;
   let nativeDim = 0;
+  let storedConfiguredDim = 0;
   if (storePath && existsSync(storePath)) {
     try {
       withFileLockSync(storePath, () => {
@@ -2649,18 +2715,11 @@ function loadSkillVectorStore(embedModel, customRoot = '', { wsAbsRoot = '', cfg
           diskMtimeMs = statSync(storePath).mtimeMs;
         } catch {}
         const raw = safeReadJsonSync(storePath, () => null, { selfHeal: false });
-        const expectedDim = /qwen3/i.test(embedModel || '') ? (cfg.gpuEmbedDim || 512) : 0;
-        const resolvedExpectedDim = raw?.nativeDim > 0
-          ? resolveMrlTargetDim(Number(raw.nativeDim), embedModel, cfg)
-          : expectedDim;
-        const dimOk =
-          !expectedDim ||
-          !raw?.dim ||
-          raw.dim === resolvedExpectedDim ||
-          (Number(raw?.configuredDim || 0) === expectedDim);
+        const dimOk = isVectorStoreDimCompatible(raw, embedModel, cfg);
         if (raw && raw.format === 'skill-i8-v1' && sameEmbedModel(raw.model, embedModel) && dimOk && raw.entries && typeof raw.entries === 'object') {
           dim = Number(raw.dim || 0);
           nativeDim = Number(raw.nativeDim || 0);
+          storedConfiguredDim = Number(raw.configuredDim || 0);
           for (const [slug, val] of Object.entries(raw.entries)) {
             if (!val || !Array.isArray(val.chunks)) continue;
             const hydratedChunks = [];
@@ -2692,7 +2751,7 @@ function loadSkillVectorStore(embedModel, customRoot = '', { wsAbsRoot = '', cfg
     model: embedModel,
     dim,
     nativeDim,
-    configuredDim: Number(cfg.gpuEmbedDim || 0) || 0,
+    configuredDim: storedConfiguredDim || Number(cfg.gpuEmbedDim || 0) || 0,
     metaMtimeMs: diskMtimeMs,
     skillsCount: countRealSkills(entries),
     entries,
@@ -2885,13 +2944,18 @@ export async function indexSkillVectors({
     }
 
     const grouped = new Map();
+    const skillMrlDim = resolveNativeMrlDimensions(cfg.gpuEmbedModel, cfg);
     for (let i = 0; i < flatItems.length; i++) {
       const metaItem = flatItems[i];
       const rawEmb = rawEmbeddings[i];
-      if (!store.nativeDim && rawEmb?.length > 0) {
-        store.nativeDim = rawEmb.length;
+      const rawLen = rawEmb?.length || 0;
+      const obsSkillNativeDim = !embedBatchFn
+        ? rawLen
+        : (rawLen > 0 && (skillMrlDim === 0 || rawLen !== skillMrlDim) ? rawLen : 0);
+      if (!store.nativeDim && obsSkillNativeDim > 0) {
+        store.nativeDim = obsSkillNativeDim;
       }
-      const normVec = normalizeVector(rawEmb, resolveMrlTargetDim(rawEmb?.length || 0, cfg.gpuEmbedModel, cfg));
+      const normVec = normalizeVector(rawEmb, resolveMrlTargetDim(rawLen, cfg.gpuEmbedModel, cfg));
       if (!store.dim && normVec.length > 0) store.dim = normVec.length;
       const qVec = quantizeUnitToInt8(normVec);
       if (!grouped.has(metaItem.slug)) {

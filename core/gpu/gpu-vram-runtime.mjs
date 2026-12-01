@@ -1727,6 +1727,7 @@ export function getGpuPullJobStatus() {
 export function cancelGpuPullJob() {
   activePullJob.cancelRequested = true;
   activePullJob.startToken = null;
+  activePullJob.token = null;
   if (activePullJob.childProc && !activePullJob.childProc.killed) {
     try {
       activePullJob.childProc.kill();
@@ -2212,6 +2213,9 @@ export async function pullSingleOllamaModelWithFallback(
         error: formatCompactPullError(r2?.error || (isEn ? 'Hugging Face download failed' : 'Ошибка загрузки с Hugging Face'), 240),
       };
     }
+    if (checkCancelled?.()) {
+      return { ok: false, cancelled: true, model: cleanName, hfAvailable: true, error: cancelledMsg };
+    }
     const rCp = await runStep(['cp', hfTag, cleanName], { manifestTimeoutMs: 30000 });
     if (!rCp?.ok) {
       return {
@@ -2283,7 +2287,8 @@ export async function startGpuCascadePull({
   const startToken = Symbol('pull-start');
   activePullJob.startToken = startToken;
   activePullJob.starting = true;
-  activePullJob.cancelRequested = false;
+  // Invalidate any unwinding previous runLoop before awaiting its loopPromise
+  activePullJob.token = null;
 
   let cfg;
   let pullLang;
@@ -2295,9 +2300,11 @@ export async function startGpuCascadePull({
     if (activePullJob.loopPromise) {
       await activePullJob.loopPromise.catch(() => {});
     }
-    if (activePullJob.cancelRequested || activePullJob.startToken !== startToken) {
+    if (activePullJob.startToken !== startToken) {
       return getGpuPullJobStatus();
     }
+    // Only clear cancelRequested after the previous loopPromise has fully unwound
+    activePullJob.cancelRequested = false;
     cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
     pullLang = normalizeLang(lang || cfg.uiLanguage || readActiveUiLanguage(), 'en');
     isEnPull = pullLang === 'en';
@@ -2519,10 +2526,12 @@ export async function startGpuCascadePull({
                 httpJsonFn,
                 lang: pullLang,
               });
+              if (activePullJob.token !== jobToken) return;
               activePullJob.status.realityCheck = rc;
             } catch {}
           }
         }
+        if (activePullJob.token !== jobToken) return;
         activePullJob.status.statusText = isEnPull
           ? `Done: downloaded ${activePullJob.status.completedCount}/${items.length} models ✓`
           : `Готово: загружено ${activePullJob.status.completedCount}/${items.length} моделей ✓`;
@@ -2648,20 +2657,27 @@ export async function verifyPulledModelRealityCheck({
       }
       if (!probeOk) probeError = String(embRes?.error || 'embed_probe_failed');
     } else {
-      const genRes = await callHttp(
-        'POST',
-        '/api/generate',
-        {
-          model: cleanName,
-          prompt: 'Reply OK',
-          stream: false,
-          think: false,
-          options: { num_predict: 8, temperature: 0 },
-          keep_alive: '3m',
-        },
-        15000
-      );
-      latencyMs = Math.max(1, Date.now() - startedAt);
+      const supportsThinking = capabilities.length > 0
+        ? (capabilities.includes('thinking') || capabilities.includes('reasoning'))
+        : FALLBACK_REASONING_MODEL_RE.test(cleanName);
+      const genBody = {
+        model: cleanName,
+        prompt: 'Reply OK',
+        stream: false,
+        options: { num_predict: 8, temperature: 0 },
+        keep_alive: '3m',
+      };
+      if (supportsThinking) {
+        genBody.think = false;
+      }
+      let attemptStartedAt = Date.now();
+      let genRes = await callHttp('POST', '/api/generate', genBody, 15000);
+      if (!genRes?.ok && Object.hasOwn(genBody, 'think') && /think/i.test(String(genRes?.error || ''))) {
+        const { think: _omitThink, ...retryBody } = genBody;
+        attemptStartedAt = Date.now();
+        genRes = await callHttp('POST', '/api/generate', retryBody, 15000);
+      }
+      latencyMs = Math.max(1, Date.now() - attemptStartedAt);
       probeOk = Boolean(genRes?.ok && genRes?.data);
       if (probeOk) {
         const evalCount = Number(genRes.data.eval_count || 0);

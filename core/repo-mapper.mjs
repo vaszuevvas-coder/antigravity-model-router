@@ -384,8 +384,8 @@ export function extractFileSymbols(ext, content) {
     return { imports: [], symbols };
   }
 
-  // Маскируем блочные комментарии с сохранением номеров строк
-  const cleanContent = maskBlockComments(content);
+  // Skip C/JS block-comment masking for Python so `# dist/*` or `src/*.py` globs are preserved
+  const cleanContent = ext === '.py' ? content : maskBlockComments(content);
   const lines = cleanContent.split(/\r?\n/);
 
   if (ext === '.js' || ext === '.mjs' || ext === '.cjs' || ext === '.ts' || ext === '.tsx' || ext === '.jsx' || ext === '.mts' || ext === '.cts') {
@@ -959,7 +959,7 @@ function computePythonEndLine(rawLines, startLineIndex, totalLines, signatureEnd
 export function extractFileSymbolsWithRanges(ext, content, options = {}) {
   if (!content || typeof content !== 'string') return [];
 
-  const cleanContent = maskBlockComments(content);
+  const cleanContent = ext === '.py' ? content : maskBlockComments(content);
   const rawLines = cleanContent.split(/\r?\n/);
   const totalLines = rawLines.length;
   const maxBlockLines = Number.isFinite(Number(options?.maxBlockLines)) && Number(options.maxBlockLines) > 0
@@ -1586,7 +1586,7 @@ function buildDependencyGraph(filesIndex, absRootDir) {
 
     for (const imp of item.imports || []) {
       if (!imp || typeof imp !== 'string') continue;
-      const cleanImp = imp.split('?')[0].split('#')[0].trim().replace(/\\/g, '/');
+      const cleanImp = imp.split('?')[0].replace(/(?<=.)#.*$/, '').trim().replace(/\\/g, '/');
       if (!cleanImp || cleanImp.startsWith('node:')) continue;
 
       // 1. Относительный импорт (./ или ../)
@@ -2355,7 +2355,7 @@ export function getCachedRepoMap(rootDir, forceRefreshOrOpts = false) {
 export function extractExportedSymbols(ext, content) {
   if (!content || typeof content !== 'string') return [];
   const symbols = new Set();
-  const cleanContent = maskBlockComments(content);
+  const cleanContent = ext === '.py' ? content : maskBlockComments(content);
   const lines = cleanContent.split(/\r?\n/);
 
   const jsTsExts = ['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.mts', '.cts'];
@@ -2469,7 +2469,7 @@ function doesImportMatchTarget(
   samePath,
   endsWithPath
 ) {
-  const cleanImp = String(cleanImpRaw || '').split('?')[0].split('#')[0].trim();
+  const cleanImp = String(cleanImpRaw || '').split('?')[0].replace(/(?<=.)#.*$/, '').trim();
   if (!cleanImp) return false;
 
   // Python relative imports: `from .helpers import calc` or `from ..pkg import mod`
@@ -2547,7 +2547,7 @@ function doesImportMatchTarget(
   if (aliasStripped !== cleanImp && aliasStripped) {
     if (matchSpecifierAgainstRelPath(aliasStripped)) return true;
     if (
-      (cleanImp.startsWith('@/') || cleanImp.startsWith('~/')) &&
+      (cleanImp.startsWith('@/') || cleanImp.startsWith('~/') || cleanImp.startsWith('#/')) &&
       matchSpecifierAgainstRelPath('src/' + aliasStripped)
     ) {
       return true;
@@ -3290,7 +3290,7 @@ export function verifyImportContracts(rootDir, editedFilePath, options = {}) {
     while ((impMatch = importRegex.exec(maskedDepContent)) !== null) {
       const importBody = impMatch[1];
       const specifier = impMatch[2].trim();
-      const cleanSpec = specifier.split('?')[0].split('#')[0].trim().replace(/\\/g, '/');
+      const cleanSpec = specifier.split('?')[0].replace(/(?<=.)#.*$/, '').trim().replace(/\\/g, '/');
 
       let matchesTarget = false;
       if (cleanSpec.startsWith('./') || cleanSpec.startsWith('../') || cleanSpec === '.' || cleanSpec === '..') {
@@ -3351,7 +3351,7 @@ export function verifyImportContracts(rootDir, editedFilePath, options = {}) {
           if (aliasStripped !== cleanSpec && aliasStripped) {
             if (matchNonRel(aliasStripped)) {
               matchesTarget = true;
-            } else if ((cleanSpec.startsWith('@/') || cleanSpec.startsWith('~/')) && matchNonRel('src/' + aliasStripped)) {
+            } else if ((cleanSpec.startsWith('@/') || cleanSpec.startsWith('~/') || cleanSpec.startsWith('#/')) && matchNonRel('src/' + aliasStripped)) {
               matchesTarget = true;
             }
           }
@@ -3883,19 +3883,19 @@ function doesImportSpecTargetEdited(cleanSpec, depDir, normEditedCmp, ext, relat
   const aliasStripped = cleanSpec.replace(/^(?:@\/|~\/|#\/|\/)/, '');
   if (aliasStripped !== cleanSpec && aliasStripped) {
     if (matchNonRel(aliasStripped)) return true;
-    if ((cleanSpec.startsWith('@/') || cleanSpec.startsWith('~/')) && matchNonRel('src/' + aliasStripped)) {
+    if ((cleanSpec.startsWith('@/') || cleanSpec.startsWith('~/') || cleanSpec.startsWith('#/')) && matchNonRel('src/' + aliasStripped)) {
       return true;
     }
   }
   return false;
 }
 
-function extractImportedNamesForTarget(depContent, depDir, absEdited) {
+function extractImportedNamesForTarget(depContent, depDir, absEdited, absRoot = '') {
   const localToExported = new Map();
   const ext = path.extname(absEdited).toLowerCase();
   const normCase = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
   const normEditedCmp = normCase(absEdited.replace(/\\/g, '/'));
-  const relEdited = absEdited.replace(/\\/g, '/');
+  const relEdited = absRoot ? path.relative(absRoot, absEdited).replace(/\\/g, '/') : absEdited.replace(/\\/g, '/');
   const escapedExt = ext.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const relEditedNoExt = escapedExt ? relEdited.replace(new RegExp(`${escapedExt}$`, process.platform === 'win32' ? 'i' : ''), '') : relEdited;
   const commentFree = maskJsCommentsOnly(depContent);
@@ -3904,7 +3904,7 @@ function extractImportedNamesForTarget(depContent, depDir, absEdited) {
   let m;
   while ((m = esmRegex.exec(commentFree)) !== null) {
     const clause = m[1].trim();
-    const spec = m[2].split('?')[0].split('#')[0].trim().replace(/\\/g, '/');
+    const spec = m[2].split('?')[0].replace(/(?<=.)#.*$/, '').trim().replace(/\\/g, '/');
     if (!doesImportSpecTargetEdited(spec, depDir, normEditedCmp, ext, relEdited, relEditedNoExt, normCase)) continue;
     const namedMatch = clause.match(/\{([^}]+)\}/);
     if (namedMatch) {
@@ -3923,7 +3923,7 @@ function extractImportedNamesForTarget(depContent, depDir, absEdited) {
 
   const cjsDestructRe = /(?:const|let|var)\s*\{([^}]+)\}\s*=\s*require\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
   while ((m = cjsDestructRe.exec(commentFree)) !== null) {
-    const spec = m[2].split('?')[0].split('#')[0].trim().replace(/\\/g, '/');
+    const spec = m[2].split('?')[0].replace(/(?<=.)#.*$/, '').trim().replace(/\\/g, '/');
     if (!doesImportSpecTargetEdited(spec, depDir, normEditedCmp, ext, relEdited, relEditedNoExt, normCase)) continue;
     for (const item of m[1].split(',')) {
       const clean = item.trim();
@@ -4192,7 +4192,7 @@ export function verifySemanticContracts(rootDir, editedFilePath, options = {}) {
           const depAbs = path.resolve(absRoot, depRel);
           const depContent = readText(depAbs);
           if (depContent === null) continue;
-          const importedNames = extractImportedNamesForTarget(depContent, path.dirname(depAbs), absEdited);
+          const importedNames = extractImportedNamesForTarget(depContent, path.dirname(depAbs), absEdited, absRoot);
           if (importedNames.size === 0) continue;
           const maskedDep = maskCommentsAndStringsSameLength(depContent);
 

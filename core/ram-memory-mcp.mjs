@@ -614,6 +614,7 @@ function scheduleBackgroundGpuWarm(wsPath, delayMs = 200, { bypassCooldown = fal
   if (!wsPath || daemonShuttingDown) return;
   try {
     const st = loadRamSettings();
+    if (!st.enabled) return;
     const gpuCfg = loadGpuConfig();
     if (!gpuCfg.gpuEnabled) return;
     const absRoot = path.resolve(wsPath);
@@ -652,7 +653,7 @@ function scheduleBackgroundGpuWarm(wsPath, delayMs = 200, { bypassCooldown = fal
         await enforceVramCapInOllama({ cfgOverride: gpuCfg }).catch(() => {});
         if (!gpuCfg.gpuSemanticSearch || daemonShuttingDown) return;
         await indexSkillVectors({ cfgOverride: gpuCfg }).catch(() => {});
-        if (daemonShuttingDown || !registeredWorkspaces.has(key)) return;
+        if (daemonShuttingDown || !registeredWorkspaces.has(key) || !loadRamSettings().enabled) return;
         const warmRes = await engine.warmWorkspaceAsync(absRoot);
         const ws = warmRes?.files
           ? warmRes
@@ -723,7 +724,8 @@ function scheduleWarm(wsPath, targetEngine = engine) {
   setImmediate(async () => {
     try {
       if (targetEngine === engine) {
-        refreshBudgetFromState();
+        const st = refreshBudgetFromState();
+        if (!st.enabled) return;
       }
       await targetEngine.warmWorkspaceAsync(absPath);
       scheduleBackgroundGpuWarm(absPath, 400);
@@ -1339,6 +1341,9 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
   }
 
   if (method === 'POST' && url === '/gpu/warm') {
+    if (!st.enabled) {
+      return { status: 200, body: { ok: false, disabled: true, error: 'RAM cache disabled' } };
+    }
     const wsPath = resolveDefaultWorkspace(body.wsPath);
     registerDaemonWorkspace(wsPath);
     const warmRes = await targetEngine.warmWorkspaceAsync(wsPath);
@@ -1378,6 +1383,12 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
   }
 
   if (method === 'POST' && url === '/gpu/semantic-search') {
+    if (!st.enabled) {
+      return {
+        status: 200,
+        body: { ok: false, disabled: true, error: 'RAM cache disabled', results: [], formatted: 'RAM cache is disabled.' },
+      };
+    }
     const wsPath = resolveDefaultWorkspace(body.wsPath);
     registerDaemonWorkspace(wsPath);
     const resSearch = await targetEngine.searchSemantic(wsPath, body.query || '', {
@@ -1388,6 +1399,21 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
   }
 
   if (method === 'POST' && url === '/ram/composer-rag') {
+    if (!st.enabled) {
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          disabled: true,
+          mode: 'disabled',
+          matchedFiles: [],
+          matchedSymbols: [],
+          ragSnippets: [],
+          repoFiles: [],
+          repoSymbols: [],
+        },
+      };
+    }
     try {
       sentinel?.preempt?.('composer_typing');
     } catch {}
@@ -1539,6 +1565,9 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
     const signal = opts.signal || null;
     const abortedBody = () => ({ status: 200, body: { ok: false, aborted: true, answer: '', error: 'Request aborted' } });
     if (signal?.aborted) return abortedBody();
+    if (!st.enabled) {
+      return { status: 200, body: { ok: false, disabled: true, answer: '', error: 'RAM cache disabled' } };
+    }
 
     const query = String(body.query || '').trim();
     if (!query) {
@@ -2396,19 +2425,30 @@ function validateLspTargetPath(wsRoot, fileArg, toolName = 'lsp_diagnostics') {
   return { allow: true, category: 'clean', reason: '' };
 }
 
-function runMcpAsyncJobSubprocess(jobName, payload, overallTimeoutMs = 90_000) {
+export function runMcpAsyncJobSubprocess(jobName, payload, overallTimeoutMs = 90_000, opts = {}) {
   const timeoutBudgetMs = Math.max(250, Math.min(180_000, Number(overallTimeoutMs) || 90_000));
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const spawnFn = typeof safeOpts.spawnFn === 'function' ? safeOpts.spawnFn : spawn;
+  const platform = typeof safeOpts.platform === 'string' ? safeOpts.platform : process.platform;
+  const killFn = typeof safeOpts.killFn === 'function' ? safeOpts.killFn : process.kill;
+  const isPosix = platform !== 'win32';
   return new Promise((resolve) => {
     let settled = false;
     let stdoutBuf = '';
     let stderrBuf = '';
     let killTimer = null;
-    const child = spawn(process.execPath, [SELF_SCRIPT_PATH, '--mcp-async-job', jobName], {
+    const child = spawnFn(process.execPath, [SELF_SCRIPT_PATH, '--mcp-async-job', jobName], {
       cwd: PLUGIN_ROOT,
       env: process.env,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
+      ...(isPosix ? { detached: true } : {}),
     });
+
+    const noopErr = () => {};
+    try { child.stdin?.on?.('error', noopErr); } catch {}
+    try { child.stdout?.on?.('error', noopErr); } catch {}
+    try { child.stderr?.on?.('error', noopErr); } catch {}
 
     const finish = (res) => {
       if (settled) return;
@@ -2419,8 +2459,16 @@ function runMcpAsyncJobSubprocess(jobName, payload, overallTimeoutMs = 90_000) {
 
     killTimer = setTimeout(() => {
       try {
-        if (process.platform === 'win32' && child.pid) {
-          spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+        if (platform === 'win32' && child.pid) {
+          const killer = spawnFn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+          try { killer?.on?.('error', noopErr); } catch {}
+          if (typeof killer?.unref === 'function') killer.unref();
+        } else if (isPosix && child.pid) {
+          try {
+            killFn(-child.pid, 'SIGKILL');
+          } catch {
+            try { child.kill('SIGKILL'); } catch {}
+          }
         } else {
           child.kill('SIGKILL');
         }
@@ -2547,7 +2595,19 @@ export async function executeMcpTool(name, args = {}, opts = {}) {
   const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const activeEngine = safeOpts.engine || engine;
   const registerWs = safeOpts.engine ? () => {} : registerDaemonWorkspace;
-  refreshBudgetFromState();
+  const st = safeOpts.settings || refreshBudgetFromState();
+  const ramDisabledRes = (toolName) => ({
+    text: `RAM cache is disabled (ramCacheEnabled: false). Tool "${toolName}" skipped without warming workspace.`,
+    isError: false,
+  });
+  const ramDisabledJsonRes = () => ({
+    text: JSON.stringify({ ok: false, disabled: true, error: 'RAM cache is disabled (ramCacheEnabled: false).' }, null, 2),
+    isError: false,
+  });
+  const lspDisabledRes = () => ({
+    text: 'LSP bridge is disabled (lspBridgeEnabled: false).',
+    isError: false,
+  });
   const wsRoot = resolveDefaultWorkspace(safeArgs.workspaceRoot, safeArgs.filePath || '');
   if (name === 'gpu_distill' || name === 'gpu_semantic_search' || name === 'ram_context_pack') {
     const sentinel = loadedSentinel || await ensureSentinelLoaded();
@@ -2558,6 +2618,7 @@ export async function executeMcpTool(name, args = {}, opts = {}) {
 
   switch (name) {
     case 'ram_search': {
+      if (!st.enabled) return ramDisabledRes('ram_search');
       registerWs(wsRoot);
       const queryText = String(args.query || '');
       const maxResults = args.maxResults || 10;
@@ -2606,6 +2667,7 @@ export async function executeMcpTool(name, args = {}, opts = {}) {
       return { text: appendFederated(res.formatted), isError: !res.ok };
     }
     case 'ram_slice': {
+      if (!st.enabled) return ramDisabledRes('ram_slice');
       registerWs(wsRoot);
       const res = activeEngine.slice(wsRoot, args.filePath || '', {
         symbol: args.symbol || '',
@@ -2620,6 +2682,7 @@ export async function executeMcpTool(name, args = {}, opts = {}) {
       return { text: res.formatted, isError: !res.ok };
     }
     case 'ram_context_pack': {
+      if (!st.enabled) return ramDisabledRes('ram_context_pack');
       registerWs(wsRoot);
       const promptText = String(args.prompt || '');
       const warmSemanticHits = await peekWarmSemanticTargets(wsRoot, promptText, {
@@ -2637,6 +2700,7 @@ export async function executeMcpTool(name, args = {}, opts = {}) {
       return { text: res.formatted, isError: !res.ok };
     }
     case 'ram_warm_workspace': {
+      if (!st.enabled) return ramDisabledJsonRes();
       registerWs(wsRoot);
       const res = await activeEngine.warmWorkspaceAsync(wsRoot, { maxFiles: args.maxFiles || 30000 });
       return { text: JSON.stringify(res, null, 2), isError: !res.ok };
@@ -2679,6 +2743,7 @@ export async function executeMcpTool(name, args = {}, opts = {}) {
       return { text: `${header}\n${res.summary}`, isError: false };
     }
     case 'gpu_semantic_search': {
+      if (!st.enabled) return ramDisabledRes('gpu_semantic_search');
       registerWs(wsRoot);
       const res = await activeEngine.searchSemantic(wsRoot, args.query || '', {
         maxResults: args.maxResults || 6,
@@ -2702,6 +2767,7 @@ export async function executeMcpTool(name, args = {}, opts = {}) {
         return { text: canonicalizeJson(warmRes, 2), isError: !warmRes.ok };
       }
       if (action === 'warm_index') {
+        if (!st.enabled) return ramDisabledJsonRes();
         registerWs(wsRoot);
         const warmRes = await activeEngine.warmWorkspaceAsync(wsRoot);
         const ws = warmRes?.files
@@ -2720,15 +2786,18 @@ export async function executeMcpTool(name, args = {}, opts = {}) {
       return { text: canonicalizeJson(snap, 2), isError: false };
     }
     case 'lsp_diagnostics': {
+      if (st.lspBridgeEnabled === false) return lspDisabledRes();
       const fileArg = String(safeArgs.filePath || '').trim();
       if (!fileArg) return { text: 'LSP error: filePath is required.', isError: true };
       const sec = validateLspTargetPath(wsRoot, fileArg, 'lsp_diagnostics');
       if (!sec.allow) return { text: sec.reason, isError: true };
-      const ws = activeEngine.getOrCreateWorkspace(wsRoot);
+      const ws = st.enabled ? activeEngine.getOrCreateWorkspace(wsRoot) : null;
       const relCand = path.isAbsolute(fileArg) ? path.relative(wsRoot, fileArg).replace(/\\/g, '/') : fileArg.replace(/\\/g, '/');
-      const entry = typeof activeEngine.resolveWorkspaceEntry === 'function'
-        ? activeEngine.resolveWorkspaceEntry(ws, fileArg)
-        : ws?.files?.get?.(relCand);
+      const entry = ws
+        ? (typeof activeEngine.resolveWorkspaceEntry === 'function'
+            ? activeEngine.resolveWorkspaceEntry(ws, fileArg)
+            : ws?.files?.get?.(relCand))
+        : null;
       const ramBuf = entry?.buf;
       const res = await lspBridge.checkFileDiagnostics(
         wsRoot,
@@ -2746,6 +2815,7 @@ export async function executeMcpTool(name, args = {}, opts = {}) {
       return { text: canonicalizeJson(res, 2), isError: false };
     }
     case 'lsp_references': {
+      if (st.lspBridgeEnabled === false) return lspDisabledRes();
       const fileArg = String(safeArgs.filePath || '').trim();
       if (!fileArg) return { text: 'LSP error: filePath is required.', isError: true };
       const sec = validateLspTargetPath(wsRoot, fileArg, 'lsp_references');
@@ -2768,6 +2838,7 @@ export async function executeMcpTool(name, args = {}, opts = {}) {
       return { text: canonicalizeJson(res, 2), isError: false };
     }
     case 'lsp_code_actions': {
+      if (st.lspBridgeEnabled === false) return lspDisabledRes();
       const fileArg = String(safeArgs.filePath || '').trim();
       if (!fileArg) return { text: 'LSP error: filePath is required.', isError: true };
       const sec = validateLspTargetPath(wsRoot, fileArg, 'lsp_code_actions');
@@ -2815,6 +2886,7 @@ export async function executeMcpTool(name, args = {}, opts = {}) {
       return { text: canonicalizeJson(res, 2), isError: !res.ok };
     }
     case 'ram_graph_query': {
+      if (!st.enabled) return ramDisabledRes('ram_graph_query');
       registerWs(wsRoot);
       const res = activeEngine.queryKnowledgeGraph(wsRoot, {
         mode: safeArgs.mode || 'summary',
@@ -2871,6 +2943,7 @@ export async function executeMcpTool(name, args = {}, opts = {}) {
       return { text: canonicalizeJson(res, 2), isError: !res.ok };
     }
     case 'ram_batch_query': {
+      if (!st.enabled) return ramDisabledRes('ram_batch_query');
       registerWs(wsRoot);
       const res = executeRamBatchQuery(activeEngine, wsRoot, safeArgs, {
         startWatcher: !safeOpts.engine,
@@ -3060,6 +3133,30 @@ function drainInputBuffer() {
   return { ok: true };
 }
 
+export function flushAsyncJobResult(out, { stream = process.stdout, exitFn = process.exit, exitCode = 0, guardMs = 5000 } = {}) {
+  let exited = false;
+  let guardTimer = null;
+  const exitOnce = () => {
+    if (exited) return;
+    exited = true;
+    if (guardTimer) clearTimeout(guardTimer);
+    exitFn(exitCode);
+  };
+  guardTimer = setTimeout(exitOnce, Math.max(50, Number(guardMs) || 5000));
+  if (typeof guardTimer.unref === 'function') guardTimer.unref();
+  try { stream?.on?.('error', exitOnce); } catch {}
+  try {
+    const serialized = `\n${ASYNC_JOB_MARKER}${JSON.stringify(out)}\n`;
+    if (stream && typeof stream.write === 'function') {
+      stream.write(serialized, () => exitOnce());
+    } else {
+      exitOnce();
+    }
+  } catch {
+    exitOnce();
+  }
+}
+
 const isMainEntry = (() => {
   try {
     if (!process.argv[1]) return false;
@@ -3092,10 +3189,7 @@ if (isMainEntry) {
       } catch (err) {
         out = { ok: false, error: err?.message || String(err) };
       }
-      try {
-        process.stdout.write(`\n${ASYNC_JOB_MARKER}${JSON.stringify(out)}\n`);
-      } catch {}
-      process.exit(0);
+      flushAsyncJobResult(out);
     });
     process.stdin.on('error', () => process.exit(1));
   } else {

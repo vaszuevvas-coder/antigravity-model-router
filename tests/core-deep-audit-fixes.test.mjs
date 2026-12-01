@@ -274,9 +274,9 @@ test('6. LSP Bridge terminates spawned child process on initialize timeout', asy
     });
     const session = await mgr._getOrStartSession(tmpWs, 'tsserver');
     assert.ok(session);
-    const ok = await session.ensureStarted(50);
+    const ok = await session.ensureStarted(50, { initTimeoutMs: 450 });
     assert.equal(ok, false);
-    // Wait past initialize sendRequest timeout (timeoutMs + 500 = 550ms) and verify leaked process is killed
+    // Wait past explicit initialize sendRequest timeout (450ms) and verify leaked process is killed
     await new Promise((r) => setTimeout(r, 620));
     assert.ok(spawned);
     assert.equal(spawned.killed, true);
