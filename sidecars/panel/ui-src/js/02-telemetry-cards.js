@@ -361,7 +361,7 @@
         return {
           ram: '#0f766e',
           cpu: '#b45309',
-          gpu: '#dc2626',
+          gpu: '#0284c7',
           grid: 'rgba(9, 9, 11, 0.08)',
           dotGrid: 'rgba(9, 9, 11, 0.14)',
           baseline: 'rgba(9, 9, 11, 0.22)',

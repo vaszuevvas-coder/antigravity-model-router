@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-oYFhxY8lVcUgT9CRVbRk2dz8IL77Sdy3HWA6QqqAqM8='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-OmayfdTFEcQCXKz32qI2pbgwwGWZkrwEwN30E3CrqeY='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -13701,8 +13701,8 @@
       --text-sub: #3f3f46;
       --text-secondary: #3f3f46;
       --text-muted: #52525b;
-      --accent-primary: #dc2626;
-      --accent-cyan: #dc2626;
+      --accent-primary: #18181b;
+      --accent-cyan: #0d7368;
       --accent-blue: #18181b;
       --accent-green: #0d7368;
       --status-ok: #0d7368;
@@ -13713,9 +13713,15 @@
       --ui-active-border: #18181b;
       --ui-active-ink: #fafafa;
       --ui-subhead: #09090b;
-      --ui-switch-bg: rgba(220, 38, 38, 0.16);
-      --ui-switch-border: rgba(220, 38, 38, 0.58);
-      --ui-switch-knob: #dc2626;
+      --ui-switch-bg: #0d7368;
+      --ui-switch-border: #0f766e;
+      --ui-switch-knob: #ffffff;
+      --gpu-chart-accent: #0284c7;
+      --gpu-chart-soft: #0369a1;
+      --swiss-teal-soft: #0d7368;
+      --swiss-teal-bright: #0f766e;
+      --swiss-sand-soft: #92400e;
+      --swiss-ink-dark: #ffffff;
       --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.05);
       --c-surface-elev: #ffffff;
       --c-surface-alt: #f4f4f5;
@@ -13783,9 +13789,9 @@
     }
 
     body[data-panel-theme="swiss_mono_light"] .lg-brand-orb {
-      background: rgba(220, 38, 38, 0.10);
-      border-color: rgba(220, 38, 38, 0.42);
-      color: #dc2626;
+      background: rgba(9, 9, 11, 0.06);
+      border-color: rgba(9, 9, 11, 0.24);
+      color: var(--text-main);
     }
 
     body[data-panel-theme="swiss_mono_light"] .lg-icon-btn,
@@ -13840,34 +13846,33 @@
     body[data-panel-theme="swiss_mono_light"] .pg-toggle-pill.active,
     body[data-panel-theme="swiss_mono_light"] .pg-seg-btn.active,
     body[data-panel-theme="swiss_mono_light"] .pg-cluster-chip.active,
-    body[data-panel-theme="swiss_mono_light"] .skill-btn.active-auto,
     body[data-panel-theme="swiss_mono_light"] .lang-pill-btn.active,
     body[data-panel-theme="swiss_mono_light"] .roi-scale-btn.active,
     body[data-panel-theme="swiss_mono_light"] .stats-u3-lens-btn.active,
     body[data-panel-theme="swiss_mono_light"] .gd-tile.is-active,
     body[data-panel-theme="swiss_mono_light"] .gd-tile.is-active * {
-      color: #fafafa !important;
+      color: var(--ui-active-ink) !important;
     }
 
     body[data-panel-theme="swiss_mono_light"] .composer-kbd-hint {
-      background: #ffffff;
-      color: #18181b;
+      background: var(--glass-card);
+      color: var(--ui-active-bg);
       border-color: rgba(9, 9, 11, 0.22);
     }
 
     body[data-panel-theme="swiss_mono_light"] .composer-ghost-kbd {
-      background: #ffffff;
-      color: #dc2626;
-      border-color: rgba(9, 9, 11, 0.22);
+      background: var(--glass-card);
+      color: var(--status-ok);
+      border-color: rgba(13, 115, 104, 0.34);
     }
 
     body[data-panel-theme="swiss_mono_light"] .pg-search-clear {
-      background: #e4e4e7;
-      color: #09090b;
+      background: var(--glass-inset);
+      color: var(--text-main);
     }
 
     body[data-panel-theme="swiss_mono_light"] .gd-rail-split {
-      background: #ffffff;
+      background: var(--glass-card);
       border-color: var(--border-subtle);
     }
 
@@ -13880,10 +13885,9 @@
     body[data-panel-theme="swiss_mono_light"] .gd-rail-icons:not(.has-sliding-pill) .gd-rail-btn.is-active,
     body[data-panel-theme="swiss_mono_light"] .pg-toggle-pill.active,
     body[data-panel-theme="swiss_mono_light"] .pg-seg-btn.active,
-    body[data-panel-theme="swiss_mono_light"] .pg-cluster-chip.active,
-    body[data-panel-theme="swiss_mono_light"] .skill-btn.active-auto {
-      background: #18181b !important;
-      border-color: #18181b !important;
+    body[data-panel-theme="swiss_mono_light"] .pg-cluster-chip.active {
+      background: var(--ui-active-bg) !important;
+      border-color: var(--ui-active-border) !important;
     }
 
     body[data-panel-theme="swiss_mono_light"] .win-btn-group.has-sliding-pill > button.win-btn.active,
@@ -13898,15 +13902,45 @@
     body[data-panel-theme="swiss_mono_light"] button.win-btn[aria-pressed="true"]:hover:not(:disabled),
     body[data-panel-theme="swiss_mono_light"] button.win-btn.ws-reset-auto-btn.active:hover:not(:disabled),
     body[data-panel-theme="swiss_mono_light"] button.win-btn.ws-reset-auto-btn[aria-pressed="true"]:hover:not(:disabled) {
-      background: #27272a !important;
-      border-color: #27272a !important;
-      color: #ffffff !important;
+      background: var(--c-paper) !important;
+      border-color: var(--c-paper) !important;
+      color: var(--c-white) !important;
+    }
+
+    /* Skills: calm rounded capsule pills (no heavy 33-brick black fence) */
+    body[data-panel-theme="swiss_mono_light"] .skill-mode-group {
+      border-radius: 999px;
+      padding: 2px;
+      gap: 2px;
+      background: var(--glass-inset);
+      border: 1px solid var(--border-hairline);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .skill-btn {
+      border-radius: 999px;
+      border-color: transparent !important;
+      padding: 2px 9px;
+      font-size: 10px;
+      color: var(--text-muted) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .skill-btn.active-auto {
+      background: rgba(13, 115, 104, 0.14) !important;
+      border-color: transparent !important;
+      color: var(--status-ok) !important;
+      box-shadow: none !important;
+      font-weight: 600;
     }
 
     body[data-panel-theme="swiss_mono_light"] .skill-btn.active-off {
-      background: rgba(220, 38, 38, 0.14) !important;
-      border-color: rgba(220, 38, 38, 0.45) !important;
-      color: #991b1b !important;
+      background: rgba(220, 38, 38, 0.12) !important;
+      border-color: transparent !important;
+      color: var(--c-crimson-soft) !important;
+      font-weight: 600;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .skill-title {
+      font-weight: 500;
     }
 
     /* Bento tiles, cards & rows (replace white rgba overlays with crisp light surfaces) */
@@ -13970,13 +14004,50 @@
       background-image: radial-gradient(rgba(9, 9, 11, 0.11) 1px, transparent 1px);
     }
 
-    body[data-panel-theme="swiss_mono_light"] .toggle-row input[type="checkbox"]:checked {
-      background: rgba(220, 38, 38, 0.16) !important;
-      border-color: rgba(220, 38, 38, 0.58) !important;
+    /* Light-theme Switches: unified right-aligned calm deep teal ON + crisp white knob */
+    body[data-panel-theme="swiss_mono_light"] .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
     }
 
-    body[data-panel-theme="swiss_mono_light"] .toggle-row input[type="checkbox"]:checked::after {
-      background: #dc2626 !important;
+    body[data-panel-theme="swiss_mono_light"] .bento-toggle-tile {
+      flex-direction: row !important;
+      justify-content: space-between !important;
+      align-items: center !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .bento-toggle-tile .bento-toggle-meta {
+      order: 1;
+      text-align: left;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .bento-toggle-tile input[type="checkbox"],
+    body[data-panel-theme="swiss_mono_light"] .bento-toggle-tile > .win-btn-group {
+      order: 2;
+      margin-left: auto;
+      flex-shrink: 0;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .toggle-row input[type="checkbox"]:checked,
+    body[data-panel-theme="swiss_mono_light"] .toggle-chip input[type="checkbox"]:checked {
+      background: var(--ui-switch-bg) !important;
+      border-color: var(--ui-switch-border) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .toggle-row input[type="checkbox"]:checked::after,
+    body[data-panel-theme="swiss_mono_light"] .toggle-chip input[type="checkbox"]:checked::after {
+      background: var(--ui-switch-knob) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .hw-unit-switch input:checked + .hw-unit-switch-track {
+      background: var(--ui-switch-bg) !important;
+      border-color: var(--ui-switch-border) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .hw-unit-switch input:checked + .hw-unit-switch-track::after {
+      background: var(--ui-switch-knob) !important;
     }
 
     body[data-panel-theme="swiss_mono_light"] .hw-top-beam::after {
@@ -14008,13 +14079,63 @@
       --u-bright: #0f5e5f;
     }
 
-    body[data-panel-theme="swiss_mono_light"] .hw-optical-unit.cpu-unit,
+    body[data-panel-theme="swiss_mono_light"] .hw-optical-unit.cpu-unit {
+      --u-bright: var(--c-amber-dark);
+      --unit-accent: var(--status-warn);
+      --unit-accent-2: var(--c-amber-ochre);
+    }
+
     body[data-panel-theme="swiss_mono_light"] .hw-optical-unit.is-over-cap {
       --u-bright: #b91c1c;
     }
 
     body[data-panel-theme="swiss_mono_light"] .hw-optical-unit.is-over-cap .hw-tank-pct {
       color: #b91c1c;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .hw-optical-unit.is-standby .hw-unit-badge {
+      background: rgba(13, 115, 104, 0.65);
+      box-shadow: none;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .hw-unit-temp-pill {
+      background: var(--c-surface-alt);
+      border-color: var(--border-subtle);
+      color: var(--text-sub);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .hw-unit-temp-pill.is-warm {
+      color: var(--c-amber-dark);
+      border-color: rgba(180, 83, 9, 0.36);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .hw-unit-temp-pill.is-hot {
+      color: var(--c-crimson-soft);
+      border-color: rgba(220, 38, 38, 0.42);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body label.toggle-chip-inline:has(#chk-gpuPreferHfMirror) {
+      width: 100%;
+      box-sizing: border-box;
+      display: flex !important;
+      flex-direction: row !important;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 7px 10px !important;
+      margin-top: 8px !important;
+      border-radius: var(--r-sm) !important;
+      background: var(--c-surface-alt) !important;
+      border: 1px solid var(--border-subtle) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body label.toggle-chip-inline:has(#chk-gpuPreferHfMirror) .toggle-chip-text {
+      order: 1 !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body label.toggle-chip-inline:has(#chk-gpuPreferHfMirror) input[type="checkbox"] {
+      order: 2 !important;
+      margin-left: auto !important;
     }
 
     body[data-panel-theme="swiss_mono_light"] .composer-mirror-ghost {
@@ -14057,6 +14178,171 @@
     body[data-panel-theme="swiss_mono_light"] .full-left-rail .unified-preset-bar {
       background: rgba(9, 9, 11, 0.03);
       border-color: rgba(9, 9, 11, 0.12);
+    }
+
+    /* Sidebar #unifiedPresetGroup: distinct calm deep teal active mode */
+    body[data-panel-theme="swiss_mono_light"] #unifiedPresetGroup .win-btn {
+      padding: 4px 2px;
+      font-size: 9px;
+      border-radius: var(--r-xs);
+      background: transparent;
+      border-color: transparent;
+      color: var(--text-sub);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] #unifiedPresetGroup .win-btn:hover {
+      background: rgba(9, 9, 11, 0.05);
+      color: var(--text-main);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] #unifiedPresetGroup .seg-active-pill {
+      background: rgba(13, 115, 104, 0.13) !important;
+      border: 1px solid rgba(13, 115, 104, 0.45) !important;
+      box-shadow: none !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] #unifiedPresetGroup .win-btn.active,
+    body[data-panel-theme="swiss_mono_light"] #unifiedPresetGroup button.win-btn.active {
+      background: rgba(13, 115, 104, 0.13) !important;
+      border-color: rgba(13, 115, 104, 0.45) !important;
+      color: var(--status-ok) !important;
+      box-shadow: none !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] #unifiedPresetGroup.has-sliding-pill > button.win-btn.active {
+      background: transparent !important;
+      border-color: transparent !important;
+      color: var(--status-ok) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] #unifiedPresetGroup button.win-btn.active svg {
+      color: var(--status-ok) !important;
+    }
+
+    /* Composer CTA, voice toggle, danger buttons & status-badge vs button distinction */
+    body[data-panel-theme="swiss_mono_light"] .composer-send-btn {
+      background: var(--ui-active-bg) !important;
+      border-color: var(--ui-active-border) !important;
+      color: var(--ui-active-ink) !important;
+      font-weight: 600;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .composer-send-btn:hover:not(:disabled) {
+      background: var(--c-paper) !important;
+      border-color: var(--c-paper) !important;
+      color: var(--c-white) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .composer-voice-toggle:has(input:checked) {
+      background: rgba(13, 115, 104, 0.12);
+      border-color: rgba(13, 115, 104, 0.44);
+      color: var(--status-ok);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .knowledge-head-actions .win-btn-danger,
+    body[data-panel-theme="swiss_mono_light"] .win-btn-danger {
+      background: rgba(220, 38, 38, 0.08) !important;
+      border-color: rgba(220, 38, 38, 0.36) !important;
+      color: var(--c-crimson-soft) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .win-btn-danger:hover:not(:disabled) {
+      background: rgba(220, 38, 38, 0.15) !important;
+      border-color: rgba(220, 38, 38, 0.56) !important;
+      color: var(--c-crimson-pale) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .mode-card .badge,
+    body[data-panel-theme="swiss_mono_light"] .sentinel-live-badge,
+    body[data-panel-theme="swiss_mono_light"] #agentShieldBadge,
+    body[data-panel-theme="swiss_mono_light"] #swarmModeStatusPill,
+    body[data-panel-theme="swiss_mono_light"] .swarm-pill {
+      border-radius: 999px !important;
+      border-color: transparent !important;
+      background: rgba(9, 9, 11, 0.07) !important;
+      color: var(--text-sub) !important;
+      cursor: default;
+      user-select: none;
+      padding: 2px 8px;
+      font-weight: 500;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] #mode-advisor .badge {
+      background: rgba(13, 115, 104, 0.12) !important;
+      color: var(--status-ok) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] #mode-autopilot .badge {
+      background: rgba(180, 83, 9, 0.12) !important;
+      color: var(--c-amber-dark) !important;
+    }
+
+    /* Statistics: accessible sky-blue GPU series (non-error) & crisp legend chips */
+    body[data-panel-theme="swiss_mono_light"] .roi-legend-dot.is-gpu,
+    body[data-panel-theme="swiss_mono_light"] .stats-u3-layer-btn.is-gpu .stats-u3-layer-bar > span {
+      background: var(--gpu-chart-accent) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .stats-u3-layer-btn.is-gpu {
+      border-left-color: var(--gpu-chart-accent);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .stats-u3-layer-btn.is-gpu .stats-u3-layer-pct,
+    body[data-panel-theme="swiss_mono_light"] .stats-u3-layer-btn.is-gpu .saved-breakdown-pct {
+      color: var(--gpu-chart-soft) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .roi-legend-row .roi-legend-btn {
+      background: var(--glass-card);
+      border-color: var(--border-subtle);
+      color: var(--text-sub);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .roi-legend-row .roi-legend-btn:hover {
+      background: var(--c-surface-dim);
+      border-color: var(--border-strong);
+      color: var(--text-main);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .roi-legend-row .roi-legend-btn.is-selected {
+      background: var(--ui-active-bg);
+      border-color: var(--ui-active-border);
+      color: var(--ui-active-ink);
+    }
+
+    /* Memory flat underline tabs & Bugs top view switcher */
+    body[data-panel-theme="swiss_mono_light"] .memory-hub-tile .bento-subtabs-bar > .win-btn {
+      background: transparent !important;
+      border-color: transparent !important;
+      color: var(--text-sub) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .memory-hub-tile .bento-subtabs-bar > .win-btn:hover {
+      background: var(--glass-hover) !important;
+      color: var(--text-main) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .memory-hub-tile .bento-subtabs-bar > .win-btn.active {
+      background: var(--ui-active-bg) !important;
+      border-color: var(--ui-active-border) !important;
+      color: var(--ui-active-ink) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .bugs-top-view-bar {
+      background: var(--glass-inset);
+      border-color: var(--border-subtle);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .bugs-top-view-bar > .win-btn:not(.active) {
+      background: transparent !important;
+      border-color: transparent !important;
+      color: var(--text-sub) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .bugs-top-view-bar > .win-btn.active {
+      background: var(--ui-active-bg) !important;
+      border-color: var(--ui-active-border) !important;
+      color: var(--ui-active-ink) !important;
     }
 
     /* ============================================================================
@@ -17287,7 +17573,7 @@
         <button type="button" class="pg-toggle-pill active" id="pgToggleDocsBtn" data-action="pgToggleFilter" data-arg="docs" title="Что делает: включает связи из документации и конфигов к коду. Зачем: показывает, какие гайды и конфиги ссылаются на конкретные модули.">Доки</button>
         <button type="button" class="pg-toggle-pill active" id="pgToggleLabelsBtn" data-action="pgToggleFilter" data-arg="labels" title="Что делает: показывает или скрывает текстовые подписи узлов на канвасе. Зачем: убирает наложение текста в очень плотных графах.">Подписи</button>
         <div class="pg-popover-wrap">
-          <button type="button" class="pg-toggle-pill pg-popover-trigger" id="pgViewPopoverBtn" data-action="pgToggleToolbarPopover" data-arg="view" aria-haspopup="true" aria-expanded="false" title="Дополнительные настройки отображения: острова, пучки, миникарта, WebGL2, лимит узлов, хопы и worktrees.">Вид ⚙</button>
+          <button type="button" class="pg-toggle-pill pg-popover-trigger" id="pgViewPopoverBtn" data-action="pgToggleToolbarPopover" data-arg="view" aria-haspopup="true" aria-expanded="false" title="Дополнительные настройки отображения: острова, пучки, миникарта, WebGL2, лимит узлов, хопы и worktrees.">Вид ▾</button>
           <div class="pg-popover-panel" id="pgViewPopover" role="dialog" aria-label="Настройки вида карты" hidden>
             <div class="pg-popover-title">Слои и рендер</div>
             <div class="pg-popover-toggles">
@@ -18492,8 +18778,11 @@
       'Аудит MCP, хуков и SKILL.md на утечки и инъекции': 'Audits MCP, hooks & SKILL.md for leaks and injections',
       'Тонкая настройка диалога и промптов': 'Fine-tune dialog & prompts',
       'Авто M+ · Full': 'Auto M+ · Full',
+      'Авто M+ · Строгий': 'Auto M+ · Strict',
+      'На S/M/L работает одиночный агент · На XL включается Рой': 'Single agent handles S/M/L · Swarm activates on XL',
       'Дежурный': 'Standby',
       'Разведка и токены': 'Recon & Tokens',
+      'Вид ▾': 'View ▾',
       'Механика по масштабу задачи': 'Behavior by task scale',
       'Автопилот по масштабу задачи': 'Autopilot by task scale',
       'Спрашивать план до кода': 'Ask plan before code',
@@ -19199,7 +19488,53 @@
       'Авто M+ · Full': 'Auto M+ · Full',
       'Дополнительные правила интервью перед кодом, компиляции внутреннего ТЗ, переиспользования кода и плотности ответов': 'Extra rules for pre-code interview, internal spec compilation, code reuse, and response density',
       'Живой статус Командного Роя (Дежурный / Активен / Откл.)': 'Live Agent Swarm status (Standby / Active / Off)',
-      'Дежурный': 'Standby'
+      'Дежурный': 'Standby',
+      'Ресурсы ПК: RAM, GPU VRAM, CPU потоки, модели Ollama и движки ускорения': 'PC Resources: RAM, GPU VRAM, CPU threads, Ollama models & engines',
+      'Спрашивать в чате': 'Ask in chat',
+      'XL входит автоматически': 'XL included automatically',
+      'XL: всегда входит в диапазон подтверждения в режиме Советника': 'XL: always included in confirmation range in Advisor mode',
+      'Детальный опрос Grill-Me': 'Detailed Grill-Me interview',
+      'Всегда проводить детальный опрос по развилкам перед реализацией (S–XL)': 'Always run detailed decision-tree interview before coding (S-XL)',
+      'Предлагать выбор детального опроса в окне Pre-Task Gate для задач M–XL': 'Offer detailed interview in Pre-Task Gate for M-XL tasks',
+      'L входит автоматически': 'L included automatically',
+      'L: включается автоматически при выборе S или M': 'L: automatically included when S or M is selected',
+      'XL: включается автоматически при выборе S или M': 'XL: automatically included when S or M is selected',
+      'Внутреннее ТЗ Auto-Spec': 'Internal Auto-Spec',
+      'Всегда собирать внутренний ТЗ-промпт перед любыми правками кода (S–XL)': 'Always compile internal spec prompt before code edits (S-XL)',
+      'Собирать внутренний ТЗ-промпт для задач M–XL и сложной архитектуры': 'Compile internal spec prompt for M-XL & complex architecture tasks',
+      'Дополнительные правила переиспользования кода (Ponytail) и плотности ответов (Caveman)': 'Extra rules for code reuse (Ponytail) and response density (Caveman)',
+      'Порог Neon': 'Neon threshold',
+      'S идёт на Hydrogen': 'S routes to Hydrogen',
+      'S: мелкие задачи всегда идут на быстром Hydrogen': 'S: small tasks always route to fast Hydrogen',
+      'Направляет большинство задач на быстрый Gemini 4 Hydrogen': 'Routes most tasks to fast Gemini 4 Hydrogen',
+      'Автоматически подбирает модель по матрице 3D-триажа': 'Auto-selects model via 3D triage matrix',
+      'Нажмите, чтобы включить или выключить плашку модели на задачах M–XL': 'Click to toggle the model badge on M-XL tasks',
+      'Показывать компактную плашку режима, модели и навыков на задачах M/L/XL': 'Show compact mode, model & skills badge on M/L/XL tasks',
+      'Когда включать Рой': 'When to enable Swarm',
+      'Разрешить адаптивный Рой на любой многомодульной задаче (S–XL)': 'Allow adaptive Swarm on any multi-module task (S-XL)',
+      'M входит при выборе S': 'M included when S is selected',
+      'M: входит в диапазон при выборе S (все многомодульные)': 'M: included in range when S is selected (all multi-module)',
+      'Разрешить командный Рой начиная со средних многофайловых задач L (L–XL)': 'Allow Swarm starting from multi-file L tasks (L-XL)',
+      'Бережёт квоту на мелких и средних задачах; включает Рой только на масштабных XL (4+ модулей)': 'Saves quota on small/medium tasks; enables Swarm only on large XL (4+ modules)',
+      'Авторы правок работают на кодинг-модели Gemini 4 Neon (Medium/High) в изолированных ветках share': 'Author workers run on Gemini 4 Neon (Medium/High) in isolated share worktrees',
+      'Стоп-кран, Надёжность ИИ, приёмка GATES, снимки отката, хрупкие файлы и уроки проекта': 'Circuit Breaker, AI Reliability, GATES acceptance, rollback snapshots, fragile files & project lessons',
+      'Восстановить ранее сохранённый профиль настроек роутера (перезапишет текущие значения)': 'Restore previously saved router profile (overwrites current settings)',
+      'Дополнительные настройки отображения: острова, пучки, миникарта, WebGL2, лимит узлов, хопы и worktrees.': 'Extra display settings: islands, bundles, minimap, WebGL2, node limit, hops & worktrees.',
+      'Настройки вида карты': 'Graph view settings',
+      'Что делает: включает интерактивную миникарту в правом нижнем углу сцены (автоскрывается на малых графах ≤14 узлов). Зачем: помогает ориентироваться по большому графу.': 'What it does: enables the interactive minimap in the bottom-right corner (auto-hides on small graphs <=14 nodes).\nWhy: helps navigate large graphs.',
+      'Что делает: включает отображение папок .worktrees и .shadow на карте. Зачем: по умолчанию скрыты, чтобы рабочие копии не зашумляли архитектуру.': 'What it does: shows .worktrees and .shadow folders on the graph.\nWhy: hidden by default so worktrees do not clutter architecture.',
+      'Что делает: задаёт глубину обхода зависимостей в локальном режиме и в линзе Влияние (1–3 шага). Зачем: позволяет сузить или расширить радиус анализа вокруг файла.': 'What it does: sets dependency hop depth in Local mode and Impact lens (1-3 hops).\nWhy: narrows or expands analysis radius around a file.',
+      'Экспорт текущей схемы в Mermaid (буфер обмена) или PNG.': 'Export current graph to Mermaid (clipboard) or PNG.',
+      'Экспорт карты': 'Export graph',
+      'Управление камерой карты': 'Graph camera controls',
+      'Приблизить граф (+)': 'Zoom in (+)',
+      'Отдалить граф (−)': 'Zoom out (-)',
+      'Вместить весь граф в окно (центровка)': 'Fit entire graph to viewport',
+      'Выровнять слои и вернуть смещённые узлы в сетку': 'Re-align layers and reset dragged nodes to grid',
+      'Что делает: помечает ключевой хаб проекта с наибольшим числом связей. Зачем: правки в таком файле несут повышенный риск каскадных поломок.': 'What it does: marks the top connected project hub.\nWhy: editing such files carries elevated cascade regression risk.',
+      'Что делает: коралловая линия показывает входящие связи — кто импортирует выбранный узел (радиус влияния). Зачем: сразу видно, какие модули заденет правка этого узла.': 'What it does: coral edge shows incoming dependencies (who imports this node).\nWhy: instantly shows blast radius.',
+      'Что делает: изумрудная линия показывает исходящие связи — кого импортирует сам выбранный узел. Зачем: помогает увидеть, от каких модулей и контрактов он зависит.': 'What it does: emerald edge shows outgoing dependencies (what this node imports).\nWhy: reveals upstream module contracts.',
+      'Что делает: выводит зависимые файлы, отображённые на текущей карте. Зачем: показывает, какие части проекта нужно проверить после правки.': 'What it does: lists dependent files visible on the current graph.\nWhy: shows which parts of the project to verify after edits.'
     };
 
     function translateUiString(raw, dict) {
@@ -20575,7 +20910,7 @@
         return {
           ram: '#0f766e',
           cpu: '#b45309',
-          gpu: '#dc2626',
+          gpu: '#0284c7',
           grid: 'rgba(9, 9, 11, 0.08)',
           dotGrid: 'rgba(9, 9, 11, 0.14)',
           baseline: 'rgba(9, 9, 11, 0.22)',
@@ -37615,9 +37950,9 @@
       '#94a3b8', '#fb923c'
     ];
     const PG_CLUSTER_PALETTE_LIGHT = [
-      '#2563eb', '#059669', '#d97706', '#7c3aed',
+      '#2563eb', '#059669', '#d97706', '#6d28d9',
       '#0d9488', '#db2777', '#0284c7', '#4f46e5',
-      '#475569', '#ea580c'
+      '#475569', '#c2410c'
     ];
 
     function pgIsLightTheme() {

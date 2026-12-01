@@ -13690,8 +13690,8 @@
       --text-sub: #3f3f46;
       --text-secondary: #3f3f46;
       --text-muted: #52525b;
-      --accent-primary: #dc2626;
-      --accent-cyan: #dc2626;
+      --accent-primary: #18181b;
+      --accent-cyan: #0d7368;
       --accent-blue: #18181b;
       --accent-green: #0d7368;
       --status-ok: #0d7368;
@@ -13702,9 +13702,15 @@
       --ui-active-border: #18181b;
       --ui-active-ink: #fafafa;
       --ui-subhead: #09090b;
-      --ui-switch-bg: rgba(220, 38, 38, 0.16);
-      --ui-switch-border: rgba(220, 38, 38, 0.58);
-      --ui-switch-knob: #dc2626;
+      --ui-switch-bg: #0d7368;
+      --ui-switch-border: #0f766e;
+      --ui-switch-knob: #ffffff;
+      --gpu-chart-accent: #0284c7;
+      --gpu-chart-soft: #0369a1;
+      --swiss-teal-soft: #0d7368;
+      --swiss-teal-bright: #0f766e;
+      --swiss-sand-soft: #92400e;
+      --swiss-ink-dark: #ffffff;
       --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.05);
       --c-surface-elev: #ffffff;
       --c-surface-alt: #f4f4f5;
@@ -13772,9 +13778,9 @@
     }
 
     body[data-panel-theme="swiss_mono_light"] .lg-brand-orb {
-      background: rgba(220, 38, 38, 0.10);
-      border-color: rgba(220, 38, 38, 0.42);
-      color: #dc2626;
+      background: rgba(9, 9, 11, 0.06);
+      border-color: rgba(9, 9, 11, 0.24);
+      color: var(--text-main);
     }
 
     body[data-panel-theme="swiss_mono_light"] .lg-icon-btn,
@@ -13829,34 +13835,33 @@
     body[data-panel-theme="swiss_mono_light"] .pg-toggle-pill.active,
     body[data-panel-theme="swiss_mono_light"] .pg-seg-btn.active,
     body[data-panel-theme="swiss_mono_light"] .pg-cluster-chip.active,
-    body[data-panel-theme="swiss_mono_light"] .skill-btn.active-auto,
     body[data-panel-theme="swiss_mono_light"] .lang-pill-btn.active,
     body[data-panel-theme="swiss_mono_light"] .roi-scale-btn.active,
     body[data-panel-theme="swiss_mono_light"] .stats-u3-lens-btn.active,
     body[data-panel-theme="swiss_mono_light"] .gd-tile.is-active,
     body[data-panel-theme="swiss_mono_light"] .gd-tile.is-active * {
-      color: #fafafa !important;
+      color: var(--ui-active-ink) !important;
     }
 
     body[data-panel-theme="swiss_mono_light"] .composer-kbd-hint {
-      background: #ffffff;
-      color: #18181b;
+      background: var(--glass-card);
+      color: var(--ui-active-bg);
       border-color: rgba(9, 9, 11, 0.22);
     }
 
     body[data-panel-theme="swiss_mono_light"] .composer-ghost-kbd {
-      background: #ffffff;
-      color: #dc2626;
-      border-color: rgba(9, 9, 11, 0.22);
+      background: var(--glass-card);
+      color: var(--status-ok);
+      border-color: rgba(13, 115, 104, 0.34);
     }
 
     body[data-panel-theme="swiss_mono_light"] .pg-search-clear {
-      background: #e4e4e7;
-      color: #09090b;
+      background: var(--glass-inset);
+      color: var(--text-main);
     }
 
     body[data-panel-theme="swiss_mono_light"] .gd-rail-split {
-      background: #ffffff;
+      background: var(--glass-card);
       border-color: var(--border-subtle);
     }
 
@@ -13869,10 +13874,9 @@
     body[data-panel-theme="swiss_mono_light"] .gd-rail-icons:not(.has-sliding-pill) .gd-rail-btn.is-active,
     body[data-panel-theme="swiss_mono_light"] .pg-toggle-pill.active,
     body[data-panel-theme="swiss_mono_light"] .pg-seg-btn.active,
-    body[data-panel-theme="swiss_mono_light"] .pg-cluster-chip.active,
-    body[data-panel-theme="swiss_mono_light"] .skill-btn.active-auto {
-      background: #18181b !important;
-      border-color: #18181b !important;
+    body[data-panel-theme="swiss_mono_light"] .pg-cluster-chip.active {
+      background: var(--ui-active-bg) !important;
+      border-color: var(--ui-active-border) !important;
     }
 
     body[data-panel-theme="swiss_mono_light"] .win-btn-group.has-sliding-pill > button.win-btn.active,
@@ -13887,15 +13891,45 @@
     body[data-panel-theme="swiss_mono_light"] button.win-btn[aria-pressed="true"]:hover:not(:disabled),
     body[data-panel-theme="swiss_mono_light"] button.win-btn.ws-reset-auto-btn.active:hover:not(:disabled),
     body[data-panel-theme="swiss_mono_light"] button.win-btn.ws-reset-auto-btn[aria-pressed="true"]:hover:not(:disabled) {
-      background: #27272a !important;
-      border-color: #27272a !important;
-      color: #ffffff !important;
+      background: var(--c-paper) !important;
+      border-color: var(--c-paper) !important;
+      color: var(--c-white) !important;
+    }
+
+    /* Skills: calm rounded capsule pills (no heavy 33-brick black fence) */
+    body[data-panel-theme="swiss_mono_light"] .skill-mode-group {
+      border-radius: 999px;
+      padding: 2px;
+      gap: 2px;
+      background: var(--glass-inset);
+      border: 1px solid var(--border-hairline);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .skill-btn {
+      border-radius: 999px;
+      border-color: transparent !important;
+      padding: 2px 9px;
+      font-size: 10px;
+      color: var(--text-muted) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .skill-btn.active-auto {
+      background: rgba(13, 115, 104, 0.14) !important;
+      border-color: transparent !important;
+      color: var(--status-ok) !important;
+      box-shadow: none !important;
+      font-weight: 600;
     }
 
     body[data-panel-theme="swiss_mono_light"] .skill-btn.active-off {
-      background: rgba(220, 38, 38, 0.14) !important;
-      border-color: rgba(220, 38, 38, 0.45) !important;
-      color: #991b1b !important;
+      background: rgba(220, 38, 38, 0.12) !important;
+      border-color: transparent !important;
+      color: var(--c-crimson-soft) !important;
+      font-weight: 600;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .skill-title {
+      font-weight: 500;
     }
 
     /* Bento tiles, cards & rows (replace white rgba overlays with crisp light surfaces) */
@@ -13959,13 +13993,50 @@
       background-image: radial-gradient(rgba(9, 9, 11, 0.11) 1px, transparent 1px);
     }
 
-    body[data-panel-theme="swiss_mono_light"] .toggle-row input[type="checkbox"]:checked {
-      background: rgba(220, 38, 38, 0.16) !important;
-      border-color: rgba(220, 38, 38, 0.58) !important;
+    /* Light-theme Switches: unified right-aligned calm deep teal ON + crisp white knob */
+    body[data-panel-theme="swiss_mono_light"] .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
     }
 
-    body[data-panel-theme="swiss_mono_light"] .toggle-row input[type="checkbox"]:checked::after {
-      background: #dc2626 !important;
+    body[data-panel-theme="swiss_mono_light"] .bento-toggle-tile {
+      flex-direction: row !important;
+      justify-content: space-between !important;
+      align-items: center !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .bento-toggle-tile .bento-toggle-meta {
+      order: 1;
+      text-align: left;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .bento-toggle-tile input[type="checkbox"],
+    body[data-panel-theme="swiss_mono_light"] .bento-toggle-tile > .win-btn-group {
+      order: 2;
+      margin-left: auto;
+      flex-shrink: 0;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .toggle-row input[type="checkbox"]:checked,
+    body[data-panel-theme="swiss_mono_light"] .toggle-chip input[type="checkbox"]:checked {
+      background: var(--ui-switch-bg) !important;
+      border-color: var(--ui-switch-border) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .toggle-row input[type="checkbox"]:checked::after,
+    body[data-panel-theme="swiss_mono_light"] .toggle-chip input[type="checkbox"]:checked::after {
+      background: var(--ui-switch-knob) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .hw-unit-switch input:checked + .hw-unit-switch-track {
+      background: var(--ui-switch-bg) !important;
+      border-color: var(--ui-switch-border) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .hw-unit-switch input:checked + .hw-unit-switch-track::after {
+      background: var(--ui-switch-knob) !important;
     }
 
     body[data-panel-theme="swiss_mono_light"] .hw-top-beam::after {
@@ -13997,13 +14068,63 @@
       --u-bright: #0f5e5f;
     }
 
-    body[data-panel-theme="swiss_mono_light"] .hw-optical-unit.cpu-unit,
+    body[data-panel-theme="swiss_mono_light"] .hw-optical-unit.cpu-unit {
+      --u-bright: var(--c-amber-dark);
+      --unit-accent: var(--status-warn);
+      --unit-accent-2: var(--c-amber-ochre);
+    }
+
     body[data-panel-theme="swiss_mono_light"] .hw-optical-unit.is-over-cap {
       --u-bright: #b91c1c;
     }
 
     body[data-panel-theme="swiss_mono_light"] .hw-optical-unit.is-over-cap .hw-tank-pct {
       color: #b91c1c;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .hw-optical-unit.is-standby .hw-unit-badge {
+      background: rgba(13, 115, 104, 0.65);
+      box-shadow: none;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .hw-unit-temp-pill {
+      background: var(--c-surface-alt);
+      border-color: var(--border-subtle);
+      color: var(--text-sub);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .hw-unit-temp-pill.is-warm {
+      color: var(--c-amber-dark);
+      border-color: rgba(180, 83, 9, 0.36);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .hw-unit-temp-pill.is-hot {
+      color: var(--c-crimson-soft);
+      border-color: rgba(220, 38, 38, 0.42);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body label.toggle-chip-inline:has(#chk-gpuPreferHfMirror) {
+      width: 100%;
+      box-sizing: border-box;
+      display: flex !important;
+      flex-direction: row !important;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 7px 10px !important;
+      margin-top: 8px !important;
+      border-radius: var(--r-sm) !important;
+      background: var(--c-surface-alt) !important;
+      border: 1px solid var(--border-subtle) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body label.toggle-chip-inline:has(#chk-gpuPreferHfMirror) .toggle-chip-text {
+      order: 1 !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .full-workspace-shell > .window-body label.toggle-chip-inline:has(#chk-gpuPreferHfMirror) input[type="checkbox"] {
+      order: 2 !important;
+      margin-left: auto !important;
     }
 
     body[data-panel-theme="swiss_mono_light"] .composer-mirror-ghost {
@@ -14046,6 +14167,171 @@
     body[data-panel-theme="swiss_mono_light"] .full-left-rail .unified-preset-bar {
       background: rgba(9, 9, 11, 0.03);
       border-color: rgba(9, 9, 11, 0.12);
+    }
+
+    /* Sidebar #unifiedPresetGroup: distinct calm deep teal active mode */
+    body[data-panel-theme="swiss_mono_light"] #unifiedPresetGroup .win-btn {
+      padding: 4px 2px;
+      font-size: 9px;
+      border-radius: var(--r-xs);
+      background: transparent;
+      border-color: transparent;
+      color: var(--text-sub);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] #unifiedPresetGroup .win-btn:hover {
+      background: rgba(9, 9, 11, 0.05);
+      color: var(--text-main);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] #unifiedPresetGroup .seg-active-pill {
+      background: rgba(13, 115, 104, 0.13) !important;
+      border: 1px solid rgba(13, 115, 104, 0.45) !important;
+      box-shadow: none !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] #unifiedPresetGroup .win-btn.active,
+    body[data-panel-theme="swiss_mono_light"] #unifiedPresetGroup button.win-btn.active {
+      background: rgba(13, 115, 104, 0.13) !important;
+      border-color: rgba(13, 115, 104, 0.45) !important;
+      color: var(--status-ok) !important;
+      box-shadow: none !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] #unifiedPresetGroup.has-sliding-pill > button.win-btn.active {
+      background: transparent !important;
+      border-color: transparent !important;
+      color: var(--status-ok) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] #unifiedPresetGroup button.win-btn.active svg {
+      color: var(--status-ok) !important;
+    }
+
+    /* Composer CTA, voice toggle, danger buttons & status-badge vs button distinction */
+    body[data-panel-theme="swiss_mono_light"] .composer-send-btn {
+      background: var(--ui-active-bg) !important;
+      border-color: var(--ui-active-border) !important;
+      color: var(--ui-active-ink) !important;
+      font-weight: 600;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .composer-send-btn:hover:not(:disabled) {
+      background: var(--c-paper) !important;
+      border-color: var(--c-paper) !important;
+      color: var(--c-white) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .composer-voice-toggle:has(input:checked) {
+      background: rgba(13, 115, 104, 0.12);
+      border-color: rgba(13, 115, 104, 0.44);
+      color: var(--status-ok);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .knowledge-head-actions .win-btn-danger,
+    body[data-panel-theme="swiss_mono_light"] .win-btn-danger {
+      background: rgba(220, 38, 38, 0.08) !important;
+      border-color: rgba(220, 38, 38, 0.36) !important;
+      color: var(--c-crimson-soft) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .win-btn-danger:hover:not(:disabled) {
+      background: rgba(220, 38, 38, 0.15) !important;
+      border-color: rgba(220, 38, 38, 0.56) !important;
+      color: var(--c-crimson-pale) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .mode-card .badge,
+    body[data-panel-theme="swiss_mono_light"] .sentinel-live-badge,
+    body[data-panel-theme="swiss_mono_light"] #agentShieldBadge,
+    body[data-panel-theme="swiss_mono_light"] #swarmModeStatusPill,
+    body[data-panel-theme="swiss_mono_light"] .swarm-pill {
+      border-radius: 999px !important;
+      border-color: transparent !important;
+      background: rgba(9, 9, 11, 0.07) !important;
+      color: var(--text-sub) !important;
+      cursor: default;
+      user-select: none;
+      padding: 2px 8px;
+      font-weight: 500;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] #mode-advisor .badge {
+      background: rgba(13, 115, 104, 0.12) !important;
+      color: var(--status-ok) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] #mode-autopilot .badge {
+      background: rgba(180, 83, 9, 0.12) !important;
+      color: var(--c-amber-dark) !important;
+    }
+
+    /* Statistics: accessible sky-blue GPU series (non-error) & crisp legend chips */
+    body[data-panel-theme="swiss_mono_light"] .roi-legend-dot.is-gpu,
+    body[data-panel-theme="swiss_mono_light"] .stats-u3-layer-btn.is-gpu .stats-u3-layer-bar > span {
+      background: var(--gpu-chart-accent) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .stats-u3-layer-btn.is-gpu {
+      border-left-color: var(--gpu-chart-accent);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .stats-u3-layer-btn.is-gpu .stats-u3-layer-pct,
+    body[data-panel-theme="swiss_mono_light"] .stats-u3-layer-btn.is-gpu .saved-breakdown-pct {
+      color: var(--gpu-chart-soft) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .roi-legend-row .roi-legend-btn {
+      background: var(--glass-card);
+      border-color: var(--border-subtle);
+      color: var(--text-sub);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .roi-legend-row .roi-legend-btn:hover {
+      background: var(--c-surface-dim);
+      border-color: var(--border-strong);
+      color: var(--text-main);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .roi-legend-row .roi-legend-btn.is-selected {
+      background: var(--ui-active-bg);
+      border-color: var(--ui-active-border);
+      color: var(--ui-active-ink);
+    }
+
+    /* Memory flat underline tabs & Bugs top view switcher */
+    body[data-panel-theme="swiss_mono_light"] .memory-hub-tile .bento-subtabs-bar > .win-btn {
+      background: transparent !important;
+      border-color: transparent !important;
+      color: var(--text-sub) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .memory-hub-tile .bento-subtabs-bar > .win-btn:hover {
+      background: var(--glass-hover) !important;
+      color: var(--text-main) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .memory-hub-tile .bento-subtabs-bar > .win-btn.active {
+      background: var(--ui-active-bg) !important;
+      border-color: var(--ui-active-border) !important;
+      color: var(--ui-active-ink) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .bugs-top-view-bar {
+      background: var(--glass-inset);
+      border-color: var(--border-subtle);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .bugs-top-view-bar > .win-btn:not(.active) {
+      background: transparent !important;
+      border-color: transparent !important;
+      color: var(--text-sub) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .bugs-top-view-bar > .win-btn.active {
+      background: var(--ui-active-bg) !important;
+      border-color: var(--ui-active-border) !important;
+      color: var(--ui-active-ink) !important;
     }
 
     /* ============================================================================
