@@ -12,6 +12,13 @@ import os from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { normalizeLang, pickLang, readActiveUiLanguage } from '../i18n.mjs';
 import { HF_GGUF_FALLBACK_MAP, buildGpuCascadeBundleForHardware, probeAnyGpu, resolveGpuModelPairForVramCap } from '../hardware-profiler.mjs';
+import {
+  buildCatalogFallbackMap,
+  buildCatalogVramMap,
+  getModelCatalogMeta,
+  loadEffectiveModelCatalog,
+  selectDowngradeModelFromCatalog,
+} from './gpu-model-catalog.mjs';
 import { atomicWriteJsonSync, safeReadJsonSync, sleepSync } from '../safe-json.mjs';
 import {
   DEFAULT_GPU_CONFIG,
@@ -269,19 +276,10 @@ export function estimateModelVramMb(modelName = '', tagModelsOrMap = null, recon
       : Math.max(512, Math.round(diskMb * 1.12 + 220));
   }
 
-  // Known curated model VRAM profiles (~Q4_K_M + KV baseline) when /api/tags is unavailable
-  const KNOWN_MODEL_VRAM_MB = {
-    'qwen3.5:9b': 5600,
-    'gemma4:12b': 8900,
-    'qwen3:4b': 3050,
-    'qwen3:1.7b': 1850,
-    'qwen2.5-coder:3b': 2400,
-    'qwen3-embedding:0.6b': 950,
-    'qwen3-embedding:4b': 3150,
-    'qwen3-embedding:8b': 5650,
-  };
-  if (Object.hasOwn(KNOWN_MODEL_VRAM_MB, norm)) {
-    return KNOWN_MODEL_VRAM_MB[norm];
+  // Known curated model VRAM profiles (~Q4_K_M + KV baseline) driven by models-catalog.json when /api/tags is unavailable
+  const catalogVramMap = buildCatalogVramMap();
+  if (Object.hasOwn(catalogVramMap, norm) && catalogVramMap[norm] > 0) {
+    return catalogVramMap[norm];
   }
 
   // Fallback parameter-count heuristic when Ollama is sleeping or model is not yet pulled
@@ -298,9 +296,8 @@ export function estimateModelVramMb(modelName = '', tagModelsOrMap = null, recon
 }
 
 export function recommendPullModelForCap(capMb = 4096) {
-  const cap = Number(capMb) || 4096;
-  if (cap < 11264) return 'qwen3:4b';
-  return 'gemma4:12b';
+  const pair = resolveGpuModelPairForVramCap(capMb);
+  return pair?.gpuChatModel || ((Number(capMb) || 4096) < 11264 ? 'qwen3:4b' : 'gemma4:12b');
 }
 
 /**
@@ -1578,6 +1575,8 @@ export async function getGpuStatusSnapshot(opts = {}) {
     ollamaDrift,
     vramFit,
     cascadeStatus,
+    modelCatalog: getModelCatalogMeta(),
+    realityCheck: getLastRealityCheckReport(),
     pullStatus: getGpuPullJobStatus(),
     ollamaInstallStatus: getOllamaInstallJobStatus(),
     telemetry: {
@@ -1646,6 +1645,7 @@ function persistPullStatus(statusObj, force = false) {
     cancelled: Boolean(statusObj.cancelled),
     dismissed: Boolean(statusObj.dismissed),
     error: String(statusObj.error || ''),
+    realityCheck: statusObj.realityCheck && typeof statusObj.realityCheck === 'object' ? statusObj.realityCheck : null,
     items: Array.isArray(statusObj.items) ? statusObj.items.map((it) => ({ ...it })) : [],
   };
   try {
@@ -2073,7 +2073,8 @@ export async function pullSingleOllamaModelWithFallback(
   }
   const cancelledMsg = isEn ? 'Cancelled by user' : 'Отменено пользователем';
   const norm = normalizeOllamaTag(cleanName);
-  const hfMeta = HF_GGUF_FALLBACK_MAP[norm];
+  const dynamicFallbackMap = buildCatalogFallbackMap();
+  const hfMeta = dynamicFallbackMap[norm] || HF_GGUF_FALLBACK_MAP[norm];
   const hfTag = hfMeta?.hfTag || '';
   const hfAvailable = Boolean(hfTag);
   let useHttpDaemon = false;
@@ -2257,6 +2258,8 @@ export async function startGpuCascadePull({
   lang = '',
   cfgOverride = null,
   execStepFn = null,
+  httpJsonFn = null,
+  runRealityCheck = null,
   awaitCompletion = false,
 } = {}) {
   if (activePullJob.active || activePullJob.starting) {
@@ -2325,9 +2328,11 @@ export async function startGpuCascadePull({
       return getGpuPullJobStatus();
     }
 
+    const dynamicFallbackMap = buildCatalogFallbackMap();
     items = deduped.map((name) => {
-      const isInstalled = installedSet.has(normalizeOllamaTag(name));
-      const hfAvailable = Boolean(HF_GGUF_FALLBACK_MAP[normalizeOllamaTag(name)]?.hfTag);
+      const normName = normalizeOllamaTag(name);
+      const isInstalled = installedSet.has(normName);
+      const hfAvailable = Boolean((dynamicFallbackMap[normName] || HF_GGUF_FALLBACK_MAP[normName])?.hfTag);
       return {
         name,
         status: isInstalled ? 'skipped' : 'pending',
@@ -2483,6 +2488,26 @@ export async function startGpuCascadePull({
         activePullJob.status.statusTextRu = `Завершено с ошибками (${activePullJob.status.completedCount}/${items.length})`;
         activePullJob.status.statusTextEn = `Completed with errors (${activePullJob.status.completedCount}/${items.length})`;
       } else {
+        const shouldVerify = runRealityCheck === true || (runRealityCheck !== false && !execStepFn);
+        if (shouldVerify) {
+          const chatCandidate = items
+            .filter((it) => it && (it.status === 'done' || it.status === 'skipped') && !isOllamaEmbedModel(it.name))
+            .map((it) => it.name)
+            .pop();
+          if (chatCandidate) {
+            try {
+              const rc = await verifyPulledModelRealityCheck({
+                modelName: chatCandidate,
+                role: 'chat',
+                vramCapMb: Number(selectedCapMb) || cfg.gpuMaxVramMb || 4096,
+                cfg,
+                httpJsonFn,
+                lang: pullLang,
+              });
+              activePullJob.status.realityCheck = rc;
+            } catch {}
+          }
+        }
         activePullJob.status.statusText = isEnPull
           ? `Done: downloaded ${activePullJob.status.completedCount}/${items.length} models ✓`
           : `Готово: загружено ${activePullJob.status.completedCount}/${items.length} моделей ✓`;
@@ -2505,6 +2530,246 @@ export async function startGpuCascadePull({
     await loopPromise;
   }
   return getGpuPullJobStatus();
+}
+
+// --- Пост-проверка реального VRAM и скорости после установки (Reality Check) ---
+
+const REALITY_CHECK_FILE_NAME = 'gpu-reality-check.json';
+const REALITY_CHECK_SPILL_PCT_THRESHOLD = 15;
+const REALITY_CHECK_MIN_CHAT_TPS = 8;
+
+function getRealityCheckFilePath() {
+  return join(getGpuCacheDir(), REALITY_CHECK_FILE_NAME);
+}
+
+export function getLastRealityCheckReport() {
+  const raw = safeReadJsonSync(getRealityCheckFilePath(), () => null, { selfHeal: false });
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (raw.dismissed === true) return null;
+  return raw;
+}
+
+export function clearRealityCheckReport() {
+  try {
+    const file = getRealityCheckFilePath();
+    const dir = getGpuCacheDir();
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    atomicWriteJsonSync(file, { dismissed: true, checkedAt: new Date().toISOString() }, { spaces: 0 });
+  } catch {}
+  return { ok: true, dismissed: true };
+}
+
+/**
+ * Verifies real VRAM residency (/api/ps), model metadata (/api/show), and warm throughput (tok/s)
+ * for a pulled Ollama model. Detects RAM spill (>15%) or slow inference (<8 tok/s for chat) and
+ * proposes the next smaller fitting model from models-catalog.json.
+ */
+export async function verifyPulledModelRealityCheck({
+  modelName = '',
+  role = '',
+  vramCapMb = 0,
+  cfg = null,
+  httpJsonFn = null,
+  catalog = null,
+  lang = '',
+  persist = true,
+} = {}) {
+  const resolvedCfg = cfg ? loadGpuConfig(cfg) : loadGpuConfig();
+  const cleanName = String(modelName || resolvedCfg.gpuChatModel || '').trim();
+  const normName = normalizeOllamaTag(cleanName);
+  const resolvedLang = normalizeLang(lang || resolvedCfg.uiLanguage || readActiveUiLanguage(), 'ru');
+  const isEn = resolvedLang === 'en';
+  const effectiveRole = role === 'embed' ? 'embed' : (role === 'chat' ? 'chat' : (isOllamaEmbedModel(cleanName) ? 'embed' : 'chat'));
+  const capMb = Math.max(2048, Number(vramCapMb) || Number(resolvedCfg.gpuMaxVramMb) || 4096);
+  const checkedAt = new Date().toISOString();
+
+  if (!cleanName || !SAFE_OLLAMA_TAG_RE.test(cleanName)) {
+    return {
+      ok: false,
+      status: 'probe_failed',
+      model: cleanName,
+      role: effectiveRole,
+      checkedAt,
+      error: isEn ? 'Invalid model tag' : 'Некорректный тег модели',
+      suggestedDowngrade: null,
+    };
+  }
+
+  const callHttp = httpJsonFn || ((method, urlPath, body, timeoutMs) => ollamaHttpJson(method, urlPath, body, timeoutMs, resolvedCfg.gpuEndpoint));
+
+  // 1) Inspect model capabilities & context via /api/show
+  let contextLength = 0;
+  let embeddingLength = 0;
+  let capabilities = [];
+  try {
+    const showRes = await callHttp('POST', '/api/show', { model: cleanName }, 2500);
+    if (showRes?.ok && showRes.data && typeof showRes.data === 'object') {
+      if (Array.isArray(showRes.data.capabilities)) {
+        capabilities = showRes.data.capabilities.map((c) => String(c || '').toLowerCase()).filter(Boolean);
+      }
+      const mi = showRes.data.model_info && typeof showRes.data.model_info === 'object' ? showRes.data.model_info : {};
+      for (const [k, v] of Object.entries(mi)) {
+        const n = Number(v);
+        if (!Number.isFinite(n) || n <= 0) continue;
+        if (!contextLength && /context_length$/i.test(k)) contextLength = Math.round(n);
+        if (!embeddingLength && /embedding_length$/i.test(k)) embeddingLength = Math.round(n);
+      }
+    }
+  } catch {}
+
+  // 2) Run tiny warm probe to measure actual throughput & force residency in /api/ps
+  let tokPerSec = 0;
+  let latencyMs = 0;
+  let probeOk = false;
+  let probeError = '';
+  const startedAt = Date.now();
+  try {
+    if (effectiveRole === 'embed') {
+      const embRes = await callHttp('POST', '/api/embed', { model: cleanName, input: 'ping', keep_alive: '3m' }, 12000);
+      latencyMs = Math.max(1, Date.now() - startedAt);
+      probeOk = Boolean(embRes?.ok && Array.isArray(embRes?.data?.embeddings));
+      if (probeOk && !embeddingLength && Array.isArray(embRes.data.embeddings[0])) {
+        embeddingLength = embRes.data.embeddings[0].length;
+      }
+      if (!probeOk) probeError = String(embRes?.error || 'embed_probe_failed');
+    } else {
+      const genRes = await callHttp(
+        'POST',
+        '/api/generate',
+        {
+          model: cleanName,
+          prompt: 'Reply OK',
+          stream: false,
+          think: false,
+          options: { num_predict: 8, temperature: 0 },
+          keep_alive: '3m',
+        },
+        15000
+      );
+      latencyMs = Math.max(1, Date.now() - startedAt);
+      probeOk = Boolean(genRes?.ok && genRes?.data);
+      if (probeOk) {
+        const evalCount = Number(genRes.data.eval_count || 0);
+        const evalDurNs = Number(genRes.data.eval_duration || 0);
+        if (evalCount > 0 && evalDurNs > 0) {
+          tokPerSec = Number((evalCount / (evalDurNs / 1e9)).toFixed(1));
+        } else if (evalCount > 0 && latencyMs > 0) {
+          tokPerSec = Number((evalCount / (latencyMs / 1000)).toFixed(1));
+        }
+      } else {
+        probeError = String(genRes?.error || 'generate_probe_failed');
+      }
+    }
+  } catch (err) {
+    latencyMs = Math.max(1, Date.now() - startedAt);
+    probeError = err?.message || 'probe_exception';
+  }
+
+  // 3) Inspect live /api/ps residency to detect RAM spill (size_vram vs size)
+  let totalSizeMb = 0;
+  let actualVramMb = 0;
+  let ramSpillPct = 0;
+  try {
+    const psRes = await callHttp('GET', '/api/ps', null, 1500);
+    const list = Array.isArray(psRes?.data?.models) ? psRes.data.models : [];
+    const entry = list.find((m) => normalizeOllamaTag(m?.name || m?.model || '') === normName) || null;
+    if (entry) {
+      const sizeBytes = Number(entry.size || 0);
+      const vramBytes = Number(entry.size_vram ?? sizeBytes);
+      if (sizeBytes > 0) {
+        totalSizeMb = Math.round(sizeBytes / (1024 * 1024));
+        actualVramMb = Math.max(0, Math.round(vramBytes / (1024 * 1024)));
+        ramSpillPct = Math.max(0, Math.min(100, Math.round(((sizeBytes - Math.min(sizeBytes, Math.max(0, vramBytes))) / sizeBytes) * 100)));
+      }
+    }
+  } catch {}
+
+  let status = 'ok';
+  if (!probeOk) {
+    status = 'probe_failed';
+  } else if (ramSpillPct > REALITY_CHECK_SPILL_PCT_THRESHOLD) {
+    status = 'ram_spill';
+  } else if (effectiveRole === 'chat' && tokPerSec > 0 && tokPerSec < REALITY_CHECK_MIN_CHAT_TPS) {
+    status = 'slow';
+  }
+
+  let suggestedDowngrade = null;
+  if (status === 'ram_spill' || status === 'slow') {
+    const activeCatalog = catalog || loadEffectiveModelCatalog();
+    const smaller = selectDowngradeModelFromCatalog({
+      currentModel: cleanName,
+      role: effectiveRole,
+      currentVramMb: totalSizeMb || actualVramMb,
+      vramCapMb: capMb,
+      catalog: activeCatalog,
+    });
+    if (smaller) {
+      suggestedDowngrade = {
+        tag: smaller.tag,
+        role: effectiveRole,
+        estVramMb: smaller.estVramMb,
+        approxDiskGb: smaller.approxDiskGb,
+        hfTag: smaller.hfTag || '',
+        labelRu: smaller.labelRu,
+        labelEn: smaller.labelEn,
+        reasonRu: status === 'ram_spill'
+          ? `Обнаружен своп в ОЗУ (${ramSpillPct}% вне VRAM) — рекомендуем перейти на ${smaller.tag} (~${(smaller.estVramMb / 1024).toFixed(1)} ГБ)`
+          : `Низкая скорость генерации (${tokPerSec} tok/s) — рекомендуем более быструю модель ${smaller.tag}`,
+        reasonEn: status === 'ram_spill'
+          ? `RAM spill detected (${ramSpillPct}% outside VRAM) — step down to ${smaller.tag} (~${(smaller.estVramMb / 1024).toFixed(1)} GB)`
+          : `Slow generation speed (${tokPerSec} tok/s) — step down to faster ${smaller.tag}`,
+      };
+    }
+  }
+
+  const summaryRu = status === 'ok'
+    ? `Проверка пройдена: ${cleanName} в VRAM (${actualVramMb || totalSizeMb} МБ, своп ${ramSpillPct}%${tokPerSec ? `, ${tokPerSec} tok/s` : ''})`
+    : status === 'ram_spill'
+      ? `Своп в ОЗУ (${ramSpillPct}%): ${cleanName} не влезает полностью в VRAM (${actualVramMb}/${totalSizeMb} МБ)`
+      : status === 'slow'
+        ? `Медленный отклик: ${cleanName} выдаёт ${tokPerSec} tok/s (< ${REALITY_CHECK_MIN_CHAT_TPS} tok/s)`
+        : `Не удалось проверить ${cleanName}: ${probeError || 'Ollama недоступна'}`;
+
+  const summaryEn = status === 'ok'
+    ? `Reality Check passed: ${cleanName} resident in VRAM (${actualVramMb || totalSizeMb} MB, spill ${ramSpillPct}%${tokPerSec ? `, ${tokPerSec} tok/s` : ''})`
+    : status === 'ram_spill'
+      ? `RAM spill detected (${ramSpillPct}%): ${cleanName} exceeds VRAM (${actualVramMb}/${totalSizeMb} MB)`
+      : status === 'slow'
+        ? `Slow throughput: ${cleanName} runs at ${tokPerSec} tok/s (< ${REALITY_CHECK_MIN_CHAT_TPS} tok/s)`
+        : `Could not verify ${cleanName}: ${probeError || 'Ollama unreachable'}`;
+
+  const report = {
+    ok: status === 'ok',
+    status,
+    model: cleanName,
+    role: effectiveRole,
+    vramCapMb: capMb,
+    actualVramMb,
+    totalSizeMb,
+    ramSpillPct,
+    tokPerSec,
+    latencyMs,
+    contextLength,
+    embeddingLength,
+    capabilities,
+    suggestedDowngrade,
+    summaryRu,
+    summaryEn,
+    summary: isEn ? summaryEn : summaryRu,
+    error: probeError,
+    checkedAt,
+    dismissed: false,
+  };
+
+  if (persist) {
+    try {
+      const dir = getGpuCacheDir();
+      if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+      atomicWriteJsonSync(getRealityCheckFilePath(), report, { spaces: 0 });
+    } catch {}
+  }
+
+  return report;
 }
 
 // --- Автоматическая установка Ollama с выбором папки ---

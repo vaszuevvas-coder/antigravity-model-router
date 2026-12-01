@@ -763,6 +763,7 @@
         subscriptionTier: (st && st.subscriptionTier === 'ultra') ? 'ultra' : 'pro',
         confirmBeforeRun: !(st && st.confirmBeforeRun === false),
         preset: (detectedPreset === 'eco' || detectedPreset === 'turbo' || detectedPreset === 'balance') ? detectedPreset : 'balance',
+        gpuMode: (st && st.gpuEnabled === false && !mtDetectGpuOllamaOpportunity().show) ? 'cpu' : 'catalog',
         gpuAction: false
       };
     }
@@ -789,6 +790,10 @@
       setTxt('tunnelTourSetupPresetEco', 'Эконом', 'Eco');
       setTxt('tunnelTourSetupPresetBal', 'Баланс', 'Balance');
       setTxt('tunnelTourSetupPresetTurbo', 'Турбо', 'Turbo');
+      setTxt('tunnelTourSetupGpuModeLbl', 'Модели GPU', 'GPU Models');
+      setTxt('tunnelTourSetupGpuModeCatalog', 'Каталог', 'Catalog');
+      setTxt('tunnelTourSetupGpuModeAi', 'AI-чат', 'AI Chat');
+      setTxt('tunnelTourSetupGpuModeCpu', 'CPU+RAM', 'CPU+RAM');
       setTxt('tunnelTourSetupApplyBtn', 'Применить и начать', 'Apply & start');
       setTxt('tunnelTourSetupOrLbl', 'Или пройти короткий гид:', 'Or take a quick tour:');
 
@@ -796,7 +801,8 @@
         uiLanguage: draft.uiLanguage === 'ru' ? 'ru' : 'en',
         subscriptionTier: draft.subscriptionTier === 'ultra' ? 'ultra' : 'pro',
         confirmBeforeRun: draft.confirmBeforeRun === false ? 'false' : 'true',
-        preset: (draft.preset === 'eco' || draft.preset === 'turbo') ? draft.preset : 'balance'
+        preset: (draft.preset === 'eco' || draft.preset === 'turbo') ? draft.preset : 'balance',
+        gpuMode: (draft.gpuMode === 'ai' || draft.gpuMode === 'cpu') ? draft.gpuMode : 'catalog'
       };
       if (typeof setupEl.querySelectorAll === 'function') {
         const btns = setupEl.querySelectorAll('[data-tour-setup]');
@@ -817,21 +823,29 @@
         }
       }
 
+      const gpuModeRow = document.getElementById('tunnelTourSetupGpuModeRow');
       const gpuRow = document.getElementById('tunnelTourSetupGpuRow');
       const gpuChk = document.getElementById('tunnelTourSetupGpuChk');
       const gpuTitle = document.getElementById('tunnelTourSetupGpuTitle');
       const gpuHint = document.getElementById('tunnelTourSetupGpuHint');
+      const opp = mtDetectGpuOllamaOpportunity();
+      if (gpuModeRow) {
+        gpuModeRow.hidden = !(opp.vramGb >= 4);
+      }
       if (gpuRow) {
-        const opp = mtDetectGpuOllamaOpportunity();
-        gpuRow.hidden = !opp.show;
-        if (opp.show) {
+        const showDownloadOpt = Boolean(opp.show && activePairs.gpuMode === 'catalog');
+        gpuRow.hidden = !showDownloadOpt;
+        if (showDownloadOpt) {
           if (gpuChk) gpuChk.checked = Boolean(draft.gpuAction);
+          const recChat = (typeof currentState === 'object' && currentState && currentState.gpuChatModel) ? currentState.gpuChatModel : '';
+          const recEmbed = (typeof currentState === 'object' && currentState && currentState.gpuEmbedModel) ? currentState.gpuEmbedModel : '';
+          const pairLabel = (recChat && recEmbed) ? (recChat + ' + ' + recEmbed) : '';
           if (opp.mode === 'install_ollama') {
             if (gpuTitle) gpuTitle.textContent = mtText('Установить Ollama и скачать модели в фоне', 'Install Ollama & download models in background');
             if (gpuHint) {
               gpuHint.textContent = mtText(
-                opp.gpuLabel + ' · ' + opp.vramGb + ' ГБ VRAM — не блокирует работу',
-                opp.gpuLabel + ' · ' + opp.vramGb + ' GB VRAM — non-blocking'
+                opp.gpuLabel + ' · ' + opp.vramGb + ' ГБ VRAM' + (pairLabel ? (' · ' + pairLabel) : '') + ' — не блокирует работу',
+                opp.gpuLabel + ' · ' + opp.vramGb + ' GB VRAM' + (pairLabel ? (' · ' + pairLabel) : '') + ' — non-blocking'
               );
             }
           } else {
@@ -839,11 +853,13 @@
             if (gpuHint) {
               const gbPart = opp.approxMissingDiskGb > 0 ? (' (~' + opp.approxMissingDiskGb + (mtGetLang() === 'en' ? ' GB)' : ' ГБ)')) : '';
               gpuHint.textContent = mtText(
-                'Не хватает моделей: ' + opp.missingCount + gbPart + ' — не блокирует работу',
-                opp.missingCount + ' models missing' + gbPart + ' — non-blocking'
+                'Не хватает моделей: ' + opp.missingCount + gbPart + (pairLabel ? (' · ' + pairLabel) : '') + ' — не блокирует работу',
+                opp.missingCount + ' models missing' + gbPart + (pairLabel ? (' · ' + pairLabel) : '') + ' — non-blocking'
               );
             }
           }
+        } else if (activePairs.gpuMode !== 'catalog') {
+          draft.gpuAction = false;
         } else {
           draft.gpuAction = false;
         }
@@ -878,6 +894,12 @@
           draft.preset = val;
           _mascotTourState.setupDirty = true;
         }
+      } else if (field === 'gpuMode') {
+        if (val === 'catalog' || val === 'ai' || val === 'cpu') {
+          draft.gpuMode = val;
+          if (val !== 'catalog') draft.gpuAction = false;
+          _mascotTourState.setupDirty = true;
+        }
       }
       mtRenderUi();
     }
@@ -908,17 +930,22 @@
         );
       }
       const opp = mtDetectGpuOllamaOpportunity();
-      if (draft.gpuAction && opp.show) {
+      const gpuMode = (draft.gpuMode === 'ai' || draft.gpuMode === 'cpu') ? draft.gpuMode : 'catalog';
+      if (gpuMode === 'cpu') {
+        patch.gpuEnabled = false;
+      } else if (gpuMode === 'catalog' && draft.gpuAction && opp.show) {
         patch.gpuEnabled = true;
       }
-      return { patch: patch, gpuOpportunity: opp };
+      return { patch: patch, gpuOpportunity: opp, gpuMode: gpuMode };
     }
 
     function applyMascotQuickSetup(nextCourse) {
       const built = mtBuildQuickSetupPatch();
       const patch = built.patch;
       const opp = built.gpuOpportunity;
-      const shouldRunGpu = Boolean(_mascotTourState.setup && _mascotTourState.setup.gpuAction && opp.show);
+      const gpuMode = built.gpuMode || 'catalog';
+      const shouldRunGpu = Boolean(gpuMode === 'catalog' && _mascotTourState.setup && _mascotTourState.setup.gpuAction && opp.show);
+      const shouldRunAiModelPick = Boolean(gpuMode === 'ai');
 
       try {
         if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
@@ -945,6 +972,12 @@
         } else if (opp.mode === 'pull_models' && typeof startGpuCascadePull === 'function') {
           void startGpuCascadePull('cascade');
         }
+      } else if (shouldRunAiModelPick) {
+        if (typeof prepareModelSearchPrompt === 'function') {
+          void prepareModelSearchPrompt();
+        } else if (typeof sendHardwareTunePrompt === 'function') {
+          void sendHardwareTunePrompt();
+        }
       }
 
       _mascotTourState.showSetup = false;
@@ -962,9 +995,11 @@
       closeMascotTour();
       if (typeof flashStatus === 'function') {
         flashStatus(
-          shouldRunGpu
-            ? mtText('Настройки применены, загрузка Ollama запущена в фоне ✓', 'Settings applied; background Ollama setup started ✓')
-            : mtText('Стартовые настройки применены ✓', 'Quick setup applied ✓')
+          shouldRunAiModelPick
+            ? mtText('Настройки применены, открыт AI-подбор моделей в чате ✓', 'Settings applied; AI model pick sent to chat ✓')
+            : shouldRunGpu
+              ? mtText('Настройки применены, загрузка Ollama запущена в фоне ✓', 'Settings applied; background Ollama setup started ✓')
+              : mtText('Стартовые настройки применены ✓', 'Quick setup applied ✓')
         );
       }
     }

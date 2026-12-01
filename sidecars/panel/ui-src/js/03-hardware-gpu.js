@@ -425,6 +425,8 @@
       const vramFit = computeClientVramFit(s, cfg, oll, ollResolved, gpu && gpu.vramFit);
       syncGpuModelSelects(s, cfg, oll, ollResolved, vramFit);
       renderGpuVramFitAlert(s, vramFit);
+      renderGpuModelCatalogMeta(gpu);
+      renderGpuRealityCheckAlert(s, gpu);
       renderGpuCascadePullStatus(gpu ? gpu.pullStatus : null, gpu, s);
       renderGpuOllamaInstallStatus(gpu ? gpu.ollamaInstallStatus : null, gpu, s);
 
@@ -2749,5 +2751,172 @@
         console.error(err);
         flashStatus(L('Сбой отправки промпта диагностики', 'Failed to send diagnostic prompt'));
       }
+    }
+
+    function renderGpuModelCatalogMeta(gpu) {
+      const metaEl = document.getElementById('gpuModelCatalogMeta');
+      const meta = (gpu && gpu.modelCatalog) || (currentHardwareProfile && currentHardwareProfile.modelCatalog) || null;
+      if (!metaEl || !meta) return;
+      const srcLabel = meta.source === 'remote_cache' || meta.source === 'remote'
+        ? L('GitHub', 'GitHub')
+        : L('локальный', 'bundled');
+      const dateStr = meta.updatedAt ? String(meta.updatedAt).slice(0, 10) : '';
+      const count = Number(meta.modelCount) || 0;
+      metaEl.textContent = L('Каталог моделей: ', 'Model catalog: ') + srcLabel +
+        (count > 0 ? (' · ' + count) : '') +
+        (dateStr ? (' · ' + dateStr) : '');
+    }
+
+    function renderGpuRealityCheckAlert(s, gpu) {
+      const box = document.getElementById('gpuRealityCheckAlert');
+      const titleEl = document.getElementById('gpuRealityCheckTitle');
+      const descEl = document.getElementById('gpuRealityCheckDesc');
+      const applyBtn = document.getElementById('btnApplyRealityDowngrade');
+      if (!box || !titleEl || !descEl) return;
+
+      const report = (gpu && gpu.realityCheck) || (gpu && gpu.pullStatus && gpu.pullStatus.realityCheck) || null;
+      if (!report || report.dismissed || !(s && s.gpuEnabled)) {
+        box.style.display = 'none';
+        return;
+      }
+
+      const isWarn = report.status === 'ram_spill' || report.status === 'slow' || report.status === 'probe_failed';
+      const recentOk = report.status === 'ok' && report.checkedAt && (Date.now() - Date.parse(report.checkedAt)) < 60000;
+      if (!isWarn && !recentOk) {
+        box.style.display = 'none';
+        return;
+      }
+
+      box.style.display = 'flex';
+      titleEl.textContent = report.status === 'ram_spill'
+        ? L('Обнаружен своп модели в системную ОЗУ', 'Model RAM spill detected')
+        : report.status === 'slow'
+          ? L('Низкая скорость генерации модели', 'Slow local model throughput')
+          : report.status === 'probe_failed'
+            ? L('Проверка модели не удалась', 'Model reality check failed')
+            : L('✓ Проверка VRAM и скорости пройдена', '✓ VRAM & speed check passed');
+
+      const summaryTxt = getUiLanguage() === 'en'
+        ? (report.summaryEn || report.summary || '')
+        : (report.summaryRu || report.summary || '');
+      const dg = report.suggestedDowngrade || null;
+      const reasonTxt = dg ? (getUiLanguage() === 'en' ? (dg.reasonEn || '') : (dg.reasonRu || '')) : '';
+      descEl.textContent = reasonTxt ? (summaryTxt + ' — ' + reasonTxt) : summaryTxt;
+
+      if (applyBtn) {
+        if (dg && dg.tag) {
+          applyBtn.style.display = 'inline-flex';
+          applyBtn.setAttribute('data-model', dg.tag);
+          applyBtn.setAttribute('data-role', dg.role || 'chat');
+          applyBtn.textContent = L('Перейти на ', 'Switch to ') + dg.tag;
+        } else {
+          applyBtn.style.display = 'none';
+          applyBtn.setAttribute('data-model', '');
+        }
+      }
+    }
+
+    async function refreshModelCatalogFromPanel() {
+      const btn = document.getElementById('btnRefreshModelCatalog');
+      if (btn) btn.disabled = true;
+      try {
+        flashStatus(L('Обновление каталога моделей с GitHub...', 'Refreshing model catalog from GitHub...'));
+        const res = await panelFetch('/api/hardware', {
+          method: 'POST',
+          body: JSON.stringify({
+            action: 'refresh_catalog',
+            subscriptionTier: (currentState && currentState.subscriptionTier) || 'pro'
+          }),
+        });
+        const data = await res.json();
+        if (!data || !data.ok) {
+          flashStatus(L('Не удалось обновить каталог моделей', 'Failed to refresh model catalog'));
+          return;
+        }
+        if (data.hardwareProfile) currentHardwareProfile = data.hardwareProfile;
+        if (data.gpu) {
+          if (lastPayloadCache) lastPayloadCache.gpu = data.gpu;
+          renderGpuModelCatalogMeta(data.gpu);
+        }
+        const ref = data.refresh || {};
+        if (ref.ok && ref.refreshed) {
+          flashStatus(ref.changed
+            ? L('Каталог моделей обновлён с GitHub ✓', 'Model catalog updated from GitHub ✓')
+            : L('Каталог моделей уже актуален ✓', 'Model catalog is up to date ✓'));
+        } else {
+          flashStatus(L('GitHub недоступен — используется встроенный каталог моделей', 'GitHub unreachable — using bundled model catalog'));
+        }
+      } catch (err) {
+        console.error(err);
+        flashStatus(L('Ошибка обновления каталога моделей', 'Error refreshing model catalog'));
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function runGpuRealityCheck() {
+      try {
+        flashStatus(L('Проверка фактического VRAM и скорости tok/s...', 'Running VRAM & tok/s reality check...'));
+        const res = await panelFetch('/api/gpu', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'reality_check', role: 'chat' }),
+        });
+        const data = await res.json();
+        if (!data || !data.ok || !data.report) {
+          flashStatus((data && data.error) || L('Не удалось выполнить проверку VRAM', 'VRAM reality check failed'));
+          return;
+        }
+        if (data.gpu) {
+          if (lastPayloadCache) lastPayloadCache.gpu = data.gpu;
+          renderGpuRealityCheckAlert(currentState, data.gpu);
+        }
+        const rep = data.report;
+        flashStatus(getUiLanguage() === 'en' ? (rep.summaryEn || rep.summary) : (rep.summaryRu || rep.summary));
+      } catch (err) {
+        console.error(err);
+        flashStatus(L('Ошибка проверки VRAM модели', 'Model VRAM check error'));
+      }
+    }
+
+    async function applyRealityCheckDowngrade(btnEl) {
+      const targetBtn = btnEl || document.getElementById('btnApplyRealityDowngrade');
+      const model = targetBtn ? String(targetBtn.getAttribute('data-model') || '').trim() : '';
+      const role = targetBtn ? (targetBtn.getAttribute('data-role') === 'embed' ? 'embed' : 'chat') : 'chat';
+      if (!model) return;
+      try {
+        flashStatus(L('Переключение на компактную модель ', 'Switching to compact model ') + model + '...');
+        const res = await panelFetch('/api/gpu', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'apply_downgrade', model: model, role: role, autoPull: true }),
+        });
+        const data = await res.json();
+        if (!data || !data.ok) {
+          flashStatus((data && data.error) || L('Не удалось переключить модель', 'Failed to switch model'));
+          return;
+        }
+        if (data.state && typeof currentState === 'object') Object.assign(currentState, data.state);
+        if (data.gpu && lastPayloadCache) lastPayloadCache.gpu = data.gpu;
+        renderGpuRealityCheckAlert(currentState, data.gpu || null);
+        if (typeof refreshAll === 'function') void refreshAll({ silent: true });
+        flashStatus(
+          data.pullStarted
+            ? (L('Выбрана модель ', 'Selected ') + model + L(', скачивание запущено в фоне ✓', ', background pull started ✓'))
+            : (L('Переключено на ', 'Switched to ') + model + ' ✓')
+        );
+      } catch (err) {
+        console.error(err);
+        flashStatus(L('Ошибка переключения модели', 'Error switching model'));
+      }
+    }
+
+    async function dismissRealityCheckAlert() {
+      const box = document.getElementById('gpuRealityCheckAlert');
+      if (box) box.style.display = 'none';
+      try {
+        await panelFetch('/api/gpu', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'dismiss_reality_check' }),
+        });
+      } catch {}
     }
 

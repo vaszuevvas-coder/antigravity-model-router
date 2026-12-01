@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-PJkODWx1lEyPXBc1LBeSm31lvpcU+OyYgz7zQc09Vy8='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-U0IxAaVW/IREmXWItbeS6wSEJWMJg7QX2BxU8aFg7kI='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -13351,6 +13351,7 @@
               <button type="button" class="win-btn" data-action="sendHardwareTunePrompt" title="Сформировать паспорт вашего ПК и отправить в чат ИИ для подбора моделей">Подбор в чате</button>
               <button type="button" class="win-btn" data-action="runGpuPanelAction" data-arg="warm" title="Проиндексировать текущий проект для поиска по смыслу">Индекс</button>
               <button type="button" class="win-btn" data-action="runGpuPanelAction" data-arg="test_distill" title="Проверить сжатие тестового лога на видеокарте">Тест GPU</button>
+              <button type="button" class="win-btn" data-action="runGpuRealityCheck" title="Проверить фактический VRAM (своп в ОЗУ) и скорость tok/s активной модели">Проверка VRAM</button>
               <button type="button" class="win-btn" data-action="runGpuPanelAction" data-arg="unload" title="Мгновенно выгрузить нейросети из видеопамяти">Сброс VRAM</button>
             </div>
 
@@ -13377,6 +13378,10 @@
                   </div>
                 </div>
                 <button type="button" class="win-btn gpu-model-search-btn" data-action="prepareModelSearchPrompt" title="Собрать список установленных моделей и сразу отправить запрос в чат для поиска актуальных версий">Поиск моделей</button>
+              </div>
+              <div id="gpuModelCatalogBar" style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 4px; flex-wrap: wrap;">
+                <span id="gpuModelCatalogMeta" style="font-size: 10.5px; color: var(--text-sub);">Каталог моделей: локальный</span>
+                <button type="button" class="win-btn" id="btnRefreshModelCatalog" style="padding: 2px 7px; font-size: 10px;" data-action="refreshModelCatalogFromPanel" title="Обновить каталог рекомендуемых моделей Ollama с GitHub">↻ Каталог</button>
               </div>
               <label class="toggle-chip toggle-chip-inline" style="margin-top: 6px;" title="При скачивании моделей сразу использовать зеркало Hugging Face (GGUF), если оно доступно для модели">
                 <input type="checkbox" id="chk-gpuPreferHfMirror" data-action="toggleOption" data-key="gpuPreferHfMirror" />
@@ -13431,6 +13436,15 @@
                   <button type="button" class="win-btn" id="btnVramFitHfPull" data-action="startGpuCascadePullHf" title="Скачать компактные модели через зеркало Hugging Face">Через HuggingFace</button>
                   <button type="button" class="win-btn" id="btnVramFitPrompt" data-action="sendVramFitModelPrompt">Подобрать в чате</button>
                   <button type="button" class="win-btn" id="btnApplyFallbackGpuModel" data-action="applySuggestedVramModel" data-arg="" aria-label="Переключить на рекомендуемую GPU-модель" title="Переключить на рекомендуемую GPU-модель" style="display: none;"></button>
+                </div>
+              </div>
+
+              <div id="gpuRealityCheckAlert" class="gpu-vram-fit-alert" role="status" style="display: none;">
+                <div class="gpu-vram-fit-title" id="gpuRealityCheckTitle">Проверка VRAM и скорости модели</div>
+                <div class="gpu-vram-fit-desc" id="gpuRealityCheckDesc"></div>
+                <div class="gpu-vram-fit-actions">
+                  <button type="button" class="win-btn active" id="btnApplyRealityDowngrade" data-action="applyRealityCheckDowngrade" data-model="" data-role="chat" style="display: none;">Перейти на компактную модель</button>
+                  <button type="button" class="win-btn" id="btnDismissRealityCheck" data-action="dismissRealityCheckAlert" title="Скрыть отчёт проверки VRAM">Скрыть</button>
                 </div>
               </div>
 
@@ -14727,6 +14741,14 @@
             <button type="button" id="tunnelTourSetupPresetTurbo" class="win-btn" data-tour-setup="preset:turbo" data-action="setMascotSetupField" data-arg="preset:turbo">Турбо</button>
           </div>
         </div>
+        <div id="tunnelTourSetupGpuModeRow" class="tunnel-tour-setup-row" hidden>
+          <span id="tunnelTourSetupGpuModeLbl" class="tunnel-tour-setup-lbl">Модели GPU</span>
+          <div class="win-btn-group tunnel-tour-seg" role="group" aria-label="Режим подбора моделей GPU">
+            <button type="button" id="tunnelTourSetupGpuModeCatalog" class="win-btn" data-tour-setup="gpuMode:catalog" data-action="setMascotSetupField" data-arg="gpuMode:catalog">Каталог</button>
+            <button type="button" id="tunnelTourSetupGpuModeAi" class="win-btn" data-tour-setup="gpuMode:ai" data-action="setMascotSetupField" data-arg="gpuMode:ai">AI-чат</button>
+            <button type="button" id="tunnelTourSetupGpuModeCpu" class="win-btn" data-tour-setup="gpuMode:cpu" data-action="setMascotSetupField" data-arg="gpuMode:cpu">CPU+RAM</button>
+          </div>
+        </div>
         <label id="tunnelTourSetupGpuRow" class="tunnel-tour-gpu-opt" hidden>
           <input type="checkbox" id="tunnelTourSetupGpuChk" />
           <span class="tunnel-tour-gpu-copy">
@@ -15167,6 +15189,15 @@
       'Keep-Alive (Chat / Embed) и Контекст:': 'Keep-Alive (Chat / Embed) & Context:',
       'Папка моделей Ollama (': 'Ollama Models Folder (',
       'Применить параметры Ollama / RAM': 'Apply Ollama / RAM Settings',
+      'Проверка VRAM': 'Check VRAM',
+      'Каталог моделей: локальный': 'Model catalog: bundled',
+      '↻ Каталог': '↻ Catalog',
+      'Проверка VRAM и скорости модели': 'Model VRAM & speed check',
+      'Перейти на компактную модель': 'Switch to compact model',
+      'Скрыть': 'Dismiss',
+      'Модели GPU': 'GPU Models',
+      'Каталог': 'Catalog',
+      'AI-чат': 'AI Chat',
       'Готово · Синхронизировано': 'Ready · Synced',
       'Первый запуск': 'First Run',
       'Быстрая настройка': 'Quick Setup',
@@ -15653,6 +15684,18 @@
       'Сформировать паспорт вашего ПК и отправить в чат ИИ для подбора моделей': 'Generate PC hardware passport and send to AI chat for model tuning',
       'Проиндексировать текущий проект для поиска по смыслу': 'Index current workspace for semantic search',
       'Проверить сжатие тестового лога на видеокарте': 'Test log distillation on local GPU',
+      'Проверка VRAM': 'Check VRAM',
+      'Проверить фактический VRAM (своп в ОЗУ) и скорость tok/s активной модели': 'Verify actual VRAM residency (RAM spill) and tok/s speed of active model',
+      'Каталог моделей: локальный': 'Model catalog: bundled',
+      '↻ Каталог': '↻ Catalog',
+      'Обновить каталог рекомендуемых моделей Ollama с GitHub': 'Refresh curated Ollama model catalog from GitHub',
+      'Проверка VRAM и скорости модели': 'Model VRAM & speed check',
+      'Перейти на компактную модель': 'Switch to compact model',
+      'Скрыть отчёт проверки VRAM': 'Dismiss VRAM reality check report',
+      'Модели GPU': 'GPU Models',
+      'Режим подбора моделей GPU': 'GPU model selection mode',
+      'Каталог': 'Catalog',
+      'AI-чат': 'AI Chat',
       'Мгновенно выгрузить нейросети из видеопамяти': 'Immediately unload models from GPU VRAM',
       'Локальная модель Ollama для сжатия логов и анализа': 'Local Ollama model for log distillation & analysis',
       'Локальная модель эмбеддингов для семантического поиска': 'Local embedding model for semantic search',
@@ -23130,6 +23173,8 @@
       const vramFit = computeClientVramFit(s, cfg, oll, ollResolved, gpu && gpu.vramFit);
       syncGpuModelSelects(s, cfg, oll, ollResolved, vramFit);
       renderGpuVramFitAlert(s, vramFit);
+      renderGpuModelCatalogMeta(gpu);
+      renderGpuRealityCheckAlert(s, gpu);
       renderGpuCascadePullStatus(gpu ? gpu.pullStatus : null, gpu, s);
       renderGpuOllamaInstallStatus(gpu ? gpu.ollamaInstallStatus : null, gpu, s);
 
@@ -25456,6 +25501,173 @@
       }
     }
 
+    function renderGpuModelCatalogMeta(gpu) {
+      const metaEl = document.getElementById('gpuModelCatalogMeta');
+      const meta = (gpu && gpu.modelCatalog) || (currentHardwareProfile && currentHardwareProfile.modelCatalog) || null;
+      if (!metaEl || !meta) return;
+      const srcLabel = meta.source === 'remote_cache' || meta.source === 'remote'
+        ? L('GitHub', 'GitHub')
+        : L('локальный', 'bundled');
+      const dateStr = meta.updatedAt ? String(meta.updatedAt).slice(0, 10) : '';
+      const count = Number(meta.modelCount) || 0;
+      metaEl.textContent = L('Каталог моделей: ', 'Model catalog: ') + srcLabel +
+        (count > 0 ? (' · ' + count) : '') +
+        (dateStr ? (' · ' + dateStr) : '');
+    }
+
+    function renderGpuRealityCheckAlert(s, gpu) {
+      const box = document.getElementById('gpuRealityCheckAlert');
+      const titleEl = document.getElementById('gpuRealityCheckTitle');
+      const descEl = document.getElementById('gpuRealityCheckDesc');
+      const applyBtn = document.getElementById('btnApplyRealityDowngrade');
+      if (!box || !titleEl || !descEl) return;
+
+      const report = (gpu && gpu.realityCheck) || (gpu && gpu.pullStatus && gpu.pullStatus.realityCheck) || null;
+      if (!report || report.dismissed || !(s && s.gpuEnabled)) {
+        box.style.display = 'none';
+        return;
+      }
+
+      const isWarn = report.status === 'ram_spill' || report.status === 'slow' || report.status === 'probe_failed';
+      const recentOk = report.status === 'ok' && report.checkedAt && (Date.now() - Date.parse(report.checkedAt)) < 60000;
+      if (!isWarn && !recentOk) {
+        box.style.display = 'none';
+        return;
+      }
+
+      box.style.display = 'flex';
+      titleEl.textContent = report.status === 'ram_spill'
+        ? L('Обнаружен своп модели в системную ОЗУ', 'Model RAM spill detected')
+        : report.status === 'slow'
+          ? L('Низкая скорость генерации модели', 'Slow local model throughput')
+          : report.status === 'probe_failed'
+            ? L('Проверка модели не удалась', 'Model reality check failed')
+            : L('✓ Проверка VRAM и скорости пройдена', '✓ VRAM & speed check passed');
+
+      const summaryTxt = getUiLanguage() === 'en'
+        ? (report.summaryEn || report.summary || '')
+        : (report.summaryRu || report.summary || '');
+      const dg = report.suggestedDowngrade || null;
+      const reasonTxt = dg ? (getUiLanguage() === 'en' ? (dg.reasonEn || '') : (dg.reasonRu || '')) : '';
+      descEl.textContent = reasonTxt ? (summaryTxt + ' — ' + reasonTxt) : summaryTxt;
+
+      if (applyBtn) {
+        if (dg && dg.tag) {
+          applyBtn.style.display = 'inline-flex';
+          applyBtn.setAttribute('data-model', dg.tag);
+          applyBtn.setAttribute('data-role', dg.role || 'chat');
+          applyBtn.textContent = L('Перейти на ', 'Switch to ') + dg.tag;
+        } else {
+          applyBtn.style.display = 'none';
+          applyBtn.setAttribute('data-model', '');
+        }
+      }
+    }
+
+    async function refreshModelCatalogFromPanel() {
+      const btn = document.getElementById('btnRefreshModelCatalog');
+      if (btn) btn.disabled = true;
+      try {
+        flashStatus(L('Обновление каталога моделей с GitHub...', 'Refreshing model catalog from GitHub...'));
+        const res = await panelFetch('/api/hardware', {
+          method: 'POST',
+          body: JSON.stringify({
+            action: 'refresh_catalog',
+            subscriptionTier: (currentState && currentState.subscriptionTier) || 'pro'
+          }),
+        });
+        const data = await res.json();
+        if (!data || !data.ok) {
+          flashStatus(L('Не удалось обновить каталог моделей', 'Failed to refresh model catalog'));
+          return;
+        }
+        if (data.hardwareProfile) currentHardwareProfile = data.hardwareProfile;
+        if (data.gpu) {
+          if (lastPayloadCache) lastPayloadCache.gpu = data.gpu;
+          renderGpuModelCatalogMeta(data.gpu);
+        }
+        const ref = data.refresh || {};
+        if (ref.ok && ref.refreshed) {
+          flashStatus(ref.changed
+            ? L('Каталог моделей обновлён с GitHub ✓', 'Model catalog updated from GitHub ✓')
+            : L('Каталог моделей уже актуален ✓', 'Model catalog is up to date ✓'));
+        } else {
+          flashStatus(L('GitHub недоступен — используется встроенный каталог моделей', 'GitHub unreachable — using bundled model catalog'));
+        }
+      } catch (err) {
+        console.error(err);
+        flashStatus(L('Ошибка обновления каталога моделей', 'Error refreshing model catalog'));
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function runGpuRealityCheck() {
+      try {
+        flashStatus(L('Проверка фактического VRAM и скорости tok/s...', 'Running VRAM & tok/s reality check...'));
+        const res = await panelFetch('/api/gpu', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'reality_check', role: 'chat' }),
+        });
+        const data = await res.json();
+        if (!data || !data.ok || !data.report) {
+          flashStatus((data && data.error) || L('Не удалось выполнить проверку VRAM', 'VRAM reality check failed'));
+          return;
+        }
+        if (data.gpu) {
+          if (lastPayloadCache) lastPayloadCache.gpu = data.gpu;
+          renderGpuRealityCheckAlert(currentState, data.gpu);
+        }
+        const rep = data.report;
+        flashStatus(getUiLanguage() === 'en' ? (rep.summaryEn || rep.summary) : (rep.summaryRu || rep.summary));
+      } catch (err) {
+        console.error(err);
+        flashStatus(L('Ошибка проверки VRAM модели', 'Model VRAM check error'));
+      }
+    }
+
+    async function applyRealityCheckDowngrade(btnEl) {
+      const targetBtn = btnEl || document.getElementById('btnApplyRealityDowngrade');
+      const model = targetBtn ? String(targetBtn.getAttribute('data-model') || '').trim() : '';
+      const role = targetBtn ? (targetBtn.getAttribute('data-role') === 'embed' ? 'embed' : 'chat') : 'chat';
+      if (!model) return;
+      try {
+        flashStatus(L('Переключение на компактную модель ', 'Switching to compact model ') + model + '...');
+        const res = await panelFetch('/api/gpu', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'apply_downgrade', model: model, role: role, autoPull: true }),
+        });
+        const data = await res.json();
+        if (!data || !data.ok) {
+          flashStatus((data && data.error) || L('Не удалось переключить модель', 'Failed to switch model'));
+          return;
+        }
+        if (data.state && typeof currentState === 'object') Object.assign(currentState, data.state);
+        if (data.gpu && lastPayloadCache) lastPayloadCache.gpu = data.gpu;
+        renderGpuRealityCheckAlert(currentState, data.gpu || null);
+        if (typeof refreshAll === 'function') void refreshAll({ silent: true });
+        flashStatus(
+          data.pullStarted
+            ? (L('Выбрана модель ', 'Selected ') + model + L(', скачивание запущено в фоне ✓', ', background pull started ✓'))
+            : (L('Переключено на ', 'Switched to ') + model + ' ✓')
+        );
+      } catch (err) {
+        console.error(err);
+        flashStatus(L('Ошибка переключения модели', 'Error switching model'));
+      }
+    }
+
+    async function dismissRealityCheckAlert() {
+      const box = document.getElementById('gpuRealityCheckAlert');
+      if (box) box.style.display = 'none';
+      try {
+        await panelFetch('/api/gpu', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'dismiss_reality_check' }),
+        });
+      } catch {}
+    }
+
     let _sentinelActionBusy = false;
     let _sentinelOpSeq = 0;
     let _lastNormalizedSentinelFindings = [];
@@ -26520,6 +26732,10 @@
         case 'setSwarmWorkerTier': setSwarmWorkerTier(arg); break;
         case 'setGpuVramCap': setGpuVramCap(Number(arg)); break;
         case 'runGpuPanelAction': runGpuPanelAction(arg); break;
+        case 'runGpuRealityCheck': if (typeof runGpuRealityCheck === 'function') void runGpuRealityCheck(); break;
+        case 'refreshModelCatalogFromPanel': if (typeof refreshModelCatalogFromPanel === 'function') void refreshModelCatalogFromPanel(); break;
+        case 'applyRealityCheckDowngrade': if (typeof applyRealityCheckDowngrade === 'function') void applyRealityCheckDowngrade(actionEl); break;
+        case 'dismissRealityCheckAlert': if (typeof dismissRealityCheckAlert === 'function') void dismissRealityCheckAlert(); break;
         case 'setCpuMaxThreads': setCpuMaxThreads(Number(arg)); break;
         case 'setAdvisorMode': setAdvisorMode(arg === 'true'); break;
         case 'setSubscriptionTier': setSubscriptionTier(arg); break;
@@ -44108,6 +44324,7 @@
         subscriptionTier: (st && st.subscriptionTier === 'ultra') ? 'ultra' : 'pro',
         confirmBeforeRun: !(st && st.confirmBeforeRun === false),
         preset: (detectedPreset === 'eco' || detectedPreset === 'turbo' || detectedPreset === 'balance') ? detectedPreset : 'balance',
+        gpuMode: (st && st.gpuEnabled === false && !mtDetectGpuOllamaOpportunity().show) ? 'cpu' : 'catalog',
         gpuAction: false
       };
     }
@@ -44134,6 +44351,10 @@
       setTxt('tunnelTourSetupPresetEco', 'Эконом', 'Eco');
       setTxt('tunnelTourSetupPresetBal', 'Баланс', 'Balance');
       setTxt('tunnelTourSetupPresetTurbo', 'Турбо', 'Turbo');
+      setTxt('tunnelTourSetupGpuModeLbl', 'Модели GPU', 'GPU Models');
+      setTxt('tunnelTourSetupGpuModeCatalog', 'Каталог', 'Catalog');
+      setTxt('tunnelTourSetupGpuModeAi', 'AI-чат', 'AI Chat');
+      setTxt('tunnelTourSetupGpuModeCpu', 'CPU+RAM', 'CPU+RAM');
       setTxt('tunnelTourSetupApplyBtn', 'Применить и начать', 'Apply & start');
       setTxt('tunnelTourSetupOrLbl', 'Или пройти короткий гид:', 'Or take a quick tour:');
 
@@ -44141,7 +44362,8 @@
         uiLanguage: draft.uiLanguage === 'ru' ? 'ru' : 'en',
         subscriptionTier: draft.subscriptionTier === 'ultra' ? 'ultra' : 'pro',
         confirmBeforeRun: draft.confirmBeforeRun === false ? 'false' : 'true',
-        preset: (draft.preset === 'eco' || draft.preset === 'turbo') ? draft.preset : 'balance'
+        preset: (draft.preset === 'eco' || draft.preset === 'turbo') ? draft.preset : 'balance',
+        gpuMode: (draft.gpuMode === 'ai' || draft.gpuMode === 'cpu') ? draft.gpuMode : 'catalog'
       };
       if (typeof setupEl.querySelectorAll === 'function') {
         const btns = setupEl.querySelectorAll('[data-tour-setup]');
@@ -44162,21 +44384,29 @@
         }
       }
 
+      const gpuModeRow = document.getElementById('tunnelTourSetupGpuModeRow');
       const gpuRow = document.getElementById('tunnelTourSetupGpuRow');
       const gpuChk = document.getElementById('tunnelTourSetupGpuChk');
       const gpuTitle = document.getElementById('tunnelTourSetupGpuTitle');
       const gpuHint = document.getElementById('tunnelTourSetupGpuHint');
+      const opp = mtDetectGpuOllamaOpportunity();
+      if (gpuModeRow) {
+        gpuModeRow.hidden = !(opp.vramGb >= 4);
+      }
       if (gpuRow) {
-        const opp = mtDetectGpuOllamaOpportunity();
-        gpuRow.hidden = !opp.show;
-        if (opp.show) {
+        const showDownloadOpt = Boolean(opp.show && activePairs.gpuMode === 'catalog');
+        gpuRow.hidden = !showDownloadOpt;
+        if (showDownloadOpt) {
           if (gpuChk) gpuChk.checked = Boolean(draft.gpuAction);
+          const recChat = (typeof currentState === 'object' && currentState && currentState.gpuChatModel) ? currentState.gpuChatModel : '';
+          const recEmbed = (typeof currentState === 'object' && currentState && currentState.gpuEmbedModel) ? currentState.gpuEmbedModel : '';
+          const pairLabel = (recChat && recEmbed) ? (recChat + ' + ' + recEmbed) : '';
           if (opp.mode === 'install_ollama') {
             if (gpuTitle) gpuTitle.textContent = mtText('Установить Ollama и скачать модели в фоне', 'Install Ollama & download models in background');
             if (gpuHint) {
               gpuHint.textContent = mtText(
-                opp.gpuLabel + ' · ' + opp.vramGb + ' ГБ VRAM — не блокирует работу',
-                opp.gpuLabel + ' · ' + opp.vramGb + ' GB VRAM — non-blocking'
+                opp.gpuLabel + ' · ' + opp.vramGb + ' ГБ VRAM' + (pairLabel ? (' · ' + pairLabel) : '') + ' — не блокирует работу',
+                opp.gpuLabel + ' · ' + opp.vramGb + ' GB VRAM' + (pairLabel ? (' · ' + pairLabel) : '') + ' — non-blocking'
               );
             }
           } else {
@@ -44184,11 +44414,13 @@
             if (gpuHint) {
               const gbPart = opp.approxMissingDiskGb > 0 ? (' (~' + opp.approxMissingDiskGb + (mtGetLang() === 'en' ? ' GB)' : ' ГБ)')) : '';
               gpuHint.textContent = mtText(
-                'Не хватает моделей: ' + opp.missingCount + gbPart + ' — не блокирует работу',
-                opp.missingCount + ' models missing' + gbPart + ' — non-blocking'
+                'Не хватает моделей: ' + opp.missingCount + gbPart + (pairLabel ? (' · ' + pairLabel) : '') + ' — не блокирует работу',
+                opp.missingCount + ' models missing' + gbPart + (pairLabel ? (' · ' + pairLabel) : '') + ' — non-blocking'
               );
             }
           }
+        } else if (activePairs.gpuMode !== 'catalog') {
+          draft.gpuAction = false;
         } else {
           draft.gpuAction = false;
         }
@@ -44223,6 +44455,12 @@
           draft.preset = val;
           _mascotTourState.setupDirty = true;
         }
+      } else if (field === 'gpuMode') {
+        if (val === 'catalog' || val === 'ai' || val === 'cpu') {
+          draft.gpuMode = val;
+          if (val !== 'catalog') draft.gpuAction = false;
+          _mascotTourState.setupDirty = true;
+        }
       }
       mtRenderUi();
     }
@@ -44253,17 +44491,22 @@
         );
       }
       const opp = mtDetectGpuOllamaOpportunity();
-      if (draft.gpuAction && opp.show) {
+      const gpuMode = (draft.gpuMode === 'ai' || draft.gpuMode === 'cpu') ? draft.gpuMode : 'catalog';
+      if (gpuMode === 'cpu') {
+        patch.gpuEnabled = false;
+      } else if (gpuMode === 'catalog' && draft.gpuAction && opp.show) {
         patch.gpuEnabled = true;
       }
-      return { patch: patch, gpuOpportunity: opp };
+      return { patch: patch, gpuOpportunity: opp, gpuMode: gpuMode };
     }
 
     function applyMascotQuickSetup(nextCourse) {
       const built = mtBuildQuickSetupPatch();
       const patch = built.patch;
       const opp = built.gpuOpportunity;
-      const shouldRunGpu = Boolean(_mascotTourState.setup && _mascotTourState.setup.gpuAction && opp.show);
+      const gpuMode = built.gpuMode || 'catalog';
+      const shouldRunGpu = Boolean(gpuMode === 'catalog' && _mascotTourState.setup && _mascotTourState.setup.gpuAction && opp.show);
+      const shouldRunAiModelPick = Boolean(gpuMode === 'ai');
 
       try {
         if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
@@ -44290,6 +44533,12 @@
         } else if (opp.mode === 'pull_models' && typeof startGpuCascadePull === 'function') {
           void startGpuCascadePull('cascade');
         }
+      } else if (shouldRunAiModelPick) {
+        if (typeof prepareModelSearchPrompt === 'function') {
+          void prepareModelSearchPrompt();
+        } else if (typeof sendHardwareTunePrompt === 'function') {
+          void sendHardwareTunePrompt();
+        }
       }
 
       _mascotTourState.showSetup = false;
@@ -44307,9 +44556,11 @@
       closeMascotTour();
       if (typeof flashStatus === 'function') {
         flashStatus(
-          shouldRunGpu
-            ? mtText('Настройки применены, загрузка Ollama запущена в фоне ✓', 'Settings applied; background Ollama setup started ✓')
-            : mtText('Стартовые настройки применены ✓', 'Quick setup applied ✓')
+          shouldRunAiModelPick
+            ? mtText('Настройки применены, открыт AI-подбор моделей в чате ✓', 'Settings applied; AI model pick sent to chat ✓')
+            : shouldRunGpu
+              ? mtText('Настройки применены, загрузка Ollama запущена в фоне ✓', 'Settings applied; background Ollama setup started ✓')
+              : mtText('Стартовые настройки применены ✓', 'Quick setup applied ✓')
         );
       }
     }

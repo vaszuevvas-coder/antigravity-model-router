@@ -1062,6 +1062,10 @@
         case 'setSwarmWorkerTier': setSwarmWorkerTier(arg); break;
         case 'setGpuVramCap': setGpuVramCap(Number(arg)); break;
         case 'runGpuPanelAction': runGpuPanelAction(arg); break;
+        case 'runGpuRealityCheck': if (typeof runGpuRealityCheck === 'function') void runGpuRealityCheck(); break;
+        case 'refreshModelCatalogFromPanel': if (typeof refreshModelCatalogFromPanel === 'function') void refreshModelCatalogFromPanel(); break;
+        case 'applyRealityCheckDowngrade': if (typeof applyRealityCheckDowngrade === 'function') void applyRealityCheckDowngrade(actionEl); break;
+        case 'dismissRealityCheckAlert': if (typeof dismissRealityCheckAlert === 'function') void dismissRealityCheckAlert(); break;
         case 'setCpuMaxThreads': setCpuMaxThreads(Number(arg)); break;
         case 'setAdvisorMode': setAdvisorMode(arg === 'true'); break;
         case 'setSubscriptionTier': setSubscriptionTier(arg); break;

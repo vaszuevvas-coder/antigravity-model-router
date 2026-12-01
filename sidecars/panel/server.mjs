@@ -3316,6 +3316,67 @@ export async function startSidecarPanel(options = {}) {
         const snap = await fetchFreshGpuSnap();
         return { ...res, gpu: snap };
       }
+      if (action === 'reality_check') {
+        const curState = loadState();
+        const rawModel = typeof data?.model === 'string' && data.model.trim()
+          ? data.model.trim()
+          : (data?.role === 'embed' ? curState.gpuEmbedModel : curState.gpuChatModel);
+        const role = data?.role === 'embed' ? 'embed' : 'chat';
+        if (typeof mod.verifyPulledModelRealityCheck !== 'function') {
+          return { ok: false, error: pickLang(lang, 'Модуль проверки VRAM недоступен', 'VRAM reality check unavailable') };
+        }
+        const report = await mod.verifyPulledModelRealityCheck({
+          modelName: rawModel,
+          role,
+          vramCapMb: Number(curState.gpuMaxVramMb) || 4096,
+          lang,
+        });
+        const snap = await fetchFreshGpuSnap();
+        return { ok: true, report, gpu: snap };
+      }
+      if (action === 'dismiss_reality_check') {
+        if (typeof mod.clearRealityCheckReport === 'function') {
+          mod.clearRealityCheckReport();
+        }
+        const snap = await fetchFreshGpuSnap();
+        return { ok: true, gpu: snap };
+      }
+      if (action === 'apply_downgrade') {
+        const curState = loadState();
+        const targetModel = String(data?.model || '').trim();
+        const role = data?.role === 'embed' ? 'embed' : 'chat';
+        if (!/^[a-z0-9][a-z0-9._:/-]{1,95}$/i.test(targetModel) || targetModel.includes('..')) {
+          return { ok: false, error: pickLang(lang, 'Некорректное имя модели', 'Invalid model tag') };
+        }
+        const patch = role === 'embed' ? { gpuEmbedModel: targetModel } : { gpuChatModel: targetModel };
+        const next = saveState(patch);
+        if (typeof mod.clearRealityCheckReport === 'function') {
+          mod.clearRealityCheckReport();
+        }
+        let pullStarted = false;
+        let pullStatus = null;
+        const snapBefore = await fetchFreshGpuSnap();
+        const installed = Array.isArray(snapBefore?.ollama?.downloadedModels) ? snapBefore.ollama.downloadedModels : [];
+        const normTarget = targetModel.includes(':') ? targetModel.toLowerCase() : `${targetModel.toLowerCase()}:latest`;
+        const alreadyInstalled = installed.some((m) => {
+          const n = String(m?.name || '').trim().toLowerCase();
+          return (n.includes(':') ? n : `${n}:latest`) === normTarget;
+        });
+        if (!alreadyInstalled && data?.autoPull !== false && snapBefore?.ollama?.installed && typeof mod.startGpuCascadePull === 'function') {
+          pullStatus = await mod.startGpuCascadePull({
+            models: [targetModel],
+            mode: 'active_only',
+            mirrorMode: curState.gpuPreferHfMirror ? 'huggingface' : 'auto',
+            selectedCapMb: Number(next.gpuMaxVramMb) || 4096,
+            installedTags: installed,
+            lang,
+            awaitCompletion: false,
+          });
+          pullStarted = true;
+        }
+        const snap = await fetchFreshGpuSnap();
+        return { ok: true, state: next, appliedModel: targetModel, role, pullStarted, pullStatus, gpu: snap };
+      }
       const snap = await fetchFreshGpuSnap();
       return { ok: true, gpu: snap };
     } catch (err) {
@@ -3333,12 +3394,41 @@ export async function startSidecarPanel(options = {}) {
       if (!mod) return { ok: false, error: pickLang(lang, 'Модуль профилирования железа недоступен', 'Hardware profiler module unavailable') };
       const action = String(data?.action || 'scan');
       const subTier = data?.subscriptionTier === 'ultra' || curState.subscriptionTier === 'ultra' ? 'ultra' : 'pro';
+
+      if (action === 'refresh_catalog') {
+        const refreshRes = typeof mod.refreshModelCatalogFromRemote === 'function'
+          ? await mod.refreshModelCatalogFromRemote({ pluginRoot: resolveUpdaterRoot(), force: true })
+          : { ok: false, error: 'refresh_unavailable' };
+        const refreshedProfile = await mod.getHardwareProfile({
+          pluginRoot: resolveUpdaterRoot(),
+          force: true,
+          subscriptionTier: subTier,
+        });
+        const gpuSnap = await safeGetGpuStatus({ force: true });
+        return {
+          ok: true,
+          refresh: {
+            ok: Boolean(refreshRes?.ok),
+            refreshed: Boolean(refreshRes?.refreshed),
+            changed: Boolean(refreshRes?.changed),
+            skippedReason: refreshRes?.skippedReason || '',
+            error: refreshRes?.error || '',
+          },
+          modelCatalog: refreshRes?.meta || refreshedProfile?.modelCatalog || null,
+          hardwareProfile: refreshedProfile,
+          gpu: gpuSnap,
+        };
+      }
+
       const force = action === 'scan' || action === 'rescan' || action === 'auto_apply' || Boolean(data?.force);
       const profile = await mod.getHardwareProfile({
         pluginRoot: resolveUpdaterRoot(),
         force,
         subscriptionTier: subTier,
       });
+      if (profile?.modelCatalog?.stale === true && typeof mod.refreshModelCatalogFromRemote === 'function') {
+        void mod.refreshModelCatalogFromRemote({ pluginRoot: resolveUpdaterRoot(), force: false }).catch(() => {});
+      }
 
       if (action === 'auto_apply') {
         const patch = {

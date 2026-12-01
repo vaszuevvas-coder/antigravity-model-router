@@ -14,6 +14,7 @@ import {
   detectCpuAndRam,
   probeAnyGpu,
   recommendHardwareSettings,
+  scanLocalOllamaManifestsSync,
   syncMcpRamBudget,
 } from './core/hardware-profiler.mjs';
 import { findOllamaBinary } from './core/local-gpu-engine.mjs';
@@ -711,7 +712,11 @@ function computeMergedState(srcStatePath, destStatePath, fallbackExistingState =
 
   let hwAutoDefaults = {};
   if (!isAlreadyConfigured) {
-    const oll = { installed: Boolean(findOllamaBinary(false, existingState)), running: false, downloadedModels: [] };
+    const ollamaInstalled = Boolean(findOllamaBinary(false, existingState));
+    const localModels = ollamaInstalled
+      ? scanLocalOllamaManifestsSync({ modelsDir: existingState.gpuModelsDir || srcState.gpuModelsDir || '' })
+      : [];
+    const oll = { installed: ollamaInstalled, running: false, downloadedModels: localModels };
     hwAutoDefaults = recommendHardwareSettings({
       system: sys,
       gpu,

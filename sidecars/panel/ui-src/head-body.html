@@ -884,6 +884,7 @@
               <button type="button" class="win-btn" data-action="sendHardwareTunePrompt" title="Сформировать паспорт вашего ПК и отправить в чат ИИ для подбора моделей">Подбор в чате</button>
               <button type="button" class="win-btn" data-action="runGpuPanelAction" data-arg="warm" title="Проиндексировать текущий проект для поиска по смыслу">Индекс</button>
               <button type="button" class="win-btn" data-action="runGpuPanelAction" data-arg="test_distill" title="Проверить сжатие тестового лога на видеокарте">Тест GPU</button>
+              <button type="button" class="win-btn" data-action="runGpuRealityCheck" title="Проверить фактический VRAM (своп в ОЗУ) и скорость tok/s активной модели">Проверка VRAM</button>
               <button type="button" class="win-btn" data-action="runGpuPanelAction" data-arg="unload" title="Мгновенно выгрузить нейросети из видеопамяти">Сброс VRAM</button>
             </div>
 
@@ -910,6 +911,10 @@
                   </div>
                 </div>
                 <button type="button" class="win-btn gpu-model-search-btn" data-action="prepareModelSearchPrompt" title="Собрать список установленных моделей и сразу отправить запрос в чат для поиска актуальных версий">Поиск моделей</button>
+              </div>
+              <div id="gpuModelCatalogBar" style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 4px; flex-wrap: wrap;">
+                <span id="gpuModelCatalogMeta" style="font-size: 10.5px; color: var(--text-sub);">Каталог моделей: локальный</span>
+                <button type="button" class="win-btn" id="btnRefreshModelCatalog" style="padding: 2px 7px; font-size: 10px;" data-action="refreshModelCatalogFromPanel" title="Обновить каталог рекомендуемых моделей Ollama с GitHub">↻ Каталог</button>
               </div>
               <label class="toggle-chip toggle-chip-inline" style="margin-top: 6px;" title="При скачивании моделей сразу использовать зеркало Hugging Face (GGUF), если оно доступно для модели">
                 <input type="checkbox" id="chk-gpuPreferHfMirror" data-action="toggleOption" data-key="gpuPreferHfMirror" />
@@ -964,6 +969,15 @@
                   <button type="button" class="win-btn" id="btnVramFitHfPull" data-action="startGpuCascadePullHf" title="Скачать компактные модели через зеркало Hugging Face">Через HuggingFace</button>
                   <button type="button" class="win-btn" id="btnVramFitPrompt" data-action="sendVramFitModelPrompt">Подобрать в чате</button>
                   <button type="button" class="win-btn" id="btnApplyFallbackGpuModel" data-action="applySuggestedVramModel" data-arg="" aria-label="Переключить на рекомендуемую GPU-модель" title="Переключить на рекомендуемую GPU-модель" style="display: none;"></button>
+                </div>
+              </div>
+
+              <div id="gpuRealityCheckAlert" class="gpu-vram-fit-alert" role="status" style="display: none;">
+                <div class="gpu-vram-fit-title" id="gpuRealityCheckTitle">Проверка VRAM и скорости модели</div>
+                <div class="gpu-vram-fit-desc" id="gpuRealityCheckDesc"></div>
+                <div class="gpu-vram-fit-actions">
+                  <button type="button" class="win-btn active" id="btnApplyRealityDowngrade" data-action="applyRealityCheckDowngrade" data-model="" data-role="chat" style="display: none;">Перейти на компактную модель</button>
+                  <button type="button" class="win-btn" id="btnDismissRealityCheck" data-action="dismissRealityCheckAlert" title="Скрыть отчёт проверки VRAM">Скрыть</button>
                 </div>
               </div>
 
@@ -2258,6 +2272,14 @@
             <button type="button" id="tunnelTourSetupPresetEco" class="win-btn" data-tour-setup="preset:eco" data-action="setMascotSetupField" data-arg="preset:eco">Эконом</button>
             <button type="button" id="tunnelTourSetupPresetBal" class="win-btn" data-tour-setup="preset:balance" data-action="setMascotSetupField" data-arg="preset:balance">Баланс</button>
             <button type="button" id="tunnelTourSetupPresetTurbo" class="win-btn" data-tour-setup="preset:turbo" data-action="setMascotSetupField" data-arg="preset:turbo">Турбо</button>
+          </div>
+        </div>
+        <div id="tunnelTourSetupGpuModeRow" class="tunnel-tour-setup-row" hidden>
+          <span id="tunnelTourSetupGpuModeLbl" class="tunnel-tour-setup-lbl">Модели GPU</span>
+          <div class="win-btn-group tunnel-tour-seg" role="group" aria-label="Режим подбора моделей GPU">
+            <button type="button" id="tunnelTourSetupGpuModeCatalog" class="win-btn" data-tour-setup="gpuMode:catalog" data-action="setMascotSetupField" data-arg="gpuMode:catalog">Каталог</button>
+            <button type="button" id="tunnelTourSetupGpuModeAi" class="win-btn" data-tour-setup="gpuMode:ai" data-action="setMascotSetupField" data-arg="gpuMode:ai">AI-чат</button>
+            <button type="button" id="tunnelTourSetupGpuModeCpu" class="win-btn" data-tour-setup="gpuMode:cpu" data-action="setMascotSetupField" data-arg="gpuMode:cpu">CPU+RAM</button>
           </div>
         </div>
         <label id="tunnelTourSetupGpuRow" class="tunnel-tour-gpu-opt" hidden>

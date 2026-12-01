@@ -14,6 +14,27 @@ import { fileURLToPath } from 'node:url';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
 import { atomicWriteJsonSync, safeReadJsonSync, updateJsonAtomicSync, withFileLockSync } from './safe-json.mjs';
 import { normalizeLang } from './i18n.mjs';
+import {
+  buildCatalogFallbackMap,
+  buildCatalogVramMap,
+  getModelCatalogMeta,
+  loadEffectiveModelCatalog,
+  refreshModelCatalogFromRemote,
+  scanLocalOllamaManifestsSync,
+  selectDowngradeModelFromCatalog,
+  selectOptimalModelPairFromCatalog,
+} from './gpu/gpu-model-catalog.mjs';
+
+export {
+  buildCatalogFallbackMap,
+  buildCatalogVramMap,
+  getModelCatalogMeta,
+  loadEffectiveModelCatalog,
+  refreshModelCatalogFromRemote,
+  scanLocalOllamaManifestsSync,
+  selectDowngradeModelFromCatalog,
+  selectOptimalModelPairFromCatalog,
+};
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PLUGIN_ROOT = join(__dirname, '..');
@@ -682,16 +703,7 @@ export async function probeOllamaSummary(opts = {}) {
   };
 }
 
-export const HF_GGUF_FALLBACK_MAP = Object.freeze({
-  'qwen3:4b': { hfTag: 'hf.co/Qwen/Qwen3-4B-GGUF:Q4_K_M', approxDiskGb: 2.5, role: 'chat' },
-  'qwen3:1.7b': { hfTag: 'hf.co/Qwen/Qwen3-1.7B-GGUF:Q4_K_M', approxDiskGb: 1.4, role: 'chat' },
-  'qwen2.5-coder:3b': { hfTag: 'hf.co/Qwen/Qwen2.5-Coder-3B-Instruct-GGUF:Q4_K_M', approxDiskGb: 1.9, role: 'chat' },
-  'qwen3.5:9b': { hfTag: 'hf.co/Qwen/Qwen3.5-9B-GGUF:Q4_K_M', approxDiskGb: 5.5, role: 'chat' },
-  'gemma4:12b': { hfTag: '', approxDiskGb: 8.0, role: 'chat' },
-  'qwen3-embedding:0.6b': { hfTag: 'hf.co/Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0', approxDiskGb: 0.64, role: 'embed' },
-  'qwen3-embedding:4b': { hfTag: 'hf.co/Qwen/Qwen3-Embedding-4B-GGUF:Q4_K_M', approxDiskGb: 2.5, role: 'embed' },
-  'qwen3-embedding:8b': { hfTag: 'hf.co/Qwen/Qwen3-Embedding-8B-GGUF:Q4_K_M', approxDiskGb: 4.7, role: 'embed' },
-});
+export const HF_GGUF_FALLBACK_MAP = Object.freeze(buildCatalogFallbackMap());
 
 function normProfilerOllamaTag(name = '') {
   const clean = String(name || '').trim().toLowerCase();
@@ -701,79 +713,32 @@ function normProfilerOllamaTag(name = '') {
 
 /**
  * Resolves the optimal Chat + Embed Ollama model pair for a given VRAM budget (MB) without RAM swap.
+ * Driven dynamically by models-catalog.json (bundled or refreshed remote cache).
  * @param {number} [vramCapMb=4096]
+ * @param {{ catalog?: object, backendHint?: string, downloadedModels?: Array, preferredChat?: string }} [opts={}]
  */
-export function resolveGpuModelPairForVramCap(vramCapMb = 4096) {
-  const cap = Math.max(2048, Number(vramCapMb) || 4096);
-  if (cap >= 20480) {
-    return {
-      vramCapMb: cap,
-      tierKey: 'ultra_20gb_plus',
-      labelRu: 'Ультра (20+ ГБ): gemma4:12b + qwen3-embedding:8b',
-      labelEn: 'Ultra (20+ GB): gemma4:12b + qwen3-embedding:8b',
-      gpuChatModel: 'gemma4:12b',
-      gpuEmbedModel: 'qwen3-embedding:8b',
-      gpuContextTokens: 16384,
-      estTotalVramMb: 14500,
-    };
-  }
-  if (cap >= 14336) {
-    return {
-      vramCapMb: cap,
-      tierKey: 'workstation_14_16gb',
-      labelRu: 'Максимум 16 ГБ (14–16 ГБ): gemma4:12b + qwen3-embedding:4b',
-      labelEn: 'Max 16 GB (14–16 GB): gemma4:12b + qwen3-embedding:4b',
-      gpuChatModel: 'gemma4:12b',
-      gpuEmbedModel: 'qwen3-embedding:4b',
-      gpuContextTokens: 16384,
-      estTotalVramMb: 12100,
-    };
-  }
-  if (cap >= 12288) {
-    return {
-      vramCapMb: cap,
-      tierKey: 'large_chat_12gb',
-      labelRu: 'Крупный чат (12 ГБ): gemma4:12b + qwen3-embedding:0.6b',
-      labelEn: 'Large Chat (12 GB): gemma4:12b + qwen3-embedding:0.6b',
-      gpuChatModel: 'gemma4:12b',
-      gpuEmbedModel: 'qwen3-embedding:0.6b',
-      gpuContextTokens: 12288,
-      estTotalVramMb: 10100,
-    };
-  }
-  if (cap >= 8192) {
-    return {
-      vramCapMb: cap,
-      tierKey: 'balanced_8_10gb',
-      labelRu: 'Средний (8–10 ГБ): qwen3:4b + qwen3-embedding:4b',
-      labelEn: 'Balanced (8–10 GB): qwen3:4b + qwen3-embedding:4b',
-      gpuChatModel: 'qwen3:4b',
-      gpuEmbedModel: 'qwen3-embedding:4b',
-      gpuContextTokens: 12288,
-      estTotalVramMb: 5800,
-    };
-  }
-  return {
-    vramCapMb: cap,
-    tierKey: 'compact_4_6gb',
-    labelRu: 'Компакт (4–6 ГБ): qwen3:4b + qwen3-embedding:0.6b',
-    labelEn: 'Compact (4–6 GB): qwen3:4b + qwen3-embedding:0.6b',
-    gpuChatModel: 'qwen3:4b',
-    gpuEmbedModel: 'qwen3-embedding:0.6b',
-    gpuContextTokens: 8192,
-    estTotalVramMb: 3850,
-  };
+export function resolveGpuModelPairForVramCap(vramCapMb = 4096, opts = {}) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const catalog = safeOpts.catalog || loadEffectiveModelCatalog();
+  return selectOptimalModelPairFromCatalog(catalog, {
+    vramCapMb,
+    backendHint: safeOpts.backendHint || '',
+    downloadedModels: safeOpts.downloadedModels || [],
+    preferredChat: safeOpts.preferredChat || '',
+  });
 }
 
 /**
  * Builds a deduplicated cascade download bundle covering all VRAM tiers up to the physical GPU VRAM.
  * @param {number} [totalVramMb=0]
- * @param {{ mode?: 'cascade'|'active_only', selectedCapMb?: number, downloadedModels?: Array }} [opts={}]
+ * @param {{ mode?: 'cascade'|'active_only', selectedCapMb?: number, downloadedModels?: Array, backendHint?: string, catalog?: object }} [opts={}]
  */
 export function buildGpuCascadeBundleForHardware(
   totalVramMb = 0,
-  { mode = 'cascade', selectedCapMb = 0, downloadedModels = [] } = {}
+  { mode = 'cascade', selectedCapMb = 0, downloadedModels = [], backendHint = '', catalog = null } = {}
 ) {
+  const activeCatalog = catalog || loadEffectiveModelCatalog();
+  const fallbackMap = buildCatalogFallbackMap(activeCatalog);
   const rawTotal = Math.max(0, Number(totalVramMb) || 0);
   const effectivePhysicalMb = rawTotal > 0 ? rawTotal : Math.max(4096, Number(selectedCapMb) || 4096);
   let maxUsableCapMb = 4096;
@@ -797,14 +762,12 @@ export function buildGpuCascadeBundleForHardware(
   const orderedTags = [];
   const seenTags = new Set();
   for (const cap of selectedCaps) {
-    const pair = resolveGpuModelPairForVramCap(cap);
-    const effectiveChat =
-      pair.gpuChatModel === 'gemma4:12b' &&
-      !installedSet.has('gemma4:12b') &&
-      installedSet.has('qwen3.5:9b')
-        ? 'qwen3.5:9b'
-        : pair.gpuChatModel;
-    for (const tag of [pair.gpuEmbedModel, effectiveChat]) {
+    const pair = resolveGpuModelPairForVramCap(cap, {
+      catalog: activeCatalog,
+      backendHint,
+      downloadedModels,
+    });
+    for (const tag of [pair.gpuEmbedModel, pair.gpuChatModel]) {
       const norm = normProfilerOllamaTag(tag);
       if (!norm || seenTags.has(norm)) continue;
       seenTags.add(norm);
@@ -814,7 +777,7 @@ export function buildGpuCascadeBundleForHardware(
 
   const models = orderedTags.map((name) => {
     const norm = normProfilerOllamaTag(name);
-    const meta = HF_GGUF_FALLBACK_MAP[norm] || { hfTag: '', approxDiskGb: 2.5, role: /embed/i.test(norm) ? 'embed' : 'chat' };
+    const meta = fallbackMap[norm] || HF_GGUF_FALLBACK_MAP[norm] || { hfTag: '', approxDiskGb: 2.5, role: /embed/i.test(norm) ? 'embed' : 'chat' };
     return {
       name,
       role: meta.role,
@@ -847,7 +810,9 @@ export function recommendHardwareSettings({
   gpu = { available: false, vendor: 'none', isDiscrete: false, totalMb: 0 },
   ollama = { installed: false, running: false, downloadedModels: [] },
   subscriptionTier = 'pro',
+  catalog = null,
 } = {}) {
+  const activeCatalog = catalog || loadEffectiveModelCatalog();
   const rawSys = (system && typeof system === 'object') ? system : detectCpuAndRam();
   const totalRamMb = Math.max(1024, Number(rawSys.totalRamMb) || 8192);
   const logicalCores = Math.max(1, Math.round(Number(rawSys.logicalCores) || 4));
@@ -867,15 +832,17 @@ export function recommendHardwareSettings({
   const vramMb = Math.max(0, Number(gpu?.totalMb) || 0);
   const isUsableGpu = Boolean(gpu?.available && (gpu?.isDiscrete || gpu?.vendor === 'apple') && vramMb >= MIN_USABLE_VRAM_MB);
   const downloaded = Array.isArray(ollama?.downloadedModels) ? ollama.downloadedModels : [];
-  const downloadedSet = new Set(downloaded.map((m) => normProfilerOllamaTag(m?.name || m?.model || '')).filter(Boolean));
+  const backendHint = String(gpu?.backendHint || '');
 
+  const compactFallbackPair = resolveGpuModelPairForVramCap(4096, { catalog: activeCatalog, backendHint });
+  let selectedPair = compactFallbackPair;
   let tierId = 'cpu_ram_only';
   let tierLabelRu = 'Контур CPU + RAM (без нагрузки на видеокарту)';
   let tierLabelEn = 'CPU + RAM Pipeline (no GPU load)';
   let gpuPreset = {
     gpuMaxVramMb: 4096,
-    gpuChatModel: 'qwen3:4b',
-    gpuEmbedModel: 'qwen3-embedding:0.6b',
+    gpuChatModel: compactFallbackPair.gpuChatModel,
+    gpuEmbedModel: compactFallbackPair.gpuEmbedModel,
     gpuEmbedKeepAlive: '90m',
     gpuContextTokens: 4096,
     gpuAutoDistillLogs: false,
@@ -884,27 +851,20 @@ export function recommendHardwareSettings({
 
   if (isUsableGpu && vramMb >= 11264) {
     tierId = 'workstation_12gb_plus';
-    const capMb = vramMb >= 15360 ? 14336 : 12288;
-    const pair = resolveGpuModelPairForVramCap(capMb);
-    const preferredChat =
-      downloadedSet.size > 0 &&
-      !downloadedSet.has(normProfilerOllamaTag(pair.gpuChatModel)) &&
-      downloadedSet.has('qwen3.5:9b')
-        ? 'qwen3.5:9b'
-        : pair.gpuChatModel;
-    const preferredEmbed =
-      downloadedSet.size > 0 &&
-      !downloadedSet.has(normProfilerOllamaTag(pair.gpuEmbedModel)) &&
-      downloadedSet.has('qwen3-embedding:0.6b')
-        ? 'qwen3-embedding:0.6b'
-        : pair.gpuEmbedModel;
+    const capMb = vramMb >= 22528 ? 20480 : (vramMb >= 15360 ? 14336 : 12288);
+    const pair = resolveGpuModelPairForVramCap(capMb, {
+      catalog: activeCatalog,
+      backendHint,
+      downloadedModels: downloaded,
+    });
+    selectedPair = pair;
     const vramGb = Math.round(vramMb / 1024);
     tierLabelRu = `Мощная GPU (${vramGb} ГБ VRAM) · Полная дистилляция логов + семантический индекс`;
     tierLabelEn = `High-VRAM GPU (${vramGb} GB VRAM) · Full log distillation + semantic index`;
     gpuPreset = {
       gpuMaxVramMb: capMb,
-      gpuChatModel: preferredChat,
-      gpuEmbedModel: preferredEmbed,
+      gpuChatModel: pair.gpuChatModel,
+      gpuEmbedModel: pair.gpuEmbedModel,
       gpuEmbedKeepAlive: '90m',
       gpuContextTokens: pair.gpuContextTokens,
       gpuAutoDistillLogs: true,
@@ -912,29 +872,41 @@ export function recommendHardwareSettings({
     };
   } else if (isUsableGpu && vramMb >= 7168) {
     tierId = 'mid_gpu_8gb';
+    const pair = resolveGpuModelPairForVramCap(6144, {
+      catalog: activeCatalog,
+      backendHint,
+      downloadedModels: downloaded,
+    });
+    selectedPair = pair;
     const vramGb = Math.round(vramMb / 1024);
-    tierLabelRu = `Средняя GPU (${vramGb} ГБ VRAM) · Облегчённая модель 4B без свопа в ОЗУ`;
-    tierLabelEn = `Mid-Range GPU (${vramGb} GB VRAM) · Lightweight 4B model with zero RAM swap`;
+    tierLabelRu = `Средняя GPU (${vramGb} ГБ VRAM) · Облегчённая модель без свопа в ОЗУ`;
+    tierLabelEn = `Mid-Range GPU (${vramGb} GB VRAM) · Lightweight model with zero RAM swap`;
     gpuPreset = {
       gpuMaxVramMb: 6144,
-      gpuChatModel: 'qwen3:4b',
-      gpuEmbedModel: 'qwen3-embedding:0.6b',
+      gpuChatModel: pair.gpuChatModel,
+      gpuEmbedModel: pair.gpuEmbedModel,
       gpuEmbedKeepAlive: '90m',
-      gpuContextTokens: 8192,
+      gpuContextTokens: Math.min(8192, pair.gpuContextTokens || 8192),
       gpuAutoDistillLogs: true,
       gpuSemanticSearch: true,
     };
   } else if (isUsableGpu && vramMb >= MIN_USABLE_VRAM_MB) {
     tierId = 'entry_gpu_4_6gb';
+    const pair = resolveGpuModelPairForVramCap(4096, {
+      catalog: activeCatalog,
+      backendHint,
+      downloadedModels: downloaded,
+    });
+    selectedPair = pair;
     const vramGb = Math.max(4, Math.round(vramMb / 1024));
-    tierLabelRu = `Начальная GPU (${vramGb} ГБ VRAM) · Компактный индекс 0.6B + 4B`;
-    tierLabelEn = `Entry GPU (${vramGb} GB VRAM) · Compact 0.6B + 4B pipeline`;
+    tierLabelRu = `Начальная GPU (${vramGb} ГБ VRAM) · Компактный контур без свопа`;
+    tierLabelEn = `Entry GPU (${vramGb} GB VRAM) · Compact zero-swap pipeline`;
     gpuPreset = {
       gpuMaxVramMb: 4096,
-      gpuChatModel: 'qwen3:4b',
-      gpuEmbedModel: 'qwen3-embedding:0.6b',
+      gpuChatModel: pair.gpuChatModel,
+      gpuEmbedModel: pair.gpuEmbedModel,
       gpuEmbedKeepAlive: '45m',
-      gpuContextTokens: 8192,
+      gpuContextTokens: Math.min(8192, pair.gpuContextTokens || 8192),
       gpuAutoDistillLogs: false,
       gpuSemanticSearch: true,
     };
@@ -1041,6 +1013,8 @@ export function recommendHardwareSettings({
     vendorTipEn,
     cascadeBundle,
     ceilings,
+    catalogPair: selectedPair,
+    modelCatalog: getModelCatalogMeta(),
     gpuEnabledPreset: {
       gpuEnabled: true,
       ...gpuPreset,
@@ -1253,6 +1227,7 @@ export async function getHardwareProfile(opts = {}) {
       return {
         ...cached,
         hardwareCeilings: recommendation.ceilings || computeHardwareCeilings({ system: cached.system, gpu: cached.gpu, pluginRoot }),
+        modelCatalog: getModelCatalogMeta({ pluginRoot }),
         recommendation,
         fromCache: true,
       };
@@ -1275,6 +1250,7 @@ export async function getHardwareProfile(opts = {}) {
     gpu,
     ollama,
     hardwareCeilings: recommendation.ceilings || computeHardwareCeilings({ system, gpu, pluginRoot }),
+    modelCatalog: getModelCatalogMeta({ pluginRoot }),
     recommendation,
     fromCache: false,
   };

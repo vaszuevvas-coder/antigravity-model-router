@@ -63,10 +63,25 @@ export {
   isTransientPullError,
   pullSingleOllamaModelWithFallback,
   startGpuCascadePull,
+  verifyPulledModelRealityCheck,
+  getLastRealityCheckReport,
+  clearRealityCheckReport,
   getOllamaInstallJobStatus,
   clearOllamaInstallJobStatus,
   startOllamaInstallJob,
 } from './gpu/gpu-vram-runtime.mjs';
+
+export {
+  DEFAULT_CATALOG_REMOTE_URL,
+  validateModelCatalog,
+  loadBundledModelCatalog,
+  loadEffectiveModelCatalog,
+  getModelCatalogMeta,
+  refreshModelCatalogFromRemote,
+  selectOptimalModelPairFromCatalog,
+  selectDowngradeModelFromCatalog,
+  scanLocalOllamaManifestsSync,
+} from './gpu/gpu-model-catalog.mjs';
 
 export {
   computeSafeNumCtx,
