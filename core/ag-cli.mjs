@@ -140,7 +140,7 @@ function resolveTargetAgainstRoot(targetFile, rootDir) {
 function printHelp() {
   console.log(`
 ╔════════════════════════════════════════════════════════════════════════════╗
-║  🚀 THE TUNNEL v4.12.1 — GEMINI 4 + 12GB RAM + LOCAL GPU CLI               ║
+║  🚀 THE TUNNEL v4.12.2 — GEMINI 4 + 12GB RAM + LOCAL GPU CLI               ║
 ╚════════════════════════════════════════════════════════════════════════════╝
 
 Usage: node ag-cli.mjs <command> [arguments]

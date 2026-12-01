@@ -4,7 +4,21 @@
 
 Все заметные изменения в **The Tunnel** (`antigravity-model-router`) документируются в этом файле в формате [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/) и [SemVer](https://semver.org/lang/ru/).
 
-> Хронология с `v3.8.0` по `v4.12.1` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`60` основных / `73` всего ESM-модулей ядра, `59` защитных контуров `GUARDRAIL_KEYS`, `16` навыков и `109` наборов автотестов).
+> Хронология с `v3.8.0` по `v4.12.2` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`60` основных / `73` всего ESM-модулей ядра, `59` защитных контуров `GUARDRAIL_KEYS`, `16` навыков и `109` наборов автотестов).
+
+---
+
+## [4.12.2] — 2026-12-01
+
+### Добавлено и исправлено (сегментные подвкладки панели, раздельный кастомайзер палитры Dark/Light и исправление регрессий демо/UI)
+- **Верхние сегментные подвкладки для «Поведения», «Памяти» и «Настроек» (`736e6b5`)**:
+  - Разделы настроек, памяти и поведения сгруппированы в компактные верхние сегментные подвкладки панели ([sidecars/panel/ui-src/head-body.html](sidecars/panel/ui-src/head-body.html), [sidecars/panel/ui-src/js/02-telemetry-cards.js](sidecars/panel/ui-src/js/02-telemetry-cards.js), [sidecars/panel/ui-src/js/08-mascot-tour.js](sidecars/panel/ui-src/js/08-mascot-tour.js), [sidecars/panel/ui-src/styles.css](sidecars/panel/ui-src/styles.css)) с полной RU/EN-локализацией и покрытием E2E/CDP-тестами ([tests/router-panel.test.mjs](tests/router-panel.test.mjs), [tests/panel-full-ui-e2e.test.mjs](tests/panel-full-ui-e2e.test.mjs), [tests/panel-browser-layout-cdp.test.mjs](tests/panel-browser-layout-cdp.test.mjs)).
+- **Раздельный кастомайзер цветовой палитры для тёмной и светлой тем (`5d6305a`)**:
+  - Добавлена карточка «Оформление» ([sidecars/panel/ui-src/js/09-color-palette.js](sidecars/panel/ui-src/js/09-color-palette.js)) с готовыми пресетами, раздельной настройкой 12 HEX-токенов для `dark` и `light`, мгновенным применением CSS-переменных и синхронизацией миникарты Project Graph ([sidecars/panel/ui-src/js/07c-project-graph-visuals.js](sidecars/panel/ui-src/js/07c-project-graph-visuals.js)).
+  - Добавлены строгая валидация HEX и сохранение `panelCustomColors` / `panelAppearanceCard` в [sidecars/panel/lib/panel-state-skills.mjs](sidecars/panel/lib/panel-state-skills.mjs), [install.js](install.js), [scripts/pack-release.mjs](scripts/pack-release.mjs) и шаблоне [router-state.json](router-state.json).
+- **Исправление регрессий демо-плеера и UI-тестов (`5d6305a`)**:
+  - Восстановлены очистка слушателей изображений с таймаутом и безопасная инициализация `AudioContext` в [docs/demo/index.html](docs/demo/index.html) и [scripts/render-promo-video.mjs](scripts/render-promo-video.mjs).
+  - Усилены проверки минимального DOM в [sidecars/panel/ui-src/js/09-color-palette.js](sidecars/panel/ui-src/js/09-color-palette.js) и [sidecars/panel/ui-src/js/04b-guard-dock.js](sidecars/panel/ui-src/js/04b-guard-dock.js); все `109` наборов автотестов проходят без ошибок.
 
 ---
 

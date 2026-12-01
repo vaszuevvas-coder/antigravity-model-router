@@ -4,7 +4,21 @@
 
 All notable changes to **The Tunnel** (`antigravity-model-router`) are documented in this file in accordance with [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [SemVer](https://semver.org/).
 
-> The timeline from `v3.8.0` to `v4.12.1` was reconstructed from development logs and verified against the codebase (`60` primary / `73` total core ESM modules, `59` `GUARDRAIL_KEYS` contours, `16` built-in skills, and `109` automated test suites).
+> The timeline from `v3.8.0` to `v4.12.2` was reconstructed from development logs and verified against the codebase (`60` primary / `73` total core ESM modules, `59` `GUARDRAIL_KEYS` contours, `16` built-in skills, and `109` automated test suites).
+
+---
+
+## [4.12.2] — 2026-12-01
+
+### Added & Fixed (Segmented Panel Sub-Tabs, Separate Dark/Light Color Palette Customizer & Demo/UI Regression Fixes)
+- **Top Segmented Sub-Tab Bars for Behavior, Memory & Settings (`736e6b5`)**:
+  - Grouped settings, memory, and behavior sections into compact top segmented sub-tabs inside the sidecar panel ([sidecars/panel/ui-src/head-body.html](sidecars/panel/ui-src/head-body.html), [sidecars/panel/ui-src/js/02-telemetry-cards.js](sidecars/panel/ui-src/js/02-telemetry-cards.js), [sidecars/panel/ui-src/js/08-mascot-tour.js](sidecars/panel/ui-src/js/08-mascot-tour.js), [sidecars/panel/ui-src/styles.css](sidecars/panel/ui-src/styles.css)) with full RU/EN i18n and E2E/CDP test coverage ([tests/router-panel.test.mjs](tests/router-panel.test.mjs), [tests/panel-full-ui-e2e.test.mjs](tests/panel-full-ui-e2e.test.mjs), [tests/panel-browser-layout-cdp.test.mjs](tests/panel-browser-layout-cdp.test.mjs)).
+- **Separate Dark & Light Color Palette Customizer (`5d6305a`)**:
+  - Added an Appearance color palette customizer ([sidecars/panel/ui-src/js/09-color-palette.js](sidecars/panel/ui-src/js/09-color-palette.js)) with curated presets, per-theme (`dark` / `light`) 12-token HEX customization, instant live CSS variable sync, and Project Graph minimap token integration ([sidecars/panel/ui-src/js/07c-project-graph-visuals.js](sidecars/panel/ui-src/js/07c-project-graph-visuals.js)).
+  - Wired strict HEX validation and persistence (`panelCustomColors`, `panelAppearanceCard`) across [sidecars/panel/lib/panel-state-skills.mjs](sidecars/panel/lib/panel-state-skills.mjs), [install.js](install.js), [scripts/pack-release.mjs](scripts/pack-release.mjs), and [router-state.json](router-state.json).
+- **Demo Player & UI Test Regression Hardening (`5d6305a`)**:
+  - Restored bounded image-decode timeout/listener cleanup and safe `AudioContext` fallback in [docs/demo/index.html](docs/demo/index.html) and [scripts/render-promo-video.mjs](scripts/render-promo-video.mjs).
+  - Hardened minimal-DOM guards in [sidecars/panel/ui-src/js/09-color-palette.js](sidecars/panel/ui-src/js/09-color-palette.js) and [sidecars/panel/ui-src/js/04b-guard-dock.js](sidecars/panel/ui-src/js/04b-guard-dock.js), keeping all `109` automated test suites green.
 
 ---
 
