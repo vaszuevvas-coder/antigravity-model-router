@@ -13376,13 +13376,13 @@
       color: var(--swiss-sand-soft) !important;
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.composer-send-btn):not(.win-btn-danger):not(.win-btn-caution) {
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.composer-send-btn):not(.win-btn-danger):not(.win-btn-caution):not(.bmx-cell):not(.bmx-off-btn):not(.bmx-pill-btn):not(.bmx-mini-btn) {
       background: var(--c-surface-dim) !important;
       border-color: rgba(255, 255, 255, 0.18) !important;
       color: var(--text-main) !important;
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.composer-send-btn):not(.win-btn-danger):not(.win-btn-caution):hover:not(:disabled) {
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.composer-send-btn):not(.win-btn-danger):not(.win-btn-caution):not(.bmx-cell):not(.bmx-off-btn):not(.bmx-pill-btn):not(.bmx-mini-btn):hover:not(:disabled) {
       background: var(--glass-pill-active) !important;
       border-color: rgba(255, 255, 255, 0.34) !important;
       color: var(--c-white) !important;
@@ -14108,7 +14108,7 @@
 
     .bmx-head {
       display: grid;
-      grid-template-columns: minmax(168px, 1fr) 34px 34px 34px 34px 144px;
+      grid-template-columns: minmax(150px, 1fr) 34px 34px 34px 34px 184px;
       gap: 4px;
       align-items: center;
       padding: 2px 2px 6px;
@@ -14132,7 +14132,7 @@
 
     .bmx-row {
       display: grid;
-      grid-template-columns: minmax(168px, 1fr) 148px 144px;
+      grid-template-columns: minmax(150px, 1fr) 148px 184px;
       gap: 8px;
       align-items: center;
       padding: 8px 2px;
@@ -14179,7 +14179,7 @@
       display: contents;
     }
 
-    .bmx-cells {
+    .editorial-section .editorial-matrix-wrap .bmx-cells {
       display: grid !important;
       grid-template-columns: repeat(4, 34px);
       gap: 4px;
@@ -14191,12 +14191,14 @@
       box-shadow: none !important;
     }
 
-    .bmx-scale-group > .seg-active-pill,
-    .bmx-cells > .seg-active-pill {
+    .editorial-section .editorial-matrix-wrap .bmx-scale-group > .seg-active-pill,
+    .editorial-section .editorial-matrix-wrap .bmx-cells > .seg-active-pill {
       display: none !important;
     }
 
-    .bmx-cell {
+    /* Base cell geometry (shared by clickable threshold buttons and passive trail indicators) */
+    .editorial-section .editorial-matrix-wrap .bmx-cells .bmx-cell,
+    .editorial-section .editorial-matrix-wrap .bmx-cells button.win-btn.bmx-cell {
       display: inline-flex !important;
       align-items: center;
       justify-content: center;
@@ -14213,43 +14215,96 @@
       background: transparent !important;
       border: 1px solid var(--border-hairline) !important;
       box-shadow: none !important;
-      transition: background var(--motion-micro) ease, border-color var(--motion-micro) ease, color var(--motion-micro) ease;
+      transition: background var(--motion-micro) ease, border-color var(--motion-micro) ease, color var(--motion-micro) ease, transform var(--motion-micro) ease;
     }
 
-    button.bmx-cell:hover {
+    .editorial-section .editorial-matrix-wrap .bmx-cells button.win-btn.bmx-cell {
+      cursor: pointer;
+    }
+
+    /* Hover on inactive clickable threshold buttons (beats global .win-btn:hover & sliding-pill hover) */
+    .editorial-section .editorial-matrix-wrap .bmx-cells button.win-btn.bmx-cell:hover:not(:disabled):not(.active),
+    .editorial-section .editorial-matrix-wrap .bmx-scale-group.has-sliding-pill > button.win-btn.bmx-cell:hover:not(:disabled):not(.active):not(.is-active):not([aria-pressed="true"]) {
       border-color: var(--border-strong) !important;
       color: var(--text-main) !important;
       background: var(--glass-hover) !important;
     }
 
-    .bmx-cell[data-covered="true"] {
-      background: rgba(45, 212, 191, 0.13) !important;
-      border-color: rgba(45, 212, 191, 0.38) !important;
+    /* Trail (covered range to the right of active threshold): soft translucent teal fill */
+    .editorial-section .editorial-matrix-wrap .bmx-cells .bmx-cell[data-covered="true"],
+    .editorial-section .editorial-matrix-wrap .bmx-cells button.win-btn.bmx-cell[data-covered="true"] {
+      background: rgba(45, 212, 191, 0.11) !important;
+      border-color: rgba(45, 212, 191, 0.28) !important;
       color: var(--text-main) !important;
     }
 
-    button.bmx-cell.active,
-    .bmx-scale-group.has-sliding-pill > button.bmx-cell.active {
-      background: rgba(45, 212, 191, 0.25) !important;
+    .editorial-section .editorial-matrix-wrap .bmx-cells button.win-btn.bmx-cell[data-covered="true"]:hover:not(:disabled):not(.active) {
+      background: rgba(45, 212, 191, 0.20) !important;
+      border-color: rgba(45, 212, 191, 0.52) !important;
+      color: var(--text-main) !important;
+    }
+
+    /* Anchor (active threshold button): vivid teal pill (beats .has-sliding-pill transparent override) */
+    .editorial-section .editorial-matrix-wrap .bmx-cells button.win-btn.bmx-cell.active,
+    .editorial-section .editorial-matrix-wrap .bmx-cells button.win-btn.bmx-cell.active:hover:not(:disabled),
+    .editorial-section .editorial-matrix-wrap .bmx-scale-group.has-sliding-pill > button.win-btn.bmx-cell.active,
+    .editorial-section .editorial-matrix-wrap .bmx-scale-group.has-sliding-pill > button.win-btn.bmx-cell.active:hover:not(:disabled) {
+      background: rgba(45, 212, 191, 0.28) !important;
       border-color: var(--accent-cyan) !important;
-      color: var(--ui-active-ink) !important;
+      color: var(--c-white) !important;
       font-weight: 700 !important;
+      box-shadow: inset 0 0 0 1px rgba(45, 212, 191, 0.24) !important;
     }
 
-    .bmx-cell[data-synergy-skip="true"] {
+    .editorial-section .editorial-matrix-wrap .bmx-cells .bmx-cell[data-synergy-skip="true"],
+    .editorial-section .editorial-matrix-wrap .bmx-cells button.win-btn.bmx-cell[data-synergy-skip="true"] {
       border-style: dashed !important;
-      opacity: 0.68;
+      opacity: 0.72;
     }
 
-    .bmx-cell-tail {
+    /* Passive auto-range continuation & N/A slots: ZERO button border — sleek ✓ / · strip */
+    .editorial-section .editorial-matrix-wrap .bmx-cells span.bmx-cell.bmx-cell-tail,
+    .editorial-section .editorial-matrix-wrap .bmx-cells span.bmx-cell.bmx-cell-dim {
+      border-color: transparent !important;
+      background: transparent !important;
       pointer-events: none;
       cursor: default;
+      user-select: none;
     }
 
-    .bmx-cell-dim {
+    .editorial-section .editorial-matrix-wrap .bmx-cells span.bmx-cell.bmx-cell-tail::before,
+    .editorial-section .editorial-matrix-wrap .bmx-cells span.bmx-cell.bmx-cell-dim::before {
+      content: '·';
+      font-size: 14px;
+      line-height: 1;
+      color: var(--text-muted);
       opacity: 0.42;
-      border-style: dashed !important;
-      pointer-events: none;
+    }
+
+    .editorial-section .editorial-matrix-wrap .bmx-cells span.bmx-cell.bmx-cell-tail[data-covered="true"] {
+      background: rgba(45, 212, 191, 0.10) !important;
+      border-color: transparent !important;
+    }
+
+    .editorial-section .editorial-matrix-wrap .bmx-cells span.bmx-cell.bmx-cell-tail[data-covered="true"]::before {
+      content: '✓';
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--accent-cyan);
+      opacity: 0.88;
+    }
+
+    /* Interactive Badge M-XL bar (clicking the strip toggles #chk-showBadge directly) */
+    .editorial-section .editorial-matrix-wrap label.bmx-cells-badge-toggle {
+      cursor: pointer;
+    }
+
+    .editorial-section .editorial-matrix-wrap label.bmx-cells-badge-toggle:hover span.bmx-cell-badge-slot {
+      background: var(--glass-hover) !important;
+    }
+
+    .editorial-section .editorial-matrix-wrap label.bmx-cells-badge-toggle:hover span.bmx-cell-badge-slot[data-covered="true"] {
+      background: rgba(45, 212, 191, 0.18) !important;
     }
 
     .bmx-extra {
@@ -14260,25 +14315,30 @@
       min-width: 0;
     }
 
-    .bmx-off-btn,
-    .bmx-pill-btn {
+    /* Right-column ghost mode buttons (Выкл, Спрос, /swarm) — quiet ghost until hover/active */
+    .editorial-section .editorial-matrix-wrap .bmx-extra button.win-btn.bmx-off-btn,
+    .editorial-section .editorial-matrix-wrap .bmx-extra button.win-btn.bmx-pill-btn {
       padding: 3px 7px !important;
       font-size: 10px !important;
       min-height: 24px !important;
       border-radius: var(--r-sm) !important;
       background: transparent !important;
-      border: 1px solid var(--border-hairline) !important;
-      color: var(--text-sub) !important;
+      border: 1px solid transparent !important;
+      color: var(--text-muted) !important;
+      box-shadow: none !important;
     }
 
-    .bmx-off-btn:hover,
-    .bmx-pill-btn:hover {
+    .editorial-section .editorial-matrix-wrap .bmx-extra button.win-btn.bmx-off-btn:hover:not(:disabled):not(.active),
+    .editorial-section .editorial-matrix-wrap .bmx-extra button.win-btn.bmx-pill-btn:hover:not(:disabled):not(.active) {
+      background: var(--glass-hover) !important;
       border-color: var(--border-strong) !important;
       color: var(--text-main) !important;
     }
 
-    .bmx-off-btn.active,
-    .bmx-pill-btn.active {
+    .editorial-section .editorial-matrix-wrap .bmx-extra button.win-btn.bmx-off-btn.active,
+    .editorial-section .editorial-matrix-wrap .bmx-extra button.win-btn.bmx-off-btn.active:hover:not(:disabled),
+    .editorial-section .editorial-matrix-wrap .bmx-extra button.win-btn.bmx-pill-btn.active,
+    .editorial-section .editorial-matrix-wrap .bmx-extra button.win-btn.bmx-pill-btn.active:hover:not(:disabled) {
       background: var(--ui-active-bg) !important;
       border-color: var(--ui-active-border) !important;
       color: var(--ui-active-ink) !important;
@@ -14292,7 +14352,7 @@
       flex-wrap: nowrap;
     }
 
-    .bmx-swarm-specials .bmx-pill-btn {
+    .editorial-section .editorial-matrix-wrap .bmx-swarm-specials button.win-btn.bmx-pill-btn {
       padding: 3px 5.5px !important;
       font-size: 9.5px !important;
     }
@@ -14366,7 +14426,7 @@
       gap: 2px;
     }
 
-    .bmx-mini-seg-inner .win-btn {
+    .editorial-section .editorial-matrix-wrap .bmx-mini-seg-inner button.win-btn {
       padding: 1px 6px !important;
       font-size: 9.5px !important;
       min-height: 18px !important;
@@ -14374,12 +14434,21 @@
       background: transparent !important;
       border: 1px solid transparent !important;
       color: var(--text-muted) !important;
+      box-shadow: none !important;
     }
 
-    .bmx-mini-seg-inner .win-btn.active {
-      background: var(--ui-active-bg) !important;
-      border-color: var(--border-strong) !important;
+    .editorial-section .editorial-matrix-wrap .bmx-mini-seg-inner button.win-btn:hover:not(:disabled):not(.active) {
+      background: var(--glass-hover) !important;
+      border-color: var(--border-hairline) !important;
       color: var(--text-main) !important;
+    }
+
+    .editorial-section .editorial-matrix-wrap .bmx-mini-seg-inner button.win-btn.active,
+    .editorial-section .editorial-matrix-wrap .bmx-mini-seg-inner button.win-btn.active:hover:not(:disabled) {
+      background: var(--ui-active-bg) !important;
+      border-color: var(--ui-active-border) !important;
+      color: var(--ui-active-ink) !important;
+      font-weight: 600 !important;
     }
 
     /* Compact flat rows under matrix (Crew, Design Gate) */
@@ -14479,6 +14548,16 @@
       font-size: 10.5px !important;
       border-radius: var(--r-sm) !important;
       border: 1px solid transparent !important;
+    }
+
+    .editorial-section .win-btn-group.bmx-compact-seg {
+      flex-wrap: nowrap !important;
+    }
+
+    .editorial-section .win-btn-group.bmx-compact-seg > .win-btn {
+      padding: 3px 5.5px !important;
+      font-size: 9.5px !important;
+      white-space: nowrap;
     }
 
     .editorial-section .win-btn-group.bmx-ghost-seg > .win-btn:hover,
@@ -14701,14 +14780,36 @@
       box-shadow: inset 0 -2px 0 var(--text-main) !important;
     }
 
-    body[data-panel-theme="swiss_mono_light"] .bmx-cell[data-covered="true"] {
-      background: rgba(13, 115, 104, 0.11) !important;
-      border-color: rgba(13, 115, 104, 0.36) !important;
+    body[data-panel-theme="swiss_mono_light"] .editorial-section .editorial-matrix-wrap .bmx-cells .bmx-cell[data-covered="true"],
+    body[data-panel-theme="swiss_mono_light"] .editorial-section .editorial-matrix-wrap .bmx-cells button.win-btn.bmx-cell[data-covered="true"] {
+      background: rgba(13, 115, 104, 0.10) !important;
+      border-color: rgba(13, 115, 104, 0.30) !important;
       color: var(--text-main) !important;
     }
 
-    body[data-panel-theme="swiss_mono_light"] button.bmx-cell.active,
-    body[data-panel-theme="swiss_mono_light"] .bmx-scale-group.has-sliding-pill > button.bmx-cell.active {
+    body[data-panel-theme="swiss_mono_light"] .editorial-section .editorial-matrix-wrap .bmx-cells span.bmx-cell.bmx-cell-tail[data-covered="true"] {
+      background: rgba(13, 115, 104, 0.09) !important;
+      border-color: transparent !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .editorial-section .editorial-matrix-wrap .bmx-cells span.bmx-cell.bmx-cell-tail[data-covered="true"]::before {
+      color: var(--c-emerald-forest);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .editorial-section .editorial-matrix-wrap .bmx-cells button.win-btn.bmx-cell.active,
+    body[data-panel-theme="swiss_mono_light"] .editorial-section .editorial-matrix-wrap .bmx-cells button.win-btn.bmx-cell.active:hover:not(:disabled),
+    body[data-panel-theme="swiss_mono_light"] .editorial-section .editorial-matrix-wrap .bmx-scale-group.has-sliding-pill > button.win-btn.bmx-cell.active,
+    body[data-panel-theme="swiss_mono_light"] .editorial-section .editorial-matrix-wrap .bmx-scale-group.has-sliding-pill > button.win-btn.bmx-cell.active:hover:not(:disabled) {
+      background: var(--text-main) !important;
+      border-color: var(--text-main) !important;
+      color: var(--c-white) !important;
+      box-shadow: none !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .editorial-section .editorial-matrix-wrap .bmx-extra button.win-btn.bmx-off-btn.active,
+    body[data-panel-theme="swiss_mono_light"] .editorial-section .editorial-matrix-wrap .bmx-extra button.win-btn.bmx-off-btn.active:hover:not(:disabled),
+    body[data-panel-theme="swiss_mono_light"] .editorial-section .editorial-matrix-wrap .bmx-extra button.win-btn.bmx-pill-btn.active,
+    body[data-panel-theme="swiss_mono_light"] .editorial-section .editorial-matrix-wrap .bmx-extra button.win-btn.bmx-pill-btn.active:hover:not(:disabled) {
       background: var(--text-main) !important;
       border-color: var(--text-main) !important;
       color: var(--c-white) !important;

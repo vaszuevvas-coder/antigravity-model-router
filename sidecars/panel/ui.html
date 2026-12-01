@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-dv2skd8tON+d2Sk83bNNXS+SIDpZzJSKK19pRQeWtO8='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-7CAt9CzwGir/xb7NgdIL7nXSGvKdpCLMhU4GLNg90hE='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -13387,13 +13387,13 @@
       color: var(--swiss-sand-soft) !important;
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.composer-send-btn):not(.win-btn-danger):not(.win-btn-caution) {
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.composer-send-btn):not(.win-btn-danger):not(.win-btn-caution):not(.bmx-cell):not(.bmx-off-btn):not(.bmx-pill-btn):not(.bmx-mini-btn) {
       background: var(--c-surface-dim) !important;
       border-color: rgba(255, 255, 255, 0.18) !important;
       color: var(--text-main) !important;
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.composer-send-btn):not(.win-btn-danger):not(.win-btn-caution):hover:not(:disabled) {
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.composer-send-btn):not(.win-btn-danger):not(.win-btn-caution):not(.bmx-cell):not(.bmx-off-btn):not(.bmx-pill-btn):not(.bmx-mini-btn):hover:not(:disabled) {
       background: var(--glass-pill-active) !important;
       border-color: rgba(255, 255, 255, 0.34) !important;
       color: var(--c-white) !important;
@@ -14119,7 +14119,7 @@
 
     .bmx-head {
       display: grid;
-      grid-template-columns: minmax(168px, 1fr) 34px 34px 34px 34px 144px;
+      grid-template-columns: minmax(150px, 1fr) 34px 34px 34px 34px 184px;
       gap: 4px;
       align-items: center;
       padding: 2px 2px 6px;
@@ -14143,7 +14143,7 @@
 
     .bmx-row {
       display: grid;
-      grid-template-columns: minmax(168px, 1fr) 148px 144px;
+      grid-template-columns: minmax(150px, 1fr) 148px 184px;
       gap: 8px;
       align-items: center;
       padding: 8px 2px;
@@ -14190,7 +14190,7 @@
       display: contents;
     }
 
-    .bmx-cells {
+    .editorial-section .editorial-matrix-wrap .bmx-cells {
       display: grid !important;
       grid-template-columns: repeat(4, 34px);
       gap: 4px;
@@ -14202,12 +14202,14 @@
       box-shadow: none !important;
     }
 
-    .bmx-scale-group > .seg-active-pill,
-    .bmx-cells > .seg-active-pill {
+    .editorial-section .editorial-matrix-wrap .bmx-scale-group > .seg-active-pill,
+    .editorial-section .editorial-matrix-wrap .bmx-cells > .seg-active-pill {
       display: none !important;
     }
 
-    .bmx-cell {
+    /* Base cell geometry (shared by clickable threshold buttons and passive trail indicators) */
+    .editorial-section .editorial-matrix-wrap .bmx-cells .bmx-cell,
+    .editorial-section .editorial-matrix-wrap .bmx-cells button.win-btn.bmx-cell {
       display: inline-flex !important;
       align-items: center;
       justify-content: center;
@@ -14224,43 +14226,96 @@
       background: transparent !important;
       border: 1px solid var(--border-hairline) !important;
       box-shadow: none !important;
-      transition: background var(--motion-micro) ease, border-color var(--motion-micro) ease, color var(--motion-micro) ease;
+      transition: background var(--motion-micro) ease, border-color var(--motion-micro) ease, color var(--motion-micro) ease, transform var(--motion-micro) ease;
     }
 
-    button.bmx-cell:hover {
+    .editorial-section .editorial-matrix-wrap .bmx-cells button.win-btn.bmx-cell {
+      cursor: pointer;
+    }
+
+    /* Hover on inactive clickable threshold buttons (beats global .win-btn:hover & sliding-pill hover) */
+    .editorial-section .editorial-matrix-wrap .bmx-cells button.win-btn.bmx-cell:hover:not(:disabled):not(.active),
+    .editorial-section .editorial-matrix-wrap .bmx-scale-group.has-sliding-pill > button.win-btn.bmx-cell:hover:not(:disabled):not(.active):not(.is-active):not([aria-pressed="true"]) {
       border-color: var(--border-strong) !important;
       color: var(--text-main) !important;
       background: var(--glass-hover) !important;
     }
 
-    .bmx-cell[data-covered="true"] {
-      background: rgba(45, 212, 191, 0.13) !important;
-      border-color: rgba(45, 212, 191, 0.38) !important;
+    /* Trail (covered range to the right of active threshold): soft translucent teal fill */
+    .editorial-section .editorial-matrix-wrap .bmx-cells .bmx-cell[data-covered="true"],
+    .editorial-section .editorial-matrix-wrap .bmx-cells button.win-btn.bmx-cell[data-covered="true"] {
+      background: rgba(45, 212, 191, 0.11) !important;
+      border-color: rgba(45, 212, 191, 0.28) !important;
       color: var(--text-main) !important;
     }
 
-    button.bmx-cell.active,
-    .bmx-scale-group.has-sliding-pill > button.bmx-cell.active {
-      background: rgba(45, 212, 191, 0.25) !important;
+    .editorial-section .editorial-matrix-wrap .bmx-cells button.win-btn.bmx-cell[data-covered="true"]:hover:not(:disabled):not(.active) {
+      background: rgba(45, 212, 191, 0.20) !important;
+      border-color: rgba(45, 212, 191, 0.52) !important;
+      color: var(--text-main) !important;
+    }
+
+    /* Anchor (active threshold button): vivid teal pill (beats .has-sliding-pill transparent override) */
+    .editorial-section .editorial-matrix-wrap .bmx-cells button.win-btn.bmx-cell.active,
+    .editorial-section .editorial-matrix-wrap .bmx-cells button.win-btn.bmx-cell.active:hover:not(:disabled),
+    .editorial-section .editorial-matrix-wrap .bmx-scale-group.has-sliding-pill > button.win-btn.bmx-cell.active,
+    .editorial-section .editorial-matrix-wrap .bmx-scale-group.has-sliding-pill > button.win-btn.bmx-cell.active:hover:not(:disabled) {
+      background: rgba(45, 212, 191, 0.28) !important;
       border-color: var(--accent-cyan) !important;
-      color: var(--ui-active-ink) !important;
+      color: var(--c-white) !important;
       font-weight: 700 !important;
+      box-shadow: inset 0 0 0 1px rgba(45, 212, 191, 0.24) !important;
     }
 
-    .bmx-cell[data-synergy-skip="true"] {
+    .editorial-section .editorial-matrix-wrap .bmx-cells .bmx-cell[data-synergy-skip="true"],
+    .editorial-section .editorial-matrix-wrap .bmx-cells button.win-btn.bmx-cell[data-synergy-skip="true"] {
       border-style: dashed !important;
-      opacity: 0.68;
+      opacity: 0.72;
     }
 
-    .bmx-cell-tail {
+    /* Passive auto-range continuation & N/A slots: ZERO button border — sleek ✓ / · strip */
+    .editorial-section .editorial-matrix-wrap .bmx-cells span.bmx-cell.bmx-cell-tail,
+    .editorial-section .editorial-matrix-wrap .bmx-cells span.bmx-cell.bmx-cell-dim {
+      border-color: transparent !important;
+      background: transparent !important;
       pointer-events: none;
       cursor: default;
+      user-select: none;
     }
 
-    .bmx-cell-dim {
+    .editorial-section .editorial-matrix-wrap .bmx-cells span.bmx-cell.bmx-cell-tail::before,
+    .editorial-section .editorial-matrix-wrap .bmx-cells span.bmx-cell.bmx-cell-dim::before {
+      content: '·';
+      font-size: 14px;
+      line-height: 1;
+      color: var(--text-muted);
       opacity: 0.42;
-      border-style: dashed !important;
-      pointer-events: none;
+    }
+
+    .editorial-section .editorial-matrix-wrap .bmx-cells span.bmx-cell.bmx-cell-tail[data-covered="true"] {
+      background: rgba(45, 212, 191, 0.10) !important;
+      border-color: transparent !important;
+    }
+
+    .editorial-section .editorial-matrix-wrap .bmx-cells span.bmx-cell.bmx-cell-tail[data-covered="true"]::before {
+      content: '✓';
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--accent-cyan);
+      opacity: 0.88;
+    }
+
+    /* Interactive Badge M-XL bar (clicking the strip toggles #chk-showBadge directly) */
+    .editorial-section .editorial-matrix-wrap label.bmx-cells-badge-toggle {
+      cursor: pointer;
+    }
+
+    .editorial-section .editorial-matrix-wrap label.bmx-cells-badge-toggle:hover span.bmx-cell-badge-slot {
+      background: var(--glass-hover) !important;
+    }
+
+    .editorial-section .editorial-matrix-wrap label.bmx-cells-badge-toggle:hover span.bmx-cell-badge-slot[data-covered="true"] {
+      background: rgba(45, 212, 191, 0.18) !important;
     }
 
     .bmx-extra {
@@ -14271,25 +14326,30 @@
       min-width: 0;
     }
 
-    .bmx-off-btn,
-    .bmx-pill-btn {
+    /* Right-column ghost mode buttons (Выкл, Спрос, /swarm) — quiet ghost until hover/active */
+    .editorial-section .editorial-matrix-wrap .bmx-extra button.win-btn.bmx-off-btn,
+    .editorial-section .editorial-matrix-wrap .bmx-extra button.win-btn.bmx-pill-btn {
       padding: 3px 7px !important;
       font-size: 10px !important;
       min-height: 24px !important;
       border-radius: var(--r-sm) !important;
       background: transparent !important;
-      border: 1px solid var(--border-hairline) !important;
-      color: var(--text-sub) !important;
+      border: 1px solid transparent !important;
+      color: var(--text-muted) !important;
+      box-shadow: none !important;
     }
 
-    .bmx-off-btn:hover,
-    .bmx-pill-btn:hover {
+    .editorial-section .editorial-matrix-wrap .bmx-extra button.win-btn.bmx-off-btn:hover:not(:disabled):not(.active),
+    .editorial-section .editorial-matrix-wrap .bmx-extra button.win-btn.bmx-pill-btn:hover:not(:disabled):not(.active) {
+      background: var(--glass-hover) !important;
       border-color: var(--border-strong) !important;
       color: var(--text-main) !important;
     }
 
-    .bmx-off-btn.active,
-    .bmx-pill-btn.active {
+    .editorial-section .editorial-matrix-wrap .bmx-extra button.win-btn.bmx-off-btn.active,
+    .editorial-section .editorial-matrix-wrap .bmx-extra button.win-btn.bmx-off-btn.active:hover:not(:disabled),
+    .editorial-section .editorial-matrix-wrap .bmx-extra button.win-btn.bmx-pill-btn.active,
+    .editorial-section .editorial-matrix-wrap .bmx-extra button.win-btn.bmx-pill-btn.active:hover:not(:disabled) {
       background: var(--ui-active-bg) !important;
       border-color: var(--ui-active-border) !important;
       color: var(--ui-active-ink) !important;
@@ -14303,7 +14363,7 @@
       flex-wrap: nowrap;
     }
 
-    .bmx-swarm-specials .bmx-pill-btn {
+    .editorial-section .editorial-matrix-wrap .bmx-swarm-specials button.win-btn.bmx-pill-btn {
       padding: 3px 5.5px !important;
       font-size: 9.5px !important;
     }
@@ -14377,7 +14437,7 @@
       gap: 2px;
     }
 
-    .bmx-mini-seg-inner .win-btn {
+    .editorial-section .editorial-matrix-wrap .bmx-mini-seg-inner button.win-btn {
       padding: 1px 6px !important;
       font-size: 9.5px !important;
       min-height: 18px !important;
@@ -14385,12 +14445,21 @@
       background: transparent !important;
       border: 1px solid transparent !important;
       color: var(--text-muted) !important;
+      box-shadow: none !important;
     }
 
-    .bmx-mini-seg-inner .win-btn.active {
-      background: var(--ui-active-bg) !important;
-      border-color: var(--border-strong) !important;
+    .editorial-section .editorial-matrix-wrap .bmx-mini-seg-inner button.win-btn:hover:not(:disabled):not(.active) {
+      background: var(--glass-hover) !important;
+      border-color: var(--border-hairline) !important;
       color: var(--text-main) !important;
+    }
+
+    .editorial-section .editorial-matrix-wrap .bmx-mini-seg-inner button.win-btn.active,
+    .editorial-section .editorial-matrix-wrap .bmx-mini-seg-inner button.win-btn.active:hover:not(:disabled) {
+      background: var(--ui-active-bg) !important;
+      border-color: var(--ui-active-border) !important;
+      color: var(--ui-active-ink) !important;
+      font-weight: 600 !important;
     }
 
     /* Compact flat rows under matrix (Crew, Design Gate) */
@@ -14490,6 +14559,16 @@
       font-size: 10.5px !important;
       border-radius: var(--r-sm) !important;
       border: 1px solid transparent !important;
+    }
+
+    .editorial-section .win-btn-group.bmx-compact-seg {
+      flex-wrap: nowrap !important;
+    }
+
+    .editorial-section .win-btn-group.bmx-compact-seg > .win-btn {
+      padding: 3px 5.5px !important;
+      font-size: 9.5px !important;
+      white-space: nowrap;
     }
 
     .editorial-section .win-btn-group.bmx-ghost-seg > .win-btn:hover,
@@ -14712,14 +14791,36 @@
       box-shadow: inset 0 -2px 0 var(--text-main) !important;
     }
 
-    body[data-panel-theme="swiss_mono_light"] .bmx-cell[data-covered="true"] {
-      background: rgba(13, 115, 104, 0.11) !important;
-      border-color: rgba(13, 115, 104, 0.36) !important;
+    body[data-panel-theme="swiss_mono_light"] .editorial-section .editorial-matrix-wrap .bmx-cells .bmx-cell[data-covered="true"],
+    body[data-panel-theme="swiss_mono_light"] .editorial-section .editorial-matrix-wrap .bmx-cells button.win-btn.bmx-cell[data-covered="true"] {
+      background: rgba(13, 115, 104, 0.10) !important;
+      border-color: rgba(13, 115, 104, 0.30) !important;
       color: var(--text-main) !important;
     }
 
-    body[data-panel-theme="swiss_mono_light"] button.bmx-cell.active,
-    body[data-panel-theme="swiss_mono_light"] .bmx-scale-group.has-sliding-pill > button.bmx-cell.active {
+    body[data-panel-theme="swiss_mono_light"] .editorial-section .editorial-matrix-wrap .bmx-cells span.bmx-cell.bmx-cell-tail[data-covered="true"] {
+      background: rgba(13, 115, 104, 0.09) !important;
+      border-color: transparent !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .editorial-section .editorial-matrix-wrap .bmx-cells span.bmx-cell.bmx-cell-tail[data-covered="true"]::before {
+      color: var(--c-emerald-forest);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .editorial-section .editorial-matrix-wrap .bmx-cells button.win-btn.bmx-cell.active,
+    body[data-panel-theme="swiss_mono_light"] .editorial-section .editorial-matrix-wrap .bmx-cells button.win-btn.bmx-cell.active:hover:not(:disabled),
+    body[data-panel-theme="swiss_mono_light"] .editorial-section .editorial-matrix-wrap .bmx-scale-group.has-sliding-pill > button.win-btn.bmx-cell.active,
+    body[data-panel-theme="swiss_mono_light"] .editorial-section .editorial-matrix-wrap .bmx-scale-group.has-sliding-pill > button.win-btn.bmx-cell.active:hover:not(:disabled) {
+      background: var(--text-main) !important;
+      border-color: var(--text-main) !important;
+      color: var(--c-white) !important;
+      box-shadow: none !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .editorial-section .editorial-matrix-wrap .bmx-extra button.win-btn.bmx-off-btn.active,
+    body[data-panel-theme="swiss_mono_light"] .editorial-section .editorial-matrix-wrap .bmx-extra button.win-btn.bmx-off-btn.active:hover:not(:disabled),
+    body[data-panel-theme="swiss_mono_light"] .editorial-section .editorial-matrix-wrap .bmx-extra button.win-btn.bmx-pill-btn.active,
+    body[data-panel-theme="swiss_mono_light"] .editorial-section .editorial-matrix-wrap .bmx-extra button.win-btn.bmx-pill-btn.active:hover:not(:disabled) {
       background: var(--text-main) !important;
       border-color: var(--text-main) !important;
       color: var(--c-white) !important;
@@ -15198,7 +15299,7 @@
                 <button type="button" class="win-btn bmx-cell" data-val="ALL" data-scale="S" data-action="setConfirmThreshold" data-arg="ALL" title="Перед любой задачей (S, M, L, XL)">S</button>
                 <button type="button" class="win-btn bmx-cell" data-val="M" data-scale="M" data-action="setConfirmThreshold" data-arg="M" title="Мелкие задачи S делать сразу, спрашивать начиная со средних M">M</button>
                 <button type="button" class="win-btn bmx-cell" data-val="L" data-scale="L" data-action="setConfirmThreshold" data-arg="L" title="Задачи S и M делать сразу, спрашивать только на крупных L/XL">L</button>
-                <span class="bmx-cell bmx-cell-tail" data-scale="XL" title="Крупные задачи XL всегда подтверждаются в режиме Советника">XL</span>
+                <span class="bmx-cell bmx-cell-tail" data-scale="XL" aria-label="XL входит автоматически" title="XL: всегда входит в диапазон подтверждения в режиме Советника"></span>
               </div>
               <div class="bmx-extra">
                 <label class="bmx-inline-switch" id="orchestratorSmartSynergyLabel" title="Когда выбран Orchestrator (Neon), штатный движок сам передаёт правки на Hydrogen (-24% квоты), поэтому на S/M лишние опросы не показываются">
@@ -15217,10 +15318,10 @@
               </div>
               <div class="bmx-cells-with-extra" id="grillModeGroup" role="group" aria-label="Детальный опрос Grill-Me">
                 <div class="bmx-cells">
-                  <button type="button" class="win-btn bmx-cell" data-val="always" data-scale="S" data-action="setGrillMode" data-arg="always" title="Всегда проводить детальный опрос по развилкам перед реализацией">S</button>
-                  <button type="button" class="win-btn bmx-cell active" data-val="auto" data-scale="M" data-action="setGrillMode" data-arg="auto" title="Предлагать выбор детального опроса в окне Pre-Task Gate для задач M/L/XL">M</button>
-                  <span class="bmx-cell bmx-cell-tail" data-scale="L">L</span>
-                  <span class="bmx-cell bmx-cell-tail" data-scale="XL">XL</span>
+                  <button type="button" class="win-btn bmx-cell" data-val="always" data-scale="S" data-action="setGrillMode" data-arg="always" title="Всегда проводить детальный опрос по развилкам перед реализацией (S–XL)">S</button>
+                  <button type="button" class="win-btn bmx-cell active" data-val="auto" data-scale="M" data-action="setGrillMode" data-arg="auto" title="Предлагать выбор детального опроса в окне Pre-Task Gate для задач M–XL">M</button>
+                  <span class="bmx-cell bmx-cell-tail" data-scale="L" aria-label="L входит автоматически" title="L: включается автоматически при выборе S или M"></span>
+                  <span class="bmx-cell bmx-cell-tail" data-scale="XL" aria-label="XL входит автоматически" title="XL: включается автоматически при выборе S или M"></span>
                 </div>
                 <div class="bmx-extra">
                   <button type="button" class="win-btn bmx-off-btn" data-val="off" data-action="setGrillMode" data-arg="off" title="Не предлагать углублённый опрос по дереву решений">Выкл</button>
@@ -15237,18 +15338,18 @@
                   <span class="bmx-sub" id="autoSpecModeHint">Карта файлов и контрактов до кода</span>
                   <div class="bmx-mini-seg win-btn-group" id="autoSpecOutputRow">
                     <div class="bmx-mini-seg-inner" id="autoSpecOutputGroup">
-                      <button type="button" class="win-btn active" data-val="thinking" data-action="setAutoSpecOutput" data-arg="thinking" title="Скрытно в размышлениях, не засоряя чат">Скрыто</button>
-                      <button type="button" class="win-btn" data-val="chat" data-action="setAutoSpecOutput" data-arg="chat" title="Выводить компактный детальный ТЗ-промпт в чат перед выполнением">В чат</button>
+                      <button type="button" class="win-btn bmx-mini-btn active" data-val="thinking" data-action="setAutoSpecOutput" data-arg="thinking" title="Скрытно в размышлениях, не засоряя чат">Скрыто</button>
+                      <button type="button" class="win-btn bmx-mini-btn" data-val="chat" data-action="setAutoSpecOutput" data-arg="chat" title="Выводить компактный детальный ТЗ-промпт в чат перед выполнением">В чат</button>
                     </div>
                   </div>
                 </div>
               </div>
               <div class="bmx-cells-with-extra" id="autoSpecModeGroup" role="group" aria-label="Внутреннее ТЗ Auto-Spec">
                 <div class="bmx-cells">
-                  <button type="button" class="win-btn bmx-cell" data-val="always" data-scale="S" data-action="setAutoSpecMode" data-arg="always" title="Всегда скрытно собирать внутренний ТЗ-промпт перед любыми правками кода">S</button>
-                  <button type="button" class="win-btn bmx-cell active" data-val="auto" data-scale="M" data-action="setAutoSpecMode" data-arg="auto" title="Скрытно собирать внутренний ТЗ-промпт для задач M/L/XL и сложной архитектуры">M</button>
-                  <span class="bmx-cell bmx-cell-tail" data-scale="L">L</span>
-                  <span class="bmx-cell bmx-cell-tail" data-scale="XL">XL</span>
+                  <button type="button" class="win-btn bmx-cell" data-val="always" data-scale="S" data-action="setAutoSpecMode" data-arg="always" title="Всегда собирать внутренний ТЗ-промпт перед любыми правками кода (S–XL)">S</button>
+                  <button type="button" class="win-btn bmx-cell active" data-val="auto" data-scale="M" data-action="setAutoSpecMode" data-arg="auto" title="Собирать внутренний ТЗ-промпт для задач M–XL и сложной архитектуры">M</button>
+                  <span class="bmx-cell bmx-cell-tail" data-scale="L" aria-label="L входит автоматически" title="L: включается автоматически при выборе S или M"></span>
+                  <span class="bmx-cell bmx-cell-tail" data-scale="XL" aria-label="XL входит автоматически" title="XL: включается автоматически при выборе S или M"></span>
                 </div>
                 <div class="bmx-extra">
                   <button type="button" class="win-btn bmx-off-btn" data-val="off" data-action="setAutoSpecMode" data-arg="off" title="Отключить автоматическую компиляцию внутреннего ТЗ-промпта">Выкл</button>
@@ -15316,7 +15417,7 @@
                 <span class="bmx-sub">Переход с Hydrogen на Neon / Carbon</span>
               </div>
               <div class="bmx-cells win-btn-group bmx-scale-group" id="thresholdGroup" role="group" aria-label="Порог Neon">
-                <span class="bmx-cell bmx-cell-dim" data-scale="S" title="Мелкие задачи S всегда идут на быстром Hydrogen">S</span>
+                <span class="bmx-cell bmx-cell-dim" data-scale="S" aria-label="S идёт на Hydrogen" title="S: мелкие задачи всегда идут на быстром Hydrogen"></span>
                 <button type="button" class="win-btn bmx-cell" data-val="M" data-scale="M" data-action="setThreshold" data-arg="M" title="Подключать старшую модель уже со средних задач M и выше">M</button>
                 <button type="button" class="win-btn bmx-cell" data-val="L" data-scale="L" data-action="setThreshold" data-arg="L" title="Подключать старшую модель на многофайловых/сложных задачах L и XL (рекомендуется)">L</button>
                 <button type="button" class="win-btn bmx-cell" data-val="XL" data-scale="XL" data-action="setThreshold" data-arg="XL" title="Подключать старшую модель только на самых масштабных задачах XL">XL</button>
@@ -15331,19 +15432,19 @@
             </div>
           </div>
 
-          <!-- Общая строка матрицы: Плашка модели в ответе (активна на M / L / XL) -->
+          <!-- Общая строка матрицы: Плашка модели в ответе (активна на M / L / XL; клик переключает тумблер) -->
           <div class="bmx-row bmx-row-shared" id="bmxRowBadge">
             <div class="bmx-meta">
               <span class="bmx-title" title="Что делает: добавляет компактную итоговую строку о режиме, сложности, модели и подключённых навыках на крупных задачах M/L/XL.
 Зачем: вы всегда видите, какая модель реально выполняла работу.">Плашка модели в ответе</span>
               <span class="bmx-sub">Итог режима и навыков в чате на M+</span>
             </div>
-            <div class="bmx-cells bmx-cells-readonly" id="bmxBadgeSpan" aria-hidden="true">
-              <span class="bmx-cell bmx-cell-dim" data-scale="S">S</span>
-              <span class="bmx-cell bmx-cell-tail" data-scale="M">M</span>
-              <span class="bmx-cell bmx-cell-tail" data-scale="L">L</span>
-              <span class="bmx-cell bmx-cell-tail" data-scale="XL">XL</span>
-            </div>
+            <label class="bmx-cells bmx-cells-badge-toggle" id="bmxBadgeSpan" for="chk-showBadge" title="Нажмите, чтобы включить или выключить плашку модели на задачах M–XL">
+              <span class="bmx-cell bmx-cell-dim" data-scale="S" aria-hidden="true"></span>
+              <span class="bmx-cell bmx-cell-tail bmx-cell-badge-slot" data-scale="M" aria-hidden="true"></span>
+              <span class="bmx-cell bmx-cell-tail bmx-cell-badge-slot" data-scale="L" aria-hidden="true"></span>
+              <span class="bmx-cell bmx-cell-tail bmx-cell-badge-slot" data-scale="XL" aria-hidden="true"></span>
+            </label>
             <div class="bmx-extra">
               <label class="bmx-inline-switch" title="Показывать компактную плашку режима, модели и навыков на задачах M/L/XL">
                 <input type="checkbox" id="chk-showBadge" data-action="toggleOption" data-key="showBadge" aria-label="Show Mode Badge" />
@@ -15377,10 +15478,10 @@
             </div>
             <div class="bmx-cells-with-extra bmx-swarm-controls" id="swarmModeGroup" role="group" aria-label="Когда включать Рой">
               <div class="bmx-cells">
-                <button type="button" class="win-btn bmx-cell" data-val="auto_all" data-scale="S" data-action="setSwarmMode" data-arg="auto_all" title="Разрешить адаптивный Рой на любой многомодульной задаче (кроме простых вопросов)">S</button>
-                <span class="bmx-cell bmx-cell-tail" data-scale="M">M</span>
-                <button type="button" class="win-btn bmx-cell" data-val="aggressive_l" data-scale="L" data-action="setSwarmMode" data-arg="aggressive_l" title="Разрешить командный Рой начиная со средних многофайловых задач L (3+ независимых файлов)">L</button>
-                <button type="button" class="win-btn bmx-cell" data-val="auto_xl" data-scale="XL" data-action="setSwarmMode" data-arg="auto_xl" title="Бережёт квоту на мелких и средних задачах; предлагает Рой только на масштабных XL-задачах (4+ модулей)">XL</button>
+                <button type="button" class="win-btn bmx-cell" data-val="auto_all" data-scale="S" data-action="setSwarmMode" data-arg="auto_all" title="Разрешить адаптивный Рой на любой многомодульной задаче (S–XL)">S</button>
+                <span class="bmx-cell bmx-cell-tail" data-scale="M" aria-label="M входит при выборе S" title="M: входит в диапазон при выборе S (все многомодульные)"></span>
+                <button type="button" class="win-btn bmx-cell" data-val="aggressive_l" data-scale="L" data-action="setSwarmMode" data-arg="aggressive_l" title="Разрешить командный Рой начиная со средних многофайловых задач L (L–XL)">L</button>
+                <button type="button" class="win-btn bmx-cell" data-val="auto_xl" data-scale="XL" data-action="setSwarmMode" data-arg="auto_xl" title="Бережёт квоту на мелких и средних задачах; включает Рой только на масштабных XL (4+ модулей)">XL</button>
               </div>
               <div class="bmx-extra bmx-swarm-specials">
                 <button type="button" class="win-btn bmx-pill-btn" data-val="always_ask" data-action="setSwarmMode" data-arg="always_ask" title="На крупных задачах L/XL предлагает Рой и ждёт подтверждения перед запуском воркеров">Спрос</button>
@@ -19784,35 +19885,33 @@
         chipsBar.style.display = 'none';
         chipsBar.innerHTML = '';
 
+        const shortTier = tierKey === 'neon_auto'
+          ? 'Neon'
+          : (tierKey === 'carbon_auto' ? 'Carbon' : (tierKey === 'inherit' ? L('модель чата', 'chat model') : 'Hydrogen'));
         if (modeKey === 'off') {
           headEl.textContent = L('Командный Рой отключён', 'Agent Swarm disabled');
           detailsEl.textContent = L(
-            'Все задачи выполняются одиночной моделью или штатным Оркестратором без подъёма доски Роя',
-            'All tasks run on a single model or native Orchestrator without spawning a Swarm board'
+            'Одиночный агент или Оркестратор без доски Роя',
+            'Single agent or Orchestrator without Swarm board'
           );
         } else if (modeKey === 'manual_only') {
           headEl.textContent = L('Дежурный режим · Запуск только вручную (/swarm)', 'Standby mode · Manual trigger only (/swarm)');
           detailsEl.textContent = L(
-            'Защита фоновых воркеров от зависаний и страховка квот включатся сразу после команды /swarm',
-            'Worker stall monitor and quota failover activate as soon as you type /swarm'
+            'Запуск только по команде /swarm · страховка квот активна',
+            'Manual /swarm trigger only · quota failover ready'
           );
         } else if (modeKey === 'always_ask') {
           headEl.textContent = L('Режим с подтверждением на задачах L и XL', 'Ask before spawning on L and XL tasks');
-          detailsEl.textContent = L('Агент предложит подключить Рой перед стартом: ', 'Agent will suggest enabling Swarm before starting: ') + tierHint;
+          detailsEl.textContent = L('Спрашивает запуск Роя на L–XL · воркеры: ', 'Asks before spawning on L–XL · workers: ') + shortTier;
         } else if (modeKey === 'auto_all') {
           headEl.textContent = L('Максимальный Рой: подключается на многомодульных задачах', 'Max Swarm: enabled on multi-module tasks');
-          detailsEl.textContent = L('Координатор планирует, а ', 'Coordinator plans while ') + tierHint;
+          detailsEl.textContent = L('Авто-Рой на всех S–XL · воркеры: ', 'Auto Swarm on S–XL · workers: ') + shortTier;
         } else if (modeKey === 'aggressive_l') {
           headEl.textContent = L('Готов к запуску на многофайловых задачах (L и XL)', 'Ready for multi-file tasks (L and XL)');
-          detailsEl.textContent = L('Координатор планирует на вашей модели, а ', 'Coordinator plans on your chat model while ') + tierHint;
+          detailsEl.textContent = L('Авто-Рой на L–XL (3+ файлов) · воркеры: ', 'Auto Swarm on L–XL (3+ files) · workers: ') + shortTier;
         } else {
           headEl.textContent = L('Адаптивный режим: бережёт квоту на S/M/L, включает Рой на XL', 'Adaptive mode: saves quota on S/M/L, enables Swarm on XL');
-          detailsEl.textContent = tierKey === 'hydrogen_auto'
-            ? L(
-                'На обычных задачах работает быстрый контур · На крупных XL (4+ модулей) поднимется экономный Hydrogen-Рой + Ревизор',
-                'Fast single-agent loop for standard tasks · On XL (4+ modules), spawns economical Hydrogen Swarm + Verifier'
-              )
-            : (L('На крупных XL (4+ модулей) поднимется Рой: ', 'On large XL (4+ modules) Swarm spawns: ') + tierHint);
+          detailsEl.textContent = L('S/M/L одиночно · XL (4+ мод.) Рой на ', 'S/M/L solo · XL (4+ mod.) Swarm on ') + shortTier;
         }
       }
     }

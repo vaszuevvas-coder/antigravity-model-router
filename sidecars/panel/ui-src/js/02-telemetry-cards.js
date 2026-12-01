@@ -108,35 +108,33 @@
         chipsBar.style.display = 'none';
         chipsBar.innerHTML = '';
 
+        const shortTier = tierKey === 'neon_auto'
+          ? 'Neon'
+          : (tierKey === 'carbon_auto' ? 'Carbon' : (tierKey === 'inherit' ? L('модель чата', 'chat model') : 'Hydrogen'));
         if (modeKey === 'off') {
           headEl.textContent = L('Командный Рой отключён', 'Agent Swarm disabled');
           detailsEl.textContent = L(
-            'Все задачи выполняются одиночной моделью или штатным Оркестратором без подъёма доски Роя',
-            'All tasks run on a single model or native Orchestrator without spawning a Swarm board'
+            'Одиночный агент или Оркестратор без доски Роя',
+            'Single agent or Orchestrator without Swarm board'
           );
         } else if (modeKey === 'manual_only') {
           headEl.textContent = L('Дежурный режим · Запуск только вручную (/swarm)', 'Standby mode · Manual trigger only (/swarm)');
           detailsEl.textContent = L(
-            'Защита фоновых воркеров от зависаний и страховка квот включатся сразу после команды /swarm',
-            'Worker stall monitor and quota failover activate as soon as you type /swarm'
+            'Запуск только по команде /swarm · страховка квот активна',
+            'Manual /swarm trigger only · quota failover ready'
           );
         } else if (modeKey === 'always_ask') {
           headEl.textContent = L('Режим с подтверждением на задачах L и XL', 'Ask before spawning on L and XL tasks');
-          detailsEl.textContent = L('Агент предложит подключить Рой перед стартом: ', 'Agent will suggest enabling Swarm before starting: ') + tierHint;
+          detailsEl.textContent = L('Спрашивает запуск Роя на L–XL · воркеры: ', 'Asks before spawning on L–XL · workers: ') + shortTier;
         } else if (modeKey === 'auto_all') {
           headEl.textContent = L('Максимальный Рой: подключается на многомодульных задачах', 'Max Swarm: enabled on multi-module tasks');
-          detailsEl.textContent = L('Координатор планирует, а ', 'Coordinator plans while ') + tierHint;
+          detailsEl.textContent = L('Авто-Рой на всех S–XL · воркеры: ', 'Auto Swarm on S–XL · workers: ') + shortTier;
         } else if (modeKey === 'aggressive_l') {
           headEl.textContent = L('Готов к запуску на многофайловых задачах (L и XL)', 'Ready for multi-file tasks (L and XL)');
-          detailsEl.textContent = L('Координатор планирует на вашей модели, а ', 'Coordinator plans on your chat model while ') + tierHint;
+          detailsEl.textContent = L('Авто-Рой на L–XL (3+ файлов) · воркеры: ', 'Auto Swarm on L–XL (3+ files) · workers: ') + shortTier;
         } else {
           headEl.textContent = L('Адаптивный режим: бережёт квоту на S/M/L, включает Рой на XL', 'Adaptive mode: saves quota on S/M/L, enables Swarm on XL');
-          detailsEl.textContent = tierKey === 'hydrogen_auto'
-            ? L(
-                'На обычных задачах работает быстрый контур · На крупных XL (4+ модулей) поднимется экономный Hydrogen-Рой + Ревизор',
-                'Fast single-agent loop for standard tasks · On XL (4+ modules), spawns economical Hydrogen Swarm + Verifier'
-              )
-            : (L('На крупных XL (4+ модулей) поднимется Рой: ', 'On large XL (4+ modules) Swarm spawns: ') + tierHint);
+          detailsEl.textContent = L('S/M/L одиночно · XL (4+ мод.) Рой на ', 'S/M/L solo · XL (4+ mod.) Swarm on ') + shortTier;
         }
       }
     }
