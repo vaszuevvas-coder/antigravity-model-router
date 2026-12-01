@@ -70,19 +70,33 @@ class SandboxSidecarApp {
       const methodMap = this._apis.get(u.pathname);
       const handler = methodMap ? methodMap.get(String(req.method || 'GET').toUpperCase()) : null;
       if (handler) {
-        const chunks = [];
-        for await (const ch of req) chunks.push(ch);
-        const rawBody = Buffer.concat(chunks).toString('utf8');
-        let parsedBody = {};
-        if (rawBody.trim()) {
-          try { parsedBody = JSON.parse(rawBody); } catch { parsedBody = {}; }
+        try {
+          const chunks = [];
+          for await (const ch of req) chunks.push(ch);
+          const rawBody = Buffer.concat(chunks).toString('utf8');
+          let parsedBody = {};
+          if (rawBody.trim()) {
+            try { parsedBody = JSON.parse(rawBody); } catch { parsedBody = {}; }
+          }
+          req.body = parsedBody;
+          const out = await handler(parsedBody, req, Object.fromEntries(u.searchParams.entries()));
+          const isHttpEnvelope = Boolean(
+            out && typeof out === 'object' &&
+            typeof out.status === 'number' && Number.isInteger(out.status) && out.status >= 100 && out.status <= 599 &&
+            (out.body !== undefined || out.contentType !== undefined)
+          );
+          const status = isHttpEnvelope ? out.status : 200;
+          const headers = {
+            'Content-Type': (isHttpEnvelope && out.contentType) || 'application/json; charset=utf-8',
+            ...(isHttpEnvelope && out.headers ? out.headers : {}),
+          };
+          const payload = isHttpEnvelope ? out.body : out;
+          res.writeHead(status, headers);
+          res.end(typeof payload === 'string' ? payload : JSON.stringify(payload ?? {}));
+        } catch (err) {
+          res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: false, error: err?.message || String(err) }));
         }
-        req.body = parsedBody;
-        const out = await handler(parsedBody, req, Object.fromEntries(u.searchParams.entries()));
-        const status = out?.status || 200;
-        const headers = { 'Content-Type': out?.contentType || 'application/json; charset=utf-8', ...(out?.headers || {}) };
-        res.writeHead(status, headers);
-        res.end(typeof out?.body === 'string' ? out.body : JSON.stringify(out?.body ?? out ?? {}));
         return;
       }
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
