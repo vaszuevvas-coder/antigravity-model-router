@@ -837,6 +837,10 @@ class CpuWorkerPool {
 
   getStats() {
     const busyWorkers = this.slots.filter((s) => s.busy).length;
+    const rawSlots = this.slots.map((s) => ({
+      busy: Boolean(s.busy),
+      op: s.busy ? String(s.currentJob?.type || '') : '',
+    }));
     return {
       activeWorkers: this.slots.length,
       busyWorkers,
@@ -844,6 +848,7 @@ class CpuWorkerPool {
       queuedJobs: this.pendingQueue.length,
       daemonMode: this.daemonMode,
       idleTimeoutMs: this.idleTimeoutMs,
+      rawSlots,
       ...this.stats,
     };
   }
@@ -885,8 +890,126 @@ class CpuWorkerPool {
 
 const poolSingleton = isMainThread ? new CpuWorkerPool() : null;
 
-export function getCpuPoolStats() {
-  return poolSingleton
+let _perCoreCpuPrev = { ts: 0, times: null, perCorePct: [] };
+
+/**
+ * Computes real per-logical-thread CPU utilization (0..100%) from os.cpus() deltas.
+ * Guards against division-by-zero and short <80ms windows when multiple clients poll simultaneously.
+ * @param {{ minWindowMs?: number, now?: number, cpusProvider?: Function }} [opts={}]
+ * @returns {number[]}
+ */
+export function samplePerCoreCpuUsage({
+  minWindowMs = 80,
+  now = Date.now(),
+  cpusProvider = os.cpus,
+} = {}) {
+  const cpus = (typeof cpusProvider === 'function' ? cpusProvider() : null) || [];
+  if (!Array.isArray(cpus) || cpus.length === 0) return [];
+  const safeMinWin = Math.max(0, Number(minWindowMs) || 0);
+  const extractTimes = (c) => {
+    const t = c?.times || {};
+    return {
+      user: Math.max(0, Number(t.user) || 0),
+      nice: Math.max(0, Number(t.nice) || 0),
+      sys: Math.max(0, Number(t.sys) || 0),
+      irq: Math.max(0, Number(t.irq) || 0),
+      idle: Math.max(0, Number(t.idle) || 0),
+    };
+  };
+  const currentTimes = cpus.map(extractTimes);
+
+  if (!_perCoreCpuPrev.times || _perCoreCpuPrev.times.length !== currentTimes.length) {
+    _perCoreCpuPrev = {
+      ts: now,
+      times: currentTimes,
+      perCorePct: currentTimes.map(() => 0),
+    };
+    return _perCoreCpuPrev.perCorePct.slice();
+  }
+
+  if (safeMinWin > 0 && (now - _perCoreCpuPrev.ts) < safeMinWin) {
+    return _perCoreCpuPrev.perCorePct.slice();
+  }
+
+  const nextPct = currentTimes.map((cur, i) => {
+    const prev = _perCoreCpuPrev.times[i];
+    const dUser = Math.max(0, cur.user - prev.user);
+    const dNice = Math.max(0, cur.nice - prev.nice);
+    const dSys = Math.max(0, cur.sys - prev.sys);
+    const dIrq = Math.max(0, cur.irq - prev.irq);
+    const dIdle = Math.max(0, cur.idle - prev.idle);
+    const busy = dUser + dNice + dSys + dIrq;
+    const total = busy + dIdle;
+    if (total <= 0) return 0;
+    return Math.max(0, Math.min(100, Math.round((busy / total) * 100)));
+  });
+
+  _perCoreCpuPrev = {
+    ts: now,
+    times: currentTimes,
+    perCorePct: nextPct,
+  };
+  return nextPct.slice();
+}
+
+export function _resetCpuUsageSamplerForTest() {
+  _perCoreCpuPrev = { ts: 0, times: null, perCorePct: [] };
+}
+
+function buildWorkerSlotsSnapshot(rawSlots, effectiveMaxThreads, liveActivity = null) {
+  const maxSlots = Math.max(1, Math.min(64, Math.round(Number(effectiveMaxThreads) || resolveCpuThreadBudget())));
+  const local = Array.isArray(rawSlots) ? rawSlots : [];
+  const slots = Array.from({ length: maxSlots }, (_, idx) => {
+    const item = local[idx];
+    if (!item) return { idx, state: 'off', op: '' };
+    return {
+      idx,
+      state: item.busy ? 'busy' : 'warm',
+      op: item.busy ? String(item.op || '') : '',
+    };
+  });
+
+  // Sync cross-process worker activity (e.g. MCP daemon workers observed by sidecar panel)
+  if (liveActivity && typeof liveActivity === 'object') {
+    const remoteActive = Math.min(maxSlots, Math.max(0, Math.round(Number(liveActivity.activeThreads) || 0)));
+    const activeJobs = Array.isArray(liveActivity.activeJobs) ? liveActivity.activeJobs : [];
+    const jobOps = [];
+    for (const job of activeJobs) {
+      const op = String(job?.op || liveActivity.currentOp || '');
+      const count = Math.max(1, Math.min(maxSlots, Math.round(Number(job?.workers) || 1)));
+      for (let k = 0; k < count && jobOps.length < maxSlots; k++) {
+        jobOps.push(op);
+      }
+    }
+    let currentBusy = 0;
+    for (const s of slots) {
+      if (s.state === 'busy') currentBusy += 1;
+    }
+    if (remoteActive > currentBusy) {
+      let opCursor = 0;
+      const nextOp = () => {
+        const op = jobOps[opCursor] || String(liveActivity.currentOp || '');
+        opCursor += 1;
+        return op;
+      };
+      // Promote warm slots first, then off slots
+      for (const targetState of ['warm', 'off']) {
+        for (const s of slots) {
+          if (currentBusy >= remoteActive) break;
+          if (s.state === targetState) {
+            s.state = 'busy';
+            s.op = nextOp();
+            currentBusy += 1;
+          }
+        }
+      }
+    }
+  }
+  return slots;
+}
+
+export function getCpuPoolStats(opts = {}) {
+  const base = poolSingleton
     ? poolSingleton.getStats()
     : {
         activeWorkers: 0,
@@ -895,7 +1018,16 @@ export function getCpuPoolStats() {
         queuedJobs: 0,
         daemonMode: false,
         idleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
+        rawSlots: [],
       };
+  const { rawSlots, ...rest } = base;
+  const effectiveMaxThreads = opts?.effectiveMaxThreads || resolveCpuThreadBudget();
+  const liveActivity = opts?.liveActivity !== undefined ? opts.liveActivity : getCpuLiveActivity();
+  const workerSlots = buildWorkerSlotsSnapshot(rawSlots, effectiveMaxThreads, liveActivity);
+  return {
+    ...rest,
+    workerSlots,
+  };
 }
 
 /**
@@ -1377,6 +1509,8 @@ export function getCpuStatusSnapshot(stateOverride = {}, extraStats = {}) {
   const cpuModel = String(cpus[0]?.model || 'Unknown CPU').trim();
   const { physicalCores, smtEnabled } = resolveCpuTopology(cpuModel, logicalCores);
   const effectiveMaxThreads = resolveCpuThreadBudget(cfg);
+  const liveActivity = getCpuLiveActivity();
+  const perCorePct = samplePerCoreCpuUsage();
   return {
     config: cfg,
     hardware: {
@@ -1385,11 +1519,12 @@ export function getCpuStatusSnapshot(stateOverride = {}, extraStats = {}) {
       physicalCores,
       smtEnabled,
       effectiveMaxThreads,
+      perCorePct,
       vramUsedMb: 0,
     },
-    pool: getCpuPoolStats(),
+    pool: getCpuPoolStats({ effectiveMaxThreads, liveActivity }),
     telemetry: readCpuTelemetry(),
-    liveActivity: getCpuLiveActivity(),
+    liveActivity,
     ...extraStats,
   };
 }

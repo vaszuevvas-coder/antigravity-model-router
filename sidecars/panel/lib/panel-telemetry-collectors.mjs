@@ -10,7 +10,15 @@ import { fileURLToPath } from 'node:url';
 import { safeReadJsonSync, updateJsonAtomicSync } from '../../../core/safe-json.mjs';
 import { isPidAlive, resolveTunnelCacheDir } from '../../../core/cache-dir.mjs';
 import { pickLang } from '../../../core/i18n.mjs';
-import { getCpuStatusSnapshot, readCpuTelemetry } from '../../../core/cpu-worker-pool.mjs';
+import {
+  getCpuLiveActivity,
+  getCpuPoolStats,
+  getCpuStatusSnapshot,
+  loadCpuConfig,
+  readCpuTelemetry,
+  resolveCpuThreadBudget,
+  samplePerCoreCpuUsage,
+} from '../../../core/cpu-worker-pool.mjs';
 import { isSubagentTranscriptFile } from '../../../core/model-profile.mjs';
 import { isValidWorkspaceDir } from './panel-security.mjs';
 import {
@@ -1910,9 +1918,37 @@ export async function safeGetRamCacheStatus(state = {}) {
         let sumSotaArenaBytes = 0;
         let sumSotaCsrBytes = 0;
         let freshestLive = null;
+        const mergedBucketsMap = new Map();
+        const mergedRecentOps = [];
 
         for (const res of liveResponses) {
           const st = res.stats || {};
+          if (Array.isArray(st.buckets)) {
+            for (const b of st.buckets) {
+              if (!b || typeof b !== 'object') continue;
+              const idx = Math.max(0, Math.min(127, Math.round(Number(b.idx) || 0)));
+              const mb = toFiniteNonNeg(b.mb, 0);
+              const files = Math.round(toFiniteNonNeg(b.files, 0));
+              const topDir = typeof b.topDir === 'string' ? b.topDir : '';
+              const cur = mergedBucketsMap.get(idx);
+              if (!cur) {
+                mergedBucketsMap.set(idx, { idx, mb, files, topDir, _topMb: mb });
+              } else {
+                cur.mb = Number((cur.mb + mb).toFixed(3));
+                cur.files += files;
+                if (topDir && (!cur.topDir || mb > cur._topMb)) {
+                  cur.topDir = topDir;
+                  cur._topMb = mb;
+                }
+              }
+            }
+          }
+          const instRecent = Array.isArray(st.recentOps)
+            ? st.recentOps
+            : (Array.isArray(st.liveActivity?.recentOps) ? st.liveActivity.recentOps : []);
+          for (const op of instRecent) {
+            if (op && typeof op === 'object') mergedRecentOps.push(op);
+          }
           const sota = st.sota && typeof st.sota === 'object' ? st.sota : null;
           sumSotaSavedTokens += toFiniteNonNeg(st.savedTokensEstimate ?? sota?.savedTokensEstimate, 0);
           if (st.sotaNonSliceSavedTokens !== undefined || sota?.nonSliceSavedTokens !== undefined) {
@@ -2030,6 +2066,18 @@ export async function safeGetRamCacheStatus(state = {}) {
         }
         const summedWsMb = mergedWorkspaces.reduce((sum, w) => sum + toFiniteNonNeg(w?.cacheMb, 0), 0);
         const totalUsedMb = summedWsMb > 0 ? summedWsMb + fallbackUsedMb : toFiniteNonNeg(primary.stats.cacheUsedMb, 0);
+        const mergedBuckets = mergedBucketsMap.size > 0
+          ? Array.from({ length: 32 }, (_, idx) => {
+              const cur = mergedBucketsMap.get(idx);
+              return cur
+                ? { idx, mb: Number(cur.mb.toFixed(3)), files: cur.files, topDir: cur.topDir || '' }
+                : { idx, mb: 0, files: 0, topDir: '' };
+            })
+          : [];
+        mergedRecentOps.sort((a, b) => (Number(a?.ts || 0) - Number(b?.ts || 0)) || (Number(a?.seq || 0) - Number(b?.seq || 0)));
+        const boundedRecentOps = mergedRecentOps.length > 24
+          ? mergedRecentOps.slice(mergedRecentOps.length - 24)
+          : mergedRecentOps;
         const mergedLiveActivity = freshestLive
           ? {
               ...freshestLive,
@@ -2037,6 +2085,7 @@ export async function safeGetRamCacheStatus(state = {}) {
               opSeq: sumOpSeq,
               burstCount: sumBurstCount || freshestLive.burstCount || 0,
               isWorking: sumActiveOps > 0 || Boolean(freshestLive.isWorking),
+              recentOps: boundedRecentOps,
             }
           : {
               activeOps: 0,
@@ -2049,6 +2098,7 @@ export async function safeGetRamCacheStatus(state = {}) {
               burstCount: 0,
               isWorking: false,
               afterglowRatio: 0,
+              recentOps: boundedRecentOps,
             };
         const baseSavedTokens =
           sumSlices * 900 +
@@ -2084,6 +2134,8 @@ export async function safeGetRamCacheStatus(state = {}) {
           savedTokensEstimate,
           cacheUsedMb: Number(totalUsedMb.toFixed(1)),
           liveActivity: mergedLiveActivity,
+          buckets: mergedBuckets,
+          recentOps: boundedRecentOps,
           workspaces: mergedWorkspaces,
           instancesCount: liveResponses.length,
         };
@@ -2193,6 +2245,187 @@ export function safeGetCpuStatus(state = {}, ramCache = null) {
   } catch (err) {
     return { error: err && err.message ? err.message : 'cpu status error', hardware: { vramUsedMb: 0 } };
   }
+}
+
+/**
+ * Ultra-fast (~1 KB JSON) 4 Hz live hardware snapshot for GET /api/hw-live.
+ * Extends the singleton nvidia-smi stream lease (4.5s) while Hardware tab is open,
+ * avoids spamming Ollama /api/ps by using GPU_PANEL_CACHE_TTL_MS cache,
+ * and returns real per-core CPU deltas, worker_threads slots, and 32 RAM buckets + recentOps.
+ * @param {object} [state={}]
+ */
+export async function collectHwLiveFast(state = {}) {
+  const now = Date.now();
+  const gpuEnabled = state?.gpuEnabled !== false;
+  const cpuEnabled = state?.cpuMulticoreEnabled !== false;
+  const ramEnabled = state?.ramCacheEnabled !== false;
+
+  // 1. GPU: touch 4 Hz nvidia-smi stream (lease 4.5s) + cached Ollama loadedModels
+  let gpuPayload = {
+    enabled: gpuEnabled,
+    streaming: false,
+    available: false,
+    vendor: 'none',
+    name: '',
+    history: [],
+    latest: null,
+    hardware: null,
+    vram: { models: [], ollamaMb: 0, otherAppsMb: 0, freeMb: 0, usedMb: 0, totalMb: 0, capMb: 0 },
+    ollamaRunning: false,
+    liveActivity: null,
+  };
+  try {
+    const mod = await getLocalGpuMod();
+    let streamSnap = { streaming: false, history: [], latest: null };
+    if (gpuEnabled && mod?.touchGpuLiveStream) {
+      streamSnap = mod.touchGpuLiveStream(4500, 250);
+    } else if (mod?.getGpuLiveStreamSnapshot) {
+      streamSnap = mod.getGpuLiveStreamSnapshot();
+    }
+
+    // Refresh Ollama /api/ps cache lazily at GPU_PANEL_CACHE_TTL_MS without blocking 4 Hz ticks
+    if (gpuEnabled && (!gpuStatusPanelCache.value || (now - gpuStatusPanelCache.ts) >= GPU_PANEL_CACHE_TTL_MS)) {
+      void safeGetGpuStatus({ force: false }).catch(() => null);
+    }
+    const cachedGpu = gpuStatusPanelCache.value || null;
+    const probedHw = mod?.probeNvidiaGpu ? mod.probeNvidiaGpu(false) : (cachedGpu?.hardware || null);
+    const latestPoint = streamSnap.latest || null;
+    const hw = probedHw
+      ? {
+          ...probedHw,
+          ...(latestPoint
+            ? {
+                usedMb: latestPoint.usedMb,
+                totalMb: latestPoint.totalMb || probedHw.totalMb,
+                freeMb: latestPoint.freeMb,
+                tempC: latestPoint.tempC,
+                utilPct: latestPoint.utilPct,
+              }
+            : {}),
+        }
+      : (latestPoint
+          ? {
+              available: true,
+              vendor: 'nvidia',
+              name: 'NVIDIA GPU',
+              ...latestPoint,
+            }
+          : null);
+
+    const ollResolved = cachedGpu?.ollama && typeof cachedGpu.ollama === 'object' ? cachedGpu.ollama : {};
+    const rawLoaded = Array.isArray(ollResolved.loadedModels) ? ollResolved.loadedModels : [];
+    const models = rawLoaded
+      .filter((m) => m && m.name)
+      .map((m) => {
+        const name = String(m.name);
+        const mb = Math.max(0, Math.round(Number(m.vramMb ?? m.sizeVramMb ?? 0) || 0));
+        const role = mod?.isOllamaEmbedModel && mod.isOllamaEmbedModel(name) ? 'embed' : 'chat';
+        return { name, role, mb };
+      });
+    const ollamaMb = models.reduce((sum, m) => sum + m.mb, 0);
+    const totalMb = Math.max(0, Math.round(Number(hw?.totalMb) || 0));
+    const usedMb = Math.max(0, Math.round(Number(hw?.usedMb) || 0));
+    const otherAppsMb = Math.max(0, usedMb - ollamaMb);
+    const freeMb = Math.max(
+      0,
+      Math.round(Number(hw?.freeMb) || Math.max(0, totalMb - usedMb))
+    );
+    const maxCapLimit = Math.max(4096, totalMb || 32768);
+    const capMb = clampSafeInt(state?.gpuMaxVramMb, 1024, maxCapLimit, Math.min(12288, maxCapLimit));
+    const gpuLive = mod?.getGpuLiveActivity ? mod.getGpuLiveActivity({ now }) : (cachedGpu?.liveActivity || null);
+
+    gpuPayload = {
+      enabled: gpuEnabled,
+      streaming: Boolean(streamSnap.streaming),
+      available: Boolean(hw?.available),
+      vendor: String(hw?.vendor || 'none'),
+      name: String(hw?.name || ''),
+      history: Array.isArray(streamSnap.history) ? streamSnap.history : [],
+      latest: latestPoint,
+      hardware: hw,
+      vram: {
+        models,
+        ollamaMb,
+        otherAppsMb,
+        freeMb,
+        usedMb,
+        totalMb,
+        capMb,
+      },
+      ollamaRunning: Boolean(ollResolved.running),
+      liveActivity: gpuLive,
+    };
+  } catch {}
+
+  // 2. CPU: real os.cpus() per-core deltas + worker_threads slots synced with cross-process liveActivity
+  let cpuPayload = {
+    enabled: cpuEnabled,
+    logicalCores: 1,
+    effectiveMaxThreads: 1,
+    perCorePct: [],
+    workerSlots: [],
+    activeWorkers: 0,
+    busyWorkers: 0,
+    liveActivity: null,
+  };
+  try {
+    const cpuCfg = loadCpuConfig(state);
+    const effectiveMaxThreads = resolveCpuThreadBudget(cpuCfg);
+    const perCorePct = samplePerCoreCpuUsage({ now });
+    const cpuLive = getCpuLiveActivity({ now });
+    const cpuPool = getCpuPoolStats({ effectiveMaxThreads, liveActivity: cpuLive });
+    cpuPayload = {
+      enabled: cpuEnabled,
+      logicalCores: Math.max(1, perCorePct.length),
+      effectiveMaxThreads,
+      perCorePct,
+      workerSlots: Array.isArray(cpuPool.workerSlots) ? cpuPool.workerSlots : [],
+      activeWorkers: Number(cpuPool.activeWorkers || 0),
+      busyWorkers: Number(cpuPool.busyWorkers || 0),
+      liveActivity: cpuLive,
+    };
+  } catch {}
+
+  // 3. RAM: deterministic 32 buckets + recentOps ring buffer from live daemon
+  let ramPayload = {
+    enabled: ramEnabled,
+    active: false,
+    cacheUsedMb: 0,
+    budgetMb: Number(state?.ramMaxBudgetMb || 4096),
+    hits: 0,
+    slices: 0,
+    searches: 0,
+    buckets: [],
+    recentOps: [],
+    liveActivity: null,
+  };
+  try {
+    const ramSnap = await safeGetRamCacheStatus(state);
+    if (ramSnap && typeof ramSnap === 'object') {
+      ramPayload = {
+        enabled: ramSnap.enabled !== false,
+        active: Boolean(ramSnap.active),
+        cacheUsedMb: Number(ramSnap.cacheUsedMb || 0),
+        budgetMb: Number(ramSnap.budgetMb || state?.ramMaxBudgetMb || 4096),
+        hits: Number(ramSnap.hits || 0),
+        slices: Number(ramSnap.slices || 0),
+        searches: Number(ramSnap.searches || 0),
+        buckets: Array.isArray(ramSnap.buckets) ? ramSnap.buckets : [],
+        recentOps: Array.isArray(ramSnap.recentOps)
+          ? ramSnap.recentOps
+          : (Array.isArray(ramSnap.liveActivity?.recentOps) ? ramSnap.liveActivity.recentOps : []),
+        liveActivity: ramSnap.liveActivity || null,
+      };
+    }
+  } catch {}
+
+  return {
+    ok: true,
+    ts: now,
+    ram: ramPayload,
+    gpu: gpuPayload,
+    cpu: cpuPayload,
+  };
 }
 
 const roiTimelineSaveTsByFile = new Map();

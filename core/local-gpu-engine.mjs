@@ -25,6 +25,9 @@ export {
   defaultGpuTelemetry,
   getGpuTelemetry,
   destroyOllamaKeepAliveAgents,
+  touchGpuLiveStream,
+  stopGpuLiveStream,
+  getGpuLiveStreamSnapshot,
 } from './gpu/gpu-shared-state.mjs';
 
 export {

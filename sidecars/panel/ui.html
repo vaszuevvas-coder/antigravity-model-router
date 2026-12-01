@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-PvwBrLPJKS/THpiutGvICnkfXWr6yxRSowwlqTFFSdE='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-8eAk8w2zJyUySriOhzoEDy7ae5xrB2ScJkfaN5rXxF8='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -5840,10 +5840,10 @@
       color: var(--text-main);
     }
 
-    /* Mirror Axis B4 Visualizer (RAM / VRAM / CPU) */
+    /* Live 1:1 Hardware Telemetry Instruments (RAM / GPU / CPU) */
     .hw-afterglow-track {
       position: relative;
-      height: 24px;
+      height: 36px;
       border-radius: var(--r-sm);
       background: transparent;
       border: none;
@@ -5858,6 +5858,33 @@
       display: block;
       width: 100%;
       height: 100%;
+      cursor: crosshair;
+    }
+
+    .hw-canvas-hover-tip {
+      position: fixed;
+      z-index: 10050;
+      pointer-events: none;
+      max-width: 340px;
+      padding: 4px 8px;
+      border-radius: var(--r-sm, 6px);
+      background: rgba(15, 23, 42, 0.94);
+      color: #f8fafc;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.38);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 10.5px;
+      line-height: 1.35;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .hw-canvas-hover-tip {
+      background: rgba(255, 255, 255, 0.96);
+      color: #0f172a;
+      border-color: rgba(15, 23, 42, 0.16);
+      box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14);
     }
 
     .hw-tank-pct {
@@ -27930,11 +27957,54 @@
       cpu: { level: 0, target: 0, mode: 'off' },
     };
     const _hwB4CanvasIds = { ram: 'ramB4Canvas', gpu: 'gpuB4Canvas', cpu: 'cpuB4Canvas' };
-    const _hwB4Colors = { ram: [148, 163, 184], gpu: [56, 178, 172], cpu: [200, 125, 85], over: [240, 72, 72] };
-    const _hwB4Rates = { ram: { scan: 0.48, wave: 2.8 }, gpu: { scan: 0.65, wave: 3.8 }, cpu: { scan: 0.92, wave: 6.0 } };
+    const _hwLiveData = {
+      ram: {
+        enabled: true,
+        active: false,
+        cacheUsedMb: 0,
+        budgetMb: 4096,
+        buckets: [],
+        recentOps: [],
+        liveActivity: null,
+      },
+      gpu: {
+        enabled: true,
+        streaming: false,
+        available: false,
+        vendor: 'none',
+        name: '',
+        history: [],
+        latest: null,
+        hardware: null,
+        vram: { models: [], ollamaMb: 0, otherAppsMb: 0, freeMb: 0, usedMb: 0, totalMb: 0, capMb: 0 },
+        ollamaRunning: false,
+        liveActivity: null,
+      },
+      cpu: {
+        enabled: true,
+        logicalCores: 1,
+        effectiveMaxThreads: 1,
+        perCorePct: [],
+        workerSlots: [],
+        activeWorkers: 0,
+        busyWorkers: 0,
+        liveActivity: null,
+      },
+    };
+    const _hwHoverState = {
+      ram: null,
+      gpu: null,
+      cpu: null,
+    };
+    const HW_RAM_FLASH_MS = 3200;
+    const HW_LIVE_POLL_MS = 275;
     let _hwB4RafId = 0;
-    let _hwB4LastTs = 0;
     let _hwB4LifecycleBound = false;
+    let _hwInspectorBound = false;
+    let _hwHoverTipEl = null;
+    let _hwLiveTimer = null;
+    let _hwLiveInFlight = false;
+    let _hwLiveAbortCtrl = null;
 
     function hwB4PrefersReducedMotion() {
       try {
@@ -27942,6 +28012,15 @@
       } catch {
         return false;
       }
+    }
+
+    function hwIsLightTheme() {
+      return Boolean(
+        typeof document !== 'undefined' &&
+        document.body &&
+        typeof document.body.getAttribute === 'function' &&
+        document.body.getAttribute('data-panel-theme') === 'swiss_mono_light'
+      );
     }
 
     function hwB4IsCardCollapsed() {
@@ -27954,20 +28033,56 @@
       return false;
     }
 
+    function hwShouldPollLiveFast() {
+      if (typeof document === 'undefined') return false;
+      if (document.visibilityState !== 'visible') return false;
+      if (hwB4IsCardCollapsed()) return false;
+      return typeof panelFetch === 'function';
+    }
+
+    function getHwInstrumentPalette() {
+      const light = hwIsLightTheme();
+      return {
+        light,
+        trackBg: light ? 'rgba(15, 23, 42, 0.055)' : 'rgba(255, 255, 255, 0.045)',
+        gridLine: light ? 'rgba(15, 23, 42, 0.11)' : 'rgba(255, 255, 255, 0.09)',
+        emptySlot: light ? 'rgba(15, 23, 42, 0.14)' : 'rgba(255, 255, 255, 0.12)',
+        offSlot: light ? 'rgba(15, 23, 42, 0.08)' : 'rgba(255, 255, 255, 0.07)',
+        hoverLine: light ? 'rgba(15, 23, 42, 0.55)' : 'rgba(255, 255, 255, 0.65)',
+        ramBase: light ? [71, 85, 105] : [148, 163, 184],
+        ramFast: light ? [13, 148, 136] : [45, 212, 191],
+        ramSlow: light ? [217, 119, 6] : [245, 158, 11],
+        gpuUtil: light ? [13, 148, 136] : [56, 178, 172],
+        gpuOver: light ? [220, 38, 38] : [248, 113, 113],
+        gpuTemp: light ? '#c2410c' : '#fb923c',
+        gpuTempHot: light ? '#dc2626' : '#f87171',
+        vramChat: light ? '#0d9488' : '#2dd4bf',
+        vramEmbed: light ? '#15803d' : '#34d399',
+        vramOther: light ? '#64748b' : '#94a3b8',
+        vramFree: light ? 'rgba(15, 23, 42, 0.09)' : 'rgba(255, 255, 255, 0.08)',
+        vramCapMark: light ? 'rgba(15, 23, 42, 0.72)' : 'rgba(255, 255, 255, 0.78)',
+        cpuBar: light ? [180, 95, 52] : [214, 138, 92],
+        cpuHot: light ? [220, 38, 38] : [248, 113, 113],
+        workerBusy: light ? '#d97706' : '#f59e0b',
+        workerWarm: light ? 'rgba(180, 95, 52, 0.36)' : 'rgba(214, 138, 92, 0.34)',
+      };
+    }
+
     function drawHwB4Rect(ctx, x, y, w, h, r) {
-      if (typeof ctx.roundRect === 'function') {
+      if (w <= 0 || h <= 0) return;
+      if (typeof ctx.roundRect === 'function' && r > 0) {
         ctx.beginPath();
-        ctx.roundRect(x, y, w, h, r);
+        ctx.roundRect(x, y, w, h, Math.min(r, w / 2, h / 2));
         ctx.fill();
       } else {
         ctx.fillRect(x, y, w, h);
       }
     }
 
-    function drawHwB4Canvas(unit, cv, d, t, reducedMotion) {
-      if (!cv || typeof cv.getContext !== 'function' || typeof cv.getBoundingClientRect !== 'function') return;
+    function prepareHwCanvas(cv) {
+      if (!cv || typeof cv.getContext !== 'function' || typeof cv.getBoundingClientRect !== 'function') return null;
       const rect = cv.getBoundingClientRect();
-      if (rect.width < 10 || rect.height < 8) return;
+      if (rect.width < 10 || rect.height < 8) return null;
       const dpr = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, 2);
       const w = Math.max(60, Math.round(rect.width * dpr));
       const h = Math.max(16, Math.round(rect.height * dpr));
@@ -27976,110 +28091,696 @@
         cv.height = h;
       }
       const ctx = cv.getContext('2d', { willReadFrequently: true }) || cv.getContext('2d');
-      if (!ctx || (typeof ctx.isContextLost === 'function' && ctx.isContextLost())) return;
+      if (!ctx || (typeof ctx.isContextLost === 'function' && ctx.isContextLost())) return null;
       ctx.clearRect(0, 0, w, h);
+      return { ctx, w, h, dpr };
+    }
 
-      const midY = h / 2;
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.07)';
-      ctx.fillRect(0, midY - 0.5 * dpr, w, Math.max(1, dpr));
+    function hasActiveRamRecentFlash(now) {
+      const ops = _hwLiveData.ram && Array.isArray(_hwLiveData.ram.recentOps) ? _hwLiveData.ram.recentOps : [];
+      for (let i = ops.length - 1; i >= 0; i--) {
+        const ts = Number(ops[i] && ops[i].ts) || 0;
+        if (ts > 0 && (now - ts) < HW_RAM_FLASH_MS) return true;
+      }
+      return false;
+    }
 
-      const count = 26;
-      const gap = Math.max(2 * dpr, w * 0.015);
+    function computeRamBucketFlashes(now, reducedMotion) {
+      const flashes = new Map();
+      const ops = _hwLiveData.ram && Array.isArray(_hwLiveData.ram.recentOps) ? _hwLiveData.ram.recentOps : [];
+      for (let i = 0; i < ops.length; i++) {
+        const op = ops[i];
+        if (!op) continue;
+        const ts = Number(op.ts) || 0;
+        const age = ts > 0 ? Math.max(0, now - ts) : HW_RAM_FLASH_MS + 1;
+        if (age > HW_RAM_FLASH_MS) continue;
+        const idx = Math.max(0, Math.min(31, Math.round(Number(op.bucketIdx) || 0)));
+        const intensity = reducedMotion ? 0.85 : Math.max(0, 1 - age / HW_RAM_FLASH_MS);
+        const prev = flashes.get(idx);
+        if (!prev || intensity >= prev.intensity) {
+          flashes.set(idx, {
+            intensity,
+            latencyMs: Number(op.latencyMs) || 0,
+            op,
+          });
+        }
+      }
+      return flashes;
+    }
+
+    function drawRamInstrumentCanvas(cv, d, now, reducedMotion) {
+      const prep = prepareHwCanvas(cv);
+      if (!prep) return;
+      const { ctx, w, h, dpr } = prep;
+      const pal = getHwInstrumentPalette();
+      const count = 32;
+      const gap = Math.max(1.2 * dpr, Math.floor(w * 0.008));
       const bw = Math.max(1.5 * dpr, (w - gap * (count - 1)) / count);
-      const radius = 1.4 * dpr;
-      const dotH = 3 * dpr;
+      const radius = 1.2 * dpr;
+      const baseH = 2 * dpr;
+      const padTop = 2 * dpr;
+      const padBot = 2 * dpr;
+      const availH = Math.max(4 * dpr, h - padTop - padBot);
+
+      ctx.fillStyle = pal.trackBg;
+      drawHwB4Rect(ctx, 0, 0, w, h, 3 * dpr);
 
       if (d.mode === 'off') {
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
+        ctx.fillStyle = pal.offSlot;
         for (let i = 0; i < count; i++) {
-          drawHwB4Rect(ctx, i * (bw + gap), midY - dotH / 2, bw, dotH, radius);
+          drawHwB4Rect(ctx, i * (bw + gap), h - padBot - baseH, bw, baseH, radius);
         }
         return;
       }
 
-      const lit = Math.max(d.target > 0.005 ? 1 : 0, Math.round(d.level * count));
-      const rgb = d.mode === 'over' ? _hwB4Colors.over : _hwB4Colors[unit];
-      const rates = _hwB4Rates[unit];
-      const active = d.mode === 'working' || d.mode === 'over';
-      const mult = d.mode === 'over' ? 1.25 : 1.0;
-      const scan = ((t * rates.scan * mult) % 1.35) * Math.max(1, lit);
+      const rawBuckets = Array.isArray(_hwLiveData.ram.buckets) ? _hwLiveData.ram.buckets : [];
+      let maxMb = 0;
+      for (let i = 0; i < rawBuckets.length; i++) {
+        const mb = Number(rawBuckets[i] && rawBuckets[i].mb) || 0;
+        if (mb > maxMb) maxMb = mb;
+      }
+      const flashes = computeRamBucketFlashes(now, reducedMotion);
+      const hover = _hwHoverState.ram;
+      const hoverIdx = hover ? Math.max(0, Math.min(count - 1, Math.floor(hover.xFrac * count))) : -1;
 
       for (let i = 0; i < count; i++) {
         const x = i * (bw + gap);
-        if (i >= lit) {
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
-          drawHwB4Rect(ctx, x, midY - dotH / 2, bw, dotH, radius);
+        const b = rawBuckets[i] || { idx: i, mb: 0, files: 0, topDir: '' };
+        const mb = Math.max(0, Number(b.mb) || 0);
+        const files = Math.max(0, Number(b.files) || 0);
+        const flash = flashes.get(i) || null;
+
+        if (files === 0 && !flash) {
+          ctx.fillStyle = i === hoverIdx ? pal.hoverLine : pal.emptySlot;
+          drawHwB4Rect(ctx, x, h - padBot - baseH, bw, baseH, radius);
           continue;
         }
-        let halfH;
-        let alpha;
-        if (reducedMotion) {
-          halfH = Math.max(2.5 * dpr, h * 0.34);
-          alpha = 0.78;
-        } else if (!active) {
-          const idleWave = 0.5 + 0.5 * Math.sin(t * 1.4 - i * 0.45);
-          halfH = Math.max(2.2 * dpr, h * (0.14 + 0.08 * idleWave));
-          alpha = 0.48;
+
+        const heightRatio = maxMb > 0 ? Math.min(1, mb / maxMb) : (flash ? 0.45 : 0);
+        const barH = Math.max(2.5 * dpr, Math.round(heightRatio * availH));
+        const y = h - padBot - barH;
+
+        if (flash) {
+          const isFast = flash.latencyMs <= 1.2;
+          const rgb = isFast ? pal.ramFast : pal.ramSlow;
+          const alpha = 0.42 + 0.56 * flash.intensity;
+          ctx.fillStyle = 'rgba(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ',' + alpha.toFixed(3) + ')';
+          drawHwB4Rect(ctx, x, y, bw, barH, radius);
+          // Crisp cap pulse on actively hit bucket
+          const capH = Math.max(1.5 * dpr, Math.min(3 * dpr, barH));
+          ctx.fillStyle = pal.light ? 'rgba(15, 23, 42, ' + (0.45 * flash.intensity).toFixed(3) + ')' : 'rgba(255, 255, 255, ' + (0.75 * flash.intensity).toFixed(3) + ')';
+          drawHwB4Rect(ctx, x, y, bw, capH, radius);
         } else {
-          const focus = Math.max(0, 1 - Math.abs(i - scan) / 3.4);
-          const wave = 0.5 + 0.5 * Math.sin(t * rates.wave * mult - i * 0.55);
-          halfH = Math.max(2.5 * dpr, (h * 0.46) * (0.28 + focus * 0.46 + wave * 0.26));
-          alpha = 0.52 + focus * 0.45;
+          const rgb = pal.ramBase;
+          const alpha = i === hoverIdx ? 0.92 : (0.38 + 0.40 * heightRatio);
+          ctx.fillStyle = 'rgba(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ',' + alpha.toFixed(3) + ')';
+          drawHwB4Rect(ctx, x, y, bw, barH, radius);
         }
-        const isTip = i === lit - 1 && active && !reducedMotion;
-        ctx.fillStyle = isTip
-          ? '#ffffff'
-          : ('rgba(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ',' + alpha.toFixed(3) + ')');
-        drawHwB4Rect(ctx, x, midY - halfH, bw, halfH * 2, radius);
+
+        if (i === hoverIdx) {
+          ctx.strokeStyle = pal.hoverLine;
+          ctx.lineWidth = Math.max(1, dpr * 0.9);
+          ctx.strokeRect(x + 0.5, y + 0.5, Math.max(1, bw - 1), Math.max(1, barH - 1));
+        }
+      }
+    }
+
+    function buildGpuVramSegments(vram) {
+      const safe = vram && typeof vram === 'object' ? vram : {};
+      const models = Array.isArray(safe.models) ? safe.models : [];
+      const totalMb = Math.max(0, Number(safe.totalMb) || 0);
+      const usedMb = Math.max(0, Number(safe.usedMb) || 0);
+      const ollamaMb = Math.max(0, Number(safe.ollamaMb) || 0);
+      const otherAppsMb = Math.max(0, Number(safe.otherAppsMb) || Math.max(0, usedMb - ollamaMb));
+      const freeMb = Math.max(0, Number(safe.freeMb) || Math.max(0, totalMb - usedMb));
+      const capMb = Math.max(0, Number(safe.capMb) || 0);
+      const denom = Math.max(1, totalMb || (ollamaMb + otherAppsMb + freeMb) || capMb);
+      const segs = [];
+      let cursor = 0;
+      for (let i = 0; i < models.length; i++) {
+        const m = models[i];
+        const mb = Math.max(0, Number(m && m.mb) || 0);
+        if (mb <= 0) continue;
+        const frac = Math.min(1 - cursor, mb / denom);
+        if (frac <= 0) continue;
+        segs.push({
+          kind: m.role === 'embed' ? 'embed' : 'chat',
+          name: String(m.name || ''),
+          mb,
+          start: cursor,
+          end: cursor + frac,
+        });
+        cursor += frac;
+      }
+      if (otherAppsMb > 0 && cursor < 1) {
+        const frac = Math.min(1 - cursor, otherAppsMb / denom);
+        segs.push({ kind: 'other', name: '', mb: otherAppsMb, start: cursor, end: cursor + frac });
+        cursor += frac;
+      }
+      if (cursor < 1) {
+        segs.push({ kind: 'free', name: '', mb: freeMb, start: cursor, end: 1 });
+      }
+      return { segs, denom, capMb, totalMb };
+    }
+
+    function drawGpuInstrumentCanvas(cv, d) {
+      const prep = prepareHwCanvas(cv);
+      if (!prep) return;
+      const { ctx, w, h, dpr } = prep;
+      const pal = getHwInstrumentPalette();
+      const gap = Math.max(2 * dpr, Math.round(h * 0.08));
+      const botH = Math.max(5 * dpr, Math.round(h * 0.28));
+      const topH = Math.max(8 * dpr, h - botH - gap);
+      const botY = topH + gap;
+
+      // Backgrounds for top chart & bottom VRAM strip
+      ctx.fillStyle = pal.trackBg;
+      drawHwB4Rect(ctx, 0, 0, w, topH, 2.5 * dpr);
+      drawHwB4Rect(ctx, 0, botY, w, botH, 2.5 * dpr);
+
+      if (d.mode === 'off') {
+        ctx.fillStyle = pal.offSlot;
+        ctx.fillRect(0, topH - dpr, w, dpr);
+        drawHwB4Rect(ctx, 0, botY, w, botH, 2 * dpr);
+        return;
+      }
+
+      // 50% gridline in top chart
+      ctx.fillStyle = pal.gridLine;
+      ctx.fillRect(0, Math.round(topH * 0.5), w, Math.max(1, Math.round(dpr * 0.6)));
+
+      const hist = Array.isArray(_hwLiveData.gpu.history) ? _hwLiveData.gpu.history : [];
+      const fallbackLatest = _hwLiveData.gpu.latest || (_hwLiveData.gpu.hardware && _hwLiveData.gpu.hardware.available ? _hwLiveData.gpu.hardware : null);
+      const series = hist.length > 0 ? hist : (fallbackLatest ? [fallbackLatest] : []);
+      const maxPts = 60;
+      const padY = 1.5 * dpr;
+      const chartH = Math.max(4 * dpr, topH - padY * 2);
+      const utilRgb = d.mode === 'over' ? pal.gpuOver : pal.gpuUtil;
+
+      if (series.length > 0) {
+        const startSlot = Math.max(0, maxPts - series.length);
+        const stepX = w / (maxPts - 1);
+        const pts = series.map((p, idx) => {
+          const x = series.length === 1 ? w : Math.min(w, (startSlot + idx) * stepX);
+          const util = Math.max(0, Math.min(100, Number(p && p.utilPct) || 0));
+          const temp = Math.max(0, Number(p && p.tempC) || 0);
+          const yUtil = topH - padY - (util / 100) * chartH;
+          const tempNorm = Math.max(0, Math.min(1, (temp - 25) / 65));
+          const yTemp = topH - padY - tempNorm * chartH;
+          return { x, yUtil, yTemp, util, temp };
+        });
+
+        // Area under utilization polyline
+        ctx.beginPath();
+        if (pts.length === 1) {
+          ctx.moveTo(0, pts[0].yUtil);
+          ctx.lineTo(w, pts[0].yUtil);
+          ctx.lineTo(w, topH);
+          ctx.lineTo(0, topH);
+        } else {
+          ctx.moveTo(pts[0].x, topH);
+          for (let i = 0; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].yUtil);
+          ctx.lineTo(pts[pts.length - 1].x, topH);
+        }
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(' + utilRgb[0] + ',' + utilRgb[1] + ',' + utilRgb[2] + ',0.22)';
+        ctx.fill();
+
+        // Utilization line
+        ctx.beginPath();
+        if (pts.length === 1) {
+          ctx.moveTo(0, pts[0].yUtil);
+          ctx.lineTo(w, pts[0].yUtil);
+        } else {
+          ctx.moveTo(pts[0].x, pts[0].yUtil);
+          for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].yUtil);
+        }
+        ctx.strokeStyle = 'rgba(' + utilRgb[0] + ',' + utilRgb[1] + ',' + utilRgb[2] + ',0.95)';
+        ctx.lineWidth = Math.max(1.2, 1.35 * dpr);
+        ctx.stroke();
+
+        // Temperature thin line (25-90C) when temp > 0
+        const hasTemp = pts.some((p) => p.temp > 0);
+        if (hasTemp) {
+          const latestTemp = pts[pts.length - 1].temp;
+          ctx.beginPath();
+          if (pts.length === 1) {
+            ctx.moveTo(0, pts[0].yTemp);
+            ctx.lineTo(w, pts[0].yTemp);
+          } else {
+            ctx.moveTo(pts[0].x, pts[0].yTemp);
+            for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].yTemp);
+          }
+          ctx.strokeStyle = latestTemp >= 82 ? pal.gpuTempHot : pal.gpuTemp;
+          ctx.lineWidth = Math.max(1, 0.95 * dpr);
+          ctx.stroke();
+        }
+      }
+
+      // Bottom proportional VRAM map
+      const vramInfo = buildGpuVramSegments(_hwLiveData.gpu.vram);
+      const hover = _hwHoverState.gpu;
+      const hoverInTop = hover && hover.yFrac < (topH / h);
+      const hoverInBot = hover && !hoverInTop;
+
+      for (let i = 0; i < vramInfo.segs.length; i++) {
+        const seg = vramInfo.segs[i];
+        const sx = Math.round(seg.start * w);
+        const ex = Math.round(seg.end * w);
+        const sw = Math.max(seg.kind === 'free' ? 0 : Math.round(dpr), ex - sx);
+        if (sw <= 0) continue;
+        if (seg.kind === 'chat') ctx.fillStyle = pal.vramChat;
+        else if (seg.kind === 'embed') ctx.fillStyle = pal.vramEmbed;
+        else if (seg.kind === 'other') ctx.fillStyle = pal.vramOther;
+        else ctx.fillStyle = pal.vramFree;
+        ctx.fillRect(sx, botY, sw, botH);
+        if (hoverInBot && hover.xFrac >= seg.start && hover.xFrac <= seg.end) {
+          ctx.strokeStyle = pal.hoverLine;
+          ctx.lineWidth = Math.max(1, dpr * 0.9);
+          ctx.strokeRect(sx + 0.5, botY + 0.5, Math.max(1, sw - 1), Math.max(1, botH - 1));
+        }
+      }
+
+      // VRAM cap marker if capMb < totalMb
+      if (vramInfo.capMb > 0 && vramInfo.denom > 0 && vramInfo.capMb < vramInfo.denom) {
+        const capX = Math.round((vramInfo.capMb / vramInfo.denom) * w);
+        ctx.fillStyle = pal.vramCapMark;
+        ctx.fillRect(Math.max(0, Math.min(w - dpr, capX)), botY, Math.max(1, Math.round(dpr)), botH);
+      }
+
+      if (hoverInTop) {
+        const hx = Math.round(hover.xFrac * w);
+        ctx.fillStyle = pal.hoverLine;
+        ctx.fillRect(Math.max(0, Math.min(w - 1, hx)), 0, Math.max(1, Math.round(dpr * 0.8)), topH);
+      }
+    }
+
+    function drawCpuInstrumentCanvas(cv, d) {
+      const prep = prepareHwCanvas(cv);
+      if (!prep) return;
+      const { ctx, w, h, dpr } = prep;
+      const pal = getHwInstrumentPalette();
+      const gap = Math.max(2 * dpr, Math.round(h * 0.08));
+      const botH = Math.max(5 * dpr, Math.round(h * 0.28));
+      const topH = Math.max(8 * dpr, h - botH - gap);
+      const botY = topH + gap;
+
+      ctx.fillStyle = pal.trackBg;
+      drawHwB4Rect(ctx, 0, 0, w, topH, 2.5 * dpr);
+      drawHwB4Rect(ctx, 0, botY, w, botH, 2.5 * dpr);
+
+      if (d.mode === 'off') {
+        ctx.fillStyle = pal.offSlot;
+        ctx.fillRect(0, topH - dpr, w, dpr);
+        drawHwB4Rect(ctx, 0, botY, w, botH, 2 * dpr);
+        return;
+      }
+
+      const perCore = Array.isArray(_hwLiveData.cpu.perCorePct) && _hwLiveData.cpu.perCorePct.length > 0
+        ? _hwLiveData.cpu.perCorePct
+        : new Array(Math.max(1, Number(_hwLiveData.cpu.logicalCores) || 4)).fill(0);
+      const coreCount = perCore.length;
+      const coreGap = coreCount > 24 ? Math.max(1, Math.floor(dpr * 0.8)) : Math.max(1.2 * dpr, Math.floor(w * 0.006));
+      const coreBw = Math.max(1.2 * dpr, (w - coreGap * (coreCount - 1)) / coreCount);
+      const hover = _hwHoverState.cpu;
+      const hoverInTop = hover && hover.yFrac < (topH / h);
+      const hoverInBot = hover && !hoverInTop;
+      const hoverCoreIdx = hoverInTop ? Math.max(0, Math.min(coreCount - 1, Math.floor(hover.xFrac * coreCount))) : -1;
+
+      const padY = 1.5 * dpr;
+      const maxBarH = Math.max(4 * dpr, topH - padY * 2);
+      for (let i = 0; i < coreCount; i++) {
+        const pct = Math.max(0, Math.min(100, Number(perCore[i]) || 0));
+        const x = i * (coreBw + coreGap);
+        if (pct <= 0) {
+          ctx.fillStyle = i === hoverCoreIdx ? pal.hoverLine : pal.emptySlot;
+          ctx.fillRect(x, topH - padY - Math.max(1, dpr), coreBw, Math.max(1, dpr));
+          continue;
+        }
+        const barH = Math.max(1.5 * dpr, Math.round((pct / 100) * maxBarH));
+        const y = topH - padY - barH;
+        const rgb = pct >= 85 ? pal.cpuHot : pal.cpuBar;
+        const alpha = i === hoverCoreIdx ? 1.0 : (0.45 + 0.52 * (pct / 100));
+        ctx.fillStyle = 'rgba(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ',' + alpha.toFixed(3) + ')';
+        drawHwB4Rect(ctx, x, y, coreBw, barH, 1 * dpr);
+        if (i === hoverCoreIdx) {
+          ctx.strokeStyle = pal.hoverLine;
+          ctx.lineWidth = Math.max(1, dpr * 0.8);
+          ctx.strokeRect(x + 0.5, y + 0.5, Math.max(1, coreBw - 1), Math.max(1, barH - 1));
+        }
+      }
+
+      // Bottom layer: real worker_threads slots (off / warm / busy)
+      const slots = Array.isArray(_hwLiveData.cpu.workerSlots) && _hwLiveData.cpu.workerSlots.length > 0
+        ? _hwLiveData.cpu.workerSlots
+        : Array.from({ length: Math.max(1, Number(_hwLiveData.cpu.effectiveMaxThreads) || 4) }, (_, idx) => ({ idx, state: 'off', op: '' }));
+      const slotCount = slots.length;
+      const slotGap = slotCount > 24 ? Math.max(1, Math.floor(dpr * 0.8)) : Math.max(1.2 * dpr, Math.floor(w * 0.008));
+      const slotBw = Math.max(1.5 * dpr, (w - slotGap * (slotCount - 1)) / slotCount);
+      const hoverSlotIdx = hoverInBot ? Math.max(0, Math.min(slotCount - 1, Math.floor(hover.xFrac * slotCount))) : -1;
+
+      for (let j = 0; j < slotCount; j++) {
+        const slot = slots[j] || { idx: j, state: 'off', op: '' };
+        const x = j * (slotBw + slotGap);
+        if (slot.state === 'busy') {
+          ctx.fillStyle = pal.workerBusy;
+        } else if (slot.state === 'warm') {
+          ctx.fillStyle = pal.workerWarm;
+        } else {
+          ctx.fillStyle = pal.emptySlot;
+        }
+        drawHwB4Rect(ctx, x, botY + 1, slotBw, Math.max(2 * dpr, botH - 2), 1.2 * dpr);
+        if (j === hoverSlotIdx) {
+          ctx.strokeStyle = pal.hoverLine;
+          ctx.lineWidth = Math.max(1, dpr * 0.85);
+          ctx.strokeRect(x + 0.5, botY + 0.5, Math.max(1, slotBw - 1), Math.max(1, botH - 1));
+        }
+      }
+    }
+
+    function drawHwB4Canvas(unit, cv, d, nowTs, reducedMotion) {
+      if (!cv) return;
+      const now = Number(nowTs) || Date.now();
+      if (unit === 'ram') {
+        drawRamInstrumentCanvas(cv, d, now, Boolean(reducedMotion));
+      } else if (unit === 'gpu') {
+        drawGpuInstrumentCanvas(cv, d);
+      } else if (unit === 'cpu') {
+        drawCpuInstrumentCanvas(cv, d);
       }
     }
 
     function drawAllHwB4Static() {
-      const t = (typeof performance !== 'undefined' ? performance.now() : Date.now()) / 1000;
+      const now = Date.now();
       const reduced = hwB4PrefersReducedMotion();
       for (const unit of ['ram', 'gpu', 'cpu']) {
         const d = _hwB4Units[unit];
         d.level = d.target;
-        drawHwB4Canvas(unit, document.getElementById(_hwB4CanvasIds[unit]), d, t, reduced);
+        drawHwB4Canvas(unit, document.getElementById(_hwB4CanvasIds[unit]), d, now, reduced);
       }
     }
 
-    function stopHwB4Loop() {
+    function stopHwRamRafOnly() {
       if (_hwB4RafId && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(_hwB4RafId);
       }
       _hwB4RafId = 0;
-      _hwB4LastTs = 0;
     }
 
-    function hwB4Tick(now) {
+    function stopHwLivePoll() {
+      if (_hwLiveTimer) {
+        clearTimeout(_hwLiveTimer);
+        _hwLiveTimer = null;
+      }
+      if (_hwLiveAbortCtrl) {
+        try { _hwLiveAbortCtrl.abort(); } catch {}
+        _hwLiveAbortCtrl = null;
+      }
+      _hwLiveInFlight = false;
+    }
+
+    function stopHwB4Loop() {
+      stopHwRamRafOnly();
+      stopHwLivePoll();
+      hideHwHoverTooltip();
+    }
+
+    function hwRamDecayTick() {
       _hwB4RafId = 0;
       const reduced = hwB4PrefersReducedMotion();
       const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
-      const allOff = _hwB4Units.ram.mode === 'off' && _hwB4Units.gpu.mode === 'off' && _hwB4Units.cpu.mode === 'off';
-      if (hidden || hwB4IsCardCollapsed() || allOff || reduced) {
-        if (!hidden && !hwB4IsCardCollapsed()) drawAllHwB4Static();
-        _hwB4LastTs = 0;
+      if (hidden || hwB4IsCardCollapsed() || reduced || _hwB4Units.ram.mode === 'off') {
         return;
       }
-      const dt = _hwB4LastTs ? Math.min(0.05, (now - _hwB4LastTs) / 1000) : 0.016;
-      _hwB4LastTs = now;
-      const t = now / 1000;
-      for (const unit of ['ram', 'gpu', 'cpu']) {
-        const d = _hwB4Units[unit];
-        d.level += (d.target - d.level) * Math.min(1, dt * 6);
-        drawHwB4Canvas(unit, document.getElementById(_hwB4CanvasIds[unit]), d, t, false);
+      const now = Date.now();
+      drawRamInstrumentCanvas(document.getElementById(_hwB4CanvasIds.ram), _hwB4Units.ram, now, false);
+      if (hasActiveRamRecentFlash(now) && typeof requestAnimationFrame === 'function') {
+        _hwB4RafId = requestAnimationFrame(hwRamDecayTick);
       }
-      _hwB4RafId = requestAnimationFrame(hwB4Tick);
+    }
+
+    function ensureRamDecayRaf() {
+      const reduced = hwB4PrefersReducedMotion();
+      const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+      if (hidden || hwB4IsCardCollapsed() || reduced || _hwB4Units.ram.mode === 'off') {
+        stopHwRamRafOnly();
+        return;
+      }
+      if (!hasActiveRamRecentFlash(Date.now())) {
+        stopHwRamRafOnly();
+        return;
+      }
+      if (!_hwB4RafId && typeof requestAnimationFrame === 'function') {
+        _hwB4RafId = requestAnimationFrame(hwRamDecayTick);
+      }
+    }
+
+    function formatHwCanvasInspectorText(unit, xFrac, yFrac) {
+      const clampedX = Math.max(0, Math.min(0.9999, Number(xFrac) || 0));
+      const clampedY = Math.max(0, Math.min(0.9999, Number(yFrac) || 0));
+      if (unit === 'ram') {
+        const count = 32;
+        const idx = Math.floor(clampedX * count);
+        const buckets = Array.isArray(_hwLiveData.ram.buckets) ? _hwLiveData.ram.buckets : [];
+        const b = buckets[idx] || { idx, mb: 0, files: 0, topDir: '' };
+        const dirLbl = b.topDir ? (b.topDir === '.' ? L('корень', 'root') : (b.topDir + '/')) : L('пусто', 'empty');
+        let txt = L('Бакет #', 'Bucket #') + idx + ' · ' + dirLbl + ' · ' + (Number(b.mb) || 0).toFixed(2) + L(' МБ', ' MB') + ' (' + (Number(b.files) || 0) + L(' ф.', ' files') + ')';
+        const ops = Array.isArray(_hwLiveData.ram.recentOps) ? _hwLiveData.ram.recentOps : [];
+        for (let i = ops.length - 1; i >= 0; i--) {
+          if (ops[i] && Number(ops[i].bucketIdx) === idx) {
+            const target = ops[i].target || ops[i].op || '';
+            const lat = Number(ops[i].latencyMs || 0).toFixed(2);
+            txt += L(' · послед.: ', ' · last: ') + target + ' (' + lat + L(' мс', ' ms') + ')';
+            break;
+          }
+        }
+        return txt;
+      }
+      if (unit === 'gpu') {
+        const isTop = clampedY < 0.64;
+        if (isTop) {
+          const hist = Array.isArray(_hwLiveData.gpu.history) ? _hwLiveData.gpu.history : [];
+          if (hist.length === 0) {
+            const hw = _hwLiveData.gpu.hardware;
+            if (!hw || !hw.available) return L('GPU · ожидание данных датчика', 'GPU · awaiting sensor data');
+            return 'GPU · ' + L('Ядро ', 'Core ') + Math.round(hw.utilPct || 0) + '% · ' + Math.round(hw.tempC || 0) + '°C';
+          }
+          const maxPts = 60;
+          const startSlot = Math.max(0, maxPts - hist.length);
+          const slot = Math.floor(clampedX * maxPts);
+          const idx = Math.max(0, Math.min(hist.length - 1, slot - startSlot));
+          const p = hist[idx];
+          const usedGb = ((Number(p.usedMb) || 0) / 1024).toFixed(1);
+          const totGb = ((Number(p.totalMb) || 0) / 1024).toFixed(1);
+          return 'GPU · ' + L('Ядро ', 'Core ') + Math.round(p.utilPct || 0) + '% · ' + Math.round(p.tempC || 0) + '°C · VRAM ' + usedGb + ' / ' + totGb + L(' ГБ', ' GB');
+        }
+        const vramInfo = buildGpuVramSegments(_hwLiveData.gpu.vram);
+        let hitSeg = vramInfo.segs[vramInfo.segs.length - 1] || null;
+        for (let i = 0; i < vramInfo.segs.length; i++) {
+          if (clampedX >= vramInfo.segs[i].start && clampedX <= vramInfo.segs[i].end) {
+            hitSeg = vramInfo.segs[i];
+            break;
+          }
+        }
+        if (!hitSeg) return L('VRAM · нет данных', 'VRAM · no data');
+        const gbStr = (hitSeg.mb / 1024).toFixed(2) + L(' ГБ', ' GB');
+        if (hitSeg.kind === 'chat') return 'Chat LLM: ' + hitSeg.name + ' · ' + gbStr;
+        if (hitSeg.kind === 'embed') return 'Embed LLM: ' + hitSeg.name + ' · ' + gbStr;
+        if (hitSeg.kind === 'other') return L('ОС / прочие приложения: ', 'OS / other apps: ') + gbStr;
+        return L('Свободно VRAM: ', 'Free VRAM: ') + gbStr;
+      }
+      if (unit === 'cpu') {
+        const isTop = clampedY < 0.64;
+        if (isTop) {
+          const perCore = Array.isArray(_hwLiveData.cpu.perCorePct) ? _hwLiveData.cpu.perCorePct : [];
+          if (perCore.length === 0) return L('CPU · нет замеров потоков', 'CPU · no thread samples');
+          const idx = Math.max(0, Math.min(perCore.length - 1, Math.floor(clampedX * perCore.length)));
+          return L('Поток #', 'Thread #') + (idx + 1) + ' · ' + L('загрузка ', 'load ') + Math.round(Number(perCore[idx]) || 0) + '%';
+        }
+        const slots = Array.isArray(_hwLiveData.cpu.workerSlots) ? _hwLiveData.cpu.workerSlots : [];
+        if (slots.length === 0) return L('Воркеры CPU · не запущены', 'CPU workers · idle');
+        const idx = Math.max(0, Math.min(slots.length - 1, Math.floor(clampedX * slots.length)));
+        const sl = slots[idx] || { idx, state: 'off', op: '' };
+        const stLbl = sl.state === 'busy'
+          ? (L('занят', 'busy') + (sl.op ? (' (' + sl.op + ')') : ''))
+          : (sl.state === 'warm' ? L('тёплый (ожидает)', 'warm (standby)') : L('выкл', 'off'));
+        return L('Воркер #', 'Worker #') + (idx + 1) + ' · ' + stLbl;
+      }
+      return '';
+    }
+
+    function ensureHwHoverTipEl() {
+      if (_hwHoverTipEl || typeof document === 'undefined' || !document.body) return _hwHoverTipEl;
+      const tip = document.createElement('div');
+      tip.id = 'hwCanvasHoverTip';
+      tip.className = 'hw-canvas-hover-tip';
+      tip.setAttribute('role', 'tooltip');
+      tip.hidden = true;
+      document.body.appendChild(tip);
+      _hwHoverTipEl = tip;
+      return tip;
+    }
+
+    function showHwHoverTooltip(text, clientX, clientY) {
+      const tip = ensureHwHoverTipEl();
+      if (!tip || !text) {
+        hideHwHoverTooltip();
+        return;
+      }
+      tip.textContent = text;
+      tip.hidden = false;
+      const vw = (typeof window !== 'undefined' && window.innerWidth) || 800;
+      const pad = 10;
+      const estW = Math.min(340, Math.max(120, text.length * 6.4 + 18));
+      const left = Math.max(pad, Math.min(vw - estW - pad, (Number(clientX) || 0) - estW / 2));
+      const top = Math.max(pad, (Number(clientY) || 0) - 34);
+      tip.style.left = Math.round(left) + 'px';
+      tip.style.top = Math.round(top) + 'px';
+    }
+
+    function hideHwHoverTooltip() {
+      if (_hwHoverTipEl) {
+        _hwHoverTipEl.hidden = true;
+      }
+    }
+
+    function bindHwCanvasInspectorsOnce() {
+      if (_hwInspectorBound || typeof document === 'undefined') return;
+      const units = ['ram', 'gpu', 'cpu'];
+      let boundAny = false;
+      for (let i = 0; i < units.length; i++) {
+        const unit = units[i];
+        const cv = document.getElementById(_hwB4CanvasIds[unit]);
+        if (!cv || typeof cv.addEventListener !== 'function') continue;
+        boundAny = true;
+        cv.addEventListener('mousemove', function (ev) {
+          if (typeof cv.getBoundingClientRect !== 'function') return;
+          const rect = cv.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) return;
+          const xFrac = Math.max(0, Math.min(0.9999, (ev.clientX - rect.left) / rect.width));
+          const yFrac = Math.max(0, Math.min(0.9999, (ev.clientY - rect.top) / rect.height));
+          _hwHoverState[unit] = { xFrac, yFrac };
+          const text = formatHwCanvasInspectorText(unit, xFrac, yFrac);
+          if (text) {
+            setHwTooltipTitle(cv, text);
+            showHwHoverTooltip(text, ev.clientX, ev.clientY);
+          }
+          drawHwB4Canvas(unit, cv, _hwB4Units[unit], Date.now(), hwB4PrefersReducedMotion());
+        });
+        cv.addEventListener('mouseleave', function () {
+          _hwHoverState[unit] = null;
+          hideHwHoverTooltip();
+          drawHwB4Canvas(unit, cv, _hwB4Units[unit], Date.now(), hwB4PrefersReducedMotion());
+        });
+      }
+      if (boundAny) _hwInspectorBound = true;
+    }
+
+    function applyHwLiveFastPayload(data) {
+      if (!data || typeof data !== 'object') return;
+      const now = Date.now();
+      if (data.ram && typeof data.ram === 'object') {
+        _hwLiveData.ram = {
+          ..._hwLiveData.ram,
+          ...data.ram,
+          buckets: Array.isArray(data.ram.buckets) ? data.ram.buckets : _hwLiveData.ram.buckets,
+          recentOps: Array.isArray(data.ram.recentOps) ? data.ram.recentOps : _hwLiveData.ram.recentOps,
+        };
+      }
+      if (data.gpu && typeof data.gpu === 'object') {
+        _hwLiveData.gpu = {
+          ..._hwLiveData.gpu,
+          ...data.gpu,
+          history: Array.isArray(data.gpu.history) ? data.gpu.history : _hwLiveData.gpu.history,
+          vram: data.gpu.vram && typeof data.gpu.vram === 'object' ? data.gpu.vram : _hwLiveData.gpu.vram,
+        };
+        // Keep GPU temperature pill responsive at 4 Hz when real sensor data arrives
+        const gpuTempPill = document.getElementById('gpuUnitTempPill');
+        const hw = _hwLiveData.gpu.hardware || _hwLiveData.gpu.latest;
+        if (gpuTempPill && _hwLiveData.gpu.enabled && hw && Number(hw.tempC) > 0) {
+          const liveTempC = Math.round(Number(hw.tempC));
+          gpuTempPill.style.display = 'inline-flex';
+          setHwTextIfChanged(gpuTempPill, liveTempC + '°C');
+          gpuTempPill.classList.toggle('is-warm', liveTempC >= 72 && liveTempC < 82);
+          gpuTempPill.classList.toggle('is-hot', liveTempC >= 82);
+        }
+      }
+      if (data.cpu && typeof data.cpu === 'object') {
+        _hwLiveData.cpu = {
+          ..._hwLiveData.cpu,
+          ...data.cpu,
+          perCorePct: Array.isArray(data.cpu.perCorePct) ? data.cpu.perCorePct : _hwLiveData.cpu.perCorePct,
+          workerSlots: Array.isArray(data.cpu.workerSlots) ? data.cpu.workerSlots : _hwLiveData.cpu.workerSlots,
+        };
+      }
+
+      if (typeof document === 'undefined' || document.visibilityState !== 'visible' || hwB4IsCardCollapsed()) return;
+      const reduced = hwB4PrefersReducedMotion();
+      // Draw GPU & CPU strictly on tick (0 idle rAF); RAM uses rAF only while flashes decay
+      drawHwB4Canvas('ram', document.getElementById(_hwB4CanvasIds.ram), _hwB4Units.ram, now, reduced);
+      drawHwB4Canvas('gpu', document.getElementById(_hwB4CanvasIds.gpu), _hwB4Units.gpu, now, reduced);
+      drawHwB4Canvas('cpu', document.getElementById(_hwB4CanvasIds.cpu), _hwB4Units.cpu, now, reduced);
+      ensureRamDecayRaf();
+
+      // Keep active hover tooltip fresh if cursor is resting on a canvas
+      for (const unit of ['ram', 'gpu', 'cpu']) {
+        if (_hwHoverState[unit] && _hwHoverTipEl && !_hwHoverTipEl.hidden) {
+          const text = formatHwCanvasInspectorText(unit, _hwHoverState[unit].xFrac, _hwHoverState[unit].yFrac);
+          if (text) _hwHoverTipEl.textContent = text;
+        }
+      }
+    }
+
+    async function pollHwLiveTick() {
+      if (_hwLiveInFlight || !hwShouldPollLiveFast()) {
+        if (!hwShouldPollLiveFast()) stopHwLivePoll();
+        return;
+      }
+      _hwLiveInFlight = true;
+      const abortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+      _hwLiveAbortCtrl = abortCtrl;
+      try {
+        const fetchOpts = abortCtrl ? { method: 'GET', signal: abortCtrl.signal } : { method: 'GET' };
+        const res = await panelFetch('/api/hw-live', fetchOpts);
+        if (res && res.ok && hwShouldPollLiveFast()) {
+          const data = await res.json();
+          if (data && data.ok && hwShouldPollLiveFast()) {
+            applyHwLiveFastPayload(data);
+          }
+        }
+      } catch {
+        // Ignore transient aborts / network errors
+      } finally {
+        if (_hwLiveAbortCtrl === abortCtrl) _hwLiveAbortCtrl = null;
+        _hwLiveInFlight = false;
+        if (hwShouldPollLiveFast()) {
+          if (_hwLiveTimer) clearTimeout(_hwLiveTimer);
+          _hwLiveTimer = setTimeout(pollHwLiveTick, HW_LIVE_POLL_MS);
+        }
+      }
+    }
+
+    function ensureHwLivePoll() {
+      if (!hwShouldPollLiveFast()) {
+        stopHwLivePoll();
+        return;
+      }
+      if (!_hwLiveInFlight && !_hwLiveTimer) {
+        _hwLiveTimer = setTimeout(pollHwLiveTick, 20);
+      }
     }
 
     function bindHwB4LifecycleOnce() {
       if (_hwB4LifecycleBound || typeof document === 'undefined') return;
       _hwB4LifecycleBound = true;
       document.addEventListener('visibilitychange', function () {
-        if (document.visibilityState === 'hidden') stopHwB4Loop();
+        if (document.visibilityState !== 'visible') stopHwB4Loop();
         else ensureHwB4Loop();
       });
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('pagehide', stopHwB4Loop);
+        window.addEventListener('beforeunload', stopHwB4Loop);
+      }
       const card = document.getElementById('gpuRamCard');
       if (card && typeof MutationObserver === 'function') {
         const mo = new MutationObserver(function () {
@@ -28088,26 +28789,30 @@
         });
         mo.observe(card, { attributes: true, attributeFilter: ['class'] });
       }
+      if (document.body && typeof MutationObserver === 'function') {
+        const bodyMo = new MutationObserver(function () {
+          if (hwB4IsCardCollapsed()) {
+            stopHwB4Loop();
+          } else {
+            drawAllHwB4Static();
+            ensureHwB4Loop();
+          }
+        });
+        bodyMo.observe(document.body, { attributes: true, attributeFilter: ['data-full-tab', 'data-panel-view', 'data-panel-theme'] });
+      }
     }
 
     function ensureHwB4Loop() {
       bindHwB4LifecycleOnce();
-      const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+      bindHwCanvasInspectorsOnce();
+      const hidden = typeof document !== 'undefined' && document.visibilityState !== 'visible';
       if (hidden || hwB4IsCardCollapsed()) {
         stopHwB4Loop();
         return;
       }
-      const reduced = hwB4PrefersReducedMotion();
-      const allOff = _hwB4Units.ram.mode === 'off' && _hwB4Units.gpu.mode === 'off' && _hwB4Units.cpu.mode === 'off';
-      if (reduced || allOff || typeof requestAnimationFrame !== 'function') {
-        stopHwB4Loop();
-        drawAllHwB4Static();
-        return;
-      }
-      if (!_hwB4RafId) {
-        _hwB4LastTs = 0;
-        _hwB4RafId = requestAnimationFrame(hwB4Tick);
-      }
+      drawAllHwB4Static();
+      ensureRamDecayRaf();
+      ensureHwLivePoll();
     }
 
     function syncHwB4Unit(unit, targetFrac, mode) {
@@ -28339,6 +29044,21 @@
         if (ramCapPct) {
           setHwTextIfChanged(ramCapPct, !ramEnabled ? L('Выкл', 'Off') : formatHwCapPctLabel(usedMb, capRam));
         }
+        if (ramCache && typeof ramCache === 'object') {
+          _hwLiveData.ram.enabled = Boolean(ramEnabled);
+          _hwLiveData.ram.active = Boolean(ramCache.active);
+          _hwLiveData.ram.cacheUsedMb = usedMb;
+          _hwLiveData.ram.budgetMb = capRam;
+          if (Array.isArray(ramCache.buckets) && ramCache.buckets.length > 0) {
+            _hwLiveData.ram.buckets = ramCache.buckets;
+          }
+          const ramOpsFromTel = Array.isArray(ramCache.recentOps)
+            ? ramCache.recentOps
+            : (Array.isArray(ramLive && ramLive.recentOps) ? ramLive.recentOps : null);
+          if (ramOpsFromTel && ramOpsFromTel.length > 0) {
+            _hwLiveData.ram.recentOps = ramOpsFromTel;
+          }
+        }
         if (!ramEnabled) {
           ramCard.className = 'hw-optical-unit ram-unit is-off';
           ramBadge.textContent = L('Выкл', 'Off');
@@ -28346,12 +29066,11 @@
           ramFill.style.setProperty('--hw-fill', '0');
           syncHwB4Unit('ram', 0, 'off');
         } else if (ramWorking) {
-          const workFill = Math.min(1, Math.max(rawRamFrac, usedMb > 0 ? 0.08 : 0.04, 0.16 + 0.56 * ramRatio));
           ramCard.className = 'hw-optical-unit ram-unit is-working';
           ramBadge.textContent = L('В работе', 'Active');
           ramOp.textContent = formatRamLiveOpRu(ramLive);
-          ramFill.style.setProperty('--hw-fill', workFill.toFixed(3));
-          syncHwB4Unit('ram', workFill, 'working');
+          ramFill.style.setProperty('--hw-fill', rawRamFrac.toFixed(3));
+          syncHwB4Unit('ram', rawRamFrac, 'working');
         } else if (ramWarm) {
           const wsArr = Array.isArray(ramCache.workspaces) ? ramCache.workspaces : [];
           const filesCount = wsArr.reduce((acc, w) => acc + (Number(w && w.files) || 0), 0);
@@ -28362,20 +29081,19 @@
           const sotaSuffix = sotaOpsCount > 0
             ? (L(' · Мемо/RepairKV: +', ' · Memo/RepairKV: +') + sotaOpsCount)
             : '';
-          const standbyFill = usedMb > 0 ? Math.max(0.065, rawRamFrac) : 0.045;
           ramCard.className = 'hw-optical-unit ram-unit is-standby';
           ramBadge.textContent = L('В фоне', 'Standby');
           ramOp.textContent = (filesCount > 0
             ? (L('Прогрето в ОЗУ: ', 'Warmed in RAM: ') + filesCount + L(' файлов · ждёт запроса', ' files · awaiting query'))
             : (L('Демон активен · ждёт обращений (хитов: ', 'Daemon active · awaiting requests (hits: ') + (ramCache.hits || 0) + ')')) + sotaSuffix;
-          ramFill.style.setProperty('--hw-fill', standbyFill.toFixed(3));
-          syncHwB4Unit('ram', standbyFill, 'standby');
+          ramFill.style.setProperty('--hw-fill', rawRamFrac.toFixed(3));
+          syncHwB4Unit('ram', rawRamFrac, 'standby');
         } else {
           ramCard.className = 'hw-optical-unit ram-unit is-off';
           ramBadge.textContent = L('Спит', 'Sleep');
           ramOp.textContent = L('Автостарт при первом обращении ИИ', 'Auto-starts on first AI request');
-          ramFill.style.setProperty('--hw-fill', '0.032');
-          syncHwB4Unit('ram', 0.032, 'off');
+          ramFill.style.setProperty('--hw-fill', '0');
+          syncHwB4Unit('ram', 0, 'off');
         }
         setHwTooltipTitle(ramCard, ramBadge.textContent + ' · ' + ramOp.textContent);
       }
@@ -28462,6 +29180,35 @@
             )
             : (speedTipSuffix ? speedTipSuffix.replace(/^ · /, '') : '')
         );
+        // Sync real GPU hardware & VRAM segments for immediate first-frame instrument render
+        _hwLiveData.gpu.enabled = Boolean(gpuEnabled);
+        if (gpuHw && gpuHw.available) {
+          _hwLiveData.gpu.available = true;
+          _hwLiveData.gpu.hardware = gpuHw;
+        }
+        const telLoadedModels = Array.isArray(ollResolved && ollResolved.loadedModels) ? ollResolved.loadedModels : [];
+        const telVramModels = telLoadedModels
+          .filter((m) => m && m.name)
+          .map((m) => {
+            const name = String(m.name);
+            const isEmb = /embed|bge|nomic|mxbai|snowflake/i.test(name);
+            return { name, role: isEmb ? 'embed' : 'chat', mb: Math.max(0, Math.round(Number(m.vramMb || 0))) };
+          });
+        const telOllamaMb = telVramModels.reduce((sum, m) => sum + m.mb, 0) || Math.round(loadedVramMb || 0);
+        const telHwTotalMb = Math.max(0, Math.round(Number(gpuHw.totalMb || 0)));
+        const telHwUsedMb = Math.max(0, Math.round(Number(gpuHw.usedMb || 0)));
+        const telHwFreeMb = Math.max(0, Math.round(Number(gpuHw.freeMb || Math.max(0, telHwTotalMb - telHwUsedMb))));
+        if (telHwTotalMb > 0 || telOllamaMb > 0) {
+          _hwLiveData.gpu.vram = {
+            models: telVramModels,
+            ollamaMb: telOllamaMb,
+            otherAppsMb: Math.max(0, telHwUsedMb - telOllamaMb),
+            freeMb: telHwFreeMb,
+            usedMb: telHwUsedMb,
+            totalMb: telHwTotalMb,
+            capMb: capVramMb,
+          };
+        }
         let gpuOpTipText = '';
         if (!gpuEnabled) {
           gpuCard.className = 'hw-optical-unit gpu-unit is-off';
@@ -28472,24 +29219,22 @@
           syncHwB4Unit('gpu', 0, 'off');
         } else if (gpuGuard.throttled && !gpuWorking) {
           const isThermal = gpuGuard.reason === 'thermal_throttle';
-          const guardFill = Math.max(0.08, rawGpuFrac);
           gpuCard.className = 'hw-optical-unit gpu-unit is-standby is-over-cap';
           gpuBadge.textContent = isThermal ? (liveTempC + '°C') : ('GPU ' + liveUtilPct + '%');
           gpuOp.textContent = isThermal
             ? (L('Пауза по перегреву GPU (', 'GPU thermal pause (') + liveTempC + L('°C) · фоновые задачи приостановлены', '°C) · background tasks paused'))
             : (L('Внешняя нагрузка GPU (', 'External GPU load (') + liveUtilPct + L('%) · фоновый индекс отложен', '%) · background indexing deferred'));
           gpuOpTipText = pickText(gpuGuard, 'message', 'messageEn', gpuGuard.message || '');
-          gpuFill.style.setProperty('--hw-fill', guardFill.toFixed(3));
-          syncHwB4Unit('gpu', guardFill, 'over');
+          gpuFill.style.setProperty('--hw-fill', rawGpuFrac.toFixed(3));
+          syncHwB4Unit('gpu', rawGpuFrac, 'over');
         } else if (gpuWorking) {
           const liveText = formatGpuLiveOpRu(gpuLive, (s && s.gpuChatModel) || 'gemma4:12b');
-          const workVramFill = Math.min(1, Math.max(rawGpuFrac, loadedVramMb > 0 ? 0.08 : 0.18 + 0.58 * gpuRatio));
           gpuCard.className = 'hw-optical-unit gpu-unit is-working';
           gpuBadge.textContent = gpuInFlight ? L('В работе', 'Working') : L('Завершено', 'Done');
           gpuOp.textContent = liveText;
           gpuOpTipText = liveText;
-          gpuFill.style.setProperty('--hw-fill', workVramFill.toFixed(3));
-          syncHwB4Unit('gpu', workVramFill, 'working');
+          gpuFill.style.setProperty('--hw-fill', rawGpuFrac.toFixed(3));
+          syncHwB4Unit('gpu', rawGpuFrac, 'working');
         } else if (gpuWarmInVram) {
           const names = Array.isArray(ollResolved && ollResolved.loadedModels)
             ? ollResolved.loadedModels.map((m) => m.name).join(' + ')
@@ -28497,7 +29242,7 @@
           const isOverCap = loadedVramMb > (capGb * 1024 + 128);
           const hostWarmedLbl = formatHostRamWarmedLabel(gpuTel.hostRamWarmedMb);
           const ddr5WarmOn = Boolean(hostWarmedLbl && (!s || s.gpuWarmHostRamCache !== false));
-          const warmFill = isOverCap ? 1 : Math.max(0.065, rawGpuFrac);
+          const warmFill = isOverCap ? 1 : rawGpuFrac;
           gpuCard.className = isOverCap ? 'hw-optical-unit gpu-unit is-standby is-over-cap' : 'hw-optical-unit gpu-unit is-standby';
           gpuBadge.textContent = isOverCap ? L('Сверх лимита', 'Over cap') : L('В фоне', 'Standby');
           if (isOverCap) {
@@ -28526,8 +29271,8 @@
           gpuOpTipText = (oll.running && ddr5WarmOn)
             ? (L('Веса GGUF прогреты в системной DDR5 ОЗУ (', 'GGUF weights warmed in system DDR5 RAM (') + hostWarmedLbl + L(') для быстрого подъёма в VRAM', ') for fast VRAM load'))
             : '';
-          gpuFill.style.setProperty('--hw-fill', '0.032');
-          syncHwB4Unit('gpu', 0.032, 'off');
+          gpuFill.style.setProperty('--hw-fill', '0');
+          syncHwB4Unit('gpu', 0, gpuHw.available ? 'standby' : 'off');
         }
         setHwTooltipTitle(gpuOp, gpuOpTipText);
         setHwTooltipTitle(gpuCard, gpuBadge.textContent + ' · ' + gpuOp.textContent + (gpuOpTipText ? (' · ' + gpuOpTipText) : ''));
@@ -28557,6 +29302,15 @@
           L(' · Активно в пуле: ', ' · Active in pool: ') + Number(cpuPool.activeWorkers || 0) +
           L(' · Пик нагрузки: ', ' · Peak load: ') + Math.max(Number(cpuTel.peakWorkersUsed || 0), shownThreads) + L(' пот.', ' thr.')
         );
+        _hwLiveData.cpu.enabled = Boolean(cpuEnabled);
+        _hwLiveData.cpu.logicalCores = Math.max(1, Number(logCores) || 1);
+        _hwLiveData.cpu.effectiveMaxThreads = Math.max(1, Number(effThreads) || 1);
+        if (cpu && cpu.hardware && Array.isArray(cpu.hardware.perCorePct) && cpu.hardware.perCorePct.length > 0) {
+          _hwLiveData.cpu.perCorePct = cpu.hardware.perCorePct;
+        }
+        if (cpuPool && Array.isArray(cpuPool.workerSlots) && cpuPool.workerSlots.length > 0) {
+          _hwLiveData.cpu.workerSlots = cpuPool.workerSlots;
+        }
         if (!cpuEnabled) {
           cpuCard.className = 'hw-optical-unit cpu-unit is-off';
           cpuBadge.textContent = L('Выкл', 'Off');
@@ -28566,25 +29320,23 @@
           syncHwB4Unit('cpu', 0, 'off');
         } else if (cpuWorking) {
           const liveCpuText = formatCpuLiveOpRu(cpuLive);
-          const workCpuFill = Math.min(1, Math.max(threadFrac, shownThreads > 0 ? 0.08 : 0.04, 0.16 + 0.56 * cpuRatio));
           cpuCard.className = 'hw-optical-unit cpu-unit is-working';
           cpuBadge.textContent = cpuInFlight ? L('В работе', 'Working') : L('Завершено', 'Done');
           cpuOp.textContent = liveCpuText;
           setHwTooltipTitle(cpuOp, liveCpuText);
-          cpuFill.style.setProperty('--hw-fill', workCpuFill.toFixed(3));
-          syncHwB4Unit('cpu', workCpuFill, 'working');
+          cpuFill.style.setProperty('--hw-fill', threadFrac.toFixed(3));
+          syncHwB4Unit('cpu', threadFrac, 'working');
         } else {
           const batchStat = totalBatches > 0 ? (L(' · батчей: ', ' · batches: ') + totalBatches) : '';
           const rerankStat = lastRerankMs > 0 ? (' · rerank ' + lastRerankMs + L(' мс', ' ms')) : '';
-          const standbyCpuFill = threadFrac > 0 ? Math.max(0.04, threadFrac) : 0;
           cpuCard.className = 'hw-optical-unit cpu-unit is-standby';
           cpuBadge.textContent = L('В фоне', 'Standby');
           cpuOp.textContent = (!cpuPoolOn
             ? L('Пул потоков выкл · активен быстрый индекс', 'Thread pool off · fast index active')
             : L('Дежурит в пуле · внутренних задач сейчас нет', 'Standing by in pool · no background tasks')) + batchStat + rerankStat;
           setHwTooltipTitle(cpuOp, cpuOp.textContent);
-          cpuFill.style.setProperty('--hw-fill', standbyCpuFill > 0 ? standbyCpuFill.toFixed(3) : '0');
-          syncHwB4Unit('cpu', standbyCpuFill, 'standby');
+          cpuFill.style.setProperty('--hw-fill', threadFrac > 0 ? threadFrac.toFixed(3) : '0');
+          syncHwB4Unit('cpu', threadFrac, 'standby');
         }
         setHwTooltipTitle(cpuCard, cpuBadge.textContent + ' · ' + cpuOp.textContent);
       }

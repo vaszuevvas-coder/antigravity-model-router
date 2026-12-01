@@ -71,6 +71,32 @@ import {
 
 export { inferContextPruningPhase, enrichMultiTurnChatQuery } from './ram/ram-index-helpers.mjs';
 
+const RAM_RECENT_OPS_MAX = 24;
+const RAM_DEFAULT_BUCKET_COUNT = 32;
+
+/**
+ * Deterministic FNV-1a bucket mapping for a relative file or directory path.
+ * A given file always lands in the exact same RAM bucket.
+ * @param {string} [relPath='']
+ * @param {number} [bucketCount=32]
+ * @returns {number}
+ */
+export function hashRelPathToBucket(relPath = '', bucketCount = RAM_DEFAULT_BUCKET_COUNT) {
+  const count = Math.max(1, Math.min(128, Math.round(Number(bucketCount) || RAM_DEFAULT_BUCKET_COUNT)));
+  const norm = String(relPath || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '')
+    .toLowerCase();
+  if (!norm) return 0;
+  let h = 0x811c9dc5;
+  for (let i = 0; i < norm.length; i++) {
+    h ^= norm.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0) % count;
+}
+
 export class RamMemoryEngine {
   /**
    * @param {object} [options={}]
@@ -131,6 +157,11 @@ export class RamMemoryEngine {
       lastLatencyMs: 0,
       burstCount: 0,
       burstWindowStartAt: 0,
+      recentOps: [],
+    };
+    this._bucketMapCache = {
+      key: '',
+      buckets: null,
     };
   }
 
@@ -166,9 +197,87 @@ export class RamMemoryEngine {
     }
     this.activity.opSeq += 1;
     this.activity.lastActiveAt = now;
-    this.activity.lastOp = String(op || 'ram_op');
-    if (target) this.activity.lastTarget = String(target).slice(0, 80);
-    this.activity.lastLatencyMs = Math.max(0, Number(Number(latencyMs || 0).toFixed(2)) || 0);
+    const opName = String(op || 'ram_op');
+    this.activity.lastOp = opName;
+    const cleanTarget = target ? String(target).slice(0, 80) : '';
+    if (cleanTarget) this.activity.lastTarget = cleanTarget;
+    const safeLatency = Math.max(0, Number(Number(latencyMs || 0).toFixed(2)) || 0);
+    this.activity.lastLatencyMs = safeLatency;
+    const bucketIdx = cleanTarget
+      ? hashRelPathToBucket(cleanTarget, RAM_DEFAULT_BUCKET_COUNT)
+      : (this.activity.opSeq % RAM_DEFAULT_BUCKET_COUNT);
+    this.activity.recentOps.push({
+      seq: this.activity.opSeq,
+      ts: now,
+      op: opName,
+      target: cleanTarget,
+      bucketIdx,
+      latencyMs: safeLatency,
+    });
+    if (this.activity.recentOps.length > RAM_RECENT_OPS_MAX) {
+      this.activity.recentOps.splice(0, this.activity.recentOps.length - RAM_RECENT_OPS_MAX);
+    }
+  }
+
+  /**
+   * Builds a deterministic 32-bucket distribution of cached files & RAM bytes across all workspaces.
+   * Cached by totalCacheBytes + total file count so 4 Hz polling is O(1) when cache is unchanged.
+   * @param {number} [bucketCount=32]
+   */
+  getBucketMapSnapshot(bucketCount = RAM_DEFAULT_BUCKET_COUNT) {
+    const count = Math.max(4, Math.min(128, Math.round(Number(bucketCount) || RAM_DEFAULT_BUCKET_COUNT)));
+    let totalFiles = 0;
+    let wsCount = 0;
+    for (const ws of this.workspaces.values()) {
+      wsCount += 1;
+      totalFiles += ws.files ? ws.files.size : 0;
+    }
+    const cacheKey = `${count}:${this.totalCacheBytes}:${totalFiles}:${wsCount}`;
+    if (this._bucketMapCache.key === cacheKey && Array.isArray(this._bucketMapCache.buckets)) {
+      return this._bucketMapCache.buckets.map((b) => ({ ...b }));
+    }
+
+    const accum = Array.from({ length: count }, (_, idx) => ({
+      idx,
+      bytes: 0,
+      files: 0,
+      dirBytes: new Map(),
+    }));
+
+    for (const ws of this.workspaces.values()) {
+      if (!ws?.files) continue;
+      for (const [relPath, entry] of ws.files.entries()) {
+        const bIdx = hashRelPathToBucket(relPath, count);
+        const bucket = accum[bIdx];
+        const bytes = Math.max(0, Number(entry?.approxRamBytes || entry?.sizeBytes || 0));
+        bucket.bytes += bytes;
+        bucket.files += 1;
+        const norm = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        const slashIdx = norm.indexOf('/');
+        const dirName = slashIdx > 0 ? norm.slice(0, slashIdx) : '.';
+        bucket.dirBytes.set(dirName, (bucket.dirBytes.get(dirName) || 0) + Math.max(1, bytes));
+      }
+    }
+
+    const snapshot = accum.map((b) => {
+      let topDir = '';
+      let topDirBytes = -1;
+      for (const [dir, dBytes] of b.dirBytes.entries()) {
+        if (dBytes > topDirBytes) {
+          topDirBytes = dBytes;
+          topDir = dir;
+        }
+      }
+      return {
+        idx: b.idx,
+        mb: Number((b.bytes / (1024 * 1024)).toFixed(3)),
+        files: b.files,
+        topDir,
+      };
+    });
+
+    this._bucketMapCache = { key: cacheKey, buckets: snapshot };
+    return snapshot.map((b) => ({ ...b }));
   }
 
   /**
@@ -194,6 +303,7 @@ export class RamMemoryEngine {
       burstCount: (msSinceLast !== null && msSinceLast <= 4500) ? this.activity.burstCount : 0,
       isWorking,
       afterglowRatio,
+      recentOps: this.activity.recentOps.map((r) => ({ ...r })),
     };
   }
 
@@ -1991,6 +2101,8 @@ export class RamMemoryEngine {
         savedTokensEstimate,
       },
       liveActivity: this.getLiveActivitySnapshot(),
+      buckets: this.getBucketMapSnapshot(RAM_DEFAULT_BUCKET_COUNT),
+      recentOps: this.activity.recentOps.map((r) => ({ ...r })),
       workspaces,
     };
   }

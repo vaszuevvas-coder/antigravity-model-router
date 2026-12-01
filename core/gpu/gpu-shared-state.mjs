@@ -3,7 +3,7 @@
  * @description Shared GPU config, runtime caches/state bag, preemption, live telemetry, and Ollama HTTP client.
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
@@ -319,6 +319,31 @@ export function clampInt(val, min, max, fallback) {
  * Читает актуальную конфигурацию локального GPU из router-state.json (без лишнего дискового I/O, если full override уже передан).
  * @param {object} [override={}]
  */
+function parseNvidiaSmiCsvLine(line) {
+  const parts = String(line || '').split(',').map((s) => s.trim());
+  if (parts.length < 4) return null;
+  const name = parts[0];
+  const totalMb = Number(parts[1]);
+  if (!name || !Number.isFinite(totalMb) || totalMb <= 0) return null;
+  const toNum = (raw) => {
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  };
+  return {
+    available: true,
+    vendor: 'nvidia',
+    isDiscrete: true,
+    backendHint: 'cuda',
+    vramReliable: true,
+    name,
+    totalMb,
+    usedMb: toNum(parts[2]),
+    freeMb: toNum(parts[3]),
+    tempC: toNum(parts[4]),
+    utilPct: Math.min(100, toNum(parts[5])),
+  };
+}
+
 /**
  * Зондирует видеокарту NVIDIA через nvidia-smi с кэшированием на 2 секунды.
  * @param {boolean} [force=false]
@@ -330,10 +355,6 @@ export function probeNvidiaGpu(force = false, execFn = execFileSync) {
     return gpuRuntime.nvidiaProbeCache.data;
   }
   const runExec = typeof execFn === 'function' ? execFn : execFileSync;
-  const toNum = (raw) => {
-    const n = Number(raw);
-    return Number.isFinite(n) && n >= 0 ? n : 0;
-  };
   try {
     const out = runExec(
       'nvidia-smi',
@@ -346,24 +367,8 @@ export function probeNvidiaGpu(force = false, execFn = execFileSync) {
     const lines = out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     let best = null;
     for (const line of lines) {
-      const parts = line.split(',').map((s) => s.trim());
-      if (parts.length < 4) continue;
-      const name = parts[0];
-      const totalMb = Number(parts[1]);
-      if (!name || !Number.isFinite(totalMb) || totalMb <= 0) continue;
-      const candidate = {
-        available: true,
-        vendor: 'nvidia',
-        isDiscrete: true,
-        backendHint: 'cuda',
-        vramReliable: true,
-        name,
-        totalMb,
-        usedMb: toNum(parts[2]),
-        freeMb: toNum(parts[3]),
-        tempC: toNum(parts[4]),
-        utilPct: toNum(parts[5]),
-      };
+      const candidate = parseNvidiaSmiCsvLine(line);
+      if (!candidate) continue;
       if (!best || candidate.totalMb > best.totalMb) {
         best = candidate;
       }
@@ -393,6 +398,270 @@ export function probeNvidiaGpu(force = false, execFn = execFileSync) {
   };
   gpuRuntime.nvidiaProbeCache = { ts: now, data: fallback };
   return fallback;
+}
+
+const GPU_LIVE_HISTORY_MAX = 60;
+const GPU_LIVE_FAIL_COOLDOWN_MS = 15_000;
+const GPU_LIVE_DEFAULT_LEASE_MS = 4500;
+const GPU_LIVE_DEFAULT_INTERVAL_MS = 250;
+
+const gpuLiveStreamState = {
+  child: null,
+  streaming: false,
+  leaseTimer: null,
+  leaseUntilTs: 0,
+  intervalMs: GPU_LIVE_DEFAULT_INTERVAL_MS,
+  startedAt: 0,
+  samplesInCurrentRun: 0,
+  cooldownUntilTs: 0,
+  stdoutBuf: '',
+  history: [],
+  latest: null,
+  latestDeviceName: '',
+  exitHookBound: false,
+};
+
+function clearGpuLiveLeaseTimer() {
+  if (gpuLiveStreamState.leaseTimer) {
+    clearTimeout(gpuLiveStreamState.leaseTimer);
+    gpuLiveStreamState.leaseTimer = null;
+  }
+}
+
+function recordGpuLiveSample(candidate, now = Date.now()) {
+  if (!candidate || !candidate.available) return;
+  gpuRuntime.nvidiaProbeCache = { ts: now, data: candidate };
+  const point = {
+    ts: now,
+    utilPct: Math.max(0, Math.min(100, Math.round(Number(candidate.utilPct) || 0))),
+    tempC: Math.max(0, Math.round(Number(candidate.tempC) || 0)),
+    usedMb: Math.max(0, Math.round(Number(candidate.usedMb) || 0)),
+    totalMb: Math.max(0, Math.round(Number(candidate.totalMb) || 0)),
+    freeMb: Math.max(0, Math.round(Number(candidate.freeMb) || 0)),
+  };
+  // Multi-GPU split-chunk guard: keep the highest-VRAM adapter within a single tick window
+  const prev = gpuLiveStreamState.latest;
+  const sameTickWindow = prev && (now - prev.ts) <= Math.min(60, Math.max(25, Math.floor(gpuLiveStreamState.intervalMs / 3)));
+  const isDifferentDevice = prev && (
+    gpuLiveStreamState.latestDeviceName !== candidate.name ||
+    prev.totalMb !== point.totalMb
+  );
+  if (sameTickWindow && isDifferentDevice) {
+    if (point.totalMb > prev.totalMb) {
+      if (gpuLiveStreamState.history.length > 0) {
+        gpuLiveStreamState.history[gpuLiveStreamState.history.length - 1] = point;
+      } else {
+        gpuLiveStreamState.history.push(point);
+      }
+      gpuLiveStreamState.latest = point;
+      gpuLiveStreamState.latestDeviceName = candidate.name;
+    }
+    return;
+  }
+  gpuLiveStreamState.history.push(point);
+  if (gpuLiveStreamState.history.length > GPU_LIVE_HISTORY_MAX) {
+    gpuLiveStreamState.history.splice(0, gpuLiveStreamState.history.length - GPU_LIVE_HISTORY_MAX);
+  }
+  gpuLiveStreamState.latest = point;
+  gpuLiveStreamState.latestDeviceName = candidate.name;
+  gpuLiveStreamState.samplesInCurrentRun += 1;
+}
+
+function scheduleGpuLiveLease(leaseMs) {
+  clearGpuLiveLeaseTimer();
+  const safeLease = clampInt(leaseMs, 500, 60_000, GPU_LIVE_DEFAULT_LEASE_MS);
+  gpuLiveStreamState.leaseUntilTs = Date.now() + safeLease;
+  const t = setTimeout(() => {
+    gpuLiveStreamState.leaseTimer = null;
+    stopGpuLiveStream();
+  }, safeLease);
+  if (typeof t.unref === 'function') t.unref();
+  gpuLiveStreamState.leaseTimer = t;
+}
+
+/**
+ * Stops the active nvidia-smi live stream child process and clears its lease timer.
+ * Keeps collected 60-sample history in memory for instant redraw on panel reopen.
+ */
+export function stopGpuLiveStream() {
+  clearGpuLiveLeaseTimer();
+  gpuLiveStreamState.leaseUntilTs = 0;
+  gpuLiveStreamState.streaming = false;
+  gpuLiveStreamState.stdoutBuf = '';
+  const child = gpuLiveStreamState.child;
+  gpuLiveStreamState.child = null;
+  if (child) {
+    try {
+      child.stdout?.removeAllListeners();
+      child.removeAllListeners();
+    } catch {}
+    try {
+      child.kill();
+    } catch {}
+  }
+}
+
+/**
+ * Extends the lease on the singleton `nvidia-smi -lms <intervalMs>` stream (4 Hz default).
+ * Gracefully degrades with a 15s cooldown on non-NVIDIA hosts or spawn errors.
+ * @param {number} [leaseMs=4500]
+ * @param {number} [intervalMs=250]
+ * @param {{ spawnFn?: Function, probeFn?: Function }} [opts={}]
+ */
+export function touchGpuLiveStream(leaseMs = GPU_LIVE_DEFAULT_LEASE_MS, intervalMs = GPU_LIVE_DEFAULT_INTERVAL_MS, opts = {}) {
+  const now = Date.now();
+  const safeLeaseMs = clampInt(leaseMs, 500, 60_000, GPU_LIVE_DEFAULT_LEASE_MS);
+  const safeIntervalMs = clampInt(intervalMs, 100, 5000, GPU_LIVE_DEFAULT_INTERVAL_MS);
+  const customSpawn = typeof opts?.spawnFn === 'function' ? opts.spawnFn : null;
+  const runProbe = typeof opts?.probeFn === 'function' ? opts.probeFn : probeNvidiaGpu;
+
+  // Already running: just extend lease (zero respawn on quick close -> reopen)
+  if (gpuLiveStreamState.child && gpuLiveStreamState.streaming) {
+    scheduleGpuLiveLease(safeLeaseMs);
+    return getGpuLiveStreamSnapshot();
+  }
+
+  // Cooldown guard against respawn loops on non-NVIDIA or broken driver hosts
+  if (now < gpuLiveStreamState.cooldownUntilTs) {
+    const cached = runProbe(false);
+    return getGpuLiveStreamSnapshot(cached);
+  }
+
+  // Skip spawning nvidia-smi if cached hardware probe already confirmed non-NVIDIA host
+  const cachedHw = gpuRuntime.nvidiaProbeCache.data;
+  if (
+    !customSpawn &&
+    cachedHw &&
+    cachedHw.vendor &&
+    cachedHw.vendor !== 'nvidia' &&
+    (now - gpuRuntime.nvidiaProbeCache.ts) < 60_000
+  ) {
+    gpuLiveStreamState.cooldownUntilTs = now + GPU_LIVE_FAIL_COOLDOWN_MS;
+    return getGpuLiveStreamSnapshot(cachedHw);
+  }
+
+  const spawner = customSpawn || spawn;
+  let child = null;
+  try {
+    child = spawner(
+      'nvidia-smi',
+      [
+        '--query-gpu=name,memory.total,memory.used,memory.free,temperature.gpu,utilization.gpu',
+        '--format=csv,noheader,nounits',
+        '-lms',
+        String(safeIntervalMs),
+      ],
+      {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }
+    );
+  } catch {
+    gpuLiveStreamState.cooldownUntilTs = now + GPU_LIVE_FAIL_COOLDOWN_MS;
+    const cached = runProbe(false);
+    return getGpuLiveStreamSnapshot(cached);
+  }
+
+  if (!child || !child.stdout) {
+    try { child?.kill?.(); } catch {}
+    gpuLiveStreamState.cooldownUntilTs = now + GPU_LIVE_FAIL_COOLDOWN_MS;
+    const cached = runProbe(false);
+    return getGpuLiveStreamSnapshot(cached);
+  }
+
+  gpuLiveStreamState.child = child;
+  gpuLiveStreamState.streaming = true;
+  gpuLiveStreamState.intervalMs = safeIntervalMs;
+  gpuLiveStreamState.startedAt = now;
+  gpuLiveStreamState.samplesInCurrentRun = 0;
+  gpuLiveStreamState.stdoutBuf = '';
+
+  if (!gpuLiveStreamState.exitHookBound) {
+    gpuLiveStreamState.exitHookBound = true;
+    process.once('exit', () => {
+      stopGpuLiveStream();
+    });
+  }
+
+  const handleFailure = (isError) => {
+    if (gpuLiveStreamState.child === child) {
+      gpuLiveStreamState.child = null;
+      gpuLiveStreamState.streaming = false;
+      gpuLiveStreamState.stdoutBuf = '';
+      clearGpuLiveLeaseTimer();
+    }
+    const elapsed = Date.now() - gpuLiveStreamState.startedAt;
+    if (isError || (gpuLiveStreamState.samplesInCurrentRun === 0 && elapsed < 2000)) {
+      gpuLiveStreamState.cooldownUntilTs = Date.now() + GPU_LIVE_FAIL_COOLDOWN_MS;
+    }
+  };
+
+  child.stdout.on('data', (chunk) => {
+    if (gpuLiveStreamState.child !== child) return;
+    gpuLiveStreamState.stdoutBuf += String(chunk || '');
+    // Bound buffer in case of malformed stream without newlines
+    if (gpuLiveStreamState.stdoutBuf.length > 65536) {
+      gpuLiveStreamState.stdoutBuf = gpuLiveStreamState.stdoutBuf.slice(-16384);
+    }
+    const lines = gpuLiveStreamState.stdoutBuf.split(/\r?\n/);
+    gpuLiveStreamState.stdoutBuf = lines.pop() || '';
+    let bestInChunk = null;
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) continue;
+      const cand = parseNvidiaSmiCsvLine(trimmed);
+      if (!cand) continue;
+      if (!bestInChunk || cand.totalMb > bestInChunk.totalMb) {
+        bestInChunk = cand;
+      }
+    }
+    if (bestInChunk) {
+      recordGpuLiveSample(bestInChunk, Date.now());
+    }
+  });
+
+  child.on('error', () => handleFailure(true));
+  child.on('exit', (code) => handleFailure(code !== 0 && code !== null));
+
+  scheduleGpuLiveLease(safeLeaseMs);
+  return getGpuLiveStreamSnapshot();
+}
+
+/**
+ * Returns the current GPU live stream snapshot (60-sample ring buffer + latest point).
+ * @param {object|null} [fallbackHw=null]
+ */
+export function getGpuLiveStreamSnapshot(fallbackHw = null) {
+  const latest = gpuLiveStreamState.latest
+    ? { ...gpuLiveStreamState.latest }
+    : (fallbackHw && fallbackHw.available
+        ? {
+            ts: gpuRuntime.nvidiaProbeCache.ts || Date.now(),
+            utilPct: Math.max(0, Math.min(100, Math.round(Number(fallbackHw.utilPct) || 0))),
+            tempC: Math.max(0, Math.round(Number(fallbackHw.tempC) || 0)),
+            usedMb: Math.max(0, Math.round(Number(fallbackHw.usedMb) || 0)),
+            totalMb: Math.max(0, Math.round(Number(fallbackHw.totalMb) || 0)),
+            freeMb: Math.max(0, Math.round(Number(fallbackHw.freeMb) || 0)),
+          }
+        : null);
+  return {
+    streaming: Boolean(gpuLiveStreamState.streaming && gpuLiveStreamState.child),
+    history: gpuLiveStreamState.history.map((p) => ({ ...p })),
+    latest,
+  };
+}
+
+/**
+ * Resets GpuLiveStream internal state (for unit tests only).
+ */
+export function _resetGpuLiveStreamForTest() {
+  stopGpuLiveStream();
+  gpuLiveStreamState.cooldownUntilTs = 0;
+  gpuLiveStreamState.history = [];
+  gpuLiveStreamState.latest = null;
+  gpuLiveStreamState.latestDeviceName = '';
+  gpuLiveStreamState.samplesInCurrentRun = 0;
+  gpuLiveStreamState.startedAt = 0;
 }
 
 export function loadGpuConfig(override = {}) {

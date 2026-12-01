@@ -1753,3 +1753,194 @@ test('14. Wave B (#6): flatIndex SoA Int8 matrix + Float32 invNorm, mutation inv
   }
 });
 
+test('56. Real 1:1 Hardware Telemetry (4 Hz): GpuLiveStream, RAM 32-bucket map & recentOps, CPU per-core deltas & workerSlots', async () => {
+  const { EventEmitter } = await import('node:events');
+  const {
+    gpuRuntime,
+    touchGpuLiveStream,
+    stopGpuLiveStream,
+    getGpuLiveStreamSnapshot,
+    _resetGpuLiveStreamForTest,
+  } = await import('../core/gpu/gpu-shared-state.mjs');
+  const { hashRelPathToBucket } = await import('../core/ram-memory-engine.mjs');
+  const {
+    samplePerCoreCpuUsage,
+    _resetCpuUsageSamplerForTest,
+    getCpuPoolStats,
+    getCpuStatusSnapshot,
+  } = await import('../core/cpu-worker-pool.mjs');
+
+  const prevNvidiaCache = gpuRuntime.nvidiaProbeCache;
+  try {
+    // 1) GpuLiveStream: single spawn, multi-GPU max VRAM pick, 60-sample ring cap, lease stop + history kept, cooldown on spawn error
+    _resetGpuLiveStreamForTest();
+    let spawnCount = 0;
+    let killCount = 0;
+    let lastChild = null;
+    const fakeSpawn = () => {
+      spawnCount += 1;
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.kill = () => {
+        killCount += 1;
+        child.emit('exit', 0);
+      };
+      lastChild = child;
+      return child;
+    };
+
+    const s1 = touchGpuLiveStream(600, 250, { spawnFn: fakeSpawn });
+    assert.equal(s1.streaming, true);
+    assert.equal(spawnCount, 1);
+
+    // Quick close -> reopen (< lease): must NOT spawn a duplicate process
+    const s2 = touchGpuLiveStream(600, 250, { spawnFn: fakeSpawn });
+    assert.equal(s2.streaming, true);
+    assert.equal(spawnCount, 1);
+
+    // Multi-GPU line chunk: picks highest totalMb adapter
+    lastChild.stdout.emit(
+      'data',
+      'NVIDIA GeForce RTX 3060, 12288, 2048, 10240, 48, 12\nNVIDIA GeForce RTX 4070 Ti SUPER, 16384, 6144, 10240, 56, 73\n'
+    );
+    const snap1 = getGpuLiveStreamSnapshot();
+    assert.equal(snap1.history.length, 1);
+    assert.equal(snap1.latest.totalMb, 16384);
+    assert.equal(snap1.latest.utilPct, 73);
+    assert.equal(snap1.latest.tempC, 56);
+    assert.equal(gpuRuntime.nvidiaProbeCache.data.name, 'NVIDIA GeForce RTX 4070 Ti SUPER');
+
+    // Ring buffer caps cleanly at 60 samples
+    for (let i = 0; i < 65; i++) {
+      lastChild.stdout.emit('data', `NVIDIA GeForce RTX 4070 Ti SUPER, 16384, 6144, 10240, ${50 + (i % 10)}, ${i % 100}\n`);
+    }
+    const snapCap = getGpuLiveStreamSnapshot();
+    assert.equal(snapCap.history.length, 60);
+
+    // stopGpuLiveStream kills child immediately while keeping 60-sample history warm for instant redraw
+    stopGpuLiveStream();
+    assert.equal(killCount, 1);
+    const snapAfterStop = getGpuLiveStreamSnapshot();
+    assert.equal(snapAfterStop.streaming, false);
+    assert.equal(snapAfterStop.history.length, 60);
+
+    // Lease timeout test: auto-kills child after 500ms lease
+    _resetGpuLiveStreamForTest();
+    spawnCount = 0;
+    killCount = 0;
+    touchGpuLiveStream(500, 250, { spawnFn: fakeSpawn });
+    lastChild.stdout.emit('data', 'NVIDIA GeForce RTX 4070 Ti SUPER, 16384, 4096, 12288, 45, 22\n');
+    await new Promise((r) => setTimeout(r, 620));
+    assert.equal(killCount, 1, 'Lease timeout must terminate nvidia-smi child automatically');
+    assert.equal(getGpuLiveStreamSnapshot().streaming, false);
+    assert.equal(getGpuLiveStreamSnapshot().history.length, 1);
+
+    // Graceful fallback & 15s cooldown on non-NVIDIA / ENOENT spawn error (no respawn loop)
+    _resetGpuLiveStreamForTest();
+    let failSpawns = 0;
+    const failingSpawn = () => {
+      failSpawns += 1;
+      throw new Error('ENOENT nvidia-smi');
+    };
+    const fakeFallbackProbe = () => ({
+      available: true,
+      vendor: 'amd',
+      name: 'AMD Radeon RX 7900',
+      totalMb: 16384,
+      usedMb: 1024,
+      freeMb: 15360,
+      tempC: 44,
+      utilPct: 10,
+    });
+    const fb1 = touchGpuLiveStream(4500, 250, { spawnFn: failingSpawn, probeFn: fakeFallbackProbe });
+    assert.equal(fb1.streaming, false);
+    assert.equal(fb1.latest?.totalMb, 16384);
+    assert.equal(failSpawns, 1);
+    // Second call during 15s cooldown must NOT try spawning again
+    const fb2 = touchGpuLiveStream(4500, 250, { spawnFn: failingSpawn, probeFn: fakeFallbackProbe });
+    assert.equal(fb2.streaming, false);
+    assert.equal(failSpawns, 1, '15s failure cooldown must suppress repeated nvidia-smi spawns');
+
+    // 2) RAM: deterministic 32-bucket FNV-1a map + recentOps ring buffer (max 24)
+    const bA = hashRelPathToBucket('core/hook-runner.mjs', 32);
+    const bB = hashRelPathToBucket('core\\hook-runner.mjs', 32);
+    const bC = hashRelPathToBucket('CORE/HOOK-RUNNER.MJS', 32);
+    assert.equal(bA, bB);
+    assert.equal(bA, bC);
+    assert.ok(bA >= 0 && bA < 32);
+
+    const tmpWs = makeTempDir('amr-ram-buckets-');
+    const engine = new RamMemoryEngine({ budgetMb: 512, startWatcher: false });
+    try {
+      fs.mkdirSync(path.join(tmpWs, 'core'), { recursive: true });
+      fs.mkdirSync(path.join(tmpWs, 'ui'), { recursive: true });
+      fs.writeFileSync(path.join(tmpWs, 'core', 'alpha.mjs'), 'export const a = 1;\n'.repeat(120), 'utf8');
+      fs.writeFileSync(path.join(tmpWs, 'ui', 'beta.js'), 'export const b = 2;\n'.repeat(80), 'utf8');
+      await engine.warmWorkspace(tmpWs);
+
+      const buckets = engine.getBucketMapSnapshot(32);
+      assert.equal(buckets.length, 32);
+      const totalFilesInBuckets = buckets.reduce((acc, b) => acc + b.files, 0);
+      assert.equal(totalFilesInBuckets, 2);
+      const alphaBucket = buckets[hashRelPathToBucket('core/alpha.mjs', 32)];
+      assert.ok(alphaBucket.files >= 1 && alphaBucket.mb > 0 && alphaBucket.topDir === 'core');
+
+      for (let i = 0; i < 30; i++) {
+        engine.recordCompletedOp('ram_slice', { target: `core/file_${i}.mjs`, latencyMs: 0.4 + i * 0.1 });
+      }
+      const liveSnap = engine.getLiveActivitySnapshot();
+      assert.equal(liveSnap.recentOps.length, 24, 'recentOps ring buffer must cap at 24 entries');
+      assert.equal(liveSnap.recentOps[23].target, 'core/file_29.mjs');
+      assert.equal(liveSnap.recentOps[23].bucketIdx, hashRelPathToBucket('core/file_29.mjs', 32));
+      const fullStats = engine.getStats();
+      assert.equal(fullStats.buckets.length, 32);
+      assert.equal(fullStats.recentOps.length, 24);
+    } finally {
+      engine.close();
+      fs.rmSync(tmpWs, { recursive: true, force: true });
+    }
+
+    // 3) CPU: samplePerCoreCpuUsage deltas, div-by-0 guard, >=80ms min window & cross-process workerSlots
+    _resetCpuUsageSamplerForTest();
+    const fakeCpusT0 = [
+      { times: { user: 1000, nice: 0, sys: 200, irq: 0, idle: 4000 } },
+      { times: { user: 500, nice: 0, sys: 100, irq: 0, idle: 2000 } },
+    ];
+    const fakeCpusT1 = [
+      { times: { user: 1060, nice: 0, sys: 220, irq: 0, idle: 4020 } }, // busy=80, total=100 -> 80%
+      { times: { user: 500, nice: 0, sys: 100, irq: 0, idle: 2000 } }, // total=0 -> 0% (no NaN)
+    ];
+    const p0 = samplePerCoreCpuUsage({ now: 1000, cpusProvider: () => fakeCpusT0, minWindowMs: 80 });
+    assert.deepEqual(p0, [0, 0]);
+    // Within <80ms window: returns cached reading without zeroing out delta
+    const pTooSoon = samplePerCoreCpuUsage({ now: 1040, cpusProvider: () => fakeCpusT1, minWindowMs: 80 });
+    assert.deepEqual(pTooSoon, [0, 0]);
+    // At >=80ms window: calculates exact per-core delta
+    const p1 = samplePerCoreCpuUsage({ now: 1120, cpusProvider: () => fakeCpusT1, minWindowMs: 80 });
+    assert.deepEqual(p1, [80, 0]);
+
+    // Cross-process workerSlots sync via liveActivity.activeThreads + activeJobs
+    const poolWithRemote = getCpuPoolStats({
+      effectiveMaxThreads: 6,
+      liveActivity: {
+        activeThreads: 3,
+        currentOp: 'trigram_index',
+        activeJobs: [{ op: 'trigram_index', workers: 2 }, { op: 'cross_rerank', workers: 1 }],
+      },
+    });
+    assert.equal(poolWithRemote.workerSlots.length, 6);
+    assert.equal(poolWithRemote.workerSlots.filter((s) => s.state === 'busy').length, 3);
+    assert.equal(poolWithRemote.workerSlots[0].op, 'trigram_index');
+    assert.equal(poolWithRemote.workerSlots[2].op, 'cross_rerank');
+
+    const cpuStatus = getCpuStatusSnapshot();
+    assert.ok(Array.isArray(cpuStatus.hardware.perCorePct) && cpuStatus.hardware.perCorePct.length >= 1);
+    assert.ok(Array.isArray(cpuStatus.pool.workerSlots) && cpuStatus.pool.workerSlots.length >= 1);
+  } finally {
+    _resetGpuLiveStreamForTest();
+    _resetCpuUsageSamplerForTest();
+    gpuRuntime.nvidiaProbeCache = prevNvidiaCache;
+  }
+});
+
+

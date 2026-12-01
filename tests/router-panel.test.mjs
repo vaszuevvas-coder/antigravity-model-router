@@ -1535,3 +1535,123 @@ test('55c. Dynamic Hardware Ceilings: VRAM/RAM/CPU auto-capping on backend, sani
   assert.ok(uiHtml.includes('syncHwLimitSelect'), 'ui.html must dynamically cap hardware limit dropdowns');
   assert.ok(uiHtml.includes('syncAllHwLimitSelects'), 'ui.html must sync Full and Lite RAM/GPU/CPU limit dropdowns');
 });
+
+test('56. GET /api/hw-live endpoint auth (403/200), compact schema, cleanup & zero synthetic waves in ui.html', async () => {
+  const { startSidecarPanel } = await import('../sidecars/panel/server.mjs');
+  const httpMod = await import('node:http');
+
+  class MiniSidecarApp {
+    constructor() {
+      this._pages = new Map();
+      this._apis = new Map();
+      this._server = null;
+    }
+    page(p, h) { this._pages.set(p, h); }
+    api(p, h, m = 'POST') {
+      if (!this._apis.has(p)) this._apis.set(p, new Map());
+      this._apis.get(p).set(m.toUpperCase(), h);
+    }
+    get server() { return this._server; }
+    get port() { return this._server?.address()?.port || 0; }
+    async run() {
+      this._server = httpMod.createServer(async (req, res) => {
+        const parsed = new URL(req.url || '/', 'http://127.0.0.1');
+        const handler = this._apis.get(parsed.pathname)?.get(String(req.method || 'GET').toUpperCase());
+        if (!handler) {
+          res.writeHead(404, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false }));
+          return;
+        }
+        const out = await handler(Object.fromEntries(parsed.searchParams.entries()), req);
+        const status = Number(out?.status) || 200;
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(out));
+      });
+      await new Promise((r) => this._server.listen(0, '127.0.0.1', r));
+      return { port: this.port, close: () => this.close() };
+    }
+    async close() {
+      if (this._server) {
+        await new Promise((r) => this._server.close(() => r()));
+        this._server = null;
+      }
+    }
+  }
+
+  const tmpDir = makeTempDir('amr-hw-live-api-');
+  const statePath = path.join(tmpDir, 'router-state.json');
+  fs.writeFileSync(
+    statePath,
+    JSON.stringify({
+      uiLanguage: 'ru',
+      gpuEnabled: false,
+      ramCacheEnabled: true,
+      cpuMulticoreEnabled: true,
+      cpuMaxThreads: 4,
+    }),
+    'utf8'
+  );
+  let panel = null;
+  try {
+    panel = await startSidecarPanel({
+      SidecarAppClass: MiniSidecarApp,
+      pluginRoot: tmpDir,
+      stateFile: statePath,
+      expectedToken: '',
+    });
+    const baseUrl = `http://127.0.0.1:${panel.port}`;
+
+    // 1) Cross-origin request must be blocked with 403
+    const evilRes = await fetch(`${baseUrl}/api/hw-live`, {
+      method: 'GET',
+      headers: { Origin: 'https://evil.example' },
+    });
+    assert.equal(evilRes.status, 403, 'GET /api/hw-live must reject foreign origin with 403');
+
+    // 2) Same-origin loopback request returns 200 with valid RAM/GPU/CPU 1:1 schema
+    const okRes = await fetch(`${baseUrl}/api/hw-live`, {
+      method: 'GET',
+      headers: { Origin: baseUrl },
+    });
+    assert.equal(okRes.status, 200);
+    const body = await okRes.json();
+    assert.equal(body.ok, true);
+    assert.ok(Number.isFinite(body.ts) && body.ts > 0);
+    assert.ok(body.ram && Array.isArray(body.ram.buckets) && Array.isArray(body.ram.recentOps));
+    assert.ok(body.gpu && Array.isArray(body.gpu.history) && body.gpu.vram && Array.isArray(body.gpu.vram.models));
+    assert.ok(body.cpu && Array.isArray(body.cpu.perCorePct) && Array.isArray(body.cpu.workerSlots));
+    assert.ok(body.cpu.perCorePct.length >= 1);
+    assert.ok(body.cpu.workerSlots.length >= 1);
+
+    // 3) UI HTML must contain real 1:1 canvas instruments, zero synthetic sine waves in B4, and all required IDs
+    const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
+    assert.equal(/\bon(?:click|change|input|mousemove|mouseleave)\s*=/i.test(uiHtml), false, 'ui.html must stay 100% CSP clean');
+    assert.ok(uiHtml.includes('drawRamInstrumentCanvas'), 'ui.html must include real RAM 32-bucket canvas');
+    assert.ok(uiHtml.includes('drawGpuInstrumentCanvas'), 'ui.html must include real GPU 60-sample + VRAM canvas');
+    assert.ok(uiHtml.includes('drawCpuInstrumentCanvas'), 'ui.html must include real CPU per-core + workerSlots canvas');
+    assert.ok(uiHtml.includes('/api/hw-live'), 'ui.html must poll /api/hw-live at 4 Hz when hardware tab is visible');
+    assert.equal(uiHtml.includes('_hwB4Rates'), false, 'Legacy decorative sine wave _hwB4Rates must be removed');
+    assert.equal(uiHtml.includes('0.16 + 0.56 * ramRatio'), false, 'Fake RAM floor must be removed');
+    assert.equal(uiHtml.includes('0.16 + 0.56 * cpuRatio'), false, 'Fake CPU floor must be removed');
+    for (const id of [
+      'ramLiveUnitCard',
+      'gpuLiveUnitCard',
+      'cpuLiveUnitCard',
+      'ramB4Canvas',
+      'gpuB4Canvas',
+      'cpuB4Canvas',
+      'ramUnitAfterglowFill',
+      'gpuUnitAfterglowFill',
+      'cpuUnitAfterglowFill',
+      'ramUnitCapPct',
+      'gpuUnitGgufPill',
+      'cpuUnitThreadBar',
+    ]) {
+      assert.ok(uiHtml.includes(`id="${id}"`), `ui.html must preserve #${id}`);
+    }
+  } finally {
+    if (panel) await panel.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

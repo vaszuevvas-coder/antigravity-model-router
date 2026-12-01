@@ -85,7 +85,9 @@ import {
   getAutocompleteWorkspaceContext,
   prioritizeContextForDraft,
 } from './lib/panel-composer-engine.mjs';
+import { stopGpuLiveStream } from '../../core/gpu/gpu-shared-state.mjs';
 import {
+  collectHwLiveFast,
   collectKnownWorkspacesForPanel,
   collectRoiTimeline,
   collectTelemetry,
@@ -633,6 +635,18 @@ export async function startSidecarPanel(options = {}) {
     } catch (err) {
       logServerErr('api_state_get_failed', err, 'error');
       return { ok: false, error: err?.message || pickLang(lang, 'Ошибка загрузки состояния панели', 'Failed to load panel state') };
+    }
+  }, 'GET');
+
+  app.api('/api/hw-live', async (_data, req) => {
+    if (hasRequestContext(req) && !isRouteAuthorized(req)) return { ok: false, status: 403, error: 'Forbidden origin' };
+    const state = loadState();
+    const lang = normalizeLang(state?.uiLanguage, 'en');
+    try {
+      return await collectHwLiveFast(state);
+    } catch (err) {
+      logServerErr('api_hw_live_failed', err);
+      return { ok: false, error: err?.message || pickLang(lang, 'Ошибка live-телеметрии железа', 'Failed to collect live hardware telemetry') };
     }
   }, 'GET');
 
@@ -4685,6 +4699,7 @@ export async function startSidecarPanel(options = {}) {
   const cleanupPanelResources = () => {
     if (resourcesCleaned) return;
     resourcesCleaned = true;
+    try { stopGpuLiveStream(); } catch {}
     try { chatMessageQueue.dispose(); } catch {}
     try { autocompleteGpuQueue.dispose(); } catch {}
     if (activeFolderPickerController) {

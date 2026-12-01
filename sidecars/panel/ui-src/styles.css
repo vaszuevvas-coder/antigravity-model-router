@@ -5829,10 +5829,10 @@
       color: var(--text-main);
     }
 
-    /* Mirror Axis B4 Visualizer (RAM / VRAM / CPU) */
+    /* Live 1:1 Hardware Telemetry Instruments (RAM / GPU / CPU) */
     .hw-afterglow-track {
       position: relative;
-      height: 24px;
+      height: 36px;
       border-radius: var(--r-sm);
       background: transparent;
       border: none;
@@ -5847,6 +5847,33 @@
       display: block;
       width: 100%;
       height: 100%;
+      cursor: crosshair;
+    }
+
+    .hw-canvas-hover-tip {
+      position: fixed;
+      z-index: 10050;
+      pointer-events: none;
+      max-width: 340px;
+      padding: 4px 8px;
+      border-radius: var(--r-sm, 6px);
+      background: rgba(15, 23, 42, 0.94);
+      color: #f8fafc;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.38);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 10.5px;
+      line-height: 1.35;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .hw-canvas-hover-tip {
+      background: rgba(255, 255, 255, 0.96);
+      color: #0f172a;
+      border-color: rgba(15, 23, 42, 0.16);
+      box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14);
     }
 
     .hw-tank-pct {

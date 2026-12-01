@@ -3698,10 +3698,20 @@ test('10b. Header RAM/GPU/CPU live pills update across all Full tabs even when g
         const ramOnCore = document.getElementById('topRamLiveText').textContent;
 
         setPanelFullTab('hardware', { silent: true });
+        const b4OnHardware = hwB4IsCardCollapsed();
+        const livePollOnHardware = typeof hwShouldPollLiveFast === 'function' ? hwShouldPollLiveFast() : null;
+        document.visibilityState = 'hidden';
+        const livePollWhenHidden = typeof hwShouldPollLiveFast === 'function' ? hwShouldPollLiveFast() : null;
+        document.visibilityState = 'visible';
+        setPanelFullTab('cockpit', { silent: true });
+        const livePollBackOnCockpit = typeof hwShouldPollLiveFast === 'function' ? hwShouldPollLiveFast() : null;
         return {
           cpuOnEconomy,
           ramOnCore,
-          b4OnHardware: hwB4IsCardCollapsed(),
+          b4OnHardware,
+          livePollOnHardware,
+          livePollWhenHidden,
+          livePollBackOnCockpit,
           cardRamText: document.getElementById('ramUnitMetricVal').textContent,
           cardRamBadge: document.getElementById('ramUnitStateBadge').textContent,
           cardRamOp: document.getElementById('ramUnitOpText').textContent,
@@ -3712,6 +3722,9 @@ test('10b. Header RAM/GPU/CPU live pills update across all Full tabs even when g
     assert.equal(crossTabCheck.cpuOnEconomy, 'CPU · Rerank');
     assert.equal(crossTabCheck.ramOnCore, 'RAM · Поиск');
     assert.equal(crossTabCheck.b4OnHardware, false, 'gpuRamCard canvas loop must resume when switching to hardware tab');
+    assert.equal(crossTabCheck.livePollOnHardware, true, '4 Hz hw-live polling must be enabled when hardware tab is visible');
+    assert.equal(crossTabCheck.livePollWhenHidden, false, '4 Hz hw-live polling must stop immediately when tab is hidden');
+    assert.equal(crossTabCheck.livePollBackOnCockpit, false, '4 Hz hw-live polling must stop immediately when leaving hardware tab');
     assert.ok(crossTabCheck.cardRamText.includes('0.07'), `deferred gpuRamCard must render queued telemetry when switching to hardware, got "${crossTabCheck.cardRamText}"`);
     assert.equal(crossTabCheck.cardRamBadge, 'В работе');
     assert.ok(crossTabCheck.cardRamOp.includes('Поиск'), `ramUnitOpText must reflect queued search op, got "${crossTabCheck.cardRamOp}"`);
