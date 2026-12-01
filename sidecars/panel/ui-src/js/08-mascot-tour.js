@@ -592,7 +592,15 @@
         }
       }
       if (step.bugsSubTab && typeof setBugsSubTab === 'function') {
+        if (typeof setBugsTopView === 'function') setBugsTopView('barriers');
         setBugsSubTab(step.bugsSubTab);
+      } else if (step.tab === 'bugs' && typeof setBugsTopView === 'function') {
+        const sel = String(step.selector || '');
+        if (sel.indexOf('intelligenceBayesianCard') !== -1 || sel.indexOf('checkpointsCard') !== -1 || sel.indexOf('expertPitfallsBox') !== -1 || sel.indexOf('bugsSubTabsBar') !== -1) {
+          setBugsTopView('barriers');
+        } else {
+          setBugsTopView('sentinel');
+        }
       }
       if (step.memorySubTab && typeof setMemorySubTab === 'function') {
         setMemorySubTab(step.memorySubTab);

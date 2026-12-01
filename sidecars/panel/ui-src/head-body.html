@@ -56,7 +56,7 @@
               <path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
             </svg>
           </button>
-          <button class="lg-icon-btn scale-header-btn" type="button" id="panelUiScaleBtn" data-action="cyclePanelUiScale" title="Масштаб интерфейса под 1080p / 2K / 4K (Авто / 100% / 115% / 130% / 90%)" aria-label="Масштаб интерфейса">Авто</button>
+          <button class="lg-icon-btn scale-header-btn" type="button" id="panelUiScaleBtn" data-action="cyclePanelUiScale" title="Масштаб интерфейса под 1080p / 2K / 4K (Авто / 100% / 115% / 130% / 90%)" aria-label="Масштаб интерфейса"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="scale-btn-label">Авто</span></button>
           <button class="lg-icon-btn graph-header-btn" type="button" id="openProjectGraphBtn" data-action="openProjectGraphModal" title="Интерактивная карта зависимостей и связей проекта" aria-label="Открыть карту проекта">
             <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.5" />
@@ -269,6 +269,7 @@
             </button>
             <button type="button" class="full-rail-btn" id="fullTabBtn-bugs" role="tab" aria-selected="false" data-full-tab="bugs" data-action="setPanelFullTab" data-arg="bugs" title="Баги и Дозор: Фоновый Дозор, снимки отката, Git-песочницы, Circuit Breaker и хрупкость файлов">
               <span class="full-tab-alert-dot is-warn" id="fullTabCoreDot" style="display: none;" aria-hidden="true"></span>
+              <span class="full-rail-badge" id="fullTabBadge-bugs" aria-hidden="true"></span>
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3.5v9M4.5 6.5h7M4.5 10h7M5.5 4.5a2.5 2.5 0 0 1 5 0v5a2.5 2.5 0 0 1-5 0v-5z" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>
               <span>Баги</span>
             </button>
@@ -277,7 +278,7 @@
               <span>Память</span>
             </button>
             <button type="button" class="full-rail-btn" id="fullTabBtn-settings" role="tab" aria-selected="false" data-full-tab="settings" data-action="setPanelFullTab" data-arg="settings" title="Настройки: навыки ИИ-Пилота, профиль хуков, контуры безопасности, AgentShield и бэкап профиля">
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.35"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.15 1.15M11.25 11.25l1.15 1.15M12.4 3.6l-1.15 1.15M4.75 11.25L3.6 12.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6.6 2.2h2.8l.45 1.65a4.6 4.6 0 0 1 1.15.66l1.62-.46 1.4 2.42-1.18 1.2c.06.22.09.45.09.68s-.03.46-.09.68l1.18 1.2-1.4 2.42-1.62-.46a4.6 4.6 0 0 1-1.15.66l-.45 1.65H6.6l-.45-1.65a4.6 4.6 0 0 1-1.15-.66l-1.62.46-1.4-2.42 1.18-1.2A4.5 4.5 0 0 1 3.07 8c0-.23.03-.46.09-.68l-1.18-1.2 1.4-2.42 1.62.46c.35-.28.74-.5 1.15-.66L6.6 2.2z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" stroke="currentColor" stroke-width="1.25"/></svg>
               <span>Настройки</span>
             </button>
           </div>
@@ -285,6 +286,7 @@
         <div class="full-rail-divider" aria-hidden="true"></div>
         <!-- ЕДИНЫЙ ПРОФИЛЬ (Эконом / Баланс / Турбо), прикреплённый к левому пульту -->
         <div class="unified-preset-bar" id="unifiedPresetBar" role="region" aria-label="Единый профиль работы">
+          <span class="unified-preset-caption" data-i18n-ru="Режим" data-i18n-en="Mode">Режим</span>
           <div class="unified-preset-top">
             <div class="unified-preset-actions">
               <span class="preset-custom-pill" id="unifiedPresetCustomPill" style="display: none;">Свой</span>
@@ -318,10 +320,13 @@
             <label class="composer-voice-toggle" title="Что делает: добавляет кнопку микрофона в Умный Композер (диктовка + структурирование текста локально).
 Зачем: удобно надиктовывать длинные задачи голосом.">
               <input type="checkbox" id="chk-composerVoiceEnabled" data-action="toggleOption" data-key="composerVoiceEnabled" />
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="5.8" y="2" width="4.4" height="7.2" rx="2.2" stroke="currentColor" stroke-width="1.4"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.2M5.8 14.2h4.4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>
               <span>Микрофон</span>
             </label>
             <button type="button" class="win-btn" id="btnToggleComposerGrill" data-action="toggleComposerGrillMe" aria-pressed="false" title="Что делает: помечает следующий запрос флагом Grill-Me — перед кодом агент проведёт короткое интервью по развилкам архитектуры.
-Зачем: исключает неверные догадки на сложных или новых фичах." style="padding: 1px 7px; font-size: 10px;"><svg width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden="true" style="vertical-align:-1px;margin-right:3px"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.5"/><path d="M8 5v3l2 1.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span>Grill-Me</span></button>
+Зачем: исключает неверные догадки на сложных или новых фичах." style="padding: 2px 8px; font-size: 10px;"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true" style="vertical-align:-1.5px;margin-right:3px"><circle cx="4" cy="3.5" r="1.5" stroke="currentColor" stroke-width="1.35"/><circle cx="12" cy="5.5" r="1.5" stroke="currentColor" stroke-width="1.35"/><circle cx="4" cy="12.5" r="1.5" stroke="currentColor" stroke-width="1.35"/><path d="M4 5v6M4 8.5c2.2 0 4-.5 6.5-2.2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg><span>Grill-Me</span></button>
+            <span class="composer-head-sep" aria-hidden="true"></span>
+            <button type="button" class="win-btn" id="btnPrepareCommit" data-action="prepareLocalCommit" style="padding: 2px 8px; font-size: 10px;" title="Локальный Pre-Commit: Shadow Guard, секреты и текст коммита (0% облачной квоты)">✓ Коммит</button>
           </div>
         </div>
         <div id="wiretapAlertBar" class="sunken-box" style="display: none; margin-bottom: 6px; padding: 6px 8px; border-color: rgba(240, 72, 72, 0.45); background: rgba(240, 72, 72, 0.08);">
@@ -367,7 +372,6 @@
           <div class="composer-actions">
             <button type="button" class="win-btn" id="btnClearComposer" data-action="clearSmartComposer" style="display: none;" title="Очистить поле ввода">Очистить</button>
             <button type="button" class="win-btn" id="btnVoiceComposer" data-action="toggleComposerVoice" style="display: none; padding: 4px 8px;" title="Голосовой ввод и структурирование промпта (Web Speech + локальная очистка)" aria-label="Голосовой ввод"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="6" y="2" width="4" height="7" rx="2" stroke="currentColor" stroke-width="1.4"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></button>
-            <button type="button" class="win-btn" id="btnPrepareCommit" data-action="prepareLocalCommit" title="Локальный Pre-Commit: Shadow Guard, секреты и текст коммита (0% облачной квоты)">✓ Коммит</button>
             <button type="button" class="win-btn composer-local-btn" id="btnAskLocalRag" data-action="askLocalRagChat" title="Спросить локальную модель по индексу CPU+GPU+RAM без затрат облачной квоты (Ctrl+Enter)"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true" style="vertical-align:-1.5px;margin-right:3px"><path d="M2.5 3.5h11v7.5H6.5L3.5 13.5V11h-1z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg><span id="btnAskLocalRagLabel">Локально</span></button>
             <button type="button" class="win-btn active composer-send-btn" id="btnSendSmartComposer" data-action="sendSmartComposer" title="Отправить запрос в активный чат Antigravity (Enter)">В чат ↑</button>
           </div>
@@ -379,6 +383,20 @@
             <button type="button" class="win-btn" id="btnClearLocalRag" data-action="clearLocalRagChat" title="Очистить историю локального диалога">Очистить чат</button>
           </div>
           <div class="local-rag-messages" id="localRagMessages" role="log" aria-live="polite"></div>
+        </div>
+        <div class="composer-context-strip" id="composerSessionContextBar">
+          <div class="composer-context-head">
+            <span class="composer-context-title" data-i18n-ru="Контекст сессии и быстрые файлы" data-i18n-en="Session context & quick files">Контекст сессии и быстрые файлы</span>
+            <div class="composer-context-meta" id="composerContextMeta">
+              <span class="composer-context-pill" id="composerCtxProject">Проект: авто</span>
+              <span class="composer-context-pill" id="composerCtxMode">Режим: Баланс</span>
+            </div>
+          </div>
+          <div class="composer-quick-files" id="composerQuickFilesRow">
+            <button type="button" class="composer-quick-file-btn" data-action="applyComposerChip" data-prompt="@README.md " title="Вставить @README.md в поле ввода">@README.md</button>
+            <button type="button" class="composer-quick-file-btn" data-action="applyComposerChip" data-prompt="@package.json " title="Вставить @package.json в поле ввода">@package.json</button>
+            <button type="button" class="composer-quick-file-btn" data-action="applyComposerChip" data-prompt="Покажи последние изменённые файлы (git status) и проверь дифф" title="Быстрая проверка git status и диффа">git diff</button>
+          </div>
         </div>
       </section>
 
@@ -431,9 +449,12 @@
                 <button type="button" class="win-btn" data-val="L" data-action="setConfirmThreshold" data-arg="L" title="Задачи S и M делать сразу, спрашивать только на крупных L/XL">Только L/XL</button>
               </div>
             </div>
-            <div class="control-row">
-              <span title="Что делает: перед написанием кода проводит короткое интервью по развилкам архитектуры и крайним случаям (метод Grill-Me).
+            <div class="control-row control-row-jargon">
+              <div class="control-label-stack">
+                <span title="Что делает: перед написанием кода проводит короткое интервью по развилкам архитектуры и крайним случаям (метод Grill-Me).
 Зачем: проясняет спорные места до редактирования файлов и снижает риск переделок.">Детальный опрос (Grill-Me):</span>
+                <span class="control-sub-hint" data-i18n-ru="Короткое интервью по спорным развилкам до правок кода" data-i18n-en="Short decision-tree interview before code edits">Короткое интервью по спорным развилкам до правок кода</span>
+              </div>
               <div class="win-btn-group" id="grillModeGroup">
                 <button type="button" class="win-btn" data-val="off" data-action="setGrillMode" data-arg="off" title="Не предлагать углублённый опрос по дереву решений">Выкл</button>
                 <button type="button" class="win-btn active" data-val="auto" data-action="setGrillMode" data-arg="auto" title="Предлагать выбор детального опроса в окне Pre-Task Gate для сложных и размытых задач">Авто M+</button>
@@ -443,9 +464,12 @@
             <div id="grillModeHint" class="ui-hint-collapsed" style="font-size: 10.5px; color: var(--text-sub); margin-top: 4px; line-height: 1.35;">
               Режим «Авто M+»: предлагает детальный опрос по развилкам в стартовом окне на крупных или новых задачах.
             </div>
-            <div class="control-row">
-              <span title="Что делает: перед планом и правками агент сам изучает файлы, строки и зависимости и скрытно собирает для себя подробное внутреннее ТЗ-промпт в размышлениях.
+            <div class="control-row control-row-jargon">
+              <div class="control-label-stack">
+                <span title="Что делает: перед планом и правками агент сам изучает файлы, строки и зависимости и скрытно собирает для себя подробное внутреннее ТЗ-промпт в размышлениях.
 Зачем: даёт глубину ручной команды «напиши промпт» автоматически, без вывода лишнего текста в чат.">Внутреннее ТЗ (Auto-Spec):</span>
+                <span class="control-sub-hint" data-i18n-ru="Сборка карты файлов, контрактов и проверок перед кодом" data-i18n-en="Auto-compiles files, contracts & checks before edits">Сборка карты файлов, контрактов и проверок перед кодом</span>
+              </div>
               <div class="win-btn-group" id="autoSpecModeGroup">
                 <button type="button" class="win-btn" data-val="off" data-action="setAutoSpecMode" data-arg="off" title="Отключить автоматическую компиляцию внутреннего ТЗ-промпта">Выкл</button>
                 <button type="button" class="win-btn active" data-val="auto" data-action="setAutoSpecMode" data-arg="auto" title="Скрытно собирать внутренний ТЗ-промпт для задач M/L/XL и сложной архитектуры">Авто M+</button>
@@ -462,9 +486,12 @@
                 <button type="button" class="win-btn" data-val="chat" data-action="setAutoSpecOutput" data-arg="chat" title="Выводить компактный детальный ТЗ-промпт в чат перед выполнением">В чат</button>
               </div>
             </div>
-            <div class="control-row">
-              <span title="Что делает: заставляет агента сначала искать готовые функции в проекте и стандартной библиотеке, прежде чем писать новый код с нуля.
+            <div class="control-row control-row-jargon">
+              <div class="control-label-stack">
+                <span title="Что делает: заставляет агента сначала искать готовые функции в проекте и стандартной библиотеке, прежде чем писать новый код с нуля.
 Зачем: предотвращает раздувание кодовой базы, дубликаты и лишние зависимости.">Лестница лени (Ponytail):</span>
+                <span class="control-sub-hint" data-i18n-ru="Сначала переиспользовать код и stdlib · Lite мягко, Full строго, Ultra оспаривает лишнее" data-i18n-en="Reuse existing code & stdlib first · Lite soft, Full strict, Ultra challenges scope">Сначала переиспользовать код и stdlib · Lite мягко, Full строго, Ultra оспаривает лишнее</span>
+              </div>
               <div class="win-btn-group" id="leanModeGroup">
                 <button type="button" class="win-btn" data-val="off" data-action="setLeanMode" data-arg="off" title="Отключить правила экономии нового кода Ponytail">Выкл</button>
                 <button type="button" class="win-btn" data-val="lite" data-action="setLeanMode" data-arg="lite" title="Мягкий режим: подсказывать компактные альтернативы на базе существующих функций">Lite</button>
@@ -475,9 +502,12 @@
             <div id="leanModeHint" class="control-hint ui-hint-collapsed">
               Режим «Full»: 7-ступенчатая лестница переиспользования кода и метки shortcut:.
             </div>
-            <div class="control-row">
-              <span title="Что делает: ограничивает «воду» во внутренних рассуждениях и формулировках ответов по стандарту ASD-STE100 (код не сокращается).
+            <div class="control-row control-row-jargon">
+              <div class="control-label-stack">
+                <span title="Что делает: ограничивает «воду» во внутренних рассуждениях и формулировках ответов по стандарту ASD-STE100 (код не сокращается).
 Зачем: ускоряет генерацию и экономит выходные токены квоты.">Плотность ответа (Caveman):</span>
+                <span class="control-sub-hint" data-i18n-ru="Убирает воду в тексте без сокращения кода · Caveman ≤20 слов, Ultra ≤12 слов" data-i18n-en="Cuts prose fluff without shrinking code · Caveman ≤20w, Ultra ≤12w">Убирает воду в тексте без сокращения кода · Caveman ≤20 слов, Ultra ≤12 слов</span>
+              </div>
               <div class="win-btn-group" id="terseModeGroup">
                 <button type="button" class="win-btn active" data-val="off" data-action="setTerseMode" data-arg="off" title="Стандартный лаконичный стиль ответов">Выкл</button>
                 <button type="button" class="win-btn" data-val="caveman" data-action="setTerseMode" data-arg="caveman" title="Стандарт ASD-STE100: до 20 слов в предложении без вводных фраз, код без сокращений">Caveman</button>
@@ -611,7 +641,7 @@
           <div class="sub-settings visible settings-group-list">
             <div class="control-row">
               <span title="Задаёт масштаб задачи, при котором агент предлагает или автоматически запускает параллельный Рой воркеров">Когда включать Рой:</span>
-              <div class="win-btn-group" id="swarmModeGroup">
+              <div class="win-btn-group swarm-mode-grid" id="swarmModeGroup">
                 <button type="button" class="win-btn" data-val="auto_xl" data-action="setSwarmMode" data-arg="auto_xl" title="Бережёт квоту на мелких и средних задачах; предлагает Рой только на масштабных XL-задачах (4+ независимых модулей)">Авто XL</button>
                 <button type="button" class="win-btn" data-val="aggressive_l" data-action="setSwarmMode" data-arg="aggressive_l" title="Разрешить командный Рой начиная со средних многофайловых задач L (3+ независимых файлов)">L+</button>
                 <button type="button" class="win-btn" data-val="auto_all" data-action="setSwarmMode" data-arg="auto_all" title="Разрешить адаптивный Рой на любой многомодульной задаче (кроме простых вопросов)">Авто все</button>
@@ -723,9 +753,9 @@
               <div class="stats-u3-chart-foot">
                 <span class="stats-u3-chat-summary" id="allChatsSummaryLabel">Текущий чат: ожидание первого хода</span>
                 <div class="roi-legend-row" id="roiLegendRow">
-                  <span><i class="roi-legend-dot is-ram"></i>RAM</span>
-                  <span><i class="roi-legend-dot is-cpu"></i>CPU</span>
-                  <span><i class="roi-legend-dot is-gpu"></i>GPU</span>
+                  <button type="button" class="roi-legend-btn" data-layer="ram" data-action="toggleRoiLayerFilter" data-arg="ram" aria-pressed="false" title="Фильтровать слой RAM"><i class="roi-legend-dot is-ram"></i>RAM</button>
+                  <button type="button" class="roi-legend-btn" data-layer="cpu" data-action="toggleRoiLayerFilter" data-arg="cpu" aria-pressed="false" title="Фильтровать слой CPU"><i class="roi-legend-dot is-cpu"></i>CPU</button>
+                  <button type="button" class="roi-legend-btn" data-layer="gpu" data-action="toggleRoiLayerFilter" data-arg="gpu" aria-pressed="false" title="Фильтровать слой GPU"><i class="roi-legend-dot is-gpu"></i>GPU</button>
                 </div>
               </div>
             </div>
@@ -879,12 +909,16 @@
             </div>
 
             <div id="hwQuickActionsBar" class="hw-quick-actions-bar">
-              <button type="button" class="win-btn" data-action="autoCalibrateHardware" title="Автоматически определить CPU, ОЗУ и видеокарту и выставить безопасные лимиты">Калибровка</button>
-              <button type="button" class="win-btn" data-action="sendHardwareTunePrompt" title="Сформировать паспорт вашего ПК и отправить в чат ИИ для подбора моделей">Подбор в чате</button>
-              <button type="button" class="win-btn" data-action="runGpuPanelAction" data-arg="warm" title="Проиндексировать текущий проект для поиска по смыслу">Индекс</button>
-              <button type="button" class="win-btn" data-action="runGpuPanelAction" data-arg="test_distill" title="Проверить сжатие тестового лога на видеокарте">Тест GPU</button>
-              <button type="button" class="win-btn" data-action="runGpuRealityCheck" title="Проверить фактический VRAM (своп в ОЗУ) и скорость tok/s активной модели">Проверка VRAM</button>
-              <button type="button" class="win-btn" data-action="runGpuPanelAction" data-arg="unload" title="Мгновенно выгрузить нейросети из видеопамяти">Сброс VRAM</button>
+              <div class="hw-quick-actions-main">
+                <button type="button" class="win-btn" data-action="autoCalibrateHardware" title="Автоматически определить CPU, ОЗУ и видеокарту и выставить безопасные лимиты">Калибровка</button>
+                <button type="button" class="win-btn" data-action="sendHardwareTunePrompt" title="Сформировать паспорт вашего ПК и отправить в чат ИИ для подбора моделей">Подбор в чате</button>
+                <button type="button" class="win-btn" data-action="runGpuPanelAction" data-arg="warm" title="Проиндексировать текущий проект для поиска по смыслу">Индекс</button>
+                <button type="button" class="win-btn" data-action="runGpuPanelAction" data-arg="test_distill" title="Проверить сжатие тестового лога на видеокарте">Тест GPU</button>
+                <button type="button" class="win-btn" data-action="runGpuRealityCheck" title="Проверить фактический VRAM (своп в ОЗУ) и скорость tok/s активной модели">Проверка VRAM</button>
+              </div>
+              <div class="hw-quick-actions-danger">
+                <button type="button" class="win-btn win-btn-danger" data-action="runGpuPanelAction" data-arg="unload" title="Мгновенно выгрузить нейросети из видеопамяти">Сброс VRAM</button>
+              </div>
             </div>
 
             <div class="sunken-box" style="margin-top: 0;">
@@ -1150,6 +1184,18 @@
         </div>
       </section>
 
+      <!-- 5. БАГИ: ВЕРХНЕЕ РАЗДЕЛЕНИЕ НА ДОЗОР И БАРЬЕРЫ/ОТКАТ -->
+      <div class="bugs-top-view-bar" id="bugsTopViewBar" data-tab-panel="bugs" role="tablist" aria-label="Разделы вкладки Баги">
+        <button type="button" class="win-btn active" role="tab" aria-selected="true" data-bugs-view-tab="sentinel" data-action="setBugsTopView" data-arg="sentinel" title="Фоновый Дозор, контракты CPU, паспорта GPU, BugBot и список находок">
+          <span data-i18n-ru="Дозор и находки" data-i18n-en="Sentinel & Findings">Дозор и находки</span>
+          <span class="bento-tab-count" id="bugsTopCountSentinel"></span>
+        </button>
+        <button type="button" class="win-btn" role="tab" aria-selected="false" data-bugs-view-tab="barriers" data-action="setBugsTopView" data-arg="barriers" title="Стоп-кран, Надёжность ИИ, приёмка GATES, снимки отката, хрупкие файлы и грабли">
+          <span data-i18n-ru="Барьеры, откаты и грабли" data-i18n-en="Barriers, Rollback & Pitfalls">Барьеры, откаты и грабли</span>
+          <span class="bento-tab-count" id="bugsTopCountBarriers"></span>
+        </button>
+      </div>
+
       <!-- 5. БАГИ: ФОНОВЫЙ ДОЗОР (IDLE SENTINEL · P0 AUTO-YIELD) -->
       <section class="lg-card" id="sentinelSectionCard" data-tab-panel="bugs">
         <div class="lg-card-head">
@@ -1310,7 +1356,7 @@
 Зачем: к хрупким файлам роутер автоматически назначает более глубокую проверку и старшую модель.">Надёжность ИИ</span>
               <div class="win-btn-group">
                 <button type="button" class="win-btn bento-mini-btn" data-action="resetWorkspaceFragility" title="Сбросить список хрупких файлов только для выбранного проекта">↺ Хрупкость</button>
-                <button type="button" class="win-btn bento-mini-btn" data-action="resetBayesianPriors" title="Полный сброс глобальных весов и хрупкости">↺</button>
+                <button type="button" class="win-btn bento-mini-btn win-btn-danger" data-action="resetBayesianPriors" title="Полный сброс глобальных весов и хрупкости">↺ Всё</button>
               </div>
             </div>
             <div class="bento-tile-value" id="bayesianSummaryMeta" title="Средняя оценка доверия модели по накопленной статистике успешных правок с 1-го прохода">Доверие: —</div>
@@ -1415,7 +1461,7 @@
         <div id="expertPitfallsHeadRow" class="lg-card-head" style="gap: 6px;">
           <span class="lg-card-title" style="margin-right: auto;" title="Что делает: записывает ошибки тестов, откаты и опасные места проекта, затем автоматически подкладывает их в начало новых сессий.
 Зачем: агент помнит прошлые «грабли» и не наступает на те же ошибки повторно.">Реестр граблей (Pitfall Ledger)</span>
-          <button type="button" class="win-btn" data-action="clearPitfalls" title="Удалить все накопленные записи об ошибках и откатах для текущего проекта">
+          <button type="button" class="win-btn win-btn-danger" data-action="clearPitfalls" title="Удалить все накопленные записи об ошибках и откатах для текущего проекта">
             Очистить
           </button>
         </div>
@@ -1620,7 +1666,7 @@
           <div class="bento-subpanel" data-memory-panel="recipes">
             <div class="bento-subpanel-actions">
               <button type="button" class="win-btn bento-mini-btn" data-action="loadSessionEpisodes" title="Показать сохранённые эпизоды прошлых сессий (SQLite FTS5)">Эпизоды</button>
-              <button type="button" class="win-btn bento-mini-btn" data-action="clearVictoryRecipes" title="Очистить сохранённые рецепты успешных починок">Очистить</button>
+              <button type="button" class="win-btn bento-mini-btn win-btn-danger" data-action="clearVictoryRecipes" title="Очистить сохранённые рецепты успешных починок">Очистить</button>
             </div>
             <div class="pitfalls-scroll" id="victoryRecipesContainer">
               <div style="color: var(--text-sub); font-size: 10.5px; padding: 2px;">Пока нет сохранённых рецептов побед</div>
@@ -1830,18 +1876,26 @@
           </div>
 
           <div class="bento-guard-footer">
-            <label class="toggle-chip toggle-chip-inline" title="Что делает: проверяет перед завершением ответа, что не оставлены TODO/FIXME-заглушки, пересобрана панель ui.html и выполнены условия GATES.md.
+            <div class="bento-guard-row">
+              <label class="toggle-chip toggle-chip-inline" title="Что делает: проверяет перед завершением ответа, что не оставлены TODO/FIXME-заглушки, пересобрана панель ui.html и выполнены условия GATES.md.
 Зачем: не даёт агенту бросить задачу на полпути.">
-              <input type="checkbox" id="chk-completionGates" data-action="toggleOption" data-key="completionGates" />
-              <span class="toggle-chip-text">
-                <span class="toggle-chip-title">Unlazy Gate</span>
-                <span class="toggle-chip-sub">заглушки и GATES</span>
-              </span>
-            </label>
-            <div class="bento-shield-inline">
-              <span class="swarm-pill idle" id="agentShieldBadge" title="Оценка безопасности конфигов, хуков и навыков проекта от 0 до 100 (A–F)">Не проверено</span>
-              <button type="button" class="win-btn" style="padding: 2px 8px; font-size: 10.5px;" data-action="runAgentShield" title="Что делает: сканирует конфиги MCP, хуки, переменные окружения и файлы SKILL.md на утечки секретов, опасные команды (curl|sh) и prompt-injection.
+                <input type="checkbox" id="chk-completionGates" data-action="toggleOption" data-key="completionGates" />
+                <span class="toggle-chip-text">
+                  <span class="toggle-chip-title">Unlazy Gate</span>
+                  <span class="toggle-chip-sub" data-i18n-ru="Контроль TODO-заглушек, свежести ui.html и GATES.md" data-i18n-en="Blocks TODO stubs, stale ui.html & unmet GATES.md">Контроль TODO-заглушек, свежести ui.html и GATES.md</span>
+                </span>
+              </label>
+            </div>
+            <div class="bento-guard-row">
+              <div class="bento-shield-meta">
+                <span class="bento-shield-title">AgentShield</span>
+                <span class="bento-shield-sub" data-i18n-ru="Аудит MCP, хуков и SKILL.md на утечки и инъекции" data-i18n-en="Audits MCP, hooks & SKILL.md for leaks and injections">Аудит MCP, хуков и SKILL.md на утечки и инъекции</span>
+              </div>
+              <div class="bento-shield-inline">
+                <span class="swarm-pill idle" id="agentShieldBadge" title="Оценка безопасности конфигов, хуков и навыков проекта от 0 до 100 (A–F)">Не проверено</span>
+                <button type="button" class="win-btn" style="padding: 3px 9px; font-size: 10.5px;" data-action="runAgentShield" title="Что делает: сканирует конфиги MCP, хуки, переменные окружения и файлы SKILL.md на утечки секретов, опасные команды (curl|sh) и prompt-injection.
 Зачем: находит уязвимости в окружении агента до их срабатывания.">Проверить AgentShield</button>
+              </div>
             </div>
           </div>
           <div id="agentShieldSummary" hidden style="font-size: 10.5px; color: var(--text-sub); margin-top: 6px;">
@@ -2282,7 +2336,7 @@
           </div>
         </div>
         <label id="tunnelTourSetupGpuRow" class="tunnel-tour-gpu-opt" hidden>
-          <input type="checkbox" id="tunnelTourSetupGpuChk" />
+          <input type="checkbox" id="tunnelTourSetupGpuChk" aria-label="Включить локальную GPU (Ollama)" />
           <span class="tunnel-tour-gpu-copy">
             <span id="tunnelTourSetupGpuTitle" class="tunnel-tour-gpu-title"></span>
             <span id="tunnelTourSetupGpuHint" class="tunnel-tour-gpu-hint"></span>

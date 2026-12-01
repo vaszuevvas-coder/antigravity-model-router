@@ -663,13 +663,18 @@
       if (specEl) {
         const specHits = Math.max(0, Number(sen.speculativeHits || 0));
         const preempts = Math.max(0, Number(sen.preemptedCount || 0));
-        specEl.textContent = L('Преф: ', 'Pref: ') + specHits + ' · P0: ' + preempts;
+        specEl.textContent = L('Прогрев: ', 'Warm: ') + specHits + ' · P0: ' + preempts;
         specEl.title = L('Упреждающих сборок контекста: ', 'Speculative context packs: ') + specHits + L(' · Мгновенных P0-уступок чату: ', ' · Instant P0 yields: ') + preempts;
       }
 
       const normalizedFindings = parsedSen.normalizedFindings;
       const rawCloneCount = parsedSen.rawCloneCount;
       const hasAnyAlert = parsedSen.hasAnyAlert;
+
+      const topSenCount = document.getElementById('bugsTopCountSentinel');
+      if (topSenCount) {
+        topSenCount.textContent = normalizedFindings.length > 0 ? String(normalizedFindings.length) : '';
+      }
 
       const clearBtn = document.getElementById('btnClearSentinelFindings');
       if (clearBtn) {
@@ -690,7 +695,9 @@
           listEl.style.display = 'none';
         } else {
           listEl.style.display = 'flex';
-          for (let i = 0; i < normalizedFindings.length; i++) {
+          const showAll = Boolean(typeof window !== 'undefined' && window.__sentinelFindingsShowAll);
+          const visibleLimit = showAll ? normalizedFindings.length : Math.min(5, normalizedFindings.length);
+          for (let i = 0; i < visibleLimit; i++) {
             const f = normalizedFindings[i];
             const row = document.createElement('div');
             row.className = 'sentinel-finding-item';
@@ -743,6 +750,16 @@
             row.appendChild(body);
             row.appendChild(btn);
             listEl.appendChild(row);
+          }
+          if (normalizedFindings.length > 5) {
+            const toggleAllBtn = document.createElement('button');
+            toggleAllBtn.type = 'button';
+            toggleAllBtn.className = 'win-btn sentinel-show-all-btn';
+            toggleAllBtn.setAttribute('data-action', 'toggleSentinelFindingsShowAll');
+            toggleAllBtn.textContent = showAll
+              ? L('Свернуть до 5', 'Show fewer (5)')
+              : (L('Показать все (', 'Show all (') + normalizedFindings.length + ')');
+            listEl.appendChild(toggleAllBtn);
           }
         }
       }
@@ -1154,7 +1171,15 @@
         case 'jumpToPanelSection': if (typeof jumpToPanelSection === 'function') jumpToPanelSection(arg); break;
         case 'toggleInlineSection': if (typeof toggleInlineSection === 'function') toggleInlineSection(arg); break;
         case 'setPanelFullTab': if (typeof setPanelFullTab === 'function') setPanelFullTab(arg); break;
+        case 'setBugsTopView': if (typeof setBugsTopView === 'function') setBugsTopView(arg); break;
         case 'setBugsSubTab': if (typeof setBugsSubTab === 'function') setBugsSubTab(arg); break;
+        case 'toggleSentinelFindingsShowAll': {
+          if (typeof window !== 'undefined') {
+            window.__sentinelFindingsShowAll = !window.__sentinelFindingsShowAll;
+          }
+          renderSentinelStatus(lastPayloadCache ? lastPayloadCache.sentinel : null, currentState);
+          break;
+        }
         case 'setMemorySubTab': if (typeof setMemorySubTab === 'function') setMemorySubTab(arg); break;
         case 'applyUnifiedPreset': if (typeof applyUnifiedPreset === 'function') applyUnifiedPreset(arg); break;
         case 'toggleSentinelFindingExpand': {

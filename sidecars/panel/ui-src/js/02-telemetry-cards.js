@@ -284,25 +284,50 @@
       );
 
       const pctTotal = ramSaved + cpuSaved + gpuSaved;
-      const setLayerShare = (pctId, barId, val) => {
-        const share = pctTotal > 0 ? Math.round((Number(val || 0) / pctTotal) * 100) : 0;
+      const layerShares = { ram: 0, cpu: 0, gpu: 0 };
+      if (pctTotal > 0) {
+        const raw = [
+          { k: 'ram', v: (Number(ramSaved || 0) / pctTotal) * 100 },
+          { k: 'cpu', v: (Number(cpuSaved || 0) / pctTotal) * 100 },
+          { k: 'gpu', v: (Number(gpuSaved || 0) / pctTotal) * 100 },
+        ];
+        const floors = raw.map(function (r) {
+          return { k: r.k, fl: Math.floor(r.v), rem: r.v - Math.floor(r.v) };
+        });
+        let remPts = 100 - floors.reduce(function (acc, f) { return acc + f.fl; }, 0);
+        floors.slice().sort(function (a, b) { return b.rem - a.rem; }).forEach(function (f) {
+          if (remPts > 0) {
+            f.fl += 1;
+            remPts -= 1;
+          }
+        });
+        for (let i = 0; i < floors.length; i++) {
+          layerShares[floors[i].k] = floors[i].fl;
+        }
+      }
+      const setLayerShare = (pctId, barId, share) => {
         const pctEl = document.getElementById(pctId);
         if (pctEl) pctEl.textContent = share + '%';
         const barEl = document.getElementById(barId);
         if (barEl) barEl.style.width = share + '%';
       };
-      setLayerShare('metricSavedRamPct', 'metricSavedRamBar', ramSaved);
-      setLayerShare('metricSavedCpuPct', 'metricSavedCpuBar', cpuSaved);
-      setLayerShare('metricSavedGpuPct', 'metricSavedGpuBar', gpuSaved);
+      setLayerShare('metricSavedRamPct', 'metricSavedRamBar', layerShares.ram);
+      setLayerShare('metricSavedCpuPct', 'metricSavedCpuBar', layerShares.cpu);
+      setLayerShare('metricSavedGpuPct', 'metricSavedGpuBar', layerShares.gpu);
 
       const summaryEl = document.getElementById('allChatsSummaryLabel');
       if (summaryEl) {
         if (ac && ac.steps > 0) {
           const acSaved = Number(ac.ramSavedTokens || 0);
+          const compThreshold = Math.max(1000, Number((currentState && currentState.compactionTokenThreshold) || 120000));
+          const lastCtx = Number(ac.lastContextTokens || 0);
+          const epochPct = Math.min(100, Math.round(((lastCtx % compThreshold) / compThreshold) * 100));
+          const threshK = Math.round(compThreshold / 1000) + 'k';
           summaryEl.textContent =
             L('Текущий чат: ~', 'Current chat: ~') + formatExactInt(acSaved) +
-            L(' ток. · контекст ', ' tok · ctx ') + formatK(ac.lastContextTokens || 0) +
-            ' (' + ctxPct + '%)';
+            L(' ток. · эпоха ', ' tok · epoch ') + epochPct + '%' +
+            L(' от ', ' of ') + threshK +
+            L(' (всего ', ' (total ') + formatK(lastCtx) + ')';
         } else {
           summaryEl.textContent = L(
             'Текущий чат: ожидание первого хода',
@@ -356,7 +381,7 @@
     function toggleRoiLayerFilter(layer) {
       const valid = (layer === 'ram' || layer === 'cpu' || layer === 'gpu') ? layer : null;
       _roiLayerFilter = (_roiLayerFilter === valid) ? null : valid;
-      document.querySelectorAll('#metricSavedBreakdownGrid .stats-u3-layer-btn').forEach(function (btn) {
+      document.querySelectorAll('#metricSavedBreakdownGrid .stats-u3-layer-btn, #roiLegendRow .roi-legend-btn').forEach(function (btn) {
         const key = btn.getAttribute('data-layer');
         const isSel = _roiLayerFilter === key;
         const isDim = Boolean(_roiLayerFilter && _roiLayerFilter !== key);
@@ -615,7 +640,7 @@
         ? formatComboModelHuman(comboObj.selected)
         : 'Hydrogen';
 
-      if (statusEl) statusEl.textContent = L('Субагенты 5ч', '5h Subagents');
+      if (statusEl) statusEl.textContent = L('Субагенты (5 ч):', 'Subagents (5h):');
       if (valEl) {
         valEl.textContent = sub5h + L(' ход.', ' turns');
         valEl.classList.remove('is-elevated', 'is-critical');
@@ -2890,12 +2915,39 @@
       settings: ['skillsSectionCard', 'expertGuardrailsCard', 'expertProfileCard'],
     };
 
+    let _bugsTopViewActive = 'sentinel';
     let _bugsSubTabActive = 'snaps';
     let _memorySubTabActive = 'recipes';
+
+    function setBugsTopView(view) {
+      const valid = view === 'barriers' ? 'barriers' : 'sentinel';
+      _bugsTopViewActive = valid;
+      if (document.body) {
+        document.body.setAttribute('data-bugs-view', valid);
+      }
+      document.querySelectorAll('#bugsTopViewBar [data-bugs-view-tab]').forEach(function (btn) {
+        const on = btn.getAttribute('data-bugs-view-tab') === valid;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      if (typeof refreshBlockVisibilityObserver === 'function') refreshBlockVisibilityObserver();
+      if (typeof flushVisibleBlockRenders === 'function') flushVisibleBlockRenders({ ignoreObserver: true });
+      if (valid === 'barriers') {
+        if (typeof maybeLoadMissingSectionsForBlock === 'function') {
+          maybeLoadMissingSectionsForBlock('intelligenceBayesianCard', { ignoreObserver: true });
+          maybeLoadMissingSectionsForBlock('checkpointsCard', { ignoreObserver: true });
+        }
+      }
+      if (typeof scheduleSyncAllSlidingPills === 'function') scheduleSyncAllSlidingPills();
+      if (typeof scheduleCategoryScrollFadeSync === 'function') scheduleCategoryScrollFadeSync();
+    }
 
     function setBugsSubTab(sub) {
       const valid = (sub === 'fragile' || sub === 'pitfalls') ? sub : 'snaps';
       _bugsSubTabActive = valid;
+      if (_bugsTopViewActive !== 'barriers') {
+        setBugsTopView('barriers');
+      }
       if (document.body) {
         document.body.setAttribute('data-bugs-subtab', valid);
       }
@@ -2982,6 +3034,9 @@
       _panelFullTabActiveLocal = valid;
       if (document.body) {
         document.body.setAttribute('data-full-tab', valid);
+        if (!document.body.getAttribute('data-bugs-view')) {
+          document.body.setAttribute('data-bugs-view', _bugsTopViewActive);
+        }
         if (!document.body.getAttribute('data-bugs-subtab')) {
           document.body.setAttribute('data-bugs-subtab', _bugsSubTabActive);
         }
@@ -3119,7 +3174,9 @@
       for (let i = 0; i < scaleBtnIds.length; i++) {
         const btn = document.getElementById(scaleBtnIds[i]);
         if (btn) {
-          btn.textContent = btnText;
+          const lbl = typeof btn.querySelector === 'function' ? btn.querySelector('.scale-btn-label') : null;
+          if (lbl) lbl.textContent = btnText;
+          else btn.textContent = btnText;
           btn.setAttribute('data-scale-factor', String(factor));
         }
       }

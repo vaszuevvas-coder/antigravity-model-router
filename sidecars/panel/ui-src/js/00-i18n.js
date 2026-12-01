@@ -777,7 +777,20 @@
       'Подробный разбор всех вкладок и понятий простыми словами': 'Every tab and concept explained simply',
       'Назад': 'Back',
       'Пропустить главу': 'Skip chapter',
-      'Далее': 'Next'
+      'Далее': 'Next',
+      'Режим': 'Mode',
+      'Контекст сессии и быстрые файлы': 'Session context & quick files',
+      'Проект: авто': 'Project: auto',
+      'Режим: Баланс': 'Mode: Balance',
+      'Короткое интервью по спорным развилкам до правок кода': 'Short decision-tree interview before code edits',
+      'Сборка карты файлов, контрактов и проверок перед кодом': 'Auto-compiles files, contracts & checks before edits',
+      'Сначала переиспользовать код и stdlib · Lite мягко, Full строго, Ultra оспаривает лишнее': 'Reuse existing code & stdlib first · Lite soft, Full strict, Ultra challenges scope',
+      'Убирает воду в тексте без сокращения кода · Caveman ≤20 слов, Ultra ≤12 слов': 'Cuts prose fluff without shrinking code · Caveman ≤20w, Ultra ≤12w',
+      'Дозор и находки': 'Sentinel & Findings',
+      'Барьеры, откаты и грабли': 'Barriers, Rollback & Pitfalls',
+      '↺ Всё': '↺ All',
+      'Контроль TODO-заглушек, свежести ui.html и GATES.md': 'Blocks TODO stubs, stale ui.html & unmet GATES.md',
+      'Аудит MCP, хуков и SKILL.md на утечки и инъекции': 'Audits MCP, hooks & SKILL.md for leaks and injections'
     };
 
     const UI_RU_TO_EN_ATTR = {
@@ -1446,7 +1459,18 @@
       'Статистика: реальная экономия токенов по слоям и счётчик ходов за 5 часов': 'Stats: real token savings by layer and 5h turn activity counter',
       'Показывает реальную экономию токенов локальными слоями расширения (RAM, CPU, GPU) и счётчик ходов за 5 часов без выдуманной квоты.': 'Shows real cloud token savings from local layers (RAM, CPU, GPU) and a plain 5h turn counter without estimated quota.',
       'Ракурс статистики': 'Stats lens',
-      'Закрыть гид': 'Close guide'
+      'Закрыть гид': 'Close guide',
+      'Вставить @README.md в поле ввода': 'Insert @README.md into prompt',
+      'Вставить @package.json в поле ввода': 'Insert @package.json into prompt',
+      'Быстрая проверка git status и диффа': 'Quick git status and diff check',
+      'Покажи последние изменённые файлы (git status) и проверь дифф': 'Show recently modified files (git status) and inspect the diff',
+      'Фильтровать слой RAM': 'Filter RAM layer',
+      'Фильтровать слой CPU': 'Filter CPU layer',
+      'Фильтровать слой GPU': 'Filter GPU layer',
+      'Разделы вкладки Баги': 'Bugs tab sections',
+      'Фоновый Дозор, контракты CPU, паспорта GPU, BugBot и список находок': 'Background Sentinel, CPU contracts, GPU passports, BugBot & findings list',
+      'Стоп-кран, Надёжность ИИ, приёмка GATES, снимки отката, хрупкие файлы и грабли': 'Circuit Breaker, AI Reliability, GATES acceptance, rollback snapshots, fragile files & pitfalls',
+      'Включить локальную GPU (Ollama)': 'Enable local GPU (Ollama)'
     };
 
     function translateUiString(raw, dict) {
