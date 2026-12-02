@@ -1,9 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { lintVideoCompositionContent } from '../skills/programmatic-video-studio/scripts/lint-video-composition.mjs';
+import { synthesizeProceduralWavBuffer } from '../skills/programmatic-video-studio/scripts/compose-video-sfx.mjs';
 import {
   CHAPTERS_SPEC,
   SCENES_SPEC,
@@ -18,7 +20,13 @@ import {
   formatSubtitlesAsSrt,
 } from '../scripts/showcase-8m-audio.mjs';
 import { buildShowcaseHtml } from '../scripts/showcase-8m-html.mjs';
-import { getAllStudioSfxRelPaths, STUDIO_SFX_CATALOG } from '../scripts/lib/studio-sfx-library.mjs';
+import {
+  ensureStudioSfxPack,
+  getAllStudioSfxRelPaths,
+  loadStudioSfxSamples,
+  resolveStudioSfxRelPath,
+  STUDIO_SFX_CATALOG,
+} from '../scripts/lib/studio-sfx-library.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -259,5 +267,269 @@ describe('Showcase 8m Video Pipeline', () => {
 
     assert.equal(resolveRenderedState(byId('s18'), 0.66).frameKey, 'cockpit_tab_bugs');
     assert.equal(resolveRenderedState(byId('s18'), 0.78).frameKey, 'cockpit_tab_memory');
+  });
+
+  it('AUD-832: compose-video-sfx cue kinds map to distinct studio categories and procedural waveforms instead of collapsing to click', () => {
+    const expectedCategoryByKind = {
+      pop: 'card_in',
+      glass_ping: 'data_count',
+      chime: 'shimmer',
+      success: 'shimmer',
+      scan_sweep: 'zoom_out',
+      glitch_snap: 'data_drop',
+      tension_tick: 'typing',
+      hit: 'sub_drop',
+      step: 'typing',
+    };
+
+    const clickSamples = loadStudioSfxSamples('click', 0, '', 0, 31);
+    for (const [kind, expectedCat] of Object.entries(expectedCategoryByKind)) {
+      const rel0 = resolveStudioSfxRelPath(kind, 0);
+      assert.equal(
+        STUDIO_SFX_CATALOG[expectedCat].includes(rel0),
+        true,
+        `resolveStudioSfxRelPath("${kind}") should map to category "${expectedCat}", got "${rel0}"`
+      );
+      assert.equal(
+        STUDIO_SFX_CATALOG.click.includes(rel0),
+        false,
+        `resolveStudioSfxRelPath("${kind}") must not collapse to click`
+      );
+
+      const procedural = loadStudioSfxSamples(kind, 0, '', 0, 31);
+      assert.equal(procedural.source, 'procedural_fallback');
+      assert.equal(procedural.relPath, rel0);
+      assert.notEqual(
+        procedural.left.length,
+        clickSamples.left.length,
+        `Procedural fallback for "${kind}" must not collapse to click waveform length`
+      );
+    }
+
+    // 'success' and 'chime' share the shimmer CC0 category but must preserve distinct procedural waveforms
+    const chimeProc = loadStudioSfxSamples('chime', 0, '', 0, 31);
+    const successProc = loadStudioSfxSamples('success', 0, '', 0, 31);
+    assert.notEqual(chimeProc.left.length, successProc.left.length);
+
+    // Prototype keys must not break resolution
+    assert.equal(STUDIO_SFX_CATALOG.click.includes(resolveStudioSfxRelPath('toString', 0)), true);
+  });
+
+  it('AUD-833: ensureStudioSfxPack validates WAV structure, writes raw/pcm atomically with temp cleanup, and reconverts stale or truncated pcmPath', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-sfx-aud833-'));
+    const allRelPaths = getAllStudioSfxRelPaths();
+    const firstRel = allRelPaths[0];
+    const firstRaw = path.join(tmpDir, firstRel);
+    const firstPcm = path.join(tmpDir, 'pcm48', firstRel);
+    const validWavA = synthesizeProceduralWavBuffer('click', { stereo: true, seed: 11, sampleRate: 48000 });
+    const validWavB = synthesizeProceduralWavBuffer('pop', { stereo: true, seed: 22, sampleRate: 48000 });
+    const truncatedWav = validWavB.subarray(0, 300);
+    const emptyHeaderOnlyWav = Buffer.from(validWavB.subarray(0, 44));
+    emptyHeaderOnlyWav.writeUInt32LE(36, 4); // RIFF chunkSize for 44-byte empty WAV
+    emptyHeaderOnlyWav.writeUInt32LE(0, 40); // data chunkSize = 0
+    const unfinalizedWav = Buffer.from(validWavB);
+    unfinalizedWav.writeUInt32LE(0xffffffff, 4); // streaming/unfinalized RIFF size
+
+    const toArrayBuffer = (buf) => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+
+    const listTmpFiles = (rootDir) => {
+      const found = [];
+      if (!fs.existsSync(rootDir)) return found;
+      const walk = (dir) => {
+        for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, ent.name);
+          if (ent.isDirectory()) walk(full);
+          else if (ent.name.includes('.tmp')) found.push(full);
+        }
+      };
+      walk(rootDir);
+      return found;
+    };
+
+    try {
+      // 1. Reject HTTP 200 HTML error page (>=256B), truncated WAV (>=256B), 44B empty WAV, and unfinalized WAV
+      const htmlErrorBuf = Buffer.from(`<!DOCTYPE html><html><body>${'502 Bad Gateway '.repeat(30)}</body></html>`, 'utf8');
+      assert.ok(htmlErrorBuf.length >= 256);
+      for (const [label, badPayload] of [
+        ['HTML error page', htmlErrorBuf],
+        ['truncated >=256B WAV', truncatedWav],
+        ['44-byte empty WAV', emptyHeaderOnlyWav],
+        ['unfinalized 0xFFFFFFFF RIFF WAV', unfinalizedWav],
+      ]) {
+        let ffmpegCalls = 0;
+        const badRes = await ensureStudioSfxPack(tmpDir, {
+          fetchImpl: async () => ({
+            ok: true,
+            status: 200,
+            arrayBuffer: async () => toArrayBuffer(badPayload),
+          }),
+          execFileSyncImpl: () => {
+            ffmpegCalls++;
+          },
+        });
+        assert.equal(badRes.downloaded, 0, `${label} must not count as downloaded`);
+        assert.equal(badRes.converted, 0, `${label} must not count as converted`);
+        assert.equal(badRes.failures.length, allRelPaths.length, `${label} must fail validation for all entries`);
+        assert.equal(ffmpegCalls, 0, `${label} must not invoke ffmpeg`);
+        assert.equal(fs.existsSync(firstRaw), false, `${label} must not poison rawPath`);
+        assert.equal(fs.existsSync(firstPcm), false, `${label} must not create pcmPath`);
+        assert.deepEqual(listTmpFiles(tmpDir), []);
+      }
+
+      // 2. Atomic pcm write: failing ffmpeg must NOT corrupt prior valid pcmPath and must clean up temp files
+      for (const rel of allRelPaths) {
+        const rawP = path.join(tmpDir, rel);
+        const pcmP = path.join(tmpDir, 'pcm48', rel);
+        fs.mkdirSync(path.dirname(rawP), { recursive: true });
+        fs.mkdirSync(path.dirname(pcmP), { recursive: true });
+        fs.writeFileSync(rawP, validWavA);
+        fs.writeFileSync(pcmP, validWavA);
+      }
+
+      const seenOutArgs = [];
+      const failFfmpegRes = await ensureStudioSfxPack(tmpDir, {
+        forceRefresh: true,
+        fetchImpl: async () => ({
+          ok: true,
+          status: 200,
+          arrayBuffer: async () => toArrayBuffer(validWavB),
+        }),
+        execFileSyncImpl: (_bin, args) => {
+          const outArg = args[args.length - 1];
+          seenOutArgs.push(outArg);
+          // Simulate partial truncated >=256-byte write before ffmpeg aborts
+          fs.writeFileSync(outArg, truncatedWav);
+          throw new Error('simulated ffmpeg crash');
+        },
+      });
+      assert.equal(failFfmpegRes.downloaded, allRelPaths.length);
+      assert.equal(failFfmpegRes.converted, 0);
+      assert.equal(failFfmpegRes.failures.length, allRelPaths.length);
+      assert.equal(
+        seenOutArgs.some((arg) => path.resolve(arg) === path.resolve(firstPcm)),
+        false,
+        'ffmpeg must write to a unique temp file rather than directly overwriting pcmPath'
+      );
+      assert.equal(
+        Buffer.compare(fs.readFileSync(firstPcm), validWavA),
+        0,
+        'Prior valid pcmPath must survive a failed ffmpeg reconversion'
+      );
+      assert.deepEqual(listTmpFiles(tmpDir), [], 'Temporary files must be removed after ffmpeg failure');
+
+      // 3. Cross-run forceRefresh:false retry after failed ffmpeg must reconvert stale pcmPath behind newer rawPath
+      let retryConverts = 0;
+      let retryFetches = 0;
+      const retryAfterFailRes = await ensureStudioSfxPack(tmpDir, {
+        forceRefresh: false,
+        fetchImpl: async () => {
+          retryFetches++;
+          return { ok: true, status: 200, arrayBuffer: async () => toArrayBuffer(validWavB) };
+        },
+        execFileSyncImpl: (_bin, args) => {
+          retryConverts++;
+          fs.writeFileSync(args[args.length - 1], validWavB);
+        },
+      });
+      assert.equal(retryAfterFailRes.failures.length, 0);
+      assert.equal(retryAfterFailRes.downloaded, 0, 'Valid updated rawPath must not be re-downloaded on retry');
+      assert.equal(retryFetches, 0);
+      assert.equal(retryAfterFailRes.converted, allRelPaths.length, 'All stale pcmPath files must reconvert after prior ffmpeg failure');
+      assert.equal(retryConverts, allRelPaths.length);
+      assert.equal(Buffer.compare(fs.readFileSync(firstPcm), validWavB), 0);
+      assert.deepEqual(listTmpFiles(tmpDir), []);
+
+      // Subsequent forceRefresh:false pass must now be a clean no-op
+      const noopRes = await ensureStudioSfxPack(tmpDir, {
+        forceRefresh: false,
+        fetchImpl: async () => {
+          throw new Error('should not fetch when cache is fresh');
+        },
+        execFileSyncImpl: () => {
+          throw new Error('should not convert when cache is fresh');
+        },
+      });
+      assert.equal(noopRes.downloaded, 0);
+      assert.equal(noopRes.converted, 0);
+      assert.equal(noopRes.failures.length, 0);
+
+      // 4. Same-pass reconversion when poisoned rawPath is refreshed (forceRefresh: false)
+      fs.writeFileSync(firstRaw, htmlErrorBuf);
+      let reconvertCount = 0;
+      const refreshRawRes = await ensureStudioSfxPack(tmpDir, {
+        forceRefresh: false,
+        fetchImpl: async () => ({
+          ok: true,
+          status: 200,
+          arrayBuffer: async () => toArrayBuffer(validWavA),
+        }),
+        execFileSyncImpl: (_bin, args) => {
+          reconvertCount++;
+          fs.writeFileSync(args[args.length - 1], validWavA);
+        },
+      });
+      assert.equal(refreshRawRes.failures.length, 0);
+      assert.equal(refreshRawRes.downloaded, 1, 'Only the poisoned rawPath should be re-downloaded');
+      assert.equal(refreshRawRes.converted, 1, 'Refreshing rawPath must force pcmPath reconversion in the same pass');
+      assert.equal(reconvertCount, 1);
+      assert.equal(Buffer.compare(fs.readFileSync(firstRaw), validWavA), 0);
+      assert.equal(Buffer.compare(fs.readFileSync(firstPcm), validWavA), 0);
+      assert.deepEqual(listTmpFiles(tmpDir), []);
+
+      // 5. Pre-existing truncated >=256B pcmPath and 44B empty WAV are rejected by loadStudioSfxSamples and repaired by ensureStudioSfxPack
+      fs.writeFileSync(firstPcm, truncatedWav);
+      const fromTruncated = loadStudioSfxSamples('click', 0, tmpDir, 0, 31);
+      assert.equal(
+        fromTruncated.source,
+        'procedural_fallback',
+        'loadStudioSfxSamples must reject truncated >=256B pcmPath instead of loading studio_cc0'
+      );
+
+      let repairTruncatedCalls = 0;
+      const repairTruncatedRes = await ensureStudioSfxPack(tmpDir, {
+        forceRefresh: false,
+        fetchImpl: async () => {
+          throw new Error('rawPath is still valid and should not re-download');
+        },
+        execFileSyncImpl: (_bin, args) => {
+          repairTruncatedCalls++;
+          fs.writeFileSync(args[args.length - 1], validWavB);
+        },
+      });
+      assert.equal(repairTruncatedRes.failures.length, 0);
+      assert.equal(repairTruncatedRes.downloaded, 0);
+      assert.equal(repairTruncatedRes.converted, 1, 'Pre-existing truncated >=256B pcmPath must be reconverted');
+      assert.equal(repairTruncatedCalls, 1);
+
+      fs.writeFileSync(firstRaw, emptyHeaderOnlyWav);
+      fs.writeFileSync(firstPcm, emptyHeaderOnlyWav);
+      const fromEmptyHeader = loadStudioSfxSamples('click', 0, tmpDir, 0, 31);
+      assert.equal(
+        fromEmptyHeader.source,
+        'procedural_fallback',
+        'loadStudioSfxSamples must reject 44-byte empty header-only pcmPath'
+      );
+
+      const repairEmptyRes = await ensureStudioSfxPack(tmpDir, {
+        forceRefresh: false,
+        fetchImpl: async () => ({
+          ok: true,
+          status: 200,
+          arrayBuffer: async () => toArrayBuffer(validWavB),
+        }),
+        execFileSyncImpl: (_bin, args) => {
+          fs.writeFileSync(args[args.length - 1], validWavB);
+        },
+      });
+      assert.equal(repairEmptyRes.failures.length, 0);
+      assert.equal(repairEmptyRes.downloaded, 1, '44-byte header-only rawPath must be re-downloaded');
+      assert.equal(repairEmptyRes.converted, 1, '44-byte header-only pcmPath must be reconverted');
+
+      const fromValidCache = loadStudioSfxSamples('click', 0, tmpDir, 0, 31);
+      assert.equal(fromValidCache.source, 'studio_cc0', 'Repaired valid pcmPath must load as studio_cc0');
+      assert.deepEqual(listTmpFiles(tmpDir), []);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
