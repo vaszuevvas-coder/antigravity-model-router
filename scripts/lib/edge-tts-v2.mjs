@@ -534,6 +534,8 @@ function createWsFrameParser(onFrame) {
   };
 }
 
+const NOOP_SOCKET_ERROR = () => {};
+
 export async function synthesizeEdgeNeuralSegment(rawOpts = {}) {
   const {
     text = '',
@@ -590,17 +592,47 @@ export async function synthesizeEdgeNeuralSegment(rawOpts = {}) {
       finish(new Error('Edge TTS WebSocket timeout'));
     }, effectiveTimeoutMs);
 
+    let onConnect = null;
+    let onData = null;
+    let onError = null;
+    let onEnd = null;
+    let onClose = null;
+
+    const detachSocketListeners = () => {
+      const remove = typeof sock.off === 'function'
+        ? (ev, fn) => sock.off(ev, fn)
+        : (typeof sock.removeListener === 'function' ? (ev, fn) => sock.removeListener(ev, fn) : null);
+      if (remove) {
+        if (onConnect) { try { remove('connect', onConnect); } catch {} }
+        if (onData) { try { remove('data', onData); } catch {} }
+        if (onError) { try { remove('error', onError); } catch {} }
+        if (onEnd) { try { remove('end', onEnd); } catch {} }
+        if (onClose) { try { remove('close', onClose); } catch {} }
+      }
+      if (typeof sock.on === 'function') {
+        try { sock.on('error', NOOP_SOCKET_ERROR); } catch {}
+      }
+    };
+
     const finish = (err) => {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
+      detachSocketListeners();
       if (err) {
-        try { sock.destroy(); } catch {}
+        audioChunks.length = 0;
+        headerBuf = Buffer.alloc(0);
+        try { sock.destroy?.(); } catch {}
+        try { sock.unref?.(); } catch {}
         reject(err);
         return;
       }
-      try { sock.end(); } catch {}
       const audioBuf = Buffer.concat(audioChunks);
+      audioChunks.length = 0;
+      headerBuf = Buffer.alloc(0);
+      try { sock.end?.(); } catch {}
+      try { sock.destroy?.(); } catch {}
+      try { sock.unref?.(); } catch {}
       if (audioBuf.length < 256) {
         reject(new Error('Edge TTS returned empty audio'));
         return;
@@ -666,7 +698,7 @@ export async function synthesizeEdgeNeuralSegment(rawOpts = {}) {
       }
     });
 
-    sock.on('connect', () => {
+    onConnect = () => {
       if (settled) return;
       const wsKey = crypto.randomBytes(16).toString('base64');
       try {
@@ -689,9 +721,9 @@ export async function synthesizeEdgeNeuralSegment(rawOpts = {}) {
       } catch (writeErr) {
         finish(writeErr);
       }
-    });
+    };
 
-    sock.on('data', (chunk) => {
+    onData = (chunk) => {
       if (settled) return;
       if (!upgraded) {
         headerBuf = Buffer.concat([headerBuf, chunk]);
@@ -743,15 +775,21 @@ export async function synthesizeEdgeNeuralSegment(rawOpts = {}) {
       } else {
         feedWs(chunk);
       }
-    });
+    };
 
-    sock.on('error', (err) => finish(err));
-    sock.once('end', () => {
+    onError = (err) => finish(err);
+    onEnd = () => {
       if (!settled) finish(new Error('Edge TTS socket closed before turn.end'));
-    });
-    sock.once('close', () => {
+    };
+    onClose = () => {
       if (!settled) finish(new Error('Edge TTS socket closed before turn.end'));
-    });
+    };
+
+    sock.on('connect', onConnect);
+    sock.on('data', onData);
+    sock.on('error', onError);
+    sock.once('end', onEnd);
+    sock.once('close', onClose);
   });
 }
 
@@ -837,9 +875,24 @@ async function synthesizeGoogleFallbackSegment({ text, outMp3Path, fetchImpl = f
   };
 }
 
-export function buildWinRtTtsPowerShellScript(txtPath, wavPath) {
-  const safeTxt = String(txtPath || '').replace(/'/g, "''");
-  const safeWav = String(wavPath || '').replace(/'/g, "''");
+const PS_SINGLE_QUOTE_RE = /(['\u2018\u2019\u201A\u201B])/g;
+const PS_INVALID_PATH_CTRL_RE = /[\r\n\0]/;
+
+export function buildWinRtTtsPowerShellScript(txtPath, wavPath, opts = {}) {
+  const useEnvVars = Boolean(opts && typeof opts === 'object' && opts.useEnvVars);
+  let txtExpr = '$env:AMR_WINRT_TXT_PATH';
+  let wavExpr = '$env:AMR_WINRT_WAV_PATH';
+  if (!useEnvVars) {
+    const rawTxt = String(txtPath || '');
+    const rawWav = String(wavPath || '');
+    if (PS_INVALID_PATH_CTRL_RE.test(rawTxt) || PS_INVALID_PATH_CTRL_RE.test(rawWav)) {
+      throw new Error('WinRT TTS path contains invalid control characters');
+    }
+    const safeTxt = rawTxt.replace(PS_SINGLE_QUOTE_RE, '$1$1');
+    const safeWav = rawWav.replace(PS_SINGLE_QUOTE_RE, '$1$1');
+    txtExpr = `'${safeTxt}'`;
+    wavExpr = `'${safeWav}'`;
+  }
   return `
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
@@ -849,7 +902,7 @@ $pavel = $synth.AllVoices | Where-Object { $_.Language -eq 'ru-RU' -and $_.Gende
 if (-not $pavel) { $pavel = $synth.AllVoices | Where-Object { $_.Language -like 'ru*' } | Select-Object -First 1 }
 if ($pavel) { $synth.Voice = $pavel }
 $synth.Options.SpeakingRate = 1.15
-$text = Get-Content -Raw -Encoding UTF8 '${safeTxt}'
+$text = Get-Content -Raw -Encoding UTF8 -LiteralPath ${txtExpr}
 $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.IsGenericMethod -and $_.GetGenericArguments().Count -eq 1 })[0]
 $op = $synth.SynthesizeTextToStreamAsync($text)
 $task = $asTask.MakeGenericMethod([Windows.Media.SpeechSynthesis.SpeechSynthesisStream]).Invoke($null, @($op))
@@ -860,7 +913,7 @@ $loadTask = $asTask.MakeGenericMethod([uint32]).Invoke($null, @($loadOp))
 $null = $loadTask.GetAwaiter().GetResult()
 $bytes = New-Object byte[] $stream.Size
 $reader.ReadBytes($bytes)
-[System.IO.File]::WriteAllBytes('${safeWav}', $bytes)
+[System.IO.File]::WriteAllBytes(${wavExpr}, $bytes)
 `;
 }
 
@@ -872,13 +925,21 @@ function synthesizeWinRtFallbackSegment({ text, outMp3Path, execFileSyncImpl = e
   const baseOut = /\.mp3$/i.test(outMp3Path) ? outMp3Path.replace(/\.mp3$/i, '') : outMp3Path;
   const wavPath = `${baseOut}.tmp.wav`;
   const txtPath = `${baseOut}.tmp.txt`;
+  if (PS_INVALID_PATH_CTRL_RE.test(txtPath) || PS_INVALID_PATH_CTRL_RE.test(wavPath)) {
+    throw new Error('WinRT TTS path contains invalid control characters');
+  }
   try {
     fs.writeFileSync(txtPath, cleanText, 'utf8');
-    const psScript = buildWinRtTtsPowerShellScript(txtPath, wavPath);
+    const psScript = buildWinRtTtsPowerShellScript(txtPath, wavPath, { useEnvVars: true });
     execFileSyncImpl('powershell', ['-NoProfile', '-Command', psScript], {
       windowsHide: true,
       stdio: 'ignore',
       timeout: 30000,
+      env: {
+        ...process.env,
+        AMR_WINRT_TXT_PATH: txtPath,
+        AMR_WINRT_WAV_PATH: wavPath,
+      },
     });
     execFileSyncImpl('ffmpeg', ['-y', '-i', wavPath, '-codec:a', 'libmp3lame', '-b:a', '96k', outMp3Path], {
       windowsHide: true,

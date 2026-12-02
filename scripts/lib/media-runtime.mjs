@@ -94,13 +94,14 @@ export function createFfmpegPipeController(
     }
   };
 
+  let finishErr;
   const closePromise = new Promise((resolve, reject) => {
     const finishOk = () => {
       if (settled) return;
       settled = true;
       resolve();
     };
-    const finishErr = (err) => {
+    finishErr = (err) => {
       if (settled) return;
       settled = true;
       fatalErr = fatalErr || err;
@@ -223,7 +224,10 @@ export function createFfmpegPipeController(
   };
 
   const abort = () => {
-    try { ff.stdin?.destroy?.(); } catch {}
+    const abortErr = fatalErr || new Error(`${errorPrefix} (aborted)`);
+    fatalErr = abortErr;
+    finishErr(abortErr);
+    failDrainWaiters(abortErr);
     const stillRunning = ff.exitCode == null && ff.signalCode == null && !ff.killed;
     if (process.platform === 'win32' && ff.pid && stillRunning) {
       try {
@@ -237,6 +241,7 @@ export function createFfmpegPipeController(
     try {
       if (!ff.killed && ff.exitCode == null && ff.signalCode == null) ff.kill('SIGKILL');
     } catch {}
+    try { ff.stdin?.destroy?.(); } catch {}
   };
 
   return { writeFrame, finish, abort, getStderr: () => ffStderr };
