@@ -39,7 +39,7 @@ function findBrowserExecutable() {
   return candidates.find((p) => p && fs.existsSync(p)) || null;
 }
 
-function createIsolatedSidecarAppClass() {
+export function createIsolatedSidecarAppClass() {
   return class IsolatedSidecarApp {
     constructor() {
       this._pages = new Map();
@@ -386,18 +386,223 @@ function readCodeExcerpt(absFile, startLine = 1, endLine = 34) {
   }));
 }
 
+const ISOLATED_CAPTURE_ENV_KEYS = [
+  'TUNNEL_TEST_STATE_PATH',
+  'TUNNEL_CACHE_DIR',
+  'TUNNEL_TEST_ISOLATE_INSTALLED',
+  'SIDECAR_TOKEN',
+  'ANTIGRAVITY_SIDECAR_UI_TOKEN',
+];
+
+export function isolateCaptureEnv(env, { statePath, cacheDir }) {
+  const prevEnv = {};
+  for (const key of ISOLATED_CAPTURE_ENV_KEYS) {
+    prevEnv[key] = env[key];
+  }
+  env.TUNNEL_TEST_STATE_PATH = statePath;
+  env.TUNNEL_CACHE_DIR = cacheDir;
+  env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+  delete env.SIDECAR_TOKEN;
+  delete env.ANTIGRAVITY_SIDECAR_UI_TOKEN;
+  return prevEnv;
+}
+
+export function restoreCaptureEnv(env, prevEnv) {
+  if (!prevEnv || typeof prevEnv !== 'object') return;
+  for (const [k, v] of Object.entries(prevEnv)) {
+    if (v === undefined) delete env[k];
+    else env[k] = v;
+  }
+}
+
+export function buildSidecarPanelStartOptions(SidecarAppClass) {
+  return { port: 0, SidecarAppClass, expectedToken: '' };
+}
+
+export function resolveCaptureExecutionPlan(argv = [], outRoot = OUT_ROOT) {
+  const args = Array.isArray(argv) ? argv : [];
+  const clipsOnlyMode = args.includes('--clips-only');
+  const statesOnlyMode = args.includes('--states-only');
+  const composerClipOnlyMode = args.includes('--composer-clip-only');
+  if (clipsOnlyMode && statesOnlyMode) {
+    throw new Error('Нельзя одновременно указывать --clips-only и --states-only');
+  }
+  const manifestPath = path.join(outRoot, 'manifest.json');
+  let existingManifest = null;
+  if (clipsOnlyMode && !composerClipOnlyMode) {
+    if (!fs.existsSync(manifestPath)) {
+      throw new Error(
+        `--clips-only требует существующий manifest.json (${manifestPath}). Сначала выполните полный захват или --states-only.`
+      );
+    }
+    const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(`Повреждённый manifest.json для --clips-only: ${manifestPath}`);
+    }
+    existingManifest = parsed;
+  } else if (statesOnlyMode && fs.existsSync(manifestPath)) {
+    existingManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  }
+  return {
+    clipsOnlyMode,
+    statesOnlyMode,
+    composerClipOnlyMode,
+    manifestPath,
+    existingManifest,
+    shouldCleanOutRoot: !clipsOnlyMode && !statesOnlyMode && !composerClipOnlyMode,
+    shouldCaptureCockpitStates: !clipsOnlyMode && !composerClipOnlyMode,
+    shouldCaptureMapStates: !clipsOnlyMode && !composerClipOnlyMode,
+  };
+}
+
+export function shouldSkipCockpitSnap({ clipsOnlyMode = false, composerClipOnlyMode = false } = {}) {
+  return Boolean(clipsOnlyMode || composerClipOnlyMode);
+}
+
+export async function captureSettingsCockpitSequence({ cdp, collectCockpitRects, snapCockpit }) {
+  // Settings (Language & Profile), Safety accordion (Hooks & Safety), EN/RU switch, Scale
+  await cdp.evaluate(async () => {
+    if (typeof setPanelFullTab === 'function') setPanelFullTab('settings', { silent: true });
+    if (typeof setSettingsTopView === 'function') setSettingsTopView('profile');
+    await new Promise((r) => setTimeout(r, 260));
+  });
+  await collectCockpitRects({
+    'cockpit:settingsLanguageGroup': '#settingsLanguageGroup',
+    'cockpit:langRuBtn': '#settingsLanguageGroup [data-lang="ru"]',
+    'cockpit:langEnBtn': '#settingsLanguageGroup [data-lang="en"]',
+  });
+  await snapCockpit('cockpit_tab_settings');
+
+  await cdp.evaluate(async () => {
+    if (typeof setSettingsTopView === 'function') setSettingsTopView('safety');
+    await new Promise((r) => setTimeout(r, 240));
+  });
+  await collectCockpitRects({
+    'cockpit:safetyPresetGroup': '#safetyPresetGroup',
+    'cockpit:safetyContoursBtn': '#safetyContoursSection .tune-section-head',
+  });
+  await cdp.evaluate(async () => {
+    if (typeof toggleInlineSection === 'function') toggleInlineSection('safetyContoursSection');
+    await new Promise((r) => setTimeout(r, 220));
+  });
+  await snapCockpit('cockpit_safety_open');
+
+  await cdp.evaluate(async () => {
+    if (typeof toggleInlineSection === 'function') toggleInlineSection('safetyContoursSection');
+    if (typeof setSettingsTopView === 'function') setSettingsTopView('profile');
+    if (typeof setUiLanguage === 'function') await setUiLanguage('en');
+    await new Promise((r) => setTimeout(r, 300));
+  });
+  await snapCockpit('cockpit_settings_en');
+
+  await cdp.evaluate(async () => {
+    if (typeof setUiLanguage === 'function') await setUiLanguage('ru');
+    if (typeof applyPanelUiScaleDom === 'function') applyPanelUiScaleDom('115', false);
+    await new Promise((r) => setTimeout(r, 260));
+  });
+  await snapCockpit('cockpit_scale_115');
+  await cdp.evaluate(async () => {
+    if (typeof applyPanelUiScaleDom === 'function') applyPanelUiScaleDom('auto', false);
+    if (typeof setPanelFullTab === 'function') setPanelFullTab('cockpit', { silent: true });
+    await new Promise((r) => setTimeout(r, 220));
+  });
+}
+
+export function focusHubNodeInPage() {
+  const nodes = (pgState.nodes || []).filter((n) => !n.isFolder);
+  const hub =
+    nodes.find((n) => /packages\/vite\/src\/node\/config\.ts$/i.test(n.id || '')) ||
+    nodes.find((n) => /config\.ts$/i.test(n.id || '')) ||
+    [...nodes].sort((a, b) => ((b.inDeg || 0) + (b.outDeg || 0)) - ((a.inDeg || 0) + (a.outDeg || 0)))[0];
+  if (!hub) return null;
+  if (typeof pgSelectNodeById === 'function') pgSelectNodeById(hub.id);
+  pgState.camX = hub.x - 40;
+  pgState.camY = hub.y;
+  pgState.camScale = Math.min(2.35, Math.max(1.65, (pgState.camScale || 1) * 1.9));
+  const sx = (hub.x - pgState.camX) * pgState.camScale + pgState.width / 2;
+  const sy = (hub.y - pgState.camY) * pgState.camScale + pgState.height / 2;
+  if (typeof pgUpdateHoverTooltip === 'function') pgUpdateHoverTooltip(hub, sx, sy);
+  if (typeof pgDrawGraph === 'function') pgDrawGraph();
+  const cr = document.getElementById('projectGraphCanvas')?.getBoundingClientRect();
+  return {
+    hubId: hub.id,
+    inDeg: hub.inDeg || 0,
+    outDeg: hub.outDeg || 0,
+    screenRect: {
+      x: Math.round((cr?.left || 0) + sx - 24),
+      y: Math.round((cr?.top || 0) + sy - 24),
+      w: 48,
+      h: 48,
+      cx: Math.round((cr?.left || 0) + sx),
+      cy: Math.round((cr?.top || 0) + sy),
+    },
+  };
+}
+
+export async function activateBlastLensAndSelectHubInPage(hubId) {
+  if (typeof pgUpdateHoverTooltip === 'function') pgUpdateHoverTooltip(null, 0, 0);
+  if (typeof pgSetLens === 'function') await pgSetLens('blast');
+  await new Promise((r) => setTimeout(r, 450));
+  if (hubId && typeof pgSelectNodeById === 'function') pgSelectNodeById(hubId);
+  await new Promise((r) => setTimeout(r, 450));
+}
+
+export async function activatePathLensInPage(settleMs = 650) {
+  const nodes = (pgState.nodes || []).filter((n) => !n.isFolder);
+  const fromN = nodes.find((n) => /cli\.ts$/i.test(n.id || '')) || nodes[0];
+  const toN = nodes.find((n) => /config\.ts$/i.test(n.id || '')) || nodes[Math.min(5, nodes.length - 1)];
+  if (fromN && toN && typeof pgQueryGraphPath === 'function') {
+    await pgQueryGraphPath(fromN.id, toN.id);
+  } else if (typeof pgSetLens === 'function') {
+    if (fromN && toN) {
+      pgState.pathFrom = fromN.id;
+      pgState.pathTo = toN.id;
+    }
+    await pgSetLens('path');
+  }
+  if (settleMs > 0) {
+    await new Promise((r) => setTimeout(r, settleMs));
+  }
+}
+
+export function focusTopSymbolNodeInPage() {
+  const nodes = pgState?.nodes || [];
+  const hub = [...nodes].sort((a, b) => ((b.inDeg || 0) + (b.outDeg || 0)) - ((a.inDeg || 0) + (a.outDeg || 0)))[0];
+  if (hub) {
+    if (typeof pgSelectNodeById === 'function') pgSelectNodeById(hub.id);
+    pgState.camX = hub.x - 40;
+    pgState.camY = hub.y;
+    pgState.camScale = Math.min(2.4, (pgState.camScale || 1) * 1.85);
+    if (typeof pgDrawGraph === 'function') pgDrawGraph();
+  }
+}
+
+export async function activateClipOrbitBlastInPage(hubId) {
+  if (hubId && typeof pgSelectNodeById === 'function') pgSelectNodeById(hubId);
+  if (typeof pgSetLens === 'function') await pgSetLens('blast');
+  await new Promise((r) => setTimeout(r, 180));
+}
+
 async function main() {
+  const plan = resolveCaptureExecutionPlan(process.argv, OUT_ROOT);
+  const {
+    clipsOnlyMode,
+    statesOnlyMode,
+    composerClipOnlyMode,
+    manifestPath,
+    existingManifest,
+    shouldCleanOutRoot,
+    shouldCaptureCockpitStates,
+    shouldCaptureMapStates,
+  } = plan;
+
   if (!fs.existsSync(VITE_REPO)) {
     throw new Error(`Тестовый репозиторий Vite не найден: ${VITE_REPO}`);
   }
   const browserExe = findBrowserExecutable();
   if (!browserExe) throw new Error('Headless Edge/Chrome не найден');
 
-  const prevEnv = {
-    TUNNEL_TEST_STATE_PATH: process.env.TUNNEL_TEST_STATE_PATH,
-    TUNNEL_CACHE_DIR: process.env.TUNNEL_CACHE_DIR,
-    TUNNEL_TEST_ISOLATE_INSTALLED: process.env.TUNNEL_TEST_ISOLATE_INSTALLED,
-  };
+  let prevEnv = null;
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunnel-8m-cap-'));
   let app = null;
   let cdp = null;
@@ -409,10 +614,7 @@ async function main() {
     const isoStatePath = path.join(tmpDir, 'router-state.json');
     const isoCacheDir = path.join(tmpDir, 'cache');
     const framesDir = path.join(OUT_ROOT, 'states');
-    const clipsOnlyMode = process.argv.includes('--clips-only');
-    const statesOnlyMode = process.argv.includes('--states-only');
-    const composerClipOnlyMode = process.argv.includes('--composer-clip-only');
-    if (!clipsOnlyMode && !statesOnlyMode && !composerClipOnlyMode) {
+    if (shouldCleanOutRoot) {
       fs.rmSync(OUT_ROOT, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
     fs.mkdirSync(isoCacheDir, { recursive: true });
@@ -442,9 +644,7 @@ async function main() {
     };
     fs.writeFileSync(isoStatePath, JSON.stringify(demoState, null, 2), 'utf8');
 
-    process.env.TUNNEL_TEST_STATE_PATH = isoStatePath;
-    process.env.TUNNEL_CACHE_DIR = isoCacheDir;
-    process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+    prevEnv = isolateCaptureEnv(process.env, { statePath: isoStatePath, cacheDir: isoCacheDir });
 
     console.log('[1/4] Прогрев D:\\ag-mega-bench\\vite в RamMemoryEngine и чтение реальных фрагментов кода...');
     const { RamMemoryEngine } = await import('../core/ram-memory-engine.mjs');
@@ -467,7 +667,7 @@ async function main() {
     ({ shutdownCpuPool } = await import('../core/cpu-worker-pool.mjs'));
 
     const SidecarAppCls = createIsolatedSidecarAppClass();
-    app = await startSidecarPanel({ port: 0, SidecarAppClass: SidecarAppCls });
+    app = await startSidecarPanel(buildSidecarPanelStartOptions(SidecarAppCls));
     const originUrl = `http://127.0.0.1:${app.port}`;
     cdp = await launchBrowserCdp(browserExe, path.join(tmpDir, 'profile'));
 
@@ -565,7 +765,7 @@ async function main() {
     const rects = {};
     const states = {};
     const snapCockpit = async (key) => {
-      if (composerClipOnlyMode) return;
+      if (shouldSkipCockpitSnap({ clipsOnlyMode, composerClipOnlyMode })) return;
       await cdp.evaluate(() => { window.__applyCleanShowcase?.(); });
       await sleep(160);
       const relPath = `states/${key}.png`;
@@ -636,243 +836,208 @@ async function main() {
       Object.assign(rects, got);
     };
 
-    console.log('[3/4] Съёмка всех состояний Кокпита (920x820)...');
-    await collectCockpitRects({
-      'cockpit:btnPanelWorkspace': '#btn-panelWorkspace',
-      'cockpit:topRamLivePill': '#topRamLivePill',
-      'cockpit:topGpuLivePill': '#topGpuLivePill',
-      'cockpit:topCpuLivePill': '#topCpuLivePill',
-      'cockpit:hwLiveHeaderPills': '#hwLiveHeaderPills',
-      'cockpit:agLiveProgressWrap': '#agLiveProgressWrap',
-      'cockpit:openProjectGraphBtn': '#openProjectGraphBtn',
-      'cockpit:panelUiScaleBtn': '#panelUiScaleBtn',
-      'cockpit:fullGuardRailWrap': '#fullGuardRailWrap',
-      'cockpit:gdFullBtnShield': '#gdFullBtn-shield',
-      'cockpit:smartBannerDoctorBtn': '#smartBannerDoctorBtn',
-      'cockpit:btnFullGuardAuditAll': '#btnFullGuardAuditAll',
-      'cockpit:fullTabsBar': '#fullTabsBar',
-      'cockpit:fullTabBtnCockpit': '#fullTabBtn-cockpit',
-      'cockpit:fullTabBtnBehavior': '#fullTabBtn-behavior',
-      'cockpit:fullTabBtnEconomy': '#fullTabBtn-economy',
-      'cockpit:fullTabBtnHardware': '#fullTabBtn-hardware',
-      'cockpit:fullTabBtnBugs': '#fullTabBtn-bugs',
-      'cockpit:fullTabBtnMemory': '#fullTabBtn-memory',
-      'cockpit:fullTabBtnSettings': '#fullTabBtn-settings',
-      'cockpit:unifiedPresetBar': '#unifiedPresetBar',
-      'cockpit:presetEcoBtn': '[data-unified-preset="eco"]',
-      'cockpit:presetBalanceBtn': '[data-unified-preset="balance"]',
-      'cockpit:presetTurboBtn': '[data-unified-preset="turbo"]',
-      'cockpit:smartComposerInput': '#smartComposerInput',
-      'cockpit:composerChipsRow': '#composerChipsRow .composer-chip-btn',
-      'cockpit:btnToggleComposerGrill': '#btnToggleComposerGrill',
-      'cockpit:checkPluginUpdateBtn': '#checkPluginUpdateBtn',
-      'cockpit:openChangelogBtn': '#openChangelogBtn',
-    });
+    if (shouldCaptureCockpitStates) {
+      console.log('[3/4] Съёмка всех состояний Кокпита (920x820)...');
+      await collectCockpitRects({
+        'cockpit:btnPanelWorkspace': '#btn-panelWorkspace',
+        'cockpit:topRamLivePill': '#topRamLivePill',
+        'cockpit:topGpuLivePill': '#topGpuLivePill',
+        'cockpit:topCpuLivePill': '#topCpuLivePill',
+        'cockpit:hwLiveHeaderPills': '#hwLiveHeaderPills',
+        'cockpit:agLiveProgressWrap': '#agLiveProgressWrap',
+        'cockpit:openProjectGraphBtn': '#openProjectGraphBtn',
+        'cockpit:panelUiScaleBtn': '#panelUiScaleBtn',
+        'cockpit:fullGuardRailWrap': '#fullGuardRailWrap',
+        'cockpit:gdFullBtnShield': '#gdFullBtn-shield',
+        'cockpit:smartBannerDoctorBtn': '#smartBannerDoctorBtn',
+        'cockpit:btnFullGuardAuditAll': '#btnFullGuardAuditAll',
+        'cockpit:fullTabsBar': '#fullTabsBar',
+        'cockpit:fullTabBtnCockpit': '#fullTabBtn-cockpit',
+        'cockpit:fullTabBtnBehavior': '#fullTabBtn-behavior',
+        'cockpit:fullTabBtnEconomy': '#fullTabBtn-economy',
+        'cockpit:fullTabBtnHardware': '#fullTabBtn-hardware',
+        'cockpit:fullTabBtnBugs': '#fullTabBtn-bugs',
+        'cockpit:fullTabBtnMemory': '#fullTabBtn-memory',
+        'cockpit:fullTabBtnSettings': '#fullTabBtn-settings',
+        'cockpit:unifiedPresetBar': '#unifiedPresetBar',
+        'cockpit:presetEcoBtn': '[data-unified-preset="eco"]',
+        'cockpit:presetBalanceBtn': '[data-unified-preset="balance"]',
+        'cockpit:presetTurboBtn': '[data-unified-preset="turbo"]',
+        'cockpit:smartComposerInput': '#smartComposerInput',
+        'cockpit:composerChipsRow': '#composerChipsRow .composer-chip-btn',
+        'cockpit:btnToggleComposerGrill': '#btnToggleComposerGrill',
+        'cockpit:checkPluginUpdateBtn': '#checkPluginUpdateBtn',
+        'cockpit:openChangelogBtn': '#openChangelogBtn',
+      });
 
-    await snapCockpit('cockpit_auto_ws');
+      await snapCockpit('cockpit_auto_ws');
 
-    // Switch workspace indicator to Vite
-    await cdp.evaluate(() => { window.__showcaseWsMode = 'vite'; window.__applyCleanShowcase?.(); });
-    await snapCockpit('cockpit_vite_ws');
+      // Switch workspace indicator to Vite
+      await cdp.evaluate(() => { window.__showcaseWsMode = 'vite'; window.__applyCleanShowcase?.(); });
+      await snapCockpit('cockpit_vite_ws');
 
-    // Composer states
-    await snapCockpit('cockpit_composer_empty');
-    await cdp.evaluate(() => {
-      const ta = document.getElementById('smartComposerInput');
-      if (ta) {
-        ta.focus();
-        ta.value = 'Проверь кэш конфига @file:packages/vite/src/node/config.ts';
-        ta.dispatchEvent(new Event('input', { bubbles: true }));
-      }
-    });
-    await snapCockpit('cockpit_composer_step1');
-    await cdp.evaluate(() => {
-      const ta = document.getElementById('smartComposerInput');
-      if (ta) {
-        ta.value = 'Проверь кэш конфига @file:packages/vite/src/node/config.ts и @file:packages/vite/src/node/server/index.ts';
-        ta.dispatchEvent(new Event('input', { bubbles: true }));
-      }
-      const typedEl = document.getElementById('composerMirrorTyped');
-      const ghostEl = document.getElementById('composerMirrorGhost');
-      if (typedEl) {
-        typedEl.textContent = 'Проверь кэш конфига @file:packages/vite/src/node/config.ts и @file:packages/vite/src/node/server/index.ts';
-      }
-      if (ghostEl) {
-        ghostEl.textContent = ' с учётом горячих перезагрузок и зависимостей плагинов';
-        ghostEl.style.opacity = '0.45';
-      }
-    });
-    await snapCockpit('cockpit_composer_ghost');
-    await cdp.evaluate(() => {
-      if (typeof toggleComposerGrillMe === 'function') toggleComposerGrillMe();
-    });
-    await snapCockpit('cockpit_composer_grill');
-    await cdp.evaluate(() => {
-      if (typeof toggleComposerGrillMe === 'function') toggleComposerGrillMe();
-      const typedEl = document.getElementById('composerMirrorTyped');
-      const ghostEl = document.getElementById('composerMirrorGhost');
-      if (typedEl) typedEl.textContent = '';
-      if (ghostEl) {
-        ghostEl.textContent = '';
-        ghostEl.style.opacity = '';
-      }
-      const ta = document.getElementById('smartComposerInput');
-      if (ta) { ta.value = ''; ta.dispatchEvent(new Event('input', { bubbles: true })); }
-    });
+      // Composer states
+      await snapCockpit('cockpit_composer_empty');
+      await cdp.evaluate(() => {
+        const ta = document.getElementById('smartComposerInput');
+        if (ta) {
+          ta.focus();
+          ta.value = 'Проверь кэш конфига @file:packages/vite/src/node/config.ts';
+          ta.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      });
+      await snapCockpit('cockpit_composer_step1');
+      await cdp.evaluate(() => {
+        const ta = document.getElementById('smartComposerInput');
+        if (ta) {
+          ta.value = 'Проверь кэш конфига @file:packages/vite/src/node/config.ts и @file:packages/vite/src/node/server/index.ts';
+          ta.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        const typedEl = document.getElementById('composerMirrorTyped');
+        const ghostEl = document.getElementById('composerMirrorGhost');
+        if (typedEl) {
+          typedEl.textContent = 'Проверь кэш конфига @file:packages/vite/src/node/config.ts и @file:packages/vite/src/node/server/index.ts';
+        }
+        if (ghostEl) {
+          ghostEl.textContent = ' с учётом горячих перезагрузок и зависимостей плагинов';
+          ghostEl.style.opacity = '0.45';
+        }
+      });
+      await snapCockpit('cockpit_composer_ghost');
+      await cdp.evaluate(() => {
+        if (typeof toggleComposerGrillMe === 'function') toggleComposerGrillMe();
+      });
+      await snapCockpit('cockpit_composer_grill');
+      await cdp.evaluate(() => {
+        if (typeof toggleComposerGrillMe === 'function') toggleComposerGrillMe();
+        const typedEl = document.getElementById('composerMirrorTyped');
+        const ghostEl = document.getElementById('composerMirrorGhost');
+        if (typedEl) typedEl.textContent = '';
+        if (ghostEl) {
+          ghostEl.textContent = '';
+          ghostEl.style.opacity = '';
+        }
+        const ta = document.getElementById('smartComposerInput');
+        if (ta) { ta.value = ''; ta.dispatchEvent(new Event('input', { bubbles: true })); }
+      });
 
-    // Presets & Behavior
-    await cdp.evaluate(async () => {
-      if (typeof setPanelFullTab === 'function') setPanelFullTab('behavior', { silent: true });
-      await new Promise((r) => setTimeout(r, 250));
-    });
-    await snapCockpit('cockpit_tab_behavior');
-    await cdp.evaluate(async () => {
-      if (typeof applyUnifiedPreset === 'function') applyUnifiedPreset('eco');
-      await new Promise((r) => setTimeout(r, 220));
-    });
-    await snapCockpit('cockpit_preset_eco');
-    await cdp.evaluate(async () => {
-      if (typeof applyUnifiedPreset === 'function') applyUnifiedPreset('turbo');
-      await new Promise((r) => setTimeout(r, 220));
-    });
-    await snapCockpit('cockpit_preset_turbo');
-    await cdp.evaluate(async () => {
-      if (typeof applyUnifiedPreset === 'function') applyUnifiedPreset('balance');
-      await new Promise((r) => setTimeout(r, 180));
-    });
+      // Presets & Behavior
+      await cdp.evaluate(async () => {
+        if (typeof setPanelFullTab === 'function') setPanelFullTab('behavior', { silent: true });
+        await new Promise((r) => setTimeout(r, 250));
+      });
+      await snapCockpit('cockpit_tab_behavior');
+      await cdp.evaluate(async () => {
+        if (typeof applyUnifiedPreset === 'function') applyUnifiedPreset('eco');
+        await new Promise((r) => setTimeout(r, 220));
+      });
+      await snapCockpit('cockpit_preset_eco');
+      await cdp.evaluate(async () => {
+        if (typeof applyUnifiedPreset === 'function') applyUnifiedPreset('turbo');
+        await new Promise((r) => setTimeout(r, 220));
+      });
+      await snapCockpit('cockpit_preset_turbo');
+      await cdp.evaluate(async () => {
+        if (typeof applyUnifiedPreset === 'function') applyUnifiedPreset('balance');
+        await new Promise((r) => setTimeout(r, 180));
+      });
 
-    // Economy tab
-    await cdp.evaluate(async () => {
-      if (typeof setPanelFullTab === 'function') setPanelFullTab('economy', { silent: true });
-      await new Promise((r) => setTimeout(r, 250));
-    });
-    await collectCockpitRects({
-      'cockpit:economyCardCenter': '#swarmTelemetryCard',
-    });
-    await snapCockpit('cockpit_tab_economy');
+      // Economy tab
+      await cdp.evaluate(async () => {
+        if (typeof setPanelFullTab === 'function') setPanelFullTab('economy', { silent: true });
+        await new Promise((r) => setTimeout(r, 250));
+      });
+      await collectCockpitRects({
+        'cockpit:economyCardCenter': '#swarmTelemetryCard',
+      });
+      await snapCockpit('cockpit_tab_economy');
 
-    // Hardware tab
-    await cdp.evaluate(async () => {
-      if (typeof setPanelFullTab === 'function') setPanelFullTab('hardware', { silent: true });
-      await new Promise((r) => setTimeout(r, 280));
-    });
-    await collectCockpitRects({
-      'cockpit:ramLiveUnitCard': '#ramLiveUnitCard',
-      'cockpit:gpuLiveUnitCard': '#gpuLiveUnitCard',
-      'cockpit:cpuLiveUnitCard': '#cpuLiveUnitCard',
-      'cockpit:hwQuickActionsBar': '#hwQuickActionsBar',
-      'cockpit:hwCalibrateBtn': '#hwQuickActionsBar [data-action="autoCalibrateHardware"]',
-      'cockpit:hwEnginesSectionBtn': '#hwEnginesSection .tune-section-head',
-    });
-    await snapCockpit('cockpit_tab_hardware');
-    await cdp.evaluate(async () => {
-      if (typeof toggleInlineSection === 'function') toggleInlineSection('hwEnginesSection');
-      await new Promise((r) => setTimeout(r, 200));
-    });
-    await snapCockpit('cockpit_hw_engines');
+      // Hardware tab
+      await cdp.evaluate(async () => {
+        if (typeof setPanelFullTab === 'function') setPanelFullTab('hardware', { silent: true });
+        await new Promise((r) => setTimeout(r, 280));
+      });
+      await collectCockpitRects({
+        'cockpit:ramLiveUnitCard': '#ramLiveUnitCard',
+        'cockpit:gpuLiveUnitCard': '#gpuLiveUnitCard',
+        'cockpit:cpuLiveUnitCard': '#cpuLiveUnitCard',
+        'cockpit:hwQuickActionsBar': '#hwQuickActionsBar',
+        'cockpit:hwCalibrateBtn': '#hwQuickActionsBar [data-action="autoCalibrateHardware"]',
+        'cockpit:hwEnginesSectionBtn': '#hwEnginesSection .tune-section-head',
+      });
+      await snapCockpit('cockpit_tab_hardware');
+      await cdp.evaluate(async () => {
+        if (typeof toggleInlineSection === 'function') toggleInlineSection('hwEnginesSection');
+        await new Promise((r) => setTimeout(r, 200));
+      });
+      await snapCockpit('cockpit_hw_engines');
 
-    // Guard drawers
-    await cdp.evaluate(async () => {
-      if (typeof setPanelFullTab === 'function') setPanelFullTab('cockpit', { silent: true });
-      if (typeof toggleGuardTab === 'function') toggleGuardTab('full:shield');
-      await new Promise((r) => setTimeout(r, 240));
-    });
-    await snapCockpit('cockpit_guard_shield');
-    await cdp.evaluate(async () => {
-      if (typeof toggleGuardTab === 'function') toggleGuardTab('full:shield');
-      if (typeof toggleSetupDoctor === 'function') toggleSetupDoctor();
-      await new Promise((r) => setTimeout(r, 240));
-    });
-    await snapCockpit('cockpit_guard_doctor');
-    await cdp.evaluate(async () => {
-      if (typeof closeSetupDoctor === 'function') {
-        closeSetupDoctor({ immediate: true });
-      } else if (typeof toggleSetupDoctor === 'function') {
-        const docBox = document.getElementById('setupDoctorBox');
-        if (docBox && docBox.style.display !== 'none') toggleSetupDoctor();
-      } else {
-        const docBox = document.getElementById('setupDoctorBox');
-        if (docBox) docBox.style.display = 'none';
-      }
-      await new Promise((r) => setTimeout(r, 60));
-    });
+      // Guard drawers
+      await cdp.evaluate(async () => {
+        if (typeof setPanelFullTab === 'function') setPanelFullTab('cockpit', { silent: true });
+        if (typeof toggleGuardTab === 'function') toggleGuardTab('full:shield');
+        await new Promise((r) => setTimeout(r, 240));
+      });
+      await snapCockpit('cockpit_guard_shield');
+      await cdp.evaluate(async () => {
+        if (typeof toggleGuardTab === 'function') toggleGuardTab('full:shield');
+        if (typeof toggleSetupDoctor === 'function') toggleSetupDoctor();
+        await new Promise((r) => setTimeout(r, 240));
+      });
+      await snapCockpit('cockpit_guard_doctor');
+      await cdp.evaluate(async () => {
+        if (typeof closeSetupDoctor === 'function') {
+          closeSetupDoctor({ immediate: true });
+        } else if (typeof toggleSetupDoctor === 'function') {
+          const docBox = document.getElementById('setupDoctorBox');
+          if (docBox && docBox.style.display !== 'none') toggleSetupDoctor();
+        } else {
+          const docBox = document.getElementById('setupDoctorBox');
+          if (docBox) docBox.style.display = 'none';
+        }
+        await new Promise((r) => setTimeout(r, 60));
+      });
 
-    // Bugs & Memory
-    await cdp.evaluate(async () => {
-      if (typeof setPanelFullTab === 'function') setPanelFullTab('bugs', { silent: true });
-      await new Promise((r) => setTimeout(r, 260));
-    });
-    await collectCockpitRects({
-      'cockpit:bugsMainCenter': '.window-body',
-    });
-    await snapCockpit('cockpit_tab_bugs');
+      // Bugs & Memory
+      await cdp.evaluate(async () => {
+        if (typeof setPanelFullTab === 'function') setPanelFullTab('bugs', { silent: true });
+        await new Promise((r) => setTimeout(r, 260));
+      });
+      await collectCockpitRects({
+        'cockpit:bugsMainCenter': '.window-body',
+      });
+      await snapCockpit('cockpit_tab_bugs');
 
-    await cdp.evaluate(async () => {
-      if (typeof setPanelFullTab === 'function') setPanelFullTab('memory', { silent: true });
-      await new Promise((r) => setTimeout(r, 260));
-    });
-    await snapCockpit('cockpit_tab_memory');
+      await cdp.evaluate(async () => {
+        if (typeof setPanelFullTab === 'function') setPanelFullTab('memory', { silent: true });
+        await new Promise((r) => setTimeout(r, 260));
+      });
+      await snapCockpit('cockpit_tab_memory');
 
-    // Settings, Safety accordion, EN/RU switch, Scale
-    await cdp.evaluate(async () => {
-      if (typeof setPanelFullTab === 'function') setPanelFullTab('settings', { silent: true });
-      await new Promise((r) => setTimeout(r, 260));
-    });
-    await collectCockpitRects({
-      'cockpit:settingsLanguageGroup': '#settingsLanguageGroup',
-      'cockpit:langRuBtn': '#settingsLanguageGroup [data-lang="ru"]',
-      'cockpit:langEnBtn': '#settingsLanguageGroup [data-lang="en"]',
-      'cockpit:safetyPresetGroup': '#safetyPresetGroup',
-      'cockpit:safetyContoursBtn': '#safetyContoursSection .tune-section-head',
-    });
-    await snapCockpit('cockpit_tab_settings');
+      await captureSettingsCockpitSequence({ cdp, collectCockpitRects, snapCockpit });
 
-    await cdp.evaluate(async () => {
-      if (typeof toggleInlineSection === 'function') toggleInlineSection('safetyContoursSection');
-      await new Promise((r) => setTimeout(r, 220));
-    });
-    await snapCockpit('cockpit_safety_open');
-
-    await cdp.evaluate(async () => {
-      if (typeof toggleInlineSection === 'function') toggleInlineSection('safetyContoursSection');
-      if (typeof setUiLanguage === 'function') await setUiLanguage('en');
-      await new Promise((r) => setTimeout(r, 300));
-    });
-    await snapCockpit('cockpit_settings_en');
-
-    await cdp.evaluate(async () => {
-      if (typeof setUiLanguage === 'function') await setUiLanguage('ru');
-      if (typeof applyPanelUiScaleDom === 'function') applyPanelUiScaleDom('115', false);
-      await new Promise((r) => setTimeout(r, 260));
-    });
-    await snapCockpit('cockpit_scale_115');
-    await cdp.evaluate(async () => {
-      if (typeof applyPanelUiScaleDom === 'function') applyPanelUiScaleDom('auto', false);
-      if (typeof setPanelFullTab === 'function') setPanelFullTab('cockpit', { silent: true });
-      await new Promise((r) => setTimeout(r, 220));
-    });
-
-    // Update toast & Changelog modal
-    await cdp.evaluate(() => {
-      const toast = document.getElementById('pluginUpdateToast');
-      const toastTxt = document.getElementById('pluginUpdateToastText');
-      if (toast && toastTxt) {
-        toastTxt.textContent = 'Установлена актуальная версия v4.11.3 ✓';
-        toast.style.display = 'flex';
-      }
-    });
-    await snapCockpit('cockpit_update_toast');
-    await cdp.evaluate(async () => {
-      const toast = document.getElementById('pluginUpdateToast');
-      if (toast) toast.style.display = 'none';
-      if (typeof openChangelogModal === 'function') openChangelogModal();
-      await new Promise((r) => setTimeout(r, 280));
-    });
-    await snapCockpit('cockpit_changelog_modal');
-    await cdp.evaluate(() => {
-      const ov = document.getElementById('changelogModalOverlay');
-      if (ov) ov.style.display = 'none';
-    });
+      // Update toast & Changelog modal
+      await cdp.evaluate(() => {
+        const toast = document.getElementById('pluginUpdateToast');
+        const toastTxt = document.getElementById('pluginUpdateToastText');
+        if (toast && toastTxt) {
+          toastTxt.textContent = 'Установлена актуальная версия v4.11.3 ✓';
+          toast.style.display = 'flex';
+        }
+      });
+      await snapCockpit('cockpit_update_toast');
+      await cdp.evaluate(async () => {
+        const toast = document.getElementById('pluginUpdateToast');
+        if (toast) toast.style.display = 'none';
+        if (typeof openChangelogModal === 'function') openChangelogModal();
+        await new Promise((r) => setTimeout(r, 280));
+      });
+      await snapCockpit('cockpit_changelog_modal');
+      await cdp.evaluate(() => {
+        const ov = document.getElementById('changelogModalOverlay');
+        if (ov) ov.style.display = 'none';
+      });
+    }
 
     // =========================================================================
     // СЕРИЯ Б: ЖИВАЯ КАРТА ПРОЕКТА НА D:\ag-mega-bench\vite (1440x840)
@@ -901,6 +1066,20 @@ async function main() {
       };
     }, VITE_REPO);
 
+    const clips = {};
+    const clipsOnly = clipsOnlyMode;
+    if (existingManifest?.clips) Object.assign(clips, existingManifest.clips);
+
+    const snapMap = async (key) => {
+      if (clipsOnly) return;
+      await sleep(220);
+      const relPath = `states/${key}.png`;
+      await capturePng(cdp, path.join(OUT_ROOT, relPath));
+      states[key] = relPath;
+    };
+
+    let hubInfo = null;
+    if (shouldCaptureMapStates) {
     await collectCockpitRects({
       'map:pgLevelFoldersBtn': '#pgLevelFoldersBtn',
       'map:pgLevelFilesBtn': '#pgLevelFilesBtn',
@@ -914,22 +1093,6 @@ async function main() {
       'map:pgLimitSelect': '#pgLimitSelect',
     });
 
-    const clips = {};
-    const clipsOnly = clipsOnlyMode;
-    const manifestPath = path.join(OUT_ROOT, 'manifest.json');
-    const existingManifest = (clipsOnly || statesOnlyMode) && fs.existsSync(manifestPath)
-      ? JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
-      : null;
-    if (existingManifest?.clips) Object.assign(clips, existingManifest.clips);
-
-    const snapMap = async (key) => {
-      if (clipsOnly) return;
-      await sleep(220);
-      const relPath = `states/${key}.png`;
-      await capturePng(cdp, path.join(OUT_ROOT, relPath));
-      states[key] = relPath;
-    };
-
     await snapMap('map_folders');
 
     // Files level
@@ -940,47 +1103,12 @@ async function main() {
     await snapMap('map_files_wide');
 
     // Focus hub packages/vite/src/node/config.ts + compute exact screen coords
-    const hubInfo = await cdp.evaluate(() => {
-      const nodes = (pgState.nodes || []).filter((n) => !n.isFolder);
-      const hub =
-        nodes.find((n) => /packages\/vite\/src\/node\/config\.ts$/i.test(n.id || '')) ||
-        nodes.find((n) => /config\.ts$/i.test(n.id || '')) ||
-        [...nodes].sort((a, b) => ((b.inDeg || 0) + (b.outDeg || 0)) - ((a.inDeg || 0) + (a.outDeg || 0)))[0];
-      if (!hub) return null;
-      pgState.camX = hub.x - 40;
-      pgState.camY = hub.y;
-      pgState.camScale = Math.min(2.35, Math.max(1.65, (pgState.camScale || 1) * 1.9));
-      if (typeof pgSelectNode === 'function') pgSelectNode(hub.id);
-      const sx = (hub.x - pgState.camX) * pgState.camScale + pgState.width / 2;
-      const sy = (hub.y - pgState.camY) * pgState.camScale + pgState.height / 2;
-      if (typeof pgUpdateHoverTooltip === 'function') pgUpdateHoverTooltip(hub, sx, sy);
-      if (typeof pgDrawGraph === 'function') pgDrawGraph();
-      const cr = document.getElementById('projectGraphCanvas')?.getBoundingClientRect();
-      return {
-        hubId: hub.id,
-        inDeg: hub.inDeg || 0,
-        outDeg: hub.outDeg || 0,
-        screenRect: {
-          x: Math.round((cr?.left || 0) + sx - 24),
-          y: Math.round((cr?.top || 0) + sy - 24),
-          w: 48,
-          h: 48,
-          cx: Math.round((cr?.left || 0) + sx),
-          cy: Math.round((cr?.top || 0) + sy),
-        },
-      };
-    });
+    hubInfo = await cdp.evaluate(focusHubNodeInPage);
     if (hubInfo?.screenRect) rects['map:hubNodeScreen'] = hubInfo.screenRect;
     await snapMap('map_files_hub_tooltip');
 
     // Blast & Diff lens + add wave to cart
-    await cdp.evaluate(async (hubId) => {
-      if (typeof pgUpdateHoverTooltip === 'function') pgUpdateHoverTooltip(null, 0, 0);
-      if (typeof pgSetLens === 'function') await pgSetLens('blast');
-      await new Promise((r) => setTimeout(r, 450));
-      if (hubId && typeof pgSelectNode === 'function') pgSelectNode(hubId);
-      await new Promise((r) => setTimeout(r, 450));
-    }, hubInfo?.hubId || 'packages/vite/src/node/config.ts');
+    await cdp.evaluate(activateBlastLensAndSelectHubInPage, hubInfo?.hubId || 'packages/vite/src/node/config.ts');
     await collectCockpitRects({
       'map:pgAddBlastWaveToCart': '[data-action="pgAddBlastWaveToCart"]',
     });
@@ -1010,17 +1138,7 @@ async function main() {
     await snapMap('map_lens_hotspots');
 
     // Path A -> B lens
-    await cdp.evaluate(async () => {
-      const nodes = (pgState.nodes || []).filter((n) => !n.isFolder);
-      const fromN = nodes.find((n) => /cli\.ts$/i.test(n.id || '')) || nodes[0];
-      const toN = nodes.find((n) => /config\.ts$/i.test(n.id || '')) || nodes[Math.min(5, nodes.length - 1)];
-      if (fromN && toN) {
-        pgState.pathFrom = fromN.id;
-        pgState.pathTo = toN.id;
-      }
-      if (typeof pgSetLens === 'function') await pgSetLens('path');
-      await new Promise((r) => setTimeout(r, 650));
-    });
+    await cdp.evaluate(activatePathLensInPage, 650);
     await snapMap('map_lens_path');
 
     // Symbols AST call graph on server/index.ts
@@ -1034,17 +1152,7 @@ async function main() {
     });
     await snapMap('map_symbols_ast');
 
-    await cdp.evaluate(() => {
-      const nodes = pgState?.nodes || [];
-      const hub = [...nodes].sort((a, b) => ((b.inDeg || 0) + (b.outDeg || 0)) - ((a.inDeg || 0) + (a.outDeg || 0)))[0];
-      if (hub) {
-        pgState.camX = hub.x - 40;
-        pgState.camY = hub.y;
-        pgState.camScale = Math.min(2.4, (pgState.camScale || 1) * 1.85);
-        if (typeof pgSelectNode === 'function') pgSelectNode(hub.id);
-        if (typeof pgDrawGraph === 'function') pgDrawGraph();
-      }
-    });
+    await cdp.evaluate(focusTopSymbolNodeInPage);
     await snapMap('map_symbols_zoom');
 
     // Mega 1.5k nodes + WebGL2
@@ -1063,6 +1171,7 @@ async function main() {
       await new Promise((r) => setTimeout(r, 500));
     });
     await snapMap('map_mega_1500');
+    } // end shouldCaptureMapStates
 
     if (statesOnlyMode) {
       const mergedManifest = {
@@ -1143,11 +1252,7 @@ async function main() {
       onFrame: async (f, p) => {
         if (f === 84 && !blastSwitched) {
           blastSwitched = true;
-          await cdp.evaluate(async (hubId) => {
-            if (hubId && typeof pgSelectNode === 'function') pgSelectNode(hubId);
-            if (typeof pgSetLens === 'function') await pgSetLens('blast');
-            await new Promise((r) => setTimeout(r, 180));
-          }, mapAnchor.hubId);
+          await cdp.evaluate(activateClipOrbitBlastInPage, mapAnchor.hubId);
         }
         await cdp.evaluate((st, pVal, frameIdx) => {
           const ease = (u) => (u >= 1 ? 1 : 1 - Math.pow(1 - Math.max(0, Math.min(1, u)), 3));
@@ -1187,14 +1292,7 @@ async function main() {
             await new Promise((r) => setTimeout(r, 250));
           });
         } else if (f === 104) {
-          await cdp.evaluate(async () => {
-            const nodes = (pgState.nodes || []).filter((n) => !n.isFolder);
-            const fromN = nodes.find((n) => /cli\.ts$/i.test(n.id || '')) || nodes[0];
-            const toN = nodes.find((n) => /config\.ts$/i.test(n.id || '')) || nodes[Math.min(5, nodes.length - 1)];
-            if (fromN && toN) { pgState.pathFrom = fromN.id; pgState.pathTo = toN.id; }
-            if (typeof pgSetLens === 'function') await pgSetLens('path');
-            await new Promise((r) => setTimeout(r, 250));
-          });
+          await cdp.evaluate(activatePathLensInPage, 250);
         }
         await cdp.evaluate((st, pVal) => {
           pgState.camX = st.baseX + Math.sin(pVal * Math.PI * 2) * 85;
@@ -1359,10 +1457,7 @@ async function main() {
     } catch (khCloseErr) {
       console.warn('[capture-showcase-8m-media] knowledgeHub.close failed:', khCloseErr?.message || khCloseErr);
     }
-    for (const [k, v] of Object.entries(prevEnv)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
+    restoreCaptureEnv(process.env, prevEnv);
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 120 });
     } catch (rmErr) {
