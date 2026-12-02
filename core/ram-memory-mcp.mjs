@@ -165,8 +165,9 @@ const MAX_REGISTERED_WORKSPACES = 32;
 const MAX_GPU_WARM_COOLDOWN = 64;
 const registeredWorkspaces = new Map();
 const gpuWarmCooldown = new Map();
-const activeGpuWarmTimers = new Set();
+const activeGpuWarmTimers = new Map();
 const debouncedReindexTimers = new Map();
+const activeAsyncJobChildren = new Set();
 let daemonShuttingDown = false;
 let activeChatIpcCount = 0;
 let ipcPort = 0;
@@ -410,11 +411,73 @@ export function getRegisteredWorkspacesSnapshotForTest() {
   };
 }
 
+function pruneEvictedWorkspacesState(target = 'all') {
+  const isAll = !target || target === 'all';
+  let changed = false;
+  if (isAll) {
+    if (registeredWorkspaces.size > 0) changed = true;
+    registeredWorkspaces.clear();
+    gpuWarmCooldown.clear();
+    if (latestActiveWorkspace) {
+      latestActiveWorkspace = '';
+      changed = true;
+    }
+    for (const t of debouncedReindexTimers.values()) {
+      try { clearTimeout(t); } catch {}
+    }
+    debouncedReindexTimers.clear();
+    for (const t of activeGpuWarmTimers.keys()) {
+      try { clearTimeout(t); } catch {}
+    }
+    activeGpuWarmTimers.clear();
+  } else {
+    const wsKey = normWsKey(target);
+    if (registeredWorkspaces.delete(wsKey)) changed = true;
+    gpuWarmCooldown.delete(wsKey);
+    if (latestActiveWorkspace && normWsKey(latestActiveWorkspace) === wsKey) {
+      const remaining = Array.from(registeredWorkspaces.values());
+      latestActiveWorkspace = remaining.length > 0 ? remaining[remaining.length - 1] : '';
+      changed = true;
+    }
+    const prefix = `${wsKey}::`;
+    for (const [k, t] of Array.from(debouncedReindexTimers.entries())) {
+      if (k.startsWith(prefix)) {
+        try { clearTimeout(t); } catch {}
+        debouncedReindexTimers.delete(k);
+      }
+    }
+    for (const [t, timerWsKey] of Array.from(activeGpuWarmTimers.entries())) {
+      if (timerWsKey === wsKey) {
+        try { clearTimeout(t); } catch {}
+        activeGpuWarmTimers.delete(t);
+      }
+    }
+  }
+  if (changed && ipcPort > 0 && !daemonShuttingDown) {
+    writeDaemonRegistration();
+  }
+}
+
+export function getDaemonTimersCountForTest() {
+  return {
+    gpuWarmTimers: activeGpuWarmTimers.size,
+    debouncedReindexTimers: debouncedReindexTimers.size,
+    asyncJobChildren: activeAsyncJobChildren.size,
+  };
+}
+
 function refreshBudgetFromState() {
   const st = loadRamSettings();
   engine.sqliteKnowledgeEnabled = st.sqliteKnowledgeEnabled;
-  if (!st.enabled && engine.workspaces.size > 0) {
+  if (
+    !st.enabled &&
+    (engine.workspaces.size > 0 ||
+      registeredWorkspaces.size > 0 ||
+      activeGpuWarmTimers.size > 0 ||
+      debouncedReindexTimers.size > 0)
+  ) {
     engine.evict('all');
+    pruneEvictedWorkspacesState('all');
     if (ipcPort > 0) {
       writeDaemonRegistration();
     }
@@ -643,7 +706,7 @@ function scheduleBackgroundGpuWarm(wsPath, delayMs = 200, { bypassCooldown = fal
         localGpuNs.warmGgufModelsInHostRam().catch(() => {});
       }, 1800);
       if (typeof hostTimer?.unref === 'function') hostTimer.unref();
-      activeGpuWarmTimers.add(hostTimer);
+      activeGpuWarmTimers.set(hostTimer, key);
     }
 
     const timer = setTimeout(async () => {
@@ -670,7 +733,7 @@ function scheduleBackgroundGpuWarm(wsPath, delayMs = 200, { bypassCooldown = fal
       } catch {}
     }, delayMs);
     if (typeof timer.unref === 'function') timer.unref();
-    activeGpuWarmTimers.add(timer);
+    activeGpuWarmTimers.set(timer, key);
   } catch {}
 }
 
@@ -1030,6 +1093,7 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
       maxNodes: body.maxNodes,
       includeTests: body.includeTests,
       includeDocs: body.includeDocs,
+      ...(body.includeWorktrees !== undefined ? { includeWorktrees: Boolean(body.includeWorktrees) } : {}),
       startWatcher: !isEphemeral,
       source: 'ram_daemon',
     });
@@ -1158,7 +1222,8 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
         seen.add(rel);
         merged.push({
           file: rel,
-          score: Math.min(1, score),
+          score: Number(Math.min(0.78, Math.max(0, score)).toFixed(4)),
+          source: cm?.source || 'symbol_card',
           startLine: Number(cm?.startLine || cm?.line || 1) || 1,
           endLine: Number(cm?.endLine || (cm?.startLine ? Number(cm.startLine) + 35 : 45)) || 45,
         });
@@ -1263,10 +1328,13 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
       target: hybridRes.results[0]?.file || path.basename(wsPath),
       latencyMs: hybridRes.rerankElapsedMs || 0.7,
     });
+    const hasTrueGpuSemantic = semanticFiles.some((sf) => sf && sf.source !== 'symbol_card');
     const rerankTag = hybridRes.usedRerank ? ' + CPU-Rerank' : '';
-    const label = hybridRes.usedSemantic
+    const label = hybridRes.usedSemantic && hasTrueGpuSemantic
       ? `⚡ [RAM + GPU${rerankTag} Hybrid Gold Context (${ws.files.size} files | BM25F + Qwen3 RRF)]`
-      : `⚡ [RAM Gold Context (${ws.files.size} files in RAM)]`;
+      : (hybridRes.usedSemantic
+          ? `⚡ [RAM + Symbol Cards${rerankTag} Gold Context (${ws.files.size} files)]`
+          : `⚡ [RAM Gold Context (${ws.files.size} files in RAM)]`);
     const egoHint = targetEngine.getEgoGraphHintForResults(wsPath, hybridRes.results, query);
     const repoGraphLine = egoHint?.edgesFound > 0 && egoHint.formattedHint ? `\n${egoHint.formattedHint}` : '';
     const baseHint = `${label}\n${hybridRes.formatted.slice(0, 1500)}${repoGraphLine}`;
@@ -1973,9 +2041,31 @@ function startIpcServer() {
   ipcServer.unref();
 }
 
+function killAsyncJobChildTree(entry) {
+  if (!entry?.child) return;
+  const { child, platform = process.platform, killFn = process.kill, spawnFn = spawn } = entry;
+  const isPosix = platform !== 'win32';
+  const noopErr = () => {};
+  try {
+    if (platform === 'win32' && child.pid) {
+      const killer = spawnFn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+      try { killer?.on?.('error', noopErr); } catch {}
+      if (typeof killer?.unref === 'function') killer.unref();
+    } else if (isPosix && child.pid) {
+      try {
+        killFn(-child.pid, 'SIGKILL');
+      } catch {
+        try { child.kill('SIGKILL'); } catch {}
+      }
+    } else {
+      child.kill('SIGKILL');
+    }
+  } catch {}
+}
+
 export function cleanupDaemonFile(daemonInfoFile = getDaemonInfoFile(), { lockMaxWaitMs } = {}) {
   daemonShuttingDown = true;
-  for (const t of activeGpuWarmTimers) {
+  for (const t of activeGpuWarmTimers.keys()) {
     try { clearTimeout(t); } catch {}
   }
   activeGpuWarmTimers.clear();
@@ -1983,6 +2073,10 @@ export function cleanupDaemonFile(daemonInfoFile = getDaemonInfoFile(), { lockMa
     try { clearTimeout(t); } catch {}
   }
   debouncedReindexTimers.clear();
+  for (const entry of Array.from(activeAsyncJobChildren)) {
+    activeAsyncJobChildren.delete(entry);
+    killAsyncJobChildTree(entry);
+  }
   try {
     loadedSentinel?.stopDaemonLoop?.();
   } catch {}
@@ -2028,7 +2122,27 @@ export function cleanupDaemonFile(daemonInfoFile = getDaemonInfoFile(), { lockMa
         }
       );
     }
-  } catch {}
+  } catch {
+    // AUD-074: on lock contention, read targetFile without lock and stay conservative (>= 1) so shared Ollama VRAM is not unloaded
+    try {
+      if (existsSync(targetFile)) {
+        const cur = safeReadJsonSync(targetFile, () => null, { selfHeal: false });
+        const foreignLivePids = new Set();
+        const prevInst = cur?.instances && typeof cur.instances === 'object' ? cur.instances : {};
+        for (const v of Object.values(prevInst)) {
+          if (v && Number(v.pid) !== process.pid && isPidAlive(v.pid)) {
+            foreignLivePids.add(Number(v.pid));
+          }
+        }
+        if (cur && cur.pid && Number(cur.pid) !== process.pid && isPidAlive(cur.pid)) {
+          foreignLivePids.add(Number(cur.pid));
+        }
+        remainingLiveCount = Math.max(foreignLivePids.size, 1);
+      }
+    } catch {
+      remainingLiveCount = existsSync(targetFile) ? 1 : 0;
+    }
+  }
   try {
     engine.evict('all');
     ipcServer.closeAllConnections?.();
@@ -2043,22 +2157,39 @@ export function cleanupDaemonFile(daemonInfoFile = getDaemonInfoFile(), { lockMa
 export async function handleMcpDaemonExit({
   cleanupFn = cleanupDaemonFile,
   unloadFn = unloadModelsOnAppExit,
+  shutdownCpuPoolFn = shutdownCpuPool,
+  sentinelRef = loadedSentinel,
+  sentinelWaitMs = 600,
   timeoutMs = 1800,
   closeAgents = true,
 } = {}) {
   if (cleanupFn === cleanupDaemonFile) {
     daemonShuttingDown = true;
   }
+  // SEAM-009: stop and preempt BackgroundSentinel before closing SQLite or unloading Ollama VRAM
   try {
-    loadedSentinel?.stopDaemonLoop?.();
+    sentinelRef?.stopDaemonLoop?.();
+    sentinelRef?.preempt?.('daemon_shutdown');
+    if (typeof sentinelRef?.waitForIdlePass === 'function') {
+      await sentinelRef.waitForIdlePass(sentinelWaitMs);
+    } else if (sentinelRef?._passLockChain && typeof sentinelRef._passLockChain.then === 'function') {
+      let waitTimer = null;
+      await Promise.race([
+        sentinelRef._passLockChain.catch(() => {}),
+        new Promise((r) => {
+          waitTimer = setTimeout(r, Math.max(50, Number(sentinelWaitMs) || 600));
+          if (typeof waitTimer.unref === 'function') waitTimer.unref();
+        }),
+      ]).finally(() => {
+        if (waitTimer) clearTimeout(waitTimer);
+      });
+    }
   } catch {}
   const cleanupRes = cleanupFn() || { remainingLiveCount: 0 };
+  // SEAM-008: always await shared shutdownCpuPool promise unconditionally regardless of synchronously cleared slots
   try {
     setCpuPoolDaemonMode(false);
-    const poolStats = getCpuPoolStats();
-    if ((poolStats?.activeWorkers || 0) > 0 || (poolStats?.queuedJobs || 0) > 0) {
-      await shutdownCpuPool();
-    }
+    await shutdownCpuPoolFn();
   } catch {}
   try {
     await lspBridge.shutdownAll();
@@ -2533,6 +2664,8 @@ export function runMcpAsyncJobSubprocess(jobName, payload, overallTimeoutMs = 90
       windowsHide: true,
       ...(isPosix ? { detached: true } : {}),
     });
+    const childEntry = { child, platform, killFn, spawnFn };
+    activeAsyncJobChildren.add(childEntry);
 
     const noopErr = () => {};
     try { child.stdin?.on?.('error', noopErr); } catch {}
@@ -2540,6 +2673,7 @@ export function runMcpAsyncJobSubprocess(jobName, payload, overallTimeoutMs = 90
     try { child.stderr?.on?.('error', noopErr); } catch {}
 
     const finish = (res) => {
+      activeAsyncJobChildren.delete(childEntry);
       if (settled) return;
       settled = true;
       if (killTimer) clearTimeout(killTimer);
@@ -2547,21 +2681,8 @@ export function runMcpAsyncJobSubprocess(jobName, payload, overallTimeoutMs = 90
     };
 
     killTimer = setTimeout(() => {
-      try {
-        if (platform === 'win32' && child.pid) {
-          const killer = spawnFn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-          try { killer?.on?.('error', noopErr); } catch {}
-          if (typeof killer?.unref === 'function') killer.unref();
-        } else if (isPosix && child.pid) {
-          try {
-            killFn(-child.pid, 'SIGKILL');
-          } catch {
-            try { child.kill('SIGKILL'); } catch {}
-          }
-        } else {
-          child.kill('SIGKILL');
-        }
-      } catch {}
+      activeAsyncJobChildren.delete(childEntry);
+      killAsyncJobChildTree(childEntry);
       finish({
         ok: false,
         timedOut: true,
@@ -2806,6 +2927,7 @@ export async function executeMcpTool(name, args = {}, opts = {}) {
     case 'ram_stats': {
       if (args.evictTarget) {
         const ev = activeEngine.evict(args.evictTarget);
+        pruneEvictedWorkspacesState(args.evictTarget);
         return { text: canonicalizeJson({ evicted: ev, stats: activeEngine.getStats() }, 2), isError: false };
       }
       return { text: canonicalizeJson(activeEngine.getStats(), 2), isError: false };
@@ -2968,16 +3090,23 @@ export async function executeMcpTool(name, args = {}, opts = {}) {
       return { text: canonicalizeJson(res, 2), isError: !res.ok };
     }
     case 'mutation_guard_check': {
-      const maxMutants = safeArgs.maxMutants || 4;
-      const overallTimeoutMs = safeArgs.overallTimeoutMs || Math.min(120_000, Math.max(20_000, maxMutants * 16_000));
-      const res = await runMcpAsyncJobSubprocess(
+      const maxMutants = Math.max(1, Math.min(20, Math.floor(Number(safeArgs.maxMutants) || 4)));
+      const stepTimeoutMs = Math.max(1000, Math.min(30_000, Number(safeArgs.timeoutMs) || 15_000));
+      const explicitOverall = Number(safeArgs.overallTimeoutMs);
+      const overallTimeoutMs = (Number.isFinite(explicitOverall) && explicitOverall > 0)
+        ? Math.max(2000, Math.min(180_000, Math.round(explicitOverall)))
+        : Math.min(120_000, Math.max(20_000, (maxMutants + 1) * stepTimeoutMs + 4000));
+      const totalBudgetMs = Math.max(1500, overallTimeoutMs - 2500);
+      const runAsyncJob = typeof safeOpts.runAsyncJobFn === 'function' ? safeOpts.runAsyncJobFn : runMcpAsyncJobSubprocess;
+      const res = await runAsyncJob(
         'mutation_guard_check',
         {
           workspaceRoot: wsRoot,
           filePath: safeArgs.filePath || '',
           testFilePath: safeArgs.testFilePath || '',
           maxMutants,
-          timeoutMs: safeArgs.timeoutMs,
+          timeoutMs: stepTimeoutMs,
+          totalBudgetMs,
         },
         overallTimeoutMs
       );

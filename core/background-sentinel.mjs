@@ -799,6 +799,16 @@ function computeSetJaccard(a, b) {
   return union > 0 ? inter / union : 0;
 }
 
+const GIT_DIFF_MAX_BUFFER = 16 * 1024 * 1024;
+const GIT_DIFF_EXCLUDE_PATHSPECS = [
+  '--',
+  '.',
+  ':(exclude)*lock*',
+  ':(exclude)package-lock.json',
+  ':(exclude)pnpm-lock.yaml',
+  ':(exclude)yarn.lock',
+];
+
 function execFileWithAbort(bin, args, options = {}) {
   return new Promise((resolvePromise) => {
     let child = null;
@@ -810,6 +820,7 @@ function execFileWithAbort(bin, args, options = {}) {
           resolvePromise({
             ok: false,
             aborted,
+            errorCode: err.code || '',
             stdout: String(stdout || ''),
             stderr: String(stderr || ''),
             error: err.message || 'Process failed',
@@ -819,6 +830,7 @@ function execFileWithAbort(bin, args, options = {}) {
         resolvePromise({
           ok: true,
           aborted: false,
+          errorCode: '',
           stdout: String(stdout || ''),
           stderr: String(stderr || ''),
         });
@@ -828,6 +840,7 @@ function execFileWithAbort(bin, args, options = {}) {
       resolvePromise({
         ok: false,
         aborted: Boolean(options.signal?.aborted),
+        errorCode: err?.code || '',
         stdout: '',
         stderr: '',
         error: err.message || 'Spawn failed',
@@ -1011,6 +1024,7 @@ export class BackgroundSentinel {
     this.speculativeLruBytes = 0;
     this.daemonTimer = null;
     this.tickInFlight = false;
+    this._stopped = false;
     this.lastEmbedWatchdogTs = 0;
     this.embedWatchdogBackoffUntilTs = 0;
     this.embedWatchdogFailures = 0;
@@ -1128,27 +1142,46 @@ export class BackgroundSentinel {
     return { ws: null, filesMap: scanWorkspaceFilesFallback(absRoot) };
   }
 
-  _withPassLock(fn) {
+  _withPassLock(fn, { allowWhenStopped = false } = {}) {
+    if (this._stopped && !allowWhenStopped) {
+      return Promise.resolve({ ok: false, skipped: true, stopped: true });
+    }
     const prev = this._passLockChain || Promise.resolve();
     let release;
     const next = new Promise((res) => { release = res; });
     this._passLockChain = prev.then(() => next, () => next);
-    return prev.then(
-      async () => {
-        try {
-          return await fn();
-        } finally {
-          release();
+    const runLocked = async () => {
+      try {
+        if (this._stopped && !allowWhenStopped) {
+          return { ok: false, skipped: true, stopped: true };
         }
-      },
-      async () => {
-        try {
-          return await fn();
-        } finally {
-          release();
-        }
+        return await fn();
+      } finally {
+        release();
       }
-    );
+    };
+    return prev.then(runLocked, runLocked);
+  }
+
+  _isP0Blocked(opts = {}) {
+    return !opts?.force && (this.p0LeaseUntilTs > Date.now() || (!opts?.httpJsonFn && isForegroundGpuLeaseActive()));
+  }
+
+  async waitForIdlePass(timeoutMs = 600) {
+    const chain = this._passLockChain;
+    if (!chain || typeof chain.then !== 'function') return;
+    let timer = null;
+    try {
+      await Promise.race([
+        chain.catch(() => {}),
+        new Promise((res) => {
+          timer = setTimeout(res, Math.max(25, Number(timeoutMs) || 600));
+          if (typeof timer.unref === 'function') timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   _beginWorking(taskRu, abortController = null, taskEn = '') {
@@ -1669,7 +1702,10 @@ export class BackgroundSentinel {
 
     const absRoot = resolve(wsPath || process.cwd());
     const wsState = this._getOrCreateWsState(absRoot);
-    if (!opts.force && (this.p0LeaseUntilTs > Date.now() || (!opts.httpJsonFn && isForegroundGpuLeaseActive()))) {
+    if (this._stopped && !opts.force) {
+      return { ok: false, skipped: true, stopped: true, findings: [] };
+    }
+    if (this._isP0Blocked(opts)) {
       return { ok: true, skipped: true, skippedP0Lease: true, findings: [] };
     }
     if (!opts.httpJsonFn && !opts.force) {
@@ -1680,32 +1716,68 @@ export class BackgroundSentinel {
       }
     }
     let rawDiff = typeof opts.diffTextOverride === 'string' ? opts.diffTextOverride : '';
+    let gitDiffAttempted = false;
+    let gitDiffOk = false;
+    let gitDiffAborted = false;
+    let gitDiffError = '';
 
-    if (!rawDiff && existsSync(join(absRoot, '.git'))) {
-      const headRes = await execFileWithAbort('git', ['-c', 'core.quotepath=false', '--no-pager', 'diff', '-U2', '--no-color', 'HEAD'], {
+    if (!rawDiff && (existsSync(join(absRoot, '.git')) || typeof opts.execFileFn === 'function')) {
+      const runExecFile = typeof opts.execFileFn === 'function' ? opts.execFileFn : execFileWithAbort;
+      const diffAc = new AbortController();
+      this.activeAbortControllers.add(diffAc);
+      const gitOpts = {
         cwd: absRoot,
         timeout: 2500,
-        maxBuffer: 2 * 1024 * 1024,
+        maxBuffer: GIT_DIFF_MAX_BUFFER,
         windowsHide: true,
-      });
-      rawDiff = headRes.ok && headRes.stdout.trim() ? headRes.stdout : '';
-      if (!rawDiff) {
-        const cachedRes = await execFileWithAbort('git', ['-c', 'core.quotepath=false', '--no-pager', 'diff', '-U2', '--no-color', '--cached'], {
-          cwd: absRoot,
-          timeout: 2500,
-          maxBuffer: 2 * 1024 * 1024,
-          windowsHide: true,
-        });
-        rawDiff = cachedRes.ok && cachedRes.stdout.trim() ? cachedRes.stdout : '';
+        signal: diffAc.signal,
+        onChildSpawn: (child) => {
+          if (child) this.activeChildProcs.add(child);
+        },
+        onChildExit: (child) => {
+          if (child) this.activeChildProcs.delete(child);
+        },
+      };
+      const diffArgVariants = [
+        ['-c', 'core.quotepath=false', '--no-pager', 'diff', '-U2', '--no-color', 'HEAD', ...GIT_DIFF_EXCLUDE_PATHSPECS],
+        ['-c', 'core.quotepath=false', '--no-pager', 'diff', '-U2', '--no-color', '--cached', ...GIT_DIFF_EXCLUDE_PATHSPECS],
+        ['-c', 'core.quotepath=false', '--no-pager', 'diff', '-U2', '--no-color', ...GIT_DIFF_EXCLUDE_PATHSPECS],
+      ];
+      try {
+        gitDiffAttempted = true;
+        for (const args of diffArgVariants) {
+          if (diffAc.signal.aborted || (this._stopped && !opts.force)) {
+            gitDiffAborted = true;
+            break;
+          }
+          const res = await runExecFile('git', args, gitOpts);
+          if (res?.aborted || diffAc.signal.aborted) {
+            gitDiffAborted = true;
+            break;
+          }
+          if (res?.ok) {
+            gitDiffOk = true;
+            if (typeof res.stdout === 'string' && res.stdout.trim()) {
+              rawDiff = res.stdout;
+              break;
+            }
+          } else if (res?.error) {
+            gitDiffError = res.error;
+          }
+        }
+      } finally {
+        this.activeAbortControllers.delete(diffAc);
       }
-      if (!rawDiff) {
-        const idxRes = await execFileWithAbort('git', ['-c', 'core.quotepath=false', '--no-pager', 'diff', '-U2', '--no-color'], {
-          cwd: absRoot,
-          timeout: 2500,
-          maxBuffer: 2 * 1024 * 1024,
-          windowsHide: true,
-        });
-        if (idxRes.ok) rawDiff = idxRes.stdout;
+      if (gitDiffAborted) {
+        return { ok: false, aborted: true, findings: [] };
+      }
+      if (gitDiffAttempted && !gitDiffOk) {
+        return {
+          ok: false,
+          gitDiffFailed: true,
+          error: gitDiffError || 'git diff failed',
+          findings: [],
+        };
       }
     }
 
@@ -1765,6 +1837,14 @@ export class BackgroundSentinel {
       }
       neighborContracts = contractLines.join('\n').slice(0, 1800);
     } catch {}
+
+    // AUD-416: re-check P0 lease and stop flag immediately before GPU inference after async git/file steps
+    if (this._stopped && !opts.force) {
+      return { ok: false, skipped: true, stopped: true, findings: [] };
+    }
+    if (this._isP0Blocked(opts)) {
+      return { ok: true, skipped: true, skippedP0Lease: true, findings: [] };
+    }
 
     const ac = new AbortController();
     this._beginWorking('Локальный BugBot: проверка git diff', ac, 'Local BugBot: reviewing git diff');
@@ -1827,7 +1907,10 @@ export class BackgroundSentinel {
 
     const absRoot = resolve(wsPath || process.cwd());
     const wsState = this._getOrCreateWsState(absRoot);
-    if (!opts.force && (this.p0LeaseUntilTs > Date.now() || (!opts.httpJsonFn && isForegroundGpuLeaseActive()))) {
+    if (this._stopped && !opts.force) {
+      return { ok: false, skipped: true, stopped: true, indexedNow: 0 };
+    }
+    if (this._isP0Blocked(opts)) {
       return { ok: true, skipped: true, skippedP0Lease: true, indexedNow: 0 };
     }
     if (!opts.httpJsonFn && !opts.force) {
@@ -1915,6 +1998,14 @@ export class BackgroundSentinel {
       };
     }
 
+    // AUD-416: re-check P0 lease and stop flag immediately before GPU Symbol Cards inference
+    if (this._stopped && !opts.force) {
+      return { ok: false, skipped: true, stopped: true, indexedNow: 0 };
+    }
+    if (this._isP0Blocked(opts)) {
+      return { ok: true, skipped: true, skippedP0Lease: true, indexedNow: 0 };
+    }
+
     const ac = new AbortController();
     this._beginWorking(
       `Индексация паспортов модулей (${batch[0].relPath})`,
@@ -1930,7 +2021,7 @@ export class BackgroundSentinel {
 
     try {
       for (const item of batch) {
-        if (ac.signal.aborted) {
+        if (ac.signal.aborted || (this._stopped && !opts.force) || this._isP0Blocked(opts)) {
           aborted = true;
           break;
         }
@@ -2049,9 +2140,13 @@ export class BackgroundSentinel {
         if (ruLow.includes(stem)) score += 2.2;
       }
       if (score > 0) {
+        // SEAM-011: calibrate additive lexical score into [0, 0.78] so it never saturates to 1.0 cosine similarity
+        const calibratedScore = Number(Math.min(0.78, 0.35 + score * 0.04).toFixed(4));
         scored.push({
           file,
-          score: Number(score.toFixed(2)),
+          score: calibratedScore,
+          rawScore: Number(score.toFixed(2)),
+          source: 'symbol_card',
           purposeRu: String(card.purposeRu || ''),
           purposeEn: String(card.purposeEn || ''),
           keyContracts: String(card.keyContracts || ''),
@@ -2059,7 +2154,7 @@ export class BackgroundSentinel {
       }
     }
 
-    scored.sort((a, b) => b.score - a.score || a.file.localeCompare(b.file));
+    scored.sort((a, b) => b.rawScore - a.rawScore || b.score - a.score || a.file.localeCompare(b.file));
     return scored.slice(0, Math.max(1, Number(topK) || 5));
   }
 
@@ -2085,13 +2180,18 @@ export class BackgroundSentinel {
     const cardHits = this.searchSymbolCardsLexical(absRoot, cleanDraft, { topK: 3 });
     const pseudoSemanticHits = cardHits.map((c, idx) => ({
       file: c.file,
-      score: Math.max(0.42, 0.78 - idx * 0.08),
+      score: Number(Math.min(0.78, Math.max(0.35, Number(c.score) || (0.78 - idx * 0.08))).toFixed(4)),
+      source: 'symbol_card',
       startLine: 1,
       endLine: 45,
     }));
 
     let formattedSlices = '';
-    const semanticFiles = cardHits.map((c) => ({ file: c.file, score: c.score }));
+    const semanticFiles = cardHits.map((c) => ({
+      file: c.file,
+      score: Number(Math.min(0.78, Math.max(0, Number(c.score) || 0)).toFixed(4)),
+      source: 'symbol_card',
+    }));
 
     if (eng && typeof eng.buildHybridGoldContext === 'function') {
       try {
@@ -2939,22 +3039,52 @@ export class BackgroundSentinel {
       return this._withPassLock(async () => {
         const cfg = this._getConfig(cfgOverride);
         const sgRes = await this.runShadowGuardPass(targetWs, ramEngine || this.ramEngineRef);
+        const runSync = typeof this._execFileSync === 'function' ? this._execFileSync : execFileSync;
+        const hasGitRepo = existsSync(join(targetWs, '.git')) || runSync !== execFileSync;
         let rawDiff = '';
         let statusOut = '';
+        let gitDiffOk = false;
+        let gitDiffError = '';
+        let gitDiffOverflow = false;
+        const gitDiffExecOpts = {
+          cwd: targetWs,
+          encoding: 'utf8',
+          timeout: 5000,
+          maxBuffer: GIT_DIFF_MAX_BUFFER,
+          windowsHide: true,
+        };
+        const recordGitDiffErr = (err) => {
+          const msg = String(err?.message || err || 'git diff failed');
+          gitDiffError = msg;
+          if (err?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || /maxBuffer/i.test(msg)) {
+            gitDiffOverflow = true;
+          }
+        };
         try {
-          statusOut = String(execFileSync('git', ['-c', 'core.quotepath=false', 'status', '--porcelain'], { cwd: targetWs, encoding: 'utf8', timeout: 4000, windowsHide: true }) || '');
+          statusOut = String(runSync('git', ['-c', 'core.quotepath=false', 'status', '--porcelain'], { cwd: targetWs, encoding: 'utf8', timeout: 4000, maxBuffer: GIT_DIFF_MAX_BUFFER, windowsHide: true }) || '');
         } catch {}
-        try {
-          rawDiff = String(execFileSync('git', ['-c', 'core.quotepath=false', '--no-pager', 'diff', '-U2', '--no-color', 'HEAD'], { cwd: targetWs, encoding: 'utf8', timeout: 5000, windowsHide: true }) || '');
-        } catch {
+        if (hasGitRepo) {
           try {
-            rawDiff = String(execFileSync('git', ['-c', 'core.quotepath=false', '--no-pager', 'diff', '-U2', '--no-color', '--cached'], { cwd: targetWs, encoding: 'utf8', timeout: 5000, windowsHide: true }) || '');
-          } catch {}
-        }
-        if (!rawDiff.trim()) {
-          try {
-            rawDiff = String(execFileSync('git', ['-c', 'core.quotepath=false', '--no-pager', 'diff', '-U2', '--no-color'], { cwd: targetWs, encoding: 'utf8', timeout: 5000, windowsHide: true }) || '');
-          } catch {}
+            rawDiff = String(runSync('git', ['-c', 'core.quotepath=false', '--no-pager', 'diff', '-U2', '--no-color', 'HEAD', ...GIT_DIFF_EXCLUDE_PATHSPECS], gitDiffExecOpts) || '');
+            gitDiffOk = true;
+          } catch (err) {
+            recordGitDiffErr(err);
+            try {
+              rawDiff = String(runSync('git', ['-c', 'core.quotepath=false', '--no-pager', 'diff', '-U2', '--no-color', '--cached', ...GIT_DIFF_EXCLUDE_PATHSPECS], gitDiffExecOpts) || '');
+              gitDiffOk = true;
+            } catch (err2) {
+              recordGitDiffErr(err2);
+            }
+          }
+          if (!rawDiff.trim()) {
+            try {
+              const unstagedDiff = String(runSync('git', ['-c', 'core.quotepath=false', '--no-pager', 'diff', '-U2', '--no-color', ...GIT_DIFF_EXCLUDE_PATHSPECS], gitDiffExecOpts) || '');
+              rawDiff = unstagedDiff;
+              gitDiffOk = true;
+            } catch (err3) {
+              recordGitDiffErr(err3);
+            }
+          }
         }
         const { diffSlice, fullDiffClean, touchedFiles } = filterLockfilesFromGitDiff(rawDiff);
         const changedFiles = touchedFiles.length > 0
@@ -2963,6 +3093,13 @@ export class BackgroundSentinel {
 
         const blockers = [];
         const warnings = [];
+        if (hasGitRepo && !gitDiffOk) {
+          blockers.push(
+            isEn
+              ? `git diff failed (${gitDiffOverflow ? 'maxBuffer exceeded' : (gitDiffError || 'command error')}) — secret scan and BugBot could not verify changes`
+              : `Ошибка git diff (${gitDiffOverflow ? 'превышен maxBuffer' : (gitDiffError || 'сбой команды')}) — проверка секретов и BugBot не смогли проверить изменения`
+          );
+        }
         if (sgRes && Number(sgRes.errorCount || 0) > 0) {
           blockers.push(
             isEn
@@ -3040,7 +3177,7 @@ export class BackgroundSentinel {
             viaGpu: Boolean(commitMeta?.viaGpu),
           },
         };
-      });
+      }, { allowWhenStopped: true });
     }
 
     // Default: 'run_now'
@@ -3080,7 +3217,7 @@ export class BackgroundSentinel {
       }
 
       return this.getStatusSnapshot(targetWs, ramEngine);
-    });
+    }, { allowWhenStopped: true });
   }
 
   /**
@@ -3180,10 +3317,11 @@ export class BackgroundSentinel {
    */
   startDaemonLoop(ramEngine = null, { intervalMs = 5000, watchdogOpts = null } = {}) {
     if (ramEngine) this.ramEngineRef = ramEngine;
-    this.stopDaemonLoop();
+    this.stopDaemonLoop({ preempt: false });
+    this._stopped = false;
 
     const tick = async () => {
-      if (this.tickInFlight) return;
+      if (this._stopped || this.tickInFlight) return;
       if (this.isP0LeaseActive()) return;
       const cfg = this._getConfig();
       if (!cfg.sentinelEnabled) return;
@@ -3210,18 +3348,21 @@ export class BackgroundSentinel {
         }
       }
 
+      if (this._stopped) return;
       this.tickInFlight = true;
       try {
         await this._withPassLock(async () => {
+          if (this._stopped) return;
           if (effectiveIdleMs >= EMBED_WATCHDOG_MIN_IDLE_MS && !this.isP0LeaseActive()) {
             await this.runIdleEmbedResidencyWatchdog(watchdogOpts || {});
           }
 
           for (const wsState of this.workspaces.values()) {
-            if (this.isP0LeaseActive() || Date.now() - this.lastActivityTs < 2500) break;
+            if (this._stopped || this.isP0LeaseActive() || Date.now() - this.lastActivityTs < 2500) break;
 
             if (effectiveIdleMs >= 2500 && cfg.sentinelShadowGuard && wsState.shadowGuardDirty) {
               await this.runShadowGuardPass(wsState.absRoot, this.ramEngineRef);
+              if (this._stopped) break;
               try {
                 if (this.ramEngineRef?.repairIndex?.buckets) {
                   knowledgeHub.saveRepairKvBuckets(wsState.absRoot, this.ramEngineRef.repairIndex.buckets);
@@ -3229,23 +3370,26 @@ export class BackgroundSentinel {
               } catch {}
             }
 
+            if (this._stopped) break;
             if (effectiveIdleMs >= 5000 && cfg.sentinelSpeculativeWarm && this.ramEngineRef) {
               await this.runIdleTrajectoryPrefetchPass(wsState.absRoot, this.ramEngineRef);
             }
 
+            if (this._stopped) break;
             if (
               Date.now() - this.lastActivityTs >= 15_000 &&
               getMsSinceLastForegroundGpu() >= 15_000 &&
               Date.now() >= (wsState.gpuBackoffUntilTs || 0) &&
               loadGpuConfig().gpuEnabled
             ) {
-              if (cfg.sentinelSymbolCards && wsState.symbolCardsDirty) {
+              if (!this._stopped && cfg.sentinelSymbolCards && wsState.symbolCardsDirty) {
                 const cardsRes = await this.runIdleSymbolCardsPass(wsState.absRoot, this.ramEngineRef, { maxFiles: 2 });
                 if (cardsRes?.throttled || cardsRes?.skippedVramCap || cardsRes?.skippedGpuDisabled) {
                   wsState.gpuBackoffUntilTs = Date.now() + 60_000;
                 }
               }
               if (
+                !this._stopped &&
                 Date.now() - this.lastActivityTs >= 15_000 &&
                 getMsSinceLastForegroundGpu() >= 15_000 &&
                 Date.now() >= (wsState.gpuBackoffUntilTs || 0) &&
@@ -3258,6 +3402,7 @@ export class BackgroundSentinel {
                 }
               }
               if (
+                !this._stopped &&
                 Date.now() - this.lastActivityTs >= SLEEP_CONSOLIDATOR_MIN_IDLE_MS &&
                 getMsSinceLastForegroundGpu() >= SLEEP_CONSOLIDATOR_MIN_IDLE_MS &&
                 Date.now() >= (wsState.gpuBackoffUntilTs || 0) &&
@@ -3271,6 +3416,7 @@ export class BackgroundSentinel {
             }
 
             if (
+              !this._stopped &&
               Date.now() - this.lastActivityTs >= 35_000 &&
               cfg.sentinelShadowTests &&
               wsState.shadowTestsDirty
@@ -3291,7 +3437,8 @@ export class BackgroundSentinel {
     return this.daemonTimer;
   }
 
-  stopDaemonLoop() {
+  stopDaemonLoop({ preempt = true } = {}) {
+    this._stopped = true;
     if (this.daemonTimer) {
       clearInterval(this.daemonTimer);
       this.daemonTimer = null;
@@ -3310,6 +3457,11 @@ export class BackgroundSentinel {
         wsState.specDebounceResolve = null;
         try { prevResolve({ ok: false, superseded: true, elapsedMs: 0 }); } catch {}
       }
+    }
+    if (preempt) {
+      try {
+        this.preempt('daemon_shutdown');
+      } catch {}
     }
   }
 }

@@ -516,6 +516,8 @@ export function getSafeWorkerExecArgv(rawExecArgv = process.execArgv) {
 }
 
 const DEFAULT_WORKER_TASK_TIMEOUT_MS = 25_000;
+const QUEUE_MAX_SKIPS_BEFORE_AGE = 4;
+const QUEUE_AGING_MS = 500;
 
 function createPoolShutdownError() {
   const err = new Error('CPU worker pool shut down');
@@ -523,13 +525,14 @@ function createPoolShutdownError() {
   return err;
 }
 
-class CpuWorkerPool {
+export class CpuWorkerPool {
   constructor() {
     this.slots = [];
     this.pendingQueue = [];
     this.nextTaskId = 1;
     this.sweepTimer = null;
     this.shuttingDown = false;
+    this.shutdownPromise = null;
     this.daemonMode = false;
     this.idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS;
     this.stats = {
@@ -597,6 +600,17 @@ class CpuWorkerPool {
     }
   }
 
+  attachBatchTermination(batchState, termPromise) {
+    if (!batchState || !termPromise) return;
+    if (!Array.isArray(batchState.extraTerminations)) {
+      batchState.extraTerminations = [];
+    }
+    batchState.extraTerminations.push(termPromise);
+    if (batchState.terminatePromise) {
+      batchState.terminatePromise = Promise.allSettled([batchState.terminatePromise, termPromise]);
+    }
+  }
+
   removeSlot(slot) {
     this.clearSlotTimer(slot);
     const idx = this.slots.indexOf(slot);
@@ -604,9 +618,7 @@ class CpuWorkerPool {
     try {
       slot.worker.unref();
     } catch {}
-    try {
-      slot.worker.terminate();
-    } catch {}
+    return Promise.resolve().then(() => slot.worker.terminate()).catch(() => {});
   }
 
   spawnSlot() {
@@ -647,7 +659,10 @@ class CpuWorkerPool {
       const job = slot.currentJob;
       slot.currentJob = null;
       slot.busy = false;
-      this.removeSlot(slot);
+      const termPromise = this.removeSlot(slot);
+      if (job?.batchState) {
+        this.attachBatchTermination(job.batchState, termPromise);
+      }
       if (job) {
         job.reject(err);
         if (job.batchState) void this.cancelBatch(job.batchState, err);
@@ -706,7 +721,9 @@ class CpuWorkerPool {
       }
     }
 
-    const termPromises = [];
+    const termPromises = Array.isArray(batchState.extraTerminations)
+      ? [...batchState.extraTerminations]
+      : [];
     for (const slot of this.slots.slice()) {
       if (slot.currentJob && slot.currentJob.batchState === batchState) {
         const sJob = slot.currentJob;
@@ -749,7 +766,10 @@ class CpuWorkerPool {
       slot.busy = false;
       this.stats.workerErrors += 1;
       this.stats.workerTimeouts += 1;
-      this.removeSlot(slot);
+      const termPromise = this.removeSlot(slot);
+      if (job.batchState) {
+        this.attachBatchTermination(job.batchState, termPromise);
+      }
       const timeoutErr = new Error(`CPU worker task timed out after ${effectiveTimeoutMs}ms (${job.type})`);
       timeoutErr.isWorkerTimeout = true;
       job.reject(timeoutErr);
@@ -783,26 +803,49 @@ class CpuWorkerPool {
     }
     while (this.pendingQueue.length > 0) {
       if (this.shuttingDown) break;
-      const nextJob = this.pendingQueue[0];
-      if (nextJob?.batchState?.cancelled) {
-        this.pendingQueue.shift();
-        nextJob.reject(nextJob.batchState.error || new Error('CPU worker batch cancelled'));
-        continue;
+      const now = Date.now();
+      let dispatched = false;
+      let i = 0;
+      while (i < this.pendingQueue.length) {
+        if (this.shuttingDown) return;
+        const nextJob = this.pendingQueue[i];
+        if (!nextJob) {
+          this.pendingQueue.splice(i, 1);
+          continue;
+        }
+        if (nextJob.batchState?.cancelled) {
+          this.pendingQueue.splice(i, 1);
+          nextJob.reject(nextJob.batchState.error || new Error('CPU worker batch cancelled'));
+          continue;
+        }
+        const budget = nextJob.budget > 0 ? nextJob.budget : resolveCpuThreadBudget();
+        let slot = null;
+        try {
+          slot = this.acquireSlot(budget);
+        } catch (err) {
+          this.pendingQueue.splice(i, 1);
+          this.stats.workerErrors += 1;
+          nextJob.reject(err);
+          if (nextJob.batchState) void this.cancelBatch(nextJob.batchState, err);
+          continue;
+        }
+        if (slot) {
+          for (let k = 0; k < i; k++) {
+            const skippedJob = this.pendingQueue[k];
+            if (skippedJob) skippedJob.skips = (skippedJob.skips || 0) + 1;
+          }
+          this.pendingQueue.splice(i, 1);
+          this.dispatchToSlot(slot, nextJob);
+          dispatched = true;
+          break;
+        }
+        const waitedMs = now - (Number(nextJob.enqueuedAt) || now);
+        if ((nextJob.skips || 0) >= QUEUE_MAX_SKIPS_BEFORE_AGE || waitedMs >= QUEUE_AGING_MS) {
+          break;
+        }
+        i += 1;
       }
-      const budget = nextJob?.budget > 0 ? nextJob.budget : resolveCpuThreadBudget();
-      let slot = null;
-      try {
-        slot = this.acquireSlot(budget);
-      } catch (err) {
-        this.pendingQueue.shift();
-        this.stats.workerErrors += 1;
-        nextJob.reject(err);
-        if (nextJob.batchState) void this.cancelBatch(nextJob.batchState, err);
-        continue;
-      }
-      if (!slot) break;
-      this.pendingQueue.shift();
-      this.dispatchToSlot(slot, nextJob);
+      if (!dispatched) break;
     }
   }
 
@@ -818,16 +861,53 @@ class CpuWorkerPool {
         reject(createPoolShutdownError());
         return;
       }
-      const job = { id: this.nextTaskId++, type, payload: { items }, budget, timeoutMs, batchState, resolve, reject };
+      const effectiveBudget = budget > 0 ? budget : resolveCpuThreadBudget();
+      const now = Date.now();
+      const job = {
+        id: this.nextTaskId++,
+        type,
+        payload: { items },
+        budget: effectiveBudget,
+        timeoutMs,
+        batchState,
+        enqueuedAt: now,
+        skips: 0,
+        resolve,
+        reject,
+      };
+      let mustQueue = false;
+      for (const qJob of this.pendingQueue) {
+        if (!qJob || qJob.batchState?.cancelled) continue;
+        const qBudget = qJob.budget > 0 ? qJob.budget : resolveCpuThreadBudget();
+        const qAge = now - (Number(qJob.enqueuedAt) || now);
+        if (
+          qBudget >= effectiveBudget ||
+          (qJob.skips || 0) >= QUEUE_MAX_SKIPS_BEFORE_AGE ||
+          qAge >= QUEUE_AGING_MS
+        ) {
+          mustQueue = true;
+          break;
+        }
+      }
+      if (mustQueue) {
+        this.pendingQueue.push(job);
+        this.drainQueue();
+        return;
+      }
       let slot = null;
       try {
-        slot = this.acquireSlot(budget);
+        slot = this.acquireSlot(effectiveBudget);
       } catch (err) {
         this.stats.workerErrors += 1;
         reject(err);
         return;
       }
       if (slot) {
+        for (const qJob of this.pendingQueue) {
+          if (qJob && !qJob.batchState?.cancelled) {
+            qJob.skips = (qJob.skips || 0) + 1;
+          }
+        }
         this.dispatchToSlot(slot, job);
       } else {
         this.pendingQueue.push(job);
@@ -853,38 +933,57 @@ class CpuWorkerPool {
     };
   }
 
-  async shutdown() {
-    this.shuttingDown = true;
-    try {
-      if (this.sweepTimer) {
-        clearInterval(this.sweepTimer);
-        this.sweepTimer = null;
-      }
-      while (this.pendingQueue.length > 0) {
-        const job = this.pendingQueue.shift();
-        job?.reject(createPoolShutdownError());
-      }
-      const toClose = [...this.slots];
-      this.slots = [];
-      await Promise.all(
-        toClose.map(async (slot) => {
-          this.clearSlotTimer(slot);
-          if (slot.currentJob) {
-            slot.currentJob.reject(createPoolShutdownError());
-            slot.currentJob = null;
-          }
-          try {
-            await slot.worker.terminate();
-          } catch {}
-        })
-      );
-    } finally {
-      while (this.pendingQueue.length > 0) {
-        const job = this.pendingQueue.shift();
-        job?.reject(createPoolShutdownError());
-      }
-      this.shuttingDown = false;
+  shutdown() {
+    if (this.shutdownPromise) {
+      return this.shutdownPromise;
     }
+    this.shuttingDown = true;
+    const run = (async () => {
+      try {
+        if (this.sweepTimer) {
+          clearInterval(this.sweepTimer);
+          this.sweepTimer = null;
+        }
+        while (this.pendingQueue.length > 0) {
+          const job = this.pendingQueue.shift();
+          job?.reject(createPoolShutdownError());
+        }
+        const toClose = [...this.slots];
+        this.slots = [];
+        await Promise.all(
+          toClose.map(async (slot) => {
+            this.clearSlotTimer(slot);
+            const activeJob = slot.currentJob;
+            slot.currentJob = null;
+            slot.busy = false;
+            try {
+              slot.worker.unref();
+            } catch {}
+            const termPromise = Promise.resolve()
+              .then(() => slot.worker.terminate())
+              .catch(() => {});
+            if (activeJob?.batchState) {
+              this.attachBatchTermination(activeJob.batchState, termPromise);
+            }
+            await termPromise;
+            if (activeJob) {
+              activeJob.reject(createPoolShutdownError());
+            }
+          })
+        );
+      } finally {
+        while (this.pendingQueue.length > 0) {
+          const job = this.pendingQueue.shift();
+          job?.reject(createPoolShutdownError());
+        }
+        this.shuttingDown = false;
+        if (this.shutdownPromise === run) {
+          this.shutdownPromise = null;
+        }
+      }
+    })();
+    this.shutdownPromise = run;
+    return run;
   }
 }
 
@@ -1042,10 +1141,22 @@ export function setCpuPoolDaemonMode(enabled, opts = {}) {
   return poolSingleton.setDaemonMode(enabled, opts);
 }
 
-export async function shutdownCpuPool() {
-  if (poolSingleton) {
-    await poolSingleton.shutdown();
+let _shutdownPromise = null;
+
+export function shutdownCpuPool() {
+  if (_shutdownPromise) {
+    return _shutdownPromise;
   }
+  if (!poolSingleton) {
+    return Promise.resolve();
+  }
+  const run = poolSingleton.shutdown().finally(() => {
+    if (_shutdownPromise === run) {
+      _shutdownPromise = null;
+    }
+  });
+  _shutdownPromise = run;
+  return run;
 }
 
 function isProcessAliveSafe(pid) {
@@ -1435,7 +1546,7 @@ export async function runCpuBatch(
   const liveTicket = !skipTelemetry
     ? beginCpuLiveWork({ op: type, workers: workerCount, items: items.length, detail: detailRu, detailEn })
     : null;
-  const batchState = { cancelled: false, error: null, terminatePromise: null };
+  const batchState = { cancelled: false, error: null, terminatePromise: null, extraTerminations: [] };
   let elapsedMs = 0;
   try {
     poolSingleton.stats.batchesRun += 1;

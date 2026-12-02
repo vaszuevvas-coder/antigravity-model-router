@@ -1739,26 +1739,101 @@ export async function querySingleRamDaemon(inst) {
   });
 }
 
+function parseDaemonStartedAtMs(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (typeof raw === 'string' && raw.trim()) {
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
+}
+
+function candidateMatchesWorkspaceKey(inst, targetKey) {
+  if (!targetKey || !inst || typeof inst !== 'object') return false;
+  const entries = [];
+  if (Array.isArray(inst.workspaces)) {
+    for (const w of inst.workspaces) {
+      if (typeof w === 'string') entries.push(w);
+      else if (w && typeof w === 'object') entries.push(w.rootDir || w.workspaceRoot || w.path || '');
+    }
+  }
+  if (typeof inst.workspaceRoot === 'string' && inst.workspaceRoot.trim()) {
+    entries.push(inst.workspaceRoot);
+  }
+  return entries.some((entry) => normalizeWorkspaceUriKey(entry) === targetKey);
+}
+
+export function prioritizeRamDaemonCandidates(candidates = [], wsPath = '') {
+  const list = Array.isArray(candidates) ? candidates.filter((c) => c && typeof c === 'object') : [];
+  if (list.length <= 1) return list;
+  const targetKey = normalizeWorkspaceUriKey(typeof wsPath === 'string' ? wsPath : '');
+  return list
+    .map((inst, idx) => ({
+      inst,
+      idx,
+      ownsWs: candidateMatchesWorkspaceKey(inst, targetKey) ? 1 : 0,
+      startedAtMs: parseDaemonStartedAtMs(inst.startedAt),
+      isPrimary: inst.isPrimary ? 1 : 0,
+    }))
+    .sort((a, b) => {
+      if (b.ownsWs !== a.ownsWs) return b.ownsWs - a.ownsWs;
+      if (b.startedAtMs !== a.startedAtMs) return b.startedAtMs - a.startedAtMs;
+      if (b.isPrimary !== a.isPrimary) return b.isPrimary - a.isPrimary;
+      return a.idx - b.idx;
+    })
+    .map((item) => item.inst);
+}
+
 export function readRamDaemonCandidates() {
   const daemonFile = getRamDaemonCachePath();
   if (!existsSync(daemonFile)) return [];
   const info = safeReadJsonSync(daemonFile, null, { selfHeal: false });
   if (!info || typeof info !== 'object') return [];
+  const primaryKey = info.port && info.token ? `${info.port}:${info.pid ?? ''}` : '';
   const candidates = [];
-  const seen = new Set();
-  const pushCand = (c) => {
+  const byKey = new Map();
+  const pushCand = (c, { isPrimary = false } = {}) => {
     if (!c || !c.port || !c.token) return;
     const key = `${c.port}:${c.pid ?? ''}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    candidates.push(c);
+    const normalizedWorkspaces = Array.isArray(c.workspaces) ? c.workspaces.slice() : [];
+    const existing = byKey.get(key);
+    if (existing) {
+      if (isPrimary) existing.isPrimary = true;
+      if (!existing.startedAt && c.startedAt) existing.startedAt = c.startedAt;
+      if ((!Array.isArray(existing.workspaces) || existing.workspaces.length === 0) && normalizedWorkspaces.length > 0) {
+        existing.workspaces = normalizedWorkspaces;
+      }
+      if (!existing.workspaceRoot && typeof c.workspaceRoot === 'string' && c.workspaceRoot.trim()) {
+        existing.workspaceRoot = c.workspaceRoot;
+      }
+      return;
+    }
+    const rec = {
+      ...c,
+      ...(c.startedAt !== undefined ? { startedAt: c.startedAt } : {}),
+      workspaces: normalizedWorkspaces,
+      ...(typeof c.workspaceRoot === 'string' && c.workspaceRoot.trim() ? { workspaceRoot: c.workspaceRoot } : {}),
+      isPrimary: Boolean(isPrimary || (primaryKey && key === primaryKey)),
+    };
+    byKey.set(key, rec);
+    candidates.push(rec);
   };
   if (Array.isArray(info.instances)) {
     for (const inst of info.instances) pushCand(inst);
   } else if (info.instances && typeof info.instances === 'object') {
     for (const inst of Object.values(info.instances)) pushCand(inst);
   }
-  pushCand({ pid: info.pid, port: info.port, token: info.token });
+  pushCand(
+    {
+      pid: info.pid,
+      port: info.port,
+      token: info.token,
+      startedAt: info.startedAt,
+      workspaces: Array.isArray(info.workspaces) ? info.workspaces : [],
+      ...(typeof info.workspaceRoot === 'string' ? { workspaceRoot: info.workspaceRoot } : {}),
+    },
+    { isPrimary: true }
+  );
   return candidates;
 }
 
@@ -1769,7 +1844,8 @@ export async function postRamDaemonJson(endpoint, body = {}, timeoutMs = 60000, 
     return { ok: false, aborted: true, error: 'Request aborted' };
   }
   const payload = JSON.stringify(body || {});
-  const candidates = Array.isArray(opts?.candidates) ? opts.candidates : readRamDaemonCandidates();
+  const rawCandidates = Array.isArray(opts?.candidates) ? opts.candidates : readRamDaemonCandidates();
+  const candidates = prioritizeRamDaemonCandidates(rawCandidates, body?.wsPath || opts?.wsPath || '');
   for (const inst of candidates) {
     if (extSignal?.aborted) {
       return { ok: false, aborted: true, error: 'Request aborted' };
