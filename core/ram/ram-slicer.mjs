@@ -590,18 +590,37 @@ export function findSymbolSlicesFastImpl(engine, rootDir, symbolNames = [], { ma
       if (!lower || !wanted.has(lower)) continue;
       const pairKey = `${entry.relPath}#${lower}`;
       if (seenPairs.has(pairKey)) continue;
-      const sLine = Math.max(1, Number(sym.startLine) || 1);
+      const sLine = Math.max(1, Math.min(entry.lineCount, Number(sym.startLine) || 1));
       const rawEnd = Math.max(sLine, Math.min(entry.lineCount, Number(sym.endLine) || sLine));
       const eLine = inferEffectiveSymbolEndLine(entry, entry.symbols, sLine, rawEnd, sLine + maxLines - 1, maxLines);
-      const expanded = expandSliceToWholeAstSymbol(entry, sLine, eLine, sLine, symName, maxLines);
-      if (!expanded?.snippetText) continue;
+      let sliceStart = sLine;
+      let sliceEnd = eLine;
+      let snippetText = '';
+      if (eLine <= sLine + maxLines - 1) {
+        snippetText = sliceBufferLines(entry.buf, entry.lineOffsets, sLine, eLine);
+      } else {
+        // Scope AST expansion to the already-matched symbol so neighboring/nested helpers cannot hijack it
+        const singleSymbolEntry = { ...entry, symbols: [{ ...sym, startLine: sLine, endLine: eLine }] };
+        const expanded = expandSliceToWholeAstSymbol(
+          singleSymbolEntry,
+          sLine,
+          sLine + maxLines - 1,
+          sLine,
+          symName,
+          maxLines
+        );
+        sliceStart = expanded?.startLine || sLine;
+        sliceEnd = expanded?.endLine || Math.min(eLine, sLine + maxLines - 1);
+        snippetText = expanded?.snippetText || '';
+      }
+      if (!snippetText) continue;
       seenPairs.add(pairKey);
       const item = {
         file: entry.relPath,
-        startLine: expanded.startLine,
-        endLine: expanded.endLine,
+        startLine: sliceStart,
+        endLine: sliceEnd,
         symbol: symName,
-        snippetText: expanded.snippetText,
+        snippetText,
       };
       if (!seenNames.has(lower)) {
         seenNames.add(lower);
