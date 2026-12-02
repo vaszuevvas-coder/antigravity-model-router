@@ -278,7 +278,7 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
     .map-radar-pulse {
       position: absolute; left: 760px; top: 562px; width: 140px; height: 140px;
       border-radius: 50%; border: 2px solid rgba(45,212,191,0.72);
-      box-shadow: 0 0 42px rgba(45,212,191,0.38); pointer-events: none;
+      box-shadow: 0 0 42px rgba(45,212,191,0.38); pointer-events: none; z-index: 4;
       transform: translate(-50%, -50%) scale(0.4); opacity: 0;
     }
 
@@ -490,7 +490,7 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
 
     /* Clean Vector Cursor + Soft Bloom Hover Ring (ZERO badge text near clicks, ZERO dotted callouts) */
     .target-hover-ring {
-      position: absolute; left: 0; top: 0; border-radius: 10px; opacity: 0;
+      position: absolute; left: 0; top: 0; border-radius: 10px; opacity: 0; z-index: 40;
       border: 1.5px solid rgba(45, 212, 191, 0.82); background: rgba(45, 212, 191, 0.10);
       box-shadow: 0 0 28px rgba(45, 212, 191, 0.45), inset 0 0 14px rgba(45, 212, 191, 0.16);
       transform-origin: center center;
@@ -498,11 +498,11 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
     .click-ripple {
       position: absolute; left: 0; top: 0; width: 54px; height: 54px; border-radius: 50%;
       border: 2px solid rgba(45, 212, 191, 0.85); background: rgba(45, 212, 191, 0.14);
-      opacity: 0; transform: translate(-50%, -50%) scale(0.2);
+      opacity: 0; z-index: 40; transform: translate(-50%, -50%) scale(0.2);
     }
     .click-ripple-outer {
       position: absolute; left: 0; top: 0; width: 74px; height: 74px; border-radius: 50%;
-      border: 1.5px solid rgba(255, 255, 255, 0.55); opacity: 0; transform: translate(-50%, -50%) scale(0.2);
+      border: 1.5px solid rgba(255, 255, 255, 0.55); opacity: 0; z-index: 40; transform: translate(-50%, -50%) scale(0.2);
     }
     .hud-cursor {
       position: absolute; left: 0; top: 0; width: 34px; height: 34px;
@@ -1009,8 +1009,15 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
       const mapRadarPulseA = document.getElementById('mapRadarPulseA');
       const mapRadarPulseB = document.getElementById('mapRadarPulseB');
 
+      function isTargetRectCompatible(targetRectKey, activeMode = 'ide_cockpit') {
+        if (!targetRectKey) return true;
+        if (targetRectKey.startsWith('map:')) return activeMode === 'project_map';
+        if (targetRectKey.startsWith('cockpit:')) return activeMode === 'ide_cockpit' || activeMode === 'hero_cockpit';
+        return true;
+      }
+
       function resolveStageRect(targetRectKey, activeMode = 'ide_cockpit') {
-        if (!targetRectKey || !RECTS[targetRectKey]) return null;
+        if (!targetRectKey || !isTargetRectCompatible(targetRectKey, activeMode) || !RECTS[targetRectKey]) return null;
         const r = RECTS[targetRectKey];
         const isMap = targetRectKey.startsWith('map:');
         const box = isMap
@@ -1069,28 +1076,48 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
         const kfs = scene.cameraKeyframes || [];
         if (kfs.length === 0) return { zoom: 1, tx: 0, ty: 0, tiltX: 0, tiltY: 0, fx: 960 };
         let k0 = kfs[0];
-        let k1 = kfs[kfs.length - 1];
-        for (let i = 0; i < kfs.length - 1; i++) {
-          if (p >= kfs[i].atP && p <= kfs[i + 1].atP) {
-            k0 = kfs[i];
-            k1 = kfs[i + 1];
-            break;
+        let k1 = kfs[0];
+        let singleHold = false;
+        if (kfs.length === 1 || p <= kfs[0].atP) {
+          k0 = kfs[0];
+          k1 = kfs[0];
+          singleHold = true;
+        } else if (p >= kfs[kfs.length - 1].atP) {
+          k0 = kfs[kfs.length - 1];
+          k1 = kfs[kfs.length - 1];
+          singleHold = true;
+        } else {
+          for (let i = 0; i < kfs.length - 1; i++) {
+            if (p >= kfs[i].atP && p < kfs[i + 1].atP) {
+              k0 = kfs[i];
+              k1 = kfs[i + 1];
+              break;
+            }
           }
         }
         const span = Math.max(0.001, k1.atP - k0.atP);
         const dur = Math.max(2.0, scene.durationSec || 18);
-        // When k1 is a hard cut, hold k0 throughout [k0.atP..k1.atP] and snap to k1 only at k1.atP!
+        // Hold k0 across [k0.atP..transStart] and finish non-cut whip-pans at k1.atP; hard cuts snap at k1.atP
         let u = 0;
         let holdProgress = 0;
-        if (k1.cut) {
-          u = p >= k1.atP ? 1 : 0;
+        if (singleHold) {
+          u = 0;
+          holdProgress = 0;
+        } else if (k1.cut) {
+          u = 0;
           holdProgress = clamp((p - k0.atP) / span, 0, 1);
         } else {
           const transP = Math.min(span * 0.9, 0.42 / dur);
-          const rawProgress = clamp((p - k0.atP) / Math.max(0.001, transP), 0, 1);
-          u = easeOutExpo(rawProgress);
-          const holdSpan = Math.max(0.001, span - transP);
-          holdProgress = clamp((p - (k0.atP + transP)) / holdSpan, 0, 1);
+          const transStart = k1.atP - transP;
+          if (p <= transStart) {
+            u = 0;
+            const holdSpan = Math.max(0.001, transStart - k0.atP);
+            holdProgress = clamp((p - k0.atP) / holdSpan, 0, 1);
+          } else {
+            const rawProgress = clamp((p - transStart) / Math.max(0.001, transP), 0, 1);
+            u = easeOutExpo(rawProgress);
+            holdProgress = 1 - u;
+          }
         }
 
         const pt0 = resolveTargetStagePt(k0, activeMode);
@@ -1137,6 +1164,17 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
       }
 
       const pendingVideoSeeks = [];
+      let asyncSeekDepth = 0;
+
+      function seekVideoElementDirect(videoEl, desiredSec) {
+        if (!videoEl || videoEl.readyState < 1 || !Number.isFinite(desiredSec)) return;
+        const targetSec = Number.isFinite(videoEl.duration) && videoEl.duration > 0
+          ? Math.max(0, Math.min(videoEl.duration - 0.04, desiredSec))
+          : desiredSec;
+        if (Math.abs((Number(videoEl.currentTime) || 0) - targetSec) > 0.05) {
+          videoEl.currentTime = targetSec;
+        }
+      }
 
       function activateClipVideo(videoEl, clipKey, localSec) {
         if (!videoEl) return false;
@@ -1155,6 +1193,30 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
         const clipDur = Math.max(0.5, Number(clip.durationSec) || 5.0);
         const clampedSec = Math.max(0, Math.min(clipDur - 0.04, localSec % clipDur));
         pendingVideoSeeks.push({ videoEl, targetSec: clampedSec });
+        if (asyncSeekDepth > 0) {
+          if (typeof videoEl.__cancelMetaSeek === 'function') videoEl.__cancelMetaSeek();
+        } else {
+          videoEl.__desiredSeekSec = clampedSec;
+          if (videoEl.readyState >= 1) {
+            seekVideoElementDirect(videoEl, clampedSec);
+          } else if (!videoEl.__hasMetaSeekListener) {
+            videoEl.__hasMetaSeekListener = true;
+            const cleanupMeta = () => {
+              videoEl.__hasMetaSeekListener = false;
+              videoEl.__cancelMetaSeek = null;
+              videoEl.removeEventListener('loadedmetadata', onMeta);
+              videoEl.removeEventListener('error', cleanupMeta);
+            };
+            const onMeta = () => {
+              cleanupMeta();
+              if (asyncSeekDepth > 0 || !videoEl.classList.contains('active')) return;
+              seekVideoElementDirect(videoEl, Number(videoEl.__desiredSeekSec));
+            };
+            videoEl.__cancelMetaSeek = cleanupMeta;
+            videoEl.addEventListener('loadedmetadata', onMeta, { once: true });
+            videoEl.addEventListener('error', cleanupMeta, { once: true });
+          }
+        }
         return true;
       }
 
@@ -1683,15 +1745,23 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
         // World-Space Zero-Drift Rig: hoverRing + clickRipple live inside #liveStage (0.00 px drift under 3D tilt/pullback),
         // and only the crisp 1.0x cursor on Layer 4 projects via #cursorAnchorPin.getBoundingClientRect()
         const isUiCursorMode = activeMode === 'ide_cockpit' || activeMode === 'hero_cockpit' || activeMode === 'project_map' || activeMode === 'hero_ide_storm';
+        let curAction = null;
+        let prevAction = null;
         if (cs.length > 0 && isUiCursorMode) {
-          let curAction = cs[0];
-          let prevAction = null;
+          curAction = cs[0];
           for (let i = 0; i < cs.length; i++) {
             if (p >= cs[i].startP) {
               prevAction = i > 0 ? cs[i - 1] : null;
               curAction = cs[i];
             }
           }
+          if (curAction.endP < lastSwitchAtP || !isTargetRectCompatible(curAction.targetRect, activeMode)) {
+            curAction = null;
+          } else if (prevAction && (prevAction.endP < lastSwitchAtP || !isTargetRectCompatible(prevAction.targetRect, activeMode))) {
+            prevAction = null;
+          }
+        }
+        if (curAction) {
           const fromPt = prevAction ? resolveTargetStagePt(prevAction, activeMode) : { x: 880, y: 620 };
           const toPt = resolveTargetStagePt(curAction, activeMode);
           const moveDurP = Math.min(Math.max(0.01, curAction.endP - curAction.startP), 0.34 / dur);
@@ -1816,14 +1886,28 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
         seek: (t) => applyTime(t),
       };
       window.__seekAsync = async (t) => {
-        applyTime(t);
-        await waitVisibleImagesReady();
-        if (pendingVideoSeeks.length > 0) {
-          await syncActiveVideosReady();
-          await new Promise((r) => window.requestAnimationFrame(r));
+        asyncSeekDepth++;
+        try {
+          applyTime(t);
+          await waitVisibleImagesReady();
+          if (pendingVideoSeeks.length > 0) {
+            await syncActiveVideosReady();
+            await new Promise((r) => window.requestAnimationFrame(r));
+          }
+        } finally {
+          asyncSeekDepth = Math.max(0, asyncSeekDepth - 1);
         }
       };
-      applyTime(0);
+      if (isCapture) {
+        asyncSeekDepth++;
+        try {
+          applyTime(0);
+        } finally {
+          asyncSeekDepth = Math.max(0, asyncSeekDepth - 1);
+        }
+      } else {
+        applyTime(0);
+      }
 
       // Interactive player mode controls
       if (!isCapture) {
