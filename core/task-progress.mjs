@@ -1500,12 +1500,22 @@ function applyTranscriptLiveSignalsToChat(chat, tInfo) {
     }
   }
 
+  const lastIdx = nextSteps.length - 1;
+  const isEditableSlot = (s, idx) =>
+    isModifiable(s) && s.kind !== 'test' && !(idx === lastIdx && Boolean(tInfo.ranTestLabel));
+
   if (Array.isArray(tInfo.editedFiles) && tInfo.editedFiles.length > 0) {
-    const editIdx = nextSteps.findIndex((s, i) => i >= 1 && (s.kind === 'edit' || (isModifiable(s) && s.source !== 'live' && i < nextSteps.length - 1)));
-    const targetEditIdx = editIdx !== -1 ? editIdx : 1;
-    if (nextSteps[targetEditIdx] && isModifiable(nextSteps[targetEditIdx])) {
-      const mergedEdit = Array.from(new Set([...(Array.isArray(chat.editedTargets) ? chat.editedTargets : []), ...tInfo.editedFiles])).slice(0, 8);
+    const prevEdited = Array.isArray(chat.editedTargets) ? chat.editedTargets : [];
+    const mergedEdit = Array.from(new Set([...prevEdited, ...tInfo.editedFiles])).slice(0, 8);
+    if (mergedEdit.length !== prevEdited.length || mergedEdit.some((f, i) => f !== prevEdited[i])) {
       chat.editedTargets = mergedEdit;
+      changed = true;
+    }
+    const editIdx = nextSteps.findIndex(
+      (s, i) => i >= 1 && (s.kind === 'edit' || (isEditableSlot(s, i) && s.source !== 'live' && i < lastIdx))
+    );
+    const targetEditIdx = editIdx !== -1 ? editIdx : 1;
+    if (nextSteps[targetEditIdx] && isEditableSlot(nextSteps[targetEditIdx], targetEditIdx)) {
       const nextTitle = compactTechnicalStepLabel(`Патч ${formatTargetFilesCompact(mergedEdit, 22)}`, 30).title;
       const nextFull = `Модификация модулей: ${mergedEdit.join(', ')}`.slice(0, 140);
       if (nextTitle && nextSteps[targetEditIdx].title !== nextTitle) {
@@ -1518,7 +1528,6 @@ function applyTranscriptLiveSignalsToChat(chat, tInfo) {
     }
   }
 
-  const lastIdx = nextSteps.length - 1;
   if (lastIdx >= 1 && isModifiable(nextSteps[lastIdx]) && tInfo.ranTestLabel) {
     if (nextSteps[lastIdx].title !== tInfo.ranTestLabel) {
       nextSteps[lastIdx].title = tInfo.ranTestLabel;
@@ -1807,7 +1816,10 @@ export function getTaskProgressSnapshot(opts = {}) {
     if (!rootPid) return null;
     const pInfo = getCachedParentTurn(rootPid);
     if (!pInfo?.exists) return null;
-    const resolvedRole = String(roleLabel || pInfo.spawnedSubagentRoles?.[subCid] || '').trim();
+    const trimmedRole = String(roleLabel || '').trim();
+    const baseRole = trimmedRole && trimmedRole.toLowerCase() !== 'author' ? trimmedRole : '';
+    const spawnedRole = String(pInfo.spawnedSubagentRoles?.[subCid] || '').trim();
+    const resolvedRole = String(baseRole || spawnedRole || trimmedRole || '').trim();
     if (pInfo.allSubagentsStoppedByRestart) return { reason: 'restart', roleLabel: resolvedRole };
     if (pInfo.killedAllSubagents) return { reason: 'killed', roleLabel: resolvedRole };
     if (Array.isArray(pInfo.killedSubagentCids) && pInfo.killedSubagentCids.includes(subCid)) {
@@ -2086,7 +2098,12 @@ export function getTaskProgressSnapshot(opts = {}) {
             roleLabel: chat.roleLabel || '',
           })
         : null;
-      if (chat.isSubagent && parentEval?.roleLabel && (!chat.roleLabel || chat.roleLabel === 'author')) {
+      if (
+        chat.isSubagent &&
+        parentEval?.roleLabel &&
+        parentEval.roleLabel !== chat.roleLabel &&
+        (!chat.roleLabel || String(chat.roleLabel).toLowerCase() === 'author')
+      ) {
         chat.roleLabel = parentEval.roleLabel;
         dirty = true;
       }
@@ -2222,7 +2239,10 @@ export function getTaskProgressSnapshot(opts = {}) {
             }
           }
           if (applyTranscriptLiveSignalsToChat(chat, tInfo)) {
-            chat.updatedAt = now;
+            const liveTs = Math.min(now, Math.round(Number(tInfo.mtimeMs || 0)));
+            if (liveTs > Number(chat.updatedAt || 0)) {
+              chat.updatedAt = liveTs;
+            }
             dirty = true;
           }
           const hasBgTask = Boolean(tInfo.hasRunningBackgroundTask);
@@ -2284,6 +2304,11 @@ export function getTaskProgressSnapshot(opts = {}) {
           if (isStaleChatEntry(chat, now, tInfo.mtimeMs)) {
             Object.assign(chat, expireChatToIdle(chat, tInfo.stepKey));
             dirty = true;
+          } else if (isStaleChatEntry(chat, now)) {
+            const liveTs = Math.min(now, Math.round(Number(tInfo.mtimeMs || 0)));
+            if (liveTs > Number(chat.updatedAt || 0)) {
+              chat.updatedAt = liveTs;
+            }
           }
         }
         if ((chat.status === 'running' || chat.status === 'waiting_user') && isStaleChatEntry(chat, now, tInfo.mtimeMs)) {
@@ -2411,46 +2436,64 @@ export function getTaskProgressSnapshot(opts = {}) {
 
         const bootAdvanced = Number(latest.hostBootAt || 0) > Number(raw?.hostBootAt || 0);
         const mergedChats = { ...hydrated.chats };
+        const concurrentByNormK = new Map();
         for (const [k, lChat] of Object.entries(latestChats)) {
           if (!lChat || typeof lChat !== 'object') continue;
-          const baseChat = rawChats[k];
+          const normK = normalizeConversationId(k || lChat.conversationId || 'default');
+          const baseChat = Object.hasOwn(rawChats, k) ? rawChats[k] : rawChats[normK];
+          const lTs = Number(lChat.updatedAt || 0);
+          const bTs = Number(baseChat?.updatedAt || 0);
+          const changedSameMs = Boolean(baseChat) && lTs === bTs && JSON.stringify(lChat) !== JSON.stringify(baseChat);
           if (
             !baseChat ||
-            Number(lChat.updatedAt || 0) > Number(baseChat?.updatedAt || 0) ||
+            lTs > bTs ||
+            changedSameMs ||
             (bootAdvanced && lChat.status === 'idle')
           ) {
-            mergedChats[k] = lChat;
+            const candidate = { ...lChat, conversationId: normK };
+            const prevConcurrent = concurrentByNormK.get(normK);
+            concurrentByNormK.set(normK, prevConcurrent ? mergeChatRecords(prevConcurrent, candidate) : candidate);
           }
+        }
+        for (const [normK, concChat] of concurrentByNormK.entries()) {
+          mergedChats[normK] = concChat;
         }
         const rawRegistry = raw?.chatRegistry && typeof raw.chatRegistry === 'object' ? raw.chatRegistry : {};
         const latestRegistry = latest.chatRegistry && typeof latest.chatRegistry === 'object' ? latest.chatRegistry : {};
         const mergedRegistry = { ...(hydrated.chatRegistry || {}) };
         for (const [rk, rVal] of Object.entries(latestRegistry)) {
           if (!rVal || typeof rVal !== 'object') continue;
-          const baseReg = rawRegistry[rk];
+          const normRk = normalizeConversationId(rk);
+          const baseReg = Object.hasOwn(rawRegistry, rk) ? rawRegistry[rk] : rawRegistry[normRk];
+          const rTs = Number(rVal.lastSeenAt || rVal.updatedAt || 0);
+          const brTs = Number(baseReg?.lastSeenAt || baseReg?.updatedAt || 0);
           if (
-            !Object.hasOwn(rawRegistry, rk) ||
-            Number(rVal.lastSeenAt || rVal.updatedAt || 0) > Number(baseReg?.lastSeenAt || baseReg?.updatedAt || 0)
+            !baseReg ||
+            rTs > brTs ||
+            (rTs === brTs && JSON.stringify(rVal) !== JSON.stringify(baseReg))
           ) {
-            mergedRegistry[rk] = rVal;
+            mergedRegistry[normRk] = rVal;
           }
         }
-        for (const [k, mChat] of Object.entries(mergedChats)) {
-          if (mChat?.isSubagent && Object.hasOwn(mergedRegistry, k)) {
-            delete mergedRegistry[k];
+        const normalizedMerged = dedupeAndNormalizeChatsMap(mergedChats, mergedRegistry, brainDirs, now);
+        const finalChats = normalizedMerged.chatsMap;
+        const finalRegistry = normalizedMerged.registry;
+        for (const [k, mChat] of Object.entries(finalChats)) {
+          if (mChat?.isSubagent && Object.hasOwn(finalRegistry, k)) {
+            delete finalRegistry[k];
           }
         }
         const recomputedState = {
           ...hydrated,
           hostBootAt: Math.max(Number(latest.hostBootAt || 0), Number(hydrated.hostBootAt || 0)),
           resetAt: Math.max(Number(latest.resetAt || 0), Number(hydrated.resetAt || 0)),
-          chatRegistry: mergedRegistry,
-          chats: mergedChats,
+          chatRegistry: finalRegistry,
+          chats: finalChats,
         };
         const recomputedVisible = sweepAndBuildVisibleChats(
-          mergedChats,
+          finalChats,
           recomputedState,
-          recomputedState.activeConversationId || '',
+          '',
           now,
           completedHoldMs,
           brainDirs,
@@ -2459,7 +2502,7 @@ export function getTaskProgressSnapshot(opts = {}) {
         );
         finalSnapshot = hydrateStateWithPrimary(recomputedState, recomputedVisible, defaultProj, cleanWs);
         return finalSnapshot;
-      });
+      }, { maxWaitMs: 350, staleLockMs: 3000 });
     } catch {}
   }
 
@@ -4170,6 +4213,7 @@ export function finalizeTaskProgressOnStop({
 export function dismissStaleChats({
   conversationId = '',
   workspaceRoot = '',
+  brainDirs = null,
   now = Date.now(),
 } = {}) {
   ensureCacheDir();
@@ -4177,7 +4221,7 @@ export function dismissStaleChats({
   const normWsCompare = (raw) => sanitizeWorkspaceRoot(raw || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
   const targetWsKey = !targetCid && workspaceRoot ? normWsCompare(workspaceRoot) : '';
   const resetIdleFields = (c, stepKey = '', dismissedState = '') => ({
-    ...expireChatToIdle(c, stepKey || c.lastHandledStepKey || ''),
+    ...expireChatToIdle(c, stepKey || c.lastHandledStepKey || '', now),
     orchestratorSession: false,
     pendingPlanHandoff: false,
     planHandedOffAt: 0,
@@ -4191,50 +4235,88 @@ export function dismissStaleChats({
     formattedText: 'Ожидание задачи',
     formattedTextEn: 'Waiting for task',
     completedAt: 0,
-    updatedAt: now,
+    updatedAt: Math.max(Number(c?.updatedAt || 0) + 1, Number(now || Date.now())),
   });
 
   updateJsonAtomicSync(getTaskProgressFile(), createDefaultProgressState, (raw) => {
     const state = raw && typeof raw === 'object' ? { ...createDefaultProgressState(), ...raw } : createDefaultProgressState();
-    const chats = state.chats && typeof state.chats === 'object' ? { ...state.chats } : {};
+    const deduped = dedupeAndNormalizeChatsMap(state.chats, state.chatRegistry, brainDirs, now);
+    const chats = deduped.chatsMap;
+    state.chatRegistry = deduped.registry;
+    reconcileSpawnedSubagentChats(chats, state, Object.values(chats));
+
+    const isDescendantOfTarget = (cid, rawChat) => {
+      if (!targetCid) return false;
+      if (cid === targetCid) return true;
+      const visited = new Set([cid]);
+      let curParent = normalizeConversationId(rawChat?.parentConversationId || '');
+      let depth = 0;
+      while (curParent && curParent !== 'default' && depth < 16 && !visited.has(curParent)) {
+        if (curParent === targetCid) return true;
+        visited.add(curParent);
+        const parentNode = chats[curParent];
+        curParent = parentNode ? normalizeConversationId(parentNode.parentConversationId || '') : '';
+        depth += 1;
+      }
+      return false;
+    };
+
+    const resolveEffectiveWsKey = (cid, rawChat) => {
+      const ownWs = normWsCompare(rawChat?.workspaceRoot || '');
+      if (ownWs && !parseAntigravityWorktreePath(rawChat?.workspaceRoot || '')) return ownWs;
+      const visited = new Set([cid]);
+      let curParent = normalizeConversationId(rawChat?.parentConversationId || '');
+      let depth = 0;
+      while (curParent && curParent !== 'default' && depth < 16 && !visited.has(curParent)) {
+        visited.add(curParent);
+        const parentNode = chats[curParent];
+        if (!parentNode) break;
+        const pWs = normWsCompare(parentNode.workspaceRoot || '');
+        if (pWs && !parseAntigravityWorktreePath(parentNode.workspaceRoot || '')) return pWs;
+        curParent = normalizeConversationId(parentNode.parentConversationId || '');
+        depth += 1;
+      }
+      return ownWs;
+    };
 
     for (const [cid, rawChat] of Object.entries(chats)) {
       if (!rawChat || typeof rawChat !== 'object') continue;
-      if (targetCid && cid !== targetCid && rawChat.parentConversationId !== targetCid) continue;
+      if (targetCid && !isDescendantOfTarget(cid, rawChat)) continue;
       if (!targetCid && !['running', 'waiting_user', 'completed', 'error'].includes(rawChat.status)) continue;
       if (!targetCid && targetWsKey) {
-        const chatWsKey = normWsCompare(rawChat.workspaceRoot || '');
+        const chatWsKey = resolveEffectiveWsKey(cid, rawChat);
         if (chatWsKey && chatWsKey !== targetWsKey) continue;
       }
-      const tPath = resolveTranscriptPathForChat(cid, rawChat.transcriptPath || '');
+      const tPath = resolveTranscriptPathForChat(cid, rawChat.transcriptPath || '', brainDirs);
       const tInfo = tPath ? inspectTranscriptTurnState(tPath, now) : { exists: false };
       chats[cid] = resetIdleFields(rawChat, tInfo.stepKey || '', tInfo.state || rawChat.status || '');
     }
 
+    const cleanWs = sanitizeWorkspaceRoot(workspaceRoot || state.workspaceRoot || '');
+    const defaultProj = extractProjectName(cleanWs || '');
     state.chats = chats;
-    const hasRemainingActive = Object.values(chats).some(
-      (c) => c && ['running', 'waiting_user', 'completed', 'error'].includes(c.status)
+    const visible = sweepAndBuildVisibleChats(
+      chats,
+      state,
+      '',
+      now,
+      DEFAULT_COMPLETED_HOLD_MS,
+      brainDirs,
+      defaultProj,
+      cleanWs
     );
-    const activeCidMatch = targetCid && normalizeConversationId(state.activeConversationId || '') === targetCid;
-    if ((!targetCid && !hasRemainingActive) || activeCidMatch || (!targetCid && targetWsKey && normWsCompare(state.workspaceRoot || '') === targetWsKey)) {
-      state.status = 'idle';
-      state.currentStep = 0;
-      state.percent = 0;
-      state.inFlightTool = false;
-      state.inFlightToolName = '';
-      state.stepTitle = 'Ожидание задачи';
-      state.stepTitleEn = 'Waiting for task';
-      state.stageLabel = 'Ожидание задачи';
-      state.stageLabelEn = 'Waiting for task';
-      state.formattedText = 'Ожидание задачи';
-      state.formattedTextEn = 'Waiting for task';
-      state.activeChats = [];
-      state.updatedAt = now;
+    const hydrated = hydrateStateWithPrimary(state, visible, defaultProj, cleanWs);
+    const primaryChat = visible.length > 0 && hydrated.activeConversationId ? chats[hydrated.activeConversationId] : null;
+    hydrated.inFlightTool = Boolean(primaryChat?.inFlightTool);
+    hydrated.inFlightToolName = hydrated.inFlightTool ? String(primaryChat?.inFlightToolName || '') : '';
+    if (visible.length === 0) {
+      hydrated.activeConversationId = 'default';
     }
-    return state;
+    hydrated.updatedAt = now;
+    return hydrated;
   });
 
-  return getTaskProgressSnapshot({ workspaceRoot, now });
+  return getTaskProgressSnapshot({ workspaceRoot, brainDirs, now });
 }
 
 /**

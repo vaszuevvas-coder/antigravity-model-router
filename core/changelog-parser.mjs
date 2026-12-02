@@ -358,8 +358,19 @@ export function loadPluginChangelog(options = {}) {
 
   const remote = opts.remoteRelease && typeof opts.remoteRelease === 'object' ? opts.remoteRelease : null;
   const remoteVer = typeof remote?.latestVersion === 'string' ? remote.latestVersion.trim().replace(/^v/i, '') : '';
+  const remoteSemver = remoteVer ? parseSemver(remoteVer) : null;
+  const currentSemver = parseSemver(resolvedCurrent);
   const topLocalVer = versions[0]?.semver || versions[0]?.version || '0.0.0';
-  if (remoteVer && compareSemver(remoteVer, topLocalVer) > 0) {
+  const isEligibleRemoteUpdate = Boolean(
+    remote &&
+    remote.ok !== false &&
+    remote.skipped !== true &&
+    remote.updateAvailable !== false &&
+    remoteSemver &&
+    compareSemver(remoteVer, topLocalVer) > 0 &&
+    (!currentSemver || compareSemver(remoteVer, resolvedCurrent) > 0)
+  );
+  if (isEligibleRemoteUpdate) {
     const parsedRemoteSections = parseReleaseNotesBody(
       remote.releaseNotes || '',
       pickLang(lang, 'Изменения', 'Changes')
@@ -382,13 +393,15 @@ export function loadPluginChangelog(options = {}) {
     const publishedDate = typeof remote.publishedAt === 'string' && remote.publishedAt.trim()
       ? remote.publishedAt.trim().slice(0, 10)
       : '';
+    const isCurrent = isSameChangelogVersion(remoteVer, resolvedCurrent);
     versions.unshift({
       version: remoteVer,
+      semver: remoteSemver.version || remoteVer,
       date: publishedDate,
       sections,
       itemCount,
-      isCurrent: isSameChangelogVersion(remoteVer, resolvedCurrent),
-      isRemotePending: true,
+      isCurrent,
+      isRemotePending: !isCurrent,
       releaseUrl: typeof remote.releaseUrl === 'string' && remote.releaseUrl.trim() && isAllowedGitHubUrl(remote.releaseUrl.trim())
         ? remote.releaseUrl.trim()
         : `${meta.homepage}/releases/tag/v${remoteVer}`,
