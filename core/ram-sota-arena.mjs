@@ -672,8 +672,36 @@ export class EpisodicRepairIndex {
       }
     }
 
+    const safeRawText = typeof rawText === 'string' && rawText.trim()
+      ? redactSecretsInText(rawText)
+      : '';
+    const safeSteps = Array.isArray(steps)
+      ? steps.map((step) => {
+          if (!step || typeof step !== 'object') return step;
+          const next = { ...step };
+          if (typeof step.content === 'string') {
+            next.content = redactSecretsInText(step.content);
+          }
+          if (Array.isArray(step.tool_calls)) {
+            next.tool_calls = step.tool_calls.map((tc) => {
+              if (!tc || typeof tc !== 'object') return tc;
+              const args = tc.args && typeof tc.args === 'object' ? { ...tc.args } : tc.args;
+              if (args && typeof args === 'object') {
+                for (const field of ['CommandLine', 'command', 'Path', 'path', 'filePath']) {
+                  if (typeof args[field] === 'string') {
+                    args[field] = redactSecretsInText(args[field]);
+                  }
+                }
+              }
+              return { ...tc, args };
+            });
+          }
+          return next;
+        })
+      : [];
+
     const candidateLines = [];
-    const factTable = extractDeterministicFactTable(steps);
+    const factTable = extractDeterministicFactTable(safeSteps);
     if (factTable) {
       for (const ln of factTable.split(/\r?\n/)) {
         const t = ln.trim();
@@ -682,14 +710,12 @@ export class EpisodicRepairIndex {
     }
 
     const textSources = [];
-    if (typeof rawText === 'string' && rawText.trim()) {
-      textSources.push(rawText);
+    if (safeRawText) {
+      textSources.push(safeRawText);
     }
-    if (Array.isArray(steps)) {
-      for (const step of steps) {
-        if (typeof step?.content === 'string' && step.content.trim()) {
-          textSources.push(step.content);
-        }
+    for (const step of safeSteps) {
+      if (typeof step?.content === 'string' && step.content.trim()) {
+        textSources.push(step.content);
       }
     }
 

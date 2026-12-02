@@ -5,7 +5,7 @@
  */
 
 import { basename, dirname } from 'node:path';
-import { buildSymbolCallGraph } from './cpu-ast-graph-compressor.mjs';
+import { buildDocConfigReferenceGraph, buildSymbolCallGraph } from './cpu-ast-graph-compressor.mjs';
 import { ensureSymbolGraph } from './ram/ram-graph-queries.mjs';
 
 const TEST_FILE_RE = /(?:^|\/)(?:tests?|__tests__|fixtures|scratch)\/|\.(?:test|spec)\./i;
@@ -263,8 +263,21 @@ export function buildProjectGraphPayload(engine, workspaceRoot, options = {}) {
     };
   }
 
-  const arch = engine.getArchitectureClusters(safeWorkspaceRoot, { maxClusters: 16, maxGodNodes: 10 });
-  const docRefGraph = includeDocs ? (ws.docRefGraph || engine.getDocRefGraph(safeWorkspaceRoot)) : null;
+  const arch = engine.getArchitectureClusters(safeWorkspaceRoot, { maxClusters: 16, maxGodNodes: 10, startWatcher });
+  let docRefGraph = null;
+  if (includeDocs) {
+    if (ws.docRefGraph) {
+      docRefGraph = ws.docRefGraph;
+    } else if (!startWatcher) {
+      ws.docRefGraph = buildDocConfigReferenceGraph(ws.files);
+      docRefGraph = ws.docRefGraph;
+    } else if (typeof engine.getDocRefGraph === 'function') {
+      docRefGraph = engine.getDocRefGraph(safeWorkspaceRoot);
+    } else {
+      ws.docRefGraph = buildDocConfigReferenceGraph(ws.files);
+      docRefGraph = ws.docRefGraph;
+    }
+  }
 
   const godMap = new Map();
   for (const g of arch?.godNodes || []) {

@@ -243,6 +243,15 @@ export function isAllowedCatalogUrl(rawUrl = '') {
 }
 
 function clampFinite(val, min, max, fallback) {
+  if (
+    val === null ||
+    val === undefined ||
+    typeof val === 'boolean' ||
+    typeof val === 'object' ||
+    (typeof val === 'string' && !val.trim())
+  ) {
+    return fallback;
+  }
   const n = Number(val);
   if (!Number.isFinite(n)) return fallback;
   return Math.max(min, Math.min(max, n));
@@ -262,8 +271,9 @@ function sanitizeCatalogEntry(raw, expectedRole) {
     return null;
   }
 
-  const estVramMb = Math.round(clampFinite(raw.estVramMb, 256, 48000, 0));
-  if (estVramMb < 256) return null;
+  const rawEstVram = clampFinite(raw.estVramMb, -Infinity, Infinity, NaN);
+  if (!Number.isFinite(rawEstVram) || rawEstVram < 256) return null;
+  const estVramMb = Math.round(Math.min(48000, rawEstVram));
 
   const minCapMb = Math.round(clampFinite(raw.minCapMb, 2048, 65536, Math.max(2048, estVramMb)));
   const kvHeadroomMb = Math.round(clampFinite(raw.kvHeadroomMb, 0, 8192, 0));
@@ -288,8 +298,10 @@ function sanitizeCatalogEntry(raw, expectedRole) {
     rawRecEmbed && SAFE_OLLAMA_TAG_RE.test(rawRecEmbed) && !rawRecEmbed.includes('..') && !/\s/.test(rawRecEmbed)
       ? rawRecEmbed
       : '';
-  const minFreeRamMb = Number(raw.minFreeRamMb) > 0 ? Math.round(clampFinite(raw.minFreeRamMb, 1024, 524288, 0)) : 0;
-  const minFreeDiskGb = Number(raw.minFreeDiskGb) > 0 ? Math.round(clampFinite(raw.minFreeDiskGb, 1, 1024, 0)) : 0;
+  const rawMinFreeRam = clampFinite(raw.minFreeRamMb, -Infinity, Infinity, 0);
+  const minFreeRamMb = rawMinFreeRam > 0 ? Math.round(clampFinite(rawMinFreeRam, 1024, 524288, 0)) : 0;
+  const rawMinFreeDisk = clampFinite(raw.minFreeDiskGb, -Infinity, Infinity, 0);
+  const minFreeDiskGb = rawMinFreeDisk > 0 ? Math.round(clampFinite(rawMinFreeDisk, 1, 1024, 0)) : 0;
 
   return {
     tag,
@@ -651,11 +663,6 @@ export async function refreshModelCatalogFromRemote(rawOptions = {}) {
     chat: current.chatModels.map((m) => m.tag),
     embed: current.embedModels.map((m) => m.tag),
   });
-  const nextSig = JSON.stringify({
-    updatedAt: checked.catalog.updatedAt,
-    chat: checked.catalog.chatModels.map((m) => m.tag),
-    embed: checked.catalog.embedModels.map((m) => m.tag),
-  });
 
   try {
     const dir = dirname(cachePath);
@@ -665,14 +672,28 @@ export async function refreshModelCatalogFromRemote(rawOptions = {}) {
       remoteUrl: targetUrl,
       catalog: checked.catalog,
     }, { spaces: 2 });
-  } catch {}
+  } catch {
+    return {
+      ok: false,
+      refreshed: false,
+      changed: false,
+      error: 'cache_write_failed',
+      catalog: current,
+      meta: getModelCatalogMeta({ pluginRoot: root, cacheDir }),
+    };
+  }
 
   clearModelCatalogMemoryCache();
   const effective = loadEffectiveModelCatalog({ pluginRoot: root, cacheDir, bypassMemoryCache: true });
+  const effectiveSig = JSON.stringify({
+    updatedAt: effective.updatedAt,
+    chat: effective.chatModels.map((m) => m.tag),
+    embed: effective.embedModels.map((m) => m.tag),
+  });
   return {
     ok: true,
     refreshed: true,
-    changed: prevSig !== nextSig,
+    changed: prevSig !== effectiveSig,
     catalog: effective,
     meta: getModelCatalogMeta({ pluginRoot: root, cacheDir }),
   };
@@ -957,18 +978,35 @@ export function selectDowngradeModelFromCatalog(rawOptions = {}) {
     catalog = null,
   } = rawOptions && typeof rawOptions === 'object' && !Array.isArray(rawOptions) ? rawOptions : {};
   const cat = catalog || loadEffectiveModelCatalog();
-  const list = (role === 'embed' ? cat.embedModels : cat.chatModels).filter((m) => !m?.optInOnly);
+  const cap = Math.max(2048, Number(vramCapMb) || 4096);
+  const effectiveRole = role === 'embed' ? 'embed' : 'chat';
+  const roleList = effectiveRole === 'embed' ? cat.embedModels : cat.chatModels;
+  const list = roleList.filter((m) => !m?.optInOnly);
   const curNorm = normalizeCatalogTag(currentModel);
-  const curEntry = (role === 'embed' ? cat.embedModels : cat.chatModels).find((m) => normalizeCatalogTag(m.tag) === curNorm) || null;
+  const curEntry = roleList.find((m) => normalizeCatalogTag(m.tag) === curNorm) || null;
   const curFootprint = Number(currentVramMb) > 0
     ? Number(currentVramMb)
-    : (curEntry ? curEntry.estVramMb : Math.max(2048, Number(vramCapMb) || 4096));
+    : (curEntry ? curEntry.estVramMb : cap);
 
-  const candidates = list
-    .filter((m) => normalizeCatalogTag(m.tag) !== curNorm && m.estVramMb < curFootprint - 256)
-    .sort((a, b) => b.qualityScore - a.qualityScore || b.estVramMb - a.estVramMb);
+  const fitsBudget = (m) => {
+    const requiredMb = m.estVramMb + (effectiveRole === 'chat' ? (m.kvHeadroomMb || 0) : 0);
+    return (m.minCapMb || 0) <= cap && requiredMb <= cap;
+  };
+  const byQuality = (a, b) => b.qualityScore - a.qualityScore || b.estVramMb - a.estVramMb;
 
-  return candidates[0] || null;
+  const strictCandidates = list
+    .filter((m) => normalizeCatalogTag(m.tag) !== curNorm && fitsBudget(m) && m.estVramMb < curFootprint - 256)
+    .sort(byQuality);
+  if (strictCandidates.length > 0) return strictCandidates[0];
+
+  if (curFootprint > cap) {
+    const fittingCandidates = list
+      .filter((m) => normalizeCatalogTag(m.tag) !== curNorm && fitsBudget(m) && m.estVramMb < curFootprint)
+      .sort(byQuality);
+    if (fittingCandidates.length > 0) return fittingCandidates[0];
+  }
+
+  return null;
 }
 
 /**
