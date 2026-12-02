@@ -820,7 +820,7 @@ test('Real Headless Chromium/Edge CDP: narrow 320x700 panel layout, scroll, coll
 
       const behaviorInner = await readOnTab('behavior', ['#behaviorTopViewBar', '#swarmStatusBadge'], '#behaviorTopViewBar [data-behavior-view-tab="swarm"]');
       const telemetryInner = await readOnTab('economy', ['#metricTotalSaved', '#metricSavedBreakdownGrid']);
-      const hwInner = await readOnTab('hardware', ['#ramUnitSpecTag', '#ramUnitStateBadge', '#gpuUnitStateBadge', '#gpuModelsPicker', '#btn-gpuChatModel']);
+      const hwInner = await readOnTab('hardware', ['#ramLiveUnitCard', '#ramUnitStateBadge', '#gpuUnitStateBadge', '#gpuModelsPicker', '#btn-gpuChatModel']);
       const sentinelInner = await readOnTab('bugs', ['#sentinelLiveBadge', '#sentinelStatusBox', '#btnRunSentinelNow']);
       const skillsBody = await readOnTab('settings', ['#settingsTopViewBar', '#skillsSectionCard .skill-search-bar', '#skillsContainer'], '#settingsTopViewBar [data-settings-view-tab="skills"]');
 

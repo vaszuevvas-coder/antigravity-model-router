@@ -5665,25 +5665,8 @@
       letter-spacing: 0.02em;
       color: var(--text-main);
       white-space: nowrap;
-      flex-shrink: 0;
-    }
-
-    .hw-unit-spec-tag {
-      font-size: 9.5px;
-      font-weight: 500;
-      letter-spacing: -0.01em;
-      color: var(--text-sub);
-      white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      min-width: 0;
-      opacity: 0.88;
-    }
-
-    .hw-unit-spec-tag::before {
-      content: "·";
-      margin-right: 4px;
-      opacity: 0.55;
     }
 
     .hw-unit-switch {
