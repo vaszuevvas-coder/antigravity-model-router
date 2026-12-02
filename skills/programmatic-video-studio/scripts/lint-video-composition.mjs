@@ -316,9 +316,34 @@ export function lintVideoCompositionContent(content = '', filePath = 'compositio
       add('medium', 'hyperframes-missing-composition-id', 0, 'Root element lacks data-composition-id / data-duration attributes.');
     }
     // Soft check: warn when GSAP tweens animate layout geometry instead of compositor-safe x/y/scale
-    const gsapTweenRe = /(?:\bgsap|\b[a-zA-Z_$][\w$]*)\.(?:to|from|fromTo)\s*\(/g;
+    const nonGsapFromReceivers = new Set([
+      'Array',
+      'Buffer',
+      'Object',
+      'Set',
+      'Map',
+      'Int8Array',
+      'Uint8Array',
+      'Uint8ClampedArray',
+      'Int16Array',
+      'Uint16Array',
+      'Int32Array',
+      'Uint32Array',
+      'Float16Array',
+      'Float32Array',
+      'Float64Array',
+      'BigInt64Array',
+      'BigUint64Array',
+    ]);
+    const gsapTweenRe = /(?:(?<![\w$])([a-zA-Z_$][\w$]*)|\))\s*\.(to|from|fromTo)\s*\(/g;
+    let reportedLayout = false;
     let gtm;
     while ((gtm = gsapTweenRe.exec(text)) !== null) {
+      const receiver = gtm[1] || '';
+      const methodName = gtm[2] || '';
+      if (methodName === 'from' && receiver && nonGsapFromReceivers.has(receiver)) {
+        continue;
+      }
       let depth = 1;
       let idx = gtm.index + gtm[0].length;
       let inStr = null;
@@ -339,19 +364,21 @@ export function lintVideoCompositionContent(content = '', filePath = 'compositio
         idx += 1;
       }
       const tweenBody = text.slice(gtm.index + gtm[0].length, Math.max(gtm.index + gtm[0].length, idx - 1));
+      const emptyTargetMatch = /^(\s*\{\s*\}\s*,\s*)(\{[\s\S]*)$/.exec(tweenBody);
       const braceStart = tweenBody.indexOf('{');
       if (braceStart >= 0) {
-        const targetArg = tweenBody.slice(0, braceStart);
-        const objSlice = tweenBody.slice(braceStart);
+        const targetArg = emptyTargetMatch ? '{}' : tweenBody.slice(0, braceStart);
+        const objOffset = emptyTargetMatch ? emptyTargetMatch[1].length : braceStart;
+        const objSlice = emptyTargetMatch ? emptyTargetMatch[2] : tweenBody.slice(braceStart);
         const layoutHit = /(?<![-\w])(?:top|left|right|bottom|width|height|margin|padding)\s*:/i.exec(objSlice);
-        if (layoutHit) {
+        if (layoutHit && !reportedLayout) {
+          reportedLayout = true;
           add(
             strictMode ? 'high' : 'medium',
             'gsap-layout-property',
-            gtm.index + gtm[0].length + braceStart + layoutHit.index,
+            gtm.index + gtm[0].length + objOffset + layoutHit.index,
             'Animating layout properties (top/left/width/height/margin/padding) in GSAP causes subpixel jitter; animate x, y, and scale.'
           );
-          break;
         }
         const linearEaseHit = /\bease\s*:\s*['"](?:none|linear|ease)['"]/i.exec(objSlice);
         if (
@@ -362,7 +389,7 @@ export function lintVideoCompositionContent(content = '', filePath = 'compositio
           add(
             strictMode ? 'high' : 'low',
             'video-linear-hero-ease',
-            gtm.index + gtm[0].length + braceStart + linearEaseHit.index,
+            gtm.index + gtm[0].length + objOffset + linearEaseHit.index,
             'Linear/none/default ease on hero UI or camera motion feels robotic; use spring, cubic-out, or anticipation-overshoot.'
           );
         }
@@ -374,17 +401,17 @@ export function lintVideoCompositionContent(content = '', filePath = 'compositio
           add(
             strictMode ? 'high' : 'medium',
             'repetitive-easing-or-static-hold',
-            gtm.index + gtm[0].length + braceStart + linearEaseHit.index,
+            gtm.index + gtm[0].length + objOffset + linearEaseHit.index,
             'Linear/none easing on UI/scene tween looks mechanical; use easeOutCubic, power3.out, or spring.'
           );
         }
-        if (/^\s*\{\s*\}\s*$/.test(targetArg.trim())) {
-          const holdDur = /\bduration\s*:\s*(\d+(?:\.\d+)?)/.exec(objSlice);
+        if (emptyTargetMatch) {
+          const holdDur = /\bduration\s*:\s*(\d+(?:\.\d+)?)/.exec(emptyTargetMatch[2]);
           if (holdDur && Number(holdDur[1]) > 2.5) {
             add(
               strictMode ? 'high' : 'medium',
               'repetitive-easing-or-static-hold',
-              gtm.index + gtm[0].length + braceStart + holdDur.index,
+              gtm.index + gtm[0].length + emptyTargetMatch[1].length + holdDur.index,
               `Static empty tween hold (${holdDur[1]}s > 2.5s) stalls retention; add micro-drift or cut to next beat.`
             );
           }
@@ -562,48 +589,58 @@ export function lintVideoCompositionContent(content = '', filePath = 'compositio
     const isPortraitComp =
       /data-width\s*=\s*["']1080["'][^>]*data-height\s*=\s*["']1920["']|\bwidth\s*:\s*1080px\s*;[^}]*\bheight\s*:\s*1920px|\bdata-portrait\s*=\s*["']1["']/i.test(text);
     const bodyWithoutScriptStyle = text
-      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
-      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ');
-    const beatBlocks = bodyWithoutScriptStyle.match(/<div\b[^>]*class\s*=\s*["'][^"']*\bbeat-layer\b[^"']*["'][^>]*>[\s\S]*?(?=<div\b[^>]*class\s*=\s*["'][^"']*\bbeat-layer\b|<div\b[^>]*id\s*=\s*["']click-ripple["']|<\/body>|$)/gi) || [];
-    const multiViewBlocks = beatBlocks.length > 0
-      ? beatBlocks
-      : (bodyWithoutScriptStyle.match(/<(?:section|div)\b[^>]*(?:class\s*=\s*["'][^"']*\b(?:ui-shell|stage-view|scene-view)\b|id\s*=\s*["']view[A-Z]\w*)[^>]*>[\s\S]*?<\/(?:section|div)>/gi) || []);
-    const isMultiSceneCustom = /\bSCENES\s*=\s*\[|\bdata-scene\b/i.test(text);
-    const textTargets = multiViewBlocks.length > 0
-      ? multiViewBlocks
-      : (isMultiSceneCustom && !strictMode ? [] : [bodyWithoutScriptStyle]);
-    const wordCap = isPortraitComp ? 55 : 85;
-    for (const blk of textTargets) {
-      const plainWords = blk.replace(/<[^>]+>/g, ' ').trim().split(/\s+/).filter(Boolean);
-      if (plainWords.length > wordCap) {
-        add(
-          'high',
-          'scene-text-overload',
-          Math.max(0, text.indexOf(blk.slice(0, 32))),
-          `Scene exceeds word budget (${plainWords.length} > ${wordCap} words for ${isPortraitComp ? '9:16' : '16:9'}); trim copy to avoid container overflow.`
-        );
-        break;
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, (m) => m.replace(/[^\n]/g, ' '))
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, (m) => m.replace(/[^\n]/g, ' '));
+    const isCodeModuleFile = /\.(?:[cm]?[jt]sx?)$/i.test(String(filePath || ''));
+    const isHtmlMarkupTarget =
+      mode === 'hyperframes' &&
+      !isCodeModuleFile &&
+      (/\.html?$/i.test(String(filePath || '')) || /<(?:!doctype|html|body|div|section|main|article)\b/i.test(bodyWithoutScriptStyle));
+    if (isHtmlMarkupTarget) {
+      const beatBlocks = bodyWithoutScriptStyle.match(/<div\b[^>]*class\s*=\s*["'][^"']*\bbeat-layer\b[^"']*["'][^>]*>[\s\S]*?(?=<div\b[^>]*class\s*=\s*["'][^"']*\bbeat-layer\b|<div\b[^>]*id\s*=\s*["']click-ripple["']|<\/body>|$)/gi) || [];
+      const multiViewBlocks = beatBlocks.length > 0
+        ? beatBlocks
+        : (bodyWithoutScriptStyle.match(/<(?:section|div)\b[^>]*(?:class\s*=\s*["'][^"']*\b(?:ui-shell|stage-view|scene-view)\b|id\s*=\s*["']view[A-Z]\w*)[^>]*>[\s\S]*?<\/(?:section|div)>/gi) || []);
+      const isMultiSceneCustom = /\bSCENES\s*=\s*\[|\bdata-scene\b/i.test(text);
+      const textTargets = multiViewBlocks.length > 0
+        ? multiViewBlocks
+        : (isMultiSceneCustom && !strictMode ? [] : [bodyWithoutScriptStyle]);
+      const wordCap = isPortraitComp ? 55 : 85;
+      for (const blk of textTargets) {
+        const plainWords = blk.replace(/<[^>]+>/g, ' ').trim().split(/\s+/).filter(Boolean);
+        if (plainWords.length > wordCap) {
+          add(
+            'high',
+            'scene-text-overload',
+            Math.max(0, text.indexOf(blk.slice(0, 32))),
+            `Scene exceeds word budget (${plainWords.length} > ${wordCap} words for ${isPortraitComp ? '9:16' : '16:9'}); trim copy to avoid container overflow.`
+          );
+          break;
+        }
       }
     }
 
     if (isPortraitComp) {
       const shellMatch = /\.(?:ui-shell|hero-card|safe-panel)\s*\{([^}]*)\}/i.exec(text);
       const inlineShell = /<section\b[^>]*class\s*=\s*["'][^"']*\bui-shell\b[^"']*["'][^>]*style\s*=\s*["']([^"']+)["']/i.exec(bodyWithoutScriptStyle);
-      const cssCheck = shellMatch?.[1] || inlineShell?.[1] || '';
-      if (cssCheck) {
-        const topPx = /\btop\s*:\s*(\d+(?:\.\d+)?)px/i.exec(cssCheck);
-        const leftPx = /\bleft\s*:\s*(\d+(?:\.\d+)?)px/i.exec(cssCheck);
-        const widthPx = /\bwidth\s*:\s*(\d+(?:\.\d+)?)px/i.exec(cssCheck);
+      const shellCandidates = [];
+      if (shellMatch) shellCandidates.push({ css: shellMatch[1], index: shellMatch.index });
+      if (inlineShell) shellCandidates.push({ css: inlineShell[1], index: inlineShell.index });
+      for (const cand of shellCandidates) {
+        const topPx = /(?<![-\w])top\s*:\s*(-?\d+(?:\.\d+)?)px/i.exec(cand.css);
+        const leftPx = /(?<![-\w])left\s*:\s*(-?\d+(?:\.\d+)?)px/i.exec(cand.css);
+        const widthPx = /(?<![-\w])width\s*:\s*(-?\d+(?:\.\d+)?)px/i.exec(cand.css);
         const topVal = topPx ? Number(topPx[1]) : 250;
         const leftVal = leftPx ? Number(leftPx[1]) : 64;
         const widthVal = widthPx ? Number(widthPx[1]) : 880;
-        if (topVal < 130 || topVal > 1360 || leftVal < 24 || leftVal + widthVal > 970) {
+        if (topVal < 130 || topVal > 1360 || leftVal < 24 || widthVal < 0 || leftVal + widthVal > 970) {
           add(
             'high',
             'safe-zone-9x16-violation',
-            shellMatch ? shellMatch.index : (inlineShell?.index || 0),
+            cand.index,
             `9:16 primary container (left=${leftVal}px, top=${topVal}px, width=${widthVal}px) overlaps Shorts/Reels UI overlays (must stay within x:24..970, y:130..1360).`
           );
+          break;
         }
       }
     }
@@ -788,6 +825,7 @@ export function captureHtmlTimelineSnapshots(htmlPath, options = {}) {
     width = 1280,
     height = 720,
     browserExe = findHeadlessBrowserExecutable(),
+    runBrowserFn = null,
   } = safeOpts;
   if (typeof htmlPath !== 'string' || !htmlPath.trim()) {
     return { ok: false, error: 'html_not_found', snapshots: [] };
@@ -808,10 +846,10 @@ export function captureHtmlTimelineSnapshots(htmlPath, options = {}) {
   const errors = [];
 
   try {
+    const rawTimes = Array.isArray(timestampsSec) && timestampsSec.length > 0 ? timestampsSec : [0];
     const times = Array.from(
       new Set(
-        (Array.isArray(timestampsSec) ? timestampsSec : [0])
-          .map((n) => Math.max(0, Number(n) || 0))
+        rawTimes.map((n) => Math.max(0, Number(n) || 0))
       )
     ).slice(0, 6);
 
@@ -832,24 +870,38 @@ export function captureHtmlTimelineSnapshots(htmlPath, options = {}) {
       const outPng = path.join(targetOutDir, `frame-${String(t).replace('.', '_')}s.png`);
 
       try {
-        try { if (fs.existsSync(outPng)) fs.unlinkSync(outPng); } catch {}
-        const runRes = runHeadlessBrowserSync(
-          browserExe,
-          buildHeadlessChromiumArgs({
-            outPng,
-            snapHtml,
-            width,
-            height,
-            profileDir: path.join(tmpRoot, `prof-${i}`),
-          }),
-          8000
-        );
-        if (fs.existsSync(outPng) && fs.statSync(outPng).size > 100) {
+        if (fs.existsSync(outPng)) {
+          try {
+            fs.unlinkSync(outPng);
+          } catch (unlinkErr) {
+            if (unlinkErr?.code !== 'ENOENT') {
+              errors.push({
+                t,
+                message: `snapshot_cleanup_failed: ${unlinkErr?.code || unlinkErr?.message || 'unlink_failed'}`,
+              });
+              continue;
+            }
+          }
+        }
+        const browserArgs = buildHeadlessChromiumArgs({
+          outPng,
+          snapHtml,
+          width,
+          height,
+          profileDir: path.join(tmpRoot, `prof-${i}`),
+        });
+        const runRes = typeof runBrowserFn === 'function'
+          ? runBrowserFn(browserExe, browserArgs, 8000)
+          : runHeadlessBrowserSync(browserExe, browserArgs, 8000);
+        const runOk = Boolean(runRes && (runRes.ok === true || runRes.status === 0));
+        if (runOk && isFileSync(outPng) && fs.statSync(outPng).size > 100) {
           snapshots.push({ t, path: outPng });
         } else {
           errors.push({
             t,
-            message: runRes.status === 124 ? 'snapshot_capture_timeout' : 'snapshot_output_missing_or_empty',
+            message: !runOk
+              ? (runRes?.status === 124 ? 'snapshot_capture_timeout' : 'snapshot_browser_failed')
+              : 'snapshot_output_missing_or_empty',
           });
         }
       } catch (err) {
@@ -863,7 +915,7 @@ export function captureHtmlTimelineSnapshots(htmlPath, options = {}) {
   }
 
   return {
-    ok: !(errors.length > 0 && snapshots.length === 0),
+    ok: errors.length === 0 && snapshots.length > 0,
     skipped: false,
     snapshots,
     ...(errors.length > 0 ? { errors } : {}),
