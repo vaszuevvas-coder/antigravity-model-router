@@ -6,12 +6,15 @@
  *   - AUD-894: SIGINT/SIGTERM teardown handler cleans up ffmpeg, CDP browser, HTTP server & tmpDir
  *   - AUD-947: pgSelectNodeById used instead of non-existent pgSelectNode in capture-live-media.mjs
  *   - AUD-948: Hotspots transition reloads global graph, awaits loading/churnLoading, and recomputes hub coords
+ *   - AUD-951: SIGINT/SIGTERM during launchBrowserCdp() kills tracked browser process tree and removes tmpDir
  */
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -28,6 +31,12 @@ import {
   selectHubNodeInPage,
   transitionToGlobalHotspotsInPage,
 } from '../scripts/capture-live-media.mjs';
+import {
+  createShortsCaptureSignalHandler,
+  getTrackedBrowserCount,
+  killBrowser,
+  launchBrowserCdp,
+} from '../scripts/capture-shorts-ru-media.mjs';
 import { lintVideoCompositionContent } from '../skills/programmatic-video-studio/scripts/lint-video-composition.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -437,4 +446,190 @@ test('AUD-948: transitionToGlobalHotspotsInPage reloads global graph, awaits loa
   assert.match(src, /cdp\.evaluate\(transitionToGlobalHotspotsInPage,\s*filesMeta\.hubId\)/);
   assert.match(src, /const hotTargetX = Number\.isFinite\(hotCam\.hubX\) \? hotCam\.hubX : filesMeta\.hubX;/);
   assert.match(src, /const hotTargetY = Number\.isFinite\(hotCam\.hubY\) \? hotCam\.hubY : filesMeta\.hubY;/);
+});
+
+// ============================================================================
+// AUD-951: SIGINT/SIGTERM during launchBrowserCdp() kills browser & cleans tmpDir
+// ============================================================================
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+async function waitForCondition(predicate, timeoutMs = 4000, pollMs = 20) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return true;
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+  return Boolean(predicate());
+}
+
+test('AUD-951: SIGINT/SIGTERM during launchBrowserCdp() kills tracked browser process tree and removes locked tmpDir', async () => {
+  // Part 1: SIGINT during Stage 1 (DevTools stderr wait) while cdp is still null and child locks tmpDir/profile
+  const tmpDir1 = mkTempDir('amr-aud951-sigint-');
+  const profileDir1 = path.join(tmpDir1, 'profile');
+  const lockFile1 = path.join(profileDir1, 'profile.lock');
+  let spawnedProc1 = null;
+
+  try {
+    const launchAbort1 = new AbortController();
+    let cdp1 = null;
+    let appCloses1 = 0;
+    const exitCodes1 = [];
+    const onSignal1 = createShortsCaptureSignalHandler({
+      getCdp: () => cdp1,
+      getApp: () => ({ close() { appCloses1 += 1; } }),
+      launchAbortController: launchAbort1,
+      tmpDir: tmpDir1,
+      exitFn: (code) => exitCodes1.push(code),
+    });
+
+    const childScript1 = [
+      "const fs = require('node:fs');",
+      "const path = require('node:path');",
+      'const lockPath = process.argv[1];',
+      'fs.mkdirSync(path.dirname(lockPath), { recursive: true });',
+      "const fd = fs.openSync(lockPath, 'w');",
+      "fs.writeSync(fd, 'locked');",
+      "process.stderr.write('PROFILE_LOCK_READY\\n');",
+      'const timer = setInterval(() => {}, 30000);',
+      'timer.ref();',
+    ].join(' ');
+
+    const tStart1 = Date.now();
+    const launchPromise1 = launchBrowserCdp(process.execPath, profileDir1, {
+      signal: launchAbort1.signal,
+      onSpawn: (proc) => {
+        spawnedProc1 = proc;
+      },
+      spawnFn: (_bin, _args, opts) => spawn(process.execPath, ['-e', childScript1, lockFile1], opts),
+    });
+
+    const lockReady = await waitForCondition(
+      () => Boolean(spawnedProc1?.pid) && fs.existsSync(lockFile1),
+      4000
+    );
+    assert.equal(lockReady, true, 'Child process must create and hold lock file inside tmpDir/profile');
+    assert.equal(cdp1, null, 'cdp must still be null during launchBrowserCdp() handshake');
+    assert.ok(getTrackedBrowserCount() >= 1, 'Spawned browser process must be tracked immediately after spawn()');
+    assert.equal(isPidAlive(spawnedProc1.pid), true, 'Spawned child process must be alive before SIGINT');
+
+    onSignal1('SIGINT');
+    // Duplicate signal must be idempotent
+    onSignal1('SIGINT');
+
+    await assert.rejects(launchPromise1, /Interrupted by SIGINT|aborted|exited early/i);
+    assert.ok(Date.now() - tStart1 < 5000, 'Aborted launchBrowserCdp() must reject promptly without 15s timeout');
+    assert.deepEqual(exitCodes1, [130]);
+    assert.equal(appCloses1, 1);
+    assert.equal(getTrackedBrowserCount(), 0, 'Tracked browser Set must be empty after SIGINT teardown');
+
+    const dead1 = await waitForCondition(() => !isPidAlive(spawnedProc1.pid), 1000, 20);
+    assert.equal(dead1, true, 'Spawned browser process must be terminated on SIGINT even when cdp is null');
+    assert.equal(
+      fs.existsSync(tmpDir1),
+      false,
+      'tmpDir must be deleted after killing the browser process that locked tmpDir/profile'
+    );
+  } finally {
+    try { killBrowser(spawnedProc1); } catch {}
+    rmTempDir(tmpDir1);
+  }
+
+  // Part 2: SIGTERM during Stage 2 (/json/list polling) kills browser process and deletes tmpDir promptly
+  const tmpDir2 = mkTempDir('amr-aud951-sigterm-');
+  const profileDir2 = path.join(tmpDir2, 'profile');
+  let spawnedProc2 = null;
+  let pollCount = 0;
+  const fakeCdpServer = http.createServer((req, res) => {
+    if (req.url === '/json/list') {
+      pollCount += 1;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('[]');
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  try {
+    await new Promise((resolve) => fakeCdpServer.listen(0, '127.0.0.1', resolve));
+    const cdpPort = fakeCdpServer.address().port;
+
+    const launchAbort2 = new AbortController();
+    const exitCodes2 = [];
+    const onSignal2 = createShortsCaptureSignalHandler({
+      getCdp: () => null,
+      getApp: () => null,
+      launchAbortController: launchAbort2,
+      tmpDir: tmpDir2,
+      exitFn: (code) => exitCodes2.push(code),
+    });
+
+    const childScript2 = [
+      'const port = process.argv[1];',
+      'process.stderr.write(`DevTools listening on ws://127.0.0.1:${port}/devtools/browser/fake\\n`);',
+      'const timer = setInterval(() => {}, 30000);',
+      'timer.ref();',
+    ].join(' ');
+
+    const tStart2 = Date.now();
+    const launchPromise2 = launchBrowserCdp(process.execPath, profileDir2, {
+      signal: launchAbort2.signal,
+      onSpawn: (proc) => {
+        spawnedProc2 = proc;
+      },
+      spawnFn: (_bin, _args, opts) => spawn(process.execPath, ['-e', childScript2, String(cdpPort)], opts),
+    });
+
+    const enteredPollLoop = await waitForCondition(() => pollCount >= 1, 4000);
+    assert.equal(enteredPollLoop, true, 'launchBrowserCdp must reach /json/list polling loop');
+    assert.ok(spawnedProc2?.pid && isPidAlive(spawnedProc2.pid), 'Child process must be alive during /json/list polling');
+
+    onSignal2('SIGTERM');
+
+    await assert.rejects(launchPromise2, /Interrupted by SIGTERM|aborted|No CDP page target/i);
+    assert.ok(Date.now() - tStart2 < 5000, 'SIGTERM during /json/list polling must exit fast without 8s loop');
+    assert.deepEqual(exitCodes2, [143]);
+    assert.equal(getTrackedBrowserCount(), 0);
+
+    const dead2 = await waitForCondition(() => !isPidAlive(spawnedProc2.pid), 1000, 20);
+    assert.equal(dead2, true, 'Spawned browser process must be terminated on SIGTERM during /json/list');
+    assert.equal(fs.existsSync(tmpDir2), false, 'tmpDir must be removed on SIGTERM during /json/list');
+  } finally {
+    try { killBrowser(spawnedProc2); } catch {}
+    try { fakeCdpServer.closeAllConnections?.(); } catch {}
+    await new Promise((resolve) => fakeCdpServer.close(() => resolve()));
+    rmTempDir(tmpDir2);
+  }
+
+  // Part 3: Pre-aborted signal avoids spawning and main() wires tracked-browser signal teardown
+  let spawnCalls = 0;
+  const preAborted = new AbortController();
+  preAborted.abort(new Error('already aborted'));
+  await assert.rejects(
+    launchBrowserCdp(process.execPath, path.join(os.tmpdir(), 'amr-aud951-never'), {
+      signal: preAborted.signal,
+      spawnFn: () => {
+        spawnCalls += 1;
+        throw new Error('must not spawn');
+      },
+    }),
+    /already aborted/
+  );
+  assert.equal(spawnCalls, 0);
+  assert.equal(getTrackedBrowserCount(), 0);
+
+  const shortsSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'capture-shorts-ru-media.mjs'), 'utf8');
+  const mainBody = shortsSrc.slice(shortsSrc.indexOf('async function main()'));
+  assert.match(mainBody, /createShortsCaptureSignalHandler\(\{/);
+  assert.match(mainBody, /launchBrowserCdp\(browserExe,\s*path\.join\(tmpDir,\s*'profile'\),\s*\{\s*signal:\s*launchAbortController\.signal/);
+  assert.match(mainBody, /killTrackedBrowsers\(\)/);
 });
