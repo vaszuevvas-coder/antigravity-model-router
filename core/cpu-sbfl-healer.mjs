@@ -7,18 +7,96 @@
  *   4. Deterministic Session Fact Table Extractor (`extractDeterministicFactTable`)
  */
 
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { expandQueryBilingualStems } from './cpu-reranker.mjs';
 import { resolveTunnelTempDir } from './cache-dir.mjs';
 import { recordCpuCompressionSaving } from './cpu-worker-pool.mjs';
 import { stemWord } from './repo-mapper.mjs';
 
-const execFileAsync = promisify(execFile);
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  'return', 'throw', 'case', 'await', 'yield',
+  'typeof', 'void', 'delete', 'in', 'of', 'else', 'do', 'new',
+]);
+
+function terminateChildTreeAsync(child) {
+  if (!child || !child.pid) return Promise.resolve();
+  if (process.platform === 'win32') {
+    return new Promise((resolve) => {
+      execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 3000 }, (err) => {
+        if (err) {
+          try { child.kill('SIGKILL'); } catch {}
+        }
+        resolve();
+      });
+    });
+  }
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {
+    try { child.kill('SIGKILL'); } catch {}
+  }
+  return Promise.resolve();
+}
+
+function runTestProcessWithTimeout(args, { cwd, env, timeoutMs }) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timedOut = false;
+    let childClosed = false;
+    let killDone = false;
+    let timer = null;
+    let closeGraceTimer = null;
+
+    const finish = (passed) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (closeGraceTimer) clearTimeout(closeGraceTimer);
+      resolve(passed);
+    };
+
+    let child;
+    try {
+      child = spawn(process.execPath, args, {
+        cwd,
+        env,
+        stdio: 'ignore',
+        windowsHide: true,
+        detached: process.platform !== 'win32',
+      });
+    } catch {
+      finish(false);
+      return;
+    }
+
+    child.once('error', () => finish(false));
+    child.once('close', (code, signal) => {
+      childClosed = true;
+      if (!timedOut) {
+        finish(code === 0 && signal === null);
+      } else if (killDone) {
+        finish(false);
+      }
+    });
+
+    timer = setTimeout(() => {
+      timedOut = true;
+      terminateChildTreeAsync(child).finally(() => {
+        killDone = true;
+        if (childClosed) {
+          finish(false);
+        } else {
+          closeGraceTimer = setTimeout(() => finish(false), 1500);
+          if (typeof closeGraceTimer.unref === 'function') closeGraceTimer.unref();
+        }
+      });
+    }, Math.max(500, Number(timeoutMs) || 2400));
+    if (typeof timer.unref === 'function') timer.unref();
+  });
+}
 
 function toPosixRelSafe(absRoot, filePath) {
   if (!filePath) return '';
@@ -217,10 +295,23 @@ export async function localizeFaultWithV8Sbfl(opts = {}) {
   const covRoot = mkdtempSync(path.join(resolveTunnelTempDir(), 'amr-sbfl-'));
   const lineCache = new Map();
 
+  const seenPaths = new Set([normalizeWinPath(resolvedFailPath)]);
+  const passingCandidates = [];
+  if (Array.isArray(passingTestPaths)) {
+    for (const p of passingTestPaths) {
+      const resolved = resolveTestPath(p);
+      if (!resolved || !existsSync(resolved)) continue;
+      const norm = normalizeWinPath(resolved);
+      if (seenPaths.has(norm)) continue;
+      seenPaths.add(norm);
+      passingCandidates.push({ path: resolved, expectedFail: false });
+      if (passingCandidates.length >= 2) break;
+    }
+  }
   const candidates = [
     { path: resolvedFailPath, expectedFail: true },
-    ...(Array.isArray(passingTestPaths) ? passingTestPaths.slice(0, 2) : []).map((p) => ({ path: resolveTestPath(p), expectedFail: false })),
-  ].filter((c) => c.path && existsSync(c.path));
+    ...passingCandidates,
+  ];
 
   try {
     const runs = await Promise.all(
@@ -231,19 +322,13 @@ export async function localizeFaultWithV8Sbfl(opts = {}) {
         try { src = readFileSync(c.path, 'utf8'); } catch {}
         const usesNodeTest = /(?:from\s+['"]node:test['"]|require\s*\(\s*['"]node:test['"]\s*\))/.test(src);
         const args = usesNodeTest ? ['--test', c.path] : [c.path];
-        let passed = true;
         const childEnv = { ...process.env, NODE_V8_COVERAGE: subCov };
         delete childEnv.NODE_TEST_CONTEXT;
-        try {
-          await execFileAsync(process.execPath, args, {
-            cwd: absRoot,
-            timeout: Math.max(500, timeoutMs),
-            env: childEnv,
-            windowsHide: true,
-          });
-        } catch {
-          passed = false;
-        }
+        const passed = await runTestProcessWithTimeout(args, {
+          cwd: absRoot,
+          env: childEnv,
+          timeoutMs,
+        });
         return {
           passed,
           coveredFunctions: parseV8CoverageDir(subCov, absRoot, lineCache),
@@ -265,7 +350,9 @@ export async function localizeFaultWithV8Sbfl(opts = {}) {
 
     return { ok: suspects.length > 0, suspects: suspects.slice(0, 5), elapsedMs: latencyMs, formattedPin };
   } finally {
-    try { rmSync(covRoot, { recursive: true, force: true }); } catch {}
+    try {
+      rmSync(covRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    } catch {}
   }
 }
 
@@ -280,42 +367,71 @@ function stripTrailingLineCommentSafe(line = '') {
   let inTemplate = false;
   let inRegex = false;
   let inRegexClass = false;
+  let inBlockComment = false;
   let lastSig = '';
+  let lastWord = '';
   for (let i = 0; i < s.length; i++) {
     const ch = s[i];
+    if (inBlockComment) {
+      if (ch === '*' && s[i + 1] === '/') {
+        inBlockComment = false;
+        i++;
+      }
+      continue;
+    }
     if (inSingle) {
       if (ch === '\\') { i++; continue; }
-      if (ch === "'") { inSingle = false; lastSig = "'"; }
+      if (ch === "'") { inSingle = false; lastSig = "'"; lastWord = ''; }
       continue;
     }
     if (inDouble) {
       if (ch === '\\') { i++; continue; }
-      if (ch === '"') { inDouble = false; lastSig = '"'; }
+      if (ch === '"') { inDouble = false; lastSig = '"'; lastWord = ''; }
       continue;
     }
     if (inTemplate) {
       if (ch === '\\') { i++; continue; }
-      if (ch === '`') { inTemplate = false; lastSig = '`'; }
+      if (ch === '`') { inTemplate = false; lastSig = '`'; lastWord = ''; }
       continue;
     }
     if (inRegex) {
       if (ch === '\\') { i++; continue; }
       if (ch === '[') { inRegexClass = true; continue; }
       if (ch === ']') { inRegexClass = false; continue; }
-      if (ch === '/' && !inRegexClass) { inRegex = false; lastSig = '/'; }
+      if (ch === '/' && !inRegexClass) { inRegex = false; lastSig = '/'; lastWord = ''; }
       continue;
     }
     if (ch === '/' && s[i + 1] === '/') {
       return s.slice(0, i);
     }
-    if (ch === "'") { inSingle = true; continue; }
-    if (ch === '"') { inDouble = true; continue; }
-    if (ch === '`') { inTemplate = true; continue; }
-    if (ch === '/' && s[i + 1] !== '*') {
-      const canRegex = !lastSig || '(=?:,[!&|{};+-*%<>~^\n'.includes(lastSig);
-      if (canRegex) { inRegex = true; continue; }
+    if (ch === '/' && s[i + 1] === '*') {
+      inBlockComment = true;
+      i++;
+      continue;
     }
-    if (!/\s/.test(ch)) lastSig = ch;
+    if (ch === "'") { inSingle = true; lastWord = ''; continue; }
+    if (ch === '"') { inDouble = true; lastWord = ''; continue; }
+    if (ch === '`') { inTemplate = true; lastWord = ''; continue; }
+    if (ch === '/') {
+      const canRegex =
+        !lastSig ||
+        '(=?:,[!&|{};+-*%<>~^\n'.includes(lastSig) ||
+        REGEX_PRECEDING_KEYWORDS.has(lastWord);
+      if (canRegex) { inRegex = true; lastWord = ''; continue; }
+    }
+    if (/[A-Za-z0-9_$]/.test(ch)) {
+      let j = i + 1;
+      while (j < s.length && /[A-Za-z0-9_$]/.test(s[j])) j++;
+      const word = s.slice(i, j);
+      lastWord = lastSig === '.' ? '' : word;
+      lastSig = word[word.length - 1];
+      i = j - 1;
+      continue;
+    }
+    if (!/\s/.test(ch)) {
+      lastSig = ch;
+      lastWord = '';
+    }
   }
   return s;
 }
@@ -411,12 +527,15 @@ export function healSearchBlockBitapAst(
 
   // Bitap-style anchor prefilter + line-window similarity scoring
   const minSim = 1 - maxEditRatio;
+  const minCompetitorSim = Math.max(0, minSim - minAmbiguityGap);
+  const competitorAnchorFloor = Math.min(0.72, Math.max(0.45, minCompetitorSim - 0.12));
   const candidates = [];
 
   for (let pos = 0; pos <= contentNonEmpty.length - m; pos++) {
     const firstSim = charDiceSimilarity(searchNonEmpty[0].norm, contentNonEmpty[pos].norm);
     const lastSim = charDiceSimilarity(searchNonEmpty[m - 1].norm, contentNonEmpty[pos + m - 1].norm);
-    if (firstSim < 0.72 || lastSim < 0.72) continue;
+    const qualifiesAnchor = firstSim >= 0.72 && lastSim >= 0.72;
+    if (!qualifiesAnchor && firstSim < competitorAnchorFloor && lastSim < competitorAnchorFloor) continue;
 
     const spanLines = contentNonEmpty[pos + m - 1].origIdx - contentNonEmpty[pos].origIdx + 1;
     if (spanLines > rawSearchLines.length + 3) continue;
@@ -429,26 +548,28 @@ export function healSearchBlockBitapAst(
       charWeightSum += w;
     }
     const sim = charWeightSum > 0 ? simSum / charWeightSum : 0;
-    if (sim >= minSim) {
+    if (sim >= minCompetitorSim) {
       candidates.push({
         pos,
         startOrigIdx: contentNonEmpty[pos].origIdx,
         endOrigIdx: contentNonEmpty[pos + m - 1].origIdx,
         sim,
+        qualifiesAsBest: qualifiesAnchor && sim >= minSim,
       });
     }
   }
 
-  if (candidates.length === 0) {
+  const qualifying = candidates.filter((c) => c.qualifiesAsBest);
+  if (qualifying.length === 0) {
     return { healed: false, reason: 'no_match' };
   }
 
-  candidates.sort((a, b) => b.sim - a.sim);
-  const best = candidates[0];
+  qualifying.sort((a, b) => b.sim - a.sim);
+  const best = qualifying[0];
 
-  for (let i = 1; i < candidates.length; i++) {
+  for (let i = 0; i < candidates.length; i++) {
     const other = candidates[i];
-    if (Math.abs(other.pos - best.pos) >= m && best.sim - other.sim < minAmbiguityGap) {
+    if (other.pos !== best.pos && best.sim - other.sim < minAmbiguityGap) {
       return { healed: false, reason: 'ambiguous', similarity: Number(best.sim.toFixed(3)) };
     }
   }
@@ -462,7 +583,16 @@ export function healSearchBlockBitapAst(
 
   const targetLead = (contentLines[best.startOrigIdx].match(/^[ \t]*/) || [''])[0];
   const searchLead = (searchNonEmpty[0].raw.match(/^[ \t]*/) || [''])[0];
-  const usesTabs = targetLead.includes('\t');
+  let usesTabs = targetLead.includes('\t');
+  let matchedHasAnyIndent = targetLead.length > 0;
+  for (let idx = best.startOrigIdx; idx <= best.endOrigIdx; idx++) {
+    const lineLead = (contentLines[idx].match(/^[ \t]*/) || [''])[0];
+    if (lineLead.length > 0) matchedHasAnyIndent = true;
+    if (lineLead.includes('\t')) {
+      usesTabs = true;
+      break;
+    }
+  }
   const targetIndentLen = targetLead.replace(/\t/g, '  ').length;
   const searchIndentLen = searchLead.replace(/\t/g, '  ').length;
   const indentDelta = targetIndentLen - searchIndentLen;
@@ -473,8 +603,15 @@ export function healSearchBlockBitapAst(
     const rawRep = normReplace.split('\n');
     while (rawRep.length > 1 && !rawRep[0].trim()) rawRep.shift();
     while (rawRep.length > 1 && !rawRep[rawRep.length - 1].trim()) rawRep.pop();
+    const replaceHasTabs = rawRep.some((l) => /^[ \t]*\t/.test(l));
+    const replaceHasSpacesIndent = rawRep.some((l) => /^ +[^\s]/.test(l));
+    const styleMatches =
+      !matchedHasAnyIndent ||
+      (usesTabs ? (replaceHasTabs || !replaceHasSpacesIndent) : !replaceHasTabs);
+    const preserveReplaceIndent = indentDelta === 0 && targetLead === searchLead && styleMatches;
     replaceLines = rawRep.map((rLine) => {
       if (!rLine.trim()) return '';
+      if (preserveReplaceIndent) return rLine;
       const rLead = (rLine.match(/^[ \t]*/) || [''])[0];
       const rBody = rLine.slice(rLead.length);
       const rLen = rLead.replace(/\t/g, '  ').length;
@@ -553,6 +690,7 @@ function stripStringsAndCommentsStateful(line = '', state = { inBlockComment: fa
   const s = String(line || '');
   let out = '';
   let lastSig = '';
+  let lastWord = '';
   for (let i = 0; i < s.length; i++) {
     const ch = s[i];
     const next = i + 1 < s.length ? s[i + 1] : '';
@@ -574,11 +712,14 @@ function stripStringsAndCommentsStateful(line = '', state = { inBlockComment: fa
         state.inTemplate = false;
         out += '""';
         lastSig = '"';
+        lastWord = '';
         continue;
       }
       if (ch === '$' && next === '{') {
         state.inTemplate = false;
         state.tplStack.push(0);
+        lastSig = '{';
+        lastWord = '';
         i++;
         continue;
       }
@@ -604,14 +745,19 @@ function stripStringsAndCommentsStateful(line = '', state = { inBlockComment: fa
       i = j;
       out += '""';
       lastSig = '"';
+      lastWord = '';
       continue;
     }
     if (ch === '`') {
       state.inTemplate = true;
+      lastWord = '';
       continue;
     }
     if (ch === '/') {
-      const canRegex = !lastSig || '(=?:,[!&|{};+-*%<>~^'.includes(lastSig);
+      const canRegex =
+        !lastSig ||
+        '(=?:,[!&|{};+-*%<>~^'.includes(lastSig) ||
+        REGEX_PRECEDING_KEYWORDS.has(lastWord);
       if (canRegex) {
         let j = i + 1;
         let inClass = false;
@@ -627,6 +773,7 @@ function stripStringsAndCommentsStateful(line = '', state = { inBlockComment: fa
           i = j;
           out += '""';
           lastSig = '"';
+          lastWord = '';
           continue;
         }
       }
@@ -635,6 +782,7 @@ function stripStringsAndCommentsStateful(line = '', state = { inBlockComment: fa
       if (state.tplStack.length > 0) state.tplStack[state.tplStack.length - 1]++;
       out += '{';
       lastSig = '{';
+      lastWord = '';
       continue;
     }
     if (ch === '}') {
@@ -642,16 +790,31 @@ function stripStringsAndCommentsStateful(line = '', state = { inBlockComment: fa
         if (state.tplStack[state.tplStack.length - 1] === 0) {
           state.tplStack.pop();
           state.inTemplate = true;
+          lastWord = '';
           continue;
         }
         state.tplStack[state.tplStack.length - 1]--;
       }
       out += '}';
       lastSig = '}';
+      lastWord = '';
+      continue;
+    }
+    if (/[A-Za-z0-9_$]/.test(ch)) {
+      let j = i + 1;
+      while (j < s.length && /[A-Za-z0-9_$]/.test(s[j])) j++;
+      const word = s.slice(i, j);
+      out += word;
+      lastWord = lastSig === '.' ? '' : word;
+      lastSig = word[word.length - 1];
+      i = j - 1;
       continue;
     }
     out += ch;
-    if (!/\s/.test(ch)) lastSig = ch;
+    if (!/\s/.test(ch)) {
+      lastSig = ch;
+      lastWord = '';
+    }
   }
   return out;
 }
@@ -662,16 +825,33 @@ function stripStringsAndLineComments(line = '') {
 
 function analyzeBraceAndLexicalState(lineArr = []) {
   let delta = 0;
+  let parenDelta = 0;
+  let bracketDelta = 0;
+  let parenNegative = false;
+  let bracketNegative = false;
   const scanState = { inBlockComment: false, inTemplate: false, tplStack: [] };
   for (const l of lineArr) {
     const clean = stripStringsAndCommentsStateful(l, scanState);
     for (const ch of clean) {
       if (ch === '{') delta++;
       else if (ch === '}') delta--;
+      else if (ch === '(') parenDelta++;
+      else if (ch === ')') {
+        parenDelta--;
+        if (parenDelta < 0) parenNegative = true;
+      } else if (ch === '[') bracketDelta++;
+      else if (ch === ']') {
+        bracketDelta--;
+        if (bracketDelta < 0) bracketNegative = true;
+      }
     }
   }
   return {
     delta,
+    parenDelta,
+    bracketDelta,
+    parenNegative,
+    bracketNegative,
     inBlockComment: scanState.inBlockComment,
     inTemplate: scanState.inTemplate,
     tplDepth: scanState.tplStack.length,
@@ -714,18 +894,21 @@ export function skimAstBranchesWithBraceBalance(codeText = '', query = '', { max
   let headerEnd = 0;
   let baseDepth = 0;
   let parenDepth = 0;
+  let bracketDepth = 0;
   const maxHeaderLines = Math.min(24, Math.max(0, lines.length - 1));
   for (let i = 0; i < maxHeaderLines; i++) {
     const clean = stripStringsAndCommentsStateful(lines[i], scanState);
     for (const ch of clean) {
       if (ch === '(') parenDepth++;
-      else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+      else if (ch === ')') parenDepth--;
+      else if (ch === '[') bracketDepth++;
+      else if (ch === ']') bracketDepth--;
       else if (ch === '{') baseDepth++;
       else if (ch === '}') baseDepth--;
     }
     headerEnd = i + 1;
     const headerLexicalClean = !scanState.inBlockComment && !scanState.inTemplate && scanState.tplStack.length === 0;
-    if (clean.includes('{') && baseDepth > 0 && parenDepth === 0 && headerLexicalClean) break;
+    if (clean.includes('{') && baseDepth > 0 && parenDepth === 0 && bracketDepth === 0 && headerLexicalClean) break;
   }
 
   const tailStart = Math.max(headerEnd, lines.length - 1);
@@ -738,6 +921,8 @@ export function skimAstBranchesWithBraceBalance(codeText = '', query = '', { max
     usedVars: new Set(),
     score: 0,
     braceDelta: 0,
+    parenDelta: 0,
+    bracketDelta: 0,
     hasCode: false,
     hasDoStart: false,
     forceKeep: false,
@@ -761,6 +946,18 @@ export function skimAstBranchesWithBraceBalance(codeText = '', query = '', { max
       } else if (ch === '}') {
         depth--;
         cur.braceDelta--;
+      } else if (ch === '(') {
+        parenDepth++;
+        cur.parenDelta++;
+      } else if (ch === ')') {
+        parenDepth--;
+        cur.parenDelta--;
+      } else if (ch === '[') {
+        bracketDepth++;
+        cur.bracketDelta++;
+      } else if (ch === ']') {
+        bracketDepth--;
+        cur.bracketDelta--;
       }
     }
     cur.lines.push(line);
@@ -770,15 +967,20 @@ export function skimAstBranchesWithBraceBalance(codeText = '', query = '', { max
     for (const id of clean.match(/[A-Za-z_$][A-Za-z0-9_$]{2,}/g) || []) cur.usedVars.add(id);
 
     const inLexicalBlock = scanState.inBlockComment || scanState.inTemplate || scanState.tplStack.length > 0;
+    const parensAndBracketsBalanced =
+      parenDepth === 0 &&
+      bracketDepth === 0 &&
+      cur.parenDelta === 0 &&
+      cur.bracketDelta === 0;
 
-    if (!inLexicalBlock && baseDepth === 0 && depth > 0) {
+    if (!inLexicalBlock && parensAndBracketsBalanced && baseDepth === 0 && depth > 0) {
       regions.push(cur);
       baseDepth = depth;
       cur = newRegion(i + 1);
       continue;
     }
 
-    if (!inLexicalBlock && depth < baseDepth) {
+    if (!inLexicalBlock && parensAndBracketsBalanced && depth < baseDepth) {
       regions.push(cur);
       baseDepth = Math.max(0, depth);
       cur = newRegion(i + 1);
@@ -800,9 +1002,11 @@ export function skimAstBranchesWithBraceBalance(codeText = '', query = '', { max
     }
     const chainedClause =
       /^(?:else\b|catch\b|finally\b)/.test(nextTrim) ||
-      (cur.hasDoStart && /^while\b/.test(nextTrim));
+      (cur.hasDoStart && /^while\b/.test(nextTrim)) ||
+      (trimmedClean.endsWith(')') && nextTrim.startsWith('{'));
     const isBalancedBoundary =
       !inLexicalBlock &&
+      parensAndBracketsBalanced &&
       depth <= baseDepth &&
       cur.braceDelta === 0 &&
       !chainedClause;
@@ -812,7 +1016,13 @@ export function skimAstBranchesWithBraceBalance(codeText = '', query = '', { max
     }
   }
   if (cur.lines.length > 0) {
-    if (scanState.inBlockComment || scanState.inTemplate || scanState.tplStack.length > 0) {
+    if (
+      scanState.inBlockComment ||
+      scanState.inTemplate ||
+      scanState.tplStack.length > 0 ||
+      cur.parenDelta !== 0 ||
+      cur.bracketDelta !== 0
+    ) {
       cur.forceKeep = true;
     }
     regions.push(cur);
@@ -847,7 +1057,7 @@ export function skimAstBranchesWithBraceBalance(codeText = '', query = '', { max
   const keepSet = new Set();
   let remaining = Math.max(4, budget - headerEnd - (lines.length - tailStart));
   for (const reg of regions) {
-    if (reg.braceDelta !== 0 || reg.forceKeep) {
+    if (reg.braceDelta !== 0 || reg.parenDelta !== 0 || reg.bracketDelta !== 0 || reg.forceKeep) {
       keepSet.add(reg.start);
       remaining -= reg.lines.length;
     }
@@ -890,14 +1100,28 @@ export function skimAstBranchesWithBraceBalance(codeText = '', query = '', { max
   const formatted = out.join('\n');
   const origScan = analyzeBraceAndLexicalState(lines);
   const outScan = analyzeBraceAndLexicalState(out);
-  if (origScan.delta !== outScan.delta || !outScan.balancedLexical) {
+  const origBalanced =
+    origScan.delta === 0 &&
+    origScan.parenDelta === 0 &&
+    origScan.bracketDelta === 0 &&
+    !origScan.parenNegative &&
+    !origScan.bracketNegative &&
+    origScan.balancedLexical;
+  if (
+    origScan.delta !== outScan.delta ||
+    origScan.parenDelta !== outScan.parenDelta ||
+    origScan.bracketDelta !== outScan.bracketDelta ||
+    (!origScan.parenNegative && outScan.parenNegative) ||
+    (!origScan.bracketNegative && outScan.bracketNegative) ||
+    !outScan.balancedLexical
+  ) {
     return {
       ok: true,
       skimmed: false,
       originalLines: lines.length,
       keptLines: lines.length,
       savedChars: 0,
-      braceBalanced: origScan.delta === 0 && origScan.balancedLexical,
+      braceBalanced: origBalanced,
       formatted: raw,
     };
   }
@@ -907,7 +1131,7 @@ export function skimAstBranchesWithBraceBalance(codeText = '', query = '', { max
     originalLines: lines.length,
     keptLines: out.length,
     savedChars: Math.max(0, raw.length - formatted.length),
-    braceBalanced: true,
+    braceBalanced: origBalanced,
     formatted,
   };
 }

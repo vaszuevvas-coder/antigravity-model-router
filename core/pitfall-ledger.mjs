@@ -90,8 +90,8 @@ function isUnsafeOrWhitespaceWorkspace(workspaceRoot = '', normalizedWs = '') {
  * @param {string} filePath
  * @returns {Array<object>}
  */
-function loadFromFile(filePath) {
-  const raw = safeReadJsonSync(filePath, () => [], { selfHeal: true });
+function loadFromFile(filePath, { selfHeal = true, throwOnIoError = false } = {}) {
+  const raw = safeReadJsonSync(filePath, () => [], { selfHeal, throwOnIoError });
   if (Array.isArray(raw)) {
     const now = Date.now();
     // Filter out expired entries on read without mutating disk under read callers
@@ -132,7 +132,6 @@ export function recordPitfall(rawOpts = {}) {
     maxRuleLength = 160,
   } = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
   const primaryPath = getStoragePath(workspaceRoot);
-  ensureCacheDir();
 
   const cleanBase = fileName ? basename(fileName) : '';
   let cleanSummary = redactSecretsInText(String(summary || ''))
@@ -209,7 +208,7 @@ export function recordPitfall(rawOpts = {}) {
 
   const updatedList = updateJsonAtomicSync(primaryPath, () => [], (existing) => {
     let list = Array.isArray(existing) ? existing : [];
-    if (list.length === 0 && !isMirrorPrimary) {
+    if (list.length === 0 && !isMirrorPrimary && !existsSync(primaryPath)) {
       const mirrorList = loadFromFile(getMirrorFile()).filter(
         (item) => !normalizedWs || (Boolean(item.workspaceRoot) && item.workspaceRoot === normalizedWs)
       );
@@ -246,18 +245,27 @@ export function recordPitfall(rawOpts = {}) {
   });
 
   if (!isMirrorPrimary) {
-    updateJsonAtomicSync(getMirrorFile(), () => [], (mirrorExisting) => {
-      const others = Array.isArray(mirrorExisting)
-        ? mirrorExisting.filter((item) => item && (!item.workspaceRoot || item.workspaceRoot !== normalizedWs))
-        : [];
-      // Re-read primaryPath inside mirror lock so concurrent recordPitfall calls never overwrite newer entries
-      const freshPrimary = loadFromFile(primaryPath);
-      const sourceList = freshPrimary.length > 0 ? freshPrimary : updatedList;
-      const sameWsList = sourceList
-        .filter((item) => item && (!normalizedWs || item.workspaceRoot === normalizedWs))
-        .slice(0, MAX_PITFALLS);
-      return [...sameWsList, ...others].slice(0, MAX_PITFALLS * 4);
-    });
+    try {
+      ensureCacheDir();
+      updateJsonAtomicSync(getMirrorFile(), () => [], (mirrorExisting) => {
+        const others = Array.isArray(mirrorExisting)
+          ? mirrorExisting.filter((item) => item && (!item.workspaceRoot || item.workspaceRoot !== normalizedWs))
+          : [];
+        // Re-read primaryPath under mirror lock; legitimately empty [] overrides stale updatedList
+        let sourceList;
+        try {
+          sourceList = loadFromFile(primaryPath, { selfHeal: false, throwOnIoError: true });
+        } catch {
+          sourceList = updatedList;
+        }
+        const sameWsList = sourceList
+          .filter((item) => item && (!normalizedWs || item.workspaceRoot === normalizedWs))
+          .slice(0, MAX_PITFALLS);
+        return [...sameWsList, ...others].slice(0, MAX_PITFALLS * 4);
+      });
+    } catch {
+      // Best-effort secondary mirror sync; workspace primary ledger is already durably committed
+    }
   }
 
   return {
@@ -281,8 +289,9 @@ export function listPitfalls(limit = 15, workspaceRoot = '') {
   if (isUnsafeOrWhitespaceWorkspace(workspaceRoot, normalizedWs)) {
     return [];
   }
-  let list = loadFromFile(primaryPath);
-  if (list.length === 0 && primaryPath !== getMirrorFile()) {
+  const primaryExists = existsSync(primaryPath);
+  let list = primaryExists ? loadFromFile(primaryPath) : [];
+  if (!primaryExists && primaryPath !== getMirrorFile()) {
     list = loadFromFile(getMirrorFile()).filter(
       (item) => !normalizedWs || (item.workspaceRoot && item.workspaceRoot === normalizedWs)
     );
@@ -381,7 +390,7 @@ export function resolvePitfallsForFile(opts = {}) {
   if (!isMirrorPrimary && existsSync(getMirrorFile())) {
     const mirrorPreview = loadFromFile(getMirrorFile());
     hasMirrorMatch = mirrorPreview.some(
-      (item) => item && (!normalizedWs || item.workspaceRoot === normalizedWs) && matchesResolved(item)
+      (item) => item && isSameWs(item) && matchesResolved(item)
     );
   }
 
@@ -389,13 +398,13 @@ export function resolvePitfallsForFile(opts = {}) {
     return { removed: 0 };
   }
 
-  let removed = 0;
+  let primaryRemoved = 0;
   if (hasPrimaryMatch) {
     updateJsonAtomicSync(primaryPath, () => [], (existing) => {
       const list = Array.isArray(existing) ? existing : [];
       return list.filter((item) => {
         if (matchesResolved(item)) {
-          removed++;
+          primaryRemoved++;
           return false;
         }
         return true;
@@ -403,13 +412,13 @@ export function resolvePitfallsForFile(opts = {}) {
     });
   }
 
-  if (hasMirrorMatch && !isMirrorPrimary) {
+  let mirrorRemoved = 0;
+  if (!isMirrorPrimary && (hasMirrorMatch || hasPrimaryMatch || primaryRemoved > 0) && existsSync(getMirrorFile())) {
     updateJsonAtomicSync(getMirrorFile(), () => [], (existing) => {
       const list = Array.isArray(existing) ? existing : [];
       return list.filter((item) => {
-        const sameWs = !normalizedWs ? !item?.workspaceRoot : item?.workspaceRoot === normalizedWs;
-        if (sameWs && matchesResolved(item)) {
-          if (!hasPrimaryMatch) removed++;
+        if (isSameWs(item) && matchesResolved(item)) {
+          mirrorRemoved++;
           return false;
         }
         return true;
@@ -417,6 +426,7 @@ export function resolvePitfallsForFile(opts = {}) {
     });
   }
 
+  const removed = primaryRemoved > 0 ? primaryRemoved : mirrorRemoved;
   return { removed };
 }
 
