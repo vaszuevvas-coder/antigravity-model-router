@@ -142,6 +142,7 @@ function buildStaticSessionStartHeader(state = {}) {
       : '- User replies/UI/Role/toolSummary: 100% Russian.',
     '- Internal thinking (unthrottled compact EN), subagent prompts/replies (<=6L), code comments: compact English.',
     '- Edits: use edit_file / diff-patcher; never full-overwrite >50L files.',
+    '- Chat Callouts (Editorial Minimalism): wrap router notices & model tips in a compact 2–3L GFM alert (separate lines via blank `>` row or 2 trailing spaces; backtick pills for models/scope; scale `▮▯▯▯ S`..`▮▮▮▮ XL`; italic brief reason; max 1 primary callout at reply end, silent on trivial Q/S): `> [!IMPORTANT]` model switch/Split-Turn (`<Current>` ⟶ `<Optimal>`), `> [!TIP]` optimal/Read-Only verdict, `> [!NOTE]` start badge/Auto-Handoff/Swarm, `> [!WARNING]` Blast Radius/Dead Zone/Compaction/Drift, `> [!CAUTION]` Circuit Breaker/Security/Cascade.',
   ];
   const lean = typeof state?.leanMode === 'string' ? state.leanMode.trim().toLowerCase() : 'full';
   if (lean && lean !== 'off') {
@@ -2283,8 +2284,8 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
         : (prevTurnSnapshot.selectorRecommended || 'оптимальную модель');
       const splitTurnReminder = (prevTurnSnapshot.selectorMatch && prevTurnSnapshot.selectorMatch !== 'optimal')
         ? (isEnLang
-            ? ` [AGY 2.35.2+ Split-Turn] If post-scout confirms switching to ${splitTurnRec} is needed, do NOT call ask_question — output the plan + 3 numbered options + "💡 Mode tip" in plain text and end the turn so the next message runs on the new model (or include "⏸ End turn to switch model" if ask_question is required for architectural forks).`
-            : ` [AGY 2.35.2+ Split-Turn] Если после разведки смена модели на ${splitTurnRec} нужна, НЕ вызывай ask_question — выведи план + 3 пронумерованных варианта + "💡 Совет по режиму" обычным текстом и заверши ход, чтобы следующее сообщение пошло на новой модели (либо добавь вариант "⏸ Завершить ход, чтобы я переключил модель", если ask_question нужен для развилок).`)
+            ? ` [AGY 2.35.2+ Split-Turn] If post-scout confirms switching to ${splitTurnRec} is needed, do NOT call ask_question — output the plan + 3 numbered options + a compact 2–3L \`> [!IMPORTANT]\` callout (\`${activeDisp}\` ⟶ \`${splitTurnRec}\`, blank \`>\` row, \`▮▯▯▯..▮▮▮▮\` scale, italic reason + "💡 Mode tip") and end the turn so the next message runs on the new model (or include "⏸ End turn to switch model" if ask_question is required for architectural forks).`
+            : ` [AGY 2.35.2+ Split-Turn] Если после разведки смена модели на ${splitTurnRec} нужна, НЕ вызывай ask_question — выведи план + 3 пронумерованных варианта + компактную 2–3-строчную плашку \`> [!IMPORTANT]\` (\`${activeDisp}\` ⟶ \`${splitTurnRec}\`, пустая строка \`>\`, шкала \`▮▯▯▯..▮▮▮▮\`, причина курсивом + «💡 Совет по режиму») и заверши ход, чтобы следующее сообщение пошло на новой модели (либо добавь вариант "⏸ Завершить ход, чтобы я переключил модель", если ask_question нужен для развилок).`)
         : '';
       const carryExamplesEn = isProSub
         ? 'Hydrogen · Medium/High, Neon · High/XHigh, Orchestrator (Neon · Medium/High/XHigh)'

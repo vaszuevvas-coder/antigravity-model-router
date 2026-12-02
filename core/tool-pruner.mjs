@@ -1841,7 +1841,7 @@ export function estimateTaskGradeAndThinkingBudget(userPrompt = '', rawState = {
     if (signals.isModalAnalyticalQuestion) {
       const lines = [
         `💬 [Read-Only / Modal Triage: ${label3D} (${matrix3D.tensorId} -> pre-read ~${grade})${selectorSnapshot ? ` | ${selectorSnapshot}` : ''} | ${subTag} | Optimal: ${recModel}]`,
-        `Reply directly in ${replyLangCode} without ask_question. If your answer proposes code changes or implementation, MUST end with preliminary scope (S/M/L/XL), affected files, and recommended model with explicit thinking/planner depth (${recModel}; ${noBareRuleEn}).`,
+        `Reply directly in ${replyLangCode} without ask_question. If your answer proposes code changes or implementation, MUST end with preliminary scope (S/M/L/XL), affected files, and recommended model with explicit thinking/planner depth (${recModel}; ${noBareRuleEn}) inside a compact 2–3L GFM callout (\`> [!TIP]\` if optimal or \`> [!IMPORTANT]\` on model switch; blank \`>\` line between rows, backtick model pills, scale \`▮▯▯▯ S\`..\`▮▮▮▮ XL\`, italic reason).`,
       ];
       if (evalTip) {
         lines.push(`🎚️ [Pre-Read Selector Hint (re-verify after code read)] ${evalTip}`);
@@ -1854,7 +1854,7 @@ export function estimateTaskGradeAndThinkingBudget(userPrompt = '', rawState = {
       }
       budgetHint = lines.join('\n');
     } else {
-      const baseReadOnly = `💬 [Read-Only] (${subTag} | Optimal: ${recModel}) Reply directly in ${replyLangCode} without ask_question. If your answer proposes code changes or implementation, MUST end with preliminary scope (S/M/L/XL), affected files, and recommended model with explicit thinking/planner depth (${recModel}; ${noBareRuleEn}).`;
+      const baseReadOnly = `💬 [Read-Only] (${subTag} | Optimal: ${recModel}) Reply directly in ${replyLangCode} without ask_question. If your answer proposes code changes or implementation, MUST end with preliminary scope (S/M/L/XL), affected files, and recommended model with explicit thinking/planner depth (${recModel}; ${noBareRuleEn}) inside a compact 2–3L GFM callout (\`> [!TIP]\` if optimal or \`> [!IMPORTANT]\` on model switch; blank \`>\` line between rows, backtick model pills, scale \`▮▯▯▯ S\`..\`▮▮▮▮ XL\`, italic reason).`;
       const roLines = [baseReadOnly];
       if (semanticTriageLine) roLines.push(semanticTriageLine);
       if (grillSignal.mode === 'explicit' && grillDirective) roLines.push(grillDirective);
@@ -1901,14 +1901,14 @@ export function estimateTaskGradeAndThinkingBudget(userPrompt = '', rawState = {
       });
       lines.push(
         isEnUi
-          ? `🚦 [Pre-Task Gate: ON (${grade})] Inspect target slices FIRST, then determine the TRUE post-scout grade (S/M/L/XL) & optimal model WITH explicit thinking/planner depth (e.g. ${modelExamples} — ${noBareRuleEn}) from actual code (override pre-read ~${grade} if code is simpler or deeper!) and reflect YOUR AI verdict identically in EN chat, ask_question header ("Scope", "Recommended power", + "💡 Mode tip" on mismatch), and option #1.`
-          : `🚦 [Pre-Task Gate: ON (${grade})] Inspect target slices FIRST, then determine the TRUE post-scout grade (S/M/L/XL) & optimal model WITH explicit thinking/planner depth (e.g. ${modelExamples} — ${noBareRuleEn}) from actual code (override pre-read ~${grade} if code is simpler or deeper!) and reflect YOUR AI verdict identically in RU chat, ask_question header ("Объём", "Рекомендуемая мощность", + "💡 Совет по режиму" on mismatch), and option #1.`
+          ? `🚦 [Pre-Task Gate: ON (${grade})] Inspect target slices FIRST, then determine the TRUE post-scout grade (S/M/L/XL) & optimal model WITH explicit thinking/planner depth (e.g. ${modelExamples} — ${noBareRuleEn}) from actual code (override pre-read ~${grade} if code is simpler or deeper!) and reflect YOUR AI verdict identically in EN chat (compact 2–3L \`> [!IMPORTANT]\` on switch or \`> [!TIP]\` when optimal, blank \`>\` separator, \`▮▯▯▯..▮▮▮▮\` scale, italic reason), ask_question header ("Scope", "Recommended power", + "💡 Mode tip" on mismatch), and option #1.`
+          : `🚦 [Pre-Task Gate: ON (${grade})] Inspect target slices FIRST, then determine the TRUE post-scout grade (S/M/L/XL) & optimal model WITH explicit thinking/planner depth (e.g. ${modelExamples} — ${noBareRuleEn}) from actual code (override pre-read ~${grade} if code is simpler or deeper!) and reflect YOUR AI verdict identically in RU chat (компактная 2–3-строчная плашка \`> [!IMPORTANT]\` при смене или \`> [!TIP]\` при совпадении, пустая строка \`>\`, шкала \`▮▯▯▯..▮▮▮▮\`, причина курсивом), ask_question header ("Объём", "Рекомендуемая мощность", + "💡 Совет по режиму" on mismatch), and option #1.`
       );
       if (hasSelectorMismatch) {
         lines.push(
           isEnUi
-            ? `⏸️ [Model-Switch Split-Turn (AGY 2.35+)] In AGY 2.35.2+, changing the model selector mid-turn only applies on the next turn (not inside ask_question). If post-scout triage confirms switching to ${recModel} is needed: do NOT call ask_question — output the concise plan, 3 numbered options (1/2/3), and a clear prompt to switch the model to ${recModel} in a normal reply and END the turn so the next message runs on ${recModel} (on the next turn after "go" / "1", execute immediately without repeating the gate). If post-scout confirms the current model fits, call ask_question as usual.`
-            : `⏸️ [Model-Switch Split-Turn (AGY 2.35+)] В AGY 2.35.2+ смена модели в селекторе применяется только со следующего хода (а не внутри ask_question). Если после разведки кода смена модели на ${recModel} действительно нужна: НЕ вызывай ask_question — выведи краткий план, 3 пронумерованных варианта (1/2/3) и явную просьбу переключить модель на ${recModel} в обычном ответе и ЗАВЕРШИ ход, чтобы следующее сообщение пошло на ${recModel} (на следующем ходе после «пуск» / «1» сразу выполни план без повторного gate). Если после разведки текущая модель подходит — вызывай ask_question как обычно.`
+            ? `⏸️ [Model-Switch Split-Turn (AGY 2.35+)] In AGY 2.35.2+, changing the model selector mid-turn only applies on the next turn (not inside ask_question). If post-scout triage confirms switching to ${recModel} is needed: do NOT call ask_question — output the concise plan, 3 numbered options (1/2/3), and a compact 2–3L \`> [!IMPORTANT]\` editorial callout (\`<current>\` ⟶ \`${recModel}\`, blank \`>\` line, scale \`▮▯▯▯..▮▮▮▮\`, clickable files, italic reason + switch prompt) and END the turn so the next message runs on ${recModel} (on the next turn after "go" / "1", execute immediately without repeating the gate). If post-scout confirms the current model fits, call ask_question as usual.`
+            : `⏸️ [Model-Switch Split-Turn (AGY 2.35+)] В AGY 2.35.2+ смена модели в селекторе применяется только со следующего хода (а не внутри ask_question). Если после разведки кода смена модели на ${recModel} действительно нужна: НЕ вызывай ask_question — выведи краткий план, 3 пронумерованных варианта (1/2/3) и компактную 2–3-строчную плашку \`> [!IMPORTANT]\` (\`<текущая>\` ⟶ \`${recModel}\`, пустая строка \`>\`, шкала \`▮▯▯▯..▮▮▮▮\`, файлы и причина курсивом с просьбой переключить модель) и ЗАВЕРШИ ход, чтобы следующее сообщение пошло на ${recModel} (на следующем ходе после «пуск» / «1» сразу выполни план без повторного gate). Если после разведки текущая модель подходит — вызывай ask_question как обычно.`
         );
       }
       if (optionsBlueprint?.formattedBlueprint) {
@@ -1917,8 +1917,8 @@ export function estimateTaskGradeAndThinkingBudget(userPrompt = '', rawState = {
     } else if (grade !== 'S') {
       lines.push(
         isEnUi
-          ? `📋 [Triage Summary (${grade})] Include a concise EN summary of task scope (${grade}), key steps, and optimal model WITH explicit thinking/planner depth (e.g. ${modelExamples}; ${noBareRuleEn}; rec: ${recModel}) in your reply/badge.`
-          : `📋 [Triage Summary (${grade})] Include a concise RU summary of task scope (${grade}), key steps, and optimal model WITH explicit thinking/planner depth (e.g. ${modelExamples}; ${noBareRuleEn}; rec: ${recModel}) in your reply/badge.`
+          ? `📋 [Triage Summary (${grade})] Include a compact 2–3L EN GFM callout (\`> [!TIP]\` or \`> [!NOTE]\`, blank \`>\` separator, \`▮▯▯▯..▮▮▮▮\` scale, backtick model pills) with task scope (${grade}), key steps, and optimal model WITH explicit thinking/planner depth (e.g. ${modelExamples}; ${noBareRuleEn}; rec: ${recModel}).`
+          : `📋 [Triage Summary (${grade})] Include a compact 2–3L RU GFM callout (\`> [!TIP]\` or \`> [!NOTE]\`, blank \`>\` separator, \`▮▯▯▯..▮▮▮▮\` scale, backtick model pills) with task scope (${grade}), key steps, and optimal model WITH explicit thinking/planner depth (e.g. ${modelExamples}; ${noBareRuleEn}; rec: ${recModel}).`
       );
     }
     if (compiledSpec.formattedSpec) {
