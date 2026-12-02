@@ -288,9 +288,10 @@ export function rerankCandidates(query = '', candidates = [], options = {}) {
       }
       return true;
     });
-    const symLabels = localSyms.map(normalizeSymbolLabel).join(' ').toLowerCase();
-    const symSubTokens = new Set(splitIdentifierSubtokens(symLabels));
-    const pathSubTokens = new Set(splitIdentifierSubtokens(pathLower));
+    const symLabelsRaw = localSyms.map(normalizeSymbolLabel).join(' ');
+    const symLabels = symLabelsRaw.toLowerCase();
+    const symSubTokens = new Set(splitIdentifierSubtokens(symLabelsRaw));
+    const pathSubTokens = new Set(splitIdentifierSubtokens(normalizedForPenalty));
 
     let astScore = 0;
     let exactIdMatched = false;

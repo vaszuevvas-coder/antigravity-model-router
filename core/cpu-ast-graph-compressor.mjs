@@ -890,13 +890,21 @@ export function buildSymbolCallGraph(filesMap) {
   const callRe = /(?<=^|\.|[^A-Za-z0-9_$])([A-Za-z_$][A-Za-z0-9_$]{1,63})\s*\(/g;
   const declLineRe = /^(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function|def|fn|func|class|interface)\b/;
 
+  const CONFIDENCE_RANK = { AMBIGUOUS: 0, INFERRED: 1, EXTRACTED: 2 };
   const addEdge = (map, key, edgeKey, edgeObj) => {
     let bucket = map.get(key);
     if (!bucket) {
       bucket = new Map();
       map.set(key, bucket);
     }
-    if (!bucket.has(edgeKey)) {
+    const existing = bucket.get(edgeKey);
+    if (!existing) {
+      bucket.set(edgeKey, edgeObj);
+      return;
+    }
+    const prevRank = CONFIDENCE_RANK[existing.confidence] ?? 0;
+    const nextRank = CONFIDENCE_RANK[edgeObj.confidence] ?? 0;
+    if (nextRank > prevRank) {
       bucket.set(edgeKey, edgeObj);
     }
   };
@@ -907,21 +915,37 @@ export function buildSymbolCallGraph(filesMap) {
     const lines = pf.text.split(/\r?\n/);
     const syms = pf.fileSyms;
     const importedIdents = new Set();
-    for (const im of pf.text.matchAll(/(?:import\s+([^;]{1,4000}?)\s+from\s+['"]|(?:const|let|var)\s+\{([^}]{1,4000})\}\s*=\s*require\()/g)) {
-      const clause = im[1] || im[2] || '';
-      for (const idm of clause.matchAll(/\b([A-Za-z_$][A-Za-z0-9_$]*)\b/g)) {
-        if (idm[1] !== 'as' && idm[1] !== 'type') importedIdents.add(idm[1]);
+    const importedFiles = new Set();
+    if (pf.ext === '.py') {
+      const { entries: pyImports } = extractPythonImports(pf.text);
+      for (const imp of pyImports) {
+        for (const id of imp.idents) importedIdents.add(id);
+        const resolved = resolveRelativeModuleCandidate(pf.relPath, imp.spec, codeLowerMap);
+        if (resolved && resolved !== pf.relPath) importedFiles.add(resolved);
+        for (const subSpec of imp.subSpecs) {
+          const subResolved = resolveRelativeModuleCandidate(pf.relPath, subSpec, codeLowerMap);
+          if (subResolved && subResolved !== pf.relPath) importedFiles.add(subResolved);
+        }
+      }
+    } else {
+      for (const im of pf.text.matchAll(/(?:import\s+(?!['"])([^;'"]{1,4000}?)\s+from\s+['"]|(?:const|let|var)\s+\{([^}]{1,4000})\}\s*=\s*require\()/g)) {
+        const clause = im[1] || im[2] || '';
+        for (const idm of clause.matchAll(/\b([A-Za-z_$][A-Za-z0-9_$]*)\b/g)) {
+          if (idm[1] !== 'as' && idm[1] !== 'type') importedIdents.add(idm[1]);
+        }
+      }
+      for (const sm of pf.text.matchAll(/(?:\bfrom\s+|\bimport\s*(?:\(\s*)?|\brequire\s*\(\s*)['"]([^'"]+)['"]/g)) {
+        const spec = sm[1];
+        const resolved = spec.startsWith('.')
+          ? resolveRelativeModuleCandidate(pf.relPath, spec, codeLowerMap)
+          : (codeLowerMap.get(normalizePosixRel(spec).toLowerCase()) || '');
+        if (resolved && resolved !== pf.relPath) importedFiles.add(resolved);
       }
     }
-    const importedFiles = new Set();
-    for (const sm of pf.text.matchAll(/(?:\bfrom\s+|\bimport\s*(?:\(\s*)?|\brequire\s*\(\s*)['"]([^'"]+)['"]/g)) {
-      const spec = sm[1];
-      const resolved = spec.startsWith('.')
-        ? resolveRelativeModuleCandidate(pf.relPath, spec, codeLowerMap)
-        : (codeLowerMap.get(normalizePosixRel(spec).toLowerCase()) || '');
-      if (resolved && resolved !== pf.relPath) importedFiles.add(resolved);
-    }
-    let commentState = { inBlockComment: false };
+    const isRust = pf.ext === '.rs';
+    const isGo = pf.ext === '.go';
+    const rustCharLitRe = /^'(?:\\(?:x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f_]{1,6}\}|.)|[^'\\])'/u;
+    let commentState = { inBlockComment: false, inTemplate: false, interpBraceStack: [] };
 
     const stripJsLineWithBlockCommentState = (lineText) => {
       if (!lineText) return '';
@@ -944,6 +968,31 @@ export function buildSymbolCallGraph(filesMap) {
           }
           continue;
         }
+        if (commentState.inTemplate) {
+          if (!isGo && ch === '\\' && i + 1 < lineText.length) {
+            i += 2;
+            continue;
+          }
+          if (!isGo && ch === '$' && next === '{') {
+            commentState.inTemplate = false;
+            commentState.interpBraceStack.push(0);
+            out += ' ';
+            prevSig = '{';
+            prevWord = '';
+            i += 2;
+            continue;
+          }
+          if (ch === '`') {
+            commentState.inTemplate = false;
+            out += '""';
+            prevSig = '`';
+            prevWord = '';
+            i++;
+            continue;
+          }
+          i++;
+          continue;
+        }
         if (ch === '/' && next === '/') {
           break;
         }
@@ -953,7 +1002,58 @@ export function buildSymbolCallGraph(filesMap) {
           i += 2;
           continue;
         }
-        if (ch === '\'' || ch === '"' || ch === '`') {
+        if (commentState.interpBraceStack.length > 0) {
+          if (ch === '{') {
+            commentState.interpBraceStack[commentState.interpBraceStack.length - 1] += 1;
+            out += ch;
+            prevSig = ch;
+            prevWord = '';
+            i++;
+            continue;
+          }
+          if (ch === '}') {
+            const topDepth = commentState.interpBraceStack[commentState.interpBraceStack.length - 1];
+            if (topDepth > 0) {
+              commentState.interpBraceStack[commentState.interpBraceStack.length - 1] = topDepth - 1;
+              out += ch;
+              prevSig = ch;
+              prevWord = '';
+            } else {
+              commentState.interpBraceStack.pop();
+              commentState.inTemplate = true;
+              out += ' ';
+              prevSig = '';
+              prevWord = '';
+            }
+            i++;
+            continue;
+          }
+        }
+        if (ch === '`' && !isRust) {
+          commentState.inTemplate = true;
+          out += '""';
+          prevSig = '`';
+          prevWord = '';
+          i++;
+          continue;
+        }
+        if (ch === '\'' && isRust) {
+          const charMatch = rustCharLitRe.exec(lineText.slice(i));
+          if (charMatch) {
+            out += '""';
+            prevSig = '\'';
+            prevWord = '';
+            i += charMatch[0].length;
+            continue;
+          }
+          // Rust lifetime annotation ('a, 'static, '_) or loop label ('outer:)
+          out += ch;
+          prevSig = ch;
+          prevWord = '';
+          i++;
+          continue;
+        }
+        if (ch === '\'' || ch === '"') {
           const quote = ch;
           i++;
           while (i < lineText.length) {
@@ -1039,18 +1139,42 @@ export function buildSymbolCallGraph(filesMap) {
         }
       }
       if (!enclosing && syms.length > 0) {
-        // Handle functions >120L whose endLine was capped by brace scanner
+        // Handle functions >120L whose endLine was capped by brace/indent scanner
         for (let k = syms.length - 1; k >= 0; k--) {
           if (syms[k].startLine <= lineNo && syms[k].kind !== 'class') {
-            if (/^\s+/.test(lines[i])) {
-              enclosing = syms[k];
+            const cand = syms[k];
+            const span = cand.endLine - cand.startLine;
+            const startLineRaw = lines[cand.startLine - 1] || '';
+            const startIndent = (startLineRaw.match(/^(\s*)/)?.[1] || '').length;
+            const curIndent = (lines[i].match(/^(\s*)/)?.[1] || '').length;
+            if (span >= 115 && curIndent > startIndent) {
+              let closedBeforeLine = false;
+              for (let b = Math.max(cand.startLine, cand.endLine - 1); b < i; b++) {
+                const bRaw = lines[b] || '';
+                const bTrim = bRaw.trim();
+                if (!bTrim) continue;
+                const bIndent = (bRaw.match(/^(\s*)/)?.[1] || '').length;
+                if (pf.ext === '.py') {
+                  if (!bTrim.startsWith('#') && bIndent <= startIndent) {
+                    closedBeforeLine = true;
+                    break;
+                  }
+                } else if (bIndent <= startIndent && bTrim.startsWith('}')) {
+                  closedBeforeLine = true;
+                  break;
+                }
+              }
+              if (!closedBeforeLine) {
+                enclosing = cand;
+              }
             }
             break;
           }
         }
       }
 
-      const callerName = enclosing ? enclosing.name : `module:${path.basename(pf.relPath)}`;
+      const callerName = enclosing ? enclosing.name : `module:${pf.relPath}`;
+      const enclosingStartLine = enclosing?.startLine || 0;
       const isDeclLine = enclosing && lineNo === enclosing.startLine && declLineRe.test(clean.trim());
 
       callRe.lastIndex = 0;
@@ -1096,9 +1220,9 @@ export function buildSymbolCallGraph(filesMap) {
           }
         }
 
-        const callerKey = `${pf.relPath}#${callerName}`;
+        const callerKey = `${pf.relPath}#${callerName}@${enclosingStartLine}`;
         const calleeKey = `${calleeFile}#${calleeName}`;
-        const calleeEdgeKey = `${pf.relPath}=>${calleeKey}`;
+        const calleeEdgeKey = `${pf.relPath}@${enclosingStartLine}=>${calleeKey}`;
 
         const prevSize = calleesOf.get(callerName)?.size || 0;
         addEdge(calleesOf, callerName, calleeEdgeKey, {
@@ -1288,6 +1412,8 @@ function resolveCallerSourceRel(callerName, edge, callerDefs, warnedSet, { allow
   let srcRel = '';
   if (edge?.callerFile) {
     srcRel = normalizePosixRel(edge.callerFile);
+  } else if (typeof callerName === 'string' && callerName.startsWith('module:')) {
+    srcRel = normalizePosixRel(callerName.slice(7));
   } else if (Array.isArray(callerDefs) && callerDefs.length === 1) {
     srcRel = normalizePosixRel(callerDefs[0]?.file);
   } else {
@@ -1453,6 +1579,16 @@ export function findShortestGraphPath(
   if (!fromStr || !toStr) return emptyResult();
 
   const symNodeMeta = (symName) => {
+    if (typeof symName === 'string' && symName.startsWith('module:')) {
+      const modRel = normalizePosixRel(symName.slice(7));
+      return {
+        id: `sym:${symName}`,
+        kind: 'symbol',
+        label: symName,
+        file: modRel,
+        line: 1,
+      };
+    }
     const def = graph?.definedSymbols?.get(symName)?.[0];
     return {
       id: `sym:${symName}`,
@@ -1565,6 +1701,20 @@ export function findShortestGraphPath(
         }
         if (!list.includes(d.name)) list.push(d.name);
       }
+    }
+  }
+  if (graph?.calleesOf) {
+    for (const callerName of graph.calleesOf.keys()) {
+      if (typeof callerName !== 'string' || !callerName.startsWith('module:')) continue;
+      const normF = normalizePosixRel(callerName.slice(7));
+      if (!normF) continue;
+      allFiles.add(normF);
+      let list = fileToSyms.get(normF);
+      if (!list) {
+        list = [];
+        fileToSyms.set(normF, list);
+      }
+      if (!list.includes(callerName)) list.push(callerName);
     }
   }
 
@@ -1684,6 +1834,11 @@ export function findShortestGraphPath(
         const defFiles = Array.from(new Set(defs.map((d) => normalizePosixRel(d.file)).filter(Boolean))).sort();
         for (const df of defFiles) {
           out.push({ nextId: `file:${df}`, relation: 'DEFINED_IN', provenance: 'EXTRACTED' });
+        }
+      } else if (symName.startsWith('module:')) {
+        const modRel = normalizePosixRel(symName.slice(7));
+        if (modRel) {
+          out.push({ nextId: `file:${modRel}`, relation: 'DEFINED_IN', provenance: 'EXTRACTED' });
         }
       }
     } else if (id.startsWith('file:')) {
@@ -2743,6 +2898,47 @@ export function suggestArchitectureQuestions(archClusters, surprisingBridges = [
   return questions.slice(0, Math.max(1, Number(maxQuestions) || 5));
 }
 
+function extractPythonImports(rawText = '') {
+  const masked = String(rawText || '').replace(/#[^\n]*/g, '');
+  const entries = [];
+  const fromRe = /(?:^|\n)[ \t]*from[ \t]+(\.+[A-Za-z0-9_.]*|[A-Za-z_][A-Za-z0-9_.]*)[ \t]+import[ \t]+(?:\(([^)]{1,4000})\)|([^\r\n;]+))/g;
+  for (const m of masked.matchAll(fromRe)) {
+    const spec = m[1];
+    const clause = m[2] ?? m[3] ?? '';
+    const offset = m.index + (m[0].startsWith('\n') ? 1 : 0);
+    const idents = [];
+    const subSpecs = [];
+    for (const rawPart of clause.split(',')) {
+      const part = rawPart.trim();
+      if (!part || part === '*') continue;
+      const pm = part.match(/^([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?/);
+      if (!pm) continue;
+      idents.push(pm[1]);
+      if (pm[2]) idents.push(pm[2]);
+      subSpecs.push(spec.endsWith('.') ? `${spec}${pm[1]}` : `${spec}.${pm[1]}`);
+    }
+    entries.push({ spec, subSpecs, idents, offset });
+  }
+  const impRe = /(?:^|\n)[ \t]*import[ \t]+([^\r\n;]+)/g;
+  for (const m of masked.matchAll(impRe)) {
+    const clause = m[1] || '';
+    const offset = m.index + (m[0].startsWith('\n') ? 1 : 0);
+    for (const rawPart of clause.split(',')) {
+      const part = rawPart.trim();
+      if (!part) continue;
+      const pm = part.match(/^([A-Za-z_][A-Za-z0-9_.]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?/);
+      if (!pm) continue;
+      const spec = pm[1];
+      const idents = [];
+      const tail = spec.split('.').pop();
+      if (tail) idents.push(tail);
+      if (pm[2]) idents.push(pm[2]);
+      entries.push({ spec, subSpecs: [], idents, offset });
+    }
+  }
+  return { masked, entries };
+}
+
 function resolveRelativeModuleCandidate(fromFile, spec, codeLowerMap) {
   const rawSpec = String(spec || '').trim();
   if (!rawSpec) return '';
@@ -2752,7 +2948,10 @@ function resolveRelativeModuleCandidate(fromFile, spec, codeLowerMap) {
     if (rawSpec.startsWith('.')) {
       const dots = rawSpec.match(/^\.+/)?.[0].length || 1;
       let pyBase = baseDir;
-      for (let i = 1; i < dots; i++) pyBase = path.posix.dirname(pyBase);
+      for (let i = 1; i < dots; i++) {
+        if (pyBase === '.' || pyBase === '' || pyBase === '/') return '';
+        pyBase = path.posix.dirname(pyBase);
+      }
       const modRel = rawSpec.slice(dots).replace(/\./g, '/');
       const pyCands = modRel ? [`${pyBase}/${modRel}.py`, `${pyBase}/${modRel}/__init__.py`] : [`${pyBase}/__init__.py`];
       for (const c of pyCands) {
@@ -2837,8 +3036,9 @@ export function queryAffectedBlastGraph(
   for (const [rel, txt] of fileTexts.entries()) {
     const ext = path.posix.extname(rel).toLowerCase();
     if (!CODE_EXTENSIONS.has(ext)) continue;
-    const masked = ext === '.py'
-      ? txt.replace(/#[^\n]*/g, '')
+    const pyExtracted = ext === '.py' ? extractPythonImports(txt) : null;
+    const masked = pyExtracted
+      ? pyExtracted.masked
       : txt
           .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
           .replace(/\/\/[^\n]*/g, '');
@@ -2856,17 +3056,37 @@ export function queryAffectedBlastGraph(
       }
       return hi + 1;
     };
+    if (pyExtracted) {
+      for (const imp of pyExtracted.entries) {
+        const impLine = lineAt(imp.offset);
+        const resolved = resolveRelativeModuleCandidate(rel, imp.spec, codeLowerMap);
+        if (resolved) pushIncoming(resolved, rel, 'imports', impLine, 'EXTRACTED');
+        for (const subSpec of imp.subSpecs) {
+          const subResolved = resolveRelativeModuleCandidate(rel, subSpec, codeLowerMap);
+          if (subResolved) pushIncoming(subResolved, rel, 'imports', impLine, 'EXTRACTED');
+        }
+      }
+      continue;
+    }
     for (const dm of masked.matchAll(/\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g)) {
       const resolved = resolveRelativeModuleCandidate(rel, dm[1], codeLowerMap);
       if (resolved) pushIncoming(resolved, rel, 'dynamic_import', lineAt(dm.index), 'EXTRACTED');
     }
-    for (const rm of masked.matchAll(/(?:^|\n)\s*export\s+(?:\*|\{[^}]{0,4000}\})\s+from\s+['"]([^'"]+)['"]/g)) {
+    for (const rm of masked.matchAll(/(?:^|\n)[ \t]*export[ \t]+(?:type[ \t]+)?(?:\*(?:\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*)?|\{[^}]{0,4000}\})\s+from\s+['"]([^'"]+)['"]/g)) {
       const resolved = resolveRelativeModuleCandidate(rel, rm[1], codeLowerMap);
       if (resolved) pushIncoming(resolved, rel, 're_exports', lineAt(rm.index + (rm[0].startsWith('\n') ? 1 : 0)), 'EXTRACTED');
     }
-    for (const sm of masked.matchAll(/(?:(?:^|\n)\s*import\s+[^;]{1,4000}?\bfrom\s+['"]([^'"]+)['"]|\brequire\s*\(\s*['"]([^'"]+)['"]\s*\))/g)) {
-      const resolved = resolveRelativeModuleCandidate(rel, sm[1] || sm[2], codeLowerMap);
+    for (const sem of masked.matchAll(/(?:^|\n)[ \t]*import[ \t]+['"]([^'"]+)['"]/g)) {
+      const resolved = resolveRelativeModuleCandidate(rel, sem[1], codeLowerMap);
+      if (resolved) pushIncoming(resolved, rel, 'imports', lineAt(sem.index + (sem[0].startsWith('\n') ? 1 : 0)), 'EXTRACTED');
+    }
+    for (const sm of masked.matchAll(/(?:^|\n)[ \t]*import[ \t]+(?![ \t]*['"])(?:type[ \t]+)?[^;'"]{1,4000}?\bfrom\s+['"]([^'"]+)['"]/g)) {
+      const resolved = resolveRelativeModuleCandidate(rel, sm[1], codeLowerMap);
       if (resolved) pushIncoming(resolved, rel, 'imports', lineAt(sm.index + (sm[0].startsWith('\n') ? 1 : 0)), 'EXTRACTED');
+    }
+    for (const rq of masked.matchAll(/\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+      const resolved = resolveRelativeModuleCandidate(rel, rq[1], codeLowerMap);
+      if (resolved) pushIncoming(resolved, rel, 'imports', lineAt(rq.index), 'EXTRACTED');
     }
   }
 
