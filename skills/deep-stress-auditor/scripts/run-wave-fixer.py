@@ -84,6 +84,7 @@ allow_dirty = parse_bool_arg(args.get("allow_dirty"), False)
 fix_model = str(args.get("fix_model") or "inherit").strip() or "inherit"
 critic_model = str(args.get("critic_model") or "inherit").strip() or "inherit"
 cmd_timeout_sec = parse_int_arg(args.get("cmd_timeout_sec"), 180, min_val=30, max_val=600)
+full_suite_timeout_sec = parse_int_arg(args.get("full_suite_timeout_sec"), 420, min_val=60, max_val=900)
 report_out = str(args.get("report_out") or "").strip()
 
 
@@ -119,11 +120,12 @@ LEDGER_SCRIPT = resolve_script("audit-ledger.mjs", "ledger_script")
 VERIFIER_SCRIPT = resolve_script("wave-verifier.mjs", "verifier_script")
 
 
-def run_node_json(script_path, subcmd, extra_args=None, stdin_obj=None, parse_json=True):
+def run_node_json(script_path, subcmd, extra_args=None, stdin_obj=None, parse_json=True, timeout_sec=None):
     cmd = ["node", script_path, subcmd, target_dir]
     if extra_args:
         cmd.extend([str(a) for a in extra_args])
     stdin_text = json.dumps(stdin_obj, ensure_ascii=False) if stdin_obj is not None else None
+    effective_timeout = cmd_timeout_sec if timeout_sec is None else max(15, int(timeout_sec))
     proc = subprocess.run(
         cmd,
         input=stdin_text,
@@ -132,13 +134,65 @@ def run_node_json(script_path, subcmd, extra_args=None, stdin_obj=None, parse_js
         encoding="utf-8",
         errors="replace",
         check=False,
-        timeout=cmd_timeout_sec,
+        timeout=effective_timeout,
     )
     if proc.returncode != 0:
         raise RuntimeError(f"{os.path.basename(script_path)} {subcmd} failed ({proc.returncode}): {proc.stderr.strip()}")
     if not parse_json:
         return proc.stdout
     return json.loads(proc.stdout)
+
+
+def format_test_failure_detail(test_report):
+    if not isinstance(test_report, dict):
+        return "Unknown test runner failure"
+    failures = test_report.get("failures") or []
+    if failures:
+        parts = []
+        for item in failures:
+            if not isinstance(item, dict):
+                continue
+            loc = f"[{item.get('file')}] " if item.get("file") else ""
+            name = str(item.get("name") or "unnamed test").strip()
+            excerpt = str(item.get("excerpt") or "").strip()
+            parts.append(f"{loc}{name}\n{excerpt}" if excerpt else f"{loc}{name}")
+        if parts:
+            return "\n---\n".join(parts)[:2500]
+    if test_report.get("timedOut"):
+        return f"Test suite timed out after {test_report.get('durationMs', 0)}ms"
+    return str(test_report.get("tail") or "")[-1200:]
+
+
+def run_full_test_suite_safe(touched_files=None):
+    flags = ["--full", "--timeout-ms", str(full_suite_timeout_sec * 1000)]
+    if touched_files:
+        flags.extend(["--touched-files", ",".join(touched_files)])
+    try:
+        return run_node_json(
+            VERIFIER_SCRIPT,
+            "run-tests",
+            flags,
+            timeout_sec=full_suite_timeout_sec + 30,
+        )
+    except subprocess.TimeoutExpired:
+        return {
+            "ok": False,
+            "timedOut": True,
+            "exitCode": 124,
+            "files": [],
+            "durationMs": full_suite_timeout_sec * 1000,
+            "summary": {},
+            "failures": [
+                {
+                    "name": "Full test suite timeout",
+                    "file": "",
+                    "excerpt": f"wave-verifier run-tests --full timed out after {full_suite_timeout_sec}s (+30s grace).",
+                }
+            ],
+            "failedFiles": [],
+            "flakyCleared": [],
+            "tail": "",
+        }
 
 
 def run_ledger(subcmd, extra_args=None, stdin_obj=None, parse_json=True):
@@ -307,7 +361,8 @@ STRICT ENGINEERING RULES (NON-NEGOTIABLE):
    - Add or extend a focused regression test in `tests/` that FAILS on the buggy code and PASSES with your fix.
 4. NEVER delete existing tests, weaken existing assertions, or add `.skip`/`.todo`. Automated diff-tampering guards will reject the wave.
 5. NEVER edit files outside the allowed target files and `tests/**`.
-6. Run the relevant `node --test <testfile>` command(s) before calling `finish`, and return exact JSON matching the required schema."""
+6. NEVER call `process.chdir()` inside tests — always pass explicit `path.resolve(...)` / absolute paths so parallel `node --test` runs never corrupt shared CWD state.
+7. Run the relevant `node --test <testfile>` command(s) before calling `finish`, and return exact JSON matching the required schema."""
 
 
 def build_revision_prompt(wave, lease_token, layer3_issues, critic_res):
@@ -505,7 +560,7 @@ for wave_num in range(1, max_waves + 1):
             for b in (diff_guard.get("contracts") or {}).get("brokenImports") or []:
                 failure_reasons.append(f"Broken contract in {b.get('file')}: {b.get('title')}")
 
-            # Layer 3B: Impacted tests (+ periodic full suite)
+            # Layer 3B: Two-stage tests — fast impacted micro-tests FIRST, then periodic full suite only if impacted pass
             run_full_now = full_suite_every > 0 and ((waves_committed + 1) % full_suite_every == 0)
             has_fixed_claims = any(
                 isinstance(r, dict) and r.get("outcome") == "fixed"
@@ -518,28 +573,57 @@ for wave_num in range(1, max_waves + 1):
                     ["--files", ",".join(changed_files), "--max-tests", "12"],
                 )
                 impacted_tests = disc.get("testFiles") or []
-                if run_full_now:
-                    log(f"{wave_id}: running periodic full test suite")
-                    test_report = run_node_json(VERIFIER_SCRIPT, "run-tests", ["--full"])
-                elif has_fixed_claims and len(impacted_tests) == 0:
-                    test_report = {"ok": False, "exitCode": 1, "files": [], "summary": {}}
+                if has_fixed_claims and len(impacted_tests) == 0:
+                    test_report = {"ok": False, "exitCode": 1, "files": [], "summary": {}, "failures": []}
                     failure_reasons.append(
                         "No impacted or regression test files found for fixed findings. "
                         "Add or extend a regression test under tests/ that proves each fix."
                     )
                 else:
-                    test_report = run_node_json(
-                        VERIFIER_SCRIPT,
-                        "run-tests",
-                        ["--files", ",".join(impacted_tests)],
-                    )
-                if not failure_reasons and not test_report.get("ok"):
-                    failure_reasons.append(
-                        f"Tests failed (exit={test_report.get('exitCode')}, summary={test_report.get('summary')}): "
-                        f"{str(test_report.get('tail') or '')[-1000:]}"
-                    )
+                    try:
+                        impacted_report = run_node_json(
+                            VERIFIER_SCRIPT,
+                            "run-tests",
+                            ["--files", ",".join(impacted_tests)],
+                        )
+                    except subprocess.TimeoutExpired:
+                        impacted_report = {
+                            "ok": False,
+                            "timedOut": True,
+                            "exitCode": 124,
+                            "files": impacted_tests,
+                            "durationMs": cmd_timeout_sec * 1000,
+                            "summary": {},
+                            "failures": [
+                                {
+                                    "name": "Impacted tests timeout",
+                                    "file": "",
+                                    "excerpt": f"Impacted tests timed out after {cmd_timeout_sec}s.",
+                                }
+                            ],
+                            "failedFiles": [],
+                            "flakyCleared": [],
+                            "tail": "",
+                        }
+                    test_report = impacted_report
+                    if not impacted_report.get("ok"):
+                        failure_reasons.append(
+                            f"Impacted tests failed (exit={impacted_report.get('exitCode')}, summary={impacted_report.get('summary')}):\n"
+                            f"{format_test_failure_detail(impacted_report)}"
+                        )
+                    elif run_full_now:
+                        log(f"{wave_id}: impacted tests passed ({len(impacted_tests)} files); running periodic full test suite (timeout={full_suite_timeout_sec}s)")
+                        full_report = run_full_test_suite_safe(changed_files)
+                        test_report = full_report
+                        if full_report.get("flakyCleared"):
+                            log(f"{wave_id}: WARNING — cleared unrelated parallel flaky files in isolation: {full_report['flakyCleared']}")
+                        if not full_report.get("ok"):
+                            failure_reasons.append(
+                                f"Full test suite failed (exit={full_report.get('exitCode')}, summary={full_report.get('summary')}):\n"
+                                f"{format_test_failure_detail(full_report)}"
+                            )
             else:
-                test_report = {"ok": all_fp, "files": [], "summary": {}}
+                test_report = {"ok": all_fp, "files": [], "summary": {}, "failures": []}
 
             # Layer 4: Independent Read-Only Critic (fresh context)
             if not failure_reasons:
@@ -636,11 +720,15 @@ for wave_num in range(1, max_waves + 1):
 final_full_res = None
 if waves_committed > 0 and run_final_full_suite and last_full_suite_wave != waves_committed:
     phase("Final Full Test Suite Gate")
-    final_full_res = run_node_json(VERIFIER_SCRIPT, "run-tests", ["--full"])
+    final_full_res = run_full_test_suite_safe()
+    if final_full_res.get("flakyCleared"):
+        log(f"Final full suite WARNING — cleared unrelated parallel flaky files in isolation: {final_full_res['flakyCleared']}")
     log(
-        f"Final full suite: ok={final_full_res.get('ok')} | "
+        f"Final full suite: ok={final_full_res.get('ok')} | timedOut={final_full_res.get('timedOut')} | "
         f"summary={final_full_res.get('summary')} | durationMs={final_full_res.get('durationMs')}"
     )
+    if not final_full_res.get("ok"):
+        log(f"Final full suite failure detail:\n{format_test_failure_detail(final_full_res)}")
 
 phase("Final Wave Fixer Summary")
 status_end = run_ledger("status", ["--json"])
@@ -658,7 +746,11 @@ summary_lines = [
     f"false_positive={status_end['findings']['byStatus'].get('false_positive', 0)}",
 ]
 if final_full_res is not None:
-    summary_lines.append(f"Final full suite: ok={final_full_res.get('ok')} ({final_full_res.get('summary')})")
+    flaky_note = f" | flakyCleared={final_full_res.get('flakyCleared')}" if final_full_res.get("flakyCleared") else ""
+    timeout_note = " | TIMED_OUT" if final_full_res.get("timedOut") else ""
+    summary_lines.append(
+        f"Final full suite: ok={final_full_res.get('ok')} ({final_full_res.get('summary')}){flaky_note}{timeout_note}"
+    )
 summary_lines.extend(wave_summaries)
 output_text = "\n".join(summary_lines)
 log(output_text)

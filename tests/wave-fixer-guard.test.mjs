@@ -371,3 +371,136 @@ test('5. wave-verifier mirrors workflow-wave-lease.json to installedPluginRoot w
     rmSafe(wsDir);
   }
 });
+
+test('6. runWaveNodeTests extracts structured failures & failedFiles without err.message argv spam', () => {
+  const repoDir = makeTmpDir('wf-fail-diag-');
+  try {
+    const testsDir = path.join(repoDir, 'tests');
+    fs.mkdirSync(testsDir, { recursive: true });
+    // Create many passing files to ensure err.message would be huge if accidentally appended
+    for (let i = 0; i < 20; i++) {
+      fs.writeFileSync(
+        path.join(testsDir, `ok-padding-suite-file-name-${String(i).padStart(2, '0')}.test.mjs`),
+        "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('ok', () => { assert.equal(1, 1); });\n",
+        'utf8'
+      );
+    }
+    fs.writeFileSync(
+      path.join(testsDir, 'real-fail.test.mjs'),
+      "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('detects broken invariant', () => { assert.equal(42, 99, 'UNIQUE_BOOM_TOKEN'); });\n",
+      'utf8'
+    );
+
+    const res = runWaveNodeTests({
+      targetDir: repoDir,
+      fullSuite: true,
+      concurrency: 2,
+      touchedFiles: ['tests/real-fail.test.mjs'],
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.timedOut, false);
+    assert.deepEqual(res.flakyCleared, []);
+    assert.deepEqual(res.failedFiles, ['tests/real-fail.test.mjs']);
+    assert.ok(Array.isArray(res.failures) && res.failures.length >= 1, 'failures array must be populated');
+    assert.equal(res.failures[0].file, 'tests/real-fail.test.mjs');
+    assert.match(res.failures[0].name, /detects broken invariant/);
+    assert.match(res.failures[0].excerpt, /UNIQUE_BOOM_TOKEN|ERR_ASSERTION/);
+    assert.doesNotMatch(res.tail, /Command failed:/, 'tail must never include execFileSync err.message argv dump');
+  } finally {
+    rmSafe(repoDir);
+  }
+});
+
+test('7. runWaveNodeTests isolates & clears unrelated flaky file on --full, while rejecting touched flaky or persistent failures', () => {
+  const repoDir = makeTmpDir('wf-flaky-iso-');
+  try {
+    const testsDir = path.join(repoDir, 'tests');
+    fs.mkdirSync(testsDir, { recursive: true });
+    const markerPath = path.join(repoDir, '.flaky-once.marker');
+
+    fs.writeFileSync(
+      path.join(testsDir, 'stable.test.mjs'),
+      "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('stable', () => { assert.ok(true); });\n",
+      'utf8'
+    );
+    // Fails on 1st execution (creates marker), passes on isolated retry
+    fs.writeFileSync(
+      path.join(testsDir, 'unrelated-flaky.test.mjs'),
+      [
+        "import test from 'node:test';",
+        "import assert from 'node:assert/strict';",
+        "import fs from 'node:fs';",
+        `const marker = ${JSON.stringify(markerPath)};`,
+        "test('flaky once under load', () => {",
+        "  if (!fs.existsSync(marker)) {",
+        "    fs.writeFileSync(marker, '1', 'utf8');",
+        "    assert.fail('SIMULATED_PARALLEL_FLAKE');",
+        "  }",
+        "  assert.ok(true);",
+        "});",
+      ].join('\n'),
+      'utf8'
+    );
+
+    // 7a. Unrelated flaky file is cleared via 1x isolated retry
+    const clearedRes = runWaveNodeTests({
+      targetDir: repoDir,
+      fullSuite: true,
+      concurrency: 2,
+      touchedFiles: ['scripts/unrelated-prod.mjs'],
+    });
+    assert.equal(clearedRes.ok, true, 'Unrelated flaky failure passing in isolation should clear');
+    assert.deepEqual(clearedRes.flakyCleared, ['tests/unrelated-flaky.test.mjs']);
+    assert.deepEqual(clearedRes.failures, []);
+    assert.deepEqual(clearedRes.failedFiles, []);
+
+    // 7b. Same flaky file when listed in touchedFiles must NOT be cleared
+    fs.rmSync(markerPath, { force: true });
+    const touchedRes = runWaveNodeTests({
+      targetDir: repoDir,
+      fullSuite: true,
+      concurrency: 2,
+      touchedFiles: ['tests/unrelated-flaky.test.mjs'],
+    });
+    assert.equal(touchedRes.ok, false, 'Flaky failure in a touched test file must not be silently cleared');
+    assert.deepEqual(touchedRes.flakyCleared, []);
+    assert.deepEqual(touchedRes.failedFiles, ['tests/unrelated-flaky.test.mjs']);
+
+    // 7c. Deterministic persistent failure stays ok:false even after isolated retry
+    fs.writeFileSync(
+      path.join(testsDir, 'persistent-fail.test.mjs'),
+      "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('always fails', () => { assert.fail('ALWAYS_RED'); });\n",
+      'utf8'
+    );
+    const persistRes = runWaveNodeTests({
+      targetDir: repoDir,
+      fullSuite: true,
+      concurrency: 2,
+      touchedFiles: ['scripts/other.mjs'],
+    });
+    assert.equal(persistRes.ok, false);
+    assert.deepEqual(persistRes.flakyCleared, []);
+    assert.deepEqual(persistRes.failedFiles, ['tests/persistent-fail.test.mjs']);
+    assert.match(persistRes.failures[0]?.excerpt || '', /ALWAYS_RED/);
+  } finally {
+    rmSafe(repoDir);
+  }
+});
+
+test('8. run-wave-fixer.py enforces full_suite_timeout_sec, TimeoutExpired handling, two-stage Layer 3B & process.chdir ban', () => {
+  const pyCode = fs.readFileSync(WAVE_FIXER_PY, 'utf8');
+  const checkScript = [
+    'import ast, sys',
+    'src = sys.stdin.read()',
+    'wrapped = "async def _wf():\\n" + "\\n".join(("    " + l) if l.strip() else "" for l in src.splitlines()) + "\\n"',
+    'ast.parse(wrapped)',
+    'print("AST_OK")',
+  ].join('\n');
+  const pyOut = execFileSync('python', ['-c', checkScript], { input: pyCode, encoding: 'utf8' }).trim();
+  assert.equal(pyOut, 'AST_OK');
+  assert.match(pyCode, /full_suite_timeout_sec\s*=\s*parse_int_arg\(args\.get\("full_suite_timeout_sec"\),\s*420/);
+  assert.match(pyCode, /"--timeout-ms",\s*str\(full_suite_timeout_sec \* 1000\)/);
+  assert.match(pyCode, /except subprocess\.TimeoutExpired:/);
+  assert.match(pyCode, /NEVER call `process\.chdir\(\)` inside tests/);
+  assert.match(pyCode, /impacted_report\s*=\s*run_node_json[\s\S]+?elif run_full_now:[\s\S]+?run_full_test_suite_safe/);
+});

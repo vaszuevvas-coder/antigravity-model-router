@@ -437,11 +437,218 @@ export function parseNodeTestSummary(output = '') {
   };
 }
 
+function normalizeFailureFilePath(rawPath = '', absRoot = process.cwd(), knownMap = new Map()) {
+  let text = String(rawPath || '').trim().replace(/^['"`(]+|['"`),]+$/g, '');
+  if (!text) return '';
+  text = text.replace(/:\d+(?::\d+)?$/, '');
+  if (/^file:\/\//i.test(text)) {
+    try {
+      text = fileURLToPath(text);
+    } catch {
+      return '';
+    }
+  }
+  const relCandidate = isAbsolute(text)
+    ? normalizeRel(relative(absRoot, resolve(text)))
+    : normalizeRel(text);
+  if (!relCandidate || relCandidate.startsWith('..') || isAbsolute(relCandidate)) return '';
+  const hit = knownMap.get(compareKey(relCandidate));
+  if (hit) return hit;
+  if (existsSync(resolve(absRoot, relCandidate))) return relCandidate;
+  return '';
+}
+
+export function parseNodeTestFailures(output = '', absRoot = process.cwd(), knownFiles = [], maxTotalChars = 2500) {
+  const clean = String(output || '').replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
+  const knownMap = new Map();
+  for (const f of knownFiles || []) {
+    const n = normalizeRel(f);
+    if (n) knownMap.set(compareKey(n), n);
+  }
+
+  const failingHeaderMatch = clean.match(/^\s*[✖x]\s+failing tests:\s*$/im);
+  const scopeText = failingHeaderMatch ? clean.slice(failingHeaderMatch.index + failingHeaderMatch[0].length) : clean;
+  const lines = scopeText.split(/\r?\n/);
+
+  const failures = [];
+  const failedFilesSet = new Set();
+  let pendingFile = '';
+  let current = null;
+
+  const flushCurrent = () => {
+    if (!current) return;
+    const excerptLines = current.excerptLines.slice(0, 8);
+    let excerpt = excerptLines.join('\n').trim();
+    if (excerpt.length > 420) excerpt = `${excerpt.slice(0, 417)}...`;
+    failures.push({
+      name: current.name,
+      file: current.file || '',
+      excerpt,
+    });
+    if (current.file) failedFilesSet.add(current.file);
+    current = null;
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (/^[#ℹi]\s*(?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\b/i.test(trimmed)) {
+      flushCurrent();
+      pendingFile = '';
+      continue;
+    }
+
+    const testAtMatch = trimmed.match(/^test at\s+(.+?)(?::\d+:\d+)?$/i);
+    if (testAtMatch) {
+      flushCurrent();
+      pendingFile = normalizeFailureFilePath(testAtMatch[1], absRoot, knownMap);
+      if (pendingFile) failedFilesSet.add(pendingFile);
+      continue;
+    }
+
+    const failMarkMatch = trimmed.match(/^[✖]\s+(.+)$/);
+    if (failMarkMatch) {
+      const label = failMarkMatch[1].trim();
+      if (/^failing tests:?$/i.test(label)) continue;
+      flushCurrent();
+      const labelAsFile = normalizeFailureFilePath(label.replace(/\s+\([\d.]+m?s\)\s*$/, ''), absRoot, knownMap);
+      const file = pendingFile || labelAsFile;
+      pendingFile = '';
+      if (file) failedFilesSet.add(file);
+      current = {
+        name: label.replace(/\s+\([\d.]+m?s\)\s*$/, '').trim(),
+        file,
+        excerptLines: [],
+      };
+      continue;
+    }
+
+    if (current) {
+      if (!trimmed) continue;
+      if (/^[✔▶]\s+/.test(trimmed)) {
+        flushCurrent();
+        continue;
+      }
+      if (!current.file) {
+        const stackFileMatch = trimmed.match(/(?:file:\/\/\/[^\s)]+|[A-Za-z]:\\[^\s:)]+\.(?:mjs|js|cjs)|(?:^|[\s(])tests[\\/][^\s:)]+\.(?:mjs|js|cjs))/i);
+        if (stackFileMatch) {
+          const detected = normalizeFailureFilePath(stackFileMatch[0], absRoot, knownMap);
+          if (detected) {
+            current.file = detected;
+            failedFilesSet.add(detected);
+          }
+        }
+      }
+      if (current.excerptLines.length < 8) {
+        current.excerptLines.push(trimmed);
+      }
+    }
+  }
+  flushCurrent();
+
+  // Fallback file scan if a top-level import/syntax error did not emit standard "test at" lines
+  if (failedFilesSet.size === 0 && knownFiles.length > 0) {
+    const fileUrlMatches = scopeText.matchAll(/(?:file:\/\/\/[^\s:)]+\.(?:mjs|js|cjs)|tests[\\/][^\s:)]+\.(?:mjs|js|cjs))/gi);
+    for (const m of fileUrlMatches) {
+      const detected = normalizeFailureFilePath(m[0], absRoot, knownMap);
+      if (detected) failedFilesSet.add(detected);
+    }
+  }
+
+  // Enforce overall character budget (~2500 chars) on returned structured failure list
+  const budgeted = [];
+  let usedChars = 0;
+  for (const item of failures.slice(0, 15)) {
+    const headerLen = (item.file ? item.file.length + 3 : 0) + item.name.length + 8;
+    const remaining = maxTotalChars - usedChars - headerLen;
+    if (remaining <= 0) break;
+    const clippedExcerpt = item.excerpt.length > remaining
+      ? `${item.excerpt.slice(0, Math.max(0, remaining - 3))}...`
+      : item.excerpt;
+    budgeted.push({
+      name: item.name,
+      file: item.file,
+      excerpt: clippedExcerpt,
+    });
+    usedChars += headerLen + clippedExcerpt.length;
+  }
+
+  return {
+    failures: budgeted,
+    failedFiles: [...failedFilesSet].sort(),
+  };
+}
+
+function executeNodeTestBatch({ absRoot, files, timeoutMs, concurrency = 0 }) {
+  const startMs = Date.now();
+  let stdout = '';
+  let stderr = '';
+  let exitCode = 0;
+  let timedOut = false;
+  let spawnError = '';
+  const childEnv = { ...process.env };
+  delete childEnv.NODE_TEST_CONTEXT;
+
+  const nodeArgs = ['--test', '--test-reporter=spec'];
+  if (Number.isInteger(concurrency) && concurrency > 0) {
+    nodeArgs.push(`--test-concurrency=${concurrency}`);
+  }
+  nodeArgs.push(...files);
+
+  try {
+    stdout = execFileSync(process.execPath, nodeArgs, {
+      cwd: absRoot,
+      env: childEnv,
+      encoding: 'utf8',
+      timeout: Math.max(10_000, Number(timeoutMs) || 180_000),
+      maxBuffer: 24 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (err) {
+    exitCode = typeof err?.status === 'number' ? err.status : 1;
+    stdout = String(err?.stdout || '');
+    stderr = String(err?.stderr || '');
+    timedOut = err?.code === 'ETIMEDOUT' || err?.signal === 'SIGTERM' && !stdout && !stderr;
+    if (!stdout.trim() && !stderr.trim()) {
+      spawnError = String(err?.code || err?.signal || 'EXEC_FAILED');
+    }
+  }
+
+  const combinedParts = [stdout, stderr].filter((part) => part && part.trim());
+  if (combinedParts.length === 0 && spawnError) {
+    combinedParts.push(`Node test runner error: ${spawnError}`);
+  }
+  const combined = combinedParts.join('\n').trim();
+  const summary = parseNodeTestSummary(combined);
+  const { failures, failedFiles } = parseNodeTestFailures(combined, absRoot, files);
+  const hasZeroExecutedTests = summary.total === 0 || (summary.pass === 0 && summary.fail === 0);
+  const ok =
+    !timedOut &&
+    exitCode === 0 &&
+    (summary.fail === null || summary.fail === 0) &&
+    (summary.cancelled === null || summary.cancelled === 0) &&
+    !hasZeroExecutedTests;
+
+  return {
+    ok,
+    timedOut,
+    spawnError,
+    exitCode,
+    durationMs: Date.now() - startMs,
+    summary,
+    hasZeroExecutedTests,
+    failures,
+    failedFiles,
+    tail: combined.slice(-3000),
+  };
+}
+
 export function runWaveNodeTests({
   targetDir = process.cwd(),
   testFiles = [],
   fullSuite = false,
   timeoutMs = 180_000,
+  concurrency = undefined,
+  touchedFiles = [],
 } = {}) {
   const absRoot = resolve(targetDir || process.cwd());
   const files = fullSuite
@@ -458,49 +665,88 @@ export function runWaveNodeTests({
       files: [],
       exitCode: 0,
       summary: { total: 0, pass: 0, fail: 0, skipped: 0, cancelled: 0 },
+      failures: [],
+      failedFiles: [],
+      flakyCleared: [],
+      timedOut: false,
       tail: '',
     };
   }
 
-  const startMs = Date.now();
-  let stdout = '';
-  let stderr = '';
-  let exitCode = 0;
-  const childEnv = { ...process.env };
-  delete childEnv.NODE_TEST_CONTEXT;
-  try {
-    stdout = execFileSync(process.execPath, ['--test', '--test-reporter=spec', ...files], {
-      cwd: absRoot,
-      env: childEnv,
-      encoding: 'utf8',
-      timeout: Math.max(10_000, Number(timeoutMs) || 180_000),
-      maxBuffer: 24 * 1024 * 1024,
-      stdio: ['ignore', 'pipe', 'pipe'],
+  const rawConc = Number(concurrency);
+  const effectiveConcurrency = Number.isInteger(rawConc) && rawConc > 0
+    ? rawConc
+    : (fullSuite && process.platform === 'win32' ? 4 : 0);
+
+  const initial = executeNodeTestBatch({
+    absRoot,
+    files,
+    timeoutMs,
+    concurrency: effectiveConcurrency,
+  });
+
+  const touchedList = (Array.isArray(touchedFiles) ? touchedFiles : String(touchedFiles || '').split(','))
+    .map(normalizeRel)
+    .filter(Boolean);
+  const touchedKeys = new Set(touchedList.map(compareKey));
+
+  let finalRun = initial;
+  let flakyCleared = [];
+
+  // 1x isolated flaky-test retry on --full when 1..5 unrelated files failed under parallel load
+  if (
+    fullSuite &&
+    !initial.ok &&
+    !initial.timedOut &&
+    initial.failedFiles.length >= 1 &&
+    initial.failedFiles.length <= 5 &&
+    initial.failedFiles.every((f) => !touchedKeys.has(compareKey(f)))
+  ) {
+    const retryTimeoutMs = Math.min(Math.max(30_000, Number(timeoutMs) || 180_000), 120_000);
+    const retry = executeNodeTestBatch({
+      absRoot,
+      files: initial.failedFiles,
+      timeoutMs: retryTimeoutMs,
+      concurrency: 1,
     });
-  } catch (err) {
-    exitCode = typeof err?.status === 'number' ? err.status : 1;
-    stdout = String(err?.stdout || '');
-    stderr = String(err?.stderr || err?.message || '');
+    if (retry.ok) {
+      flakyCleared = [...initial.failedFiles];
+      finalRun = {
+        ...initial,
+        ok: true,
+        exitCode: 0,
+        durationMs: initial.durationMs + retry.durationMs,
+        failures: [],
+        failedFiles: [],
+      };
+    } else {
+      finalRun = {
+        ...initial,
+        ok: false,
+        timedOut: retry.timedOut || initial.timedOut,
+        exitCode: retry.exitCode || initial.exitCode,
+        durationMs: initial.durationMs + retry.durationMs,
+        failures: retry.failures.length > 0 ? retry.failures : initial.failures,
+        failedFiles: retry.failedFiles.length > 0 ? retry.failedFiles : initial.failedFiles,
+        tail: retry.tail || initial.tail,
+      };
+    }
   }
 
-  const combined = `${stdout}\n${stderr}`.trim();
-  const summary = parseNodeTestSummary(combined);
-  const hasZeroExecutedTests = summary.total === 0 || (summary.pass === 0 && summary.fail === 0);
-  const ok =
-    exitCode === 0 &&
-    (summary.fail === null || summary.fail === 0) &&
-    (summary.cancelled === null || summary.cancelled === 0) &&
-    !hasZeroExecutedTests;
-
   return {
-    ok,
+    ok: finalRun.ok,
     skipped: false,
     files,
-    exitCode,
-    durationMs: Date.now() - startMs,
-    summary,
-    hasZeroExecutedTests,
-    tail: combined.slice(-3000),
+    exitCode: finalRun.exitCode,
+    durationMs: finalRun.durationMs,
+    summary: finalRun.summary,
+    hasZeroExecutedTests: finalRun.hasZeroExecutedTests,
+    concurrency: effectiveConcurrency || null,
+    timedOut: finalRun.timedOut,
+    failures: finalRun.failures,
+    failedFiles: finalRun.failedFiles,
+    flakyCleared,
+    tail: finalRun.tail,
   };
 }
 
@@ -570,6 +816,8 @@ function runCli() {
       testFiles: flags.files || '',
       fullSuite: Boolean(flags.full),
       timeoutMs: flags['timeout-ms'] ? Number(flags['timeout-ms']) : 180_000,
+      concurrency: flags.concurrency ? Number(flags.concurrency) : undefined,
+      touchedFiles: flags['touched-files'] || '',
     });
   } else {
     throw new Error(`Unknown command: ${cmd}. Use: lease-acquire|lease-release|check-diff|discover-tests|run-tests`);
