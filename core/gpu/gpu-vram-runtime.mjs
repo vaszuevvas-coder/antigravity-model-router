@@ -1155,9 +1155,10 @@ async function ensureOllamaRunningImpl(cfgInput = null) {
     return { ok: false, running: false, error: 'Ollama offline (backoff circuit active)' };
   }
 
-  const probe = await ollamaHttpJson('GET', '/api/tags', null, 700, cfg.gpuEndpoint);
+  const probe = await ollamaHttpJson('GET', '/api/tags', null, 700, cfg.gpuEndpoint, { bypassOfflineBackoff: true });
   if (probe.ok) {
     gpuRuntime.ollamaOfflineUntilTs = 0;
+    gpuRuntime.ollamaOfflineEndpoint = '';
     return { ok: true, running: true, models: Array.isArray(probe.data?.models) ? probe.data.models : [] };
   }
 

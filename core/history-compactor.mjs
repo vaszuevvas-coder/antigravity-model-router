@@ -38,7 +38,8 @@ function pruneCompactionRecords(
   resetTimestamps = {},
   maxEntries = MAX_COMPACTION_ENTRIES,
   strategicNotifiedEpochs = {},
-  reinjectedCheckpoints = {}
+  reinjectedCheckpoints = {},
+  activityTimestamps = {}
 ) {
   const safeEpochs = epochs && typeof epochs === 'object' && !Array.isArray(epochs) ? epochs : {};
   const safeResets = resetTimestamps && typeof resetTimestamps === 'object' && !Array.isArray(resetTimestamps) ? resetTimestamps : {};
@@ -50,33 +51,42 @@ function pruneCompactionRecords(
     reinjectedCheckpoints && typeof reinjectedCheckpoints === 'object' && !Array.isArray(reinjectedCheckpoints)
       ? reinjectedCheckpoints
       : {};
+  const safeActivity =
+    activityTimestamps && typeof activityTimestamps === 'object' && !Array.isArray(activityTimestamps)
+      ? activityTimestamps
+      : {};
   const allKeys = Array.from(
     new Set([
       ...Object.keys(safeEpochs),
       ...Object.keys(safeResets),
       ...Object.keys(safeStrategic),
       ...Object.keys(safeReinjected),
+      ...Object.keys(safeActivity),
     ])
   ).filter((k) => k && !UNSAFE_PROTO_KEYS.has(k));
   if (allKeys.length > maxEntries) {
-    allKeys.sort((a, b) => (Number(safeResets[b] || 0) || 0) - (Number(safeResets[a] || 0) || 0));
+    const recency = (k) => Math.max(Number(safeActivity[k] || 0) || 0, Number(safeResets[k] || 0) || 0);
+    allKeys.sort((a, b) => recency(b) - recency(a));
   }
   const kept = allKeys.slice(0, maxEntries);
   const nextEpochs = {};
   const nextResets = {};
   const nextStrategic = {};
   const nextReinjected = {};
+  const nextActivity = {};
   for (const k of kept) {
     if (Object.hasOwn(safeEpochs, k)) nextEpochs[k] = safeEpochs[k];
     if (Object.hasOwn(safeResets, k)) nextResets[k] = safeResets[k];
     if (Object.hasOwn(safeStrategic, k)) nextStrategic[k] = safeStrategic[k];
     if (Object.hasOwn(safeReinjected, k)) nextReinjected[k] = safeReinjected[k];
+    if (Object.hasOwn(safeActivity, k)) nextActivity[k] = safeActivity[k];
   }
   return {
     epochs: nextEpochs,
     resetTimestamps: nextResets,
     strategicNotifiedEpochs: nextStrategic,
     reinjectedCheckpoints: nextReinjected,
+    activityTimestamps: nextActivity,
   };
 }
 
@@ -155,7 +165,7 @@ function loadCompactionState() {
   ensureCacheDir();
   const raw = safeReadJsonSync(
     getStateFile(),
-    () => ({ epochs: {}, resetTimestamps: {}, strategicNotifiedEpochs: {}, reinjectedCheckpoints: {}, totalCompactions: 0 }),
+    () => ({ epochs: {}, resetTimestamps: {}, strategicNotifiedEpochs: {}, reinjectedCheckpoints: {}, activityTimestamps: {}, totalCompactions: 0 }),
     { selfHeal: true }
   );
   return {
@@ -168,6 +178,10 @@ function loadCompactionState() {
     reinjectedCheckpoints:
       raw && raw.reinjectedCheckpoints && typeof raw.reinjectedCheckpoints === 'object'
         ? raw.reinjectedCheckpoints
+        : {},
+    activityTimestamps:
+      raw && raw.activityTimestamps && typeof raw.activityTimestamps === 'object'
+        ? raw.activityTimestamps
         : {},
     totalCompactions: Number(raw?.totalCompactions || 0),
   };
@@ -1147,7 +1161,7 @@ export async function checkHistoryCompaction(rawOpts = {}) {
     if (!readOnly) {
       updateJsonAtomicSync(
         getStateFile(),
-        () => ({ epochs: {}, resetTimestamps: {}, strategicNotifiedEpochs: {}, reinjectedCheckpoints: {}, totalCompactions: 0 }),
+        () => ({ epochs: {}, resetTimestamps: {}, strategicNotifiedEpochs: {}, reinjectedCheckpoints: {}, activityTimestamps: {}, totalCompactions: 0 }),
         (st) => {
           const epochs = st?.epochs && typeof st.epochs === 'object' ? { ...st.epochs } : {};
           const resetTimestamps = st?.resetTimestamps && typeof st.resetTimestamps === 'object' ? { ...st.resetTimestamps } : {};
@@ -1159,20 +1173,28 @@ export async function checkHistoryCompaction(rawOpts = {}) {
             st?.reinjectedCheckpoints && typeof st.reinjectedCheckpoints === 'object'
               ? { ...st.reinjectedCheckpoints }
               : {};
+          const activityTimestamps =
+            st?.activityTimestamps && typeof st.activityTimestamps === 'object'
+              ? { ...st.activityTimestamps }
+              : {};
           epochs[convoId] = currentEpoch;
           if (safeRawConvoId !== convoId) {
             delete epochs[safeRawConvoId];
             delete strategicNotifiedEpochs[safeRawConvoId];
             delete reinjectedCheckpoints[safeRawConvoId];
+            delete activityTimestamps[safeRawConvoId];
           }
           delete strategicNotifiedEpochs[convoId];
-          resetTimestamps[convoId] = Date.now();
+          const nowTs = Date.now();
+          resetTimestamps[convoId] = nowTs;
+          activityTimestamps[convoId] = nowTs;
           const pruned = pruneCompactionRecords(
             epochs,
             resetTimestamps,
             MAX_COMPACTION_ENTRIES,
             strategicNotifiedEpochs,
-            reinjectedCheckpoints
+            reinjectedCheckpoints,
+            activityTimestamps
           );
           return { ...pruned, totalCompactions: Number(st?.totalCompactions || 0) };
         },
@@ -1227,7 +1249,7 @@ export async function checkHistoryCompaction(rawOpts = {}) {
         let claimedNow = false;
         updateJsonAtomicSync(
           getStateFile(),
-          () => ({ epochs: {}, resetTimestamps: {}, strategicNotifiedEpochs: {}, reinjectedCheckpoints: {}, totalCompactions: 0 }),
+          () => ({ epochs: {}, resetTimestamps: {}, strategicNotifiedEpochs: {}, reinjectedCheckpoints: {}, activityTimestamps: {}, totalCompactions: 0 }),
           (st) => {
             const epochs = st?.epochs && typeof st.epochs === 'object' ? { ...st.epochs } : {};
             const resetTimestamps = st?.resetTimestamps && typeof st.resetTimestamps === 'object' ? { ...st.resetTimestamps } : {};
@@ -1239,6 +1261,10 @@ export async function checkHistoryCompaction(rawOpts = {}) {
               st?.reinjectedCheckpoints && typeof st.reinjectedCheckpoints === 'object'
                 ? { ...st.reinjectedCheckpoints }
                 : {};
+            const activityTimestamps =
+              st?.activityTimestamps && typeof st.activityTimestamps === 'object'
+                ? { ...st.activityTimestamps }
+                : {};
             const curBase = Object.hasOwn(reinjectedCheckpoints, convoId) ? String(reinjectedCheckpoints[convoId] || '') : '';
             const curRaw = Object.hasOwn(reinjectedCheckpoints, safeRawConvoId)
               ? String(reinjectedCheckpoints[safeRawConvoId] || '')
@@ -1247,17 +1273,23 @@ export async function checkHistoryCompaction(rawOpts = {}) {
               return st;
             }
             reinjectedCheckpoints[convoId] = cpKey;
+            delete strategicNotifiedEpochs[convoId];
             if (safeRawConvoId !== convoId) {
               delete reinjectedCheckpoints[safeRawConvoId];
+              delete strategicNotifiedEpochs[safeRawConvoId];
+              delete activityTimestamps[safeRawConvoId];
             }
-            resetTimestamps[convoId] = resetTimestamps[convoId] || Date.now();
+            const nowTs = Date.now();
+            resetTimestamps[convoId] = nowTs;
+            activityTimestamps[convoId] = nowTs;
             claimedNow = true;
             const pruned = pruneCompactionRecords(
               epochs,
               resetTimestamps,
               MAX_COMPACTION_ENTRIES,
               strategicNotifiedEpochs,
-              reinjectedCheckpoints
+              reinjectedCheckpoints,
+              activityTimestamps
             );
             return { ...pruned, totalCompactions: Number(st?.totalCompactions || 0) };
           },
@@ -1265,6 +1297,13 @@ export async function checkHistoryCompaction(rawOpts = {}) {
         );
 
         if (claimedNow) {
+          try { invalidateReadCacheForConvo(convoId); } catch {}
+          if (state.strategicNotifiedEpochs && typeof state.strategicNotifiedEpochs === 'object') {
+            delete state.strategicNotifiedEpochs[convoId];
+            if (safeRawConvoId !== convoId) {
+              delete state.strategicNotifiedEpochs[safeRawConvoId];
+            }
+          }
           let cpDigestRes = earlyDigestRes;
           if (!cpDigestRes && resolved.transcriptPath) {
             try {
@@ -1311,7 +1350,7 @@ export async function checkHistoryCompaction(rawOpts = {}) {
       let updatedNow = false;
       updateJsonAtomicSync(
         getStateFile(),
-        () => ({ epochs: {}, resetTimestamps: {}, strategicNotifiedEpochs: {}, reinjectedCheckpoints: {}, totalCompactions: 0 }),
+        () => ({ epochs: {}, resetTimestamps: {}, strategicNotifiedEpochs: {}, reinjectedCheckpoints: {}, activityTimestamps: {}, totalCompactions: 0 }),
         (st) => {
           const epochs = st?.epochs && typeof st.epochs === 'object' ? { ...st.epochs } : {};
           const resetTimestamps = st?.resetTimestamps && typeof st.resetTimestamps === 'object' ? { ...st.resetTimestamps } : {};
@@ -1323,6 +1362,10 @@ export async function checkHistoryCompaction(rawOpts = {}) {
             st?.reinjectedCheckpoints && typeof st.reinjectedCheckpoints === 'object'
               ? { ...st.reinjectedCheckpoints }
               : {};
+          const activityTimestamps =
+            st?.activityTimestamps && typeof st.activityTimestamps === 'object'
+              ? { ...st.activityTimestamps }
+              : {};
           const prevBase = Object.hasOwn(epochs, convoId) ? Number(epochs[convoId] || 0) : 0;
           const prevRaw = Object.hasOwn(epochs, safeRawConvoId) ? Number(epochs[safeRawConvoId] || 0) : 0;
           const prevEp = Math.max(prevBase, prevRaw);
@@ -1332,15 +1375,19 @@ export async function checkHistoryCompaction(rawOpts = {}) {
               delete epochs[safeRawConvoId];
               delete strategicNotifiedEpochs[safeRawConvoId];
               delete reinjectedCheckpoints[safeRawConvoId];
+              delete activityTimestamps[safeRawConvoId];
             }
-            resetTimestamps[convoId] = Date.now();
+            const nowTs = Date.now();
+            resetTimestamps[convoId] = nowTs;
+            activityTimestamps[convoId] = nowTs;
             updatedNow = true;
             const pruned = pruneCompactionRecords(
               epochs,
               resetTimestamps,
               MAX_COMPACTION_ENTRIES,
               strategicNotifiedEpochs,
-              reinjectedCheckpoints
+              reinjectedCheckpoints,
+              activityTimestamps
             );
             return { ...pruned, totalCompactions: Number(st?.totalCompactions || 0) + 1 };
           }
@@ -1415,7 +1462,7 @@ export async function checkHistoryCompaction(rawOpts = {}) {
         let markedNow = false;
         updateJsonAtomicSync(
           getStateFile(),
-          () => ({ epochs: {}, resetTimestamps: {}, strategicNotifiedEpochs: {}, reinjectedCheckpoints: {}, totalCompactions: 0 }),
+          () => ({ epochs: {}, resetTimestamps: {}, strategicNotifiedEpochs: {}, reinjectedCheckpoints: {}, activityTimestamps: {}, totalCompactions: 0 }),
           (st) => {
             const epochs = st?.epochs && typeof st.epochs === 'object' ? { ...st.epochs } : {};
             const resetTimestamps = st?.resetTimestamps && typeof st.resetTimestamps === 'object' ? { ...st.resetTimestamps } : {};
@@ -1427,19 +1474,28 @@ export async function checkHistoryCompaction(rawOpts = {}) {
               st?.reinjectedCheckpoints && typeof st.reinjectedCheckpoints === 'object'
                 ? { ...st.reinjectedCheckpoints }
                 : {};
+            const activityTimestamps =
+              st?.activityTimestamps && typeof st.activityTimestamps === 'object'
+                ? { ...st.activityTimestamps }
+                : {};
             const prevNotified = Object.hasOwn(strategicNotifiedEpochs, convoId)
               ? Number(strategicNotifiedEpochs[convoId])
               : -1;
             if (prevNotified !== currentEpoch) {
               strategicNotifiedEpochs[convoId] = currentEpoch;
-              resetTimestamps[convoId] = resetTimestamps[convoId] || Date.now();
+              activityTimestamps[convoId] = Date.now();
+              if (safeRawConvoId !== convoId) {
+                delete strategicNotifiedEpochs[safeRawConvoId];
+                delete activityTimestamps[safeRawConvoId];
+              }
               markedNow = true;
               const pruned = pruneCompactionRecords(
                 epochs,
                 resetTimestamps,
                 MAX_COMPACTION_ENTRIES,
                 strategicNotifiedEpochs,
-                reinjectedCheckpoints
+                reinjectedCheckpoints,
+                activityTimestamps
               );
               return { ...pruned, totalCompactions: Number(st?.totalCompactions || 0) };
             }
@@ -1510,7 +1566,7 @@ export async function triggerManualCompactionDigest(conversationId = '') {
 
   updateJsonAtomicSync(
     getStateFile(),
-    () => ({ epochs: {}, resetTimestamps: {}, strategicNotifiedEpochs: {}, reinjectedCheckpoints: {}, totalCompactions: 0 }),
+    () => ({ epochs: {}, resetTimestamps: {}, strategicNotifiedEpochs: {}, reinjectedCheckpoints: {}, activityTimestamps: {}, totalCompactions: 0 }),
     (st) => {
       const epochs = st?.epochs && typeof st.epochs === 'object' ? { ...st.epochs } : {};
       const resetTimestamps = st?.resetTimestamps && typeof st.resetTimestamps === 'object' ? { ...st.resetTimestamps } : {};
@@ -1522,14 +1578,21 @@ export async function triggerManualCompactionDigest(conversationId = '') {
         st?.reinjectedCheckpoints && typeof st.reinjectedCheckpoints === 'object'
           ? { ...st.reinjectedCheckpoints }
           : {};
-      resetTimestamps[convoId] = Date.now();
+      const activityTimestamps =
+        st?.activityTimestamps && typeof st.activityTimestamps === 'object'
+          ? { ...st.activityTimestamps }
+          : {};
+      const nowTs = Date.now();
+      resetTimestamps[convoId] = nowTs;
+      activityTimestamps[convoId] = nowTs;
       delete strategicNotifiedEpochs[convoId];
       const pruned = pruneCompactionRecords(
         epochs,
         resetTimestamps,
         MAX_COMPACTION_ENTRIES,
         strategicNotifiedEpochs,
-        reinjectedCheckpoints
+        reinjectedCheckpoints,
+        activityTimestamps
       );
       return {
         ...pruned,

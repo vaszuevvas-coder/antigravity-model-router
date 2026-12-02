@@ -96,7 +96,8 @@ export function parseSearchReplaceBlocks(patchText) {
   }
 
   const blocks = [];
-  const lineParts = patchText.split(/(\r?\n)/);
+  const cleanPatch = patchText.charCodeAt(0) === 0xFEFF ? patchText.slice(1) : patchText;
+  const lineParts = cleanPatch.split(/(\r?\n)/);
   const searchMarkerRe = /^<{7}[ \t]*SEARCH[ \t]*$/;
   const sepMarkerRe = /^={7}[ \t]*$/;
   const replaceMarkerRe = /^>{7}[ \t]*REPLACE[ \t]*$/;
@@ -118,6 +119,13 @@ export function parseSearchReplaceBlocks(patchText) {
       searchChunks = [];
       replaceChunks = [];
       searchLineCount = 0;
+      continue;
+    }
+
+    if (state === 'IDLE') {
+      if (replaceMarkerRe.test(line)) {
+        throw new Error('Malformed SEARCH/REPLACE block: unexpected >>>>>>> REPLACE marker outside SEARCH block');
+      }
       continue;
     }
 
@@ -375,6 +383,298 @@ export function applySearchReplace(filePath, patchText) {
   });
 }
 
+function extractGoReceiverTypeName(signature = '') {
+  const m = String(signature || '').match(/^func\s*\(([^)]+)\)\s*[A-Za-z0-9_]+\s*(?:\[[^\]]*\]\s*)?\(/);
+  if (!m) return '';
+  const recvClause = m[1].trim();
+  const withoutGenerics = recvClause.replace(/\[[\s\S]*\]\s*$/, '').trim();
+  const parts = withoutGenerics.split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '';
+  const rawType = parts[parts.length - 1].replace(/^\*+/, '').trim();
+  const segs = rawType.split('.');
+  return segs[segs.length - 1] || '';
+}
+
+function skipRustAngleBlock(str, startIdx) {
+  if (str[startIdx] !== '<') return startIdx;
+  let depth = 0;
+  for (let i = startIdx; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === '<') {
+      depth += 1;
+    } else if (ch === '>') {
+      const prev = i > startIdx ? str[i - 1] : '';
+      if (prev === '-' || prev === '=') continue;
+      depth -= 1;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return str.length;
+}
+
+function findTopLevelRustKeyword(str, keyword) {
+  let angleDepth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  const kwLen = keyword.length;
+  const isIdent = (c) => Boolean(c) && /[A-Za-z0-9_]/.test(c);
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === '<') {
+      angleDepth += 1;
+      continue;
+    }
+    if (ch === '>') {
+      const prev = i > 0 ? str[i - 1] : '';
+      if (prev !== '-' && prev !== '=' && angleDepth > 0) angleDepth -= 1;
+      continue;
+    }
+    if (ch === '(') { parenDepth += 1; continue; }
+    if (ch === ')') { if (parenDepth > 0) parenDepth -= 1; continue; }
+    if (ch === '[') { bracketDepth += 1; continue; }
+    if (ch === ']') { if (bracketDepth > 0) bracketDepth -= 1; continue; }
+    if (
+      angleDepth === 0 &&
+      parenDepth === 0 &&
+      bracketDepth === 0 &&
+      str.startsWith(keyword, i) &&
+      !isIdent(str[i - 1]) &&
+      !isIdent(str[i + kwLen])
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function extractRustImplTypeName(headerText = '') {
+  let rest = String(headerText || '').replace(/\s+/g, ' ').trim();
+  if (!rest) return '';
+  if (rest.startsWith('<')) {
+    rest = rest.slice(skipRustAngleBlock(rest, 0)).trim();
+  }
+  const whereIdx = findTopLevelRustKeyword(rest, 'where');
+  if (whereIdx >= 0) {
+    rest = rest.slice(0, whereIdx).trim();
+  }
+  const forIdx = findTopLevelRustKeyword(rest, 'for');
+  if (forIdx >= 0) {
+    rest = rest.slice(forIdx + 3).trim();
+  }
+  rest = rest.replace(/^(?:&\s*(?:'[A-Za-z_][A-Za-z0-9_]*\s+)?(?:mut\s+)?|\*(?:const|mut)\s+|dyn\s+)+/, '').trim();
+  const ltIdx = rest.indexOf('<');
+  if (ltIdx !== -1) {
+    rest = rest.slice(0, ltIdx).trim();
+  }
+  const segs = rest.split('::').map((s) => s.trim()).filter(Boolean);
+  const last = segs[segs.length - 1] || '';
+  const idMatch = last.match(/^([A-Za-z_][A-Za-z0-9_]*)/);
+  return idMatch ? idMatch[1] : '';
+}
+
+function findRustImplBlocks(content = '') {
+  const src = String(content || '');
+  const len = src.length;
+  const blocks = [];
+  const openImpls = [];
+  let line = 1;
+  let braceDepth = 0;
+  let parenDepth = 0;
+  let blockCommentDepth = 0;
+  let inLineComment = false;
+  let inString = false;
+  let rawHashes = -1;
+  let pendingImpl = null;
+  let prevNonWs = '';
+  let prevWord = '';
+  let prevWordAtItemBoundary = true;
+  const isIdent = (c) => Boolean(c) && /[A-Za-z0-9_]/.test(c);
+  const isItemBoundaryChar = (c) => c === '' || c === '{' || c === '}' || c === ';' || c === ']';
+
+  for (let i = 0; i < len; i++) {
+    const ch = src[i];
+    const next = i + 1 < len ? src[i + 1] : '';
+
+    if (ch === '\n') {
+      line += 1;
+      inLineComment = false;
+      if (pendingImpl) pendingImpl.headerChunks.push(' ');
+      continue;
+    }
+
+    if (inLineComment) continue;
+
+    if (blockCommentDepth > 0) {
+      if (ch === '/' && next === '*') {
+        blockCommentDepth += 1;
+        i += 1;
+      } else if (ch === '*' && next === '/') {
+        blockCommentDepth -= 1;
+        i += 1;
+      }
+      continue;
+    }
+
+    if (rawHashes >= 0) {
+      if (ch === '"') {
+        let hashes = 0;
+        while (hashes < rawHashes && src[i + 1 + hashes] === '#') hashes += 1;
+        if (hashes === rawHashes) {
+          rawHashes = -1;
+          i += hashes;
+        }
+      }
+      continue;
+    }
+
+    if (inString) {
+      if (ch === '\\') {
+        i += 1;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    // Comments
+    if (ch === '/' && next === '/') {
+      inLineComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      blockCommentDepth = 1;
+      i += 1;
+      continue;
+    }
+
+    // Raw string literals: r"...", r#"..."#, br#"..."#, cr#"..."#
+    if (
+      (ch === 'r' && !isIdent(src[i - 1])) ||
+      ((ch === 'b' || ch === 'c') && next === 'r' && !isIdent(src[i - 1]))
+    ) {
+      const rPos = ch === 'r' ? i : i + 1;
+      let j = rPos + 1;
+      while (j < len && src[j] === '#') j += 1;
+      if (src[j] === '"') {
+        rawHashes = j - (rPos + 1);
+        i = j;
+        prevNonWs = '"';
+        prevWord = '';
+        continue;
+      }
+    }
+
+    // Normal string literal
+    if (ch === '"') {
+      inString = true;
+      prevNonWs = '"';
+      prevWord = '';
+      continue;
+    }
+
+    // Char literal vs lifetime ('a)
+    if (ch === "'") {
+      if (next === '\\') {
+        let j = i + 2;
+        while (j < len && j < i + 14 && src[j] !== "'" && src[j] !== '\n') j += 1;
+        if (src[j] === "'") {
+          i = j;
+          prevNonWs = "'";
+          prevWord = '';
+          continue;
+        }
+      } else if (i + 2 < len && src[i + 2] === "'" && next !== '\n' && next !== '\r') {
+        i += 2;
+        prevNonWs = "'";
+        prevWord = '';
+        continue;
+      }
+    }
+
+    if (pendingImpl) {
+      if (ch === '{' && braceDepth === pendingImpl.baseDepth) {
+        const typeName = extractRustImplTypeName(pendingImpl.headerChunks.join(''));
+        if (typeName) {
+          openImpls.push({ typeName, startLine: pendingImpl.startLine, openDepth: braceDepth });
+        }
+        pendingImpl = null;
+        braceDepth += 1;
+        prevNonWs = '{';
+        prevWord = '';
+        continue;
+      }
+      if (ch === ';' && braceDepth === pendingImpl.baseDepth) {
+        pendingImpl = null;
+        prevNonWs = ';';
+        prevWord = '';
+        continue;
+      }
+      pendingImpl.headerChunks.push(ch);
+    }
+
+    if (ch === '(') {
+      parenDepth += 1;
+      prevNonWs = '(';
+      prevWord = '';
+      continue;
+    }
+    if (ch === ')') {
+      if (parenDepth > 0) parenDepth -= 1;
+      prevNonWs = ')';
+      prevWord = '';
+      continue;
+    }
+    if (ch === '{') {
+      braceDepth += 1;
+      prevNonWs = '{';
+      prevWord = '';
+      continue;
+    }
+    if (ch === '}') {
+      if (braceDepth > 0) braceDepth -= 1;
+      if (openImpls.length > 0 && openImpls[openImpls.length - 1].openDepth === braceDepth) {
+        const closed = openImpls.pop();
+        blocks.push({ typeName: closed.typeName, startLine: closed.startLine, endLine: line });
+      }
+      prevNonWs = '}';
+      prevWord = '';
+      continue;
+    }
+
+    if (/[A-Za-z_]/.test(ch)) {
+      let j = i + 1;
+      while (j < len && isIdent(src[j])) j += 1;
+      const word = src.slice(i, j);
+      if (pendingImpl) {
+        pendingImpl.headerChunks.push(src.slice(i + 1, j));
+      } else if (
+        word === 'impl' &&
+        parenDepth === 0 &&
+        (isItemBoundaryChar(prevNonWs) || ((prevWord === 'unsafe' || prevWord === 'default') && prevWordAtItemBoundary))
+      ) {
+        let k = j;
+        while (k < len && (src[k] === ' ' || src[k] === '\t' || src[k] === '\r' || src[k] === '\n')) k += 1;
+        if (k < len && (src[k] === '<' || /[A-Za-z_(&*]/.test(src[k]))) {
+          pendingImpl = { startLine: line, baseDepth: braceDepth, headerChunks: [] };
+        }
+      }
+      prevWordAtItemBoundary = isItemBoundaryChar(prevNonWs);
+      prevWord = word;
+      prevNonWs = src[j - 1];
+      i = j - 1;
+      continue;
+    }
+
+    if (ch !== ' ' && ch !== '\t' && ch !== '\r') {
+      prevNonWs = ch;
+      prevWord = '';
+    }
+  }
+
+  return blocks;
+}
+
 /**
  * Replaces an AST-delimited symbol body (function, method, or class) in memory.
  * Supports `fnName` or `ClassName.methodName` selectors.
@@ -408,11 +708,24 @@ export function computeSymbolReplacement(originalContent, symbolName, replacemen
       candidates = syms.filter(
         (s) => s.name === methName && s.startLine > cls.startLine && s.endLine <= cls.endLine
       );
-    } else if (ext === '.go' || ext === '.rs') {
-      // Allow receiver-qualified matching (e.g. Server.handle) in Go/Rust where methods sit outside class blocks
+    } else if (ext === '.go') {
       candidates = syms.filter(
-        (s) => s.name === methName && String(s.signature || '').includes(clsName)
+        (s) => s.name === methName && extractGoReceiverTypeName(s.signature) === clsName
       );
+    } else if (ext === '.rs') {
+      const implBlocks = findRustImplBlocks(originalContent);
+      candidates = syms.filter((s) => {
+        if (s.kind !== 'function' || s.name !== methName) return false;
+        let innermost = null;
+        for (const blk of implBlocks) {
+          if (blk.startLine <= s.startLine && s.endLine <= blk.endLine) {
+            if (!innermost || (blk.endLine - blk.startLine) < (innermost.endLine - innermost.startLine)) {
+              innermost = blk;
+            }
+          }
+        }
+        return Boolean(innermost && innermost.typeName === clsName);
+      });
     }
   } else {
     candidates = syms.filter((s) => s.name === needle);
@@ -535,16 +848,56 @@ export function simulateToolEditInMemory(toolName, args = {}, opts = {}) {
       try {
         const current = fs.readFileSync(resolvedPath, 'utf8');
         const isCrlf = current.includes('\r\n');
+        const normCurrent = current.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+        const normTarget = targetStr.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+        const normRepl = String(args.Replacement).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+        const rawStart = args.StartLine ?? args.startLine;
+        const rawEnd = args.EndLine ?? args.endLine;
+        const startLine = Number.isFinite(Number(rawStart)) && Number(rawStart) >= 1 ? Math.floor(Number(rawStart)) : null;
+        const endLine = Number.isFinite(Number(rawEnd)) && Number(rawEnd) >= 1 ? Math.floor(Number(rawEnd)) : null;
+        const allowMultiple = args.AllowMultiple === true || args.allowMultiple === true;
         let simulatedContent = null;
-        if (current.includes(targetStr)) {
-          simulatedContent = current.split(targetStr).join(String(args.Replacement));
+
+        if (startLine !== null || endLine !== null) {
+          const lineStarts = [0];
+          for (let i = 0; i < normCurrent.length; i++) {
+            if (normCurrent.charCodeAt(i) === 10) lineStarts.push(i + 1);
+          }
+          const totalLines = lineStarts.length;
+          const validBounds =
+            (startLine === null || startLine <= totalLines) &&
+            (startLine === null || endLine === null || endLine >= startLine);
+          if (validBounds) {
+            const sLine = startLine !== null ? startLine : 1;
+            const eLine = endLine !== null ? Math.min(totalLines, endLine) : totalLines;
+            const winStart = lineStarts[sLine - 1];
+            const winEnd = eLine < totalLines ? lineStarts[eLine] : normCurrent.length;
+            const windowSlice = normCurrent.slice(winStart, winEnd);
+            const firstRel = windowSlice.indexOf(normTarget);
+            if (firstRel !== -1) {
+              const secondRel = windowSlice.indexOf(normTarget, firstRel + 1);
+              if (secondRel === -1) {
+                const absIdx = winStart + firstRel;
+                const replaced = normCurrent.slice(0, absIdx) + normRepl + normCurrent.slice(absIdx + normTarget.length);
+                simulatedContent = isCrlf ? replaced.replace(/\n/g, '\r\n') : replaced;
+              } else if (allowMultiple) {
+                const replacedWindow = windowSlice.split(normTarget).join(normRepl);
+                const replaced = normCurrent.slice(0, winStart) + replacedWindow + normCurrent.slice(winEnd);
+                simulatedContent = isCrlf ? replaced.replace(/\n/g, '\r\n') : replaced;
+              }
+            }
+          }
         } else {
-          const normCurrent = current.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-          const normTarget = targetStr.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-          if (normCurrent.includes(normTarget)) {
-            const normRepl = String(args.Replacement).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-            const replaced = normCurrent.split(normTarget).join(normRepl);
-            simulatedContent = isCrlf ? replaced.replace(/\n/g, '\r\n') : replaced;
+          const firstIdx = normCurrent.indexOf(normTarget);
+          if (firstIdx !== -1) {
+            const secondIdx = normCurrent.indexOf(normTarget, firstIdx + 1);
+            if (secondIdx === -1) {
+              const replaced = normCurrent.slice(0, firstIdx) + normRepl + normCurrent.slice(firstIdx + normTarget.length);
+              simulatedContent = isCrlf ? replaced.replace(/\n/g, '\r\n') : replaced;
+            } else if (allowMultiple) {
+              const replaced = normCurrent.split(normTarget).join(normRepl);
+              simulatedContent = isCrlf ? replaced.replace(/\n/g, '\r\n') : replaced;
+            }
           }
         }
         if (simulatedContent !== null) {
