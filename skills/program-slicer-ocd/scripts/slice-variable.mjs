@@ -7,11 +7,115 @@ function escapeRegex(str) {
   return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function isCommentOnlyLine(trimmed) {
-  return trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*') || trimmed.startsWith('*/');
+const REGEX_PREFIX_KEYWORDS = new Set([
+  'return', 'throw', 'case', 'in', 'of', 'typeof', 'delete',
+  'void', 'await', 'yield', 'else', 'do', 'new', 'instanceof',
+]);
+const CONTROL_HEADER_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+const AWAIT_KEYWORD_SET = new Set(['await']);
+const FOR_KEYWORD_SET = new Set(['for']);
+
+function endsWithKeyword(str, keywordSet) {
+  const trimmed = String(str || '').replace(/[ \t]+$/, '');
+  const m = trimmed.match(/([A-Za-z0-9_$]+)$/);
+  if (!m || !keywordSet.has(m[1])) return false;
+  const beforeWord = trimmed.slice(0, trimmed.length - m[1].length).replace(/[ \t]+$/, '');
+  const prev = beforeWord.slice(-1);
+  if (prev === '.' || prev === '#') return false;
+  return true;
 }
 
-function findEnclosingScopesForIndices(lines, targetIndices) {
+function endsWithControlHeader(code) {
+  const trimmed = String(code || '').replace(/[ \t]+$/, '');
+  if (!trimmed.endsWith(')')) return false;
+  let depth = 0;
+  let openIdx = -1;
+  for (let k = trimmed.length - 1; k >= 0; k--) {
+    const ch = trimmed[k];
+    if (ch === ')') depth++;
+    else if (ch === '(') {
+      depth--;
+      if (depth === 0) {
+        openIdx = k;
+        break;
+      }
+    }
+  }
+  if (openIdx < 0) return false;
+  const prefix = trimmed.slice(0, openIdx);
+  if (endsWithKeyword(prefix, CONTROL_HEADER_KEYWORDS)) return true;
+  if (endsWithKeyword(prefix, AWAIT_KEYWORD_SET)) {
+    const beforeAwait = prefix.replace(/[ \t]+$/, '').slice(0, -5);
+    return endsWithKeyword(beforeAwait, FOR_KEYWORD_SET);
+  }
+  return false;
+}
+
+function endsWithValueExpression(code) {
+  const trimmed = String(code || '').replace(/[ \t]+$/, '');
+  if (!trimmed) return false;
+  const lastCh = trimmed.slice(-1);
+  if (lastCh === ']' || lastCh === '\'' || lastCh === '"' || lastCh === '`') return true;
+  if (lastCh === ')') {
+    return !endsWithControlHeader(trimmed);
+  }
+  if (trimmed.endsWith('++') || trimmed.endsWith('--')) return true;
+  if (/[A-Za-z0-9_$]/.test(lastCh)) {
+    return !endsWithKeyword(trimmed, REGEX_PREFIX_KEYWORDS);
+  }
+  return false;
+}
+
+function canStartRegexLiteral(beforeOnLine, prevNonEmptyCode = '') {
+  const before = String(beforeOnLine || '').replace(/[ \t]+$/, '');
+  if (!before) {
+    return !endsWithValueExpression(prevNonEmptyCode);
+  }
+  if (before.endsWith('++') || before.endsWith('--')) return false;
+  const prevCh = before.slice(-1);
+  if (prevCh === ')') {
+    return endsWithControlHeader(before);
+  }
+  if (prevCh === '>') {
+    return before.endsWith('=>') || /(?:^|[\s>])>$/.test(before);
+  }
+  if ('=(,:!&|?+-*%~^<;{}['.includes(prevCh)) return true;
+  if (endsWithKeyword(before, REGEX_PREFIX_KEYWORDS)) return true;
+  return false;
+}
+
+function findRegexLiteralEnd(rawLine, startIdx) {
+  let inClass = false;
+  for (let k = startIdx + 1; k < rawLine.length; k++) {
+    const rc = rawLine[k];
+    if (rc === '\\') {
+      if (k + 1 >= rawLine.length) return -1;
+      k++;
+      continue;
+    }
+    if (rc === '[') {
+      inClass = true;
+    } else if (rc === ']') {
+      inClass = false;
+    } else if (rc === '/' && !inClass) {
+      const after = rawLine[k + 1];
+      if (after === '*') return -1;
+      if (after === '/') {
+        const after2 = rawLine[k + 2];
+        if (after2 === '/' || after2 === '*') {
+          const body = rawLine.slice(startIdx + 1, k);
+          if (!body || /^[ \t]|[ \t;]$/.test(body) || body.includes(';')) return -1;
+          return k;
+        }
+        return -1;
+      }
+      return k;
+    }
+  }
+  return -1;
+}
+
+function findEnclosingScopesForIndices(lines, targetIndices, scannedCodeLines = null) {
   const result = new Map();
   if (!Array.isArray(targetIndices) || targetIndices.length === 0) return result;
   const targetSet = new Set(targetIndices);
@@ -21,102 +125,31 @@ function findEnclosingScopesForIndices(lines, targetIndices) {
   }
   if (maxTargetIdx < 0) return result;
 
-  const scopePattern = /^\s*(?:(?:export\s+)?(?:default\s+)?(?:async\s+)?function\b|(?:export\s+)?(?:abstract\s+)?class\b|(?:export\s+)?(?:const|let|var)\s+[A-Za-z0-9_$]+\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z0-9_$]+)\s*=>|(?!(?:if|for|while|switch|catch|else|return|throw|await|new|yield|case|try|do|finally)\b)(?:(?:public|private|protected|static|readonly|override|async|get|set)\s+)*[A-Za-z0-9_$]+\s*\([^)]*\)\s*(?::\s*[^;\n{]+)?\s*\{)/;
+  const codeLines = Array.isArray(scannedCodeLines) ? scannedCodeLines : scanJsCodeLines(lines);
+  const scopePattern = /^\s*(?:(?:export\s+)?(?:default\s+)?(?:async\s+)?function\b|(?:export\s+)?(?:abstract\s+)?class\b|(?:export\s+)?(?:const|let|var)\s+[A-Za-z0-9_$]+\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z0-9_$]+)\s*=>|(?!(?:if|for|while|switch|catch|else|return|throw|await|new|yield|case|try|do|finally)\b)(?:(?:public|private|protected|static|readonly|override|async|get|set)\s+)*(?:\*\s*)?[A-Za-z0-9_$]+\s*\([^)]*\)\s*(?::\s*[^;\n{]+)?\s*\{)/;
   const controlFlowStartRe = /^\s*(?:if|else|for|while|switch|try|catch|finally|do)\b/;
   let depth = 0;
-  let inBlockComment = false;
-  let inTemplate = false;
-  const templateExprBraceDepths = [];
   let pendingScope = null;
   let pendingParenDepth = 0;
   const scopeStack = [];
 
   for (let i = 0; i <= maxTargetIdx && i < lines.length; i++) {
     const rawLine = lines[i];
-    if (!inBlockComment && !inTemplate) {
-      if (pendingScope && pendingParenDepth === 0 && controlFlowStartRe.test(rawLine)) {
+    const codeLine = codeLines[i] ?? '';
+    const trimmedCode = codeLine.trim();
+    if (trimmedCode) {
+      if (pendingScope && pendingParenDepth === 0 && controlFlowStartRe.test(codeLine)) {
         pendingScope = null;
       }
-      if (scopePattern.test(rawLine)) {
+      if (scopePattern.test(codeLine)) {
         pendingScope = { lineNum: i + 1, code: rawLine.trim() };
         pendingParenDepth = 0;
       }
     }
     let scopeAtMatch = scopeStack.length > 0 ? scopeStack[scopeStack.length - 1] : null;
-    let inQuote = null;
-    let escaped = false;
 
-    for (let j = 0; j < rawLine.length; j++) {
-      const ch = rawLine[j];
-      const next = rawLine[j + 1];
-      if (inBlockComment) {
-        if (ch === '*' && next === '/') {
-          inBlockComment = false;
-          j++;
-        }
-        continue;
-      }
-      if (inTemplate) {
-        if (escaped) {
-          escaped = false;
-        } else if (ch === '\\') {
-          escaped = true;
-        } else if (ch === '$' && next === '{') {
-          templateExprBraceDepths.push(depth);
-          depth++;
-          inTemplate = false;
-          j++;
-        } else if (ch === '`') {
-          inTemplate = false;
-        }
-        continue;
-      }
-      if (inQuote) {
-        if (escaped) {
-          escaped = false;
-        } else if (ch === '\\') {
-          escaped = true;
-        } else if (ch === inQuote) {
-          inQuote = null;
-        }
-        continue;
-      }
-      if (ch === '/' && next === '*') {
-        inBlockComment = true;
-        j++;
-        continue;
-      }
-      if (ch === '/' && next === '/') {
-        break;
-      }
-      if (ch === '/') {
-        const before = rawLine.slice(0, j).replace(/[ \t]+$/, '');
-        const prevCh = before.slice(-1);
-        if (!prevCh || '=(,:!&|?+~^;{}['.includes(prevCh) || /\b(?:return|throw|case|in|of|typeof|delete|void|await|yield|else)\s*$/.test(before)) {
-          j++;
-          let inClass = false;
-          while (j < rawLine.length) {
-            const rc = rawLine[j];
-            if (rc === '\\' && j + 1 < rawLine.length) {
-              j += 2;
-              continue;
-            }
-            if (rc === '[') inClass = true;
-            else if (rc === ']') inClass = false;
-            else if (rc === '/' && !inClass) break;
-            j++;
-          }
-          continue;
-        }
-      }
-      if (ch === '`') {
-        inTemplate = true;
-        continue;
-      }
-      if (ch === '\'' || ch === '"') {
-        inQuote = ch;
-        continue;
-      }
+    for (let j = 0; j < codeLine.length; j++) {
+      const ch = codeLine[j];
       if (pendingScope) {
         if (ch === '(') pendingParenDepth++;
         else if (ch === ')') pendingParenDepth = Math.max(0, pendingParenDepth - 1);
@@ -133,12 +166,6 @@ function findEnclosingScopesForIndices(lines, targetIndices) {
           scopeAtMatch = entry;
         }
       } else if (ch === '}') {
-        if (templateExprBraceDepths.length > 0 && depth - 1 === templateExprBraceDepths[templateExprBraceDepths.length - 1]) {
-          templateExprBraceDepths.pop();
-          depth = Math.max(0, depth - 1);
-          inTemplate = true;
-          continue;
-        }
         while (scopeStack.length > 0 && scopeStack[scopeStack.length - 1].openDepth >= depth) {
           scopeStack.pop();
         }
@@ -151,10 +178,11 @@ function findEnclosingScopesForIndices(lines, targetIndices) {
       result.set(i, top ? { lineNum: top.lineNum, code: top.code } : null);
     }
     if (
+      trimmedCode &&
       pendingScope &&
       pendingParenDepth === 0 &&
-      !/[,(\\)>:=\s]\s*$/.test(rawLine.trim()) &&
-      !/\)\s*$/.test(rawLine.trim()) &&
+      !/[,(\\)>:=\s]\s*$/.test(trimmedCode) &&
+      !/\)\s*$/.test(trimmedCode) &&
       i > pendingScope.lineNum - 1
     ) {
       pendingScope = null;
@@ -165,74 +193,6 @@ function findEnclosingScopesForIndices(lines, targetIndices) {
 
 function makeIdentRegex(escapedSym, flags = '') {
   return new RegExp(`(?<![A-Za-z0-9_$])${escapedSym}(?![A-Za-z0-9_$])`, flags);
-}
-
-function stripInlineCommentsFromLine(line) {
-  const src = String(line || '');
-  let out = '';
-  let inQuote = null;
-  let esc = false;
-  for (let j = 0; j < src.length; j++) {
-    const ch = src[j];
-    const next = src[j + 1];
-    if (inQuote) {
-      out += ch;
-      if (esc) {
-        esc = false;
-      } else if (ch === '\\') {
-        esc = true;
-      } else if (ch === inQuote) {
-        inQuote = null;
-      }
-      continue;
-    }
-    if (ch === '/' && next === '/') {
-      break;
-    }
-    if (ch === '/' && next === '*') {
-      j += 2;
-      while (j < src.length) {
-        if (src[j] === '*' && src[j + 1] === '/') {
-          j++;
-          break;
-        }
-        j++;
-      }
-      out += ' ';
-      continue;
-    }
-    if (ch === '/') {
-      const before = out.replace(/[ \t]+$/, '');
-      const prevCh = before.slice(-1);
-      if (!prevCh || '=(,:!&|?+~^;{}['.includes(prevCh) || /\b(?:return|throw|case|in|of|typeof|delete|void|await|yield|else)\s*$/.test(before)) {
-        out += ch;
-        j++;
-        let inClass = false;
-        while (j < src.length) {
-          const rc = src[j];
-          out += rc;
-          if (rc === '\\' && j + 1 < src.length) {
-            j++;
-            out += src[j];
-            j++;
-            continue;
-          }
-          if (rc === '[') inClass = true;
-          else if (rc === ']') inClass = false;
-          else if (rc === '/' && !inClass) break;
-          j++;
-        }
-        continue;
-      }
-    }
-    if (ch === '\'' || ch === '"' || ch === '`') {
-      inQuote = ch;
-      out += ch;
-      continue;
-    }
-    out += ch;
-  }
-  return out;
 }
 
 function hasSymbolInBranchCondition(codeLine, idRe) {
@@ -266,7 +226,7 @@ function hasSymbolInBranchCondition(codeLine, idRe) {
 }
 
 function detectRole(line, symbolName) {
-  const cleanLine = stripInlineCommentsFromLine(line);
+  const cleanLine = String(line || '');
   const sym = escapeRegex(symbolName);
   const idPat = `(?<![A-Za-z0-9_$])${sym}(?![A-Za-z0-9_$])`;
   const idRe = new RegExp(idPat);
@@ -292,15 +252,8 @@ function detectRole(line, symbolName) {
 
 const JS_RESERVED = new Set(['const', 'let', 'var', 'return', 'if', 'else', 'for', 'while', 'switch', 'case', 'break', 'continue', 'function', 'class', 'default', 'export', 'import', 'true', 'false', 'null', 'undefined']);
 
-function stripQuotedStringsForAlias(line) {
-  return stripInlineCommentsFromLine(line)
-    .replace(/'(?:\\.|[^'\\])*'/g, "''")
-    .replace(/"(?:\\.|[^"\\])*"/g, '""')
-    .replace(/`(?:\\.|[^`\\])*`/g, '``');
-}
-
 function findSimpleAlias(line, symbolName) {
-  const cleanLine = stripQuotedStringsForAlias(line);
+  const cleanLine = String(line || '');
   const sym = escapeRegex(symbolName);
   const idPat = `(?<![A-Za-z0-9_$.])${sym}(?![A-Za-z0-9_$.])`;
   const endPat = `\\s*(?:;|,|\\/\\/|\\/\\*|$)`;
@@ -316,14 +269,15 @@ function findSimpleAlias(line, symbolName) {
 function scanJsCodeLines(lines) {
   let inBlockComment = false;
   let inTemplate = false;
+  let inQuote = null;
+  let esc = false;
   const templateExprBraceDepths = [];
   let braceDepth = 0;
+  let prevNonEmptyCode = '';
   const scanned = [];
 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i];
-    let inQuote = null;
-    let esc = false;
     let codeOnly = '';
 
     for (let j = 0; j < rawLine.length; j++) {
@@ -363,13 +317,17 @@ function scanJsCodeLines(lines) {
       }
 
       if (inQuote) {
-        codeOnly += ch;
         if (esc) {
           esc = false;
+          codeOnly += ' ';
         } else if (ch === '\\') {
           esc = true;
+          codeOnly += ' ';
         } else if (ch === inQuote) {
           inQuote = null;
+          codeOnly += ch;
+        } else {
+          codeOnly += ' ';
         }
         continue;
       }
@@ -385,26 +343,14 @@ function scanJsCodeLines(lines) {
         break;
       }
 
-      if (ch === '/') {
-        const before = codeOnly.replace(/[ \t]+$/, '');
-        const prevCh = before.slice(-1);
-        if (!prevCh || '=(,:!&|?+~^;{}['.includes(prevCh) || /\b(?:return|throw|case|in|of|typeof|delete|void|await|yield|else)\s*$/.test(before)) {
-          codeOnly += ch;
-          j++;
-          let inClass = false;
-          while (j < rawLine.length) {
-            const rc = rawLine[j];
-            codeOnly += rc;
-            if (rc === '\\' && j + 1 < rawLine.length) {
-              j++;
-              codeOnly += rawLine[j];
-              j++;
-              continue;
-            }
-            if (rc === '[') inClass = true;
-            else if (rc === ']') inClass = false;
-            else if (rc === '/' && !inClass) break;
+      if (ch === '/' && canStartRegexLiteral(codeOnly, prevNonEmptyCode)) {
+        const regexEnd = findRegexLiteralEnd(rawLine, j);
+        if (regexEnd >= 0) {
+          codeOnly += '/' + ' '.repeat(regexEnd - j - 1) + '/';
+          j = regexEnd;
+          while (j + 1 < rawLine.length && /[A-Za-z]/.test(rawLine[j + 1])) {
             j++;
+            codeOnly += ' ';
           }
           continue;
         }
@@ -412,12 +358,14 @@ function scanJsCodeLines(lines) {
 
       if (ch === '`') {
         inTemplate = true;
+        esc = false;
         codeOnly += '`';
         continue;
       }
 
       if (ch === '\'' || ch === '"') {
         inQuote = ch;
+        esc = false;
         codeOnly += ch;
         continue;
       }
@@ -429,10 +377,27 @@ function scanJsCodeLines(lines) {
         if (templateExprBraceDepths.length > 0 && braceDepth === templateExprBraceDepths[templateExprBraceDepths.length - 1]) {
           templateExprBraceDepths.pop();
           inTemplate = true;
+          esc = false;
         }
       }
 
       codeOnly += ch;
+    }
+
+    if (inQuote) {
+      if (esc) {
+        // Carry quoted string across `\<newline>` continuation
+        esc = false;
+      } else {
+        inQuote = null;
+      }
+    } else if (inTemplate) {
+      esc = false;
+    }
+
+    const trimmedCode = codeOnly.trim();
+    if (trimmedCode) {
+      prevNonEmptyCode = trimmedCode;
     }
 
     scanned.push(codeOnly);
@@ -473,7 +438,7 @@ export function sliceSourceCode(sourceText, symbolName, options = {}) {
   for (let i = 0; i < lines.length; i++) {
     const codeOnly = scannedCodeLines[i];
     const trimmed = codeOnly.trim();
-    if (!trimmed || isCommentOnlyLine(trimmed)) continue;
+    if (!trimmed) continue;
 
     if (baseRegex.test(codeOnly)) {
       matchedLineIndices.add(i);
@@ -489,7 +454,7 @@ export function sliceSourceCode(sourceText, symbolName, options = {}) {
       for (let i = 0; i < lines.length; i++) {
         const codeOnly = scannedCodeLines[i];
         const trimmed = codeOnly.trim();
-        if (!trimmed || isCommentOnlyLine(trimmed)) continue;
+        if (!trimmed) continue;
         if (aliasRegex.test(codeOnly)) {
           matchedLineIndices.add(i);
         }
@@ -514,7 +479,7 @@ export function sliceSourceCode(sourceText, symbolName, options = {}) {
   // Phase 3: Construct slice items with enclosing scope headers (single-pass O(N))
   const sliceMap = new Map(); // lineNum -> { line, role, code }
   const includedScopes = new Set();
-  const scopeByIdx = findEnclosingScopesForIndices(lines, targetIndices);
+  const scopeByIdx = findEnclosingScopesForIndices(lines, targetIndices, scannedCodeLines);
 
   for (const idx of targetIndices) {
     const scope = scopeByIdx.get(idx) || null;
