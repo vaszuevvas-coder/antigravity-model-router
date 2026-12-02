@@ -11310,6 +11310,7 @@
     @media (prefers-reduced-motion: reduce) {
       .seg-active-pill,
       .rail-active-pill,
+      .top-view-active-pill,
       .gd-rail-active-pill {
         transition: opacity 80ms ease;
       }
@@ -11882,24 +11883,41 @@
     }
 
     .bento-subtabs-bar {
+      position: relative;
       display: flex;
-      flex-wrap: wrap;
-      gap: 5px;
+      flex-wrap: nowrap;
+      align-items: center;
+      gap: 4px;
       margin-top: 10px;
-      padding: 4px;
+      padding: 3px;
       border-radius: var(--r-md);
       background: var(--glass-inset);
       border: 1px solid var(--border-hairline);
+      overflow-x: auto;
+      scrollbar-width: none;
+      -ms-overflow-style: none;
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .bento-subtabs-bar::-webkit-scrollbar,
+    .bugs-top-view-bar::-webkit-scrollbar {
+      display: none;
     }
 
     .bento-subtabs-bar > .win-btn {
-      flex: 1 1 auto;
+      position: relative;
+      z-index: 1;
+      flex: 1 0 auto;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 5px;
-      padding: 4px 8px;
+      padding: 5px 10px;
       font-size: 11px;
+      font-weight: 500;
+      white-space: nowrap;
+      border-radius: var(--r-sm);
     }
 
     .bento-tab-count:empty {
@@ -13384,15 +13402,24 @@
       color: var(--text-sub) !important;
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) .memory-hub-tile .bento-subtabs-bar > .win-btn:hover {
-      background: var(--glass-inset) !important;
+    body:not([data-panel-theme="swiss_mono_light"]) .memory-hub-tile .bento-subtabs-bar > .win-btn:hover:not(.active) {
+      background: rgba(255, 255, 255, 0.055) !important;
+      border-color: transparent !important;
       color: var(--text-main) !important;
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) .memory-hub-tile .bento-subtabs-bar > .win-btn.active {
-      background: var(--ui-active-bg) !important;
-      border-color: var(--ui-active-border) !important;
-      color: var(--ui-active-ink) !important;
+    body:not([data-panel-theme="swiss_mono_light"]) .memory-hub-tile .bento-subtabs-bar:not(.has-sliding-pill) > .win-btn.active {
+      background: var(--active-surface-tint, rgba(var(--accent-rgb), 0.14)) !important;
+      border-color: rgba(var(--accent-rgb), 0.44) !important;
+      box-shadow: inset 0 -2px 0 var(--accent-cyan, var(--accent-primary)) !important;
+      color: var(--text-main) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .memory-hub-tile .bento-subtabs-bar.has-sliding-pill > .win-btn.active {
+      background: transparent !important;
+      border-color: transparent !important;
+      box-shadow: none !important;
+      color: var(--text-main) !important;
     }
 
     /* Settings symmetric stacked pair, clean hairline guard checks & 3-col profile strip */
@@ -13450,34 +13477,101 @@
       }
     }
 
-    /* 9. Top-level segmented view bar (Bugs / Behavior / Memory / Settings): clean single-screen sub-views */
+    /* 9. Top-level segmented view bar (Bugs / Behavior / Memory / Settings): single-row spring rail */
     .bugs-top-view-bar {
+      position: relative;
       display: flex;
       align-items: center;
-      flex-wrap: wrap;
-      gap: 6px;
+      flex-wrap: nowrap;
+      gap: 4px;
       margin-bottom: 8px;
       padding: 3px;
       border-radius: var(--r-md);
       background: var(--glass-inset);
       border: 1px solid var(--border-hairline);
+      overflow-x: auto;
+      scrollbar-width: none;
+      -ms-overflow-style: none;
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .top-view-active-pill {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 0;
+      height: 0;
+      border-radius: var(--r-sm);
+      background: var(--active-surface-tint, rgba(var(--accent-rgb), 0.14));
+      border: 1px solid rgba(var(--accent-rgb), 0.44);
+      box-shadow: inset 0 -2px 0 var(--accent-cyan, var(--accent-primary));
+      pointer-events: none;
+      opacity: 0;
+      z-index: 0;
+      transition: transform 240ms var(--ease-spring), width 240ms var(--ease-spring), height 220ms var(--ease-spring), opacity 140ms ease;
     }
 
     .bugs-top-view-bar .win-btn {
-      flex: 1 1 0;
-      min-width: 112px;
+      position: relative;
+      z-index: 1;
+      flex: 1 0 auto;
+      min-width: 0;
+      display: inline-flex;
+      align-items: center;
       justify-content: center;
       gap: 6px;
-      padding: 5px 10px;
+      padding: 6px 11px;
+      border-radius: var(--r-sm);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-sub);
       font-size: 11px;
-      font-weight: 600;
+      font-weight: 500;
+      line-height: 1.2;
       white-space: nowrap;
+      transition: color 140ms var(--ease-enter), background 140ms var(--ease-enter), border-color 140ms var(--ease-enter), transform 130ms var(--ease-enter);
     }
 
     .bugs-top-view-bar.is-4-tabs .win-btn {
-      flex: 1 1 calc(25% - 6px);
-      min-width: 102px;
-      padding: 5px 8px;
+      flex: 1 0 auto;
+      min-width: 0;
+      padding: 6px 9px;
+    }
+
+    .bugs-top-view-bar > .win-btn svg.top-view-ico {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+      opacity: 0.82;
+      transition: transform 180ms var(--ease-spring), opacity 140ms var(--ease-enter), color 140ms var(--ease-enter);
+    }
+
+    .bugs-top-view-bar > .win-btn:hover:not(:disabled) svg.top-view-ico {
+      transform: translateY(-1px);
+      opacity: 1;
+    }
+
+    .bugs-top-view-bar > .win-btn:active,
+    .bento-subtabs-bar > .win-btn:active {
+      transform: scale(0.975);
+    }
+
+    .bugs-top-view-bar > .win-btn.active,
+    .bento-subtabs-bar > .win-btn.active {
+      font-weight: 600;
+    }
+
+    .bugs-top-view-bar > .win-btn.active svg.top-view-ico {
+      opacity: 1;
+      color: var(--accent-cyan, var(--accent-primary)) !important;
+    }
+
+    .bugs-top-view-bar > .win-btn.active .bento-tab-count,
+    .bento-subtabs-bar > .win-btn.active .bento-tab-count {
+      background: rgba(var(--accent-rgb), 0.18);
+      border-color: rgba(var(--accent-rgb), 0.34);
+      color: var(--text-main);
     }
 
     body[data-full-tab="bugs"][data-bugs-view="sentinel"] #intelligenceBayesianCard,
@@ -13702,10 +13796,37 @@
       box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) .bugs-top-view-bar > .win-btn.active {
-      background: var(--ui-active-bg) !important;
-      border-color: var(--ui-active-border) !important;
-      color: var(--ui-active-ink) !important;
+    body:not([data-panel-theme="swiss_mono_light"]) .bugs-top-view-bar > .win-btn:not(.active),
+    body:not([data-panel-theme="swiss_mono_light"]) .bento-subtabs-bar > .win-btn:not(.active) {
+      background: transparent !important;
+      border-color: transparent !important;
+      color: var(--text-sub) !important;
+      box-shadow: none !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .bugs-top-view-bar > .win-btn:not(.active):hover:not(:disabled),
+    body:not([data-panel-theme="swiss_mono_light"]) .bento-subtabs-bar > .win-btn:not(.active):hover:not(:disabled) {
+      background: rgba(255, 255, 255, 0.055) !important;
+      border-color: transparent !important;
+      color: var(--text-main) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .bugs-top-view-bar:not(.has-sliding-pill) > .win-btn.active,
+    body:not([data-panel-theme="swiss_mono_light"]) .bento-subtabs-bar:not(.has-sliding-pill) > .win-btn.active {
+      background: var(--active-surface-tint, rgba(var(--accent-rgb), 0.14)) !important;
+      border-color: rgba(var(--accent-rgb), 0.44) !important;
+      box-shadow: inset 0 -2px 0 var(--accent-cyan, var(--accent-primary)) !important;
+      color: var(--text-main) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .bugs-top-view-bar.has-sliding-pill > .win-btn.active,
+    body:not([data-panel-theme="swiss_mono_light"]) .bugs-top-view-bar.has-sliding-pill > .win-btn.active:hover:not(:disabled),
+    body:not([data-panel-theme="swiss_mono_light"]) .bento-subtabs-bar.has-sliding-pill > .win-btn.active,
+    body:not([data-panel-theme="swiss_mono_light"]) .bento-subtabs-bar.has-sliding-pill > .win-btn.active:hover:not(:disabled) {
+      background: transparent !important;
+      border-color: transparent !important;
+      box-shadow: none !important;
+      color: var(--text-main) !important;
     }
 
     /* 5. Visual separation: Non-interactive Status Badges vs Clickable Action Buttons */
@@ -13734,13 +13855,13 @@
       color: var(--swiss-sand-soft) !important;
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.composer-send-btn):not(.win-btn-danger):not(.win-btn-caution):not(.bmx-cell):not(.bmx-off-btn):not(.bmx-pill-btn):not(.bmx-mini-btn) {
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.bugs-top-view-bar > button.win-btn):not(.bento-subtabs-bar > button.win-btn):not(.composer-send-btn):not(.win-btn-danger):not(.win-btn-caution):not(.bmx-cell):not(.bmx-off-btn):not(.bmx-pill-btn):not(.bmx-mini-btn) {
       background: var(--c-surface-dim) !important;
       border-color: rgba(255, 255, 255, 0.18) !important;
       color: var(--text-main) !important;
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.composer-send-btn):not(.win-btn-danger):not(.win-btn-caution):not(.bmx-cell):not(.bmx-off-btn):not(.bmx-pill-btn):not(.bmx-mini-btn):hover:not(:disabled) {
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.bugs-top-view-bar > button.win-btn):not(.bento-subtabs-bar > button.win-btn):not(.composer-send-btn):not(.win-btn-danger):not(.win-btn-caution):not(.bmx-cell):not(.bmx-off-btn):not(.bmx-pill-btn):not(.bmx-mini-btn):hover:not(:disabled) {
       background: var(--glass-pill-active) !important;
       border-color: rgba(255, 255, 255, 0.34) !important;
       color: var(--c-white) !important;
@@ -14699,32 +14820,62 @@
       color: var(--text-sub) !important;
     }
 
-    body[data-panel-theme="swiss_mono_light"] .memory-hub-tile .bento-subtabs-bar > .win-btn:hover {
-      background: var(--glass-hover) !important;
+    body[data-panel-theme="swiss_mono_light"] .memory-hub-tile .bento-subtabs-bar > .win-btn:hover:not(.active) {
+      background: rgba(23, 17, 38, 0.055) !important;
+      border-color: transparent !important;
       color: var(--text-main) !important;
     }
 
-    body[data-panel-theme="swiss_mono_light"] .memory-hub-tile .bento-subtabs-bar > .win-btn.active {
-      background: var(--ui-active-bg) !important;
-      border-color: var(--ui-active-border) !important;
-      color: var(--ui-active-ink) !important;
+    body[data-panel-theme="swiss_mono_light"] .top-view-active-pill {
+      background: var(--active-surface-tint, rgba(var(--accent-rgb), 0.11)) !important;
+      border: 1px solid rgba(var(--accent-rgb), 0.36) !important;
+      box-shadow: inset 0 -2px 0 var(--accent-cyan, var(--accent-primary)) !important;
     }
 
-    body[data-panel-theme="swiss_mono_light"] .bugs-top-view-bar {
+    body[data-panel-theme="swiss_mono_light"] .bugs-top-view-bar,
+    body[data-panel-theme="swiss_mono_light"] .bento-subtabs-bar {
       background: var(--glass-inset);
       border-color: var(--border-subtle);
     }
 
-    body[data-panel-theme="swiss_mono_light"] .bugs-top-view-bar > .win-btn:not(.active) {
+    body[data-panel-theme="swiss_mono_light"] .bugs-top-view-bar > .win-btn:not(.active),
+    body[data-panel-theme="swiss_mono_light"] .bento-subtabs-bar > .win-btn:not(.active) {
       background: transparent !important;
       border-color: transparent !important;
       color: var(--text-sub) !important;
+      box-shadow: none !important;
     }
 
-    body[data-panel-theme="swiss_mono_light"] .bugs-top-view-bar > .win-btn.active {
-      background: var(--ui-active-bg) !important;
-      border-color: var(--ui-active-border) !important;
-      color: var(--ui-active-ink) !important;
+    body[data-panel-theme="swiss_mono_light"] .bugs-top-view-bar > .win-btn:not(.active):hover:not(:disabled),
+    body[data-panel-theme="swiss_mono_light"] .bento-subtabs-bar > .win-btn:not(.active):hover:not(:disabled) {
+      background: rgba(23, 17, 38, 0.055) !important;
+      border-color: transparent !important;
+      color: var(--text-main) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .bugs-top-view-bar:not(.has-sliding-pill) > .win-btn.active,
+    body[data-panel-theme="swiss_mono_light"] .bento-subtabs-bar:not(.has-sliding-pill) > .win-btn.active {
+      background: var(--active-surface-tint, rgba(var(--accent-rgb), 0.11)) !important;
+      border-color: rgba(var(--accent-rgb), 0.36) !important;
+      box-shadow: inset 0 -2px 0 var(--accent-cyan, var(--accent-primary)) !important;
+      color: var(--text-main) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .bugs-top-view-bar.has-sliding-pill > .win-btn.active,
+    body[data-panel-theme="swiss_mono_light"] .bugs-top-view-bar.has-sliding-pill > .win-btn.active:hover:not(:disabled),
+    body[data-panel-theme="swiss_mono_light"] .bento-subtabs-bar.has-sliding-pill > .win-btn.active,
+    body[data-panel-theme="swiss_mono_light"] .bento-subtabs-bar.has-sliding-pill > .win-btn.active:hover:not(:disabled) {
+      background: transparent !important;
+      border-color: transparent !important;
+      box-shadow: none !important;
+      color: var(--text-main) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .bugs-top-view-bar > .win-btn.active .bento-tab-count,
+    body[data-panel-theme="swiss_mono_light"] .bento-subtabs-bar > .win-btn.active .bento-tab-count {
+      background: rgba(var(--accent-rgb), 0.14);
+      border-color: rgba(var(--accent-rgb), 0.28);
+      color: var(--text-main);
     }
 
     /* ============================================================================

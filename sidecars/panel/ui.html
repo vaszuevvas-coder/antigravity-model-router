@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-HEj89MTzOcLASvRlvlP4Kpda1cJmtHbR84lRxiuTjxY='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-pohbWYHY0+alNAd67/iMIlINhuMEhnxGsLhjPHPQ8oI='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -11321,6 +11321,7 @@
     @media (prefers-reduced-motion: reduce) {
       .seg-active-pill,
       .rail-active-pill,
+      .top-view-active-pill,
       .gd-rail-active-pill {
         transition: opacity 80ms ease;
       }
@@ -11893,24 +11894,41 @@
     }
 
     .bento-subtabs-bar {
+      position: relative;
       display: flex;
-      flex-wrap: wrap;
-      gap: 5px;
+      flex-wrap: nowrap;
+      align-items: center;
+      gap: 4px;
       margin-top: 10px;
-      padding: 4px;
+      padding: 3px;
       border-radius: var(--r-md);
       background: var(--glass-inset);
       border: 1px solid var(--border-hairline);
+      overflow-x: auto;
+      scrollbar-width: none;
+      -ms-overflow-style: none;
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .bento-subtabs-bar::-webkit-scrollbar,
+    .bugs-top-view-bar::-webkit-scrollbar {
+      display: none;
     }
 
     .bento-subtabs-bar > .win-btn {
-      flex: 1 1 auto;
+      position: relative;
+      z-index: 1;
+      flex: 1 0 auto;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 5px;
-      padding: 4px 8px;
+      padding: 5px 10px;
       font-size: 11px;
+      font-weight: 500;
+      white-space: nowrap;
+      border-radius: var(--r-sm);
     }
 
     .bento-tab-count:empty {
@@ -13395,15 +13413,24 @@
       color: var(--text-sub) !important;
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) .memory-hub-tile .bento-subtabs-bar > .win-btn:hover {
-      background: var(--glass-inset) !important;
+    body:not([data-panel-theme="swiss_mono_light"]) .memory-hub-tile .bento-subtabs-bar > .win-btn:hover:not(.active) {
+      background: rgba(255, 255, 255, 0.055) !important;
+      border-color: transparent !important;
       color: var(--text-main) !important;
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) .memory-hub-tile .bento-subtabs-bar > .win-btn.active {
-      background: var(--ui-active-bg) !important;
-      border-color: var(--ui-active-border) !important;
-      color: var(--ui-active-ink) !important;
+    body:not([data-panel-theme="swiss_mono_light"]) .memory-hub-tile .bento-subtabs-bar:not(.has-sliding-pill) > .win-btn.active {
+      background: var(--active-surface-tint, rgba(var(--accent-rgb), 0.14)) !important;
+      border-color: rgba(var(--accent-rgb), 0.44) !important;
+      box-shadow: inset 0 -2px 0 var(--accent-cyan, var(--accent-primary)) !important;
+      color: var(--text-main) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .memory-hub-tile .bento-subtabs-bar.has-sliding-pill > .win-btn.active {
+      background: transparent !important;
+      border-color: transparent !important;
+      box-shadow: none !important;
+      color: var(--text-main) !important;
     }
 
     /* Settings symmetric stacked pair, clean hairline guard checks & 3-col profile strip */
@@ -13461,34 +13488,101 @@
       }
     }
 
-    /* 9. Top-level segmented view bar (Bugs / Behavior / Memory / Settings): clean single-screen sub-views */
+    /* 9. Top-level segmented view bar (Bugs / Behavior / Memory / Settings): single-row spring rail */
     .bugs-top-view-bar {
+      position: relative;
       display: flex;
       align-items: center;
-      flex-wrap: wrap;
-      gap: 6px;
+      flex-wrap: nowrap;
+      gap: 4px;
       margin-bottom: 8px;
       padding: 3px;
       border-radius: var(--r-md);
       background: var(--glass-inset);
       border: 1px solid var(--border-hairline);
+      overflow-x: auto;
+      scrollbar-width: none;
+      -ms-overflow-style: none;
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .top-view-active-pill {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 0;
+      height: 0;
+      border-radius: var(--r-sm);
+      background: var(--active-surface-tint, rgba(var(--accent-rgb), 0.14));
+      border: 1px solid rgba(var(--accent-rgb), 0.44);
+      box-shadow: inset 0 -2px 0 var(--accent-cyan, var(--accent-primary));
+      pointer-events: none;
+      opacity: 0;
+      z-index: 0;
+      transition: transform 240ms var(--ease-spring), width 240ms var(--ease-spring), height 220ms var(--ease-spring), opacity 140ms ease;
     }
 
     .bugs-top-view-bar .win-btn {
-      flex: 1 1 0;
-      min-width: 112px;
+      position: relative;
+      z-index: 1;
+      flex: 1 0 auto;
+      min-width: 0;
+      display: inline-flex;
+      align-items: center;
       justify-content: center;
       gap: 6px;
-      padding: 5px 10px;
+      padding: 6px 11px;
+      border-radius: var(--r-sm);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-sub);
       font-size: 11px;
-      font-weight: 600;
+      font-weight: 500;
+      line-height: 1.2;
       white-space: nowrap;
+      transition: color 140ms var(--ease-enter), background 140ms var(--ease-enter), border-color 140ms var(--ease-enter), transform 130ms var(--ease-enter);
     }
 
     .bugs-top-view-bar.is-4-tabs .win-btn {
-      flex: 1 1 calc(25% - 6px);
-      min-width: 102px;
-      padding: 5px 8px;
+      flex: 1 0 auto;
+      min-width: 0;
+      padding: 6px 9px;
+    }
+
+    .bugs-top-view-bar > .win-btn svg.top-view-ico {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+      opacity: 0.82;
+      transition: transform 180ms var(--ease-spring), opacity 140ms var(--ease-enter), color 140ms var(--ease-enter);
+    }
+
+    .bugs-top-view-bar > .win-btn:hover:not(:disabled) svg.top-view-ico {
+      transform: translateY(-1px);
+      opacity: 1;
+    }
+
+    .bugs-top-view-bar > .win-btn:active,
+    .bento-subtabs-bar > .win-btn:active {
+      transform: scale(0.975);
+    }
+
+    .bugs-top-view-bar > .win-btn.active,
+    .bento-subtabs-bar > .win-btn.active {
+      font-weight: 600;
+    }
+
+    .bugs-top-view-bar > .win-btn.active svg.top-view-ico {
+      opacity: 1;
+      color: var(--accent-cyan, var(--accent-primary)) !important;
+    }
+
+    .bugs-top-view-bar > .win-btn.active .bento-tab-count,
+    .bento-subtabs-bar > .win-btn.active .bento-tab-count {
+      background: rgba(var(--accent-rgb), 0.18);
+      border-color: rgba(var(--accent-rgb), 0.34);
+      color: var(--text-main);
     }
 
     body[data-full-tab="bugs"][data-bugs-view="sentinel"] #intelligenceBayesianCard,
@@ -13713,10 +13807,37 @@
       box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) .bugs-top-view-bar > .win-btn.active {
-      background: var(--ui-active-bg) !important;
-      border-color: var(--ui-active-border) !important;
-      color: var(--ui-active-ink) !important;
+    body:not([data-panel-theme="swiss_mono_light"]) .bugs-top-view-bar > .win-btn:not(.active),
+    body:not([data-panel-theme="swiss_mono_light"]) .bento-subtabs-bar > .win-btn:not(.active) {
+      background: transparent !important;
+      border-color: transparent !important;
+      color: var(--text-sub) !important;
+      box-shadow: none !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .bugs-top-view-bar > .win-btn:not(.active):hover:not(:disabled),
+    body:not([data-panel-theme="swiss_mono_light"]) .bento-subtabs-bar > .win-btn:not(.active):hover:not(:disabled) {
+      background: rgba(255, 255, 255, 0.055) !important;
+      border-color: transparent !important;
+      color: var(--text-main) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .bugs-top-view-bar:not(.has-sliding-pill) > .win-btn.active,
+    body:not([data-panel-theme="swiss_mono_light"]) .bento-subtabs-bar:not(.has-sliding-pill) > .win-btn.active {
+      background: var(--active-surface-tint, rgba(var(--accent-rgb), 0.14)) !important;
+      border-color: rgba(var(--accent-rgb), 0.44) !important;
+      box-shadow: inset 0 -2px 0 var(--accent-cyan, var(--accent-primary)) !important;
+      color: var(--text-main) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) .bugs-top-view-bar.has-sliding-pill > .win-btn.active,
+    body:not([data-panel-theme="swiss_mono_light"]) .bugs-top-view-bar.has-sliding-pill > .win-btn.active:hover:not(:disabled),
+    body:not([data-panel-theme="swiss_mono_light"]) .bento-subtabs-bar.has-sliding-pill > .win-btn.active,
+    body:not([data-panel-theme="swiss_mono_light"]) .bento-subtabs-bar.has-sliding-pill > .win-btn.active:hover:not(:disabled) {
+      background: transparent !important;
+      border-color: transparent !important;
+      box-shadow: none !important;
+      color: var(--text-main) !important;
     }
 
     /* 5. Visual separation: Non-interactive Status Badges vs Clickable Action Buttons */
@@ -13745,13 +13866,13 @@
       color: var(--swiss-sand-soft) !important;
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.composer-send-btn):not(.win-btn-danger):not(.win-btn-caution):not(.bmx-cell):not(.bmx-off-btn):not(.bmx-pill-btn):not(.bmx-mini-btn) {
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.bugs-top-view-bar > button.win-btn):not(.bento-subtabs-bar > button.win-btn):not(.composer-send-btn):not(.win-btn-danger):not(.win-btn-caution):not(.bmx-cell):not(.bmx-off-btn):not(.bmx-pill-btn):not(.bmx-mini-btn) {
       background: var(--c-surface-dim) !important;
       border-color: rgba(255, 255, 255, 0.18) !important;
       color: var(--text-main) !important;
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.composer-send-btn):not(.win-btn-danger):not(.win-btn-caution):not(.bmx-cell):not(.bmx-off-btn):not(.bmx-pill-btn):not(.bmx-mini-btn):hover:not(:disabled) {
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.bugs-top-view-bar > button.win-btn):not(.bento-subtabs-bar > button.win-btn):not(.composer-send-btn):not(.win-btn-danger):not(.win-btn-caution):not(.bmx-cell):not(.bmx-off-btn):not(.bmx-pill-btn):not(.bmx-mini-btn):hover:not(:disabled) {
       background: var(--glass-pill-active) !important;
       border-color: rgba(255, 255, 255, 0.34) !important;
       color: var(--c-white) !important;
@@ -14710,32 +14831,62 @@
       color: var(--text-sub) !important;
     }
 
-    body[data-panel-theme="swiss_mono_light"] .memory-hub-tile .bento-subtabs-bar > .win-btn:hover {
-      background: var(--glass-hover) !important;
+    body[data-panel-theme="swiss_mono_light"] .memory-hub-tile .bento-subtabs-bar > .win-btn:hover:not(.active) {
+      background: rgba(23, 17, 38, 0.055) !important;
+      border-color: transparent !important;
       color: var(--text-main) !important;
     }
 
-    body[data-panel-theme="swiss_mono_light"] .memory-hub-tile .bento-subtabs-bar > .win-btn.active {
-      background: var(--ui-active-bg) !important;
-      border-color: var(--ui-active-border) !important;
-      color: var(--ui-active-ink) !important;
+    body[data-panel-theme="swiss_mono_light"] .top-view-active-pill {
+      background: var(--active-surface-tint, rgba(var(--accent-rgb), 0.11)) !important;
+      border: 1px solid rgba(var(--accent-rgb), 0.36) !important;
+      box-shadow: inset 0 -2px 0 var(--accent-cyan, var(--accent-primary)) !important;
     }
 
-    body[data-panel-theme="swiss_mono_light"] .bugs-top-view-bar {
+    body[data-panel-theme="swiss_mono_light"] .bugs-top-view-bar,
+    body[data-panel-theme="swiss_mono_light"] .bento-subtabs-bar {
       background: var(--glass-inset);
       border-color: var(--border-subtle);
     }
 
-    body[data-panel-theme="swiss_mono_light"] .bugs-top-view-bar > .win-btn:not(.active) {
+    body[data-panel-theme="swiss_mono_light"] .bugs-top-view-bar > .win-btn:not(.active),
+    body[data-panel-theme="swiss_mono_light"] .bento-subtabs-bar > .win-btn:not(.active) {
       background: transparent !important;
       border-color: transparent !important;
       color: var(--text-sub) !important;
+      box-shadow: none !important;
     }
 
-    body[data-panel-theme="swiss_mono_light"] .bugs-top-view-bar > .win-btn.active {
-      background: var(--ui-active-bg) !important;
-      border-color: var(--ui-active-border) !important;
-      color: var(--ui-active-ink) !important;
+    body[data-panel-theme="swiss_mono_light"] .bugs-top-view-bar > .win-btn:not(.active):hover:not(:disabled),
+    body[data-panel-theme="swiss_mono_light"] .bento-subtabs-bar > .win-btn:not(.active):hover:not(:disabled) {
+      background: rgba(23, 17, 38, 0.055) !important;
+      border-color: transparent !important;
+      color: var(--text-main) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .bugs-top-view-bar:not(.has-sliding-pill) > .win-btn.active,
+    body[data-panel-theme="swiss_mono_light"] .bento-subtabs-bar:not(.has-sliding-pill) > .win-btn.active {
+      background: var(--active-surface-tint, rgba(var(--accent-rgb), 0.11)) !important;
+      border-color: rgba(var(--accent-rgb), 0.36) !important;
+      box-shadow: inset 0 -2px 0 var(--accent-cyan, var(--accent-primary)) !important;
+      color: var(--text-main) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .bugs-top-view-bar.has-sliding-pill > .win-btn.active,
+    body[data-panel-theme="swiss_mono_light"] .bugs-top-view-bar.has-sliding-pill > .win-btn.active:hover:not(:disabled),
+    body[data-panel-theme="swiss_mono_light"] .bento-subtabs-bar.has-sliding-pill > .win-btn.active,
+    body[data-panel-theme="swiss_mono_light"] .bento-subtabs-bar.has-sliding-pill > .win-btn.active:hover:not(:disabled) {
+      background: transparent !important;
+      border-color: transparent !important;
+      box-shadow: none !important;
+      color: var(--text-main) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .bugs-top-view-bar > .win-btn.active .bento-tab-count,
+    body[data-panel-theme="swiss_mono_light"] .bento-subtabs-bar > .win-btn.active .bento-tab-count {
+      background: rgba(var(--accent-rgb), 0.14);
+      border-color: rgba(var(--accent-rgb), 0.28);
+      color: var(--text-main);
     }
 
     /* ============================================================================
@@ -16607,13 +16758,16 @@
       <!-- 2. ПОВЕДЕНИЕ: ВЕРХНЕЕ РАЗДЕЛЕНИЕ НА РЕЖИМ, РОЙ И ДИЗАЙН-ВИТРИНУ -->
       <div class="bugs-top-view-bar" id="behaviorTopViewBar" data-tab-panel="behavior" role="tablist" aria-label="Разделы вкладки Поведение">
         <button type="button" class="win-btn active" role="tab" aria-selected="true" data-behavior-view-tab="mode" data-action="setBehaviorTopView" data-arg="mode" title="Советник или автопилот, матрица S–XL, интервью Grill-Me, авто-ТЗ и стиль ответов">
+          <svg class="top-view-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2.2" y="2.2" width="4.8" height="4.8" rx="1.1" stroke="currentColor" stroke-width="1.35"/><rect x="9" y="2.2" width="4.8" height="4.8" rx="1.1" stroke="currentColor" stroke-width="1.35"/><rect x="2.2" y="9" width="4.8" height="4.8" rx="1.1" stroke="currentColor" stroke-width="1.35"/><rect x="9" y="9" width="4.8" height="4.8" rx="1.1" stroke="currentColor" stroke-width="1.35"/></svg>
           <span data-i18n-ru="Режим и матрица" data-i18n-en="Mode &amp; Matrix">Режим и матрица</span>
         </button>
         <button type="button" class="win-btn" role="tab" aria-selected="false" data-behavior-view-tab="swarm" data-action="setBehaviorTopView" data-arg="swarm" title="Параллельный Командный Рой (/swarm), модель воркеров, ревизор @verifier и страховка квоты">
+          <svg class="top-view-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="3.8" r="1.7" stroke="currentColor" stroke-width="1.35"/><circle cx="3.6" cy="11.8" r="1.7" stroke="currentColor" stroke-width="1.35"/><circle cx="12.4" cy="11.8" r="1.7" stroke="currentColor" stroke-width="1.35"/><path d="M7.1 5.3L4.5 10.3M8.9 5.3l2.6 5M5.3 11.8h5.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
           <span data-i18n-ru="Командный Рой" data-i18n-en="Team Swarm">Командный Рой</span>
           <span class="bento-tab-count" id="behaviorTopCountSwarm"></span>
         </button>
         <button type="button" class="win-btn" role="tab" aria-selected="false" data-behavior-view-tab="design" data-action="setBehaviorTopView" data-arg="design" title="Превью дизайна до кода, витрина A/B/C и локальные веб-референсы">
+          <svg class="top-view-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2.3" y="2.8" width="11.4" height="10.4" rx="1.8" stroke="currentColor" stroke-width="1.35"/><path d="M2.3 6.2h11.4M6.8 6.2v7" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
           <span data-i18n-ru="Дизайн-витрина" data-i18n-en="Design Showcase">Дизайн-витрина</span>
         </button>
       </div>
@@ -17436,10 +17590,12 @@
       <!-- 5. БАГИ: ВЕРХНЕЕ РАЗДЕЛЕНИЕ НА ДОЗОР И БАРЬЕРЫ/ОТКАТ -->
       <div class="bugs-top-view-bar" id="bugsTopViewBar" data-tab-panel="bugs" role="tablist" aria-label="Разделы вкладки Баги">
         <button type="button" class="win-btn active" role="tab" aria-selected="true" data-bugs-view-tab="sentinel" data-action="setBugsTopView" data-arg="sentinel" title="Фоновый Дозор, контракты CPU, паспорта GPU, BugBot и список находок">
+          <svg class="top-view-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.4" stroke="currentColor" stroke-width="1.35"/><circle cx="8" cy="8" r="2" stroke="currentColor" stroke-width="1.35"/><path d="M8 2.6v1.5M8 11.9v1.5M2.6 8h1.5M11.9 8h1.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
           <span data-i18n-ru="Дозор и находки" data-i18n-en="Sentinel & Findings">Дозор и находки</span>
           <span class="bento-tab-count" id="bugsTopCountSentinel"></span>
         </button>
         <button type="button" class="win-btn" role="tab" aria-selected="false" data-bugs-view-tab="barriers" data-action="setBugsTopView" data-arg="barriers" title="Стоп-кран, Надёжность ИИ, приёмка GATES, снимки отката, хрупкие файлы и уроки проекта">
+          <svg class="top-view-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.2 8a4.8 4.8 0 1 0 1.4-3.4L2.8 6.3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.8 3.2v3.1h3.1M8 5.4V8l2 1.2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span data-i18n-ru="Барьеры, откаты и уроки" data-i18n-en="Barriers, Rollback &amp; Pitfalls">Барьеры, откаты и уроки</span>
           <span class="bento-tab-count" id="bugsTopCountBarriers"></span>
         </button>
@@ -17728,9 +17884,11 @@
       <!-- 6. ПАМЯТЬ: ВЕРХНЕЕ РАЗДЕЛЕНИЕ НА КОНТЕКСТ/РАЗВЕДКУ И БАЗУ ОПЫТА -->
       <div class="bugs-top-view-bar" id="memoryTopViewBar" data-tab-panel="memory" role="tablist" aria-label="Разделы вкладки Память">
         <button type="button" class="win-btn active" role="tab" aria-selected="true" data-memory-view-tab="context" data-action="setMemoryTopView" data-arg="context" title="Бюджет эпохи, порог сжатия контекста и 12 модулей разведки кода">
+          <svg class="top-view-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.3L13.5 5.4 8 8.5 2.5 5.4 8 2.3z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><path d="M2.5 8.5L8 11.6l5.5-3.1M2.5 11.4L8 14.3l5.5-2.9" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span data-i18n-ru="Контекст и разведка" data-i18n-en="Context &amp; Recon">Контекст и разведка</span>
         </button>
         <button type="button" class="win-btn" role="tab" aria-selected="false" data-memory-view-tab="knowledge" data-action="setMemoryTopView" data-arg="knowledge" title="NVMe-память SQLite, Skill Crystallizer, рецепты побед, инстинкты и связанные репозитории">
+          <svg class="top-view-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><ellipse cx="8" cy="4" rx="4.7" ry="1.7" stroke="currentColor" stroke-width="1.35"/><path d="M3.3 4v4c0 .95 2.1 1.7 4.7 1.7s4.7-.75 4.7-1.7V4M3.3 8v4c0 .95 2.1 1.7 4.7 1.7s4.7-.75 4.7-1.7V8" stroke="currentColor" stroke-width="1.35"/></svg>
           <span data-i18n-ru="База опыта (SQLite)" data-i18n-en="Knowledge Base (SQLite)">База опыта (SQLite)</span>
           <span class="bento-tab-count" id="memoryTopCountKnowledge"></span>
         </button>
@@ -17958,15 +18116,19 @@
       <!-- 7. НАСТРОЙКИ: ВЕРХНЕЕ РАЗДЕЛЕНИЕ НА ПРОФИЛЬ, ОФОРМЛЕНИЕ, БЕЗОПАСНОСТЬ И НАВЫКИ -->
       <div class="bugs-top-view-bar is-4-tabs" id="settingsTopViewBar" data-tab-panel="settings" role="tablist" aria-label="Разделы вкладки Настройки">
         <button type="button" class="win-btn active" role="tab" aria-selected="true" data-settings-view-tab="profile" data-action="setSettingsTopView" data-arg="profile" title="Язык интерфейса RU/EN, тариф подписки Pro/Ultra и резервная копия профиля">
+          <svg class="top-view-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.35"/><path d="M2.6 8h10.8M8 2.5c1.5 1.5 2.3 3.4 2.3 5.5S9.5 12 8 13.5C6.5 12 5.7 10.1 5.7 8S6.5 4 8 2.5z" stroke="currentColor" stroke-width="1.3"/></svg>
           <span data-i18n-ru="Язык и профиль" data-i18n-en="Language &amp; Profile">Язык и профиль</span>
         </button>
         <button type="button" class="win-btn" role="tab" aria-selected="false" data-settings-view-tab="appearance" data-action="setSettingsTopView" data-arg="appearance" title="Тёмная и светлая тема, готовые палитры и тонкая настройка всех цветов интерфейса">
+          <svg class="top-view-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.4a5.6 5.6 0 1 0 0 11.2c.8 0 1.3-.5 1.3-1.2 0-.4-.15-.7-.35-.95-.2-.25-.3-.5-.3-.8 0-.65.55-1.15 1.2-1.15h1.15A2.6 2.6 0 0 0 13.6 7c0-2.6-2.5-4.6-5.6-4.6z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><circle cx="5.6" cy="7.2" r="0.85" fill="currentColor"/><circle cx="7.9" cy="5.4" r="0.85" fill="currentColor"/><circle cx="10.4" cy="6.8" r="0.85" fill="currentColor"/></svg>
           <span data-i18n-ru="Оформление" data-i18n-en="Appearance">Оформление</span>
         </button>
         <button type="button" class="win-btn" role="tab" aria-selected="false" data-settings-view-tab="safety" data-action="setSettingsTopView" data-arg="safety" title="Профиль хуков, защита правок, 12 контуров безопасности, Unlazy Gate и AgentShield">
+          <svg class="top-view-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.2l4.8 1.9v3.6c0 3-2 5.1-4.8 6.1-2.8-1-4.8-3.1-4.8-6.1V4.1L8 2.2z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><path d="M6.1 8l1.3 1.4 2.7-2.8" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span data-i18n-ru="Хуки и щиты" data-i18n-en="Hooks &amp; Safety">Хуки и щиты</span>
         </button>
         <button type="button" class="win-btn" role="tab" aria-selected="false" data-settings-view-tab="skills" data-action="setSettingsTopView" data-arg="skills" title="Поиск, импорт и управление авто-навыками ИИ-Пилота (SKILL.md)">
+          <svg class="top-view-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.2l1.45 4.35L13.8 8l-4.35 1.45L8 13.8l-1.45-4.35L2.2 8l4.35-1.45L8 2.2z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg>
           <span data-i18n-ru="Навыки" data-i18n-en="Skills">Навыки</span>
           <span class="bento-tab-count" id="settingsTopCountSkills"></span>
         </button>
@@ -32832,12 +32994,36 @@
         pill.style.opacity = '1';
       }
       if (container.classList) container.classList.add('has-sliding-pill');
+      // Keep horizontally scrollable tab strips revealing the active pill without vertical scroll jumps
+      if (
+        typeof container.scrollWidth === 'number' &&
+        typeof container.clientWidth === 'number' &&
+        container.scrollWidth > container.clientWidth + 1 &&
+        typeof container.scrollTo === 'function'
+      ) {
+        const viewLeft = Number(container.scrollLeft || 0);
+        const viewRight = viewLeft + container.clientWidth;
+        const targetLeft = pos.x;
+        const targetRight = pos.x + w;
+        const scrollBehavior = uiPrefersReducedMotion() ? 'auto' : 'smooth';
+        if (targetLeft < viewLeft + 4) {
+          container.scrollTo({ left: Math.max(0, targetLeft - 6), behavior: scrollBehavior });
+        } else if (targetRight > viewRight - 4) {
+          container.scrollTo({ left: Math.max(0, targetRight - container.clientWidth + 6), behavior: scrollBehavior });
+        }
+      }
     }
 
     function syncAllSlidingPillsNow() {
       if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
       document.querySelectorAll('.full-rail-nav').forEach(function (nav) {
         syncSlidingPillContainer(nav, 'rail-active-pill', '.full-rail-btn.is-active');
+      });
+      document.querySelectorAll('.bugs-top-view-bar').forEach(function (bar) {
+        syncSlidingPillContainer(bar, 'top-view-active-pill', ':scope > button.win-btn.active');
+      });
+      document.querySelectorAll('.bento-subtabs-bar').forEach(function (bar) {
+        syncSlidingPillContainer(bar, 'top-view-active-pill', ':scope > button.win-btn.active');
       });
       document.querySelectorAll('.win-btn-group').forEach(function (group) {
         syncSlidingPillContainer(

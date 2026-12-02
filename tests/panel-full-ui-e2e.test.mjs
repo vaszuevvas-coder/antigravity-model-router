@@ -3413,10 +3413,11 @@ test('12. Phase 2 Variant C: Left mini-rail, embedded Sticky Progress, native Un
     assert.equal(dom.doc.getElementById('panelViewModeGroup'), null);
     assert.equal(dom.doc.body.getAttribute('data-panel-view'), 'full');
 
-    // Universal Guard-Dock sliding pill animations on segmented groups & left rail
+    // Universal Guard-Dock sliding pill animations on segmented groups, top subtab bars & left rail
     const compiledUiHtml = fs.readFileSync(UI_HTML_PATH, 'utf8');
     assert.ok(compiledUiHtml.includes('.seg-active-pill'), 'ui.html must include .seg-active-pill CSS');
     assert.ok(compiledUiHtml.includes('.rail-active-pill'), 'ui.html must include .rail-active-pill CSS');
+    assert.ok(compiledUiHtml.includes('.top-view-active-pill'), 'ui.html must include .top-view-active-pill CSS');
     assert.ok(compiledUiHtml.includes('function scheduleSyncAllSlidingPills('), 'ui.html must include scheduleSyncAllSlidingPills');
 
     const pillCheck = await vm.runInContext(`
@@ -3436,6 +3437,22 @@ test('12. Phase 2 Variant C: Left mini-rail, embedded Sticky Progress, native Un
           b.offsetHeight = 24;
           b.offsetLeft = 2 + idx * 66;
           b.offsetTop = 2;
+        });
+        const behaviorTopBar = document.getElementById('behaviorTopViewBar');
+        const behaviorTopBtns = behaviorTopBar ? behaviorTopBar.querySelectorAll('button.win-btn') : [];
+        behaviorTopBtns.forEach(function (b, idx) {
+          b.offsetWidth = 110;
+          b.offsetHeight = 28;
+          b.offsetLeft = 3 + idx * 114;
+          b.offsetTop = 3;
+        });
+        const bugsSubBar = document.getElementById('bugsSubTabsBar');
+        const bugsSubBtns = bugsSubBar ? bugsSubBar.querySelectorAll('button.win-btn') : [];
+        bugsSubBtns.forEach(function (b, idx) {
+          b.offsetWidth = 96;
+          b.offsetHeight = 24;
+          b.offsetLeft = 3 + idx * 100;
+          b.offsetTop = 3;
         });
         const gatesActionBtn = document.querySelector('[data-action="refreshGatesStatus"]');
         const actionGroup = gatesActionBtn ? gatesActionBtn.parentElement : null;
@@ -3458,14 +3475,30 @@ test('12. Phase 2 Variant C: Left mini-rail, embedded Sticky Progress, native Un
         syncAllSlidingPillsNow();
         const railPill = nav ? nav.querySelector('.rail-active-pill') : null;
         const segPill = swarmGroup ? swarmGroup.querySelector('.seg-active-pill') : null;
+        const topViewPill = behaviorTopBar ? behaviorTopBar.querySelector('.top-view-active-pill') : null;
+        const subTabsPill = bugsSubBar ? bugsSubBar.querySelector('.top-view-active-pill') : null;
         const actionPill = actionGroup ? actionGroup.querySelector('.seg-active-pill') : null;
         const railFirstTransform = railPill ? railPill.style.transform : '';
+        const topViewFirstTransform = topViewPill ? topViewPill.style.transform : '';
+        const subTabsFirstTransform = subTabsPill ? subTabsPill.style.transform : '';
         setPanelFullTab('economy', { silent: true, skipAutoExpand: true });
+        setBehaviorTopView('swarm');
+        setBugsSubTab('fragile');
         syncAllSlidingPillsNow();
+        const topIconCount = document.querySelectorAll('.bugs-top-view-bar svg.top-view-ico').length;
+        const nestedIconCount = document.querySelectorAll('.bento-subtabs-bar svg').length;
         return {
           railHasClass: Boolean(nav && nav.classList.contains('has-sliding-pill')),
           railFirstTransform,
           railNextTransform: railPill ? railPill.style.transform : '',
+          topViewHasClass: Boolean(behaviorTopBar && behaviorTopBar.classList.contains('has-sliding-pill')),
+          topViewFirstTransform,
+          topViewNextTransform: topViewPill ? topViewPill.style.transform : '',
+          subTabsHasClass: Boolean(bugsSubBar && bugsSubBar.classList.contains('has-sliding-pill')),
+          subTabsFirstTransform,
+          subTabsNextTransform: subTabsPill ? subTabsPill.style.transform : '',
+          topIconCount,
+          nestedIconCount,
           segHasClass: Boolean(swarmGroup && swarmGroup.classList.contains('has-sliding-pill')),
           segTransform: segPill ? segPill.style.transform : '',
           actionHasClass: Boolean(actionGroup && actionGroup.classList.contains('has-sliding-pill')),
@@ -3477,6 +3510,12 @@ test('12. Phase 2 Variant C: Left mini-rail, embedded Sticky Progress, native Un
     `, dom.ctx);
     assert.equal(pillCheck.railHasClass, true);
     assert.notEqual(pillCheck.railNextTransform, pillCheck.railFirstTransform, 'rail pill must glide on tab switch');
+    assert.equal(pillCheck.topViewHasClass, true, 'top view bar must activate sliding pill');
+    assert.notEqual(pillCheck.topViewNextTransform, pillCheck.topViewFirstTransform, 'top view pill must glide on tab switch');
+    assert.equal(pillCheck.subTabsHasClass, true, 'nested bento subtabs bar must activate sliding pill');
+    assert.notEqual(pillCheck.subTabsNextTransform, pillCheck.subTabsFirstTransform, 'nested subtabs pill must glide on tab switch');
+    assert.equal(pillCheck.topIconCount, 11, '4 top view bars must render 11 SVG icons');
+    assert.equal(pillCheck.nestedIconCount, 0, 'nested subtabs bars must stay icon-free');
     assert.equal(pillCheck.segHasClass, true);
     assert.match(pillCheck.segTransform, /translate3d\(/);
     assert.equal(pillCheck.actionHasClass, false, 'action-only button group without active item must not activate sliding pill');

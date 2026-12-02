@@ -1409,12 +1409,36 @@
         pill.style.opacity = '1';
       }
       if (container.classList) container.classList.add('has-sliding-pill');
+      // Keep horizontally scrollable tab strips revealing the active pill without vertical scroll jumps
+      if (
+        typeof container.scrollWidth === 'number' &&
+        typeof container.clientWidth === 'number' &&
+        container.scrollWidth > container.clientWidth + 1 &&
+        typeof container.scrollTo === 'function'
+      ) {
+        const viewLeft = Number(container.scrollLeft || 0);
+        const viewRight = viewLeft + container.clientWidth;
+        const targetLeft = pos.x;
+        const targetRight = pos.x + w;
+        const scrollBehavior = uiPrefersReducedMotion() ? 'auto' : 'smooth';
+        if (targetLeft < viewLeft + 4) {
+          container.scrollTo({ left: Math.max(0, targetLeft - 6), behavior: scrollBehavior });
+        } else if (targetRight > viewRight - 4) {
+          container.scrollTo({ left: Math.max(0, targetRight - container.clientWidth + 6), behavior: scrollBehavior });
+        }
+      }
     }
 
     function syncAllSlidingPillsNow() {
       if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
       document.querySelectorAll('.full-rail-nav').forEach(function (nav) {
         syncSlidingPillContainer(nav, 'rail-active-pill', '.full-rail-btn.is-active');
+      });
+      document.querySelectorAll('.bugs-top-view-bar').forEach(function (bar) {
+        syncSlidingPillContainer(bar, 'top-view-active-pill', ':scope > button.win-btn.active');
+      });
+      document.querySelectorAll('.bento-subtabs-bar').forEach(function (bar) {
+        syncSlidingPillContainer(bar, 'top-view-active-pill', ':scope > button.win-btn.active');
       });
       document.querySelectorAll('.win-btn-group').forEach(function (group) {
         syncSlidingPillContainer(
