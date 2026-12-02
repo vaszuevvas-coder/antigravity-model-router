@@ -411,8 +411,10 @@ export function loadJsAliasRules(absRoot = '') {
       const rawBaseUrl = typeof childCo.baseUrl === 'string'
         ? childCo.baseUrl
         : (typeof parentCo.baseUrl === 'string' ? parentCo.baseUrl : '');
-      const baseUrl = rawBaseUrl.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
-      if (baseUrl && baseUrl !== '.' && !result.baseUrl) {
+      const trimmedBase = rawBaseUrl.trim().replace(/\\/g, '/');
+      const normBase = trimmedBase ? path.posix.normalize(trimmedBase).replace(/\/+$/, '') : '';
+      const baseUrl = normBase === '.' ? '.' : normBase.replace(/^\.\//, '');
+      if (baseUrl && !result.baseUrl) {
         result.baseUrl = baseUrl;
       }
       const mergedPaths = {
@@ -1110,6 +1112,207 @@ const JS_CONTROL_KEYWORDS = new Set([
   'import',
 ]);
 
+const JS_REGEX_PREFIX_KW = new Set([
+  'return',
+  'throw',
+  'case',
+  'in',
+  'of',
+  'typeof',
+  'void',
+  'delete',
+  'yield',
+  'await',
+  'else',
+  'do',
+  'new',
+]);
+
+function tryScanJsRegexLiteral(ln, startIdx) {
+  if (ln[startIdx] !== '/') return -1;
+  const next = ln[startIdx + 1];
+  if (!next || next === '/' || next === '*') return -1;
+  let j = startIdx + 1;
+  let inClass = false;
+  while (j < ln.length) {
+    const rc = ln[j];
+    if (rc === '\\') {
+      if (j + 1 >= ln.length) return -1;
+      j += 2;
+      continue;
+    }
+    if (rc === '[') {
+      inClass = true;
+    } else if (rc === ']') {
+      inClass = false;
+    } else if (rc === '/' && !inClass) {
+      j++;
+      while (j < ln.length && /[dgimsuvy]/.test(ln[j])) j++;
+      return j;
+    }
+    j++;
+  }
+  return -1;
+}
+
+function createJsLexState() {
+  return { inBlock: false, templateStack: [], canStartRegex: true };
+}
+
+function isInsideJsCommentOrTemplateText(state) {
+  return Boolean(
+    state.inBlock ||
+    (state.templateStack.length > 0 && state.templateStack[state.templateStack.length - 1].braceDepth === 0)
+  );
+}
+
+function stripJsCodeLine(rawLn, state, { isJsLike = true } = {}) {
+  let out = '';
+  let i = 0;
+  const len = rawLn.length;
+  while (i < len) {
+    const ch = rawLn[i];
+    const nx = i + 1 < len ? rawLn[i + 1] : '';
+
+    if (state.inBlock) {
+      if (ch === '*' && nx === '/') {
+        state.inBlock = false;
+        i += 2;
+        continue;
+      }
+      i++;
+      continue;
+    }
+
+    if (state.templateStack.length > 0 && state.templateStack[state.templateStack.length - 1].braceDepth === 0) {
+      if (isJsLike && ch === '\\' && i + 1 < len) {
+        i += 2;
+        continue;
+      }
+      if (isJsLike && ch === '$' && nx === '{') {
+        state.templateStack[state.templateStack.length - 1].braceDepth = 1;
+        state.canStartRegex = true;
+        out += ' ';
+        i += 2;
+        continue;
+      }
+      if (ch === '`') {
+        state.templateStack.pop();
+        state.canStartRegex = false;
+        out += ' ';
+        i++;
+        continue;
+      }
+      i++;
+      continue;
+    }
+
+    if (ch === '/' && nx === '/') break;
+    if (ch === '/' && nx === '*') {
+      state.inBlock = true;
+      i += 2;
+      continue;
+    }
+
+    if (ch === '\'' || ch === '"') {
+      const q = ch;
+      i++;
+      while (i < len) {
+        if (rawLn[i] === '\\' && i + 1 < len) {
+          i += 2;
+          continue;
+        }
+        if (rawLn[i] === q) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      state.canStartRegex = false;
+      out += ' ';
+      continue;
+    }
+
+    if (ch === '`') {
+      state.templateStack.push({ braceDepth: 0 });
+      state.canStartRegex = false;
+      out += ' ';
+      i++;
+      continue;
+    }
+
+    if (isJsLike && ch === '/' && state.canStartRegex) {
+      const reEnd = tryScanJsRegexLiteral(rawLn, i);
+      if (reEnd > i) {
+        state.canStartRegex = false;
+        out += ' ';
+        i = reEnd;
+        continue;
+      }
+    }
+
+    if (state.templateStack.length > 0 && state.templateStack[state.templateStack.length - 1].braceDepth > 0) {
+      if (ch === '{') {
+        state.templateStack[state.templateStack.length - 1].braceDepth++;
+        state.canStartRegex = true;
+        out += ' ';
+        i++;
+        continue;
+      }
+      if (ch === '}') {
+        state.templateStack[state.templateStack.length - 1].braceDepth--;
+        state.canStartRegex = true;
+        out += ' ';
+        i++;
+        continue;
+      }
+    }
+
+    if (/[A-Za-z_$]/.test(ch)) {
+      let endW = i + 1;
+      while (endW < len && /[A-Za-z0-9_$]/.test(rawLn[endW])) endW++;
+      const word = rawLn.slice(i, endW);
+      state.canStartRegex = JS_REGEX_PREFIX_KW.has(word);
+      out += word;
+      i = endW;
+      continue;
+    }
+
+    if (/[0-9]/.test(ch)) {
+      let endN = i + 1;
+      while (endN < len && /[0-9a-fA-FxXoObBnNeE_.]/.test(rawLn[endN])) endN++;
+      state.canStartRegex = false;
+      out += rawLn.slice(i, endN);
+      i = endN;
+      continue;
+    }
+
+    if ((ch === '+' && nx === '+') || (ch === '-' && nx === '-')) {
+      state.canStartRegex = false;
+      out += ch + nx;
+      i += 2;
+      continue;
+    }
+
+    if (ch === '=' && nx === '>') {
+      state.canStartRegex = true;
+      out += '=>';
+      i += 2;
+      continue;
+    }
+
+    if (ch === ')' || ch === ']') {
+      state.canStartRegex = false;
+    } else if (!/\s/.test(ch)) {
+      state.canStartRegex = true;
+    }
+
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
 /**
  * Supplements `extractFileAllMetadata` with class/object method declarations that use
  * multi-line parameter lists or destructured `{ ... } = {}` defaults in large classes.
@@ -1121,8 +1324,12 @@ export function augmentJsMethodSymbols(ext, text, baseSymbols = []) {
   const added = [];
   const headRe =
     /^(\s{2,6})(?:(?:public|private|protected|readonly|override|async|static|get|set)\s+)*([A-Za-z_$][A-Za-z0-9_$]{1,})\s*\(/;
+  const outerLexState = createJsLexState();
 
   for (let i = 0; i < lines.length; i++) {
+    const startsInCommentOrTemplate = isInsideJsCommentOrTemplateText(outerLexState);
+    stripJsCodeLine(lines[i], outerLexState, { isJsLike: true });
+    if (startsInCommentOrTemplate) continue;
     const startLine = i + 1;
     if (existingLines.has(startLine)) continue;
     const m = headRe.exec(lines[i]);
@@ -1134,50 +1341,160 @@ export function augmentJsMethodSymbols(ext, text, baseSymbols = []) {
 
     let depth = 0;
     let foundBody = false;
-    let inQuote = '';
-    let escaped = false;
-    let inBlockComment = false;
+    const paramLexState = createJsLexState();
     let closeLine = -1;
     let closeCol = -1;
 
     for (let j = i; j < Math.min(lines.length, i + 16); j++) {
       const ln = lines[j];
       const startCol = j === i ? openIdx : 0;
-      for (let c = startCol; c < ln.length; c++) {
-        const ch = ln[c];
-        const next = ln[c + 1];
-        if (inBlockComment) {
+      const seg = ln.slice(startCol);
+      let curCol = startCol;
+      let segIdx = 0;
+      while (segIdx < seg.length) {
+        const ch = seg[segIdx];
+        const next = seg[segIdx + 1] || '';
+        if (paramLexState.inBlock) {
           if (ch === '*' && next === '/') {
-            inBlockComment = false;
-            c++;
+            paramLexState.inBlock = false;
+            segIdx += 2;
+            curCol += 2;
+          } else {
+            segIdx++;
+            curCol++;
           }
           continue;
         }
-        if (inQuote) {
-          if (escaped) escaped = false;
-          else if (ch === '\\') escaped = true;
-          else if (ch === inQuote) inQuote = '';
+        if (paramLexState.templateStack.length > 0 && paramLexState.templateStack[paramLexState.templateStack.length - 1].braceDepth === 0) {
+          if (ch === '\\' && segIdx + 1 < seg.length) {
+            segIdx += 2;
+            curCol += 2;
+            continue;
+          }
+          if (ch === '$' && next === '{') {
+            paramLexState.templateStack[paramLexState.templateStack.length - 1].braceDepth = 1;
+            paramLexState.canStartRegex = true;
+            segIdx += 2;
+            curCol += 2;
+            continue;
+          }
+          if (ch === '`') {
+            paramLexState.templateStack.pop();
+            paramLexState.canStartRegex = false;
+            segIdx++;
+            curCol++;
+            continue;
+          }
+          segIdx++;
+          curCol++;
           continue;
         }
         if (ch === '/' && next === '/') break;
         if (ch === '/' && next === '*') {
-          inBlockComment = true;
-          c++;
+          paramLexState.inBlock = true;
+          segIdx += 2;
+          curCol += 2;
           continue;
         }
-        if (ch === '\'' || ch === '"' || ch === '`') {
-          inQuote = ch;
+        if (ch === '\'' || ch === '"') {
+          const q = ch;
+          segIdx++;
+          curCol++;
+          while (segIdx < seg.length) {
+            if (seg[segIdx] === '\\' && segIdx + 1 < seg.length) {
+              segIdx += 2;
+              curCol += 2;
+              continue;
+            }
+            if (seg[segIdx] === q) {
+              segIdx++;
+              curCol++;
+              break;
+            }
+            segIdx++;
+            curCol++;
+          }
+          paramLexState.canStartRegex = false;
           continue;
         }
-        if (ch === '(') depth++;
-        else if (ch === ')') {
-          depth--;
-          if (depth === 0) {
-            closeLine = j;
-            closeCol = c + 1;
-            break;
+        if (ch === '`') {
+          paramLexState.templateStack.push({ braceDepth: 0 });
+          paramLexState.canStartRegex = false;
+          segIdx++;
+          curCol++;
+          continue;
+        }
+        if (ch === '/' && paramLexState.canStartRegex) {
+          const reEnd = tryScanJsRegexLiteral(seg, segIdx);
+          if (reEnd > segIdx) {
+            paramLexState.canStartRegex = false;
+            curCol += reEnd - segIdx;
+            segIdx = reEnd;
+            continue;
           }
         }
+        if (paramLexState.templateStack.length > 0 && paramLexState.templateStack[paramLexState.templateStack.length - 1].braceDepth > 0) {
+          if (ch === '{') {
+            paramLexState.templateStack[paramLexState.templateStack.length - 1].braceDepth++;
+            paramLexState.canStartRegex = true;
+            segIdx++;
+            curCol++;
+            continue;
+          }
+          if (ch === '}') {
+            paramLexState.templateStack[paramLexState.templateStack.length - 1].braceDepth--;
+            paramLexState.canStartRegex = true;
+            segIdx++;
+            curCol++;
+            continue;
+          }
+        }
+        if (/[A-Za-z_$]/.test(ch)) {
+          let endW = segIdx + 1;
+          while (endW < seg.length && /[A-Za-z0-9_$]/.test(seg[endW])) endW++;
+          paramLexState.canStartRegex = JS_REGEX_PREFIX_KW.has(seg.slice(segIdx, endW));
+          curCol += endW - segIdx;
+          segIdx = endW;
+          continue;
+        }
+        if (/[0-9]/.test(ch)) {
+          let endN = segIdx + 1;
+          while (endN < seg.length && /[0-9a-fA-FxXoObBnNeE_.]/.test(seg[endN])) endN++;
+          paramLexState.canStartRegex = false;
+          curCol += endN - segIdx;
+          segIdx = endN;
+          continue;
+        }
+        if ((ch === '+' && next === '+') || (ch === '-' && next === '-')) {
+          paramLexState.canStartRegex = false;
+          segIdx += 2;
+          curCol += 2;
+          continue;
+        }
+        if (ch === '=' && next === '>') {
+          paramLexState.canStartRegex = true;
+          segIdx += 2;
+          curCol += 2;
+          continue;
+        }
+        if (ch === '(') {
+          depth++;
+          paramLexState.canStartRegex = true;
+        } else if (ch === ')') {
+          depth--;
+          paramLexState.canStartRegex = false;
+          if (depth === 0) {
+            closeLine = j;
+            closeCol = curCol + 1;
+            break;
+          }
+        } else if (ch === ']') {
+          paramLexState.canStartRegex = false;
+        } else if (!/\s/.test(ch)) {
+          paramLexState.canStartRegex = true;
+        }
+        segIdx++;
+        curCol++;
       }
       if (depth <= 0 && closeLine !== -1) break;
     }
@@ -1331,64 +1648,42 @@ export function augmentJsMethodSymbols(ext, text, baseSymbols = []) {
             break;
           }
         }
+        if ((bQuote === '\'' || bQuote === '"') && !bEscaped) {
+          bQuote = '';
+        }
+        bEscaped = false;
       }
-    if (foundBody) {
-      let endLine = startLine;
-      if (bodyStartLine !== -1) {
-        let braceDepth = 0;
-        let scanBlock = false;
-        let scanQuote = '';
-        let scanEscaped = false;
-        const maxScanLine = Math.min(lines.length, bodyStartLine + 240);
-        for (let bLine = bodyStartLine; bLine < maxScanLine; bLine++) {
-          const bText = lines[bLine];
-          const bCol0 = bLine === bodyStartLine ? bodyStartCol : 0;
-          for (let bc = bCol0; bc < bText.length; bc++) {
-            const bCh = bText[bc];
-            const bNext = bText[bc + 1];
-            if (scanBlock) {
-              if (bCh === '*' && bNext === '/') {
-                scanBlock = false;
-                bc++;
-              }
-              continue;
-            }
-            if (scanQuote) {
-              if (scanEscaped) scanEscaped = false;
-              else if (bCh === '\\') scanEscaped = true;
-              else if (bCh === scanQuote) scanQuote = '';
-              continue;
-            }
-            if (bCh === '/' && bNext === '/') break;
-            if (bCh === '/' && bNext === '*') {
-              scanBlock = true;
-              bc++;
-              continue;
-            }
-            if (bCh === '\'' || bCh === '"' || bCh === '`') {
-              scanQuote = bCh;
-              continue;
-            }
-            if (bCh === '{') braceDepth++;
-            else if (bCh === '}') {
-              braceDepth--;
-              if (braceDepth <= 0) {
-                endLine = bLine + 1;
-                bLine = maxScanLine;
-                break;
+      if (foundBody) {
+        let endLine = startLine;
+        if (bodyStartLine !== -1) {
+          let braceDepth = 0;
+          const bodyLexState = createJsLexState();
+          const maxScanLine = Math.min(lines.length, bodyStartLine + 240);
+          for (let bLine = bodyStartLine; bLine < maxScanLine; bLine++) {
+            const bSeg = bLine === bodyStartLine ? lines[bLine].slice(bodyStartCol) : lines[bLine];
+            const cleanSeg = stripJsCodeLine(bSeg, bodyLexState, { isJsLike: true });
+            for (let bc = 0; bc < cleanSeg.length; bc++) {
+              const bCh = cleanSeg[bc];
+              if (bCh === '{') braceDepth++;
+              else if (bCh === '}') {
+                braceDepth--;
+                if (braceDepth <= 0) {
+                  endLine = bLine + 1;
+                  bLine = maxScanLine;
+                  break;
+                }
               }
             }
           }
         }
+        added.push({
+          name,
+          kind: 'method',
+          signature: `method ${name}()`,
+          startLine,
+          endLine,
+        });
       }
-      added.push({
-        name,
-        kind: 'method',
-        signature: `method ${name}()`,
-        startLine,
-        endLine,
-      });
-    }
     }
   }
 
@@ -1467,50 +1762,14 @@ export function inferEffectiveSymbolEndLine(entry, syms, symStart, rawSymEnd, fa
         return symStart;
       }
     } else {
-      const stripCodeLine = (rawLn, blockState) => {
-        let out = '';
-        let i = 0;
-        while (i < rawLn.length) {
-          const ch = rawLn[i];
-          const nx = rawLn[i + 1] || '';
-          if (blockState.inBlock) {
-            if (ch === '*' && nx === '/') {
-              blockState.inBlock = false;
-              i += 2;
-              continue;
-            }
-            i++;
-            continue;
-          }
-          if (ch === '/' && nx === '*') {
-            blockState.inBlock = true;
-            i += 2;
-            continue;
-          }
-          if (ch === '/' && nx === '/') break;
-          if (ch === '\'' || ch === '"' || ch === '`') {
-            const q = ch;
-            i++;
-            while (i < rawLn.length) {
-              if (rawLn[i] === '\\') { i += 2; continue; }
-              if (rawLn[i] === q) { i++; break; }
-              i++;
-            }
-            out += ' ';
-            continue;
-          }
-          out += ch;
-          i++;
-        }
-        return out;
-      };
+      const isJsLike = !entry?.ext || JS_METHOD_EXT_SET.has(entry.ext);
 
       const closeBraceRe = declIndent === 0
         ? /^}\s*;?\s*$/
         : new RegExp(`^[ \\t]{0,${declIndent}}}\\s*;?\\s*$`);
 
-      const blockState = { inBlock: false };
-      const cleanFirst = stripCodeLine(firstLine, blockState);
+      const blockState = createJsLexState();
+      const cleanFirst = stripJsCodeLine(firstLine, blockState, { isJsLike });
       let openBraces = 0;
       let braceDepth = 0;
       let parenDepth = 0;
@@ -1525,12 +1784,12 @@ export function inferEffectiveSymbolEndLine(entry, syms, symStart, rawSymEnd, fa
       }
 
       // Single-line braced symbol: e.g. `export function f() { return 1; }`
-      if (openBraces > 0 && braceDepth <= 0 && parenDepth <= 0) {
+      if (openBraces > 0 && braceDepth <= 0 && parenDepth <= 0 && !blockState.inBlock && blockState.templateStack.length === 0) {
         return symStart;
       }
 
       // Single-line expression arrow or unbraced declaration (e.g. `export const f = (x) => x * 2;`)
-      if (openBraces === 0 && parenDepth <= 0 && bracketDepth <= 0) {
+      if (openBraces === 0 && parenDepth <= 0 && bracketDepth <= 0 && !blockState.inBlock && blockState.templateStack.length === 0) {
         const trimmedFirst = cleanFirst.trim();
         const endsWithSemicolon = trimmedFirst.endsWith(';');
         const hasSingleLineArrow = trimmedFirst.includes('=>') && !/(?:=>|\(|\[|\{|,|\?|:|\+|-|\*|\/|&&|\|\||\?\?)\s*$/.test(trimmedFirst);
@@ -1554,7 +1813,8 @@ export function inferEffectiveSymbolEndLine(entry, syms, symStart, rawSymEnd, fa
       let sawOpenBrace = openBraces > 0;
       for (let i = 1; i < chunkLines.length; i++) {
         const ln = chunkLines[i];
-        const cleanLn = stripCodeLine(ln, blockState);
+        const startedInNonCode = isInsideJsCommentOrTemplateText(blockState);
+        const cleanLn = stripJsCodeLine(ln, blockState, { isJsLike });
         for (const ch of cleanLn) {
           if (ch === '(') parenDepth++;
           else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
@@ -1567,7 +1827,14 @@ export function inferEffectiveSymbolEndLine(entry, syms, symStart, rawSymEnd, fa
             braceDepth--;
           }
         }
-        if (sawOpenBrace && parenDepth <= 0 && bracketDepth <= 0 && (braceDepth <= 0 || closeBraceRe.test(ln))) {
+        const outsideNonCode = !blockState.inBlock && blockState.templateStack.length === 0;
+        if (
+          sawOpenBrace &&
+          outsideNonCode &&
+          parenDepth <= 0 &&
+          bracketDepth <= 0 &&
+          (braceDepth <= 0 || (!startedInNonCode && closeBraceRe.test(cleanLn)))
+        ) {
           return Math.min(totalLines, symStart + i);
         }
       }

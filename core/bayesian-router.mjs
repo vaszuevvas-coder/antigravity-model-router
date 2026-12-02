@@ -396,14 +396,18 @@ function decayBucketInPlace(bucket, now, nowIso, persistTs) {
   for (const key of Object.keys(bucket)) {
     const rec = bucket[key];
     if (!rec || typeof rec.alpha !== 'number' || typeof rec.beta !== 'number') continue;
-    const upTs = rec.updatedAt ? new Date(rec.updatedAt).getTime() : 0;
-    const elapsed = upTs > 0 ? now - upTs : 0;
+    const rawUpTs = rec.updatedAt ? Date.parse(rec.updatedAt) : 0;
+    const rawDecTs = rec.decayedAt ? Date.parse(rec.decayedAt) : 0;
+    const upTs = Number.isFinite(rawUpTs) && rawUpTs > 0 ? rawUpTs : 0;
+    const decTs = Number.isFinite(rawDecTs) && rawDecTs > 0 ? rawDecTs : 0;
+    const baseTs = Math.max(upTs, decTs);
+    const elapsed = baseTs > 0 ? now - baseTs : 0;
     if (elapsed > TIME_DECAY_MS) {
       const decay = Math.pow(0.5, elapsed / HALF_LIFE_MS);
       rec.alpha = Number((rec.alpha * decay + 4 * (1 - decay)).toFixed(3));
       rec.beta = Number((rec.beta * decay + 1 * (1 - decay)).toFixed(3));
       if (persistTs) {
-        rec.updatedAt = nowIso;
+        rec.decayedAt = nowIso;
       }
       modified = true;
     }
@@ -500,13 +504,13 @@ function applyTimeDecayReadOnly(state) {
  * @param {object} state
  * @returns {object}
  */
-function applyTimeDecayMut(state) {
+function applyTimeDecayMut(state, nowMs = Date.now()) {
   if (!isPlainObject(state) || !isPlainObject(state.priors)) {
     return createInitialState();
   }
   ensureV4StateCollections(state);
-  const now = Date.now();
-  const nowIso = new Date().toISOString();
+  const now = Number.isFinite(Number(nowMs)) && Number(nowMs) > 0 ? Number(nowMs) : Date.now();
+  const nowIso = new Date(now).toISOString();
   decayBucketInPlace(state.priors, now, nowIso, true);
   decayBucketInPlace(state.tierPriors, now, nowIso, true);
   decayBucketInPlace(state.gradePriors, now, nowIso, true);
@@ -553,6 +557,9 @@ function applyBetaOutcomeUpdate(prior, {
     prior.failures = (prior.failures || 0) + 1;
   }
   prior.updatedAt = nowIso;
+  if (Object.hasOwn(prior, 'decayedAt')) {
+    delete prior.decayedAt;
+  }
 
   // Smooth sliding-window decay so priors adapt quickly to recent codebase changes
   if (prior.alpha + prior.beta > 50) {
@@ -659,7 +666,7 @@ export function recordModelOutcome(opts = {}) {
       ? rawState
       : createInitialState();
     pruneDynamicPriorMapsInPlace(baseRaw, nowMs);
-    const state = applyTimeDecayMut(baseRaw);
+    const state = applyTimeDecayMut(baseRaw, nowMs);
     state.version = '4.2';
 
     const now = new Date(nowMs).toISOString();
@@ -1262,11 +1269,12 @@ export function recordFileFragility(opts = {}) {
   ensureCacheDir();
 
   const updatedState = updateJsonAtomicSync(getPriorsFile(), createInitialState, (rawState) => {
-    const state = applyTimeDecayMut(
-      (isPlainObject(rawState) && isPlainObject(rawState.priors))
-        ? rawState
-        : createInitialState()
-    );
+    const nowMs = Date.now();
+    const baseRaw = (isPlainObject(rawState) && isPlainObject(rawState.priors))
+      ? rawState
+      : createInitialState();
+    pruneDynamicPriorMapsInPlace(baseRaw, nowMs);
+    const state = applyTimeDecayMut(baseRaw, nowMs);
 
     if (!isPlainObject(state.fileFragility)) {
       state.fileFragility = {};
@@ -1304,7 +1312,10 @@ export function recordFileFragility(opts = {}) {
       if (est > 0) item.linesCount = est;
     }
 
-    item.updatedAt = new Date().toISOString();
+    item.updatedAt = new Date(nowMs).toISOString();
+    if (Object.hasOwn(item, 'decayedAt')) {
+      delete item.decayedAt;
+    }
     state.updatedAt = item.updatedAt;
 
     const fragKeys = Object.keys(state.fileFragility);
