@@ -431,6 +431,7 @@ async function animateMapCamera(cdp, framesDir, startIdx, {
 }
 
 export function selectHubNodeInPage(hubId) {
+  if (typeof pgState === 'undefined' || !pgState) return null;
   const node = pgState.nodeById?.get(hubId) || pgState.nodes?.[0];
   if (!node) return null;
   if (typeof pgSelectNodeById === 'function') pgSelectNodeById(node.id);
@@ -438,7 +439,10 @@ export function selectHubNodeInPage(hubId) {
   const sy = (node.y - pgState.camY) * pgState.camScale + pgState.height / 2;
   if (typeof pgUpdateHoverTooltip === 'function') pgUpdateHoverTooltip(node, sx, sy);
   if (typeof pgDrawGraph === 'function') pgDrawGraph();
-  const canvasRect = document.getElementById('projectGraphCanvas')?.getBoundingClientRect();
+  const canvasRect =
+    typeof document !== 'undefined'
+      ? document.getElementById('projectGraphCanvas')?.getBoundingClientRect()
+      : null;
   return {
     x: (canvasRect?.left || 0) + sx,
     y: (canvasRect?.top || 0) + sy,
