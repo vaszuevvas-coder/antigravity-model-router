@@ -485,7 +485,7 @@ export function buildSubtitleTimeline(alignedSegments) {
 export function buildAtempoFilters(rawRatio) {
   const ratio = Number(rawRatio);
   if (!Number.isFinite(ratio) || ratio <= 0) return [];
-  if (Math.abs(ratio - 1.0) <= 0.015) return [];
+  if (Math.abs(Number(ratio.toFixed(4)) - 1.0) < 0.00045) return [];
   const filters = [];
   let rem = ratio;
   while (rem > 2.0) {
@@ -496,10 +496,25 @@ export function buildAtempoFilters(rawRatio) {
     filters.push('atempo=0.5000');
     rem /= 0.5;
   }
-  if (Math.abs(rem - 1.0) > 0.005) {
-    filters.push(`atempo=${rem.toFixed(4)}`);
+  const roundedRem = Number(rem.toFixed(4));
+  if (Math.abs(roundedRem - 1.0) >= 0.00045) {
+    filters.push(`atempo=${roundedRem.toFixed(4)}`);
   }
   return filters;
+}
+
+function computeAppliedAtempo(filters) {
+  if (!Array.isArray(filters) || filters.length === 0) return 1.0;
+  let product = 1.0;
+  for (const f of filters) {
+    const val = Number(String(f || '').replace(/^atempo=/i, ''));
+    if (Number.isFinite(val) && val > 0) product *= val;
+  }
+  return product > 0 ? product : 1.0;
+}
+
+function resolveEffectiveAtempo(rawRatio) {
+  return computeAppliedAtempo(buildAtempoFilters(rawRatio));
 }
 
 /**
@@ -523,12 +538,17 @@ export function buildMasterAudioWav({ alignedSegments, chapters, sfxCues, lyriaR
   if (isSingleTake) {
     const mono = alignedSegments[0];
     const cleanWav = path.join(tmpDir, 'monologue-48k.wav');
-    const trimDur = Math.max(0.5, (mono.monologueTrimEndSec - mono.monologueTrimStartSec) / Math.max(0.5, mono.atempo || 1));
-    const fadeOutStart = Math.max(0.05, trimDur - 0.04);
+    const atempoFilters = buildAtempoFilters(mono.atempo);
+    const appliedAtempo = computeAppliedAtempo(atempoFilters);
+    const insertSec = Number.isFinite(mono.monologueInsertSec) ? mono.monologueInsertSec : 0.12;
+    const rawTrimDur = Math.max(0.5, mono.monologueTrimEndSec - mono.monologueTrimStartSec);
+    const actualDur = rawTrimDur / appliedAtempo;
+    const boundedDur = Math.min(actualDur, Math.max(0.09, DURATION_SEC - insertSec));
+    const fadeOutStart = Math.max(0.05, boundedDur - 0.04);
     const filters = [
       `atrim=start=${mono.monologueTrimStartSec.toFixed(3)}:end=${mono.monologueTrimEndSec.toFixed(3)}`,
       'asetpts=PTS-STARTPTS',
-      ...buildAtempoFilters(mono.atempo),
+      ...atempoFilters,
       `afade=t=in:st=0:d=0.02`,
       `afade=t=out:st=${fadeOutStart.toFixed(3)}:d=0.04`,
       ...voiceEqChain,
@@ -541,7 +561,6 @@ export function buildMasterAudioWav({ alignedSegments, chapters, sfxCues, lyriaR
     ], { stdio: 'ignore', timeout: 60000, windowsHide: true });
 
     const samples = decodeMonoWavSamples(fs.readFileSync(cleanWav));
-    const insertSec = Number.isFinite(mono.monologueInsertSec) ? mono.monologueInsertSec : 0.12;
     const startSample = Math.max(0, Math.round(insertSec * SAMPLE_RATE));
     for (let i = 0; i < samples.length && startSample + i < totalSamples; i++) {
       voiceTrack[startSample + i] += samples[i] * 1.18;
@@ -764,7 +783,7 @@ export function buildMasterAudioWav({ alignedSegments, chapters, sfxCues, lyriaR
   return analyzeWavBufferAcousticMetrics(stereoWav);
 }
 
-function buildShortsHtml({ version, chapters, subtitles, clips }) {
+export function buildShortsHtml({ version, chapters, subtitles, clips }) {
   const pad4 = (n) => String(Math.max(1, n)).padStart(4, '0');
   const mapFiles = clips.map?.filesMeta || { fileNodes: 188, fileEdges: 419 };
 
@@ -1059,7 +1078,7 @@ function buildShortsHtml({ version, chapters, subtitles, clips }) {
       </div>
 
       <!-- SCENE 0: HOOK -->
-      <section class="scene" id="scene0" data-start="${chapters[0].start.toFixed(2)}" data-duration="${(chapters[0].end - chapters[0].start).toFixed(2)}">
+      <section class="scene scene-view" id="scene0" data-scene="0" data-start="${chapters[0].start.toFixed(2)}" data-duration="${(chapters[0].end - chapters[0].start).toFixed(2)}">
         <div class="s0-wrap">
           <div class="kicker">⚠ Недельная квота ИИ</div>
           <div class="quota-ring-box" id="s0RingBox">
@@ -1082,7 +1101,7 @@ function buildShortsHtml({ version, chapters, subtitles, clips }) {
       </section>
 
       <!-- SCENE 1: PAIN -->
-      <section class="scene" id="scene1" data-start="${chapters[1].start.toFixed(2)}" data-duration="${(chapters[1].end - chapters[1].start).toFixed(2)}">
+      <section class="scene scene-view" id="scene1" data-scene="1" data-start="${chapters[1].start.toFixed(2)}" data-duration="${(chapters[1].end - chapters[1].start).toFixed(2)}">
         <div class="s1-wrap">
           <div class="kicker">Почему падает код и лимит</div>
           <h2 class="h2-title">Тяжёлая модель <span>грузит всё подряд</span></h2>
@@ -1104,7 +1123,7 @@ function buildShortsHtml({ version, chapters, subtitles, clips }) {
       </section>
 
       <!-- SCENE 2: SOLUTION 1 (GLASS_TEAL COCKPIT) -->
-      <section class="scene" id="scene2" data-start="${chapters[2].start.toFixed(2)}" data-duration="${(chapters[2].end - chapters[2].start).toFixed(2)}">
+      <section class="scene scene-view" id="scene2" data-scene="2" data-start="${chapters[2].start.toFixed(2)}" data-duration="${(chapters[2].end - chapters[2].start).toFixed(2)}">
         <div class="s2-wrap">
           <div class="kicker">Решение · 3D-триаж моделей</div>
           <h2 class="h2-title">Точная модель <span>и −35% токенов</span></h2>
@@ -1127,7 +1146,7 @@ function buildShortsHtml({ version, chapters, subtitles, clips }) {
       </section>
 
       <!-- SCENE 3: SOLUTION 2 (LIVE WEBGL2 MAP + <1 MS RAM) -->
-      <section class="scene" id="scene3" data-start="${chapters[3].start.toFixed(2)}" data-duration="${(chapters[3].end - chapters[3].start).toFixed(2)}">
+      <section class="scene scene-view" id="scene3" data-scene="3" data-start="${chapters[3].start.toFixed(2)}" data-duration="${(chapters[3].end - chapters[3].start).toFixed(2)}">
         <div class="s3-wrap">
           <div class="kicker">RAM-срезы &lt;1 мс · Карта связей</div>
           <h2 class="h2-title">Волна влияния <span>до первой правки</span></h2>
@@ -1160,7 +1179,7 @@ function buildShortsHtml({ version, chapters, subtitles, clips }) {
       </section>
 
       <!-- SCENE 4: PAYOFF + SEAMLESS LOOP -->
-      <section class="scene" id="scene4" data-start="${chapters[4].start.toFixed(2)}" data-duration="${(chapters[4].end - chapters[4].start).toFixed(2)}">
+      <section class="scene scene-view" id="scene4" data-scene="4" data-start="${chapters[4].start.toFixed(2)}" data-duration="${(chapters[4].end - chapters[4].start).toFixed(2)}">
         <div class="s4-wrap">
           <svg width="148" height="148" viewBox="0 0 128 128" id="s4Logo">
             <rect x="8" y="8" width="112" height="112" rx="24" fill="#0b1417" stroke="#2dd4bf" stroke-width="3.5"/>
@@ -1645,7 +1664,8 @@ export function alignShortsTimeline(rawTts, scriptSegments = SCRIPT_SEGMENTS, du
     const introLead = 0.12;
     const outroTail = 0.24;
     const maxWindow = Math.max(1.0, durationSec - introLead - outroTail);
-    const tempoRatio = rawSpeechSum <= maxWindow ? 1.0 : Math.min(1.42, rawSpeechSum / maxWindow);
+    const rawTempoRatio = rawSpeechSum <= maxWindow ? 1.0 : Math.min(1.42, rawSpeechSum / maxWindow);
+    const tempoRatio = resolveEffectiveAtempo(rawTempoRatio);
 
     const alignedSegments = scriptSegments.map((def, i) => {
       const tts = rawTts[i] || first;
@@ -1714,7 +1734,8 @@ export function alignShortsTimeline(rawTts, scriptSegments = SCRIPT_SEGMENTS, du
     const meta = trimmedMeta[i] || trimmedMeta[trimmedMeta.length - 1] || { trimmedDur: 1.0 };
     return acc + meta.trimmedDur;
   }, 0);
-  const tempoRatio = rawSpeechSum <= targetSpeechWindow ? 1.0 : Math.min(1.42, rawSpeechSum / targetSpeechWindow);
+  const rawTempoRatio = rawSpeechSum <= targetSpeechWindow ? 1.0 : Math.min(1.42, rawSpeechSum / targetSpeechWindow);
+  const tempoRatio = resolveEffectiveAtempo(rawTempoRatio);
 
   const alignedSegments = [];
   let cursorSec = introLead;
