@@ -90,7 +90,11 @@ function safeJsonForScript(obj) {
 
 function sanitizeOptionalScriptSrc(rawSrc = '') {
   const s = String(rawSrc || '').trim();
-  if (!s || /^(?:javascript|data|vbscript):/i.test(s)) return '';
+  if (!s) return '';
+  if (/[\u0000-\u001f\u007f]/.test(s)) return '';
+  const normalized = s.replace(/[\u0000-\u0020]+/g, '');
+  if (/^(?:javascript|data|vbscript|file):/i.test(normalized)) return '';
+  if (/^[a-z][a-z0-9+.-]*:/i.test(normalized) && !/^https?:\/\//i.test(normalized)) return '';
   return s;
 }
 
@@ -556,13 +560,19 @@ export function normalizeStoryboardIr(storyboard = {}) {
     const visualTypeRaw = String(s.visualType || s.contentType || '').trim().toLowerCase();
     const visualType = visualTypeRaw || inferBeatContentType(s);
     const fmt = s.format && FORMATS[s.format] ? s.format : defaultFmt;
-    const rawSfx = Array.isArray(s.sfxCues) ? s.sfxCues : (Array.isArray(s.sfx) ? s.sfx : []);
+    const rawSfx = Array.isArray(s.sfxCues) && s.sfxCues.length > 0
+      ? s.sfxCues
+      : (Array.isArray(s.sfx) ? s.sfx : []);
     const sfxCues = rawSfx.map((cue, cIdx) => {
       if (typeof cue === 'string') {
         return { offsetSec: round(cIdx * 0.4, 3), type: cue, kind: cue, label: `${s.id || `scene-${idx}`}_${cIdx}` };
       }
+      const hasOffset = cue?.offsetSec !== undefined && cue?.offsetSec !== null && cue?.offsetSec !== '' && Number.isFinite(Number(cue.offsetSec));
+      const hasTime = cue?.timeSec !== undefined && cue?.timeSec !== null && cue?.timeSec !== '' && Number.isFinite(Number(cue.timeSec));
       return {
-        offsetSec: Number.isFinite(Number(cue?.offsetSec)) ? Number(cue.offsetSec) : Math.max(0, Number(cue?.timeSec) - startSec || 0),
+        offsetSec: hasOffset
+          ? Math.max(0, Number(cue.offsetSec))
+          : (hasTime ? round(Math.max(0, Number(cue.timeSec) - startSec), 3) : 0),
         type: String(cue?.type || cue?.kind || 'pop_out'),
         kind: cue?.kind ? String(cue.kind) : undefined,
         label: String(cue?.label || `${s.id || `scene-${idx}`}_${cIdx}`),
@@ -590,7 +600,7 @@ export function normalizeStoryboardIr(storyboard = {}) {
       title: String(s.title ?? onScreenText),
       voiceoverText,
       sfxCues,
-      sfx: Array.isArray(s.sfx) ? s.sfx : sfxCues,
+      sfx: sfxCues,
     };
   });
 
@@ -879,7 +889,9 @@ export function validateStoryboard(storyboard = {}, options = {}) {
 export function estimateStoryboardCostAndVram(storyboard = {}) {
   const meta = storyboard?.meta && typeof storyboard.meta === 'object' ? storyboard.meta : {};
   const fps = clamp(Math.round(Number(meta.fps) || 30), 12, 120);
-  const beats = Array.isArray(storyboard?.beats) ? storyboard.beats : [];
+  const beats = Array.isArray(storyboard?.scenes) && storyboard.scenes.length > 0
+    ? storyboard.scenes
+    : (Array.isArray(storyboard?.beats) ? storyboard.beats : []);
 
   let tier1BeatCount = 0;
   let tier2BeatCount = 0;
@@ -1383,7 +1395,19 @@ ${dataSfxTags}
       const anchorX = CFG.isPortrait ? 500 : 960;
       const anchorY = CFG.isPortrait ? 760 : 540;
       const shaderStates = new Map();
-      const _prevCam = { t: -1, lastT: -1, tx: 0, ty: 0 };
+
+      function evaluateCameraPoseAt(beat, sec) {
+        const localP = clamp((sec - beat.startSec) / Math.max(0.1, beat.durationSec), 0, 1);
+        const driftDx = Math.sin(sec * 2.1) * 6;
+        const driftDy = Math.cos(sec * 1.6) * 4;
+        const driftDz = Math.sin(sec * 1.3) * 0.01;
+        const z = Math.max(1.0, lerp(1.0, beat.maxZoom, easeInOutCubic(clamp(localP / 0.65, 0, 1))) + driftDz);
+        const tx = clamp(anchorX - beat.targetX * z + driftDx, CFG.width * (1 - z), 0);
+        const ty = clamp(anchorY - beat.targetY * z + driftDy, CFG.height * (1 - z), 0);
+        const rx = lerp(beat.rotateX, 0, easeOutCubic(localP));
+        const ry = lerp(beat.rotateY, 0, easeOutCubic(localP));
+        return { localP, z, tx, ty, rx, ry };
+      }
 
       function projectStagePointToHud(sx, sy, z, tx, ty) {
         if (anchorPinEl && rootEl) {
@@ -1555,19 +1579,37 @@ ${dataSfxTags}
             break;
           }
         }
+        const activeLocalT = clamp(t - activeBeat.startSec, 0, activeBeat.durationSec);
+        const activeTr = activeBeat.transitionType || 'cross-scale';
+        const transitionDur = Math.min(0.25, Math.max(0.05, activeBeat.durationSec));
+        const inTransitionWindow = activeBeat.idx > 0 && activeTr !== 'cut' && activeLocalT < transitionDur;
+        const activeRawFade = easeOutCubic(activeLocalT / transitionDur);
+
         beatEls.forEach((el, idx) => {
           const b = CFG.beats[idx];
           if (!b) return;
-          const isActive = b.id === activeBeat.id;
-          const localT = clamp(t - b.startSec, 0, b.durationSec);
-          const rawFade = easeOutCubic(localT / 0.25);
-          const fadeIn = idx === 0 ? clamp(0.4 + 0.6 * rawFade, 0, 1) : rawFade;
-          if (!isActive) {
+          const isActive = idx === activeBeat.idx;
+          const isOutgoing = inTransitionWindow && idx === activeBeat.idx - 1;
+          if (!isActive && !isOutgoing) {
             el.style.opacity = '0';
             el.style.clipPath = 'none';
+            el.style.zIndex = '0';
             return;
           }
+          if (isOutgoing) {
+            const outOpacity = activeTr === 'directional-wipe' ? 1 : clamp(1 - activeRawFade, 0, 1);
+            el.style.opacity = outOpacity.toFixed(3);
+            el.style.clipPath = 'none';
+            el.style.transform = 'translate3d(0, 0, 0)';
+            el.style.zIndex = '1';
+            applyBeatInternal(el, b, b.durationSec);
+            return;
+          }
+          const localT = clamp(t - b.startSec, 0, b.durationSec);
+          const rawFade = easeOutCubic(localT / transitionDur);
+          const fadeIn = idx === 0 ? clamp(0.4 + 0.6 * rawFade, 0, 1) : rawFade;
           const tr = b.transitionType || 'cross-scale';
+          el.style.zIndex = '2';
           if (tr === 'whip-pan') {
             el.style.opacity = fadeIn.toFixed(3);
             el.style.clipPath = 'none';
@@ -1592,30 +1634,25 @@ ${dataSfxTags}
           applyBeatInternal(el, b, localT);
         });
 
-        const localP = clamp((t - activeBeat.startSec) / Math.max(0.1, activeBeat.durationSec), 0, 1);
-        const driftDx = Math.sin(t * 2.1) * 6;
-        const driftDy = Math.cos(t * 1.6) * 4;
-        const driftDz = Math.sin(t * 1.3) * 0.01;
-        const z = Math.max(1.0, lerp(1.0, activeBeat.maxZoom, easeInOutCubic(clamp(localP / 0.65, 0, 1))) + driftDz);
-        const tx = clamp(anchorX - activeBeat.targetX * z + driftDx, CFG.width * (1 - z), 0);
-        const ty = clamp(anchorY - activeBeat.targetY * z + driftDy, CFG.height * (1 - z), 0);
-        const rx = lerp(activeBeat.rotateX, 0, easeOutCubic(localP));
-        const ry = lerp(activeBeat.rotateY, 0, easeOutCubic(localP));
+        const { localP, z, tx, ty, rx, ry } = evaluateCameraPoseAt(activeBeat, t);
         const tilt = (rx !== 0 || ry !== 0) ? \` perspective(1400px) rotateX(\${rx.toFixed(2)}deg) rotateY(\${ry.toFixed(2)}deg)\` : '';
         cameraEl.style.transform = \`translate3d(\${tx.toFixed(2)}px, \${ty.toFixed(2)}px, 0) scale(\${z.toFixed(4)})\${tilt}\`;
         const dtFrame = 1 / Math.max(12, CFG.fps || 30);
-        if (_prevCam.t >= 0 && _prevCam.lastT >= 0 && Math.abs(t - _prevCam.lastT) > 1e-4) {
-          const dt = Math.max(dtFrame, Math.abs(t - _prevCam.lastT));
-          const vPx = Math.hypot(tx - _prevCam.tx, ty - _prevCam.ty) / dt;
-          const blurPx = vPx > 1400 ? clamp((vPx - 1400) * 0.0025, 0, 2.5) : 0;
-          cameraEl.style.filter = blurPx > 0.2 ? \`blur(\${blurPx.toFixed(2)}px)\` : 'none';
+        const prevSec = t - dtFrame;
+        if (prevSec >= activeBeat.startSec - 1e-6) {
+          const clampedPrev = Math.max(activeBeat.startSec, prevSec);
+          const dt = t - clampedPrev;
+          if (dt > 1e-4) {
+            const prevPose = evaluateCameraPoseAt(activeBeat, clampedPrev);
+            const vPx = Math.hypot(tx - prevPose.tx, ty - prevPose.ty) / dt;
+            const blurPx = vPx > 1400 ? clamp((vPx - 1400) * 0.0025, 0, 2.5) : 0;
+            cameraEl.style.filter = blurPx > 0.2 ? \`blur(\${blurPx.toFixed(2)}px)\` : 'none';
+          } else {
+            cameraEl.style.filter = 'none';
+          }
         } else {
           cameraEl.style.filter = 'none';
         }
-        _prevCam.lastT = t;
-        _prevCam.t = t;
-        _prevCam.tx = tx;
-        _prevCam.ty = ty;
 
         if (activeBeat.showCursor) {
           const activeBeatEl = beatEls[activeBeat.idx];
@@ -1790,9 +1827,11 @@ export function compileStoryboardToTargets(storyboard = {}, { formats = ['16:9',
       });
     }
 
-    const beatSfx = Array.isArray(beat?.sfx) && beat.sfx.length
-      ? beat.sfx
-      : [{ offsetSec: 0.05, type: idx === 0 ? 'scene_impact' : 'pop_out', label: `beat_${idx}` }];
+    const beatSfx = Array.isArray(beat?.sfxCues) && beat.sfxCues.length
+      ? beat.sfxCues
+      : (Array.isArray(beat?.sfx) && beat.sfx.length
+        ? beat.sfx
+        : [{ offsetSec: 0.05, type: idx === 0 ? 'scene_impact' : 'pop_out', label: `beat_${idx}` }]);
     for (const s of beatSfx) {
       rawEvents.push({
         timeSec: round(startSec + Math.max(0, Number(s?.offsetSec) || 0), 3),
