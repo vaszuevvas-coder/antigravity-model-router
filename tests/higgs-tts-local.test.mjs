@@ -365,3 +365,146 @@ test('AUD-640 & AUD-718: isHiggsTtsServerAvailable requires 2xx, checks loaded!=
   assert.equal(badModels, false);
 });
 
+test('AUD-743: streaming 0xFFFFFFFF, truncated, odd-byte, and malformed-fmt WAV payloads fall through to ffmpeg', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'higgs-aud743-'));
+  const validWav = makeTestPcm16Wav(0.5);
+  try {
+    const buildStreamingWav = () => {
+      const b = Buffer.from(validWav);
+      b.writeUInt32LE(0xffffffff, 40); // streaming data chunk size
+      return b;
+    };
+    const buildTruncatedWav = () => {
+      // Header declares 48000 data bytes, but buffer only has 100 data bytes
+      const b = Buffer.alloc(44 + 100);
+      validWav.copy(b, 0, 0, 44 + 100);
+      b.writeUInt32LE(48000, 40);
+      return b;
+    };
+    const buildOddDataWav = () => {
+      const b = Buffer.alloc(45);
+      validWav.copy(b, 0, 0, 45);
+      b.writeUInt32LE(1, 40);
+      return b;
+    };
+    const buildShortFmtWav = () => {
+      const b = Buffer.from(validWav);
+      b.writeUInt32LE(8, 16); // fmt chunk sz < 16
+      return b;
+    };
+
+    const cases = [
+      ['streaming.wav', buildStreamingWav()],
+      ['truncated.wav', buildTruncatedWav()],
+      ['odd.wav', buildOddDataWav()],
+      ['short-fmt.wav', buildShortFmtWav()],
+    ];
+
+    for (const [name, badBuf] of cases) {
+      let ffmpegCalls = 0;
+      const res = await synthesizeHiggsV3Segment({
+        text: 'Проверка целостности WAV',
+        outWavPath: path.join(tmpDir, name),
+        fetchImpl: async () => new Response(badBuf, { status: 200 }),
+        execFileSyncImpl: (cmd, args) => {
+          if (cmd === 'ffmpeg') {
+            ffmpegCalls++;
+            fs.writeFileSync(args[args.length - 1], validWav);
+          }
+          return '';
+        },
+      });
+      assert.equal(ffmpegCalls, 1, `${name} must not bypass ffmpeg normalization`);
+      assert.ok(res.durationSec > 0.4);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AUD-744: 0-duration output throws and unlinks file, ffprobe uses abs path and isolated timeout, and 44-byte WAV misses cache', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'higgs-aud744-'));
+  const validWav = makeTestPcm16Wav(0.6);
+  const emptyHeaderOnlyWav = makeTestPcm16Wav(0);
+  assert.equal(emptyHeaderOnlyWav.length, 44);
+  try {
+    // 1. 0-duration output must unlink absOutWav and throw so auto-fallback triggers
+    const outZero = path.join(tmpDir, 'zero.wav');
+    const probeCalls = [];
+    await assert.rejects(
+      () => synthesizeHiggsV3Segment({
+        text: 'Пустой ответ сервера',
+        outWavPath: outZero,
+        timeoutMs: 240000,
+        fetchImpl: async () => new Response(emptyHeaderOnlyWav, { status: 200 }),
+        execFileSyncImpl: (cmd, args, opts) => {
+          if (cmd === 'ffmpeg') {
+            fs.writeFileSync(args[args.length - 1], emptyHeaderOnlyWav);
+            return '';
+          }
+          if (cmd === 'ffprobe') {
+            probeCalls.push({ args, opts });
+            return '0\n';
+          }
+          return '';
+        },
+      }),
+      /empty or undecodable audio/i
+    );
+    assert.equal(fs.existsSync(outZero), false, '0-duration output file must be unlinked on failure');
+    assert.equal(probeCalls.length, 1, 'ffprobe fallback should run once');
+    assert.equal(probeCalls[0].args[probeCalls[0].args.length - 1], path.resolve(outZero), 'ffprobe must receive resolved absolute path');
+    assert.equal(probeCalls[0].opts?.timeout, 10000, 'ffprobe must not inherit Higgs 240000ms timeoutMs');
+
+    // 2. Explicit ffprobeTimeoutMs is honored when provided
+    const outProbeOk = path.join(tmpDir, 'probe-ok.wav');
+    const customProbeCalls = [];
+    const okRes = await synthesizeHiggsV3Segment({
+      text: 'Тест ffprobeTimeoutMs',
+      outWavPath: outProbeOk,
+      timeoutMs: 240000,
+      ffprobeTimeoutMs: 4321,
+      fetchImpl: async () => new Response(emptyHeaderOnlyWav, { status: 200 }),
+      execFileSyncImpl: (cmd, args, opts) => {
+        if (cmd === 'ffmpeg') {
+          fs.writeFileSync(args[args.length - 1], emptyHeaderOnlyWav);
+          return '';
+        }
+        if (cmd === 'ffprobe') {
+          customProbeCalls.push({ args, opts });
+          return '0.75\n';
+        }
+        return '';
+      },
+    });
+    assert.equal(okRes.durationSec, 0.75);
+    assert.equal(customProbeCalls[0].opts?.timeout, 4321);
+
+    // 3. Cache must reject a 44-byte header-only WAV (requires size > 44)
+    let fetchCount = 0;
+    const mockFetch = async () => {
+      fetchCount++;
+      return new Response(validWav, { status: 200 });
+    };
+    const first = await synthesizeHiggsRussianVoiceover(
+      [{ id: 'c1', ttsText: 'Проверка кэша сорок четыре байта.' }],
+      tmpDir,
+      { fetchImpl: mockFetch, quiet: true }
+    );
+    assert.equal(fetchCount, 1);
+    assert.equal(first[0].cached, false);
+
+    fs.writeFileSync(first[0].audioPath, emptyHeaderOnlyWav);
+    assert.equal(fs.statSync(first[0].audioPath).size, 44);
+    const second = await synthesizeHiggsRussianVoiceover(
+      [{ id: 'c1', ttsText: 'Проверка кэша сорок четыре байта.' }],
+      tmpDir,
+      { fetchImpl: mockFetch, quiet: true }
+    );
+    assert.equal(fetchCount, 2, '44-byte empty WAV must NOT be treated as a cache hit');
+    assert.equal(second[0].cached, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

@@ -281,14 +281,14 @@ function isCanonicalPcm16Mono24kWav(buf) {
     const id = buf.toString('ascii', pos, pos + 4);
     const sz = buf.readUInt32LE(pos + 4);
     const body = pos + 8;
-    if (id === 'fmt ' && body + 16 <= buf.length) {
+    if (id === 'fmt ' && sz >= 16 && body + 16 <= buf.length) {
       hasFmt = true;
       audioFormat = buf.readUInt16LE(body);
       channels = buf.readUInt16LE(body + 2);
       sampleRate = buf.readUInt32LE(body + 4);
       bitsPerSample = buf.readUInt16LE(body + 14);
     } else if (id === 'data') {
-      hasData = body < buf.length && sz > 0;
+      hasData = sz >= 2 && (sz % 2) === 0 && sz <= (buf.length - body);
       break;
     }
     pos = body + sz + (sz % 2);
@@ -425,17 +425,24 @@ export async function synthesizeHiggsV3Segment(rawOpts = {}) {
   const rawBounds = detectHiggsWavSpeechBoundsMs(wavBuf);
   let durationSec = rawBounds.durationMs > 0 ? rawBounds.durationMs / 1000 : 0;
   if (durationSec <= 0) {
-    try { durationSec = probeAudioDurationSec(outWavPath, opts); } catch {}
+    try {
+      durationSec = probeAudioDurationSec(absOutWav, {
+        execFileSyncImpl: execImpl,
+        ffprobeTimeoutMs: opts.ffprobeTimeoutMs,
+      });
+    } catch {}
+  }
+  if (!(durationSec > 0)) {
+    try { fs.unlinkSync(absOutWav); } catch {}
+    throw new Error(`Higgs TTS produced empty or undecodable audio (durationSec=0): ${absOutWav}`);
   }
   const bounds = rawBounds.durationMs > 0
     ? rawBounds
-    : (durationSec > 0
-        ? {
-            durationMs: Math.round(durationSec * 1000),
-            speechStartMs: 0,
-            speechEndMs: Math.round(durationSec * 1000),
-          }
-        : rawBounds);
+    : {
+        durationMs: Math.round(durationSec * 1000),
+        speechStartMs: 0,
+        speechEndMs: Math.round(durationSec * 1000),
+      };
 
   return {
     engine: 'higgs-audio-v3',
@@ -488,7 +495,7 @@ export async function synthesizeHiggsRussianVoiceover(segments, outDir, rawOpts 
     if (!options.refreshTts && fs.existsSync(wavPath) && fs.existsSync(metaPath)) {
       try {
         const wavStat = fs.statSync(wavPath);
-        if (wavStat.size >= 44) {
+        if (wavStat.size > 44) {
           const cachedMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
           if (cachedMeta && Array.isArray(cachedMeta.words) && cachedMeta.durationSec > 0) {
             results.push({ ...cachedMeta, audioPath: wavPath, cached: true });

@@ -313,7 +313,7 @@ export const SCENES_SPEC = [
     cursorScript: [
       { startP: 0.18, endP: 0.34, targetRect: 'cockpit:langEnBtn', pointer: true, click: true, badge: 'ЛКМ · EN', arc: -55, sfx: 'ui_toggle', nextStateKey: 'cockpit_settings_en' },
       { startP: 0.44, endP: 0.58, targetRect: 'cockpit:langRuBtn', pointer: true, click: true, badge: 'ЛКМ · RU', arc: -40, sfx: 'magnetic_snap', nextStateKey: 'cockpit_tab_settings' },
-      { startP: 0.68, endP: 0.86, targetRect: 'cockpit:panelUiScaleBtn', pointer: true, click: true, badge: 'Масштаб · 115%', arc: -70, sfx: 'pop', nextStateKey: 'cockpit_scale_115' },
+      { startP: 0.68, endP: 0.86, targetRect: 'cockpit:panelUiScaleBtn', pointer: true, click: true, badge: 'Масштаб · 115%', arc: -70, sfx: 'card_in', nextStateKey: 'cockpit_scale_115' },
     ],
     callouts: [
       { startP: 0.28, endP: 0.68, targetRect: 'cockpit:settingsLanguageGroup', offset: { x: -250, y: -70 }, label: 'Живой перевод без рестарта', accent: '#2dd4bf' },
@@ -347,7 +347,7 @@ export const SCENES_SPEC = [
     ],
     cursorScript: [
       { startP: 0.14, endP: 0.28, targetRect: 'cockpit:smartComposerInput', pointer: true, click: true, badge: 'ЛКМ · Композер', arc: -60, sfx: 'click', nextStateKey: 'cockpit_composer_step1' },
-      { startP: 0.38, endP: 0.54, targetRect: 'cockpit:composerChipsRow', pointer: true, click: true, badge: 'Ghost Text · <5 мс', arc: -40, sfx: 'glass_ping', nextStateKey: 'cockpit_composer_ghost' },
+      { startP: 0.38, endP: 0.54, targetRect: 'cockpit:composerChipsRow', pointer: true, click: true, badge: 'Ghost Text · <5 мс', arc: -40, sfx: 'data_count', nextStateKey: 'cockpit_composer_ghost' },
       { startP: 0.66, endP: 0.84, targetRect: 'cockpit:btnToggleComposerGrill', pointer: true, click: true, badge: 'ЛКМ · Grill-Me ON', arc: -50, sfx: 'magnetic_snap', nextStateKey: 'cockpit_composer_grill' },
     ],
     callouts: [
@@ -376,11 +376,7 @@ export const SCENES_SPEC = [
       { atP: 0.68, zoom: 1.28, x: 1360, y: 530, anchorX: 1220, anchorY: 540, tiltX: 0, tiltY: 0 },
       { atP: 1.0, zoom: 1.0, x: 960, y: 540, anchorX: 960, anchorY: 540, tiltX: 0, tiltY: 0 },
     ],
-    cursorScript: [
-      { startP: 0.26, endP: 0.44, stagePoint: { x: 420, y: 420 }, pointer: true, click: true, badge: 'S/M · Hydrogen', arc: -60, sfx: 'pop' },
-      { startP: 0.52, endP: 0.70, stagePoint: { x: 960, y: 520 }, pointer: true, click: true, badge: 'L · Orchestrator (−24%)', arc: -55, sfx: 'chime' },
-      { startP: 0.76, endP: 0.92, stagePoint: { x: 1490, y: 610 }, pointer: true, click: true, badge: 'XL · Swarm Worktrees', arc: -50, sfx: 'success' },
-    ],
+    cursorScript: [],
     callouts: [
       { startP: 0.45, endP: 0.95, stagePoint: { x: 960, y: 310 }, offset: { x: 0, y: -115 }, label: 'Breadth × Depth × Risk', accent: '#f59e0b' },
     ],
@@ -436,7 +432,7 @@ export const SCENES_SPEC = [
     ],
     cursorScript: [
       { startP: 0.24, endP: 0.42, targetRect: 'map:pgLevelFilesBtn', pointer: true, click: true, badge: 'ЛКМ · Файлы', arc: -65, sfx: 'magnetic_snap', nextStateKey: 'map_files_wide' },
-      { startP: 0.56, endP: 0.78, targetRect: 'map:hubNodeScreen', pointer: true, click: true, badge: 'config.ts · 66 вх.', arc: -55, sfx: 'glass_ping', nextStateKey: 'map_files_hub_tooltip' },
+      { startP: 0.56, endP: 0.78, targetRect: 'map:hubNodeScreen', pointer: true, click: true, badge: 'config.ts · 66 вх.', arc: -55, sfx: 'data_count', nextStateKey: 'map_files_hub_tooltip' },
     ],
     callouts: [
       { startP: 0.62, endP: 0.96, targetRect: 'map:hubNodeScreen', offset: { x: 240, y: -110 }, label: 'packages/vite/src/node/config.ts', accent: '#2dd4bf' },
@@ -464,7 +460,7 @@ export const SCENES_SPEC = [
     ],
     cursorScript: [
       { startP: 0.18, endP: 0.34, targetRect: 'map:pgLensBlastBtn', pointer: true, click: true, badge: 'ЛКМ · Blast & Diff', arc: -60, sfx: 'sub_drop', nextStateKey: 'map_lens_blast' },
-      { startP: 0.60, endP: 0.80, targetRect: 'map:pgAddBlastWaveToCart', pointer: true, click: true, badge: 'ЛКМ · Волну в пакет', arc: -70, sfx: 'success', nextStateKey: 'map_blast_cart' },
+      { startP: 0.60, endP: 0.80, targetRect: 'map:pgAddBlastWaveToCart', pointer: true, click: true, badge: 'ЛКМ · Волну в пакет', arc: -70, sfx: 'shimmer', nextStateKey: 'map_blast_cart' },
     ],
     callouts: [
       { startP: 0.36, endP: 0.70, stagePoint: { x: 640, y: 520 }, offset: { x: -160, y: -140 }, label: 'Транзитивная волна 1–3 хопа', accent: '#f59e0b' },
@@ -498,7 +494,7 @@ export const SCENES_SPEC = [
     cursorScript: [
       { startP: 0.14, endP: 0.28, targetRect: 'map:pgLensCyclesBtn', pointer: true, click: true, badge: 'ЛКМ · 23 цикла', arc: -50, sfx: 'click', nextStateKey: 'map_lens_cycles' },
       { startP: 0.44, endP: 0.58, targetRect: 'map:pgLensHotspotsBtn', pointer: true, click: true, badge: 'ЛКМ · Hotspots', arc: -40, sfx: 'ui_toggle', nextStateKey: 'map_lens_hotspots' },
-      { startP: 0.72, endP: 0.86, targetRect: 'map:pgLensPathBtn', pointer: true, click: true, badge: 'ЛКМ · Путь A→B', arc: -45, sfx: 'chime', nextStateKey: 'map_lens_path' },
+      { startP: 0.72, endP: 0.86, targetRect: 'map:pgLensPathBtn', pointer: true, click: true, badge: 'ЛКМ · Путь A→B', arc: -45, sfx: 'shimmer', nextStateKey: 'map_lens_path' },
     ],
     callouts: [
       { startP: 0.25, endP: 0.58, stagePoint: { x: 760, y: 540 }, offset: { x: 0, y: 150 }, label: '23 цикла импортов в Vite', accent: '#ef4444' },
@@ -528,7 +524,7 @@ export const SCENES_SPEC = [
       { atP: 1.0, zoom: 1.0, x: 960, y: 540, anchorX: 960, anchorY: 540, tiltX: 0, tiltY: 0 },
     ],
     cursorScript: [
-      { startP: 0.14, endP: 0.28, targetRect: 'map:pgLevelSymbolsBtn', pointer: true, click: true, badge: 'ЛКМ · AST Символы', arc: -50, sfx: 'glass_ping', nextStateKey: 'map_symbols_zoom' },
+      { startP: 0.14, endP: 0.28, targetRect: 'map:pgLevelSymbolsBtn', pointer: true, click: true, badge: 'ЛКМ · AST Символы', arc: -50, sfx: 'data_count', nextStateKey: 'map_symbols_zoom' },
       { startP: 0.56, endP: 0.74, targetRect: 'map:pgToggleWebglBtn', pointer: true, click: true, badge: 'ЛКМ · WebGL2 1.5k', arc: -60, sfx: 'magnetic_snap', nextStateKey: 'map_mega_1500' },
     ],
     callouts: [
@@ -560,7 +556,7 @@ export const SCENES_SPEC = [
     ],
     cursorScript: [
       { startP: 0.12, endP: 0.26, targetRect: 'cockpit:fullTabBtnHardware', pointer: true, click: true, badge: 'ЛКМ · ПК', arc: -50, sfx: 'click', nextStateKey: 'cockpit_tab_hardware' },
-      { startP: 0.38, endP: 0.54, targetRect: 'cockpit:ramLiveUnitCard', pointer: true, click: false, badge: 'ram_slice · 1.0 мс', arc: -45, sfx: 'pop' },
+      { startP: 0.76, endP: 0.90, targetRect: 'cockpit:ramLiveUnitCard', pointer: true, click: false, badge: 'ram_slice · 1.0 мс', arc: -45, sfx: 'card_in' },
     ],
     callouts: [
       { startP: 0.42, endP: 0.92, targetRect: 'cockpit:ramLiveUnitCard', offset: { x: -240, y: 120 }, label: 'Точный AST-срез за 1.0 мс (0 лишних строк)', accent: '#14b8a6' },
@@ -588,7 +584,7 @@ export const SCENES_SPEC = [
     ],
     cursorScript: [
       { startP: 0.18, endP: 0.36, targetRect: 'cockpit:cpuLiveUnitCard', pointer: true, click: false, badge: 'BM25F + Reranker', arc: -50 },
-      { startP: 0.56, endP: 0.74, targetRect: 'cockpit:hwEnginesSectionBtn', pointer: true, click: true, badge: 'ЛКМ · Движки 9/9', arc: -55, sfx: 'ui_toggle', nextStateKey: 'cockpit_hw_engines' },
+      { startP: 0.78, endP: 0.90, targetRect: 'cockpit:hwEnginesSectionBtn', pointer: true, click: true, badge: 'ЛКМ · Движки 9/9', arc: -55, sfx: 'ui_toggle', nextStateKey: 'cockpit_hw_engines' },
     ],
     callouts: [
       { startP: 0.62, endP: 0.94, targetRect: 'cockpit:hwEnginesSectionBtn', offset: { x: -270, y: -90 }, label: '0 VRAM · Cross-Reranker <15 мс', accent: '#f59e0b' },
@@ -615,8 +611,8 @@ export const SCENES_SPEC = [
       { atP: 1.0, zoom: 1.0, x: 960, y: 540, anchorX: 960, anchorY: 540, tiltX: 0, tiltY: 0 },
     ],
     cursorScript: [
-      { startP: 0.16, endP: 0.34, targetRect: 'cockpit:gpuLiveUnitCard', pointer: true, click: false, badge: 'Ollama · gemma4 + embed', arc: -50 },
-      { startP: 0.56, endP: 0.74, targetRect: 'cockpit:hwCalibrateBtn', pointer: true, click: true, badge: 'ЛКМ · Калибровка', arc: -45, sfx: 'success', nextStateKey: 'cockpit_tab_hardware' },
+      { startP: 0.16, endP: 0.32, targetRect: 'cockpit:gpuLiveUnitCard', pointer: true, click: false, badge: 'Ollama · gemma4 + embed', arc: -50 },
+      { startP: 0.76, endP: 0.90, targetRect: 'cockpit:hwCalibrateBtn', pointer: true, click: true, badge: 'ЛКМ · Калибровка', arc: -45, sfx: 'shimmer', nextStateKey: 'cockpit_tab_hardware' },
     ],
     callouts: [
       { startP: 0.42, endP: 0.92, targetRect: 'cockpit:gpuLiveUnitCard', offset: { x: -250, y: 120 }, label: 'Сжатие логов и RAG = 0 облачных токенов', accent: '#14b8a6' },
@@ -646,8 +642,8 @@ export const SCENES_SPEC = [
     ],
     cursorScript: [
       { startP: 0.16, endP: 0.32, targetRect: 'cockpit:gdFullBtnShield', pointer: true, click: true, badge: 'ЛКМ · Щит AgentShield', arc: -50, sfx: 'click', nextStateKey: 'cockpit_guard_shield' },
-      { startP: 0.48, endP: 0.64, targetRect: 'cockpit:smartBannerDoctorBtn', pointer: true, click: true, badge: 'ЛКМ · Стек и Доктор', arc: -45, sfx: 'glass_ping', nextStateKey: 'cockpit_guard_doctor' },
-      { startP: 0.76, endP: 0.90, targetRect: 'cockpit:btnFullGuardAuditAll', pointer: true, click: true, badge: 'ЛКМ · Проверить всё', arc: -40, sfx: 'success', nextStateKey: 'cockpit_vite_ws' },
+      { startP: 0.48, endP: 0.64, targetRect: 'cockpit:smartBannerDoctorBtn', pointer: true, click: true, badge: 'ЛКМ · Стек и Доктор', arc: -45, sfx: 'data_count', nextStateKey: 'cockpit_guard_doctor' },
+      { startP: 0.76, endP: 0.90, targetRect: 'cockpit:btnFullGuardAuditAll', pointer: true, click: true, badge: 'ЛКМ · Проверить всё', arc: -40, sfx: 'shimmer', nextStateKey: 'cockpit_vite_ws' },
     ],
     callouts: [
       { startP: 0.30, endP: 0.92, targetRect: 'cockpit:fullGuardRailWrap', offset: { x: -240, y: 145 }, label: '5-контурный Guard Dock', accent: '#10b981' },
@@ -676,8 +672,8 @@ export const SCENES_SPEC = [
       { atP: 1.0, zoom: 1.06, x: 960, y: 540, anchorX: 960, anchorY: 540, tiltX: 0, tiltY: 0 },
     ],
     cursorScript: [
-      { startP: 0.12, endP: 0.26, targetRect: 'cockpit:fullTabBtnBugs', pointer: true, click: true, badge: 'ЛКМ · Баги и откат', arc: -50, sfx: 'click', nextStateKey: 'cockpit_tab_bugs' },
-      { startP: 0.56, endP: 0.72, targetRect: 'cockpit:fullTabBtnMemory', pointer: true, click: true, badge: 'ЛКМ · Память SQLite', arc: -45, sfx: 'ui_toggle', nextStateKey: 'cockpit_tab_memory' },
+      { startP: 0.08, endP: 0.21, targetRect: 'cockpit:fullTabBtnBugs', pointer: true, click: true, badge: 'ЛКМ · Баги и откат', arc: -50, sfx: 'click', nextStateKey: 'cockpit_tab_bugs' },
+      { startP: 0.68, endP: 0.78, targetRect: 'cockpit:fullTabBtnMemory', pointer: true, click: true, badge: 'ЛКМ · Память SQLite', arc: -45, sfx: 'ui_toggle', nextStateKey: 'cockpit_tab_memory' },
     ],
     callouts: [
       { startP: 0.28, endP: 0.64, targetRect: 'cockpit:bugsMainCenter', offset: { x: -270, y: -60 }, label: 'Time-Machine + Circuit Breaker', accent: '#10b981' },
@@ -706,7 +702,7 @@ export const SCENES_SPEC = [
     ],
     cursorScript: [
       { startP: 0.14, endP: 0.30, targetRect: 'cockpit:safetyContoursBtn', pointer: true, click: true, badge: 'ЛКМ · 12 контуров', arc: -50, sfx: 'magnetic_snap', nextStateKey: 'cockpit_safety_open' },
-      { startP: 0.62, endP: 0.82, targetRect: 'cockpit:safetyPresetGroup', pointer: true, click: true, badge: 'Защита · Стандарт', arc: -45, sfx: 'chime' },
+      { startP: 0.62, endP: 0.82, targetRect: 'cockpit:safetyPresetGroup', pointer: true, click: true, badge: 'Защита · Стандарт', arc: -45, sfx: 'shimmer' },
     ],
     callouts: [
       { startP: 0.35, endP: 0.94, targetRect: 'cockpit:safetyContoursBtn', offset: { x: -270, y: -80 }, label: '59 барьеров + 15 скиллов', accent: '#10b981' },
@@ -735,11 +731,7 @@ export const SCENES_SPEC = [
       { atP: 0.92, zoom: 1.24, stagePoint: { x: 1500, y: 520 }, anchorX: 1380, anchorY: 540, tiltX: 0, tiltY: 0 },
       { atP: 1.0, zoom: 1.0, x: 960, y: 540, anchorX: 960, anchorY: 540, tiltX: 0, tiltY: 0 },
     ],
-    cursorScript: [
-      { startP: 0.18, endP: 0.34, stagePoint: { x: 410, y: 580 }, pointer: true, click: true, badge: 'Соло · Pro квота', arc: -55, sfx: 'pop' },
-      { startP: 0.48, endP: 0.64, stagePoint: { x: 960, y: 580 }, pointer: true, click: true, badge: 'Крупные репо 3k–25k', arc: -60, sfx: 'pop' },
-      { startP: 0.76, endP: 0.90, stagePoint: { x: 1510, y: 580 }, pointer: true, click: true, badge: 'Ultra + Swarm', arc: -55, sfx: 'success' },
-    ],
+    cursorScript: [],
     callouts: [],
   },
   {
@@ -765,11 +757,7 @@ export const SCENES_SPEC = [
       { atP: 0.48, zoom: 1.18, x: 960, y: 500, anchorX: 960, anchorY: 520, tiltX: 0, tiltY: 0 },
       { atP: 1.0, zoom: 1.0, x: 960, y: 540, anchorX: 960, anchorY: 540, tiltX: 0, tiltY: 0 },
     ],
-    cursorScript: [
-      { startP: 0.24, endP: 0.42, stagePoint: { x: 540, y: 420 }, pointer: true, click: true, badge: '0 npm deps', arc: -50, sfx: 'glass_ping' },
-      { startP: 0.54, endP: 0.72, stagePoint: { x: 1380, y: 420 }, pointer: true, click: true, badge: '127.0.0.1 + .env guard', arc: -55, sfx: 'click' },
-      { startP: 0.78, endP: 0.92, stagePoint: { x: 960, y: 690 }, pointer: true, click: true, badge: '82 test suites', arc: -45, sfx: 'chime' },
-    ],
+    cursorScript: [],
     callouts: [],
   },
   {
@@ -791,7 +779,7 @@ export const SCENES_SPEC = [
       { atP: 1.0, zoom: 1.0, x: 960, y: 540, anchorX: 960, anchorY: 540, tiltX: 0, tiltY: 0 },
     ],
     cursorScript: [
-      { startP: 0.30, endP: 0.56, stagePoint: { x: 960, y: 530 }, pointer: true, click: true, badge: 'Сравнение До / После', arc: -50, sfx: 'scan_sweep' },
+      { startP: 0.65, endP: 0.78, stagePoint: { x: 960, y: 530 }, pointer: true, click: true, badge: 'Сравнение До / После', arc: -50, sfx: 'zoom_out' },
     ],
     callouts: [],
   },
@@ -821,7 +809,7 @@ export const SCENES_SPEC = [
     ],
     cursorScript: [
       { startP: 0.42, endP: 0.58, targetRect: 'cockpit:checkPluginUpdateBtn', pointer: true, click: true, badge: 'ЛКМ · Обновление', arc: -55, sfx: 'click', nextStateKey: 'cockpit_update_toast' },
-      { startP: 0.68, endP: 0.86, targetRect: 'cockpit:openChangelogBtn', pointer: true, click: true, badge: 'ЛКМ · Что нового', arc: -40, sfx: 'glass_ping', nextStateKey: 'cockpit_changelog_modal' },
+      { startP: 0.68, endP: 0.86, targetRect: 'cockpit:openChangelogBtn', pointer: true, click: true, badge: 'ЛКМ · Что нового', arc: -40, sfx: 'data_count', nextStateKey: 'cockpit_changelog_modal' },
     ],
     callouts: [
       { startP: 0.56, endP: 0.94, targetRect: 'cockpit:checkPluginUpdateBtn', offset: { x: -290, y: -90 }, label: 'node install.js или Setup.exe', accent: '#14b8a6' },
@@ -844,7 +832,7 @@ export const SCENES_SPEC = [
       { atP: 1.0, zoom: 0.96, x: 960, y: 540, anchorX: 960, anchorY: 540, tiltX: 0, tiltY: 0 },
     ],
     cursorScript: [
-      { startP: 0.25, endP: 0.55, stagePoint: { x: 960, y: 690 }, pointer: true, click: true, badge: 'The Tunnel v4.11.3', arc: -50, sfx: 'success' },
+      { startP: 0.45, endP: 0.62, stagePoint: { x: 960, y: 690 }, pointer: true, click: true, badge: 'The Tunnel v4.11.3', arc: -50, sfx: 'shimmer' },
     ],
     callouts: [],
   },
@@ -870,9 +858,6 @@ const SCENE_SPOTLIGHTS_PRESETS = {
     { startP: 0.32, endP: 0.60, kicker: 'GHOST TEXT ИЗ RAM', value: '<5 мс', label: 'Подсказка прямо в поле ввода до отправки в облако', accent: '#2dd4bf', side: 'left' },
     { startP: 0.68, endP: 0.92, kicker: 'GRILL-ME РЕЖИМ', value: '0 догадок', label: 'Агент заранее уточняет развилки архитектуры', accent: '#f59e0b', side: 'left' },
   ],
-  s08: [
-    { startP: 0.42, endP: 0.72, kicker: 'ORCHESTRATOR (NEON)', value: '−24% квоты', label: 'План на Neon + точечные правки в Hydrogen', accent: '#2dd4bf', side: 'left' },
-  ],
   s09: [
     { startP: 0.26, endP: 0.58, kicker: 'QUOTAPACER V2', value: '5ч окно', label: 'Автоматическая страховка лимита подписки', accent: '#14b8a6', side: 'left' },
   ],
@@ -891,38 +876,32 @@ const SCENE_SPOTLIGHTS_PRESETS = {
     { startP: 0.54, endP: 0.92, kicker: 'WEBGL2 УСКОРЕНИЕ', value: '1 500 узлов', label: '2 059 связей крутятся на стабильных 60 FPS', accent: '#38bdf8', side: 'right' },
   ],
   s14: [
-    { startP: 0.34, endP: 0.72, kicker: 'IN-RAM MCP SLICE', value: '1.0 мс', label: 'Точный AST-срез функции без лишних тысяч строк', accent: '#14b8a6', side: 'left' },
+    { startP: 0.76, endP: 0.96, kicker: 'IN-RAM MCP SLICE', value: '1.0 мс', label: 'Точный AST-срез функции без лишних тысяч строк', accent: '#14b8a6', side: 'left' },
   ],
   s15: [
-    { startP: 0.26, endP: 0.58, kicker: 'CPU CROSS-RERANKER', value: '<15 мс', label: 'Индекс триграмм + сжатие логов · 0 VRAM', accent: '#f59e0b', side: 'left' },
+    { startP: 0.10, endP: 0.40, kicker: 'CPU CROSS-RERANKER', value: '<15 мс', label: 'Индекс триграмм + сжатие логов · 0 VRAM', accent: '#f59e0b', side: 'left' },
   ],
   s16: [
-    { startP: 0.30, endP: 0.68, kicker: 'ЛОКАЛЬНАЯ OLLAMA GPU', value: '0 тк облака', label: 'Русский RAG-поиск по смыслу и дистилляция логов', accent: '#14b8a6', side: 'left' },
+    { startP: 0.06, endP: 0.34, kicker: 'ЛОКАЛЬНАЯ OLLAMA GPU', value: '0 тк облака', label: 'Русский RAG-поиск по смыслу и дистилляция логов', accent: '#14b8a6', side: 'left' },
   ],
   s17: [
     { startP: 0.28, endP: 0.66, kicker: 'GUARD DOCK · 5 КОНТУРОВ', value: '0 утечек', label: 'AgentShield + Доктор среды + локальный аудит', accent: '#10b981', side: 'left' },
   ],
   s18: [
-    { startP: 0.22, endP: 0.54, kicker: 'TIME-MACHINE ОПТИКА', value: '1 сек откат', label: 'Снимки каждого хода и Shadow Git-песочницы', accent: '#10b981', side: 'left' },
-    { startP: 0.62, endP: 0.92, kicker: 'SQLITE + РЕЕСТР ГРАБЕЛЬ', value: '3 слоя памяти', label: 'Агент запоминает уроки и не повторяет сбои', accent: '#2dd4bf', side: 'left' },
+    { startP: 0.04, endP: 0.24, kicker: 'TIME-MACHINE ОПТИКА', value: '1 сек откат', label: 'Снимки каждого хода и Shadow Git-песочницы', accent: '#10b981', side: 'left' },
+    { startP: 0.68, endP: 0.94, kicker: 'SQLITE + РЕЕСТР ГРАБЕЛЬ', value: '3 слоя памяти', label: 'Агент запоминает уроки и не повторяет сбои', accent: '#2dd4bf', side: 'left' },
   ],
   s19: [
     { startP: 0.28, endP: 0.68, kicker: 'СИСТЕМА ЗАЩИТЫ ЯДРА', value: '59 барьеров', label: '+ 15 встроенных инженерных скиллов', accent: '#10b981', side: 'left' },
   ],
-  s20: [
-    { startP: 0.44, endP: 0.78, kicker: 'ДЛЯ БОЛЬШИХ КОДОВЫХ БАЗ', value: '3k–25k узлов', label: 'Экономия квоты в 1.5–2× на монорепозиториях', accent: '#2dd4bf', side: 'right' },
-  ],
-  s21: [
-    { startP: 0.28, endP: 0.68, kicker: 'ЧИСТЫЙ NODE.JS >= 22 ESM', value: '0 npm deps', label: '100% локально на 127.0.0.1 · 82 тестовых набора', accent: '#38bdf8', side: 'right' },
-  ],
   s22: [
-    { startP: 0.40, endP: 0.80, kicker: 'ЭКОНОМИЯ НА VITE', value: '−24..35%', label: 'Меньше облачных токенов без потери качества', accent: '#14b8a6', side: 'left' },
+    { startP: 0.64, endP: 0.82, kicker: 'ЭКОНОМИЯ НА VITE', value: '−24..35%', label: 'Меньше облачных токенов без потери качества', accent: '#14b8a6', side: 'left' },
   ],
   s23: [
     { startP: 0.26, endP: 0.64, kicker: 'УСТАНОВКА БЕЗ БОЛИ', value: '30 секунд', label: 'Setup.exe или git clone && node install.js', accent: '#2dd4bf', side: 'left' },
   ],
   s24: [
-    { startP: 0.20, endP: 0.58, kicker: 'THE TUNNEL v4.11.3', value: 'Open Source', label: 'Открой свой большой проект и проверь на первой задаче', accent: '#2dd4bf', side: 'right' },
+    { startP: 0.44, endP: 0.66, kicker: 'THE TUNNEL v4.11.3', value: 'Open Source', label: 'Открой свой большой проект и проверь на первой задаче', accent: '#2dd4bf', side: 'right' },
   ],
 };
 
@@ -981,62 +960,74 @@ function enrichSceneSpec(sc) {
     enrichedKfs = out;
   }
 
+  const resolveFrameKeyAtP = (atP, stageMode) => {
+    let fk = sc.initialFrameKey;
+    const isMap = stageMode === 'project_map';
+    const isCockpit = stageMode === 'ide_cockpit' || stageMode === 'hero_cockpit';
+    for (const act of sc.cursorScript || []) {
+      if (!act?.nextStateKey || act.endP > atP) continue;
+      if (isMap && act.nextStateKey.startsWith('map_')) fk = act.nextStateKey;
+      else if (isCockpit && act.nextStateKey.startsWith('cockpit_')) fk = act.nextStateKey;
+    }
+    return fk;
+  };
+
   const spotlights = Array.isArray(sc.spotlights) ? sc.spotlights : (SCENE_SPOTLIGHTS_PRESETS[sc.id] || []);
   let viewSwitches = Array.isArray(sc.viewSwitches) ? sc.viewSwitches : [];
   if (viewSwitches.length === 0 && sc.id === 's07') {
     viewSwitches = [
-      { atP: 0.00, stageMode: 'ide_cockpit', frameKey: sc.initialFrameKey, editorFile: sc.editorFile, laserMode: 'teal', laserLabel: 'Smart Composer 2.0', cut: false },
-      { atP: 0.22, stageMode: 'hero_cockpit', frameKey: 'cockpit_composer_ghost', liveClipKey: 'clip_composer_typing', clipStartSec: 0, cut: true },
-      { atP: 0.78, stageMode: 'ide_cockpit', frameKey: 'cockpit_composer_grill', editorFile: sc.editorFile, laserMode: 'teal', laserLabel: 'Grill-Me Ready', cut: true },
+      { atP: 0.00, stageMode: 'ide_cockpit', frameKey: resolveFrameKeyAtP(0.00, 'ide_cockpit'), editorFile: sc.editorFile, laserMode: 'teal', laserLabel: 'Smart Composer 2.0', cut: false },
+      { atP: 0.22, stageMode: 'hero_cockpit', frameKey: resolveFrameKeyAtP(0.22, 'hero_cockpit'), liveClipKey: 'clip_composer_typing', clipStartSec: 0, cut: true },
+      { atP: 0.78, stageMode: 'ide_cockpit', frameKey: resolveFrameKeyAtP(0.78, 'ide_cockpit'), editorFile: sc.editorFile, laserMode: 'teal', laserLabel: 'Grill-Me Ready', cut: true },
     ];
   } else if (viewSwitches.length === 0 && sc.id === 's10') {
     viewSwitches = [
-      { atP: 0.00, stageMode: 'project_map', frameKey: 'map_folders', cut: false },
-      { atP: 0.34, stageMode: 'project_map', frameKey: 'map_files_hub_tooltip', liveClipKey: 'clip_map_orbit_blast', clipStartSec: 0, cut: true },
+      { atP: 0.00, stageMode: 'project_map', frameKey: resolveFrameKeyAtP(0.00, 'project_map'), cut: false },
+      { atP: 0.42, stageMode: 'project_map', frameKey: resolveFrameKeyAtP(0.42, 'project_map'), liveClipKey: 'clip_map_orbit_blast', clipStartSec: 0, cut: true },
     ];
   } else if (viewSwitches.length === 0 && sc.id === 's11') {
     viewSwitches = [
-      { atP: 0.00, stageMode: 'project_map', frameKey: 'map_files_hub_tooltip', liveClipKey: 'clip_map_orbit_blast', clipStartSec: 3.0, cut: false },
-      { atP: 0.68, stageMode: 'project_map', frameKey: 'map_blast_cart', cut: true },
+      { atP: 0.00, stageMode: 'project_map', frameKey: resolveFrameKeyAtP(0.00, 'project_map'), liveClipKey: 'clip_map_orbit_blast', clipStartSec: 3.0, cut: false },
+      { atP: 0.68, stageMode: 'project_map', frameKey: resolveFrameKeyAtP(0.68, 'project_map'), cut: true },
     ];
   } else if (viewSwitches.length === 0 && sc.id === 's12') {
     viewSwitches = [
-      { atP: 0.00, stageMode: 'project_map', frameKey: 'map_lens_cycles', liveClipKey: 'clip_map_cycles_hotspots', clipStartSec: 0, cut: false },
-      { atP: 0.74, stageMode: 'project_map', frameKey: 'map_lens_path', cut: true },
+      { atP: 0.00, stageMode: 'project_map', frameKey: resolveFrameKeyAtP(0.00, 'project_map'), liveClipKey: 'clip_map_cycles_hotspots', clipStartSec: 0, cut: false },
+      { atP: 0.74, stageMode: 'project_map', frameKey: resolveFrameKeyAtP(0.74, 'project_map'), cut: true },
     ];
   } else if (viewSwitches.length === 0 && sc.id === 's13') {
     viewSwitches = [
-      { atP: 0.00, stageMode: 'project_map', frameKey: 'map_symbols_ast', liveClipKey: 'clip_map_mega_webgl', clipStartSec: 0, cut: false },
+      { atP: 0.00, stageMode: 'project_map', frameKey: resolveFrameKeyAtP(0.00, 'project_map'), liveClipKey: 'clip_map_mega_webgl', clipStartSec: 0, cut: false },
     ];
   } else if (viewSwitches.length === 0 && sc.id === 's14') {
     viewSwitches = [
-      { atP: 0.00, stageMode: 'ide_cockpit', frameKey: sc.initialFrameKey, editorFile: sc.editorFile, laserMode: 'teal', laserLabel: 'In-RAM MCP · 1.0 мс', cut: false },
-      { atP: 0.34, stageMode: 'ast_slice_viz', frameKey: sc.initialFrameKey, cut: true },
-      { atP: 0.74, stageMode: 'hero_cockpit', frameKey: sc.initialFrameKey, cut: true },
+      { atP: 0.00, stageMode: 'ide_cockpit', frameKey: resolveFrameKeyAtP(0.00, 'ide_cockpit'), editorFile: sc.editorFile, laserMode: 'teal', laserLabel: 'In-RAM MCP · 1.0 мс', cut: false },
+      { atP: 0.34, stageMode: 'ast_slice_viz', frameKey: resolveFrameKeyAtP(0.34, 'ide_cockpit'), cut: true },
+      { atP: 0.74, stageMode: 'hero_cockpit', frameKey: resolveFrameKeyAtP(0.74, 'hero_cockpit'), cut: true },
     ];
   } else if (viewSwitches.length === 0 && sc.id === 's15') {
     viewSwitches = [
-      { atP: 0.00, stageMode: 'ide_cockpit', frameKey: sc.initialFrameKey, editorFile: sc.editorFile, laserMode: 'teal', laserLabel: 'CPU Pool · 28 потоков', cut: false },
-      { atP: 0.42, stageMode: 'iso_hw_stack', frameKey: 'cockpit_hw_engines', cut: true },
-      { atP: 0.76, stageMode: 'hero_cockpit', frameKey: 'cockpit_hw_engines', cut: true },
+      { atP: 0.00, stageMode: 'ide_cockpit', frameKey: resolveFrameKeyAtP(0.00, 'ide_cockpit'), editorFile: sc.editorFile, laserMode: 'teal', laserLabel: 'CPU Pool · 28 потоков', cut: false },
+      { atP: 0.42, stageMode: 'iso_hw_stack', frameKey: resolveFrameKeyAtP(0.42, 'ide_cockpit'), cut: true },
+      { atP: 0.76, stageMode: 'hero_cockpit', frameKey: resolveFrameKeyAtP(0.76, 'hero_cockpit'), cut: true },
     ];
   } else if (viewSwitches.length === 0 && sc.id === 's16') {
     viewSwitches = [
-      { atP: 0.00, stageMode: 'hero_cockpit', frameKey: sc.initialFrameKey, cut: false },
-      { atP: 0.36, stageMode: 'iso_hw_stack', frameKey: sc.initialFrameKey, cut: true },
-      { atP: 0.74, stageMode: 'ide_cockpit', frameKey: sc.initialFrameKey, editorFile: sc.editorFile, laserMode: 'teal', laserLabel: 'GPU Ollama · 0 токенов', cut: true },
+      { atP: 0.00, stageMode: 'hero_cockpit', frameKey: resolveFrameKeyAtP(0.00, 'hero_cockpit'), cut: false },
+      { atP: 0.36, stageMode: 'iso_hw_stack', frameKey: resolveFrameKeyAtP(0.36, 'hero_cockpit'), cut: true },
+      { atP: 0.74, stageMode: 'ide_cockpit', frameKey: resolveFrameKeyAtP(0.74, 'ide_cockpit'), editorFile: sc.editorFile, laserMode: 'teal', laserLabel: 'GPU Ollama · 0 токенов', cut: true },
     ];
   } else if (viewSwitches.length === 0 && sc.id === 's18') {
     viewSwitches = [
-      { atP: 0.00, stageMode: 'ide_cockpit', frameKey: sc.initialFrameKey, editorFile: sc.editorFile, laserMode: 'teal', laserLabel: 'Shadow Checkpoints', cut: false },
-      { atP: 0.26, stageMode: 'timemachine_rewind', frameKey: 'cockpit_tab_bugs', cut: true },
-      { atP: 0.66, stageMode: 'hero_cockpit', frameKey: 'cockpit_tab_memory', cut: true },
+      { atP: 0.00, stageMode: 'ide_cockpit', frameKey: resolveFrameKeyAtP(0.00, 'ide_cockpit'), editorFile: sc.editorFile, laserMode: 'teal', laserLabel: 'Shadow Checkpoints', cut: false },
+      { atP: 0.26, stageMode: 'timemachine_rewind', frameKey: resolveFrameKeyAtP(0.26, 'ide_cockpit'), cut: true },
+      { atP: 0.66, stageMode: 'hero_cockpit', frameKey: resolveFrameKeyAtP(0.66, 'hero_cockpit'), cut: true },
     ];
   } else if (viewSwitches.length === 0 && sc.stageMode === 'ide_cockpit') {
     viewSwitches = [
-      { atP: 0.00, stageMode: 'ide_cockpit', frameKey: sc.initialFrameKey, editorFile: sc.editorFile, laserMode: 'teal', laserLabel: 'AST Slice · 1.0 мс', cut: false },
-      { atP: 0.32, stageMode: 'hero_cockpit', frameKey: sc.initialFrameKey, cut: true },
-      { atP: 0.78, stageMode: 'ide_cockpit', frameKey: sc.initialFrameKey, editorFile: sc.editorFile, laserMode: 'teal', laserLabel: 'In-RAM Active', cut: true },
+      { atP: 0.00, stageMode: 'ide_cockpit', frameKey: resolveFrameKeyAtP(0.00, 'ide_cockpit'), editorFile: sc.editorFile, laserMode: 'teal', laserLabel: 'AST Slice · 1.0 мс', cut: false },
+      { atP: 0.32, stageMode: 'hero_cockpit', frameKey: resolveFrameKeyAtP(0.32, 'hero_cockpit'), cut: true },
+      { atP: 0.78, stageMode: 'ide_cockpit', frameKey: resolveFrameKeyAtP(0.78, 'ide_cockpit'), editorFile: sc.editorFile, laserMode: 'teal', laserLabel: 'In-RAM Active', cut: true },
     ];
   } else if (viewSwitches.length === 0 && sc.stageMode === 'outro_finale') {
     viewSwitches = [
@@ -1049,6 +1040,10 @@ function enrichSceneSpec(sc) {
       { atP: 0.00, stageMode: 'before_after', frameKey: 'map_blast_cart', cut: false },
       { atP: 0.62, stageMode: 'project_map', frameKey: 'map_blast_cart', liveClipKey: 'clip_map_orbit_blast', clipStartSec: 3.5, cut: true },
       { atP: 0.84, stageMode: 'before_after', frameKey: 'cockpit_vite_ws', cut: true },
+    ];
+  } else if (viewSwitches.length === 0 && (sc.stageMode === 'tensor_3d' || sc.stageMode === 'audience_cards' || sc.stageMode === 'benefits_matrix')) {
+    viewSwitches = [
+      { atP: 0.00, stageMode: sc.stageMode, frameKey: sc.initialFrameKey, cut: false },
     ];
   }
 

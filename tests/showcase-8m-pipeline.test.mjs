@@ -121,4 +121,143 @@ describe('Showcase 8m Video Pipeline', () => {
     assert.ok(html.includes(SHOWCASE_META.compositionId));
     assert.ok(fs.existsSync(path.join(ROOT_DIR, 'docs', 'demo', 'showcase-8m-script.md')));
   });
+
+  it('AUD-673: every cursorScript sfx and generated showcase SFX cue uses canonical STUDIO_SFX_CATALOG keys', () => {
+    for (const sc of SCENES_SPEC) {
+      for (const act of sc.cursorScript || []) {
+        if (act.sfx !== undefined) {
+          assert.equal(
+            Object.hasOwn(STUDIO_SFX_CATALOG, act.sfx),
+            true,
+            `${sc.id} cursorScript uses non-catalog SFX key "${act.sfx}"`
+          );
+        }
+      }
+    }
+
+    const fakeSegments = SCENES_SPEC.map((sc) => ({
+      id: sc.id,
+      engine: 'mock-tts',
+      audioPath: `${sc.id}.wav`,
+      durationSec: 18.0,
+      speechStartMs: 100,
+      speechEndMs: 17800,
+      words: [],
+    }));
+    const timeline = buildShowcaseTimeline(fakeSegments);
+    const { cues } = buildShowcaseSfxCues(timeline, { rects: {} });
+    assert.ok(cues.length >= 30);
+    for (const cue of cues) {
+      assert.equal(
+        Object.hasOwn(STUDIO_SFX_CATALOG, cue.kind),
+        true,
+        `Generated SFX cue ${cue.label} has non-catalog kind "${cue.kind}"`
+      );
+    }
+  });
+
+  it('AUD-675: spotlights and cursorScript actions never collide with FULLSCREEN_GRAPHIC_MODES or non-UI cursor modes', () => {
+    const FULLSCREEN_GRAPHIC_MODES = new Set([
+      'tensor_3d',
+      'ast_slice_viz',
+      'iso_hw_stack',
+      'timemachine_rewind',
+      'audience_cards',
+      'benefits_matrix',
+      'before_after',
+      'outro_finale',
+    ]);
+    const UI_CURSOR_MODES = new Set(['ide_cockpit', 'hero_cockpit', 'project_map', 'hero_ide_storm']);
+
+    const resolveModeAtP = (sc, p) => {
+      let mode = sc.stageMode;
+      for (const sw of sc.viewSwitches || []) {
+        if (p >= sw.atP && sw.stageMode) mode = sw.stageMode;
+      }
+      return mode;
+    };
+
+    for (const sc of SCENES_SPEC) {
+      for (const sp of sc.spotlights || []) {
+        const samples = [sp.startP, sp.endP];
+        for (let p = sp.startP; p <= sp.endP; p = Number((p + 0.005).toFixed(4))) {
+          samples.push(p);
+        }
+        for (const sw of sc.viewSwitches || []) {
+          if (sw.atP >= sp.startP && sw.atP <= sp.endP) samples.push(sw.atP);
+        }
+        for (const p of samples) {
+          const mode = resolveModeAtP(sc, p);
+          assert.equal(
+            FULLSCREEN_GRAPHIC_MODES.has(mode),
+            false,
+            `${sc.id} spotlight [${sp.startP}..${sp.endP}] collides with fullscreen mode "${mode}" at p=${p}`
+          );
+        }
+      }
+
+      for (const act of sc.cursorScript || []) {
+        const samples = [act.startP, act.endP];
+        for (let p = act.startP; p <= act.endP; p = Number((p + 0.005).toFixed(4))) {
+          samples.push(p);
+        }
+        for (const sw of sc.viewSwitches || []) {
+          if (sw.atP >= act.startP && sw.atP <= act.endP) samples.push(sw.atP);
+        }
+        for (const p of samples) {
+          const mode = resolveModeAtP(sc, p);
+          assert.equal(
+            UI_CURSOR_MODES.has(mode),
+            true,
+            `${sc.id} cursorScript [${act.startP}..${act.endP}] hidden in non-UI mode "${mode}" at p=${p}`
+          );
+        }
+      }
+    }
+  });
+
+  it('AUD-674: enrichSceneSpec viewSwitches preserve prior cursorScript state transitions and never reveal post-click frames early', () => {
+    const resolveRenderedState = (sc, p) => {
+      let activeMode = sc.stageMode;
+      let frameKey = sc.initialFrameKey;
+      let lastSwitchAtP = 0;
+      for (const sw of sc.viewSwitches || []) {
+        if (p >= sw.atP) {
+          lastSwitchAtP = sw.atP;
+          if (sw.stageMode) activeMode = sw.stageMode;
+          if (sw.frameKey) frameKey = sw.frameKey;
+        }
+      }
+      for (const act of sc.cursorScript || []) {
+        const nk = act.nextStateKey;
+        if (!nk || p < act.endP || act.endP < lastSwitchAtP) continue;
+        if (activeMode === 'project_map' && nk.startsWith('map_')) frameKey = nk;
+        else if ((activeMode === 'ide_cockpit' || activeMode === 'hero_cockpit') && nk.startsWith('cockpit_')) frameKey = nk;
+      }
+      return { activeMode, frameKey };
+    };
+
+    const byId = (id) => SCENES_SPEC.find((s) => s.id === id);
+
+    // Prior click transitions must NOT be reverted back to initialFrameKey on viewSwitches
+    assert.equal(resolveRenderedState(byId('s05'), 0.32).frameKey, 'cockpit_tab_behavior');
+    assert.equal(resolveRenderedState(byId('s17'), 0.78).frameKey, 'cockpit_guard_doctor');
+    assert.equal(resolveRenderedState(byId('s23'), 0.78).frameKey, 'cockpit_update_toast');
+
+    // Post-click frames must NOT appear before their cursorScript click completes
+    assert.equal(resolveRenderedState(byId('s07'), 0.78).frameKey, 'cockpit_composer_ghost');
+    assert.equal(resolveRenderedState(byId('s07'), 0.84).frameKey, 'cockpit_composer_grill');
+
+    assert.equal(resolveRenderedState(byId('s11'), 0.68).frameKey, 'map_lens_blast');
+    assert.equal(resolveRenderedState(byId('s11'), 0.80).frameKey, 'map_blast_cart');
+
+    assert.equal(resolveRenderedState(byId('s12'), 0.74).frameKey, 'map_lens_hotspots');
+    assert.equal(resolveRenderedState(byId('s12'), 0.86).frameKey, 'map_lens_path');
+
+    assert.equal(resolveRenderedState(byId('s15'), 0.76).frameKey, 'cockpit_tab_hardware');
+    assert.equal(resolveRenderedState(byId('s15'), 0.90).frameKey, 'cockpit_hw_engines');
+
+    assert.equal(resolveRenderedState(byId('s18'), 0.66).frameKey, 'cockpit_tab_bugs');
+    assert.equal(resolveRenderedState(byId('s18'), 0.78).frameKey, 'cockpit_tab_memory');
+  });
 });
