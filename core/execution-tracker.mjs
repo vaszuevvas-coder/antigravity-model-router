@@ -81,17 +81,115 @@ function normalizeTrackerState(state) {
   return { ...state, tasks };
 }
 
+function normalizeWorkspaceRootForCompare(ws = '') {
+  const s = typeof ws === 'string' ? ws.trim() : '';
+  if (!s) return '';
+  const norm = resolve(s).replace(/\\/g, '/').replace(/\/+$/, '');
+  return process.platform === 'win32' ? norm.toLowerCase() : norm;
+}
+
+function sameWorkspaceRoot(a = '', b = '') {
+  const na = normalizeWorkspaceRootForCompare(a);
+  const nb = normalizeWorkspaceRootForCompare(b);
+  return Boolean(na && nb && na === nb);
+}
+
+function resolveWorkspaceScopeKey(workspaceRoot = '') {
+  const normWs = normalizeWorkspaceRootForCompare(workspaceRoot);
+  if (!normWs) return '';
+  return `ws_${createHash('sha1').update(normWs).digest('hex').slice(0, 12)}`;
+}
+
 function resolveScopeKey(conversationId = '', workspaceRoot = '') {
   const rawCid = typeof conversationId === 'string' ? conversationId.trim() : '';
+  const wsKey = resolveWorkspaceScopeKey(workspaceRoot);
   if (rawCid && rawCid !== 'default') {
-    return sanitizeKey(rawCid);
+    const safeCid = sanitizeKey(rawCid, '');
+    if (safeCid) return safeCid;
+    const unsafeHash = `cid_${createHash('sha1').update(rawCid).digest('hex').slice(0, 10)}`;
+    return wsKey ? `${unsafeHash}_${wsKey}` : unsafeHash;
   }
-  const rawWs = typeof workspaceRoot === 'string' ? workspaceRoot.trim() : '';
-  if (rawWs) {
-    const normWs = resolve(rawWs).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-    return `ws_${createHash('sha1').update(normWs).digest('hex').slice(0, 12)}`;
-  }
+  if (wsKey) return wsKey;
   return 'default';
+}
+
+function resolveTaskKeyInState(tasks, conversationId = '', workspaceRoot = '') {
+  const baseKey = resolveScopeKey(conversationId, workspaceRoot);
+  const wsKey = resolveWorkspaceScopeKey(workspaceRoot);
+  const scopedWsKey = wsKey && baseKey !== wsKey && !baseKey.endsWith(`_${wsKey}`)
+    ? `${baseKey}__${wsKey}`
+    : baseKey;
+  const baseTask = tasks && Object.hasOwn(tasks, baseKey) ? tasks[baseKey] : null;
+  if (baseTask) {
+    if (workspaceRoot && baseTask.workspaceRoot && !sameWorkspaceRoot(workspaceRoot, baseTask.workspaceRoot)) {
+      return scopedWsKey;
+    }
+    return baseKey;
+  }
+  if (scopedWsKey !== baseKey && tasks && Object.hasOwn(tasks, scopedWsKey)) {
+    return scopedWsKey;
+  }
+  return baseKey;
+}
+
+function sanitizeBlackboardText(raw, maxLen = 0) {
+  if (typeof raw !== 'string') return '';
+  const cleaned = redactSecretsInText(raw).replace(/[\r\n]+/g, ' ').trim();
+  if (!cleaned) return '';
+  return maxLen > 0 ? cleaned.slice(0, maxLen) : cleaned;
+}
+
+const PEM_BEGIN_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
+const PEM_END_RE = /-----END [A-Z0-9 ]*PRIVATE KEY-----/;
+const PEM_INLINE_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[^\r\n]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
+const PEM_UNCLOSED_BODY_RE = /^['"`]?(?:[A-Za-z0-9+/]{16,}={0,2}|Proc-Type:[^\r\n]*|DEK-Info:[^\r\n]*)['"`]?,?$/;
+
+function redactPemLines(rawLines) {
+  let lastEndIdx = -1;
+  for (let i = rawLines.length - 1; i >= 0; i--) {
+    if (PEM_END_RE.test(rawLines[i])) {
+      lastEndIdx = i;
+      break;
+    }
+  }
+  let inClosedPem = false;
+  let inUnclosedPem = false;
+  return rawLines.map((line, idx) => {
+    let prefix = '';
+    let rest = line;
+    if (inClosedPem) {
+      const endMatch = PEM_END_RE.exec(rest);
+      if (!endMatch) {
+        return '[REDACTED_SECRET]';
+      }
+      inClosedPem = false;
+      prefix = '[REDACTED_SECRET]';
+      rest = rest.slice(endMatch.index + endMatch[0].length);
+    } else if (inUnclosedPem) {
+      const trimmed = rest.trim();
+      if (!trimmed) {
+        return rest;
+      }
+      if (PEM_UNCLOSED_BODY_RE.test(trimmed)) {
+        return '[REDACTED_SECRET]';
+      }
+      inUnclosedPem = false;
+    }
+    if (!PEM_BEGIN_RE.test(rest)) {
+      return prefix + rest;
+    }
+    const afterInline = rest.replace(PEM_INLINE_RE, '[REDACTED_SECRET]');
+    const openMatch = PEM_BEGIN_RE.exec(afterInline);
+    if (openMatch) {
+      if (idx < lastEndIdx) {
+        inClosedPem = true;
+      } else {
+        inUnclosedPem = true;
+      }
+      return `${prefix}${afterInline.slice(0, openMatch.index)}[REDACTED_SECRET]`;
+    }
+    return prefix + afterInline;
+  });
 }
 
 function canonicalizeTrackedRelPath(rawPath, root) {
@@ -247,19 +345,15 @@ export function extractFaultFrame(errorText = '', workspaceRoot = '') {
       if (isNaN(lineNum) || lineNum < 1) continue;
 
       const content = readFileSync(realFile, 'utf8');
-      const fileLines = content.split(/\r?\n/);
-      if (fileLines.length === 0) continue;
+      const rawFileLines = content.split(/\r?\n/);
+      if (rawFileLines.length === 0) continue;
+      const fileLines = redactPemLines(rawFileLines);
 
       const actualLine = Math.min(lineNum, fileLines.length);
       const start = Math.max(1, actualLine - 5);
       const end = Math.min(fileLines.length, actualLine + 5);
 
-      const windowRaw = fileLines.slice(start - 1, end).join('\n');
-      const windowRedacted = windowRaw.replace(
-        /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
-        (m) => m.split(/\r?\n/).map(() => '[REDACTED_SECRET]').join('\n')
-      );
-      const windowLines = windowRedacted.split(/\r?\n/);
+      const windowLines = fileLines.slice(start - 1, end);
 
       const framedLines = [];
       for (let l = start; l <= end; l++) {
@@ -345,7 +439,6 @@ export function recordTaskStep({
   brokenContractAlert = '',
   errorText = '',
 } = {}) {
-  const scopeKey = resolveScopeKey(conversationId, workspaceRoot);
   const root = workspaceRoot || process.cwd();
   ensureCacheDir();
 
@@ -354,7 +447,15 @@ export function recordTaskStep({
     const now = Date.now();
     state.tasks = pruneTrackerTasks(state.tasks, now);
 
-    const existingTask = Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null;
+    const scopeKey = resolveTaskKeyInState(state.tasks, conversationId, workspaceRoot);
+    const rawExistingTask = Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null;
+    const existingTask =
+      rawExistingTask &&
+      workspaceRoot &&
+      rawExistingTask.workspaceRoot &&
+      !sameWorkspaceRoot(workspaceRoot, rawExistingTask.workspaceRoot)
+        ? null
+        : rawExistingTask;
     const task = existingTask || {
       edited: {},
       pendingDependents: [],
@@ -369,6 +470,7 @@ export function recordTaskStep({
       activeContracts: [],
       invariants: [],
       hadBarrier: false,
+      barrierActive: false,
       failedFiles: [],
       lastBarrierSummary: '',
       crysSignaled: false,
@@ -385,6 +487,7 @@ export function recordTaskStep({
     if (typeof task.goal !== 'string') task.goal = '';
     if (typeof task.lastBarrierSummary !== 'string') task.lastBarrierSummary = '';
 
+    const hasErrorText = typeof errorText === 'string' ? errorText.trim().length > 0 : Boolean(errorText);
     let currentRelFile = '';
     if (filePath) {
       const normSlash = String(filePath).replace(/\\/g, '/').toLowerCase();
@@ -404,7 +507,7 @@ export function recordTaskStep({
         }
       }
       task.edited[relFile] = {
-        verifyOk: Boolean(verifyOk),
+        verifyOk: Boolean(verifyOk) && !hasErrorText,
         ts: now,
       };
 
@@ -473,8 +576,9 @@ export function recordTaskStep({
     }
 
     const hasBrokenDeps = Array.isArray(brokenDependents) && brokenDependents.length > 0;
-    if (errorText || !verifyOk || hasBrokenDeps) {
+    if (hasErrorText || !verifyOk || hasBrokenDeps) {
       task.hadBarrier = true;
+      task.barrierActive = true;
       task.crysSignaled = false;
       if (currentRelFile) {
         const prevFailIdx = task.failedFiles.findIndex((f) => sameTrackedPath(f, currentRelFile));
@@ -491,9 +595,11 @@ export function recordTaskStep({
       if (rawErrLine) {
         task.lastBarrierSummary = rawErrLine.slice(0, 90);
       }
+    } else if (verifyOk === true && !hasErrorText && !hasBrokenDeps && !task.brokenContractAlert) {
+      task.barrierActive = false;
     }
 
-    if (errorText || !verifyOk) {
+    if (hasErrorText || !verifyOk) {
       task.faultFrame = redactSecretsInText(extractFaultFrame(errorText, workspaceRoot) || '');
     } else {
       task.faultFrame = '';
@@ -501,7 +607,9 @@ export function recordTaskStep({
 
     task.dirty = true;
     task.ts = now;
-    task.workspaceRoot = workspaceRoot || task.workspaceRoot || '';
+    if (!task.workspaceRoot && workspaceRoot) {
+      task.workspaceRoot = workspaceRoot;
+    }
     state.tasks[scopeKey] = task;
 
     return state;
@@ -518,7 +626,6 @@ export function recordTaskStep({
 export function consumeTaskExecutionHint({ workspaceRoot = '', conversationId = '' } = {}) {
   const trackerFile = getTrackerFile();
   if (!existsSync(trackerFile)) return '';
-  const scopeKey = resolveScopeKey(conversationId, workspaceRoot);
   let hint = '';
 
   updateJsonAtomicSync(trackerFile, createInitialState, (rawState) => {
@@ -526,10 +633,11 @@ export function consumeTaskExecutionHint({ workspaceRoot = '', conversationId = 
     const now = Date.now();
     state.tasks = pruneTrackerTasks(state.tasks, now);
 
+    const scopeKey = resolveTaskKeyInState(state.tasks, conversationId, workspaceRoot);
     const task = Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null;
     if (!task || !task.dirty) return state;
 
-    if (workspaceRoot && task.workspaceRoot && resolve(workspaceRoot).toLowerCase() !== resolve(task.workspaceRoot).toLowerCase()) {
+    if (workspaceRoot && task.workspaceRoot && !sameWorkspaceRoot(workspaceRoot, task.workspaceRoot)) {
       return state;
     }
 
@@ -587,7 +695,6 @@ export function updateTaskBlackboard({
   activeContracts = [],
   invariants = [],
 } = {}) {
-  const scopeKey = resolveScopeKey(conversationId, workspaceRoot);
   ensureCacheDir();
 
   let updatedTask = null;
@@ -596,7 +703,16 @@ export function updateTaskBlackboard({
     const now = Date.now();
     state.tasks = pruneTrackerTasks(state.tasks, now);
 
-    const task = (Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null) || {
+    const scopeKey = resolveTaskKeyInState(state.tasks, conversationId, workspaceRoot);
+    const rawExistingTask = Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null;
+    const existingTask =
+      rawExistingTask &&
+      workspaceRoot &&
+      rawExistingTask.workspaceRoot &&
+      !sameWorkspaceRoot(workspaceRoot, rawExistingTask.workspaceRoot)
+        ? null
+        : rawExistingTask;
+    const task = existingTask || {
       edited: {},
       pendingDependents: [],
       brokenDependentsByProvider: {},
@@ -609,6 +725,11 @@ export function updateTaskBlackboard({
       inspectedFiles: [],
       activeContracts: [],
       invariants: [],
+      hadBarrier: false,
+      barrierActive: false,
+      failedFiles: [],
+      lastBarrierSummary: '',
+      crysSignaled: false,
     };
     if (!task.edited || typeof task.edited !== 'object' || Array.isArray(task.edited)) task.edited = {};
     if (!Array.isArray(task.pendingDependents)) task.pendingDependents = [];
@@ -620,12 +741,15 @@ export function updateTaskBlackboard({
     if (!Array.isArray(task.invariants)) task.invariants = [];
 
     if (goal && typeof goal === 'string') {
-      task.goal = goal.trim().slice(0, 200);
+      const cleanGoal = sanitizeBlackboardText(goal, 200);
+      if (cleanGoal) {
+        task.goal = cleanGoal;
+      }
     }
 
     if (Array.isArray(inspectedFiles) && inspectedFiles.length > 0) {
       for (const f of inspectedFiles) {
-        const cleanF = typeof f === 'string' ? f.trim().replace(/\\/g, '/') : '';
+        const cleanF = typeof f === 'string' ? f.replace(/[\r\n]+/g, ' ').trim().replace(/\\/g, '/') : '';
         if (cleanF && !task.inspectedFiles.includes(cleanF)) {
           task.inspectedFiles.push(cleanF);
         }
@@ -637,7 +761,7 @@ export function updateTaskBlackboard({
 
     if (Array.isArray(activeContracts) && activeContracts.length > 0) {
       for (const c of activeContracts) {
-        const cleanC = typeof c === 'string' ? c.trim() : '';
+        const cleanC = sanitizeBlackboardText(c);
         if (cleanC && !task.activeContracts.includes(cleanC)) {
           task.activeContracts.push(cleanC);
         }
@@ -649,7 +773,7 @@ export function updateTaskBlackboard({
 
     if (Array.isArray(invariants) && invariants.length > 0) {
       for (const inv of invariants) {
-        const cleanInv = typeof inv === 'string' ? inv.trim() : '';
+        const cleanInv = sanitizeBlackboardText(inv);
         if (cleanInv && !task.invariants.includes(cleanInv)) {
           task.invariants.push(cleanInv);
         }
@@ -660,7 +784,9 @@ export function updateTaskBlackboard({
     }
 
     task.ts = now;
-    task.workspaceRoot = workspaceRoot || task.workspaceRoot || '';
+    if (!task.workspaceRoot && workspaceRoot) {
+      task.workspaceRoot = workspaceRoot;
+    }
     state.tasks[scopeKey] = task;
     updatedTask = task;
     return state;
@@ -680,18 +806,17 @@ export function formatBlackboardForSubagent(opts = {}) {
   const { workspaceRoot = '', conversationId = '' } = opts && typeof opts === 'object' ? opts : {};
   const trackerFile = getTrackerFile();
   if (!existsSync(trackerFile)) return '';
-  const scopeKey = resolveScopeKey(conversationId, workspaceRoot);
   const state = normalizeTrackerState(safeReadJsonSync(trackerFile, createInitialState));
   if (!state.tasks) return '';
 
   const now = Date.now();
+  const scopeKey = resolveTaskKeyInState(state.tasks, conversationId, workspaceRoot);
   let task = Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null;
   if (!task && workspaceRoot) {
-    const normWs = resolve(workspaceRoot).toLowerCase();
     let latestTs = 0;
     for (const candidate of Object.values(state.tasks)) {
       if (!candidate || now - (candidate.ts || 0) > TTL_MS) continue;
-      if (candidate.workspaceRoot && resolve(candidate.workspaceRoot).toLowerCase() === normWs) {
+      if (candidate.workspaceRoot && sameWorkspaceRoot(candidate.workspaceRoot, workspaceRoot)) {
         if ((candidate.ts || 0) > latestTs) {
           latestTs = candidate.ts || 0;
           task = candidate;
@@ -702,12 +827,19 @@ export function formatBlackboardForSubagent(opts = {}) {
   if (!task) return '';
 
   if (now - (task.ts || 0) > TTL_MS) return '';
-  if (workspaceRoot && task.workspaceRoot && resolve(workspaceRoot).toLowerCase() !== resolve(task.workspaceRoot).toLowerCase()) return '';
+  if (workspaceRoot && task.workspaceRoot && !sameWorkspaceRoot(workspaceRoot, task.workspaceRoot)) return '';
 
   const editedEntries = Object.entries(task.edited || {});
-  const hasGoal = Boolean(task.goal);
+  const safeGoal = sanitizeBlackboardText(task.goal || '', 200);
+  const safeContracts = Array.isArray(task.activeContracts)
+    ? task.activeContracts.map((c) => sanitizeBlackboardText(c)).filter(Boolean)
+    : [];
+  const safeInvariants = Array.isArray(task.invariants)
+    ? task.invariants.map((inv) => sanitizeBlackboardText(inv)).filter(Boolean)
+    : [];
+  const hasGoal = Boolean(safeGoal);
   const hasEdited = editedEntries.length > 0;
-  const hasContracts = Array.isArray(task.activeContracts) && task.activeContracts.length > 0;
+  const hasContracts = safeContracts.length > 0;
 
   if (!hasGoal && !hasEdited && !hasContracts) {
     return '';
@@ -716,7 +848,7 @@ export function formatBlackboardForSubagent(opts = {}) {
   const lines = ['📋 [Shared Task Blackboard]'];
 
   if (hasGoal) {
-    lines.push(`- Goal: ${task.goal}`);
+    lines.push(`- Goal: ${safeGoal}`);
   }
 
   if (hasEdited) {
@@ -728,14 +860,14 @@ export function formatBlackboardForSubagent(opts = {}) {
   }
 
   if (hasContracts) {
-    lines.push(`- Contracts: ${task.activeContracts.slice(0, 6).join(', ')}`);
+    lines.push(`- Contracts: ${safeContracts.slice(0, 6).join(', ')}`);
   }
 
-  if (Array.isArray(task.invariants) && task.invariants.length > 0) {
-    lines.push(`- Invariants: ${task.invariants.slice(0, 3).join('; ')}`);
+  if (safeInvariants.length > 0) {
+    lines.push(`- Invariants: ${safeInvariants.slice(0, 3).join('; ')}`);
   }
 
-  let text = lines.join('\n');
+  let text = redactSecretsInText(lines.join('\n'));
   if (text.length > 450) {
     text = text.slice(0, 447) + '...';
   }
@@ -765,15 +897,15 @@ export function getTaskCrystallizationSignals({
   const trackerFile = getTrackerFile();
   if (!existsSync(trackerFile)) return empty;
 
-  const scopeKey = resolveScopeKey(conversationId, workspaceRoot);
   let result = empty;
 
   updateJsonAtomicSync(trackerFile, createInitialState, (rawState) => {
     const state = normalizeTrackerState(rawState);
     const now = Date.now();
+    const scopeKey = resolveTaskKeyInState(state.tasks, conversationId, workspaceRoot);
     const task = Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null;
     if (!task || now - (task.ts || 0) > TTL_MS) return state;
-    if (workspaceRoot && task.workspaceRoot && resolve(workspaceRoot).toLowerCase() !== resolve(task.workspaceRoot).toLowerCase()) {
+    if (workspaceRoot && task.workspaceRoot && !sameWorkspaceRoot(workspaceRoot, task.workspaceRoot)) {
       return state;
     }
 
@@ -782,6 +914,7 @@ export function getTaskCrystallizationSignals({
     const allVerified =
       editedEntries.length > 0 &&
       verifiedFiles.length === editedEntries.length &&
+      !task.barrierActive &&
       (!Array.isArray(task.pendingDependents) || task.pendingDependents.length === 0) &&
       !task.brokenContractAlert;
 
@@ -827,11 +960,11 @@ export function getEditedFilesForConversation(rawOpts = {}) {
   const trackerFile = getTrackerFile();
   if (!existsSync(trackerFile)) return [];
   const state = normalizeTrackerState(safeReadJsonSync(trackerFile, createInitialState, { selfHeal: false }));
-  const scopeKey = resolveScopeKey(conversationId, workspaceRoot);
+  const scopeKey = resolveTaskKeyInState(state.tasks, conversationId, workspaceRoot);
   const task = state.tasks && Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null;
   if (!task || !task.edited || typeof task.edited !== 'object') return [];
   if (Date.now() - (task.ts || 0) > TTL_MS) return [];
-  if (workspaceRoot && task.workspaceRoot && resolve(workspaceRoot).toLowerCase() !== resolve(task.workspaceRoot).toLowerCase()) {
+  if (workspaceRoot && task.workspaceRoot && !sameWorkspaceRoot(workspaceRoot, task.workspaceRoot)) {
     return [];
   }
   return Object.keys(task.edited);

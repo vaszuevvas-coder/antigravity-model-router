@@ -5,7 +5,7 @@
  *   shadow git worktrees, and GPU VRAM model mismatches.
  */
 
-import { existsSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isPidAlive, resolveTunnelCacheDir } from './cache-dir.mjs';
@@ -44,6 +44,24 @@ function findStaleFilesBySuffix(cacheDir, suffix, nowMs = Date.now()) {
   return stale;
 }
 
+const STALE_EVICTED_LOCK_RE = /\.lock(?:\.fb)?\.stale\./;
+
+function isActiveLockName(name = '') {
+  return (name.endsWith('.lock') || name.endsWith('.lock.fb')) && !STALE_EVICTED_LOCK_RE.test(name);
+}
+
+function hasLiveLockOwner(dirPath) {
+  try {
+    const ownerPath = join(dirPath, 'owner');
+    if (!existsSync(ownerPath)) return false;
+    const ownerRaw = readFileSync(ownerPath, 'utf8').trim();
+    const ownerPid = Number(ownerRaw.split(':')[0]);
+    return Number.isInteger(ownerPid) && ownerPid > 0 && isPidAlive(ownerPid);
+  } catch {
+    return false;
+  }
+}
+
 function findStaleLockFiles(cacheDir, nowMs = Date.now()) {
   if (!cacheDir || !existsSync(cacheDir)) return [];
   const stale = [];
@@ -53,7 +71,7 @@ function findStaleLockFiles(cacheDir, nowMs = Date.now()) {
       const isFile = entry.isFile();
       const isDir = entry.isDirectory();
       if (!isFile && !isDir) continue;
-      const isStaleEvicted = /\.lock(?:\.fb)?\.stale\./.test(entry.name);
+      const isStaleEvicted = STALE_EVICTED_LOCK_RE.test(entry.name);
       if (!entry.name.endsWith('.lock') && !entry.name.endsWith('.lock.fb') && !isStaleEvicted) continue;
       const fullPath = join(cacheDir, entry.name);
       try {
@@ -67,17 +85,8 @@ function findStaleLockFiles(cacheDir, nowMs = Date.now()) {
               continue;
             }
           }
-          if (!isStaleEvicted) {
-            try {
-              const ownerPath = join(fullPath, 'owner');
-              if (existsSync(ownerPath)) {
-                const ownerRaw = readFileSync(ownerPath, 'utf8').trim();
-                const ownerPid = Number(ownerRaw.split(':')[0]);
-                if (Number.isInteger(ownerPid) && ownerPid > 0 && isPidAlive(ownerPid)) {
-                  continue;
-                }
-              }
-            } catch {}
+          if (!isStaleEvicted && hasLiveLockOwner(fullPath)) {
+            continue;
           }
         }
         const st = statSync(fullPath);
@@ -280,7 +289,8 @@ export async function applyHealthDoctorFix(opts = {}) {
     return { ok: false, error: `Unsupported fixAction: ${fixAction || 'empty'}`, applied: 0, log: [] };
   }
 
-  const nowMs = Number.isFinite(Number(safeOpts.nowMs)) ? Number(safeOpts.nowMs) : Date.now();
+  const hasExplicitNowMs = safeOpts.nowMs !== undefined && safeOpts.nowMs !== null && Number.isFinite(Number(safeOpts.nowMs));
+  const nowMs = hasExplicitNowMs ? Number(safeOpts.nowMs) : Date.now();
   const state = safeOpts.state && typeof safeOpts.state === 'object' ? safeOpts.state : {};
   const cacheDir = typeof safeOpts.cacheDir === 'string' && safeOpts.cacheDir.trim()
     ? resolve(safeOpts.cacheDir.trim())
@@ -303,19 +313,44 @@ export async function applyHealthDoctorFix(opts = {}) {
       const removeItem = typeof safeOpts.removeStaleItemFn === 'function'
         ? safeOpts.removeStaleItemFn
         : (item) => {
-          let isDir = Boolean(item.isDirectory);
-          if (!isDir) {
+          const wasDir = Boolean(item.isDirectory);
+          const isActiveLock = isActiveLockName(item.name || '');
+          let st;
+          try {
+            st = statSync(item.path);
+          } catch (err) {
+            if (err?.code === 'ENOENT') return true;
+            throw err;
+          }
+          const curIsDir = st.isDirectory();
+          // Abort removal if a stale file was replaced by a directory (or vice versa)
+          if (curIsDir !== wasDir) return false;
+          // Re-verify staleness immediately before eviction to prevent TOCTOU deletion of re-acquired locks
+          const checkNowMs = hasExplicitNowMs ? nowMs : Date.now();
+          const curAgeMs = Math.max(0, checkNowMs - Number(st.mtimeMs || 0));
+          if (curAgeMs < STALE_LOCK_AGE_MS) return false;
+          if (isActiveLock && curIsDir && hasLiveLockOwner(item.path)) {
+            return false;
+          }
+
+          let targetToDelete = item.path;
+          if (isActiveLock) {
+            // Atomically claim active .lock/.lock.fb path before rmSync so retries never hit a freshly re-acquired lock
+            const rand = Math.random().toString(36).slice(2, 6);
+            const claimedPath = `${item.path}.stale.${process.pid}.${Date.now()}.${rand}`;
             try {
-              isDir = statSync(item.path).isDirectory();
+              renameSync(item.path, claimedPath);
+              targetToDelete = claimedPath;
             } catch (err) {
-              if (err?.code === 'ENOENT') return;
+              if (err?.code === 'ENOENT') return true;
               throw err;
             }
           }
           try {
-            rmSync(item.path, { recursive: isDir, force: true, maxRetries: 3, retryDelay: 40 });
+            rmSync(targetToDelete, { recursive: curIsDir, force: true, maxRetries: 3, retryDelay: 40 });
+            return true;
           } catch (err) {
-            if (err?.code === 'ENOENT') return;
+            if (err?.code === 'ENOENT') return true;
             throw err;
           }
         };
@@ -323,8 +358,8 @@ export async function applyHealthDoctorFix(opts = {}) {
       let failed = 0;
       for (const item of stale) {
         try {
-          removeItem(item);
-          removed += 1;
+          const res = removeItem(item);
+          if (res !== false) removed += 1;
         } catch (err) {
           if (err?.code === 'ENOENT') {
             removed += 1;
