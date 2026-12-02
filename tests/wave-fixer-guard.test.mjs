@@ -327,3 +327,47 @@ test('4. wave-verifier E2E on git repo enforces scope, syntax, test pass/fail & 
     rmSafe(repoDir);
   }
 });
+
+test('5. wave-verifier mirrors workflow-wave-lease.json to installedPluginRoot when no explicit cacheDir/TUNNEL_CACHE_DIR is set', async () => {
+  const { resolveLeasePaths } = await import('../skills/deep-stress-auditor/scripts/wave-verifier.mjs');
+  const fakeInstalled = makeTmpDir('wf-installed-plugin-');
+  const wsDir = makeTmpDir('wf-mirror-ws-');
+  const prevCacheEnv = process.env.TUNNEL_CACHE_DIR;
+  let leaseToken = '';
+  try {
+    delete process.env.TUNNEL_CACHE_DIR;
+    const paths = resolveLeasePaths('', { installedPluginRoot: fakeInstalled });
+    assert.equal(paths.length, 2, 'Should resolve both local plugin root and installed plugin root');
+    const mirrorPath = path.join(fakeInstalled, '.cache', 'workflow-wave-lease.json');
+    assert.equal(paths[1], mirrorPath);
+
+    const acq = acquireWorkflowLease({
+      workspaceRoot: wsDir,
+      leaseId: 'wave-mirror-test',
+      pid: process.pid,
+      allowedFiles: ['scripts/a.mjs'],
+      ttlMs: 60_000,
+      installedPluginRoot: fakeInstalled,
+    });
+    leaseToken = acq.lease.token;
+    assert.equal(fs.existsSync(acq.leasePath), true);
+    assert.equal(fs.existsSync(mirrorPath), true);
+    const mirrorData = JSON.parse(fs.readFileSync(mirrorPath, 'utf8'));
+    assert.equal(mirrorData.token, leaseToken);
+
+    const rel = releaseWorkflowLease({ token: leaseToken, installedPluginRoot: fakeInstalled });
+    assert.equal(rel.removed, true);
+    assert.equal(fs.existsSync(mirrorPath), false);
+    assert.equal(fs.existsSync(acq.leasePath), false);
+  } finally {
+    if (leaseToken) {
+      try {
+        releaseWorkflowLease({ token: leaseToken, installedPluginRoot: fakeInstalled });
+      } catch {}
+    }
+    if (prevCacheEnv === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCacheEnv;
+    rmSafe(fakeInstalled);
+    rmSafe(wsDir);
+  }
+});

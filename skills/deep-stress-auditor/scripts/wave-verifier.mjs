@@ -10,6 +10,7 @@
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import path, { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveTunnelCacheDir } from '../../../core/cache-dir.mjs';
@@ -20,6 +21,7 @@ import { collectAndDetectStack } from './lib/stack-detector.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(__dirname, '..', '..', '..');
+const INSTALLED_PLUGIN_ROOT = join(homedir(), '.gemini', 'config', 'plugins', 'antigravity-model-router');
 const MAX_LEASE_TTL_MS = 45 * 60 * 1000;
 const TEST_FILE_RE = /(?:^|\/)(?:tests?\/.*|[^/]+\.(?:test|spec)\.[a-z0-9]+)$/i;
 const ASSERTION_LINE_RE = /\b(?:assert(?:\.[a-zA-Z0-9_]+)?|expect)\s*\(/;
@@ -39,9 +41,31 @@ export function isTestRelPath(relPath = '') {
   return TEST_FILE_RE.test(normalizeRel(relPath));
 }
 
+function sameResolvedPath(a = '', b = '') {
+  const ra = resolve(String(a || ''));
+  const rb = resolve(String(b || ''));
+  return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+}
+
 export function resolveLeasePath(cacheDir = '') {
   const base = cacheDir ? resolve(cacheDir) : resolveTunnelCacheDir(PLUGIN_ROOT);
   return join(base, 'workflow-wave-lease.json');
+}
+
+export function resolveLeasePaths(cacheDir = '', { installedPluginRoot = INSTALLED_PLUGIN_ROOT } = {}) {
+  const primary = resolveLeasePath(cacheDir);
+  if (cacheDir || (typeof process.env.TUNNEL_CACHE_DIR === 'string' && process.env.TUNNEL_CACHE_DIR.trim())) {
+    return [primary];
+  }
+  const paths = [primary];
+  const candidateRoot = typeof installedPluginRoot === 'string' ? installedPluginRoot.trim() : '';
+  if (candidateRoot && !sameResolvedPath(candidateRoot, PLUGIN_ROOT) && existsSync(candidateRoot)) {
+    const mirror = join(resolveTunnelCacheDir(candidateRoot), 'workflow-wave-lease.json');
+    if (!sameResolvedPath(mirror, primary)) {
+      paths.push(mirror);
+    }
+  }
+  return paths;
 }
 
 export function acquireWorkflowLease({
@@ -52,6 +76,7 @@ export function acquireWorkflowLease({
   allowTests = true,
   ttlMs = 20 * 60 * 1000,
   cacheDir = '',
+  installedPluginRoot = INSTALLED_PLUGIN_ROOT,
 } = {}) {
   const absWs = resolve(workspaceRoot || process.cwd());
   const cleanFiles = [...new Set((Array.isArray(allowedFiles) ? allowedFiles : String(allowedFiles || '').split(','))
@@ -77,31 +102,49 @@ export function acquireWorkflowLease({
     createdAt: now,
     expiresAt: now + clampedTtl,
   };
-  const leasePath = resolveLeasePath(cacheDir);
-  atomicWriteJsonSync(leasePath, lease, { spaces: 2 });
-  return { ok: true, leasePath, lease };
+  const leasePaths = resolveLeasePaths(cacheDir, { installedPluginRoot });
+  for (const p of leasePaths) {
+    atomicWriteJsonSync(p, lease, { spaces: 2 });
+  }
+  return { ok: true, leasePath: leasePaths[0], leasePaths, lease };
 }
 
-export function releaseWorkflowLease({ leaseId = '', token = '', cacheDir = '' } = {}) {
-  const leasePath = resolveLeasePath(cacheDir);
-  if (!existsSync(leasePath)) {
-    return { ok: true, removed: false, leasePath };
-  }
-  if (leaseId || token) {
-    const cur = safeReadJsonSync(leasePath, () => null, { selfHeal: false });
-    if (cur && typeof cur === 'object') {
-      if (token && String(cur.token || '').toLowerCase() !== String(token).toLowerCase()) {
-        return { ok: true, removed: false, skippedMismatch: true, leasePath };
-      }
-      if (!token && leaseId && String(cur.leaseId || '') !== String(leaseId)) {
-        return { ok: true, removed: false, skippedMismatch: true, leasePath };
+export function releaseWorkflowLease({
+  leaseId = '',
+  token = '',
+  cacheDir = '',
+  installedPluginRoot = INSTALLED_PLUGIN_ROOT,
+} = {}) {
+  const leasePaths = resolveLeasePaths(cacheDir, { installedPluginRoot });
+  let removed = false;
+  let skippedMismatch = false;
+  for (const leasePath of leasePaths) {
+    if (!existsSync(leasePath)) continue;
+    if (leaseId || token) {
+      const cur = safeReadJsonSync(leasePath, () => null, { selfHeal: false });
+      if (cur && typeof cur === 'object') {
+        if (token && String(cur.token || '').toLowerCase() !== String(token).toLowerCase()) {
+          skippedMismatch = true;
+          continue;
+        }
+        if (!token && leaseId && String(cur.leaseId || '') !== String(leaseId)) {
+          skippedMismatch = true;
+          continue;
+        }
       }
     }
+    try {
+      rmSync(leasePath, { force: true, maxRetries: 4, retryDelay: 30 });
+      removed = true;
+    } catch {}
   }
-  try {
-    rmSync(leasePath, { force: true, maxRetries: 4, retryDelay: 30 });
-  } catch {}
-  return { ok: true, removed: true, leasePath };
+  return {
+    ok: true,
+    removed,
+    ...(skippedMismatch && !removed ? { skippedMismatch: true } : {}),
+    leasePath: leasePaths[0],
+    leasePaths,
+  };
 }
 
 function runGit(targetDir, args, timeoutMs = 15_000) {
