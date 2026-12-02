@@ -112,7 +112,7 @@ function isUnsafeRedosPattern(pattern = '') {
         const min = Number(m[1]);
         const hasComma = Boolean(m[2]);
         const max = m[3] ? Number(m[3]) : Infinity;
-        if (hasComma && (max === Infinity || max - min >= 2)) {
+        if (hasComma && (max === Infinity || max > min)) {
           stack[stack.length - 1].hasQuantifier = true;
         }
         i += m[0].length - 1;

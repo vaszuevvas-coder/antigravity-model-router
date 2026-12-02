@@ -1741,27 +1741,40 @@ ${dataSfxTags}
         if (typeof registered.seek === 'function') registered.seek(sec);
         const videos = document.querySelectorAll('video');
         for (const vid of videos) {
-          if (Number.isFinite(vid.duration) && vid.duration > 0) {
-            const beatLayer = vid.closest('[data-beat-start]');
-            const beatStart = beatLayer ? (Number(beatLayer.getAttribute('data-beat-start')) || 0) : 0;
-            const localSec = Math.max(0, (Number(sec) || 0) - beatStart);
-            const target = Math.max(0, Math.min(vid.duration - 0.04, localSec));
-            if (Math.abs(vid.currentTime - target) > 0.015) {
-              await new Promise((resolve) => {
-                let done = false;
-                const finish = () => {
-                  if (done) return;
-                  done = true;
-                  vid.removeEventListener('seeked', finish);
-                  resolve();
-                };
-                vid.addEventListener('seeked', finish, { once: true });
+          if (!vid || vid.error || !Number.isFinite(vid.duration) || vid.duration <= 0) continue;
+          const beatLayer = typeof vid.closest === 'function' ? vid.closest('[data-beat-start]') : null;
+          if (beatLayer && (beatLayer.hidden || (beatLayer.style && (beatLayer.style.display === 'none' || String(beatLayer.style.zIndex) === '0')))) continue;
+          const beatStart = beatLayer ? (Number(beatLayer.getAttribute('data-beat-start')) || 0) : 0;
+          const localSec = Math.max(0, (Number(sec) || 0) - beatStart);
+          const target = Math.max(0, Math.min(vid.duration - 0.04, localSec));
+          if (Math.abs(vid.currentTime - target) > 0.015) {
+            await new Promise((resolve) => {
+              let done = false;
+              let timerId = null;
+              timerId = typeof setTimeout === 'function' ? setTimeout(finish, 300) : null;
+              function finish() {
+                if (done) return;
+                done = true;
+                vid.removeEventListener('seeked', finish);
+                vid.removeEventListener('error', finish);
+                vid.removeEventListener('abort', finish);
+                if (timerId !== null && typeof clearTimeout === 'function') clearTimeout(timerId);
+                resolve();
+              }
+              if (done) return;
+              vid.addEventListener('seeked', finish, { once: true });
+              vid.addEventListener('error', finish, { once: true });
+              vid.addEventListener('abort', finish, { once: true });
+              try {
                 vid.currentTime = target;
-                if (vid.readyState < 2) {
-                  requestAnimationFrame(() => requestAnimationFrame(finish));
-                }
-              });
-            }
+              } catch {
+                finish();
+                return;
+              }
+              if (!done && vid.readyState < 2 && typeof requestAnimationFrame === 'function') {
+                requestAnimationFrame(() => requestAnimationFrame(finish));
+              }
+            });
           }
         }
       };
