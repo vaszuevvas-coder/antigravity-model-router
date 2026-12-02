@@ -28,18 +28,28 @@ export function buildPanelCspHeader(scriptSha256 = '') {
 
 export function extractOrBuildPanelCsp(html = '') {
   const text = typeof html === 'string' ? html : '';
-  const metaMatch = /<meta\s+http-equiv=(["'])Content-Security-Policy\1\s+content=(["'])((?:(?!\2)[\s\S])+)\2/i.exec(text);
-  if (metaMatch && metaMatch[3] && !metaMatch[3].includes(CSP_PLACEHOLDER)) {
-    return metaMatch[3];
-  }
+  const tokenRe = /<!--[\s\S]*?-->|<style\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/style\s*>|<meta\b((?:[^>"']|"[^"]*"|'[^']*')*)>|<script(?=[\s/>])((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/script\s*>/gi;
+  const metaCspRe = /\bhttp-equiv\s*=\s*(["'])Content-Security-Policy\1[\s\S]*?\bcontent\s*=\s*(["'])((?:(?!\2)[\s\S])+)\2|\bcontent\s*=\s*(["'])((?:(?!\4)[\s\S])+)\4[\s\S]*?\bhttp-equiv\s*=\s*(["'])Content-Security-Policy\6/i;
+  const externalSrcAttrRe = /(?:^|[\s/])src\s*=/i;
   const hashes = [];
-  const inlineScriptRe = /<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi;
   let m;
-  while ((m = inlineScriptRe.exec(text)) !== null) {
-    if (m[1]) {
-      const normalizedScript = m[1].replace(/\r\n/g, '\n');
-      const h = crypto.createHash('sha256').update(normalizedScript, 'utf8').digest('base64');
-      hashes.push(`'sha256-${h}'`);
+  while ((m = tokenRe.exec(text)) !== null) {
+    if (m[1] !== undefined) {
+      const metaMatch = metaCspRe.exec(m[1]);
+      const cspValue = metaMatch ? (metaMatch[3] || metaMatch[5] || '') : '';
+      if (cspValue && !cspValue.includes(CSP_PLACEHOLDER)) {
+        return cspValue;
+      }
+      continue;
+    }
+    if (m[3] !== undefined) {
+      const attrsNoValues = (m[2] || '').replace(/=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)/g, '=');
+      if (externalSrcAttrRe.test(attrsNoValues)) continue;
+      if (m[3]) {
+        const normalizedScript = m[3].replace(/\r\n?/g, '\n');
+        const h = crypto.createHash('sha256').update(normalizedScript, 'utf8').digest('base64');
+        hashes.push(`'sha256-${h}'`);
+      }
     }
   }
   const scriptSrc = hashes.length > 0 ? `script-src 'self' ${hashes.join(' ')}` : "script-src 'self'";
@@ -93,7 +103,7 @@ export function buildPanelUi(opts = {}) {
   const jsFiles = fs
     .readdirSync(jsDir)
     .filter((f) => f.endsWith('.js'))
-    .sort((a, b) => a.localeCompare(b));
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   if (jsFiles.length === 0) {
     throw new Error('ui-src/js contains no .js files');
   }

@@ -650,7 +650,7 @@ function fetchJsonFast(endpoint, urlPath, timeoutMs = 550) {
 
     req = mod.request(
       {
-        hostname: u.hostname,
+        hostname: u.hostname.replace(/^\[|\]$/g, ''),
         port: Number(u.port) || (u.protocol === 'https:' ? 443 : 80),
         path: u.pathname + u.search,
         method: 'GET',
@@ -773,8 +773,9 @@ export function buildGpuCascadeBundleForHardware(
   const fallbackMap = buildCatalogFallbackMap(activeCatalog);
   const rawTotal = Math.max(0, Number(totalVramMb) || 0);
   const effectivePhysicalMb = rawTotal > 0 ? rawTotal : Math.max(4096, Number(selectedCapMb) || 4096);
+  const tier24ThresholdMb = rawTotal > 0 ? 22528 : 20480;
   let maxUsableCapMb = 4096;
-  if (effectivePhysicalMb >= 20480) maxUsableCapMb = 20480;
+  if (effectivePhysicalMb >= tier24ThresholdMb) maxUsableCapMb = 20480;
   else if (effectivePhysicalMb >= 15360) maxUsableCapMb = 14336;
   else if (effectivePhysicalMb >= 11264) maxUsableCapMb = 12288;
   else if (effectivePhysicalMb >= 7168) maxUsableCapMb = 8192;
@@ -833,6 +834,45 @@ export function buildGpuCascadeBundleForHardware(
   };
 }
 
+const MODEL_CATALOG_STALE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+function summarizeCatalogMeta(catalog, fallbackSource = 'custom') {
+  const chatModels = Array.isArray(catalog?.chatModels) ? catalog.chatModels : [];
+  const embedModels = Array.isArray(catalog?.embedModels) ? catalog.embedModels : [];
+  const fetchedAt = typeof catalog?.fetchedAt === 'string' ? catalog.fetchedAt : '';
+  const fetchedMs = fetchedAt ? (Date.parse(fetchedAt) || 0) : 0;
+  const stale = !fetchedMs || (Date.now() - fetchedMs) > MODEL_CATALOG_STALE_TTL_MS;
+  const updatedAt = typeof catalog?.updatedAt === 'string' ? catalog.updatedAt : '';
+  const updatedMs = updatedAt ? (Date.parse(updatedAt) || 0) : 0;
+  const ageDays = updatedMs > 0 ? Math.max(0, Math.floor((Date.now() - updatedMs) / (24 * 60 * 60 * 1000))) : 0;
+  const toUiSummary = (m) => ({
+    tag: m.tag,
+    role: m.role,
+    minCapMb: m.minCapMb,
+    estVramMb: m.estVramMb,
+    approxDiskGb: m.approxDiskGb,
+    qualityScore: m.qualityScore,
+    hasHfMirror: Boolean(m.hfTag),
+    ...(m.optInOnly ? { optInOnly: true } : {}),
+    ...(m.architecture ? { architecture: m.architecture } : {}),
+    labelRu: m.labelRu || m.tag,
+    labelEn: m.labelEn || m.tag,
+  });
+  return {
+    version: Number(catalog?.version) || 1,
+    source: typeof catalog?.source === 'string' && catalog.source.trim() ? catalog.source.trim() : fallbackSource,
+    updatedAt,
+    fetchedAt,
+    stale,
+    ageDays,
+    chatCount: chatModels.length,
+    embedCount: embedModels.length,
+    modelCount: chatModels.length + embedModels.length,
+    chatModels: chatModels.map(toUiSummary),
+    embedModels: embedModels.map(toUiSummary),
+  };
+}
+
 /**
  * Generates deterministic, zero-crash router-state recommendations for any PC & subscription tier.
  * @param {object} params
@@ -843,8 +883,10 @@ export function recommendHardwareSettings({
   ollama = { installed: false, running: false, downloadedModels: [] },
   subscriptionTier = 'pro',
   catalog = null,
+  pluginRoot = '',
 } = {}) {
-  const activeCatalog = catalog || loadEffectiveModelCatalog();
+  const catalogOpts = pluginRoot ? { pluginRoot } : {};
+  const activeCatalog = catalog || loadEffectiveModelCatalog(catalogOpts);
   const rawSys = (system && typeof system === 'object') ? system : detectCpuAndRam();
   const totalRamMb = Math.max(1024, Number(rawSys.totalRamMb) || 8192);
   const logicalCores = Math.max(1, Math.round(Number(rawSys.logicalCores) || 4));
@@ -944,20 +986,53 @@ export function recommendHardwareSettings({
     };
   }
 
-  // Respect already-downloaded compatible chat model in Ollama if it fits VRAM
-  const maxModelSizeGb = Math.max(1.5, (gpuPreset.gpuMaxVramMb - 1024) / 1024);
-  const matchingPulledChat = downloaded.find(
-    (m) =>
-      m &&
-      typeof m.name === 'string' &&
-      m.name &&
-      !/embed/i.test(m.name) &&
-      m.sizeGb > 0.5 &&
-      m.sizeGb <= maxModelSizeGb &&
-      /^(?:gemma4|qwen3|llama3|mistral|deepseek|phi4)/i.test(m.name)
+  // Respect already-downloaded compatible chat model in Ollama only when the optimal solver chat
+  // model is not already present and the candidate strictly fits VRAM alongside the selected embedder.
+  const selectedChatNorm = normProfilerOllamaTag(gpuPreset.gpuChatModel);
+  const selectedChatAlreadyDownloaded = Boolean(
+    selectedChatNorm &&
+    downloaded.some((m) => {
+      const rawName = typeof m === 'string' ? m : (m?.name || m?.model || '');
+      return normProfilerOllamaTag(rawName) === selectedChatNorm;
+    })
   );
-  if (matchingPulledChat && tierId !== 'workstation_12gb_plus') {
-    gpuPreset.gpuChatModel = matchingPulledChat.name;
+  if (isUsableGpu && tierId !== 'workstation_12gb_plus' && !selectedChatAlreadyDownloaded) {
+    const capMb = Number(gpuPreset.gpuMaxVramMb) || 4096;
+    const catalogVramMap = buildCatalogVramMap(activeCatalog);
+    let embedReserveMb = 0;
+    if (gpuPreset.gpuSemanticSearch !== false && gpuPreset.gpuEmbedModel) {
+      const normEmbed = normProfilerOllamaTag(gpuPreset.gpuEmbedModel);
+      const pulledEmbed = downloaded.find((m) => {
+        const rawName = typeof m === 'string' ? m : (m?.name || m?.model || '');
+        return normProfilerOllamaTag(rawName) === normEmbed;
+      });
+      const pulledEmbedGb = Number(pulledEmbed?.sizeGb) > 0
+        ? Number(pulledEmbed.sizeGb)
+        : (Number(pulledEmbed?.size) > 0 ? Number(pulledEmbed.size) / (1024 ** 3) : 0);
+      const embedEstMb = pulledEmbedGb > 0
+        ? Math.max(256, Math.round((pulledEmbedGb * 1024) * 1.15 + 250))
+        : (Number(catalogVramMap[normEmbed]) > 0 ? Number(catalogVramMap[normEmbed]) : 950);
+      const maxEmbedShareMb = Math.max(1536, Math.round(capMb * 0.45));
+      embedReserveMb = embedEstMb <= capMb ? Math.min(maxEmbedShareMb, embedEstMb) : 0;
+    }
+    const chatBudgetMb = Math.max(1280, capMb - embedReserveMb);
+    const fittingPulledChats = downloaded
+      .map((m) => {
+        if (!m || typeof m.name !== 'string' || !m.name || /embed/i.test(m.name)) return null;
+        if (!/^(?:gemma4|qwen3|llama3|mistral|deepseek|phi4)/i.test(m.name)) return null;
+        const sizeGb = Number(m.sizeGb) > 0
+          ? Number(m.sizeGb)
+          : (Number(m.size) > 0 ? Number(m.size) / (1024 ** 3) : 0);
+        if (!(sizeGb > 0.5)) return null;
+        const estVramMb = Math.max(512, Math.round((sizeGb * 1024) * 1.12 + 220));
+        if (estVramMb > chatBudgetMb) return null;
+        return { name: m.name, sizeGb, estVramMb };
+      })
+      .filter(Boolean)
+      .sort((a, b) => (b.estVramMb - a.estVramMb) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    if (fittingPulledChats.length > 0) {
+      gpuPreset.gpuChatModel = fittingPulledChats[0].name;
+    }
   }
 
   const gpuAutoEnable = Boolean(isUsableGpu && ollama?.installed);
@@ -1031,9 +1106,12 @@ export function recommendHardwareSettings({
     mode: 'cascade',
     selectedCapMb: gpuPreset.gpuMaxVramMb,
     downloadedModels: downloaded,
+    backendHint,
+    catalog: activeCatalog,
   });
 
-  const ceilings = computeHardwareCeilings({ system: sys, gpu });
+  const ceilings = computeHardwareCeilings({ system: sys, gpu, ...(pluginRoot ? { pluginRoot } : {}) });
+  const modelCatalog = catalog ? summarizeCatalogMeta(activeCatalog) : getModelCatalogMeta(catalogOpts);
 
   return {
     tierId,
@@ -1046,7 +1124,7 @@ export function recommendHardwareSettings({
     cascadeBundle,
     ceilings,
     catalogPair: selectedPair,
-    modelCatalog: getModelCatalogMeta(),
+    modelCatalog,
     gpuEnabledPreset: {
       gpuEnabled: true,
       ...gpuPreset,
@@ -1255,11 +1333,14 @@ export async function getHardwareProfile(opts = {}) {
   if (!force && !hasProbeOverrides && existsSync(cacheFile)) {
     const cached = safeReadJsonSync(cacheFile, () => null, { selfHeal: false });
     if (cached && cached.scannedAt && Date.now() - Date.parse(cached.scannedAt) < PROFILE_CACHE_TTL_MS) {
+      const catalog = loadEffectiveModelCatalog({ pluginRoot });
       const recommendation = recommendHardwareSettings({
         system: cached.system,
         gpu: cached.gpu,
         ollama: cached.ollama,
         subscriptionTier,
+        catalog,
+        pluginRoot,
       });
       return {
         ...cached,
@@ -1274,11 +1355,14 @@ export async function getHardwareProfile(opts = {}) {
   const system = detectCpuAndRam(opts);
   const gpu = probeAnyGpu({ force, ...opts });
   const ollama = await probeOllamaSummary(opts);
+  const catalog = loadEffectiveModelCatalog({ pluginRoot });
   const recommendation = recommendHardwareSettings({
     system,
     gpu,
     ollama,
     subscriptionTier,
+    catalog,
+    pluginRoot,
   });
 
   const payload = {
