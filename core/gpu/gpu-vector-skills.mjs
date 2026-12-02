@@ -447,7 +447,15 @@ function hashChunkBodySha256(body = '') {
   return createHash('sha256').update(String(body || ''), 'utf8').digest('hex');
 }
 
-function emitWindowedRange(relPath, lines, fromLine1, toLine1, contextSymbols, { maxLines, overlapLines, maxChars, fileExports = [], sentinelRole = '' }, outChunks) {
+function emitWindowedRange(
+  relPath,
+  lines,
+  fromLine1,
+  toLine1,
+  contextSymbols,
+  { maxLines, overlapLines, maxChars, fileExports = [], sentinelRole = '', overlapSpans = null },
+  outChunks
+) {
   const startIdx0 = Math.max(0, fromLine1 - 1);
   const stopIdx0 = Math.min(lines.length, toLine1);
   let idx = startIdx0;
@@ -465,13 +473,23 @@ function emitWindowedRange(relPath, lines, fromLine1, toLine1, contextSymbols, {
     if (body.length >= 25) {
       const startLine = idx + 1;
       const endLine = end;
+      let windowSymbols = contextSymbols;
+      if (Array.isArray(overlapSpans) && overlapSpans.length > 0) {
+        windowSymbols = Array.isArray(contextSymbols) ? [...contextSymbols] : [];
+        for (const sp of overlapSpans) {
+          if (sp.startLine > endLine) break;
+          if (sp.endLine >= startLine && sp.name && !windowSymbols.includes(sp.name)) {
+            windowSymbols.push(sp.name);
+          }
+        }
+      }
       const sig = extractFirstSignature(lines, startLine, endLine);
       outChunks.push({
         relPath,
         startLine,
         endLine,
         chunkBodyHash: hashChunkBodySha256(body),
-        textForEmbed: `${formatContextualHeader(relPath, startLine, endLine, contextSymbols, fileExports, sig, sentinelRole)}\n${body}`,
+        textForEmbed: `${formatContextualHeader(relPath, startLine, endLine, windowSymbols, fileExports, sig, sentinelRole)}\n${body}`,
       });
     }
     if (end >= stopIdx0) break;
@@ -536,6 +554,10 @@ export function chunkFileForVectors(relPath, content, { maxLines = 55, overlapLi
   let i = 0;
   while (i < topSpans.length) {
     const span = topSpans[i];
+    if (span.endLine < cursorLine) {
+      i++;
+      continue;
+    }
     if (span.startLine > cursorLine) {
       emitWindowedRange(relPath, lines, cursorLine, span.startLine - 1, [], opts, chunks);
     }
@@ -548,7 +570,10 @@ export function chunkFileForVectors(relPath, content, { maxLines = 55, overlapLi
     const spanBody = lines.slice(effectiveStart - 1, grpEnd).join('\n');
 
     if (spanHeight > maxLines || spanBody.length > maxChars) {
-      emitWindowedRange(relPath, lines, effectiveStart, grpEnd, grpSymbols, opts, chunks);
+      // Attach overlapping nested child symbols (e.g. methods inside an oversized class) per emitted window
+      const overlapSpans = spans.filter((s) => s.name && s.startLine <= grpEnd && s.endLine >= effectiveStart);
+      const baseSymbols = span.names && span.names.length > 0 ? span.names : grpSymbols;
+      emitWindowedRange(relPath, lines, effectiveStart, grpEnd, baseSymbols, { ...opts, overlapSpans }, chunks);
       cursorLine = Math.max(cursorLine, grpEnd + 1);
       i++;
       continue;
@@ -559,11 +584,12 @@ export function chunkFileForVectors(relPath, content, { maxLines = 55, overlapLi
     while (j < topSpans.length) {
       const nextSpan = topSpans[j];
       const gapLines = nextSpan.startLine - grpEnd - 1;
-      const mergedHeight = nextSpan.endLine - effectiveStart + 1;
+      const candidateEnd = Math.max(grpEnd, nextSpan.endLine);
+      const mergedHeight = candidateEnd - effectiveStart + 1;
       if (gapLines > 6 || mergedHeight > maxLines) break;
-      const mergedLen = lines.slice(effectiveStart - 1, nextSpan.endLine).join('\n').length;
+      const mergedLen = lines.slice(effectiveStart - 1, candidateEnd).join('\n').length;
       if (mergedLen > maxChars) break;
-      grpEnd = Math.max(grpEnd, nextSpan.endLine);
+      grpEnd = candidateEnd;
       for (const nm of nextSpan.subNames || nextSpan.names) {
         if (nm && !grpSymbols.includes(nm)) grpSymbols.push(nm);
       }
@@ -1003,62 +1029,97 @@ export function loadWorkspaceVectorStore(wsAbsRoot, embedModel, { cacheDir = '',
   let storedNativeDim = 0;
   let storedConfiguredDim = 0;
   let loadedFromBinary = false;
+  let loadFailed = false;
 
-  if (existsSync(paths.metaPath) && existsSync(paths.binPath)) {
-    withFileLockSync(paths.metaPath, () => {
-      if (!existsSync(paths.metaPath) || !existsSync(paths.binPath)) return;
-      try {
-        diskMetaMtimeMs = statSync(paths.metaPath).mtimeMs;
-      } catch {}
-      const meta = safeReadJsonSync(paths.metaPath, () => null, { selfHeal: false });
-      const dimCompatible = isVectorStoreDimCompatible(meta, embedModel, cfg);
-      if (meta && meta.format === 'i8bin-v2' && sameEmbedModel(meta.model, embedModel) && dimCompatible && meta.files && typeof meta.files === 'object') {
-        storedDim = Number(meta.dim || 0);
-        storedNativeDim = Number(meta.nativeDim || 0);
-        storedConfiguredDim = Number(meta.configuredDim || 0);
-        try {
-          const binBuf = readFileWithWinRetry(paths.binPath);
-          const ab = binBuf.buffer.slice(binBuf.byteOffset, binBuf.byteOffset + binBuf.byteLength);
-          const allInt8 = new Int8Array(ab);
-
-          for (const [rel, fData] of Object.entries(meta.files)) {
-            const tuples = fData?.c;
-            if (!fData || !Array.isArray(tuples)) continue;
-            const chunks = [];
-            for (const t of tuples) {
-              if (!Array.isArray(t) || t.length < 4) continue;
-              const [startLine, endLine, offset, len] = t;
-              if (offset < 0 || len <= 0 || offset + len > allInt8.length) continue;
-              if (!storedDim) storedDim = len;
-              chunks.push({
-                startLine,
-                endLine,
-                vec: allInt8.subarray(offset, offset + len),
-              });
-            }
-            if (chunks.length > 0) {
-              files.set(rel, { sha1: fData.s || '', chunks });
-              totalChunks += chunks.length;
-            }
+  const metaExistsBefore = existsSync(paths.metaPath);
+  const binExistsBefore = existsSync(paths.binPath);
+  if (metaExistsBefore && binExistsBefore) {
+    try {
+      withFileLockSync(paths.metaPath, () => {
+        if (!existsSync(paths.metaPath) || !existsSync(paths.binPath)) {
+          if (existsSync(paths.metaPath) || existsSync(paths.binPath)) {
+            loadFailed = true;
+          } else {
+            diskMetaMtimeMs = 0;
           }
-          loadedFromBinary = true;
-        } catch {
-          files.clear();
-          totalChunks = 0;
+          return;
         }
-      } else if (!skipPurgeOnMismatch && meta && (meta.format !== 'i8bin-v2' || !sameEmbedModel(meta.model, embedModel) || !dimCompatible)) {
-        // Stale vector store (old f32bin-v1, replaced embed model, or changed MRL dim): auto-purge so index rebuilds compact i8bin-v2
-        for (const oldPath of [paths.binPath, paths.metaPath]) {
+        try {
+          diskMetaMtimeMs = statSync(paths.metaPath).mtimeMs;
+        } catch {}
+        const meta = safeReadJsonSync(paths.metaPath, () => null, { selfHeal: false });
+        const dimCompatible = isVectorStoreDimCompatible(meta, embedModel, cfg);
+        if (meta && meta.format === 'i8bin-v2' && sameEmbedModel(meta.model, embedModel) && dimCompatible && meta.files && typeof meta.files === 'object') {
+          storedDim = Number(meta.dim || 0);
+          storedNativeDim = Number(meta.nativeDim || 0);
+          storedConfiguredDim = Number(meta.configuredDim || 0);
           try {
-            if (existsSync(oldPath)) unlinkSync(oldPath);
-          } catch {}
+            const binBuf = readFileWithWinRetry(paths.binPath);
+            const ab = binBuf.buffer.slice(binBuf.byteOffset, binBuf.byteOffset + binBuf.byteLength);
+            const allInt8 = new Int8Array(ab);
+
+            for (const [rel, fData] of Object.entries(meta.files)) {
+              const tuples = fData?.c;
+              if (!fData || !Array.isArray(tuples)) continue;
+              const chunks = [];
+              for (const t of tuples) {
+                if (!Array.isArray(t) || t.length < 4) continue;
+                const [startLine, endLine, offset, len] = t;
+                if (offset < 0 || len <= 0 || offset + len > allInt8.length) continue;
+                if (!storedDim) storedDim = len;
+                chunks.push({
+                  startLine,
+                  endLine,
+                  vec: allInt8.subarray(offset, offset + len),
+                });
+              }
+              if (chunks.length > 0) {
+                files.set(rel, { sha1: fData.s || '', chunks });
+                totalChunks += chunks.length;
+              }
+            }
+            loadedFromBinary = true;
+          } catch {
+            files.clear();
+            totalChunks = 0;
+            storedDim = 0;
+            storedNativeDim = 0;
+            storedConfiguredDim = 0;
+            loadFailed = true;
+          }
+        } else if (!skipPurgeOnMismatch && meta && (meta.format !== 'i8bin-v2' || !sameEmbedModel(meta.model, embedModel) || !dimCompatible)) {
+          // Stale vector store (old f32bin-v1, replaced embed model, or changed MRL dim): auto-purge so index rebuilds compact i8bin-v2
+          for (const oldPath of [paths.binPath, paths.metaPath]) {
+            try {
+              if (existsSync(oldPath)) unlinkSync(oldPath);
+            } catch {}
+          }
+          diskMetaMtimeMs = 0;
+        } else {
+          // Transient read/parse failure or unpurged mismatch: never poison RAM cache with real disk mtime
+          loadFailed = true;
         }
-        diskMetaMtimeMs = 0;
-      }
-    });
+      });
+    } catch {
+      files.clear();
+      totalChunks = 0;
+      storedDim = 0;
+      storedNativeDim = 0;
+      storedConfiguredDim = 0;
+      loadFailed = true;
+    }
+  } else if (metaExistsBefore || binExistsBefore) {
+    loadFailed = true;
   }
 
-  if (!loadedFromBinary && existsSync(paths.legacyJsonPath)) {
+  if (loadFailed) {
+    diskMetaMtimeMs = 0;
+    storedDim = 0;
+    storedNativeDim = 0;
+    storedConfiguredDim = 0;
+  }
+
+  if (!loadedFromBinary && !loadFailed && existsSync(paths.legacyJsonPath)) {
     try {
       unlinkSync(paths.legacyJsonPath);
     } catch {}
@@ -1079,7 +1140,7 @@ export function loadWorkspaceVectorStore(wsAbsRoot, embedModel, { cacheDir = '',
   };
   buildStoreFlatIndex(slot);
 
-  if (!skipCache) {
+  if (!skipCache && !loadFailed) {
     ramVectorCache.set(cacheKey, slot);
   }
   return slot;
@@ -1175,11 +1236,21 @@ function loadVectorBlobCache(embedModel, dim = 0, { cacheDir = '' } = {}) {
   const blobs = new Map();
   const chunks = new Map();
   let storedDim = Number(dim) || 0;
+  let loadFailed = false;
 
-  if (existsSync(paths.metaPath) && existsSync(paths.binPath)) {
+  const metaExistsBefore = existsSync(paths.metaPath);
+  const binExistsBefore = existsSync(paths.binPath);
+  if (metaExistsBefore && binExistsBefore) {
     try {
       withFileLockSync(paths.metaPath, () => {
-        if (!existsSync(paths.metaPath) || !existsSync(paths.binPath)) return;
+        if (!existsSync(paths.metaPath) || !existsSync(paths.binPath)) {
+          if (existsSync(paths.metaPath) || existsSync(paths.binPath)) {
+            loadFailed = true;
+          } else {
+            diskMtime = 0;
+          }
+          return;
+        }
         try {
           diskMtime = statSync(paths.metaPath).mtimeMs;
         } catch {}
@@ -1190,6 +1261,7 @@ function loadVectorBlobCache(embedModel, dim = 0, { cacheDir = '' } = {}) {
           !sameEmbedModel(meta.model, embedModel) ||
           (storedDim > 0 && Number(meta.dim || 0) > 0 && Number(meta.dim) !== storedDim)
         ) {
+          loadFailed = true;
           return;
         }
         const binBuf = readFileWithWinRetry(paths.binPath);
@@ -1247,7 +1319,15 @@ function loadVectorBlobCache(embedModel, dim = 0, { cacheDir = '' } = {}) {
     } catch {
       blobs.clear();
       chunks.clear();
+      loadFailed = true;
     }
+  } else if (metaExistsBefore || binExistsBefore) {
+    loadFailed = true;
+  }
+
+  if (loadFailed) {
+    diskMtime = 0;
+    storedDim = Number(dim) || 0;
   }
 
   const slot = {
@@ -1259,7 +1339,9 @@ function loadVectorBlobCache(embedModel, dim = 0, { cacheDir = '' } = {}) {
     blobs,
     chunks,
   };
-  ramBlobVectorCache.set(paths.metaPath, slot);
+  if (!loadFailed) {
+    ramBlobVectorCache.set(paths.metaPath, slot);
+  }
   return slot;
 }
 
@@ -2804,10 +2886,14 @@ function loadSkillVectorStore(embedModel, customRoot = '', { wsAbsRoot = '', cfg
   let dim = 0;
   let nativeDim = 0;
   let storedConfiguredDim = 0;
+  let loadFailed = false;
   if (storePath && existsSync(storePath)) {
     try {
       withFileLockSync(storePath, () => {
-        if (!existsSync(storePath)) return;
+        if (!existsSync(storePath)) {
+          diskMtimeMs = 0;
+          return;
+        }
         try {
           diskMtimeMs = statSync(storePath).mtimeMs;
         } catch {}
@@ -2836,9 +2922,24 @@ function loadSkillVectorStore(embedModel, customRoot = '', { wsAbsRoot = '', cfg
               });
             }
           }
+        } else {
+          loadFailed = true;
         }
       });
-    } catch {}
+    } catch {
+      entries.clear();
+      dim = 0;
+      nativeDim = 0;
+      storedConfiguredDim = 0;
+      loadFailed = true;
+    }
+  }
+
+  if (loadFailed) {
+    diskMtimeMs = 0;
+    dim = 0;
+    nativeDim = 0;
+    storedConfiguredDim = 0;
   }
 
   const slot = {
@@ -2853,7 +2954,9 @@ function loadSkillVectorStore(embedModel, customRoot = '', { wsAbsRoot = '', cfg
     skillsCount: countRealSkills(entries),
     entries,
   };
-  ramSkillVectorCache.set(cacheKey, slot);
+  if (!loadFailed) {
+    ramSkillVectorCache.set(cacheKey, slot);
+  }
   return slot;
 }
 
@@ -2934,12 +3037,17 @@ export async function indexSkillVectors({
   embedBatchFn = null,
   noAutostart = false,
   priority = 'background',
+  isBackground = false,
+  hwProbeFn = null,
+  skipThermalGuard = false,
   signal = null,
 } = {}) {
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
   if (!embedBatchFn && (!cfg.gpuEnabled || !cfg.gpuSemanticSearch)) {
     return { ok: false, error: 'GPU semantic search disabled' };
   }
+  const effectivePriority = priority || (isBackground ? 'background' : '');
+  const effectiveBackground = Boolean(isBackground || effectivePriority === 'background');
 
   const skillEntries = discoverSkillSemanticEntries(customRoot, { wsAbsRoot, ...(discoveryOptions || {}) });
   const store = loadSkillVectorStore(cfg.gpuEmbedModel, customRoot, { wsAbsRoot, cfgOverride: cfg });
@@ -2997,6 +3105,28 @@ export async function indexSkillVectors({
 
   if (toEmbedEntries.length > 0) {
     if (!embedBatchFn) {
+      if (!skipThermalGuard) {
+        const hwBg = typeof hwProbeFn === 'function' ? hwProbeFn() : probeNvidiaGpu();
+        const bgGuard = evaluateGpuThermalAndLoadGuard(hwBg, { isBackground: effectiveBackground });
+        if (bgGuard.throttled) {
+          return {
+            ok: false,
+            skippedThermalGuard: true,
+            thermalReason: bgGuard.reason,
+            tempC: bgGuard.tempC,
+            utilPct: bgGuard.utilPct,
+            error: bgGuard.message,
+          };
+        }
+      }
+      const estEmbedMb = estimateModelVramMb(cfg.gpuEmbedModel, gpuRuntime.ollamaTagsCache.map, [], cfg.gpuEmbedModel);
+      if (estEmbedMb > (cfg.gpuMaxVramMb + VRAM_CAP_TOLERANCE_MB)) {
+        return {
+          ok: false,
+          skippedVramCap: true,
+          error: `Embed model ${cfg.gpuEmbedModel} (~${(estEmbedMb / 1024).toFixed(1)} GB) exceeds VRAM cap (${Math.round(cfg.gpuMaxVramMb / 1024)} GB)`,
+        };
+      }
       const ready = await ensureOllamaRunning(noAutostart ? { ...cfg, gpuAutoStart: false } : cfg);
       if (!ready.ok) {
         return { ok: false, error: ready.error || 'Ollama not reachable' };
@@ -3012,9 +3142,9 @@ export async function indexSkillVectors({
 
     const rawEmbeddings = [];
     const batchSize = 48;
-    const skillHttpOpts = (priority || signal)
+    const skillHttpOpts = (effectivePriority || signal)
       ? {
-          ...(priority ? { priority } : {}),
+          ...(effectivePriority ? { priority: effectivePriority } : {}),
           ...(signal ? { signal } : {}),
         }
       : null;
@@ -3229,6 +3359,7 @@ export async function peekWarmSemanticBundle(
       ? loadSemanticTriageStore(cfg.gpuEmbedModel, { cacheDir: triageCacheDir })
       : null;
 
+    let pendingBgSkillSyncScope = '';
     if (includeSkills && skillStore) {
       const scopeKey = skillStore.scopeKey || skillStore.cacheKey || '__default__';
       if (!(gpuRuntime.lastSkillSyncCheckByScope instanceof Map)) {
@@ -3246,136 +3377,158 @@ export async function peekWarmSemanticBundle(
           gpuRuntime.lastSkillSyncCheckByScope.set(scopeKey, nowTs);
           gpuRuntime.lastSkillSyncCheckTs = nowTs;
           if (needsEmptyWarm || hasSkillIndexDrift(skillStore, { wsAbsRoot })) {
-            gpuRuntime.bgSkillIndexInFlightByScope.set(scopeKey, true);
-            gpuRuntime.bgSkillIndexInFlight = true;
-            indexSkillVectors({ wsAbsRoot, cfgOverride: { ...cfg, gpuAutoStart: false }, noAutostart: true })
-              .catch(() => {})
-              .finally(() => {
-                gpuRuntime.bgSkillIndexInFlightByScope.delete(scopeKey);
-                gpuRuntime.bgSkillIndexInFlight = gpuRuntime.bgSkillIndexInFlightByScope.size > 0;
-              });
+            pendingBgSkillSyncScope = scopeKey;
           }
         }
       }
     }
 
-    const hasCode = Boolean(codeStore && codeStore.files.size > 0);
-    const hasSkills = Boolean(skillStore && skillStore.skillsCount > 0);
-    const hasTriage = Boolean(triageStore && Array.isArray(triageStore.items) && triageStore.items.length > 0);
-    if (!hasCode && !hasSkills && !hasTriage) {
-      return { ...empty, skillIndexWarm: false };
-    }
+    const scheduleDeferredBgSkillSync = () => {
+      if (!pendingBgSkillSyncScope) return;
+      const scopeKey = pendingBgSkillSyncScope;
+      pendingBgSkillSyncScope = '';
+      if (gpuRuntime.bgSkillIndexInFlightByScope.get(scopeKey)) return;
+      gpuRuntime.bgSkillIndexInFlightByScope.set(scopeKey, true);
+      gpuRuntime.bgSkillIndexInFlight = true;
+      indexSkillVectors({
+        wsAbsRoot,
+        cfgOverride: { ...cfg, gpuAutoStart: false },
+        noAutostart: true,
+        isBackground: true,
+        priority: 'background',
+      })
+        .catch(() => {})
+        .finally(() => {
+          if (gpuRuntime.bgSkillIndexInFlightByScope instanceof Map) {
+            gpuRuntime.bgSkillIndexInFlightByScope.delete(scopeKey);
+            gpuRuntime.bgSkillIndexInFlight = gpuRuntime.bgSkillIndexInFlightByScope.size > 0;
+          } else {
+            gpuRuntime.bgSkillIndexInFlight = false;
+          }
+        });
+    };
 
-    const mrlDim = resolveNativeMrlDimensions(cfg.gpuEmbedModel, cfg);
-    const cacheDim = mrlDim || (Number(cfg?.gpuEmbedDim) || 0);
-    let qCodeVec = hasCode ? getCachedEmbedQueryVector(cfg.gpuEmbedModel, cacheDim, 'query', query) : null;
-    let qSkillVec = hasSkills ? getCachedEmbedQueryVector(cfg.gpuEmbedModel, cacheDim, 'skill_query', query) : null;
-    let qTriageVec = hasTriage ? getCachedEmbedQueryVector(cfg.gpuEmbedModel, cacheDim, 'triage_query', query) : null;
-
-    const inputs = [];
-    let codeIdx = -1;
-    let skillIdx = -1;
-    let triageIdx = -1;
-    if (hasCode && !qCodeVec) {
-      codeIdx = inputs.length;
-      inputs.push(formatEmbedInput(query, 'query', cfg.gpuEmbedModel));
-    }
-    if (hasSkills && !qSkillVec) {
-      skillIdx = inputs.length;
-      inputs.push(formatEmbedInput(query, 'skill_query', cfg.gpuEmbedModel));
-    }
-    if (hasTriage && !qTriageVec) {
-      triageIdx = inputs.length;
-      inputs.push(formatTriageEmbedInput(query, 'query', cfg.gpuEmbedModel));
-    }
-
-    const t0 = Date.now();
-    if (inputs.length > 0) {
-      const callHttp = typeof httpJsonFn === 'function' ? httpJsonFn : ollamaHttpJson;
-      const res = await postOllamaEmbedWithMrlFallback(
-        {
-          model: cfg.gpuEmbedModel,
-          input: inputs.length === 1 ? inputs[0] : inputs,
-          truncate: true,
-          keep_alive: cfg.gpuEmbedKeepAlive || cfg.gpuKeepAlive,
-        },
-        timeoutMs,
-        cfg.gpuEndpoint,
-        mrlDim,
-        callHttp
-      );
-      if (!res.ok || !Array.isArray(res.data?.embeddings) || res.data.embeddings.length === 0) {
-        if (!httpJsonFn && !res.ok && /(?:timeout|deadline)/i.test(String(res.error || '')) && !gpuRuntime.bgEmbedWarmInFlight) {
-          gpuRuntime.bgEmbedWarmInFlight = true;
-          ensureEmbedModelWarm({ cfgOverride: { ...cfg, gpuAutoStart: false }, noAutostart: true }).catch(() => {}).finally(() => {
-            gpuRuntime.bgEmbedWarmInFlight = false;
-          });
-        }
+    try {
+      const hasCode = Boolean(codeStore && codeStore.files.size > 0);
+      const hasSkills = Boolean(skillStore && skillStore.skillsCount > 0);
+      const hasTriage = Boolean(triageStore && Array.isArray(triageStore.items) && triageStore.items.length > 0);
+      if (!hasCode && !hasSkills && !hasTriage) {
         return { ...empty, skillIndexWarm: false };
       }
 
-      if (codeIdx >= 0 && Array.isArray(res.data.embeddings[codeIdx])) {
-        const rawCode = res.data.embeddings[codeIdx];
-        qCodeVec = normalizeVector(rawCode, resolveMrlTargetDim(rawCode.length, cfg.gpuEmbedModel, cfg));
-        if (qCodeVec.length > 0) setCachedEmbedQueryVector(cfg.gpuEmbedModel, cacheDim, 'query', query, qCodeVec);
-      }
-      if (skillIdx >= 0 && Array.isArray(res.data.embeddings[skillIdx])) {
-        const rawSkill = res.data.embeddings[skillIdx];
-        qSkillVec = normalizeVector(rawSkill, resolveMrlTargetDim(rawSkill.length, cfg.gpuEmbedModel, cfg));
-        if (qSkillVec.length > 0) setCachedEmbedQueryVector(cfg.gpuEmbedModel, cacheDim, 'skill_query', query, qSkillVec);
-      }
-      if (triageIdx >= 0 && Array.isArray(res.data.embeddings[triageIdx])) {
-        const rawTriage = res.data.embeddings[triageIdx];
-        qTriageVec = normalizeVector(rawTriage, resolveMrlTargetDim(rawTriage.length, cfg.gpuEmbedModel, cfg));
-        if (qTriageVec.length > 0) setCachedEmbedQueryVector(cfg.gpuEmbedModel, cacheDim, 'triage_query', query, qTriageVec);
-      }
-    }
+      const mrlDim = resolveNativeMrlDimensions(cfg.gpuEmbedModel, cfg);
+      const cacheDim = mrlDim || (Number(cfg?.gpuEmbedDim) || 0);
+      let qCodeVec = hasCode ? getCachedEmbedQueryVector(cfg.gpuEmbedModel, cacheDim, 'query', query) : null;
+      let qSkillVec = hasSkills ? getCachedEmbedQueryVector(cfg.gpuEmbedModel, cacheDim, 'skill_query', query) : null;
+      let qTriageVec = hasTriage ? getCachedEmbedQueryVector(cfg.gpuEmbedModel, cacheDim, 'triage_query', query) : null;
 
-    let semanticFiles = [];
-    if (hasCode && qCodeVec && qCodeVec.length > 0) {
-      semanticFiles = scoreWorkspaceCodeTargets(qCodeVec, codeStore, { topK, minSim });
-    }
+      const inputs = [];
+      let codeIdx = -1;
+      let skillIdx = -1;
+      let triageIdx = -1;
+      if (hasCode && !qCodeVec) {
+        codeIdx = inputs.length;
+        inputs.push(formatEmbedInput(query, 'query', cfg.gpuEmbedModel));
+      }
+      if (hasSkills && !qSkillVec) {
+        skillIdx = inputs.length;
+        inputs.push(formatEmbedInput(query, 'skill_query', cfg.gpuEmbedModel));
+      }
+      if (hasTriage && !qTriageVec) {
+        triageIdx = inputs.length;
+        inputs.push(formatTriageEmbedInput(query, 'query', cfg.gpuEmbedModel));
+      }
 
-    let semanticSkills = [];
-    let skillScoredOk = false;
-    if (hasSkills && qSkillVec && qSkillVec.length > 0) {
-      const scored = scoreSkillVectorsWithQueryVec(qSkillVec, skillStore, { topK: skillTopK });
-      semanticSkills = scored.candidates;
-      skillScoredOk = true;
-    }
-
-    let semanticTriage = null;
-    if (hasTriage && qTriageVec && qTriageVec.length > 0) {
-      try {
-        const remLlmMs = Math.max(80, Math.min(220, timeoutMs - (Date.now() - t0)));
-        const triRes = await peekWarmSemanticTriage(query, {
-          cfgOverride: cfg,
-          cacheDir: triageCacheDir,
-          precomputedQueryVec: qTriageVec,
-          allowGreyZoneLlm: true,
-          requireWarmLlm: true,
-          llmTimeoutMs: remLlmMs,
-          detachedWarm: false,
-          httpFn: httpJsonFn,
-        });
-        if (triRes?.ok) {
-          semanticTriage = triRes;
+      const t0 = Date.now();
+      if (inputs.length > 0) {
+        const callHttp = typeof httpJsonFn === 'function' ? httpJsonFn : ollamaHttpJson;
+        const res = await postOllamaEmbedWithMrlFallback(
+          {
+            model: cfg.gpuEmbedModel,
+            input: inputs.length === 1 ? inputs[0] : inputs,
+            truncate: true,
+            keep_alive: cfg.gpuEmbedKeepAlive || cfg.gpuKeepAlive,
+          },
+          timeoutMs,
+          cfg.gpuEndpoint,
+          mrlDim,
+          callHttp
+        );
+        if (!res.ok || !Array.isArray(res.data?.embeddings) || res.data.embeddings.length === 0) {
+          if (!httpJsonFn && !res.ok && /(?:timeout|deadline)/i.test(String(res.error || '')) && !gpuRuntime.bgEmbedWarmInFlight) {
+            gpuRuntime.bgEmbedWarmInFlight = true;
+            ensureEmbedModelWarm({ cfgOverride: { ...cfg, gpuAutoStart: false }, noAutostart: true, isBackground: true }).catch(() => {}).finally(() => {
+              gpuRuntime.bgEmbedWarmInFlight = false;
+            });
+          }
+          return { ...empty, skillIndexWarm: false };
         }
-      } catch {}
-    }
 
-    if (recordTelemetry && (semanticFiles.length > 0 || semanticSkills.length > 0 || semanticTriage?.ok)) {
-      recordGpuTelemetryPatch((cur) => ({
-        ...cur,
-        semanticSearches: (cur.semanticSearches || 0) + 1,
-        lastLatencyMs: Date.now() - t0,
-        lastModel: cfg.gpuEmbedModel,
-        lastMode: 'pre_invocation_warm',
-        lastAt: new Date().toISOString(),
-      }));
-    }
+        if (codeIdx >= 0 && Array.isArray(res.data.embeddings[codeIdx])) {
+          const rawCode = res.data.embeddings[codeIdx];
+          qCodeVec = normalizeVector(rawCode, resolveMrlTargetDim(rawCode.length, cfg.gpuEmbedModel, cfg));
+          if (qCodeVec.length > 0) setCachedEmbedQueryVector(cfg.gpuEmbedModel, cacheDim, 'query', query, qCodeVec);
+        }
+        if (skillIdx >= 0 && Array.isArray(res.data.embeddings[skillIdx])) {
+          const rawSkill = res.data.embeddings[skillIdx];
+          qSkillVec = normalizeVector(rawSkill, resolveMrlTargetDim(rawSkill.length, cfg.gpuEmbedModel, cfg));
+          if (qSkillVec.length > 0) setCachedEmbedQueryVector(cfg.gpuEmbedModel, cacheDim, 'skill_query', query, qSkillVec);
+        }
+        if (triageIdx >= 0 && Array.isArray(res.data.embeddings[triageIdx])) {
+          const rawTriage = res.data.embeddings[triageIdx];
+          qTriageVec = normalizeVector(rawTriage, resolveMrlTargetDim(rawTriage.length, cfg.gpuEmbedModel, cfg));
+          if (qTriageVec.length > 0) setCachedEmbedQueryVector(cfg.gpuEmbedModel, cacheDim, 'triage_query', query, qTriageVec);
+        }
+      }
 
-    return { semanticFiles, semanticSkills, skillIndexWarm: hasSkills && skillScoredOk, semanticTriage };
+      let semanticFiles = [];
+      if (hasCode && qCodeVec && qCodeVec.length > 0) {
+        semanticFiles = scoreWorkspaceCodeTargets(qCodeVec, codeStore, { topK, minSim });
+      }
+
+      let semanticSkills = [];
+      let skillScoredOk = false;
+      if (hasSkills && qSkillVec && qSkillVec.length > 0) {
+        const scored = scoreSkillVectorsWithQueryVec(qSkillVec, skillStore, { topK: skillTopK });
+        semanticSkills = scored.candidates;
+        skillScoredOk = true;
+      }
+
+      let semanticTriage = null;
+      if (hasTriage && qTriageVec && qTriageVec.length > 0) {
+        try {
+          const remLlmMs = Math.max(80, Math.min(220, timeoutMs - (Date.now() - t0)));
+          const triRes = await peekWarmSemanticTriage(query, {
+            cfgOverride: cfg,
+            cacheDir: triageCacheDir,
+            precomputedQueryVec: qTriageVec,
+            allowGreyZoneLlm: true,
+            requireWarmLlm: true,
+            llmTimeoutMs: remLlmMs,
+            detachedWarm: false,
+            httpFn: httpJsonFn,
+          });
+          if (triRes?.ok) {
+            semanticTriage = triRes;
+          }
+        } catch {}
+      }
+
+      if (recordTelemetry && (semanticFiles.length > 0 || semanticSkills.length > 0 || semanticTriage?.ok)) {
+        recordGpuTelemetryPatch((cur) => ({
+          ...cur,
+          semanticSearches: (cur.semanticSearches || 0) + 1,
+          lastLatencyMs: Date.now() - t0,
+          lastModel: cfg.gpuEmbedModel,
+          lastMode: 'pre_invocation_warm',
+          lastAt: new Date().toISOString(),
+        }));
+      }
+
+      return { semanticFiles, semanticSkills, skillIndexWarm: hasSkills && skillScoredOk, semanticTriage };
+    } finally {
+      scheduleDeferredBgSkillSync();
+    }
   } catch {
     return empty;
   }
@@ -3596,6 +3749,7 @@ export async function matchSkillsAi(
     embedQueryFn = null,
     embedBatchFn = null,
     llmJudgeFn = null,
+    cfgOverride = null,
   } = {}
 ) {
   const cleanQuery = String(queryText || '').trim();
@@ -3604,8 +3758,9 @@ export async function matchSkillsAi(
     return { ok: true, source: 'empty', bestSlug: '', candidates: [] };
   }
 
-  const cfg = loadGpuConfig();
+  const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
   let scored = null;
+  let embedSkippedVramCap = false;
 
   try {
     const idxRes = await indexSkillVectors({
@@ -3615,6 +3770,9 @@ export async function matchSkillsAi(
       timeoutMs: embedTimeoutMs,
       embedBatchFn,
     });
+    if (idxRes?.skippedVramCap) {
+      embedSkippedVramCap = true;
+    }
 
     if (idxRes?.ok && idxRes.store && idxRes.store.skillsCount > 0) {
       let rawQueryEmb = null;
@@ -3624,20 +3782,25 @@ export async function matchSkillsAi(
           ? qOut
           : (Array.isArray(qOut?.embeddings?.[0]) ? qOut.embeddings[0] : null);
       } else if (cfg.gpuEnabled && cfg.gpuSemanticSearch) {
-        const embRes = await ollamaHttpJson(
-          'POST',
-          '/api/embed',
-          {
-            model: cfg.gpuEmbedModel,
-            input: formatEmbedInput(cleanQuery, 'skill_query', cfg.gpuEmbedModel),
-            truncate: true,
-            keep_alive: cfg.gpuEmbedKeepAlive || cfg.gpuKeepAlive,
-          },
-          embedTimeoutMs,
-          cfg.gpuEndpoint
-        );
-        if (embRes.ok && Array.isArray(embRes.data?.embeddings?.[0])) {
-          rawQueryEmb = embRes.data.embeddings[0];
+        const estEmbedMb = estimateModelVramMb(cfg.gpuEmbedModel, gpuRuntime.ollamaTagsCache.map, [], cfg.gpuEmbedModel);
+        if (estEmbedMb > (cfg.gpuMaxVramMb + VRAM_CAP_TOLERANCE_MB)) {
+          embedSkippedVramCap = true;
+        } else {
+          const embRes = await ollamaHttpJson(
+            'POST',
+            '/api/embed',
+            {
+              model: cfg.gpuEmbedModel,
+              input: formatEmbedInput(cleanQuery, 'skill_query', cfg.gpuEmbedModel),
+              truncate: true,
+              keep_alive: cfg.gpuEmbedKeepAlive || cfg.gpuKeepAlive,
+            },
+            embedTimeoutMs,
+            cfg.gpuEndpoint
+          );
+          if (embRes.ok && Array.isArray(embRes.data?.embeddings?.[0])) {
+            rawQueryEmb = embRes.data.embeddings[0];
+          }
         }
       }
 
@@ -3703,5 +3866,6 @@ export async function matchSkillsAi(
     source: 'none',
     bestSlug: '',
     candidates: scored?.candidates || [],
+    ...(embedSkippedVramCap ? { skippedVramCap: true } : {}),
   };
 }
