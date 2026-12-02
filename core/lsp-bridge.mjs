@@ -190,12 +190,16 @@ export function detectLanguageForFile(filePath = '') {
 function findExecutableInPath(names = []) {
   const pathEnv = asStr(process.env.PATH || process.env.Path || '');
   if (!pathEnv) return '';
-  const dirs = pathEnv.split(delimiter).map((d) => d.trim()).filter(Boolean);
+  const dirs = pathEnv
+    .split(delimiter)
+    .map((d) => d.trim().replace(/^"+|"+$/g, '').trim())
+    .filter(Boolean);
   const isWin = process.platform === 'win32';
-  const exts = isWin ? ['.exe', '.cmd', '.bat', ''] : [''];
+  const defaultExts = isWin ? ['.exe', '.cmd', '.bat'] : [''];
 
   for (const dir of dirs) {
     for (const base of names) {
+      const exts = isWin && /\.(?:exe|cmd|bat|com)$/i.test(base) ? [''] : defaultExts;
       for (const ext of exts) {
         const candidate = join(dir, `${base}${ext}`);
         try {
@@ -290,6 +294,7 @@ export function resolveLspServerCommand(langGroup = '', wsRoot = '', opts = {}) 
   const override = safeOpts.serverCmdOverride;
   if (typeof override === 'function') {
     const custom = override(group, absRoot);
+    if (custom === false || (custom && custom.available === false)) return null;
     if (custom && custom.command) {
       return {
         available: true,
@@ -300,9 +305,11 @@ export function resolveLspServerCommand(langGroup = '', wsRoot = '', opts = {}) 
         env: asObj(custom.env),
       };
     }
-    if (custom === false || (custom && custom.available === false)) return null;
   } else if (override && typeof override === 'object') {
-    const custom = override[group] || override.default;
+    const custom = Object.hasOwn(override, group)
+      ? override[group]
+      : (Object.hasOwn(override, 'default') ? override.default : undefined);
+    if (custom === false || (custom && custom.available === false)) return null;
     if (custom && custom.command) {
       return {
         available: true,
@@ -387,12 +394,28 @@ export function resolveLspServerCommand(langGroup = '', wsRoot = '', opts = {}) 
 
   if (group === 'go') {
     const goplsBin = findExecutableInPath(['gopls']);
-    return goplsBin ? { available: true, serverName: 'gopls', command: goplsBin, args: [], shell: false } : null;
+    return goplsBin
+      ? {
+          available: true,
+          serverName: 'gopls',
+          command: goplsBin,
+          args: [],
+          shell: process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(goplsBin),
+        }
+      : null;
   }
 
   if (group === 'rust') {
     const raBin = findExecutableInPath(['rust-analyzer']);
-    return raBin ? { available: true, serverName: 'rust-analyzer', command: raBin, args: [], shell: false } : null;
+    return raBin
+      ? {
+          available: true,
+          serverName: 'rust-analyzer',
+          command: raBin,
+          args: [],
+          shell: process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(raBin),
+        }
+      : null;
   }
 
   return null;
@@ -416,22 +439,19 @@ export function applyWorkspaceEditToText(originalText = '', workspaceEdit = null
 
   if (Array.isArray(workspaceEdit)) {
     edits = workspaceEdit;
-  } else {
-    if (workspaceEdit.changes && typeof workspaceEdit.changes === 'object') {
-      for (const [uri, list] of Object.entries(workspaceEdit.changes)) {
-        if (!Array.isArray(list)) continue;
-        if (!targetNorm || normalizeUriKey(uri) === targetNorm) {
-          edits.push(...list);
-        }
+  } else if (Array.isArray(workspaceEdit.documentChanges)) {
+    for (const docChange of workspaceEdit.documentChanges) {
+      if (!docChange || typeof docChange !== 'object') continue;
+      const docUri = docChange.textDocument?.uri || '';
+      if (!targetNorm || !docUri || normalizeUriKey(docUri) === targetNorm) {
+        if (Array.isArray(docChange.edits)) edits.push(...docChange.edits);
       }
     }
-    if (Array.isArray(workspaceEdit.documentChanges)) {
-      for (const docChange of workspaceEdit.documentChanges) {
-        if (!docChange || typeof docChange !== 'object') continue;
-        const docUri = docChange.textDocument?.uri || '';
-        if (!targetNorm || !docUri || normalizeUriKey(docUri) === targetNorm) {
-          if (Array.isArray(docChange.edits)) edits.push(...docChange.edits);
-        }
+  } else if (workspaceEdit.changes && typeof workspaceEdit.changes === 'object') {
+    for (const [uri, list] of Object.entries(workspaceEdit.changes)) {
+      if (!Array.isArray(list)) continue;
+      if (!targetNorm || normalizeUriKey(uri) === targetNorm) {
+        edits.push(...list);
       }
     }
   }
@@ -463,12 +483,13 @@ export function applyWorkspaceEditToText(originalText = '', workspaceEdit = null
   };
 
   const indexed = validEdits
-    .map((e) => ({
+    .map((e, idx) => ({
+      idx,
       start: posToOffset(e.range.start),
       end: posToOffset(e.range.end),
       newText: e.newText,
     }))
-    .sort((a, b) => b.start - a.start || b.end - a.end);
+    .sort((a, b) => b.start - a.start || b.end - a.end || b.idx - a.idx);
 
   let out = text;
   for (const ed of indexed) {
@@ -537,6 +558,8 @@ class LspSession {
     this.shuttingDown = false;
     this.lastActivityAt = Date.now();
     this.idleTimer = null;
+    this._exitedProcs = new WeakSet();
+    this._killedTreeProcs = new WeakSet();
     this._touchIdle();
   }
 
@@ -550,6 +573,43 @@ class LspSession {
     if (typeof this.idleTimer.unref === 'function') this.idleTimer.unref();
   }
 
+  _killProcTree(proc) {
+    if (!proc) return;
+    const isAlive = () => !proc.killed && !this._exitedProcs.has(proc) && proc.exitCode == null && proc.signalCode == null;
+    if (!isAlive()) return;
+
+    if (process.platform === 'win32' && proc.pid) {
+      if (this._killedTreeProcs.has(proc)) return;
+      this._killedTreeProcs.add(proc);
+      let fallbackDone = false;
+      const fallbackKill = () => {
+        if (fallbackDone) return;
+        fallbackDone = true;
+        try { if (isAlive()) proc.kill(); } catch {}
+      };
+      try {
+        const killer = this.spawnFn('taskkill', ['/pid', String(proc.pid), '/t', '/f'], {
+          windowsHide: true,
+          stdio: 'ignore',
+        });
+        if (killer) {
+          try { killer.on?.('error', fallbackKill); } catch {}
+          try {
+            killer.once?.('exit', (code) => {
+              if (code !== 0) fallbackKill();
+            });
+          } catch {}
+          if (typeof killer.unref === 'function') killer.unref();
+          return;
+        }
+      } catch {}
+      fallbackKill();
+      return;
+    }
+
+    try { if (isAlive()) proc.kill(); } catch {}
+  }
+
   _terminateProc(proc) {
     if (!proc) return;
     const noop = () => {};
@@ -557,6 +617,7 @@ class LspSession {
     try { proc.stdout?.removeAllListeners?.(); } catch {}
     try { proc.stderr?.removeAllListeners?.(); } catch {}
     try { proc.removeAllListeners?.(); } catch {}
+    try { proc.once?.('exit', () => this._exitedProcs.add(proc)); } catch {}
     try { proc.on?.('error', noop); } catch {}
     try { proc.stdin?.on?.('error', noop); } catch {}
     try { proc.stdout?.on?.('error', noop); } catch {}
@@ -564,7 +625,7 @@ class LspSession {
     try { proc.stdin?.destroy?.(); } catch {}
     try { proc.stdout?.destroy?.(); } catch {}
     try { proc.stderr?.destroy?.(); } catch {}
-    try { if (!proc.killed) proc.kill(); } catch {}
+    this._killProcTree(proc);
   }
 
   _setOpenDoc(key, doc) {
@@ -636,7 +697,10 @@ class LspSession {
 
         proc.stdout.on('data', (chunk) => this._handleStdoutChunk(chunk));
         proc.stderr?.on('data', () => {});
-        proc.on('exit', () => this._handleProcessExit());
+        proc.on('exit', () => {
+          this._exitedProcs.add(proc);
+          this._handleProcessExit();
+        });
         proc.on('error', () => this._handleProcessExit());
 
         const initRes = await this.sendRequest(
@@ -715,8 +779,13 @@ class LspSession {
         const diags = Array.isArray(msg.params.diagnostics) ? msg.params.diagnostics : [];
         const existingOpen = this.openDocs.get(key);
         if (existingOpen) {
+          const pubVer = msg.params.version;
+          if (typeof pubVer === 'number' && Number.isFinite(pubVer) && existingOpen.version > 0 && pubVer < existingOpen.version) {
+            continue;
+          }
           existingOpen.diagnostics = diags;
           existingOpen.diagnosticsReceived = true;
+          existingOpen.stale = false;
           existingOpen.updatedAt = Date.now();
         } else {
           while (!this.unopenedDiagnostics.has(key) && this.unopenedDiagnostics.size >= 256) {
@@ -822,13 +891,14 @@ class LspSession {
         text: nextText,
         diagnostics: existing?.diagnostics || preDiag?.diagnostics || [],
         diagnosticsReceived: Boolean(preDiag),
+        stale: false,
         updatedAt: Date.now(),
       };
       this._setOpenDoc(key, doc);
       this.sendNotification('textDocument/didOpen', {
         textDocument: { uri, languageId, version: 1, text: nextText },
       });
-      return { uri, key, version: 1, changed: true, diagnosticsReceived: Boolean(preDiag) };
+      return { uri, key, version: 1, changed: true, didChange: false, diagnosticsReceived: Boolean(preDiag) };
     }
 
     if (existing.sha1 === nextSha1) {
@@ -837,7 +907,9 @@ class LspSession {
         key,
         version: existing.version,
         changed: false,
+        didChange: false,
         diagnosticsReceived: Boolean(existing.diagnosticsReceived),
+        stale: Boolean(existing.stale),
       };
     }
 
@@ -845,13 +917,15 @@ class LspSession {
     existing.version = nextVer;
     existing.sha1 = nextSha1;
     existing.text = nextText;
+    existing.diagnostics = [];
     existing.diagnosticsReceived = false;
+    existing.stale = true;
     existing.updatedAt = Date.now();
     this.sendNotification('textDocument/didChange', {
       textDocument: { uri: existing.uri, version: nextVer },
       contentChanges: [{ text: nextText }],
     });
-    return { uri: existing.uri, key, version: nextVer, changed: true, diagnosticsReceived: false };
+    return { uri: existing.uri, key, version: nextVer, changed: true, didChange: true, diagnosticsReceived: false, stale: true };
   }
 
   waitForDiagnostics(uriKey, waitMs = 45) {
@@ -892,24 +966,34 @@ class LspSession {
         this.idleTimer = null;
       }
       const proc = this.proc;
-      if (proc && !proc.killed) {
-        const waitExit = new Promise((resolveExit) => {
-          const t = setTimeout(resolveExit, 300);
-          if (typeof t.unref === 'function') t.unref();
-          proc.once('exit', () => {
-            clearTimeout(t);
-            resolveExit();
+      if (proc && !proc.killed && !this._exitedProcs.has(proc) && proc.exitCode == null && proc.signalCode == null) {
+        const waitForExit = (maxWaitMs) => {
+          if (this._exitedProcs.has(proc) || proc.exitCode != null || proc.signalCode != null) {
+            return Promise.resolve();
+          }
+          return new Promise((resolveExit) => {
+            const onExit = () => {
+              this._exitedProcs.add(proc);
+              clearTimeout(t);
+              resolveExit();
+            };
+            const t = setTimeout(() => {
+              try { proc.removeListener?.('exit', onExit); } catch {}
+              resolveExit();
+            }, maxWaitMs);
+            if (typeof t.unref === 'function') t.unref();
+            proc.once('exit', onExit);
           });
-        });
+        };
         try {
           await this._raceTimeout(this.sendRequest('shutdown', null, 150, { allowDuringShutdown: true }).catch(() => {}), 150, null);
           this._writeFrame({ jsonrpc: '2.0', method: 'exit', params: null }, { allowDuringShutdown: true });
-          await this._raceTimeout(waitExit, 150, null);
+          await waitForExit(150);
         } catch {}
-        try {
-          if (!proc.killed) proc.kill();
-        } catch {}
-        await waitExit;
+        if (!this._exitedProcs.has(proc) && proc.exitCode == null && proc.signalCode == null && !proc.killed) {
+          this._killProcTree(proc);
+          await waitForExit(300);
+        }
       }
       this._handleProcessExit();
       this.shuttingDown = false;
@@ -993,16 +1077,20 @@ export class LspBridgeManager {
   _formatDiagnosticsList(rawDiags = []) {
     return (Array.isArray(rawDiags) ? rawDiags : [])
       .filter((d) => d && typeof d === 'object' && d.message)
-      .slice(0, 25)
-      .map((d) => ({
-        severity: clampNum(d.severity, 1, 4, 1),
-        severityLabel: d.severity === 1 ? 'error' : d.severity === 2 ? 'warning' : 'info',
-        line: clampNum(d.range?.start?.line, 0, 1_000_000, 0) + 1,
-        character: clampNum(d.range?.start?.character, 0, 100_000, 0) + 1,
-        code: d.code !== undefined && d.code !== null ? String(d.code) : '',
-        source: asStr(d.source || 'lsp'),
-        message: asStr(d.message).replace(/\s+/g, ' ').trim().slice(0, 220),
-      }));
+      .map((d) => {
+        const severity = clampNum(d.severity, 1, 4, 1);
+        return {
+          severity,
+          severityLabel: severity === 1 ? 'error' : severity === 2 ? 'warning' : 'info',
+          line: clampNum(d.range?.start?.line, 0, 1_000_000, 0) + 1,
+          character: clampNum(d.range?.start?.character, 0, 100_000, 0) + 1,
+          code: d.code !== undefined && d.code !== null ? String(d.code) : '',
+          source: asStr(d.source || 'lsp'),
+          message: asStr(d.message).replace(/\s+/g, ' ').trim().slice(0, 220),
+        };
+      })
+      .sort((a, b) => a.severity - b.severity)
+      .slice(0, 25);
   }
 
   _validateWorkspaceTarget(absRoot, rawFile, toolName, safeOpts = {}) {
@@ -1086,11 +1174,23 @@ export class LspBridgeManager {
     const remainingMs = Math.max(12, timeoutMs - (Date.now() - t0));
 
     let rawDiags;
+    let stale = false;
     if (synced.changed || (safeOpts.waitFresh === true && !synced.diagnosticsReceived)) {
       const waitRes = await session.waitForDiagnostics(synced.key, remainingMs);
-      rawDiags = waitRes.diagnostics;
+      if ((synced.didChange || synced.stale) && !waitRes.fresh) {
+        rawDiags = [];
+        stale = true;
+      } else {
+        rawDiags = waitRes.diagnostics;
+      }
     } else {
-      rawDiags = session.openDocs.get(synced.key)?.diagnostics || [];
+      const openDoc = session.openDocs.get(synced.key);
+      if (openDoc?.diagnosticsReceived === false || openDoc?.stale === true) {
+        rawDiags = [];
+        stale = true;
+      } else {
+        rawDiags = openDoc?.diagnostics || [];
+      }
     }
 
     const diagnostics = this._formatDiagnosticsList(rawDiags);
@@ -1104,6 +1204,7 @@ export class LspBridgeManager {
     return {
       ok: true,
       available: true,
+      ...(stale ? { stale: true } : {}),
       language: langInfo.languageId,
       serverName: session.serverName,
       filePath: relPath,
@@ -1284,6 +1385,7 @@ export class LspBridgeManager {
     for (const [key, session] of this.sessions.entries()) {
       if (!key.startsWith(targetPrefix) || session.disposed) continue;
       for (const doc of session.openDocs.values()) {
+        if (doc.diagnosticsReceived === false || doc.stale === true) continue;
         const rel = uriToRelPath(absRoot, doc.uri);
         for (const d of this._formatDiagnosticsList(doc.diagnostics)) {
           if (d.severity !== 1) continue;
@@ -1316,8 +1418,11 @@ export class LspBridgeManager {
       lastActivityAt = Math.max(lastActivityAt, session.lastActivityAt || 0);
       let sessErrors = 0;
       for (const doc of session.openDocs.values()) {
+        if (doc.diagnosticsReceived === false || doc.stale === true) continue;
         for (const d of doc.diagnostics || []) {
-          if (d?.severity === 1) sessErrors += 1;
+          if (d && typeof d === 'object' && d.message && clampNum(d.severity, 1, 4, 1) === 1) {
+            sessErrors += 1;
+          }
         }
       }
       diagnosticsErrorCount += sessErrors;
