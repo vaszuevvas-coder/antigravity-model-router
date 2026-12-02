@@ -219,7 +219,12 @@ export function scanShortcutDebt(workspaceRoot = process.cwd(), options = {}) {
     if (!includeTests && SKIP_TEST_FILE_RE.test(rel)) continue;
 
     const absFile = join(absRoot, rel);
-    const sec = checkFileSecurity({ filePath: absFile, workspaceRoot: absRoot });
+    const sec = checkFileSecurity({
+      filePath: absFile,
+      workspaceRoot: absRoot,
+      toolName: 'read_file',
+      enforceWorkspaceBoundary: true,
+    });
     if (!sec.allow) continue;
     try {
       const st = lstatSync(absFile);

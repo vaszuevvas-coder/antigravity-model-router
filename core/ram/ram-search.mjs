@@ -280,18 +280,25 @@ export function fuseHybridCandidates(
   let rerankElapsedMs = 0;
   let usedRerank = false;
   const activeRerankQuery = rerankQuery || query;
+  const hasBoostSet = (s) => Boolean(s && (typeof s.size !== 'number' || s.size > 0));
+  const hasPinnedBoosts =
+    hasBoostSet(explicitFiles) ||
+    hasBoostSet(contextFiles) ||
+    hasBoostSet(explicitSymSliceKeys) ||
+    hasBoostSet(contextSymSliceKeys);
   if (useRerank && activeRerankQuery && chosen.length > 1) {
     const reranked = rerankCandidates(activeRerankQuery, rerankPool, {
-      topK: poolCap,
+      topK: hasPinnedBoosts ? rerankPool.length : poolCap,
       maxCandidates: rerankPool.length,
       ...(skipRerankTelemetry ? { skipTelemetry: true } : {}),
     });
     if (Array.isArray(reranked?.results) && reranked.results.length > 0) {
-      if (explicitFiles || contextFiles || explicitSymSliceKeys || contextSymSliceKeys) {
+      if (hasPinnedBoosts) {
         pool = reranked.results.map((c) => {
-          const fileBoost = explicitFiles?.has(c.file)
+          const candRel = c.relPath || c.file;
+          const fileBoost = explicitFiles?.has(candRel)
             ? 0.50
-            : (contextFiles?.has(c.file) ? 0.12 : 0);
+            : (contextFiles?.has(candRel) ? 0.12 : 0);
           const symBoost = explicitSymSliceKeys?.has(c.sliceKey)
             ? 0.55
             : (contextSymSliceKeys?.has(c.sliceKey) ? 0.30 : 0);
@@ -304,8 +311,9 @@ export function fuseHybridCandidates(
           (a, b) =>
             (b.rerankScore || 0) - (a.rerankScore || 0) ||
             (b.hybridScore || 0) - (a.hybridScore || 0) ||
-            a.relPath.localeCompare(b.relPath)
+            (a.relPath || a.file || '').localeCompare(b.relPath || b.file || '')
         );
+        pool = pool.slice(0, poolCap);
       } else {
         pool = reranked.results;
       }
