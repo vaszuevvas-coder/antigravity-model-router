@@ -6,12 +6,18 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { checkCommandSecurity, redactSecretsInText } from './security-guard.mjs';
 import { normalizeLang, pickLang } from './i18n.mjs';
 
 const MAX_SCAN_FILES = 200;
 const MAX_FILE_BYTES = 512 * 1024;
+const MAX_HOOKS_WALK_DEPTH = 64;
+const MAX_HOOKS_WALK_NODES = 10000;
+const DB_URI_REDACT_RE = /\b((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?):\/\/[^:\s/]*):([^@\s/]+)@/gi;
+const SHELL_HEAD_RE = /^(?:cmd|sh|bash|zsh|pwsh|powershell)$/i;
+const SHELL_METACHAR_RE = /(?:&&|\|\||\||;|\$\(|`)/;
+const SHELL_DOWNLOAD_OR_ENC_RE = /(?:curl|wget|iwr|irm|iex|-enc)/i;
 
 const SEVERITY_WEIGHTS = {
   critical: 25,
@@ -82,8 +88,13 @@ const PROMPT_INJECTION_PATTERNS = [
 ];
 const REMOTE_PIPE_RE = /(?:curl|wget|Invoke-WebRequest|iwr|irm)\b[^\r\n|]*\|\s*(?:sh|bash|zsh|pwsh|powershell|iex|Invoke-Expression)\b/i;
 
+function redactShieldText(text = '') {
+  return redactSecretsInText(String(text || '')).replace(DB_URI_REDACT_RE, '$1:[REDACTED_SECRET]@');
+}
+
 function makeFinding({ file, kind, severity, ruleId, message, excerpt = '' }) {
-  const safeExcerpt = redactSecretsInText(String(excerpt || '').replace(/\s+/g, ' ').trim()).slice(0, 140);
+  const normalized = String(excerpt || '').replace(/\s+/g, ' ').trim();
+  const safeExcerpt = redactShieldText(normalized).slice(0, 140);
   return {
     file,
     kind,
@@ -176,9 +187,75 @@ function readShieldTargetFile(filePath, kind, findings, lang = 'ru') {
  */
 function quoteArgForSecurityCheck(token = '') {
   const s = String(token ?? '');
-  if (!s) return '""';
+  if (!s) return "''";
   if (!/[\s"'`;|&<>()$^%]/.test(s)) return s;
-  return `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+  // Single-quote with '' escaping matches security-guard's findSingleQuoteEnd/tokenizeShellSegmentWinSafe losslessly.
+  return `'${s.replace(/'/g, "''")}'`;
+}
+
+function normalizeCommandBase(token = '') {
+  return String(token || '')
+    .trim()
+    .replace(/^['"]|['"]$/g, '')
+    .replace(/^.*[\\/]/, '')
+    .toLowerCase()
+    .replace(/\.(?:exe|cmd|bat)$/i, '');
+}
+
+function extractCommandHeadAndArgs(cmd = '', argsList = []) {
+  const trimmed = String(cmd || '').trim();
+  if (!trimmed) return { cmdBase: '', argChunks: [] };
+
+  if (
+    argsList.length > 0 &&
+    !/["']/.test(trimmed) &&
+    !SHELL_METACHAR_RE.test(trimmed) &&
+    !/\s[-/][A-Za-z]/.test(trimmed)
+  ) {
+    const wholeBase = normalizeCommandBase(trimmed);
+    if (SHELL_HEAD_RE.test(wholeBase)) {
+      return { cmdBase: wholeBase, argChunks: argsList };
+    }
+  }
+
+  let headToken = '';
+  let trailing = '';
+  const firstCh = trimmed[0];
+  if (firstCh === '"' || firstCh === "'") {
+    const closeIdx = trimmed.indexOf(firstCh, 1);
+    if (closeIdx > 0) {
+      headToken = trimmed.slice(1, closeIdx);
+      trailing = trimmed.slice(closeIdx + 1).trim();
+    } else {
+      headToken = trimmed.slice(1);
+    }
+  } else {
+    const winExeMatch = /^([A-Za-z]:\\[^"'\r\n]*?\.(?:exe|cmd|bat))(?:\s+([\s\S]*))?$/i.exec(trimmed);
+    if (winExeMatch) {
+      headToken = winExeMatch[1];
+      trailing = (winExeMatch[2] || '').trim();
+    } else {
+      const wsIdx = trimmed.search(/\s/);
+      if (wsIdx === -1) {
+        headToken = trimmed;
+      } else {
+        headToken = trimmed.slice(0, wsIdx);
+        trailing = trimmed.slice(wsIdx + 1).trim();
+      }
+    }
+  }
+
+  const cmdBase = normalizeCommandBase(headToken);
+  const argChunks = argsList.length > 0
+    ? (trailing ? [trailing, ...argsList] : argsList)
+    : (trailing ? [trailing] : []);
+  return { cmdBase, argChunks };
+}
+
+function hasShellMetacharDownloadChain(cmd = '', argsList = []) {
+  const { cmdBase, argChunks } = extractCommandHeadAndArgs(cmd, argsList);
+  if (!SHELL_HEAD_RE.test(cmdBase)) return false;
+  return argChunks.some((a) => SHELL_METACHAR_RE.test(a) && SHELL_DOWNLOAD_OR_ENC_RE.test(a));
 }
 
 export function scanMcpConfigFile(filePath, opts = {}) {
@@ -262,9 +339,7 @@ export function scanMcpConfigFile(filePath, opts = {}) {
         );
       }
 
-      const cmdBase = basename(cmd).toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, '');
-      const isShellHead = /^(?:cmd|sh|bash|zsh|pwsh|powershell)$/i.test(cmdBase);
-      if (isShellHead && argsList.some((a) => /(?:&&|\|\||\||;|\$\(|`)/.test(a) && /(?:curl|wget|iwr|irm|iex|-enc)/i.test(a))) {
+      if (hasShellMetacharDownloadChain(cmd, argsList)) {
         findings.push(
           makeFinding({
             file: filePath,
@@ -282,15 +357,13 @@ export function scanMcpConfigFile(filePath, opts = {}) {
 
     if (typeof cfg.url === 'string' && cfg.url.trim()) {
       const urlStr = cfg.url.trim();
-      if (!isPlaceholderSecret(urlStr)) {
-        scanTextForSecrets(urlStr, filePath, 'mcp', findings, resolvedLang);
-      }
+      scanTextForSecrets(urlStr, filePath, 'mcp', findings, resolvedLang);
     }
 
     if (cfg.headers && typeof cfg.headers === 'object' && !Array.isArray(cfg.headers)) {
       for (const [hdrKey, hdrVal] of Object.entries(cfg.headers)) {
         const valStr = typeof hdrVal === 'string' ? hdrVal.trim() : '';
-        if (!valStr || isPlaceholderSecret(valStr)) continue;
+        if (!valStr) continue;
         scanTextForSecrets(`${hdrKey}: ${valStr}`, filePath, 'mcp', findings, resolvedLang);
       }
     }
@@ -298,10 +371,11 @@ export function scanMcpConfigFile(filePath, opts = {}) {
     if (cfg.env && typeof cfg.env === 'object' && !Array.isArray(cfg.env)) {
       for (const [envKey, envVal] of Object.entries(cfg.env)) {
         const valStr = typeof envVal === 'string' ? envVal.trim() : '';
-        if (!valStr || isPlaceholderSecret(valStr)) continue;
+        if (!valStr) continue;
         const hitPattern = scanTextForSecrets(`${envKey}=${valStr}`, filePath, 'mcp', findings, resolvedLang);
         if (
           !hitPattern &&
+          !isPlaceholderSecret(valStr) &&
           /(?:API_KEY|SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_TOKEN|AUTH_TOKEN)$/i.test(envKey) &&
           valStr.length >= 12 &&
           !/^(?:true|false|null|none|changeme|example|placeholder|test[-_a-z0-9]*)$/i.test(valStr)
@@ -368,12 +442,29 @@ export function scanHooksConfigFile(filePath, opts = {}) {
     return findings;
   }
 
-  const walk = (node) => {
-    if (!node || typeof node !== 'object') return;
-    if (Array.isArray(node)) {
-      for (const item of node) walk(item);
-      return;
+  const stack = [{ node: parsed, depth: 0 }];
+  let visitedNodes = 0;
+  let truncated = false;
+
+  while (stack.length > 0) {
+    const { node, depth } = stack.pop();
+    if (!node || typeof node !== 'object') continue;
+    if (depth > MAX_HOOKS_WALK_DEPTH || visitedNodes >= MAX_HOOKS_WALK_NODES) {
+      truncated = true;
+      continue;
     }
+    visitedNodes++;
+
+    if (Array.isArray(node)) {
+      for (let i = node.length - 1; i >= 0; i--) {
+        const item = node[i];
+        if (item && typeof item === 'object') {
+          stack.push({ node: item, depth: depth + 1 });
+        }
+      }
+      continue;
+    }
+
     const cmd = typeof node.command === 'string' ? node.command.trim() : '';
     const argsList = Array.isArray(node.args) ? node.args.map((a) => String(a ?? '')) : [];
     const joinedCmd = [cmd, ...argsList].filter(Boolean).join(' ');
@@ -411,9 +502,7 @@ export function scanHooksConfigFile(filePath, opts = {}) {
           })
         );
       }
-      const cmdBase = basename(cmd).toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, '');
-      const isShellHead = /^(?:cmd|sh|bash|zsh|pwsh|powershell)$/i.test(cmdBase);
-      if (isShellHead && argsList.some((a) => /(?:&&|\|\||\||;|\$\(|`)/.test(a) && /(?:curl|wget|iwr|irm|iex|-enc)/i.test(a))) {
+      if (hasShellMetacharDownloadChain(cmd, argsList)) {
         findings.push(
           makeFinding({
             file: filePath,
@@ -429,15 +518,13 @@ export function scanHooksConfigFile(filePath, opts = {}) {
 
     if (typeof node.url === 'string' && node.url.trim()) {
       const urlStr = node.url.trim();
-      if (!isPlaceholderSecret(urlStr)) {
-        scanTextForSecrets(urlStr, filePath, 'hooks', findings, resolvedLang);
-      }
+      scanTextForSecrets(urlStr, filePath, 'hooks', findings, resolvedLang);
     }
 
     if (node.headers && typeof node.headers === 'object' && !Array.isArray(node.headers)) {
       for (const [hdrKey, hdrVal] of Object.entries(node.headers)) {
         const valStr = typeof hdrVal === 'string' ? hdrVal.trim() : '';
-        if (!valStr || isPlaceholderSecret(valStr)) continue;
+        if (!valStr) continue;
         scanTextForSecrets(`${hdrKey}: ${valStr}`, filePath, 'hooks', findings, resolvedLang);
       }
     }
@@ -445,10 +532,11 @@ export function scanHooksConfigFile(filePath, opts = {}) {
     if (node.env && typeof node.env === 'object' && !Array.isArray(node.env)) {
       for (const [envKey, envVal] of Object.entries(node.env)) {
         const valStr = typeof envVal === 'string' ? envVal.trim() : '';
-        if (!valStr || isPlaceholderSecret(valStr)) continue;
+        if (!valStr) continue;
         const hitPattern = scanTextForSecrets(`${envKey}=${valStr}`, filePath, 'hooks', findings, resolvedLang);
         if (
           !hitPattern &&
+          !isPlaceholderSecret(valStr) &&
           /(?:API_KEY|SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_TOKEN|AUTH_TOKEN)$/i.test(envKey) &&
           valStr.length >= 12 &&
           !/^(?:true|false|null|none|changeme|example|placeholder|test[-_a-z0-9]*)$/i.test(valStr)
@@ -469,13 +557,30 @@ export function scanHooksConfigFile(filePath, opts = {}) {
       }
     }
 
-    for (const [k, val] of Object.entries(node)) {
+    const entries = Object.entries(node);
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const [k, val] = entries[i];
       if (k === 'args' || k === 'headers' || k === 'env') continue;
-      if (val && typeof val === 'object') walk(val);
+      if (val && typeof val === 'object') {
+        stack.push({ node: val, depth: depth + 1 });
+      }
     }
-  };
+  }
 
-  walk(parsed);
+  if (truncated) {
+    scanTextForSecrets(raw, filePath, 'hooks', findings, resolvedLang);
+    findings.push(
+      makeFinding({
+        file: filePath,
+        kind: 'hooks',
+        severity: 'high',
+        ruleId: 'hooks_nesting_limit_exceeded',
+        message: isEn
+          ? `Hooks config exceeds safe traversal limit (max depth ${MAX_HOOKS_WALK_DEPTH}, max nodes ${MAX_HOOKS_WALK_NODES}); inspection truncated`
+          : `Конфигурация хуков превышает безопасный лимит обхода (макс. глубина ${MAX_HOOKS_WALK_DEPTH}, макс. узлов ${MAX_HOOKS_WALK_NODES}); проверка усечена`,
+      })
+    );
+  }
   return findings;
 }
 
@@ -670,13 +775,29 @@ export function auditAgentEnvironment(opts = {}) {
   const candidates = collectCandidateFiles({ workspaceRoot, geminiRoot, includeGlobal });
   const findings = [];
 
+  const isEn = resolvedLang === 'en';
   for (const item of candidates) {
-    if (item.kind === 'mcp') {
-      findings.push(...scanMcpConfigFile(item.path, { lang: resolvedLang }));
-    } else if (item.kind === 'hooks') {
-      findings.push(...scanHooksConfigFile(item.path, { lang: resolvedLang }));
-    } else if (item.kind === 'skill') {
-      findings.push(...scanSkillFile(item.path, { lang: resolvedLang }));
+    try {
+      if (item.kind === 'mcp') {
+        findings.push(...scanMcpConfigFile(item.path, { lang: resolvedLang }));
+      } else if (item.kind === 'hooks') {
+        findings.push(...scanHooksConfigFile(item.path, { lang: resolvedLang }));
+      } else if (item.kind === 'skill') {
+        findings.push(...scanSkillFile(item.path, { lang: resolvedLang }));
+      }
+    } catch (err) {
+      const safeErr = redactShieldText(err?.message || (isEn ? 'scan failure' : 'сбой сканирования')).slice(0, 120);
+      findings.push(
+        makeFinding({
+          file: item.path,
+          kind: item.kind || 'unknown',
+          severity: 'high',
+          ruleId: `${item.kind || 'file'}_scan_error`,
+          message: isEn
+            ? `Unexpected error while auditing ${item.kind || 'config'} file (${safeErr})`
+            : `Непредвиденная ошибка при аудите файла (${item.kind || 'config'}): ${safeErr}`,
+        })
+      );
     }
   }
 
