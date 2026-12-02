@@ -130,6 +130,24 @@ function isCompactionBoundaryStep(step) {
   );
 }
 
+function parseTranscriptStepTs(obj) {
+  if (!obj || typeof obj !== 'object') return 0;
+  for (const raw of [obj.created_at, obj.timestamp]) {
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+      return Math.round(raw);
+    }
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      const parsed = /^\d+(?:\.\d+)?$/.test(trimmed) ? Number(trimmed) : Date.parse(trimmed);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return Math.round(parsed);
+      }
+    }
+  }
+  return 0;
+}
+
 function peekTranscriptCompactionTailTs(transcriptPath = '') {
   if (!transcriptPath || typeof transcriptPath !== 'string' || !existsSync(transcriptPath)) {
     return 0;
@@ -181,8 +199,29 @@ function peekTranscriptCompactionTailTs(transcriptPath = '') {
     try {
       const obj = JSON.parse(line);
       if (isCompactionBoundaryStep(obj)) {
-        const parsedTs = obj.created_at ? Date.parse(obj.created_at) : NaN;
-        return Number.isFinite(parsedTs) && parsedTs > 0 ? parsedTs : stat.mtimeMs;
+        const parsedTs = parseTranscriptStepTs(obj);
+        if (parsedTs > 0) return parsedTs;
+
+        // Avoid ever-advancing stat.mtimeMs when later transcript lines follow index i
+        let hasSubsequentLines = false;
+        let nextTimestampedTs = 0;
+        for (let j = i + 1; j < lines.length; j++) {
+          const nextLine = lines[j].trim();
+          if (!nextLine) continue;
+          hasSubsequentLines = true;
+          try {
+            const nextObj = JSON.parse(nextLine);
+            const nextTs = parseTranscriptStepTs(nextObj);
+            if (nextTs > 0) {
+              nextTimestampedTs = nextTs;
+              break;
+            }
+          } catch {}
+        }
+        if (!hasSubsequentLines) {
+          return stat.mtimeMs;
+        }
+        return nextTimestampedTs;
       }
     } catch {}
   }
@@ -273,6 +312,39 @@ export function checkAndRecordRead(opts = {}) {
     ? preState.entries.find((e) => e && e.convoKey === convoKey && e.normPath === normPath)
     : null;
 
+  const curTime = Number.isFinite(Number(opts?.nowMs)) ? Number(opts.nowMs) : Date.now();
+  const baseConvoKey = convoKey.replace(/__[0-9a-f]{8}$/i, '') || 'default';
+  const compState = safeReadJsonSync(getCompactionStateFile(), () => ({ epochs: {}, resetTimestamps: {} }), { selfHeal: false });
+  const compactionEpoch = Number((compState?.epochs?.[convoKey] ?? compState?.epochs?.[baseConvoKey]) || 0);
+  const stateResetTs = Math.max(
+    Number(compState?.resetTimestamps?.[convoKey] || 0),
+    Number(compState?.resetTimestamps?.[baseConvoKey] || 0)
+  );
+  const tailResetTs = transcriptPath ? peekTranscriptCompactionTailTs(transcriptPath) : 0;
+  const effectiveResetTs = Math.max(stateResetTs, tailResetTs);
+
+  const activeProfile = modelProfile || peekActiveModelFromTranscript(transcriptPath || '', baseConvoKey === 'default' ? '' : baseConvoKey);
+  const dedupPolicy = resolveReadDedupPolicy(activeProfile);
+  const activeWindowMs = dedupPolicy.activeWindowMs || ACTIVE_WINDOW_MS;
+  const maxStepGap = dedupPolicy.maxStepGap || 18;
+
+  // For files > IDE_MAX_READ_BYTES, only allow meta fast-path when the request is confirmed to hit
+  // the duplicate-block path; otherwise run the slow path so effEnd reflects the 46KB byte cap.
+  const preWithinTtl = Boolean(preEntry) && (curTime - (preEntry.ts || 0)) <= TTL_MS;
+  const preWithinTimeWindow = Boolean(preEntry) && (curTime - (preEntry.ts || 0)) <= activeWindowMs;
+  const preWithinStepWindow = curStep === 0 || (curStep - (preEntry?.stepIdx || 0)) <= maxStepGap;
+  const preAfterCompactionReset = effectiveResetTs > 0 && (preEntry?.ts || 0) <= effectiveResetTs;
+  const preSameCompactionEpoch = (preEntry?.compactionEpoch ?? compactionEpoch) === compactionEpoch;
+  const preIsSameStepHookEcho = curStep === 0 && (preEntry?.stepIdx || 0) === 0 && (curTime - (preEntry?.ts || 0)) < 500;
+  const preConfirmedDuplicateBlock =
+    preWithinTtl &&
+    preWithinTimeWindow &&
+    preWithinStepWindow &&
+    !preAfterCompactionReset &&
+    preSameCompactionEpoch &&
+    preEntry.blockedOnce !== true &&
+    !preIsSameStepHookEcho;
+
   let sha1 = '';
   let totalLines = 0;
   let effEnd = effStart;
@@ -287,10 +359,11 @@ export function checkAndRecordRead(opts = {}) {
     Boolean(preEntry.sha1) &&
     Number(preEntry.totalLines) > 0 &&
     (stat.size <= IDE_MAX_READ_BYTES ||
-      (Array.isArray(preEntry.ranges) &&
+      (preConfirmedDuplicateBlock &&
+        Array.isArray(preEntry.ranges) &&
         rawEnd > 0 &&
         rawEnd < 999999 &&
-        preEntry.ranges.some(([rs, re]) => rs <= effStart && re >= Math.min(preEntry.totalLines, effStart + IDE_MAX_READ_LINES - 1, rawEnd))));
+        preEntry.ranges.some(([rs, re]) => rs <= effStart && re >= Math.max(effStart, Math.min(preEntry.totalLines, effStart + IDE_MAX_READ_LINES - 1, rawEnd)))));
 
   if (canUseMetaFastPath) {
     sha1 = preEntry.sha1;
@@ -350,20 +423,6 @@ export function checkAndRecordRead(opts = {}) {
   }
 
   const shortHash = sha1.slice(0, 8);
-  const baseConvoKey = convoKey.replace(/__[0-9a-f]{8}$/i, '') || 'default';
-  const compState = safeReadJsonSync(getCompactionStateFile(), () => ({ epochs: {}, resetTimestamps: {} }), { selfHeal: false });
-  const compactionEpoch = Number((compState?.epochs?.[convoKey] ?? compState?.epochs?.[baseConvoKey]) || 0);
-  const stateResetTs = Math.max(
-    Number(compState?.resetTimestamps?.[convoKey] || 0),
-    Number(compState?.resetTimestamps?.[baseConvoKey] || 0)
-  );
-  const tailResetTs = transcriptPath ? peekTranscriptCompactionTailTs(transcriptPath) : 0;
-  const effectiveResetTs = Math.max(stateResetTs, tailResetTs);
-
-  const activeProfile = modelProfile || peekActiveModelFromTranscript(transcriptPath || '', baseConvoKey === 'default' ? '' : baseConvoKey);
-  const dedupPolicy = resolveReadDedupPolicy(activeProfile);
-  const activeWindowMs = dedupPolicy.activeWindowMs || ACTIVE_WINDOW_MS;
-  const maxStepGap = dedupPolicy.maxStepGap || 18;
 
   let result = { allow: true, duplicate: false, savedBytes: 0, sha1: shortHash, reason: '' };
   let snapshotToSave = null;
@@ -390,7 +449,6 @@ export function checkAndRecordRead(opts = {}) {
 
   try {
     updateJsonAtomicSync(getDedupFile(), createInitialState, (state) => {
-      const curTime = Number.isFinite(Number(opts?.nowMs)) ? Number(opts.nowMs) : Date.now();
       let entries = Array.isArray(state?.entries) ? state.entries : [];
 
       // Auto-prune entries older than 6 hours
@@ -449,7 +507,9 @@ export function checkAndRecordRead(opts = {}) {
       const isSameStepHookEcho = curStep === 0 && (entry?.stepIdx || 0) === 0 && (curTime - (entry?.ts || 0)) < 500;
 
       if (deltaRes?.canUseDelta) {
-        const mergedDeltaRanges = mergeContiguousRanges(priorRanges, [effStart, effEnd]);
+        // Record only the diffed range under the new SHA-1 so un-diffed lines from prior versions
+        // are not falsely treated as synced to the new file content.
+        const deltaRanges = [[effStart, effEnd]];
         entries[existingIdx] = {
           convoKey,
           normPath,
@@ -459,9 +519,9 @@ export function checkAndRecordRead(opts = {}) {
           fileSize: stat.size,
           totalLines,
           compactionEpoch,
-          startLine: mergedDeltaRanges[0][0],
-          endLine: mergedDeltaRanges[mergedDeltaRanges.length - 1][1],
-          ranges: mergedDeltaRanges,
+          startLine: effStart,
+          endLine: effEnd,
+          ranges: deltaRanges,
           stepIdx: curStep,
           blockedOnce: true,
           editedSinceRead: false,
@@ -491,6 +551,16 @@ export function checkAndRecordRead(opts = {}) {
           savedBytes: sliceBytes,
           sha1: shortHash,
           reason: `♻️ [Read-Once Guard] \`${basename(targetPath)}\` [L${effStart}-L${effEnd}] is unchanged on disk (SHA-1 ${shortHash}). Reuse content already in chat context instead of re-reading.`
+        };
+      } else if (rawContent === null && stat.size > IDE_MAX_READ_BYTES) {
+        // Concurrent state mutation invalidated fast-path duplicate eligibility for >46KB file;
+        // allow read without persisting an unverified range that could exceed IDE_MAX_READ_BYTES.
+        result = {
+          allow: true,
+          duplicate: false,
+          savedBytes: 0,
+          sha1: shortHash,
+          reason: ''
         };
       } else {
         // First read, disk content changed, post-compaction reset, disjoint/wider range, or blockedOnce consumed
