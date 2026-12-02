@@ -24,6 +24,7 @@ const STALE_WAITING_USER_TTL_MS = 10 * 60 * 1000;
 const STALE_NON_POST_TOOL_MS = 15 * 1000;
 const POST_TOOL_HOOK_TOOLS = new Set(['edit_file', 'write_file', 'run_command']);
 const AUTO_DISCOVER_RECENCY_MS = 3 * 60 * 1000;
+const WORKFLOW_PARENT_SCAN_WINDOW_MS = 12 * 60 * 60 * 1000;
 const REGISTRY_TTL_MS = 2 * 60 * 60 * 1000;
 export const DEFAULT_COMPLETED_HOLD_MS = 2800;
 export const STALE_BG_TASK_TTL_MS = 10 * 60 * 1000;
@@ -112,6 +113,7 @@ import {
   RAM_SAVED_TOKENS_PER_CALL,
   extractSkillSlugFromPath,
   inspectTranscriptTurnState,
+  inspectWorkflowTaskLogs,
   buildDefaultStepsForGrade,
   MAX_TIMELINE_STEPS,
   UNSCOPED_CHAT_PROJECT_RU,
@@ -1034,6 +1036,123 @@ function findSpawnedParentInChatsMap(chatsMap, subCid) {
   return best ? { parentCid: best.parentCid, parentChat: best.parentChat, roleLabel: best.roleLabel } : null;
 }
 
+function refreshWorkflowParentRolesInChatsMap(
+  chatsMap = {},
+  {
+    brainDirs = null,
+    targetSubCids = [],
+    alreadyScannedCids = null,
+    now = Date.now(),
+    hostBootAt = 0,
+  } = {}
+) {
+  let mutated = false;
+  const targets = new Set(
+    (Array.isArray(targetSubCids) ? targetSubCids : [])
+      .map((id) => normalizeConversationId(id))
+      .filter((id) => id && id !== 'default')
+  );
+  const checkedParents = new Set();
+
+  const mergeRolesIntoParent = (parentCid, pPath, rolesByCid) => {
+    const entries = Object.entries(rolesByCid || {});
+    if (entries.length === 0) return false;
+    let changed = false;
+    let parentChat = chatsMap[parentCid];
+    if (!parentChat || typeof parentChat !== 'object') {
+      parentChat = {
+        conversationId: parentCid,
+        isSubagent: false,
+        parentConversationId: '',
+        transcriptPath: pPath,
+        status: 'idle',
+        spawnedSubagentRoles: {},
+        updatedAt: now,
+      };
+      chatsMap[parentCid] = parentChat;
+      changed = true;
+    }
+    if (!parentChat.spawnedSubagentRoles || typeof parentChat.spawnedSubagentRoles !== 'object') {
+      parentChat.spawnedSubagentRoles = {};
+    }
+    for (const [rawSubCid, wfRole] of entries) {
+      const subCid = normalizeConversationId(rawSubCid);
+      if (!subCid || subCid === 'default' || subCid === parentCid || !wfRole) continue;
+      if (parentChat.spawnedSubagentRoles[subCid] !== wfRole) {
+        parentChat.spawnedSubagentRoles[subCid] = wfRole;
+        changed = true;
+      }
+    }
+    return changed;
+  };
+
+  for (const [key, c] of Object.entries(chatsMap || {})) {
+    if (!c || typeof c !== 'object' || c.isSubagent) continue;
+    const parentCid = normalizeConversationId(c.conversationId || key || '');
+    if (!parentCid || parentCid === 'default' || targets.has(parentCid)) continue;
+    checkedParents.add(parentCid);
+    if (alreadyScannedCids && alreadyScannedCids.has(parentCid)) continue;
+    const pPath = resolveTranscriptPathForChat(parentCid, c.transcriptPath || '', brainDirs);
+    if (!pPath) continue;
+    const wfInfo = inspectWorkflowTaskLogs(pPath);
+    if (!wfInfo.hasWorkflowLogs) continue;
+    if (hostBootAt > 0 && wfInfo.latestWorkflowMtimeMs > 0 && wfInfo.latestWorkflowMtimeMs < hostBootAt) continue;
+    if (mergeRolesIntoParent(parentCid, pPath, wfInfo.rolesByCid)) {
+      mutated = true;
+    }
+  }
+
+  // Fallback: if any target active non-subagent CID is still unlinked, check brainDirs for parents with tasks/*.log
+  const unmatchedTargets = new Set();
+  for (const tCid of targets) {
+    if (!findSpawnedParentInChatsMap(chatsMap, tCid)) {
+      unmatchedTargets.add(tCid);
+    }
+  }
+  const canScanBrain = Array.isArray(brainDirs)
+    ? brainDirs.length > 0
+    : !process.env.NODE_TEST_CONTEXT;
+  if (unmatchedTargets.size > 0 && canScanBrain) {
+    const scanRoots = Array.isArray(brainDirs) && brainDirs.length > 0
+      ? brainDirs
+      : ['antigravity', 'antigravity-ide', 'antigravity-cli'].map((d) => join(homedir(), '.gemini', d, 'brain'));
+    for (const bRoot of scanRoots) {
+      if (!existsSync(bRoot)) continue;
+      let entries = [];
+      try {
+        entries = readdirSync(bRoot, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const d of entries) {
+        if (!d.isDirectory()) continue;
+        const parentCid = normalizeConversationId(d.name);
+        if (!parentCid || parentCid === 'default' || checkedParents.has(parentCid) || targets.has(parentCid)) continue;
+        const tasksDir = join(bRoot, d.name, '.system_generated', 'tasks');
+        if (!existsSync(tasksDir)) continue;
+        const pPath = join(bRoot, d.name, '.system_generated', 'logs', 'transcript.jsonl');
+        if (!existsSync(pPath)) continue;
+        checkedParents.add(parentCid);
+        const wfInfo = inspectWorkflowTaskLogs(pPath);
+        if (!wfInfo.hasWorkflowLogs) continue;
+        if (hostBootAt > 0 && wfInfo.latestWorkflowMtimeMs > 0 && wfInfo.latestWorkflowMtimeMs < hostBootAt) continue;
+        const hitsTarget = Object.keys(wfInfo.rolesByCid || {}).some((k) => unmatchedTargets.has(normalizeConversationId(k)));
+        if (!hitsTarget) continue;
+        if (mergeRolesIntoParent(parentCid, pPath, wfInfo.rolesByCid)) {
+          mutated = true;
+        }
+        for (const k of Object.keys(wfInfo.rolesByCid || {})) {
+          unmatchedTargets.delete(normalizeConversationId(k));
+        }
+        if (unmatchedTargets.size === 0) break;
+      }
+      if (unmatchedTargets.size === 0) break;
+    }
+  }
+
+  return mutated;
+}
+
 function reconcileSpawnedSubagentChats(chatsMap = {}, state = {}, activeEntries = []) {
   let mutated = false;
   for (const [cid, chat] of Object.entries(chatsMap || {})) {
@@ -1743,14 +1862,37 @@ export function getTaskProgressSnapshot(opts = {}) {
         } catch {
           continue;
         }
-        if (!st.size || now - st.mtimeMs > AUTO_DISCOVER_RECENCY_MS) continue;
-        if (hostBootAt > 0 && st.mtimeMs < hostBootAt) continue;
+        if (!st.size) continue;
+        let effectiveDiskMtimeMs = st.mtimeMs;
+        if (now - st.mtimeMs > AUTO_DISCOVER_RECENCY_MS) {
+          if (now - st.mtimeMs > WORKFLOW_PARENT_SCAN_WINDOW_MS) continue;
+          const wfLogInfo = inspectWorkflowTaskLogs(tPath);
+          const hasFreshTaskLog =
+            wfLogInfo.latestMtimeMs > 0 &&
+            now - wfLogInfo.latestMtimeMs <= STALE_BG_TASK_TTL_MS &&
+            (hostBootAt <= 0 || wfLogInfo.latestMtimeMs >= hostBootAt);
+          if (!hasFreshTaskLog) continue;
+          effectiveDiskMtimeMs = Math.max(st.mtimeMs, wfLogInfo.latestMtimeMs);
+        }
+        if (hostBootAt > 0 && effectiveDiskMtimeMs < hostBootAt) continue;
         const subMeta = inspectSubagentTranscriptMeta(tPath);
 
         const tInfo = inspectTranscriptTurnState(tPath, now, { hostBootAt });
         if (!tInfo.exists || (tInfo.state !== 'running' && tInfo.state !== 'waiting_user')) continue;
         const allowWaitingRediscover = tInfo.state === 'waiting_user' && existing?.lastDismissedState !== 'waiting_user';
-        if (existing?.lastHandledStepKey && existing.lastHandledStepKey === tInfo.stepKey && !allowWaitingRediscover) continue;
+        const allowWorkflowRediscover =
+          tInfo.state === 'running' &&
+          Boolean(tInfo.hasRunningBackgroundTask) &&
+          !existing?.lastDismissedState &&
+          Number(tInfo.mtimeMs || 0) > Number(existing?.updatedAt || 0);
+        if (
+          existing?.lastHandledStepKey &&
+          existing.lastHandledStepKey === tInfo.stepKey &&
+          !allowWaitingRediscover &&
+          !allowWorkflowRediscover
+        ) {
+          continue;
+        }
 
         const wtFromTranscript = parseAntigravityWorktreePath(tInfo.detectedWorkspace || existing?.workspaceRoot || '');
         const parentCid = subMeta.isSubagent
@@ -2196,6 +2338,21 @@ export function getTaskProgressSnapshot(opts = {}) {
     }
   }
 
+  const activeTopLevelCids = activeEntries
+    .filter((c) => c && !c.isSubagent && c.conversationId)
+    .map((c) => c.conversationId);
+  if (
+    activeTopLevelCids.length > 0 &&
+    refreshWorkflowParentRolesInChatsMap(chatsMap, {
+      brainDirs,
+      targetSubCids: activeTopLevelCids,
+      now,
+      hostBootAt,
+    })
+  ) {
+    dirty = true;
+  }
+
   if (reconcileSpawnedSubagentChats(chatsMap, state, activeEntries)) {
     dirty = true;
   }
@@ -2387,7 +2544,12 @@ export function initTaskProgressFromPrompt({
       ? inspectSubagentTranscriptMeta(resolvedTranscript)
       : { isSubagent: false, parentConversationId: '', agentKind: '', agentHint: '' };
     const wtInit = parseAntigravityWorktreePath(cleanWs || existingChat?.workspaceRoot || '');
-    const spawnedParent = findSpawnedParentInChatsMap(chatsMap, cid);
+    let spawnedParent = findSpawnedParentInChatsMap(chatsMap, cid);
+    if (!subMeta.isSubagent && !wtInit?.parentCid && !existingChat?.isSubagent && !spawnedParent) {
+      if (refreshWorkflowParentRolesInChatsMap(chatsMap, { brainDirs, targetSubCids: [cid], now, hostBootAt: Number(state.hostBootAt || 0) })) {
+        spawnedParent = findSpawnedParentInChatsMap(chatsMap, cid);
+      }
+    }
     const isSub = Boolean(subMeta.isSubagent || wtInit?.parentCid || existingChat?.isSubagent || spawnedParent);
     let parentCid = normalizeConversationId(
       subMeta.parentConversationId || wtInit?.parentCid || existingChat?.parentConversationId || spawnedParent?.parentCid || ''
@@ -2685,8 +2847,13 @@ export function advanceTaskProgressOnPreTool({
       ? inspectSubagentTranscriptMeta(resolvedTranscript)
       : { isSubagent: false, parentConversationId: '', agentKind: '', agentHint: '' };
     const wtPre = parseAntigravityWorktreePath(cleanWs || chatsMap[cid]?.workspaceRoot || '');
-    const spawnedParent = findSpawnedParentInChatsMap(chatsMap, cid);
+    let spawnedParent = findSpawnedParentInChatsMap(chatsMap, cid);
     const isSwarmWorker = swarmRole === 'swarm_worker' || subMeta.agentKind === 'swarm_worker' || Boolean(wtPre?.parentCid);
+    if (!isSubagent && !isSwarmWorker && !subMeta.isSubagent && !chatsMap[cid]?.isSubagent && !spawnedParent) {
+      if (refreshWorkflowParentRolesInChatsMap(chatsMap, { brainDirs, targetSubCids: [cid], now, hostBootAt: Number(state.hostBootAt || 0) })) {
+        spawnedParent = findSpawnedParentInChatsMap(chatsMap, cid);
+      }
+    }
     const effectiveIsSub = Boolean(isSubagent || isSwarmWorker || subMeta.isSubagent || chatsMap[cid]?.isSubagent || spawnedParent);
     let effectiveParentCid = normalizeConversationId(
       parentConversationId || subMeta.parentConversationId || wtPre?.parentCid || chatsMap[cid]?.parentConversationId || spawnedParent?.parentCid || ''

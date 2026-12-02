@@ -1221,7 +1221,10 @@ export function extractBgProgressFromLogTail(tailText = '') {
 }
 
 const WORKFLOW_AGENT_LINE_RE =
-  /^\s*(?:-\s*)?\[agent:([a-zA-Z0-9_-]{1,48})\]\s*(.*?)\s*:\s*(running|done|failed|error|cancelled|canceled|stopped)\s*\(\s*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[a-zA-Z0-9_-]{2,64})\s*\)\s*$/i;
+  /^\s*(?:-\s*)?\[agent:([a-zA-Z0-9_-]{1,48})\]\s*(.*?)\s*:\s*(running|done|failed|error|cancelled|canceled|stopped)(?:\s*,\s*[^():]{1,40})?\s*\(\s*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[a-zA-Z0-9_-]{2,64})\s*\)(?:\s*:\s*.*|\s*)$/i;
+
+const WORKFLOW_LOG_SCAN_CACHE = new Map();
+const WORKFLOW_LOG_SCAN_CACHE_MAX = 128;
 
 export function extractWorkflowAgentsFromLogText(logText = '') {
   const rolesByCid = {};
@@ -1250,6 +1253,113 @@ export function extractWorkflowAgentsFromLogText(logText = '') {
   return { rolesByCid, runningCids, finishedCids };
 }
 
+function readWorkflowAgentsFromTaskLogFile(fullPath, mtimeMs = 0, size = 0, preSample = null) {
+  const cacheKey = `${fullPath}::${Math.round(Number(mtimeMs || 0))}::${Number(size || 0)}`;
+  if (mtimeMs > 0 && WORKFLOW_LOG_SCAN_CACHE.has(cacheKey)) {
+    return WORKFLOW_LOG_SCAN_CACHE.get(cacheKey);
+  }
+  const sample = preSample || readBoundedLogHeadAndTail(fullPath, 1024, 4096);
+  if (!sample) return null;
+  const hasWorkflowMarker =
+    /\[agent:[^\]]+\]|\[phase\]/i.test(sample.headText) ||
+    /\[agent:[^\]]+\]|\[phase\]/i.test(sample.tailText);
+  let result = {
+    hasWorkflowMarker,
+    rolesByCid: {},
+    runningCids: [],
+    finishedCids: [],
+    mtimeMs: sample.mtimeMs,
+  };
+  if (hasWorkflowMarker) {
+    const wfSample = readBoundedLogHeadAndTail(fullPath, 0, 131072);
+    const wfText = wfSample?.tailText || `${sample.headText}\n${sample.tailText}`;
+    const wfAgents = extractWorkflowAgentsFromLogText(wfText);
+    result = {
+      hasWorkflowMarker: true,
+      rolesByCid: wfAgents.rolesByCid,
+      runningCids: Array.from(wfAgents.runningCids),
+      finishedCids: Array.from(wfAgents.finishedCids),
+      mtimeMs: sample.mtimeMs,
+    };
+  }
+  if (mtimeMs > 0) {
+    if (WORKFLOW_LOG_SCAN_CACHE.size >= WORKFLOW_LOG_SCAN_CACHE_MAX) {
+      const oldest = WORKFLOW_LOG_SCAN_CACHE.keys().next().value;
+      if (oldest !== undefined) WORKFLOW_LOG_SCAN_CACHE.delete(oldest);
+    }
+    WORKFLOW_LOG_SCAN_CACHE.set(cacheKey, result);
+  }
+  return result;
+}
+
+/**
+ * Lightweight scanner for a conversation's `.system_generated/tasks/task-*.log` files.
+ * Extracts workflow child conversation IDs (`rolesByCid`, `runningCids`) and freshest log `mtimeMs`
+ * without reparsing the parent `transcript.jsonl`.
+ * @param {string} transcriptPath
+ * @returns {{ latestMtimeMs: number, latestWorkflowMtimeMs: number, hasWorkflowLogs: boolean, rolesByCid: Record<string, string>, runningCids: string[] }}
+ */
+export function inspectWorkflowTaskLogs(transcriptPath = '') {
+  const empty = { latestMtimeMs: 0, latestWorkflowMtimeMs: 0, hasWorkflowLogs: false, rolesByCid: {}, runningCids: [] };
+  if (!transcriptPath || typeof transcriptPath !== 'string') return empty;
+  try {
+    const tasksDir = join(dirname(dirname(transcriptPath)), 'tasks');
+    if (!existsSync(tasksDir)) return empty;
+    const entries = readdirSync(tasksDir, { withFileTypes: true });
+    const logCandidates = [];
+    for (const d of entries) {
+      if (!d.isFile()) continue;
+      const m = /^task-(.+)\.log$/i.exec(d.name);
+      if (!m?.[1]) continue;
+      const fullPath = join(tasksDir, d.name);
+      let st;
+      try {
+        st = statSync(fullPath);
+      } catch {
+        continue;
+      }
+      logCandidates.push({
+        fullPath,
+        mtimeMs: Math.round(Number(st.mtimeMs || 0)),
+        size: Number(st.size || 0),
+      });
+    }
+    if (logCandidates.length === 0) return empty;
+    logCandidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    const slice = logCandidates.slice(0, MAX_TASK_LOGS_TO_SCAN);
+    const rolesByCid = {};
+    const runningSet = new Set();
+    let latestMtimeMs = 0;
+    let latestWorkflowMtimeMs = 0;
+    let hasWorkflowLogs = false;
+    for (const item of slice) {
+      if (item.mtimeMs > latestMtimeMs) latestMtimeMs = item.mtimeMs;
+      const parsed = readWorkflowAgentsFromTaskLogFile(item.fullPath, item.mtimeMs, item.size);
+      if (!parsed || !parsed.hasWorkflowMarker) continue;
+      hasWorkflowLogs = true;
+      if (item.mtimeMs > latestWorkflowMtimeMs) latestWorkflowMtimeMs = item.mtimeMs;
+      for (const [rawWfCid, wfRole] of Object.entries(parsed.rolesByCid || {})) {
+        const wfCid = normalizeConversationId(rawWfCid);
+        if (wfCid && wfCid !== 'default' && wfRole && !rolesByCid[wfCid]) {
+          rolesByCid[wfCid] = wfRole;
+        }
+      }
+      for (const rc of parsed.runningCids || []) {
+        if (rc && rc !== 'default') runningSet.add(rc);
+      }
+    }
+    return {
+      latestMtimeMs,
+      latestWorkflowMtimeMs,
+      hasWorkflowLogs,
+      rolesByCid,
+      runningCids: Array.from(runningSet),
+    };
+  } catch {
+    return empty;
+  }
+}
+
 function scanConversationBackgroundTaskLogs(transcriptPath, bgTasksMap, upsertBgTask, spawnedSubagentRoles = null) {
   try {
     const tasksDir = join(dirname(dirname(transcriptPath)), 'tasks');
@@ -1271,6 +1381,7 @@ function scanConversationBackgroundTaskLogs(transcriptPath, bgTasksMap, upsertBg
         taskId: m[1].trim(),
         fullPath,
         mtimeMs: Math.round(Number(st.mtimeMs || 0)),
+        size: Number(st.size || 0),
         birthtimeMs: Math.round(Number(st.birthtimeMs || st.mtimeMs || 0)),
       });
     }
@@ -1279,28 +1390,21 @@ function scanConversationBackgroundTaskLogs(transcriptPath, bgTasksMap, upsertBg
     const slice = logCandidates.slice(0, MAX_TASK_LOGS_TO_SCAN);
 
     for (const item of slice) {
-      const sample = readBoundedLogHeadAndTail(item.fullPath, 512, 1024);
+      const sample = readBoundedLogHeadAndTail(item.fullPath, 1024, 4096);
       if (!sample) continue;
-      const hasWorkflowMarker =
-        /\[agent:[^\]]+\]|\[phase\]/i.test(sample.headText) ||
-        /\[agent:[^\]]+\]|\[phase\]/i.test(sample.tailText);
-      let wfRunningCount = 0;
-      if (hasWorkflowMarker) {
-        const wfSample = readBoundedLogHeadAndTail(item.fullPath, 0, 65536);
-        const wfText = wfSample?.tailText || `${sample.headText}\n${sample.tailText}`;
-        const wfAgents = extractWorkflowAgentsFromLogText(wfText);
-        wfRunningCount = wfAgents.runningCids.size;
-        if (spawnedSubagentRoles && typeof spawnedSubagentRoles === 'object') {
-          for (const [rawWfCid, wfRole] of Object.entries(wfAgents.rolesByCid)) {
-            const wfCid = normalizeConversationId(rawWfCid);
-            if (wfCid && wfCid !== 'default' && wfRole && !spawnedSubagentRoles[wfCid]) {
-              spawnedSubagentRoles[wfCid] = wfRole;
-            }
+      const wfParsed = readWorkflowAgentsFromTaskLogFile(item.fullPath, item.mtimeMs, item.size, sample);
+      const wfRunningCount = wfParsed?.hasWorkflowMarker ? (wfParsed.runningCids?.length || 0) : 0;
+      if (wfParsed?.hasWorkflowMarker && spawnedSubagentRoles && typeof spawnedSubagentRoles === 'object') {
+        for (const [rawWfCid, wfRole] of Object.entries(wfParsed.rolesByCid || {})) {
+          const wfCid = normalizeConversationId(rawWfCid);
+          if (wfCid && wfCid !== 'default' && wfRole && !spawnedSubagentRoles[wfCid]) {
+            spawnedSubagentRoles[wfCid] = wfRole;
           }
         }
       }
-      const tailStatus = wfRunningCount > 0 ? '' : inferBgStatusFromLogTail(sample.tailText);
-      const parsedProg = extractBgProgressFromLogTail(sample.tailText);
+      const boundedTail = sample.tailText.slice(-1024);
+      const tailStatus = wfRunningCount > 0 ? '' : inferBgStatusFromLogTail(boundedTail);
+      const parsedProg = extractBgProgressFromLogTail(boundedTail);
       let matchedKey = '';
       if (bgTasksMap.has(item.taskId)) {
         matchedKey = item.taskId;
@@ -1895,9 +1999,15 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
       : `Фон: ${cmdShort || 'Фоновая задача'}`;
     backgroundTaskLabel = compactTechnicalStepLabel(rawBgLabel, 34).title || rawBgLabel;
   }
+  const latestRunningBgMtimeMs = runningBackgroundTasks.reduce(
+    (mx, t) => (!t.isDaemon ? Math.max(mx, Number(t.updatedAt || 0)) : mx),
+    0
+  );
+  const effectiveMtimeMs = Math.max(Number(st.mtimeMs || 0), latestRunningBgMtimeMs);
   const baseTelemetry = {
     exists: true,
-    mtimeMs: st.mtimeMs,
+    mtimeMs: effectiveMtimeMs,
+    transcriptMtimeMs: st.mtimeMs,
     size: st.size,
     stepKey,
     plannerToolSteps,

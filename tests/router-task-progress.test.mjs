@@ -3405,3 +3405,181 @@ test('Wave 2C.3 regressions (AUD-318, AUD-710, AUD-319, AUD-709, AUD-723, AUD-72
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('run_workflow multi-turn log lines (", turn N" + trailing JSON) and idle/aged parent workflow log reconciliation', async () => {
+  const {
+    extractWorkflowAgentsFromLogText,
+    inspectTranscriptTurnState,
+    inspectWorkflowTaskLogs,
+  } = await import('../core/progress/progress-parsers.mjs');
+  const {
+    getTaskProgressSnapshot,
+    initTaskProgressFromPrompt,
+    resetTaskProgress,
+    TASK_PROGRESS_FILE,
+  } = await import('../core/task-progress.mjs');
+
+  const tmpBrain = makeTempDir('amr-wf-idle-parent-');
+  resetTaskProgress();
+  try {
+    const fixerCid = '684d9c3f-4ba6-4513-a281-4c57f9d8f614';
+    const criticDoneCid = 'e3b245d5-4f13-44e7-8b77-af4b984aa8fb';
+    const criticRunCid = 'ad3e528d-da74-492e-a4c7-d11c87e3fc8f';
+    const turn2RunCid = '99999999-1111-4111-8111-999999999999';
+
+    // 1. Parser handles ", turn N", trailing ": {...}" JSON payloads, and ignores quoted JSON lines
+    const realStyleLog = [
+      '[phase] Wave 4 (scripts)',
+      `[agent:self] Fixer wave-04-scripts: done, turn 2 (${fixerCid}): {"results":[{"id":"AUD-825","note":"fixed"}]}`,
+      `[agent:research] Critic wave-04-scripts: done (${criticDoneCid}): {"finding_checks":[{"id":"AUD-825"}]}`,
+      `[agent:research] Critic wave-04-scripts: running (${criticRunCid})`,
+      `[agent:self] Fixer wave-05-scripts: running, turn 2 (${turn2RunCid})`,
+      '{"quoted": "[agent:self] Fake: running (00000000-0000-4000-8000-000000000000)"}',
+    ].join('\n');
+    const parsed = extractWorkflowAgentsFromLogText(realStyleLog);
+    assert.equal(parsed.rolesByCid[fixerCid], 'Fixer wave-04-scripts');
+    assert.equal(parsed.rolesByCid[criticDoneCid], 'Critic wave-04-scripts');
+    assert.equal(parsed.rolesByCid[criticRunCid], 'Critic wave-04-scripts');
+    assert.equal(parsed.rolesByCid[turn2RunCid], 'Fixer wave-05-scripts');
+    assert.equal(parsed.rolesByCid['00000000-0000-4000-8000-000000000000'], undefined);
+    assert.equal(parsed.finishedCids.has(fixerCid), true);
+    assert.equal(parsed.finishedCids.has(criticDoneCid), true);
+    assert.equal(parsed.runningCids.has(criticRunCid), true);
+    assert.equal(parsed.runningCids.has(turn2RunCid), true);
+
+    // 2. Parent transcript aged >15 min (idle in chatsMap), while task-142.log updated live with wave-04 agents
+    const parentCid = 'ad447772-786a-4612-b2e1-7e3a1f2c16da';
+    const parentTPath = path.join(tmpBrain, parentCid, '.system_generated', 'logs', 'transcript.jsonl');
+    const parentTasksDir = path.join(tmpBrain, parentCid, '.system_generated', 'tasks');
+    const criticRunTPath = path.join(tmpBrain, criticRunCid, '.system_generated', 'logs', 'transcript.jsonl');
+    const fixerTPath = path.join(tmpBrain, fixerCid, '.system_generated', 'logs', 'transcript.jsonl');
+    fs.mkdirSync(path.dirname(parentTPath), { recursive: true });
+    fs.mkdirSync(parentTasksDir, { recursive: true });
+    fs.mkdirSync(path.dirname(criticRunTPath), { recursive: true });
+    fs.mkdirSync(path.dirname(fixerTPath), { recursive: true });
+
+    const now = Date.now();
+    const oldParentMs = now - 15 * 60 * 1000;
+    fs.writeFileSync(
+      parentTPath,
+      [
+        JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Run wave fixer batch A-2</USER_REQUEST>' }),
+        JSON.stringify({ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_workflow', args: { Description: 'Batch A-2' } }] }),
+        JSON.stringify({ step_index: 2, source: 'SYSTEM', type: 'GENERIC', status: 'DONE', content: 'Tool is running as a background task with task id: 142\nTask Description: Batch A-2' }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    fs.utimesSync(parentTPath, new Date(oldParentMs), new Date(oldParentMs));
+
+    const taskLogPath = path.join(parentTasksDir, 'task-142.log');
+    fs.writeFileSync(
+      taskLogPath,
+      `${realStyleLog}\n`,
+      'utf8'
+    );
+    fs.utimesSync(taskLogPath, new Date(now - 5000), new Date(now - 5000));
+
+    // inspectTranscriptTurnState keeps parent mtimeMs fresh from active non-daemon task-142.log
+    const wfScan = inspectWorkflowTaskLogs(parentTPath);
+    assert.equal(wfScan.hasWorkflowLogs, true);
+    assert.equal(wfScan.rolesByCid[fixerCid], 'Fixer wave-04-scripts');
+    assert.equal(wfScan.rolesByCid[criticRunCid], 'Critic wave-04-scripts');
+
+    const parentTurn = inspectTranscriptTurnState(parentTPath, now);
+    assert.equal(parentTurn.hasRunningBackgroundTask, true);
+    assert.ok(parentTurn.mtimeMs >= now - 10_000, 'Parent mtimeMs must reflect fresh running task-*.log so long workflows do not expire');
+    assert.equal(parentTurn.spawnedSubagentRoles[fixerCid], 'Fixer wave-04-scripts');
+    assert.equal(parentTurn.spawnedSubagentRoles[criticRunCid], 'Critic wave-04-scripts');
+
+    // Child transcripts look like standalone USER_EXPLICIT chats
+    fs.writeFileSync(
+      criticRunTPath,
+      [
+        JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Perform an independent, adversarial READ-ONLY review of wave-04</USER_REQUEST>' }),
+        JSON.stringify({ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'ram_slice', args: { filePath: 'scripts/showcase-8m-html.mjs' } }] }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      fixerTPath,
+      [
+        JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>[WAVE_LEASE:937a11d5c69e21a17c8ee72cf9bd9f12] Fix wave-04</USER_REQUEST>' }),
+        JSON.stringify({ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'node --test' } }] }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    // Seed idle parent with stale spawnedSubagentRoles (only wave-03) and orphan top-level child criticRunCid
+    const seedState = {
+      version: '4.12.2',
+      chats: {
+        [parentCid]: {
+          conversationId: parentCid,
+          chatNumber: 8,
+          isSubagent: false,
+          parentConversationId: '',
+          projectName: 'antigravity-model-router',
+          workspaceRoot: ROOT_DIR,
+          transcriptPath: parentTPath,
+          status: 'idle',
+          spawnedSubagentRoles: { 'a7014f2d-91c0-45ed-961b-34493290ea8f': 'Critic wave-03-scripts' },
+          updatedAt: oldParentMs,
+        },
+        [criticRunCid]: {
+          conversationId: criticRunCid,
+          chatNumber: 2,
+          isSubagent: false,
+          parentConversationId: '',
+          projectName: 'antigravity-model-router',
+          workspaceRoot: ROOT_DIR,
+          transcriptPath: criticRunTPath,
+          status: 'running',
+          currentStep: 1,
+          totalSteps: 2,
+          percent: 24,
+          updatedAt: now - 2000,
+        },
+      },
+      chatRegistry: {
+        [parentCid]: { num: 8, projectName: 'antigravity-model-router', updatedAt: oldParentMs },
+        [criticRunCid]: { num: 2, projectName: 'antigravity-model-router', updatedAt: now - 2000 },
+      },
+    };
+    fs.writeFileSync(TASK_PROGRESS_FILE, JSON.stringify(seedState), 'utf8');
+
+    // Snapshot refreshes idle parent's workflow log, reconciles both children under parent, and leaves 1 top-level card
+    const snap = getTaskProgressSnapshot({ workspaceRoot: ROOT_DIR, brainDirs: [tmpBrain], now });
+    assert.equal(snap.activeChats.length, 1, 'Idle parent workflow children must NOT show up as standalone top-level chats');
+    assert.equal(snap.activeChats[0].conversationId, parentCid);
+    const subIds = (snap.activeChats[0].subagents || []).map((s) => s.conversationId);
+    assert.ok(subIds.includes(criticRunCid), 'Active Critic wave-04 must be nested in parent subagent drawer');
+    assert.ok(subIds.includes(fixerCid), 'Active Fixer wave-04 (turn 2) must be nested in parent subagent drawer');
+
+    const persisted = JSON.parse(fs.readFileSync(TASK_PROGRESS_FILE, 'utf8'));
+    assert.equal(persisted.chats[criticRunCid]?.isSubagent, true);
+    assert.equal(persisted.chats[criticRunCid]?.parentConversationId, parentCid);
+    assert.equal(persisted.chats[fixerCid]?.isSubagent, true);
+    assert.equal(persisted.chats[fixerCid]?.parentConversationId, parentCid);
+    assert.equal(persisted.chatRegistry[criticRunCid], undefined);
+    assert.equal(persisted.chatRegistry[fixerCid], undefined);
+
+    // 3. Early binding on PreInvocation even when parent was pruned from chatsMap (discovered via brainDirs)
+    resetTaskProgress();
+    initTaskProgressFromPrompt({
+      conversationId: turn2RunCid,
+      workspaceRoot: ROOT_DIR,
+      transcriptPath: path.join(tmpBrain, turn2RunCid, '.system_generated', 'logs', 'transcript.jsonl'),
+      userPrompt: 'Fix wave-05-scripts',
+      grade: 'S',
+      brainDirs: [tmpBrain],
+    });
+    const earlyPersisted = JSON.parse(fs.readFileSync(TASK_PROGRESS_FILE, 'utf8'));
+    assert.equal(earlyPersisted.chats[turn2RunCid]?.isSubagent, true, 'New workflow child must bind to brainDirs parent on turn 1');
+    assert.equal(earlyPersisted.chats[turn2RunCid]?.parentConversationId, parentCid);
+    assert.equal(earlyPersisted.chats[turn2RunCid]?.roleLabel, 'Fixer wave-05-scripts');
+    assert.equal(earlyPersisted.chatRegistry[turn2RunCid], undefined);
+  } finally {
+    resetTaskProgress();
+  }
+});
+
