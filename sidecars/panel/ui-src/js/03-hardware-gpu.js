@@ -413,12 +413,29 @@
       const tel = (gpu && gpu.telemetry) || {};
 
       const legendEl = document.getElementById('gpuRamSectionLegend');
+      const shortGpuName = hw && hw.available && hw.name
+        ? hw.name.replace(/NVIDIA GeForce |AMD Radeon |Intel\(R\) /i, '').trim()
+        : '';
       if (legendEl) {
         const ramGbLbl = Math.max(1, Math.round(ramBudgetMb / 1024));
-        const gpuLbl = hw && hw.available && hw.name
-          ? (hw.name.replace(/NVIDIA GeForce |AMD Radeon |Intel\(R\) /i, '').trim() + L(' (до ', ' (up to ') + capGb + L(' ГБ)', ' GB)'))
+        const gpuLbl = shortGpuName
+          ? (shortGpuName + L(' (до ', ' (up to ') + capGb + L(' ГБ)', ' GB)'))
           : (enabled ? (L('Локальный GPU (до ', 'Local GPU (up to ') + capGb + L(' ГБ)', ' GB)')) : L('Контур CPU + In-RAM', 'CPU + In-RAM Mode'));
         legendEl.textContent = gpuLbl + L(' и память проекта (', ' & Project Memory (') + ramGbLbl + L(' ГБ RAM)', ' GB RAM)');
+      }
+      const gpuModelTagEl = document.getElementById('gpuUnitModelTag');
+      if (gpuModelTagEl) {
+        if (shortGpuName) {
+          gpuModelTagEl.style.display = 'inline-block';
+          setHwTextIfChanged(gpuModelTagEl, shortGpuName);
+          const totalVramGb = hw.totalMb ? Math.max(1, Math.round(Number(hw.totalMb) / 1024)) : capGb;
+          setHwTooltipTitle(
+            gpuModelTagEl,
+            hw.name + L(' · лимит до ', ' · cap up to ') + capGb + L(' ГБ из ', ' GB / ') + totalVramGb + L(' ГБ VRAM', ' GB VRAM')
+          );
+        } else {
+          gpuModelTagEl.style.display = 'none';
+        }
       }
 
       const ollResolved = resolvePanelOllamaVram(oll, hw);
@@ -1716,6 +1733,7 @@
 
       const gpuCard = document.getElementById('gpuLiveUnitCard');
       const gpuBadge = document.getElementById('gpuUnitStateBadge');
+      const gpuModelTag = document.getElementById('gpuUnitModelTag');
       const gpuMetric = document.getElementById('gpuUnitMetricVal');
       const gpuGgufPill = document.getElementById('gpuUnitGgufPill');
       const gpuTempPill = document.getElementById('gpuUnitTempPill');
@@ -1725,6 +1743,17 @@
       const gpuTel = (gpu && gpu.telemetry) || {};
       const gpuHw = (gpu && gpu.hardware) || {};
       const gpuGuard = (gpu && gpu.thermalGuard) || {};
+      if (gpuModelTag) {
+        const cleanGpuName = gpuHw && gpuHw.available && gpuHw.name
+          ? String(gpuHw.name).replace(/NVIDIA GeForce |AMD Radeon |Intel\(R\) /i, '').trim()
+          : '';
+        if (cleanGpuName) {
+          gpuModelTag.style.display = 'inline-block';
+          setHwTextIfChanged(gpuModelTag, cleanGpuName);
+        } else {
+          gpuModelTag.style.display = 'none';
+        }
+      }
       if (gpuGgufPill) {
         const hostWarmedLbl = formatHostRamWarmedLabel(gpuTel.hostRamWarmedMb);
         const ddr5WarmOn = Boolean(gpuEnabled && hostWarmedLbl && (!s || s.gpuWarmHostRamCache !== false));

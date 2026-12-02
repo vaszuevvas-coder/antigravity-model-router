@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-HEj89MTzOcLASvRlvlP4Kpda1cJmtHbR84lRxiuTjxY='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-2fB6WtqsDtr4JThAM3e/HyjNVxdoHD1JoUMbAEz0RdY='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -5676,8 +5676,25 @@
       letter-spacing: 0.02em;
       color: var(--text-main);
       white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .hw-unit-spec-tag {
+      font-size: 9.5px;
+      font-weight: 500;
+      letter-spacing: -0.01em;
+      color: var(--text-sub);
+      white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+      min-width: 0;
+      opacity: 0.88;
+    }
+
+    .hw-unit-spec-tag::before {
+      content: "·";
+      margin-right: 4px;
+      opacity: 0.55;
     }
 
     .hw-unit-switch {
@@ -11445,9 +11462,9 @@
     }
 
     .full-workspace-shell > .window-body > .lg-card > .lg-card-head {
-      margin-bottom: 8px;
-      padding: 1px 0 1px 9px;
-      border-left: 2px solid var(--accent-primary);
+      margin-bottom: 6px;
+      padding: 0;
+      border-left: none;
     }
 
     .full-workspace-shell > .window-body > #expertRamGpuFieldset.is-inline-accordion > .lg-card-head {
@@ -16153,6 +16170,63 @@
       cursor: default;
     }
 
+    /* =========================================================================
+       De-duplicated Section Headers & Borderless Compact Action Toolbars (Full Mode)
+       Keeps .lg-card-title in DOM for i18n/a11y/tests while hiding visual duplicates
+       ========================================================================= */
+    .full-workspace-shell > .window-body > .lg-card:not(#expertRamGpuFieldset) > .lg-card-head > .lg-card-title,
+    .full-workspace-shell > .window-body > #checkpointsCard > .lg-card-head .lg-card-title {
+      display: none !important;
+    }
+
+    .full-workspace-shell > .window-body > #agentModeCard > .lg-card-head,
+    .full-workspace-shell > .window-body > #skillProfilesFieldset > .lg-card-head,
+    .full-workspace-shell > .window-body > #swarmTelemetryCard > .lg-card-head,
+    .full-workspace-shell > .window-body > #gpuRamCard > .lg-card-head,
+    .full-workspace-shell > .window-body > #memoryContextCard > .lg-card-head,
+    .full-workspace-shell > .window-body > #expertGuardrailsCard > .lg-card-head,
+    .full-workspace-shell > .window-body > #expertProfileCard > .lg-card-head {
+      display: none !important;
+    }
+
+    .full-workspace-shell > .window-body > #smartComposerCard > .lg-card-head,
+    .full-workspace-shell > .window-body > #intelligenceBayesianCard > .lg-card-head,
+    .full-workspace-shell > .window-body > #expertPitfallsBox > .lg-card-head {
+      justify-content: flex-end;
+      margin-bottom: 5px;
+    }
+
+    .full-workspace-shell > .window-body > #skillsSectionCard > .lg-card-head {
+      justify-content: flex-start;
+      margin-bottom: 4px;
+    }
+
+    .full-workspace-shell > .window-body > #swarmBehaviorCard > .lg-card-head > .swarm-editorial-status,
+    .full-workspace-shell > .window-body > #sentinelSectionCard > .lg-card-head > .lg-card-head-actions,
+    .full-workspace-shell > .window-body > #expertKnowledgeBox > .lg-card-head > .knowledge-head-actions,
+    .full-workspace-shell > .window-body > #panelAppearanceCard > .lg-card-head > .color-palette-head-actions {
+      width: 100%;
+      margin-left: 0;
+    }
+
+    .full-workspace-shell > .window-body > #swarmBehaviorCard > .lg-card-head > .swarm-editorial-status {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .full-workspace-shell > .window-body > #swarmBehaviorCard .swarm-inline-headline,
+    .full-workspace-shell > .window-body > #sentinelSectionCard #sentinelLiveBadge,
+    .full-workspace-shell > .window-body > #expertKnowledgeBox #knowledgeStatsBadge,
+    .full-workspace-shell > .window-body > #panelAppearanceCard #colorPaletteThemeGroup {
+      margin-right: auto;
+    }
+
+    .full-workspace-shell > .window-body > #checkpointsCard > .lg-card-head {
+      margin-bottom: 6px;
+    }
+
 
 
 
@@ -16981,6 +17055,7 @@
                     <span class="hw-unit-name-wrap">
                       <span class="hw-unit-badge" id="ramUnitStateBadge">Ожидание</span>
                       <span class="hw-unit-title" title="Память In-RAM: держит разобранные файлы, AST-карту и зависимости проекта в ОЗУ для срезов <1 мс.">RAM</span>
+                      <span class="hw-unit-spec-tag" id="ramUnitSpecTag" data-i18n-ru="Память проекта" data-i18n-en="Project RAM" title="Быстрый буфер исходников, AST-карты и связей проекта в ОЗУ">Память проекта</span>
                     </span>
                     <label class="hw-unit-switch ram-switch" id="ramEnableSwitchLabel" title="Включить или выключить быстрый кэш проекта в оперативной памяти (In-RAM)">
                       <input type="checkbox" id="chk-ramCacheEnabled" data-action="toggleOption" data-key="ramCacheEnabled" aria-label="Включить In-RAM кэш" />
@@ -17022,6 +17097,7 @@
                     <span class="hw-unit-name-wrap">
                       <span class="hw-unit-badge" id="gpuUnitStateBadge">Проверка</span>
                       <span class="hw-unit-title" title="Видеомодель GPU (Ollama): локальное сжатие логов, поиск по смыслу и ревью диффов без расхода облачной квоты.">GPU</span>
+                      <span class="hw-unit-spec-tag" id="gpuUnitModelTag" style="display: none;"></span>
                       <span class="hw-unit-gguf-pill" id="gpuUnitGgufPill" style="display: none;"></span>
                       <span class="hw-unit-temp-pill" id="gpuUnitTempPill" style="display: none;"></span>
                     </span>
@@ -27893,12 +27969,29 @@
       const tel = (gpu && gpu.telemetry) || {};
 
       const legendEl = document.getElementById('gpuRamSectionLegend');
+      const shortGpuName = hw && hw.available && hw.name
+        ? hw.name.replace(/NVIDIA GeForce |AMD Radeon |Intel\(R\) /i, '').trim()
+        : '';
       if (legendEl) {
         const ramGbLbl = Math.max(1, Math.round(ramBudgetMb / 1024));
-        const gpuLbl = hw && hw.available && hw.name
-          ? (hw.name.replace(/NVIDIA GeForce |AMD Radeon |Intel\(R\) /i, '').trim() + L(' (до ', ' (up to ') + capGb + L(' ГБ)', ' GB)'))
+        const gpuLbl = shortGpuName
+          ? (shortGpuName + L(' (до ', ' (up to ') + capGb + L(' ГБ)', ' GB)'))
           : (enabled ? (L('Локальный GPU (до ', 'Local GPU (up to ') + capGb + L(' ГБ)', ' GB)')) : L('Контур CPU + In-RAM', 'CPU + In-RAM Mode'));
         legendEl.textContent = gpuLbl + L(' и память проекта (', ' & Project Memory (') + ramGbLbl + L(' ГБ RAM)', ' GB RAM)');
+      }
+      const gpuModelTagEl = document.getElementById('gpuUnitModelTag');
+      if (gpuModelTagEl) {
+        if (shortGpuName) {
+          gpuModelTagEl.style.display = 'inline-block';
+          setHwTextIfChanged(gpuModelTagEl, shortGpuName);
+          const totalVramGb = hw.totalMb ? Math.max(1, Math.round(Number(hw.totalMb) / 1024)) : capGb;
+          setHwTooltipTitle(
+            gpuModelTagEl,
+            hw.name + L(' · лимит до ', ' · cap up to ') + capGb + L(' ГБ из ', ' GB / ') + totalVramGb + L(' ГБ VRAM', ' GB VRAM')
+          );
+        } else {
+          gpuModelTagEl.style.display = 'none';
+        }
       }
 
       const ollResolved = resolvePanelOllamaVram(oll, hw);
@@ -29196,6 +29289,7 @@
 
       const gpuCard = document.getElementById('gpuLiveUnitCard');
       const gpuBadge = document.getElementById('gpuUnitStateBadge');
+      const gpuModelTag = document.getElementById('gpuUnitModelTag');
       const gpuMetric = document.getElementById('gpuUnitMetricVal');
       const gpuGgufPill = document.getElementById('gpuUnitGgufPill');
       const gpuTempPill = document.getElementById('gpuUnitTempPill');
@@ -29205,6 +29299,17 @@
       const gpuTel = (gpu && gpu.telemetry) || {};
       const gpuHw = (gpu && gpu.hardware) || {};
       const gpuGuard = (gpu && gpu.thermalGuard) || {};
+      if (gpuModelTag) {
+        const cleanGpuName = gpuHw && gpuHw.available && gpuHw.name
+          ? String(gpuHw.name).replace(/NVIDIA GeForce |AMD Radeon |Intel\(R\) /i, '').trim()
+          : '';
+        if (cleanGpuName) {
+          gpuModelTag.style.display = 'inline-block';
+          setHwTextIfChanged(gpuModelTag, cleanGpuName);
+        } else {
+          gpuModelTag.style.display = 'none';
+        }
+      }
       if (gpuGgufPill) {
         const hostWarmedLbl = formatHostRamWarmedLabel(gpuTel.hostRamWarmedMb);
         const ddr5WarmOn = Boolean(gpuEnabled && hostWarmedLbl && (!s || s.gpuWarmHostRamCache !== false));

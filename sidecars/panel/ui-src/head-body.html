@@ -835,6 +835,7 @@
                     <span class="hw-unit-name-wrap">
                       <span class="hw-unit-badge" id="ramUnitStateBadge">Ожидание</span>
                       <span class="hw-unit-title" title="Память In-RAM: держит разобранные файлы, AST-карту и зависимости проекта в ОЗУ для срезов <1 мс.">RAM</span>
+                      <span class="hw-unit-spec-tag" id="ramUnitSpecTag" data-i18n-ru="Память проекта" data-i18n-en="Project RAM" title="Быстрый буфер исходников, AST-карты и связей проекта в ОЗУ">Память проекта</span>
                     </span>
                     <label class="hw-unit-switch ram-switch" id="ramEnableSwitchLabel" title="Включить или выключить быстрый кэш проекта в оперативной памяти (In-RAM)">
                       <input type="checkbox" id="chk-ramCacheEnabled" data-action="toggleOption" data-key="ramCacheEnabled" aria-label="Включить In-RAM кэш" />
@@ -876,6 +877,7 @@
                     <span class="hw-unit-name-wrap">
                       <span class="hw-unit-badge" id="gpuUnitStateBadge">Проверка</span>
                       <span class="hw-unit-title" title="Видеомодель GPU (Ollama): локальное сжатие логов, поиск по смыслу и ревью диффов без расхода облачной квоты.">GPU</span>
+                      <span class="hw-unit-spec-tag" id="gpuUnitModelTag" style="display: none;"></span>
                       <span class="hw-unit-gguf-pill" id="gpuUnitGgufPill" style="display: none;"></span>
                       <span class="hw-unit-temp-pill" id="gpuUnitTempPill" style="display: none;"></span>
                     </span>

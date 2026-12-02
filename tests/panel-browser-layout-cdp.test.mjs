@@ -820,9 +820,31 @@ test('Real Headless Chromium/Edge CDP: narrow 320x700 panel layout, scroll, coll
 
       const behaviorInner = await readOnTab('behavior', ['#behaviorTopViewBar', '#swarmStatusBadge'], '#behaviorTopViewBar [data-behavior-view-tab="swarm"]');
       const telemetryInner = await readOnTab('economy', ['#metricTotalSaved', '#metricSavedBreakdownGrid']);
-      const hwInner = await readOnTab('hardware', ['#hwCardHeaderSummaryBadge', '#ramUnitStateBadge', '#gpuModelsPicker', '#btn-gpuChatModel']);
+      const hwInner = await readOnTab('hardware', ['#ramUnitSpecTag', '#ramUnitStateBadge', '#gpuUnitStateBadge', '#gpuModelsPicker', '#btn-gpuChatModel']);
       const sentinelInner = await readOnTab('bugs', ['#sentinelLiveBadge', '#sentinelStatusBox', '#btnRunSentinelNow']);
       const skillsBody = await readOnTab('settings', ['#settingsTopViewBar', '#skillsSectionCard .skill-search-bar', '#skillsContainer'], '#settingsTopViewBar [data-settings-view-tab="skills"]');
+
+      // Verify duplicate section headers & vertical left bars are collapsed in Full mode
+      const headerDeDupAudit = await (async () => {
+        document.getElementById('fullTabBtn-settings')?.click();
+        await new Promise((r) => setTimeout(r, 40));
+        document.querySelector('#settingsTopViewBar [data-settings-view-tab="appearance"]')?.click();
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const appHead = document.querySelector('#panelAppearanceCard > .lg-card-head');
+        const appTitle = document.querySelector('#panelAppearanceCard > .lg-card-head > .lg-card-title');
+        document.querySelector('#settingsTopViewBar [data-settings-view-tab="profile"]')?.click();
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const profHead = document.querySelector('#expertProfileCard > .lg-card-head');
+        document.getElementById('fullTabBtn-hardware')?.click();
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const hwHead = document.querySelector('#gpuRamCard > .lg-card-head');
+        return {
+          appHeadBorderLeft: appHead ? getComputedStyle(appHead).borderLeftWidth : null,
+          appTitleDisplay: appTitle ? getComputedStyle(appTitle).display : null,
+          profHeadDisplay: profHead ? getComputedStyle(profHead).display : null,
+          hwHeadDisplay: hwHead ? getComputedStyle(hwHead).display : null,
+        };
+      })();
 
       return {
         hasLegacyTelemetrySpoiler: Boolean(document.getElementById('telemetrySwarmSpoiler')),
@@ -833,6 +855,7 @@ test('Real Headless Chromium/Edge CDP: narrow 320x700 panel layout, scroll, coll
         hwInner,
         sentinelInner,
         skillsBody,
+        headerDeDupAudit,
       };
     });
 
@@ -855,6 +878,11 @@ test('Real Headless Chromium/Edge CDP: narrow 320x700 panel layout, scroll, coll
       assert.equal(item.missing, false, `Expected selector to exist in DOM: ${item.sel}`);
       assert.ok(item.clientRects > 0, `Expected active tab element to be visible: ${item.sel}`);
     }
+
+    assert.equal(orphanAudit.headerDeDupAudit.appHeadBorderLeft, '0px', 'Section header must have no left vertical bar in Full mode');
+    assert.equal(orphanAudit.headerDeDupAudit.appTitleDisplay, 'none', 'Duplicate section title must be hidden in Full mode');
+    assert.equal(orphanAudit.headerDeDupAudit.profHeadDisplay, 'none', 'Title-only section header must be collapsed in Full mode');
+    assert.equal(orphanAudit.headerDeDupAudit.hwHeadDisplay, 'none', 'Hardware section header must be collapsed after moving specs into unit cards');
 
     // -----------------------------------------------------------------------
     // 4. Single Dark Theme Enforcement & Legacy Theme Normalization (glass_teal)

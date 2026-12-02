@@ -5665,8 +5665,25 @@
       letter-spacing: 0.02em;
       color: var(--text-main);
       white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .hw-unit-spec-tag {
+      font-size: 9.5px;
+      font-weight: 500;
+      letter-spacing: -0.01em;
+      color: var(--text-sub);
+      white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+      min-width: 0;
+      opacity: 0.88;
+    }
+
+    .hw-unit-spec-tag::before {
+      content: "·";
+      margin-right: 4px;
+      opacity: 0.55;
     }
 
     .hw-unit-switch {
@@ -11434,9 +11451,9 @@
     }
 
     .full-workspace-shell > .window-body > .lg-card > .lg-card-head {
-      margin-bottom: 8px;
-      padding: 1px 0 1px 9px;
-      border-left: 2px solid var(--accent-primary);
+      margin-bottom: 6px;
+      padding: 0;
+      border-left: none;
     }
 
     .full-workspace-shell > .window-body > #expertRamGpuFieldset.is-inline-accordion > .lg-card-head {
@@ -16140,6 +16157,63 @@
     .color-reset-one-btn:disabled {
       opacity: 0.28;
       cursor: default;
+    }
+
+    /* =========================================================================
+       De-duplicated Section Headers & Borderless Compact Action Toolbars (Full Mode)
+       Keeps .lg-card-title in DOM for i18n/a11y/tests while hiding visual duplicates
+       ========================================================================= */
+    .full-workspace-shell > .window-body > .lg-card:not(#expertRamGpuFieldset) > .lg-card-head > .lg-card-title,
+    .full-workspace-shell > .window-body > #checkpointsCard > .lg-card-head .lg-card-title {
+      display: none !important;
+    }
+
+    .full-workspace-shell > .window-body > #agentModeCard > .lg-card-head,
+    .full-workspace-shell > .window-body > #skillProfilesFieldset > .lg-card-head,
+    .full-workspace-shell > .window-body > #swarmTelemetryCard > .lg-card-head,
+    .full-workspace-shell > .window-body > #gpuRamCard > .lg-card-head,
+    .full-workspace-shell > .window-body > #memoryContextCard > .lg-card-head,
+    .full-workspace-shell > .window-body > #expertGuardrailsCard > .lg-card-head,
+    .full-workspace-shell > .window-body > #expertProfileCard > .lg-card-head {
+      display: none !important;
+    }
+
+    .full-workspace-shell > .window-body > #smartComposerCard > .lg-card-head,
+    .full-workspace-shell > .window-body > #intelligenceBayesianCard > .lg-card-head,
+    .full-workspace-shell > .window-body > #expertPitfallsBox > .lg-card-head {
+      justify-content: flex-end;
+      margin-bottom: 5px;
+    }
+
+    .full-workspace-shell > .window-body > #skillsSectionCard > .lg-card-head {
+      justify-content: flex-start;
+      margin-bottom: 4px;
+    }
+
+    .full-workspace-shell > .window-body > #swarmBehaviorCard > .lg-card-head > .swarm-editorial-status,
+    .full-workspace-shell > .window-body > #sentinelSectionCard > .lg-card-head > .lg-card-head-actions,
+    .full-workspace-shell > .window-body > #expertKnowledgeBox > .lg-card-head > .knowledge-head-actions,
+    .full-workspace-shell > .window-body > #panelAppearanceCard > .lg-card-head > .color-palette-head-actions {
+      width: 100%;
+      margin-left: 0;
+    }
+
+    .full-workspace-shell > .window-body > #swarmBehaviorCard > .lg-card-head > .swarm-editorial-status {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .full-workspace-shell > .window-body > #swarmBehaviorCard .swarm-inline-headline,
+    .full-workspace-shell > .window-body > #sentinelSectionCard #sentinelLiveBadge,
+    .full-workspace-shell > .window-body > #expertKnowledgeBox #knowledgeStatsBadge,
+    .full-workspace-shell > .window-body > #panelAppearanceCard #colorPaletteThemeGroup {
+      margin-right: auto;
+    }
+
+    .full-workspace-shell > .window-body > #checkpointsCard > .lg-card-head {
+      margin-bottom: 6px;
     }
 
 
