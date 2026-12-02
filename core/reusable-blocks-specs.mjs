@@ -66,49 +66,53 @@ export function saveReusableBlock(opts = {}) {
     return { ok: false, error: 'invalid_block_name_or_command' };
   }
   const wsHash = normWsHash(workspaceRoot);
-  const file = join(resolveBaseCacheDir(cacheDir), 'reusable-blocks.json');
   const cleanTags = Array.isArray(tags)
     ? tags.map((t) => String(t || '').trim().toLowerCase()).filter(Boolean).slice(0, 8)
     : [];
 
   let saved = null;
-  updateJsonAtomicSync(file, () => ({ workspaces: {} }), (doc) => {
-    const workspaces = doc?.workspaces && typeof doc.workspaces === 'object' ? { ...doc.workspaces } : {};
-    const bucket = workspaces[wsHash] && typeof workspaces[wsHash] === 'object' ? { ...workspaces[wsHash] } : {};
-    const prev = Object.hasOwn(bucket, slug) ? bucket[slug] : null;
-    saved = {
-      name: slug,
-      description: String(description || '').trim().slice(0, 200),
-      command: cmd,
-      tags: cleanTags,
-      runs: Number(prev?.runs || 0),
-      updatedAt: nowMs,
-    };
-    bucket[slug] = saved;
-    const entries = Object.entries(bucket)
-      .sort((a, b) => Number(b[1]?.updatedAt || 0) - Number(a[1]?.updatedAt || 0))
-      .slice(0, 40);
-    workspaces[wsHash] = Object.fromEntries(entries);
-    const wsEntries = Object.entries(workspaces);
-    if (wsEntries.length > MAX_WORKSPACES) {
-      const bucketLatestTs = (b) => {
-        if (!b || typeof b !== 'object') return 0;
-        let maxTs = 0;
-        for (const item of Object.values(b)) {
-          const ts = Number(item?.updatedAt || 0);
-          if (Number.isFinite(ts) && ts > maxTs) maxTs = ts;
-        }
-        return maxTs;
+  try {
+    const file = join(resolveBaseCacheDir(cacheDir), 'reusable-blocks.json');
+    updateJsonAtomicSync(file, () => ({ workspaces: {} }), (doc) => {
+      const workspaces = doc?.workspaces && typeof doc.workspaces === 'object' ? { ...doc.workspaces } : {};
+      const bucket = workspaces[wsHash] && typeof workspaces[wsHash] === 'object' ? { ...workspaces[wsHash] } : {};
+      const prev = Object.hasOwn(bucket, slug) ? bucket[slug] : null;
+      saved = {
+        name: slug,
+        description: String(description || '').trim().slice(0, 200),
+        command: cmd,
+        tags: cleanTags,
+        runs: Number(prev?.runs || 0),
+        updatedAt: nowMs,
       };
-      wsEntries.sort((a, b) => {
-        if (a[0] === wsHash) return -1;
-        if (b[0] === wsHash) return 1;
-        return bucketLatestTs(b[1]) - bucketLatestTs(a[1]);
-      });
-      return { workspaces: Object.fromEntries(wsEntries.slice(0, MAX_WORKSPACES)) };
-    }
-    return { workspaces };
-  }, { spaces: 2 });
+      bucket[slug] = saved;
+      const entries = Object.entries(bucket)
+        .sort((a, b) => Number(b[1]?.updatedAt || 0) - Number(a[1]?.updatedAt || 0))
+        .slice(0, 40);
+      workspaces[wsHash] = Object.fromEntries(entries);
+      const wsEntries = Object.entries(workspaces);
+      if (wsEntries.length > MAX_WORKSPACES) {
+        const bucketLatestTs = (b) => {
+          if (!b || typeof b !== 'object') return 0;
+          let maxTs = 0;
+          for (const item of Object.values(b)) {
+            const ts = Number(item?.updatedAt || 0);
+            if (Number.isFinite(ts) && ts > maxTs) maxTs = ts;
+          }
+          return maxTs;
+        };
+        wsEntries.sort((a, b) => {
+          if (a[0] === wsHash) return -1;
+          if (b[0] === wsHash) return 1;
+          return bucketLatestTs(b[1]) - bucketLatestTs(a[1]);
+        });
+        return { workspaces: Object.fromEntries(wsEntries.slice(0, MAX_WORKSPACES)) };
+      }
+      return { workspaces };
+    }, { spaces: 2 });
+  } catch (err) {
+    return { ok: false, error: `block_write_error: ${err?.message || 'unknown'}` };
+  }
 
   return { ok: true, block: saved };
 }
@@ -236,31 +240,39 @@ export function readOpenSpecDelta(opts = {}) {
   if (!existsSync(metaPath) || !existsSync(mdPath)) {
     return { ok: false, error: 'spec_not_found' };
   }
-  return withFileLockSync(metaPath, () => {
-    if (!existsSync(metaPath) || !existsSync(mdPath)) {
+  try {
+    return withFileLockSync(metaPath, () => {
+      if (!existsSync(metaPath) || !existsSync(mdPath)) {
+        return { ok: false, error: 'spec_not_found' };
+      }
+      const meta = safeReadJsonSync(metaPath, () => null, { selfHeal: false, throwOnIoError: true });
+      if (!meta || typeof meta !== 'object' || Array.isArray(meta) || !meta.slug) {
+        if (!existsSync(metaPath)) return { ok: false, error: 'spec_not_found' };
+        return { ok: false, error: 'corrupt_spec_meta' };
+      }
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const content = readFileSync(mdPath, 'utf8');
+          return { ok: true, spec: meta, content };
+        } catch (err) {
+          if ((err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES') && attempt < 2) {
+            sleepSync(25 * (attempt + 1));
+            continue;
+          }
+          return {
+            ok: false,
+            error: err?.code === 'ENOENT' ? 'spec_not_found' : `spec_read_error: ${err?.message || 'unknown'}`,
+          };
+        }
+      }
+      return { ok: false, error: 'spec_read_error' };
+    }, { createDir: false });
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
       return { ok: false, error: 'spec_not_found' };
     }
-    const meta = safeReadJsonSync(metaPath, () => null, { selfHeal: false });
-    if (!meta || typeof meta !== 'object' || !meta.slug) {
-      return { ok: false, error: 'corrupt_spec_meta' };
-    }
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const content = readFileSync(mdPath, 'utf8');
-        return { ok: true, spec: meta, content };
-      } catch (err) {
-        if ((err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES') && attempt < 2) {
-          sleepSync(25 * (attempt + 1));
-          continue;
-        }
-        return {
-          ok: false,
-          error: err?.code === 'ENOENT' ? 'spec_not_found' : `spec_read_error: ${err?.message || 'unknown'}`,
-        };
-      }
-    }
-    return { ok: false, error: 'spec_read_error' };
-  });
+    return { ok: false, error: `spec_read_error: ${err?.message || 'unknown'}` };
+  }
 }
 
 export function formatActiveSpecsForHandoff(workspaceRoot = process.cwd(), opts = {}) {
