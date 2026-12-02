@@ -1125,12 +1125,10 @@ export function buildInteractiveVideoHtml(metrics) {
               const onDone = () => {
                 if (settled) return;
                 settled = true;
-                clearTimeout(timer);
                 img.removeEventListener('load', onDone);
                 img.removeEventListener('error', onDone);
                 res();
               };
-              const timer = setTimeout(onDone, 4000);
               img.addEventListener('load', onDone);
               img.addEventListener('error', onDone);
             });
@@ -1455,6 +1453,68 @@ export function runFfmpegSync(args, { timeoutMs = 120000, label = 'ffmpeg', exec
   }
 }
 
+export function assertCdpEvalResult(evalRes, label = 'Runtime.evaluate') {
+  if (evalRes?.exceptionDetails) {
+    const detail =
+      evalRes.exceptionDetails.exception?.description ||
+      evalRes.exceptionDetails.text ||
+      'Unknown CDP Runtime.evaluate exception';
+    throw new Error(`CDP ${label} failed: ${detail}`);
+  }
+  return evalRes;
+}
+
+export function installPromoRenderSignalHandlers({
+  targetProcess = process,
+  getFfCtrl = () => null,
+  getCdp = () => null,
+  getStaticServer = () => null,
+  tmpDir = '',
+  exitFn = (code) => process.exit(code),
+} = {}) {
+  let cleaned = false;
+  let signalHandled = false;
+  const cleanupResources = () => {
+    if (cleaned) return;
+    cleaned = true;
+    try {
+      const ff = typeof getFfCtrl === 'function' ? getFfCtrl() : null;
+      ff?.abort?.();
+    } catch {}
+    try {
+      const cdpClient = typeof getCdp === 'function' ? getCdp() : null;
+      cdpClient?.close?.();
+    } catch {}
+    let srv = null;
+    try {
+      srv = typeof getStaticServer === 'function' ? getStaticServer() : null;
+    } catch {}
+    try { srv?.server?.close?.(); } catch {}
+    try { srv?.server?.closeAllConnections?.(); } catch {}
+    if (tmpDir) {
+      try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 }); } catch {}
+    }
+  };
+  const onSignal = (sig) => {
+    if (signalHandled) return;
+    signalHandled = true;
+    cleanupResources();
+    exitFn(sig === 'SIGINT' ? 130 : 143);
+  };
+  const onSigInt = () => onSignal('SIGINT');
+  const onSigTerm = () => onSignal('SIGTERM');
+  targetProcess.on('SIGINT', onSigInt);
+  targetProcess.on('SIGTERM', onSigTerm);
+  return {
+    onSignal,
+    cleanupResources,
+    dispose() {
+      targetProcess.off('SIGINT', onSigInt);
+      targetProcess.off('SIGTERM', onSigTerm);
+    },
+  };
+}
+
 async function main() {
   const metricsPath = path.join(MEDIA_DIR, 'live-metrics.json');
   if (!fs.existsSync(metricsPath)) {
@@ -1486,6 +1546,12 @@ async function main() {
   let staticSrv = null;
   let cdp = null;
   let ffCtrl = null;
+  const signalGuard = installPromoRenderSignalHandlers({
+    getFfCtrl: () => ffCtrl,
+    getCdp: () => cdp,
+    getStaticServer: () => staticSrv,
+    tmpDir,
+  });
 
   try {
     console.log('[2/4] Synthesizing 30.00s stereo soundtrack + 26 SFX cues...');
@@ -1513,10 +1579,11 @@ async function main() {
     await loaded;
 
     // Wait for all embedded PNG screenshots to decode
-    await cdp.send('Runtime.evaluate', {
+    const initImgEval = await cdp.send('Runtime.evaluate', {
       expression: `Promise.all(Array.from(document.images).map(img => img.complete ? true : new Promise(r => { img.onload = r; img.onerror = r; })))`,
       awaitPromise: true,
-    });
+    }, 15000);
+    assertCdpEvalResult(initImgEval, 'initial image decode wait');
 
     console.log(`[3/4] Rendering ${TOTAL_FRAMES} deterministic 1920x1080 frames directly into FFmpeg...`);
     const ff = spawn('ffmpeg', [
@@ -1538,7 +1605,8 @@ async function main() {
     try {
       for (let f = 0; f < TOTAL_FRAMES; f++) {
         const tSec = Number((f / FPS).toFixed(4));
-        await cdp.send('Runtime.evaluate', { expression: `window.__seekAsync(${tSec})`, awaitPromise: true });
+        const seekEval = await cdp.send('Runtime.evaluate', { expression: `window.__seekAsync(${tSec})`, awaitPromise: true }, 15000);
+        assertCdpEvalResult(seekEval, `window.__seekAsync(${tSec})`);
         const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
         const buf = Buffer.from(shot.data, 'base64');
         await ffCtrl.writeFrame(buf);
@@ -1602,11 +1670,8 @@ async function main() {
     const gifMb = (fs.statSync(heroGifPath).size / (1024 * 1024)).toFixed(2);
     console.log(`✓ Rendered ${path.basename(finalMp4Path)} (${mp4Mb} MB) + hero-showcase.gif (${gifMb} MB) + docs/demo/index.html`);
   } finally {
-    try { ffCtrl?.abort?.(); } catch {}
-    try { cdp?.close?.(); } catch {}
-    try { staticSrv?.server?.close?.(); } catch {}
-    try { staticSrv?.server?.closeAllConnections?.(); } catch {}
-    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 }); } catch {}
+    signalGuard.dispose();
+    signalGuard.cleanupResources();
   }
 }
 
