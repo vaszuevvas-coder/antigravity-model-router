@@ -139,14 +139,17 @@ export function extractAudioFromInteractionResponse(respJson) {
     for (let j = content.length - 1; j >= 0; j--) {
       const part = content[j];
       if (part?.type === 'audio' && typeof part.data === 'string' && part.data.length > 0) {
-        return { data: part.data, mimeType: part.mime_type || 'audio/wav' };
+        return {
+          data: part.data,
+          mimeType: typeof part.mime_type === 'string' ? part.mime_type.trim() : '',
+        };
       }
     }
   }
   if (typeof respJson?.output_audio?.data === 'string' && respJson.output_audio.data.length > 0) {
     return {
       data: respJson.output_audio.data,
-      mimeType: respJson.output_audio.mime_type || 'audio/wav',
+      mimeType: typeof respJson.output_audio.mime_type === 'string' ? respJson.output_audio.mime_type.trim() : '',
     };
   }
   return null;
@@ -192,8 +195,8 @@ function isValidCachedWavFile(wavPath) {
   }
 }
 
-function detectAudioMimeType(buf) {
-  if (!Buffer.isBuffer(buf) || buf.length < 4) return 'audio/wav';
+function detectAudioMimeType(buf, fallback = 'audio/wav') {
+  if (!Buffer.isBuffer(buf) || buf.length < 4) return fallback;
   if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WAVE') {
     return 'audio/wav';
   }
@@ -202,7 +205,7 @@ function detectAudioMimeType(buf) {
   }
   if (buf.toString('ascii', 0, 4) === 'OggS') return 'audio/ogg';
   if (buf.toString('ascii', 0, 4) === 'fLaC') return 'audio/flac';
-  return 'audio/wav';
+  return fallback;
 }
 
 function buildWeightedFallbackTimings(text, speechStartMs, speechEndMs) {
@@ -389,7 +392,7 @@ export async function ensureDesignedChannelVoice({
   fs.mkdirSync(absCache, { recursive: true });
   const profileHash = crypto
     .createHash('sha1')
-    .update(`${baseVoice}|${languageCode}|${prompt}`)
+    .update(`${baseVoice}|${gender}|${languageCode}|${prompt}`)
     .digest('hex')
     .slice(0, 8);
   const hashedProfilePath = path.join(absCache, `voice-profile-${profileHash}.json`);
@@ -400,6 +403,17 @@ export async function ensureDesignedChannelVoice({
     if (!fs.existsSync(pPath)) continue;
     try {
       const cached = JSON.parse(fs.readFileSync(pPath, 'utf8'));
+      const matchesRequest = typeof cached?.profileHash === 'string' && cached.profileHash
+        ? cached.profileHash === profileHash
+        : (
+            pPath === hashedProfilePath
+            || (
+              cached?.prompt === prompt
+              && cached?.gender === gender
+              && (cached?.requestedLanguageCode || cached?.languageCode) === languageCode
+            )
+          );
+      if (!matchesRequest) continue;
       if (cached?.voiceId && cached.voiceId.startsWith('voice_')) {
         const check = await fetchImpl(`${GEMINI_API_BASE}/voices/${encodeURIComponent(cached.voiceId)}`, {
           headers: { 'x-goog-api-key': resolvedKey },
@@ -449,6 +463,10 @@ export async function ensureDesignedChannelVoice({
         const profile = {
           engine: baseVoice ? 'gemini-voice-remix' : 'gemini-voice-design',
           baseVoice: baseVoice || undefined,
+          profileHash,
+          gender,
+          requestedLanguageCode: languageCode,
+          prompt,
           voiceId: created.id,
           displayName: created.display_name || displayName,
           languageCode: loc,
@@ -692,7 +710,7 @@ export async function generateLyriaSoundtrack({
           ok: true,
           model,
           audioPath: absOut,
-          mimeType: audio.mimeType || 'audio/mp3',
+          mimeType: audio.mimeType || detectAudioMimeType(buf, 'audio/mp3'),
           bytes: buf.length,
           cached: false,
         };
@@ -749,13 +767,24 @@ function sanitizeSegmentsForEdgeFallback(segments) {
   });
 }
 
+function buildHiggsOptions(options = {}) {
+  const higgsOpts = { ...options };
+  if (options.higgsVoice) {
+    higgsOpts.voice = options.higgsVoice;
+  } else {
+    delete higgsOpts.voice;
+  }
+  return higgsOpts;
+}
+
 export async function synthesizeStudioRussianVoiceover(segments, outDir, rawOpts = {}) {
   const options = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
   if (typeof outDir !== 'string' || !outDir.trim()) {
     throw new Error('synthesizeStudioRussianVoiceover requires a non-empty outDir');
   }
   const fetchImpl = options.fetchImpl || fetch;
-  const higgsCfg = resolveHiggsTtsConfig(options);
+  const higgsOptions = buildHiggsOptions(options);
+  const higgsCfg = resolveHiggsTtsConfig(higgsOptions);
   if (higgsCfg.provider === 'edge') {
     return synthesizeRussianVoiceover(sanitizeSegmentsForEdgeFallback(segments), outDir, options);
   }
@@ -766,10 +795,10 @@ export async function synthesizeStudioRussianVoiceover(segments, outDir, rawOpts
 
   if (allowLocalHiggs) {
     const shouldTryHiggs = higgsCfg.provider === 'higgs'
-      || (higgsCfg.provider === 'auto' && await isHiggsTtsServerAvailable({ ...options, fetchImpl }));
+      || (higgsCfg.provider === 'auto' && await isHiggsTtsServerAvailable({ ...higgsOptions, fetchImpl }));
     if (shouldTryHiggs) {
       try {
-        return await synthesizeHiggsRussianVoiceover(segments, outDir, { ...options, fetchImpl });
+        return await synthesizeHiggsRussianVoiceover(segments, outDir, { ...higgsOptions, fetchImpl });
       } catch (err) {
         if (higgsCfg.provider === 'higgs') throw err;
         console.warn(`[TTS] Higgs Audio v3 недоступен (${err.message}), откат на Gemini/Edge.`);
@@ -812,9 +841,10 @@ export async function synthesizeStudioRussianVoiceover(segments, outDir, rawOpts
     const rawText = String(seg.ttsText || seg.text || '').trim();
     const style = String(seg.style || options.defaultStyle || '').trim();
     const transcript = prepareGeminiTranscript(rawText);
+    const ttsModel = options.ttsModel || 'gemini-3.8-flash-tts';
     const cacheKey = crypto
       .createHash('sha1')
-      .update(`${voiceProfile.voiceId}|${transcript}|${style}`)
+      .update(`${voiceProfile.voiceId}|${ttsModel}|${transcript}|${style}`)
       .digest('hex')
       .slice(0, 10);
 
@@ -825,10 +855,19 @@ export async function synthesizeStudioRussianVoiceover(segments, outDir, rawOpts
       try {
         const cachedMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
         if (cachedMeta && Array.isArray(cachedMeta.words) && cachedMeta.durationSec > 0) {
-          results.push({ ...cachedMeta, audioPath: wavPath, cached: true });
+          results.push({
+            ...cachedMeta,
+            displayText: seg.displayText || seg.text || cachedMeta.displayText,
+            audioPath: wavPath,
+            cached: true,
+          });
           continue;
         }
       } catch {}
+    }
+
+    if (options.refreshTts && fs.existsSync(metaPath)) {
+      try { fs.unlinkSync(metaPath); } catch {}
     }
 
     if (uncachedNetworkCalls > 0 && pacingDelayMs > 0) {
@@ -842,7 +881,7 @@ export async function synthesizeStudioRussianVoiceover(segments, outDir, rawOpts
       voiceId: voiceProfile.voiceId,
       outWavPath: wavPath,
       apiKey,
-      model: options.ttsModel || 'gemini-3.8-flash-tts',
+      model: ttsModel,
       fetchImpl,
     });
 
@@ -1056,7 +1095,8 @@ export async function synthesizeSingleTakeRussianMonologue(segments, outDir, raw
   const absOutDir = path.resolve(outDir);
   fs.mkdirSync(absOutDir, { recursive: true });
 
-  const higgsCfg = resolveHiggsTtsConfig(options);
+  const higgsOptions = buildHiggsOptions(options);
+  const higgsCfg = resolveHiggsTtsConfig(higgsOptions);
   if (higgsCfg.provider === 'edge') {
     return synthesizeRussianVoiceover(sanitizeSegmentsForEdgeFallback(segments), outDir, options);
   }
@@ -1066,15 +1106,18 @@ export async function synthesizeSingleTakeRussianMonologue(segments, outDir, raw
     || options.enableLocalHiggs === true;
   if (allowLocalHiggs) {
     const shouldTryHiggs = higgsCfg.provider === 'higgs'
-      || (higgsCfg.provider === 'auto' && await isHiggsTtsServerAvailable({ ...options, fetchImpl }));
+      || (higgsCfg.provider === 'auto' && await isHiggsTtsServerAvailable({ ...higgsOptions, fetchImpl }));
     if (shouldTryHiggs) {
       try {
         const normalizedSegments = segList.map((seg) => prepareHiggsTranscript(seg.ttsText || seg.text || ''));
         const fullTranscript = normalizedSegments.join(' ').replace(/\s+/g, ' ').trim();
         const monologueStyle = String(options.monologueStyle || options.defaultStyle || 'energetic friendly conversational podcast').trim();
+        const segmentSignature = segList.map((s, i) => `${String(s.id).trim()}:${normalizedSegments[i]}`).join('\n');
         const cacheKey = crypto
           .createHash('sha1')
-          .update(`single-take-higgs-v3|${higgsCfg.model}|${higgsCfg.voice}|${higgsCfg.refAudioPath}|${higgsCfg.refText}|${monologueStyle}|${fullTranscript}`)
+          .update(
+            `single-take-higgs-v3|${higgsCfg.model}|${higgsCfg.voice}|${higgsCfg.refAudioPath}|${higgsCfg.refText}|${higgsCfg.maxTokens}|${higgsCfg.temperature}|${higgsCfg.topP}|${higgsCfg.topK}|${higgsCfg.seed ?? ''}|${monologueStyle}|${segmentSignature}`
+          )
           .digest('hex')
           .slice(0, 12);
         const wavPath = path.join(absOutDir, `monologue-higgs-${cacheKey}.wav`);
@@ -1088,13 +1131,22 @@ export async function synthesizeSingleTakeRussianMonologue(segments, outDir, raw
               && cached.length === segList.length
               && cached.every((c) => c && c.durationSec > 0 && Array.isArray(c.words))
             ) {
-              return cached.map((item) => ({ ...item, audioPath: wavPath, cached: true }));
+              return cached.map((item, i) => ({
+                ...item,
+                displayText: segList[i]?.displayText || segList[i]?.text || item.displayText,
+                audioPath: wavPath,
+                cached: true,
+              }));
             }
           } catch {}
         }
 
+        if (options.refreshTts && fs.existsSync(metaPath)) {
+          try { fs.unlinkSync(metaPath); } catch {}
+        }
+
         const synth = await synthesizeHiggsV3Segment({
-          ...options,
+          ...higgsOptions,
           text: fullTranscript,
           style: monologueStyle,
           outWavPath: wavPath,
@@ -1172,10 +1224,12 @@ export async function synthesizeSingleTakeRussianMonologue(segments, outDir, raw
   const normalizedSegments = segList.map((seg) => prepareGeminiTranscript(seg.ttsText || seg.text || ''));
   const fullTranscript = normalizedSegments.join(' ').replace(/\s+/g, ' ').trim();
   const monologueStyle = String(options.monologueStyle || options.defaultStyle || 'energetic friendly conversational podcast').trim();
+  const ttsModel = options.ttsModel || 'gemini-3.8-flash-tts';
+  const segmentSignature = segList.map((s, i) => `${String(s.id).trim()}:${normalizedSegments[i]}`).join('\n');
 
   const cacheKey = crypto
     .createHash('sha1')
-    .update(`single-take-v2|${voiceProfile.voiceId}|${monologueStyle}|${fullTranscript}`)
+    .update(`single-take-v2|${voiceProfile.voiceId}|${ttsModel}|${monologueStyle}|${segmentSignature}`)
     .digest('hex')
     .slice(0, 12);
   const wavPath = path.join(absOutDir, `monologue-${cacheKey}.wav`);
@@ -1189,9 +1243,18 @@ export async function synthesizeSingleTakeRussianMonologue(segments, outDir, raw
         && cached.length === segList.length
         && cached.every((c) => c && c.durationSec > 0 && Array.isArray(c.words))
       ) {
-        return cached.map((item) => ({ ...item, audioPath: wavPath, cached: true }));
+        return cached.map((item, i) => ({
+          ...item,
+          displayText: segList[i]?.displayText || segList[i]?.text || item.displayText,
+          audioPath: wavPath,
+          cached: true,
+        }));
       }
     } catch {}
+  }
+
+  if (options.refreshTts && fs.existsSync(metaPath)) {
+    try { fs.unlinkSync(metaPath); } catch {}
   }
 
   const synth = await synthesizeGemini38Segment({
@@ -1200,7 +1263,7 @@ export async function synthesizeSingleTakeRussianMonologue(segments, outDir, raw
     voiceId: voiceProfile.voiceId,
     outWavPath: wavPath,
     apiKey,
-    model: options.ttsModel || 'gemini-3.8-flash-tts',
+    model: ttsModel,
     fetchImpl,
   });
 
