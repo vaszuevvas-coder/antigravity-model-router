@@ -404,6 +404,7 @@ export class RamMemoryEngine {
         totalBytes: 0,
         epoch: 0,
         _warmAsyncPromise: null,
+        _wantWatcherOnWarm: false,
       };
       this.workspaces.set(wsKey, ws);
     }
@@ -678,29 +679,47 @@ export class RamMemoryEngine {
   }
 
   _invalidateDepConfigCaches(ws, relPath) {
-    if (!ws || !relPath) return;
+    if (!ws || !relPath) return false;
     const baseLower = path.posix.basename(relPath).toLowerCase();
     if (baseLower === 'go.mod') {
       ws.goModulePrefix = null;
       ws.goPkgMainFile = null;
-    } else if (relPath.endsWith('.go') && !relPath.endsWith('_test.go')) {
-      ws.goPkgMainFile = null;
-    } else if (baseLower === 'tsconfig.json' || baseLower === 'jsconfig.json' || baseLower === 'package.json') {
-      ws.jsAliasMeta = undefined;
+      return true;
     }
+    if (relPath.endsWith('.go') && !relPath.endsWith('_test.go')) {
+      ws.goPkgMainFile = null;
+      return false;
+    }
+    if (
+      baseLower === 'tsconfig.json' ||
+      baseLower === 'jsconfig.json' ||
+      baseLower === 'package.json' ||
+      (baseLower.startsWith('tsconfig.') && baseLower.endsWith('.json')) ||
+      (baseLower.startsWith('jsconfig.') && baseLower.endsWith('.json'))
+    ) {
+      ws.jsAliasMeta = undefined;
+      return true;
+    }
+    return false;
   }
 
   /**
    * Removes a file entry cleanly from workspace RAM maps and updates accounting.
    * @param {object} ws
    * @param {string} relPath
-   * @param {{ purgeIncoming?: boolean, keepArenaSlice?: boolean }} [options]
+   * @param {{ purgeIncoming?: boolean, keepArenaSlice?: boolean, rebuildDeps?: boolean }} [options]
    */
-  removeEntry(ws, relPath, { purgeIncoming = true, keepArenaSlice = false } = {}) {
+  removeEntry(ws, relPath, { purgeIncoming = true, keepArenaSlice = false, rebuildDeps = true } = {}) {
     relPath = this._resolveCanonicalRel(ws, relPath);
-    this._invalidateDepConfigCaches(ws, relPath);
+    const depConfigChanged = this._invalidateDepConfigCaches(ws, relPath);
     const existing = ws.files.get(relPath);
-    if (!existing) return;
+    if (!existing) {
+      if (depConfigChanged && rebuildDeps && ws.files.size > 0) {
+        this.rebuildReverseDeps(ws);
+        this._invalidateDepConfigCaches(ws, relPath);
+      }
+      return;
+    }
 
     for (const tok of existing.tokens) {
       const bucket = ws.tokenIndex.get(tok);
@@ -739,6 +758,10 @@ export class RamMemoryEngine {
       ws.fieldLenSums.doc = Math.max(0, ws.fieldLenSums.doc - existing.fieldLengths.doc);
     }
 
+    const affectedImporters =
+      purgeIncoming && rebuildDeps && !depConfigChanged && ws.reverseDeps.get(relPath)
+        ? Array.from(ws.reverseDeps.get(relPath))
+        : [];
     this.unlinkFileDeps(ws, relPath);
     if (purgeIncoming) {
       const incoming = ws.reverseDeps.get(relPath);
@@ -781,6 +804,18 @@ export class RamMemoryEngine {
     ws.csrIndex = null;
     ws.speculativeSkeletonCache?.delete(relPath);
     this.memoizer.invalidateFile(relPath);
+
+    if (rebuildDeps && ws.files.size > 0) {
+      if (depConfigChanged) {
+        this.rebuildReverseDeps(ws);
+        this._invalidateDepConfigCaches(ws, relPath);
+      } else if (affectedImporters.length > 0) {
+        for (const imp of affectedImporters) {
+          const impEntry = ws.files.get(imp);
+          if (impEntry) this.linkFileDeps(ws, impEntry);
+        }
+      }
+    }
   }
 
   /**
@@ -797,7 +832,7 @@ export class RamMemoryEngine {
       for (const relPath of Array.from(ws.files.keys())) {
         if (this.totalCacheBytes <= targetBytes) break;
         if (skipWs === ws && skipRelPath && relPath === skipRelPath) continue;
-        this.removeEntry(ws, relPath);
+        this.removeEntry(ws, relPath, { rebuildDeps: false });
         this.stats.evictions += 1;
         evicted = true;
       }
@@ -823,7 +858,7 @@ export class RamMemoryEngine {
         }
       }
       if (!oldestWs || !oldestEntry) break;
-      this.removeEntry(oldestWs, oldestEntry.relPath);
+      this.removeEntry(oldestWs, oldestEntry.relPath, { rebuildDeps: false });
       this.stats.evictions += 1;
       touchedWs.add(oldestWs);
     }
@@ -883,7 +918,7 @@ export class RamMemoryEngine {
 
     const realInfo = this._resolveSafeRealPathInWorkspace(ws, absPath);
     if (!realInfo) {
-      this.removeEntry(ws, relPath);
+      this.removeEntry(ws, relPath, { rebuildDeps: Boolean(rebuildDeps) });
       return null;
     }
 
@@ -892,28 +927,30 @@ export class RamMemoryEngine {
       ? checkFileSecurity({ filePath: realInfo.realTarget, workspaceRoot: ws.absRoot, toolName: 'ram_memory' })
       : { allow: true };
     if (!secCheck.allow || !realSecCheck.allow) {
-      this.removeEntry(ws, relPath);
+      this.removeEntry(ws, relPath, { rebuildDeps: Boolean(rebuildDeps) });
       return null;
     }
-
-    this._invalidateDepConfigCaches(ws, relPath);
 
     let stat = preloadedStat;
     if (!stat) {
       try {
         stat = fs.statSync(absPath);
         if (!stat.isFile()) {
-          this.removeEntry(ws, relPath);
+          this.removeEntry(ws, relPath, { rebuildDeps: Boolean(rebuildDeps) });
           return null;
         }
       } catch {
-        this.removeEntry(ws, relPath);
+        this.removeEntry(ws, relPath, { rebuildDeps: Boolean(rebuildDeps) });
         return null;
       }
     }
 
     if (!this.shouldIndexFile(relPath, stat.size)) {
-      this.removeEntry(ws, relPath);
+      const baseLower = path.posix.basename(relPath).toLowerCase();
+      if (baseLower === '.agentignore' || baseLower === '.rooignore') {
+        this._purgeSecurityBlockedEntries(ws);
+      }
+      this.removeEntry(ws, relPath, { rebuildDeps: Boolean(rebuildDeps) });
       return null;
     }
 
@@ -942,6 +979,8 @@ export class RamMemoryEngine {
       this._touchEntry(ws, prev);
       return prev;
     }
+
+    const depConfigChanged = this._invalidateDepConfigCaches(ws, relPath);
 
     let buf = preloadedBuf;
     if (!buf) {
@@ -1004,6 +1043,7 @@ export class RamMemoryEngine {
       this.removeEntry(ws, prev.relPath, {
         purgeIncoming: prev.relPath !== relPath,
         keepArenaSlice: Boolean(preloadedArenaSlice && prev.relPath === relPath),
+        rebuildDeps: false,
       });
     }
 
@@ -1106,27 +1146,30 @@ export class RamMemoryEngine {
     this.memoizer.invalidateFile(relPath);
 
     if (rebuildDeps) {
-      this.linkFileDeps(ws, entry);
-      if (!prev || prev.relPath !== relPath) {
-        for (const other of ws.files.values()) {
-          if (other.relPath === relPath || !other.imports || other.imports.length === 0) continue;
-          const otherOpts = this._getResolveOptsForFile(ws, other.relPath);
-          for (const spec of other.imports) {
-            const targetRel = resolveImportRel(other.relPath, spec, ws.files, otherOpts);
-            if (targetRel === relPath) {
-              let outSet = ws.forwardDeps.get(other.relPath);
-              if (!outSet) {
-                outSet = new Set();
-                ws.forwardDeps.set(other.relPath, outSet);
+      if (depConfigChanged) {
+        this.rebuildReverseDeps(ws);
+        this._invalidateDepConfigCaches(ws, relPath);
+      } else {
+        this.linkFileDeps(ws, entry);
+        if (!prev || prev.relPath !== relPath) {
+          const isAddedGoImpl = relPath.endsWith('.go') && !relPath.endsWith('_test.go');
+          const expectedGoTestRel = isAddedGoImpl
+            ? this._resolveCanonicalRel(ws, `${relPath.slice(0, -3)}_test.go`)
+            : '';
+          for (const other of ws.files.values()) {
+            if (other.relPath === relPath) continue;
+            if (expectedGoTestRel && other.relPath === expectedGoTestRel) {
+              this.linkFileDeps(ws, other);
+              continue;
+            }
+            if (!other.imports || other.imports.length === 0) continue;
+            const otherOpts = this._getResolveOptsForFile(ws, other.relPath);
+            for (const spec of other.imports) {
+              const targetRel = resolveImportRel(other.relPath, spec, ws.files, otherOpts);
+              if (targetRel === relPath) {
+                this.linkFileDeps(ws, other);
+                break;
               }
-              outSet.add(relPath);
-              let depSet = ws.reverseDeps.get(relPath);
-              if (!depSet) {
-                depSet = new Set();
-                ws.reverseDeps.set(relPath, depSet);
-              }
-              depSet.add(other.relPath);
-              break;
             }
           }
         }
@@ -1155,15 +1198,87 @@ export class RamMemoryEngine {
   }
 
   /**
+   * Purges any cached workspace entries now rejected by checkFileSecurity (e.g. after .agentignore/.rooignore edits).
+   * @param {object} ws
+   * @returns {number}
+   */
+  _purgeSecurityBlockedEntries(ws) {
+    if (!ws || !ws.files || ws.files.size === 0) return 0;
+    let removed = 0;
+    for (const [entryRel, entry] of Array.from(ws.files.entries())) {
+      const sec = checkFileSecurity({
+        filePath: entry.absPath,
+        workspaceRoot: ws.absRoot,
+        toolName: 'ram_memory',
+      });
+      if (sec && sec.allow === false) {
+        this.removeEntry(ws, entryRel, { rebuildDeps: false });
+        removed += 1;
+      }
+    }
+    if (removed > 0 && ws.files.size > 0) {
+      this.rebuildReverseDeps(ws);
+    }
+    return removed;
+  }
+
+  /**
    * Starts incremental fs.watch on workspace so RAM stays synchronized with disk edits.
    * @param {object} ws
    */
   ensureWatcher(ws) {
     if (ws.watcher) return;
+    const isEntryChanged = (prevEntry, nextEntry) => {
+      if (!nextEntry) return false;
+      if (!prevEntry) return true;
+      return (
+        prevEntry !== nextEntry ||
+        prevEntry.relPath !== nextEntry.relPath ||
+        prevEntry.mtimeMs !== nextEntry.mtimeMs ||
+        prevEntry.sizeBytes !== nextEntry.sizeBytes ||
+        prevEntry.sha1 !== nextEntry.sha1
+      );
+    };
+    const removeRelAndPrefix = (targetRel) => {
+      this.removeEntry(ws, targetRel);
+      const cleanPrefix = targetRel.replace(/\/+$/, '');
+      if (!cleanPrefix) return;
+      const dirPrefix = `${cleanPrefix}/`;
+      const dirPrefixLow = dirPrefix.toLowerCase();
+      for (const k of Array.from(ws.files.keys())) {
+        if (k.startsWith(dirPrefix) || (process.platform === 'win32' && k.toLowerCase().startsWith(dirPrefixLow))) {
+          this.removeEntry(ws, k);
+        }
+      }
+    };
+    const pruneMissingUnderDir = (dirRel) => {
+      const cleanPrefix = String(dirRel || '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+      const dirPrefix = cleanPrefix && cleanPrefix !== '.' ? `${cleanPrefix}/` : '';
+      const dirPrefixLow = dirPrefix.toLowerCase();
+      for (const k of Array.from(ws.files.keys())) {
+        if (
+          dirPrefix &&
+          !k.startsWith(dirPrefix) &&
+          !(process.platform === 'win32' && k.toLowerCase().startsWith(dirPrefixLow))
+        ) {
+          continue;
+        }
+        const entryFull = path.join(ws.absRoot, k);
+        let kst = null;
+        try {
+          kst = fs.lstatSync(entryFull);
+        } catch {}
+        if (!kst || !kst.isFile()) {
+          this.removeEntry(ws, k);
+        }
+      }
+    };
     const upsertDirectorySubset = (dirFull, maxFiles = 256) => {
       const queue = [dirFull];
+      const maxScanned = Math.max(maxFiles * 64, 16384);
       let processed = 0;
-      while (queue.length > 0 && processed < maxFiles) {
+      let scanned = 0;
+      while (queue.length > 0 && processed < maxFiles && scanned < maxScanned) {
         const cur = queue.pop();
         let ents;
         try {
@@ -1172,18 +1287,32 @@ export class RamMemoryEngine {
           continue;
         }
         for (const ent of ents) {
-          if (processed >= maxFiles) break;
+          if (processed >= maxFiles || scanned >= maxScanned) break;
+          scanned += 1;
+          const fullPath = path.join(cur, ent.name);
           if (ent.isDirectory()) {
-            if (!IGNORED_DIRS.has(ent.name)) queue.push(path.join(cur, ent.name));
+            if (!IGNORED_DIRS.has(ent.name)) queue.push(fullPath);
           } else if (ent.isFile()) {
-            const fullPath = path.join(cur, ent.name);
+            const lowerName = ent.name.toLowerCase();
+            if (lowerName === '.agentignore' || lowerName === '.rooignore') {
+              this._purgeSecurityBlockedEntries(ws);
+              continue;
+            }
+            const prevEntry = this.resolveWorkspaceEntry(ws, fullPath);
             const entry = this.upsertFile(ws.absRoot, fullPath, { rebuildDeps: true });
-            if (entry) {
+            if (isEntryChanged(prevEntry, entry)) {
               processed += 1;
               if (this.onFileUpsert) {
                 try {
                   this.onFileUpsert(ws.absRoot, entry);
                 } catch {}
+              }
+            }
+          } else {
+            const childRel = toRelPath(ws.absRoot, fullPath);
+            if (childRel && !childRel.startsWith('..') && !path.isAbsolute(childRel)) {
+              if (this.resolveWorkspaceEntry(ws, childRel)) {
+                this.removeEntry(ws, childRel);
               }
             }
           }
@@ -1216,24 +1345,29 @@ export class RamMemoryEngine {
             st = fs.lstatSync(full);
           } catch {}
           if (st?.isFile()) {
-            const entry = this.upsertFile(ws.absRoot, full, { rebuildDeps: true });
-            if (entry && this.onFileUpsert) {
-              try {
-                this.onFileUpsert(ws.absRoot, entry);
-              } catch {}
+            const baseLower = path.posix.basename(rel).toLowerCase();
+            if (baseLower === '.agentignore' || baseLower === '.rooignore') {
+              this._purgeSecurityBlockedEntries(ws);
+            } else {
+              const prevEntry = this.resolveWorkspaceEntry(ws, full);
+              const entry = this.upsertFile(ws.absRoot, full, { rebuildDeps: true });
+              if (isEntryChanged(prevEntry, entry) && this.onFileUpsert) {
+                try {
+                  this.onFileUpsert(ws.absRoot, entry);
+                } catch {}
+              }
             }
           } else if (st?.isDirectory()) {
+            if (this.resolveWorkspaceEntry(ws, rel)) {
+              this.removeEntry(ws, rel);
+            }
             upsertDirectorySubset(full, 256);
+            pruneMissingUnderDir(rel);
+          } else {
+            removeRelAndPrefix(rel);
           }
         } else {
-          this.removeEntry(ws, rel);
-          const dirPrefix = `${rel.replace(/\/+$/, '')}/`;
-          const dirPrefixLow = dirPrefix.toLowerCase();
-          for (const k of Array.from(ws.files.keys())) {
-            if (k.startsWith(dirPrefix) || (process.platform === 'win32' && k.toLowerCase().startsWith(dirPrefixLow))) {
-              this.removeEntry(ws, k);
-            }
-          }
+          removeRelAndPrefix(rel);
         }
         this.stats.watcherUpdates += 1;
       }, 120);
@@ -1339,20 +1473,20 @@ export class RamMemoryEngine {
       try {
         stat = fs.statSync(fullPath);
         if (!stat.isFile()) {
-          this.removeEntry(ws, relPath);
+          this.removeEntry(ws, relPath, { rebuildDeps: false });
           continue;
         }
       } catch {
-        this.removeEntry(ws, relPath);
+        this.removeEntry(ws, relPath, { rebuildDeps: false });
         continue;
       }
       if (!this.shouldIndexFile(relPath, stat.size)) {
-        this.removeEntry(ws, relPath);
+        this.removeEntry(ws, relPath, { rebuildDeps: false });
         continue;
       }
       const secCheck = checkFileSecurity({ filePath: fullPath, workspaceRoot: ws.absRoot, toolName: 'ram_memory' });
       if (secCheck && secCheck.allow === false) {
-        this.removeEntry(ws, relPath);
+        this.removeEntry(ws, relPath, { rebuildDeps: false });
         continue;
       }
       const prevKey = this._resolveCanonicalRel(ws, relPath);
@@ -1412,7 +1546,7 @@ export class RamMemoryEngine {
     // Prune files deleted from disk since last warm
     for (const existingRel of Array.from(ws.files.keys())) {
       if (!discovered.has(existingRel)) {
-        this.removeEntry(ws, existingRel);
+        this.removeEntry(ws, existingRel, { rebuildDeps: false });
       }
     }
 
@@ -1448,11 +1582,13 @@ export class RamMemoryEngine {
     if (!ws) {
       return { ok: false, workspace: rootDir, filesLoaded: 0, symbolsCount: 0, usedMb: 0, budgetMb: this.budgetMb, elapsedMs: 0 };
     }
+    ws._wantWatcherOnWarm = Boolean(ws._wantWatcherOnWarm || startWatcher);
     if (ws._warmAsyncPromise) {
       return ws._warmAsyncPromise;
     }
 
     const startEpoch = ws.epoch;
+    let warmSucceeded = false;
     const batchId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const runPromise = (async () => {
       const discovered = this._discoverWorkspaceFiles(ws, maxFiles);
@@ -1465,20 +1601,20 @@ export class RamMemoryEngine {
         try {
           stat = fs.statSync(fullPath);
           if (!stat.isFile()) {
-            this.removeEntry(ws, relPath);
+            this.removeEntry(ws, relPath, { rebuildDeps: false });
             continue;
           }
         } catch {
-          this.removeEntry(ws, relPath);
+          this.removeEntry(ws, relPath, { rebuildDeps: false });
           continue;
         }
         if (!this.shouldIndexFile(relPath, stat.size)) {
-          this.removeEntry(ws, relPath);
+          this.removeEntry(ws, relPath, { rebuildDeps: false });
           continue;
         }
         const secCheck = checkFileSecurity({ filePath: fullPath, workspaceRoot: ws.absRoot, toolName: 'ram_memory' });
         if (secCheck && secCheck.allow === false) {
-          this.removeEntry(ws, relPath);
+          this.removeEntry(ws, relPath, { rebuildDeps: false });
           continue;
         }
         const prevKey = this._resolveCanonicalRel(ws, relPath);
@@ -1603,16 +1739,16 @@ export class RamMemoryEngine {
         try {
           liveStat = fs.statSync(f.fullPath);
           if (!liveStat.isFile()) {
-            this.removeEntry(ws, f.relPath);
+            this.removeEntry(ws, f.relPath, { rebuildDeps: false });
             continue;
           }
         } catch {
-          this.removeEntry(ws, f.relPath);
+          this.removeEntry(ws, f.relPath, { rebuildDeps: false });
           continue;
         }
         const curKey = this._resolveCanonicalRel(ws, f.relPath);
         const cur = ws.files.get(curKey);
-        if (cur && cur.mtimeMs > liveStat.mtimeMs) continue;
+        if (cur && curKey === f.relPath && cur.mtimeMs === liveStat.mtimeMs && cur.sizeBytes === liveStat.size) continue;
         const unchangedSinceRead = liveStat.mtimeMs === f.stat.mtimeMs && liveStat.size === f.stat.size;
         this.upsertFile(ws.absRoot, f.fullPath, {
           rebuildDeps: false,
@@ -1625,17 +1761,18 @@ export class RamMemoryEngine {
 
       for (const existingRel of Array.from(ws.files.keys())) {
         if (!discovered.has(existingRel) && !fs.existsSync(path.join(ws.absRoot, existingRel))) {
-          this.removeEntry(ws, existingRel);
+          this.removeEntry(ws, existingRel, { rebuildDeps: false });
         }
       }
 
       this.rebuildReverseDeps(ws);
       this.ensureCsrIndex(ws);
-      if (startWatcher) {
+      if (startWatcher || ws._wantWatcherOnWarm) {
         this.ensureWatcher(ws);
       }
       ws.warmedAt = Date.now();
-    ws.partialLazyLoad = false;
+      ws.partialLazyLoad = false;
+      warmSucceeded = true;
 
       let symbolsCount = 0;
       for (const e of ws.files.values()) symbolsCount += e.symbols.length;
@@ -1658,7 +1795,11 @@ export class RamMemoryEngine {
       return await runPromise;
     } finally {
       if (ws._warmAsyncPromise === runPromise) {
+        if (warmSucceeded && ws._wantWatcherOnWarm && !ws.watcher && this.workspaces.get(ws.wsKey) === ws && ws.epoch === startEpoch) {
+          this.ensureWatcher(ws);
+        }
         ws._warmAsyncPromise = null;
+        ws._wantWatcherOnWarm = false;
       }
     }
   }
@@ -2350,6 +2491,7 @@ export class RamMemoryEngine {
     if (!ws) return;
     ws.epoch = (ws.epoch || 0) + 1;
     ws._warmAsyncPromise = null;
+    ws._wantWatcherOnWarm = false;
     try { ws.watcher?.close(); } catch {}
     ws.watcher = null;
     if (ws.prefetchTimer) {
