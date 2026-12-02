@@ -321,15 +321,57 @@ CRITIC_SCHEMA = {
 }
 
 
-def build_fixer_prompt(wave, lease_token):
+PANEL_UI_SRC_PREFIX = "sidecars/panel/ui-src/"
+PANEL_UI_BUNDLE_PATH = "sidecars/panel/ui.html"
+
+
+def expand_wave_allowed_files(raw_files):
+    out = []
+    seen = set()
+    has_ui_src = False
+    for raw in raw_files or []:
+        rel = str(raw or "").replace("\\", "/").lstrip("./")
+        if not rel:
+            continue
+        key = rel.lower()
+        if key.startswith(PANEL_UI_SRC_PREFIX):
+            has_ui_src = True
+        if key not in seen:
+            seen.add(key)
+            out.append(rel)
+    if has_ui_src and PANEL_UI_BUNDLE_PATH not in seen:
+        out.append(PANEL_UI_BUNDLE_PATH)
+    return out
+
+
+def wave_targets_panel_ui_src(allowed_files):
+    return any(
+        str(p or "").replace("\\", "/").lstrip("./").lower().startswith(PANEL_UI_SRC_PREFIX)
+        for p in (allowed_files or [])
+    )
+
+
+def build_fixer_prompt(wave, lease_token, allowed_files=None):
+    effective_allowed = expand_wave_allowed_files(
+        allowed_files if allowed_files is not None else [f.get("relPath") for f in (wave.get("files") or [])]
+    )
+    has_ui_src = wave_targets_panel_ui_src(effective_allowed)
+    listed_paths = set()
     file_lines = []
     for f in wave.get("files") or []:
+        rel = str(f.get("relPath") or "").replace("\\", "/").lstrip("./")
+        if rel:
+            listed_paths.add(rel.lower())
         imps = ", ".join((f.get("imports") or [])[:10]) or "none"
         callers = ", ".join((f.get("importers") or [])[:10]) or "none"
         file_lines.append(
             f"- {f['relPath']} ({f.get('lines', 0)}L, blastScore={f.get('blastScore', 0)})\n"
             f"  imports: {imps}\n"
             f"  callers: {callers}"
+        )
+    if has_ui_src and PANEL_UI_BUNDLE_PATH not in listed_paths:
+        file_lines.append(
+            f"- {PANEL_UI_BUNDLE_PATH} (generated panel UI bundle — auto-allowed for `sidecars/panel/ui-src/*` waves)"
         )
 
     finding_lines = []
@@ -341,6 +383,14 @@ def build_fixer_prompt(wave, lease_token):
             f"  Scenario: {item.get('scenario', '')}\n"
             f"  Fix hint: {item.get('fixHint', '')}\n"
             f"  Evidence: {item.get('evidence', '')}"
+        )
+
+    ui_bundle_rule = ""
+    if has_ui_src:
+        ui_bundle_rule = (
+            "\n8. PANEL UI BUNDLE SYNC: Because this wave targets `sidecars/panel/ui-src/*`, after ANY edit to "
+            "`sidecars/panel/ui-src/*` you MUST run `node scripts/build-panel-ui.mjs` to rebuild `sidecars/panel/ui.html` "
+            "(already included in allowedFiles/lease) and verify `node scripts/build-panel-ui.mjs --check` passes."
         )
 
     return f"""[WAVE_LEASE:{lease_token}]
@@ -362,10 +412,10 @@ STRICT ENGINEERING RULES (NON-NEGOTIABLE):
 4. NEVER delete existing tests, weaken existing assertions, or add `.skip`/`.todo`. Automated diff-tampering guards will reject the wave.
 5. NEVER edit files outside the allowed target files and `tests/**`.
 6. NEVER call `process.chdir()` inside tests — always pass explicit `path.resolve(...)` / absolute paths so parallel `node --test` runs never corrupt shared CWD state.
-7. Run the relevant `node --test <testfile>` command(s) before calling `finish`, and return exact JSON matching the required schema."""
+7. Run the relevant `node --test <testfile>` command(s) before calling `finish`, and return exact JSON matching the required schema.{ui_bundle_rule}"""
 
 
-def build_revision_prompt(wave, lease_token, layer3_issues, critic_res):
+def build_revision_prompt(wave, lease_token, layer3_issues, critic_res, allowed_files=None):
     blocks = []
     if layer3_issues:
         blocks.append("DETERMINISTIC LAYER-3 FAILURES:\n" + "\n".join(f"- {x}" for x in layer3_issues))
@@ -380,12 +430,15 @@ def build_revision_prompt(wave, lease_token, layer3_issues, critic_res):
                     f"- [{chk.get('id')}] root_cause_fixed={chk.get('root_cause_fixed')}, "
                     f"test_proves_fix={chk.get('test_proves_fix')}: {chk.get('note', '')}"
                 )
+    ui_sync_note = ""
+    if wave_targets_panel_ui_src(allowed_files):
+        ui_sync_note = " If you edited `sidecars/panel/ui-src/*`, re-run `node scripts/build-panel-ui.mjs` and `node scripts/build-panel-ui.mjs --check` so `sidecars/panel/ui.html` stays in sync."
     return f"""[WAVE_LEASE:{lease_token}]
 Wave `{wave['waveId']}` FAILED verification/critic review. You have ONE repair turn to fix every issue below cleanly:
 
 {chr(10).join(blocks)}
 
-Repair the root cause and tests surgically without weakening any existing assertions or touching out-of-scope files. Re-run targeted `node --test` checks, then call `finish` with updated JSON."""
+Repair the root cause and tests surgically without weakening any existing assertions or touching out-of-scope files.{ui_sync_note} Re-run targeted `node --test` checks, then call `finish` with updated JSON."""
 
 
 def build_critic_prompt(wave, fixer_res, diff_text, test_report):
@@ -482,7 +535,7 @@ for wave_num in range(1, max_waves + 1):
     wave_id = f"wave-{wave_num:02d}-{wave.get('subsystem', 'root')}"
     wave["waveId"] = wave_id
     finding_ids = [f["id"] for f in (wave.get("findings") or [])]
-    allowed_files = [f["relPath"] for f in (wave.get("files") or [])]
+    allowed_files = expand_wave_allowed_files([f["relPath"] for f in (wave.get("files") or [])])
     for fid in finding_ids:
         attempted_ids.add(fid)
 
@@ -523,11 +576,11 @@ for wave_num in range(1, max_waves + 1):
 
         for attempt in range(max_retries_per_wave + 1):
             if attempt == 0:
-                fixer_res = await fixer(build_fixer_prompt(wave, lease_token), FIX_SCHEMA)
+                fixer_res = await fixer(build_fixer_prompt(wave, lease_token, allowed_files), FIX_SCHEMA)
             else:
                 log(f"{wave_id}: running bounded repair turn {attempt}/{max_retries_per_wave}")
                 fixer_res = await fixer(
-                    build_revision_prompt(wave, lease_token, failure_reasons, critic_res),
+                    build_revision_prompt(wave, lease_token, failure_reasons, critic_res, allowed_files),
                     FIX_SCHEMA,
                 )
 

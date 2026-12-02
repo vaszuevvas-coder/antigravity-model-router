@@ -37,7 +37,8 @@ export function extractOrBuildPanelCsp(html = '') {
   let m;
   while ((m = inlineScriptRe.exec(text)) !== null) {
     if (m[1]) {
-      const h = crypto.createHash('sha256').update(m[1], 'utf8').digest('base64');
+      const normalizedScript = m[1].replace(/\r\n/g, '\n');
+      const h = crypto.createHash('sha256').update(normalizedScript, 'utf8').digest('base64');
       hashes.push(`'sha256-${h}'`);
     }
   }

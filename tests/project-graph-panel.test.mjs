@@ -32,7 +32,7 @@ test('1. Panel UI build check, CSP cleanliness, and #projectGraphModal DOM place
   assert.ok(checkRes.jsFiles.includes('07c-project-graph-visuals.js'), '07c-project-graph-visuals.js must be bundled');
   assert.ok(checkRes.jsFiles.includes('07d-project-graph-spatial.js'), '07d-project-graph-spatial.js must be bundled');
 
-  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
+  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8').replace(/\r\n/g, '\n');
   assert.equal(/\bon(?:click|change|input|keydown|keyup)\s*=/i.test(uiHtml), false, 'ui.html must stay 100% CSP clean');
 
   for (const marker of [
@@ -258,7 +258,7 @@ test('2. GET /api/project-graph returns global graph, filters tests, and travers
 });
 
 test('3. Standalone ?view=graph boots compiled ui.html script without TDZ ReferenceError and loads graph', async () => {
-  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
+  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8').replace(/\r\n/g, '\n');
   const scriptMatches = [...uiHtml.matchAll(/<script>([\s\S]*?)<\/script>/gi)];
   const mainScriptMatch = scriptMatches.find((m) => m[1].includes('pgInitStandaloneIfNeeded'));
   assert.ok(mainScriptMatch, 'Main compiled panel script containing pgInitStandaloneIfNeeded must exist in ui.html');
@@ -664,7 +664,7 @@ test('4. Project Graph Phase 1 API & IPC: Tarjan SCC cycles, orphans, testFilesB
 });
 
 test('5. Frontend VM lenses: pgComputeTransitiveBlast, pgSetLens(cycles), pgAddBlastWaveToCart & pgSendCartToComposer', async () => {
-  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
+  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8').replace(/\r\n/g, '\n');
   const scriptMatches = [...uiHtml.matchAll(/<script>([\s\S]*?)<\/script>/gi)];
   const mainScriptMatch = scriptMatches.find((m) => m[1].includes('pgComputeTransitiveBlast'));
   assert.ok(mainScriptMatch, 'Compiled panel script containing pgComputeTransitiveBlast must exist');
@@ -1036,7 +1036,7 @@ test('6. Phase 2 Backend API & IPC: symbols graph, git-churn parser & fallback, 
 });
 
 test('7. Phase 2 Frontend VM: Sugiyama bypass arcs, Edge Bundling, Minimap, Hotspots, AST Symbols, GPU Search & Exports', async () => {
-  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
+  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8').replace(/\r\n/g, '\n');
   const scriptMatches = [...uiHtml.matchAll(/<script>([\s\S]*?)<\/script>/gi)];
   const mainScriptMatch = scriptMatches.find((m) => m[1].includes('pgComputeBundledEdgeGeom'));
   assert.ok(mainScriptMatch, 'Compiled panel script containing Phase 2 helpers must exist');
@@ -1360,7 +1360,7 @@ test('8. Phase 3 Mega-Scale: maxNodes > 400 scaling, Barnes-Hut Quadtree O(N log
   assert.equal(scaled.shownNodes, 600, 'buildProjectGraphPayload must no longer clamp maxNodes at 400');
 
   // 2) Verify Barnes-Hut Quadtree + WebGL2 Instanced Renderer + 5,000-node stress benchmark in VM
-  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
+  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8').replace(/\r\n/g, '\n');
   const scriptMatches = [...uiHtml.matchAll(/<script>([\s\S]*?)<\/script>/gi)];
   const mainScriptMatch = scriptMatches.find((m) => m[1].includes('pgRenderWebgl2Scene'));
   assert.ok(mainScriptMatch, 'Compiled panel script containing Phase 3 spatial/WebGL2 engine must exist');
@@ -1666,7 +1666,7 @@ test('8. Phase 3 Mega-Scale: maxNodes > 400 scaling, Barnes-Hut Quadtree O(N log
 });
 
 test('9. E2E UX polish: tooltip edge-flip, cluster-bar wrap, hull label dedup, hotspot disambiguation & symbols limit hide', async () => {
-  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
+  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8').replace(/\r\n/g, '\n');
   assert.ok(uiHtml.includes('flex-wrap: wrap;') && uiHtml.includes('max-height: 54px;'), '.pg-cluster-bar must wrap pills without horizontal overflow');
   assert.ok(uiHtml.includes('max-width: min(360px, calc(100% - 20px));'), '.pg-hover-tooltip must wrap cleanly without 260px truncation');
 
@@ -1914,7 +1914,7 @@ test('10. Project switcher: /api/project-graph/workspaces, /api/project-graph/pi
     assert.equal(dryPickRes.dryRun, true);
 
     // Frontend VM check: pgSelectWorkspace resets transient state, isolates sidebar, syncs standalone URL, and pgBrowseWorkspaceFolder switches project
-    const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
+    const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8').replace(/\r\n/g, '\n');
     const scriptMatches = [...uiHtml.matchAll(/<script>([\s\S]*?)<\/script>/gi)];
     const mainScriptMatch = scriptMatches.find((m) => m[1].includes('pgSelectWorkspace'));
     assert.ok(mainScriptMatch, 'Compiled ui.html script containing pgSelectWorkspace must exist');
@@ -2252,13 +2252,13 @@ test('15. Standalone graph window launch avoids windowsHide cold-start bug and s
   assert.ok(!/windowsHide\s*:\s*true/.test(exeBranchNoComments), 'GUI browser launch must not set windowsHide: true');
   assert.ok(exeBranchMatch[0].includes('--disable-features=Translate'), 'GUI browser launch must pass --disable-features=Translate');
 
-  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
+  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8').replace(/\r\n/g, '\n');
   assert.ok(/<html\b[^>]*\btranslate="no"/.test(uiHtml), 'ui.html <html> must carry translate="no"');
   assert.ok(/<meta\s+name="google"\s+content="notranslate"/i.test(uiHtml), 'ui.html must include google notranslate meta tag');
 });
 
 test('16. Project Graph minimap releases pointer cleanly and Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y undo/redo node drags', async () => {
-  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
+  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8').replace(/\r\n/g, '\n');
   const scriptMatches = [...uiHtml.matchAll(/<script>([\s\S]*?)<\/script>/gi)];
   const mainScriptMatch = scriptMatches.find((m) => m[1].includes('pgBindCanvasEvents'));
   assert.ok(mainScriptMatch, 'Main compiled panel script containing pgBindCanvasEvents must exist in ui.html');
@@ -4811,7 +4811,7 @@ test('30. Fragile file "Карта" deep-link: open-window focus param, path san
     assert.equal(new URL(schemeJson.url).searchParams.get('focus'), null, 'Scheme focus must be stripped');
 
   // 3. Standalone boot with ?view=graph&focus=tests/router-core.test.mjs auto-enables tests, focuses & selects the file
-  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
+  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8').replace(/\r\n/g, '\n');
   const scriptMatches = [...uiHtml.matchAll(/<script>([\s\S]*?)<\/script>/gi)];
   const mainScriptMatch = scriptMatches.find((m) => m[1].includes('pgInitStandaloneIfNeeded'));
   assert.ok(mainScriptMatch);
@@ -5514,7 +5514,7 @@ test('31. Project Map RMB Ask AI flyout submenus: edge flip-left & chat:* dispat
 });
 
 test('32. Project Map preserves Russian language via open-window ?lang=, GET /api/state?sections=core, focus sync & setUiLanguage', async () => {
-  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
+  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8').replace(/\r\n/g, '\n');
   const scriptMatches = [...uiHtml.matchAll(/<script>([\s\S]*?)<\/script>/gi)];
   const mainScriptMatch = scriptMatches.find((m) => m[1].includes('pgSyncStandaloneThemeAndLang'));
   assert.ok(mainScriptMatch, 'Compiled ui.html script containing pgSyncStandaloneThemeAndLang must exist');
@@ -6499,7 +6499,7 @@ test('AUD-249: buildFileSymbolGraphPayload checks callee uniqueness instead of c
 });
 
 test('Project Graph legend describes incoming/outgoing/doc lines and edge weight badge hover tooltip works in RU/EN', () => {
-  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
+  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8').replace(/\r\n/g, '\n');
   assert.match(uiHtml, /id="pgLegendImportText">Входящие ←</);
   assert.match(uiHtml, /id="pgLegendOutgoingText">Исходящие →</);
   assert.match(uiHtml, /id="pgLegendWeightText">Связей</);
@@ -6727,7 +6727,7 @@ test('38. Project Map editorial redesign: .worktrees default exclusion, View/Exp
     fs.rmSync(tmpWs, { recursive: true, force: true });
   }
 
-  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
+  const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8').replace(/\r\n/g, '\n');
   assert.ok(uiHtml.includes('id="pgViewPopoverBtn"'), 'View popover trigger must exist');
   assert.ok(uiHtml.includes('id="pgExportPopoverBtn"'), 'Export popover trigger must exist');
   assert.ok(uiHtml.includes('id="pgToggleWorktreesBtn"'), 'Worktrees toggle must exist inside View popover');
