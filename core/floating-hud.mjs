@@ -470,51 +470,23 @@ export function ensureFloatingHudRunning(opts = {}) {
   return { ok: true, supported: true, running: false, retired: true };
 }
 
-function verifyLegacyFloatingHudPid(pid, rt = null) {
+function verifyLegacyFloatingHudPid(pid) {
   if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
   if (process.platform !== 'win32') return false;
   try {
-    // Fast pre-filter via tasklist to avoid PowerShell overhead for reused non-PowerShell PIDs
+    // Use tasklist /V (no WMI/CIM or PowerShell invocation — keeps Kaspersky PDM clean)
     const taskOut = execFileSync(
       'tasklist.exe',
-      ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'],
-      { encoding: 'utf8', timeout: 1200, windowsHide: true }
+      ['/FI', `PID eq ${pid}`, '/V', '/FO', 'CSV', '/NH'],
+      { encoding: 'utf8', timeout: 1500, windowsHide: true }
     );
     const taskLow = String(taskOut || '').toLowerCase();
-    if (!taskLow.includes('powershell.exe') && !taskLow.includes('pwsh.exe')) {
-      return false;
-    }
-
-    const psScript =
-      `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction SilentlyContinue; ` +
-      `if ($p) { Write-Output ($p.Name + '|' + $p.CommandLine + '|' + $p.CreationDate) }`;
-    const cimOut = execFileSync(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', psScript],
-      { encoding: 'utf8', timeout: 2500, windowsHide: true }
-    ).trim();
-    if (!cimOut) return false;
-
-    const cimLow = cimOut.toLowerCase();
-    const isPowerShell = cimLow.includes('powershell') || cimLow.includes('pwsh');
-    const isHudCommand =
-      cimLow.includes('floating-hud') ||
-      cimLow.includes('floatinghud') ||
-      cimLow.includes('antigravity progress hud');
-    if (!isPowerShell || !isHudCommand) return false;
-
-    if (rt && rt.processStartedAt) {
-      const expectedTs = Number(rt.processStartedAt);
-      if (Number.isFinite(expectedTs) && expectedTs > 0) {
-        const parts = cimOut.split('|');
-        const creationRaw = parts.slice(2).join('|').trim();
-        const parsedCreation = Date.parse(creationRaw);
-        if (Number.isFinite(parsedCreation) && Math.abs(parsedCreation - expectedTs) > 120_000) {
-          return false;
-        }
-      }
-    }
-    return true;
+    const isPowerShell = taskLow.includes('powershell.exe') || taskLow.includes('pwsh.exe');
+    const isHudWindow =
+      taskLow.includes('antigravity progress hud') ||
+      taskLow.includes('floating-hud') ||
+      taskLow.includes('floatinghud');
+    return isPowerShell && isHudWindow;
   } catch {
     return false;
   }
@@ -539,7 +511,7 @@ export function stopFloatingHud() {
   });
 
   let stoppedPid = 0;
-  if (pid > 0 && pid !== process.pid && isPidAlive(pid) && verifyLegacyFloatingHudPid(pid, rt)) {
+  if (pid > 0 && pid !== process.pid && isPidAlive(pid) && verifyLegacyFloatingHudPid(pid)) {
     try {
       process.kill(pid);
       stoppedPid = pid;
