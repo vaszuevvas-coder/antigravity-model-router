@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-Zp4l9D7fSIF3x/tT4fVGa6VL08sNCzbAKBATjFP8l+o='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-HEj89MTzOcLASvRlvlP4Kpda1cJmtHbR84lRxiuTjxY='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -3443,7 +3443,8 @@
       padding: 6px 8px;
       border: 0;
       border-top: 1px solid var(--border-hairline);
-      border-radius: 0 0 var(--r-sm) var(--r-sm);
+      border-bottom-left-radius: var(--r-sm);
+      border-bottom-right-radius: var(--r-sm);
       background: transparent;
       color: var(--text-sub);
       font-family: inherit;
@@ -5962,7 +5963,7 @@
       pointer-events: none;
       max-width: 340px;
       padding: 4px 8px;
-      border-radius: var(--r-sm, 6px);
+      border-radius: var(--r-sm);
       background: rgba(15, 23, 42, 0.94);
       color: #f8fafc;
       border: 1px solid rgba(148, 163, 184, 0.28);
@@ -31208,7 +31209,11 @@
       const applyBtn = document.getElementById('btnApplyRealityDowngrade');
       if (!box || !titleEl || !descEl) return;
 
-      const report = (gpu && gpu.realityCheck) || (gpu && gpu.pullStatus && gpu.pullStatus.realityCheck) || null;
+      const hasAuthoritativeRc = Boolean(gpu && Object.prototype.hasOwnProperty.call(gpu, 'realityCheck'));
+      const fallbackPullRc = gpu && gpu.pullStatus && gpu.pullStatus.realityCheck && !gpu.pullStatus.realityCheck.dismissed
+        ? gpu.pullStatus.realityCheck
+        : null;
+      const report = hasAuthoritativeRc ? (gpu.realityCheck || null) : fallbackPullRc;
       if (!report || report.dismissed || !(s && s.gpuEnabled)) {
         box.style.display = 'none';
         return;

@@ -124,7 +124,7 @@ export const OLLAMA_TAGS_TTL_MS = 60 * 1000;
 
 export const gpuRuntime = {
   nvidiaProbeCache: { ts: 0, data: null },
-  ollamaBinCache: { ts: 0, path: null },
+  ollamaBinCache: { ts: 0, path: null, customDir: '' },
   ollamaTagsCache: { ts: 0, endpoint: '', map: new Map() },
   ollamaOfflineUntilTs: 0,
   ollamaOfflineEndpoint: '',

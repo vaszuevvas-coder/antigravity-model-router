@@ -1311,9 +1311,22 @@ export async function startSidecarPanel(options = {}) {
 
   app.api('/api/compact-digest', async (data, req) => {
     if (!isRouteAuthorized(req)) return { ok: false, status: 403, error: 'Forbidden origin' };
-    const lang = normalizeLang(loadState()?.uiLanguage, 'en');
+    const curState = loadState();
+    const lang = normalizeLang(curState?.uiLanguage, 'en');
     try {
-      return await safeTriggerManualCompactionDigest(data);
+      const directCid = typeof data?.conversationId === 'string' ? data.conversationId.trim() : '';
+      let conversationId = directCid || parseActiveConversationIdFromRequest(data, req);
+      if (!conversationId) {
+        try {
+          const activeWs = await resolvePanelWorkspaceFromRequest(data, req);
+          const tel = collectTelemetry(curState, { workspaceRoot: activeWs });
+          conversationId = String(tel?.activeChat?.convoId || '').trim();
+        } catch {}
+      }
+      const payload = data && typeof data === 'object' && !Array.isArray(data)
+        ? { ...data, ...(conversationId ? { conversationId } : {}) }
+        : { ...(conversationId ? { conversationId } : {}) };
+      return await safeTriggerManualCompactionDigest(payload);
     } catch (err) {
       logServerErr('api_compact_digest_failed', err);
       return { ok: false, error: err?.message || pickLang(lang, 'Ошибка сборки дайджеста контекста', 'Failed to trigger compaction digest') };
@@ -3148,8 +3161,9 @@ export async function startSidecarPanel(options = {}) {
     if (!isRouteAuthorized(req)) return { ok: false, status: 403, error: 'Forbidden origin' };
     try {
       const cli = await import('../../core/router-cli.mjs');
+      const panelStatePath = resolvePanelStatePath();
       if (data?.action === 'restore') {
-        const res = cli.restoreRouterProfile('');
+        const res = cli.restoreRouterProfile('', { statePath: panelStatePath });
         if (res?.ok) {
           invalidateGpuStatusPanelCache();
           invalidateSentinelPanelCache();
@@ -3190,7 +3204,7 @@ export async function startSidecarPanel(options = {}) {
         }
         return res;
       }
-      return cli.backupRouterProfile('');
+      return cli.backupRouterProfile('', { statePath: panelStatePath });
     } catch (err) {
       logServerErr('api_profile_backup_failed', err);
       return { ok: false, error: err?.message || String(err || 'Profile backup failed') };
@@ -3462,7 +3476,7 @@ export async function startSidecarPanel(options = {}) {
           const n = String(m?.name || '').trim().toLowerCase();
           return (n.includes(':') ? n : `${n}:latest`) === normTarget;
         });
-        if (!alreadyInstalled && data?.autoPull !== false && snapBefore?.ollama?.installed && typeof mod.startGpuCascadePull === 'function') {
+        if (!alreadyInstalled && data?.autoPull !== false && (snapBefore?.ollama?.installed || snapBefore?.ollama?.running) && typeof mod.startGpuCascadePull === 'function') {
           pullStatus = await mod.startGpuCascadePull({
             models: [targetModel],
             mode: 'active_only',
@@ -3498,6 +3512,11 @@ export async function startSidecarPanel(options = {}) {
         ? rawTier
         : (curState.subscriptionTier === 'ultra' ? 'ultra' : 'pro');
 
+      const hwCustomOpts = {
+        ...(typeof curState?.gpuEndpoint === 'string' && curState.gpuEndpoint.trim() ? { endpoint: curState.gpuEndpoint.trim() } : {}),
+        ...(typeof curState?.gpuOllamaDir === 'string' && curState.gpuOllamaDir.trim() ? { gpuOllamaDir: curState.gpuOllamaDir.trim() } : {}),
+      };
+
       if (action === 'refresh_catalog') {
         const refreshRes = typeof mod.refreshModelCatalogFromRemote === 'function'
           ? await mod.refreshModelCatalogFromRemote({ pluginRoot: resolveUpdaterRoot(), force: true })
@@ -3506,6 +3525,7 @@ export async function startSidecarPanel(options = {}) {
           pluginRoot: resolveUpdaterRoot(),
           force: true,
           subscriptionTier: subTier,
+          ...hwCustomOpts,
         });
         const gpuSnap = await safeGetGpuStatus({ force: true });
         return {
@@ -3528,6 +3548,7 @@ export async function startSidecarPanel(options = {}) {
         pluginRoot: resolveUpdaterRoot(),
         force,
         subscriptionTier: subTier,
+        ...hwCustomOpts,
       });
       if (profile?.modelCatalog?.stale === true && typeof mod.refreshModelCatalogFromRemote === 'function') {
         void mod.refreshModelCatalogFromRemote({ pluginRoot: resolveUpdaterRoot(), force: false }).catch(() => {});

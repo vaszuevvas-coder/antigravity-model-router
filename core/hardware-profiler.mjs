@@ -576,7 +576,13 @@ export function probeAnyGpu(opts = {}) {
   return fallback;
 }
 
-function findOllamaBinaryPassive() {
+function findOllamaBinaryPassive(customDir = '') {
+  const cleanCustomDir = typeof customDir === 'string' ? customDir.trim() : '';
+  const binName = process.platform === 'win32' ? 'ollama.exe' : 'ollama';
+  if (cleanCustomDir) {
+    const customCandidate = join(cleanCustomDir, binName);
+    if (existsSync(customCandidate)) return customCandidate;
+  }
   if (process.platform === 'win32') {
     const candidates = [
       join(os.homedir(), 'AppData', 'Local', 'Programs', 'Ollama', 'ollama.exe'),
@@ -694,7 +700,9 @@ function fetchJsonFast(endpoint, urlPath, timeoutMs = 550) {
  */
 export async function probeOllamaSummary(opts = {}) {
   const endpoint = String(opts.endpoint || 'http://127.0.0.1:11434').replace(/\/+$/, '');
-  const binaryPath = typeof opts.binaryProbeFn === 'function' ? opts.binaryProbeFn() : findOllamaBinaryPassive();
+  const binaryPath = typeof opts.binaryProbeFn === 'function'
+    ? opts.binaryProbeFn()
+    : findOllamaBinaryPassive(opts.gpuOllamaDir || '');
   let isAllowedLoopback = false;
   try {
     const u = new URL('/api/tags', endpoint);
@@ -1224,6 +1232,10 @@ export async function getHardwareProfile(opts = {}) {
     : join(pluginRoot, '.cache');
   const cacheFile = join(cacheDir, 'hardware-profile.json');
   const force = Boolean(opts.force);
+  const normEndpoint = typeof opts.endpoint === 'string' && opts.endpoint.trim()
+    ? opts.endpoint.trim().replace(/\/+$/, '')
+    : 'http://127.0.0.1:11434';
+  const normCustomDir = typeof opts.gpuOllamaDir === 'string' ? opts.gpuOllamaDir.trim() : '';
   const hasProbeOverrides = Boolean(
     opts.cpusOverride !== undefined ||
     opts.totalMemBytesOverride !== undefined ||
@@ -1235,7 +1247,8 @@ export async function getHardwareProfile(opts = {}) {
     opts.execProbeFn !== undefined ||
     opts.binaryProbeFn !== undefined ||
     opts.httpProbeFn !== undefined ||
-    opts.endpoint !== undefined
+    (opts.endpoint !== undefined && normEndpoint !== 'http://127.0.0.1:11434') ||
+    Boolean(normCustomDir)
   );
   const subscriptionTier = opts.subscriptionTier === 'ultra' ? 'ultra' : 'pro';
 
@@ -1329,6 +1342,12 @@ export async function ensureHardwareCalibratedOnce(opts = {}) {
     ...opts,
     pluginRoot,
     subscriptionTier: cur.subscriptionTier === 'ultra' ? 'ultra' : 'pro',
+    ...(opts.endpoint !== undefined
+      ? { endpoint: opts.endpoint }
+      : (typeof cur.gpuEndpoint === 'string' && cur.gpuEndpoint.trim() ? { endpoint: cur.gpuEndpoint.trim() } : {})),
+    ...(opts.gpuOllamaDir !== undefined
+      ? { gpuOllamaDir: opts.gpuOllamaDir }
+      : (typeof cur.gpuOllamaDir === 'string' && cur.gpuOllamaDir.trim() ? { gpuOllamaDir: cur.gpuOllamaDir.trim() } : {})),
   });
   const rec = profile.recommendation.recommendedPatch;
 

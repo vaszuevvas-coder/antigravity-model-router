@@ -241,14 +241,24 @@ function setCachedEmbedQueryVector(model, dim, kind, text, vec) {
   embedQueryVectorCache.set(key, { ts: Date.now(), vec: new Float32Array(vec) });
 }
 
-async function postOllamaEmbedWithMrlFallback(payloadBase, timeoutMs, endpoint, mrlDim = 0, callHttp = ollamaHttpJson) {
+async function postOllamaEmbedWithMrlFallback(payloadBase, timeoutMs, endpoint, mrlDim = 0, callHttp = ollamaHttpJson, httpOpts = null) {
+  const reqOpts = httpOpts && typeof httpOpts === 'object' && (httpOpts.priority || httpOpts.signal)
+    ? {
+        ...(httpOpts.priority ? { priority: httpOpts.priority } : {}),
+        ...(httpOpts.signal ? { signal: httpOpts.signal } : {}),
+      }
+    : null;
   let sentDimensions = mrlDim >= 64 ? mrlDim : 0;
   const payload = sentDimensions > 0 ? { ...payloadBase, dimensions: sentDimensions } : { ...payloadBase };
-  let res = await callHttp('POST', '/api/embed', payload, timeoutMs, endpoint);
-  if (!res?.ok && sentDimensions > 0 && /dimension/i.test(String(res?.error || ''))) {
+  let res = reqOpts
+    ? await callHttp('POST', '/api/embed', payload, timeoutMs, endpoint, reqOpts)
+    : await callHttp('POST', '/api/embed', payload, timeoutMs, endpoint);
+  if (!res?.ok && !res?.aborted && sentDimensions > 0 && /dimension/i.test(String(res?.error || ''))) {
     sentDimensions = 0;
     const retryPayload = { ...payloadBase };
-    res = await callHttp('POST', '/api/embed', retryPayload, timeoutMs, endpoint);
+    res = reqOpts
+      ? await callHttp('POST', '/api/embed', retryPayload, timeoutMs, endpoint, reqOpts)
+      : await callHttp('POST', '/api/embed', retryPayload, timeoutMs, endpoint);
   }
   return res && typeof res === 'object' ? { ...res, sentDimensions } : res;
 }
@@ -262,11 +272,14 @@ async function postOllamaEmbedWithMrlFallback(payloadBase, timeoutMs, endpoint, 
 export async function embedTexts(
   texts = [],
   kind = 'document',
-  { model = '', timeoutMs = 20000, cfgOverride = null, bypassQueryCache = false, httpJsonFn = null } = {}
+  { model = '', timeoutMs = 20000, cfgOverride = null, bypassQueryCache = false, httpJsonFn = null, priority = '', signal = null } = {}
 ) {
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
   if (!cfg.gpuEnabled || !cfg.gpuSemanticSearch) {
     return { ok: false, error: 'GPU semantic search disabled' };
+  }
+  if (signal?.aborted) {
+    return { ok: false, aborted: true, error: 'Ollama request aborted' };
   }
   const list = Array.isArray(texts) ? texts.filter((t) => typeof t === 'string' && t.trim().length > 0) : [];
   if (list.length === 0) return { ok: true, embeddings: [] };
@@ -316,11 +329,16 @@ export async function embedTexts(
     timeoutMs,
     cfg.gpuEndpoint,
     mrlDim,
-    callHttp
+    callHttp,
+    (priority || signal) ? { ...(priority ? { priority } : {}), ...(signal ? { signal } : {}) } : null
   );
 
   if (!res.ok || !Array.isArray(res.data?.embeddings)) {
-    return { ok: false, error: res.error || 'Ollama /api/embed failed' };
+    return {
+      ok: false,
+      ...(res?.aborted ? { aborted: true } : {}),
+      error: res.error || 'Ollama /api/embed failed',
+    };
   }
 
   const sentDimensions = Number(res.sentDimensions || 0);
@@ -1387,10 +1405,15 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, options = {}) {
     cfgOverride = null,
     embedBatchFn = null,
     skipThermalGuard = false,
+    priority = '',
+    signal = null,
   } = options || {};
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
   if (!cfg.gpuEnabled || !cfg.gpuSemanticSearch) {
     return { ok: false, error: 'GPU semantic search disabled' };
+  }
+  if (signal?.aborted) {
+    return { ok: false, aborted: true, error: 'Workspace vector indexing aborted' };
   }
   const store = loadWorkspaceVectorStore(absRoot, cfg.gpuEmbedModel, { cacheDir, cfgOverride });
   if (cfg.gpuEmbedDim) {
@@ -1604,9 +1627,13 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, options = {}) {
   }
 
   const sentinelCards = readCachedSentinelSymbolCards(absRoot, { cacheDir });
+  const embedPriorityOpts = {
+    ...(priority ? { priority } : {}),
+    ...(signal ? { signal } : {}),
+  };
   const runEmbedBatch = useCustomEmbed
-    ? (texts, kind, opts) => embedBatchFn(texts, kind, opts)
-    : (texts, kind, opts) => embedTexts(texts, kind, { ...(opts || {}), cfgOverride: cfg });
+    ? (texts, kind, opts) => embedBatchFn(texts, kind, { ...(opts || {}), ...embedPriorityOpts })
+    : (texts, kind, opts) => embedTexts(texts, kind, { ...(opts || {}), ...embedPriorityOpts, cfgOverride: cfg });
 
   // Нарезаем чанки (многопоточно на CPU worker_threads при пакете >= 8 файлов) и отправляем батчами по 12 штук
   const allChunkJobs = [];
@@ -1669,9 +1696,15 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, options = {}) {
   const BATCH_SIZE = 12;
   let embeddedChunks = 0;
   let hitVramCap = false;
+  let wasAborted = false;
   let lastEmbedError = '';
 
   for (let i = 0; i < allChunkJobs.length; i += BATCH_SIZE) {
+    if (signal?.aborted) {
+      wasAborted = true;
+      lastEmbedError = 'Workspace vector indexing aborted';
+      break;
+    }
     const slice = allChunkJobs.slice(i, i + BATCH_SIZE);
     const res = await runEmbedBatch(slice.map((j) => j.chunk.textForEmbed), 'document', { model: cfg.gpuEmbedModel, timeoutMs: 25000 });
     if (res?.ok && Array.isArray(res.embeddings) && res.embeddings.length === slice.length) {
@@ -1695,12 +1728,21 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, options = {}) {
       }
     } else {
       if (res?.error) lastEmbedError = String(res.error);
+      if (res?.aborted === true || signal?.aborted) {
+        wasAborted = true;
+        break;
+      }
       if (res?.skippedVramCap === true) {
         hitVramCap = true;
         break;
       }
       // Поштучный фолбэк при сбое батча
       for (const job of slice) {
+        if (signal?.aborted) {
+          wasAborted = true;
+          lastEmbedError = 'Workspace vector indexing aborted';
+          break;
+        }
         const single = await runEmbedBatch([job.chunk.textForEmbed.slice(0, 3500)], 'document', { model: cfg.gpuEmbedModel, timeoutMs: 10000 });
         if (single?.ok && single.embeddings?.[0]) {
           const obsNativeDim = resolveObservedNativeDim(single, single.embeddings[0].length, cfg.gpuEmbedModel, cfg);
@@ -1720,13 +1762,17 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, options = {}) {
           embeddedChunks++;
         } else {
           if (single?.error) lastEmbedError = String(single.error);
+          if (single?.aborted === true || signal?.aborted) {
+            wasAborted = true;
+            break;
+          }
           if (single?.skippedVramCap === true) {
             hitVramCap = true;
             break;
           }
         }
       }
-      if (hitVramCap) break;
+      if (hitVramCap || wasAborted) break;
     }
   }
 
@@ -1734,6 +1780,7 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, options = {}) {
     return {
       ok: false,
       ...(hitVramCap ? { skippedVramCap: true } : {}),
+      ...(wasAborted ? { aborted: true } : {}),
       error: lastEmbedError || 'All embedding batches failed',
       model: cfg.gpuEmbedModel,
       indexedNow: 0,
@@ -1816,10 +1863,13 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, options = {}) {
  * @param {Buffer|string} bufOrText
  */
 export async function indexSingleFileVector(wsAbsRoot, relPath, bufOrText, options = {}) {
-  const { cacheDir = '', cfgOverride = null, embedBatchFn = null, skipThermalGuard = false } = options || {};
+  const { cacheDir = '', cfgOverride = null, embedBatchFn = null, skipThermalGuard = false, priority = '', signal = null } = options || {};
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
   if (!cfg.gpuEnabled || !cfg.gpuSemanticSearch || !wsAbsRoot || !relPath) {
     return { ok: false, error: 'GPU semantic search disabled' };
+  }
+  if (signal?.aborted) {
+    return { ok: false, aborted: true, error: 'Single-file vector indexing aborted' };
   }
   const cleanRel = String(relPath).replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
   if (/^(?:scratch|\.cache|\.git|\.agents|backups|\.shadow)\//i.test(cleanRel)) {
@@ -1903,7 +1953,12 @@ export async function indexSingleFileVector(wsAbsRoot, relPath, bufOrText, optio
         if (hw?.available && hw.vramReliable && hw.freeMb < 1200) {
           let alreadyResident = false;
           try {
-            const psRes = await ollamaHttpJson('GET', '/api/ps', null, 800, cfg.gpuEndpoint);
+            const psOpts = (priority || signal)
+              ? { ...(priority ? { priority } : {}), ...(signal ? { signal } : {}) }
+              : undefined;
+            const psRes = psOpts
+              ? await ollamaHttpJson('GET', '/api/ps', null, 800, cfg.gpuEndpoint, psOpts)
+              : await ollamaHttpJson('GET', '/api/ps', null, 800, cfg.gpuEndpoint);
             const loadedModels = Array.isArray(psRes?.data?.models) ? psRes.data.models : [];
             alreadyResident = loadedModels.some((m) => sameEmbedModel(m?.name || m?.model || '', cfg.gpuEmbedModel));
           } catch {}
@@ -1933,9 +1988,13 @@ export async function indexSingleFileVector(wsAbsRoot, relPath, bufOrText, optio
         };
       }
 
+      const embedPriorityOpts = {
+        ...(priority ? { priority } : {}),
+        ...(signal ? { signal } : {}),
+      };
       const runEmbedBatch = useCustomEmbed
-        ? (texts, kind, opts) => embedBatchFn(texts, kind, opts)
-        : (texts, kind, opts) => embedTexts(texts, kind, { ...(opts || {}), cfgOverride: cfg });
+        ? (texts, kind, opts) => embedBatchFn(texts, kind, { ...(opts || {}), ...embedPriorityOpts })
+        : (texts, kind, opts) => embedTexts(texts, kind, { ...(opts || {}), ...embedPriorityOpts, cfgOverride: cfg });
 
       const packedChunks = new Array(chunks.length);
       const missIndices = [];
@@ -1957,7 +2016,11 @@ export async function indexSingleFileVector(wsAbsRoot, relPath, bufOrText, optio
           { model: cfg.gpuEmbedModel, timeoutMs: 12000 }
         );
         if (!res?.ok || !Array.isArray(res.embeddings) || res.embeddings.length !== missIndices.length) {
-          return { ok: false, error: res?.error || 'Single-file embed failed' };
+          return {
+            ok: false,
+            ...(res?.aborted ? { aborted: true } : {}),
+            error: res?.error || 'Single-file embed failed',
+          };
         }
         const obsNativeDim = resolveObservedNativeDim(res, res.embeddings[0]?.length || 0, cfg.gpuEmbedModel, cfg);
         if (!store.nativeDim && obsNativeDim > 0) {
@@ -2189,11 +2252,21 @@ export async function semanticSearchWorkspace(wsAbsRoot, query, topK = 8, { cfgO
  * Гарантирует прогрев лёгкой модели эмбеддингов (qwen3-embedding:0.6b, <1 ГБ VRAM) в видеопамяти.
  * @param {object} [opts={}]
  */
-export async function ensureEmbedModelWarm({ minFreeVramMb = 1500, cfgOverride = null, hwProbeFn = null, isBackground = false, noAutostart = false } = {}) {
+export async function ensureEmbedModelWarm({ minFreeVramMb = 1500, cfgOverride = null, hwProbeFn = null, isBackground = false, noAutostart = false, priority = '', signal = null } = {}) {
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
   if (!cfg.gpuEnabled || !cfg.gpuSemanticSearch) {
     return { ok: false, error: 'GPU semantic search disabled' };
   }
+  if (signal?.aborted) {
+    return { ok: false, aborted: true, error: 'Warmup embed aborted' };
+  }
+  const effectivePriority = priority || (isBackground ? 'background' : '');
+  const httpOpts = (effectivePriority || signal)
+    ? {
+        ...(effectivePriority ? { priority: effectivePriority } : {}),
+        ...(signal ? { signal } : {}),
+      }
+    : null;
   const preHw = hwProbeFn ? hwProbeFn() : probeNvidiaGpu();
   const warmGuard = evaluateGpuThermalAndLoadGuard(preHw, { isBackground });
   if (warmGuard.throttled) {
@@ -2211,7 +2284,12 @@ export async function ensureEmbedModelWarm({ minFreeVramMb = 1500, cfgOverride =
     return { ok: false, error: ready.error || 'Ollama not reachable' };
   }
 
-  const psRes = await ollamaHttpJson('GET', '/api/ps', null, 800, cfg.gpuEndpoint);
+  const psRes = httpOpts
+    ? await ollamaHttpJson('GET', '/api/ps', null, 800, cfg.gpuEndpoint, httpOpts)
+    : await ollamaHttpJson('GET', '/api/ps', null, 800, cfg.gpuEndpoint);
+  if (psRes?.aborted) {
+    return { ok: false, aborted: true, error: psRes.error || 'Warmup embed aborted' };
+  }
   const loadedModels = Array.isArray(psRes.data?.models) ? psRes.data.models : [];
   const targetTag = normalizeOllamaTag(cfg.gpuEmbedModel);
   const estEmbedMb = estimateModelVramMb(cfg.gpuEmbedModel, gpuRuntime.ollamaTagsCache.map, [], cfg.gpuEmbedModel) || 950;
@@ -2253,18 +2331,37 @@ export async function ensureEmbedModelWarm({ minFreeVramMb = 1500, cfgOverride =
     return { ok: false, skippedLowVram: true, error: `Insufficient free VRAM (${hw.freeMb}MB < ${minFreeVramMb}MB)` };
   }
 
-  const res = await ollamaHttpJson(
-    'POST',
-    '/api/embed',
-    {
-      model: cfg.gpuEmbedModel,
-      input: 'warmup',
-      keep_alive: cfg.gpuEmbedKeepAlive || cfg.gpuKeepAlive,
-    },
-    12000,
-    cfg.gpuEndpoint
-  );
-  return { ok: Boolean(res.ok), alreadyWarm: false, model: cfg.gpuEmbedModel, error: res.ok ? '' : (res.error || 'Warmup embed failed') };
+  const res = httpOpts
+    ? await ollamaHttpJson(
+        'POST',
+        '/api/embed',
+        {
+          model: cfg.gpuEmbedModel,
+          input: 'warmup',
+          keep_alive: cfg.gpuEmbedKeepAlive || cfg.gpuKeepAlive,
+        },
+        12000,
+        cfg.gpuEndpoint,
+        httpOpts
+      )
+    : await ollamaHttpJson(
+        'POST',
+        '/api/embed',
+        {
+          model: cfg.gpuEmbedModel,
+          input: 'warmup',
+          keep_alive: cfg.gpuEmbedKeepAlive || cfg.gpuKeepAlive,
+        },
+        12000,
+        cfg.gpuEndpoint
+      );
+  return {
+    ok: Boolean(res.ok),
+    alreadyWarm: false,
+    model: cfg.gpuEmbedModel,
+    ...(res?.aborted ? { aborted: true } : {}),
+    error: res.ok ? '' : (res.error || 'Warmup embed failed'),
+  };
 }
 
 function scoreWorkspaceCodeTargets(qVec, store, { topK = 6, minSim = 0.40 } = {}) {
@@ -2836,6 +2933,8 @@ export async function indexSkillVectors({
   timeoutMs = 15000,
   embedBatchFn = null,
   noAutostart = false,
+  priority = 'background',
+  signal = null,
 } = {}) {
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
   if (!embedBatchFn && (!cfg.gpuEnabled || !cfg.gpuSemanticSearch)) {
@@ -2913,7 +3012,16 @@ export async function indexSkillVectors({
 
     const rawEmbeddings = [];
     const batchSize = 48;
+    const skillHttpOpts = (priority || signal)
+      ? {
+          ...(priority ? { priority } : {}),
+          ...(signal ? { signal } : {}),
+        }
+      : null;
     for (let i = 0; i < flatItems.length; i += batchSize) {
+      if (signal?.aborted) {
+        return { ok: false, aborted: true, error: 'Skill embed aborted' };
+      }
       const slice = flatItems.slice(i, i + batchSize);
       const texts = slice.map((item) => item.text);
       if (embedBatchFn) {
@@ -2924,20 +3032,21 @@ export async function indexSkillVectors({
         }
         rawEmbeddings.push(...list);
       } else {
-        const res = await ollamaHttpJson(
-          'POST',
-          '/api/embed',
-          {
-            model: cfg.gpuEmbedModel,
-            input: texts.map((t) => formatEmbedInput(t, 'document', cfg.gpuEmbedModel)),
-            truncate: true,
-            keep_alive: cfg.gpuEmbedKeepAlive || cfg.gpuKeepAlive,
-          },
-          timeoutMs,
-          cfg.gpuEndpoint
-        );
+        const embedPayload = {
+          model: cfg.gpuEmbedModel,
+          input: texts.map((t) => formatEmbedInput(t, 'document', cfg.gpuEmbedModel)),
+          truncate: true,
+          keep_alive: cfg.gpuEmbedKeepAlive || cfg.gpuKeepAlive,
+        };
+        const res = skillHttpOpts
+          ? await ollamaHttpJson('POST', '/api/embed', embedPayload, timeoutMs, cfg.gpuEndpoint, skillHttpOpts)
+          : await ollamaHttpJson('POST', '/api/embed', embedPayload, timeoutMs, cfg.gpuEndpoint);
         if (!res.ok || !Array.isArray(res.data?.embeddings) || res.data.embeddings.length !== slice.length) {
-          return { ok: false, error: res.error || 'Skill embed batch failed' };
+          return {
+            ok: false,
+            ...(res?.aborted ? { aborted: true } : {}),
+            error: res.error || 'Skill embed batch failed',
+          };
         }
         rawEmbeddings.push(...res.data.embeddings);
       }

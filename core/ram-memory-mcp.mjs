@@ -493,26 +493,45 @@ function refreshBudgetFromState() {
 
 const inFlightGpuWarm = new Map();
 
-function warmWorkspaceVectorsOnce(absRoot, filesMap, { maxNewFiles = 300, includeSkills = false, ensureEmbed = false } = {}) {
+function warmWorkspaceVectorsOnce(absRoot, filesMap, { maxNewFiles = 300, includeSkills = false, ensureEmbed = false, priority = '', isBackground = false, signal = null } = {}) {
   const key = normWsKey(absRoot);
   if (inFlightGpuWarm.has(key)) {
     return inFlightGpuWarm.get(key);
   }
+  const effectivePriority = priority || (isBackground ? 'background' : '');
   const p = (async () => {
-    const vectorPromise = indexWorkspaceVectors(absRoot, filesMap, { maxNewFiles });
+    const vectorPromise = indexWorkspaceVectors(absRoot, filesMap, {
+      maxNewFiles,
+      ...(effectivePriority ? { priority: effectivePriority } : {}),
+      ...(signal ? { signal } : {}),
+    });
     if (includeSkills) {
       const [resWarm, skillIndex] = await Promise.all([
         vectorPromise,
-        indexSkillVectors({ wsAbsRoot: absRoot }).catch((err) => ({ ok: false, error: err?.message || 'skill index error' })),
+        indexSkillVectors({
+          wsAbsRoot: absRoot,
+          ...(effectivePriority ? { priority: effectivePriority } : {}),
+          ...(signal ? { signal } : {}),
+        }).catch((err) => ({ ok: false, error: err?.message || 'skill index error' })),
       ]);
       if (ensureEmbed && resWarm?.ok && resWarm.cached) {
-        await ensureEmbedModelWarm({ minFreeVramMb: 1500 });
+        await ensureEmbedModelWarm({
+          minFreeVramMb: 1500,
+          isBackground: Boolean(isBackground || effectivePriority === 'background'),
+          ...(effectivePriority ? { priority: effectivePriority } : {}),
+          ...(signal ? { signal } : {}),
+        });
       }
       return { ...resWarm, skillIndex };
     }
     const resWarm = await vectorPromise;
     if (ensureEmbed && resWarm?.ok && resWarm.cached) {
-      await ensureEmbedModelWarm({ minFreeVramMb: 1500 });
+      await ensureEmbedModelWarm({
+        minFreeVramMb: 1500,
+        isBackground: Boolean(isBackground || effectivePriority === 'background'),
+        ...(effectivePriority ? { priority: effectivePriority } : {}),
+        ...(signal ? { signal } : {}),
+      });
     }
     return resWarm;
   })().finally(() => {
@@ -712,6 +731,7 @@ function scheduleBackgroundGpuWarm(wsPath, delayMs = 200, { bypassCooldown = fal
     const timer = setTimeout(async () => {
       activeGpuWarmTimers.delete(timer);
       if (daemonShuttingDown || !registeredWorkspaces.has(key)) return;
+      if (isForegroundGpuLeaseActive() || isLocalChatActive() || activeChatIpcCount > 0) return;
       try {
         const hw = probeNvidiaGpu();
         const bgGuard = evaluateGpuThermalAndLoadGuard(hw, { isBackground: true });
@@ -719,16 +739,25 @@ function scheduleBackgroundGpuWarm(wsPath, delayMs = 200, { bypassCooldown = fal
         if (hw?.available && hw.freeMb < 1500) return;
         const ready = await ensureOllamaRunning(gpuCfg);
         if (!ready?.ok || daemonShuttingDown) return;
+        if (isForegroundGpuLeaseActive() || isLocalChatActive() || activeChatIpcCount > 0) return;
         await enforceVramCapInOllama({ cfgOverride: gpuCfg }).catch(() => {});
         if (!gpuCfg.gpuSemanticSearch || daemonShuttingDown) return;
-        await indexSkillVectors({ cfgOverride: gpuCfg }).catch(() => {});
+        if (isForegroundGpuLeaseActive() || isLocalChatActive() || activeChatIpcCount > 0) return;
+        await indexSkillVectors({ cfgOverride: gpuCfg, priority: 'background' }).catch(() => {});
         if (daemonShuttingDown || !registeredWorkspaces.has(key) || !loadRamSettings().enabled) return;
+        if (isForegroundGpuLeaseActive() || isLocalChatActive() || activeChatIpcCount > 0) return;
         const warmRes = await engine.warmWorkspaceAsync(absRoot);
         const ws = warmRes?.files
           ? warmRes
           : (warmRes?.ok ? engine.getOrCreateWorkspace(absRoot) : null);
         if (ws && ws.files.size > 0 && !daemonShuttingDown) {
-          await warmWorkspaceVectorsOnce(ws.absRoot, ws.files, { maxNewFiles: 180, ensureEmbed: true });
+          if (isForegroundGpuLeaseActive() || isLocalChatActive() || activeChatIpcCount > 0) return;
+          await warmWorkspaceVectorsOnce(ws.absRoot, ws.files, {
+            maxNewFiles: 180,
+            ensureEmbed: true,
+            priority: 'background',
+            isBackground: true,
+          });
         }
       } catch {}
     }, delayMs);
@@ -768,7 +797,7 @@ function scheduleDebouncedFileReindex(wsAbsRoot, entry, targetEngine = engine, d
           const ws = targetEngine?.workspaces?.get(wsKey);
           const liveEntry = ws?.files?.get(relPath) || entry;
           if (!liveEntry?.buf) return;
-          await indexSingleFileVector(wsAbsRoot, relPath, liveEntry.buf);
+          await indexSingleFileVector(wsAbsRoot, relPath, liveEntry.buf, { priority: 'background' });
         } catch {}
       }, delayMs);
       if (typeof timer.unref === 'function') timer.unref();

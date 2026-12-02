@@ -379,9 +379,11 @@ export const DEFAULT_STATE = {
   gpuMaxVramMb: 4096,
   gpuChatModel: 'gemma4:12b',
   gpuEmbedModel: 'qwen3-embedding:0.6b',
+  gpuEmbedDim: 512,
   gpuKeepAlive: '15m',
   gpuEmbedKeepAlive: '90m',
   gpuContextTokens: 4096,
+  gpuKvCacheType: 'auto',
   gpuModelsDir: '',
   gpuOllamaDir: '',
   gpuPreferHfMirror: false,
@@ -500,6 +502,8 @@ const VALID_SECURITY_MODES = new Set(['strict', 'balanced', 'audit_only']);
 
 const VALID_DEBUG_LOG_MODES = new Set(['off', 'errors', 'verbose']);
 
+const VALID_GPU_KV_CACHE_TYPES = new Set(['auto', 'q8_0', 'q4_0']);
+
 export function clampSafeInt(val, min, max, fallback) {
   if (val === null || val === undefined || typeof val === 'boolean' || typeof val === 'object') {
     return fallback;
@@ -564,19 +568,20 @@ export function sanitizeStatePatch(patch = {}, options = {}) {
     }
     switch (key) {
       case 'strategy':
-        if (VALID_STRATEGIES.has(String(val))) out[key] = String(val);
+        if (typeof val === 'string' && VALID_STRATEGIES.has(val)) out[key] = val;
         break;
       case 'heavyThreshold':
       case 'confirmThreshold':
-        if (VALID_THRESHOLDS.has(String(val))) out[key] = String(val);
+        if (typeof val === 'string' && VALID_THRESHOLDS.has(val)) out[key] = val;
         break;
       case 'swarmMode':
-        if (VALID_SWARM_MODES.has(String(val))) out[key] = String(val);
+        if (typeof val === 'string' && VALID_SWARM_MODES.has(val)) out[key] = val;
         break;
       case 'swarmWorkerTier': {
-        const sVal = String(val);
-        if (sVal === 'argon_auto') out[key] = 'hydrogen_auto';
-        else if (VALID_SWARM_TIERS.has(sVal)) out[key] = sVal;
+        if (typeof val === 'string') {
+          if (val === 'argon_auto') out[key] = 'hydrogen_auto';
+          else if (VALID_SWARM_TIERS.has(val)) out[key] = val;
+        }
         break;
       }
       case 'panelTheme': {
@@ -610,65 +615,72 @@ export function sanitizeStatePatch(patch = {}, options = {}) {
         break;
       }
       case 'subscriptionTier':
-        if (VALID_SUBSCRIPTION_TIERS.has(String(val))) out[key] = String(val);
+        if (typeof val === 'string' && VALID_SUBSCRIPTION_TIERS.has(val)) out[key] = val;
         break;
       case 'uiInspirationMode':
-        if (VALID_UI_INSPIRATION_MODES.has(String(val))) out[key] = String(val);
+        if (typeof val === 'string' && VALID_UI_INSPIRATION_MODES.has(val)) out[key] = val;
         break;
       case 'grillMode':
-        if (VALID_GRILL_MODES.has(String(val))) out[key] = String(val);
+        if (typeof val === 'string' && VALID_GRILL_MODES.has(val)) out[key] = val;
         break;
       case 'autoSpecMode':
-        if (VALID_AUTO_SPEC_MODES.has(String(val))) out[key] = String(val);
+        if (typeof val === 'string' && VALID_AUTO_SPEC_MODES.has(val)) out[key] = val;
         break;
       case 'autoSpecOutput':
-        if (VALID_AUTO_SPEC_OUTPUTS.has(String(val))) out[key] = String(val);
+        if (typeof val === 'string' && VALID_AUTO_SPEC_OUTPUTS.has(val)) out[key] = val;
         break;
       case 'leanMode':
-        if (VALID_LEAN_MODES.has(String(val))) out[key] = String(val);
+        if (typeof val === 'string' && VALID_LEAN_MODES.has(val)) out[key] = val;
         break;
       case 'terseMode':
-        if (VALID_TERSE_MODES.has(String(val))) out[key] = String(val);
+        if (typeof val === 'string' && VALID_TERSE_MODES.has(val)) out[key] = val;
         break;
       case 'hookProfile':
-        if (VALID_HOOK_PROFILES.has(String(val))) out[key] = String(val);
+        if (typeof val === 'string' && VALID_HOOK_PROFILES.has(val)) out[key] = val;
         break;
       case 'securityMode':
-        if (VALID_SECURITY_MODES.has(String(val))) out[key] = String(val);
+        if (typeof val === 'string' && VALID_SECURITY_MODES.has(val)) out[key] = val;
         break;
       case 'debugLogMode':
-        if (VALID_DEBUG_LOG_MODES.has(String(val))) out[key] = String(val);
+        if (typeof val === 'string' && VALID_DEBUG_LOG_MODES.has(val)) out[key] = val;
         break;
-      case 'compactionTokenThreshold':
-        out[key] = clampSafeInt(val, 16000, 500000, DEFAULT_STATE.compactionTokenThreshold);
+      case 'gpuKvCacheType': {
+        if (typeof val === 'string') {
+          const normKv = val.trim().toLowerCase();
+          if (VALID_GPU_KV_CACHE_TYPES.has(normKv)) out[key] = normKv;
+        }
         break;
-      case 'ramMaxBudgetMb':
-        out[key] = clampSafeInt(
-          val,
-          512,
-          ceilings.maxRamBudgetMb,
-          Math.min(DEFAULT_STATE.ramMaxBudgetMb, ceilings.maxRamBudgetMb)
-        );
+      }
+      case 'compactionTokenThreshold': {
+        const clamped = clampSafeInt(val, 16000, 500000, null);
+        if (clamped !== null) out[key] = clamped;
         break;
-      case 'gpuMaxVramMb':
-        out[key] = clampSafeInt(
-          val,
-          2048,
-          ceilings.maxVramMb,
-          Math.min(DEFAULT_STATE.gpuMaxVramMb, ceilings.maxVramMb)
-        );
+      }
+      case 'ramMaxBudgetMb': {
+        const clamped = clampSafeInt(val, 512, ceilings.maxRamBudgetMb, null);
+        if (clamped !== null) out[key] = clamped;
         break;
-      case 'gpuContextTokens':
-        out[key] = clampSafeInt(val, 2048, 32768, DEFAULT_STATE[key]);
+      }
+      case 'gpuMaxVramMb': {
+        const clamped = clampSafeInt(val, 2048, ceilings.maxVramMb, null);
+        if (clamped !== null) out[key] = clamped;
         break;
-      case 'cpuMaxThreads':
-        out[key] = clampSafeInt(
-          val,
-          1,
-          ceilings.maxCpuThreads,
-          Math.min(DEFAULT_STATE.cpuMaxThreads, ceilings.maxCpuThreads)
-        );
+      }
+      case 'gpuContextTokens': {
+        const clamped = clampSafeInt(val, 2048, 32768, null);
+        if (clamped !== null) out[key] = clamped;
         break;
+      }
+      case 'gpuEmbedDim': {
+        const clamped = clampSafeInt(val, 128, 2048, null);
+        if (clamped !== null) out[key] = clamped;
+        break;
+      }
+      case 'cpuMaxThreads': {
+        const clamped = clampSafeInt(val, 1, ceilings.maxCpuThreads, null);
+        if (clamped !== null) out[key] = clamped;
+        break;
+      }
       case 'gpuEndpoint': {
         const cleanEp = typeof val === 'string' ? val.trim().replace(/\/+$/, '') : '';
         if (isAllowedLoopbackEndpoint(cleanEp)) out[key] = cleanEp;

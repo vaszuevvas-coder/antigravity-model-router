@@ -178,7 +178,7 @@ function resolveSafeBackupPath(backupPath = '', { allowArbitraryPath = false } =
 /**
  * Создает полный слепок профиля маршрутизатора и кэша весов
  * @param {string} [backupPath='']
- * @param {{ allowArbitraryPath?: boolean }} [options={}]
+ * @param {{ allowArbitraryPath?: boolean, statePath?: string }} [options={}]
  * @returns {{ ok: boolean, path: string, keysSaved: number, formatted: string, error?: string }}
  */
 export function backupRouterProfile(backupPath = '', options = {}) {
@@ -195,7 +195,10 @@ export function backupRouterProfile(backupPath = '', options = {}) {
     }
     const targetPath = pathCheck.path;
     const cacheDir = getCacheDir();
-    const state = stripDeprecatedStateKeys(safeReadJsonSync(getRouterStateFile(), {}, { selfHeal: false }));
+    const stateFile = typeof options?.statePath === 'string' && options.statePath.trim()
+      ? resolve(options.statePath.trim())
+      : getRouterStateFile();
+    const state = stripDeprecatedStateKeys(safeReadJsonSync(stateFile, {}, { selfHeal: false }));
 
     const cacheFiles = {};
     for (const item of BACKUP_CACHE_FILES) {
@@ -280,7 +283,7 @@ export function backupRouterProfile(backupPath = '', options = {}) {
 /**
  * Восстанавливает профиль маршрутизатора и кэшированные веса из резервной копии
  * @param {string} [backupPath='']
- * @param {{ allowArbitraryPath?: boolean }} [options={}]
+ * @param {{ allowArbitraryPath?: boolean, statePath?: string }} [options={}]
  * @returns {{ ok: boolean, path: string, restoredKeys: number, formatted: string, error?: string }}
  */
 export function restoreRouterProfile(backupPath = '', options = {}) {
@@ -373,7 +376,9 @@ export function restoreRouterProfile(backupPath = '', options = {}) {
       }
     }
 
-    const stateFile = getRouterStateFile();
+    const stateFile = typeof options?.statePath === 'string' && options.statePath.trim()
+      ? resolve(options.statePath.trim())
+      : getRouterStateFile();
     const hasStatePatch = Boolean(snapshot.state && typeof snapshot.state === 'object' && !Array.isArray(snapshot.state));
     const stateExisted = hasStatePatch && fs.existsSync(stateFile);
     const prevStateRaw = stateExisted ? fs.readFileSync(stateFile, 'utf8') : null;

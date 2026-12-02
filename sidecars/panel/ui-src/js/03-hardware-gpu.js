@@ -3729,7 +3729,11 @@
       const applyBtn = document.getElementById('btnApplyRealityDowngrade');
       if (!box || !titleEl || !descEl) return;
 
-      const report = (gpu && gpu.realityCheck) || (gpu && gpu.pullStatus && gpu.pullStatus.realityCheck) || null;
+      const hasAuthoritativeRc = Boolean(gpu && Object.prototype.hasOwnProperty.call(gpu, 'realityCheck'));
+      const fallbackPullRc = gpu && gpu.pullStatus && gpu.pullStatus.realityCheck && !gpu.pullStatus.realityCheck.dismissed
+        ? gpu.pullStatus.realityCheck
+        : null;
+      const report = hasAuthoritativeRc ? (gpu.realityCheck || null) : fallbackPullRc;
       if (!report || report.dismissed || !(s && s.gpuEnabled)) {
         box.style.display = 'none';
         return;

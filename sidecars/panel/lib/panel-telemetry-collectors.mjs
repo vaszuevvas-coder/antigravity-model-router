@@ -192,6 +192,7 @@ export async function safeGetGpuStatus(rawOpts = {}) {
         ...gpuStatusPanelCache.value,
         hardware: liveHardware,
         thermalGuard,
+        realityCheck: mod?.getLastRealityCheckReport ? mod.getLastRealityCheckReport() : gpuStatusPanelCache.value.realityCheck,
         pullStatus: mod?.getGpuPullJobStatus ? mod.getGpuPullJobStatus() : gpuStatusPanelCache.value.pullStatus,
         ollamaInstallStatus: mod?.getOllamaInstallJobStatus ? mod.getOllamaInstallJobStatus() : gpuStatusPanelCache.value.ollamaInstallStatus,
         telemetry: mod?.getGpuTelemetry ? mod.getGpuTelemetry() : gpuStatusPanelCache.value.telemetry,
@@ -238,6 +239,8 @@ export async function safeGetHardwareProfile(state = {}, force = false) {
         pluginRoot: join(__dirname, '..', '..', '..'),
         force,
         subscriptionTier: state?.subscriptionTier === 'ultra' ? 'ultra' : 'pro',
+        ...(typeof state?.gpuEndpoint === 'string' && state.gpuEndpoint.trim() ? { endpoint: state.gpuEndpoint.trim() } : {}),
+        ...(typeof state?.gpuOllamaDir === 'string' && state.gpuOllamaDir.trim() ? { gpuOllamaDir: state.gpuOllamaDir.trim() } : {}),
       });
     }
   } catch {}
@@ -323,7 +326,7 @@ export async function safeTriggerManualCompactionDigest(opts = {}) {
   try {
     const mod = await getHistoryCompactorMod();
     if (mod && typeof mod.triggerManualCompactionDigest === 'function') {
-      const cid = typeof opts === 'string' ? opts : (opts?.conversationId || '');
+      const cid = typeof opts === 'string' ? opts : (opts?.conversationId || opts?.activeConversationId || '');
       return await mod.triggerManualCompactionDigest(cid);
     }
     return { ok: false, error: 'History compactor module unavailable' };

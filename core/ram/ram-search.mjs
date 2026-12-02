@@ -731,7 +731,7 @@ export async function searchWorkspaceSemantic(
             if (engine.workspaces.get(ws.wsKey) !== ws || ws.epoch !== startEpoch || ws.files.size === 0) {
               return null;
             }
-            return indexWorkspaceVectors(ws.absRoot, new Map(ws.files), { maxNewFiles: 220 });
+            return indexWorkspaceVectors(ws.absRoot, new Map(ws.files), { maxNewFiles: 220, priority: 'background' });
           })
           .catch(() => {
             if (engine.errorStats) engine.errorStats.prefetch += 1;

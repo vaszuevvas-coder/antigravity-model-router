@@ -726,12 +726,15 @@ export function findOllamaBinary(force = false, cfgOverride = null) {
       customDir = String(loadGpuConfig()?.gpuOllamaDir || '').trim();
     } catch {}
   }
+  const customDirKey = customDir
+    ? (process.platform === 'win32' ? customDir.toLowerCase() : customDir)
+    : '';
   const customBinName = process.platform === 'win32' ? 'ollama.exe' : 'ollama';
   if (customDir) {
     const customCandidate = join(customDir, customBinName);
     if (existsSync(customCandidate)) {
       if (!customCfg) {
-        gpuRuntime.ollamaBinCache = { ts: Date.now(), path: customCandidate };
+        gpuRuntime.ollamaBinCache = { ts: Date.now(), path: customCandidate, customDir: customDirKey };
       }
       return customCandidate;
     }
@@ -740,6 +743,7 @@ export function findOllamaBinary(force = false, cfgOverride = null) {
   if (
     !force &&
     gpuRuntime.ollamaBinCache.ts > 0 &&
+    String(gpuRuntime.ollamaBinCache.customDir || '') === customDirKey &&
     (now - gpuRuntime.ollamaBinCache.ts) < OLLAMA_BIN_TTL_MS &&
     (!gpuRuntime.ollamaBinCache.path || existsSync(gpuRuntime.ollamaBinCache.path))
   ) {
@@ -770,7 +774,9 @@ export function findOllamaBinary(force = false, cfgOverride = null) {
       resolvedPath = resolved || null;
     } catch {}
   }
-  gpuRuntime.ollamaBinCache = { ts: now, path: resolvedPath };
+  if (!customCfg) {
+    gpuRuntime.ollamaBinCache = { ts: now, path: resolvedPath, customDir: customDirKey };
+  }
   return resolvedPath;
 }
 
@@ -1595,7 +1601,7 @@ export async function getGpuStatusSnapshot(opts = {}) {
     hardware: hw,
     thermalGuard,
     ollama: {
-      installed: Boolean(installedBinary),
+      installed: Boolean(installedBinary || tagsRes.ok),
       binaryPath: installedBinary || null,
       running: Boolean(tagsRes.ok),
       downloadedModels,
@@ -2507,6 +2513,39 @@ export async function startGpuCascadePull({
         if (refreshTags?.ok) updateOllamaTagsCache(cfg.gpuEndpoint, refreshTags.data?.models);
       }
       if (activePullJob.token !== jobToken) return;
+      let realityCheckRes = null;
+      if (!activePullJob.cancelRequested && errors.length === 0) {
+        const shouldVerify = runRealityCheck === true || (runRealityCheck !== false && !execStepFn);
+        if (shouldVerify) {
+          const chatCandidate = items
+            .filter((it) => it && (it.status === 'done' || it.status === 'skipped') && !isOllamaEmbedModel(it.name))
+            .map((it) => it.name)
+            .pop();
+          if (chatCandidate) {
+            activePullJob.status.currentModel = chatCandidate;
+            activePullJob.status.statusText = isEnPull
+              ? `Verifying VRAM & throughput: ${chatCandidate}...`
+              : `Проверка VRAM и скорости: ${chatCandidate}...`;
+            activePullJob.status.statusTextRu = `Проверка VRAM и скорости: ${chatCandidate}...`;
+            activePullJob.status.statusTextEn = `Verifying VRAM & throughput: ${chatCandidate}...`;
+            activePullJob.status.updatedAt = Date.now();
+            persistPullStatus(activePullJob.status, true);
+            try {
+              const rc = await verifyPulledModelRealityCheck({
+                modelName: chatCandidate,
+                role: 'chat',
+                vramCapMb: Number(selectedCapMb) || cfg.gpuMaxVramMb || 4096,
+                cfg,
+                httpJsonFn,
+                lang: pullLang,
+              });
+              if (activePullJob.token !== jobToken) return;
+              realityCheckRes = rc;
+            } catch {}
+          }
+        }
+      }
+      if (activePullJob.token !== jobToken) return;
       activePullJob.active = false;
       activePullJob.status.active = false;
       activePullJob.status.finishedAt = Date.now();
@@ -2526,28 +2565,9 @@ export async function startGpuCascadePull({
         activePullJob.status.statusTextRu = `Завершено с ошибками (${activePullJob.status.completedCount}/${items.length})`;
         activePullJob.status.statusTextEn = `Completed with errors (${activePullJob.status.completedCount}/${items.length})`;
       } else {
-        const shouldVerify = runRealityCheck === true || (runRealityCheck !== false && !execStepFn);
-        if (shouldVerify) {
-          const chatCandidate = items
-            .filter((it) => it && (it.status === 'done' || it.status === 'skipped') && !isOllamaEmbedModel(it.name))
-            .map((it) => it.name)
-            .pop();
-          if (chatCandidate) {
-            try {
-              const rc = await verifyPulledModelRealityCheck({
-                modelName: chatCandidate,
-                role: 'chat',
-                vramCapMb: Number(selectedCapMb) || cfg.gpuMaxVramMb || 4096,
-                cfg,
-                httpJsonFn,
-                lang: pullLang,
-              });
-              if (activePullJob.token !== jobToken) return;
-              activePullJob.status.realityCheck = rc;
-            } catch {}
-          }
+        if (realityCheckRes) {
+          activePullJob.status.realityCheck = realityCheckRes;
         }
-        if (activePullJob.token !== jobToken) return;
         activePullJob.status.statusText = isEnPull
           ? `Done: downloaded ${activePullJob.status.completedCount}/${items.length} models ✓`
           : `Готово: загружено ${activePullJob.status.completedCount}/${items.length} моделей ✓`;
@@ -2590,11 +2610,28 @@ export function getLastRealityCheckReport() {
 }
 
 export function clearRealityCheckReport() {
+  const checkedAt = new Date().toISOString();
   try {
     const file = getRealityCheckFilePath();
     const dir = getGpuCacheDir();
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-    atomicWriteJsonSync(file, { dismissed: true, checkedAt: new Date().toISOString() }, { spaces: 0 });
+    atomicWriteJsonSync(file, { dismissed: true, checkedAt }, { spaces: 0 });
+  } catch {}
+  try {
+    if (activePullJob?.status?.realityCheck && typeof activePullJob.status.realityCheck === 'object') {
+      activePullJob.status.realityCheck = { ...activePullJob.status.realityCheck, dismissed: true, checkedAt };
+    }
+    const pullFile = getGpuPullStatusFile();
+    if (existsSync(pullFile)) {
+      const disk = safeReadJsonSync(pullFile, () => null, { selfHeal: false });
+      if (disk && typeof disk === 'object' && !Array.isArray(disk) && disk.realityCheck) {
+        const nextDisk = {
+          ...disk,
+          realityCheck: { ...disk.realityCheck, dismissed: true, checkedAt },
+        };
+        atomicWriteJsonSync(pullFile, nextDisk, { spaces: 0 });
+      }
+    }
   } catch {}
   return { ok: true, dismissed: true };
 }

@@ -3432,7 +3432,8 @@
       padding: 6px 8px;
       border: 0;
       border-top: 1px solid var(--border-hairline);
-      border-radius: 0 0 var(--r-sm) var(--r-sm);
+      border-bottom-left-radius: var(--r-sm);
+      border-bottom-right-radius: var(--r-sm);
       background: transparent;
       color: var(--text-sub);
       font-family: inherit;
@@ -5951,7 +5952,7 @@
       pointer-events: none;
       max-width: 340px;
       padding: 4px 8px;
-      border-radius: var(--r-sm, 6px);
+      border-radius: var(--r-sm);
       background: rgba(15, 23, 42, 0.94);
       color: #f8fafc;
       border: 1px solid rgba(148, 163, 184, 0.28);
