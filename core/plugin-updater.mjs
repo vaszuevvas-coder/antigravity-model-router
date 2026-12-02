@@ -20,6 +20,7 @@ import {
   readSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmdirSync,
   rmSync,
   statSync,
@@ -32,7 +33,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { isPidAlive, resolveTunnelTempDir } from './cache-dir.mjs';
 import { normalizeLang } from './i18n.mjs';
-import { atomicWriteJsonSync, safeReadJsonSync, sleepSync, updateJsonAtomicSync } from './safe-json.mjs';
+import { atomicWriteJsonSync, safeReadJsonSync, sleepSync, withFileLockSync } from './safe-json.mjs';
 import { appendDebugLog } from './debug-logger.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -623,6 +624,22 @@ function isRestartAlreadyCompleted(status, runtimeCtx = {}) {
   return true;
 }
 
+const UPDATE_LOCK_LEASE_MS = 180_000;
+
+function isLiveActiveLockRecord(record, { excludePid = 0, now = Date.now() } = {}) {
+  if (!record || typeof record !== 'object' || Array.isArray(record) || record.active !== true) {
+    return false;
+  }
+  const owningPid = Number(record.appliedByPid);
+  const updatedAt = Number(record.updatedAt || 0);
+  if (!Number.isInteger(owningPid) || owningPid <= 0) return false;
+  if (excludePid > 0 && owningPid === excludePid) return false;
+  if (!Number.isFinite(updatedAt) || updatedAt <= 0 || (now - updatedAt) >= UPDATE_LOCK_LEASE_MS) {
+    return false;
+  }
+  return isPidAlive(owningPid);
+}
+
 /**
  * Returns the persisted or active update installer status for a plugin root.
  * Automatically clears stale `needsRestart` banners once a restarted process is
@@ -642,16 +659,7 @@ export function getPluginUpdateStatus(pluginRoot = '', runtimeCtx = {}) {
     const merged = { ...base, ...disk, pluginRoot: root };
     // Clear stale active lock left behind by an earlier process exit
     if (merged.active) {
-      const owningPid = Number(merged.appliedByPid);
-      const updatedAt = Number(merged.updatedAt || 0);
-      const isOwnedByLiveOtherProcess =
-        Number.isInteger(owningPid) &&
-        owningPid > 0 &&
-        owningPid !== process.pid &&
-        isPidAlive(owningPid) &&
-        updatedAt > 0 &&
-        (Date.now() - updatedAt) < 180_000;
-      if (!isOwnedByLiveOtherProcess) {
+      if (!isLiveActiveLockRecord(merged, { excludePid: process.pid })) {
         merged.active = false;
         if (merged.phase && merged.phase !== 'done' && merged.phase !== 'error' && merged.phase !== 'idle') {
           merged.phase = 'idle';
@@ -668,36 +676,106 @@ export function getPluginUpdateStatus(pluginRoot = '', runtimeCtx = {}) {
 
 /**
  * Clears any visible update status banner state on disk.
+ * Never clobbers an active in-process or live cross-process update lock.
  * @param {string} [pluginRoot]
  */
 export function clearPluginUpdateStatus(pluginRoot = '') {
   const root = resolvePluginRoot(pluginRoot);
   const rootKey = normJobKey(root);
-  const idle = { ...createIdleStatus(root), dismissed: true, updatedAt: Date.now() };
   const mem = activeJobs.get(rootKey);
+  if (mem?.active === true && mem?.status) {
+    return { ...mem.status };
+  }
+
+  let safeTarget = '';
+  let targetKey = '';
+  try {
+    safeTarget = resolveSafeInstallTarget(root);
+    targetKey = safeTarget ? normJobKey(safeTarget) : '';
+  } catch {}
+
+  if (targetKey && targetKey !== rootKey) {
+    const targetMem = activeJobs.get(targetKey);
+    if (targetMem?.active === true && targetMem?.status) {
+      return { ...targetMem.status };
+    }
+    if (targetMem && !targetMem.active) {
+      activeJobs.delete(targetKey);
+    }
+  }
   if (mem && !mem.active) {
     activeJobs.delete(rootKey);
   }
-  try {
-    atomicWriteJsonSync(getStatusFilePath(root), idle);
-  } catch {}
-  try {
-    const safeTarget = resolveSafeInstallTarget(root);
-    if (safeTarget && normJobKey(safeTarget) !== rootKey) {
-      const targetKey = normJobKey(safeTarget);
-      const targetMem = activeJobs.get(targetKey);
-      if (targetMem && !targetMem.active) {
-        activeJobs.delete(targetKey);
-      }
-      atomicWriteJsonSync(getStatusFilePath(safeTarget), { ...idle, pluginRoot: safeTarget });
+
+  const rootStatusPath = getStatusFilePath(root);
+  const targetStatusPath = safeTarget ? getStatusFilePath(safeTarget) : rootStatusPath;
+  const hasSeparateTarget = Boolean(
+    safeTarget &&
+    targetKey &&
+    targetKey !== rootKey &&
+    normJobKey(targetStatusPath) !== normJobKey(rootStatusPath)
+  );
+
+  const clearUnderLocks = () => {
+    const now = Date.now();
+    const rootDisk = safeReadJsonSync(rootStatusPath, null, { selfHeal: false });
+    if (isLiveActiveLockRecord(rootDisk, { now })) {
+      return { ...createIdleStatus(root), ...rootDisk, pluginRoot: root };
     }
-  } catch {}
-  return idle;
+    if (hasSeparateTarget) {
+      const targetDisk = safeReadJsonSync(targetStatusPath, null, { selfHeal: false });
+      if (isLiveActiveLockRecord(targetDisk, { now })) {
+        return { ...createIdleStatus(safeTarget), ...targetDisk, pluginRoot: safeTarget };
+      }
+    }
+    const idle = { ...createIdleStatus(root), dismissed: true, updatedAt: now };
+    atomicWriteJsonSync(rootStatusPath, idle);
+    if (hasSeparateTarget) {
+      atomicWriteJsonSync(targetStatusPath, { ...idle, pluginRoot: safeTarget });
+    }
+    return idle;
+  };
+
+  try {
+    if (hasSeparateTarget) {
+      return withFileLockSync(targetStatusPath, () =>
+        withFileLockSync(rootStatusPath, clearUnderLocks)
+      );
+    }
+    return withFileLockSync(rootStatusPath, clearUnderLocks);
+  } catch {
+    const fallbackDisk = safeReadJsonSync(rootStatusPath, null, { selfHeal: false });
+    if (fallbackDisk && typeof fallbackDisk === 'object' && !Array.isArray(fallbackDisk)) {
+      return { ...createIdleStatus(root), ...fallbackDisk, pluginRoot: root };
+    }
+    return { ...createIdleStatus(root), dismissed: true, updatedAt: Date.now() };
+  }
 }
 
-function persistUpdateStatus(pluginRoot, nextStatus) {
+function persistUpdateStatus(pluginRoot, nextStatus, expectedAttemptId = '') {
+  const statusPath = getStatusFilePath(pluginRoot);
+  const attemptId = typeof expectedAttemptId === 'string' && expectedAttemptId
+    ? expectedAttemptId
+    : (typeof nextStatus?.attemptId === 'string' ? nextStatus.attemptId : '');
   try {
-    atomicWriteJsonSync(getStatusFilePath(pluginRoot), nextStatus);
+    withFileLockSync(statusPath, () => {
+      if (attemptId) {
+        const cur = safeReadJsonSync(statusPath, null, { selfHeal: false });
+        if (cur && typeof cur === 'object' && !Array.isArray(cur)) {
+          const curAttemptId = typeof cur.attemptId === 'string' ? cur.attemptId : '';
+          if (curAttemptId && curAttemptId !== attemptId) {
+            return;
+          }
+          if (
+            !curAttemptId &&
+            isLiveActiveLockRecord(cur, { excludePid: Number(nextStatus?.appliedByPid) || process.pid })
+          ) {
+            return;
+          }
+        }
+      }
+      atomicWriteJsonSync(statusPath, nextStatus);
+    });
   } catch {}
 }
 
@@ -1178,12 +1256,23 @@ async function defaultExtractZip(zipPath, destDir, platform = process.platform) 
   validateZipArchivePreExtract(zipPath);
   mkdirSync(destDir, { recursive: true });
   if (platform === 'win32') {
-    const esc = (s) => `'${String(s || '').replace(/'/g, "''")}'`;
-    const psCmd = `Expand-Archive -LiteralPath ${esc(zipPath)} -DestinationPath ${esc(destDir)} -Force`;
     await execFileAsync(
       'powershell',
-      ['-NoProfile', '-NonInteractive', '-Command', psCmd],
-      { windowsHide: true, timeout: 60000 }
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        'Expand-Archive -LiteralPath $env:TUNNEL_ZIP_PATH -DestinationPath $env:TUNNEL_EXTRACT_DIR -Force',
+      ],
+      {
+        windowsHide: true,
+        timeout: 60000,
+        env: {
+          ...process.env,
+          TUNNEL_ZIP_PATH: String(zipPath || ''),
+          TUNNEL_EXTRACT_DIR: String(destDir || ''),
+        },
+      }
     );
     return;
   }
@@ -1418,6 +1507,13 @@ function pruneExtraEntryInPlace(targetPath, errors, relLabel) {
   return { hasRemainingFiles: false };
 }
 
+const IS_CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin';
+
+function normEntryNameKey(name = '') {
+  const s = String(name || '');
+  return IS_CASE_INSENSITIVE_FS ? s.toLowerCase() : s;
+}
+
 function restoreFileInPlace(srcFile, dstFile, errors, relLabel) {
   let dstStat = null;
   try {
@@ -1427,6 +1523,24 @@ function restoreFileInPlace(srcFile, dstFile, errors, relLabel) {
       errors.push(`${relLabel}: ${err?.message || err}`);
       return false;
     }
+  }
+
+  if (dstStat && dstStat.isSymbolicLink()) {
+    const unlinkRes = runFsOpWithRetry(
+      () => {
+        if (process.platform === 'win32') {
+          rmSync(dstFile, { recursive: false, force: true });
+        } else {
+          unlinkSync(dstFile);
+        }
+      },
+      { attempts: 3, baseDelayMs: 45 }
+    );
+    if (!unlinkRes.ok && unlinkRes.error?.code !== 'ENOENT') {
+      errors.push(`${relLabel}: ${unlinkRes.error?.message || unlinkRes.error}`);
+      return false;
+    }
+    dstStat = null;
   }
 
   if (dstStat && dstStat.isDirectory() && !dstStat.isSymbolicLink()) {
@@ -1513,9 +1627,13 @@ export function restoreDirInPlace(srcDir, dstDir, errors = [], relLabel = '') {
     return { ok: false, errors };
   }
 
-  const srcNames = new Set();
+  const srcExactNames = new Set();
+  const srcNameByLower = new Map();
   for (const sEntry of srcEntries) {
-    srcNames.add(sEntry.name);
+    srcExactNames.add(sEntry.name);
+    if (IS_CASE_INSENSITIVE_FS) {
+      srcNameByLower.set(sEntry.name.toLowerCase(), sEntry.name);
+    }
     const childSrc = join(srcDir, sEntry.name);
     const childDst = join(dstDir, sEntry.name);
     const childLabel = relLabel ? `${relLabel}/${sEntry.name}` : sEntry.name;
@@ -1534,8 +1652,19 @@ export function restoreDirInPlace(srcDir, dstDir, errors = [], relLabel = '') {
     return { ok: false, errors };
   }
 
+  const dstExactNames = new Set(dstEntries.map((d) => d.name));
   for (const dEntry of dstEntries) {
-    if (srcNames.has(dEntry.name)) continue;
+    if (srcExactNames.has(dEntry.name)) continue;
+    if (IS_CASE_INSENSITIVE_FS) {
+      const expectedName = srcNameByLower.get(dEntry.name.toLowerCase());
+      if (expectedName && !dstExactNames.has(expectedName)) {
+        // Restore original casing best-effort on case-insensitive FS without pruning the restored entry
+        try {
+          renameSync(join(dstDir, dEntry.name), join(dstDir, expectedName));
+        } catch {}
+        continue;
+      }
+    }
     const extraDst = join(dstDir, dEntry.name);
     const extraLabel = relLabel ? `${relLabel}/${dEntry.name}` : dEntry.name;
     pruneExtraEntryInPlace(extraDst, errors, extraLabel);
@@ -1587,7 +1716,7 @@ export function restoreRollbackTree(rollbackDir, installTarget) {
   const stagedNames = new Set();
   for (const entry of entries) {
     if (entry.name === ROLLBACK_MANIFEST_FILE) continue;
-    stagedNames.add(entry.name);
+    stagedNames.add(normEntryNameKey(entry.name));
     const src = join(rollbackDir, entry.name);
     const dst = join(installTarget, entry.name);
     if (entry.isDirectory() && !entry.isSymbolicLink()) {
@@ -1598,7 +1727,7 @@ export function restoreRollbackTree(rollbackDir, installTarget) {
   }
 
   for (const absentName of absentEntries) {
-    if (stagedNames.has(absentName)) continue;
+    if (stagedNames.has(normEntryNameKey(absentName))) continue;
     const dst = join(installTarget, absentName);
     if (!existsSync(dst)) {
       try {
@@ -1716,11 +1845,12 @@ export async function applyPluginUpdate(options = {}) {
   const rollbackClaimedLocks = () => {
     for (const prev of claimedLocks) {
       try {
-        updateJsonAtomicSync(
-          prev.statusPath,
-          () => createIdleStatus(root),
-          (cur) => (cur?.attemptId === attemptId ? (prev.prevSnapshot || createIdleStatus(root)) : cur)
-        );
+        withFileLockSync(prev.statusPath, () => {
+          const cur = safeReadJsonSync(prev.statusPath, null, { selfHeal: false });
+          if (cur && typeof cur === 'object' && cur.attemptId === attemptId) {
+            atomicWriteJsonSync(prev.statusPath, prev.prevSnapshot || createIdleStatus(root));
+          }
+        });
       } catch {}
     }
     job.active = false;
@@ -1730,26 +1860,19 @@ export async function applyPluginUpdate(options = {}) {
     let prevSnapshot = null;
     let claimed = false;
     try {
-      updateJsonAtomicSync(
-        statusPath,
-        () => createIdleStatus(root),
-        (cur) => {
-          prevSnapshot = cur && typeof cur === 'object' ? { ...cur } : null;
-          if (
-            cur?.active === true &&
-            Number.isInteger(cur.appliedByPid) &&
-            cur.appliedByPid > 0 &&
-            cur.appliedByPid !== effectiveAppliedByPid &&
-            isPidAlive(cur.appliedByPid) &&
-            (now - Number(cur.updatedAt || 0)) < 180_000
-          ) {
-            lockConflict = { ...cur };
-            return cur;
-          }
-          claimed = true;
-          return { ...job.status };
+      withFileLockSync(statusPath, () => {
+        const cur = safeReadJsonSync(statusPath, () => createIdleStatus(root), {
+          selfHeal: true,
+          throwOnIoError: true,
+        });
+        prevSnapshot = cur && typeof cur === 'object' ? { ...cur } : null;
+        if (isLiveActiveLockRecord(cur, { excludePid: effectiveAppliedByPid, now: Date.now() })) {
+          lockConflict = { ...cur };
+          return;
         }
-      );
+        claimed = true;
+        atomicWriteJsonSync(statusPath, { ...job.status });
+      });
     } catch (lockErr) {
       claimed = false;
       if (!lockFailureConflict) {
@@ -1773,9 +1896,9 @@ export async function applyPluginUpdate(options = {}) {
   }
 
   const persistAllStatus = (nextStatus) => {
-    persistUpdateStatus(root, nextStatus);
+    persistUpdateStatus(root, nextStatus, attemptId);
     if (hasSeparateTargetStatus) {
-      persistUpdateStatus(installTarget, nextStatus);
+      persistUpdateStatus(installTarget, nextStatus, attemptId);
     }
   };
   const setStatus = (patch) => {
