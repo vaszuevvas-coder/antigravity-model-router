@@ -87,6 +87,19 @@ const PLAIN_INTENT_SPECS = [
  *   isFollowUpMultiTarget: boolean
  * }}
  */
+const STRUCTURED_GRILL_NEGATION_RE =
+  /^(?:\(Recommended\)\s*)?(?:нет(?=$|[^а-яёa-z0-9_])|no\b|без\s+(?:опрос|интервью|grill[-\s]?me)|skip\s+(?:grill[-\s]?me|interview)|отказ|не\s+нуж)/i;
+const STRUCTURED_GRILL_OPTIN_RE =
+  /(?:\bgrill[-\s]?me\b|блиц[-\s]?опрос|детальн[а-яё]*\s+опрос|подробн[а-яё]*\s+интервью|уточняющ[а-яё]*\s+(?:опрос|интервью)|(?:^|[\s,;—–-])(?:опрос|интервью)(?=$|[^а-яёa-z0-9_])|\b(?:blitz|full|clarifying|deep)\s+interview\b|\binterview\b)/i;
+const STRUCTURED_NON_APPROVAL_RE =
+  /(?:только\s+(?:read-only|диагностик|отч[её]т)|без\s+(?:изменен|записи|правок)|отмен[аи]|витрин[аеыу]|референс|прототип[аы]\s+a\/b\/c|пауз[аеыу].*модел|заверш(?:ить|и)\s+ход.*модел|смен[иыуть].*модел|переключ[иыуть].*модел|end\s+turn.*switch.*model|pause.*switch.*model|diagnostics\s+only|read-only|dry-run|without\s+(?:editing|modifying)|before\s+writing\s+to\s+disk|\bcancel\b|showroom|web\s+refs?)/i;
+
+function isStructuredGrillMeAnswer(answerText = '') {
+  const trimmed = String(answerText || '').trim();
+  if (!trimmed || STRUCTURED_GRILL_NEGATION_RE.test(trimmed)) return false;
+  return STRUCTURED_GRILL_OPTIN_RE.test(trimmed);
+}
+
 export function detectPromptIntentSignals(promptText = '') {
   const clean = typeof promptText === 'string' ? promptText.trim() : '';
   if (!clean) {
@@ -165,16 +178,22 @@ export function detectPromptIntentSignals(promptText = '') {
     !/\?/.test(clean) &&
     /^(?:(?:(?:да|давай|ок|ok|хорошо|отлично|супер|ага|угу|sounds\s+good|looks\s+good)[,\s]+)*(?:перейд[её]м\s+к\s+(?:меню|делу|реализации)\s+и\s+)?(?:делаем|делай|сделаем|погнали|запускай|запускаем|начинай|начинаем|поехали|внедряй|внедряем|приступай|приступаем|исправляем|исправляй|исправим|чиним|починим|фиксим|обновляем|подтве(?:р)?ждаю|реализуй\s+(?:первый|второй|третий|\d+[-\s]?й)\s+вариант|proceed(?:\s+with\s+(?:option|variant)\s*[123])?|do\s+option\s*[123]|let'?s\s+go|let'?s\s+do\s+it|go\s+ahead)(?:[,\s]+(?:реализуй\s+(?:первый|второй|третий|\d+[-\s]?й)\s+вариант|вариант\s*[123]))?|да|давай|ок|ok|yes|go|го|ага|угу|хорошо|отлично|согласен|подтве(?:р)?ждаю|первый\s+вариант|вариант\s*[123abcабв]|да[,\s]+(?:первый|давай|ок)|[123]|пуск|(?:(?:модель\s+)?(?:переключил(?:ся|ась)?|сменил(?:а)?|поменял(?:а)?|готово|switched|ready|resume|continue)(?:\s+(?:модель|model))?)(?:[,\s]+(?:пуск|запускай|запускаем|давай|делаем|go|proceed|1|2|3|вариант\s*[123]))?)[\s!.]*$/i.test(clean);
   const a1Match = /^A1\s*:\s*([^\r\n]*)/i.exec(clean);
-  const a2Match = /(?:^|\r?\n)A2\s*:\s*([^\r\n]*)/i.exec(clean);
-  const isGrillMeOptIn = Boolean(
-    a2Match &&
-    /(?:^(?:\(Recommended\)\s*)?(?:да(?=$|[^а-яёa-z0-9_])|yes\b)|блиц[-\s]?опрос|полный\s+grill-me|blitz\s+interview|full\s+grill-me)/i.test(a2Match[1].trim())
-  );
+  const structuredAnswers = [];
+  if (a1Match) {
+    const answerLineRe = /(?:^|\r?\n)A(\d+)\s*:\s*([^\r\n]*)/gi;
+    let answerMatch;
+    while ((answerMatch = answerLineRe.exec(clean)) !== null) {
+      structuredAnswers.push({ num: Number(answerMatch[1]), text: (answerMatch[2] || '').trim() });
+    }
+  }
+  const a2Answer = structuredAnswers.find((a) => a.num === 2)?.text || '';
+  const isGrillMeOptIn = isStructuredGrillMeAnswer(a2Answer);
+  const hasStructuredExclusion = structuredAnswers.some((a) => STRUCTURED_NON_APPROVAL_RE.test(a.text));
   const isStructuredGateApproval = Boolean(
     a1Match &&
     clean.length <= 2400 &&
     !isGrillMeOptIn &&
-    !/(?:только\s+(?:read-only|диагностик|отч[её]т)|без\s+(?:изменен|записи|правок)|отмен[аи]|витрин[аеыу]|референс|прототип[аы]\s+a\/b\/c|пауз[аеыу].*модел|заверш(?:ить|и)\s+ход.*модел|смен[иыуть].*модел|переключ[иыуть].*модел|end\s+turn.*switch.*model|pause.*switch.*model|diagnostics\s+only|read-only|dry-run|without\s+(?:editing|modifying)|before\s+writing\s+to\s+disk|\bcancel\b|showroom|web\s+refs?)/i.test(a1Match[1])
+    !hasStructuredExclusion
   );
   const isArtifactDocApproval =
     /(?:^|\r?\n)The user has approved this document\.(?=\s*(?:\r?\n|$))/i.test(clean);
@@ -272,14 +291,56 @@ export function estimateCodebaseScope(userPrompt = '', rawOptions = {}) {
         return process.platform === 'win32' ? fileLowerMap.get(normPath.toLowerCase()) : undefined;
       };
 
-      // Проверяем, назвал ли пользователь конкретные файлы явно (например, safe-json.mjs) без мульти-файлового охвата
+      // Проверяем, назвал ли пользователь конкретные файлы явно (например, safe-json.mjs или src/auth/index.ts) без мульти-файлового охвата
       const explicitScan = promptText.length > 16000 ? promptText.slice(0, 16000) : promptText;
-      const explicitFileNames = Array.from(
-        new Set(
-          (explicitScan.match(/(?<![\w./\\-])[\w./\\-]+\.(?:mjs|cjs|js|ts|tsx|jsx|py|go|rs|java|cs|cpp|c|h|json|css|scss|html|vue|svelte)\b/gi) || [])
-            .map((m) => normalizeRelPath(m).split('/').pop().toLowerCase())
-        )
-      );
+      const normWsNoDrive = normalizeRelPath(wsPath || '')
+        .toLowerCase()
+        .replace(/^[a-z]:/, '')
+        .replace(/^\/+|\/+$/g, '');
+      const wsPrefixSlash = normWsNoDrive ? `${normWsNoDrive}/` : '';
+      const explicitMentionsMap = new Map();
+      for (const rawMatch of (explicitScan.match(/(?<![\w./\\-])[\w./\\-]+\.(?:mjs|cjs|js|ts|tsx|jsx|py|go|rs|java|cs|cpp|c|h|json|css|scss|html|vue|svelte)\b/gi) || [])) {
+        const rawNorm = normalizeRelPath(rawMatch).toLowerCase();
+        const isAbsolute = rawNorm.startsWith('/') || /^[a-z]:\//.test(rawNorm);
+        let stripped = rawNorm.replace(/^[a-z]:/, '').replace(/^\/+/, '');
+        if (!stripped) continue;
+        let isWsRelative = false;
+        if (wsPrefixSlash && stripped.startsWith(wsPrefixSlash)) {
+          stripped = stripped.slice(wsPrefixSlash.length);
+          if (!stripped) continue;
+          isWsRelative = true;
+        }
+        const key = `${stripped}|${isWsRelative ? 'w' : (isAbsolute ? 'a' : 'r')}`;
+        if (!explicitMentionsMap.has(key)) {
+          explicitMentionsMap.set(key, {
+            path: stripped,
+            hasDir: stripped.includes('/'),
+            base: stripped.split('/').pop(),
+            isWsRelative,
+            isAbsolute: isAbsolute && !isWsRelative,
+          });
+        }
+      }
+      const explicitMentions = Array.from(explicitMentionsMap.values());
+      const matchesExplicitMention = (candidatePath = '') => {
+        if (explicitMentions.length === 0) return false;
+        const normLower = normalizeRelPath(candidatePath).replace(/^\/+/, '').toLowerCase();
+        if (!normLower) return false;
+        const baseLower = normLower.split('/').pop();
+        return explicitMentions.some((exp) => {
+          if (exp.isWsRelative) {
+            return normLower === exp.path;
+          }
+          if (exp.hasDir) {
+            return (
+              normLower === exp.path ||
+              normLower.endsWith(`/${exp.path}`) ||
+              (exp.isAbsolute && normLower.includes('/') && exp.path.endsWith(`/${normLower}`))
+            );
+          }
+          return baseLower === exp.base;
+        });
+      };
       const hasMultiFilePhrase =
         /\b(?:all\s+files|across\s+files|multi[- ]file|everywhere)\b|(?:во\s+всех|нескольких\s+файл|по\s+всему\s+проект|во\s+всех\s+модул|везде|несколько\s+модулей|всех\s+модул|всей\s+систем)/i.test(explicitScan);
 
@@ -288,15 +349,8 @@ export function estimateCodebaseScope(userPrompt = '', rawOptions = {}) {
       );
       const maxDirectScore = rawCandidates.reduce((mx, rf) => Math.max(mx, Number(rf.directScore || 0)), 0);
 
-      // Отсекаем низкоуровневые утилитные хабы и слабый лексический «хвост», когда есть явный лидер совпадения
-      const filteredLexical = rawCandidates.filter((rf) => {
+      const passQualityLexical = (rf) => {
         const normF = normalizeRelPath(rf.file.trim());
-        const baseLower = normF.split('/').pop().toLowerCase();
-        const isExplicitlyNamed = explicitFileNames.includes(baseLower);
-        if (isExplicitlyNamed) return true;
-        if (explicitFileNames.length > 0 && !hasMultiFilePhrase) {
-          return false;
-        }
         const hasSem = getSemScore(normF) !== undefined;
         if (rf.isUtilityHub && !hasSem && (rf.directScore || 0) <= 5) {
           return false;
@@ -305,6 +359,16 @@ export function estimateCodebaseScope(userPrompt = '', rawOptions = {}) {
           return false;
         }
         return true;
+      };
+
+      // Отсекаем низкоуровневые утилитные хабы и слабый лексический «хвост», когда есть явный лидер совпадения
+      const filteredLexical = rawCandidates.filter((rf) => {
+        const normF = normalizeRelPath(rf.file.trim());
+        if (matchesExplicitMention(normF)) return true;
+        if (explicitMentions.length > 0 && !hasMultiFilePhrase) {
+          return false;
+        }
+        return passQualityLexical(rf);
       });
 
       const mergedMap = new Map();
@@ -315,8 +379,47 @@ export function estimateCodebaseScope(userPrompt = '', rawOptions = {}) {
           mergedMap.set(mKey, { ...rf, file: normF });
         }
       }
+
+      // Preserve GPU semantic matches for explicitly named files (e.g. .html/.css/.vue/.cpp skipped by repo-mapper)
+      if (explicitMentions.length > 0 && semMap.size > 0) {
+        const explicitSemEntries = Array.from(semMap.values())
+          .filter(({ file: semFile }) => matchesExplicitMention(semFile))
+          .sort((a, b) => b.score - a.score);
+        for (const { file: semFile, score: semScore } of explicitSemEntries) {
+          if (mergedMap.size >= 4) break;
+          const idxMeta = getFileMeta(semFile);
+          const canonFile = idxMeta?.file ? normalizeRelPath(idxMeta.file.trim()) : semFile;
+          const mKey = pathKey(canonFile);
+          if (!mergedMap.has(mKey)) {
+            mergedMap.set(mKey, {
+              file: canonFile,
+              score: semScore,
+              seedHits: 1,
+              directScore: 8,
+              isUtilityHub: false,
+              matchedSymbols: [],
+              semanticMatched: true,
+            });
+          }
+        }
+      }
+
+      // Fallback when strict explicit filtering wiped out all lexical & semantic matches (e.g. non-indexed extension with symbol match)
+      const explicitFallbackTriggered = explicitMentions.length > 0 && !hasMultiFilePhrase && mergedMap.size === 0;
+      if (explicitFallbackTriggered) {
+        const fallbackLexical = rawCandidates.filter(passQualityLexical);
+        const fallbackSource = fallbackLexical.length > 0 ? fallbackLexical : rawCandidates;
+        for (const rf of fallbackSource.slice(0, 3)) {
+          const normF = normalizeRelPath(rf.file.trim());
+          const mKey = pathKey(normF);
+          if (!mergedMap.has(mKey)) {
+            mergedMap.set(mKey, { ...rf, file: normF });
+          }
+        }
+      }
+
       // Гибридное обогащение целями от локального GPU-индекса: не раздуваем одиночную правку до 4 файлов (wide/XL) документацией, тестами и слабым семантическим хвостом
-      if (explicitFileNames.length === 0 || hasMultiFilePhrase) {
+      if (explicitMentions.length === 0 || hasMultiFilePhrase || explicitFallbackTriggered) {
         const wantsDocsOrTests = /\b(?:tests?|spec|readme|changelog|docs?|skills?)\b|(?:тест|документац|ридми|чейнджлог|скилл|навык)/i.test(explicitScan);
         const semEntries = Array.from(semMap.values())
           .filter(({ file: semFile }) => {
@@ -327,8 +430,8 @@ export function estimateCodebaseScope(userPrompt = '', rawOptions = {}) {
           })
           .sort((a, b) => b.score - a.score);
         const maxSemScore = semEntries.reduce((mx, item) => Math.max(mx, item.score), 0);
-        const hasLexicalLead = filteredLexical.length > 0 && !hasMultiFilePhrase;
-        const semCap = hasMultiFilePhrase ? 4 : (hasLexicalLead ? Math.min(3, filteredLexical.length + 1) : 3);
+        const hasLexicalLead = mergedMap.size > 0 && !hasMultiFilePhrase;
+        const semCap = hasMultiFilePhrase ? 4 : (hasLexicalLead ? Math.min(3, mergedMap.size + 1) : 3);
         const minSemThreshold = hasLexicalLead ? Math.max(0.68, maxSemScore - 0.06) : Math.max(0.56, maxSemScore - 0.08);
         const hasIndexFilter = fileMap.size > 0;
 
@@ -912,7 +1015,7 @@ export function computeStructuralComplexity(opts = {}) {
   } = asObj(opts);
   const safeSignals = asObj(signals);
   const safeSubHits = Math.max(0, Number(subsystemHits) || 0);
-  if (safeSignals.isReadOnlyQuestion && !safeSignals.isModalAnalyticalQuestion && !hasExplicitArchitectKeyword) {
+  if (safeSignals.isReadOnlyQuestion && !safeSignals.isModalAnalyticalQuestion) {
     return {
       grade: safeSubHits >= 2 ? 'M' : 'S',
       phase: 'standard',
@@ -1064,7 +1167,7 @@ export function computeTask3DMatrix(rawOpts = {}) {
       !hasExplicitArchitectKeyword
   );
   if (
-    (safeSignals.isReadOnlyQuestion && !safeSignals.isModalAnalyticalQuestion && !hasExplicitArchitectKeyword) ||
+    (safeSignals.isReadOnlyQuestion && !safeSignals.isModalAnalyticalQuestion) ||
     semReadOnlyProtect
   ) {
     return {
@@ -1536,10 +1639,7 @@ export function detectGrillMeSignals(promptText = '', matrix3D = null, rawState 
   const state = asPlainObj(rawState);
   const grillMode = state.grillMode === 'off' || state.grillMode === 'always' ? state.grillMode : 'auto';
   const a2Match = /(?:^|\r?\n)A2\s*:\s*([^\r\n]*)/i.exec(text);
-  const a2GrillHit = Boolean(
-    a2Match &&
-    /(?:^(?:\(Recommended\)\s*)?(?:да(?=$|[^а-яёa-z0-9_])|yes\b)|блиц[-\s]?опрос|полный\s+grill-me|blitz\s+interview|full\s+grill-me)/i.test(a2Match[1].trim())
-  );
+  const a2GrillHit = Boolean(a2Match && isStructuredGrillMeAnswer(a2Match[1]));
   const explicitHit = a2GrillHit || /\[grill-me[^\]]*\]|(?:^|\s)\/grill-me\b|детальн[а-яё]+\s+опрос|подробн[а-яё]+\s+интервью|расспроси\s+меня|задай\s+уточняющ/i.test(text);
   if (explicitHit) {
     return { active: true, mode: 'explicit', reason: 'explicit_prompt_trigger' };
@@ -1547,7 +1647,12 @@ export function detectGrillMeSignals(promptText = '', matrix3D = null, rawState 
   if (grillMode === 'off') {
     return { active: false, mode: 'off', reason: 'state_off' };
   }
-  const isReadOnly = Boolean(matrix3D?.riskRu === 'Консультация');
+  const isReadOnly = Boolean(
+    matrix3D?.matrixId === 'read_only' ||
+    matrix3D?.tensorId === 'read_only' ||
+    matrix3D?.riskRu === 'Консультация' ||
+    detectPromptIntentSignals(text).isReadOnlyQuestion
+  );
   if (grillMode === 'always' && !isReadOnly) {
     return { active: true, mode: 'always', reason: 'state_always' };
   }
@@ -1885,7 +1990,8 @@ export function estimateTaskGradeAndThinkingBudget(userPrompt = '', rawState = {
     if (grillDirective && grillSignal.mode !== 'offer_in_gate') {
       lines.push(grillDirective);
     }
-    if (gatePolicy.shouldAskModelGate || (state.confirmBeforeRun !== false && gatePolicy.effectiveThreshold !== 'OFF' && isDeepAuditOrArch)) {
+    const suppressGateForStructuredGrill = isExplicitStructuredReply && grillSignal.mode === 'explicit';
+    if (!suppressGateForStructuredGrill && (gatePolicy.shouldAskModelGate || (state.confirmBeforeRun !== false && gatePolicy.effectiveThreshold !== 'OFF' && isDeepAuditOrArch))) {
       const hasSelectorMismatch = Boolean(selectorEval && selectorEval.match && selectorEval.match !== 'optimal' && evalTip);
       modelSwitchSplitTurn = hasSelectorMismatch;
       optionsBlueprint = buildAdaptive3DOptionsBlueprint({

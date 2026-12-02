@@ -416,12 +416,14 @@ export function inspectSubagentTranscriptMeta(filePath) {
       const text = typeof obj?.content === 'string' ? obj.content : '';
 
       if (src === 'USER_EXPLICIT') {
+        if (detectedSwarmRes || pendingSwarmParent || fallbackSubagent) break;
         const res = { ...empty };
         setSubagentMetaCache(stableKey, { size: st.size, conclusive: true, value: res });
         return res;
       }
 
       if (typ === 'USER_INPUT' && text.includes('<USER_REQUEST>')) {
+        if (detectedSwarmRes || pendingSwarmParent || fallbackSubagent) break;
         const res = { ...empty };
         setSubagentMetaCache(stableKey, { size: st.size, conclusive: true, value: res });
         return res;
@@ -816,12 +818,48 @@ export function peekActiveModelFromTranscript(transcriptPath = '', conversationI
     }
 
     if (floorPos > 0 && !shouldStopEarly()) {
-      const headLen = Math.min(MAX_MODEL_HEAD_FALLBACK_BYTES, floorPos);
+      const hasUnscannedGap = floorPos > MAX_MODEL_HEAD_FALLBACK_BYTES;
+      const hadTailSelection = Boolean(scanState.latestParsed);
+      const tailAnyPlannerRaw = scanState.latestAnyPlannerModelRaw;
+      const tailLatestPlannerRaw = scanState.latestPlannerModelRaw;
+      const tailSawHydrogenUnderPlanner = scanState.sawHydrogenUnderPlanner;
+      const headLen = Math.min(MAX_MODEL_HEAD_FALLBACK_BYTES, st.size);
       const headBuf = Buffer.allocUnsafe(headLen);
       const bytesRead = readSync(fd, headBuf, 0, headLen, 0);
       if (bytesRead > 0) {
-        const headLines = headBuf.subarray(0, bytesRead).toString('utf-8').split('\n');
+        let headSlice = headBuf.subarray(0, bytesRead);
+        if (floorPos < bytesRead) {
+          if (headSlice[floorPos - 1] === 0x0a) {
+            headSlice = headSlice.subarray(0, floorPos);
+          } else {
+            const nlAfterFloor = headSlice.indexOf(0x0a, floorPos);
+            if (nlAfterFloor !== -1) {
+              headSlice = headSlice.subarray(0, nlAfterFloor);
+            }
+          }
+        }
+        if (hasUnscannedGap) {
+          // Do not couple tail Hydrogen steps with pre-gap turn-0 selections across an unscanned middle gap
+          scanState.pendingHydrogenStep = false;
+        }
+        const headLines = headSlice.toString('utf-8').split('\n');
         scanTranscriptModelState(headLines, scanState);
+        if (hasUnscannedGap && !hadTailSelection && tailAnyPlannerRaw) {
+          const tailProfile = normalizeModelProfile(tailAnyPlannerRaw);
+          const confirmedOrch = annState.exists
+            ? annState.planExecute === true
+            : Boolean(scanState.sawPlanExecuteMarker);
+          const tailFamily = tailProfile.isOrchestrator ? tailProfile.plannerTier : tailProfile.tier;
+          const headFamily = scanState.latestParsed
+            ? (scanState.latestParsed.isOrchestrator ? scanState.latestParsed.plannerTier : scanState.latestParsed.tier)
+            : '';
+          if (tailProfile.tier !== 'unknown' && !confirmedOrch && headFamily && headFamily !== tailFamily) {
+            scanState.latestParsed = null;
+            scanState.latestSelectionRaw = '';
+            scanState.latestPlannerModelRaw = tailLatestPlannerRaw;
+            scanState.sawHydrogenUnderPlanner = tailSawHydrogenUnderPlanner;
+          }
+        }
       }
     }
 
@@ -938,25 +976,39 @@ export function resolveActiveModelProfile(rawOpts = {}) {
       }
       // Если modelName передан без суффикса уровня (например, "gemini-4-carbon", "gemini-4-hydrogen" или "gemini-pro-orchestrator-neon"),
       // дотягиваем точный уровень (Low / Medium / High / XHigh) из <USER_SETTINGS_CHANGE> или транскрипта той же модели/оркестратора
+      const matchesDirectFamily = (cand) =>
+        Boolean(
+          cand &&
+          cand.thinkingLevel &&
+          (cand.id === direct.id ||
+            (cand.isOrchestrator && cand.plannerTier === direct.tier) ||
+            (direct.isOrchestrator && direct.plannerTier === cand.tier))
+        );
+      const finalizeEnriched = (cand, candRaw) => {
+        if (direct.isOrchestrator && !cand.isOrchestrator) {
+          return normalizeModelProfile(`Orchestrator ${candRaw || cand.rawName}`);
+        }
+        return promoteIfOrchestratorActive(cand, candRaw);
+      };
       if (userInput && typeof userInput === 'string') {
         const fromInput = extractModelSelectionFromText(userInput);
         if (fromInput) {
           const parsed = normalizeModelProfile(fromInput);
-          if (parsed.id === direct.id && parsed.thinkingLevel) {
-            return promoteIfOrchestratorActive(parsed, fromInput);
+          if (matchesDirectFamily(parsed)) {
+            return finalizeEnriched(parsed, fromInput);
           }
         }
       }
       if (transcriptPath || conversationId) {
         const fromTranscript = getTranscriptProfile();
-        if ((fromTranscript.id === direct.id || (fromTranscript.isOrchestrator && fromTranscript.plannerTier === direct.tier)) && fromTranscript.thinkingLevel) {
-          return promoteIfOrchestratorActive(fromTranscript, fromTranscript.rawName || modelName);
+        if (matchesDirectFamily(fromTranscript)) {
+          return finalizeEnriched(fromTranscript, fromTranscript.rawName || modelName);
         }
       }
       if (!transcriptPath && !conversationId && !process.env.NODE_TEST_CONTEXT) {
         const fromLatest = peekActiveModelFromTranscript('', '');
-        if ((fromLatest.id === direct.id || (fromLatest.isOrchestrator && fromLatest.plannerTier === direct.tier)) && fromLatest.thinkingLevel) {
-          return promoteIfOrchestratorActive(fromLatest, fromLatest.rawName || modelName);
+        if (matchesDirectFamily(fromLatest)) {
+          return finalizeEnriched(fromLatest, fromLatest.rawName || modelName);
         }
       }
       return promoteIfOrchestratorActive(direct, modelName);
@@ -1376,9 +1428,7 @@ export function evaluateSelectorMatchForTask({
   const cur = modelProfile.displayRu || modelProfile.shortLabel || modelProfile.label;
   const curEn = modelProfile.displayEn || modelProfile.shortLabel || modelProfile.label;
   const lvl = modelProfile.thinkingLevel;
-  const depth = matrix2D?.depth || null;
-  const riskMode = matrix2D?.riskMode || null;
-  const isHighBlast = Boolean(matrix2D?.isHighBlast || riskMode === 'critical_blast');
+  const { depth, riskMode, isHighBlast, isDenseTarget, preferDirectExecution } = resolveMatrixExecutionFlags(matrix2D);
   const GRADE_RANK = { S: 1, M: 2, L: 3, XL: 4 };
   const THRESH_RANK = { S: 1, M: 2, L: 3, XL: 4, OFF: 99 };
   const gradeRank = GRADE_RANK[grade] || 2;
@@ -1417,8 +1467,11 @@ export function evaluateSelectorMatchForTask({
       grade === 'M' &&
       !isDeepAuditOrArch &&
       depth !== 'deep_arch' &&
+      depth !== 'integrated' &&
       riskMode !== 'exploratory' &&
       !isHighBlast &&
+      !isDenseTarget &&
+      !preferDirectExecution &&
       (modelProfile.isCarbon ||
         (modelProfile.isNeon && (lvl === 'high' || lvl === 'xhigh')) ||
         (modelProfile.isOrchestrator &&

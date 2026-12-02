@@ -33,6 +33,17 @@ const NOISY_FRAME_PATTERNS = [
   /at Module\.runMain/i
 ];
 
+const ERROR_HEADLINE_RE =
+  /^\s*(?:(?:[A-Za-z_$][\w$]*Error|Exception)\s*:|Error:|FAIL\b|FATAL\b|ERR!|PANIC:|not ok\b|✖|✗|●\s+)/i;
+const STACK_FRAME_CANDIDATE_RE =
+  /^\s*(?:at\s+|File\s+"|node:internal\/|internal\/|\S+node_modules[\\/][^:\s]+:\d+)/i;
+
+function isFoldableInternalFrame(line = '') {
+  if (!line || ERROR_HEADLINE_RE.test(line)) return false;
+  if (!STACK_FRAME_CANDIDATE_RE.test(line)) return false;
+  return NOISY_FRAME_PATTERNS.some((p) => p.test(line));
+}
+
 // Паттерны информативных итоговых строк успешного выполнения
 const SUCCESS_SUMMARY_PATTERNS = [
   /\b(?:passed|built|success|ok|completed|compiled|finished|done)\b/i,
@@ -390,7 +401,7 @@ function cleanTerminalRawText(rawOutput) {
   return redactSecretsInText(normalizedRaw);
 }
 
-const LINE_FRAME_RE = /(?:^|[\s(])(file:\/\/\/[^():\r\n]{1,260}|[A-Za-z]:[\\/][^():\r\n]{1,220}|[^\s:()]{1,220}\.(?:[cm]?[jt]sx?|py)):(\d{1,6})(?::\d{1,5})?/;
+const LINE_FRAME_RE = /(?:^|[\s(])(file:\/\/\/(?:[A-Za-z]:\/)?[^():\r\n/][^():\r\n]{0,259}|[A-Za-z]:[\\/][^():\r\n]{1,220}|[^\s:()]{1,220}\.(?:[cm]?[jt]sx?|py)):(\d{1,6})(?::\d{1,5})?/;
 
 /**
  * Zero-Turn Fault Frame Pinning: locates the first user-code stack frame (skipping node_modules / node:)
@@ -603,6 +614,7 @@ export function maskTerminalOutput(rawOutput = '', exitCode = 0, options = {}) {
   } else {
     // Ненулевой код завершения: фильтруем шум со сворачиванием внутренних кадров и сохраняем Head + ошибки + Tail лога
     const cleanLines = [];
+    let keptRealLines = 0;
     let foldedInternalCount = 0;
     const flushFoldedFrames = () => {
       if (foldedInternalCount > 0) {
@@ -613,16 +625,18 @@ export function maskTerminalOutput(rawOutput = '', exitCode = 0, options = {}) {
     for (const rawLine of workingLines) {
       const line = rawLine.trimEnd();
       if (!line.trim()) continue;
-      if (NOISY_FRAME_PATTERNS.some((p) => p.test(line))) {
+      if (isFoldableInternalFrame(line)) {
         foldedInternalCount++;
         continue;
       }
       flushFoldedFrames();
       cleanLines.push(line);
+      keptRealLines++;
     }
     flushFoldedFrames();
 
-    if (cleanLines.length === 0) {
+    if (keptRealLines === 0) {
+      cleanLines.length = 0;
       for (const rawLine of workingLines) {
         const line = rawLine.trimEnd();
         if (line.trim()) cleanLines.push(line);
