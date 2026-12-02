@@ -5,9 +5,12 @@
 
 import {
   appendFileSync,
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
   renameSync,
   statSync,
   unlinkSync,
@@ -24,12 +27,16 @@ const DEFAULT_PLUGIN_ROOT = join(__dirname, '..');
 
 export const VALID_DEBUG_LOG_MODES = new Set(['off', 'errors', 'verbose']);
 export const DEFAULT_MAX_LOG_BYTES = 2 * 1024 * 1024;
+const MAX_READ_LOG_BYTES = DEFAULT_MAX_LOG_BYTES * 4;
 const MAX_STRING_LEN = 2000;
+const MAX_KEY_LEN = 160;
 const MAX_ARRAY_ITEMS = 80;
 const MAX_OBJECT_KEYS = 80;
 const MAX_DEPTH = 6;
-const SENSITIVE_KEY_RE = /(?:token|secret|password|passwd|auth(?!or\b)|cookie|apikey|api_key|privatekey|credential)/i;
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const SENSITIVE_KEY_RE = /(?:token|secret|password|passwd|auth(?!or\b)|cookie|api[-_]?key|private[-_]?key|access[-_]?key|credential)/i;
 const SAFE_NUMERIC_COUNT_KEY_RE = /(?:tokens|tokencount|tokenbudget|tokenlimit|tokenthreshold)$/i;
+const PROTO_SAFE_REVIVER = (key, value) => (key === '__proto__' ? undefined : value);
 
 function escapeRegexLiteral(str = '') {
   return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -178,6 +185,16 @@ export function sanitizeDebugPayload(value, opts = {}, depth = 0) {
       stack: sanitizeDebugText(String(value.stack || ''), { ...opts, maxLen: 1200 }),
     };
   }
+  if (Buffer.isBuffer(value)) {
+    return `[Buffer ${value.byteLength} bytes]`;
+  }
+  if (ArrayBuffer.isView(value)) {
+    const viewName = value.constructor?.name || 'TypedArray';
+    return `[${viewName} ${value.byteLength} bytes]`;
+  }
+  if (value instanceof ArrayBuffer) {
+    return `[ArrayBuffer ${value.byteLength} bytes]`;
+  }
   if (depth >= MAX_DEPTH) return '[max-depth]';
   const maxArr = Number.isFinite(Number(opts?.maxArrayItems)) && Number(opts.maxArrayItems) > 0
     ? Math.round(Number(opts.maxArrayItems))
@@ -185,6 +202,9 @@ export function sanitizeDebugPayload(value, opts = {}, depth = 0) {
   const maxKeys = Number.isFinite(Number(opts?.maxObjectKeys)) && Number(opts.maxObjectKeys) > 0
     ? Math.round(Number(opts.maxObjectKeys))
     : MAX_OBJECT_KEYS;
+  const keyMaxLen = Number.isFinite(Number(opts?.maxLen)) && Number(opts.maxLen) > 0
+    ? Math.min(MAX_KEY_LEN, Math.round(Number(opts.maxLen)))
+    : MAX_KEY_LEN;
   if (Array.isArray(value)) {
     return value.slice(0, maxArr).map((item) => sanitizeDebugPayload(item, opts, depth + 1));
   }
@@ -192,17 +212,20 @@ export function sanitizeDebugPayload(value, opts = {}, depth = 0) {
     const out = {};
     const keys = Object.keys(value).slice(0, maxKeys);
     for (const k of keys) {
-      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      if (UNSAFE_OBJECT_KEYS.has(k)) continue;
+      const safeKey = sanitizeDebugText(k, { ...opts, maxLen: keyMaxLen });
+      if (UNSAFE_OBJECT_KEYS.has(safeKey)) continue;
       const v = value[k];
-      if (SENSITIVE_KEY_RE.test(k) && !((typeof v === 'number' || typeof v === 'boolean') && SAFE_NUMERIC_COUNT_KEY_RE.test(k))) {
-        out[k] = '[REDACTED]';
+      const isSensitiveKey = SENSITIVE_KEY_RE.test(k) || SENSITIVE_KEY_RE.test(safeKey);
+      if (isSensitiveKey && !((typeof v === 'number' || typeof v === 'boolean') && SAFE_NUMERIC_COUNT_KEY_RE.test(k))) {
+        out[safeKey] = '[REDACTED]';
         continue;
       }
-      out[k] = sanitizeDebugPayload(v, opts, depth + 1);
+      out[safeKey] = sanitizeDebugPayload(v, opts, depth + 1);
     }
     return out;
   }
-  return String(value);
+  return sanitizeDebugText(String(value), opts);
 }
 
 function parseStrictTimestampMs(raw) {
@@ -300,24 +323,65 @@ export function appendDebugLog(entry = {}, opts = {}) {
   }
 }
 
-function readNdjsonFileSafe(filePath) {
-  if (!existsSync(filePath)) return { entries: [], bytes: 0 };
-  try {
-    const st = statSync(filePath);
-    const raw = readFileSync(filePath, 'utf8');
-    const entries = [];
-    for (const line of raw.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      try {
-        const parsed = JSON.parse(trimmed);
-        if (parsed && typeof parsed === 'object') entries.push(parsed);
-      } catch {}
-    }
-    return { entries, bytes: Number(st.size || 0) };
-  } catch {
-    return { entries: [], bytes: 0 };
+function parseJsonProtoSafe(rawLine) {
+  return rawLine.includes('__proto__') || rawLine.includes('\\u')
+    ? JSON.parse(rawLine, PROTO_SAFE_REVIVER)
+    : JSON.parse(rawLine);
+}
+
+function readBoundedTailUtf8(filePath, fileSize, maxBytes = MAX_READ_LOG_BYTES) {
+  if (fileSize <= maxBytes) {
+    return readFileSync(filePath, 'utf8');
   }
+  const offset = Math.max(0, fileSize - maxBytes);
+  const len = fileSize - offset;
+  const buf = Buffer.allocUnsafe(len);
+  const fd = openSync(filePath, 'r');
+  let totalRead = 0;
+  try {
+    while (totalRead < len) {
+      const n = readSync(fd, buf, totalRead, len - totalRead, offset + totalRead);
+      if (n <= 0) break;
+      totalRead += n;
+    }
+  } finally {
+    closeSync(fd);
+  }
+  const tailText = buf.subarray(0, totalRead).toString('utf8');
+  // Drop the leading partial line produced by slicing mid-file
+  const firstNl = tailText.indexOf('\n');
+  return firstNl >= 0 ? tailText.slice(firstNl + 1) : '';
+}
+
+function readNdjsonFileSafe(filePath, maxReadBytes = MAX_READ_LOG_BYTES) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const st = statSync(filePath);
+      const size = Number(st.size || 0);
+      const raw = readBoundedTailUtf8(filePath, size, maxReadBytes);
+      const entries = [];
+      for (const line of raw.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          const parsed = parseJsonProtoSafe(trimmed);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            entries.push(parsed);
+          }
+        } catch {}
+      }
+      return { entries, bytes: size };
+    } catch (err) {
+      const code = err?.code;
+      if (code === 'ENOENT') return { entries: [], bytes: 0 };
+      if ((code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') && attempt < 3) {
+        sleepSync(15 * (attempt + 1));
+        continue;
+      }
+      return { entries: [], bytes: 0 };
+    }
+  }
+  return { entries: [], bytes: 0 };
 }
 
 /**
@@ -327,9 +391,24 @@ function readNdjsonFileSafe(filePath) {
 export function readDebugLogEntries(options = {}) {
   const opts = options && typeof options === 'object' ? options : {};
   const root = resolvePluginRoot(opts.pluginRoot);
-  const { activePath, prevPath } = getDebugLogPaths(root);
-  const prev = readNdjsonFileSafe(prevPath);
-  const active = readNdjsonFileSafe(activePath);
+  const { cacheDir, activePath, prevPath } = getDebugLogPaths(root);
+  const readSnapshot = () => ({
+    prev: readNdjsonFileSafe(prevPath),
+    active: readNdjsonFileSafe(activePath),
+  });
+  let prev = { entries: [], bytes: 0 };
+  let active = { entries: [], bytes: 0 };
+  if (existsSync(cacheDir) && (existsSync(activePath) || existsSync(prevPath) || existsSync(`${activePath}.lock`))) {
+    try {
+      const snap = withFileLockSync(activePath, readSnapshot, { ...DEBUG_LOG_LOCK_OPTS, createDir: false });
+      prev = snap.prev;
+      active = snap.active;
+    } catch {
+      const snap = readSnapshot();
+      prev = snap.prev;
+      active = snap.active;
+    }
+  }
   const all = [...prev.entries, ...active.entries];
 
   let errorCount = 0;
@@ -372,6 +451,8 @@ export function clearDebugLog(options = {}) {
     return { ok: true, clearedFiles: 0 };
   }
   let cleared = 0;
+  const failedPaths = [];
+  let lastErr = null;
   try {
     withFileLockSync(activePath, () => {
       for (const fp of [activePath, prevPath]) {
@@ -383,16 +464,42 @@ export function clearDebugLog(options = {}) {
             break;
           } catch (err) {
             const code = err?.code;
+            if (code === 'ENOENT') {
+              break;
+            }
             if ((code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') && attempt < 3) {
               sleepSync(15 * (attempt + 1));
               continue;
             }
+            lastErr = err;
+            failedPaths.push(fp);
             break;
           }
         }
       }
-    }, DEBUG_LOG_LOCK_OPTS);
-  } catch {}
+    }, { ...DEBUG_LOG_LOCK_OPTS, createDir: false });
+  } catch (lockErr) {
+    lastErr = lockErr;
+    for (const fp of [activePath, prevPath]) {
+      if (existsSync(fp) && !failedPaths.includes(fp)) {
+        failedPaths.push(fp);
+      }
+    }
+    return {
+      ok: false,
+      clearedFiles: cleared,
+      error: lockErr?.message || String(lockErr || 'Failed to acquire debug log lock'),
+      failedPaths,
+    };
+  }
+  if (failedPaths.length > 0) {
+    return {
+      ok: false,
+      clearedFiles: cleared,
+      error: lastErr?.message || String(lastErr || 'Failed to clear debug log files'),
+      failedPaths,
+    };
+  }
   return { ok: true, clearedFiles: cleared };
 }
 
