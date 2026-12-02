@@ -354,15 +354,21 @@ export function mineGitCoChangeGraph(rootDir, { maxCommits = 200, halfLifeCommit
   const fileWeight = new Map();
   const pairWeight = new Map(); // "A\0B" -> decayed weight
   const rawCoCount = new Map(); // "A\0B" -> integer count
-  const commits = rawLog.split('__AMR_C__').map((blk) =>
+  // Keep all parsed commits in chronological index order so solo and bulk commits
+  // preserve exponential decay indexing, and include single-file commits in fileWeight.
+  const parsedCommits = rawLog.split('__AMR_C__').slice(1).map((blk) =>
     Array.from(new Set(blk.split(/\r?\n/).map((l) => l.trim().replace(/\\/g, '/')).filter(Boolean)))
-  ).filter((files) => files.length >= 2 && files.length <= clampedMaxFiles);
+  );
+  let totalCommits = 0;
 
-  commits.forEach((files, commitIdx) => {
+  parsedCommits.forEach((files, commitIdx) => {
+    if (files.length === 0 || files.length > clampedMaxFiles) return;
+    totalCommits += 1;
     const w = Math.pow(0.5, commitIdx / clampedHalfLife);
     for (const f of files) {
       fileWeight.set(f, (fileWeight.get(f) || 0) + w);
     }
+    if (files.length < 2) return;
     for (let i = 0; i < files.length; i++) {
       for (let j = i + 1; j < files.length; j++) {
         const a = files[i] < files[j] ? files[i] : files[j];
@@ -402,7 +408,7 @@ export function mineGitCoChangeGraph(rootDir, { maxCommits = 200, halfLifeCommit
     arr.sort((x, y) => y.confidence - x.confidence || y.coCommits - x.coCommits || x.file.localeCompare(y.file));
   }
 
-  const result = { ok: true, ts: now, headMtimeMs, totalCommits: commits.length, fileWeight, rawCoCount, pairs, pairsLower };
+  const result = { ok: true, ts: now, headMtimeMs, totalCommits, fileWeight, rawCoCount, pairs, pairsLower };
   putCoChangeCache(cacheKey, result);
   return result;
 }
@@ -457,16 +463,21 @@ export function queryCoChangePartners(
 // 3. Cross-File Function Arity & Destructured-Key Contract Guard
 // ============================================================================
 
-function splitTopLevel(str = '', sep = ',') {
+function splitTopLevel(str = '', sep = ',', { trackTypeAngles = false } = {}) {
   const parts = [];
   let cur = '';
   let paren = 0;
   let brace = 0;
   let bracket = 0;
+  let angle = 0;
+  let inType = false;
+  let inDefault = false;
   let quote = '';
 
   for (let i = 0; i < str.length; i++) {
     const ch = str[i];
+    const next = i + 1 < str.length ? str[i + 1] : '';
+    const prev = i > 0 ? str[i - 1] : '';
     if (quote) {
       cur += ch;
       if (ch === '\\' && i + 1 < str.length) {
@@ -481,16 +492,44 @@ function splitTopLevel(str = '', sep = ',') {
       cur += ch;
       continue;
     }
+    if (trackTypeAngles && ch === '=' && next === '>') {
+      // Skip TS arrow token '=>' so it neither closes generic angles nor starts a default value
+      cur += '=>';
+      i++;
+      continue;
+    }
     if (ch === '(') paren++;
     else if (ch === ')') paren = Math.max(0, paren - 1);
     else if (ch === '{') brace++;
     else if (ch === '}') brace = Math.max(0, brace - 1);
     else if (ch === '[') bracket++;
     else if (ch === ']') bracket = Math.max(0, bracket - 1);
-    else if (ch === sep && paren === 0 && brace === 0 && bracket === 0) {
+    else if (trackTypeAngles && inType && !inDefault && ch === '<') angle++;
+    else if (trackTypeAngles && inType && !inDefault && ch === '>') angle = Math.max(0, angle - 1);
+    else if (ch === sep && paren === 0 && brace === 0 && bracket === 0 && angle === 0) {
       parts.push(cur.trim());
       cur = '';
+      inType = false;
+      inDefault = false;
+      angle = 0;
       continue;
+    }
+    if (trackTypeAngles && paren === 0 && brace === 0 && bracket === 0 && angle === 0) {
+      if (ch === ':' && !inType && !inDefault) {
+        inType = true;
+      } else if (
+        ch === '=' &&
+        !inDefault &&
+        next !== '>' &&
+        next !== '=' &&
+        prev !== '=' &&
+        prev !== '!' &&
+        prev !== '<' &&
+        prev !== '>'
+      ) {
+        inDefault = true;
+        inType = false;
+      }
     }
     cur += ch;
   }
@@ -625,6 +664,7 @@ function findOwnFunctionBody(maskedText, closeIdx, isArrow) {
   let bracket = 0;
   let angle = 0;
   let inReturnType = false;
+  let expectingTypeStart = false;
   let sawArrow = !isArrow;
 
   while (i < len) {
@@ -634,6 +674,7 @@ function findOwnFunctionBody(maskedText, closeIdx, isArrow) {
       if (!sawArrow && ch === '=' && next === '>') {
         sawArrow = true;
         inReturnType = false;
+        expectingTypeStart = false;
         i += 2;
         while (i < len && /\s/.test(maskedText[i])) i++;
         if (maskedText[i] === '{') {
@@ -642,12 +683,13 @@ function findOwnFunctionBody(maskedText, closeIdx, isArrow) {
         }
         return '';
       }
-      if (sawArrow && !inReturnType && ch === '{') {
+      if (sawArrow && ch === '{' && (!inReturnType || !expectingTypeStart)) {
         const bodyEnd = findMatchingDelimiter(maskedText, i, '{', '}');
         return bodyEnd !== -1 ? maskedText.slice(i, bodyEnd + 1) : '';
       }
       if (ch === ':' && !inReturnType) {
         inReturnType = true;
+        expectingTypeStart = true;
         i++;
         continue;
       }
@@ -657,22 +699,75 @@ function findOwnFunctionBody(maskedText, closeIdx, isArrow) {
         let j = i + 1;
         while (j < len && (maskedText[j] === ' ' || maskedText[j] === '\t' || maskedText[j] === '\r' || maskedText[j] === '\n')) j++;
         if (j >= len) return '';
-        const ahead = maskedText.slice(j, j + 16);
-        if (/^(?:export|import|function|const|let|var|class|interface|type)\b/.test(ahead)) return '';
+        const ahead = maskedText.slice(j, j + 20);
+        if (/^(?:export|import|async|declare|abstract|function|const|let|var|class|interface|type)\b/.test(ahead)) return '';
       }
     }
-    if (ch === '(') paren++;
-    else if (ch === ')') paren = Math.max(0, paren - 1);
-    else if (ch === '{') brace++;
-    else if (ch === '}') {
+    if (inReturnType && ch === '=' && next === '>') {
+      if (brace === 0 && paren === 0 && bracket === 0 && angle === 0) expectingTypeStart = true;
+      i += 2;
+      continue;
+    }
+    if (ch === '(') {
+      paren++;
+      if (inReturnType && brace === 0) expectingTypeStart = true;
+    } else if (ch === ')') {
+      paren = Math.max(0, paren - 1);
+      if (inReturnType && brace === 0 && paren === 0 && bracket === 0 && angle === 0) expectingTypeStart = false;
+    } else if (ch === '{') {
+      brace++;
+    } else if (ch === '}') {
       brace = Math.max(0, brace - 1);
       if (inReturnType && brace === 0 && paren === 0 && bracket === 0 && angle === 0) {
-        inReturnType = false;
+        expectingTypeStart = false;
       }
-    } else if (ch === '[') bracket++;
-    else if (ch === ']') bracket = Math.max(0, bracket - 1);
-    else if (inReturnType && ch === '<') angle++;
-    else if (inReturnType && ch === '>' && maskedText[i - 1] !== '=') angle = Math.max(0, angle - 1);
+    } else if (ch === '[') {
+      bracket++;
+      if (inReturnType && brace === 0) expectingTypeStart = true;
+    } else if (ch === ']') {
+      bracket = Math.max(0, bracket - 1);
+      if (inReturnType && brace === 0 && paren === 0 && bracket === 0 && angle === 0) expectingTypeStart = false;
+    } else if (inReturnType && ch === '<') {
+      angle++;
+      if (brace === 0) expectingTypeStart = true;
+    } else if (inReturnType && ch === '>' && maskedText[i - 1] !== '=') {
+      angle = Math.max(0, angle - 1);
+      if (brace === 0 && paren === 0 && bracket === 0 && angle === 0) expectingTypeStart = false;
+    } else if (inReturnType && brace === 0 && paren === 0 && bracket === 0 && angle === 0) {
+      if (ch === '|' || ch === '&' || ch === ',' || ch === '?' || ch === ':') {
+        expectingTypeStart = true;
+      } else if (ch === '\'' || ch === '"') {
+        const q = ch;
+        i++;
+        while (i < len) {
+          if (maskedText[i] === '\\') { i += 2; continue; }
+          if (maskedText[i] === q) break;
+          i++;
+        }
+        expectingTypeStart = false;
+      } else if (ch === '`') {
+        let tplBrace = 0;
+        i++;
+        while (i < len) {
+          if (maskedText[i] === '\\') { i += 2; continue; }
+          if (tplBrace === 0 && maskedText[i] === '`') break;
+          if (maskedText[i] === '$' && maskedText[i + 1] === '{') { tplBrace++; i += 2; continue; }
+          if (tplBrace > 0 && maskedText[i] === '{') tplBrace++;
+          else if (tplBrace > 0 && maskedText[i] === '}') tplBrace--;
+          i++;
+        }
+        expectingTypeStart = false;
+      } else if (/[A-Za-z0-9_$]/.test(ch)) {
+        let ew = i + 1;
+        while (ew < len && /[A-Za-z0-9_$]/.test(maskedText[ew])) ew++;
+        const w = maskedText.slice(i, ew);
+        i = ew - 1;
+        expectingTypeStart = (
+          w === 'is' || w === 'asserts' || w === 'keyof' || w === 'typeof' ||
+          w === 'infer' || w === 'readonly' || w === 'extends' || w === 'unique' || w === 'new'
+        );
+      }
+    }
     i++;
   }
   return '';
@@ -740,7 +835,7 @@ function parseExportedFunctionContracts(editedText = '') {
       return;
     }
 
-    const params = splitTopLevel(rawParams, ',').filter((p) => p && !/^this\b/.test(p));
+    const params = splitTopLevel(rawParams, ',', { trackTypeAngles: true }).filter((p) => p && !/^this\b/.test(p));
     let minArgs = 0;
     let maxArgs = usesArguments ? Infinity : params.length;
     let sawOptional = false;
@@ -1104,7 +1199,7 @@ export function verifyExportArityAndKeyContracts(editedRelPath = '', editedText 
 
         if (sig.requiredKeys.length > 0 && args.length >= 1) {
           const firstArgMasked = args[0].trim();
-          if (firstArgMasked.startsWith('{') && firstArgMasked.endsWith('}') && !firstArgMasked.includes('...')) {
+          if (firstArgMasked.startsWith('{') && firstArgMasked.endsWith('}')) {
             const firstArgSliceStart = maskedCode.indexOf('{', openIdx + 1);
             const firstArgSliceEnd = firstArgSliceStart !== -1 && firstArgSliceStart < closeIdx
               ? findMatchingDelimiter(maskedCode, firstArgSliceStart, '{', '}')
@@ -1112,9 +1207,11 @@ export function verifyExportArityAndKeyContracts(editedRelPath = '', editedText 
             const firstArgCommentFree = firstArgSliceStart !== -1 && firstArgSliceEnd !== -1 && firstArgSliceEnd <= closeIdx
               ? commentFree.slice(firstArgSliceStart + 1, firstArgSliceEnd).trim()
               : firstArgMasked.slice(1, -1).trim();
+            const entries = splitTopLevel(firstArgCommentFree, ',');
+            if (entries.some((e) => e.startsWith('...'))) continue;
             const presentKeys = new Set();
-            for (const entry of splitTopLevel(firstArgCommentFree, ',')) {
-              const km = entry.match(/^['"]?([A-Za-z0-9_$]+)['"]?\s*(?::|$)/);
+            for (const entry of entries) {
+              const km = entry.match(/^(?:async(?:\s*\*\s*|\s+)|\*\s*|(?:get|set)\s+)?['"]?([A-Za-z0-9_$]+)['"]?\s*(?::|\(|<|$)/);
               if (km) presentKeys.add(km[1]);
             }
             const missingKeys = sig.requiredKeys.filter((k) => !presentKeys.has(k));
