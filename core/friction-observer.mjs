@@ -35,7 +35,7 @@ const USER_CORRECTION_PATTERNS = [
   /(?:why\s+did\s+you\s+again|you\s+forgot\s+to|i\s+already\s+(?:told|asked)\s+you|stop\s+(?:doing|adding|guessing)\s+that)/i,
 ];
 
-const IGNORE_CORRECTION_CONTEXT_RE = /^(?:\[plan review|\s*A\d+\s*:|(?:да|ок|хорошо|подтверждаю|запускай|продолжай|approve|yes)\b)/i;
+const IGNORE_CORRECTION_CONTEXT_RE = /^(?:\[plan review|\s*A\d+\s*:|(?:да|ок|хорошо|подтверждаю|запускай|продолжай|approve|yes)(?=$|[^a-zA-Z0-9_а-яА-ЯёЁ]))/i;
 
 function normConvoKey(conversationId = '') {
   const s = String(conversationId || 'default').trim().slice(0, 120);
@@ -113,8 +113,8 @@ export function detectEditChurnFriction(opts = {}) {
   const empty = { detected: false, signalType: 'none', candidatePattern: '', filePath: cleanFile };
   if (!cleanFile) return empty;
 
-  const targetNorm = String(targetText || '').replace(/\s+/g, ' ').trim().slice(0, 260);
-  const replaceNorm = String(replacementText || '').replace(/\s+/g, ' ').trim().slice(0, 260);
+  const targetNorm = cleanSnippet(targetText, 260);
+  const replaceNorm = cleanSnippet(replacementText, 260);
   if (!targetNorm && !replaceNorm) return empty;
 
   const cid = normConvoKey(conversationId);

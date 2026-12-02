@@ -7,7 +7,7 @@
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { accessSync, constants as fsConstants, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { maskTerminalOutput } from './obs-masker.mjs';
@@ -240,7 +240,7 @@ export function ingestRuntimeFault(opts = {}) {
   let deduplicated = false;
 
   withFileLockSync(file, () => {
-    const db = safeReadJsonSync(file, () => ({ workspaces: {} }), { selfHeal: false });
+    const db = safeReadJsonSync(file, () => ({ workspaces: {} }), { selfHeal: false, throwOnIoError: true });
     const workspaces = db?.workspaces && typeof db.workspaces === 'object' ? { ...db.workspaces } : {};
     const list = Array.isArray(workspaces[wsKey]) ? [...workspaces[wsKey]] : [];
 
@@ -336,7 +336,7 @@ export function clearWiretapFaults(workspaceRoot = '', opts = {}) {
   const { file } = resolveWiretapFile(safeOpts.cacheDir);
   if (!existsSync(file)) return { ok: true, cleared: true };
   withFileLockSync(file, () => {
-    const db = safeReadJsonSync(file, () => ({ workspaces: {} }), { selfHeal: false });
+    const db = safeReadJsonSync(file, () => ({ workspaces: {} }), { selfHeal: false, throwOnIoError: true });
     const workspaces = db?.workspaces && typeof db.workspaces === 'object' ? { ...db.workspaces } : {};
     if (wsKey) {
       delete workspaces[wsKey];
@@ -443,6 +443,33 @@ function resolveWinBisectExecutable(bin, cwd = '') {
   return '';
 }
 
+function resolvePosixBisectExecutable(bin, cwd = '') {
+  if (process.platform === 'win32' || !bin) return '';
+  const hasSep = bin.includes('/');
+  const tryCandidate = (cand) => {
+    try {
+      if (!existsSync(cand) || !statSync(cand).isFile()) return '';
+      accessSync(cand, fsConstants.X_OK);
+      return cand;
+    } catch {
+      return '';
+    }
+  };
+  if (hasSep) {
+    const abs = isAbsolute(bin) ? resolve(bin) : resolve(cwd || process.cwd(), bin);
+    return tryCandidate(abs);
+  }
+  const pathDirs = [
+    ...String(process.env.PATH || '').split(':').map((d) => d.trim()).filter(Boolean),
+    dirname(process.execPath),
+  ];
+  for (const dir of pathDirs) {
+    const hit = tryCandidate(join(dir, bin));
+    if (hit) return hit;
+  }
+  return '';
+}
+
 const BATBADBUT_BISECT_META_RE = /[&|<>^%\r\n"!]|\\$/;
 
 /**
@@ -540,36 +567,30 @@ export function runAutomatedGitBisect(opts = {}) {
       stdio: ['ignore', 'pipe', 'pipe'],
     }) || '');
 
-    let culpritCommit = '';
-    let stepsRun = 0;
-    let lastBisectMsg = startOut.trim();
-    const foundRx = /\b([0-9a-f]{40})\s+is\s+the\s+first\s+['"]?(?:bad|new)['"]?\s+commit/i;
-    const startMatch = startOut.match(foundRx);
-    if (startMatch) {
-      culpritCommit = startMatch[1];
+    const isWin = process.platform === 'win32';
+    let resolvedBin = bin;
+    if (bin !== process.execPath) {
+      const foundBin = isWin
+        ? resolveWinBisectExecutable(bin, wtDir)
+        : resolvePosixBisectExecutable(bin, wtDir);
+      if (!foundBin) {
+        return {
+          ok: false,
+          error: isEn
+            ? `Test executable not found for git bisect: ${bin}`
+            : `Исполняемый файл теста не найден для git bisect: ${bin}`,
+        };
+      }
+      resolvedBin = foundBin;
     }
 
-    const foundWinBin = (process.platform === 'win32' && bin !== process.execPath)
-      ? resolveWinBisectExecutable(bin, wtDir)
-      : '';
-    if (process.platform === 'win32' && bin !== process.execPath && !foundWinBin && !existsSync(bin)) {
-      return {
-        ok: false,
-        error: isEn
-          ? `Test executable not found for git bisect: ${bin}`
-          : `Исполняемый файл теста не найден для git bisect: ${bin}`,
-      };
-    }
-    const resolvedWinBin = (process.platform === 'win32' && bin !== process.execPath)
-      ? (foundWinBin || bin)
-      : bin;
     const useWinComSpec =
-      process.platform === 'win32' &&
-      resolvedWinBin !== process.execPath &&
-      /\.(?:bat|cmd)$/i.test(resolvedWinBin);
+      isWin &&
+      resolvedBin !== process.execPath &&
+      /\.(?:bat|cmd)$/i.test(resolvedBin);
     if (
       useWinComSpec &&
-      (BATBADBUT_BISECT_META_RE.test(resolvedWinBin) || cmdArgs.some((a) => BATBADBUT_BISECT_META_RE.test(String(a ?? ''))))
+      (BATBADBUT_BISECT_META_RE.test(resolvedBin) || cmdArgs.some((a) => BATBADBUT_BISECT_META_RE.test(String(a ?? ''))))
     ) {
       return {
         ok: false,
@@ -579,11 +600,20 @@ export function runAutomatedGitBisect(opts = {}) {
       };
     }
 
+    let culpritCommit = '';
+    let stepsRun = 0;
+    let lastBisectMsg = startOut.trim();
+    const foundRx = /\b([0-9a-f]{40})\s+is\s+the\s+first\s+['"]?(?:bad|new)['"]?\s+commit/i;
+    const startMatch = startOut.match(foundRx);
+    if (startMatch) {
+      culpritCommit = startMatch[1];
+    }
+
     for (let i = 0; i < 16 && !culpritCommit; i++) {
       stepsRun += 1;
-      const spawnBin = useWinComSpec ? (process.env.ComSpec || 'cmd.exe') : resolvedWinBin;
+      const spawnBin = useWinComSpec ? (process.env.ComSpec || 'cmd.exe') : resolvedBin;
       const spawnArgs = useWinComSpec
-        ? ['/d', '/s', '/c', `"${[resolvedWinBin, ...cmdArgs].map((a) => `"${String(a).replace(/"/g, '""')}"`).join(' ')}"`]
+        ? ['/d', '/s', '/c', `"${[resolvedBin, ...cmdArgs].map((a) => `"${String(a).replace(/"/g, '""')}"`).join(' ')}"`]
         : cmdArgs;
       const checkRun = spawnSync(spawnBin, spawnArgs, {
         cwd: wtDir,
@@ -593,13 +623,24 @@ export function runAutomatedGitBisect(opts = {}) {
         shell: false,
         windowsVerbatimArguments: useWinComSpec,
       });
-      if (checkRun.error?.code === 'ENOENT') {
-        return {
-          ok: false,
-          error: isEn
-            ? `Test executable not found for git bisect: ${bin}`
-            : `Исполняемый файл теста не найден для git bisect: ${bin}`,
-        };
+      if (checkRun.error) {
+        if (checkRun.error.code === 'ENOENT') {
+          return {
+            ok: false,
+            error: isEn
+              ? `Test executable not found for git bisect: ${bin}`
+              : `Исполняемый файл теста не найден для git bisect: ${bin}`,
+          };
+        }
+        if (checkRun.error.code !== 'ETIMEDOUT') {
+          const errDetail = checkRun.error.code || checkRun.error.message || String(checkRun.error);
+          return {
+            ok: false,
+            error: isEn
+              ? `Failed to execute test command for git bisect (${bin}): ${errDetail}`
+              : `Не удалось запустить тестовую команду для git bisect (${bin}): ${errDetail}`,
+          };
+        }
       }
       const exitCode = Number.isInteger(checkRun.status) ? checkRun.status : 1;
       const mark = exitCode === 0 ? 'good' : (exitCode === 125 ? 'skip' : 'bad');
