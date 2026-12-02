@@ -83,10 +83,17 @@ const IGNORED_DIRS = new Set([
 
 const ELIGIBLE_CARD_EXTS = new Set(['.mjs', '.js', '.cjs', '.ts', '.tsx', '.jsx', '.py', '.go', '.rs']);
 const JS_TS_EXTS = new Set(['.mjs', '.js', '.cjs', '.ts', '.tsx', '.jsx']);
+const SYNTAX_CHECKABLE_EXTS = new Set(['.json', '.js', '.mjs', '.cjs']);
 const SPECULATIVE_TTL_MS = 45_000;
 const SPECULATIVE_MAX_BYTES = 12 * 1024 * 1024;
 const SENTINEL_EPHEMERAL_WS_TTL_MS = 15 * 60 * 1000;
 const SENTINEL_STALE_WS_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const GPU_ERROR_BACKOFF_BASE_MS = 30_000;
+const GPU_HARD_SKIP_BACKOFF_MS = 60_000;
+const GPU_BACKOFF_MAX_MS = 15 * 60 * 1000;
+const SYMBOL_CARD_FAIL_COOLDOWN_BASE_MS = 60_000;
+const SYMBOL_CARD_FAIL_COOLDOWN_MAX_MS = 15 * 60 * 1000;
+const SYMBOL_CARD_PER_FILE_ERROR_RE = /(?:Invalid Symbol Card JSON|Empty Symbol Card fields|Missing relPath or codeText)/i;
 const EMBED_WATCHDOG_MIN_IDLE_MS = 30_000;
 const EMBED_WATCHDOG_COOLDOWN_MS = 5 * 60 * 1000;
 const EMBED_WATCHDOG_MAX_UTIL_PCT = 35;
@@ -1112,6 +1119,9 @@ export class BackgroundSentinel {
         shadowTestsDirty: false,
         trajectoryDiffHash: '',
         gpuBackoffUntilTs: 0,
+        gpuConsecutiveFailures: 0,
+        symbolCardsCooldownUntilTs: 0,
+        symbolCardFailCooldowns: new Map(),
         shadowDebounceTimer: null,
         specDebounceTimer: null,
         specDebounceSeq: 0,
@@ -1119,6 +1129,24 @@ export class BackgroundSentinel {
       this.workspaces.set(wsKey, st);
     }
     return st;
+  }
+
+  _applyWsGpuBackoff(
+    wsState,
+    { baseMs = GPU_ERROR_BACKOFF_BASE_MS, minMs = 0, maxMs = GPU_BACKOFF_MAX_MS, nowTs = Date.now() } = {}
+  ) {
+    if (!wsState) return 0;
+    wsState.gpuConsecutiveFailures = Math.min(10, Number(wsState.gpuConsecutiveFailures || 0) + 1);
+    const expMs = baseMs * (2 ** Math.min(5, wsState.gpuConsecutiveFailures - 1));
+    const backoffMs = Math.max(minMs, Math.min(maxMs, expMs));
+    wsState.gpuBackoffUntilTs = Math.max(Number(wsState.gpuBackoffUntilTs || 0), nowTs + backoffMs);
+    return backoffMs;
+  }
+
+  _resetWsGpuBackoff(wsState) {
+    if (!wsState) return;
+    wsState.gpuConsecutiveFailures = 0;
+    wsState.gpuBackoffUntilTs = 0;
   }
 
   async _resolveWorkspaceFiles(absRoot, ramEngine = null) {
@@ -1355,6 +1383,11 @@ export class BackgroundSentinel {
     wsState.symbolCardsDirty = true;
     wsState.shadowTestsDirty = true;
     wsState.gpuBackoffUntilTs = 0;
+    wsState.gpuConsecutiveFailures = 0;
+    wsState.symbolCardsCooldownUntilTs = 0;
+    if (normRel && wsState.symbolCardFailCooldowns instanceof Map) {
+      wsState.symbolCardFailCooldowns.delete(normRel);
+    }
 
     if (wsState.shadowDebounceTimer) {
       clearTimeout(wsState.shadowDebounceTimer);
@@ -1372,12 +1405,18 @@ export class BackgroundSentinel {
   }
 
   _checkSyntaxCached(relPath, ext, text) {
-    const hash = sha1Hex(`${ext}::${text}`);
+    const normExt = String(ext || '').toLowerCase();
+    // AUD-414: short-circuit unsupported extensions without hashing or thrashing syntaxSha1Cache
+    if (!SYNTAX_CHECKABLE_EXTS.has(normExt)) {
+      return { valid: true, error: '' };
+    }
+
+    const hash = sha1Hex(`${normExt}::${text}`);
     const cached = this.syntaxSha1Cache.get(hash);
     if (cached) return cached;
 
     let result = { valid: true, error: '' };
-    if (ext === '.json') {
+    if (normExt === '.json') {
       const base = path.posix.basename(relPath).toLowerCase();
       if (!base.startsWith('tsconfig') && !base.endsWith('.jsonc')) {
         try {
@@ -1386,8 +1425,8 @@ export class BackgroundSentinel {
           result = { valid: false, error: `Invalid JSON in ${relPath}: ${err.message}` };
         }
       }
-    } else if (ext === '.js' || ext === '.mjs' || ext === '.cjs') {
-      const usesEsmOrAwait = ext === '.mjs' || (ext !== '.cjs' && /\b(?:import|export|await)\b/.test(text));
+    } else if (normExt === '.js' || normExt === '.mjs' || normExt === '.cjs') {
+      const usesEsmOrAwait = normExt === '.mjs' || (normExt === '.js' && /\b(?:import|export|await)\b/.test(text));
       if (!usesEsmOrAwait) {
         try {
           new vm.Script(text, { filename: relPath });
@@ -1452,26 +1491,29 @@ export class BackgroundSentinel {
 
     // 1. Syntax + Broken Relative Imports
     for (const [relPath, entry] of filesMap.entries()) {
-      const ext = entry?.ext || extname(relPath).toLowerCase();
+      const ext = String(entry?.ext || extname(relPath) || '').toLowerCase();
       const text = getEntryText(entry);
       if (!text) continue;
 
-      const needsEsmSubproc = ext === '.mjs' || (ext !== '.cjs' && /\b(?:import|export|await)\b/.test(text));
-      const isCachedSyntax = needsEsmSubproc && this.syntaxSha1Cache.has(sha1Hex(`${ext}::${text}`));
-      const canRunBoundedColdEsm = needsEsmSubproc && coldEsmSubprocChecks < MAX_COLD_ESM_SUBPROC_CHECKS;
-      if (ext === '.json' || checkAllSyntax || dirtySet.has(relPath) || !needsEsmSubproc || isCachedSyntax || canRunBoundedColdEsm) {
-        if (!checkAllSyntax && !dirtySet.has(relPath) && needsEsmSubproc && !isCachedSyntax) {
-          coldEsmSubprocChecks += 1;
-        }
-        const syn = this._checkSyntaxCached(relPath, ext, text);
-        if (!syn.valid) {
-          issues.push({
-            severity: 'error',
-            type: 'syntax_error',
-            file: relPath,
-            detail: syn.error,
-          });
-          continue;
+      // AUD-414: gate ESM syntax budget and cache lookups strictly to supported JS/JSON extensions
+      if (SYNTAX_CHECKABLE_EXTS.has(ext)) {
+        const needsEsmSubproc = ext === '.mjs' || (ext === '.js' && /\b(?:import|export|await)\b/.test(text));
+        const isCachedSyntax = needsEsmSubproc && this.syntaxSha1Cache.has(sha1Hex(`${ext}::${text}`));
+        const canRunBoundedColdEsm = needsEsmSubproc && coldEsmSubprocChecks < MAX_COLD_ESM_SUBPROC_CHECKS;
+        if (ext === '.json' || checkAllSyntax || dirtySet.has(relPath) || !needsEsmSubproc || isCachedSyntax || canRunBoundedColdEsm) {
+          if (!checkAllSyntax && !dirtySet.has(relPath) && needsEsmSubproc && !isCachedSyntax) {
+            coldEsmSubprocChecks += 1;
+          }
+          const syn = this._checkSyntaxCached(relPath, ext, text);
+          if (!syn.valid) {
+            issues.push({
+              severity: 'error',
+              type: 'syntax_error',
+              file: relPath,
+              detail: syn.error,
+            });
+            continue;
+          }
         }
       }
 
@@ -1711,7 +1753,7 @@ export class BackgroundSentinel {
     if (!opts.httpJsonFn && !opts.force) {
       const gpuCfg = loadGpuConfig(opts.cfgOverride || {});
       if (!gpuCfg.gpuEnabled) {
-        wsState.gpuBackoffUntilTs = Date.now() + 60_000;
+        this._applyWsGpuBackoff(wsState, { baseMs: GPU_HARD_SKIP_BACKOFF_MS, minMs: GPU_HARD_SKIP_BACKOFF_MS });
         return { ok: false, skipped: true, skippedGpuDisabled: true, findings: [] };
       }
     }
@@ -1772,6 +1814,7 @@ export class BackgroundSentinel {
         return { ok: false, aborted: true, findings: [] };
       }
       if (gitDiffAttempted && !gitDiffOk) {
+        this._applyWsGpuBackoff(wsState, { baseMs: GPU_ERROR_BACKOFF_BASE_MS });
         return {
           ok: false,
           gitDiffFailed: true,
@@ -1863,9 +1906,14 @@ export class BackgroundSentinel {
         return { ok: false, aborted: true, findings: [] };
       }
       if (!res?.ok) {
-        if (res?.throttled || res?.skippedVramCap || res?.skippedGpuDisabled) {
-          wsState.gpuBackoffUntilTs = Date.now() + 60_000;
-        }
+        // AUD-415: apply bounded exponential GPU backoff on ANY non-aborted BugBot failure
+        const isHardSkip = Boolean(res?.throttled || res?.skippedVramCap || res?.skippedGpuDisabled);
+        this._applyWsGpuBackoff(
+          wsState,
+          isHardSkip
+            ? { baseMs: GPU_HARD_SKIP_BACKOFF_MS, minMs: GPU_HARD_SKIP_BACKOFF_MS }
+            : { baseMs: GPU_ERROR_BACKOFF_BASE_MS }
+        );
         return {
           ok: false,
           aborted: false,
@@ -1884,6 +1932,7 @@ export class BackgroundSentinel {
         lastRunAt: new Date().toISOString(),
       };
       wsState.bugBotDirty = false;
+      this._resetWsGpuBackoff(wsState);
       updateJsonAtomicSync(bugBotFile, () => ({ workspaces: {} }), (cur) => ({
         workspaces: pruneSentinelWorkspacesMap(
           { ...(cur?.workspaces || {}), [wsState.wsKey]: savedRec },
@@ -1916,7 +1965,7 @@ export class BackgroundSentinel {
     if (!opts.httpJsonFn && !opts.force) {
       const gpuCfg = loadGpuConfig(opts.cfgOverride || {});
       if (!gpuCfg.gpuEnabled) {
-        wsState.gpuBackoffUntilTs = Date.now() + 60_000;
+        this._applyWsGpuBackoff(wsState, { baseMs: GPU_HARD_SKIP_BACKOFF_MS, minMs: GPU_HARD_SKIP_BACKOFF_MS });
         return { ok: false, skipped: true, skippedGpuDisabled: true, indexedNow: 0 };
       }
     }
@@ -1931,12 +1980,18 @@ export class BackgroundSentinel {
     };
     const cachedFiles = doc.files && typeof doc.files === 'object' ? { ...doc.files } : {};
 
+    const nowTs = Date.now();
+    const failCooldowns = wsState.symbolCardFailCooldowns instanceof Map
+      ? wsState.symbolCardFailCooldowns
+      : (wsState.symbolCardFailCooldowns = new Map());
     const staleCandidates = [];
     const validRelSet = new Set();
     let totalEligibleFiles = 0;
+    let deferredByCooldown = 0;
+    let earliestCooldownUntilTs = 0;
 
     for (const [relPath, entry] of filesMap.entries()) {
-      const ext = entry?.ext || extname(relPath).toLowerCase();
+      const ext = String(entry?.ext || extname(relPath) || '').toLowerCase();
       if (!ELIGIBLE_CARD_EXTS.has(ext) || isTestRelPath(relPath) || isIgnoredRelPath(relPath)) {
         continue;
       }
@@ -1948,6 +2003,17 @@ export class BackgroundSentinel {
       const sha256 = sha256Hex(text);
       const prev = cachedFiles[relPath];
       if (!prev || prev.sha256 !== sha256) {
+        const failRec = failCooldowns.get(relPath);
+        if (failRec && failRec.sha256 !== sha256) {
+          failCooldowns.delete(relPath);
+        } else if (!opts.force && failRec && nowTs < Number(failRec.cooldownUntilTs || 0)) {
+          deferredByCooldown += 1;
+          const untilTs = Number(failRec.cooldownUntilTs);
+          if (!earliestCooldownUntilTs || untilTs < earliestCooldownUntilTs) {
+            earliestCooldownUntilTs = untilTs;
+          }
+          continue;
+        }
         staleCandidates.push({
           relPath,
           text,
@@ -1956,6 +2022,14 @@ export class BackgroundSentinel {
             ? entry.exportedSymbols
             : extractExportedSymbolNames(text),
         });
+      } else if (failCooldowns.has(relPath)) {
+        failCooldowns.delete(relPath);
+      }
+    }
+
+    for (const trackedRel of Array.from(failCooldowns.keys())) {
+      if (!validRelSet.has(trackedRel)) {
+        failCooldowns.delete(trackedRel);
       }
     }
 
@@ -1965,8 +2039,22 @@ export class BackgroundSentinel {
     const hasPrunableCached = validRelSet.size > 0 && Object.keys(cachedFiles).some((k) => !validRelSet.has(k));
 
     if (batch.length === 0) {
-      wsState.symbolCardsDirty = false;
       let finalIndexedFiles = Object.keys(cachedFiles).length;
+      if (deferredByCooldown > 0) {
+        wsState.symbolCardsCooldownUntilTs = Math.max(Number(wsState.symbolCardsCooldownUntilTs || 0), earliestCooldownUntilTs);
+        return {
+          ok: true,
+          skipped: true,
+          reason: 'cooldown',
+          deferredFiles: deferredByCooldown,
+          cooldownUntilTs: earliestCooldownUntilTs,
+          indexedNow: 0,
+          indexedFiles: finalIndexedFiles,
+          totalEligibleFiles,
+        };
+      }
+      wsState.symbolCardsDirty = false;
+      wsState.symbolCardsCooldownUntilTs = 0;
       if (!existsSync(cardsFile) || hasPrunableCached || Number(doc.totalEligibleFiles || 0) !== totalEligibleFiles) {
         updateJsonAtomicSync(
           cardsFile,
@@ -2013,10 +2101,14 @@ export class BackgroundSentinel {
       `Indexing module symbol cards (${batch[0].relPath})`
     );
     let indexedNow = 0;
+    let failedCount = 0;
+    let hasGlobalGpuError = false;
     let lastFile = '';
+    let lastError = '';
     let aborted = false;
     let throttled = false;
     let skippedVramCap = false;
+    let skippedGpuDisabled = false;
     const newCards = {};
 
     try {
@@ -2040,6 +2132,7 @@ export class BackgroundSentinel {
         }
         if (cardRes?.throttled) throttled = true;
         if (cardRes?.skippedVramCap) skippedVramCap = true;
+        if (cardRes?.skippedGpuDisabled) skippedGpuDisabled = true;
         if (cardRes?.ok && cardRes.card) {
           newCards[item.relPath] = {
             sha256: item.sha256,
@@ -2048,21 +2141,61 @@ export class BackgroundSentinel {
             keyContracts: cardRes.card.keyContracts,
             updatedAt: new Date().toISOString(),
           };
+          failCooldowns.delete(item.relPath);
           lastFile = item.relPath;
           indexedNow += 1;
+        } else {
+          failedCount += 1;
+          const errStr = String(cardRes?.error || '').trim();
+          if (!lastError && errStr) {
+            lastError = errStr;
+          }
+          // AUD-415: only per-file card-content failures record per-file cooldown and continue the batch;
+          // all other non-aborted errors (hard skips, Ollama deadline/startup/HTTP/transport errors)
+          // are global GPU/service failures that break early without poisoning failCooldowns on healthy files.
+          const isPerFileCardError =
+            !cardRes?.throttled &&
+            !cardRes?.skippedVramCap &&
+            !cardRes?.skippedGpuDisabled &&
+            SYMBOL_CARD_PER_FILE_ERROR_RE.test(errStr);
+          if (!isPerFileCardError) {
+            hasGlobalGpuError = true;
+            break;
+          }
+          const prevFail = failCooldowns.get(item.relPath);
+          const nextFailCount = (prevFail && prevFail.sha256 === item.sha256 ? Number(prevFail.failCount || 0) : 0) + 1;
+          const fileCooldownMs = Math.min(
+            SYMBOL_CARD_FAIL_COOLDOWN_MAX_MS,
+            SYMBOL_CARD_FAIL_COOLDOWN_BASE_MS * (2 ** Math.min(4, nextFailCount - 1))
+          );
+          failCooldowns.set(item.relPath, {
+            sha256: item.sha256,
+            failCount: nextFailCount,
+            cooldownUntilTs: Date.now() + fileCooldownMs,
+          });
         }
       }
 
-      if (throttled || skippedVramCap) {
-        wsState.gpuBackoffUntilTs = Date.now() + 60_000;
+      const hasHardSkip = throttled || skippedVramCap || skippedGpuDisabled;
+      const batchOk = !aborted && !hasHardSkip && (indexedNow > 0 || batch.length === 0);
+
+      if (!aborted) {
+        if (hasHardSkip) {
+          this._applyWsGpuBackoff(wsState, { baseMs: GPU_HARD_SKIP_BACKOFF_MS, minMs: GPU_HARD_SKIP_BACKOFF_MS });
+        } else if (hasGlobalGpuError || (failedCount > 0 && indexedNow === 0)) {
+          this._applyWsGpuBackoff(wsState, { baseMs: GPU_ERROR_BACKOFF_BASE_MS });
+        } else if (indexedNow > 0 && failedCount === 0) {
+          this._resetWsGpuBackoff(wsState);
+        }
       }
 
-      if (!aborted && staleCandidates.length <= batch.length && indexedNow === batch.length) {
+      if (!aborted && deferredByCooldown === 0 && staleCandidates.length <= batch.length && indexedNow === batch.length) {
         wsState.symbolCardsDirty = false;
+        wsState.symbolCardsCooldownUntilTs = 0;
       }
 
       let finalIndexedFiles = Object.keys(cachedFiles).length;
-      if (indexedNow > 0 || hasPrunableCached || !existsSync(cardsFile)) {
+      if (indexedNow > 0 || hasPrunableCached || (batchOk && !existsSync(cardsFile))) {
         updateJsonAtomicSync(
           cardsFile,
           () => ({ wsKey: wsState.wsKey, files: {} }),
@@ -2090,10 +2223,13 @@ export class BackgroundSentinel {
       }
 
       return {
-        ok: !aborted,
+        ok: batchOk,
         aborted,
         ...(throttled ? { throttled: true } : {}),
         ...(skippedVramCap ? { skippedVramCap: true } : {}),
+        ...(skippedGpuDisabled ? { skippedGpuDisabled: true } : {}),
+        ...(failedCount > 0 ? { failedCount } : {}),
+        ...(!batchOk && lastError ? { error: lastError } : {}),
         indexedNow,
         indexedFiles: finalIndexedFiles,
         totalEligibleFiles,
@@ -2402,7 +2538,11 @@ export class BackgroundSentinel {
     if (!opts.force && (!opts.httpJsonFn || opts.cfgOverride?.gpuEnabled === false)) {
       const gpuCfg = loadGpuConfig(opts.cfgOverride || this.stateOverride || {});
       if (!gpuCfg.gpuEnabled) {
-        wsState.gpuBackoffUntilTs = now + 60_000;
+        this._applyWsGpuBackoff(wsState, {
+          baseMs: GPU_HARD_SKIP_BACKOFF_MS,
+          minMs: GPU_HARD_SKIP_BACKOFF_MS,
+          nowTs: now,
+        });
         return { ok: false, skipped: true, skippedGpuDisabled: true, reason: 'gpu_disabled', savedCount: 0, rejectedCount: 0 };
       }
     }
@@ -2416,7 +2556,11 @@ export class BackgroundSentinel {
         maxExternalUtilPct: SLEEP_CONSOLIDATOR_MAX_UTIL_PCT,
       });
       if (guard.throttled || (hw?.available && utilPct >= SLEEP_CONSOLIDATOR_MAX_UTIL_PCT)) {
-        wsState.gpuBackoffUntilTs = now + 60_000;
+        this._applyWsGpuBackoff(wsState, {
+          baseMs: GPU_HARD_SKIP_BACKOFF_MS,
+          minMs: GPU_HARD_SKIP_BACKOFF_MS,
+          nowTs: now,
+        });
         return {
           ok: false,
           skipped: true,
@@ -2569,9 +2713,13 @@ export class BackgroundSentinel {
         return { ok: false, aborted: true, savedCount: 0, rejectedCount: 0, error: 'aborted' };
       }
       if (!res?.ok) {
-        if (res?.throttled || res?.skippedVramCap || res?.skippedGpuDisabled) {
-          wsState.gpuBackoffUntilTs = now + 60_000;
-        }
+        const isHardSkip = Boolean(res?.throttled || res?.skippedVramCap || res?.skippedGpuDisabled);
+        this._applyWsGpuBackoff(
+          wsState,
+          isHardSkip
+            ? { baseMs: GPU_HARD_SKIP_BACKOFF_MS, minMs: GPU_HARD_SKIP_BACKOFF_MS, nowTs: now }
+            : { baseMs: GPU_ERROR_BACKOFF_BASE_MS, nowTs: now }
+        );
         return {
           ok: false,
           aborted: false,
@@ -2583,6 +2731,8 @@ export class BackgroundSentinel {
           error: res?.error || 'Sleep consolidator failed',
         };
       }
+
+      this._resetWsGpuBackoff(wsState);
 
       const saved = [];
       for (const cand of (res.candidates || []).slice(0, 3)) {
@@ -3380,13 +3530,30 @@ export class BackgroundSentinel {
               Date.now() - this.lastActivityTs >= 15_000 &&
               getMsSinceLastForegroundGpu() >= 15_000 &&
               Date.now() >= (wsState.gpuBackoffUntilTs || 0) &&
-              loadGpuConfig().gpuEnabled
+              loadGpuConfig(this.stateOverride || {}).gpuEnabled
             ) {
-              if (!this._stopped && cfg.sentinelSymbolCards && wsState.symbolCardsDirty) {
-                const cardsRes = await this.runIdleSymbolCardsPass(wsState.absRoot, this.ramEngineRef, { maxFiles: 2 });
-                if (cardsRes?.throttled || cardsRes?.skippedVramCap || cardsRes?.skippedGpuDisabled) {
-                  wsState.gpuBackoffUntilTs = Date.now() + 60_000;
+              const maybeApplyDaemonGpuBackoff = (res) => {
+                if (!res || res.aborted || res.skippedP0Lease) return;
+                const isHardSkip = Boolean(res.throttled || res.skippedVramCap || res.skippedGpuDisabled);
+                const isNonSkippedFailure = !res.skipped && res.ok === false;
+                if ((isHardSkip || isNonSkippedFailure) && Date.now() >= (wsState.gpuBackoffUntilTs || 0)) {
+                  this._applyWsGpuBackoff(
+                    wsState,
+                    isHardSkip
+                      ? { baseMs: GPU_HARD_SKIP_BACKOFF_MS, minMs: GPU_HARD_SKIP_BACKOFF_MS }
+                      : { baseMs: GPU_ERROR_BACKOFF_BASE_MS }
+                  );
                 }
+              };
+
+              if (
+                !this._stopped &&
+                cfg.sentinelSymbolCards &&
+                wsState.symbolCardsDirty &&
+                Date.now() >= (wsState.symbolCardsCooldownUntilTs || 0)
+              ) {
+                const cardsRes = await this.runIdleSymbolCardsPass(wsState.absRoot, this.ramEngineRef, { maxFiles: 2 });
+                maybeApplyDaemonGpuBackoff(cardsRes);
               }
               if (
                 !this._stopped &&
@@ -3397,9 +3564,7 @@ export class BackgroundSentinel {
                 wsState.bugBotDirty
               ) {
                 const bbRes = await this.runIdleLocalBugBotPass(wsState.absRoot, this.ramEngineRef);
-                if (bbRes?.throttled || bbRes?.skippedVramCap || bbRes?.skippedGpuDisabled) {
-                  wsState.gpuBackoffUntilTs = Date.now() + 60_000;
-                }
+                maybeApplyDaemonGpuBackoff(bbRes);
               }
               if (
                 !this._stopped &&
@@ -3409,9 +3574,7 @@ export class BackgroundSentinel {
                 cfg.sentinelSleepConsolidator
               ) {
                 const sleepRes = await this.runIdleSleepConsolidatorPass(wsState.absRoot, this.ramEngineRef);
-                if (sleepRes?.throttled || sleepRes?.skippedVramCap || sleepRes?.skippedGpuDisabled) {
-                  wsState.gpuBackoffUntilTs = Date.now() + 60_000;
-                }
+                maybeApplyDaemonGpuBackoff(sleepRes);
               }
             }
 
