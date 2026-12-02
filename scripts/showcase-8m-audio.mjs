@@ -185,6 +185,10 @@ export async function synthesizeAllShowcaseVoices(cacheDir, rawOpts = {}) {
   const apiKey = higgsCfg.provider === 'edge' ? '' : resolveGeminiApiKey(options.apiKey);
   const voiceId = 'ru-ru-concierge-1';
 
+  if (higgsCfg.provider === 'gemini' && !apiKey) {
+    throw new Error('Gemini TTS requested (provider="gemini"), but GEMINI_API_KEY is missing');
+  }
+
   if (apiKey) {
     const absCacheDir = path.resolve(cacheDir);
     for (const sc of scenes) {
@@ -214,12 +218,19 @@ export async function synthesizeAllShowcaseVoices(cacheDir, rawOpts = {}) {
 
         if (!forceRefresh && fs.existsSync(wavPath) && fs.existsSync(metaPath)) {
           try {
-            const cached = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-            if (cached?.durationSec > 0 && Array.isArray(cached.words)) {
-              results.push({ ...cached, audioPath: wavPath, cached: true });
-              continue;
+            const wavStat = fs.statSync(wavPath);
+            if (wavStat.size > 44) {
+              const cached = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+              if (Number.isFinite(cached?.durationSec) && cached.durationSec > 0 && Array.isArray(cached.words)) {
+                results.push({ ...cached, audioPath: wavPath, cached: true });
+                continue;
+              }
             }
           } catch {}
+        }
+
+        if (forceRefresh && fs.existsSync(metaPath)) {
+          try { fs.unlinkSync(metaPath); } catch {}
         }
 
         if (uncachedCalls > 0 && fetchImpl === fetch) await sleep(1100);
@@ -289,7 +300,14 @@ export async function synthesizeAllShowcaseVoices(cacheDir, rawOpts = {}) {
           wordTimingSource: tr.source,
           words: tr.words,
         };
-        fs.writeFileSync(metaPath, JSON.stringify(rec, null, 2), 'utf8');
+        const tmpMeta = `${metaPath}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}.json`;
+        try {
+          fs.writeFileSync(tmpMeta, JSON.stringify(rec, null, 2), 'utf8');
+          fs.renameSync(tmpMeta, metaPath);
+        } catch (err) {
+          try { fs.unlinkSync(tmpMeta); } catch {}
+          throw err;
+        }
         results.push({ ...rec, cached: false });
         if ((i + 1) % 6 === 0 || i === scenes.length - 1) {
           console.log(`      Озвучено Gemini TTS: ${i + 1}/${scenes.length} сцен`);
@@ -297,6 +315,7 @@ export async function synthesizeAllShowcaseVoices(cacheDir, rawOpts = {}) {
       }
       return { engine: 'gemini-3.8-flash-tts', voiceId, segments: results };
     } catch (err) {
+      if (higgsCfg.provider === 'gemini') throw err;
       console.warn(`[TTS] Переключение всей озвучки на Edge Neural TTS v2 (${err.message})`);
     }
   }
@@ -353,18 +372,37 @@ export function buildShowcaseTimeline(voiceSegments, scenesSpec = SCENES_SPEC) {
     const prevSpec = i > 0 ? activeSpecs[i - 1] : null;
     const isNewChapter = !prevSpec || prevSpec.chapterIndex !== spec.chapterIndex;
 
-    const words = Array.isArray(tts?.words) ? tts.words : [];
+    const toFiniteNum = (v) => (v !== null && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v)) ? Number(v) : null);
+    const words = Array.isArray(tts?.words) ? tts.words.filter((w) => w && typeof w === 'object') : [];
+    const finiteOffsetWords = words.filter((w) => toFiniteNum(w.offsetMs) !== null);
     const hasPcm = Number.isFinite(tts?.speechStartMs) && Number.isFinite(tts?.speechEndMs) && tts.speechEndMs > tts.speechStartMs;
-    const rawStartMs = hasPcm ? tts.speechStartMs : (words[0]?.offsetMs ?? 0);
-    const rawEndMs = hasPcm
-      ? tts.speechEndMs
-      : (words.length > 0 ? words[words.length - 1].offsetMs + (words[words.length - 1].durationMs || 180) : Math.round((tts?.durationSec || 15) * 1000));
+    const fallbackDurSec = Number.isFinite(tts?.durationSec) && tts.durationSec > 0 ? tts.durationSec : 15;
+    const fallbackEndMs = Math.round(fallbackDurSec * 1000);
+    let rawStartMs = 0;
+    let rawEndMs = fallbackEndMs;
+    if (hasPcm) {
+      rawStartMs = tts.speechStartMs;
+      rawEndMs = tts.speechEndMs;
+    } else if (finiteOffsetWords.length > 0) {
+      const firstOff = toFiniteNum(finiteOffsetWords[0].offsetMs);
+      const lastWord = finiteOffsetWords[finiteOffsetWords.length - 1];
+      const lastOff = toFiniteNum(lastWord.offsetMs);
+      const lastDurRaw = toFiniteNum(lastWord.durationMs);
+      const lastDur = lastDurRaw !== null && lastDurRaw > 0 ? lastDurRaw : 180;
+      rawStartMs = firstOff;
+      rawEndMs = lastOff + lastDur;
+    }
+    if (!Number.isFinite(rawStartMs)) rawStartMs = 0;
+    if (!Number.isFinite(rawEndMs) || rawEndMs <= 0) rawEndMs = fallbackEndMs;
 
-    const maxDurSec = Number.isFinite(tts.durationSec) && tts.durationSec > 0
+    const rawMaxDurSec = Number.isFinite(tts.durationSec) && tts.durationSec > 0
       ? tts.durationSec
       : Math.max(0.2, rawEndMs / 1000);
-    let trimStartSec = Math.max(0, (rawStartMs - 40) / 1000);
-    let trimEndSec = Math.min(maxDurSec, (rawEndMs + 130) / 1000);
+    const maxDurSec = Number.isFinite(rawMaxDurSec) && rawMaxDurSec > 0 ? rawMaxDurSec : 15;
+    let trimStartSec = Number.isFinite(rawStartMs) ? Math.max(0, (rawStartMs - 40) / 1000) : 0;
+    let trimEndSec = Number.isFinite(rawEndMs) ? Math.min(maxDurSec, (rawEndMs + 130) / 1000) : maxDurSec;
+    if (!Number.isFinite(trimStartSec)) trimStartSec = 0;
+    if (!Number.isFinite(trimEndSec)) trimEndSec = maxDurSec;
     const minTrimGap = Math.min(0.1, maxDurSec * 0.5);
     if (trimStartSec > maxDurSec - minTrimGap) {
       trimStartSec = Math.max(0, maxDurSec - minTrimGap);
@@ -384,12 +422,18 @@ export function buildShowcaseTimeline(voiceSegments, scenesSpec = SCENES_SPEC) {
     const voiceEndSec = Number((voiceStartSec + speechDurSec).toFixed(3));
     const sceneEndSec = Number((voiceEndSec + tail).toFixed(3));
     const trimStartMs = Math.round(trimStartSec * 1000);
+    const speechSpanMs = Math.max(200, Math.round(speechDurSec * 1000));
 
-    const alignedWords = words.map((w) => ({
-      text: w.text,
-      offsetMs: Math.max(0, Math.round(w.offsetMs - trimStartMs)),
-      durationMs: Math.max(70, Math.round(w.durationMs || 180)),
-    }));
+    const alignedWords = words.map((w, wi) => {
+      const offRaw = toFiniteNum(w.offsetMs);
+      const fallbackOff = words.length > 1 ? Math.round((wi / words.length) * speechSpanMs) : 0;
+      const durRaw = toFiniteNum(w.durationMs);
+      return {
+        text: w.text,
+        offsetMs: offRaw !== null ? Math.max(0, Math.round(offRaw - trimStartMs)) : fallbackOff,
+        durationMs: Math.max(70, Math.round(durRaw !== null && durRaw > 0 ? durRaw : 180)),
+      };
+    });
 
     scenes.push({
       ...spec,
@@ -486,18 +530,18 @@ export function buildCompactSubtitles(alignedScenes) {
         gStartMs = voiceStartMs + Math.round(frac0 * voiceSpanMs);
         gEndMs = voiceStartMs + Math.round(frac1 * voiceSpanMs);
       }
-      if (prevGroupStartMs >= 0 && gStartMs <= prevGroupStartMs) {
+      if (prevGroupStartMs >= 0 && gStartMs < prevGroupStartMs + 140) {
         gStartMs = prevGroupStartMs + 160;
       }
       if (gEndMs <= gStartMs + 220) gEndMs = gStartMs + 280;
-      prevGroupStartMs = gStartMs;
 
       let cueStartMs = Math.max(0, gStartMs - 40);
-      if (cues.length > 0 && cueStartMs <= cues[cues.length - 1].startMs) {
+      if (cues.length > 0 && cueStartMs < cues[cues.length - 1].startMs + 140) {
         cueStartMs = cues[cues.length - 1].startMs + 140;
         gStartMs = Math.max(gStartMs, cueStartMs);
         if (gEndMs <= gStartMs + 220) gEndMs = gStartMs + 280;
       }
+      prevGroupStartMs = gStartMs;
 
       const wordItems = grpWords.map((w, wi) => {
         const ws = gStartMs + Math.round((wi / grpWords.length) * (gEndMs - gStartMs));
@@ -518,13 +562,24 @@ export function buildCompactSubtitles(alignedScenes) {
   for (let i = 0; i < cues.length - 1; i++) {
     if (cues[i].endMs > cues[i + 1].startMs - 20) {
       cues[i].endMs = Math.max(cues[i].startMs + 120, cues[i + 1].startMs - 20);
+      const cue = cues[i];
+      if (Array.isArray(cue.words) && cue.words.length > 0 && cue.words[cue.words.length - 1].endMs > cue.endMs) {
+        const baseStart = Math.min(Math.max(cue.startMs, cue.words[0].startMs), cue.endMs);
+        const span = Math.max(0, cue.endMs - baseStart);
+        const wCount = cue.words.length;
+        cue.words = cue.words.map((w, wi) => {
+          const ws = Math.min(cue.endMs, Math.max(cue.startMs, baseStart + Math.round((wi / wCount) * span)));
+          const we = Math.min(cue.endMs, Math.max(ws, baseStart + Math.round(((wi + 1) / wCount) * span)));
+          return { ...w, startMs: ws, endMs: we };
+        });
+      }
     }
   }
   return cues;
 }
 
 function fmtSrtTime(ms) {
-  const safe = Math.max(0, Math.round(ms));
+  const safe = Number.isFinite(Number(ms)) ? Math.max(0, Math.round(Number(ms))) : 0;
   const h = Math.floor(safe / 3600000);
   const m = Math.floor((safe % 3600000) / 60000);
   const s = Math.floor((safe % 60000) / 1000);
@@ -698,8 +753,24 @@ export function buildShowcaseMasterAudio({ timeline, sfxCues, sfxCacheDir = '', 
     'aresample=48000',
   ];
 
+  const absTmpDir = path.resolve(tmpDir);
+  const validatedCleanWavs = [];
   for (const sc of timeline.scenes) {
-    const cleanWav = path.join(tmpDir, `${sc.id}-48k.wav`);
+    const scId = String(sc?.id || '').trim();
+    if (!scId || scId === '.' || scId === '..' || /[<>:"/\\|?*\x00-\x1f]/.test(scId)) {
+      throw new Error(`Invalid showcase scene id: "${sc?.id}"`);
+    }
+    const cleanWav = path.resolve(absTmpDir, `${scId}-48k.wav`);
+    const relCleanWav = path.relative(absTmpDir, cleanWav);
+    if (!relCleanWav || relCleanWav.startsWith('..') || path.isAbsolute(relCleanWav) || relCleanWav.includes(path.sep)) {
+      throw new Error(`Showcase scene id escapes tmpDir: "${scId}"`);
+    }
+    validatedCleanWavs.push(cleanWav);
+  }
+
+  for (let si = 0; si < timeline.scenes.length; si++) {
+    const sc = timeline.scenes[si];
+    const cleanWav = validatedCleanWavs[si];
     const safeTrimStart = Math.max(0, Number(sc.trimStartSec) || 0);
     const safeTrimEnd = Math.max(safeTrimStart + 0.05, Number(sc.trimEndSec) || (safeTrimStart + 0.05));
     const trimDur = Math.max(0.4, safeTrimEnd - safeTrimStart);
