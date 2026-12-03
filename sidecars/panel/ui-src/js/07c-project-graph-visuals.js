@@ -505,11 +505,13 @@
         pgState.semanticScores = map;
         if (map.size > 0 && data.matches && data.matches[0]) {
           const topFile = data.matches[0].file;
-          if (pgState.nodeById.has(topFile)) {
+          if (pgState.nodeById && pgState.nodeById.has(topFile)) {
             const hitNode = pgState.nodeById.get(topFile);
             pgState.selectedNodeId = hitNode.id;
+            if (pgState.lens === 'blast') pgState.blastUseGitDiff = false;
             pgState.camX = hitNode.x;
             pgState.camY = hitNode.y;
+            if (typeof pgRefreshLensState === 'function') pgRefreshLensState();
           }
         }
         if (typeof pgRenderLegendExtra === 'function') pgRenderLegendExtra();

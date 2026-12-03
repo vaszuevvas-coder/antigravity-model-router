@@ -125,6 +125,19 @@
             edgeSet.add(chain[i] + '->' + chain[i + 1]);
           }
         }
+        if (pgState.graphData && pgState.graphData.isMacro && nodeSet.size > 0) {
+          const subMap = pgResolveMacroProjectionMap();
+          for (let i = 0; i < chain.length; i++) {
+            const sk = subMap.get(chain[i]);
+            if (sk) nodeSet.add('folder:' + sk);
+            if (i + 1 < chain.length) {
+              const tKey = subMap.get(chain[i + 1]);
+              if (sk && tKey && sk !== tKey) {
+                edgeSet.add('folder:' + sk + '->folder:' + tKey);
+              }
+            }
+          }
+        }
       }
       pgState.activeCycleNodeSet = nodeSet;
       pgState.activeCycleEdgeSet = edgeSet;
@@ -588,6 +601,9 @@
         pgState.activeClusterId = '';
         const emptyEl = typeof document !== 'undefined' ? document.getElementById('pgEmptyState') : null;
         if (emptyEl) emptyEl.style.display = 'none';
+        if (targetFile) {
+          pgState.selectedNodeId = targetFile;
+        }
         pgHydrateSimulation(pgState.rawGraphData);
         if (targetFile && pgState.nodeById && pgState.nodeById.has(targetFile)) {
           pgState.selectedNodeId = targetFile;
@@ -595,8 +611,15 @@
         return true;
       }
       if (pgState.viewLevel === 'folders' && pgState.mode === 'global' && !pgState.drillFolder && pgState.rawGraphData) {
+        const targetFile = preservedFileId || (pgState.selectedNodeId ? pgResolveFileTargetFromNode(pgState.selectedNodeId) : '');
         pgState.viewLevel = 'files';
+        if (targetFile) {
+          pgState.selectedNodeId = targetFile;
+        }
         pgHydrateSimulation(pgState.rawGraphData);
+        if (targetFile && pgState.nodeById && pgState.nodeById.has(targetFile)) {
+          pgState.selectedNodeId = targetFile;
+        }
         return true;
       }
       return false;
@@ -625,32 +648,21 @@
       } else if (valid === 'cycles') {
         if (pgState.viewLevel === 'symbols' && pgState.rawGraphData) {
           pgEnsureFileLevelForLens();
-          return;
-        }
-        if (pgState.viewLevel === 'folders' && pgState.mode === 'global' && !pgState.drillFolder && pgState.cycles.length > 0 && pgState.rawGraphData) {
-          pgState.viewLevel = 'files';
-          pgHydrateSimulation(pgState.rawGraphData);
-          return;
+        } else if (pgState.viewLevel === 'folders' && pgState.mode === 'global' && !pgState.drillFolder && pgState.cycles.length > 0 && pgState.rawGraphData) {
+          pgEnsureFileLevelForLens();
         }
       } else if (valid === 'path') {
         const resolved = pgState.selectedNodeId ? pgResolveFileTargetFromNode(pgState.selectedNodeId) : (pgState.symbolFile || '');
-        if (pgState.viewLevel === 'symbols' && pgState.rawGraphData) {
+        if (
+          (pgState.viewLevel === 'symbols' || (pgState.viewLevel === 'folders' && pgState.mode === 'global' && !pgState.drillFolder)) &&
+          pgState.rawGraphData
+        ) {
           pgEnsureFileLevelForLens(resolved);
-          if (resolved && !pgState.pathFrom) pgState.pathFrom = resolved;
+          const resolvedInGraph = resolved && (!pgState.nodeById || pgState.nodeById.size === 0 || pgState.nodeById.has(resolved));
+          const nextStart = resolvedInGraph ? resolved : (pgState.selectedNodeId ? pgResolveFileTargetFromNode(pgState.selectedNodeId) : resolved);
+          if (nextStart && !pgState.pathFrom) pgState.pathFrom = nextStart;
           pgRefreshLensState();
           pgRenderToolbarAndStats();
-          pgRenderInspector();
-          pgStartLoop();
-          return;
-        }
-        if (pgState.viewLevel === 'folders' && pgState.mode === 'global' && !pgState.drillFolder && pgState.rawGraphData) {
-          pgState.viewLevel = 'files';
-          pgHydrateSimulation(pgState.rawGraphData);
-          if (pgState.selectedNodeId && !pgState.pathFrom) {
-            const folderResolved = pgResolveFileTargetFromNode(pgState.selectedNodeId);
-            if (folderResolved) pgState.pathFrom = folderResolved;
-          }
-          pgRefreshLensState();
           pgRenderInspector();
           pgStartLoop();
           return;
@@ -682,17 +694,62 @@
       const parsed = Number(idxArg);
       const nextIdx = Number.isFinite(parsed) && parsed >= 0 && parsed < pgState.cycles.length ? parsed : -1;
       pgState.activeCycleIdx = (pgState.activeCycleIdx === nextIdx) ? -1 : nextIdx;
-      pgRebuildActiveCycleSubsets();
       if (pgState.activeCycleIdx >= 0) {
         const chain = pgState.cycles[pgState.activeCycleIdx];
-        if (Array.isArray(chain) && chain.length > 0) {
-          const firstNode = pgState.nodeById.get(chain[0]);
+        const firstId = Array.isArray(chain) && chain.length > 0 ? chain[0] : '';
+        const isSymbols = pgState.viewLevel === 'symbols';
+        const isMacro = Boolean(pgState.graphData && pgState.graphData.isMacro);
+        const isDrilled = Boolean(pgState.drillFolder);
+        let shouldSwitchToFiles = false;
+        if (Array.isArray(chain) && chain.length > 0 && pgState.rawGraphData && (isSymbols || isMacro || isDrilled)) {
+          const rawNodes = Array.isArray(pgState.rawGraphData.nodes) ? pgState.rawGraphData.nodes : [];
+          const missingIds = chain.filter(function (fid) {
+            return !pgState.nodeById || !pgState.nodeById.has(fid);
+          });
+          if (missingIds.length > 0) {
+            shouldSwitchToFiles = isSymbols || isMacro || rawNodes.some(function (rn) {
+              return missingIds.indexOf(rn.id) !== -1;
+            });
+          }
+        }
+        if (shouldSwitchToFiles) {
+          if (isSymbols) {
+            pgState.symbolSeq = (pgState.symbolSeq || 0) + 1;
+            pgState.symbolLoading = false;
+            pgState._pendingSymbolTarget = '';
+            pgState.symbolFile = '';
+            pgState.symbolGraphData = null;
+          }
+          pgState.drillFolder = '';
+          pgState.viewLevel = 'files';
+          if (firstId) pgState.selectedNodeId = firstId;
+          pgHydrateSimulation(pgState.rawGraphData);
+          const hydratedFirst = firstId && pgState.nodeById ? pgState.nodeById.get(firstId) : null;
+          if (hydratedFirst) {
+            pgState.selectedNodeId = hydratedFirst.id;
+            pgState.camX = hydratedFirst.x;
+            pgState.camY = hydratedFirst.y;
+          }
+          pgRebuildActiveCycleSubsets();
+          pgRenderInspector();
+          pgStartLoop();
+          return;
+        }
+        pgRebuildActiveCycleSubsets();
+        if (firstId) {
+          let firstNode = pgState.nodeById ? pgState.nodeById.get(firstId) : null;
+          if (!firstNode && isMacro && pgState.nodeById) {
+            const sk = pgResolveMacroProjectionMap().get(firstId);
+            if (sk) firstNode = pgState.nodeById.get('folder:' + sk) || null;
+          }
           if (firstNode) {
             pgState.selectedNodeId = firstNode.id;
             pgState.camX = firstNode.x;
             pgState.camY = firstNode.y;
           }
         }
+      } else {
+        pgRebuildActiveCycleSubsets();
       }
       pgRenderInspector();
       pgStartLoop();
