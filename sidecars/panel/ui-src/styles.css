@@ -13178,6 +13178,71 @@
       color: var(--status-err);
     }
 
+    .ag-ticker-epoch-pill {
+      position: relative;
+      overflow: hidden;
+      flex: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 16px;
+      padding: 0 5px 1px;
+      border-radius: 999px;
+      border: 1px solid rgba(var(--warn-tint-rgb), 0.44);
+      background: rgba(var(--warn-tint-rgb), 0.14);
+      color: var(--c-amber-pale);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 9px;
+      font-weight: 700;
+      line-height: 1;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: filter 140ms ease, background 140ms ease, border-color 140ms ease;
+    }
+
+    .ag-ticker-epoch-pill::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      bottom: 0;
+      height: 1.5px;
+      width: var(--epoch-fill, 0%);
+      background: var(--status-warn);
+      transition: width 220ms ease;
+    }
+
+    .ag-ticker-epoch-pill:hover {
+      filter: brightness(1.16);
+    }
+
+    .ag-ticker-epoch-pill:focus-visible {
+      outline: 1.5px solid var(--accent-primary);
+      outline-offset: 1px;
+    }
+
+    .ag-ticker-epoch-pill.is-crit {
+      background: rgba(var(--err-rgb), 0.16);
+      border-color: rgba(var(--err-rgb), 0.54);
+      color: var(--c-crimson-pale);
+    }
+
+    .ag-ticker-epoch-pill.is-crit::after {
+      background: var(--status-err);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .ag-ticker-epoch-pill {
+      background: rgba(217, 119, 6, 0.12);
+      border-color: rgba(217, 119, 6, 0.42);
+      color: #92400e;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .ag-ticker-epoch-pill.is-crit {
+      background: rgba(220, 38, 38, 0.12);
+      border-color: rgba(220, 38, 38, 0.44);
+      color: #991b1b;
+    }
+
     .ag-ticker-more {
       appearance: none;
       flex: none;
@@ -17202,21 +17267,10 @@
       display: none !important;
     }
 
+    /* Epoch pill renders inline inside the active chat ticker pill (0px vertical layout shift) */
     .lg-sticky-hud #agLiveProgressWrap.has-epoch-alert .ag-progress-top-row.is-ws-switcher-hidden {
-      display: flex;
-      min-height: 20px;
-    }
-
-    .lg-sticky-hud #agLiveProgressWrap.has-epoch-alert .ws-switcher-capsule {
-      border: none;
-      background: transparent;
-      padding: 0;
-      gap: 4px;
-    }
-
-    .lg-sticky-hud #agLiveProgressWrap.has-epoch-alert .ws-epoch-seg {
-      border-radius: 999px;
-      border: 1px solid rgba(var(--warn-tint-rgb), 0.42);
+      display: none;
+      min-height: 0;
     }
 
     .lg-sticky-hud > .lg-header-top {
@@ -17236,9 +17290,9 @@
       margin-top: 0;
     }
 
-    /* Collapse sticky progress strip cleanly to 0px when idle (or on Tasks tab) and no epoch alert */
-    .lg-sticky-hud #agLiveProgressWrap:not(.has-active-ticker):not(.has-epoch-alert),
-    body[data-full-tab="tasks"] .lg-sticky-hud #agLiveProgressWrap:not(.has-epoch-alert) {
+    /* Collapse sticky progress strip cleanly to 0px when idle (or on Tasks tab) — zero shift even on epoch alert */
+    .lg-sticky-hud #agLiveProgressWrap:not(.has-active-ticker),
+    body[data-full-tab="tasks"] .lg-sticky-hud #agLiveProgressWrap {
       padding: 0 !important;
       margin: 0 !important;
       min-height: 0 !important;

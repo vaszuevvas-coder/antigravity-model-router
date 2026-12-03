@@ -1098,6 +1098,9 @@
       if (liveWrapForEpoch) {
         liveWrapForEpoch.classList.toggle('has-epoch-alert', fill >= 70);
       }
+      if (typeof refreshHeaderTickerEpochBadge === 'function') {
+        refreshHeaderTickerEpochBadge();
+      }
       if (_lastTelemetrySnapshot && _lastTelemetrySnapshot.activeChat && _lastTelemetrySnapshot.activeChat.steps > 0) {
         const summaryEl = document.getElementById('allChatsSummaryLabel');
         if (summaryEl) {
@@ -4890,6 +4893,13 @@
         if (wsCapsule && wsCapsule.classList) {
           wsCapsule.classList.remove('has-epoch');
         }
+        const liveWrapForEpoch = document.getElementById('agLiveProgressWrap');
+        if (liveWrapForEpoch && liveWrapForEpoch.classList) {
+          liveWrapForEpoch.classList.remove('has-epoch-alert');
+        }
+      }
+      if (typeof refreshHeaderTickerEpochBadge === 'function') {
+        refreshHeaderTickerEpochBadge();
       }
       _lastAgentShieldData = null;
       _lastProjectInstinctsData = null;

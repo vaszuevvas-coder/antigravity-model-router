@@ -3404,6 +3404,45 @@ test('12. Phase 2 Variant C: Left mini-rail, embedded Sticky Progress, native Un
     assert.equal(tickerAndTasksCheck.idleSnap.recentSecDisplay, 'flex');
     assert.equal(tickerAndTasksCheck.idleSnap.recentBodyDisplay, 'flex');
 
+    // Inline Epoch pill renders inside the matching active chat ticker pill (0px vertical shift)
+    const tickerEpochCheck = await vm.runInContext(`(() => {
+      setPanelFullTab('cockpit', { silent: true });
+      renderCompaction({ epoch: 1, fillPercent: 87, thresholdTokens: 120000, lastPromptTokens: 104400, conversationId: 'chat-epoch-2__deadbeef' });
+      renderTaskProgressAndHud({
+        status: 'running',
+        projectName: 'demo',
+        activeChats: [
+          { conversationId: 'chat-epoch-1', status: 'running', topicLabel: '1', percent: 67 },
+          { conversationId: 'chat-epoch-2', status: 'running', topicLabel: 'Ollama', percent: 34 },
+        ],
+      });
+      const ticker = document.getElementById('agHeaderTaskTicker');
+      const pills = ticker ? Array.from(ticker.querySelectorAll('.ag-ticker-pill')) : [];
+      const ep0 = pills[0] ? pills[0].querySelector('.ag-ticker-epoch-pill') : null;
+      const ep1 = pills[1] ? pills[1].querySelector('.ag-ticker-epoch-pill') : null;
+      const beforeClick = {
+        ep0Exists: Boolean(ep0),
+        ep1Text: ep1 ? ep1.textContent.trim() : '',
+        ep1Warn: Boolean(ep1 && ep1.classList.contains('is-warn')),
+        ep1Action: ep1 ? ep1.getAttribute('data-action') : '',
+        ep1Arg: ep1 ? ep1.getAttribute('data-arg') : '',
+      };
+      if (ep1) ep1.click();
+      const tabAfterEpochClick = document.body.getAttribute('data-full-tab');
+      renderCompaction({ epoch: 0, fillPercent: 20, thresholdTokens: 120000, lastPromptTokens: 24000, conversationId: 'chat-epoch-2' });
+      const epAfterDrop = ticker ? ticker.querySelector('.ag-ticker-epoch-pill') : null;
+      renderTaskProgressAndHud({ status: 'idle', projectName: 'demo', activeChats: [] });
+      setPanelFullTab('cockpit', { silent: true });
+      return { beforeClick, tabAfterEpochClick, epAfterDropExists: Boolean(epAfterDrop) };
+    })()`, dom.ctx);
+    assert.equal(tickerEpochCheck.beforeClick.ep0Exists, false, 'Epoch pill must attach only to matching conversationId chat pill');
+    assert.equal(tickerEpochCheck.beforeClick.ep1Text, 'Эпоха 87%');
+    assert.equal(tickerEpochCheck.beforeClick.ep1Warn, true);
+    assert.equal(tickerEpochCheck.beforeClick.ep1Action, 'jumpToPanelSection');
+    assert.equal(tickerEpochCheck.beforeClick.ep1Arg, 'memoryContextCard');
+    assert.equal(tickerEpochCheck.tabAfterEpochClick, 'memory', 'Clicking inline epoch pill must open Memory tab');
+    assert.equal(tickerEpochCheck.epAfterDropExists, false, 'Inline epoch pill must disappear when fill < 70%');
+
     // Guard Dock lives inside Bugs tab (.window-body, 0px sticky header shift) & left-rail Unified Preset Bar; drag handles & collapse buttons removed across all cards
     assert.equal(dom.doc.getElementById('fullGuardRailWrap').closest('#lgStickyHud'), null);
     assert.ok(dom.doc.getElementById('fullGuardRailWrap').closest('.window-body'));

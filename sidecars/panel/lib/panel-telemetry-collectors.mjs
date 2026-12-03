@@ -380,7 +380,9 @@ export async function safeCheckCompaction(thresholdTokens = 120000, telemetry = 
         thresholdTokens: thresh,
         readOnly: true,
       });
-      if (res) return res;
+      if (res) {
+        return { ...res, conversationId: activeConvoId || res.conversationId || '' };
+      }
     }
   } catch (err) {
     console.warn('Ошибка checkHistoryCompaction:', err?.message || err);
@@ -397,6 +399,7 @@ export async function safeCheckCompaction(thresholdTokens = 120000, telemetry = 
     lastPromptTokens: promptTokens,
     thresholdTokens: thresh,
     fillPercent: fill,
+    conversationId: activeConvoId,
   };
 }
 

@@ -529,8 +529,49 @@
       if (typeof scheduleCategoryScrollFadeSync === 'function') scheduleCategoryScrollFadeSync();
     }
 
+    let _agLastTickerChats = [];
+    let _agLastTickerProjName = '';
+
+    function normalizeTickerEpochCid(rawCid) {
+      return String(rawCid || '').trim().replace(/__[0-9a-f]{6,16}$/i, '').toLowerCase();
+    }
+
+    function resolveTickerEpochBadgeMeta() {
+      const comp = typeof _lastCompactionSnapshot !== 'undefined' ? _lastCompactionSnapshot : null;
+      if (!comp || typeof comp !== 'object') return null;
+      const fill = Math.max(0, Math.min(100, Math.round(comp.fillPercent !== undefined ? comp.fillPercent : 0)));
+      if (fill < 70) return null;
+      const epoch = Number(comp.epoch !== undefined ? comp.epoch : 0);
+      const fallbackThresh = (typeof currentState !== 'undefined' && currentState && Number(currentState.compactionTokenThreshold)) || 120000;
+      const effectiveThresh = Number(comp.thresholdTokens) > 0 ? Number(comp.thresholdTokens) : fallbackThresh;
+      const threshK = typeof formatK === 'function' ? formatK(effectiveThresh) : (Math.round(effectiveThresh / 1000) + 'k');
+      const totalTok = Number(comp.lastPromptTokens ? comp.lastPromptTokens : 0);
+      const totalSuffix = epoch > 0 && totalTok > 0 && typeof formatK === 'function'
+        ? (L(' (всего ', ' (total ') + formatK(totalTok) + ')')
+        : '';
+      const rawCid = comp.conversationId || comp.convoId ||
+        (typeof _lastTelemetrySnapshot !== 'undefined' && _lastTelemetrySnapshot && _lastTelemetrySnapshot.activeChat && _lastTelemetrySnapshot.activeChat.convoId) || '';
+      return {
+        fill: fill,
+        isCrit: fill >= 90,
+        targetCid: normalizeTickerEpochCid(rawCid),
+        label: L('Эпоха ', 'Epoch ') + fill + '%',
+        tip: L(
+          'Контекст эпохи #' + epoch + ': ' + fill + '% от ' + threshK + totalSuffix + ' — нажмите, чтобы открыть настройки порога сжатия',
+          'Epoch #' + epoch + ' context: ' + fill + '% of ' + threshK + totalSuffix + ' — click to open compaction settings'
+        ),
+      };
+    }
+
+    function refreshHeaderTickerEpochBadge() {
+      if (!Array.isArray(_agLastTickerChats) || _agLastTickerChats.length === 0) return;
+      renderSidebarTasksBadgeAndTicker(_agLastTickerChats, _agLastTickerProjName);
+    }
+
     function renderSidebarTasksBadgeAndTicker(chats, projName) {
       const list = Array.isArray(chats) ? chats : [];
+      _agLastTickerChats = list;
+      _agLastTickerProjName = projName || '';
       const activeChats = list.filter(function (c) {
         return c && c.status !== 'completed' && c.status !== 'idle';
       });
@@ -599,6 +640,16 @@
       });
       const shown = prioritized.slice(0, 3);
       const overflow = Math.max(0, prioritized.length - shown.length);
+      const epochBadge = resolveTickerEpochBadgeMeta();
+      let epochTargetIdx = -1;
+      if (epochBadge && shown.length > 0) {
+        if (epochBadge.targetCid) {
+          epochTargetIdx = shown.findIndex(function (c) {
+            return normalizeTickerEpochCid(c && c.conversationId) === epochBadge.targetCid;
+          });
+        }
+        if (epochTargetIdx < 0) epochTargetIdx = 0;
+      }
 
       const parts = shown.map(function (c, idx) {
         const cid = String(c.conversationId || ('chat-' + idx));
@@ -614,9 +665,18 @@
         const cProj = (c.isUnscopedChat || !c.workspaceRoot) ? '' : String(c.projectName || projName || '').trim();
         const tip = (cProj ? (cProj + ' · ') : '') + chatNum + ': ' + shortLabel + ' (' + (isWait ? L('ждёт ответа', 'waiting for answer') : (pct + '%')) + ')' +
           L(' — нажмите, чтобы открыть вкладку «Задачи»', ' — click to open Tasks tab');
+        const epochHtml = (epochBadge && idx === epochTargetIdx)
+          ? ('<span class="ag-ticker-epoch-pill ' + (epochBadge.isCrit ? 'is-crit' : 'is-warn') + '"' +
+              ' data-action="jumpToPanelSection" data-arg="memoryContextCard" role="button" tabindex="0"' +
+              ' style="--epoch-fill: ' + epochBadge.fill + '%;"' +
+              ' title="' + escapeHtml(epochBadge.tip) + '" aria-label="' + escapeHtml(epochBadge.tip) + '">' +
+              escapeHtml(epochBadge.label) +
+            '</span>')
+          : '';
         return '<button type="button" class="ag-ticker-pill ' + pillTone + '" data-action="openTasksTabFromTicker" data-cid="' + escapeHtml(cid) + '" title="' + escapeHtml(tip) + '">' +
           '<span class="ag-ticker-dot" aria-hidden="true"></span>' +
           '<span class="ag-ticker-text">' + escapeHtml(shortLabel) + '</span>' +
+          epochHtml +
           '<span class="ag-ticker-pct">' + escapeHtml(pctBadge) + '</span>' +
         '</button>';
       });

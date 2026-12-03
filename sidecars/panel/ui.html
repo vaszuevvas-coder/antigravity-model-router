@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-SVmuXtOSfzjGBwETk6QMT/squhWfzwW7yOHQS0R0d+s='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-QnjIgdqM5h0QxOfkxSBmSaH6xp3FDlMuUjxRxmUFKc8='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -13189,6 +13189,71 @@
       color: var(--status-err);
     }
 
+    .ag-ticker-epoch-pill {
+      position: relative;
+      overflow: hidden;
+      flex: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 16px;
+      padding: 0 5px 1px;
+      border-radius: 999px;
+      border: 1px solid rgba(var(--warn-tint-rgb), 0.44);
+      background: rgba(var(--warn-tint-rgb), 0.14);
+      color: var(--c-amber-pale);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 9px;
+      font-weight: 700;
+      line-height: 1;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: filter 140ms ease, background 140ms ease, border-color 140ms ease;
+    }
+
+    .ag-ticker-epoch-pill::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      bottom: 0;
+      height: 1.5px;
+      width: var(--epoch-fill, 0%);
+      background: var(--status-warn);
+      transition: width 220ms ease;
+    }
+
+    .ag-ticker-epoch-pill:hover {
+      filter: brightness(1.16);
+    }
+
+    .ag-ticker-epoch-pill:focus-visible {
+      outline: 1.5px solid var(--accent-primary);
+      outline-offset: 1px;
+    }
+
+    .ag-ticker-epoch-pill.is-crit {
+      background: rgba(var(--err-rgb), 0.16);
+      border-color: rgba(var(--err-rgb), 0.54);
+      color: var(--c-crimson-pale);
+    }
+
+    .ag-ticker-epoch-pill.is-crit::after {
+      background: var(--status-err);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .ag-ticker-epoch-pill {
+      background: rgba(217, 119, 6, 0.12);
+      border-color: rgba(217, 119, 6, 0.42);
+      color: #92400e;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .ag-ticker-epoch-pill.is-crit {
+      background: rgba(220, 38, 38, 0.12);
+      border-color: rgba(220, 38, 38, 0.44);
+      color: #991b1b;
+    }
+
     .ag-ticker-more {
       appearance: none;
       flex: none;
@@ -17213,21 +17278,10 @@
       display: none !important;
     }
 
+    /* Epoch pill renders inline inside the active chat ticker pill (0px vertical layout shift) */
     .lg-sticky-hud #agLiveProgressWrap.has-epoch-alert .ag-progress-top-row.is-ws-switcher-hidden {
-      display: flex;
-      min-height: 20px;
-    }
-
-    .lg-sticky-hud #agLiveProgressWrap.has-epoch-alert .ws-switcher-capsule {
-      border: none;
-      background: transparent;
-      padding: 0;
-      gap: 4px;
-    }
-
-    .lg-sticky-hud #agLiveProgressWrap.has-epoch-alert .ws-epoch-seg {
-      border-radius: 999px;
-      border: 1px solid rgba(var(--warn-tint-rgb), 0.42);
+      display: none;
+      min-height: 0;
     }
 
     .lg-sticky-hud > .lg-header-top {
@@ -17247,9 +17301,9 @@
       margin-top: 0;
     }
 
-    /* Collapse sticky progress strip cleanly to 0px when idle (or on Tasks tab) and no epoch alert */
-    .lg-sticky-hud #agLiveProgressWrap:not(.has-active-ticker):not(.has-epoch-alert),
-    body[data-full-tab="tasks"] .lg-sticky-hud #agLiveProgressWrap:not(.has-epoch-alert) {
+    /* Collapse sticky progress strip cleanly to 0px when idle (or on Tasks tab) — zero shift even on epoch alert */
+    .lg-sticky-hud #agLiveProgressWrap:not(.has-active-ticker),
+    body[data-full-tab="tasks"] .lg-sticky-hud #agLiveProgressWrap {
       padding: 0 !important;
       margin: 0 !important;
       min-height: 0 !important;
@@ -24010,6 +24064,9 @@
       if (liveWrapForEpoch) {
         liveWrapForEpoch.classList.toggle('has-epoch-alert', fill >= 70);
       }
+      if (typeof refreshHeaderTickerEpochBadge === 'function') {
+        refreshHeaderTickerEpochBadge();
+      }
       if (_lastTelemetrySnapshot && _lastTelemetrySnapshot.activeChat && _lastTelemetrySnapshot.activeChat.steps > 0) {
         const summaryEl = document.getElementById('allChatsSummaryLabel');
         if (summaryEl) {
@@ -27802,6 +27859,13 @@
         if (wsCapsule && wsCapsule.classList) {
           wsCapsule.classList.remove('has-epoch');
         }
+        const liveWrapForEpoch = document.getElementById('agLiveProgressWrap');
+        if (liveWrapForEpoch && liveWrapForEpoch.classList) {
+          liveWrapForEpoch.classList.remove('has-epoch-alert');
+        }
+      }
+      if (typeof refreshHeaderTickerEpochBadge === 'function') {
+        refreshHeaderTickerEpochBadge();
       }
       _lastAgentShieldData = null;
       _lastProjectInstinctsData = null;
@@ -39052,8 +39116,49 @@
       if (typeof scheduleCategoryScrollFadeSync === 'function') scheduleCategoryScrollFadeSync();
     }
 
+    let _agLastTickerChats = [];
+    let _agLastTickerProjName = '';
+
+    function normalizeTickerEpochCid(rawCid) {
+      return String(rawCid || '').trim().replace(/__[0-9a-f]{6,16}$/i, '').toLowerCase();
+    }
+
+    function resolveTickerEpochBadgeMeta() {
+      const comp = typeof _lastCompactionSnapshot !== 'undefined' ? _lastCompactionSnapshot : null;
+      if (!comp || typeof comp !== 'object') return null;
+      const fill = Math.max(0, Math.min(100, Math.round(comp.fillPercent !== undefined ? comp.fillPercent : 0)));
+      if (fill < 70) return null;
+      const epoch = Number(comp.epoch !== undefined ? comp.epoch : 0);
+      const fallbackThresh = (typeof currentState !== 'undefined' && currentState && Number(currentState.compactionTokenThreshold)) || 120000;
+      const effectiveThresh = Number(comp.thresholdTokens) > 0 ? Number(comp.thresholdTokens) : fallbackThresh;
+      const threshK = typeof formatK === 'function' ? formatK(effectiveThresh) : (Math.round(effectiveThresh / 1000) + 'k');
+      const totalTok = Number(comp.lastPromptTokens ? comp.lastPromptTokens : 0);
+      const totalSuffix = epoch > 0 && totalTok > 0 && typeof formatK === 'function'
+        ? (L(' (всего ', ' (total ') + formatK(totalTok) + ')')
+        : '';
+      const rawCid = comp.conversationId || comp.convoId ||
+        (typeof _lastTelemetrySnapshot !== 'undefined' && _lastTelemetrySnapshot && _lastTelemetrySnapshot.activeChat && _lastTelemetrySnapshot.activeChat.convoId) || '';
+      return {
+        fill: fill,
+        isCrit: fill >= 90,
+        targetCid: normalizeTickerEpochCid(rawCid),
+        label: L('Эпоха ', 'Epoch ') + fill + '%',
+        tip: L(
+          'Контекст эпохи #' + epoch + ': ' + fill + '% от ' + threshK + totalSuffix + ' — нажмите, чтобы открыть настройки порога сжатия',
+          'Epoch #' + epoch + ' context: ' + fill + '% of ' + threshK + totalSuffix + ' — click to open compaction settings'
+        ),
+      };
+    }
+
+    function refreshHeaderTickerEpochBadge() {
+      if (!Array.isArray(_agLastTickerChats) || _agLastTickerChats.length === 0) return;
+      renderSidebarTasksBadgeAndTicker(_agLastTickerChats, _agLastTickerProjName);
+    }
+
     function renderSidebarTasksBadgeAndTicker(chats, projName) {
       const list = Array.isArray(chats) ? chats : [];
+      _agLastTickerChats = list;
+      _agLastTickerProjName = projName || '';
       const activeChats = list.filter(function (c) {
         return c && c.status !== 'completed' && c.status !== 'idle';
       });
@@ -39122,6 +39227,16 @@
       });
       const shown = prioritized.slice(0, 3);
       const overflow = Math.max(0, prioritized.length - shown.length);
+      const epochBadge = resolveTickerEpochBadgeMeta();
+      let epochTargetIdx = -1;
+      if (epochBadge && shown.length > 0) {
+        if (epochBadge.targetCid) {
+          epochTargetIdx = shown.findIndex(function (c) {
+            return normalizeTickerEpochCid(c && c.conversationId) === epochBadge.targetCid;
+          });
+        }
+        if (epochTargetIdx < 0) epochTargetIdx = 0;
+      }
 
       const parts = shown.map(function (c, idx) {
         const cid = String(c.conversationId || ('chat-' + idx));
@@ -39137,9 +39252,18 @@
         const cProj = (c.isUnscopedChat || !c.workspaceRoot) ? '' : String(c.projectName || projName || '').trim();
         const tip = (cProj ? (cProj + ' · ') : '') + chatNum + ': ' + shortLabel + ' (' + (isWait ? L('ждёт ответа', 'waiting for answer') : (pct + '%')) + ')' +
           L(' — нажмите, чтобы открыть вкладку «Задачи»', ' — click to open Tasks tab');
+        const epochHtml = (epochBadge && idx === epochTargetIdx)
+          ? ('<span class="ag-ticker-epoch-pill ' + (epochBadge.isCrit ? 'is-crit' : 'is-warn') + '"' +
+              ' data-action="jumpToPanelSection" data-arg="memoryContextCard" role="button" tabindex="0"' +
+              ' style="--epoch-fill: ' + epochBadge.fill + '%;"' +
+              ' title="' + escapeHtml(epochBadge.tip) + '" aria-label="' + escapeHtml(epochBadge.tip) + '">' +
+              escapeHtml(epochBadge.label) +
+            '</span>')
+          : '';
         return '<button type="button" class="ag-ticker-pill ' + pillTone + '" data-action="openTasksTabFromTicker" data-cid="' + escapeHtml(cid) + '" title="' + escapeHtml(tip) + '">' +
           '<span class="ag-ticker-dot" aria-hidden="true"></span>' +
           '<span class="ag-ticker-text">' + escapeHtml(shortLabel) + '</span>' +
+          epochHtml +
           '<span class="ag-ticker-pct">' + escapeHtml(pctBadge) + '</span>' +
         '</button>';
       });
