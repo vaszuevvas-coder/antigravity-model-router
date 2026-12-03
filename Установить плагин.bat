@@ -9,8 +9,8 @@ set "JSON_MODE=0"
 set "HELP_MODE=0"
 set "STATUS_MODE=0"
 set "UNINSTALL_MODE=0"
-set _ARGS_RAW=%*
-call :DETECT_FLAGS
+set "DRY_RUN_MODE=0"
+call :DETECT_FLAGS %*
 
 set "QUIET_BANNER=0"
 if "%JSON_MODE%"=="1" set "QUIET_BANNER=1"
@@ -19,9 +19,15 @@ set "NO_PAUSE=0"
 if "%SILENT_MODE%"=="1" set "NO_PAUSE=1"
 if "%QUIET_BANNER%"=="1" set "NO_PAUSE=1"
 
+set "ALLOW_WINGET_INSTALL=1"
+if "%QUIET_BANNER%"=="1" set "ALLOW_WINGET_INSTALL=0"
+if "%STATUS_MODE%"=="1" set "ALLOW_WINGET_INSTALL=0"
+if "%UNINSTALL_MODE%"=="1" set "ALLOW_WINGET_INSTALL=0"
+if "%DRY_RUN_MODE%"=="1" set "ALLOW_WINGET_INSTALL=0"
+
 call :FIND_NODE
 if not defined NODE_EXE (
-  if "%QUIET_BANNER%"=="0" (
+  if "%ALLOW_WINGET_INSTALL%"=="1" (
     echo ====================================================================
     echo  Для работы плагина требуется Node.js ^(версия 22+ / LTS^).
     echo ====================================================================
@@ -84,32 +90,96 @@ endlocal
 goto :EOF
 
 :DETECT_FLAGS
-setlocal EnableDelayedExpansion
+setlocal DisableDelayedExpansion
 set "_S=0"
 set "_J=0"
 set "_H=0"
 set "_ST=0"
 set "_U=0"
-if not defined _ARGS_RAW goto :DETECT_FLAGS_DONE
-set "_BUF= !_ARGS_RAW! "
-set "_BUF=!_BUF:"= !"
-if /I not "!_BUF: --silent =!"=="!_BUF!" set "_S=1"
-if /I not "!_BUF: /S =!"=="!_BUF!" set "_S=1"
-if /I not "!_BUF: --json =!"=="!_BUF!" set "_J=1"
-if /I not "!_BUF: --help =!"=="!_BUF!" set "_H=1"
-if /I not "!_BUF: -h =!"=="!_BUF!" set "_H=1"
-if /I not "!_BUF: /? =!"=="!_BUF!" set "_H=1"
-if /I not "!_BUF: --status =!"=="!_BUF!" set "_ST=1"
-if /I not "!_BUF: --uninstall =!"=="!_BUF!" set "_U=1"
-if /I not "!_BUF: /U =!"=="!_BUF!" set "_U=1"
+set "_DR=0"
+set "_SKIP_NEXT=0"
+:DETECT_FLAGS_LOOP
+if "%~1"=="" (
+  if "%~2"=="" goto :DETECT_FLAGS_DONE
+  shift
+  goto :DETECT_FLAGS_LOOP
+)
+set "_ARG=%~1"
+setlocal EnableDelayedExpansion
+set "_NEXT_SKIP=0"
+set "_NS=!_S!"
+set "_NJ=!_J!"
+set "_NH=!_H!"
+set "_NST=!_ST!"
+set "_NU=!_U!"
+set "_NDR=!_DR!"
+if "!_SKIP_NEXT!"=="1" (
+  set "_FIRST=!_ARG:~0,1!"
+  if not "!_FIRST!"=="-" if not "!_FIRST!"=="/" (
+    for /f "tokens=1-7" %%A in ("!_NS! !_NJ! !_NH! !_NST! !_NU! !_NDR! 0") do (
+      endlocal
+      set "_S=%%A"
+      set "_J=%%B"
+      set "_H=%%C"
+      set "_ST=%%D"
+      set "_U=%%E"
+      set "_DR=%%F"
+      set "_SKIP_NEXT=%%G"
+    )
+    shift
+    goto :DETECT_FLAGS_LOOP
+  )
+)
+if /I "!_ARG!"=="--lang" (
+  set "_NEXT_SKIP=1"
+) else if /I "!_ARG!"=="--target" (
+  set "_NEXT_SKIP=1"
+) else if /I "!_ARG!"=="--silent" (
+  set "_NS=1"
+) else if /I "!_ARG!"=="/S" (
+  set "_NS=1"
+) else if /I "!_ARG!"=="--json" (
+  set "_NJ=1"
+) else if /I "!_ARG!"=="--help" (
+  set "_NH=1"
+) else if /I "!_ARG!"=="-h" (
+  set "_NH=1"
+) else if /I "!_ARG!"=="/?" (
+  set "_NH=1"
+) else if /I "!_ARG!"=="--status" (
+  set "_NST=1"
+) else if /I "!_ARG!"=="status" (
+  set "_NST=1"
+) else if /I "!_ARG!"=="--uninstall" (
+  set "_NU=1"
+) else if /I "!_ARG!"=="uninstall" (
+  set "_NU=1"
+) else if /I "!_ARG!"=="/U" (
+  set "_NU=1"
+) else if /I "!_ARG!"=="--dry-run" (
+  set "_NDR=1"
+)
+for /f "tokens=1-7" %%A in ("!_NS! !_NJ! !_NH! !_NST! !_NU! !_NDR! !_NEXT_SKIP!") do (
+  endlocal
+  set "_S=%%A"
+  set "_J=%%B"
+  set "_H=%%C"
+  set "_ST=%%D"
+  set "_U=%%E"
+  set "_DR=%%F"
+  set "_SKIP_NEXT=%%G"
+)
+shift
+goto :DETECT_FLAGS_LOOP
 :DETECT_FLAGS_DONE
-for /f "tokens=1,2,3,4,5" %%A in ("!_S! !_J! !_H! !_ST! !_U!") do (
+for /f "tokens=1-6" %%A in ("%_S% %_J% %_H% %_ST% %_U% %_DR%") do (
   endlocal
   set "SILENT_MODE=%%A"
   set "JSON_MODE=%%B"
   set "HELP_MODE=%%C"
   set "STATUS_MODE=%%D"
   set "UNINSTALL_MODE=%%E"
+  set "DRY_RUN_MODE=%%F"
 )
 goto :EOF
 
@@ -138,10 +208,23 @@ goto :EOF
 if defined NODE_EXE goto :EOF
 if "%~1"=="" goto :EOF
 if not exist "%~1" goto :EOF
+set "_NODE_CAND=%~1"
 set "_NODE_MAJOR="
-for /f "usebackq tokens=1 delims=v." %%V in (`""%~1" -v" 2^>nul`) do set "_NODE_MAJOR=%%V"
+for /f "usebackq tokens=1 delims=v." %%V in (`""%%_NODE_CAND%%" -v" 2^>nul`) do set "_NODE_MAJOR=%%V"
+set "_NODE_CAND="
 if not defined _NODE_MAJOR goto :EOF
-for /f "delims=0123456789" %%X in ("%_NODE_MAJOR%") do goto :EOF
-if %_NODE_MAJOR% GEQ 22 set "NODE_EXE=%~1"
+setlocal EnableDelayedExpansion
+for /f "delims=0123456789" %%X in ("!_NODE_MAJOR!") do (
+  endlocal
+  set "_NODE_MAJOR="
+  goto :EOF
+)
+if !_NODE_MAJOR! LSS 22 (
+  endlocal
+  set "_NODE_MAJOR="
+  goto :EOF
+)
+endlocal
+set "NODE_EXE=%~1"
 set "_NODE_MAJOR="
 goto :EOF
