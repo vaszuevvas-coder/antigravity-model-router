@@ -52,6 +52,7 @@
       '· Сам анализирует контекст и подключает навыки под задачу': '· Auto-analyzes context and activates skills for your task',
       'Стек': 'Stack',
       'Настройка': 'Setup',
+      'Задачи': 'Tasks',
       'Прогресс задач': 'Task Progress',
       'Авто · Проект': 'Auto · Project',
       'Авто': 'Auto',
@@ -728,6 +729,7 @@
       'Постоянная база на диске': 'Persistent disk DB',
       'Авто-навыки из паттернов': 'Auto-skills from patterns',
       'Рецепты побед': 'Win Recipes',
+      'Принятые': 'Promoted',
       'Кросс-репо': 'Cross-Repo',
       'Нажмите «Обновить» для просмотра накопленных паттернов.': 'Click "Update" to view learned patterns.',
       'Профиль хуков': 'Hook Profile',
@@ -1455,6 +1457,7 @@
       'Максимум защиты и скорости: Ускорение Максимум · Дозор Максимум · Хуки Строгий · Разведка Полный · Защита Параноик': 'Maximum safety & speed: Accel Max · Sentinel Max · Hooks Strict · Intel Full · Safety Paranoid',
       'Язык интерфейса, тариф Pro / Ultra и локальные ресурсы ПК (RAM, CPU, GPU)': 'Interface language, Pro / Ultra tier, and local PC resources (RAM, CPU, GPU)',
       'Режим контроля ИИ, превью дизайна UI, теневые бэкапы и Фоновый Дозор': 'AI control mode, UI design preview, shadow snapshots, and Background Sentinel',
+      'Задачи: прогресс активных чатов, шаги, субагенты, фоновые команды и история недавних задач': 'Tasks: live chat progress, steps, subagents, background tasks & recent history',
       'Умный чат: ввод промпта с автодополнением из RAM, @файлами, скриншотами и локальным RAG': 'Smart Chat: prompt input with RAM autocomplete, @files, screenshots & local RAG',
       'Поведение агента: тариф, советник/автопилот, превью дизайна A/B/C и Командный Рой': 'Agent behavior: tier, advisor/autopilot, A/B/C design preview & Agent Swarm',
       'Статистика: экономия токенов по слоям, 5-часовое окно квоты и маршрут страховки': 'Stats: per-layer token savings, 5h quota window & failover route',
@@ -1881,6 +1884,9 @@
       }
       if (typeof syncColorPaletteUi === 'function') {
         try { syncColorPaletteUi(); } catch {}
+      }
+      if (typeof syncInstinctsShowPromotedButton === 'function') {
+        try { syncInstinctsShowPromotedButton(); } catch {}
       }
       try {
         const defaultPairs = [

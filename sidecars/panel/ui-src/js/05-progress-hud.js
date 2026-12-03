@@ -10,7 +10,10 @@
     let _agRecentCompletedTasks = [];
     let _agPinnedCompletedTask = null;
     let _agRecentCompletedOpen = false;
+    let _agRecentCompletedUserOverride = null;
+    let _agRecentCompletedHadActive = false;
     let _agLastProgressPayload = null;
+    let _agLastTickerSig = '';
 
     function agCanSmoothHudMotion(el) {
       if (!el || typeof el.animate !== 'function') return false;
@@ -382,13 +385,36 @@
       return summary;
     }
 
-    function renderRecentCompletedUi(pinnedWsKey, autoOpenWsKeys) {
+    function renderRecentCompletedUi(pinnedWsKey, autoOpenWsKeys, hasActiveChats) {
+      const sectionEl = document.getElementById('agRecentCompletedSection');
       const btnEl = document.getElementById('btnRecentCompletedTasks');
       const popEl = document.getElementById('agRecentCompletedPopover');
       const listEl = document.getElementById('agRecentCompletedList');
       const visibleItems = _agRecentCompletedTasks.filter(function (item) {
         return agDoesTaskMatchWorkspaceFilter(item, pinnedWsKey, autoOpenWsKeys);
       });
+      const activeNow = Boolean(hasActiveChats);
+      if (activeNow !== _agRecentCompletedHadActive) {
+        _agRecentCompletedHadActive = activeNow;
+        _agRecentCompletedUserOverride = null;
+        if (activeNow) {
+          _agRecentCompletedOpen = false;
+        }
+      }
+      if (visibleItems.length > 0) {
+        if (_agRecentCompletedUserOverride === null) {
+          _agRecentCompletedOpen = !activeNow;
+        } else {
+          _agRecentCompletedOpen = Boolean(_agRecentCompletedUserOverride);
+        }
+      } else {
+        _agRecentCompletedOpen = false;
+        _agRecentCompletedUserOverride = null;
+      }
+      if (sectionEl) {
+        sectionEl.style.display = visibleItems.length > 0 ? 'flex' : 'none';
+        sectionEl.classList.toggle('is-open', Boolean(_agRecentCompletedOpen && visibleItems.length > 0));
+      }
       if (btnEl) {
         if (visibleItems.length > 0) {
           btnEl.style.display = 'inline-flex';
@@ -401,7 +427,6 @@
         } else {
           btnEl.style.display = 'none';
           btnEl.setAttribute('aria-expanded', 'false');
-          _agRecentCompletedOpen = false;
         }
       }
       if (popEl) {
@@ -436,8 +461,11 @@
 
     function closeRecentCompletedPopover() {
       _agRecentCompletedOpen = false;
+      _agRecentCompletedUserOverride = false;
+      const sectionEl = document.getElementById('agRecentCompletedSection');
       const btnEl = document.getElementById('btnRecentCompletedTasks');
       const popEl = document.getElementById('agRecentCompletedPopover');
+      if (sectionEl) sectionEl.classList.remove('is-open');
       if (btnEl) btnEl.setAttribute('aria-expanded', 'false');
       if (popEl) {
         popEl.style.display = 'none';
@@ -448,13 +476,147 @@
     function toggleRecentCompletedPopover(btnEl) {
       const nextOpen = !_agRecentCompletedOpen;
       _agRecentCompletedOpen = nextOpen;
+      _agRecentCompletedUserOverride = nextOpen;
+      const sectionEl = document.getElementById('agRecentCompletedSection');
       const targetBtn = btnEl || document.getElementById('btnRecentCompletedTasks');
       const popEl = document.getElementById('agRecentCompletedPopover');
+      if (sectionEl) sectionEl.classList.toggle('is-open', nextOpen);
       if (targetBtn) targetBtn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
       if (popEl) {
         popEl.style.display = nextOpen ? 'flex' : 'none';
         popEl.setAttribute('aria-hidden', nextOpen ? 'false' : 'true');
       }
+      if (typeof scheduleCategoryScrollFadeSync === 'function') scheduleCategoryScrollFadeSync();
+    }
+
+    function renderSidebarTasksBadgeAndTicker(chats, projName) {
+      const list = Array.isArray(chats) ? chats : [];
+      const activeChats = list.filter(function (c) {
+        return c && c.status !== 'completed' && c.status !== 'idle';
+      });
+      const count = activeChats.length;
+      const hasError = activeChats.some(function (c) { return c.status === 'error'; });
+      const hasWaiting = activeChats.some(function (c) { return c.status === 'waiting_user'; });
+      const tone = hasError ? 'error' : (hasWaiting ? 'warn' : 'running');
+
+      const dotEl = document.getElementById('fullTabTasksDot');
+      if (dotEl) {
+        dotEl.style.display = count > 0 ? 'inline-block' : 'none';
+        dotEl.classList.toggle('is-running', count > 0 && tone === 'running');
+        dotEl.classList.toggle('is-warn', count > 0 && tone === 'warn');
+        dotEl.classList.toggle('is-error', count > 0 && tone === 'error');
+      }
+
+      const badgeEl = document.getElementById('fullTabBadge-tasks');
+      if (badgeEl) {
+        badgeEl.textContent = count > 0 ? String(count > 99 ? '99+' : count) : '';
+        badgeEl.classList.toggle('is-visible', count > 0);
+        badgeEl.classList.toggle('is-running', count > 0 && tone === 'running');
+        badgeEl.classList.toggle('is-warn', count > 0 && tone === 'warn');
+        badgeEl.classList.toggle('is-error', count > 0 && tone === 'error');
+      }
+
+      const navBtn = document.getElementById('fullTabBtn-tasks');
+      if (navBtn) {
+        const baseTip = L(
+          'Задачи: прогресс активных чатов, шаги, субагенты, фоновые команды и история недавних задач',
+          'Tasks: live chat progress, steps, subagents, background tasks & recent history'
+        );
+        const liveTip = count > 0
+          ? (L('Активных задач: ', 'Active tasks: ') + count +
+            (hasWaiting ? L(' · ждёт ответа', ' · waiting for answer') : '') +
+            (hasError ? L(' · есть сбой', ' · error') : '') +
+            ' — ' + baseTip)
+          : baseTip;
+        if (typeof setTooltipTitle === 'function') setTooltipTitle(navBtn, liveTip);
+        else navBtn.title = liveTip;
+      }
+
+      const wrapEl = document.getElementById('agLiveProgressWrap');
+      const tickerEl = document.getElementById('agHeaderTaskTicker');
+      if (!tickerEl) return;
+
+      if (count === 0) {
+        const wasVisible = tickerEl.style.display !== 'none';
+        if (wasVisible || _agLastTickerSig !== '') {
+          _agLastTickerSig = '';
+          tickerEl.innerHTML = '';
+          tickerEl.style.display = 'none';
+          if (wrapEl) wrapEl.classList.remove('has-active-ticker');
+          if (typeof syncFullLeftRailStickyOffset === 'function') syncFullLeftRailStickyOffset();
+        }
+        return;
+      }
+
+      // Prioritize waiting_user -> error -> running so urgent chats are always in the top 3 pills
+      const prioritized = activeChats.slice().sort(function (a, b) {
+        const rank = function (c) {
+          if (c.status === 'waiting_user') return 0;
+          if (c.status === 'error') return 1;
+          return 2;
+        };
+        return rank(a) - rank(b);
+      });
+      const shown = prioritized.slice(0, 3);
+      const overflow = Math.max(0, prioritized.length - shown.length);
+
+      const parts = shown.map(function (c, idx) {
+        const cid = String(c.conversationId || ('chat-' + idx));
+        const pct = Math.max(0, Math.min(100, Math.round(Number(c.percent || 0))));
+        const isWait = c.status === 'waiting_user';
+        const isErr = c.status === 'error';
+        const pillTone = isErr ? 'is-error' : (isWait ? 'is-waiting' : 'is-running');
+        const topic = String(c.topicLabel || '').trim();
+        const stepTxt = pickText(c, 'stepTitle', 'stepTitleEn', '') || pickText(c, 'formattedText', 'formattedTextEn', '') || L('Выполняется', 'Running');
+        const shortLabel = topic || stepTxt;
+        const chatNum = pickText(c, 'chatLabel', 'chatLabelEn', '') || ('#' + (c.chatNumber || (idx + 1)));
+        const pctBadge = isWait ? '?' : (isErr ? '!' : (pct + '%'));
+        const cProj = (c.isUnscopedChat || !c.workspaceRoot) ? '' : String(c.projectName || projName || '').trim();
+        const tip = (cProj ? (cProj + ' · ') : '') + chatNum + ': ' + shortLabel + ' (' + (isWait ? L('ждёт ответа', 'waiting for answer') : (pct + '%')) + ')' +
+          L(' — нажмите, чтобы открыть вкладку «Задачи»', ' — click to open Tasks tab');
+        return '<button type="button" class="ag-ticker-pill ' + pillTone + '" data-action="openTasksTabFromTicker" data-cid="' + escapeHtml(cid) + '" title="' + escapeHtml(tip) + '">' +
+          '<span class="ag-ticker-dot" aria-hidden="true"></span>' +
+          '<span class="ag-ticker-text">' + escapeHtml(shortLabel) + '</span>' +
+          '<span class="ag-ticker-pct">' + escapeHtml(pctBadge) + '</span>' +
+        '</button>';
+      });
+
+      if (overflow > 0) {
+        const moreTip = L('Ещё активных задач: ', 'More active tasks: ') + overflow + L(' — открыть вкладку «Задачи»', ' — open Tasks tab');
+        parts.push('<button type="button" class="ag-ticker-more" data-action="openTasksTabFromTicker" title="' + escapeHtml(moreTip) + '">+' + overflow + '</button>');
+      }
+
+      const nextHtml = parts.join('');
+      const wasHidden = tickerEl.style.display === 'none';
+      if (nextHtml !== _agLastTickerSig) {
+        _agLastTickerSig = nextHtml;
+        tickerEl.innerHTML = nextHtml;
+      }
+      if (wasHidden) {
+        tickerEl.style.display = 'flex';
+        if (wrapEl) wrapEl.classList.add('has-active-ticker');
+        if (typeof syncFullLeftRailStickyOffset === 'function') syncFullLeftRailStickyOffset();
+      }
+    }
+
+    function openTasksTabFromTicker(cidArg) {
+      if (typeof setPanelFullTab === 'function') {
+        setPanelFullTab('tasks', { silent: true });
+      }
+      const cleanCid = String(cidArg || '').trim();
+      if (!cleanCid) return;
+      try {
+        const target = document.querySelector('#agActiveChatsStack .ag-chat-task-item[data-cid="' + CSS.escape(cleanCid) + '"]');
+        if (target) {
+          if (typeof target.scrollIntoView === 'function') {
+            target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          }
+          target.classList.remove('is-jump-flash');
+          void target.offsetWidth;
+          target.classList.add('is-jump-flash');
+          setTimeout(function () { target.classList.remove('is-jump-flash'); }, 900);
+        }
+      } catch {}
     }
 
     function dismissLastCompletedTask(cidArg) {
@@ -560,6 +722,7 @@
       _agRecentCompletedTasks = [];
       _agPinnedCompletedTask = null;
       closeRecentCompletedPopover();
+      _agRecentCompletedUserOverride = null;
       if (_agLastProgressPayload) {
         renderTaskProgressAndHud(_agLastProgressPayload);
       } else {
@@ -818,7 +981,11 @@
       const pinnedCompletedVisible = (_agPinnedCompletedTask && agDoesTaskMatchWorkspaceFilter(_agPinnedCompletedTask, pinnedWsKey, autoOpenWsKeys))
         ? _agPinnedCompletedTask
         : null;
-      renderRecentCompletedUi(pinnedWsKey, autoOpenWsKeys);
+      const hasLiveNonCompleted = chats.some(function (c) {
+        return c && c.status !== 'completed' && c.status !== 'idle';
+      });
+      renderRecentCompletedUi(pinnedWsKey, autoOpenWsKeys, hasLiveNonCompleted);
+      renderSidebarTasksBadgeAndTicker(chats, projName);
 
       const resetStaleBtn = document.getElementById('btnResetStaleProgress');
       if (resetStaleBtn) {
@@ -1914,13 +2081,6 @@
     }
 
     document.addEventListener('pointerdown', function (ev) {
-      if (_agRecentCompletedOpen) {
-        const inPop = ev.target && ev.target.closest ? ev.target.closest('#agRecentCompletedPopover') : null;
-        const inPopBtn = ev.target && ev.target.closest ? ev.target.closest('#btnRecentCompletedTasks') : null;
-        if (!inPop && !inPopBtn) {
-          closeRecentCompletedPopover();
-        }
-      }
       if (!_openCustomSelectId) return;
       const inMenu = ev.target && ev.target.closest ? ev.target.closest('#lgCustomSelectMenu') : null;
       const inTrigger = ev.target && ev.target.closest ? ev.target.closest('.lg-select-trigger') : null;

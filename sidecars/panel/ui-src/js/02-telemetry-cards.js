@@ -1116,6 +1116,10 @@
       if (wsCapsule) {
         wsCapsule.classList.toggle('has-epoch', fill >= 70);
       }
+      const liveWrapForEpoch = document.getElementById('agLiveProgressWrap');
+      if (liveWrapForEpoch) {
+        liveWrapForEpoch.classList.toggle('has-epoch-alert', fill >= 70);
+      }
       if (_lastTelemetrySnapshot && _lastTelemetrySnapshot.activeChat && _lastTelemetrySnapshot.activeChat.steps > 0) {
         const summaryEl = document.getElementById('allChatsSummaryLabel');
         if (summaryEl) {
@@ -2608,6 +2612,15 @@
       return 'info';
     }
 
+    function hidePanelStatusToast() {
+      const panelToast = document.getElementById('panelStatusToast');
+      if (panelToast) panelToast.hidden = true;
+      if (panelStatusToastTimer) {
+        clearTimeout(panelStatusToastTimer);
+        panelStatusToastTimer = null;
+      }
+    }
+
     function flashStatus(text, opts) {
       const msg = String(text == null ? '' : text);
       const safeOpts = opts && typeof opts === 'object' ? opts : {};
@@ -2639,6 +2652,17 @@
       }
       const panelToast = document.getElementById('panelStatusToast');
       const panelToastText = document.getElementById('panelStatusToastText');
+      const updateToast = document.getElementById('pluginUpdateToast');
+      const isUpdateToastVisible = Boolean(
+        updateToast &&
+        updateToast.style &&
+        updateToast.style.display &&
+        updateToast.style.display !== 'none'
+      );
+      if (isUpdateToastVisible) {
+        hidePanelStatusToast();
+        return;
+      }
       if (panelToast && msg.trim()) {
         const tone = inferFlashStatusTone(msg, safeOpts.tone);
         if (panelToastText) panelToastText.textContent = msg;
@@ -3085,12 +3109,13 @@
     const PANEL_FULL_TAB_STORAGE_KEY = 'tunnel.panelFullTab';
     let _panelFullTabUserSelected = false;
     let _panelFullTabActiveLocal = null;
-    const VALID_PANEL_FULL_TABS = new Set(['cockpit', 'behavior', 'economy', 'hardware', 'bugs', 'memory', 'settings']);
+    const VALID_PANEL_FULL_TABS = new Set(['tasks', 'cockpit', 'behavior', 'economy', 'hardware', 'bugs', 'memory', 'settings']);
     const LEGACY_PANEL_FULL_TAB_MAP = {
       core: 'settings',
       all: 'cockpit',
     };
     const FULL_TAB_OWNED_BLOCKS = {
+      tasks: ['tasksProgressCard'],
       cockpit: ['smartComposerCard'],
       behavior: ['agentModeCard', 'skillProfilesFieldset', 'swarmBehaviorCard'],
       economy: ['swarmTelemetryCard'],
@@ -3335,6 +3360,9 @@
       if (typeof ensureHwB4Loop === 'function') {
         ensureHwB4Loop();
       }
+      if (typeof syncFullLeftRailStickyOffset === 'function') {
+        syncFullLeftRailStickyOffset();
+      }
       return valid;
     }
 
@@ -3366,6 +3394,7 @@
       }
       if (!opts || !opts.silent) {
         const tabLabels = {
+          tasks: L('Раздел: Задачи ✓', 'Tab: Tasks ✓'),
           cockpit: L('Раздел: Умный чат ✓', 'Tab: Smart Chat ✓'),
           behavior: L('Раздел: Поведение ✓', 'Tab: Behavior ✓'),
           economy: L('Раздел: Статистика ✓', 'Tab: Stats ✓'),
@@ -4863,20 +4892,42 @@
       }
     }
 
+    function syncInstinctsShowPromotedButton() {
+      const btn = typeof document !== 'undefined' ? document.getElementById('btnToggleInstinctsPromoted') : null;
+      if (!btn) return;
+      const showAll = Boolean(typeof window !== 'undefined' && window.__instinctsIncludePromoted);
+      if (btn.classList) btn.classList.toggle('is-active', showAll);
+      if (typeof btn.setAttribute === 'function') btn.setAttribute('aria-pressed', showAll ? 'true' : 'false');
+      btn.textContent = L('Принятые', 'Promoted');
+      const tip = showAll
+        ? L('Скрыть уже принятые навыки SKILL.md и показать только активные инстинкты', 'Hide already promoted SKILL.md skills and show active instincts only')
+        : L('Показать также инстинкты, уже закреплённые как постоянный навык SKILL.md', 'Also show instincts already promoted to permanent SKILL.md skills');
+      if (typeof setTooltipTitle === 'function') setTooltipTitle(btn, tip);
+      else btn.title = tip;
+    }
+
     function renderProjectInstinctsList(items) {
       const box = document.getElementById('projectInstinctsList');
       if (!box) return;
       const list = Array.isArray(items) ? items : [];
       _lastProjectInstinctsData = list;
+      if (typeof syncInstinctsShowPromotedButton === 'function') {
+        syncInstinctsShowPromotedButton();
+      }
+      const showPromoted = Boolean(typeof window !== 'undefined' && window.__instinctsIncludePromoted);
       if (list.length === 0) {
-        box.innerHTML = '<div>' + L('Пока нет накопленных инстинктов для текущего проекта.', 'No learned instincts for this workspace yet.') + '</div>';
+        box.innerHTML = '<div>' + (
+          showPromoted
+            ? L('Для текущего проекта пока нет ни накопленных инстинктов, ни принятых навыков.', 'No learned instincts or promoted skills for this workspace yet.')
+            : L('Пока нет активных инстинктов для текущего проекта. Нажмите «Принятые», чтобы посмотреть историю закреплённых навыков.', 'No active instincts for this workspace yet. Click "Promoted" to view promoted history.')
+        ) + '</div>';
         return;
       }
-      box.innerHTML = list.slice(0, 12).map(function (it) {
+      box.innerHTML = list.slice(0, showPromoted ? 24 : 12).map(function (it) {
         const pct = Math.round(Number(it.effectiveConfidence || it.confidence || 0) * 100);
         const promoBtn = (!it.promotedSkill && it.readyForPromotion)
           ? '<button type="button" class="win-btn" style="padding:1px 6px;font-size:10px;" data-action="promoteInstinct" data-arg="' + escapeHtml(it.id) + '" title="' + L('Что делает: превращает этот накопленный паттерн в постоянный файл навыка SKILL.md.\nЗачем: правило закрепится в проекте навсегда, а не только как наблюдение.', 'What it does: promotes this learned pattern into a permanent SKILL.md skill.\nWhy: locks the habit into the project permanently.') + '">' + L('В навык', 'Promote') + '</button>'
-          : (it.promotedSkill ? '<span style="color:var(--status-ok);" title="' + L('Этот инстинкт уже сохранён как постоянный навык проекта', 'This instinct is already promoted to a permanent project skill') + '">✓ ' + escapeHtml(it.promotedSkill) + '</span>' : '');
+          : (it.promotedSkill ? '<span class="instinct-promoted-pill" title="' + L('Этот инстинкт уже сохранён как постоянный навык проекта', 'This instinct is already promoted to a permanent project skill') + '">✓ ' + escapeHtml(it.promotedSkill) + '</span>' : '');
         const delBtn = '<button type="button" class="win-btn" style="padding:1px 5px;font-size:10px;" data-action="deleteInstinct" data-arg="' + escapeHtml(it.id) + '" title="' + L('Удалить этот инстинкт из памяти проекта', 'Remove this instinct from project memory') + '">✕</button>';
         let patternText = String(it.pattern || '');
         if (isRu()) {
@@ -4955,8 +5006,12 @@
     async function loadProjectInstincts(opts) {
       const wsEpoch = typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
       const silent = Boolean(opts && opts.silent);
+      const includePromoted = Boolean(
+        (opts && typeof opts.includePromoted === 'boolean' && opts.includePromoted)
+        || (typeof window !== 'undefined' && window.__instinctsIncludePromoted)
+      );
       try {
-        const res = await panelFetch('/api/instincts', { method: 'GET' });
+        const res = await panelFetch(includePromoted ? '/api/instincts?all=1' : '/api/instincts', { method: 'GET' });
         if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
         const data = await res.json();
         if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return;
@@ -4981,7 +5036,11 @@
         });
         const data = await res.json();
         if (res && res.ok && data && data.ok) {
-          renderProjectInstinctsList(data.items || []);
+          if (typeof window !== 'undefined' && window.__instinctsIncludePromoted) {
+            await loadProjectInstincts({ silent: true, includePromoted: true });
+          } else {
+            renderProjectInstinctsList(data.items || []);
+          }
           if (data.stats) renderKnowledgeHub(undefined, undefined, data.stats);
           flashStatus(L('Инстинкт повышен в навык ', 'Instinct promoted to skill ') + (data.skillSlug || '') + ' ✓');
           await refreshAll({ silent: true });
@@ -5003,7 +5062,11 @@
         });
         const data = await res.json();
         if (res && res.ok && data && data.ok) {
-          renderProjectInstinctsList(data.items || []);
+          if (typeof window !== 'undefined' && window.__instinctsIncludePromoted) {
+            await loadProjectInstincts({ silent: true, includePromoted: true });
+          } else {
+            renderProjectInstinctsList(data.items || []);
+          }
           if (data.stats) renderKnowledgeHub(undefined, undefined, data.stats);
           flashStatus(L('Инстинкт удалён ✓', 'Instinct deleted ✓'));
         } else {
@@ -5051,6 +5114,7 @@
         btn.setAttribute('aria-expanded', 'false');
         btn.classList.remove('is-active');
       }
+      if (typeof syncFullGuardRailVisibility === 'function') syncFullGuardRailVisibility();
       if (typeof syncFullGuardActivePill === 'function') syncFullGuardActivePill();
       if (box) {
         box.classList.remove('is-rescanning');
@@ -5285,6 +5349,14 @@
         doctorBtn.setAttribute('aria-expanded', 'true');
         doctorBtn.classList.add('is-active');
       }
+      if (
+        typeof setPanelFullTab === 'function'
+        && document.body
+        && document.body.getAttribute('data-full-tab') !== 'bugs'
+      ) {
+        setPanelFullTab('bugs', { silent: true, skipAutoExpand: true, preserveScroll: false });
+      }
+      if (typeof syncFullGuardRailVisibility === 'function') syncFullGuardRailVisibility();
       if (typeof syncFullGuardActivePill === 'function') syncFullGuardActivePill();
       const hasExistingReport = box.style.display !== 'none' && Boolean(box.querySelector('[data-setup-doctor-body]'));
       if (hasExistingReport) {

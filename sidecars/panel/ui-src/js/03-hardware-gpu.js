@@ -1310,7 +1310,7 @@
           history: Array.isArray(data.gpu.history) ? data.gpu.history : _hwLiveData.gpu.history,
           vram: data.gpu.vram && typeof data.gpu.vram === 'object' ? data.gpu.vram : _hwLiveData.gpu.vram,
         };
-        // Keep GPU temperature pill responsive at 4 Hz when real sensor data arrives
+        // Keep GPU temperature pill and total-free VRAM readout responsive at 4 Hz when real sensor data arrives
         const gpuTempPill = document.getElementById('gpuUnitTempPill');
         const hw = _hwLiveData.gpu.hardware || _hwLiveData.gpu.latest;
         if (gpuTempPill && _hwLiveData.gpu.enabled && hw && Number(hw.tempC) > 0) {
@@ -1319,6 +1319,18 @@
           setHwTextIfChanged(gpuTempPill, liveTempC + '°C');
           gpuTempPill.classList.toggle('is-warm', liveTempC >= 72 && liveTempC < 82);
           gpuTempPill.classList.toggle('is-hot', liveTempC >= 82);
+        }
+        const gpuCapPct = document.getElementById('gpuUnitCapPct');
+        if (gpuCapPct && _hwLiveData.gpu.enabled) {
+          const liveVram = _hwLiveData.gpu.vram || {};
+          const rawFreeMb = (hw && hw.freeMb != null && Number.isFinite(Number(hw.freeMb)))
+            ? Number(hw.freeMb)
+            : (liveVram.freeMb != null && Number.isFinite(Number(liveVram.freeMb)) ? Number(liveVram.freeMb) : NaN);
+          const hasTotal = Number((hw && hw.totalMb) || liveVram.totalMb || 0) > 0;
+          if (Number.isFinite(rawFreeMb) && rawFreeMb >= 0 && (hasTotal || rawFreeMb > 0)) {
+            const freeGb = (Math.max(0, rawFreeMb) / 1024).toFixed(1);
+            setHwTextIfChanged(gpuCapPct, L('доступно всего ', 'total free ') + freeGb + L(' ГБ', ' GB'));
+          }
         }
       }
       if (data.cpu && typeof data.cpu === 'object') {
@@ -1749,15 +1761,15 @@
         const liveTempC = Math.max(0, Math.round(Number(gpuHw.tempC || 0)));
         const lastPrefillTps = Number(gpuTel.lastPrefillTokPerSec || 0);
         const lastDecodeTps = Number(gpuTel.lastDecodeTokPerSec || 0);
-        const speedSuffix = (gpuEnabled && (lastDecodeTps > 0 || lastPrefillTps > 0))
-          ? (' · ' + (lastPrefillTps > 0 ? Math.round(lastPrefillTps) : '—') + '/' + (lastDecodeTps > 0 ? lastDecodeTps.toFixed(1) : '—') + ' tok/s')
-          : '';
         const speedTipSuffix = (lastDecodeTps > 0 || lastPrefillTps > 0)
           ? (L(' · Скорость: prefill ', ' · Speed: prefill ') + (lastPrefillTps > 0 ? lastPrefillTps.toFixed(1) : '—') + ' / decode ' + (lastDecodeTps > 0 ? lastDecodeTps.toFixed(1) : '—') + ' tok/s')
           : '';
-        const hwSensorsSuffix = (gpuEnabled && gpuHw.available && (liveTempC > 0 || liveUtilPct > 0))
-          ? ((isRu() ? ' · Ядро ' : ' · Core ') + liveUtilPct + '%')
-          : '';
+        const hasHwTotal = Number(gpuHw.totalMb || 0) > 0;
+        const resolvedFreeMb = (gpuHw && gpuHw.freeMb != null && Number.isFinite(Number(gpuHw.freeMb)))
+          ? Math.max(0, Number(gpuHw.freeMb))
+          : (hasHwTotal ? Math.max(0, Number(gpuHw.totalMb) - Number(gpuHw.usedMb || 0)) : NaN);
+        const hasHwFreeVram = Boolean(gpuHw.available && Number.isFinite(resolvedFreeMb));
+        const freeVramGb = hasHwFreeVram ? (resolvedFreeMb / 1024).toFixed(1) : '';
         if (gpuTempPill) {
           if (gpuEnabled && gpuHw.available && liveTempC > 0) {
             gpuTempPill.style.display = 'inline-flex';
@@ -1772,9 +1784,21 @@
         }
         setHwMetricSplit(gpuMetric, usedVramGb, '/ ' + capGb + L(' ГБ', ' GB'));
         if (gpuCapPct) {
-          setHwTextIfChanged(gpuCapPct, !gpuEnabled
-            ? L('Выкл', 'Off')
-            : ('VRAM ' + formatHwCapPctLabel(loadedVramMb, capVramMb) + hwSensorsSuffix + speedSuffix));
+          setHwTextIfChanged(
+            gpuCapPct,
+            !gpuEnabled
+              ? L('Выкл', 'Off')
+              : (hasHwFreeVram ? (L('доступно всего ', 'total free ') + freeVramGb + L(' ГБ', ' GB')) : '')
+          );
+          const totHwGbStr = ((gpuHw.totalMb || 0) / 1024).toFixed(1);
+          setHwTooltipTitle(
+            gpuCapPct,
+            !gpuEnabled
+              ? L('Локальный GPU-помощник выключен', 'Local GPU copilot is disabled')
+              : (hasHwFreeVram
+                  ? (L('Свободно видеопамяти на GPU после локальных моделей и других приложений: ', 'Free GPU VRAM after local models and other apps: ') + freeVramGb + ' / ' + totHwGbStr + L(' ГБ', ' GB'))
+                  : '')
+          );
         }
         setHwTooltipTitle(
           gpuMetric,

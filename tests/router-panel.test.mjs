@@ -193,8 +193,9 @@ test('1. Sidecar Panel: validateRequestOrigin, sanitizeSkillModesPatch, CSP UI H
   assert.equal(migratedLegacyOrder[2], 'sentinelSectionCard');
   assert.equal(migratedLegacyOrder[3], 'smartComposerCard');
   assert.equal(migratedLegacyOrder[4], 'swarmTelemetryCard');
-  assert.deepEqual(DEFAULT_PANEL_BLOCK_ORDER.slice(0, 4), [
+  assert.deepEqual(DEFAULT_PANEL_BLOCK_ORDER.slice(0, 5), [
     'agLiveProgressWrap',
+    'tasksProgressCard',
     'smartComposerCard',
     'fullGuardRailWrap',
     'unifiedPresetBar',
@@ -235,9 +236,13 @@ test('1. Sidecar Panel: validateRequestOrigin, sanitizeSkillModesPatch, CSP UI H
   assert.match(uiHtml, /visibilitychange/);
   assert.match(uiHtml, /TELEMETRY_POLL_MS\s*=\s*2800/);
   assert.equal(/id="navTabsBar"|switchPanelTab|data-tab-group=|id="mainSkillsAutoBanner"|id="liteQuickCard"|id="snapshotsBayesianSpoiler"|id="expertDetailsBox"|id="fullTabBtn-core"|id="fullTabBtn-all"/i.test(uiHtml), false);
-  for (const tabId of ['cockpit', 'behavior', 'economy', 'hardware', 'bugs', 'memory', 'settings']) {
-    assert.ok(uiHtml.includes(`id="fullTabBtn-${tabId}"`), `Missing 7-category tab button fullTabBtn-${tabId}`);
+  for (const tabId of ['tasks', 'cockpit', 'behavior', 'economy', 'hardware', 'bugs', 'memory', 'settings']) {
+    assert.ok(uiHtml.includes(`id="fullTabBtn-${tabId}"`), `Missing 8-category tab button fullTabBtn-${tabId}`);
   }
+  assert.match(uiHtml, /id="tasksProgressCard"[^>]*data-tab-panel="tasks"/);
+  assert.ok(uiHtml.includes('id="agHeaderTaskTicker"'), 'ui.html must include #agHeaderTaskTicker');
+  assert.ok(uiHtml.includes('id="fullTabTasksDot"'), 'ui.html must include #fullTabTasksDot');
+  assert.ok(uiHtml.includes('id="fullTabBadge-tasks"'), 'ui.html must include #fullTabBadge-tasks');
   assert.match(uiHtml, /id="smartComposerCard"[^>]*data-tab-panel="cockpit"/);
   assert.match(uiHtml, /id="agentModeCard"[^>]*data-tab-panel="behavior"/);
   assert.match(uiHtml, /id="swarmBehaviorCard"[^>]*data-tab-panel="behavior"/);

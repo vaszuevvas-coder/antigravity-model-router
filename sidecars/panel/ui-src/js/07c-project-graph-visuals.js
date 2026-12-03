@@ -20,21 +20,27 @@
         const gk = n.subsystemKey || n.clusterId || 'root';
         let g = groups.get(gk);
         if (!g) {
-          g = { sx: 0, sy: 0, count: 0 };
+          g = { sx: 0, sy: 0, count: 0, freeSx: 0, freeSy: 0, freeCount: 0 };
           groups.set(gk, g);
         }
         g.sx += sx;
         g.sy += sy;
         g.count += 1;
+        if (n.fx === null || n.fy === null) {
+          g.freeSx += sx;
+          g.freeSy += sy;
+          g.freeCount += 1;
+        }
       }
       const centerSx = halfW - pgState.camX * scale;
       const centerSy = halfH - pgState.camY * scale;
       const centroids = new Map();
       groups.forEach(function (g, gk) {
         if (g.count > 0) {
+          const useFree = g.freeCount >= 2;
           centroids.set(gk, {
-            x: g.sx / g.count,
-            y: g.sy / g.count,
+            x: useFree ? (g.freeSx / g.freeCount) : (g.sx / g.count),
+            y: useFree ? (g.freeSy / g.freeCount) : (g.sy / g.count),
             count: g.count,
             isLayered: Boolean(isLayered)
           });
@@ -86,6 +92,65 @@
           tipX: tx - ux * endOffset,
           tipY: ty - uy * endOffset
         };
+      }
+
+      if (centroids && sGroup !== tGroup && !isMacro) {
+        const sC = centroids.get(sGroup);
+        const tC = centroids.get(tGroup);
+        const gC = centroids.get('__global__');
+        if (sC && tC) {
+          const vx = tC.x - sC.x;
+          const vy = tC.y - sC.y;
+          const cDist = Math.sqrt(vx * vx + vy * vy) || 1;
+          const px = -vy / cDist;
+          const py = vx / cDist;
+          const midCx = (sC.x + tC.x) * 0.5;
+          const midCy = (sC.y + tC.y) * 0.5;
+          let bowSign = 1;
+          if (gC) {
+            const ox = midCx - gC.x;
+            const oy = midCy - gC.y;
+            const oLen = Math.sqrt(ox * ox + oy * oy);
+            if (oLen > 1) {
+              bowSign = ((ox * px + oy * py) >= 0) ? 1 : -1;
+            }
+          }
+          const bowMag = Math.min(44, cDist * 0.12) * (isActiveEdge ? 0.42 : 1.0);
+          const bidirShift = e._isBidir ? (e.source.id < e.target.id ? 12 : -12) : 0;
+          const laneX = px * (bowSign * bowMag + bidirShift);
+          const laneY = py * (bowSign * bowMag + bidirShift);
+
+          const portal1x = sC.x + vx * 0.28 + laneX;
+          const portal1y = sC.y + vy * 0.28 + laneY;
+          const portal2x = tC.x - vx * 0.28 + laneX;
+          const portal2y = tC.y - vy * 0.28 + laneY;
+
+          const raw1x = sx + (tx - sx) * 0.30;
+          const raw1y = sy + (ty - sy) * 0.30;
+          const raw2x = sx + (tx - sx) * 0.70;
+          const raw2y = sy + (ty - sy) * 0.70;
+
+          const bundleStr = isActiveEdge ? 0.24 : 0.74;
+          const cp1x = raw1x * (1 - bundleStr) + portal1x * bundleStr;
+          const cp1y = raw1y * (1 - bundleStr) + portal1y * bundleStr;
+          const cp2x = raw2x * (1 - bundleStr) + portal2x * bundleStr;
+          const cp2y = raw2y * (1 - bundleStr) + portal2y * bundleStr;
+
+          const midX = 0.125 * sx + 0.375 * cp1x + 0.375 * cp2x + 0.125 * tx;
+          const midY = 0.125 * sy + 0.375 * cp1y + 0.375 * cp2y + 0.125 * ty;
+          const tanX = tx - cp2x;
+          const tanY = ty - cp2y;
+          const tanLen = Math.sqrt(tanX * tanX + tanY * tanY) || 1;
+          const ux = tanX / tanLen;
+          const uy = tanY / tanLen;
+          return {
+            isCubic: true,
+            sx, sy, cp1x, cp1y, cp2x, cp2y, tx, ty,
+            midX, midY, ux, uy,
+            tipX: tx - ux * endOffset,
+            tipY: ty - uy * endOffset
+          };
+        }
       }
 
       if (centroids && (sGroup !== tGroup || e._isBidir)) {
@@ -415,6 +480,15 @@
       }
       if (pgState.rawGraphData) {
         pgHydrateSimulation(pgState.rawGraphData);
+        if (
+          dest === 'files' &&
+          pgState.lens === 'cycles' &&
+          pgState.activeCycleIdx >= 0 &&
+          !pgState.cycleIsolateActive &&
+          typeof pgFitActiveCycleOnMap === 'function'
+        ) {
+          pgFitActiveCycleOnMap();
+        }
       } else {
         void pgLoadGraph({ silent: true });
       }

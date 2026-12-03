@@ -2278,8 +2278,8 @@ test('7. Wave 2 UX: banner workspace switcher, unscoped "Без проекта" 
       dom.doc.querySelector('#fullGuardButtons #smartBannerDoctorBtn'),
       '#smartBannerDoctorBtn (Stack) must live inside #fullGuardButtons'
     );
-    const resetProgressBtn = dom.doc.querySelector('.ag-progress-header-right #btnResetStaleProgress');
-    assert.ok(resetProgressBtn, '#btnResetStaleProgress must sit in .ag-progress-header-right');
+    const resetProgressBtn = dom.doc.querySelector('#tasksProgressCard .lg-card-head-actions #btnResetStaleProgress');
+    assert.ok(resetProgressBtn, '#btnResetStaleProgress must sit in #tasksProgressCard .lg-card-head-actions');
     assert.equal(resetProgressBtn.textContent.trim(), '', '#btnResetStaleProgress must render icon-only without text');
     assert.ok(resetProgressBtn.querySelector('svg'), '#btnResetStaleProgress must contain SVG clear icon');
 
@@ -2715,6 +2715,7 @@ test('9. Wave 4 UX: startup update check shows top banner, 1-click apply transit
     );
     assert.equal(dom.doc.getElementById('pluginUpdateBanner').style.display, 'none');
     assert.ok(dom.doc.getElementById('pluginUpdateToastText').textContent.includes('Доступных обновлений нет'));
+    assert.equal(dom.doc.getElementById('panelStatusToast').hidden, true, 'panelStatusToast must stay hidden while pluginUpdateToast is visible');
 
     await dom.ctx.setUiLanguage('en');
     await waitFor(() => dom.doc.getElementById('pluginUpdateToastText').textContent.includes('No updates available'));
@@ -3259,14 +3260,14 @@ test('11. Phase 1 UI Polish: Variant A tokens, scoped expert-spoiler, top quota/
     dom.doc.querySelector('#terseModeGroup button[data-val="caveman"]').click();
     await waitFor(() => dom.doc.getElementById('terseModeHint').textContent.includes('ASD-STE100'), 2000, 15, 'terseModeHint updates');
 
-    // GPU unit explicit VRAM + Core/Ядро labels
+    // GPU unit shows total free VRAM instead of truncated VRAM%/Core%/tok/s grey string, while tooltip keeps Core/VRAM details
     await vm.runInContext(`
       updateLiveHardwareOpticalUi(
         {
           ollama: { running: true },
           hardware: { available: true, name: 'RTX 4070 Ti SUPER', usedMb: 2900, totalMb: 16384, freeMb: 13484, utilPct: 18, tempC: 25 },
           thermalGuard: { throttled: false },
-          telemetry: {},
+          telemetry: { lastPrefillTokPerSec: 180, lastDecodeTokPerSec: 45.2 },
           liveActivity: {}
         },
         { loadedVramMb: 2900 },
@@ -3278,8 +3279,10 @@ test('11. Phase 1 UI Polish: Variant A tokens, scoped expert-spoiler, top quota/
       );
     `, dom.ctx);
     const gpuCapTxt = dom.doc.getElementById('gpuUnitCapPct').textContent;
-    assert.match(gpuCapTxt, /VRAM/i);
-    assert.match(gpuCapTxt, /Ядро|Core/i);
+    const gpuMetricTip = dom.doc.getElementById('gpuUnitMetricVal').getAttribute('title') || '';
+    assert.match(gpuCapTxt, /доступно всего 13\.2 ГБ|total free 13\.2 GB/i);
+    assert.equal(/Ядро|Core|tok\/s|VRAM \d+%/i.test(gpuCapTxt), false, 'GPU card metric subtext must not include Core/VRAM%/tok/s');
+    assert.match(gpuMetricTip, /Ядро: 18%|Core: 18%/i);
   } finally {
     if (dom) dom.destroy();
     if (app) await app.close();
@@ -3335,17 +3338,166 @@ test('12. Phase 2 Variant C: Left mini-rail, embedded Sticky Progress, native Un
     assert.equal(dom.doc.getElementById('agLiveProgressWrap').closest('#lgStickyHud')?.id, 'lgStickyHud');
     assert.equal(dom.doc.body.getAttribute('data-full-tab'), 'cockpit');
     assert.ok(dom.doc.getElementById('fullTabBtn-cockpit').classList.contains('is-active'));
-    for (const tabId of ['cockpit', 'behavior', 'economy', 'hardware', 'bugs', 'memory', 'settings']) {
+    const railTabBtns = Array.from(dom.doc.querySelectorAll('#fullTabsBar [data-full-tab]'));
+    assert.equal(railTabBtns[0]?.getAttribute('data-full-tab'), 'tasks', '#fullTabBtn-tasks must be the first category in left rail');
+    for (const tabId of ['tasks', 'cockpit', 'behavior', 'economy', 'hardware', 'bugs', 'memory', 'settings']) {
       assert.ok(dom.doc.getElementById(`fullTabBtn-${tabId}`), `Missing left-rail button #fullTabBtn-${tabId}`);
     }
 
-    // Pinned header Guard Dock & left-rail Unified Preset Bar; drag handles & collapse buttons removed across all cards
-    assert.equal(dom.doc.getElementById('fullGuardRailWrap').closest('#lgStickyHud')?.id, 'lgStickyHud');
+    // Live Tasks tab badge + 1-row auto-hiding header ticker (up to 3 pills + overflow) + collapsible recent section
+    const tickerAndTasksCheck = await vm.runInContext(`(() => {
+      renderTaskProgressAndHud({
+        status: 'running',
+        projectName: 'demo',
+        activeChats: [
+          { conversationId: 'c1', chatNumber: 1, status: 'running', percent: 35, topicLabel: 'Task 1', stepTitle: 'Step 1' },
+          { conversationId: 'c2', chatNumber: 2, status: 'waiting_user', percent: 50, topicLabel: 'Task 2', stepTitle: 'Question' },
+          { conversationId: 'c3', chatNumber: 3, status: 'running', percent: 70, topicLabel: 'Task 3', stepTitle: 'Step 3' },
+          { conversationId: 'c4', chatNumber: 4, status: 'running', percent: 85, topicLabel: 'Task 4', stepTitle: 'Step 4' },
+        ],
+      });
+      const ticker = document.getElementById('agHeaderTaskTicker');
+      const pills = ticker ? ticker.querySelectorAll('.ag-ticker-pill') : [];
+      const more = ticker ? ticker.querySelector('.ag-ticker-more') : null;
+      const dot = document.getElementById('fullTabTasksDot');
+      const badge = document.getElementById('fullTabBadge-tasks');
+      const activeSnap = {
+        tickerDisplay: ticker ? ticker.style.display : '',
+        pillCount: pills.length,
+        firstPillWaiting: Boolean(pills[0] && pills[0].classList.contains('is-waiting')),
+        moreText: more ? more.textContent.trim() : '',
+        dotDisplay: dot ? dot.style.display : '',
+        dotWarn: Boolean(dot && dot.classList.contains('is-warn')),
+        badgeText: badge ? badge.textContent.trim() : '',
+        badgeVisible: Boolean(badge && badge.classList.contains('is-visible')),
+      };
+      // Click first ticker pill -> opens tasks tab
+      if (pills[0]) pills[0].click();
+      const tabAfterClick = document.body.getAttribute('data-full-tab');
+      // Complete all tasks -> ticker hides to none, badge clears, recent section auto-expands in idle
+      renderTaskProgressAndHud({ status: 'idle', projectName: 'demo', activeChats: [] });
+      const recentSec = document.getElementById('agRecentCompletedSection');
+      const recentBody = document.getElementById('agRecentCompletedPopover');
+      const idleSnap = {
+        tickerDisplay: ticker ? ticker.style.display : '',
+        dotDisplay: dot ? dot.style.display : '',
+        badgeVisible: Boolean(badge && badge.classList.contains('is-visible')),
+        recentSecDisplay: recentSec ? recentSec.style.display : '',
+        recentBodyDisplay: recentBody ? recentBody.style.display : '',
+      };
+      // Restore back to cockpit for subsequent assertions
+      setPanelFullTab('cockpit', { silent: true });
+      return { activeSnap, tabAfterClick, idleSnap };
+    })()`, dom.ctx);
+    assert.equal(tickerAndTasksCheck.activeSnap.tickerDisplay, 'flex');
+    assert.equal(tickerAndTasksCheck.activeSnap.pillCount, 3, 'Ticker must show at most 3 pills');
+    assert.equal(tickerAndTasksCheck.activeSnap.firstPillWaiting, true, 'Ticker must prioritize waiting_user chat first');
+    assert.equal(tickerAndTasksCheck.activeSnap.moreText, '+1', 'Ticker must render +N overflow chip');
+    assert.equal(tickerAndTasksCheck.activeSnap.dotDisplay, 'inline-block');
+    assert.equal(tickerAndTasksCheck.activeSnap.dotWarn, true);
+    assert.equal(tickerAndTasksCheck.activeSnap.badgeText, '4');
+    assert.equal(tickerAndTasksCheck.activeSnap.badgeVisible, true);
+    assert.equal(tickerAndTasksCheck.tabAfterClick, 'tasks');
+    assert.equal(tickerAndTasksCheck.idleSnap.tickerDisplay, 'none');
+    assert.equal(tickerAndTasksCheck.idleSnap.dotDisplay, 'none');
+    assert.equal(tickerAndTasksCheck.idleSnap.badgeVisible, false);
+    assert.equal(tickerAndTasksCheck.idleSnap.recentSecDisplay, 'flex');
+    assert.equal(tickerAndTasksCheck.idleSnap.recentBodyDisplay, 'flex');
+
+    // Guard Dock lives inside Bugs tab (.window-body, 0px sticky header shift) & left-rail Unified Preset Bar; drag handles & collapse buttons removed across all cards
+    assert.equal(dom.doc.getElementById('fullGuardRailWrap').closest('#lgStickyHud'), null);
+    assert.ok(dom.doc.getElementById('fullGuardRailWrap').closest('.window-body'));
+    assert.equal(dom.doc.getElementById('fullGuardRailWrap').getAttribute('data-tab-panel'), 'bugs');
     assert.equal(dom.doc.getElementById('unifiedPresetBar').closest('#fullTabsBar')?.id, 'fullTabsBar');
     assert.equal(dom.doc.querySelectorAll('[data-role="drag-handle"]').length, 0);
     assert.equal(dom.doc.querySelectorAll('.lg-card-collapse-btn').length, 0);
     assert.equal(dom.doc.getElementById('smartProjectBanner'), null);
     assert.equal(dom.doc.getElementById('setupDoctorBox').closest('#fullGuardRailWrap')?.id, 'fullGuardRailWrap');
+
+    // Variant C: Guard alerts surface on #fullTabBtn-bugs & #fullTabBadge-bugs without touching sticky header
+    const sidebarGuardAlertCheck = await vm.runInContext(`(() => {
+      renderGuardDock({
+        bugs: { count: 0, severity: 'ok', sentinelCount: 0, wiretapCount: 0 },
+        shield: { count: 1, severity: 'err', findings: [{ file: 'hooks.json', title: 'Test finding' }] },
+        instincts: { readyCount: 0, totalCount: 0, severity: 'ok' },
+        risks: { count: 2, severity: 'warn', cbStatus: 'CLOSED', pitfallsCount: 2, fragileCount: 0 },
+        env: { count: 0, severity: 'ok', gatesUnmetCount: 0, debtNoTriggerCount: 0 },
+      });
+      const btn = document.getElementById('fullTabBtn-bugs');
+      const badge = document.getElementById('fullTabBadge-bugs');
+      const alerting = {
+        hasAlerts: btn.classList.contains('has-guard-alerts'),
+        hasErr: btn.classList.contains('has-guard-err'),
+        badgeText: badge.textContent,
+        badgeVisible: badge.classList.contains('is-visible'),
+        badgeErr: badge.classList.contains('is-error'),
+        title: btn.title || '',
+      };
+      renderGuardDock({
+        bugs: { count: 0, severity: 'ok', sentinelCount: 0, wiretapCount: 0 },
+        shield: { count: 0, severity: 'ok', findings: [] },
+        instincts: { readyCount: 0, totalCount: 0, severity: 'ok' },
+        risks: { count: 0, severity: 'ok', cbStatus: 'CLOSED', pitfallsCount: 0, fragileCount: 0 },
+        env: { count: 0, severity: 'ok', gatesUnmetCount: 0, debtNoTriggerCount: 0 },
+      });
+      const clean = {
+        hasAlerts: btn.classList.contains('has-guard-alerts'),
+        badgeVisible: badge.classList.contains('is-visible'),
+      };
+      return { alerting, clean };
+    })()`, dom.ctx);
+    assert.equal(sidebarGuardAlertCheck.alerting.hasAlerts, true);
+    assert.equal(sidebarGuardAlertCheck.alerting.hasErr, true);
+    assert.equal(sidebarGuardAlertCheck.alerting.badgeText, '3');
+    assert.equal(sidebarGuardAlertCheck.alerting.badgeVisible, true);
+    assert.equal(sidebarGuardAlertCheck.alerting.badgeErr, true);
+    assert.ok(sidebarGuardAlertCheck.alerting.title.includes('3'), 'Bugs sidebar tooltip must include alert count');
+    assert.equal(sidebarGuardAlertCheck.clean.hasAlerts, false);
+    assert.equal(sidebarGuardAlertCheck.clean.badgeVisible, false);
+
+    // Ready instincts surface a calm info badge on #fullTabBtn-memory without lighting up #fullTabBtn-bugs
+    const memoryInstinctBadgeCheck = await vm.runInContext(`(() => {
+      renderGuardDock({
+        bugs: { count: 0, severity: 'ok', sentinelCount: 0, wiretapCount: 0 },
+        shield: { count: 0, severity: 'ok', findings: [] },
+        instincts: { readyCount: 2, total: 3, count: 2, severity: 'info', items: [] },
+        risks: { count: 0, severity: 'ok', cbStatus: 'CLOSED', pitfallsCount: 0, fragileCount: 0 },
+        env: { count: 0, severity: 'ok', gatesUnmetCount: 0, debtNoTriggerCount: 0 },
+      });
+      const memBtn = document.getElementById('fullTabBtn-memory');
+      const memBadge = document.getElementById('fullTabBadge-memory');
+      const bugsBtn = document.getElementById('fullTabBtn-bugs');
+      const readyState = {
+        memReady: memBtn.classList.contains('has-instincts-ready'),
+        memBadgeText: memBadge.textContent,
+        memBadgeVisible: memBadge.classList.contains('is-visible'),
+        memBadgeInfo: memBadge.classList.contains('is-info'),
+        memTip: memBtn.title || '',
+        bugsHasAlerts: bugsBtn.classList.contains('has-guard-alerts'),
+      };
+      renderGuardDock({
+        bugs: { count: 0, severity: 'ok', sentinelCount: 0, wiretapCount: 0 },
+        shield: { count: 0, severity: 'ok', findings: [] },
+        instincts: { readyCount: 0, total: 1, count: 0, severity: 'ok', items: [] },
+        risks: { count: 0, severity: 'ok', cbStatus: 'CLOSED', pitfallsCount: 0, fragileCount: 0 },
+        env: { count: 0, severity: 'ok', gatesUnmetCount: 0, debtNoTriggerCount: 0 },
+      });
+      return {
+        readyState,
+        clearedReady: memBtn.classList.contains('has-instincts-ready'),
+        clearedVisible: memBadge.classList.contains('is-visible'),
+        promoToggleExists: Boolean(document.getElementById('btnToggleInstinctsPromoted')),
+      };
+    })()`, dom.ctx);
+    assert.equal(memoryInstinctBadgeCheck.readyState.memReady, true);
+    assert.equal(memoryInstinctBadgeCheck.readyState.memBadgeText, '2');
+    assert.equal(memoryInstinctBadgeCheck.readyState.memBadgeVisible, true);
+    assert.equal(memoryInstinctBadgeCheck.readyState.memBadgeInfo, true);
+    assert.ok(memoryInstinctBadgeCheck.readyState.memTip.includes('2'), 'Memory tooltip must mention ready instinct count');
+    assert.equal(memoryInstinctBadgeCheck.readyState.bugsHasAlerts, false);
+    assert.equal(memoryInstinctBadgeCheck.clearedReady, false);
+    assert.equal(memoryInstinctBadgeCheck.clearedVisible, false);
+    assert.equal(memoryInstinctBadgeCheck.promoToggleExists, true);
 
     // Native .win-btn-group / .win-btn styling on Unified Preset Bar
     const presetGroup = dom.doc.getElementById('unifiedPresetGroup');

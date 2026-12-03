@@ -548,11 +548,17 @@
         let eCount = 0;
 
         const isLightTheme = typeof pgIsLightTheme === 'function' && pgIsLightTheme();
+        const isDenseCloudGl = !scene.isMacro && !scene.isLayered && nodes.length >= 35;
         for (let i = 0; i < edges.length; i++) {
           const e = edges[i];
           if (!e.source._inView && !e.target._inView) continue;
+          const sGrp = e.source.subsystemKey || e.source.clusterId || '';
+          const tGrp = e.target.subsystemKey || e.target.clusterId || '';
+          const isCrossGl = isDenseCloudGl && Boolean(sGrp && tGrp && sGrp !== tGrp);
           const isAct = Boolean(activeId && (e.source.id === activeId || e.target.id === activeId));
-          let colStr = isLightTheme ? 'rgba(24, 24, 27, 0.22)' : 'rgba(200, 215, 245, 0.18)';
+          let colStr = isCrossGl
+            ? (isLightTheme ? 'rgba(39, 39, 42, 0.10)' : 'rgba(176, 196, 232, 0.08)')
+            : (isLightTheme ? 'rgba(24, 24, 27, 0.22)' : 'rgba(200, 215, 245, 0.17)');
           let alpha = 1;
           const ek = e.source.id + '->' + e.target.id;
 
@@ -560,14 +566,17 @@
             const sH = pgState.blastWaveMap.get(e.source.id);
             const tH = pgState.blastWaveMap.get(e.target.id);
             if (sH !== undefined && tH !== undefined && sH !== tH) {
-              colStr = typeof pgGetHopColor === 'function' ? pgGetHopColor(Math.max(sH, tH)) : '#ff9f0a';
-              alpha = 0.92;
+              const maxH = Math.max(sH, tH);
+              colStr = typeof pgGetHopColor === 'function' ? pgGetHopColor(maxH) : '#ff9f0a';
+              alpha = maxH >= 3 ? 0.16 : (maxH === 2 ? 0.40 : 0.92);
             } else {
-              alpha = isAct ? 0.30 : 0.10;
+              alpha = isAct ? 0.28 : 0.08;
             }
           } else if (scene.hasActiveCycleHighlight && scene.activeCycleEdges && scene.activeCycleEdges.has(ek)) {
             colStr = '#f04848';
-            alpha = 0.94;
+            alpha = 0.96;
+          } else if (scene.hasSingleActiveCycle) {
+            alpha = isAct ? 0.16 : 0.05;
           } else if (scene.hasPathHighlight && pgState.pathEdgeSet && pgState.pathEdgeSet.has(ek)) {
             colStr = '#f04848';
             alpha = 0.94;
@@ -576,7 +585,7 @@
               ? 'rgba(240, 72, 72, 0.90)'
               : 'rgba(48, 209, 88, 0.84)';
           } else if (activeId) {
-            alpha = 0.14;
+            alpha = isCrossGl ? 0.10 : 0.16;
           }
 
           const rgba = pgParseColorRgba01(colStr, alpha);
@@ -683,7 +692,7 @@
           if (scene.hasBlastWave) {
             if (waveHop === undefined) alpha *= 0.16;
           } else if (scene.hasCycleLens && scene.activeCycleNodes && scene.activeCycleNodes.size > 0) {
-            if (!isCycle) alpha *= (n.isOrphan ? 0.55 : 0.18);
+            if (!isCycle) alpha *= (scene.hasSingleActiveCycle ? 0.10 : (n.isOrphan ? 0.55 : 0.18));
           } else if (scene.hasHotspotsLens) {
             if (hs <= 0 && !isSel && !isCart) alpha *= 0.24;
           } else if (scene.hasPathLens && pgState.pathNodeSet && pgState.pathNodeSet.size > 0) {

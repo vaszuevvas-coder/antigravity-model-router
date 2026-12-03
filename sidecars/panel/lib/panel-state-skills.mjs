@@ -35,6 +35,7 @@ export const DEPRECATED_STATE_KEYS = [
 
 export const DEFAULT_PANEL_BLOCK_ORDER = [
   'agLiveProgressWrap',
+  'tasksProgressCard',
   'smartComposerCard',
   'fullGuardRailWrap',
   'unifiedPresetBar',
@@ -432,7 +433,7 @@ const VALID_SWARM_TIERS = new Set(['hydrogen_auto', 'neon_auto', 'inherit', 'car
 
 const VALID_THEMES = new Set(['glass_teal', 'swiss_mono_light']);
 const VALID_PANEL_VIEW_MODES = new Set(['full', 'lite']);
-const VALID_PANEL_FULL_TABS = new Set(['cockpit', 'behavior', 'economy', 'hardware', 'bugs', 'memory', 'settings']);
+const VALID_PANEL_FULL_TABS = new Set(['tasks', 'cockpit', 'behavior', 'economy', 'hardware', 'bugs', 'memory', 'settings']);
 const LEGACY_PANEL_FULL_TAB_MAP = {
   core: 'settings',
   all: 'cockpit',

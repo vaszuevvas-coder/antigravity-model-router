@@ -16,13 +16,13 @@
         },
         {
           id: 'quick-progress',
-          selector: '#agLiveProgressWrap',
-          fallbackSelector: '#lgStickyHud',
+          selector: '#agHeaderTaskTicker',
+          fallbackSelector: '#fullTabBtn-tasks',
           tab: 'cockpit',
-          titleRu: 'Прогресс задач и проект',
-          titleEn: 'Task progress and project',
-          bodyRu: 'Здесь в реальном времени видны активные чаты, субагенты и фоновые команды, а переключатель Авто / Проект привязывает пульт к нужной папке',
-          bodyEn: 'See live chats, subagents, and background tasks here, and use Auto / Project to bind the panel to the right repository'
+          titleRu: 'Вкладка «Задачи» и живой тикер',
+          titleEn: 'Tasks tab and live ticker',
+          bodyRu: 'Проект определяется автоматически, все шаги, субагенты и история собраны во вкладке «Задачи», а во время работы сверху появляется компактный тикер для быстрого перехода',
+          bodyEn: 'Project detection is automatic, full steps, subagents, and recent history live in the Tasks tab, and a compact 1-row ticker appears in the header while tasks run'
         },
         {
           id: 'quick-hw-pills',
@@ -30,13 +30,13 @@
           tab: 'cockpit',
           titleRu: 'Локальное ускорение RAM / GPU / CPU',
           titleEn: 'Local acceleration RAM / GPU / CPU',
-          bodyRu: 'Капсулы показывают работу твоего ПК прямо сейчас, а клик по любой из них включает или отключает нужный ускоритель',
-          bodyEn: 'These pills show your PC accelerators live, and clicking any pill toggles RAM cache, GPU (Ollama), or CPU workers'
+          bodyRu: 'Мини-пилюли прямо в шапке показывают работу твоего ПК в реальном времени, а клик по любой из них включает или отключает нужный ускоритель',
+          bodyEn: 'Inline header mini-pills show your PC accelerators live, and clicking any pill toggles RAM cache, GPU (Ollama), or CPU workers'
         },
         {
           id: 'quick-header-actions',
           selector: '.lg-header-actions',
-          fallbackSelector: '#fullGuardRailWrap',
+          fallbackSelector: '.lg-header-top',
           tab: 'cockpit',
           titleRu: 'Тема, Масштаб, Карта, Лог и Гид',
           titleEn: 'Theme, Scale, Map, Log, and Guide',
@@ -85,8 +85,8 @@
           tab: 'cockpit',
           titleRu: 'Остальные вкладки и профили',
           titleEn: 'Remaining tabs and presets',
-          bodyRu: 'Во вкладках ПК, Баги, Память и Настройки лежат лимиты железа, откат правок, память проекта и защита, а внизу панели быстро переключается общий профиль работы',
-          bodyEn: 'PC, Bugs, Memory, and Settings hold hardware limits, rollback snapshots, project memory, and security, with the global preset switcher at the bottom'
+          bodyRu: 'Во вкладках Ресурсы, Баги, Память и Настройки лежат лимиты железа, панель проверок с бейджем тревог и откатом, память проекта и защита, а внизу меню переключается общий профиль',
+          bodyEn: 'Resources, Bugs, Memory, and Settings hold hardware limits, the guard rail with alert badge and rollback snapshots, project memory, and security, with the global preset switcher at the bottom'
         }
       ],
       full: [
@@ -107,13 +107,13 @@
           chapter: 1,
           chapterRu: 'Глава 1 из 8 Знакомство и шапка',
           chapterEn: 'Chapter 1 of 8 Basics and header',
-          selector: '#agLiveProgressWrap',
-          fallbackSelector: '#lgStickyHud',
-          tab: 'cockpit',
-          titleRu: 'Табло задач и выбор проекта',
-          titleEn: 'Task board and project selector',
-          bodyRu: 'Здесь видно чем агент занят прямо сейчас и не завис ли он, а кнопка Авто / Проект привязывает весь пульт к нужной папке с кодом',
-          bodyEn: 'Watch active chats, subagents, and background tasks live, and use Auto / Project to lock the panel onto a specific repository'
+          selector: '#tasksProgressCard',
+          fallbackSelector: '#fullTabBtn-tasks',
+          tab: 'tasks',
+          titleRu: 'Вкладка «Задачи» и тикер в шапке',
+          titleEn: 'Tasks tab and live header ticker',
+          bodyRu: 'Здесь отображаются все активные чаты, шаги, субагенты, фоновые команды и история недавних задач, а когда ты на другой вкладке, в шапке появляется 1-строчный тикер для быстрого возврата',
+          bodyEn: 'Track active chats, steps, subagents, background tasks, and recent history here; while working on another tab, a 1-row ticker appears in the header for 1-click return'
         },
         {
           id: 'full-03-pills',
@@ -132,13 +132,13 @@
           chapter: 1,
           chapterRu: 'Глава 1 из 8 Знакомство и шапка',
           chapterEn: 'Chapter 1 of 8 Basics and header',
-          selector: '#fullGuardRailWrap',
-          fallbackSelector: '.lg-header-actions',
+          selector: '#fullTabBtn-bugs',
+          fallbackSelector: '#fullGuardRailWrap',
           tab: 'cockpit',
-          titleRu: 'Панель Дозора и быстрые проверки',
-          titleEn: 'Guard bar and instant checks',
-          bodyRu: 'Эти кнопки бесплатно проверяют проект на баги, утечки секретов, риски, инстинкты и здоровье среды, а кнопка Всё запускает сразу весь набор локальных проверок',
-          bodyEn: 'Run local checks for bugs, secret leaks, instincts, risks, stack, and environment health at zero cloud cost, or click All to run the whole suite'
+          titleRu: 'Уведомления о проблемах и панель Дозора',
+          titleEn: 'Issue Alerts and Guard Rail',
+          bodyRu: 'При появлении багов, утечек или рисков кнопка «Баги» в боковом меню подсвечивается счётчиком без сдвига шапки, а внутри вкладки сверху живёт полная полоса проверок и починки в 1 клик',
+          bodyEn: 'Whenever bugs, leaks, or risks appear, the Bugs sidebar button highlights with a count badge and zero header shift; inside the tab sits the full guard rail with 1-click fixes'
         },
         {
           id: 'full-05-smart-chat',

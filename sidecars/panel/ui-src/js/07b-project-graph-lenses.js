@@ -109,25 +109,48 @@
 
       if (pgState.activeCycleIdx >= cycles.length) {
         pgState.activeCycleIdx = -1;
+        pgState.cycleIsolateActive = false;
+        pgState._cyclePrevView = null;
       }
       pgRebuildActiveCycleSubsets();
+    }
+
+    function pgGetUniqueCycleFiles(chain) {
+      const out = [];
+      const seen = new Set();
+      if (!Array.isArray(chain)) return out;
+      for (let i = 0; i < chain.length; i++) {
+        const fid = String(chain[i] || '').trim();
+        if (fid && !seen.has(fid)) {
+          seen.add(fid);
+          out.push(fid);
+        }
+      }
+      return out;
     }
 
     function pgRebuildActiveCycleSubsets() {
       const nodeSet = new Set();
       const edgeSet = new Set();
+      const stepMap = new Map();
       const idx = pgState.activeCycleIdx;
       const chain = idx >= 0 && Array.isArray(pgState.cycles) ? pgState.cycles[idx] : null;
       if (Array.isArray(chain) && chain.length >= 2) {
+        let step = 1;
         for (let i = 0; i < chain.length; i++) {
-          nodeSet.add(chain[i]);
+          const cur = chain[i];
+          nodeSet.add(cur);
+          if (cur && !stepMap.has(cur)) {
+            stepMap.set(cur, step++);
+          }
           if (i + 1 < chain.length) {
-            edgeSet.add(chain[i] + '->' + chain[i + 1]);
+            edgeSet.add(cur + '->' + chain[i + 1]);
           }
         }
       }
       pgState.activeCycleNodeSet = nodeSet;
       pgState.activeCycleEdgeSet = edgeSet;
+      pgState.activeCycleStepMap = stepMap;
     }
 
     function pgComputeTransitiveBlast(seedIds, maxHops) {
@@ -604,7 +627,19 @@
 
     function pgSetLens(lens) {
       const valid = (lens === 'blast' || lens === 'cycles' || lens === 'path' || lens === 'hotspots') ? lens : 'arch';
+      const wasCycleIsolated = Boolean(pgState.lens === 'cycles' && valid !== 'cycles' && pgState.cycleIsolateActive);
       pgState.lens = valid;
+      if (valid !== 'cycles' && (pgState.cycleIsolateActive || pgState.activeCycleIdx >= 0)) {
+        pgState.cycleIsolateActive = false;
+        pgState.activeCycleIdx = -1;
+        pgState._cyclePrevView = null;
+        if (typeof pgRebuildActiveCycleSubsets === 'function') {
+          pgRebuildActiveCycleSubsets();
+        }
+        if (wasCycleIsolated && pgState.rawGraphData && pgState.viewLevel !== 'symbols') {
+          pgHydrateSimulation(pgState.rawGraphData);
+        }
+      }
 
       if (valid === 'blast') {
         const prevFile = pgState.selectedNodeId ? pgResolveFileTargetFromNode(pgState.selectedNodeId) : (pgState.symbolFile || '');
@@ -678,24 +713,249 @@
       pgStartLoop();
     }
 
+    function pgFitActiveCycleOnMap() {
+      const idx = pgState.activeCycleIdx;
+      const chain = idx >= 0 && Array.isArray(pgState.cycles) ? pgState.cycles[idx] : null;
+      if (!Array.isArray(chain) || chain.length === 0) return;
+      const uniq = pgGetUniqueCycleFiles(chain);
+      const cycleNodes = [];
+      for (let i = 0; i < uniq.length; i++) {
+        const n = pgState.nodeById ? pgState.nodeById.get(uniq[i]) : null;
+        if (n) cycleNodes.push(n);
+      }
+      if (cycleNodes.length > 0) {
+        if (!pgState.selectedNodeId || !pgState.activeCycleNodeSet || !pgState.activeCycleNodeSet.has(pgState.selectedNodeId)) {
+          pgState.selectedNodeId = cycleNodes[0].id;
+        }
+        if (typeof pgFitNodesToView === 'function') {
+          pgFitNodesToView(cycleNodes);
+        } else {
+          pgState.camX = cycleNodes[0].x;
+          pgState.camY = cycleNodes[0].y;
+        }
+      }
+    }
+
     function pgSelectCycleIdx(idxArg) {
       const parsed = Number(idxArg);
       const nextIdx = Number.isFinite(parsed) && parsed >= 0 && parsed < pgState.cycles.length ? parsed : -1;
-      pgState.activeCycleIdx = (pgState.activeCycleIdx === nextIdx) ? -1 : nextIdx;
-      pgRebuildActiveCycleSubsets();
-      if (pgState.activeCycleIdx >= 0) {
-        const chain = pgState.cycles[pgState.activeCycleIdx];
-        if (Array.isArray(chain) && chain.length > 0) {
-          const firstNode = pgState.nodeById.get(chain[0]);
-          if (firstNode) {
-            pgState.selectedNodeId = firstNode.id;
-            pgState.camX = firstNode.x;
-            pgState.camY = firstNode.y;
-          }
+      const togglingOff = nextIdx < 0 || pgState.activeCycleIdx === nextIdx;
+
+      if (togglingOff) {
+        const wasIsolated = Boolean(pgState.cycleIsolateActive);
+        const prevView = pgState._cyclePrevView;
+        pgState.activeCycleIdx = -1;
+        pgState.cycleIsolateActive = false;
+        pgState._cyclePrevView = null;
+        pgRebuildActiveCycleSubsets();
+        if (prevView && pgState.rawGraphData && (prevView.viewLevel === 'folders' || Boolean(prevView.drillFolder))) {
+          pgState.viewLevel = prevView.viewLevel === 'folders' ? 'folders' : 'files';
+          pgState.drillFolder = prevView.drillFolder || '';
+          pgState.activeClusterId = '';
+          pgHydrateSimulation(pgState.rawGraphData);
+          return;
         }
+        if (wasIsolated && pgState.rawGraphData) {
+          pgHydrateSimulation(pgState.rawGraphData);
+          return;
+        }
+        if (typeof pgFitView === 'function') pgFitView();
+        if (typeof pgRenderToolbarAndStats === 'function') pgRenderToolbarAndStats();
+        pgRenderInspector();
+        pgStartLoop();
+        return;
+      }
+
+      if (pgState.activeCycleIdx < 0) {
+        pgState._cyclePrevView = {
+          viewLevel: pgState.viewLevel || 'files',
+          drillFolder: pgState.drillFolder || '',
+        };
+      }
+      pgState.lens = 'cycles';
+      pgState.activeCycleIdx = nextIdx;
+      pgRebuildActiveCycleSubsets();
+
+      const chain = pgState.cycles[nextIdx];
+      const uniq = pgGetUniqueCycleFiles(chain);
+      const firstId = uniq[0] || '';
+      const needFileHydrate = Boolean(
+        pgState.rawGraphData && (
+          pgState.viewLevel === 'symbols' ||
+          pgState.viewLevel === 'folders' ||
+          Boolean(pgState.drillFolder) ||
+          pgState.cycleIsolateActive
+        )
+      );
+
+      if (needFileHydrate) {
+        if (pgState.viewLevel === 'symbols') {
+          pgState.symbolSeq = (pgState.symbolSeq || 0) + 1;
+          pgState.symbolLoading = false;
+          pgState._pendingSymbolTarget = '';
+          pgState.symbolFile = '';
+          pgState.symbolGraphData = null;
+          const emptyEl = typeof document !== 'undefined' ? document.getElementById('pgEmptyState') : null;
+          if (emptyEl) emptyEl.style.display = 'none';
+        }
+        pgState.drillFolder = '';
+        pgState.viewLevel = 'files';
+        pgState.activeClusterId = '';
+        if (firstId) pgState.selectedNodeId = firstId;
+        pgHydrateSimulation(pgState.rawGraphData);
+      } else if (firstId && pgState.nodeById && pgState.nodeById.has(firstId)) {
+        pgState.selectedNodeId = firstId;
+      }
+
+      if (!pgState.cycleIsolateActive) {
+        pgFitActiveCycleOnMap();
+      }
+      if (typeof pgRenderToolbarAndStats === 'function') pgRenderToolbarAndStats();
+      pgRenderInspector();
+      pgStartLoop();
+    }
+
+    function pgToggleCycleIsolate() {
+      if (pgState.activeCycleIdx < 0 || !pgState.rawGraphData) return;
+      pgState.lens = 'cycles';
+      pgState.cycleIsolateActive = !pgState.cycleIsolateActive;
+      if (pgState.viewLevel === 'symbols') {
+        pgState.symbolSeq = (pgState.symbolSeq || 0) + 1;
+        pgState.symbolLoading = false;
+        pgState._pendingSymbolTarget = '';
+        pgState.symbolFile = '';
+        pgState.symbolGraphData = null;
+      }
+      pgState.viewLevel = 'files';
+      pgState.drillFolder = '';
+      pgHydrateSimulation(pgState.rawGraphData);
+      if (!pgState.cycleIsolateActive) {
+        pgFitActiveCycleOnMap();
+      }
+      if (typeof flashStatus === 'function') {
+        flashStatus(
+          pgState.cycleIsolateActive
+            ? L('Цикл изолирован кольцом на карте', 'Cycle isolated as a ring on map')
+            : L('Цикл показан в контексте всей карты', 'Cycle shown in full map context')
+        );
+      }
+    }
+
+    function pgFocusCycleNode(fileId) {
+      const targetId = String(fileId || '').trim();
+      if (!targetId) return;
+      if (pgState.viewLevel === 'symbols' && pgState.rawGraphData) {
+        pgState.symbolSeq = (pgState.symbolSeq || 0) + 1;
+        pgState.symbolLoading = false;
+        pgState._pendingSymbolTarget = '';
+        pgState.symbolFile = '';
+        pgState.symbolGraphData = null;
+        pgState.viewLevel = 'files';
+        pgState.selectedNodeId = targetId;
+        pgHydrateSimulation(pgState.rawGraphData);
+      }
+      const node = pgState.nodeById ? pgState.nodeById.get(targetId) : null;
+      if (!node) return;
+      pgState.selectedNodeId = node.id;
+      pgState.camX = node.x;
+      pgState.camY = node.y;
+      if (!pgState.cycleIsolateActive) {
+        pgState.camScale = Math.max(pgState.camScale || 1, 1.25);
       }
       pgRenderInspector();
       pgStartLoop();
+    }
+
+    function pgOpenCycleFileSymbols(fileId) {
+      const targetId = String(fileId || '').trim();
+      if (!targetId) return;
+      pgState.selectedNodeId = targetId;
+      if (typeof pgOpenFileSymbols === 'function') {
+        void pgOpenFileSymbols(targetId);
+      } else if (typeof pgOpenSymbolsForSelected === 'function') {
+        pgOpenSymbolsForSelected();
+      }
+    }
+
+    function pgAddCycleToCart(idxArg) {
+      const parsed = idxArg !== undefined && idxArg !== '' ? Number(idxArg) : pgState.activeCycleIdx;
+      const idx = Number.isFinite(parsed) && parsed >= 0 && parsed < pgState.cycles.length ? parsed : pgState.activeCycleIdx;
+      const chain = idx >= 0 && Array.isArray(pgState.cycles) ? pgState.cycles[idx] : null;
+      const uniq = pgGetUniqueCycleFiles(chain);
+      if (uniq.length === 0) return;
+      let added = 0;
+      for (let i = 0; i < uniq.length; i++) {
+        if (!pgState.contextCart.has(uniq[i])) added += 1;
+        pgState.contextCart.add(uniq[i]);
+      }
+      pgRenderContextCart();
+      pgRenderInspector();
+      pgDrawGraph();
+      if (typeof flashStatus === 'function') {
+        flashStatus(L('Цикл добавлен в пакет: ', 'Cycle added to cart: ') + uniq.length + L(' ф. (+', ' f. (+') + added + ')');
+      }
+    }
+
+    async function pgDiagnoseActiveCycle(modeArg) {
+      const mode = String(modeArg || 'chat').trim() === 'composer' ? 'composer' : 'chat';
+      const idx = pgState.activeCycleIdx;
+      const chain = idx >= 0 && Array.isArray(pgState.cycles) ? pgState.cycles[idx] : null;
+      const uniq = pgGetUniqueCycleFiles(chain);
+      if (uniq.length === 0) return;
+
+      const tokens = uniq.map(function (f) { return '@file:' + f; });
+      const chainText = chain.join(' → ');
+      const stepLines = uniq.map(function (f, i) { return (i + 1) + '. ' + f; }).join('\n');
+      const promptText = L(
+        'Разбери циклический импорт (Цикл #' + (idx + 1) + ', ' + uniq.length + ' ф.) и помоги безопасно разорвать петлю:\n' +
+        'Цепочка: ' + chainText + '\n' +
+        'Участники:\n' + stepLines + '\n\n' +
+        'Определи: 1) какие именно импорты и функции/символы замыкают цикл; 2) есть ли риск TDZ / undefined-импорта при загрузке модулей; 3) минимальный безопасный рефакторинг для разрыва цикла (вынос общего контракта, DI или ленивый импорт) с сохранением API.',
+        'Analyze this circular import (Cycle #' + (idx + 1) + ', ' + uniq.length + ' files) and propose a safe way to break the loop:\n' +
+        'Chain: ' + chainText + '\n' +
+        'Files:\n' + stepLines + '\n\n' +
+        'Identify: 1) which exact imports and functions/symbols close the cycle; 2) any TDZ / undefined-export initialization risk; 3) the minimal safe refactor to break the cycle (shared contract extraction, DI, or lazy import) while preserving public API.'
+      );
+
+      if (mode === 'composer') {
+        if (typeof pgDispatchToComposer === 'function') {
+          pgDispatchToComposer({
+            tokens: tokens,
+            prompt: promptText,
+            inlineOkLabel: L('Разбор цикла #' + (idx + 1) + ' добавлен в Композер ✓', 'Cycle #' + (idx + 1) + ' analysis added to Composer ✓'),
+            standaloneOkLabel: L('Разбор цикла #' + (idx + 1) + ' отправлен в Умный Композер ✓', 'Cycle #' + (idx + 1) + ' analysis sent to Smart Composer ✓'),
+            standaloneFallbackLabel: L('Скопирован промпт разбора цикла #' + (idx + 1), 'Copied Cycle #' + (idx + 1) + ' analysis prompt'),
+          });
+        }
+        return;
+      }
+
+      const fullPrompt = tokens.join('\n') + '\n\n' + promptText;
+      const wsRoot = (typeof pgGetEffectiveWorkspaceRoot === 'function' ? pgGetEffectiveWorkspaceRoot() : '') ||
+        pgState.autoWorkspace ||
+        (typeof _activeWorkspaceResolved === 'string' ? _activeWorkspaceResolved : '') ||
+        '';
+      const chatTitle = L('Карта (Цикл #' + (idx + 1) + ' · ' + uniq.length + ' ф.)', 'Map (Cycle #' + (idx + 1) + ' · ' + uniq.length + ' f.)');
+
+      if (typeof dispatchPromptToChatDetailed === 'function') {
+        await dispatchPromptToChatDetailed(
+          fullPrompt,
+          L('✓ Разбор цикла #' + (idx + 1) + ' отправлен в чат', '✓ Cycle #' + (idx + 1) + ' analysis sent to chat'),
+          L('Чат недоступен — разбор цикла скопирован в буфер (Ctrl+V)', 'Chat unavailable — cycle analysis copied to clipboard (Ctrl+V)'),
+          L('✓ Создан новый чат для разбора цикла #' + (idx + 1), '✓ Created new chat for Cycle #' + (idx + 1) + ' analysis'),
+          {
+            forceNewConversation: true,
+            focusNewConversation: true,
+            title: chatTitle,
+            rootDir: wsRoot,
+          }
+        );
+        return;
+      }
+
+      if (typeof pgDispatchToComposer === 'function') {
+        pgDispatchToComposer({ tokens: tokens, prompt: promptText });
+      }
     }
 
     async function pgQueryGraphPath(fromId, toId) {
@@ -1085,14 +1345,54 @@
         } else {
           html += cycles.map(function (chain, idx) {
             const isAct = pgState.activeCycleIdx === idx;
+            const uniq = pgGetUniqueCycleFiles(chain);
             const shortNames = chain.map(function (f) {
               const slash = f.lastIndexOf('/');
               return slash >= 0 ? f.slice(slash + 1) : f;
             });
-            return '<button type="button" class="pg-cycle-card' + (isAct ? ' active' : '') + '" data-action="pgSelectCycleIdx" data-arg="' + idx + '">' +
-              '<div class="pg-cycle-card-head"><span>' + L('Цикл #', 'Cycle #') + (idx + 1) + '</span><span>' + Math.max(1, chain.length - 1) + ' ' + L('ф.', 'f.') + '</span></div>' +
-              '<div class="pg-cycle-chain">' + escapeHtml(shortNames.join(' → ')) + '</div>' +
-            '</button>';
+            let cardHtml =
+              '<div class="pg-cycle-item' + (isAct ? ' active' : '') + '">' +
+                '<button type="button" class="pg-cycle-card' + (isAct ? ' active' : '') + '" data-action="pgSelectCycleIdx" data-arg="' + idx + '" aria-expanded="' + (isAct ? 'true' : 'false') + '">' +
+                  '<div class="pg-cycle-card-head"><span>' + L('Цикл #', 'Cycle #') + (idx + 1) + '</span><span>' + Math.max(1, uniq.length) + ' ' + L('ф.', 'f.') + (isAct ? ' ▾' : '') + '</span></div>' +
+                  '<div class="pg-cycle-chain">' + escapeHtml(shortNames.join(' → ')) + '</div>' +
+                '</button>';
+
+            if (isAct && uniq.length > 0) {
+              const isoActive = Boolean(pgState.cycleIsolateActive);
+              const firstShort = shortNames[0] || uniq[0];
+              cardHtml +=
+                '<div class="pg-cycle-drawer">' +
+                  '<div class="pg-cycle-drawer-bar">' +
+                    '<button type="button" class="pg-toggle-pill pg-cycle-iso-btn' + (isoActive ? ' active' : '') + '" data-action="pgToggleCycleIsolate" title="' + escapeHtml(L('Переключить между чистым кольцом цикла и контекстом всей карты', 'Toggle between isolated cycle ring and full map context')) + '">' +
+                      (isoActive ? L('⊞ Показать всю карту', '⊞ Show full map') : L('◎ Изолировать кольцом', '◎ Isolate as ring')) +
+                    '</button>' +
+                    '<span class="pg-cycle-hint" title="' + escapeHtml(L('Двойной клик по узлу цикла на карте сразу открывает его AST-функции', 'Double-click any cycle node on the map to open its AST functions')) + '">' + L('2× клик → ƒ', '2× click → ƒ') + '</span>' +
+                  '</div>' +
+                  '<div class="pg-cycle-steps">' +
+                    uniq.map(function (fid, stepIdx) {
+                      const slash = fid.lastIndexOf('/');
+                      const shortLbl = slash >= 0 ? fid.slice(slash + 1) : fid;
+                      const isNodeSel = pgState.selectedNodeId === fid;
+                      return '<div class="pg-cycle-step-row' + (isNodeSel ? ' active' : '') + '">' +
+                        '<button type="button" class="pg-cycle-step-focus" data-action="pgFocusCycleNode" data-arg="' + escapeHtml(fid) + '" title="' + escapeHtml(fid) + '">' +
+                          '<span class="pg-cycle-step-num">' + (stepIdx + 1) + '</span>' +
+                          '<span class="pg-cycle-step-name">' + escapeHtml(shortLbl) + '</span>' +
+                        '</button>' +
+                        '<button type="button" class="pg-cycle-step-sym" data-action="pgOpenCycleFileSymbols" data-arg="' + escapeHtml(fid) + '" title="' + escapeHtml(L('Открыть функции (AST-символы) файла ' + shortLbl + ' для поиска причины цикла', 'Inspect AST functions/symbols of ' + shortLbl + ' to trace cycle cause')) + '">ƒ</button>' +
+                      '</div>';
+                    }).join('') +
+                    '<div class="pg-cycle-step-close">↳ ' + L('замыкается на #1 ', 'loops back to #1 ') + escapeHtml(firstShort) + '</div>' +
+                  '</div>' +
+                  '<div class="pg-cycle-actions">' +
+                    '<button type="button" class="win-btn pg-cycle-act-btn" data-action="pgAddCycleToCart" data-arg="' + idx + '" title="' + escapeHtml(L('Добавить все файлы цикла в пакет контекста', 'Add all files of this cycle to context cart')) + '">＋ ' + L('Пакет', 'Cart') + '</button>' +
+                    '<button type="button" class="win-btn active pg-cycle-act-btn" data-action="pgDiagnoseActiveCycle" data-arg="chat" title="' + escapeHtml(L('Отправить цепочку и файлы цикла в чат для выявления проблемных функций и разрыва петли', 'Send cycle chain & files to chat to locate offending functions and break the loop')) + '">' + L('ИИ-разбор', 'AI Audit') + '</button>' +
+                    '<button type="button" class="win-btn pg-cycle-act-btn" data-action="pgDiagnoseActiveCycle" data-arg="composer" title="' + escapeHtml(L('Подставить файлы и промпт разбора цикла в Умный Композер', 'Insert cycle files and analysis prompt into Smart Composer')) + '">' + L('Композер', 'Composer') + '</button>' +
+                  '</div>' +
+                '</div>';
+            }
+
+            cardHtml += '</div>';
+            return cardHtml;
           }).join('');
         }
 
