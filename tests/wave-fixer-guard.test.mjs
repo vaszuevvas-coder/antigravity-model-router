@@ -16,6 +16,7 @@ import {
 } from '../skills/deep-stress-auditor/scripts/audit-ledger.mjs';
 import {
   acquireWorkflowLease,
+  checkTouchedContracts,
   detectTestTamperingInDiff,
   evaluateWaveDiffGuard,
   parseNodeTestSummary,
@@ -541,4 +542,50 @@ test('9. run-wave-fixer.py supports repo-agnostic companion_rules for generated 
   assert.match(out.prompt_ui, /node scripts\/build-panel-ui\.mjs --check/);
   assert.doesNotMatch(out.prompt_core, /build-panel-ui\.mjs/);
   assert.match(out.rev_ui, /node scripts\/build-panel-ui\.mjs/);
+});
+
+test('10. checkTouchedContracts invokes analyzeCrossFileAndContracts with object contract and detects broken exports/imports', () => {
+  const dir = makeTmpDir('wf-contracts-');
+  try {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'lib.mjs'), 'export function keepMe(x) { return x + 1; }\n', 'utf8');
+    fs.writeFileSync(
+      path.join(dir, 'src', 'consumer.mjs'),
+      "import { keepMe } from './lib.mjs';\nexport const val = keepMe(1);\n",
+      'utf8'
+    );
+
+    const okRes = checkTouchedContracts(dir, ['src/lib.mjs']);
+    assert.equal(okRes.checked, true, `Expected checked=true, got: ${JSON.stringify(okRes)}`);
+    assert.equal(okRes.error, undefined);
+    assert.deepEqual(okRes.brokenImports, []);
+
+    // Removing an imported export from touched src/lib.mjs must be caught via BROKEN_NAMED_EXPORT
+    fs.writeFileSync(path.join(dir, 'src', 'lib.mjs'), 'export function renamedHelper(x) { return x + 1; }\n', 'utf8');
+    const brokenExportRes = checkTouchedContracts(dir, ['src/lib.mjs']);
+    assert.equal(brokenExportRes.checked, true);
+    assert.ok(
+      brokenExportRes.brokenImports.some(
+        (b) => b.file === 'src/consumer.mjs' && /BROKEN_NAMED_EXPORT/.test(b.title) && /keepMe/.test(b.title)
+      ),
+      `Expected BROKEN_NAMED_EXPORT in brokenImports, got: ${JSON.stringify(brokenExportRes)}`
+    );
+
+    // Unresolved relative import in touched file must be caught via BROKEN_RELATIVE_IMPORT
+    fs.writeFileSync(
+      path.join(dir, 'src', 'consumer.mjs'),
+      "import { ghost } from './does-not-exist.mjs';\nexport const v = ghost;\n",
+      'utf8'
+    );
+    const brokenRelRes = checkTouchedContracts(dir, ['src/consumer.mjs']);
+    assert.equal(brokenRelRes.checked, true);
+    assert.ok(
+      brokenRelRes.brokenImports.some(
+        (b) => b.file === 'src/consumer.mjs' && /BROKEN_RELATIVE_IMPORT/.test(b.title)
+      ),
+      `Expected BROKEN_RELATIVE_IMPORT in brokenImports, got: ${JSON.stringify(brokenRelRes)}`
+    );
+  } finally {
+    rmSafe(dir);
+  }
 });

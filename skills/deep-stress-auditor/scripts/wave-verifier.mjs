@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { resolveTunnelCacheDir } from '../../../core/cache-dir.mjs';
 import { atomicWriteJsonSync, safeReadJsonSync } from '../../../core/safe-json.mjs';
 import { discoverImpactedTests } from '../../../core/auto-verifier.mjs';
+import { auditFileItem } from './lib/file-worker-tasks.mjs';
 import { analyzeCrossFileAndContracts } from './lib/graph-and-contracts.mjs';
 import { collectAndDetectStack } from './lib/stack-detector.mjs';
 
@@ -287,6 +288,13 @@ export function checkTouchedFilesSyntax(targetDir, relFiles = []) {
   return errors;
 }
 
+const BROKEN_CONTRACT_RULE_IDS = new Set([
+  'BROKEN_RELATIVE_IMPORT',
+  'BROKEN_NAMED_EXPORT',
+  'MISSING_DEFAULT_EXPORT',
+  'IMPORT_CASE_MISMATCH',
+]);
+
 export function checkTouchedContracts(targetDir, touchedFiles = []) {
   const absRoot = resolve(targetDir || process.cwd());
   const jsFiles = touchedFiles.filter((f) => /\.(?:mjs|cjs|js)$/i.test(f) && existsSync(resolve(absRoot, f)));
@@ -294,23 +302,44 @@ export function checkTouchedContracts(targetDir, touchedFiles = []) {
 
   try {
     const stack = collectAndDetectStack(absRoot, { includeTests: true });
-    const touchedSet = new Set(touchedFiles.map(compareKey));
-    const graph = analyzeCrossFileAndContracts(absRoot, stack.files || []);
+    const fileResults = (stack.files || []).map((f) => auditFileItem({ ...f, fuzzEnabled: false }));
+    const touchedNorms = touchedFiles.map(normalizeRel).filter(Boolean);
+    const touchedSet = new Set(touchedNorms.map(compareKey));
+    const graph = analyzeCrossFileAndContracts({
+      rootDir: stack.rootDir || absRoot,
+      dirEntriesCache: stack.dirEntriesCache || new Map(),
+      manifests: stack.manifests || { packageJsonPaths: [], tsconfigPaths: [], envExamplePaths: [] },
+      rootPkg: stack.rootPkg || null,
+      fileResults,
+    });
     const brokenImports = [];
     const arityIssues = [];
 
     for (const item of graph.findings || []) {
       const fRel = normalizeRel(item.file || '');
+      const refText = `${String(item.message || '')}\n${String(item.evidence || '')}`;
       const affectsTouched =
         touchedSet.has(compareKey(fRel)) ||
-        (item.evidence && touchedFiles.some((tf) => String(item.evidence).includes(path.basename(tf))));
+        touchedNorms.some((tf) => refText.includes(tf) || refText.includes(path.basename(tf)));
       if (!affectsTouched) continue;
-      if (item.category === 'contract' && item.severity === 'P0') {
-        brokenImports.push({ file: fRel, title: item.title, detail: item.detail || item.evidence || '' });
-      } else if (item.category === 'contract' && /missing export|unresolved import/i.test(String(item.title || ''))) {
-        brokenImports.push({ file: fRel, title: item.title, detail: item.detail || item.evidence || '' });
-      } else if (item.category === 'contract' && /arity/i.test(String(item.title || ''))) {
-        arityIssues.push({ file: fRel, title: item.title, detail: item.detail || item.evidence || '' });
+
+      const ruleId = String(item.ruleId || '');
+      const title =
+        item.title ||
+        (ruleId && item.message ? `${ruleId}: ${item.message}` : item.message || ruleId || 'Contract violation');
+      const detail = item.detail || item.evidence || item.message || '';
+
+      if (
+        BROKEN_CONTRACT_RULE_IDS.has(ruleId) ||
+        (item.category === 'contract' &&
+          (item.severity === 'P0' || /missing export|unresolved import/i.test(String(item.title || ''))))
+      ) {
+        brokenImports.push({ file: fRel, title, detail });
+      } else if (
+        ruleId === 'ARITY_MISMATCH' ||
+        (item.category === 'contract' && /arity/i.test(String(item.title || '')))
+      ) {
+        arityIssues.push({ file: fRel, title, detail });
       }
     }
 
