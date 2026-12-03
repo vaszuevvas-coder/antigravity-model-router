@@ -14,6 +14,8 @@ const BUILTIN_SET = new Set([
 ]);
 
 const CODE_EXT_PROBES = ['.mjs', '.js', '.cjs', '.ts', '.tsx', '.jsx', '.mts', '.cts', '.d.ts', '.d.mts', '.d.cts', '.json', '.py'];
+const MANIFEST_CODE_EXT_PROBES = ['.js', '.cjs', '.mjs', '.json', '.ts', '.tsx', '.mts', '.cts'];
+const MANIFEST_TYPES_EXT_PROBES = ['.d.ts', '.d.mts', '.d.cts', '.ts', '.tsx', '.mts', '.cts'];
 
 const STANDARD_RUNTIME_ENV_IGNORE = new Set([
   'NODE_ENV', 'PATH', 'HOME', 'USER', 'USERPROFILE', 'HOMEPATH', 'HOMEDRIVE', 'TEMP', 'TMP', 'TMPDIR',
@@ -87,25 +89,62 @@ function checkCaseExactPath(rootDir, absCandidate, dirEntriesCache) {
     : { exact: true, canonicalRel };
 }
 
+function isExplicitDirSpecifier(cleanSpec) {
+  return (
+    cleanSpec === '.' ||
+    cleanSpec === '..' ||
+    cleanSpec.endsWith('/') ||
+    cleanSpec.endsWith('/.') ||
+    cleanSpec.endsWith('/..')
+  );
+}
+
+function manifestTargetExists(absTarget, field, rawPath = '') {
+  if (isExistingFile(absTarget)) return true;
+  const isMainLike = field === 'main' || field === 'module' || field === 'types';
+  if (!isMainLike) return existsSync(absTarget);
+
+  const hasExplicitExt = /\.(?:[cm]?[jt]sx?|d\.[cm]?ts|json)$/i.test(absTarget);
+  if (!hasExplicitExt) {
+    const cleanPath = String(rawPath || '').replace(/\\/g, '/').trim();
+    const explicitDir = isExplicitDirSpecifier(cleanPath);
+    const probes = field === 'types' ? MANIFEST_TYPES_EXT_PROBES : MANIFEST_CODE_EXT_PROBES;
+    if (!explicitDir) {
+      for (const ext of probes) {
+        if (isExistingFile(`${absTarget}${ext}`)) return true;
+      }
+    }
+    for (const ext of probes) {
+      if (isExistingFile(join(absTarget, `index${ext}`))) return true;
+    }
+  }
+  return false;
+}
+
 function resolveRelativeTarget(rootDir, importerAbs, specifier, relMap, dirEntriesCache) {
   const absImporter = importerAbs && isAbsolute(importerAbs) ? importerAbs : resolve(rootDir, importerAbs || '');
   const baseDir = dirname(absImporter);
   const cleanSpec = String(specifier || '').split('?')[0].split('#')[0].replace(/\\/g, '/').trim();
   if (!cleanSpec) return null;
   const rawTarget = resolve(baseDir, cleanSpec);
-  const candidates = [rawTarget];
+  const explicitDir = isExplicitDirSpecifier(cleanSpec);
+  const candidates = [];
 
-  // TS ESM convention: import './foo.js' -> './foo.ts' / './foo.tsx' / './foo.d.ts'
-  const rawExt = extname(rawTarget).toLowerCase();
-  if (rawExt === '.js' || rawExt === '.mjs' || rawExt === '.cjs') {
-    const stem = rawTarget.slice(0, -rawExt.length);
-    if (rawExt === '.js') candidates.push(`${stem}.ts`, `${stem}.tsx`, `${stem}.d.ts`, `${stem}.jsx`);
-    else if (rawExt === '.mjs') candidates.push(`${stem}.mts`, `${stem}.d.mts`);
-    else if (rawExt === '.cjs') candidates.push(`${stem}.cts`, `${stem}.d.cts`);
-  }
+  if (!explicitDir) {
+    candidates.push(rawTarget);
 
-  for (const ext of CODE_EXT_PROBES) {
-    candidates.push(`${rawTarget}${ext}`);
+    // TS ESM convention: import './foo.js' -> './foo.ts' / './foo.tsx' / './foo.d.ts'
+    const rawExt = extname(rawTarget).toLowerCase();
+    if (rawExt === '.js' || rawExt === '.mjs' || rawExt === '.cjs') {
+      const stem = rawTarget.slice(0, -rawExt.length);
+      if (rawExt === '.js') candidates.push(`${stem}.ts`, `${stem}.tsx`, `${stem}.d.ts`, `${stem}.jsx`);
+      else if (rawExt === '.mjs') candidates.push(`${stem}.mts`, `${stem}.d.mts`);
+      else if (rawExt === '.cjs') candidates.push(`${stem}.cts`, `${stem}.d.cts`);
+    }
+
+    for (const ext of CODE_EXT_PROBES) {
+      candidates.push(`${rawTarget}${ext}`);
+    }
   }
   for (const ext of CODE_EXT_PROBES) {
     candidates.push(join(rawTarget, `index${ext}`));
@@ -311,9 +350,10 @@ export function findCircularDependencies(adjMap) {
 function matchBackendRoute(frontRoute, backendEntries) {
   const cleanFront = frontRoute.split('?')[0];
   for (const br of backendEntries) {
-    if (br.isPrefix && cleanFront.startsWith(br.route)) return true;
+    if (br.isPrefix && br.route && br.route.length > 1 && cleanFront.startsWith(br.route)) return true;
     if (br.route === cleanFront) return true;
     let pattern = String(br.route || '');
+    if (!pattern) continue;
     const tokens = [];
     const pushTok = (rxFrag) => {
       const idx = tokens.length;
@@ -325,11 +365,19 @@ function matchBackendRoute(frontRoute, backendEntries) {
       .replace(/\[\[\.\.\.[^\]]+\]\]/g, () => pushTok('.*'))
       .replace(/\[\.\.\.[^\]]+\]/g, () => pushTok('.+'))
       .replace(/\[[^\]]+\]/g, () => pushTok('[^/]+'))
-      .replace(/:[A-Za-z0-9_]+|\{[A-Za-z0-9_]+\}|\*/g, () => pushTok('[^/]+'));
+      .replace(/<path:[^>]+>/g, () => pushTok('.+'))
+      .replace(/<(?:[^:>]+:)?[^>]+>/g, () => pushTok('[^/]+'))
+      .replace(/\{[^}:]+:path\}/g, () => pushTok('.+'))
+      .replace(/\{[^}]+\}/g, () => pushTok('[^/]+'))
+      .replace(/:[A-Za-z0-9_]+/g, () => pushTok('[^/]+'))
+      .replace(/\*/g, () => pushTok('.*'));
+    if (pattern.length > 1 && pattern.endsWith('/')) {
+      pattern = pattern.replace(/\/+$/, '') || '/';
+    }
     pattern = pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     pattern = pattern.replace(/__DSA_ROUTE_TOK_(\d+)__/g, (_, i) => tokens[Number(i)]);
     try {
-      const re = new RegExp(`^${pattern}/?$`);
+      const re = pattern === '/' ? /^\/$/ : new RegExp(`^${pattern}/?$`);
       if (re.test(cleanFront)) return true;
     } catch {}
     // Fastify/Express sub-router relative prefix match if route ends with /
@@ -365,9 +413,9 @@ export function analyzeCrossFileAndContracts({ rootDir, dirEntriesCache, manifes
       }
     }
     for (const ref of collectPackageJsonTargets(pkg, pkgDir)) {
-      if (!ref.path.startsWith('.') && !ref.field.startsWith('scripts.')) continue;
+      if ((ref.field === 'exports' || ref.field.startsWith('exports.')) && !ref.path.startsWith('.')) continue;
       const absTarget = resolve(pkgDir, ref.path);
-      const existsInPkg = existsSync(absTarget);
+      const existsInPkg = manifestTargetExists(absTarget, ref.field, ref.path);
       const existsInWorkspaceRoot = !existsInPkg && ref.field.startsWith('scripts.') && pkgDir !== rootDir && existsSync(resolve(rootDir, ref.path));
       if (!existsInPkg && !existsInWorkspaceRoot) {
         const hasBuildScript = Object.keys(pkg.scripts || {}).some((k) => /^(?:build|compile|gen:|prepack)/i.test(k));
@@ -487,9 +535,10 @@ export function analyzeCrossFileAndContracts({ rootDir, dirEntriesCache, manifes
           resolvedEdges.get(fr.relPath).set(spec, hit.resolvedRel);
           importsEdgesToCheck.push({ importer: fr, imp, targetRel: hit.resolvedRel });
         } else {
-          // Lazy dynamic import: still check target existence/casing and Blast Radius, without treating as eager cycle edge
+          // Type-only import/re-export: record target Blast Radius and resolved edge (for export type *), without adding eager cycle edge
           if (!reverseDeps.has(hit.resolvedRel)) reverseDeps.set(hit.resolvedRel, new Set());
           reverseDeps.get(hit.resolvedRel).add(fr.relPath);
+          resolvedEdges.get(fr.relPath).set(spec, hit.resolvedRel);
         }
       } else {
         const pkgName = getPkgName(spec);
@@ -528,10 +577,11 @@ export function analyzeCrossFileAndContracts({ rootDir, dirEntriesCache, manifes
 
     const expMeta = computeTransitiveExports(targetRel, relMap, resolvedEdges, new Set(), transitiveExportCache);
 
-    // Cross-file async call check
-    if (targetInfo.asyncFunctions?.length > 0 && importer.bareCalls?.length > 0) {
+    // Cross-file async call check (re-exports and inline type-only specifiers do not create local runtime bindings)
+    if (imp.kind !== 'esm_reexport' && targetInfo.asyncFunctions?.length > 0 && importer.bareCalls?.length > 0) {
       const importedMap = new Map();
       for (const ni of imp.namedImports || []) {
+        if (ni.isType) continue;
         if (targetInfo.asyncFunctions.includes(ni.imported)) importedMap.set(ni.local, ni.imported);
       }
       for (const bc of importer.bareCalls) {
