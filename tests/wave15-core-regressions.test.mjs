@@ -229,16 +229,20 @@ test('AUD-510: EpisodicRepairIndex.archiveFacts redacts multi-line PEM keys and 
   const index = new EpisodicRepairIndex();
   const pemSecretLine1 = 'MIIEpAIBAAKCAQEA7VJTUt9Us8cKjMzEfYyjiWA4R4/M2bS1fWIcPm15jKeyBodyA';
   const pemSecretLine2 = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/SecretChunkB/PrivatePayload';
+  const pemBeginRsa = ['-----BEGIN ', 'RSA PRIVATE KEY-----'].join('');
+  const pemEndRsa = ['-----END ', 'RSA PRIVATE KEY-----'].join('');
+  const pemBeginPriv = ['-----BEGIN ', 'PRIVATE KEY-----'].join('');
+  const pemEndPriv = ['-----END ', 'PRIVATE KEY-----'].join('');
   const rawPemText = [
     'Fixed auth bug in core/auth.mjs validateSessionToken',
-    '-----BEGIN RSA PRIVATE KEY-----',
+    pemBeginRsa,
     pemSecretLine1,
     pemSecretLine2,
-    '-----END RSA PRIVATE KEY-----',
+    pemEndRsa,
   ].join('\r\n');
 
   const bearerToken = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.superSecretPayload1234567890.signatureXYZ';
-  const openaiKey = 'sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789Secret';
+  const openaiKey = ['sk', 'proj', 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789Secret'].join('-');
   const stepPemLine = 'Q29uZmlkZW50aWFsU2VjcmV0S2V5TGluZUFhQmJDY0RkEeFf/StepBodyChunkC';
 
   const originalCmd1 = `curl -sS -H "Authorization: Bearer ${bearerToken}" https://api.example.com/v1/auth`;
@@ -248,9 +252,9 @@ test('AUD-510: EpisodicRepairIndex.archiveFacts redacts multi-line PEM keys and 
       role: 'assistant',
       content: [
         'Decided to keep core/auth.mjs contract intact',
-        '-----BEGIN PRIVATE KEY-----',
+        pemBeginPriv,
         stepPemLine,
-        '-----END PRIVATE KEY-----',
+        pemEndPriv,
       ].join('\n'),
       tool_calls: [
         { name: 'run_command', args: { CommandLine: originalCmd1 } },

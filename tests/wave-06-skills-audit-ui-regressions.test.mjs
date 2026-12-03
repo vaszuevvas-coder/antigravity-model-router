@@ -4,10 +4,13 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import { pathToFileURL } from 'node:url';
 
 import { auditUiViewports, sendCdpCommand } from '../skills/ui-ux-design-system/scripts/audit-ui.mjs';
 import { findHeadlessBrowserExecutable } from '../skills/ui-ux-design-system/scripts/build-showroom.mjs';
+
+registerSuiteLifecycle(test);
 
 function makeTmpDir(prefix = 'wave06-audit-ui-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -268,7 +271,6 @@ test('AUD-255: auditUiViewports fails on chrome-error:// unreachable targets and
     assert.equal(cleanRes.results[0].overflowPx, 0);
   } finally {
     for (const t of slowTimers) clearTimeout(t);
-    slowSrv.closeAllConnections?.();
-    await new Promise((resolve) => slowSrv.close(resolve));
+    await new Promise((resolve) => { slowSrv.close(resolve); slowSrv.closeAllConnections?.(); });
   }
 });

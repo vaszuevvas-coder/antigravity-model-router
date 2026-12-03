@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -19,6 +20,8 @@ import {
 } from '../scripts/pack-release.mjs';
 import { classifyModelToken } from '../scripts/benchmark-model-routing.mjs';
 import { synthesizeEdgeNeuralSegment } from '../scripts/lib/edge-tts-v2.mjs';
+
+registerSuiteLifecycle(test);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

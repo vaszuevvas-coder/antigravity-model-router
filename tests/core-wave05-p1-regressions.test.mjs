@@ -257,18 +257,22 @@ test('AUD-147: same-named local methods keep distinct edges and project-graph-bu
   assert.notEqual(ctorEdges[0].callSiteLine, ctorEdges[1].callSiteLine);
 
   const engine = new RamMemoryEngine({ maxBudgetMb: 64 });
-  engine.warmWorkspace(tmpDir, { startWatcher: false });
-  const payload = buildFileSymbolGraphPayload(engine, tmpDir, 'src/classes.mjs');
-  assert.equal(payload.ok, true);
-  const ctorNodes = payload.nodes.filter((n) => n.symbolName === 'constructor');
-  assert.equal(ctorNodes.length, 2, 'Expected two distinct constructor nodes');
-  const loggerNode = payload.nodes.find((n) => n.symbolName === 'initLogger');
-  assert.ok(loggerNode, 'Expected external initLogger node');
-  for (const cn of ctorNodes) {
-    assert.ok(
-      payload.edges.some((e) => e.source === cn.id && e.target === loggerNode.id),
-      `Expected call edge from constructor at L${cn.startLine} to initLogger`
-    );
+  try {
+    engine.warmWorkspace(tmpDir, { startWatcher: false });
+    const payload = buildFileSymbolGraphPayload(engine, tmpDir, 'src/classes.mjs');
+    assert.equal(payload.ok, true);
+    const ctorNodes = payload.nodes.filter((n) => n.symbolName === 'constructor');
+    assert.equal(ctorNodes.length, 2, 'Expected two distinct constructor nodes');
+    const loggerNode = payload.nodes.find((n) => n.symbolName === 'initLogger');
+    assert.ok(loggerNode, 'Expected external initLogger node');
+    for (const cn of ctorNodes) {
+      assert.ok(
+        payload.edges.some((e) => e.source === cn.id && e.target === loggerNode.id),
+        `Expected call edge from constructor at L${cn.startLine} to initLogger`
+      );
+    }
+  } finally {
+    engine.close();
   }
 });
 

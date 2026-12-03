@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -28,6 +29,8 @@ import {
   compileStoryboardToTargets,
   createSampleStoryboard,
 } from '../skills/programmatic-video-studio/scripts/director-storyboard.mjs';
+
+registerSuiteLifecycle(test);
 
 function makeGradientRgba(width, height, shift = 0) {
   const rgba = new Uint8Array(width * height * 4);

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -21,6 +22,8 @@ import { DEFAULT_PANEL_BLOCK_ORDER, DEFAULT_STATE } from '../sidecars/panel/lib/
 import { buildReleasePackages, buildZipBuffer } from '../scripts/pack-release.mjs';
 import { buildPanelUi } from '../core/panel-ui-builder.mjs';
 import { checkInstalledPluginDrift } from '../core/hook-runner.mjs';
+
+registerSuiteLifecycle(test);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

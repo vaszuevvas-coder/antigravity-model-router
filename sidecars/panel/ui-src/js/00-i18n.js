@@ -855,10 +855,19 @@
       'База опыта (SQLite)': 'Knowledge Base (SQLite)',
       'Оформление': 'Appearance',
       'Хуки и щиты': 'Hooks & Safety',
+      'Живое превью темы': 'Live theme preview',
+      'Карточка панели': 'Panel card',
+      'Вторичный текст и рамки': 'Secondary text & borders',
+      'Готово': 'Done',
+      'Сбой': 'Error',
       'Навыки': 'Skills'
     };
 
     const UI_RU_TO_EN_ATTR = {
+      'Живое превью темы': 'Live theme preview',
+      'Активные задачи': 'Active tasks',
+      'Показать также инстинкты, уже закреплённые как постоянный навык SKILL.md': 'Also show instincts already promoted to a permanent SKILL.md skill',
+      'Коэффициент контрастности основного текста на фоне карточек (WCAG 2.1)': 'Primary text contrast ratio on card backgrounds (WCAG 2.1)',
       'Language / Язык интерфейса': 'Interface language',
       'Язык интерфейса': 'Interface language',
       'Тариф подписки': 'Subscription plan',

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -14,6 +15,8 @@ import {
 import { FORMATS } from '../skills/programmatic-video-studio/scripts/motion-rig-kit.mjs';
 import { lintVideoCompositionContent } from '../skills/programmatic-video-studio/scripts/lint-video-composition.mjs';
 import { auditSfxCueVariety, extractTimelineAudioCues } from '../skills/programmatic-video-studio/scripts/compose-video-sfx.mjs';
+
+registerSuiteLifecycle(test);
 
 test('createSampleStoryboard covers all 4 format archetypes and passes validation', () => {
   for (const fmtArch of FORMAT_ARCHETYPES) {

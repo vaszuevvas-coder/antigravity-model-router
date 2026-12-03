@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -43,6 +44,8 @@ import {
   parseRenderCliArgs,
   renderVideoComposition,
 } from '../skills/programmatic-video-studio/scripts/render-video.mjs';
+
+registerSuiteLifecycle(test);
 
 test('1. Storyboard IR: scenes[] normalization, retention hook/cadence, balance, 9:16 safe-zone, ai_broll & raw-prompt ban', async () => {
   assert.deepEqual(VISUAL_TYPES, ['live_ui', 'motion_graphic', 'kinetic_type', 'ai_broll']);

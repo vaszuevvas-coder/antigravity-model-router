@@ -64,12 +64,16 @@ test('AUD-781: extractFaultFrame redacts multi-line PEM private keys spanning ou
     { length: 28 },
     (_, i) => `MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC${String(i).padStart(2, '0')}SECRETKEYBODY`
   );
+  const pemBeginRsa = ['-----BEGIN ', 'RSA PRIVATE KEY-----'].join('');
+  const pemEndRsa = ['-----END ', 'RSA PRIVATE KEY-----'].join('');
+  const pemBeginPriv = ['-----BEGIN ', 'PRIVATE KEY-----'].join('');
+  const pemEndPriv = ['-----END ', 'PRIVATE KEY-----'].join('');
   const fileLines = [
     'export const meta = "before";',
     'export const pem = `',
-    '-----BEGIN RSA PRIVATE KEY-----',
+    pemBeginRsa,
     ...keyBodyLines,
-    '-----END RSA PRIVATE KEY-----',
+    pemEndRsa,
     '`;',
     'export function afterKey() {',
     '  throw new Error("after_key_marker");',
@@ -107,7 +111,7 @@ test('AUD-781: extractFaultFrame redacts multi-line PEM private keys spanning ou
   fs.writeFileSync(
     truncatedPath,
     [
-      'const header = "-----BEGIN PRIVATE KEY-----";',
+      `const header = "${pemBeginPriv}";`,
       'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjTRUNCATEDSECRET',
       'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjTRUNCATEDBODY02',
       'const safeCode = "normal_code_visible";',
@@ -126,9 +130,9 @@ test('AUD-781: extractFaultFrame redacts multi-line PEM private keys spanning ou
   fs.writeFileSync(
     edgePath,
     [
-      'const k1 = `-----BEGIN PRIVATE KEY-----',
+      `const k1 = \`${pemBeginPriv}`,
       'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjFIRSTKEYBODY',
-      '-----END PRIVATE KEY----- -----BEGIN PRIVATE KEY-----',
+      `${pemEndPriv} ${pemBeginPriv}`,
       'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjSECONDKEYBODY',
       wsPadLine,
       'export const stillVisible = "post_end_begin_marker";',

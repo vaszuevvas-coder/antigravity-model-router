@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import { pathToFileURL } from 'node:url';
 
 import { runNativeCheckers } from '../skills/deep-stress-auditor/scripts/lib/native-runners.mjs';
@@ -25,6 +26,8 @@ import {
   createFfmpegPipeController as createShowcaseFfmpegPipeController,
   writeChapterCacheMetaAtomic,
 } from '../scripts/render-showcase-8m-ru.mjs';
+
+registerSuiteLifecycle(test);
 
 const REPO_ROOT = process.cwd();
 

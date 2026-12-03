@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { execFileSync } from 'node:child_process';
@@ -25,6 +26,8 @@ import {
   synthesizeStudioRussianVoiceover,
   transcribeGeminiWordTimings,
 } from '../scripts/lib/gemini-media-engine.mjs';
+
+registerSuiteLifecycle(test);
 
 function buildServerWsFrame(opcode, payloadBuf) {
   const len = payloadBuf.length;

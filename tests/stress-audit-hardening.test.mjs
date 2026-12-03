@@ -4,6 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import { fileURLToPath } from 'node:url';
 
 import { knowledgeHub } from '../core/sqlite-knowledge-hub.mjs';
@@ -11,6 +12,8 @@ import { updateJsonAtomicSync, withFileLockSync } from '../core/safe-json.mjs';
 import { detectWorkspaceFastLinter, runFastLinterPrecheck } from '../core/auto-verifier.mjs';
 import { getActiveSidecarRequest, validateRequestOrigin } from '../sidecars/panel/lib/panel-security.mjs';
 import { loadState, sanitizeStatePatch, startSidecarPanel } from '../sidecars/panel/server.mjs';
+
+registerSuiteLifecycle(test);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');

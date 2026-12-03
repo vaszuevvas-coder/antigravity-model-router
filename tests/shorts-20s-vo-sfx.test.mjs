@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -21,6 +22,8 @@ import {
   synthesizeSingleTakeRussianMonologue,
 } from '../scripts/lib/gemini-media-engine.mjs';
 import { alignShortsTimeline, buildAtempoFilters } from '../scripts/render-shorts-ru.mjs';
+
+registerSuiteLifecycle(test);
 
 test('Shorts Russian TTS normalization restores mandatory ё and loanword phonetics', () => {
   const raw = 'Тяжелая модель для Antigravity и The Tunnel еще не подберет WebGL2 в RAM';

@@ -191,8 +191,7 @@ test('AUD-215: defaultDownloadFileWithRedirects closes file handle before resolv
     assert.match(hangRes.error, /deadline exceeded|timeout|closed/i);
     assert.equal(fs.existsSync(destHang), false);
   } finally {
-    server.closeAllConnections?.();
-    await new Promise((resolve) => server.close(resolve));
+    await new Promise((resolve) => { server.close(resolve); server.closeAllConnections?.(); });
   }
 });
 
@@ -226,8 +225,7 @@ async function withMockStateAndOllama(statePatch, handler, fn) {
   } finally {
     if (prevEnv === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
     else process.env.TUNNEL_TEST_STATE_PATH = prevEnv;
-    server.closeAllConnections?.();
-    await new Promise((resolve) => server.close(resolve));
+    await new Promise((resolve) => { server.close(resolve); server.closeAllConnections?.(); });
   }
 }
 

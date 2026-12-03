@@ -322,7 +322,7 @@ test('AUD-318: guardedEmit allows close/error teardown after 400/413 so for-awai
     assert.equal(handlerStarted, 4);
     assert.equal(handlerProcessedBody, 1);
   } finally {
-    await new Promise((resolve) => server.close(resolve));
+    await new Promise((resolve) => { server.close(resolve); server.closeAllConnections?.(); });
   }
 });
 
@@ -605,7 +605,7 @@ test('AUD-846: fetchSentinelPanelStatus force:true bumps epoch and prevents earl
     );
   } finally {
     invalidateSentinelPanelCache();
-    await new Promise((resolve) => daemonServer.close(resolve));
+    await new Promise((resolve) => { daemonServer.close(resolve); daemonServer.closeAllConnections?.(); });
     if (prevCacheDir === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
     if (prevIsolate === undefined) delete process.env.TUNNEL_TEST_ISOLATE_INSTALLED;

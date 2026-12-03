@@ -16761,7 +16761,7 @@
       justify-content: center;
       width: 22px;
       height: 22px;
-      border-radius: 6px;
+      border-radius: var(--r-sm);
       border: none;
       box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.24);
       overflow: hidden;

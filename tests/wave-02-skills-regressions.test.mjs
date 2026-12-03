@@ -4,12 +4,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import {
   auditGithubPublish,
   checkVersionAndDocsParity,
   scanTextForFingerprints,
   scanTextForSecrets,
 } from '../skills/github-publish-guard/scripts/audit-github-publish.mjs';
+
+registerSuiteLifecycle(test);
 
 function makeTempDir(prefix = 'wave02-gh-guard-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));

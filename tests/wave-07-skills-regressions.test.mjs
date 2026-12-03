@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import vm from 'node:vm';
@@ -31,6 +32,8 @@ import {
   renderVideoComposition,
 } from '../skills/programmatic-video-studio/scripts/render-video.mjs';
 import { findHeadlessBrowserExecutable } from '../skills/ui-ux-design-system/scripts/build-showroom.mjs';
+
+registerSuiteLifecycle(test);
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));

@@ -766,7 +766,7 @@ test('P1-4: validateZipArchivePreExtract is strictly fail-closed & defaultDownlo
       https.get = origHttpsGet;
     }
   } finally {
-    await new Promise((r) => localHttp.close(r));
+    await new Promise((r) => { localHttp.close(r); localHttp.closeAllConnections?.(); });
   }
 });
 

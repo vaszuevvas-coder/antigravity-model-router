@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import { fileURLToPath } from 'node:url';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -43,6 +44,8 @@ import {
 } from '../skills/deep-stress-auditor/scripts/run-webapp-dogfood.mjs';
 import { detectShallowPassThroughModule } from '../skills/deep-stress-auditor/scripts/lib/graph-and-contracts.mjs';
 import { assessDiffSurgicalDiscipline } from '../core/completion-gates.mjs';
+
+registerSuiteLifecycle(test);
 
 test('Wave 1: Grill-Me state schema, directives, curated skill presets & rebuilt Panel UI controls', () => {
   assert.equal(DEFAULT_STATE.grillMode, 'auto');

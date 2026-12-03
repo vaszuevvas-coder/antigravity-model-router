@@ -678,6 +678,9 @@ test('3. Real Headless CDP: HUD swarm badge, 4-item bg preview cap, EN statusPil
         }],
       };
 
+      document.getElementById('fullTabBtn-tasks')?.click();
+      await new Promise((r) => setTimeout(r, 40));
+
       renderTaskProgressAndHud(payload, { running: false, enabled: false });
       await new Promise((r) => setTimeout(r, 60));
 

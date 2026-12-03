@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -104,6 +105,8 @@ test('AUD-293 & AUD-292: resolveCueAudioAsset rejects directory/non-string cue.f
 test('AUD-226 & AUD-772: JSX self-closing /> comment stripping and string-aware interpolate() paren scanner', () => {
   const jsxWithComment = `
 import { AbsoluteFill, Sequence, interpolate, useCurrentFrame } from 'remotion';
+
+registerSuiteLifecycle(test);
 export const Demo = () => {
   const frame = useCurrentFrame();
   const op = interpolate(frame, [0, 30], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });

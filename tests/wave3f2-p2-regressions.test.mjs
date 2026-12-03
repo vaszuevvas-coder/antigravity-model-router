@@ -338,7 +338,7 @@ test('AUD-310..313: audit-ui handles JSX => clickable tags, subsequent non-seman
       assert.ok(Array.isArray(rep.viewports.results) && rep.viewports.results.length > 0);
     }
   } finally {
-    await new Promise((resolve) => fixtureSrv.close(resolve));
+    await new Promise((resolve) => { fixtureSrv.close(resolve); fixtureSrv.closeAllConnections?.(); });
   }
 
   // AUD-310 & AUD-311: formatUiAuditReport renders viewport error and sendCdpCommand try/catch present

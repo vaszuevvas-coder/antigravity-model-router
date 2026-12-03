@@ -790,7 +790,7 @@ test('AUD-448 & AUD-449: searchWorkspaceSemantic caps lexical fallback at maxRes
   } finally {
     if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
     else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
-    engine.evict('all');
+    engine.close();
   }
 });
 
@@ -1064,7 +1064,7 @@ test('AUD-481..AUD-483: ram-context-packs normalizes focusFile, aligns sources w
     assert.equal(debugPack.ok, true);
     assert.doesNotMatch(debugPack.formatted, /0 hits, 0 aliases/);
   } finally {
-    engine.evict('all');
+    engine.close();
   }
 });
 

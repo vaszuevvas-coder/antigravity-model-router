@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,6 +16,8 @@ import { checkHistoryCompaction } from '../core/history-compactor.mjs';
 import { auditAgentEnvironment } from '../core/agent-shield.mjs';
 import { buildPanelUi } from '../core/panel-ui-builder.mjs';
 import { startSidecarPanel } from '../sidecars/panel/server.mjs';
+
+registerSuiteLifecycle(test);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');

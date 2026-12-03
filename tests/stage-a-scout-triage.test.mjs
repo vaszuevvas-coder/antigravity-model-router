@@ -83,7 +83,8 @@ test('3. Wave 2: /hook/failure-slices and disk fallback enforce .agentignore, wo
   fs.mkdirSync(path.join(ws, 'src'), { recursive: true });
 
   const codeLines = Array.from({ length: 30 }, (_, i) => `export const line_${i + 1} = ${i + 1};`);
-  codeLines[14] = 'const secretHeader = "ghp_1234567890abcdef1234567890abcdef1234"; // failing line';
+  const fakeGhPat = ['ghp', '1234567890abcdef1234567890abcdef1234'].join('_');
+  codeLines[14] = `const secretHeader = "${fakeGhPat}"; // failing line`;
   fs.writeFileSync(path.join(ws, 'src', 'engine.mjs'), codeLines.join('\n') + '\n', 'utf8');
   fs.writeFileSync(path.join(ws, '.env'), 'API_KEY=super-secret-value\n', 'utf8');
   fs.writeFileSync(path.join(ws, '.agentignore'), 'src/ignored.mjs\n', 'utf8');

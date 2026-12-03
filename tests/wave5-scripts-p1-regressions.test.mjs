@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -11,6 +12,8 @@ import {
   runContour6LiveCdp,
   runMegaDiagnostic,
 } from '../scripts/run-mega-diagnostic.mjs';
+
+registerSuiteLifecycle(test);
 
 const FAKE_CDP_BROWSER_SCRIPT = `
 const http = require('node:http');

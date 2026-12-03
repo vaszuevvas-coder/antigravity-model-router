@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,6 +14,8 @@ import {
   synthesizeStudioRussianVoiceover,
   transcribeGeminiWordTimings,
 } from '../scripts/lib/gemini-media-engine.mjs';
+
+registerSuiteLifecycle(test);
 
 function makePcm16Mono24kWav(durationSec = 0.6, amplitude = 12000) {
   const sampleRate = 24000;

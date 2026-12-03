@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -50,6 +51,8 @@ import { runCodemod } from '../skills/ast-codemod-refactor/scripts/run-codemod.m
 import { auditGithubPublish, scanTextForFingerprints, scanTextForSecrets } from '../skills/github-publish-guard/scripts/audit-github-publish.mjs';
 import { lintVideoCompositionContent, lintVideoCompositionPath } from '../skills/programmatic-video-studio/scripts/lint-video-composition.mjs';
 import { buildFfmpegMixArgs, resolveCueAudioAsset } from '../skills/programmatic-video-studio/scripts/compose-video-sfx.mjs';
+
+registerSuiteLifecycle(test);
 
 function makeTmpDir(prefix = 'wave2f-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));

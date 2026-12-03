@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -10,6 +11,8 @@ import {
 } from '../skills/programmatic-video-studio/scripts/director-storyboard.mjs';
 import { lintVideoCompositionContent } from '../skills/programmatic-video-studio/scripts/lint-video-composition.mjs';
 import { gradeOutputsAgainstAssertions } from '../skills/skill-architect/scripts/eval-skill-benchmark.mjs';
+
+registerSuiteLifecycle(test);
 
 function makeMockElement(id, { width = 1920, height = 1080, attrs = {} } = {}) {
   const attrMap = Object.assign(Object.create(null), attrs);

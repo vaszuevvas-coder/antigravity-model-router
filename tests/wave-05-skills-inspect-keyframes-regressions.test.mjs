@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,6 +14,8 @@ import {
   evaluateStageDomMetrics,
   inspectVideoKeyframes,
 } from '../skills/programmatic-video-studio/scripts/inspect-video-keyframes.mjs';
+
+registerSuiteLifecycle(test);
 
 function makePatternRgba(width, height, shift = 0) {
   const rgba = new Uint8Array(width * height * 4);

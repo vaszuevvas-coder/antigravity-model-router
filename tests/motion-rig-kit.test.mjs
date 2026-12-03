@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -25,6 +26,8 @@ import {
   lintVideoCompositionContent,
 } from '../skills/programmatic-video-studio/scripts/lint-video-composition.mjs';
 import { auditSfxCueVariety, extractTimelineAudioCues } from '../skills/programmatic-video-studio/scripts/compose-video-sfx.mjs';
+
+registerSuiteLifecycle(test);
 
 test('evaluateSpring is deterministic, 0 at t<=0, overshoots underdamped, and converges to 1', () => {
   assert.equal(evaluateSpring(-0.5), 0);

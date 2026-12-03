@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -26,6 +27,8 @@ import {
   validateEmbedPreviewHtml,
 } from '../skills/programmatic-video-studio/scripts/build-video-preview.mjs';
 import { inspectVideoKeyframes } from '../skills/programmatic-video-studio/scripts/inspect-video-keyframes.mjs';
+
+registerSuiteLifecycle(test);
 
 function buildWave4ShowreelStoryboard() {
   return {

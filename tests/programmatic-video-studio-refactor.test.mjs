@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -36,6 +37,8 @@ import {
   parseRenderCliArgs,
   runPreRenderGate,
 } from '../skills/programmatic-video-studio/scripts/render-video.mjs';
+
+registerSuiteLifecycle(test);
 
 test('cleanCanvas removes hardcoded template placeholders and .window-bar while injecting beat data', () => {
   assert.ok(EXTRA_ARCHETYPES.includes('live-ui-capture'));

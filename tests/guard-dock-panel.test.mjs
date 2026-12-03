@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -12,6 +13,8 @@ import { buildPanelUi } from '../core/panel-ui-builder.mjs';
 import { knowledgeHub } from '../core/sqlite-knowledge-hub.mjs';
 import { startSidecarPanel } from '../sidecars/panel/server.mjs';
 import { invalidateGuardPulseCache } from '../sidecars/panel/lib/panel-telemetry-collectors.mjs';
+
+registerSuiteLifecycle(test);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');

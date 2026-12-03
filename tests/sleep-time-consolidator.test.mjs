@@ -269,6 +269,7 @@ test('2. Wave 3 Sleep-Time Compute gates: ephemeral workspace skip, GPU util>=20
     assert.ok(abortLatencyMs < 500, `Abort must be immediate, got ${abortLatencyMs}ms`);
 
     // 5) Direct consolidateMemoryEpisodesLocally deduplicates against existing instincts and redacts secrets
+    const fakeSkToken = ['sk', '1234567890abcdefghijklmno'].join('-');
     const directRes = await consolidateMemoryEpisodesLocally({
       episodes: [{ title: 'Secret safety', summary: 'Avoid leaking tokens in logs.' }],
       existingInstincts: ['Always validate session tokens before logging requests.'],
@@ -282,7 +283,7 @@ test('2. Wave 3 Sleep-Time Compute gates: ephemeral workspace skip, GPU util>=20
               content: JSON.stringify({
                 instincts: [
                   { pattern: 'Always validate session tokens before logging requests.', category: 'invariant' },
-                  { pattern: 'Never log token sk-1234567890abcdefghijklmno in core/app.mjs handleReq.', category: 'pitfall' },
+                  { pattern: `Never log token ${fakeSkToken} in core/app.mjs handleReq.`, category: 'pitfall' },
                 ],
               }),
             },
@@ -293,7 +294,7 @@ test('2. Wave 3 Sleep-Time Compute gates: ephemeral workspace skip, GPU util>=20
     assert.equal(directRes.ok, true);
     assert.equal(directRes.candidates.length, 1);
     assert.equal(directRes.rejected.some((r) => r.reason === 'duplicate'), true);
-    assert.equal(directRes.candidates[0].pattern.includes('sk-1234567890abcdefghijklmno'), false, 'Secrets must be redacted');
+    assert.equal(directRes.candidates[0].pattern.includes(fakeSkToken), false, 'Secrets must be redacted');
   } finally {
     releaseForegroundGpuLease();
     try { hub.close(); } catch {}

@@ -110,7 +110,7 @@ async function withMockHttpServer(handler, fn) {
   try {
     return await fn({ endpoint, port, server: srv });
   } finally {
-    await new Promise((resolve) => srv.close(resolve));
+    await new Promise((resolve) => { srv.close(resolve); srv.closeAllConnections?.(); });
   }
 }
 
@@ -547,7 +547,7 @@ test('4. SEAM-021: background embedTexts/indexWorkspaceVectors/indexSkillVectors
       skipThermalGuard: true,
       priority: 'background',
     });
-    await waitStart;
+    await Promise.race([waitStart, bgIndexPromise]);
     const preemptRes = preemptBackgroundGpuWork('p0_test_preempt');
     assert.ok(preemptRes.preemptedCount >= 1, 'Background indexWorkspaceVectors must be registered in activeBackgroundGpuControllers');
     const bgIndexRes = await bgIndexPromise;
@@ -562,7 +562,7 @@ test('4. SEAM-021: background embedTexts/indexWorkspaceVectors/indexSkillVectors
       skipThermalGuard: true,
       priority: 'background',
     });
-    await waitSingle;
+    await Promise.race([waitSingle, bgSinglePromise]);
     preemptBackgroundGpuWork('p0_test_single');
     const bgSingleRes = await bgSinglePromise;
     assert.equal(bgSingleRes.ok, false);
@@ -575,7 +575,7 @@ test('4. SEAM-021: background embedTexts/indexWorkspaceVectors/indexSkillVectors
       cfgOverride,
       noAutostart: true,
     });
-    await waitSkill;
+    await Promise.race([waitSkill, bgSkillPromise]);
     preemptBackgroundGpuWork('p0_test_skill');
     const bgSkillRes = await bgSkillPromise;
     assert.equal(bgSkillRes.ok, false);
@@ -589,7 +589,7 @@ test('4. SEAM-021: background embedTexts/indexWorkspaceVectors/indexSkillVectors
       noAutostart: true,
       hwProbeFn: () => ({ available: true, vramReliable: true, totalMb: 8192, freeMb: 6000, tempC: 45, utilPct: 5 }),
     });
-    await waitWarm;
+    await Promise.race([waitWarm, bgWarmPromise]);
     preemptBackgroundGpuWork('p0_test_warm');
     const bgWarmRes = await bgWarmPromise;
     assert.equal(bgWarmRes.ok, false);

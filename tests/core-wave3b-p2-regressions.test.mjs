@@ -120,7 +120,7 @@ test('AUD-157: ensureOllamaRunningImpl passes cfg to findOllamaBinary(false, cfg
   const srv = http.createServer((_req, res) => { res.statusCode = 404; res.end(); });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   const { port } = srv.address();
-  await new Promise((r) => srv.close(r));
+  await new Promise((r) => { srv.close(r); srv.closeAllConnections?.(); });
 
   const prevSpawnTs = gpuRuntime.lastOllamaSpawnTs;
   const prevOfflineTs = gpuRuntime.ollamaOfflineUntilTs;
@@ -449,7 +449,7 @@ test('AUD-220: embedTexts includes truncate:true in /api/embed JSON payload', as
     assert.equal(res.ok, true);
     assert.equal(receivedBody?.truncate, true);
   } finally {
-    await new Promise((r) => srv.close(r));
+    await new Promise((r) => { srv.close(r); srv.closeAllConnections?.(); });
   }
 });
 
@@ -602,7 +602,7 @@ test('AUD-051: peekWarmSemanticBundle respects SKILL_SYNC_CHECK_TTL_MS on empty 
   const srv = http.createServer((_req, res) => { res.statusCode = 404; res.end(); });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   const { port } = srv.address();
-  await new Promise((r) => srv.close(r));
+  await new Promise((r) => { srv.close(r); srv.closeAllConnections?.(); });
 
   const prevEnv = process.env.TUNNEL_CACHE_DIR;
   const prevSpawnTs = gpuRuntime.lastOllamaSpawnTs;

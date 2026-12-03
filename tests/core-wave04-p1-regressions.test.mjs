@@ -83,7 +83,7 @@ test('AUD-119: probeOllamaSummary strips IPv6 brackets for http://[::1]:port bef
     );
   } finally {
     http.request = origRequest;
-    await new Promise((resolve) => server.close(resolve));
+    await new Promise((resolve) => { server.close(resolve); server.closeAllConnections?.(); });
   }
 });
 

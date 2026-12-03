@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -460,6 +461,8 @@ assert (ckpt_full / "draft-report.md").exists()
 
 print("AUD_1097_E2E_OK")
 `;
+
+registerSuiteLifecycle(test);
     const out = runPython(py);
     assert.match(out, /AUD_1097_E2E_OK/);
   } finally {

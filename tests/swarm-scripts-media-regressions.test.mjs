@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -38,6 +39,8 @@ import {
   SCENES_SPEC,
   SHOWCASE_META,
 } from '../scripts/showcase-8m-data.mjs';
+
+registerSuiteLifecycle(test);
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
 

@@ -518,7 +518,7 @@ test('2. P0 AbortController Preemption in local-gpu-engine.mjs (background vs fo
     assert.equal(diffRes.findings.length, 1);
     assert.equal(diffRes.findings[0].severity, 'high');
   } finally {
-    await new Promise((r) => server.close(r));
+    await new Promise((r) => { server.close(r); server.closeAllConnections?.(); });
   }
 });
 

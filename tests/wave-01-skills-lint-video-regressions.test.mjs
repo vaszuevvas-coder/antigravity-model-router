@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 
 import {
   captureHtmlTimelineSnapshots,
@@ -145,6 +146,8 @@ test('AUD-109: Remotion TSX and standalone JS/MJS modules do not trigger scene-t
   const remotionTsx = `
 import React from 'react';
 import { AbsoluteFill, Sequence, interpolate, spring, useCurrentFrame, useVideoConfig } from 'remotion';
+
+registerSuiteLifecycle(test);
 
 export const HeroPromo: React.FC<{ title?: string }> = ({ title = 'Hello World' }) => {
   const frame = useCurrentFrame();

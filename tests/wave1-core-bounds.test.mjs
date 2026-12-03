@@ -1,9 +1,12 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
+
+registerSuiteLifecycle(test);
 
 const SUITE_CACHE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-wave1-core-bounds-cache-'));
 process.env.TUNNEL_CACHE_DIR = SUITE_CACHE_DIR;

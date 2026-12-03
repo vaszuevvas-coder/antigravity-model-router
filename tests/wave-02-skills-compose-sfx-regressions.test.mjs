@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -16,6 +17,8 @@ import {
   resolveTimelineCuesRoundRobin,
   synthesizeProceduralWavBuffer,
 } from '../skills/programmatic-video-studio/scripts/compose-video-sfx.mjs';
+
+registerSuiteLifecycle(test);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

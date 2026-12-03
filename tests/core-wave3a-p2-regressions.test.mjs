@@ -422,7 +422,7 @@ test('SEAM-011: handleMcpDaemonExit unregisters before lspBridge shutdown & quer
     if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prevCache;
     if (server) {
-      await new Promise((r) => server.close(r));
+      await new Promise((r) => { server.close(r); server.closeAllConnections?.(); });
     }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
@@ -438,7 +438,7 @@ test('SEAM-011: handleMcpDaemonExit unregisters before lspBridge shutdown & quer
   const deadSrv = http.createServer();
   await new Promise((r) => deadSrv.listen(0, '127.0.0.1', r));
   const deadPort = deadSrv.address().port;
-  await new Promise((r) => deadSrv.close(r));
+  await new Promise((r) => { deadSrv.close(r); deadSrv.closeAllConnections?.(); });
 
   const wsDir = path.join(tmpDir, 'ws');
   fs.mkdirSync(wsDir, { recursive: true });

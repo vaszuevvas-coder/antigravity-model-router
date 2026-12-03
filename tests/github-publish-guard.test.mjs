@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import {
   auditGithubPublish,
   checkMarkdownLinks,
@@ -10,6 +11,8 @@ import {
   scanTextForFingerprints,
   scanTextForSecrets,
 } from '../skills/github-publish-guard/scripts/audit-github-publish.mjs';
+
+registerSuiteLifecycle(test);
 
 function makeTempRepo(files = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-publish-guard-'));

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -16,6 +17,8 @@ import {
   synthesizeStudioRussianVoiceover,
 } from '../scripts/lib/gemini-media-engine.mjs';
 import { synthesizeAllShowcaseVoices } from '../scripts/showcase-8m-audio.mjs';
+
+registerSuiteLifecycle(test);
 
 const HIGGS_ENV_KEYS = Array.from(new Set([
   'HIGGS_TTS_URL',

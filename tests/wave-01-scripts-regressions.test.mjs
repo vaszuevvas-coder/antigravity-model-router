@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 
 import {
   buildWinRtTtsPowerShellScript,
@@ -12,6 +13,8 @@ import {
   synthesizeRussianVoiceover,
 } from '../scripts/lib/edge-tts-v2.mjs';
 import { createFfmpegPipeController } from '../scripts/lib/media-runtime.mjs';
+
+registerSuiteLifecycle(test);
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
