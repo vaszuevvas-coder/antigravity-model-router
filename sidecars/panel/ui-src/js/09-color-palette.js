@@ -345,27 +345,33 @@
 
       if (overrides.bgCanvas) {
         const c = overrides.bgCanvas;
+        const rgb = panelColorHexToRgb(c);
         vars['--bg-canvas'] = c;
         vars['--glass-inset'] = isLight ? panelColorMixHex(c, '#000000', 0.96) : panelColorMixHex(c, '#000000', 0.82);
         vars['--glass-pill-track'] = isLight ? c : panelColorMixHex(c, '#ffffff', 0.96);
         vars['--c-surface-deep'] = c;
+        if (rgb) vars['--bg-canvas-rgb'] = rgb.join(', ');
       }
 
       if (overrides.shellBg) {
         const c = overrides.shellBg;
+        const rgb = panelColorHexToRgb(c);
         vars['--shell-bg'] = c;
         vars['--c-surface-alt'] = c;
         vars['--c-surface-slate'] = panelColorMixHex(c, isLight ? '#000000' : '#ffffff', 0.96);
+        if (rgb) vars['--shell-bg-rgb'] = rgb.join(', ');
       }
 
       if (overrides.cardBg) {
         const c = overrides.cardBg;
+        const rgb = panelColorHexToRgb(c);
         vars['--glass-card'] = c;
         vars['--glass-card-active'] = panelColorMixHex(c, isLight ? '#000000' : '#ffffff', 0.94);
         vars['--bento-tile-bg'] = c;
         vars['--c-surface-elev'] = c;
         vars['--c-surface-card'] = panelColorMixHex(c, isLight ? '#000000' : '#ffffff', 0.95);
         vars['--c-surface-dim'] = panelColorMixHex(c, isLight ? '#000000' : '#ffffff', 0.92);
+        if (rgb) vars['--card-bg-rgb'] = rgb.join(', ');
       }
 
       if (overrides.textMain) {
@@ -415,7 +421,14 @@
         vars['--ui-switch-bg'] = isLight ? c : panelColorRgba(c, 0.30);
         vars['--ui-switch-border'] = isLight ? panelColorMixHex(c, '#000000', 0.88) : panelColorRgba(c, 0.75);
         vars['--ui-switch-knob'] = isLight ? panelColorPickReadableInk(c) : '#f8fafc';
-        if (rgb) vars['--accent-rgb'] = rgb.join(', ');
+        vars['--pg-accent'] = c;
+        vars['--pg-accent-ink'] = panelColorPickReadableInk(c);
+        vars['--pg-accent-soft'] = panelColorRgba(c, isLight ? 0.12 : 0.16);
+        vars['--pg-accent-border'] = panelColorRgba(c, isLight ? 0.42 : 0.48);
+        if (rgb) {
+          vars['--accent-rgb'] = rgb.join(', ');
+          vars['--pg-accent-rgb'] = rgb.join(', ');
+        }
       }
 
       if (overrides.activeBg) {
@@ -516,10 +529,13 @@
         vars['--gd-info-ink'] = panelColorPickReadableInk(c);
         vars['--gd-info-tint'] = panelColorRgba(c, isLight ? 0.14 : 0.16);
         vars['--gd-info-border'] = panelColorRgba(c, isLight ? 0.42 : 0.44);
-        vars['--pg-accent'] = c;
-        vars['--pg-accent-ink'] = panelColorPickReadableInk(c);
-        vars['--pg-accent-soft'] = panelColorRgba(c, isLight ? 0.12 : 0.16);
-        vars['--pg-accent-border'] = panelColorRgba(c, isLight ? 0.42 : 0.48);
+        if (!overrides.accent) {
+          vars['--pg-accent'] = c;
+          vars['--pg-accent-ink'] = panelColorPickReadableInk(c);
+          vars['--pg-accent-soft'] = panelColorRgba(c, isLight ? 0.12 : 0.16);
+          vars['--pg-accent-border'] = panelColorRgba(c, isLight ? 0.42 : 0.48);
+          if (rgb) vars['--pg-accent-rgb'] = rgb.join(', ');
+        }
         vars['--gpu-chart-accent'] = c;
         vars['--gpu-chart-soft'] = soft;
         vars['--c-sky'] = soft;

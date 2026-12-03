@@ -535,6 +535,8 @@
       const nodes = scene.nodes || [];
       const lens = pgState.lens || 'arch';
       const activeId = scene.activeId || '';
+      const pgTheme = typeof pgGetCanvasThemeColors === 'function' ? pgGetCanvasThemeColors() : null;
+      const isLightTheme = pgTheme ? pgTheme.isLight : (typeof pgIsLightTheme === 'function' && pgIsLightTheme());
 
       // 1) Batch Edges
       const maxEdges = edges.length;
@@ -547,7 +549,6 @@
         const colArr = state.edgeColArr;
         let eCount = 0;
 
-        const isLightTheme = typeof pgIsLightTheme === 'function' && pgIsLightTheme();
         const isDenseCloudGl = !scene.isMacro && !scene.isLayered && nodes.length >= 35;
         for (let i = 0; i < edges.length; i++) {
           const e = edges[i];
@@ -557,8 +558,8 @@
           const isCrossGl = isDenseCloudGl && Boolean(sGrp && tGrp && sGrp !== tGrp);
           const isAct = Boolean(activeId && (e.source.id === activeId || e.target.id === activeId));
           let colStr = isCrossGl
-            ? (isLightTheme ? 'rgba(39, 39, 42, 0.10)' : 'rgba(176, 196, 232, 0.08)')
-            : (isLightTheme ? 'rgba(24, 24, 27, 0.22)' : 'rgba(200, 215, 245, 0.17)');
+            ? (pgTheme ? pgTheme.edgeCross : (isLightTheme ? 'rgba(39, 39, 42, 0.10)' : 'rgba(176, 196, 232, 0.08)'))
+            : (pgTheme ? pgTheme.edgeDefault : (isLightTheme ? 'rgba(24, 24, 27, 0.22)' : 'rgba(200, 215, 245, 0.17)'));
           let alpha = 1;
           const ek = e.source.id + '->' + e.target.id;
 
@@ -711,7 +712,7 @@
 
           let ringColorStr = '';
           if (isCart) ringColorStr = '#16a34a';
-          else if (isSel) ringColorStr = (typeof pgIsLightTheme === 'function' && pgIsLightTheme()) ? '#09090b' : '#ffffff';
+          else if (isSel) ringColorStr = (pgTheme && pgTheme.accent) || (isLightTheme ? '#09090b' : '#ffffff');
           else if (waveHop !== undefined && typeof pgGetHopColor === 'function') ringColorStr = pgGetHopColor(waveHop);
           else if (isCycle) ringColorStr = '#f04848';
           else if (ss > 0.12) ringColorStr = '#10b981';

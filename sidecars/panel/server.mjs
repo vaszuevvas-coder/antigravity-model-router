@@ -2747,7 +2747,9 @@ export async function startSidecarPanel(options = {}) {
 
   app.api('/api/project-graph/open-window', async (data, req) => {
     if (!isRouteAuthorized(req)) return { ok: false, status: 403, error: 'Forbidden origin' };
-    const lang = normalizeLang(loadState()?.uiLanguage, 'en');
+    const curState = loadState();
+    const lang = normalizeLang(curState?.uiLanguage, 'en');
+    const panelTheme = curState?.panelTheme === 'swiss_mono_light' ? 'swiss_mono_light' : 'glass_teal';
     try {
       const activeReq = resolveReq(req);
       const activeWs = await resolvePanelWorkspaceFromRequest(data, req);
@@ -2811,6 +2813,7 @@ export async function startSidecarPanel(options = {}) {
       const urlParams = new URLSearchParams();
       urlParams.set('view', 'graph');
       urlParams.set('lang', lang);
+      urlParams.set('theme', panelTheme);
       if (activeWs) urlParams.set('rootDir', activeWs);
       if (cleanFocus) urlParams.set('focus', cleanFocus);
       const cleanToken = String(rawToken || '').trim();

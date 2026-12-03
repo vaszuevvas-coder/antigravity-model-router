@@ -634,3 +634,175 @@ test('MED-46 & MED-47: mtHasBlockingModalOpen detects open Project Graph; styles
   assert.match(css, /:root\s*\{\s*--pg-accent:\s*#3b82f6;/);
   assert.match(css, /body\[data-panel-theme="swiss_mono_light"\]\s*\{\s*--pg-accent:\s*#2563eb;/);
 });
+
+test('Project Graph theme & custom palette sync: accent priority, Canvas token resolver, stageBgRgb & standalone live sync', async () => {
+  const cpSrc = readUiSrc('js/09-color-palette.js');
+  const pgSrc = readUiSrc('js/07-project-graph.js');
+  const visSrc = readUiSrc('js/07c-project-graph-visuals.js');
+  const spSrc = readUiSrc('js/07d-project-graph-spatial.js');
+  const srvSrc = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'server.mjs'), 'utf8');
+
+  // 1. buildPanelColorCssVars: accent takes priority for --pg-accent*, statusInfo acts as fallback when accent is absent
+  {
+    const helpers = [
+      extractFn(cpSrc, 'function panelColorHexToRgb(hex)'),
+      extractFn(cpSrc, 'function panelColorRgbToHex(r, g, b)'),
+      extractFn(cpSrc, 'function panelColorRgba(hex, alpha)'),
+      extractFn(cpSrc, 'function panelColorMixHex(hexA, hexB, weightA)'),
+      extractFn(cpSrc, 'function panelColorRelLuminance(hex)'),
+      extractFn(cpSrc, 'function panelColorContrastRatio(hexA, hexB)'),
+      extractFn(cpSrc, 'function panelColorPickReadableInk(bgHex)'),
+      extractFn(cpSrc, 'function buildPanelColorCssVars(overrides, isLight)'),
+    ].join('\n\n');
+    const sb = {
+      PANEL_HEX6_RE: /^#[0-9a-f]{6}$/i,
+      PANEL_DEFAULT_PALETTES: {
+        dark: { cardBg: '#121316' },
+        light: { cardBg: '#ffffff' },
+      },
+    };
+    vm.runInNewContext(helpers, sb);
+
+    // Amethyst preset has both accent (#a78bfa) and statusInfo (#60a5fa) -> --pg-accent must follow accent
+    const amethystVars = sb.buildPanelColorCssVars({
+      bgCanvas: '#0b0a11',
+      shellBg: '#100e19',
+      cardBg: '#14121f',
+      accent: '#a78bfa',
+      statusInfo: '#60a5fa',
+    }, false);
+    assert.equal(amethystVars['--pg-accent'], '#a78bfa');
+    assert.equal(amethystVars['--pg-accent-rgb'], '167, 139, 250');
+    assert.equal(amethystVars['--bg-canvas-rgb'], '11, 10, 17');
+    assert.equal(amethystVars['--shell-bg-rgb'], '16, 14, 25');
+    assert.equal(amethystVars['--card-bg-rgb'], '20, 18, 31');
+
+    // statusInfo-only customization still sets --pg-accent* as fallback
+    const infoOnlyVars = sb.buildPanelColorCssVars({ statusInfo: '#f59e0b' }, true);
+    assert.equal(infoOnlyVars['--pg-accent'], '#f59e0b');
+    assert.equal(infoOnlyVars['--pg-accent-rgb'], '245, 158, 11');
+  }
+
+  // 2. pgGetCanvasThemeColors resolves custom Dark & Light tokens and reverts cleanly when custom colors are off
+  {
+    const fns = [
+      extractFn(pgSrc, 'function pgIsLightTheme()'),
+      extractFn(pgSrc, 'function pgHexToRgbTuple(hex)'),
+      extractFn(pgSrc, 'function pgGetCanvasThemeColors()'),
+    ].join('\n\n');
+    const bodyEl = makeMockEl('body');
+    const cssProps = new Map();
+    const sb = {
+      document: { body: bodyEl },
+      getComputedStyle: () => ({
+        getPropertyValue: (k) => cssProps.get(k) || '',
+      }),
+    };
+    vm.runInNewContext(fns, sb);
+
+    // Default dark
+    const defDark = sb.pgGetCanvasThemeColors();
+    assert.equal(defDark.isLight, false);
+    assert.equal(defDark.accent, '#3b82f6');
+    assert.equal(defDark.stageBgRgb, '10, 11, 13');
+
+    // Custom dark (Amethyst) -> stageBgRgb uses --bg-canvas-rgb
+    bodyEl.setAttribute('data-custom-colors', 'on');
+    cssProps.set('--bg-canvas', '#0b0a11');
+    cssProps.set('--bg-canvas-rgb', '11, 10, 17');
+    cssProps.set('--shell-bg', '#100e19');
+    cssProps.set('--shell-bg-rgb', '16, 14, 25');
+    cssProps.set('--glass-card', '#14121f');
+    cssProps.set('--card-bg-rgb', '20, 18, 31');
+    cssProps.set('--pg-accent', '#a78bfa');
+    cssProps.set('--pg-accent-rgb', '167, 139, 250');
+    cssProps.set('--ui-active-bg', '#5b21b6');
+    const customDark = sb.pgGetCanvasThemeColors();
+    assert.equal(customDark.cardBg, '#14121f');
+    assert.equal(customDark.accent, '#a78bfa');
+    assert.equal(customDark.stageBgRgb, '11, 10, 17');
+    assert.equal(customDark.activeBg, '#5b21b6');
+
+    // Custom light (Lavender) -> stageBgRgb uses --shell-bg-rgb
+    bodyEl.setAttribute('data-panel-theme', 'swiss_mono_light');
+    cssProps.set('--bg-canvas', '#eae6f4');
+    cssProps.set('--bg-canvas-rgb', '234, 230, 244');
+    cssProps.set('--shell-bg', '#f5f2fb');
+    cssProps.set('--shell-bg-rgb', '245, 242, 251');
+    cssProps.set('--glass-card', '#ffffff');
+    cssProps.set('--card-bg-rgb', '255, 255, 255');
+    cssProps.set('--text-main', '#171126');
+    cssProps.set('--pg-accent', '#6d28d9');
+    cssProps.set('--pg-accent-rgb', '109, 40, 217');
+    const customLight = sb.pgGetCanvasThemeColors();
+    assert.equal(customLight.isLight, true);
+    assert.equal(customLight.stageBgRgb, '245, 242, 251');
+    assert.equal(customLight.textMain, '#171126');
+    assert.equal(customLight.accent, '#6d28d9');
+
+    // Clearing data-custom-colors reverts to default light
+    bodyEl.removeAttribute('data-custom-colors');
+    const revertedLight = sb.pgGetCanvasThemeColors();
+    assert.equal(revertedLight.accent, '#2563eb');
+    assert.equal(revertedLight.textMain, '#09090b');
+  }
+
+  // 3. pgSyncStandaloneThemeAndLang deduplicates unchanged polls & re-applies on theme/color change
+  {
+    const fnSync = extractFn(pgSrc, 'async function pgSyncStandaloneThemeAndLang()');
+    let serverTheme = 'glass_teal';
+    let serverColors = { dark: { accent: '#a78bfa' } };
+    const colorCalls = [];
+    const drawCalls = [];
+    const sandbox = {
+      currentState: {},
+      document: { body: makeMockEl('body'), title: '' },
+      pgState: { open: true },
+      panelFetch: async () => ({
+        ok: true,
+        json: async () => ({
+          state: {
+            panelTheme: serverTheme,
+            uiLanguage: 'ru',
+            panelUiScale: 'auto',
+            panelCustomColors: serverColors,
+          },
+        }),
+      }),
+      applyPanelThemeDom: () => {},
+      applyPanelCustomColorsDom: (c, t, sync) => { colorCalls.push({ c, t, sync }); },
+      normalizeUiLanguage: (l) => l,
+      applyUiLanguageDom: () => {},
+      applyPanelUiScaleDom: () => {},
+      pgRenderWorkspaceSelect: () => {},
+      pgRenderToolbarAndStats: () => {},
+      pgRenderClusterPills: () => {},
+      pgRenderInspector: () => {},
+      pgDrawGraph: () => { drawCalls.push(1); },
+    };
+    vm.runInNewContext(fnSync, sandbox);
+
+    await sandbox.pgSyncStandaloneThemeAndLang();
+    assert.equal(colorCalls.length, 1);
+    assert.equal(drawCalls.length, 1);
+
+    // Identical state -> skipped without redundant redraw
+    await sandbox.pgSyncStandaloneThemeAndLang();
+    assert.equal(colorCalls.length, 1, 'Unchanged poll must not redundantly re-apply custom colors');
+    assert.equal(drawCalls.length, 1, 'Unchanged poll must not redundantly redraw graph');
+
+    // Theme + palette changed -> re-applied and redrawn immediately
+    serverTheme = 'swiss_mono_light';
+    serverColors = { light: { accent: '#6d28d9' } };
+    await sandbox.pgSyncStandaloneThemeAndLang();
+    assert.equal(colorCalls.length, 2);
+    assert.equal(colorCalls[1].t, 'swiss_mono_light');
+    assert.equal(colorCalls[1].c.light.accent, '#6d28d9');
+    assert.equal(drawCalls.length, 2);
+  }
+
+  // 4. Wiring checks across minimap, WebGL2 & server open-window ?theme=
+  assert.match(visSrc, /pgGetCanvasThemeColors/, 'Minimap must read pgGetCanvasThemeColors()');
+  assert.match(spSrc, /pgGetCanvasThemeColors/, 'WebGL2 renderer must read pgGetCanvasThemeColors()');
+  assert.match(srvSrc, /urlParams\.set\('theme',\s*panelTheme\)/, '/api/project-graph/open-window must pass theme query param');
+});

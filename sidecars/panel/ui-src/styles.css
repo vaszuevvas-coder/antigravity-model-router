@@ -7017,7 +7017,7 @@
       overflow: hidden;
       cursor: grab;
       background-color: var(--bg-canvas);
-      background-image: radial-gradient(rgba(255, 255, 255, 0.065) 1px, transparent 1px);
+      background-image: radial-gradient(rgba(var(--text-rgb), 0.08) 1px, transparent 1px);
       background-size: 16px 16px;
     }
 
@@ -7059,6 +7059,7 @@
       padding: 20px;
       pointer-events: none;
       background: rgba(10, 11, 13, 0.72);
+      background: color-mix(in srgb, var(--bg-canvas) 82%, transparent);
     }
 
     .pg-empty-title {
@@ -7375,7 +7376,7 @@
       gap: 8px;
       padding: 5px 7px;
       border-radius: var(--r-lg);
-      background: rgba(255, 255, 255, 0.035);
+      background: var(--glass-inset);
       font-size: 10.5px;
       color: var(--text-sub);
     }
@@ -7476,7 +7477,7 @@
       gap: 6px;
       padding: 7px;
       border-radius: var(--r-md);
-      background: rgba(255, 255, 255, 0.04);
+      background: var(--glass-inset);
       border: 1px solid var(--border-hairline);
       flex-shrink: 0;
       max-height: 44%;
@@ -7594,7 +7595,7 @@
       flex-direction: column;
       gap: 6px;
       padding: 7px 8px 8px;
-      background: rgba(14, 16, 22, 0.42);
+      background: var(--glass-inset);
     }
 
     .pg-cycle-drawer-bar {
@@ -7627,7 +7628,7 @@
       align-items: center;
       gap: 4px;
       border-radius: var(--r-sm);
-      background: rgba(255, 255, 255, 0.03);
+      background: var(--glass-card);
       border: 1px solid var(--border-hairline);
       padding: 2px 3px 2px 4px;
       transition: border-color 0.12s ease, background 0.12s ease;
@@ -7656,7 +7657,7 @@
     }
 
     .pg-cycle-step-focus:hover .pg-cycle-step-name {
-      color: #ffffff;
+      color: var(--text-main);
     }
 
     .pg-cycle-step-num {
@@ -7691,7 +7692,7 @@
       height: 19px;
       border-radius: var(--r-xs);
       border: 1px solid var(--border-hairline);
-      background: rgba(255, 255, 255, 0.05);
+      background: var(--glass-inset);
       color: var(--text-sub);
       font-family: ui-serif, Georgia, serif;
       font-size: 11px;
@@ -7702,9 +7703,9 @@
     }
 
     .pg-cycle-step-sym:hover {
-      background: rgba(45, 212, 191, 0.16);
-      border-color: rgba(45, 212, 191, 0.55);
-      color: #2dd4bf;
+      background: var(--pg-accent-soft);
+      border-color: var(--pg-accent-border);
+      color: var(--pg-accent);
     }
 
     .pg-cycle-step-close {
@@ -7735,12 +7736,12 @@
     }
 
     body[data-panel-theme="swiss_mono_light"] .pg-cycle-drawer {
-      background: rgba(255, 255, 255, 0.86);
+      background: var(--glass-card);
     }
 
     body[data-panel-theme="swiss_mono_light"] .pg-cycle-step-row {
-      background: #ffffff;
-      border-color: rgba(9, 9, 11, 0.12);
+      background: var(--glass-card);
+      border-color: var(--border-hairline);
     }
 
     body[data-panel-theme="swiss_mono_light"] .pg-cycle-step-row.active {
@@ -7749,19 +7750,19 @@
     }
 
     body[data-panel-theme="swiss_mono_light"] .pg-cycle-step-focus:hover .pg-cycle-step-name {
-      color: #09090b;
+      color: var(--text-main);
     }
 
     body[data-panel-theme="swiss_mono_light"] .pg-cycle-step-sym {
-      background: #f4f4f5;
-      border-color: rgba(9, 9, 11, 0.14);
-      color: #3f3f46;
+      background: var(--glass-inset);
+      border-color: var(--border-subtle);
+      color: var(--text-sub);
     }
 
     body[data-panel-theme="swiss_mono_light"] .pg-cycle-step-sym:hover {
-      background: rgba(13, 148, 136, 0.12);
-      border-color: rgba(13, 148, 136, 0.48);
-      color: #0f766e;
+      background: var(--pg-accent-soft);
+      border-color: var(--pg-accent-border);
+      color: var(--pg-accent);
     }
 
     body[data-panel-theme="swiss_mono_light"] .pg-cycle-step-close {
@@ -7781,7 +7782,7 @@
       font-size: 10px;
       padding: 4px 6px;
       border-radius: var(--r-lg);
-      background: rgba(255, 255, 255, 0.04);
+      background: var(--glass-inset);
       border: 1px solid var(--border-hairline);
     }
 
@@ -9561,15 +9562,15 @@
       font-size: 10px;
       padding: 0 4px;
       border-radius: var(--r-sm);
-      background: rgba(255, 255, 255, 0.1);
-      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: var(--glass-inset);
+      border: 1px solid var(--border-hairline);
     }
 
     .pg-ai-md-body .rag-code-block {
       margin: 4px 0;
       padding: 5px 7px;
       border-radius: var(--r-md);
-      background: rgba(0, 0, 0, 0.32);
+      background: var(--glass-inset);
       border: 1px solid var(--border-subtle);
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-size: 10px;
@@ -9615,7 +9616,7 @@
       font-weight: 600;
       padding: 1px 6px;
       border-radius: var(--r-sm);
-      background: rgba(255, 255, 255, 0.06);
+      background: var(--glass-inset);
       border: 1px solid var(--border-subtle);
       color: var(--text-main);
     }
@@ -9658,7 +9659,7 @@
       max-width: 100%;
       padding: 2px 6px;
       border-radius: var(--r-sm);
-      background: rgba(255, 255, 255, 0.05);
+      background: var(--glass-inset);
       border: 1px solid var(--border-subtle);
       color: var(--text-main);
       font-family: inherit;
@@ -9669,8 +9670,8 @@
     }
 
     .pg-ai-ref-chip:hover {
-      background: rgba(var(--err-rgb), 0.16);
-      border-color: rgba(var(--err-rgb), 0.45);
+      background: var(--pg-accent-soft);
+      border-color: var(--pg-accent-border);
     }
 
     .pg-ai-ref-primary {
@@ -9775,7 +9776,7 @@
 
     .pg-ai-msg.is-assistant {
       align-self: stretch;
-      background: rgba(255, 255, 255, 0.04);
+      background: var(--glass-inset);
       border: 1px solid var(--border-hairline);
       color: var(--text-main);
     }
@@ -9853,15 +9854,15 @@
       font-size: 9px;
       padding: 1px 6px;
       border-radius: var(--r-sm);
-      background: rgba(255, 255, 255, 0.05);
+      background: var(--glass-inset);
       border: 1px solid var(--border-subtle);
       color: var(--text-main);
       cursor: pointer;
     }
 
     .pg-ai-source-chip:hover {
-      background: rgba(var(--err-rgb), 0.14);
-      border-color: rgba(var(--err-rgb), 0.45);
+      background: var(--pg-accent-soft);
+      border-color: var(--pg-accent-border);
     }
 
     .pg-ai-input-row {
@@ -15042,7 +15043,7 @@
 
     body[data-panel-theme="swiss_mono_light"] .pg-canvas-stage {
       background-color: var(--shell-bg);
-      background-image: radial-gradient(rgba(var(--border-rgb), 0.11) 1px, transparent 1px);
+      background-image: radial-gradient(rgba(var(--border-rgb), 0.14) 1px, transparent 1px);
     }
 
     /* Light-theme Switches: unified right-aligned calm deep teal ON + crisp white knob */
@@ -15185,6 +15186,7 @@
 
     body[data-panel-theme="swiss_mono_light"] .pg-empty-state {
       background: rgba(244, 244, 245, 0.88);
+      background: color-mix(in srgb, var(--shell-bg) 88%, transparent);
     }
 
     body[data-panel-theme="swiss_mono_light"] .mode-card .win-radio {
@@ -16237,6 +16239,7 @@
        ========================================================================= */
     :root {
       --pg-accent: #3b82f6;
+      --pg-accent-rgb: 59, 130, 246;
       --pg-accent-ink: #ffffff;
       --pg-accent-soft: rgba(59, 130, 246, 0.16);
       --pg-accent-border: rgba(59, 130, 246, 0.56);
@@ -16244,6 +16247,7 @@
 
     body[data-panel-theme="swiss_mono_light"] {
       --pg-accent: #2563eb;
+      --pg-accent-rgb: 37, 99, 235;
       --pg-accent-ink: #ffffff;
       --pg-accent-soft: rgba(37, 99, 235, 0.11);
       --pg-accent-border: rgba(37, 99, 235, 0.52);
@@ -16253,7 +16257,7 @@
       --pg-edge-in: #fb7185;
       --pg-edge-out: #34d399;
       --pg-edge-doc: #94a3b8;
-      --pg-crumb-bg: rgba(255, 255, 255, 0.05);
+      --pg-crumb-bg: var(--glass-inset);
       --pg-crumb-border: var(--border-subtle);
       --pg-crumb-ink: var(--text-main);
       padding: 8px 10px;
@@ -16264,9 +16268,9 @@
       --pg-edge-in: #e11d48;
       --pg-edge-out: #059669;
       --pg-edge-doc: #64748b;
-      --pg-crumb-bg: rgba(9, 9, 11, 0.045);
-      --pg-crumb-border: rgba(9, 9, 11, 0.16);
-      --pg-crumb-ink: #18181b;
+      --pg-crumb-bg: var(--glass-inset);
+      --pg-crumb-border: var(--border-subtle);
+      --pg-crumb-ink: var(--text-main);
     }
 
     /* 1. Single-row compact header (brand + project + controls on one line) */

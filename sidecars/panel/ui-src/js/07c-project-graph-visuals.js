@@ -267,6 +267,7 @@
       pgState.minimapRect = { mx, my, mw, mh, minX, minY, spanX, spanY, mScale, offX, offY };
 
       const isLightTheme = typeof pgIsLightTheme === 'function' && pgIsLightTheme();
+      const pgTheme = typeof pgGetCanvasThemeColors === 'function' ? pgGetCanvasThemeColors() : null;
       const hasCustomColors = typeof document !== 'undefined' &&
         document.body &&
         typeof document.body.getAttribute === 'function' &&
@@ -275,13 +276,15 @@
       const customCs = hasCustomColors ? getComputedStyle(document.body) : null;
       const customCardBg = customCs ? (customCs.getPropertyValue('--glass-card') || '').trim() : '';
       const customBorder = customCs ? (customCs.getPropertyValue('--border-strong') || '').trim() : '';
+      const customAccent = (pgTheme && pgTheme.accent) || (customCs ? (customCs.getPropertyValue('--pg-accent') || '').trim() : '');
+      const customAccentRgb = (pgTheme && pgTheme.accentRgb) || (customCs ? (customCs.getPropertyValue('--pg-accent-rgb') || '').trim() : '');
       const customInfo = customCs ? (customCs.getPropertyValue('--gd-info') || '').trim() : '';
       const customOk = customCs ? (customCs.getPropertyValue('--status-ok') || '').trim() : '';
       ctx.save();
       pgDrawRoundedRectPath(ctx, mx, my, mw, mh, 5);
-      ctx.fillStyle = customCardBg || (isLightTheme ? 'rgba(255, 255, 255, 0.94)' : 'rgba(18, 19, 22, 0.92)');
+      ctx.fillStyle = customCardBg || (pgTheme ? ('rgba(' + pgTheme.cardBgRgb + ', 0.94)') : (isLightTheme ? 'rgba(255, 255, 255, 0.94)' : 'rgba(18, 19, 22, 0.92)'));
       ctx.fill();
-      ctx.strokeStyle = customBorder || (isLightTheme ? 'rgba(9, 9, 11, 0.18)' : '#2a2d35');
+      ctx.strokeStyle = customBorder || (pgTheme ? pgTheme.cardBorder : (isLightTheme ? 'rgba(9, 9, 11, 0.18)' : '#2a2d35'));
       ctx.lineWidth = 1;
       ctx.stroke();
 
@@ -304,7 +307,7 @@
           dotCol = pgGetHotspotColor(hs);
           r = 2.6;
         } else if (n.id === pgState.selectedNodeId) {
-          dotCol = customInfo || (isLightTheme ? '#2563eb' : '#3b82f6');
+          dotCol = customAccent || customInfo || (isLightTheme ? '#2563eb' : '#3b82f6');
           r = 3.0;
         }
         ctx.fillStyle = dotCol;
@@ -323,8 +326,10 @@
       const vy = offY + (viewTop - minY) * mScale;
       const vw = Math.max(8, viewW * mScale);
       const vh = Math.max(8, viewH * mScale);
-      ctx.strokeStyle = isLightTheme ? '#2563eb' : '#60a5fa';
-      ctx.fillStyle = isLightTheme ? 'rgba(37, 99, 235, 0.14)' : 'rgba(59, 130, 246, 0.18)';
+      ctx.strokeStyle = customAccent || (isLightTheme ? '#2563eb' : '#60a5fa');
+      ctx.fillStyle = customAccentRgb
+        ? ('rgba(' + customAccentRgb + ', ' + (isLightTheme ? '0.14' : '0.18') + ')')
+        : (isLightTheme ? 'rgba(37, 99, 235, 0.14)' : 'rgba(59, 130, 246, 0.18)');
       ctx.lineWidth = 1.3;
       ctx.fillRect(vx, vy, vw, vh);
       ctx.strokeRect(vx, vy, vw, vh);

@@ -19,6 +19,118 @@
         document.body.getAttribute('data-panel-theme') === 'swiss_mono_light';
     }
 
+    function pgHexToRgbTuple(hex) {
+      const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || '').trim());
+      if (!m) return '';
+      return parseInt(m[1], 16) + ', ' + parseInt(m[2], 16) + ', ' + parseInt(m[3], 16);
+    }
+
+    function pgGetCanvasThemeColors() {
+      const isLight = pgIsLightTheme();
+      const base = isLight
+        ? {
+            isLight: true,
+            bgCanvas: '#e4e4e7',
+            bgCanvasRgb: '228, 228, 231',
+            shellBg: '#f4f4f5',
+            shellBgRgb: '244, 244, 245',
+            stageBgRgb: '244, 244, 245',
+            cardBg: '#ffffff',
+            cardBgRgb: '255, 255, 255',
+            cardBorder: 'rgba(9, 9, 11, 0.22)',
+            borderRgb: '9, 9, 11',
+            textMain: '#09090b',
+            textRgb: '9, 9, 11',
+            textSub: '#52525b',
+            accent: '#2563eb',
+            accentRgb: '37, 99, 235',
+            accentInk: '#ffffff',
+            activeBg: '#18181b',
+            activeInk: '#fafafa',
+            edgeDefault: 'rgba(24, 24, 27, 0.22)',
+            edgeCross: 'rgba(39, 39, 42, 0.11)',
+          }
+        : {
+            isLight: false,
+            bgCanvas: '#0a0b0d',
+            bgCanvasRgb: '10, 11, 13',
+            shellBg: '#0f1014',
+            shellBgRgb: '15, 16, 20',
+            stageBgRgb: '10, 11, 13',
+            cardBg: '#16181e',
+            cardBgRgb: '18, 19, 22',
+            cardBorder: '#343946',
+            borderRgb: '255, 255, 255',
+            textMain: '#f3f4f6',
+            textRgb: '228, 230, 235',
+            textSub: '#9ca5b4',
+            accent: '#3b82f6',
+            accentRgb: '59, 130, 246',
+            accentInk: '#ffffff',
+            activeBg: '#272a33',
+            activeInk: '#ffffff',
+            edgeDefault: 'rgba(228, 230, 235, 0.17)',
+            edgeCross: 'rgba(176, 196, 232, 0.085)',
+          };
+
+      const hasCustom = Boolean(
+        typeof document !== 'undefined' &&
+        document.body &&
+        typeof document.body.getAttribute === 'function' &&
+        document.body.getAttribute('data-custom-colors') === 'on' &&
+        typeof getComputedStyle === 'function'
+      );
+      if (!hasCustom) return base;
+
+      try {
+        const cs = getComputedStyle(document.body);
+        const pick = function (prop, fb) {
+          const v = cs && typeof cs.getPropertyValue === 'function' ? String(cs.getPropertyValue(prop) || '').trim() : '';
+          return v || fb;
+        };
+        const bgCanvas = pick('--bg-canvas', base.bgCanvas);
+        const bgCanvasRgb = pick('--bg-canvas-rgb', pgHexToRgbTuple(bgCanvas) || base.bgCanvasRgb);
+        const shellBg = pick('--shell-bg', base.shellBg);
+        const shellBgRgb = pick('--shell-bg-rgb', pgHexToRgbTuple(shellBg) || base.shellBgRgb);
+        const cardBg = pick('--glass-card', base.cardBg);
+        const cardBgRgb = pick('--card-bg-rgb', pgHexToRgbTuple(cardBg) || base.cardBgRgb);
+        const borderRgb = pick('--border-rgb', base.borderRgb);
+        const cardBorder = pick('--border-strong', base.cardBorder);
+        const textMain = pick('--text-main', base.textMain);
+        const textRgb = pick('--text-rgb', pgHexToRgbTuple(textMain) || base.textRgb);
+        const textSub = pick('--text-sub', base.textSub);
+        const accent = pick('--pg-accent', base.accent);
+        const accentRgb = pick('--pg-accent-rgb', pgHexToRgbTuple(accent) || base.accentRgb);
+        const accentInk = pick('--pg-accent-ink', base.accentInk);
+        const activeBg = pick('--ui-active-bg', base.activeBg);
+        const activeInk = pick('--ui-active-ink', base.activeInk);
+        return {
+          isLight,
+          bgCanvas,
+          bgCanvasRgb,
+          shellBg,
+          shellBgRgb,
+          stageBgRgb: isLight ? shellBgRgb : bgCanvasRgb,
+          cardBg,
+          cardBgRgb,
+          cardBorder,
+          borderRgb,
+          textMain,
+          textRgb,
+          textSub,
+          accent,
+          accentRgb,
+          accentInk,
+          activeBg,
+          activeInk,
+          edgeDefault: 'rgba(' + textRgb + ', ' + (isLight ? '0.24' : '0.18') + ')',
+          edgeCross: 'rgba(' + textRgb + ', ' + (isLight ? '0.11' : '0.09') + ')',
+        };
+      } catch {
+        return base;
+      }
+    }
+
     const pgState = {
       open: false,
       loading: false,
@@ -1822,6 +1934,7 @@
       const dpr = pgState.dpr || 1;
       const scale = pgState.camScale || 1;
       const uiScale = pgGetUiScale();
+      const pgTheme = pgGetCanvasThemeColors();
       const isCycleIsolated = Boolean(pgState.graphData?.isCycleIsolated);
       const isLayered = pgState.layoutMode === 'layered' && !isCycleIsolated;
       const isMacro = Boolean(pgState.graphData?.isMacro);
@@ -2002,11 +2115,11 @@
           const isFocused = focusTier === col.tier;
           const isDimmed = hasLockedLayer && pgState.activeLayerTier !== col.tier;
 
-          const isLightTheme = pgIsLightTheme();
+          const isLightTheme = pgTheme.isLight;
           if (isFocused) {
             ctx.fillStyle = 'rgba(' + pal.accentRgb + ', 0.11)';
           } else if (isDimmed) {
-            ctx.fillStyle = isLightTheme ? 'rgba(228, 228, 231, 0.55)' : 'rgba(10, 11, 13, 0.28)';
+            ctx.fillStyle = 'rgba(' + pgTheme.stageBgRgb + ', ' + (isLightTheme ? '0.55' : '0.32') + ')';
           } else {
             const baseAlpha = (c % 2 === 0) ? pal.laneEvenAlpha : pal.laneOddAlpha;
             const bgAlpha = hasAttached ? baseAlpha : (baseAlpha * 0.45);
@@ -2019,7 +2132,7 @@
             const prevFocus = focusTier === cols[sortedOrder[pos - 1]].tier;
             ctx.strokeStyle = (isFocused || prevFocus)
               ? ('rgba(' + pal.accentRgb + ', 0.28)')
-              : (isLightTheme ? 'rgba(9, 9, 11, 0.09)' : 'rgba(255, 255, 255, 0.07)');
+              : ('rgba(' + pgTheme.borderRgb + ', ' + (isLightTheme ? '0.16' : '0.12') + ')');
             ctx.lineWidth = 1;
             ctx.beginPath();
             ctx.moveTo(lb.left, laneTop + 4);
@@ -2064,7 +2177,7 @@
           const fH = fBot - fTop;
           if (fH <= 14 || fRight < -60 || fLeft > w + 60) continue;
 
-          const isLightTheme = pgIsLightTheme();
+          const isLightTheme = pgTheme.isLight;
           pgDrawRoundedRectPath(ctx, fLeft, fTop, fW, fH, Math.round(6 * uiScale));
           if (isFocused) {
             ctx.fillStyle = 'rgba(' + pal.accentRgb + ', 0.095)';
@@ -2073,9 +2186,7 @@
             ctx.lineWidth = 1.5;
             ctx.stroke();
           } else {
-            ctx.fillStyle = isLightTheme
-              ? (isDimmed ? 'rgba(255, 255, 255, 0.45)' : 'rgba(255, 255, 255, 0.78)')
-              : (isDimmed ? 'rgba(18, 19, 22, 0.24)' : 'rgba(18, 19, 22, 0.56)');
+            ctx.fillStyle = 'rgba(' + pgTheme.cardBgRgb + ', ' + (isLightTheme ? (isDimmed ? '0.45' : '0.78') : (isDimmed ? '0.24' : '0.56')) + ')';
             ctx.fill();
             ctx.strokeStyle = 'rgba(' + pal.accentRgb + ', ' + (isDimmed ? '0.09' : '0.24') + ')';
             ctx.lineWidth = 1;
@@ -2254,7 +2365,7 @@
             const py = chosenY - pillH * 0.5;
             ctx.globalAlpha = hl.hasOtherFocus ? 0.55 : 0.92;
             pgDrawRoundedRectPath(ctx, x1, py, tw, pillH, pillH * 0.5);
-            ctx.fillStyle = isLightHull ? 'rgba(255, 255, 255, 0.90)' : 'rgba(13, 15, 21, 0.84)';
+            ctx.fillStyle = 'rgba(' + pgTheme.cardBgRgb + ', ' + (isLightHull ? '0.92' : '0.88') + ')';
             ctx.fill();
             ctx.strokeStyle = hl.col;
             ctx.globalAlpha = hl.isFocusIsland ? 0.85 : (hl.hasOtherFocus ? 0.25 : 0.45);
@@ -2267,7 +2378,7 @@
             ctx.fillStyle = hl.col;
             ctx.fill();
 
-            ctx.fillStyle = isLightHull ? '#18181b' : '#e5e7eb';
+            ctx.fillStyle = pgTheme.textMain;
             ctx.textAlign = 'left';
             ctx.fillText(hl.text, x1 + 14, chosenY + 0.5);
             ctx.textAlign = 'center';
@@ -2402,15 +2513,11 @@
           ctx.strokeStyle = edgeStrokeColor;
           ctx.lineWidth = Math.max(1.75, weightWidth + 0.55);
         } else if (isDenseCloud && isCrossClusterEdge) {
-          edgeStrokeColor = pgIsLightTheme()
-            ? 'rgba(39, 39, 42, 0.11)'
-            : 'rgba(176, 196, 232, 0.085)';
+          edgeStrokeColor = pgTheme.edgeCross;
           ctx.strokeStyle = edgeStrokeColor;
           ctx.lineWidth = weightWidth;
         } else {
-          edgeStrokeColor = pgIsLightTheme()
-            ? 'rgba(24, 24, 27, 0.22)'
-            : 'rgba(228, 230, 235, 0.17)';
+          edgeStrokeColor = pgTheme.edgeDefault;
           ctx.strokeStyle = edgeStrokeColor;
           ctx.lineWidth = weightWidth;
         }
@@ -2655,7 +2762,7 @@
           const by = cy - bh * 0.5;
           placedBadges.push({ x: bx, y: by, w: bw, h: bh });
           pgDrawRoundedRectPath(ctx, bx, by, bw, bh, 4);
-          ctx.fillStyle = isLightB ? '#ffffff' : '#121316';
+          ctx.fillStyle = pgTheme.cardBg;
           ctx.fill();
           ctx.strokeStyle = b.color;
           ctx.lineWidth = 1.1;
@@ -2664,7 +2771,7 @@
           ctx.arc(bx + 6, cy, 2.4, 0, Math.PI * 2);
           ctx.fillStyle = b.color;
           ctx.fill();
-          ctx.fillStyle = isLightB ? '#09090b' : '#f3f4f6';
+          ctx.fillStyle = pgTheme.textMain;
           ctx.fillText(b.text, cx + 3.5, cy + 0.5);
           pgState.edgeBadgeRects.push({
             x: bx,
@@ -2758,14 +2865,13 @@
           ctx.globalAlpha = alpha;
 
           if (n.isFolder) {
-            const isLightTheme = pgIsLightTheme();
-            const accentFocusHex = isLightTheme ? '#2563eb' : '#3b82f6';
+            const accentFocusHex = pgTheme.accent;
             const x0 = n._sx - n._bw * 0.5;
             const y0 = n._sy - n._bh * 0.5;
             pgDrawRoundedRectPath(ctx, x0, y0, n._bw, n._bh, 5 * cardScale);
-            ctx.fillStyle = isLightTheme ? '#ffffff' : '#16181e';
+            ctx.fillStyle = pgTheme.cardBg;
             ctx.fill();
-            let cardBorderColor = isLightTheme ? 'rgba(9, 9, 11, 0.22)' : '#343946';
+            let cardBorderColor = pgTheme.cardBorder;
             let cardBorderWidth = 1.1;
             if (isWaveNode && typeof pgGetHopColor === 'function') {
               cardBorderColor = pgGetHopColor(waveHop);
@@ -2829,7 +2935,7 @@
               ctx.textAlign = 'left';
               ctx.textBaseline = 'middle';
               ctx.font = '700 ' + titleFont + 'px -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif';
-              ctx.fillStyle = pgIsLightTheme() ? '#09090b' : '#eef0f3';
+              ctx.fillStyle = pgTheme.textMain;
               let titleTxt = String(n.label || '');
               const maxTextW = Math.max(24, n._bw - 15 * cardScale);
               if (ctx.measureText(titleTxt).width > maxTextW) {
@@ -2841,7 +2947,7 @@
               ctx.fillText(titleTxt, x0 + 9 * cardScale, n._sy - 5.5 * cardScale);
 
               ctx.font = '500 ' + subFont + 'px -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif';
-              ctx.fillStyle = pgIsLightTheme() ? '#52525b' : '#9ca5b4';
+              ctx.fillStyle = pgTheme.textSub;
               const metaTxt = L(n.filesCount + ' ф.', n.filesCount + ' f.') +
                 (n.godCount > 0 ? L(' · ХАБ', ' · HUB') : '') +
                 (n.fragileCount > 0 ? ' · !' : '');
@@ -2860,7 +2966,7 @@
                 const dX = x0 + n._bw - dW + 4;
                 const dY = y0 - dH * 0.65;
                 pgDrawRoundedRectPath(ctx, dX, dY, dW, dH, dH * 0.5);
-                ctx.fillStyle = pgIsLightTheme() ? 'rgba(255, 255, 255, 0.96)' : 'rgba(13, 19, 34, 0.95)';
+                ctx.fillStyle = 'rgba(' + pgTheme.cardBgRgb + ', 0.96)';
                 ctx.fill();
                 ctx.strokeStyle = 'rgba(' + dPal.accentRgb + ', 0.72)';
                 ctx.lineWidth = 1;
@@ -2900,7 +3006,7 @@
           } else if (isPathNode) {
             ctx.beginPath();
             ctx.arc(n._sx, n._sy, n._sr + (isPathEndpoint ? 4.5 : 3.2), 0, Math.PI * 2);
-            ctx.strokeStyle = pgIsLightTheme() ? '#2563eb' : '#3b82f6';
+            ctx.strokeStyle = pgTheme.accent;
             ctx.lineWidth = isPathEndpoint ? 2.4 : 1.7;
             ctx.stroke();
           } else if (hotspotScore > 0.12 && typeof pgGetHotspotColor === 'function') {
@@ -2935,11 +3041,11 @@
             ctx.stroke();
           }
 
-          const isLightTheme = pgIsLightTheme();
+          const isLightTheme = pgTheme.isLight;
           if (isSelected || isHovered || n.hop === 0) {
             ctx.beginPath();
             ctx.arc(n._sx, n._sy, n._sr + (isSelected ? 4.0 : 2.8), 0, Math.PI * 2);
-            ctx.strokeStyle = isSelected ? (isLightTheme ? '#2563eb' : '#60a5fa') : (isLightTheme ? '#09090b' : '#ffffff');
+            ctx.strokeStyle = isSelected ? pgTheme.accent : pgTheme.textMain;
             ctx.lineWidth = isSelected ? 2.1 : 1.4;
             ctx.stroke();
           }
@@ -3003,7 +3109,7 @@
               const dX = n._sx - dW * 0.5;
               const dY = n._sy - n._sr - dH - 3;
               pgDrawRoundedRectPath(ctx, dX, dY, dW, dH, Math.round(3 * uiScale));
-              ctx.fillStyle = isLightTheme ? 'rgba(255, 255, 255, 0.96)' : 'rgba(18, 19, 22, 0.96)';
+              ctx.fillStyle = 'rgba(' + pgTheme.cardBgRgb + ', 0.96)';
               ctx.fill();
               ctx.strokeStyle = 'rgba(' + dPal.accentRgb + ', 0.70)';
               ctx.lineWidth = 1;
@@ -3143,11 +3249,11 @@
         ctx.textBaseline = 'top';
         ctx.lineJoin = 'round';
         ctx.lineWidth = 3;
-        const isLightTheme = pgIsLightTheme();
-        const pillBg = isLightTheme ? 'rgba(255, 255, 255, 0.90)' : 'rgba(14, 16, 22, 0.86)';
-        const pillBorder = isLightTheme ? 'rgba(9, 9, 11, 0.14)' : 'rgba(255, 255, 255, 0.11)';
-        const pillBorderSel = isLightTheme ? 'rgba(37, 99, 235, 0.65)' : 'rgba(96, 165, 250, 0.65)';
-        const fillColor = isLightTheme ? '#09090b' : '#f3f4f6';
+        const isLightTheme = pgTheme.isLight;
+        const pillBg = 'rgba(' + pgTheme.cardBgRgb + ', ' + (isLightTheme ? '0.92' : '0.90') + ')';
+        const pillBorder = 'rgba(' + pgTheme.borderRgb + ', ' + (isLightTheme ? '0.26' : '0.22') + ')';
+        const pillBorderSel = 'rgba(' + pgTheme.accentRgb + ', 0.72)';
+        const fillColor = pgTheme.textMain;
         const placedBoxes = [];
         const maxLabelsDraw = renderedWebgl ? 120 : (scale >= 1.25 ? 80 : 32);
 
@@ -3218,7 +3324,7 @@
           if (item.subCaption) {
             ctx.save();
             ctx.font = '500 ' + subFontPx + 'px -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif';
-            ctx.fillStyle = isLightTheme ? 'rgba(63, 63, 70, 0.88)' : 'rgba(185, 200, 224, 0.78)';
+            ctx.fillStyle = pgTheme.textSub;
             ctx.fillText(item.subCaption, chosen.lx, chosen.ly + Math.round(12 * uiScale));
             ctx.restore();
           }
@@ -3237,9 +3343,9 @@
           headerH,
           focusTier,
         } = deferredLayeredHeaders;
-        const isLightTheme = pgIsLightTheme();
+        const isLightTheme = pgTheme.isLight;
         ctx.save();
-        ctx.fillStyle = isLightTheme ? 'rgba(244, 244, 245, 0.92)' : 'rgba(10, 11, 13, 0.88)';
+        ctx.fillStyle = 'rgba(' + pgTheme.stageBgRgb + ', ' + (isLightTheme ? '0.92' : '0.90') + ')';
         ctx.fillRect(0, 0, w, headerY + headerH + 4);
         const hdrFontPx = Math.max(9.5, Math.round(10 * uiScale));
         ctx.font = '700 ' + hdrFontPx + 'px -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif';
@@ -3253,12 +3359,12 @@
           const summaryTxt = isRu() ? 'Входы / UI  →  Ядро / Хабы' : 'Entries / UI  →  Core / Hubs';
           const chipW = Math.min(220 * uiScale, ctx.measureText(summaryTxt).width + 20 * uiScale);
           pgDrawRoundedRectPath(ctx, midX - chipW * 0.5, headerY, chipW, headerH, Math.round(4 * uiScale));
-          ctx.fillStyle = isLightTheme ? 'rgba(255, 255, 255, 0.96)' : 'rgba(18, 19, 22, 0.96)';
+          ctx.fillStyle = 'rgba(' + pgTheme.cardBgRgb + ', 0.96)';
           ctx.fill();
-          ctx.strokeStyle = isLightTheme ? 'rgba(9, 9, 11, 0.18)' : 'rgba(255, 255, 255, 0.16)';
+          ctx.strokeStyle = 'rgba(' + pgTheme.borderRgb + ', ' + (isLightTheme ? '0.26' : '0.24') + ')';
           ctx.lineWidth = 1;
           ctx.stroke();
-          ctx.fillStyle = isLightTheme ? '#09090b' : '#e4e6eb';
+          ctx.fillStyle = pgTheme.textMain;
           ctx.fillText(summaryTxt, midX, headerY + headerH * 0.5 + 0.5);
         } else {
           for (let pos = 0; pos < sortedOrder.length; pos++) {
@@ -3297,27 +3403,27 @@
             pgDrawRoundedRectPath(ctx, pillX, headerY, pillW, headerH, Math.round(4 * uiScale));
             if (isLightTheme) {
               if (isActiveFilter) {
-                ctx.fillStyle = '#18181b';
+                ctx.fillStyle = pgTheme.activeBg;
               } else if (isFocused) {
-                ctx.fillStyle = '#ffffff';
+                ctx.fillStyle = pgTheme.cardBg;
               } else {
-                ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
+                ctx.fillStyle = 'rgba(' + pgTheme.cardBgRgb + ', 0.94)';
               }
               ctx.fill();
               ctx.strokeStyle = isActiveFilter
-                ? '#18181b'
-                : (isFocused ? ('rgba(' + pal.accentRgb + ', 0.78)') : 'rgba(9, 9, 11, 0.16)');
+                ? pgTheme.activeBg
+                : (isFocused ? ('rgba(' + pal.accentRgb + ', 0.78)') : ('rgba(' + pgTheme.borderRgb + ', 0.24)'));
             } else {
               if (isActiveFilter) {
-                ctx.fillStyle = 'rgba(26, 28, 34, 0.98)';
+                ctx.fillStyle = pgTheme.activeBg;
               } else if (isFocused) {
-                ctx.fillStyle = 'rgba(27, 30, 36, 0.98)';
+                ctx.fillStyle = pgTheme.cardBg;
               } else {
-                ctx.fillStyle = 'rgba(18, 19, 22, 0.96)';
+                ctx.fillStyle = 'rgba(' + pgTheme.cardBgRgb + ', 0.96)';
               }
               ctx.fill();
               if (isActiveFilter) {
-                ctx.fillStyle = 'rgba(' + pal.accentRgb + ', 0.22)';
+                ctx.fillStyle = 'rgba(' + pal.accentRgb + ', 0.20)';
                 ctx.fill();
               }
               ctx.strokeStyle = (isActiveFilter || isFocused)
@@ -3335,9 +3441,9 @@
               ctx.fill();
             }
             const textCenterX = pillX + (pillW >= 40 ? (dotExtra * 0.45) : 0) + (pillW - clearExtra) * 0.5;
-            ctx.fillStyle = isLightTheme
-              ? (isActiveFilter ? '#fafafa' : (isFocused ? '#09090b' : '#27272a'))
-              : (isActiveFilter ? '#ffffff' : (isFocused ? '#f4f5f7' : '#d1d5db'));
+            ctx.fillStyle = isActiveFilter
+              ? pgTheme.activeInk
+              : (isFocused ? pgTheme.textMain : pgTheme.textSub);
             ctx.fillText(lblText + (isActiveFilter ? ' ×' : ''), textCenterX, cy + 0.5);
 
             pgState.layerHeaderRects.push({
@@ -4613,6 +4719,7 @@
     }
 
     let _pgStandaloneSyncBound = false;
+    let _pgStandaloneSyncTimer = 0;
     async function pgSyncStandaloneThemeAndLang() {
       try {
         let res = await panelFetch('/api/state?sections=core', { method: 'GET' });
@@ -4628,20 +4735,37 @@
           if (typeof currentState !== 'undefined' && currentState) {
             Object.assign(currentState, st);
           }
-          if (typeof applyPanelThemeDom === 'function') {
-            applyPanelThemeDom(st.panelTheme, false);
-          } else if (document.body) {
-            const normTheme = typeof normalizeUiTheme === 'function' ? normalizeUiTheme(st.panelTheme) : 'glass_teal';
-            document.body.setAttribute('data-panel-theme', normTheme);
-          }
-          if (typeof applyPanelCustomColorsDom === 'function') {
-            applyPanelCustomColorsDom(st.panelCustomColors || {}, st.panelTheme, true);
-          }
+          const nextTheme = typeof normalizeUiTheme === 'function'
+            ? normalizeUiTheme(st.panelTheme)
+            : (String(st.panelTheme || '').trim() === 'swiss_mono_light' ? 'swiss_mono_light' : 'glass_teal');
+          const nextColors = (st.panelCustomColors && typeof st.panelCustomColors === 'object') ? st.panelCustomColors : {};
           const lang = typeof normalizeUiLanguage === 'function'
             ? normalizeUiLanguage(st.uiLanguage || (typeof getUiLanguage === 'function' ? getUiLanguage() : 'ru'))
             : (st.uiLanguage || 'ru');
+          const nextScale = st.panelUiScale || 'auto';
+          let syncSig = '';
+          try {
+            syncSig = nextTheme + '|' + lang + '|' + nextScale + '|' + JSON.stringify(nextColors);
+          } catch {
+            syncSig = nextTheme + '|' + lang + '|' + nextScale;
+          }
+          const hasPrevSig = Boolean(typeof pgState === 'object' && pgState && pgState._lastThemeSyncSig);
+          if (hasPrevSig && pgState._lastThemeSyncSig === syncSig) {
+            return;
+          }
+          if (typeof pgState === 'object' && pgState) {
+            pgState._lastThemeSyncSig = syncSig;
+          }
+          if (typeof applyPanelThemeDom === 'function') {
+            applyPanelThemeDom(st.panelTheme, false);
+          } else if (document.body) {
+            document.body.setAttribute('data-panel-theme', nextTheme);
+          }
+          if (typeof applyPanelCustomColorsDom === 'function') {
+            applyPanelCustomColorsDom(nextColors, st.panelTheme, true);
+          }
           if (typeof applyUiLanguageDom === 'function') applyUiLanguageDom(lang, true);
-          if (typeof applyPanelUiScaleDom === 'function') applyPanelUiScaleDom(st.panelUiScale || 'auto', false);
+          if (typeof applyPanelUiScaleDom === 'function') applyPanelUiScaleDom(nextScale, false);
           document.title = lang === 'ru' ? 'Карта проекта · The Tunnel' : 'Project Map · The Tunnel';
           if (pgState.open) {
             pgRenderWorkspaceSelect();
@@ -5009,12 +5133,15 @@
       if (!pgIsStandaloneView()) return false;
       let focusParam = '';
       let langParam = '';
+      let themeParam = '';
       try {
         const qs = new URLSearchParams(window.location.search);
         const wsParam = String(qs.get('rootDir') || '').trim();
         focusParam = pgNormalizeFocusFilePath(qs.get('focus') || '');
         const rawLang = String(qs.get('lang') || '').trim().toLowerCase();
         if (rawLang === 'ru' || rawLang === 'en') langParam = rawLang;
+        const rawTheme = String(qs.get('theme') || '').trim();
+        if (rawTheme === 'swiss_mono_light' || rawTheme === 'glass_teal') themeParam = rawTheme;
         pgState.workspaceRoot = wsParam;
         if (wsParam) pgSaveRecentWorkspace(wsParam);
         if (typeof _selectedWorkspaceMode !== 'undefined') {
@@ -5023,6 +5150,13 @@
       } catch {}
       if (document.body) {
         document.body.classList.add('pg-standalone');
+      }
+      if (themeParam) {
+        if (typeof applyPanelThemeDom === 'function') {
+          applyPanelThemeDom(themeParam, false);
+        } else if (document.body && typeof document.body.setAttribute === 'function') {
+          document.body.setAttribute('data-panel-theme', themeParam);
+        }
       }
       try {
         if (document.head && typeof document.createElement === 'function') {
@@ -5045,6 +5179,22 @@
         try {
           if (typeof window.addEventListener === 'function') {
             window.addEventListener('focus', function () { void pgSyncStandaloneThemeAndLang(); });
+            window.addEventListener('storage', function (ev) {
+              const k = ev && typeof ev.key === 'string' ? ev.key : '';
+              if (!k || k === 'tunnel.panelTheme' || k === 'tunnel.panelCustomColors' || k === 'tunnel.uiLanguage') {
+                if (k === 'tunnel.panelTheme' && ev.newValue && typeof applyPanelThemeDom === 'function') {
+                  applyPanelThemeDom(ev.newValue, false);
+                }
+                if (k === 'tunnel.panelCustomColors' && typeof applyPanelCustomColorsDom === 'function') {
+                  try {
+                    const parsed = ev.newValue ? JSON.parse(ev.newValue) : {};
+                    applyPanelCustomColorsDom(parsed, undefined, false);
+                  } catch {}
+                }
+                pgState._lastThemeSyncSig = '';
+                void pgSyncStandaloneThemeAndLang();
+              }
+            });
           }
           if (typeof document.addEventListener === 'function') {
             document.addEventListener('visibilitychange', function () {
@@ -5052,6 +5202,24 @@
                 void pgSyncStandaloneThemeAndLang();
               }
             });
+          }
+          if (!_pgStandaloneSyncTimer && typeof setInterval === 'function') {
+            _pgStandaloneSyncTimer = setInterval(function () {
+              if (typeof document !== 'undefined' && document.visibilityState && document.visibilityState !== 'visible') return;
+              if (!pgState.open) return;
+              void pgSyncStandaloneThemeAndLang();
+            }, 3000);
+            if (_pgStandaloneSyncTimer && typeof _pgStandaloneSyncTimer.unref === 'function') {
+              _pgStandaloneSyncTimer.unref();
+            }
+            if (typeof window.addEventListener === 'function') {
+              window.addEventListener('beforeunload', function () {
+                if (_pgStandaloneSyncTimer && typeof clearInterval === 'function') {
+                  clearInterval(_pgStandaloneSyncTimer);
+                  _pgStandaloneSyncTimer = 0;
+                }
+              });
+            }
           }
         } catch {}
       }
