@@ -31,19 +31,39 @@ export function buildAuditReport(opts = {}) {
   const dedup = new Map();
   for (const f of rawFindings || []) {
     if (!f || !f.ruleId) continue;
-    const key = `${f.file || ''}::${f.line || 1}::${f.ruleId}::${f.evidence || ''}`;
-    if (!dedup.has(key)) {
-      dedup.set(key, {
-        tier: f.tier || 'T1',
-        ruleId: f.ruleId,
-        severity: SEV_ORDER[f.severity] !== undefined ? f.severity : 'INFO',
-        cwe: f.cwe || 'CWE-1006',
-        confidence: Number(Number(f.confidence || 0.8).toFixed(2)),
-        file: f.file || '',
-        line: Number(f.line || 1),
-        message: String(f.message || '').slice(0, 200),
-        evidence: String(f.evidence || '').slice(0, 160),
-      });
+    const file = String(f.file || '');
+    const parsedLine = Number(f.line);
+    const line = Number.isFinite(parsedLine) && parsedLine > 0 ? parsedLine : 1;
+    const ruleId = String(f.ruleId);
+    const severity = SEV_ORDER[f.severity] !== undefined ? f.severity : 'INFO';
+    const hasConf = typeof f.confidence === 'number' || (typeof f.confidence === 'string' && f.confidence.trim() !== '');
+    const parsedConf = hasConf ? Number(f.confidence) : 0.8;
+    const confidence = Number((Number.isFinite(parsedConf) ? parsedConf : 0.8).toFixed(2));
+    const message = String(f.message || '').slice(0, 200);
+    const evidence = String(f.evidence || '').slice(0, 160);
+
+    const entry = {
+      tier: f.tier || 'T1',
+      ruleId,
+      severity,
+      cwe: f.cwe || 'CWE-1006',
+      confidence,
+      file,
+      line,
+      message,
+      evidence,
+    };
+
+    const key = JSON.stringify([file, line, ruleId, message.trim(), evidence.trim()]);
+    const existing = dedup.get(key);
+    if (!existing) {
+      dedup.set(key, entry);
+    } else {
+      const existingSev = SEV_ORDER[existing.severity] ?? 9;
+      const candidateSev = SEV_ORDER[entry.severity] ?? 9;
+      if (candidateSev < existingSev || (candidateSev === existingSev && entry.confidence > existing.confidence)) {
+        dedup.set(key, entry);
+      }
     }
   }
 

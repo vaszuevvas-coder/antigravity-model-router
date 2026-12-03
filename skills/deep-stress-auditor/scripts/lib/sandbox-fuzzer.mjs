@@ -260,19 +260,29 @@ export async function runSandboxedPropertyFuzz(fileResults, { maxModules = 80, t
   const findings = [];
   if (candidates.length === 0) return findings;
 
+  const PER_MODULE_TIMEOUT_MS = 4000;
+  const MIN_MODULE_BUDGET_MS = 50;
+  const effectiveTotalTimeoutMs =
+    typeof totalTimeoutMs === 'number' && !Number.isNaN(totalTimeoutMs) ? totalTimeoutMs : 25000;
+
   const runner = new IsolatedFuzzWorker();
   const fuzzStartMs = performance.now();
   try {
     for (const item of candidates) {
-      const remainingBeforeFuzz = totalTimeoutMs - (performance.now() - fuzzStartMs);
-      if (remainingBeforeFuzz <= 0) break;
+      const remainingBeforeFuzz = effectiveTotalTimeoutMs - (performance.now() - fuzzStartMs);
+      if (remainingBeforeFuzz < MIN_MODULE_BUDGET_MS) break;
+      const callTimeoutMs = Math.min(PER_MODULE_TIMEOUT_MS, Math.floor(remainingBeforeFuzz));
       const resp = await runner.call('fuzzModule', {
         file: item.file,
         relPath: item.relPath,
         candidates: item.fuzzMeta.fuzzCandidates,
-      }, Math.min(4000, Math.max(50, Math.floor(remainingBeforeFuzz))));
+      }, callTimeoutMs);
 
       if (resp.timedOut) {
+        if (callTimeoutMs < PER_MODULE_TIMEOUT_MS) {
+          // Clipped by global totalTimeoutMs budget rather than a >4000ms per-module hang
+          break;
+        }
         findings.push({
           tier: 'T6',
           ruleId: 'FUZZ_WORKER_TIMEOUT',
@@ -302,11 +312,11 @@ export async function runSandboxedPropertyFuzz(fileResults, { maxModules = 80, t
       }
 
       const issues = resp?.res?.issues || [];
-      let budgetExhausted = false;
+      let budgetExhausted = performance.now() - fuzzStartMs >= effectiveTotalTimeoutMs;
       for (const iss of issues) {
         let minimalRepro = '';
-        if (typeof iss.payload === 'string' && iss.payload.length > 16) {
-          const remainingMs = totalTimeoutMs - (performance.now() - fuzzStartMs);
+        if (!budgetExhausted && typeof iss.payload === 'string' && iss.payload.length > 16) {
+          const remainingMs = effectiveTotalTimeoutMs - (performance.now() - fuzzStartMs);
           if (remainingMs <= 0) {
             budgetExhausted = true;
           } else {
@@ -319,6 +329,9 @@ export async function runSandboxedPropertyFuzz(fileResults, { maxModules = 80, t
             );
             if (shrunk) {
               minimalRepro = `ddmin: ${iss.payload.length}B -> ${shrunk.length}B (${JSON.stringify(shrunk.slice(0, 48))})`;
+            }
+            if (performance.now() - fuzzStartMs >= effectiveTotalTimeoutMs) {
+              budgetExhausted = true;
             }
           }
         }
@@ -344,12 +357,8 @@ export async function runSandboxedPropertyFuzz(fileResults, { maxModules = 80, t
           message: iss.message,
           evidence: minimalRepro || `payload=${iss.payloadId}`,
         });
-        if (budgetExhausted || performance.now() - fuzzStartMs >= totalTimeoutMs) {
-          budgetExhausted = true;
-          break;
-        }
       }
-      if (budgetExhausted) break;
+      if (budgetExhausted || performance.now() - fuzzStartMs >= effectiveTotalTimeoutMs) break;
     }
   } finally {
     await runner.close();
