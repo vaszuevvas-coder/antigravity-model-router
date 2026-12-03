@@ -1,5 +1,7 @@
     let _sentinelActionBusy = false;
     let _sentinelOpSeq = 0;
+    let _sentinelBusyOpSeq = 0;
+    let _wiretapOpSeq = 0;
     let _lastNormalizedSentinelFindings = [];
     let _lastSentinelAlertCounts = { errs: 0, warns: 0, bugbot: 0 };
 
@@ -10,6 +12,17 @@
 
     function isSentinelOpCurrent(opSeq, wsEpoch) {
       return opSeq === _sentinelOpSeq && wsEpoch === getSentinelWsEpoch();
+    }
+
+    function isWiretapOpCurrent(opSeq, wsEpoch) {
+      return opSeq === _wiretapOpSeq && wsEpoch === getSentinelWsEpoch();
+    }
+
+    function releaseSentinelBusy(opSeq) {
+      if (_sentinelBusyOpSeq === opSeq) {
+        _sentinelBusyOpSeq = 0;
+        _sentinelActionBusy = false;
+      }
     }
 
     // Hybrid A+B+C UI motion helpers (Vaul easing + sliding pill + GPU WAAPI FLIP)
@@ -560,6 +573,8 @@
 
     function resetSentinelTransientState() {
       if (typeof _sentinelOpSeq === 'number') _sentinelOpSeq += 1;
+      if (typeof _wiretapOpSeq === 'number') _wiretapOpSeq += 1;
+      if (typeof _sentinelBusyOpSeq === 'number') _sentinelBusyOpSeq = 0;
       _sentinelActionBusy = false;
       _lastNormalizedSentinelFindings = [];
       _lastSentinelAlertCounts = { errs: 0, warns: 0, bugbot: 0 };
@@ -778,6 +793,7 @@
       const wsEpoch = getSentinelWsEpoch();
       if (typeof invalidateInFlightTelemetryPoll === 'function') invalidateInFlightTelemetryPoll();
       _sentinelActionBusy = true;
+      _sentinelBusyOpSeq = opSeq;
       renderSentinelStatus(lastPayloadCache ? lastPayloadCache.sentinel : null, currentState);
       try {
         flashStatus(L('Запуск проверки Фонового Дозора...', 'Running Background Sentinel check...'));
@@ -785,32 +801,25 @@
           method: 'POST',
           body: JSON.stringify({ action: 'run_now', force: true }),
         });
-        if (!isSentinelOpCurrent(opSeq, wsEpoch)) {
-          if (opSeq === _sentinelOpSeq) _sentinelActionBusy = false;
-          return;
-        }
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
         const data = await res.json();
-        if (!isSentinelOpCurrent(opSeq, wsEpoch)) {
-          if (opSeq === _sentinelOpSeq) _sentinelActionBusy = false;
-          return;
-        }
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
         if (!res || !res.ok || !data || data.ok === false) {
           throw new Error((data && data.error) ? data.error : L('Сбой запуска Дозора', 'Sentinel launch error'));
         }
         const snap = (data.sentinel && typeof data.sentinel === 'object') ? data.sentinel : data;
         if (lastPayloadCache) lastPayloadCache.sentinel = snap;
-        _sentinelActionBusy = false;
+        releaseSentinelBusy(opSeq);
         renderSentinelStatus(snap, currentState);
         flashStatus(L('Проверка Фонового Дозора завершена ✓', 'Background Sentinel check complete ✓'));
       } catch (err) {
-        if (!isSentinelOpCurrent(opSeq, wsEpoch)) {
-          if (opSeq === _sentinelOpSeq) _sentinelActionBusy = false;
-          return;
-        }
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
         console.error(err);
-        _sentinelActionBusy = false;
+        releaseSentinelBusy(opSeq);
         renderSentinelStatus(lastPayloadCache ? lastPayloadCache.sentinel : null, currentState);
         flashStatus(L('Ошибка запуска Фонового Дозора!', 'Background Sentinel error!'));
+      } finally {
+        releaseSentinelBusy(opSeq);
       }
     }
 
@@ -820,37 +829,31 @@
       const wsEpoch = getSentinelWsEpoch();
       if (typeof invalidateInFlightTelemetryPoll === 'function') invalidateInFlightTelemetryPoll();
       _sentinelActionBusy = true;
+      _sentinelBusyOpSeq = opSeq;
       try {
         const res = await panelFetch('/api/sentinel', {
           method: 'POST',
           body: JSON.stringify({ action: 'clear_findings' }),
         });
-        if (!isSentinelOpCurrent(opSeq, wsEpoch)) {
-          if (opSeq === _sentinelOpSeq) _sentinelActionBusy = false;
-          return;
-        }
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
         const data = await res.json();
-        if (!isSentinelOpCurrent(opSeq, wsEpoch)) {
-          if (opSeq === _sentinelOpSeq) _sentinelActionBusy = false;
-          return;
-        }
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
         if (!res || !res.ok || !data || data.ok === false) {
           throw new Error((data && data.error) ? data.error : L('Сбой сброса находок', 'Failed to clear findings'));
         }
         const snap = (data.sentinel && typeof data.sentinel === 'object') ? data.sentinel : data;
         if (lastPayloadCache) lastPayloadCache.sentinel = snap;
-        _sentinelActionBusy = false;
+        releaseSentinelBusy(opSeq);
         renderSentinelStatus(snap, currentState);
         flashStatus(L('Находки Фонового Дозора сброшены ✓', 'Sentinel findings cleared ✓'));
       } catch (err) {
-        if (!isSentinelOpCurrent(opSeq, wsEpoch)) {
-          if (opSeq === _sentinelOpSeq) _sentinelActionBusy = false;
-          return;
-        }
+        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
         console.error(err);
-        _sentinelActionBusy = false;
+        releaseSentinelBusy(opSeq);
         renderSentinelStatus(lastPayloadCache ? lastPayloadCache.sentinel : null, currentState);
         flashStatus(L('Ошибка сброса находок Дозора!', 'Error clearing Sentinel findings!'));
+      } finally {
+        releaseSentinelBusy(opSeq);
       }
     }
 
@@ -1017,14 +1020,14 @@
     }
 
     async function clearWiretapFaults() {
-      const opSeq = ++_sentinelOpSeq;
+      const opSeq = ++_wiretapOpSeq;
       const wsEpoch = getSentinelWsEpoch();
       if (typeof invalidateInFlightTelemetryPoll === 'function') invalidateInFlightTelemetryPoll();
       try {
         const res = await panelFetch('/api/wiretap/clear', { method: 'POST', body: '{}' });
-        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
+        if (!isWiretapOpCurrent(opSeq, wsEpoch)) return;
         const data = res ? await res.json().catch(function () { return null; }) : null;
-        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
+        if (!isWiretapOpCurrent(opSeq, wsEpoch)) return;
         if (!res || !res.ok || (data && data.ok === false)) {
           const statusSuffix = res && res.status ? (' (HTTP ' + res.status + ')') : '';
           throw new Error((data && data.error) || (L('Не удалось очистить журнал Wiretap', 'Failed to clear Wiretap fault log') + statusSuffix));
@@ -1038,10 +1041,10 @@
         if (typeof refreshGuardPulseSilent === 'function') {
           await refreshGuardPulseSilent(true);
         }
-        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
+        if (!isWiretapOpCurrent(opSeq, wsEpoch)) return;
         flashStatus(L('Журнал сбоев Wiretap очищен ✓', 'Wiretap fault log cleared ✓'));
       } catch (err) {
-        if (!isSentinelOpCurrent(opSeq, wsEpoch)) return;
+        if (!isWiretapOpCurrent(opSeq, wsEpoch)) return;
         console.error(err);
         flashStatus((err && err.message) || L('Ошибка очистки журнала Wiretap', 'Failed to clear Wiretap fault log'));
       }
@@ -2884,32 +2887,52 @@
         if (seq !== _pluginUpdateOpSeq) return;
         const data = res ? await res.json().catch(function () { return null; }) : null;
         if (seq !== _pluginUpdateOpSeq) return;
-        if (data && data.status) {
-          renderPluginUpdateBanner(undefined, data.status);
-          if (data.status.active) {
+        const statusObj = (data && data.status && typeof data.status === 'object' && !Array.isArray(data.status))
+          ? data.status
+          : null;
+        if (!res || !res.ok || !data || data.ok === false) {
+          clearPluginUpdatePollTimer();
+          const errMsg =
+            (data && typeof data.error === 'string' && data.error.trim()) ||
+            (statusObj && typeof statusObj.error === 'string' && statusObj.error.trim()) ||
+            L('сбой запуска обновления', 'failed to start update');
+          const errStatus = (statusObj && statusObj.phase === 'error')
+            ? Object.assign({}, statusObj, {
+                ok: false,
+                active: false,
+                phase: 'error',
+                error: statusObj.error || errMsg,
+                statusTextRu: statusObj.statusTextRu || errMsg,
+                statusTextEn: statusObj.statusTextEn || errMsg,
+                dismissed: false,
+              })
+            : {
+                ok: false,
+                active: false,
+                phase: 'error',
+                targetVersion: (statusObj && statusObj.targetVersion) || info.latestVersion || '',
+                error: errMsg,
+                statusTextRu: errMsg,
+                statusTextEn: errMsg,
+                dismissed: false,
+              };
+          renderPluginUpdateBanner(undefined, errStatus);
+          flashStatus(L('Ошибка обновления: ', 'Update error: ') + errMsg);
+        } else if (statusObj) {
+          renderPluginUpdateBanner(undefined, statusObj);
+          if (statusObj.active) {
             schedulePluginUpdatePoll();
           } else {
             clearPluginUpdatePollTimer();
-            if (data.status.phase === 'done' && data.status.needsRestart) {
+            if (statusObj.phase === 'done' && statusObj.needsRestart) {
               flashStatus(L('Плагин обновлён · Перезапустите Google Antigravity ✓', 'Plugin updated · Restart Google Antigravity ✓'));
               void refreshAll({ silent: true });
-            } else if (data.error || data.status.error) {
-              flashStatus(L('Ошибка обновления: ', 'Update error: ') + (data.error || data.status.error));
+            } else if (data.error || statusObj.error) {
+              flashStatus(L('Ошибка обновления: ', 'Update error: ') + (data.error || statusObj.error));
             }
           }
-        } else if (!res || !res.ok || !data || !data.ok) {
-          const errMsg = (data && data.error) || L('сбой запуска обновления', 'failed to start update');
-          renderPluginUpdateBanner(undefined, {
-            ok: false,
-            active: false,
-            phase: 'error',
-            targetVersion: info.latestVersion || '',
-            error: errMsg,
-            statusTextRu: errMsg,
-            statusTextEn: errMsg,
-            dismissed: false,
-          });
-          flashStatus(L('Ошибка обновления: ', 'Update error: ') + errMsg);
+        } else {
+          schedulePluginUpdatePoll();
         }
       } catch {
         if (seq !== _pluginUpdateOpSeq) return;
@@ -2938,9 +2961,12 @@
       try {
         const res = await panelFetch('/api/plugin/update-dismiss', { method: 'POST', body: '{}' });
         if (seq !== _pluginUpdateOpSeq) return;
-        const data = await res.json();
+        const data = res ? await res.json().catch(function () { return null; }) : null;
         if (seq !== _pluginUpdateOpSeq) return;
-        _latestPluginUpdateStatus = (data && data.status) || { active: false, phase: 'idle', dismissed: true };
+        const statusObj = (res && res.ok && data && data.ok !== false && data.status && typeof data.status === 'object' && !Array.isArray(data.status))
+          ? data.status
+          : null;
+        _latestPluginUpdateStatus = statusObj || { active: false, phase: 'idle', dismissed: true };
       } catch {
         if (seq !== _pluginUpdateOpSeq) return;
         _latestPluginUpdateStatus = { active: false, phase: 'idle', dismissed: true };
@@ -2983,6 +3009,7 @@
     let _tooltipEscapeDismissedOwner = null;
     let _tooltipMenuSuppressedTrigger = null;
     let _tooltipMutationObserver = null;
+    let _restoringTooltipTitles = false;
 
     function isCustomSelectMenuOpen() {
       if (typeof _openCustomSelectId !== 'undefined' && Boolean(_openCustomSelectId)) {
@@ -3064,7 +3091,18 @@
       if (typeof el.getAttribute === 'function' && typeof el.setAttribute === 'function') {
         const cur = el.getAttribute('title');
         if ((cur === null || cur === '') && orig) {
-          el.setAttribute('title', orig);
+          const prevRestoring = _restoringTooltipTitles;
+          _restoringTooltipTitles = true;
+          try {
+            el.setAttribute('title', orig);
+          } finally {
+            if (!prevRestoring) {
+              if (_tooltipMutationObserver && typeof _tooltipMutationObserver.takeRecords === 'function') {
+                try { _tooltipMutationObserver.takeRecords(); } catch {}
+              }
+              _restoringTooltipTitles = false;
+            }
+          }
         }
       }
     }
@@ -3187,30 +3225,41 @@
 
     function hideCustomTooltip() {
       dismissCustomTooltipVisual();
-      if (_tooltipMenuSuppressedTrigger && isCustomSelectMenuOpen()) {
-        const remaining = [];
-        while (_stashedTooltipEls.length > 0) {
-          const el = _stashedTooltipEls.pop();
-          if (isProtectedBySuppressedMenu(el)) {
-            remaining.push(el);
-          } else {
-            restoreTooltipTitle(el);
+      const prevRestoring = _restoringTooltipTitles;
+      _restoringTooltipTitles = true;
+      try {
+        if (_tooltipMenuSuppressedTrigger && isCustomSelectMenuOpen()) {
+          const remaining = [];
+          while (_stashedTooltipEls.length > 0) {
+            const el = _stashedTooltipEls.pop();
+            if (isProtectedBySuppressedMenu(el)) {
+              remaining.push(el);
+            } else {
+              restoreTooltipTitle(el);
+            }
+          }
+          _stashedTooltipEls = remaining;
+        } else {
+          while (_stashedTooltipEls.length > 0) {
+            restoreTooltipTitle(_stashedTooltipEls.pop());
           }
         }
-        _stashedTooltipEls = remaining;
-      } else {
-        while (_stashedTooltipEls.length > 0) {
-          restoreTooltipTitle(_stashedTooltipEls.pop());
+        if (_activeTooltipOwner) {
+          if (!isProtectedBySuppressedMenu(_activeTooltipOwner)) {
+            restoreTooltipTitle(_activeTooltipOwner);
+          }
+          _activeTooltipOwner = null;
+        }
+        _activeTooltipText = '';
+        _tooltipClickSuppressedOwner = null;
+      } finally {
+        if (!prevRestoring) {
+          if (_tooltipMutationObserver && typeof _tooltipMutationObserver.takeRecords === 'function') {
+            try { _tooltipMutationObserver.takeRecords(); } catch {}
+          }
+          _restoringTooltipTitles = false;
         }
       }
-      if (_activeTooltipOwner) {
-        if (!isProtectedBySuppressedMenu(_activeTooltipOwner)) {
-          restoreTooltipTitle(_activeTooltipOwner);
-        }
-        _activeTooltipOwner = null;
-      }
-      _activeTooltipText = '';
-      _tooltipClickSuppressedOwner = null;
     }
 
     function suppressTooltipForOpenMenu(triggerEl) {
@@ -3267,6 +3316,7 @@
     }
 
     function syncMutatedTooltipTitle(target) {
+      if (_restoringTooltipTitles) return;
       if (!target || typeof target.getAttribute !== 'function') return;
       const live = target.getAttribute('title');
       if (typeof live !== 'string' || !live.trim()) return;
@@ -3303,6 +3353,7 @@
         if (obsRoot) {
           try {
             _tooltipMutationObserver = new MutationObserver(function (mutations) {
+              if (_restoringTooltipTitles) return;
               for (let i = 0; i < mutations.length; i++) {
                 const m = mutations[i];
                 if (m && m.type === 'attributes' && m.attributeName === 'title') {
