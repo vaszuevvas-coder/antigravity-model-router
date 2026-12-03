@@ -633,7 +633,7 @@ test('3. Real Headless CDP: 22-step full tour keeps spotlight, bubble, and flyin
   }
 });
 
-test('4. First-run Quick Setup in Scan-Bot configures language/plan/mode/preset and optional background Ollama without blocking', () => {
+test('4. First-run Quick Setup in Scan-Bot configures language/plan/mode/preset and optional background Ollama without blocking', async () => {
   const html = fs.readFileSync(UI_HTML_PATH, 'utf8');
   const tourSrc = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui-src', 'js', '08-mascot-tour.js'), 'utf8');
   assert.ok(html.includes('id="tunnelTourSetup"'), 'ui.html must include #tunnelTourSetup');
@@ -755,7 +755,7 @@ test('4. First-run Quick Setup in Scan-Bot configures language/plan/mode/preset 
   h1.ctx.setMascotSetupField('preset:turbo');
   h1.els.get('tunnelTourSetupGpuChk').checked = true;
   h1.els.get('tunnelTourSetupGpuChk').trigger('change');
-  h1.ctx.applyMascotQuickSetup();
+  await h1.ctx.applyMascotQuickSetup();
 
   assert.equal(h1.updates.length, 1, 'Apply must persist all quick-setup settings in a single updateState call');
   assert.equal(h1.updates[0].onboardingCompleted, true);
@@ -790,7 +790,7 @@ test('4. First-run Quick Setup in Scan-Bot configures language/plan/mode/preset 
   h3.ctx.setMascotSetupField('preset:eco');
   h3.els.get('tunnelTourSetupGpuChk').checked = true;
   h3.els.get('tunnelTourSetupGpuChk').trigger('change');
-  h3.ctx.startMascotTourCourse('quick');
+  await h3.ctx.startMascotTourCourse('quick');
   assert.equal(h3.updates.length, 1);
   assert.equal(h3.updates[0].hookProfile, 'minimal');
   assert.equal(h3.updates[0].onboardingCompleted, true);

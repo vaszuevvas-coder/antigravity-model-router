@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-SkYg7VHn8Jg2idp5LpEToegKTS7SXV9u1qGAGX0ziTE='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-cV25tUS/TvKHXE4+4sQre8MTfLcFggyG9IfxsvIpokM='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -50820,6 +50820,7 @@
       prevMemoryTopView: 'context',
       prevMemorySubTab: 'recipes',
       prevSettingsTopView: 'profile',
+      prevUiLanguage: null,
       prevBotLeft: null,
       prevFocusEl: null,
       blurredEls: [],
@@ -50832,11 +50833,15 @@
       settleTimer: 0,
       showSetup: false,
       setupDirty: false,
+      setupApplied: false,
+      completionSent: false,
+      gpuModeTouched: false,
       setup: {
         uiLanguage: 'en',
         subscriptionTier: 'pro',
         confirmBeforeRun: true,
         preset: 'balance',
+        gpuMode: 'catalog',
         gpuAction: false
       }
     };
@@ -51230,6 +51235,7 @@
       const isFresh = Boolean(st && st.onboardingCompleted === false);
       _mascotTourState.showSetup = isFresh;
       _mascotTourState.setupDirty = false;
+      _mascotTourState.gpuModeTouched = false;
       const detectedPreset = (typeof detectUnifiedPreset === 'function' && st) ? detectUnifiedPreset(st) : null;
       _mascotTourState.setup = {
         uiLanguage: mtGetLang(),
@@ -51371,6 +51377,7 @@
         if (val === 'catalog' || val === 'ai' || val === 'cpu') {
           draft.gpuMode = val;
           if (val !== 'catalog') draft.gpuAction = false;
+          _mascotTourState.gpuModeTouched = true;
           _mascotTourState.setupDirty = true;
         }
       }
@@ -51415,7 +51422,7 @@
       const gpuMode = (draft.gpuMode === 'ai' || draft.gpuMode === 'cpu') ? draft.gpuMode : 'catalog';
       if (gpuMode === 'cpu') {
         patch.gpuEnabled = false;
-      } else if (gpuMode === 'catalog' && draft.gpuAction && opp.show) {
+      } else if (gpuMode === 'catalog' && ((draft.gpuAction && opp.show) || opp.mode === 'ready')) {
         patch.gpuEnabled = true;
       }
       return { patch: patch, gpuOpportunity: opp, gpuMode: gpuMode };
@@ -51434,36 +51441,65 @@
           localStorage.setItem(MASCOT_TOUR_STORAGE_KEY, '1');
         }
       } catch {}
-      if (typeof currentState === 'object' && currentState) {
+
+      const prevLang = _mascotTourState.prevUiLanguage;
+      const hasUpdateState = typeof updateState === 'function';
+      if (hasUpdateState) {
+        // Restore pre-preview language before updateState so rollback snapshots stay clean.
+        if (prevLang && typeof currentState === 'object' && currentState && currentState.uiLanguage !== prevLang) {
+          currentState.uiLanguage = prevLang;
+        }
+      } else if (typeof currentState === 'object' && currentState) {
         Object.assign(currentState, patch);
       }
+
+      const savePromise = hasUpdateState ? Promise.resolve(updateState(patch)) : Promise.resolve(true);
+
       if (typeof applyUiLanguageToRenderedPanel === 'function' && patch.uiLanguage) {
         applyUiLanguageToRenderedPanel(patch.uiLanguage);
       }
-      if (typeof updateState === 'function') {
-        void updateState(patch);
-      }
 
-      if (shouldRunGpu) {
-        if (opp.mode === 'install_ollama') {
-          if (typeof installOllamaFromPanel === 'function') {
-            void installOllamaFromPanel();
-          } else if (typeof startOllamaInstall === 'function') {
-            void startOllamaInstall({ pullModeAfter: 'cascade' });
+      const chainPromise = savePromise.then(function (savedOk) {
+        if (savedOk === false) {
+          _mascotTourState.setupApplied = false;
+          if (_mascotTourState.open && prevLang) {
+            _mascotTourState.prevUiLanguage = prevLang;
           }
-        } else if (opp.mode === 'pull_models' && typeof startGpuCascadePull === 'function') {
-          void startGpuCascadePull('cascade');
+          if (prevLang && patch.uiLanguage && prevLang !== patch.uiLanguage) {
+            if (typeof applyUiLanguageToRenderedPanel === 'function') {
+              applyUiLanguageToRenderedPanel(prevLang);
+            } else if (typeof currentState === 'object' && currentState) {
+              currentState.uiLanguage = prevLang;
+            }
+          }
+          return false;
         }
-      } else if (shouldRunAiModelPick) {
-        if (typeof prepareModelSearchPrompt === 'function') {
-          void prepareModelSearchPrompt();
-        } else if (typeof sendHardwareTunePrompt === 'function') {
-          void sendHardwareTunePrompt();
+        if (shouldRunGpu) {
+          if (opp.mode === 'install_ollama') {
+            if (typeof installOllamaFromPanel === 'function') {
+              void installOllamaFromPanel();
+            } else if (typeof startOllamaInstall === 'function') {
+              void startOllamaInstall({ pullModeAfter: 'cascade' });
+            }
+          } else if (opp.mode === 'pull_models' && typeof startGpuCascadePull === 'function') {
+            void startGpuCascadePull('cascade');
+          }
+        } else if (shouldRunAiModelPick) {
+          if (typeof prepareModelSearchPrompt === 'function') {
+            void prepareModelSearchPrompt();
+          } else if (typeof sendHardwareTunePrompt === 'function') {
+            void sendHardwareTunePrompt();
+          }
         }
-      }
+        return savedOk;
+      });
 
       _mascotTourState.showSetup = false;
       _mascotTourState.setupDirty = false;
+      _mascotTourState.setupApplied = true;
+      if (patch.uiLanguage) {
+        _mascotTourState.prevUiLanguage = patch.uiLanguage;
+      }
 
       if (nextCourse === 'quick' || nextCourse === 'full') {
         _mascotTourState.mode = 'running';
@@ -51471,10 +51507,10 @@
         _mascotTourState.stepIdx = 0;
         mtRenderUi();
         mtFocusIntoTourOverlay(typeof document !== 'undefined' ? document.getElementById('tunnelTourOverlay') : null);
-        return;
+        return chainPromise;
       }
 
-      closeMascotTour();
+      closeMascotTour({ skipMarkCompleted: true });
       if (typeof flashStatus === 'function') {
         flashStatus(
           shouldRunAiModelPick
@@ -51484,6 +51520,7 @@
               : mtText('Стартовые настройки применены ✓', 'Quick setup applied ✓')
         );
       }
+      return chainPromise;
     }
 
     function mtRenderUi() {
@@ -51711,9 +51748,16 @@
       } catch {}
       try {
         if (typeof currentState === 'object' && currentState && currentState.onboardingCompleted !== true) {
-          currentState.onboardingCompleted = true;
           if (typeof updateState === 'function') {
-            void updateState({ onboardingCompleted: true }, { skipOptimistic: true });
+            if (_mascotTourState.completionSent) return;
+            _mascotTourState.completionSent = true;
+            void Promise.resolve(updateState({ onboardingCompleted: true }, { skipOptimistic: true })).then(function (ok) {
+              if (ok === false) {
+                _mascotTourState.completionSent = false;
+              }
+            });
+          } else {
+            currentState.onboardingCompleted = true;
           }
         }
       } catch {}
@@ -51738,6 +51782,8 @@
           ? document.querySelector('.full-workspace-shell > .window-body')
           : null;
         _mascotTourState.prevScrollTop = scrollBody ? Number(scrollBody.scrollTop || 0) : null;
+        _mascotTourState.prevUiLanguage = typeof mtGetLang === 'function' ? mtGetLang() : null;
+        _mascotTourState.setupApplied = false;
         if (typeof mtInitQuickSetupDraft === 'function') {
           mtInitQuickSetupDraft();
         }
@@ -51767,8 +51813,7 @@
     function startMascotTourCourse(courseName) {
       const course = courseName === 'full' ? 'full' : 'quick';
       if (_mascotTourState.showSetup && _mascotTourState.setupDirty && typeof applyMascotQuickSetup === 'function') {
-        applyMascotQuickSetup(course);
-        return;
+        return applyMascotQuickSetup(course);
       }
       _mascotTourState.showSetup = false;
       mtMarkTourCompleted();
@@ -51824,11 +51869,28 @@
       closeMascotTour();
     }
 
-    function closeMascotTour() {
+    function closeMascotTour(opts) {
       if (typeof document === 'undefined') return;
-      mtMarkTourCompleted();
+      const skipMarkCompleted = Boolean(opts && opts.skipMarkCompleted);
+      const dismissedUnappliedSetup = Boolean(_mascotTourState.showSetup && !_mascotTourState.setupApplied);
+      const prevLang = _mascotTourState.prevUiLanguage;
+      const wasSetupApplied = Boolean(_mascotTourState.setupApplied);
       mtClearBlurTargets();
       _mascotTourState.open = false;
+      _mascotTourState.showSetup = false;
+      _mascotTourState.setupDirty = false;
+      _mascotTourState.prevUiLanguage = null;
+      if (dismissedUnappliedSetup && prevLang && typeof mtGetLang === 'function' && mtGetLang() !== prevLang) {
+        if (typeof applyUiLanguageToRenderedPanel === 'function') {
+          applyUiLanguageToRenderedPanel(prevLang);
+        } else if (typeof currentState === 'object' && currentState) {
+          currentState.uiLanguage = prevLang;
+        }
+      }
+      if (!skipMarkCompleted && !wasSetupApplied) {
+        mtMarkTourCompleted();
+      }
+      _mascotTourState.setupApplied = false;
       if (_mascotTourState.rafId && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(_mascotTourState.rafId);
         _mascotTourState.rafId = 0;
@@ -51901,6 +51963,10 @@
 
     function refreshMascotTourQuickSetup() {
       if (_mascotTourState.open && _mascotTourState.mode === 'picker' && _mascotTourState.showSetup) {
+        if (!_mascotTourState.gpuModeTouched && _mascotTourState.setup) {
+          const st = (typeof currentState === 'object' && currentState) ? currentState : null;
+          _mascotTourState.setup.gpuMode = (st && st.gpuEnabled === false && !mtDetectGpuOllamaOpportunity().show) ? 'cpu' : 'catalog';
+        }
         mtRenderQuickSetup();
         mtScheduleReposition();
       }
