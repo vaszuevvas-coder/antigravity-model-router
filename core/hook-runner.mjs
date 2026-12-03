@@ -1834,9 +1834,15 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
       : null;
 
     // 1.9. Единый ранний запрос к RAM + тёплому GPU-индексу (<190мс): получаем Hybrid Gold Context (BM25 + Qwen3 RRF), семантические цели, скиллы и semanticTriage
+    const preIntentSignals =
+      typeof toolPruner?.detectPromptIntentSignals === 'function'
+        ? toolPruner.detectPromptIntentSignals(userInput)
+        : null;
+    const skipLocalReconForExternalReview = Boolean(preIntentSignals?.isExternalUrlReview);
     let semanticTriage = null;
     if (
       baseState.ramCacheEnabled !== false &&
+      !skipLocalReconForExternalReview &&
       userInput.trim().length >= 8 &&
       wsPath &&
       !isBoardWakeup &&
@@ -1868,6 +1874,7 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
 
     if (
       !skillIndexWarm &&
+      !skipLocalReconForExternalReview &&
       Boolean(baseState.gpuEnabled) &&
       baseState.gpuSemanticSearch !== false &&
       userInput.trim().length >= 8 &&
@@ -1914,6 +1921,7 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
 
     if (
       !semanticTriage &&
+      !skipLocalReconForExternalReview &&
       Boolean(baseState.gpuEnabled) &&
       baseState.gpuSemanticSearch !== false &&
       userInput.trim().length >= 10 &&
@@ -2327,14 +2335,19 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
     }
 
     // 3.5. Отсечение нерелевантного Gold Context на чисто разговорных вопросах без кодовых якорей
-    const hasExplicitCodeAnchor = HAS_EXPLICIT_CODE_ANCHOR_RE.test(userInput);
-    if (isReadOnlyQuestion && !isContinuationMetaTurn && matchedRepoFilesCount === 0 && !hasExplicitCodeAnchor) {
+    const anchorScanText = userInput.replace(/https?:\/\/[^\s<>()"'`]+/gi, ' ');
+    const hasExplicitCodeAnchor = HAS_EXPLICIT_CODE_ANCHOR_RE.test(anchorScanText);
+    if (
+      skipLocalReconForExternalReview ||
+      (isReadOnlyQuestion && !isContinuationMetaTurn && matchedRepoFilesCount === 0 && !hasExplicitCodeAnchor)
+    ) {
       goldContextHint = '';
     }
 
     // 3.6. Нарезка «Золотого контекста» (disk fallback, если не пришёл из единого RAM/GPU запроса на шаге 1.9)
     if (
       !ramGoldLoaded &&
+      !skipLocalReconForExternalReview &&
       baseState.zeroTurnSlices !== false &&
       userInput.trim().length >= 10 &&
       wsPath &&

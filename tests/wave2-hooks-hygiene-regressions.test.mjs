@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { registerSuiteLifecycle, makeTempDir } from './helpers/router-test-env.mjs';
+import { ROOT_DIR, registerSuiteLifecycle, makeTempDir } from './helpers/router-test-env.mjs';
 import {
   buildRoutingDecisionWhy,
   classifyTaskAndPruneTools,
+  detectPromptIntentSignals,
+  estimateCodebaseScope,
   estimateTaskGradeAndThinkingBudget,
   hasExplicitSkillMention,
   isSkillCompatibleWithProject,
@@ -27,6 +29,7 @@ import {
 import {
   SESSION_START_MAX_CHARS,
   buildCacheAlignedInjection,
+  handlePreInvocation,
   handleSessionStart,
 } from '../core/hook-runner.mjs';
 
@@ -275,4 +278,83 @@ test('5. decisionWhy deterministically explains model selection and surfaces in 
     budgetRes.budgetHint.includes(budgetRes.decisionWhy),
     '3D Triage header must surface decisionWhy'
   );
+});
+
+test('8. Wave 1: External GitHub URL review classifies as READ_ONLY without local Zero-Turn/Swarm/github-publish-guard noise; rules/AGENTS.md <= 7200 bytes', async () => {
+  const reviewPrompt =
+    'https://github.com/vaszuevvas-coder/antigravity-model-router Найди этот репозиторий в интернете, посмотри описание, проанализируй его, можешь скачать, просканировать код, скажи мне, насколько это расширение необходимо, и оцени его как профессиональный разработчик.';
+
+  const sig = detectPromptIntentSignals(reviewPrompt);
+  assert.equal(sig.isExternalUrlReview, true, 'External GitHub review prompt must set isExternalUrlReview');
+  assert.equal(sig.isReadOnlyQuestion, true, 'External GitHub review prompt must be READ_ONLY');
+  assert.equal(sig.hasMutationVerb, false);
+
+  // Repo slug containing mutation verbs ("create", "fix") must not poison hasMutationVerb
+  const slugSig = detectPromptIntentSignals(
+    'https://github.com/org/create-auto-fix-tool посмотри репозиторий и оцени его архитектуру.'
+  );
+  assert.equal(slugSig.hasMutationVerb, false);
+  assert.equal(slugSig.isExternalUrlReview, true);
+  assert.equal(slugSig.isReadOnlyQuestion, true);
+
+  // Counterfactual negative cases
+  const localhostEdit = detectPromptIntentSignals('http://localhost:3000 почини кнопку в сайдбаре');
+  assert.equal(localhostEdit.isExternalUrlReview, false);
+  assert.equal(localhostEdit.isReadOnlyQuestion, false);
+
+  const externalPlusLocalEdit = detectPromptIntentSignals(
+    'Посмотри https://github.com/org/lib и внедри аналогичный кэш в наш core/hook-runner.mjs'
+  );
+  assert.equal(externalPlusLocalEdit.isExternalUrlReview, false);
+  assert.equal(externalPlusLocalEdit.hasMutationVerb, true);
+  assert.equal(externalPlusLocalEdit.isReadOnlyQuestion, false);
+
+  const localAudit = detectPromptIntentSignals('Проведи стресс-аудит нашего репозитория');
+  assert.equal(localAudit.isExternalUrlReview, false);
+  assert.equal(localAudit.isReadOnlyQuestion, false);
+
+  // Scope & skill suppression
+  const scope = estimateCodebaseScope(reviewPrompt, { wsPath: ROOT_DIR });
+  assert.equal(scope.scopeTier, 'READ_ONLY');
+
+  const pruned = classifyTaskAndPruneTools(reviewPrompt, { toolPruning: true });
+  assert.equal(
+    pruned.matchedSkills.includes('github-publish-guard'),
+    false,
+    'External GitHub URL review must not trigger github-publish-guard'
+  );
+  assert.doesNotMatch(pruned.allowedHint || '', /github-publish-guard/);
+
+  // Full PreInvocation end-to-end noise check
+  const preRes = await handlePreInvocation(
+    {
+      conversationId: 'wave1-external-url-review',
+      workspacePaths: [ROOT_DIR],
+      userPrompt: reviewPrompt,
+    },
+    {
+      uiLanguage: 'ru',
+      subscriptionTier: 'ultra',
+      ramCacheEnabled: true,
+      zeroTurnSlices: true,
+      thinkingLimiter: true,
+      swarmMode: 'auto_xl',
+      confirmBeforeRun: true,
+      confirmThreshold: 'ALL',
+      gpuEnabled: false,
+    }
+  );
+  const injected = (preRes?.injectSteps || [])
+    .map((s) => s?.ephemeralMessage || s?.systemMessage?.systemMessage || '')
+    .join('\n');
+  assert.match(injected, /\[Read-Only\]/);
+  assert.doesNotMatch(injected, /Zero-Turn Gold Context|Adaptive Swarm|Auto Tech Spec|github-publish-guard|Critical-Blast/);
+  assert.ok(injected.length < 900, `Expected compact <900 char injection for external review, got ${injected.length}`);
+
+  // rules/AGENTS.md size & line budget
+  const agentsPath = path.join(ROOT_DIR, 'rules', 'AGENTS.md');
+  const agentsBytes = fs.statSync(agentsPath).size;
+  const agentsLines = fs.readFileSync(agentsPath, 'utf8').trim().split(/\r?\n/).length;
+  assert.ok(agentsBytes <= 7200, `rules/AGENTS.md must stay <= 7200 bytes, got ${agentsBytes}`);
+  assert.ok(agentsLines <= 42, `rules/AGENTS.md must stay <= 42 lines, got ${agentsLines}`);
 });

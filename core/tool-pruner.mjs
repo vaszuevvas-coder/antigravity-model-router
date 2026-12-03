@@ -113,11 +113,13 @@ export function detectPromptIntentSignals(promptText = '') {
       isFollowUpMultiTarget: false,
       isApprovalFollowUp: false,
       isArtifactDocApproval: false,
-      isPlanReview: false
+      isPlanReview: false,
+      isExternalUrlReview: false
     };
   }
 
   const verbScanText = clean
+    .replace(/https?:\/\/[^\s<>()"'`]+/gi, ' ')
     .replace(/(?<![\w./\\-])[\w./\\-]+\.(?:m?js|cjs|tsx?|jsx?|py|go|rs|java|cs|cpp|c|h|json|css|scss|html|vue|svelte|md|txt|ya?ml|toml)\b/gi, ' ')
     .replace(/`[^`\r\n]{1,60}`/g, ' ');
 
@@ -149,15 +151,26 @@ export function detectPromptIntentSignals(promptText = '') {
     (hasExplicitNoEditDirective ||
       /^\s*(?:(?:wait|curious|just\s+wondering|слушай|можешь\s+(?:глянуть|посмотреть|сказать|подсказать)|не\s+подскажешь|я\s+(?:правильно\s+понимаю|имею\s+в\s+виду)|напомни)[,\s—-]+)*(?:why\s+(?:does|did|is|are|do|would|can't)|curious\s+why|explain\s+how|describe\s+how|walk\s+me\s+through|how\s+(?:does|do|is|are)|what\s+(?:does|is|are)|check\s+[^\r\n]{0,80}\s+and\s+(?:tell\s+me|explain)|почему|зачем|объясни(?:,\s*|\s+)как|расскажи(?:,\s*|\s+)как|посмотри\s+[^\r\n]{0,80}\s+и\s+объясни|покажи\s+(?:статус|текущ|конфиг|список|приор|лог|состоян)|show\s+(?:git\s+)?(?:status|config|diff|logs?|branch|current|list))(?=$|[^a-zа-яё0-9_])/i.test(clean)) &&
     !hasTrailingImperativeEdit;
+  const hasExternalUrl = /\bhttps?:\/\/(?!localhost\b|127\.0\.0\.1\b|\[?::1\]?\b)[^\s<>()"'`]+/i.test(clean);
+  const hasExternalReviewVerb =
+    /(?:(?<![а-яёa-z0-9_])(?:найд[иу]|посмотр[ию]|глян[ьи]|проанализир[а-яё]*|оцен[ию]|сравн[ию]|скаж[иу]|расскаж[иу]|просканир[а-яё]*|разбер[иу]|обзор|ревью|провер[ьи]\s+(?:репозитори|ссылк|сайт|описан)|насколько\s+(?:это|он|оно|она|такое)\s+(?:необходим|полез|хорош|нуж))(?=$|[^а-яёa-z0-9_])|\b(?:analy[sz]e|review|evaluate|assess|inspect|summari[sz]e|compare|check\s+out|look\s+at|tell\s+me\s+about|what\s+do\s+you\s+think|is\s+it\s+(?:worth|necessary|good))\b)/i.test(verbScanText);
+  const isExternalUrlReview = Boolean(
+    hasExternalUrl &&
+    hasExternalReviewVerb &&
+    !hasMutationVerb &&
+    !hasDirectImperativeOpener &&
+    !hasTrailingImperativeEdit
+  );
   const isReadOnlyQuestion =
-    hasInquiryPattern &&
-    (!hasMutationVerb ||
-      hasExplicitNoEditDirective ||
-      isPureReadOnlyInquiry ||
-      isModalAnalyticalQuestion ||
-      /(?:нет,\s*просто\s+объясни|покажи\s+список\s+мест|покажи\s+список\s+основных|объясни\s+логику|подскажи\s+как\s+увеличить)/i.test(clean)) &&
-    !isExplicitAuditOrTest &&
-    !isArchDesignFork;
+    isExternalUrlReview ||
+    (hasInquiryPattern &&
+      (!hasMutationVerb ||
+        hasExplicitNoEditDirective ||
+        isPureReadOnlyInquiry ||
+        isModalAnalyticalQuestion ||
+        /(?:нет,\s*просто\s+объясни|покажи\s+список\s+мест|покажи\s+список\s+основных|объясни\s+логику|подскажи\s+как\s+увеличить)/i.test(clean)) &&
+      !isExplicitAuditOrTest &&
+      !isArchDesignFork);
 
   const isExtendExisting = /(?:дополн[иим]|доработ[аей]|расшир[ьи]|уже\s+имеющ|в\s+существующ|к\s+существующ|чуть\s+поправ|добавь\s+в\s+(?:функц|модул|класс|компонент|игр|приложен|магазин)|давай\s+там\s+добавим)/i.test(clean);
 
@@ -209,7 +222,8 @@ export function detectPromptIntentSignals(promptText = '') {
     isFollowUpMultiTarget,
     isApprovalFollowUp,
     isArtifactDocApproval,
-    isPlanReview
+    isPlanReview,
+    isExternalUrlReview: isPlanReview ? false : isExternalUrlReview
   };
 }
 
@@ -1022,6 +1036,7 @@ export function classifyTaskAndPruneTools(userPrompt = '', rawState = {}, rawCon
   const lexicalSkills = [];
   for (const rule of LEXICAL_SKILL_RULES) {
     if (!isSkillEnabled(rule.slug)) continue;
+    if (signals.isExternalUrlReview && !hasExplicitSkillMention(domainScanText, rule.slug)) continue;
     if (rule.rx.test(domainScanText) && !(rule.excludeRx && rule.excludeRx.test(domainScanText))) {
       lexicalSkills.push({ slug: rule.slug, score: 0.55, deltaVsNone: 0.12, confident: true, source: 'lexical' });
     }
