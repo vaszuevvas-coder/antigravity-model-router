@@ -5,12 +5,13 @@
  *              Persists scan state and verified findings outside the target repo to survive context loss.
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
   readFileSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -76,15 +77,17 @@ function sleepSync(ms) {
 }
 
 function positiveInt(val, fallback) {
+  if (typeof val === 'boolean' || val === null || val === undefined || val === '') return fallback;
   const n = Number(val);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
 }
 
 function normalizePrefixList(raw) {
-  if (!raw) return [];
-  const arr = Array.isArray(raw) ? raw : String(raw).split(',');
+  if (!raw || typeof raw === 'boolean') return [];
+  const arr = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(',') : [];
   return arr
-    .map((s) => String(s || '').trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, ''))
+    .filter((s) => typeof s === 'string')
+    .map((s) => s.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, ''))
     .filter(Boolean);
 }
 
@@ -133,10 +136,195 @@ export function safeNormalizeRelPath(targetDir, rawFile) {
   return normRel;
 }
 
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+function parseLockOwner(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  const parts = trimmed.split(':');
+  if (parts.length < 3) return null;
+  const pid = Number(parts[0]);
+  const ts = Number(parts[1]);
+  if (!Number.isInteger(pid) || pid <= 0 || !Number.isFinite(ts) || ts <= 0) return null;
+  return { token: trimmed, pid, ts };
+}
+
+function inspectLockDirState(targetLockDir, targetOwnerFile, staleMs, emptyGraceMs = staleMs) {
+  let st;
+  try {
+    st = statSync(targetLockDir);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { state: 'missing' };
+    return { state: 'transient' };
+  }
+
+  let ownerRaw = null;
+  let owner = null;
+  try {
+    ownerRaw = readFileSync(targetOwnerFile, 'utf8').trim();
+    owner = parseLockOwner(ownerRaw);
+  } catch (ownerErr) {
+    if (ownerErr?.code !== 'ENOENT' && ownerErr?.code !== 'ENOTDIR') {
+      return { state: 'transient' };
+    }
+  }
+
+  if (owner) {
+    if (isPidAlive(owner.pid)) {
+      return { state: 'live', ownerRaw, owner };
+    }
+    const deadStaleMs = Math.min(staleMs, 50);
+    const now = Date.now();
+    const ageMs = Math.max(now - st.mtimeMs, now - owner.ts);
+    return ageMs > deadStaleMs
+      ? { state: 'stale', ownerRaw, owner }
+      : { state: 'fresh', ownerRaw, owner };
+  }
+
+  const ageMs = Date.now() - st.mtimeMs;
+  const threshold = ownerRaw === null ? emptyGraceMs : staleMs;
+  return ageMs > threshold
+    ? { state: 'stale', ownerRaw, owner: null }
+    : { state: 'fresh', ownerRaw, owner: null };
+}
+
+function writeOwnerFileWithRetry(dirPath, ownerFilePath, token) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      writeFileSync(ownerFilePath, token, { encoding: 'utf8', flag: 'wx' });
+      return { ok: true, retryable: false };
+    } catch (writeErr) {
+      if (writeErr?.code === 'ENOENT' || writeErr?.code === 'EEXIST') {
+        return { ok: false, retryable: true };
+      }
+      if (RETRYABLE_WIN_CODES.has(writeErr?.code)) {
+        if (attempt < 3) {
+          sleepSync(10 * (attempt + 1));
+          continue;
+        }
+        // Only remove if empty; never recursively delete a directory another holder may own.
+        try { rmdirSync(dirPath); } catch {}
+        return { ok: false, retryable: true };
+      }
+      try { rmdirSync(dirPath); } catch {}
+      throw writeErr;
+    }
+  }
+  try { rmdirSync(dirPath); } catch {}
+  return { ok: false, retryable: true };
+}
+
+function releaseOwnedLockDir(dirPath, ownerFilePath, expectedToken) {
+  let stillOwned = false;
+  try {
+    stillOwned = readFileSync(ownerFilePath, 'utf8').trim() === expectedToken;
+  } catch {
+    stillOwned = false;
+  }
+  if (!stillOwned) return;
+
+  const releaseDir = `${dirPath}.release.${process.pid}.${Date.now()}.${randomBytes(3).toString('hex')}`;
+  let moved = false;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      if (readFileSync(ownerFilePath, 'utf8').trim() !== expectedToken) return;
+      renameSync(dirPath, releaseDir);
+      moved = true;
+      break;
+    } catch (err) {
+      if (err?.code === 'ENOENT') return;
+      if (!RETRYABLE_WIN_CODES.has(err?.code) || attempt === 3) break;
+      sleepSync(10 * (attempt + 1));
+    }
+  }
+  if (moved) {
+    try {
+      rmSync(releaseDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 25 });
+    } catch {}
+    return;
+  }
+  try {
+    if (readFileSync(ownerFilePath, 'utf8').trim() === expectedToken) {
+      unlinkSync(ownerFilePath);
+      rmdirSync(dirPath);
+    }
+  } catch {}
+}
+
+function tryEvictStaleLock(lockDir, ownerFile, staleMs) {
+  const emptyGraceMs = Math.max(staleMs, 50);
+  const initial = inspectLockDirState(lockDir, ownerFile, staleMs, emptyGraceMs);
+  if (initial.state !== 'stale') return false;
+
+  // Serialize stale-lock eviction under an atomic guard directory so we never speculatively rename a live lockDir.
+  const evictDir = `${lockDir}.evict`;
+  const evictOwnerFile = join(evictDir, 'owner');
+  const evictToken = `${process.pid}:${Date.now()}:${randomBytes(6).toString('hex')}`;
+  let evictAcquired = false;
+
+  try {
+    mkdirSync(evictDir);
+    const written = writeOwnerFileWithRetry(evictDir, evictOwnerFile, evictToken);
+    if (!written.ok) return false;
+    evictAcquired = true;
+  } catch (err) {
+    if (err?.code === 'EEXIST') {
+      const evictEmptyGraceMs = Math.max(staleMs, 1000);
+      const evictState = inspectLockDirState(evictDir, evictOwnerFile, staleMs, evictEmptyGraceMs);
+      if (evictState.state === 'stale') {
+        const deadEvict = `${evictDir}.dead.${process.pid}.${Date.now()}.${randomBytes(3).toString('hex')}`;
+        try {
+          renameSync(evictDir, deadEvict);
+          rmSync(deadEvict, { recursive: true, force: true, maxRetries: 3, retryDelay: 25 });
+        } catch {}
+      }
+      return false;
+    }
+    if (RETRYABLE_WIN_CODES.has(err?.code)) return false;
+    throw err;
+  }
+
+  try {
+    // Re-stat and re-read lockDir/owner inside the eviction guard before touching lockDir.
+    const confirmed = inspectLockDirState(lockDir, ownerFile, staleMs, emptyGraceMs);
+    if (confirmed.state !== 'stale') return false;
+    try {
+      if (readFileSync(evictOwnerFile, 'utf8').trim() !== evictToken) return false;
+    } catch {
+      return false;
+    }
+
+    const staleDir = `${lockDir}.stale.${process.pid}.${Date.now()}.${randomBytes(3).toString('hex')}`;
+    try {
+      renameSync(lockDir, staleDir);
+    } catch {
+      return false;
+    }
+    try {
+      rmSync(staleDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 25 });
+    } catch {}
+    return true;
+  } finally {
+    if (evictAcquired) {
+      releaseOwnedLockDir(evictDir, evictOwnerFile, evictToken);
+    }
+  }
+}
+
 export function withLedgerLock(ledgerPath, fn, options = {}) {
   const timeoutMs = positiveInt(options.timeoutMs, 8000);
   const staleMs = positiveInt(options.staleMs, 30000);
   const lockDir = `${ledgerPath}.lock`;
+  const ownerFile = join(lockDir, 'owner');
+  const ownerToken = `${process.pid}:${Date.now()}:${randomBytes(6).toString('hex')}`;
   mkdirSync(dirname(ledgerPath), { recursive: true });
 
   const deadline = Date.now() + timeoutMs;
@@ -144,30 +332,22 @@ export function withLedgerLock(ledgerPath, fn, options = {}) {
   while (Date.now() <= deadline) {
     try {
       mkdirSync(lockDir);
-      acquired = true;
-      break;
+      const written = writeOwnerFileWithRetry(lockDir, ownerFile, ownerToken);
+      if (written.ok) {
+        acquired = true;
+        break;
+      }
+      sleepSync(10);
+      continue;
     } catch (err) {
       if (RETRYABLE_WIN_CODES.has(err?.code)) {
         sleepSync(20);
         continue;
       }
       if (err?.code !== 'EEXIST') throw err;
-      try {
-        const st = statSync(lockDir);
-        if (Date.now() - st.mtimeMs > staleMs) {
-          const staleDir = `${lockDir}.stale.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
-          try {
-            renameSync(lockDir, staleDir);
-          } catch {
-            sleepSync(20);
-            continue;
-          }
-          try {
-            rmSync(staleDir, { recursive: true, force: true, maxRetries: 2, retryDelay: 20 });
-          } catch {}
-          continue;
-        }
-      } catch {}
+      if (tryEvictStaleLock(lockDir, ownerFile, staleMs)) {
+        continue;
+      }
       sleepSync(20);
     }
   }
@@ -178,9 +358,7 @@ export function withLedgerLock(ledgerPath, fn, options = {}) {
   try {
     return fn();
   } finally {
-    try {
-      rmSync(lockDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 25 });
-    } catch {}
+    releaseOwnedLockDir(lockDir, ownerFile, ownerToken);
   }
 }
 
@@ -484,6 +662,38 @@ export function initLedger(targetDir, options = {}) {
           scannedSha256: null,
         };
         added++;
+      } else if (existing.status === 'removed') {
+        if (existing.scannedSha256 && existing.scannedSha256 === item.sha256) {
+          ledger.files[item.relPath] = {
+            ...existing,
+            ...item,
+            status: 'scanned',
+            claimedAt: null,
+          };
+          unchangedScanned++;
+        } else if (existing.sha256 === item.sha256) {
+          ledger.files[item.relPath] = {
+            ...existing,
+            ...item,
+            status: 'pending',
+            claimedAt: null,
+          };
+        } else {
+          ledger.files[item.relPath] = {
+            ...existing,
+            ...item,
+            status: 'pending',
+            revision: (Number(existing.revision) || 1) + 1,
+            claimedAt: null,
+          };
+          for (const fnd of ledger.findings) {
+            if (fnd.file === item.relPath && (fnd.status === 'raw' || fnd.status === 'verified')) {
+              fnd.staleFileChanged = true;
+              fnd.updatedAt = now;
+            }
+          }
+          requeuedChanged++;
+        }
       } else if (existing.sha256 === item.sha256 && existing.status === 'scanned') {
         ledger.files[item.relPath] = {
           ...existing,
@@ -502,20 +712,23 @@ export function initLedger(targetDir, options = {}) {
           status: existing.status,
         };
       } else {
+        const contentChanged = existing.sha256 !== item.sha256;
         ledger.files[item.relPath] = {
           ...existing,
           ...item,
           status: 'pending',
-          revision: (Number(existing.revision) || 1) + 1,
+          revision: contentChanged ? (Number(existing.revision) || 1) + 1 : (Number(existing.revision) || 1),
           claimedAt: null,
         };
-        for (const fnd of ledger.findings) {
-          if (fnd.file === item.relPath && (fnd.status === 'raw' || fnd.status === 'verified')) {
-            fnd.staleFileChanged = true;
-            fnd.updatedAt = now;
+        if (contentChanged) {
+          for (const fnd of ledger.findings) {
+            if (fnd.file === item.relPath && (fnd.status === 'raw' || fnd.status === 'verified')) {
+              fnd.staleFileChanged = true;
+              fnd.updatedAt = now;
+            }
           }
+          requeuedChanged++;
         }
-        requeuedChanged++;
       }
     }
 
@@ -763,7 +976,10 @@ export function triageFindings(targetDir, options = {}) {
         }
         target.status = st;
       }
-      if (upd.priority) {
+      if (upd.priority !== undefined && upd.priority !== null && upd.priority !== '') {
+        if (typeof upd.priority === 'boolean') {
+          throw new Error(`Invalid finding priority "${upd.priority}". Allowed: ${[...VALID_PRIORITIES].join(', ')}`);
+        }
         target.priority = normalizePriority(upd.priority);
       }
       if (typeof upd.note === 'string' && upd.note.trim()) {
@@ -816,6 +1032,7 @@ export function listFindings(targetDir, options = {}) {
 }
 
 function clampWaveInt(raw, fallback, minVal, maxVal) {
+  if (typeof raw === 'boolean' || raw === null || raw === undefined || raw === '') return fallback;
   const num = Number(raw);
   if (!Number.isFinite(num)) return fallback;
   return Math.max(minVal, Math.min(maxVal, Math.floor(num)));
@@ -1151,6 +1368,37 @@ const BOOLEAN_CLI_FLAGS = new Set([
   'h',
 ]);
 
+const VALUE_CLI_FLAGS = new Set([
+  'ledger',
+  'include',
+  'exclude',
+  'large-lines',
+  'batch-size',
+  'max-batch-lines',
+  'count',
+  'files',
+  'findings-file',
+  'batch-file',
+  'findings-json',
+  'id',
+  'status',
+  'priority',
+  'note',
+  'test',
+  'file',
+  'exclude-ids',
+  'max-bugs',
+  'max-files',
+  'out',
+]);
+
+function isKnownCliFlagToken(tok) {
+  if (typeof tok !== 'string' || !tok.startsWith('-') || tok === '-' || tok === '--') return false;
+  const eqIdx = tok.indexOf('=');
+  const candidateKey = (eqIdx === -1 ? tok : tok.slice(0, eqIdx)).replace(/^--?/, '');
+  return BOOLEAN_CLI_FLAGS.has(candidateKey) || VALUE_CLI_FLAGS.has(candidateKey);
+}
+
 export function parseCliArgs(argv) {
   const cmd = argv[0] && !argv[0].startsWith('-') ? argv[0] : 'status';
   const positional = [];
@@ -1159,7 +1407,11 @@ export function parseCliArgs(argv) {
 
   for (let i = startIdx; i < argv.length; i++) {
     const tok = argv[i];
-    if (!tok.startsWith('-')) {
+    if (tok === '--') {
+      for (let j = i + 1; j < argv.length; j++) positional.push(argv[j]);
+      break;
+    }
+    if (!tok.startsWith('-') || tok === '-') {
       positional.push(tok);
       continue;
     }
@@ -1168,6 +1420,16 @@ export function parseCliArgs(argv) {
     const inlineVal = eqIdx === -1 ? null : tok.slice(eqIdx + 1);
     if (BOOLEAN_CLI_FLAGS.has(key)) {
       flags[key] = inlineVal !== null ? !(inlineVal === 'false' || inlineVal === '0') : true;
+    } else if (VALUE_CLI_FLAGS.has(key)) {
+      if (inlineVal !== null) {
+        flags[key] = inlineVal;
+      } else {
+        const nextTok = argv[i + 1];
+        if (nextTok === undefined || nextTok === '--' || isKnownCliFlagToken(nextTok)) {
+          throw new Error(`Flag --${key} requires a value`);
+        }
+        flags[key] = argv[++i];
+      }
     } else {
       const nextVal = inlineVal !== null ? inlineVal : argv[i + 1] && !argv[i + 1].startsWith('-') ? argv[++i] : true;
       flags[key] = nextVal;

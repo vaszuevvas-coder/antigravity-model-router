@@ -12,6 +12,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, posix } from 'node:path';
 import { detectShallowPassThroughModule } from './graph-and-contracts.mjs';
+import { isTestFilePath } from './stack-detector.mjs';
 
 export const DEFAULT_DESLOP_THRESHOLDS = Object.freeze({
   maxDirMembers: 15,     // deslop-please layout.rs MOST_MEMBERS
@@ -430,21 +431,35 @@ export function runDeslopLint(rawParams = {}) {
     }
   }
 
-  // 2. [cycles & tangles] Directory/module-level dependency graph
+  // 2. [cycles & tangles] Directory/module-level dependency graph (production files only)
   const dirAdjSets = new Map();
   const dirEdgePairs = new Map(); // "dirA->dirB" => Set<"fileA->fileB">
   const safeAdj = adjMap instanceof Map ? adjMap : new Map();
+  const testFileSet = new Set();
+  for (const fr of Array.isArray(fileResults) ? fileResults : []) {
+    if (fr?.relPath && fr.isTestFile) {
+      testFileSet.add(normPosix(fr.relPath));
+    }
+  }
+  const isTestEdgeFile = (relPath) => {
+    const clean = normPosix(relPath);
+    return testFileSet.has(clean) || isTestFilePath(clean);
+  };
 
   for (const [fromFile, targets] of safeAdj.entries()) {
-    const fromDir = getModuleDir(fromFile);
+    const cleanFrom = normPosix(fromFile);
+    if (isTestEdgeFile(cleanFrom)) continue;
+    const fromDir = getModuleDir(cleanFrom);
     if (!dirAdjSets.has(fromDir)) dirAdjSets.set(fromDir, new Set());
     for (const toFile of targets || []) {
-      const toDir = getModuleDir(toFile);
+      const cleanTo = normPosix(toFile);
+      if (isTestEdgeFile(cleanTo)) continue;
+      const toDir = getModuleDir(cleanTo);
       if (fromDir === toDir) continue;
       dirAdjSets.get(fromDir).add(toDir);
       const edgeKey = `${fromDir}->${toDir}`;
       if (!dirEdgePairs.has(edgeKey)) dirEdgePairs.set(edgeKey, new Set());
-      dirEdgePairs.get(edgeKey).add(`${posix.basename(fromFile)}->${posix.basename(toFile)}`);
+      dirEdgePairs.get(edgeKey).add(`${posix.basename(cleanFrom)}->${posix.basename(cleanTo)}`);
     }
   }
 

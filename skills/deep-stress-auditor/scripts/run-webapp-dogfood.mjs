@@ -489,6 +489,23 @@ export function isAllowedDogfoodUrl(raw = '') {
   }
 }
 
+function buildDogfoodSummaryMarkdown({ target = '', engine = 'none', refs = [], issues = [], error = '' } = {}) {
+  const safeRefs = Array.isArray(refs) ? refs : [];
+  const safeIssues = Array.isArray(issues) ? issues : [];
+  const highOrMedium = safeIssues.filter((i) => i.severity === 'high' || i.severity === 'medium');
+  const summaryLines = [
+    `# Dogfood QA Report`,
+    `- **Target**: ${target}`,
+    `- **Engine**: ${engine}`,
+    ...(error ? [`- **Error**: ${error}`] : []),
+    `- **Interactive Refs**: ${safeRefs.length}`,
+    `- **Findings**: ${safeIssues.length} (${highOrMedium.length} high/medium)`,
+    '',
+    ...safeIssues.slice(0, 20).map((it) => `- [${String(it.severity).toUpperCase()} · ${it.ruleId}] ${it.detail}`),
+  ];
+  return summaryLines.join('\n');
+}
+
 /**
  * Runs a systematic Dogfood QA inspection on a URL or local HTML file.
  */
@@ -738,17 +755,12 @@ export async function runWebappDogfoodAudit(opts = {}) {
     issues.push(...extracted.issues);
   }
 
-  const highOrMedium = issues.filter((i) => i.severity === 'high' || i.severity === 'medium');
-  const summaryLines = [
-    `# Dogfood QA Report`,
-    `- **Target**: ${rawTarget}`,
-    `- **Engine**: ${engine}`,
-    `- **Interactive Refs**: ${refs.length}`,
-    `- **Findings**: ${issues.length} (${highOrMedium.length} high/medium)`,
-    '',
-    ...issues.slice(0, 20).map((it) => `- [${String(it.severity).toUpperCase()} · ${it.ruleId}] ${it.detail}`),
-  ];
-  const summaryMarkdown = summaryLines.join('\n');
+  const summaryMarkdown = buildDogfoodSummaryMarkdown({
+    target: rawTarget,
+    engine,
+    refs,
+    issues,
+  });
 
   if (outPath) {
     try {
@@ -803,7 +815,8 @@ if (isMain) {
   const outPath = getArg('--out');
   const deltaPath = getArg('--delta');
   const target = args.find((a) => !a.startsWith('-') && a !== outPath && a !== deltaPath) || '';
-  const report = await runWebappDogfoodAudit({ target, outPath });
+  // Defer writing outPath until after --delta processing so report.md and summaryMarkdown are never stale.
+  const report = await runWebappDogfoodAudit({ target });
   if (deltaPath) {
     const absDelta = path.resolve(deltaPath);
     try {
@@ -812,7 +825,14 @@ if (isMain) {
       }
       const rawDelta = fs.readFileSync(absDelta, 'utf8').replace(/^\uFEFF/, '');
       const prev = JSON.parse(rawDelta);
-      const prevRefs = Array.isArray(prev?.refs) ? prev.refs : (Array.isArray(prev) ? prev : []);
+      let prevRefs;
+      if (Array.isArray(prev)) {
+        prevRefs = prev;
+      } else if (prev && typeof prev === 'object' && Array.isArray(prev.refs)) {
+        prevRefs = prev.refs;
+      } else {
+        throw new Error('Invalid delta baseline schema: expected an array of refs or an object with a "refs" array');
+      }
       report.delta = diffInteractiveSnapshots(prevRefs, report.refs);
     } catch (err) {
       const detail = `Failed to load --delta file "${deltaPath}": ${err?.message || err}`;
@@ -821,6 +841,25 @@ if (isMain) {
       report.issues.push({ severity: 'high', ruleId: 'invalid-delta-file', detail });
       report.ok = false;
       if (!asJson) console.error(detail);
+    }
+    report.summaryMarkdown = buildDogfoodSummaryMarkdown({
+      target: report.target || target,
+      engine: report.engine || 'none',
+      refs: report.refs,
+      issues: report.issues,
+      error: report.error || '',
+    });
+  }
+  if (outPath && report.summaryMarkdown) {
+    try {
+      const absOut = path.resolve(outPath);
+      fs.mkdirSync(path.dirname(absOut), { recursive: true });
+      fs.writeFileSync(absOut, report.summaryMarkdown, 'utf8');
+    } catch (err) {
+      const writeErr = `fs_write_error: ${err?.code || err?.message || 'write_failed'}`;
+      report.ok = false;
+      report.error = report.error || writeErr;
+      if (!asJson) console.error(writeErr);
     }
   }
   console.log(asJson ? JSON.stringify(report, null, 2) : report.summaryMarkdown || `Dogfood QA: ${report.error || 'done'}`);
