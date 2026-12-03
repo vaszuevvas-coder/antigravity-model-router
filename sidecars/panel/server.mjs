@@ -564,7 +564,7 @@ export async function startSidecarPanel(options = {}) {
         sec.pitfalls ? safeListPitfalls(10, activeWs) : Promise.resolve(undefined),
         sec.bayesian ? safeGetBayesianSummary(activeWs) : Promise.resolve(undefined),
         safeGetRamCacheStatus(state),
-        sec.hw ? safeGetGpuStatus() : Promise.resolve(undefined),
+        sec.hw ? safeGetGpuStatus({ autoStartIfOffline: true }) : Promise.resolve(undefined),
         needHwProfile ? safeGetHardwareProfile(state, false) : Promise.resolve(undefined),
         fetchSentinelPanelStatus(activeWs, state),
         sec.pitfalls ? safeGetKnowledgeSnapshot(activeWs, state) : Promise.resolve(undefined),
@@ -766,7 +766,7 @@ export async function startSidecarPanel(options = {}) {
         sec.pitfalls ? safeListPitfalls(10, activeWs) : Promise.resolve(undefined),
         sec.bayesian ? safeGetBayesianSummary(activeWs) : Promise.resolve(undefined),
         sec.hw ? safeGetRamCacheStatus(state) : Promise.resolve(undefined),
-        sec.hw ? safeGetGpuStatus() : Promise.resolve(undefined),
+        sec.hw ? safeGetGpuStatus({ autoStartIfOffline: true }) : Promise.resolve(undefined),
         sec.hw ? safeGetHardwareProfile(state, false) : Promise.resolve(undefined),
         sec.hw ? fetchSentinelPanelStatus(activeWs, state) : Promise.resolve(undefined),
         sec.pitfalls ? safeGetKnowledgeSnapshot(activeWs, state) : Promise.resolve(undefined),
@@ -1704,7 +1704,7 @@ export async function startSidecarPanel(options = {}) {
       const activeWs = await resolvePanelWorkspaceFromRequest(data, req);
       const { diagnoseRuntimeHealth } = await import('../../core/health-doctor.mjs');
       const [gpuStatus, ramStatus, worktrees] = await Promise.all([
-        safeGetGpuStatus(),
+        safeGetGpuStatus({ force: true, autoStartIfOffline: true }),
         safeGetRamCacheStatus(curState),
         safeListShadowWorktrees(activeWs),
       ]);
@@ -1730,7 +1730,7 @@ export async function startSidecarPanel(options = {}) {
       const fixAction = typeof data?.fixAction === 'string' ? data.fixAction.trim() : 'fix_all';
       const { diagnoseRuntimeHealth, applyHealthDoctorFix } = await import('../../core/health-doctor.mjs');
       const [gpuStatus, ramStatus, worktrees] = await Promise.all([
-        safeGetGpuStatus(),
+        safeGetGpuStatus({ force: true }),
         safeGetRamCacheStatus(curState),
         safeListShadowWorktrees(activeWs),
       ]);
@@ -1776,7 +1776,7 @@ export async function startSidecarPanel(options = {}) {
       });
       if (!fixRes.ok) return fixRes;
       invalidateGpuStatusPanelCache();
-      invalidateGuardPulseCache(activeWs, ['env']);
+      invalidateGuardPulseCache('', ['env']);
       const [freshGpu, freshRam, freshWts] = await Promise.all([
         safeGetGpuStatus({ force: true }),
         safeGetRamCacheStatus(loadState()),
@@ -3225,6 +3225,7 @@ export async function startSidecarPanel(options = {}) {
       const fetchFreshGpuSnap = async () => {
         const snap = await mod.getGpuStatusSnapshot({ force: true });
         if (snap) writeGpuStatusPanelCache(snap);
+        invalidateGuardPulseCache('', ['env']);
         return snap;
       };
       if (action === 'enforce_cap') {

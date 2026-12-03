@@ -1155,7 +1155,7 @@ async function ensureOllamaRunningImpl(cfgInput = null) {
     return { ok: false, running: false, error: 'Ollama offline (backoff circuit active)' };
   }
 
-  const probe = await ollamaHttpJson('GET', '/api/tags', null, 700, cfg.gpuEndpoint, { bypassOfflineBackoff: true });
+  const probe = await ollamaHttpJson('GET', '/api/tags', null, 1200, cfg.gpuEndpoint, { bypassOfflineBackoff: true });
   if (probe.ok) {
     gpuRuntime.ollamaOfflineUntilTs = 0;
     gpuRuntime.ollamaOfflineEndpoint = '';
@@ -1209,7 +1209,7 @@ async function ensureOllamaRunningImpl(cfgInput = null) {
     if (spawnErr) {
       return { ok: false, running: false, error: `Failed to start ollama serve: ${spawnErr.message}` };
     }
-    const check = await ollamaHttpJson('GET', '/api/tags', null, 600, cfg.gpuEndpoint, { bypassOfflineBackoff: true });
+    const check = await ollamaHttpJson('GET', '/api/tags', null, 800, cfg.gpuEndpoint, { bypassOfflineBackoff: true });
     if (check.ok) {
       gpuRuntime.ollamaOfflineUntilTs = 0;
       gpuRuntime.ollamaOfflineEndpoint = '';
@@ -1545,10 +1545,12 @@ export async function getGpuStatusSnapshot(opts = {}) {
   const cfg = loadGpuConfig();
   const hw = probeNvidiaGpu(Boolean(opts?.force));
   const installedBinary = findOllamaBinary(false, cfg);
+  const probeTimeoutMs = clampInt(opts?.probeTimeoutMs, 300, 5000, 1500);
   const [tagsRes, psRes] = await Promise.all([
-    ollamaHttpJson('GET', '/api/tags', null, 700, cfg.gpuEndpoint),
-    ollamaHttpJson('GET', '/api/ps', null, 700, cfg.gpuEndpoint),
+    ollamaHttpJson('GET', '/api/tags', null, probeTimeoutMs, cfg.gpuEndpoint, { bypassOfflineBackoff: true }),
+    ollamaHttpJson('GET', '/api/ps', null, probeTimeoutMs, cfg.gpuEndpoint, { bypassOfflineBackoff: true }),
   ]);
+  const ollamaRunning = Boolean(tagsRes.ok || psRes.ok);
 
   if (tagsRes.ok) {
     updateOllamaTagsCache(cfg.gpuEndpoint, tagsRes.data?.models);
@@ -1602,9 +1604,9 @@ export async function getGpuStatusSnapshot(opts = {}) {
     hardware: hw,
     thermalGuard,
     ollama: {
-      installed: Boolean(installedBinary || tagsRes.ok),
+      installed: Boolean(installedBinary || ollamaRunning),
       binaryPath: installedBinary || null,
-      running: Boolean(tagsRes.ok),
+      running: ollamaRunning,
       downloadedModels,
       loadedModels,
       loadedVramMb: ollamaLoadedVramMb,

@@ -146,12 +146,54 @@ export async function safeGetHudAndProgressStatus(state = {}, activeWs = '') {
 
 const GPU_PANEL_CACHE_TTL_MS = 2500;
 const GPU_PANEL_ERROR_GRACE_MS = 10_000;
+const GPU_SIDECAR_AUTO_START_COOLDOWN_MS = 30_000;
+const GPU_SIDECAR_AUTO_START_WAIT_MS = 2200;
 
 export const gpuStatusPanelCache = { ts: 0, epoch: 0, value: null };
 let gpuStatusInFlight = null;
 let gpuStatusSeq = 0;
 let gpuStatusAppliedSeq = 0;
 let gpuStatusInvalidationEpoch = 0;
+let _lastSidecarOllamaAutoStartTs = 0;
+let _sidecarOllamaAutoStartInFlight = null;
+
+export function resetSidecarOllamaAutoStartForTest() {
+  _lastSidecarOllamaAutoStartTs = 0;
+  _sidecarOllamaAutoStartInFlight = null;
+}
+
+function maybeTriggerSidecarOllamaAutoStart(mod, snap, { allowInTests = false } = {}) {
+  if (!mod || typeof mod.ensureOllamaRunning !== 'function') return null;
+  if (!allowInTests && (process.env.TUNNEL_TEST_ISOLATE_INSTALLED === '1' || process.env.NODE_TEST_CONTEXT)) {
+    return null;
+  }
+  const cfg = snap?.config || {};
+  if (!cfg.gpuEnabled || cfg.gpuAutoStart === false) return null;
+  if (!snap?.ollama?.installed || snap?.ollama?.running) return null;
+  if (_sidecarOllamaAutoStartInFlight) return _sidecarOllamaAutoStartInFlight;
+  const now = Date.now();
+  if (_lastSidecarOllamaAutoStartTs > 0 && (now - _lastSidecarOllamaAutoStartTs) < GPU_SIDECAR_AUTO_START_COOLDOWN_MS) {
+    return null;
+  }
+  _lastSidecarOllamaAutoStartTs = now;
+  const runPromise = Promise.resolve()
+    .then(() => mod.ensureOllamaRunning(cfg))
+    .then((res) => {
+      if (res?.ok && res?.running) {
+        invalidateGpuStatusPanelCache();
+        invalidateGuardPulseCache('', ['env']);
+      }
+      return res;
+    })
+    .catch(() => null)
+    .finally(() => {
+      if (_sidecarOllamaAutoStartInFlight === runPromise) {
+        _sidecarOllamaAutoStartInFlight = null;
+      }
+    });
+  _sidecarOllamaAutoStartInFlight = runPromise;
+  return runPromise;
+}
 
 export function invalidateGpuStatusPanelCache() {
   gpuStatusSeq += 1;
@@ -181,11 +223,19 @@ export function writeGpuStatusPanelCache(snap) {
 }
 
 export async function safeGetGpuStatus(rawOpts = {}) {
-  const { force = false } = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
+  const {
+    force = false,
+    autoStartIfOffline = false,
+    autoStartWaitMs = GPU_SIDECAR_AUTO_START_WAIT_MS,
+    allowAutoStartInTests = false,
+  } = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
   const now = Date.now();
   try {
     const mod = await getLocalGpuMod();
     if (!force && gpuStatusPanelCache.value && now - gpuStatusPanelCache.ts < GPU_PANEL_CACHE_TTL_MS) {
+      if (autoStartIfOffline && gpuStatusPanelCache.value?.ollama?.installed && !gpuStatusPanelCache.value?.ollama?.running) {
+        maybeTriggerSidecarOllamaAutoStart(mod, gpuStatusPanelCache.value, { allowInTests: Boolean(allowAutoStartInTests) });
+      }
       const liveHardware = mod?.probeNvidiaGpu ? mod.probeNvidiaGpu(false) : gpuStatusPanelCache.value.hardware;
       const liveActivity = mod?.getGpuLiveActivity ? mod.getGpuLiveActivity({ now }) : gpuStatusPanelCache.value.liveActivity;
       const thermalGuard = mod?.evaluateGpuThermalAndLoadGuard
@@ -209,7 +259,32 @@ export async function safeGetGpuStatus(rawOpts = {}) {
       const reqSeq = ++gpuStatusSeq;
       const startInvalidationEpoch = gpuStatusInvalidationEpoch;
       const runFetch = (async () => {
-        const snap = await mod.getGpuStatusSnapshot({ force });
+        let snap = await mod.getGpuStatusSnapshot({ force });
+        if (snap?.ollama?.installed && !snap?.ollama?.running) {
+          const autoStartPromise = maybeTriggerSidecarOllamaAutoStart(mod, snap, { allowInTests: Boolean(allowAutoStartInTests) });
+          if (autoStartIfOffline && autoStartPromise) {
+            const waitCapMs = Math.max(100, Math.min(5000, Number(autoStartWaitMs) || GPU_SIDECAR_AUTO_START_WAIT_MS));
+            let waitTimer = null;
+            const autoRes = await Promise.race([
+              autoStartPromise,
+              new Promise((resolve) => {
+                waitTimer = setTimeout(() => resolve(null), waitCapMs);
+                if (typeof waitTimer.unref === 'function') waitTimer.unref();
+              }),
+            ]).finally(() => {
+              if (waitTimer) clearTimeout(waitTimer);
+            });
+            if (autoRes?.ok && autoRes?.running) {
+              const recovered = await mod.getGpuStatusSnapshot({ force: true });
+              if (recovered) {
+                snap = recovered;
+                writeGpuStatusPanelCache(snap);
+                invalidateGuardPulseCache('', ['env']);
+                return snap;
+              }
+            }
+          }
+        }
         if (snap && reqSeq >= gpuStatusAppliedSeq && gpuStatusInvalidationEpoch === startInvalidationEpoch) {
           gpuStatusAppliedSeq = reqSeq;
           gpuStatusPanelCache.epoch = (Number(gpuStatusPanelCache.epoch) || 0) + 1;
@@ -3123,14 +3198,35 @@ export async function safeGetGuardPulse(workspaceRoot = '', state = {}, options 
 
   let envBucket = entry.env;
   let envUpdated = false;
-  if (!envBucket || forceEnv || gatesChanged || (now - entry.envTs > GUARD_PULSE_ENV_TTL_MS)) {
+  const liveGpuForDrift =
+    (opts.gpu && typeof opts.gpu === 'object')
+      ? opts.gpu
+      : (gpuStatusPanelCache.value && gpuStatusPanelCache.ts >= (Number(entry.envTs) || 0)
+          ? gpuStatusPanelCache.value
+          : null);
+  let gpuRuntimeDrifted = false;
+  if (envBucket && liveGpuForDrift?.ollama) {
+    const cachedOllamaOffline = Array.isArray(envBucket.doctorIssues)
+      && envBucket.doctorIssues.some((i) => i && i.id === 'ollama_offline');
+    const liveOllamaOffline = Boolean(
+      Boolean(state?.gpuEnabled) &&
+      liveGpuForDrift.ollama.installed &&
+      !liveGpuForDrift.ollama.running
+    );
+    if (cachedOllamaOffline !== liveOllamaOffline) {
+      gpuRuntimeDrifted = true;
+    }
+  }
+  if (!envBucket || forceEnv || gatesChanged || gpuRuntimeDrifted || (now - entry.envTs > GUARD_PULSE_ENV_TTL_MS)) {
     try {
       const [{ diagnoseRuntimeHealth }, { parseAcceptanceGatesMarkdown }, { scanShortcutDebt }, resolvedRuntime] = await Promise.all([
         import('../../../core/health-doctor.mjs'),
         import('../../../core/completion-gates.mjs'),
         import('../../../core/shortcut-debt-ledger.mjs'),
         Promise.all([
-          opts.gpu !== undefined ? Promise.resolve(opts.gpu) : safeGetGpuStatus(),
+          opts.gpu !== undefined
+            ? Promise.resolve(opts.gpu)
+            : (gpuRuntimeDrifted && liveGpuForDrift ? Promise.resolve(liveGpuForDrift) : safeGetGpuStatus()),
           opts.ramCache !== undefined ? Promise.resolve(opts.ramCache) : safeGetRamCacheStatus(state),
           opts.shadowWorktrees !== undefined
             ? Promise.resolve(Array.isArray(opts.shadowWorktrees) ? opts.shadowWorktrees : [])

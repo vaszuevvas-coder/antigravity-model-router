@@ -774,3 +774,217 @@ test('6. Guard Dock Doctor fix shows busy state, inline result/error feedback & 
   assert.equal(statusPill.textContent, 'Узел сфокусирован ✓');
 });
 
+test('7. Ollama status bypasses offline backoff, syncs Guard Dock across chats immediately, and auto-recovers on panel open', async () => {
+  const { getGpuStatusSnapshot } = await import('../core/gpu/gpu-vram-runtime.mjs');
+  const { gpuRuntime } = await import('../core/gpu/gpu-shared-state.mjs');
+  const {
+    safeGetGpuStatus,
+    safeGetGuardPulse,
+    invalidateGpuStatusPanelCache,
+    writeGpuStatusPanelCache,
+    resetSidecarOllamaAutoStartForTest,
+  } = await import('../sidecars/panel/lib/panel-telemetry-collectors.mjs');
+  const { panelRuntime } = await import('../sidecars/panel/lib/panel-state-skills.mjs');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-gd-ollama-sync-'));
+  const wsA = path.join(tmpRoot, 'ws-a');
+  const wsB = path.join(tmpRoot, 'ws-b');
+  const cacheDir = path.join(tmpRoot, 'cache');
+  const statePath = path.join(tmpRoot, 'router-state.json');
+  fs.mkdirSync(wsA, { recursive: true });
+  fs.mkdirSync(wsB, { recursive: true });
+  fs.mkdirSync(cacheDir, { recursive: true });
+
+  let tagsMode = 'ok';
+  let tagsHits = 0;
+  let psHits = 0;
+  const mockOllama = http.createServer((req, res) => {
+    if (req.url === '/api/tags') {
+      tagsHits += 1;
+      if (tagsMode === 'fail') {
+        res.writeHead(500, { 'Content-Type': 'application/json', Connection: 'close' });
+        res.end(JSON.stringify({ error: 'busy' }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
+      res.end(JSON.stringify({ models: [{ name: 'gemma4:12b', size: 7 * 1024 ** 3 }] }));
+      return;
+    }
+    if (req.url === '/api/ps') {
+      psHits += 1;
+      res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
+      res.end(JSON.stringify({ models: [] }));
+      return;
+    }
+    res.writeHead(404, { Connection: 'close' });
+    res.end('{}');
+  });
+  await new Promise((r) => mockOllama.listen(0, '127.0.0.1', r));
+  const mockPort = mockOllama.address().port;
+  const mockEndpoint = `http://127.0.0.1:${mockPort}`;
+
+  const prevStatePath = process.env.TUNNEL_TEST_STATE_PATH;
+  const prevCacheDir = process.env.TUNNEL_CACHE_DIR;
+  const prevIsolate = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
+  const prevOfflineUntil = gpuRuntime.ollamaOfflineUntilTs;
+  const prevOfflineEndpoint = gpuRuntime.ollamaOfflineEndpoint;
+  const prevGpuMod = panelRuntime.coreLocalGpu;
+  const prevGpuMtime = panelRuntime.coreLocalGpuMtimeMs;
+
+  let app = null;
+  try {
+    process.env.TUNNEL_TEST_STATE_PATH = statePath;
+    process.env.TUNNEL_CACHE_DIR = cacheDir;
+    process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+    fs.writeFileSync(
+      statePath,
+      JSON.stringify({
+        uiLanguage: 'ru',
+        gpuEnabled: true,
+        gpuAutoStart: true,
+        gpuEndpoint: mockEndpoint,
+        gpuChatModel: 'gemma4:12b',
+        gpuEmbedModel: 'qwen3-embedding:4b',
+        ramCacheEnabled: false,
+        shadowWorktreeEnabled: false,
+        sqliteKnowledgeEnabled: false,
+        onboardingCompleted: true,
+        hardwareProfiled: true,
+      }, null, 2),
+      'utf8'
+    );
+
+    // 7a. getGpuStatusSnapshot must bypass stale ollamaOfflineUntilTs backoff and detect running Ollama
+    gpuRuntime.ollamaOfflineUntilTs = Date.now() + 60_000;
+    gpuRuntime.ollamaOfflineEndpoint = mockEndpoint;
+    const snapOnline = await getGpuStatusSnapshot({ force: false });
+    assert.equal(snapOnline.ollama.running, true, 'getGpuStatusSnapshot must bypass offline backoff and see live Ollama');
+    assert.ok(tagsHits >= 1 && psHits >= 1);
+
+    // 7b. If /api/tags transiently errors while /api/ps succeeds, Ollama is still reported running=true
+    tagsMode = 'fail';
+    const snapPsOnly = await getGpuStatusSnapshot({ force: true });
+    assert.equal(snapPsOnly.ollama.running, true, 'Successful /api/ps must keep ollama.running=true even if /api/tags fails');
+    tagsMode = 'ok';
+
+    // 7c. safeGetGuardPulse must immediately drop cached ollama_offline when live GPU recovers (no 45s wait)
+    invalidateGuardPulseCache();
+    invalidateGpuStatusPanelCache();
+    const stateObj = { gpuEnabled: true, ramCacheEnabled: false, shadowWorktreeEnabled: false, sqliteKnowledgeEnabled: false, uiLanguage: 'ru' };
+    const offlineGpu = { config: { gpuEnabled: true, gpuAutoStart: true }, ollama: { installed: true, running: false, downloadedModels: [], loadedModels: [] } };
+    const onlineGpu = { config: { gpuEnabled: true, gpuAutoStart: true }, ollama: { installed: true, running: true, downloadedModels: [], loadedModels: [] } };
+
+    const pOfflineA = await safeGetGuardPulse(wsA, stateObj, { gpu: offlineGpu, ramCache: null, shadowWorktrees: [], circuitBreaker: { status: 'CLOSED' }, pitfalls: [], bayesian: {} });
+    assert.equal(pOfflineA.env.doctorIssues.some((i) => i.id === 'ollama_offline'), true);
+
+    // Passing live online GPU directly must invalidate 45s cache immediately
+    const pOnlineA = await safeGetGuardPulse(wsA, stateObj, { gpu: onlineGpu, ramCache: null, shadowWorktrees: [], circuitBreaker: { status: 'CLOSED' }, pitfalls: [], bayesian: {} });
+    assert.equal(pOnlineA.env.doctorIssues.some((i) => i.id === 'ollama_offline'), false, 'Live opts.gpu running=true must clear cached ollama_offline without waiting 45s');
+
+    // Also test sec.hw=false path (opts.gpu === undefined): fresher gpuStatusPanelCache must clear cached ollama_offline
+    const pOfflineB = await safeGetGuardPulse(wsB, stateObj, { gpu: offlineGpu, ramCache: null, shadowWorktrees: [], circuitBreaker: { status: 'CLOSED' }, pitfalls: [], bayesian: {} });
+    assert.equal(pOfflineB.env.doctorIssues.some((i) => i.id === 'ollama_offline'), true);
+    writeGpuStatusPanelCache(onlineGpu);
+    const pOnlineB = await safeGetGuardPulse(wsB, stateObj, { ramCache: null, shadowWorktrees: [], circuitBreaker: { status: 'CLOSED' }, pitfalls: [], bayesian: {} });
+    assert.equal(pOnlineB.env.doctorIssues.some((i) => i.id === 'ollama_offline'), false, 'Fresh gpuStatusPanelCache must clear stale ollama_offline even when opts.gpu is omitted');
+
+    // 7d. safeGetGpuStatus autoStartIfOffline triggers ensureOllamaRunning once when gpuAutoStart=true and respects cooldown / gpuAutoStart=false
+    invalidateGpuStatusPanelCache();
+    invalidateGuardPulseCache();
+    resetSidecarOllamaAutoStartForTest();
+    let mockRunning = false;
+    let ensureCalls = 0;
+    panelRuntime.coreLocalGpuMtimeMs = Number(fs.statSync(path.resolve('core/local-gpu-engine.mjs')).mtimeMs) || 0;
+    panelRuntime.coreLocalGpu = {
+      getGpuStatusSnapshot: async () => ({
+        config: { gpuEnabled: true, gpuAutoStart: true },
+        ollama: { installed: true, running: mockRunning, downloadedModels: [], loadedModels: [] },
+        hardware: { available: false },
+      }),
+      ensureOllamaRunning: async () => {
+        ensureCalls += 1;
+        mockRunning = true;
+        return { ok: true, running: true, startedNow: true };
+      },
+    };
+    const autoSnap = await safeGetGpuStatus({ force: true, autoStartIfOffline: true, allowAutoStartInTests: true });
+    assert.equal(ensureCalls, 1, 'autoStartIfOffline must call ensureOllamaRunning when Ollama is offline and gpuAutoStart=true');
+    assert.equal(autoSnap?.ollama?.running, true, 'safeGetGpuStatus must return recovered snapshot after auto-start');
+
+    // gpuAutoStart=false must never spawn
+    resetSidecarOllamaAutoStartForTest();
+    invalidateGpuStatusPanelCache();
+    let noAutoCalls = 0;
+    panelRuntime.coreLocalGpu = {
+      getGpuStatusSnapshot: async () => ({
+        config: { gpuEnabled: true, gpuAutoStart: false },
+        ollama: { installed: true, running: false, downloadedModels: [], loadedModels: [] },
+        hardware: { available: false },
+      }),
+      ensureOllamaRunning: async () => {
+        noAutoCalls += 1;
+        return { ok: true, running: true };
+      },
+    };
+    const noAutoSnap = await safeGetGpuStatus({ force: true, autoStartIfOffline: true, allowAutoStartInTests: true });
+    assert.equal(noAutoCalls, 0, 'gpuAutoStart=false must not auto-start Ollama');
+    assert.equal(noAutoSnap?.ollama?.running, false);
+
+    // 7e. POST /api/health-doctor/fix in wsA must invalidate guardPulse env cache globally for wsB (other chat)
+    invalidateGpuStatusPanelCache();
+    invalidateGuardPulseCache();
+    resetSidecarOllamaAutoStartForTest();
+    let serverOllamaRunning = false;
+    panelRuntime.coreLocalGpu = {
+      getGpuStatusSnapshot: async () => ({
+        config: { gpuEnabled: true, gpuAutoStart: true },
+        ollama: { installed: true, running: serverOllamaRunning, downloadedModels: [], loadedModels: [] },
+        hardware: { available: false },
+      }),
+      ensureOllamaRunning: async () => {
+        serverOllamaRunning = true;
+        return { ok: true, running: true, startedNow: true };
+      },
+    };
+    const TestSidecarApp = createTestSidecarAppClass();
+    app = await startSidecarPanel({ SidecarAppClass: TestSidecarApp });
+    const baseUrl = `http://127.0.0.1:${app.port}`;
+
+    // Seed offline doctor banner in both wsA and wsB
+    const telWsB1 = await reqJson(baseUrl, `/api/telemetry?sections=core&rootDir=${encodeURIComponent(wsB)}`, 'GET');
+    assert.equal(telWsB1.data.guardPulse?.env?.doctorIssues?.some((i) => i.id === 'ollama_offline'), true);
+
+    // Fix start_ollama from wsA
+    const fixStart = await reqJson(baseUrl, '/api/health-doctor/fix', 'POST', { fixAction: 'start_ollama', rootDir: wsA });
+    assert.equal(fixStart.status, 200);
+    assert.equal(fixStart.data.ok, true);
+    assert.equal(fixStart.data.health?.issues?.some((i) => i.id === 'ollama_offline'), false);
+
+    // Opening/polling wsB immediately sees clean Doctor without waiting 45s
+    const telWsB2 = await reqJson(baseUrl, `/api/telemetry?sections=core&rootDir=${encodeURIComponent(wsB)}`, 'GET');
+    assert.equal(
+      telWsB2.data.guardPulse?.env?.doctorIssues?.some((i) => i.id === 'ollama_offline'),
+      false,
+      'Fixing start_ollama in wsA must clear stale ollama_offline in wsB immediately'
+    );
+  } finally {
+    if (app) await app.close();
+    await new Promise((r) => mockOllama.close(r));
+    resetSidecarOllamaAutoStartForTest();
+    invalidateGpuStatusPanelCache();
+    invalidateGuardPulseCache();
+    panelRuntime.coreLocalGpu = prevGpuMod;
+    panelRuntime.coreLocalGpuMtimeMs = prevGpuMtime;
+    gpuRuntime.ollamaOfflineUntilTs = prevOfflineUntil;
+    gpuRuntime.ollamaOfflineEndpoint = prevOfflineEndpoint;
+    if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
+    if (prevCacheDir === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCacheDir;
+    if (prevIsolate === undefined) delete process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
+    else process.env.TUNNEL_TEST_ISOLATE_INSTALLED = prevIsolate;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+
