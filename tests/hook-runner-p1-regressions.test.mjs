@@ -268,3 +268,84 @@ test('SEAM-034: PostToolUse forwards turn grade & fragilityScore to recordModelO
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Wave 2: PreToolUse(read_file) lazy modelProfile, workflowParentCheckedAt negative-cache, and fail-closed .env deny', async () => {
+  const { checkAndRecordRead } = await import('../core/read-dedup.mjs');
+  const tmpDir = mkTmp('amr-wave2-pretool-cache-');
+  const wsDir = mkTmp('amr-wave2-pretool-ws-');
+  const prevCache = process.env.TUNNEL_CACHE_DIR;
+  process.env.TUNNEL_CACHE_DIR = tmpDir;
+  try {
+    const sampleFile = path.join(wsDir, 'sample.mjs');
+    const sampleBody = Array.from({ length: 45 }, (_, i) => `export const line_${i + 1} = ${i + 1}; // sample payload padding`).join('\n') + '\n';
+    fs.writeFileSync(sampleFile, sampleBody, 'utf8');
+    fs.writeFileSync(path.join(wsDir, '.env'), 'SECRET_TOKEN=super-secret-value\n', 'utf8');
+
+    // 1. Lazy resolveModelProfile: skipped on first read, invoked on duplicate read
+    let profileCalls = 0;
+    const lazyProfile = () => {
+      profileCalls += 1;
+      return { family: 'neon', tier: 'high', contextTokens: 1_000_000 };
+    };
+    const first = checkAndRecordRead({
+      filePath: sampleFile,
+      workspaceRoot: wsDir,
+      startLine: 1,
+      endLine: 30,
+      conversationId: 'wave2-lazy-convo',
+      stepIdx: 1,
+      resolveModelProfile: lazyProfile,
+    });
+    assert.equal(first.allow, true);
+    assert.equal(profileCalls, 0, 'First read must not eagerly resolve model profile');
+
+    const second = checkAndRecordRead({
+      filePath: sampleFile,
+      workspaceRoot: wsDir,
+      startLine: 1,
+      endLine: 30,
+      conversationId: 'wave2-lazy-convo',
+      stepIdx: 2,
+      resolveModelProfile: lazyProfile,
+    });
+    assert.equal(second.allow, false, 'Duplicate read must still be blocked');
+    assert.ok(profileCalls >= 1, 'Duplicate read must lazily resolve model profile');
+
+    // 2. handlePreToolUse(read_file) stamps workflowParentCheckedAt & preserves fail-closed .env deny
+    const convoId = 'wave2-pretool-hotpath';
+    const allowRes = await handlePreToolUse(
+      {
+        conversationId: convoId,
+        workspacePath: wsDir,
+        toolCall: { name: 'read_file', arguments: { Path: sampleFile, StartLine: 1, EndLine: 20 } },
+      },
+      { securityGuard: true, readDedup: true }
+    );
+    assert.equal(allowRes.decision, 'allow');
+
+    const tpFile = path.join(tmpDir, 'task-progress.json');
+    assert.ok(fs.existsSync(tpFile), 'task-progress.json must be written');
+    const tpDoc = JSON.parse(fs.readFileSync(tpFile, 'utf8'));
+    assert.ok(
+      Number(tpDoc?.chats?.[convoId]?.workflowParentCheckedAt || 0) > 0,
+      'Normal chat must persist workflowParentCheckedAt to avoid rescanning brain/ on every PreToolUse'
+    );
+
+    const denyEnvRes = await handlePreToolUse(
+      {
+        conversationId: convoId,
+        workspacePath: wsDir,
+        toolCall: { name: 'read_file', arguments: { Path: path.join(wsDir, '.env'), StartLine: 1, EndLine: 10 } },
+      },
+      { securityGuard: true, readDedup: true }
+    );
+    assert.equal(denyEnvRes.decision, 'deny', 'Fail-closed Security Guard must still deny read_file on .env');
+    assert.match(String(denyEnvRes.reason || ''), /Security Guard/i);
+  } finally {
+    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCache;
+    safeRmDir(wsDir);
+    safeRmDir(tmpDir);
+  }
+});
+

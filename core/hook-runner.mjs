@@ -3677,7 +3677,6 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
     const reqEndLine = capInfo.shouldCap ? SMART_READ_CAP_END_LINE : Number(args.EndLine || 999999);
     if (state.readDedup !== false && filePath && readDedup?.checkAndRecordRead) {
       try {
-        const activeProfile = resolvePreToolModelProfile();
         const rd = readDedup.checkAndRecordRead({
           filePath: absPath || filePath,
           workspaceRoot: wsPath,
@@ -3686,7 +3685,7 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
           byteOffset: Number(args.ByteOffset || 0),
           conversationId: swarmCtx?.isolationKey || payload.conversationId || 'default',
           stepIdx: Number(payload.stepIdx || 0),
-          modelProfile: activeProfile,
+          resolveModelProfile: resolvePreToolModelProfile,
           transcriptPath: payload.transcriptPath || '',
         });
         if (rd && rd.allow === false) {

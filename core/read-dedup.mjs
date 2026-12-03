@@ -253,6 +253,7 @@ export function checkAndRecordRead(opts = {}) {
     conversationId = 'default',
     stepIdx = 0,
     modelProfile = null,
+    resolveModelProfile = null,
     transcriptPath = ''
   } = opts && typeof opts === 'object' ? opts : {};
   if (!filePath || typeof filePath !== 'string') {
@@ -320,30 +321,44 @@ export function checkAndRecordRead(opts = {}) {
     Number(compState?.resetTimestamps?.[convoKey] || 0),
     Number(compState?.resetTimestamps?.[baseConvoKey] || 0)
   );
-  const tailResetTs = transcriptPath ? peekTranscriptCompactionTailTs(transcriptPath) : 0;
-  const effectiveResetTs = Math.max(stateResetTs, tailResetTs);
-
-  const activeProfile = modelProfile || peekActiveModelFromTranscript(transcriptPath || '', baseConvoKey === 'default' ? '' : baseConvoKey);
-  const dedupPolicy = resolveReadDedupPolicy(activeProfile);
-  const activeWindowMs = dedupPolicy.activeWindowMs || ACTIVE_WINDOW_MS;
-  const maxStepGap = dedupPolicy.maxStepGap || 18;
+  let _dedupCtx = null;
+  const getDedupContext = () => {
+    if (_dedupCtx) return _dedupCtx;
+    const tailResetTs = transcriptPath ? peekTranscriptCompactionTailTs(transcriptPath) : 0;
+    const effectiveResetTs = Math.max(stateResetTs, tailResetTs);
+    const resolvedProfile =
+      modelProfile ||
+      (typeof resolveModelProfile === 'function' ? resolveModelProfile() : null) ||
+      peekActiveModelFromTranscript(transcriptPath || '', baseConvoKey === 'default' ? '' : baseConvoKey);
+    const dedupPolicy = resolveReadDedupPolicy(resolvedProfile);
+    _dedupCtx = {
+      effectiveResetTs,
+      activeWindowMs: dedupPolicy.activeWindowMs || ACTIVE_WINDOW_MS,
+      maxStepGap: dedupPolicy.maxStepGap || 18,
+    };
+    return _dedupCtx;
+  };
 
   // For files > IDE_MAX_READ_BYTES, only allow meta fast-path when the request is confirmed to hit
   // the duplicate-block path; otherwise run the slow path so effEnd reflects the 46KB byte cap.
-  const preWithinTtl = Boolean(preEntry) && (curTime - (preEntry.ts || 0)) <= TTL_MS;
-  const preWithinTimeWindow = Boolean(preEntry) && (curTime - (preEntry.ts || 0)) <= activeWindowMs;
-  const preWithinStepWindow = curStep === 0 || (curStep - (preEntry?.stepIdx || 0)) <= maxStepGap;
-  const preAfterCompactionReset = effectiveResetTs > 0 && (preEntry?.ts || 0) <= effectiveResetTs;
-  const preSameCompactionEpoch = (preEntry?.compactionEpoch ?? compactionEpoch) === compactionEpoch;
-  const preIsSameStepHookEcho = curStep === 0 && (preEntry?.stepIdx || 0) === 0 && (curTime - (preEntry?.ts || 0)) < 500;
-  const preConfirmedDuplicateBlock =
-    preWithinTtl &&
-    preWithinTimeWindow &&
-    preWithinStepWindow &&
-    !preAfterCompactionReset &&
-    preSameCompactionEpoch &&
-    preEntry.blockedOnce !== true &&
-    !preIsSameStepHookEcho;
+  let preConfirmedDuplicateBlock = false;
+  if (preEntry) {
+    const preCtx = getDedupContext();
+    const preWithinTtl = (curTime - (preEntry.ts || 0)) <= TTL_MS;
+    const preWithinTimeWindow = (curTime - (preEntry.ts || 0)) <= preCtx.activeWindowMs;
+    const preWithinStepWindow = curStep === 0 || (curStep - (preEntry.stepIdx || 0)) <= preCtx.maxStepGap;
+    const preAfterCompactionReset = preCtx.effectiveResetTs > 0 && (preEntry.ts || 0) <= preCtx.effectiveResetTs;
+    const preSameCompactionEpoch = (preEntry.compactionEpoch ?? compactionEpoch) === compactionEpoch;
+    const preIsSameStepHookEcho = curStep === 0 && (preEntry.stepIdx || 0) === 0 && (curTime - (preEntry.ts || 0)) < 500;
+    preConfirmedDuplicateBlock =
+      preWithinTtl &&
+      preWithinTimeWindow &&
+      preWithinStepWindow &&
+      !preAfterCompactionReset &&
+      preSameCompactionEpoch &&
+      preEntry.blockedOnce !== true &&
+      !preIsSameStepHookEcho;
+  }
 
   let sha1 = '';
   let totalLines = 0;
@@ -458,10 +473,11 @@ export function checkAndRecordRead(opts = {}) {
         (e) => e.convoKey === convoKey && e.normPath === normPath
       );
       const entry = existingIdx >= 0 ? entries[existingIdx] : null;
+      const entryCtx = entry ? getDedupContext() : null;
 
-      const withinTimeWindow = Boolean(entry) && (curTime - (entry.ts || 0)) <= activeWindowMs;
-      const withinStepWindow = curStep === 0 || (curStep - (entry?.stepIdx || 0)) <= maxStepGap;
-      const afterCompactionReset = effectiveResetTs > 0 && (entry?.ts || 0) <= effectiveResetTs;
+      const withinTimeWindow = Boolean(entry) && (curTime - (entry.ts || 0)) <= entryCtx.activeWindowMs;
+      const withinStepWindow = Boolean(entry) && (curStep === 0 || (curStep - (entry.stepIdx || 0)) <= entryCtx.maxStepGap);
+      const afterCompactionReset = Boolean(entry) && entryCtx.effectiveResetTs > 0 && (entry.ts || 0) <= entryCtx.effectiveResetTs;
       const sameCompactionEpoch = (entry?.compactionEpoch ?? compactionEpoch) === compactionEpoch;
       const isFreshEntry =
         Boolean(entry) &&

@@ -25,6 +25,7 @@ const STALE_NON_POST_TOOL_MS = 15 * 1000;
 const POST_TOOL_HOOK_TOOLS = new Set(['edit_file', 'write_file', 'run_command']);
 const AUTO_DISCOVER_RECENCY_MS = 3 * 60 * 1000;
 const WORKFLOW_PARENT_SCAN_WINDOW_MS = 12 * 60 * 60 * 1000;
+const BRAIN_WORKFLOW_SCAN_TTL_MS = 30 * 1000;
 const REGISTRY_TTL_MS = 2 * 60 * 60 * 1000;
 export const DEFAULT_COMPLETED_HOLD_MS = 2800;
 export const STALE_BG_TASK_TTL_MS = 10 * 60 * 1000;
@@ -1044,6 +1045,7 @@ function refreshWorkflowParentRolesInChatsMap(
     alreadyScannedCids = null,
     now = Date.now(),
     hostBootAt = 0,
+    state = null,
   } = {}
 ) {
   let mutated = false;
@@ -1109,44 +1111,118 @@ function refreshWorkflowParentRolesInChatsMap(
       unmatchedTargets.add(tCid);
     }
   }
+  const isExplicitBrainDirs = Array.isArray(brainDirs) && brainDirs.length > 0;
   const canScanBrain = Array.isArray(brainDirs)
     ? brainDirs.length > 0
     : !process.env.NODE_TEST_CONTEXT;
   if (unmatchedTargets.size > 0 && canScanBrain) {
-    const scanRoots = Array.isArray(brainDirs) && brainDirs.length > 0
+    const scanRoots = isExplicitBrainDirs
       ? brainDirs
       : ['antigravity', 'antigravity-ide', 'antigravity-cli'].map((d) => join(homedir(), '.gemini', d, 'brain'));
-    for (const bRoot of scanRoots) {
-      if (!existsSync(bRoot)) continue;
-      let entries = [];
-      try {
-        entries = readdirSync(bRoot, { withFileTypes: true });
-      } catch {
-        continue;
+
+    const inspectCandidateParent = (parentCid, pPath) => {
+      if (!parentCid || parentCid === 'default' || checkedParents.has(parentCid) || targets.has(parentCid)) return;
+      if (!existsSync(pPath)) return;
+      checkedParents.add(parentCid);
+      const wfInfo = inspectWorkflowTaskLogs(pPath);
+      if (!wfInfo.hasWorkflowLogs) return;
+      if (hostBootAt > 0 && wfInfo.latestWorkflowMtimeMs > 0 && wfInfo.latestWorkflowMtimeMs < hostBootAt) return;
+      const hitsTarget = Object.keys(wfInfo.rolesByCid || {}).some((k) => unmatchedTargets.has(normalizeConversationId(k)));
+      if (!hitsTarget) return;
+      if (mergeRolesIntoParent(parentCid, pPath, wfInfo.rolesByCid)) {
+        mutated = true;
       }
-      for (const d of entries) {
-        if (!d.isDirectory()) continue;
-        const parentCid = normalizeConversationId(d.name);
-        if (!parentCid || parentCid === 'default' || checkedParents.has(parentCid) || targets.has(parentCid)) continue;
-        const tasksDir = join(bRoot, d.name, '.system_generated', 'tasks');
-        if (!existsSync(tasksDir)) continue;
-        const pPath = join(bRoot, d.name, '.system_generated', 'logs', 'transcript.jsonl');
-        if (!existsSync(pPath)) continue;
-        checkedParents.add(parentCid);
-        const wfInfo = inspectWorkflowTaskLogs(pPath);
-        if (!wfInfo.hasWorkflowLogs) continue;
-        if (hostBootAt > 0 && wfInfo.latestWorkflowMtimeMs > 0 && wfInfo.latestWorkflowMtimeMs < hostBootAt) continue;
-        const hitsTarget = Object.keys(wfInfo.rolesByCid || {}).some((k) => unmatchedTargets.has(normalizeConversationId(k)));
-        if (!hitsTarget) continue;
-        if (mergeRolesIntoParent(parentCid, pPath, wfInfo.rolesByCid)) {
-          mutated = true;
+      for (const k of Object.keys(wfInfo.rolesByCid || {})) {
+        unmatchedTargets.delete(normalizeConversationId(k));
+      }
+    };
+
+    if (!isExplicitBrainDirs) {
+      const currentRootMtimes = {};
+      for (const bRoot of scanRoots) {
+        try {
+          currentRootMtimes[bRoot] = statSync(bRoot).mtimeMs || 0;
+        } catch {
+          currentRootMtimes[bRoot] = 0;
         }
-        for (const k of Object.keys(wfInfo.rolesByCid || {})) {
-          unmatchedTargets.delete(normalizeConversationId(k));
+      }
+      const prevScan = state && typeof state.brainWorkflowScan === 'object' ? state.brainWorkflowScan : null;
+      const rootsUnchanged = Boolean(
+        prevScan &&
+        Number(prevScan.checkedAt || 0) > 0 &&
+        (now - Number(prevScan.checkedAt || 0)) < BRAIN_WORKFLOW_SCAN_TTL_MS &&
+        scanRoots.every((r) => Number(prevScan.rootMtimes?.[r] || 0) === Number(currentRootMtimes[r] || 0))
+      );
+
+      if (rootsUnchanged) {
+        const cachedParents = Array.isArray(prevScan.recentTaskParents) ? prevScan.recentTaskParents : [];
+        for (const item of cachedParents) {
+          if (!item || !item.parentCid || !item.pPath) continue;
+          inspectCandidateParent(item.parentCid, item.pPath);
+          if (unmatchedTargets.size === 0) break;
+        }
+      } else {
+        const tasksCutoff = hostBootAt > 0 ? hostBootAt : (now - WORKFLOW_PARENT_SCAN_WINDOW_MS);
+        const recentTaskParents = [];
+        for (const bRoot of scanRoots) {
+          if (!currentRootMtimes[bRoot]) continue;
+          let entries = [];
+          try {
+            entries = readdirSync(bRoot, { withFileTypes: true });
+          } catch {
+            continue;
+          }
+          for (const d of entries) {
+            if (!d.isDirectory()) continue;
+            const parentCid = normalizeConversationId(d.name);
+            if (!parentCid || parentCid === 'default' || checkedParents.has(parentCid) || targets.has(parentCid)) continue;
+            const tasksDir = join(bRoot, d.name, '.system_generated', 'tasks');
+            let tasksStat = null;
+            try {
+              tasksStat = statSync(tasksDir);
+            } catch {
+              continue;
+            }
+            if ((tasksStat.mtimeMs || 0) < tasksCutoff) continue;
+            const pPath = join(bRoot, d.name, '.system_generated', 'logs', 'transcript.jsonl');
+            if (!existsSync(pPath)) continue;
+            if (recentTaskParents.length < 32) {
+              recentTaskParents.push({ parentCid, pPath });
+            }
+            if (unmatchedTargets.size > 0) {
+              inspectCandidateParent(parentCid, pPath);
+            }
+          }
+        }
+        if (state && typeof state === 'object') {
+          state.brainWorkflowScan = {
+            checkedAt: now,
+            rootMtimes: currentRootMtimes,
+            recentTaskParents,
+          };
+        }
+      }
+    } else {
+      for (const bRoot of scanRoots) {
+        if (!existsSync(bRoot)) continue;
+        let entries = [];
+        try {
+          entries = readdirSync(bRoot, { withFileTypes: true });
+        } catch {
+          continue;
+        }
+        for (const d of entries) {
+          if (!d.isDirectory()) continue;
+          const parentCid = normalizeConversationId(d.name);
+          if (!parentCid || parentCid === 'default' || checkedParents.has(parentCid) || targets.has(parentCid)) continue;
+          const tasksDir = join(bRoot, d.name, '.system_generated', 'tasks');
+          if (!existsSync(tasksDir)) continue;
+          const pPath = join(bRoot, d.name, '.system_generated', 'logs', 'transcript.jsonl');
+          inspectCandidateParent(parentCid, pPath);
+          if (unmatchedTargets.size === 0) break;
         }
         if (unmatchedTargets.size === 0) break;
       }
-      if (unmatchedTargets.size === 0) break;
     }
   }
 
@@ -2373,6 +2449,7 @@ export function getTaskProgressSnapshot(opts = {}) {
       targetSubCids: activeTopLevelCids,
       now,
       hostBootAt,
+      state,
     })
   ) {
     dirty = true;
@@ -2589,7 +2666,7 @@ export function initTaskProgressFromPrompt({
     const wtInit = parseAntigravityWorktreePath(cleanWs || existingChat?.workspaceRoot || '');
     let spawnedParent = findSpawnedParentInChatsMap(chatsMap, cid);
     if (!subMeta.isSubagent && !wtInit?.parentCid && !existingChat?.isSubagent && !spawnedParent) {
-      if (refreshWorkflowParentRolesInChatsMap(chatsMap, { brainDirs, targetSubCids: [cid], now, hostBootAt: Number(state.hostBootAt || 0) })) {
+      if (refreshWorkflowParentRolesInChatsMap(chatsMap, { brainDirs, targetSubCids: [cid], now, hostBootAt: Number(state.hostBootAt || 0), state })) {
         spawnedParent = findSpawnedParentInChatsMap(chatsMap, cid);
       }
     }
@@ -2731,6 +2808,7 @@ export function initTaskProgressFromPrompt({
         steps: syncStepsArray(nextSteps, resumedStep, 'running'),
         inFlightTool: false,
         inFlightToolName: '',
+        workflowParentCheckedAt: Number(existingChat?.workflowParentCheckedAt || 0) || now,
         completedAt: 0,
         updatedAt: now,
       };
@@ -2835,6 +2913,7 @@ export function initTaskProgressFromPrompt({
       editedFilesCount: 0,
       completedAt: 0,
       promptPreview: String(userPrompt || '').trim().slice(0, 120),
+      workflowParentCheckedAt: Number(existingChat?.workflowParentCheckedAt || 0) || now,
       startedAt: existingChat?.startedAt || resolveTranscriptBirthMs(resolvedTranscript, now),
       updatedAt: now,
     };
@@ -2892,8 +2971,15 @@ export function advanceTaskProgressOnPreTool({
     const wtPre = parseAntigravityWorktreePath(cleanWs || chatsMap[cid]?.workspaceRoot || '');
     let spawnedParent = findSpawnedParentInChatsMap(chatsMap, cid);
     const isSwarmWorker = swarmRole === 'swarm_worker' || subMeta.agentKind === 'swarm_worker' || Boolean(wtPre?.parentCid);
-    if (!isSubagent && !isSwarmWorker && !subMeta.isSubagent && !chatsMap[cid]?.isSubagent && !spawnedParent) {
-      if (refreshWorkflowParentRolesInChatsMap(chatsMap, { brainDirs, targetSubCids: [cid], now, hostBootAt: Number(state.hostBootAt || 0) })) {
+    if (
+      !isSubagent &&
+      !isSwarmWorker &&
+      !subMeta.isSubagent &&
+      !chatsMap[cid]?.isSubagent &&
+      !spawnedParent &&
+      (Array.isArray(brainDirs) || !chatsMap[cid]?.workflowParentCheckedAt)
+    ) {
+      if (refreshWorkflowParentRolesInChatsMap(chatsMap, { brainDirs, targetSubCids: [cid], now, hostBootAt: Number(state.hostBootAt || 0), state })) {
         spawnedParent = findSpawnedParentInChatsMap(chatsMap, cid);
       }
     }
@@ -3544,6 +3630,7 @@ export function advanceTaskProgressOnPreTool({
       bgInFlight: false,
       lastPreToolAt: now,
       toolOpsCount: ops,
+      workflowParentCheckedAt: Number(chat.workflowParentCheckedAt || 0) || now,
       completedAt: 0,
       updatedAt: now,
     };
