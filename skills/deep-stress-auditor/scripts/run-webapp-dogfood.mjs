@@ -41,6 +41,22 @@ function hasHiddenHtmlAttr(attrs = '') {
   return false;
 }
 
+function hasDisabledHtmlAttr(attrs = '') {
+  const attrRe = /([A-Za-z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  let am;
+  while ((am = attrRe.exec(String(attrs || ''))) !== null) {
+    const name = am[1].toLowerCase();
+    const val = am[2] ?? am[3] ?? am[4];
+    if (name === 'disabled') {
+      return true;
+    }
+    if (name === 'aria-disabled' && String(val ?? '').trim().toLowerCase() === 'true') {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function readResponseTextBounded(resp, maxBytes = 2 * 1024 * 1024) {
   if (resp?.body && typeof resp.body.getReader === 'function') {
     const reader = resp.body.getReader();
@@ -139,7 +155,7 @@ export function detectAgentBrowserCli(spawnSyncImpl = spawnSync) {
       timeout: 1500,
       encoding: 'utf8',
     });
-    if (res.status === 0) {
+    if (res?.status === 0) {
       return { installed: true, version: String(res.stdout || '').trim().slice(0, 80) };
     }
   } catch {}
@@ -217,13 +233,22 @@ export function extractCompactInteractiveRefTree(html = '') {
     let inner = '';
     if (tag !== 'input' && !attrs.trimEnd().endsWith('/')) {
       const afterOpen = openTagRe.lastIndex;
-      const closeRe = new RegExp(`</${tag}\\s*>`, 'i');
       const closeSlice = cleanHtml.slice(afterOpen, afterOpen + 800);
-      const closeMatch = closeRe.exec(closeSlice);
-      if (closeMatch) {
-        inner = closeSlice.slice(0, closeMatch.index);
-        if (tag !== 'div' && tag !== 'span') {
-          openTagRe.lastIndex = afterOpen + closeMatch.index + closeMatch[0].length;
+      const tokenRe = new RegExp(`<(?:(/)${tag}\\s*>|${tag}(?=[\\s/>])([^>]{0,1200})>)`, 'gi');
+      let depth = 1;
+      let tm;
+      while ((tm = tokenRe.exec(closeSlice)) !== null) {
+        if (tm[1]) {
+          depth--;
+          if (depth === 0) {
+            inner = closeSlice.slice(0, tm.index);
+            if (tag !== 'div' && tag !== 'span') {
+              openTagRe.lastIndex = afterOpen + tm.index + tm[0].length;
+            }
+            break;
+          }
+        } else if (!String(tm[2] || '').trimEnd().endsWith('/')) {
+          depth++;
         }
       }
     }
@@ -233,7 +258,7 @@ export function extractCompactInteractiveRefTree(html = '') {
     const titleAttr = readHtmlAttr(attrs, 'title');
     const placeholderAttr = readHtmlAttr(attrs, 'placeholder');
     const valueAttr = readHtmlAttr(attrs, 'value');
-    const disabled = /\bdisabled\b/i.test(attrs);
+    const disabled = hasDisabledHtmlAttr(attrs);
     const textLabel = stripTagsAndSpaces(inner);
     let labelFromElement = id ? (labelForMap.get(id) || '') : '';
     if (!labelFromElement && (tag === 'input' || tag === 'select' || tag === 'textarea')) {
@@ -325,12 +350,14 @@ export function diffInteractiveSnapshots(beforeRefs = [], afterRefs = []) {
   const removed = [];
   const changed = [];
 
+  const labelOf = (r) => String(r?.label ?? r?.name ?? '');
+
   for (const [k, after] of afterMap.entries()) {
     const before = beforeMap.get(k);
     if (!before) {
       added.push(after);
     } else if (
-      before.label !== after.label ||
+      labelOf(before) !== labelOf(after) ||
       Boolean(before.disabled) !== Boolean(after.disabled) ||
       (before.href || '') !== (after.href || '')
     ) {
@@ -429,8 +456,12 @@ export function isAllowedDogfoodUrl(raw = '') {
       h.endsWith('.metadata.goog') ||
       h === 'metadata' ||
       h === 'instance-data' ||
+      h === 'instance-data.ec2.internal' ||
+      h.endsWith('.instance-data.ec2.internal') ||
       h === 'metadata.azure.com' ||
+      h.endsWith('.metadata.azure.com') ||
       h === 'metadata.tencentyun.com' ||
+      h.endsWith('.metadata.tencentyun.com') ||
       h === 'fd00:ec2::254' ||
       h === '::' ||
       /^(?:0+:){7}0+$/.test(h) ||
@@ -484,50 +515,52 @@ export async function runWebappDogfoodAudit(opts = {}) {
   let engine = 'builtin-static-dom';
   let refs = [];
   const issues = [];
+  let agentBrowserError = null;
 
   if (isUrl && useAgentBrowser) {
     const cli = detectAgentBrowserCli(spawnSyncImpl);
     if (cli.installed) {
+      if (typeof fetchImpl !== 'function') {
+        return { ok: false, error: 'fetch_unavailable', engine: 'none', interactiveCount: 0, refs: [], issues: [] };
+      }
       let targetForBrowser = rawTarget;
-      if (typeof fetchImpl === 'function') {
-        try {
-          let curUrl = rawTarget;
-          for (let hop = 0; hop <= 3; hop++) {
+      try {
+        let curUrl = rawTarget;
+        for (let hop = 0; hop <= 3; hop++) {
+          if (!isAllowedDogfoodUrl(curUrl)) {
+            return { ok: false, error: 'blocked_target_url', engine: 'none', interactiveCount: 0, refs: [], issues: [] };
+          }
+          const probeResp = await fetchImpl(curUrl, { redirect: 'manual', signal: AbortSignal.timeout(3000) });
+          const probeStatus = Number(probeResp?.status ?? (probeResp?.ok ? 200 : 0));
+          if (probeStatus >= 300 && probeStatus < 400) {
+            const loc = probeResp?.headers?.get?.('location') || '';
+            await probeResp?.body?.cancel?.().catch(() => {});
+            if (!loc || hop >= 3) {
+              return { ok: false, error: 'redirect_blocked', engine: 'none', interactiveCount: 0, refs: [], issues: [] };
+            }
+            curUrl = new URL(loc, curUrl).href;
             if (!isAllowedDogfoodUrl(curUrl)) {
               return { ok: false, error: 'blocked_target_url', engine: 'none', interactiveCount: 0, refs: [], issues: [] };
             }
-            const probeResp = await fetchImpl(curUrl, { redirect: 'manual', signal: AbortSignal.timeout(3000) });
-            const probeStatus = Number(probeResp?.status ?? (probeResp?.ok ? 200 : 0));
-            if (probeStatus >= 300 && probeStatus < 400) {
-              const loc = probeResp?.headers?.get?.('location') || '';
-              await probeResp?.body?.cancel?.().catch(() => {});
-              if (!loc || hop >= 3) {
-                return { ok: false, error: 'redirect_blocked', engine: 'none', interactiveCount: 0, refs: [], issues: [] };
-              }
-              curUrl = new URL(loc, curUrl).href;
-              if (!isAllowedDogfoodUrl(curUrl)) {
-                return { ok: false, error: 'blocked_target_url', engine: 'none', interactiveCount: 0, refs: [], issues: [] };
-              }
-              continue;
-            }
-            await probeResp?.body?.cancel?.().catch(() => {});
-            if (probeResp?.url && !isAllowedDogfoodUrl(String(probeResp.url))) {
-              return { ok: false, error: 'blocked_target_url', engine: 'none', interactiveCount: 0, refs: [], issues: [] };
-            }
-            targetForBrowser = curUrl;
-            break;
+            continue;
           }
-        } catch (err) {
-          return {
-            ok: false,
-            error: 'redirect_probe_failed',
-            detail: String(err?.message || err),
-            engine: 'none',
-            interactiveCount: 0,
-            refs: [],
-            issues: [],
-          };
+          await probeResp?.body?.cancel?.().catch(() => {});
+          if (probeResp?.url && !isAllowedDogfoodUrl(String(probeResp.url))) {
+            return { ok: false, error: 'blocked_target_url', engine: 'none', interactiveCount: 0, refs: [], issues: [] };
+          }
+          targetForBrowser = curUrl;
+          break;
         }
+      } catch (err) {
+        return {
+          ok: false,
+          error: 'redirect_probe_failed',
+          detail: String(err?.message || err),
+          engine: 'none',
+          interactiveCount: 0,
+          refs: [],
+          issues: [],
+        };
       }
 
       const safeSession = (sessionName || `dogfood-${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 48);
@@ -537,17 +570,43 @@ export async function runWebappDogfoodAudit(opts = {}) {
           timeout: 12000,
           encoding: 'utf8',
         });
-        if (openRes.status === 0) {
+        if (openRes?.status === 0) {
           engine = 'agent-browser';
           const snapRes = runAgentBrowserCli(spawnSyncImpl, ['--session', safeSession, 'snapshot', '-i', '--json'], {
             windowsHide: true,
             timeout: 8000,
             encoding: 'utf8',
           });
-          if (snapRes.status === 0 && String(snapRes.stdout || '').trim()) {
+          if (snapRes?.status === 0 && String(snapRes?.stdout || '').trim()) {
             try {
               const parsed = JSON.parse(snapRes.stdout);
-              refs = Array.isArray(parsed?.refs) ? parsed.refs : (Array.isArray(parsed) ? parsed : []);
+              const hasErrorEnvelope = Boolean(
+                parsed && typeof parsed === 'object' && !Array.isArray(parsed) && (parsed.ok === false || parsed.error)
+              );
+              const rawRefs = Array.isArray(parsed)
+                ? parsed
+                : (parsed && typeof parsed === 'object' && Array.isArray(parsed.refs) ? parsed.refs : null);
+              if (hasErrorEnvelope || !rawRefs) {
+                const rawErr = parsed?.error;
+                const errText =
+                  typeof rawErr === 'object' && rawErr !== null
+                    ? (rawErr.message || JSON.stringify(rawErr))
+                    : rawErr;
+                const errReason = hasErrorEnvelope
+                  ? String(errText || 'ok:false error envelope')
+                  : 'missing refs array in JSON payload';
+                issues.push({
+                  severity: 'high',
+                  ruleId: 'agent-browser-snapshot-failed',
+                  detail: `Invalid agent-browser snapshot payload: ${errReason}`,
+                });
+              } else {
+                refs = rawRefs.map((r) =>
+                  r && typeof r === 'object' && !Array.isArray(r) && r.label == null && r.name != null
+                    ? { ...r, label: String(r.name) }
+                    : r
+                );
+              }
             } catch (parseErr) {
               issues.push({
                 severity: 'high',
@@ -559,7 +618,7 @@ export async function runWebappDogfoodAudit(opts = {}) {
             issues.push({
               severity: 'high',
               ruleId: 'agent-browser-snapshot-failed',
-              detail: `agent-browser snapshot failed (status=${snapRes.status ?? 'null'})`,
+              detail: `agent-browser snapshot failed (status=${snapRes?.status ?? 'null'})`,
             });
           }
           const errRes = runAgentBrowserCli(spawnSyncImpl, ['--session', safeSession, 'errors'], {
@@ -567,7 +626,7 @@ export async function runWebappDogfoodAudit(opts = {}) {
             timeout: 5000,
             encoding: 'utf8',
           });
-          if (errRes.status === 0 && String(errRes.stdout || '').trim()) {
+          if (errRes?.status === 0 && String(errRes?.stdout || '').trim()) {
             issues.push({
               severity: 'high',
               ruleId: 'browser-runtime-errors',
@@ -575,6 +634,16 @@ export async function runWebappDogfoodAudit(opts = {}) {
             });
           }
         }
+      } catch (spawnErr) {
+        const msg = String(spawnErr?.message || spawnErr);
+        const alreadyOpened = engine === 'agent-browser';
+        engine = 'agent-browser';
+        agentBrowserError = msg;
+        issues.push({
+          severity: 'high',
+          ruleId: alreadyOpened ? 'agent-browser-snapshot-failed' : 'agent-browser-exec-failed',
+          detail: `agent-browser execution failed: ${msg}`,
+        });
       } finally {
         try {
           runAgentBrowserCli(spawnSyncImpl, ['--session', safeSession, 'close'], { windowsHide: true, timeout: 3000 });
@@ -702,6 +771,7 @@ export async function runWebappDogfoodAudit(opts = {}) {
 
   return {
     ok: issues.every((i) => i.severity !== 'high'),
+    ...(agentBrowserError ? { error: 'agent_browser_exec_failed', detail: agentBrowserError } : {}),
     engine,
     target: rawTarget,
     interactiveCount: refs.length,
