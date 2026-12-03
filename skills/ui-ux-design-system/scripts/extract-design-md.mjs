@@ -84,13 +84,178 @@ function hexLuminance(hex = '') {
   return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
 }
 
+const DEFAULT_MAX_FILE_BYTES = 512 * 1024;
+const ROOT_SINGLE_TOKEN_RE = /^(?::root|html|body|\.dark|\[data-theme(?:=[^\]]*)?\])(?:$|[.#:\[])/i;
+const CSS_VAR_DECL_RE = /(?:^|[;{])\s*(--[a-zA-Z0-9_-]+)\s*:\s*([^;\n}]+)/g;
+
+function readFileBoundedUtf8(filePath, maxBytes = DEFAULT_MAX_FILE_BYTES) {
+  const st = fs.statSync(filePath);
+  if (!st.isFile() || st.size <= 0) return '';
+  if (st.size <= maxBytes) {
+    return fs.readFileSync(filePath, 'utf8');
+  }
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(maxBytes);
+    const bytesRead = fs.readSync(fd, buf, 0, maxBytes, 0);
+    return buf.subarray(0, bytesRead).toString('utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function stripCssComments(text) {
+  let out = '';
+  let i = 0;
+  while (i < text.length) {
+    const open = text.indexOf('/*', i);
+    if (open === -1) {
+      out += text.slice(i);
+      break;
+    }
+    const close = text.indexOf('*/', open + 2);
+    if (close === -1) {
+      out += text.slice(i);
+      break;
+    }
+    out += text.slice(i, open) + ' ';
+    i = close + 2;
+  }
+  return out;
+}
+
+function isRootThemeSelector(rawSelector = '') {
+  let cleaned = String(rawSelector || '').trim();
+  const styleIdx = cleaned.toLowerCase().lastIndexOf('<style');
+  if (styleIdx !== -1) {
+    const gtIdx = cleaned.indexOf('>', styleIdx);
+    if (gtIdx !== -1) cleaned = cleaned.slice(gtIdx + 1).trim();
+  }
+  const backtickIdx = cleaned.lastIndexOf('`');
+  if (backtickIdx !== -1) {
+    cleaned = cleaned.slice(backtickIdx + 1).trim();
+  }
+  if (!cleaned) return false;
+  if (/^@theme(?:\s+inline)?$/i.test(cleaned)) return true;
+  const parts = cleaned.split(',');
+  for (const rawPart of parts) {
+    const part = rawPart.trim();
+    if (!part) continue;
+    const tokens = part.split(/[\s>+~]+/).filter(Boolean);
+    if (tokens.length > 0 && tokens.every((tok) => ROOT_SINGLE_TOKEN_RE.test(tok))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractCssBlocksLinear(text) {
+  const blocks = [];
+  const stack = [];
+  let stmtStart = 0;
+  let quote = '';
+  let bracketDepth = 0;
+  const n = text.length;
+
+  for (let i = 0; i < n; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < n) {
+        i++;
+        continue;
+      }
+      if (ch === quote || ch === '\n' || ch === '\r') {
+        quote = '';
+      }
+      continue;
+    }
+    if (ch === '[') {
+      bracketDepth++;
+      continue;
+    }
+    if (ch === ']') {
+      if (bracketDepth > 0) bracketDepth--;
+      continue;
+    }
+    if (ch === '\n' || ch === '\r') {
+      bracketDepth = 0;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      if (stack.length > 0 || bracketDepth > 0) {
+        quote = ch;
+      }
+      continue;
+    }
+    if (ch === ';') {
+      bracketDepth = 0;
+      if (stack.length === 0) {
+        stmtStart = i + 1;
+      }
+      continue;
+    }
+    if (ch === '{') {
+      bracketDepth = 0;
+      if (stack.length > 0) {
+        const parent = stack[stack.length - 1];
+        const rawSeg = text.slice(parent.partStart, i);
+        const lastSemi = rawSeg.lastIndexOf(';');
+        const selectorRaw = lastSemi >= 0 ? rawSeg.slice(lastSemi + 1) : rawSeg;
+        if (lastSemi >= 0) {
+          parent.declParts.push(rawSeg.slice(0, lastSemi + 1));
+        }
+        stack.push({ selector: selectorRaw.trim(), declParts: [], partStart: i + 1 });
+      } else {
+        const selStart = Math.max(stmtStart, i - 512);
+        const selectorRaw = text.slice(selStart, i);
+        stack.push({ selector: selectorRaw.trim(), declParts: [], partStart: i + 1 });
+      }
+      continue;
+    }
+    if (ch === '}') {
+      bracketDepth = 0;
+      if (stack.length > 0) {
+        const frame = stack.pop();
+        frame.declParts.push(text.slice(frame.partStart, i));
+        const body = frame.declParts.join(';');
+        if (body.trim()) {
+          blocks.push({ selector: frame.selector, body });
+        }
+        if (stack.length > 0) {
+          stack[stack.length - 1].partStart = i + 1;
+        } else {
+          stmtStart = i + 1;
+        }
+      } else {
+        stmtStart = i + 1;
+      }
+    }
+  }
+  return blocks;
+}
+
+function collectCustomPropertiesFromBody(body, cssVars, { skipVarRef = false, maxVars = Infinity } = {}) {
+  CSS_VAR_DECL_RE.lastIndex = 0;
+  let m;
+  while ((m = CSS_VAR_DECL_RE.exec(body)) !== null && cssVars.size < maxVars) {
+    const key = m[1].trim();
+    const val = m[2].trim();
+    if (!val) continue;
+    if (skipVarRef && val.startsWith('var(')) continue;
+    if (!cssVars.has(key)) cssVars.set(key, val);
+  }
+}
+
 /**
  * Extracts CSS variables, recurring hex colors, font families, radii, and easings from workspace styles.
  * @param {string} [targetDir=process.cwd()]
- * @param {{ maxFiles?: number }} [options={}]
+ * @param {{ maxFiles?: number, maxFileBytes?: number }} [options={}]
  */
 export function extractDesignTokensFromWorkspace(targetDir = process.cwd(), rawOpts = {}) {
-  const { maxFiles = 120 } = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
+  const { maxFiles = 120, maxFileBytes = DEFAULT_MAX_FILE_BYTES } = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
+  const safeMaxFileBytes = Number.isFinite(Number(maxFileBytes)) && Number(maxFileBytes) > 0
+    ? Math.min(Math.floor(Number(maxFileBytes)), 4 * 1024 * 1024)
+    : DEFAULT_MAX_FILE_BYTES;
   const absRoot = path.resolve(targetDir || process.cwd());
   if (!fs.existsSync(absRoot)) {
     return { ok: false, error: 'path_not_found', target: absRoot };
@@ -98,6 +263,7 @@ export function extractDesignTokensFromWorkspace(targetDir = process.cwd(), rawO
 
   const files = collectDesignFiles(absRoot, maxFiles);
   const cssVars = new Map();
+  const nonRootCssBodies = [];
   const colorCounts = new Map();
   const fonts = new Map();
   const radii = new Map();
@@ -106,53 +272,53 @@ export function extractDesignTokensFromWorkspace(targetDir = process.cwd(), rawO
   for (const f of files) {
     let raw = '';
     try {
-      raw = fs.readFileSync(f, 'utf8');
+      raw = readFileBoundedUtf8(f, safeMaxFileBytes);
     } catch {
       continue;
     }
+    if (!raw) continue;
 
-    const rootBlocks = raw.match(/(?::root|@theme|html|body|\.dark|\[data-theme[^\]]*\])[^{]*\{[^}]*\}/g) || [];
-    for (const blk of rootBlocks) {
-      let m;
-      const varRx = /(--[a-zA-Z0-9_-]+)\s*:\s*([^;\n}]+)/g;
-      while ((m = varRx.exec(blk)) !== null) {
-        const key = m[1].trim();
-        const val = m[2].trim();
-        if (!cssVars.has(key)) cssVars.set(key, val);
-      }
-    }
-    if (/\.(?:css|scss)$/i.test(f) && cssVars.size < 40) {
-      // Capture component/theme custom property definitions (e.g. .excalidraw { --color-primary: ... })
-      const blockVarRx = /(--[a-zA-Z0-9_-]+)\s*:\s*([^;\n}]+)/g;
-      let bm;
-      while ((bm = blockVarRx.exec(raw)) !== null && cssVars.size < 60) {
-        const key = bm[1].trim();
-        const val = bm[2].trim();
-        if (val && !val.startsWith('var(') && !cssVars.has(key)) cssVars.set(key, val);
+    const clean = stripCssComments(raw);
+    const isCssLike = /\.(?:css|scss)$/i.test(f);
+    const blocks = extractCssBlocksLinear(clean);
+    for (const blk of blocks) {
+      if (isRootThemeSelector(blk.selector)) {
+        collectCustomPropertiesFromBody(blk.body, cssVars);
+      } else if (isCssLike) {
+        nonRootCssBodies.push(blk.body);
       }
     }
 
-    for (const hex of raw.match(/#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b/g) || []) {
+    for (const hex of clean.match(/#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b/g) || []) {
       const norm = hex.toLowerCase();
       colorCounts.set(norm, (colorCounts.get(norm) || 0) + 1);
     }
 
     let fm;
     const fontRx = /font-family\s*:\s*([^;}\n]+)/gi;
-    while ((fm = fontRx.exec(raw)) !== null) {
+    while ((fm = fontRx.exec(clean)) !== null) {
       const val = fm[1].trim().replace(/\s+/g, ' ');
       if (val && !val.startsWith('var(')) fonts.set(val, (fonts.get(val) || 0) + 1);
     }
 
     let rm;
     const radRx = /border-radius\s*:\s*([^;}\n]+)/gi;
-    while ((rm = radRx.exec(raw)) !== null) {
+    while ((rm = radRx.exec(clean)) !== null) {
       const val = rm[1].trim();
       if (val && val !== '0' && val !== '0px') radii.set(val, (radii.get(val) || 0) + 1);
     }
 
-    for (const em of raw.match(/cubic-bezier\([^)]+\)/gi) || []) {
+    for (const em of clean.match(/cubic-bezier\([^)(\r\n]{1,80}\)/gi) || []) {
       easings.add(em.replace(/\s+/g, ' ').trim());
+    }
+  }
+
+  // Second pass: capture component/theme custom property definitions (e.g. .excalidraw { --color-primary: ... })
+  // only after all files' :root/@theme blocks have been collected.
+  if (cssVars.size < 40) {
+    for (const body of nonRootCssBodies) {
+      if (cssVars.size >= 60) break;
+      collectCustomPropertiesFromBody(body, cssVars, { skipVarRef: true, maxVars: 60 });
     }
   }
 

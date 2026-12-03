@@ -26,6 +26,18 @@ function escapeHtmlSafe(raw = '') {
     .replace(/'/g, '&#39;');
 }
 
+function parseChartNumericValue(raw) {
+  if (raw === null || raw === undefined || typeof raw === 'boolean') return NaN;
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : NaN;
+  const str = String(raw).trim();
+  if (!str) return NaN;
+  const normalized = str.replace(/,(?=\d{3}(?:\D|$))/g, '');
+  const m = normalized.match(/[+-]?(?:\d+\.?\d*|\.\d+)/);
+  if (!m) return NaN;
+  const num = Number(m[0]);
+  return Number.isFinite(num) ? num : NaN;
+}
+
 /**
  * Returns CSS for the 4 extra 2026 scene archetypes, respecting dual 16:9 / 9:16 layout budgets.
  * @param {boolean} [isPortrait=false]
@@ -640,12 +652,12 @@ ${topChrome}        <div class="shader-stage">
 
   if (arch === 'data-chart-morph') {
     const derivedFromMetrics = metricList.slice(0, 6).map((m, idx, arr) => {
-      const num = parseFloat(String(m?.value ?? '').replace(/[^0-9.-]+/g, ''));
-      const pct = Number.isFinite(num) ? Math.max(10, Math.min(100, Math.abs(num))) : 35 + idx * 20;
+      const num = parseChartNumericValue(m?.value);
+      const val = Number.isFinite(num) ? Math.abs(num) : 35 + idx * 20;
       return {
         label: escapeHtmlSafe(m?.label || String(idx + 1)),
-        value: pct,
-        display: escapeHtmlSafe(String(m?.value ?? `${pct}`)),
+        value: val,
+        display: escapeHtmlSafe(String(m?.value ?? `${val}`)),
         highlight: Boolean(m?.highlight ?? idx === arr.length - 1),
       };
     });
@@ -656,17 +668,20 @@ ${topChrome}        <div class="shader-stage">
     ];
     const items = Array.isArray(chartData) && chartData.length > 0
       ? chartData.slice(0, 6).map((row, idx) => {
-          const num = Number(row?.value);
-          const pct = Number.isFinite(Number(row?.pct)) ? Number(row.pct) : (Number.isFinite(num) ? num : 60);
+          const pctNum = parseChartNumericValue(row?.pct);
+          const valNum = parseChartNumericValue(row?.value);
+          const resolved = Number.isFinite(pctNum) ? pctNum : (Number.isFinite(valNum) ? valNum : 60);
+          const value = Math.max(0, resolved);
           return {
             label: escapeHtmlSafe(row?.label || String(idx + 1)),
-            value: Math.max(8, Math.min(100, pct)),
-            display: escapeHtmlSafe(row?.display ?? String(row?.value ?? `${pct}%`)),
+            value,
+            display: escapeHtmlSafe(row?.display ?? String(row?.value ?? `${value}%`)),
             highlight: Boolean(row?.highlight),
           };
         })
       : (derivedFromMetrics.length > 0 ? derivedFromMetrics : fallbackBars);
-    const maxVal = Math.max(1, ...items.map((r) => r.value));
+    const rawMaxVal = Math.max(0, ...items.map((r) => r.value));
+    const maxVal = rawMaxVal > 0 ? rawMaxVal : 1;
     const barsHtml = items
       .map((item, idx) => {
         const heightPct = Math.max(14, Math.round((item.value / maxVal) * 86));
@@ -710,18 +725,29 @@ ${barsHtml}
   }
 
   if (arch === 'ui-popup-stack') {
-    const sourcePopups = Array.isArray(popups) && popups.length > 0
-      ? popups
+    const cards = Array.isArray(popups) && popups.length > 0
+      ? popups.slice(0, 4).map((p) => ({
+          badge: escapeHtmlSafe(p?.badge || ''),
+          title: escapeHtmlSafe(p?.title || ''),
+          meta: escapeHtmlSafe(p?.meta || ''),
+          value: escapeHtmlSafe(p?.value ?? ''),
+          accent: Boolean(p?.accent),
+        }))
       : (cardList.length > 0
-          ? cardList.map((c) => ({ badge: c?.eyebrow || c?.badge || '', title: c?.title || c?.label || '', meta: c?.label || '', value: c?.value, accent: Boolean(c?.accent) }))
-          : [{ badge: eyebrow || '', title: title || '', meta: visualMetaphor || subtitle || '', accent: true }]);
-    const cards = sourcePopups.slice(0, 4).map((p, idx) => ({
-      badge: escapeHtmlSafe(p?.badge || ''),
-      title: escapeHtmlSafe(p?.title || ''),
-      meta: escapeHtmlSafe(p?.meta || ''),
-      value: escapeHtmlSafe(p?.value ?? ''),
-      accent: Boolean(p?.accent),
-    }));
+          ? cardList.slice(0, 4).map((c) => ({
+              badge: escapeHtmlSafe(c?.eyebrow || c?.badge || ''),
+              title: escapeHtmlSafe(c?.title || c?.label || ''),
+              meta: escapeHtmlSafe(c?.label || ''),
+              value: escapeHtmlSafe(c?.value ?? ''),
+              accent: Boolean(c?.accent),
+            }))
+          : [{
+              badge: escapeHtmlSafe(eyebrow || ''),
+              title: title || '',
+              meta: visualMetaphor || subtitle || '',
+              value: '',
+              accent: true,
+            }]);
     const cardsHtml = cards
       .map((card, idx) => {
         const cls = card.accent ? 'popup-card is-accent' : 'popup-card';
@@ -1091,20 +1117,41 @@ export function getExtraArchetypeRuntimeJs() {
           } catch {}
           if (mediaEl) {
             const zoomP = easeInOutCubic((t - 0.4) / 1.4);
-            if (focusRect && Number.isFinite(Number(focusRect.w)) && Number(focusRect.w) > 0) {
+            const parseRectNum = (v) => (v === null || v === undefined || v === '' || typeof v === 'boolean' ? NaN : Number(v));
+            const isObjRect = Boolean(focusRect && typeof focusRect === 'object' && !Array.isArray(focusRect));
+            const rawW = isObjRect ? parseRectNum(focusRect.w) : NaN;
+            const rawH = isObjRect ? parseRectNum(focusRect.h) : NaN;
+            const hasX = isObjRect && focusRect.x !== undefined && focusRect.x !== null && focusRect.x !== '';
+            const hasY = isObjRect && focusRect.y !== undefined && focusRect.y !== null && focusRect.y !== '';
+            const rawX = hasX ? parseRectNum(focusRect.x) : 0;
+            const rawY = hasY ? parseRectNum(focusRect.y) : 0;
+            if (
+              Number.isFinite(rawX) &&
+              Number.isFinite(rawY) &&
+              Number.isFinite(rawW) &&
+              rawW > 0 &&
+              Number.isFinite(rawH) &&
+              rawH > 0
+            ) {
               const stageW = mediaStage ? (mediaStage.clientWidth || 1280) : 1280;
               const stageH = mediaStage ? (mediaStage.clientHeight || 720) : 720;
-              const fx = Number(focusRect.x) <= 1 && Number(focusRect.w) <= 1 ? Number(focusRect.x) * stageW : Number(focusRect.x);
-              const fy = Number(focusRect.y) <= 1 && Number(focusRect.h) <= 1 ? Number(focusRect.y) * stageH : Number(focusRect.y);
-              const fw = Number(focusRect.w) <= 1 ? Number(focusRect.w) * stageW : Number(focusRect.w);
-              const fh = Number(focusRect.h) <= 1 ? Number(focusRect.h) * stageH : Number(focusRect.h);
+              const isNorm = rawX >= 0 && rawX <= 1 && rawY >= 0 && rawY <= 1 && rawW > 0 && rawW <= 1 && rawH > 0 && rawH <= 1;
+              const fx = isNorm ? rawX * stageW : rawX;
+              const fy = isNorm ? rawY * stageH : rawY;
+              const fw = isNorm ? rawW * stageW : rawW;
+              const fh = isNorm ? rawH * stageH : rawH;
               const zTarget = clamp(Math.min((stageW * 0.72) / Math.max(40, fw), (stageH * 0.72) / Math.max(40, fh)), 1.0, 2.2);
               const z = lerp(1.0, zTarget, zoomP);
               const cx = fx + fw * 0.5;
               const cy = fy + fh * 0.5;
               const tx = clamp(stageW * 0.5 - cx * z, stageW * (1 - z), 0);
               const ty = clamp(stageH * 0.5 - cy * z, stageH * (1 - z), 0);
-              mediaEl.style.transform = \`translate3d(\${tx.toFixed(2)}px, \${ty.toFixed(2)}px, 0) scale(\${z.toFixed(4)})\`;
+              if (Number.isFinite(tx) && Number.isFinite(ty) && Number.isFinite(z)) {
+                mediaEl.style.transform = \`translate3d(\${tx.toFixed(2)}px, \${ty.toFixed(2)}px, 0) scale(\${z.toFixed(4)})\`;
+              } else {
+                const zFallback = lerp(1.0, 1.06, zoomP);
+                mediaEl.style.transform = \`scale(\${zFallback.toFixed(4)})\`;
+              }
             } else {
               const z = lerp(1.0, 1.06, zoomP);
               mediaEl.style.transform = \`scale(\${z.toFixed(4)})\`;
