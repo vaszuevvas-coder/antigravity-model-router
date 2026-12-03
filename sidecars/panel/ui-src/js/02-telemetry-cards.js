@@ -1059,14 +1059,10 @@
       }
     }
 
-    function renderCompaction(comp) {
+    function syncGlobalCompactionIndicators(comp) {
       if (comp && typeof comp === 'object') {
         _lastCompactionSnapshot = comp;
       }
-      const label = document.getElementById('compactionLabel');
-      const bar = document.getElementById('compactionBar');
-      if (!label || !bar) return;
-
       const epoch = Number(comp && comp.epoch !== undefined ? comp.epoch : 0);
       const fill = Math.max(0, Math.min(100, Math.round(comp && comp.fillPercent !== undefined ? comp.fillPercent : 0)));
       const fallbackThresh = (currentState && Number(currentState.compactionTokenThreshold)) || 120000;
@@ -1075,24 +1071,6 @@
       const totalTok = Number(comp && comp.lastPromptTokens ? comp.lastPromptTokens : 0);
       const totalSuffix = epoch > 0 && totalTok > 0 ? (L(' (всего ', ' (total ') + formatK(totalTok) + ')') : '';
       const isAutoScaled = effectiveThresh !== fallbackThresh;
-
-      label.textContent = L('Эпоха #', 'Epoch #') + epoch + ' · ' + fill + L('% от ', '% of ') + threshK + totalSuffix;
-      if (isAutoScaled) {
-        const scaleTip = L(
-          'Базовый порог ' + formatK(fallbackThresh) + ' автоматически расширен до ' + threshK + ' под 1M-окно текущей модели',
-          'Base threshold ' + formatK(fallbackThresh) + ' auto-scaled to ' + threshK + ' for the active 1M model window'
-        );
-        if (typeof setTooltipTitle === 'function') setTooltipTitle(label, scaleTip);
-        else label.title = scaleTip;
-      } else {
-        if (typeof setTooltipTitle === 'function') setTooltipTitle(label, '');
-        else label.removeAttribute('title');
-      }
-      bar.style.width = fill + '%';
-      bar.style.setProperty('--fill-scale', (fill / 100).toFixed(4));
-      bar.classList.toggle('is-crit', fill >= 90);
-      bar.classList.toggle('is-warn', fill >= 70 && fill < 90);
-      bar.classList.toggle('is-ok', fill < 70);
 
       const topEpochPill = document.getElementById('topEpochAlertPill');
       const wsCapsule = document.getElementById('wsSwitcherCapsule');
@@ -1129,6 +1107,41 @@
             L(' (всего ', ' (total ') + formatK(lastCtx) + ')';
         }
       }
+      return {
+        epoch: epoch,
+        fill: fill,
+        fallbackThresh: fallbackThresh,
+        effectiveThresh: effectiveThresh,
+        threshK: threshK,
+        totalTok: totalTok,
+        totalSuffix: totalSuffix,
+        isAutoScaled: isAutoScaled,
+      };
+    }
+
+    function renderCompaction(comp) {
+      const m = syncGlobalCompactionIndicators(comp);
+      const label = document.getElementById('compactionLabel');
+      const bar = document.getElementById('compactionBar');
+      if (!label || !bar) return;
+
+      label.textContent = L('Эпоха #', 'Epoch #') + m.epoch + ' · ' + m.fill + L('% от ', '% of ') + m.threshK + m.totalSuffix;
+      if (m.isAutoScaled) {
+        const scaleTip = L(
+          'Базовый порог ' + formatK(m.fallbackThresh) + ' автоматически расширен до ' + m.threshK + ' под 1M-окно текущей модели',
+          'Base threshold ' + formatK(m.fallbackThresh) + ' auto-scaled to ' + m.threshK + ' for the active 1M model window'
+        );
+        if (typeof setTooltipTitle === 'function') setTooltipTitle(label, scaleTip);
+        else label.title = scaleTip;
+      } else {
+        if (typeof setTooltipTitle === 'function') setTooltipTitle(label, '');
+        else label.removeAttribute('title');
+      }
+      bar.style.width = m.fill + '%';
+      bar.style.setProperty('--fill-scale', (m.fill / 100).toFixed(4));
+      bar.classList.toggle('is-crit', m.fill >= 90);
+      bar.classList.toggle('is-warn', m.fill >= 70 && m.fill < 90);
+      bar.classList.toggle('is-ok', m.fill < 70);
     }
 
     function syncFooterPluginVersion(pluginVersion) {
@@ -1549,6 +1562,9 @@
           updateAutopilotLiveText(currentState, data.circuitBreaker);
         }
         if (data.compaction !== undefined) {
+          if (typeof syncGlobalCompactionIndicators === 'function') {
+            syncGlobalCompactionIndicators(data.compaction);
+          }
           scheduleBlockRender('memoryContextCard', function () {
             renderCompaction(data.compaction);
           });
@@ -1562,9 +1578,20 @@
           );
         }
         if (data.sentinel !== undefined) {
+          if (typeof syncSentinelNormalizedFindings === 'function') {
+            syncSentinelNormalizedFindings(data.sentinel);
+          }
           scheduleBlockRender('sentinelSectionCard', function () {
             renderSentinelStatus(data.sentinel, currentState);
           });
+          if (typeof syncGuardDockFromSentinel === 'function') {
+            syncGuardDockFromSentinel(
+              typeof _lastNormalizedSentinelFindings !== 'undefined' ? _lastNormalizedSentinelFindings : [],
+              typeof _lastSentinelAlertCounts !== 'undefined' ? _lastSentinelAlertCounts : null
+            );
+          } else if (typeof renderGuardDock === 'function') {
+            renderGuardDock(null);
+          }
         }
         return data;
       } catch (e) {
@@ -1587,10 +1614,10 @@
 
     function computeActiveTelemetrySections() {
       if (document.body && document.body.getAttribute('data-panel-view') === 'lite') {
-        return ['core', 'swarm', 'hw'];
+        return ['core', 'swarm', 'hw', 'compaction'];
       }
       const curTab = normalizePanelFullTab(document.body && document.body.getAttribute('data-full-tab'));
-      const secs = ['core', 'hw'];
+      const secs = ['core', 'hw', 'compaction'];
       if (curTab === 'behavior' || curTab === 'economy') {
         secs.push('swarm');
       }
@@ -1599,9 +1626,6 @@
       }
       if (curTab === 'bugs') {
         secs.push('bayesian');
-      }
-      if (curTab === 'memory' || curTab === 'settings') {
-        secs.push('compaction');
       }
       return secs;
     }
@@ -1991,6 +2015,16 @@
       if (chkVoiceComp) chkVoiceComp.checked = Boolean(s.composerVoiceEnabled);
       const chkMutGuard = document.getElementById('chk-mutationGuardEnabled');
       if (chkMutGuard) chkMutGuard.checked = Boolean(s.mutationGuardEnabled);
+      if (typeof TOGGLE_PRESET_GROUPS !== 'undefined' && TOGGLE_PRESET_GROUPS && TOGGLE_PRESET_GROUPS.hw && Array.isArray(TOGGLE_PRESET_GROUPS.hw.keys)) {
+        for (let i = 0; i < TOGGLE_PRESET_GROUPS.hw.keys.length; i++) {
+          const hk = TOGGLE_PRESET_GROUPS.hw.keys[i];
+          const hel = document.getElementById('chk-' + hk);
+          if (hel) {
+            const defFalse = typeof HOOK_PROFILE_DEFAULT_FALSE_KEYS !== 'undefined' && HOOK_PROFILE_DEFAULT_FALSE_KEYS && HOOK_PROFILE_DEFAULT_FALSE_KEYS.has(hk);
+            hel.checked = defFalse ? Boolean(s[hk]) : s[hk] !== false;
+          }
+        }
+      }
       const voiceBtnEl = document.getElementById('btnVoiceComposer');
       if (voiceBtnEl) voiceBtnEl.style.display = s.composerVoiceEnabled ? 'inline-flex' : 'none';
       if (typeof syncTogglePresetsUi === 'function') syncTogglePresetsUi(s);
@@ -2051,6 +2085,9 @@
         });
       }
       if (payload && payload.compaction !== undefined) {
+        if (typeof syncGlobalCompactionIndicators === 'function') {
+          syncGlobalCompactionIndicators(payload.compaction);
+        }
         scheduleBlockRender('memoryContextCard', function () {
           renderCompaction(payload.compaction);
         });
@@ -2449,6 +2486,9 @@
         updateAutopilotLiveText(currentState, data.circuitBreaker);
       }
       if (data.compaction !== undefined) {
+        if (typeof syncGlobalCompactionIndicators === 'function') {
+          syncGlobalCompactionIndicators(data.compaction);
+        }
         scheduleBlockRender('memoryContextCard', function () {
           renderCompaction(data.compaction);
         });
@@ -2462,6 +2502,9 @@
         );
       }
       if (data.sentinel !== undefined) {
+        if (typeof syncSentinelNormalizedFindings === 'function') {
+          syncSentinelNormalizedFindings(data.sentinel);
+        }
         const isLiteViewNow = document.body && document.body.getAttribute('data-panel-view') === 'lite';
         scheduleBlockRender(isLiteViewNow ? 'liteQuickCard' : 'sentinelSectionCard', function () {
           renderSentinelStatus(data.sentinel, currentState);
@@ -4198,11 +4241,12 @@
           }
         }
       }
+      const effectiveSt = st.hookProfile === clean ? st : Object.assign({}, st, { hookProfile: clean });
       if (typeof syncTogglePresetsUi === 'function') {
-        syncTogglePresetsUi(st);
+        syncTogglePresetsUi(effectiveSt);
       }
       if (typeof syncUnifiedPresetUi === 'function') {
-        syncUnifiedPresetUi(st);
+        syncUnifiedPresetUi(effectiveSt);
       }
     }
 
@@ -4427,9 +4471,14 @@
     };
 
     function getEffectiveToggleFlag(key, stateObj) {
-      const chk = document.getElementById('chk-' + key);
-      if (chk) return Boolean(chk.checked);
       const st = (stateObj && typeof stateObj === 'object') ? stateObj : (currentState || {});
+      const activeHookProf = (st.hookProfile === 'minimal' || st.hookProfile === 'strict') ? st.hookProfile : 'standard';
+      const overrides = (typeof HOOK_PROFILE_UI_OVERRIDES !== 'undefined' && HOOK_PROFILE_UI_OVERRIDES && HOOK_PROFILE_UI_OVERRIDES[activeHookProf])
+        ? HOOK_PROFILE_UI_OVERRIDES[activeHookProf]
+        : {};
+      if (Object.prototype.hasOwnProperty.call(overrides, key)) {
+        return Boolean(overrides[key]);
+      }
       return HOOK_PROFILE_DEFAULT_FALSE_KEYS.has(key) ? Boolean(st[key]) : st[key] !== false;
     }
 
@@ -4786,6 +4835,15 @@
     let _lastGraphDebtKind = '';
 
     function resetWorkspaceTelemetryCaches() {
+      if (typeof _pendingBlockRenders !== 'undefined' && _pendingBlockRenders && typeof _pendingBlockRenders === 'object') {
+        const pendingKeys = Object.keys(_pendingBlockRenders);
+        for (let i = 0; i < pendingKeys.length; i++) {
+          delete _pendingBlockRenders[pendingKeys[i]];
+        }
+      }
+      if (typeof _pendingHwRenderArgs !== 'undefined') {
+        _pendingHwRenderArgs = null;
+      }
       _latestCheckpointsList = [];
       _latestTurnCheckpointsList = [];
       _latestWorktreesList = [];
@@ -4794,6 +4852,16 @@
       _latestKnowledgeStats = null;
       _latestPitfallsList = [];
       _lastCompactionSnapshot = null;
+      if (typeof document !== 'undefined' && document && typeof document.getElementById === 'function') {
+        const topEpochPill = document.getElementById('topEpochAlertPill');
+        if (topEpochPill && topEpochPill.style) {
+          topEpochPill.style.display = 'none';
+        }
+        const wsCapsule = document.getElementById('wsSwitcherCapsule');
+        if (wsCapsule && wsCapsule.classList) {
+          wsCapsule.classList.remove('has-epoch');
+        }
+      }
       _lastAgentShieldData = null;
       _lastProjectInstinctsData = null;
       _lastSetupDoctorData = null;
@@ -5881,8 +5949,11 @@
       if (p && p.circuitBreaker !== undefined && typeof renderCircuitBreaker === 'function') {
         try { renderCircuitBreaker(p.circuitBreaker); } catch {}
       }
-      if (p && p.compaction !== undefined && typeof renderCompaction === 'function') {
-        try { renderCompaction(p.compaction); } catch {}
+      const compSnapForLang = (p && p.compaction !== undefined)
+        ? p.compaction
+        : (typeof _lastCompactionSnapshot !== 'undefined' ? _lastCompactionSnapshot : null);
+      if (compSnapForLang !== null && compSnapForLang !== undefined && typeof renderCompaction === 'function') {
+        try { renderCompaction(compSnapForLang); } catch {}
       }
       if (typeof renderGuardDock === 'function') {
         try { renderGuardDock(p && p.guardPulse ? p.guardPulse : null); } catch {}
