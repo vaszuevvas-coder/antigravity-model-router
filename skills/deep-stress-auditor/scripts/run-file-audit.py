@@ -84,17 +84,17 @@ report_out = args.get("report_out") or ""
 
 
 def resolve_ledger_script():
-    explicit = args.get("ledger_script")
-    if explicit and os.path.exists(explicit):
-        return os.path.abspath(explicit)
+    explicit = str(args.get("ledger_script") or "").strip()
+    if explicit:
+        abs_explicit = os.path.abspath(explicit)
+        if os.path.isfile(abs_explicit):
+            return abs_explicit
+        raise RuntimeError(f"Configured args['ledger_script'] does not exist: {abs_explicit}")
     here = globals().get("__file__")
     if here:
         candidate = os.path.join(os.path.dirname(os.path.abspath(here)), "audit-ledger.mjs")
-        if os.path.exists(candidate):
+        if os.path.isfile(candidate):
             return candidate
-    local_rel = os.path.join(target_dir, "skills", "deep-stress-auditor", "scripts", "audit-ledger.mjs")
-    if os.path.exists(local_rel):
-        return local_rel
     home_skill = os.path.join(
         os.path.expanduser("~"),
         ".gemini",
@@ -106,7 +106,7 @@ def resolve_ledger_script():
         "scripts",
         "audit-ledger.mjs",
     )
-    if os.path.exists(home_skill):
+    if os.path.isfile(home_skill):
         return home_skill
     raise RuntimeError("Cannot locate audit-ledger.mjs; pass args['ledger_script']")
 
@@ -284,10 +284,15 @@ def sanitize_scan_findings(root_dir, raw_findings):
     return valid, dropped
 
 
-def sanitize_verdicts(raw_verdicts):
-    """Keep only valid verdict dicts (non-empty id and allowed status)."""
+def sanitize_verdicts(raw_verdicts, allowed_ids=None):
+    """Keep only valid verdict dicts (non-empty id, optional allowed_ids scope, and allowed status)."""
     if not isinstance(raw_verdicts, list):
         return [], 1 if raw_verdicts else 0
+    allowed_set = (
+        {str(aid).strip() for aid in allowed_ids if str(aid or "").strip()}
+        if allowed_ids is not None
+        else None
+    )
     valid = []
     dropped = 0
     for item in raw_verdicts:
@@ -297,6 +302,9 @@ def sanitize_verdicts(raw_verdicts):
         fid = str(item.get("id") or "").strip()
         status = str(item.get("status") or "").strip().lower()
         if not fid or status not in VALID_VERDICT_STATUSES:
+            dropped += 1
+            continue
+        if allowed_set is not None and fid not in allowed_set:
             dropped += 1
             continue
         cleaned = {"id": fid, "status": status}
@@ -327,10 +335,44 @@ log(
     f"(requeued={init_res['requeuedChanged']}, added={init_res['added']})"
 )
 
+async def run_scan_batch(batch):
+    """Run a single scan subagent with per-task exception isolation."""
+    try:
+        return await agent(
+            build_scan_prompt(batch),
+            schema=SCAN_SCHEMA,
+            role=f"Audit {batch['batchId']} ({len(batch['files'])}f)",
+            type_name=agent_type,
+            model=scan_model,
+        )
+    except Exception as exc:
+        expected = ", ".join(f["relPath"] for f in batch.get("files") or [])
+        log(f"Warning: scan agent failed for {batch.get('batchId', 'unknown')} ({expected}): {exc}")
+        return None
+
+
+async def run_verify_chunk(chunk):
+    """Run a single verification subagent with per-task exception isolation."""
+    label = f"{chunk[0]['id']}..{chunk[-1]['id']}" if chunk else "empty"
+    try:
+        return await agent(
+            build_verify_prompt(chunk),
+            schema=VERIFY_SCHEMA,
+            role=f"Verify {label}",
+            type_name=agent_type,
+            model=scan_model,
+        )
+    except Exception as exc:
+        log(f"Warning: verification agent failed for {label}: {exc}")
+        return None
+
+
 phase("Per-File Deep Scan")
 processed_batches = 0
 file_retry_counts = {}
 max_file_retries = 2
+# Allow retiring a poison batch (max_file_retries + 1 failed waves) plus 1 probe wave on the next pending batch.
+max_consecutive_failed_waves = max_file_retries + 2
 consecutive_failed_waves = 0
 while max_batches <= 0 or processed_batches < max_batches:
     wave_count = concurrency if max_batches <= 0 else min(concurrency, max_batches - processed_batches)
@@ -339,16 +381,7 @@ while max_batches <= 0 or processed_batches < max_batches:
     if not batches:
         break
 
-    results = await parallel(
-        batches,
-        lambda b: agent(
-            build_scan_prompt(b),
-            schema=SCAN_SCHEMA,
-            role=f"Audit {b['batchId']} ({len(b['files'])}f)",
-            type_name=agent_type,
-            model=scan_model,
-        ),
-    )
+    results = await parallel(batches, run_scan_batch)
 
     wave_added = 0
     wave_recorded = 0
@@ -356,11 +389,12 @@ while max_batches <= 0 or processed_batches < max_batches:
     for batch, res in zip(batches, results):
         expected_files = [f["relPath"] for f in batch["files"]]
         recorded_ok = False
-        if not isinstance(res, dict) or ("scanned_files" not in res and "findings" not in res):
-            log(f"Warning: malformed scan result for {batch['batchId']} ({', '.join(expected_files)})")
+        if not isinstance(res, dict) or not isinstance(res.get("findings"), list):
+            if res is not None:
+                log(f"Warning: malformed scan result for {batch['batchId']} ({', '.join(expected_files)})")
         else:
             # Strictly record only the claimed batch files so 1-hop inspection never skips neighbor scans.
-            valid_findings, dropped_findings = sanitize_scan_findings(target_dir, res.get("findings") or [])
+            valid_findings, dropped_findings = sanitize_scan_findings(target_dir, res["findings"])
             if dropped_findings:
                 log(f"Warning: dropped {dropped_findings} invalid finding(s) in {batch['batchId']}")
             try:
@@ -401,8 +435,11 @@ while max_batches <= 0 or processed_batches < max_batches:
 
     if wave_recorded == 0:
         consecutive_failed_waves += 1
-        if consecutive_failed_waves >= 3:
-            log("Warning: aborting scan loop after 3 consecutive failed waves with zero recorded batches")
+        if consecutive_failed_waves >= max_consecutive_failed_waves:
+            log(
+                f"Warning: aborting scan loop after {consecutive_failed_waves} consecutive failed waves "
+                f"with zero recorded batches"
+            )
             break
     else:
         consecutive_failed_waves = 0
@@ -421,31 +458,32 @@ if verify_raw:
     chunks = [to_verify[i : i + verify_batch_size] for i in range(0, len(to_verify), verify_batch_size)]
     for w_start in range(0, len(chunks), concurrency):
         wave_chunks = chunks[w_start : w_start + concurrency]
-        ver_results = await parallel(
-            wave_chunks,
-            lambda ch: agent(
-                build_verify_prompt(ch),
-                schema=VERIFY_SCHEMA,
-                role=f"Verify {ch[0]['id']}..{ch[-1]['id']}",
-                type_name=agent_type,
-                model=scan_model,
-            ),
-        )
+        ver_results = await parallel(wave_chunks, run_verify_chunk)
         all_verdicts = []
-        for vr in ver_results:
+        for ch, vr in zip(wave_chunks, ver_results):
             if not isinstance(vr, dict):
-                log("Warning: skipping malformed verification response (non-dict)")
+                if vr is not None:
+                    log("Warning: skipping malformed verification response (non-dict)")
                 continue
-            clean_verdicts, dropped_verdicts = sanitize_verdicts(vr.get("verdicts") or [])
+            allowed_ids = {
+                str(f.get("id") or "").strip()
+                for f in ch
+                if isinstance(f, dict) and str(f.get("id") or "").strip()
+            }
+            raw_verdicts = vr.get("verdicts")
+            clean_verdicts, dropped_verdicts = sanitize_verdicts(
+                raw_verdicts if raw_verdicts is not None else [],
+                allowed_ids=allowed_ids,
+            )
             if dropped_verdicts:
-                log(f"Warning: dropped {dropped_verdicts} invalid verdict(s)")
+                log(f"Warning: dropped {dropped_verdicts} invalid or out-of-scope verdict(s)")
             all_verdicts.extend(clean_verdicts)
         if all_verdicts:
             try:
-                tri = run_ledger("triage", ["--stdin", "--json"], stdin_obj={"verdicts": all_verdicts})
+                tri = run_ledger_with_retry("triage", ["--stdin", "--json"], stdin_obj={"verdicts": all_verdicts})
                 log(f"Verified wave saved: updated={tri.get('updatedCount', 0)}")
             except Exception as exc:
-                log(f"Warning: triage failed for verification wave: {exc}")
+                log(f"Warning: triage failed for verification wave after retries: {exc}")
 
 phase("Final Report")
 status_res = run_ledger("status", ["--json"])
