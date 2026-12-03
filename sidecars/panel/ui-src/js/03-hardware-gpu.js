@@ -621,6 +621,7 @@
     let _hwLiveTimer = null;
     let _hwLiveInFlight = false;
     let _hwLiveAbortCtrl = null;
+    let _hwLivePollSeq = 0;
 
     function hwB4PrefersReducedMotion() {
       try {
@@ -1104,6 +1105,7 @@
     }
 
     function stopHwLivePoll() {
+      _hwLivePollSeq += 1;
       if (_hwLiveTimer) {
         clearTimeout(_hwLiveTimer);
         _hwLiveTimer = null;
@@ -1348,18 +1350,25 @@
     }
 
     async function pollHwLiveTick() {
+      if (_hwLiveTimer) {
+        clearTimeout(_hwLiveTimer);
+        _hwLiveTimer = null;
+      }
       if (_hwLiveInFlight || !hwShouldPollLiveFast()) {
         if (!hwShouldPollLiveFast()) stopHwLivePoll();
         return;
       }
+      const seq = ++_hwLivePollSeq;
       _hwLiveInFlight = true;
       const abortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
       _hwLiveAbortCtrl = abortCtrl;
       try {
         const fetchOpts = abortCtrl ? { method: 'GET', signal: abortCtrl.signal } : { method: 'GET' };
         const res = await panelFetch('/api/hw-live', fetchOpts);
+        if (seq !== _hwLivePollSeq) return;
         if (res && res.ok && hwShouldPollLiveFast()) {
           const data = await res.json();
+          if (seq !== _hwLivePollSeq) return;
           if (data && data.ok && hwShouldPollLiveFast()) {
             applyHwLiveFastPayload(data);
           }
@@ -1367,11 +1376,13 @@
       } catch {
         // Ignore transient aborts / network errors
       } finally {
-        if (_hwLiveAbortCtrl === abortCtrl) _hwLiveAbortCtrl = null;
-        _hwLiveInFlight = false;
-        if (hwShouldPollLiveFast()) {
-          if (_hwLiveTimer) clearTimeout(_hwLiveTimer);
-          _hwLiveTimer = setTimeout(pollHwLiveTick, HW_LIVE_POLL_MS);
+        if (seq === _hwLivePollSeq) {
+          if (_hwLiveAbortCtrl === abortCtrl) _hwLiveAbortCtrl = null;
+          _hwLiveInFlight = false;
+          if (hwShouldPollLiveFast()) {
+            if (_hwLiveTimer) clearTimeout(_hwLiveTimer);
+            _hwLiveTimer = setTimeout(pollHwLiveTick, HW_LIVE_POLL_MS);
+          }
         }
       }
     }
@@ -1459,10 +1470,12 @@
         (cpuWorking && !cpuInFlight)
       ) {
         _hwAfterglowDecayTimer = setTimeout(function () {
+          _hwAfterglowDecayTimer = null;
           if (_lastHwRenderCtx && document.visibilityState !== 'hidden') {
             const c = _lastHwRenderCtx;
             updateLiveHardwareOpticalUi(c.gpu, c.ollResolved, c.ramCache, c.s, c.capGb, c.ramBudgetMb, c.cpu, {
               headerOnly: Boolean(c.headerOnly),
+              isAfterglowDecay: true,
             });
           }
         }, 160);
@@ -1471,7 +1484,10 @@
 
     function updateLiveHardwareOpticalUi(gpu, ollResolved, ramCache, s, capGb, ramBudgetMb, cpu, opts) {
       const headerOnly = Boolean(opts && opts.headerOnly);
-      _lastHwRenderCtx = { gpu, ollResolved, ramCache, s, capGb, ramBudgetMb, cpu, headerOnly };
+      const isAfterglowDecay = Boolean(opts && opts.isAfterglowDecay);
+      if (!isAfterglowDecay) {
+        _lastHwRenderCtx = { gpu, ollResolved, ramCache, s, capGb, ramBudgetMb, cpu, headerOnly };
+      }
       const now = Date.now();
       const ramEnabled = (s && typeof s.ramCacheEnabled === 'boolean')
         ? s.ramCacheEnabled
@@ -1660,7 +1676,7 @@
         if (ramCapPct) {
           setHwTextIfChanged(ramCapPct, !ramEnabled ? L('Выкл', 'Off') : formatHwCapPctLabel(usedMb, capRam));
         }
-        if (ramCache && typeof ramCache === 'object') {
+        if (!isAfterglowDecay && ramCache && typeof ramCache === 'object') {
           _hwLiveData.ram.enabled = Boolean(ramEnabled);
           _hwLiveData.ram.active = Boolean(ramCache.active);
           _hwLiveData.ram.cacheUsedMb = usedMb;
@@ -1758,7 +1774,7 @@
         const hwSensorsSuffix = (gpuEnabled && gpuHw.available && (liveTempC > 0 || liveUtilPct > 0))
           ? ((isRu() ? ' · Ядро ' : ' · Core ') + liveUtilPct + '%')
           : '';
-        if (gpuTempPill) {
+        if (gpuTempPill && !isAfterglowDecay) {
           if (gpuEnabled && gpuHw.available && liveTempC > 0) {
             gpuTempPill.style.display = 'inline-flex';
             setHwTextIfChanged(gpuTempPill, liveTempC + '°C');
@@ -1797,33 +1813,35 @@
             : (speedTipSuffix ? speedTipSuffix.replace(/^ · /, '') : '')
         );
         // Sync real GPU hardware & VRAM segments for immediate first-frame instrument render
-        _hwLiveData.gpu.enabled = Boolean(gpuEnabled);
-        if (gpuHw && gpuHw.available) {
-          _hwLiveData.gpu.available = true;
-          _hwLiveData.gpu.hardware = gpuHw;
-        }
-        const telLoadedModels = Array.isArray(ollResolved && ollResolved.loadedModels) ? ollResolved.loadedModels : [];
-        const telVramModels = telLoadedModels
-          .filter((m) => m && m.name)
-          .map((m) => {
-            const name = String(m.name);
-            const isEmb = /embed|bge|nomic|mxbai|snowflake/i.test(name);
-            return { name, role: isEmb ? 'embed' : 'chat', mb: Math.max(0, Math.round(Number(m.vramMb || 0))) };
-          });
-        const telOllamaMb = telVramModels.reduce((sum, m) => sum + m.mb, 0) || Math.round(loadedVramMb || 0);
-        const telHwTotalMb = Math.max(0, Math.round(Number(gpuHw.totalMb || 0)));
-        const telHwUsedMb = Math.max(0, Math.round(Number(gpuHw.usedMb || 0)));
-        const telHwFreeMb = Math.max(0, Math.round(Number(gpuHw.freeMb || Math.max(0, telHwTotalMb - telHwUsedMb))));
-        if (telHwTotalMb > 0 || telOllamaMb > 0) {
-          _hwLiveData.gpu.vram = {
-            models: telVramModels,
-            ollamaMb: telOllamaMb,
-            otherAppsMb: Math.max(0, telHwUsedMb - telOllamaMb),
-            freeMb: telHwFreeMb,
-            usedMb: telHwUsedMb,
-            totalMb: telHwTotalMb,
-            capMb: capVramMb,
-          };
+        if (!isAfterglowDecay) {
+          _hwLiveData.gpu.enabled = Boolean(gpuEnabled);
+          if (gpuHw && gpuHw.available) {
+            _hwLiveData.gpu.available = true;
+            _hwLiveData.gpu.hardware = gpuHw;
+          }
+          const telLoadedModels = Array.isArray(ollResolved && ollResolved.loadedModels) ? ollResolved.loadedModels : [];
+          const telVramModels = telLoadedModels
+            .filter((m) => m && m.name)
+            .map((m) => {
+              const name = String(m.name);
+              const isEmb = /embed|bge|nomic|mxbai|snowflake/i.test(name);
+              return { name, role: isEmb ? 'embed' : 'chat', mb: Math.max(0, Math.round(Number(m.vramMb || 0))) };
+            });
+          const telOllamaMb = telVramModels.reduce((sum, m) => sum + m.mb, 0) || Math.round(loadedVramMb || 0);
+          const telHwTotalMb = Math.max(0, Math.round(Number(gpuHw.totalMb || 0)));
+          const telHwUsedMb = Math.max(0, Math.round(Number(gpuHw.usedMb || 0)));
+          const telHwFreeMb = Math.max(0, Math.round(Number(gpuHw.freeMb || Math.max(0, telHwTotalMb - telHwUsedMb))));
+          if (telHwTotalMb > 0 || telOllamaMb > 0) {
+            _hwLiveData.gpu.vram = {
+              models: telVramModels,
+              ollamaMb: telOllamaMb,
+              otherAppsMb: Math.max(0, telHwUsedMb - telOllamaMb),
+              freeMb: telHwFreeMb,
+              usedMb: telHwUsedMb,
+              totalMb: telHwTotalMb,
+              capMb: capVramMb,
+            };
+          }
         }
         let gpuOpTipText = '';
         if (!gpuEnabled) {
@@ -1918,14 +1936,16 @@
           L(' · Активно в пуле: ', ' · Active in pool: ') + Number(cpuPool.activeWorkers || 0) +
           L(' · Пик нагрузки: ', ' · Peak load: ') + Math.max(Number(cpuTel.peakWorkersUsed || 0), shownThreads) + L(' пот.', ' thr.')
         );
-        _hwLiveData.cpu.enabled = Boolean(cpuEnabled);
-        _hwLiveData.cpu.logicalCores = Math.max(1, Number(logCores) || 1);
-        _hwLiveData.cpu.effectiveMaxThreads = Math.max(1, Number(effThreads) || 1);
-        if (cpu && cpu.hardware && Array.isArray(cpu.hardware.perCorePct) && cpu.hardware.perCorePct.length > 0) {
-          _hwLiveData.cpu.perCorePct = cpu.hardware.perCorePct;
-        }
-        if (cpuPool && Array.isArray(cpuPool.workerSlots) && cpuPool.workerSlots.length > 0) {
-          _hwLiveData.cpu.workerSlots = cpuPool.workerSlots;
+        if (!isAfterglowDecay) {
+          _hwLiveData.cpu.enabled = Boolean(cpuEnabled);
+          _hwLiveData.cpu.logicalCores = Math.max(1, Number(logCores) || 1);
+          _hwLiveData.cpu.effectiveMaxThreads = Math.max(1, Number(effThreads) || 1);
+          if (cpu && cpu.hardware && Array.isArray(cpu.hardware.perCorePct) && cpu.hardware.perCorePct.length > 0) {
+            _hwLiveData.cpu.perCorePct = cpu.hardware.perCorePct;
+          }
+          if (cpuPool && Array.isArray(cpuPool.workerSlots) && cpuPool.workerSlots.length > 0) {
+            _hwLiveData.cpu.workerSlots = cpuPool.workerSlots;
+          }
         }
         if (!cpuEnabled) {
           cpuCard.className = 'hw-optical-unit cpu-unit is-off';
@@ -1957,7 +1977,9 @@
         setHwTooltipTitle(cpuCard, cpuBadge.textContent + ' · ' + cpuOp.textContent);
       }
 
-      ensureHwB4Loop();
+      if (!isAfterglowDecay) {
+        ensureHwB4Loop();
+      }
     }
 
     function scrollToGpuRamCard() {
@@ -3722,6 +3744,36 @@
         (dateStr ? (' · ' + dateStr) : '');
     }
 
+    let _dismissedRealityCheckAtMs = 0;
+    let _dismissedRealityCheckNoTs = false;
+    let _lastRenderedRealityCheckAtMs = 0;
+
+    function markRealityCheckDismissedLocally() {
+      const cachedGpu = (typeof lastPayloadCache !== 'undefined' && lastPayloadCache && lastPayloadCache.gpu && typeof lastPayloadCache.gpu === 'object')
+        ? lastPayloadCache.gpu
+        : null;
+      const cachedRc = cachedGpu
+        ? (cachedGpu.realityCheck || (cachedGpu.pullStatus && cachedGpu.pullStatus.realityCheck) || null)
+        : null;
+      const cachedRcMs = cachedRc && cachedRc.checkedAt ? Date.parse(cachedRc.checkedAt) : NaN;
+      const bestKnownMs = Math.max(
+        _lastRenderedRealityCheckAtMs,
+        Number.isFinite(cachedRcMs) ? cachedRcMs : 0
+      );
+      if (bestKnownMs > 0) {
+        _dismissedRealityCheckAtMs = Math.max(_dismissedRealityCheckAtMs, bestKnownMs);
+      } else {
+        _dismissedRealityCheckAtMs = Math.max(_dismissedRealityCheckAtMs, Date.now());
+        _dismissedRealityCheckNoTs = true;
+      }
+      if (cachedGpu) {
+        cachedGpu.realityCheck = null;
+        if (cachedGpu.pullStatus && cachedGpu.pullStatus.realityCheck && typeof cachedGpu.pullStatus.realityCheck === 'object') {
+          cachedGpu.pullStatus.realityCheck = Object.assign({}, cachedGpu.pullStatus.realityCheck, { dismissed: true });
+        }
+      }
+    }
+
     function renderGpuRealityCheckAlert(s, gpu) {
       const box = document.getElementById('gpuRealityCheckAlert');
       const titleEl = document.getElementById('gpuRealityCheckTitle');
@@ -3734,7 +3786,16 @@
         ? gpu.pullStatus.realityCheck
         : null;
       const report = hasAuthoritativeRc ? (gpu.realityCheck || null) : fallbackPullRc;
-      if (!report || report.dismissed || !(s && s.gpuEnabled)) {
+      const reportAtMs = report && report.checkedAt ? Date.parse(report.checkedAt) : NaN;
+      const dismissedAtMs = typeof _dismissedRealityCheckAtMs === 'number' ? _dismissedRealityCheckAtMs : 0;
+      const dismissedNoTs = typeof _dismissedRealityCheckNoTs === 'boolean' ? _dismissedRealityCheckNoTs : false;
+      const isSuppressedByDismiss = Boolean(
+        report && (
+          (Number.isFinite(reportAtMs) && dismissedAtMs > 0 && reportAtMs <= dismissedAtMs) ||
+          (!Number.isFinite(reportAtMs) && dismissedNoTs)
+        )
+      );
+      if (!report || report.dismissed || isSuppressedByDismiss || !(s && s.gpuEnabled)) {
         box.style.display = 'none';
         return;
       }
@@ -3746,6 +3807,12 @@
         return;
       }
 
+      if (typeof _lastRenderedRealityCheckAtMs === 'number' && Number.isFinite(reportAtMs)) {
+        _lastRenderedRealityCheckAtMs = Math.max(_lastRenderedRealityCheckAtMs, reportAtMs);
+      }
+      if (typeof _dismissedRealityCheckNoTs === 'boolean' && Number.isFinite(reportAtMs) && reportAtMs > dismissedAtMs) {
+        _dismissedRealityCheckNoTs = false;
+      }
       box.style.display = 'flex';
       titleEl.textContent = report.status === 'ram_spill'
         ? L('Обнаружен своп модели в системную ОЗУ', 'Model RAM spill detected')
@@ -3831,6 +3898,8 @@
           return;
         }
         if (data.gpu) {
+          _dismissedRealityCheckAtMs = 0;
+          _dismissedRealityCheckNoTs = false;
           if (lastPayloadCache) lastPayloadCache.gpu = data.gpu;
           renderGpuRealityCheckAlert(currentState, data.gpu);
         }
@@ -3858,8 +3927,9 @@
           flashStatus((data && data.error) || L('Не удалось переключить модель', 'Failed to switch model'));
           return;
         }
+        markRealityCheckDismissedLocally();
         if (data.state && typeof currentState === 'object') Object.assign(currentState, data.state);
-        if (data.gpu && lastPayloadCache) lastPayloadCache.gpu = data.gpu;
+        if (data.gpu && typeof lastPayloadCache !== 'undefined' && lastPayloadCache) lastPayloadCache.gpu = data.gpu;
         renderGpuRealityCheckAlert(currentState, data.gpu || null);
         if (typeof refreshAll === 'function') void refreshAll({ silent: true });
         flashStatus(
@@ -3876,11 +3946,18 @@
     async function dismissRealityCheckAlert() {
       const box = document.getElementById('gpuRealityCheckAlert');
       if (box) box.style.display = 'none';
+      markRealityCheckDismissedLocally();
       try {
-        await panelFetch('/api/gpu', {
+        const res = await panelFetch('/api/gpu', {
           method: 'POST',
           body: JSON.stringify({ action: 'dismiss_reality_check' }),
         });
+        if (res && res.ok && typeof res.json === 'function') {
+          const data = await res.json();
+          if (data && data.ok && data.gpu && typeof lastPayloadCache !== 'undefined' && lastPayloadCache) {
+            lastPayloadCache.gpu = data.gpu;
+          }
+        }
       } catch {}
     }
 
