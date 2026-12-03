@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-eocHB06fGeeETR6gaJtwzZ0P7tL0lDxc4J8gjz4ITec='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-ZnWPdg31+m6ygjiLcm2JH5dBekfYjOS7ZMFxH4te3Jo='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -44525,6 +44525,9 @@
 
     async function pgLoadGraph(opts) {
       const seq = ++pgState.fetchSeq;
+      pgState.symbolSeq = (pgState.symbolSeq || 0) + 1;
+      pgState.symbolLoading = false;
+      pgState._pendingSymbolTarget = '';
       const emptyEl = document.getElementById('pgEmptyState');
       const emptyTitle = document.getElementById('pgEmptyTitle');
       const emptySub = document.getElementById('pgEmptySub');
@@ -44561,7 +44564,7 @@
           return;
         }
 
-        if (!pgState.workspaceRoot && data.workspaceRoot && !pgState.autoWorkspace) {
+        if (!pgState.workspaceRoot && data.workspaceRoot) {
           pgState.autoWorkspace = data.workspaceRoot;
         }
 
@@ -44584,6 +44587,7 @@
             pgState.symbolFile = '';
             pgState.symbolGraphData = null;
             pgState.symbolLoading = false;
+            pgState._pendingSymbolTarget = '';
             pgState.symbolSeq = (pgState.symbolSeq || 0) + 1;
           }
           pgRenderToolbarAndStats();
@@ -44603,6 +44607,9 @@
           pgState.viewLevel = pgState.symbolReturnLevel === 'folders' ? 'folders' : 'files';
           pgState.symbolFile = '';
           pgState.symbolGraphData = null;
+          pgState.symbolLoading = false;
+          pgState._pendingSymbolTarget = '';
+          pgState.symbolSeq = (pgState.symbolSeq || 0) + 1;
         }
         pgState.rawGraphData = data;
         pgHydrateSimulation(data);
@@ -45019,6 +45026,7 @@
           const hit = pgFindNodeAtScreen(sx, sy);
           if (!hit) {
             pgState.selectedNodeId = '';
+            if (typeof pgRefreshLensState === 'function') pgRefreshLensState();
             pgRenderInspector();
             pgStartLoop();
           }
@@ -45265,10 +45273,11 @@
       const sel = document.getElementById('pgWorkspaceSelect');
       if (!sel) return;
       const list = pgBuildMergedWorkspacesList();
-      const autoCandidate = pgState.autoWorkspace ||
+      const autoCandidate = (!pgState.workspaceRoot && pgState.graphData && pgState.graphData.workspaceRoot) ||
+        (!pgState.workspaceRoot && pgState.rawGraphData && pgState.rawGraphData.workspaceRoot) ||
+        pgState.autoWorkspace ||
         (typeof _autoWorkspaceResolved === 'string' ? _autoWorkspaceResolved : '') ||
-        (typeof _activeWorkspaceResolved === 'string' ? _activeWorkspaceResolved : '') ||
-        (!pgState.workspaceRoot && pgState.graphData && pgState.graphData.workspaceRoot ? pgState.graphData.workspaceRoot : '');
+        (typeof _activeWorkspaceResolved === 'string' ? _activeWorkspaceResolved : '');
       const autoLabel = autoCandidate ? pgWsBasename(autoCandidate) : '';
       const targetKey = pgNormWsKey(pgState.workspaceRoot);
 
@@ -45493,6 +45502,8 @@
           flashStatus(L('Открываем выбор папки проекта…', 'Opening project folder picker…'));
         }
         const initDir = pgGetEffectiveWorkspaceRoot() ||
+          (pgState.graphData && pgState.graphData.workspaceRoot) ||
+          (pgState.rawGraphData && pgState.rawGraphData.workspaceRoot) ||
           pgState.autoWorkspace ||
           (typeof _activeWorkspaceResolved === 'string' ? _activeWorkspaceResolved : '') ||
           '';
@@ -47226,6 +47237,8 @@
 
       try {
         const wsRoot = pgGetEffectiveWorkspaceRoot() ||
+          (pgState.graphData && pgState.graphData.workspaceRoot) ||
+          (pgState.rawGraphData && pgState.rawGraphData.workspaceRoot) ||
           pgState.autoWorkspace ||
           (typeof _activeWorkspaceResolved === 'string' ? _activeWorkspaceResolved : '') ||
           '';
@@ -47349,6 +47362,8 @@
       const token = ctx.targetFile ? ('@file:' + ctx.targetFile) : '';
       const fullPrompt = token ? (token + '\n' + promptWithContext) : promptWithContext;
       const wsRoot = (typeof pgGetEffectiveWorkspaceRoot === 'function' ? pgGetEffectiveWorkspaceRoot() : '') ||
+        (pgState.graphData && pgState.graphData.workspaceRoot) ||
+        (pgState.rawGraphData && pgState.rawGraphData.workspaceRoot) ||
         pgState.autoWorkspace ||
         (typeof _activeWorkspaceResolved === 'string' ? _activeWorkspaceResolved : '') ||
         '';
@@ -47584,6 +47599,8 @@
 
       const fullPrompt = tokens.join('\n') + '\n\n' + promptWithContext;
       const wsRoot = (typeof pgGetEffectiveWorkspaceRoot === 'function' ? pgGetEffectiveWorkspaceRoot() : '') ||
+        (pgState.graphData && pgState.graphData.workspaceRoot) ||
+        (pgState.rawGraphData && pgState.rawGraphData.workspaceRoot) ||
         pgState.autoWorkspace ||
         (typeof _activeWorkspaceResolved === 'string' ? _activeWorkspaceResolved : '') ||
         '';

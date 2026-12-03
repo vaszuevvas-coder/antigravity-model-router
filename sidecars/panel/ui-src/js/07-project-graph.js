@@ -3487,6 +3487,9 @@
 
     async function pgLoadGraph(opts) {
       const seq = ++pgState.fetchSeq;
+      pgState.symbolSeq = (pgState.symbolSeq || 0) + 1;
+      pgState.symbolLoading = false;
+      pgState._pendingSymbolTarget = '';
       const emptyEl = document.getElementById('pgEmptyState');
       const emptyTitle = document.getElementById('pgEmptyTitle');
       const emptySub = document.getElementById('pgEmptySub');
@@ -3523,7 +3526,7 @@
           return;
         }
 
-        if (!pgState.workspaceRoot && data.workspaceRoot && !pgState.autoWorkspace) {
+        if (!pgState.workspaceRoot && data.workspaceRoot) {
           pgState.autoWorkspace = data.workspaceRoot;
         }
 
@@ -3546,6 +3549,7 @@
             pgState.symbolFile = '';
             pgState.symbolGraphData = null;
             pgState.symbolLoading = false;
+            pgState._pendingSymbolTarget = '';
             pgState.symbolSeq = (pgState.symbolSeq || 0) + 1;
           }
           pgRenderToolbarAndStats();
@@ -3565,6 +3569,9 @@
           pgState.viewLevel = pgState.symbolReturnLevel === 'folders' ? 'folders' : 'files';
           pgState.symbolFile = '';
           pgState.symbolGraphData = null;
+          pgState.symbolLoading = false;
+          pgState._pendingSymbolTarget = '';
+          pgState.symbolSeq = (pgState.symbolSeq || 0) + 1;
         }
         pgState.rawGraphData = data;
         pgHydrateSimulation(data);
@@ -3981,6 +3988,7 @@
           const hit = pgFindNodeAtScreen(sx, sy);
           if (!hit) {
             pgState.selectedNodeId = '';
+            if (typeof pgRefreshLensState === 'function') pgRefreshLensState();
             pgRenderInspector();
             pgStartLoop();
           }
@@ -4227,10 +4235,11 @@
       const sel = document.getElementById('pgWorkspaceSelect');
       if (!sel) return;
       const list = pgBuildMergedWorkspacesList();
-      const autoCandidate = pgState.autoWorkspace ||
+      const autoCandidate = (!pgState.workspaceRoot && pgState.graphData && pgState.graphData.workspaceRoot) ||
+        (!pgState.workspaceRoot && pgState.rawGraphData && pgState.rawGraphData.workspaceRoot) ||
+        pgState.autoWorkspace ||
         (typeof _autoWorkspaceResolved === 'string' ? _autoWorkspaceResolved : '') ||
-        (typeof _activeWorkspaceResolved === 'string' ? _activeWorkspaceResolved : '') ||
-        (!pgState.workspaceRoot && pgState.graphData && pgState.graphData.workspaceRoot ? pgState.graphData.workspaceRoot : '');
+        (typeof _activeWorkspaceResolved === 'string' ? _activeWorkspaceResolved : '');
       const autoLabel = autoCandidate ? pgWsBasename(autoCandidate) : '';
       const targetKey = pgNormWsKey(pgState.workspaceRoot);
 
@@ -4455,6 +4464,8 @@
           flashStatus(L('Открываем выбор папки проекта…', 'Opening project folder picker…'));
         }
         const initDir = pgGetEffectiveWorkspaceRoot() ||
+          (pgState.graphData && pgState.graphData.workspaceRoot) ||
+          (pgState.rawGraphData && pgState.rawGraphData.workspaceRoot) ||
           pgState.autoWorkspace ||
           (typeof _activeWorkspaceResolved === 'string' ? _activeWorkspaceResolved : '') ||
           '';
@@ -6188,6 +6199,8 @@
 
       try {
         const wsRoot = pgGetEffectiveWorkspaceRoot() ||
+          (pgState.graphData && pgState.graphData.workspaceRoot) ||
+          (pgState.rawGraphData && pgState.rawGraphData.workspaceRoot) ||
           pgState.autoWorkspace ||
           (typeof _activeWorkspaceResolved === 'string' ? _activeWorkspaceResolved : '') ||
           '';
@@ -6311,6 +6324,8 @@
       const token = ctx.targetFile ? ('@file:' + ctx.targetFile) : '';
       const fullPrompt = token ? (token + '\n' + promptWithContext) : promptWithContext;
       const wsRoot = (typeof pgGetEffectiveWorkspaceRoot === 'function' ? pgGetEffectiveWorkspaceRoot() : '') ||
+        (pgState.graphData && pgState.graphData.workspaceRoot) ||
+        (pgState.rawGraphData && pgState.rawGraphData.workspaceRoot) ||
         pgState.autoWorkspace ||
         (typeof _activeWorkspaceResolved === 'string' ? _activeWorkspaceResolved : '') ||
         '';
@@ -6546,6 +6561,8 @@
 
       const fullPrompt = tokens.join('\n') + '\n\n' + promptWithContext;
       const wsRoot = (typeof pgGetEffectiveWorkspaceRoot === 'function' ? pgGetEffectiveWorkspaceRoot() : '') ||
+        (pgState.graphData && pgState.graphData.workspaceRoot) ||
+        (pgState.rawGraphData && pgState.rawGraphData.workspaceRoot) ||
         pgState.autoWorkspace ||
         (typeof _activeWorkspaceResolved === 'string' ? _activeWorkspaceResolved : '') ||
         '';
