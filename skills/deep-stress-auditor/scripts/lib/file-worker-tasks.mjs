@@ -134,9 +134,9 @@ function stripJsonCommentsAndTrailingCommas(text) {
  */
 export function maskCommentsPreservingLines(code, language = 'javascript') {
   if (!code) return '';
-  const useHashComments = language === 'python' || language === 'shell' || language === 'config';
+  const useHashComments = language === 'python' || language === 'shell' || language === 'config' || language === 'ci_container';
   const useSlashComments = !useHashComments;
-  const useJsTemplates = useSlashComments && language !== 'go';
+  const useJsTemplates = language === 'javascript' || language === 'typescript';
   let out = '';
   let i = 0;
   const n = code.length;
@@ -384,11 +384,48 @@ export function maskCommentsPreservingLines(code, language = 'javascript') {
  */
 function stripStringsAndRegexesPreservingLines(codeNoComments, language = 'javascript') {
   const allowRegexLiterals = language === 'javascript' || language === 'typescript';
+  const useJsTemplates = allowRegexLiterals;
   let out = '';
   let i = 0;
   const n = codeNoComments.length;
+  const tplStack = [];
+  let inTemplate = false;
   while (i < n) {
     const ch = codeNoComments[i];
+    if (useJsTemplates && inTemplate) {
+      if (ch === '\\' && i + 1 < n) {
+        if (codeNoComments[i + 1] === '\n') {
+          out += '\n';
+          i += 2;
+          continue;
+        }
+        if (codeNoComments[i + 1] === '\r' && codeNoComments[i + 2] === '\n') {
+          out += '\n';
+          i += 3;
+          continue;
+        }
+        i += 2;
+        continue;
+      }
+      if (ch === '$' && codeNoComments[i + 1] === '{') {
+        out += '${';
+        tplStack.push(0);
+        inTemplate = false;
+        i += 2;
+        continue;
+      }
+      if (ch === '`') {
+        out += '`';
+        inTemplate = false;
+        i++;
+        continue;
+      }
+      if (ch === '\n') {
+        out += '\n';
+      }
+      i++;
+      continue;
+    }
     if (language === 'rust' && (ch === 'r' || ((ch === 'b' || ch === 'c') && codeNoComments[i + 1] === 'r')) && (i === 0 || !/[A-Za-z0-9_]/.test(codeNoComments[i - 1]))) {
       const prefixLen = ch === 'r' ? 1 : 2;
       let j = i + prefixLen;
@@ -462,6 +499,31 @@ function stripStringsAndRegexesPreservingLines(codeNoComments, language = 'javas
         continue;
       }
     }
+    if (useJsTemplates && ch === '`') {
+      out += '`';
+      inTemplate = true;
+      i++;
+      continue;
+    }
+    if (useJsTemplates && tplStack.length > 0) {
+      if (ch === '{') {
+        tplStack[tplStack.length - 1]++;
+        out += '{';
+        i++;
+        continue;
+      }
+      if (ch === '}') {
+        if (tplStack[tplStack.length - 1] > 0) {
+          tplStack[tplStack.length - 1]--;
+        } else {
+          tplStack.pop();
+          inTemplate = true;
+        }
+        out += '}';
+        i++;
+        continue;
+      }
+    }
     if (ch === '"' || ch === "'" || ch === '`') {
       const q = ch;
       out += q;
@@ -497,7 +559,7 @@ function stripStringsAndRegexesPreservingLines(codeNoComments, language = 'javas
     if (allowRegexLiterals && ch === '/' && codeNoComments[i + 1] !== '/' && codeNoComments[i + 1] !== '*') {
       const tail = out.slice(-32);
       const prevNonWs = tail.replace(/[ \t]+$/, '').slice(-1);
-      if (!prevNonWs || '=(,:!&|?+~^;{}\n['.includes(prevNonWs) || /\b(?:return|throw|case)\s*$/.test(tail)) {
+      if (!prevNonWs || '=(,:!&|?+~^;{}\n['.includes(prevNonWs) || /\b(?:return|throw|case|in|of|typeof|delete|void|await|yield|else)\s*$/.test(tail)) {
         out += '/';
         i++;
         let inClass = false;
@@ -604,6 +666,10 @@ function stripJsLiteralsAndComments(code) {
     if (state === 'single' || state === 'double') {
       const q = state === 'single' ? '\'' : '"';
       if (escaped) {
+        if (ch === '\r' && next === '\n') {
+          out += ' ';
+          continue;
+        }
         escaped = false;
         out += ch === '\n' ? '\n' : ' ';
       } else if (ch === '\\') {
@@ -613,8 +679,11 @@ function stripJsLiteralsAndComments(code) {
         state = 'code';
         out += ' ';
         lastNonWs = q;
-      } else {
+      } else if (ch === '\n' || ch === '\r') {
+        state = 'code';
         out += ch === '\n' ? '\n' : ' ';
+      } else {
+        out += ' ';
       }
       continue;
     }
@@ -701,10 +770,15 @@ function stripJsLiteralsAndComments(code) {
   return out;
 }
 
+function stripLeadingShebang(src) {
+  return String(src || '').replace(/^#![^\r\n]*/, '');
+}
+
 function checkJsTsSyntax(file, ext, code, findings, relPath = file) {
   if (isIntentionalErrorFixture(relPath) || isGitSymlinkStub(file, code)) {
     return { syntaxOk: true, needsSubprocessCheck: false };
   }
+  const isTsExt = ext === '.ts' || ext === '.mts' || ext === '.cts';
   const codeForJsxScan = (ext === '.js' || ext === '.cjs') ? stripJsLiteralsAndComments(code) : '';
   const hasJsxMarkup = ext === '.js' && (
     /<\/[A-Za-z][A-Za-z0-9.]*>|<>|<\/>/.test(codeForJsxScan) ||
@@ -723,9 +797,12 @@ function checkJsTsSyntax(file, ext, code, findings, relPath = file) {
         return { syntaxOk: true, needsSubprocessCheck: false };
       }
       const errMsg = String(err?.message || '');
-      if (/Illegal return statement/i.test(errMsg) && /\b(?:module\.exports|exports\.|require\s*\()/.test(codeForJsxScan)) {
+      if (
+        /Illegal return statement/i.test(errMsg) &&
+        (ext === '.cjs' || /\b(?:module\.exports|exports\.|require\s*\()/.test(codeForJsxScan))
+      ) {
         try {
-          new vm.Script(`(function(exports,require,module,__filename,__dirname){\n${code}\n})`, { filename: file });
+          new vm.Script(`(function(exports,require,module,__filename,__dirname){\n${stripLeadingShebang(code)}\n})`, { filename: file });
           return { syntaxOk: true, needsSubprocessCheck: false };
         } catch {}
       }
@@ -758,9 +835,17 @@ function checkJsTsSyntax(file, ext, code, findings, relPath = file) {
   if (typeof nodeModule.stripTypeScriptTypes === 'function') {
     try {
       const stripped = nodeModule.stripTypeScriptTypes(code, { mode: 'strip' });
-      if (ext === '.ts' || ext === '.mts' || ext === '.cts') {
+      if (isTsExt) {
         if (!/\b(?:import|export)\b/.test(stripped)) {
-          new vm.Script(stripped, { filename: file });
+          try {
+            new vm.Script(stripped, { filename: file });
+          } catch (vmErr) {
+            if (ext === '.mts' && /await is only valid/i.test(String(vmErr?.message || ''))) {
+              new vm.Script(`(async () => {\n${stripLeadingShebang(stripped)}\n})`, { filename: file });
+            } else {
+              throw vmErr;
+            }
+          }
         }
       } else if (stripped !== code) {
         findings.push({
@@ -778,20 +863,28 @@ function checkJsTsSyntax(file, ext, code, findings, relPath = file) {
       }
       return { syntaxOk: true, needsSubprocessCheck: false };
     } catch (err) {
-      if (err?.code === 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX') {
+      if (isTsExt && err?.code === 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX') {
         return { syntaxOk: true, needsSubprocessCheck: false };
       }
       const errMsg = String(err?.message || '');
       if (
-        ext === '.js' &&
         /Return statement is not allowed here|Illegal return statement/i.test(errMsg) &&
-        /\b(?:module\.exports|exports\.|require\s*\()/.test(codeForJsxScan)
+        (ext === '.cts' || (ext === '.js' && /\b(?:module\.exports|exports\.|require\s*\()/.test(codeForJsxScan)))
       ) {
         try {
-          new vm.Script(`(function(exports,require,module,__filename,__dirname){\n${code}\n})`, { filename: file });
+          const wrapped = `(function(exports,require,module,__filename,__dirname){\n${stripLeadingShebang(code)}\n})`;
+          const cjsStripped = ext === '.cts'
+            ? nodeModule.stripTypeScriptTypes(wrapped, { mode: 'strip' })
+            : wrapped;
+          new vm.Script(cjsStripped, { filename: file });
           return { syntaxOk: true, needsSubprocessCheck: false };
-        } catch {}
+        } catch (innerErr) {
+          if (ext === '.cts' && innerErr?.code === 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX') {
+            return { syntaxOk: true, needsSubprocessCheck: false };
+          }
+        }
       }
+      const isTsInJs = !isTsExt && err?.code === 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX';
       findings.push({
         tier: 'T1',
         ruleId: 'SYNTAX_ERROR',
@@ -800,7 +893,9 @@ function checkJsTsSyntax(file, ext, code, findings, relPath = file) {
         confidence: 0.98,
         file: relPath,
         line: 1,
-        message: `${ext === '.ts' || ext === '.mts' ? 'TypeScript' : 'ESM'} syntax error`,
+        message: isTsInJs
+          ? 'TypeScript syntax used inside JavaScript/ESM file'
+          : `${isTsExt ? 'TypeScript' : 'ESM'} syntax error`,
         evidence: String(err?.message || err).slice(0, 180),
       });
       return { syntaxOk: false, needsSubprocessCheck: false };
@@ -1674,8 +1769,8 @@ function extractJsTsImportsAndExports(relPath, cleanCode, findings) {
   const destrExpRe = /^\s*export\s+(?:const|let|var)\s*\{([^}]+)\}/gm;
   while ((m = destrExpRe.exec(cleanCode)) !== null) {
     for (const part of m[1].split(',')) {
-      const id = part.trim().split(/[:=]/)[0].trim();
-      if (/^[A-Za-z0-9_$]+$/.test(id)) namedExports.push(id);
+      const id = extractDestructuredBindingId(part);
+      if (id) namedExports.push(id);
     }
   }
   const blockExpRe = /^\s*export\s+(?:type\s+)?\{([^}]+)\}(?!\s*from\b)/gm;
@@ -1933,10 +2028,17 @@ function scanSecretsAndEnv(item, cleanCode, findings) {
   return envVars;
 }
 
+function extractDestructuredBindingId(rawPart) {
+  const lhs = String(rawPart || '').split('=')[0].trim();
+  if (!lhs) return '';
+  const bound = lhs.split(':').pop().trim().replace(/^\.\.\.\s*/, '');
+  return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(bound) ? bound : '';
+}
+
 function unescapeJsStringLiteral(raw) {
   return String(raw || '').replace(
     /\\(x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f]+\}|u[0-9A-Fa-f]{4}|[nrtbfv0\\'"]|[\s\S])/g,
-    (_, esc) => {
+    (fullMatch, esc) => {
       if (esc === 'n') return '\n';
       if (esc === 'r') return '\r';
       if (esc === 't') return '\t';
@@ -1945,7 +2047,10 @@ function unescapeJsStringLiteral(raw) {
       if (esc === 'v') return '\v';
       if (esc === '0') return '\0';
       if (esc.startsWith('x') && esc.length === 3) return String.fromCharCode(parseInt(esc.slice(1), 16));
-      if (esc.startsWith('u{')) return String.fromCodePoint(parseInt(esc.slice(2, -1), 16));
+      if (esc.startsWith('u{')) {
+        const cp = parseInt(esc.slice(2, -1), 16);
+        return Number.isInteger(cp) && cp >= 0 && cp <= 0x10FFFF ? String.fromCodePoint(cp) : fullMatch;
+      }
       if (esc.startsWith('u') && esc.length === 5) return String.fromCharCode(parseInt(esc.slice(1), 16));
       return esc;
     }
@@ -2016,7 +2121,11 @@ function scanRedos(item, cleanCode, fuzzEnabled, findings) {
     }
     const ctorRe = /new\s+RegExp\s*\(\s*(['"])((?:\\.|(?!\1)[^\\])+)\1(?:\s*,\s*(['"])([dgimsuvy]*)\3)?/g;
     while ((m = ctorRe.exec(line)) !== null) {
-      candidates.push({ pattern: unescapeJsStringLiteral(m[2]), flags: m[4] || '' });
+      try {
+        candidates.push({ pattern: unescapeJsStringLiteral(m[2]), flags: m[4] || '' });
+      } catch {
+        // Ignore malformed escape sequences inside RegExp constructor snippets
+      }
     }
 
     for (const cand of candidates) {
@@ -2142,8 +2251,8 @@ function scanTaintAndSecurity(item, cleanCode, findings) {
       const destr = trimmed.match(/^(?:const|let|var)\s*\{([^}]+)\}\s*=/);
       if (destr) {
         for (const p of destr[1].split(',')) {
-          const v = p.trim().split(/[:=]/).pop().trim();
-          if (/^[A-Za-z0-9_$]+$/.test(v)) taintedVars.add(v);
+          const v = extractDestructuredBindingId(p);
+          if (v) taintedVars.add(v);
         }
       }
       const assign = trimmed.match(/^(?:(?:const|let|var)\s+)?([A-Za-z0-9_$]+)\s*(?::?=)\s*(.+)/);
@@ -2314,7 +2423,10 @@ function scanTaintAndSecurity(item, cleanCode, findings) {
       });
     }
 
-    if (/\beval\s*\((?!['"`][^'"`]*['"`]\s*\))/.test(lineNoStrings) || /\bnew\s+Function\s*\((?!['"`][^'"`]*['"`]\s*\))/.test(lineNoStrings)) {
+    if (
+      /\beval\s*\((?!\s*(?:'[^']*'\s*\)|"[^"]*"\s*\)|`(?:(?!\$\{)[^`])*`\s*\)))/.test(lineNoStrings) ||
+      /\bnew\s+Function\s*\((?!\s*(?:'[^']*'\s*\)|"[^"]*"\s*\)|`(?:(?!\$\{)[^`])*`\s*\)))/.test(lineNoStrings)
+    ) {
       if (lineHasTaint || JS_TS_EXTS.has(item.ext)) {
         findings.push({
           tier: 'T3',
