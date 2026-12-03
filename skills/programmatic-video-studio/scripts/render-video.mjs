@@ -158,6 +158,8 @@ export function buildRenderFfmpegArgs({
   qualityExplicit = false,
   isPilot = false,
   audioPath = '',
+  durationSec = 0,
+  totalFrames = 0,
   outputMp4 = 'output.mp4',
 } = {}) {
   const safeFps = Number(fps) >= 45 ? 60 : 30;
@@ -169,6 +171,13 @@ export function buildRenderFfmpegArgs({
   const crf = useMasterCrf ? '16' : '18';
   const preset = isMaster ? 'slow' : 'medium';
 
+  const exactFrames = Number.isFinite(Number(totalFrames)) && Number(totalFrames) > 0
+    ? Math.max(1, Math.round(Number(totalFrames)))
+    : (Number.isFinite(Number(durationSec)) && Number(durationSec) > 0
+      ? Math.max(1, Math.round(Number(durationSec) * safeFps))
+      : 0);
+  const exactDurationSec = exactFrames > 0 ? exactFrames / safeFps : 0;
+
   const args = [
     '-y',
     '-f', 'image2pipe',
@@ -179,6 +188,9 @@ export function buildRenderFfmpegArgs({
 
   const hasAudio = Boolean(String(audioPath || '').trim());
   if (hasAudio) {
+    if (exactDurationSec > 0) {
+      args.push('-t', exactDurationSec.toFixed(6));
+    }
     args.push('-i', path.resolve(audioPath));
   }
 
@@ -193,7 +205,12 @@ export function buildRenderFfmpegArgs({
   );
 
   if (hasAudio) {
-    args.push('-map', '0:v:0', '-map', '1:a:0', '-c:a', 'aac', '-b:a', '192k', '-shortest');
+    args.push('-map', '0:v:0', '-map', '1:a:0');
+    if (exactDurationSec > 0) {
+      const exactDurStr = exactDurationSec.toFixed(6);
+      args.push('-af', `apad=whole_dur=${exactDurStr},atrim=0:${exactDurStr}`);
+    }
+    args.push('-c:a', 'aac', '-b:a', '192k');
   } else {
     args.push('-an');
   }
@@ -207,6 +224,7 @@ export function buildRenderFfmpegArgs({
     crf: Number(crf),
     preset,
     hasAudio,
+    exactDurationSec,
   };
 }
 
@@ -503,10 +521,13 @@ async function captureCdpFramesToFfmpeg({
   scale,
   fps,
   durationSec,
+  totalFrames: explicitTotalFrames = 0,
   ffmpegArgs,
   timeoutMs = 60000,
 }) {
-  const totalFrames = Math.max(1, Math.round(durationSec * fps));
+  const totalFrames = Number.isFinite(Number(explicitTotalFrames)) && Number(explicitTotalFrames) > 0
+    ? Math.max(1, Math.round(Number(explicitTotalFrames)))
+    : Math.max(1, Math.round(durationSec * fps));
   const tmpProfile = fs.mkdtempSync(path.join(os.tmpdir(), 'pvs-render-cdp-'));
   const targetUrl = pathToFileURL(htmlPath).href;
   let proc = null;
@@ -603,16 +624,29 @@ async function captureCdpFramesToFfmpeg({
     let capturedFrames = 0;
     for (let frame = 0; frame < totalFrames; frame++) {
       const t = Math.min(durationSec, frame / fps);
-      await sendCdpCommand(ws, seq++, 'Runtime.evaluate', {
+      const evalRes = await sendCdpCommand(ws, seq++, 'Runtime.evaluate', {
         awaitPromise: true,
         returnByValue: true,
-        expression: `(() => {
-          if (typeof window.__seekAsync === 'function') return Promise.resolve(window.__seekAsync(${t.toFixed(6)})).then(() => true);
-          const tls = window.__timelines ? Object.values(window.__timelines) : [];
-          if (tls[0] && typeof tls[0].seek === 'function') tls[0].seek(${t.toFixed(6)});
+        expression: `(async () => {
+          const sec = ${t.toFixed(6)};
+          if (typeof window.__seekAsync === 'function') {
+            await window.__seekAsync(sec);
+          } else if (window.__timelines) {
+            const tls = Object.values(window.__timelines);
+            for (const tl of tls) {
+              if (tl && typeof tl.seek === 'function') tl.seek(sec);
+            }
+          }
           return true;
         })()`,
       });
+      if (evalRes?.exceptionDetails) {
+        const desc =
+          evalRes.exceptionDetails.exception?.description ||
+          evalRes.exceptionDetails.text ||
+          'unknown_runtime_exception';
+        throw new Error(`runtime_seek_exception_at_frame_${frame}: ${desc}`);
+      }
 
       const shot = await sendCdpCommand(ws, seq++, 'Page.captureScreenshot', {
         format: 'png',
@@ -650,8 +684,10 @@ export async function renderVideoComposition(opts = {}) {
     return { ok: false, error: 'input_not_found', inputPath: absInput };
   }
 
-  const tmpWork = fs.mkdtempSync(path.join(os.tmpdir(), 'pvs-render-work-'));
+  let tmpWork = '';
+  let gate = null;
   try {
+    tmpWork = fs.mkdtempSync(path.join(os.tmpdir(), 'pvs-render-work-'));
     const lowerInput = absInput.toLowerCase();
     const isJson = lowerInput.endsWith('.json');
     const isHtml = lowerInput.endsWith('.html') || lowerInput.endsWith('.htm');
@@ -672,7 +708,19 @@ export async function renderVideoComposition(opts = {}) {
     let rawCues = [];
 
     if (isJson) {
-      const storyboard = JSON.parse(fs.readFileSync(absInput, 'utf8'));
+      const rawJsonText = fs.readFileSync(absInput, 'utf8').replace(/^\uFEFF/, '');
+      let storyboard;
+      try {
+        storyboard = JSON.parse(rawJsonText);
+      } catch (parseErr) {
+        return {
+          ok: false,
+          error: 'invalid_storyboard_json',
+          message: String(parseErr?.message || parseErr),
+          inputPath: absInput,
+          gate: null,
+        };
+      }
       const norm = normalizeStoryboardIr(storyboard);
       if (!norm.ok) {
         return {
@@ -727,6 +775,9 @@ export async function renderVideoComposition(opts = {}) {
     const effectiveDurationSec = Number(opts.pilotSec) > 0
       ? Math.min(durationSec, Number(opts.pilotSec))
       : (opts.pilot ? Math.min(durationSec, 12) : durationSec);
+    const totalFrames = Math.max(1, Math.round(effectiveDurationSec * fps));
+    const frameGridDurationSec = totalFrames / fps;
+    const audioMixDurationSec = Math.ceil((frameGridDurationSec + 0.05) * 1000) / 1000;
 
     const outputMp4 = path.resolve(
       opts.outputMp4 || path.join(path.dirname(absInput), `${path.basename(absInput, path.extname(absInput))}-${fmtSpec.alias}.mp4`)
@@ -735,7 +786,7 @@ export async function renderVideoComposition(opts = {}) {
 
     const browserExe = opts.browserExe !== undefined ? opts.browserExe : findHeadlessBrowserExecutable();
     const hasExternalAudio = Boolean(opts.voiceoverPath || opts.musicPath);
-    const gate = await runPreRenderGate({
+    gate = await runPreRenderGate({
       htmlPath,
       htmlContent,
       format: fmtSpec.id,
@@ -804,7 +855,7 @@ export async function renderVideoComposition(opts = {}) {
         musicPath: opts.musicPath ? path.resolve(opts.musicPath) : '',
         outputWavPath: masterAudioPath,
         preset: audioPreset,
-        durationSec: effectiveDurationSec,
+        durationSec: audioMixDurationSec,
         padToDuration: true,
         mute: false,
       });
@@ -822,7 +873,7 @@ export async function renderVideoComposition(opts = {}) {
         };
       }
       const masterAudit = auditMasteredAudioTrack(masterAudioPath, {
-        expectedDurationSec: effectiveDurationSec,
+        expectedDurationSec: frameGridDurationSec,
         maxDesyncSec: 0.35,
         maxPeakDb: -0.9,
       });
@@ -853,6 +904,8 @@ export async function renderVideoComposition(opts = {}) {
       qualityExplicit: Boolean(opts.qualityExplicit),
       isPilot: isPilotRender,
       audioPath: masterAudioPath,
+      durationSec: frameGridDurationSec,
+      totalFrames,
       outputMp4,
     });
 
@@ -864,6 +917,7 @@ export async function renderVideoComposition(opts = {}) {
       scale,
       fps,
       durationSec: effectiveDurationSec,
+      totalFrames,
       ffmpegArgs: ffmpegPlan.args,
       timeoutMs: Math.max(120000, Math.round(effectiveDurationSec * fps * 1000)),
     });
@@ -902,8 +956,22 @@ export async function renderVideoComposition(opts = {}) {
       },
       audio: audioReport,
     };
+  } catch (err) {
+    const msg = String(err?.message || err || 'render_pipeline_failed');
+    const errCode = /^[a-z0-9_:-]+$/i.test(msg)
+      ? msg
+      : (msg.match(/^([a-z][a-z0-9_:-]{2,64})(?:\s*:|$)/i)?.[1] || 'render_pipeline_failed');
+    return {
+      ok: false,
+      error: errCode,
+      message: msg,
+      inputPath: absInput,
+      gate,
+    };
   } finally {
-    try { fs.rmSync(tmpWork, { recursive: true, force: true }); } catch {}
+    if (tmpWork) {
+      try { fs.rmSync(tmpWork, { recursive: true, force: true }); } catch {}
+    }
   }
 }
 
@@ -928,14 +996,29 @@ if (isMainEntry()) {
     process.exit(cli.help ? 0 : 1);
   }
 
-  const report = await renderVideoComposition(cli);
-  if (cli.asJson) {
-    console.log(JSON.stringify(report, null, 2));
-  } else {
-    console.log(
-      `🎬 [RenderVideo] ok=${report.ok} | frames=${report.totalFrames ?? 0} (dropped=${report.droppedFrames ?? 0}) | ` +
-      `${report.renderTimeMs ?? 0}ms -> ${report.outputMp4 || report.error || 'failed'}`
-    );
+  try {
+    const report = await renderVideoComposition(cli);
+    if (cli.asJson) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      console.log(
+        `🎬 [RenderVideo] ok=${report.ok} | frames=${report.totalFrames ?? 0} (dropped=${report.droppedFrames ?? 0}) | ` +
+        `${report.renderTimeMs ?? 0}ms -> ${report.outputMp4 || report.error || 'failed'}`
+      );
+    }
+    if (!report.ok) process.exit(1);
+  } catch (err) {
+    const report = {
+      ok: false,
+      error: 'render_cli_exception',
+      message: String(err?.message || err || 'unknown_error'),
+      gate: null,
+    };
+    if (cli.asJson) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      console.error(`🎬 [RenderVideo] ok=false | ${report.error}: ${report.message}`);
+    }
+    process.exit(1);
   }
-  if (!report.ok) process.exit(1);
 }

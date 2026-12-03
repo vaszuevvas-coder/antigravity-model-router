@@ -11,6 +11,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beginCpuLiveWork, endCpuLiveWork, resolveCpuThreadBudget } from '../../../core/cpu-worker-pool.mjs';
 
+const activeOracleChildren = new Set();
+
 function killProcessTree(child) {
   if (!child || !child.pid) return;
   if (process.platform === 'win32') {
@@ -33,6 +35,30 @@ function killProcessTree(child) {
   } catch {}
 }
 
+export function installDdminSignalHandlers({
+  targetProcess = process,
+  onCleanup = () => {},
+  exitFn = (code) => process.exit(code),
+} = {}) {
+  let terminating = false;
+  const handleSignal = (exitCode) => {
+    if (terminating) return;
+    terminating = true;
+    try {
+      onCleanup();
+    } catch {}
+    exitFn(exitCode);
+  };
+  const onSigInt = () => handleSignal(130);
+  const onSigTerm = () => handleSignal(143);
+  targetProcess.once('SIGINT', onSigInt);
+  targetProcess.once('SIGTERM', onSigTerm);
+  return () => {
+    targetProcess.off('SIGINT', onSigInt);
+    targetProcess.off('SIGTERM', onSigTerm);
+  };
+}
+
 function runOracleProcess(cmd, timeoutMs, signal) {
   return new Promise((resolvePromise, rejectPromise) => {
     if (signal?.aborted) {
@@ -46,6 +72,9 @@ function runOracleProcess(cmd, timeoutMs, signal) {
     let timer = null;
 
     const cleanup = () => {
+      if (child) {
+        activeOracleChildren.delete(child);
+      }
       if (timer) {
         clearTimeout(timer);
         timer = null;
@@ -72,10 +101,16 @@ function runOracleProcess(cmd, timeoutMs, signal) {
       return;
     }
 
+    activeOracleChildren.add(child);
+
     if (signal && typeof signal.addEventListener === 'function') {
-      signal.addEventListener('abort', onAbort, { once: true });
+      if (signal.aborted) {
+        onAbort();
+      } else {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
     }
-    if (timeoutMs > 0) {
+    if (timeoutMs > 0 && !aborted) {
       timer = setTimeout(() => {
         timedOut = true;
         killProcessTree(child);
@@ -188,11 +223,22 @@ export function minimizeChunks(items, testFn) {
 /**
  * Evaluates subsets/complements in parallel batches with AbortController early cancellation.
  */
-async function findFirstFailingCandidateParallel(candidates, asyncTestFn, concurrency) {
+async function findFirstFailingCandidateParallel(
+  candidates,
+  asyncTestFn,
+  concurrency,
+  { signal: outerSignal = undefined, propagateErrors = false } = {}
+) {
   if (!candidates || candidates.length === 0) return null;
+  if (outerSignal?.aborted) return null;
   const ac = new AbortController();
+  const onOuterAbort = () => ac.abort();
+  if (outerSignal && typeof outerSignal.addEventListener === 'function') {
+    outerSignal.addEventListener('abort', onOuterAbort, { once: true });
+  }
   let winningIdx = Infinity;
   let winner = null;
+  let fatalErr = null;
   let nextIdx = 0;
   const settled = new Set();
   const workerTotal = Math.max(1, Math.min(concurrency, candidates.length));
@@ -205,27 +251,38 @@ async function findFirstFailingCandidateParallel(candidates, asyncTestFn, concur
     ac.abort();
   };
 
-  await Promise.all(
-    Array.from({ length: workerTotal }, async (_, slot) => {
-      while (!ac.signal.aborted) {
-        const idx = nextIdx++;
-        if (idx >= candidates.length || idx >= winningIdx) break;
-        const cand = candidates[idx];
-        try {
-          const hit = await asyncTestFn(cand, ac.signal, slot);
-          if (hit === true && idx < winningIdx) {
-            winningIdx = idx;
-            winner = cand;
+  try {
+    await Promise.all(
+      Array.from({ length: workerTotal }, async (_, slot) => {
+        while (!ac.signal.aborted) {
+          const idx = nextIdx++;
+          if (idx >= candidates.length || idx >= winningIdx) break;
+          const cand = candidates[idx];
+          try {
+            const hit = await asyncTestFn(cand, ac.signal, slot);
+            if (hit === true && idx < winningIdx) {
+              winningIdx = idx;
+              winner = cand;
+            }
+          } catch (err) {
+            if (propagateErrors) {
+              if (!fatalErr) fatalErr = err;
+              ac.abort();
+            }
+            // otherwise treat thrown evaluation error as non-reproducing
+          } finally {
+            settled.add(idx);
+            tryAbortIfDeterministic();
           }
-        } catch {
-          // treat thrown evaluation error as non-reproducing
-        } finally {
-          settled.add(idx);
-          tryAbortIfDeterministic();
         }
-      }
-    })
-  );
+      })
+    );
+  } finally {
+    if (outerSignal && typeof outerSignal.removeEventListener === 'function') {
+      outerSignal.removeEventListener('abort', onOuterAbort);
+    }
+  }
+  if (fatalErr) throw fatalErr;
   return winner;
 }
 
@@ -235,10 +292,14 @@ async function findFirstFailingCandidateParallel(candidates, asyncTestFn, concur
  *
  * @param {Array} items Failing input array
  * @param {(subset: Array, signal?: AbortSignal, workerSlot?: number) => Promise<boolean>|boolean} asyncTestFn
- * @param {{ concurrency?: number }} [options={}]
+ * @param {{ concurrency?: number, skipTelemetry?: boolean, signal?: AbortSignal, propagateErrors?: boolean }} [options={}]
  * @returns {Promise<Array>} Minimal reproducing subset
  */
-export async function minimizeChunksParallel(items, asyncTestFn, { concurrency = 0, skipTelemetry = false } = {}) {
+export async function minimizeChunksParallel(
+  items,
+  asyncTestFn,
+  { concurrency = 0, skipTelemetry = false, signal = undefined, propagateErrors = false } = {}
+) {
   if (!Array.isArray(items)) return [];
   if (typeof asyncTestFn !== 'function') return [...items];
   if (items.length <= 1) return [...items];
@@ -261,10 +322,15 @@ export async function minimizeChunksParallel(items, asyncTestFn, { concurrency =
 
   try {
     while (c.length >= 2 && guard++ < 500) {
+      if (signal?.aborted) break;
       if (n > c.length) n = c.length;
       const chunks = splitChunks(c, n);
 
-      const subWinner = await findFirstFailingCandidateParallel(chunks, asyncTestFn, maxThreads);
+      const subWinner = await findFirstFailingCandidateParallel(chunks, asyncTestFn, maxThreads, {
+        signal,
+        propagateErrors,
+      });
+      if (signal?.aborted) break;
       if (subWinner) {
         c = subWinner;
         n = Math.max(n - 1, 2);
@@ -276,7 +342,11 @@ export async function minimizeChunksParallel(items, asyncTestFn, { concurrency =
         const comp = chunks.filter((_, idx) => idx !== i).flat();
         if (comp.length > 0) complements.push(comp);
       }
-      const compWinner = await findFirstFailingCandidateParallel(complements, asyncTestFn, maxThreads);
+      const compWinner = await findFirstFailingCandidateParallel(complements, asyncTestFn, maxThreads, {
+        signal,
+        propagateErrors,
+      });
+      if (signal?.aborted) break;
       if (compWinner) {
         c = compWinner;
         n = Math.max(n - 1, 2);
@@ -419,21 +489,44 @@ async function runCli() {
     const lines = readFileSync(inputFile, 'utf8').split(/\r?\n/);
     const threadsUsed = resolveCpuThreadBudget();
     const leftoverTmpFiles = new Set();
+    const runAbortController = new AbortController();
     let attemptSeq = 0;
     let steps = 0;
 
+    const cleanupRunResources = () => {
+      if (!runAbortController.signal.aborted) {
+        runAbortController.abort();
+      }
+      for (const child of Array.from(activeOracleChildren)) {
+        activeOracleChildren.delete(child);
+        killProcessTree(child);
+      }
+      for (const fp of Array.from(leftoverTmpFiles)) {
+        leftoverTmpFiles.delete(fp);
+        try {
+          if (existsSync(fp)) rmSync(fp, { force: true, maxRetries: 5, retryDelay: 40 });
+        } catch {}
+      }
+    };
+
+    const uninstallSignalHandlers = installDdminSignalHandlers({
+      onCleanup: cleanupRunResources,
+    });
+
     const testFn = async (subset, signal, slot = 0) => {
+      if (signal?.aborted || runAbortController.signal.aborted) return false;
       steps++;
       const tmpFile = join(tmpdir(), `ddmin-${process.pid}-${slot}-${++attemptSeq}.tmp`);
       leftoverTmpFiles.add(tmpFile);
-      writeFileSync(tmpFile, subset.join('\n'), 'utf8');
       try {
+        writeFileSync(tmpFile, subset.join('\n'), 'utf8');
+        if (signal?.aborted || runAbortController.signal.aborted) return false;
         const cmd = cmdTemplate.replace(/(["']?)\{file\}\1/gi, (_m, q) => {
           if (q === "'" && process.platform === 'win32') return `"${tmpFile}"`;
           return q ? `${q}${tmpFile}${q}` : `"${tmpFile}"`;
         });
-        const res = await runOracleProcess(cmd, timeoutMs, signal);
-        if (res.aborted || signal?.aborted) return false;
+        const res = await runOracleProcess(cmd, timeoutMs, signal || runAbortController.signal);
+        if (res.aborted || signal?.aborted || runAbortController.signal.aborted) return false;
         if (res.timedOut) return true;
         if (res.exitSignal) return true;
         if (typeof res.code === 'number' && res.code !== 0) return true;
@@ -449,29 +542,30 @@ async function runCli() {
     };
 
     try {
-      const initialFails = await testFn(lines, undefined, 0);
+      const initialFails = await testFn(lines, runAbortController.signal, 0);
       if (!initialFails) {
         emitOutput({ ok: false, error: 'Initial input did not reproduce failure (oracle exited 0)' });
         process.exitCode = 1;
         return;
       }
-      const emptyFails = await testFn([], undefined, 0);
+      const emptyFails = await testFn([], runAbortController.signal, 0);
       if (emptyFails) {
         emitOutput({ ok: false, error: 'Oracle command fails even on empty input; check --cmd syntax and executable paths' });
         process.exitCode = 1;
         return;
       }
-      const minimized = await minimizeChunksParallel(lines, testFn, { concurrency: threadsUsed });
+      const minimized = await minimizeChunksParallel(lines, testFn, {
+        concurrency: threadsUsed,
+        signal: runAbortController.signal,
+        propagateErrors: true,
+      });
       emitOutput({ ok: true, minimized, steps, threadsUsed });
     } catch (err) {
       emitOutput({ ok: false, error: String(err?.message || err) });
       process.exitCode = 1;
     } finally {
-      for (const fp of leftoverTmpFiles) {
-        try {
-          if (existsSync(fp)) rmSync(fp, { force: true, maxRetries: 5, retryDelay: 40 });
-        } catch {}
-      }
+      uninstallSignalHandlers();
+      cleanupRunResources();
     }
     return;
   }
