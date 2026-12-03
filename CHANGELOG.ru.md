@@ -4,7 +4,27 @@
 
 Все заметные изменения в **The Tunnel** (`antigravity-model-router`) документируются в этом файле в формате [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/) и [SemVer](https://semver.org/lang/ru/).
 
-> Хронология с `v3.8.0` по `v4.12.2` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`60` основных / `73` всего ESM-модулей ядра, `59` защитных контуров `GUARDRAIL_KEYS`, `16` навыков и `109` наборов автотестов).
+> Хронология с `v3.8.0` по `v4.12.8` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`60` основных / `74` всего ESM-модулей ядра, `11` базовых встроенных навыков и `195` наборов автотестов).
+
+---
+
+## [4.12.8] — 2026-12-03
+
+### Добавлено, улучшено и укреплено (синергия RAM/CPU/GPU этапов A–C, 4 Гц live-телеметрия, волны аудита 1–5, синхронизация тем карты проекта, фокус на 11 базовых навыков и 195 наборов автотестов)
+- **Синергия RAM / CPU / GPU (этапы A, B и C) и live-приборы 4 Гц (`2e6f945`, `d4eaf8c`, `8c80b23`, `9a9ded2`, `dfc3b7f`, `a9e0f32`, `d1ddbd2`)**:
+  - **Этапы A и B**: внедрены One-Shot Local Scout (`ram_batch_query` + `ram_graph_query`), структурированный Failure Triage Packet, фоновый Sleep-Time Compute (волна 3) и траекторный RAM Prefetch (волна 4) в [core/ram-memory-mcp.mjs](core/ram-memory-mcp.mjs) и [core/ram-memory-engine.mjs](core/ram-memory-engine.mjs).
+  - **Этап C (Opt-In MoE) и каталог локальных моделей GPU**: добавлен opt-in профиль нативных MoE-моделей Ollama (`gpuMoeOptIn: false` по умолчанию) с 6 предохранителями и pre-flight бенчмарком `tok/s` ([core/gpu/gpu-vram-runtime.mjs](core/gpu/gpu-vram-runtime.mjs)), каталог скачиваемых моделей с кнопкой загрузки в панели ([core/gpu/gpu-model-catalog.mjs](core/gpu/gpu-model-catalog.mjs), [scripts/update-models-catalog.mjs](scripts/update-models-catalog.mjs)) и еженедельное автообновление каталога через GitHub Actions.
+  - **Живые приборы 4 Гц и самовосстановление Ollama**: добавлен эндпоинт `/api/hw-live` для 1:1 приборов RAM/GPU/CPU ([sidecars/panel/server.mjs](sidecars/panel/server.mjs)), обход offline-backoff при явном опросе статуса, синхронизация Health-Doctor между чатами и автовосстановление Ollama.
+- **Многоволновый аудит безопасности и надёжности (`f6dc8eb`–`d8010e4`, `2f1bb95`, `7646fd2`, `8e6ac10`, `7a9ebd2`, `23f000f`, `823ac2d`, `384755d`)**:
+  - Проведены полные волны исправлений по всему репозиторию (`core/`, `sidecars/`, `skills/`, `scripts/` и [Установить плагин.bat](Установить%20плагин.bat)): укреплены [core/security-guard.mjs](core/security-guard.mjs), [core/safe-json.mjs](core/safe-json.mjs), [core/shadow-worktree.mjs](core/shadow-worktree.mjs), [core/hook-runner.mjs](core/hook-runner.mjs), корректное завершение демонов, защита от гонок SAB/VRAM/P0 и контракты IPC.
+  - Добавлен 5-слойный автономный wave-fixer с защитой границ workflow-lease, структурированным разбором падений, изоляцией нестабильных тестов и таймаутом полного прогона в [skills/deep-stress-auditor/SKILL.md](skills/deep-stress-auditor/SKILL.md); покрытие расширено со `109` до `195` наборов автотестов (`+86` наборов).
+- **Синхронизация карты проекта с темой, полировка UI панели и сборщик для macOS (`9b2eb6c`, `a186cf9`, `1ef54e9`, `0b15293`, `64220c9`, `2529317`, `5761ab5`, `417a88f`)**:
+  - Карта проекта (CSS, Canvas, WebGL2, миникарта и отдельное окно) теперь синхронизируется с активной темой и пользовательскими палитрами Dark/Light ([sidecars/panel/ui-src/js/07-project-graph.js](sidecars/panel/ui-src/js/07-project-graph.js), [sidecars/panel/ui-src/js/07c-project-graph-visuals.js](sidecars/panel/ui-src/js/07c-project-graph-visuals.js), [sidecars/panel/ui-src/js/07d-project-graph-spatial.js](sidecars/panel/ui-src/js/07d-project-graph-spatial.js)).
+  - Добавлена inline-пилюля эпохи в тикере активного чата без сдвига вёрстки, SVG-иконки и пружинный индикатор в сегментных подвкладках, очищена симметрия карточек, внедрён редакционный стандарт GFM-плашек (Variant A), немедленный пересчёт порога компакции `120k` и упаковщик автономной карты проекта для macOS ([scripts/pack-standalone-graph.mjs](scripts/pack-standalone-graph.mjs)).
+- **Фокус на базовые навыки, ускорение триажа/PreToolUse и кроссплатформенный CI (`222e6aa`, `9501705`, `2960ec4`, `f23d31f`, `b4bd81a`, `2007154`, `2428e6e`)**:
+  - 5 нишевых медиа/доменных навыков вынесены в опциональный пакет `antigravity-extra-skills`, в ядре оставлены `11` инженерных навыков, обновлены [README.md](README.md) и [plugin.json](plugin.json).
+  - Стабилизирован жизненный цикл тестов на Linux/macOS/Windows, добавлен скрипт `check:ui` и GitHub Actions CI.
+  - Ускорен PreToolUse-хук (кэш родительских сканов workflow и ленивая загрузка профиля модели в `read-dedup`), подавлены ложные навыки на read-only запросах и обзорах внешних URL, введён TTL 30 мин для handoff и изоляция blackboard, добавлены 1-строчные объяснения `decisionWhy`, сокращён [rules/AGENTS.md](rules/AGENTS.md).
 
 ---
 

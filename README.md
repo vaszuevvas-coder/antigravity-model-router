@@ -1,16 +1,16 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="The Tunnel v4.12.2 — Engineering Cockpit &amp; Advisory Model Router for Google Antigravity" width="100%" />
+  <img src="assets/banner.svg" alt="The Tunnel v4.12.8 — Engineering Cockpit &amp; Advisory Model Router for Google Antigravity" width="100%" />
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/release-v4.12.2-2dd4bf?style=flat-square&labelColor=121316" alt="Release v4.12.2" />
+  <img src="https://img.shields.io/badge/release-v4.12.8-2dd4bf?style=flat-square&labelColor=121316" alt="Release v4.12.8" />
   <img src="https://img.shields.io/badge/node-%3E%3D22_ESM_(0_deps)-38b2ac?style=flat-square&labelColor=121316" alt="Node 22 ESM Zero Dependencies" />
   <img src="https://img.shields.io/badge/skills-11_core-d48c57?style=flat-square&labelColor=121316" alt="11 Core Skills" />
-  <img src="https://img.shields.io/badge/tests-175_suites-2dd4bf?style=flat-square&labelColor=121316" alt="175 Automated Test Suites" />
+  <img src="https://img.shields.io/badge/tests-195_suites-2dd4bf?style=flat-square&labelColor=121316" alt="195 Automated Test Suites" />
   <img src="https://img.shields.io/badge/UI-EN_%2F_RU-3b82f6?style=flat-square&labelColor=121316" alt="Bilingual EN and RU" />
 </p>
 
-# The Tunnel `v4.12.2` — Local Engineering Cockpit for Google Antigravity
+# The Tunnel `v4.12.8` — Local Engineering Cockpit for Google Antigravity
 
 > **Zero-dependency (`Node.js >=22` ESM) local engineering layer for Google Antigravity:** sub-millisecond **In-RAM MCP context slicing**, **Shadow Worktree & Turn Time-Machine**, **WebGL2 Interactive Project Map**, and **advisory 3D model routing** (`Breadth × Depth × Risk`).
 
@@ -56,7 +56,7 @@ Explore real module dependencies, transitive impact waves, dependency cycles, an
 > Includes **1-line `decisionWhy` explanations** (combining 3D scope, Bayesian file fragility, quota burn-rate pacer, and circuit breaker status), **AGY 2.35+ Split-Turn Model-Switch Handoff**, and **Implicit Cache prefix stability**.
 
 <p align="center">
-  <img src="docs/media/cockpit-showcase.png" alt="The Tunnel v4.12.2 — Sidecar Control Panel (Live Capture)" width="100%" />
+  <img src="docs/media/cockpit-showcase.png" alt="The Tunnel v4.12.8 — Sidecar Control Panel (Live Capture)" width="100%" />
 </p>
 
 - **Bilingual Sidecar Control Panel (`EN ↔ RU`):** Modular tabs (`cockpit / behavior / economy / hardware / bugs / memory / settings`), Lite Mode, adaptive scaling (`90%–130%`), and built-in GitHub plugin updater.
@@ -96,7 +96,7 @@ The core distribution ships **11 built-in skills** focused strictly on software 
 
 - **100% ToS-safe advisory layer:** The Tunnel runs strictly through official Google Antigravity plugin, hook, sidecar, and MCP interfaces. It advises on model selection, compresses context locally, and guards workspace hygiene — it never intercepts API traffic, spoofs accounts, or bypasses model quotas or access controls.
 - **Why zero-deps Node.js ESM instead of `ripgrep` / `tree-sitter`:** Zero external npm or native binary dependencies means one-command installation across Windows, macOS, and Linux without C++/Rust toolchains or ABI rebuild failures, plus `<1 ms` in-RAM slices and dependency queries without spawning external processes on every hook call.
-- **Known trade-off:** Google Antigravity's plugin, hook, and sidecar APIs evolve quickly. Core hook/UI/IPC contracts are defended by **175 automated test suites** (`node:test`) and cross-platform GitHub Actions CI (`ubuntu-latest`, `macos-latest`, `windows-latest`).
+- **Known trade-off:** Google Antigravity's plugin, hook, and sidecar APIs evolve quickly. Core hook/UI/IPC contracts are defended by **195 automated test suites** (`node:test`) and cross-platform GitHub Actions CI (`ubuntu-latest`, `macos-latest`, `windows-latest`).
 - **Local-only security boundary:** Sidecar and RAM daemon bind strictly to loopback (`127.0.0.1`) with per-session token authentication, `AsyncLocalStorage` isolation, `.agentignore` rules, and secret redaction.
 
 ---
@@ -112,7 +112,7 @@ node install.js
 Restart **Google Antigravity** (or reload the sidecar panel) to activate hooks, In-RAM MCP, and the sidecar panel.
 
 ### Option 2 — Windows 1-Click Installer (`Setup.exe`) & Portable `.zip`
-- Download `The-Tunnel-v4.12.2-Setup.exe` or `The-Tunnel-v4.12.2.zip` from [GitHub Releases](https://github.com/vaszuevvas-coder/antigravity-model-router/releases/latest).
+- Download `The-Tunnel-v4.12.8-Setup.exe` or `The-Tunnel-v4.12.8.zip` from [GitHub Releases](https://github.com/vaszuevvas-coder/antigravity-model-router/releases/latest).
 - Auto-detects OS locale (`en` / `ru`, overridable via `--lang=en|ru` or `TUNNEL_LANG`).
 - **Safe Upgrades:** `install.js` preserves live `router-state.json` (with automatic backup), removes orphaned plugin files without touching `.cache` or external skills, and updates `mcp_config.json`.
 
@@ -122,7 +122,7 @@ Restart **Google Antigravity** (or reload the sidecar panel) to activate hooks, 
 
 ```text
 antigravity-model-router/
-├── plugin.json                # Plugin manifest (The Tunnel v4.12.2)
+├── plugin.json                # Plugin manifest (The Tunnel v4.12.8)
 ├── package.json               # Scripts: test, build:ui, check:ui, audit, audit:github, lint:skills, pack
 ├── router-state.json          # Clean portable default router & guardrail template
 ├── hooks.json / mcp_config.json
@@ -130,7 +130,7 @@ antigravity-model-router/
 ├── core/                      # Modular Node.js >=22 ESM engines (gpu/, progress/, ram/)
 ├── sidecars/panel/            # Control Panel & WebGL2 Project Map
 ├── skills/                    # 11 built-in skills & deterministic scripts
-├── tests/                     # 175 automated test suites (node:test)
+├── tests/                     # 195 automated test suites (node:test)
 ├── docs/                      # Media captures & interactive HTML5 demo
 └── rules/ / agents/           # Autopilot rules (AGENTS.md) & @verifier agent
 ```
@@ -141,7 +141,7 @@ antigravity-model-router/
 ```bash
 # Verification & release build
 npm run check:ui             # Verify sidecars/panel/ui.html matches ui-src/
-npm test                     # Run all 175 automated test suites (node:test)
+npm test                     # Run all 195 automated test suites (node:test)
 npm run lint:skills          # Strict validation of all 11 built-in skills
 npm run audit:github         # Pre-publish privacy, policy & metadata parity audit
 npm run pack                 # Build Setup.exe + portable .zip + SHA256SUMS.txt in dist/

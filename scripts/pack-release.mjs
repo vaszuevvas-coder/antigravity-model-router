@@ -710,7 +710,7 @@ function findCscCompiler() {
 }
 
 export function buildInstallerCSharpSource(version) {
-  const safeVersion = String(version || '4.12.2').replace(/[^0-9A-Za-z._-]/g, '');
+  const safeVersion = String(version || '4.12.8').replace(/[^0-9A-Za-z._-]/g, '');
   // Строго C# 5.0 (без $"" интерполяции, ?., ??=, nameof, auto-property initializers)
   return `using System;
 using System.Collections.Generic;
@@ -2100,7 +2100,7 @@ export function buildReleasePackages(rawOpts = {}) {
   }
   const pluginJson = readJsonStripBom(pluginJsonPath, 'plugin.json');
   const pkgJson = readJsonStripBom(pkgJsonPath, 'package.json');
-  const version = String(pluginJson.version || pkgJson.version || '4.12.2');
+  const version = String(pluginJson.version || pkgJson.version || '4.12.8');
   if (pluginJson.version && pkgJson.version && pluginJson.version !== pkgJson.version) {
     throw new Error(isRuPack ? `Несовпадение версий: plugin.json=${pluginJson.version}, package.json=${pkgJson.version}` : `Version mismatch: plugin.json=${pluginJson.version}, package.json=${pkgJson.version}`);
   }

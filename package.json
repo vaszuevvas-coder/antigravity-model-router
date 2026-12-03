@@ -1,10 +1,10 @@
 {
   "name": "antigravity-model-router",
-  "version": "4.12.2",
+  "version": "4.12.8",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
-  "description": "The Tunnel · Intelligent 3D AI autopilot and model router v4.12.2 for Google Antigravity (Gemini 4 Hydrogen/Neon/Carbon/Orchestrator, CPU worker pool, In-RAM MCP, Ollama Int8 GPU)",
+  "description": "The Tunnel · Intelligent 3D AI autopilot and model router v4.12.8 for Google Antigravity (Gemini 4 Hydrogen/Neon/Carbon/Orchestrator, CPU worker pool, In-RAM MCP, Ollama Int8 GPU)",
   "scripts": {
     "test": "node --test --test-concurrency=8 tests/*.test.mjs",
     "build:ui": "node scripts/build-panel-ui.mjs",

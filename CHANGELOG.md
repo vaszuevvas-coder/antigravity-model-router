@@ -4,7 +4,27 @@
 
 All notable changes to **The Tunnel** (`antigravity-model-router`) are documented in this file in accordance with [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [SemVer](https://semver.org/).
 
-> The timeline from `v3.8.0` to `v4.12.2` was reconstructed from development logs and verified against the codebase (`60` primary / `73` total core ESM modules, `59` `GUARDRAIL_KEYS` contours, `16` built-in skills, and `109` automated test suites).
+> The timeline from `v3.8.0` to `v4.12.8` was reconstructed from development logs and verified against the codebase (`60` primary / `74` total core ESM modules, `11` built-in core skills, and `195` automated test suites).
+
+---
+
+## [4.12.8] — 2026-12-03
+
+### Added, Improved & Hardened (RAM/CPU/GPU Synergy Stages A–C, 4 Hz Live Hardware Telemetry, Full Audit Waves 1–5, Project Graph Theme Sync, Core Skill Focus & 195 Test Suites)
+- **RAM / CPU / GPU Synergy (Stages A, B & C) & 4 Hz Live Hardware Instruments (`2e6f945`, `d4eaf8c`, `8c80b23`, `9a9ded2`, `dfc3b7f`, `a9e0f32`, `d1ddbd2`)**:
+  - **Stage A & B Synergy**: Added One-Shot Local Scout (`ram_batch_query` + `ram_graph_query`), structured Failure Triage Packet, Wave 3 Sleep-Time Compute, and Wave 4 Trajectory RAM Prefetch across [core/ram-memory-mcp.mjs](core/ram-memory-mcp.mjs) and [core/ram-memory-engine.mjs](core/ram-memory-engine.mjs).
+  - **Stage C Opt-In MoE & Downloadable GPU Catalog**: Added opt-in native Ollama MoE profile (`gpuMoeOptIn: false` by default) with 6 safety guardrails and `tok/s` pre-flight benchmark ([core/gpu/gpu-vram-runtime.mjs](core/gpu/gpu-vram-runtime.mjs)), downloadable model catalog with inline pull button ([core/gpu/gpu-model-catalog.mjs](core/gpu/gpu-model-catalog.mjs), [scripts/update-models-catalog.mjs](scripts/update-models-catalog.mjs)), and weekly catalog sync CI.
+  - **4 Hz Telemetry & Auto-Recovery**: Added `/api/hw-live` 4 Hz 1:1 RAM/GPU/CPU live gauges ([sidecars/panel/server.mjs](sidecars/panel/server.mjs)), bypassed offline backoff in status probes, synchronized Health-Doctor state across chats, and added Ollama auto-recovery.
+- **Multi-Wave Security & Reliability Hardening (`f6dc8eb`–`d8010e4`, `2f1bb95`, `7646fd2`, `8e6ac10`, `7a9ebd2`, `23f000f`, `823ac2d`, `384755d`)**:
+  - Completed comprehensive audit remediation waves across `core/`, `sidecars/`, `skills/`, `scripts/`, and [Установить плагин.bat](Установить%20плагин.bat): hardened [core/security-guard.mjs](core/security-guard.mjs), [core/safe-json.mjs](core/safe-json.mjs), [core/shadow-worktree.mjs](core/shadow-worktree.mjs), [core/hook-runner.mjs](core/hook-runner.mjs), daemon shutdown, SAB/VRAM/P0 concurrency guards, and IPC contracts.
+  - Added the 5-layer autonomous wave fixer with workflow-lease scope guard, structured failure parsing, flaky isolation retry, and full-suite timeout guard in [skills/deep-stress-auditor/SKILL.md](skills/deep-stress-auditor/SKILL.md), expanding test coverage from `109` to `195` automated test suites (`+86` suites).
+- **Project Graph Theme Sync, Panel UI Polish & Standalone macOS Packager (`9b2eb6c`, `a186cf9`, `1ef54e9`, `0b15293`, `64220c9`, `2529317`, `5761ab5`, `417a88f`)**:
+  - Synchronized Project Graph CSS, Canvas, WebGL2, minimap, and standalone window palettes with the selected panel theme and custom dark/light tokens ([sidecars/panel/ui-src/js/07-project-graph.js](sidecars/panel/ui-src/js/07-project-graph.js), [sidecars/panel/ui-src/js/07c-project-graph-visuals.js](sidecars/panel/ui-src/js/07c-project-graph-visuals.js), [sidecars/panel/ui-src/js/07d-project-graph-spatial.js](sidecars/panel/ui-src/js/07d-project-graph-spatial.js)).
+  - Added an inline epoch pill in the active chat ticker with zero layout shift, spring sliding pill + SVG icons for sub-tab bars, streamlined unit cards, Variant A editorial GFM chat callouts, explicit `120k` compaction threshold recomputation, and a standalone macOS Project Map ZIP packager ([scripts/pack-standalone-graph.mjs](scripts/pack-standalone-graph.mjs)).
+- **Core Skill Focus, Triage & PreToolUse Performance, Cross-Platform CI (`222e6aa`, `9501705`, `2960ec4`, `f23d31f`, `b4bd81a`, `2007154`, `2428e6e`)**:
+  - Extracted 5 niche domain/media skills to the optional `antigravity-extra-skills` companion pack, keeping `11` focused core engineering skills in `skills/` and tightening [README.md](README.md) and [plugin.json](plugin.json).
+  - Stabilized cross-platform test lifecycle (`ubuntu-latest`, `macos-latest`, `windows-latest`), added `check:ui` parity script and GitHub Actions CI.
+  - Optimized PreToolUse hook latency (cached brain workflow parent scans and lazy-loaded `read-dedup` model profile), suppressed false skill triggers on read-only prompts & external URL reviews, enforced 30-minute handoff TTL & blackboard isolation, added 1-line `decisionWhy` routing traces, and trimmed [rules/AGENTS.md](rules/AGENTS.md).
 
 ---
 

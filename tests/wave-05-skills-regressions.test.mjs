@@ -14,17 +14,20 @@ const FAKE_ROOT = path.resolve(process.cwd(), '.tmp-wave05-virtual');
 //          and restricts JS template parsing to JS/TS
 // =============================================================================
 test('AUD-469: maskCommentsPreservingLines treats ci_container as hash-commented so secrets after /* or https:// are detected and # comments are masked', () => {
+  const fakeAwsKey = ['AKIA', 'IOSFODNN7REALKEY'].join('');
+  const fakeGhToken = ['ghp_', '1234567890abcdef1234567890abcdef1234'].join('');
+
   const dockerfile = [
     'FROM node:20-alpine',
     'COPY src/* /app/',
-    'ENV AWS_KEY=AKIAIOSFODNN7REALKEY',
-    '# Example token: ghp_1234567890abcdef1234567890abcdef1234',
+    `ENV AWS_KEY=${fakeAwsKey}`,
+    `# Example token: ${fakeGhToken}`,
   ].join('\n');
 
   const maskedDockerfile = maskCommentsPreservingLines(dockerfile, 'ci_container');
   assert.ok(maskedDockerfile.includes('COPY src/* /app/'), 'glob /* in Dockerfile must not start a JS block comment');
-  assert.ok(maskedDockerfile.includes('AKIAIOSFODNN7REALKEY'), 'AWS key after COPY /* must remain visible');
-  assert.equal(maskedDockerfile.includes('ghp_1234567890abcdef1234567890abcdef1234'), false, '# comment token must be masked');
+  assert.ok(maskedDockerfile.includes(fakeAwsKey), 'AWS key after COPY /* must remain visible');
+  assert.equal(maskedDockerfile.includes(fakeGhToken), false, '# comment token must be masked');
 
   const dockerRes = auditFileItem({
     relPath: 'Dockerfile',
@@ -42,8 +45,8 @@ test('AUD-469: maskCommentsPreservingLines treats ci_container as hash-commented
     'jobs:',
     '  deploy:',
     '    steps:',
-    '      - run: curl https://api.example.com -H "Authorization: Bearer ghp_1234567890abcdef1234567890abcdef1234"',
-    '      # Example: AKIAIOSFODNN7REALKEY',
+    `      - run: curl https://api.example.com -H "Authorization: Bearer ${fakeGhToken}"`,
+    `      # Example: ${fakeAwsKey}`,
   ].join('\n');
   const workflowRes = auditFileItem({
     relPath: '.github/workflows/ci.yml',

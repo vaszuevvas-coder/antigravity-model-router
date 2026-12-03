@@ -25,7 +25,7 @@ function readPackageVersion() {
       return pkg.version.trim();
     }
   } catch {}
-  return '4.12.2';
+  return '4.12.8';
 }
 
 export function readLiveGpuTelemetry(opts = {}) {
