@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-cV25tUS/TvKHXE4+4sQre8MTfLcFggyG9IfxsvIpokM='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-d2qwAWY2wlCi+R+z4sX3eYXK7JqTPeECw5dETCU/sYs='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -189,6 +189,10 @@
 
     * {
       box-sizing: border-box;
+    }
+
+    [hidden] {
+      display: none !important;
     }
 
     /* Global custom scrollbars — Variant A (6px hairline rail, zero native arrows) */
@@ -2112,6 +2116,10 @@
       gap: 8px;
       padding: 6px 6px;
       border-bottom: 1px solid var(--border-hairline);
+    }
+
+    .skill-item[hidden] {
+      display: none !important;
     }
 
     .skill-item:last-child {
@@ -12310,6 +12318,7 @@
     }
 
     .tunnel-tour-setup[hidden],
+    .tunnel-tour-setup-row[hidden],
     .tunnel-tour-gpu-opt[hidden] {
       display: none !important;
     }
@@ -52261,6 +52270,7 @@
     let _colorSaveTimer = 0;
     let _colorSaveInFlight = 0;
     let _colorSaveSeq = 0;
+    let _panelThemeSaveSeq = 0;
     let _colorRedrawRaf = 0;
 
     function isPanelCustomColorsSavePending() {
@@ -52660,24 +52670,47 @@
       const presetsRow = document.getElementById('colorPalettePresetsRow');
       if (presetsRow) {
         const presets = PANEL_COLOR_PRESETS[mode] || [];
-        let html = '';
-        for (let i = 0; i < presets.length; i++) {
-          const p = presets[i];
-          const active = isPresetMatchingBucket(p.colors, bucket);
-          const lbl = typeof getUiLanguage === 'function' && getUiLanguage() === 'en' ? p.en : p.ru;
-          html +=
-            '<button type="button" class="win-btn color-preset-chip' + (active ? ' active' : '') + '"' +
-            ' data-action="applyPanelColorPreset" data-arg="' + p.id + '"' +
-            ' aria-pressed="' + (active ? 'true' : 'false') + '">' +
-            '<span class="color-preset-dots" aria-hidden="true">' +
-            '<i style="background:' + p.dots[0] + '"></i>' +
-            '<i style="background:' + p.dots[1] + '"></i>' +
-            '<i style="background:' + p.dots[2] + '"></i>' +
-            '</span>' +
-            '<span>' + lbl + '</span>' +
-            '</button>';
+        const lang = typeof getUiLanguage === 'function' && getUiLanguage() === 'en' ? 'en' : 'ru';
+        const presetSig = mode + ':' + lang + ':' + presets.map(function (p) { return p.id; }).join(',');
+        const existingBtns = typeof presetsRow.querySelectorAll === 'function'
+          ? presetsRow.querySelectorAll('button[data-action="applyPanelColorPreset"][data-arg]')
+          : null;
+        if (presetsRow._presetsSig === presetSig && existingBtns && existingBtns.length === presets.length) {
+          for (let i = 0; i < existingBtns.length; i++) {
+            const btn = existingBtns[i];
+            const pid = typeof btn.getAttribute === 'function' ? btn.getAttribute('data-arg') : '';
+            const p = presets[i] && presets[i].id === pid
+              ? presets[i]
+              : presets.find(function (item) { return item.id === pid; });
+            const active = p ? isPresetMatchingBucket(p.colors, bucket) : false;
+            if (btn.classList && typeof btn.classList.toggle === 'function') {
+              btn.classList.toggle('active', active);
+            }
+            if (typeof btn.setAttribute === 'function') {
+              btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+            }
+          }
+        } else {
+          let html = '';
+          for (let i = 0; i < presets.length; i++) {
+            const p = presets[i];
+            const active = isPresetMatchingBucket(p.colors, bucket);
+            const lbl = lang === 'en' ? p.en : p.ru;
+            html +=
+              '<button type="button" class="win-btn color-preset-chip' + (active ? ' active' : '') + '"' +
+              ' data-action="applyPanelColorPreset" data-arg="' + p.id + '"' +
+              ' aria-pressed="' + (active ? 'true' : 'false') + '">' +
+              '<span class="color-preset-dots" aria-hidden="true">' +
+              '<i style="background:' + p.dots[0] + '"></i>' +
+              '<i style="background:' + p.dots[1] + '"></i>' +
+              '<i style="background:' + p.dots[2] + '"></i>' +
+              '</span>' +
+              '<span>' + lbl + '</span>' +
+              '</button>';
+          }
+          presetsRow.innerHTML = html;
+          presetsRow._presetsSig = presetSig;
         }
-        presetsRow.innerHTML = html;
       }
 
       for (let i = 0; i < PANEL_COLOR_KEYS.length; i++) {
@@ -52855,21 +52888,43 @@
     function setPanelThemeMode(rawTheme) {
       const target = rawTheme === 'swiss_mono_light' ? 'swiss_mono_light' : 'glass_teal';
       const cur = (currentState && currentState.panelTheme) || _activePanelTheme;
-      const validCur = typeof normalizeUiTheme === 'function' ? normalizeUiTheme(cur) : 'glass_teal';
+      const validCur = typeof normalizeUiTheme === 'function'
+        ? normalizeUiTheme(cur)
+        : (cur === 'swiss_mono_light' ? 'swiss_mono_light' : 'glass_teal');
       if (validCur === target) return;
+      const mySeq = ++_panelThemeSaveSeq;
       applyPanelThemeDom(target, false);
-      void updateState({ panelTheme: target }).then(function (ok) {
-        if (ok) {
-          applyPanelThemeDom(target, true);
-          flashStatus(
-            target === 'swiss_mono_light'
-              ? L('Тема: Светлая (Монохром) ✓', 'Theme: Light (Mono) ✓')
-              : L('Тема: Тёмная ✓', 'Theme: Dark ✓')
-          );
-        } else {
-          applyPanelThemeDom(validCur, true);
-        }
-      });
+      const rollbackThemeDom = function () {
+        if (mySeq !== _panelThemeSaveSeq) return;
+        const rawFallback = (currentState && currentState.panelTheme) || validCur;
+        const fallbackTheme = typeof normalizeUiTheme === 'function'
+          ? normalizeUiTheme(rawFallback)
+          : (rawFallback === 'swiss_mono_light' ? 'swiss_mono_light' : 'glass_teal');
+        applyPanelThemeDom(fallbackTheme, true);
+      };
+      let saveReq;
+      try {
+        saveReq = Promise.resolve(updateState({ panelTheme: target }));
+      } catch (err) {
+        saveReq = Promise.reject(err);
+      }
+      void saveReq
+        .then(function (ok) {
+          if (mySeq !== _panelThemeSaveSeq) return;
+          if (ok) {
+            applyPanelThemeDom(target, true);
+            flashStatus(
+              target === 'swiss_mono_light'
+                ? L('Тема: Светлая (Монохром) ✓', 'Theme: Light (Mono) ✓')
+                : L('Тема: Тёмная ✓', 'Theme: Dark ✓')
+            );
+          } else {
+            rollbackThemeDom();
+          }
+        })
+        .catch(function () {
+          rollbackThemeDom();
+        });
     }
 
     // Delegated input & change listeners for native color swatches and HEX text inputs (CSP-clean)

@@ -244,6 +244,7 @@
     let _colorSaveTimer = 0;
     let _colorSaveInFlight = 0;
     let _colorSaveSeq = 0;
+    let _panelThemeSaveSeq = 0;
     let _colorRedrawRaf = 0;
 
     function isPanelCustomColorsSavePending() {
@@ -643,24 +644,47 @@
       const presetsRow = document.getElementById('colorPalettePresetsRow');
       if (presetsRow) {
         const presets = PANEL_COLOR_PRESETS[mode] || [];
-        let html = '';
-        for (let i = 0; i < presets.length; i++) {
-          const p = presets[i];
-          const active = isPresetMatchingBucket(p.colors, bucket);
-          const lbl = typeof getUiLanguage === 'function' && getUiLanguage() === 'en' ? p.en : p.ru;
-          html +=
-            '<button type="button" class="win-btn color-preset-chip' + (active ? ' active' : '') + '"' +
-            ' data-action="applyPanelColorPreset" data-arg="' + p.id + '"' +
-            ' aria-pressed="' + (active ? 'true' : 'false') + '">' +
-            '<span class="color-preset-dots" aria-hidden="true">' +
-            '<i style="background:' + p.dots[0] + '"></i>' +
-            '<i style="background:' + p.dots[1] + '"></i>' +
-            '<i style="background:' + p.dots[2] + '"></i>' +
-            '</span>' +
-            '<span>' + lbl + '</span>' +
-            '</button>';
+        const lang = typeof getUiLanguage === 'function' && getUiLanguage() === 'en' ? 'en' : 'ru';
+        const presetSig = mode + ':' + lang + ':' + presets.map(function (p) { return p.id; }).join(',');
+        const existingBtns = typeof presetsRow.querySelectorAll === 'function'
+          ? presetsRow.querySelectorAll('button[data-action="applyPanelColorPreset"][data-arg]')
+          : null;
+        if (presetsRow._presetsSig === presetSig && existingBtns && existingBtns.length === presets.length) {
+          for (let i = 0; i < existingBtns.length; i++) {
+            const btn = existingBtns[i];
+            const pid = typeof btn.getAttribute === 'function' ? btn.getAttribute('data-arg') : '';
+            const p = presets[i] && presets[i].id === pid
+              ? presets[i]
+              : presets.find(function (item) { return item.id === pid; });
+            const active = p ? isPresetMatchingBucket(p.colors, bucket) : false;
+            if (btn.classList && typeof btn.classList.toggle === 'function') {
+              btn.classList.toggle('active', active);
+            }
+            if (typeof btn.setAttribute === 'function') {
+              btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+            }
+          }
+        } else {
+          let html = '';
+          for (let i = 0; i < presets.length; i++) {
+            const p = presets[i];
+            const active = isPresetMatchingBucket(p.colors, bucket);
+            const lbl = lang === 'en' ? p.en : p.ru;
+            html +=
+              '<button type="button" class="win-btn color-preset-chip' + (active ? ' active' : '') + '"' +
+              ' data-action="applyPanelColorPreset" data-arg="' + p.id + '"' +
+              ' aria-pressed="' + (active ? 'true' : 'false') + '">' +
+              '<span class="color-preset-dots" aria-hidden="true">' +
+              '<i style="background:' + p.dots[0] + '"></i>' +
+              '<i style="background:' + p.dots[1] + '"></i>' +
+              '<i style="background:' + p.dots[2] + '"></i>' +
+              '</span>' +
+              '<span>' + lbl + '</span>' +
+              '</button>';
+          }
+          presetsRow.innerHTML = html;
+          presetsRow._presetsSig = presetSig;
         }
-        presetsRow.innerHTML = html;
       }
 
       for (let i = 0; i < PANEL_COLOR_KEYS.length; i++) {
@@ -838,21 +862,43 @@
     function setPanelThemeMode(rawTheme) {
       const target = rawTheme === 'swiss_mono_light' ? 'swiss_mono_light' : 'glass_teal';
       const cur = (currentState && currentState.panelTheme) || _activePanelTheme;
-      const validCur = typeof normalizeUiTheme === 'function' ? normalizeUiTheme(cur) : 'glass_teal';
+      const validCur = typeof normalizeUiTheme === 'function'
+        ? normalizeUiTheme(cur)
+        : (cur === 'swiss_mono_light' ? 'swiss_mono_light' : 'glass_teal');
       if (validCur === target) return;
+      const mySeq = ++_panelThemeSaveSeq;
       applyPanelThemeDom(target, false);
-      void updateState({ panelTheme: target }).then(function (ok) {
-        if (ok) {
-          applyPanelThemeDom(target, true);
-          flashStatus(
-            target === 'swiss_mono_light'
-              ? L('Тема: Светлая (Монохром) ✓', 'Theme: Light (Mono) ✓')
-              : L('Тема: Тёмная ✓', 'Theme: Dark ✓')
-          );
-        } else {
-          applyPanelThemeDom(validCur, true);
-        }
-      });
+      const rollbackThemeDom = function () {
+        if (mySeq !== _panelThemeSaveSeq) return;
+        const rawFallback = (currentState && currentState.panelTheme) || validCur;
+        const fallbackTheme = typeof normalizeUiTheme === 'function'
+          ? normalizeUiTheme(rawFallback)
+          : (rawFallback === 'swiss_mono_light' ? 'swiss_mono_light' : 'glass_teal');
+        applyPanelThemeDom(fallbackTheme, true);
+      };
+      let saveReq;
+      try {
+        saveReq = Promise.resolve(updateState({ panelTheme: target }));
+      } catch (err) {
+        saveReq = Promise.reject(err);
+      }
+      void saveReq
+        .then(function (ok) {
+          if (mySeq !== _panelThemeSaveSeq) return;
+          if (ok) {
+            applyPanelThemeDom(target, true);
+            flashStatus(
+              target === 'swiss_mono_light'
+                ? L('Тема: Светлая (Монохром) ✓', 'Theme: Light (Mono) ✓')
+                : L('Тема: Тёмная ✓', 'Theme: Dark ✓')
+            );
+          } else {
+            rollbackThemeDom();
+          }
+        })
+        .catch(function () {
+          rollbackThemeDom();
+        });
     }
 
     // Delegated input & change listeners for native color swatches and HEX text inputs (CSP-clean)

@@ -180,6 +180,10 @@
       box-sizing: border-box;
     }
 
+    [hidden] {
+      display: none !important;
+    }
+
     /* Global custom scrollbars — Variant A (6px hairline rail, zero native arrows) */
     ::-webkit-scrollbar {
       width: 6px;
@@ -2101,6 +2105,10 @@
       gap: 8px;
       padding: 6px 6px;
       border-bottom: 1px solid var(--border-hairline);
+    }
+
+    .skill-item[hidden] {
+      display: none !important;
     }
 
     .skill-item:last-child {
@@ -12299,6 +12307,7 @@
     }
 
     .tunnel-tour-setup[hidden],
+    .tunnel-tour-setup-row[hidden],
     .tunnel-tour-gpu-opt[hidden] {
       display: none !important;
     }
